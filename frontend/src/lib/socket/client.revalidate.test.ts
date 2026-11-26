@@ -26,6 +26,7 @@ const fakeSocket = vi.hoisted(() => ({
   on: vi.fn(),
   emit: vi.fn(),
   disconnect: vi.fn(),
+  connect: vi.fn(),
   io: { opts: {} as Record<string, unknown> },
 }));
 
@@ -140,10 +141,12 @@ describe("revalidate_auth — realtime tạm hỏng ⇒ KHÔNG đăng xuất", (
     expect(assign).not.toHaveBeenCalled();
     expect(toastError).not.toHaveBeenCalled();
 
-    // `connect()` trong beforeEach là lần thứ nhất; thử lại = lần thứ hai.
-    expect(io).toHaveBeenCalledTimes(1);
+    // Lượt 3 (R10): thử lại bằng CHÍNH socket hiện có (`socket.connect()`),
+    // không dựng socket mới — SocketHandler đã gắn listener lên đối tượng này.
+    expect(fakeSocket.connect).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1000);
-    expect(io).toHaveBeenCalledTimes(2);
+    expect(fakeSocket.connect).toHaveBeenCalledTimes(1);
+    expect(io).toHaveBeenCalledTimes(1);
   });
 
   it("bắt tay bị từ chối với cùng lý do (connect_error) → cũng không đăng xuất", () => {
@@ -153,6 +156,10 @@ describe("revalidate_auth — realtime tạm hỏng ⇒ KHÔNG đăng xuất", (
     expect(isApiLoggedOut()).toBe(false);
     expect(locationGia.href).toBe("");
     expect(assign).not.toHaveBeenCalled();
+    // Lượt 3 (R10): và tự thử lại — socket.io không tự nối lại khi bị server
+    // từ chối bắt tay.
+    vi.advanceTimersByTime(1000);
+    expect(fakeSocket.connect).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -61,6 +61,21 @@ export function classifyRevalidationRefusal(
 }
 
 /**
+ * R10 (owner 26-11-2026) — HỢP ĐỒNG CỐ ĐỊNH với backend: ngay trước khi worker
+ * suy giảm (Redis mất) cắt từng socket trong `_cut_every_local_socket`, server
+ * phát tới chính socket đó sự kiện `realtime_suspended` với payload
+ * `{"reason": "redis_unavailable"}` (cùng websocket ⇒ tới TRƯỚC lệnh cắt).
+ */
+export const REALTIME_SUSPENDED_EVENT = "realtime_suspended";
+/** Chỉ ĐÚNG lý do này được bật cờ. Lý do lạ ⇒ không bật (fail-closed ⇒ §6.3). */
+export const REALTIME_SUSPENDED_REASONS: ReadonlySet<string> = new Set(["redis_unavailable"]);
+/** Cờ chỉ có hiệu lực tối đa chừng này kể từ lúc nhận sự kiện. */
+export const REALTIME_SUSPENDED_WINDOW_MS = 10_000;
+/** Câu 6.2 owner đã duyệt nguyên văn — test ghim bằng literal. */
+export const REALTIME_SUSPENDED_MESSAGE =
+  "Tạm mất cập nhật trực tiếp — trang vẫn dùng được; tải lại trang để xem số mới.";
+
+/**
  * §6.3 — server cắt socket ("io server disconnect") mà KHÔNG báo trước lý do.
  *
  * Lần cắt ấy có thể là phiên bị thu hồi, nhưng cũng có thể là `revalidate_auth`
@@ -111,6 +126,15 @@ class SocketService {
   private reconnectDelay = 1000;
   private maxReconnectDelay = 30000;
   private shutdownReconnectTimer: NodeJS.Timeout | null = null;
+
+  // R10: mốc hết hạn (ms, `Date.now()`) của cờ "server vừa báo realtime tạm
+  // ngưng". `null` = không bật. MỘT LẦN: lần ngắt kết nối kế tiếp (bất kể lý
+  // do) tiêu thụ nó; quá hạn thì coi như chưa từng bật.
+  private realtimeSuspendedUntil: number | null = null;
+  // Thử nối lại CHÍNH socket hiện có (giữ nguyên listener của SocketHandler),
+  // lùi dần 1 s → 30 s, không giới hạn số lần cho tới khi `disconnect()`.
+  private realtimeRetryTimer: NodeJS.Timeout | null = null;
+  private realtimeRetryDelay = 1000;
 
   // ✅ OPTIONAL ENHANCEMENT (Deep Dive Audit): Optimized revalidation interval
   // Changed from 5 minutes to 15 minutes for better performance
@@ -175,6 +199,10 @@ class SocketService {
         clearTimeout(this.shutdownReconnectTimer);
         this.shutdownReconnectTimer = null;
       }
+      // R10: nối lại được rồi ⇒ dừng vòng thử lại, lần suy giảm sau bắt đầu
+      // lại từ 1 s.
+      this.clearRealtimeRetry();
+      this.realtimeRetryDelay = 1000;
       this.startHeartbeat();
       this.startRevalidation(); // ✅ FIX-3: Start periodic auth revalidation
 
@@ -197,14 +225,42 @@ class SocketService {
       goToForcedPasswordChange();
     });
 
+    // R10: server báo realtime tạm ngưng NGAY TRƯỚC khi cắt (cùng websocket).
+    // Chỉ `reason` nằm trong danh sách mới bật cờ — payload thiếu, sai kiểu
+    // hay lý do lạ đều KHÔNG bật, để một lần cắt vì thu hồi phiên không bao
+    // giờ được ngụy trang thành "Redis chập".
+    this.socket.on(REALTIME_SUSPENDED_EVENT, (payload: unknown) => {
+      const reason =
+        payload !== null && typeof payload === "object"
+          ? (payload as { reason?: unknown }).reason
+          : undefined;
+      if (typeof reason === "string" && REALTIME_SUSPENDED_REASONS.has(reason)) {
+        console.warn("[SocketService] ⏸️ Realtime suspended by server:", reason);
+        this.realtimeSuspendedUntil = Date.now() + REALTIME_SUSPENDED_WINDOW_MS;
+      } else {
+        console.warn("[SocketService] realtime_suspended với lý do không nhận ra — bỏ qua");
+      }
+    });
+
     this.socket.on("disconnect", (reason) => {
       console.warn("[SocketService] ❌ Disconnected:", reason);
       this.stopHeartbeat();
       this.stopRevalidation(); // ✅ FIX-3: Stop revalidation on disconnect
+      // R10: cờ MỘT LẦN — mọi lần ngắt đều tiêu thụ nó, kể cả khi lý do không
+      // phải server cắt, để nó không sống sót sang một lần cắt về sau.
+      const realtimeSuspended = this.consumeRealtimeSuspended();
       if (reason === "io server disconnect") {
         if (this.passwordChangeCut) {
           // Cắt vì phải đổi mật khẩu, KHÔNG phải mất phiên: giữ auth store.
           this.passwordChangeCut = false;
+          return;
+        }
+        if (realtimeSuspended) {
+          // Server đã nói lý do: Redis mất, phiên không liên quan. KHÔNG chặn
+          // request, KHÔNG điều hướng, KHÔNG dọn gì. socket.io không tự nối
+          // lại sau "io server disconnect" ⇒ tự thử lại, lùi dần.
+          toast.info(REALTIME_SUSPENDED_MESSAGE, { duration: 10000 });
+          this.scheduleRealtimeRetry();
           return;
         }
         console.error(
@@ -215,6 +271,14 @@ class SocketService {
     });
 
     this.socket.on("connect_error", (error) => {
+      // R10: worker suy giảm từ chối bắt tay bằng "Realtime temporarily
+      // unavailable". socket.io KHÔNG tự thử lại một lần bị server từ chối, và
+      // giới hạn 5 lần bên dưới sẽ bỏ cuộc giữa một lần Redis mất vài phút ⇒
+      // tự thử lại không giới hạn (lùi dần tới 30 s), không đăng xuất.
+      if (error && SOCKET_TRANSIENT_REASONS.has(error.message)) {
+        this.scheduleRealtimeRetry();
+        return;
+      }
       this.reconnectAttempts++;
       // Only log the first failure and when giving up — avoid console spam
       if (this.reconnectAttempts === 1) {
@@ -244,6 +308,40 @@ class SocketService {
       this.reconnectDelay = 1000;
       this.attemptReconnect();
     });
+  }
+
+  /** R10: đọc rồi XOÁ cờ; quá hạn ⇒ `false`. Gọi đúng một lần mỗi lần ngắt. */
+  private consumeRealtimeSuspended(): boolean {
+    const until = this.realtimeSuspendedUntil;
+    this.realtimeSuspendedUntil = null;
+    return until !== null && Date.now() < until;
+  }
+
+  private clearRealtimeRetry() {
+    if (this.realtimeRetryTimer) {
+      clearTimeout(this.realtimeRetryTimer);
+      this.realtimeRetryTimer = null;
+    }
+  }
+
+  /**
+   * R10: thử nối lại CHÍNH socket hiện có sau một quãng lùi dần.
+   *
+   * Không dựng socket mới: `SocketHandler` đăng ký listener lên đúng đối tượng
+   * socket đang có, dựng cái mới là mất hết sự kiện realtime cho tới khi tải
+   * lại trang. `socket.connect()` trên socket đã kết nối là no-op.
+   */
+  private scheduleRealtimeRetry() {
+    const target = this.socket;
+    if (!target) return;
+    this.clearRealtimeRetry();
+    const delay = this.realtimeRetryDelay;
+    this.realtimeRetryDelay = Math.min(delay * 2, this.maxReconnectDelay);
+    this.realtimeRetryTimer = setTimeout(() => {
+      this.realtimeRetryTimer = null;
+      // `disconnect()` đã bỏ socket này (đăng xuất) thì thôi.
+      if (this.socket === target) target.connect();
+    }, delay);
   }
 
   private attemptReconnect() {
@@ -319,9 +417,10 @@ class SocketService {
               if (action === "retry") {
                 // Realtime tạm hỏng, phiên không liên quan: KHÔNG đăng xuất,
                 // không dọn state, không điều hướng — chỉ cho socket thử lại.
-                this.disconnect();
-                this.reconnectDelay = 1000;
-                this.attemptReconnect();
+                // Ngắt phía client ("io client disconnect" ⇒ không đi §6.3) rồi
+                // nối lại CHÍNH socket này (giữ listener của SocketHandler).
+                this.socket?.disconnect();
+                this.scheduleRealtimeRetry();
                 return;
               }
 
@@ -373,6 +472,10 @@ class SocketService {
       clearTimeout(this.shutdownReconnectTimer);
       this.shutdownReconnectTimer = null;
     }
+    // R10: chủ động ngắt (đăng xuất, unmount) ⇒ dừng vòng thử lại và bỏ cờ.
+    this.clearRealtimeRetry();
+    this.realtimeRetryDelay = 1000;
+    this.realtimeSuspendedUntil = null;
     if (this.socket) {
       console.log("[SocketService] Disconnecting...");
       this.socket.disconnect();
