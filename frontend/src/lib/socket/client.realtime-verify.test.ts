@@ -46,13 +46,44 @@ import { socketService } from "./client";
 import { isApiLoggedOut, setApiLoggedOut } from "@/lib/api/session-flags";
 
 const assign = vi.fn();
+
+/**
+ * Mọi lần trang GÁN `window.location.href` (điều hướng cứng), theo thứ tự.
+ *
+ * 🔴 Vì sao không để `href: ""` như các tệp socket khác (CI 45910865836, lượt
+ * 4: cả 4 ca đỏ, `dem.me = 0`): tệp này gửi request THẬT qua axios → XHR, và
+ * lớp chặn XHR của MSW dựng URL bằng `new URL(url, location.href)`. Base rỗng
+ * là base KHÔNG hợp lệ ⇒ `new URL` ném "Invalid base URL" ngay cả khi `url`
+ * đã tuyệt đối ⇒ `xhr.open()` ném ⇒ axios reject ⇒ `verifySessionOnce()` nuốt
+ * lỗi ⇒ request không bao giờ tới handler. Các tệp socket khác không gửi
+ * request thật nên không gặp.
+ *
+ * Nên: `href` LUÔN đọc ra một URL tuyệt đối hợp lệ (trang đang đứng), còn lần
+ * gán thì được GHI LẠI ở đây thay vì đổi giá trị đọc ra.
+ */
+const dieuHuong: string[] = [];
+const TRANG_DANG_DUNG = "http://localhost:3000/leads";
 const locationGia = {
   origin: "http://localhost:3000",
+  protocol: "http:",
+  host: "localhost:3000",
+  hostname: "localhost",
+  port: "3000",
   pathname: "/leads",
   search: "",
-  href: "",
+  hash: "",
   assign,
+  replace: vi.fn(),
+  reload: vi.fn(),
+  toString: () => TRANG_DANG_DUNG,
+  get href() {
+    return TRANG_DANG_DUNG;
+  },
+  set href(value: string) {
+    dieuHuong.push(value);
+  },
 };
+let locationGoc: Location;
 
 const dem = { me: 0, refresh: 0 };
 
@@ -98,12 +129,16 @@ beforeEach(() => {
   fakeSocket.on.mockImplementation((event: string, h: (...args: unknown[]) => void) => {
     handlers[event] = h;
   });
-  locationGia.href = "";
+  dieuHuong.length = 0;
+  locationGoc = window.location;
   Object.defineProperty(window, "location", {
     configurable: true,
     writable: true,
     value: locationGia,
   });
+  // Tự kiểm của chính khung test: base phải dựng được URL, nếu không mọi ca
+  // dưới đây lại đỏ vì request chết trước khi ra mạng (đúng lỗi CI lượt 4).
+  expect(() => new URL("/api/users/me", window.location.href)).not.toThrow();
   socketService.connect();
   fire("connect");
 });
@@ -111,6 +146,11 @@ beforeEach(() => {
 afterEach(() => {
   socketService.disconnect();
   setApiLoggedOut(false);
+  Object.defineProperty(window, "location", {
+    configurable: true,
+    writable: true,
+    value: locationGoc,
+  });
 });
 
 describe("R15 — xen kẽ hai đường cắt", () => {
@@ -125,11 +165,11 @@ describe("R15 — xen kẽ hai đường cắt", () => {
     expect(isApiLoggedOut()).toBe(false);
     expect(assign).not.toHaveBeenCalled();
 
-    await vi.waitFor(() => expect(locationGia.href).not.toBe(""), { timeout: 3000 });
+    await vi.waitFor(() => expect(dieuHuong.length).toBeGreaterThan(0), { timeout: 3000 });
 
-    expect(locationGia.href).toBe(
+    expect(dieuHuong).toEqual([
       "/login?force_login=true&reason=session_expired&redirect=%2Fleads",
-    );
+    ]);
     expect(isApiLoggedOut()).toBe(true);
     expect(authStore.logout).toHaveBeenCalledTimes(1);
     expect(dem.me).toBe(1);
@@ -148,7 +188,7 @@ describe("R15 — xen kẽ hai đường cắt", () => {
 
     expect(dem.refresh).toBe(0);
     expect(isApiLoggedOut()).toBe(false);
-    expect(locationGia.href).toBe("");
+    expect(dieuHuong).toEqual([]);
     expect(assign).not.toHaveBeenCalled();
     expect(authStore.logout).not.toHaveBeenCalled();
   });
@@ -166,7 +206,7 @@ describe("R15 — xen kẽ hai đường cắt", () => {
     expect(dem.me).toBe(1);
     expect(dem.refresh).toBe(0);
     expect(isApiLoggedOut()).toBe(false);
-    expect(locationGia.href).toBe("");
+    expect(dieuHuong).toEqual([]);
     expect(authStore.logout).not.toHaveBeenCalled();
   });
 
@@ -183,7 +223,7 @@ describe("R15 — xen kẽ hai đường cắt", () => {
     expect(dem.me).toBe(1);
     expect(dem.refresh).toBe(1);
     expect(isApiLoggedOut()).toBe(false);
-    expect(locationGia.href).toBe("");
+    expect(dieuHuong).toEqual([]);
     expect(authStore.logout).not.toHaveBeenCalled();
   });
 });
