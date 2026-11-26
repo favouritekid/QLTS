@@ -22,6 +22,7 @@ import {
   createReviewRun,
   createReviewSession,
   getReviewFloorCandidates,
+  getReviewReasonCatalog,
   getReviewRun,
   getReviewSession,
   listReviewRounds,
@@ -171,6 +172,24 @@ export function useReviewRunRows(sessionId: number, runId: number, params: Revie
     refetchOnWindowFocus: false,
     placeholderData: (previousData, previousQuery) =>
       isSameRowsQueryOtherPage(previousQuery?.queryKey, sessionId, runId, params) ? previousData : undefined,
+  })
+}
+
+/** Khoá của danh mục câu lý do — NGOÀI `reviewSessionKeys.all` (không bị làm mới theo thao tác ghi của lần xét: danh mục tĩnh). */
+export const REVIEW_REASON_CATALOG_KEY = ["review-reasons"] as const
+
+/**
+ * Danh mục câu lý do của máy chủ (R2 nhóm 1 — một nguồn). Danh mục tĩnh theo phiên bản máy chủ ⇒ giữ 30 phút, không tự thử lại, không
+ * tự tải lại khi quay lại cửa sổ (R6 — `ADMIN_READ`). Đang tải / 403 / lỗi ⇒ `data` rỗng ⇒ `reasonLabel` rơi về bảng câu sẵn có của
+ * giao diện rồi câu chung có mã — màn KHÔNG chờ, KHÔNG hỏng.
+ */
+export function useReviewReasonCatalog() {
+  return useQuery({
+    queryKey: REVIEW_REASON_CATALOG_KEY,
+    queryFn: ({ signal }) => getReviewReasonCatalog(signal),
+    staleTime: 30 * 60 * 1000,
+    retry: false,
+    refetchOnWindowFocus: false,
   })
 }
 

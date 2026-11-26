@@ -413,3 +413,11 @@ export const reviewRoundListSchema = z.object({
   items: z.array(reviewRoundOptionSchema),
 })
 export type ReviewRoundList = z.infer<typeof reviewRoundListSchema>
+
+// ───────────────────── danh mục câu lý do (R2 nhóm 1 — `GET /api/admission-config/review-reasons`) ─────────────────────
+/**
+ * `{mã: câu}` phẳng — câu của MÁY CHỦ (`admission_review_service.reason_catalog`: câu `BLOCK_REASONS` của cổng Hội đồng, viết hoa chữ
+ * đầu, + `MISSING_GPA_OVERALL`). Một nguồn: giao diện KHÔNG chép bảng câu này.
+ */
+export const reviewReasonCatalogSchema = z.record(z.string(), z.string())
+export type ReviewReasonCatalog = z.infer<typeof reviewReasonCatalogSchema>

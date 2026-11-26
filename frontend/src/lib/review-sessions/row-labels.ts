@@ -3,14 +3,14 @@
  * câu (trình bày): KHÔNG tính điểm, KHÔNG suy tab / lý do / quyền. Mã lạ ⇒ câu chung CÓ mã (HĐ4 §1.8); `null` ⇒ "—", KHÔNG đổi thành 0
  * (`frontend/CLAUDE.md` "Default business values").
  *
- * Nguồn câu: thiết kế giao diện GĐ2-B Phụ lục A (chờ owner duyệt G8). Đây là phương án (b) của KT-1 ("từ điển FE") vì máy chủ CHƯA có
- * route danh mục câu (S2 / KT-1 a) — NỢ: khi có S2, đổi sang câu máy chủ (một nguồn) và bỏ bảng ở đây. Câu GĐ1 (`BLOCK_REASONS` của
- * máy chủ) KHÔNG chép sang ⇒ mã GĐ1 hiện câu chung có mã.
+ * Nguồn câu lý do (R2 nhóm 1, owner duyệt 26-11 — "một nguồn"): câu MÁY CHỦ trước (`GET /api/admission-config/review-reasons`, câu
+ * `BLOCK_REASONS` của cổng Hội đồng + `MISSING_GPA_OVERALL` — hook `useReviewReasonCatalog`), rồi bảng Phụ lục A dưới đây (mã máy xét
+ * GĐ2-B máy chủ chưa đưa vào danh mục), rồi câu chung có mã. Câu `BLOCK_REASONS` KHÔNG chép sang giao diện.
  */
 import { getReasonLabel, REASON_CODE_LABELS } from "@/lib/admission/eligibility"
 import { SELECTION_KIND_LABEL } from "@/lib/review-selections/messages"
 import { ADMISSION_STATUS_CONFIG } from "@/lib/status-config"
-import type { ReviewRow } from "@/lib/zod/review-sessions"
+import type { ReviewReasonCatalog, ReviewRow } from "@/lib/zod/review-sessions"
 
 import { floorScoreDisplay } from "./floor-draft"
 import { majorLabel } from "./messages"
@@ -45,10 +45,15 @@ export const REVIEW_REASON_LABEL: Record<string, string> = {
 const ELIGIBILITY_FAIL_PREFIX = "ELIGIBILITY_FAIL:"
 
 /**
- * Câu cho một mã lý do: Phụ lục A → mã engine (`REASON_CODE_LABELS`, một nguồn phía FE) → `ELIGIBILITY_FAIL:<x>` → câu chung có mã
- * (thiết kế §3.7 "mã lạ ⇒ 'Lý do khác (mã: …)'").
+ * Câu cho một mã lý do: câu MÁY CHỦ (`catalog` — danh mục `review-reasons`; chưa tải / 403 / lỗi ⇒ bỏ qua) → Phụ lục A → mã engine
+ * (`REASON_CODE_LABELS`, một nguồn phía FE) → `ELIGIBILITY_FAIL:<x>` → câu chung có mã (thiết kế §3.7 "mã lạ ⇒ 'Lý do khác (mã: …)'").
+ * Câu máy chủ rỗng / chỉ khoảng trắng ⇒ coi như không có (không vẽ ô trống).
  */
-export function reasonLabel(code: string): string {
+export function reasonLabel(code: string, catalog?: ReviewReasonCatalog | null): string {
+  if (catalog && Object.prototype.hasOwnProperty.call(catalog, code)) {
+    const fromServer = catalog[code]
+    if (typeof fromServer === "string" && fromServer.trim() !== "") return fromServer
+  }
   const own = REVIEW_REASON_LABEL[code]
   if (own !== undefined) return own
   if (Object.prototype.hasOwnProperty.call(REASON_CODE_LABELS, code)) return getReasonLabel(code)
@@ -167,6 +172,11 @@ export function documentGapsText(row: Pick<ReviewRow, "document_gaps" | "reason_
   if (gaps.missing.length) parts.push(`Thiếu: ${gaps.missing.join(", ")}`)
   if (gaps.not_verified.length) parts.push(`Chưa duyệt: ${gaps.not_verified.join(", ")}`)
   return parts.length ? parts.join(" · ") : "—"
+}
+
+/** Hàm nhãn lý do gắn sẵn danh mục máy chủ (truyền vào `labelList` / ô bảng). */
+export function reasonLabeler(catalog?: ReviewReasonCatalog | null): (code: string) => string {
+  return (code) => reasonLabel(code, catalog)
 }
 
 /** Danh sách nhãn nối "; " — rỗng ⇒ "—". */
