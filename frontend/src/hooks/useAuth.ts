@@ -243,7 +243,17 @@ export function useAuth(options?: UseAuthOptions) {
       // 🚀 STEP 4: Hard redirect - more reliable than router.replace()
       // which can fail if the component unmounts during React re-render.
       // Also clears all JS state (module vars, React state) for a clean login page.
-      window.location.href = "/login";
+      //
+      // Gói C §6.4 (owner R6, 26-11-2026): backend KHÔNG xác nhận ⇒ cookie
+      // còn nguyên, và `/login` trần để proxy thấy `access_token` còn hạn rồi
+      // đẩy người dùng ngược về dashboard — bấm "Đăng xuất" mà vẫn ở trong.
+      // `force_login` để proxy xoá cookie phía trình duyệt. Người dùng ĐÃ chủ ý
+      // thoát nên xoá cả `refresh_token` là đúng ý; owner chấp nhận phiên phía
+      // server có thể sống tới khi hết hạn. Nhánh xác nhận giữ `/login` trần:
+      // backend đã tự xoá cookie.
+      window.location.href = backendConfirmed
+        ? "/login"
+        : buildLoginRedirect(null, { forceLogin: true });
       return backendConfirmed;
     },
     onSuccess: (backendConfirmed: boolean) => {
