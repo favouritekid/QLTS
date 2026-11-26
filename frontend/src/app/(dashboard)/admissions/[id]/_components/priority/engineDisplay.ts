@@ -67,6 +67,63 @@ export function deriveLawCitationFallback(
   return map[ruleApplied] ?? null
 }
 
+/**
+ * E3 (bug P8) — máy chủ nói gì về KV ấn định tay trong bản XEM TRƯỚC (chỉ hồ sơ nháp):
+ *   - "override": ấn định còn hiệu lực (`preview.manual_override`);
+ *   - "refused" : hồ sơ khai ấn định tay nhưng máy chủ không công nhận (`manual_override_refused_reason`);
+ *   - "none"    : không phải nhánh ấn định tay (cả hai `null`);
+ *   - "unknown" : không có bản xem trước / hồ sơ đã nộp / máy chủ cũ chưa có hai khoá ⇒ nơi gọi giữ luật cũ (ảnh chụp).
+ * Giao diện KHÔNG tự kiểm hiệu lực ấn định — chỉ đọc kết luận của máy chủ.
+ */
+export type PreviewOverrideVerdict = "override" | "refused" | "none" | "unknown"
+
+export function previewOverrideVerdict(
+  profile: Pick<AdmissionProfileResponse, "status">,
+  preview: PreviewPriorityKvResponse | null | undefined,
+): PreviewOverrideVerdict {
+  if (profile.status !== "draft" || !preview) return "unknown"
+  if (preview.manual_override === undefined && preview.manual_override_refused_reason === undefined) return "unknown"
+  if (preview.manual_override) return "override"
+  if (preview.manual_override_refused_reason) return "refused"
+  return "none"
+}
+
+/** Có hiện thẻ "đã ấn định KV" không: máy chủ (xem trước) nói rõ thì theo máy chủ; không thì theo ảnh chụp như cũ. */
+export function hasEffectiveManualOverride(
+  profile: Pick<AdmissionProfileResponse, "status" | "priority_resolution_snapshot">,
+  preview: PreviewPriorityKvResponse | null | undefined,
+): boolean {
+  const verdict = previewOverrideVerdict(profile, preview)
+  if (verdict === "unknown") return Boolean((profile.priority_resolution_snapshot ?? {}).manual_override_reason)
+  return verdict === "override"
+}
+
+export interface ManualOverrideInfo {
+  /** Tên người ấn định; thiếu tên ⇒ "#{id}". */
+  by: string
+  at: string | null
+  reason: string
+}
+
+/** Ai / lúc nào / lý do của ấn định — bản xem trước (nháp, máy chủ công nhận) trước, rồi ảnh chụp. */
+export function resolveManualOverrideInfo(
+  profile: Pick<AdmissionProfileResponse, "status" | "priority_resolution_snapshot">,
+  preview: PreviewPriorityKvResponse | null | undefined,
+): ManualOverrideInfo | null {
+  const mo = previewOverrideVerdict(profile, preview) === "override" ? preview?.manual_override : null
+  if (mo) {
+    return { by: mo.by_name ? mo.by_name : `#${mo.by_user_id}`, at: mo.at ?? null, reason: mo.reason }
+  }
+  const snapshot = profile.priority_resolution_snapshot ?? {}
+  if (!snapshot.manual_override_reason) return null
+  const name = snapshot.manual_override_by_name
+  return {
+    by: typeof name === "string" && name ? name : `#${String(snapshot.manual_override_by)}`,
+    at: typeof snapshot.manual_override_at === "string" ? snapshot.manual_override_at : null,
+    reason: String(snapshot.manual_override_reason),
+  }
+}
+
 export function resolveEngineDisplay(
   profile: Pick<AdmissionProfileResponse, "status" | "priority_resolution_snapshot"> &
     Partial<Pick<AdmissionProfileResponse, "applicable_circular_effective">>,

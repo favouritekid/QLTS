@@ -32,6 +32,7 @@ import type {
 // Phase 7: Architecture Standards
 import { ADMISSION_PROFILE_FIELD_LABELS } from "@/lib/admission/profile-field-labels"
 import { describeBulkResult } from "@/lib/admissions/bulk-result-messages"
+import { invalidatePriorityKvPreview } from "@/lib/hooks/use-preview-priority-kv"
 import { handleApiError, type ApiErrorResponse } from "@/lib/error-handler"
 import { t6PublishStopDetail } from "@/lib/api/error-codes"
 import { getStatusConfig } from "@/lib/status-config"
@@ -199,6 +200,8 @@ export function useUpdateAdmission(id: number) {
       // cultural). Invalidate ["paths-by-round"] để dropdown lọc lại theo
       // trình độ mới — tránh stale (queryKey không gồm cultural).
       queryClient.invalidateQueries({ queryKey: ["paths-by-round"] })
+      // Q7 / bug P8 (26-11): thẻ KV tự cập nhật sau khi lưu — khoá xem trước không đổi khi dữ liệu biểu mẫu giữ nguyên.
+      void invalidatePriorityKvPreview(queryClient, id)
     },
     onError: (error: AxiosError<ApiErrorResponse>) => {
       // Phase 7: Use centralized handler with 409 conflict support

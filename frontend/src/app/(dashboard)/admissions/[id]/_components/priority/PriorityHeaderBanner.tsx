@@ -20,6 +20,7 @@
 
 import type { PreviewPriorityKvResponse } from "@/lib/api/priority-kv"
 import type { AdmissionProfileResponse } from "@/lib/zod/admissions"
+import { hasEffectiveManualOverride } from "./engineDisplay"
 
 export type PriorityBannerState =
   | "happy"
@@ -89,7 +90,8 @@ export function deriveBannerState(
 ): PriorityBannerState {
   const snapshot = profile.priority_resolution_snapshot ?? {}
   const isPostDraft = profile.status !== "draft"
-  const hasOverride = Boolean(snapshot.manual_override_reason)
+  // E3 (bug P8): cùng luật với thẻ KV (`hasEffectiveManualOverride`) — bản xem trước của máy chủ nói rõ thì theo máy chủ.
+  const hasOverride = hasEffectiveManualOverride(profile, preview)
   const hasCulturalInput = Boolean(profile.cultural_education_level)
 
   if (hasOverride) return "override"
