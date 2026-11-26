@@ -606,7 +606,8 @@ def cong_gia(monkeypatch):
     """Thay ``evaluate_choice_gates`` (đã có test riêng ở engine) để kiểm CÁCH lần xét đọc kết quả cổng."""
     hop = {}
 
-    def _gia(profile, choice):
+    def _gia(profile, choice, **kw):
+        hop["kw"] = kw  # lần xét phải truyền ``apply_min_gpa_gate=False`` (owner 26-11) — ca riêng kiểm
         if "loi" in hop:
             raise hop["loi"]
         return hop["kq"]
@@ -1434,3 +1435,97 @@ def test_diem_tra_ve_dang_chuoi_hai_chu_so():
         {"subject_total": "15.00", "area": "0.75", "object": "0.00", "priority_total": "0.75"},
         "15.75",
     )
+
+
+# ═══════════════════════════════════════════ E1 (owner 26-11): máy xét BỎ ngưỡng điểm TB tối thiểu ═══════════════════════════
+# Owner chốt sau diễn tập 26-11: "máy xét không dùng ngưỡng điểm trung bình tối thiểu nữa, chỉ xét theo điểm xét và điểm sàn;
+# không điền cột gpa_overall". Cột ``gpa_overall`` NULL ở MỌI hồ sơ production, 48/72 tiêu chí có ``min_gpa`` ⇒ trước bản vá gần
+# như mọi NV lần xét ra ``failed_gate`` + ``MISSING_GPA_OVERALL``. Các ca dưới chạy ĐÚNG engine thật (không thay cổng giả).
+def _nv_orm_that(*, min_gpa="6.0", diem=("8", "7", "6"), min_subject_score=None):
+    """Nguyện vọng dựng bằng SimpleNamespace đủ chuỗi quan hệ mà ``evaluate_choice_gates`` đọc (CĐ chính quy, tổ hợp 3 môn)."""
+    ma_mon = ("TOAN", "VAN", "ANH")
+    tieu_chi = SimpleNamespace(
+        id=1, code="HB", min_gpa=D(min_gpa) if min_gpa is not None else None, min_score=None,
+        min_subject_score=D(min_subject_score) if min_subject_score is not None else None,
+        subject_selection_mode="fixed", scoring_method="sum", required_subject_count=3,
+    )
+    to_hop = SimpleNamespace(
+        id=1, subject_group=SimpleNamespace(
+            id=1, name="D01", subject_mappings=[SimpleNamespace(subject=SimpleNamespace(code=m, name_vi=m)) for m in ma_mon]
+        ),
+    )
+    chuong_trinh = SimpleNamespace(code="6480201")
+    chuong_trinh.__dict__["degree_level_ref"] = SimpleNamespace(code="cao_dang")
+    mo_nganh = SimpleNamespace()
+    mo_nganh.__dict__["program"] = chuong_trinh
+    mo_nganh.__dict__["offering_type_config"] = SimpleNamespace(code="chinh_quy")
+    hoc_vu = SimpleNamespace()
+    hoc_vu.__dict__["offering"] = mo_nganh
+    duong = SimpleNamespace(id=88, criteria=tieu_chi, path_subject_group_config=to_hop)
+    duong.__dict__["academic_info"] = hoc_vu
+    diem_mon = [
+        SimpleNamespace(subject=SimpleNamespace(code=m, name_vi=m), score=D(v), max_score_snapshot=D("10"), weight_snapshot=D("1"))
+        for m, v in zip(ma_mon, diem)
+    ]
+    return SimpleNamespace(id=501, display_order=1, admission_path=duong, path_subject_group_config=to_hop, scores=diem_mon)
+
+
+def _ho_so_orm_that(*, gpa_overall=None, van_hoa="graduated_thpt"):
+    return SimpleNamespace(
+        id=1001, gpa_overall=gpa_overall, graduation_year=2025, academic_year=NAM,
+        cultural_education_level=van_hoa, vocational_qualification="none",
+    )
+
+
+def test_e1_gpa_overall_trong_ma_tieu_chi_co_min_gpa_thi_lan_xet_khong_truot_cong():
+    """Hồ sơ ``gpa_overall`` NULL, đường xét có ``min_gpa`` 6,0 ⇒ lần xét KHÔNG còn ``failed_gate`` / ``MISSING_GPA_OVERALL``."""
+    assert R.choice_gate_facts(_ho_so_orm_that(gpa_overall=None), _nv_orm_that(min_gpa="6.0")) == R.ChoiceGateFacts(R.GATE_PASSED, ())
+
+
+def test_e1_gpa_overall_duoi_min_gpa_thi_lan_xet_van_khong_truot_cong():
+    """Có ``gpa_overall`` nhưng thấp hơn ``min_gpa`` ⇒ lần xét cũng KHÔNG xét ngưỡng này (không ``BELOW_MIN_GPA``)."""
+    assert R.choice_gate_facts(_ho_so_orm_that(gpa_overall=D("5.00")), _nv_orm_that(min_gpa="6.0")).status == R.GATE_PASSED
+
+
+def test_e1_lan_xet_goi_engine_voi_cong_diem_tb_tat(cong_gia):
+    """Dây nối: ``choice_gate_facts`` gọi ``evaluate_choice_gates`` với ``apply_min_gpa_gate=False`` (không chép luật engine)."""
+    cong_gia["kq"] = ChoiceGateOutcome((), _ket_qua_diem(ProfileStatus.VALID, [], True), True, True)
+    R.choice_gate_facts(SimpleNamespace(), _NV_ORM)
+    assert cong_gia["kw"] == {"apply_min_gpa_gate": False}
+
+
+def test_e1_t6_van_giu_cong_diem_tb_toi_thieu():
+    """T6 (``_evaluate_single_choice`` → ``publish_result``) KHÔNG đổi theo E1: ``gpa_overall`` NULL + ``min_gpa`` ⇒ vẫn trượt
+    ``MISSING_GPA_OVERALL`` (owner chưa quyết cho T6 — đổi T6 phải là quyết định riêng)."""
+    from app.services.admission_choice_engine_service import _evaluate_single_choice, evaluate_choice_gates
+
+    ho_so, nv = _ho_so_orm_that(gpa_overall=None), _nv_orm_that(min_gpa="6.0")
+    assert evaluate_choice_gates(ho_so, nv).reason_codes == ("MISSING_GPA_OVERALL",)
+    quyet_dinh, _, ma = _evaluate_single_choice(ho_so, nv)
+    assert (quyet_dinh, ma) == ("rejected", ["MISSING_GPA_OVERALL"])
+
+
+def test_e1_lan_xet_van_ap_cong_dieu_kien_van_hoa():
+    """Bỏ ngưỡng điểm TB KHÔNG bỏ cổng khác: chưa đủ trình độ văn hoá cho CĐ chính quy ⇒ vẫn ``failed_gate`` + ``ELIGIBILITY_FAIL``."""
+    kq = R.choice_gate_facts(_ho_so_orm_that(gpa_overall=None, van_hoa="graduated_thcs"), _nv_orm_that(min_gpa="6.0"))
+    assert kq.status == R.GATE_FAILED and kq.reason_codes[0].startswith("ELIGIBILITY_FAIL:")
+
+
+def test_e1_lan_xet_van_ap_diem_liet():
+    """Điểm liệt (``min_subject_score``) vẫn áp ở lần xét sau khi bỏ ngưỡng điểm TB."""
+    kq = R.choice_gate_facts(
+        _ho_so_orm_that(gpa_overall=None), _nv_orm_that(min_gpa="6.0", diem=("8", "7", "0.5"), min_subject_score="1")
+    )
+    assert kq == R.ChoiceGateFacts(R.GATE_FAILED, ("SUBJECT_BELOW_THRESHOLD",))
+
+
+def test_e1_qua_cong_nhung_duoi_san_thi_van_below_floor():
+    """Cổng (thật) qua dù ``gpa_overall`` NULL — điểm sàn vẫn quyết: tổng 14,24 + KV 0,75 < sàn 15,00 ⇒ ``below_floor``."""
+    cong_that = R.choice_gate_facts(_ho_so_orm_that(gpa_overall=None), _nv_orm_that(min_gpa="6.0"))
+    dong = _dong(_ho_so(nvs=[_nv(501, 1, HV1, gate=cong_that.status, gate_codes=cong_that.reason_codes, subject_total=D("14.24"))]))
+    assert (dong.tab, dong.per_choice[0].status) == (R.TAB_NOT_PASSED, R.CHOICE_BELOW_FLOOR)
+
+
+def test_e1_doi_luat_thi_doi_nhan_bo_luat():
+    """Đổi luật xét ⇒ nhãn ``rule_version`` của lượt chạy đổi (gd2b-1 → gd2b-2); cách dựng vật liệu băm giữ nguyên."""
+    assert (R.RULE_VERSION, R.ROW_HASH_VERSION) == ("gd2b-2", "gd2b-row-v2")

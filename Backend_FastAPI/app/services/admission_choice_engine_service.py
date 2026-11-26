@@ -545,13 +545,19 @@ def choice_scoring_config_complete(choice: "AdmissionProfileChoice") -> bool:
 def evaluate_choice_gates(
     profile: "AdmissionProfile",
     choice: "AdmissionProfileChoice",
+    *,
+    apply_min_gpa_gate: bool = True,
 ) -> ChoiceGateOutcome:
     """Cổng 0 (trình độ / loại hình + đủ điều kiện văn hoá), cổng 1 (điểm TB tối thiểu), cổng 2 (năm tốt nghiệp — NO-OP mùa
     2026) rồi ``calculate_score`` — đúng thứ tự và đúng hàm mà :func:`_evaluate_single_choice` vẫn dùng (tách ra để máy xét mới
     GĐ2-B dùng CHUNG, không chép luật). KHÔNG cộng ưu tiên, KHÔNG quyết đạt / trượt theo điểm chuẩn — phần ấy là của nơi gọi.
 
     Thiếu cấu hình trình độ / loại hình ⇒ ``ChoiceTargetLevelNotConfigured`` (owner Q20(a)); thiếu chuỗi eager-load ⇒
-    ``T6ChainNotLoaded`` — như trước. Không đọc CSDL (đối tượng phải đã nạp sẵn)."""
+    ``T6ChainNotLoaded`` — như trước. Không đọc CSDL (đối tượng phải đã nạp sẵn).
+
+    ``apply_min_gpa_gate``: ``True`` (mặc định — T6 ``_evaluate_single_choice`` GIỮ NGUYÊN) áp cổng 1 điểm TB tối thiểu.
+    Máy xét GĐ2-B truyền ``False`` (owner chốt 26-11: máy xét KHÔNG dùng ngưỡng điểm TB tối thiểu, chỉ xét theo điểm xét và
+    điểm sàn; cột ``gpa_overall`` không được điền) ⇒ bỏ qua RIÊNG cổng 1; cổng 0, cổng 2 và ``calculate_score`` không đổi."""
     path = choice.admission_path
 
     # Q9 #07 Phase E.4 — Gate 0: eligibility per target_level/admission_type
@@ -576,12 +582,14 @@ def evaluate_choice_gates(
     # AdmissionPath has FK to AdmissionCriteria via criteria_id. Eager-loaded.
     criteria = getattr(path, "criteria", None)
     if criteria is not None:
-        passed_gpa, reason = AdmissionScoringService._check_min_gpa(
-            profile_gpa_overall=getattr(profile, "gpa_overall", None),
-            criteria_min_gpa=getattr(criteria, "min_gpa", None),
-        )
-        if not passed_gpa:
-            return ChoiceGateOutcome((reason,), None, False, False)
+        # Máy xét GĐ2-B (owner 26-11) tắt RIÊNG cổng này; T6 vẫn áp (``apply_min_gpa_gate`` mặc định ``True``).
+        if apply_min_gpa_gate:
+            passed_gpa, reason = AdmissionScoringService._check_min_gpa(
+                profile_gpa_overall=getattr(profile, "gpa_overall", None),
+                criteria_min_gpa=getattr(criteria, "min_gpa", None),
+            )
+            if not passed_gpa:
+                return ChoiceGateOutcome((reason,), None, False, False)
 
         # Gate 2: graduation year range (Sub-1 helper; NO-OP cho mùa 2026)
         # Phase 4 will activate by passing criteria.min/max_graduation_year
