@@ -27,6 +27,8 @@ import { buildLoginRedirect } from "@/lib/auth/login-redirect";
 
 /** Thời gian giữ toast trên màn hình trước khi điều hướng sang `/login`. */
 export const FORCE_LOGOUT_REDIRECT_DELAY_MS = 1500;
+/** Riêng `user_deactivated`: toast dài hơn, giữ đúng 3 s như trước. */
+export const USER_DEACTIVATED_REDIRECT_DELAY_MS = 3000;
 
 /**
  * F127 (hướng A) — đăng xuất khi backend báo phiên ĐÃ BỊ THU HỒI.
@@ -1192,18 +1194,32 @@ export function SocketHandler() {
       reason: string;
       actor_id: number;
     }) => {
-      console.log("[SocketHandler] user_deactivated → showing critical alert and logging out");
+      // 🔴 Nợ 30 — LỌC TRƯỚC, rồi mới làm bất cứ gì.
+      //
+      // Backend phát sự kiện này tới `role_admin` + `user_room_{target}`
+      // (`notification_dispatcher.rooms_for_user`), tức MỌI admin đang online
+      // đều nhận. Không lọc thì mỗi lần một tài khoản bất kỳ bị khoá, mọi
+      // admin thấy toast "Tài khoản đã bị vô hiệu hoá" rồi bị đăng xuất.
+      //
+      // Phép lọc phải đứng TRƯỚC toast và trước `logoutRevokedSession()`:
+      // đặt nó sau bước dọn state là admin đã mất phiên trước khi được hỏi.
+      // Đọc user từ store tại THỜI ĐIỂM nhận sự kiện, không từ closure.
+      const currentUserId = useAuthStore.getState().user?.id;
+      if (currentUserId == null || data.user_id !== currentUserId) {
+        console.log("[SocketHandler] user_deactivated cho tài khoản khác → giữ phiên");
+        return;
+      }
 
-      // This is a critical event - user will be logged out
+      console.log("[SocketHandler] user_deactivated cho chính tài khoản này → đăng xuất");
+
       toast.error("⚠️ Tài khoản đã bị vô hiệu hóa", {
         description: `Lý do: ${data.reason}. Bạn sẽ được đăng xuất tự động.`,
         duration: 10000,
       });
 
-      // Auto logout after showing message
-      setTimeout(() => {
-        useAuthStore.getState().logout();
-      }, 3000);
+      // Tài khoản bị khoá = phiên chết thật ⇒ cùng lối với thu hồi phiên
+      // (dọn state ngay + `force_login`), chỉ giữ toast lâu hơn.
+      logoutRevokedSession(USER_DEACTIVATED_REDIRECT_DELAY_MS);
     };
 
     // ✅ REAL-TIME SESSION LIST UPDATE: Lắng nghe sự kiện session_updated

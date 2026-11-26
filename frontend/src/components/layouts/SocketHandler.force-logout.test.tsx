@@ -94,7 +94,11 @@ vi.mock("@/lib/socket/client", () => ({
 }))
 
 // Import SAU mocks.
-import { SocketHandler, FORCE_LOGOUT_REDIRECT_DELAY_MS } from "./SocketHandler"
+import {
+  SocketHandler,
+  FORCE_LOGOUT_REDIRECT_DELAY_MS,
+  USER_DEACTIVATED_REDIRECT_DELAY_MS,
+} from "./SocketHandler"
 import { useAuthStore } from "@/lib/stores/auth.store"
 import { isApiLoggedOut, setApiLoggedOut } from "@/lib/api/session-flags"
 
@@ -233,4 +237,79 @@ describe("SocketHandler · thu hồi phiên ⇒ đăng xuất thật (F127 hư�
       expect(luot.daChanRequestLucDo).toBe(true)
     },
   )
+})
+
+describe("SocketHandler · `user_deactivated` chỉ tác động lên ĐÚNG tài khoản bị khoá (Nợ 30)", () => {
+  /**
+   * Backend phát sự kiện này tới `role_admin` + `user_room_{target}`
+   * (`notification_dispatcher.rooms_for_user`). Không lọc `user_id` thì MỌI
+   * admin đang online bị đăng xuất mỗi khi một tài khoản bất kỳ bị khoá.
+   */
+  it("admin KHÔNG phải người bị khoá: giữ nguyên phiên, không toast khoá, không điều hướng", async () => {
+    dangNhapVoi({ id: 1, username: "admin", role: "admin" })
+    await renderVaKetNoi()
+
+    await phat("user_deactivated", {
+      user_id: 7,
+      username: "officer7",
+      old_status: "active",
+      reason: "Account deactivated by administrator",
+      actor_id: 2,
+    })
+
+    // Đo ngay — một bản vá đặt `clearClientAuthState()` TRƯỚC phép lọc sẽ lộ ở đây.
+    expect(useAuthStore.getState().user).toMatchObject({ id: 1 })
+    expect(isApiLoggedOut()).toBe(false)
+
+    await choQua(USER_DEACTIVATED_REDIRECT_DELAY_MS + FORCE_LOGOUT_REDIRECT_DELAY_MS)
+
+    expect(useAuthStore.getState().user).toMatchObject({ id: 1 })
+    expect(useAuthStore.getState().isAuthenticated).toBe(true)
+    expect(isApiLoggedOut()).toBe(false)
+    expect(dieuHuong).toHaveLength(0)
+    expect(goiToast.filter((t) => t.loai === "error")).toHaveLength(0)
+  })
+
+  it("admin cũng là người THỰC HIỆN khoá: vẫn giữ phiên", async () => {
+    dangNhapVoi({ id: 1, username: "admin", role: "admin" })
+    await renderVaKetNoi()
+
+    await phat("user_deactivated", {
+      user_id: 7,
+      username: "officer7",
+      old_status: "active",
+      reason: "Account deactivated by administrator",
+      actor_id: 1,
+    })
+    await choQua(USER_DEACTIVATED_REDIRECT_DELAY_MS + FORCE_LOGOUT_REDIRECT_DELAY_MS)
+
+    expect(useAuthStore.getState().user).toMatchObject({ id: 1 })
+    expect(isApiLoggedOut()).toBe(false)
+    expect(dieuHuong).toHaveLength(0)
+  })
+
+  it("chính người bị khoá: dọn state ngay, rồi /login?force_login=true", async () => {
+    dangNhapVoi({ id: 7, username: "officer7", role: "officer" })
+    await renderVaKetNoi()
+
+    await phat("user_deactivated", {
+      user_id: 7,
+      username: "officer7",
+      old_status: "active",
+      reason: "Account deactivated by administrator",
+      actor_id: 1,
+    })
+
+    expect(useAuthStore.getState().user).toBeNull()
+    expect(isApiLoggedOut()).toBe(true)
+    expect(goiToast.filter((t) => t.loai === "error")).toHaveLength(1)
+    expect(dieuHuong).toHaveLength(0)
+
+    await choQua(USER_DEACTIVATED_REDIRECT_DELAY_MS)
+
+    expect(dieuHuong).toHaveLength(1)
+    expect(dieuHuong[0].href).toBe("/login?force_login=true")
+    expect(dieuHuong[0].userLucDo).toBeNull()
+    expect(dieuHuong[0].daChanRequestLucDo).toBe(true)
+  })
 })
