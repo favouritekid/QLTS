@@ -47,7 +47,7 @@ beforeEach(() => {
   timNguoi = []
   // Danh sách chọn theo tên (API có sẵn của màn quản trị) — mặc định cho MỌI ca của tệp.
   server.use(
-    http.get(`${API}/api/users`, ({ request }) => {
+    http.get(`${API}/api/admin/users`, ({ request }) => {
       const u = new URL(request.url)
       timNguoi.push(u.searchParams.get("search") ?? "")
       return HttpResponse.json({ total_count: NGUOI.length, users: NGUOI })

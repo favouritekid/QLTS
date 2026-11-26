@@ -38,7 +38,7 @@ const SELECT_CLASS = "h-10 w-full rounded-md border border-input bg-background p
 
 /**
  * Q7 (owner 26-11): chọn cán bộ / đơn vị THEO TÊN thay vì gõ mã. Danh sách lấy từ API có sẵn của màn quản trị
- * (`GET /api/users` — tìm theo tên, chỉ tài khoản đang hoạt động; `GET /api/organization-units`). Máy chủ vẫn là chốt
+ * (`GET /api/admin/users` — tìm theo tên, chỉ tài khoản đang hoạt động; `GET /api/organization-units`). Máy chủ vẫn là chốt
  * (người được cấp / đơn vị sai ⇒ 422 / 403 như cũ). Câu chữ mới [ĐX] — chờ owner duyệt.
  */
 export const GRANT_PICKER_TEXT = {
