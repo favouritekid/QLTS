@@ -27,6 +27,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 import redis.exceptions as redis_exc
 import socketio
+from types import SimpleNamespace
 
 from app import socket_manager as sm
 
@@ -749,3 +750,79 @@ async def test_r10_bao_hong_hoac_treo_van_cat_moi_socket_trong_ngan_sach(monkeyp
     assert sm._socket_gate.degraded_confirmed()
     assert [x for x in nhat_ky if x[0] == "disconnect"] == [("disconnect", "sA"), ("disconnect", "sB")], nhat_ky
     assert nhat_ky.index(("emit", "sB", SU_KIEN_TAM_NGUNG, THAN_TAM_NGUNG, True)) < nhat_ky.index(("disconnect", "sB"))
+
+
+# --------------------------------------------------------------------------- #
+# Round 6 — ba ca bịt lỗ do kiểm ngược 27-11 chỉ ra (be-g1 / be-g2 / be-g5 dự đoán XANH)
+# --------------------------------------------------------------------------- #
+@pytest.mark.asyncio
+async def test_g1_cong_dong_roi_mo_lai_giua_handshake_van_tu_choi():
+    """Cổng ĐÓNG rồi MỞ LẠI (thế hệ mới) trong lúc ``connect`` đang xác thực ⇒ vẫn từ chối: lượt hạ cấp + nối lại xảy ra giữa
+    chừng nên lệnh thu hồi phát trong khoảng ấy có thể đã lỡ socket này. Cuối ``connect`` phải so THẾ HỆ, không chỉ "đang mở"."""
+    cong = sm.SocketEnforcementGate()
+    cong.open(0.0)
+    user = MagicMock(id=5, username="u", role="officer", unit_id=None)
+
+    async def _xac_thuc(token):
+        cong.close()
+        cong.open(1.0)  # đã nối lại: cổng MỞ nhưng thế hệ khác lúc bắt đầu handshake
+        return sm.SocketAuth(user=user, session_id=7)
+
+    sio_gia = MagicMock()
+    sio_gia.save_session = AsyncMock()
+    sio_gia.enter_room = AsyncMock()
+    with patch.object(sm, "_socket_gate", cong), patch.object(sm, "sio", sio_gia), \
+            patch.object(sm, "check_rate_limit", AsyncMock(return_value=True)), \
+            patch.object(sm, "_get_user_from_token", _xac_thuc):
+        with pytest.raises(socketio.exceptions.ConnectionRefusedError) as loi:
+            await sm.connect("sid1", {"REMOTE_ADDR": "unit-test"}, {"token": "tok"})
+    assert sm.SOCKET_DEGRADED_REFUSAL in repr(getattr(loi.value, "error_args", loi.value.args))
+
+
+@pytest.mark.asyncio
+async def test_g2_cong_da_dong_trong_luc_cat_socket_ha_cap():
+    """Trong lúc lượt hạ cấp CẮT từng socket (bên trong ``sio.disconnect``), cổng ĐÃ đóng — connect mới bị từ chối ngay từ đầu
+    lượt cắt, không phải sau khi cắt xong (đóng sau ⇒ một socket nối vào giữa lượt cắt sống sót)."""
+    sm._socket_gate.open(time.monotonic())
+    trang_thai_luc_cat = []
+    sio_gia = _sio_gia(("sA", "sB"))
+
+    async def _cat(sid, *a, **kw):
+        trang_thai_luc_cat.append(sm.socket_enforcement_ready())
+
+    sio_gia.disconnect = AsyncMock(side_effect=_cat)
+    with patch.object(sm, "sio", sio_gia), patch.object(sm.os, "_exit") as thoat:
+        await sm.enter_degraded_mode("thu_g2")
+    thoat.assert_not_called()
+    assert trang_thai_luc_cat == [False, False], trang_thai_luc_cat
+
+
+def test_g5_heartbeat_khong_quyet_tren_last_ok_cua_epoch_cu():
+    """Một lần SET hỏng KÉO DÀI đúng lúc vòng lặp hạ cấp rồi nối lại (epoch mới, ``resume_at`` mới) — tính theo ``last_ok`` cũ thì
+    đã quá ``_HB_DEGRADE_AFTER``. Không được ra quyết định nào trên ``last_ok`` cũ: không xin hạ cấp, không ``os._exit``; vòng sau
+    đọc epoch mới và làm mới bình thường."""
+    dong_ho = [1000.0]
+    sm._socket_gate.open(dong_ho[0])
+    client = MagicMock()
+
+    def _set(*a, **k):
+        if client.set.call_count == 1:
+            # Trong lúc lệnh SET đầu đang treo: lượt hạ cấp + nối lại chạy xong (epoch mới), thời gian trôi 20 s.
+            sm._socket_gate.close()
+            dong_ho[0] += 20.0
+            sm._socket_gate.open(dong_ho[0])
+            raise Exception("blackhole")
+        return True
+
+    client.set.side_effect = _set
+    dung = MagicMock()
+    dung.is_set.side_effect = [False, False, True]
+    dung.wait.return_value = None
+    with patch.object(sm, "time", SimpleNamespace(monotonic=lambda: dong_ho[0])), \
+            patch.object(sm._redis_sync.Redis, "from_url", return_value=client), \
+            patch.object(sm, "_request_degrade_from_thread", MagicMock(return_value=True)) as xin_ha_cap, \
+            patch.object(sm.os, "_exit", side_effect=SystemExit) as thoat:
+        sm._heartbeat_thread_run("w1", dung)
+    xin_ha_cap.assert_not_called()
+    thoat.assert_not_called()
+    assert client.set.call_count == 2  # vòng sau làm mới theo epoch mới

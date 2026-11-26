@@ -642,3 +642,43 @@ def test_r2_ba_lo_khong_con_cau_tieng_anh_va_lo_giao_dung_hang():
     assert "BULK_ASSIGN_SUMMARY_TEMPLATE.format(" in nguon_giao
     # R13 (owner 26-11): lô phân công dùng chữ "phân công", không còn "giao".
     assert "Đã giao" not in nguon_giao and "giao" not in asv.BULK_ASSIGN_SUMMARY_TEMPLATE
+
+
+# ═══════════════ G12 (kiểm ngược 27-11) — lô: hồ sơ KHÔNG được xem ≡ hồ sơ KHÔNG có (IDOR, không lộ tồn tại) ═══════════════
+#: Tên đơn vị của hồ sơ bị giấu (``tests.fixtures.hoi_dong_seed.danh_muc`` — ``d["u2"]``) — gõ TAY, không được lọt vào thân.
+TEN_DON_VI_AN = "Đơn vị giả 2"
+
+
+async def test_g12_lo_quan_ly_ho_so_don_vi_khac_giong_het_ho_so_khong_co(client, hs, tk):  # noqa: F811
+    """Quản lý đơn vị u1 chạy lô Phê duyệt VÀ lô Từ chối trên (hồ sơ ``don_vi_khac`` của đơn vị u2 — "Đã nộp", phiên bản đúng) +
+    (một id không tồn tại, CÙNG phiên bản gửi lên) ⇒ hai mục lỗi GIỐNG HỆT nhau: cùng câu "Không tìm thấy hồ sơ", không lộ trạng
+    thái / phiên bản / đơn vị của hồ sơ bị giấu ở bất cứ đâu trong thân; hồ sơ bị giấu không bị ghi gì."""
+    ql = await tk("ql_u1")
+    an = hs["don_vi_khac"][1]
+    await _nop(an)
+    trang_thai, phien_ban = await _ban(an)
+    assert trang_thai == "submitted", "tiền đề: hồ sơ bị giấu duyệt / từ chối được nếu người gọi được xem"
+    truoc = await qd._q("SELECT status, version, updated_at FROM admission_profile WHERE id = :p", p=an)
+    khong_co = int(await qd._q1("SELECT COALESCE(MAX(id), 0) + 100000 FROM admission_profile"))
+    muc = [{"profile_id": an, "version": phien_ban}, {"profile_id": khong_co, "version": phien_ban}]
+    for duong, than in (
+        ("/bulk/approve", {"items": muc}),
+        ("/bulk/reject", {"items": muc, "reason": "GIA lý do từ chối kiểm IDOR G12"}),
+    ):
+        r = await client.post(A + duong, json=than, headers=ql)
+        assert r.status_code == 200, (duong, r.text)
+        kq = r.json()
+        assert (kq["success_count"], kq["failed_count"]) == (0, 2), (duong, kq)
+        assert sorted(kq["failed_ids"]) == sorted([an, khong_co]), (duong, kq)
+        assert {m["profile_id"]: m["reason"] for m in kq["failed_items"]} == {
+            an: "Không tìm thấy hồ sơ",
+            khong_co: "Không tìm thấy hồ sơ",
+        }, (duong, kq)
+        assert kq["errors"] == {str(an): "Không tìm thấy hồ sơ", str(khong_co): "Không tìm thấy hồ sơ"}, (duong, kq)
+        # Hai mục chỉ khác nhau ở id: bỏ id đi thì y hệt.
+        assert [{k: v for k, v in m.items() if k != "profile_id"} for m in kq["failed_items"]] == [
+            {"reason": "Không tìm thấy hồ sơ"}
+        ] * 2, (duong, kq)
+        for lo in ("submitted", TEN_DON_VI_AN):
+            assert lo not in r.text, (duong, lo, r.text)
+    assert await qd._q("SELECT status, version, updated_at FROM admission_profile WHERE id = :p", p=an) == truoc
