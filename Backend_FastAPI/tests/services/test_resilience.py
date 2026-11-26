@@ -490,6 +490,7 @@ async def test_e2_mat_redis_tren_duong_request_tra_503_tieng_viet_kem_cors(loi):
 
     res = await _goi_thu(_app_thu_loi(loi))
     assert res.status_code == 503, res.text
+    assert RedisStateUnavailable.detail == "Hệ thống đang tạm gián đoạn. Vui lòng thử lại sau ít phút."  # R2 6 — owner duyệt
     assert res.json() == {"detail": RedisStateUnavailable.detail, "error_code": "SERVICE_UNAVAILABLE"}
     assert res.headers.get("access-control-allow-origin") == _NGUON_THU
     assert res.headers.get("retry-after") == "60"
