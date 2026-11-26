@@ -45,16 +45,16 @@ describe("5.4 — có hồ sơ hỏng: danh sách hồ sơ + lý do", () => {
         "và 2 hồ sơ khác",
       ].join("\n"),
     )
-    expect(bulkFailedDescription("giao", items.slice(0, 5))).not.toContain("hồ sơ khác")
-    expect(bulkFailedDescription("giao", [])).toBeUndefined()
+    expect(bulkFailedDescription("phân công", items.slice(0, 5))).not.toContain("hồ sơ khác")
+    expect(bulkFailedDescription("phân công", [])).toBeUndefined()
   })
 })
 
 describe("5.5 — không hồ sơ nào được", () => {
-  it.each<["phê duyệt" | "từ chối" | "giao", string]>([
+  it.each<["phê duyệt" | "từ chối" | "phân công", string]>([
     ["phê duyệt", "Không thể phê duyệt hồ sơ nào"],
     ["từ chối", "Không thể từ chối hồ sơ nào"],
-    ["giao", "Không thể giao hồ sơ nào"],
+    ["phân công", "Không thể phân công hồ sơ nào"],
   ])("%s ⇒ tiêu đề %j + cùng danh sách 5.4 (KHÔNG câu tóm tắt máy chủ)", (verb, title) => {
     const r = ketQua({
       success_count: 0,
@@ -71,6 +71,23 @@ describe("5.5 — không hồ sơ nào được", () => {
       title,
       description: `2 hồ sơ chưa ${verb} được:\nHồ sơ #12: ${LY_DO_NGANH_DONG}\nHồ sơ #13: Không tìm thấy hồ sơ`,
     })
+  })
+})
+
+describe("R13 (owner 26-11) — lô giao hồ sơ dùng chữ 'phân công'", () => {
+  it("dòng đầu '{n} hồ sơ chưa phân công được:'; dòng hồ sơ / 'và {k} hồ sơ khác' không đổi", () => {
+    const items = [1, 2, 3, 4, 5, 6].map((id) => ({ profile_id: id, reason: "Không tìm thấy hồ sơ" }))
+    const d = bulkFailedDescription("phân công", items)
+    expect(d?.split("\n")).toEqual([
+      "6 hồ sơ chưa phân công được:",
+      "Hồ sơ #1: Không tìm thấy hồ sơ",
+      "Hồ sơ #2: Không tìm thấy hồ sơ",
+      "Hồ sơ #3: Không tìm thấy hồ sơ",
+      "Hồ sơ #4: Không tìm thấy hồ sơ",
+      "Hồ sơ #5: Không tìm thấy hồ sơ",
+      "và 1 hồ sơ khác",
+    ])
+    expect(d).not.toContain("giao")
   })
 })
 

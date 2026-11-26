@@ -1,7 +1,7 @@
 /**
  * Bảng câu chữ 5.4 / 5.5 — chỗ nối: ba hook lô (`useBulkApproveAdmissions` / `useBulkRejectAdmissions` / `useBulkAssignAdmissions`)
  * đọc `failed_items` của máy chủ giả (MSW) qua schema rồi hiện danh sách hồ sơ lỗi kèm lý do. Chỉ giả `sonner`.
- * Biến thể phá: hook còn dùng câu cũ "{n} hồ sơ thất bại" ⇒ ĐỎ.
+ * Biến thể phá: hook còn dùng câu cũ "{n} hồ sơ thất bại" ⇒ ĐỎ; lô phân công dùng động từ "giao" ⇒ ca phân công ĐỎ.
  */
 import type { ReactNode } from "react"
 import { QueryClientProvider } from "@tanstack/react-query"
@@ -70,15 +70,17 @@ describe("ba hook lô — liệt kê hồ sơ lỗi kèm lý do (5.4 / 5.5)", ()
     })
   })
 
-  it("Giao không hồ sơ nào ⇒ 'Không thể giao hồ sơ nào' + '1 hồ sơ chưa giao được:'", async () => {
-    server.use(http.post(`${API}/api/admissions/bulk/assign`, () => HttpResponse.json(than(0, "Đã giao 0/1 hồ sơ cho cán bộ"))))
+  it("Phân công không hồ sơ nào (R13) ⇒ 'Không thể phân công hồ sơ nào' + '1 hồ sơ chưa phân công được:'", async () => {
+    server.use(
+      http.post(`${API}/api/admissions/bulk/assign`, () => HttpResponse.json(than(0, "Đã phân công 0/1 hồ sơ cho cán bộ"))),
+    )
     const { result } = renderHook(() => useBulkAssignAdmissions(), { wrapper })
     act(() => {
       result.current.mutate({ profile_ids: [12], officer_id: 5 })
     })
     await waitFor(() => expect(toast.error).toHaveBeenCalled())
-    expect(toast.error).toHaveBeenCalledWith("Không thể giao hồ sơ nào", {
-      description: `1 hồ sơ chưa giao được:\nHồ sơ #12: ${LY_DO}`,
+    expect(toast.error).toHaveBeenCalledWith("Không thể phân công hồ sơ nào", {
+      description: `1 hồ sơ chưa phân công được:\nHồ sơ #12: ${LY_DO}`,
     })
   })
 })

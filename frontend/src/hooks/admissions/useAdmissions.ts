@@ -876,7 +876,7 @@ export function useBulkAssignAdmissions() {
       admissionsApi.bulkAssignAdmissions(data),
     onSuccess: (result) => {
       // Bảng câu chữ 5.4 / 5.5: liệt kê hồ sơ lỗi kèm lý do máy chủ (`failed_items`).
-      const shown = describeBulkResult(result, "giao", `Đã phân công ${result.success_count} hồ sơ`)
+      const shown = describeBulkResult(result, "phân công", `Đã phân công ${result.success_count} hồ sơ`)
       if (shown.kind === "success") toast.success(shown.title, { description: shown.description })
       else toast.error(shown.title, { description: shown.description })
       queryClient.invalidateQueries({ queryKey: admissionsKeys.lists() })

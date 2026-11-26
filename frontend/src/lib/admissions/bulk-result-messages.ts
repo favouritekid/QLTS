@@ -1,14 +1,15 @@
 /**
  * Câu thông báo kết quả lô Phê duyệt / Từ chối / Giao hồ sơ — bảng câu chữ 5.4 / 5.5 (owner duyệt nguyên bảng 26-11, R2):
  *   "{n} hồ sơ chưa {động từ} được:" rồi mỗi hồ sơ một dòng "Hồ sơ #{mã}: {lý do}", tối đa 5 dòng, còn lại "và {k} hồ sơ khác";
- *   không hồ sơ nào được ⇒ tiêu đề "Không thể {động từ} hồ sơ nào" + CÙNG danh sách.
+ *   không hồ sơ nào được ⇒ tiêu đề "Không thể {động từ} hồ sơ nào" + CÙNG danh sách. Động từ: "phê duyệt" / "từ chối" /
+ *   "phân công" (R13, owner 26-11 — lô giao hồ sơ dùng "phân công", thay "giao" của bảng 5.4).
  * Lý do = ĐÚNG câu máy chủ (`failed_items[].reason`, cùng câu nút thao tác từng hồ sơ) — giao diện không viết lại.
  * Nhiều dòng dùng "\n" — Toaster đã đặt `whitespace-pre-line` cho phần mô tả (`app/providers.tsx`).
  */
 import type { BulkActionResponse, BulkFailedItem } from "@/lib/zod/admissions"
 
-/** Động từ của ba lô (bảng 5.4: "thay chữ 'phê duyệt' bằng 'từ chối' / 'giao'"). */
-export type BulkActionVerb = "phê duyệt" | "từ chối" | "giao"
+/** Động từ của ba lô (bảng 5.4; R13 owner 26-11: lô giao hồ sơ dùng chữ "phân công" ở MỌI chỗ). */
+export type BulkActionVerb = "phê duyệt" | "từ chối" | "phân công"
 
 /** Bảng 5.4: hiện tối đa 5 dòng. */
 export const BULK_MAX_FAILED_LINES = 5
