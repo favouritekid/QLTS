@@ -393,3 +393,71 @@ async def test_e6_admin_thu_hoi_tay_luu_ly_do_tren_dong_quyen_va_tra_ve(
     r = await client.get(f"{CROSS}/grants", headers=h, params={"grantee_user_id": can_bo_cheo["id"]})
     assert r.status_code == 200, r.text
     assert [x["revoke_reason"] for x in r.json() if x["id"] == g] == ["Hết đợt hỗ trợ đơn vị"], r.text
+
+
+# ---------------------------------------------------------------------------------------------------- R14 (owner 26-11)
+#: Tên gõ TAY (khuôn S3/S7). Người xem (Admin) cũng là người cấp / thu hồi ở đây — tên ĐẶT riêng cho từng người.
+TEN_CAN_BO_R14 = "Cán Bộ Giả R14"
+TEN_ADMIN_R14 = "Quản Trị Giả R14"
+TEN_DON_VI_R14 = "Đơn vị giả R14"
+
+
+async def test_r14_danh_sach_quyen_tra_ho_ten_va_ten_don_vi_ke_ca_don_vi_ngung(
+    client, admin_user_in_db, can_bo_cheo, lo_config, lo_routers
+):
+    """Danh sách + phản hồi thu hồi trả họ tên người được cấp / người cấp / người thu hồi và tên đơn vị (khuôn S3/S7); đơn vị đã
+    ngừng hoạt động vẫn trả tên, không nhãn; không lộ tên đăng nhập / email."""
+    u = lo_config["unit_id"]
+    await sql("UPDATE organization_unit SET name = :t WHERE id = :u", t=TEN_DON_VI_R14, u=u)
+    await sql('UPDATE "user" SET full_name = :t WHERE id = :i', t=TEN_CAN_BO_R14, i=can_bo_cheo["id"])
+    await sql('UPDATE "user" SET full_name = :t WHERE id = :i', t=TEN_ADMIN_R14, i=admin_user_in_db["id"])
+    g = await cap(client, admin_user_in_db, can_bo_cheo["id"], u, verify=True)
+    h = await dn(client, admin_user_in_db)
+    r = await client.post(f"{CROSS}/grants/{g}/revoke", headers=h, json={"reason": "Thu hồi R14"})
+    assert r.status_code == 200, r.text
+    assert (r.json()["grantee_full_name"], r.json()["revoked_by_full_name"], r.json()["unit_name"]) == (
+        TEN_CAN_BO_R14, TEN_ADMIN_R14, TEN_DON_VI_R14,
+    ), r.text
+    await sql("UPDATE organization_unit SET is_active = false WHERE id = :u", u=u)
+    r = await client.get(f"{CROSS}/grants", headers=h, params={"grantee_user_id": can_bo_cheo["id"]})
+    assert r.status_code == 200, r.text
+    (x,) = [q for q in r.json() if q["id"] == g]
+    assert (x["grantee_full_name"], x["granted_by_full_name"], x["revoked_by_full_name"], x["unit_name"]) == (
+        TEN_CAN_BO_R14, TEN_ADMIN_R14, TEN_ADMIN_R14, TEN_DON_VI_R14,
+    ), x
+    assert can_bo_cheo["username"] not in r.text and can_bo_cheo["email"] not in r.text, r.text
+
+
+async def test_r14_chua_khai_ho_ten_hoac_chua_thu_hoi_thi_null(client, admin_user_in_db, can_bo_cheo, lo_config, lo_routers):
+    """Người được cấp chưa khai họ tên ⇒ ``grantee_full_name`` null (không thay bằng tên đăng nhập — giao diện hiện "Người dùng
+    #id"); quyền chưa thu hồi ⇒ ``revoked_by_full_name`` null."""
+    await sql('UPDATE "user" SET full_name = NULL WHERE id = :i', i=can_bo_cheo["id"])
+    g = await cap(client, admin_user_in_db, can_bo_cheo["id"], lo_config["unit_id"], verify=True)
+    h = await dn(client, admin_user_in_db)
+    r = await client.get(f"{CROSS}/grants", headers=h, params={"grantee_user_id": can_bo_cheo["id"]})
+    assert r.status_code == 200, r.text
+    (x,) = [q for q in r.json() if q["id"] == g]
+    assert (x["grantee_full_name"], x["revoked_by_full_name"]) == (None, None), x
+    assert x["unit_name"] == await mot("SELECT name FROM organization_unit WHERE id = :u", u=lo_config["unit_id"]), x
+
+
+async def test_r14_danh_sach_doc_ten_mot_lan_khong_n_cong_1(
+    client, admin_user_in_db, can_bo_cheo, seed_other_unit, lo_config, lo_routers, monkeypatch
+):
+    """Không N+1: bảng họ tên đọc ĐÚNG MỘT lần cho cả danh sách (``read_user_full_names`` — một nguồn S3) dù có nhiều quyền."""
+    from app.repositories import admission_review_repository as review_repo
+
+    for _ in range(3):
+        await cap(client, admin_user_in_db, can_bo_cheo["id"], lo_config["unit_id"], verify=True)
+    goc = review_repo.read_user_full_names
+    lan_goi = []
+
+    async def _dem(db, ids):
+        lan_goi.append(sorted({i for i in ids if i is not None}))
+        return await goc(db, ids)
+
+    monkeypatch.setattr(review_repo, "read_user_full_names", _dem)
+    h = await dn(client, admin_user_in_db)
+    r = await client.get(f"{CROSS}/grants", headers=h, params={"grantee_user_id": can_bo_cheo["id"]})
+    assert r.status_code == 200 and len(r.json()) >= 3, r.text
+    assert len(lan_goi) == 1, lan_goi
