@@ -2864,8 +2864,44 @@ class PreviewPriorityKvResponse(BaseModel):
     priority_catalog_warning: Optional[Dict[str, str]] = None
     # C8 — thiếu hàng mức ĐANG MỞ cho năm tuyển sinh (owner Q10-kèm): điểm của bên thiếu = None, kèm một mục / bảng.
     priority_rate_warnings: List[PriorityRateWarning] = Field(default_factory=list)
+    # E3 (bug P8, 26-11) — KV ấn định tay. ``manual_override`` có ⇔ ấn định còn hiệu lực (xuất xứ chứng minh được — cùng luật
+    # với lúc đóng băng); khi ấy ``kv_resolved`` = KV đã ấn định, ``rule_applied='manual_override'``, ``area_bonus`` = điểm
+    # KV ấy. ``manual_override_refused_reason`` có ⇔ hồ sơ khai ấn định tay nhưng KHÔNG công nhận (``kv_resolved=None``,
+    # ``rule_applied='manual_override_unverified'``, ``requires_manual_override=True``) — mã, vd ``stale_inputs``,
+    # ``no_audit_row``. Cả hai ``None`` ⇔ không phải nhánh ấn định tay.
+    manual_override: Optional["PreviewManualOverride"] = None
+    manual_override_refused_reason: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class PreviewManualOverride(BaseModel):
+    """Dấu vết của KV ấn định tay còn hiệu lực (``priority_service.decide_manual_override_provenance`` → ``evidence``)."""
+
+    kv_resolved: str
+    by_user_id: int
+    by_name: Optional[str] = None
+    at: Optional[str] = None
+    reason: str
+    audit_id: int
+    actor_role: Optional[str] = None
+    evidence_file_id: Optional[int] = None
+
+    @classmethod
+    def from_evidence(cls, evidence: Dict[str, Any]) -> "PreviewManualOverride":
+        return cls(
+            kv_resolved=evidence["kv_resolved"],
+            by_user_id=evidence["manual_override_by"],
+            by_name=evidence.get("manual_override_by_name"),
+            at=evidence.get("manual_override_at"),
+            reason=evidence["manual_override_reason"],
+            audit_id=evidence["manual_override_audit_id"],
+            actor_role=evidence.get("manual_override_actor_role"),
+            evidence_file_id=evidence.get("evidence_file_id"),
+        )
+
+
+PreviewPriorityKvResponse.model_rebuild()
 
 
 class PriorityObjectCatalogItem(BaseModel):
