@@ -1810,13 +1810,49 @@ class BulkAssignRequest(BaseModel):
     officer_id: int = Field(..., description="ID of the officer to assign profiles to")
 
 
+#: Lý do dự phòng khi một mục lỗi không có câu trong ``errors`` (không nên xảy ra — mọi nhánh lỗi của ba lô đều ghi câu).
+BULK_FAILED_ITEM_FALLBACK_REASON = "Không xử lý được hồ sơ này."
+
+
+class BulkFailedItem(BaseModel):
+    """Một hồ sơ bị lỗi trong thao tác hàng loạt (E4, diễn tập 26-11)."""
+
+    profile_id: int = Field(..., description="ID hồ sơ bị lỗi (hồ sơ không có / không được xem ⇒ cùng câu 'không tìm thấy')")
+    reason: str = Field(..., description="Câu lý do — ĐÚNG chuỗi ở errors[profile_id]")
+
+
 class BulkActionResponse(BaseModel):
-    """Response schema for bulk actions."""
+    """Response schema for bulk actions (approve / reject / assign).
+
+    E4 (diễn tập 26-11): ``failed_items`` = danh sách CÓ THỨ TỰ ``{profile_id, reason}`` dựng từ ``failed_ids`` + ``errors``
+    (thứ tự xử lý của lô, mỗi hồ sơ một lần) — để giao diện liệt kê hồ sơ lỗi kèm lý do mà không phải đọc khoá chuỗi của
+    ``errors`` (JSON biến khoá số thành chuỗi). Bổ sung, không bỏ trường nào: ``failed_ids`` / ``errors`` giữ nguyên."""
     success_count: int = Field(..., description="Number of successfully processed profiles")
     failed_count: int = Field(..., description="Number of failed profiles")
     failed_ids: List[int] = Field(default_factory=list, description="IDs of profiles that failed")
     errors: Optional[Dict[int, str]] = Field(None, description="Error messages per failed profile ID")
     message: str = Field(..., description="Summary message")
+    failed_items: List[BulkFailedItem] = Field(
+        default_factory=list,
+        description="Hồ sơ lỗi theo thứ tự xử lý: [{profile_id, reason}] — reason = errors[profile_id]",
+    )
+
+    @model_validator(mode="after")
+    def _derive_failed_items(self) -> "BulkActionResponse":
+        """MỘT nguồn cho cả ba lô: dựng ``failed_items`` từ ``failed_ids`` + ``errors`` khi nơi gọi không tự truyền."""
+        if not self.failed_items and self.failed_ids:
+            errors = self.errors or {}
+            seen: set = set()
+            items: List[BulkFailedItem] = []
+            for pid in self.failed_ids:
+                if pid in seen:
+                    continue
+                seen.add(pid)
+                items.append(
+                    BulkFailedItem(profile_id=pid, reason=errors.get(pid) or BULK_FAILED_ITEM_FALLBACK_REASON)
+                )
+            self.failed_items = items
+        return self
 
 
 class AdmissionSubmitRequest(BaseModel):

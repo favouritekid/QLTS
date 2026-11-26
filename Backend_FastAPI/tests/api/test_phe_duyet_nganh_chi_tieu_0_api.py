@@ -523,3 +523,42 @@ async def test_r4_don_mo_lai_nganh_giua_do_va_khoa_duyet_theo_chi_tieu_moi(clien
     )
     assert r.status_code == 200, r.text
     assert (await _ban(pid))[0] == "approved"
+
+
+# ═══════════════════════════════ E4 (diễn tập 26-11) — lô Phê duyệt liệt kê hồ sơ lỗi + lý do ═════════════════════════════
+async def test_e4_lo_liet_ke_ho_so_loi_kem_ly_do_giong_duyet_don(client, hs, ad):  # noqa: F811
+    """Lô ba mục — p ở ngành chỉ tiêu 0, q ở ngành còn chỗ, một id KHÔNG tồn tại ⇒ ``failed_items`` liệt kê ĐÚNG hai hồ sơ lỗi
+    theo thứ tự xử lý (id tăng dần), mỗi mục một câu lý do = ``errors[id]``; câu của p = ĐÚNG câu Phê duyệt ĐƠN trả cho p.
+    Hồ sơ không có ⇒ câu "không tìm thấy" (cùng câu với hồ sơ không được xem — không lộ tồn tại)."""
+    await _dam_bao_sts09()
+    p, o = await _ho_so_nganh(hs, 0)
+    q = hs[SACH[2]][1]
+    off2, ai2 = await _nganh_khac(o["off"])
+    await qd._sql("UPDATE offering_academic_info SET annual_admission_quota = 5 WHERE id = :a", a=ai2)
+    await _nop(q)
+    await _gan_nganh(q, off2)
+    khong_co = int(await qd._q1("SELECT COALESCE(MAX(id), 0) + 100000 FROM admission_profile"))
+    r = await _duyet_lo(
+        client, ad, (p, (await _ban(p))[1], False), (q, (await _ban(q))[1], False), (khong_co, 1, False)
+    )
+    assert r.status_code == 200, r.text
+    kq = r.json()
+    assert kq["success_count"] == 1, kq
+    assert [m["profile_id"] for m in kq["failed_items"]] == sorted([p, khong_co]), kq
+    ly_do = {m["profile_id"]: m["reason"] for m in kq["failed_items"]}
+    assert ly_do == {int(k): v for k, v in kq["errors"].items()}, kq
+    assert ly_do[p] == _cau_mong_doi(False), kq
+    don = await _duyet(client, ad, p, (await _ban(p))[1])
+    assert don.status_code == 400 and don.json()["detail"] == ly_do[p], (don.text, ly_do[p])
+
+
+def test_e4_failed_items_dung_tu_failed_ids_va_errors_moi_ho_so_mot_lan():
+    """``failed_items`` (một nguồn cho ba lô: duyệt / từ chối / phân công) giữ thứ tự ``failed_ids``, mỗi hồ sơ MỘT lần, lý do
+    = ``errors[id]``; JSON giữ ``profile_id`` là SỐ (khác khoá chuỗi của ``errors``)."""
+    from app.schemas import BulkActionResponse
+
+    kq = BulkActionResponse(success_count=0, failed_count=3, failed_ids=[7, 3, 7], errors={7: "a", 3: "b"}, message="x")
+    assert kq.model_dump(mode="json")["failed_items"] == [
+        {"profile_id": 7, "reason": "a"},
+        {"profile_id": 3, "reason": "b"},
+    ]

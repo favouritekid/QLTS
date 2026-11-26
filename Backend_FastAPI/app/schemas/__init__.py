@@ -202,6 +202,7 @@ from .admission import (
     BulkRejectRequest,
     BulkAssignRequest,
     BulkActionResponse,
+    BulkFailedItem,
     # Document upload
     DocumentUploadResponse,
     DocumentRejectRequest,
