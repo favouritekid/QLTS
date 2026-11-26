@@ -113,6 +113,19 @@ def _now_utc() -> datetime:
     return datetime.now(timezone.utc)
 
 
+# R2 nhóm 5 (bảng câu chữ owner duyệt 26-11) — câu của BA lô Phê duyệt / Từ chối / Giao hồ sơ. Câu mục lỗi dịch ở MỨC MỤC LÔ;
+# câu của ``admission_state_machine.validate_transition`` (dùng ở nhiều đường khác, có test riêng) KHÔNG đổi.
+#: Hồ sơ không có HOẶC người gọi không được xem (IDOR) — CÙNG một câu, không lộ hồ sơ có tồn tại.
+BULK_PROFILE_NOT_FOUND = "Không tìm thấy hồ sơ"
+#: Chuyển trạng thái không hợp lệ (thay câu tiếng Anh "Invalid transition: … Allowed transitions from …").
+BULK_INVALID_TRANSITION = "Trạng thái hiện tại của hồ sơ không cho phép thao tác này."
+#: Lỗi ngoài dự kiến — ``{ref}`` là mã tương quan ghi cùng traceback ở nhật ký máy chủ.
+BULK_UNEXPECTED_ERROR_TEMPLATE = "Lỗi không mong đợi (mã tham chiếu: {ref}). Báo quản trị hệ thống."
+BULK_APPROVE_SUMMARY_TEMPLATE = "Đã phê duyệt {n}/{m} hồ sơ"
+BULK_REJECT_SUMMARY_TEMPLATE = "Đã từ chối {n}/{m} hồ sơ"
+BULK_ASSIGN_SUMMARY_TEMPLATE = "Đã giao {n}/{m} hồ sơ cho cán bộ"
+
+
 # ADM-012: Safe domain exceptions whose ``str()`` is user-facing copy.
 # Anything outside this tuple becomes "Unexpected error" + correlation id
 # in bulk-action error maps so internal DB/stack details cannot leak to
@@ -291,7 +304,7 @@ def _safe_bulk_error_message(
 
     - Domain exceptions: pass through their message (already user-facing).
     - Anything else: log full detail server-side with a correlation id and
-      return ``"Unexpected error (ref: <uuid>)"`` so internals do not leak.
+      return :data:`BULK_UNEXPECTED_ERROR_TEMPLATE` (Vietnamese, with the correlation id) so internals do not leak.
 
     The correlation id is logged alongside the original exception so ops
     can pivot from a client report ("ref abc-123") to the full traceback.
@@ -311,7 +324,7 @@ def _safe_bulk_error_message(
         error=str(exc),
         error_type=exc.__class__.__name__,
     )
-    return f"Unexpected error (ref: {correlation_id})"
+    return BULK_UNEXPECTED_ERROR_TEMPLATE.format(ref=correlation_id)
 
 
 def _cancelled_item_message(*, bulk_label: str, profile_id: int, actor_id: Optional[int]) -> str:
@@ -14628,7 +14641,7 @@ async def bulk_approve(
 
                 if not profile:
                     failed_ids.append(profile_id)
-                    errors[profile_id] = "Profile not found"
+                    errors[profile_id] = BULK_PROFILE_NOT_FOUND
                     continue
 
                 # IDOR check
@@ -14637,9 +14650,9 @@ async def bulk_approve(
                 # State machine validation
                 try:
                     validate_transition(profile.status, "approved")
-                except ValueError as e:
+                except ValueError:
                     failed_ids.append(profile_id)
-                    errors[profile_id] = str(e)
+                    errors[profile_id] = BULK_INVALID_TRANSITION
                     continue
 
                 # Optimistic locking
@@ -14826,7 +14839,7 @@ async def bulk_approve(
 
         except ResourceNotFoundError:
             failed_ids.append(profile_id)
-            errors[profile_id] = "Profile not found"
+            errors[profile_id] = BULK_PROFILE_NOT_FOUND
         except Exception as e:
             # F259: savepoint của mục đã lùi (lỗi nổi lên, hoặc bị lớp dưới nuốt rồi lộ ra ở lệnh sau); giao
             # dịch ngoài còn dùng được. Lỗi CSDL gốc (40P01 ⇒ câu "thử lại") lấy từ savepoint nếu có.
@@ -14866,7 +14879,7 @@ async def bulk_approve(
         "failed_count": len(failed_ids),
         "failed_ids": failed_ids,
         "errors": errors if errors else None,
-        "message": f"Approved {success_count} of {len(items)} profiles",
+        "message": BULK_APPROVE_SUMMARY_TEMPLATE.format(n=success_count, m=len(items)),
     }, mega_callback
 
 
@@ -14946,7 +14959,7 @@ async def bulk_reject(
 
                 if not profile:
                     failed_ids.append(profile_id)
-                    errors[profile_id] = "Profile not found"
+                    errors[profile_id] = BULK_PROFILE_NOT_FOUND
                     continue
 
                 # IDOR check
@@ -14955,9 +14968,9 @@ async def bulk_reject(
                 # State machine validation
                 try:
                     validate_transition(profile.status, "rejected")
-                except ValueError as e:
+                except ValueError:
                     failed_ids.append(profile_id)
-                    errors[profile_id] = str(e)
+                    errors[profile_id] = BULK_INVALID_TRANSITION
                     continue
 
                 # Optimistic locking
@@ -15072,7 +15085,7 @@ async def bulk_reject(
 
         except ResourceNotFoundError:
             failed_ids.append(profile_id)
-            errors[profile_id] = "Profile not found"
+            errors[profile_id] = BULK_PROFILE_NOT_FOUND
         except Exception as e:
             # F259: savepoint của mục đã lùi (lỗi nổi lên, hoặc bị lớp dưới nuốt rồi lộ ra ở lệnh sau); giao
             # dịch ngoài còn dùng được. Lỗi CSDL gốc (40P01 ⇒ câu "thử lại") lấy từ savepoint nếu có.
@@ -15112,7 +15125,7 @@ async def bulk_reject(
         "failed_count": len(failed_ids),
         "failed_ids": failed_ids,
         "errors": errors if errors else None,
-        "message": f"Rejected {success_count} of {len(items)} profiles",
+        "message": BULK_REJECT_SUMMARY_TEMPLATE.format(n=success_count, m=len(items)),
     }, mega_callback
 
 
@@ -15227,7 +15240,7 @@ async def bulk_assign(
             lead_locked = (await db.execute(stmt)).scalar_one_or_none()
             if not lead_locked:
                 failed_ids.append(profile_id)
-                errors[profile_id] = "Profile not found"
+                errors[profile_id] = BULK_PROFILE_NOT_FOUND
                 continue
 
             # Step 2: load profile (no lock — assignment doesn't write
@@ -15242,7 +15255,7 @@ async def bulk_assign(
             profile = (await db.execute(profile_stmt)).scalar_one_or_none()
             if not profile:
                 failed_ids.append(profile_id)
-                errors[profile_id] = "Profile not found"
+                errors[profile_id] = BULK_PROFILE_NOT_FOUND
                 continue
             # Pin the locked lead row onto the profile so the audit
             # log + IDOR check below read the freshly-locked state,
@@ -15252,7 +15265,7 @@ async def bulk_assign(
             # IDOR check for non-admin (return "not found" to prevent enumeration)
             if assigner.role != UserRole.ADMIN and profile.lead.unit_id != assigner.unit_id:
                 failed_ids.append(profile_id)
-                errors[profile_id] = "Profile not found"
+                errors[profile_id] = BULK_PROFILE_NOT_FOUND
                 continue
 
             # (b) Invariant lead.unit == officer.unit — áp cho MỌI role kể cả
@@ -15309,5 +15322,5 @@ async def bulk_assign(
         "failed_count": len(failed_ids),
         "failed_ids": failed_ids,
         "errors": errors if errors else None,
-        "message": f"Assigned {success_count} of {len(profile_ids)} profiles to officer",
+        "message": BULK_ASSIGN_SUMMARY_TEMPLATE.format(n=success_count, m=len(profile_ids)),
     }

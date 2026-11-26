@@ -562,3 +562,81 @@ def test_e4_failed_items_dung_tu_failed_ids_va_errors_moi_ho_so_mot_lan():
         {"profile_id": 7, "reason": "a"},
         {"profile_id": 3, "reason": "b"},
     ]
+
+
+# ═══════════════════ R2 nhóm 5 (bảng câu chữ owner duyệt 26-11) — câu tiếng Việt của ba lô ═══════════════════
+#: Câu owner duyệt — gõ TAY (không lấy hằng của dịch vụ).
+CAU_KHONG_TIM_THAY = "Không tìm thấy hồ sơ"
+CAU_SAI_TRANG_THAI = "Trạng thái hiện tại của hồ sơ không cho phép thao tác này."
+
+
+async def _hai_muc_loi(hs):
+    """Hồ sơ ``SACH[1]`` ở trạng thái CUỐI (``enrolled`` — không duyệt / từ chối được) + một id không tồn tại."""
+    sai = hs[SACH[1]][1]
+    await qd._sql("UPDATE admission_profile SET status = 'enrolled' WHERE id = :p", p=sai)
+    khong_co = int(await qd._q1("SELECT COALESCE(MAX(id), 0) + 100000 FROM admission_profile"))
+    return sai, khong_co
+
+
+async def test_r2_lo_phe_duyet_cau_tong_ket_va_ly_do_tieng_viet(client, hs, ad):  # noqa: F811
+    sai, khong_co = await _hai_muc_loi(hs)
+    r = await _duyet_lo(client, ad, (sai, (await _ban(sai))[1], False), (khong_co, 1, False))
+    assert r.status_code == 200, r.text
+    kq = r.json()
+    assert kq["message"] == "Đã phê duyệt 0/2 hồ sơ", kq
+    assert {m["profile_id"]: m["reason"] for m in kq["failed_items"]} == {
+        sai: CAU_SAI_TRANG_THAI,
+        khong_co: CAU_KHONG_TIM_THAY,
+    }, kq
+
+
+async def test_r2_lo_tu_choi_cau_tong_ket_va_ly_do_tieng_viet(client, hs, ad):  # noqa: F811
+    sai, khong_co = await _hai_muc_loi(hs)
+    r = await client.post(
+        A + "/bulk/reject",
+        json={
+            "items": [{"profile_id": sai, "version": (await _ban(sai))[1]}, {"profile_id": khong_co, "version": 1}],
+            "reason": "GIA lý do từ chối hàng loạt R2",
+        },
+        headers=ad,
+    )
+    assert r.status_code == 200, r.text
+    kq = r.json()
+    assert kq["message"] == "Đã từ chối 0/2 hồ sơ", kq
+    assert {m["profile_id"]: m["reason"] for m in kq["failed_items"]} == {
+        sai: CAU_SAI_TRANG_THAI,
+        khong_co: CAU_KHONG_TIM_THAY,
+    }, kq
+
+
+def test_r2_hang_cau_chu_ba_lo_dung_nguyen_van_owner_duyet():
+    """Các câu lô (5.1–5.3 + câu mục lỗi) — nguyên văn; câu giao hồ sơ (5.3) và lỗi ngoài dự kiến chỉ khoá ở đây + test
+    ``test_admission_bulk_error_mapping`` (lô giao cần dựng cán bộ cùng đơn vị — không có trong dữ liệu Hội đồng)."""
+    assert asv.BULK_APPROVE_SUMMARY_TEMPLATE.format(n=1, m=3) == "Đã phê duyệt 1/3 hồ sơ"
+    assert asv.BULK_REJECT_SUMMARY_TEMPLATE.format(n=0, m=2) == "Đã từ chối 0/2 hồ sơ"
+    assert asv.BULK_ASSIGN_SUMMARY_TEMPLATE.format(n=2, m=5) == "Đã giao 2/5 hồ sơ cho cán bộ"
+    assert asv.BULK_PROFILE_NOT_FOUND == CAU_KHONG_TIM_THAY
+    assert asv.BULK_INVALID_TRANSITION == CAU_SAI_TRANG_THAI
+    assert asv.BULK_UNEXPECTED_ERROR_TEMPLATE.format(ref="abc123") == (
+        "Lỗi không mong đợi (mã tham chiếu: abc123). Báo quản trị hệ thống."
+    )
+
+
+def test_r2_ba_lo_khong_con_cau_tieng_anh_va_lo_giao_dung_hang():
+    """Dây nối (AST): thân ba hàm lô không còn chuỗi "Profile not found" / "of … profiles" và không đưa ``str(ValueError)`` của máy
+    trạng thái ra mục lỗi; lô giao dùng hằng câu tổng kết."""
+    import ast
+    import inspect
+    import textwrap
+
+    for ten in ("bulk_approve", "bulk_reject", "bulk_assign"):
+        cay = ast.parse(textwrap.dedent(inspect.getsource(getattr(asv, ten))))
+        chuoi = [n.value for n in ast.walk(cay) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+        assert not [c for c in chuoi if "Profile not found" in c], ten
+        # Câu tổng kết cũ là f-chuỗi "Approved {n} of {m} profiles" — không còn f-chuỗi nào mang chữ " profiles".
+        f_chuoi = [ast.unparse(n) for n in ast.walk(cay) if isinstance(n, ast.JoinedStr)]
+        assert not [f for f in f_chuoi if " profiles" in f], (ten, f_chuoi)
+        ten_dung = {n.id for n in ast.walk(cay) if isinstance(n, ast.Name)}
+        assert "BULK_PROFILE_NOT_FOUND" in ten_dung, ten
+    nguon_giao = inspect.getsource(asv.bulk_assign)
+    assert "BULK_ASSIGN_SUMMARY_TEMPLATE.format(" in nguon_giao

@@ -61,8 +61,12 @@ def test_generic_exception_is_hidden_behind_correlation_id():
         actor_id=99,
     )
 
-    assert msg.startswith("Unexpected error"), msg
-    assert "ref:" in msg, msg
+    # R2 nhóm 5 (owner 26-11): câu tiếng Việt nguyên văn, mã tham chiếu 12 ký tự hex ở giữa.
+    import re
+
+    assert re.fullmatch(
+        r"Lỗi không mong đợi \(mã tham chiếu: [0-9a-f]{12}\)\. Báo quản trị hệ thống\.", msg
+    ), msg
     # SQL/library detail must not appear in the user-facing copy.
     assert "psycopg2" not in msg
     assert "UniqueViolation" not in msg
