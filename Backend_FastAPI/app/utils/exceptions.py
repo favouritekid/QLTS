@@ -685,6 +685,33 @@ class AccessStateUnavailable(AuthStateUnavailable):
     """
 
 
+class RedisStateUnavailable(ServiceUnavailableError):
+    """A request needed Redis and Redis did not answer, and no narrower contract caught it (HTTP 503) — E2, owner 26-11.
+
+    Built ONLY by the global handler (``app/middleware/exception_handlers.py``) for a Redis outage signal
+    (``redis`` ``ConnectionError`` / ``TimeoutError``, an OPEN ``redis_breaker``, ``RedisUnavailableError``) that
+    escaped every caller. Before, such an exception reached the catch-all ``Exception`` handler, which Starlette
+    runs OUTSIDE every middleware ⇒ a 500 with NO CORS header (the browser then reports "CORS
+    MissingAllowOriginHeader" instead of the error). A class handler runs inside ``ExceptionMiddleware`` ⇒ the
+    response passes back through ``CORSMiddleware``.
+
+    The request is REFUSED (fail-closed), never let through. It is NOT ``AuthStateUnavailable``: the frontend retries
+    that code as "nothing was written" (``/auth/refresh``), which nothing proves here. Callers that own a contract
+    keep raising their own class (``AccessStateUnavailable``, ``RefreshStateUnavailable``, …).
+
+    ``error_code`` is deliberately the INHERITED ``SERVICE_UNAVAILABLE``: the frontend already shows the ``detail`` of
+    that code (``USER_FACING_UNAVAILABLE_ERROR_CODES``) and nothing in the client branches on "Redis" specifically.
+    Operators tell it apart by the log line (exception class name) of ``redis_outage_exception_handler``.
+    """
+
+    detail = "Hệ thống đang tạm gián đoạn. Vui lòng thử lại sau ít phút."
+    retry_after_seconds: int = 60
+
+    @property
+    def headers(self) -> Dict[str, str]:
+        return {"Retry-After": str(self.retry_after_seconds)}
+
+
 # ============================================================================
 # SERVICE LAYER EXCEPTIONS (500)
 # ============================================================================

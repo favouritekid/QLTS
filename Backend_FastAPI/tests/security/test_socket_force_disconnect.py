@@ -15,10 +15,18 @@ Covers the invariants hardened during review:
 
 These are pure unit tests with mocked Redis / Socket.IO — no live app needed.
 """
+import ast
+import asyncio
+import contextlib
 import json
+import threading
+import time
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import redis.exceptions as redis_exc
+import socketio
 
 from app import socket_manager as sm
 
@@ -401,3 +409,262 @@ async def test_strict_sessions_one_worker_missing_ack_raises():
             patch.object(sm.asyncio, "sleep", AsyncMock()):
         with pytest.raises(TimeoutError):
             await sm.force_disconnect_sessions_strict([(42, "j")], timeout=0.3)
+
+
+
+# --------------------------------------------------------------------------- #
+# E2 (owner 26-11): Redis chết ⇒ worker HẠ CẤP Socket.IO (fail-closed), KHÔNG thoát tiến trình
+# --------------------------------------------------------------------------- #
+@pytest.fixture(autouse=True)
+def _cong_ve_mac_dinh():
+    """Cổng cưỡng chế là biến MODULE: mỗi ca bắt đầu và kết thúc ở trạng thái mặc định (không vòng lặp, chưa sẵn sàng,
+    heartbeat KHÔNG tạm dừng) — để ca heartbeat cũ (không có vòng lặp ⇒ thoát) không phụ thuộc ca chạy trước."""
+    sm._socket_gate.reset()
+    yield
+    sm._socket_gate.reset()
+
+
+class _RedisGia:
+    """Redis giả cho E2: ``song`` = Redis có trả lời không; pubsub chặn ở ``listen`` tới khi ``mat_ket_noi`` được đặt."""
+
+    def __init__(self, song=True):
+        self.song = song
+        self.mat_ket_noi = asyncio.Event()
+        self.thu_tu = []
+
+    def _kiem(self, buoc):
+        self.thu_tu.append(buoc)
+        if not self.song:
+            raise redis_exc.ConnectionError("Redis giả: không kết nối được")
+
+    def pubsub(self):
+        return _PubsubGia(self)
+
+    async def set(self, *a, **k):
+        self._kiem("set")
+        return True
+
+    async def sadd(self, *a):
+        self._kiem("sadd")
+        return 1
+
+
+class _PubsubGia:
+    def __init__(self, r):
+        self.r = r
+
+    async def subscribe(self, kenh):
+        self.r._kiem("subscribe")
+
+    async def listen(self):
+        await self.r.mat_ket_noi.wait()
+        raise redis_exc.ConnectionError("Redis giả: mất kết nối")
+        yield  # pragma: no cover — biến hàm thành async generator
+
+    async def unsubscribe(self, kenh):
+        return None
+
+    async def aclose(self):
+        return None
+
+
+async def _cho(dieu_kien, han=3.0):
+    vong = asyncio.get_running_loop()
+    het = vong.time() + han
+    while not dieu_kien():
+        assert vong.time() < het, "hết giờ chờ điều kiện"
+        await asyncio.sleep(0.01)
+
+
+def _sio_gia(sids=("sA", "sB")):
+    fake = MagicMock()
+    fake.manager.get_participants.return_value = [(sid, "e-" + sid) for sid in sids]
+    fake.disconnect = AsyncMock()
+    return fake
+
+
+async def _huy(task):
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+
+
+@pytest.mark.asyncio
+async def test_e2_khoi_dong_khi_redis_chet_khong_nem_va_tu_noi_lai(monkeypatch):
+    """Redis không kết nối được lúc khởi động ⇒ ``start_socket_enforcement`` KHÔNG ném (trước: lifespan đổ ⇒ Gunicorn dừng
+    ⇒ 502 mọi trang); cổng đóng, heartbeat tạm dừng; Redis sống lại ⇒ tự đăng ký lại và mở cổng."""
+    monkeypatch.setattr(sm, "_RESUBSCRIBE_MIN_S", 0.01)
+    monkeypatch.setattr(sm, "_RESUBSCRIBE_MAX_S", 0.02)
+    r = _RedisGia(song=False)
+    with patch.object(sm, "redis_client", r), patch.object(sm, "_worker_id", None), \
+            patch.object(sm, "start_heartbeat_thread", MagicMock()) as luong_hb, \
+            patch.object(sm, "load_rate_limit_script", AsyncMock()):
+        task = await sm.start_socket_enforcement()
+        try:
+            assert not sm.socket_enforcement_ready()
+            assert sm._socket_gate.heartbeat_state()[0] is True, "heartbeat phải tạm dừng khi chưa bắt tay xong"
+            luong_hb.assert_called_once()
+            await asyncio.sleep(0.05)
+            assert not task.done() and not sm.socket_enforcement_ready()
+            r.song = True
+            await _cho(sm.socket_enforcement_ready)
+            assert sm._socket_gate.heartbeat_state()[0] is False
+        finally:
+            await _huy(task)
+
+
+@pytest.mark.asyncio
+async def test_e2_bat_tay_subscribe_truoc_roi_moi_dang_ky_worker():
+    """Bất biến cũ giữ nguyên: SUBSCRIBE xong mới ghi heartbeat + vào tập worker, rồi mới mở cổng."""
+    r = _RedisGia(song=True)
+    with patch.object(sm, "redis_client", r), patch.object(sm, "_worker_id", None), \
+            patch.object(sm, "load_rate_limit_script", AsyncMock()):
+        pubsub = await sm._handshake(first=True)
+    assert pubsub is not None and sm.socket_enforcement_ready()
+    assert r.thu_tu == ["subscribe", "set", "sadd"], r.thu_tu
+
+
+@pytest.mark.asyncio
+async def test_e2_subscriber_chet_thi_cat_moi_socket_khong_thoat_va_tu_noi_lai(monkeypatch):
+    """Subscriber chết (trước: ``os._exit``) ⇒ cổng đóng, MỌI socket cục bộ bị cắt, tiến trình KHÔNG thoát; Redis sống lại
+    ⇒ subscribe lại và mở cổng."""
+    monkeypatch.setattr(sm, "_RESUBSCRIBE_MIN_S", 0.01)
+    monkeypatch.setattr(sm, "_RESUBSCRIBE_MAX_S", 0.02)
+    r = _RedisGia(song=True)
+    sio_gia = _sio_gia()
+    with patch.object(sm, "redis_client", r), patch.object(sm, "_worker_id", None), \
+            patch.object(sm, "start_heartbeat_thread", MagicMock()), \
+            patch.object(sm, "load_rate_limit_script", AsyncMock()), \
+            patch.object(sm, "sio", sio_gia), patch.object(sm.os, "_exit") as thoat:
+        task = await sm.start_socket_enforcement()
+        try:
+            assert sm.socket_enforcement_ready()
+            r.song = False
+            r.mat_ket_noi.set()
+            await _cho(sm._socket_gate.degraded_confirmed)
+            assert sio_gia.disconnect.await_count == 2
+            assert sm._socket_gate.heartbeat_state()[0] is True
+            thoat.assert_not_called()
+            r.mat_ket_noi = asyncio.Event()
+            r.song = True
+            await _cho(sm.socket_enforcement_ready)
+            assert r.thu_tu.count("subscribe") >= 2
+            thoat.assert_not_called()
+        finally:
+            await _huy(task)
+
+
+@pytest.mark.asyncio
+async def test_e2_cong_dong_thi_connect_bi_tu_choi_truoc_moi_buoc_xac_thuc():
+    """Cổng đóng (subscriber không nghe) ⇒ ``connect`` từ chối NGAY, không xác thực, không đụng Redis."""
+    xac_thuc = AsyncMock()
+    gioi_han = AsyncMock(return_value=True)
+    with patch.object(sm, "_get_user_from_token", xac_thuc), patch.object(sm, "check_rate_limit", gioi_han):
+        with pytest.raises(socketio.exceptions.ConnectionRefusedError) as loi:
+            await sm.connect("sid1", {"REMOTE_ADDR": "unit-test"}, {"token": "tok"})
+    assert sm.SOCKET_DEGRADED_REFUSAL in repr(getattr(loi.value, "error_args", loi.value.args))
+    xac_thuc.assert_not_awaited()
+    gioi_han.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_e2_cong_dong_giua_luc_connect_thi_van_tu_choi():
+    """Cổng đóng TRONG lúc ``connect`` đang xác thực (lượt cắt có thể đã chạy trước khi socket vào phòng) ⇒ từ chối."""
+    cong = sm.SocketEnforcementGate()
+    cong.open(0.0)
+    user = MagicMock(id=5, username="u", role="officer", unit_id=None)
+
+    async def _xac_thuc(token):
+        cong.close()
+        return sm.SocketAuth(user=user, session_id=7)
+
+    sio_gia = MagicMock()
+    sio_gia.save_session = AsyncMock()
+    sio_gia.enter_room = AsyncMock()
+    with patch.object(sm, "_socket_gate", cong), patch.object(sm, "sio", sio_gia), \
+            patch.object(sm, "check_rate_limit", AsyncMock(return_value=True)), \
+            patch.object(sm, "_get_user_from_token", _xac_thuc):
+        with pytest.raises(socketio.exceptions.ConnectionRefusedError) as loi:
+            await sm.connect("sid1", {"REMOTE_ADDR": "unit-test"}, {"token": "tok"})
+    assert sm.SOCKET_DEGRADED_REFUSAL in repr(getattr(loi.value, "error_args", loi.value.args))
+
+
+@pytest.mark.asyncio
+async def test_e2_heartbeat_mat_redis_thi_vong_lap_ha_cap_va_khong_thoat(monkeypatch):
+    """Luồng heartbeat không làm mới được ⇒ xin vòng lặp hạ cấp và CHỜ xác nhận "đã cắt hết socket" ⇒ không thoát; sau đó
+    tạm dừng (không gọi SET nữa) — khoá heartbeat tự hết hạn khi worker không còn socket nào."""
+    monkeypatch.setattr(sm, "_WORKER_HB_REFRESH", 0.01)
+    sm._socket_gate.attach(asyncio.get_running_loop())
+    sm._socket_gate.open(time.monotonic())
+    client = MagicMock()
+    client.set.side_effect = Exception("blackhole")
+    sio_gia = _sio_gia()
+    dung = threading.Event()
+    with patch.object(sm._redis_sync.Redis, "from_url", return_value=client), \
+            patch.object(sm, "sio", sio_gia), patch.object(sm.os, "_exit") as thoat:
+        luong = asyncio.ensure_future(asyncio.to_thread(sm._heartbeat_thread_run, "w1", dung))
+        try:
+            await _cho(sm._socket_gate.degraded_confirmed)
+            await asyncio.sleep(0.05)
+        finally:
+            dung.set()
+            await luong
+    thoat.assert_not_called()
+    assert sio_gia.disconnect.await_count == 2
+    assert client.set.call_count == sm._HB_MAX_FAILS, "hạ cấp xong mà heartbeat vẫn thử SET"
+    assert not sm.socket_enforcement_ready()
+
+
+def test_e2_heartbeat_vong_lap_khong_xac_nhan_kip_thi_van_thoat(monkeypatch):
+    """Vòng lặp kẹt (không chạy yêu cầu hạ cấp) ⇒ hết hạn ``last_ok + TTL - biên`` ⇒ ``os._exit(1)`` như trước E2: không
+    chứng minh được socket đã cắt thì không giữ tiến trình."""
+    monkeypatch.setattr(sm, "_WORKER_HB_TTL", 1.0)
+    monkeypatch.setattr(sm, "_HB_DEGRADE_MARGIN", 0.7)
+    vong_ket = asyncio.new_event_loop()  # KHÔNG chạy ⇒ yêu cầu hạ cấp không bao giờ được xử lý
+    try:
+        sm._socket_gate.attach(vong_ket)
+        sm._socket_gate.open(time.monotonic())
+        client = MagicMock()
+        client.set.side_effect = Exception("blackhole")
+        dung = MagicMock()
+        dung.is_set.return_value = False
+        dung.wait.return_value = None
+        with patch.object(sm._redis_sync.Redis, "from_url", return_value=client), \
+                patch.object(sm.os, "_exit", side_effect=SystemExit) as thoat:
+            with pytest.raises(SystemExit):
+                sm._heartbeat_thread_run("w1", dung)
+        thoat.assert_called_once_with(1)
+    finally:
+        vong_ket.close()
+
+
+@pytest.mark.asyncio
+async def test_e2_cat_socket_qua_han_thi_thoat_tien_trinh(monkeypatch):
+    """Lượt cắt mọi socket quá ``_DEGRADE_CUT_BUDGET`` ⇒ ``os._exit(1)``; cổng vẫn đóng và KHÔNG được xác nhận."""
+    monkeypatch.setattr(sm, "_DEGRADE_CUT_BUDGET", 0.05)
+
+    async def _treo(sid):
+        await asyncio.sleep(10)
+
+    sio_gia = _sio_gia(("sA",))
+    sio_gia.disconnect = AsyncMock(side_effect=_treo)
+    with patch.object(sm, "sio", sio_gia), patch.object(sm.os, "_exit") as thoat:
+        await sm.enter_degraded_mode("thu")
+    thoat.assert_called_once_with(1)
+    assert not sm.socket_enforcement_ready()
+    assert not sm._socket_gate.degraded_confirmed()
+
+
+def test_e2_lifespan_noi_vao_start_socket_enforcement():
+    """Dây nối (CLAUDE.md §10): ``lifespan`` gọi ``start_socket_enforcement`` và KHÔNG còn tự SUBSCRIBE / đăng ký / tiêu thụ
+    (đường cũ ném khi Redis chết ⇒ "Application startup failed")."""
+    cay = ast.parse((Path(sm.__file__).parent / "main.py").read_text(encoding="utf-8"))
+    ham = [n for n in ast.walk(cay) if isinstance(n, ast.AsyncFunctionDef) and n.name == "lifespan"]
+    assert ham, "main.py phải có hàm lifespan"
+    goi = {
+        (n.func.id if isinstance(n.func, ast.Name) else getattr(n.func, "attr", None))
+        for n in ast.walk(ham[0])
+        if isinstance(n, ast.Call)
+    }
+    assert "start_socket_enforcement" in goi
+    assert not goi & {"subscribe_force_disconnect", "register_socket_worker", "consume_force_disconnect"}, goi

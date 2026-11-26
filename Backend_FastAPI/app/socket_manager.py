@@ -5,6 +5,7 @@ import json
 import math
 import os
 import threading
+import time
 import uuid
 from typing import NamedTuple
 
@@ -379,6 +380,16 @@ async def connect(sid, environ, auth):
     async with track_event_latency("connect"):  # ✅ Theo dõi latency
         client_ip = environ.get("REMOTE_ADDR") or "unknown_ip"
 
+        # E2: this worker accepts a socket ONLY while it can enforce a revocation on it (force-disconnect
+        # subscriber listening + registered). Checked FIRST (no Redis needed) and again at the end: a handshake that
+        # was in flight when the gate closed is refused too (the degradation's cut may have run before it joined its
+        # rooms).
+        gate_generation = _socket_gate.ready_generation()
+        if gate_generation is None:
+            log.warning("Socket connect refused: realtime enforcement degraded on this worker", client_ip=client_ip)
+            socket_auth_failures_total.inc()
+            raise socketio.exceptions.ConnectionRefusedError(SOCKET_DEGRADED_REFUSAL)
+
         # === ✅ SECURITY FIX: Read token from httpOnly cookie ===
         cookie_string = environ.get("HTTP_COOKIE", "")
         cookies = parse_cookies(cookie_string)
@@ -451,6 +462,10 @@ async def connect(sid, environ, auth):
                 if "role_admin" not in rooms_joined:
                     rooms_joined.append("role_admin")
 
+            # E2: no ``await`` between this check and the return — the gate cannot close in between.
+            if not _socket_gate.still_ready(gate_generation):
+                raise _SocketGateClosedDuringConnect()
+
             socket_connections_active.inc()
 
             log.info(
@@ -467,12 +482,23 @@ async def connect(sid, environ, auth):
             # Client emits "get_pending_login_notifications" after registering listeners
             # See: @sio.event get_pending_login_notifications() handler below
 
+        except _SocketGateClosedDuringConnect:
+            log.warning(
+                "Socket connect refused: enforcement degraded during the handshake", sid=sid, client_ip=client_ip
+            )
+            socket_auth_failures_total.inc()
+            # Refusal ⇒ python-socketio removes the sid from every room it joined above.
+            raise socketio.exceptions.ConnectionRefusedError(SOCKET_DEGRADED_REFUSAL)
         except Exception as e:
             log.error(
                 "Socket connection failed", error=str(e), sid=sid, client_ip=client_ip
             )
             socket_auth_failures_total.inc()
             raise ConnectionRefusedError("Authentication failed")
+
+
+class _SocketGateClosedDuringConnect(Exception):
+    """Internal: the enforcement gate closed while ``connect`` was running (E2)."""
 
 
 @sio.event
@@ -972,10 +998,38 @@ async def _enforce_user_revocation(user_id: int) -> bool:
 # The heartbeat is refreshed by a DEDICATED THREAD (not a coroutine) so it keeps
 # proving "process alive" even when the event loop stalls — a stalled worker then
 # stays in the required set but cannot ACK → fail-closed. A worker that cannot
-# refresh its heartbeat (Redis unreachable) or whose process dies stops the
-# thread, so a missing heartbeat key (past the TTL grace) provably means the
-# process exited and its sockets are closed. A worker with a live heartbeat that
-# fails to ACK makes offboarding fail-closed (NOT pruned).
+# refresh its heartbeat (Redis unreachable) DEGRADES (E2, below) — or, when it
+# cannot prove the degradation in time, exits — so a missing heartbeat key (past
+# the TTL grace) provably means this worker holds NO socket: every local socket
+# was cut and new connects are refused, or the process is gone. A worker with a
+# live heartbeat that fails to ACK makes offboarding fail-closed (NOT pruned).
+#
+# E2 (owner 26-11, after the Redis-outage rehearsal): a Redis outage no longer
+# exits the worker. Before, the subscriber's death or the heartbeat's third
+# failure called ``os._exit(1)``; Gunicorn's replacement could not SUBSCRIBE in
+# its lifespan ("Application startup failed"), the master halted, and every page
+# was a 502 until Redis returned. Now the HTTP process stays up (requests that
+# need Redis are refused with the 503 family) and only Socket.IO goes down on
+# that worker, fail-closed, until the supervisor re-subscribes:
+#
+# * ``SocketEnforcementGate`` — ``ready`` ⇔ subscribed + registered + heartbeat
+#   running. ``connect`` refuses while not ready and re-checks the generation at
+#   its end (a socket mid-``connect`` when the gate closed is refused too).
+# * ``enter_degraded_mode`` — closes the gate FIRST (sync), pauses the
+#   heartbeat, cuts every local socket within ``_DEGRADE_CUT_BUDGET`` (not done
+#   ⇒ ``os._exit`` as before: sockets that cannot be proven cut are not kept),
+#   then confirms. The worker does NOT remove itself from the set: a late SREM
+#   could land after a re-registration and leave a socket-holding worker out of
+#   the ACK set. Its paused heartbeat simply expires (publishers fail closed on
+#   it until then, then prune it — correct, it holds no socket).
+# * heartbeat thread — after ``_HB_MAX_FAILS`` failures or ``_HB_DEGRADE_AFTER``
+#   s without a refresh it asks the loop to degrade and waits for the
+#   confirmation until ``last_ok + _WORKER_HB_TTL - _HB_DEGRADE_MARGIN``; no
+#   confirmation (loop stalled / no loop) ⇒ ``os._exit`` exactly as before.
+# * ``run_force_disconnect_supervisor`` — replaces the exit-on-death callback:
+#   consume until the subscriber ends or a degrade is signalled, degrade, then
+#   re-subscribe with backoff following the startup handshake (SUBSCRIBE →
+#   register → resume heartbeat → open the gate).
 FORCE_DISCONNECT_CHANNEL = "socket:force_disconnect"
 _WORKERS_SET = "socket:workers"
 _WORKER_HB_PREFIX = "socket:worker_hb:"
@@ -991,15 +1045,145 @@ _ACK_POLL = 0.1          # ack poll interval (s)
 # Unique id for THIS worker process (set by register_socket_worker at startup).
 _worker_id = None
 
-_HB_MAX_FAILS = 3        # consecutive heartbeat-thread refresh failures → os._exit
+_HB_MAX_FAILS = 3        # consecutive heartbeat-thread refresh failures → degrade (or os._exit)
+_HB_DEGRADE_AFTER = 12.0  # s without a successful refresh → degrade (or os._exit), whatever the attempt count
+_HB_DEGRADE_MARGIN = 3.0  # degradation must be confirmed this long BEFORE the heartbeat key may expire
 _hb_thread = None        # heartbeat watchdog thread (independent of event loop)
 _hb_stop = None          # threading.Event used to stop the heartbeat thread
+
+# E2 — degraded Socket.IO instead of a worker exit (see the block above).
+_DEGRADE_CUT_BUDGET = 5.0     # s the cut of every local socket may take; overrun ⇒ os._exit
+_RESUBSCRIBE_TIMEOUT = 5.0    # s one SUBSCRIBE / register attempt may take (a blackholed Redis never answers)
+_RESUBSCRIBE_MIN_S = 1.0      # first back-off between re-subscribe attempts
+_RESUBSCRIBE_MAX_S = 15.0     # back-off ceiling
+#: Reason the server gives a refused handshake while this worker cannot enforce revocations (same style as the
+#: other refusal tokens: a machine-readable English phrase, not UI text).
+SOCKET_DEGRADED_REFUSAL = "Realtime temporarily unavailable"
+
+
+class SocketEnforcementGate:
+    """Whether THIS worker may hold Socket.IO connections — shared by the event loop and the heartbeat thread.
+
+    ``ready`` is True only between a completed handshake (SUBSCRIBE → register → heartbeat resumed) and the next
+    degradation. Every transition to not-ready bumps ``generation`` so a handshake that started while ready can tell,
+    at its end, that the gate closed meanwhile. ``confirmed`` (a ``threading.Event``) is set ⇔ not ready AND every
+    local socket has been cut — what the heartbeat thread waits for before it may let its key expire.
+
+    Module default (no lifespan attached): not ready, heartbeat NOT paused, no loop — so a bare heartbeat thread
+    behaves as before E2 (no loop to confirm a degradation ⇒ it exits)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.confirmed = threading.Event()
+        self.reset()
+
+    def reset(self) -> None:
+        """Back to the module default (lifespan shutdown, tests)."""
+        with self._lock:
+            self._ready = False
+            self._generation = getattr(self, "_generation", 0) + 1
+            self._hb_paused = False
+            self._hb_epoch = getattr(self, "_hb_epoch", 0)
+            self._hb_resume_at = None
+            self.loop = None
+            self.degrade_reason = None
+        self.confirmed.clear()
+        self._degrade_event = None
+        self._transition_lock = None
+
+    def attach(self, loop) -> None:
+        """Lifespan startup: bind to the worker's loop. Not ready, heartbeat paused, no socket yet (confirmed)."""
+        with self._lock:
+            self.loop = loop
+            self._ready = False
+            self._generation += 1
+            self._hb_paused = True
+            self.degrade_reason = None
+        self.confirmed.set()
+        self._degrade_event = asyncio.Event()
+        self._transition_lock = asyncio.Lock()
+
+    # ── loop side ────────────────────────────────────────────────────────────────────────────────────────────────────
+    def transition_lock(self) -> asyncio.Lock:
+        if self._transition_lock is None:
+            self._transition_lock = asyncio.Lock()
+        return self._transition_lock
+
+    def degrade_event(self) -> asyncio.Event:
+        if self._degrade_event is None:
+            self._degrade_event = asyncio.Event()
+        return self._degrade_event
+
+    def ready_generation(self):
+        """The current generation when ready, else ``None``."""
+        with self._lock:
+            return self._generation if self._ready else None
+
+    def still_ready(self, generation) -> bool:
+        with self._lock:
+            return self._ready and self._generation == generation
+
+    def is_ready(self) -> bool:
+        with self._lock:
+            return self._ready
+
+    def degraded_confirmed(self) -> bool:
+        with self._lock:
+            return (not self._ready) and self.confirmed.is_set()
+
+    def close(self) -> None:
+        """Refuse new connects NOW and pause the heartbeat; ``confirmed`` stays clear until the cut is done."""
+        with self._lock:
+            self._ready = False
+            self._generation += 1
+            self._hb_paused = True
+            self.confirmed.clear()
+
+    def confirm_degraded(self) -> None:
+        with self._lock:
+            if not self._ready:
+                self.confirmed.set()
+
+    def open(self, heartbeat_resume_at: float) -> None:
+        """Handshake done: resume the heartbeat from ``heartbeat_resume_at`` (monotonic start of the register SET —
+        a lower bound of when the key was written) and accept connects."""
+        with self._lock:
+            self._hb_epoch += 1
+            self._hb_resume_at = heartbeat_resume_at
+            self._hb_paused = False
+            self.confirmed.clear()
+            self.degrade_reason = None
+            self._ready = True
+        self.degrade_event().clear()
+
+    def signal_degrade(self, reason: str) -> None:
+        """Tell the supervisor to drop its (maybe silently dead) pubsub."""
+        with self._lock:
+            if self.degrade_reason is None:
+                self.degrade_reason = reason
+        self.degrade_event().set()
+
+    # ── thread side ──────────────────────────────────────────────────────────────────────────────────────────────────
+    def heartbeat_state(self):
+        """``(paused, epoch, resume_at)`` for the heartbeat thread."""
+        with self._lock:
+            return self._hb_paused, self._hb_epoch, self._hb_resume_at
+
+
+_socket_gate = SocketEnforcementGate()
+
+
+def socket_enforcement_ready() -> bool:
+    """True ⇔ this worker currently accepts Socket.IO connections (diagnostics, tests)."""
+    return _socket_gate.is_ready()
 
 
 async def register_socket_worker():
     """Register this worker: write heartbeat FIRST, then add to the set (so a
     worker is never in the set without a live heartbeat). Called once at startup
-    AFTER the subscriber is listening; caller treats failure as fatal."""
+    AFTER the subscriber is listening; on failure the caller (E2: ``_handshake``)
+    keeps Socket.IO refused and retries — a recovery re-registers the SAME id
+    (``_register_current_worker``)."""
     global _worker_id
     _worker_id = uuid.uuid4().hex
     await redis_client.set(_WORKER_HB_PREFIX + _worker_id, "1", ex=_WORKER_HB_TTL)
@@ -1026,15 +1210,19 @@ def _heartbeat_thread_run(worker_id, stop_event):
     but cannot ACK → the offboarding request times out and rolls back
     (fail-closed). A coroutine heartbeat could NOT do this: a stalled loop never
     runs it, the key expires, and the worker would be wrongly pruned while its
-    sockets are still alive. If Redis is unreachable for too long, terminate the
-    process so its sockets close (heartbeat-gone then provably == process-gone).
-    Gunicorn's worker `timeout` (120s) > TTL (30s), so without this thread a
-    31–119s stall would silently drop a live worker."""
+    sockets are still alive. If Redis is unreachable for too long, the worker
+    DEGRADES (E2): the loop cuts every local socket and refuses new ones, and
+    this thread pauses — heartbeat-gone then provably == no socket held. When the
+    loop cannot confirm that in time (stalled, or no loop at all), terminate the
+    process exactly as before. Gunicorn's worker `timeout` (120s) > TTL (30s), so
+    without this thread a 31–119s stall would silently drop a live worker."""
     # Finite socket timeouts are REQUIRED: with the default (infinite) timeout a
     # network blackhole makes client.set() hang past the TTL, the key expires and
     # the worker is pruned while its process/sockets are still alive. With a 2s
-    # timeout, 3 consecutive failures trip os._exit well before the 30s TTL
-    # (~3×(2+5)s ≈ 21s), so heartbeat-gone still implies process-gone.
+    # timeout, 3 consecutive failures (or ``_HB_DEGRADE_AFTER`` s without a
+    # refresh, whichever first) trigger the degradation well before the 30s TTL,
+    # and the thread waits for its confirmation only until
+    # ``last_ok + TTL - _HB_DEGRADE_MARGIN``.
     client = _redis_sync.Redis.from_url(
         settings.REDIS_URL,
         decode_responses=True,
@@ -1042,32 +1230,94 @@ def _heartbeat_thread_run(worker_id, stop_event):
         socket_timeout=2,
         retry_on_timeout=False,
     )
+    gate = _socket_gate
     fails = 0
+    last_ok = time.monotonic()  # lower bound of the key's write: the START of the last successful SET
+    seen_epoch = None
     try:
         while not stop_event.is_set():
+            paused, epoch, resume_at = gate.heartbeat_state()
+            if paused:
+                # Degraded (or startup handshake not done): no socket on this worker, nothing to keep alive.
+                fails = 0
+                stop_event.wait(_WORKER_HB_REFRESH)
+                continue
+            if epoch != seen_epoch:
+                seen_epoch = epoch
+                fails = 0
+                if resume_at is not None:
+                    last_ok = resume_at
+            if time.monotonic() - last_ok >= _HB_DEGRADE_AFTER:
+                _heartbeat_degrade_or_exit(worker_id, last_ok, "heartbeat_stale")
+                fails = 0
+                continue
+            started = time.monotonic()
             try:
                 client.set(_WORKER_HB_PREFIX + worker_id, "1", ex=_WORKER_HB_TTL)
                 fails = 0
+                last_ok = started
             except Exception as e:
                 fails += 1
                 log.error(
                     "Heartbeat thread refresh failed",
                     worker_id=worker_id,
                     attempt=fails,
-                    error=str(e),
+                    error_type=type(e).__name__,
                 )
-                if fails >= _HB_MAX_FAILS:
-                    log.critical(
-                        "Heartbeat unrecoverable — exiting worker (Gunicorn restart)",
-                        worker_id=worker_id,
-                    )
-                    os._exit(1)
+                if fails >= _HB_MAX_FAILS or time.monotonic() - last_ok >= _HB_DEGRADE_AFTER:
+                    _heartbeat_degrade_or_exit(worker_id, last_ok, "heartbeat_unrecoverable")
+                    fails = 0
             stop_event.wait(_WORKER_HB_REFRESH)
     finally:
         try:
             client.close()
         except Exception:
             pass
+
+
+def _heartbeat_degrade_or_exit(worker_id, last_ok: float, reason: str) -> None:
+    """Heartbeat thread: get this worker DEGRADED before its key may expire, or exit the process (as before E2)."""
+    deadline = last_ok + _WORKER_HB_TTL - _HB_DEGRADE_MARGIN
+    if _request_degrade_from_thread(reason, deadline - time.monotonic()):
+        log.error(
+            "Heartbeat lost — worker degraded: every local socket cut, connects refused; HTTP keeps serving",
+            worker_id=worker_id,
+            reason=reason,
+            action="socket.worker_degraded_by_heartbeat",
+        )
+        return
+    log.critical(
+        "Heartbeat unrecoverable and degradation not confirmed in time — exiting worker (Gunicorn restart)",
+        worker_id=worker_id,
+        reason=reason,
+    )
+    os._exit(1)
+
+
+def _request_degrade_from_thread(reason: str, timeout: float) -> bool:
+    """Ask the worker's loop to degrade and wait (at most ``timeout`` s) for "every local socket cut".
+
+    False when there is no loop (no lifespan), the loop is closed, or the confirmation does not arrive in time (a
+    stalled loop) — the caller then exits the process."""
+    gate = _socket_gate
+    if gate.degraded_confirmed():
+        return True
+    loop = gate.loop
+    if loop is None or timeout <= 0:
+        return False
+    try:
+        loop.call_soon_threadsafe(_spawn_degrade, reason)
+    except RuntimeError:  # loop closed
+        return False
+    if not gate.confirmed.wait(timeout):
+        return False
+    return gate.degraded_confirmed()
+
+
+def _spawn_degrade(reason: str) -> None:
+    """Runs ON the loop (``call_soon_threadsafe``): start the degradation as a task."""
+    task = asyncio.ensure_future(enter_degraded_mode(reason))
+    task.add_done_callback(_reap)
 
 
 def start_heartbeat_thread():
@@ -1253,8 +1503,9 @@ async def subscribe_force_disconnect():
 
 
 async def consume_force_disconnect(pubsub):
-    """Background consumer loop. Raises/returns on fatal pubsub error → the
-    lifespan supervisor terminates the worker so Gunicorn restarts it."""
+    """Background consumer loop. Raises/returns on fatal pubsub error →
+    ``run_force_disconnect_supervisor`` degrades the worker (E2: Socket.IO
+    refused + every local socket cut) and re-subscribes; the process stays up."""
     log.info("Force-disconnect subscriber listening", worker_id=_worker_id)
     try:
         async for message in pubsub.listen():
@@ -1272,6 +1523,175 @@ async def consume_force_disconnect(pubsub):
             await pubsub.aclose()
         except Exception:
             pass
+
+
+# =====================================================================
+# E2: degraded mode + supervisor (see the block above ``FORCE_DISCONNECT_CHANNEL``)
+# =====================================================================
+
+
+async def enter_degraded_mode(reason: str) -> None:
+    """Stop serving Socket.IO on THIS worker, fail-closed, without exiting the process.
+
+    Order: close the gate (sync — new connects refused from here on) and pause the heartbeat; tell the supervisor to
+    drop its pubsub; cut every local socket within ``_DEGRADE_CUT_BUDGET``; confirm. A cut that cannot be proven
+    done in time ⇒ ``os._exit(1)`` (the pre-E2 behaviour: a socket that cannot be proven cut is not kept). Idempotent:
+    already degraded and confirmed ⇒ only re-signals the supervisor."""
+    gate = _socket_gate
+    async with gate.transition_lock():
+        if gate.degraded_confirmed():
+            gate.signal_degrade(reason)
+            return
+        gate.close()
+        gate.signal_degrade(reason)
+        log.error(
+            "Socket enforcement lost — DEGRADED: refusing Socket.IO connects and cutting every local socket;"
+            " HTTP keeps serving, Redis-backed requests answer 503; re-subscribing automatically",
+            worker_id=_worker_id,
+            reason=reason,
+            action="socket.enforcement_degraded",
+        )
+        try:
+            cut = await _within(_cut_every_local_socket(), _DEGRADE_CUT_BUDGET)
+        except Exception as exc:
+            log.critical(
+                "Degradation could not cut every local socket in time — exiting worker (Gunicorn restart)",
+                worker_id=_worker_id,
+                error_type=type(exc).__name__,
+            )
+            os._exit(1)
+            return  # only reached when os._exit is patched (tests)
+        gate.confirm_degraded()
+        log.error(
+            "Socket enforcement degraded: every local socket cut",
+            worker_id=_worker_id,
+            disconnected=cut,
+            action="socket.enforcement_degraded_cut_done",
+        )
+
+
+async def _register_current_worker() -> float:
+    """Re-register THIS worker (same id) after a degradation: heartbeat FIRST, then the set — as
+    ``register_socket_worker``. Returns the monotonic start of the heartbeat SET (lower bound of the key's write)."""
+    global _worker_id
+    if not _worker_id:
+        _worker_id = uuid.uuid4().hex
+    started = time.monotonic()
+    await redis_client.set(_WORKER_HB_PREFIX + _worker_id, "1", ex=_WORKER_HB_TTL)
+    await redis_client.sadd(_WORKERS_SET, _worker_id)
+    return started
+
+
+async def _close_pubsub_quietly(pubsub) -> None:
+    try:
+        await _within(pubsub.aclose(), 2.0)
+    except Exception:
+        pass
+
+
+async def _handshake(*, first: bool):
+    """SUBSCRIBE → register → open the gate, each step bounded. Returns the listening pubsub, or ``None`` when Redis
+    did not answer (nothing opened). ``first``: the startup handshake uses ``register_socket_worker`` (fresh id, as
+    before E2); a recovery re-registers the same id."""
+    gate = _socket_gate
+    async with gate.transition_lock():
+        pubsub = None
+        try:
+            pubsub = await _within(subscribe_force_disconnect(), _RESUBSCRIBE_TIMEOUT)
+            if first:
+                started = time.monotonic()
+                await _within(register_socket_worker(), _RESUBSCRIBE_TIMEOUT)
+            else:
+                started = await _within(_register_current_worker(), _RESUBSCRIBE_TIMEOUT)
+        except Exception as exc:
+            log.warning(
+                "Force-disconnect subscribe/register failed — Socket.IO stays refused on this worker",
+                worker_id=_worker_id,
+                error_type=type(exc).__name__,
+                action="socket.enforcement_handshake_failed",
+            )
+            if pubsub is not None:
+                await _close_pubsub_quietly(pubsub)
+            return None
+        gate.open(started)
+    if RATE_LIMIT_SCRIPT_SHA is None:
+        await load_rate_limit_script()  # never raises (logs)
+    if not first:
+        log.warning(
+            "Socket enforcement restored: subscribed + registered, Socket.IO connects accepted again",
+            worker_id=_worker_id,
+            action="socket.enforcement_restored",
+        )
+    return pubsub
+
+
+async def _consume_until_lost(pubsub) -> str:
+    """Run the consumer until it ends or a degradation is signalled (heartbeat thread). Returns the reason."""
+    gate = _socket_gate
+    consume = asyncio.ensure_future(consume_force_disconnect(pubsub))
+    signal = asyncio.ensure_future(gate.degrade_event().wait())
+    try:
+        done, _ = await asyncio.wait({consume, signal}, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for task in (consume, signal):
+            if not task.done():
+                task.cancel()
+                task.add_done_callback(_reap)
+    if consume in done:
+        if consume.cancelled():
+            return "subscriber_cancelled"
+        exc = consume.exception()
+        return "subscriber_ended:" + (type(exc).__name__ if exc else "returned")
+    return "requested:" + str(gate.degrade_reason)
+
+
+async def run_force_disconnect_supervisor(pubsub=None):
+    """Per-worker supervisor (E2) — replaces "subscriber died ⇒ os._exit". Never returns; cancelled at shutdown.
+
+    ``pubsub``: the listening pubsub of a successful startup handshake, or ``None`` (Redis down at startup ⇒ start
+    degraded). Loop: consume until lost ⇒ ``enter_degraded_mode`` ⇒ re-handshake with exponential back-off
+    (``_RESUBSCRIBE_MIN_S`` … ``_RESUBSCRIBE_MAX_S``) until Redis answers."""
+    backoff = _RESUBSCRIBE_MIN_S
+    while True:
+        if pubsub is None:
+            pubsub = await _handshake(first=False)
+            if pubsub is None:
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2, _RESUBSCRIBE_MAX_S)
+                continue
+            backoff = _RESUBSCRIBE_MIN_S
+        reason = await _consume_until_lost(pubsub)
+        pubsub = None
+        await enter_degraded_mode(reason)
+
+
+async def start_socket_enforcement() -> asyncio.Task:
+    """Lifespan startup (E2): NEVER raises because Redis is unreachable.
+
+    Attach the gate to this loop, try the readiness handshake once (bounded), start the heartbeat thread, and start
+    the supervisor — which consumes when the handshake succeeded, or keeps re-trying while Socket.IO stays refused.
+    Returns the supervisor task (the lifespan cancels it at shutdown)."""
+    global _worker_id
+    _socket_gate.attach(asyncio.get_running_loop())
+    pubsub = await _handshake(first=True)
+    if not _worker_id:
+        _worker_id = uuid.uuid4().hex  # the heartbeat thread needs an id even when the handshake failed
+    if pubsub is None:
+        log.error(
+            "❌ Redis unreachable at startup — backend starts DEGRADED: Socket.IO refused on this worker,"
+            " Redis-backed requests answer 503; reconnecting automatically",
+            worker_id=_worker_id,
+            action="socket.enforcement_started_degraded",
+        )
+    # Heartbeat runs in a DEDICATED THREAD so it survives event-loop stalls (a stalled worker stays in the ACK set
+    # but can't ACK → fail-closed). Paused until the gate opens.
+    start_heartbeat_thread()
+    return asyncio.create_task(run_force_disconnect_supervisor(pubsub))
+
+
+def stop_socket_enforcement_gate() -> None:
+    """Lifespan shutdown: back to the module default (no loop, not ready)."""
+    _socket_gate.reset()
 
 
 # =====================================================================
@@ -1376,8 +1796,10 @@ async def _within(coro, timeout: float):
 
 async def password_change_watchdog():
     """Per-worker loop (F134/F135), started by the lifespan next to the
-    force-disconnect consumer and supervised the same way: if it ends, the
-    lifespan exits the worker (``os._exit``) and Gunicorn restarts it.
+    force-disconnect supervisor: if it ends, the lifespan exits the worker
+    (``os._exit``) and Gunicorn restarts it. It reads the flags from the DB, not
+    Redis, so a Redis outage does not end it (E2 left this exit unchanged: it
+    fires only when cutting every local socket overran its budget).
 
     BOUND (``_PWD_WATCHDOG_BOUND`` = 120 s): a flag committed at ``t`` gets
     every local socket of that user cut by ``max(t, v) + MAX_STALE +

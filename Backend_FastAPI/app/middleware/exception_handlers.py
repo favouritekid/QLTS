@@ -548,6 +548,30 @@ async def database_error_handler(request: Request, exc: Exception) -> JSONRespon
     raise exc
 
 
+#: Tín hiệu "Redis không trả lời" (E2, owner 26-11) — CÙNG bộ mà ``app.database`` coi là mất Redis
+#: (``REDIS_UNAVAILABLE_EXCEPTIONS`` = ConnectionError/TimeoutError của redis-py + breaker OPEN) cộng
+#: ``RedisUnavailableError`` của các hàm ``*_or_raise``. Một nguồn: đọc thẳng từ ``app.database``.
+def _redis_outage_exception_classes() -> tuple:
+    from app.database import REDIS_UNAVAILABLE_EXCEPTIONS, RedisUnavailableError
+
+    return (*REDIS_UNAVAILABLE_EXCEPTIONS, RedisUnavailableError)
+
+
+async def redis_outage_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    """Redis không trả lời và không lớp nào bắt ⇒ 503 tiếng Việt (``RedisStateUnavailable``, mã ``SERVICE_UNAVAILABLE``) — TỪ CHỐI, không cho qua.
+
+    Đăng ký THEO LỚP (không để rơi xuống handler ``Exception``): Starlette chạy handler ``Exception`` ở
+    ``ServerErrorMiddleware`` — NGOÀI ``CORSMiddleware`` ⇒ phản hồi thiếu header CORS. Handler theo lớp chạy trong
+    ``ExceptionMiddleware`` ⇒ đi ngược qua CORS. Log chỉ TÊN LỚP (thông điệp của redis-py mang địa chỉ máy chủ)."""
+    from app.utils.exceptions import RedisStateUnavailable
+
+    logger.error(
+        f"Redis unavailable on a request path: {type(exc).__name__}",
+        extra={"path": _redact_path(request.url.path), "method": request.method},
+    )
+    return await base_app_exception_handler(request, RedisStateUnavailable())
+
+
 async def generic_exception_handler(request: Request, exc: Exception) -> JSONResponse:
     """
     Catch-all handler for unexpected exceptions.
@@ -649,6 +673,10 @@ def register_exception_handlers(app: FastAPI) -> None:
     from sqlalchemy.exc import DBAPIError
 
     app.add_exception_handler(DBAPIError, database_error_handler)
+
+    # E2: mất Redis ⇒ 503 tiếng Việt CÓ header CORS (theo lớp, trước handler ``Exception``)
+    for redis_outage_cls in _redis_outage_exception_classes():
+        app.add_exception_handler(redis_outage_cls, redis_outage_exception_handler)
 
     # Generic exception handler (last resort)
     app.add_exception_handler(Exception, generic_exception_handler)
