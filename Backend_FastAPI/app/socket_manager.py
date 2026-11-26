@@ -7,7 +7,7 @@ import os
 import threading
 import time
 import uuid
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 import redis as _redis_sync  # sync client for the heartbeat watchdog thread
 import socketio
@@ -1557,7 +1557,8 @@ async def enter_degraded_mode(reason: str) -> None:
             action="socket.enforcement_degraded",
         )
         try:
-            cut = await _within(_cut_every_local_socket(), _DEGRADE_CUT_BUDGET)
+            # R10: ONLY this cut announces the reason (browser reconnects); the 5 s budget + os._exit below still bound it.
+            cut = await _within(_cut_every_local_socket(REALTIME_SUSPENDED_REDIS_PAYLOAD), _DEGRADE_CUT_BUDGET)
         except Exception as exc:
             log.critical(
                 "Degradation could not cut every local socket in time — exiting worker (Gunicorn restart)",
@@ -1760,11 +1761,64 @@ async def _password_change_sweep() -> int:
     return cut
 
 
-async def _cut_every_local_socket() -> int:
-    """Fail-closed: cut EVERY socket of this worker, with no notice (no reason
-    is known). Unbounded by itself — the loop runs it under
-    ``_PWD_WATCHDOG_CUT_BUDGET``."""
+#: R10 (owner 26-11) — FIXED contract with the browser (package C; do not rename): sent ONLY by the Redis-degraded cut
+#: (``enter_degraded_mode``), right before each socket is disconnected, so the browser just reconnects instead of treating
+#: the cut as a revocation (``/session-refresh``, typed forms lost). Revocation cuts (session revoke, offboarding, password
+#: change, the password-change watchdog) NEVER send it — a revoked browser must not read its cut as transient.
+REALTIME_SUSPENDED_EVENT = "realtime_suspended"
+REALTIME_SUSPENDED_REDIS_PAYLOAD = {"reason": "redis_unavailable"}
+#: s the notices of one degraded cut may take, ALL sockets together (they are sent concurrently). Past it, the pending
+#: notices are cancelled and every socket is cut anyway — inside the caller's ``_DEGRADE_CUT_BUDGET``.
+_SUSPEND_NOTICE_BUDGET = 1.0
+
+
+async def _notify_realtime_suspended(sids, payload: dict) -> None:
+    """Best effort: emit :data:`REALTIME_SUSPENDED_EVENT` to each LOCAL socket in ``sids``, concurrently, waiting at most
+    :data:`_SUSPEND_NOTICE_BUDGET` for all of them. Never raises for a failing / slow socket (logged); never waits past the
+    budget (pending emits are cancelled, not awaited).
+
+    ``ignore_queue=True``: a LOCAL emit straight onto that socket's engine.io queue — never through the Redis client
+    manager, which is exactly what is down here."""
+    if not sids:
+        return
+
+    async def _one(sid):
+        await sio.emit(REALTIME_SUSPENDED_EVENT, dict(payload), to=sid, ignore_queue=True)
+
+    tasks = [asyncio.ensure_future(_one(sid)) for sid in sids]
+    done, pending = await asyncio.wait(tasks, timeout=max(0.0, _SUSPEND_NOTICE_BUDGET))
+    for task in pending:
+        task.cancel()
+        task.add_done_callback(_reap)
+    failed = sum(1 for t in done if not t.cancelled() and t.exception() is not None)
+    if pending or failed:
+        log.warning(
+            "realtime_suspended notice not sent to every socket; cutting anyway",
+            sockets=len(sids),
+            timed_out=len(pending),
+            failed=failed,
+            action="socket.realtime_suspended_notice_partial",
+        )
+
+
+async def _cut_every_local_socket(notice: Optional[dict] = None) -> int:
+    """Fail-closed: cut EVERY socket of this worker. Unbounded by itself — callers run it under their budget
+    (``_DEGRADE_CUT_BUDGET`` / ``_PWD_WATCHDOG_CUT_BUDGET``).
+
+    ``notice`` (R10): ``None`` ⇒ no notice (the password-change watchdog: no reason is known, and a security cut must not
+    look transient). The Redis-degraded cut passes :data:`REALTIME_SUSPENDED_REDIS_PAYLOAD`: every socket first gets
+    :data:`REALTIME_SUSPENDED_EVENT` (best effort, :func:`_notify_realtime_suspended`), THEN every socket is disconnected —
+    whatever the notices did. Per socket the notice is enqueued before its DISCONNECT packet."""
     sids = [sid for sid, _ in list(sio.manager.get_participants("/", None))]
+    if notice is not None:
+        try:
+            await _notify_realtime_suspended(sids, notice)
+        except Exception as exc:  # cancellation (caller's budget) is not caught
+            log.warning(
+                "realtime_suspended notice failed; cutting anyway",
+                error_type=type(exc).__name__,
+                action="socket.realtime_suspended_notice_failed",
+            )
     for sid in sids:
         await sio.disconnect(sid)
     return len(sids)

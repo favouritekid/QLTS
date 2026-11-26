@@ -480,6 +480,7 @@ def _sio_gia(sids=("sA", "sB")):
     fake = MagicMock()
     fake.manager.get_participants.return_value = [(sid, "e-" + sid) for sid in sids]
     fake.disconnect = AsyncMock()
+    fake.emit = AsyncMock()  # R10: lượt cắt hạ cấp báo lý do (``realtime_suspended``) trước khi cắt
     return fake
 
 
@@ -668,3 +669,83 @@ def test_e2_lifespan_noi_vao_start_socket_enforcement():
     }
     assert "start_socket_enforcement" in goi
     assert not goi & {"subscribe_force_disconnect", "register_socket_worker", "consume_force_disconnect"}, goi
+
+
+# --------------------------------------------------------------------------- #
+# R10 (owner 26-11): lượt cắt HẠ CẤP (Redis mất) báo ``realtime_suspended`` trước khi cắt; lượt cắt THU HỒI thì không
+# --------------------------------------------------------------------------- #
+#: Hợp đồng CỐ ĐỊNH với giao diện (gói C) — gõ TAY.
+SU_KIEN_TAM_NGUNG = "realtime_suspended"
+THAN_TAM_NGUNG = {"reason": "redis_unavailable"}
+
+
+def _sio_ghi_thu_tu(sids=("sA", "sB", "sC")):
+    """``sio`` giả ghi THỨ TỰ mọi lời gọi emit / disconnect vào ``nhat_ky``."""
+    nhat_ky = []
+    fake = MagicMock()
+    fake.manager.get_participants.return_value = [(sid, "e-" + sid) for sid in sids]
+
+    async def _emit(event, data=None, **kw):
+        nhat_ky.append(("emit", kw.get("to") or kw.get("room"), event, data, kw.get("ignore_queue")))
+
+    async def _disconnect(sid, *a, **kw):
+        nhat_ky.append(("disconnect", sid))
+
+    fake.emit = AsyncMock(side_effect=_emit)
+    fake.disconnect = AsyncMock(side_effect=_disconnect)
+    return fake, nhat_ky
+
+
+@pytest.mark.asyncio
+async def test_r10_ha_cap_bao_realtime_suspended_cho_moi_socket_truoc_khi_cat():
+    """Đường hạ cấp: MỖI socket cục bộ nhận ``realtime_suspended`` ``{"reason": "redis_unavailable"}`` (phát CỤC BỘ, không qua
+    Redis) TRƯỚC lệnh cắt của chính nó; mọi socket vẫn bị cắt; cổng được xác nhận."""
+    sio_gia, nhat_ky = _sio_ghi_thu_tu()
+    with patch.object(sm, "sio", sio_gia), patch.object(sm.os, "_exit") as thoat:
+        await sm.enter_degraded_mode("thu_r10")
+    thoat.assert_not_called()
+    assert sm._socket_gate.degraded_confirmed()
+    for sid in ("sA", "sB", "sC"):
+        bao = ("emit", sid, SU_KIEN_TAM_NGUNG, THAN_TAM_NGUNG, True)
+        assert bao in nhat_ky, nhat_ky
+        assert nhat_ky.index(bao) < nhat_ky.index(("disconnect", sid)), nhat_ky
+    assert [x for x in nhat_ky if x[0] == "disconnect"] == [("disconnect", s) for s in ("sA", "sB", "sC")]
+
+
+@pytest.mark.asyncio
+async def test_r10_cac_luot_cat_thu_hoi_khong_bao_realtime_suspended():
+    """Cắt vì THU HỒI (thu hồi phiên, cho nghỉ việc / thu hồi tất cả, buộc đổi mật khẩu, watchdog đổi mật khẩu) KHÔNG gửi
+    ``realtime_suspended`` — trình duyệt bị thu hồi không được hiểu nhầm là gián đoạn tạm."""
+    sio_gia, nhat_ky = _sio_ghi_thu_tu(("sA",))
+    with patch.object(sm, "sio", sio_gia):
+        await sm.force_disconnect_user([7])
+        await sm.force_disconnect_user([7], notify=True)
+        await sm.force_disconnect_sessions([(42, "jti-x")])
+        await sm.cut_password_change_sockets([7])
+        await sm._cut_every_local_socket()  # watchdog đổi mật khẩu (fail-closed, không lý do)
+    assert [x for x in nhat_ky if x[0] == "disconnect"], "phép đo rỗng: không lượt cắt nào chạy"
+    assert not [x for x in nhat_ky if x[0] == "emit" and x[2] == SU_KIEN_TAM_NGUNG], nhat_ky
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kieu", ["nem_loi", "treo"])
+async def test_r10_bao_hong_hoac_treo_van_cat_moi_socket_trong_ngan_sach(monkeypatch, kieu):
+    """Lời báo ném lỗi hoặc TREO ⇒ vẫn cắt MỌI socket, trong ngân sách: không ``os._exit``, cổng được xác nhận."""
+    monkeypatch.setattr(sm, "_SUSPEND_NOTICE_BUDGET", 0.05)
+    monkeypatch.setattr(sm, "_DEGRADE_CUT_BUDGET", 1.0)
+    sio_gia, nhat_ky = _sio_ghi_thu_tu(("sA", "sB"))
+
+    async def _bao_hong(event, data=None, **kw):
+        if kw.get("to") == "sA":
+            if kieu == "nem_loi":
+                raise RuntimeError("client chết")
+            await asyncio.sleep(30)
+        nhat_ky.append(("emit", kw.get("to"), event, data, kw.get("ignore_queue")))
+
+    sio_gia.emit = AsyncMock(side_effect=_bao_hong)
+    with patch.object(sm, "sio", sio_gia), patch.object(sm.os, "_exit") as thoat:
+        await asyncio.wait_for(sm.enter_degraded_mode("thu_r10_hong"), timeout=2.0)
+    thoat.assert_not_called()
+    assert sm._socket_gate.degraded_confirmed()
+    assert [x for x in nhat_ky if x[0] == "disconnect"] == [("disconnect", "sA"), ("disconnect", "sB")], nhat_ky
+    assert nhat_ky.index(("emit", "sB", SU_KIEN_TAM_NGUNG, THAN_TAM_NGUNG, True)) < nhat_ky.index(("disconnect", "sB"))
