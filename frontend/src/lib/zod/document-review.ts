@@ -465,7 +465,7 @@ export type CrossReviewGrantCreateBody = z.infer<typeof crossReviewGrantCreateBo
 export const crossReviewGrantRevokeBodySchema = z.object({ reason: reasonSchema }).strict()
 export type CrossReviewGrantRevokeBody = z.infer<typeof crossReviewGrantRevokeBodySchema>
 
-/** `CrossReviewGrantView` (bản 5 B2) — không tên người / đơn vị. `is_active` do máy chủ tính (chưa thu hồi, chưa hết hạn). */
+/** `CrossReviewGrantView` (bản 5 B2; R14 thêm họ tên + tên đơn vị). `is_active` do máy chủ tính (chưa thu hồi, chưa hết hạn). */
 export const crossReviewGrantSchema = z.object({
   id: z.number().int().positive(),
   grantee_user_id: z.number().int().positive(),
@@ -481,6 +481,12 @@ export const crossReviewGrantSchema = z.object({
   /** E6 (máy chủ 8c3cac42, migration `crgrevoke20261126`): lý do thu hồi; `null` khi chưa thu hồi / dòng thu hồi trước bản vá.
    * Tuỳ chọn — máy chủ cũ chưa có khoá. */
   revoke_reason: z.string().nullable().optional(),
+  /** R14 (máy chủ 0549994f, khuôn S3/S7): họ tên HIỆN TẠI (đọc lúc GET) / tên của CHÍNH đơn vị `unit_id`; `null` ⇒ giao diện
+   * hiện "Người dùng #id" / "Đơn vị #id". Tuỳ chọn — máy chủ cũ chưa có khoá. */
+  grantee_full_name: z.string().nullable().optional(),
+  granted_by_full_name: z.string().nullable().optional(),
+  revoked_by_full_name: z.string().nullable().optional(),
+  unit_name: z.string().nullable().optional(),
   is_active: z.boolean(),
 })
 export type CrossReviewGrant = z.infer<typeof crossReviewGrantSchema>

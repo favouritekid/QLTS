@@ -2,6 +2,9 @@
  * GĐ1b §6 — Admin quản lý quyền duyệt chéo: không phải Admin ⇒ máy chủ 403 ⇒ trang báo (không suy vai); cấp quyền
  * gửi đúng thân (hạn giờ Việt Nam +07:00, lý do); thu hồi cần lý do.
  * Q7 (owner 26-11): chọn cán bộ / đơn vị THEO TÊN từ danh sách máy chủ (không gõ mã); danh sách quyền hiện lý do thu hồi.
+ * R12 (owner 26-11): 10 câu của màn cấp quyền — khoá NGUYÊN VĂN bằng chuỗi viết tay (không so hằng với chính nó).
+ * R14 (owner 26-11, khuôn S3/S7): danh sách quyền hiện họ tên người được cấp + tên đơn vị; trống ⇒ "Người dùng #id" / "Đơn vị #id".
+ * Biến thể phá dự kiến (R14): `grantee_full_name ?? "Người dùng #id"` thay `userRef` ⇒ tên rỗng / khoảng trắng hiện ô trống ⇒ ĐỎ.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { fireEvent, screen, waitFor, within } from "@testing-library/react"
@@ -11,7 +14,7 @@ import { http, HttpResponse } from "msw"
 import { server } from "@/test/mocks/server"
 
 import { API, renderWithClient } from "../test-helpers"
-import { CrossReviewGrantsClient, vnLocalToIso } from "./CrossReviewGrantsClient"
+import { CrossReviewGrantsClient, GRANT_PICKER_TEXT, granteeOptionLabel, vnLocalToIso } from "./CrossReviewGrantsClient"
 
 const C = `${API}/api/admissions/cross-review`
 const QUYEN = {
@@ -150,6 +153,59 @@ describe("CrossReviewGrantsClient", () => {
     const ds = await screen.findByTestId("danh-sach-quyen-cheo")
     expect(within(ds).getByTestId("ly-do-thu-hoi-40")).toHaveTextContent("lý do thu hồi: đã đủ người")
     expect(within(ds).queryByTestId("ly-do-thu-hoi-41")).toBeNull()
+  })
+
+  it("R12: 10 câu màn cấp quyền đúng nguyên văn owner duyệt 26-11", () => {
+    expect(GRANT_PICKER_TEXT).toEqual({
+      granteeLabel: "Cán bộ được cấp",
+      granteeSearchLabel: "Tìm cán bộ theo tên hoặc tên đăng nhập",
+      granteePlaceholder: "Chọn cán bộ",
+      granteeEmpty: "Không tìm thấy cán bộ nào",
+      unitLabel: "Đơn vị được duyệt chéo",
+      unitPlaceholder: "Chọn đơn vị",
+      loading: "Đang tải…",
+      listError: "Không tải được danh sách — tải lại trang rồi thử lại.",
+      revokeReasonPrefix: "lý do thu hồi:",
+    })
+    expect(granteeOptionLabel({ full_name: "Cán Bộ Chín", username: "canbo9" })).toBe("Cán Bộ Chín (canbo9)")
+    expect(granteeOptionLabel({ full_name: "  ", username: "canbo12" })).toBe("canbo12")
+    expect(granteeOptionLabel({ full_name: null, username: "canbo12" })).toBe("canbo12")
+  })
+
+  it("R12: câu hiện trên màn (nhãn, chỗ chọn, danh sách rỗng) đúng nguyên văn", async () => {
+    server.use(
+      http.get(`${C}/grants`, () => HttpResponse.json([])),
+      http.get(`${API}/api/admin/users`, () => HttpResponse.json({ total_count: 0, users: [] })),
+    )
+    renderWithClient(<CrossReviewGrantsClient />)
+    const form = await screen.findByTestId("cap-quyen-cheo")
+    expect(within(form).getByLabelText("Tìm cán bộ theo tên hoặc tên đăng nhập")).toBeInTheDocument()
+    const chonNguoi = within(form).getByLabelText("Cán bộ được cấp")
+    await waitFor(() => expect(within(chonNguoi).getByRole("option", { name: "Không tìm thấy cán bộ nào" })).toBeInTheDocument())
+    const chonDonVi = within(form).getByLabelText("Đơn vị được duyệt chéo")
+    await waitFor(() => expect(within(chonDonVi).getByRole("option", { name: "Chọn đơn vị" })).toBeInTheDocument())
+  })
+
+  it("R14: danh sách quyền hiện họ tên người được cấp + tên đơn vị (đơn vị ngừng hoạt động vẫn là tên, không nhãn)", async () => {
+    server.use(
+      http.get(`${C}/grants`, () =>
+        HttpResponse.json([{ ...QUYEN, grantee_full_name: "Cán Bộ Chín", unit_name: "Khoa Đã Ngừng", granted_by_full_name: "Quản Trị" }]),
+      ),
+    )
+    renderWithClient(<CrossReviewGrantsClient />)
+    const ai = await screen.findByTestId("quyen-cheo-ai-31")
+    expect(ai.textContent).toBe("Cán Bộ Chín · Khoa Đã Ngừng")
+  })
+
+  it.each<[string, Record<string, unknown>]>([
+    ["null", { grantee_full_name: null, unit_name: null }],
+    ["vắng khoá (máy chủ cũ)", {}],
+    ["chuỗi rỗng / khoảng trắng", { grantee_full_name: "   ", unit_name: "" }],
+  ])("R14: tên %s ⇒ 'Người dùng #id · Đơn vị #id'", async (_ten, over) => {
+    server.use(http.get(`${C}/grants`, () => HttpResponse.json([{ ...QUYEN, ...over }])))
+    renderWithClient(<CrossReviewGrantsClient />)
+    const ai = await screen.findByTestId("quyen-cheo-ai-31")
+    expect(ai.textContent).toBe("Người dùng #9 · Đơn vị #3")
   })
 
   it("vnLocalToIso: chỉ nhận đúng dạng datetime-local", () => {

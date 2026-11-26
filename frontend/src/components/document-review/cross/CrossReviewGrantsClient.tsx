@@ -32,6 +32,8 @@ import { useAdminUsersList } from "@/hooks/useAdminUsers"
 import { useOrganizationUnits } from "@/hooks/useOrganization"
 import { describeGrantError, formatDateTimeVN } from "@/lib/document-review/messages"
 import { useDebouncedValue } from "@/lib/hooks/use-debounced-value"
+import { userRef } from "@/lib/review-sessions/messages"
+import { unitRef } from "@/lib/review-sessions/row-labels"
 import type { CrossReviewGrant } from "@/lib/zod/document-review"
 
 const SELECT_CLASS = "h-10 w-full rounded-md border border-input bg-background px-2 text-sm md:h-9"
@@ -39,30 +41,23 @@ const SELECT_CLASS = "h-10 w-full rounded-md border border-input bg-background p
 /**
  * Q7 (owner 26-11): chọn cán bộ / đơn vị THEO TÊN thay vì gõ mã. Danh sách lấy từ API có sẵn của màn quản trị
  * (`GET /api/admin/users` — tìm theo tên, chỉ tài khoản đang hoạt động; `GET /api/organization-units`). Máy chủ vẫn là chốt
- * (người được cấp / đơn vị sai ⇒ 422 / 403 như cũ). Câu chữ mới [ĐX] — chờ owner duyệt.
+ * (người được cấp / đơn vị sai ⇒ 422 / 403 như cũ). Câu chữ: owner duyệt 26-11 (R12, nguyên văn cả 10 câu).
  */
 export const GRANT_PICKER_TEXT = {
-  /** [ĐX] */
   granteeLabel: "Cán bộ được cấp",
-  /** [ĐX] */
   granteeSearchLabel: "Tìm cán bộ theo tên hoặc tên đăng nhập",
-  /** [ĐX] */
   granteePlaceholder: "Chọn cán bộ",
-  /** [ĐX] */
   granteeEmpty: "Không tìm thấy cán bộ nào",
-  /** [ĐX] */
   unitLabel: "Đơn vị được duyệt chéo",
-  /** [ĐX] */
   unitPlaceholder: "Chọn đơn vị",
-  /** [ĐX] */
   loading: "Đang tải…",
-  /** [ĐX] — lỗi tải danh sách chọn (không in câu kỹ thuật). */
+  /** Lỗi tải danh sách chọn (không in câu kỹ thuật). */
   listError: "Không tải được danh sách — tải lại trang rồi thử lại.",
-  /** [ĐX] — dòng lý do thu hồi trong danh sách quyền. */
+  /** Dòng lý do thu hồi trong danh sách quyền. */
   revokeReasonPrefix: "lý do thu hồi:",
 } as const
 
-/** "Họ tên (tên đăng nhập)"; thiếu họ tên ⇒ tên đăng nhập. */
+/** "Họ tên (tên đăng nhập)"; thiếu họ tên ⇒ tên đăng nhập (câu thứ 10 của R12, owner duyệt 26-11). */
 export function granteeOptionLabel(u: { full_name?: string | null; username: string }): string {
   const name = u.full_name?.trim()
   return name ? `${name} (${u.username})` : u.username
@@ -332,8 +327,10 @@ export function CrossReviewGrantsClient() {
                 <div className="space-y-0.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-medium">Quyền #{g.id}</span>
-                    <span>
-                      Người dùng #{g.grantee_user_id} · đơn vị #{g.unit_id}
+                    {/* R14 (owner 26-11), khuôn S3/S7 — MỘT nguồn: họ tên máy chủ trả, trống ⇒ "Người dùng #id" (`userRef`);
+                        tên của CHÍNH đơn vị (ngừng hoạt động vẫn là tên, không nhãn), trống ⇒ "Đơn vị #id" (`unitRef`). */}
+                    <span data-testid={`quyen-cheo-ai-${g.id}`}>
+                      {userRef(g.grantee_user_id, g.grantee_full_name)} · {unitRef(g.unit_id, g.unit_name)}
                     </span>
                     {g.allow_verify && <Badge variant="outline">Duyệt</Badge>}
                     {g.allow_reject && <Badge variant="outline">Từ chối</Badge>}
