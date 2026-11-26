@@ -64,6 +64,10 @@ from app.utils.exceptions import (
 
 logger = logging.getLogger(__name__)
 
+#: Câu ``detail`` của mọi 422 do Pydantic (bảng câu chữ 26-11, mục 2.1 — owner duyệt; trước: "Request validation failed").
+#: ``error_code`` (``VALIDATION_ERROR``) và danh sách ``errors`` KHÔNG đổi — giao diện rẽ nhánh theo hai thứ ấy.
+VALIDATION_FAILED_DETAIL = "Dữ liệu gửi lên chưa hợp lệ."
+
 # Đường dẫn mang bí mật (mã SMS PR-5 §11.3, token xác nhận nhập học,
 # magic-link) → KHÔNG được log nguyên. Mẫu che chỉ khai MỘT lần ở
 # `app/core/log_redaction.py` (V6) — đừng chép lại danh sách tiền tố ở đây.
@@ -416,7 +420,7 @@ async def pydantic_validation_error_handler(
     return JSONResponse(
         status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         content={
-            "detail": "Request validation failed",
+            "detail": VALIDATION_FAILED_DETAIL,
             "error_code": "VALIDATION_ERROR",
             "errors": safe_errors,
         },

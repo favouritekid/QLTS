@@ -257,8 +257,8 @@ async def test_admin_create_stage_validation_error(
     # --- SỬA CÁC DÒNG ASSERTION Ở ĐÂY ---
     assert "detail" in error_data, "422 response missing 'detail' string"
     assert (
-        error_data["detail"] == "Request validation failed"
-    ), "Expected detail string 'Request validation failed'"  # Kiểm tra chuỗi detail cố định
+        error_data["detail"] == "Dữ liệu gửi lên chưa hợp lệ."
+    ), "Expected detail string 'Dữ liệu gửi lên chưa hợp lệ.'"  # Kiểm tra chuỗi detail cố định
 
     assert "errors" in error_data, "422 response missing 'errors' list"
     assert isinstance(
@@ -641,7 +641,7 @@ async def test_admin_create_status_validation_error(
     # --- SỬA CÁC DÒNG ASSERTION Ở ĐÂY (Kịch bản 1) ---
     assert (
         "detail" in error_data_color
-        and error_data_color["detail"] == "Request validation failed"
+        and error_data_color["detail"] == "Dữ liệu gửi lên chưa hợp lệ."
     )
     assert "errors" in error_data_color and isinstance(error_data_color["errors"], list)
 
@@ -675,7 +675,7 @@ async def test_admin_create_status_validation_error(
 
     # --- SỬA CÁC DÒNG ASSERTION Ở ĐÂY (Kịch bản 2) ---
     assert (
-        "detail" in error_data_name and error_data_name["detail"] == "Request validation failed"
+        "detail" in error_data_name and error_data_name["detail"] == "Dữ liệu gửi lên chưa hợp lệ."
     )
     assert "errors" in error_data_name and isinstance(error_data_name["errors"], list)
 
