@@ -42,7 +42,8 @@ from fastapi import (
     status as http_status,
 )
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import EmailStr, TypeAdapter, ValidationError
+from pydantic import ValidationError
+from app.utils.email_change import resolve_email_change
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -1013,32 +1014,11 @@ async def update_existing_user(
                 status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f'Invalid format for skills. Must be a JSON string of a list (e.g., \'["skill1", "skill2"]\'): {e}',
             )
-    # Chỉ xử lý email nếu được cung cấp và không rỗng
-    if email is not None and email.strip():
-        cleaned_email = email.strip()
-        try:
-            EmailStrAdapter = TypeAdapter(EmailStr)
-            valid_email = EmailStrAdapter.validate_python(cleaned_email)
-            
-            # ✅ SỬA: Thêm kiểm tra DB (giống hệt logic của profile.py)
-            if valid_email != db_user.email:
-                existing_user = await user_service.get_user_by_email(db, valid_email)
-                if existing_user:
-                    raise HTTPException(
-                        status_code=http_status.HTTP_409_CONFLICT,
-                        detail="Email already registered by another user",
-                    )
-            update_dict["email"] = valid_email
-            
-        except ValidationError as e:
-            error_detail = e.errors()[0].get("msg", "Invalid email format")
-            raise HTTPException(
-                status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"Invalid email format: {cleaned_email}. Error: {error_detail}",
-            )
-        # (Thêm HTTPException nếu raise từ logic check DB)
-        except HTTPException as e: 
-            raise e
+    # R3 (owner 26-11): chỉ kiểm dạng / trùng khi email THỰC SỰ đổi — MỘT nguồn với ``profile.py``
+    # (``app/utils/email_change.py``). Email cũ sai dạng không còn chặn lưu các ô khác (khoá, đổi vai…).
+    new_email = await resolve_email_change(db, email, db_user.email)
+    if new_email is not None:
+        update_dict["email"] = new_email
 
     # Track changes for activity log
     changes = {}

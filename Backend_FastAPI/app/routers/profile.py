@@ -3,7 +3,7 @@ import structlog
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
-from pydantic import EmailStr, TypeAdapter, ValidationError  # <-- BỔ SUNG TypeAdapter
+from ..utils.email_change import resolve_email_change
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import database, models, schemas
@@ -95,29 +95,11 @@ async def update_current_user_profile(
         update_dict["phone_number"] = stripped if stripped else None
 
     # --- SỬA LỖI LOGIC TẠI ĐÂY ---
-    if email is not None and email.strip():
-        cleaned_email = email.strip()
-        try:
-            EmailStrAdapter = TypeAdapter(EmailStr)
-            valid_email = EmailStrAdapter.validate_python(cleaned_email)
-
-            # Chỉ kiểm tra DB nếu email thực sự thay đổi
-            if valid_email != current_user.email:
-                existing_user = await user_service.get_user_by_email(
-                    db, valid_email
-                )
-                if existing_user:
-                    raise HTTPException(
-                        status_code=status.HTTP_409_CONFLICT,
-                        detail="Email already registered by another user",
-                    )
-                update_dict["email"] = valid_email
-        except ValidationError as e:
-            error_detail = e.errors()[0].get("msg", "Invalid email format")
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"Invalid email format: {cleaned_email}. Error: {error_detail}",
-            )
+    # R3 (owner 26-11): chỉ kiểm dạng / trùng khi email THỰC SỰ đổi — MỘT nguồn với ``admin/users.py``
+    # (``app/utils/email_change.py``).
+    new_email = await resolve_email_change(db, email, current_user.email)
+    if new_email is not None:
+        update_dict["email"] = new_email
     # --- KẾT THÚC SỬA LỖI ---
 
     # Track changes for activity log

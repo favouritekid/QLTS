@@ -1,0 +1,53 @@
+"""Đổi email của tài khoản — MỘT nguồn cho màn Quản trị (``PUT /api/admin/users/{id}``) và màn Hồ sơ cá nhân (``PUT
+/api/profile``).
+
+Owner 26-11 (R3, bảng câu chữ 3.3): chỉ kiểm dạng email khi email THỰC SỰ ĐỔI. Trước đây cả hai màn kiểm dạng TRƯỚC khi so
+"có đổi không" ⇒ một tài khoản đang mang email cũ sai dạng không lưu được BẤT KỲ thay đổi nào khác (khoá, đổi vai…).
+Câu báo lỗi: bảng câu chữ 3.1 / 3.2 (owner duyệt nguyên văn).
+
+"Không đổi" = so sau khi bỏ khoảng trắng hai đầu, không phân biệt hoa thường (cùng một hộp thư với ứng dụng này), TRƯỚC khi
+kiểm dạng; sau khi kiểm dạng (``EmailStr`` có thể chuẩn hoá phần tên miền) so thêm một lần nữa.
+"""
+from typing import Optional
+
+from fastapi import HTTPException, status
+from pydantic import EmailStr, TypeAdapter, ValidationError
+
+#: Bảng câu chữ 3.1 — ``{email}`` là chuỗi người dùng vừa gõ (đã bỏ khoảng trắng hai đầu).
+EMAIL_INVALID_DETAIL_TEMPLATE = 'Email "{email}" không hợp lệ. Kiểm tra lại cách viết.'
+#: Bảng câu chữ 3.2.
+EMAIL_TAKEN_DETAIL = "Email này đã được dùng cho một tài khoản khác."
+
+_EMAIL_ADAPTER = TypeAdapter(EmailStr)
+
+
+def email_unchanged(new_email: str, stored_email: Optional[str]) -> bool:
+    """Email gửi lên có phải CHÍNH email đang lưu không (bỏ khoảng trắng, không phân biệt hoa thường)."""
+    if stored_email is None:
+        return False
+    return new_email.strip().casefold() == stored_email.strip().casefold()
+
+
+async def resolve_email_change(db, new_email_raw: Optional[str], stored_email: Optional[str]) -> Optional[str]:
+    """Email MỚI hợp lệ cần ghi, hoặc ``None`` khi không đổi (vắng / rỗng / trùng email đang lưu — KHÔNG kiểm dạng).
+
+    Đổi thật: sai dạng ⇒ 422 :data:`EMAIL_INVALID_DETAIL_TEMPLATE`; đã thuộc tài khoản khác ⇒ 409 :data:`EMAIL_TAKEN_DETAIL`."""
+    if new_email_raw is None or not new_email_raw.strip():
+        return None
+    cleaned = new_email_raw.strip()
+    if email_unchanged(cleaned, stored_email):
+        return None
+    try:
+        valid = _EMAIL_ADAPTER.validate_python(cleaned)
+    except ValidationError:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=EMAIL_INVALID_DETAIL_TEMPLATE.format(email=cleaned),
+        ) from None
+    if email_unchanged(valid, stored_email):
+        return None
+    from app.services import user_service
+
+    if await user_service.get_user_by_email(db, valid):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=EMAIL_TAKEN_DETAIL)
+    return valid

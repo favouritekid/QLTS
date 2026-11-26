@@ -489,8 +489,8 @@ async def test_admin_update_user_duplicate_email(
     assert response.status_code == 409, f"Resp: {response.text}"
     error_data = response.json()
     assert "detail" in error_data
-    # Service trả về message này khi check email trùng
-    assert error_data["detail"] == "Email already registered by another user"
+    # Bảng câu chữ 3.2 (owner duyệt 26-11) — nguyên văn
+    assert error_data["detail"] == "Email này đã được dùng cho một tài khoản khác."
     log.info(
         "Update with duplicate email correctly blocked (409) with specific message."
     )
@@ -1153,3 +1153,46 @@ async def test_admin_users_paginated_list_does_not_leak_sensitive_fields(
     payload = response.json()
     assert "users" in payload and isinstance(payload["users"], list)
     _assert_no_sensitive_fields(payload["users"], where="/api/admin/users.users")
+
+
+# ═══════════════════════ R3 (owner 26-11) — chỉ kiểm dạng email khi email THỰC SỰ đổi ═══════════════════════
+EMAIL_CU_SAI_DANG = "email cu sai dang"
+
+
+async def _dat_email_tho(user_id: int, email: str) -> None:
+    """Ghi THẲNG một email cũ sai dạng (dữ liệu cũ) — bỏ qua mọi kiểm dạng của API."""
+    async with AsyncSessionLocal() as s:
+        u = await s.get(User, user_id)
+        u.email = email
+        await s.commit()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("email_gui", [EMAIL_CU_SAI_DANG, "  Email Cu Sai Dang  "], ids=["y_nguyen", "khac_hoa_thuong"])
+async def test_r3_admin_email_cu_sai_dang_khong_doi_van_luu_duoc_o_khac(
+    client: AsyncClient, admin_token_headers: dict, regular_user_in_db: dict, email_gui: str
+):
+    """Tài khoản đang mang email cũ SAI dạng; Quản trị lưu ô khác (gửi lại đúng email ấy) ⇒ 200, ô khác được lưu, email giữ nguyên
+    (trước: 422 "Invalid email format" chặn MỌI thay đổi)."""
+    uid = regular_user_in_db["id"]
+    await _dat_email_tho(uid, EMAIL_CU_SAI_DANG)
+    r = await client.put(
+        AdminURLs.USER_DETAIL(uid), data={"email": email_gui, "full_name": "Ten Moi R3"}, headers=admin_token_headers
+    )
+    assert r.status_code == 200, r.text
+    async with AsyncSessionLocal() as s:
+        u = await s.get(User, uid)
+        assert (u.full_name, u.email) == ("Ten Moi R3", EMAIL_CU_SAI_DANG)
+
+
+@pytest.mark.asyncio
+async def test_r3_admin_doi_sang_email_sai_dang_van_422_cau_moi(
+    client: AsyncClient, admin_token_headers: dict, regular_user_in_db: dict
+):
+    """Email ĐỔI sang giá trị sai dạng ⇒ vẫn 422, câu bảng câu chữ 3.1 nguyên văn; không ghi gì."""
+    uid = regular_user_in_db["id"]
+    r = await client.put(AdminURLs.USER_DETAIL(uid), data={"email": "khong-hop-le"}, headers=admin_token_headers)
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"] == 'Email "khong-hop-le" không hợp lệ. Kiểm tra lại cách viết.'
+    async with AsyncSessionLocal() as s:
+        assert (await s.get(User, uid)).email == regular_user_in_db["email"]
