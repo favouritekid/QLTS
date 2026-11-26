@@ -1264,6 +1264,11 @@ def _heartbeat_thread_run(worker_id, stop_event):
                     attempt=fails,
                     error_type=type(e).__name__,
                 )
+                paused_now, epoch_now, _ = gate.heartbeat_state()
+                if paused_now or epoch_now != seen_epoch:
+                    # Degraded / re-registered DURING this attempt: ``last_ok`` belongs to the previous epoch — the top
+                    # of the loop re-reads the state (pause, or the new epoch's resume time) before deciding anything.
+                    continue
                 if fails >= _HB_MAX_FAILS or time.monotonic() - last_ok >= _HB_DEGRADE_AFTER:
                     _heartbeat_degrade_or_exit(worker_id, last_ok, "heartbeat_unrecoverable")
                     fails = 0
