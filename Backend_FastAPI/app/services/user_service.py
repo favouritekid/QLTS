@@ -1173,6 +1173,11 @@ async def handle_forgot_password(db: AsyncSession, email_in: str):
     )
 
 
+#: R2 (bảng câu chữ owner duyệt 26-11): Redis không nhận được lượt "giành" mã đặt lại (SET NX) ⇒ TỪ CHỐI (fail-closed), giữ
+#: lớp ``InvalidToken`` / mã trạng thái như trước; chỉ thay câu tiếng Anh "Unable to process reset. Please try again.".
+PASSWORD_RESET_UNAVAILABLE_DETAIL = "Chưa xử lý được yêu cầu đặt lại mật khẩu. Vui lòng thử lại sau."
+
+
 async def reset_password(
     db: AsyncSession, token: str, new_password: str
 ) -> Tuple[models.User, Callable]:
@@ -1196,7 +1201,7 @@ async def reset_password(
         except Exception as redis_err:
             log.error("Redis SET NX failed for reset token claim — fail-closed",
                       error=str(redis_err))
-            raise InvalidToken(detail="Unable to process reset. Please try again.")
+            raise InvalidToken(detail=PASSWORD_RESET_UNAVAILABLE_DETAIL)
         if not claimed:
             log.warning("Reset token reuse attempt blocked (SET NX)", token_fp=token_fingerprint(token))
             raise InvalidToken(detail="This reset link has already been used")

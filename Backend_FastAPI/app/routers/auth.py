@@ -28,6 +28,7 @@ from ..utils.exceptions import (  # ✅ PHASE 1: Import custom exceptions
     AuthStateUnavailable,
     CacheServiceError,
     InvalidCredentials,
+    RefreshRotationUnavailable,
     RefreshStateUnavailable,
     SessionRevocationError,
     SessionRevokedError,
@@ -937,9 +938,8 @@ async def refresh_access_token(
         )
 
     credentials_exception = InvalidToken(detail="Invalid or expired refresh token")
-    service_unavailable = HTTPException(
-        status_code=503, detail="Auth service unavailable"
-    )
+    # R2 (owner 26-11): failure AFTER the rotation started ⇒ ``RefreshRotationUnavailable`` (Vietnamese, error_code
+    # ``SERVICE_UNAVAILABLE``) — NOT the retry-safe ``AUTH_STATE_UNAVAILABLE`` (see the class docstring).
     # PR1 Commit 2: distinct 401 for session desync — the OLD jti is valid in
     # Redis (the session:{jti} check passes) but has NO matching DB session row.
     # That only happens for sessions frozen by the historical no-commit bug, so
@@ -1283,7 +1283,7 @@ async def refresh_access_token(
             )
             await _compensate_session_to_old()
             await db.rollback()
-            raise service_unavailable
+            raise RefreshRotationUnavailable()
 
         # (STEP 8: Commit the DB refresh_jti rotation)
         try:
@@ -1299,7 +1299,7 @@ async def refresh_access_token(
             )
             await _compensate_session_to_old()
             await db.rollback()
-            raise service_unavailable
+            raise RefreshRotationUnavailable()
 
         log.info("✅ Token rotation completed successfully", user_id=user.id)
 
@@ -1366,6 +1366,10 @@ async def refresh_access_token(
         # 503. It must not reach the ``except (JWTError, InvalidToken)`` arm
         # below (an outage is not token abuse: no ``refresh_fail`` count, no
         # ``invalidate_all_sessions``) nor ``except Exception`` (a 500).
+        raise
+    except RefreshRotationUnavailable:
+        # STEP 7 / STEP 8 failed after the rotation started (compensated + rolled back above). Re-raised untouched: the
+        # global handler builds the 503. Must not reach the token-abuse arm (no ``refresh_fail`` count) nor the 500 arm.
         raise
     except RefreshSessionNotLive:
         # The DB row of this user's session is revoked or expired (refused and
