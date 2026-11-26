@@ -61,6 +61,10 @@ GO_GD2C_C2 = (
 #: Danh mục THCS — bảng ghép tên trường (``thcsmap20261122``, nối SAU ``thcsnb20261122``). Bảng có khoá ngoại vào
 #: ``vn_school`` ⇒ gỡ TRƯỚC phần mã nội bộ. ``test_thcs_mapping_migration.py`` gỡ đúng bảng này.
 GO_THCS_MAP = ("DROP TABLE thcs_school_name_mapping",)
+#: E6 — lý do thu hồi quyền duyệt chéo (``crgrevoke20261126``, nối SAU ``thcsmap20261122``): bỏ cột là bỏ luôn CHECK
+#: ``ck_cross_review_grant_revoke_reason`` trên cột ấy. ``test_thcs_mapping_migration.py`` (fixture ``csdl_truoc_crg``) gỡ
+#: đúng danh sách này để đo đường TẠO.
+GO_CRG_REVOKE = ("ALTER TABLE document_cross_review_grant DROP COLUMN revoke_reason",)
 #: Danh mục THCS — mã nội bộ ``NB`` (``thcsnb20261122``; đoàn 3b nối THẲNG sau ``gd2cs20261122``, trước đó sau
 #: ``gd2f20261119``): chỉ mục + CHECK trên ``vn_school`` + sequence. ``test_thcs_danh_muc_migration.py`` dùng ĐÚNG danh sách này.
 GO_THCS_NB = (
@@ -71,7 +75,7 @@ GO_THCS_NB = (
 #: Mọi phần nối SAU C2 (mới tới cũ) — đoàn 3b: danh mục THCS. ``test_gd2c_c2_migration.py`` dựng CSDL "ở ``gd2c20261122``"
 #: bằng ``(*GO_SAU_GD2C_C2, *GO_GD2C_C2)``. ``tests/unit/test_migration_go_sau_phu_du.py`` khoá: mỗi ``GO_SAU_*`` = ghép
 #: ĐÚNG các danh sách gỡ của MỌI revision nối sau nó (migration mới nối sau head mà chưa có danh sách gỡ ⇒ ĐỎ).
-GO_SAU_GD2C_C2 = (*GO_THCS_MAP, *GO_THCS_NB)
+GO_SAU_GD2C_C2 = (*GO_CRG_REVOKE, *GO_THCS_MAP, *GO_THCS_NB)
 #: Mọi phần nối SAU C1 (mới tới cũ) — ``test_gd2c_c1_migration.py`` dựng CSDL "ở ``gd2b20261121``" bằng
 #: ``(*GO_SAU_GD2C_C1, *GO_GD2C_C1)``.
 GO_SAU_GD2C_C1 = (*GO_SAU_GD2C_C2, *GO_GD2C_C2)

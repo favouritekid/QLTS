@@ -75,16 +75,25 @@ async def _thu_hoi_cua(gid):
     )
 
 
+async def _ly_do_cot(gid):
+    """E6 (owner 26-11): lý do thu hồi lưu TRÊN dòng quyền (``revoke_reason``), đọc ở phiên riêng."""
+    return await mot("SELECT revoke_reason FROM document_cross_review_grant WHERE id = :g", g=gid)
+
+
 async def _kiem_tu_thu_hoi(q, admin_id, ly_do):
-    """g1, g2 bị TỰ thu hồi đủ ai / lúc / lý do; g_het (hết hạn) không đụng; g_tay giữ đúng một lần thu hồi tay."""
+    """g1, g2 bị TỰ thu hồi đủ ai / lúc / lý do; g_het (hết hạn) không đụng; g_tay giữ đúng một lần thu hồi tay. E6: câu
+    lý do nằm CẢ trên dòng quyền (``revoke_reason``) — cùng câu với nhật ký — ở MỌI đường tự thu hồi dùng hàm này."""
     for k in ("g1", "g2"):
         assert await _thu_hoi_cua(q[k]) == [
             {"da_thu_hoi": True, "revoked_by_user_id": admin_id, "actor_user_id": admin_id, "reason": ly_do, "co_luc": True}
         ], k
+        assert await _ly_do_cot(q[k]) == ly_do, k
     assert await _thu_hoi_cua(q["g_het"]) == [  # không dòng nhật ký nào (LEFT JOIN rỗng)
         {"da_thu_hoi": False, "revoked_by_user_id": None, "actor_user_id": None, "reason": None, "co_luc": False}
     ]
+    assert await _ly_do_cot(q["g_het"]) is None
     assert [r["reason"] for r in await _thu_hoi_cua(q["g_tay"])] == ["Thu hồi tay"]
+    assert await _ly_do_cot(q["g_tay"]) == "Thu hồi tay"
 
 
 async def _chua_thu_hoi(q):
@@ -338,3 +347,49 @@ async def test_q4_mo_khoa_ngay_trong_ngay_quyen_cu_van_thu_hoi_cho_toi_khi_admin
     h = await dn(client, can_bo_cheo)
     r = await client.get(f"{CROSS}/queue", headers=h)
     assert r.status_code == 200 and r.json()["total_count"] >= 1, r.text
+
+
+# ---------------------------------------------------------------------------------------------------- E6 (owner 26-11)
+async def test_e6_khoa_tai_khoan_danh_sach_quyen_tra_ly_do_tu_thu_hoi(
+    client, admin_token_headers, admin_user_in_db, can_bo_cheo, seed_other_unit, lo_config, lo_routers
+):
+    """Khoá tài khoản ⇒ quyền bị tự thu hồi; ``GET /grants`` trả ``revoke_reason`` = câu tự thu hồi (CÙNG câu với quyền Thư
+    ký), quyền hết hạn chưa thu hồi ⇒ ``None``, quyền Admin thu hồi tay ⇒ câu Admin nhập."""
+    q = await _bon_quyen(client, admin_user_in_db, can_bo_cheo, lo_config["unit_id"], seed_other_unit["unit_id"])
+    r = await client.put(f"/api/admin/users/{can_bo_cheo['id']}", headers=admin_token_headers, data={"status": "inactive"})
+    assert r.status_code == 200, r.text
+    h = await dn(client, admin_user_in_db)
+    r = await client.get(f"{CROSS}/grants", headers=h, params={"grantee_user_id": can_bo_cheo["id"]})
+    assert r.status_code == 200, r.text
+    theo_id = {g["id"]: g for g in r.json()}
+    assert {theo_id[q[k]]["revoke_reason"] for k in ("g1", "g2")} == {LY_DO_KHOA}, theo_id
+    assert theo_id[q["g_het"]]["revoke_reason"] is None, theo_id
+    assert theo_id[q["g_tay"]]["revoke_reason"] == "Thu hồi tay", theo_id
+
+
+@pytest.mark.parametrize("than", [{}, {"reason": ""}, {"reason": "   "}], ids=["thieu", "rong", "khoang_trang"])
+async def test_e6_admin_thu_hoi_tay_khong_ly_do_bi_tu_choi_quyen_giu_nguyen(
+    client, admin_user_in_db, can_bo_cheo, lo_config, lo_routers, than
+):
+    """Thu hồi tay BẮT BUỘC có lý do (như quyền Thư ký): thiếu / rỗng / toàn khoảng trắng ⇒ 422, quyền vẫn còn hiệu lực."""
+    g = await cap(client, admin_user_in_db, can_bo_cheo["id"], lo_config["unit_id"], verify=True)
+    h = await dn(client, admin_user_in_db)
+    r = await client.post(f"{CROSS}/grants/{g}/revoke", headers=h, json=than)
+    assert r.status_code == 422, r.text
+    assert (await _thu_hoi_cua(g))[0]["da_thu_hoi"] is False
+    assert await _ly_do_cot(g) is None
+
+
+async def test_e6_admin_thu_hoi_tay_luu_ly_do_tren_dong_quyen_va_tra_ve(
+    client, admin_user_in_db, can_bo_cheo, lo_config, lo_routers
+):
+    """Thu hồi tay có lý do ⇒ lưu ``revoke_reason`` (đã cắt khoảng trắng hai đầu), phản hồi thu hồi + danh sách trả đúng câu."""
+    g = await cap(client, admin_user_in_db, can_bo_cheo["id"], lo_config["unit_id"], verify=True)
+    h = await dn(client, admin_user_in_db)
+    r = await client.post(f"{CROSS}/grants/{g}/revoke", headers=h, json={"reason": "  Hết đợt hỗ trợ đơn vị  "})
+    assert r.status_code == 200, r.text
+    assert (r.json()["revoke_reason"], r.json()["is_active"]) == ("Hết đợt hỗ trợ đơn vị", False), r.text
+    assert await _ly_do_cot(g) == "Hết đợt hỗ trợ đơn vị"
+    r = await client.get(f"{CROSS}/grants", headers=h, params={"grantee_user_id": can_bo_cheo["id"]})
+    assert r.status_code == 200, r.text
+    assert [x["revoke_reason"] for x in r.json() if x["id"] == g] == ["Hết đợt hỗ trợ đơn vị"], r.text

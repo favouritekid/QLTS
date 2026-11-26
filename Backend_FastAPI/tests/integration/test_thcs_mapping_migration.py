@@ -14,6 +14,7 @@ import pytest
 import pytest_asyncio
 
 from tests.integration.test_gd2a_migration import (
+    GO_CRG_REVOKE,
     GOC,
     _create_all,
     _phien_ban,
@@ -61,12 +62,14 @@ async def _luoc_do(k):
 
 @pytest_asyncio.fixture
 async def csdl_truoc_map():
-    """CSDL ở phiên bản ``thcsnb20261122``: lược đồ model hiện tại trừ bảng ghép."""
+    """CSDL ở phiên bản ``thcsnb20261122``: lược đồ model hiện tại trừ phần nối sau (E6 ``crgrevoke20261126``) rồi bảng ghép."""
     ten = await _tao_db()
     try:
         await _create_all(ten)
         k = await asyncpg.connect(_url(ten, "postgresql"))
         try:
+            for s in GO_CRG_REVOKE:
+                await k.execute(s)
             await k.execute(f"DROP TABLE {BANG}")
             await k.execute(
                 "CREATE TABLE alembic_version (version_num varchar(32) NOT NULL, "
@@ -323,5 +326,135 @@ async def test_bang_da_co_sequence_cua_cot_id_lech_thi_dung(csdl_truoc_map, cau_
         assert rc != 0
         assert "ExistingTableMismatch" in out and "QLT05" in out, out[-3000:]
         assert await _phien_ban(k) == TRUOC
+    finally:
+        await k.close()
+
+
+# ═══════════════════ E6 (owner 26-11) — ``crgrevoke20261126``: lý do thu hồi quyền duyệt chéo ═══════════════════
+# Đặt ở tệp này (đang thuộc một lát CI) vì cùng khuôn nâng / hạ qua ĐÚNG ``alembic`` và là revision nối ngay sau bảng ghép.
+CRG_TRUOC = SAU
+CRG = "crgrevoke20261126"
+BANG_CRG = "document_cross_review_grant"
+
+
+@pytest_asyncio.fixture
+async def csdl_truoc_crg():
+    """CSDL ở phiên bản ``thcsmap20261122``: lược đồ model hiện tại trừ ĐÚNG phần E6 (cột ``revoke_reason`` + CHECK)."""
+    ten = await _tao_db()
+    try:
+        await _create_all(ten)
+        k = await asyncpg.connect(_url(ten, "postgresql"))
+        try:
+            for s in GO_CRG_REVOKE:
+                await k.execute(s)
+            await k.execute(
+                "CREATE TABLE alembic_version (version_num varchar(32) NOT NULL, "
+                "CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num))"
+            )
+            await k.execute("INSERT INTO alembic_version VALUES ($1)", CRG_TRUOC)
+        finally:
+            await k.close()
+        yield ten
+    finally:
+        await _xoa_db(ten)
+
+
+async def _luoc_do_crg(k):
+    cot = await k.fetch(
+        "SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns "
+        "WHERE table_schema = 'public' AND table_name = $1 ORDER BY 1",
+        BANG_CRG,
+    )
+    rb = await k.fetch(
+        "SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid::regclass::text = $1 ORDER BY 1",
+        BANG_CRG,
+    )
+    return [tuple(r) for r in cot], [tuple(r) for r in rb]
+
+
+async def _quyen_da_thu_hoi_truoc_e6(k) -> int:
+    """Một quyền duyệt chéo ĐÃ thu hồi theo khuôn cũ (không cột lý do) — dữ liệu giả."""
+    u = await k.fetchval(
+        "INSERT INTO \"user\" (username, email, password_hash, role, total_lead_score) "
+        "VALUES ('crgrevoke_mig', 'crgrevoke_mig@example.com', 'x', 'officer', 0) RETURNING id"
+    )
+    o = await k.fetchval("INSERT INTO organization_unit (name, type) VALUES ('GIA-crg', 'x') RETURNING id")
+    return await k.fetchval(
+        f"INSERT INTO {BANG_CRG} (grantee_user_id, unit_id, allow_verify, allow_reject, granted_by_user_id, granted_at, "
+        "expires_at, reason, revoked_at, revoked_by_user_id) "
+        "VALUES ($1, $2, true, false, $1, now() - interval '1 day', now() + interval '1 day', 'GIA cấp', now(), $1) "
+        "RETURNING id",
+        u,
+        o,
+    )
+
+
+async def test_e6_nang_cap_them_cot_ly_do_thu_hoi_khop_model_quyen_cu_de_trong(csdl_truoc_crg):
+    """Nâng cấp: cột ``revoke_reason`` (text, cho NULL) + CHECK "có thì không rỗng" == CSDL dựng thẳng từ model; quyền thu hồi
+    TRƯỚC E6 giữ ``revoke_reason`` NULL (không chép ngược — lý do cũ còn ở ``entity_audit_log``)."""
+    ten = csdl_truoc_crg
+    k = await asyncpg.connect(_url(ten, "postgresql"))
+    try:
+        g = await _quyen_da_thu_hoi_truoc_e6(k)
+        rc, out = await _alembic(ten, "upgrade", CRG)
+        assert rc == 0, out[-3000:]
+        assert await _phien_ban(k) == CRG
+        assert await k.fetchval(f"SELECT revoke_reason FROM {BANG_CRG} WHERE id = $1", g) is None
+        with pytest.raises(asyncpg.PostgresError) as e:  # lý do toàn khoảng trắng
+            await k.execute(f"UPDATE {BANG_CRG} SET revoke_reason = '   ' WHERE id = $1", g)
+        assert e.value.sqlstate == "23514"
+
+        ten_mau = await _tao_db()
+        try:
+            await _create_all(ten_mau)
+            km = await asyncpg.connect(_url(ten_mau, "postgresql"))
+            try:
+                mau = await _luoc_do_crg(km)
+            finally:
+                await km.close()
+        finally:
+            await _xoa_db(ten_mau)
+        that = await _luoc_do_crg(k)
+        assert ("revoke_reason", "text", "YES", None) in that[0], that[0]
+        for i, phan in enumerate(("cột", "ràng buộc")):
+            assert that[i] == mau[i], phan
+    finally:
+        await k.close()
+
+
+async def test_e6_ha_cap_go_cot_giu_quyen_roi_nang_lai_duoc(csdl_truoc_crg):
+    """Hạ cấp: gỡ cột + CHECK, dòng quyền còn nguyên; nâng lại được (đường tạo chạy lại)."""
+    ten = csdl_truoc_crg
+    k = await asyncpg.connect(_url(ten, "postgresql"))
+    try:
+        g = await _quyen_da_thu_hoi_truoc_e6(k)
+        rc, out = await _alembic(ten, "upgrade", CRG)
+        assert rc == 0, out[-3000:]
+        await k.execute(f"UPDATE {BANG_CRG} SET revoke_reason = 'Tự thu hồi: tài khoản bị khoá' WHERE id = $1", g)
+        rc, out = await _alembic(ten, "downgrade", CRG_TRUOC)
+        assert rc == 0, out[-3000:]
+        assert await _phien_ban(k) == CRG_TRUOC
+        assert await k.fetchval(
+            "SELECT count(*) FROM information_schema.columns WHERE table_name = $1 AND column_name = 'revoke_reason'",
+            BANG_CRG,
+        ) == 0
+        assert await k.fetchval(f"SELECT count(*) FROM {BANG_CRG} WHERE id = $1 AND revoked_at IS NOT NULL", g) == 1
+        rc, out = await _alembic(ten, "upgrade", CRG)
+        assert rc == 0, out[-3000:]
+        assert await _phien_ban(k) == CRG
+    finally:
+        await k.close()
+
+
+async def test_e6_cot_da_co_lech_kieu_thi_dung_khong_ghi_head(csdl_truoc_crg):
+    """Đối chứng nhánh "đã có": cột CÙNG TÊN nhưng lệch kiểu (varchar thay text) ⇒ nâng cấp DỪNG (QLT06), phiên bản không đổi."""
+    ten = csdl_truoc_crg
+    k = await asyncpg.connect(_url(ten, "postgresql"))
+    try:
+        await k.execute(f"ALTER TABLE {BANG_CRG} ADD COLUMN revoke_reason varchar(500)")
+        rc, out = await _alembic(ten, "upgrade", CRG)
+        assert rc != 0
+        assert "ExistingObjectMismatch" in out, out[-3000:]
+        assert await _phien_ban(k) == CRG_TRUOC
     finally:
         await k.close()

@@ -66,6 +66,8 @@ def _grant_view(grant: models.DocumentCrossReviewGrant, is_active: bool) -> Dict
         "reason": grant.reason,
         "revoked_at": grant.revoked_at,
         "revoked_by_user_id": grant.revoked_by_user_id,
+        # E6 (owner 26-11): cùng tên trường với quyền Thư ký (``review_secretary_service._grant_view``).
+        "revoke_reason": grant.revoke_reason,
         "is_active": is_active,
     }
 
@@ -162,14 +164,21 @@ async def _write_revocations(
     meta: RequestMeta,
 ) -> None:
     """MỘT khuôn ghi thu hồi (Admin thu hồi tay + Q4 tự thu hồi): ``revoked_at`` = đồng hồ CSDL, ``revoked_by_user_id`` =
-    Admin thao tác, mỗi quyền MỘT dòng ``entity_audit_log`` ``revoked`` kèm ``reason`` — cùng giao dịch người gọi, không
-    commit. Dòng quyền phải ĐÃ khoá ``FOR UPDATE``. Lỗi ghi nhật ký ném ra ⇒ người gọi không commit ⇒ rollback cả thu hồi."""
+    Admin thao tác, ``revoke_reason`` (E6, owner 26-11 — như quyền Thư ký), mỗi quyền MỘT dòng ``entity_audit_log``
+    ``revoked`` kèm ``reason`` — cùng giao dịch người gọi, không commit. Dòng quyền phải ĐÃ khoá ``FOR UPDATE``. Lỗi ghi
+    nhật ký ném ra ⇒ người gọi không commit ⇒ rollback cả thu hồi. MỌI đường thu hồi đi qua đây (thu hồi tay
+    :func:`revoke_grant`; tự thu hồi :func:`revoke_grants_on_account_change`) ⇒ không đường nào thu hồi mà thiếu lý do."""
     from app.services.audit_service import log_audit
 
+    reason = (reason or "").strip()
+    if not reason:
+        # Fail-closed: không có lý do thì không thu hồi "câm" (cột ``revoke_reason`` + nhật ký phải cùng một câu).
+        raise RuntimeError("document_cross_review_service._write_revocations: thiếu lý do thu hồi")
     now = await repo.db_clock(db)
     for grant in grants:
         grant.revoked_at = now
         grant.revoked_by_user_id = admin_id
+        grant.revoke_reason = reason
     await db.flush()
     for grant in grants:
         await log_audit(

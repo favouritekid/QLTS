@@ -77,6 +77,7 @@ def _danh_sach_go():
         "gd2cs20261122": tuple(m.GO_GD2C_C2),
         "thcsnb20261122": tuple(m.GO_THCS_NB),
         "thcsmap20261122": tuple(m.GO_THCS_MAP),
+        "crgrevoke20261126": tuple(m.GO_CRG_REVOKE),
     }
 
 
@@ -164,6 +165,7 @@ def test_go_sau_bang_ghep_moi_revision_noi_sau(ten, revision):
         ("test_gd2c_c2_migration", "csdl_truoc", "gd2cs20261122"),
         ("test_thcs_danh_muc_migration", "csdl_truoc_nb", "thcsnb20261122"),
         ("test_thcs_mapping_migration", "csdl_truoc_map", "thcsmap20261122"),
+        ("test_thcs_mapping_migration", "csdl_truoc_crg", "crgrevoke20261126"),
     ],
 )
 def test_fixture_go_moi_phan_noi_sau_roi_phan_cua_revision(ten_mod, ten_ham, revision):
@@ -175,3 +177,18 @@ def test_fixture_gd2a_go_moi_phan_noi_sau_moc_truoc_phan_gd2a():
     """``test_gd2a_migration`` nâng tới ``head``: CSDL trước nâng cấp phải gỡ MỌI phần nối sau :data:`MOC` trước tiên."""
     sau = _ghep_sau(MOC)
     assert _cau_go_cua_fixture("test_gd2a_migration", "csdl_truoc")[: len(sau)] == sau
+
+
+def test_e6_check_ly_do_thu_hoi_duyet_cheo_model_bang_migration():
+    """E6: chuỗi CHECK ``ck_cross_review_grant_revoke_reason`` của model (bản ``create_all``) == bản chép trong migration
+    ``crgrevoke20261126`` (migration không import mã ứng dụng) — sửa một bên mà quên bên kia ⇒ ĐỎ."""
+    import importlib.util
+
+    from app.models.admission_config.document_review import CK_CROSS_REVIEW_GRANT_REVOKE_REASON_SQL
+
+    tep = THU_MUC_MIGRATION / "crgrevoke20261126_cross_review_grant_revoke_reason.py"
+    spec = importlib.util.spec_from_file_location("crgrevoke20261126", tep)
+    mig = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mig)
+    assert (mig.revision, mig.down_revision) == ("crgrevoke20261126", "thcsmap20261122")
+    assert mig.SQL_CK_REVOKE_REASON == CK_CROSS_REVIEW_GRANT_REVOKE_REASON_SQL

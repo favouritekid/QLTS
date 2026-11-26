@@ -305,6 +305,9 @@ class CrossReviewGrantView(BaseModel):
     reason: str
     revoked_at: Optional[datetime] = None
     revoked_by_user_id: Optional[int] = None
+    #: E6 (owner 26-11): lý do thu hồi — câu Admin nhập, hoặc câu tự thu hồi ("Tự thu hồi: tài khoản bị khoá", "Tự thu hồi:
+    #: tài khoản đổi vai từ Cán bộ sang …" — CÙNG câu với quyền Thư ký). ``None`` khi chưa thu hồi hoặc thu hồi trước E6.
+    revoke_reason: Optional[str] = None
     is_active: bool
 
 
