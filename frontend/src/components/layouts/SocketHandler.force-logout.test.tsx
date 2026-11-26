@@ -313,3 +313,116 @@ describe("SocketHandler · `user_deactivated` chỉ tác động lên ĐÚNG tà
     expect(dieuHuong[0].daChanRequestLucDo).toBe(true)
   })
 })
+
+/**
+ * Gói C R17 (owner 27-11-2026, Codex C2) — ca BIÊN của phép lọc `user_id`.
+ *
+ * Giữ so sánh NGHIÊM NGẶT (`===`): hợp đồng backend phát `user_id` là số
+ * nguyên (`routers/admin/users.py` gán `_updated_user_id`), nên chuỗi `"42"`
+ * không phải payload hợp lệ — ép kiểu cho khớp là mở rộng hợp đồng một cách
+ * lặng lẽ, và mở đường cho một payload lệch kiểu đăng xuất nhầm người.
+ */
+describe("SocketHandler · `user_deactivated` — ca biên của phép lọc (R17)", () => {
+  const thongBaoKhoa = (userId: unknown) => ({
+    user_id: userId,
+    username: "officer42",
+    old_status: "active",
+    reason: "Account deactivated by administrator",
+    actor_id: 1,
+  })
+
+  it("user_id là CHUỖI \"42\", store giữ số 42 ⇒ KHÔNG làm gì", async () => {
+    dangNhapVoi({ id: 42, username: "officer42", role: "officer" })
+    await renderVaKetNoi()
+
+    await phat("user_deactivated", thongBaoKhoa("42"))
+    await choQua(USER_DEACTIVATED_REDIRECT_DELAY_MS + FORCE_LOGOUT_REDIRECT_DELAY_MS)
+
+    expect(useAuthStore.getState().user).toMatchObject({ id: 42 })
+    expect(isApiLoggedOut()).toBe(false)
+    expect(dieuHuong).toHaveLength(0)
+    expect(goiToast.filter((t) => t.loai === "error")).toHaveLength(0)
+  })
+
+  it.each<[string, unknown]>([
+    ["user_id số", 7],
+    ["user_id null", null],
+    ["thiếu user_id", undefined],
+  ])("store KHÔNG có user (null) ⇒ không làm gì với %s", async (_label, userId) => {
+    // Đăng nhập để listener được gắn, rồi xoá user khỏi store nhưng giữ cờ
+    // `isAuthenticated` — đúng trạng thái "đang chuyển tiếp" mà phép lọc phải
+    // chịu được: `null == null` mà lọt thì ai cũng bị đăng xuất.
+    dangNhapVoi({ id: 7, username: "officer7", role: "officer" })
+    await renderVaKetNoi()
+    act(() => {
+      useAuthStore.setState({ user: null })
+    })
+
+    await phat("user_deactivated", thongBaoKhoa(userId))
+    await choQua(USER_DEACTIVATED_REDIRECT_DELAY_MS + FORCE_LOGOUT_REDIRECT_DELAY_MS)
+
+    expect(isApiLoggedOut()).toBe(false)
+    expect(dieuHuong).toHaveLength(0)
+    expect(goiToast.filter((t) => t.loai === "error")).toHaveLength(0)
+  })
+
+  /**
+   * Hai tab = hai bản module ĐỘC LẬP (`vi.resetModules()`, cùng khuôn với
+   * `refresh.cross-tab.test.ts`): mỗi tab một `auth.store` riêng, cùng nghe
+   * một socket (sự kiện tới cả `role_admin` lẫn `user_room_{target}`).
+   *
+   * ⚠️ Cờ chặn request nằm trên `window` — chung cho mọi bản module trong một
+   * jsdom — nên ca này chỉ đo được STORE và SỐ LẦN điều hướng của từng tab,
+   * không đo được cờ của riêng tab admin.
+   */
+  it("hai tab độc lập (admin 1, người bị khoá 7) ⇒ CHỈ tab của người bị khoá hành động", async () => {
+    vi.resetModules()
+    const tabAdmin = await import("@/lib/stores/auth.store")
+    const tabAdminHandler = await import("./SocketHandler")
+    vi.resetModules()
+    const tabDich = await import("@/lib/stores/auth.store")
+    const tabDichHandler = await import("./SocketHandler")
+    // Hai bản store phải là HAI đối tượng — nếu không, ca này xanh vì lý do sai.
+    expect(tabAdmin.useAuthStore).not.toBe(tabDich.useAuthStore)
+    expect(tabAdminHandler.SocketHandler).not.toBe(tabDichHandler.SocketHandler)
+
+    tabAdmin.useAuthStore.setState({
+      user: { id: 1, username: "admin", role: "admin" } as never,
+      isAuthenticated: true,
+    })
+    tabDich.useAuthStore.setState({
+      user: { id: 7, username: "officer7", role: "officer" } as never,
+      isAuthenticated: true,
+    })
+
+    const moTab = (Comp: () => null) =>
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <Comp />
+        </QueryClientProvider>,
+      )
+    moTab(tabAdminHandler.SocketHandler)
+    moTab(tabDichHandler.SocketHandler)
+    await act(async () => {
+      socketStub.fire("connect")
+      await Promise.resolve()
+    })
+    expect(socketStub.handlers.get("user_deactivated")?.length ?? 0).toBe(2)
+
+    await phat("user_deactivated", thongBaoKhoa(7))
+
+    // Ngay khi nhận: tab admin giữ nguyên, tab đích đã dọn.
+    expect(tabAdmin.useAuthStore.getState().user).toMatchObject({ id: 1 })
+    expect(tabDich.useAuthStore.getState().user).toBeNull()
+
+    await choQua(USER_DEACTIVATED_REDIRECT_DELAY_MS + FORCE_LOGOUT_REDIRECT_DELAY_MS)
+
+    expect(tabAdmin.useAuthStore.getState().user).toMatchObject({ id: 1 })
+    expect(tabAdmin.useAuthStore.getState().isAuthenticated).toBe(true)
+    // Đúng MỘT lần điều hướng — của tab đích.
+    expect(dieuHuong).toHaveLength(1)
+    expect(dieuHuong[0].href).toBe("/login?force_login=true")
+    // Đúng MỘT toast khoá — của tab đích.
+    expect(goiToast.filter((t) => t.loai === "error")).toHaveLength(1)
+  })
+})
