@@ -131,6 +131,19 @@ describe("buildLoginRedirect", () => {
     expect(url.searchParams.get("redirect")).toBe("/leads/1");
   });
 
+  it("reauth + reason + redirect theo THỨ TỰ cố định, KHÔNG kèm force_login", () => {
+    const url = new URL(
+      buildLoginRedirect("/leads/1", { reauth: true, reason: "session_expired" }),
+      "http://localhost",
+    );
+    expect(Array.from(url.searchParams.keys())).toEqual([
+      "reauth",
+      "reason",
+      "redirect",
+    ]);
+    expect(url.searchParams.get("reauth")).toBe("true");
+  });
+
   it("forceLogin nhưng path không hợp lệ → chỉ force_login (giữ contract cũ)", () => {
     const url = new URL(
       buildLoginRedirect(null, { forceLogin: true }),

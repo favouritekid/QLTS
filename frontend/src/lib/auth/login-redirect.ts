@@ -188,6 +188,12 @@ export function stripRsc(target: string): string {
 export interface BuildLoginRedirectOptions {
   /** Thêm `force_login=true` (proxy middleware sẽ xoá cookie cũ). */
   forceLogin?: boolean;
+  /**
+   * Thêm `reauth=true`: cho trang login hiện ra dù cookie còn, mà KHÔNG xoá
+   * cookie (giữ `refresh_token`). Dùng khi KHÔNG chứng minh được phiên đã
+   * chết. Đi cùng `forceLogin` thì proxy cho cờ xoá-sạch thắng.
+   */
+  reauth?: boolean;
   /** Thêm `reason=<...>` (chỉ để hiển thị/debug ở trang login). */
   reason?: string;
 }
@@ -195,7 +201,7 @@ export interface BuildLoginRedirectOptions {
 /**
  * Build URL tương đối `/login?...` cho luồng redirect-do-hết-phiên.
  *
- * Param theo THỨ TỰ CỐ ĐỊNH `force_login, reason, redirect` (test
+ * Param theo THỨ TỰ CỐ ĐỊNH `force_login, reauth, reason, redirect` (test
  * `client.test.ts` assert mảng keys chính xác). Chỉ đính `redirect` khi
  * `currentPath` hợp lệ (internal). Trả `/login` khi không có param.
  */
@@ -205,6 +211,7 @@ export function buildLoginRedirect(
 ): string {
   const params = new URLSearchParams();
   if (opts.forceLogin) params.set("force_login", "true");
+  if (opts.reauth) params.set("reauth", "true");
   if (opts.reason) params.set("reason", opts.reason);
   if (isValidRedirect(currentPath)) params.set("redirect", currentPath);
   const qs = params.toString();

@@ -4,12 +4,61 @@ import { env } from "@/lib/config/env";
 import { useAuthStore } from "../stores/auth.store";
 import { toast } from "sonner";
 import { buildLoginRedirect } from "@/lib/auth/login-redirect";
+import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state";
 import {
   FORCED_PASSWORD_CHANGE_URL,
   PASSWORD_CHANGE_REQUIRED_SOCKET_EVENT,
   PASSWORD_CHANGE_REQUIRED_SOCKET_REASON,
   isOnForcedPasswordChangePage,
 } from "@/lib/auth/forced-password-change";
+
+/**
+ * Lý do `revalidate_auth` CHỨNG MINH phiên đã chết — chuỗi do backend trả
+ * (`Backend_FastAPI/app/socket_manager.py`, `_session_refusal_reason`, đọc tại
+ * 3ff8b7eb): không còn hàng session / cache Redis trả lời "không có" / hàng DB
+ * đã thu hồi-hết hạn ⇒ `"Session revoked"`; `user_blacklist` (đổi mật khẩu,
+ * admin khoá) ⇒ `"User session invalidated"`.
+ *
+ * CHỈ hai lý do này được `force_login` (xoá cả `refresh_token` 30 ngày).
+ */
+export const SOCKET_DEAD_SESSION_REASONS: ReadonlySet<string> = new Set([
+  "Session revoked",
+  "User session invalidated",
+]);
+
+/**
+ * Lý do TẠM THỜI của realtime, không nói gì về phiên ⇒ KHÔNG đăng xuất, chỉ
+ * cho socket thử lại. `"Realtime temporarily unavailable"` là lời từ chối của
+ * worker đang ở chế độ suy giảm (Redis mất) — gói sửa lỗi backend
+ * `fix/sua-loi-dien-tap-20261126`, `SOCKET_DEGRADED_REFUSAL`.
+ */
+export const SOCKET_TRANSIENT_REASONS: ReadonlySet<string> = new Set([
+  "Realtime temporarily unavailable",
+]);
+
+export type RevalidationRefusalAction =
+  | "password-change"
+  | "force-login"
+  | "retry"
+  | "reauth";
+
+/**
+ * Phân loại lời từ chối của `revalidate_auth`.
+ *
+ * Mặc định (mọi lý do KHÔNG nằm trong hai danh sách trên, kể cả
+ * `"Auth state unavailable"`, `"Validation error"`, `"No session"`,
+ * `"Invalid session"`, lý do lạ hoặc thiếu) là `reauth`: đăng nhập lại nhưng
+ * GIỮ `refresh_token`. Fail-preserve — một lý do mới thêm ở backend không được
+ * tự động trở thành lệnh xoá phiên 30 ngày.
+ */
+export function classifyRevalidationRefusal(
+  reason: string | undefined,
+): RevalidationRefusalAction {
+  if (reason === PASSWORD_CHANGE_REQUIRED_SOCKET_REASON) return "password-change";
+  if (reason !== undefined && SOCKET_DEAD_SESSION_REASONS.has(reason)) return "force-login";
+  if (reason !== undefined && SOCKET_TRANSIENT_REASONS.has(reason)) return "retry";
+  return "reauth";
+}
 
 /** F131: tới form đổi mật khẩu bị buộc — trừ khi đang ở đó (không tải lại). */
 function goToForcedPasswordChange() {
@@ -218,29 +267,56 @@ class SocketService {
                 "[SocketService] Revalidation failed:",
                 response.reason
               );
-              if (response.reason === PASSWORD_CHANGE_REQUIRED_SOCKET_REASON) {
+              // ⚠️ Đọc mã backend tại 3ff8b7eb: mọi nhánh từ chối của
+              // `revalidate_auth` đều `sio.disconnect(sid)` TRƯỚC khi trả lời,
+              // nên phần lớn lần từ chối tới client dưới dạng
+              // "io server disconnect" (xem handler `disconnect`) chứ không qua
+              // callback này. Chưa đo runtime; callback vẫn phải đúng cho lần
+              // nào câu trả lời kịp tới.
+              const action = classifyRevalidationRefusal(response.reason);
+
+              if (action === "password-change") {
                 // F131: phiên còn sống, chỉ phải đổi mật khẩu ⇒ tới form,
                 // không đăng xuất.
                 this.disconnect();
                 goToForcedPasswordChange();
                 return;
               }
+
+              if (action === "retry") {
+                // Realtime tạm hỏng, phiên không liên quan: KHÔNG đăng xuất,
+                // không dọn state, không điều hướng — chỉ cho socket thử lại.
+                this.disconnect();
+                this.reconnectDelay = 1000;
+                this.attemptReconnect();
+                return;
+              }
+
               this.disconnect();
 
-              // Force logout user
-              const authStore = useAuthStore.getState();
-              authStore.logout();
+              // Chặn request rồi mới dọn store — cùng một hàm với mọi lối đăng
+              // xuất khác. `store.logout()` trần (bản cũ) để cờ chặn tắt.
+              clearClientAuthState();
 
               toast.error("Your session is no longer valid. Please login again.", {
                 duration: 5000,
               });
 
               if (typeof window !== "undefined") {
-                // Return-url vô điều kiện: revalidate_auth fail (hết phiên/thu
-                // hồi) — login lại vẫn là chính user nên quay về trang cũ an toàn.
+                // Return-url vô điều kiện: login lại vẫn là chính user nên quay
+                // về trang cũ an toàn.
+                //
+                // `force_login` CHỈ khi lý do chứng minh phiên đã chết. Mọi lý do
+                // khác (Redis không trả lời, lỗi DB, lý do lạ) đi `reauth`: trang
+                // login hiện ra mà KHÔNG xoá `refresh_token` — `force_login` cho
+                // một lỗi tạm thời là xoá phiên 30 ngày vô cớ. Không lối nào
+                // dùng `/login` trần: proxy thấy `access_token` còn hạn sẽ đẩy
+                // người dùng ngược về dashboard (F127).
                 window.location.href = buildLoginRedirect(
                   window.location.pathname + window.location.search,
-                  { reason: "session_expired" },
+                  action === "force-login"
+                    ? { forceLogin: true, reason: "session_expired" }
+                    : { reauth: true, reason: "session_expired" },
                 );
               }
             }
