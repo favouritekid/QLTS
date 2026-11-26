@@ -337,6 +337,28 @@ describe("SessionRefreshBootstrap", () => {
       },
     );
 
+    // R5 — owner duyệt NGUYÊN VĂN 26-11-2026. Ghim bằng chuỗi literal, không
+    // bằng chính hằng số: so hằng với hằng thì đổi chữ vẫn xanh.
+    it("câu trên màn lỗi đúng NGUYÊN VĂN bản owner đã duyệt", async () => {
+      expect(SESSION_REFRESH_FAILED_MESSAGE).toBe(
+        "Hệ thống chưa xác nhận được phiên đăng nhập của bạn, có thể do mạng chập chờn hoặc máy chủ đang bận. Bạn có thể đăng nhập lại ngay, hoặc thử lại sau giây lát.",
+      );
+
+      refreshAccessToken.mockRejectedValueOnce(
+        new RefreshFailure({ kind: "ambiguous", reason: "network" }),
+      );
+      render(<SessionRefreshBootstrap />);
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: /^Đăng nhập lại$/i })).toBeInTheDocument(),
+      );
+      // Và câu đó thật sự là thứ hiện ra — không phải một câu khác bên cạnh.
+      expect(
+        screen.getByText(
+          "Hệ thống chưa xác nhận được phiên đăng nhập của bạn, có thể do mạng chập chờn hoặc máy chủ đang bận. Bạn có thể đăng nhập lại ngay, hoặc thử lại sau giây lát.",
+        ),
+      ).toBeInTheDocument();
+    });
+
     it("*Đăng nhập lại* là nút CHÍNH, *Thử lại* là nút PHỤ (outline)", async () => {
       refreshAccessToken.mockRejectedValueOnce(
         new RefreshFailure({ kind: "ambiguous", reason: "wait-timeout" }),

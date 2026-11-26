@@ -38,9 +38,10 @@ const DEFAULT_TARGET = "/dashboard";
  * "Phiên của bạn vẫn còn hiệu lực" là một khẳng định không có căn cứ. Câu mới
  * chỉ nói điều trang thật sự biết.
  */
-// [ĐX] Câu mới — chờ owner duyệt chữ trước khi phát hành.
+// Owner duyệt nguyên văn 26-11-2026 (R5). Đổi chữ ⇒ phải xin duyệt lại; test
+// `SessionRefreshBootstrap.test.tsx` ghim nguyên văn câu này.
 export const SESSION_REFRESH_FAILED_MESSAGE =
-  "Hệ thống chưa xác nhận được phiên đăng nhập của bạn, có thể do mạng chập chờn hoặc máy chủ đang bận. Bạn có thể đăng nhập lại ngay, hoặc thử lại sau giây lát."; // [ĐX]
+  "Hệ thống chưa xác nhận được phiên đăng nhập của bạn, có thể do mạng chập chờn hoặc máy chủ đang bận. Bạn có thể đăng nhập lại ngay, hoặc thử lại sau giây lát.";
 
 // Phân loại "phiên đã chết thật" hay "lỗi tạm thời" dùng CHUNG
 // `shouldClearAuthCookies` với interceptor 401 và CSRF-recovery trong
