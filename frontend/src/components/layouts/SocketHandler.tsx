@@ -53,7 +53,7 @@ export const USER_DEACTIVATED_REDIRECT_DELAY_MS = 3000;
  * (mạng, Redis chập) không được đi lối này — `force_login` xoá cả refresh
  * token 30 ngày.
  */
-function logoutRevokedSession(delayMs: number = FORCE_LOGOUT_REDIRECT_DELAY_MS): void {
+function logoutRevokedSession(delayMs = FORCE_LOGOUT_REDIRECT_DELAY_MS): void {
   clearClientAuthState();
   window.setTimeout(() => {
     window.location.href = buildLoginRedirect(null, { forceLogin: true });
