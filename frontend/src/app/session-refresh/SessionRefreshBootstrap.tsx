@@ -28,6 +28,20 @@ import { Button } from "@/components/ui/button";
 
 const DEFAULT_TARGET = "/dashboard";
 
+/**
+ * F127 hướng C — câu của màn `failed`.
+ *
+ * Màn này là MỘT màn chung cho mọi lỗi KHÔNG terminal: `safe-retryable`,
+ * `nonterminal-stop`, cả bảy lý do `ambiguous` (`no-store`, `write-failed`,
+ * `network`, `server`, `no-proof`, `stale-attempt`, `wait-timeout`) và lỗi lạ.
+ * Với phần lớn các ca đó trang KHÔNG biết phiên còn hay mất, nên câu cũ
+ * "Phiên của bạn vẫn còn hiệu lực" là một khẳng định không có căn cứ. Câu mới
+ * chỉ nói điều trang thật sự biết.
+ */
+// [ĐX] Câu mới — chờ owner duyệt chữ trước khi phát hành.
+export const SESSION_REFRESH_FAILED_MESSAGE =
+  "Hệ thống chưa xác nhận được phiên đăng nhập của bạn, có thể do mạng chập chờn hoặc máy chủ đang bận. Bạn có thể đăng nhập lại ngay, hoặc thử lại sau giây lát."; // [ĐX]
+
 // Phân loại "phiên đã chết thật" hay "lỗi tạm thời" dùng CHUNG
 // `shouldClearAuthCookies` với interceptor 401 và CSRF-recovery trong
 // `lib/api/client.ts`. Trang này từng giữ một bản sao vì hàm kia nằm trên
@@ -128,28 +142,24 @@ export function SessionRefreshBootstrap() {
       <div className="flex min-h-screen flex-col items-center justify-center gap-4 px-6 text-center">
         <h1 className="text-lg font-semibold">Chưa làm mới được phiên đăng nhập</h1>
         <p className="max-w-md text-sm text-muted-foreground">
-          Hệ thống đang bận hoặc mạng bị gián đoạn. Phiên của bạn vẫn còn hiệu lực —
-          hãy thử lại sau giây lát.
+          {SESSION_REFRESH_FAILED_MESSAGE}
         </p>
+        {/*
+          F127 hướng C: *Đăng nhập lại* đứng TRƯỚC và là nút chính; *Thử lại*
+          là nút phụ. Khi trang không xác nhận được phiên, lối chắc chắn thoát
+          ra được là đăng nhập lại — thử lại chỉ giúp khi lỗi thật sự tạm thời.
+        */}
         <div className="flex gap-3">
           <Button
-            onClick={() => {
-              setFailed(false);
-              setAttempt((n) => n + 1);
-            }}
-          >
-            Thử lại
-          </Button>
-          <Button
-            variant="outline"
             onClick={() => {
               // 🔴 `reauth`, KHÔNG phải `force_login`.
               //
               // Tới được màn này nghĩa là lỗi KHÔNG terminal (nhánh terminal đã
-              // điều hướng thẳng ở effect trên). Phiên vẫn còn hiệu lực, nên
-              // đăng nhập lại ở đây phải giữ `refresh_token` — dùng
-              // `force_login` là tự tay biến một lỗi tạm thời thành mất phiên
-              // 30 ngày, đúng triệu chứng cả kế hoạch này sinh ra để chữa.
+              // điều hướng thẳng ở effect trên): trang KHÔNG chứng minh được
+              // phiên đã chết. Đăng nhập lại ở đây vì thế phải giữ
+              // `refresh_token` — dùng `force_login` là tự tay biến một lỗi có
+              // thể chỉ là tạm thời thành mất phiên 30 ngày, đúng triệu chứng
+              // cả kế hoạch này sinh ra để chữa.
               const url = new URL("/login", window.location.origin);
               url.searchParams.set("reauth", "true");
               // Lối thoát thứ hai, cùng bất biến với nhánh terminal ở trên: vá
@@ -162,6 +172,15 @@ export function SessionRefreshBootstrap() {
             }}
           >
             Đăng nhập lại
+          </Button>
+          <Button
+            variant="outline"
+            onClick={() => {
+              setFailed(false);
+              setAttempt((n) => n + 1);
+            }}
+          >
+            Thử lại
           </Button>
         </div>
       </div>
