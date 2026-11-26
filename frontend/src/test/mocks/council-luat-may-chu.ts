@@ -12,7 +12,7 @@
  *
  * Mỗi hàm trả `null` (máy chủ NHẬN) hoặc `LoiMayChu` {status, body} đúng khuôn handler lỗi thật:
  *   400 {detail, error_code:"DATA_VALIDATION_ERROR"} · 404 "RESOURCE_NOT_FOUND" · 409 "CONFLICT" / "DUPLICATE_RESOURCE" (+ `ma_loi` …) ·
- *   422 {detail:"Request validation failed", error_code:"VALIDATION_ERROR", errors:[{type, loc, msg}]}.
+ *   422 {detail:"Dữ liệu gửi lên chưa hợp lệ.", error_code:"VALIDATION_ERROR", errors:[{type, loc, msg}]}.
  *
  * ⚠️ Chỉ ÁP những luật mà MSW có đủ dữ liệu để áp. Luật cố ý KHÔNG áp (ghi lý do ở từng hàm + trong báo cáo): kiểm nội dung tệp mẫu
  * `.docx` (`bo_dung.kiem_mau`), kho mẫu theo ngày ký (`_kiem_mau_theo_ngay_ky`), dòng bộ / chỉ tiêu / khoá (`_bo_qd_hop_le` phần dòng,
@@ -50,7 +50,7 @@ export interface Muc422 {
 export const loi422Nhieu = (errors: Muc422[]): LoiMayChu => ({
   status: 422,
   body: {
-    detail: "Request validation failed",
+    detail: "Dữ liệu gửi lên chưa hợp lệ.",
     error_code: "VALIDATION_ERROR",
     errors: errors.map((e) => ({ type: e.type, loc: ["body", ...e.loc], msg: e.msg })),
   },

@@ -336,7 +336,7 @@ describe("M7 — huỷ lần xét", () => {
   it("422 ⇒ 'Lý do không được trống / quá 1000 ký tự'", async () => {
     mayChuE3([json(sessionGia())])
     mayChuHuy(
-      json({ detail: "Request validation failed", error_code: "VALIDATION_ERROR", errors: [{ loc: ["body", "reason"], msg: "x" }] }, 422),
+      json({ detail: "Dữ liệu gửi lên chưa hợp lệ.", error_code: "VALIDATION_ERROR", errors: [{ loc: ["body", "reason"], msg: "x" }] }, 422),
     )
     await moChiTiet()
     await moHopHuy()

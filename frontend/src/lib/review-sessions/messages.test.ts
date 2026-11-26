@@ -160,7 +160,7 @@ const BANG_HD4_5: Dong[] = [
   {
     ten: "422 VALIDATION_ERROR (errors[] đọc được để tô ô)",
     loi: loi(422, {
-      detail: "Request validation failed",
+      detail: "Dữ liệu gửi lên chưa hợp lệ.",
       error_code: "VALIDATION_ERROR",
       errors: [{ loc: ["body", "reason"], msg: "Value error" }],
     }),

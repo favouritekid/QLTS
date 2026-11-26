@@ -30,6 +30,7 @@ import type {
 } from "@/lib/zod/admissions"
 
 // Phase 7: Architecture Standards
+import { ADMISSION_PROFILE_FIELD_LABELS } from "@/lib/admission/profile-field-labels"
 import { handleApiError, type ApiErrorResponse } from "@/lib/error-handler"
 import { t6PublishStopDetail } from "@/lib/api/error-codes"
 import { getStatusConfig } from "@/lib/status-config"
@@ -200,10 +201,12 @@ export function useUpdateAdmission(id: number) {
     },
     onError: (error: AxiosError<ApiErrorResponse>) => {
       // Phase 7: Use centralized handler with 409 conflict support
-      handleApiError(error, { 
+      handleApiError(error, {
         queryClient,
         invalidateKeys: [[...admissionsKeys.detail(id)]],
-        context: "cập nhật hồ sơ"
+        context: "cập nhật hồ sơ",
+        // Bảng câu chữ 2.2: 422 kiểm dạng ⇒ "Kiểm tra lại: {nhãn ô}" theo ĐÚNG nhãn trên biểu mẫu.
+        fieldLabels: ADMISSION_PROFILE_FIELD_LABELS,
       })
     },
   })

@@ -206,6 +206,12 @@ describe("handleApiError", () => {
   })
 
   describe("422 Business Rule Violation", () => {
+    it("422 nghiệp vụ (không phải kiểm dạng, vd email 3.1) ⇒ vẫn hiện câu tiếng Việt của máy chủ", () => {
+      const detail = 'Email "a@b" không hợp lệ. Kiểm tra lại cách viết.'
+      handleApiError(createAxiosError(422, { detail, error_code: "HTTP_422" }), { fieldLabels: { email: "Email" } })
+      expect(toast.error).toHaveBeenCalledWith("Không thể thực hiện", expect.objectContaining({ description: detail }))
+    })
+
     it("should show business rule error with message", () => {
       const error = createAxiosError(422, {
         detail: "GPA không đạt chuẩn tối thiểu"
@@ -219,6 +225,76 @@ describe("handleApiError", () => {
           description: "GPA không đạt chuẩn tối thiểu"
         })
       )
+    })
+  })
+
+  describe("422 kiểm dạng — bảng câu chữ 2.2 / 2.3 (owner duyệt 26-11)", () => {
+    const loi422 = (locs: Array<Array<string | number>>) =>
+      createAxiosError(422, {
+        detail: "Dữ liệu gửi lên chưa hợp lệ.",
+        error_code: "VALIDATION_ERROR",
+        errors: locs.map((loc) => ({
+          type: "string_pattern_mismatch",
+          loc,
+          msg: "String should match pattern '^0(3|5|7|8|9|2)[0-9]{8,9}$'",
+          input: "0123",
+        })),
+      })
+    const NHAN = {
+      phone: "Số điện thoại",
+      email: "Email",
+      full_name: "Họ và tên",
+      citizen_id: "CCCD/CMND",
+      dob: "Ngày sinh",
+    }
+    const moTa = () => (vi.mocked(toast.error).mock.calls[0]?.[1] as { description?: string } | undefined)?.description
+
+    it("biết ô sai ⇒ 'Chưa lưu được — có ô chưa đúng' + 'Kiểm tra lại: Số điện thoại'", () => {
+      handleApiError(loi422([["body", "phone"]]), { context: "cập nhật hồ sơ", fieldLabels: NHAN })
+      expect(toast.error).toHaveBeenCalledTimes(1)
+      expect(toast.error).toHaveBeenCalledWith("Chưa lưu được — có ô chưa đúng", { description: "Kiểm tra lại: Số điện thoại" })
+    })
+
+    it("tối đa 3 ô; còn lại ⇒ 'và {n} ô khác' (ô không có nhãn cũng được đếm); ô lặp chỉ tính một lần", () => {
+      handleApiError(
+        loi422([
+          ["body", "phone"],
+          ["body", "email"],
+          ["body", "phone"],
+          ["body", "full_name"],
+          ["body", "citizen_id"],
+          ["body", "dob"],
+          ["body", "family_info", 0, "phone"],
+        ]),
+        { fieldLabels: NHAN },
+      )
+      expect(toast.error).toHaveBeenCalledWith("Chưa lưu được — có ô chưa đúng", {
+        description: "Kiểm tra lại: Số điện thoại, Email, Họ và tên và 3 ô khác",
+      })
+    })
+
+    it("không có nhãn nào khớp / không truyền nhãn ⇒ 'Chưa lưu được — dữ liệu chưa hợp lệ' + 'Kiểm tra lại các ô vừa sửa rồi lưu lại.'", () => {
+      handleApiError(loi422([["body", "family_info", 0, "phone"]]), { fieldLabels: NHAN })
+      handleApiError(loi422([["body", "phone"]]))
+      handleApiError(createAxiosError(422, { detail: "Dữ liệu gửi lên chưa hợp lệ.", error_code: "VALIDATION_ERROR" }))
+      expect(toast.error).toHaveBeenCalledTimes(3)
+      for (const call of vi.mocked(toast.error).mock.calls) {
+        expect(call).toEqual([
+          "Chưa lưu được — dữ liệu chưa hợp lệ",
+          { description: "Kiểm tra lại các ô vừa sửa rồi lưu lại." },
+        ])
+      }
+    })
+
+    it("KHÔNG in câu kỹ thuật của máy chủ (msg / detail / giá trị đã gửi)", () => {
+      handleApiError(loi422([["body", "phone"]]), { fieldLabels: NHAN })
+      handleApiError(loi422([["body", "x_khong_nhan"]]), { fieldLabels: NHAN })
+      const text = JSON.stringify(vi.mocked(toast.error).mock.calls)
+      expect(text).not.toContain("String should match pattern")
+      expect(text).not.toContain("Dữ liệu gửi lên chưa hợp lệ.")
+      expect(text).not.toContain("0123")
+      expect(text).not.toContain("x_khong_nhan")
+      expect(moTa()).toBe("Kiểm tra lại: Số điện thoại")
     })
   })
 
