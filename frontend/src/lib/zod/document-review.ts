@@ -478,6 +478,9 @@ export const crossReviewGrantSchema = z.object({
   reason: z.string(),
   revoked_at: z.string().nullable(),
   revoked_by_user_id: z.number().int().positive().nullable(),
+  /** E6 (máy chủ 8c3cac42, migration `crgrevoke20261126`): lý do thu hồi; `null` khi chưa thu hồi / dòng thu hồi trước bản vá.
+   * Tuỳ chọn — máy chủ cũ chưa có khoá. */
+  revoke_reason: z.string().nullable().optional(),
   is_active: z.boolean(),
 })
 export type CrossReviewGrant = z.infer<typeof crossReviewGrantSchema>
