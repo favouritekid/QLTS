@@ -5,6 +5,8 @@ import { toast } from "sonner";
 import { buildLoginRedirect, isValidRedirect } from "@/lib/auth/login-redirect";
 import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state";
 import { setApiLoggedOut } from "@/lib/api/session-flags";
+import { api } from "@/lib/api/client";
+import { API_ENDPOINTS } from "@/lib/api/endpoints";
 import {
   FORCED_PASSWORD_CHANGE_URL,
   PASSWORD_CHANGE_REQUIRED_SOCKET_EVENT,
@@ -76,6 +78,24 @@ export const REALTIME_SUSPENDED_MESSAGE =
   "Tạm mất cập nhật trực tiếp — trang vẫn dùng được; tải lại trang để xem số mới.";
 
 /**
+ * R15 (owner 27-11-2026, Codex C4): thông báo "Redis mất" KHÔNG chứng minh lần
+ * cắt kế tiếp cũng do Redis — một lần cắt vì thu hồi (revalidation) có thể chen
+ * vào giữa thông báo và lệnh cắt hàng loạt. Nên đường tạm vẫn nối lại, nhưng
+ * gọi NGAY MỘT yêu cầu kiểm phiên qua `api` thường, để phiên đã thu hồi đi
+ * đúng đường 401 → refresh → terminal ⇒ `force_login` của interceptor.
+ *
+ * Endpoint: `GET /api/users/me` — chạy đủ `get_current_user` (blacklist, hàng
+ * session đúng jti trong DB), app vốn đã gọi nó mỗi lần tải, nhẹ (một hàng
+ * user), và KHÔNG nằm dưới `/auth/` nên guard đăng xuất của request
+ * interceptor vẫn chặn được nó. `/auth/check-status` thì đọc thêm danh sách
+ * session và được guard đó miễn — không chọn.
+ *
+ * Chống dồn tải khi Redis đang mất: mỗi lần cắt tạm chỉ MỘT yêu cầu, không thử
+ * lại khi nó hỏng (5xx / 503 / mạng), và giữa hai lần kiểm tối thiểu chừng này.
+ */
+export const REALTIME_VERIFY_MIN_INTERVAL_MS = 30_000;
+
+/**
  * §6.3 — server cắt socket ("io server disconnect") mà KHÔNG báo trước lý do.
  *
  * Lần cắt ấy có thể là phiên bị thu hồi, nhưng cũng có thể là `revalidate_auth`
@@ -135,6 +155,8 @@ class SocketService {
   // lùi dần 1 s → 30 s, không giới hạn số lần cho tới khi `disconnect()`.
   private realtimeRetryTimer: NodeJS.Timeout | null = null;
   private realtimeRetryDelay = 1000;
+  // R15: mốc lần kiểm phiên gần nhất sau một lần cắt tạm (chống dồn tải).
+  private lastSessionVerifyAt: number | null = null;
 
   // ✅ OPTIONAL ENHANCEMENT (Deep Dive Audit): Optimized revalidation interval
   // Changed from 5 minutes to 15 minutes for better performance
@@ -261,6 +283,8 @@ class SocketService {
           // lại sau "io server disconnect" ⇒ tự thử lại, lùi dần.
           toast.info(REALTIME_SUSPENDED_MESSAGE, { duration: 10000 });
           this.scheduleRealtimeRetry();
+          // R15: không bỏ qua việc xác minh phiên — xem `verifySessionOnce`.
+          this.verifySessionOnce();
           return;
         }
         console.error(
@@ -308,6 +332,32 @@ class SocketService {
       this.reconnectDelay = 1000;
       this.attemptReconnect();
     });
+  }
+
+  /**
+   * R15: MỘT yêu cầu kiểm phiên qua `api` thường (`GET /api/users/me`).
+   *
+   * - Phiên còn sống ⇒ 200, không làm gì thêm.
+   * - Phiên đã thu hồi ⇒ 401 ⇒ interceptor refresh ⇒ terminal ⇒
+   *   `performSessionExpiredLogout` (`force_login`) — đường đăng xuất CHUẨN,
+   *   không viết lại ở đây.
+   * - Hỏng tạm (503 vì Redis mất, 5xx, mạng; hoặc refresh tạm hỏng) ⇒ nuốt
+   *   lỗi: KHÔNG đăng xuất, KHÔNG thử lại. Các request bình thường sau đó vẫn
+   *   tự đi đường 401 nếu phiên thật sự chết.
+   *
+   * Tối đa một lần mỗi `REALTIME_VERIFY_MIN_INTERVAL_MS`: Redis chập chờn làm
+   * socket nối-rồi-cắt liên tục thì cũng không biến thành một cơn bão request.
+   */
+  private verifySessionOnce() {
+    const now = Date.now();
+    if (
+      this.lastSessionVerifyAt !== null &&
+      now - this.lastSessionVerifyAt < REALTIME_VERIFY_MIN_INTERVAL_MS
+    ) {
+      return;
+    }
+    this.lastSessionVerifyAt = now;
+    void api.get(API_ENDPOINTS.USERS.ME).catch(() => undefined);
   }
 
   /** R10: đọc rồi XOÁ cờ; quá hạn ⇒ `false`. Gọi đúng một lần mỗi lần ngắt. */
@@ -476,6 +526,7 @@ class SocketService {
     this.clearRealtimeRetry();
     this.realtimeRetryDelay = 1000;
     this.realtimeSuspendedUntil = null;
+    this.lastSessionVerifyAt = null;
     if (this.socket) {
       console.log("[SocketService] Disconnecting...");
       this.socket.disconnect();

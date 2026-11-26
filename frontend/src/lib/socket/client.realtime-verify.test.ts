@@ -1,0 +1,189 @@
+// @vitest-environment jsdom
+/**
+ * Gói C R15 / Codex C4 — XEN KẼ hai đường cắt socket.
+ *
+ * Backend (gói sửa lỗi) phát `realtime_suspended` rồi chờ cả nhóm; trong
+ * khoảng đó một lượt revalidation có thể phát hiện phiên bị thu hồi và cắt
+ * socket. Client không phân biệt được hai lần cắt ấy ⇒ đường tạm KHÔNG được bỏ
+ * qua việc xác minh phiên: nó nối lại, và gọi ngay MỘT `GET /api/users/me`.
+ *
+ * Tệp này chạy CHUỖI THẬT phía client: `socketService` → `api` (axios instance
+ * + interceptor thật) → `refreshAccessToken()` thật (nhật ký IndexedDB giả) →
+ * `performSessionExpiredLogout`. Chỉ server là giả (MSW). Ba ca:
+ *  (a) thông báo Redis rồi cắt, nhưng phiên THẬT SỰ đã bị thu hồi
+ *      (me 401, refresh 401) ⇒ kết thúc ở `/login?force_login=true`;
+ *  (b) thông báo + cắt, phiên còn sống (me 200) ⇒ không đăng xuất;
+ *  (c) kiểm phiên trả 503 (Redis mất) ⇒ không đăng xuất, không bão request.
+ */
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { http, HttpResponse } from "msw";
+
+import { server } from "@/test/mocks/server";
+import { installFakeIdb, removeWebLocks } from "@/lib/api/refresh-coordination/test-harness";
+
+const handlers = vi.hoisted(() => ({} as Record<string, (...args: unknown[]) => void>));
+const fakeSocket = vi.hoisted(() => ({
+  connected: false,
+  on: vi.fn(),
+  emit: vi.fn(),
+  disconnect: vi.fn(),
+  connect: vi.fn(),
+  io: { opts: {} as Record<string, unknown> },
+}));
+
+vi.mock("socket.io-client", () => ({ io: vi.fn(() => fakeSocket) }));
+
+const authStore = vi.hoisted(() => ({ logout: vi.fn() }));
+vi.mock("@/lib/stores/auth.store", () => ({
+  useAuthStore: { getState: () => authStore },
+}));
+
+vi.mock("sonner", () => ({
+  toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn(), info: vi.fn() },
+}));
+
+import { socketService } from "./client";
+import { isApiLoggedOut, setApiLoggedOut } from "@/lib/api/session-flags";
+
+const assign = vi.fn();
+const locationGia = {
+  origin: "http://localhost:3000",
+  pathname: "/leads",
+  search: "",
+  href: "",
+  assign,
+};
+
+const dem = { me: 0, refresh: 0 };
+
+function maychu(me: () => Response, refresh: () => Response) {
+  server.use(
+    http.get("*/api/users/me", () => {
+      dem.me++;
+      return me();
+    }),
+    http.post("*/api/auth/refresh", () => {
+      dem.refresh++;
+      return refresh();
+    }),
+  );
+}
+
+function fire(event: string, ...args: unknown[]) {
+  const h = handlers[event];
+  expect(h, `SocketService không đăng ký handler "${event}"`).toBeTypeOf("function");
+  h(...args);
+}
+
+function catTam() {
+  fire("realtime_suspended", { reason: "redis_unavailable" });
+  fire("disconnect", "io server disconnect");
+}
+
+/** Chờ chuỗi request/interceptor/refresh chạy xong (thời gian thật, ngắn). */
+async function choYen(ms = 300) {
+  await new Promise((r) => setTimeout(r, ms));
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  dem.me = 0;
+  dem.refresh = 0;
+  setApiLoggedOut(false);
+  window.localStorage.clear();
+  installFakeIdb();
+  removeWebLocks();
+  document.cookie = "csrf_token=gen-a; path=/";
+  for (const k of Object.keys(handlers)) delete handlers[k];
+  fakeSocket.on.mockImplementation((event: string, h: (...args: unknown[]) => void) => {
+    handlers[event] = h;
+  });
+  locationGia.href = "";
+  Object.defineProperty(window, "location", {
+    configurable: true,
+    writable: true,
+    value: locationGia,
+  });
+  socketService.connect();
+  fire("connect");
+});
+
+afterEach(() => {
+  socketService.disconnect();
+  setApiLoggedOut(false);
+});
+
+describe("R15 — xen kẽ hai đường cắt", () => {
+  it("(a) thông báo Redis rồi cắt, nhưng phiên ĐÃ thu hồi ⇒ kết thúc ở force_login", async () => {
+    maychu(
+      () => HttpResponse.json({ detail: "Could not validate credentials", error_code: "INVALID_TOKEN" }, { status: 401 }),
+      () => HttpResponse.json({ detail: "Session revoked" }, { status: 401 }),
+    );
+
+    catTam();
+    // Ngay lúc cắt: đường tạm, chưa đăng xuất gì.
+    expect(isApiLoggedOut()).toBe(false);
+    expect(assign).not.toHaveBeenCalled();
+
+    await vi.waitFor(() => expect(locationGia.href).not.toBe(""), { timeout: 3000 });
+
+    expect(locationGia.href).toBe(
+      "/login?force_login=true&reason=session_expired&redirect=%2Fleads",
+    );
+    expect(isApiLoggedOut()).toBe(true);
+    expect(authStore.logout).toHaveBeenCalledTimes(1);
+    expect(dem.me).toBe(1);
+    expect(dem.refresh).toBe(1);
+  });
+
+  it("(b) thông báo + cắt, phiên CÒN sống ⇒ không đăng xuất, không refresh", async () => {
+    maychu(
+      () => HttpResponse.json({ id: 1, username: "officer1" }),
+      () => HttpResponse.json({}, { status: 500 }),
+    );
+
+    catTam();
+    await vi.waitFor(() => expect(dem.me).toBe(1), { timeout: 3000 });
+    await choYen();
+
+    expect(dem.refresh).toBe(0);
+    expect(isApiLoggedOut()).toBe(false);
+    expect(locationGia.href).toBe("");
+    expect(assign).not.toHaveBeenCalled();
+    expect(authStore.logout).not.toHaveBeenCalled();
+  });
+
+  it("(c) kiểm phiên trả 503 (Redis mất) ⇒ không đăng xuất, đúng MỘT request", async () => {
+    maychu(
+      () => HttpResponse.json({ error_code: "AUTH_STATE_UNAVAILABLE" }, { status: 503 }),
+      () => HttpResponse.json({}, { status: 500 }),
+    );
+
+    catTam();
+    await vi.waitFor(() => expect(dem.me).toBe(1), { timeout: 3000 });
+    await choYen(500);
+
+    expect(dem.me).toBe(1);
+    expect(dem.refresh).toBe(0);
+    expect(isApiLoggedOut()).toBe(false);
+    expect(locationGia.href).toBe("");
+    expect(authStore.logout).not.toHaveBeenCalled();
+  });
+
+  it("(c2) me 401 nhưng refresh cũng hỏng tạm vì Redis (503) ⇒ giữ phiên, không bão", async () => {
+    maychu(
+      () => HttpResponse.json({ error_code: "INVALID_TOKEN" }, { status: 401 }),
+      () => HttpResponse.json({ error_code: "AUTH_STATE_UNAVAILABLE" }, { status: 503 }),
+    );
+
+    catTam();
+    await vi.waitFor(() => expect(dem.refresh).toBe(1), { timeout: 3000 });
+    await choYen(500);
+
+    expect(dem.me).toBe(1);
+    expect(dem.refresh).toBe(1);
+    expect(isApiLoggedOut()).toBe(false);
+    expect(locationGia.href).toBe("");
+    expect(authStore.logout).not.toHaveBeenCalled();
+  });
+});

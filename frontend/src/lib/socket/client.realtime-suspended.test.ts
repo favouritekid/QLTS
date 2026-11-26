@@ -38,11 +38,17 @@ vi.mock("sonner", () => ({
   toast: { error: toastError, success: vi.fn(), warning: vi.fn(), info: toastInfo },
 }));
 
+// R15: yêu cầu kiểm phiên đi qua `api` thường. Ở tệp này chỉ cần đếm nó;
+// chuỗi thật 401 → refresh → force_login nằm ở `client.realtime-verify.test.ts`.
+const apiGet = vi.hoisted(() => vi.fn(() => Promise.resolve({ data: {} })));
+vi.mock("@/lib/api/client", () => ({ api: { get: apiGet } }));
+
 import { io } from "socket.io-client";
 import {
   socketService,
   REALTIME_SUSPENDED_MESSAGE,
   REALTIME_SUSPENDED_WINDOW_MS,
+  REALTIME_VERIFY_MIN_INTERVAL_MS,
 } from "./client";
 import { isApiLoggedOut, setApiLoggedOut } from "@/lib/api/session-flags";
 
@@ -223,6 +229,62 @@ describe("bắt tay bị từ chối \"Realtime temporarily unavailable\" ⇒ c�
     vi.advanceTimersByTime(30_000);
 
     expect(fakeSocket.connect).not.toHaveBeenCalled();
+  });
+});
+
+describe("R15 — đường tạm vẫn XÁC MINH phiên, đúng một lần", () => {
+  it("cắt tạm ⇒ gọi ĐÚNG MỘT GET /api/users/me qua api thường", () => {
+    fire("realtime_suspended", SUSPENDED);
+    fire("disconnect", "io server disconnect");
+
+    expect(apiGet).toHaveBeenCalledTimes(1);
+    expect(apiGet).toHaveBeenCalledWith("/api/users/me");
+  });
+
+  it("cắt KHÔNG có thông báo (§6.3) ⇒ không gọi kiểm phiên ở đây (đã có /session-refresh)", () => {
+    fire("disconnect", "io server disconnect");
+
+    expect(apiGet).not.toHaveBeenCalled();
+  });
+
+  it("kiểm phiên hỏng tạm (503) ⇒ không đăng xuất, KHÔNG thử lại", async () => {
+    apiGet.mockImplementationOnce(() =>
+      Promise.reject({ isAxiosError: true, response: { status: 503 } }),
+    );
+    fire("realtime_suspended", SUSPENDED);
+    fire("disconnect", "io server disconnect");
+    await Promise.resolve();
+    await Promise.resolve();
+
+    vi.advanceTimersByTime(REALTIME_VERIFY_MIN_INTERVAL_MS * 3);
+
+    expect(apiGet).toHaveBeenCalledTimes(1);
+    daDiLoiTam();
+  });
+
+  it("Redis chập chờn: cắt tạm lần hai trong 30 s ⇒ KHÔNG gọi thêm", () => {
+    fire("realtime_suspended", SUSPENDED);
+    fire("disconnect", "io server disconnect");
+    vi.advanceTimersByTime(1000);
+    fire("connect");
+
+    vi.advanceTimersByTime(REALTIME_VERIFY_MIN_INTERVAL_MS - 2000);
+    fire("realtime_suspended", SUSPENDED);
+    fire("disconnect", "io server disconnect");
+
+    expect(apiGet).toHaveBeenCalledTimes(1);
+  });
+
+  it("cắt tạm lần hai SAU 30 s ⇒ được kiểm lại một lần", () => {
+    fire("realtime_suspended", SUSPENDED);
+    fire("disconnect", "io server disconnect");
+    vi.advanceTimersByTime(REALTIME_VERIFY_MIN_INTERVAL_MS);
+    fire("connect");
+
+    fire("realtime_suspended", SUSPENDED);
+    fire("disconnect", "io server disconnect");
+
+    expect(apiGet).toHaveBeenCalledTimes(2);
   });
 });
 
