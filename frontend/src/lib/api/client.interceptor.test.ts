@@ -77,6 +77,7 @@ import axios, { AxiosError } from "axios";
 import {
   refreshAccessToken,
   RefreshFailure,
+  RefreshAbortedError,
   isSessionKeptAliveError,
 } from "./refresh";
 import { isApiLoggedOut, setApiLoggedOut } from "./client";
@@ -268,6 +269,35 @@ describe("interceptor 401 — quyết định logout khi refresh thất bại", 
     expect(isApiLoggedOut()).toBe(false);
     expect(window.location.href).toBe("");
   });
+
+  // Gói C R16 (Codex C1): đăng xuất / thu hồi tới TRONG LÚC chờ refresh.
+  it("R16: cờ đăng xuất bật trong lúc chờ refresh ⇒ KHÔNG gửi lại request gốc", async () => {
+    mockedRefresh.mockImplementationOnce(async () => {
+      setApiLoggedOut(true);
+    });
+
+    const rejected = await captured.onError!(requestError401()).then(
+      () => "ĐÃ GỬI LẠI",
+      (e) => e,
+    );
+
+    expect(rejected).not.toBe("ĐÃ GỬI LẠI");
+    expect((rejected as AxiosError).response?.status).toBe(401);
+    // Không tự ra thêm một quyết định đăng xuất chồng lên lối đang chạy.
+    expect(isSessionKeptAliveError(rejected)).toBe(true);
+    expect(window.location.href).toBe("");
+  });
+
+  it("R16: refresh bị bỏ (RefreshAbortedError) ⇒ KHÔNG force_login, không dọn store", async () => {
+    mockedRefresh.mockRejectedValueOnce(new RefreshAbortedError());
+
+    await expect(captured.onError!(requestError401())).rejects.toMatchObject({
+      response: { status: 401 },
+    });
+
+    expect(window.location.href).toBe("");
+    expect(authStore.logout).not.toHaveBeenCalled();
+  });
 });
 
 // Nhánh CSRF-recovery dùng CHUNG triage với nhánh 401 — và hai nhánh này đã
@@ -348,6 +378,21 @@ describe("interceptor CSRF-recovery — cùng một triage với nhánh 401", ()
     expect(isApiLoggedOut()).toBe(true);
     expect(window.location.href).toContain("/login");
     expect(authStore.logout).toHaveBeenCalled();
+  });
+
+  it("R16: cờ đăng xuất bật trong lúc chờ refresh ⇒ KHÔNG gửi lại mutation gốc", async () => {
+    mockedRefresh.mockImplementationOnce(async () => {
+      setApiLoggedOut(true);
+    });
+
+    const rejected = await captured.onError!(csrfError403()).then(
+      () => "ĐÃ GỬI LẠI",
+      (e) => e,
+    );
+
+    expect(rejected).not.toBe("ĐÃ GỬI LẠI");
+    expect((rejected as AxiosError).response?.status).toBe(403);
+    expect(window.location.href).toBe("");
   });
 });
 

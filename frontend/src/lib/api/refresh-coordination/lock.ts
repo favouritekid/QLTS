@@ -28,6 +28,19 @@ export interface LockHandle {
   update(patch: Partial<JournalRecord>): Promise<JournalRecord>;
   /** Nhả khoá. KHÔNG xoá bản ghi — kết quả còn phải để tab khác đọc. */
   release(): Promise<void>;
+  /**
+   * Bỏ attempt KHI CHƯA CHẠM MẠNG, rồi nhả khoá (gói C R16 / Codex C1).
+   *
+   * Đưa bản ghi của CHÍNH attempt này về `phase: "acquired"` với `until` đã
+   * qua ⇒ theo nhánh 7 của `inspect()`, tab kế tiếp (kể cả trang
+   * `/session-refresh` ngay sau một lần thu hồi) giành được khoá ngay, thay vì
+   * thấy `busy` rồi chờ hết 15 s hoặc thấy `stale-in-flight` rồi bị cấm.
+   *
+   * 🔴 Chỉ được gọi khi CHẮC CHẮN chưa gửi request nào: hạ `in-flight` về
+   * `acquired` sau khi đã POST là xoá dấu vết một rotation có thể đã xảy ra.
+   * Bản ghi đã có `resultKind` hoặc đã sang tay tab khác thì KHÔNG đụng.
+   */
+  abandon(): Promise<void>;
 }
 
 export type AcquireOutcome =
@@ -366,8 +379,50 @@ function makeHandle(
   /** Lời gọi `release()` thứ hai phải đợi cùng promise, không được trả sớm. */
   let releasing: Promise<void> | null = null;
 
+  const release = (): Promise<void> => {
+    // Lời gọi thứ hai phải chờ ĐÚNG lần thứ nhất. Trả sớm ở đây nghĩa là
+    // caller tưởng khoá đã nhả trong khi lần ghi vẫn đang chạy.
+    if (releasing) return releasing;
+    released = true;
+
+    releasing = (async () => {
+      // Đợi TẤT CẢ lần ghi hoàn tất trước khi nhả Web Lock. Nhả sớm thì tab
+      // kế tiếp giành được khoá trong lúc ta vẫn đang ghi — đúng cửa sổ mà
+      // mutex sinh ra để đóng.
+      await chain;
+      // Cố ý KHÔNG xoá bản ghi: tab khác còn phải đọc `resultKind`. Dọn dẹp
+      // là việc của vòng đời nhật ký, không phải của release.
+      await releaseLock();
+    })();
+
+    return releasing;
+  };
+
   return {
     attemptId: initial.attemptId,
+
+    async abandon(): Promise<void> {
+      if (released) return release();
+      const run = chain.then(async () => {
+        const now = Date.now();
+        await store.mutate((current) => {
+          if (!current || current.attemptId !== initial.attemptId) return current;
+          if (current.resultKind !== undefined) return current;
+          return {
+            ...current,
+            phase: "acquired",
+            // Đã qua ⇒ nhánh 7 của `inspect()`: tab kế tiếp cướp được ngay.
+            until: Math.max(0, now - 1),
+            updatedAt: now,
+          };
+        });
+      });
+      chain = run.catch(() => undefined);
+      // Ghi hỏng thì vẫn nhả khoá: bản ghi còn `until` cũ và tự hết hạn sau
+      // tối đa `LEASE_TTL_MS` — không tệ hơn một tab bị đóng giữa chừng.
+      await run.catch(() => undefined);
+      await release();
+    },
 
     /**
      * Ghi bản ghi mới — nhưng CHỈ khi ta vẫn là chủ.
@@ -417,23 +472,6 @@ function makeHandle(
       return run;
     },
 
-    async release(): Promise<void> {
-      // Lời gọi thứ hai phải chờ ĐÚNG lần thứ nhất. Trả sớm ở đây nghĩa là
-      // caller tưởng khoá đã nhả trong khi lần ghi vẫn đang chạy.
-      if (releasing) return releasing;
-      released = true;
-
-      releasing = (async () => {
-        // Đợi TẤT CẢ lần ghi hoàn tất trước khi nhả Web Lock. Nhả sớm thì tab
-        // kế tiếp giành được khoá trong lúc ta vẫn đang ghi — đúng cửa sổ mà
-        // mutex sinh ra để đóng.
-        await chain;
-        // Cố ý KHÔNG xoá bản ghi: tab khác còn phải đọc `resultKind`. Dọn dẹp
-        // là việc của vòng đời nhật ký, không phải của release.
-        await releaseLock();
-      })();
-
-      return releasing;
-    },
+    release,
   };
 }

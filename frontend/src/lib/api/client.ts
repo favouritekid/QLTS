@@ -248,6 +248,14 @@ api.interceptors.response.use(
 
       try {
         await refreshAccessToken();
+        // R16 (gói C): thu hồi / đăng xuất tới TRONG LÚC chờ refresh ⇒ không
+        // gửi lại. Guard của request interceptor miễn mọi URL `/auth/` (để
+        // `/auth/logout` đi được), nên `/auth/change-password`, `/auth/mfa/*`…
+        // sẽ lọt nếu chỉ trông vào nó. Gắn cờ "giữ phiên" để `useAuth` không tự
+        // ra thêm một quyết định đăng xuất chồng lên lối đang chạy.
+        if (isApiLoggedOut()) {
+          return Promise.reject(markSessionKeptAlive(error));
+        }
         // Refresh thành công → retry request gốc với cookie mới.
         return api(originalRequest);
       } catch (refreshError) {
@@ -334,6 +342,12 @@ api.interceptors.response.use(
         originalRequest._retry = true;
         try {
           await refreshAccessToken();
+
+          // R16 (gói C): cùng chốt với nhánh 401 — đăng xuất tới trong lúc chờ
+          // refresh ⇒ không gửi lại request gốc.
+          if (isApiLoggedOut()) {
+            return Promise.reject(markSessionKeptAlive(error));
+          }
 
           if (process.env.NODE_ENV === "development") {
             console.log("[API Client] ✅ CSRF recovery: refresh succeeded, retrying original request");

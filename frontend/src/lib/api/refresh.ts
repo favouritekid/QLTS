@@ -28,7 +28,7 @@ import {
 import { selectJournalStore } from "./refresh-coordination/storage";
 import { isProofFresh } from "./refresh-coordination/proof";
 import { isSafeRetryableResponse } from "./refresh-coordination/safe-retry";
-import { writeThrottleAt } from "./session-flags";
+import { isApiLoggedOut, writeThrottleAt } from "./session-flags";
 import type { JournalRecord, ResultKind } from "./refresh-coordination/types";
 
 /** Mã lỗi chứng minh phiên đã chết phía server. Mở rộng phải rất dè dặt. */
@@ -335,6 +335,31 @@ function outcomeFromRecord(
 /** Gộp các lời gọi ĐỒNG THỜI trong CÙNG một tab. Liên-tab do lớp khoá lo. */
 let inflight: Promise<void> | null = null;
 
+/**
+ * Lần làm mới bị BỎ vì tab đã đăng xuất / phiên vừa bị thu hồi trong lúc nó
+ * đang chờ (gói C R16 / Codex C1).
+ *
+ * Cố ý KHÔNG phải `RefreshFailure`: không có request nào được gửi, nên chẳng
+ * có kết quả server nào để phân loại, và `shouldClearAuthCookies()` trả
+ * `false` cho lỗi này (không xoá cookie, không ghi nhật ký). Ai bắt được thì
+ * chỉ cần biết: không có gì xảy ra.
+ */
+export class RefreshAbortedError extends Error {
+  constructor() {
+    super("Làm mới phiên bị bỏ: tab đã đăng xuất trong lúc chờ");
+    this.name = "RefreshAbortedError";
+  }
+}
+
+/**
+ * Cờ chặn request (`clearClientAuthState()` / §6.3 / đăng xuất) có thể bật ở
+ * BẤT KỲ `await` nào giữa lúc người gọi qua guard của nó và lúc POST. Hỏi lại
+ * NGAY sau mỗi `await` trên đường tới `axios.post`, không chỉ ở đầu.
+ */
+function loggedOutNow(): boolean {
+  return isApiLoggedOut();
+}
+
 function fail(outcome: Exclude<RefreshOutcome, { kind: "success" }>): never {
   throw new RefreshFailure(outcome);
 }
@@ -343,11 +368,25 @@ async function runAsLeader(handle: LockHandle, baseline: string | null) {
   // Ghi `in-flight` NGAY TRƯỚC khi chạm mạng. Không ghi bền được thì không
   // POST: nếu tab này chết giữa lúc request bay, sẽ không ai biết đã có một
   // lần thử, và tab kế tiếp POST đè lên một rotation có thể đã xảy ra.
+  // R16: thu hồi tới SAU lúc giành khoá ⇒ chưa ghi gì về mạng, bỏ sạch.
+  if (loggedOutNow()) {
+    await handle.abandon().catch(() => undefined);
+    throw new RefreshAbortedError();
+  }
+
   try {
     await handle.update({ phase: "in-flight" });
   } catch {
     await handle.release().catch(() => undefined);
     fail({ kind: "ambiguous", reason: "write-failed" });
+  }
+
+  // 🔴 R16: chốt CUỐI — đây là `await` cuối cùng trước `axios.post` (giữa hai
+  // dòng không còn lần chờ nào). Thu hồi tới trong lúc ghi `in-flight` ⇒ chưa
+  // POST thật, nên hạ bản ghi về `acquired` hết hạn là đúng sự thật.
+  if (loggedOutNow()) {
+    await handle.abandon().catch(() => undefined);
+    throw new RefreshAbortedError();
   }
 
   // Nhịp tim: mỗi lần ghi là bằng chứng tab còn sống, để tab khác không cướp
@@ -458,6 +497,9 @@ async function followOtherTab(leaderGeneration: string | null): Promise<void> {
 }
 
 async function doRefresh(): Promise<void> {
+  // R16: đã đăng xuất thì không đụng cả nhật ký (supersede có thể XOÁ nó).
+  if (loggedOutNow()) throw new RefreshAbortedError();
+
   const baseline = currentGeneration();
 
   // Nếu phiên đã sang thế hệ mới thì nhật ký cũ hết ý nghĩa. Chỉ xoá khi có
@@ -494,6 +536,9 @@ async function doRefresh(): Promise<void> {
       return;
     }
   }
+
+  // R16: thu hồi tới trong lúc supersede ⇒ chưa giành khoá, chưa ghi gì.
+  if (loggedOutNow()) throw new RefreshAbortedError();
 
   const acquired = await acquireRefreshLock(baseline);
 
