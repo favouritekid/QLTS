@@ -610,11 +610,11 @@ async def test_r2_lo_tu_choi_cau_tong_ket_va_ly_do_tieng_viet(client, hs, ad):  
 
 
 def test_r2_hang_cau_chu_ba_lo_dung_nguyen_van_owner_duyet():
-    """Các câu lô (5.1–5.3 + câu mục lỗi) — nguyên văn; câu giao hồ sơ (5.3) và lỗi ngoài dự kiến chỉ khoá ở đây + test
-    ``test_admission_bulk_error_mapping`` (lô giao cần dựng cán bộ cùng đơn vị — không có trong dữ liệu Hội đồng)."""
+    """Các câu lô (5.1–5.3 + câu mục lỗi) — nguyên văn; câu phân công hồ sơ (5.3, R13) và lỗi ngoài dự kiến chỉ khoá ở đây + test
+    ``test_admission_bulk_error_mapping`` (lô phân công cần dựng cán bộ cùng đơn vị — không có trong dữ liệu Hội đồng)."""
     assert asv.BULK_APPROVE_SUMMARY_TEMPLATE.format(n=1, m=3) == "Đã phê duyệt 1/3 hồ sơ"
     assert asv.BULK_REJECT_SUMMARY_TEMPLATE.format(n=0, m=2) == "Đã từ chối 0/2 hồ sơ"
-    assert asv.BULK_ASSIGN_SUMMARY_TEMPLATE.format(n=2, m=5) == "Đã giao 2/5 hồ sơ cho cán bộ"
+    assert asv.BULK_ASSIGN_SUMMARY_TEMPLATE.format(n=2, m=5) == "Đã phân công 2/5 hồ sơ cho cán bộ"  # R13
     assert asv.BULK_PROFILE_NOT_FOUND == CAU_KHONG_TIM_THAY
     assert asv.BULK_INVALID_TRANSITION == CAU_SAI_TRANG_THAI
     assert asv.BULK_UNEXPECTED_ERROR_TEMPLATE.format(ref="abc123") == (
@@ -624,7 +624,7 @@ def test_r2_hang_cau_chu_ba_lo_dung_nguyen_van_owner_duyet():
 
 def test_r2_ba_lo_khong_con_cau_tieng_anh_va_lo_giao_dung_hang():
     """Dây nối (AST): thân ba hàm lô không còn chuỗi "Profile not found" / "of … profiles" và không đưa ``str(ValueError)`` của máy
-    trạng thái ra mục lỗi; lô giao dùng hằng câu tổng kết."""
+    trạng thái ra mục lỗi; lô phân công dùng hằng câu tổng kết."""
     import ast
     import inspect
     import textwrap
@@ -640,3 +640,5 @@ def test_r2_ba_lo_khong_con_cau_tieng_anh_va_lo_giao_dung_hang():
         assert "BULK_PROFILE_NOT_FOUND" in ten_dung, ten
     nguon_giao = inspect.getsource(asv.bulk_assign)
     assert "BULK_ASSIGN_SUMMARY_TEMPLATE.format(" in nguon_giao
+    # R13 (owner 26-11): lô phân công dùng chữ "phân công", không còn "giao".
+    assert "Đã giao" not in nguon_giao and "giao" not in asv.BULK_ASSIGN_SUMMARY_TEMPLATE

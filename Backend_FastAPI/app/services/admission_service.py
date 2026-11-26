@@ -123,7 +123,7 @@ BULK_INVALID_TRANSITION = "Trạng thái hiện tại của hồ sơ không cho 
 BULK_UNEXPECTED_ERROR_TEMPLATE = "Lỗi không mong đợi (mã tham chiếu: {ref}). Báo quản trị hệ thống."
 BULK_APPROVE_SUMMARY_TEMPLATE = "Đã phê duyệt {n}/{m} hồ sơ"
 BULK_REJECT_SUMMARY_TEMPLATE = "Đã từ chối {n}/{m} hồ sơ"
-BULK_ASSIGN_SUMMARY_TEMPLATE = "Đã giao {n}/{m} hồ sơ cho cán bộ"
+BULK_ASSIGN_SUMMARY_TEMPLATE = "Đã phân công {n}/{m} hồ sơ cho cán bộ"  # R13 (owner 26-11): "phân công", không "giao"
 
 
 # ADM-012: Safe domain exceptions whose ``str()`` is user-facing copy.
