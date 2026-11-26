@@ -623,3 +623,26 @@ async def list_rows(
     counts.update({str(k): int(v) for k, v in ((run.summary or {}).get("tab_counts") or {}).items()})
     out["tab_counts"] = counts
     return out
+
+
+# ═══════════════════════════════ danh mục câu lý do (R2 nhóm 1, owner 26-11 — "một nguồn") ═══════════════════════════════
+#: Câu dự phòng cho mã ``MISSING_GPA_OVERALL`` (bảng câu chữ 1.9, owner duyệt 26-11). Mã không còn sinh ra sau khi bỏ cổng điểm
+#: TB (R1) nhưng dòng / ảnh chụp cũ có thể còn mang nó.
+MISSING_GPA_OVERALL_SENTENCE = "Chưa có điểm trung bình chung"
+
+
+def _sentence_case(text: str) -> str:
+    """Viết hoa chữ cái ĐẦU (trình bày — bảng câu chữ nhóm 1: "mỗi câu thêm chữ hoa ở đầu"); phần còn lại giữ NGUYÊN văn."""
+    return text[:1].upper() + text[1:]
+
+
+def reason_catalog() -> Dict[str, str]:
+    """``{mã: câu}`` cho màn Lần xét: câu lý do chặn của cổng Hội đồng (``council_set_gate_service.BLOCK_REASONS`` — MỘT nguồn,
+    chính câu màn Hội đồng đang dùng; chỉ viết hoa chữ đầu, không sửa nghĩa) + ``MISSING_GPA_OVERALL``. Thứ tự: thứ tự của
+    ``BLOCK_REASONS`` rồi mã dự phòng. Không đọc CSDL."""
+    from app.services.admission_scoring_service import DisqualificationReason
+    from app.services.council_set_gate_service import BLOCK_REASONS
+
+    out = {code: _sentence_case(text) for code, text in BLOCK_REASONS.items()}
+    out[DisqualificationReason.MISSING_GPA_OVERALL.value] = MISSING_GPA_OVERALL_SENTENCE
+    return out

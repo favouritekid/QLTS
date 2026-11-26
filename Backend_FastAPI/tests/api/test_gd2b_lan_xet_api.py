@@ -609,3 +609,26 @@ async def test_lan_xet_va_phan_hoi_khong_co_du_lieu_ca_nhan(client: AsyncClient,
     out = await _luu_san(client, h, a["id"], 1, [{"offering_academic_info_id": d["ai"]["oto_cd"], "floor_score": 5}])
     assert khong_du_lieu_ca_nhan(out)
     assert khong_du_lieu_ca_nhan((await client.get(P, headers=h)).json())
+
+
+# ═══════════════════════ R2 nhóm 1 (owner 26-11) — danh mục câu lý do qua REQUEST THẬT ═══════════════════════
+DANH_MUC_LY_DO = "/api/admission-config/review-reasons"
+
+
+async def test_r2_danh_muc_ly_do_admin_200_no_store_dung_cau(client: AsyncClient, admin_token_headers, nen):
+    r = await client.get(DANH_MUC_LY_DO, headers=admin_token_headers)
+    assert r.status_code == 200, r.text
+    assert r.headers.get("cache-control") == "no-store"
+    than = r.json()
+    assert than == review_service.reason_catalog()
+    assert than["thieu_khu_vuc"] == "Hồ sơ chưa có khu vực ưu tiên đã phân giải"
+    assert than["MISSING_GPA_OVERALL"] == "Chưa có điểm trung bình chung"
+
+
+@pytest.mark.parametrize("vai", ["quan_ly", "can_bo"])
+async def test_r2_danh_muc_ly_do_vai_khac_admin_403(client: AsyncClient, quan_ly_lx, can_bo_lx, nen, vai):
+    u = quan_ly_lx if vai == "quan_ly" else can_bo_lx
+    h = await _login(client, u["username"], u["password"])
+    client.cookies.clear()
+    r = await client.get(DANH_MUC_LY_DO, headers=h)
+    assert r.status_code == 403 and r.json()["error_code"] == "PERMISSION_DENIED", r.text

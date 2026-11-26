@@ -446,3 +446,27 @@ async def list_review_run_rows(
     )
     response.headers["Cache-Control"] = NO_STORE
     return out
+
+
+# ── R2 nhóm 1 (owner 26-11) — danh mục câu lý do (S2 / KT-1 a): KHỐI THÊM RIÊNG. Đường NẰM NGOÀI tiền tố ``/review-sessions``
+# (không đụng sổ 9 + E10 route của hợp đồng HĐ1), cùng cổng với route ĐỌC lần xét: Casbin + lớp phụ chỉ-Admin + giới hạn tần suất.
+from typing import Dict  # noqa: E402
+
+REVIEW_REASONS_PATH = "/review-reasons"
+
+
+@router.get(
+    REVIEW_REASONS_PATH,
+    response_model=Dict[str, str],
+    tags=[REVIEW_TAG],
+    summary="Danh mục câu lý do {mã: câu} — câu của máy chủ cho màn Lần xét (một nguồn)",
+)
+@limiter.limit(RateLimits.ADMIN_READ)
+async def get_review_reason_catalog(
+    request: Request,
+    response: Response,
+    current_user: models.User = deps.CasbinAuth,
+    _admin: models.User = Depends(deps.require_review_admin),
+):
+    response.headers["Cache-Control"] = NO_STORE
+    return review_service.reason_catalog()
