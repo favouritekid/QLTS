@@ -22,6 +22,41 @@ import { resolveSafeUrl } from "@/lib/utils";
 import { bumpSuspiciousLoginBanner } from "@/components/layouts/SecurityBanner";
 import { useProactiveTokenRefresh } from "@/hooks/useProactiveTokenRefresh";
 import type { SuspiciousLoginSocketPayload } from "@/types/api.types";
+import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state";
+import { buildLoginRedirect } from "@/lib/auth/login-redirect";
+
+/** Thời gian giữ toast trên màn hình trước khi điều hướng sang `/login`. */
+export const FORCE_LOGOUT_REDIRECT_DELAY_MS = 1500;
+
+/**
+ * F127 (hướng A) — đăng xuất khi backend báo phiên ĐÃ BỊ THU HỒI.
+ *
+ * Hai bước, đúng thứ tự, cùng khuôn với `performSessionExpiredLogout` trong
+ * `lib/api/client.ts`:
+ *
+ *  1. `clearClientAuthState()` NGAY — bật cờ chặn request rồi mới dọn store.
+ *     Trước đây handler chỉ gọi `store.logout()`: store trống nhưng cờ
+ *     `apiLoggedOut` vẫn tắt, nên trong quãng chờ toast mọi request (kể cả
+ *     refresh chủ động) vẫn đi bằng cookie của phiên vừa bị thu hồi.
+ *  2. Điều hướng `/login?force_login=true` — KHÔNG phải `/login` trần. Phiên
+ *     bị thu hồi ở backend nhưng cookie `access_token` có thể còn hạn tới 15
+ *     phút; `/login` trần để proxy thấy cookie đó và đẩy người dùng ngược về
+ *     dashboard (đúng triệu chứng F127). Nhánh `force_login` của proxy mới là
+ *     nơi xoá cookie.
+ *
+ * Giữ trễ để người dùng kịp đọc toast là an toàn: từ bước 1, cờ `apiLoggedOut`
+ * đã chặn mọi request và refresh.
+ *
+ * CHỈ dùng khi phiên đã chết THẬT (backend chủ động thu hồi). Lỗi tạm thời
+ * (mạng, Redis chập) không được đi lối này — `force_login` xoá cả refresh
+ * token 30 ngày.
+ */
+function logoutRevokedSession(delayMs: number = FORCE_LOGOUT_REDIRECT_DELAY_MS): void {
+  clearClientAuthState();
+  window.setTimeout(() => {
+    window.location.href = buildLoginRedirect(null, { forceLogin: true });
+  }, delayMs);
+}
 
 // =============================================================================
 // DEBOUNCED INVALIDATION HELPER
@@ -59,7 +94,6 @@ export function SocketHandler() {
   // Proactive refresh access token cho tab đang hoạt động (giữ phiên sống,
   // giảm 401 + tránh bị middleware đá ra login sau khi access hết hạn).
   useProactiveTokenRefresh(isAuthenticated);
-  const logout = useAuthStore(s => s.logout);
   const user = useAuthStore(s => s.user);
   const addNotification = useAddNotification();
   const markAsRead = useMarkAsRead();  // ✅ For marking as read when user clicks toast action
@@ -217,12 +251,6 @@ export function SocketHandler() {
     };
   }, []);
 
-  // ✅ CẢI TIẾN: Dùng ref cho hàm logout để tránh "stale closure"
-  const logoutRef = useRef(logout);
-  useEffect(() => {
-    logoutRef.current = logout;
-  }, [logout]);
-
   // ✅ FIX: Track socket connection state to trigger listener setup
   const [isSocketConnected, setIsSocketConnected] = useState(false);
 
@@ -314,9 +342,17 @@ export function SocketHandler() {
       process.env.NEXT_PUBLIC_DEBUG_SOCKET === "1" ||
       process.env.NEXT_PUBLIC_DEBUG_SOCKET === "true";
 
-    // ✅ SECURITY FIX: Simplified force logout handlers
-    // Backend emits to user_room_{user_id}, so all sessions receive the event
-    // No need to track JTI client-side - backend manages session invalidation
+    // Thu hồi phiên từ backend (`Backend_FastAPI/app/socket_manager.py`, đọc
+    // tại 3ff8b7eb):
+    //  - `force_logout_batch` với `revoked_jtis` KHÁC rỗng: thu hồi CÓ MỤC
+    //    TIÊU — chỉ tới socket của đúng các phiên bị thu hồi (`session_room`),
+    //    không bao giờ nới sang user room.
+    //  - `force_logout_batch` với `revoked_jtis: []`: thu hồi TẤT CẢ phiên của
+    //    user (`user_room_{user_id}`).
+    //  - `force_logout_all`: backend hiện KHÔNG còn phát sự kiện này; giữ
+    //    handler cho tương thích, cùng một cách xử lý.
+    // Tab nhận được sự kiện tức là chính phiên của tab đó đã chết ⇒ mọi nhánh
+    // đều đi `logoutRevokedSession()` (dọn state ngay + `force_login`).
 
     // Lắng nghe sự kiện "thu hồi batch" (specific sessions revoked)
     const handleForceLogoutBatch = (data: { revoked_jtis: string[] }) => {
@@ -330,13 +366,7 @@ export function SocketHandler() {
       // Gửi xác nhận về server
       socket.emit("logout_confirmed", {});
 
-      logoutRef.current(); // Clear auth state
-      
-      // ✅ FIX: Redirect to login page after clearing state
-      // logout() only clears state, doesn't redirect
-      setTimeout(() => {
-        window.location.href = "/login";
-      }, 1500); // Short delay to show toast
+      logoutRevokedSession();
     };
 
     // Lắng nghe sự kiện "thu hồi tất cả" (ví dụ: đổi mật khẩu)
@@ -350,12 +380,7 @@ export function SocketHandler() {
       // Gửi xác nhận về server
       socket.emit("logout_confirmed", { reason: data.reason });
 
-      logoutRef.current(); // Clear auth state
-      
-      // ✅ FIX: Redirect to login page after clearing state
-      setTimeout(() => {
-        window.location.href = "/login";
-      }, 1500);
+      logoutRevokedSession();
     };
 
     // Lắng nghe sự kiện notification (real-time notifications)
@@ -1177,7 +1202,7 @@ export function SocketHandler() {
 
       // Auto logout after showing message
       setTimeout(() => {
-        logoutRef.current();
+        useAuthStore.getState().logout();
       }, 3000);
     };
 
