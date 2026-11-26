@@ -704,14 +704,14 @@ def choice_gate_facts(profile: Any, choice: Any) -> ChoiceGateFacts:
     * thiếu cấu hình trình độ / loại hình ⇒ :data:`GATE_TARGET_LEVEL_NOT_CONFIGURED` (bước 6);
     * trượt cổng (trình độ văn hoá, đủ môn, điểm liệt, tổ hợp sai, không điểm) ⇒ :data:`GATE_FAILED` với ĐÚNG mã của engine;
     * cổng điểm TB tối thiểu (``min_gpa`` — QĐB:21 cũ) KHÔNG áp ở lần xét: owner chốt 26-11 "máy xét không dùng ngưỡng điểm
-      trung bình tối thiểu nữa, chỉ xét theo điểm xét và điểm sàn; không điền cột gpa_overall" ⇒ ``apply_min_gpa_gate=False``
-      (T6 vẫn áp — mặc định của engine). Cột / cấu hình ``min_gpa`` giữ nguyên;
+      trung bình tối thiểu nữa, chỉ xét theo điểm xét và điểm sàn; không điền cột gpa_overall", rồi "bỏ luôn ở đường cũ" ⇒
+      cổng ấy đã bỏ hẳn trong ``evaluate_choice_gates`` (T6 và lần xét CÙNG luật). Cột / cấu hình ``min_gpa`` giữ nguyên;
     * còn lại ⇒ :data:`GATE_PASSED`. Điểm chuẩn (``BELOW_MIN_SCORE``) KHÔNG áp (Q4): không đọc cờ ``passed`` của
       ``calculate_score`` — chỉ đọc ``status`` hợp lệ / không hợp lệ."""
     if getattr(choice, "admission_path", None) is None or not choice_scoring_config_complete(choice):
         return ChoiceGateFacts(GATE_CONFIG_INCOMPLETE, (CHOICE_CONFIG_INCOMPLETE,))
     try:
-        outcome = evaluate_choice_gates(profile, choice, apply_min_gpa_gate=False)
+        outcome = evaluate_choice_gates(profile, choice)
     except ChoiceTargetLevelNotConfigured:
         return ChoiceGateFacts(GATE_TARGET_LEVEL_NOT_CONFIGURED, (TARGET_LEVEL_NOT_CONFIGURED,))
     if outcome.reason_codes:

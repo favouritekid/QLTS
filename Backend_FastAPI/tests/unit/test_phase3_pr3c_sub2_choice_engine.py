@@ -236,18 +236,18 @@ class TestResolveEffectiveBonusRule:
 
 
 class TestEvaluateSingleChoice:
-    def test_min_gpa_gate_fail_returns_rejected(self):
-        """Profile GPA < criteria threshold → reject without scoring."""
+    def test_r1_t6_gpa_duoi_nguong_hoac_trong_khong_con_bi_loai(self):
+        """R1 (owner 26-11 "bỏ luôn ở đường cũ"): T6 KHÔNG còn cổng điểm TB tối thiểu — ``gpa_overall`` dưới ``min_gpa``
+        hoặc NULL vẫn được chấm điểm và trúng theo điểm xét (trước: ``BELOW_MIN_GPA`` / ``MISSING_GPA_OVERALL``)."""
         path, config = _make_path(min_gpa=7.0)
         choice = _make_choice(
             choice_id=1, display_order=1, path=path, config=config,
             scores_dict={"MATH": 9.0, "PHYS": 8.0, "CHEM": 8.5},
         )
-        profile = _make_profile(gpa=5.5)
-        decision, score, reasons = _evaluate_single_choice(profile, choice)
-        assert decision == "rejected"
-        assert score is None  # Gate fail before scoring
-        assert "BELOW_MIN_GPA" in reasons
+        for gpa in (5.5, None):
+            decision, score, reasons = _evaluate_single_choice(_make_profile(gpa=gpa), choice)
+            assert (decision, score is not None) == ("admitted", True), (gpa, reasons)
+            assert not {"BELOW_MIN_GPA", "MISSING_GPA_OVERALL"} & set(reasons), (gpa, reasons)
 
     def test_passing_choice_returns_admitted(self):
         """All gates + scoring pass → admitted."""
@@ -320,15 +320,17 @@ class TestEvaluateCascade:
     async def test_all_reject_results_in_rejected(
         self, db_session, patched_state_and_dispatch,
     ):
-        """All gates fail → all rejected + profile final 'rejected'."""
-        path, config = _make_path(min_gpa=9.5)  # Very high threshold
+        """All gates fail → all rejected + profile final 'rejected'.
+
+        R1 (owner 26-11): cổng điểm TB đã bỏ ⇒ lý do trượt ở đây là KHÔNG có điểm môn (``NO_VALID_SCORES``)."""
+        path, config = _make_path(min_gpa=9.5)  # ngưỡng điểm TB rất cao — KHÔNG còn tác dụng
         nv1 = _make_choice(
             choice_id=1, display_order=1, path=path, config=config,
-            scores_dict={"MATH": 9.0, "PHYS": 8.0, "CHEM": 8.5},
+            scores_dict={},
         )
         nv2 = _make_choice(
             choice_id=2, display_order=2, path=path, config=config,
-            scores_dict={"MATH": 9.5, "PHYS": 8.5, "CHEM": 9.0},
+            scores_dict={},
         )
         profile = _make_profile(gpa=7.5, choices=[nv1, nv2])
 
@@ -388,13 +390,15 @@ class TestEvaluateCascade:
             choice_id=1, display_order=1, path=path, config=config,
             scores_dict={"MATH": 9.0, "PHYS": 8.0, "CHEM": 8.5},
         )
-        profile = _make_profile(gpa=5.0, choices=[nv1])  # GPA fail
+        # R1 (owner 26-11): cổng điểm TB đã bỏ ⇒ cổng trượt ở đây là điều kiện văn hoá (CĐ chính quy cần THPT).
+        profile = _make_profile(gpa=5.0, choices=[nv1])
+        profile.cultural_education_level = "graduated_thcs"
 
         await evaluate_cascade(db_session, profile)
 
         assert nv1.eligibility_check_result is not None
         assert nv1.eligibility_check_result["decision"] == "rejected"
-        assert "BELOW_MIN_GPA" in nv1.eligibility_check_result["reason_codes"]
+        assert any(c.startswith("ELIGIBILITY_FAIL:") for c in nv1.eligibility_check_result["reason_codes"])
         assert nv1.eligibility_check_result["score"] is None  # Gate fail no scoring
 
     @pytest.mark.asyncio

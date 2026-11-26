@@ -1487,22 +1487,33 @@ def test_e1_gpa_overall_duoi_min_gpa_thi_lan_xet_van_khong_truot_cong():
     assert R.choice_gate_facts(_ho_so_orm_that(gpa_overall=D("5.00")), _nv_orm_that(min_gpa="6.0")).status == R.GATE_PASSED
 
 
-def test_e1_lan_xet_goi_engine_voi_cong_diem_tb_tat(cong_gia):
-    """Dây nối: ``choice_gate_facts`` gọi ``evaluate_choice_gates`` với ``apply_min_gpa_gate=False`` (không chép luật engine)."""
+def test_e1_lan_xet_goi_chung_engine_khong_co_co_rieng(cong_gia):
+    """Dây nối: ``choice_gate_facts`` gọi ĐÚNG ``evaluate_choice_gates`` của engine, không cờ riêng (R1: T6 và lần xét cùng một
+    luật — không còn công tắc cổng điểm TB nào để bật lại cho một đường)."""
     cong_gia["kq"] = ChoiceGateOutcome((), _ket_qua_diem(ProfileStatus.VALID, [], True), True, True)
     R.choice_gate_facts(SimpleNamespace(), _NV_ORM)
-    assert cong_gia["kw"] == {"apply_min_gpa_gate": False}
+    assert cong_gia["kw"] == {}
 
 
-def test_e1_t6_van_giu_cong_diem_tb_toi_thieu():
-    """T6 (``_evaluate_single_choice`` → ``publish_result``) KHÔNG đổi theo E1: ``gpa_overall`` NULL + ``min_gpa`` ⇒ vẫn trượt
-    ``MISSING_GPA_OVERALL`` (owner chưa quyết cho T6 — đổi T6 phải là quyết định riêng)."""
+def test_r1_t6_gpa_overall_trong_khong_con_bi_loai():
+    """R1 (owner 26-11 "bỏ luôn ở đường cũ"): T6 (``_evaluate_single_choice`` → ``evaluate_cascade`` → ``publish_result``)
+    với ``gpa_overall`` NULL + ``min_gpa`` 6,0 ⇒ KHÔNG còn ``MISSING_GPA_OVERALL``; được chấm điểm và trúng theo điểm xét."""
     from app.services.admission_choice_engine_service import _evaluate_single_choice, evaluate_choice_gates
 
     ho_so, nv = _ho_so_orm_that(gpa_overall=None), _nv_orm_that(min_gpa="6.0")
-    assert evaluate_choice_gates(ho_so, nv).reason_codes == ("MISSING_GPA_OVERALL",)
-    quyet_dinh, _, ma = _evaluate_single_choice(ho_so, nv)
-    assert (quyet_dinh, ma) == ("rejected", ["MISSING_GPA_OVERALL"])
+    assert evaluate_choice_gates(ho_so, nv).reason_codes == ()
+    quyet_dinh, diem, ma = _evaluate_single_choice(ho_so, nv)
+    assert (quyet_dinh, diem is not None, ma) == ("admitted", True, [])
+
+
+def test_r1_t6_van_ap_cong_dieu_kien_van_hoa():
+    """R1: bỏ ngưỡng điểm TB ở T6 KHÔNG bỏ cổng khác — chưa đủ trình độ văn hoá ⇒ T6 vẫn loại với ``ELIGIBILITY_FAIL``."""
+    from app.services.admission_choice_engine_service import _evaluate_single_choice
+
+    quyet_dinh, diem, ma = _evaluate_single_choice(
+        _ho_so_orm_that(gpa_overall=None, van_hoa="graduated_thcs"), _nv_orm_that(min_gpa="6.0")
+    )
+    assert (quyet_dinh, diem) == ("rejected", None) and ma[0].startswith("ELIGIBILITY_FAIL:"), ma
 
 
 def test_e1_lan_xet_van_ap_cong_dieu_kien_van_hoa():
