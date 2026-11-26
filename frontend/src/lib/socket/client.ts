@@ -1,10 +1,10 @@
 // lib/socket/client.ts
 import { io, Socket } from "socket.io-client";
 import { env } from "@/lib/config/env";
-import { useAuthStore } from "../stores/auth.store";
 import { toast } from "sonner";
-import { buildLoginRedirect } from "@/lib/auth/login-redirect";
+import { buildLoginRedirect, isValidRedirect } from "@/lib/auth/login-redirect";
 import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state";
+import { setApiLoggedOut } from "@/lib/api/session-flags";
 import {
   FORCED_PASSWORD_CHANGE_URL,
   PASSWORD_CHANGE_REQUIRED_SOCKET_EVENT,
@@ -58,6 +58,37 @@ export function classifyRevalidationRefusal(
   if (reason !== undefined && SOCKET_DEAD_SESSION_REASONS.has(reason)) return "force-login";
   if (reason !== undefined && SOCKET_TRANSIENT_REASONS.has(reason)) return "retry";
   return "reauth";
+}
+
+/**
+ * §6.3 — server cắt socket ("io server disconnect") mà KHÔNG báo trước lý do.
+ *
+ * Lần cắt ấy có thể là phiên bị thu hồi, nhưng cũng có thể là `revalidate_auth`
+ * từ chối vì lỗi tạm (`"Validation error"`, `"Auth state unavailable"` — backend
+ * cắt TRƯỚC khi trả lời), hoặc worker suy giảm (gói sửa lỗi backend:
+ * `_cut_every_local_socket` cắt mọi socket không kèm lý do). Trang KHÔNG phân
+ * biệt được ⇒ KHÔNG BAO GIỜ `force_login`; giao cho `/session-refresh` phân loại
+ * bằng một lần refresh thật (401 ⇒ terminal ⇒ `force_login` ở đó; lỗi tạm ⇒
+ * màn thử lại; thành công ⇒ quay lại đúng trang).
+ *
+ * Chặn request NGAY (`setApiLoggedOut(true)`) để không request nào đi bằng
+ * phiên đang nghi ngờ trong lúc chuyển trang.
+ *
+ * ⚠️ CỐ Ý KHÔNG gọi `clearClientAuthState()` (lệch chữ của chỉ thị R6, có lý
+ * do — xem bàn giao gói C lượt 2): khi refresh THÀNH CÔNG, `/session-refresh`
+ * quay lại trang đích và cần `user` còn trong store. `useAuth` chỉ hỏi
+ * `/users/me` khi `isAuthenticated` (= có `user`), nên xoá store ở đây là đưa
+ * người dùng về một trang đã đăng nhập mà không có danh tính, kẹt tới khi đăng
+ * nhập lại. Cờ chặn request chết theo document khi điều hướng.
+ */
+function goToSessionRefreshAfterServerCut() {
+  if (typeof window === "undefined") return;
+  setApiLoggedOut(true);
+  const current = window.location.pathname + window.location.search;
+  const params = new URLSearchParams();
+  if (isValidRedirect(current)) params.set("redirect", current);
+  const qs = params.toString();
+  window.location.assign(qs ? `/session-refresh?${qs}` : "/session-refresh");
 }
 
 /** F131: tới form đổi mật khẩu bị buộc — trừ khi đang ở đó (không tải lại). */
@@ -176,8 +207,10 @@ class SocketService {
           this.passwordChangeCut = false;
           return;
         }
-        console.error("[SocketService] Server disconnected session. Forcing logout.");
-        useAuthStore.getState().logout();
+        console.error(
+          "[SocketService] Server disconnected session without notice → /session-refresh",
+        );
+        goToSessionRefreshAfterServerCut();
       }
     });
 

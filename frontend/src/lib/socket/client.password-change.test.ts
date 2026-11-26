@@ -4,7 +4,8 @@
  *
  * Server gửi `password_change_required` NGAY TRƯỚC lệnh cắt (cùng websocket).
  * Lần "io server disconnect" sau đó KHÔNG được xoá auth store (người dùng sẽ
- * phải tự F5 mới dùng được form); mọi lần server cắt KHÁC vẫn đăng xuất như cũ.
+ * phải tự F5 mới dùng được form); mọi lần server cắt KHÁC đi `/session-refresh`
+ * (gói C §6.3, 26-11-2026 — trước đó là `store.logout()`).
  * Chạy đúng các handler mà `SocketService` đăng ký lên socket.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
@@ -30,6 +31,7 @@ vi.mock("sonner", () => ({
 }));
 
 import { socketService } from "./client";
+import { setApiLoggedOut } from "@/lib/api/session-flags";
 
 const assign = vi.fn();
 
@@ -49,6 +51,8 @@ function fire(event: string, ...args: unknown[]) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // Lần cắt không báo trước nay bật cờ chặn request THẬT — dọn giữa các ca.
+  setApiLoggedOut(false);
   for (const k of Object.keys(handlers)) delete handlers[k];
   fakeSocket.on.mockImplementation((event: string, h: (...args: unknown[]) => void) => {
     handlers[event] = h;
@@ -70,18 +74,26 @@ describe("SocketService — cắt vì phải đổi mật khẩu", () => {
     expect(assign).toHaveBeenCalledWith("/settings?forced=true");
   });
 
-  it("server cắt KHÔNG báo trước ⇒ vẫn đăng xuất như cũ", () => {
+  // Gói C §6.3 (owner R6, 26-11-2026): server cắt KHÔNG báo trước nay đi
+  // `/session-refresh` (chặn request, không xoá store) thay vì `store.logout()`
+  // — chi tiết ở `client.server-cut.test.ts`. Ở đây chỉ còn giữ phần thuộc về
+  // cờ đổi-mật-khẩu: cắt không báo trước thì KHÔNG đi form.
+  it("server cắt KHÔNG báo trước ⇒ sang /session-refresh, không tới form", () => {
     fire("disconnect", "io server disconnect");
 
-    expect(authStore.logout).toHaveBeenCalledTimes(1);
+    expect(assign).toHaveBeenCalledTimes(1);
+    expect(String(assign.mock.calls[0][0])).toMatch(/^\/session-refresh/);
+    expect(assign).not.toHaveBeenCalledWith("/settings?forced=true");
   });
 
-  it("cờ chỉ dành cho đúng lần cắt đã báo: kết nối lại thì một lần cắt sau vẫn đăng xuất", () => {
+  it("cờ chỉ dành cho đúng lần cắt đã báo: kết nối lại thì một lần cắt sau KHÔNG bị nuốt", () => {
     fire("password_change_required");
     fire("connect");
+    assign.mockClear();
     fire("disconnect", "io server disconnect");
 
-    expect(authStore.logout).toHaveBeenCalledTimes(1);
+    expect(assign).toHaveBeenCalledTimes(1);
+    expect(String(assign.mock.calls[0][0])).toMatch(/^\/session-refresh/);
   });
 
   it("đang ở /settings ⇒ không tải lại trang", () => {
