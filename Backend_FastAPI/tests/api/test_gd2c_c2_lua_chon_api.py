@@ -39,6 +39,8 @@ from sqlalchemy import text
 
 from app.config import settings
 from app.database import AsyncSessionLocal
+# R20 (Codex S1): lượt dựng tay mang bộ luật HIỆN HÀNH — cổng ghi lựa chọn từ chối lượt theo luật cũ (ca riêng: ``test_r20_*``).
+from app.services.admission_review_rules import RULE_VERSION
 from tests.api.gd1b_cheo_tro_giup import THAN_404, mot, tao_nguoi
 from tests.api.gd1b_lo_tro_giup import dn, sql
 from tests.api.gd2b_lan_xet_tro_giup import client_500
@@ -84,18 +86,18 @@ def _dong_chua_dat(pid: int, bam: str) -> dict:
     }
 
 
-async def _luot_xong(sid: int, nguoi: int, dong: list) -> int:
-    """Một lượt ``evaluate`` ``done`` (dựng tay, ĐÃ COMMIT) với các dòng ``dong``."""
+async def _luot_xong(sid: int, nguoi: int, dong: list, luat: str = RULE_VERSION) -> int:
+    """Một lượt ``evaluate`` ``done`` (dựng tay, ĐÃ COMMIT) với các dòng ``dong``; ``luat`` = ``rule_version`` (mặc định: hiện hành)."""
     async with AsyncSessionLocal() as s:
         async with s.begin():
             rid = (
                 await s.execute(
                     text(
                         "INSERT INTO admission_review_run (session_id, kind, status, rule_version, requested_by_user_id, "
-                        "started_at, inputs) VALUES (:s, 'evaluate', 'running', 'gd2b-1', :u, now(), CAST('{}' AS jsonb)) "
+                        "started_at, inputs) VALUES (:s, 'evaluate', 'running', :rv, :u, now(), CAST('{}' AS jsonb)) "
                         "RETURNING id"
                     ),
-                    {"s": sid, "u": nguoi},
+                    {"s": sid, "u": nguoi, "rv": luat},
                 )
             ).scalar_one()
             for d in dong:
@@ -532,10 +534,10 @@ async def test_hai_phien_luot_chay_dang_ghi_thi_lan_bam_cho_roi_409(client, nen,
             await a.execute(
                 text(
                     "INSERT INTO admission_review_run (session_id, kind, status, rule_version, requested_by_user_id, "
-                    "started_at, inputs) VALUES (:s, 'evaluate', 'running', 'gd2b-1', :u, now(), CAST('{}' AS jsonb)) "
+                    "started_at, inputs) VALUES (:s, 'evaluate', 'running', :rv, :u, now(), CAST('{}' AS jsonb)) "
                     "RETURNING id"
                 ),
-                {"s": nen["sid"], "u": nen["admin"]},
+                {"s": nen["sid"], "u": nen["admin"], "rv": RULE_VERSION},
             )
         ).scalar_one()
         cau, ts = _cau_dong(rid2, _dong_can_quyet_dang_ngung(b, nen["nv"]["B"], H["B2"]))
@@ -577,3 +579,36 @@ async def test_hai_phien_ho_so_dang_bi_giu_thi_lan_bam_cho(client, nen, thu_ky):
         await a.close()
     r = await asyncio.wait_for(viec, 20)
     assert r.status_code == 200, r.text
+
+
+# ═══════════════════ R20 (owner 26-11, Codex S1) — kết quả theo bộ luật CŨ không ghi lựa chọn được ═══════════════════
+#: [ĐX] câu mới chờ owner duyệt — gõ TAY.
+CAU_LUAT_CU = "Kết quả của lần xét này được tính theo luật xét cũ — chạy kiểm hồ sơ lại rồi mới chọn."
+
+
+async def test_r20_luot_moi_nhat_theo_luat_cu_thi_409_khong_ghi(client, nen, thu_ky):
+    """Lượt ``evaluate`` xong MỚI NHẤT tính theo ``gd2b-1`` (luật cũ, còn ngưỡng điểm TB) — mã băm của dòng VẪN khớp — ⇒ 409
+    ``SELECTION_RUN_RULE_OUTDATED`` (câu [ĐX]), không ghi gì. Mã băm khớp KHÔNG cứu được kết quả theo luật cũ."""
+    b = nen["hs"]["B"]
+    rid_cu = await _luot_xong(
+        nen["sid"], nen["admin"], [_dong_can_quyet_dang_ngung(b, nen["nv"]["B"], H["B1"])], luat="gd2b-1"
+    )
+    h = await dn(client, thu_ky)
+    r = await _put(client, h, nen["sid"], b, based_on_row_hash=H["B1"])
+    assert r.status_code == 409, r.text
+    than = r.json()
+    assert (than["error_code"], than["detail"], than["latest_run_id"], than["run_rule_version"]) == (
+        "SELECTION_RUN_RULE_OUTDATED", CAU_LUAT_CU, rid_cu, "gd2b-1",
+    ), than
+    assert than["current_rule_version"] == RULE_VERSION and than["current_rule_version"] != "gd2b-1"
+    assert await _dem(nen["sid"]) == 0
+
+
+async def test_r20_chay_lai_theo_luat_hien_hanh_thi_ghi_duoc(client, nen, thu_ky):
+    """Đối chứng: sau lượt theo luật cũ, CHẠY LẠI (lượt mới theo luật hiện hành) ⇒ ghi được, dựa vào lượt mới."""
+    b = nen["hs"]["B"]
+    await _luot_xong(nen["sid"], nen["admin"], [_dong_can_quyet_dang_ngung(b, nen["nv"]["B"], H["B1"])], luat="gd2b-1")
+    rid_moi = await _luot_xong(nen["sid"], nen["admin"], [_dong_can_quyet_dang_ngung(b, nen["nv"]["B"], H["B1"])])
+    h = await dn(client, thu_ky)
+    r = await _put(client, h, nen["sid"], b, based_on_row_hash=H["B1"])
+    assert r.status_code == 200 and r.json()["based_on_run_id"] == rid_moi, r.text

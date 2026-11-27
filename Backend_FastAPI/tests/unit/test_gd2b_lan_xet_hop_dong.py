@@ -139,12 +139,12 @@ def test_hd1_ghim_ten_truong_phan_hoi():
         },
         s.RunSummaryOut: {
             "id", "kind", "status", "rule_version", "requested_by_user_id", "requested_by_full_name", "requested_at",
-            "finished_at", "duration_ms", "tab_counts", "config_changed_since_run",
+            "finished_at", "duration_ms", "tab_counts", "config_changed_since_run", "rule_outdated",
         },
         s.RunOut: {
             "id", "session_id", "kind", "status", "rule_version", "requested_by_user_id", "requested_by_full_name",
             "requested_at", "started_at", "finished_at", "duration_ms", "error_code", "inputs", "summary", "quota_view",
-            "config_changed_since_run",
+            "config_changed_since_run", "rule_outdated",
         },
         s.RunInputsOut: {"academic_year", "session_version", "floors", "quota_table", "fee_gate_mode", "snapshot_at"},
         s.RunSummaryCountsOut: {"rows_total", "pool_total", "tab_counts", "reason_counts", "flag_counts", "warnings"},
@@ -472,3 +472,27 @@ def test_r2_route_danh_muc_ly_do_cung_cong_doc_lan_xet():
     assert deps.check_permission in goi and deps.require_review_admin in goi
     assert hasattr(r[0].endpoint, "__wrapped__")
     assert not DUONG_DANH_MUC_LY_DO.startswith(P)
+
+
+# ═══════════════════ R20 (Codex S1) — cờ ``rule_outdated`` trên bản xem lượt chạy ═══════════════════
+def _luot_gia(luat):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        id=1, session_id=2, kind="evaluate", status="done", rule_version=luat, requested_by_user_id=3, requested_at=None,
+        started_at=None, finished_at=None, duration_ms=None, error_code=None, summary=None, quota_view=None,
+        inputs={"session_version": 1, "quota_table": {"status": "locked", "version": 1, "quota_fingerprint": "x"}},
+    )
+
+
+@pytest.mark.parametrize("luat, cu", [("gd2b-1", True), ("__HIEN_HANH__", False)], ids=["luat_cu", "luat_hien_hanh"])
+def test_r20_ban_xem_luot_chay_co_co_rule_outdated(luat, cu):
+    """``RunSummaryOut`` / ``RunOut`` mang ``rule_outdated`` = lượt tính theo bộ luật khác ``RULE_VERSION`` hiện hành (giao diện
+    báo "chạy kiểm hồ sơ lại")."""
+    from app.services import admission_review_rules as rules
+    from app.services import admission_review_service as review_service
+
+    luot = _luot_gia(rules.RULE_VERSION if luat == "__HIEN_HANH__" else luat)
+    bang = {"status": "locked", "version": 1, "quota_fingerprint": "x"}
+    for ham in (review_service.run_summary_out, review_service.run_out):
+        assert ham(luot, session_version=1, quota_table=bang, names={})["rule_outdated"] is cu, ham.__name__

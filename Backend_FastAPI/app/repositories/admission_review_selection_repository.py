@@ -58,6 +58,11 @@ async def latest_done_evaluate_run_id(db: AsyncSession, session_id: int) -> Opti
     return (await db.execute(select(latest_done_evaluate_run_id_sql(session_id)))).scalar_one_or_none()
 
 
+async def run_rule_version(db: AsyncSession, run_id: int) -> Optional[str]:
+    """``rule_version`` của một lượt (R20 — cổng ghi lựa chọn so với bộ luật hiện hành)."""
+    return (await db.execute(select(R.rule_version).where(R.id == run_id))).scalar_one_or_none()
+
+
 async def get_row(db: AsyncSession, run_id: int, profile_id: int) -> Optional[Row]:
     """Dòng kết quả (lượt, hồ sơ) — cột cần cho lựa chọn: ``row_hash``, ``considered_choice_id``, ``tab``, ``flags``,
     ``decision_hints`` (gợi ý của máy xét GĐ2-B — nguồn của "loại áp được", CLAUDE.md §7)."""

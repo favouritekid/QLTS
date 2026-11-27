@@ -64,6 +64,8 @@ from app.models.admission_review_selection import (
 from app.repositories import admission_review_repository as review_repo
 from app.repositories import admission_review_selection_repository as repo
 from app.services import admission_review_errors as review_errors
+from app.services.admission_review_rules import RULE_VERSION
+from app.services.admission_review_rules import rule_outdated as rules_rule_outdated
 from app.services.admission_review_rules import (
     FLAG_MAJOR_INACTIVE,
     FLAG_OFFERING_INACTIVE,
@@ -103,6 +105,8 @@ KIND_NOT_APPLICABLE = "selection_kind_not_applicable"
 ROW_NOT_FOUND = "selection_row_not_found"
 SELECTION_STALE = "selection_stale"
 SELECTION_CHANGED = "selection_changed"
+#: R20 (owner 26-11, Codex S1): lượt ``evaluate`` mới nhất tính theo bộ luật KHÁC bộ luật hiện hành ⇒ không ghi lựa chọn.
+RUN_RULE_OUTDATED = "selection_run_rule_outdated"
 INACTIVE_FLAG_UNRESOLVED = "inactive_flag_unresolved"
 
 #: Câu báo (tiếng Việt, không dữ liệu cá nhân). Câu MỚI — chờ owner duyệt (bàn giao C2 §câu chữ).
@@ -112,6 +116,8 @@ MESSAGES: Dict[str, str] = {
     ROW_NOT_FOUND: "Hồ sơ không có trong lượt kiểm hồ sơ mới nhất của lần xét này — tải lại kết quả.",
     SELECTION_STALE: "Kết quả của hồ sơ này đã đổi sau khi bạn mở (có lượt kiểm hồ sơ mới) — tải lại rồi chọn lại.",
     SELECTION_CHANGED: "Lựa chọn của hồ sơ này vừa được người khác đổi — tải lại rồi chọn lại.",
+    # [ĐX] R20 — câu MỚI, chờ owner duyệt.
+    RUN_RULE_OUTDATED: "Kết quả của lần xét này được tính theo luật xét cũ — chạy kiểm hồ sơ lại rồi mới chọn.",
     INACTIVE_FLAG_UNRESOLVED: (
         "Còn hồ sơ có ngành / loại hình đang ngừng mà Ban thư ký chưa chọn \"Vẫn giữ\" hoặc \"Loại khỏi lần này\" "
         "(hoặc lựa chọn đã cũ so với kết quả mới nhất)."
@@ -239,6 +245,14 @@ async def record_selection(
         raise SelectionNotFound()
 
     run_id = await repo.latest_done_evaluate_run_id(db, session_id)
+    if run_id is not None:
+        # R20 (Codex S1): kết quả theo bộ luật cũ không dùng được — TRƯỚC mọi so mã băm (mã băm khớp dòng cũ vẫn là kết quả cũ).
+        run_rule = await repo.run_rule_version(db, run_id)
+        if rules_rule_outdated(run_rule):
+            raise SelectionConflict(
+                RUN_RULE_OUTDATED,
+                {"latest_run_id": int(run_id), "run_rule_version": run_rule, "current_rule_version": RULE_VERSION},
+            )
     row = await repo.get_row(db, run_id, profile_id) if run_id is not None else None
     if row is None:
         raise SelectionNotFound()

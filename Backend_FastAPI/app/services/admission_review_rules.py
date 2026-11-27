@@ -74,6 +74,13 @@ from app.utils.exceptions import ChoiceTargetLevelNotConfigured, PriorityRateNot
 #: vật liệu băm giữ nguyên; dòng nào đổi kết quả cổng thì băm tự đổi (vật liệu có ``gate`` + ``result``) ⇒ lựa chọn dựa trên
 #: dòng cũ thành "cũ" (``is_stale``) và Hội đồng phải bấm Kiểm tra lại; dòng không đổi kết quả thì giữ băm.
 RULE_VERSION = "gd2b-2"
+
+
+def rule_outdated(run_rule_version: object) -> bool:
+    """R20 (owner 26-11, Codex S1): kết quả một lượt chạy tính theo bộ luật KHÁC :data:`RULE_VERSION` hiện hành ⇒ KHÔNG dùng được
+    (không ghi lựa chọn trên nó; giao diện báo "chạy kiểm lại"). MỘT vị từ cho cổng ghi lựa chọn và cho cờ ``rule_outdated`` của
+    bản xem lượt chạy."""
+    return run_rule_version != RULE_VERSION
 #: Tiền tố của vật liệu băm ``row_hash`` — đổi khi đổi cách dựng vật liệu.
 ROW_HASH_VERSION = "gd2b-row-v2"  # v2 (đợt 1 sau Codex B3): mã giấy bắt buộc đã sắp + trạng thái cấu hình; kv_muc chuẩn hoá số
 

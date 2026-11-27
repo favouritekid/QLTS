@@ -40,6 +40,7 @@ from app.repositories import admission_review_repository as review_repo
 from app.services import admission_review_errors as errors
 from app.services.admission_quota_table_service import read_quota_fingerprint
 from app.services.admission_review_rules import format_score
+from app.services.admission_review_rules import rule_outdated as rules_rule_outdated
 
 log = structlog.get_logger(__name__)
 
@@ -185,6 +186,8 @@ def run_summary_out(
         "config_changed_since_run": config_changed_since_run(
             run.inputs, session_version=session_version, quota_table=quota_table
         ),
+        # R20 (Codex S1): lượt tính theo bộ luật cũ ⇒ giao diện báo "chạy kiểm lại"; cổng ghi lựa chọn từ chối (một vị từ).
+        "rule_outdated": rules_rule_outdated(run.rule_version),
     }
 
 
@@ -212,6 +215,8 @@ def run_out(
         "config_changed_since_run": config_changed_since_run(
             run.inputs, session_version=session_version, quota_table=quota_table
         ),
+        # R20 (Codex S1): lượt tính theo bộ luật cũ ⇒ giao diện báo "chạy kiểm lại"; cổng ghi lựa chọn từ chối (một vị từ).
+        "rule_outdated": rules_rule_outdated(run.rule_version),
     }
 
 
