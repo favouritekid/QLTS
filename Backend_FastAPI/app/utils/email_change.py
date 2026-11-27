@@ -28,10 +28,13 @@ def email_unchanged(new_email: str, stored_email: Optional[str]) -> bool:
     return new_email.strip().casefold() == stored_email.strip().casefold()
 
 
-async def resolve_email_change(db, new_email_raw: Optional[str], stored_email: Optional[str]) -> Optional[str]:
+async def resolve_email_change(
+    db, new_email_raw: Optional[str], stored_email: Optional[str], *, user_id: Optional[int]
+) -> Optional[str]:
     """Email MỚI hợp lệ cần ghi, hoặc ``None`` khi không đổi (vắng / rỗng / trùng email đang lưu — KHÔNG kiểm dạng).
 
-    Đổi thật: sai dạng ⇒ 422 :data:`EMAIL_INVALID_DETAIL_TEMPLATE`; đã thuộc tài khoản khác ⇒ 409 :data:`EMAIL_TAKEN_DETAIL`."""
+    Đổi thật: sai dạng ⇒ 422 :data:`EMAIL_INVALID_DETAIL_TEMPLATE`; đã thuộc tài khoản KHÁC (``user_id`` = người đang sửa) —
+    so KHÔNG phân biệt hoa thường (R22 / Codex T8, ``UserRepository.email_in_use_by_other``) ⇒ 409 :data:`EMAIL_TAKEN_DETAIL`."""
     if new_email_raw is None or not new_email_raw.strip():
         return None
     cleaned = new_email_raw.strip()
@@ -46,8 +49,8 @@ async def resolve_email_change(db, new_email_raw: Optional[str], stored_email: O
         ) from None
     if email_unchanged(valid, stored_email):
         return None
-    from app.services import user_service
+    from app.repositories.user_repository import UserRepository
 
-    if await user_service.get_user_by_email(db, valid):
+    if await UserRepository(db).email_in_use_by_other(valid, exclude_user_id=user_id):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=EMAIL_TAKEN_DETAIL)
     return valid

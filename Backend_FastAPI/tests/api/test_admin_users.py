@@ -1196,3 +1196,20 @@ async def test_r3_admin_doi_sang_email_sai_dang_van_422_cau_moi(
     assert r.json()["detail"] == 'Email "khong-hop-le" không hợp lệ. Kiểm tra lại cách viết.'
     async with AsyncSessionLocal() as s:
         assert (await s.get(User, uid)).email == regular_user_in_db["email"]
+
+
+# ═══════════════════════ R22 (Codex T8) — kiểm trùng email KHÔNG phân biệt hoa thường ═══════════════════════
+@pytest.mark.asyncio
+async def test_t8_admin_doi_email_trung_khac_hoa_thuong_voi_tai_khoan_khac_bi_409(
+    client: AsyncClient, admin_token_headers: dict, admin_user_in_db: dict, regular_user_in_db: dict
+):
+    """Đổi email của người A thành email của tài khoản B chỉ KHÁC hoa thường ⇒ 409 câu bảng câu chữ 3.2 (trước: lọt kiểm trùng vì
+    so ``email == value``); email của A không đổi."""
+    uid = regular_user_in_db["id"]
+    r = await client.put(
+        AdminURLs.USER_DETAIL(uid), data={"email": TestUsers.ADMIN["email"].upper()}, headers=admin_token_headers
+    )
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"] == "Email này đã được dùng cho một tài khoản khác."
+    async with AsyncSessionLocal() as s:
+        assert (await s.get(User, uid)).email == regular_user_in_db["email"]

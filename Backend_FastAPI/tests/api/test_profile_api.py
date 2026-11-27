@@ -415,3 +415,15 @@ async def test_r3_ho_so_email_cu_sai_dang_khong_doi_van_luu_duoc_o_khac(
     async with AsyncSessionLocal() as s:
         u = await s.get(User, regular_user_in_db["id"])
         assert (u.full_name, u.email) == ("Ten Moi Ho So R3", "email cu sai dang")
+
+
+@pytest.mark.asyncio
+async def test_t8_ho_so_doi_email_trung_khac_hoa_thuong_voi_tai_khoan_khac_bi_409(
+    client: AsyncClient, admin_user_in_db: dict, regular_user_token_headers: dict
+):
+    """Màn Hồ sơ cá nhân: email của tài khoản khác viết HOA ⇒ vẫn 409 (kiểm trùng không phân biệt hoa thường — R22 / Codex T8)."""
+    r = await client.put(
+        ProfileURLs.PROFILE, data={"email": TestUsers.ADMIN["email"].upper()}, headers=regular_user_token_headers
+    )
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"] == "Email này đã được dùng cho một tài khoản khác."

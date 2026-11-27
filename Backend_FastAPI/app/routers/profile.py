@@ -97,7 +97,7 @@ async def update_current_user_profile(
     # --- SỬA LỖI LOGIC TẠI ĐÂY ---
     # R3 (owner 26-11): chỉ kiểm dạng / trùng khi email THỰC SỰ đổi — MỘT nguồn với ``admin/users.py``
     # (``app/utils/email_change.py``).
-    new_email = await resolve_email_change(db, email, current_user.email)
+    new_email = await resolve_email_change(db, email, current_user.email, user_id=current_user.id)
     if new_email is not None:
         update_dict["email"] = new_email
     # --- KẾT THÚC SỬA LỖI ---

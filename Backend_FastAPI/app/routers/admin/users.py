@@ -1016,7 +1016,7 @@ async def update_existing_user(
             )
     # R3 (owner 26-11): chỉ kiểm dạng / trùng khi email THỰC SỰ đổi — MỘT nguồn với ``profile.py``
     # (``app/utils/email_change.py``). Email cũ sai dạng không còn chặn lưu các ô khác (khoá, đổi vai…).
-    new_email = await resolve_email_change(db, email, db_user.email)
+    new_email = await resolve_email_change(db, email, db_user.email, user_id=db_user.id)
     if new_email is not None:
         update_dict["email"] = new_email
 

@@ -362,6 +362,19 @@ class UserRepository(BaseRepository[models.User]):
         )
         return result.scalars().first()
 
+    async def email_in_use_by_other(self, email: str, *, exclude_user_id: Optional[int]) -> bool:
+        """R22 (Codex T8): có tài khoản KHÁC đang dùng email này không — KHÔNG phân biệt hoa thường (``lower()`` ở CẢ HAI vế, trong
+        CSDL ⇒ một quy tắc), khớp quy tắc "email không đổi" của ``app/utils/email_change.py``. Không đổi dữ liệu đã lưu.
+
+        Ràng buộc CSDL ``ix_user_email`` là UNIQUE trên giá trị THÔ (phân biệt hoa thường) ⇒ hai tài khoản chỉ khác hoa thường CÓ
+        THỂ đã tồn tại từ trước; khi ấy hàm trả True cho người thứ ba, và cho từng người trong hai khi họ đổi sang email của nhau
+        (``exclude_user_id`` chỉ loại CHÍNH người đang sửa). CỐ Ý không đổi ``get_by_email`` (đăng nhập / quên mật khẩu): ở đó một
+        tra cứu không phân biệt hoa thường có thể chọn nhầm một trong hai tài khoản trùng."""
+        q = select(models.User.id).where(func.lower(models.User.email) == func.lower(email))
+        if exclude_user_id is not None:
+            q = q.where(models.User.id != exclude_user_id)
+        return (await self.db.execute(q.limit(1))).first() is not None
+
     async def get_by_active_jti(self, jti: str) -> Optional[models.User]:
         """
         Get user by active JWT ID (for token validation).
