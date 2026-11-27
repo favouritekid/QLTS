@@ -445,9 +445,11 @@ async def register_user(
     db_user_by_username = await user_service.get_user_by_username(
         db, username=user_in.username
     )
-    db_user_by_email = await user_service.get_user_by_email(
-        db, email=user_in.email
-    )
+    # R25 (anh em T8): trùng email so KHÔNG phân biệt hoa thường (cùng hàm với Quản trị / Hồ sơ); câu trả về GIỮ chung chung
+    # (chống dò tài khoản — xem docstring). Đăng nhập / quên mật khẩu KHÔNG đổi.
+    from ..repositories.user_repository import UserRepository
+
+    db_user_by_email = await UserRepository(db).email_in_use_by_other(user_in.email, exclude_user_id=None)
 
     # ✅ FIX: Check both conditions together and return generic message
     if db_user_by_username or db_user_by_email:

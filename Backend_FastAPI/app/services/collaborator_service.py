@@ -340,6 +340,10 @@ async def approve_collaborator(
 
         # Email fallback for CTV without email
         email = collaborator.email or f"ctv.{collaborator.code.lower()}@noemail.tnpc.edu.vn"
+        # R25 (anh em T8): tài khoản MỚI ⇒ cùng cổng kiểm trùng email không phân biệt hoa thường + câu 3.2 (409, không ghi gì).
+        from app.services.user_service import assert_email_free
+
+        await assert_email_free(db, email, exclude_user_id=None)
 
         new_user = models.User(
             username=collaborator.phone,

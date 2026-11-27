@@ -15,8 +15,8 @@ from pydantic import EmailStr, TypeAdapter, ValidationError
 
 #: Bảng câu chữ 3.1 — ``{email}`` là chuỗi người dùng vừa gõ (đã bỏ khoảng trắng hai đầu).
 EMAIL_INVALID_DETAIL_TEMPLATE = 'Email "{email}" không hợp lệ. Kiểm tra lại cách viết.'
-#: Bảng câu chữ 3.2.
-EMAIL_TAKEN_DETAIL = "Email này đã được dùng cho một tài khoản khác."
+#: Bảng câu chữ 3.2 + cổng kiểm trùng: ``app.services.user_service.EMAIL_TAKEN_DETAIL`` / ``assert_email_free`` (R25 — MỘT nguồn
+#: cho router + dịch vụ; dịch vụ không import FastAPI nên không đặt ở tệp này).
 
 _EMAIL_ADAPTER = TypeAdapter(EmailStr)
 
@@ -34,7 +34,7 @@ async def resolve_email_change(
     """Email MỚI hợp lệ cần ghi, hoặc ``None`` khi không đổi (vắng / rỗng / trùng email đang lưu — KHÔNG kiểm dạng).
 
     Đổi thật: sai dạng ⇒ 422 :data:`EMAIL_INVALID_DETAIL_TEMPLATE`; đã thuộc tài khoản KHÁC (``user_id`` = người đang sửa) —
-    so KHÔNG phân biệt hoa thường (R22 / Codex T8, ``UserRepository.email_in_use_by_other``) ⇒ 409 :data:`EMAIL_TAKEN_DETAIL`."""
+    so KHÔNG phân biệt hoa thường (R22 / Codex T8, ``UserRepository.email_in_use_by_other``) ⇒ 409 ``DUPLICATE_RESOURCE`` + ``user_service.EMAIL_TAKEN_DETAIL``."""
     if new_email_raw is None or not new_email_raw.strip():
         return None
     cleaned = new_email_raw.strip()
@@ -49,8 +49,7 @@ async def resolve_email_change(
         ) from None
     if email_unchanged(valid, stored_email):
         return None
-    from app.repositories.user_repository import UserRepository
+    from app.services.user_service import assert_email_free
 
-    if await UserRepository(db).email_in_use_by_other(valid, exclude_user_id=user_id):
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=EMAIL_TAKEN_DETAIL)
+    await assert_email_free(db, valid, exclude_user_id=user_id)
     return valid

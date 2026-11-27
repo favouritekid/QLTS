@@ -427,3 +427,5 @@ async def test_t8_ho_so_doi_email_trung_khac_hoa_thuong_voi_tai_khoan_khac_bi_40
     )
     assert r.status_code == 409, r.text
     assert r.json()["detail"] == "Email này đã được dùng cho một tài khoản khác."
+    # R25: CÙNG mã với đường TẠO tài khoản (giao diện hiện nguyên câu của mã này).
+    assert r.json()["error_code"] == "DUPLICATE_RESOURCE"

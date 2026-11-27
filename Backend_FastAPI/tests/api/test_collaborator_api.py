@@ -777,3 +777,38 @@ class TestClaimReviewIDOR:
             headers=manager_api["headers"],
         )
         assert review_res.status_code == 200
+
+
+# ═══════════════════════ R25 (owner 27-11, anh em T8) — duyệt CTV tự tạo tài khoản: email trùng KHÔNG phân biệt hoa thường ═══════════════════════
+@pytest.mark.asyncio
+async def test_r25_duyet_ctv_email_trung_tai_khoan_khac_hoa_thuong_bi_409_khong_tao_tai_khoan(
+    client: AsyncClient, admin_api, seed_collab_deps
+):
+    """CTV tự đăng ký (chưa có tài khoản) mang email của một tài khoản CÓ SẴN, chỉ khác hoa thường ⇒ duyệt bị 409
+    ``DUPLICATE_RESOURCE`` + câu 3.2; CTV vẫn ``pending``, không gắn tài khoản, không có tài khoản mang SĐT của CTV.
+    Trước: không kiểm ⇒ tạo tài khoản thứ hai cùng một hộp thư."""
+    async with AsyncSessionLocal() as session:
+        async with session.begin():
+            collab = models.Collaborator(
+                code="CTV-2026-0925",
+                full_name="R25 CTV Trung Email",
+                phone="0811000925",
+                email=admin_api["email"].upper(),
+                status="pending",
+                unit_id=seed_collab_deps["unit_id"],
+            )
+            session.add(collab)
+            await session.flush()
+            collab_id = collab.id
+
+    res = await client.post(f"{COLLABORATORS_URL}/{collab_id}/approve", headers=admin_api["headers"])
+    assert res.status_code == 409, res.text
+    assert res.json()["detail"] == "Email này đã được dùng cho một tài khoản khác."
+    assert res.json()["error_code"] == "DUPLICATE_RESOURCE"
+
+    from sqlalchemy import select
+
+    async with AsyncSessionLocal() as session:
+        c = await session.get(models.Collaborator, collab_id)
+        assert (c.status, c.user_id) == ("pending", None)
+        assert (await session.execute(select(models.User.id).where(models.User.username == "0811000925"))).first() is None

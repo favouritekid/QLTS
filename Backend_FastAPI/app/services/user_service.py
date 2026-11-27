@@ -163,6 +163,23 @@ async def get_user_by_username(
     return await repo.get_by_username(username)
 
 
+#: Bảng câu chữ 3.2 (owner duyệt nguyên văn) — trùng email với tài khoản KHÁC, mọi đường tạo / đổi email (R22 T8 + R25).
+EMAIL_TAKEN_DETAIL = "Email này đã được dùng cho một tài khoản khác."
+
+
+async def assert_email_free(db: AsyncSession, email: str, *, exclude_user_id: Optional[int]) -> None:
+    """MỘT cổng "email đã thuộc tài khoản KHÁC chưa" cho MỌI đường tạo / đổi email tài khoản (R22 T8 + R25, owner 27-11): so KHÔNG
+    phân biệt hoa thường (``UserRepository.email_in_use_by_other`` — ``lower()`` hai vế trong CSDL). Trùng ⇒
+    ``DuplicateResourceError`` 409 ``DUPLICATE_RESOURCE`` + câu 3.2 (giao diện hiện nguyên ``detail`` của mã này — ``frontend``
+    ``USER_FACING_CONFLICT_CODES``). ``exclude_user_id`` = người đang sửa (``None`` khi TẠO). KHÔNG dùng cho đăng nhập / quên mật
+    khẩu (tra cứu chính xác, xem ``UserRepository.email_in_use_by_other``)."""
+    from app.repositories.user_repository import UserRepository
+    from app.utils.exceptions import DuplicateResourceError
+
+    if await UserRepository(db).email_in_use_by_other(email, exclude_user_id=exclude_user_id):
+        raise DuplicateResourceError(detail=EMAIL_TAKEN_DETAIL)
+
+
 async def get_user_by_email(db: AsyncSession, email: str) -> Optional[models.User]:
     """
     Get user by email address.
@@ -751,11 +768,8 @@ async def update_user(
         update_data = user_in.model_dump(exclude_unset=True)
 
         if "email" in update_data and update_data["email"] != db_user.email:
-            existing_user = await get_user_by_email(db, update_data["email"])
-            if existing_user and existing_user.id != user_id_for_logging:
-                raise DuplicateResourceError(
-                    detail="Email already registered by another user"
-                )
+            # R25 (anh em T8): CÙNG cổng kiểm trùng không phân biệt hoa thường + câu 3.2 với router.
+            await assert_email_free(db, update_data["email"], exclude_user_id=user_id_for_logging)
 
         # GĐ1b PR-B Q4 (owner 20-11 / 21-11): đổi vai khỏi Cán bộ / khoá tài khoản ⇒ tự thu hồi MỌI quyền duyệt chéo chưa hết
         # hạn, CÙNG giao dịch (router commit một lần). Đặt TRƯỚC đồng bộ Casbin (adapter ghi bằng phiên RIÊNG, không rollback

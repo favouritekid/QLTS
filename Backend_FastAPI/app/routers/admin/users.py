@@ -193,8 +193,9 @@ async def create_new_user(
 
     if await user_service.get_user_by_username(db, user_in.username):
         raise DuplicateResourceError(detail="Username already exists")
-    if await user_service.get_user_by_email(db, user_in.email):
-        raise DuplicateResourceError(detail="Email already exists")
+    # R25 (owner 27-11, anh em T8): TẠO tài khoản dùng CÙNG cổng kiểm trùng không phân biệt hoa thường + câu 3.2 (409
+    # ``DUPLICATE_RESOURCE`` như trước — chỉ đổi câu và cách so).
+    await user_service.assert_email_free(db, user_in.email, exclude_user_id=None)
 
     # ✅ REFACTORED (Issue #3): Read avatar file content in router layer
     avatar_content = None

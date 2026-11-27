@@ -274,7 +274,9 @@ async def test_admin_create_user_duplicate_email(
     assert response.status_code == 409, f"Resp: {response.text}"  # Conflict
     error_data = response.json()
     assert "detail" in error_data
-    assert error_data["detail"] == "Email already exists"  # Kiểm tra message cụ thể
+    # R25 (owner 27-11): câu bảng câu chữ 3.2, mã giữ ``DUPLICATE_RESOURCE`` như trước.
+    assert error_data["detail"] == "Email này đã được dùng cho một tài khoản khác."
+    assert error_data["error_code"] == "DUPLICATE_RESOURCE"
     log.info("Duplicate email correctly blocked (409) with specific message.")
 
 
@@ -1211,5 +1213,72 @@ async def test_t8_admin_doi_email_trung_khac_hoa_thuong_voi_tai_khoan_khac_bi_40
     )
     assert r.status_code == 409, r.text
     assert r.json()["detail"] == "Email này đã được dùng cho một tài khoản khác."
+    # R25: CÙNG mã với đường TẠO — ``DUPLICATE_RESOURCE`` nằm trong ``USER_FACING_CONFLICT_CODES`` của giao diện nên câu 3.2
+    # hiện nguyên văn (``HTTP_409`` cũ bị thay bằng câu chung).
+    assert r.json()["error_code"] == "DUPLICATE_RESOURCE"
     async with AsyncSessionLocal() as s:
         assert (await s.get(User, uid)).email == regular_user_in_db["email"]
+
+
+# ═══════════════════════ R25 (owner 27-11, anh em T8) — TẠO tài khoản / đăng ký kiểm trùng email KHÔNG phân biệt hoa thường ═══════════════════════
+#: Câu bảng câu chữ 3.2 — gõ TAY (khoá nguyên văn, không nhập hằng từ mã).
+CAU_EMAIL_TRUNG = "Email này đã được dùng cho một tài khoản khác."
+
+
+@pytest.mark.asyncio
+async def test_r25_admin_tao_tai_khoan_email_trung_khac_hoa_thuong_bi_409(
+    client: AsyncClient, admin_token_headers: dict, regular_user_in_db: dict
+):
+    """Quản trị TẠO tài khoản với email của tài khoản có sẵn chỉ KHÁC hoa thường ⇒ 409 ``DUPLICATE_RESOURCE`` + câu 3.2 (trước:
+    ``get_user_by_email`` so đúng chữ ⇒ lọt, hai tài khoản một hộp thư); KHÔNG tạo tài khoản nào."""
+    email_hoa = regular_user_in_db["email"].upper()
+    assert email_hoa != regular_user_in_db["email"], "dữ liệu mẫu phải có chữ thường để phép thử có nghĩa"
+    r = await client.post(
+        AdminURLs.USERS,
+        data={
+            "username": "r25_tao_trung_email",
+            "email": email_hoa,
+            "password": TestUsers.DEFAULT["password"],
+            "full_name": "R25 Trung Email",
+        },
+        headers=admin_token_headers,
+    )
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"] == CAU_EMAIL_TRUNG
+    assert r.json()["error_code"] == "DUPLICATE_RESOURCE"
+    async with AsyncSessionLocal() as s:
+        assert (await s.execute(select(User.id).where(User.username == "r25_tao_trung_email"))).first() is None
+
+
+@pytest.mark.asyncio
+async def test_r25_admin_tao_tai_khoan_email_moi_van_201(client: AsyncClient, admin_token_headers: dict, regular_user_in_db: dict):
+    """Đối chứng: email CHƯA thuộc ai (kể cả khác hoa thường) ⇒ cổng mới KHÔNG chặn nhầm — tạo được."""
+    r = await client.post(
+        AdminURLs.USERS,
+        data={
+            "username": "r25_tao_email_moi",
+            "email": "R25.Email.Moi@Example.com",
+            "password": TestUsers.DEFAULT["password"],
+            "full_name": "R25 Email Moi",
+        },
+        headers=admin_token_headers,
+    )
+    assert r.status_code in (200, 201), r.text
+
+
+@pytest.mark.asyncio
+async def test_r25_dang_ky_email_trung_khac_hoa_thuong_bi_409_cau_chung(client: AsyncClient, regular_user_in_db: dict):
+    """Đăng ký công khai với email có sẵn chỉ KHÁC hoa thường ⇒ 409, câu CHUNG chống dò tài khoản (không đổi câu), KHÔNG tạo
+    tài khoản."""
+    r = await client.post(
+        AuthURLs.REGISTER,
+        json={
+            "username": "r25_dang_ky_trung",
+            "email": regular_user_in_db["email"].upper(),
+            "password": "UniqueSecure123!R25",
+        },
+    )
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"] == "Username or email already registered"
+    async with AsyncSessionLocal() as s:
+        assert (await s.execute(select(User.id).where(User.username == "r25_dang_ky_trung"))).first() is None
