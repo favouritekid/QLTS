@@ -194,7 +194,22 @@ def applicable_selection_kinds(
     ]
 
 
-def _view(sel: models.AdmissionReviewSelection, current_row_hash: Optional[str], username: Any, full_name: Any) -> Dict[str, Any]:
+def selection_rule_outdated(latest_run_rule_version: Optional[str], based_on_run_rule_version: Optional[str]) -> bool:
+    """R32 / W3 (Codex 27-11) — MỘT vị từ cho bản đọc lựa chọn và phép kiểm cờ "đang ngừng" của C4: lựa chọn CŨ theo luật khi lượt
+    ``evaluate`` xong mới nhất HOẶC lượt mà lựa chọn dựa vào tính theo bộ luật khác ``RULE_VERSION`` hiện hành
+    (``admission_review_rules.rule_outdated`` — cùng vị từ với cổng ghi R20 và cờ ``rule_outdated`` của lượt). Mã băm dòng khớp
+    KHÔNG cứu được: dữ liệu vào giống nhau nhưng kết quả theo luật cũ."""
+    return rules_rule_outdated(latest_run_rule_version) or rules_rule_outdated(based_on_run_rule_version)
+
+
+def _view(
+    sel: models.AdmissionReviewSelection,
+    current_row_hash: Optional[str],
+    username: Any,
+    full_name: Any,
+    *,
+    rule_outdated: bool,
+) -> Dict[str, Any]:
     return {
         "id": sel.id,
         "session_id": sel.session_id,
@@ -209,8 +224,9 @@ def _view(sel: models.AdmissionReviewSelection, current_row_hash: Optional[str],
         "decided_at": sel.decided_at,
         "note": sel.note,
         "supersedes_id": sel.supersedes_id,
-        # Dòng hiện tại không có (hồ sơ rời lượt mới nhất) hoặc mã băm lệch ⇒ lựa chọn đã CŨ.
-        "is_stale": current_row_hash is None or current_row_hash != sel.based_on_row_hash,
+        # Dòng hiện tại không có (hồ sơ rời lượt mới nhất) hoặc mã băm lệch ⇒ lựa chọn đã CŨ. R32 / W3: cả khi lượt mới nhất /
+        # lượt dựa vào tính theo bộ luật cũ (``selection_rule_outdated``) — ý nghĩa trường ``is_stale`` MỞ RỘNG, tên giữ nguyên.
+        "is_stale": current_row_hash is None or current_row_hash != sel.based_on_row_hash or rule_outdated,
     }
 
 
@@ -293,7 +309,14 @@ async def record_selection(
         supersedes_id=current_id,
     )
     person = await repo.user_summary(db, actor_id)
-    return _view(sel, row.row_hash, person[0] if person else None, person[1] if person else None)
+    # Vừa ghi: lượt mới nhất = lượt dựa vào = ``run_id``, đã qua cổng R20 ở trên (luật hiện hành) ⇒ không cũ theo luật.
+    return _view(
+        sel,
+        row.row_hash,
+        person[0] if person else None,
+        person[1] if person else None,
+        rule_outdated=selection_rule_outdated(run_rule, run_rule),
+    )
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -308,7 +331,10 @@ async def list_selections(db: AsyncSession, *, session_id: int) -> Dict[str, Any
     """Lựa chọn HIỆU LỰC của mọi hồ sơ trong lần xét (Ban thư ký xem toàn trường — không lọc đơn vị) + lượt mới nhất."""
     await _require_session(db, session_id)
     latest = await repo.latest_done_evaluate_run_id(db, session_id)
-    items = [_view(s, h, un, fn) for s, h, un, fn in await repo.list_effective_selections(db, session_id)]
+    items = [
+        _view(s, h, un, fn, rule_outdated=selection_rule_outdated(lr, br))
+        for s, h, un, fn, lr, br in await repo.list_effective_selections(db, session_id)
+    ]
     return {"session_id": session_id, "latest_run_id": latest, "items": items}
 
 
@@ -316,7 +342,7 @@ async def selection_history(db: AsyncSession, *, session_id: int, profile_id: in
     """Mọi lựa chọn của một hồ sơ trong lần xét (mới trước) + id lựa chọn hiệu lực (``None`` = chưa có)."""
     await _require_session(db, session_id)
     rows = await repo.selection_history(db, session_id, profile_id)
-    items = [_view(s, h, un, fn) for s, h, un, fn in rows]
+    items = [_view(s, h, un, fn, rule_outdated=selection_rule_outdated(lr, br)) for s, h, un, fn, lr, br in rows]
     replaced = {i["supersedes_id"] for i in items if i["supersedes_id"] is not None}
     effective = next((i["id"] for i in items if i["id"] not in replaced), None)
     return {"session_id": session_id, "profile_id": profile_id, "effective_selection_id": effective, "items": items}
@@ -327,7 +353,7 @@ async def selection_history(db: AsyncSession, *, session_id: int, profile_id: in
 # ---------------------------------------------------------------------------------------------------------------------
 PROBLEM_MISSING = "missing"  # chưa có lựa chọn
 PROBLEM_NOT_RESOLVING = "not_resolving"  # có lựa chọn nhưng không phải "Vẫn giữ" / "Loại khỏi lần này"
-PROBLEM_STALE = "stale"  # lựa chọn dựa trên dòng cũ (mã băm lệch dòng hiện tại)
+PROBLEM_STALE = "stale"  # lựa chọn dựa trên dòng cũ (mã băm lệch dòng hiện tại) HOẶC kết quả theo luật cũ (R32 / W3)
 
 
 @dataclass(frozen=True)
@@ -339,15 +365,16 @@ class InactiveFlagBlocker:
 
 
 def classify_inactive_row(
-    *, row_hash: str, selection_kind: Optional[str], selection_row_hash: Optional[str]
+    *, row_hash: str, selection_kind: Optional[str], selection_row_hash: Optional[str], rule_outdated: bool
 ) -> Optional[str]:
     """Một dòng MANG cờ "đang ngừng": ``None`` = đã xử lý; ngược lại một trong ``PROBLEM_*``. Hàm THUẦN (test bảng chân trị).
-    Owner C5: chỉ ``keep_despite_inactive`` / ``exclude_this_session`` xử lý được cờ; lựa chọn phải còn khớp dòng hiện tại."""
+    Owner C5: chỉ ``keep_despite_inactive`` / ``exclude_this_session`` xử lý được cờ; lựa chọn phải còn khớp dòng hiện tại VÀ
+    (R32 / W3) không cũ theo luật (``rule_outdated`` = :func:`selection_rule_outdated` — bắt buộc truyền, không mặc định)."""
     if selection_kind is None:
         return PROBLEM_MISSING
     if selection_kind not in SELECTION_KINDS_RESOLVING_INACTIVE:
         return PROBLEM_NOT_RESOLVING
-    if selection_row_hash != row_hash:
+    if selection_row_hash != row_hash or rule_outdated:
         return PROBLEM_STALE
     return None
 
@@ -358,7 +385,10 @@ async def inactive_flag_blockers(db: AsyncSession, session_id: int) -> List[Inac
     out: List[InactiveFlagBlocker] = []
     for r in await repo.rows_with_flags_and_effective_selection(db, session_id, INACTIVE_FLAGS):
         problem = classify_inactive_row(
-            row_hash=r.row_hash, selection_kind=r.selection_kind, selection_row_hash=r.selection_row_hash
+            row_hash=r.row_hash,
+            selection_kind=r.selection_kind,
+            selection_row_hash=r.selection_row_hash,
+            rule_outdated=selection_rule_outdated(r.latest_run_rule_version, r.based_on_run_rule_version),
         )
         if problem is not None:
             out.append(

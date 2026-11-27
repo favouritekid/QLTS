@@ -490,23 +490,31 @@ def test_van_giu_ap_duoc_dung_khi_dong_that_mang_co_dang_ngung():
 
 
 @pytest.mark.parametrize(
-    "loai, bam_chon, mong_doi",
+    "loai, bam_chon, luat_cu, mong_doi",
     [
-        (None, None, "missing"),
-        ("admit_over_major_quota", "a" * 64, "not_resolving"),
-        ("consider_next_choice", "a" * 64, "not_resolving"),
-        ("defer_supplement", "a" * 64, "not_resolving"),
-        ("admit_without_ethnic_bonus", "a" * 64, "not_resolving"),
-        ("keep_despite_inactive", "b" * 64, "stale"),
-        ("exclude_this_session", "b" * 64, "stale"),
-        ("keep_despite_inactive", "a" * 64, None),
-        ("exclude_this_session", "a" * 64, None),
+        (None, None, False, "missing"),
+        (None, None, True, "missing"),
+        ("admit_over_major_quota", "a" * 64, False, "not_resolving"),
+        ("admit_over_major_quota", "a" * 64, True, "not_resolving"),
+        ("consider_next_choice", "a" * 64, False, "not_resolving"),
+        ("defer_supplement", "a" * 64, False, "not_resolving"),
+        ("admit_without_ethnic_bonus", "a" * 64, False, "not_resolving"),
+        ("keep_despite_inactive", "b" * 64, False, "stale"),
+        ("exclude_this_session", "b" * 64, False, "stale"),
+        # R32 / W3: mã băm khớp nhưng kết quả theo luật cũ ⇒ vẫn "stale".
+        ("keep_despite_inactive", "a" * 64, True, "stale"),
+        ("exclude_this_session", "a" * 64, True, "stale"),
+        ("keep_despite_inactive", "a" * 64, False, None),
+        ("exclude_this_session", "a" * 64, False, None),
     ],
 )
-def test_dong_co_dang_ngung_da_xu_ly_chua(loai, bam_chon, mong_doi):
+def test_dong_co_dang_ngung_da_xu_ly_chua(loai, bam_chon, luat_cu, mong_doi):
     from app.services.admission_review_selection_service import classify_inactive_row
 
-    assert classify_inactive_row(row_hash="a" * 64, selection_kind=loai, selection_row_hash=bam_chon) == mong_doi
+    assert (
+        classify_inactive_row(row_hash="a" * 64, selection_kind=loai, selection_row_hash=bam_chon, rule_outdated=luat_cu)
+        == mong_doi
+    )
 
 
 @pytest.mark.parametrize("vao, ra", [(None, None), ("", None), ("   ", None), ("  Thiếu học bạ  ", "Thiếu học bạ")])
@@ -672,3 +680,28 @@ async def test_danh_sach_hieu_luc_tuong_quan_voi_dong_lua_chon_ngoai():
         "FROM admission_review_selection AS admission_review_selection_1 "
         "WHERE admission_review_selection_1.supersedes_id = admission_review_selection.id" in sql
     ), sql
+
+
+
+# ═══════════════════ R32 / W3 — lựa chọn cũ theo LUẬT (vị từ chung + cột của hai câu đọc) ═══════════════════
+@pytest.mark.parametrize(
+    "luot_moi_nhat, luot_dua_vao, cu",
+    [("gd2b-2", "gd2b-2", False), ("gd2b-1", "gd2b-2", True), ("gd2b-2", "gd2b-1", True), (None, "gd2b-2", True),
+     ("gd2b-2", None, True)],
+)
+def test_w3_lua_chon_cu_theo_luat_khi_mot_trong_hai_luot_khac_luat_hien_hanh(luot_moi_nhat, luot_dua_vao, cu):
+    from app.services.admission_review_rules import RULE_VERSION
+    from app.services.admission_review_selection_service import selection_rule_outdated
+
+    assert RULE_VERSION == "gd2b-2", "bảng chân trị viết cho luật hiện hành gd2b-2 — đổi luật thì viết lại bảng"
+    assert selection_rule_outdated(luot_moi_nhat, luot_dua_vao) is cu
+
+
+@pytest.mark.parametrize("ten", ["list_effective_selections", "selection_history", "rows_with_flags_and_effective_selection"])
+async def test_w3_cau_doc_lua_chon_mang_nhan_luat_cua_luot_moi_nhat_va_luot_dua_vao(ten):
+    """Hai cột nhãn luật: lượt mới nhất (câu con ``max(id)`` GIỮ ``FROM`` riêng — không bị tương quan vào câu bao) và lượt dựa vào
+    (TƯƠNG QUAN với ``based_on_run_id`` của dòng lựa chọn câu ngoài)."""
+    sql = await _sql_cua(ten)
+    assert "AS latest_run_rule_version" in sql and "AS based_on_run_rule_version" in sql, sql
+    assert sql.count("SELECT max(admission_review_run.id) FROM admission_review_run WHERE admission_review_run.session_id = ") >= 2, sql
+    assert re.search(r"WHERE admission_review_run_\d+\.id = admission_review_selection\.based_on_run_id\)", sql), sql

@@ -612,3 +612,56 @@ async def test_r20_chay_lai_theo_luat_hien_hanh_thi_ghi_duoc(client, nen, thu_ky
     h = await dn(client, thu_ky)
     r = await _put(client, h, nen["sid"], b, based_on_row_hash=H["B1"])
     assert r.status_code == 200 and r.json()["based_on_run_id"] == rid_moi, r.text
+
+
+
+# ═══════════════════ R32 / W3 (Codex 27-11) — lựa chọn tính trên kết quả theo luật CŨ cũng báo "cũ" (đọc + C4) ═══════════════════
+async def _is_stale_trong_ds_va_lich_su(client, h, sid, pid) -> tuple:
+    ds = (await client.get(f"{P}/{sid}/selections", headers=h)).json()
+    ls = (await client.get(f"{P}/{sid}/selections/{pid}", headers=h)).json()
+    return (
+        [i["is_stale"] for i in ds["items"] if i["profile_id"] == pid],
+        [i["is_stale"] for i in ls["items"]][:1],
+    )
+
+
+async def test_w3_luot_moi_nhat_theo_luat_cu_thi_lua_chon_bao_cu(client, nen, thu_ky):
+    """"Vẫn giữ" ghi trên lượt theo luật HIỆN HÀNH (không cũ, C4 coi cờ đã xử lý); sau đó có lượt MỚI NHẤT theo luật cũ ``gd2b-1``
+    mà mã băm dòng VẪN khớp ⇒ danh sách + lịch sử báo ``is_stale`` = true và C4 coi cờ là ``stale``. Mã băm khớp không cứu được."""
+    b = nen["hs"]["B"]
+    h = await dn(client, thu_ky)
+    r = await _put(client, h, nen["sid"], b, kind="keep_despite_inactive", based_on_row_hash=H["B1"])
+    assert r.status_code == 200 and r.json()["is_stale"] is False, r.text
+    assert await _is_stale_trong_ds_va_lich_su(client, h, nen["sid"], b) == ([False], [False])
+    assert await _chan(nen["sid"]) == []
+    await _luot_xong(nen["sid"], nen["admin"], [_dong_can_quyet_dang_ngung(b, nen["nv"]["B"], H["B1"])], luat="gd2b-1")
+    assert await _is_stale_trong_ds_va_lich_su(client, h, nen["sid"], b) == ([True], [True])
+    assert await _chan(nen["sid"]) == [(b, "stale")]
+
+
+async def _chen_lua_chon_tay(sid: int, nam: int, pid: int, nv: int, rid: int, bam: str, nguoi: int) -> int:
+    """Lựa chọn dựng TAY (đường API từ chối ghi trên lượt luật cũ) — trigger vẫn kiểm lượt ``done`` + dòng khớp."""
+    async with AsyncSessionLocal() as s:
+        async with s.begin():
+            return (
+                await s.execute(
+                    text(
+                        "INSERT INTO admission_review_selection (session_id, academic_year, profile_id, kind, choice_id, "
+                        "based_on_run_id, based_on_row_hash, decided_by_user_id) "
+                        "VALUES (:s, :y, :p, 'keep_despite_inactive', :c, :r, :h, :u) RETURNING id"
+                    ),
+                    {"s": sid, "y": nam, "p": pid, "c": nv, "r": rid, "h": bam, "u": nguoi},
+                )
+            ).scalar_one()
+
+
+async def test_w3_lua_chon_dua_vao_luot_luat_cu_thi_bao_cu_du_luot_moi_nhat_hien_hanh(client, nen, thu_ky):
+    """Lựa chọn DỰA VÀO lượt theo luật cũ (dựng tay — dữ liệu trước khi có cổng R20); lượt MỚI NHẤT theo luật hiện hành, cùng mã băm
+    ⇒ vẫn ``is_stale`` = true và C4 coi là ``stale``: người chọn đã nhìn kết quả theo luật cũ."""
+    b = nen["hs"]["B"]
+    rid_cu = await _luot_xong(nen["sid"], nen["admin"], [_dong_can_quyet_dang_ngung(b, nen["nv"]["B"], H["B1"])], luat="gd2b-1")
+    await _chen_lua_chon_tay(nen["sid"], NAM, b, nen["nv"]["B"], rid_cu, H["B1"], nen["admin"])
+    await _luot_xong(nen["sid"], nen["admin"], [_dong_can_quyet_dang_ngung(b, nen["nv"]["B"], H["B1"])])
+    h = await dn(client, thu_ky)
+    assert await _is_stale_trong_ds_va_lich_su(client, h, nen["sid"], b) == ([True], [True])
+    assert await _chan(nen["sid"]) == [(b, "stale")]
