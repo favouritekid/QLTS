@@ -146,6 +146,8 @@ describe("ReviewSelectionPicker", () => {
   it.each([
     ["selection_stale", "SELECTION_STALE", "Kết quả của hồ sơ này đã đổi sau khi bạn mở (có lượt kiểm hồ sơ mới) — tải lại rồi chọn lại."],
     ["selection_changed", "SELECTION_CHANGED", "Lựa chọn của hồ sơ này vừa được người khác đổi — tải lại rồi chọn lại."],
+    // R20 / R24 (owner duyệt nguyên văn 27-11).
+    ["selection_run_rule_outdated", "SELECTION_RUN_RULE_OUTDATED", "Kết quả của lần xét này được tính theo luật xét cũ — chạy kiểm hồ sơ lại rồi mới chọn."],
   ])("409 %s ⇒ câu báo theo reason_code", async (reasonCode, errorCode, cau) => {
     server.use(
       http.put(P, () =>
@@ -157,6 +159,23 @@ describe("ReviewSelectionPicker", () => {
     await u.click(screen.getByLabelText("Xét nguyện vọng kế"))
     await u.click(screen.getByRole("button", { name: "Ghi lựa chọn" }))
     expect(await screen.findByTestId("loi-lua-chon")).toHaveTextContent(cau)
+  })
+
+  it("R20 / R24: lượt theo luật cũ (ruleOutdated) ⇒ câu đã duyệt + KHOÁ ô chọn và nút ghi, không gửi gì", async () => {
+    // Biến thể phá: bỏ `!ruleOutdated` khỏi điều kiện nút ⇒ nút mở ⇒ ĐỎ.
+    server.use(ghiDuoc())
+    const u = userEvent.setup()
+    renderWithClient(<ReviewSelectionPicker sessionId={SID} row={DONG_DANG_NGUNG} current={null} ruleOutdated />)
+    expect(screen.getByTestId("canh-bao-luat-cu")).toHaveTextContent("Kết quả của lần xét này được tính theo luật xét cũ — chạy kiểm hồ sơ lại rồi mới chọn.")
+    expect(screen.getByLabelText("Xét nguyện vọng kế")).toBeDisabled()
+    await u.click(screen.getByLabelText("Xét nguyện vọng kế"))
+    expect(screen.getByRole("button", { name: "Ghi lựa chọn" })).toBeDisabled()
+    expect(than).toEqual([])
+  })
+
+  it("không cờ luật cũ ⇒ không câu cảnh báo luật cũ", () => {
+    renderWithClient(<ReviewSelectionPicker sessionId={SID} row={DONG_DANG_NGUNG} current={null} />)
+    expect(screen.queryByTestId("canh-bao-luat-cu")).toBeNull()
   })
 
   it("404 không reason_code (mất quyền Thư ký) ⇒ câu chung, không lộ chuỗi máy chủ", async () => {

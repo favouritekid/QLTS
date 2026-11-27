@@ -22,6 +22,7 @@ import {
   describeReviewSelectionError,
   INACTIVE_FLAG_WARNING,
   NOTE_REQUIRED_HINT,
+  RUN_RULE_OUTDATED_MESSAGE,
   SELECTION_KIND_LABEL,
   STALE_BADGE,
 } from "@/lib/review-selections/messages"
@@ -40,13 +41,18 @@ export interface ReviewSelectionPickerProps {
   /** Lựa chọn HIỆU LỰC hiện tại của hồ sơ (từ `GET …/selections`), `null` = chưa có. */
   current: Selection | null
   onSaved?: (selection: Selection) => void
+  /**
+   * R20 / R24: cờ máy chủ `rule_outdated` của lượt đang xem — `true` ⇒ hiện câu đã duyệt, KHOÁ ô chọn và nút ghi (máy chủ vẫn là
+   * chốt: 409 `SELECTION_RUN_RULE_OUTDATED`). Giao diện không tự so phiên bản luật.
+   */
+  ruleOutdated?: boolean
 }
 
 export function hasInactiveFlag(flags: readonly string[]): boolean {
   return flags.some((f) => (INACTIVE_FLAGS as readonly string[]).includes(f))
 }
 
-export function ReviewSelectionPicker({ sessionId, row, current, onSaved }: ReviewSelectionPickerProps) {
+export function ReviewSelectionPicker({ sessionId, row, current, onSaved, ruleOutdated = false }: ReviewSelectionPickerProps) {
   const groupId = useId()
   const noteId = useId()
   const [kind, setKind] = useState<SelectionKind | "">("")
@@ -54,10 +60,10 @@ export function ReviewSelectionPicker({ sessionId, row, current, onSaved }: Revi
   const put = usePutReviewSelection(sessionId)
 
   const needsNote = kind !== "" && SELECTION_KINDS_REASON_REQUIRED.includes(kind)
-  const canSubmit = kind !== "" && (!needsNote || note.trim().length > 0) && !put.isPending
+  const canSubmit = !ruleOutdated && kind !== "" && (!needsNote || note.trim().length > 0) && !put.isPending
 
   function submit() {
-    if (kind === "") return
+    if (kind === "" || ruleOutdated) return
     const trimmed = note.trim()
     put.mutate(
       {
@@ -81,6 +87,11 @@ export function ReviewSelectionPicker({ sessionId, row, current, onSaved }: Revi
 
   return (
     <div className="space-y-3" data-testid="o-chon-thu-ky">
+      {ruleOutdated && (
+        <p role="alert" className="text-sm text-warning-700 dark:text-warning-400" data-testid="canh-bao-luat-cu">
+          {RUN_RULE_OUTDATED_MESSAGE}
+        </p>
+      )}
       {hasInactiveFlag(row.flags) && (
         <p role="alert" className="text-sm text-warning-700 dark:text-warning-400" data-testid="canh-bao-dang-ngung">
           {INACTIVE_FLAG_WARNING}
@@ -110,6 +121,7 @@ export function ReviewSelectionPicker({ sessionId, row, current, onSaved }: Revi
       ) : (
         <RadioGroup
           aria-labelledby={groupId}
+          disabled={ruleOutdated}
           value={kind}
           onValueChange={(v) => setKind(v as SelectionKind)}
         >

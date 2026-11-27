@@ -132,6 +132,9 @@ export const runSummarySchema = z.object({
   tab_counts: countMap.nullable(),
   /** Tính LÚC GET (HĐ4 §3.3) — mọi query mang trường này không được giữ bản cũ (đính chính 2 §1). */
   config_changed_since_run: z.boolean(),
+  /** R20 (owner 26-11, Codex S1): lượt tính theo bộ luật KHÁC bộ luật hiện hành của máy chủ ⇒ không ghi lựa chọn được (409
+   * `SELECTION_RUN_RULE_OUTDATED`). Máy chủ cũ chưa có khoá ⇒ `false`. */
+  rule_outdated: z.boolean().default(false),
 })
 export type ReviewRunSummary = z.infer<typeof runSummarySchema>
 
@@ -273,6 +276,8 @@ export const runSchema = z.object({
   quota_view: quotaViewSchema.nullable(),
   /** Tính LÚC GET — xem `runSummarySchema`. */
   config_changed_since_run: z.boolean(),
+  /** R20 — xem `runSummarySchema.rule_outdated`. */
+  rule_outdated: z.boolean().default(false),
 })
 export type ReviewRun = z.infer<typeof runSchema>
 
