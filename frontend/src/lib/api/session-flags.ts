@@ -33,6 +33,49 @@ export function setApiLoggedOut(value: boolean) {
 }
 
 // ---------------------------------------------------------------------------
+// THẾ HỆ phiên (gói C R33, owner 27-11-2026, Codex X2)
+// ---------------------------------------------------------------------------
+
+const AUTH_GENERATION_KEY = "__qlts_auth_generation";
+
+/**
+ * Số thế hệ phiên của tab này — tăng đơn điệu, MỘT nguồn.
+ *
+ * Vì sao cờ boolean ở trên không đủ: cờ chỉ nói "hiện đang chặn hay không".
+ * Luồng đổi mật khẩu dọn auth rồi `router.push("/login")` (cùng document), đăng
+ * nhập mới tắt cờ — và một phản hồi của PHIÊN CŨ (vd lượt kiểm phiên, lần gửi
+ * lại sau refresh) tới muộn sau đó sẽ được xử lý như của phiên MỚI ⇒ đá phiên
+ * vừa đăng nhập. Mỗi việc đang chờ nhớ thế hệ lúc gửi; tới khi phản hồi về mà
+ * thế hệ đã đổi ⇒ bỏ qua im lặng.
+ *
+ * Tăng ở ĐÚNG HAI chỗ: `clearClientAuthState()` (mọi lối dọn phiên) và
+ * `markAuthenticatedSession()` (mọi lối đăng nhập thành công). Nằm trên
+ * `window` như cờ chặn để sống qua HMR.
+ */
+export function getAuthGeneration(): number {
+  if (typeof window === "undefined") return 0;
+  const value = (window as unknown as Record<string, unknown>)[AUTH_GENERATION_KEY];
+  return typeof value === "number" ? value : 0;
+}
+
+export function bumpAuthGeneration(): number {
+  const next = getAuthGeneration() + 1;
+  if (typeof window !== "undefined") {
+    (window as unknown as Record<string, unknown>)[AUTH_GENERATION_KEY] = next;
+  }
+  return next;
+}
+
+/**
+ * Đăng nhập thành công (mật khẩu hoặc MFA): mở lại request VÀ sang thế hệ mới
+ * — mọi phản hồi còn treo của phiên trước từ đây bị bỏ qua.
+ */
+export function markAuthenticatedSession(): void {
+  bumpAuthGeneration();
+  setApiLoggedOut(false);
+}
+
+// ---------------------------------------------------------------------------
 // Throttle của hook proactive
 // ---------------------------------------------------------------------------
 

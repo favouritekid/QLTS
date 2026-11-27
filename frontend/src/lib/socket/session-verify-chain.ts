@@ -17,6 +17,10 @@
  *    hỏi ở MỌI nhịp hẹn và mọi lần focus, nên đăng xuất kết thúc chuỗi ngay ở
  *    nhịp kế tiếp (không import ngược `clearClientAuthState` → module này để
  *    tránh vòng import);
+ *  - đổi phiên (R33): chuỗi và từng lượt gửi nhớ THẾ HỆ phiên
+ *    (`getAuthGeneration()`); phản hồi về khi thế hệ đã đổi — vd đổi mật khẩu
+ *    rồi đăng nhập lại trong cùng document — bị bỏ qua im lặng (không đăng
+ *    xuất, không hẹn lại), vì nó nói về phiên CŨ;
  *  - `stopSessionVerifyChain()` được gọi tường minh.
  *
  * Giữa các tab (R29): KHÔNG tin kết quả của tab khác. Lý do (Codex V1): một
@@ -37,6 +41,7 @@ import { api, SKIP_REPLAY_REAUTH } from "@/lib/api/client";
 import { API_ENDPOINTS } from "@/lib/api/endpoints";
 import { isSessionKeptAliveError } from "@/lib/api/refresh";
 import {
+  getAuthGeneration,
   isApiLoggedOut,
   readSessionVerifyAt,
   writeSessionVerifyAt,
@@ -113,22 +118,40 @@ class SessionVerifyChain {
   /** Số lần kiểm lại NHANH đã hẹn trong chuỗi (≤ `REALTIME_REVERIFY_MAX_ATTEMPTS`). */
   private reverifyAttempts = 0;
   private phase: "quick" | "sparse" = "quick";
-  private inFlight = false;
   private focusListening = false;
+  /**
+   * R33: thế hệ phiên (`getAuthGeneration()`) lúc chuỗi bắt đầu. Chuỗi chỉ
+   * phục vụ ĐÚNG phiên đó; đổi phiên (dọn auth / đăng nhập mới) ⇒ chuỗi cũ
+   * không còn quyền quyết gì.
+   */
+  private generation = 0;
+  /** Định danh lượt gửi đang treo (`null` = không có) — thay cờ boolean `inFlight`. */
+  private inFlightAttempt: number | null = null;
+  private attemptSeq = 0;
+  /**
+   * R34: lúc TAB NÀY gửi lần kiểm gần nhất — trần tần suất trong bộ nhớ (≤ 1 lần
+   * / `REALTIME_VERIFY_MIN_INTERVAL_MS`), giữ được cả khi `localStorage` bị
+   * chặn. Cố ý KHÔNG xoá ở `stop()`: trần là của tab, không phải của chuỗi.
+   */
+  private lastSentAt: number | null = null;
 
   /**
-   * Gọi ở mỗi lần cắt tạm. Chuỗi đang chạy thì KHÔNG đụng (R26): không huỷ
-   * lịch, không đặt lại ngân sách. Lần đầu chạy sau jitter 0..2 s.
+   * Gọi ở mỗi lần cắt tạm. Chuỗi đang chạy cho CÙNG phiên thì KHÔNG đụng (R26):
+   * không huỷ lịch, không đặt lại ngân sách. Chuỗi còn sót của phiên TRƯỚC
+   * (R33) thì bỏ và bắt đầu chuỗi mới cho phiên hiện tại. Lần đầu sau jitter.
    */
   start() {
-    if (this.active) return;
+    const current = getAuthGeneration();
+    if (this.active && this.generation === current) return;
+    if (this.active) this.stop();
     this.active = true;
+    this.generation = current;
     this.reverifyAttempts = 0;
     this.phase = "quick";
     this.schedule(jitter(REALTIME_VERIFY_JITTER_MS));
   }
 
-  /** Kết thúc chuỗi — CHỈ khi có kết quả rõ, khi tab đã đăng xuất, hoặc gọi tường minh. */
+  /** Kết thúc chuỗi — CHỈ khi có kết quả rõ, khi tab đã đăng xuất, đổi phiên, hoặc gọi tường minh. */
   stop() {
     if (this.timer) clearTimeout(this.timer);
     if (this.focusTimer) clearTimeout(this.focusTimer);
@@ -137,7 +160,23 @@ class SessionVerifyChain {
     this.active = false;
     this.reverifyAttempts = 0;
     this.phase = "quick";
+    // Lượt đang treo (nếu có) mất quyền: phản hồi của nó sẽ bị bỏ qua.
+    this.inFlightAttempt = null;
     this.setFocusListening(false);
+  }
+
+  /**
+   * Dừng TƯỜNG MINH (đăng xuất có chủ đích, test): như `stop()` và xoá luôn
+   * trần tần suất của tab — phiên sau bắt đầu sạch.
+   */
+  reset() {
+    this.stop();
+    this.lastSentAt = null;
+  }
+
+  /** R33: chuỗi này còn là của phiên hiện tại không? */
+  private sameSession(): boolean {
+    return this.active && this.generation === getAuthGeneration();
   }
 
   private schedule(delay: number) {
@@ -189,13 +228,31 @@ class SessionVerifyChain {
    */
   private async run(trigger: "scheduled" | "focus"): Promise<void> {
     if (!this.active) return;
-    if (isApiLoggedOut()) {
+    if (isApiLoggedOut() || !this.sameSession()) {
       this.stop();
       return;
     }
-    if (this.inFlight) return;
+    if (this.inFlightAttempt !== null) return;
 
     const now = Date.now();
+
+    // R34: trần tần suất TRONG TAB, không phụ thuộc storage. Cùng cách xử lý
+    // với mốc dùng chung: lượt theo lịch thì hẹn lại, lượt focus thì thôi.
+    // Hiệu âm (đồng hồ lùi) ⇒ không tin, như với mốc dùng chung.
+    const sinceLastSent = this.lastSentAt === null ? null : now - this.lastSentAt;
+    if (
+      sinceLastSent !== null &&
+      sinceLastSent >= 0 &&
+      sinceLastSent < REALTIME_VERIFY_MIN_INTERVAL_MS
+    ) {
+      if (trigger === "scheduled") {
+        this.schedule(
+          REALTIME_VERIFY_MIN_INTERVAL_MS - sinceLastSent + jitter(REALTIME_COALESCE_JITTER_MS),
+        );
+      }
+      return;
+    }
+
     const last = readSessionVerifyAt();
     if (last !== null) {
       const spacingMs =
@@ -213,27 +270,46 @@ class SessionVerifyChain {
     }
 
     writeSessionVerifyAt(now);
-    this.inFlight = true;
+    this.lastSentAt = now;
+    const attempt = ++this.attemptSeq;
+    const sentGeneration = this.generation;
+    this.inFlightAttempt = attempt;
+
+    let failed = false;
+    let failure: unknown;
     try {
       // Yêu cầu này tự quyết khi lần gửi lại vẫn 401 (R18 ⇒ `force_login`),
       // nên báo interceptor đừng đi lối reauth chung (R27).
       await api.get(API_ENDPOINTS.USERS.ME, { [SKIP_REPLAY_REAUTH]: true } as AxiosRequestConfig);
-      this.stop();
     } catch (error) {
-      const verdict = classifySessionVerifyFailure(error);
-      if (verdict === "dead") {
-        this.stop();
-        forceLoginAfterDeadVerify();
-        return;
-      }
-      if (verdict === "stop") {
-        this.stop();
-        return;
-      }
-      this.scheduleNextAfterTransient();
-    } finally {
-      this.inFlight = false;
+      failed = true;
+      failure = error;
     }
+
+    // 🔴 R33: phản hồi về sau một lần đổi phiên (thế hệ đã khác), hoặc lượt
+    // này đã bị bỏ (chuỗi dừng / bắt đầu lại) ⇒ KHÔNG quyết gì: không đăng
+    // xuất, không hẹn lại. Một 401 của phiên CŨ không được đá phiên MỚI.
+    if (this.inFlightAttempt !== attempt || getAuthGeneration() !== sentGeneration) {
+      if (this.inFlightAttempt === attempt) this.stop();
+      return;
+    }
+    this.inFlightAttempt = null;
+
+    if (!failed) {
+      this.stop();
+      return;
+    }
+    const verdict = classifySessionVerifyFailure(failure);
+    if (verdict === "dead") {
+      this.stop();
+      forceLoginAfterDeadVerify();
+      return;
+    }
+    if (verdict === "stop") {
+      this.stop();
+      return;
+    }
+    this.scheduleNextAfterTransient();
   }
 
   /** Pha nhanh: 60 s + jitter, tối đa 5 lần (R18). Hết ⇒ pha thưa 5 phút + jitter, cộng kiểm khi focus (R28). */
@@ -259,5 +335,5 @@ export function startSessionVerifyChain(): void {
 
 /** Dừng chuỗi tường minh (đăng xuất có chủ đích, test). Socket KHÔNG gọi hàm này. */
 export function stopSessionVerifyChain(): void {
-  chain.stop();
+  chain.reset();
 }

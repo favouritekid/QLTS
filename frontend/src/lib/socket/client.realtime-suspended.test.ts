@@ -92,9 +92,11 @@ import {
 } from "./client";
 import {
   isApiLoggedOut,
+  markAuthenticatedSession,
   setApiLoggedOut,
   writeSessionVerifyAt,
 } from "@/lib/api/session-flags";
+import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state";
 import { markSessionKeptAlive } from "@/lib/api/refresh";
 
 const assign = vi.fn();
@@ -668,6 +670,54 @@ describe("R15/R18/R22 — đường tạm vẫn XÁC MINH phiên", () => {
 
       expect(apiGet).toHaveBeenCalledTimes(2 + REALTIME_REVERIFY_MAX_ATTEMPTS);
     });
+
+    /** Gói C R34 (owner 27-11-2026, Codex X3): trần tần suất TRONG TAB, kể cả khi storage bị chặn. */
+    function chanStorage() {
+      vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+        throw new DOMException("blocked", "SecurityError");
+      });
+      vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new DOMException("blocked", "SecurityError");
+      });
+    }
+
+    it("R34: storage bị chặn — hai lần focus cách 10 s ⇒ chỉ MỘT lần kiểm (≤ 1 / 30 s trong tab)", async () => {
+      chanStorage();
+      await vaoPhaThua();
+
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(REALTIME_FOCUS_VERIFY_JITTER_MS);
+      expect(apiGet).toHaveBeenCalledTimes(2 + REALTIME_REVERIFY_MAX_ATTEMPTS);
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(REALTIME_FOCUS_VERIFY_JITTER_MS);
+      expect(apiGet).toHaveBeenCalledTimes(2 + REALTIME_REVERIFY_MAX_ATTEMPTS);
+
+      // Qua 30 s từ lần gửi trước ⇒ được kiểm lại.
+      await vi.advanceTimersByTimeAsync(20_000);
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(REALTIME_FOCUS_VERIFY_JITTER_MS);
+      expect(apiGet).toHaveBeenCalledTimes(3 + REALTIME_REVERIFY_MAX_ATTEMPTS);
+    });
+
+    it("R34: storage bị chặn — cắt tạm lần hai trong 30 s ⇒ lượt đầu của chuỗi mới bị GIÃN, rồi vẫn kiểm", async () => {
+      chanStorage();
+      fire("realtime_suspended", SUSPENDED);
+      fire("disconnect", "io server disconnect");
+      await choKiemDau();
+      expect(apiGet).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(8_000);
+      fire("connect");
+      fire("realtime_suspended", SUSPENDED);
+      fire("disconnect", "io server disconnect");
+      await choKiemDau();
+      expect(apiGet).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(REALTIME_VERIFY_MIN_INTERVAL_MS + REALTIME_COALESCE_JITTER_MS);
+      expect(apiGet).toHaveBeenCalledTimes(2);
+    });
   });
 
   /**
@@ -730,6 +780,96 @@ describe("R15/R18/R22 — đường tạm vẫn XÁC MINH phiên", () => {
       await vi.advanceTimersByTimeAsync(REALTIME_FOCUS_VERIFY_JITTER_MS);
       await vi.advanceTimersByTimeAsync(REALTIME_SPARSE_VERIFY_MS + REALTIME_SPARSE_VERIFY_JITTER_MS);
       expect(apiGet).toHaveBeenCalledTimes(1 + REALTIME_REVERIFY_MAX_ATTEMPTS);
+    });
+  });
+
+  /**
+   * Gói C R33 (owner 27-11-2026, Codex X2) — phản hồi của PHIÊN CŨ tới muộn.
+   *
+   * Đúng kịch bản Codex: lượt kiểm của phiên cũ đang chờ phản hồi; luồng đổi
+   * mật khẩu dọn auth (`clearClientAuthState`) rồi đăng nhập mới bật lại request
+   * (`markAuthenticatedSession`) — NGAY, không chờ nhịp nào (ca lượt 7 ở khối
+   * R29 chờ nhịp dừng rồi mới tắt cờ, nên không phủ ca này). Phản hồi cũ tới
+   * SAU đó không được đá phiên mới.
+   */
+  describe("R33 — phản hồi trễ của phiên CŨ không quyết gì cho phiên MỚI", () => {
+    function phanHoiTreo() {
+      let tra!: (value: unknown) => void;
+      let loiTre!: (error: unknown) => void;
+      apiGet.mockImplementationOnce(
+        () =>
+          new Promise((resolve, reject) => {
+            tra = resolve;
+            loiTre = reject;
+          }),
+      );
+      return { tra: (v: unknown) => tra(v), loi: (e: unknown) => loiTre(e) };
+    }
+
+    /** Đổi mật khẩu ⇒ dọn auth ⇒ đăng nhập lại, liền một mạch (cùng hàm production). */
+    function doiPhienNgay() {
+      clearClientAuthState();
+      markAuthenticatedSession();
+    }
+
+    it("X2: 401 của lượt kiểm phiên cũ tới SAU khi đã đăng nhập lại ⇒ KHÔNG force_login, không hẹn lại", async () => {
+      const treo = phanHoiTreo();
+      fire("realtime_suspended", SUSPENDED);
+      fire("disconnect", "io server disconnect");
+      await choKiemDau();
+      expect(apiGet).toHaveBeenCalledTimes(1);
+
+      doiPhienNgay();
+      expect(isApiLoggedOut()).toBe(false);
+      const logoutTruoc = authStore.logout.mock.calls.length;
+
+      treo.loi(loi(401));
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(locationGia.href).toBe("");
+      expect(isApiLoggedOut()).toBe(false);
+      expect(authStore.logout.mock.calls.length).toBe(logoutTruoc);
+
+      await vi.advanceTimersByTimeAsync(30 * 60_000);
+      expect(apiGet).toHaveBeenCalledTimes(1);
+    });
+
+    it("X2: 503 của lượt kiểm phiên cũ tới sau khi đổi phiên ⇒ KHÔNG hẹn kiểm lại cho chuỗi cũ", async () => {
+      const treo = phanHoiTreo();
+      fire("realtime_suspended", SUSPENDED);
+      fire("disconnect", "io server disconnect");
+      await choKiemDau();
+
+      doiPhienNgay();
+      treo.loi(loi(503));
+      await vi.advanceTimersByTimeAsync(0);
+
+      await vi.advanceTimersByTimeAsync(30 * 60_000);
+      expect(apiGet).toHaveBeenCalledTimes(1);
+      expect(locationGia.href).toBe("");
+    });
+
+    it("X2: phiên MỚI bị cắt tạm khi lượt cũ còn treo ⇒ chuỗi MỚI vẫn tự kiểm; phản hồi cũ tới sau bị bỏ qua", async () => {
+      const treo = phanHoiTreo();
+      fire("realtime_suspended", SUSPENDED);
+      fire("disconnect", "io server disconnect");
+      await choKiemDau();
+
+      doiPhienNgay();
+      vi.advanceTimersByTime(1000);
+      fire("connect");
+      fire("realtime_suspended", SUSPENDED);
+      fire("disconnect", "io server disconnect");
+
+      // Trần trong tab (R34) giãn lượt đầu của chuỗi mới tới ~30 s sau lần gửi cũ.
+      await vi.advanceTimersByTimeAsync(REALTIME_VERIFY_MIN_INTERVAL_MS + REALTIME_COALESCE_JITTER_MS);
+      expect(apiGet).toHaveBeenCalledTimes(2);
+
+      // Phản hồi của phiên cũ tới muộn: không được làm gì.
+      treo.loi(loi(401));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(locationGia.href).toBe("");
+      expect(isApiLoggedOut()).toBe(false);
     });
   });
 

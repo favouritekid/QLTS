@@ -1,6 +1,7 @@
 // src/hooks/useAuth.ts
 import { useAuthStore } from "@/lib/stores/auth.store";
-import { api, setApiLoggedOut } from "@/lib/api/client";
+import { api } from "@/lib/api/client";
+import { markAuthenticatedSession } from "@/lib/api/session-flags";
 import { isSessionKeptAliveError, noteSessionTransition } from "@/lib/api/refresh";
 import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state";
 import { leaveForReauth } from "@/lib/auth/reauth-after-session-loss";
@@ -100,7 +101,8 @@ export function useAuth(options?: UseAuthOptions) {
       // This prevents data leakage between different user accounts and
       // avoids clearing during logout (which causes 401 race conditions).
       queryClient.clear();
-      setApiLoggedOut(false); // Re-enable API requests
+      // R33: mở lại request VÀ sang thế hệ phiên mới (bỏ qua phản hồi trễ của phiên cũ).
+      markAuthenticatedSession();
 
       // Nửa sau của vòng đời nhật ký refresh. Nhánh `reauth` CỐ Ý giữ một bản
       // ghi `ambiguous` (nó đang cấm mọi tab POST) — và lối thoát duy nhất
@@ -173,7 +175,8 @@ export function useAuth(options?: UseAuthOptions) {
     onSuccess: async (loginResponse: LoginResponse) => {
       // Clear stale cache from previous session (same as loginMutation).
       queryClient.clear();
-      setApiLoggedOut(false); // Re-enable API requests
+      // R33: mở lại request VÀ sang thế hệ phiên mới (bỏ qua phản hồi trễ của phiên cũ).
+      markAuthenticatedSession();
 
       // MFA là lối đăng nhập thành công THỨ HAI. Bỏ sót ở đây thì mọi tài khoản
       // bật MFA rơi vào đúng ca mà `login-success` sinh ra để đóng.
