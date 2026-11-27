@@ -300,6 +300,96 @@ describe("interceptor 401 — quyết định logout khi refresh thất bại", 
   });
 });
 
+/**
+ * Gói C R27 (owner 27-11-2026, Codex Q4) — request VẪN 401 ở lần GỬI LẠI sau
+ * refresh. Trước đây interceptor chỉ reject (lỗi tới caller, không ai điều
+ * hướng). Nay ⇒ `leaveForReauth()`: dọn state + `/login?reauth=true` (giữ
+ * refresh token; KHÔNG `force_login` — 401 của backend không phân biệt phiên
+ * chết với lỗi DB tạm, `deps.py` ~:412).
+ */
+describe("interceptor R27 — 401 sau khi đã refresh + gửi lại ⇒ reauth (một lần)", () => {
+  function replay401(url = "/api/admissions/611", extra: Record<string, unknown> = {}): AxiosError {
+    return new AxiosError(
+      "Unauthorized",
+      "ERR_BAD_REQUEST",
+      { url, headers: {}, _retry: true, ...extra } as never,
+      undefined,
+      {
+        status: 401,
+        data: { error_code: "INVALID_TOKEN" },
+        statusText: "Unauthorized",
+        headers: {},
+        config: {},
+      } as never,
+    );
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setApiLoggedOut(false);
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      writable: true,
+      value: { pathname: "/admissions/611", search: "?tab=hoc-phi", href: "" },
+    });
+  });
+
+  afterEach(() => {
+    setApiLoggedOut(false);
+  });
+
+  it("lần gửi lại vẫn 401 ⇒ dọn state + /login?reauth=true kèm return-url, KHÔNG force_login, không refresh nữa", async () => {
+    await expect(captured.onError!(replay401())).rejects.toMatchObject({
+      response: { status: 401 },
+    });
+
+    expect(window.location.href).toBe(
+      "/login?reauth=true&reason=session_expired&redirect=%2Fadmissions%2F611%3Ftab%3Dhoc-phi",
+    );
+    expect(window.location.href).not.toContain("force_login");
+    expect(isApiLoggedOut()).toBe(true);
+    expect(authStore.logout).toHaveBeenCalledTimes(1);
+    expect(mockedRefresh).not.toHaveBeenCalled();
+  });
+
+  it("nhiều request cùng hỏng một lúc ⇒ chỉ MỘT lần dọn + điều hướng", async () => {
+    await Promise.allSettled([
+      captured.onError!(replay401("/api/admissions/611")),
+      captured.onError!(replay401("/api/leads")),
+      captured.onError!(replay401("/api/fees")),
+    ]);
+
+    expect(authStore.logout).toHaveBeenCalledTimes(1);
+    expect(window.location.href).toContain("reauth=true");
+  });
+
+  it("/auth/logout ⇒ KHÔNG đi lối reauth", async () => {
+    await expect(captured.onError!(replay401("/api/auth/logout"))).rejects.toBeTruthy();
+
+    expect(window.location.href).toBe("");
+    expect(authStore.logout).not.toHaveBeenCalled();
+  });
+
+  it("tab đã/đang đăng xuất (cờ bật) ⇒ KHÔNG đi lối reauth", async () => {
+    setApiLoggedOut(true);
+
+    await expect(captured.onError!(replay401())).rejects.toBeTruthy();
+
+    expect(window.location.href).toBe("");
+    expect(authStore.logout).not.toHaveBeenCalled();
+  });
+
+  it("yêu cầu kiểm phiên của socket (cờ qltsSkipReplayReauth) ⇒ interceptor KHÔNG tự quyết", async () => {
+    await expect(
+      captured.onError!(replay401("/api/users/me", { qltsSkipReplayReauth: true })),
+    ).rejects.toMatchObject({ response: { status: 401 } });
+
+    expect(window.location.href).toBe("");
+    expect(isApiLoggedOut()).toBe(false);
+    expect(authStore.logout).not.toHaveBeenCalled();
+  });
+});
+
 // Nhánh CSRF-recovery dùng CHUNG triage với nhánh 401 — và hai nhánh này đã
 // từng drift nhau. Không có test ở đây thì xoá/đảo lời gọi triage bên nhánh
 // CSRF vẫn xanh toàn suite, trong khi một 429 RATE_LIMITED lại hard-redirect

@@ -41,6 +41,7 @@ import {
 } from "@/lib/auth/forced-password-change";
 import { isApiLoggedOut, setApiLoggedOut } from "./session-flags";
 import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state";
+import { leaveForReauth } from "@/lib/auth/reauth-after-session-loss";
 export const API_BASE_URL = env.NEXT_PUBLIC_API_URL;
 
 // ============================================
@@ -50,6 +51,29 @@ export const API_BASE_URL = env.NEXT_PUBLIC_API_URL;
 // dùng được mà không phải import cả axios client (contract ở đầu `refresh.ts`).
 // Re-export để mọi caller sẵn có giữ nguyên đường import.
 export { isApiLoggedOut, setApiLoggedOut };
+
+/**
+ * Gói C R27: cờ trên config của MỘT request để interceptor KHÔNG tự điều hướng
+ * reauth khi lần gửi lại sau refresh vẫn 401. Chỉ yêu cầu kiểm phiên sau cắt
+ * realtime (`lib/socket/client.ts`) dùng nó: ở đó owner chốt `force_login`
+ * (R18) và chính nơi gọi tự quyết.
+ */
+export const SKIP_REPLAY_REAUTH = "qltsSkipReplayReauth" as const;
+
+/** Luồng xác thực: 401 ở đây là kết quả của chính luồng đó, không phải "mất phiên". */
+const AUTH_FLOW_PATHS = [
+  "/auth/login",
+  "/auth/logout",
+  "/auth/register",
+  "/auth/refresh",
+  "/auth/forgot-password",
+  "/auth/reset-password",
+  "/auth/verify-mfa",
+];
+
+function isAuthFlowUrl(url: string | undefined): boolean {
+  return !!url && AUTH_FLOW_PATHS.some((path) => url.includes(path));
+}
 
 // Create axios instance
 export const api = axios.create({
@@ -206,7 +230,31 @@ api.interceptors.response.use(
   async (error: AxiosError) => {
     const originalRequest = error.config as InternalAxiosRequestConfig & {
       _retry?: boolean;
+      [SKIP_REPLAY_REAUTH]?: boolean;
     };
+
+    // ========================================
+    // STEP 0 (gói C R27): 401 SAU khi đã refresh + gửi lại
+    // ========================================
+    // `_retry` = request này CHÍNH LÀ lần gửi lại sau refresh (nhánh 401 hoặc
+    // nhánh CSRF bên dưới). Vẫn 401 ⇒ phiên không còn xác minh được. Trước đây
+    // nhánh này chỉ rơi xuống `return Promise.reject(error)` ở cuối: lỗi tới
+    // caller nhưng không ai điều hướng (Codex Q4). Nay ⇒ `leaveForReauth()`:
+    // dọn state + `/login?reauth=true` (giữ refresh token — 401 của backend
+    // không phân biệt phiên chết với lỗi DB tạm, xem helper). Hàm tự chỉ chạy
+    // một lần, và không làm gì khi tab đã/đang đăng xuất.
+    //
+    // KHÔNG áp cho: luồng xác thực (`/auth/login`, `/auth/logout`, …) và yêu
+    // cầu kiểm phiên của socket — cái đó tự quyết theo R18 (`force_login`).
+    if (
+      error.response?.status === 401 &&
+      originalRequest?._retry &&
+      !originalRequest[SKIP_REPLAY_REAUTH] &&
+      !isAuthFlowUrl(originalRequest.url)
+    ) {
+      leaveForReauth();
+      return Promise.reject(error);
+    }
 
     // ========================================
     // STEP 1: Check if this is a 401 error

@@ -103,6 +103,9 @@ const rateLimitedRefreshError = () =>
 describe("useAuth — 401 và quyết định đăng xuất", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // R27: lối reauth chỉ chạy khi cờ chặn CHƯA bật — mỗi ca bắt đầu sạch,
+    // không phụ thuộc thứ tự ca.
+    setApiLoggedOut(false);
     queryState.data = undefined;
     queryState.isError = false;
     queryState.error = undefined;
@@ -253,6 +256,19 @@ describe("useAuth — /users/me 401 ⇒ /login?reauth=true (R11)", () => {
 
     expect(routerPush).not.toHaveBeenCalled();
     expect(isApiLoggedOut()).toBe(false);
+  });
+
+  // R27: interceptor đi lối reauth cho chính request `/users/me` (cờ chặn đã
+  // bật) ⇒ R11 dùng CÙNG helper và thấy cờ ⇒ không điều hướng lần hai.
+  it("cờ chặn đã bật (interceptor vừa đi lối reauth) ⇒ KHÔNG điều hướng lần hai, không dọn lại", () => {
+    setApiLoggedOut(true);
+    queryState.error = axiosError(401, { error_code: "INVALID_TOKEN" });
+
+    renderHook(() => useAuth());
+
+    expect(routerPush).not.toHaveBeenCalled();
+    expect(logoutStore).not.toHaveBeenCalled();
+    expect(queryClientClear).not.toHaveBeenCalled();
   });
 
   it("lỗi KHÔNG phải 401 (500) ⇒ không chuyển trang, không chặn request", () => {

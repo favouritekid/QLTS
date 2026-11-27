@@ -3,6 +3,7 @@ import { useAuthStore } from "@/lib/stores/auth.store";
 import { api, setApiLoggedOut } from "@/lib/api/client";
 import { isSessionKeptAliveError, noteSessionTransition } from "@/lib/api/refresh";
 import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state";
+import { leaveForReauth } from "@/lib/auth/reauth-after-session-loss";
 import { API_ENDPOINTS } from "@/lib/api/endpoints";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
@@ -553,32 +554,25 @@ export function useAuth(options?: UseAuthOptions) {
         console.warn("[useAuth] 401 nhưng phiên được giữ (refresh lỗi tạm thời) — không logout");
         toast.error("Hệ thống đang bận. Vui lòng thử lại sau ít phút.");
       } else if (userError.response?.status === 401) {
-        toast.error("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
-        // Nhánh này trước đây chỉ dọn store mà KHÔNG bật cờ chặn request —
-        // trong khi nó điều hướng bằng `router.push` (client nav, không hard
-        // navigation), nên mọi component còn mount vẫn sống và vẫn refetch
-        // được. Đó đúng là cửa sổ mà `clearClientAuthState()` sinh ra để đóng.
-        clearClientAuthState();
-        queryClient.clear();
-        // Gói C R11 (owner 26-11-2026): cùng cách phân loại với §6.1 — chỉ
-        // `force_login` khi CHỨNG MINH được phiên đã chết, còn lại `reauth`.
+        // Gói C R11 + R27: CÙNG MỘT lối với interceptor (`leaveForReauth`):
+        // dọn state (bật cờ chặn request rồi xoá store) + `/login?reauth=true`
+        // — GIỮ `refresh_token`, KHÔNG `force_login`.
         //
-        // Ở đây KHÔNG có bằng chứng nào như thế: mọi 401 của `get_current_user`
+        // Vì sao không `force_login`: mọi 401 của `get_current_user`
         // (`Backend_FastAPI/app/core/deps.py`) là CÙNG một
         // `InvalidToken("Could not validate credentials")` ⇒ `INVALID_TOKEN`,
         // dù lý do là phiên bị thu hồi, blacklist, thiếu hàng DB — hay lỗi DB
         // tạm thời (nhánh fail-closed "DB session cross-check failed") và ngoại
-        // lệ chung. Thêm nữa, lỗi tới được đây thường là lượt GỌI LẠI sau một
-        // refresh THÀNH CÔNG (refresh hỏng thật thì interceptor đã tự
-        // `force_login`). ⇒ chọn `reauth`: trang login hiện ra dù cookie còn,
-        // KHÔNG xoá `refresh_token`. Không dùng `/login` trần: proxy thấy
-        // `access_token` còn hạn sẽ đẩy ngược về dashboard (F127).
-        router.push(
-          buildLoginRedirect(
-            window.location.pathname + window.location.search,
-            { reauth: true, reason: "session_expired" },
-          ),
-        );
+        // lệ chung. Không dùng `/login` trần: proxy thấy `access_token` còn hạn
+        // sẽ đẩy ngược về dashboard (F127).
+        //
+        // Thường thì interceptor đã đi lối này cho chính request `/users/me`
+        // (lần gửi lại sau refresh vẫn 401), và cờ chặn đã bật ⇒ ở đây
+        // `leaveForReauth` trả `false`, không điều hướng lần hai.
+        if (leaveForReauth((url) => router.push(url))) {
+          toast.error("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
+          queryClient.clear();
+        }
       } else {
         toast.error("Không thể tải thông tin người dùng.");
       }

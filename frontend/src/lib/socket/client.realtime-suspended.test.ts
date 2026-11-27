@@ -67,7 +67,11 @@ vi.mock("sonner", () => ({
 // R15: yêu cầu kiểm phiên đi qua `api` thường. Ở tệp này chỉ cần đếm nó;
 // chuỗi thật 401 → refresh → force_login nằm ở `client.realtime-verify.test.ts`.
 const apiGet = vi.hoisted(() => vi.fn(() => Promise.resolve({ data: {} })));
-vi.mock("@/lib/api/client", () => ({ api: { get: apiGet } }));
+vi.mock("@/lib/api/client", () => ({
+  api: { get: apiGet },
+  // R27: yêu cầu kiểm phiên gắn cờ này để interceptor không tự đi lối reauth.
+  SKIP_REPLAY_REAUTH: "qltsSkipReplayReauth",
+}));
 
 import { io } from "socket.io-client";
 import {
@@ -79,12 +83,15 @@ import {
   REALTIME_REVERIFY_DELAY_MS,
   REALTIME_REVERIFY_JITTER_MS,
   REALTIME_REVERIFY_MAX_ATTEMPTS,
+  REALTIME_COALESCE_JITTER_MS,
+  REALTIME_SPARSE_VERIFY_MS,
+  REALTIME_SPARSE_VERIFY_JITTER_MS,
   classifySessionVerifyFailure,
 } from "./client";
 import {
   isApiLoggedOut,
   setApiLoggedOut,
-  writeSessionVerifyAt,
+  writeSessionVerifyState,
 } from "@/lib/api/session-flags";
 import { markSessionKeptAlive } from "@/lib/api/refresh";
 
@@ -299,7 +306,7 @@ describe("R15/R18/R22 — đường tạm vẫn XÁC MINH phiên", () => {
     await choKiemDau();
 
     expect(apiGet).toHaveBeenCalledTimes(1);
-    expect(apiGet).toHaveBeenCalledWith("/api/users/me");
+    expect(apiGet).toHaveBeenCalledWith("/api/users/me", { qltsSkipReplayReauth: true });
   });
 
   it("cắt KHÔNG có thông báo (§6.3) ⇒ không gọi kiểm phiên ở đây (đã có /session-refresh)", async () => {
@@ -340,7 +347,7 @@ describe("R15/R18/R22 — đường tạm vẫn XÁC MINH phiên", () => {
   });
 
   describe("R18 — hỏng tạm ⇒ kiểm lại ~60 s có jitter, tối đa 5 lần, không bao giờ đăng xuất", () => {
-    it("503 liên tục ⇒ đúng 1 + 5 lần rồi THÔI", async () => {
+    it("503 liên tục ⇒ 1 + 5 lần NHANH, rồi sang pha THƯA (R28), không bao giờ đăng xuất", async () => {
       apiGet.mockImplementation(() => Promise.reject(loi(503)));
       fire("realtime_suspended", SUSPENDED);
       fire("disconnect", "io server disconnect");
@@ -352,8 +359,15 @@ describe("R15/R18/R22 — đường tạm vẫn XÁC MINH phiên", () => {
         expect(apiGet).toHaveBeenCalledTimes(1 + lan);
       }
 
-      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      // Hết pha nhanh: nhịp kế tiếp KHÔNG tới sau ~60 s nữa…
+      await choKiemLai();
       expect(apiGet).toHaveBeenCalledTimes(1 + REALTIME_REVERIFY_MAX_ATTEMPTS);
+
+      // …mà theo pha thưa (~5 phút + jitter), và KHÔNG dừng.
+      for (let lan = 1; lan <= 3; lan++) {
+        await vi.advanceTimersByTimeAsync(REALTIME_SPARSE_VERIFY_MS + REALTIME_SPARSE_VERIFY_JITTER_MS);
+        expect(apiGet).toHaveBeenCalledTimes(1 + REALTIME_REVERIFY_MAX_ATTEMPTS + lan);
+      }
       daDiLoiTam();
     });
 
@@ -382,7 +396,7 @@ describe("R15/R18/R22 — đường tạm vẫn XÁC MINH phiên", () => {
   });
 
   describe("R22 — gom giữa lần cắt, giữa tab, và qua disconnect()", () => {
-    it("Redis chập chờn: cắt tạm lần hai trong 30 s ⇒ KHÔNG gọi thêm", async () => {
+    it("Redis chập chờn: cắt tạm lần hai trong 30 s ⇒ KHÔNG gọi ngay, nhưng KIỂM BÙ sau khoảng gom (R26)", async () => {
       fire("realtime_suspended", SUSPENDED);
       fire("disconnect", "io server disconnect");
       await choKiemDau();
@@ -395,6 +409,10 @@ describe("R15/R18/R22 — đường tạm vẫn XÁC MINH phiên", () => {
       await choKiemDau();
 
       expect(apiGet).toHaveBeenCalledTimes(1);
+
+      // Lần cắt thứ hai có thể là thu hồi — không được bỏ rơi: kiểm bù.
+      await vi.advanceTimersByTimeAsync(REALTIME_VERIFY_MIN_INTERVAL_MS + REALTIME_COALESCE_JITTER_MS);
+      expect(apiGet).toHaveBeenCalledTimes(2);
     });
 
     it("cắt tạm lần hai SAU 30 s ⇒ được kiểm lại một lần", async () => {
@@ -428,8 +446,8 @@ describe("R15/R18/R22 — đường tạm vẫn XÁC MINH phiên", () => {
       expect(apiGet).toHaveBeenCalledTimes(1);
     });
 
-    it("tab KHÁC vừa kiểm (mốc trong localStorage) ⇒ tab này gom, không gửi", async () => {
-      writeSessionVerifyAt(Date.now() - 5000);
+    it("tab KHÁC đang kiểm (mốc `pending` trong localStorage) ⇒ tab này KHÔNG gửi ngay", async () => {
+      writeSessionVerifyState({ at: Date.now() - 5000, result: "pending" });
       fire("realtime_suspended", SUSPENDED);
       fire("disconnect", "io server disconnect");
       await choKiemDau();
@@ -437,8 +455,81 @@ describe("R15/R18/R22 — đường tạm vẫn XÁC MINH phiên", () => {
       expect(apiGet).not.toHaveBeenCalled();
     });
 
+    /** Codex Q3, kịch bản 1. */
+    it("Q3-1: tab A ghi mốc rồi ĐÓNG trước khi có kết quả ⇒ tab B vẫn tự kiểm sau mốc + khoảng gom", async () => {
+      const mocA = Date.now();
+      writeSessionVerifyState({ at: mocA, result: "pending" });
+      fire("realtime_suspended", SUSPENDED);
+      fire("disconnect", "io server disconnect");
+      await choKiemDau();
+      expect(apiGet).not.toHaveBeenCalled();
+
+      // A không bao giờ ghi kết quả. B không được im lặng mãi.
+      await vi.advanceTimersByTimeAsync(
+        mocA + REALTIME_VERIFY_MIN_INTERVAL_MS + REALTIME_COALESCE_JITTER_MS - Date.now(),
+      );
+      expect(apiGet).toHaveBeenCalledTimes(1);
+    });
+
+    /** Codex Q3, kịch bản 2. */
+    it("Q3-2: một tab — 503 đã hẹn kiểm lại, socket nối rồi bị cắt lần hai trong 30 s ⇒ KHÔNG mất lịch, KHÔNG reset ngân sách", async () => {
+      apiGet.mockImplementation(() => Promise.reject(loi(503)));
+      fire("realtime_suspended", SUSPENDED);
+      fire("disconnect", "io server disconnect");
+      await choKiemDau();
+      expect(apiGet).toHaveBeenCalledTimes(1);
+
+      // Nối lại rồi bị cắt lần hai, vẫn trong 30 s từ lần kiểm đầu.
+      vi.advanceTimersByTime(1000);
+      fire("connect");
+      vi.advanceTimersByTime(15_000);
+      fire("realtime_suspended", SUSPENDED);
+      fire("disconnect", "io server disconnect");
+      await choKiemDau();
+      expect(apiGet).toHaveBeenCalledTimes(1);
+
+      // Lịch kiểm lại cũ vẫn còn: đủ 5 lần nhanh…
+      for (let lan = 1; lan <= REALTIME_REVERIFY_MAX_ATTEMPTS; lan++) {
+        await choKiemLai();
+        expect(apiGet).toHaveBeenCalledTimes(1 + lan);
+      }
+      // …và KHÔNG thêm lần nhanh nào (ngân sách không bị đặt lại bởi lần cắt hai).
+      await choKiemLai();
+      expect(apiGet).toHaveBeenCalledTimes(1 + REALTIME_REVERIFY_MAX_ATTEMPTS);
+      daDiLoiTam();
+    });
+
+    it("A kiểm được 200 ⇒ B (đang chờ kiểm lại sau 503) THÔI, không gửi thêm", async () => {
+      apiGet.mockImplementationOnce(() => Promise.reject(loi(503)));
+      fire("realtime_suspended", SUSPENDED);
+      fire("disconnect", "io server disconnect");
+      await choKiemDau();
+      expect(apiGet).toHaveBeenCalledTimes(1);
+
+      // Tab A (khác) xác minh phiên sống, công bố kết quả.
+      vi.advanceTimersByTime(20_000);
+      writeSessionVerifyState({ at: Date.now(), result: "ok", resultAt: Date.now() });
+
+      await vi.advanceTimersByTimeAsync(30 * 60_000);
+      expect(apiGet).toHaveBeenCalledTimes(1);
+      daDiLoiTam();
+    });
+
+    it("`ok` CŨ (trước khi đợt này bắt đầu) KHÔNG làm B thôi", async () => {
+      writeSessionVerifyState({
+        at: Date.now() - 60_000,
+        result: "ok",
+        resultAt: Date.now() - 60_000,
+      });
+      fire("realtime_suspended", SUSPENDED);
+      fire("disconnect", "io server disconnect");
+      await choKiemDau();
+
+      expect(apiGet).toHaveBeenCalledTimes(1);
+    });
+
     it("mốc ở TƯƠNG LAI (lệch đồng hồ) ⇒ không tin, vẫn kiểm", async () => {
-      writeSessionVerifyAt(Date.now() + 60 * 60_000);
+      writeSessionVerifyState({ at: Date.now() + 60 * 60_000, result: "pending" });
       fire("realtime_suspended", SUSPENDED);
       fire("disconnect", "io server disconnect");
       await choKiemDau();
@@ -473,8 +564,77 @@ describe("R15/R18/R22 — đường tạm vẫn XÁC MINH phiên", () => {
 
       expect(apiGet).toHaveBeenCalledTimes(1);
 
+      // R26: tab bị gom hẹn kiểm bù, nhưng tới lúc đó thấy `ok` của tab kia
+      // (sau khi đợt bắt đầu) ⇒ thôi — vẫn chỉ MỘT lần kiểm cho cả trình duyệt.
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(apiGet).toHaveBeenCalledTimes(1);
+
       tabA.socketService.disconnect();
       tabB.socketService.disconnect();
+    });
+  });
+
+  describe("R28 — pha thưa có kiểm khi focus / hiện tab", () => {
+    /** Đi hết pha nhanh với 503 liên tục: 1 + 5 lần. */
+    async function vaoPhaThua() {
+      apiGet.mockImplementation(() => Promise.reject(loi(503)));
+      fire("realtime_suspended", SUSPENDED);
+      fire("disconnect", "io server disconnect");
+      await choKiemDau();
+      for (let lan = 1; lan <= REALTIME_REVERIFY_MAX_ATTEMPTS; lan++) await choKiemLai();
+      expect(apiGet).toHaveBeenCalledTimes(1 + REALTIME_REVERIFY_MAX_ATTEMPTS);
+    }
+
+    it("focus ở pha thưa (đã quá 30 s từ lần kiểm trước) ⇒ kiểm ngay một lần", async () => {
+      await vaoPhaThua();
+
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(apiGet).toHaveBeenCalledTimes(2 + REALTIME_REVERIFY_MAX_ATTEMPTS);
+      daDiLoiTam();
+    });
+
+    it("visibilitychange (tab hiện lại) ở pha thưa ⇒ kiểm ngay; focus ngay sau đó bị gom", async () => {
+      await vaoPhaThua();
+
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(apiGet).toHaveBeenCalledTimes(2 + REALTIME_REVERIFY_MAX_ATTEMPTS);
+
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(apiGet).toHaveBeenCalledTimes(2 + REALTIME_REVERIFY_MAX_ATTEMPTS);
+
+      // Bị gom KHÔNG huỷ lịch thưa: nhịp thưa kế tiếp vẫn tới.
+      await vi.advanceTimersByTimeAsync(REALTIME_SPARSE_VERIFY_MS + REALTIME_SPARSE_VERIFY_JITTER_MS);
+      expect(apiGet).toHaveBeenCalledTimes(3 + REALTIME_REVERIFY_MAX_ATTEMPTS);
+    });
+
+    it("focus ở pha NHANH ⇒ không kiểm thêm (đã có lịch 60 s)", async () => {
+      apiGet.mockImplementation(() => Promise.reject(loi(503)));
+      fire("realtime_suspended", SUSPENDED);
+      fire("disconnect", "io server disconnect");
+      await choKiemDau();
+      await vi.advanceTimersByTimeAsync(40_000);
+
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(apiGet).toHaveBeenCalledTimes(1);
+    });
+
+    it("pha thưa gặp 200 ⇒ xong: gỡ nghe focus, không kiểm thêm", async () => {
+      await vaoPhaThua();
+      apiGet.mockImplementation(() => Promise.resolve({ data: {} }));
+
+      await vi.advanceTimersByTimeAsync(REALTIME_SPARSE_VERIFY_MS + REALTIME_SPARSE_VERIFY_JITTER_MS);
+      expect(apiGet).toHaveBeenCalledTimes(2 + REALTIME_REVERIFY_MAX_ATTEMPTS);
+
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(apiGet).toHaveBeenCalledTimes(2 + REALTIME_REVERIFY_MAX_ATTEMPTS);
     });
   });
 

@@ -45,6 +45,7 @@ vi.mock("sonner", () => ({
 import { socketService, REALTIME_VERIFY_JITTER_MS } from "./client";
 import { isApiLoggedOut, setApiLoggedOut } from "@/lib/api/session-flags";
 import { refreshAccessToken } from "@/lib/api/refresh";
+import { api } from "@/lib/api/client";
 
 /**
  * Lượt 5 (R22): lần kiểm đầu chờ jitter ngẫu nhiên 0..`REALTIME_VERIFY_JITTER_MS`.
@@ -275,6 +276,67 @@ describe("R15 — xen kẽ hai đường cắt", () => {
     // `/me` gốc + lần gửi lại sau refresh.
     expect(dem.me).toBe(2);
     expect(isApiLoggedOut()).toBe(true);
+    expect(authStore.logout).toHaveBeenCalledTimes(1);
+  });
+});
+
+/**
+ * Gói C R27 (owner 27-11-2026, Codex Q4) — request NGHIỆP VỤ vẫn 401 sau khi
+ * interceptor đã refresh + gửi lại. Cùng chuỗi thật như trên (axios + interceptor
+ * + refresh + nhật ký giả), `location.href` hợp lệ (bài học lượt 4b).
+ *
+ * Trước bản vá: lỗi chỉ tới caller, không ai điều hướng. Nay ⇒ dọn state +
+ * `/login?reauth=true` (GIỮ refresh token — không `force_login`), một lần.
+ */
+describe("R27 — request nghiệp vụ 401 sau refresh + gửi lại ⇒ reauth", () => {
+  const demNghiepVu = { lan: 0 };
+
+  function mayChuNghiepVu() {
+    demNghiepVu.lan = 0;
+    server.use(
+      http.get("*/api/admissions/611", () => {
+        demNghiepVu.lan++;
+        return HttpResponse.json({ error_code: "INVALID_TOKEN" }, { status: 401 });
+      }),
+      http.get("*/api/leads", () => {
+        demNghiepVu.lan++;
+        return HttpResponse.json({ error_code: "INVALID_TOKEN" }, { status: 401 });
+      }),
+      http.post("*/api/auth/refresh", () => {
+        dem.refresh++;
+        document.cookie = "csrf_token=gen-b; path=/";
+        return HttpResponse.json({});
+      }),
+    );
+  }
+
+  it("(e) refresh vừa thành công, request nghiệp vụ vẫn 401 sau gửi lại ⇒ /login?reauth=true, KHÔNG force_login", async () => {
+    mayChuNghiepVu();
+    await refreshAccessToken();
+    expect(dem.refresh).toBe(1);
+
+    const loi = await api.get("/api/admissions/611").catch((e: unknown) => e);
+
+    expect((loi as { response?: { status?: number } }).response?.status).toBe(401);
+    expect(dieuHuong).toEqual([
+      "/login?reauth=true&reason=session_expired&redirect=%2Fleads",
+    ]);
+    expect(isApiLoggedOut()).toBe(true);
+    expect(authStore.logout).toHaveBeenCalledTimes(1);
+    // Dùng lại bằng chứng refresh còn tươi: không POST lần hai; request gốc + gửi lại.
+    expect(dem.refresh).toBe(1);
+    expect(demNghiepVu.lan).toBe(2);
+  });
+
+  it("(f) hai request nghiệp vụ cùng hỏng ⇒ chỉ MỘT lần điều hướng reauth", async () => {
+    mayChuNghiepVu();
+    await refreshAccessToken();
+
+    await Promise.allSettled([api.get("/api/admissions/611"), api.get("/api/leads")]);
+
+    expect(dieuHuong).toEqual([
+      "/login?reauth=true&reason=session_expired&redirect=%2Fleads",
+    ]);
     expect(authStore.logout).toHaveBeenCalledTimes(1);
   });
 });

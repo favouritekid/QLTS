@@ -97,41 +97,68 @@ export function clearThrottleAt(): void {
   }
 }
 
+
 // ---------------------------------------------------------------------------
-// Mốc kiểm phiên sau lần cắt realtime tạm (gói C R15/R18/R22)
+// Trạng thái kiểm phiên sau lần cắt realtime tạm (gói C R15/R18/R22/R26/R28)
 // ---------------------------------------------------------------------------
 
-const SESSION_VERIFY_KEY = "qlts_session_verify_at";
+const SESSION_VERIFY_KEY = "qlts_session_verify_state";
 
 /**
- * Lần gần nhất MỘT TAB BẤT KỲ của trình duyệt này BẮT ĐẦU kiểm phiên
- * (`GET /api/users/me`) sau một lần cắt realtime tạm.
- *
- * Cùng khuôn chia sẻ giữa tab với `qlts_last_refresh_at` ở trên: `localStorage`
- * dùng chung cho mọi tab cùng origin, và cookie phiên cũng dùng chung — nên
- * MỘT lần kiểm là đủ cho cả trình duyệt. N tab trong cùng một lần Redis mất
- * ⇒ khoảng một lần kiểm mỗi quãng, không phải N.
- *
- * Fail-OPEN như throttle: storage bị chặn ⇒ mỗi tab tự kiểm (tối ưu tải mất
- * đi, an toàn không mất). Mốc sống qua `disconnect()` / tải lại trang, nên nối
- * lại socket giữa một lần mất Redis không mở lại cửa cho một đợt kiểm dồn.
+ * Kết quả gần nhất của một lần kiểm (`GET /api/users/me`), DÙNG CHUNG giữa tab.
+ * - `pending` — một tab vừa BẮT ĐẦU kiểm, chưa có kết quả;
+ * - `ok` — phiên sống (200);
+ * - `transient` — chưa xác minh được (503 / 5xx / mạng / refresh hỏng tạm).
+ * Không có `dead`: tab thấy phiên chết thì tự `force_login`; cookie bị proxy
+ * xoá nên các tab khác cũng tới đó ở lần kiểm / request kế tiếp.
  */
-export function readSessionVerifyAt(): number | null {
+export type SessionVerifyResult = "pending" | "ok" | "transient";
+
+export interface SessionVerifyState {
+  /** Lúc lần kiểm gần nhất BẮT ĐẦU (ms). */
+  at: number;
+  result: SessionVerifyResult;
+  /** Lúc có kết quả (ms) — không có khi `pending`. */
+  resultAt?: number;
+}
+
+const VERIFY_RESULTS = new Set<SessionVerifyResult>(["pending", "ok", "transient"]);
+
+/**
+ * Cùng khuôn chia sẻ giữa tab với `qlts_last_refresh_at` ở trên: `localStorage`
+ * dùng chung cho mọi tab cùng origin, và cookie phiên cũng dùng chung — nên MỘT
+ * lần kiểm là đủ cho cả trình duyệt, và KẾT QUẢ của nó cũng dùng được cho mọi
+ * tab (R26: A kiểm được 200 ⇒ B thôi).
+ *
+ * Fail-OPEN như throttle: storage bị chặn hoặc dữ liệu rác ⇒ `null` ⇒ mỗi tab
+ * tự kiểm (tối ưu tải mất đi, an toàn không mất). Sống qua `disconnect()` và
+ * tải lại trang.
+ */
+export function readSessionVerifyState(): SessionVerifyState | null {
   if (typeof window === "undefined") return null;
   try {
     const raw = window.localStorage.getItem(SESSION_VERIFY_KEY);
     if (raw === null) return null;
-    const value = Number(raw);
-    return Number.isFinite(value) ? value : null;
+    const value = JSON.parse(raw) as Partial<SessionVerifyState> | null;
+    if (!value || typeof value !== "object") return null;
+    if (typeof value.at !== "number" || !Number.isFinite(value.at)) return null;
+    if (typeof value.result !== "string" || !VERIFY_RESULTS.has(value.result)) return null;
+    if (
+      value.resultAt !== undefined &&
+      (typeof value.resultAt !== "number" || !Number.isFinite(value.resultAt))
+    ) {
+      return null;
+    }
+    return { at: value.at, result: value.result, resultAt: value.resultAt };
   } catch {
     return null;
   }
 }
 
-export function writeSessionVerifyAt(at: number): void {
+export function writeSessionVerifyState(state: SessionVerifyState): void {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(SESSION_VERIFY_KEY, String(at));
+    window.localStorage.setItem(SESSION_VERIFY_KEY, JSON.stringify(state));
   } catch {
     // Storage bị chặn ⇒ mất gom giữa tab, KHÔNG chặn việc kiểm.
   }
