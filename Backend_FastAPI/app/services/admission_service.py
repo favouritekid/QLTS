@@ -1434,6 +1434,8 @@ def _validate_scores(
         errs = validate_choice_scores_complete(choices, applied_rules)
         return bool(errs), errs, errs
 
+    # R21 (owner 26-11): QĐ "bỏ ngưỡng điểm TB" CHỈ áp cho máy xét GĐ2-B + đường công bố T6. Nhánh hồ sơ MỘT nguyện vọng kiểu
+    # cũ này (bỏ qua hồ sơ ``uses_choice_engine`` ở trên) GIỮ NGUYÊN ngưỡng ``min_gpa`` theo quyết định owner — không đổi hành vi.
     min_gpa = float(applied_rules.get("min_gpa") or 0)
     req_count_val = applied_rules.get("required_subject_count")
     required_count = int(req_count_val) if req_count_val is not None else 3
@@ -7844,6 +7846,8 @@ async def submit_and_evaluate(
         # GPA-Only Branch: validate using Lead.gpa, no subject scores required
         # =====================================================================
         gpa_value = float(profile.lead.gpa) if (profile.lead and profile.lead.gpa) else None
+        # R21 (owner 26-11): QĐ "bỏ ngưỡng điểm TB" CHỈ áp cho máy xét GĐ2-B + đường công bố T6; nhánh nộp hồ sơ MỘT nguyện
+        # vọng kiểu cũ (``gpa_only``) GIỮ NGUYÊN ngưỡng ``min_gpa`` theo quyết định owner — không đổi hành vi.
         min_gpa = float(applied_rules.get("min_gpa") or 0)
 
         if gpa_value is None:
