@@ -613,6 +613,48 @@ def _check_idor_access(
     raise ResourceNotFoundError(f"Admission profile {profile.id} not found")
 
 
+async def _visible_profile_ids_for_bulk(
+    db: AsyncSession, profile_ids: List[int], actor: Optional[models.User]
+) -> set:
+    """R22 (Codex T7): id hồ sơ người gọi ĐƯỢC XEM, kiểm TRƯỚC mọi khoá dòng của ba lô (Phê duyệt / Từ chối / Phân công).
+
+    Đọc THƯỜNG (không ``FOR UPDATE`` / ``FOR SHARE``, không khoá năm) CHỈ các CỘT quyết định quyền (đơn vị + cán bộ của lead) —
+    không nạp đối tượng ORM nào vào identity map, nên lần đọc ``FOR UPDATE`` sau đó của từng lô vẫn lấy giá trị MỚI SAU khoá —
+    rồi áp ĐÚNG :func:`_check_idor_access` (một nguồn luật). Hồ sơ có mà không được xem và id không tồn tại đi CÙNG một đường —
+    không khoá, không chờ khoá, cùng câu ``BULK_PROFILE_NOT_FOUND`` — nên thời gian chờ khoá không còn phân biệt được hai ca. Lần
+    kiểm quyền DƯỚI khoá trong từng mục vẫn giữ (phạm vi có thể đổi giữa hai lần đọc ⇒ vẫn từ chối)."""
+    from types import SimpleNamespace
+
+    ids = sorted({int(x) for x in profile_ids})
+    if not ids:
+        return set()
+    p, lead = models.AdmissionProfile, models.Lead
+    rows = (
+        await db.execute(
+            select(p.id, lead.id.label("lead_id"), lead.unit_id, lead.assigned_officer_id)
+            .select_from(p)
+            .outerjoin(lead, lead.id == p.lead_id)
+            .where(p.id.in_(ids))
+        )
+    ).all()
+    visible = set()
+    for r in rows:
+        nhin = SimpleNamespace(
+            id=r.id,
+            lead=(
+                SimpleNamespace(unit_id=r.unit_id, assigned_officer_id=r.assigned_officer_id)
+                if r.lead_id is not None
+                else None
+            ),
+        )
+        try:
+            _check_idor_access(nhin, actor)
+        except ResourceNotFoundError:
+            continue
+        visible.add(int(r.id))
+    return visible
+
+
 # =========================================================================
 # ADM-026: Quota enforcement helpers
 # =========================================================================
@@ -14616,8 +14658,12 @@ async def bulk_approve(
     # rồi MỌI dòng chỉ tiêu các mục sẽ khoá (``_qos.lock_quota_cells``) TRƯỚC khi xét mục đầu. Trước đây lô
     # khoá XEN KẼ hồ sơ ↔ chỉ tiêu (P1 → Q → P2) trong khi ghi nhận khoá hồ sơ rồi chỉ tiêu ⇒ vòng chờ
     # (lô giữ Q chờ P2, ghi nhận giữ P2 chờ Q). Khoá lại trong từng mục chỉ là khoá lại dòng đã giữ.
+    # R22 (Codex T7): kiểm quyền TRƯỚC khi khoá — chỉ hồ sơ được xem vào khoá toàn lô; hồ sơ không được xem ≡ id không có.
+    visible_ids = await _visible_profile_ids_for_bulk(db, [it["profile_id"] for it in items], approver)
     try:
-        probed_context = await _lock_before_batch_approval(db, [it["profile_id"] for it in items])
+        probed_context = await _lock_before_batch_approval(
+            db, [it["profile_id"] for it in items if it["profile_id"] in visible_ids]
+        )
     except DBAPIError as e:
         if db_error_codes(e)[0] == _qos.SQLSTATE_DEADLOCK:
             raise ConflictError(_qos.CONFLICT_MESSAGE) from None
@@ -14626,6 +14672,11 @@ async def bulk_approve(
     for item in items:
         profile_id = item["profile_id"]
         expected_version = item["version"]
+        if profile_id not in visible_ids:
+            # R22 (Codex T7): không được xem / không có ⇒ CÙNG đường, KHÔNG khoá dòng nào.
+            failed_ids.append(profile_id)
+            errors[profile_id] = BULK_PROFILE_NOT_FOUND
+            continue
         try:
             per_profile_cb = None
             persist = None
@@ -14940,10 +14991,17 @@ async def bulk_reject(
     # Sort KHÔNG đổi ngữ nghĩa (kết quả keyed theo profile_id, callback per-profile);
     # cũng đồng bộ thứ tự khoá giữa các bulk song song.
     items = sorted(items, key=lambda it: it["profile_id"])
+    # R22 (Codex T7): kiểm quyền TRƯỚC khoá ``FOR UPDATE`` từng hồ sơ.
+    visible_ids = await _visible_profile_ids_for_bulk(db, [it["profile_id"] for it in items], rejector)
 
     for item in items:
         profile_id = item["profile_id"]
         expected_version = item["version"]
+        if profile_id not in visible_ids:
+            # R22 (Codex T7): không được xem / không có ⇒ CÙNG đường, KHÔNG khoá dòng nào.
+            failed_ids.append(profile_id)
+            errors[profile_id] = BULK_PROFILE_NOT_FOUND
+            continue
         try:
             per_profile_cb = None
             persist = None
@@ -15223,7 +15281,13 @@ async def bulk_assign(
     # ``admission_profile`` rows) — needlessly broad and would
     # interfere with concurrent doc/status/score mutations on the
     # same profile that don't conflict with assignment.
+    # R22 (Codex T7): kiểm quyền TRƯỚC khoá ``lead FOR UPDATE`` — hồ sơ không được xem ≡ id không có (không khoá, cùng câu).
+    visible_ids = await _visible_profile_ids_for_bulk(db, list(profile_ids), assigner)
     for profile_id in sorted(profile_ids):
+        if profile_id not in visible_ids:
+            failed_ids.append(profile_id)
+            errors[profile_id] = BULK_PROFILE_NOT_FOUND
+            continue
         try:
             # Step 1: lock the lead row (the row we actually write
             # to). ``populate_existing=True`` forces SQLAlchemy to

@@ -682,3 +682,97 @@ async def test_g12_lo_quan_ly_ho_so_don_vi_khac_giong_het_ho_so_khong_co(client,
         for lo in ("submitted", TEN_DON_VI_AN):
             assert lo not in r.text, (duong, lo, r.text)
     assert await qd._q("SELECT status, version, updated_at FROM admission_profile WHERE id = :p", p=an) == truoc
+
+
+# ═══════════ R22 (Codex T7) — lô KIỂM QUYỀN TRƯỚC KHI KHOÁ: hồ sơ không được xem không bị khoá dòng (≡ id không có) ═══════════
+import contextlib as _ctx
+import re as _re
+
+_MAU_KHOA = _re.compile(r"\bFOR\s+(NO\s+KEY\s+)?UPDATE\b|\bFOR\s+(KEY\s+)?SHARE\b", _re.I)
+_MAU_BANG_HO_SO = _re.compile(r"\bFROM\s+(admission_profile|lead)\b", _re.I)
+
+
+@_ctx.contextmanager
+def _bat_cau_sql():
+    """Ghi (câu, tham số) của MỌI câu SQL gửi xuống CSDL trong khối (mọi engine đồng bộ — gồm engine nền của AsyncEngine)."""
+    from sqlalchemy import event
+    from sqlalchemy.engine import Engine
+
+    cau = []
+
+    def _nghe(conn, cursor, statement, parameters, context, executemany):
+        cau.append((statement, parameters))
+
+    event.listen(Engine, "before_cursor_execute", _nghe)
+    try:
+        yield cau
+    finally:
+        event.remove(Engine, "before_cursor_execute", _nghe)
+
+
+def _phang(x):
+    if isinstance(x, dict):
+        for v in x.values():
+            yield from _phang(v)
+    elif isinstance(x, (list, tuple, set)):
+        for v in x:
+            yield from _phang(v)
+    else:
+        yield x
+
+
+def _cau_khoa_ho_so(cau, pid: int):
+    """Câu KHOÁ dòng (FOR UPDATE / FOR NO KEY UPDATE / FOR SHARE / FOR KEY SHARE) trên bảng hồ sơ / lead có ``pid`` trong tham số."""
+    return [s for s, prm in cau if _MAU_KHOA.search(s) and _MAU_BANG_HO_SO.search(s) and pid in set(_phang(prm))]
+
+
+async def _bo_ba_kiem_khoa(hs):
+    """(hồ sơ ĐƯỢC xem của u1 — đối chứng, hồ sơ đơn vị u2 bị giấu, id không có) — cả hai hồ sơ "Đã nộp"."""
+    await _dam_bao_sts09()
+    thay, an = hs[SACH[2]][1], hs["don_vi_khac"][1]
+    await _nop(thay)
+    await _nop(an)
+    khong_co = int(await qd._q1("SELECT COALESCE(MAX(id), 0) + 100000 FROM admission_profile"))
+    return thay, an, khong_co
+
+
+async def test_t7_lo_phe_duyet_khong_khoa_ho_so_khong_duoc_xem(client, hs, tk):  # noqa: F811
+    ql = await tk("ql_u1")
+    thay, an, khong_co = await _bo_ba_kiem_khoa(hs)
+    muc = [{"profile_id": i, "version": (await _ban(i))[1] if i != khong_co else 1} for i in (thay, an, khong_co)]
+    with _bat_cau_sql() as cau:
+        r = await client.post(A + "/bulk/approve", json={"items": muc}, headers=ql)
+    assert r.status_code == 200, r.text
+    assert _cau_khoa_ho_so(cau, thay), "phép đo rỗng: hồ sơ ĐƯỢC xem phải bị khoá"
+    assert _cau_khoa_ho_so(cau, an) == [] and _cau_khoa_ho_so(cau, khong_co) == [], _cau_khoa_ho_so(cau, an)
+
+
+async def test_t7_lo_tu_choi_khong_khoa_ho_so_khong_duoc_xem(client, hs, tk):  # noqa: F811
+    ql = await tk("ql_u1")
+    thay, an, khong_co = await _bo_ba_kiem_khoa(hs)
+    muc = [{"profile_id": i, "version": (await _ban(i))[1] if i != khong_co else 1} for i in (thay, an, khong_co)]
+    with _bat_cau_sql() as cau:
+        r = await client.post(
+            A + "/bulk/reject", json={"items": muc, "reason": "GIA lý do từ chối kiểm khoá T7"}, headers=ql
+        )
+    assert r.status_code == 200, r.text
+    assert _cau_khoa_ho_so(cau, thay), "phép đo rỗng: hồ sơ ĐƯỢC xem phải bị khoá"
+    assert _cau_khoa_ho_so(cau, an) == [] and _cau_khoa_ho_so(cau, khong_co) == [], _cau_khoa_ho_so(cau, an)
+
+
+async def test_t7_lo_phan_cong_khong_khoa_lead_cua_ho_so_khong_duoc_xem(client, hs, tk):  # noqa: F811
+    ql = await tk("ql_u1")
+    await tk("can_bo")  # cán bộ đơn vị u1 — người nhận phân công
+    can_bo_id = int(await qd._q1('SELECT id FROM "user" WHERE username = :u', u="gia_e2_can_bo"))
+    thay, an, khong_co = await _bo_ba_kiem_khoa(hs)
+    with _bat_cau_sql() as cau:
+        r = await client.post(
+            A + "/bulk/assign", json={"profile_ids": [thay, an, khong_co], "officer_id": can_bo_id}, headers=ql
+        )
+    assert r.status_code == 200, r.text
+    assert {m["profile_id"]: m["reason"] for m in r.json()["failed_items"]} == {
+        an: "Không tìm thấy hồ sơ",
+        khong_co: "Không tìm thấy hồ sơ",
+    }, r.text
+    assert _cau_khoa_ho_so(cau, thay), "phép đo rỗng: lead của hồ sơ ĐƯỢC xem phải bị khoá"
+    assert _cau_khoa_ho_so(cau, an) == [] and _cau_khoa_ho_so(cau, khong_co) == [], _cau_khoa_ho_so(cau, an)
