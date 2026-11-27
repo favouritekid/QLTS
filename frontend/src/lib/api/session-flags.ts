@@ -96,3 +96,43 @@ export function clearThrottleAt(): void {
     // ignore
   }
 }
+
+// ---------------------------------------------------------------------------
+// Mốc kiểm phiên sau lần cắt realtime tạm (gói C R15/R18/R22)
+// ---------------------------------------------------------------------------
+
+const SESSION_VERIFY_KEY = "qlts_session_verify_at";
+
+/**
+ * Lần gần nhất MỘT TAB BẤT KỲ của trình duyệt này BẮT ĐẦU kiểm phiên
+ * (`GET /api/users/me`) sau một lần cắt realtime tạm.
+ *
+ * Cùng khuôn chia sẻ giữa tab với `qlts_last_refresh_at` ở trên: `localStorage`
+ * dùng chung cho mọi tab cùng origin, và cookie phiên cũng dùng chung — nên
+ * MỘT lần kiểm là đủ cho cả trình duyệt. N tab trong cùng một lần Redis mất
+ * ⇒ khoảng một lần kiểm mỗi quãng, không phải N.
+ *
+ * Fail-OPEN như throttle: storage bị chặn ⇒ mỗi tab tự kiểm (tối ưu tải mất
+ * đi, an toàn không mất). Mốc sống qua `disconnect()` / tải lại trang, nên nối
+ * lại socket giữa một lần mất Redis không mở lại cửa cho một đợt kiểm dồn.
+ */
+export function readSessionVerifyAt(): number | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(SESSION_VERIFY_KEY);
+    if (raw === null) return null;
+    const value = Number(raw);
+    return Number.isFinite(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeSessionVerifyAt(at: number): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(SESSION_VERIFY_KEY, String(at));
+  } catch {
+    // Storage bị chặn ⇒ mất gom giữa tab, KHÔNG chặn việc kiểm.
+  }
+}

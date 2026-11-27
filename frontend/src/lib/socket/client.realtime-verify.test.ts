@@ -42,8 +42,16 @@ vi.mock("sonner", () => ({
   toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn(), info: vi.fn() },
 }));
 
-import { socketService } from "./client";
+import { socketService, REALTIME_VERIFY_JITTER_MS } from "./client";
 import { isApiLoggedOut, setApiLoggedOut } from "@/lib/api/session-flags";
+import { refreshAccessToken } from "@/lib/api/refresh";
+
+/**
+ * Lượt 5 (R22): lần kiểm đầu chờ jitter ngẫu nhiên 0..`REALTIME_VERIFY_JITTER_MS`.
+ * Tệp này cố ý KHÔNG cố định `Math.random` — MSW/interceptors dùng nó để sinh
+ * mã request — nên chờ dư jitter + thời gian chạy chuỗi request.
+ */
+const CHO_TOI_DA_MS = REALTIME_VERIFY_JITTER_MS + 4000;
 
 const assign = vi.fn();
 
@@ -165,7 +173,7 @@ describe("R15 — xen kẽ hai đường cắt", () => {
     expect(isApiLoggedOut()).toBe(false);
     expect(assign).not.toHaveBeenCalled();
 
-    await vi.waitFor(() => expect(dieuHuong.length).toBeGreaterThan(0), { timeout: 3000 });
+    await vi.waitFor(() => expect(dieuHuong.length).toBeGreaterThan(0), { timeout: CHO_TOI_DA_MS });
 
     expect(dieuHuong).toEqual([
       "/login?force_login=true&reason=session_expired&redirect=%2Fleads",
@@ -183,7 +191,7 @@ describe("R15 — xen kẽ hai đường cắt", () => {
     );
 
     catTam();
-    await vi.waitFor(() => expect(dem.me).toBe(1), { timeout: 3000 });
+    await vi.waitFor(() => expect(dem.me).toBe(1), { timeout: CHO_TOI_DA_MS });
     await choYen();
 
     expect(dem.refresh).toBe(0);
@@ -200,7 +208,7 @@ describe("R15 — xen kẽ hai đường cắt", () => {
     );
 
     catTam();
-    await vi.waitFor(() => expect(dem.me).toBe(1), { timeout: 3000 });
+    await vi.waitFor(() => expect(dem.me).toBe(1), { timeout: CHO_TOI_DA_MS });
     await choYen(500);
 
     expect(dem.me).toBe(1);
@@ -217,7 +225,7 @@ describe("R15 — xen kẽ hai đường cắt", () => {
     );
 
     catTam();
-    await vi.waitFor(() => expect(dem.refresh).toBe(1), { timeout: 3000 });
+    await vi.waitFor(() => expect(dem.refresh).toBe(1), { timeout: CHO_TOI_DA_MS });
     await choYen(500);
 
     expect(dem.me).toBe(1);
@@ -225,5 +233,48 @@ describe("R15 — xen kẽ hai đường cắt", () => {
     expect(isApiLoggedOut()).toBe(false);
     expect(dieuHuong).toEqual([]);
     expect(authStore.logout).not.toHaveBeenCalled();
+  });
+
+  /**
+   * R18 / Codex R2 — ĐÚNG kịch bản Codex nêu.
+   *
+   * 1. Refresh vừa THÀNH CÔNG (POST thật, cookie sang thế hệ mới) ⇒ nhật ký có
+   *    bằng chứng `success` còn tươi.
+   * 2. Phiên bị thu hồi ngay sau đó (máy chủ giả: `/me` luôn 401).
+   * 3. Thông báo Redis + cắt ⇒ đường tạm kiểm `/me` ⇒ 401 ⇒ interceptor gọi
+   *    refresh ⇒ refresh DÙNG LẠI bằng chứng còn tươi, KHÔNG POST ⇒ gửi lại
+   *    `/me` ⇒ vẫn 401 ⇒ `_retry = true` nên interceptor không xử lý lần hai.
+   * Trước bản vá R18, lỗi đó bị nuốt ⇒ không đăng xuất. Nay ⇒ `force_login`.
+   */
+  it("(d) Codex R2: refresh vừa thành công, phiên bị thu hồi, /me vẫn 401 sau khi gửi lại ⇒ force_login", async () => {
+    maychu(
+      () => HttpResponse.json({ error_code: "INVALID_TOKEN" }, { status: 401 }),
+      () => {
+        document.cookie = "csrf_token=gen-b; path=/";
+        return HttpResponse.json({});
+      },
+    );
+
+    // Bước 1: một lần refresh thành công thật (POST 1).
+    await refreshAccessToken();
+    expect(dem.refresh).toBe(1);
+
+    // Bước 2–3.
+    catTam();
+    expect(dieuHuong).toEqual([]);
+
+    await vi.waitFor(() => expect(dieuHuong.length).toBeGreaterThan(0), {
+      timeout: CHO_TOI_DA_MS,
+    });
+
+    expect(dieuHuong).toEqual([
+      "/login?force_login=true&reason=session_expired&redirect=%2Fleads",
+    ]);
+    // Refresh KHÔNG POST lần hai — đúng nhánh dùng lại bằng chứng của Codex.
+    expect(dem.refresh).toBe(1);
+    // `/me` gốc + lần gửi lại sau refresh.
+    expect(dem.me).toBe(2);
+    expect(isApiLoggedOut()).toBe(true);
+    expect(authStore.logout).toHaveBeenCalledTimes(1);
   });
 });

@@ -4,7 +4,14 @@ import { env } from "@/lib/config/env";
 import { toast } from "sonner";
 import { buildLoginRedirect, isValidRedirect } from "@/lib/auth/login-redirect";
 import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state";
-import { setApiLoggedOut } from "@/lib/api/session-flags";
+import axios from "axios";
+import {
+  isApiLoggedOut,
+  readSessionVerifyAt,
+  setApiLoggedOut,
+  writeSessionVerifyAt,
+} from "@/lib/api/session-flags";
+import { isSessionKeptAliveError } from "@/lib/api/refresh";
 import { api } from "@/lib/api/client";
 import { API_ENDPOINTS } from "@/lib/api/endpoints";
 import {
@@ -90,10 +97,56 @@ export const REALTIME_SUSPENDED_MESSAGE =
  * interceptor vẫn chặn được nó. `/auth/check-status` thì đọc thêm danh sách
  * session và được guard đó miễn — không chọn.
  *
- * Chống dồn tải khi Redis đang mất: mỗi lần cắt tạm chỉ MỘT yêu cầu, không thử
- * lại khi nó hỏng (5xx / 503 / mạng), và giữa hai lần kiểm tối thiểu chừng này.
+ * Chống dồn tải khi Redis đang mất (R22, Codex R3): giữa hai lần kiểm của
+ * BẤT KỲ tab nào trong trình duyệt tối thiểu chừng này — mốc dùng chung qua
+ * `localStorage` (`readSessionVerifyAt` / `writeSessionVerifyAt`, cùng khuôn
+ * với `qlts_last_refresh_at`), sống qua `disconnect()` và tải lại trang.
  */
 export const REALTIME_VERIFY_MIN_INTERVAL_MS = 30_000;
+/** Lần kiểm ĐẦU sau một lần cắt tạm chờ ngẫu nhiên 0..chừng này: N tab không cùng bắn một lúc. */
+export const REALTIME_VERIFY_JITTER_MS = 2_000;
+/** R18: kiểm hỏng tạm (503 / 5xx / mạng) ⇒ kiểm lại sau chừng này + jitter… */
+export const REALTIME_REVERIFY_DELAY_MS = 60_000;
+export const REALTIME_REVERIFY_JITTER_MS = 15_000;
+/** …tối đa chừng này lần cho một đợt mất, rồi thôi. KHÔNG bao giờ đăng xuất vì 503. */
+export const REALTIME_REVERIFY_MAX_ATTEMPTS = 5;
+
+export type SessionVerifyFailure = "dead" | "transient" | "stop";
+
+/**
+ * R18 (owner 27-11-2026, Codex R2) — phân loại lỗi của lần kiểm phiên.
+ *
+ * Yêu cầu kiểm đi qua interceptor thật, nên một 401 đầu tiên đã được xử lý ở
+ * đó: interceptor refresh (POST thật, HOẶC dùng lại bằng chứng refresh thành
+ * công còn tươi mà không POST — `refresh.ts`, nhánh `superseded`/`blocked`)
+ * rồi gửi lại. Lỗi tới được đây vì thế mang một trong ba nghĩa:
+ *  - **`dead`** — 401 KHÔNG có cờ "giữ phiên" khi tab chưa đăng xuất: refresh
+ *    đã "thành công" mà lần gửi lại VẪN 401 ⇒ phiên đã chết sau lần refresh
+ *    đó. Interceptor không xử lý lần hai (`_retry = true`), nên chỗ này phải.
+ *  - **`transient`** — 401 CÓ cờ giữ phiên (refresh hỏng tạm), 5xx/503/429,
+ *    hoặc không có response (mạng) ⇒ kiểm lại có giới hạn, không đăng xuất.
+ *  - **`stop`** — tab đã/đang đăng xuất (interceptor đã `force_login`, hoặc
+ *    lệnh bị guard chặn), lỗi không phải của axios, hoặc 4xx khác ⇒ thôi.
+ */
+export function classifySessionVerifyFailure(error: unknown): SessionVerifyFailure {
+  if (isApiLoggedOut()) return "stop";
+  if (!axios.isAxiosError(error)) return "stop";
+  const status = error.response?.status;
+  if (status === undefined) return "transient";
+  if (status === 401) return isSessionKeptAliveError(error) ? "transient" : "dead";
+  if (status >= 500 || status === 429) return "transient";
+  return "stop";
+}
+
+/** R18: phiên chết thật ⇒ cùng đích với mọi lối phiên-chết khác (`performSessionExpiredLogout`). */
+function forceLoginAfterDeadVerify() {
+  if (typeof window === "undefined") return;
+  clearClientAuthState();
+  window.location.href = buildLoginRedirect(
+    window.location.pathname + window.location.search,
+    { forceLogin: true, reason: "session_expired" },
+  );
+}
 
 /**
  * §6.3 — server cắt socket ("io server disconnect") mà KHÔNG báo trước lý do.
@@ -155,8 +208,10 @@ class SocketService {
   // lùi dần 1 s → 30 s, không giới hạn số lần cho tới khi `disconnect()`.
   private realtimeRetryTimer: NodeJS.Timeout | null = null;
   private realtimeRetryDelay = 1000;
-  // R15: mốc lần kiểm phiên gần nhất sau một lần cắt tạm (chống dồn tải).
-  private lastSessionVerifyAt: number | null = null;
+  // R15/R18: lịch kiểm phiên sau một lần cắt tạm. Mốc chống dồn tải KHÔNG nằm
+  // ở đây mà ở `localStorage` (dùng chung giữa tab, sống qua `disconnect()`).
+  private verifyTimer: NodeJS.Timeout | null = null;
+  private reverifyAttempts = 0;
 
   // ✅ OPTIONAL ENHANCEMENT (Deep Dive Audit): Optimized revalidation interval
   // Changed from 5 minutes to 15 minutes for better performance
@@ -335,29 +390,78 @@ class SocketService {
   }
 
   /**
-   * R15: MỘT yêu cầu kiểm phiên qua `api` thường (`GET /api/users/me`).
+   * R15: kiểm phiên qua `api` thường (`GET /api/users/me`) sau một lần cắt tạm.
    *
-   * - Phiên còn sống ⇒ 200, không làm gì thêm.
-   * - Phiên đã thu hồi ⇒ 401 ⇒ interceptor refresh ⇒ terminal ⇒
-   *   `performSessionExpiredLogout` (`force_login`) — đường đăng xuất CHUẨN,
-   *   không viết lại ở đây.
-   * - Hỏng tạm (503 vì Redis mất, 5xx, mạng; hoặc refresh tạm hỏng) ⇒ nuốt
-   *   lỗi: KHÔNG đăng xuất, KHÔNG thử lại. Các request bình thường sau đó vẫn
-   *   tự đi đường 401 nếu phiên thật sự chết.
-   *
-   * Tối đa một lần mỗi `REALTIME_VERIFY_MIN_INTERVAL_MS`: Redis chập chờn làm
-   * socket nối-rồi-cắt liên tục thì cũng không biến thành một cơn bão request.
+   * Lần đầu chạy sau một jitter ngắn (0..`REALTIME_VERIFY_JITTER_MS`) để N tab
+   * nhận cùng một lần cắt không cùng bắn một lúc; tab nào tới lượt sau mà thấy
+   * tab khác vừa kiểm (mốc dùng chung) thì gom luôn, không gửi.
    */
   private verifySessionOnce() {
-    const now = Date.now();
-    if (
-      this.lastSessionVerifyAt !== null &&
-      now - this.lastSessionVerifyAt < REALTIME_VERIFY_MIN_INTERVAL_MS
-    ) {
-      return;
+    this.scheduleVerify(Math.floor(Math.random() * REALTIME_VERIFY_JITTER_MS));
+  }
+
+  private clearVerifyTimer() {
+    if (this.verifyTimer) {
+      clearTimeout(this.verifyTimer);
+      this.verifyTimer = null;
     }
-    this.lastSessionVerifyAt = now;
-    void api.get(API_ENDPOINTS.USERS.ME).catch(() => undefined);
+  }
+
+  private scheduleVerify(delay: number) {
+    this.clearVerifyTimer();
+    this.verifyTimer = setTimeout(() => {
+      this.verifyTimer = null;
+      void this.runSessionVerify();
+    }, delay);
+  }
+
+  /**
+   * Một lần kiểm thật.
+   *
+   * - Phiên sống ⇒ 200 ⇒ hết đợt (đặt lại bộ đếm kiểm lại).
+   * - Phiên đã thu hồi và refresh hỏng thật ⇒ interceptor tự `force_login`.
+   * - **R18:** phiên chết SAU một lần refresh "thành công" (kể cả dùng lại bằng
+   *   chứng cũ, không POST) ⇒ lần gửi lại vẫn 401 ⇒ `dead` ⇒ `force_login` ở
+   *   đây — interceptor không xử lý lần thứ hai.
+   * - Hỏng tạm ⇒ kiểm lại sau `REALTIME_REVERIFY_DELAY_MS` + jitter, tối đa
+   *   `REALTIME_REVERIFY_MAX_ATTEMPTS` lần, rồi thôi. Không bao giờ đăng xuất vì
+   *   503 — các request bảo vệ khác vẫn bị máy chủ từ chối nếu phiên hỏng.
+   */
+  private async runSessionVerify(): Promise<void> {
+    if (isApiLoggedOut()) return;
+
+    const now = Date.now();
+    const last = readSessionVerifyAt();
+    if (last !== null) {
+      const elapsed = now - last;
+      // `elapsed < 0` = mốc ở tương lai (lệch đồng hồ) ⇒ không tin, kiểm luôn.
+      if (elapsed >= 0 && elapsed < REALTIME_VERIFY_MIN_INTERVAL_MS) {
+        // R22: một tab (có thể chính tab này) vừa kiểm ⇒ gom lại, không gửi.
+        return;
+      }
+    }
+    writeSessionVerifyAt(now);
+
+    try {
+      await api.get(API_ENDPOINTS.USERS.ME);
+      this.reverifyAttempts = 0;
+    } catch (error) {
+      const verdict = classifySessionVerifyFailure(error);
+      if (verdict === "dead") {
+        this.clearVerifyTimer();
+        forceLoginAfterDeadVerify();
+        return;
+      }
+      if (verdict === "transient") this.scheduleReverify();
+    }
+  }
+
+  private scheduleReverify() {
+    if (this.reverifyAttempts >= REALTIME_REVERIFY_MAX_ATTEMPTS) return;
+    this.reverifyAttempts++;
+    this.scheduleVerify(
+      REALTIME_REVERIFY_DELAY_MS + Math.floor(Math.random() * REALTIME_REVERIFY_JITTER_MS),
+    );
   }
 
   /** R10: đọc rồi XOÁ cờ; quá hạn ⇒ `false`. Gọi đúng một lần mỗi lần ngắt. */
@@ -526,7 +630,11 @@ class SocketService {
     this.clearRealtimeRetry();
     this.realtimeRetryDelay = 1000;
     this.realtimeSuspendedUntil = null;
-    this.lastSessionVerifyAt = null;
+    // R18/R22: dừng lịch kiểm của tab này. CỐ Ý KHÔNG xoá mốc dùng chung
+    // (`qlts_session_verify_at`): nối lại giữa một lần mất Redis không được mở
+    // lại cửa cho một đợt kiểm dồn.
+    this.clearVerifyTimer();
+    this.reverifyAttempts = 0;
     if (this.socket) {
       console.log("[SocketService] Disconnecting...");
       this.socket.disconnect();
