@@ -582,13 +582,13 @@ async def test_hai_phien_ho_so_dang_bi_giu_thi_lan_bam_cho(client, nen, thu_ky):
 
 
 # ═══════════════════ R20 (owner 26-11, Codex S1) — kết quả theo bộ luật CŨ không ghi lựa chọn được ═══════════════════
-#: [ĐX] câu mới chờ owner duyệt — gõ TAY.
+#: Câu owner duyệt nguyên văn 27-11 (R24) — gõ TAY (khoá nguyên văn).
 CAU_LUAT_CU = "Kết quả của lần xét này được tính theo luật xét cũ — chạy kiểm hồ sơ lại rồi mới chọn."
 
 
 async def test_r20_luot_moi_nhat_theo_luat_cu_thi_409_khong_ghi(client, nen, thu_ky):
     """Lượt ``evaluate`` xong MỚI NHẤT tính theo ``gd2b-1`` (luật cũ, còn ngưỡng điểm TB) — mã băm của dòng VẪN khớp — ⇒ 409
-    ``SELECTION_RUN_RULE_OUTDATED`` (câu [ĐX]), không ghi gì. Mã băm khớp KHÔNG cứu được kết quả theo luật cũ."""
+    ``SELECTION_RUN_RULE_OUTDATED`` (câu owner duyệt R24, nguyên văn), không ghi gì. Mã băm khớp KHÔNG cứu được kết quả theo luật cũ."""
     b = nen["hs"]["B"]
     rid_cu = await _luot_xong(
         nen["sid"], nen["admin"], [_dong_can_quyet_dang_ngung(b, nen["nv"]["B"], H["B1"])], luat="gd2b-1"

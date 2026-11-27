@@ -116,7 +116,7 @@ MESSAGES: Dict[str, str] = {
     ROW_NOT_FOUND: "Hồ sơ không có trong lượt kiểm hồ sơ mới nhất của lần xét này — tải lại kết quả.",
     SELECTION_STALE: "Kết quả của hồ sơ này đã đổi sau khi bạn mở (có lượt kiểm hồ sơ mới) — tải lại rồi chọn lại.",
     SELECTION_CHANGED: "Lựa chọn của hồ sơ này vừa được người khác đổi — tải lại rồi chọn lại.",
-    # [ĐX] R20 — câu MỚI, chờ owner duyệt.
+    # R20 — owner duyệt nguyên văn 27-11 (R24).
     RUN_RULE_OUTDATED: "Kết quả của lần xét này được tính theo luật xét cũ — chạy kiểm hồ sơ lại rồi mới chọn.",
     INACTIVE_FLAG_UNRESOLVED: (
         "Còn hồ sơ có ngành / loại hình đang ngừng mà Ban thư ký chưa chọn \"Vẫn giữ\" hoặc \"Loại khỏi lần này\" "
