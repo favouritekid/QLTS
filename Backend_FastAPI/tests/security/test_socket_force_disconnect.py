@@ -139,9 +139,10 @@ async def test_required_workers_prunes_only_heartbeat_gone():
         required = await sm._required_workers()
 
     assert required == {"w_live"}
-    # The dead worker (heartbeat gone) is pruned; the live one is kept.
-    rc.srem.assert_awaited_once()
-    assert "w_dead" in rc.srem.await_args.args
+    # The dead worker (heartbeat gone) is handed to the prune; the live one is not. R19: the prune is the atomic
+    # script (``eval``) — this case stays agnostic of HOW it removes (the race itself: ``test_r19_*``).
+    xoa = [c.args for c in rc.srem.await_args_list] + [c.args for c in rc.eval.await_args_list]
+    assert len(xoa) == 1 and "w_dead" in xoa[0] and "w_live" not in xoa[0], xoa
 
 
 # --------------------------------------------------------------------------- #
@@ -826,3 +827,100 @@ def test_g5_heartbeat_khong_quyet_tren_last_ok_cua_epoch_cu():
     xin_ha_cap.assert_not_called()
     thoat.assert_not_called()
     assert client.set.call_count == 2  # vòng sau làm mới theo epoch mới
+
+
+# --------------------------------------------------------------------------- #
+# R19 (Codex T1) — prune nguyên tử + heartbeat tự ghi lại tên vào tập ACK
+# --------------------------------------------------------------------------- #
+def _redis_that_gia():
+    """FakeRedis RIÊNG (máy chủ riêng, có Lua qua ``lupa``) — chạy ĐÚNG lệnh ``EVAL`` của prune."""
+    import fakeredis
+    import fakeredis.aioredis
+
+    return fakeredis.aioredis.FakeRedis(server=fakeredis.FakeServer(), decode_responses=True)
+
+
+@pytest.mark.asyncio
+async def test_r19_prune_khong_xoa_worker_vua_dang_ky_lai_sau_lan_doc():
+    """Xen kẽ ĐÚNG ca Codex T1: publisher đọc heartbeat của W VẮNG → W đăng ký lại (SET heartbeat → SADD) → publisher prune ⇒
+    W VẪN trong tập ACK (prune kiểm lại heartbeat nguyên tử lúc xoá). W không bắt buộc ACK cho lệnh NÀY (vắng ở ảnh chụp)."""
+    r = _redis_that_gia()
+    w = "w_song_lai"
+    await r.sadd(sm._WORKERS_SET, w)  # trong tập, heartbeat đã hết hạn
+    goc = r.exists
+
+    async def _exists_roi_w_dang_ky_lai(key):
+        kq = await goc(key)
+        if key == sm._WORKER_HB_PREFIX + w and not kq:
+            await r.set(sm._WORKER_HB_PREFIX + w, "1", ex=sm._WORKER_HB_TTL)
+            await r.sadd(sm._WORKERS_SET, w)
+        return kq
+
+    r.exists = _exists_roi_w_dang_ky_lai
+    with patch.object(sm, "redis_client", r):
+        required = await sm._required_workers()
+    assert w not in required
+    assert await r.sismember(sm._WORKERS_SET, w), "worker vừa đăng ký lại bị prune theo lần đọc cũ"
+
+
+@pytest.mark.asyncio
+async def test_r19_prune_van_xoa_worker_that_su_vang_heartbeat():
+    """Đối chứng: worker heartbeat VẮNG cả lúc đọc lẫn lúc xoá ⇒ bị xoá; worker heartbeat còn ⇒ giữ, bắt buộc ACK."""
+    r = _redis_that_gia()
+    await r.sadd(sm._WORKERS_SET, "w_chet", "w_song")
+    await r.set(sm._WORKER_HB_PREFIX + "w_song", "1", ex=sm._WORKER_HB_TTL)
+    with patch.object(sm, "redis_client", r):
+        required = await sm._required_workers()
+    assert required == {"w_song"}
+    assert await r.smembers(sm._WORKERS_SET) == {"w_song"}
+
+
+def test_r19_heartbeat_moi_lan_lam_moi_ghi_lai_ten_vao_tap_ack():
+    """Lớp tự lành: MỖI lần làm mới heartbeat ghi heartbeat TRƯỚC rồi SADD tên worker vào tập ACK."""
+    client = MagicMock()
+    client.set.return_value = True
+    dung = MagicMock()
+    dung.is_set.side_effect = [False, True]
+    dung.wait.return_value = None
+    with patch.object(sm._redis_sync.Redis, "from_url", return_value=client):
+        sm._heartbeat_thread_run("w1", dung)
+    goi = [c for c in client.method_calls if c[0] in ("set", "sadd")]
+    assert [c[0] for c in goi] == ["set", "sadd"], client.method_calls
+    assert goi[1].args == (sm._WORKERS_SET, "w1")
+
+
+# --------------------------------------------------------------------------- #
+# R22 (Codex T2) — lỗi lập trình KHÔNG bị coi là "mất Redis"
+# --------------------------------------------------------------------------- #
+@pytest.mark.asyncio
+async def test_t2_bat_tay_loi_lap_trinh_thi_no_ra_khong_tra_none():
+    """``_handshake``: SUBSCRIBE ném ``TypeError`` (lỗi mã, không phải mất Redis) ⇒ nổi lên (supervisor chết ⇒ thoát tiến trình),
+    KHÔNG trả ``None`` để vòng nối lại lặp quanh lỗi."""
+    r = MagicMock()
+    pubsub = MagicMock()
+    pubsub.subscribe = AsyncMock(side_effect=TypeError("lỗi lập trình giả"))
+    r.pubsub.return_value = pubsub
+    with patch.object(sm, "redis_client", r), patch.object(sm, "_worker_id", None):
+        with pytest.raises(TypeError):
+            await sm._handshake(first=False)
+    assert not sm.socket_enforcement_ready()
+
+
+@pytest.mark.asyncio
+async def test_t2_bat_tay_mat_redis_van_tra_none_de_noi_lai():
+    """Đối chứng: SUBSCRIBE ném ``ConnectionError`` của Redis ⇒ ``None`` (ở chế độ hạ cấp, thử lại sau)."""
+    r = _RedisGia(song=False)
+    with patch.object(sm, "redis_client", r), patch.object(sm, "_worker_id", None):
+        assert await sm._handshake(first=False) is None
+
+
+@pytest.mark.asyncio
+async def test_t2_consumer_loi_lap_trinh_thi_no_ra_khong_ha_cap():
+    """``_consume_until_lost``: consumer chết vì ``AttributeError`` ⇒ nổi lên (không đổi thành lý do hạ cấp / nối lại)."""
+
+    async def _consumer_hong(pubsub):
+        raise AttributeError("lỗi lập trình giả")
+
+    with patch.object(sm, "consume_force_disconnect", _consumer_hong):
+        with pytest.raises(AttributeError):
+            await sm._consume_until_lost(MagicMock())

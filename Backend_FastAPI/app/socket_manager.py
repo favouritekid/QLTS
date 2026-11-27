@@ -19,6 +19,7 @@ from . import models, security
 from .core.constants import UserRole
 from .config import settings
 from .database import (
+    REDIS_UNAVAILABLE_EXCEPTIONS,
     AsyncSessionLocal,
     RedisUnavailableError,
     redis_client,
@@ -1254,6 +1255,10 @@ def _heartbeat_thread_run(worker_id, stop_event):
             started = time.monotonic()
             try:
                 client.set(_WORKER_HB_PREFIX + worker_id, "1", ex=_WORKER_HB_TTL)
+                # R19 (Codex T1, lớp b): heartbeat FIRST, then membership — every refresh re-adds this worker to the ACK set,
+                # so a worker wrongly pruned (a prune that raced its re-registration) heals within one interval. Only while
+                # NOT paused (degraded ⇒ no socket ⇒ it must not become "required" again until the handshake re-registers it).
+                client.sadd(_WORKERS_SET, worker_id)
                 fails = 0
                 last_ok = started
             except Exception as e:
@@ -1347,21 +1352,45 @@ def stop_heartbeat_thread():
         _hb_thread.join(timeout=5)
 
 
+#: R19 (Codex T1, lớp a): prune ATOMICALLY — SREM a candidate ONLY if its heartbeat key is STILL absent when the script runs.
+#: Before, the publisher read "heartbeat missing", the worker re-registered (SET heartbeat → SADD → open the gate), and the
+#: publisher then SREM-ed it on the stale read: a live, socket-holding worker vanished from the ACK set and the other workers'
+#: ACKs reported a cut as done. A script runs atomically on the Redis server, so a re-registration either lands BEFORE it
+#: (heartbeat present ⇒ kept) or AFTER it (its SADD re-adds the worker). KEYS[1] = the worker set; ARGV[1] = heartbeat key
+#: prefix; ARGV[2..] = candidates. Returns the ids actually removed.
+_PRUNE_DEAD_WORKERS_LUA = """
+local removed = {}
+for i = 2, #ARGV do
+    local wid = ARGV[i]
+    if redis.call('EXISTS', ARGV[1] .. wid) == 0 then
+        redis.call('SREM', KEYS[1], wid)
+        removed[#removed + 1] = wid
+    end
+end
+return removed
+"""
+
+
 async def _required_workers():
     """Workers that MUST ACK a force-disconnect: every registered worker whose
     heartbeat key still EXISTS. Entries whose key is gone (past the TTL grace)
-    are pruned — a worker that stopped refreshing self-terminated (os._exit), so
-    its process is gone and sockets closed. We do NOT prune a worker that merely
-    fails to ACK while its heartbeat is live: that path stays fail-closed."""
+    are pruned — a worker that stopped refreshing self-terminated (os._exit) or
+    degraded (E2: every local socket cut), so it holds no socket. We do NOT prune
+    a worker that merely fails to ACK while its heartbeat is live: that path stays
+    fail-closed. R19: the prune re-checks the heartbeat atomically
+    (:data:`_PRUNE_DEAD_WORKERS_LUA`) — a candidate that re-registered after our
+    read is NOT removed. It is not required for THIS command either way (it was
+    dead at our snapshot; a worker that registers after the snapshot holds no
+    socket predating the command — the startup rule)."""
     members = await redis_client.smembers(_WORKERS_SET)  # decode_responses → str
     required, dead = set(), set()
     for wid in members:
         if await redis_client.exists(_WORKER_HB_PREFIX + wid):
             required.add(wid)
         else:
-            dead.add(wid)  # heartbeat gone past grace → process exited
+            dead.add(wid)  # heartbeat gone past grace → no socket on that worker
     if dead:
-        await redis_client.srem(_WORKERS_SET, *dead)
+        await redis_client.eval(_PRUNE_DEAD_WORKERS_LUA, 1, _WORKERS_SET, _WORKER_HB_PREFIX, *sorted(dead))
     return required
 
 
@@ -1595,6 +1624,15 @@ async def _close_pubsub_quietly(pubsub) -> None:
         pass
 
 
+#: R22 (Codex T2): the ONLY failures the enforcement supervisor treats as "Redis lost" (⇒ stay degraded / reconnect): redis-py
+#: connection / timeout errors and an OPEN breaker (``app.database.REDIS_UNAVAILABLE_EXCEPTIONS``), ``RedisUnavailableError``,
+#: the builtin ``TimeoutError`` raised by :func:`_within` for a Redis that never answers, and the builtin ``ConnectionError``
+#: family (reset / refused at the socket). ANYTHING else (``TypeError``, ``AttributeError``…) is a programming error: it
+#: propagates, the supervisor task dies and its done-callback exits the worker (``os._exit`` — the pre-E2 fail-closed design),
+#: instead of looping degrade / recover around a bug.
+_REDIS_LOSS_EXCEPTIONS = (*REDIS_UNAVAILABLE_EXCEPTIONS, RedisUnavailableError, TimeoutError, ConnectionError)
+
+
 async def _handshake(*, first: bool):
     """SUBSCRIBE → register → open the gate, each step bounded. Returns the listening pubsub, or ``None`` when Redis
     did not answer (nothing opened). ``first``: the startup handshake uses ``register_socket_worker`` (fresh id, as
@@ -1609,7 +1647,7 @@ async def _handshake(*, first: bool):
                 await _within(register_socket_worker(), _RESUBSCRIBE_TIMEOUT)
             else:
                 started = await _within(_register_current_worker(), _RESUBSCRIBE_TIMEOUT)
-        except Exception as exc:
+        except _REDIS_LOSS_EXCEPTIONS as exc:
             log.warning(
                 "Force-disconnect subscribe/register failed — Socket.IO stays refused on this worker",
                 worker_id=_worker_id,
@@ -1647,6 +1685,10 @@ async def _consume_until_lost(pubsub) -> str:
         if consume.cancelled():
             return "subscriber_cancelled"
         exc = consume.exception()
+        if exc is not None and not isinstance(exc, _REDIS_LOSS_EXCEPTIONS):
+            # R22 (Codex T2): a programming error in the consumer is NOT "Redis lost" — re-raise so the supervisor dies and
+            # the worker exits (fail-closed), instead of degrading and re-subscribing around the bug forever.
+            raise exc
         return "subscriber_ended:" + (type(exc).__name__ if exc else "returned")
     return "requested:" + str(gate.degrade_reason)
 
