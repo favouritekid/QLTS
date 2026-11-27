@@ -1282,3 +1282,145 @@ async def test_r25_dang_ky_email_trung_khac_hoa_thuong_bi_409_cau_chung(client: 
     assert r.json()["detail"] == "Username or email already registered"
     async with AsyncSessionLocal() as s:
         assert (await s.execute(select(User.id).where(User.username == "r25_dang_ky_trung"))).first() is None
+
+
+# ═══════════════════════ R31 (Codex W5, owner 27-11) — hai giao dịch cùng email (chỉ khác hoa thường) chạy LẦN LƯỢT ═══════════════════════
+async def _phien_bi_chan_boi(pid_giu: int, viec, giay: float = 15.0) -> bool:
+    """Hỏi CSDL từ phiên RIÊNG: có phiên nào đang chờ khoá do ``pid_giu`` giữ không (việc đã xong ⇒ False ngay)."""
+    import asyncio
+
+    from sqlalchemy import text
+
+    for _ in range(int(giay / 0.05)):
+        await asyncio.sleep(0.05)
+        if viec.done():
+            return False
+        async with AsyncSessionLocal() as s:
+            n = (
+                await s.execute(
+                    text("SELECT count(*) FROM pg_stat_activity WHERE pid <> :p AND :p = ANY(pg_blocking_pids(pid))"),
+                    {"p": pid_giu},
+                )
+            ).scalar_one()
+        if n:
+            return True
+    return False
+
+
+@pytest.mark.asyncio
+async def test_r31_hai_giao_dich_tao_email_chi_khac_hoa_thuong_nguoi_sau_cho_roi_409(
+    client: AsyncClient, admin_token_headers: dict
+):
+    """Phiên A đi ĐÚNG cổng kiểm trùng (``email_in_use_by_other`` — lấy khoá email) rồi ghi ``Alice.R31@…``, CHƯA commit. Quản trị
+    tạo ``alice.r31@…`` (khác hoa thường) phải CHỜ A (hỏi ``pg_blocking_pids`` từ phiên khác); A commit ⇒ lần tạo thấy dòng của A
+    ⇒ 409 câu 3.2, chỉ còn MỘT tài khoản. Không khoá: lần tạo đọc "chưa ai dùng" (A chưa commit) rồi ghi — chỉ mục ``ix_user_email``
+    phân biệt hoa thường không chặn ⇒ 201, hai tài khoản một hộp thư."""
+    import asyncio
+
+    from sqlalchemy import func, text
+
+    from app.repositories.user_repository import UserRepository
+
+    a = AsyncSessionLocal()
+    viec = None
+    try:
+        pa = (await a.execute(text("SELECT pg_backend_pid()"))).scalar_one()
+        assert await UserRepository(a).email_in_use_by_other("Alice.R31@example.com", exclude_user_id=None) is False
+        a.add(
+            User(
+                username="r31_nguoi_truoc",
+                email="Alice.R31@example.com",
+                password_hash="x",
+                role="user",
+                full_name="R31 Nguoi Truoc",
+            )
+        )
+        await a.flush()
+        viec = asyncio.ensure_future(
+            client.post(
+                AdminURLs.USERS,
+                data={
+                    "username": "r31_nguoi_sau",
+                    "email": "alice.r31@example.com",
+                    "password": TestUsers.DEFAULT["password"],
+                    "full_name": "R31 Nguoi Sau",
+                },
+                headers=admin_token_headers,
+            )
+        )
+        assert await _phien_bi_chan_boi(pa, viec), "lần tạo KHÔNG chờ giao dịch đang giữ cùng email"
+        await a.commit()
+    except BaseException:
+        await a.rollback()
+        if viec is not None:
+            viec.cancel()
+        raise
+    finally:
+        await a.close()
+    r = await asyncio.wait_for(viec, 20)
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"] == CAU_EMAIL_TRUNG
+    async with AsyncSessionLocal() as s:
+        so = (
+            await s.execute(select(func.count()).select_from(User).where(func.lower(User.email) == "alice.r31@example.com"))
+        ).scalar_one()
+    assert so == 1, so
+
+
+# ═══════════════════════ R32 (Codex W5 phụ) — MỘT quy tắc hoa thường cho "không đổi" (Python) và "trùng" (SQL) ═══════════════════════
+def test_r32_khoa_email_chi_ha_chu_ascii():
+    """Quy tắc chọn (``app/utils/email_case.py``): CHỈ ``A–Z`` hạ thành ``a–z``; ``ß`` / ``É`` giữ nguyên (``casefold`` cũ biến
+    ``ß`` thành ``ss``; ``lower()`` của PostgreSQL tuỳ locale)."""
+    from app.utils.email_case import fold_email_case
+
+    assert fold_email_case("Straße.ÉLAN@Example.COM") == "straße.Élan@example.com"
+    assert fold_email_case("ALICE@X.VN") == "alice@x.vn"
+
+
+def test_r32_khong_doi_cung_quy_tac_voi_kiem_trung():
+    """``STRASSE@`` so với ``straße@`` là ĐỔI (trước: ``casefold`` bảo "không đổi" — trong khi câu kiểm trùng SQL không coi hai địa
+    chỉ là trùng); ``ALICE@`` so với ``alice@`` vẫn "không đổi"."""
+    from app.utils.email_change import email_unchanged
+
+    assert email_unchanged("STRASSE@example.com", "straße@example.com") is False
+    assert email_unchanged("  ALICE@Example.com ", "alice@example.com") is True
+
+
+@pytest.mark.asyncio
+async def test_r32_tao_tai_khoan_chu_khac_hoa_thuong_ngoai_ascii_khong_bi_coi_la_trung(
+    client: AsyncClient, admin_token_headers: dict
+):
+    """Vế SQL theo CÙNG quy tắc: có sẵn ``élan.r32@…`` ⇒ tạo ``ÉLAN.R32@…`` KHÔNG bị 409 (``lower()`` của PostgreSQL trên CSDL
+    UTF-8 hạ ``É`` ⇒ sẽ báo trùng — khác nhánh "không đổi" của Python)."""
+    async with AsyncSessionLocal() as s:
+        async with s.begin():
+            s.add(User(username="r32_elan", email="élan.r32@example.com", password_hash="x", role="user", full_name="R32"))
+    r = await client.post(
+        AdminURLs.USERS,
+        data={
+            "username": "r32_elan_hoa",
+            "email": "ÉLAN.R32@example.com",
+            "password": TestUsers.DEFAULT["password"],
+            "full_name": "R32 Elan Hoa",
+        },
+        headers=admin_token_headers,
+    )
+    assert r.status_code in (200, 201), r.text
+
+
+@pytest.mark.asyncio
+async def test_r32_doi_email_strasse_sang_hoa_la_doi_that(
+    client: AsyncClient, admin_token_headers: dict, regular_user_in_db: dict
+):
+    """Màn Quản trị: tài khoản mang ``straße.r32b@…``; đổi sang ``STRASSE.R32B@…`` ⇒ được GHI (đổi thật) — trước đây ``casefold``
+    coi là "không đổi" và bỏ qua lặng lẽ."""
+    from sqlalchemy import text
+
+    uid = regular_user_in_db["id"]
+    async with AsyncSessionLocal() as s:
+        async with s.begin():
+            await s.execute(text('UPDATE "user" SET email = :e WHERE id = :i'), {"e": "straße.r32b@example.com", "i": uid})
+    r = await client.put(AdminURLs.USER_DETAIL(uid), data={"email": "STRASSE.R32B@example.com"}, headers=admin_token_headers)
+    assert r.status_code == 200, r.text
+    async with AsyncSessionLocal() as s:
+        assert (await s.get(User, uid)).email == "STRASSE.R32B@example.com"

@@ -22,10 +22,13 @@ _EMAIL_ADAPTER = TypeAdapter(EmailStr)
 
 
 def email_unchanged(new_email: str, stored_email: Optional[str]) -> bool:
-    """Email gửi lên có phải CHÍNH email đang lưu không (bỏ khoảng trắng, không phân biệt hoa thường)."""
+    """Email gửi lên có phải CHÍNH email đang lưu không (bỏ khoảng trắng; hoa thường theo ``email_case.fold_email_case`` — CÙNG
+    quy tắc với câu kiểm trùng SQL, R32 / W5 phụ; trước đây ``casefold`` coi ``STRASSE@`` là "không đổi" so với ``straße@``)."""
+    from app.utils.email_case import fold_email_case
+
     if stored_email is None:
         return False
-    return new_email.strip().casefold() == stored_email.strip().casefold()
+    return fold_email_case(new_email.strip()) == fold_email_case(stored_email.strip())
 
 
 async def resolve_email_change(

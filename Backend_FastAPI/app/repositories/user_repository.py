@@ -363,14 +363,30 @@ class UserRepository(BaseRepository[models.User]):
         return result.scalars().first()
 
     async def email_in_use_by_other(self, email: str, *, exclude_user_id: Optional[int]) -> bool:
-        """R22 (Codex T8): có tài khoản KHÁC đang dùng email này không — KHÔNG phân biệt hoa thường (``lower()`` ở CẢ HAI vế, trong
-        CSDL ⇒ một quy tắc), khớp quy tắc "email không đổi" của ``app/utils/email_change.py``. Không đổi dữ liệu đã lưu.
+        """R22 (Codex T8): có tài khoản KHÁC đang dùng email này không — KHÔNG phân biệt hoa thường theo MỘT quy tắc với nhánh
+        "email không đổi" (R32 / W5 phụ: chỉ chữ ASCII, ``app/utils/email_case.py`` — Python ``fold_email_case`` cho vế tham số, SQL
+        ``translate`` cùng bảng chữ cho cột). Không đổi dữ liệu đã lưu.
+
+        R31 (Codex W5, owner 27-11): hàm này là cổng của MỌI đường TẠO / ĐỔI email tài khoản (``user_service.assert_email_free``,
+        đăng ký công khai) nên nó LẤY KHOÁ trước khi đọc: ``pg_advisory_xact_lock(USER_EMAIL_NS, hashtext(khoá email))`` — khoá
+        GIAO DỊCH, giữ tới commit / rollback của người gọi (router commit SAU khi ghi tài khoản). Không khoá thì hai giao dịch
+        ``Alice@`` / ``alice@`` cùng đọc "chưa ai dùng" rồi cùng ghi (chỉ mục ``ix_user_email`` phân biệt hoa thường không chặn).
+        Có khoá: người sau CHỜ người trước commit, rồi câu đọc (READ COMMITTED — ảnh chụp mới của câu) thấy dòng vừa ghi ⇒ True.
+        Gọi lại trong cùng giao dịch (router rồi ``update_user``) chỉ chồng khoá đã giữ. Chỉ gọi trên đường GHI.
 
         Ràng buộc CSDL ``ix_user_email`` là UNIQUE trên giá trị THÔ (phân biệt hoa thường) ⇒ hai tài khoản chỉ khác hoa thường CÓ
         THỂ đã tồn tại từ trước; khi ấy hàm trả True cho người thứ ba, và cho từng người trong hai khi họ đổi sang email của nhau
         (``exclude_user_id`` chỉ loại CHÍNH người đang sửa). CỐ Ý không đổi ``get_by_email`` (đăng nhập / quên mật khẩu): ở đó một
         tra cứu không phân biệt hoa thường có thể chọn nhầm một trong hai tài khoản trùng."""
-        q = select(models.User.id).where(func.lower(models.User.email) == func.lower(email))
+        from app.core.advisory_lock_keys import USER_EMAIL_NS
+        from app.utils.email_case import ASCII_LOWER, ASCII_UPPER, fold_email_case
+
+        key = fold_email_case(email)
+        await self.db.execute(
+            text("SELECT pg_advisory_xact_lock(CAST(:ns AS integer), hashtext(CAST(:k AS text)))"),
+            {"ns": USER_EMAIL_NS, "k": key},
+        )
+        q = select(models.User.id).where(func.translate(models.User.email, ASCII_UPPER, ASCII_LOWER) == key)
         if exclude_user_id is not None:
             q = q.where(models.User.id != exclude_user_id)
         return (await self.db.execute(q.limit(1))).first() is not None
