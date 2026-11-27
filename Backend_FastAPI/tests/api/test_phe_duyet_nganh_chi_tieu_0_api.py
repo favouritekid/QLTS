@@ -776,3 +776,101 @@ async def test_t7_lo_phan_cong_khong_khoa_lead_cua_ho_so_khong_duoc_xem(client, 
     }, r.text
     assert _cau_khoa_ho_so(cau, thay), "phép đo rỗng: lead của hồ sơ ĐƯỢC xem phải bị khoá"
     assert _cau_khoa_ho_so(cau, an) == [] and _cau_khoa_ho_so(cau, khong_co) == [], _cau_khoa_ho_so(cau, an)
+
+
+
+# ═══════════ R32 / W4 (Codex 27-11) — lô đọc LẠI vai / đơn vị người gọi DƯỚI khoá, không tin bản nạp từ đầu yêu cầu ═══════════
+from sqlalchemy import text as _text
+
+
+async def _doi_nguoi_da_commit(user_id: int, **cot) -> None:
+    """Đổi dòng ``user`` ở phiên RIÊNG, COMMIT ngay (``lock_timeout`` để không treo nếu dòng đang bị giữ)."""
+    from app.database import engine as _eng
+
+    async with _eng.begin() as c:
+        await c.execute(_text("SET LOCAL lock_timeout = '5s'"))
+        for ten, gia_tri in cot.items():
+            assert ten in ("role", "unit_id"), ten
+            await c.execute(_text(f'UPDATE "user" SET {ten} = :v WHERE id = :i'), {"v": gia_tri, "i": user_id})
+
+
+def _xen_sau_loc(monkeypatch, pid: int, user_id: int, **cot):
+    """Sau lần lọc quyền TRƯỚC khoá (``_visible_profile_ids_for_bulk`` — vẫn dùng bản nạp từ đầu yêu cầu, hồ sơ ``pid`` lọt qua),
+    TRƯỚC khoá dòng và lần kiểm quyền từng mục: đổi vai / đơn vị người gọi ở phiên khác (đã commit)."""
+    goc = asv._visible_profile_ids_for_bulk
+
+    async def _xen(db, profile_ids, actor):
+        kq = await goc(db, profile_ids, actor)
+        assert pid in kq, "tiền đề: hồ sơ lọt qua lần lọc trước khoá"
+        if cot:
+            await _doi_nguoi_da_commit(user_id, **cot)
+        return kq
+
+    monkeypatch.setattr(asv, "_visible_profile_ids_for_bulk", _xen)
+
+
+async def _lo_mot_ho_so(client, h, duong: str, pid: int):
+    if duong == "assign":
+        can_bo_id = int(await qd._q1('SELECT id FROM "user" WHERE username = :u', u="gia_e2_can_bo"))
+        return await client.post(A + "/bulk/assign", json={"profile_ids": [pid], "officer_id": can_bo_id}, headers=h)
+    muc = [{"profile_id": pid, "version": (await _ban(pid))[1]}]
+    if duong == "reject":
+        return await client.post(A + "/bulk/reject", json={"items": muc, "reason": "GIA lý do từ chối kiểm W4"}, headers=h)
+    return await client.post(A + "/bulk/approve", json={"items": muc}, headers=h)
+
+
+async def _dung_cho_w4(hs, tk):
+    ql = await tk("ql_u1")
+    await tk("can_bo")  # cán bộ u1 — người nhận ở lô phân công
+    await _dam_bao_sts09()
+    pid = hs[SACH[2]][1]
+    await _nop(pid)
+    ql_id = int(await qd._q1('SELECT id FROM "user" WHERE username = :u', u="gia_e2_ql_u1"))
+    return ql, pid, ql_id
+
+
+async def _dau_vet(pid: int):
+    return await qd._q(
+        "SELECT p.status, p.version, p.updated_at, l.assigned_officer_id FROM admission_profile p "
+        "JOIN lead l ON l.id = p.lead_id WHERE p.id = :p",
+        p=pid,
+    )
+
+
+@pytest.mark.parametrize("duong", ["approve", "reject", "assign"])
+async def test_w4_lo_ha_vai_giua_dau_yeu_cau_va_khoa_thi_tu_choi_theo_vai_moi(client, hs, tk, monkeypatch, duong):  # noqa: F811
+    """Quản lý u1 bị hạ xuống Cán bộ (commit ở phiên khác) SAU lần lọc trước khoá, TRƯỚC lần kiểm quyền từng mục ⇒ mục bị từ chối
+    như hồ sơ không được xem ("Không tìm thấy hồ sơ"), hồ sơ / lead không đổi. Tin bản nạp từ đầu yêu cầu thì vẫn là Quản lý."""
+    ql, pid, ql_id = await _dung_cho_w4(hs, tk)
+    truoc = await _dau_vet(pid)
+    _xen_sau_loc(monkeypatch, pid, ql_id, role="officer")
+    r = await _lo_mot_ho_so(client, ql, duong, pid)
+    assert r.status_code == 200, r.text
+    assert {m["profile_id"]: m["reason"] for m in r.json()["failed_items"]} == {pid: CAU_KHONG_TIM_THAY}, r.text
+    assert r.json()["success_count"] == 0, r.text
+    assert await _dau_vet(pid) == truoc
+
+
+async def test_w4_lo_phe_duyet_doi_don_vi_giua_chung_thi_ap_don_vi_moi(client, hs, tk, monkeypatch):  # noqa: F811
+    """Quản lý u1 chuyển sang đơn vị u2 (commit ở phiên khác) giữa lần lọc và khoá ⇒ hồ sơ của u1 bị từ chối theo đơn vị MỚI."""
+    ql, pid, ql_id = await _dung_cho_w4(hs, tk)
+    truoc = await _dau_vet(pid)
+    _xen_sau_loc(monkeypatch, pid, ql_id, unit_id=hs["_danh_muc"]["u2"])
+    r = await _lo_mot_ho_so(client, ql, "approve", pid)
+    assert r.status_code == 200, r.text
+    assert {m["profile_id"]: m["reason"] for m in r.json()["failed_items"]} == {pid: CAU_KHONG_TIM_THAY}, r.text
+    assert await _dau_vet(pid) == truoc
+
+
+@pytest.mark.parametrize("duong", ["approve", "reject", "assign"])
+async def test_w4_doi_chung_vai_khong_doi_thi_muc_khong_bi_coi_la_khong_thay(client, hs, tk, monkeypatch, duong):  # noqa: F811
+    """Đối chứng: cùng dựng, KHÔNG đổi gì ⇒ mục không bị "Không tìm thấy hồ sơ" (từ chối / phân công thành công; phê duyệt có thể
+    dừng ở cổng KHÁC của lô — không phải cổng quyền)."""
+    ql, pid, ql_id = await _dung_cho_w4(hs, tk)
+    _xen_sau_loc(monkeypatch, pid, ql_id)
+    r = await _lo_mot_ho_so(client, ql, duong, pid)
+    assert r.status_code == 200, r.text
+    ly_do = {m["profile_id"]: m["reason"] for m in r.json()["failed_items"]}
+    assert ly_do.get(pid) != CAU_KHONG_TIM_THAY, r.text
+    if duong != "approve":
+        assert r.json()["success_count"] == 1, r.text

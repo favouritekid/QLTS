@@ -655,6 +655,33 @@ async def _visible_profile_ids_for_bulk(
     return visible
 
 
+#: R32 / W4 — vai được chạy ba lô Phê duyệt / Từ chối / Phân công (cổng đầu hàm của từng lô dùng CÙNG tập này).
+_BULK_ACTOR_ROLES = (UserRole.ADMIN, UserRole.MANAGER)
+
+
+async def _bulk_actor_scope_under_lock(db: AsyncSession, actor: models.User):
+    """R32 / W4 (Codex 27-11): vai / đơn vị của người chạy lô đọc LẠI trong giao dịch, DƯỚI khoá — thay cho đối tượng ``actor`` nạp
+    từ đầu yêu cầu (deps). MỘT helper cho ba lô; gọi SAU khi đã khoá dòng hồ sơ / lead, TRƯỚC lần kiểm quyền từng mục.
+
+    Khoá = ``document_bulk_repository.lock_user_role_share`` (dòng ``user`` ``FOR SHARE`` — MỘT hàm của mọi đường "quyết định GHI theo
+    VAI hiện hành"): đổi vai / đổi đơn vị / khoá tài khoản (``FOR NO KEY UPDATE`` trên dòng ấy) phải CHỜ lô commit, còn lần đổi đã
+    commit trước đó thì lần đọc này thấy ⇒ quyền MỚI áp cho mọi mục còn lại. ``user.role`` / ``user.unit_id`` là cột đệm đổi CÙNG
+    giao dịch với bảng phân công (``user_service.update_user`` bước 5) ⇒ đọc dòng người là đủ.
+
+    Trả bản xem ``(id, role, unit_id)`` cho ``_check_idor_access``. Mất quyền (dòng không còn, tài khoản không ``active``, vai không
+    còn trong :data:`_BULK_ACTOR_ROLES`) ⇒ ``role=None, unit_id=None`` ⇒ MỌI mục còn lại bị từ chối như hồ sơ không được xem
+    (``BULK_PROFILE_NOT_FOUND``) — không lộ gì, không ghi gì. Lô Từ chối / Phân công khoá từng mục trong SAVEPOINT riêng (lùi
+    savepoint thì PostgreSQL nhả cả khoá lấy trong nó) ⇒ gọi lại MỖI mục, ngay sau khoá của mục ấy."""
+    from types import SimpleNamespace
+
+    from ..repositories import document_bulk_repository as bulk_repo
+
+    row = await bulk_repo.lock_user_role_share(db, actor.id)
+    if row is None or row.status != "active" or row.role not in _BULK_ACTOR_ROLES:
+        return SimpleNamespace(id=actor.id, role=None, unit_id=None)
+    return SimpleNamespace(id=int(row.id), role=row.role, unit_id=row.unit_id)
+
+
 # =========================================================================
 # ADM-026: Quota enforcement helpers
 # =========================================================================
@@ -14668,6 +14695,8 @@ async def bulk_approve(
         if db_error_codes(e)[0] == _qos.SQLSTATE_DEADLOCK:
             raise ConflictError(_qos.CONFLICT_MESSAGE) from None
         raise
+    # R32 / W4: hồ sơ của lô đã khoá ⇒ đọc lại vai / đơn vị người duyệt dưới khoá (giữ tới commit — ngoài mọi savepoint mục).
+    approver_scope = await _bulk_actor_scope_under_lock(db, approver)
 
     for item in items:
         profile_id = item["profile_id"]
@@ -14699,8 +14728,8 @@ async def bulk_approve(
                     errors[profile_id] = BULK_PROFILE_NOT_FOUND
                     continue
 
-                # IDOR check
-                _check_idor_access(profile, approver)
+                # IDOR check — R32 / W4: vai / đơn vị đọc DƯỚI khoá, không phải bản nạp từ đầu yêu cầu.
+                _check_idor_access(profile, approver_scope)
 
                 # State machine validation
                 try:
@@ -15024,8 +15053,8 @@ async def bulk_reject(
                     errors[profile_id] = BULK_PROFILE_NOT_FOUND
                     continue
 
-                # IDOR check
-                _check_idor_access(profile, rejector)
+                # IDOR check — R32 / W4: vai / đơn vị đọc lại DƯỚI khoá, ngay sau khoá hồ sơ của mục (trong savepoint mục).
+                _check_idor_access(profile, await _bulk_actor_scope_under_lock(db, rejector))
 
                 # State machine validation
                 try:
@@ -15331,7 +15360,11 @@ async def bulk_assign(
             profile.lead = lead_locked
 
             # IDOR check for non-admin (return "not found" to prevent enumeration)
-            if assigner.role != UserRole.ADMIN and profile.lead.unit_id != assigner.unit_id:
+            # R32 / W4: vai / đơn vị người phân công đọc lại DƯỚI khoá (sau khoá lead của mục); mất quyền ⇒ ``role`` None ⇒ từ chối.
+            assigner_scope = await _bulk_actor_scope_under_lock(db, assigner)
+            if assigner_scope.role is None or (
+                assigner_scope.role != UserRole.ADMIN and profile.lead.unit_id != assigner_scope.unit_id
+            ):
                 failed_ids.append(profile_id)
                 errors[profile_id] = BULK_PROFILE_NOT_FOUND
                 continue

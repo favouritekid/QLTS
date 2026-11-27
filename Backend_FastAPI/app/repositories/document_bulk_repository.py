@@ -589,6 +589,8 @@ async def lock_user_role_share(db: AsyncSession, user_id: int) -> Optional[Any]:
       quyền mới chèn ⇒ không vòng chờ với đổi vai / khoá (người ``FOR NO KEY UPDATE`` → quyền ``FOR UPDATE``).
     - GĐ2-C C1: cổng Thư ký Hội đồng (``review_secretary_service.require_secretary_access``) đọc vai / trạng thái CHÍNH người
       gọi dưới khoá (Admin luôn là Thư ký — owner 22-11), rồi mới tới dòng quyền ``FOR SHARE`` (người → quyền).
+    - R32 / W4 (Codex 27-11): ba lô hồ sơ Phê duyệt / Từ chối / Phân công (``admission_service._bulk_actor_scope_under_lock``)
+      đọc vai / đơn vị người chạy lô SAU khoá dòng hồ sơ / lead, trước lần kiểm quyền từng mục (hồ sơ → người).
 
     Không xung đột với ``FOR SHARE`` / ``FOR KEY SHARE`` khác (§5.4, khoá khoá-ngoại khi ghi ``finalized_by_user_id``).
     Trả hàng ``(id, status, role, unit_id)`` đọc DƯỚI khoá; ``None`` = dòng không còn (đã xoá). Chỉ chọn CỘT, không nạp
