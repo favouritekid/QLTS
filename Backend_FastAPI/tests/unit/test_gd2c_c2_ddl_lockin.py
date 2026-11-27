@@ -604,6 +604,7 @@ class _PhienChiBienDich:
 _HAM_DOC = {
     "lock_profile": (7,),
     "latest_done_evaluate_run_id": (1,),
+    "run_rule_version": (1,),
     "get_row": (3, 7),
     "effective_selection": (1, 7),
     "list_effective_selections": (1,),
@@ -638,6 +639,16 @@ def test_moi_ham_cua_repository_lua_chon_co_ca_bien_dich():
 async def test_cau_doc_cua_repository_lua_chon_bien_dich_duoc(ten):
     """Câu của hàm đọc biên dịch được (ORM xác định được vế trái của mọi JOIN) — không cần CSDL."""
     assert (await _sql_cua(ten)).startswith("SELECT ")
+
+
+async def test_cau_doc_nhan_luat_cua_luot_chi_doc_mot_cot_theo_id():
+    """R20 (Codex S1): ``run_rule_version`` đọc ĐÚNG cột ``rule_version`` của MỘT lượt theo khoá chính — không khoá dòng (cổng ghi
+    lựa chọn chỉ cần nhãn luật, khoá hồ sơ đã có ở ``lock_profile``)."""
+    sql = await _sql_cua("run_rule_version")
+    assert sql.startswith(
+        "SELECT admission_review_run.rule_version FROM admission_review_run WHERE admission_review_run.id = "
+    ), sql
+    assert "FOR UPDATE" not in sql and "FOR SHARE" not in sql, sql
 
 
 @pytest.mark.parametrize("ten", ["list_effective_selections", "selection_history"])
