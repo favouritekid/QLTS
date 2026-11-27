@@ -94,7 +94,7 @@ def test_heartbeat_three_failures_exits_worker():
     """3 consecutive refresh failures must call ``os._exit(1)`` (so the process
     dies and its sockets close BEFORE the 30s TTL lets it be pruned)."""
     client = MagicMock()
-    client.set.side_effect = Exception("blackhole")
+    client.set.side_effect = redis_exc.TimeoutError("blackhole")
     stop = MagicMock()
     stop.is_set.return_value = False
     stop.wait.return_value = None
@@ -111,7 +111,7 @@ def test_heartbeat_three_failures_exits_worker():
 def test_heartbeat_transient_failure_does_not_exit():
     """A single transient failure (then success) must NOT kill the worker."""
     client = MagicMock()
-    client.set.side_effect = [Exception("blip"), True]
+    client.set.side_effect = [redis_exc.ConnectionError("blip"), True]
     stop = MagicMock()
     stop.is_set.side_effect = [False, False, True]
     stop.wait.return_value = None
@@ -600,7 +600,7 @@ async def test_e2_heartbeat_mat_redis_thi_vong_lap_ha_cap_va_khong_thoat(monkeyp
     sm._socket_gate.attach(asyncio.get_running_loop())
     sm._socket_gate.open(time.monotonic())
     client = MagicMock()
-    client.set.side_effect = Exception("blackhole")
+    client.set.side_effect = redis_exc.TimeoutError("blackhole")
     sio_gia = _sio_gia()
     dung = threading.Event()
     with patch.object(sm._redis_sync.Redis, "from_url", return_value=client), \
@@ -628,7 +628,7 @@ def test_e2_heartbeat_vong_lap_khong_xac_nhan_kip_thi_van_thoat(monkeypatch):
         sm._socket_gate.attach(vong_ket)
         sm._socket_gate.open(time.monotonic())
         client = MagicMock()
-        client.set.side_effect = Exception("blackhole")
+        client.set.side_effect = redis_exc.TimeoutError("blackhole")
         dung = MagicMock()
         dung.is_set.return_value = False
         dung.wait.return_value = None
@@ -812,7 +812,7 @@ def test_g5_heartbeat_khong_quyet_tren_last_ok_cua_epoch_cu():
             sm._socket_gate.close()
             dong_ho[0] += 20.0
             sm._socket_gate.open(dong_ho[0])
-            raise Exception("blackhole")
+            raise redis_exc.TimeoutError("blackhole")
         return True
 
     client.set.side_effect = _set
@@ -924,3 +924,150 @@ async def test_t2_consumer_loi_lap_trinh_thi_no_ra_khong_ha_cap():
     with patch.object(sm, "consume_force_disconnect", _consumer_hong):
         with pytest.raises(AttributeError):
             await sm._consume_until_lost(MagicMock())
+
+
+# --------------------------------------------------------------------------- #
+# R32 / W1 (Codex 27-11) — chốt lại cổng NGAY TRƯỚC SADD
+# --------------------------------------------------------------------------- #
+def _dung_sau(n):
+    dung = MagicMock()
+    dung.is_set.side_effect = [False] * n + [True]
+    dung.wait.return_value = None
+    return dung
+
+
+def test_w1_cong_dong_trong_luc_set_thi_khong_ghi_lai_ten_vao_tap_ack():
+    """Luồng đọc "chưa tạm dừng" ở đầu vòng; trong lúc lệnh SET đang chạy, vòng lặp hạ cấp ĐÓNG cổng (worker không còn socket). Lệnh
+    SADD sau đó KHÔNG được chạy — chạy thì worker đang hạ cấp lại thành "bắt buộc ACK" thêm một TTL."""
+    client = MagicMock()
+
+    def _set(*a, **k):
+        sm._socket_gate.close()  # hạ cấp chen giữa lần đọc trạng thái và SADD
+        return True
+
+    client.set.side_effect = _set
+    with patch.object(sm._redis_sync.Redis, "from_url", return_value=client), \
+            patch.object(sm.os, "_exit", side_effect=SystemExit) as thoat:
+        sm._heartbeat_thread_run("w1", _dung_sau(1))
+    thoat.assert_not_called()
+    assert client.set.call_count == 1, "phép đo rỗng: lệnh SET phải đã chạy"
+    client.sadd.assert_not_called()
+
+
+def test_w1_epoch_moi_trong_luc_set_thi_bo_sadd_luot_ay_roi_lam_moi_binh_thuong():
+    """Đối chứng nửa "epoch": cổng đóng rồi MỞ LẠI (nối lại xong) trong lúc SET ⇒ lượt ấy bỏ SADD (đầu vòng đồng bộ epoch mới
+    trước); lượt sau SET → SADD như thường (lớp tự lành R19 không mất)."""
+    client = MagicMock()
+
+    def _set(*a, **k):
+        if client.set.call_count == 1:
+            sm._socket_gate.close()
+            sm._socket_gate.open(time.monotonic())
+        return True
+
+    client.set.side_effect = _set
+    with patch.object(sm._redis_sync.Redis, "from_url", return_value=client):
+        sm._heartbeat_thread_run("w1", _dung_sau(2))
+    assert client.set.call_count == 2
+    assert client.sadd.call_count == 1 and client.sadd.call_args.args == (sm._WORKERS_SET, "w1")
+
+
+# --------------------------------------------------------------------------- #
+# R32 / W2 (Codex 27-11) — chỉ lỗi Redis là "mất Redis"; lỗi khác ⇒ tiến trình thoát (fail-closed)
+# --------------------------------------------------------------------------- #
+def test_w2_heartbeat_loi_lap_trinh_thi_thoat_tien_trinh_ngay():
+    """Lệnh SET ném ``TypeError`` (lỗi mã, không phải Redis) ⇒ ``os._exit(1)`` NGAY ở lần đầu — không đếm như một lần làm mới hỏng
+    (đếm thì luồng chết lặng / bị coi là mất nhịp, khoá heartbeat hết hạn trong khi socket còn sống)."""
+    client = MagicMock()
+    client.set.side_effect = TypeError("lỗi lập trình giả")
+    dung = MagicMock()
+    dung.is_set.return_value = False
+    dung.wait.return_value = None
+    with patch.object(sm._redis_sync.Redis, "from_url", return_value=client), \
+            patch.object(sm.os, "_exit", side_effect=SystemExit) as thoat:
+        with pytest.raises(SystemExit):
+            sm._heartbeat_thread_run("w1", dung)
+    thoat.assert_called_once_with(1)
+    assert client.set.call_count == 1, client.set.call_count
+
+
+def test_w2_heartbeat_connectionerror_builtin_khong_phai_loi_redis():
+    """``ConnectionResetError`` THUẦN (builtin, không phải ``redis.exceptions``) không chứng minh nguồn là Redis ⇒ thoát ngay."""
+    client = MagicMock()
+    client.set.side_effect = ConnectionResetError("không phải redis-py")
+    dung = MagicMock()
+    dung.is_set.return_value = False
+    dung.wait.return_value = None
+    with patch.object(sm._redis_sync.Redis, "from_url", return_value=client), \
+            patch.object(sm.os, "_exit", side_effect=SystemExit) as thoat:
+        with pytest.raises(SystemExit):
+            sm._heartbeat_thread_run("w1", dung)
+    thoat.assert_called_once_with(1)
+    assert client.set.call_count == 1
+
+
+class _PubsubMotLenh:
+    """Pubsub giả: ``listen`` trả các thông điệp cho sẵn rồi kết thúc."""
+
+    def __init__(self, *du_lieu):
+        self.du_lieu = du_lieu
+        self.unsubscribe = AsyncMock()
+        self.aclose = AsyncMock()
+
+    async def listen(self):
+        yield {"type": "subscribe", "data": 1}
+        for d in self.du_lieu:
+            yield {"type": "message", "data": d}
+
+
+@pytest.mark.asyncio
+async def test_w2_lenh_ngat_loi_khong_phai_redis_thi_consumer_no_ra():
+    """Handler từng lệnh ném lỗi KHÔNG phải Redis (``TypeError``) ⇒ consumer kết thúc bằng CHÍNH lỗi ấy (``_consume_until_lost``
+    đẩy lên, supervisor chết, lifespan thoát worker) — không nuốt rồi bỏ ACK như lỗi Redis; lệnh sau KHÔNG được xử lý."""
+    xu_ly = AsyncMock(side_effect=[TypeError("lỗi lập trình giả"), None])
+    with patch.object(sm, "_handle_force_disconnect", xu_ly):
+        with pytest.raises(TypeError):
+            await sm.consume_force_disconnect(_PubsubMotLenh("lenh-1", "lenh-2"))
+    assert xu_ly.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_w2_lenh_ngat_mat_redis_thi_bo_ack_va_tiep_tuc():
+    """Đối chứng: handler mất Redis (``redis.exceptions.ConnectionError``) ⇒ không ACK lệnh ấy, consumer xử lý tiếp lệnh sau."""
+    xu_ly = AsyncMock(side_effect=[redis_exc.ConnectionError("Redis giả: mất kết nối"), None])
+    with patch.object(sm, "_handle_force_disconnect", xu_ly):
+        await sm.consume_force_disconnect(_PubsubMotLenh("lenh-1", "lenh-2"))
+    assert xu_ly.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_w2_bat_tay_connectionerror_builtin_thi_no_ra():
+    """``_handshake``: SUBSCRIBE ném ``ConnectionResetError`` builtin ⇒ nổi lên (không còn được coi là mất Redis)."""
+    r = MagicMock()
+    pubsub = MagicMock()
+    pubsub.subscribe = AsyncMock(side_effect=ConnectionResetError("không phải redis-py"))
+    r.pubsub.return_value = pubsub
+    with patch.object(sm, "redis_client", r), patch.object(sm, "_worker_id", None):
+        with pytest.raises(ConnectionResetError):
+            await sm._handshake(first=False)
+    assert not sm.socket_enforcement_ready()
+
+
+@pytest.mark.asyncio
+async def test_w2_bat_tay_redis_khong_tra_loi_kip_thi_tra_none(monkeypatch):
+    """Đối chứng: SUBSCRIBE treo quá ``_RESUBSCRIBE_TIMEOUT`` ⇒ ``_within`` ném ``RedisCallTimeout`` (thuộc tập mất Redis) ⇒ ``None``
+    (ở chế độ hạ cấp, thử lại sau)."""
+    monkeypatch.setattr(sm, "_RESUBSCRIBE_TIMEOUT", 0.05)
+
+    async def _treo(*a, **k):
+        await asyncio.sleep(10)
+
+    r = MagicMock()
+    pubsub = MagicMock()
+    pubsub.subscribe = _treo
+    r.pubsub.return_value = pubsub
+    with patch.object(sm, "redis_client", r), patch.object(sm, "_worker_id", None):
+        assert await sm._handshake(first=False) is None
+    assert not sm.socket_enforcement_ready()
+    assert issubclass(sm.RedisCallTimeout, TimeoutError)
+    assert TimeoutError not in sm._REDIS_LOSS_EXCEPTIONS and ConnectionError not in sm._REDIS_LOSS_EXCEPTIONS

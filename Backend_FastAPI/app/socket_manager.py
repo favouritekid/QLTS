@@ -1255,13 +1255,20 @@ def _heartbeat_thread_run(worker_id, stop_event):
             started = time.monotonic()
             try:
                 client.set(_WORKER_HB_PREFIX + worker_id, "1", ex=_WORKER_HB_TTL)
+                # R32 / W1 (Codex 27-11): the gate may have closed (degradation) or re-opened (new epoch) WHILE the SET ran —
+                # the ``paused`` read at the top of the loop is stale by now. Re-read it immediately before SADD: degraded ⇒ no
+                # socket ⇒ do NOT re-add this worker to the ACK set (it would be "required" for one more TTL and every
+                # force-disconnect would wait for an ACK it can never send); new epoch ⇒ the top of the loop re-syncs first.
+                paused_now, epoch_now, _ = gate.heartbeat_state()
+                if paused_now or epoch_now != seen_epoch:
+                    continue
                 # R19 (Codex T1, lớp b): heartbeat FIRST, then membership — every refresh re-adds this worker to the ACK set,
                 # so a worker wrongly pruned (a prune that raced its re-registration) heals within one interval. Only while
                 # NOT paused (degraded ⇒ no socket ⇒ it must not become "required" again until the handshake re-registers it).
                 client.sadd(_WORKERS_SET, worker_id)
                 fails = 0
                 last_ok = started
-            except Exception as e:
+            except _REDIS_LOSS_EXCEPTIONS as e:
                 fails += 1
                 log.error(
                     "Heartbeat thread refresh failed",
@@ -1278,6 +1285,18 @@ def _heartbeat_thread_run(worker_id, stop_event):
                     _heartbeat_degrade_or_exit(worker_id, last_ok, "heartbeat_unrecoverable")
                     fails = 0
             stop_event.wait(_WORKER_HB_REFRESH)
+    except Exception as exc:
+        # R32 / W2 (Codex 27-11): ONLY ``_REDIS_LOSS_EXCEPTIONS`` count as a failed refresh (inner ``except``). Anything else is
+        # a programming error: a thread that just died would stop refreshing while this worker still holds sockets ⇒ its key
+        # expires ⇒ it is pruned from the ACK set with live sockets (fail-OPEN). Exit the process instead (fail-closed — the
+        # pre-E2 design; Gunicorn restarts it). ``SystemExit`` (``os._exit`` patched in tests) is not an ``Exception``.
+        log.critical(
+            "Heartbeat thread crashed on a non-Redis error — exiting worker (Gunicorn restart)",
+            worker_id=worker_id,
+            error_type=type(exc).__name__,
+        )
+        os._exit(1)
+        raise  # only reached when os._exit is patched (tests)
     finally:
         try:
             client.close()
@@ -1547,10 +1566,13 @@ async def consume_force_disconnect(pubsub):
                 continue
             try:
                 await _handle_force_disconnect(message["data"])
-            except Exception as e:
-                # Handler failure → deliberately do NOT ACK so the publisher
-                # times out and fail-closes. Keep consuming other commands.
-                log.error("Force-disconnect handler failed (no ACK)", error=str(e))
+            except _REDIS_LOSS_EXCEPTIONS as e:
+                # Redis lost mid-command (cut done or not, the ACK cannot be written) → deliberately do NOT ACK so the
+                # publisher times out and fail-closes. Keep consuming other commands.
+                # R32 / W2 (Codex 27-11): ONLY Redis loss. Any other exception (a cut that raised, a malformed command, a
+                # bug) propagates: the consumer ends with it, ``_consume_until_lost`` re-raises it, the supervisor dies and
+                # the lifespan exits the worker — every local socket dies with the process (the publisher still gets no ACK).
+                log.error("Force-disconnect handler failed (no ACK)", error_type=type(e).__name__, error=str(e))
     finally:
         try:
             await pubsub.unsubscribe(FORCE_DISCONNECT_CHANNEL)
@@ -1624,13 +1646,23 @@ async def _close_pubsub_quietly(pubsub) -> None:
         pass
 
 
-#: R22 (Codex T2): the ONLY failures the enforcement supervisor treats as "Redis lost" (⇒ stay degraded / reconnect): redis-py
-#: connection / timeout errors and an OPEN breaker (``app.database.REDIS_UNAVAILABLE_EXCEPTIONS``), ``RedisUnavailableError``,
-#: the builtin ``TimeoutError`` raised by :func:`_within` for a Redis that never answers, and the builtin ``ConnectionError``
-#: family (reset / refused at the socket). ANYTHING else (``TypeError``, ``AttributeError``…) is a programming error: it
+#: R22 (Codex T2): the ONLY failures the enforcement supervisor treats as "Redis lost" (⇒ stay degraded / reconnect) — see
+#: the R32 / W2 note below for the exact set. ANYTHING else (``TypeError``, ``AttributeError``…) is a programming error: it
 #: propagates, the supervisor task dies and its done-callback exits the worker (``os._exit`` — the pre-E2 fail-closed design),
 #: instead of looping degrade / recover around a bug.
-_REDIS_LOSS_EXCEPTIONS = (*REDIS_UNAVAILABLE_EXCEPTIONS, RedisUnavailableError, TimeoutError, ConnectionError)
+class RedisCallTimeout(TimeoutError):
+    """A Redis call bounded by :func:`_within` (``timeout_exc=RedisCallTimeout``) did not answer in time. Raised ONLY by
+    ``_within`` around a Redis call — never by the bounded code itself — so "Redis did not answer" is told apart from any
+    builtin ``TimeoutError`` a bug might raise (R32 / W2)."""
+
+
+#: R32 / W2 (Codex 27-11) — classified by ORIGIN, not by builtin type: redis-py's own ``ConnectionError`` / ``TimeoutError``
+#: (``redis.exceptions`` — every socket failure of redis-py is wrapped into one of them) and an OPEN breaker
+#: (``REDIS_UNAVAILABLE_EXCEPTIONS``), ``RedisUnavailableError``, and :class:`RedisCallTimeout` (the bound around a Redis call).
+#: The builtin ``ConnectionError`` / ``TimeoutError`` are NO LONGER in the set: they do not prove the source is Redis (a socket
+#: of anything else, an ``asyncio`` timeout inside the cut…). Used by the handshake, the consumer, the per-command handler and
+#: the heartbeat thread. A Redis ``ResponseError`` (wrong command / script) is not "unreachable" either ⇒ it propagates.
+_REDIS_LOSS_EXCEPTIONS = (*REDIS_UNAVAILABLE_EXCEPTIONS, RedisUnavailableError, RedisCallTimeout)
 
 
 async def _handshake(*, first: bool):
@@ -1641,12 +1673,14 @@ async def _handshake(*, first: bool):
     async with gate.transition_lock():
         pubsub = None
         try:
-            pubsub = await _within(subscribe_force_disconnect(), _RESUBSCRIBE_TIMEOUT)
+            pubsub = await _within(subscribe_force_disconnect(), _RESUBSCRIBE_TIMEOUT, timeout_exc=RedisCallTimeout)
             if first:
                 started = time.monotonic()
-                await _within(register_socket_worker(), _RESUBSCRIBE_TIMEOUT)
+                await _within(register_socket_worker(), _RESUBSCRIBE_TIMEOUT, timeout_exc=RedisCallTimeout)
             else:
-                started = await _within(_register_current_worker(), _RESUBSCRIBE_TIMEOUT)
+                started = await _within(
+                    _register_current_worker(), _RESUBSCRIBE_TIMEOUT, timeout_exc=RedisCallTimeout
+                )
         except _REDIS_LOSS_EXCEPTIONS as exc:
             log.warning(
                 "Force-disconnect subscribe/register failed — Socket.IO stays refused on this worker",
@@ -1873,14 +1907,14 @@ def _reap(task: asyncio.Task) -> None:
         task.exception()
 
 
-async def _within(coro, timeout: float):
+async def _within(coro, timeout: float, *, timeout_exc: type = TimeoutError):
     """Run ``coro`` as its own task and wait AT MOST ``timeout`` seconds.
 
     On timeout the task is cancelled and NOT awaited: a coroutine that delays
     or swallows its cancellation (a slow ``finally``, a driver that ignores
     it) cannot hold the caller — unlike ``asyncio.timeout``, whose exit waits
     for the cancelled code to finish. Returns the result, re-raises the
-    task's exception, or raises ``TimeoutError``."""
+    task's exception, or raises ``timeout_exc`` (default ``TimeoutError``; :class:`RedisCallTimeout` around a Redis call)."""
     task = asyncio.ensure_future(coro)
     try:
         done, _ = await asyncio.wait({task}, timeout=max(0.0, timeout))
@@ -1892,7 +1926,7 @@ async def _within(coro, timeout: float):
         return task.result()
     task.cancel()
     task.add_done_callback(_reap)
-    raise TimeoutError(f"not done within {timeout:.3f}s")
+    raise timeout_exc(f"not done within {timeout:.3f}s")
 
 
 async def password_change_watchdog():
