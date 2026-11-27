@@ -4,16 +4,8 @@ import { env } from "@/lib/config/env";
 import { toast } from "sonner";
 import { buildLoginRedirect, isValidRedirect } from "@/lib/auth/login-redirect";
 import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state";
-import axios, { type AxiosRequestConfig } from "axios";
-import {
-  isApiLoggedOut,
-  readSessionVerifyState,
-  setApiLoggedOut,
-  writeSessionVerifyState,
-} from "@/lib/api/session-flags";
-import { isSessionKeptAliveError } from "@/lib/api/refresh";
-import { api, SKIP_REPLAY_REAUTH } from "@/lib/api/client";
-import { API_ENDPOINTS } from "@/lib/api/endpoints";
+import { setApiLoggedOut } from "@/lib/api/session-flags";
+import { startSessionVerifyChain } from "./session-verify-chain";
 import {
   FORCED_PASSWORD_CHANGE_URL,
   PASSWORD_CHANGE_REQUIRED_SOCKET_EVENT,
@@ -85,91 +77,26 @@ export const REALTIME_SUSPENDED_MESSAGE =
   "Tạm mất cập nhật trực tiếp — trang vẫn dùng được; tải lại trang để xem số mới.";
 
 /**
- * R15 (owner 27-11-2026, Codex C4): thông báo "Redis mất" KHÔNG chứng minh lần
- * cắt kế tiếp cũng do Redis — một lần cắt vì thu hồi (revalidation) có thể chen
- * vào giữa thông báo và lệnh cắt hàng loạt. Nên đường tạm vẫn nối lại, nhưng
- * gọi NGAY MỘT yêu cầu kiểm phiên qua `api` thường, để phiên đã thu hồi đi
- * đúng đường 401 → refresh → terminal ⇒ `force_login` của interceptor.
- *
- * Endpoint: `GET /api/users/me` — chạy đủ `get_current_user` (blacklist, hàng
- * session đúng jti trong DB), app vốn đã gọi nó mỗi lần tải, nhẹ (một hàng
- * user), và KHÔNG nằm dưới `/auth/` nên guard đăng xuất của request
- * interceptor vẫn chặn được nó. `/auth/check-status` thì đọc thêm danh sách
- * session và được guard đó miễn — không chọn.
- *
- * Chống dồn tải khi Redis đang mất (R22, Codex R3): giữa hai lần kiểm của
- * BẤT KỲ tab nào trong trình duyệt tối thiểu chừng này — mốc dùng chung qua
- * `localStorage` (`readSessionVerifyState` / `writeSessionVerifyState`, cùng
- * khuôn với `qlts_last_refresh_at`), sống qua `disconnect()` và tải lại trang.
- * Bản ghi mang cả KẾT QUẢ (R26): tab A kiểm được 200 ⇒ tab B thôi.
+ * Chuỗi kiểm phiên sau cắt tạm (R15 → R30) nay nằm ở module RIÊNG
+ * `./session-verify-chain` (R29): socket chỉ KHỞI ĐỘNG nó, không có lối nào
+ * của socket (`disconnect()`, bỏ cuộc sau số lần nối lại tối đa) dừng được nó.
+ * Các hằng / bộ phân loại được xuất lại ở đây cho chỗ gọi cũ.
  */
-export const REALTIME_VERIFY_MIN_INTERVAL_MS = 30_000;
-/** R26: tab bị gom vẫn tự hẹn kiểm bù ở (mốc + khoảng gom + jitter 0..chừng này). */
-export const REALTIME_COALESCE_JITTER_MS = 5_000;
-/** R28: hết 5 lần kiểm lại nhanh ⇒ pha THƯA: mỗi chừng này + jitter, tới khi có kết quả rõ. */
-export const REALTIME_SPARSE_VERIFY_MS = 5 * 60_000;
-export const REALTIME_SPARSE_VERIFY_JITTER_MS = 60_000;
-/** Lần kiểm ĐẦU sau một lần cắt tạm chờ ngẫu nhiên 0..chừng này: N tab không cùng bắn một lúc. */
-export const REALTIME_VERIFY_JITTER_MS = 2_000;
-/** R18: kiểm hỏng tạm (503 / 5xx / mạng) ⇒ kiểm lại sau chừng này + jitter… */
-export const REALTIME_REVERIFY_DELAY_MS = 60_000;
-export const REALTIME_REVERIFY_JITTER_MS = 15_000;
-/** …tối đa chừng này lần cho một đợt mất, rồi thôi. KHÔNG bao giờ đăng xuất vì 503. */
-export const REALTIME_REVERIFY_MAX_ATTEMPTS = 5;
-
-export type SessionVerifyFailure = "dead" | "transient" | "stop";
-
-/**
- * R18 (owner 27-11-2026, Codex R2) — phân loại lỗi của lần kiểm phiên.
- *
- * Yêu cầu kiểm đi qua interceptor thật, nên một 401 đầu tiên đã được xử lý ở
- * đó: interceptor refresh (POST thật, HOẶC dùng lại bằng chứng refresh thành
- * công còn tươi mà không POST — `refresh.ts`, nhánh `superseded`/`blocked`)
- * rồi gửi lại. Lỗi tới được đây vì thế mang một trong ba nghĩa:
- *  - **`dead`** — 401 KHÔNG có cờ "giữ phiên" khi tab chưa đăng xuất: refresh
- *    đã "thành công" mà lần gửi lại VẪN 401 ⇒ phiên đã chết sau lần refresh
- *    đó. Interceptor không xử lý lần hai (`_retry = true`), nên chỗ này phải.
- *  - **`transient`** — 401 CÓ cờ giữ phiên (refresh hỏng tạm), 5xx/503/429,
- *    hoặc không có response (mạng) ⇒ kiểm lại có giới hạn, không đăng xuất.
- *  - **`stop`** — tab đã/đang đăng xuất (interceptor đã `force_login`, hoặc
- *    lệnh bị guard chặn), lỗi không phải của axios, hoặc 4xx khác ⇒ thôi.
- */
-export function classifySessionVerifyFailure(error: unknown): SessionVerifyFailure {
-  if (isApiLoggedOut()) return "stop";
-  if (!axios.isAxiosError(error)) return "stop";
-  const status = error.response?.status;
-  if (status === undefined) return "transient";
-  if (status === 401) return isSessionKeptAliveError(error) ? "transient" : "dead";
-  if (status >= 500 || status === 429) return "transient";
-  return "stop";
-}
-
-/**
- * R26: công bố kết quả lần kiểm cho mọi tab.
- *
- * `ok` luôn được ghi (mới nhất thắng) — tab khác đọc thấy thì thôi chuỗi của
- * nó. `transient` chỉ ghi khi chưa có lần kiểm nào BẮT ĐẦU sau lần này, để
- * không đè dấu "đang kiểm" của một tab khác.
- */
-function publishVerifyResult(startedAt: number, result: "ok" | "transient") {
-  const current = readSessionVerifyState();
-  if (result === "transient" && current && current.at > startedAt) return;
-  writeSessionVerifyState({
-    at: Math.max(current?.at ?? startedAt, startedAt),
-    result,
-    resultAt: Date.now(),
-  });
-}
-
-/** R18: phiên chết thật ⇒ cùng đích với mọi lối phiên-chết khác (`performSessionExpiredLogout`). */
-function forceLoginAfterDeadVerify() {
-  if (typeof window === "undefined") return;
-  clearClientAuthState();
-  window.location.href = buildLoginRedirect(
-    window.location.pathname + window.location.search,
-    { forceLogin: true, reason: "session_expired" },
-  );
-}
+export {
+  REALTIME_VERIFY_MIN_INTERVAL_MS,
+  REALTIME_COALESCE_JITTER_MS,
+  REALTIME_SPARSE_VERIFY_MS,
+  REALTIME_SPARSE_VERIFY_JITTER_MS,
+  REALTIME_VERIFY_JITTER_MS,
+  REALTIME_FOCUS_VERIFY_JITTER_MS,
+  REALTIME_REVERIFY_DELAY_MS,
+  REALTIME_REVERIFY_JITTER_MS,
+  REALTIME_REVERIFY_MAX_ATTEMPTS,
+  classifySessionVerifyFailure,
+  startSessionVerifyChain,
+  stopSessionVerifyChain,
+  type SessionVerifyFailure,
+} from "./session-verify-chain";
 
 /**
  * §6.3 — server cắt socket ("io server disconnect") mà KHÔNG báo trước lý do.
@@ -231,18 +158,6 @@ class SocketService {
   // lùi dần 1 s → 30 s, không giới hạn số lần cho tới khi `disconnect()`.
   private realtimeRetryTimer: NodeJS.Timeout | null = null;
   private realtimeRetryDelay = 1000;
-  // R15/R18/R26/R28: CHUỖI kiểm phiên của một đợt cắt tạm. Mốc + kết quả chống
-  // dồn tải KHÔNG nằm ở đây mà ở `localStorage` (dùng chung giữa tab, sống qua
-  // `disconnect()`). Chuỗi chỉ kết thúc khi có kết quả RÕ (200 ⇒ xong; phiên
-  // chết ⇒ `force_login`; tab đã đăng xuất ⇒ thôi) hoặc khi `disconnect()`.
-  private verifyTimer: NodeJS.Timeout | null = null;
-  /** Lúc chuỗi hiện tại bắt đầu; `null` = không có chuỗi. */
-  private verifyChainStartedAt: number | null = null;
-  /** Số lần kiểm lại NHANH đã hẹn trong chuỗi (≤ `REALTIME_REVERIFY_MAX_ATTEMPTS`). */
-  private reverifyAttempts = 0;
-  private verifyPhase: "quick" | "sparse" = "quick";
-  private verifyInFlight = false;
-  private focusVerifyOn = false;
 
   // ✅ OPTIONAL ENHANCEMENT (Deep Dive Audit): Optimized revalidation interval
   // Changed from 5 minutes to 15 minutes for better performance
@@ -369,8 +284,9 @@ class SocketService {
           // lại sau "io server disconnect" ⇒ tự thử lại, lùi dần.
           toast.info(REALTIME_SUSPENDED_MESSAGE, { duration: 10000 });
           this.scheduleRealtimeRetry();
-          // R15: không bỏ qua việc xác minh phiên — xem `verifySessionOnce`.
-          this.verifySessionOnce();
+          // R15: không bỏ qua việc xác minh phiên — chuỗi kiểm ở
+          // `./session-verify-chain` (no-op nếu chuỗi của đợt này đang chạy).
+          startSessionVerifyChain();
           return;
         }
         console.error(
@@ -418,168 +334,6 @@ class SocketService {
       this.reconnectDelay = 1000;
       this.attemptReconnect();
     });
-  }
-
-  /**
-   * R15: kiểm phiên qua `api` thường (`GET /api/users/me`) sau một lần cắt tạm.
-   *
-   * R26: nếu chuỗi của đợt này ĐANG chạy thì lần cắt mới KHÔNG đụng vào nó —
-   * không huỷ lịch đang hẹn, không đặt lại ngân sách kiểm lại. Trước đây lần cắt
-   * thứ hai gọi `scheduleVerify()` (xoá lịch cũ), lượt mới gặp mốc dưới 30 s rồi
-   * thoát ⇒ mất cả phần ngân sách còn lại (Codex Q3, kịch bản 2).
-   *
-   * Lần đầu chạy sau một jitter ngắn (0..`REALTIME_VERIFY_JITTER_MS`) để N tab
-   * nhận cùng một lần cắt không cùng bắn một lúc.
-   */
-  private verifySessionOnce() {
-    if (this.verifyChainStartedAt !== null) return;
-    this.verifyChainStartedAt = Date.now();
-    this.reverifyAttempts = 0;
-    this.verifyPhase = "quick";
-    this.scheduleVerify(Math.floor(Math.random() * REALTIME_VERIFY_JITTER_MS));
-  }
-
-  private clearVerifyTimer() {
-    if (this.verifyTimer) {
-      clearTimeout(this.verifyTimer);
-      this.verifyTimer = null;
-    }
-  }
-
-  private scheduleVerify(delay: number) {
-    this.clearVerifyTimer();
-    this.verifyTimer = setTimeout(() => {
-      this.verifyTimer = null;
-      void this.runSessionVerify("scheduled");
-    }, delay);
-  }
-
-  /** Kết thúc chuỗi — CHỈ khi có kết quả rõ, hoặc tab ngắt / đăng xuất. */
-  private endVerifyChain() {
-    this.clearVerifyTimer();
-    this.verifyChainStartedAt = null;
-    this.reverifyAttempts = 0;
-    this.verifyPhase = "quick";
-    this.setFocusVerify(false);
-  }
-
-  /**
-   * R28: ở pha thưa, kiểm thêm mỗi khi tab được focus / hiện lại — người dùng
-   * quay lại tab là lúc cần biết phiên còn hay mất. Đi qua cùng phép gom (khoảng
-   * 30 s); bị gom thì GIỮ NGUYÊN lịch thưa đang hẹn.
-   */
-  private readonly onFocusVerify = () => {
-    if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-    void this.runSessionVerify("focus");
-  };
-
-  private setFocusVerify(on: boolean) {
-    if (typeof window === "undefined" || on === this.focusVerifyOn) return;
-    this.focusVerifyOn = on;
-    if (on) {
-      window.addEventListener("focus", this.onFocusVerify);
-      document.addEventListener("visibilitychange", this.onFocusVerify);
-    } else {
-      window.removeEventListener("focus", this.onFocusVerify);
-      document.removeEventListener("visibilitychange", this.onFocusVerify);
-    }
-  }
-
-  /**
-   * Một lượt của chuỗi.
-   *
-   * - Bản ghi dùng chung có `ok` SAU khi chuỗi này bắt đầu ⇒ tab khác đã xác
-   *   minh phiên sống ⇒ xong (R26, "A thành công ⇒ B thôi").
-   * - Một tab (có thể chính tab này) vừa BẮT ĐẦU kiểm trong khoảng gom ⇒ không
-   *   gửi; lượt theo lịch thì HẸN BÙ ở (mốc + khoảng gom + jitter) — tab ghi mốc
-   *   có thể đã đóng trước khi có kết quả (Codex Q3, kịch bản 1).
-   * - Gửi: 200 ⇒ công bố `ok`, xong. Phiên chết sau refresh + gửi lại ⇒
-   *   `force_login` (R18). Hỏng tạm ⇒ công bố `transient`, hẹn lượt sau theo pha.
-   *   Không bao giờ đăng xuất vì 503.
-   */
-  private async runSessionVerify(trigger: "scheduled" | "focus"): Promise<void> {
-    const chainStartedAt = this.verifyChainStartedAt;
-    if (chainStartedAt === null) return;
-    if (isApiLoggedOut()) {
-      this.endVerifyChain();
-      return;
-    }
-    if (this.verifyInFlight) return;
-
-    const now = Date.now();
-    const shared = readSessionVerifyState();
-    if (
-      shared?.result === "ok" &&
-      shared.resultAt !== undefined &&
-      shared.resultAt >= chainStartedAt
-    ) {
-      this.endVerifyChain();
-      return;
-    }
-    if (shared) {
-      const coalesceWindowMs =
-        trigger === "scheduled" && this.verifyPhase === "sparse"
-          ? REALTIME_SPARSE_VERIFY_MS
-          : REALTIME_VERIFY_MIN_INTERVAL_MS;
-      const elapsed = now - shared.at;
-      // `elapsed < 0` = mốc ở tương lai (lệch đồng hồ) ⇒ không tin, kiểm luôn.
-      if (elapsed >= 0 && elapsed < coalesceWindowMs) {
-        if (trigger === "scheduled") {
-          this.scheduleVerify(
-            shared.at +
-              coalesceWindowMs -
-              now +
-              Math.floor(Math.random() * REALTIME_COALESCE_JITTER_MS),
-          );
-        }
-        return;
-      }
-    }
-
-    writeSessionVerifyState({ at: now, result: "pending" });
-    this.verifyInFlight = true;
-    try {
-      // Yêu cầu này tự quyết khi lần gửi lại vẫn 401 (R18 ⇒ `force_login`),
-      // nên báo interceptor đừng đi lối reauth chung (R27).
-      await api.get(API_ENDPOINTS.USERS.ME, { [SKIP_REPLAY_REAUTH]: true } as AxiosRequestConfig);
-      publishVerifyResult(now, "ok");
-      this.endVerifyChain();
-    } catch (error) {
-      const verdict = classifySessionVerifyFailure(error);
-      if (verdict === "dead") {
-        this.endVerifyChain();
-        forceLoginAfterDeadVerify();
-        return;
-      }
-      if (verdict === "stop") {
-        this.endVerifyChain();
-        return;
-      }
-      publishVerifyResult(now, "transient");
-      this.scheduleNextAfterTransient();
-    } finally {
-      this.verifyInFlight = false;
-    }
-  }
-
-  /**
-   * Hỏng tạm ⇒ lượt sau. Pha nhanh: 60 s + jitter, tối đa 5 lần (R18). Hết pha
-   * nhanh ⇒ pha thưa: 5 phút + jitter, không giới hạn, cộng kiểm khi focus
-   * (R28) — tới khi có kết quả rõ.
-   */
-  private scheduleNextAfterTransient() {
-    if (this.verifyPhase === "quick" && this.reverifyAttempts < REALTIME_REVERIFY_MAX_ATTEMPTS) {
-      this.reverifyAttempts++;
-      this.scheduleVerify(
-        REALTIME_REVERIFY_DELAY_MS + Math.floor(Math.random() * REALTIME_REVERIFY_JITTER_MS),
-      );
-      return;
-    }
-    this.verifyPhase = "sparse";
-    this.setFocusVerify(true);
-    this.scheduleVerify(
-      REALTIME_SPARSE_VERIFY_MS + Math.floor(Math.random() * REALTIME_SPARSE_VERIFY_JITTER_MS),
-    );
   }
 
   /** R10: đọc rồi XOÁ cờ; quá hạn ⇒ `false`. Gọi đúng một lần mỗi lần ngắt. */
@@ -748,10 +502,9 @@ class SocketService {
     this.clearRealtimeRetry();
     this.realtimeRetryDelay = 1000;
     this.realtimeSuspendedUntil = null;
-    // R18/R22: dừng chuỗi kiểm của tab này (đăng xuất / unmount). CỐ Ý KHÔNG
-    // xoá bản ghi dùng chung (`qlts_session_verify_state`): nối lại giữa một
-    // lần mất Redis không được mở lại cửa cho một đợt kiểm dồn.
-    this.endVerifyChain();
+    // R29: KHÔNG đụng chuỗi kiểm phiên (`./session-verify-chain`). Socket
+    // ngắt — kể cả tự bỏ cuộc sau số lần nối lại tối đa — không có nghĩa phiên
+    // đã được xác minh; chỉ kết quả rõ hoặc đăng xuất mới dừng chuỗi.
     if (this.socket) {
       console.log("[SocketService] Disconnecting...");
       this.socket.disconnect();

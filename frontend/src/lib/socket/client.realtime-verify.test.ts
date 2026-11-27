@@ -42,7 +42,7 @@ vi.mock("sonner", () => ({
   toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn(), info: vi.fn() },
 }));
 
-import { socketService, REALTIME_VERIFY_JITTER_MS } from "./client";
+import { socketService, REALTIME_VERIFY_JITTER_MS, stopSessionVerifyChain } from "./client";
 import { isApiLoggedOut, setApiLoggedOut } from "@/lib/api/session-flags";
 import { refreshAccessToken } from "@/lib/api/refresh";
 import { api } from "@/lib/api/client";
@@ -153,6 +153,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  // R29: chuỗi kiểm phiên không chết theo disconnect() — dừng tường minh.
+  stopSessionVerifyChain();
   socketService.disconnect();
   setApiLoggedOut(false);
   Object.defineProperty(window, "location", {
