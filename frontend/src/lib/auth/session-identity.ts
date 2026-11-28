@@ -47,7 +47,10 @@ export async function fetchSessionUserDirect(): Promise<unknown> {
   return response.data;
 }
 
-/** Lý do gắn vào URL đăng nhập (chỉ để chẩn đoán; trang đăng nhập chưa hiển thị lý do). */
+/**
+ * Lý do gắn vào URL đăng nhập. Trang đăng nhập hiện câu cho mã này qua
+ * `lib/auth/login-reason-message.ts` (R43); mã lạ thì không hiện gì.
+ */
 export const SESSION_MISMATCH_REASON = "session_mismatch";
 
 /** Đăng xuất HẲN vì cookie không khớp người dùng đang đăng nhập. */
