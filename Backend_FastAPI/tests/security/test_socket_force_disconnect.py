@@ -1179,3 +1179,236 @@ def test_y2_tap_mat_redis_dung_hai_lop_tu_choi_ghi_khong_ca_ho():
     assert redis_exc.ReadOnlyError in sm._REDIS_LOSS_EXCEPTIONS
     assert redis_exc.ResponseError not in sm._REDIS_LOSS_EXCEPTIONS
     assert not any(issubclass(redis_exc.ResponseError, c) for c in sm._REDIS_LOSS_EXCEPTIONS)
+
+
+# --------------------------------------------------------------------------- #
+# R51 (Codex lần 3 mục Y2', owner 29-11) — Redis MISCONF (lưu đĩa lỗi ⇒ từ chối ghi) là "mất Redis", đúng như OOM / READONLY
+# --------------------------------------------------------------------------- #
+#: Hai dòng lỗi MISCONF THẬT của Redis (RDB: ``stop-writes-on-bgsave-error yes``; AOF: ghi tệp lỗi). redis-py 6.4.0 KHÔNG có lớp
+#: riêng cho mã này.
+_MISCONF_RDB = (
+    "MISCONF Redis is configured to save RDB snapshots, but it's currently unable to persist to disk. "
+    "Commands that may modify the data set are disabled, because this instance is configured to report errors "
+    "during writes if RDB snapshotting fails (stop-writes-on-bgsave-error option). "
+    "Please check the Redis logs for details about the RDB error."
+)
+_MISCONF_AOF = "MISCONF Errors writing to the AOF file: No space left on device"
+_DONG_MISCONF = [
+    pytest.param(_MISCONF_RDB, id="rdb"),
+    pytest.param(_MISCONF_AOF, id="aof"),
+]
+#: Các ``ResponseError`` KHÔNG phải mã MISCONF ở đầu dòng: chữ MISCONF chỉ được trích ở GIỮA câu; một mã KHÁC chung tiền tố
+#: (``MISCONFX``); viết thường; và một mã khác hẳn (``WRONGTYPE``). Cả bốn là lỗi lập trình / lệnh sai ⇒ phải nổi lên.
+_DONG_KHONG_PHAI_MISCONF = [
+    pytest.param("ERR unexpected reply: the word MISCONF is only quoted mid-sentence", id="giua_cau"),
+    pytest.param("MISCONFX a different code that merely shares the prefix", id="ma_khac_chung_tien_to"),
+    pytest.param("misconf written in lower case", id="chu_thuong"),
+    pytest.param("WRONGTYPE Operation against a key holding the wrong kind of value", id="wrongtype"),
+]
+
+
+def _doc_loi_redis(dong_tra_ve: str):
+    """Dựng ngoại lệ bằng CHÍNH bộ đọc lỗi của redis-py (``parse_error`` của parser mặc định) từ dòng máy chủ trả về — KHÔNG tự
+    ``ResponseError("MISCONF …")``: redis-py đổi cách đọc (thêm lớp riêng, bỏ mã ở đầu thông điệp…) thì các ca R51 đỏ."""
+    from redis.connection import DefaultParser
+
+    return DefaultParser.parse_error(dong_tra_ve)
+
+
+@pytest.mark.parametrize("dong", _DONG_MISCONF)
+def test_r51_tien_de_redis_py_doc_misconf_thanh_responseerror_tron_giu_nguyen_ma_o_dau(dong):
+    """Tiền đề của luật R51: redis-py 6.4.0 đọc dòng MISCONF thành ``ResponseError`` TRƠN (không lớp con) và GIỮ NGUYÊN dòng — mã
+    ``MISCONF`` còn ở đầu thông điệp (khác OOM / READONLY: lớp riêng, mã bị cắt). Đổi ⇒ đỏ ở đây trước, rồi mới tới các ca sau."""
+    loi = _doc_loi_redis(dong)
+    assert type(loi) is redis_exc.ResponseError
+    assert loi.args == (dong,)
+
+
+@pytest.mark.parametrize("dong", _DONG_MISCONF)
+def test_r51_heartbeat_misconf_mot_lan_lam_moi_hong_khong_thoat(dong):
+    """SET nhịp tim bị Redis từ chối vì lưu đĩa lỗi (MISCONF) một lần rồi được ⇒ đếm như MỘT lần làm mới hỏng, KHÔNG thoát tiến
+    trình (trước R51: ``ResponseError`` trơn ⇒ nhánh "lỗi lập trình" ⇒ ``os._exit(1)`` ngay ⇒ Gunicorn khởi động lại vòng quanh)."""
+    client = MagicMock()
+    client.set.side_effect = [_doc_loi_redis(dong), True]
+    stop = MagicMock()
+    stop.is_set.side_effect = [False, False, True]
+    stop.wait.return_value = None
+    with patch.object(sm._redis_sync.Redis, "from_url", return_value=client), \
+            patch.object(sm.os, "_exit", side_effect=SystemExit) as thoat:
+        sm._heartbeat_thread_run("w1", stop)
+    thoat.assert_not_called()
+    assert client.set.call_count == 2
+
+
+def test_r51_heartbeat_misconf_lien_tiep_thi_ha_cap_khong_thoat():
+    """MISCONF LIÊN TIẾP ``_HB_MAX_FAILS`` lần ⇒ đi ĐÚNG đường mất Redis (``_heartbeat_degrade_or_exit`` — hạ cấp, cắt socket cục
+    bộ) ở lần thứ ``_HB_MAX_FAILS``; tiến trình KHÔNG thoát ở lần nào."""
+    client = MagicMock()
+    client.set.side_effect = _doc_loi_redis(_MISCONF_RDB)
+    stop = MagicMock()
+    stop.is_set.side_effect = [False] * sm._HB_MAX_FAILS + [True]
+    stop.wait.return_value = None
+    with patch.object(sm._redis_sync.Redis, "from_url", return_value=client), \
+            patch.object(sm, "_heartbeat_degrade_or_exit") as ha_cap, \
+            patch.object(sm.os, "_exit", side_effect=SystemExit) as thoat:
+        sm._heartbeat_thread_run("w1", stop)
+    thoat.assert_not_called()
+    ha_cap.assert_called_once()
+    assert ha_cap.call_args.args[2] == "heartbeat_unrecoverable"
+    assert client.set.call_count == sm._HB_MAX_FAILS
+
+
+@pytest.mark.parametrize("dong", _DONG_KHONG_PHAI_MISCONF)
+def test_r51_heartbeat_responseerror_khong_phai_ma_misconf_o_dau_van_la_loi_lap_trinh(dong):
+    """Đối chứng (không nới quá): ``ResponseError`` mà mã MISCONF KHÔNG đứng đầu dòng (chữ ấy chỉ được trích ở giữa câu / một mã
+    khác chung tiền tố / viết thường / mã khác hẳn) vẫn ⇒ nhịp tim thoát ngay (``os._exit(1)``), không đếm như lần làm mới hỏng."""
+    client = MagicMock()
+    client.set.side_effect = _doc_loi_redis(dong)
+    dung = MagicMock()
+    dung.is_set.return_value = False
+    dung.wait.return_value = None
+    with patch.object(sm._redis_sync.Redis, "from_url", return_value=client), \
+            patch.object(sm.os, "_exit", side_effect=SystemExit) as thoat:
+        with pytest.raises(SystemExit):
+            sm._heartbeat_thread_run("w1", dung)
+    thoat.assert_called_once_with(1)
+    assert client.set.call_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dong", _DONG_MISCONF)
+async def test_r51_lenh_ngat_ghi_ack_bi_misconf_thi_khong_ack_va_tiep_tuc(dong):
+    """Handler THẬT từng lệnh: ghi ACK của lệnh 1 bị Redis từ chối vì MISCONF ⇒ lệnh 1 KHÔNG được ACK (``expire`` không chạy ⇒ người
+    phát hết giờ ⇒ fail-closed), vòng tiêu thụ SỐNG: lệnh 2 vẫn được xử lý và ACK (trước R51: ``ResponseError`` nổi lên ⇒ consumer
+    chết ⇒ supervisor chết ⇒ worker thoát)."""
+    r = MagicMock()
+    r.sadd = AsyncMock(side_effect=[_doc_loi_redis(dong), 1])
+    r.expire = AsyncMock()
+    cat = AsyncMock()
+
+    def _lenh(ma):
+        return json.dumps({"command_id": ma, "user_ids": [7]})
+
+    with patch.object(sm, "redis_client", r), patch.object(sm, "force_disconnect_user", cat):
+        await sm.consume_force_disconnect(_PubsubMotLenh(_lenh("c1"), _lenh("c2")))
+    assert cat.await_count == 2
+    assert r.sadd.await_count == 2
+    assert r.expire.await_count == 1
+    assert r.expire.await_args.args[0] == sm._ACK_PREFIX + "c2"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dong", _DONG_KHONG_PHAI_MISCONF)
+async def test_r51_lenh_ngat_responseerror_khong_phai_ma_misconf_o_dau_thi_consumer_no_ra(dong):
+    """Đối chứng ở handler từng lệnh: ``ResponseError`` không phải mã MISCONF ở đầu dòng ⇒ consumer kết thúc bằng CHÍNH lỗi ấy (như
+    ``TypeError``); lệnh sau KHÔNG được xử lý."""
+    xu_ly = AsyncMock(side_effect=[_doc_loi_redis(dong), None])
+    with patch.object(sm, "_handle_force_disconnect", xu_ly):
+        with pytest.raises(redis_exc.ResponseError):
+            await sm.consume_force_disconnect(_PubsubMotLenh("lenh-1", "lenh-2"))
+    assert xu_ly.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dong", _DONG_MISCONF)
+async def test_r51_bat_tay_dang_ky_bi_misconf_thi_tu_choi_va_khong_mo_cong(dong):
+    """``_handshake`` (đăng ký lại cùng worker): SET nhịp tim bị Redis từ chối vì MISCONF ⇒ trả ``None`` (Socket.IO vẫn bị từ chối,
+    supervisor thử lại sau), cổng KHÔNG mở, đường nghe vừa mở được đóng — không nổi lên."""
+    r = MagicMock()
+    pubsub = MagicMock()
+    pubsub.subscribe = AsyncMock()
+    pubsub.aclose = AsyncMock()
+    r.pubsub.return_value = pubsub
+    r.set = AsyncMock(side_effect=_doc_loi_redis(dong))
+    r.sadd = AsyncMock()
+    with patch.object(sm, "redis_client", r), patch.object(sm, "_worker_id", "w-r51"):
+        assert await sm._handshake(first=False) is None
+    assert not sm.socket_enforcement_ready()
+    assert pubsub.aclose.await_count == 1
+    r.sadd.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dong", _DONG_KHONG_PHAI_MISCONF)
+async def test_r51_bat_tay_responseerror_khong_phai_ma_misconf_o_dau_thi_no_ra(dong):
+    """Đối chứng ở bắt tay: ``ResponseError`` không phải mã MISCONF ở đầu dòng ⇒ nổi lên (không bị coi là mất Redis), cổng không mở."""
+    r = MagicMock()
+    pubsub = MagicMock()
+    pubsub.subscribe = AsyncMock()
+    pubsub.aclose = AsyncMock()
+    r.pubsub.return_value = pubsub
+    r.set = AsyncMock(side_effect=_doc_loi_redis(dong))
+    with patch.object(sm, "redis_client", r), patch.object(sm, "_worker_id", "w-r51"):
+        with pytest.raises(redis_exc.ResponseError):
+            await sm._handshake(first=False)
+    assert not sm.socket_enforcement_ready()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dong", _DONG_MISCONF)
+async def test_r51_consumer_ket_thuc_vi_misconf_thi_ha_cap_khong_no_ra(dong):
+    """``_consume_until_lost``: consumer kết thúc bằng lỗi MISCONF ⇒ trả lý do (supervisor hạ cấp rồi nối lại), KHÔNG ném lại như lỗi
+    lập trình."""
+
+    async def _consumer_misconf(_pubsub):
+        raise _doc_loi_redis(dong)
+
+    with patch.object(sm, "consume_force_disconnect", _consumer_misconf):
+        ly_do = await sm._consume_until_lost(MagicMock())
+    assert ly_do == "subscriber_ended:ResponseError"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dong", _DONG_KHONG_PHAI_MISCONF)
+async def test_r51_consumer_ket_thuc_vi_responseerror_khong_phai_ma_misconf_o_dau_thi_nem_lai(dong):
+    """Đối chứng ở ``_consume_until_lost``: consumer kết thúc bằng ``ResponseError`` không phải mã MISCONF ở đầu dòng ⇒ ném lại
+    (supervisor chết, worker thoát) — như lỗi lập trình."""
+
+    async def _consumer_loi(_pubsub):
+        raise _doc_loi_redis(dong)
+
+    with patch.object(sm, "consume_force_disconnect", _consumer_loi):
+        with pytest.raises(redis_exc.ResponseError):
+            await sm._consume_until_lost(MagicMock())
+
+
+def test_r51_mot_nguon_phan_loai_khong_cho_nao_hoi_thang_tap_lop_ngoai_vi_tu():
+    """MỘT nguồn (§7): ngoài thân ``_is_redis_loss``, KHÔNG ``except`` nào / ``isinstance`` / ``issubclass`` nào trong
+    ``socket_manager.py`` hỏi thẳng ``_REDIS_LOSS_EXCEPTIONS`` (chỗ mới thêm sau này mà hỏi thẳng tập lớp sẽ bỏ sót MISCONF); và bốn nơi
+    quyết định (nhịp tim / handler từng lệnh / bắt tay / ``_consume_until_lost``) ĐỀU gọi ``_is_redis_loss``."""
+    cay = ast.parse(Path(sm.__file__).read_text(encoding="utf-8"))
+
+    def _nhac_toi_tap(nut) -> bool:
+        return any(isinstance(x, ast.Name) and x.id == "_REDIS_LOSS_EXCEPTIONS" for x in ast.walk(nut))
+
+    trong_vi_tu = {
+        id(n)
+        for f in ast.walk(cay)
+        if isinstance(f, ast.FunctionDef) and f.name == "_is_redis_loss"
+        for n in ast.walk(f)
+    }
+    assert trong_vi_tu, "không thấy hàm _is_redis_loss"
+    pham = []
+    for n in ast.walk(cay):
+        if id(n) in trong_vi_tu:
+            continue
+        if isinstance(n, ast.ExceptHandler) and n.type is not None and _nhac_toi_tap(n.type):
+            pham.append(f"dòng {n.lineno}: except hỏi thẳng _REDIS_LOSS_EXCEPTIONS")
+        elif (
+            isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Name)
+            and n.func.id in ("isinstance", "issubclass")
+            and any(_nhac_toi_tap(a) for a in n.args[1:])
+        ):
+            pham.append(f"dòng {n.lineno}: {n.func.id} hỏi thẳng _REDIS_LOSS_EXCEPTIONS")
+    assert not pham, "; ".join(pham)
+
+    can_goi = {"_heartbeat_thread_run", "consume_force_disconnect", "_handshake", "_consume_until_lost"}
+    da_goi = {
+        f.name
+        for f in ast.walk(cay)
+        if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef))
+        for n in ast.walk(f)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "_is_redis_loss"
+    }
+    assert can_goi <= da_goi, f"thiếu lời gọi _is_redis_loss ở: {sorted(can_goi - da_goi)}"

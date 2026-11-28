@@ -1268,7 +1268,9 @@ def _heartbeat_thread_run(worker_id, stop_event):
                 client.sadd(_WORKERS_SET, worker_id)
                 fails = 0
                 last_ok = started
-            except _REDIS_LOSS_EXCEPTIONS as e:
+            except Exception as e:
+                if not _is_redis_loss(e):
+                    raise  # not Redis loss: the outer ``except Exception`` below exits the worker (fail-closed)
                 fails += 1
                 log.error(
                     "Heartbeat thread refresh failed",
@@ -1286,7 +1288,7 @@ def _heartbeat_thread_run(worker_id, stop_event):
                     fails = 0
             stop_event.wait(_WORKER_HB_REFRESH)
     except Exception as exc:
-        # R32 / W2 (Codex 27-11): ONLY ``_REDIS_LOSS_EXCEPTIONS`` count as a failed refresh (inner ``except``). Anything else is
+        # R32 / W2 (Codex 27-11): ONLY what ``_is_redis_loss`` says counts as a failed refresh (inner ``except``). Anything else is
         # a programming error: a thread that just died would stop refreshing while this worker still holds sockets ⇒ its key
         # expires ⇒ it is pruned from the ACK set with live sockets (fail-OPEN). Exit the process instead (fail-closed — the
         # pre-E2 design; Gunicorn restarts it). ``SystemExit`` (``os._exit`` patched in tests) is not an ``Exception``.
@@ -1566,7 +1568,9 @@ async def consume_force_disconnect(pubsub):
                 continue
             try:
                 await _handle_force_disconnect(message["data"])
-            except _REDIS_LOSS_EXCEPTIONS as e:
+            except Exception as e:
+                if not _is_redis_loss(e):
+                    raise  # not Redis loss: ends the consumer with this very error (see the note below)
                 # Redis lost mid-command (cut done or not, the ACK cannot be written) → deliberately do NOT ACK so the
                 # publisher times out and fail-closes. Keep consuming other commands.
                 # R32 / W2 (Codex 27-11): ONLY Redis loss. Any other exception (a cut that raised, a malformed command, a
@@ -1667,8 +1671,25 @@ class RedisCallTimeout(TimeoutError):
 #: writes for an operational reason, not because the command is wrong: ``OutOfMemoryError`` (``-OOM``: ``maxmemory`` reached) and
 #: ``ReadOnlyError`` (``-READONLY``: a replica / failover). Treated like a lost connection (heartbeat ⇒ degrade, cut every local
 #: socket; per-command handler ⇒ no ACK, keep consuming; handshake ⇒ stay refused, retry) — NOT a worker exit, which on a full
-#: Redis would loop Gunicorn restarts. Exactly these two (redis-py 6.4.0 ``redis.exceptions``); ``ResponseError`` itself and its
-#: other subclasses (``NoScriptError``, ``AuthenticationError``…) still propagate.
+#: Redis would loop Gunicorn restarts. Exactly these two CLASSES (redis-py 6.4.0 ``redis.exceptions``); ``ResponseError`` itself and its
+#: other subclasses (``NoScriptError``, ``NoPermissionError``…) still propagate. (``AuthenticationError`` and ``BusyLoadingError`` are
+#: NOT ``ResponseError`` subclasses in redis-py 6.4.0: they derive from ``redis.exceptions.ConnectionError``, which
+#: ``REDIS_UNAVAILABLE_EXCEPTIONS`` already holds — they were "Redis lost" before R40 and stay so.)
+#:
+#: R51 (Codex lần 3, owner 29-11): ``-MISCONF`` is the THIRD operational refusal. Redis cannot persist (RDB snapshot / AOF write
+#: failed, ``stop-writes-on-bgsave-error yes``) so it refuses writes exactly like OOM / READONLY — and a Gunicorn restart loop would
+#: not heal the disk either. Unlike those two, redis-py 6.4.0 has NO class for it: ``BaseParser.parse_error`` maps only the codes
+#: of ``EXCEPTION_CLASSES`` (and strips the code from the message: ``OutOfMemoryError("command not allowed…")``); every other code
+#: becomes a plain ``ResponseError(<the whole line>)`` WITH the code still first (``"MISCONF Redis is configured to save…"``). So
+#: MISCONF is told by the CODE the server put first on the line: the first space-separated token of ``args[0]`` compared WHOLE (the
+#: very cut ``parse_error`` makes), on a ``ResponseError`` of EXACTLY that type (a mapped subclass has already lost its code, so
+#: its first word is not one). Never "contains" and never ``startswith``: a command error that merely QUOTES the word
+#: (``ERR … MISCONF …``) or another code that begins with the same letters (``MISCONFX``) is a bug and must still surface.
+#: An ``except`` clause cannot take a predicate, so EVERY site asks :func:`_is_redis_loss` — ``except Exception`` + re-raise when it
+#: says no (heartbeat thread, per-command handler, handshake) or a direct call (``_consume_until_lost``). Do not write
+#: ``except _REDIS_LOSS_EXCEPTIONS`` / ``isinstance(…, _REDIS_LOSS_EXCEPTIONS)`` next to it. Known limit: a redis-py ``pipeline``
+#: rewrites the message ("Command # N (…) of pipeline caused error: …"), so MISCONF raised out of one is NOT recognised — none of
+#: the sites above uses a pipeline; whoever adds one must classify before the pipeline wraps the error.
 _REDIS_REFUSED_WRITE_EXCEPTIONS = (_redis_sync.exceptions.OutOfMemoryError, _redis_sync.exceptions.ReadOnlyError)
 _REDIS_LOSS_EXCEPTIONS = (
     *REDIS_UNAVAILABLE_EXCEPTIONS,
@@ -1676,6 +1697,23 @@ _REDIS_LOSS_EXCEPTIONS = (
     RedisCallTimeout,
     *_REDIS_REFUSED_WRITE_EXCEPTIONS,
 )
+_REDIS_MISCONF_CODE = "MISCONF"
+
+
+def _is_redis_misconf(exc: BaseException) -> bool:
+    """R51: ``exc`` is the plain ``ResponseError`` redis-py builds from a ``-MISCONF …`` reply (Redis cannot persist to disk and
+    refuses writes). Exact type + the error CODE as the FIRST space-separated token of ``args[0]`` — see the R51 note above."""
+    if type(exc) is not _redis_sync.exceptions.ResponseError:
+        return False
+    message = exc.args[0] if exc.args else None
+    return isinstance(message, str) and message.split(" ")[0] == _REDIS_MISCONF_CODE
+
+
+def _is_redis_loss(exc: BaseException) -> bool:
+    """The ONE question "is this failure Redis lost / refusing writes (⇒ degrade, no ACK, retry) rather than a programming error
+    (⇒ propagate, worker exits)?" — asked by the handshake, the consumer, the per-command handler and the heartbeat thread.
+    :data:`_REDIS_LOSS_EXCEPTIONS` (by class) OR a ``-MISCONF`` reply (:func:`_is_redis_misconf`, by code)."""
+    return isinstance(exc, _REDIS_LOSS_EXCEPTIONS) or _is_redis_misconf(exc)
 
 
 async def _handshake(*, first: bool):
@@ -1694,7 +1732,9 @@ async def _handshake(*, first: bool):
                 started = await _within(
                     _register_current_worker(), _RESUBSCRIBE_TIMEOUT, timeout_exc=RedisCallTimeout
                 )
-        except _REDIS_LOSS_EXCEPTIONS as exc:
+        except Exception as exc:
+            if not _is_redis_loss(exc):
+                raise  # not Redis loss (a bug, a builtin error): propagates exactly as before
             log.warning(
                 "Force-disconnect subscribe/register failed — Socket.IO stays refused on this worker",
                 worker_id=_worker_id,
@@ -1732,7 +1772,7 @@ async def _consume_until_lost(pubsub) -> str:
         if consume.cancelled():
             return "subscriber_cancelled"
         exc = consume.exception()
-        if exc is not None and not isinstance(exc, _REDIS_LOSS_EXCEPTIONS):
+        if exc is not None and not _is_redis_loss(exc):
             # R22 (Codex T2): a programming error in the consumer is NOT "Redis lost" — re-raise so the supervisor dies and
             # the worker exits (fail-closed), instead of degrading and re-subscribing around the bug forever.
             raise exc
