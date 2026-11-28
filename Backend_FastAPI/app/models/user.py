@@ -6,12 +6,15 @@ from sqlalchemy import (
     Column,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
 )
 from sqlalchemy.orm import relationship
 from sqlalchemy.dialects.postgresql import TSVECTOR
+
+from app.utils.email_case import sql_fold_email_case
 
 from .base import Base
 
@@ -231,3 +234,15 @@ class User(Base):
     # đã được gỡ bỏ khỏi model.
     # Logic này sẽ được chuyển đến lớp Services (ví dụ: user_service)
     # để tuân thủ nguyên tắc Single Responsibility: Model chỉ định nghĩa dữ liệu.
+
+
+#: R39 (owner 28-11, Codex rà lại lần 2 Y1): chỉ mục DUY NHẤT trên email đã gập hoa thường ASCII — ``translate(email, 'A…Z',
+#: 'a…z')``, CÙNG biểu thức với câu kiểm trùng (``app.utils.email_case.sql_fold_email_case``). Khoá tư vấn R31 chỉ tuần tự hoá các
+#: đường ĐI QUA cổng kiểm trùng; chỉ mục này là chốt CSDL cho mọi đường còn lại (script, SQL tay, đường chưa biết). ``email`` là
+#: ``NOT NULL`` ⇒ không cần vế ``WHERE email IS NOT NULL``. Migration ``emailfold20261128`` chép NGUYÊN câu tạo; vi phạm ⇒ người ghi
+#: đổi thành 409 ``DUPLICATE_RESOURCE`` (``user_service.email_conflict_as_duplicate``).
+USER_EMAIL_FOLD_UNIQUE_INDEX = "uq_user_email_ascii_fold"
+#: Chỉ mục duy nhất trên giá trị THÔ (``index=True, unique=True`` của cột ``email`` — tên SQLAlchemy tự đặt).
+USER_EMAIL_RAW_UNIQUE_INDEX = "ix_user_email"
+
+Index(USER_EMAIL_FOLD_UNIQUE_INDEX, sql_fold_email_case(User.__table__.c.email), unique=True)

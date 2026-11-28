@@ -356,7 +356,11 @@ async def approve_collaborator(
             password_reset_required=True,
         )
         db.add(new_user)
-        await db.flush()
+        # R39 (owner 28-11): trùng email ở chỉ mục duy nhất (đường đua lọt cổng kiểm trùng) ⇒ 409 câu 3.2, không 500.
+        from app.services.user_service import email_conflict_as_duplicate
+
+        with email_conflict_as_duplicate():
+            await db.flush()
 
         # Link user to collaborator
         collaborator.user_id = new_user.id

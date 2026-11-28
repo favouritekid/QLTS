@@ -468,7 +468,22 @@ async def register_user(
         )
 
     # ✅ FIX: create_user returns Tuple[User, Callback]
-    created_user, post_commit_callback = await user_service.create_user(db=db, user_in=user_in)
+    # R39 (owner 28-11): đường đua lọt cổng kiểm trùng (người kia ghi email KHÔNG qua khoá tư vấn rồi commit) ⇒ chỉ mục duy nhất
+    # trên email từ chối, ``create_user`` đổi thành ``DuplicateResourceError`` (câu 3.2 — nói rõ email đã có) ⇒ ở ĐÂY trả CÙNG câu
+    # chung chống dò tài khoản như nhánh kiểm trùng ở trên, không để câu 3.2 lộ ra đường đăng ký công khai.
+    from ..utils.exceptions import DuplicateResourceError
+
+    try:
+        created_user, post_commit_callback = await user_service.create_user(db=db, user_in=user_in)
+    except DuplicateResourceError:
+        log.warning(
+            "🔒 SECURITY: Registration failed - duplicate credential (database unique index)",
+            client_ip=request.client.host if request.client else "unknown",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Username or email already registered",
+        )
     
     # ✅ FIX: Commit transaction and execute callback
     await db.commit()

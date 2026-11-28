@@ -127,7 +127,8 @@ Tokens deterministic: `smk_dev_<label>_<profile_id:06d>` (idempotent re-seed).
 
 ```bash
 # 1. Verify core data (optional, slow nếu chưa có)
-docker compose exec backend python -m scripts.seed_from_xlsx --dry-run
+#    R39: seed_from_xlsx chỉ chạy khi APP_ENV ∈ {development, test} VÀ có cờ cho phép QLTS_SEED_XLSX_ENABLED=1
+docker compose exec -e QLTS_SEED_XLSX_ENABLED=1 backend python -m scripts.seed_from_xlsx --dry-run
 
 # 2. Layer smoke fixtures (fast, idempotent ~20s)
 docker compose exec backend python -m scripts.seed_smoke_dev

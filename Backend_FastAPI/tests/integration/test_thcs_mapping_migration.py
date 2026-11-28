@@ -15,6 +15,7 @@ import pytest_asyncio
 
 from tests.integration.test_gd2a_migration import (
     GO_CRG_REVOKE,
+    GO_EMAIL_FOLD,
     GOC,
     _create_all,
     _phien_ban,
@@ -62,13 +63,14 @@ async def _luoc_do(k):
 
 @pytest_asyncio.fixture
 async def csdl_truoc_map():
-    """CSDL ở phiên bản ``thcsnb20261122``: lược đồ model hiện tại trừ phần nối sau (E6 ``crgrevoke20261126``) rồi bảng ghép."""
+    """CSDL ở phiên bản ``thcsnb20261122``: lược đồ model hiện tại trừ phần nối sau (R39 ``emailfold20261128``, E6
+    ``crgrevoke20261126``) rồi bảng ghép."""
     ten = await _tao_db()
     try:
         await _create_all(ten)
         k = await asyncpg.connect(_url(ten, "postgresql"))
         try:
-            for s in GO_CRG_REVOKE:
+            for s in (*GO_EMAIL_FOLD, *GO_CRG_REVOKE):
                 await k.execute(s)
             await k.execute(f"DROP TABLE {BANG}")
             await k.execute(
@@ -339,13 +341,14 @@ BANG_CRG = "document_cross_review_grant"
 
 @pytest_asyncio.fixture
 async def csdl_truoc_crg():
-    """CSDL ở phiên bản ``thcsmap20261122``: lược đồ model hiện tại trừ ĐÚNG phần E6 (cột ``revoke_reason`` + CHECK)."""
+    """CSDL ở phiên bản ``thcsmap20261122``: lược đồ model hiện tại trừ phần nối sau (R39 ``emailfold20261128``) rồi ĐÚNG phần E6
+    (cột ``revoke_reason`` + CHECK)."""
     ten = await _tao_db()
     try:
         await _create_all(ten)
         k = await asyncpg.connect(_url(ten, "postgresql"))
         try:
-            for s in GO_CRG_REVOKE:
+            for s in (*GO_EMAIL_FOLD, *GO_CRG_REVOKE):
                 await k.execute(s)
             await k.execute(
                 "CREATE TABLE alembic_version (version_num varchar(32) NOT NULL, "
@@ -456,5 +459,155 @@ async def test_e6_cot_da_co_lech_kieu_thi_dung_khong_ghi_head(csdl_truoc_crg):
         assert rc != 0
         assert "ExistingObjectMismatch" in out, out[-3000:]
         assert await _phien_ban(k) == CRG_TRUOC
+    finally:
+        await k.close()
+
+
+
+# ═══════════════════ R39 (owner 28-11) — ``emailfold20261128``: chỉ mục duy nhất email đã gập hoa thường ASCII ═══════════════════
+# Đặt ở tệp này (đang thuộc lát Tier 5n) như E6: cùng khuôn nâng / hạ qua ĐÚNG ``alembic``, revision nối ngay sau E6.
+EMF_TRUOC = CRG
+EMF = "emailfold20261128"
+CM_EMF = "uq_user_email_ascii_fold"
+
+
+@pytest_asyncio.fixture
+async def csdl_truoc_emailfold():
+    """CSDL ở phiên bản ``crgrevoke20261126``: lược đồ model hiện tại trừ ĐÚNG chỉ mục R39."""
+    ten = await _tao_db()
+    try:
+        await _create_all(ten)
+        k = await asyncpg.connect(_url(ten, "postgresql"))
+        try:
+            for s in GO_EMAIL_FOLD:
+                await k.execute(s)
+            await k.execute(
+                "CREATE TABLE alembic_version (version_num varchar(32) NOT NULL, "
+                "CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num))"
+            )
+            await k.execute("INSERT INTO alembic_version VALUES ($1)", EMF_TRUOC)
+        finally:
+            await k.close()
+        yield ten
+    finally:
+        await _xoa_db(ten)
+
+
+async def _tai_khoan(k, ten: str, email: str) -> int:
+    return await k.fetchval(
+        "INSERT INTO \"user\" (username, email, password_hash, role, total_lead_score) "
+        "VALUES ($1, $2, 'x', 'user', 0) RETURNING id",
+        ten,
+        email,
+    )
+
+
+async def _dinh_nghia_cm_emf(k):
+    """(duy nhất, hợp lệ, có vế WHERE, phần sau ``USING``) của chỉ mục R39 — ``None`` nếu không có."""
+    r = await k.fetchrow(
+        "SELECT i.indisunique, i.indisvalid, i.indpred IS NOT NULL AS co_where, "
+        "regexp_replace(pg_get_indexdef(i.indexrelid), '^.*? USING ', '') AS sau_using "
+        "FROM pg_index i WHERE i.indexrelid = to_regclass($1)",
+        CM_EMF,
+    )
+    return tuple(r) if r is not None else None
+
+
+async def test_r39_nang_cap_tao_chi_muc_khop_model(csdl_truoc_emailfold):
+    """Đường TẠO: nâng cấp dựng ``uq_user_email_ascii_fold`` (duy nhất, hợp lệ, không vế WHERE) ĐÚNG như CSDL dựng thẳng từ
+    model; tài khoản có sẵn (email khác nhau khi gập) giữ nguyên."""
+    ten = csdl_truoc_emailfold
+    k = await asyncpg.connect(_url(ten, "postgresql"))
+    try:
+        await _tai_khoan(k, "emf_a", "Alice.EMF@example.com")
+        await _tai_khoan(k, "emf_b", "bob.emf@example.com")
+        assert await _dinh_nghia_cm_emf(k) is None, "tiền đề: CSDL trước nâng cấp chưa có chỉ mục"
+        rc, out = await _alembic(ten, "upgrade", EMF)
+        assert rc == 0, out[-3000:]
+        assert await _phien_ban(k) == EMF
+        that = await _dinh_nghia_cm_emf(k)
+
+        ten_mau = await _tao_db()
+        try:
+            await _create_all(ten_mau)
+            km = await asyncpg.connect(_url(ten_mau, "postgresql"))
+            try:
+                mau = await _dinh_nghia_cm_emf(km)
+            finally:
+                await km.close()
+        finally:
+            await _xoa_db(ten_mau)
+        assert that is not None and that[:3] == (True, True, False), that
+        assert that == mau, (that, mau)
+        assert await k.fetchval('SELECT count(*) FROM "user" WHERE username LIKE $1', "emf_%") == 2
+    finally:
+        await k.close()
+
+
+async def test_r39_sau_nang_cap_csdl_tu_choi_email_chi_khac_hoa_thuong(csdl_truoc_emailfold):
+    """Sau nâng cấp, CSDL từ chối tài khoản thứ hai mang ``ALICE.EMF2@…`` khi đã có ``alice.emf2@…`` (``23505`` đúng tên chỉ mục)."""
+    ten = csdl_truoc_emailfold
+    rc, out = await _alembic(ten, "upgrade", EMF)
+    assert rc == 0, out[-3000:]
+    k = await asyncpg.connect(_url(ten, "postgresql"))
+    try:
+        await _tai_khoan(k, "emf2_a", "alice.emf2@example.com")
+        with pytest.raises(asyncpg.UniqueViolationError) as e:
+            await _tai_khoan(k, "emf2_b", "ALICE.EMF2@example.com")
+        assert e.value.constraint_name == CM_EMF, e.value.constraint_name
+    finally:
+        await k.close()
+
+
+async def test_r39_co_email_trung_khi_gap_thi_dung_khong_tao_chi_muc(csdl_truoc_emailfold):
+    """Fail-closed: hai tài khoản chỉ khác hoa thường ASCII có sẵn ⇒ nâng cấp DỪNG (``DuplicateFoldedEmails``, QLT08) kèm SỐ NHÓM
+    (1), KHÔNG in địa chỉ nào; không chỉ mục, phiên bản không đổi, cả hai tài khoản còn nguyên."""
+    ten = csdl_truoc_emailfold
+    k = await asyncpg.connect(_url(ten, "postgresql"))
+    try:
+        await _tai_khoan(k, "emf3_a", "carol.emf3@example.com")
+        await _tai_khoan(k, "emf3_b", "Carol.EMF3@example.com")
+        rc, out = await _alembic(ten, "upgrade", EMF)
+        assert rc != 0
+        assert "DuplicateFoldedEmails" in out and "QLT08" in out and ": 1 nhóm" in out, out[-3000:]
+        assert "emf3@example.com" not in out.lower(), "câu báo không được chứa địa chỉ email"
+        assert await _phien_ban(k) == EMF_TRUOC
+        assert await _dinh_nghia_cm_emf(k) is None
+        assert await k.fetchval('SELECT count(*) FROM "user" WHERE username LIKE $1', "emf3_%") == 2
+    finally:
+        await k.close()
+
+
+async def test_r39_ha_cap_go_chi_muc_roi_nang_lai_duoc(csdl_truoc_emailfold):
+    """Hạ cấp: gỡ chỉ mục, tài khoản còn nguyên; nâng lại được (đường tạo chạy lại)."""
+    ten = csdl_truoc_emailfold
+    rc, out = await _alembic(ten, "upgrade", EMF)
+    assert rc == 0, out[-3000:]
+    k = await asyncpg.connect(_url(ten, "postgresql"))
+    try:
+        await _tai_khoan(k, "emf4_a", "dave.emf4@example.com")
+        rc, out = await _alembic(ten, "downgrade", EMF_TRUOC)
+        assert rc == 0, out[-3000:]
+        assert await _phien_ban(k) == EMF_TRUOC
+        assert await _dinh_nghia_cm_emf(k) is None
+        assert await k.fetchval('SELECT count(*) FROM "user" WHERE username = $1', "emf4_a") == 1
+        rc, out = await _alembic(ten, "upgrade", EMF)
+        assert rc == 0, out[-3000:]
+        assert (await _dinh_nghia_cm_emf(k))[:2] == (True, True)
+    finally:
+        await k.close()
+
+
+async def test_r39_chi_muc_cung_ten_lech_bieu_thuc_thi_dung_khong_ghi_head(csdl_truoc_emailfold):
+    """Đối chứng nhánh "đã có": chỉ mục CÙNG TÊN nhưng trên ``lower(email)`` (khác biểu thức) ⇒ nâng cấp DỪNG (QLT07), phiên bản
+    không đổi."""
+    ten = csdl_truoc_emailfold
+    k = await asyncpg.connect(_url(ten, "postgresql"))
+    try:
+        await k.execute(f'CREATE UNIQUE INDEX {CM_EMF} ON "user" (lower(email))')
+        rc, out = await _alembic(ten, "upgrade", EMF)
+        assert rc != 0
+        assert "ExistingObjectMismatch" in out and "QLT07" in out, out[-3000:]
+        assert await _phien_ban(k) == EMF_TRUOC
     finally:
         await k.close()

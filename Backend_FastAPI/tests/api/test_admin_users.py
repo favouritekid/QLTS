@@ -1424,3 +1424,279 @@ async def test_r32_doi_email_strasse_sang_hoa_la_doi_that(
     assert r.status_code == 200, r.text
     async with AsyncSessionLocal() as s:
         assert (await s.get(User, uid)).email == "STRASSE.R32B@example.com"
+
+
+
+# ═══════════════════════ R39 (owner 28-11, Codex rà lại lần 2 Y1) — chỉ mục duy nhất email đã gập + 409 trên đường đua ═══════════════════════
+@pytest.mark.asyncio
+async def test_r39_csdl_tu_choi_email_chi_khac_hoa_thuong_ascii(regular_user_in_db: dict):
+    """Chốt CSDL (``uq_user_email_ascii_fold``, model ⇒ ``create_all``): chèn THẲNG (không qua cổng kiểm trùng) tài khoản mang email
+    của tài khoản có sẵn viết HOA ⇒ ``23505`` đúng tên chỉ mục; không dòng nào được ghi."""
+    from sqlalchemy.exc import IntegrityError
+
+    from app.repositories.council_decision_repository import db_error_codes
+
+    email_hoa = regular_user_in_db["email"].upper()
+    assert email_hoa != regular_user_in_db["email"]
+    async with AsyncSessionLocal() as s:
+        s.add(User(username="r39_db_hoa", email=email_hoa, password_hash="x", role="user", full_name="R39"))
+        with pytest.raises(IntegrityError) as e:
+            await s.flush()
+        await s.rollback()
+    assert db_error_codes(e.value) == ("23505", "uq_user_email_ascii_fold"), db_error_codes(e.value)
+    async with AsyncSessionLocal() as s:
+        assert (await s.execute(select(User.id).where(User.username == "r39_db_hoa"))).first() is None
+
+
+@pytest.mark.asyncio
+async def test_r39_csdl_khong_gop_chu_ngoai_ascii(regular_user_in_db: dict):
+    """Đối chứng quy tắc R35: chỉ mục chỉ gập ``A–Z`` — ``élan.r39@`` và ``ÉLAN.R39@`` (khác ở ``É``/``é``) cùng chèn được."""
+    async with AsyncSessionLocal() as s:
+        async with s.begin():
+            s.add(User(username="r39_elan_1", email="élan.r39@example.com", password_hash="x", role="user"))
+            s.add(User(username="r39_elan_2", email="ÉLAN.R39@example.com", password_hash="x", role="user"))
+    async with AsyncSessionLocal() as s:
+        so = (await s.execute(select(User.id).where(User.username.in_(["r39_elan_1", "r39_elan_2"])))).all()
+    assert len(so) == 2
+
+
+def _loi_csdl_gia(sqlstate: str, constraint: str):
+    from sqlalchemy.exc import IntegrityError
+
+    class _Goc(Exception):
+        pass
+
+    goc = _Goc("không đọc thông điệp")
+    goc.sqlstate = sqlstate
+    goc.constraint_name = constraint
+    return IntegrityError("INSERT …", {}, goc)
+
+
+@pytest.mark.parametrize(
+    "sqlstate, constraint, la_email",
+    [
+        ("23505", "uq_user_email_ascii_fold", True),
+        ("23505", "ix_user_email", True),
+        ("23505", "ix_user_username", False),
+        ("23503", "uq_user_email_ascii_fold", False),
+    ],
+)
+def test_r39_vi_tu_vi_pham_chi_muc_email(sqlstate, constraint, la_email):
+    """Chỉ ``23505`` trên HAI chỉ mục email là "trùng email"; trùng ``username`` / mã khác ⇒ để lỗi nổi lên như cũ."""
+    from app.repositories.user_repository import is_user_email_unique_violation
+
+    assert is_user_email_unique_violation(_loi_csdl_gia(sqlstate, constraint)) is la_email
+
+
+async def _dua_lot_cong(gui, email_nguoi_kia: str, ten_nguoi_kia: str):
+    """Đường đua LỌT cổng kiểm trùng: phiên A chèn THẲNG (không lấy khoá tư vấn — như script / SQL tay) tài khoản mang
+    ``email_nguoi_kia``, CHƯA commit. Yêu cầu ``gui()`` qua cổng (đọc "chưa ai dùng" — A chưa commit) rồi tới câu ghi thì CHỜ chỉ
+    mục (hỏi ``pg_blocking_pids`` từ phiên khác — chứng minh yêu cầu đi tới câu GHI, không bị cổng chặn sớm); A commit ⇒ câu ghi
+    vi phạm chỉ mục. Trả phản hồi."""
+    import asyncio
+
+    from sqlalchemy import text
+
+    a = AsyncSessionLocal()
+    viec = None
+    try:
+        pa = (await a.execute(text("SELECT pg_backend_pid()"))).scalar_one()
+        a.add(User(username=ten_nguoi_kia, email=email_nguoi_kia, password_hash="x", role="user", full_name="R39 Nguoi Kia"))
+        await a.flush()
+        viec = asyncio.ensure_future(gui())
+        assert await _phien_bi_chan_boi(pa, viec), "yêu cầu KHÔNG chờ ở câu ghi (bị chặn sớm hoặc không chạm chỉ mục)"
+        await a.commit()
+    except BaseException:
+        await a.rollback()
+        if viec is not None:
+            viec.cancel()
+        raise
+    finally:
+        await a.close()
+    return await asyncio.wait_for(viec, 20)
+
+
+async def _so_tai_khoan_email_gap(email: str) -> int:
+    from sqlalchemy import func
+
+    async with AsyncSessionLocal() as s:
+        return (
+            await s.execute(select(func.count()).select_from(User).where(func.lower(User.email) == email.lower()))
+        ).scalar_one()
+
+
+@pytest.mark.asyncio
+async def test_r39_duong_dua_tao_tai_khoan_quan_tri_thi_409_khong_500(client: AsyncClient, admin_token_headers: dict):
+    """Quản trị TẠO ``bob.r39a@…`` trong lúc phiên khác (không qua khoá) đang ghi ``Bob.R39A@…`` ⇒ chỉ mục từ chối ⇒ 409
+    ``DUPLICATE_RESOURCE`` + câu 3.2 (trước R39 phần ánh xạ: lỗi CSDL thô ⇒ 500). Chỉ còn một tài khoản."""
+    r = await _dua_lot_cong(
+        lambda: client.post(
+            AdminURLs.USERS,
+            data={
+                "username": "r39a_nguoi_sau",
+                "email": "bob.r39a@example.com",
+                "password": TestUsers.DEFAULT["password"],
+                "full_name": "R39A Nguoi Sau",
+            },
+            headers=admin_token_headers,
+        ),
+        "Bob.R39A@example.com",
+        "r39a_nguoi_truoc",
+    )
+    assert r.status_code == 409, r.text
+    assert (r.json()["detail"], r.json()["error_code"]) == (CAU_EMAIL_TRUNG, "DUPLICATE_RESOURCE")
+    assert await _so_tai_khoan_email_gap("bob.r39a@example.com") == 1
+
+
+@pytest.mark.asyncio
+async def test_r39_duong_dua_quan_tri_doi_email_thi_409_khong_500(
+    client: AsyncClient, admin_token_headers: dict, regular_user_in_db: dict
+):
+    """Quản trị ĐỔI email người dùng sang ``carol.r39b@…`` trong lúc phiên khác ghi ``Carol.R39B@…`` ⇒ 409 câu 3.2; email người
+    dùng không đổi."""
+    uid = regular_user_in_db["id"]
+    r = await _dua_lot_cong(
+        lambda: client.put(
+            AdminURLs.USER_DETAIL(uid), data={"email": "carol.r39b@example.com"}, headers=admin_token_headers
+        ),
+        "Carol.R39B@example.com",
+        "r39b_nguoi_truoc",
+    )
+    assert r.status_code == 409, r.text
+    assert (r.json()["detail"], r.json()["error_code"]) == (CAU_EMAIL_TRUNG, "DUPLICATE_RESOURCE")
+    async with AsyncSessionLocal() as s:
+        assert (await s.get(User, uid)).email == regular_user_in_db["email"]
+
+
+@pytest.mark.asyncio
+async def test_r39_duong_dua_tu_doi_email_ho_so_thi_409_khong_500(
+    client: AsyncClient, regular_user_token_headers: dict, regular_user_in_db: dict
+):
+    """Người dùng tự ĐỔI email (``PUT /api/profile``) sang ``dave.r39c@…`` trong lúc phiên khác ghi ``Dave.R39C@…`` ⇒ 409 câu 3.2;
+    email không đổi."""
+    uid = regular_user_in_db["id"]
+    r = await _dua_lot_cong(
+        lambda: client.put("/api/profile", data={"email": "dave.r39c@example.com"}, headers=regular_user_token_headers),
+        "Dave.R39C@example.com",
+        "r39c_nguoi_truoc",
+    )
+    assert r.status_code == 409, r.text
+    assert (r.json()["detail"], r.json()["error_code"]) == (CAU_EMAIL_TRUNG, "DUPLICATE_RESOURCE")
+    async with AsyncSessionLocal() as s:
+        assert (await s.get(User, uid)).email == regular_user_in_db["email"]
+
+
+@pytest.mark.asyncio
+async def test_r39_duong_dua_dang_ky_thi_409_cau_chung(client: AsyncClient):
+    """Đăng ký công khai ``erin.r39d@…`` trong lúc phiên khác ghi ``Erin.R39D@…`` ⇒ 409 với câu CHUNG chống dò tài khoản (KHÔNG
+    phải câu 3.2 — không lộ "email đã có"); không tạo tài khoản đăng ký."""
+    r = await _dua_lot_cong(
+        lambda: client.post(
+            AuthURLs.REGISTER,
+            json={"username": "r39d_dang_ky", "email": "erin.r39d@example.com", "password": "UniqueSecure123!R39D"},
+        ),
+        "Erin.R39D@example.com",
+        "r39d_nguoi_truoc",
+    )
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"] == "Username or email already registered"
+    async with AsyncSessionLocal() as s:
+        assert (await s.execute(select(User.id).where(User.username == "r39d_dang_ky"))).first() is None
+
+
+# ═══════════════════════ R39 — script nạp Excel: hàng rào HAI tầng (APP_ENV dev/test + cờ cho phép), không mặc định ═══════════════════════
+def _seed():
+    import importlib
+
+    return importlib.import_module("scripts.seed_from_xlsx")
+
+
+def test_r39_seed_thieu_app_env_thi_tu_choi_du_co_cho_phep():
+    """APP_ENV KHÔNG đặt (dù có cờ) ⇒ từ chối — không có mặc định "development" (``setdefault`` cũ biến thiếu biến thành dev)."""
+    assert _seed().seed_guard_refusal({"QLTS_SEED_XLSX_ENABLED": "1"}) is not None
+
+
+def test_r39_seed_app_env_production_thi_tu_choi_du_co_cho_phep():
+    assert _seed().seed_guard_refusal({"APP_ENV": "production", "QLTS_SEED_XLSX_ENABLED": "1"}) is not None
+
+
+@pytest.mark.parametrize("co", [None, "", "0", "true", "yes"])
+def test_r39_seed_thieu_co_cho_phep_thi_tu_choi_du_app_env_dev(co):
+    """Tầng hai: chỉ đúng ``QLTS_SEED_XLSX_ENABLED=1`` mới cho chạy; thiếu / giá trị khác ⇒ từ chối, kể cả ``APP_ENV=development``."""
+    env = {"APP_ENV": "development"}
+    if co is not None:
+        env["QLTS_SEED_XLSX_ENABLED"] = co
+    assert _seed().seed_guard_refusal(env) is not None
+
+
+@pytest.mark.parametrize("app_env", ["development", "test"])
+def test_r39_seed_du_hai_tang_thi_cho_chay(app_env):
+    """Đối chứng: đủ hai tầng ⇒ không từ chối (luồng seed nightly: ``APP_ENV=test`` + ``exec -e QLTS_SEED_XLSX_ENABLED=1``)."""
+    assert _seed().seed_guard_refusal({"APP_ENV": app_env, "QLTS_SEED_XLSX_ENABLED": "1"}) is None
+
+
+def _chay_seed(env_them: dict, bo: tuple = ()):
+    """Chạy ĐÚNG lệnh vận hành ``python -m scripts.seed_from_xlsx`` (tiến trình con — đo đường nối ``__main__`` → ``main`` → hàng
+    rào), với một tệp KHÔNG tồn tại: qua được hàng rào thì dừng ở "File not found" (mã 1) TRƯỚC khi mở CSDL."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    env = dict(os.environ)
+    for k in ("APP_ENV", "QLTS_SEED_XLSX_ENABLED", *bo):
+        env.pop(k, None)
+    env.update(env_them)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    return subprocess.run(
+        [sys.executable, "-m", "scripts.seed_from_xlsx", "--file", "/khong-co/tep-r39.xlsx"],
+        cwd=str(Path(__file__).resolve().parents[2]),
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=120,
+    )
+
+
+def test_r39_seed_tien_trinh_thieu_app_env_thoat_ma_2():
+    kq = _chay_seed({"QLTS_SEED_XLSX_ENABLED": "1"})
+    assert kq.returncode == 2 and "TỪ CHỐI" in kq.stderr, (kq.returncode, kq.stdout[-1500:], kq.stderr[-1500:])
+
+
+def test_r39_seed_tien_trinh_thieu_co_cho_phep_thoat_ma_2():
+    kq = _chay_seed({"APP_ENV": "test"})
+    assert kq.returncode == 2 and "TỪ CHỐI" in kq.stderr, (kq.returncode, kq.stdout[-1500:], kq.stderr[-1500:])
+
+
+def test_r39_seed_tien_trinh_du_hai_tang_qua_hang_rao():
+    """Đối chứng: đủ hai tầng ⇒ qua hàng rào, dừng ở "File not found" mã 1 — hai ca trên đỏ VÌ hàng rào, không vì lý do khác."""
+    kq = _chay_seed({"APP_ENV": "test", "QLTS_SEED_XLSX_ENABLED": "1"})
+    assert kq.returncode == 1 and "File not found" in kq.stdout and "TỪ CHỐI" not in kq.stderr, (
+        kq.returncode,
+        kq.stdout[-1500:],
+        kq.stderr[-1500:],
+    )
+
+
+@pytest.mark.asyncio
+async def test_r39_seed_tai_khoan_email_trung_khac_hoa_thuong_thi_tu_choi_khong_chen(regular_user_in_db: dict):
+    """Sheet ``2_TaiKhoan``: dòng mang username MỚI nhưng email của tài khoản có sẵn viết HOA ⇒ ``SeedRowRefused`` qua CÙNG cổng
+    kiểm trùng của ứng dụng (trước: chèn thẳng); câu báo không chứa email; không tài khoản nào được ghi."""
+    import openpyxl
+
+    seed = _seed()
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "2_TaiKhoan"
+    ws.append(["username", "email", "mat_khau", "ho_ten", "vai_tro", "don_vi", "so_dien_thoai"])
+    ws.append(["[BẮT BUỘC]", "", "", "", "", "", ""])
+    ws.append(["r39_seed_trung", regular_user_in_db["email"].upper(), "Abc@123456789", "R39 Seed", "officer", None, None])
+    async with AsyncSessionLocal() as s:
+        with pytest.raises(seed.SeedRowRefused) as e:
+            await seed.seed_02_tai_khoan(s, wb, False)
+        await s.rollback()
+    assert regular_user_in_db["email"].lower() not in str(e.value).lower()
+    async with AsyncSessionLocal() as s:
+        assert (await s.execute(select(User.id).where(User.username == "r39_seed_trung"))).first() is None

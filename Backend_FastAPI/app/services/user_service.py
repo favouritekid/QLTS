@@ -1,4 +1,5 @@
 # app/services/user_service.py
+import contextlib
 import hashlib
 from app.core.log_redaction import chu_loi_an_toan  # V6 vòng 5: lỗi CSDL ra ngoài log ⇒ tóm tắt
 import io
@@ -178,6 +179,26 @@ async def assert_email_free(db: AsyncSession, email: str, *, exclude_user_id: Op
 
     if await UserRepository(db).email_in_use_by_other(email, exclude_user_id=exclude_user_id):
         raise DuplicateResourceError(detail=EMAIL_TAKEN_DETAIL)
+
+
+@contextlib.contextmanager
+def email_conflict_as_duplicate():
+    """R39 (owner 28-11, Codex Y1): bọc câu GHI (``flush``) của mọi đường tạo / đổi email tài khoản. Vi phạm chỉ mục duy nhất trên
+    email (``uq_user_email_ascii_fold`` / ``ix_user_email`` — ``UserRepository.is_user_email_unique_violation``) ⇒ CÙNG lỗi miền
+    với :func:`assert_email_free`: ``DuplicateResourceError`` 409 + câu 3.2 — không phải 500. Đây là đường đua lọt cổng kiểm trùng
+    (người kia ghi KHÔNG qua khoá tư vấn — script, SQL tay — và commit sau khi cổng đã đọc "chưa ai dùng"). Lỗi CSDL khác (vd trùng
+    ``username``) nổi lên nguyên vẹn. Phiên đã hỏng sau lỗi ⇒ router không commit; ``get_db`` đóng phiên = rollback."""
+    from sqlalchemy.exc import IntegrityError
+
+    from app.repositories.user_repository import is_user_email_unique_violation
+    from app.utils.exceptions import DuplicateResourceError
+
+    try:
+        yield
+    except IntegrityError as exc:
+        if is_user_email_unique_violation(exc):
+            raise DuplicateResourceError(detail=EMAIL_TAKEN_DETAIL) from exc
+        raise
 
 
 async def get_user_by_email(db: AsyncSession, email: str) -> Optional[models.User]:
@@ -463,7 +484,9 @@ async def create_user(db: AsyncSession, user_in: schemas.UserCreate) -> Tuple[mo
         db.add(db_user)
 
         # ✅ TRANSACTION FIX: Flush instead of commit
-        await db.flush()
+        # R39: trùng email ở chỉ mục duy nhất (đường đua lọt cổng kiểm trùng) ⇒ 409, không 500 — router đăng ký đổi sang câu chung.
+        with email_conflict_as_duplicate():
+            await db.flush()
         await db.refresh(db_user)
 
         # ✅ Create post-commit callback (empty - no post-commit actions needed)
@@ -541,7 +564,9 @@ async def create_user_by_admin(
                 )
 
             db.add(db_user)
-            await db.flush()  # Flush to get user.id
+            # R39: trùng email ở chỉ mục duy nhất (đường đua lọt cổng kiểm trùng) ⇒ 409 câu 3.2, không 500.
+            with email_conflict_as_duplicate():
+                await db.flush()  # Flush to get user.id
             await db.refresh(db_user)
 
             # (2) ✅ PHASE 2: Create UserUnitAssignment if user has unit
@@ -840,6 +865,11 @@ async def update_user(
                 if value is None and field not in _CLEARABLE_USER_FIELDS:
                     continue
                 setattr(db_user, field, value)
+            # R39: ghi các ô vừa gán (gồm email) NGAY, trong cổng đổi lỗi chỉ mục email ⇒ 409 câu 3.2 (không 500). Không flush ở
+            # đây thì câu UPDATE email đi theo autoflush của một câu đọc bất kỳ bên dưới (bản ghi phân công, Casbin) — lỗi chỉ mục nổ
+            # NGOÀI cổng. Dòng người đã khoá ``FOR UPDATE`` / ``FOR NO KEY UPDATE`` ở trên ⇒ flush sớm không đổi thứ tự khoá.
+            with email_conflict_as_duplicate():
+                await db.flush()
 
             # ✅ REFACTORED: Use avatar_content + avatar_filename (Issue #3)
             if _co_avatar_duoc_gui(avatar_content, avatar_filename):
@@ -1023,7 +1053,10 @@ async def update_profile(
         db.add(db_user)
 
         # ✅ TRANSACTION FIX: Flush instead of commit
-        await db.flush()
+        # R39: trùng email ở chỉ mục duy nhất (đường đua lọt cổng kiểm trùng) ⇒ 409 câu 3.2, không 500. Từ lúc gán email ở trên
+        # tới đây không có câu đọc CSDL nào (lưu ảnh đại diện là ghi tệp) ⇒ câu UPDATE email đi ĐÚNG lần flush này.
+        with email_conflict_as_duplicate():
+            await db.flush()
         await db.refresh(db_user)
 
         # ✅ Create post-commit callback (empty - no post-commit actions needed)

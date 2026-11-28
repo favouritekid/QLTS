@@ -24,6 +24,30 @@ from app.repositories.base import BaseRepository
 from app.utils.text_helpers import LIKE_ESCAPE_CHAR, escape_like_pattern
 
 
+def email_in_use_query(folded_email: str, *, exclude_user_id: Optional[int]):
+    """Câu đọc của :meth:`UserRepository.email_in_use_by_other` (tách ra để khoá biểu thức): tài khoản có email đã gập (cột qua
+    ``sql_fold_email_case`` — CÙNG biểu thức với chỉ mục ``uq_user_email_ascii_fold``) bằng ``folded_email`` (đã gập ở Python bằng
+    ``fold_email_case``), trừ ``exclude_user_id``."""
+    from app.utils.email_case import sql_fold_email_case
+
+    q = select(models.User.id).where(sql_fold_email_case(models.User.email) == folded_email)
+    if exclude_user_id is not None:
+        q = q.where(models.User.id != exclude_user_id)
+    return q.limit(1)
+
+
+def is_user_email_unique_violation(exc: BaseException) -> bool:
+    """R39 (owner 28-11): lỗi CSDL này có phải vi phạm chỉ mục duy nhất trên email tài khoản không — ``23505`` trên
+    ``uq_user_email_ascii_fold`` (gập hoa thường ASCII) HOẶC ``ix_user_email`` (giá trị thô; hai chỉ mục cùng canh, cái nào báo
+    trước tuỳ CSDL). Đọc SQLSTATE + tên ràng buộc, KHÔNG đọc thông điệp (mang giá trị email). Chỉ mục khác (vd ``ix_user_username``)
+    ⇒ False — người gọi để lỗi ấy nổi lên như cũ."""
+    from app.models.user import USER_EMAIL_FOLD_UNIQUE_INDEX, USER_EMAIL_RAW_UNIQUE_INDEX
+    from app.repositories.council_decision_repository import db_error_codes
+
+    sqlstate, constraint = db_error_codes(exc)
+    return sqlstate == "23505" and constraint in (USER_EMAIL_FOLD_UNIQUE_INDEX, USER_EMAIL_RAW_UNIQUE_INDEX)
+
+
 # Whitelist of columns clients are allowed to sort by. Anything else
 # (e.g. ``password_hash``, ``totp_secret_encrypted``, ``backup_codes_hashed``,
 # ``active_jti``, ``search_vector``) collapses to ``id`` so an attacker
@@ -374,22 +398,20 @@ class UserRepository(BaseRepository[models.User]):
         Có khoá: người sau CHỜ người trước commit, rồi câu đọc (READ COMMITTED — ảnh chụp mới của câu) thấy dòng vừa ghi ⇒ True.
         Gọi lại trong cùng giao dịch (router rồi ``update_user``) chỉ chồng khoá đã giữ. Chỉ gọi trên đường GHI.
 
-        Ràng buộc CSDL ``ix_user_email`` là UNIQUE trên giá trị THÔ (phân biệt hoa thường) ⇒ hai tài khoản chỉ khác hoa thường CÓ
-        THỂ đã tồn tại từ trước; khi ấy hàm trả True cho người thứ ba, và cho từng người trong hai khi họ đổi sang email của nhau
-        (``exclude_user_id`` chỉ loại CHÍNH người đang sửa). CỐ Ý không đổi ``get_by_email`` (đăng nhập / quên mật khẩu): ở đó một
-        tra cứu không phân biệt hoa thường có thể chọn nhầm một trong hai tài khoản trùng."""
+        R39 (owner 28-11): chỉ mục duy nhất ``uq_user_email_ascii_fold`` (model + migration ``emailfold20261128``) dựng trên CHÍNH
+        biểu thức của câu đọc dưới đây (:func:`email_in_use_query` — ``app.utils.email_case.sql_fold_email_case``) ⇒ hai tài khoản chỉ
+        khác hoa thường ASCII không còn tồn tại được; đường nào lọt khoá (script, SQL tay) thì CSDL từ chối (``23505``) và người ghi
+        đổi thành 409 (:func:`is_user_email_unique_violation`). CỐ Ý không đổi ``get_by_email`` (đăng nhập / quên mật khẩu — tra cứu
+        chính xác)."""
         from app.core.advisory_lock_keys import USER_EMAIL_NS
-        from app.utils.email_case import ASCII_LOWER, ASCII_UPPER, fold_email_case
+        from app.utils.email_case import fold_email_case
 
         key = fold_email_case(email)
         await self.db.execute(
             text("SELECT pg_advisory_xact_lock(CAST(:ns AS integer), hashtext(CAST(:k AS text)))"),
             {"ns": USER_EMAIL_NS, "k": key},
         )
-        q = select(models.User.id).where(func.translate(models.User.email, ASCII_UPPER, ASCII_LOWER) == key)
-        if exclude_user_id is not None:
-            q = q.where(models.User.id != exclude_user_id)
-        return (await self.db.execute(q.limit(1))).first() is not None
+        return (await self.db.execute(email_in_use_query(key, exclude_user_id=exclude_user_id))).first() is not None
 
     async def get_by_active_jti(self, jti: str) -> Optional[models.User]:
         """
