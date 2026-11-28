@@ -14,6 +14,7 @@
 import type { JournalRecord, JournalStore } from "./types";
 import { hasWebLocks, selectJournalStore } from "./storage";
 import { isProofFresh } from "./proof";
+import { readLoginEpoch } from "../session-flags";
 
 const WEB_LOCK_NAME = "qlts-refresh-coordination";
 
@@ -117,8 +118,18 @@ function newId(): string {
 function inspect(
   record: JournalRecord | null,
   now: number,
+  loginEpoch: string | null,
 ): { blocked: false } | { blocked: true; outcome: AcquireOutcome } {
   if (!record) return { blocked: false };
+
+  // 0. Gói C R38: bản ghi của một PHIÊN TRƯỚC (kỷ nguyên đăng nhập khác) ⇒ coi
+  //    như không có — không làm bằng chứng `success`, không làm lệnh cấm. An
+  //    toàn với "một POST mỗi rotation": phiên mới mang refresh token MỚI (đăng
+  //    nhập đã cấp), nên POST bây giờ không trình lại token mà attempt cũ đã
+  //    dùng. `undefined` (bản ghi của mã cũ) ⇒ xét như trước.
+  if (record.loginEpoch !== undefined && record.loginEpoch !== loginEpoch) {
+    return { blocked: false };
+  }
 
   const block = (reason: "result" | "stale-in-flight" | "cooldown") =>
     ({ blocked: true, outcome: { status: "blocked", record, reason } }) as const;
@@ -274,11 +285,16 @@ export async function acquireRefreshLock(
   const attemptId = newId();
   const owner = newId().slice(0, 8);
 
+  // R38: kỷ nguyên đăng nhập đọc MỘT lần cho cả lần giành khoá — cùng giá trị
+  // dùng để xét bản ghi cũ và để đóng dấu bản ghi mới.
+  const loginEpoch = readLoginEpoch();
+
   const build = (): JournalRecord => ({
     attemptId,
     owner,
     phase: "acquired",
     generationBefore,
+    loginEpoch,
     until: now + LEASE_TTL_MS,
     updatedAt: now,
   });
@@ -299,7 +315,7 @@ export async function acquireRefreshLock(
 
     try {
       const current = await store.read();
-      const verdict = inspect(current, now);
+      const verdict = inspect(current, now, loginEpoch);
       if (verdict.blocked) {
         await lock.release();
         return verdict.outcome;
@@ -325,7 +341,7 @@ export async function acquireRefreshLock(
   let outcome: AcquireOutcome = { status: "unavailable" };
   try {
     await store.mutate((current) => {
-      const verdict = inspect(current, now);
+      const verdict = inspect(current, now, loginEpoch);
       if (verdict.blocked) {
         outcome = verdict.outcome;
         return current;
@@ -345,7 +361,7 @@ export async function acquireRefreshLock(
 }
 
 /** Trường nào một patch KHÔNG bao giờ được đụng tới. */
-const IDENTITY_FIELDS = ["attemptId", "owner", "generationBefore"] as const;
+const IDENTITY_FIELDS = ["attemptId", "owner", "generationBefore", "loginEpoch"] as const;
 
 function stripIdentity(patch: Partial<JournalRecord>): Partial<JournalRecord> {
   const clean: Partial<JournalRecord> = { ...patch };

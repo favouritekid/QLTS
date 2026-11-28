@@ -80,6 +80,13 @@ export interface JournalRecord {
    * không đọc được cookie — KHÔNG phải bằng chứng gì cả.
    */
   generationBefore: string | null;
+  /**
+   * Gói C R38: "kỷ nguyên đăng nhập" (`readLoginEpoch()`, dùng chung giữa tab)
+   * lúc attempt BẮT ĐẦU. Bản ghi mang kỷ nguyên KHÁC kỷ nguyên hiện tại là của
+   * một phiên trước — không bao giờ được dùng làm bằng chứng hay lệnh cấm, coi
+   * như không có. `undefined` = bản ghi viết bởi mã cũ ⇒ xử lý như trước.
+   */
+  loginEpoch?: string | null;
   resultKind?: ResultKind;
   /** HTTP status, để tab khác áp đúng policy mà không đoán lại. */
   status?: number;

@@ -90,6 +90,9 @@ function validateRecord(value: unknown): JournalRecord {
   if (r.errorCode !== undefined && typeof r.errorCode !== "string") {
     throw new CorruptJournalError("errorCode");
   }
+  if (r.loginEpoch !== undefined && r.loginEpoch !== null && !nonEmptyString(r.loginEpoch)) {
+    throw new CorruptJournalError("loginEpoch");
+  }
 
   if (r.resultKind !== undefined) {
     if (typeof r.resultKind !== "string" || !RESULT_KINDS.has(r.resultKind)) {

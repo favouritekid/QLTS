@@ -28,7 +28,7 @@ import {
 import { selectJournalStore } from "./refresh-coordination/storage";
 import { isProofFresh } from "./refresh-coordination/proof";
 import { isSafeRetryableResponse } from "./refresh-coordination/safe-retry";
-import { isApiLoggedOut, writeThrottleAt } from "./session-flags";
+import { isApiLoggedOut, readLoginEpoch, writeThrottleAt } from "./session-flags";
 import type { JournalRecord, ResultKind } from "./refresh-coordination/types";
 
 /** Mã lỗi chứng minh phiên đã chết phía server. Mở rộng phải rất dè dặt. */
@@ -532,7 +532,15 @@ async function doRefresh(): Promise<void> {
   // bản ghi lệch giờ về phía tương lai đều lọt qua như bằng chứng tươi, và ta
   // rơi lại đúng ca (b): báo xong mà chưa POST, token chết ở phút 15.
   if (superseded.status === "cleared") {
-    if (isProofFresh(superseded.clearedAt, Date.now())) {
+    // Gói C R38: bằng chứng chỉ có giá trị trong CÙNG kỷ nguyên đăng nhập. Một
+    // bản ghi của phiên TRƯỚC (đăng nhập lại ở bất kỳ tab nào sau khi nó được
+    // viết) cũng làm `csrf_token` "đổi", nhưng cái đổi là do đăng nhập, không
+    // phải do một lần rotate vừa xong ⇒ coi như không có, đi tiếp tới POST.
+    // Kỷ nguyên dùng chung giữa tab (`readLoginEpoch`), không phải bộ đếm thế
+    // hệ của từng tab. `undefined` = bản ghi của mã cũ ⇒ xử lý như trước.
+    const sameEpoch =
+      superseded.loginEpoch === undefined || superseded.loginEpoch === readLoginEpoch();
+    if (sameEpoch && isProofFresh(superseded.clearedAt, Date.now())) {
       return;
     }
   }

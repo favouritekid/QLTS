@@ -72,7 +72,53 @@ export function bumpAuthGeneration(): number {
  */
 export function markAuthenticatedSession(): void {
   bumpAuthGeneration();
+  writeNewLoginEpoch();
   setApiLoggedOut(false);
+}
+
+// ---------------------------------------------------------------------------
+// "Kỷ nguyên đăng nhập" DÙNG CHUNG giữa tab (gói C R38)
+// ---------------------------------------------------------------------------
+
+const LOGIN_EPOCH_KEY = "qlts_login_epoch";
+
+/**
+ * Mã ngẫu nhiên đổi ở MỖI lần đăng nhập thành công, ở BẤT KỲ tab nào — để
+ * nhật ký refresh dùng chung (`refresh-coordination/`) phân biệt kết quả của
+ * phiên trước với phiên hiện tại.
+ *
+ * Vì sao KHÔNG dùng `getAuthGeneration()` ở trên: số đó là của TỪNG tab (nằm
+ * trên `window`), tab A đếm tới 7 thì tab B có thể mới ở 2 — so chúng trong một
+ * bản ghi dùng chung là vô nghĩa. Cookie phiên thì dùng chung nhưng `csrf_token`
+ * đổi ở cả đăng nhập LẪN refresh, nên tự nó không cho biết "đổi vì đăng nhập
+ * mới" hay "đổi vì một tab vừa rotate". Kỷ nguyên này chỉ đổi khi ĐĂNG NHẬP, và
+ * nằm ở `localStorage` nên mọi tab cùng đọc một giá trị.
+ *
+ * Fail-OPEN: storage bị chặn ⇒ `null` ở mọi nơi ⇒ mọi bản ghi so bằng nhau ⇒
+ * hành vi như trước R38 (vẫn còn lớp dọn nhật ký lúc `login-success`).
+ */
+export function readLoginEpoch(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const value = window.localStorage.getItem(LOGIN_EPOCH_KEY);
+    return value && value.length > 0 ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeNewLoginEpoch(): void {
+  if (typeof window === "undefined") return;
+  const c = globalThis.crypto;
+  const id =
+    c && typeof c.randomUUID === "function"
+      ? c.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  try {
+    window.localStorage.setItem(LOGIN_EPOCH_KEY, id);
+  } catch {
+    // Storage bị chặn ⇒ không có kỷ nguyên; xem `readLoginEpoch`.
+  }
 }
 
 // ---------------------------------------------------------------------------
