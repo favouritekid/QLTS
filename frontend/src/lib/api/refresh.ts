@@ -14,9 +14,10 @@ import axios from "axios";
 
 import { env } from "@/lib/config/env";
 import { API_ENDPOINTS } from "@/lib/api/endpoints";
-import { getCSRFToken } from "@/lib/api/csrf";
+import { getCSRFGeneration } from "@/lib/api/csrf";
 import {
   acquireRefreshLock,
+  hasLiveLoginHold,
   HEARTBEAT_MS,
   type LockHandle,
 } from "./refresh-coordination/lock";
@@ -28,7 +29,18 @@ import {
 import { selectJournalStore } from "./refresh-coordination/storage";
 import { isProofFresh } from "./refresh-coordination/proof";
 import { isSafeRetryableResponse } from "./refresh-coordination/safe-retry";
-import { isApiLoggedOut, readLoginEpoch, writeThrottleAt } from "./session-flags";
+import {
+  epochProvesOtherSession,
+  isApiLoggedOut,
+  readLoginEpochState,
+  writeThrottleAt,
+  type LoginEpochRead,
+} from "./session-flags";
+import {
+  compareSessionIdentity,
+  fetchSessionUserDirect,
+  hardLogoutSessionMismatch,
+} from "@/lib/auth/session-identity";
 import type { JournalRecord, ResultKind } from "./refresh-coordination/types";
 
 /** Mã lỗi chứng minh phiên đã chết phía server. Mở rộng phải rất dè dặt. */
@@ -224,8 +236,7 @@ export function isSessionKeptAliveError(error: unknown): boolean {
  * `null` nghĩa là không đọc được — "không biết", không phải "chưa đổi".
  */
 function currentGeneration(): string | null {
-  const token = getCSRFToken();
-  return token ? token.slice(0, 16) : null;
+  return getCSRFGeneration();
 }
 
 function cooldownFromError(error: unknown): number {
@@ -395,6 +406,11 @@ async function runAsLeader(handle: LockHandle, baseline: string | null) {
     void handle.update({}).catch(() => undefined);
   }, HEARTBEAT_MS);
 
+  // R42 / Codex E2: kỷ nguyên lúc GỬI. Phản hồi về khi kỷ nguyên đã đổi (một
+  // lần đăng nhập đã xong ở đâu đó) ⇒ `Set-Cookie` của nó có thể đã ghi đè
+  // cookie của lần đăng nhập đó ⇒ phải kiểm danh tính (xem dưới).
+  const epochAtSend = readLoginEpochState();
+
   let outcome: RefreshOutcome;
   try {
     await axios.post(
@@ -448,8 +464,30 @@ async function runAsLeader(handle: LockHandle, baseline: string | null) {
     await handle.release().catch(() => undefined);
   }
 
+  // 🔴 R42: refresh về SAU một lần đăng nhập ⇒ kết quả của nó thuộc phiên
+  // TRƯỚC (không được dùng cho phiên hiện tại), và cookie có thể đã bị nó ghi
+  // đè. Hỏi `/users/me` và so với người dùng của lần đăng nhập mới nhất; lệch
+  // HOẶC không kiểm được ⇒ đăng xuất hẳn (fail-closed: không bao giờ để giao
+  // diện hiện người này trong khi cookie là của người kia).
+  if (epochAtSend.known && epochProvesOtherSession(epochAtSend.epoch, readLoginEpochState())) {
+    await verifyIdentityAfterLateRefresh();
+    throw new RefreshAbortedError();
+  }
+
   if (writeFailed) fail({ kind: "ambiguous", reason: "write-failed" });
   if (outcome.kind !== "success") fail(outcome);
+}
+
+async function verifyIdentityAfterLateRefresh(): Promise<void> {
+  const current = readLoginEpochState();
+  let me: unknown;
+  try {
+    me = await fetchSessionUserDirect();
+  } catch {
+    me = undefined;
+  }
+  const verdict = compareSessionIdentity(me, current.known ? current.userId : null);
+  if (verdict !== "match") hardLogoutSessionMismatch();
 }
 
 /**
@@ -458,12 +496,43 @@ async function runAsLeader(handle: LockHandle, baseline: string | null) {
  * Tuyệt đối không POST. Và hết giờ chờ cũng KHÔNG biến thành thử lại — hết giờ
  * nghĩa là ta không biết tab kia tới đâu, tức đúng định nghĩa của mơ hồ.
  */
-async function followOtherTab(leaderGeneration: string | null): Promise<void> {
+async function followOtherTab(leader: JournalRecord): Promise<void> {
+  const leaderGeneration = leader.generationBefore;
+  // R42 / Codex E1: tab của phiên MỚI không bao giờ chờ / đọc kết quả của một
+  // attempt thuộc phiên TRƯỚC (kể cả bằng chứng cookie: `Set-Cookie` của
+  // attempt cũ cũng làm csrf "đổi"). Kỷ nguyên đọc một lần lúc bắt đầu chờ;
+  // "không biết" ⇒ coi như cùng kỷ nguyên (Z2).
+  const epochAtStart: LoginEpochRead = readLoginEpochState();
+  const belongsToOtherSession = (record: JournalRecord) =>
+    epochProvesOtherSession(record.loginEpoch, epochAtStart);
+  if (belongsToOtherSession(leader)) throw new RefreshAbortedError();
+
   const store = await selectJournalStore();
   if (!store) fail({ kind: "ambiguous", reason: "no-store" });
 
+  // Đang chờ một lần ĐĂNG NHẬP (khoá đăng nhập) chứ không phải một refresh:
+  // nó không bao giờ ghi kết quả refresh. Nó xong (kỷ nguyên đổi) hay bỏ (khoá
+  // biến mất) ⇒ thôi, không POST, không kết luận gì về phiên.
+  let followingLogin = hasLiveLoginHold(leader, Date.now());
+
   const deadline = Date.now() + FOLLOWER_WAIT_MS;
   while (Date.now() < deadline) {
+    const epochNow = readLoginEpochState();
+    if (epochAtStart.known && epochProvesOtherSession(epochAtStart.epoch, epochNow)) {
+      throw new RefreshAbortedError();
+    }
+    if (followingLogin) {
+      let held: JournalRecord | null;
+      try {
+        held = await store.read();
+      } catch {
+        fail({ kind: "ambiguous", reason: "no-store" });
+      }
+      if (!hasLiveLoginHold(held, Date.now())) throw new RefreshAbortedError();
+      await new Promise((r) => setTimeout(r, FOLLOWER_POLL_MS));
+      continue;
+    }
+
     // Bằng chứng ở COOKIE thắng bằng chứng ở nhật ký, và phải kiểm TRƯỚC khi
     // đọc nhật ký. Leader có thể rotate xong rồi bị đóng tab trước khi kịp ghi
     // `resultKind`; khi đó nhật ký im lặng nhưng `csrf_token` đã mang thế hệ
@@ -483,6 +552,11 @@ async function followOtherTab(leaderGeneration: string | null): Promise<void> {
       fail({ kind: "ambiguous", reason: "no-store" });
     }
 
+    if (record && belongsToOtherSession(record)) throw new RefreshAbortedError();
+    if (record && hasLiveLoginHold(record, Date.now())) {
+      followingLogin = true;
+      continue;
+    }
     if (record) {
       const outcome = outcomeFromRecord(record, Date.now());
       if (outcome) {
@@ -493,6 +567,9 @@ async function followOtherTab(leaderGeneration: string | null): Promise<void> {
     await new Promise((r) => setTimeout(r, FOLLOWER_POLL_MS));
   }
 
+  // Hết giờ chờ một lần ĐĂNG NHẬP: không có refresh nào mơ hồ cả ⇒ bỏ, không
+  // kết luận "ambiguous".
+  if (followingLogin) throw new RefreshAbortedError();
   fail({ kind: "ambiguous", reason: "wait-timeout" });
 }
 
@@ -538,8 +615,9 @@ async function doRefresh(): Promise<void> {
     // phải do một lần rotate vừa xong ⇒ coi như không có, đi tiếp tới POST.
     // Kỷ nguyên dùng chung giữa tab (`readLoginEpoch`), không phải bộ đếm thế
     // hệ của từng tab. `undefined` = bản ghi của mã cũ ⇒ xử lý như trước.
-    const sameEpoch =
-      superseded.loginEpoch === undefined || superseded.loginEpoch === readLoginEpoch();
+    // R41 / Codex Z2: đọc kỷ nguyên LỖI ⇒ "không biết" ⇒ coi như CÙNG kỷ
+    // nguyên (giữ bằng chứng ⇒ không POST lại token có thể vừa rotate).
+    const sameEpoch = !epochProvesOtherSession(superseded.loginEpoch, readLoginEpochState());
     if (sameEpoch && isProofFresh(superseded.clearedAt, Date.now())) {
       return;
     }
@@ -555,7 +633,7 @@ async function doRefresh(): Promise<void> {
       return runAsLeader(acquired.handle, baseline);
 
     case "busy":
-      return followOtherTab(acquired.record.generationBefore);
+      return followOtherTab(acquired.record);
 
     case "blocked": {
       if (acquired.reason === "cooldown") {

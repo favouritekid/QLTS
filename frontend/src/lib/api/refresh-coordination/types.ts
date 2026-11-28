@@ -87,6 +87,17 @@ export interface JournalRecord {
    * như không có. `undefined` = bản ghi viết bởi mã cũ ⇒ xử lý như trước.
    */
   loginEpoch?: string | null;
+  /**
+   * Gói C R42 / Codex E2 — "khoá đăng nhập" (`login-hold.ts`): một lần đăng
+   * nhập đang chạy ở một tab nào đó. Còn hạn ⇒ KHÔNG tab nào được mở attempt
+   * refresh mới (`inspect()` trả `busy`, `supersede` không xoá), để
+   * `Set-Cookie` của một refresh không thể về SAU cookie của lần đăng nhập.
+   * Gắn lên bản ghi đang có (giữ nguyên kết quả / lệnh cấm của nó) hoặc lên
+   * một bản ghi giữ chỗ (`attemptId === loginHoldId`) khi nhật ký trống. Hai
+   * trường đi cùng nhau; patch của `handle.update()` không sửa được chúng.
+   */
+  loginHoldUntil?: number;
+  loginHoldId?: string;
   resultKind?: ResultKind;
   /** HTTP status, để tab khác áp đúng policy mà không đoán lại. */
   status?: number;

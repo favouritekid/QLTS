@@ -18,7 +18,8 @@
  *    nhịp kế tiếp (không import ngược `clearClientAuthState` → module này để
  *    tránh vòng import);
  *  - đổi phiên (R33): chuỗi và từng lượt gửi nhớ THẾ HỆ phiên
- *    (`getAuthGeneration()`); phản hồi về khi thế hệ đã đổi — vd đổi mật khẩu
+ *    (`getAuthGeneration()`) và, từ R41, kỷ nguyên đăng nhập dùng chung giữa
+ *    tab (`captureSessionStamp()`); phản hồi về khi một trong hai đã đổi — vd đổi mật khẩu
  *    rồi đăng nhập lại trong cùng document — bị bỏ qua im lặng (không đăng
  *    xuất, không hẹn lại), vì nó nói về phiên CŨ;
  *  - `stopSessionVerifyChain()` được gọi tường minh.
@@ -41,8 +42,10 @@ import { api, SKIP_REPLAY_REAUTH } from "@/lib/api/client";
 import { API_ENDPOINTS } from "@/lib/api/endpoints";
 import { isSessionKeptAliveError } from "@/lib/api/refresh";
 import {
-  getAuthGeneration,
+  captureSessionStamp,
   isApiLoggedOut,
+  isStaleSessionStamp,
+  type SessionStamp,
   readSessionVerifyAt,
   writeSessionVerifyAt,
 } from "@/lib/api/session-flags";
@@ -124,7 +127,7 @@ class SessionVerifyChain {
    * phục vụ ĐÚNG phiên đó; đổi phiên (dọn auth / đăng nhập mới) ⇒ chuỗi cũ
    * không còn quyền quyết gì.
    */
-  private generation = 0;
+  private stamp: SessionStamp = { generation: 0, epoch: { known: false } };
   /** Định danh lượt gửi đang treo (`null` = không có) — thay cờ boolean `inFlight`. */
   private inFlightAttempt: number | null = null;
   private attemptSeq = 0;
@@ -141,11 +144,10 @@ class SessionVerifyChain {
    * (R33) thì bỏ và bắt đầu chuỗi mới cho phiên hiện tại. Lần đầu sau jitter.
    */
   start() {
-    const current = getAuthGeneration();
-    if (this.active && this.generation === current) return;
+    if (this.active && !isStaleSessionStamp(this.stamp)) return;
     if (this.active) this.stop();
     this.active = true;
-    this.generation = current;
+    this.stamp = captureSessionStamp();
     this.reverifyAttempts = 0;
     this.phase = "quick";
     this.schedule(jitter(REALTIME_VERIFY_JITTER_MS));
@@ -176,7 +178,9 @@ class SessionVerifyChain {
 
   /** R33: chuỗi này còn là của phiên hiện tại không? */
   private sameSession(): boolean {
-    return this.active && this.generation === getAuthGeneration();
+    // R41 / Codex Z1: thế hệ của TAB và kỷ nguyên đăng nhập DÙNG CHUNG — tab
+    // khác đăng nhập (cookie mới) cũng làm chuỗi này hết quyền.
+    return this.active && !isStaleSessionStamp(this.stamp);
   }
 
   private schedule(delay: number) {
@@ -272,7 +276,7 @@ class SessionVerifyChain {
     writeSessionVerifyAt(now);
     this.lastSentAt = now;
     const attempt = ++this.attemptSeq;
-    const sentGeneration = this.generation;
+    const sentStamp = this.stamp;
     this.inFlightAttempt = attempt;
 
     let failed = false;
@@ -289,7 +293,10 @@ class SessionVerifyChain {
     // 🔴 R33: phản hồi về sau một lần đổi phiên (thế hệ đã khác), hoặc lượt
     // này đã bị bỏ (chuỗi dừng / bắt đầu lại) ⇒ KHÔNG quyết gì: không đăng
     // xuất, không hẹn lại. Một 401 của phiên CŨ không được đá phiên MỚI.
-    if (this.inFlightAttempt !== attempt || getAuthGeneration() !== sentGeneration) {
+    // R41 / Codex Z1: "đổi phiên" gồm cả tab KHÁC đăng nhập (kỷ nguyên đổi) —
+    // phiên mới được nhận im lặng: chuỗi cũ dừng, request kế tiếp chạy bằng
+    // cookie mới.
+    if (this.inFlightAttempt !== attempt || isStaleSessionStamp(sentStamp)) {
       if (this.inFlightAttempt === attempt) this.stop();
       return;
     }

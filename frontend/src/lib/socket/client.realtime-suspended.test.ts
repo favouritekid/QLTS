@@ -94,8 +94,11 @@ import {
   isApiLoggedOut,
   markAuthenticatedSession,
   setApiLoggedOut,
+  writeNewLoginEpoch,
   writeSessionVerifyAt,
+  LOGIN_EPOCH_KEY,
 } from "@/lib/api/session-flags";
+import { handleLoginEpochStorageEvent } from "@/lib/auth/login-epoch-listener";
 import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state";
 import { markSessionKeptAlive } from "@/lib/api/refresh";
 
@@ -870,6 +873,54 @@ describe("R15/R18/R22 — đường tạm vẫn XÁC MINH phiên", () => {
       // Phản hồi của phiên cũ tới muộn: không được làm gì.
       treo.loi(loi(401));
       await vi.advanceTimersByTimeAsync(0);
+      expect(locationGia.href).toBe("");
+      expect(isApiLoggedOut()).toBe(false);
+    });
+
+    /**
+     * Gói C R41 (owner 28-11-2026, Codex Z1): tab KHÁC đăng nhập. Thế hệ của
+     * tab NÀY không đổi — chỉ kỷ nguyên đăng nhập dùng chung đổi.
+     *  (a) sự kiện `storage` CHƯA tới (nó tới bất đồng bộ): chỉ lớp so kỷ
+     *      nguyên lúc phản hồi về canh;
+     *  (b) sự kiện đã tới: thêm lớp listener (sang thế hệ mới).
+     */
+    it("Z1 (a): tab khác đăng nhập khi lượt kiểm còn treo, CHƯA có sự kiện storage ⇒ 401 cũ KHÔNG force_login, chuỗi cũ dừng", async () => {
+      const treo = phanHoiTreo();
+      fire("realtime_suspended", SUSPENDED);
+      fire("disconnect", "io server disconnect");
+      await choKiemDau();
+      expect(apiGet).toHaveBeenCalledTimes(1);
+
+      writeNewLoginEpoch(77); // tab B đăng nhập: cookie mới, kỷ nguyên mới
+
+      treo.loi(loi(401));
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(locationGia.href).toBe("");
+      expect(isApiLoggedOut()).toBe(false);
+      await vi.advanceTimersByTimeAsync(30 * 60_000);
+      expect(apiGet).toHaveBeenCalledTimes(1);
+    });
+
+    it("Z1 (b): như (a) nhưng sự kiện storage ĐÃ tới (listener) ⇒ 401 cũ KHÔNG force_login", async () => {
+      const treo = phanHoiTreo();
+      fire("realtime_suspended", SUSPENDED);
+      fire("disconnect", "io server disconnect");
+      await choKiemDau();
+
+      const truoc = window.localStorage.getItem(LOGIN_EPOCH_KEY);
+      writeNewLoginEpoch(77);
+      handleLoginEpochStorageEvent(
+        new StorageEvent("storage", {
+          key: LOGIN_EPOCH_KEY,
+          oldValue: truoc,
+          newValue: window.localStorage.getItem(LOGIN_EPOCH_KEY),
+        }),
+      );
+
+      treo.loi(loi(401));
+      await vi.advanceTimersByTimeAsync(0);
+
       expect(locationGia.href).toBe("");
       expect(isApiLoggedOut()).toBe(false);
     });

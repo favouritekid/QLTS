@@ -39,7 +39,16 @@ import {
   isOnForcedPasswordChangePage,
   isPasswordChangeRequiredBody,
 } from "@/lib/auth/forced-password-change";
-import { getAuthGeneration, isApiLoggedOut, setApiLoggedOut } from "./session-flags";
+import {
+  captureSessionStamp,
+  getAuthGeneration,
+  isApiLoggedOut,
+  isStaleSessionStamp,
+  readLoginEpochState,
+  setApiLoggedOut,
+  type LoginEpochRead,
+  type SessionStamp,
+} from "./session-flags";
 import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state";
 import { leaveForReauth } from "@/lib/auth/reauth-after-session-loss";
 export const API_BASE_URL = env.NEXT_PUBLIC_API_URL;
@@ -66,8 +75,25 @@ export const SKIP_REPLAY_REAUTH = "qltsSkipReplayReauth" as const;
  */
 export const AUTH_GENERATION_ON_CONFIG = "qltsAuthGeneration" as const;
 
-function isStaleGeneration(stamped: number | undefined): boolean {
-  return typeof stamped === "number" && stamped !== getAuthGeneration();
+/**
+ * Gói C R41 (Codex Z1): khoá trên config ghi KỶ NGUYÊN ĐĂNG NHẬP dùng chung
+ * giữa tab (`readLoginEpochState()`) lúc gửi. Thế hệ (R33) là của TỪNG tab:
+ * tab khác đăng nhập không đổi nó, nên một mình nó không nhận ra phản hồi cũ.
+ */
+export const LOGIN_EPOCH_ON_CONFIG = "qltsLoginEpoch" as const;
+
+type StampedConfig = {
+  [AUTH_GENERATION_ON_CONFIG]?: number;
+  [LOGIN_EPOCH_ON_CONFIG]?: LoginEpochRead;
+};
+
+/** Dấu phiên của request; request không mang dấu (tạo ngoài `api`) ⇒ dấu của lúc bắt đầu xử lý. */
+function requestSessionStamp(config: StampedConfig | undefined): SessionStamp {
+  const now = captureSessionStamp();
+  return {
+    generation: config?.[AUTH_GENERATION_ON_CONFIG] ?? now.generation,
+    epoch: config?.[LOGIN_EPOCH_ON_CONFIG] ?? now.epoch,
+  };
 }
 
 /** Luồng xác thực: 401 ở đây là kết quả của chính luồng đó, không phải "mất phiên". */
@@ -117,9 +143,10 @@ api.interceptors.request.use(
 
     // R33 (gói C): đóng dấu thế hệ phiên lúc GỬI. Lần gửi lại sau refresh dùng
     // lại config này và được đóng dấu lại — đúng thế hệ của lúc gửi lại.
-    (config as InternalAxiosRequestConfig & { [AUTH_GENERATION_ON_CONFIG]?: number })[
-      AUTH_GENERATION_ON_CONFIG
-    ] = getAuthGeneration();
+    const stamped = config as InternalAxiosRequestConfig & StampedConfig;
+    stamped[AUTH_GENERATION_ON_CONFIG] = getAuthGeneration();
+    // R41: kèm kỷ nguyên đăng nhập dùng chung (tab khác đăng nhập ⇒ đổi).
+    stamped[LOGIN_EPOCH_ON_CONFIG] = readLoginEpochState();
 
     // ✅ CSRF Protection: Add X-CSRF-Token header for state-changing requests
     // The csrf_token cookie is set by backend on login/refresh (httpOnly=false)
@@ -244,11 +271,11 @@ api.interceptors.response.use(
 
   // Error responses - handle 401 with auto-refresh
   async (error: AxiosError) => {
-    const originalRequest = error.config as InternalAxiosRequestConfig & {
-      _retry?: boolean;
-      [SKIP_REPLAY_REAUTH]?: boolean;
-      [AUTH_GENERATION_ON_CONFIG]?: number;
-    };
+    const originalRequest = error.config as InternalAxiosRequestConfig &
+      StampedConfig & {
+        _retry?: boolean;
+        [SKIP_REPLAY_REAUTH]?: boolean;
+      };
 
     // ========================================
     // R33 (gói C, Codex X2): phản hồi của PHIÊN CŨ tới muộn
@@ -258,13 +285,14 @@ api.interceptors.response.use(
     // nó nói về phiên cũ: KHÔNG refresh / gửi lại bằng cookie của phiên mới,
     // KHÔNG reauth, KHÔNG force_login. Reject kèm cờ "giữ phiên" để `useAuth`
     // (R11) cũng không ra quyết định đăng xuất nào.
-    if (isStaleGeneration(originalRequest?.[AUTH_GENERATION_ON_CONFIG])) {
+    // R41 (Codex Z1): "phiên cũ" gồm cả trường hợp TAB KHÁC đã đăng nhập (kỷ
+    // nguyên dùng chung đổi) trong lúc request này bay — cookie giờ là của
+    // phiên mới; 401 cũ không được reauth / force_login / refresh. Phiên mới
+    // được nhận im lặng: request kế tiếp chạy bằng cookie mới.
+    const requestStamp = requestSessionStamp(originalRequest);
+    if (isStaleSessionStamp(requestStamp)) {
       return Promise.reject(markSessionKeptAlive(error));
     }
-    // Thế hệ mà request này thuộc về — so lại SAU mỗi lần chờ refresh bên dưới.
-    // Request không mang dấu (tạo ngoài `api`) ⇒ lấy thế hệ lúc bắt đầu xử lý.
-    const requestGeneration =
-      originalRequest?.[AUTH_GENERATION_ON_CONFIG] ?? getAuthGeneration();
 
     // ========================================
     // STEP 0 (gói C R27): 401 SAU khi đã refresh + gửi lại
@@ -336,7 +364,7 @@ api.interceptors.response.use(
         // ra thêm một quyết định đăng xuất chồng lên lối đang chạy.
         // R33: đổi phiên trong lúc chờ refresh ⇒ cũng không gửi lại (cookie bây
         // giờ là của phiên MỚI, request là của phiên CŨ).
-        if (isApiLoggedOut() || getAuthGeneration() !== requestGeneration) {
+        if (isApiLoggedOut() || isStaleSessionStamp(requestStamp)) {
           return Promise.reject(markSessionKeptAlive(error));
         }
         // Refresh thành công → retry request gốc với cookie mới.
@@ -344,7 +372,7 @@ api.interceptors.response.use(
       } catch (refreshError) {
         // R33: refresh của phiên cũ hỏng muộn (vd 401 terminal về sau khi đã
         // đăng nhập lại) ⇒ không được đăng xuất phiên mới.
-        if (getAuthGeneration() !== requestGeneration) {
+        if (isStaleSessionStamp(requestStamp)) {
           return Promise.reject(markSessionKeptAlive(error));
         }
         // Lỗi TẠM THỜI (429 RATE_LIMITED / 5xx / mạng đứt) KHÔNG phải bằng
@@ -433,7 +461,7 @@ api.interceptors.response.use(
 
           // R16 (gói C): cùng chốt với nhánh 401 — đăng xuất tới trong lúc chờ
           // refresh ⇒ không gửi lại request gốc. R33: đổi phiên cũng vậy.
-          if (isApiLoggedOut() || getAuthGeneration() !== requestGeneration) {
+          if (isApiLoggedOut() || isStaleSessionStamp(requestStamp)) {
             return Promise.reject(markSessionKeptAlive(error));
           }
 
@@ -446,7 +474,7 @@ api.interceptors.response.use(
         } catch (refreshError) {
           // R33: cùng chốt với nhánh 401 — refresh của phiên cũ hỏng muộn không
           // được đăng xuất phiên mới.
-          if (getAuthGeneration() !== requestGeneration) {
+          if (isStaleSessionStamp(requestStamp)) {
             return Promise.reject(markSessionKeptAlive(refreshError));
           }
           // Cùng một triage với nhánh 401 — hai nhánh này đã từng drift nhau

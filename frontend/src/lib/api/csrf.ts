@@ -47,6 +47,16 @@ export function getCSRFToken(): string | null {
 }
 
 /**
+ * Dấu vân tay "thế hệ cookie" mà lớp phối hợp refresh dùng (`generationBefore`
+ * của nhật ký). MỘT nguồn cho `refresh.ts` và `refresh-coordination/login-hold.ts`.
+ * `null` = không đọc được — "không biết", không phải "chưa đổi".
+ */
+export function getCSRFGeneration(): string | null {
+  const token = getCSRFToken();
+  return token ? token.slice(0, 16) : null;
+}
+
+/**
  * Check if a request method requires CSRF protection.
  *
  * @param method HTTP method (GET, POST, etc.)

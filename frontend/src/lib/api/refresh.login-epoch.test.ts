@@ -26,7 +26,12 @@ import { acquireRefreshLock, LEASE_TTL_MS } from "./refresh-coordination/lock";
 import { selectJournalStore } from "./refresh-coordination/storage";
 import { installFakeIdb, removeWebLocks } from "./refresh-coordination/test-harness";
 import type { ResultKind } from "./refresh-coordination/types";
-import { markAuthenticatedSession, readLoginEpoch, setApiLoggedOut } from "./session-flags";
+import {
+  markAuthenticatedSession,
+  readLoginEpoch,
+  setApiLoggedOut,
+  writeNewLoginEpoch,
+} from "./session-flags";
 import { refreshAccessToken } from "./refresh";
 
 const T0 = 1_800_000_000_000;
@@ -48,6 +53,16 @@ async function attemptDaXong(
   await a.handle.release();
 }
 
+/**
+ * Một lần đăng nhập xong: kỷ nguyên mới (R41: ghi ở `commit` của khoá đăng
+ * nhập — ở đây gọi thẳng hàm ghi) + mở phiên trong tab.
+ */
+let nguoiDung = 0;
+function dangNhapMoi() {
+  writeNewLoginEpoch(++nguoiDung);
+  markAuthenticatedSession();
+}
+
 function postThanhCong() {
   return vi.spyOn(axios, "post").mockImplementation(async () => {
     setCsrf("gen-sau-rotate");
@@ -63,7 +78,7 @@ beforeEach(() => {
   removeWebLocks();
   setApiLoggedOut(false);
   // Phiên CŨ: một lần đăng nhập đã đặt kỷ nguyên.
-  markAuthenticatedSession();
+  dangNhapMoi();
   setCsrf("gen-cu");
 });
 
@@ -81,7 +96,7 @@ describe("R38 — kết quả của phiên TRƯỚC không làm bằng chứng",
     // Đăng nhập lại (ở tab khác hoặc tab này): csrf mới + kỷ nguyên mới.
     // Cố ý KHÔNG gọi noteSessionTransition("login-success").
     setCsrf("gen-dang-nhap");
-    markAuthenticatedSession();
+    dangNhapMoi();
 
     // Vẫn trong cửa sổ "bằng chứng tươi" (30 s).
     vi.setSystemTime(T0 + 1_000);
@@ -95,7 +110,7 @@ describe("R38 — kết quả của phiên TRƯỚC không làm bằng chứng",
     await attemptDaXong("gen-cu", "terminal", { status: 401 });
 
     setCsrf("gen-dang-nhap");
-    markAuthenticatedSession();
+    dangNhapMoi();
     vi.setSystemTime(T0 + 1_000);
     const post = postThanhCong();
 
@@ -108,7 +123,7 @@ describe("R38 — kết quả của phiên TRƯỚC không làm bằng chứng",
 
     // Đăng nhập lại mà csrf đọc được không đổi (supersede giữ bản ghi) — chỉ
     // kỷ nguyên phân biệt được.
-    markAuthenticatedSession();
+    dangNhapMoi();
     vi.setSystemTime(T0 + LEASE_TTL_MS + 1_000);
     const post = postThanhCong();
 
@@ -119,7 +134,7 @@ describe("R38 — kết quả của phiên TRƯỚC không làm bằng chứng",
   it("cổng giành khoá: `ambiguous` của phiên cũ (vốn cấm vĩnh viễn) ⇒ phiên mới KHÔNG bị cấm", async () => {
     await attemptDaXong("gen-cu", "ambiguous");
 
-    markAuthenticatedSession();
+    dangNhapMoi();
     vi.setSystemTime(T0 + LEASE_TTL_MS + 1_000);
     const post = postThanhCong();
 
@@ -160,7 +175,7 @@ describe("R38 — CÙNG kỷ nguyên ⇒ bảo đảm cũ giữ nguyên", () => 
       updatedAt: T0,
     });
     setCsrf("gen-dang-nhap");
-    markAuthenticatedSession();
+    dangNhapMoi();
     vi.setSystemTime(T0 + 1_000);
     const post = postThanhCong();
 
@@ -183,7 +198,7 @@ describe("R38 — đóng dấu bản ghi", () => {
 
   it("mỗi lần đăng nhập thành công ⇒ kỷ nguyên MỚI", () => {
     const a = readLoginEpoch();
-    markAuthenticatedSession();
+    dangNhapMoi();
     const b = readLoginEpoch();
 
     expect(a).not.toBeNull();

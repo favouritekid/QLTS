@@ -1,8 +1,8 @@
 // src/hooks/useAuth.ts
 import { useAuthStore } from "@/lib/stores/auth.store";
 import { api } from "@/lib/api/client";
-import { markAuthenticatedSession } from "@/lib/api/session-flags";
 import { isSessionKeptAliveError, noteSessionTransition } from "@/lib/api/refresh";
+import { performLoginExchange } from "@/lib/auth/login-exchange";
 import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state";
 import { leaveForReauth } from "@/lib/auth/reauth-after-session-loss";
 import { API_ENDPOINTS } from "@/lib/api/endpoints";
@@ -53,6 +53,12 @@ export function postLoginTarget(
 /**
  * ✅ PHASE 1 - WEEK 3 - DAY 2: Added initialData support for SSR
  */
+/** R42: kiểm danh tính sau đăng nhập — `/users/me` bằng cookie vừa nhận. */
+async function fetchCurrentUser(): Promise<unknown> {
+  const { data } = await api.get<MeResponse>(API_ENDPOINTS.USERS.ME);
+  return data;
+}
+
 export interface UseAuthOptions {
   initialData?: User;
 }
@@ -83,12 +89,23 @@ export function useAuth(options?: UseAuthOptions) {
       params.append("username", credentials.username);
       params.append("password", credentials.password);
 
-      const loginRes = await api.post<LoginResponse>(API_ENDPOINTS.AUTH.LOGIN, params.toString(), {
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        withCredentials: true,
-      });
-
-      return loginRes.data;
+      // Gói C R41 + R42: MỘT đường cho mọi lần gửi thông tin đăng nhập —
+      // khoá đăng nhập dùng chung (chờ refresh đang bay), kỷ nguyên ghi trong
+      // mutex, dọn nhật ký (`login-success`), mở phiên, kiểm danh tính
+      // `/users/me`. Xem `lib/auth/login-exchange.ts`.
+      return performLoginExchange(
+        async ({ timeout }) =>
+          (
+            await api.post<LoginResponse>(API_ENDPOINTS.AUTH.LOGIN, params.toString(), {
+              headers: { "Content-Type": "application/x-www-form-urlencoded" },
+              withCredentials: true,
+              timeout,
+            })
+          ).data,
+        // Dọn cache của phiên trước NGAY TRƯỚC khi mở phiên mới — chống lộ dữ
+        // liệu giữa hai tài khoản, và không dọn lúc logout (race 401).
+        { fetchMe: fetchCurrentUser, onSessionCommitted: () => queryClient.clear() },
+      );
     },
     onSuccess: async (loginResponse: LoginResponse) => {
       // MFA REQUIRED: Don't complete login, let LoginForm handle MFA step
@@ -97,21 +114,8 @@ export function useAuth(options?: UseAuthOptions) {
         return; // Stop here - don't setAuth or redirect
       }
 
-      // Clear stale cache from previous session before setting new auth.
-      // This prevents data leakage between different user accounts and
-      // avoids clearing during logout (which causes 401 race conditions).
-      queryClient.clear();
-      // R33: mở lại request VÀ sang thế hệ phiên mới (bỏ qua phản hồi trễ của phiên cũ).
-      markAuthenticatedSession();
-
-      // Nửa sau của vòng đời nhật ký refresh. Nhánh `reauth` CỐ Ý giữ một bản
-      // ghi `ambiguous` (nó đang cấm mọi tab POST) — và lối thoát duy nhất
-      // đúng cho bản ghi đó là đăng nhập thành công: lúc này cookie/CSRF mới đã
-      // được áp nên nó hết ý nghĩa. Không phát ở đây thì bản ghi chỉ biến mất
-      // nhờ lần refresh sau tự supersede theo generation mới — đó là đường
-      // phục hồi dự phòng, không phải vòng đời đã thiết kế.
-      await noteSessionTransition("login-success");
-
+      // Dọn cache, mở phiên (R33), dọn nhật ký (`login-success`) và kiểm danh
+      // tính đã xong trong `performLoginExchange` — tới đây là phiên đã xác minh.
       const { user, login_notification, suspicious_login_count } = loginResponse;
 
       setAuth(user);
@@ -166,22 +170,20 @@ export function useAuth(options?: UseAuthOptions) {
     AxiosError<ApiErrorResponse>,
     { mfa_token: string; code: string }
   >({
-    mutationFn: async (data) => {
-      const res = await api.post<LoginResponse>(API_ENDPOINTS.AUTH.VERIFY_MFA, data, {
-        withCredentials: true,
-      });
-      return res.data;
-    },
+    // MFA là lối đăng nhập thành công THỨ HAI (cookie phiên được cấp ở ĐÂY,
+    // không ở bước mật khẩu) ⇒ cùng một `performLoginExchange`.
+    mutationFn: async (data) =>
+      performLoginExchange(
+        async ({ timeout }) =>
+          (
+            await api.post<LoginResponse>(API_ENDPOINTS.AUTH.VERIFY_MFA, data, {
+              withCredentials: true,
+              timeout,
+            })
+          ).data,
+        { fetchMe: fetchCurrentUser, onSessionCommitted: () => queryClient.clear() },
+      ),
     onSuccess: async (loginResponse: LoginResponse) => {
-      // Clear stale cache from previous session (same as loginMutation).
-      queryClient.clear();
-      // R33: mở lại request VÀ sang thế hệ phiên mới (bỏ qua phản hồi trễ của phiên cũ).
-      markAuthenticatedSession();
-
-      // MFA là lối đăng nhập thành công THỨ HAI. Bỏ sót ở đây thì mọi tài khoản
-      // bật MFA rơi vào đúng ca mà `login-success` sinh ra để đóng.
-      await noteSessionTransition("login-success");
-
       const { user, login_notification, suspicious_login_count } = loginResponse;
 
       setAuth(user);

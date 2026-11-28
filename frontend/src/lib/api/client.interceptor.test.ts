@@ -85,8 +85,18 @@ import {
   RefreshAbortedError,
   isSessionKeptAliveError,
 } from "./refresh";
-import { isApiLoggedOut, setApiLoggedOut, AUTH_GENERATION_ON_CONFIG } from "./client";
-import { getAuthGeneration, markAuthenticatedSession } from "./session-flags";
+import {
+  isApiLoggedOut,
+  setApiLoggedOut,
+  AUTH_GENERATION_ON_CONFIG,
+  LOGIN_EPOCH_ON_CONFIG,
+} from "./client";
+import {
+  getAuthGeneration,
+  markAuthenticatedSession,
+  readLoginEpochState,
+  writeNewLoginEpoch,
+} from "./session-flags";
 import { installFakeIdb, removeWebLocks } from "./refresh-coordination/test-harness";
 
 const mockedRefresh = vi.mocked(refreshAccessToken);
@@ -408,6 +418,44 @@ describe("interceptor R33 — bỏ qua phản hồi của thế hệ phiên cũ"
 
     expect(rejected).not.toBe("ĐÃ GỬI LẠI");
     expect(isSessionKeptAliveError(rejected)).toBe(true);
+    expect(window.location.href).toBe("");
+  });
+
+  /** R41 (Codex Z1): request đóng dấu THẬT qua request interceptor, rồi tab KHÁC đăng nhập. */
+  function guiRoiTabKhacDangNhap(extra: Record<string, unknown> = {}) {
+    window.localStorage.clear();
+    writeNewLoginEpoch(1);
+    const config = captured.onRequest!({ url: "/api/admissions/611", headers: {}, method: "get" }) as Record<
+      string,
+      unknown
+    >;
+    writeNewLoginEpoch(2); // tab B đăng nhập: thế hệ của tab NÀY không đổi
+    return loi(401, { ...config, ...extra });
+  }
+
+  it("R41: request interceptor đóng dấu cả KỶ NGUYÊN đăng nhập lúc gửi", () => {
+    window.localStorage.clear();
+    writeNewLoginEpoch(1);
+    const config = captured.onRequest!({ url: "/api/leads", headers: {}, method: "get" }) as Record<
+      string,
+      unknown
+    >;
+
+    expect(config[LOGIN_EPOCH_ON_CONFIG]).toEqual(readLoginEpochState());
+  });
+
+  it("🔴 Z1 STEP 0: tab KHÁC đã đăng nhập sau lúc gửi ⇒ 401 lần gửi lại KHÔNG reauth, không dọn state", async () => {
+    const rejected = await captured.onError!(guiRoiTabKhacDangNhap({ _retry: true })).catch((e) => e);
+
+    expect(isSessionKeptAliveError(rejected)).toBe(true);
+    expect(window.location.href).toBe("");
+    expect(isApiLoggedOut()).toBe(false);
+  });
+
+  it("🔴 Z1: 401 lần đầu, tab KHÁC đã đăng nhập ⇒ KHÔNG refresh", async () => {
+    await captured.onError!(guiRoiTabKhacDangNhap()).catch(() => undefined);
+
+    expect(mockedRefresh).not.toHaveBeenCalled();
     expect(window.location.href).toBe("");
   });
 

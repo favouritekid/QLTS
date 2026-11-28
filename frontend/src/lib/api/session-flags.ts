@@ -69,10 +69,15 @@ export function bumpAuthGeneration(): number {
 /**
  * Đăng nhập thành công (mật khẩu hoặc MFA): mở lại request VÀ sang thế hệ mới
  * — mọi phản hồi còn treo của phiên trước từ đây bị bỏ qua.
+ *
+ * R41: hàm này KHÔNG còn ghi kỷ nguyên đăng nhập. Kỷ nguyên chỉ được ghi ở
+ * bước `commit` của khoá đăng nhập (`refresh-coordination/login-hold.ts`),
+ * TRONG mutex của nhật ký và chỉ khi khoá còn là của lần đăng nhập này — ghi ở
+ * đây (ngoài mutex) là đúng lỗi Codex Z2: callback của lần đăng nhập TRƯỚC về
+ * muộn ghi đè kỷ nguyên của lần đăng nhập SAU.
  */
 export function markAuthenticatedSession(): void {
   bumpAuthGeneration();
-  writeNewLoginEpoch();
   setApiLoggedOut(false);
 }
 
@@ -80,7 +85,7 @@ export function markAuthenticatedSession(): void {
 // "Kỷ nguyên đăng nhập" DÙNG CHUNG giữa tab (gói C R38)
 // ---------------------------------------------------------------------------
 
-const LOGIN_EPOCH_KEY = "qlts_login_epoch";
+export const LOGIN_EPOCH_KEY = "qlts_login_epoch";
 
 /**
  * Mã ngẫu nhiên đổi ở MỖI lần đăng nhập thành công, ở BẤT KỲ tab nào — để
@@ -94,31 +99,114 @@ const LOGIN_EPOCH_KEY = "qlts_login_epoch";
  * mới" hay "đổi vì một tab vừa rotate". Kỷ nguyên này chỉ đổi khi ĐĂNG NHẬP, và
  * nằm ở `localStorage` nên mọi tab cùng đọc một giá trị.
  *
- * Fail-OPEN: storage bị chặn ⇒ `null` ở mọi nơi ⇒ mọi bản ghi so bằng nhau ⇒
- * hành vi như trước R38 (vẫn còn lớp dọn nhật ký lúc `login-success`).
+ * Giá trị lưu: JSON `{"e": <mã kỷ nguyên>, "u": <id người dùng của lần đăng
+ * nhập đó>}` — `u` để mọi tab so danh tính với lần đăng nhập MỚI NHẤT (R42).
+ *
+ * 🔴 R41 / Codex Z2 — đọc có BA trạng thái, không phải hai:
+ *  - `{ known: true, epoch }` — đọc được (kể cả `epoch: null` = chưa từng có);
+ *  - `{ known: false }` — KHÔNG BIẾT: `getItem` ném (storage bị chặn), không
+ *    có `window`, hoặc giá trị rác.
+ * Bản trước gộp "không biết" vào `null`, nên một bản ghi `ambiguous` mang kỷ
+ * nguyên E bị coi là "của phiên khác" (E ≠ null) và lệnh cấm bị bỏ. Quy tắc
+ * chung nay: KHÔNG BIẾT ⇒ coi như CÙNG kỷ nguyên (giữ lệnh cấm, giữ bằng
+ * chứng, không coi request là cũ) — xem `epochProvesOtherSession`.
  */
-export function readLoginEpoch(): string | null {
-  if (typeof window === "undefined") return null;
+export type LoginEpochRead =
+  | { known: true; epoch: string | null; userId: number | null }
+  | { known: false };
+
+export function parseLoginEpoch(raw: string | null): LoginEpochRead {
+  if (raw === null) return { known: true, epoch: null, userId: null };
   try {
-    const value = window.localStorage.getItem(LOGIN_EPOCH_KEY);
-    return value && value.length > 0 ? value : null;
+    const value = JSON.parse(raw) as { e?: unknown; u?: unknown } | null;
+    if (value && typeof value.e === "string" && value.e.length > 0) {
+      const userId =
+        typeof value.u === "number" && Number.isFinite(value.u) ? value.u : null;
+      return { known: true, epoch: value.e, userId };
+    }
   } catch {
-    return null;
+    // rơi xuống "không biết"
   }
+  return { known: false };
 }
 
-function writeNewLoginEpoch(): void {
-  if (typeof window === "undefined") return;
+export function readLoginEpochState(): LoginEpochRead {
+  if (typeof window === "undefined") return { known: false };
+  let raw: string | null;
+  try {
+    raw = window.localStorage.getItem(LOGIN_EPOCH_KEY);
+  } catch {
+    return { known: false };
+  }
+  return parseLoginEpoch(raw);
+}
+
+/** Mã kỷ nguyên hiện tại; `null` khi chưa có HOẶC không biết (chỉ để hiển thị / test). */
+export function readLoginEpoch(): string | null {
+  const state = readLoginEpochState();
+  return state.known ? state.epoch : null;
+}
+
+/**
+ * Ghi kỷ nguyên MỚI cho một lần đăng nhập vừa xong. Trả mã đã ghi, hoặc `null`
+ * khi storage bị chặn (khi đó mọi tab đọc ra "không biết").
+ *
+ * 🔴 Chỉ `refresh-coordination/login-hold.ts` (bước `commit`, trong mutex) và
+ * nhánh "không có kho nhật ký" của `lib/auth/login-exchange.ts` được gọi hàm
+ * này. Xem quy tắc thứ tự ở `login-hold.ts`.
+ */
+export function writeNewLoginEpoch(userId: number | null): string | null {
+  if (typeof window === "undefined") return null;
   const c = globalThis.crypto;
   const id =
     c && typeof c.randomUUID === "function"
       ? c.randomUUID()
       : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
   try {
-    window.localStorage.setItem(LOGIN_EPOCH_KEY, id);
+    window.localStorage.setItem(LOGIN_EPOCH_KEY, JSON.stringify({ e: id, u: userId }));
+    return id;
   } catch {
-    // Storage bị chặn ⇒ không có kỷ nguyên; xem `readLoginEpoch`.
+    return null;
   }
+}
+
+/**
+ * Bản ghi / việc mang kỷ nguyên `recordEpoch` có CHẮC CHẮN thuộc một phiên
+ * đăng nhập khác phiên hiện tại không? MỘT nguồn cho mọi chỗ so kỷ nguyên.
+ *
+ *  - `undefined` (bản ghi do mã cũ viết, hoặc viết lúc kỷ nguyên "không biết")
+ *    ⇒ `false`: áp cho MỌI kỷ nguyên — hướng chặt nhất;
+ *  - hiện tại KHÔNG BIẾT ⇒ `false` (Z2: fail-closed, giữ lệnh cấm);
+ *  - còn lại: khác nhau ⇒ `true`.
+ */
+export function epochProvesOtherSession(
+  recordEpoch: string | null | undefined,
+  current: LoginEpochRead,
+): boolean {
+  if (recordEpoch === undefined) return false;
+  if (!current.known) return false;
+  return recordEpoch !== current.epoch;
+}
+
+/**
+ * R41 / Codex Z1 — dấu phiên lúc GỬI: thế hệ của TAB (R33) + kỷ nguyên đăng
+ * nhập DÙNG CHUNG giữa tab (R38). Thế hệ một mình không đủ: tab B đăng nhập
+ * (cookie mới, kỷ nguyên mới) không làm đổi thế hệ của tab A, nên 401 cũ của A
+ * vẫn "khớp" và đá phiên mới.
+ */
+export interface SessionStamp {
+  generation: number;
+  epoch: LoginEpochRead;
+}
+
+export function captureSessionStamp(): SessionStamp {
+  return { generation: getAuthGeneration(), epoch: readLoginEpochState() };
+}
+
+/** Việc mang dấu này còn thuộc phiên hiện tại không? Không biết kỷ nguyên ⇒ chỉ so thế hệ. */
+export function isStaleSessionStamp(stamp: SessionStamp): boolean {
+  if (stamp.generation !== getAuthGeneration()) return true;
+  return stamp.epoch.known && epochProvesOtherSession(stamp.epoch.epoch, readLoginEpochState());
 }
 
 // ---------------------------------------------------------------------------

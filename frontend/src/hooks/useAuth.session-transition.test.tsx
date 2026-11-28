@@ -93,6 +93,8 @@ beforeEach(() => {
   removeWebLocks();
   apiPost.mockReset();
   apiGet.mockReset();
+  // R42: đăng nhập xong thì `/users/me` được hỏi để kiểm danh tính.
+  apiGet.mockResolvedValue({ data: loggedInUser });
   useAuthStore.setState({ user: null, isAuthenticated: false });
   Object.defineProperty(window, "location", {
     configurable: true,

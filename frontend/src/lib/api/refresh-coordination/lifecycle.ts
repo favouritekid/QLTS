@@ -13,7 +13,7 @@
  * "không biết" luôn nghiêng về GIỮ.
  */
 import type { JournalStore } from "./types";
-import { withJournalMutex } from "./lock";
+import { hasLiveLoginHold, withJournalMutex } from "./lock";
 
 export type SupersedeOutcome =
   /**
@@ -38,7 +38,7 @@ export type SupersedeOutcome =
   /** Cố ý giữ. `reason` để chẩn đoán, không dùng làm căn cứ quyết định. */
   | {
       status: "kept";
-      reason: "no-record" | "generation-null" | "same-generation";
+      reason: "no-record" | "generation-null" | "same-generation" | "login-hold";
     }
   /** Kho lỗi. KHÔNG được coi như đã xoá. */
   | { status: "failed" };
@@ -110,6 +110,12 @@ export async function supersedeIfGenerationChanged(
     await store.mutate((record) => {
       if (!record) {
         outcome = { status: "kept", reason: "no-record" };
+        return record;
+      }
+      // R42: đang có lần ĐĂNG NHẬP giữ khoá (`login-hold.ts`) ⇒ không xoá. Xoá
+      // là mất khoá đăng nhập, và tab này sẽ mở refresh ngay giữa lúc đăng nhập.
+      if (hasLiveLoginHold(record, Date.now())) {
+        outcome = { status: "kept", reason: "login-hold" };
         return record;
       }
       if (record.generationBefore === currentGeneration) {

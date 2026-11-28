@@ -14,7 +14,11 @@
 import type { JournalRecord, JournalStore } from "./types";
 import { hasWebLocks, selectJournalStore } from "./storage";
 import { isProofFresh } from "./proof";
-import { readLoginEpoch } from "../session-flags";
+import {
+  epochProvesOtherSession,
+  readLoginEpochState,
+  type LoginEpochRead,
+} from "../session-flags";
 
 const WEB_LOCK_NAME = "qlts-refresh-coordination";
 
@@ -64,7 +68,7 @@ export type AcquireOutcome =
   /** Không có kho ghi bền ⇒ fail-closed, không được POST. */
   | { status: "unavailable" };
 
-function newId(): string {
+export function newCoordinationId(): string {
   const c = globalThis.crypto;
   if (c && typeof c.randomUUID === "function") return c.randomUUID();
   if (c && typeof c.getRandomValues === "function") {
@@ -74,6 +78,16 @@ function newId(): string {
   }
   // Không có crypto: định danh chỉ cần phân biệt cục bộ, không cần bí mật.
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/**
+ * R42: bản ghi đang mang khoá đăng nhập CÒN HẠN (`login-hold.ts`)? MỘT nguồn
+ * cho `inspect()`, `supersede` (lifecycle) và follower (`refresh.ts`).
+ */
+export function hasLiveLoginHold(record: JournalRecord | null, now: number): boolean {
+  return (
+    !!record && typeof record.loginHoldUntil === "number" && record.loginHoldUntil > now
+  );
 }
 
 /**
@@ -118,16 +132,25 @@ function newId(): string {
 function inspect(
   record: JournalRecord | null,
   now: number,
-  loginEpoch: string | null,
+  loginEpoch: LoginEpochRead,
 ): { blocked: false } | { blocked: true; outcome: AcquireOutcome } {
   if (!record) return { blocked: false };
+
+  // -1. Gói C R42 / Codex E2: một lần ĐĂNG NHẬP đang chạy (khoá đăng nhập còn
+  //     hạn, `login-hold.ts`) ⇒ bận, BẤT KỂ kỷ nguyên: refresh mở lúc này có
+  //     thể trả `Set-Cookie` SAU cookie của lần đăng nhập và ghi đè nó.
+  if (hasLiveLoginHold(record, now)) {
+    return { blocked: true, outcome: { status: "busy", record } };
+  }
 
   // 0. Gói C R38: bản ghi của một PHIÊN TRƯỚC (kỷ nguyên đăng nhập khác) ⇒ coi
   //    như không có — không làm bằng chứng `success`, không làm lệnh cấm. An
   //    toàn với "một POST mỗi rotation": phiên mới mang refresh token MỚI (đăng
   //    nhập đã cấp), nên POST bây giờ không trình lại token mà attempt cũ đã
   //    dùng. `undefined` (bản ghi của mã cũ) ⇒ xét như trước.
-  if (record.loginEpoch !== undefined && record.loginEpoch !== loginEpoch) {
+  //    R41 / Codex Z2: đọc kỷ nguyên LỖI ("không biết") KHÔNG chứng minh được
+  //    là phiên khác ⇒ lệnh cấm vẫn giữ (`epochProvesOtherSession`).
+  if (epochProvesOtherSession(record.loginEpoch, loginEpoch)) {
     return { blocked: false };
   }
 
@@ -247,7 +270,8 @@ function holdWebLock(): Promise<WebLockResult> {
  */
 export async function withJournalMutex<T>(
   fn: (store: JournalStore) => Promise<T>,
-): Promise<{ ok: true; value: T } | { ok: false }> {
+  opts: { timeoutMs?: number } = {},
+): Promise<{ ok: true; value: T } | { ok: false; timedOut?: true }> {
   const store = await selectJournalStore();
   if (!store) return { ok: false };
 
@@ -261,11 +285,45 @@ export async function withJournalMutex<T>(
     }
   }
 
+  if (opts.timeoutMs === undefined) {
+    try {
+      const value = await navigator.locks.request(WEB_LOCK_NAME, async () => fn(store));
+      return { ok: true, value: value as T };
+    } catch {
+      return { ok: false };
+    }
+  }
+
+  // R42: chờ mutex CÓ GIỚI HẠN (khoá đăng nhập). Hết giờ ⇒ bỏ cuộc; nếu về sau
+  // trình duyệt vẫn trao khoá thì callback không làm gì (cờ `abandoned`), nên
+  // không thao tác nào chạy sau khi người gọi đã được báo "hết giờ".
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  let abandoned = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<{ ok: false; timedOut: true }>((resolve) => {
+    timer = setTimeout(() => {
+      abandoned = true;
+      controller?.abort();
+      resolve({ ok: false, timedOut: true });
+    }, opts.timeoutMs);
+  });
+  const run = (async (): Promise<{ ok: true; value: T } | { ok: false; timedOut?: true }> => {
+    try {
+      const value = await navigator.locks.request(
+        WEB_LOCK_NAME,
+        controller ? { signal: controller.signal } : {},
+        async () => (abandoned ? undefined : fn(store)),
+      );
+      if (abandoned) return { ok: false, timedOut: true };
+      return { ok: true, value: value as T };
+    } catch {
+      return abandoned ? { ok: false, timedOut: true } : { ok: false };
+    }
+  })();
   try {
-    const value = await navigator.locks.request(WEB_LOCK_NAME, async () => fn(store));
-    return { ok: true, value: value as T };
-  } catch {
-    return { ok: false };
+    return await Promise.race([run, timeout]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 
@@ -282,19 +340,23 @@ export async function acquireRefreshLock(
   const store = await selectJournalStore();
   if (!store) return { status: "unavailable" };
 
-  const attemptId = newId();
-  const owner = newId().slice(0, 8);
+  const attemptId = newCoordinationId();
+  const owner = newCoordinationId().slice(0, 8);
 
   // R38: kỷ nguyên đăng nhập đọc MỘT lần cho cả lần giành khoá — cùng giá trị
   // dùng để xét bản ghi cũ và để đóng dấu bản ghi mới.
-  const loginEpoch = readLoginEpoch();
+  const loginEpoch = readLoginEpochState();
 
   const build = (): JournalRecord => ({
     attemptId,
     owner,
     phase: "acquired",
     generationBefore,
-    loginEpoch,
+    // R41 / Z2: kỷ nguyên "không biết" ⇒ KHÔNG đóng dấu. Bản ghi không dấu áp
+    // cho MỌI kỷ nguyên (như bản ghi của mã cũ) — hướng chặt nhất. Đóng dấu
+    // `null` thì khi storage đọc lại được, lệnh cấm của bản ghi này bị coi là
+    // "của phiên khác" và mất.
+    ...(loginEpoch.known ? { loginEpoch: loginEpoch.epoch } : {}),
     until: now + LEASE_TTL_MS,
     updatedAt: now,
   });
@@ -361,7 +423,15 @@ export async function acquireRefreshLock(
 }
 
 /** Trường nào một patch KHÔNG bao giờ được đụng tới. */
-const IDENTITY_FIELDS = ["attemptId", "owner", "generationBefore", "loginEpoch"] as const;
+const IDENTITY_FIELDS = [
+  "attemptId",
+  "owner",
+  "generationBefore",
+  "loginEpoch",
+  // R42: khoá đăng nhập chỉ do `login-hold.ts` đặt / gỡ.
+  "loginHoldUntil",
+  "loginHoldId",
+] as const;
 
 function stripIdentity(patch: Partial<JournalRecord>): Partial<JournalRecord> {
   const clean: Partial<JournalRecord> = { ...patch };

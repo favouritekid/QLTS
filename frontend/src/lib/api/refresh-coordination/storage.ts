@@ -93,6 +93,16 @@ function validateRecord(value: unknown): JournalRecord {
   if (r.loginEpoch !== undefined && r.loginEpoch !== null && !nonEmptyString(r.loginEpoch)) {
     throw new CorruptJournalError("loginEpoch");
   }
+  // R42: khoá đăng nhập — hai trường đi cùng nhau.
+  if ((r.loginHoldUntil === undefined) !== (r.loginHoldId === undefined)) {
+    throw new CorruptJournalError("loginHold thiếu một nửa");
+  }
+  if (r.loginHoldUntil !== undefined && (!isFiniteNumber(r.loginHoldUntil) || r.loginHoldUntil < 0)) {
+    throw new CorruptJournalError("loginHoldUntil");
+  }
+  if (r.loginHoldId !== undefined && !nonEmptyString(r.loginHoldId)) {
+    throw new CorruptJournalError("loginHoldId");
+  }
 
   if (r.resultKind !== undefined) {
     if (typeof r.resultKind !== "string" || !RESULT_KINDS.has(r.resultKind)) {

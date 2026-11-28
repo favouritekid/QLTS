@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState, useEffect } from "react";
 import { Toaster } from "sonner";
 import { AxiosError } from "axios"; // <<< THÊM IMPORT NÀY
+import { installLoginEpochListener } from "@/lib/auth/login-epoch-listener";
 
 // RQ Devtools đã tắt: nút floating của nó nằm góc dưới-phải, đè bong bóng
 // "Trợ lý nhắc hẹn" (AppointmentAssistant). Cần debug query thì bật lại tạm.
@@ -38,6 +39,10 @@ export function Providers({ children }: { children: React.ReactNode }) {
         },
       })
   );
+
+  // Gói C R41: tab KHÁC đăng nhập ⇒ việc đang chờ của phiên trước ở tab này bị
+  // bỏ (thế hệ mới); khác người dùng ⇒ tải lại theo phiên mới.
+  useEffect(() => installLoginEpochListener(), []);
 
   // ✅ PRIORITY 3 FIX (Deep Dive Audit): Register socket reconnect handler
   // Invalidates critical queries when socket reconnects to prevent stale data
