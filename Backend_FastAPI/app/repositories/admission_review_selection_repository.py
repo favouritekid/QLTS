@@ -42,9 +42,11 @@ def latest_done_evaluate_run_id_sql(session_id: int):
 
 def _rule_versions(session_id: int):
     """R32 / W3 (Codex 27-11): hai cột ``rule_version`` cho bản đọc lựa chọn — (lượt ``evaluate`` xong MỚI NHẤT của lần xét, lượt
-    mà lựa chọn DỰA VÀO ``based_on_run_id``). Câu con vô hướng trên BÍ DANH riêng của bảng lượt: câu con "lượt mới nhất" bên trong
-    dùng chính ``R`` — cùng tên bảng ở câu bao thì ORM tự TƯƠNG QUAN nó vào câu bao (``max(id)`` của đúng một dòng). Câu dựa-vào
-    tương quan với dòng lựa chọn của câu ngoài (NULL khi không có lựa chọn — câu cờ "đang ngừng" nối NGOÀI)."""
+    mà lựa chọn DỰA VÀO ``based_on_run_id``). Câu con vô hướng trên bí danh riêng của bảng lượt. Câu con "lượt mới nhất" bên trong
+    (``max(id)`` trên ``R``) phải giữ ``FROM`` riêng — đo bằng biên dịch 28-11 (SQLAlchemy 2.0.44): kể cả câu ngoài dùng ``R`` không
+    bí danh thì nó cũng KHÔNG bị tương quan (bí danh ở đây là phòng xa, không phải điều kiện đúng); khoá ở
+    ``test_w3_cau_doc_lua_chon_mang_nhan_luat_cua_luot_moi_nhat_va_luot_dua_vao``. Câu dựa-vào TƯƠNG QUAN với dòng lựa chọn của câu
+    ngoài (NULL khi không có lựa chọn — câu cờ "đang ngừng" nối NGOÀI)."""
     r_latest, r_based = aliased(R), aliased(R)
     latest = select(r_latest.rule_version).where(r_latest.id == latest_done_evaluate_run_id_sql(session_id))
     based = select(r_based.rule_version).where(r_based.id == Sel.based_on_run_id)

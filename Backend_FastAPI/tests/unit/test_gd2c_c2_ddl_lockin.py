@@ -697,11 +697,30 @@ def test_w3_lua_chon_cu_theo_luat_khi_mot_trong_hai_luot_khac_luat_hien_hanh(luo
     assert selection_rule_outdated(luot_moi_nhat, luot_dua_vao) is cu
 
 
+#: R32 / W3 — hai câu con vô hướng nhãn luật trong SELECT của ba câu đọc lựa chọn (đã biên dịch, khoảng trắng chuẩn hoá).
+#: Tên bí danh (``admission_review_run_1``…) và nhãn cột hàm (``max(…) AS max_1``) do SQLAlchemy tự đặt — không ghim con số
+#: (``(?:_\d+)?``, ``(?: AS \w+)?``). Ghim CẤU TRÚC:
+#: * lượt mới nhất: câu ngoài trên bảng lượt (có bí danh hay không — không phải bất biến); câu con ``max(id)`` bên trong CÓ ``FROM
+#:   admission_review_run`` riêng ⇒ KHÔNG bị tương quan vào câu ngoài (tương quan thì ``FROM`` biến mất và câu trả MỌI lượt xong
+#:   của lần xét ⇒ "more than one row returned by a subquery");
+#: * lượt dựa vào: ``FROM`` CHỈ có bảng lượt (bí danh), điều kiện TƯƠNG QUAN với ``admission_review_selection.based_on_run_id`` của
+#:   câu bao (mất tương quan ⇒ ``FROM admission_review_run AS …, admission_review_selection`` — trả một dòng cho MỖI lựa chọn).
+_MAU_LUAT_LUOT_MOI_NHAT = re.compile(
+    r"\(SELECT (admission_review_run(?:_\d+)?)\.rule_version FROM admission_review_run(?: AS \1)? "
+    r"WHERE \1\.id = \(SELECT max\(admission_review_run\.id\)(?: AS \w+)? FROM admission_review_run "
+    r"WHERE admission_review_run\.session_id = .*?\)\) AS latest_run_rule_version"
+)
+_MAU_LUAT_LUOT_DUA_VAO = re.compile(
+    r"\(SELECT (admission_review_run_\d+)\.rule_version FROM admission_review_run AS \1 "
+    r"WHERE \1\.id = admission_review_selection\.based_on_run_id\) AS based_on_run_rule_version"
+)
+
+
 @pytest.mark.parametrize("ten", ["list_effective_selections", "selection_history", "rows_with_flags_and_effective_selection"])
 async def test_w3_cau_doc_lua_chon_mang_nhan_luat_cua_luot_moi_nhat_va_luot_dua_vao(ten):
     """Hai cột nhãn luật: lượt mới nhất (câu con ``max(id)`` GIỮ ``FROM`` riêng — không bị tương quan vào câu bao) và lượt dựa vào
-    (TƯƠNG QUAN với ``based_on_run_id`` của dòng lựa chọn câu ngoài)."""
+    (TƯƠNG QUAN với ``based_on_run_id`` của dòng lựa chọn câu ngoài). Mỗi mẫu khớp ĐÚNG một lần."""
     sql = await _sql_cua(ten)
-    assert "AS latest_run_rule_version" in sql and "AS based_on_run_rule_version" in sql, sql
-    assert sql.count("SELECT max(admission_review_run.id) FROM admission_review_run WHERE admission_review_run.session_id = ") >= 2, sql
-    assert re.search(r"WHERE admission_review_run_\d+\.id = admission_review_selection\.based_on_run_id\)", sql), sql
+    assert len(_MAU_LUAT_LUOT_MOI_NHAT.findall(sql)) == 1, sql
+    assert len(_MAU_LUAT_LUOT_DUA_VAO.findall(sql)) == 1, sql
+    assert sql.count(" AS latest_run_rule_version") == 1 and sql.count(" AS based_on_run_rule_version") == 1, sql
