@@ -12,8 +12,13 @@
  * liệu bền.
  */
 import type { JournalRecord, JournalStore } from "./types";
-import { hasWebLocks, selectJournalStore } from "./storage";
+import { hasWebLocks, selectJournalStore, selectJournalStoreDetailed } from "./storage";
 import { isProofFresh } from "./proof";
+import {
+  epochProvesOtherSession,
+  readLoginEpochState,
+  type LoginEpochRead,
+} from "../session-flags";
 
 const WEB_LOCK_NAME = "qlts-refresh-coordination";
 
@@ -28,6 +33,19 @@ export interface LockHandle {
   update(patch: Partial<JournalRecord>): Promise<JournalRecord>;
   /** Nhả khoá. KHÔNG xoá bản ghi — kết quả còn phải để tab khác đọc. */
   release(): Promise<void>;
+  /**
+   * Bỏ attempt KHI CHƯA CHẠM MẠNG, rồi nhả khoá (gói C R16 / Codex C1).
+   *
+   * Đưa bản ghi của CHÍNH attempt này về `phase: "acquired"` với `until` đã
+   * qua ⇒ theo nhánh 7 của `inspect()`, tab kế tiếp (kể cả trang
+   * `/session-refresh` ngay sau một lần thu hồi) giành được khoá ngay, thay vì
+   * thấy `busy` rồi chờ hết 15 s hoặc thấy `stale-in-flight` rồi bị cấm.
+   *
+   * 🔴 Chỉ được gọi khi CHẮC CHẮN chưa gửi request nào: hạ `in-flight` về
+   * `acquired` sau khi đã POST là xoá dấu vết một rotation có thể đã xảy ra.
+   * Bản ghi đã có `resultKind` hoặc đã sang tay tab khác thì KHÔNG đụng.
+   */
+  abandon(): Promise<void>;
 }
 
 export type AcquireOutcome =
@@ -50,7 +68,7 @@ export type AcquireOutcome =
   /** Không có kho ghi bền ⇒ fail-closed, không được POST. */
   | { status: "unavailable" };
 
-function newId(): string {
+export function newCoordinationId(): string {
   const c = globalThis.crypto;
   if (c && typeof c.randomUUID === "function") return c.randomUUID();
   if (c && typeof c.getRandomValues === "function") {
@@ -60,6 +78,16 @@ function newId(): string {
   }
   // Không có crypto: định danh chỉ cần phân biệt cục bộ, không cần bí mật.
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/**
+ * R42: bản ghi đang mang khoá đăng nhập CÒN HẠN (`login-hold.ts`)? MỘT nguồn
+ * cho `inspect()`, `supersede` (lifecycle) và follower (`refresh.ts`).
+ */
+export function hasLiveLoginHold(record: JournalRecord | null, now: number): boolean {
+  return (
+    !!record && typeof record.loginHoldUntil === "number" && record.loginHoldUntil > now
+  );
 }
 
 /**
@@ -104,8 +132,27 @@ function newId(): string {
 function inspect(
   record: JournalRecord | null,
   now: number,
+  loginEpoch: LoginEpochRead,
 ): { blocked: false } | { blocked: true; outcome: AcquireOutcome } {
   if (!record) return { blocked: false };
+
+  // -1. Gói C R42 / Codex E2: một lần ĐĂNG NHẬP đang chạy (khoá đăng nhập còn
+  //     hạn, `login-hold.ts`) ⇒ bận, BẤT KỂ kỷ nguyên: refresh mở lúc này có
+  //     thể trả `Set-Cookie` SAU cookie của lần đăng nhập và ghi đè nó.
+  if (hasLiveLoginHold(record, now)) {
+    return { blocked: true, outcome: { status: "busy", record } };
+  }
+
+  // 0. Gói C R38: bản ghi của một PHIÊN TRƯỚC (kỷ nguyên đăng nhập khác) ⇒ coi
+  //    như không có — không làm bằng chứng `success`, không làm lệnh cấm. An
+  //    toàn với "một POST mỗi rotation": phiên mới mang refresh token MỚI (đăng
+  //    nhập đã cấp), nên POST bây giờ không trình lại token mà attempt cũ đã
+  //    dùng. `undefined` (bản ghi của mã cũ) ⇒ xét như trước.
+  //    R41 / Codex Z2: đọc kỷ nguyên LỖI ("không biết") KHÔNG chứng minh được
+  //    là phiên khác ⇒ lệnh cấm vẫn giữ (`epochProvesOtherSession`).
+  if (epochProvesOtherSession(record.loginEpoch, loginEpoch)) {
+    return { blocked: false };
+  }
 
   const block = (reason: "result" | "stale-in-flight" | "cooldown") =>
     ({ blocked: true, outcome: { status: "blocked", record, reason } }) as const;
@@ -221,27 +268,96 @@ function holdWebLock(): Promise<WebLockResult> {
  * Với kho IDB thì `mutate()` vốn đã nguyên tử, nhưng đi chung một đường vẫn
  * tốt hơn hai đường sẽ lệch nhau.
  */
+export type JournalMutexResult<T> =
+  | { ok: true; value: T }
+  /**
+   * - `timedOut` — hết `timeoutMs` (chỉ khi có truyền);
+   * - `noStore` — trình duyệt KHÔNG CÓ kho nào theo cấu tạo (`absent` của
+   *   `selectJournalStoreDetailed`), giống nhau ở mọi tab;
+   * - không cờ nào — CÓ kho mà lỗi (mở / giao dịch / Web Locks hỏng), có thể
+   *   chỉ là lỗi tạm của tab này.
+   */
+  | { ok: false; timedOut?: true; noStore?: true };
+
 export async function withJournalMutex<T>(
   fn: (store: JournalStore) => Promise<T>,
-): Promise<{ ok: true; value: T } | { ok: false }> {
-  const store = await selectJournalStore();
-  if (!store) return { ok: false };
+  opts: { timeoutMs?: number } = {},
+): Promise<JournalMutexResult<T>> {
+  if (opts.timeoutMs === undefined) {
+    const selection = await selectJournalStoreDetailed();
+    if (selection.kind !== "store") {
+      return selection.kind === "absent" ? { ok: false, noStore: true } : { ok: false };
+    }
+    const store = selection.store;
 
-  if (!hasWebLocks()) {
-    // Không Web Locks ⇒ kho chắc chắn là IDB (xem `selectJournalStore`), và
-    // `mutate()` của nó đã nguyên tử.
+    if (!hasWebLocks()) {
+      // Không Web Locks ⇒ kho chắc chắn là IDB (xem `selectJournalStore`), và
+      // `mutate()` của nó đã nguyên tử.
+      try {
+        return { ok: true, value: await fn(store) };
+      } catch {
+        return { ok: false };
+      }
+    }
+
     try {
-      return { ok: true, value: await fn(store) };
+      const value = await navigator.locks.request(WEB_LOCK_NAME, async () => fn(store));
+      return { ok: true, value: value as T };
     } catch {
       return { ok: false };
     }
   }
 
+  // R42 + R48 (Codex Q3 NỢ): chờ CÓ GIỚI HẠN (khoá đăng nhập). Đồng hồ chạy TỪ
+  // ĐẦU — bao cả bước chọn kho (`indexedDB.open` có thể treo tới hết hạn mở của
+  // nó) LẪN nhánh chỉ IndexedDB (giao dịch `mutate` có thể chờ giao dịch của
+  // tab khác). Hết giờ ⇒ bỏ cuộc; việc nào chưa bắt đầu thì không bao giờ bắt
+  // đầu nữa (cờ `abandoned`), nên không thao tác nào khởi chạy sau khi người
+  // gọi đã được báo "hết giờ". Một giao dịch ĐÃ bắt đầu thì không huỷ được —
+  // người gọi tự dọn hậu quả nếu cần (xem `acquireLoginHold`).
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  let abandoned = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<{ ok: false; timedOut: true }>((resolve) => {
+    timer = setTimeout(() => {
+      abandoned = true;
+      controller?.abort();
+      resolve({ ok: false, timedOut: true });
+    }, opts.timeoutMs);
+  });
+  const run = (async (): Promise<JournalMutexResult<T>> => {
+    const selection = await selectJournalStoreDetailed();
+    if (abandoned) return { ok: false, timedOut: true };
+    if (selection.kind !== "store") {
+      return selection.kind === "absent" ? { ok: false, noStore: true } : { ok: false };
+    }
+    const store = selection.store;
+
+    if (!hasWebLocks()) {
+      try {
+        const value = await fn(store);
+        return abandoned ? { ok: false, timedOut: true } : { ok: true, value };
+      } catch {
+        return abandoned ? { ok: false, timedOut: true } : { ok: false };
+      }
+    }
+
+    try {
+      const value = await navigator.locks.request(
+        WEB_LOCK_NAME,
+        controller ? { signal: controller.signal } : {},
+        async () => (abandoned ? undefined : fn(store)),
+      );
+      if (abandoned) return { ok: false, timedOut: true };
+      return { ok: true, value: value as T };
+    } catch {
+      return abandoned ? { ok: false, timedOut: true } : { ok: false };
+    }
+  })();
   try {
-    const value = await navigator.locks.request(WEB_LOCK_NAME, async () => fn(store));
-    return { ok: true, value: value as T };
-  } catch {
-    return { ok: false };
+    return await Promise.race([run, timeout]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 
@@ -258,14 +374,23 @@ export async function acquireRefreshLock(
   const store = await selectJournalStore();
   if (!store) return { status: "unavailable" };
 
-  const attemptId = newId();
-  const owner = newId().slice(0, 8);
+  const attemptId = newCoordinationId();
+  const owner = newCoordinationId().slice(0, 8);
+
+  // R38: kỷ nguyên đăng nhập đọc MỘT lần cho cả lần giành khoá — cùng giá trị
+  // dùng để xét bản ghi cũ và để đóng dấu bản ghi mới.
+  const loginEpoch = readLoginEpochState();
 
   const build = (): JournalRecord => ({
     attemptId,
     owner,
     phase: "acquired",
     generationBefore,
+    // R41 / Z2: kỷ nguyên "không biết" ⇒ KHÔNG đóng dấu. Bản ghi không dấu áp
+    // cho MỌI kỷ nguyên (như bản ghi của mã cũ) — hướng chặt nhất. Đóng dấu
+    // `null` thì khi storage đọc lại được, lệnh cấm của bản ghi này bị coi là
+    // "của phiên khác" và mất.
+    ...(loginEpoch.known ? { loginEpoch: loginEpoch.epoch } : {}),
     until: now + LEASE_TTL_MS,
     updatedAt: now,
   });
@@ -286,7 +411,7 @@ export async function acquireRefreshLock(
 
     try {
       const current = await store.read();
-      const verdict = inspect(current, now);
+      const verdict = inspect(current, now, loginEpoch);
       if (verdict.blocked) {
         await lock.release();
         return verdict.outcome;
@@ -312,7 +437,7 @@ export async function acquireRefreshLock(
   let outcome: AcquireOutcome = { status: "unavailable" };
   try {
     await store.mutate((current) => {
-      const verdict = inspect(current, now);
+      const verdict = inspect(current, now, loginEpoch);
       if (verdict.blocked) {
         outcome = verdict.outcome;
         return current;
@@ -332,7 +457,15 @@ export async function acquireRefreshLock(
 }
 
 /** Trường nào một patch KHÔNG bao giờ được đụng tới. */
-const IDENTITY_FIELDS = ["attemptId", "owner", "generationBefore"] as const;
+const IDENTITY_FIELDS = [
+  "attemptId",
+  "owner",
+  "generationBefore",
+  "loginEpoch",
+  // R42: khoá đăng nhập chỉ do `login-hold.ts` đặt / gỡ.
+  "loginHoldUntil",
+  "loginHoldId",
+] as const;
 
 function stripIdentity(patch: Partial<JournalRecord>): Partial<JournalRecord> {
   const clean: Partial<JournalRecord> = { ...patch };
@@ -366,8 +499,50 @@ function makeHandle(
   /** Lời gọi `release()` thứ hai phải đợi cùng promise, không được trả sớm. */
   let releasing: Promise<void> | null = null;
 
+  const release = (): Promise<void> => {
+    // Lời gọi thứ hai phải chờ ĐÚNG lần thứ nhất. Trả sớm ở đây nghĩa là
+    // caller tưởng khoá đã nhả trong khi lần ghi vẫn đang chạy.
+    if (releasing) return releasing;
+    released = true;
+
+    releasing = (async () => {
+      // Đợi TẤT CẢ lần ghi hoàn tất trước khi nhả Web Lock. Nhả sớm thì tab
+      // kế tiếp giành được khoá trong lúc ta vẫn đang ghi — đúng cửa sổ mà
+      // mutex sinh ra để đóng.
+      await chain;
+      // Cố ý KHÔNG xoá bản ghi: tab khác còn phải đọc `resultKind`. Dọn dẹp
+      // là việc của vòng đời nhật ký, không phải của release.
+      await releaseLock();
+    })();
+
+    return releasing;
+  };
+
   return {
     attemptId: initial.attemptId,
+
+    async abandon(): Promise<void> {
+      if (released) return release();
+      const run = chain.then(async () => {
+        const now = Date.now();
+        await store.mutate((current) => {
+          if (!current || current.attemptId !== initial.attemptId) return current;
+          if (current.resultKind !== undefined) return current;
+          return {
+            ...current,
+            phase: "acquired",
+            // Đã qua ⇒ nhánh 7 của `inspect()`: tab kế tiếp cướp được ngay.
+            until: Math.max(0, now - 1),
+            updatedAt: now,
+          };
+        });
+      });
+      chain = run.catch(() => undefined);
+      // Ghi hỏng thì vẫn nhả khoá: bản ghi còn `until` cũ và tự hết hạn sau
+      // tối đa `LEASE_TTL_MS` — không tệ hơn một tab bị đóng giữa chừng.
+      await run.catch(() => undefined);
+      await release();
+    },
 
     /**
      * Ghi bản ghi mới — nhưng CHỈ khi ta vẫn là chủ.
@@ -417,23 +592,6 @@ function makeHandle(
       return run;
     },
 
-    async release(): Promise<void> {
-      // Lời gọi thứ hai phải chờ ĐÚNG lần thứ nhất. Trả sớm ở đây nghĩa là
-      // caller tưởng khoá đã nhả trong khi lần ghi vẫn đang chạy.
-      if (releasing) return releasing;
-      released = true;
-
-      releasing = (async () => {
-        // Đợi TẤT CẢ lần ghi hoàn tất trước khi nhả Web Lock. Nhả sớm thì tab
-        // kế tiếp giành được khoá trong lúc ta vẫn đang ghi — đúng cửa sổ mà
-        // mutex sinh ra để đóng.
-        await chain;
-        // Cố ý KHÔNG xoá bản ghi: tab khác còn phải đọc `resultKind`. Dọn dẹp
-        // là việc của vòng đời nhật ký, không phải của release.
-        await releaseLock();
-      })();
-
-      return releasing;
-    },
+    release,
   };
 }

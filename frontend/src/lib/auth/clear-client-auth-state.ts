@@ -17,7 +17,11 @@
  * giữa là một cửa sổ để `useQuery(["auth","me"])` kịp phát request bằng danh
  * tính của phiên vừa chết.
  */
-import { clearThrottleAt, setApiLoggedOut } from "@/lib/api/session-flags";
+import {
+  bumpAuthGeneration,
+  clearThrottleAt,
+  setApiLoggedOut,
+} from "@/lib/api/session-flags";
 import { useAuthStore } from "@/lib/stores/auth.store";
 
 export function clearClientAuthState(): void {
@@ -26,6 +30,10 @@ export function clearClientAuthState(): void {
   // Chặn request TRƯỚC khi dọn store: thứ tự ngược lại để hở một khoảnh khắc
   // mà store đã trống nhưng interceptor vẫn cho request đi.
   setApiLoggedOut(true);
+  // R33: sang thế hệ phiên mới — mọi việc đang chờ của phiên vừa dọn (lượt
+  // kiểm phiên, lần gửi lại sau refresh) tới muộn sẽ bị bỏ qua, kể cả khi một
+  // lần đăng nhập mới đã tắt cờ chặn ở trên.
+  bumpAuthGeneration();
 
   try {
     useAuthStore.getState().logout();

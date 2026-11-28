@@ -24,6 +24,7 @@ import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state";
 import { isAuthStateUnavailable } from "@/lib/api/error-codes";
 import { noteSessionTransition } from "@/lib/api/refresh";
 import type { ClearTrigger } from "@/lib/api/refresh-coordination/lifecycle";
+import { getLoginReasonMessage } from "@/lib/auth/login-reason-message";
 import { MfaVerifyForm } from "./MfaVerifyForm";
 import type { LoginRequest } from "@/types/api.types";
 
@@ -66,6 +67,19 @@ function getLoginErrorMessage(error: unknown): string | undefined {
   }
 
   return "Đã xảy ra lỗi. Vui lòng thử lại.";
+}
+
+/**
+ * Câu báo theo `?reason=<mã>` trên URL (gói C R43). Chỉ mã trong danh sách
+ * trắng của `getLoginReasonMessage` ra chữ; mã lạ ⇒ `null`, không in lại gì.
+ *
+ * Chỉ gọi từ `LoginFormInner`, vốn chỉ được mount SAU effect của `LoginForm`
+ * (tức luôn ở phía client) — nhưng vẫn rào `window` để không ném khi render
+ * trên server.
+ */
+function readReasonNotice(): string | null {
+  if (typeof window === "undefined") return null;
+  return getLoginReasonMessage(new URLSearchParams(window.location.search).get("reason"));
 }
 
 function formatCountdown(totalSeconds: number): string {
@@ -195,7 +209,9 @@ function LoginFormInner() {
   } = useAuth();
   const [mfaRequired, setMfaRequired] = useState(false);
   const [mfaToken, setMfaToken] = useState<string | null>(null);
-  const [sessionExpiredMsg, setSessionExpiredMsg] = useState<string | null>(null);
+  // Khung báo "phiên": khởi tạo từ `?reason=` (R43) — cùng khung và cùng cách tắt
+  // (gõ vào ô tên đăng nhập, hoặc gửi form) với câu "phiên xác thực đã hết hạn".
+  const [sessionExpiredMsg, setSessionExpiredMsg] = useState<string | null>(readReasonNotice);
   const [mfaResetKey, setMfaResetKey] = useState(0);
   const [showPassword, setShowPassword] = useState(false);
 

@@ -93,6 +93,8 @@ beforeEach(() => {
   removeWebLocks();
   apiPost.mockReset();
   apiGet.mockReset();
+  // R42: đăng nhập xong thì `/users/me` được hỏi để kiểm danh tính.
+  apiGet.mockResolvedValue({ data: loggedInUser });
   useAuthStore.setState({ user: null, isAuthenticated: false });
   Object.defineProperty(window, "location", {
     configurable: true,
@@ -182,7 +184,44 @@ describe("đăng xuất — chỉ backend XÁC NHẬN mới được dọn", () 
     result.current.logout();
 
     // Chờ tới khi luồng logout đã chạy hết (nó luôn hard-redirect ở cuối).
-    await waitFor(() => expect(window.location.href).toBe("/login"));
+    // Gói C §6.4: nhánh hỏng nay đi `force_login` (trước là `/login` trần).
+    await waitFor(() => expect(window.location.href).toBe("/login?force_login=true"));
     expect(await readJournal()).not.toBeNull();
+  });
+});
+
+/**
+ * Gói C §6.4 (owner R6, 26-11-2026) — đích sau khi bấm "Đăng xuất".
+ *
+ * Backend không xác nhận ⇒ cookie còn ⇒ `/login` trần bị proxy đẩy ngược về
+ * dashboard. Lối đúng là `force_login` để proxy xoá cookie phía trình duyệt.
+ * Backend xác nhận ⇒ cookie đã bị xoá ⇒ GIỮ `/login` trần (không cần, và không
+ * được tự ý mở rộng `force_login` sang nhánh này).
+ */
+describe("đăng xuất — đích điều hướng (§6.4)", () => {
+  it.each([
+    ["mạng đứt", () => apiPost.mockRejectedValue(new Error("mạng đứt"))],
+    [
+      "backend 500",
+      () => apiPost.mockRejectedValue({ isAxiosError: true, response: { status: 500 } }),
+    ],
+  ])("backend KHÔNG xác nhận (%s) ⇒ /login?force_login=true", async (_label, hong) => {
+    hong();
+
+    const { result } = renderHook(() => useAuth(), { wrapper });
+    result.current.logout();
+
+    await waitFor(() => expect(window.location.href).not.toBe(""));
+    expect(window.location.href).toBe("/login?force_login=true");
+  });
+
+  it("backend XÁC NHẬN ⇒ /login trần, KHÔNG force_login", async () => {
+    apiPost.mockResolvedValue({ data: {} });
+
+    const { result } = renderHook(() => useAuth(), { wrapper });
+    result.current.logout();
+
+    await waitFor(() => expect(window.location.href).not.toBe(""));
+    expect(window.location.href).toBe("/login");
   });
 });

@@ -1,8 +1,10 @@
 // src/hooks/useAuth.ts
 import { useAuthStore } from "@/lib/stores/auth.store";
-import { api, setApiLoggedOut } from "@/lib/api/client";
+import { api } from "@/lib/api/client";
 import { isSessionKeptAliveError, noteSessionTransition } from "@/lib/api/refresh";
+import { assertLoginResultCurrent, performLoginExchange } from "@/lib/auth/login-exchange";
 import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state";
+import { leaveForReauth } from "@/lib/auth/reauth-after-session-loss";
 import { API_ENDPOINTS } from "@/lib/api/endpoints";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
@@ -51,6 +53,12 @@ export function postLoginTarget(
 /**
  * ✅ PHASE 1 - WEEK 3 - DAY 2: Added initialData support for SSR
  */
+/** R42: kiểm danh tính sau đăng nhập — `/users/me` bằng cookie vừa nhận. */
+async function fetchCurrentUser(): Promise<unknown> {
+  const { data } = await api.get<MeResponse>(API_ENDPOINTS.USERS.ME);
+  return data;
+}
+
 export interface UseAuthOptions {
   initialData?: User;
 }
@@ -81,12 +89,23 @@ export function useAuth(options?: UseAuthOptions) {
       params.append("username", credentials.username);
       params.append("password", credentials.password);
 
-      const loginRes = await api.post<LoginResponse>(API_ENDPOINTS.AUTH.LOGIN, params.toString(), {
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        withCredentials: true,
-      });
-
-      return loginRes.data;
+      // Gói C R41 + R42: MỘT đường cho mọi lần gửi thông tin đăng nhập —
+      // khoá đăng nhập dùng chung (chờ refresh đang bay), kỷ nguyên ghi trong
+      // mutex, dọn nhật ký (`login-success`), mở phiên, kiểm danh tính
+      // `/users/me`. Xem `lib/auth/login-exchange.ts`.
+      return performLoginExchange(
+        async ({ timeout }) =>
+          (
+            await api.post<LoginResponse>(API_ENDPOINTS.AUTH.LOGIN, params.toString(), {
+              headers: { "Content-Type": "application/x-www-form-urlencoded" },
+              withCredentials: true,
+              timeout,
+            })
+          ).data,
+        // Dọn cache của phiên trước NGAY TRƯỚC khi mở phiên mới — chống lộ dữ
+        // liệu giữa hai tài khoản, và không dọn lúc logout (race 401).
+        { fetchMe: fetchCurrentUser, onSessionCommitted: () => queryClient.clear() },
+      );
     },
     onSuccess: async (loginResponse: LoginResponse) => {
       // MFA REQUIRED: Don't complete login, let LoginForm handle MFA step
@@ -95,20 +114,12 @@ export function useAuth(options?: UseAuthOptions) {
         return; // Stop here - don't setAuth or redirect
       }
 
-      // Clear stale cache from previous session before setting new auth.
-      // This prevents data leakage between different user accounts and
-      // avoids clearing during logout (which causes 401 race conditions).
-      queryClient.clear();
-      setApiLoggedOut(false); // Re-enable API requests
-
-      // Nửa sau của vòng đời nhật ký refresh. Nhánh `reauth` CỐ Ý giữ một bản
-      // ghi `ambiguous` (nó đang cấm mọi tab POST) — và lối thoát duy nhất
-      // đúng cho bản ghi đó là đăng nhập thành công: lúc này cookie/CSRF mới đã
-      // được áp nên nó hết ý nghĩa. Không phát ở đây thì bản ghi chỉ biến mất
-      // nhờ lần refresh sau tự supersede theo generation mới — đó là đường
-      // phục hồi dự phòng, không phải vòng đời đã thiết kế.
-      await noteSessionTransition("login-success");
-
+      // Dọn cache, mở phiên (R33), dọn nhật ký (`login-success`) và kiểm danh
+      // tính đã xong trong `performLoginExchange` — tới đây là phiên đã xác minh.
+      // R48 / Codex Q1: kiểm lại dấu phiên NGAY TRƯỚC `setAuth` — một lần đăng
+      // nhập khác xong trong lúc chờ ⇒ ném, không hiện người này (form báo lỗi
+      // chung, người dùng thử lại).
+      assertLoginResultCurrent(loginResponse);
       const { user, login_notification, suspicious_login_count } = loginResponse;
 
       setAuth(user);
@@ -163,21 +174,22 @@ export function useAuth(options?: UseAuthOptions) {
     AxiosError<ApiErrorResponse>,
     { mfa_token: string; code: string }
   >({
-    mutationFn: async (data) => {
-      const res = await api.post<LoginResponse>(API_ENDPOINTS.AUTH.VERIFY_MFA, data, {
-        withCredentials: true,
-      });
-      return res.data;
-    },
+    // MFA là lối đăng nhập thành công THỨ HAI (cookie phiên được cấp ở ĐÂY,
+    // không ở bước mật khẩu) ⇒ cùng một `performLoginExchange`.
+    mutationFn: async (data) =>
+      performLoginExchange(
+        async ({ timeout }) =>
+          (
+            await api.post<LoginResponse>(API_ENDPOINTS.AUTH.VERIFY_MFA, data, {
+              withCredentials: true,
+              timeout,
+            })
+          ).data,
+        { fetchMe: fetchCurrentUser, onSessionCommitted: () => queryClient.clear() },
+      ),
     onSuccess: async (loginResponse: LoginResponse) => {
-      // Clear stale cache from previous session (same as loginMutation).
-      queryClient.clear();
-      setApiLoggedOut(false); // Re-enable API requests
-
-      // MFA là lối đăng nhập thành công THỨ HAI. Bỏ sót ở đây thì mọi tài khoản
-      // bật MFA rơi vào đúng ca mà `login-success` sinh ra để đóng.
-      await noteSessionTransition("login-success");
-
+      // R48 / Codex Q1: như `loginMutation` — kiểm lại dấu phiên trước `setAuth`.
+      assertLoginResultCurrent(loginResponse);
       const { user, login_notification, suspicious_login_count } = loginResponse;
 
       setAuth(user);
@@ -243,7 +255,17 @@ export function useAuth(options?: UseAuthOptions) {
       // 🚀 STEP 4: Hard redirect - more reliable than router.replace()
       // which can fail if the component unmounts during React re-render.
       // Also clears all JS state (module vars, React state) for a clean login page.
-      window.location.href = "/login";
+      //
+      // Gói C §6.4 (owner R6, 26-11-2026): backend KHÔNG xác nhận ⇒ cookie
+      // còn nguyên, và `/login` trần để proxy thấy `access_token` còn hạn rồi
+      // đẩy người dùng ngược về dashboard — bấm "Đăng xuất" mà vẫn ở trong.
+      // `force_login` để proxy xoá cookie phía trình duyệt. Người dùng ĐÃ chủ ý
+      // thoát nên xoá cả `refresh_token` là đúng ý; owner chấp nhận phiên phía
+      // server có thể sống tới khi hết hạn. Nhánh xác nhận giữ `/login` trần:
+      // backend đã tự xoá cookie.
+      window.location.href = backendConfirmed
+        ? "/login"
+        : buildLoginRedirect(null, { forceLogin: true });
       return backendConfirmed;
     },
     onSuccess: (backendConfirmed: boolean) => {
@@ -543,19 +565,25 @@ export function useAuth(options?: UseAuthOptions) {
         console.warn("[useAuth] 401 nhưng phiên được giữ (refresh lỗi tạm thời) — không logout");
         toast.error("Hệ thống đang bận. Vui lòng thử lại sau ít phút.");
       } else if (userError.response?.status === 401) {
-        toast.error("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
-        // Nhánh này trước đây chỉ dọn store mà KHÔNG bật cờ chặn request —
-        // trong khi nó điều hướng bằng `router.push` (client nav, không hard
-        // navigation), nên mọi component còn mount vẫn sống và vẫn refetch
-        // được. Đó đúng là cửa sổ mà `clearClientAuthState()` sinh ra để đóng.
-        clearClientAuthState();
-        queryClient.clear();
-        router.push(
-          buildLoginRedirect(
-            window.location.pathname + window.location.search,
-            { reason: "session_expired" },
-          ),
-        );
+        // Gói C R11 + R27: CÙNG MỘT lối với interceptor (`leaveForReauth`):
+        // dọn state (bật cờ chặn request rồi xoá store) + `/login?reauth=true`
+        // — GIỮ `refresh_token`, KHÔNG `force_login`.
+        //
+        // Vì sao không `force_login`: mọi 401 của `get_current_user`
+        // (`Backend_FastAPI/app/core/deps.py`) là CÙNG một
+        // `InvalidToken("Could not validate credentials")` ⇒ `INVALID_TOKEN`,
+        // dù lý do là phiên bị thu hồi, blacklist, thiếu hàng DB — hay lỗi DB
+        // tạm thời (nhánh fail-closed "DB session cross-check failed") và ngoại
+        // lệ chung. Không dùng `/login` trần: proxy thấy `access_token` còn hạn
+        // sẽ đẩy ngược về dashboard (F127).
+        //
+        // Thường thì interceptor đã đi lối này cho chính request `/users/me`
+        // (lần gửi lại sau refresh vẫn 401), và cờ chặn đã bật ⇒ ở đây
+        // `leaveForReauth` trả `false`, không điều hướng lần hai.
+        if (leaveForReauth((url) => router.push(url))) {
+          toast.error("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
+          queryClient.clear();
+        }
       } else {
         toast.error("Không thể tải thông tin người dùng.");
       }

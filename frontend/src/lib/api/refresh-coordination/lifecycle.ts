@@ -13,7 +13,7 @@
  * "không biết" luôn nghiêng về GIỮ.
  */
 import type { JournalStore } from "./types";
-import { withJournalMutex } from "./lock";
+import { hasLiveLoginHold, withJournalMutex } from "./lock";
 
 export type SupersedeOutcome =
   /**
@@ -25,11 +25,20 @@ export type SupersedeOutcome =
    * `success` 13 phút tuổi thuộc chu kỳ trước, và access token của chu kỳ đó
    * sắp hết hạn — coi nó là bằng chứng sẽ biến chu kỳ refresh mới thành no-op.
    */
-  | { status: "cleared"; clearedAt: number }
+  | {
+      status: "cleared";
+      clearedAt: number;
+      /**
+       * Gói C R38: kỷ nguyên đăng nhập của bản ghi vừa xoá. Người gọi chỉ được
+       * coi việc xoá là "bằng chứng tươi" khi kỷ nguyên này TRÙNG kỷ nguyên
+       * hiện tại (hoặc `undefined` — bản ghi của mã cũ).
+       */
+      loginEpoch?: string | null;
+    }
   /** Cố ý giữ. `reason` để chẩn đoán, không dùng làm căn cứ quyết định. */
   | {
       status: "kept";
-      reason: "no-record" | "generation-null" | "same-generation";
+      reason: "no-record" | "generation-null" | "same-generation" | "login-hold";
     }
   /** Kho lỗi. KHÔNG được coi như đã xoá. */
   | { status: "failed" };
@@ -103,13 +112,23 @@ export async function supersedeIfGenerationChanged(
         outcome = { status: "kept", reason: "no-record" };
         return record;
       }
+      // R42: đang có lần ĐĂNG NHẬP giữ khoá (`login-hold.ts`) ⇒ không xoá. Xoá
+      // là mất khoá đăng nhập, và tab này sẽ mở refresh ngay giữa lúc đăng nhập.
+      if (hasLiveLoginHold(record, Date.now())) {
+        outcome = { status: "kept", reason: "login-hold" };
+        return record;
+      }
       if (record.generationBefore === currentGeneration) {
         // Bản ghi này thuộc CHÍNH thế hệ đang chạy — có thể là một attempt vừa
         // được tab khác mở. Xoá là xoá một lần thử đang bay.
         outcome = { status: "kept", reason: "same-generation" };
         return record;
       }
-      outcome = { status: "cleared", clearedAt: record.updatedAt };
+      outcome = {
+        status: "cleared",
+        clearedAt: record.updatedAt,
+        loginEpoch: record.loginEpoch,
+      };
       return null;
     });
 
