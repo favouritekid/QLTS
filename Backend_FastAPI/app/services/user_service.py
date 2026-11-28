@@ -27,6 +27,7 @@ from ..utils.exceptions import (  # ✅ PHASE 1: Custom exceptions (protocol-ind
     InvalidCredentials,
     InvalidToken,
     ResourceNotFoundError,
+    SessionRevocationUnavailable,
     UserServiceError,
 )
 from ..core.constants import UserRole
@@ -704,6 +705,78 @@ def deactivates_account(status_transition: Optional[Dict[str, Any]]) -> bool:
     return status_transition["new"] != status_transition["old"] and status_transition["new"] != "active"
 
 
+def access_revocation_reason(
+    status_transition: Optional[Dict[str, Any]],
+    assignment_change: Optional[Dict[str, Any]],
+) -> Optional[str]:
+    """MỘT vị từ "lần cập nhật ``PUT /api/admin/users/{id}`` này phải thu hồi MỌI phiên + cắt socket của người đích" —
+    trả lý do (ghi log) hoặc None.
+
+    - Khoá tài khoản (:func:`deactivates_account`) — có từ trước.
+    - F154 (owner 25-11 Q-A10): vai hoặc đơn vị THỰC SỰ đổi. ``assignment_change`` = ``{"role_changed", "unit_changed"}``
+      do :func:`update_user` điền từ giá trị đọc DƯỚI khoá dòng người (cùng nguồn với bước ghi phân công) — không từ bản
+      nạp đầu yêu cầu. Lý do: socket giữ phòng ``role_*`` / ``unit_*`` vào lúc kết nối, phiên cũ mang vai / đơn vị cũ.
+
+    Đổi email / họ tên / kỹ năng… KHÔNG thu hồi (owner chỉ nêu vai, đơn vị)."""
+    if deactivates_account(status_transition):
+        return "Account deactivated by administrator"
+    change = assignment_change or {}
+    if change.get("role_changed"):
+        return "Role changed by administrator"
+    if change.get("unit_changed"):
+        return "Unit changed by administrator"
+    return None
+
+
+async def revoke_all_access_before_commit(db: AsyncSession, users, *, reason: str) -> None:
+    """MỘT cơ chế "thu hồi MỌI phiên + cắt MỌI socket của các tài khoản ``users`` TRƯỚC commit, lỗi ⇒ từ chối" — F154.
+
+    ``users``: danh sách ``models.User`` (rỗng ⇒ không làm gì; trùng id ⇒ một lần). MỌI đường dưới đây gọi CHÍNH hàm này —
+    không bản thứ hai:
+    - Quản trị đặt mật khẩu (:func:`set_password_by_admin`);
+    - ``PUT /api/admin/users/{id}``: khoá tài khoản / đổi vai / đổi đơn vị (owner 25-11 Q-A10);
+    - khoá tài khoản HÀNG LOẠT (:func:`perform_bulk_action` ``change_status``);
+    - xoá tài khoản lẻ + hàng loạt (:func:`delete_user`, :func:`perform_bulk_action` ``delete``) — owner 25-11 (đường anh
+      em, ý 2): cắt socket NGAY;
+    - đổi vai qua gỡ vai hàng loạt / xoá vai tự tạo (``role_service``), đồng bộ vai (:func:`sync_users_to_casbin`), gắn tài
+      khoản làm cộng tác viên (``collaborator_service.create_collaborator``) — owner 25-11 (đường anh em, ý 1).
+
+    Thứ tự:
+    1. ``flush`` thay đổi của người gọi ⇒ dòng ``user`` bị khoá; lượt đăng nhập đồng thời phải chờ (flush-before-revoke).
+    2. :func:`invalidate_all_sessions` chế độ NGHIÊM cho TỪNG người (id tăng): đánh dấu ``revoked_at`` mọi hàng phiên
+       (staged trong giao dịch người gọi), đặt ``user_blacklist:{id}``, xoá ``session:{jti}`` + đặt ``blacklist:{jti}`` —
+       dọn Redis hụt cũng là lỗi. Callback sau-commit nó trả về KHÔNG chạy: bước 3 đã cắt rồi.
+    3. ``force_disconnect_user_strict`` MỘT lệnh cho cả tập: cắt socket trên MỌI worker sống, chờ ACK; thiếu ACK / không
+       worker ⇒ lỗi. Một lệnh ⇒ chờ tối đa MỘT lần hết hạn ACK dù bao nhiêu người (khuôn khoá hàng loạt cũ của router).
+
+    Bất kỳ lỗi nào ⇒ :class:`SessionRevocationUnavailable` (503). Người gọi KHÔNG commit ⇒ thay đổi nghiệp vụ, hàng thu
+    hồi, nhật ký thao tác cùng rollback (owner Q-A9: "không thu hồi được ⇒ từ chối, không đổi gì")."""
+    targets = sorted({u.id: u for u in users}.values(), key=lambda u: u.id)
+    if not targets:
+        return
+    user_ids = [u.id for u in targets]
+    await db.flush()
+    try:
+        for target in targets:
+            await invalidate_all_sessions(db, target, reason=reason, fail_on_cache_cleanup=True)
+        from app.socket_manager import force_disconnect_user_strict
+
+        # Một người ⇒ đối số int, nhiều người ⇒ danh sách: GIỮ đúng dạng lời gọi cũ của nhánh khoá lẻ / khoá hàng loạt
+        # (hàm nhận cả hai, cùng một lệnh) để các bộ ghi lời gọi trong test cũ không đổi nghĩa.
+        await force_disconnect_user_strict(user_ids if len(user_ids) > 1 else user_ids[0])
+    except Exception as exc:
+        log.error(
+            "Revoke-all before commit failed — refusing the change",
+            user_ids=user_ids,
+            reason=reason,
+            error_type=type(exc).__name__,
+            error=chu_loi_an_toan(exc),
+        )
+        raise SessionRevocationUnavailable(
+            context={"user_ids": user_ids, "reason": reason, "error_type": type(exc).__name__}
+        ) from exc
+
+
 async def update_user(
     db: AsyncSession,
     db_user: models.User,
@@ -714,11 +787,16 @@ async def update_user(
     assigned_by_user_id: Optional[int] = None,  # ✅ PHASE 2: Track who made the assignment
     request_meta: Optional[Any] = None,  # PR-B Q4: IP / User-Agent cho nhật ký tự thu hồi quyền duyệt chéo
     status_transition_out: Optional[Dict[str, Any]] = None,  # PR-B lượt 3: chuyển trạng thái THỰC TẾ (đọc dưới khoá)
+    assignment_change_out: Optional[Dict[str, Any]] = None,  # F154: vai / đơn vị có THỰC SỰ đổi (đọc dưới khoá)
 ) -> Tuple[models.User, Callable]:
     """
     ``status_transition_out`` (PR-B lượt 3, Codex lượt 2 điểm chặn 6): khi yêu cầu có ``status``, hàm điền
     ``{"old": <trạng thái đọc DƯỚI khoá dòng người>, "new": <trạng thái mới>}`` — router quyết thu hồi phiên + ngắt socket
     bằng :func:`deactivates_account` trên CHÍNH giá trị này, không bằng bản nạp từ đầu yêu cầu.
+
+    ``assignment_change_out`` (F154, owner 25-11 Q-A10): hàm điền ``{"role_changed", "unit_changed"}`` — CHÍNH hai cờ quyết
+    việc ghi phân công bên dưới (so với vai / đơn vị đọc lại DƯỚI khoá dòng người). Router truyền nó cùng
+    ``status_transition_out`` vào :func:`access_revocation_reason`.
 
     ✅ ATOMIC TRANSACTION (v17 + PHASE 2):
     Update user with atomic DB + Casbin + UserUnitAssignment transaction.
@@ -809,6 +887,8 @@ async def update_user(
         role_changed = new_db_role != old_db_role
         unit_changed = new_db_unit_id != old_db_unit_id
         assignment_changed = role_changed or unit_changed
+        if assignment_change_out is not None:
+            assignment_change_out.update(role_changed=role_changed, unit_changed=unit_changed)
 
         # ✅ ATOMIC FIX: Begin nested transaction (savepoint)
         # This ensures DB + Assignment + Casbin operations are atomic
@@ -1070,6 +1150,11 @@ async def delete_user(
 
         # Save data for emit before deletion
         deleted_username = user_to_delete.username
+
+        # F154 (owner 25-11, đường anh em ý 2): xoá tài khoản ⇒ thu hồi mọi phiên + cắt socket NGAY, qua cơ chế chung —
+        # SAU khi K4 cho xoá (không đăng xuất người không bị xoá), TRƯỚC câu DELETE (hàng phiên còn để đánh dấu, khoá
+        # ``session:{jti}`` còn để dọn). Lỗi ⇒ 503, không xoá.
+        await revoke_all_access_before_commit(db, [user_to_delete], reason="Account deleted by administrator")
 
         await db.delete(user_to_delete)
 
@@ -1356,10 +1441,21 @@ async def remove_user_from_global_blacklist(user_id: int):
 
 
 async def set_password_by_admin(
-    db: AsyncSession, user_id: int, new_password: str
+    db: AsyncSession, user_id: int, new_password: str, *, actor_id: int
 ) -> Tuple[models.User, Callable]:
     """
     Admin sets password for a user.
+
+    F154 (owner 25-11) — service là tầng chủ sở hữu của "đặt mật khẩu bởi Quản trị ⇒ mọi phiên cũ của người đích chết":
+    - Q-A1: bật ``password_reset_required`` ⇒ người đích BẮT BUỘC đổi mật khẩu ở lần đăng nhập kế (mật khẩu Quản trị biết
+      chỉ là tạm; cổng F128 ở ``deps.get_current_user`` cưỡng chế).
+    - T1/T2: :func:`revoke_all_access_before_commit` — thu hồi mọi phiên (CSDL + Redis, nghiêm) và cắt mọi socket TRƯỚC
+      commit; lỗi ⇒ :class:`SessionRevocationUnavailable` (503), router không commit ⇒ mật khẩu KHÔNG đổi (Q-A9).
+    - T3 (phần log): structlog ghi ``actor_id`` thật (trước đây viết cứng ``admin_user="admin"``). Nhật ký thao tác (bảng
+      ``user_activity_log``) do router ghi CÙNG giao dịch, trước commit (Q-A8) — không ghi mật khẩu / hash ở cả hai chỗ.
+
+    Cổng quyền (phạm vi đơn vị + cấp vai + không tự đặt cho mình) là việc của
+    ``deps.verify_user_management_permission`` — router gọi TRƯỚC hàm này.
 
     IMPORTANT: This function does NOT commit the transaction.
     Router must call db.commit() and then execute the returned callback.
@@ -1369,24 +1465,27 @@ async def set_password_by_admin(
     """
     try:
         user = await get_user_by_id(db, user_id)
-        
+
         # ✅ SECURITY: Prevent setting the same password (for consistency)
         if verify_password(new_password, user.password_hash):
             raise BadRequest(detail="New password must be different from the current password")
 
         user.password_hash = get_password_hash(new_password)
+        user.password_reset_required = True
         db.add(user)
 
-        # ✅ TRANSACTION FIX: Flush instead of commit
-        await db.flush()
+        # flush (khoá dòng người) → thu hồi mọi phiên + cắt socket, TRƯỚC commit; lỗi ⇒ ném, không đổi gì.
+        await revoke_all_access_before_commit(db, [user], reason="Password set by administrator")
+
+        target_id = user.id
 
         # ✅ Create post-commit callback
         async def _post_commit():
             """Execute after router commits the transaction."""
             log.info(
                 "Admin set password for user successfully",
-                admin_user="admin",
-                user_id=user.id,
+                actor_id=actor_id,
+                user_id=target_id,
             )
 
         return user, _post_commit
@@ -1666,12 +1765,14 @@ async def perform_bulk_action(
             # ✅ FIX Bug #2: Return Tuple instead of string
             async def _noop():
                 pass
-            return "No users found for the provided IDs. 0 users affected.", _noop, []
+            return "No users found for the provided IDs. 0 users affected.", _noop
 
         processed_count = 0
         message = ""
-        disconnect_ids: list = []  # status-changed ids the router must force-disconnect
         if action == "delete":
+            # F154 (owner 25-11, đường anh em ý 2): xoá hàng loạt ⇒ thu hồi + cắt socket NGAY cho ĐÚNG những người sẽ bị xoá
+            # (đã qua K4), qua cơ chế chung, TRƯỚC các câu DELETE. Lỗi ⇒ 503, không xoá ai.
+            await revoke_all_access_before_commit(db, users_to_process, reason="Account deleted by administrator")
             for user in users_to_process:
                 await db.delete(user)  # Mark user for deletion
                 processed_count += 1
@@ -1750,27 +1851,16 @@ async def perform_bulk_action(
                     new_status=new_status,
                 )
 
-            # Revoke sessions for accounts moved to a NON-active status. Persist
-            # the status (flush ⇒ row lock) BEFORE revoking so a concurrent login
-            # is serialized on the locked row (flush-before-revoke, P0). Strict
-            # cache cleanup so a Redis miss fails the whole bulk → router rollback.
-            # Server-side socket force-disconnect is done by the ROUTER (transport
-            # boundary): this service returns the ids to disconnect.
+            # Khoá hàng loạt (trạng thái mới khác active) ⇒ thu hồi + cắt socket những người THỰC SỰ đổi trạng thái, qua cơ
+            # chế chung (F154: trước đây service thu hồi còn router tự cắt socket — một bản thứ hai của cùng khối). Cơ chế
+            # flush trước (khoá dòng), một lệnh cắt cho cả tập, lỗi ⇒ 503 + không commit.
             if new_status != "active" and ids_changed:
-                await db.flush()
-                by_id = {u.id: u for u in users_to_process}
-                for uid in sorted(ids_changed):
-                    u = by_id.get(uid)
-                    if u is not None:
-                        # Its post-commit callback is not run: the router cuts
-                        # these users strictly BEFORE commit (offboarding).
-                        await invalidate_all_sessions(
-                            db,
-                            u,
-                            reason="Account deactivated by administrator",
-                            fail_on_cache_cleanup=True,
-                        )
-                disconnect_ids = sorted(ids_changed)
+                ids_doi = set(ids_changed)
+                await revoke_all_access_before_commit(
+                    db,
+                    [u for u in users_to_process if u.id in ids_doi],
+                    reason="Account deactivated by administrator",
+                )
 
         # ✅ TRANSACTION FIX: Flush instead of commit
         await db.flush()
@@ -1780,7 +1870,7 @@ async def perform_bulk_action(
             """Execute after router commits the transaction."""
             pass
 
-        return message, _post_commit, disconnect_ids
+        return message, _post_commit
 
     except Exception as e:
         # ✅ Router will handle rollback
@@ -1970,6 +2060,7 @@ async def sync_users_to_casbin(
 
     synced_count = 0
     failed_users = []
+    doi_vai: List[models.User] = []  # F154: người bị đổi vai CSDL trong lượt đồng bộ này
 
     from app.repositories import document_bulk_repository as bulk_repo
     from app.services.document_cross_review_service import revoke_grants_on_account_change
@@ -2022,6 +2113,7 @@ async def sync_users_to_casbin(
             )
             db.add(user)
             synced_count += 1
+            doi_vai.append(user)
 
             log.info(
                 "User role synced from Casbin to DB",
@@ -2030,6 +2122,10 @@ async def sync_users_to_casbin(
                 old_role=old_role,
                 new_role=casbin_role
             )
+
+    # F154 (owner 25-11, đường anh em ý 1): ĐÚNG những người vừa bị đổi vai CSDL ⇒ thu hồi mọi phiên + cắt socket qua cơ
+    # chế chung, trước commit; người không đổi vai không bị đụng. Lỗi ⇒ 503, không commit gì.
+    await revoke_all_access_before_commit(db, doi_vai, reason="Role changed by role sync")
 
     # Note: Caller is responsible for db.commit()
 
