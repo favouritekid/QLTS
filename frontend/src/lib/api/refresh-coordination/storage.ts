@@ -400,15 +400,38 @@ async function probeIdb(): Promise<IdbProbe> {
   }
 }
 
-function tryLocalStorage(): JournalStore | null {
+/**
+ * Kết quả chọn kho, có PHÂN LOẠI vì sao không có kho (gói C R48, Codex Q3 + F4).
+ *
+ * - `absent`: trình duyệt này KHÔNG CÓ kho nào theo cấu tạo — không có
+ *   IndexedDB và (không có Web Locks hoặc truy cập `localStorage` bị cấm). Đây
+ *   là thuộc tính của TRÌNH DUYỆT, giống nhau ở MỌI tab cùng origin, nên khi đó
+ *   refresh ở mọi tab cũng fail-closed `no-store` (không POST).
+ * - `failed`: CÓ kho nhưng mở / đọc / ghi thử hỏng. Có thể chỉ là lỗi tạm của
+ *   tab này — tab khác vẫn có thể đang giữ một refresh đang bay.
+ */
+export type JournalStoreSelection =
+  | { kind: "store"; store: JournalStore }
+  | { kind: "absent" }
+  | { kind: "failed" };
+
+function tryLocalStorage(): JournalStoreSelection {
+  let storage: Storage | null;
   try {
-    if (typeof window === "undefined" || !window.localStorage) return null;
-    const probe = `${LOCAL_STORAGE_KEY}__probe`;
-    window.localStorage.setItem(probe, "1");
-    window.localStorage.removeItem(probe);
-    return new LocalStorageJournalStore();
+    storage = typeof window === "undefined" ? null : window.localStorage;
   } catch {
-    return null;
+    // Truy cập bị CẤM theo chính sách (SecurityError) — như nhau ở mọi tab.
+    return { kind: "absent" };
+  }
+  if (!storage) return { kind: "absent" };
+  try {
+    const probe = `${LOCAL_STORAGE_KEY}__probe`;
+    storage.setItem(probe, "1");
+    storage.removeItem(probe);
+    return { kind: "store", store: new LocalStorageJournalStore() };
+  } catch {
+    // Có `localStorage` nhưng ghi thử hỏng (hết quota…) ⇒ CÓ kho mà lỗi.
+    return { kind: "failed" };
   }
 }
 
@@ -437,8 +460,18 @@ function tryLocalStorage(): JournalStore | null {
  * có thể đã xảy ra.
  */
 export async function selectJournalStore(): Promise<JournalStore | null> {
+  const selection = await selectJournalStoreDetailed();
+  return selection.kind === "store" ? selection.store : null;
+}
+
+/**
+ * MỘT nguồn của ma trận trên (`selectJournalStore` chỉ bỏ phần phân loại). Ai
+ * cần phân biệt "không có kho theo cấu tạo" với "kho lỗi" — khoá đăng nhập —
+ * đọc hàm này.
+ */
+export async function selectJournalStoreDetailed(): Promise<JournalStoreSelection> {
   const probe = await probeIdb();
-  if (probe.kind === "store") return probe.store;
+  if (probe.kind === "store") return probe;
 
   // 🔴 IndexedDB CÓ mặt nhưng hỏng ⇒ TUYỆT ĐỐI không tụt xuống `localStorage`.
   //
@@ -446,11 +479,11 @@ export async function selectJournalStore(): Promise<JournalStore | null> {
   // mọi tab POST. Chuyển sang một kho KHÁC đang trống thì lần đọc kế tiếp thấy
   // "chưa ai thử" và cấp phép POST ngay, tức lệnh cấm bị xoá chỉ vì ta đổi chỗ
   // nhìn. Đổi kho không được phép làm mất trí nhớ.
-  if (probe.kind === "failed") return null;
+  if (probe.kind === "failed") return { kind: "failed" };
 
   // `absent`: trình duyệt không có IndexedDB, nên chắc chắn chẳng có nhật ký
   // nào ở đó. `localStorage` chỉ đủ dùng khi Web Locks lo phần mutex.
-  if (!hasWebLocks()) return null;
+  if (!hasWebLocks()) return { kind: "absent" };
   return tryLocalStorage();
 }
 

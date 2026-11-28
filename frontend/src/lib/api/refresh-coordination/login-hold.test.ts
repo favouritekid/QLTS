@@ -146,12 +146,13 @@ describe("R41 / Z2 — hai lần đăng nhập đồng thời", () => {
     vi.setSystemTime(T0 + LOGIN_HOLD_TTL_MS + 1);
     const h2 = await acquireLoginHold();
     if (h2.status !== "held") throw new Error("lần 2 không giành được khoá");
-    expect(await h2.hold.commit(2)).toBe("committed");
+    // R48: `commit` trả kèm mã kỷ nguyên vừa ghi.
+    expect((await h2.hold.commit(2)).status).toBe("committed");
     const sauLan2 = readLoginEpochState();
 
     const tre = await h1.hold.commit(1);
 
-    expect(tre).toBe("lost");
+    expect(tre).toEqual({ status: "lost" });
     expect(readLoginEpochState()).toEqual(sauLan2);
   });
 });

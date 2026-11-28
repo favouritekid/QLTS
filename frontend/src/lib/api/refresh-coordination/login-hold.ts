@@ -19,11 +19,23 @@
  * Khoá còn hạn ⇒ `inspect()` trả `busy`, `supersede` không xoá ⇒ không tab nào
  * POST refresh trong lúc đăng nhập.
  *
- * Giới hạn chờ `LOGIN_LOCK_WAIT_MS` (25 s = hạn lease 20 s + 5 s): hết giờ mà
- * vẫn có refresh đang bay ⇒ FAIL-CLOSED: KHÔNG gửi đăng nhập (người dùng thấy
- * lỗi chung và thử lại). Không có kho nhật ký (`unavailable`) ⇒ được đăng nhập
- * không khoá: không kho thì refresh ở MỌI tab cũng fail-closed `no-store` (không
- * POST), nên chẳng có `Set-Cookie` nào để đua.
+ * Giới hạn chờ `LOGIN_LOCK_WAIT_MS` (25 s = hạn lease 20 s + 5 s), tính TỪ ĐẦU
+ * — bao cả bước chọn kho và nhánh chỉ IndexedDB (R48, `withJournalMutex`): hết
+ * giờ mà vẫn có refresh đang bay ⇒ FAIL-CLOSED: KHÔNG gửi đăng nhập (người
+ * dùng thấy lỗi chung và thử lại).
+ *
+ * Ba lý do không giành được khoá, xử lý KHÁC nhau (R48, Codex Q3 + F4):
+ *  - `timeout` — hết giờ ⇒ không gửi;
+ *  - `error` — CÓ kho mà lỗi (mở IDB hỏng, giao dịch hỏng, Web Locks hỏng):
+ *    có thể chỉ là lỗi TẠM của tab này, tab khác vẫn có thể đang có refresh
+ *    bay ⇒ không chứng minh được "không có `Set-Cookie` nào để đua" ⇒ KHÔNG
+ *    gửi, báo thử lại;
+ *  - `unavailable` — trình duyệt KHÔNG CÓ kho nào theo cấu tạo (không có
+ *    IndexedDB và không dùng được `localStorage` + Web Locks). Được đăng nhập
+ *    không khoá, vì đây là thuộc tính của TRÌNH DUYỆT, như nhau ở MỌI tab cùng
+ *    origin: refresh ở mọi tab cũng gặp đúng ô đó và fail-closed `no-store`
+ *    trước khi POST (`acquireRefreshLock` → `unavailable`), nên không có
+ *    refresh nào đang bay, không có `Set-Cookie` nào để đua.
  *
  * 🔑 QUY TẮC THỨ TỰ (R41 / Z2 — hai lần đăng nhập đồng thời):
  *  1. Khoá là ĐỘC QUYỀN giữa tab: lần đăng nhập thứ hai chờ lần thứ nhất gỡ
@@ -58,15 +70,26 @@ export interface LoginHold {
    * Đăng nhập xong (cookie mới đã áp, phản hồi đã nhận): TRONG mutex, nếu khoá
    * còn là của mình ⇒ ghi kỷ nguyên mới (kèm id người dùng) + dọn nhật ký
    * (đúng nghĩa `login-success` của `lifecycle.ts`) + gỡ khoá, nguyên tử.
+   *
+   * R48: `committed` trả kèm ĐÚNG mã kỷ nguyên vừa ghi (`null` khi storage
+   * chặn ghi) — dấu phiên của lần đăng nhập này, để người gọi kiểm lại sau mỗi
+   * lần chờ (`login-exchange.ts`).
    */
-  commit(userId: number | null): Promise<"committed" | "lost" | "failed">;
+  commit(userId: number | null): Promise<LoginHoldCommit>;
 }
+
+export type LoginHoldCommit =
+  | { status: "committed"; epoch: string | null }
+  | { status: "lost" }
+  | { status: "failed" };
 
 export type LoginHoldAcquire =
   | { status: "held"; hold: LoginHold }
   /** Hết `waitMs` mà refresh / lần đăng nhập khác vẫn đang chạy ⇒ KHÔNG gửi đăng nhập. */
   | { status: "timeout" }
-  /** Không có kho nhật ký ⇒ không refresh nào POST được ⇒ đăng nhập không cần khoá. */
+  /** CÓ kho mà lỗi (R48) ⇒ KHÔNG gửi đăng nhập. */
+  | { status: "error" }
+  /** Trình duyệt KHÔNG CÓ kho nào ⇒ không refresh nào POST được ⇒ đăng nhập không cần khoá. */
   | { status: "unavailable" };
 
 function isHoldPlaceholder(record: JournalRecord): boolean {
@@ -139,22 +162,22 @@ function makeLoginHold(holdId: string): LoginHold {
     },
 
     async commit(userId) {
-      if (done) return "lost";
+      if (done) return { status: "lost" };
       done = true;
-      let outcome: "committed" | "lost" = "lost";
+      const state: { outcome: LoginHoldCommit } = { outcome: { status: "lost" } };
       const result = await withJournalMutex(
         async (store) => {
           await store.mutate((current) => {
             const ours = current !== null && current.loginHoldId === holdId;
             if (!ours) {
-              outcome = "lost";
+              state.outcome = { status: "lost" };
               return current;
             }
             // Quy tắc thứ tự, bước 2: ghi kỷ nguyên TRONG mutex, khi khoá còn là
             // của mình. Lỗi storage ⇒ kỷ nguyên "không biết" ở mọi tab (fail-
             // closed ở mọi chỗ so), đăng nhập vẫn xong.
-            writeNewLoginEpoch(userId);
-            outcome = "committed";
+            const epoch = writeNewLoginEpoch(userId);
+            state.outcome = { status: "committed", epoch };
             // Dọn nhật ký = `login-success`: cookie mới đã áp, mọi bản ghi của
             // phiên trước (kể cả lệnh cấm `reauth` cố ý giữ) hết ý nghĩa.
             return null;
@@ -162,8 +185,8 @@ function makeLoginHold(holdId: string): LoginHold {
         },
         { timeoutMs: LOGIN_LOCK_WAIT_MS },
       );
-      if (!result.ok) return "failed";
-      return outcome;
+      if (!result.ok) return { status: "failed" };
+      return state.outcome;
     },
   };
 }
@@ -183,21 +206,36 @@ export async function acquireLoginHold(
     const remaining = deadline - Date.now();
     if (remaining <= 0) return { status: "timeout" };
 
-    let placed = false;
+    const attempt: { placed: boolean; mutation: Promise<unknown> | null } = {
+      placed: false,
+      mutation: null,
+    };
     const result = await withJournalMutex(
       async (store) => {
-        await store.mutate((current) => {
+        attempt.mutation = store.mutate((current) => {
           const verdict = placeHold(current, Date.now(), holdId);
-          placed = verdict.placed;
+          attempt.placed = verdict.placed;
           return verdict.next;
         });
+        await attempt.mutation;
       },
       { timeoutMs: remaining },
     );
     if (!result.ok) {
-      return result.timedOut ? { status: "timeout" } : { status: "unavailable" };
+      if (result.timedOut) {
+        // Hết giờ khi giao dịch đặt khoá ĐÃ bắt đầu (không huỷ được): nếu về
+        // sau nó vẫn đặt được khoá thì gỡ ngay — không ai dùng khoá này, để
+        // nguyên là chặn refresh và lần đăng nhập kế tiếp tới hết hạn 60 s.
+        void attempt.mutation
+          ?.then(() => (attempt.placed ? makeLoginHold(holdId).release() : undefined))
+          .catch(() => undefined);
+        return { status: "timeout" };
+      }
+      // R48 / Codex Q3 + F4: chỉ "không có kho nào theo cấu tạo" mới được đăng
+      // nhập không khoá; CÓ kho mà lỗi ⇒ fail-closed (xem đầu tệp).
+      return result.noStore ? { status: "unavailable" } : { status: "error" };
     }
-    if (placed) return { status: "held", hold: makeLoginHold(holdId) };
+    if (attempt.placed) return { status: "held", hold: makeLoginHold(holdId) };
 
     await new Promise((r) =>
       setTimeout(r, Math.max(0, Math.min(LOGIN_LOCK_POLL_MS, deadline - Date.now()))),

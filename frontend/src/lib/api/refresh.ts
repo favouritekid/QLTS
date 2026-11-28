@@ -30,8 +30,10 @@ import { selectJournalStore } from "./refresh-coordination/storage";
 import { isProofFresh } from "./refresh-coordination/proof";
 import { isSafeRetryableResponse } from "./refresh-coordination/safe-retry";
 import {
+  captureSessionStamp,
   epochProvesOtherSession,
   isApiLoggedOut,
+  isStaleSessionStamp,
   readLoginEpochState,
   writeThrottleAt,
   type LoginEpochRead,
@@ -479,13 +481,20 @@ async function runAsLeader(handle: LockHandle, baseline: string | null) {
 }
 
 async function verifyIdentityAfterLateRefresh(): Promise<void> {
-  const current = readLoginEpochState();
+  // R48 / Codex Q1 (CLAUDE.md §6 — cùng khuôn "chờ rồi hành động" với kiểm
+  // danh tính sau đăng nhập): dấu phiên chụp TRƯỚC khi hỏi `/users/me`.
+  const stamp = captureSessionStamp();
+  const current = stamp.epoch;
   let me: unknown;
   try {
     me = await fetchSessionUserDirect();
   } catch {
     me = undefined;
   }
+  // Trong lúc chờ lại có một lần đăng nhập khác (hoặc tab này đã dọn phiên) ⇒
+  // kết quả thuộc phiên trước: KHÔNG đăng xuất (sẽ xoá cookie hợp lệ của lần
+  // đăng nhập mới — lần đó tự kiểm danh tính của nó).
+  if (isStaleSessionStamp(stamp)) return;
   const verdict = compareSessionIdentity(me, current.known ? current.userId : null);
   if (verdict !== "match") hardLogoutSessionMismatch();
 }

@@ -22,6 +22,7 @@ import { env } from "@/lib/config/env";
 import { API_ENDPOINTS } from "@/lib/api/endpoints";
 import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state";
 import { buildLoginRedirect } from "@/lib/auth/login-redirect";
+import { coverScreenForSessionSwitch } from "@/lib/auth/session-switch-cover";
 
 export type IdentityVerdict = "match" | "mismatch" | "unknown";
 
@@ -57,6 +58,9 @@ export const SESSION_MISMATCH_REASON = "session_mismatch";
 export function hardLogoutSessionMismatch(): void {
   if (typeof window === "undefined") return;
   clearClientAuthState();
+  // R49 (CLAUDE.md §6 — cùng câu hỏi với listener kỷ nguyên): che màn hình
+  // TRƯỚC khi điều hướng, dữ liệu đang hiện không còn thấy được lúc chờ trang.
+  coverScreenForSessionSwitch();
   window.location.href = buildLoginRedirect(null, {
     forceLogin: true,
     reason: SESSION_MISMATCH_REASON,

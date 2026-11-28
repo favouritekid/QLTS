@@ -2,7 +2,7 @@
 import { useAuthStore } from "@/lib/stores/auth.store";
 import { api } from "@/lib/api/client";
 import { isSessionKeptAliveError, noteSessionTransition } from "@/lib/api/refresh";
-import { performLoginExchange } from "@/lib/auth/login-exchange";
+import { assertLoginResultCurrent, performLoginExchange } from "@/lib/auth/login-exchange";
 import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state";
 import { leaveForReauth } from "@/lib/auth/reauth-after-session-loss";
 import { API_ENDPOINTS } from "@/lib/api/endpoints";
@@ -116,6 +116,10 @@ export function useAuth(options?: UseAuthOptions) {
 
       // Dọn cache, mở phiên (R33), dọn nhật ký (`login-success`) và kiểm danh
       // tính đã xong trong `performLoginExchange` — tới đây là phiên đã xác minh.
+      // R48 / Codex Q1: kiểm lại dấu phiên NGAY TRƯỚC `setAuth` — một lần đăng
+      // nhập khác xong trong lúc chờ ⇒ ném, không hiện người này (form báo lỗi
+      // chung, người dùng thử lại).
+      assertLoginResultCurrent(loginResponse);
       const { user, login_notification, suspicious_login_count } = loginResponse;
 
       setAuth(user);
@@ -184,6 +188,8 @@ export function useAuth(options?: UseAuthOptions) {
         { fetchMe: fetchCurrentUser, onSessionCommitted: () => queryClient.clear() },
       ),
     onSuccess: async (loginResponse: LoginResponse) => {
+      // R48 / Codex Q1: như `loginMutation` — kiểm lại dấu phiên trước `setAuth`.
+      assertLoginResultCurrent(loginResponse);
       const { user, login_notification, suspicious_login_count } = loginResponse;
 
       setAuth(user);

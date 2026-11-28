@@ -51,6 +51,10 @@ describe("epochProvesOtherSession", () => {
     ["cùng kỷ nguyên", "E1", { known: true, epoch: "E1", userId: 1 }, false],
     ["hiện tại KHÔNG BIẾT", "E1", { known: false }, false],
     ["bản ghi mã cũ (không dấu)", undefined, { known: true, epoch: "E2", userId: 1 }, false],
+    // R48 / Codex Q2: kỷ nguyên MẤT (clear / removeItem) ≠ bằng chứng phiên khác.
+    ["hiện tại MẤT kỷ nguyên (null) mà bản ghi mang E1", "E1", { known: true, epoch: null, userId: null }, false],
+    // …nhưng một lần đăng nhập ghi kỷ nguyên MỚI thì là bằng chứng, kể cả với bản ghi đóng dấu null.
+    ["bản ghi đóng dấu null, sau đó đăng nhập ghi E2", null, { known: true, epoch: "E2", userId: 2 }, true],
   ])("%s", (_ten, ghi, hienTai, ketQua) => {
     expect(epochProvesOtherSession(ghi, hienTai)).toBe(ketQua);
   });

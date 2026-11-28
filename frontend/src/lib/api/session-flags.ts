@@ -103,7 +103,8 @@ export const LOGIN_EPOCH_KEY = "qlts_login_epoch";
  * nhập đó>}` — `u` để mọi tab so danh tính với lần đăng nhập MỚI NHẤT (R42).
  *
  * 🔴 R41 / Codex Z2 — đọc có BA trạng thái, không phải hai:
- *  - `{ known: true, epoch }` — đọc được (kể cả `epoch: null` = chưa từng có);
+ *  - `{ known: true, epoch }` — đọc được (kể cả `epoch: null` = chưa từng có
+ *    HOẶC đã mất — R48: không bao giờ là bằng chứng "phiên khác");
  *  - `{ known: false }` — KHÔNG BIẾT: `getItem` ném (storage bị chặn), không
  *    có `window`, hoặc giá trị rác.
  * Bản trước gộp "không biết" vào `null`, nên một bản ghi `ambiguous` mang kỷ
@@ -177,7 +178,14 @@ export function writeNewLoginEpoch(userId: number | null): string | null {
  *  - `undefined` (bản ghi do mã cũ viết, hoặc viết lúc kỷ nguyên "không biết")
  *    ⇒ `false`: áp cho MỌI kỷ nguyên — hướng chặt nhất;
  *  - hiện tại KHÔNG BIẾT ⇒ `false` (Z2: fail-closed, giữ lệnh cấm);
- *  - còn lại: khác nhau ⇒ `true`.
+ *  - 🔴 hiện tại KHÔNG CÓ kỷ nguyên (`epoch: null`) ⇒ `false` (R48, Codex Q2 +
+ *    F5). `null` có hai nghĩa không phân biệt được: "chưa từng đăng nhập" và
+ *    "kỷ nguyên đã MẤT" (`localStorage.clear()`, key bị xoá, người dùng dọn dữ
+ *    liệu trang). Mất dữ liệu KHÔNG phải bằng chứng đã có lần đăng nhập khác —
+ *    cookie có thể vẫn y nguyên. Chỉ một kỷ nguyên MỚI do một lần đăng nhập đã
+ *    xong ghi ra (`writeNewLoginEpoch`, giá trị khác) mới là bằng chứng;
+ *  - còn lại: khác nhau ⇒ `true` (kể cả bản ghi `null` — đóng dấu lúc chưa có
+ *    kỷ nguyên — mà nay đã có: một lần đăng nhập đã ghi nó).
  */
 export function epochProvesOtherSession(
   recordEpoch: string | null | undefined,
@@ -185,6 +193,7 @@ export function epochProvesOtherSession(
 ): boolean {
   if (recordEpoch === undefined) return false;
   if (!current.known) return false;
+  if (current.epoch === null) return false;
   return recordEpoch !== current.epoch;
 }
 

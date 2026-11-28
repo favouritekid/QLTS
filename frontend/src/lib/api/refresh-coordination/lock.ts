@@ -12,7 +12,7 @@
  * liệu bền.
  */
 import type { JournalRecord, JournalStore } from "./types";
-import { hasWebLocks, selectJournalStore } from "./storage";
+import { hasWebLocks, selectJournalStore, selectJournalStoreDetailed } from "./storage";
 import { isProofFresh } from "./proof";
 import {
   epochProvesOtherSession,
@@ -268,24 +268,38 @@ function holdWebLock(): Promise<WebLockResult> {
  * Với kho IDB thì `mutate()` vốn đã nguyên tử, nhưng đi chung một đường vẫn
  * tốt hơn hai đường sẽ lệch nhau.
  */
+export type JournalMutexResult<T> =
+  | { ok: true; value: T }
+  /**
+   * - `timedOut` — hết `timeoutMs` (chỉ khi có truyền);
+   * - `noStore` — trình duyệt KHÔNG CÓ kho nào theo cấu tạo (`absent` của
+   *   `selectJournalStoreDetailed`), giống nhau ở mọi tab;
+   * - không cờ nào — CÓ kho mà lỗi (mở / giao dịch / Web Locks hỏng), có thể
+   *   chỉ là lỗi tạm của tab này.
+   */
+  | { ok: false; timedOut?: true; noStore?: true };
+
 export async function withJournalMutex<T>(
   fn: (store: JournalStore) => Promise<T>,
   opts: { timeoutMs?: number } = {},
-): Promise<{ ok: true; value: T } | { ok: false; timedOut?: true }> {
-  const store = await selectJournalStore();
-  if (!store) return { ok: false };
-
-  if (!hasWebLocks()) {
-    // Không Web Locks ⇒ kho chắc chắn là IDB (xem `selectJournalStore`), và
-    // `mutate()` của nó đã nguyên tử.
-    try {
-      return { ok: true, value: await fn(store) };
-    } catch {
-      return { ok: false };
-    }
-  }
-
+): Promise<JournalMutexResult<T>> {
   if (opts.timeoutMs === undefined) {
+    const selection = await selectJournalStoreDetailed();
+    if (selection.kind !== "store") {
+      return selection.kind === "absent" ? { ok: false, noStore: true } : { ok: false };
+    }
+    const store = selection.store;
+
+    if (!hasWebLocks()) {
+      // Không Web Locks ⇒ kho chắc chắn là IDB (xem `selectJournalStore`), và
+      // `mutate()` của nó đã nguyên tử.
+      try {
+        return { ok: true, value: await fn(store) };
+      } catch {
+        return { ok: false };
+      }
+    }
+
     try {
       const value = await navigator.locks.request(WEB_LOCK_NAME, async () => fn(store));
       return { ok: true, value: value as T };
@@ -294,9 +308,13 @@ export async function withJournalMutex<T>(
     }
   }
 
-  // R42: chờ mutex CÓ GIỚI HẠN (khoá đăng nhập). Hết giờ ⇒ bỏ cuộc; nếu về sau
-  // trình duyệt vẫn trao khoá thì callback không làm gì (cờ `abandoned`), nên
-  // không thao tác nào chạy sau khi người gọi đã được báo "hết giờ".
+  // R42 + R48 (Codex Q3 NỢ): chờ CÓ GIỚI HẠN (khoá đăng nhập). Đồng hồ chạy TỪ
+  // ĐẦU — bao cả bước chọn kho (`indexedDB.open` có thể treo tới hết hạn mở của
+  // nó) LẪN nhánh chỉ IndexedDB (giao dịch `mutate` có thể chờ giao dịch của
+  // tab khác). Hết giờ ⇒ bỏ cuộc; việc nào chưa bắt đầu thì không bao giờ bắt
+  // đầu nữa (cờ `abandoned`), nên không thao tác nào khởi chạy sau khi người
+  // gọi đã được báo "hết giờ". Một giao dịch ĐÃ bắt đầu thì không huỷ được —
+  // người gọi tự dọn hậu quả nếu cần (xem `acquireLoginHold`).
   const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
   let abandoned = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -307,7 +325,23 @@ export async function withJournalMutex<T>(
       resolve({ ok: false, timedOut: true });
     }, opts.timeoutMs);
   });
-  const run = (async (): Promise<{ ok: true; value: T } | { ok: false; timedOut?: true }> => {
+  const run = (async (): Promise<JournalMutexResult<T>> => {
+    const selection = await selectJournalStoreDetailed();
+    if (abandoned) return { ok: false, timedOut: true };
+    if (selection.kind !== "store") {
+      return selection.kind === "absent" ? { ok: false, noStore: true } : { ok: false };
+    }
+    const store = selection.store;
+
+    if (!hasWebLocks()) {
+      try {
+        const value = await fn(store);
+        return abandoned ? { ok: false, timedOut: true } : { ok: true, value };
+      } catch {
+        return abandoned ? { ok: false, timedOut: true } : { ok: false };
+      }
+    }
+
     try {
       const value = await navigator.locks.request(
         WEB_LOCK_NAME,
