@@ -794,16 +794,18 @@ describe("R15/R18/R22 — đường tạm vẫn XÁC MINH phiên", () => {
    */
   describe("R33 — phản hồi trễ của phiên CŨ không quyết gì cho phiên MỚI", () => {
     function phanHoiTreo() {
-      let tra!: (value: unknown) => void;
+      // Kiểu khớp đúng `apiGet` (`Promise<{ data: {} }>`): CI lượt 8 đỏ type-check
+      // vì `resolve` không gán được cho `(value: unknown) => void`.
+      let tra!: (value: { data: {} }) => void;
       let loiTre!: (error: unknown) => void;
       apiGet.mockImplementationOnce(
         () =>
-          new Promise((resolve, reject) => {
+          new Promise<{ data: {} }>((resolve, reject) => {
             tra = resolve;
             loiTre = reject;
           }),
       );
-      return { tra: (v: unknown) => tra(v), loi: (e: unknown) => loiTre(e) };
+      return { tra: (v: { data: {} }) => tra(v), loi: (e: unknown) => loiTre(e) };
     }
 
     /** Đổi mật khẩu ⇒ dọn auth ⇒ đăng nhập lại, liền một mạch (cùng hàm production). */
