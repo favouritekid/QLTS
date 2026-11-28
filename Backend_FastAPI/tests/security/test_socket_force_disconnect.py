@@ -1071,3 +1071,111 @@ async def test_w2_bat_tay_redis_khong_tra_loi_kip_thi_tra_none(monkeypatch):
     assert not sm.socket_enforcement_ready()
     assert issubclass(sm.RedisCallTimeout, TimeoutError)
     assert TimeoutError not in sm._REDIS_LOSS_EXCEPTIONS and ConnectionError not in sm._REDIS_LOSS_EXCEPTIONS
+
+
+
+# --------------------------------------------------------------------------- #
+# R40 / Y2 (owner 28-11, Codex rà lại lần 2) — Redis HẾT BỘ NHỚ / CHỈ ĐỌC là "mất Redis", không phải lỗi lập trình
+# --------------------------------------------------------------------------- #
+#: Hai lớp con của ``ResponseError`` (redis-py 6.4.0) mà Redis trả khi TỪ CHỐI ghi vì vận hành (``-OOM`` / ``-READONLY``).
+_REDIS_TU_CHOI_GHI = [
+    pytest.param(redis_exc.OutOfMemoryError, id="oom"),
+    pytest.param(redis_exc.ReadOnlyError, id="readonly"),
+]
+
+
+@pytest.mark.parametrize("loi", _REDIS_TU_CHOI_GHI)
+def test_y2_heartbeat_redis_tu_choi_ghi_la_mot_lan_lam_moi_hong_khong_thoat(loi):
+    """SET nhịp tim bị Redis từ chối (hết bộ nhớ / chỉ đọc) một lần rồi được ⇒ đếm như một lần làm mới hỏng, KHÔNG thoát tiến
+    trình (trước: rơi vào nhánh "lỗi lập trình" ⇒ ``os._exit(1)`` ngay; Redis đầy ⇒ Gunicorn khởi động lại vòng quanh)."""
+    client = MagicMock()
+    client.set.side_effect = [loi("Redis giả từ chối ghi"), True]
+    stop = MagicMock()
+    stop.is_set.side_effect = [False, False, True]
+    stop.wait.return_value = None
+    with patch.object(sm._redis_sync.Redis, "from_url", return_value=client), \
+            patch.object(sm.os, "_exit", side_effect=SystemExit) as thoat:
+        sm._heartbeat_thread_run("w1", stop)
+    thoat.assert_not_called()
+    assert client.set.call_count == 2
+
+
+@pytest.mark.parametrize("loi", _REDIS_TU_CHOI_GHI)
+def test_y2_heartbeat_redis_tu_choi_ghi_lien_tiep_thi_di_duong_mat_redis(loi):
+    """Từ chối LIÊN TIẾP ``_HB_MAX_FAILS`` lần ⇒ đi ĐÚNG đường mất Redis (``_heartbeat_degrade_or_exit`` — hạ cấp, cắt socket) ở
+    lần thứ ``_HB_MAX_FAILS``, không thoát ở lần đầu."""
+    client = MagicMock()
+    client.set.side_effect = loi("Redis giả từ chối ghi")
+    stop = MagicMock()
+    stop.is_set.side_effect = [False] * sm._HB_MAX_FAILS + [True]
+    stop.wait.return_value = None
+    with patch.object(sm._redis_sync.Redis, "from_url", return_value=client), \
+            patch.object(sm, "_heartbeat_degrade_or_exit") as ha_cap, \
+            patch.object(sm.os, "_exit", side_effect=SystemExit) as thoat:
+        sm._heartbeat_thread_run("w1", stop)
+    thoat.assert_not_called()
+    ha_cap.assert_called_once()
+    assert ha_cap.call_args.args[2] == "heartbeat_unrecoverable"
+    assert client.set.call_count == sm._HB_MAX_FAILS
+
+
+def test_y2_heartbeat_responseerror_khac_van_la_loi_lap_trinh():
+    """Đối chứng: KHÔNG nới cả họ ``ResponseError`` — lệnh sai (``ResponseError`` thường) / ``NoScriptError`` vẫn ⇒ thoát ngay."""
+    for loi in (redis_exc.ResponseError("ERR lệnh sai giả"), redis_exc.NoScriptError("NOSCRIPT giả")):
+        client = MagicMock()
+        client.set.side_effect = loi
+        dung = MagicMock()
+        dung.is_set.return_value = False
+        dung.wait.return_value = None
+        with patch.object(sm._redis_sync.Redis, "from_url", return_value=client), \
+                patch.object(sm.os, "_exit", side_effect=SystemExit) as thoat:
+            with pytest.raises(SystemExit):
+                sm._heartbeat_thread_run("w1", dung)
+        thoat.assert_called_once_with(1)
+        assert client.set.call_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("loi", _REDIS_TU_CHOI_GHI)
+async def test_y2_lenh_ngat_redis_tu_choi_ghi_thi_bo_ack_va_tiep_tuc(loi):
+    """Handler từng lệnh: ghi ACK bị Redis từ chối (hết bộ nhớ / chỉ đọc) ⇒ như mất Redis — không ACK lệnh ấy (người phát hết giờ ⇒
+    fail-closed), consumer xử lý tiếp lệnh sau (trước: nổi lên ⇒ supervisor chết ⇒ worker thoát)."""
+    xu_ly = AsyncMock(side_effect=[loi("Redis giả từ chối ghi"), None])
+    with patch.object(sm, "_handle_force_disconnect", xu_ly):
+        await sm.consume_force_disconnect(_PubsubMotLenh("lenh-1", "lenh-2"))
+    assert xu_ly.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("loi", _REDIS_TU_CHOI_GHI)
+async def test_y2_bat_tay_redis_tu_choi_ghi_thi_tra_none(loi):
+    """``_handshake``: đăng ký worker / SUBSCRIBE bị Redis từ chối ⇒ ``None`` (ở chế độ hạ cấp, thử lại sau) — không nổi lên."""
+    r = MagicMock()
+    pubsub = MagicMock()
+    pubsub.subscribe = AsyncMock(side_effect=loi("Redis giả từ chối ghi"))
+    r.pubsub.return_value = pubsub
+    with patch.object(sm, "redis_client", r), patch.object(sm, "_worker_id", None):
+        assert await sm._handshake(first=False) is None
+    assert not sm.socket_enforcement_ready()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("loi", _REDIS_TU_CHOI_GHI)
+async def test_y2_consumer_ket_thuc_vi_redis_tu_choi_ghi_thi_ha_cap_khong_no_ra(loi):
+    """``_consume_until_lost``: consumer kết thúc bằng lỗi Redis từ chối ghi ⇒ trả lý do (supervisor hạ cấp rồi nối lại), KHÔNG
+    ném lại như lỗi lập trình."""
+
+    async def _consumer_tu_choi(_pubsub):
+        raise loi("Redis giả từ chối ghi")
+
+    with patch.object(sm, "consume_force_disconnect", _consumer_tu_choi):
+        ly_do = await sm._consume_until_lost(MagicMock())
+    assert ly_do == "subscriber_ended:" + loi.__name__
+
+
+def test_y2_tap_mat_redis_dung_hai_lop_tu_choi_ghi_khong_ca_ho():
+    """Tập "mất Redis" có ĐÚNG hai lớp con này, KHÔNG có ``ResponseError`` gốc (nới cả họ = lệnh sai cũng bị coi là mất Redis)."""
+    assert redis_exc.OutOfMemoryError in sm._REDIS_LOSS_EXCEPTIONS
+    assert redis_exc.ReadOnlyError in sm._REDIS_LOSS_EXCEPTIONS
+    assert redis_exc.ResponseError not in sm._REDIS_LOSS_EXCEPTIONS
+    assert not any(issubclass(redis_exc.ResponseError, c) for c in sm._REDIS_LOSS_EXCEPTIONS)

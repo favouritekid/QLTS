@@ -1662,7 +1662,20 @@ class RedisCallTimeout(TimeoutError):
 #: The builtin ``ConnectionError`` / ``TimeoutError`` are NO LONGER in the set: they do not prove the source is Redis (a socket
 #: of anything else, an ``asyncio`` timeout inside the cut…). Used by the handshake, the consumer, the per-command handler and
 #: the heartbeat thread. A Redis ``ResponseError`` (wrong command / script) is not "unreachable" either ⇒ it propagates.
-_REDIS_LOSS_EXCEPTIONS = (*REDIS_UNAVAILABLE_EXCEPTIONS, RedisUnavailableError, RedisCallTimeout)
+#:
+#: R40 / Y2 (owner 28-11, Codex rà lại lần 2): TWO ``ResponseError`` subclasses ARE Redis loss — the server answered but REFUSES
+#: writes for an operational reason, not because the command is wrong: ``OutOfMemoryError`` (``-OOM``: ``maxmemory`` reached) and
+#: ``ReadOnlyError`` (``-READONLY``: a replica / failover). Treated like a lost connection (heartbeat ⇒ degrade, cut every local
+#: socket; per-command handler ⇒ no ACK, keep consuming; handshake ⇒ stay refused, retry) — NOT a worker exit, which on a full
+#: Redis would loop Gunicorn restarts. Exactly these two (redis-py 6.4.0 ``redis.exceptions``); ``ResponseError`` itself and its
+#: other subclasses (``NoScriptError``, ``AuthenticationError``…) still propagate.
+_REDIS_REFUSED_WRITE_EXCEPTIONS = (_redis_sync.exceptions.OutOfMemoryError, _redis_sync.exceptions.ReadOnlyError)
+_REDIS_LOSS_EXCEPTIONS = (
+    *REDIS_UNAVAILABLE_EXCEPTIONS,
+    RedisUnavailableError,
+    RedisCallTimeout,
+    *_REDIS_REFUSED_WRITE_EXCEPTIONS,
+)
 
 
 async def _handshake(*, first: bool):
