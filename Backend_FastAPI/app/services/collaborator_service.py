@@ -295,6 +295,11 @@ async def update_collaborator(
     return collaborator, post_callback
 
 
+def _phone_taken_as_username_detail(phone: str) -> str:
+    """Câu 409 khi SĐT của CTV đã là tên đăng nhập của tài khoản khác — MỘT chỗ cho cổng kiểm trùng VÀ đường đua của duyệt CTV (R46)."""
+    return f"Số điện thoại {phone} đã được sử dụng làm tên đăng nhập của tài khoản khác"
+
+
 async def approve_collaborator(
     db: AsyncSession,
     collaborator: models.Collaborator,
@@ -331,9 +336,7 @@ async def approve_collaborator(
         # Check username (phone) uniqueness before creating
         existing_user = await get_user_by_username(db, collaborator.phone)
         if existing_user:
-            raise DuplicateResourceError(
-                f"Số điện thoại {collaborator.phone} đã được sử dụng làm tên đăng nhập của tài khoản khác"
-            )
+            raise DuplicateResourceError(_phone_taken_as_username_detail(collaborator.phone))
 
         temp_password = _generate_temp_password()
         hashed_password = get_password_hash(temp_password)
@@ -356,10 +359,11 @@ async def approve_collaborator(
             password_reset_required=True,
         )
         db.add(new_user)
-        # R39 (owner 28-11): trùng email ở chỉ mục duy nhất (đường đua lọt cổng kiểm trùng) ⇒ 409 câu 3.2, không 500.
-        from app.services.user_service import email_conflict_as_duplicate
+        # R39 + R46 (owner 28-11): trùng email (câu 3.2) hoặc tên đăng nhập = SĐT (CÙNG câu với cổng kiểm trùng ở trên) ở chỉ mục duy
+        # nhất (đường đua lọt cổng kiểm trùng) ⇒ 409, không 500.
+        from app.services.user_service import account_conflict_as_duplicate
 
-        with email_conflict_as_duplicate():
+        with account_conflict_as_duplicate(username_detail=_phone_taken_as_username_detail(collaborator.phone)):
             await db.flush()
 
         # Link user to collaborator

@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import database, models, schemas
 from ..core.deps import CasbinAuth  # ✅ Phase 2.2: Use standard alias
+from ..core.log_redaction import loai_loi_an_toan  # R46: loại lỗi, không chữ (không lộ email trong DETAIL / tham số)
 from ..services import activity_service, user_service
 from app.core.rate_limits import limiter, RateLimits
 
@@ -155,7 +156,8 @@ async def update_current_user_profile(
             changes=changes if changes else None,
         )
         await db.commit()
-    except Exception:
-        log.error("Failed to persist audit log for profile update", user_id=current_user.id, exc_info=True)
+    except Exception as exc:
+        # R46 (3): không ``exc_info`` — ``changes`` của nhật ký mang email cũ / mới; lỗi CSDL in lại tham số ấy.
+        log.error("Failed to persist audit log for profile update", user_id=current_user.id, error=loai_loi_an_toan(exc))
 
     return updated_user

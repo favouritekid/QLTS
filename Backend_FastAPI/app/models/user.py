@@ -240,9 +240,13 @@ class User(Base):
 #: 'a…z')``, CÙNG biểu thức với câu kiểm trùng (``app.utils.email_case.sql_fold_email_case``). Khoá tư vấn R31 chỉ tuần tự hoá các
 #: đường ĐI QUA cổng kiểm trùng; chỉ mục này là chốt CSDL cho mọi đường còn lại (script, SQL tay, đường chưa biết). ``email`` là
 #: ``NOT NULL`` ⇒ không cần vế ``WHERE email IS NOT NULL``. Migration ``emailfold20261128`` chép NGUYÊN câu tạo; vi phạm ⇒ người ghi
-#: đổi thành 409 ``DUPLICATE_RESOURCE`` (``user_service.email_conflict_as_duplicate``).
+#: đổi thành 409 ``DUPLICATE_RESOURCE`` (``user_service.account_conflict_as_duplicate``).
 USER_EMAIL_FOLD_UNIQUE_INDEX = "uq_user_email_ascii_fold"
 #: Chỉ mục duy nhất trên giá trị THÔ (``index=True, unique=True`` của cột ``email`` — tên SQLAlchemy tự đặt).
 USER_EMAIL_RAW_UNIQUE_INDEX = "ix_user_email"
+#: R46 (owner 28-11): chỉ mục duy nhất trên ``username`` (``index=True, unique=True`` của cột ``username`` — tên SQLAlchemy tự đặt,
+#: migration đầu ``ec2713f8825b`` tạo cùng tên). Đua tên đăng nhập lọt cổng kiểm trùng ⇒ ``23505`` trên chỉ mục này ⇒ người ghi đổi thành
+#: 409 ``DUPLICATE_RESOURCE`` (``user_service.account_conflict_as_duplicate``). Test khoá tên bằng chỉ mục THẬT của model.
+USER_USERNAME_UNIQUE_INDEX = "ix_user_username"
 
 Index(USER_EMAIL_FOLD_UNIQUE_INDEX, sql_fold_email_case(User.__table__.c.email), unique=True)

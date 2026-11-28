@@ -30,6 +30,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.core.log_redaction import (
     PII_BODY_ROUTE_PREFIXES,
     SMS_BEARER_PREFIXES,
+    dinh_dang_traceback_an_toan,
+    la_loi_csdl,
     mo_ta_loi,
     redact_text,
     thay_loi_csdl_trong_chuoi,
@@ -85,6 +87,20 @@ def _chi_tiet_an_toan(exc: BaseException) -> str:
     from e``) thì phần chữ đã nội suy từ lỗi CSDL được thay bằng tóm tắt (V6 vòng 4 —
     ngừng ghi nội dung lỗi PostgreSQL). Phản hồi cho client KHÔNG đổi."""
     return thay_loi_csdl_trong_chuoi(str(getattr(exc, "detail", "")), exc)
+
+
+def _traceback_cho_log(exc: BaseException) -> tuple:
+    """(``exc_info``, hậu tố câu log) cho một lỗi ghi ở mức ERROR kèm khung ngăn xếp (R46 (3)). Lỗi CSDL — hoặc ngoại lệ BỌC lỗi CSDL
+    qua ``__cause__`` / ``__context__`` (``DuplicateResourceError … from IntegrityError``, ``UserServiceError`` ném trong ``except``) —
+    thì ``exc_info=True`` làm trình định dạng in lại thông điệp THÔ của lỗi gốc (``DETAIL: Key (email)=(…)``, ``[parameters: …]``) ⇒
+    KHÔNG dùng; thay bằng khung ngăn xếp ``dinh_dang_traceback_an_toan`` (thông điệp CSDL đã thành tóm tắt SQLSTATE / ràng buộc)
+    nối vào câu log. Lỗi khác ⇒ ``exc_info=True`` như cũ."""
+    try:
+        if la_loi_csdl(exc):
+            return False, "\n" + dinh_dang_traceback_an_toan(exc)
+    except Exception:  # noqa: BLE001 - bộ ghi log hỏng không được làm hỏng bộ xử lý lỗi; hỏng => bỏ khung (fail-closed)
+        return False, ""
+    return True, ""
 
 
 def _no_log_input_422(path: str) -> bool:
@@ -348,15 +364,16 @@ async def service_error_handler(
 
     Logs full error details for debugging while returning safe message to client.
     """
+    co_exc_info, traceback_an_toan = _traceback_cho_log(exc)
     logger.error(
-        f"Service error: {_chi_tiet_an_toan(exc)}",
+        f"Service error: {_chi_tiet_an_toan(exc)}{traceback_an_toan}",
         extra={
             "error_code": exc.error_code,
             "context": exc.context,
             "path": _redact_path(request.url.path),
             "method": request.method,
         },
-        exc_info=True,  # Include stack trace
+        exc_info=co_exc_info,  # Include stack trace (R46: lỗi CSDL ⇒ khung an toàn trong câu, không exc_info thô)
     )
 
     # ``public_payload`` (JSON thuần, người ném chủ động điền) đi ra như ở ``base_app_exception_handler``;
@@ -583,14 +600,16 @@ async def generic_exception_handler(request: Request, exc: Exception) -> JSONRes
     Logs the full error and returns a generic 500 response to avoid
     leaking implementation details.
     """
+    co_exc_info, traceback_an_toan = _traceback_cho_log(exc)
     logger.error(
         # V6 vòng 4: KHÔNG str(exc) — lỗi CSDL mang giá trị (DETAIL, tham số) ⇒ tóm tắt.
-        f"Unhandled exception: {type(exc).__name__}: {mo_ta_loi(exc)}",
+        # R46 (3): lỗi CSDL ⇒ KHÔNG ``exc_info=True`` (traceback thô in lại ``DETAIL`` / ``[parameters]`` — email), khung an toàn nối vào câu.
+        f"Unhandled exception: {type(exc).__name__}: {mo_ta_loi(exc)}{traceback_an_toan}",
         extra={
             "path": _redact_path(request.url.path),
             "method": request.method,
         },
-        exc_info=True,
+        exc_info=co_exc_info,
     )
 
     return JSONResponse(

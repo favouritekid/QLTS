@@ -1,7 +1,11 @@
 # app/services/user_service.py
 import contextlib
 import hashlib
-from app.core.log_redaction import chu_loi_an_toan  # V6 vòng 5: lỗi CSDL ra ngoài log ⇒ tóm tắt
+from app.core.log_redaction import (  # V6 vòng 5: lỗi CSDL ra ngoài log ⇒ tóm tắt; R46: loại lỗi, không chữ
+    chu_loi_an_toan,
+    la_loi_csdl,
+    loai_loi_an_toan,
+)
 import io
 import csv
 from typing import AsyncGenerator
@@ -181,23 +185,37 @@ async def assert_email_free(db: AsyncSession, email: str, *, exclude_user_id: Op
         raise DuplicateResourceError(detail=EMAIL_TAKEN_DETAIL)
 
 
+#: Câu 409 khi tên đăng nhập đã thuộc tài khoản khác — MỘT chỗ cho cổng kiểm trùng của Quản trị (``routers/admin/users.py``) VÀ đường
+#: đua (R46, :func:`account_conflict_as_duplicate`). Đăng ký công khai đổi lỗi này sang câu CHUNG chống dò tài khoản (router ``auth``).
+USERNAME_TAKEN_DETAIL = "Username already exists"
+
+
 @contextlib.contextmanager
-def email_conflict_as_duplicate():
-    """R39 (owner 28-11, Codex Y1): bọc câu GHI (``flush``) của mọi đường tạo / đổi email tài khoản. Vi phạm chỉ mục duy nhất trên
-    email (``uq_user_email_ascii_fold`` / ``ix_user_email`` — ``UserRepository.is_user_email_unique_violation``) ⇒ CÙNG lỗi miền
-    với :func:`assert_email_free`: ``DuplicateResourceError`` 409 + câu 3.2 — không phải 500. Đây là đường đua lọt cổng kiểm trùng
-    (người kia ghi KHÔNG qua khoá tư vấn — script, SQL tay — và commit sau khi cổng đã đọc "chưa ai dùng"). Lỗi CSDL khác (vd trùng
-    ``username``) nổi lên nguyên vẹn. Phiên đã hỏng sau lỗi ⇒ router không commit; ``get_db`` đóng phiên = rollback."""
+def account_conflict_as_duplicate(*, username_detail: str = USERNAME_TAKEN_DETAIL):
+    """R39 + R46 (owner 28-11): bọc câu GHI (``flush``) của mọi đường tạo / đổi email hoặc tên đăng nhập tài khoản. Vi phạm chỉ mục
+    duy nhất (``UserRepository.user_unique_violation_kind`` — MỘT nơi đọc SQLSTATE + tên ràng buộc): trùng EMAIL ⇒ CÙNG lỗi miền với
+    :func:`assert_email_free` (``DuplicateResourceError`` 409 + câu 3.2); trùng ``username`` ⇒ ``DuplicateResourceError`` 409 mang
+    ``username_detail`` (mặc định :data:`USERNAME_TAKEN_DETAIL`, đúng câu cổng kiểm trùng của Quản trị; duyệt CTV truyền câu SĐT của nó)
+    — không phải 500. Đây là đường đua lọt cổng kiểm trùng (người kia ghi KHÔNG qua khoá tư vấn — script, SQL tay — và commit sau
+    khi cổng đã đọc "chưa ai dùng"). Lỗi CSDL khác nổi lên nguyên vẹn. Phiên đã hỏng sau lỗi ⇒ router không commit; ``get_db`` đóng
+    phiên = rollback."""
     from sqlalchemy.exc import IntegrityError
 
-    from app.repositories.user_repository import is_user_email_unique_violation
+    from app.repositories.user_repository import (
+        USER_UNIQUE_KIND_EMAIL,
+        USER_UNIQUE_KIND_USERNAME,
+        user_unique_violation_kind,
+    )
     from app.utils.exceptions import DuplicateResourceError
 
     try:
         yield
     except IntegrityError as exc:
-        if is_user_email_unique_violation(exc):
+        kind = user_unique_violation_kind(exc)
+        if kind == USER_UNIQUE_KIND_EMAIL:
             raise DuplicateResourceError(detail=EMAIL_TAKEN_DETAIL) from exc
+        if kind == USER_UNIQUE_KIND_USERNAME:
+            raise DuplicateResourceError(detail=username_detail) from exc
         raise
 
 
@@ -484,8 +502,9 @@ async def create_user(db: AsyncSession, user_in: schemas.UserCreate) -> Tuple[mo
         db.add(db_user)
 
         # ✅ TRANSACTION FIX: Flush instead of commit
-        # R39: trùng email ở chỉ mục duy nhất (đường đua lọt cổng kiểm trùng) ⇒ 409, không 500 — router đăng ký đổi sang câu chung.
-        with email_conflict_as_duplicate():
+        # R39 + R46: trùng email / tên đăng nhập ở chỉ mục duy nhất (đường đua lọt cổng kiểm trùng) ⇒ 409, không 500 — router đăng ký
+        # đổi sang câu chung.
+        with account_conflict_as_duplicate():
             await db.flush()
         await db.refresh(db_user)
 
@@ -498,12 +517,10 @@ async def create_user(db: AsyncSession, user_in: schemas.UserCreate) -> Tuple[mo
 
     except Exception as e:
         # ✅ Router will handle rollback
-        log.error(
-            "Failed to create user",
-            username=user_in.username,
-            error=str(e),
-            exc_info=True,
-        )
+        # R46 (3): KHÔNG ``str(e)`` / ``exc_info`` — lỗi CSDL mang email trong ``DETAIL`` / ``[parameters]`` (và traceback in lại chuỗi
+        # ``from exc``). Ngoại lệ vẫn được ném lại; bộ xử lý chung ghi khung ngăn xếp an toàn. ``loai_loi_an_toan`` = loại ngoại lệ +
+        # (lỗi CSDL) SQLSTATE / tên ràng buộc, không bao giờ đọc chữ.
+        log.error("Failed to create user", username=user_in.username, error=loai_loi_an_toan(e))
         raise e
 
 
@@ -564,8 +581,9 @@ async def create_user_by_admin(
                 )
 
             db.add(db_user)
-            # R39: trùng email ở chỉ mục duy nhất (đường đua lọt cổng kiểm trùng) ⇒ 409 câu 3.2, không 500.
-            with email_conflict_as_duplicate():
+            # R39 + R46: trùng email (câu 3.2) / tên đăng nhập (``USERNAME_TAKEN_DETAIL``) ở chỉ mục duy nhất (đường đua lọt cổng kiểm
+            # trùng) ⇒ 409, không 500.
+            with account_conflict_as_duplicate():
                 await db.flush()  # Flush to get user.id
             await db.refresh(db_user)
 
@@ -638,11 +656,11 @@ async def create_user_by_admin(
 
     except Exception as e:
         # ✅ Router will handle rollback
+        # R46 (3): không ``str(e)`` / ``exc_info`` (xem ``create_user``).
         log.error(
             "Failed to create user by admin (rolled back atomic transaction)",
             username=user_in.username,
-            error=str(e),
-            exc_info=True,
+            error=loai_loi_an_toan(e),
         )
         raise e
 
@@ -868,7 +886,8 @@ async def update_user(
             # R39: ghi các ô vừa gán (gồm email) NGAY, trong cổng đổi lỗi chỉ mục email ⇒ 409 câu 3.2 (không 500). Không flush ở
             # đây thì câu UPDATE email đi theo autoflush của một câu đọc bất kỳ bên dưới (bản ghi phân công, Casbin) — lỗi chỉ mục nổ
             # NGOÀI cổng. Dòng người đã khoá ``FOR UPDATE`` / ``FOR NO KEY UPDATE`` ở trên ⇒ flush sớm không đổi thứ tự khoá.
-            with email_conflict_as_duplicate():
+            # R46: cùng cổng cũng đổi lỗi chỉ mục ``username`` (hiện chưa đường nào đổi ``username`` — ``UserUpdate`` không có ô ấy).
+            with account_conflict_as_duplicate():
                 await db.flush()
 
             # ✅ REFACTORED: Use avatar_content + avatar_filename (Issue #3)
@@ -992,11 +1011,11 @@ async def update_user(
 
     except Exception as e:
         # ✅ Router will handle rollback
+        # R46 (3): không ``str(e)`` / ``exc_info`` (xem ``create_user``) — câu UPDATE mang email mới.
         log.error(
             "Failed to update user (rolled back atomic transaction)",
             user_id=user_id_for_logging,
-            error=str(e),
-            exc_info=True,
+            error=loai_loi_an_toan(e),
         )
         raise e
 
@@ -1055,7 +1074,7 @@ async def update_profile(
         # ✅ TRANSACTION FIX: Flush instead of commit
         # R39: trùng email ở chỉ mục duy nhất (đường đua lọt cổng kiểm trùng) ⇒ 409 câu 3.2, không 500. Từ lúc gán email ở trên
         # tới đây không có câu đọc CSDL nào (lưu ảnh đại diện là ghi tệp) ⇒ câu UPDATE email đi ĐÚNG lần flush này.
-        with email_conflict_as_duplicate():
+        with account_conflict_as_duplicate():
             await db.flush()
         await db.refresh(db_user)
 
@@ -1068,11 +1087,11 @@ async def update_profile(
 
     except Exception as e:
         # ✅ Router will handle rollback
-        log.error(  # ✅ SỬA LỖI: Xóa `await`
+        # R46 (3): không ``str(e)`` / ``exc_info`` (xem ``create_user``) — câu UPDATE mang email mới.
+        log.error(
             "Failed to update profile",
             user_id=user_id_for_logging,
-            error=str(e),
-            exc_info=True,
+            error=loai_loi_an_toan(e),
         )
         raise e
 
@@ -1138,9 +1157,8 @@ async def delete_user(
 
     except Exception as e:
         # ✅ Router will handle rollback
-        log.error(
-            "Failed to delete user", user_id=user_id, error=str(e), exc_info=True
-        )  # ✅ SỬA LỖI: Xóa `await`
+        # R46 (3): không ``str(e)`` / ``exc_info`` — lỗi CSDL trên bảng ``user`` có thể in cả hàng (``Failing row contains``) mang email.
+        log.error("Failed to delete user", user_id=user_id, error=loai_loi_an_toan(e))
         raise e
 
 
@@ -1157,8 +1175,9 @@ async def handle_forgot_password(db: AsyncSession, email_in: str):
         current_count = int(current_count_str) if current_count_str else 0
 
         if current_count >= 5:
+            # R46 (3): không ghi email — dấu vân tay đủ để gom các yêu cầu cùng một hộp thư.
             log.warning(
-                "Forgot password rate limit (by email) exceeded", email=cleaned_email
+                "Forgot password rate limit (by email) exceeded", email_fp=token_fingerprint(cleaned_email.lower())
             )
             # Vẫn trả về thành công (không để lộ thông tin)
             return
@@ -1178,7 +1197,7 @@ async def handle_forgot_password(db: AsyncSession, email_in: str):
         # (no enumeration leak), they just won't receive an email.
         log.error(
             "Failed to check/set email rate limit for forgot_password — fail-closed",
-            email=cleaned_email,
+            email_fp=token_fingerprint(cleaned_email.lower()),  # R46 (3): không ghi email
             error=str(e_redis),
         )
         return  # Silently return (same as rate-limited response)
@@ -1186,7 +1205,7 @@ async def handle_forgot_password(db: AsyncSession, email_in: str):
     # (Logic cũ tiếp tục)
     user = await get_user_by_email(db, email=email_in)
     if not user:
-        log.debug("User not found for forgot password request", email=cleaned_email)
+        log.debug("User not found for forgot password request", email_fp=token_fingerprint(cleaned_email.lower()))
         return
 
     log.info(
@@ -1265,8 +1284,9 @@ async def reset_password(
 
         user = await get_user_by_email(db, email=email)
         if not user:
+            # R46 (3): không ghi email trong token — dấu vân tay của token đủ để đối chiếu.
             log.warning(
-                "Reset token for non-existent user", email=email
+                "Reset token for non-existent user", token_fp=token_fingerprint(token)
             )
             raise ResourceNotFoundError(
                 detail="User associated with this token not found."
@@ -1331,9 +1351,8 @@ async def reset_password(
 
     except Exception as e:
         # ✅ Router will handle rollback
-        log.error(
-            "Failed to reset password", token=token, error=str(e), exc_info=True
-        )  # ✅ SỬA LỖI: Xóa `await`
+        # R46 (3): KHÔNG ghi ``token`` (JWT đặt lại mật khẩu — payload mang EMAIL, base64) mà ghi dấu vân tay; không ``str(e)`` / ``exc_info``.
+        log.error("Failed to reset password", token_fp=token_fingerprint(token), error=loai_loi_an_toan(e))
         raise e
 
 
@@ -1382,12 +1401,8 @@ async def change_password(
 
     except Exception as e:
         # ✅ Router will handle rollback
-        log.error(  # ✅ SỬA LỖI: Xóa `await`
-            "Failed to change password",
-            user_id=user_id_for_logging,
-            error=str(e),
-            exc_info=True,
-        )
+        # R46 (3): không ``str(e)`` / ``exc_info`` (xem ``create_user``).
+        log.error("Failed to change password", user_id=user_id_for_logging, error=loai_loi_an_toan(e))
         raise e
 
 
@@ -1445,12 +1460,8 @@ async def set_password_by_admin(
 
     except Exception as e:
         # ✅ Router will handle rollback
-        log.error(  # ✅ SỬA LỖI: Xóa `await`
-            "Failed to set password by admin",
-            user_id=user_id,
-            error=str(e),
-            exc_info=True,
-        )
+        # R46 (3): không ``str(e)`` / ``exc_info`` (xem ``create_user``).
+        log.error("Failed to set password by admin", user_id=user_id, error=loai_loi_an_toan(e))
         raise e
 
 
@@ -1598,11 +1609,14 @@ async def invalidate_all_sessions(
     except Exception as e:
         # Rollback tự động nếu lỗi trong `async with db.begin()`
         if not isinstance(e, BaseAppException):
+            # R46 (3): không ``str(e)``; ``exc_info`` CHỈ khi lỗi không dính CSDL (lỗi Redis / bộ nhớ đệm vẫn cần khung ngăn xếp: lỗi gốc bị
+            # bọc thành ``UserServiceError`` và router gọi chỉ ghi ``detail`` — nên ở đây là chỗ DUY NHẤT còn khung). Lỗi CSDL ⇒ traceback thô
+            # in lại ``DETAIL`` / ``[parameters]`` ⇒ bỏ (``chu_loi_an_toan`` trong ``context`` đã là tóm tắt).
             log.error(
                 "Failed to invalidate sessions",
                 user_id=user_id,
-                error=str(e),
-                exc_info=True,
+                error=loai_loi_an_toan(e),
+                exc_info=not la_loi_csdl(e),
             )
             raise UserServiceError(
                 detail="Could not invalidate sessions",
@@ -1638,12 +1652,8 @@ async def logout_user(db: AsyncSession, user: models.User) -> Tuple[None, Callab
 
     except Exception as e:
         # ✅ Router will handle rollback
-        log.error(
-            "Failed to logout user (legacy function)",
-            user_id=user.id,
-            error=str(e),
-            exc_info=True,
-        )  # ✅ SỬA LỖI: Xóa `await`
+        # R46 (3): không ``str(e)`` / ``exc_info`` (xem ``create_user``).
+        log.error("Failed to logout user (legacy function)", user_id=user.id, error=loai_loi_an_toan(e))
         raise e
 
 
@@ -1836,12 +1846,12 @@ async def perform_bulk_action(
 
     except Exception as e:
         # ✅ Router will handle rollback
-        log.error(  # ✅ SỬA LỖI: Xóa `await`
+        # R46 (3): không ``str(e)`` / ``exc_info`` (xem ``create_user``).
+        log.error(
             "Failed to perform bulk action",
             action=action,
             admin_id=admin_user.id,
-            error=str(e),
-            exc_info=True,
+            error=loai_loi_an_toan(e),
         )
         if isinstance(e, (BadRequest, ResourceNotFoundError)):
             raise e

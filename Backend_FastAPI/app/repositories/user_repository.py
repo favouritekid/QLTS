@@ -36,16 +36,38 @@ def email_in_use_query(folded_email: str, *, exclude_user_id: Optional[int]):
     return q.limit(1)
 
 
-def is_user_email_unique_violation(exc: BaseException) -> bool:
-    """R39 (owner 28-11): lỗi CSDL này có phải vi phạm chỉ mục duy nhất trên email tài khoản không — ``23505`` trên
-    ``uq_user_email_ascii_fold`` (gập hoa thường ASCII) HOẶC ``ix_user_email`` (giá trị thô; hai chỉ mục cùng canh, cái nào báo
-    trước tuỳ CSDL). Đọc SQLSTATE + tên ràng buộc, KHÔNG đọc thông điệp (mang giá trị email). Chỉ mục khác (vd ``ix_user_username``)
-    ⇒ False — người gọi để lỗi ấy nổi lên như cũ."""
-    from app.models.user import USER_EMAIL_FOLD_UNIQUE_INDEX, USER_EMAIL_RAW_UNIQUE_INDEX
+#: Loại vi phạm chỉ mục duy nhất của bảng tài khoản mà :func:`user_unique_violation_kind` trả về.
+USER_UNIQUE_KIND_EMAIL = "email"
+USER_UNIQUE_KIND_USERNAME = "username"
+
+
+def user_unique_violation_kind(exc: BaseException) -> Optional[str]:
+    """MỘT nơi đọc "lỗi CSDL này là trùng gì của tài khoản" (R39 email, R46 username): ``23505`` trên ``uq_user_email_ascii_fold``
+    (gập hoa thường ASCII) HOẶC ``ix_user_email`` (giá trị thô; hai chỉ mục cùng canh email, cái nào báo trước tuỳ CSDL) ⇒
+    :data:`USER_UNIQUE_KIND_EMAIL`; ``23505`` trên ``ix_user_username`` ⇒ :data:`USER_UNIQUE_KIND_USERNAME`; còn lại (SQLSTATE khác,
+    chỉ mục khác) ⇒ ``None`` — người gọi để lỗi ấy nổi lên như cũ. Đọc SQLSTATE + tên ràng buộc qua ``db_error_codes``, KHÔNG đọc
+    thông điệp (nó mang giá trị email / tên đăng nhập trong ``DETAIL``)."""
+    from app.models.user import (
+        USER_EMAIL_FOLD_UNIQUE_INDEX,
+        USER_EMAIL_RAW_UNIQUE_INDEX,
+        USER_USERNAME_UNIQUE_INDEX,
+    )
     from app.repositories.council_decision_repository import db_error_codes
 
     sqlstate, constraint = db_error_codes(exc)
-    return sqlstate == "23505" and constraint in (USER_EMAIL_FOLD_UNIQUE_INDEX, USER_EMAIL_RAW_UNIQUE_INDEX)
+    if sqlstate != "23505":
+        return None
+    if constraint in (USER_EMAIL_FOLD_UNIQUE_INDEX, USER_EMAIL_RAW_UNIQUE_INDEX):
+        return USER_UNIQUE_KIND_EMAIL
+    if constraint == USER_USERNAME_UNIQUE_INDEX:
+        return USER_UNIQUE_KIND_USERNAME
+    return None
+
+
+def is_user_email_unique_violation(exc: BaseException) -> bool:
+    """R39: lỗi CSDL này có phải vi phạm chỉ mục duy nhất trên email tài khoản không (vị từ hẹp của
+    :func:`user_unique_violation_kind` — KHÔNG có bản đọc thứ hai)."""
+    return user_unique_violation_kind(exc) == USER_UNIQUE_KIND_EMAIL
 
 
 # Whitelist of columns clients are allowed to sort by. Anything else

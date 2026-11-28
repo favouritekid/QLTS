@@ -881,3 +881,75 @@ async def test_r39_duyet_ctv_duong_dua_email_thi_409_khong_500(client: AsyncClie
         c = await session.get(models.Collaborator, collab_id)
         assert (c.status, c.user_id) == ("pending", None)
         assert (await session.execute(select(models.User.id).where(models.User.username == "0811000939"))).first() is None
+
+
+
+# ═══════════════════════ R46 (owner 28-11) — duyệt CTV: đường đua trùng TÊN ĐĂNG NHẬP (= SĐT) ⇒ 409, không 500 ═══════════════════════
+@pytest.mark.asyncio
+async def test_r46_duyet_ctv_duong_dua_ten_dang_nhap_thi_409_khong_500(client: AsyncClient, admin_api, seed_collab_deps):
+    """CTV chờ duyệt mang SĐT ``0811000946`` (sẽ là tên đăng nhập); trong lúc duyệt, một phiên khác (không qua khoá tư vấn — như script /
+    SQL tay) đang ghi tài khoản CÓ ``username = 0811000946`` (email khác), CHƯA commit. Cổng kiểm trùng đọc "chưa ai dùng", câu tạo
+    tài khoản CHỜ chỉ mục (hỏi ``pg_blocking_pids`` từ phiên khác); phiên kia commit ⇒ chỉ mục ``ix_user_username`` từ chối ⇒ 409
+    ``DUPLICATE_RESOURCE`` + CÙNG câu cổng kiểm trùng (``Số điện thoại … đã được sử dụng làm tên đăng nhập …``) — thiếu phần đổi lỗi: 500.
+    CTV vẫn ``pending``, không gắn tài khoản; chỉ còn tài khoản của phiên kia."""
+    import asyncio
+
+    from sqlalchemy import select, text
+
+    async with AsyncSessionLocal() as session:
+        async with session.begin():
+            collab = models.Collaborator(
+                code="CTV-2026-0946",
+                full_name="R46 CTV Duong Dua Ten",
+                phone="0811000946",
+                email="r46.ctv@example.com",
+                status="pending",
+                unit_id=seed_collab_deps["unit_id"],
+            )
+            session.add(collab)
+            await session.flush()
+            collab_id = collab.id
+
+    a = AsyncSessionLocal()
+    viec = None
+    try:
+        pa = (await a.execute(text("SELECT pg_backend_pid()"))).scalar_one()
+        a.add(models.User(username="0811000946", email="r46.nguoi.kia@example.com", password_hash="x", role="user"))
+        await a.flush()
+        viec = asyncio.ensure_future(client.post(f"{COLLABORATORS_URL}/{collab_id}/approve", headers=admin_api["headers"]))
+        bi_chan = False
+        for _ in range(300):
+            await asyncio.sleep(0.05)
+            if viec.done():
+                break
+            async with AsyncSessionLocal() as s:
+                n = (
+                    await s.execute(
+                        text("SELECT count(*) FROM pg_stat_activity WHERE pid <> :p AND :p = ANY(pg_blocking_pids(pid))"),
+                        {"p": pa},
+                    )
+                ).scalar_one()
+            if n:
+                bi_chan = True
+                break
+        assert bi_chan, "lần duyệt KHÔNG chờ ở câu tạo tài khoản (bị chặn sớm hoặc không chạm chỉ mục)"
+        await a.commit()
+    except BaseException:
+        await a.rollback()
+        if viec is not None:
+            viec.cancel()
+        raise
+    finally:
+        await a.close()
+    res = await asyncio.wait_for(viec, 20)
+    assert res.status_code == 409, res.text
+    assert (res.json()["detail"], res.json()["error_code"]) == (
+        "Số điện thoại 0811000946 đã được sử dụng làm tên đăng nhập của tài khoản khác",
+        "DUPLICATE_RESOURCE",
+    )
+    async with AsyncSessionLocal() as session:
+        c = await session.get(models.Collaborator, collab_id)
+        assert (c.status, c.user_id) == ("pending", None)
+        assert (
+            await session.execute(select(models.User.email).where(models.User.username == "0811000946"))
+        ).scalars().all() == ["r46.nguoi.kia@example.com"]

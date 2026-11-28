@@ -23,6 +23,7 @@ from .. import database, models, schemas, security
 # PHASE 1: Removed send_login_alert_email_task (now in login_history_service)
 from ..config import settings
 from ..core import deps
+from ..core.log_redaction import loai_loi_an_toan  # R46: loại lỗi, không chữ (không lộ email trong DETAIL / tham số)
 from ..utils.exceptions import (  # ✅ PHASE 1: Import custom exceptions
     AccountLockoutStateUnavailable,
     AuthStateUnavailable,
@@ -454,10 +455,11 @@ async def register_user(
     # ✅ FIX: Check both conditions together and return generic message
     if db_user_by_username or db_user_by_email:
         # Log specific details for admin monitoring (internal only)
+        # R46 (3): KHÔNG ghi địa chỉ email — chỉ cho biết cái nào trùng (đủ để vận hành phân biệt trùng tên đăng nhập / trùng email).
         log.warning(
             "🔒 SECURITY: Registration failed - duplicate credential",
             username=user_in.username if db_user_by_username else None,
-            email=user_in.email if db_user_by_email else None,
+            email_duplicate=bool(db_user_by_email),
             client_ip=request.client.host if request.client else "unknown"
         )
 
@@ -769,7 +771,6 @@ async def perform_password_reset(
 
     # Cache identifiers before any rollback — ORM object may expire after rollback
     user_id = user.id
-    user_email = user.email
 
     # SECURITY: Invalidate all sessions BEFORE committing password change.
     # If revocation fails, rollback so old password stays active — fail-closed:
@@ -779,7 +780,6 @@ async def perform_password_reset(
         log.warning(
             "All user sessions invalidated after password reset",
             user_id=user_id,
-            email=user_email,
             security_event="PASSWORD_RESET_SESSIONS_INVALIDATED",
         )
     except (CacheServiceError, UserServiceError) as e:
@@ -840,14 +840,14 @@ async def perform_password_reset(
         log.info(
             "Password reset confirmation email queued",
             user_id=user.id,
-            email=user.email,
         )
     except Exception as e:
+        # R46 (3): không ``str(e)`` / ``exc_info`` — lệnh đẩy việc mang ``email_to`` / ``username`` (là email) làm tham số; lỗi mã hoá /
+        # môi giới thông điệp có thể in lại tham số ấy. Loại lỗi đủ để phân loại.
         log.error(
             "Failed to queue password reset confirmation email",
             user_id=user.id,
-            error=str(e),
-            exc_info=True,
+            error=loai_loi_an_toan(e),
         )
         # Don't fail the request if email fails
 

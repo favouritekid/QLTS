@@ -1700,3 +1700,391 @@ async def test_r39_seed_tai_khoan_email_trung_khac_hoa_thuong_thi_tu_choi_khong_
     assert regular_user_in_db["email"].lower() not in str(e.value).lower()
     async with AsyncSessionLocal() as s:
         assert (await s.execute(select(User.id).where(User.username == "r39_seed_trung"))).first() is None
+
+
+
+# ═══════════════════════ R46 (owner 28-11, agent máy chủ lượt 12) — đua TÊN ĐĂNG NHẬP ⇒ 409; log lỗi dịch vụ không mang email ═══════════════════════
+# Quy ước: mỗi ca MỘT bất biến. Ca đường đua chỉ kiểm phản hồi + trạng thái CSDL; ca log chỉ kiểm log (KHÔNG kiểm mã trạng thái) — để
+# một biến thể phá chỉ làm đỏ ca canh đúng bất biến ấy.
+CAU_TEN_TRUNG = "Username already exists"
+
+
+def test_r46_ten_chi_muc_username_la_chi_muc_duy_nhat_that_cua_model():
+    """Hằng ``USER_USERNAME_UNIQUE_INDEX`` == tên chỉ mục duy nhất THẬT mà model dựng cho cột ``username`` (đúng MỘT chỉ mục). Sai tên
+    ⇒ vị từ không bao giờ khớp ⇒ đường đua lại ra 500 lặng lẽ."""
+    from app.models.user import USER_USERNAME_UNIQUE_INDEX, User
+
+    chi_muc = [i.name for i in User.__table__.indexes if i.unique and [c.name for c in i.columns] == ["username"]]
+    assert chi_muc == [USER_USERNAME_UNIQUE_INDEX], chi_muc
+
+
+@pytest.mark.asyncio
+async def test_r46_csdl_tu_choi_username_trung_dung_ten_chi_muc(regular_user_in_db: dict):
+    """Chốt CSDL dựng từ model (``create_all``): chèn THẲNG (không qua cổng kiểm trùng) tài khoản trùng ``username`` (email khác) ⇒
+    ``23505`` đúng tên ``ix_user_username`` — khoá hằng với CSDL thật, không chỉ với siêu dữ liệu model; không dòng nào được ghi."""
+    from sqlalchemy.exc import IntegrityError
+
+    from app.repositories.council_decision_repository import db_error_codes
+
+    async with AsyncSessionLocal() as s:
+        s.add(User(username=regular_user_in_db["username"], email="r46.db.khac@example.com", password_hash="x", role="user"))
+        with pytest.raises(IntegrityError) as e:
+            await s.flush()
+        await s.rollback()
+    assert db_error_codes(e.value) == ("23505", "ix_user_username"), db_error_codes(e.value)
+    async with AsyncSessionLocal() as s:
+        assert (await s.execute(select(User.id).where(User.email == "r46.db.khac@example.com"))).first() is None
+
+
+@pytest.mark.parametrize(
+    "sqlstate, constraint, loai",
+    [
+        ("23505", "uq_user_email_ascii_fold", "email"),
+        ("23505", "ix_user_email", "email"),
+        ("23505", "ix_user_username", "username"),
+        ("23503", "ix_user_username", None),
+        ("23505", "ix_khong_phai_cua_tai_khoan", None),
+        ("23505", None, None),
+    ],
+)
+def test_r46_phan_loai_vi_pham_chi_muc_tai_khoan(sqlstate, constraint, loai):
+    """MỘT nơi đọc "trùng gì": ``23505`` + tên chỉ mục ⇒ ``email`` / ``username``; SQLSTATE khác, chỉ mục lạ, không tên ⇒ ``None``
+    (người gọi để lỗi nổi lên như cũ). Vị từ hẹp ``is_user_email_unique_violation`` của R39 phải khớp phép phân loại này."""
+    from app.repositories.user_repository import is_user_email_unique_violation, user_unique_violation_kind
+
+    loi = _loi_csdl_gia(sqlstate, constraint)
+    assert user_unique_violation_kind(loi) == loai
+    assert is_user_email_unique_violation(loi) is (loai == "email")
+
+
+@pytest.mark.asyncio
+async def test_r46_duong_dua_tao_tai_khoan_quan_tri_trung_ten_dang_nhap_thi_409_khong_500(
+    client: AsyncClient, admin_token_headers: dict
+):
+    """Quản trị TẠO ``r46a_trung_ten`` (email khác) trong lúc phiên khác (không qua khoá) đang ghi CÙNG tên đăng nhập ⇒ chỉ mục
+    ``ix_user_username`` từ chối ⇒ 409 ``DUPLICATE_RESOURCE`` + CÙNG câu cổng kiểm trùng đang trả (``Username already exists``) — trước
+    R46: lỗi CSDL thô ⇒ 500. Chỉ còn tài khoản của phiên kia."""
+    r = await _dua_lot_cong(
+        lambda: client.post(
+            AdminURLs.USERS,
+            data={
+                "username": "r46a_trung_ten",
+                "email": "r46a.nguoi.sau@example.com",
+                "password": TestUsers.DEFAULT["password"],
+                "full_name": "R46A Nguoi Sau",
+            },
+            headers=admin_token_headers,
+        ),
+        "r46a.nguoi.truoc@example.com",
+        "r46a_trung_ten",
+    )
+    assert r.status_code == 409, r.text
+    assert (r.json()["detail"], r.json()["error_code"]) == (CAU_TEN_TRUNG, "DUPLICATE_RESOURCE")
+    async with AsyncSessionLocal() as s:
+        assert (await s.execute(select(User.email).where(User.username == "r46a_trung_ten"))).scalars().all() == [
+            "r46a.nguoi.truoc@example.com"
+        ]
+
+
+@pytest.mark.asyncio
+async def test_r46_duong_dua_dang_ky_trung_ten_dang_nhap_thi_409_cau_chung(client: AsyncClient):
+    """Đăng ký công khai ``r46b_dang_ky`` (email khác) trong lúc phiên khác ghi CÙNG tên đăng nhập ⇒ 409 với câu CHUNG chống dò tài
+    khoản (``Username or email already registered`` — KHÔNG phải ``Username already exists``); chỉ còn tài khoản của phiên kia."""
+    r = await _dua_lot_cong(
+        lambda: client.post(
+            AuthURLs.REGISTER,
+            json={"username": "r46b_dang_ky", "email": "r46b.nguoi.sau@example.com", "password": "UniqueSecure123!R46B"},
+        ),
+        "r46b.nguoi.truoc@example.com",
+        "r46b_dang_ky",
+    )
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"] == "Username or email already registered"
+    async with AsyncSessionLocal() as s:
+        assert (await s.execute(select(User.email).where(User.username == "r46b_dang_ky"))).scalars().all() == [
+            "r46b.nguoi.truoc@example.com"
+        ]
+
+
+# ─────────────── R46 (3): log lỗi dịch vụ KHÔNG mang email / chi tiết CSDL ───────────────
+async def _dua_lot_cong_bat_log(gui, email_nguoi_kia: str, ten_nguoi_kia: str, caplog):
+    """Như :func:`_dua_lot_cong` nhưng thu MỌI dòng log của cả cuộc đua: structlog TRƯỚC mọi processor (``capture_logs`` — đúng thứ mã
+    nguồn đưa cho logger, không nhờ tầng che nào) + logging thường (``caplog`` — gồm cả traceback do ``exc_info``). Trả (phản hồi, các dòng
+    structlog, văn bản logging thường)."""
+    import logging
+
+    import structlog
+
+    with structlog.testing.capture_logs() as dong_structlog:
+        with caplog.at_level(logging.WARNING):
+            r = await _dua_lot_cong(gui, email_nguoi_kia, ten_nguoi_kia)
+    return r, dong_structlog, caplog.text
+
+
+def _kiem_log_khong_ro_email(dong_structlog, van_ban_stdlib: str, su_kien: str, *emails: str) -> None:
+    """Chỗ ghi log ``su_kien`` CÓ chạy (không rỗng — tránh xanh giả) + không dòng nào mang email, ``Key (…)``, ``[parameters`` /
+    ``[SQL:`` (chi tiết lỗi CSDL), và dòng của chỗ ấy không đính ``exc_info`` (traceback thô in lại thông điệp lỗi gốc)."""
+    cua_diem = [d for d in dong_structlog if d.get("event") == su_kien]
+    assert cua_diem, "HẠ TẦNG: chỗ ghi log %r không chạy (cuộc đua không tới nhánh lỗi)" % su_kien
+    co_exc_info = [d for d in cua_diem if d.get("exc_info")]
+    assert co_exc_info == [], "dòng log %r đính exc_info (traceback thô): %s" % (su_kien, co_exc_info)
+    toan_bo = (" ".join(str(d) for d in dong_structlog) + "\n" + van_ban_stdlib).lower()
+    lo_email = [e for e in emails if e.lower() in toan_bo]
+    assert lo_email == [], "log mang email: %s" % lo_email
+    dau_vet = [m for m in ("key (", "[parameters", "[sql:") if m in toan_bo]
+    assert dau_vet == [], "log mang chi tiết lỗi CSDL: %s" % dau_vet
+
+
+@pytest.mark.asyncio
+async def test_r46_log_loi_dang_ky_dua_khong_mang_email_hay_chi_tiet_csdl(client: AsyncClient, caplog):
+    """``create_user`` (đăng ký): cuộc đua email ⇒ lỗi chỉ mục; dòng "Failed to create user" + mọi log khác không chứa email / chi tiết."""
+    _, dong, van_ban = await _dua_lot_cong_bat_log(
+        lambda: client.post(
+            AuthURLs.REGISTER,
+            json={"username": "r46c_dang_ky", "email": "erin.r46c@example.com", "password": "UniqueSecure123!R46C"},
+        ),
+        "Erin.R46C@example.com",
+        "r46c_nguoi_truoc",
+        caplog,
+    )
+    _kiem_log_khong_ro_email(dong, van_ban, "Failed to create user", "erin.r46c@example.com")
+
+
+@pytest.mark.asyncio
+async def test_r46_log_loi_tao_tai_khoan_quan_tri_dua_khong_mang_email_hay_chi_tiet_csdl(
+    client: AsyncClient, admin_token_headers: dict, caplog
+):
+    """``create_user_by_admin``: cuộc đua email ⇒ lỗi chỉ mục; dòng "Failed to create user by admin …" + mọi log khác sạch."""
+    _, dong, van_ban = await _dua_lot_cong_bat_log(
+        lambda: client.post(
+            AdminURLs.USERS,
+            data={
+                "username": "r46d_nguoi_sau",
+                "email": "bob.r46d@example.com",
+                "password": TestUsers.DEFAULT["password"],
+                "full_name": "R46D Nguoi Sau",
+            },
+            headers=admin_token_headers,
+        ),
+        "Bob.R46D@example.com",
+        "r46d_nguoi_truoc",
+        caplog,
+    )
+    _kiem_log_khong_ro_email(
+        dong, van_ban, "Failed to create user by admin (rolled back atomic transaction)", "bob.r46d@example.com"
+    )
+
+
+@pytest.mark.asyncio
+async def test_r46_log_loi_quan_tri_doi_email_dua_khong_mang_email_hay_chi_tiet_csdl(
+    client: AsyncClient, admin_token_headers: dict, regular_user_in_db: dict, caplog
+):
+    """``update_user``: cuộc đua email ⇒ lỗi chỉ mục; dòng "Failed to update user …" + mọi log khác sạch."""
+    uid = regular_user_in_db["id"]
+    _, dong, van_ban = await _dua_lot_cong_bat_log(
+        lambda: client.put(
+            AdminURLs.USER_DETAIL(uid), data={"email": "carol.r46e@example.com"}, headers=admin_token_headers
+        ),
+        "Carol.R46E@example.com",
+        "r46e_nguoi_truoc",
+        caplog,
+    )
+    _kiem_log_khong_ro_email(
+        dong, van_ban, "Failed to update user (rolled back atomic transaction)", "carol.r46e@example.com"
+    )
+
+
+@pytest.mark.asyncio
+async def test_r46_log_loi_tu_doi_email_ho_so_dua_khong_mang_email_hay_chi_tiet_csdl(
+    client: AsyncClient, regular_user_token_headers: dict, caplog
+):
+    """``update_profile``: cuộc đua email ⇒ lỗi chỉ mục; dòng "Failed to update profile" + mọi log khác sạch."""
+    _, dong, van_ban = await _dua_lot_cong_bat_log(
+        lambda: client.put("/api/profile", data={"email": "dave.r46f@example.com"}, headers=regular_user_token_headers),
+        "Dave.R46F@example.com",
+        "r46f_nguoi_truoc",
+        caplog,
+    )
+    _kiem_log_khong_ro_email(dong, van_ban, "Failed to update profile", "dave.r46f@example.com")
+
+
+# ─────────────── R46 (3): bộ xử lý lỗi CHUNG — lỗi CSDL không in lại thông điệp thô qua traceback ───────────────
+async def _loi_integrity_that(ten_dang_nhap: str, email_co_san: str, email_moi: str):
+    """Lỗi ``IntegrityError`` THẬT từ asyncpg: tài khoản có sẵn mang ``ten_dang_nhap``; chèn tài khoản thứ hai CÙNG tên (email khác) ⇒
+    ``23505`` trên ``ix_user_username``. ``str()`` của nó mang ``DETAIL: Key (username)=(…)`` và ``[parameters: (…, email_moi, …)]``."""
+    from sqlalchemy.exc import IntegrityError
+
+    async with AsyncSessionLocal() as s:
+        async with s.begin():
+            s.add(User(username=ten_dang_nhap, email=email_co_san, password_hash="x", role="user"))
+    async with AsyncSessionLocal() as s:
+        s.add(User(username=ten_dang_nhap, email=email_moi, password_hash="x", role="user"))
+        with pytest.raises(IntegrityError) as e:
+            await s.flush()
+        await s.rollback()
+    return e.value
+
+
+def _yeu_cau_gia():
+    from starlette.requests import Request
+
+    return Request({"type": "http", "method": "POST", "path": "/api/admin/users", "headers": [], "query_string": b""})
+
+
+def _kiem_van_ban_log_sach(van_ban: str, *emails: str) -> None:
+    thap = van_ban.lower()
+    lo_email = [e for e in emails if e.lower() in thap]
+    assert lo_email == [], "log mang email: %s" % lo_email
+    dau_vet = [m for m in ("key (", "[parameters", "[sql:") if m in thap]
+    assert dau_vet == [], "log mang chi tiết lỗi CSDL: %s" % dau_vet
+
+
+@pytest.mark.asyncio
+async def test_r46_bo_xu_ly_chung_loi_csdl_khong_ghi_email_hay_chi_tiet_qua_traceback(caplog):
+    """``generic_exception_handler`` gọi TRONG khối ``except`` (như khi chạy thật — ``exc_info=True`` mới thấy traceback): lỗi
+    ``IntegrityError`` thật ⇒ dòng "Unhandled exception: IntegrityError …" CÓ ghi, nhưng văn bản log (gồm traceback) không chứa email
+    hay ``Key (…)`` / ``[parameters`` / ``[SQL:``; vẫn trả 500 chung."""
+    import logging
+
+    from app.middleware.exception_handlers import generic_exception_handler
+
+    loi = await _loi_integrity_that("r46g1_ten", "r46.g1.co.san@example.com", "r46.g1.moi@example.com")
+    with caplog.at_level(logging.ERROR):
+        try:
+            raise loi
+        except Exception as e:  # noqa: BLE001 — đúng ngữ cảnh ``exc_info`` của bộ xử lý thật
+            phan_hoi = await generic_exception_handler(_yeu_cau_gia(), e)
+    assert phan_hoi.status_code == 500
+    assert [r for r in caplog.records if r.getMessage().startswith("Unhandled exception: IntegrityError")], (
+        "HẠ TẦNG: bộ xử lý không ghi dòng 'Unhandled exception: IntegrityError'"
+    )
+    _kiem_van_ban_log_sach(caplog.text, "r46.g1.co.san@example.com", "r46.g1.moi@example.com")
+
+
+@pytest.mark.asyncio
+async def test_r46_bo_xu_ly_loi_dich_vu_loi_csdl_bi_boc_khong_ghi_email_hay_chi_tiet_qua_traceback(caplog):
+    """``service_error_handler``: ``UserServiceError`` ném TRONG ``except`` của một ``IntegrityError`` thật (ngữ cảnh ``__context__`` —
+    đúng cách ``invalidate_all_sessions`` bọc lỗi) ⇒ traceback thô sẽ in lại cả thông điệp lỗi gốc. Văn bản log sạch."""
+    import logging
+
+    from app.middleware.exception_handlers import service_error_handler
+    from app.utils.exceptions import UserServiceError
+
+    loi = await _loi_integrity_that("r46g2_ten", "r46.g2.co.san@example.com", "r46.g2.moi@example.com")
+    with caplog.at_level(logging.ERROR):
+        try:
+            try:
+                raise loi
+            except Exception:  # noqa: BLE001
+                raise UserServiceError(detail="Could not invalidate sessions")
+        except UserServiceError as e:
+            phan_hoi = await service_error_handler(_yeu_cau_gia(), e)
+    assert phan_hoi.status_code == 500
+    assert [r for r in caplog.records if r.getMessage().startswith("Service error:")], (
+        "HẠ TẦNG: bộ xử lý không ghi dòng 'Service error:'"
+    )
+    _kiem_van_ban_log_sach(caplog.text, "r46.g2.co.san@example.com", "r46.g2.moi@example.com")
+
+
+@pytest.mark.asyncio
+async def test_r46_bo_xu_ly_chung_loi_khong_dinh_csdl_van_giu_traceback(caplog):
+    """Đối chứng chống che THỪA: ngoại lệ KHÔNG dính CSDL vẫn được ghi kèm ``exc_info`` (khung ngăn xếp) như cũ — chỉ lỗi CSDL mới bị
+    thay bằng khung an toàn."""
+    import logging
+
+    from app.middleware.exception_handlers import generic_exception_handler
+
+    with caplog.at_level(logging.ERROR):
+        try:
+            raise ValueError("r46 loi lap trinh khong lien quan toi csdl")
+        except ValueError as e:
+            await generic_exception_handler(_yeu_cau_gia(), e)
+    ban_ghi = [r for r in caplog.records if r.getMessage().startswith("Unhandled exception: ValueError")]
+    assert ban_ghi, "HẠ TẦNG: bộ xử lý không ghi dòng 'Unhandled exception: ValueError'"
+    assert ban_ghi[0].exc_info and ban_ghi[0].exc_info[0] is ValueError, ban_ghi[0].exc_info
+
+
+# ─────────────── R46 (3): khoá TĨNH mẫu "không ghi str(lỗi) / exc_info thô / email" trên các chỗ ghi tài khoản ───────────────
+_MUC_LOG = frozenset({"debug", "info", "warning", "error", "critical", "exception"})
+_KHOA_EMAIL_HOAC_TOKEN = frozenset({"email", "to_email", "user_email", "token"})
+
+
+def _cac_loi_goi_log(ten_module: str):
+    """Mọi lời gọi ``log.<mức>(…)`` / ``logger.<mức>(…)`` của module (AST), mỗi lời gọi MỘT lần: danh sách nút ``ast.Call``."""
+    import ast
+    import importlib
+    import inspect
+
+    cay = ast.parse(inspect.getsource(importlib.import_module(ten_module)))
+    thay = {}
+    for nut in ast.walk(cay):
+        if (
+            isinstance(nut, ast.Call)
+            and isinstance(nut.func, ast.Attribute)
+            and nut.func.attr in _MUC_LOG
+            and isinstance(nut.func.value, ast.Name)
+            and nut.func.value.id in ("log", "logger")
+        ):
+            thay[(nut.lineno, nut.col_offset)] = nut
+    return list(thay.values())
+
+
+@pytest.mark.parametrize(
+    "ten_module",
+    [
+        "app.services.user_service",
+        "app.services.collaborator_service",
+        "app.routers.auth",
+        "app.routers.admin.users",
+        "app.routers.profile",
+        "app.routers.collaborators",
+    ],
+)
+def test_r46_loi_goi_log_khong_truyen_email_hay_token_tho_lam_gia_tri(ten_module):
+    """Đường tài khoản / CTV / xác thực: KHÔNG lời gọi log nào truyền ``email=`` / ``to_email=`` / ``user_email=`` / ``token=`` (token
+    đặt lại mật khẩu là JWT mang email trong payload) — dùng ``user_id`` hoặc dấu vân tay (``token_fingerprint``)."""
+    vi_pham = sorted(
+        (n.lineno, kw.arg) for n in _cac_loi_goi_log(ten_module) for kw in n.keywords if kw.arg in _KHOA_EMAIL_HOAC_TOKEN
+    )
+    assert vi_pham == [], vi_pham
+
+
+_CHO_GHI_LOG_LOI_SACH = [
+    ("app.routers.admin.users", "Failed to persist audit log for create_user"),
+    ("app.routers.admin.users", "Failed to persist audit log for update_user"),
+    ("app.routers.profile", "Failed to persist audit log for profile update"),
+    ("app.routers.auth", "Failed to queue password reset confirmation email"),
+    ("app.services.user_service", "Failed to create user"),
+    ("app.services.user_service", "Failed to create user by admin (rolled back atomic transaction)"),
+    ("app.services.user_service", "Failed to update user (rolled back atomic transaction)"),
+    ("app.services.user_service", "Failed to update profile"),
+    ("app.services.user_service", "Failed to delete user"),
+    ("app.services.user_service", "Failed to reset password"),
+    ("app.services.user_service", "Failed to change password"),
+    ("app.services.user_service", "Failed to set password by admin"),
+    ("app.services.user_service", "Failed to invalidate sessions"),
+    ("app.services.user_service", "Failed to logout user (legacy function)"),
+    ("app.services.user_service", "Failed to perform bulk action"),
+]
+
+
+@pytest.mark.parametrize("ten_module, su_kien", _CHO_GHI_LOG_LOI_SACH)
+def test_r46_cho_ghi_log_loi_ghi_tai_khoan_chi_ghi_loai_loi_khong_str_hay_exc_info_tho(ten_module, su_kien):
+    """Mỗi chỗ ghi log lỗi của đường GHI tài khoản (``user`` / nhật ký thay đổi email): ``error=`` PHẢI là ``loai_loi_an_toan(…)`` (loại
+    lỗi + SQLSTATE / ràng buộc, không đọc chữ) và KHÔNG ``exc_info=True`` (traceback in lại ``DETAIL`` / ``[parameters`` mang email).
+    ``invalidate_all_sessions`` được ``exc_info`` CÓ ĐIỀU KIỆN (biểu thức, không phải hằng ``True``)."""
+    import ast
+
+    lan = [
+        n
+        for n in _cac_loi_goi_log(ten_module)
+        if n.args and isinstance(n.args[0], ast.Constant) and n.args[0].value == su_kien
+    ]
+    assert len(lan) == 1, "HẠ TẦNG: %r có %d lời gọi log trong %s (cần đúng 1)" % (su_kien, len(lan), ten_module)
+    kw = {k.arg: k.value for k in lan[0].keywords}
+    error = kw.get("error")
+    la_loai_loi = (
+        isinstance(error, ast.Call) and isinstance(error.func, ast.Name) and error.func.id == "loai_loi_an_toan"
+    )
+    exc_info_tho = "exc_info" in kw and isinstance(kw["exc_info"], ast.Constant) and kw["exc_info"].value is True
+    assert (la_loai_loi, exc_info_tho) == (True, False), (su_kien, ast.dump(error) if error is not None else None, exc_info_tho)
