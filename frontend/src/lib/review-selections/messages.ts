@@ -1,7 +1,7 @@
 /**
  * GĐ2-C C2 — câu tiếng Việt cho ô chọn của Ban thư ký. Chỉ ÁNH XẠ mã máy chủ → câu; mã lạ ⇒ câu chung, không lộ chuỗi nội bộ.
  * Mã lý do: `app/services/admission_review_selection_service.py` (`reason_code`) + `REVIEW_SESSION_NOT_DRAFT` của GĐ2-B.
- * Câu MỚI — chờ owner duyệt (bàn giao C2 §câu chữ).
+ * Câu MỚI — chờ owner duyệt (bàn giao C2 §câu chữ), TRỪ câu nào ghi rõ "owner duyệt nguyên văn" ở dưới.
  */
 import { readApiError } from "@/lib/error-handler"
 import type { SelectionKind, StaleReason } from "@/lib/zod/review-selections"
@@ -21,8 +21,9 @@ export const INACTIVE_FLAG_WARNING =
 export const NOTE_REQUIRED_HINT = "Bắt buộc ghi lý do với \"Loại khỏi lần này\" và \"Chờ bổ sung\"."
 export const STALE_BADGE = "Đã cũ — kết quả của hồ sơ đã đổi sau lần chọn này"
 /**
- * R40 / Y4 (owner 28-11): nhãn "đã cũ" khi máy chủ báo lý do `rule_outdated` — kết quả mà lựa chọn dựa vào (hoặc lượt mới nhất)
- * tính theo luật xét cũ, dù kết quả của hồ sơ có thể chưa đổi. CÂU TẠM — CHỜ OWNER DUYỆT CÂU CHỮ (bàn giao máy chủ lượt 12).
+ * R40 / Y4: nhãn "đã cũ" khi máy chủ báo lý do `rule_outdated` — kết quả mà lựa chọn dựa vào (hoặc lượt mới nhất)
+ * tính theo luật xét cũ, dù kết quả của hồ sơ có thể chưa đổi. R45 (owner duyệt nguyên văn 28-11): GIỮ NGUYÊN câu này, không
+ * sửa chữ nào (dấu gạch ngang là em dash U+2014); `ReviewSelectionPicker.test.tsx` khoá khớp TOÀN chuỗi.
  */
 export const STALE_RULE_OUTDATED_BADGE = "Đã cũ — lần chọn này dựa trên kết quả tính theo luật xét cũ"
 
