@@ -24,7 +24,7 @@ import {
   NOTE_REQUIRED_HINT,
   RUN_RULE_OUTDATED_MESSAGE,
   SELECTION_KIND_LABEL,
-  STALE_BADGE,
+  staleBadges,
 } from "@/lib/review-selections/messages"
 import {
   INACTIVE_FLAGS,
@@ -102,11 +102,12 @@ export function ReviewSelectionPicker({ sessionId, row, current, onSaved, ruleOu
         <div className="space-y-1 text-sm" data-testid="lua-chon-hien-tai">
           <p>
             Đang chọn: <span className="font-medium">{SELECTION_KIND_LABEL[current.kind]}</span>
-            {current.is_stale && (
-              <Badge variant="warning" className="ml-2">
-                {STALE_BADGE}
+            {/* R40 / Y4: một nhãn cho mỗi lý do máy chủ báo (kết quả đã đổi / luật xét cũ). */}
+            {staleBadges(current).map((badge) => (
+              <Badge key={badge} variant="warning" className="ml-2">
+                {badge}
               </Badge>
-            )}
+            ))}
           </p>
           {current.note && <p className="text-muted-foreground">Lý do: {current.note}</p>}
           <p className="text-xs text-muted-foreground">

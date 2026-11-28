@@ -12,6 +12,8 @@ import { API, renderWithClient } from "@/components/document-review/test-helpers
 import { server } from "@/test/mocks/server"
 import type { Selection, SelectionRowInput } from "@/lib/zod/review-selections"
 
+import { staleBadges } from "@/lib/review-selections/messages"
+
 import { ReviewSelectionPicker } from "./ReviewSelectionPicker"
 
 const SID = 7
@@ -48,6 +50,7 @@ const LUA_CHON: Selection = {
   note: null,
   supersedes_id: null,
   is_stale: false,
+  stale_reasons: [],
 }
 
 let than: unknown[] = []
@@ -136,11 +139,50 @@ describe("ReviewSelectionPicker", () => {
 
   it("lựa chọn hiện tại đã cũ ⇒ nhãn 'Đã cũ'", () => {
     renderWithClient(
-      <ReviewSelectionPicker sessionId={SID} row={DONG_DANG_NGUNG} current={{ ...LUA_CHON, is_stale: true }} />,
+      <ReviewSelectionPicker
+        sessionId={SID}
+        row={DONG_DANG_NGUNG}
+        current={{ ...LUA_CHON, is_stale: true, stale_reasons: ["row_changed"] }}
+      />,
     )
     expect(screen.getByTestId("lua-chon-hien-tai")).toHaveTextContent(
       "Đã cũ — kết quả của hồ sơ đã đổi sau lần chọn này",
     )
+  })
+
+  // R40 / Y4 (owner 28-11): máy chủ báo lý do — mỗi lý do một nhãn riêng; chỉ luật cũ thì KHÔNG nói "kết quả của hồ sơ đã đổi".
+  const NHAN_DOI = "Đã cũ — kết quả của hồ sơ đã đổi sau lần chọn này"
+  const NHAN_LUAT_CU = "Đã cũ — lần chọn này dựa trên kết quả tính theo luật xét cũ"
+
+  it("y4: chỉ luật cũ ⇒ nhãn luật cũ, KHÔNG nhãn 'kết quả đã đổi'", () => {
+    renderWithClient(
+      <ReviewSelectionPicker
+        sessionId={SID}
+        row={DONG_DANG_NGUNG}
+        current={{ ...LUA_CHON, is_stale: true, stale_reasons: ["rule_outdated"] }}
+      />,
+    )
+    const o = screen.getByTestId("lua-chon-hien-tai")
+    expect(o).toHaveTextContent(NHAN_LUAT_CU)
+    expect(o).not.toHaveTextContent(NHAN_DOI)
+  })
+
+  it("y4: cả hai lý do ⇒ hai nhãn", () => {
+    renderWithClient(
+      <ReviewSelectionPicker
+        sessionId={SID}
+        row={DONG_DANG_NGUNG}
+        current={{ ...LUA_CHON, is_stale: true, stale_reasons: ["row_changed", "rule_outdated"] }}
+      />,
+    )
+    const o = screen.getByTestId("lua-chon-hien-tai")
+    expect(o).toHaveTextContent(NHAN_DOI)
+    expect(o).toHaveTextContent(NHAN_LUAT_CU)
+  })
+
+  it("y4: không cũ ⇒ không nhãn 'Đã cũ' nào", () => {
+    renderWithClient(<ReviewSelectionPicker sessionId={SID} row={DONG_DANG_NGUNG} current={LUA_CHON} />)
+    expect(screen.getByTestId("lua-chon-hien-tai")).not.toHaveTextContent("Đã cũ")
   })
 
   it.each([
@@ -189,5 +231,17 @@ describe("ReviewSelectionPicker", () => {
     expect(await screen.findByTestId("loi-lua-chon")).toHaveTextContent(
       "Không tìm thấy (hoặc bạn không còn quyền Thư ký Hội đồng).",
     )
+  })
+})
+
+describe("staleBadges (R40 / Y4)", () => {
+  it("máy chủ báo cũ mà không kèm lý do đọc được ⇒ nhãn chung; không cũ ⇒ rỗng (kể cả có lý do lạc)", () => {
+    expect(staleBadges({ is_stale: true, stale_reasons: [] })).toEqual([
+      "Đã cũ — kết quả của hồ sơ đã đổi sau lần chọn này",
+    ])
+    expect(staleBadges({ is_stale: true, stale_reasons: ["constructor"] })).toEqual([
+      "Đã cũ — kết quả của hồ sơ đã đổi sau lần chọn này",
+    ])
+    expect(staleBadges({ is_stale: false, stale_reasons: ["rule_outdated"] })).toEqual([])
   })
 })

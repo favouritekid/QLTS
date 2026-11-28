@@ -202,6 +202,27 @@ def selection_rule_outdated(latest_run_rule_version: Optional[str], based_on_run
     return rules_rule_outdated(latest_run_rule_version) or rules_rule_outdated(based_on_run_rule_version)
 
 
+#: R40 / Y4 (owner 28-11, Codex rà lại lần 2): lý do một lựa chọn "đã cũ" — máy chủ nói RÕ nguyên nhân để giao diện hiện câu
+#: riêng (trước: một cờ ``is_stale`` gộp cả hai ⇒ giao diện báo "kết quả hồ sơ đã đổi" cả khi chỉ luật đã đổi).
+#: ``row_changed``: dòng hiện tại (lượt ``evaluate`` xong mới nhất) không còn hồ sơ này, hoặc mã băm dòng lệch mã băm lựa chọn dựa vào.
+#: ``rule_outdated``: lượt mới nhất / lượt dựa vào tính theo bộ luật khác luật hiện hành (:func:`selection_rule_outdated`).
+STALE_REASON_ROW_CHANGED = "row_changed"
+STALE_REASON_RULE_OUTDATED = "rule_outdated"
+
+
+def selection_stale_reasons(
+    current_row_hash: Optional[str], based_on_row_hash: Optional[str], *, rule_outdated: bool
+) -> List[str]:
+    """MỘT nguồn "lựa chọn đã cũ và vì sao" cho bản đọc (``stale_reasons`` / ``is_stale``) và phép kiểm cờ "đang ngừng" của C4
+    (:func:`classify_inactive_row`). Thứ tự cố định: ``row_changed`` trước ``rule_outdated``; cả hai ⇒ cả hai; rỗng = không cũ."""
+    reasons: List[str] = []
+    if current_row_hash is None or current_row_hash != based_on_row_hash:
+        reasons.append(STALE_REASON_ROW_CHANGED)
+    if rule_outdated:
+        reasons.append(STALE_REASON_RULE_OUTDATED)
+    return reasons
+
+
 def _view(
     sel: models.AdmissionReviewSelection,
     current_row_hash: Optional[str],
@@ -210,6 +231,7 @@ def _view(
     *,
     rule_outdated: bool,
 ) -> Dict[str, Any]:
+    reasons = selection_stale_reasons(current_row_hash, sel.based_on_row_hash, rule_outdated=rule_outdated)
     return {
         "id": sel.id,
         "session_id": sel.session_id,
@@ -226,7 +248,9 @@ def _view(
         "supersedes_id": sel.supersedes_id,
         # Dòng hiện tại không có (hồ sơ rời lượt mới nhất) hoặc mã băm lệch ⇒ lựa chọn đã CŨ. R32 / W3: cả khi lượt mới nhất /
         # lượt dựa vào tính theo bộ luật cũ (``selection_rule_outdated``) — ý nghĩa trường ``is_stale`` MỞ RỘNG, tên giữ nguyên.
-        "is_stale": current_row_hash is None or current_row_hash != sel.based_on_row_hash or rule_outdated,
+        # R40 / Y4: ``stale_reasons`` nói nguyên nhân; ``is_stale`` = có ít nhất một lý do (giữ cho người gọi cũ).
+        "is_stale": bool(reasons),
+        "stale_reasons": reasons,
     }
 
 
@@ -374,7 +398,7 @@ def classify_inactive_row(
         return PROBLEM_MISSING
     if selection_kind not in SELECTION_KINDS_RESOLVING_INACTIVE:
         return PROBLEM_NOT_RESOLVING
-    if selection_row_hash != row_hash or rule_outdated:
+    if selection_stale_reasons(row_hash, selection_row_hash, rule_outdated=rule_outdated):
         return PROBLEM_STALE
     return None
 

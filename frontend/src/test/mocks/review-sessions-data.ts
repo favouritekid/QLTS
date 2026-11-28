@@ -350,6 +350,7 @@ export function luaChonGia(over: Obj = {}): Obj {
     note: null,
     supersedes_id: null,
     is_stale: false,
+    stale_reasons: [],
     ...over,
   }
 }

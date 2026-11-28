@@ -724,3 +724,67 @@ async def test_w3_cau_doc_lua_chon_mang_nhan_luat_cua_luot_moi_nhat_va_luot_dua_
     assert len(_MAU_LUAT_LUOT_MOI_NHAT.findall(sql)) == 1, sql
     assert len(_MAU_LUAT_LUOT_DUA_VAO.findall(sql)) == 1, sql
     assert sql.count(" AS latest_run_rule_version") == 1 and sql.count(" AS based_on_run_rule_version") == 1, sql
+
+
+
+# ═══════════════════ R40 / Y4 — lý do "đã cũ" (MỘT vị từ cho bản đọc và C4) + khoá hợp đồng phản hồi lựa chọn ═══════════════════
+@pytest.mark.parametrize(
+    "bam_hien_tai, bam_chon, luat_cu, ly_do",
+    [
+        ("a" * 64, "a" * 64, False, []),
+        ("a" * 64, "a" * 64, True, ["rule_outdated"]),
+        ("b" * 64, "a" * 64, False, ["row_changed"]),
+        (None, "a" * 64, False, ["row_changed"]),
+        ("b" * 64, "a" * 64, True, ["row_changed", "rule_outdated"]),
+        (None, "a" * 64, True, ["row_changed", "rule_outdated"]),
+    ],
+)
+def test_y4_ly_do_lua_chon_cu(bam_hien_tai, bam_chon, luat_cu, ly_do):
+    from app.services.admission_review_selection_service import selection_stale_reasons
+
+    assert selection_stale_reasons(bam_hien_tai, bam_chon, rule_outdated=luat_cu) == ly_do
+
+
+def test_y4_ma_ly_do_cua_schema_bang_hang_cua_dich_vu():
+    """``StaleReason`` (schema phản hồi) == hai hằng mà dịch vụ trả — thêm / đổi một mã một bên ⇒ ĐỎ (giao diện ánh xạ đúng các mã
+    này, ``frontend/src/lib/zod/review-selections.ts`` ``STALE_REASONS``)."""
+    import typing
+
+    from app.schemas.admission_review_selection import StaleReason
+    from app.services.admission_review_selection_service import STALE_REASON_ROW_CHANGED, STALE_REASON_RULE_OUTDATED
+
+    assert typing.get_args(StaleReason) == (STALE_REASON_ROW_CHANGED, STALE_REASON_RULE_OUTDATED) == (
+        "row_changed",
+        "rule_outdated",
+    )
+
+
+def test_y4_khoa_tap_truong_phan_hoi_lua_chon():
+    """Hợp đồng phản hồi ``SelectionView`` (ghi + danh sách + lịch sử) — TẬP trường khoá cứng; giao diện (Zod ``selectionSchema``)
+    soi gương đúng tập này. Thêm / bỏ trường ⇒ ĐỎ ⇒ sửa CẢ Zod cùng lượt."""
+    from app.schemas.admission_review_selection import SelectionView
+
+    assert set(SelectionView.model_fields) == {
+        "id", "session_id", "profile_id", "kind", "choice_id", "based_on_run_id", "based_on_row_hash", "decided_by_user_id",
+        "decided_by_username", "decided_by_full_name", "decided_at", "note", "supersedes_id", "is_stale", "stale_reasons",
+    }
+
+
+def test_y4_ban_xem_dich_vu_khop_schema_va_is_stale_theo_ly_do():
+    """``_view`` (bản xem mà mọi đường đọc / ghi trả) có ĐÚNG tập trường của ``SelectionView``; ``is_stale`` = có lý do."""
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    from app.schemas.admission_review_selection import SelectionView
+    from app.services.admission_review_selection_service import _view
+
+    sel = SimpleNamespace(
+        id=1, session_id=2, profile_id=3, kind="keep_despite_inactive", choice_id=None, based_on_run_id=4,
+        based_on_row_hash="a" * 64, decided_by_user_id=5, decided_at=datetime(2026, 11, 28, tzinfo=timezone.utc), note=None,
+        supersedes_id=None,
+    )
+    chi_luat = _view(sel, "a" * 64, "u", "U", rule_outdated=True)
+    assert set(chi_luat) == set(SelectionView.model_fields)
+    assert (chi_luat["is_stale"], chi_luat["stale_reasons"]) == (True, ["rule_outdated"])
+    khong_cu = _view(sel, "a" * 64, "u", "U", rule_outdated=False)
+    assert (khong_cu["is_stale"], khong_cu["stale_reasons"]) == (False, [])
