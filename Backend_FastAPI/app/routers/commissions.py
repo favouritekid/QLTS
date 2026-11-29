@@ -13,6 +13,7 @@ from app.core.deps import (
     get_commission_policy_for_admin,
     get_commission_record_for_user,
     get_own_collaborator,
+    manager_unit_scope_or_deny,
     require_admin,
     require_admin_or_manager,
 )
@@ -132,10 +133,10 @@ async def list_commissions(
     """List commission records with filters."""
     repo = CommissionRecordRepository(db)
 
-    # Manager: filter by own unit
+    # Manager: filter by own unit (chưa gán đơn vị ⇒ 403 — gói B, owner 26-11 Q-B4)
     unit_id = None
     if current_user.role == UserRole.MANAGER:
-        unit_id = current_user.unit_id
+        unit_id = manager_unit_scope_or_deny(current_user)
 
     total, records = await repo.get_filtered(
         skip=skip,

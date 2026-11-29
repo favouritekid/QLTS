@@ -913,20 +913,24 @@ def finance_scope_unit_id(current_user: models.User) -> Optional[int]:
     return current_user.unit_id
 
 
+#: Câu 403 của :func:`manager_unit_scope_or_deny` — một hằng để test khoá "bị ĐÚNG cổng này chặn".
+MANAGER_UNIT_SCOPE_MISSING_DETAIL = (
+    "Tài khoản quản lý chưa được gán đơn vị; không xác định được phạm vi dữ liệu."
+)
+
+
 def manager_unit_scope_or_deny(current_user: models.User) -> int:
     """Đơn vị mà một MANAGER được phép thấy — fail-closed khi chưa gán đơn vị.
 
     TẦNG CHỦ SỞ HỮU của bất biến "manager chỉ thấy đơn vị của mình" cho danh
-    sách lead, pipeline board, danh sách CTV và claim. Các repository coi
-    ``unit_id=None`` là "không lọc / mọi đơn vị", nên một manager chưa gán đơn
-    vị mà rơi thẳng xuống repository là lộ toàn bộ dữ liệu. Cùng mẫu với
-    ``finance_scope_unit_id`` ở trên.
+    sách lead, pipeline board, danh sách CTV và claim, và (gói B, owner 26-11
+    Q-B4) danh sách hoa hồng, cấu hình KPI, chỉ tiêu KPI năm, kế hoạch KPI.
+    Các repository coi ``unit_id=None`` là "không lọc / mọi đơn vị", nên một
+    manager chưa gán đơn vị mà rơi thẳng xuống repository là lộ toàn bộ dữ liệu.
+    Cùng mẫu với ``finance_scope_unit_id`` ở trên.
     """
     if current_user.unit_id is None:
-        raise PermissionDeniedError(
-            detail="Tài khoản quản lý chưa được gán đơn vị; không xác định được "
-            "phạm vi dữ liệu."
-        )
+        raise PermissionDeniedError(detail=MANAGER_UNIT_SCOPE_MISSING_DETAIL)
     return current_user.unit_id
 
 
@@ -3717,7 +3721,10 @@ async def validate_collaborator_create(
 ) -> None:
     """Cổng phân quyền cho POST /api/collaborators — TẦNG CHỦ SỞ HỮU.
 
-    Hai bất biến, mỗi cái một nhánh (để mỗi nhánh có test và đột biến riêng):
+    Ba bất biến, mỗi cái một nhánh (để mỗi nhánh có test và đột biến riêng):
+      (0) vai người gọi thuộc ``COLLABORATOR_CREATOR_ROLES`` — xét ĐẦU TIÊN, trước MỌI tra cứu (gói B mục 12): vai không
+          được tạo (Kế toán — thừa kế Casbin của Cán bộ) nhận CÙNG một 403 bất kể ``user_id`` ⇒ hết dò tài khoản bằng
+          404 (không gắn được) / 403 (tài khoản thường cùng đơn vị);
       (a) ``user_id`` chỉ trỏ tới tài khoản KHÔNG phải nhân sự
           (COLLABORATOR_LINKABLE_ROLES) — áp cho MỌI vai, kể cả admin;
       (b) người không phải admin chỉ thao tác TRONG đơn vị của mình: đơn vị của
@@ -3725,6 +3732,10 @@ async def validate_collaborator_create(
     Officer vẫn bị service ép unit_id/managed_by về chính mình (không đổi).
     404 thay 403 cho user không hợp lệ: không lộ sự tồn tại.
     """
+    from .constants import COLLABORATOR_CREATE_DENIED_DETAIL, COLLABORATOR_CREATOR_ROLES
+
+    if current_user.role not in COLLABORATOR_CREATOR_ROLES:
+        raise PermissionDeniedError(detail=COLLABORATOR_CREATE_DENIED_DETAIL)
     caller_unit = None
     if current_user.role != UserRole.ADMIN:
         caller_unit = current_user.unit_id

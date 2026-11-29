@@ -116,13 +116,15 @@ async def create_collaborator(
     - Officer: propose CTV (always pending, auto-fills unit + managed_by)
     - Other roles: blocked by Casbin (no POST /api/collaborators policy)
 
-    Defense-in-depth: role whitelist as secondary guard against Casbin
-    inheritance leaks (e.g. accountant inherits officer policies).
+    Whitelist vai (Kế toán thừa kế Casbin của Cán bộ nhưng không được tạo): TẦNG CHỦ SỞ HỮU là
+    ``deps.validate_collaborator_create`` (qua ``get_validated_collaborator_create``), xét TRƯỚC mọi tra cứu ``user_id``
+    (gói B mục 12 — chống dò tài khoản). Dòng dưới chỉ là lớp phòng thủ thêm, CÙNG hằng ``COLLABORATOR_CREATOR_ROLES``.
     """
-    allowed_roles = {UserRole.ADMIN, UserRole.MANAGER, UserRole.OFFICER}
-    if current_user.role not in allowed_roles:
+    from app.core.constants import COLLABORATOR_CREATE_DENIED_DETAIL, COLLABORATOR_CREATOR_ROLES
+
+    if current_user.role not in COLLABORATOR_CREATOR_ROLES:
         from app.utils.exceptions import PermissionDeniedError
-        raise PermissionDeniedError(detail="Bạn không có quyền tạo cộng tác viên")
+        raise PermissionDeniedError(detail=COLLABORATOR_CREATE_DENIED_DETAIL)
 
     collab, callback = await collaborator_service.create_collaborator(
         db, data, current_user

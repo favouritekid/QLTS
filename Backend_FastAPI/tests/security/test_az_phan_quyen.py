@@ -25,6 +25,10 @@ bất biến "không lộ" xanh vì lý do sai.
 (5) F154 — cấp vai khi quản lý tài khoản (chủ sở hữu: constants.role_outranks qua deps).
 (6) Gói B — B1 + R59: phạm vi danh sách tài khoản ở GET /api/admin/users, /list, /export, /export/csv
     (chủ sở hữu: deps.resolve_user_directory_scope).
+(7) Gói B — B4: manager chưa gán đơn vị ⇒ 403 ở hoa hồng / KPI configs / targets / plans; /plans không rơi về
+    ``unit_id`` client gửi (chủ sở hữu: deps.manager_unit_scope_or_deny).
+(8) Gói B — mục 12: vai không được tạo CTV nhận CÙNG một 403 bất kể ``user_id``
+    (chủ sở hữu: deps.validate_collaborator_create).
 """
 import pytest
 import pytest_asyncio
@@ -893,3 +897,106 @@ class TestAZ6PhamViDanhSachTaiKhoan:
         res = await self._get(client, az6, ai, USERS_URL, page_size=500)
         assert res.status_code == 200, res.text
         assert az6["officer_b"]["id"] in _ids_users(_json(res))
+
+
+# =============================================================================
+# (7) GÓI B — B4 (owner 26-11 Q-B4): QUẢN LÝ CHƯA GÁN ĐƠN VỊ ⇒ 403 Ở 4 MÀN HOA HỒNG / KPI
+# =============================================================================
+#
+# Chủ sở hữu: ``deps.manager_unit_scope_or_deny``. Mỗi ca khẳng định ĐÚNG câu của cổng này (không phải 403 của Casbin /
+# vai). Trước bản vá: ``unit_id = current_user.unit_id`` = ``None`` ⇒ repository không lọc ⇒ 200 + dữ liệu mọi đơn vị.
+COMMISSIONS_URL = "/api/admin/commissions"
+KPI_CONFIGS_URL = "/api/admin/kpi-config/configs"
+KPI_TARGETS_URL = "/api/admin/kpi-config/targets"
+KPI_PLANS_URL = "/api/admin/kpi-planning/plans"
+
+
+async def _tao_ke_hoach_kpi(unit_id: int) -> int:
+    from app.models.config import KpiPlan
+
+    async with AsyncSessionLocal() as session:
+        async with session.begin():
+            plan = KpiPlan(unit_id=unit_id, fiscal_year=2026, annual_enrollment_target=10, is_active=True)
+            session.add(plan)
+            await session.flush()
+            return plan.id
+
+
+@pytest_asyncio.fixture
+async def az7(client: AsyncClient, seed_lead_dependencies, seed_other_unit):
+    mgr0 = await _tao_user("az7_mgr_null", "manager", None)
+    return {"h": await _cookie(client, mgr0)}
+
+
+@pytest.mark.asyncio
+class TestAZ7QuanLyKhongDonViBi403:
+
+    async def _bi_chan(self, client, az7, url: str):
+        from app.core.deps import MANAGER_UNIT_SCOPE_MISSING_DETAIL
+
+        res = await _goi(client, "GET", url, az7["h"])
+        assert (res.status_code, _chi_tiet(res)) == (403, MANAGER_UNIT_SCOPE_MISSING_DETAIL), res.text
+
+    async def test_commissions_quan_ly_khong_don_vi_bi_403(self, client, az7):
+        await self._bi_chan(client, az7, COMMISSIONS_URL)
+
+    async def test_kpi_configs_quan_ly_khong_don_vi_bi_403(self, client, az7):
+        await self._bi_chan(client, az7, KPI_CONFIGS_URL)
+
+    async def test_kpi_targets_quan_ly_khong_don_vi_bi_403(self, client, az7):
+        await self._bi_chan(client, az7, KPI_TARGETS_URL)
+
+    async def test_plans_quan_ly_khong_don_vi_bi_403(self, client, az7):
+        await self._bi_chan(client, az7, KPI_PLANS_URL)
+
+
+@pytest.mark.asyncio
+class TestAZ7KeHoachKpiKhongRoiVeUnitIdClient:
+
+    async def test_plans_quan_ly_gui_unit_id_don_vi_khac_khong_thay(self, client, seed_lead_dependencies, seed_other_unit):
+        plan_b = await _tao_ke_hoach_kpi(UNIT_B)
+        mgr = await _tao_user("az7_mgr_a", "manager", UNIT_A)
+        h = await _cookie(client, mgr)
+        res = await _goi(client, "GET", KPI_PLANS_URL, h, params={"unit_id": UNIT_B})
+        assert res.status_code == 200, res.text
+        assert plan_b not in _ids(_json(res), "items")
+
+    async def test_doi_chung_plans_quan_ly_thay_ke_hoach_don_vi_minh(self, client, seed_lead_dependencies, seed_other_unit):
+        plan_a = await _tao_ke_hoach_kpi(UNIT_A)
+        mgr = await _tao_user("az7_mgr_a2", "manager", UNIT_A)
+        h = await _cookie(client, mgr)
+        res = await _goi(client, "GET", KPI_PLANS_URL, h)
+        assert res.status_code == 200, res.text
+        assert plan_a in _ids(_json(res), "items")
+
+
+# =============================================================================
+# (8) GÓI B — MỤC 12: VAI KHÔNG ĐƯỢC TẠO CTV NHẬN CÙNG MỘT MÃ BẤT KỂ user_id (chống dò tài khoản)
+# =============================================================================
+#
+# Chủ sở hữu: ``deps.validate_collaborator_create`` — whitelist vai xét TRƯỚC mọi tra cứu. Trước bản vá: Kế toán (thừa kế
+# Casbin của Cán bộ) gửi ``user_id`` không gắn được ⇒ 404, tài khoản thường cùng đơn vị ⇒ 403 (whitelist trong thân
+# route) ⇒ phân biệt được. Ca khẳng định ĐÚNG câu whitelist (không phải câu Casbin "You do not have permission") cho MỌI
+# ``user_id`` — nếu Casbin chặn trước thì ca đỏ, không xanh vì lý do sai.
+
+@pytest.mark.asyncio
+class TestAZ8TaoCTVKhongDoTaiKhoan:
+
+    async def test_ke_toan_cung_ma_moi_user_id(self, client, seed_lead_dependencies, seed_other_unit):
+        from app.core.constants import COLLABORATOR_CREATE_DENIED_DETAIL
+
+        dich = {
+            "khong_ton_tai": 987654321,
+            "tai_khoan_thuong_cung_don_vi": (await _tao_user("az8_user_a", "user", UNIT_A))["id"],
+            "nhan_su_cung_don_vi": (await _tao_user("az8_officer_a", "officer", UNIT_A))["id"],
+            "tai_khoan_thuong_don_vi_khac": (await _tao_user("az8_user_b", "user", UNIT_B))["id"],
+        }
+        ke_toan = await _tao_user("az8_ke_toan_a", "accountant", UNIT_A)
+        h = await _cookie(client, ke_toan)
+        thuc_te = {}
+        for i, (ten, uid) in enumerate(dich.items()):
+            res = await _goi(client, "POST", "/api/collaborators", h, json={
+                "full_name": f"AZ8 CTV {ten}", "phone": f"091200080{i}", "user_id": uid,
+            })
+            thuc_te[ten] = (res.status_code, _chi_tiet(res))
+        assert thuc_te == {ten: (403, COLLABORATOR_CREATE_DENIED_DETAIL) for ten in dich}

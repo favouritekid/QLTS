@@ -97,6 +97,14 @@ def role_outranks(actor_role: str, target_role: str) -> bool:
 # (``collaborator_link_target_allowed``).
 COLLABORATOR_LINKABLE_ROLES = frozenset({UserRole.USER, UserRole.COLLABORATOR})
 
+# Vai được phép TẠO hồ sơ CTV (``POST /api/collaborators``) — Kế toán thừa kế quyền Casbin của Cán bộ nhưng KHÔNG được
+# tạo. MỘT nguồn cho cổng ``deps.validate_collaborator_create`` (tầng chủ sở hữu, xét TRƯỚC mọi tra cứu — gói B mục 12:
+# chống dò tài khoản bằng 404 / 403) và lớp phòng thủ thêm trong thân route.
+COLLABORATOR_CREATOR_ROLES = frozenset({UserRole.ADMIN, UserRole.MANAGER, UserRole.OFFICER})
+
+#: Câu 403 khi vai người gọi không được tạo CTV — một hằng cho cổng deps và route.
+COLLABORATOR_CREATE_DENIED_DETAIL = "Bạn không có quyền tạo cộng tác viên"
+
 
 # Sentinel method dành riêng cho consultation do HỆ THỐNG tạo (SLA auto-close,
 # reopen). Cuộc 'system' là BẤT BIẾN (F1: không ai kể cả admin sửa/xóa/khôi phục)

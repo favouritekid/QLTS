@@ -161,10 +161,10 @@ async def list_kpi_configs(
 ):
     """List KPI configurations with optional filters. Admin/Manager only.
     IDOR: Manager sees only their unit's configs + global configs."""
-    # IDOR: Manager can only see their own unit scope + global
+    # IDOR: Manager can only see their own unit scope + global (chưa gán đơn vị ⇒ 403 — gói B, owner 26-11 Q-B4)
     if current_user.role == "manager":
         return await kpi_service.list_kpi_configs(
-            db, kpi_code=kpi_code, unit_id=current_user.unit_id,
+            db, kpi_code=kpi_code, unit_id=deps.manager_unit_scope_or_deny(current_user),
             is_active=is_active, include_global=True,
         )
     return await kpi_service.list_kpi_configs(
@@ -272,10 +272,10 @@ async def list_kpi_targets(
 ):
     """List annual KPI targets. Admin/Manager only.
     IDOR: Manager sees only their unit's targets."""
-    # IDOR: Manager can only see their own unit scope
+    # IDOR: Manager can only see their own unit scope (chưa gán đơn vị ⇒ 403 — gói B, owner 26-11 Q-B4)
     unit_id = None
     if current_user.role == "manager":
-        unit_id = current_user.unit_id
+        unit_id = deps.manager_unit_scope_or_deny(current_user)
     return await kpi_service.list_kpi_targets(
         db, fiscal_year=fiscal_year, kpi_code=kpi_code, is_active=is_active,
         unit_id=unit_id,
