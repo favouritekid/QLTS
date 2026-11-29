@@ -608,3 +608,180 @@ async def test_tai_minh_chung_khoa_ho_so_truoc_cau_ghi_giay(
     khoa = b.vi_tri(r"FROM admission_profile .*FOR UPDATE")
     ghi = b.vi_tri(r"^(INSERT INTO|UPDATE) profile_document")
     assert khoa is not None and ghi is not None and khoa < ghi, (khoa, ghi)
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Nợ 11 (Codex N1-5): 5 route minh chứng ưu tiên dựng + kiểm phản hồi TRƯỚC commit — hết "500 mà đã ghi". Khuôn N1
+# (``test_gd2a_bang_chi_tieu_api.py::test_n1_phan_hoi_lech_schema_500_khong_ghi_gi``): ép bước dựng phản hồi
+# (``admissions_v2._evidence_response`` — chỗ DUY NHẤT 5 route dựng phản hồi, SAU mọi câu ghi của dịch vụ) trả thân lệch
+# ``AdmissionProfileResponse`` ⇒ người gọi 500 VÀ ảnh CSDL đọc từ PHIÊN RIÊNG không đổi. Cấu trúc (AST):
+# ``tests/unit/test_gd2_minh_chung_uu_tien_luat.py::test_n11_*``.
+# --------------------------------------------------------------------------------------------------------------------
+async def _n11_anh_csdl(pid: int) -> tuple:
+    """Ảnh CSDL của hồ sơ ``pid`` (phiên riêng): cột hồ sơ mà 5 đường ghi chạm, mọi dòng giấy của hồ sơ, số dòng vết minh chứng,
+    số dòng outbox thông báo minh chứng (khoá ``priority:<id>:…`` của duyệt / từ chối)."""
+    cau = (
+        "SELECT version, updated_at, priority_object_codes, priority_object_evidence, priority_resolution_snapshot "
+        "FROM admission_profile WHERE id = :p",
+        "SELECT id, category, priority_sub_code, status, file_path, row_version, uploaded_by, paper_submitted_by, "
+        "verified_by, rejected_by FROM profile_document WHERE profile_id = :p ORDER BY id",
+        "SELECT count(*) FROM priority_audit_log WHERE profile_id = :p",
+        "SELECT count(*) FROM notification_outbox WHERE idempotency_key LIKE :k",
+    )
+    anh = []
+    for c in cau:
+        ts = {"k": "priority:%d:%%" % pid} if ":k" in c else {"p": pid}
+        anh.append(tuple(tuple(r) for r in (await _sql(c, **ts)).all()))
+    return tuple(anh)
+
+
+#: route → (vai bấm, cần tải tệp trước). Duyệt / từ chối: cán bộ tải, Quản lý trong đơn vị bấm (luật người tải C1a).
+_N11_ROUTE = {
+    "verify": ("quan_ly", True),
+    "reject": ("quan_ly", True),
+    "upload": ("can_bo", False),
+    "paper": ("can_bo", False),
+    "untick": ("can_bo", True),
+}
+
+
+async def _n11_goi(c, route, h, pid):
+    if route == "verify":
+        return await c.patch(
+            f"{V2}/{pid}/priority-objects/{MA}/verify", headers=h,
+            json={"version": await _phien_ban(pid), "document_id": None},
+        )
+    if route == "reject":
+        return await c.patch(
+            f"{V2}/{pid}/priority-objects/{MA}/reject", headers=h,
+            json={"version": await _phien_ban(pid), "reject_reason": "Minh chứng không rõ nét, cần nộp lại"},
+        )
+    if route == "upload":
+        return await c.post(
+            f"{V2}/{pid}/priority-evidence/{MA}/upload", headers=h, files={"file": ("ut.pdf", PDF, "application/pdf")}
+        )
+    if route == "paper":
+        return await c.post(f"{V2}/{pid}/priority-evidence/{MA}/paper-submitted", headers=h)
+    return await c.request(
+        "DELETE", f"{V2}/{pid}/priority-evidence/{MA}", headers=h, json={"version": await _phien_ban(pid)}
+    )
+
+
+def _n11_dung_lech(monkeypatch, goi):
+    """Thay bước dựng phản hồi bằng bản trả thân LỆCH ``AdmissionProfileResponse``; ``goi`` ghi hồ sơ đã tới bước dựng (một lỗi
+    nổ sớm hơn cũng cho 500 + CSDL không đổi mà không chứng minh gì)."""
+    from app.routers import admissions_v2
+
+    async def _lech(db, profile_id, current_user):
+        goi.append(profile_id)
+        return {"id": "khong-phai-so"}
+
+    monkeypatch.setattr(admissions_v2, "_evidence_response", _lech)
+
+
+def _n11_tep(pid) -> list:
+    thu_muc = Path("uploads") / "admissions" / str(pid)
+    return sorted(p.name for p in thu_muc.iterdir()) if thu_muc.exists() else []
+
+
+@pytest.mark.parametrize("route", list(_N11_ROUTE))
+async def test_n11_phan_hoi_lech_500_khong_ghi_gi(
+    client: AsyncClient, admin_token_headers, officer_user_in_db, parity_config, ba_vai, don_tep, monkeypatch, route
+):
+    """Thân phản hồi lệch ⇒ 500 VÀ CSDL KHÔNG đổi: minh chứng không bị duyệt / từ chối, không dòng giấy mới, không bỏ diện,
+    không vết, không outbox. Thiếu phép kiểm trước ``commit`` ⇒ cùng 500 nhưng dữ liệu ĐÃ ghi (cán bộ bấm lại) — mã 500 một mình
+    không phân biệt hai bản, nên ca so ẢNH CSDL."""
+    from tests.api.gd2b_lan_xet_tro_giup import client_500
+
+    pid = await _ho_so(client, admin_token_headers, officer_user_in_db, parity_config, f"n11_{route}")
+    don_tep.append(pid)
+    vai, can_tep = _N11_ROUTE[route]
+    if can_tep:
+        assert (await _tai_len(client, ba_vai["can_bo"], pid)).status_code == 200
+    truoc = await _n11_anh_csdl(pid)
+    goi = []
+    _n11_dung_lech(monkeypatch, goi)
+    async with client_500() as c:
+        r = await _n11_goi(c, route, ba_vai[vai], pid)
+    assert r.status_code == 500, r.text
+    assert goi == [pid], goi
+    assert await _n11_anh_csdl(pid) == truoc
+
+
+async def test_n11_tai_tep_dung_phan_hoi_hong_thi_don_tep_tam(
+    client: AsyncClient, admin_token_headers, officer_user_in_db, parity_config, ba_vai, don_tep, monkeypatch
+):
+    """Tải tệp: dựng phản hồi hỏng TRƯỚC commit ⇒ ``finalize(False)`` dọn tệp tạm, tệp đích không được chốt — thư mục hồ sơ
+    KHÔNG còn tệp nào (không ``.staging.*`` mồ côi, không ``priority_*`` của một lần tải đã lùi)."""
+    from tests.api.gd2b_lan_xet_tro_giup import client_500
+
+    pid = await _ho_so(client, admin_token_headers, officer_user_in_db, parity_config, "n11_tai_don")
+    don_tep.append(pid)
+    goi = []
+    _n11_dung_lech(monkeypatch, goi)
+    async with client_500() as c:
+        r = await _n11_goi(c, "upload", ba_vai["can_bo"], pid)
+    assert r.status_code == 500 and goi == [pid], (r.status_code, goi)
+    assert _n11_tep(pid) == []
+
+
+async def test_n11_bo_tick_dung_phan_hoi_hong_thi_khong_xoa_tep(
+    client: AsyncClient, admin_token_headers, officer_user_in_db, parity_config, ba_vai, don_tep, monkeypatch
+):
+    """Bỏ diện: dựng phản hồi hỏng TRƯỚC commit ⇒ callback tệp nhận ĐÚNG ``False`` (một lần, không ``True``) ⇒ tệp minh chứng mà
+    dòng giấy (đã lùi) còn trỏ tới VẪN còn trên đĩa."""
+    from tests.api.gd2b_lan_xet_tro_giup import client_500
+    from app.services import priority_override_service as pos
+
+    pid = await _ho_so(client, admin_token_headers, officer_user_in_db, parity_config, "n11_bo_giu")
+    don_tep.append(pid)
+    assert (await _tai_len(client, ba_vai["can_bo"], pid)).status_code == 200
+    tep = (await _dong_giay(pid)).file_path
+    assert tep and Path(tep).is_file(), tep
+    goc = pos.untick_priority_evidence
+    nhan = []
+
+    async def _boc(*a, **k):
+        ho_so, fin = await goc(*a, **k)
+
+        async def _fin(committed):
+            nhan.append(committed)
+            await fin(committed)
+
+        return ho_so, _fin
+
+    monkeypatch.setattr(pos, "untick_priority_evidence", _boc)
+    goi = []
+    _n11_dung_lech(monkeypatch, goi)
+    async with client_500() as c:
+        r = await _n11_goi(c, "untick", ba_vai["can_bo"], pid)
+    assert r.status_code == 500 and goi == [pid], (r.status_code, goi)
+    assert nhan == [False], nhan
+    assert Path(tep).is_file(), tep
+
+
+async def test_n11_tai_tep_thanh_cong_van_chot_tep(
+    client: AsyncClient, admin_token_headers, officer_user_in_db, parity_config, ba_vai, don_tep
+):
+    """Đường thành công không đổi: tải tệp ⇒ 200, tệp đích (đường dẫn trong dòng giấy) có trên đĩa, không còn tệp tạm."""
+    pid = await _ho_so(client, admin_token_headers, officer_user_in_db, parity_config, "n11_tai_chot")
+    don_tep.append(pid)
+    r = await _tai_len(client, ba_vai["can_bo"], pid)
+    assert r.status_code == 200, r.text
+    tep = (await _dong_giay(pid)).file_path
+    assert _n11_tep(pid) == [Path(tep).name], (_n11_tep(pid), tep)
+
+
+async def test_n11_bo_tick_thanh_cong_van_xoa_tep(
+    client: AsyncClient, admin_token_headers, officer_user_in_db, parity_config, ba_vai, don_tep
+):
+    """Đường thành công không đổi: bỏ diện ⇒ 200, dòng giấy bị xoá VÀ tệp minh chứng bị xoá khỏi đĩa SAU commit."""
+    pid = await _ho_so(client, admin_token_headers, officer_user_in_db, parity_config, "n11_bo_xoa")
+    don_tep.append(pid)
+    assert (await _tai_len(client, ba_vai["can_bo"], pid)).status_code == 200
+    tep = (await _dong_giay(pid)).file_path
+    assert tep and Path(tep).is_file(), tep
+    _khong_cookie(client)
+    r = await _n11_goi(client, "untick", ba_vai["can_bo"], pid)
+    assert r.status_code == 200, r.text
+    assert await _dong_giay(pid) is None and not Path(tep).exists(), tep

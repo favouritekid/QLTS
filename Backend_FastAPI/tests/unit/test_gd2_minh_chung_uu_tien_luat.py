@@ -442,3 +442,154 @@ def test_thao_tac_bang_chi_tieu_theo_trang_thai(trang_thai, mong):
     from app.services.admission_quota_table_service import quota_table_actions
 
     assert quota_table_actions(trang_thai) == mong
+
+
+# ── Nợ 11 (Codex N1-5): 5 route minh chứng ưu tiên dựng + kiểm phản hồi TRƯỚC commit ────────────────────────────────────
+# Hành vi (thân lệch ⇒ 500 VÀ CSDL không đổi; tệp tạm bị dọn / tệp không bị xoá): ``tests/api/test_gd2_minh_chung_uu_tien_api.py``
+# ``test_n11_*``. Ở đây khoá CẤU TRÚC bằng AST — mỗi ca một bất biến.
+ROUTE_MINH_CHUNG_N11 = (
+    "verify_priority_object_evidence",
+    "reject_priority_object_evidence",
+    "upload_priority_evidence",
+    "mark_priority_evidence_paper_submitted",
+    "untick_priority_object_evidence",
+)
+#: Hai route có bước tệp ADM-007 (``finalize(False)`` dọn khi chưa commit / ``finalize(True)`` chốt sau commit).
+ROUTE_CO_TEP_N11 = {"upload_priority_evidence": "finalize", "untick_priority_object_evidence": "finalize_cb"}
+
+
+def _n11_cay(ten):
+    import ast
+
+    from app.routers import admissions_v2
+
+    return ast.parse(inspect.getsource(getattr(admissions_v2, ten)))
+
+
+def _n11_goi(cay, ten_ham):
+    """Các lời gọi ``ten_ham(...)`` (tên trần) hoặc ``x.ten_ham(...)`` trong cây, theo thứ tự nguồn."""
+    import ast
+
+    ra = [
+        n for n in ast.walk(cay)
+        if isinstance(n, ast.Call)
+        and ((isinstance(n.func, ast.Name) and n.func.id == ten_ham)
+             or (isinstance(n.func, ast.Attribute) and n.func.attr == ten_ham))
+    ]
+    return sorted(ra, key=lambda n: (n.lineno, n.col_offset))
+
+
+def _n11_vi_tri(n):
+    return (n.lineno, n.col_offset)
+
+
+def _n11_bieu_thuc(nut):
+    import ast
+
+    return ast.Expression(body=nut)
+
+
+@pytest.mark.parametrize("ten", ROUTE_MINH_CHUNG_N11)
+def test_n11_route_minh_chung_kiem_phan_hoi_truoc_commit(ten):
+    """``response_checked_before_commit`` gọi ĐÚNG một lần, ``commit`` đúng một lần, lời kiểm đứng TRƯỚC ``commit``."""
+    cay = _n11_cay(ten)
+    kiem = _n11_goi(cay, "response_checked_before_commit")
+    commit = _n11_goi(cay, "commit")
+    assert len(kiem) == 1 and len(commit) == 1, (ten, len(kiem), len(commit))
+    assert _n11_vi_tri(kiem[0]) < _n11_vi_tri(commit[0]), ten
+
+
+@pytest.mark.parametrize("ten", ROUTE_MINH_CHUNG_N11)
+def test_n11_route_minh_chung_kiem_dung_response_model(ten):
+    """Đối số model của lời kiểm = ĐÚNG ĐỐI TƯỢNG ``response_model`` của route (tra ``fastapi_app.routes``, so ``is`` — không so
+    tên: nợ N1-3 của Codex)."""
+    from fastapi.routing import APIRoute
+
+    from app.main import fastapi_app
+    from app.routers import admissions_v2
+
+    kiem = _n11_goi(_n11_cay(ten), "response_checked_before_commit")
+    assert len(kiem) == 1, (ten, len(kiem))
+    model = eval(compile(_n11_bieu_thuc(kiem[0].args[0]), "<n11>", "eval"), vars(admissions_v2))  # noqa: S307 — nguồn của kho
+    route = next(x for x in fastapi_app.routes if isinstance(x, APIRoute) and x.endpoint is getattr(admissions_v2, ten))
+    assert model is route.response_model, (ten, model, route.response_model)
+
+
+@pytest.mark.parametrize("ten", ROUTE_MINH_CHUNG_N11)
+def test_n11_route_minh_chung_tra_dung_phan_hoi_da_kiem(ten):
+    """Đối tượng kiểm = đối tượng dựng = đối tượng trả: ``_evidence_response`` gọi ĐÚNG một lần, làm đối số thứ hai của lời kiểm
+    (``await _evidence_response(...)``); kết quả gán vào MỘT tên, và MỌI ``return`` của route trả đúng tên ấy. Bắt biến thể "kiểm
+    một bản trước commit rồi dựng / trả bản khác sau commit"."""
+    import ast
+
+    cay = _n11_cay(ten)
+    dung = _n11_goi(cay, "_evidence_response")
+    kiem = _n11_goi(cay, "response_checked_before_commit")
+    assert len(dung) == 1 and len(kiem) == 1, (ten, len(dung), len(kiem))
+    doi_so = kiem[0].args[1]
+    assert isinstance(doi_so, ast.Await) and doi_so.value is dung[0], ten
+    gan = [
+        n for n in ast.walk(cay)
+        if isinstance(n, ast.Assign) and n.value is kiem[0] and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)
+    ]
+    assert len(gan) == 1, ten
+    tra = [n for n in ast.walk(cay) if isinstance(n, ast.Return)]
+    assert tra and all(isinstance(r.value, ast.Name) and r.value.id == gan[0].targets[0].id for r in tra), ten
+
+
+def _n11_khoi_don_tep(cay, ten_fin):
+    """Các khối ``try`` có nhánh ``except`` gọi ``ten_fin(False)`` (dọn tệp khi CHƯA commit)."""
+    import ast
+
+    def _goi_false(nut):
+        return any(
+            isinstance(c, ast.Call) and isinstance(c.func, ast.Name) and c.func.id == ten_fin
+            and len(c.args) == 1 and isinstance(c.args[0], ast.Constant) and c.args[0].value is False
+            for c in ast.walk(nut)
+        )
+
+    return [n for n in ast.walk(cay) if isinstance(n, ast.Try) and any(_goi_false(h) for h in n.handlers)]
+
+
+def _n11_trong(nut, khoi):
+    import ast
+
+    return any(nut is x for s in khoi.body for x in ast.walk(s))
+
+
+@pytest.mark.parametrize("ten", sorted(ROUTE_CO_TEP_N11))
+def test_n11_tai_tep_bo_tick_dung_phan_hoi_trong_khoi_don_tep(ten):
+    """Tải tệp / bỏ diện: lời DỰNG phản hồi, lời KIỂM và ``commit`` cùng nằm trong THÂN của đúng một khối ``try`` mà nhánh lỗi gọi
+    ``finalize(False)`` — dựng / kiểm hỏng ⇒ giao dịch lùi VÀ tệp tạm được dọn (không mồ côi)."""
+    cay = _n11_cay(ten)
+    khoi = _n11_khoi_don_tep(cay, ROUTE_CO_TEP_N11[ten])
+    assert len(khoi) == 1, (ten, len(khoi))
+    for ten_goi in ("_evidence_response", "response_checked_before_commit", "commit"):
+        goi = _n11_goi(cay, ten_goi)
+        assert len(goi) == 1 and _n11_trong(goi[0], khoi[0]), (ten, ten_goi)
+
+
+@pytest.mark.parametrize("ten", sorted(ROUTE_CO_TEP_N11))
+def test_n11_tai_tep_bo_tick_chot_tep_chi_sau_commit(ten):
+    """ADM-007 giữ nguyên: ``finalize(True)`` gọi đúng một lần, NGOÀI khối ``try`` dọn tệp và SAU ``commit`` — không đưa bước
+    chốt / xoá tệp lên trước commit."""
+    import ast
+
+    cay = _n11_cay(ten)
+    ten_fin = ROUTE_CO_TEP_N11[ten]
+    chot = [
+        c for c in _n11_goi(cay, ten_fin)
+        if len(c.args) == 1 and isinstance(c.args[0], ast.Constant) and c.args[0].value is True
+    ]
+    commit = _n11_goi(cay, "commit")
+    khoi = _n11_khoi_don_tep(cay, ten_fin)
+    assert len(chot) == 1 and len(commit) == 1 and len(khoi) == 1, (ten, len(chot), len(commit), len(khoi))
+    assert _n11_vi_tri(commit[0]) < _n11_vi_tri(chot[0]) and not _n11_trong(chot[0], khoi[0]), ten
+
+
+def test_n11_router_minh_chung_dung_chung_helper_kiem_phan_hoi():
+    """CLAUDE.md §7: ``admissions_v2`` IMPORT ``response_checked_before_commit`` của ``admission_review`` (cùng đối tượng), không
+    chép một bản riêng."""
+    from app.routers import admission_review, admissions_v2
+
+    assert admissions_v2.response_checked_before_commit is admission_review.response_checked_before_commit
