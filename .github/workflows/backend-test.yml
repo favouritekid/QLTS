@@ -883,11 +883,15 @@ jobs:
           # (607,80s trên bind-mount Windows; ở CI Linux rẻ hơn nhiều). Chi
           # phí ước tính của lát: Tier 3 ~139s + tệp này ⇒ vẫn dưới xa đường
           # tới hạn Tier 1 (~1330-2266s).
+          # Đoàn A + C + sửa lỗi (29-11, cổng độ nhìn thấy PR #750): `tests/services/test_collaborator.py` — gói A
+          # F154 sửa (đổi vai / xoá CTV thu hồi phiên, đường anh em của `test_admin_users.py`), trước đó KHÔNG lát PR
+          # nào chọn (chỉ nightly). Vào đây cạnh `test_admin_users.py`; Tier 3 không khoá digest. Ghim WHOLE-FILE.
           - tier: Tier 3 — Notification reliability
             coverage_script: true
             visibility_guard: true
             tests: >-
               tests/api/test_admin_users.py
+              tests/services/test_collaborator.py
               tests/unit/test_notification_parity.py
               tests/services/test_notification_dispatcher.py
               tests/integration/test_notification_core_v2.py
@@ -1212,6 +1216,9 @@ jobs:
           # `test_deploy_van_tay_luoc_do_sql.py` (vòng 2) cũng ở đây: nó chạy THẬT các câu SQL
           # của Step 4c (vân tay lược đồ, phiên lạ, bộ đếm) trên CSDL test — stub `docker`
           # không bao giờ đưa SQL tới PostgreSQL. Ghim WHOLE-FILE.
+          # `test_admission_bulk_error_mapping.py` vào Tier 5 (đoàn A + C + sửa lỗi 29-11, cổng độ nhìn thấy PR #750):
+          # unit thuần (`_safe_bulk_error_message`, không CSDL); gói sửa lỗi sửa câu tiếng Việt của ba lô mà trước đó
+          # KHÔNG lát PR nào chọn. Đặt ở Tier 5 chứ không 4b để khỏi đổi `SHA_HOP_SELECTOR_TIER4`. Ghim WHOLE-FILE.
           # `test_che_log_pii.py` + `test_che_log_token_nginx.py` vào Tier 5 (V6
           # che CCCD/token trong log): tiến trình con nạp đúng cấu hình log của
           # web/gunicorn/celery + đọc tĩnh nginx/next.config — KHÔNG đụng CSDL.
@@ -1392,6 +1399,7 @@ jobs:
               tests/unit/test_hoi_quy_phu_thuoc_anh_va_tls.py
               tests/unit/test_che_log_pii.py
               tests/unit/test_che_log_token_nginx.py
+              tests/unit/test_admission_bulk_error_mapping.py
               tests/utils/test_config_loading.py
               tests/unit/test_sentry_khoi_tao.py
               tests/api/test_tao_hoc_vu_api.py
