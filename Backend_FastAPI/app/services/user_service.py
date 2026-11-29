@@ -188,7 +188,8 @@ async def assert_email_free(db: AsyncSession, email: str, *, exclude_user_id: Op
 
 #: Câu 409 khi tên đăng nhập đã thuộc tài khoản khác — MỘT chỗ cho cổng kiểm trùng của Quản trị (``routers/admin/users.py``) VÀ đường
 #: đua (R46, :func:`account_conflict_as_duplicate`). Đăng ký công khai đổi lỗi này sang câu CHUNG chống dò tài khoản (router ``auth``).
-USERNAME_TAKEN_DETAIL = "Username already exists"
+#: Nợ 57 (owner 29-11 R58, nguyên văn): thay câu tiếng Anh cũ "Username already exists".
+USERNAME_TAKEN_DETAIL = "Tên đăng nhập này đã được dùng cho một tài khoản khác"
 
 
 @contextlib.contextmanager
