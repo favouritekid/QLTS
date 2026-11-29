@@ -444,9 +444,11 @@ def test_thao_tac_bang_chi_tieu_theo_trang_thai(trang_thai, mong):
     assert quota_table_actions(trang_thai) == mong
 
 
-# ── Nợ 11 (Codex N1-5): 5 route minh chứng ưu tiên dựng + kiểm phản hồi TRƯỚC commit ────────────────────────────────────
-# Hành vi (thân lệch ⇒ 500 VÀ CSDL không đổi; tệp tạm bị dọn / tệp không bị xoá): ``tests/api/test_gd2_minh_chung_uu_tien_api.py``
-# ``test_n11_*``. Ở đây khoá CẤU TRÚC bằng AST — mỗi ca một bất biến.
+# ── Nợ 11 (Codex N1-5) + nợ 58: 7 route ghi dựng + kiểm phản hồi TRƯỚC commit ───────────────────────────────────────────
+# Nợ 11 = 5 route minh chứng ưu tiên; nợ 58 = ấn định KV tay + đổi thông tư áp dụng (``ROUTE_N58``). Hành vi (thân lệch ⇒ 500 VÀ
+# CSDL không đổi; tệp tạm bị dọn / tệp không bị xoá): ``tests/api/test_gd2_minh_chung_uu_tien_api.py`` ``test_n11_*`` /
+# ``test_n58_*``. Ở đây khoá CẤU TRÚC bằng AST — mỗi ca một bất biến; ca nào tham số hoá theo ``ROUTE_KIEM_TRUOC_COMMIT`` thì chạy
+# trên cả bảy route.
 ROUTE_MINH_CHUNG_N11 = (
     "verify_priority_object_evidence",
     "reject_priority_object_evidence",
@@ -456,6 +458,11 @@ ROUTE_MINH_CHUNG_N11 = (
 )
 #: Hai route có bước tệp ADM-007 (``finalize(False)`` dọn khi chưa commit / ``finalize(True)`` chốt sau commit).
 ROUTE_CO_TEP_N11 = {"upload_priority_evidence": "finalize", "untick_priority_object_evidence": "finalize_cb"}
+#: Nợ 58: hai route còn lại cùng lỗi "commit rồi mới dựng phản hồi" — ấn định KV tay + đổi thông tư áp dụng. Nay cùng khuôn: dịch vụ
+#: ghi + ``flush`` → ``_evidence_response`` dựng → ``response_checked_before_commit`` kiểm → ``commit`` → trả đúng đối tượng đã kiểm.
+ROUTE_N58 = ("override_priority_kv", "change_applicable_circular")
+#: Mọi route dựng + kiểm phản hồi TRƯỚC commit (5 nợ 11 + 2 nợ 58) — các ca AST chung chạy trên cả bảy.
+ROUTE_KIEM_TRUOC_COMMIT = ROUTE_MINH_CHUNG_N11 + ROUTE_N58
 
 
 def _n11_cay(ten):
@@ -489,7 +496,7 @@ def _n11_bieu_thuc(nut):
     return ast.Expression(body=nut)
 
 
-@pytest.mark.parametrize("ten", ROUTE_MINH_CHUNG_N11)
+@pytest.mark.parametrize("ten", ROUTE_KIEM_TRUOC_COMMIT)
 def test_n11_route_minh_chung_kiem_phan_hoi_truoc_commit(ten):
     """``response_checked_before_commit`` gọi ĐÚNG một lần, ``commit`` đúng một lần, lời kiểm đứng TRƯỚC ``commit``."""
     cay = _n11_cay(ten)
@@ -499,7 +506,7 @@ def test_n11_route_minh_chung_kiem_phan_hoi_truoc_commit(ten):
     assert _n11_vi_tri(kiem[0]) < _n11_vi_tri(commit[0]), ten
 
 
-@pytest.mark.parametrize("ten", ROUTE_MINH_CHUNG_N11)
+@pytest.mark.parametrize("ten", ROUTE_KIEM_TRUOC_COMMIT)
 def test_n11_route_minh_chung_kiem_dung_response_model(ten):
     """Đối số model của lời kiểm = ĐÚNG ĐỐI TƯỢNG ``response_model`` của route (tra ``fastapi_app.routes``, so ``is`` — không so
     tên: nợ N1-3 của Codex)."""
@@ -515,7 +522,7 @@ def test_n11_route_minh_chung_kiem_dung_response_model(ten):
     assert model is route.response_model, (ten, model, route.response_model)
 
 
-@pytest.mark.parametrize("ten", ROUTE_MINH_CHUNG_N11)
+@pytest.mark.parametrize("ten", ROUTE_KIEM_TRUOC_COMMIT)
 def test_n11_route_minh_chung_tra_dung_phan_hoi_da_kiem(ten):
     """Đối tượng kiểm = đối tượng dựng = đối tượng trả: ``_evidence_response`` gọi ĐÚNG một lần, làm đối số thứ hai của lời kiểm
     (``await _evidence_response(...)``); kết quả gán vào MỘT tên, và MỌI ``return`` của route trả đúng tên ấy. Bắt biến thể "kiểm
@@ -535,6 +542,67 @@ def test_n11_route_minh_chung_tra_dung_phan_hoi_da_kiem(ten):
     assert len(gan) == 1, ten
     tra = [n for n in ast.walk(cay) if isinstance(n, ast.Return)]
     assert tra and all(isinstance(r.value, ast.Name) and r.value.id == gan[0].targets[0].id for r in tra), ten
+
+
+#: Lời gọi làm ĐỔI trạng thái đối tượng đã kiểm (gán thuộc tính bằng hàm; nạp lại / làm hết hạn / gỡ khỏi phiên).
+_N58_LOI_GOI_SUA_DOI = frozenset({"setattr", "delattr", "refresh", "expire", "expire_all", "expunge", "expunge_all"})
+
+
+def _n58_vi_pham_sau_kiem(cay):
+    """Những chỗ làm đối tượng phản hồi ĐÃ KIỂM bị thay hoặc sửa sau lời kiểm (``[]`` = sạch). Nợ Codex N11-K3.
+
+    ``tra_dung_phan_hoi_da_kiem`` chỉ biết "MỌI ``return`` trả đúng tên ``out``" — không cấm gán lại ``out`` bằng một đối tượng
+    hợp lệ KHÁC (bản chép, bản cũ) sau phép kiểm rồi vẫn ``return out``. Ở đây: (1) tên ``out`` chỉ được xuất hiện ĐÚNG hai kiểu —
+    vế trái của phép gán nhận kết quả lời kiểm, và giá trị của ``return``; mọi kiểu dùng khác (gán lại, ``out.x = …``, ``setattr(out, …)``,
+    ``del out``, ``as out``, đối số của lời gọi…) là vi phạm; (2) từ sau phép gán ấy trở xuống KHÔNG còn phép gán / gán tăng cường / xoá
+    nào (cả vào thuộc tính của một tên khác trỏ cùng đối tượng, vd ``profile.version = …``) và không lời gọi ``setattr`` / ``refresh`` /
+    ``expire`` / …"""
+    import ast
+
+    kiem = _n11_goi(cay, "response_checked_before_commit")
+    assert len(kiem) == 1, len(kiem)
+    gan = [
+        n for n in ast.walk(cay)
+        if isinstance(n, ast.Assign) and n.value is kiem[0] and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)
+    ]
+    assert len(gan) == 1, len(gan)
+    ten = gan[0].targets[0].id
+    cuoi = (gan[0].end_lineno, gan[0].end_col_offset)
+    duoc_phep = {id(gan[0].targets[0])} | {
+        id(r.value) for r in ast.walk(cay) if isinstance(r, ast.Return) and r.value is not None
+    }
+    vi_pham = []
+    for n in ast.walk(cay):
+        if isinstance(n, ast.Name) and n.id == ten and id(n) not in duoc_phep:
+            vi_pham.append(("dung_ten_ngoai_phep_gan_va_return", n.lineno))
+        # Kiểu buộc tên KHÔNG qua ``ast.Name``: ``except … as out``, tham số, ``import … as out``, ``global``, ``def out`` …
+        buoc = [getattr(n, "name", None), getattr(n, "rest", None)]
+        if isinstance(n, ast.arg):
+            buoc.append(n.arg)
+        if isinstance(n, ast.alias):
+            buoc.append(n.asname or n.name)
+        if isinstance(n, (ast.Global, ast.Nonlocal)):
+            buoc.extend(n.names)
+        if ten in buoc:
+            vi_pham.append(("buoc_ten_kieu_khac", getattr(n, "lineno", 0)))
+        if (n.__class__ in (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.NamedExpr, ast.Delete)) and (
+            (n.lineno, n.col_offset) > cuoi
+        ):
+            vi_pham.append(("gan_hoac_xoa_sau_kiem", n.lineno))
+        if isinstance(n, ast.Call) and (n.lineno, n.col_offset) > cuoi:
+            f = n.func
+            if (isinstance(f, ast.Name) and f.id in _N58_LOI_GOI_SUA_DOI) or (
+                isinstance(f, ast.Attribute) and f.attr in _N58_LOI_GOI_SUA_DOI
+            ):
+                vi_pham.append(("loi_goi_sua_doi_sau_kiem", n.lineno))
+    return sorted(vi_pham)
+
+
+@pytest.mark.parametrize("ten", ROUTE_KIEM_TRUOC_COMMIT)
+def test_n58_route_khong_gan_lai_hay_sua_phan_hoi_sau_kiem(ten):
+    """Đối tượng đã kiểm là đối tượng trả: sau ``response_checked_before_commit`` không có chỗ nào gán lại ``out`` bằng đối tượng
+    khác (hợp lệ nhưng cũ / bản chép) hay sửa nó. Một ca tham số hoá cho cả BẢY route (5 nợ 11 + 2 nợ 58) — gỡ nợ Codex N11-K3."""
+    assert _n58_vi_pham_sau_kiem(_n11_cay(ten)) == [], ten
 
 
 def _n11_khoi_don_tep(cay, ten_fin):
