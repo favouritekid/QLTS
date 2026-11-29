@@ -594,6 +594,10 @@ async def get_sync_status(
     (Admin only) Kiểm tra tình trạng đồng bộ giữa DB (user.role) và Casbin (grouping policies).
     Trả về số lượng user đã sync, chưa sync, và chi tiết các user bị lệch.
     """
+    # Gói B lượt 2 — Codex lượt 1 K1 (CHẶN): công cụ quản trị TOÀN TRƯỜNG ⇒ CHỈ Quản trị thật. Casbin một mình không đủ: tính
+    # năng "Quản lý Users" / mẫu ``user_manager`` cấp wildcard ``/api/admin/users/*`` cho vai khác. Cổng nằm TRONG thân (không
+    # ``Depends``) để bí danh ``/api/admin/sync*`` (gọi thẳng hàm này) cũng đi qua.
+    await deps.require_admin(current_admin)
     enforcer = request.app.state.enforcer
 
     # Get all users via service
@@ -659,7 +663,14 @@ async def sync_users(
 
     REFACTORED: Business logic extracted to user_service.sync_users_to_casbin()
     Router now only handles HTTP concerns (request/response, DI, admin activity logging)
+
+    Gói B lượt 2 (Codex lượt 1 K1, anh em §6): CHỈ Quản trị — đồng bộ GHI vai CSDL của MỌI tài khoản theo Casbin. Cổng gói A
+    (``verify_users_sync_permission`` — phạm vi + cấp vai) giữ nguyên làm lớp phòng thủ thêm.
     """
+    # Gói B lượt 2 — Codex lượt 1 K1 (CHẶN): công cụ quản trị TOÀN TRƯỜNG ⇒ CHỈ Quản trị thật. Casbin một mình không đủ: tính
+    # năng "Quản lý Users" / mẫu ``user_manager`` cấp wildcard ``/api/admin/users/*`` cho vai khác. Cổng nằm TRONG thân (không
+    # ``Depends``) để bí danh ``/api/admin/sync*`` (gọi thẳng hàm này) cũng đi qua.
+    await deps.require_admin(current_admin)
     # Extract Casbin enforcer from app state (HTTP-specific)
     enforcer = request.app.state.enforcer
     user_ids = sync_request.user_ids
@@ -736,6 +747,10 @@ async def bulk_assign_leads(
     (Admin only) Kích hoạt tác vụ phân công tự động cho một danh sách các Lead ID.
     Các tác vụ sẽ được xử lý dưới nền bởi Celery worker.
     """
+    # Gói B lượt 2 — Codex lượt 1 K1 (CHẶN): công cụ quản trị TOÀN TRƯỜNG ⇒ CHỈ Quản trị thật. Casbin một mình không đủ: tính
+    # năng "Quản lý Users" / mẫu ``user_manager`` cấp wildcard ``/api/admin/users/*`` cho vai khác. Cổng nằm TRONG thân (không
+    # ``Depends``) để bí danh ``/api/admin/sync*`` (gọi thẳng hàm này) cũng đi qua.
+    await deps.require_admin(current_admin)
     lead_ids = assignment_data.lead_ids
     dispatched_count = 0
     failed_ids = []
@@ -807,6 +822,10 @@ async def import_leads_from_file(
     REFACTORED: Business logic extracted to lead_service.import_leads_from_file_content()
     Router now only handles HTTP concerns (file reading, exception conversion)
     """
+    # Gói B lượt 2 — Codex lượt 1 K1 (CHẶN): công cụ quản trị TOÀN TRƯỜNG ⇒ CHỈ Quản trị thật. Casbin một mình không đủ: tính
+    # năng "Quản lý Users" / mẫu ``user_manager`` cấp wildcard ``/api/admin/users/*`` cho vai khác. Cổng nằm TRONG thân (không
+    # ``Depends``) để bí danh ``/api/admin/sync*`` (gọi thẳng hàm này) cũng đi qua.
+    await deps.require_admin(current_admin)
     log.info(
         "Received lead import request",
         admin_id=current_admin.id,

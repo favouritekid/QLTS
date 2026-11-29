@@ -656,6 +656,8 @@ class TestAZ5F154CapVaiSuaXoaTao:
 # -----------------------------------------------------------------------------------------------------------------------
 BULK_URL = "/api/admin/users/bulk"
 SYNC_URL = "/api/admin/users/sync"
+#: Câu 403 của ``deps.require_admin`` — chữ viết tay (khoá câu).
+CAU_CHI_QUAN_TRI = "Admin access required for this operation."
 
 
 async def _them_vai_casbin(user_id: int, vai: str) -> None:
@@ -725,17 +727,21 @@ class TestAZ5F154HangLoatVaDongBo:
         await _them_vai_casbin(dich["id"], "role:officer")  # đồng bộ (nếu cho qua) sẽ đổi vai CSDL Kế toán → Cán bộ
         res = await _goi(client, "POST", SYNC_URL, az5["h"], json={"user_ids": [dich["id"]]})
         assert await _cot(dich["id"], "role") == "accountant", f"đồng bộ đổi được vai Kế toán ({res.status_code})"
-        assert res.status_code == 404, f"tiền đề: bị cổng cấp vai chặn: {res.text}"
+        # Gói B lượt 2 (Codex K1): /sync CHỈ Quản trị — tiền đề đổi từ 404 (cổng cấp vai gói A) sang 403 cổng Quản trị.
+        assert (res.status_code, _chi_tiet(res)) == (403, CAU_CHI_QUAN_TRI), f"tiền đề: cổng Quản trị chặn: {res.text}"
 
     async def test_sync_toan_bo_chi_quan_tri(self, client, az5):
         dich = az5["ke_toan_a"]
         await _them_vai_casbin(dich["id"], "role:officer")
         res = await _goi(client, "POST", SYNC_URL, az5["h"], json={"user_ids": None})
         assert await _cot(dich["id"], "role") == "accountant", f"Quản lý đồng bộ TOÀN BỘ được ({res.status_code})"
-        assert res.status_code == 403, f"tiền đề: cổng 'toàn bộ chỉ Quản trị' chặn: {res.text}"
+        assert res.status_code == 403, f"tiền đề: cổng Quản trị (gói B lượt 2) / 'toàn bộ chỉ Quản trị' (gói A) chặn: {res.text}"
 
-    async def test_doi_chung_sync_quan_ly_dong_bo_can_bo_cung_don_vi(self, client, az5):
-        res = await _goi(client, "POST", SYNC_URL, az5["h"], json={"user_ids": [az5["officer_a"]["id"]]})
+    async def test_doi_chung_sync_quan_tri_dong_bo_can_bo_cung_don_vi(self, client, az5):
+        # Gói B lượt 2 (Codex K1): /sync CHỈ Quản trị ⇒ đối chứng dương chuyển sang Quản trị (tên cũ:
+        # ``test_doi_chung_sync_quan_ly_dong_bo_can_bo_cung_don_vi``).
+        h = await _cookie(client, az5["admin_a"])
+        res = await _goi(client, "POST", SYNC_URL, h, json={"user_ids": [az5["officer_a"]["id"]]})
         assert res.status_code == 200, res.text
 
     async def test_sync_quan_ly_khong_nang_can_bo_len_quan_tri_qua_dong_casbin(self, client, az5):
@@ -746,8 +752,8 @@ class TestAZ5F154HangLoatVaDongBo:
         res = await _goi(client, "POST", SYNC_URL, az5["h"], json={"user_ids": [dich["id"]]})
         assert await _cot(dich["id"], "role") == "officer", f"Quản lý nâng được Cán bộ lên Quản trị qua đồng bộ ({res.status_code})"
         assert await _con_dung_duoc(client, h_dich) == 200, "lệnh bị từ chối mà vẫn đăng xuất người đích"
-        assert res.status_code == 403, f"tiền đề: bị cổng 'vai sắp có' chặn: {res.text}"
-        assert res.json().get("detail") == ROLE_NOT_ASSIGNABLE_DETAIL, res.text
+        # Gói B lượt 2 (Codex K1): cổng Quản trị đứng TRƯỚC cổng 'vai sắp có' của gói A ⇒ tiền đề đổi sang câu cổng Quản trị.
+        assert (res.status_code, _chi_tiet(res)) == (403, CAU_CHI_QUAN_TRI), f"tiền đề: cổng Quản trị chặn: {res.text}"
 
 
 # Quyết định owner 25-11 (Q-A2/A6/A12/A13), viết TAY — không suy từ mã: vai người thao tác ⇒ tập vai đích được tác động
@@ -1380,3 +1386,86 @@ class TestAZ12ThongKeTheoDonVi:
         assert MA_NHAT_KY_AZ12 in {a.get("resource_id") for a in qt["recent_activities"]}, "tiền đề: nhật ký đã ghi và Quản trị thấy"
         body = await self._thong_ke(client, az12, "mgr")
         assert body["recent_activities"] == []
+
+
+# =============================================================================
+# (13) GÓI B LƯỢT 2 — CODEX LƯỢT 1 K1 (CHẶN): CÔNG CỤ QUẢN TRỊ TOÀN TRƯỜNG DƯỚI /api/admin/users/* CHỈ QUẢN TRỊ
+# =============================================================================
+#
+# Vai không phải Quản trị được cấp wildcard ``/api/admin/users/*`` (tính năng "Quản lý Users" / mẫu ``user_manager``) tới được
+# bốn route docstring "(Admin only)": ``GET /sync/status`` (đọc toàn trường: id / username / vai lệch), ``POST /sync`` (GHI vai
+# CSDL theo Casbin), ``POST /leads/bulk-assign``, ``POST /leads/import``. Chủ sở hữu: ``deps.require_admin`` gọi đầu thân route.
+SYNC_STATUS_URL = f"{SYNC_URL}/status"
+LEADS_IMPORT_URL = f"{USERS_URL}/leads/import"
+LEADS_BULK_ASSIGN_URL = f"{USERS_URL}/leads/bulk-assign"
+
+
+@pytest_asyncio.fixture
+async def az13(client: AsyncClient, seed_lead_dependencies, seed_other_unit):
+    nguoi = {
+        "admin": await _tao_user("az13_admin", "admin", None),
+        "mgr": await _tao_user("az13_mgr_a", "manager", UNIT_A),
+        "user_a": await _tao_user("az13_user_a", "user", UNIT_A),
+        "officer_b_lech": await _tao_user("az13_officer_b_lech", "officer", UNIT_B),
+    }
+    await _gan_quan_ly(nguoi["mgr"]["id"], UNIT_A)
+    # Tài khoản đơn vị B LỆCH vai (CSDL officer, Casbin thêm role:admin) ⇒ sync/status (nếu cho qua) liệt kê nó.
+    await _them_vai_casbin(nguoi["officer_b_lech"]["id"], "role:admin")
+    enf = app.state.enforcer
+    await enf.load_policy()
+    await enf.add_policy(*QUYEN_QUAN_LY_USERS)
+    try:
+        yield nguoi
+    finally:
+        await enf.remove_policy(*QUYEN_QUAN_LY_USERS)
+
+
+@pytest.mark.asyncio
+class TestAZ13CongCuQuanTriChiQuanTri:
+
+    async def test_sync_status_vai_co_tinh_nang_khong_phai_quan_tri_bi_tu_choi(self, client, az13):
+        h = await _cookie(client, az13["mgr"])
+        res = await _goi(client, "GET", SYNC_STATUS_URL, h)
+        assert (res.status_code, _chi_tiet(res)) == (403, CAU_CHI_QUAN_TRI), res.text
+
+    async def test_sync_post_vai_co_tinh_nang_khong_phai_quan_tri_bi_tu_choi(self, client, az13):
+        # Đích ``user`` cùng đơn vị + dòng Casbin role:officer: cổng gói A (phạm vi + cấp vai) CHO QUA ⇒ chỉ cổng Quản trị chặn.
+        dich = az13["user_a"]
+        await _them_vai_casbin(dich["id"], "role:officer")
+        h = await _cookie(client, az13["mgr"])
+        res = await _goi(client, "POST", SYNC_URL, h, json={"user_ids": [dich["id"]]})
+        assert await _cot(dich["id"], "role") == "user", f"vai không phải Quản trị đồng bộ được vai ({res.status_code})"
+        assert (res.status_code, _chi_tiet(res)) == (403, CAU_CHI_QUAN_TRI), res.text
+
+    async def test_leads_import_vai_co_tinh_nang_khong_phai_quan_tri_bi_tu_choi(self, client, az13):
+        import io
+
+        tep = f"full_name,phone,source,unit_id\nAZ13 Lead nhap,0912001301,website,{UNIT_A}\n".encode("utf-8")
+        h = await _cookie(client, az13["mgr"])
+        client.cookies.clear()
+        res = await client.post(LEADS_IMPORT_URL, headers=h, files={"file": ("az13.csv", io.BytesIO(tep), "text/csv")})
+        async with AsyncSessionLocal() as session:
+            co_lead = (await session.execute(
+                select(models.Lead.id).where(models.Lead.phone == "0912001301")
+            )).first() is not None
+        assert not co_lead, f"vai không phải Quản trị nhập được lead ({res.status_code})"
+        assert (res.status_code, _chi_tiet(res)) == (403, CAU_CHI_QUAN_TRI), res.text
+
+    async def test_leads_bulk_assign_vai_co_tinh_nang_khong_phai_quan_tri_bi_tu_choi(self, client, az13):
+        h = await _cookie(client, az13["mgr"])
+        res = await _goi(client, "POST", LEADS_BULK_ASSIGN_URL, h, json={"lead_ids": [987654321]})
+        assert (res.status_code, _chi_tiet(res)) == (403, CAU_CHI_QUAN_TRI), res.text
+
+    async def test_doi_chung_quan_tri_xem_sync_status(self, client, az13):
+        h = await _cookie(client, az13["admin"])
+        res = await _goi(client, "GET", SYNC_STATUS_URL, h)
+        assert res.status_code == 200, res.text
+        assert az13["officer_b_lech"]["id"] in {u["user_id"] for u in res.json()["mismatched_users"]}
+
+    async def test_doi_chung_quan_tri_dong_bo_vai(self, client, az13):
+        dich = az13["user_a"]
+        await _them_vai_casbin(dich["id"], "role:officer")
+        h = await _cookie(client, az13["admin"])
+        res = await _goi(client, "POST", SYNC_URL, h, json={"user_ids": [dich["id"]]})
+        assert res.status_code == 200, res.text
+        assert await _cot(dich["id"], "role") == "officer"
