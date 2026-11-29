@@ -611,18 +611,20 @@ async def test_tai_minh_chung_khoa_ho_so_truoc_cau_ghi_giay(
 
 
 # --------------------------------------------------------------------------------------------------------------------
-# Nợ 11 (Codex N1-5): 5 route minh chứng ưu tiên dựng + kiểm phản hồi TRƯỚC commit — hết "500 mà đã ghi". Khuôn N1
+# Nợ 11 (Codex N1-5) + nợ 58: 7 route ghi dựng + kiểm phản hồi TRƯỚC commit — hết "500 mà đã ghi". Khuôn N1
 # (``test_gd2a_bang_chi_tieu_api.py::test_n1_phan_hoi_lech_schema_500_khong_ghi_gi``): ép bước dựng phản hồi
-# (``admissions_v2._evidence_response`` — chỗ DUY NHẤT 5 route dựng phản hồi, SAU mọi câu ghi của dịch vụ) trả thân lệch
+# (``admissions_v2._evidence_response`` — chỗ DUY NHẤT 7 route dựng phản hồi, SAU mọi câu ghi của dịch vụ) trả thân lệch
 # ``AdmissionProfileResponse`` ⇒ người gọi 500 VÀ ảnh CSDL đọc từ PHIÊN RIÊNG không đổi. Cấu trúc (AST):
-# ``tests/unit/test_gd2_minh_chung_uu_tien_luat.py::test_n11_*``.
+# ``tests/unit/test_gd2_minh_chung_uu_tien_luat.py::test_n11_*`` / ``test_n58_*``.
 # --------------------------------------------------------------------------------------------------------------------
 async def _n11_anh_csdl(pid: int) -> tuple:
-    """Ảnh CSDL của hồ sơ ``pid`` (phiên riêng): cột hồ sơ mà 5 đường ghi chạm, mọi dòng giấy của hồ sơ, số dòng vết minh chứng,
-    số dòng outbox thông báo minh chứng (khoá ``priority:<id>:…`` của duyệt / từ chối)."""
+    """Ảnh CSDL của hồ sơ ``pid`` (phiên riêng): cột hồ sơ mà 7 đường ghi chạm (5 minh chứng ưu tiên — nợ 11; ấn định KV tay +
+    đổi thông tư — nợ 58), mọi dòng giấy của hồ sơ, số dòng vết, số dòng outbox thông báo (khoá ``priority:<id>:…`` của duyệt /
+    từ chối minh chứng và của ``PRIORITY_KV_OVERRIDDEN``)."""
     cau = (
-        "SELECT version, updated_at, priority_object_codes, priority_object_evidence, priority_resolution_snapshot "
-        "FROM admission_profile WHERE id = :p",
+        "SELECT version, updated_at, priority_object_codes, priority_object_evidence, priority_resolution_snapshot, "
+        "area_resolution_basis, applicable_circular, applicable_circular_source, applicable_circular_set_at, "
+        "applicable_circular_set_by_id FROM admission_profile WHERE id = :p",
         "SELECT id, category, priority_sub_code, status, file_path, row_version, uploaded_by, paper_submitted_by, "
         "verified_by, rejected_by FROM profile_document WHERE profile_id = :p ORDER BY id",
         "SELECT count(*) FROM priority_audit_log WHERE profile_id = :p",
@@ -636,13 +638,28 @@ async def _n11_anh_csdl(pid: int) -> tuple:
 
 
 #: route → (vai bấm, cần tải tệp trước). Duyệt / từ chối: cán bộ tải, Quản lý trong đơn vị bấm (luật người tải C1a).
+#: Nợ 58: ``kv`` (``override-priority-kv``) và ``thong_tu`` (``applicable-circular``) do Quản lý / Admin bấm — dùng Admin (mọi phạm vi).
 _N11_ROUTE = {
     "verify": ("quan_ly", True),
     "reject": ("quan_ly", True),
     "upload": ("can_bo", False),
     "paper": ("can_bo", False),
     "untick": ("can_bo", True),
+    "kv": ("admin", False),
+    "thong_tu": ("admin", False),
 }
+
+#: Lý do 20–500 ký tự cho hai route nợ 58 (cùng ngưỡng ``priority_override_service``).
+_N58_LY_DO = "Đã đối chiếu giấy xác nhận nơi thường trú của thí sinh tại phòng tuyển sinh"
+
+
+async def _n58_thong_tu_khac(pid: int) -> str:
+    """Một thông tư KHÁC thông tư hồ sơ đang mang (hồ sơ chưa nộp qua đường chuẩn có thể chưa có cột ⇒ ``None``) — dịch vụ từ chối
+    đổi sang đúng giá trị đang có (400), nên ca phải chọn giá trị khác."""
+    from app.constants.admission_circular import TT05_2021, TT76_2026
+
+    cu = (await _sql("SELECT applicable_circular FROM admission_profile WHERE id = :p", p=pid)).scalar_one()
+    return TT05_2021 if cu == TT76_2026 else TT76_2026
 
 
 async def _n11_goi(c, route, h, pid):
@@ -662,6 +679,16 @@ async def _n11_goi(c, route, h, pid):
         )
     if route == "paper":
         return await c.post(f"{V2}/{pid}/priority-evidence/{MA}/paper-submitted", headers=h)
+    if route == "kv":
+        return await c.post(
+            f"{V2}/{pid}/override-priority-kv", headers=h,
+            json={"version": await _phien_ban(pid), "kv_resolved": "KV1", "reason": _N58_LY_DO},
+        )
+    if route == "thong_tu":
+        return await c.post(
+            f"{V2}/{pid}/applicable-circular", headers=h,
+            json={"version": await _phien_ban(pid), "circular": await _n58_thong_tu_khac(pid), "reason": _N58_LY_DO},
+        )
     return await c.request(
         "DELETE", f"{V2}/{pid}/priority-evidence/{MA}", headers=h, json={"version": await _phien_ban(pid)}
     )
@@ -785,3 +812,71 @@ async def test_n11_bo_tick_thanh_cong_van_xoa_tep(
     r = await _n11_goi(client, "untick", ba_vai["can_bo"], pid)
     assert r.status_code == 200, r.text
     assert await _dong_giay(pid) is None and not Path(tep).exists(), tep
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Nợ 58: ấn định KV tay + đổi thông tư áp dụng — cùng khuôn nợ 11 (``kv`` / ``thong_tu`` trong ``_N11_ROUTE``: ca 500 ở
+# ``test_n11_phan_hoi_lech_500_khong_ghi_gi``). Hai ca dưới đo ĐƯỜNG THÀNH CÔNG: phản hồi dựng TRƯỚC commit phải KHỚP đúng thứ
+# đã ghi (gỡ nợ Codex N11-K3 — AST một mình không thấy một bản "hợp lệ nhưng cũ" thay vào chỗ đối tượng đã kiểm).
+# --------------------------------------------------------------------------------------------------------------------
+def _n58_gio(chuoi: str):
+    """Chuỗi ISO của phản hồi → ``datetime`` có múi giờ, để so với cột ``timestamptz``."""
+    from datetime import datetime
+
+    return datetime.fromisoformat(chuoi)
+
+
+async def test_n58_kv_thanh_cong_phan_hoi_khop_csdl(
+    client: AsyncClient, admin_token_headers, officer_user_in_db, parity_config, ba_vai
+):
+    """``override-priority-kv`` thành công ⇒ 200 và phản hồi KHỚP CSDL: version (+1), ``updated_at``, KV, cơ sở xác định khu vực —
+    và mang CẢ dòng nhật ký vừa ghi (cùng giao dịch, CHƯA commit lúc dựng phản hồi ⇒ chứng minh dựng trước commit thấy hàng đã
+    ``flush``)."""
+    pid = await _ho_so(client, admin_token_headers, officer_user_in_db, parity_config, "n58_kv_ok")
+    truoc = await _phien_ban(pid)
+    _khong_cookie(client)
+    r = await _n11_goi(client, "kv", ba_vai["admin"], pid)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    cot = (
+        await _sql(
+            "SELECT version, updated_at, area_resolution_basis, priority_resolution_snapshot "
+            "FROM admission_profile WHERE id = :p",
+            p=pid,
+        )
+    ).one()
+    assert (cot.version, cot.area_resolution_basis) == (truoc + 1, "manual_override"), tuple(cot)
+    assert (body["version"], body["area_resolution_basis"]) == (cot.version, cot.area_resolution_basis)
+    assert _n58_gio(body["updated_at"]) == cot.updated_at
+    assert body["priority_resolution_snapshot"]["kv_resolved"] == cot.priority_resolution_snapshot["kv_resolved"] == "KV1"
+    assert body["priority_audit_log"][0]["action_type"] == "kv_manual_override", body["priority_audit_log"]
+
+
+async def test_n58_thong_tu_thanh_cong_phan_hoi_khop_csdl(
+    client: AsyncClient, admin_token_headers, officer_user_in_db, parity_config, ba_vai
+):
+    """``applicable-circular`` thành công ⇒ 200 và phản hồi KHỚP CSDL: version (+1), ``updated_at``, thông tư + nguồn ``manual`` +
+    lúc / người đặt — và mang CẢ dòng nhật ký ``circular_changed`` vừa ghi (cùng giao dịch, chưa commit lúc dựng)."""
+    from app.constants.admission_circular import CIRCULAR_SOURCE_MANUAL
+
+    pid = await _ho_so(client, admin_token_headers, officer_user_in_db, parity_config, "n58_tt_ok")
+    truoc = await _phien_ban(pid)
+    moi = await _n58_thong_tu_khac(pid)
+    _khong_cookie(client)
+    r = await _n11_goi(client, "thong_tu", ba_vai["admin"], pid)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    cot = (
+        await _sql(
+            "SELECT version, updated_at, applicable_circular, applicable_circular_source, applicable_circular_set_at, "
+            "applicable_circular_set_by_id FROM admission_profile WHERE id = :p",
+            p=pid,
+        )
+    ).one()
+    assert (cot.version, cot.applicable_circular, cot.applicable_circular_source) == (truoc + 1, moi, CIRCULAR_SOURCE_MANUAL), tuple(cot)
+    assert (
+        body["version"], body["applicable_circular"], body["applicable_circular_source"], body["applicable_circular_set_by_id"]
+    ) == (cot.version, cot.applicable_circular, cot.applicable_circular_source, cot.applicable_circular_set_by_id)
+    assert _n58_gio(body["updated_at"]) == cot.updated_at
+    assert _n58_gio(body["applicable_circular_set_at"]) == cot.applicable_circular_set_at
+    assert body["priority_audit_log"][0]["action_type"] == "circular_changed", body["priority_audit_log"]

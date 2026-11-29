@@ -1000,6 +1000,18 @@ async def override_priority_kv(
         # pattern.
         raise HTTPException(status_code=403, detail=str(exc))
 
+    # Nợ 58: dựng + kiểm phản hồi TRONG giao dịch, SAU câu ghi của dịch vụ (đã ``flush``), TRƯỚC commit — lệch / hỏng ⇒ nổ khi
+    # CHƯA commit ⇒ không ghi gì (trước đây: commit rồi mới nạp lại + dựng ⇒ người gọi 500 trong khi KV ĐÃ ấn định, version
+    # đã tăng, hàng nhật ký + hàng outbox đã ghi ⇒ quản lý bấm lại thì 409). Cùng khuôn nợ 11 (``_evidence_response`` là MỘT chỗ
+    # dựng chung — "Mutation response contract", Backend CLAUDE.md).
+    # ``post_commit_cb`` chạy SAU commit, trước khi trả. Hôm nay là callback rỗng: ``PRIORITY_KV_OVERRIDDEN`` đi outbox
+    # (``requires_outbox=True``, ``event_catalog.py``) ⇒ ``dispatch_event`` chỉ ``db.add`` hàng outbox. ĐIỀU KIỆN NGẦM: nếu sau
+    # này sự kiện chuyển sang best-effort, ``safe_dispatch`` gặp lỗi sẽ ``rollback`` CÙNG phiên ⇒ ``out`` hết hạn ⇒ FastAPI tuần
+    # tự hoá SAU commit chạm lazy-load ⇒ MissingGreenlet 500 trong khi dữ liệu đã ghi — phải rà lại khi đổi (như duyệt / từ
+    # chối minh chứng, nợ 11).
+    out = response_checked_before_commit(
+        schemas.AdmissionProfileResponse, await _evidence_response(db, profile_id, current_user)
+    )
     await db.commit()
     await post_commit_cb()
 
@@ -1009,31 +1021,7 @@ async def override_priority_kv(
         actor_id=current_user.id,
         kv_resolved=payload.kv_resolved,
     )
-
-    # Reload với eager-loaded relations for response (assigned_officer
-    # name + reviewer name + computed permissions).
-    from sqlalchemy import select
-    from sqlalchemy.orm import selectinload
-
-    stmt = (
-        select(models.AdmissionProfile)
-        .where(models.AdmissionProfile.id == profile_id)
-        .options(
-            selectinload(models.AdmissionProfile.lead)
-            .selectinload(models.Lead.assigned_officer),
-            selectinload(models.AdmissionProfile.assigned_reviewer),
-        )
-    )
-    reloaded = (await db.execute(stmt)).scalar_one()
-    # Populate computed fields cho mutation response per Backend CLAUDE.md
-    # "Mutation response contract" — _populate_response_fields() must run
-    # post-mutation to set permissions/available_actions/etc.
-    from app.services import admission_service
-
-    await admission_service._populate_response_fields(
-        db, reloaded, current_user=current_user
-    )
-    return reloaded
+    return out
 
 
 # =============================================================================
@@ -1061,10 +1049,7 @@ async def change_applicable_circular(
       đúng ma trận của ấn định KV (``PermissionError`` ⇒ 403), lý do 20–500.
     """
     from fastapi import HTTPException
-    from sqlalchemy import select
-    from sqlalchemy.orm import selectinload
 
-    from app.services import admission_service
     from app.services.applicable_circular_service import (
         change_applicable_circular as _change,
     )
@@ -1082,6 +1067,13 @@ async def change_applicable_circular(
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc))
 
+    # Nợ 58: dựng + kiểm phản hồi TRONG giao dịch, SAU câu ghi của dịch vụ (đã ``flush``), TRƯỚC commit — lệch / hỏng ⇒ nổ khi
+    # CHƯA commit ⇒ không ghi gì (trước đây: commit rồi mới nạp lại + dựng ⇒ người gọi 500 trong khi thông tư ĐÃ đổi, version
+    # đã tăng, hàng nhật ký ``circular_changed`` đã ghi). Route này KHÔNG có callback sau commit (không phát thông báo — xem
+    # docstring ``applicable_circular_service``) nên không có điều kiện ngầm nào như duyệt / từ chối minh chứng.
+    out = response_checked_before_commit(
+        schemas.AdmissionProfileResponse, await _evidence_response(db, profile_id, current_user)
+    )
     await db.commit()
 
     log.info(
@@ -1090,21 +1082,7 @@ async def change_applicable_circular(
         actor_id=current_user.id,
         circular=payload.circular,
     )
-
-    stmt = (
-        select(models.AdmissionProfile)
-        .where(models.AdmissionProfile.id == profile_id)
-        .options(
-            selectinload(models.AdmissionProfile.lead)
-            .selectinload(models.Lead.assigned_officer),
-            selectinload(models.AdmissionProfile.assigned_reviewer),
-        )
-    )
-    reloaded = (await db.execute(stmt)).scalar_one()
-    await admission_service._populate_response_fields(
-        db, reloaded, current_user=current_user
-    )
-    return reloaded
+    return out
 
 
 # =============================================================================
@@ -1117,10 +1095,11 @@ async def _evidence_response(
     profile_id: int,
     current_user: models.User,
 ) -> models.AdmissionProfile:
-    """Shared reload + _populate_response_fields cho 5 route minh chứng ưu tiên (verify / reject / upload / paper-submitted /
-    untick).
+    """Shared reload + _populate_response_fields cho 7 route ghi trả ``AdmissionProfileResponse``: 5 route minh chứng ưu tiên
+    (verify / reject / upload / paper-submitted / untick — nợ 11) + ấn định KV tay (``override-priority-kv``) và đổi thông tư
+    áp dụng (``applicable-circular``) — nợ 58, trước đó mỗi route chép riêng một bản nội tuyến của hàm này.
 
-    Nợ 11: gọi TRONG giao dịch, SAU mọi câu ghi, TRƯỚC ``commit`` (route bọc kết quả bằng ``response_checked_before_commit``).
+    Nợ 11 / 58: gọi TRONG giao dịch, SAU mọi câu ghi, TRƯỚC ``commit`` (route bọc kết quả bằng ``response_checked_before_commit``).
     Phiên ``autoflush=False`` (``database.py``) ⇒ ``flush`` ở đây để mọi câu đọc của ``_populate_response_fields`` (giấy, điểm,
     vết, quyết định Hội đồng) thấy đúng thay đổi chưa commit — dịch vụ đều đã ``flush``; lệnh này là no-op khi phiên sạch."""
     from sqlalchemy import select
