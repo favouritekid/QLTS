@@ -47,6 +47,9 @@ from app.utils.exceptions import (
     ResourceNotFoundError,
 )
 
+# Nợ 11 (Codex N1-5): MỘT helper kiểm phản hồi TRƯỚC commit với GĐ2-A / GĐ2-B — IMPORT, không chép (CLAUDE.md §7).
+from .admission_review import response_checked_before_commit
+
 
 log = structlog.get_logger(__name__)
 
@@ -1114,11 +1117,17 @@ async def _evidence_response(
     profile_id: int,
     current_user: models.User,
 ) -> models.AdmissionProfile:
-    """Shared reload + _populate_response_fields cho verify/reject responses."""
+    """Shared reload + _populate_response_fields cho 5 route minh chứng ưu tiên (verify / reject / upload / paper-submitted /
+    untick).
+
+    Nợ 11: gọi TRONG giao dịch, SAU mọi câu ghi, TRƯỚC ``commit`` (route bọc kết quả bằng ``response_checked_before_commit``).
+    Phiên ``autoflush=False`` (``database.py``) ⇒ ``flush`` ở đây để mọi câu đọc của ``_populate_response_fields`` (giấy, điểm,
+    vết, quyết định Hội đồng) thấy đúng thay đổi chưa commit — dịch vụ đều đã ``flush``; lệnh này là no-op khi phiên sạch."""
     from sqlalchemy import select
     from sqlalchemy.orm import selectinload
     from app.services import admission_service
 
+    await db.flush()
     stmt = (
         select(models.AdmissionProfile)
         .where(models.AdmissionProfile.id == profile_id)
@@ -1183,6 +1192,11 @@ async def verify_priority_object_evidence(
         # (parity với override_priority_kv handler above).
         raise HTTPException(status_code=403, detail=str(exc))
 
+    # Nợ 11: dựng + kiểm phản hồi TRONG giao dịch, TRƯỚC commit — lệch / hỏng ⇒ nổ khi CHƯA commit ⇒ không ghi gì (trước
+    # đây: commit rồi mới dựng ⇒ người gọi 500 trong khi minh chứng ĐÃ duyệt ⇒ cán bộ bấm lại).
+    out = response_checked_before_commit(
+        schemas.AdmissionProfileResponse, await _evidence_response(db, profile_id, current_user)
+    )
     await db.commit()
     await post_commit_cb()
 
@@ -1192,7 +1206,7 @@ async def verify_priority_object_evidence(
         sub_code=sub_code,
         actor_id=current_user.id,
     )
-    return await _evidence_response(db, profile_id, current_user)
+    return out
 
 
 @router.patch(
@@ -1235,6 +1249,10 @@ async def reject_priority_object_evidence(
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc))
 
+    # Nợ 11 — như duyệt: dựng + kiểm phản hồi TRƯỚC commit.
+    out = response_checked_before_commit(
+        schemas.AdmissionProfileResponse, await _evidence_response(db, profile_id, current_user)
+    )
     await db.commit()
     await post_commit_cb()
 
@@ -1244,7 +1262,7 @@ async def reject_priority_object_evidence(
         sub_code=sub_code,
         actor_id=current_user.id,
     )
-    return await _evidence_response(db, profile_id, current_user)
+    return out
 
 
 # =============================================================================
@@ -1290,12 +1308,17 @@ async def upload_priority_evidence(
             current_user=current_user,
         )
         try:
+            # Nợ 11: dựng + kiểm phản hồi TRONG giao dịch, TRƯỚC commit, và TRONG khối gọi ``finalize(False)`` — dựng hỏng ⇒
+            # giao dịch lùi + tệp tạm bị dọn. ``finalize(True)`` (chốt tệp) VẪN chỉ sau commit thành công (ADM-007). Bỏ
+            # ``db.refresh(profile)`` cũ: phản hồi đã dựng xong trước commit; ``refresh`` sau đó chỉ làm hết hạn quan hệ đã nạp.
+            out = response_checked_before_commit(
+                schemas.AdmissionProfileResponse, await _evidence_response(db, profile_id, current_user)
+            )
             await db.commit()
         except Exception:
             await finalize(False)
             raise
         await finalize(True)
-        await db.refresh(profile)
 
         log.info(
             "admissions_v2.upload_priority_evidence",
@@ -1303,7 +1326,7 @@ async def upload_priority_evidence(
             sub_code=sub_code,
             actor_id=current_user.id,
         )
-        return await _evidence_response(db, profile_id, current_user)
+        return out
 
     except ResourceNotFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
@@ -1341,6 +1364,10 @@ async def mark_priority_evidence_paper_submitted(
         profile = await admission_service.mark_priority_evidence_paper_submitted(
             db=db, profile_id=profile_id, sub_code=sub_code, current_user=current_user,
         )
+        # Nợ 11 — như duyệt: dựng + kiểm phản hồi TRƯỚC commit.
+        out = response_checked_before_commit(
+            schemas.AdmissionProfileResponse, await _evidence_response(db, profile.id, current_user)
+        )
         await db.commit()
         log.info(
             "admissions_v2.mark_priority_evidence_paper_submitted",
@@ -1348,7 +1375,7 @@ async def mark_priority_evidence_paper_submitted(
             sub_code=sub_code,
             actor_id=current_user.id,
         )
-        return await _evidence_response(db, profile.id, current_user)
+        return out
     except ResourceNotFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
     except PermissionDeniedError:
@@ -1400,6 +1427,11 @@ async def untick_priority_object_evidence(
             expected_version=payload.version,
         )
         try:
+            # Nợ 11 — như tải tệp: dựng + kiểm phản hồi TRƯỚC commit, TRONG khối gọi ``finalize_cb(False)``; xoá tệp
+            # (``finalize_cb(True)``) VẪN chỉ sau commit thành công.
+            out = response_checked_before_commit(
+                schemas.AdmissionProfileResponse, await _evidence_response(db, profile_id, current_user)
+            )
             await db.commit()
         except Exception:
             await finalize_cb(False)
@@ -1412,7 +1444,7 @@ async def untick_priority_object_evidence(
             sub_code=sub_code,
             actor_id=current_user.id,
         )
-        return await _evidence_response(db, profile_id, current_user)
+        return out
 
     except (ProfileLockedByDecisionError, ProfileVersionConflict):
         # Owner 22-11 (câu 409): PROFILE_VERSION_CONFLICT cũng giữ error_code + câu tiếng Việt (handler toàn cục).
