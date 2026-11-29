@@ -250,8 +250,9 @@ async def test_admin_create_user_duplicate_username(
     assert response.status_code == 409, f"Resp: {response.text}"  # Conflict
     error_data = response.json()
     assert "detail" in error_data
-    # Nợ 57 (owner 29-11 R58): câu tiếng Việt NGUYÊN VĂN — chữ viết tay, không lấy từ hằng của mã (khoá quyết định owner).
-    assert error_data["detail"] == "Tên đăng nhập này đã được dùng cho một tài khoản khác"
+    # Nợ 57 (owner 29-11 R58) + R62 (dấu chấm cuối): câu tiếng Việt NGUYÊN VĂN — chữ viết tay, không lấy từ hằng của mã (khoá
+    # quyết định owner).
+    assert error_data["detail"] == "Tên đăng nhập này đã được dùng cho một tài khoản khác."
     log.info("Duplicate username correctly blocked (409) with specific message.")
 
 
@@ -1707,7 +1708,7 @@ async def test_r39_seed_tai_khoan_email_trung_khac_hoa_thuong_thi_tu_choi_khong_
 # ═══════════════════════ R46 (owner 28-11, agent máy chủ lượt 12) — đua TÊN ĐĂNG NHẬP ⇒ 409; log lỗi dịch vụ không mang email ═══════════════════════
 # Quy ước: mỗi ca MỘT bất biến. Ca đường đua chỉ kiểm phản hồi + trạng thái CSDL; ca log chỉ kiểm log (KHÔNG kiểm mã trạng thái) — để
 # một biến thể phá chỉ làm đỏ ca canh đúng bất biến ấy.
-CAU_TEN_TRUNG = "Tên đăng nhập này đã được dùng cho một tài khoản khác"  # nợ 57 (owner 29-11 R58), nguyên văn
+CAU_TEN_TRUNG = "Tên đăng nhập này đã được dùng cho một tài khoản khác."  # nợ 57 (owner 29-11 R58) + R62 (dấu chấm), nguyên văn
 
 
 def test_r46_ten_chi_muc_username_la_chi_muc_duy_nhat_that_cua_model():
