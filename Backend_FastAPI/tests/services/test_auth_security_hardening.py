@@ -2135,7 +2135,13 @@ class TestRefreshRedisStateUnavailable:
         assert injected, "the rotation-stage failure was never reached"
         assert res.status_code == 503, res.text
         assert res.json().get("error_code") != AUTH_STATE_ERROR_CODE, res.text
-        assert res.json().get("error_code") == "HTTP_503", res.text
+        # R2 (owner 26-11): câu tiếng Việt đã duyệt (cùng câu 503 xác thực, bảng câu chữ 6.1), mã chung SERVICE_UNAVAILABLE —
+        # KHÔNG phải mã thử-lại-an-toàn (trước: "Auth service unavailable" / HTTP_503).
+        assert res.json() == {
+            "detail": "Hệ thống xác thực tạm thời không sẵn sàng. Vui lòng thử lại sau.",
+            "error_code": "SERVICE_UNAVAILABLE",
+        }, res.text
+        assert "retry-after" not in res.headers, res.headers
 
     # --- a logged-out token never rotates ----------------------------------------
 
@@ -3184,3 +3190,20 @@ class TestAccessAndRefreshUnderOneOutage:
         }, res.text
         assert res.headers.get("retry-after") == "137", dict(res.headers)
         _assert_no_tokens(res)
+
+
+# =============================================================================
+# R2 (bảng câu chữ owner duyệt 26-11) — câu tiếng Việt của đặt lại mật khẩu khi Redis không nhận lượt giành mã
+# =============================================================================
+async def test_r2_redis_khong_nhan_luot_gianh_ma_dat_lai_thi_tu_choi_cau_tieng_viet():
+    """SET NX giành mã đặt lại không chạy được ⇒ vẫn TỪ CHỐI bằng ``InvalidToken`` (fail-closed, lớp / mã trạng thái giữ nguyên),
+    câu tiếng Việt nguyên văn; không đọc mã, không chạm CSDL."""
+    from app.utils.exceptions import InvalidToken
+
+    db = AsyncMock()
+    with patch.object(user_service, "redis_client") as rc:
+        rc.set = AsyncMock(side_effect=RedisConnectionError("simulated Redis outage"))
+        with pytest.raises(InvalidToken) as loi:
+            await user_service.reset_password(db, token="tok-r2", new_password="NewSecure123!")
+    assert loi.value.detail == "Chưa xử lý được yêu cầu đặt lại mật khẩu. Vui lòng thử lại sau."
+    db.execute.assert_not_awaited()

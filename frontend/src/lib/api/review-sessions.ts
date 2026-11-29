@@ -21,6 +21,7 @@ import { REVIEW_SESSIONS_PATH } from "@/lib/api/review-selections"
 import {
   floorCandidatesSchema,
   reviewFloorsPutBodySchema,
+  reviewReasonCatalogSchema,
   reviewRoundListSchema,
   reviewRunCreateBodySchema,
   reviewSessionCancelBodySchema,
@@ -32,6 +33,7 @@ import {
   sessionSchema,
   type ReviewFloorCandidates,
   type ReviewFloorsPutBody,
+  type ReviewReasonCatalog,
   type ReviewRoundList,
   type ReviewRowPage,
   type ReviewRun,
@@ -177,4 +179,13 @@ export async function getReviewFloorCandidates(sessionId: number, signal?: Abort
 // ── đợt tuyển sinh của một năm (route có sẵn, cùng hàm với trang Cấu hình tuyển sinh — một chỗ khai đường dẫn) ──
 export async function listReviewRounds(academicYear: number): Promise<ReviewRoundList> {
   return reviewRoundListSchema.parse(await listRoundsByYear(academicYear))
+}
+
+// ── danh mục câu lý do (R2 nhóm 1, owner 26-11 — "một nguồn") ──
+/** Đường NẰM NGOÀI tiền tố `/review-sessions` (máy chủ `admission_review.py` `REVIEW_REASONS_PATH`); chỉ Admin, `no-store`. */
+export const REVIEW_REASONS_PATH = "/api/admission-config/review-reasons"
+
+export async function getReviewReasonCatalog(signal?: AbortSignal): Promise<ReviewReasonCatalog> {
+  const res = await api.get(REVIEW_REASONS_PATH, { signal })
+  return reviewReasonCatalogSchema.parse(res.data)
 }

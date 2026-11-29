@@ -33,6 +33,10 @@ from app.models.base import Base, TruncatedString
 #: Trần một lần cấp quyền duyệt chéo (owner chốt 6a = 14 ngày). Đổi ⇒ test khoá đỏ.
 CROSS_REVIEW_MAX_DAYS = 14
 
+#: E6 — CHECK lý do thu hồi (có thì không rỗng; cùng khuôn ``ck_review_secretary_grant_revoke_reason``). Chép NGUYÊN sang
+#: migration ``crgrevoke20261126`` (migration không import mã ứng dụng) — ``tests/unit/test_migration_go_sau_phu_du.py`` so.
+CK_CROSS_REVIEW_GRANT_REVOKE_REASON_SQL = "revoke_reason IS NULL OR length(btrim(revoke_reason)) > 0"
+
 #: Trạng thái lô (§5.1). ``expired`` không ghi — suy từ ``expires_at``.
 BULK_BATCH_STATUSES = ("previewed", "processing", "completed", "stopped", "interrupted")
 #: Kết quả từng mục (§5.1).
@@ -113,6 +117,10 @@ class DocumentCrossReviewGrant(Base):
     reason = Column(Text, nullable=False)
     revoked_at = Column(DateTime(timezone=True), nullable=True)
     revoked_by_user_id = Column(Integer, ForeignKey("user.id", ondelete="RESTRICT"), nullable=True, index=True)
+    #: E6 (owner 26-11; migration ``crgrevoke20261126``): lý do thu hồi — Admin thu hồi tay (bắt buộc) hoặc câu tự thu hồi
+    #: (``document_cross_review_service.auto_revoke_reason`` — CÙNG câu với quyền Thư ký). NULL ⇔ chưa thu hồi, HOẶC quyền
+    #: thu hồi trước migration (lý do khi ấy chỉ nằm ở ``entity_audit_log`` — không chép ngược).
+    revoke_reason = Column(Text, nullable=True)
 
     __table_args__ = (
         CheckConstraint("allow_verify OR allow_reject", name="ck_cross_review_grant_action"),
@@ -125,6 +133,7 @@ class DocumentCrossReviewGrant(Base):
             "(revoked_at IS NULL) = (revoked_by_user_id IS NULL)",
             name="ck_cross_review_grant_revoked_pair",
         ),
+        CheckConstraint(CK_CROSS_REVIEW_GRANT_REVOKE_REASON_SQL, name="ck_cross_review_grant_revoke_reason"),
     )
 
 

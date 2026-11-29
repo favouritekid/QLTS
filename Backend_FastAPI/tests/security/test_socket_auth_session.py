@@ -282,8 +282,12 @@ async def test_connect_binds_socket_to_room_of_stable_session_id():
     fake_sio = MagicMock()
     fake_sio.save_session = AsyncMock()
     fake_sio.enter_room = AsyncMock()
+    # E2: connect chỉ nhận socket khi worker đang cưỡng chế được (cổng mở) — ca này canh F103, không canh cổng.
+    cong_mo = sm.SocketEnforcementGate()
+    cong_mo.open(0.0)
 
     with patch.object(sm, "sio", fake_sio), \
+            patch.object(sm, "_socket_gate", cong_mo), \
             patch.object(sm, "check_rate_limit", AsyncMock(return_value=True)), \
             patch.object(
                 sm, "_get_user_from_token",

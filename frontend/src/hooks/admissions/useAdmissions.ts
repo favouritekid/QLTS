@@ -30,6 +30,9 @@ import type {
 } from "@/lib/zod/admissions"
 
 // Phase 7: Architecture Standards
+import { ADMISSION_PROFILE_FIELD_LABELS } from "@/lib/admission/profile-field-labels"
+import { describeBulkResult } from "@/lib/admissions/bulk-result-messages"
+import { invalidatePriorityKvPreview } from "@/lib/hooks/use-preview-priority-kv"
 import { handleApiError, type ApiErrorResponse } from "@/lib/error-handler"
 import { t6PublishStopDetail } from "@/lib/api/error-codes"
 import { getStatusConfig } from "@/lib/status-config"
@@ -197,13 +200,17 @@ export function useUpdateAdmission(id: number) {
       // cultural). Invalidate ["paths-by-round"] để dropdown lọc lại theo
       // trình độ mới — tránh stale (queryKey không gồm cultural).
       queryClient.invalidateQueries({ queryKey: ["paths-by-round"] })
+      // Q7 / bug P8 (26-11): thẻ KV tự cập nhật sau khi lưu — khoá xem trước không đổi khi dữ liệu biểu mẫu giữ nguyên.
+      void invalidatePriorityKvPreview(queryClient, id)
     },
     onError: (error: AxiosError<ApiErrorResponse>) => {
       // Phase 7: Use centralized handler with 409 conflict support
-      handleApiError(error, { 
+      handleApiError(error, {
         queryClient,
         invalidateKeys: [[...admissionsKeys.detail(id)]],
-        context: "cập nhật hồ sơ"
+        context: "cập nhật hồ sơ",
+        // Bảng câu chữ 2.2: 422 kiểm dạng ⇒ "Kiểm tra lại: {nhãn ô}" theo ĐÚNG nhãn trên biểu mẫu.
+        fieldLabels: ADMISSION_PROFILE_FIELD_LABELS,
       })
     },
   })
@@ -818,17 +825,10 @@ export function useBulkApproveAdmissions() {
     mutationFn: (data: BulkApproveRequest) =>
       admissionsApi.bulkApproveAdmissions(data),
     onSuccess: (result) => {
-      if (result.success_count > 0) {
-        toast.success(`Đã phê duyệt ${result.success_count} hồ sơ`, {
-          description: result.failed_count > 0
-            ? `${result.failed_count} hồ sơ thất bại`
-            : undefined
-        })
-      } else {
-        toast.error("Không thể phê duyệt hồ sơ nào", {
-          description: result.message
-        })
-      }
+      // Bảng câu chữ 5.4 / 5.5: liệt kê hồ sơ lỗi kèm lý do máy chủ (`failed_items`).
+      const shown = describeBulkResult(result, "phê duyệt", `Đã phê duyệt ${result.success_count} hồ sơ`)
+      if (shown.kind === "success") toast.success(shown.title, { description: shown.description })
+      else toast.error(shown.title, { description: shown.description })
       queryClient.invalidateQueries({ queryKey: admissionsKeys.lists() })
       queryClient.invalidateQueries({ queryKey: [...admissionsKeys.all, "status-counts"] })
       queryClient.invalidateQueries({ queryKey: [...admissionsKeys.all, "stats"] })
@@ -850,17 +850,10 @@ export function useBulkRejectAdmissions() {
     mutationFn: (data: BulkRejectRequest) =>
       admissionsApi.bulkRejectAdmissions(data),
     onSuccess: (result) => {
-      if (result.success_count > 0) {
-        toast.success(`Đã từ chối ${result.success_count} hồ sơ`, {
-          description: result.failed_count > 0
-            ? `${result.failed_count} hồ sơ thất bại`
-            : undefined
-        })
-      } else {
-        toast.error("Không thể từ chối hồ sơ nào", {
-          description: result.message
-        })
-      }
+      // Bảng câu chữ 5.4 / 5.5: liệt kê hồ sơ lỗi kèm lý do máy chủ (`failed_items`).
+      const shown = describeBulkResult(result, "từ chối", `Đã từ chối ${result.success_count} hồ sơ`)
+      if (shown.kind === "success") toast.success(shown.title, { description: shown.description })
+      else toast.error(shown.title, { description: shown.description })
       queryClient.invalidateQueries({ queryKey: admissionsKeys.lists() })
       queryClient.invalidateQueries({ queryKey: [...admissionsKeys.all, "status-counts"] })
       queryClient.invalidateQueries({ queryKey: [...admissionsKeys.all, "stats"] })
@@ -882,17 +875,10 @@ export function useBulkAssignAdmissions() {
     mutationFn: (data: BulkAssignRequest) =>
       admissionsApi.bulkAssignAdmissions(data),
     onSuccess: (result) => {
-      if (result.success_count > 0) {
-        toast.success(`Đã phân công ${result.success_count} hồ sơ`, {
-          description: result.failed_count > 0
-            ? `${result.failed_count} hồ sơ thất bại`
-            : undefined
-        })
-      } else {
-        toast.error("Không thể phân công hồ sơ nào", {
-          description: result.message
-        })
-      }
+      // Bảng câu chữ 5.4 / 5.5: liệt kê hồ sơ lỗi kèm lý do máy chủ (`failed_items`).
+      const shown = describeBulkResult(result, "phân công", `Đã phân công ${result.success_count} hồ sơ`)
+      if (shown.kind === "success") toast.success(shown.title, { description: shown.description })
+      else toast.error(shown.title, { description: shown.description })
       queryClient.invalidateQueries({ queryKey: admissionsKeys.lists() })
       queryClient.invalidateQueries({ queryKey: [...admissionsKeys.all, "status-counts"] })
       queryClient.invalidateQueries({ queryKey: [...admissionsKeys.all, "stats"] })

@@ -774,3 +774,72 @@ async def test_freeze_giu_ut_verified_bucket(draft_profile):
 
     snap = await _run_freeze(pid, frozen_at_status="engine_T6")
     assert snap.get("ut_verified_bucket") == bucket, snap
+
+
+# ===========================================================================
+# E3 (bug P8, diễn tập 26-11) — XEM TRƯỚC KV phải hiện KV ấn định tay còn hiệu lực
+# ===========================================================================
+# Trước bản vá: ``preview_priority_kv`` chỉ gọi ``resolve_kv_for_profile`` ⇒ nhánh MANUAL trả ``None`` ⇒ thẻ KV + tổng hiện
+# "Chưa có KV +0,00đ" trong khi đầu trang (đọc snapshot) hiện KV đã ấn định. Nay xem trước dùng CHUNG luật với freeze
+# (``resolve_kv_honouring_manual_override``). Hồ sơ nháp mẫu: engine KHÔNG xác định được KV (``catalog_gap_school`` — tiền đề
+# để Admin / Quản lý được ấn định trên hồ sơ nháp) ⇒ điểm KV > 0 CHỈ có thể đến từ ấn định KV1 được công nhận.
+
+
+async def _http_preview(client, headers: dict, profile_id: int, payload: Optional[dict] = None):
+    return await client.post(
+        f"/api/v2/admissions/{profile_id}/preview-priority-kv", json=payload or {}, headers=headers,
+    )
+
+
+async def _version_cua(profile_id: int) -> int:
+    async with AsyncSessionLocal() as s:
+        return (
+            await s.execute(
+                select(models.AdmissionProfile.version).where(models.AdmissionProfile.id == profile_id)
+            )
+        ).scalar_one()
+
+
+async def test_e3_xem_truoc_ho_so_nhap_da_an_dinh_tay_tra_kv_va_diem_khu_vuc(
+    client, admin_token_headers, admin_user_in_db, draft_profile_kv_unresolvable,
+):
+    """Hồ sơ NHÁP, Admin ấn định KV1 ⇒ xem trước trả KV1 + điểm KV 0,75 + dấu vết ấn định (không còn "Chưa có KV")."""
+    pid = draft_profile_kv_unresolvable["profile_id"]
+    r = await _http_override(client, admin_token_headers, pid, kv="KV1", version=await _version_cua(pid))
+    assert r.status_code == 200, r.text
+
+    res = await _http_preview(client, admin_token_headers, pid)
+    assert res.status_code == 200, res.text
+    body = res.json()
+    audit = await _latest_audit_row(pid)
+    assert (body["kv_resolved"], body["rule_applied"], body["requires_manual_override"]) == (
+        "KV1", "manual_override", False,
+    ), body
+    assert body["area_bonus"] == float(KV1_RATE) and body["area_bonus"] > 0, body
+    assert body["manual_override"] is not None, body
+    assert (
+        body["manual_override"]["kv_resolved"],
+        body["manual_override"]["by_user_id"],
+        body["manual_override"]["audit_id"],
+        body["manual_override"]["reason"],
+    ) == ("KV1", admin_user_in_db["id"], audit["id"], OVERRIDE_REASON), body
+    assert body["manual_override_refused_reason"] is None, body
+
+
+async def test_e3_xem_truoc_doi_du_lieu_kv_tren_form_thi_an_dinh_khong_duoc_cong_nhan(
+    client, admin_token_headers, draft_profile_kv_unresolvable,
+):
+    """Fail-closed như cổng nộp: form đổi mã xã thường trú (đầu vào KV) ⇒ ấn định hết hiệu lực (``stale_inputs``) — xem trước
+    KHÔNG hiện KV1, không cộng điểm KV."""
+    pid = draft_profile_kv_unresolvable["profile_id"]
+    r = await _http_override(client, admin_token_headers, pid, kv="KV1", version=await _version_cua(pid))
+    assert r.status_code == 200, r.text
+
+    res = await _http_preview(client, admin_token_headers, pid, {"permanent_commune_code": "99_99999"})
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert (body["kv_resolved"], body["rule_applied"], body["manual_override_refused_reason"]) == (
+        None, "manual_override_unverified", "stale_inputs",
+    ), body
+    assert body["requires_manual_override"] is True and body["manual_override"] is None, body
+    assert body["area_bonus"] is None, body

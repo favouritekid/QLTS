@@ -1810,13 +1810,49 @@ class BulkAssignRequest(BaseModel):
     officer_id: int = Field(..., description="ID of the officer to assign profiles to")
 
 
+#: Lý do dự phòng khi một mục lỗi không có câu trong ``errors`` (không nên xảy ra — mọi nhánh lỗi của ba lô đều ghi câu).
+BULK_FAILED_ITEM_FALLBACK_REASON = "Không xử lý được hồ sơ này."
+
+
+class BulkFailedItem(BaseModel):
+    """Một hồ sơ bị lỗi trong thao tác hàng loạt (E4, diễn tập 26-11)."""
+
+    profile_id: int = Field(..., description="ID hồ sơ bị lỗi (hồ sơ không có / không được xem ⇒ cùng câu 'không tìm thấy')")
+    reason: str = Field(..., description="Câu lý do — ĐÚNG chuỗi ở errors[profile_id]")
+
+
 class BulkActionResponse(BaseModel):
-    """Response schema for bulk actions."""
+    """Response schema for bulk actions (approve / reject / assign).
+
+    E4 (diễn tập 26-11): ``failed_items`` = danh sách CÓ THỨ TỰ ``{profile_id, reason}`` dựng từ ``failed_ids`` + ``errors``
+    (thứ tự xử lý của lô, mỗi hồ sơ một lần) — để giao diện liệt kê hồ sơ lỗi kèm lý do mà không phải đọc khoá chuỗi của
+    ``errors`` (JSON biến khoá số thành chuỗi). Bổ sung, không bỏ trường nào: ``failed_ids`` / ``errors`` giữ nguyên."""
     success_count: int = Field(..., description="Number of successfully processed profiles")
     failed_count: int = Field(..., description="Number of failed profiles")
     failed_ids: List[int] = Field(default_factory=list, description="IDs of profiles that failed")
     errors: Optional[Dict[int, str]] = Field(None, description="Error messages per failed profile ID")
     message: str = Field(..., description="Summary message")
+    failed_items: List[BulkFailedItem] = Field(
+        default_factory=list,
+        description="Hồ sơ lỗi theo thứ tự xử lý: [{profile_id, reason}] — reason = errors[profile_id]",
+    )
+
+    @model_validator(mode="after")
+    def _derive_failed_items(self) -> "BulkActionResponse":
+        """MỘT nguồn cho cả ba lô: dựng ``failed_items`` từ ``failed_ids`` + ``errors`` khi nơi gọi không tự truyền."""
+        if not self.failed_items and self.failed_ids:
+            errors = self.errors or {}
+            seen: set = set()
+            items: List[BulkFailedItem] = []
+            for pid in self.failed_ids:
+                if pid in seen:
+                    continue
+                seen.add(pid)
+                items.append(
+                    BulkFailedItem(profile_id=pid, reason=errors.get(pid) or BULK_FAILED_ITEM_FALLBACK_REASON)
+                )
+            self.failed_items = items
+        return self
 
 
 class AdmissionSubmitRequest(BaseModel):
@@ -2864,8 +2900,44 @@ class PreviewPriorityKvResponse(BaseModel):
     priority_catalog_warning: Optional[Dict[str, str]] = None
     # C8 — thiếu hàng mức ĐANG MỞ cho năm tuyển sinh (owner Q10-kèm): điểm của bên thiếu = None, kèm một mục / bảng.
     priority_rate_warnings: List[PriorityRateWarning] = Field(default_factory=list)
+    # E3 (bug P8, 26-11) — KV ấn định tay. ``manual_override`` có ⇔ ấn định còn hiệu lực (xuất xứ chứng minh được — cùng luật
+    # với lúc đóng băng); khi ấy ``kv_resolved`` = KV đã ấn định, ``rule_applied='manual_override'``, ``area_bonus`` = điểm
+    # KV ấy. ``manual_override_refused_reason`` có ⇔ hồ sơ khai ấn định tay nhưng KHÔNG công nhận (``kv_resolved=None``,
+    # ``rule_applied='manual_override_unverified'``, ``requires_manual_override=True``) — mã, vd ``stale_inputs``,
+    # ``no_audit_row``. Cả hai ``None`` ⇔ không phải nhánh ấn định tay.
+    manual_override: Optional["PreviewManualOverride"] = None
+    manual_override_refused_reason: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class PreviewManualOverride(BaseModel):
+    """Dấu vết của KV ấn định tay còn hiệu lực (``priority_service.decide_manual_override_provenance`` → ``evidence``)."""
+
+    kv_resolved: str
+    by_user_id: int
+    by_name: Optional[str] = None
+    at: Optional[str] = None
+    reason: str
+    audit_id: int
+    actor_role: Optional[str] = None
+    evidence_file_id: Optional[int] = None
+
+    @classmethod
+    def from_evidence(cls, evidence: Dict[str, Any]) -> "PreviewManualOverride":
+        return cls(
+            kv_resolved=evidence["kv_resolved"],
+            by_user_id=evidence["manual_override_by"],
+            by_name=evidence.get("manual_override_by_name"),
+            at=evidence.get("manual_override_at"),
+            reason=evidence["manual_override_reason"],
+            audit_id=evidence["manual_override_audit_id"],
+            actor_role=evidence.get("manual_override_actor_role"),
+            evidence_file_id=evidence.get("evidence_file_id"),
+        )
+
+
+PreviewPriorityKvResponse.model_rebuild()
 
 
 class PriorityObjectCatalogItem(BaseModel):

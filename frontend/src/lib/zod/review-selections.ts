@@ -26,6 +26,14 @@ export const INACTIVE_FLAGS = ["offering_inactive", "major_inactive"] as const
 
 export const NOTE_MAX_LENGTH = 500
 
+/**
+ * R40 / Y4 (owner 28-11): lý do máy chủ báo một lựa chọn "đã cũ" (`SelectionView.stale_reasons`, `StaleReason` ở máy chủ).
+ * `row_changed`: kết quả của hồ sơ đã đổi (hoặc hồ sơ rời lượt mới nhất); `rule_outdated`: kết quả tính theo luật xét cũ.
+ */
+export const STALE_REASONS = ["row_changed", "rule_outdated"] as const
+export const staleReasonSchema = z.enum(STALE_REASONS)
+export type StaleReason = z.infer<typeof staleReasonSchema>
+
 export const selectionPutBodySchema = z
   .object({
     kind: selectionKindSchema,
@@ -50,8 +58,10 @@ export const selectionSchema = z.object({
   decided_at: z.string().min(1),
   note: z.string().nullable(),
   supersedes_id: z.number().int().positive().nullable(),
-  /** Máy chủ tính: dòng hiện tại không còn hồ sơ này hoặc mã băm đã lệch ⇒ lựa chọn đã CŨ. */
+  /** Máy chủ tính: lựa chọn đã CŨ (= `stale_reasons` không rỗng). */
   is_stale: z.boolean(),
+  /** R40 / Y4: máy chủ nói vì sao cũ — giao diện chỉ ánh xạ mã → câu, không tự suy. */
+  stale_reasons: z.array(staleReasonSchema),
 })
 export type Selection = z.infer<typeof selectionSchema>
 

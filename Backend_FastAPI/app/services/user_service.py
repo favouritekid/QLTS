@@ -1,6 +1,11 @@
 # app/services/user_service.py
+import contextlib
 import hashlib
-from app.core.log_redaction import chu_loi_an_toan  # V6 vòng 5: lỗi CSDL ra ngoài log ⇒ tóm tắt
+from app.core.log_redaction import (  # V6 vòng 5: lỗi CSDL ra ngoài log ⇒ tóm tắt; R46: loại lỗi, không chữ
+    chu_loi_an_toan,
+    la_loi_csdl,
+    loai_loi_an_toan,
+)
 import io
 import csv
 from typing import AsyncGenerator
@@ -27,6 +32,7 @@ from ..utils.exceptions import (  # ✅ PHASE 1: Custom exceptions (protocol-ind
     InvalidCredentials,
     InvalidToken,
     ResourceNotFoundError,
+    SessionRevocationUnavailable,
     UserServiceError,
 )
 from ..core.constants import UserRole
@@ -161,6 +167,57 @@ async def get_user_by_username(
 
     repo = UserRepository(db)
     return await repo.get_by_username(username)
+
+
+#: Bảng câu chữ 3.2 (owner duyệt nguyên văn) — trùng email với tài khoản KHÁC, mọi đường tạo / đổi email (R22 T8 + R25).
+EMAIL_TAKEN_DETAIL = "Email này đã được dùng cho một tài khoản khác."
+
+
+async def assert_email_free(db: AsyncSession, email: str, *, exclude_user_id: Optional[int]) -> None:
+    """MỘT cổng "email đã thuộc tài khoản KHÁC chưa" cho MỌI đường tạo / đổi email tài khoản (R22 T8 + R25, owner 27-11): so KHÔNG
+    phân biệt hoa thường (``UserRepository.email_in_use_by_other`` — ``lower()`` hai vế trong CSDL). Trùng ⇒
+    ``DuplicateResourceError`` 409 ``DUPLICATE_RESOURCE`` + câu 3.2 (giao diện hiện nguyên ``detail`` của mã này — ``frontend``
+    ``USER_FACING_CONFLICT_CODES``). ``exclude_user_id`` = người đang sửa (``None`` khi TẠO). KHÔNG dùng cho đăng nhập / quên mật
+    khẩu (tra cứu chính xác, xem ``UserRepository.email_in_use_by_other``)."""
+    from app.repositories.user_repository import UserRepository
+    from app.utils.exceptions import DuplicateResourceError
+
+    if await UserRepository(db).email_in_use_by_other(email, exclude_user_id=exclude_user_id):
+        raise DuplicateResourceError(detail=EMAIL_TAKEN_DETAIL)
+
+
+#: Câu 409 khi tên đăng nhập đã thuộc tài khoản khác — MỘT chỗ cho cổng kiểm trùng của Quản trị (``routers/admin/users.py``) VÀ đường
+#: đua (R46, :func:`account_conflict_as_duplicate`). Đăng ký công khai đổi lỗi này sang câu CHUNG chống dò tài khoản (router ``auth``).
+USERNAME_TAKEN_DETAIL = "Username already exists"
+
+
+@contextlib.contextmanager
+def account_conflict_as_duplicate(*, username_detail: str = USERNAME_TAKEN_DETAIL):
+    """R39 + R46 (owner 28-11): bọc câu GHI (``flush``) của mọi đường tạo / đổi email hoặc tên đăng nhập tài khoản. Vi phạm chỉ mục
+    duy nhất (``UserRepository.user_unique_violation_kind`` — MỘT nơi đọc SQLSTATE + tên ràng buộc): trùng EMAIL ⇒ CÙNG lỗi miền với
+    :func:`assert_email_free` (``DuplicateResourceError`` 409 + câu 3.2); trùng ``username`` ⇒ ``DuplicateResourceError`` 409 mang
+    ``username_detail`` (mặc định :data:`USERNAME_TAKEN_DETAIL`, đúng câu cổng kiểm trùng của Quản trị; duyệt CTV truyền câu SĐT của nó)
+    — không phải 500. Đây là đường đua lọt cổng kiểm trùng (người kia ghi KHÔNG qua khoá tư vấn — script, SQL tay — và commit sau
+    khi cổng đã đọc "chưa ai dùng"). Lỗi CSDL khác nổi lên nguyên vẹn. Phiên đã hỏng sau lỗi ⇒ router không commit; ``get_db`` đóng
+    phiên = rollback."""
+    from sqlalchemy.exc import IntegrityError
+
+    from app.repositories.user_repository import (
+        USER_UNIQUE_KIND_EMAIL,
+        USER_UNIQUE_KIND_USERNAME,
+        user_unique_violation_kind,
+    )
+    from app.utils.exceptions import DuplicateResourceError
+
+    try:
+        yield
+    except IntegrityError as exc:
+        kind = user_unique_violation_kind(exc)
+        if kind == USER_UNIQUE_KIND_EMAIL:
+            raise DuplicateResourceError(detail=EMAIL_TAKEN_DETAIL) from exc
+        if kind == USER_UNIQUE_KIND_USERNAME:
+            raise DuplicateResourceError(detail=username_detail) from exc
+        raise
 
 
 async def get_user_by_email(db: AsyncSession, email: str) -> Optional[models.User]:
@@ -446,7 +503,10 @@ async def create_user(db: AsyncSession, user_in: schemas.UserCreate) -> Tuple[mo
         db.add(db_user)
 
         # ✅ TRANSACTION FIX: Flush instead of commit
-        await db.flush()
+        # R39 + R46: trùng email / tên đăng nhập ở chỉ mục duy nhất (đường đua lọt cổng kiểm trùng) ⇒ 409, không 500 — router đăng ký
+        # đổi sang câu chung.
+        with account_conflict_as_duplicate():
+            await db.flush()
         await db.refresh(db_user)
 
         # ✅ Create post-commit callback (empty - no post-commit actions needed)
@@ -458,12 +518,10 @@ async def create_user(db: AsyncSession, user_in: schemas.UserCreate) -> Tuple[mo
 
     except Exception as e:
         # ✅ Router will handle rollback
-        log.error(
-            "Failed to create user",
-            username=user_in.username,
-            error=str(e),
-            exc_info=True,
-        )
+        # R46 (3): KHÔNG ``str(e)`` / ``exc_info`` — lỗi CSDL mang email trong ``DETAIL`` / ``[parameters]`` (và traceback in lại chuỗi
+        # ``from exc``). Ngoại lệ vẫn được ném lại; bộ xử lý chung ghi khung ngăn xếp an toàn. ``loai_loi_an_toan`` = loại ngoại lệ +
+        # (lỗi CSDL) SQLSTATE / tên ràng buộc, không bao giờ đọc chữ.
+        log.error("Failed to create user", username=user_in.username, error=loai_loi_an_toan(e))
         raise e
 
 
@@ -524,7 +582,10 @@ async def create_user_by_admin(
                 )
 
             db.add(db_user)
-            await db.flush()  # Flush to get user.id
+            # R39 + R46: trùng email (câu 3.2) / tên đăng nhập (``USERNAME_TAKEN_DETAIL``) ở chỉ mục duy nhất (đường đua lọt cổng kiểm
+            # trùng) ⇒ 409, không 500.
+            with account_conflict_as_duplicate():
+                await db.flush()  # Flush to get user.id
             await db.refresh(db_user)
 
             # (2) ✅ PHASE 2: Create UserUnitAssignment if user has unit
@@ -596,11 +657,11 @@ async def create_user_by_admin(
 
     except Exception as e:
         # ✅ Router will handle rollback
+        # R46 (3): không ``str(e)`` / ``exc_info`` (xem ``create_user``).
         log.error(
             "Failed to create user by admin (rolled back atomic transaction)",
             username=user_in.username,
-            error=str(e),
-            exc_info=True,
+            error=loai_loi_an_toan(e),
         )
         raise e
 
@@ -704,6 +765,78 @@ def deactivates_account(status_transition: Optional[Dict[str, Any]]) -> bool:
     return status_transition["new"] != status_transition["old"] and status_transition["new"] != "active"
 
 
+def access_revocation_reason(
+    status_transition: Optional[Dict[str, Any]],
+    assignment_change: Optional[Dict[str, Any]],
+) -> Optional[str]:
+    """MỘT vị từ "lần cập nhật ``PUT /api/admin/users/{id}`` này phải thu hồi MỌI phiên + cắt socket của người đích" —
+    trả lý do (ghi log) hoặc None.
+
+    - Khoá tài khoản (:func:`deactivates_account`) — có từ trước.
+    - F154 (owner 25-11 Q-A10): vai hoặc đơn vị THỰC SỰ đổi. ``assignment_change`` = ``{"role_changed", "unit_changed"}``
+      do :func:`update_user` điền từ giá trị đọc DƯỚI khoá dòng người (cùng nguồn với bước ghi phân công) — không từ bản
+      nạp đầu yêu cầu. Lý do: socket giữ phòng ``role_*`` / ``unit_*`` vào lúc kết nối, phiên cũ mang vai / đơn vị cũ.
+
+    Đổi email / họ tên / kỹ năng… KHÔNG thu hồi (owner chỉ nêu vai, đơn vị)."""
+    if deactivates_account(status_transition):
+        return "Account deactivated by administrator"
+    change = assignment_change or {}
+    if change.get("role_changed"):
+        return "Role changed by administrator"
+    if change.get("unit_changed"):
+        return "Unit changed by administrator"
+    return None
+
+
+async def revoke_all_access_before_commit(db: AsyncSession, users, *, reason: str) -> None:
+    """MỘT cơ chế "thu hồi MỌI phiên + cắt MỌI socket của các tài khoản ``users`` TRƯỚC commit, lỗi ⇒ từ chối" — F154.
+
+    ``users``: danh sách ``models.User`` (rỗng ⇒ không làm gì; trùng id ⇒ một lần). MỌI đường dưới đây gọi CHÍNH hàm này —
+    không bản thứ hai:
+    - Quản trị đặt mật khẩu (:func:`set_password_by_admin`);
+    - ``PUT /api/admin/users/{id}``: khoá tài khoản / đổi vai / đổi đơn vị (owner 25-11 Q-A10);
+    - khoá tài khoản HÀNG LOẠT (:func:`perform_bulk_action` ``change_status``);
+    - xoá tài khoản lẻ + hàng loạt (:func:`delete_user`, :func:`perform_bulk_action` ``delete``) — owner 25-11 (đường anh
+      em, ý 2): cắt socket NGAY;
+    - đổi vai qua gỡ vai hàng loạt / xoá vai tự tạo (``role_service``), đồng bộ vai (:func:`sync_users_to_casbin`), gắn tài
+      khoản làm cộng tác viên (``collaborator_service.create_collaborator``) — owner 25-11 (đường anh em, ý 1).
+
+    Thứ tự:
+    1. ``flush`` thay đổi của người gọi ⇒ dòng ``user`` bị khoá; lượt đăng nhập đồng thời phải chờ (flush-before-revoke).
+    2. :func:`invalidate_all_sessions` chế độ NGHIÊM cho TỪNG người (id tăng): đánh dấu ``revoked_at`` mọi hàng phiên
+       (staged trong giao dịch người gọi), đặt ``user_blacklist:{id}``, xoá ``session:{jti}`` + đặt ``blacklist:{jti}`` —
+       dọn Redis hụt cũng là lỗi. Callback sau-commit nó trả về KHÔNG chạy: bước 3 đã cắt rồi.
+    3. ``force_disconnect_user_strict`` MỘT lệnh cho cả tập: cắt socket trên MỌI worker sống, chờ ACK; thiếu ACK / không
+       worker ⇒ lỗi. Một lệnh ⇒ chờ tối đa MỘT lần hết hạn ACK dù bao nhiêu người (khuôn khoá hàng loạt cũ của router).
+
+    Bất kỳ lỗi nào ⇒ :class:`SessionRevocationUnavailable` (503). Người gọi KHÔNG commit ⇒ thay đổi nghiệp vụ, hàng thu
+    hồi, nhật ký thao tác cùng rollback (owner Q-A9: "không thu hồi được ⇒ từ chối, không đổi gì")."""
+    targets = sorted({u.id: u for u in users}.values(), key=lambda u: u.id)
+    if not targets:
+        return
+    user_ids = [u.id for u in targets]
+    await db.flush()
+    try:
+        for target in targets:
+            await invalidate_all_sessions(db, target, reason=reason, fail_on_cache_cleanup=True)
+        from app.socket_manager import force_disconnect_user_strict
+
+        # Một người ⇒ đối số int, nhiều người ⇒ danh sách: GIỮ đúng dạng lời gọi cũ của nhánh khoá lẻ / khoá hàng loạt
+        # (hàm nhận cả hai, cùng một lệnh) để các bộ ghi lời gọi trong test cũ không đổi nghĩa.
+        await force_disconnect_user_strict(user_ids if len(user_ids) > 1 else user_ids[0])
+    except Exception as exc:
+        log.error(
+            "Revoke-all before commit failed — refusing the change",
+            user_ids=user_ids,
+            reason=reason,
+            error_type=type(exc).__name__,
+            error=chu_loi_an_toan(exc),
+        )
+        raise SessionRevocationUnavailable(
+            context={"user_ids": user_ids, "reason": reason, "error_type": type(exc).__name__}
+        ) from exc
+
+
 async def update_user(
     db: AsyncSession,
     db_user: models.User,
@@ -714,11 +847,16 @@ async def update_user(
     assigned_by_user_id: Optional[int] = None,  # ✅ PHASE 2: Track who made the assignment
     request_meta: Optional[Any] = None,  # PR-B Q4: IP / User-Agent cho nhật ký tự thu hồi quyền duyệt chéo
     status_transition_out: Optional[Dict[str, Any]] = None,  # PR-B lượt 3: chuyển trạng thái THỰC TẾ (đọc dưới khoá)
+    assignment_change_out: Optional[Dict[str, Any]] = None,  # F154: vai / đơn vị có THỰC SỰ đổi (đọc dưới khoá)
 ) -> Tuple[models.User, Callable]:
     """
     ``status_transition_out`` (PR-B lượt 3, Codex lượt 2 điểm chặn 6): khi yêu cầu có ``status``, hàm điền
     ``{"old": <trạng thái đọc DƯỚI khoá dòng người>, "new": <trạng thái mới>}`` — router quyết thu hồi phiên + ngắt socket
     bằng :func:`deactivates_account` trên CHÍNH giá trị này, không bằng bản nạp từ đầu yêu cầu.
+
+    ``assignment_change_out`` (F154, owner 25-11 Q-A10): hàm điền ``{"role_changed", "unit_changed"}`` — CHÍNH hai cờ quyết
+    việc ghi phân công bên dưới (so với vai / đơn vị đọc lại DƯỚI khoá dòng người). Router truyền nó cùng
+    ``status_transition_out`` vào :func:`access_revocation_reason`.
 
     ✅ ATOMIC TRANSACTION (v17 + PHASE 2):
     Update user with atomic DB + Casbin + UserUnitAssignment transaction.
@@ -751,11 +889,8 @@ async def update_user(
         update_data = user_in.model_dump(exclude_unset=True)
 
         if "email" in update_data and update_data["email"] != db_user.email:
-            existing_user = await get_user_by_email(db, update_data["email"])
-            if existing_user and existing_user.id != user_id_for_logging:
-                raise DuplicateResourceError(
-                    detail="Email already registered by another user"
-                )
+            # R25 (anh em T8): CÙNG cổng kiểm trùng không phân biệt hoa thường + câu 3.2 với router.
+            await assert_email_free(db, update_data["email"], exclude_user_id=user_id_for_logging)
 
         # GĐ1b PR-B Q4 (owner 20-11 / 21-11): đổi vai khỏi Cán bộ / khoá tài khoản ⇒ tự thu hồi MỌI quyền duyệt chéo chưa hết
         # hạn, CÙNG giao dịch (router commit một lần). Đặt TRƯỚC đồng bộ Casbin (adapter ghi bằng phiên RIÊNG, không rollback
@@ -809,6 +944,8 @@ async def update_user(
         role_changed = new_db_role != old_db_role
         unit_changed = new_db_unit_id != old_db_unit_id
         assignment_changed = role_changed or unit_changed
+        if assignment_change_out is not None:
+            assignment_change_out.update(role_changed=role_changed, unit_changed=unit_changed)
 
         # ✅ ATOMIC FIX: Begin nested transaction (savepoint)
         # This ensures DB + Assignment + Casbin operations are atomic
@@ -826,6 +963,12 @@ async def update_user(
                 if value is None and field not in _CLEARABLE_USER_FIELDS:
                     continue
                 setattr(db_user, field, value)
+            # R39: ghi các ô vừa gán (gồm email) NGAY, trong cổng đổi lỗi chỉ mục email ⇒ 409 câu 3.2 (không 500). Không flush ở
+            # đây thì câu UPDATE email đi theo autoflush của một câu đọc bất kỳ bên dưới (bản ghi phân công, Casbin) — lỗi chỉ mục nổ
+            # NGOÀI cổng. Dòng người đã khoá ``FOR UPDATE`` / ``FOR NO KEY UPDATE`` ở trên ⇒ flush sớm không đổi thứ tự khoá.
+            # R46: cùng cổng cũng đổi lỗi chỉ mục ``username`` (hiện chưa đường nào đổi ``username`` — ``UserUpdate`` không có ô ấy).
+            with account_conflict_as_duplicate():
+                await db.flush()
 
             # ✅ REFACTORED: Use avatar_content + avatar_filename (Issue #3)
             if _co_avatar_duoc_gui(avatar_content, avatar_filename):
@@ -948,11 +1091,11 @@ async def update_user(
 
     except Exception as e:
         # ✅ Router will handle rollback
+        # R46 (3): không ``str(e)`` / ``exc_info`` (xem ``create_user``) — câu UPDATE mang email mới.
         log.error(
             "Failed to update user (rolled back atomic transaction)",
             user_id=user_id_for_logging,
-            error=str(e),
-            exc_info=True,
+            error=loai_loi_an_toan(e),
         )
         raise e
 
@@ -1009,7 +1152,10 @@ async def update_profile(
         db.add(db_user)
 
         # ✅ TRANSACTION FIX: Flush instead of commit
-        await db.flush()
+        # R39: trùng email ở chỉ mục duy nhất (đường đua lọt cổng kiểm trùng) ⇒ 409 câu 3.2, không 500. Từ lúc gán email ở trên
+        # tới đây không có câu đọc CSDL nào (lưu ảnh đại diện là ghi tệp) ⇒ câu UPDATE email đi ĐÚNG lần flush này.
+        with account_conflict_as_duplicate():
+            await db.flush()
         await db.refresh(db_user)
 
         # ✅ Create post-commit callback (empty - no post-commit actions needed)
@@ -1021,11 +1167,11 @@ async def update_profile(
 
     except Exception as e:
         # ✅ Router will handle rollback
-        log.error(  # ✅ SỬA LỖI: Xóa `await`
+        # R46 (3): không ``str(e)`` / ``exc_info`` (xem ``create_user``) — câu UPDATE mang email mới.
+        log.error(
             "Failed to update profile",
             user_id=user_id_for_logging,
-            error=str(e),
-            exc_info=True,
+            error=loai_loi_an_toan(e),
         )
         raise e
 
@@ -1071,6 +1217,11 @@ async def delete_user(
         # Save data for emit before deletion
         deleted_username = user_to_delete.username
 
+        # F154 (owner 25-11, đường anh em ý 2): xoá tài khoản ⇒ thu hồi mọi phiên + cắt socket NGAY, qua cơ chế chung —
+        # SAU khi K4 cho xoá (không đăng xuất người không bị xoá), TRƯỚC câu DELETE (hàng phiên còn để đánh dấu, khoá
+        # ``session:{jti}`` còn để dọn). Lỗi ⇒ 503, không xoá.
+        await revoke_all_access_before_commit(db, [user_to_delete], reason="Account deleted by administrator")
+
         await db.delete(user_to_delete)
 
         # ✅ TRANSACTION FIX: Flush instead of commit
@@ -1091,9 +1242,8 @@ async def delete_user(
 
     except Exception as e:
         # ✅ Router will handle rollback
-        log.error(
-            "Failed to delete user", user_id=user_id, error=str(e), exc_info=True
-        )  # ✅ SỬA LỖI: Xóa `await`
+        # R46 (3): không ``str(e)`` / ``exc_info`` — lỗi CSDL trên bảng ``user`` có thể in cả hàng (``Failing row contains``) mang email.
+        log.error("Failed to delete user", user_id=user_id, error=loai_loi_an_toan(e))
         raise e
 
 
@@ -1110,8 +1260,9 @@ async def handle_forgot_password(db: AsyncSession, email_in: str):
         current_count = int(current_count_str) if current_count_str else 0
 
         if current_count >= 5:
+            # R46 (3): không ghi email — dấu vân tay đủ để gom các yêu cầu cùng một hộp thư.
             log.warning(
-                "Forgot password rate limit (by email) exceeded", email=cleaned_email
+                "Forgot password rate limit (by email) exceeded", email_fp=token_fingerprint(cleaned_email.lower())
             )
             # Vẫn trả về thành công (không để lộ thông tin)
             return
@@ -1131,7 +1282,7 @@ async def handle_forgot_password(db: AsyncSession, email_in: str):
         # (no enumeration leak), they just won't receive an email.
         log.error(
             "Failed to check/set email rate limit for forgot_password — fail-closed",
-            email=cleaned_email,
+            email_fp=token_fingerprint(cleaned_email.lower()),  # R46 (3): không ghi email
             error=str(e_redis),
         )
         return  # Silently return (same as rate-limited response)
@@ -1139,7 +1290,7 @@ async def handle_forgot_password(db: AsyncSession, email_in: str):
     # (Logic cũ tiếp tục)
     user = await get_user_by_email(db, email=email_in)
     if not user:
-        log.debug("User not found for forgot password request", email=cleaned_email)
+        log.debug("User not found for forgot password request", email_fp=token_fingerprint(cleaned_email.lower()))
         return
 
     log.info(
@@ -1173,6 +1324,11 @@ async def handle_forgot_password(db: AsyncSession, email_in: str):
     )
 
 
+#: R2 (bảng câu chữ owner duyệt 26-11): Redis không nhận được lượt "giành" mã đặt lại (SET NX) ⇒ TỪ CHỐI (fail-closed), giữ
+#: lớp ``InvalidToken`` / mã trạng thái như trước; chỉ thay câu tiếng Anh "Unable to process reset. Please try again.".
+PASSWORD_RESET_UNAVAILABLE_DETAIL = "Chưa xử lý được yêu cầu đặt lại mật khẩu. Vui lòng thử lại sau."
+
+
 async def reset_password(
     db: AsyncSession, token: str, new_password: str
 ) -> Tuple[models.User, Callable]:
@@ -1196,7 +1352,7 @@ async def reset_password(
         except Exception as redis_err:
             log.error("Redis SET NX failed for reset token claim — fail-closed",
                       error=str(redis_err))
-            raise InvalidToken(detail="Unable to process reset. Please try again.")
+            raise InvalidToken(detail=PASSWORD_RESET_UNAVAILABLE_DETAIL)
         if not claimed:
             log.warning("Reset token reuse attempt blocked (SET NX)", token_fp=token_fingerprint(token))
             raise InvalidToken(detail="This reset link has already been used")
@@ -1213,8 +1369,9 @@ async def reset_password(
 
         user = await get_user_by_email(db, email=email)
         if not user:
+            # R46 (3): không ghi email trong token — dấu vân tay của token đủ để đối chiếu.
             log.warning(
-                "Reset token for non-existent user", email=email
+                "Reset token for non-existent user", token_fp=token_fingerprint(token)
             )
             raise ResourceNotFoundError(
                 detail="User associated with this token not found."
@@ -1279,9 +1436,8 @@ async def reset_password(
 
     except Exception as e:
         # ✅ Router will handle rollback
-        log.error(
-            "Failed to reset password", token=token, error=str(e), exc_info=True
-        )  # ✅ SỬA LỖI: Xóa `await`
+        # R46 (3): KHÔNG ghi ``token`` (JWT đặt lại mật khẩu — payload mang EMAIL, base64) mà ghi dấu vân tay; không ``str(e)`` / ``exc_info``.
+        log.error("Failed to reset password", token_fp=token_fingerprint(token), error=loai_loi_an_toan(e))
         raise e
 
 
@@ -1330,12 +1486,8 @@ async def change_password(
 
     except Exception as e:
         # ✅ Router will handle rollback
-        log.error(  # ✅ SỬA LỖI: Xóa `await`
-            "Failed to change password",
-            user_id=user_id_for_logging,
-            error=str(e),
-            exc_info=True,
-        )
+        # R46 (3): không ``str(e)`` / ``exc_info`` (xem ``create_user``).
+        log.error("Failed to change password", user_id=user_id_for_logging, error=loai_loi_an_toan(e))
         raise e
 
 
@@ -1356,10 +1508,21 @@ async def remove_user_from_global_blacklist(user_id: int):
 
 
 async def set_password_by_admin(
-    db: AsyncSession, user_id: int, new_password: str
+    db: AsyncSession, user_id: int, new_password: str, *, actor_id: int
 ) -> Tuple[models.User, Callable]:
     """
     Admin sets password for a user.
+
+    F154 (owner 25-11) — service là tầng chủ sở hữu của "đặt mật khẩu bởi Quản trị ⇒ mọi phiên cũ của người đích chết":
+    - Q-A1: bật ``password_reset_required`` ⇒ người đích BẮT BUỘC đổi mật khẩu ở lần đăng nhập kế (mật khẩu Quản trị biết
+      chỉ là tạm; cổng F128 ở ``deps.get_current_user`` cưỡng chế).
+    - T1/T2: :func:`revoke_all_access_before_commit` — thu hồi mọi phiên (CSDL + Redis, nghiêm) và cắt mọi socket TRƯỚC
+      commit; lỗi ⇒ :class:`SessionRevocationUnavailable` (503), router không commit ⇒ mật khẩu KHÔNG đổi (Q-A9).
+    - T3 (phần log): structlog ghi ``actor_id`` thật (trước đây viết cứng ``admin_user="admin"``). Nhật ký thao tác (bảng
+      ``user_activity_log``) do router ghi CÙNG giao dịch, trước commit (Q-A8) — không ghi mật khẩu / hash ở cả hai chỗ.
+
+    Cổng quyền (phạm vi đơn vị + cấp vai + không tự đặt cho mình) là việc của
+    ``deps.verify_user_management_permission`` — router gọi TRƯỚC hàm này.
 
     IMPORTANT: This function does NOT commit the transaction.
     Router must call db.commit() and then execute the returned callback.
@@ -1369,36 +1532,35 @@ async def set_password_by_admin(
     """
     try:
         user = await get_user_by_id(db, user_id)
-        
+
         # ✅ SECURITY: Prevent setting the same password (for consistency)
         if verify_password(new_password, user.password_hash):
             raise BadRequest(detail="New password must be different from the current password")
 
         user.password_hash = get_password_hash(new_password)
+        user.password_reset_required = True
         db.add(user)
 
-        # ✅ TRANSACTION FIX: Flush instead of commit
-        await db.flush()
+        # flush (khoá dòng người) → thu hồi mọi phiên + cắt socket, TRƯỚC commit; lỗi ⇒ ném, không đổi gì.
+        await revoke_all_access_before_commit(db, [user], reason="Password set by administrator")
+
+        target_id = user.id
 
         # ✅ Create post-commit callback
         async def _post_commit():
             """Execute after router commits the transaction."""
             log.info(
                 "Admin set password for user successfully",
-                admin_user="admin",
-                user_id=user.id,
+                actor_id=actor_id,
+                user_id=target_id,
             )
 
         return user, _post_commit
 
     except Exception as e:
         # ✅ Router will handle rollback
-        log.error(  # ✅ SỬA LỖI: Xóa `await`
-            "Failed to set password by admin",
-            user_id=user_id,
-            error=str(e),
-            exc_info=True,
-        )
+        # R46 (3): không ``str(e)`` / ``exc_info`` (xem ``create_user``).
+        log.error("Failed to set password by admin", user_id=user_id, error=loai_loi_an_toan(e))
         raise e
 
 
@@ -1546,11 +1708,14 @@ async def invalidate_all_sessions(
     except Exception as e:
         # Rollback tự động nếu lỗi trong `async with db.begin()`
         if not isinstance(e, BaseAppException):
+            # R46 (3): không ``str(e)``; ``exc_info`` CHỈ khi lỗi không dính CSDL (lỗi Redis / bộ nhớ đệm vẫn cần khung ngăn xếp: lỗi gốc bị
+            # bọc thành ``UserServiceError`` và router gọi chỉ ghi ``detail`` — nên ở đây là chỗ DUY NHẤT còn khung). Lỗi CSDL ⇒ traceback thô
+            # in lại ``DETAIL`` / ``[parameters]`` ⇒ bỏ (``chu_loi_an_toan`` trong ``context`` đã là tóm tắt).
             log.error(
                 "Failed to invalidate sessions",
                 user_id=user_id,
-                error=str(e),
-                exc_info=True,
+                error=loai_loi_an_toan(e),
+                exc_info=not la_loi_csdl(e),
             )
             raise UserServiceError(
                 detail="Could not invalidate sessions",
@@ -1586,12 +1751,8 @@ async def logout_user(db: AsyncSession, user: models.User) -> Tuple[None, Callab
 
     except Exception as e:
         # ✅ Router will handle rollback
-        log.error(
-            "Failed to logout user (legacy function)",
-            user_id=user.id,
-            error=str(e),
-            exc_info=True,
-        )  # ✅ SỬA LỖI: Xóa `await`
+        # R46 (3): không ``str(e)`` / ``exc_info`` (xem ``create_user``).
+        log.error("Failed to logout user (legacy function)", user_id=user.id, error=loai_loi_an_toan(e))
         raise e
 
 
@@ -1666,12 +1827,14 @@ async def perform_bulk_action(
             # ✅ FIX Bug #2: Return Tuple instead of string
             async def _noop():
                 pass
-            return "No users found for the provided IDs. 0 users affected.", _noop, []
+            return "No users found for the provided IDs. 0 users affected.", _noop
 
         processed_count = 0
         message = ""
-        disconnect_ids: list = []  # status-changed ids the router must force-disconnect
         if action == "delete":
+            # F154 (owner 25-11, đường anh em ý 2): xoá hàng loạt ⇒ thu hồi + cắt socket NGAY cho ĐÚNG những người sẽ bị xoá
+            # (đã qua K4), qua cơ chế chung, TRƯỚC các câu DELETE. Lỗi ⇒ 503, không xoá ai.
+            await revoke_all_access_before_commit(db, users_to_process, reason="Account deleted by administrator")
             for user in users_to_process:
                 await db.delete(user)  # Mark user for deletion
                 processed_count += 1
@@ -1750,27 +1913,16 @@ async def perform_bulk_action(
                     new_status=new_status,
                 )
 
-            # Revoke sessions for accounts moved to a NON-active status. Persist
-            # the status (flush ⇒ row lock) BEFORE revoking so a concurrent login
-            # is serialized on the locked row (flush-before-revoke, P0). Strict
-            # cache cleanup so a Redis miss fails the whole bulk → router rollback.
-            # Server-side socket force-disconnect is done by the ROUTER (transport
-            # boundary): this service returns the ids to disconnect.
+            # Khoá hàng loạt (trạng thái mới khác active) ⇒ thu hồi + cắt socket những người THỰC SỰ đổi trạng thái, qua cơ
+            # chế chung (F154: trước đây service thu hồi còn router tự cắt socket — một bản thứ hai của cùng khối). Cơ chế
+            # flush trước (khoá dòng), một lệnh cắt cho cả tập, lỗi ⇒ 503 + không commit.
             if new_status != "active" and ids_changed:
-                await db.flush()
-                by_id = {u.id: u for u in users_to_process}
-                for uid in sorted(ids_changed):
-                    u = by_id.get(uid)
-                    if u is not None:
-                        # Its post-commit callback is not run: the router cuts
-                        # these users strictly BEFORE commit (offboarding).
-                        await invalidate_all_sessions(
-                            db,
-                            u,
-                            reason="Account deactivated by administrator",
-                            fail_on_cache_cleanup=True,
-                        )
-                disconnect_ids = sorted(ids_changed)
+                ids_doi = set(ids_changed)
+                await revoke_all_access_before_commit(
+                    db,
+                    [u for u in users_to_process if u.id in ids_doi],
+                    reason="Account deactivated by administrator",
+                )
 
         # ✅ TRANSACTION FIX: Flush instead of commit
         await db.flush()
@@ -1780,16 +1932,16 @@ async def perform_bulk_action(
             """Execute after router commits the transaction."""
             pass
 
-        return message, _post_commit, disconnect_ids
+        return message, _post_commit
 
     except Exception as e:
         # ✅ Router will handle rollback
-        log.error(  # ✅ SỬA LỖI: Xóa `await`
+        # R46 (3): không ``str(e)`` / ``exc_info`` (xem ``create_user``).
+        log.error(
             "Failed to perform bulk action",
             action=action,
             admin_id=admin_user.id,
-            error=str(e),
-            exc_info=True,
+            error=loai_loi_an_toan(e),
         )
         if isinstance(e, (BadRequest, ResourceNotFoundError)):
             raise e
@@ -1970,6 +2122,7 @@ async def sync_users_to_casbin(
 
     synced_count = 0
     failed_users = []
+    doi_vai: List[models.User] = []  # F154: người bị đổi vai CSDL trong lượt đồng bộ này
 
     from app.repositories import document_bulk_repository as bulk_repo
     from app.services.document_cross_review_service import revoke_grants_on_account_change
@@ -2022,6 +2175,7 @@ async def sync_users_to_casbin(
             )
             db.add(user)
             synced_count += 1
+            doi_vai.append(user)
 
             log.info(
                 "User role synced from Casbin to DB",
@@ -2030,6 +2184,10 @@ async def sync_users_to_casbin(
                 old_role=old_role,
                 new_role=casbin_role
             )
+
+    # F154 (owner 25-11, đường anh em ý 1): ĐÚNG những người vừa bị đổi vai CSDL ⇒ thu hồi mọi phiên + cắt socket qua cơ
+    # chế chung, trước commit; người không đổi vai không bị đụng. Lỗi ⇒ 503, không commit gì.
+    await revoke_all_access_before_commit(db, doi_vai, reason="Role changed by role sync")
 
     # Note: Caller is responsible for db.commit()
 

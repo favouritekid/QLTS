@@ -455,7 +455,7 @@ describe("luatTaoBo dạng MÃ — 12 / 9 số; trùng dòng; sai năm (mã đú
     expect(r).toEqual({
       status: 422,
       body: {
-        detail: "Request validation failed",
+        detail: "Dữ liệu gửi lên chưa hợp lệ.",
         error_code: "VALIDATION_ERROR",
         errors: [{ type: "string_type", loc: ["body", "ma_ho_so", 1], msg: "Input should be a valid string" }],
       },
@@ -475,7 +475,7 @@ describe("luatTaoBo dạng MÃ — 12 / 9 số; trùng dòng; sai năm (mã đú
     expect(goiMa([])).toEqual({
       status: 422,
       body: {
-        detail: "Request validation failed",
+        detail: "Dữ liệu gửi lên chưa hợp lệ.",
         error_code: "VALIDATION_ERROR",
         errors: [{ type: "too_short", loc: ["body", "ma_ho_so"], msg: "List should have at least 1 item after validation, not 0" }],
       },
@@ -791,8 +791,8 @@ describe("luatHuyGhiNhan — so_go_lai = SỐ QUYẾT ĐỊNH, nguyên chuỗi (
 // ── Rà StrictStr (phiên A giao sau nghiệm thu C22): lỗi KIỂU của trường chuỗi ⇒ 422 của pydantic TRƯỚC mọi kiểm của service ─────────────
 describe("C22b luatStrictStrBatBuoc — `StrictStr` bắt buộc: vắng ⇒ 422 missing; không phải chuỗi ⇒ 422 string_type (CouncilDecisionCancelIn.ly_do / so_go_lai, CouncilSetDelete.ly_do)", () => {
   const qd = { so_quyet_dinh: SO_QD, trang_thai: "hieu_luc" }
-  const STRING_TYPE = (truong: string) => ({ status: 422, body: { detail: "Request validation failed", error_code: "VALIDATION_ERROR", errors: [{ type: "string_type", loc: ["body", truong], msg: "Input should be a valid string" }] } })
-  const MISSING = (truong: string) => ({ status: 422, body: { detail: "Request validation failed", error_code: "VALIDATION_ERROR", errors: [{ type: "missing", loc: ["body", truong], msg: "Field required" }] } })
+  const STRING_TYPE = (truong: string) => ({ status: 422, body: { detail: "Dữ liệu gửi lên chưa hợp lệ.", error_code: "VALIDATION_ERROR", errors: [{ type: "string_type", loc: ["body", truong], msg: "Input should be a valid string" }] } })
+  const MISSING = (truong: string) => ({ status: 422, body: { detail: "Dữ liệu gửi lên chưa hợp lệ.", error_code: "VALIDATION_ERROR", errors: [{ type: "missing", loc: ["body", truong], msg: "Field required" }] } })
 
   it("C22b-1: huỷ ghi nhận — `ly_do` KHÔNG phải chuỗi (số / null / bool / mảng / đối tượng) ⇒ 422 string_type loc [body, ly_do] (máy chủ: StrictStr) — KHÔNG phải 400 'phải là chữ'", () => {
     for (const sai of [5, null, true, [], {}]) {
@@ -832,7 +832,7 @@ describe("C22b luatTimHoSo — `tu_khoa: Optional[StrictStr]`, `trang_thai: Opti
     for (const sai of [123456789012, true, ["a"]]) {
       expect(luatTimHoSo({ ...nam, tu_khoa: sai }), JSON.stringify(sai)).toEqual({
         status: 422,
-        body: { detail: "Request validation failed", error_code: "VALIDATION_ERROR", errors: [{ type: "string_type", loc: ["body", "tu_khoa"], msg: "Input should be a valid string" }] },
+        body: { detail: "Dữ liệu gửi lên chưa hợp lệ.", error_code: "VALIDATION_ERROR", errors: [{ type: "string_type", loc: ["body", "tu_khoa"], msg: "Input should be a valid string" }] },
       })
     }
     expect(luatTimHoSo({ ...nam, tu_khoa: null })).toBeNull()
@@ -841,7 +841,7 @@ describe("C22b luatTimHoSo — `tu_khoa: Optional[StrictStr]`, `trang_thai: Opti
   it("C22b-2: `trang_thai` không phải danh sách ('approved' là CHUỖI) ⇒ 422 list_type; null ⇒ nhận", () => {
     expect(luatTimHoSo({ ...nam, trang_thai: "approved" })).toEqual({
       status: 422,
-      body: { detail: "Request validation failed", error_code: "VALIDATION_ERROR", errors: [{ type: "list_type", loc: ["body", "trang_thai"], msg: "Input should be a valid list" }] },
+      body: { detail: "Dữ liệu gửi lên chưa hợp lệ.", error_code: "VALIDATION_ERROR", errors: [{ type: "list_type", loc: ["body", "trang_thai"], msg: "Input should be a valid list" }] },
     })
     expect(luatTimHoSo({ ...nam, trang_thai: null })).toBeNull()
   })
@@ -849,7 +849,7 @@ describe("C22b luatTimHoSo — `tu_khoa: Optional[StrictStr]`, `trang_thai: Opti
     expect(luatTimHoSo({ ...nam, trang_thai: [5, "approved", null] })).toEqual({
       status: 422,
       body: {
-        detail: "Request validation failed",
+        detail: "Dữ liệu gửi lên chưa hợp lệ.",
         error_code: "VALIDATION_ERROR",
         errors: [
           { type: "string_type", loc: ["body", "trang_thai", 0], msg: "Input should be a valid string" },
@@ -865,7 +865,7 @@ describe("C22b luatTaoBo — `phien_ban_kiem: Optional[StrictStr]`, 1…128 KÝ 
   const anh = { thuTuChuan: [1, 4, 9], dau: "DAU" }
   const idTheoMa = new Map<string, number>()
   const goi = (phien_ban_kiem: unknown) => luatTaoBo({ profile_ids: [1, 4, 9], phien_ban_kiem, academic_year: 2026 }, { anh, idTheoMa })
-  const loi = (type: string, msg: string) => ({ status: 422, body: { detail: "Request validation failed", error_code: "VALIDATION_ERROR", errors: [{ type, loc: ["body", "phien_ban_kiem"], msg }] } })
+  const loi = (type: string, msg: string) => ({ status: 422, body: { detail: "Dữ liệu gửi lên chưa hợp lệ.", error_code: "VALIDATION_ERROR", errors: [{ type, loc: ["body", "phien_ban_kiem"], msg }] } })
 
   it("C22b-3: không phải chuỗi (số / bool / mảng) ⇒ 422 string_type loc [body, phien_ban_kiem] — KHÔNG phải câu 'Value error, Dạng id cần …'", () => {
     for (const sai of [123, true, ["DAU"]]) expect(goi(sai), JSON.stringify(sai)).toEqual(loi("string_type", "Input should be a valid string"))

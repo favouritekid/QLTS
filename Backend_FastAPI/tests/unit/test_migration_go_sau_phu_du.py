@@ -77,6 +77,8 @@ def _danh_sach_go():
         "gd2cs20261122": tuple(m.GO_GD2C_C2),
         "thcsnb20261122": tuple(m.GO_THCS_NB),
         "thcsmap20261122": tuple(m.GO_THCS_MAP),
+        "crgrevoke20261126": tuple(m.GO_CRG_REVOKE),
+        "emailfold20261128": tuple(m.GO_EMAIL_FOLD),
     }
 
 
@@ -164,6 +166,8 @@ def test_go_sau_bang_ghep_moi_revision_noi_sau(ten, revision):
         ("test_gd2c_c2_migration", "csdl_truoc", "gd2cs20261122"),
         ("test_thcs_danh_muc_migration", "csdl_truoc_nb", "thcsnb20261122"),
         ("test_thcs_mapping_migration", "csdl_truoc_map", "thcsmap20261122"),
+        ("test_thcs_mapping_migration", "csdl_truoc_crg", "crgrevoke20261126"),
+        ("test_thcs_mapping_migration", "csdl_truoc_emailfold", "emailfold20261128"),
     ],
 )
 def test_fixture_go_moi_phan_noi_sau_roi_phan_cua_revision(ten_mod, ten_ham, revision):
@@ -175,3 +179,72 @@ def test_fixture_gd2a_go_moi_phan_noi_sau_moc_truoc_phan_gd2a():
     """``test_gd2a_migration`` nâng tới ``head``: CSDL trước nâng cấp phải gỡ MỌI phần nối sau :data:`MOC` trước tiên."""
     sau = _ghep_sau(MOC)
     assert _cau_go_cua_fixture("test_gd2a_migration", "csdl_truoc")[: len(sau)] == sau
+
+
+def test_e6_check_ly_do_thu_hoi_duyet_cheo_model_bang_migration():
+    """E6: chuỗi CHECK ``ck_cross_review_grant_revoke_reason`` của model (bản ``create_all``) == bản chép trong migration
+    ``crgrevoke20261126`` (migration không import mã ứng dụng) — sửa một bên mà quên bên kia ⇒ ĐỎ."""
+    import importlib.util
+
+    from app.models.admission_config.document_review import CK_CROSS_REVIEW_GRANT_REVOKE_REASON_SQL
+
+    tep = THU_MUC_MIGRATION / "crgrevoke20261126_cross_review_grant_revoke_reason.py"
+    spec = importlib.util.spec_from_file_location("crgrevoke20261126", tep)
+    mig = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mig)
+    assert (mig.revision, mig.down_revision) == ("crgrevoke20261126", "thcsmap20261122")
+    assert mig.SQL_CK_REVOKE_REASON == CK_CROSS_REVIEW_GRANT_REVOKE_REASON_SQL
+
+
+# ═══════════════════ R39 (owner 28-11) — ``emailfold20261128``: MỘT biểu thức gập email cho model, migration, câu kiểm trùng ═══════════
+def _mig_emailfold():
+    import importlib.util
+
+    tep = THU_MUC_MIGRATION / "emailfold20261128_user_email_ascii_fold_unique.py"
+    spec = importlib.util.spec_from_file_location("emailfold20261128", tep)
+    mig = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mig)
+    return mig
+
+
+def test_r39_migration_noi_sau_e6():
+    mig = _mig_emailfold()
+    assert (mig.revision, mig.down_revision) == ("emailfold20261128", "crgrevoke20261126")
+
+
+def test_r39_cau_tao_chi_muc_migration_bang_cau_bien_dich_tu_model():
+    """Câu ``CREATE UNIQUE INDEX`` chép trong migration == câu SQLAlchemy biên dịch từ chỉ mục của model (bản ``create_all``) trên
+    phương ngữ PostgreSQL — đổi tên, biểu thức, bảng chữ một bên mà quên bên kia ⇒ ĐỎ (kể cả lệch MỘT chữ mà phép thử CSDL
+    ``Alice`` / ``alice`` không chạm tới)."""
+    from sqlalchemy.dialects import postgresql
+    from sqlalchemy.schema import CreateIndex
+
+    from app.models.user import USER_EMAIL_FOLD_UNIQUE_INDEX, User
+
+    (cm,) = [i for i in User.__table__.indexes if i.name == USER_EMAIL_FOLD_UNIQUE_INDEX]
+    assert str(CreateIndex(cm).compile(dialect=postgresql.dialect())) == _mig_emailfold().SQL_CREATE_INDEX
+
+
+def test_r39_bang_chu_migration_bang_bang_chu_quy_tac_email():
+    """Hai bảng chữ chép trong migration == ``app.utils.email_case`` (nguồn của Python ``fold_email_case`` và SQL)."""
+    from app.utils.email_case import ASCII_LOWER, ASCII_UPPER
+
+    mig = _mig_emailfold()
+    assert (mig.ASCII_UPPER, mig.ASCII_LOWER) == (ASCII_UPPER, ASCII_LOWER)
+    assert mig.SQL_FOLD_EXPR == "translate(email, '%s', '%s')" % (ASCII_UPPER, ASCII_LOWER)
+
+
+def test_r39_cau_kiem_trung_email_dung_bieu_thuc_cua_chi_muc():
+    """Câu đọc của cổng kiểm trùng (``email_in_use_query``) so CHÍNH biểu thức của chỉ mục (cột có tên bảng phía trước) — lệch thì
+    cổng và CSDL hiểu "trùng" khác nhau."""
+    from sqlalchemy.dialects import postgresql
+
+    from app.repositories.user_repository import email_in_use_query
+
+    sql = str(
+        email_in_use_query("alice@x.vn", exclude_user_id=None).compile(
+            dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}
+        )
+    )
+    bieu_thuc = _mig_emailfold().SQL_FOLD_EXPR.replace("translate(email,", 'translate("user".email,', 1)
+    assert bieu_thuc + " = 'alice@x.vn'" in sql, sql

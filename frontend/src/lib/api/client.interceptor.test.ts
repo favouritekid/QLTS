@@ -15,6 +15,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 // thường; một `let` ở đây sẽ vướng TDZ khi factory chạy.
 const captured = vi.hoisted(() => ({
   onError: undefined as ((error: unknown) => Promise<unknown>) | undefined,
+  onRequest: undefined as ((config: unknown) => unknown) | undefined,
 }));
 
 vi.mock("axios", async (importActual) => {
@@ -34,7 +35,11 @@ vi.mock("axios", async (importActual) => {
     defaults: { headers: { common: Record<string, unknown> } };
   };
   instance.interceptors = {
-    request: { use: vi.fn() },
+    request: {
+      use: vi.fn((onRequest: (config: unknown) => unknown) => {
+        captured.onRequest = onRequest;
+      }),
+    },
     response: {
       use: vi.fn((_onSuccess: unknown, onError: (error: unknown) => Promise<unknown>) => {
         captured.onError = onError;
@@ -77,9 +82,21 @@ import axios, { AxiosError } from "axios";
 import {
   refreshAccessToken,
   RefreshFailure,
+  RefreshAbortedError,
   isSessionKeptAliveError,
 } from "./refresh";
-import { isApiLoggedOut, setApiLoggedOut } from "./client";
+import {
+  isApiLoggedOut,
+  setApiLoggedOut,
+  AUTH_GENERATION_ON_CONFIG,
+  LOGIN_EPOCH_ON_CONFIG,
+} from "./client";
+import {
+  getAuthGeneration,
+  markAuthenticatedSession,
+  readLoginEpochState,
+  writeNewLoginEpoch,
+} from "./session-flags";
 import { installFakeIdb, removeWebLocks } from "./refresh-coordination/test-harness";
 
 const mockedRefresh = vi.mocked(refreshAccessToken);
@@ -268,6 +285,277 @@ describe("interceptor 401 — quyết định logout khi refresh thất bại", 
     expect(isApiLoggedOut()).toBe(false);
     expect(window.location.href).toBe("");
   });
+
+  // Gói C R16 (Codex C1): đăng xuất / thu hồi tới TRONG LÚC chờ refresh.
+  it("R16: cờ đăng xuất bật trong lúc chờ refresh ⇒ KHÔNG gửi lại request gốc", async () => {
+    mockedRefresh.mockImplementationOnce(async () => {
+      setApiLoggedOut(true);
+    });
+
+    const rejected = await captured.onError!(requestError401()).then(
+      () => "ĐÃ GỬI LẠI",
+      (e) => e,
+    );
+
+    expect(rejected).not.toBe("ĐÃ GỬI LẠI");
+    expect((rejected as AxiosError).response?.status).toBe(401);
+    // Không tự ra thêm một quyết định đăng xuất chồng lên lối đang chạy.
+    expect(isSessionKeptAliveError(rejected)).toBe(true);
+    expect(window.location.href).toBe("");
+  });
+
+  it("R16: refresh bị bỏ (RefreshAbortedError) ⇒ KHÔNG force_login, không dọn store", async () => {
+    mockedRefresh.mockRejectedValueOnce(new RefreshAbortedError());
+
+    await expect(captured.onError!(requestError401())).rejects.toMatchObject({
+      response: { status: 401 },
+    });
+
+    expect(window.location.href).toBe("");
+    expect(authStore.logout).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * Gói C R33 (owner 27-11-2026, Codex X2) — phản hồi của PHIÊN CŨ tới muộn.
+ *
+ * Request được gửi ở thế hệ phiên cũ (đóng dấu `qltsAuthGeneration` lúc gửi);
+ * giữa chừng auth bị dọn rồi đăng nhập lại (`markAuthenticatedSession`). Phản
+ * hồi cũ không được: refresh / gửi lại bằng cookie của phiên MỚI, reauth, hay
+ * `force_login` phiên mới.
+ */
+describe("interceptor R33 — bỏ qua phản hồi của thế hệ phiên cũ", () => {
+  function loi(status: number, extra: Record<string, unknown> = {}): AxiosError {
+    return new AxiosError(
+      "x",
+      "ERR_BAD_REQUEST",
+      { url: "/api/admissions/611", headers: {}, ...extra } as never,
+      undefined,
+      { status, data: {}, statusText: "", headers: {}, config: {} } as never,
+    );
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setApiLoggedOut(false);
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      writable: true,
+      value: { pathname: "/admissions/611", search: "", href: "" },
+    });
+  });
+
+  afterEach(() => {
+    setApiLoggedOut(false);
+  });
+
+  it("request interceptor ĐÓNG DẤU thế hệ phiên lúc gửi", () => {
+    const config = captured.onRequest!({ url: "/api/leads", headers: {}, method: "get" }) as Record<
+      string,
+      unknown
+    >;
+
+    expect(config[AUTH_GENERATION_ON_CONFIG]).toBe(getAuthGeneration());
+  });
+
+  it("STEP 0: lần gửi lại 401 của thế hệ CŨ ⇒ KHÔNG reauth, không dọn state", async () => {
+    const cu = getAuthGeneration();
+    markAuthenticatedSession(); // đăng nhập lại ⇒ thế hệ mới
+
+    const rejected = await captured.onError!(
+      loi(401, { _retry: true, [AUTH_GENERATION_ON_CONFIG]: cu }),
+    ).catch((e) => e);
+
+    expect((rejected as AxiosError).response?.status).toBe(401);
+    expect(isSessionKeptAliveError(rejected)).toBe(true);
+    expect(window.location.href).toBe("");
+    expect(isApiLoggedOut()).toBe(false);
+    expect(authStore.logout).not.toHaveBeenCalled();
+  });
+
+  it("401 lần đầu của thế hệ CŨ ⇒ KHÔNG refresh, KHÔNG gửi lại bằng cookie phiên mới", async () => {
+    const cu = getAuthGeneration();
+    markAuthenticatedSession();
+
+    const rejected = await captured.onError!(
+      loi(401, { [AUTH_GENERATION_ON_CONFIG]: cu }),
+    ).then(
+      () => "ĐÃ GỬI LẠI",
+      (e) => e,
+    );
+
+    expect(rejected).not.toBe("ĐÃ GỬI LẠI");
+    expect(mockedRefresh).not.toHaveBeenCalled();
+    expect(window.location.href).toBe("");
+  });
+
+  it("đổi phiên TRONG LÚC chờ refresh, refresh cũ hỏng terminal ⇒ KHÔNG force_login phiên mới", async () => {
+    mockedRefresh.mockImplementationOnce(async () => {
+      markAuthenticatedSession();
+      throw refreshFailure({ kind: "terminal", status: 401 });
+    });
+
+    await expect(
+      captured.onError!(loi(401, { [AUTH_GENERATION_ON_CONFIG]: getAuthGeneration() })),
+    ).rejects.toBeTruthy();
+
+    expect(window.location.href).toBe("");
+    expect(isApiLoggedOut()).toBe(false);
+    expect(authStore.logout).not.toHaveBeenCalled();
+  });
+
+  it("đổi phiên TRONG LÚC chờ refresh, refresh thành công ⇒ KHÔNG gửi lại request của phiên cũ", async () => {
+    mockedRefresh.mockImplementationOnce(async () => {
+      markAuthenticatedSession();
+    });
+
+    const rejected = await captured.onError!(
+      loi(401, { [AUTH_GENERATION_ON_CONFIG]: getAuthGeneration() }),
+    ).then(
+      () => "ĐÃ GỬI LẠI",
+      (e) => e,
+    );
+
+    expect(rejected).not.toBe("ĐÃ GỬI LẠI");
+    expect(isSessionKeptAliveError(rejected)).toBe(true);
+    expect(window.location.href).toBe("");
+  });
+
+  /** R41 (Codex Z1): request đóng dấu THẬT qua request interceptor, rồi tab KHÁC đăng nhập. */
+  function guiRoiTabKhacDangNhap(extra: Record<string, unknown> = {}) {
+    window.localStorage.clear();
+    writeNewLoginEpoch(1);
+    const config = captured.onRequest!({ url: "/api/admissions/611", headers: {}, method: "get" }) as Record<
+      string,
+      unknown
+    >;
+    writeNewLoginEpoch(2); // tab B đăng nhập: thế hệ của tab NÀY không đổi
+    return loi(401, { ...config, ...extra });
+  }
+
+  it("R41: request interceptor đóng dấu cả KỶ NGUYÊN đăng nhập lúc gửi", () => {
+    window.localStorage.clear();
+    writeNewLoginEpoch(1);
+    const config = captured.onRequest!({ url: "/api/leads", headers: {}, method: "get" }) as Record<
+      string,
+      unknown
+    >;
+
+    expect(config[LOGIN_EPOCH_ON_CONFIG]).toEqual(readLoginEpochState());
+  });
+
+  it("🔴 Z1 STEP 0: tab KHÁC đã đăng nhập sau lúc gửi ⇒ 401 lần gửi lại KHÔNG reauth, không dọn state", async () => {
+    const rejected = await captured.onError!(guiRoiTabKhacDangNhap({ _retry: true })).catch((e) => e);
+
+    expect(isSessionKeptAliveError(rejected)).toBe(true);
+    expect(window.location.href).toBe("");
+    expect(isApiLoggedOut()).toBe(false);
+  });
+
+  it("🔴 Z1: 401 lần đầu, tab KHÁC đã đăng nhập ⇒ KHÔNG refresh", async () => {
+    await captured.onError!(guiRoiTabKhacDangNhap()).catch(() => undefined);
+
+    expect(mockedRefresh).not.toHaveBeenCalled();
+    expect(window.location.href).toBe("");
+  });
+
+  it("CÙNG thế hệ (không đổi phiên) ⇒ STEP 0 vẫn reauth như R27", async () => {
+    await captured.onError!(
+      loi(401, { _retry: true, [AUTH_GENERATION_ON_CONFIG]: getAuthGeneration() }),
+    ).catch(() => undefined);
+
+    expect(window.location.href).toContain("reauth=true");
+  });
+});
+
+/**
+ * Gói C R27 (owner 27-11-2026, Codex Q4) — request VẪN 401 ở lần GỬI LẠI sau
+ * refresh. Trước đây interceptor chỉ reject (lỗi tới caller, không ai điều
+ * hướng). Nay ⇒ `leaveForReauth()`: dọn state + `/login?reauth=true` (giữ
+ * refresh token; KHÔNG `force_login` — 401 của backend không phân biệt phiên
+ * chết với lỗi DB tạm, `deps.py` ~:412).
+ */
+describe("interceptor R27 — 401 sau khi đã refresh + gửi lại ⇒ reauth (một lần)", () => {
+  function replay401(url = "/api/admissions/611", extra: Record<string, unknown> = {}): AxiosError {
+    return new AxiosError(
+      "Unauthorized",
+      "ERR_BAD_REQUEST",
+      { url, headers: {}, _retry: true, ...extra } as never,
+      undefined,
+      {
+        status: 401,
+        data: { error_code: "INVALID_TOKEN" },
+        statusText: "Unauthorized",
+        headers: {},
+        config: {},
+      } as never,
+    );
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setApiLoggedOut(false);
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      writable: true,
+      value: { pathname: "/admissions/611", search: "?tab=hoc-phi", href: "" },
+    });
+  });
+
+  afterEach(() => {
+    setApiLoggedOut(false);
+  });
+
+  it("lần gửi lại vẫn 401 ⇒ dọn state + /login?reauth=true kèm return-url, KHÔNG force_login, không refresh nữa", async () => {
+    await expect(captured.onError!(replay401())).rejects.toMatchObject({
+      response: { status: 401 },
+    });
+
+    expect(window.location.href).toBe(
+      "/login?reauth=true&reason=session_expired&redirect=%2Fadmissions%2F611%3Ftab%3Dhoc-phi",
+    );
+    expect(window.location.href).not.toContain("force_login");
+    expect(isApiLoggedOut()).toBe(true);
+    expect(authStore.logout).toHaveBeenCalledTimes(1);
+    expect(mockedRefresh).not.toHaveBeenCalled();
+  });
+
+  it("nhiều request cùng hỏng một lúc ⇒ chỉ MỘT lần dọn + điều hướng", async () => {
+    await Promise.allSettled([
+      captured.onError!(replay401("/api/admissions/611")),
+      captured.onError!(replay401("/api/leads")),
+      captured.onError!(replay401("/api/fees")),
+    ]);
+
+    expect(authStore.logout).toHaveBeenCalledTimes(1);
+    expect(window.location.href).toContain("reauth=true");
+  });
+
+  it("/auth/logout ⇒ KHÔNG đi lối reauth", async () => {
+    await expect(captured.onError!(replay401("/api/auth/logout"))).rejects.toBeTruthy();
+
+    expect(window.location.href).toBe("");
+    expect(authStore.logout).not.toHaveBeenCalled();
+  });
+
+  it("tab đã/đang đăng xuất (cờ bật) ⇒ KHÔNG đi lối reauth", async () => {
+    setApiLoggedOut(true);
+
+    await expect(captured.onError!(replay401())).rejects.toBeTruthy();
+
+    expect(window.location.href).toBe("");
+    expect(authStore.logout).not.toHaveBeenCalled();
+  });
+
+  it("yêu cầu kiểm phiên của socket (cờ qltsSkipReplayReauth) ⇒ interceptor KHÔNG tự quyết", async () => {
+    await expect(
+      captured.onError!(replay401("/api/users/me", { qltsSkipReplayReauth: true })),
+    ).rejects.toMatchObject({ response: { status: 401 } });
+
+    expect(window.location.href).toBe("");
+    expect(isApiLoggedOut()).toBe(false);
+    expect(authStore.logout).not.toHaveBeenCalled();
+  });
 });
 
 // Nhánh CSRF-recovery dùng CHUNG triage với nhánh 401 — và hai nhánh này đã
@@ -348,6 +636,21 @@ describe("interceptor CSRF-recovery — cùng một triage với nhánh 401", ()
     expect(isApiLoggedOut()).toBe(true);
     expect(window.location.href).toContain("/login");
     expect(authStore.logout).toHaveBeenCalled();
+  });
+
+  it("R16: cờ đăng xuất bật trong lúc chờ refresh ⇒ KHÔNG gửi lại mutation gốc", async () => {
+    mockedRefresh.mockImplementationOnce(async () => {
+      setApiLoggedOut(true);
+    });
+
+    const rejected = await captured.onError!(csrfError403()).then(
+      () => "ĐÃ GỬI LẠI",
+      (e) => e,
+    );
+
+    expect(rejected).not.toBe("ĐÃ GỬI LẠI");
+    expect((rejected as AxiosError).response?.status).toBe(403);
+    expect(window.location.href).toBe("");
   });
 });
 

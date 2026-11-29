@@ -12,6 +12,7 @@ import { formatDateTimeVN } from "@/lib/document-review/messages"
 import { useReviewRunTracker } from "@/lib/hooks/use-review-run-tracker"
 import { useReviewSession } from "@/lib/hooks/use-review-sessions"
 import { EMPTY_FLOOR_DRAFT, type FloorDraft } from "@/lib/review-sessions/floor-draft"
+import { RUN_RULE_OUTDATED_MESSAGE } from "@/lib/review-selections/messages"
 import {
   CANCELLED_FLOORS_NOTE,
   CONFIG_CHANGED_BANNER,
@@ -187,6 +188,8 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
       {trackerBand}
 
       {s.latest_run?.config_changed_since_run ? <Banner testId="bang-cau-hinh-doi">{CONFIG_CHANGED_BANNER}</Banner> : null}
+      {/* R20 / R24: lượt mới nhất theo bộ luật cũ (cờ máy chủ `rule_outdated`) — máy chủ từ chối ghi lựa chọn, màn chỉ báo. */}
+      {s.latest_run?.rule_outdated ? <Banner testId="bang-luat-cu">{RUN_RULE_OUTDATED_MESSAGE}</Banner> : null}
       {s.quota_table.status === "draft" ? (
         <Banner testId="bang-chi-tieu-nhap">{quotaTableDraftBanner(s.academic_year)}</Banner>
       ) : null}

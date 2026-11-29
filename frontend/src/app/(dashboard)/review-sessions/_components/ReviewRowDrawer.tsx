@@ -18,12 +18,12 @@ import {
   perChoiceStatusLabel,
   priorYearLine,
   profileStatusLabel,
-  reasonLabel,
+  reasonLabeler,
   scoreLabel,
   unitRef,
   withinSeatsLabel,
 } from "@/lib/review-sessions/row-labels"
-import type { ReviewRow, ReviewRun } from "@/lib/zod/review-sessions"
+import type { ReviewReasonCatalog, ReviewRow, ReviewRun } from "@/lib/zod/review-sessions"
 
 type QuotaMajor = NonNullable<ReviewRun["quota_view"]>["majors"][number]
 
@@ -50,12 +50,16 @@ function Field({ label, testId, children }: { label: string; testId: string; chi
 export function ReviewRowDrawer({
   row,
   majors,
+  reasonCatalog,
   onClose,
 }: {
   row: ReviewRow | null
   majors: readonly QuotaMajor[]
+  /** Danh mục câu lý do của máy chủ do màn cha đã tải (R2 nhóm 1) — ngăn KHÔNG gọi thêm; vắng ⇒ bảng câu sẵn có. */
+  reasonCatalog?: ReviewReasonCatalog | null
   onClose: () => void
 }) {
+  const reasonLabel = reasonLabeler(reasonCatalog)
   const byId = new Map(majors.map((m) => [m.offering_academic_info_id, m] as const))
   const majorOf = (id: number | null) => {
     if (id === null) return "—"

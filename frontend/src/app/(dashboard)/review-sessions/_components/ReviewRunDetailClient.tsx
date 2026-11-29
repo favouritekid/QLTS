@@ -9,6 +9,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { formatDateTimeVN } from "@/lib/document-review/messages"
 import { useReviewRun, useReviewSession } from "@/lib/hooks/use-review-sessions"
+import { RUN_RULE_OUTDATED_MESSAGE } from "@/lib/review-selections/messages"
 import {
   OLD_RUN_NOTE,
   RELOADING,
@@ -152,6 +153,13 @@ export function ReviewRunDetailClient({
         <Alert data-testid="bang-luot-cau-hinh-doi">
           <AlertTriangle className="h-4 w-4" />
           <AlertDescription>{RUN_CONFIG_CHANGED_BANNER}</AlertDescription>
+        </Alert>
+      ) : null}
+      {/* R20 / R24: lượt tính theo bộ luật cũ (cờ máy chủ `rule_outdated`) — không ghi lựa chọn được; màn chỉ báo. */}
+      {run.rule_outdated ? (
+        <Alert data-testid="bang-luot-luat-cu">
+          <AlertTriangle className="h-4 w-4" />
+          <AlertDescription>{RUN_RULE_OUTDATED_MESSAGE}</AlertDescription>
         </Alert>
       ) : null}
       {warnings.map((w) => (

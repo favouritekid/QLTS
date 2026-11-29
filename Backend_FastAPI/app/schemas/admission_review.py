@@ -186,6 +186,9 @@ class RunSummaryOut(BaseModel):
     duration_ms: Optional[int] = None
     tab_counts: Optional[Dict[str, int]] = None
     config_changed_since_run: bool
+    #: R20 (Codex S1) — ``True`` ⇔ ``rule_version`` khác bộ luật HIỆN HÀNH của máy chủ: kết quả theo luật cũ, không ghi lựa chọn
+    #: được (409 ``SELECTION_RUN_RULE_OUTDATED``) — giao diện báo "chạy kiểm hồ sơ lại".
+    rule_outdated: bool = False
 
 
 class SessionOut(BaseModel):
@@ -325,6 +328,8 @@ class RunOut(BaseModel):
     summary: Optional[RunSummaryCountsOut] = None
     quota_view: Optional[QuotaViewOut] = None
     config_changed_since_run: bool
+    #: R20 (Codex S1) — như ``RunSummaryOut.rule_outdated``.
+    rule_outdated: bool = False
 
 
 class RunPageOut(BaseModel):

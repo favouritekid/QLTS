@@ -1,8 +1,9 @@
 'use client'
 
 import { useEffect } from 'react'
-import { Button } from '@/components/ui/button'
-import { AlertCircle } from 'lucide-react'
+
+import { ErrorScreen } from '@/components/common/error-screen/ErrorScreen'
+import { APP_ERROR_COPY } from '@/components/common/error-screen/messages'
 
 /**
  * Root Error Boundary for Next.js App
@@ -10,7 +11,7 @@ import { AlertCircle } from 'lucide-react'
  * Catches unhandled errors in the entire application.
  * This is a Next.js convention - error.tsx files create error boundaries.
  *
- * Security Note: Never expose sensitive error details to users in production
+ * Security Note: Never expose sensitive error details to users (owner R4 26-11: không in `error.message`, chỉ "Mã lỗi").
  *
  * @see https://nextjs.org/docs/app/building-your-application/routing/error-handling
  */
@@ -49,38 +50,7 @@ export default function GlobalError({
     }
   }, [error])
 
-  return (
-    <div className="flex min-h-screen items-center justify-center p-4">
-      <div className="max-w-md w-full space-y-6 text-center">
-        <AlertCircle className="h-16 w-16 text-destructive mx-auto" />
-
-        <div className="space-y-2">
-          <h1 className="text-2xl font-bold font-display">Something went wrong!</h1>
-          <p className="text-muted-foreground">
-            {error.message || 'An unexpected error occurred'}
-          </p>
-          {error.digest && (
-            <p className="text-xs text-muted-foreground">
-              Error ID: {error.digest}
-            </p>
-          )}
-        </div>
-
-        <div className="flex gap-4 justify-center">
-          <Button
-            onClick={() => reset()}
-            variant="default"
-          >
-            Try again
-          </Button>
-          <Button
-            onClick={() => window.location.href = '/dashboard'}
-            variant="outline"
-          >
-            Go to Dashboard
-          </Button>
-        </div>
-      </div>
-    </div>
-  )
+  // Bảng câu chữ 4.5 / 4.7–4.9 (owner duyệt 26-11). R4: KHÔNG in `error.message` — chỉ câu tiếng Việt + "Mã lỗi" khi có; câu kỹ
+  // thuật đi vào nhật ký / công cụ theo dõi lỗi ở trên.
+  return <ErrorScreen copy={APP_ERROR_COPY} digest={error.digest} onRetry={reset} showGoHome fullScreen />
 }

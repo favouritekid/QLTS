@@ -33,6 +33,192 @@ export function setApiLoggedOut(value: boolean) {
 }
 
 // ---------------------------------------------------------------------------
+// THẾ HỆ phiên (gói C R33, owner 27-11-2026, Codex X2)
+// ---------------------------------------------------------------------------
+
+const AUTH_GENERATION_KEY = "__qlts_auth_generation";
+
+/**
+ * Số thế hệ phiên của tab này — tăng đơn điệu, MỘT nguồn.
+ *
+ * Vì sao cờ boolean ở trên không đủ: cờ chỉ nói "hiện đang chặn hay không".
+ * Luồng đổi mật khẩu dọn auth rồi `router.push("/login")` (cùng document), đăng
+ * nhập mới tắt cờ — và một phản hồi của PHIÊN CŨ (vd lượt kiểm phiên, lần gửi
+ * lại sau refresh) tới muộn sau đó sẽ được xử lý như của phiên MỚI ⇒ đá phiên
+ * vừa đăng nhập. Mỗi việc đang chờ nhớ thế hệ lúc gửi; tới khi phản hồi về mà
+ * thế hệ đã đổi ⇒ bỏ qua im lặng.
+ *
+ * Tăng ở ĐÚNG HAI chỗ: `clearClientAuthState()` (mọi lối dọn phiên) và
+ * `markAuthenticatedSession()` (mọi lối đăng nhập thành công). Nằm trên
+ * `window` như cờ chặn để sống qua HMR.
+ */
+export function getAuthGeneration(): number {
+  if (typeof window === "undefined") return 0;
+  const value = (window as unknown as Record<string, unknown>)[AUTH_GENERATION_KEY];
+  return typeof value === "number" ? value : 0;
+}
+
+export function bumpAuthGeneration(): number {
+  const next = getAuthGeneration() + 1;
+  if (typeof window !== "undefined") {
+    (window as unknown as Record<string, unknown>)[AUTH_GENERATION_KEY] = next;
+  }
+  return next;
+}
+
+/**
+ * Đăng nhập thành công (mật khẩu hoặc MFA): mở lại request VÀ sang thế hệ mới
+ * — mọi phản hồi còn treo của phiên trước từ đây bị bỏ qua.
+ *
+ * R41: hàm này KHÔNG còn ghi kỷ nguyên đăng nhập. Kỷ nguyên chỉ được ghi ở
+ * bước `commit` của khoá đăng nhập (`refresh-coordination/login-hold.ts`),
+ * TRONG mutex của nhật ký và chỉ khi khoá còn là của lần đăng nhập này — ghi ở
+ * đây (ngoài mutex) là đúng lỗi Codex Z2: callback của lần đăng nhập TRƯỚC về
+ * muộn ghi đè kỷ nguyên của lần đăng nhập SAU.
+ */
+export function markAuthenticatedSession(): void {
+  bumpAuthGeneration();
+  setApiLoggedOut(false);
+}
+
+// ---------------------------------------------------------------------------
+// "Kỷ nguyên đăng nhập" DÙNG CHUNG giữa tab (gói C R38)
+// ---------------------------------------------------------------------------
+
+export const LOGIN_EPOCH_KEY = "qlts_login_epoch";
+
+/**
+ * Mã ngẫu nhiên đổi ở MỖI lần đăng nhập thành công, ở BẤT KỲ tab nào — để
+ * nhật ký refresh dùng chung (`refresh-coordination/`) phân biệt kết quả của
+ * phiên trước với phiên hiện tại.
+ *
+ * Vì sao KHÔNG dùng `getAuthGeneration()` ở trên: số đó là của TỪNG tab (nằm
+ * trên `window`), tab A đếm tới 7 thì tab B có thể mới ở 2 — so chúng trong một
+ * bản ghi dùng chung là vô nghĩa. Cookie phiên thì dùng chung nhưng `csrf_token`
+ * đổi ở cả đăng nhập LẪN refresh, nên tự nó không cho biết "đổi vì đăng nhập
+ * mới" hay "đổi vì một tab vừa rotate". Kỷ nguyên này chỉ đổi khi ĐĂNG NHẬP, và
+ * nằm ở `localStorage` nên mọi tab cùng đọc một giá trị.
+ *
+ * Giá trị lưu: JSON `{"e": <mã kỷ nguyên>, "u": <id người dùng của lần đăng
+ * nhập đó>}` — `u` để mọi tab so danh tính với lần đăng nhập MỚI NHẤT (R42).
+ *
+ * 🔴 R41 / Codex Z2 — đọc có BA trạng thái, không phải hai:
+ *  - `{ known: true, epoch }` — đọc được (kể cả `epoch: null` = chưa từng có
+ *    HOẶC đã mất — R48: không bao giờ là bằng chứng "phiên khác");
+ *  - `{ known: false }` — KHÔNG BIẾT: `getItem` ném (storage bị chặn), không
+ *    có `window`, hoặc giá trị rác.
+ * Bản trước gộp "không biết" vào `null`, nên một bản ghi `ambiguous` mang kỷ
+ * nguyên E bị coi là "của phiên khác" (E ≠ null) và lệnh cấm bị bỏ. Quy tắc
+ * chung nay: KHÔNG BIẾT ⇒ coi như CÙNG kỷ nguyên (giữ lệnh cấm, giữ bằng
+ * chứng, không coi request là cũ) — xem `epochProvesOtherSession`.
+ */
+export type LoginEpochRead =
+  | { known: true; epoch: string | null; userId: number | null }
+  | { known: false };
+
+export function parseLoginEpoch(raw: string | null): LoginEpochRead {
+  if (raw === null) return { known: true, epoch: null, userId: null };
+  try {
+    const value = JSON.parse(raw) as { e?: unknown; u?: unknown } | null;
+    if (value && typeof value.e === "string" && value.e.length > 0) {
+      const userId =
+        typeof value.u === "number" && Number.isFinite(value.u) ? value.u : null;
+      return { known: true, epoch: value.e, userId };
+    }
+  } catch {
+    // rơi xuống "không biết"
+  }
+  return { known: false };
+}
+
+export function readLoginEpochState(): LoginEpochRead {
+  if (typeof window === "undefined") return { known: false };
+  let raw: string | null;
+  try {
+    raw = window.localStorage.getItem(LOGIN_EPOCH_KEY);
+  } catch {
+    return { known: false };
+  }
+  return parseLoginEpoch(raw);
+}
+
+/** Mã kỷ nguyên hiện tại; `null` khi chưa có HOẶC không biết (chỉ để hiển thị / test). */
+export function readLoginEpoch(): string | null {
+  const state = readLoginEpochState();
+  return state.known ? state.epoch : null;
+}
+
+/**
+ * Ghi kỷ nguyên MỚI cho một lần đăng nhập vừa xong. Trả mã đã ghi, hoặc `null`
+ * khi storage bị chặn (khi đó mọi tab đọc ra "không biết").
+ *
+ * 🔴 Chỉ `refresh-coordination/login-hold.ts` (bước `commit`, trong mutex) và
+ * nhánh "không có kho nhật ký" của `lib/auth/login-exchange.ts` được gọi hàm
+ * này. Xem quy tắc thứ tự ở `login-hold.ts`.
+ */
+export function writeNewLoginEpoch(userId: number | null): string | null {
+  if (typeof window === "undefined") return null;
+  const c = globalThis.crypto;
+  const id =
+    c && typeof c.randomUUID === "function"
+      ? c.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  try {
+    window.localStorage.setItem(LOGIN_EPOCH_KEY, JSON.stringify({ e: id, u: userId }));
+    return id;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Bản ghi / việc mang kỷ nguyên `recordEpoch` có CHẮC CHẮN thuộc một phiên
+ * đăng nhập khác phiên hiện tại không? MỘT nguồn cho mọi chỗ so kỷ nguyên.
+ *
+ *  - `undefined` (bản ghi do mã cũ viết, hoặc viết lúc kỷ nguyên "không biết")
+ *    ⇒ `false`: áp cho MỌI kỷ nguyên — hướng chặt nhất;
+ *  - hiện tại KHÔNG BIẾT ⇒ `false` (Z2: fail-closed, giữ lệnh cấm);
+ *  - 🔴 hiện tại KHÔNG CÓ kỷ nguyên (`epoch: null`) ⇒ `false` (R48, Codex Q2 +
+ *    F5). `null` có hai nghĩa không phân biệt được: "chưa từng đăng nhập" và
+ *    "kỷ nguyên đã MẤT" (`localStorage.clear()`, key bị xoá, người dùng dọn dữ
+ *    liệu trang). Mất dữ liệu KHÔNG phải bằng chứng đã có lần đăng nhập khác —
+ *    cookie có thể vẫn y nguyên. Chỉ một kỷ nguyên MỚI do một lần đăng nhập đã
+ *    xong ghi ra (`writeNewLoginEpoch`, giá trị khác) mới là bằng chứng;
+ *  - còn lại: khác nhau ⇒ `true` (kể cả bản ghi `null` — đóng dấu lúc chưa có
+ *    kỷ nguyên — mà nay đã có: một lần đăng nhập đã ghi nó).
+ */
+export function epochProvesOtherSession(
+  recordEpoch: string | null | undefined,
+  current: LoginEpochRead,
+): boolean {
+  if (recordEpoch === undefined) return false;
+  if (!current.known) return false;
+  if (current.epoch === null) return false;
+  return recordEpoch !== current.epoch;
+}
+
+/**
+ * R41 / Codex Z1 — dấu phiên lúc GỬI: thế hệ của TAB (R33) + kỷ nguyên đăng
+ * nhập DÙNG CHUNG giữa tab (R38). Thế hệ một mình không đủ: tab B đăng nhập
+ * (cookie mới, kỷ nguyên mới) không làm đổi thế hệ của tab A, nên 401 cũ của A
+ * vẫn "khớp" và đá phiên mới.
+ */
+export interface SessionStamp {
+  generation: number;
+  epoch: LoginEpochRead;
+}
+
+export function captureSessionStamp(): SessionStamp {
+  return { generation: getAuthGeneration(), epoch: readLoginEpochState() };
+}
+
+/** Việc mang dấu này còn thuộc phiên hiện tại không? Không biết kỷ nguyên ⇒ chỉ so thế hệ. */
+export function isStaleSessionStamp(stamp: SessionStamp): boolean {
+  if (stamp.generation !== getAuthGeneration()) return true;
+  return stamp.epoch.known && epochProvesOtherSession(stamp.epoch.epoch, readLoginEpochState());
+}
+
+// ---------------------------------------------------------------------------
 // Throttle của hook proactive
 // ---------------------------------------------------------------------------
 
@@ -94,5 +280,45 @@ export function clearThrottleAt(): void {
     window.localStorage.removeItem(THROTTLE_KEY);
   } catch {
     // ignore
+  }
+}
+
+
+// ---------------------------------------------------------------------------
+// Mốc "lần thử kiểm phiên gần nhất" sau cắt realtime tạm (gói C R22 → R30)
+// ---------------------------------------------------------------------------
+
+const SESSION_VERIFY_KEY = "qlts_session_verify_at";
+
+/**
+ * Lúc MỘT TAB BẤT KỲ của trình duyệt này BẮT ĐẦU lần thử kiểm phiên gần nhất.
+ *
+ * R29 (owner 27-11-2026, Codex V1): CHỈ thời điểm, KHÔNG có kết quả. Tab khác
+ * dùng mốc này để GIÃN lần thử của mình (giảm tải), không bao giờ để dừng chuỗi
+ * — "ok" của tab khác có thể đến từ một lần kiểm bắt đầu TRƯỚC thu hồi.
+ *
+ * Cùng khuôn chia sẻ giữa tab với `qlts_last_refresh_at` ở trên. Fail-OPEN:
+ * storage bị chặn / rác ⇒ `null` ⇒ không phối hợp, mỗi tab tự kiểm. Sống qua
+ * `disconnect()` và tải lại trang. Không nguyên tử giữa tab (xem
+ * `lib/socket/session-verify-chain.ts`).
+ */
+export function readSessionVerifyAt(): number | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(SESSION_VERIFY_KEY);
+    if (raw === null) return null;
+    const value = Number(raw);
+    return Number.isFinite(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeSessionVerifyAt(at: number): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(SESSION_VERIFY_KEY, String(at));
+  } catch {
+    // Storage bị chặn ⇒ mất phối hợp giữa tab, KHÔNG chặn việc kiểm.
   }
 }

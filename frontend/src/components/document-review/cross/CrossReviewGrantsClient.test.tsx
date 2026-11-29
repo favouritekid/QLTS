@@ -1,6 +1,10 @@
 /**
  * GĐ1b §6 — Admin quản lý quyền duyệt chéo: không phải Admin ⇒ máy chủ 403 ⇒ trang báo (không suy vai); cấp quyền
  * gửi đúng thân (hạn giờ Việt Nam +07:00, lý do); thu hồi cần lý do.
+ * Q7 (owner 26-11): chọn cán bộ / đơn vị THEO TÊN từ danh sách máy chủ (không gõ mã); danh sách quyền hiện lý do thu hồi.
+ * R12 (owner 26-11): 10 câu của màn cấp quyền — khoá NGUYÊN VĂN bằng chuỗi viết tay (không so hằng với chính nó).
+ * R14 (owner 26-11, khuôn S3/S7): danh sách quyền hiện họ tên người được cấp + tên đơn vị; trống ⇒ "Người dùng #id" / "Đơn vị #id".
+ * Biến thể phá dự kiến (R14): `grantee_full_name ?? "Người dùng #id"` thay `userRef` ⇒ tên rỗng / khoảng trắng hiện ô trống ⇒ ĐỎ.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { fireEvent, screen, waitFor, within } from "@testing-library/react"
@@ -10,7 +14,7 @@ import { http, HttpResponse } from "msw"
 import { server } from "@/test/mocks/server"
 
 import { API, renderWithClient } from "../test-helpers"
-import { CrossReviewGrantsClient, vnLocalToIso } from "./CrossReviewGrantsClient"
+import { CrossReviewGrantsClient, GRANT_PICKER_TEXT, granteeOptionLabel, vnLocalToIso } from "./CrossReviewGrantsClient"
 
 const C = `${API}/api/admissions/cross-review`
 const QUYEN = {
@@ -28,11 +32,31 @@ const QUYEN = {
   is_active: true,
 }
 
+const NGUOI = [
+  { id: 9, username: "canbo9", email: "cb9@example.invalid", full_name: "Cán Bộ Chín", role: "officer", status: "active" },
+  { id: 12, username: "canbo12", email: "cb12@example.invalid", full_name: null, role: "officer", status: "active" },
+]
+const DON_VI = [
+  { id: 3, name: "Khoa Giả Ba", type: "faculty", parent_id: null, is_active: true },
+  { id: 4, name: "Khoa Giả Bốn", type: "faculty", parent_id: null, is_active: true },
+]
+
 let thanTao: unknown[] = []
 let thanThuHoi: unknown[] = []
+let timNguoi: string[] = []
 beforeEach(() => {
   thanTao = []
   thanThuHoi = []
+  timNguoi = []
+  // Danh sách chọn theo tên (API có sẵn của màn quản trị) — mặc định cho MỌI ca của tệp.
+  server.use(
+    http.get(`${API}/api/admin/users`, ({ request }) => {
+      const u = new URL(request.url)
+      timNguoi.push(u.searchParams.get("search") ?? "")
+      return HttpResponse.json({ total_count: NGUOI.length, users: NGUOI })
+    }),
+    http.get(`${API}/api/organization-units`, () => HttpResponse.json(DON_VI)),
+  )
 })
 afterEach(() => server.resetHandlers())
 
@@ -43,7 +67,8 @@ describe("CrossReviewGrantsClient", () => {
     expect(await screen.findByTestId("quyen-cheo-loi")).toHaveTextContent("Chỉ Admin quản lý quyền duyệt chéo")
   })
 
-  it("cấp quyền: thân đúng hợp đồng, hạn kèm +07:00", async () => {
+  it("cấp quyền: chọn cán bộ / đơn vị THEO TÊN; thân đúng hợp đồng (mã máy chủ), hạn kèm +07:00", async () => {
+    // Biến thể phá: còn ô gõ mã ⇒ không có ô chọn theo tên ⇒ ĐỎ.
     server.use(
       http.get(`${C}/grants`, () => HttpResponse.json([])),
       http.post(`${C}/grants`, async ({ request }) => {
@@ -56,8 +81,15 @@ describe("CrossReviewGrantsClient", () => {
     const form = await screen.findByTestId("cap-quyen-cheo")
     const nut = within(form).getByRole("button", { name: "Cấp quyền" })
     expect(nut).toBeDisabled()
-    await u.type(within(form).getByLabelText(/Mã người dùng/), "9")
-    await u.type(within(form).getByLabelText(/Mã đơn vị/), "3")
+    const chonNguoi = within(form).getByLabelText("Cán bộ được cấp")
+    await waitFor(() => expect(within(chonNguoi).getByRole("option", { name: "Cán Bộ Chín (canbo9)" })).toBeInTheDocument())
+    expect(within(chonNguoi).getByRole("option", { name: "canbo12" })).toBeInTheDocument()
+    await u.selectOptions(chonNguoi, "9")
+    const chonDonVi = within(form).getByLabelText("Đơn vị được duyệt chéo")
+    await waitFor(() => expect(within(chonDonVi).getByRole("option", { name: "Khoa Giả Ba" })).toBeInTheDocument())
+    await u.selectOptions(chonDonVi, "3")
+    expect(within(form).queryByLabelText(/Mã người dùng/)).toBeNull()
+    expect(within(form).queryByLabelText(/Mã đơn vị/)).toBeNull()
     fireEvent.change(within(form).getByLabelText(/Hết hạn/), { target: { value: "2026-11-24T17:00" } })
     await u.type(within(form).getByLabelText(/Lý do cấp/), "đơn vị 3 thiếu người")
     await u.click(nut)
@@ -97,6 +129,83 @@ describe("CrossReviewGrantsClient", () => {
     const ds = await screen.findByTestId("danh-sach-quyen-cheo")
     expect(ds).toHaveTextContent("Hết hiệu lực")
     expect(screen.queryByRole("button", { name: "Thu hồi quyền #31" })).toBeNull()
+  })
+
+  it("ô tìm cán bộ ⇒ gửi `search` cho danh sách (chỉ tài khoản đang hoạt động do máy chủ lọc)", async () => {
+    server.use(http.get(`${C}/grants`, () => HttpResponse.json([])))
+    const u = userEvent.setup()
+    renderWithClient(<CrossReviewGrantsClient />)
+    const form = await screen.findByTestId("cap-quyen-cheo")
+    await u.type(within(form).getByLabelText("Tìm cán bộ theo tên hoặc tên đăng nhập"), "Chín")
+    await waitFor(() => expect(timNguoi).toContain("Chín"))
+  })
+
+  it("danh sách quyền hiện lý do thu hồi (revoke_reason) khi có; không có ⇒ không dòng", async () => {
+    server.use(
+      http.get(`${C}/grants`, () =>
+        HttpResponse.json([
+          { ...QUYEN, id: 40, is_active: false, revoked_at: "2026-11-18T01:00:00Z", revoked_by_user_id: 1, revoke_reason: "đã đủ người" },
+          { ...QUYEN, id: 41, revoke_reason: null },
+        ]),
+      ),
+    )
+    renderWithClient(<CrossReviewGrantsClient />)
+    const ds = await screen.findByTestId("danh-sach-quyen-cheo")
+    expect(within(ds).getByTestId("ly-do-thu-hoi-40")).toHaveTextContent("lý do thu hồi: đã đủ người")
+    expect(within(ds).queryByTestId("ly-do-thu-hoi-41")).toBeNull()
+  })
+
+  it("R12: 10 câu màn cấp quyền đúng nguyên văn owner duyệt 26-11", () => {
+    expect(GRANT_PICKER_TEXT).toEqual({
+      granteeLabel: "Cán bộ được cấp",
+      granteeSearchLabel: "Tìm cán bộ theo tên hoặc tên đăng nhập",
+      granteePlaceholder: "Chọn cán bộ",
+      granteeEmpty: "Không tìm thấy cán bộ nào",
+      unitLabel: "Đơn vị được duyệt chéo",
+      unitPlaceholder: "Chọn đơn vị",
+      loading: "Đang tải…",
+      listError: "Không tải được danh sách — tải lại trang rồi thử lại.",
+      revokeReasonPrefix: "lý do thu hồi:",
+    })
+    expect(granteeOptionLabel({ full_name: "Cán Bộ Chín", username: "canbo9" })).toBe("Cán Bộ Chín (canbo9)")
+    expect(granteeOptionLabel({ full_name: "  ", username: "canbo12" })).toBe("canbo12")
+    expect(granteeOptionLabel({ full_name: null, username: "canbo12" })).toBe("canbo12")
+  })
+
+  it("R12: câu hiện trên màn (nhãn, chỗ chọn, danh sách rỗng) đúng nguyên văn", async () => {
+    server.use(
+      http.get(`${C}/grants`, () => HttpResponse.json([])),
+      http.get(`${API}/api/admin/users`, () => HttpResponse.json({ total_count: 0, users: [] })),
+    )
+    renderWithClient(<CrossReviewGrantsClient />)
+    const form = await screen.findByTestId("cap-quyen-cheo")
+    expect(within(form).getByLabelText("Tìm cán bộ theo tên hoặc tên đăng nhập")).toBeInTheDocument()
+    const chonNguoi = within(form).getByLabelText("Cán bộ được cấp")
+    await waitFor(() => expect(within(chonNguoi).getByRole("option", { name: "Không tìm thấy cán bộ nào" })).toBeInTheDocument())
+    const chonDonVi = within(form).getByLabelText("Đơn vị được duyệt chéo")
+    await waitFor(() => expect(within(chonDonVi).getByRole("option", { name: "Chọn đơn vị" })).toBeInTheDocument())
+  })
+
+  it("R14: danh sách quyền hiện họ tên người được cấp + tên đơn vị (đơn vị ngừng hoạt động vẫn là tên, không nhãn)", async () => {
+    server.use(
+      http.get(`${C}/grants`, () =>
+        HttpResponse.json([{ ...QUYEN, grantee_full_name: "Cán Bộ Chín", unit_name: "Khoa Đã Ngừng", granted_by_full_name: "Quản Trị" }]),
+      ),
+    )
+    renderWithClient(<CrossReviewGrantsClient />)
+    const ai = await screen.findByTestId("quyen-cheo-ai-31")
+    expect(ai.textContent).toBe("Cán Bộ Chín · Khoa Đã Ngừng")
+  })
+
+  it.each<[string, Record<string, unknown>]>([
+    ["null", { grantee_full_name: null, unit_name: null }],
+    ["vắng khoá (máy chủ cũ)", {}],
+    ["chuỗi rỗng / khoảng trắng", { grantee_full_name: "   ", unit_name: "" }],
+  ])("R14: tên %s ⇒ 'Người dùng #id · Đơn vị #id'", async (_ten, over) => {
+    server.use(http.get(`${C}/grants`, () => HttpResponse.json([{ ...QUYEN, ...over }])))
+    renderWithClient(<CrossReviewGrantsClient />)
+    const ai = await screen.findByTestId("quyen-cheo-ai-31")
+    expect(ai.textContent).toBe("Người dùng #9 · Đơn vị #3")
   })
 
   it("vnLocalToIso: chỉ nhận đúng dạng datetime-local", () => {

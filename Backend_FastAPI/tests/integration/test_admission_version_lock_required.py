@@ -145,7 +145,7 @@ class TestOverrideRequiresVersion:
         )
         body = response.json()
         # The project's exception handler maps Pydantic 422s to a body
-        # of shape ``{"detail": "Request validation failed",
+        # of shape ``{"detail": "Dữ liệu gửi lên chưa hợp lệ.",
         # "error_code": "VALIDATION_ERROR", "errors": [<list of err
         # dicts>]}`` — each err dict carries a ``loc`` ending with the
         # missing field name.

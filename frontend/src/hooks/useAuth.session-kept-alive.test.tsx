@@ -12,11 +12,12 @@
  * Ở đây khẳng định 3 tác dụng phụ CÓ THẬT: `logout()` của store,
  * `queryClient.clear()`, và `router.push(/login)`.
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { renderHook } from "@testing-library/react";
 import { AxiosError } from "axios";
 
 import { markSessionKeptAlive } from "@/lib/api/refresh";
+import { isApiLoggedOut, setApiLoggedOut } from "@/lib/api/session-flags";
 
 const logoutStore = vi.hoisted(() => vi.fn());
 const routerPush = vi.hoisted(() => vi.fn());
@@ -102,6 +103,9 @@ const rateLimitedRefreshError = () =>
 describe("useAuth — 401 và quyết định đăng xuất", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // R27: lối reauth chỉ chạy khi cờ chặn CHƯA bật — mỗi ca bắt đầu sạch,
+    // không phụ thuộc thứ tự ca.
+    setApiLoggedOut(false);
     queryState.data = undefined;
     queryState.isError = false;
     queryState.error = undefined;
@@ -192,5 +196,88 @@ describe("useAuth — 401 và quyết định đăng xuất", () => {
     const { result } = renderHook(() => useAuth());
 
     expect(result.current.isAuthenticated).toBe(false);
+  });
+});
+
+/**
+ * Gói C R11 (owner 26-11-2026) — ĐÍCH sau `/users/me` 401.
+ *
+ * Trước: `/login?reason=session_expired` — không `force_login`, không
+ * `reauth` ⇒ proxy thấy `access_token` còn hạn và đẩy ngược về dashboard
+ * (F127). Body 401 của backend (`INVALID_TOKEN`) không phân biệt phiên chết
+ * với lỗi DB tạm thời ⇒ lối KHÔNG phá huỷ: `reauth` (giữ `refresh_token`).
+ */
+describe("useAuth — /users/me 401 ⇒ /login?reauth=true (R11)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setApiLoggedOut(false);
+    window.history.replaceState({}, "", "/admissions/611?tab=hoc-phi");
+    queryState.data = undefined;
+    queryState.isError = true;
+    storeState.isAuthenticated = true;
+  });
+
+  afterEach(() => {
+    setApiLoggedOut(false);
+  });
+
+  it.each<[string, () => AxiosError]>([
+    ["body INVALID_TOKEN của get_current_user", () =>
+      axiosError(401, {
+        error_code: "INVALID_TOKEN",
+        detail: "Could not validate credentials",
+      })],
+    ["body rỗng", () => axiosError(401)],
+  ])("%s → reauth kèm return-url, KHÔNG force_login", (_label, taoLoi) => {
+    queryState.error = taoLoi();
+
+    renderHook(() => useAuth());
+
+    expect(routerPush).toHaveBeenCalledTimes(1);
+    expect(routerPush).toHaveBeenCalledWith(
+      "/login?reauth=true&reason=session_expired&redirect=%2Fadmissions%2F611%3Ftab%3Dhoc-phi",
+    );
+  });
+
+  it("vẫn chặn request + dọn store + dọn cache trước khi chuyển trang", () => {
+    queryState.error = axiosError(401, { error_code: "INVALID_TOKEN" });
+
+    renderHook(() => useAuth());
+
+    expect(isApiLoggedOut()).toBe(true);
+    expect(logoutStore).toHaveBeenCalledTimes(1);
+    expect(queryClientClear).toHaveBeenCalledTimes(1);
+  });
+
+  it("401 CÓ CỜ giữ phiên ⇒ không chuyển trang (không đổi)", () => {
+    queryState.error = markSessionKeptAlive(axiosError(401, { error_code: "INVALID_TOKEN" }));
+
+    renderHook(() => useAuth());
+
+    expect(routerPush).not.toHaveBeenCalled();
+    expect(isApiLoggedOut()).toBe(false);
+  });
+
+  // R27: interceptor đi lối reauth cho chính request `/users/me` (cờ chặn đã
+  // bật) ⇒ R11 dùng CÙNG helper và thấy cờ ⇒ không điều hướng lần hai.
+  it("cờ chặn đã bật (interceptor vừa đi lối reauth) ⇒ KHÔNG điều hướng lần hai, không dọn lại", () => {
+    setApiLoggedOut(true);
+    queryState.error = axiosError(401, { error_code: "INVALID_TOKEN" });
+
+    renderHook(() => useAuth());
+
+    expect(routerPush).not.toHaveBeenCalled();
+    expect(logoutStore).not.toHaveBeenCalled();
+    expect(queryClientClear).not.toHaveBeenCalled();
+  });
+
+  it("lỗi KHÔNG phải 401 (500) ⇒ không chuyển trang, không chặn request", () => {
+    queryState.error = axiosError(500);
+
+    renderHook(() => useAuth());
+
+    expect(routerPush).not.toHaveBeenCalled();
+    expect(isApiLoggedOut()).toBe(false);
+    expect(logoutStore).not.toHaveBeenCalled();
   });
 });

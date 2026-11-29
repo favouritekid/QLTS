@@ -40,6 +40,22 @@ def latest_done_evaluate_run_id_sql(session_id: int):
     )
 
 
+def _rule_versions(session_id: int):
+    """R32 / W3 (Codex 27-11): hai cột ``rule_version`` cho bản đọc lựa chọn — (lượt ``evaluate`` xong MỚI NHẤT của lần xét, lượt
+    mà lựa chọn DỰA VÀO ``based_on_run_id``). Câu con vô hướng trên bí danh riêng của bảng lượt. Câu con "lượt mới nhất" bên trong
+    (``max(id)`` trên ``R``) phải giữ ``FROM`` riêng — đo bằng biên dịch 28-11 (SQLAlchemy 2.0.44): kể cả câu ngoài dùng ``R`` không
+    bí danh thì nó cũng KHÔNG bị tương quan (bí danh ở đây là phòng xa, không phải điều kiện đúng); khoá ở
+    ``test_w3_cau_doc_lua_chon_mang_nhan_luat_cua_luot_moi_nhat_va_luot_dua_vao``. Câu dựa-vào TƯƠNG QUAN với dòng lựa chọn của câu
+    ngoài (NULL khi không có lựa chọn — câu cờ "đang ngừng" nối NGOÀI)."""
+    r_latest, r_based = aliased(R), aliased(R)
+    latest = select(r_latest.rule_version).where(r_latest.id == latest_done_evaluate_run_id_sql(session_id))
+    based = select(r_based.rule_version).where(r_based.id == Sel.based_on_run_id)
+    return (
+        latest.scalar_subquery().label("latest_run_rule_version"),
+        based.scalar_subquery().label("based_on_run_rule_version"),
+    )
+
+
 def _is_effective(sel=Sel):
     """Vị từ "dòng này chưa bị thay" — MỘT chỗ."""
     later = aliased(Sel)
@@ -56,6 +72,11 @@ async def lock_profile(db: AsyncSession, profile_id: int) -> bool:
 
 async def latest_done_evaluate_run_id(db: AsyncSession, session_id: int) -> Optional[int]:
     return (await db.execute(select(latest_done_evaluate_run_id_sql(session_id)))).scalar_one_or_none()
+
+
+async def run_rule_version(db: AsyncSession, run_id: int) -> Optional[str]:
+    """``rule_version`` của một lượt (R20 — cổng ghi lựa chọn so với bộ luật hiện hành)."""
+    return (await db.execute(select(R.rule_version).where(R.id == run_id))).scalar_one_or_none()
 
 
 async def get_row(db: AsyncSession, run_id: int, profile_id: int) -> Optional[Row]:
@@ -104,7 +125,7 @@ def _selections_with_people_and_current_row(session_id: int):
     ``tests/unit/test_gd2c_c2_ddl_lockin.py`` (mọi câu đọc của tệp này biên dịch được trên phương ngữ PostgreSQL)."""
     latest = latest_done_evaluate_run_id_sql(session_id)
     return (
-        select(Sel, W.row_hash, U.username, U.full_name)
+        select(Sel, W.row_hash, U.username, U.full_name, *_rule_versions(session_id))
         .select_from(Sel)
         .outerjoin(W, and_(W.run_id == latest, W.profile_id == Sel.profile_id))
         .join(U, U.id == Sel.decided_by_user_id)
@@ -113,14 +134,14 @@ def _selections_with_people_and_current_row(session_id: int):
 
 async def list_effective_selections(db: AsyncSession, session_id: int) -> List[Row]:
     """Mọi lựa chọn HIỆU LỰC của lần xét (một dòng / hồ sơ), sắp ``profile_id`` tăng. Mỗi hàng: (lựa chọn, ``row_hash`` của dòng
-    hiện tại hoặc NULL, tên đăng nhập, họ tên người ghi)."""
+    hiện tại hoặc NULL, tên đăng nhập, họ tên người ghi, ``rule_version`` của lượt mới nhất, ``rule_version`` của lượt dựa vào)."""
     q = _selections_with_people_and_current_row(session_id).where(Sel.session_id == session_id, _is_effective())
     return list((await db.execute(q.order_by(Sel.profile_id))).all())
 
 
 async def selection_history(db: AsyncSession, session_id: int, profile_id: int) -> List[Row]:
     """MỌI lựa chọn của (lần xét, hồ sơ), MỚI trước (id giảm). Mỗi hàng: (lựa chọn, ``row_hash`` dòng hiện tại, tên đăng nhập,
-    họ tên người ghi)."""
+    họ tên người ghi, ``rule_version`` của lượt mới nhất, ``rule_version`` của lượt dựa vào)."""
     q = _selections_with_people_and_current_row(session_id).where(
         Sel.session_id == session_id, Sel.profile_id == profile_id
     )
@@ -135,8 +156,9 @@ async def rows_with_flags_and_effective_selection(
     db: AsyncSession, session_id: int, flags: Sequence[str]
 ) -> List[Row]:
     """MỘT câu: các dòng của lượt ``evaluate`` mới nhất mang ÍT NHẤT một cờ trong ``flags`` + lựa chọn HIỆU LỰC (nếu có) của hồ
-    sơ ấy. Mỗi hàng: ``profile_id``, ``flags``, ``row_hash``, ``selection_id``, ``selection_kind``, ``selection_row_hash``.
-    Chưa có lượt xong ⇒ rỗng. Sắp ``profile_id`` tăng."""
+    sơ ấy. Mỗi hàng: ``profile_id``, ``flags``, ``row_hash``, ``selection_id``, ``selection_kind``, ``selection_row_hash``,
+    ``latest_run_rule_version``, ``based_on_run_rule_version`` (R32 / W3; NULL khi chưa có lựa chọn). Chưa có lượt xong ⇒ rỗng.
+    Sắp ``profile_id`` tăng."""
     latest = latest_done_evaluate_run_id_sql(session_id)
     q = (
         select(
@@ -146,6 +168,7 @@ async def rows_with_flags_and_effective_selection(
             Sel.id.label("selection_id"),
             Sel.kind.label("selection_kind"),
             Sel.based_on_row_hash.label("selection_row_hash"),
+            *_rule_versions(session_id),
         )
         .select_from(W)
         .outerjoin(Sel, and_(Sel.session_id == session_id, Sel.profile_id == W.profile_id, _is_effective()))

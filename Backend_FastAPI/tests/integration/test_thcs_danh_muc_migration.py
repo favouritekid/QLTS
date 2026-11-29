@@ -13,6 +13,8 @@ import pytest
 import pytest_asyncio
 
 from tests.integration.test_gd2a_migration import (
+    GO_CRG_REVOKE,
+    GO_EMAIL_FOLD,
     GO_THCS_MAP,
     GO_THCS_NB,
     GOC,
@@ -29,9 +31,9 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 #: Đoàn 3b (24-11, rà đoàn 3 J''3): ``thcsnb20261122`` nối THẲNG sau GĐ2-C C2 (trước đó sau ``gd2f20261119``).
 TRUOC = "gd2cs20261122"
 NB = "thcsnb20261122"
-#: MỘT danh sách với ``test_gd2a_migration.py``: bảng ghép (``thcsmap20261122``, nối SAU revision này) gỡ trước —
-#: ``upgrade head`` sẽ tạo lại — rồi đúng phần mã nội bộ.
-GO_NB = (*GO_THCS_MAP, *GO_THCS_NB)
+#: MỘT danh sách với ``test_gd2a_migration.py``: phần nối SAU revision này (lý do thu hồi duyệt chéo ``crgrevoke20261126``,
+#: bảng ghép ``thcsmap20261122``) gỡ trước — ``upgrade head`` sẽ tạo lại — rồi đúng phần mã nội bộ.
+GO_NB = (*GO_EMAIL_FOLD, *GO_CRG_REVOKE, *GO_THCS_MAP, *GO_THCS_NB)
 
 
 async def _luoc_do_nb(k):

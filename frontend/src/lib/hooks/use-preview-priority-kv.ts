@@ -5,7 +5,7 @@
  * Stale time 0 — always fresh per form state. Keep previous data trong khi
  * fetching để avoid flicker badge.
  */
-import { useQuery, keepPreviousData } from "@tanstack/react-query"
+import { useQuery, keepPreviousData, type QueryClient } from "@tanstack/react-query"
 import { useEffect, useState } from "react"
 import {
   priorityKvApi,
@@ -25,6 +25,17 @@ export const priorityKvQueryKeys = {
       JSON.stringify(body.academic_history ?? []),
       JSON.stringify(body.priority_object_codes ?? []),
     ] as const,
+}
+
+/**
+ * Làm mới MỌI bản xem trước KV của một hồ sơ (mọi tổ hợp đầu vào). Q7 / bug P8 (26-11): sau khi LƯU hồ sơ hoặc "Ấn định KV thủ
+ * công", khoá xem trước không đổi (cùng dữ liệu biểu mẫu) ⇒ thẻ KV giữ kết quả cũ cho tới khi làm mới. Một chỗ cho cả hai đường.
+ */
+export function invalidatePriorityKvPreview(queryClient: QueryClient, profileId: number): Promise<void> {
+  return queryClient.invalidateQueries({
+    predicate: (query) =>
+      Array.isArray(query.queryKey) && query.queryKey[0] === "priority-kv-preview" && query.queryKey[1] === profileId,
+  })
 }
 
 function useDebounced<T>(value: T, delay = 500): T {

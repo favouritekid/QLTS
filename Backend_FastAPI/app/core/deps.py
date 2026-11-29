@@ -4,7 +4,7 @@ from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional
 import casbin
 import structlog
 
-from .constants import UserRole
+from .constants import UserRole, role_outranks
 from fastapi import Cookie, Depends, Header, Path, Query, Request, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from jwt.exceptions import PyJWTError as JWTError
@@ -100,6 +100,9 @@ __all__ = [
     "get_lead_list_filter",  # Phase 2.1
     "verify_criteria_visibility",  # Phase 6.5
     "verify_user_management_permission",
+    "require_assignable_role",  # F154: vai MỚI phải thấp hơn vai người thao tác
+    "verify_users_management_permission",  # F154 (Codex A2): bulk / sync — từng người đích qua cùng cổng
+    "verify_users_sync_permission",  # F154 (Codex A2): /sync — + vai SẮP CÓ qua require_assignable_role
 
     # Organizational Unit IDOR — cờ allow_read_only THUỘC VỀ SERVER
     "get_organizational_unit_readonly",   # cổng ĐỌC (hardcode True)
@@ -2049,6 +2052,9 @@ async def verify_user_management_permission(
     target_user_id: int,
     db: AsyncSession,
     current_user: models.User,
+    *,
+    require_outrank: bool = True,
+    admin_may_target_self: bool = True,
 ) -> models.User:
     """
     Verify permission to manage a target user and return the user.
@@ -2058,6 +2064,13 @@ async def verify_user_management_permission(
     - **Manager**: Can only manage users in their managed units
     - **Officer**: Cannot manage users (denied)
 
+    **Cấp vai (F154, owner 25-11 Q-A2/A6/A11/A12) — ``require_outrank`` (MẶC ĐỊNH ``True``):** ngoài phạm vi đơn vị ở
+    trên, người đích phải có vai THẤP hơn người thao tác theo ``constants.role_outranks`` (MỘT nguồn). Vai ngang / cao hơn
+    / không so được ⇒ 404 như mọi ca ngoài phạm vi. Nhắm vào CHÍNH MÌNH ⇒ 403: chỉ Quản trị được, và chỉ khi
+    ``admin_may_target_self`` (route đặt mật khẩu truyền ``False`` — tự đổi qua trang cá nhân).
+    Mặc định ``True`` (rà Codex 25-11 NỢ A2, CLAUDE.md §8 fail-closed): lối gọi mới quên tham số vẫn bị xét cấp. CHỈ route
+    XEM ``GET /{id}`` truyền ``False`` (xem thông tin người cùng đơn vị không phải thao tác lên họ).
+
     **IDOR Prevention:**
     This dependency prevents unauthorized user management by verifying
     that managers can only manage users within their organizational scope.
@@ -2066,13 +2079,15 @@ async def verify_user_management_permission(
         target_user_id: ID of the user to manage
         db: Database session
         current_user: Current authenticated user
+        require_outrank: also require the target's role to rank strictly below the caller's
+        admin_may_target_self: with ``require_outrank``, whether an admin may target their own account
 
     Returns:
         Target User model if management is permitted
 
     Raises:
-        ResourceNotFoundError: If target user doesn't exist
-        PermissionDeniedError: If current user cannot manage target user
+        ResourceNotFoundError: If target user doesn't exist, is out of scope, or (``require_outrank``) does not rank below
+        PermissionDeniedError: ``require_outrank`` and the target is the caller (except an admin when allowed)
 
     Example:
         ```python
@@ -2112,7 +2127,9 @@ async def verify_user_management_permission(
             target_user_id=target_user_id,
             current_user_id=current_user.id
         )
-        return target_user
+        return _check_management_rank(
+            current_user, target_user, require_outrank=require_outrank, admin_may_target_self=admin_may_target_self
+        )
 
     # Manager: check if target user is in their managed units
     if current_user.role == UserRole.MANAGER:
@@ -2126,7 +2143,9 @@ async def verify_user_management_permission(
                 target_unit_id=target_user.unit_id,
                 current_user_id=current_user.id
             )
-            return target_user
+            return _check_management_rank(
+                current_user, target_user, require_outrank=require_outrank, admin_may_target_self=admin_may_target_self
+            )
         else:
             log.warning(
                 "IDOR attempt detected: Manager trying to manage user outside managed units",
@@ -2150,6 +2169,131 @@ async def verify_user_management_permission(
     raise ResourceNotFoundError(
         detail="User not found"
     )
+
+
+# [ĐX] câu hiển thị — F154 (owner 25-11 Q-A2): tự đổi mật khẩu / thông tin qua trang cá nhân, không qua trang quản trị.
+USER_MANAGEMENT_SELF_DETAIL = "Không thao tác trên chính tài khoản của mình ở trang quản trị — hãy dùng trang cá nhân."
+# [ĐX] câu hiển thị — F154 (owner 25-11 Q-A11 + Q-A13): tạo tài khoản / gán vai chỉ được với vai THẤP hơn vai của mình;
+# Quản lý quen tạo Kế toán sẽ gặp câu này (tách nhiệm vụ) nên nói thẳng ai làm được.
+ROLE_NOT_ASSIGNABLE_DETAIL = (
+    "Bạn không được tạo hoặc gán vai này: chỉ được chọn vai thấp hơn vai của mình. "
+    "Tài khoản Kế toán chỉ Quản trị tạo hoặc gán được."
+)
+
+
+def _check_management_rank(
+    current_user: models.User,
+    target_user: models.User,
+    *,
+    require_outrank: bool,
+    admin_may_target_self: bool,
+) -> models.User:
+    """Bước cấp vai của :func:`verify_user_management_permission` — chạy SAU phép phạm vi (đích đã nằm trong phạm vi).
+
+    Tách khỏi thân hàm để nhánh Quản trị và nhánh Quản lý đi qua CÙNG một phép (không chép hai bản)."""
+    if not require_outrank:
+        return target_user
+
+    if target_user.id == current_user.id:
+        if current_user.role == UserRole.ADMIN and admin_may_target_self:
+            return target_user
+        log.warning(
+            "User management on own account refused",
+            current_user_id=current_user.id,
+            current_user_role=current_user.role,
+        )
+        raise PermissionDeniedError(detail=USER_MANAGEMENT_SELF_DETAIL)
+    if not role_outranks(current_user.role, target_user.role):
+        log.warning(
+            "IDOR attempt detected: target role does not rank below the caller",
+            target_user_id=target_user.id,
+            target_role=target_user.role,
+            current_user_id=current_user.id,
+            current_user_role=current_user.role,
+        )
+        raise ResourceNotFoundError(detail="User not found")
+    return target_user
+
+
+# [ĐX] câu hiển thị — F154 (rà Codex 25-11 CHẶN A2): đồng bộ / thao tác trên TOÀN BỘ người dùng chỉ Quản trị làm được.
+ALL_USERS_ADMIN_ONLY_DETAIL = "Chỉ Quản trị được thao tác trên toàn bộ người dùng — hãy chọn đúng những người cần xử lý."
+
+
+async def verify_users_management_permission(
+    target_user_ids: Optional[List[int]],
+    db: AsyncSession,
+    current_user: models.User,
+) -> None:
+    """F154 (rà Codex 25-11 CHẶN A2) — cổng cho lệnh tác động NHIỀU người: ``POST /api/admin/users/bulk`` (mọi action) và
+    ``POST /api/admin/users/sync``.
+
+    MỘT luật, MỘT chỗ (CLAUDE.md §7): TỪNG người đích ĐANG TỒN TẠI đi qua CHÍNH :func:`verify_user_management_permission`
+    (phạm vi đơn vị + cấp vai ``_check_management_rank``; Quản trị được nhắm cả chính mình như hành vi cũ của lệnh hàng
+    loạt — service tự bỏ qua mình khi xoá / khoá). Một người không đạt ⇒ ném lỗi ⇒ TỪ CHỐI CẢ LỆNH, trước mọi ghi / thu
+    hồi (router gọi cổng này trước service).
+
+    - ``target_user_ids`` None (đồng bộ TOÀN BỘ) ⇒ chỉ Quản trị; vai khác ⇒ 403.
+    - ID không tồn tại ⇒ bỏ qua như hợp đồng cũ của lệnh hàng loạt (``test_admin_bulk_change_status_success``: "chỉ
+      người tồn tại bị ảnh hưởng"). Không lộ gì mới: danh sách người dùng đã đọc được qua ``GET /api/admin/users``.
+    - Xét theo id TĂNG (thứ tự cố định, không phụ thuộc thứ tự client gửi)."""
+    if target_user_ids is None:
+        if current_user.role == UserRole.ADMIN:
+            return
+        log.warning(
+            "All-users management refused for non-admin",
+            current_user_id=current_user.id,
+            current_user_role=current_user.role,
+        )
+        raise PermissionDeniedError(detail=ALL_USERS_ADMIN_ONLY_DETAIL)
+    from ..repositories import UserRepository
+
+    existing = sorted({u.id for u in await UserRepository(db).get_by_ids(sorted(set(target_user_ids)))})
+    for target_user_id in existing:
+        await verify_user_management_permission(target_user_id=target_user_id, db=db, current_user=current_user)
+
+
+async def verify_users_sync_permission(
+    target_user_ids: Optional[List[int]],
+    db: AsyncSession,
+    current_user: models.User,
+) -> None:
+    """F154 (rà Codex 25-11 CHẶN A2, vá anh em §6) — cổng ``POST /api/admin/users/sync``: (1) từng người đích qua
+    :func:`verify_users_management_permission` (vai HIỆN TẠI: phạm vi + cấp vai); (2) vai SẮP CÓ — đồng bộ ghi vai CSDL
+    bằng vai Casbin (``user_service.highest_priority_role`` trên ``casbin_rule``, đúng phép tính service dùng) — phải qua
+    :func:`require_assignable_role` như vai mới ở PUT. Thiếu (2) thì Quản lý đồng bộ một Cán bộ có dòng Casbin
+    ``role:admin`` (dòng sót / cũ) là biến Cán bộ ấy thành Quản trị. Một người không đạt ⇒ từ chối cả lệnh, trước mọi ghi.
+
+    Đọc ``casbin_rule`` KHÔNG khoá: dòng ``g`` chỉ Quản trị ghi được (router vai), Quản trị đổi nó giữa cổng và service là
+    chính Quản trị chọn vai ấy."""
+    await verify_users_management_permission(target_user_ids, db, current_user)
+    from ..repositories import UserRepository
+
+    repo = UserRepository(db)
+    users = await (repo.get_all() if target_user_ids is None else repo.get_by_ids(sorted(set(target_user_ids))))
+    for user in sorted(users, key=lambda u: u.id):
+        role_after_sync = user_service.highest_priority_role(await repo.grouping_roles(user.id))
+        if role_after_sync != user.role:
+            require_assignable_role(current_user, role_after_sync)
+
+
+def require_assignable_role(current_user: models.User, new_role: Optional[str]) -> None:
+    """F154 (owner 25-11 Q-A11 + Q-A13) — người thao tác chỉ được TẠO tài khoản mang / GÁN vai mà mình ``role_outranks``.
+
+    Dùng ở route tạo user (vai của tài khoản mới) và PUT ``/{id}`` (vai mới). Cổng anh em của
+    ``verify_user_management_permission(require_outrank=True)``: cổng ấy xét vai HIỆN TẠI của người đích, cổng này xét vai
+    sắp có. Thiếu nó thì Quản lý đổi một Cán bộ trong đơn vị thành Quản trị (đặt mật khẩu Cán bộ ấy trước) là nắm một tài
+    khoản Quản trị. ``new_role`` None (không đổi vai) ⇒ không xét. 403 (không có tài nguyên nào để giấu)."""
+    if new_role is None:
+        return
+
+    if not role_outranks(current_user.role, new_role):
+        log.warning(
+            "Role assignment above the caller refused",
+            current_user_id=current_user.id,
+            current_user_role=current_user.role,
+            new_role=new_role,
+        )
+        raise PermissionDeniedError(detail=ROLE_NOT_ASSIGNABLE_DETAIL)
 
 
 async def get_notification_template_for_admin(

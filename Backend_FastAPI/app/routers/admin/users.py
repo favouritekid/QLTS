@@ -42,20 +42,20 @@ from fastapi import (
     status as http_status,
 )
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import EmailStr, TypeAdapter, ValidationError
+from pydantic import ValidationError
+from app.utils.email_change import resolve_email_change
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import database, models, schemas
 from app.config import settings
 from app.core import deps
+from app.core.log_redaction import loai_loi_an_toan  # R46: loại lỗi, không chữ (không lộ email trong DETAIL / tham số)
 from app.core.deps import CasbinAuth  # Phase 2.2
 from app.database import get_db
 from app.services import activity_service, lead_service, user_service
 from app.tasks import process_automatic_lead_assignment_task
-from app.core.constants import UserRole
 from app.utils.exceptions import (
-    BusinessRuleViolation,
     DuplicateResourceError,
     PermissionDeniedError,
     ResourceNotFoundError,
@@ -173,27 +173,19 @@ async def create_new_user(
             },
         )
 
-    # ✅ SECURITY: Prevent privilege escalation - users can only create roles below their own
-    _role_hierarchy = {
-        UserRole.ADMIN: 4,
-        UserRole.MANAGER: 3,
-        UserRole.ACCOUNTANT: 2,
-        UserRole.OFFICER: 1,
-        UserRole.USER: 0,
-    }
-    creator_level = _role_hierarchy.get(current_admin.role, -1)
-    target_level = _role_hierarchy.get(user_in.role, -1)
-    if target_level < 0:
-        raise BusinessRuleViolation(detail=f"Invalid role: {user_in.role}")
-    if target_level >= creator_level:
-        raise BusinessRuleViolation(
-            detail="Cannot create a user with equal or higher role than your own"
-        )
+    # ✅ SECURITY: Prevent privilege escalation — F154 (owner 25-11 Q-A13): MỘT hàm cấp vai ``constants.role_outranks``
+    # cho tạo / đặt mật khẩu / sửa / xoá, qua cổng ``deps.require_assignable_role``. Thay bảng tuyến tính viết tay cũ
+    # (admin 4 > manager 3 > accountant 2 > officer 1 > user 0): theo cây kế thừa, Quản lý KHÔNG tạo được Kế toán (tách
+    # nhiệm vụ); Quản trị tạo được mọi vai (trước đây không tạo thẳng được Quản trị — vẫn nâng được qua PUT). Vai lạ đã bị
+    # ``AdminUserCreate.role`` (Literal) chặn ở 422 phía trên.
+    deps.require_assignable_role(current_admin, user_in.role)
 
     if await user_service.get_user_by_username(db, user_in.username):
-        raise DuplicateResourceError(detail="Username already exists")
-    if await user_service.get_user_by_email(db, user_in.email):
-        raise DuplicateResourceError(detail="Email already exists")
+        # R46: CÙNG câu với đường đua (``user_service.account_conflict_as_duplicate``) — một hằng, không chép chữ.
+        raise DuplicateResourceError(detail=user_service.USERNAME_TAKEN_DETAIL)
+    # R25 (owner 27-11, anh em T8): TẠO tài khoản dùng CÙNG cổng kiểm trùng không phân biệt hoa thường + câu 3.2 (409
+    # ``DUPLICATE_RESOURCE`` như trước — chỉ đổi câu và cách so).
+    await user_service.assert_email_free(db, user_in.email, exclude_user_id=None)
 
     # ✅ REFACTORED (Issue #3): Read avatar file content in router layer
     avatar_content = None
@@ -241,8 +233,9 @@ async def create_new_user(
             description=f"Admin created new user: {created_user.username}",
         )
         await db.commit()
-    except Exception:
-        log.error("Failed to persist audit log for create_user", user_id=created_user.id, exc_info=True)
+    except Exception as exc:
+        # R46 (3): không ``exc_info`` — lỗi CSDL khi ghi nhật ký in lại tham số (mô tả có tên đăng nhập) và có thể cả hàng.
+        log.error("Failed to persist audit log for create_user", user_id=created_user.id, error=loai_loi_an_toan(exc))
 
     return created_user
 
@@ -358,9 +351,40 @@ async def admin_set_user_password(
     db: AsyncSession = Depends(database.get_db),
     current_admin: models.User = CasbinAuth,
 ):
-    """(Admin only) Admin đặt lại mật khẩu cho người dùng."""
+    """(Admin only) Admin đặt lại mật khẩu cho người dùng.
+
+    F154 (owner 25-11):
+    - Cổng: phạm vi đơn vị + người đích phải có vai THẤP hơn + KHÔNG tự đặt cho chính mình (tự đổi qua trang cá nhân) —
+      ``deps.verify_user_management_permission``, chạy TRƯỚC mọi ghi.
+    - Service bật buộc-đổi-mật-khẩu, thu hồi mọi phiên + cắt socket trước commit (lỗi ⇒ 503, không đổi gì).
+    - Nhật ký thao tác ghi CÙNG giao dịch, trước commit (Q-A8): nhật ký lỗi ⇒ mật khẩu cũng không đổi. Không ghi mật khẩu
+      hay hash.
+    """
+    target = await deps.verify_user_management_permission(
+        target_user_id=user_id,
+        db=db,
+        current_user=current_admin,
+        admin_may_target_self=False,
+    )
+    target_username = target.username
+    actor_id = current_admin.id
     user, post_commit = await user_service.set_password_by_admin(
-        db, user_id, password_data.new_password
+        db, user_id, password_data.new_password, actor_id=actor_id
+    )
+    await log_admin_activity(
+        db=db,
+        request=request,
+        action="admin_set_password",
+        resource_type="user",
+        actor_id=actor_id,
+        target_user_id=user_id,
+        resource_id=user_id,
+        # [ĐX] câu hiển thị ở trang nhật ký hoạt động.
+        description=(
+            f"Quản trị đặt lại mật khẩu cho tài khoản {target_username}: "
+            "thu hồi mọi phiên cũ, buộc đổi mật khẩu ở lần đăng nhập kế"
+        ),
+        changes={"password_reset_required": True},
     )
     await db.commit()
     await post_commit()
@@ -483,8 +507,14 @@ async def bulk_user_action(
     """(Admin only) Thực hiện hành động hàng loạt (xóa, đổi trạng thái) trên nhiều người dùng."""
     enforcer = request.app.state.enforcer
 
+    # F154 (rà Codex 25-11 CHẶN A2): TỪNG người đích qua CÙNG cổng phạm vi + cấp vai như PUT / DELETE; một người không đạt ⇒
+    # từ chối CẢ lệnh, trước mọi ghi / thu hồi phiên.
+    await deps.verify_users_management_permission(action_data.user_ids, db, current_admin)
+
     # Perform bulk action
-    message, bulk_callback, disconnect_ids = await user_service.perform_bulk_action(
+    # F154: thu hồi phiên + cắt socket (khoá hàng loạt, xoá hàng loạt) nằm TRONG service qua cơ chế chung
+    # ``user_service.revoke_all_access_before_commit``, TRƯỚC mọi thao tác Casbin bên dưới; lỗi ⇒ 503, không commit.
+    message, bulk_callback = await user_service.perform_bulk_action(
         db,
         action=action_data.action,
         user_ids=action_data.user_ids,
@@ -540,31 +570,6 @@ async def bulk_user_action(
         description=action_desc,
         changes={"user_ids": action_data.user_ids, "status": action_data.status} if action_data.status else {"user_ids": action_data.user_ids},
     )
-    # Server-side socket force-disconnect for deactivated users (transport
-    # boundary — done here in the router, NOT the service). BEFORE commit: any
-    # failure (publish error / ACK timeout) raises → no commit → the status
-    # change rolls back (fail-closed). disconnect_ids is only populated when the
-    # bulk moved accounts to a non-active status.
-    if disconnect_ids:
-        # ONE batched command for the whole set → bounded to a single ACK
-        # timeout regardless of how many users (avoids N × timeout holding the
-        # transaction + row locks). Fail-closed: any failure rolls back the
-        # status change and returns 500 (mirrors update_existing_user).
-        from app.socket_manager import force_disconnect_user_strict
-        try:
-            await force_disconnect_user_strict(disconnect_ids)
-        except Exception:
-            await db.rollback()
-            log.error(
-                "Bulk deactivation failed: could not disconnect sockets",
-                user_ids=disconnect_ids,
-                exc_info=True,
-            )
-            raise HTTPException(
-                status_code=http_status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Deactivation failed: could not disconnect sockets.",
-            )
-
     await db.commit()
     await bulk_callback()
 
@@ -659,6 +664,11 @@ async def sync_users(
     # Extract Casbin enforcer from app state (HTTP-specific)
     enforcer = request.app.state.enforcer
     user_ids = sync_request.user_ids
+
+    # F154 (rà Codex 25-11 CHẶN A2): đồng bộ ĐỔI vai CSDL ⇒ từng người đích qua cùng cổng phạm vi + cấp vai; đồng bộ TOÀN
+    # BỘ (``user_ids`` null) chỉ Quản trị; vai SẮP CÓ (từ Casbin) phải gán được như PUT. Một người không đạt ⇒ từ chối cả
+    # lệnh, trước mọi ghi.
+    await deps.verify_users_sync_permission(user_ids, db, current_admin)
 
     # Call service layer with injected dependencies (DI pattern)
     result = await user_service.sync_users_to_casbin(
@@ -911,11 +921,12 @@ async def get_user_details(
     Admin: Can view all users
     Manager: Can view users in managed units only
     """
-    # Verify ownership
+    # Verify ownership — route XEM: chỉ phạm vi đơn vị, không xét cấp vai (F154: mặc định của cổng là xét cấp).
     db_user = await deps.verify_user_management_permission(
         target_user_id=user_id,
         db=db,
-        current_user=current_admin
+        current_user=current_admin,
+        require_outrank=False,
     )
     return db_user
 
@@ -953,11 +964,12 @@ async def update_existing_user(
     Admin: Can update all users
     Manager: Can update users in managed units only
     """
-    # Verify ownership first
+    # Verify ownership first — F154 (owner 25-11 Q-A11): + người đích phải có vai THẤP hơn (Quản trị: mọi người, kể cả
+    # chính mình như cũ; Quản lý tự sửa mình ⇒ 403 — chặn tự nâng vai).
     db_user = await deps.verify_user_management_permission(
         target_user_id=user_id,
         db=db,
-        current_user=current_admin
+        current_user=current_admin,
     )
 
     # Xây dựng dict chỉ chứa các trường được cung cấp.
@@ -976,6 +988,8 @@ async def update_existing_user(
         update_dict["phone_number"] = stripped if stripped else None
     if role is not None and role.strip():
         update_dict["role"] = role.strip()
+    # F154 (owner 25-11 Q-A11): vai MỚI cũng phải thấp hơn vai người thao tác (cổng ở deps — MỘT nguồn cấp vai).
+    deps.require_assignable_role(current_admin, update_dict.get("role"))
     if status is not None and status.strip():
         update_dict["status"] = status.strip()
     if max_capacity is not None and max_capacity >= 0:
@@ -1013,32 +1027,11 @@ async def update_existing_user(
                 status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f'Invalid format for skills. Must be a JSON string of a list (e.g., \'["skill1", "skill2"]\'): {e}',
             )
-    # Chỉ xử lý email nếu được cung cấp và không rỗng
-    if email is not None and email.strip():
-        cleaned_email = email.strip()
-        try:
-            EmailStrAdapter = TypeAdapter(EmailStr)
-            valid_email = EmailStrAdapter.validate_python(cleaned_email)
-            
-            # ✅ SỬA: Thêm kiểm tra DB (giống hệt logic của profile.py)
-            if valid_email != db_user.email:
-                existing_user = await user_service.get_user_by_email(db, valid_email)
-                if existing_user:
-                    raise HTTPException(
-                        status_code=http_status.HTTP_409_CONFLICT,
-                        detail="Email already registered by another user",
-                    )
-            update_dict["email"] = valid_email
-            
-        except ValidationError as e:
-            error_detail = e.errors()[0].get("msg", "Invalid email format")
-            raise HTTPException(
-                status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"Invalid email format: {cleaned_email}. Error: {error_detail}",
-            )
-        # (Thêm HTTPException nếu raise từ logic check DB)
-        except HTTPException as e: 
-            raise e
+    # R3 (owner 26-11): chỉ kiểm dạng / trùng khi email THỰC SỰ đổi — MỘT nguồn với ``profile.py``
+    # (``app/utils/email_change.py``). Email cũ sai dạng không còn chặn lưu các ô khác (khoá, đổi vai…).
+    new_email = await resolve_email_change(db, email, db_user.email, user_id=db_user.id)
+    if new_email is not None:
+        update_dict["email"] = new_email
 
     # Track changes for activity log
     changes = {}
@@ -1076,6 +1069,7 @@ async def update_existing_user(
     # PR-B lượt 3 (Codex lượt 2 điểm chặn 6): chuyển trạng thái THỰC TẾ (đọc dưới khoá dòng người) — quyết ngắt truy cập
     # bên dưới. ``changes`` (nhật ký / thông báo) vẫn tính từ bản nạp đầu yêu cầu — phần ấy tách việc riêng.
     status_transition: dict = {}
+    assignment_change: dict = {}  # F154: vai / đơn vị có THỰC SỰ đổi (đọc dưới khoá trong update_user)
     updated_user, callback = await user_service.update_user(
         db, db_user, user_in, enforcer=enforcer,
         avatar_content=avatar_content,  # ✅ REFACTORED: Pass bytes instead of UploadFile
@@ -1083,6 +1077,7 @@ async def update_existing_user(
         assigned_by_user_id=current_admin.id,  # ✅ PHASE 2: Track who made the assignment
         request_meta=_request_meta(request),  # GĐ1b PR-B Q4: nhật ký tự thu hồi quyền duyệt chéo
         status_transition_out=status_transition,
+        assignment_change_out=assignment_change,
     )
 
     # W8-F.1 fix 2026-05-16: capture ALL needed attrs in plain Python vars
@@ -1097,37 +1092,14 @@ async def update_existing_user(
     _updated_unit_id = updated_user.unit_id
     _current_admin_id = current_admin.id
 
-    # === Offboarding: revoke sessions + server-side socket disconnect ===
-    # When status moves to a non-active value, persist it (flush ⇒ row lock)
-    # BEFORE revoking so a concurrent login serializes on the locked row
-    # (flush-before-revoke, P0), then revoke all sessions (strict cache cleanup)
-    # and force-disconnect live sockets across workers (ACK-confirmed). Any
-    # failure rolls back the whole change → fail-closed (status stays unchanged).
-    if user_service.deactivates_account(status_transition):
-        await db.flush()
-        try:
-            # The post-commit callback it returns (user-wide socket cut) is NOT
-            # run here on purpose: offboarding cuts strictly BEFORE commit just
-            # below and rolls everything back if a worker does not ACK.
-            await user_service.invalidate_all_sessions(
-                db,
-                db_user,
-                reason="Account deactivated by administrator",
-                fail_on_cache_cleanup=True,
-            )
-            from app.socket_manager import force_disconnect_user_strict
-            await force_disconnect_user_strict(db_user.id)
-        except Exception:
-            await db.rollback()
-            log.error(
-                "Deactivation failed: could not revoke sessions / disconnect sockets",
-                user_id=_updated_user_id,
-                exc_info=True,
-            )
-            raise HTTPException(
-                status_code=http_status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Deactivation failed: could not revoke sessions.",
-            )
+    # === Thu hồi truy cập: khoá tài khoản (có từ trước) + đổi vai / đơn vị (F154, owner 25-11 Q-A10) ===
+    # MỘT cơ chế ``user_service.revoke_all_access_before_commit`` (cũng là cơ chế của đặt mật khẩu bởi Quản trị): flush
+    # (khoá dòng người) → thu hồi mọi phiên chế độ nghiêm → cắt socket mọi worker, chờ ACK — TRƯỚC commit. Lỗi ⇒
+    # ``SessionRevocationUnavailable`` (503) ⇒ không commit ⇒ trạng thái / vai / đơn vị giữ nguyên (fail-closed).
+    # Quyết bằng giá trị đọc DƯỚI khoá trong ``update_user`` (``status_transition`` / ``assignment_change``).
+    revoke_reason = user_service.access_revocation_reason(status_transition, assignment_change)
+    if revoke_reason:
+        await user_service.revoke_all_access_before_commit(db, [db_user], reason=revoke_reason)
 
     # ✅ TRANSACTION PATTERN: Commit and execute callback
     await db.commit()
@@ -1150,9 +1122,10 @@ async def update_existing_user(
             changes=changes if changes else None,
         )
         await db.commit()
-    except Exception:
+    except Exception as exc:
         await db.rollback()
-        log.error("Failed to persist audit log for update_user", user_id=_updated_user_id, exc_info=True)
+        # R46 (3): không ``exc_info`` — ``changes`` của nhật ký mang email cũ / mới; lỗi CSDL in lại tham số ấy.
+        log.error("Failed to persist audit log for update_user", user_id=_updated_user_id, error=loai_loi_an_toan(exc))
 
     # ✅ NOTIFICATION 2.0: Dispatch USER_ROLE_CHANGED if role or unit changed
     if "role" in changes or "unit_id" in changes:
@@ -1273,11 +1246,11 @@ async def delete_existing_user(
     if user_id == current_admin.id:
         raise PermissionDeniedError(detail="You cannot delete your own account")
 
-    # Verify ownership
+    # Verify ownership — F154 (owner 25-11 Q-A11): + người bị xoá phải có vai THẤP hơn người thao tác (mặc định của cổng).
     db_user = await deps.verify_user_management_permission(
         target_user_id=user_id,
         db=db,
-        current_user=current_admin
+        current_user=current_admin,
     )
     username = db_user.username if db_user else f"User#{user_id}"
     actor_id = current_admin.id

@@ -65,6 +65,24 @@ export interface PreviewPriorityKvResponse {
   priority_catalog_warning?: { code: string; circular: "TT05_2021" | "TT76_2026"; message: string } | null
   // C8 — bảng mức thiếu hàng ĐANG MỞ cho năm tuyển sinh: điểm bên thiếu = null (không 0).
   priority_rate_warnings?: PriorityRateWarning[]
+  // E3 (bug P8, máy chủ 6baacb00) — KV ấn định tay. `manual_override` có ⇔ ấn định CÒN hiệu lực (khi ấy `kv_resolved` = KV đã
+  // ấn định, `rule_applied = "manual_override"`, `area_bonus` = điểm KV ấy). `manual_override_refused_reason` có ⇔ hồ sơ khai ấn
+  // định tay nhưng máy chủ KHÔNG công nhận (mã, vd `stale_inputs`, `no_audit_row`; `kv_resolved = null`). Cả hai `null` ⇔ không
+  // phải nhánh ấn định tay. Vắng khoá (máy chủ cũ) ⇒ `undefined`.
+  manual_override?: PreviewManualOverride | null
+  manual_override_refused_reason?: string | null
+}
+
+/** Mirrors `app/schemas/admission.py::PreviewManualOverride`. */
+export interface PreviewManualOverride {
+  kv_resolved: string
+  by_user_id: number
+  by_name?: string | null
+  at?: string | null
+  reason: string
+  audit_id: number
+  actor_role?: string | null
+  evidence_file_id?: number | null
 }
 
 export interface PriorityRateWarning {

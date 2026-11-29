@@ -33,7 +33,12 @@ vi.mock("next/navigation", () => ({
 import { RefreshFailure } from "@/lib/api/refresh";
 import { parseSr } from "@/lib/auth/sr-marker";
 import { useAuthStore } from "@/lib/stores/auth.store";
-import { SessionRefreshBootstrap } from "./SessionRefreshBootstrap";
+import {
+  SESSION_REFRESH_FAILED_MESSAGE,
+  SessionRefreshBootstrap,
+} from "./SessionRefreshBootstrap";
+import { buttonVariants } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 
 const replace = vi.fn();
 const assign = vi.fn();
@@ -263,6 +268,117 @@ describe("SessionRefreshBootstrap", () => {
     });
   });
 
+  /**
+   * F127 hướng C — màn `failed` là MỘT màn chung cho mọi lỗi không terminal.
+   *
+   * Câu cũ khẳng định "Phiên của bạn vẫn còn hiệu lực" cho CẢ những ca trang
+   * không biết gì về phiên (`stale-attempt`, `wait-timeout`, `no-store`…). Bộ
+   * ca dưới đây đi qua TỪNG loại lỗi tới được màn này — không chỉ 429/5xx —
+   * và khoá: không còn câu khẳng định đó; *Đăng nhập lại* đứng trước và là
+   * nút chính; *Thử lại* là nút phụ; không điều hướng tự động.
+   */
+  describe("màn lỗi không terminal (hướng C)", () => {
+    const KHONG_TERMINAL: Array<[string, () => unknown]> = [
+      [
+        "safe-retryable",
+        () => new RefreshFailure({ kind: "safe-retryable", retryAt: Date.now() + 60_000 }),
+      ],
+      ["nonterminal-stop 403", () => new RefreshFailure({ kind: "nonterminal-stop", status: 403 })],
+      ["nonterminal-stop 404", () => new RefreshFailure({ kind: "nonterminal-stop", status: 404 })],
+      ...(
+        [
+          "no-store",
+          "write-failed",
+          "network",
+          "server",
+          "no-proof",
+          "stale-attempt",
+          "wait-timeout",
+        ] as const
+      ).map(
+        (reason): [string, () => unknown] => [
+          `ambiguous ${reason}`,
+          () => new RefreshFailure({ kind: "ambiguous", reason }),
+        ],
+      ),
+      ["lỗi lạ không phải RefreshFailure", nonRefreshFailureError],
+    ];
+
+    it.each(KHONG_TERMINAL)(
+      "%s → màn lỗi KHÔNG khẳng định phiên còn hiệu lực, không điều hướng",
+      async (_label, taoLoi) => {
+        refreshAccessToken.mockRejectedValueOnce(taoLoi());
+
+        render(<SessionRefreshBootstrap />);
+        await waitFor(() =>
+          expect(screen.getByRole("button", { name: /^Đăng nhập lại$/i })).toBeInTheDocument(),
+        );
+
+        expect(document.body.textContent ?? "").not.toMatch(/còn hiệu lực/i);
+        expect(screen.getByText(SESSION_REFRESH_FAILED_MESSAGE)).toBeInTheDocument();
+        expect(replace).not.toHaveBeenCalled();
+        expect(assign).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(KHONG_TERMINAL)(
+      "%s → *Đăng nhập lại* đứng TRƯỚC *Thử lại*",
+      async (_label, taoLoi) => {
+        refreshAccessToken.mockRejectedValueOnce(taoLoi());
+
+        render(<SessionRefreshBootstrap />);
+        await waitFor(() =>
+          expect(screen.getByRole("button", { name: /^Đăng nhập lại$/i })).toBeInTheDocument(),
+        );
+
+        // Thứ tự DOM = thứ tự đọc của trình đọc màn hình và của phím Tab.
+        const nhan = screen.getAllByRole("button").map((b) => b.textContent?.trim());
+        expect(nhan).toEqual(["Đăng nhập lại", "Thử lại"]);
+      },
+    );
+
+    // R5 — owner duyệt NGUYÊN VĂN 26-11-2026. Ghim bằng chuỗi literal, không
+    // bằng chính hằng số: so hằng với hằng thì đổi chữ vẫn xanh.
+    it("câu trên màn lỗi đúng NGUYÊN VĂN bản owner đã duyệt", async () => {
+      expect(SESSION_REFRESH_FAILED_MESSAGE).toBe(
+        "Hệ thống chưa xác nhận được phiên đăng nhập của bạn, có thể do mạng chập chờn hoặc máy chủ đang bận. Bạn có thể đăng nhập lại ngay, hoặc thử lại sau giây lát.",
+      );
+
+      refreshAccessToken.mockRejectedValueOnce(
+        new RefreshFailure({ kind: "ambiguous", reason: "network" }),
+      );
+      render(<SessionRefreshBootstrap />);
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: /^Đăng nhập lại$/i })).toBeInTheDocument(),
+      );
+      // Và câu đó thật sự là thứ hiện ra — không phải một câu khác bên cạnh.
+      expect(
+        screen.getByText(
+          "Hệ thống chưa xác nhận được phiên đăng nhập của bạn, có thể do mạng chập chờn hoặc máy chủ đang bận. Bạn có thể đăng nhập lại ngay, hoặc thử lại sau giây lát.",
+        ),
+      ).toBeInTheDocument();
+    });
+
+    it("*Đăng nhập lại* là nút CHÍNH, *Thử lại* là nút PHỤ (outline)", async () => {
+      refreshAccessToken.mockRejectedValueOnce(
+        new RefreshFailure({ kind: "ambiguous", reason: "wait-timeout" }),
+      );
+
+      render(<SessionRefreshBootstrap />);
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: /^Đăng nhập lại$/i })).toBeInTheDocument(),
+      );
+
+      // So với chính `buttonVariants` (qua `cn`, đúng như `Button` tự dựng)
+      // thay vì chép chuỗi class: đổi giao diện nút ở `ui/button.tsx` không
+      // được làm ca này đỏ oan.
+      const chinh = cn(buttonVariants({ variant: "default" }));
+      const phu = cn(buttonVariants({ variant: "outline" }));
+      expect(screen.getByRole("button", { name: /^Đăng nhập lại$/i }).className).toBe(chinh);
+      expect(screen.getByRole("button", { name: /^Thử lại$/i }).className).toBe(phu);
+    });
+  });
+
   // Lỗi TẠM THỜI thì phiên vẫn còn — dọn state ở đây là tự tay đăng xuất một
   // người dùng mà ta vừa kết luận là chưa mất phiên.
   it("lỗi tạm thời → KHÔNG dọn state client", async () => {
@@ -311,6 +427,11 @@ describe("SessionRefreshBootstrap", () => {
    * phiên" với DUY NHẤT nút *Đăng nhập lại* (`reauth`) — thuộc hạng mục `2b`,
    * chưa triển khai. Cố ý KHÔNG assert giao diện tạm thời hiện có, để nó không
    * biến thành contract vĩnh viễn rồi chặn `2b`.
+   *
+   * Cập nhật 26-11-2026 (F127, owner chọn hướng A + C): giao diện hiện hành
+   * của màn này — câu chữ, *Đăng nhập lại* là nút chính đứng trước, *Thử lại*
+   * là nút phụ — được khoá ở khối "màn lỗi không terminal (hướng C)". `2b`
+   * (bỏ hẳn nút *Thử lại* cho hai loại này) chưa được quyết.
    */
   it.each([
     ["nonterminal-stop", { kind: "nonterminal-stop", status: 429 } as const],

@@ -39,6 +39,8 @@ from sqlalchemy import text
 
 from app.config import settings
 from app.database import AsyncSessionLocal
+# R20 (Codex S1): lượt dựng tay mang bộ luật HIỆN HÀNH — cổng ghi lựa chọn từ chối lượt theo luật cũ (ca riêng: ``test_r20_*``).
+from app.services.admission_review_rules import RULE_VERSION
 from tests.api.gd1b_cheo_tro_giup import THAN_404, mot, tao_nguoi
 from tests.api.gd1b_lo_tro_giup import dn, sql
 from tests.api.gd2b_lan_xet_tro_giup import client_500
@@ -84,18 +86,18 @@ def _dong_chua_dat(pid: int, bam: str) -> dict:
     }
 
 
-async def _luot_xong(sid: int, nguoi: int, dong: list) -> int:
-    """Một lượt ``evaluate`` ``done`` (dựng tay, ĐÃ COMMIT) với các dòng ``dong``."""
+async def _luot_xong(sid: int, nguoi: int, dong: list, luat: str = RULE_VERSION) -> int:
+    """Một lượt ``evaluate`` ``done`` (dựng tay, ĐÃ COMMIT) với các dòng ``dong``; ``luat`` = ``rule_version`` (mặc định: hiện hành)."""
     async with AsyncSessionLocal() as s:
         async with s.begin():
             rid = (
                 await s.execute(
                     text(
                         "INSERT INTO admission_review_run (session_id, kind, status, rule_version, requested_by_user_id, "
-                        "started_at, inputs) VALUES (:s, 'evaluate', 'running', 'gd2b-1', :u, now(), CAST('{}' AS jsonb)) "
+                        "started_at, inputs) VALUES (:s, 'evaluate', 'running', :rv, :u, now(), CAST('{}' AS jsonb)) "
                         "RETURNING id"
                     ),
-                    {"s": sid, "u": nguoi},
+                    {"s": sid, "u": nguoi, "rv": luat},
                 )
             ).scalar_one()
             for d in dong:
@@ -532,10 +534,10 @@ async def test_hai_phien_luot_chay_dang_ghi_thi_lan_bam_cho_roi_409(client, nen,
             await a.execute(
                 text(
                     "INSERT INTO admission_review_run (session_id, kind, status, rule_version, requested_by_user_id, "
-                    "started_at, inputs) VALUES (:s, 'evaluate', 'running', 'gd2b-1', :u, now(), CAST('{}' AS jsonb)) "
+                    "started_at, inputs) VALUES (:s, 'evaluate', 'running', :rv, :u, now(), CAST('{}' AS jsonb)) "
                     "RETURNING id"
                 ),
-                {"s": nen["sid"], "u": nen["admin"]},
+                {"s": nen["sid"], "u": nen["admin"], "rv": RULE_VERSION},
             )
         ).scalar_one()
         cau, ts = _cau_dong(rid2, _dong_can_quyet_dang_ngung(b, nen["nv"]["B"], H["B2"]))
@@ -577,3 +579,156 @@ async def test_hai_phien_ho_so_dang_bi_giu_thi_lan_bam_cho(client, nen, thu_ky):
         await a.close()
     r = await asyncio.wait_for(viec, 20)
     assert r.status_code == 200, r.text
+
+
+# ═══════════════════ R20 (owner 26-11, Codex S1) — kết quả theo bộ luật CŨ không ghi lựa chọn được ═══════════════════
+#: Câu owner duyệt nguyên văn 27-11 (R24) — gõ TAY (khoá nguyên văn).
+CAU_LUAT_CU = "Kết quả của lần xét này được tính theo luật xét cũ — chạy kiểm hồ sơ lại rồi mới chọn."
+
+
+async def test_r20_luot_moi_nhat_theo_luat_cu_thi_409_khong_ghi(client, nen, thu_ky):
+    """Lượt ``evaluate`` xong MỚI NHẤT tính theo ``gd2b-1`` (luật cũ, còn ngưỡng điểm TB) — mã băm của dòng VẪN khớp — ⇒ 409
+    ``SELECTION_RUN_RULE_OUTDATED`` (câu owner duyệt R24, nguyên văn), không ghi gì. Mã băm khớp KHÔNG cứu được kết quả theo luật cũ."""
+    b = nen["hs"]["B"]
+    rid_cu = await _luot_xong(
+        nen["sid"], nen["admin"], [_dong_can_quyet_dang_ngung(b, nen["nv"]["B"], H["B1"])], luat="gd2b-1"
+    )
+    h = await dn(client, thu_ky)
+    r = await _put(client, h, nen["sid"], b, based_on_row_hash=H["B1"])
+    assert r.status_code == 409, r.text
+    than = r.json()
+    assert (than["error_code"], than["detail"], than["latest_run_id"], than["run_rule_version"]) == (
+        "SELECTION_RUN_RULE_OUTDATED", CAU_LUAT_CU, rid_cu, "gd2b-1",
+    ), than
+    assert than["current_rule_version"] == RULE_VERSION and than["current_rule_version"] != "gd2b-1"
+    assert await _dem(nen["sid"]) == 0
+
+
+async def test_r20_chay_lai_theo_luat_hien_hanh_thi_ghi_duoc(client, nen, thu_ky):
+    """Đối chứng: sau lượt theo luật cũ, CHẠY LẠI (lượt mới theo luật hiện hành) ⇒ ghi được, dựa vào lượt mới."""
+    b = nen["hs"]["B"]
+    await _luot_xong(nen["sid"], nen["admin"], [_dong_can_quyet_dang_ngung(b, nen["nv"]["B"], H["B1"])], luat="gd2b-1")
+    rid_moi = await _luot_xong(nen["sid"], nen["admin"], [_dong_can_quyet_dang_ngung(b, nen["nv"]["B"], H["B1"])])
+    h = await dn(client, thu_ky)
+    r = await _put(client, h, nen["sid"], b, based_on_row_hash=H["B1"])
+    assert r.status_code == 200 and r.json()["based_on_run_id"] == rid_moi, r.text
+
+
+
+# ═══════════════════ R32 / W3 (Codex 27-11) — lựa chọn tính trên kết quả theo luật CŨ cũng báo "cũ" (đọc + C4) ═══════════════════
+async def _is_stale_trong_ds_va_lich_su(client, h, sid, pid) -> tuple:
+    ds = (await client.get(f"{P}/{sid}/selections", headers=h)).json()
+    ls = (await client.get(f"{P}/{sid}/selections/{pid}", headers=h)).json()
+    return (
+        [i["is_stale"] for i in ds["items"] if i["profile_id"] == pid],
+        [i["is_stale"] for i in ls["items"]][:1],
+    )
+
+
+async def test_w3_luot_moi_nhat_theo_luat_cu_thi_lua_chon_bao_cu(client, nen, thu_ky):
+    """"Vẫn giữ" ghi trên lượt theo luật HIỆN HÀNH (không cũ, C4 coi cờ đã xử lý); sau đó có lượt MỚI NHẤT theo luật cũ ``gd2b-1``
+    mà mã băm dòng VẪN khớp ⇒ danh sách + lịch sử báo ``is_stale`` = true và C4 coi cờ là ``stale``. Mã băm khớp không cứu được."""
+    b = nen["hs"]["B"]
+    h = await dn(client, thu_ky)
+    r = await _put(client, h, nen["sid"], b, kind="keep_despite_inactive", based_on_row_hash=H["B1"])
+    assert r.status_code == 200 and r.json()["is_stale"] is False, r.text
+    assert await _is_stale_trong_ds_va_lich_su(client, h, nen["sid"], b) == ([False], [False])
+    assert await _chan(nen["sid"]) == []
+    await _luot_xong(nen["sid"], nen["admin"], [_dong_can_quyet_dang_ngung(b, nen["nv"]["B"], H["B1"])], luat="gd2b-1")
+    assert await _is_stale_trong_ds_va_lich_su(client, h, nen["sid"], b) == ([True], [True])
+    assert await _chan(nen["sid"]) == [(b, "stale")]
+
+
+async def _chen_lua_chon_tay(sid: int, nam: int, pid: int, nv: int, rid: int, bam: str, nguoi: int) -> int:
+    """Lựa chọn dựng TAY (đường API từ chối ghi trên lượt luật cũ) — trigger vẫn kiểm lượt ``done`` + dòng khớp."""
+    async with AsyncSessionLocal() as s:
+        async with s.begin():
+            return (
+                await s.execute(
+                    text(
+                        "INSERT INTO admission_review_selection (session_id, academic_year, profile_id, kind, choice_id, "
+                        "based_on_run_id, based_on_row_hash, decided_by_user_id) "
+                        "VALUES (:s, :y, :p, 'keep_despite_inactive', :c, :r, :h, :u) RETURNING id"
+                    ),
+                    {"s": sid, "y": nam, "p": pid, "c": nv, "r": rid, "h": bam, "u": nguoi},
+                )
+            ).scalar_one()
+
+
+async def test_w3_lua_chon_dua_vao_luot_luat_cu_thi_bao_cu_du_luot_moi_nhat_hien_hanh(client, nen, thu_ky):
+    """Lựa chọn DỰA VÀO lượt theo luật cũ (dựng tay — dữ liệu trước khi có cổng R20); lượt MỚI NHẤT theo luật hiện hành, cùng mã băm
+    ⇒ vẫn ``is_stale`` = true và C4 coi là ``stale``: người chọn đã nhìn kết quả theo luật cũ."""
+    b = nen["hs"]["B"]
+    rid_cu = await _luot_xong(nen["sid"], nen["admin"], [_dong_can_quyet_dang_ngung(b, nen["nv"]["B"], H["B1"])], luat="gd2b-1")
+    await _chen_lua_chon_tay(nen["sid"], NAM, b, nen["nv"]["B"], rid_cu, H["B1"], nen["admin"])
+    await _luot_xong(nen["sid"], nen["admin"], [_dong_can_quyet_dang_ngung(b, nen["nv"]["B"], H["B1"])])
+    h = await dn(client, thu_ky)
+    assert await _is_stale_trong_ds_va_lich_su(client, h, nen["sid"], b) == ([True], [True])
+    assert await _chan(nen["sid"]) == [(b, "stale")]
+
+
+
+# ═══════════════════ R40 / Y4 (owner 28-11, Codex rà lại lần 2) — máy chủ nói VÌ SAO lựa chọn đã cũ (``stale_reasons``) ═══════════════════
+async def _ly_do_cu_trong_ds_va_lich_su(client, h, sid, pid) -> tuple:
+    ds = (await client.get(f"{P}/{sid}/selections", headers=h)).json()
+    ls = (await client.get(f"{P}/{sid}/selections/{pid}", headers=h)).json()
+    return (
+        [(i["is_stale"], i["stale_reasons"]) for i in ds["items"] if i["profile_id"] == pid],
+        [(i["is_stale"], i["stale_reasons"]) for i in ls["items"]][:1],
+    )
+
+
+async def test_y4_moi_ghi_khong_cu_ly_do_rong(client, nen, thu_ky):
+    """Vừa ghi trên lượt mới nhất theo luật hiện hành ⇒ ``stale_reasons`` = [] ở phản hồi ghi, danh sách và lịch sử."""
+    b = nen["hs"]["B"]
+    h = await dn(client, thu_ky)
+    r = await _put(client, h, nen["sid"], b, based_on_row_hash=H["B1"])
+    assert r.status_code == 200 and (r.json()["is_stale"], r.json()["stale_reasons"]) == (False, []), r.text
+    assert await _ly_do_cu_trong_ds_va_lich_su(client, h, nen["sid"], b) == ([(False, [])], [(False, [])])
+
+
+async def test_y4_chi_luat_cu_ma_bam_khop_thi_ly_do_rule_outdated(client, nen, thu_ky):
+    """Lượt MỚI NHẤT theo luật cũ ``gd2b-1``, mã băm dòng VẪN khớp ⇒ ``["rule_outdated"]`` — KHÔNG ``row_changed`` (giao diện không
+    được nói "kết quả hồ sơ đã đổi")."""
+    b = nen["hs"]["B"]
+    h = await dn(client, thu_ky)
+    assert (await _put(client, h, nen["sid"], b, based_on_row_hash=H["B1"])).status_code == 200
+    await _luot_xong(nen["sid"], nen["admin"], [_dong_can_quyet_dang_ngung(b, nen["nv"]["B"], H["B1"])], luat="gd2b-1")
+    assert await _ly_do_cu_trong_ds_va_lich_su(client, h, nen["sid"], b) == (
+        [(True, ["rule_outdated"])],
+        [(True, ["rule_outdated"])],
+    )
+
+
+async def test_y4_chi_ma_bam_doi_theo_luat_hien_hanh_thi_ly_do_row_changed(client, nen, thu_ky):
+    """Lượt mới theo luật HIỆN HÀNH đổi mã băm dòng ⇒ ``["row_changed"]`` — không ``rule_outdated``."""
+    b = nen["hs"]["B"]
+    h = await dn(client, thu_ky)
+    assert (await _put(client, h, nen["sid"], b, based_on_row_hash=H["B1"])).status_code == 200
+    await _luot_xong(nen["sid"], nen["admin"], [_dong_can_quyet_dang_ngung(b, nen["nv"]["B"], H["B2"])])
+    assert await _ly_do_cu_trong_ds_va_lich_su(client, h, nen["sid"], b) == (
+        [(True, ["row_changed"])],
+        [(True, ["row_changed"])],
+    )
+
+
+async def test_y4_luat_cu_va_ma_bam_doi_thi_ca_hai_ly_do(client, nen, thu_ky):
+    """Lượt mới theo luật cũ VÀ đổi mã băm dòng ⇒ ``["row_changed", "rule_outdated"]`` (đủ cả hai, thứ tự cố định)."""
+    b = nen["hs"]["B"]
+    h = await dn(client, thu_ky)
+    assert (await _put(client, h, nen["sid"], b, based_on_row_hash=H["B1"])).status_code == 200
+    await _luot_xong(nen["sid"], nen["admin"], [_dong_can_quyet_dang_ngung(b, nen["nv"]["B"], H["B2"])], luat="gd2b-1")
+    assert await _ly_do_cu_trong_ds_va_lich_su(client, h, nen["sid"], b) == (
+        [(True, ["row_changed", "rule_outdated"])],
+        [(True, ["row_changed", "rule_outdated"])],
+    )
+
+
+async def test_y4_ho_so_roi_luot_moi_nhat_thi_ly_do_row_changed(client, nen, thu_ky):
+    """Lượt mới (luật hiện hành) KHÔNG còn dòng của hồ sơ ⇒ dòng hiện tại NULL ⇒ ``["row_changed"]``."""
+    b, a = nen["hs"]["B"], nen["hs"]["A"]
+    h = await dn(client, thu_ky)
+    assert (await _put(client, h, nen["sid"], b, based_on_row_hash=H["B1"])).status_code == 200
+    await _luot_xong(nen["sid"], nen["admin"], [_dong_auto(a, nen["nv"]["A"], H["A2"])])
+    ds, ls = await _ly_do_cu_trong_ds_va_lich_su(client, h, nen["sid"], b)
+    assert (ds, ls) == ([(True, ["row_changed"])], [(True, ["row_changed"])])

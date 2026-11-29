@@ -69,8 +69,18 @@ from app.services.document_review_rules import (
 from app.services.priority_service import RATE_TABLE_OBJECT, best_code_by_rate
 from app.utils.exceptions import ChoiceTargetLevelNotConfigured, PriorityRateNotConfigured
 
-#: Nhãn bộ luật ghi vào ``admission_review_run.rule_version`` (hợp đồng §3.3 — chuỗi mờ).
-RULE_VERSION = "gd2b-1"
+#: Nhãn bộ luật ghi vào ``admission_review_run.rule_version`` (hợp đồng §3.3 — chuỗi mờ). Đổi khi đổi LUẬT xét.
+#: gd2b-2 (26-11): bỏ cổng điểm TB tối thiểu khỏi máy xét (owner chốt sau diễn tập). ``ROW_HASH_VERSION`` KHÔNG đổi: cách dựng
+#: vật liệu băm giữ nguyên; dòng nào đổi kết quả cổng thì băm tự đổi (vật liệu có ``gate`` + ``result``) ⇒ lựa chọn dựa trên
+#: dòng cũ thành "cũ" (``is_stale``) và Hội đồng phải bấm Kiểm tra lại; dòng không đổi kết quả thì giữ băm.
+RULE_VERSION = "gd2b-2"
+
+
+def rule_outdated(run_rule_version: object) -> bool:
+    """R20 (owner 26-11, Codex S1): kết quả một lượt chạy tính theo bộ luật KHÁC :data:`RULE_VERSION` hiện hành ⇒ KHÔNG dùng được
+    (không ghi lựa chọn trên nó; giao diện báo "chạy kiểm lại"). MỘT vị từ cho cổng ghi lựa chọn và cho cờ ``rule_outdated`` của
+    bản xem lượt chạy."""
+    return run_rule_version != RULE_VERSION
 #: Tiền tố của vật liệu băm ``row_hash`` — đổi khi đổi cách dựng vật liệu.
 ROW_HASH_VERSION = "gd2b-row-v2"  # v2 (đợt 1 sau Codex B3): mã giấy bắt buộc đã sắp + trạng thái cấu hình; kv_muc chuẩn hoá số
 
@@ -699,8 +709,10 @@ def choice_gate_facts(profile: Any, choice: Any) -> ChoiceGateFacts:
 
     * thiếu đường xét / tiêu chí / tổ hợp không có môn ⇒ :data:`GATE_CONFIG_INCOMPLETE` (bước 6 — kiểm TRƯỚC cổng điều kiện);
     * thiếu cấu hình trình độ / loại hình ⇒ :data:`GATE_TARGET_LEVEL_NOT_CONFIGURED` (bước 6);
-    * trượt cổng (trình độ văn hoá, điểm TB tối thiểu — QĐB:21, đủ môn, điểm liệt, tổ hợp sai, không điểm) ⇒ :data:`GATE_FAILED`
-      với ĐÚNG mã của engine;
+    * trượt cổng (trình độ văn hoá, đủ môn, điểm liệt, tổ hợp sai, không điểm) ⇒ :data:`GATE_FAILED` với ĐÚNG mã của engine;
+    * cổng điểm TB tối thiểu (``min_gpa`` — QĐB:21 cũ) KHÔNG áp ở lần xét: owner chốt 26-11 "máy xét không dùng ngưỡng điểm
+      trung bình tối thiểu nữa, chỉ xét theo điểm xét và điểm sàn; không điền cột gpa_overall", rồi "bỏ luôn ở đường cũ" ⇒
+      cổng ấy đã bỏ hẳn trong ``evaluate_choice_gates`` (T6 và lần xét CÙNG luật). Cột / cấu hình ``min_gpa`` giữ nguyên;
     * còn lại ⇒ :data:`GATE_PASSED`. Điểm chuẩn (``BELOW_MIN_SCORE``) KHÔNG áp (Q4): không đọc cờ ``passed`` của
       ``calculate_score`` — chỉ đọc ``status`` hợp lệ / không hợp lệ."""
     if getattr(choice, "admission_path", None) is None or not choice_scoring_config_complete(choice):

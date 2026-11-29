@@ -15,6 +15,14 @@ Usage:
     python -m scripts.seed_from_xlsx --file /path/to/file.xlsx
 
 Idempotent: uses ON CONFLICT DO NOTHING / skip-if-exists.
+
+R39 (owner 28-11, Codex rà lại lần 2 Y1) — CHỈ chạy ở môi trường dev / test, hàng rào HAI TẦNG, cả hai phải đặt TƯỜNG MINH:
+    APP_ENV ∈ {development, test}  (KHÔNG mặc định — thiếu biến là DỪNG; production có APP_ENV=production)
+    QLTS_SEED_XLSX_ENABLED=1       (cờ CHO PHÉP, người chạy đặt cho từng lượt; gõ sai tên / thiếu ⇒ DỪNG)
+Thiếu một tầng ⇒ thoát mã 2 TRƯỚC khi đọc tệp hay mở CSDL. Ví dụ (dev):
+    docker compose exec -e QLTS_SEED_XLSX_ENABLED=1 backend python -m scripts.seed_from_xlsx
+Tài khoản (sheet 2_TaiKhoan) đi qua CÙNG cổng kiểm trùng email với ứng dụng (``UserRepository.email_in_use_by_other`` — gập hoa
+thường ASCII + khoá tư vấn); email đã thuộc tài khoản khác ⇒ sheet ấy lùi, script thoát mã 1. Mọi sheet hỏng ⇒ mã thoát 1.
 """
 import argparse
 import asyncio
@@ -33,9 +41,40 @@ from sqlalchemy.ext.asyncio import AsyncSession
 # Setup path
 project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
-os.environ.setdefault("APP_ENV", "development")
+# R39: KHÔNG ``os.environ.setdefault("APP_ENV", "development")`` nữa — mặc định ấy biến "thiếu biến" thành "môi trường dev" và vô
+# hiệu hoá hàng rào. ``app.database`` chỉ được nạp SAU hàng rào (trong :func:`main`): nạp nó là dựng cấu hình + engine CSDL.
 
-from app.database import AsyncSessionLocal  # noqa: E402
+#: R39 — hàng rào hai tầng (xem docstring đầu tệp). Cờ mang nghĩa CHO PHÉP, mặc định tắt (CLAUDE.md chung §8).
+SEED_ALLOWED_APP_ENVS = ("development", "test")
+SEED_ENABLED_FLAG = "QLTS_SEED_XLSX_ENABLED"
+#: Mã thoát khi hàng rào từ chối (khác 1 = "chạy rồi mà hỏng").
+EXIT_REFUSED = 2
+
+
+def seed_guard_refusal(environ) -> str | None:
+    """``None`` = được chạy; ngược lại câu lý do từ chối. Hàm THUẦN trên ``environ`` (test truyền dict). Kiểm ĐỦ hai tầng, độc
+    lập nhau — một tầng đúng không cứu tầng kia."""
+    app_env = environ.get("APP_ENV")
+    if app_env not in SEED_ALLOWED_APP_ENVS:
+        return (
+            "seed_from_xlsx TỪ CHỐI chạy: APP_ENV=%r không thuộc %s (phải đặt TƯỜNG MINH; không có mặc định)."
+            % (app_env, list(SEED_ALLOWED_APP_ENVS))
+        )
+    if environ.get(SEED_ENABLED_FLAG) != "1":
+        return "seed_from_xlsx TỪ CHỐI chạy: thiếu cờ cho phép %s=1 (người chạy đặt cho từng lượt)." % SEED_ENABLED_FLAG
+    return None
+
+
+def require_seed_allowed(environ=None) -> None:
+    """Hàng rào ở cửa vào: từ chối ⇒ in lý do ra stderr rồi ``SystemExit(EXIT_REFUSED)`` — TRƯỚC khi đọc tệp / mở CSDL."""
+    ly_do = seed_guard_refusal(os.environ if environ is None else environ)
+    if ly_do is not None:
+        print(ly_do, file=sys.stderr)
+        raise SystemExit(EXIT_REFUSED)
+
+
+class SeedRowRefused(RuntimeError):
+    """Một dòng của workbook bị từ chối (vd email đã thuộc tài khoản khác). Câu KHÔNG chứa dữ liệu của dòng (log CI công khai)."""
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # HELPERS
@@ -363,7 +402,7 @@ async def seed_02_tai_khoan(db: AsyncSession, wb, dry_run: bool) -> int:
     rows = read_sheet_data(wb, "2_TaiKhoan")
     count = 0
 
-    for r in rows:
+    for so_dong, r in enumerate(rows, start=1):
         username = to_str(r.get("username") or r.get(list(r.keys())[0]))
         email = to_str(r.get("email") or r.get(list(r.keys())[1]))
         password = to_str(r.get("mat_khau") or r.get(list(r.keys())[2]))
@@ -379,6 +418,17 @@ async def seed_02_tai_khoan(db: AsyncSession, wb, dry_run: bool) -> int:
         result = await db.execute(text('SELECT id FROM "user" WHERE username = :u'), {"u": username})
         if result.fetchone():
             continue
+
+        # R39 (Codex Y1): CÙNG cổng kiểm trùng email với ứng dụng — gập hoa thường ASCII + khoá tư vấn theo email (giữ tới commit của
+        # sheet). Trước: chèn thẳng ⇒ ``Alice@`` / ``alice@`` của hai username khác nhau đều vào. Chỉ mục ``uq_user_email_ascii_fold``
+        # là chốt CSDL phía sau. Câu báo KHÔNG chứa email / username (log CI công khai) — chỉ số thứ tự dòng dữ liệu.
+        from app.repositories.user_repository import UserRepository
+
+        if await UserRepository(db).email_in_use_by_other(email, exclude_user_id=None):
+            raise SeedRowRefused(
+                "2_TaiKhoan dòng dữ liệu thứ %d: email đã thuộc một tài khoản khác (so không phân biệt hoa thường ASCII) — "
+                "không chèn; sửa workbook rồi chạy lại." % so_dong
+            )
 
         # Lookup unit
         unit_id = None
@@ -1221,7 +1271,11 @@ SEED_REGISTRY = [
 # MAIN
 # ═══════════════════════════════════════════════════════════════════════════════
 
-async def main():
+async def main() -> int:
+    # R39: hàng rào TRƯỚC mọi thứ (kể cả đọc tham số / tệp) — từ chối ⇒ SystemExit(2), không chạm CSDL.
+    require_seed_allowed()
+    from app.database import AsyncSessionLocal
+
     parser = argparse.ArgumentParser(description="Seed DB from seed_data_template.xlsx")
     parser.add_argument("--file", default="/app/seed_data_template.xlsx",
                         help="Path to xlsx file (default: /app/seed_data_template.xlsx)")
@@ -1245,6 +1299,7 @@ async def main():
     if args.sheets:
         registry = [r for r in registry if r[0] in args.sheets]
 
+    failed = 0
     async with AsyncSessionLocal() as db:
         total = 0
         for prefix, table_name, parser_fn, sheet_name in registry:
@@ -1260,7 +1315,11 @@ async def main():
                 total += count
             except Exception as e:
                 await db.rollback()
-                print(f"  FAIL  {prefix:>4} {table_name:<30} {e}")
+                failed += 1
+                # R39: chữ lỗi qua bộ che (lỗi CSDL ⇒ tóm tắt, không giá trị dòng — log CI công khai).
+                from app.core.log_redaction import chu_loi_an_toan
+
+                print(f"  FAIL  {prefix:>4} {table_name:<30} {type(e).__name__}: {chu_loi_an_toan(e)}")
 
         # Reset sequences
         if not args.dry_run:
@@ -1284,6 +1343,12 @@ async def main():
             print("  1. Seed notifications:  python -m app.scripts.sync_notification_rules")
             print("  2. Seed admin nodes:    python -m scripts.seeds.seed_administrative_nodes")
 
+    if failed:
+        # R39 (CLAUDE.md chung §8): ``asyncio.run`` trả giá trị của ``main`` — mã thoát phải phản ánh kết quả.
+        print(f"\n{failed} sheet FAIL — mã thoát 1.", file=sys.stderr)
+        return 1
+    return 0
+
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    sys.exit(asyncio.run(main()))

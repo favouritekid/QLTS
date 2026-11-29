@@ -20,6 +20,7 @@ import { describe, expect, it, vi } from "vitest"
 import { RATE_LIMITED_MESSAGE, RUN_CONFIG_CHANGED_BANNER } from "@/lib/review-sessions/messages"
 import { DOCUMENT_CONFIG_UNKNOWN, PROFILE_GONE, profileStatusLabel } from "@/lib/review-sessions/row-labels"
 import type { PageSearchParams } from "@/lib/utils/search-params"
+import { REVIEW_REASONS_URL } from "@/test/mocks/handlers/review-reasons"
 import { server } from "@/test/mocks/server"
 import { chanRequestRo } from "@/test/review-sessions-msw"
 import {
@@ -268,6 +269,45 @@ describe("F4 — bốn tab: số máy chủ, tab mặc định, cột, thứ t�
     expect(cell(1008, "reasons")).toHaveTextContent("Lý do khác (mã: thieu_ma_ho_so)")
     expect(cell(1008, "flags")).toHaveTextContent("Cờ khác (mã: co_moi)")
     expect(screen.queryByTestId("dong-1008-choice")).toBeNull()
+  })
+})
+
+describe("R2 nhóm 1 — câu lý do lấy từ danh mục MÁY CHỦ (một nguồn)", () => {
+  const DANH_MUC = { thieu_khu_vuc: "Hồ sơ chưa có khu vực ưu tiên đã phân giải" }
+  const dongKv: Obj = { ...DONG_AUTO, profile_id: 1009, tab: "needs_decision", reason_codes: ["thieu_khu_vuc", "ma_moi_chua_co"] }
+
+  it("danh mục có mã ⇒ ô lý do, ô lọc lý do và ngăn chi tiết hiện câu máy chủ; mã lạ giữ câu chung có mã", async () => {
+    // Biến thể phá: bỏ danh mục khỏi bảng / ngăn (gọi `reasonLabel(code)` trần) ⇒ "Lý do khác (mã: thieu_khu_vuc)" ⇒ ĐỎ.
+    const g = runGia() as { summary: Obj }
+    nen(runGia({ summary: { ...g.summary, reason_counts: { thieu_khu_vuc: 2 } } }))
+    server.use(http.get(REVIEW_REASONS_URL, () => HttpResponse.json(DANH_MUC)))
+    mayChuE9(() => HttpResponse.json(trangDong([dongKv])))
+    await moKetQua({ tab: "needs_decision" })
+    await screen.findByTestId("dong-1009")
+    await waitFor(() =>
+      expect(cell(1009, "reasons")).toHaveTextContent(
+        "Hồ sơ chưa có khu vực ưu tiên đã phân giải; Lý do khác (mã: ma_moi_chua_co)",
+      ),
+    )
+    expect(optionTexts("kq-loc-ly-do")).toContain("Hồ sơ chưa có khu vực ưu tiên đã phân giải (2)")
+    fireEvent.click(screen.getByTestId("dong-1009-xem"))
+    const ngan = await screen.findByTestId("ngan-chi-tiet")
+    expect(within(ngan).getByTestId("ngan-ly-do")).toHaveTextContent("Hồ sơ chưa có khu vực ưu tiên đã phân giải")
+  })
+
+  it("danh mục bị từ chối (403) ⇒ màn KHÔNG hỏng, giữ câu cũ (bảng giao diện / câu chung có mã)", async () => {
+    nen()
+    server.use(
+      http.get(REVIEW_REASONS_URL, () =>
+        HttpResponse.json({ detail: "Không có quyền", error_code: "FORBIDDEN" }, { status: 403 }),
+      ),
+    )
+    mayChuE9(() => HttpResponse.json(trangDong([{ ...dongKv, reason_codes: ["thieu_khu_vuc", "tie_at_last_seat"] }])))
+    await moKetQua({ tab: "needs_decision" })
+    await screen.findByTestId("dong-1009")
+    await choLau(50)
+    expect(cell(1009, "reasons")).toHaveTextContent("Lý do khác (mã: thieu_khu_vuc); Bằng điểm ở chỗ cuối")
+    expect(screen.queryByTestId("kq-loi")).toBeNull()
   })
 })
 

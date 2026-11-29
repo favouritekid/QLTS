@@ -30,7 +30,12 @@ import {
 import { localizeReason } from "@/components/admissions/kv-labels"
 import type { PreviewPriorityKvResponse } from "@/lib/api/priority-kv"
 import type { AdmissionProfileResponse } from "@/lib/zod/admissions"
-import { resolveEngineDisplay } from "./engineDisplay"
+import {
+  hasEffectiveManualOverride,
+  previewOverrideVerdict,
+  resolveEngineDisplay,
+  resolveManualOverrideInfo,
+} from "./engineDisplay"
 
 export type EngineResultState =
   | "happy"
@@ -69,8 +74,8 @@ export function deriveEngineState(
   preview: PreviewPriorityKvResponse | null,
 ): EngineResultState {
   const snapshot = profile.priority_resolution_snapshot ?? {}
-  const hasOverride = Boolean(snapshot.manual_override_reason)
-  if (hasOverride) return "override"
+  // E3 (bug P8): bản xem trước của máy chủ nói rõ ấn định còn hiệu lực / bị từ chối ⇒ theo máy chủ; không ⇒ ảnh chụp như cũ.
+  if (hasEffectiveManualOverride(profile, preview)) return "override"
 
   const isPostDraft = profile.status !== "draft"
   if (isPostDraft && snapshot.kv_resolved) return "frozen"
@@ -123,6 +128,12 @@ export function EngineResultCard({
   // gom 4 IIFE precedence logic (kv/lawCitation/reason/areaBonus) thành 1
   // pure function unit-testable độc lập.
   const { kv, lawCitation, reason, areaBonus } = resolveEngineDisplay(profile, preview)
+  const overrideInfo = state === "override" ? resolveManualOverrideInfo(profile, preview) : null
+  // E3: ấn định tay bị máy chủ từ chối (nháp) ⇒ câu owner đã duyệt 25-11 cho `manual_override_unverified:<mã>` (kv-labels).
+  const refusedReason =
+    previewOverrideVerdict(profile, preview) === "refused" && preview?.manual_override_refused_reason
+      ? localizeReason(`manual_override_unverified:${preview.manual_override_refused_reason}`)
+      : null
 
   return (
     <section
@@ -162,29 +173,25 @@ export function EngineResultCard({
             </p>
           )}
 
-          {state === "override" && snapshot.manual_override_reason && (
-            <div className="mt-2 rounded-md border border-purple-200 bg-purple-50/60 p-2 text-xs">
+          {overrideInfo && (
+            <div
+              className="mt-2 rounded-md border border-purple-200 bg-purple-50/60 p-2 text-xs"
+              data-testid="engine-result-override-info"
+            >
               <p>
                 <span className="font-medium">Ấn định bởi:</span>{" "}
-                {/* Prefer denorm `manual_override_by_name`
-                    (priority_override_service.py:407). Legacy snapshot pre-deploy
-                    chưa có field → fallback `#{actor_id}`. BE invariant guarantees
-                    at least `manual_override_by` present when state==='override'. */}
-                {(() => {
-                  const name = snapshot.manual_override_by_name
-                  if (typeof name === "string" && name) return name
-                  const id = snapshot.manual_override_by
-                  return `#${id}`
-                })()}
-                {snapshot.manual_override_at && (
-                  <span className="ml-2 opacity-70">
-                    · {formatTimestamp(snapshot.manual_override_at as string)}
+                {/* Bản xem trước (nháp, máy chủ công nhận) `manual_override.by_name` → ảnh chụp
+                    `manual_override_by_name`; thiếu tên → `#{id}`. */}
+                <span data-testid="engine-result-override-by">{overrideInfo.by}</span>
+                {overrideInfo.at && (
+                  <span className="ml-2 opacity-70" data-testid="engine-result-override-at">
+                    · {formatTimestamp(overrideInfo.at)}
                   </span>
                 )}
               </p>
               <p className="mt-1">
                 <span className="font-medium">Lý do ấn định:</span>{" "}
-                {String(snapshot.manual_override_reason)}
+                <span data-testid="engine-result-override-reason">{overrideInfo.reason}</span>
               </p>
             </div>
           )}
@@ -197,7 +204,10 @@ export function EngineResultCard({
           (navigate tới tab Học tập) thay vì silent absence của CTA. */}
       {state === "ambiguous" && (
         <div className="space-y-2 text-sm">
-          {reason && (
+          {refusedReason && (
+            <p data-testid="engine-result-override-refused">{refusedReason}</p>
+          )}
+          {reason && localizeReason(reason) !== refusedReason && (
             <p data-testid="engine-result-reason">
               <span className="font-medium">Lý do:</span> {localizeReason(reason)}
             </p>

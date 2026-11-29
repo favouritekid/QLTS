@@ -437,3 +437,94 @@ def test_resilience_redis_breaker_exceptions_exclude_circuit_breaker_error():
         issubclass(CircuitBreakerError, exc_type)
         for exc_type in db_module.REDIS_BREAKER_EXCEPTIONS
     )
+
+
+# =============================================================================
+# E2 (owner 26-11): mất Redis trên đường request ⇒ 503 tiếng Việt KÈM header CORS
+# =============================================================================
+_NGUON_THU = "http://giao-dien.test"
+
+
+def _app_thu_loi(loi_cua_route):
+    """App FastAPI tối giản: CÙNG ``register_exception_handlers`` + ``CORSMiddleware`` như ``app/main.py``; một route ném lỗi."""
+    from fastapi import FastAPI
+    from fastapi.middleware.cors import CORSMiddleware
+
+    from app.middleware import register_exception_handlers
+
+    app = FastAPI()
+    register_exception_handlers(app)
+    app.add_middleware(
+        CORSMiddleware, allow_origins=[_NGUON_THU], allow_credentials=True, allow_methods=["*"], allow_headers=["*"]
+    )
+
+    @app.get("/thu")
+    async def _thu():
+        raise loi_cua_route
+
+    return app
+
+
+async def _goi_thu(app):
+    from httpx import ASGITransport
+
+    async with AsyncClient(transport=ASGITransport(app=app, raise_app_exceptions=False), base_url="http://test") as c:
+        return await c.get("/thu", headers={"Origin": _NGUON_THU})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "loi",
+    [
+        ConnectionError("Error 111 connecting to redis:6379"),
+        TimeoutError("Timeout reading from redis:6379"),
+        db_module.RedisUnavailableError("session: ConnectionError"),
+    ],
+    ids=["redis_connection_error", "redis_timeout", "redis_unavailable_error"],
+)
+async def test_e2_mat_redis_tren_duong_request_tra_503_tieng_viet_kem_cors(loi):
+    """Lỗi mất Redis lọt khỏi mọi nơi gọi ⇒ 503 ``SERVICE_UNAVAILABLE`` tiếng Việt + ``Retry-After`` + header CORS (trước:
+    rơi xuống handler ``Exception`` chạy NGOÀI CORS ⇒ 500 không có header ⇒ trình duyệt báo "CORS MissingAllowOriginHeader").
+    Thông điệp gốc (mang địa chỉ máy chủ Redis) KHÔNG đi ra."""
+    from app.utils.exceptions import RedisStateUnavailable
+
+    res = await _goi_thu(_app_thu_loi(loi))
+    assert res.status_code == 503, res.text
+    assert RedisStateUnavailable.detail == "Hệ thống đang tạm gián đoạn. Vui lòng thử lại sau ít phút."  # R2 6 — owner duyệt
+    assert res.json() == {"detail": RedisStateUnavailable.detail, "error_code": "SERVICE_UNAVAILABLE"}
+    assert res.headers.get("access-control-allow-origin") == _NGUON_THU
+    assert res.headers.get("retry-after") == "60"
+    assert "redis:6379" not in res.text
+
+
+@pytest.mark.asyncio
+async def test_e2_breaker_mo_tren_duong_request_tra_503_kem_cors():
+    """Breaker Redis OPEN (``CircuitBreakerError``) lọt ra ⇒ cùng 503 có CORS."""
+    loi = CircuitBreakerError.__new__(CircuitBreakerError)  # chỉ cần ĐÚNG LỚP; handler không đọc thông điệp
+    res = await _goi_thu(_app_thu_loi(loi))
+    assert (res.status_code, res.json()["error_code"]) == (503, "SERVICE_UNAVAILABLE"), res.text
+    assert res.headers.get("access-control-allow-origin") == _NGUON_THU
+
+
+@pytest.mark.asyncio
+async def test_e2_loi_khong_phai_redis_van_500():
+    """Đối chứng: lỗi lập trình KHÔNG bị nhận nhầm là mất Redis — vẫn 500 ``INTERNAL_ERROR`` như trước."""
+    res = await _goi_thu(_app_thu_loi(RuntimeError("bug")))
+    assert res.status_code == 500
+
+
+@pytest.mark.asyncio
+async def test_e2_health_detailed_bao_redis_down_khi_ping_tra_false():
+    """``safe_redis_ping`` TRẢ ``False`` khi mất kết nối (chỉ breaker mở mới ném) — trước E2 nhánh này báo ``up`` khi Redis
+    chết. Nay ``redis_cache`` = ``down`` và cả trang 503; ``/health`` (liveness) vẫn 200 — xem docstring của nó."""
+    from app import main as app_main
+
+    db = AsyncMock()
+    with patch.object(app_main, "safe_redis_ping", AsyncMock(return_value=False)), \
+            patch.object(app_main, "run_in_threadpool", AsyncMock(return_value={"w": []})):
+        res = await app_main.detailed_health_check(db=db)
+    import json as _json
+
+    body = _json.loads(res.body)
+    assert (res.status_code, body["redis_cache"]["status"], body["database"]["status"]) == (503, "down", "up")
+    assert await app_main.health_check() == {"status": "ok", "detail": "Server is healthy and running!"}

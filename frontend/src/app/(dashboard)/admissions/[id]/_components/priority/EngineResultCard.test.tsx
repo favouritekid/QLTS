@@ -430,3 +430,85 @@ describe("EngineResultCard — dòng Lý do hiện câu tiếng Việt (đoàn 3
     expect(screen.getByTestId("engine-result-reason").textContent).toBe("Lý do: Lý do khác (mã: ma_ly_do_tuong_lai)")
   })
 })
+
+describe("E3 / bug P8 — thẻ KV hiện KV ấn định tay theo bản xem trước của máy chủ", () => {
+  const MO = {
+    kv_resolved: "KV2-NT",
+    by_user_id: 7,
+    by_name: "Cán bộ Giả",
+    at: "2026-11-26T03:00:00Z",
+    reason: "Đối chiếu học bạ bản giấy",
+    audit_id: 501,
+    actor_role: "manager",
+    evidence_file_id: null,
+  }
+  const OVERRIDE_PREVIEW: PreviewPriorityKvResponse = {
+    ...HAPPY_PREVIEW,
+    kv_resolved: "KV2-NT",
+    pathway: "manual",
+    rule_applied: "manual_override",
+    area_bonus: 0.5,
+    rule_law_citation: null,
+    manual_override: MO,
+    manual_override_refused_reason: null,
+  }
+
+  it("nháp + máy chủ công nhận ấn định ⇒ trạng thái 'override', KV + điểm + ai / lý do lấy từ bản xem trước", () => {
+    // Biến thể phá: đọc người / lý do chỉ từ ảnh chụp ⇒ ảnh chụp rỗng (đường PUT thường không ghi) ⇒ thiếu khối ấn định ⇒ ĐỎ.
+    const profile = buildProfile({ status: "draft", priority_resolution_snapshot: {} } as Partial<AdmissionProfileResponse>)
+    expect(deriveEngineState(profile, OVERRIDE_PREVIEW)).toBe("override")
+    render(<EngineResultCard profile={profile} preview={OVERRIDE_PREVIEW} canOverride={true} onOpenOverride={vi.fn()} />)
+    const card = screen.getByTestId("engine-result-card")
+    expect(card).toHaveAttribute("data-state", "override")
+    expect(card).toHaveTextContent("KV2-NT")
+    expect(card).toHaveTextContent("(+0.50đ)")
+    expect(screen.getByTestId("engine-result-override-by")).toHaveTextContent("Cán bộ Giả")
+    expect(screen.getByTestId("engine-result-override-at")).toBeInTheDocument()
+    expect(screen.getByTestId("engine-result-override-reason")).toHaveTextContent("Đối chiếu học bạ bản giấy")
+    expect(card).not.toHaveTextContent("Chưa có KV.")
+  })
+
+  it("thiếu tên người ấn định ⇒ '#{id}'", () => {
+    const profile = buildProfile({ status: "draft" } as Partial<AdmissionProfileResponse>)
+    const p: PreviewPriorityKvResponse = {
+      ...OVERRIDE_PREVIEW,
+      manual_override: { ...MO, by_name: null },
+    }
+    render(<EngineResultCard profile={profile} preview={p} canOverride={false} onOpenOverride={vi.fn()} />)
+    expect(screen.getByTestId("engine-result-override-by")).toHaveTextContent("#7")
+  })
+
+  it("nháp + ảnh chụp còn dấu ấn định nhưng máy chủ TỪ CHỐI (stale_inputs) ⇒ 'ambiguous' + câu chưa xác nhận, KHÔNG hiện như đã ấn định", () => {
+    const profile = buildProfile({
+      status: "draft",
+      priority_resolution_snapshot: {
+        manual_override_reason: "Lý do cũ",
+        manual_override_by: 7,
+        kv_resolved: "KV1",
+      },
+    } as Partial<AdmissionProfileResponse>)
+    const refused: PreviewPriorityKvResponse = {
+      ...AMBIGUOUS_PREVIEW,
+      rule_applied: "manual_override_unverified",
+      reason: "manual_override_unverified:stale_inputs",
+      manual_override: null,
+      manual_override_refused_reason: "stale_inputs",
+    }
+    expect(deriveEngineState(profile, refused)).toBe("ambiguous")
+    render(<EngineResultCard profile={profile} preview={refused} canOverride={true} onOpenOverride={vi.fn()} />)
+    expect(screen.getByTestId("engine-result-override-refused")).toHaveTextContent(
+      "Khu vực ấn định thủ công chưa được xác nhận (dữ liệu hồ sơ đã đổi sau lần ấn định, hoặc thiếu bản ghi ấn định) — Quản lý / Admin ấn định lại KV",
+    )
+    expect(screen.queryByTestId("engine-result-override-info")).toBeNull()
+    expect(screen.queryAllByTestId("engine-result-reason")).toHaveLength(0) // không lặp cùng câu hai lần
+    expect(screen.getByTestId("engine-result-ambiguous-cta")).toBeInTheDocument()
+  })
+
+  it("máy chủ cũ chưa có hai khoá ⇒ giữ luật cũ (ảnh chụp có dấu ấn định ⇒ 'override')", () => {
+    const profile = buildProfile({
+      status: "draft",
+      priority_resolution_snapshot: { manual_override_reason: "Lý do", manual_override_by: 3 },
+    } as Partial<AdmissionProfileResponse>)
+    expect(deriveEngineState(profile, HAPPY_PREVIEW)).toBe("override")
+  })
+})

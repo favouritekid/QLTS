@@ -523,3 +523,354 @@ async def test_r4_don_mo_lai_nganh_giua_do_va_khoa_duyet_theo_chi_tieu_moi(clien
     )
     assert r.status_code == 200, r.text
     assert (await _ban(pid))[0] == "approved"
+
+
+# ═══════════════════════════════ E4 (diễn tập 26-11) — lô Phê duyệt liệt kê hồ sơ lỗi + lý do ═════════════════════════════
+async def test_e4_lo_liet_ke_ho_so_loi_kem_ly_do_giong_duyet_don(client, hs, ad):  # noqa: F811
+    """Lô ba mục — p ở ngành chỉ tiêu 0, q ở ngành còn chỗ, một id KHÔNG tồn tại ⇒ ``failed_items`` liệt kê ĐÚNG hai hồ sơ lỗi
+    theo thứ tự xử lý (id tăng dần), mỗi mục một câu lý do = ``errors[id]``; câu của p = ĐÚNG câu Phê duyệt ĐƠN trả cho p.
+    Hồ sơ không có ⇒ câu "không tìm thấy" (cùng câu với hồ sơ không được xem — không lộ tồn tại)."""
+    await _dam_bao_sts09()
+    p, o = await _ho_so_nganh(hs, 0)
+    q = hs[SACH[2]][1]
+    off2, ai2 = await _nganh_khac(o["off"])
+    await qd._sql("UPDATE offering_academic_info SET annual_admission_quota = 5 WHERE id = :a", a=ai2)
+    await _nop(q)
+    await _gan_nganh(q, off2)
+    khong_co = int(await qd._q1("SELECT COALESCE(MAX(id), 0) + 100000 FROM admission_profile"))
+    r = await _duyet_lo(
+        client, ad, (p, (await _ban(p))[1], False), (q, (await _ban(q))[1], False), (khong_co, 1, False)
+    )
+    assert r.status_code == 200, r.text
+    kq = r.json()
+    assert kq["success_count"] == 1, kq
+    assert [m["profile_id"] for m in kq["failed_items"]] == sorted([p, khong_co]), kq
+    ly_do = {m["profile_id"]: m["reason"] for m in kq["failed_items"]}
+    assert ly_do == {int(k): v for k, v in kq["errors"].items()}, kq
+    assert ly_do[p] == _cau_mong_doi(False), kq
+    don = await _duyet(client, ad, p, (await _ban(p))[1])
+    assert don.status_code == 400 and don.json()["detail"] == ly_do[p], (don.text, ly_do[p])
+
+
+def test_e4_failed_items_dung_tu_failed_ids_va_errors_moi_ho_so_mot_lan():
+    """``failed_items`` (một nguồn cho ba lô: duyệt / từ chối / phân công) giữ thứ tự ``failed_ids``, mỗi hồ sơ MỘT lần, lý do
+    = ``errors[id]``; JSON giữ ``profile_id`` là SỐ (khác khoá chuỗi của ``errors``)."""
+    from app.schemas import BulkActionResponse
+
+    kq = BulkActionResponse(success_count=0, failed_count=3, failed_ids=[7, 3, 7], errors={7: "a", 3: "b"}, message="x")
+    assert kq.model_dump(mode="json")["failed_items"] == [
+        {"profile_id": 7, "reason": "a"},
+        {"profile_id": 3, "reason": "b"},
+    ]
+
+
+# ═══════════════════ R2 nhóm 5 (bảng câu chữ owner duyệt 26-11) — câu tiếng Việt của ba lô ═══════════════════
+#: Câu owner duyệt — gõ TAY (không lấy hằng của dịch vụ).
+CAU_KHONG_TIM_THAY = "Không tìm thấy hồ sơ"
+CAU_SAI_TRANG_THAI = "Trạng thái hiện tại của hồ sơ không cho phép thao tác này."
+
+
+async def _hai_muc_loi(hs):
+    """Hồ sơ ``SACH[1]`` ở trạng thái CUỐI (``enrolled`` — không duyệt / từ chối được) + một id không tồn tại."""
+    sai = hs[SACH[1]][1]
+    await qd._sql("UPDATE admission_profile SET status = 'enrolled' WHERE id = :p", p=sai)
+    khong_co = int(await qd._q1("SELECT COALESCE(MAX(id), 0) + 100000 FROM admission_profile"))
+    return sai, khong_co
+
+
+async def test_r2_lo_phe_duyet_cau_tong_ket_va_ly_do_tieng_viet(client, hs, ad):  # noqa: F811
+    sai, khong_co = await _hai_muc_loi(hs)
+    r = await _duyet_lo(client, ad, (sai, (await _ban(sai))[1], False), (khong_co, 1, False))
+    assert r.status_code == 200, r.text
+    kq = r.json()
+    assert kq["message"] == "Đã phê duyệt 0/2 hồ sơ", kq
+    assert {m["profile_id"]: m["reason"] for m in kq["failed_items"]} == {
+        sai: CAU_SAI_TRANG_THAI,
+        khong_co: CAU_KHONG_TIM_THAY,
+    }, kq
+
+
+async def test_r2_lo_tu_choi_cau_tong_ket_va_ly_do_tieng_viet(client, hs, ad):  # noqa: F811
+    sai, khong_co = await _hai_muc_loi(hs)
+    r = await client.post(
+        A + "/bulk/reject",
+        json={
+            "items": [{"profile_id": sai, "version": (await _ban(sai))[1]}, {"profile_id": khong_co, "version": 1}],
+            "reason": "GIA lý do từ chối hàng loạt R2",
+        },
+        headers=ad,
+    )
+    assert r.status_code == 200, r.text
+    kq = r.json()
+    assert kq["message"] == "Đã từ chối 0/2 hồ sơ", kq
+    assert {m["profile_id"]: m["reason"] for m in kq["failed_items"]} == {
+        sai: CAU_SAI_TRANG_THAI,
+        khong_co: CAU_KHONG_TIM_THAY,
+    }, kq
+
+
+def test_r2_hang_cau_chu_ba_lo_dung_nguyen_van_owner_duyet():
+    """Các câu lô (5.1–5.3 + câu mục lỗi) — nguyên văn; câu phân công hồ sơ (5.3, R13) và lỗi ngoài dự kiến chỉ khoá ở đây + test
+    ``test_admission_bulk_error_mapping`` (lô phân công cần dựng cán bộ cùng đơn vị — không có trong dữ liệu Hội đồng)."""
+    assert asv.BULK_APPROVE_SUMMARY_TEMPLATE.format(n=1, m=3) == "Đã phê duyệt 1/3 hồ sơ"
+    assert asv.BULK_REJECT_SUMMARY_TEMPLATE.format(n=0, m=2) == "Đã từ chối 0/2 hồ sơ"
+    assert asv.BULK_ASSIGN_SUMMARY_TEMPLATE.format(n=2, m=5) == "Đã phân công 2/5 hồ sơ cho cán bộ"  # R13
+    assert asv.BULK_PROFILE_NOT_FOUND == CAU_KHONG_TIM_THAY
+    assert asv.BULK_INVALID_TRANSITION == CAU_SAI_TRANG_THAI
+    assert asv.BULK_UNEXPECTED_ERROR_TEMPLATE.format(ref="abc123") == (
+        "Lỗi không mong đợi (mã tham chiếu: abc123). Báo quản trị hệ thống."
+    )
+
+
+def test_r2_ba_lo_khong_con_cau_tieng_anh_va_lo_giao_dung_hang():
+    """Dây nối (AST): thân ba hàm lô không còn chuỗi "Profile not found" / "of … profiles" và không đưa ``str(ValueError)`` của máy
+    trạng thái ra mục lỗi; lô phân công dùng hằng câu tổng kết."""
+    import ast
+    import inspect
+    import textwrap
+
+    for ten in ("bulk_approve", "bulk_reject", "bulk_assign"):
+        cay = ast.parse(textwrap.dedent(inspect.getsource(getattr(asv, ten))))
+        chuoi = [n.value for n in ast.walk(cay) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+        assert not [c for c in chuoi if "Profile not found" in c], ten
+        # Câu tổng kết cũ là f-chuỗi "Approved {n} of {m} profiles" — không còn f-chuỗi nào mang chữ " profiles".
+        f_chuoi = [ast.unparse(n) for n in ast.walk(cay) if isinstance(n, ast.JoinedStr)]
+        assert not [f for f in f_chuoi if " profiles" in f], (ten, f_chuoi)
+        ten_dung = {n.id for n in ast.walk(cay) if isinstance(n, ast.Name)}
+        assert "BULK_PROFILE_NOT_FOUND" in ten_dung, ten
+    nguon_giao = inspect.getsource(asv.bulk_assign)
+    assert "BULK_ASSIGN_SUMMARY_TEMPLATE.format(" in nguon_giao
+    # R13 (owner 26-11): lô phân công dùng chữ "phân công", không còn "giao".
+    assert "Đã giao" not in nguon_giao and "giao" not in asv.BULK_ASSIGN_SUMMARY_TEMPLATE
+
+
+# ═══════════════ G12 (kiểm ngược 27-11) — lô: hồ sơ KHÔNG được xem ≡ hồ sơ KHÔNG có (IDOR, không lộ tồn tại) ═══════════════
+#: Tên đơn vị của hồ sơ bị giấu (``tests.fixtures.hoi_dong_seed.danh_muc`` — ``d["u2"]``) — gõ TAY, không được lọt vào thân.
+TEN_DON_VI_AN = "Đơn vị giả 2"
+
+
+async def test_g12_lo_quan_ly_ho_so_don_vi_khac_giong_het_ho_so_khong_co(client, hs, tk):  # noqa: F811
+    """Quản lý đơn vị u1 chạy lô Phê duyệt VÀ lô Từ chối trên (hồ sơ ``don_vi_khac`` của đơn vị u2 — "Đã nộp", phiên bản đúng) +
+    (một id không tồn tại, CÙNG phiên bản gửi lên) ⇒ hai mục lỗi GIỐNG HỆT nhau: cùng câu "Không tìm thấy hồ sơ", không lộ trạng
+    thái / phiên bản / đơn vị của hồ sơ bị giấu ở bất cứ đâu trong thân; hồ sơ bị giấu không bị ghi gì."""
+    ql = await tk("ql_u1")
+    an = hs["don_vi_khac"][1]
+    await _nop(an)
+    trang_thai, phien_ban = await _ban(an)
+    assert trang_thai == "submitted", "tiền đề: hồ sơ bị giấu duyệt / từ chối được nếu người gọi được xem"
+    truoc = await qd._q("SELECT status, version, updated_at FROM admission_profile WHERE id = :p", p=an)
+    khong_co = int(await qd._q1("SELECT COALESCE(MAX(id), 0) + 100000 FROM admission_profile"))
+    muc = [{"profile_id": an, "version": phien_ban}, {"profile_id": khong_co, "version": phien_ban}]
+    for duong, than in (
+        ("/bulk/approve", {"items": muc}),
+        ("/bulk/reject", {"items": muc, "reason": "GIA lý do từ chối kiểm IDOR G12"}),
+    ):
+        r = await client.post(A + duong, json=than, headers=ql)
+        assert r.status_code == 200, (duong, r.text)
+        kq = r.json()
+        assert (kq["success_count"], kq["failed_count"]) == (0, 2), (duong, kq)
+        assert sorted(kq["failed_ids"]) == sorted([an, khong_co]), (duong, kq)
+        assert {m["profile_id"]: m["reason"] for m in kq["failed_items"]} == {
+            an: "Không tìm thấy hồ sơ",
+            khong_co: "Không tìm thấy hồ sơ",
+        }, (duong, kq)
+        assert kq["errors"] == {str(an): "Không tìm thấy hồ sơ", str(khong_co): "Không tìm thấy hồ sơ"}, (duong, kq)
+        # Hai mục chỉ khác nhau ở id: bỏ id đi thì y hệt.
+        assert [{k: v for k, v in m.items() if k != "profile_id"} for m in kq["failed_items"]] == [
+            {"reason": "Không tìm thấy hồ sơ"}
+        ] * 2, (duong, kq)
+        for lo in ("submitted", TEN_DON_VI_AN):
+            assert lo not in r.text, (duong, lo, r.text)
+    assert await qd._q("SELECT status, version, updated_at FROM admission_profile WHERE id = :p", p=an) == truoc
+
+
+# ═══════════ R22 (Codex T7) — lô KIỂM QUYỀN TRƯỚC KHI KHOÁ: hồ sơ không được xem không bị khoá dòng (≡ id không có) ═══════════
+import contextlib as _ctx
+import re as _re
+
+_MAU_KHOA = _re.compile(r"\bFOR\s+(NO\s+KEY\s+)?UPDATE\b|\bFOR\s+(KEY\s+)?SHARE\b", _re.I)
+_MAU_BANG_HO_SO = _re.compile(r"\bFROM\s+(admission_profile|lead)\b", _re.I)
+
+
+@_ctx.contextmanager
+def _bat_cau_sql():
+    """Ghi (câu, tham số) của MỌI câu SQL gửi xuống CSDL trong khối (mọi engine đồng bộ — gồm engine nền của AsyncEngine)."""
+    from sqlalchemy import event
+    from sqlalchemy.engine import Engine
+
+    cau = []
+
+    def _nghe(conn, cursor, statement, parameters, context, executemany):
+        cau.append((statement, parameters))
+
+    event.listen(Engine, "before_cursor_execute", _nghe)
+    try:
+        yield cau
+    finally:
+        event.remove(Engine, "before_cursor_execute", _nghe)
+
+
+def _phang(x):
+    if isinstance(x, dict):
+        for v in x.values():
+            yield from _phang(v)
+    elif isinstance(x, (list, tuple, set)):
+        for v in x:
+            yield from _phang(v)
+    else:
+        yield x
+
+
+def _cau_khoa_ho_so(cau, pid: int):
+    """Câu KHOÁ dòng (FOR UPDATE / FOR NO KEY UPDATE / FOR SHARE / FOR KEY SHARE) trên bảng hồ sơ / lead có ``pid`` trong tham số."""
+    return [s for s, prm in cau if _MAU_KHOA.search(s) and _MAU_BANG_HO_SO.search(s) and pid in set(_phang(prm))]
+
+
+async def _bo_ba_kiem_khoa(hs):
+    """(hồ sơ ĐƯỢC xem của u1 — đối chứng, hồ sơ đơn vị u2 bị giấu, id không có) — cả hai hồ sơ "Đã nộp"."""
+    await _dam_bao_sts09()
+    thay, an = hs[SACH[2]][1], hs["don_vi_khac"][1]
+    await _nop(thay)
+    await _nop(an)
+    khong_co = int(await qd._q1("SELECT COALESCE(MAX(id), 0) + 100000 FROM admission_profile"))
+    return thay, an, khong_co
+
+
+async def test_t7_lo_phe_duyet_khong_khoa_ho_so_khong_duoc_xem(client, hs, tk):  # noqa: F811
+    ql = await tk("ql_u1")
+    thay, an, khong_co = await _bo_ba_kiem_khoa(hs)
+    muc = [{"profile_id": i, "version": (await _ban(i))[1] if i != khong_co else 1} for i in (thay, an, khong_co)]
+    with _bat_cau_sql() as cau:
+        r = await client.post(A + "/bulk/approve", json={"items": muc}, headers=ql)
+    assert r.status_code == 200, r.text
+    assert _cau_khoa_ho_so(cau, thay), "phép đo rỗng: hồ sơ ĐƯỢC xem phải bị khoá"
+    assert _cau_khoa_ho_so(cau, an) == [] and _cau_khoa_ho_so(cau, khong_co) == [], _cau_khoa_ho_so(cau, an)
+
+
+async def test_t7_lo_tu_choi_khong_khoa_ho_so_khong_duoc_xem(client, hs, tk):  # noqa: F811
+    ql = await tk("ql_u1")
+    thay, an, khong_co = await _bo_ba_kiem_khoa(hs)
+    muc = [{"profile_id": i, "version": (await _ban(i))[1] if i != khong_co else 1} for i in (thay, an, khong_co)]
+    with _bat_cau_sql() as cau:
+        r = await client.post(
+            A + "/bulk/reject", json={"items": muc, "reason": "GIA lý do từ chối kiểm khoá T7"}, headers=ql
+        )
+    assert r.status_code == 200, r.text
+    assert _cau_khoa_ho_so(cau, thay), "phép đo rỗng: hồ sơ ĐƯỢC xem phải bị khoá"
+    assert _cau_khoa_ho_so(cau, an) == [] and _cau_khoa_ho_so(cau, khong_co) == [], _cau_khoa_ho_so(cau, an)
+
+
+async def test_t7_lo_phan_cong_khong_khoa_lead_cua_ho_so_khong_duoc_xem(client, hs, tk):  # noqa: F811
+    ql = await tk("ql_u1")
+    await tk("can_bo")  # cán bộ đơn vị u1 — người nhận phân công
+    can_bo_id = int(await qd._q1('SELECT id FROM "user" WHERE username = :u', u="gia_e2_can_bo"))
+    thay, an, khong_co = await _bo_ba_kiem_khoa(hs)
+    with _bat_cau_sql() as cau:
+        r = await client.post(
+            A + "/bulk/assign", json={"profile_ids": [thay, an, khong_co], "officer_id": can_bo_id}, headers=ql
+        )
+    assert r.status_code == 200, r.text
+    assert {m["profile_id"]: m["reason"] for m in r.json()["failed_items"]} == {
+        an: "Không tìm thấy hồ sơ",
+        khong_co: "Không tìm thấy hồ sơ",
+    }, r.text
+    assert _cau_khoa_ho_so(cau, thay), "phép đo rỗng: lead của hồ sơ ĐƯỢC xem phải bị khoá"
+    assert _cau_khoa_ho_so(cau, an) == [] and _cau_khoa_ho_so(cau, khong_co) == [], _cau_khoa_ho_so(cau, an)
+
+
+
+# ═══════════ R32 / W4 (Codex 27-11) — lô đọc LẠI vai / đơn vị người gọi DƯỚI khoá, không tin bản nạp từ đầu yêu cầu ═══════════
+from sqlalchemy import text as _text
+
+
+async def _doi_nguoi_da_commit(user_id: int, **cot) -> None:
+    """Đổi dòng ``user`` ở phiên RIÊNG, COMMIT ngay (``lock_timeout`` để không treo nếu dòng đang bị giữ)."""
+    from app.database import engine as _eng
+
+    async with _eng.begin() as c:
+        await c.execute(_text("SET LOCAL lock_timeout = '5s'"))
+        for ten, gia_tri in cot.items():
+            assert ten in ("role", "unit_id"), ten
+            await c.execute(_text(f'UPDATE "user" SET {ten} = :v WHERE id = :i'), {"v": gia_tri, "i": user_id})
+
+
+def _xen_sau_loc(monkeypatch, pid: int, user_id: int, **cot):
+    """Sau lần lọc quyền TRƯỚC khoá (``_visible_profile_ids_for_bulk`` — vẫn dùng bản nạp từ đầu yêu cầu, hồ sơ ``pid`` lọt qua),
+    TRƯỚC khoá dòng và lần kiểm quyền từng mục: đổi vai / đơn vị người gọi ở phiên khác (đã commit)."""
+    goc = asv._visible_profile_ids_for_bulk
+
+    async def _xen(db, profile_ids, actor):
+        kq = await goc(db, profile_ids, actor)
+        assert pid in kq, "tiền đề: hồ sơ lọt qua lần lọc trước khoá"
+        if cot:
+            await _doi_nguoi_da_commit(user_id, **cot)
+        return kq
+
+    monkeypatch.setattr(asv, "_visible_profile_ids_for_bulk", _xen)
+
+
+async def _lo_mot_ho_so(client, h, duong: str, pid: int):
+    if duong == "assign":
+        can_bo_id = int(await qd._q1('SELECT id FROM "user" WHERE username = :u', u="gia_e2_can_bo"))
+        return await client.post(A + "/bulk/assign", json={"profile_ids": [pid], "officer_id": can_bo_id}, headers=h)
+    muc = [{"profile_id": pid, "version": (await _ban(pid))[1]}]
+    if duong == "reject":
+        return await client.post(A + "/bulk/reject", json={"items": muc, "reason": "GIA lý do từ chối kiểm W4"}, headers=h)
+    return await client.post(A + "/bulk/approve", json={"items": muc}, headers=h)
+
+
+async def _dung_cho_w4(hs, tk):
+    ql = await tk("ql_u1")
+    await tk("can_bo")  # cán bộ u1 — người nhận ở lô phân công
+    await _dam_bao_sts09()
+    pid = hs[SACH[2]][1]
+    await _nop(pid)
+    ql_id = int(await qd._q1('SELECT id FROM "user" WHERE username = :u', u="gia_e2_ql_u1"))
+    return ql, pid, ql_id
+
+
+async def _dau_vet(pid: int):
+    return await qd._q(
+        "SELECT p.status, p.version, p.updated_at, l.assigned_officer_id FROM admission_profile p "
+        "JOIN lead l ON l.id = p.lead_id WHERE p.id = :p",
+        p=pid,
+    )
+
+
+@pytest.mark.parametrize("duong", ["approve", "reject", "assign"])
+async def test_w4_lo_ha_vai_giua_dau_yeu_cau_va_khoa_thi_tu_choi_theo_vai_moi(client, hs, tk, monkeypatch, duong):  # noqa: F811
+    """Quản lý u1 bị hạ xuống Cán bộ (commit ở phiên khác) SAU lần lọc trước khoá, TRƯỚC lần kiểm quyền từng mục ⇒ mục bị từ chối
+    như hồ sơ không được xem ("Không tìm thấy hồ sơ"), hồ sơ / lead không đổi. Tin bản nạp từ đầu yêu cầu thì vẫn là Quản lý."""
+    ql, pid, ql_id = await _dung_cho_w4(hs, tk)
+    truoc = await _dau_vet(pid)
+    _xen_sau_loc(monkeypatch, pid, ql_id, role="officer")
+    r = await _lo_mot_ho_so(client, ql, duong, pid)
+    assert r.status_code == 200, r.text
+    assert {m["profile_id"]: m["reason"] for m in r.json()["failed_items"]} == {pid: CAU_KHONG_TIM_THAY}, r.text
+    assert r.json()["success_count"] == 0, r.text
+    assert await _dau_vet(pid) == truoc
+
+
+async def test_w4_lo_phe_duyet_doi_don_vi_giua_chung_thi_ap_don_vi_moi(client, hs, tk, monkeypatch):  # noqa: F811
+    """Quản lý u1 chuyển sang đơn vị u2 (commit ở phiên khác) giữa lần lọc và khoá ⇒ hồ sơ của u1 bị từ chối theo đơn vị MỚI."""
+    ql, pid, ql_id = await _dung_cho_w4(hs, tk)
+    truoc = await _dau_vet(pid)
+    _xen_sau_loc(monkeypatch, pid, ql_id, unit_id=hs["_danh_muc"]["u2"])
+    r = await _lo_mot_ho_so(client, ql, "approve", pid)
+    assert r.status_code == 200, r.text
+    assert {m["profile_id"]: m["reason"] for m in r.json()["failed_items"]} == {pid: CAU_KHONG_TIM_THAY}, r.text
+    assert await _dau_vet(pid) == truoc
+
+
+@pytest.mark.parametrize("duong", ["approve", "reject", "assign"])
+async def test_w4_doi_chung_vai_khong_doi_thi_muc_khong_bi_coi_la_khong_thay(client, hs, tk, monkeypatch, duong):  # noqa: F811
+    """Đối chứng: cùng dựng, KHÔNG đổi gì ⇒ mục không bị "Không tìm thấy hồ sơ" (từ chối / phân công thành công; phê duyệt có thể
+    dừng ở cổng KHÁC của lô — không phải cổng quyền)."""
+    ql, pid, ql_id = await _dung_cho_w4(hs, tk)
+    _xen_sau_loc(monkeypatch, pid, ql_id)
+    r = await _lo_mot_ho_so(client, ql, duong, pid)
+    assert r.status_code == 200, r.text
+    ly_do = {m["profile_id"]: m["reason"] for m in r.json()["failed_items"]}
+    assert ly_do.get(pid) != CAU_KHONG_TIM_THAY, r.text
+    if duong != "approve":
+        assert r.json()["success_count"] == 1, r.text

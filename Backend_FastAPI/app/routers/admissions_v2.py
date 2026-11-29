@@ -670,7 +670,7 @@ async def preview_priority_kv(
     from copy import copy
     from app.services.priority_service import (
         derive_profile_target_context,
-        resolve_kv_for_profile,
+        resolve_kv_honouring_manual_override,
     )
 
     # Build transient profile-like object: profile DB state + form overrides.
@@ -705,11 +705,17 @@ async def preview_priority_kv(
     # (NOT preview_profile, vì context derive từ path chain DB-side, KHÔNG
     # phụ thuộc form overrides).
     target_ctx = await derive_profile_target_context(profile, db)
-    kv, meta = await resolve_kv_for_profile(
-        preview_profile,
-        db,
-        target_level=target_ctx.get("target_level"),
-        admission_type=target_ctx.get("admission_type"),
+    # E3 (bug P8, 26-11): KV ấn định tay — CÙNG luật với lúc đóng băng (một nguồn): xuất xứ chứng minh được ⇒ KV đã ấn
+    # định + điểm KV; không ⇒ ``manual_override_unverified`` (đúng câu cổng nộp sẽ chặn). Đọc trên ``preview_profile``:
+    # sửa dữ liệu KV trên form làm ấn định hết hiệu lực (``stale_inputs``) y như lúc nộp.
+    kv, meta, manual_override_evidence, manual_override_refused_reason = (
+        await resolve_kv_honouring_manual_override(
+            preview_profile,
+            db,
+            target_level=target_ctx.get("target_level"),
+            admission_type=target_ctx.get("admission_type"),
+            log_context={"source": "preview_priority_kv"},
+        )
     )
 
     # Mức điểm — owner Q10(a): NĂM TUYỂN SINH của hồ sơ, hàng ĐANG MỞ, không lọc ngày; một nguồn
@@ -862,6 +868,12 @@ async def preview_priority_kv(
         applicable_circular_effective=thong_tu,
         priority_catalog_warning=kv_catalog_warning(thong_tu),
         priority_rate_warnings=priority_rate_warnings,
+        manual_override=(
+            schemas.PreviewManualOverride.from_evidence(manual_override_evidence)
+            if manual_override_evidence
+            else None
+        ),
+        manual_override_refused_reason=manual_override_refused_reason,
     )
 
 

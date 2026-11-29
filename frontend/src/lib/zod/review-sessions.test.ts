@@ -80,6 +80,16 @@ describe("HĐ4 §9 — đọc đúng ví dụ của hợp đồng", () => {
   })
 })
 
+describe("R20 — cờ rule_outdated của lượt (máy chủ 676432fa)", () => {
+  it("vắng khoá ⇒ false (máy chủ cũ); true giữ nguyên — ở RunOut, RunSummaryOut và SessionOut.latest_run", () => {
+    expect(runSchema.parse(runGia()).rule_outdated).toBe(false)
+    expect(runSchema.parse(runGia({ rule_outdated: true })).rule_outdated).toBe(true)
+    expect(sessionSchema.parse(sessionGia()).latest_run?.rule_outdated).toBe(false)
+    const s = sessionSchema.parse(sessionGia({ latest_run: { ...(sessionGia().latest_run as object), rule_outdated: true } }))
+    expect(s.latest_run?.rule_outdated).toBe(true)
+  })
+})
+
 describe("HĐ4 §1.8 — trường lạ bị bỏ qua, giá trị lạ không làm hỏng parse", () => {
   it("trường lạ ở SessionOut, ở dòng E9 và ở trang ⇒ parse được, trường lạ bị bỏ", () => {
     const s = sessionSchema.parse({ ...sessionGia(), truong_moi_cua_gd2c: 1 }) as Record<string, unknown>

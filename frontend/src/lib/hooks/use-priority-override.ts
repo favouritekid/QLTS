@@ -20,6 +20,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 
 import { priorityOverrideApi } from "@/lib/api/priority-override"
+import { invalidatePriorityKvPreview } from "@/lib/hooks/use-preview-priority-kv"
 import { admissionsKeys } from "@/hooks/admissions/useAdmissions"
 import type { AdmissionProfileResponse } from "@/lib/zod/admissions"
 import type { OverridePriorityKvRequest } from "@/lib/zod/priority-override"
@@ -50,12 +51,7 @@ export function useOverridePriorityKv(profileId: number) {
       // PriorityTab live-preview query (key prefix "priority-kv-preview"
       // per use-preview-priority-kv.ts:16). Predicate match để avoid
       // hardcoding mọi key permutation.
-      await queryClient.invalidateQueries({
-        predicate: (query) =>
-          Array.isArray(query.queryKey) &&
-          query.queryKey[0] === "priority-kv-preview" &&
-          query.queryKey[1] === profileId,
-      })
+      await invalidatePriorityKvPreview(queryClient, profileId)
     },
   })
 }
