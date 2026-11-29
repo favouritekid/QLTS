@@ -2569,8 +2569,47 @@ async def get_user_admin_directory_scope(
     db: AsyncSession = Depends(database.get_db),
     current_user: models.User = Depends(check_permission),
 ) -> UserDirectoryScope:
-    """Dependency cho ``/api/admin/users/list``, ``/export``, ``/export/csv`` (luôn dạng đầy đủ ⇒ luôn có phạm vi)."""
+    """Dependency cho ``/api/admin/users/list``, ``/export``, ``/export/csv``, ``/statistics`` (luôn dạng đầy đủ ⇒ luôn có
+    phạm vi). Gói B lượt 2 — R61 (owner 29-11): ``/statistics`` đếm theo CÙNG phạm vi với danh sách."""
     return await resolve_user_directory_scope(db, current_user, picker_allowed=False)
+
+
+#: R60 — Quản lý (hoặc vai có tính năng "Quản lý Users") không có đơn vị quản lý nào ⇒ không có đơn vị để gắn tài khoản mới.
+NEW_USER_NO_MANAGED_UNIT_DETAIL = "Bạn chưa được phân công quản lý đơn vị nào; không thể tạo tài khoản."
+#: R60 — quản lý từ HAI đơn vị trở lên mà không chọn đơn vị cho tài khoản mới.
+NEW_USER_UNIT_REQUIRED_DETAIL = "Vui lòng chọn đơn vị cho tài khoản mới trong số đơn vị bạn quản lý."
+
+
+async def resolve_new_user_unit(
+    db: AsyncSession,
+    current_user: models.User,
+    requested_unit_id: Optional[int],
+) -> Optional[int]:
+    """TẦNG CHỦ SỞ HỮU của câu hỏi "tài khoản MỚI do người gọi tạo thuộc đơn vị nào" (gói B lượt 2 — R60, owner 29-11).
+
+    Dùng CHÍNH phạm vi danh sách tài khoản (:func:`resolve_user_directory_scope`, ``picker_allowed=False``) ⇒ tài khoản vừa tạo
+    luôn hiện trong danh sách của người tạo (lý do của R60):
+    - Quản trị (phạm vi ``None``): KHÔNG bắt chọn (như trước); gửi đơn vị thì đơn vị phải tồn tại (404), không thì ``None``.
+    - Phạm vi RỖNG ⇒ 403 :data:`NEW_USER_NO_MANAGED_UNIT_DETAIL`.
+    - Không gửi đơn vị: quản lý đúng MỘT đơn vị ⇒ tự điền đơn vị ấy; từ hai đơn vị ⇒ 400 :data:`NEW_USER_UNIT_REQUIRED_DETAIL`.
+    - Gửi đơn vị NGOÀI phạm vi ⇒ 404 "Organization unit not found" (quy ước dự án — không lộ đơn vị có tồn tại hay không;
+      CÙNG câu với ``validate_collaborator_create``).
+    """
+    scope = await resolve_user_directory_scope(db, current_user, picker_allowed=False)
+    if scope.unit_ids is None:
+        if requested_unit_id is not None and await db.get(models.OrganizationUnit, requested_unit_id) is None:
+            raise ResourceNotFoundError("Organization unit not found")
+        return requested_unit_id
+    managed = sorted(set(scope.unit_ids))  # hai bản ghi phân công cùng đơn vị vẫn là MỘT đơn vị
+    if not managed:
+        raise PermissionDeniedError(detail=NEW_USER_NO_MANAGED_UNIT_DETAIL)
+    if requested_unit_id is None:
+        if len(managed) == 1:
+            return managed[0]
+        raise BusinessRuleViolation(NEW_USER_UNIT_REQUIRED_DETAIL)
+    if requested_unit_id not in managed:
+        raise ResourceNotFoundError("Organization unit not found")
+    return requested_unit_id
 
 
 # ============================================================================

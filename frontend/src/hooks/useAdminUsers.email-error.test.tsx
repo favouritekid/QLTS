@@ -89,3 +89,40 @@ describe("R25 — tạo tài khoản trùng email (không phân biệt hoa thư�
     )
   })
 })
+
+describe("R60 (gói B lượt 2) — useAdminCreateUser gửi đơn vị của tài khoản mới", () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  // Máy chủ là nguồn chuẩn (bắt chọn / tự điền / từ chối ngoài phạm vi): giao diện chỉ được GỬI đúng đơn vị đã chọn, và
+  // KHÔNG gửi ô `unit_id` khi để trống (để trống ⇒ máy chủ tự điền cho Quản lý một đơn vị).
+  async function guiTao(unitId?: number): Promise<FormDataEntryValue | null | undefined> {
+    // `undefined` = máy chủ giả chưa nhận yêu cầu nào (khác `null` = đã nhận, không có ô `unit_id`).
+    const nhan: { unitId?: FormDataEntryValue | null } = {}
+    server.use(
+      http.post(`${API}/api/admin/users`, async ({ request }) => {
+        const fd = await request.formData()
+        nhan.unitId = fd.get("unit_id")
+        return HttpResponse.json({ id: 99, username: "moi02", email: "moi02@example.invalid" }, { status: 201 })
+      }),
+    )
+    const { result } = renderHook(() => useAdminCreateUser(), { wrapper })
+    act(() => {
+      result.current.mutate({
+        username: "moi02",
+        email: "moi02@example.invalid",
+        password: "Mat-khau-gia-1",
+        ...(unitId === undefined ? {} : { unit_id: unitId }),
+      })
+    })
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+    return nhan.unitId
+  }
+
+  it("đã chọn đơn vị ⇒ FormData mang đúng unit_id", async () => {
+    expect(await guiTao(7)).toBe("7")
+  })
+
+  it("để trống đơn vị ⇒ KHÔNG gửi ô unit_id", async () => {
+    expect(await guiTao()).toBeNull()
+  })
+})

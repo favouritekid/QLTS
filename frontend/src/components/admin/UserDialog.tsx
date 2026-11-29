@@ -35,6 +35,7 @@ import {
 } from "@/components/ui/select";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { PasswordStrengthIndicator } from "./PasswordStrengthIndicator";
+import { SmartUnitSelector } from "@/components/common/selectors";
 import { useAdminCreateUser, useAdminUpdateUser } from "@/hooks/useAdminUsers";
 import { useRoles } from "@/hooks/usePolicies";
 import type { User } from "@/types/api.types";
@@ -75,6 +76,8 @@ const createUserSchema = z.object({
   full_name: z.string().min(1, "Họ tên là bắt buộc").max(120, "Họ tên không được quá 120 ký tự"),
   role: z.string().min(1, "Vai trò là bắt buộc").default("user"),
   status: z.enum(["active", "pending", "banned"]).default("active"),
+  // R60: đơn vị tuỳ chọn ở giao diện — máy chủ là nguồn chuẩn (bắt chọn / tự điền / từ chối ngoài phạm vi).
+  unit_id: z.number().int().positive().optional(),
   avatar: z.instanceof(File).optional(),
 });
 
@@ -118,6 +121,7 @@ type UserFormValues = {
   role: string;
   status: "active" | "pending" | "banned";
   assignment_weight?: number;
+  unit_id?: number;
   avatar?: File;
 };
 
@@ -446,6 +450,32 @@ export function UserDialog({ open, onOpenChange, user, mode }: UserDialogProps) 
                     </FormControl>
                     <FormMessage />
                     {passwordValue && <PasswordStrengthIndicator password={passwordValue} />}
+                  </FormItem>
+                )}
+              />
+            )}
+
+            {/* Unit (Create only) — R60: máy chủ quyết. Danh sách đơn vị lấy từ cây tổ chức máy chủ đã lọc theo người xem. */}
+            {isCreate && (
+              <FormField
+                control={form.control}
+                name="unit_id"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Đơn vị</FormLabel>
+                    <FormControl>
+                      <SmartUnitSelector
+                        value={field.value ? String(field.value) : undefined}
+                        onChange={(val) => field.onChange(val ? Number(val) : undefined)}
+                        placeholder="Chọn đơn vị"
+                        disabled={isPending}
+                      />
+                    </FormControl>
+                    <FormDescription>
+                      Nếu bạn quản lý nhiều đơn vị, hãy chọn một trong các đơn vị đó. Quản lý đúng một đơn vị thì có thể
+                      để trống — hệ thống tự gán đơn vị ấy.
+                    </FormDescription>
+                    <FormMessage />
                   </FormItem>
                 )}
               />

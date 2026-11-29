@@ -144,6 +144,9 @@ class BulkActionSchema(BaseModel):
 class AdminUserCreate(UserCreate):
     role: Literal["admin", "manager", "accountant", "officer", "user"] = "user"
     status: Literal["active", "pending", "banned"] = "active"
+    # Gói B lượt 2 — R60: đơn vị của tài khoản mới, ĐÃ phân giải bởi ``deps.resolve_new_user_unit`` (router không nhận thẳng
+    # từ client vào đây). ``None`` = chưa có đơn vị (Quản trị không chọn).
+    unit_id: Optional[int] = None
 
 
 class UserUpdate(BaseModel):

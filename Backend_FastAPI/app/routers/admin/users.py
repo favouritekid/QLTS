@@ -141,9 +141,14 @@ async def create_new_user(
     full_name: str = Form(...),
     role: str = Form("user"),
     status: str = Form("active"),
+    unit_id: Optional[int] = Form(None),
     avatar: Optional[UploadFile] = File(None),
 ):
-    """(Admin only) Tạo một người dùng mới, có hỗ trợ upload avatar."""
+    """(Admin only) Tạo một người dùng mới, có hỗ trợ upload avatar.
+
+    Gói B lượt 2 — R60 (owner 29-11): đơn vị của tài khoản mới do ``deps.resolve_new_user_unit`` quyết (CÙNG phạm vi với danh
+    sách tài khoản) — Quản lý BẮT chọn trong số đơn vị mình quản lý (đúng một đơn vị ⇒ tự điền); Quản trị không đổi.
+    """
     # Form() bypasses FastAPI's body validation, so we construct
     # AdminUserCreate manually. Surface pydantic field errors as the
     # 422 contract the rest of the admin/* tests expect — without this
@@ -179,6 +184,10 @@ async def create_new_user(
     # nhiệm vụ); Quản trị tạo được mọi vai (trước đây không tạo thẳng được Quản trị — vẫn nâng được qua PUT). Vai lạ đã bị
     # ``AdminUserCreate.role`` (Literal) chặn ở 422 phía trên.
     deps.require_assignable_role(current_admin, user_in.role)
+    # R60: SAU cổng cấp vai (vai không gán được vẫn nhận đúng câu của cổng ấy), TRƯỚC mọi tra cứu trùng tên / email.
+    user_in = user_in.model_copy(
+        update={"unit_id": await deps.resolve_new_user_unit(db, current_admin, unit_id)}
+    )
 
     if await user_service.get_user_by_username(db, user_in.username):
         # R46: CÙNG câu với đường đua (``user_service.account_conflict_as_duplicate``) — một hằng, không chép chữ.

@@ -1240,3 +1240,77 @@ class TestAZ10XoaTaiKhoanGoDongPhanQuyen:
         res = await _goi(client, "POST", BULK_URL, az10["h"], json={"action": "delete", "user_ids": [az10["dich"]["id"]]})
         assert res.status_code == 200 and not await _co_user(az10["dich"]["id"]), f"tiền đề: xoá được: {res.text}"
         assert await _dong_casbin(az10["dich"]["id"]) == [], "xoá hàng loạt để lại dòng phân quyền mồ côi"
+
+
+# =============================================================================
+# (11) GÓI B LƯỢT 2 — R60 (owner 29-11): QUẢN LÝ TẠO TÀI KHOẢN PHẢI GẮN ĐƠN VỊ MÌNH QUẢN LÝ
+# =============================================================================
+#
+# Chủ sở hữu: ``deps.resolve_new_user_unit`` (CÙNG phạm vi với danh sách — ``resolve_user_directory_scope``). Ca âm khẳng
+# định TRƯỚC "không có tài khoản nào được tạo", rồi mới tới mã + câu.
+
+async def _don_vi_cua_username(username: str):
+    async with AsyncSessionLocal() as session:
+        return (await session.execute(
+            select(models.User.unit_id).where(models.User.username == username)
+        )).scalar_one()
+
+
+@pytest_asyncio.fixture
+async def az11(client: AsyncClient, seed_lead_dependencies, seed_other_unit):
+    nguoi = {
+        "admin": await _tao_user("az11_admin", "admin", None),
+        "mgr1": await _tao_user("az11_mgr1", "manager", UNIT_A),  # quản lý đúng MỘT đơn vị (A)
+        "mgr2": await _tao_user("az11_mgr2", "manager", UNIT_A),  # quản lý HAI đơn vị (A, B)
+        "mgr0": await _tao_user("az11_mgr0", "manager", UNIT_A),  # User.unit_id = A nhưng KHÔNG quản lý đơn vị nào
+    }
+    await _gan_quan_ly(nguoi["mgr1"]["id"], UNIT_A)
+    await _gan_quan_ly(nguoi["mgr2"]["id"], UNIT_A)
+    await _gan_quan_ly(nguoi["mgr2"]["id"], UNIT_B)
+    return nguoi
+
+
+@pytest.mark.asyncio
+class TestAZ11QuanLyTaoTaiKhoanGanDonVi:
+
+    async def _tao(self, client, az11, ai: str, username: str, unit_id=None):
+        h = await _cookie(client, az11[ai])
+        data = {"username": username, "email": f"{username}@example.com", "password": MAT_KHAU_F154,
+                "full_name": f"AZ11 {username}", "role": "officer"}
+        if unit_id is not None:
+            data["unit_id"] = str(unit_id)
+        return await _goi(client, "POST", USERS_URL, h, data=data)
+
+    async def test_quan_ly_mot_don_vi_tao_tai_khoan_tu_dien_don_vi(self, client, az11):
+        res = await self._tao(client, az11, "mgr1", "az11_tu_dien")
+        assert res.status_code == 201, res.text
+        assert await _don_vi_cua_username("az11_tu_dien") == UNIT_A
+
+    async def test_quan_ly_tao_tai_khoan_don_vi_ngoai_pham_vi_bi_tu_choi(self, client, az11):
+        res = await self._tao(client, az11, "mgr1", "az11_ngoai_pv", unit_id=UNIT_B)
+        assert not await _co_username("az11_ngoai_pv"), f"tạo được tài khoản ở đơn vị ngoài phạm vi ({res.status_code})"
+        assert (res.status_code, _chi_tiet(res)) == (404, "Organization unit not found"), res.text
+
+    async def test_quan_ly_nhieu_don_vi_phai_chon_don_vi(self, client, az11):
+        from app.core.deps import NEW_USER_UNIT_REQUIRED_DETAIL
+
+        res = await self._tao(client, az11, "mgr2", "az11_chua_chon")
+        assert not await _co_username("az11_chua_chon"), f"tạo được tài khoản không đơn vị ({res.status_code})"
+        assert (res.status_code, _chi_tiet(res)) == (400, NEW_USER_UNIT_REQUIRED_DETAIL), res.text
+
+    async def test_doi_chung_quan_ly_nhieu_don_vi_chon_don_vi_trong_pham_vi(self, client, az11):
+        res = await self._tao(client, az11, "mgr2", "az11_chon_b", unit_id=UNIT_B)
+        assert res.status_code == 201, res.text
+        assert await _don_vi_cua_username("az11_chon_b") == UNIT_B
+
+    async def test_quan_ly_khong_don_vi_quan_ly_khong_tao_duoc_tai_khoan(self, client, az11):
+        from app.core.deps import NEW_USER_NO_MANAGED_UNIT_DETAIL
+
+        res = await self._tao(client, az11, "mgr0", "az11_khong_dv")
+        assert not await _co_username("az11_khong_dv"), f"Quản lý không đơn vị vẫn tạo được ({res.status_code})"
+        assert (res.status_code, _chi_tiet(res)) == (403, NEW_USER_NO_MANAGED_UNIT_DETAIL), res.text
+
+    async def test_doi_chung_quan_tri_tao_tai_khoan_khong_can_don_vi(self, client, az11):
+        res = await self._tao(client, az11, "admin", "az11_qt_tao")
+        assert res.status_code == 201, res.text
+        assert await _don_vi_cua_username("az11_qt_tao") is None

@@ -104,6 +104,8 @@ export function useAdminCreateUser() {
       if (data.full_name) formData.append("full_name", data.full_name);
       if (data.role) formData.append("role", data.role);
       if (data.status) formData.append("status", data.status);
+      // R60: chỉ gửi khi đã chọn — để trống thì máy chủ quyết (tự điền / bắt chọn / Quản trị không đơn vị).
+      if (data.unit_id != null) formData.append("unit_id", String(data.unit_id));
       if (data.avatar) formData.append("avatar", data.avatar);
 
       // ✅ OPTIONAL ENHANCEMENT (Deep Dive Audit): Removed manual header setting
