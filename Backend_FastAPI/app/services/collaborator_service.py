@@ -86,6 +86,50 @@ def collaborator_link_target_allowed(target, caller) -> bool:
     return caller.unit_id is not None and target.unit_id == caller.unit_id
 
 
+#: Lý do vị từ người quản lý CTV từ chối (giá trị trả về của :func:`collaborator_manager_rejection`).
+MANAGER_REJECT_NOT_FOUND = "not_found"
+MANAGER_REJECT_INACTIVE = "inactive"
+MANAGER_REJECT_ROLE = "role"
+
+
+def collaborator_manager_rejection(row, collaborator_unit_id) -> Optional[str]:
+    """MỘT vị từ "``row`` được làm người quản lý (``managed_by_officer_id``) của CTV thuộc ``collaborator_unit_id``" — gói B
+    lượt 2, B2 (owner 26-11 Q-B2): cán bộ ĐANG hoạt động, vai ``COLLABORATOR_MANAGER_ROLES`` (officer / manager / admin), CÙNG
+    đơn vị (``User.unit_id``) với CTV. Trả ``None`` = được; ngược lại là lý do.
+
+    ``row`` là bất cứ thứ gì có ``status`` / ``role`` / ``unit_id`` — thực thể ``User`` (cổng sớm, đọc không khoá) hoặc hàng
+    ``document_bulk_repository.lock_user_role_share`` (đọc DƯỚI khoá ``FOR SHARE``); ``None`` = không còn dòng. Vế đơn vị xét
+    TRƯỚC: không tồn tại và thuộc đơn vị khác cùng ra :data:`MANAGER_REJECT_NOT_FOUND` (không lộ tài khoản đơn vị khác qua
+    câu "không hoạt động" / "không phải cán bộ").
+
+    Nơi gọi (mọi đường ĐẶT người quản lý): :func:`create_collaborator` (dưới khoá), :func:`update_collaborator` (cổng sớm +
+    dưới khoá). Không đường nào được chép lại các vế này."""
+    from app.core.constants import COLLABORATOR_MANAGER_ROLES
+
+    if row is None or row.unit_id is None or row.unit_id != collaborator_unit_id:
+        return MANAGER_REJECT_NOT_FOUND
+    if row.status != "active":
+        return MANAGER_REJECT_INACTIVE
+    if row.role not in COLLABORATOR_MANAGER_ROLES:
+        return MANAGER_REJECT_ROLE
+    return None
+
+
+def ensure_collaborator_manager_allowed(row, collaborator_unit_id) -> None:
+    """Ném lỗi miền theo :func:`collaborator_manager_rejection` — câu 400 của hai vế "không hoạt động" / "không phải cán bộ"
+    giữ NGUYÊN câu cũ; vế đơn vị / không tồn tại ⇒ 404 ``COLLABORATOR_MANAGER_NOT_FOUND_DETAIL``."""
+    from app.core.constants import COLLABORATOR_MANAGER_NOT_FOUND_DETAIL
+
+    reason = collaborator_manager_rejection(row, collaborator_unit_id)
+    if reason is None:
+        return
+    if reason == MANAGER_REJECT_INACTIVE:
+        raise BusinessRuleViolation("Officer không hoạt động")
+    if reason == MANAGER_REJECT_ROLE:
+        raise BusinessRuleViolation("User được chỉ định không phải là officer")
+    raise ResourceNotFoundError(COLLABORATOR_MANAGER_NOT_FOUND_DETAIL)
+
+
 async def create_collaborator(
     db: AsyncSession,
     data: CollaboratorCreate,
@@ -120,12 +164,16 @@ async def create_collaborator(
     # PR-B lượt 5 (Codex 22-11 P2, rà cùng khuôn): dòng CTV + bản ghi phân công tham chiếu người tạo (``approved_by_id``,
     # ``assigned_by_user_id``) và cán bộ quản lý (``managed_by_officer_id``) bằng khoá ngoại ⇒ khoá họ ``FOR KEY SHARE``
     # cùng tài khoản được gắn (``FOR NO KEY UPDATE``) theo id TĂNG, TRƯỚC mọi câu ghi — cùng chiều K4.
+    # Gói B lượt 2 — B2: người quản lý khoá ``FOR SHARE`` (không chỉ ``FOR KEY SHARE`` của khoá ngoại) trong CÙNG vòng id tăng
+    # ⇒ đổi vai / đổi đơn vị / khoá tài khoản của họ (``FOR NO KEY UPDATE``) phải CHỜ tới commit; vị từ bên dưới đọc DƯỚI khoá.
+    from app.repositories import document_bulk_repository as bulk_repo
     from app.services.user_deletion_policy import lock_users_in_id_order
 
     await lock_users_in_id_order(
         db,
         target_ids=[data.user_id] if data.user_id else [],
         referenced_ids=[created_by.id, data.managed_by_officer_id],
+        share_ids=[data.managed_by_officer_id],
     )
 
     # Validate user_id if provided
@@ -150,15 +198,11 @@ async def create_collaborator(
                 f"User {data.user_id} đã được liên kết với CTV {existing_collab.code}"
             )
 
-    # Validate managed_by_officer_id if provided
+    # Gói B lượt 2 — B2 (Q-B2): người quản lý = cán bộ đang hoạt động, CÙNG đơn vị CTV. Đọc DƯỚI khoá ``FOR SHARE`` vừa lấy
+    # ở vòng id tăng (khoá lại là no-op), bằng MỘT vị từ chung — trước mọi câu ghi.
     if data.managed_by_officer_id:
-        officer = await db.get(models.User, data.managed_by_officer_id)
-        if not officer:
-            raise ResourceNotFoundError(f"Officer {data.managed_by_officer_id} not found")
-        if officer.status != "active":
-            raise BusinessRuleViolation("Officer không hoạt động")
-        if officer.role not in [UserRole.OFFICER, UserRole.MANAGER, UserRole.ADMIN]:
-            raise BusinessRuleViolation("User được chỉ định không phải là officer")
+        manager_row = await bulk_repo.lock_user_role_share(db, data.managed_by_officer_id)
+        ensure_collaborator_manager_allowed(manager_row, data.unit_id)
 
     # Generate code with retry for collision
     year = datetime.now(timezone.utc).year
@@ -267,6 +311,15 @@ async def update_collaborator(
         "id_card_number", "bank_account", "bank_name", "address", "notes",
     }
     update_data = data.model_dump(exclude_unset=True)
+
+    # Gói B lượt 2 — B2 (owner 26-11 Q-B2): ĐỔI người quản lý ⇒ người mới phải qua MỘT vị từ chung
+    # (:func:`collaborator_manager_rejection`). Gửi lại đúng người đang quản lý (biểu mẫu sửa gửi đủ ô) hoặc gỡ (``null``) thì
+    # không kiểm. Cổng sớm (đọc không khoá) đứng TRƯỚC câu ghi: lỗi đẹp, và người không tồn tại không thành 500 khoá ngoại.
+    new_manager_id = update_data.get("managed_by_officer_id")
+    manager_changed = new_manager_id is not None and new_manager_id != old_officer_id
+    if manager_changed:
+        ensure_collaborator_manager_allowed(await db.get(models.User, new_manager_id), collaborator.unit_id)
+
     for field, value in update_data.items():
         if field not in ALLOWED_UPDATE_FIELDS:
             continue
@@ -275,32 +328,34 @@ async def update_collaborator(
     collaborator.updated_at = datetime.now(timezone.utc)
     await db.flush()
 
-    # EC-1: If managed_by_officer_id changed, reassign unprocessed leads
-    new_officer_id = collaborator.managed_by_officer_id
-    if (
-        data.managed_by_officer_id is not None
-        and old_officer_id != new_officer_id
-        and old_officer_id is not None
-        and new_officer_id is not None
-    ):
+    # EC-1: đổi người quản lý ⇒ lead CHƯA xử lý của CTV chuyển sang người mới. Q-B2: KHÔNG kéo lead sang đơn vị khác — chỉ
+    # lead thuộc ĐƠN VỊ CỦA CTV (= đơn vị người mới, nhờ vị từ), và không đổi ``unit_id`` của lead nào.
+    if manager_changed and old_officer_id is not None:
         lead_repo = LeadRepository(db)
-        new_officer = await db.get(models.User, new_officer_id)
-        if new_officer and new_officer.status == "active":
-            count = await lead_repo.reassign_unprocessed_leads(
-                referrer_id=collaborator.id,
-                from_officer_id=old_officer_id,
-                to_officer_id=new_officer_id,
-                to_unit_id=new_officer.unit_id,
-                only_statuses=CLAIMABLE_STATUSES,
+        count = await lead_repo.reassign_unprocessed_leads(
+            referrer_id=collaborator.id,
+            from_officer_id=old_officer_id,
+            to_officer_id=new_manager_id,
+            only_unit_id=collaborator.unit_id,
+            only_statuses=CLAIMABLE_STATUSES,
+        )
+        if count > 0:
+            log.info(
+                "EC-1: Reassigned unprocessed leads after CTV officer change",
+                collaborator_id=collaborator.id,
+                from_officer=old_officer_id,
+                to_officer=new_manager_id,
+                count=count,
             )
-            if count > 0:
-                log.info(
-                    "EC-1: Reassigned unprocessed leads after CTV officer change",
-                    collaborator_id=collaborator.id,
-                    from_officer=old_officer_id,
-                    to_officer=new_officer_id,
-                    count=count,
-                )
+
+    # B2: KHOÁ rồi ĐỌC LẠI bằng CÙNG vị từ — đổi vai / đổi đơn vị / khoá tài khoản người mới commit GIỮA cổng sớm và đây thì
+    # lần đọc dưới khoá ``FOR SHARE`` thấy, và từ chối (router không commit ⇒ cả hồ sơ CTV lẫn lead lùi). Khoá SAU các câu ghi
+    # lead: cùng chiều lead → người với lô hồ sơ (``admission_service._bulk_actor_scope_under_lock``) và giao lead.
+    if manager_changed:
+        from app.repositories import document_bulk_repository as bulk_repo
+
+        manager_row = await bulk_repo.lock_user_role_share(db, new_manager_id)
+        ensure_collaborator_manager_allowed(manager_row, collaborator.unit_id)
 
     return collaborator, post_callback
 

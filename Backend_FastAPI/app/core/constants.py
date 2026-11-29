@@ -105,6 +105,13 @@ COLLABORATOR_CREATOR_ROLES = frozenset({UserRole.ADMIN, UserRole.MANAGER, UserRo
 #: Câu 403 khi vai người gọi không được tạo CTV — một hằng cho cổng deps và route.
 COLLABORATOR_CREATE_DENIED_DETAIL = "Bạn không có quyền tạo cộng tác viên"
 
+# Gói B lượt 2 — B2 (owner 26-11 Q-B2): vai được làm NGƯỜI QUẢN LÝ CTV (``collaborator.managed_by_officer_id``). Vị từ đầy đủ
+# (đang hoạt động + vai này + CÙNG đơn vị với CTV): ``collaborator_service.collaborator_manager_rejection``.
+COLLABORATOR_MANAGER_ROLES = frozenset({UserRole.OFFICER, UserRole.MANAGER, UserRole.ADMIN})
+
+#: Câu 404 khi người quản lý CTV không tồn tại HOẶC thuộc đơn vị khác — CÙNG một câu cho hai ca (không lộ tài khoản đơn vị khác).
+COLLABORATOR_MANAGER_NOT_FOUND_DETAIL = "Không tìm thấy cán bộ quản lý trong đơn vị của cộng tác viên"
+
 
 # Sentinel method dành riêng cho consultation do HỆ THỐNG tạo (SLA auto-close,
 # reopen). Cuộc 'system' là BẤT BIẾN (F1: không ai kể cả admin sửa/xóa/khôi phục)

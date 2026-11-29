@@ -357,6 +357,7 @@ async def lock_users_in_id_order(
     referenced_ids: Iterable[Optional[int]] = (),
     delete_targets: bool = False,
     key_update_ids: Iterable[int] = (),
+    share_ids: Iterable[Optional[int]] = (),
 ) -> Dict[int, object]:
     """THỨ TỰ KHOÁ DÒNG ``user`` cho mọi đường GHI tài khoản (PR-B lượt 5, Codex 22-11 P2) — cùng chiều K4.
 
@@ -382,6 +383,12 @@ async def lock_users_in_id_order(
     ``FOR UPDATE`` (đúng khoá của ``DELETE``) thay vì ``FOR NO KEY UPDATE``; cùng MỘT vòng id tăng với người được tham
     chiếu (người bấm — khoá ngoại nhật ký) — thứ tự khoá dòng ``user`` chỉ nằm ở hàm này.
 
+    ``share_ids`` (gói B lượt 2 — B2): người được tham chiếu mà người gọi sắp quyết GHI theo vai / đơn vị / trạng thái HIỆN
+    HÀNH của họ (người quản lý CTV) ⇒ khoá ``FOR SHARE`` (``document_bulk_repository.lock_user_role_share`` — chặn đổi vai / đơn
+    vị / khoá tài khoản tới commit) thay vì ``FOR KEY SHARE``, vẫn trong CÙNG vòng id tăng (không nâng khoá giữa chừng). Id đã
+    là người đích thì bỏ qua (khoá người đích đã chặt hơn với lệnh ``UPDATE`` của người khác). Người gọi đọc lại dòng bằng
+    ``lock_user_role_share`` (no-op khoá, đọc dưới khoá).
+
     Trả ``{id: (id, role, status)}`` các người đích còn tồn tại (người đích không còn ⇒ bỏ qua, người gọi quyết 404).
     Người được tham chiếu không còn ⇒ bỏ qua, KHÔNG báo lỗi ở đây: phép kiểm sẵn có của người gọi (vd cán bộ quản lý CTV
     không tồn tại ⇒ 404) hoặc chính khoá ngoại lúc ghi quyết như trước — hàm này chỉ đổi THỨ TỰ khoá, không đổi kết quả.
@@ -391,6 +398,8 @@ async def lock_users_in_id_order(
     targets = {int(u) for u in target_ids}
     referenced = {int(u) for u in referenced_ids if u is not None} - targets
     key_update = {int(u) for u in key_update_ids}
+    share = {int(u) for u in share_ids if u is not None}
+    referenced |= share - targets
     rows: Dict[int, object] = {}
     with db.no_autoflush:
         for uid in sorted(targets | referenced):
@@ -401,6 +410,8 @@ async def lock_users_in_id_order(
                     row = await bulk_repo.lock_user_no_key_update(db, uid)
                 if row is not None:
                     rows[uid] = row
+            elif uid in share:
+                await bulk_repo.lock_user_role_share(db, uid)
             else:
                 await bulk_repo.lock_user_key_share(db, uid)
     return rows

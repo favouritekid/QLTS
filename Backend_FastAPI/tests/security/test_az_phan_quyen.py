@@ -29,11 +29,20 @@ bất biến "không lộ" xanh vì lý do sai.
     ``unit_id`` client gửi (chủ sở hữu: deps.manager_unit_scope_or_deny).
 (8) Gói B — mục 12: vai không được tạo CTV nhận CÙNG một 403 bất kể ``user_id``
     (chủ sở hữu: deps.validate_collaborator_create).
+(9) Gói B lượt 2 — B2: người quản lý CTV là cán bộ đang hoạt động, cùng đơn vị CTV, ở cả tạo lẫn sửa; khoá rồi đọc lại
+    bằng cùng vị từ; đổi người quản lý không kéo lead sang đơn vị khác
+    (chủ sở hữu: collaborator_service.collaborator_manager_rejection).
+(10) Gói B lượt 2 — nợ 59: xoá tài khoản (lẻ / hàng loạt) gỡ dòng casbin_rule ``user:<id>`` TRONG giao dịch — lùi thì còn
+    vai, commit thì hết dòng (chủ sở hữu: UserRepository.delete_subject_rules, gọi từ user_service).
+(11) Gói B lượt 2 — R60: Quản lý tạo tài khoản phải gắn đơn vị trong số đơn vị mình quản lý (chủ sở hữu:
+    deps.resolve_new_user_unit).
+(12) Gói B lượt 2 — R61: ``/api/admin/users/statistics`` đếm theo CÙNG phạm vi danh sách (chủ sở hữu:
+    deps.resolve_user_directory_scope).
 """
 import pytest
 import pytest_asyncio
-from httpx import AsyncClient
-from sqlalchemy import func, insert, select
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import func, insert, select, text, update
 
 from app import models
 from app.database import AsyncSessionLocal
@@ -1000,3 +1009,163 @@ class TestAZ8TaoCTVKhongDoTaiKhoan:
             })
             thuc_te[ten] = (res.status_code, _chi_tiet(res))
         assert thuc_te == {ten: (403, COLLABORATOR_CREATE_DENIED_DETAIL) for ten in dich}
+
+
+# =============================================================================
+# (9) GÓI B LƯỢT 2 — B2 (owner 26-11 Q-B2): NGƯỜI QUẢN LÝ CTV
+# =============================================================================
+#
+# Chủ sở hữu: ``collaborator_service.collaborator_manager_rejection`` (MỘT vị từ) — tạo: đọc DƯỚI khoá ``FOR SHARE``; sửa:
+# cổng sớm + khoá rồi ĐỌC LẠI bằng cùng vị từ. Mỗi ca âm khẳng định bất biến CSDL TRƯỚC (người quản lý không đổi / CTV không
+# được tạo), rồi mới tới mã + câu (tiền đề "bị đúng cổng chặn", không phải Casbin / IDOR).
+COLLAB_URL = "/api/collaborators"
+
+
+async def _tao_ctv(code: str, phone: str, unit_id: int, managed_by=None) -> int:
+    async with AsyncSessionLocal() as session:
+        async with session.begin():
+            c = models.Collaborator(code=code, full_name=f"AZ9 {code}", phone=phone, status="active",
+                                    unit_id=unit_id, managed_by_officer_id=managed_by)
+            session.add(c)
+            await session.flush()
+            return c.id
+
+
+async def _nguoi_quan_ly_ctv(collab_id: int):
+    async with AsyncSessionLocal() as session:
+        return (await session.execute(
+            select(models.Collaborator.managed_by_officer_id).where(models.Collaborator.id == collab_id)
+        )).scalar_one()
+
+
+async def _co_ctv_sdt(phone: str) -> bool:
+    async with AsyncSessionLocal() as session:
+        return (await session.execute(
+            select(models.Collaborator.id).where(models.Collaborator.phone == phone)
+        )).first() is not None
+
+
+async def _tao_lead_ctv(phone: str, unit_id: int, collab_id: int, officer_id: int) -> int:
+    from tests._lead_status_test_ids import INITIAL_LEAD_STATUS_ID
+
+    async with AsyncSessionLocal() as session:
+        async with session.begin():
+            lead = models.Lead(
+                full_name=f"AZ9 Lead {phone}", phone=phone, source="referral", status="new", unit_id=unit_id,
+                referrer_id=collab_id, assigned_officer_id=officer_id, assignment_status="assigned",
+                pipeline_stage_id="STAGE_A", consultation_status_id=INITIAL_LEAD_STATUS_ID,
+            )
+            session.add(lead)
+            await session.flush()
+            return lead.id
+
+
+async def _cot_lead(lead_id: int, cot: str):
+    async with AsyncSessionLocal() as session:
+        return (await session.execute(
+            select(getattr(models.Lead, cot)).where(models.Lead.id == lead_id)
+        )).scalar_one()
+
+
+@pytest_asyncio.fixture
+async def az9(client: AsyncClient, seed_lead_dependencies, seed_other_unit):
+    nguoi = {
+        "admin": await _tao_user("az9_admin", "admin", None),
+        "mgr_a": await _tao_user("az9_mgr_a", "manager", UNIT_A),
+        "officer_a": await _tao_user("az9_officer_a", "officer", UNIT_A),
+        "officer_a2": await _tao_user("az9_officer_a2", "officer", UNIT_A),
+        "officer_a_nghi": await _tao_user("az9_officer_a_nghi", "officer", UNIT_A),
+        "officer_b": await _tao_user("az9_officer_b", "officer", UNIT_B),
+        "user_a": await _tao_user("az9_user_a", "user", UNIT_A),
+    }
+    async with AsyncSessionLocal() as session:
+        async with session.begin():
+            await session.execute(
+                update(models.User).where(models.User.id == nguoi["officer_a_nghi"]["id"]).values(status="inactive")
+            )
+    nguoi["ctv_a"] = await _tao_ctv("CTV-AZ-0901", "0912000901", UNIT_A, managed_by=nguoi["officer_a"]["id"])
+    return nguoi
+
+
+@pytest.mark.asyncio
+class TestAZ9NguoiQuanLyCTV:
+
+    async def _sua(self, client, az9, nguoi_moi: str):
+        h = await _cookie(client, az9["admin"])
+        return await _goi(client, "PUT", f"{COLLAB_URL}/{az9['ctv_a']}", h,
+                          json={"managed_by_officer_id": az9[nguoi_moi]["id"]})
+
+    async def test_tao_ctv_nguoi_quan_ly_don_vi_khac_bi_tu_choi(self, client, az9):
+        from app.core.constants import COLLABORATOR_MANAGER_NOT_FOUND_DETAIL
+
+        h = await _cookie(client, az9["mgr_a"])
+        res = await _goi(client, "POST", COLLAB_URL, h, json={
+            "full_name": "AZ9 CTV moi", "phone": "0912000911", "unit_id": UNIT_A,
+            "managed_by_officer_id": az9["officer_b"]["id"],
+        })
+        assert not await _co_ctv_sdt("0912000911"), f"tạo được CTV do cán bộ đơn vị khác quản lý ({res.status_code})"
+        assert (res.status_code, _chi_tiet(res)) == (404, COLLABORATOR_MANAGER_NOT_FOUND_DETAIL), res.text
+
+    async def test_doi_chung_tao_ctv_nguoi_quan_ly_cung_don_vi(self, client, az9):
+        h = await _cookie(client, az9["mgr_a"])
+        res = await _goi(client, "POST", COLLAB_URL, h, json={
+            "full_name": "AZ9 CTV moi 2", "phone": "0912000912", "unit_id": UNIT_A,
+            "managed_by_officer_id": az9["officer_a"]["id"],
+        })
+        assert res.status_code == 201, res.text
+        assert res.json()["managed_by_officer_id"] == az9["officer_a"]["id"]
+
+    async def test_sua_ctv_nguoi_quan_ly_don_vi_khac_bi_tu_choi(self, client, az9):
+        from app.core.constants import COLLABORATOR_MANAGER_NOT_FOUND_DETAIL
+
+        res = await self._sua(client, az9, "officer_b")
+        assert await _nguoi_quan_ly_ctv(az9["ctv_a"]) == az9["officer_a"]["id"], f"đổi được sang đơn vị khác ({res.status_code})"
+        assert (res.status_code, _chi_tiet(res)) == (404, COLLABORATOR_MANAGER_NOT_FOUND_DETAIL), res.text
+
+    async def test_sua_ctv_nguoi_quan_ly_ngung_hoat_dong_bi_tu_choi(self, client, az9):
+        res = await self._sua(client, az9, "officer_a_nghi")
+        assert await _nguoi_quan_ly_ctv(az9["ctv_a"]) == az9["officer_a"]["id"], f"đổi được sang người nghỉ ({res.status_code})"
+        assert (res.status_code, _chi_tiet(res)) == (400, "Officer không hoạt động"), res.text
+
+    async def test_sua_ctv_nguoi_quan_ly_khong_phai_can_bo_bi_tu_choi(self, client, az9):
+        res = await self._sua(client, az9, "user_a")
+        assert await _nguoi_quan_ly_ctv(az9["ctv_a"]) == az9["officer_a"]["id"], f"đổi được sang tài khoản thường ({res.status_code})"
+        assert (res.status_code, _chi_tiet(res)) == (400, "User được chỉ định không phải là officer"), res.text
+
+    async def test_sua_ctv_khoa_roi_doc_lai_cung_vi_tu(self, client, az9, monkeypatch):
+        # Đua "đổi đơn vị giữa kiểm và ghi": móc chen vào NGAY TRƯỚC lần khoá thật dòng người quản lý mới, đổi đơn vị người ấy
+        # A → B ở phiên riêng và commit (giao dịch PUT chỉ giữ ``FOR KEY SHARE`` của khoá ngoại ⇒ không chặn). Cổng sớm đã cho
+        # qua; chỉ lần đọc lại DƯỚI khoá bằng CÙNG vị từ mới thấy đơn vị mới.
+        from app.core.constants import COLLABORATOR_MANAGER_NOT_FOUND_DETAIL
+        from app.repositories import document_bulk_repository as bulk_repo
+
+        dich = az9["officer_a2"]["id"]
+        goc = bulk_repo.lock_user_role_share
+        luot = []
+
+        async def chen_doi_don_vi(db, uid):
+            if uid == dich and not luot:
+                luot.append(uid)
+                async with AsyncSessionLocal() as session:
+                    async with session.begin():
+                        await session.execute(update(models.User).where(models.User.id == uid).values(unit_id=UNIT_B))
+            return await goc(db, uid)
+
+        monkeypatch.setattr(bulk_repo, "lock_user_role_share", chen_doi_don_vi)
+        res = await self._sua(client, az9, "officer_a2")
+        assert luot == [dich], "tiền đề: móc phải chạy (lần khoá dòng người quản lý mới có diễn ra)"
+        assert await _nguoi_quan_ly_ctv(az9["ctv_a"]) == az9["officer_a"]["id"], f"đổi đơn vị giữa chừng vẫn ghi ({res.status_code})"
+        assert (res.status_code, _chi_tiet(res)) == (404, COLLABORATOR_MANAGER_NOT_FOUND_DETAIL), res.text
+
+    async def test_doi_nguoi_quan_ly_khong_keo_lead_sang_don_vi_khac(self, client, az9):
+        # Dữ liệu cũ: lead của CTV đơn vị A nằm ở đơn vị B (người phụ trách cũ). Đổi người quản lý sang cán bộ A ⇒ lead ở B.
+        lead_b = await _tao_lead_ctv("0912000921", UNIT_B, az9["ctv_a"], az9["officer_a"]["id"])
+        res = await self._sua(client, az9, "officer_a2")
+        assert res.status_code == 200, res.text
+        assert await _cot_lead(lead_b, "unit_id") == UNIT_B
+
+    async def test_doi_chung_doi_nguoi_quan_ly_lead_cung_don_vi_chuyen_cho_nguoi_moi(self, client, az9):
+        lead_a = await _tao_lead_ctv("0912000922", UNIT_A, az9["ctv_a"], az9["officer_a"]["id"])
+        res = await self._sua(client, az9, "officer_a2")
+        assert res.status_code == 200, res.text
+        assert await _cot_lead(lead_a, "assigned_officer_id") == az9["officer_a2"]["id"]
