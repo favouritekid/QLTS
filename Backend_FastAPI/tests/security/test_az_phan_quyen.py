@@ -22,11 +22,14 @@ bất biến "không lộ" xanh vì lý do sai.
     đơn vị bị từ chối (chủ sở hữu: deps.get_lead_list_filter).
 (4) GET /api/collaborators(+/claims): manager chưa gán đơn vị bị từ chối
     (chủ sở hữu: deps.manager_unit_scope_or_deny).
+(5) F154 — cấp vai khi quản lý tài khoản (chủ sở hữu: constants.role_outranks qua deps).
+(6) Gói B — B1 + R59: phạm vi danh sách tài khoản ở GET /api/admin/users, /list, /export, /export/csv
+    (chủ sở hữu: deps.resolve_user_directory_scope).
 """
 import pytest
 import pytest_asyncio
 from httpx import AsyncClient
-from sqlalchemy import insert, select
+from sqlalchemy import func, insert, select
 
 from app import models
 from app.database import AsyncSessionLocal
@@ -765,3 +768,128 @@ class TestAZ5F154BangCapVaiMotNguon:
         nguon = (Path(__file__).resolve().parents[2] / "app" / "main.py").read_text(encoding="utf-8")
         assert "for child, parent in ROLE_INHERITANCE" in nguon
         assert not re.search(r'\(\s*"g"\s*,\s*"role:', nguon), "main.py còn cạnh kế thừa viết tay"
+
+
+# =============================================================================
+# (6) GÓI B — B1 + R59: PHẠM VI DANH SÁCH TÀI KHOẢN (owner 26-11 Q-B1, 29-11 R59)
+# =============================================================================
+#
+# Chủ sở hữu: ``deps.resolve_user_directory_scope`` (qua ``get_user_directory_scope`` / ``get_user_admin_directory_scope``).
+# Quản lý chỉ thấy tài khoản thuộc đơn vị được phân công quản lý (``UserUnitAssignment``), ở CẢ BỐN đường: ``GET
+# /api/admin/users``, ``/list``, ``/export``, ``/export/csv``; không có đơn vị quản lý ⇒ 0 hàng (KHÔNG phải toàn trường).
+# Quản trị toàn trường; Cán bộ / Kế toán vẫn nhận dạng picker toàn trường.
+# Tiền đề ``status == 200`` ở ca âm là chốt chống "xanh giả" (403 / 500 cũng "không lộ"), không phải bất biến thứ hai.
+# Dữ liệu: đơn vị A có người, đơn vị B có người, có Quản trị không thuộc đơn vị nào ⇒ ba con số "đơn vị A", "toàn trường",
+# "đơn vị A + B" khác nhau, nên ca tổng không thể xanh tình cờ (biến thể V1 — lọc sau phân trang).
+USERS_URL = "/api/admin/users"
+QUYEN_DANH_SACH_USERS_CAN_BO = ("role:officer", "/api/admin/users/*", ".*", "allow")
+
+
+async def _dem_user(unit_ids=None) -> int:
+    async with AsyncSessionLocal() as session:
+        q = select(func.count(models.User.id))
+        if unit_ids is not None:
+            q = q.where(models.User.unit_id.in_(unit_ids))
+        return (await session.execute(q)).scalar_one()
+
+
+@pytest_asyncio.fixture
+async def az6(client: AsyncClient, seed_lead_dependencies, seed_other_unit):
+    # Tạo đủ người TRƯỚC khi cấp quyền: ``_tao_user`` nạp lại policy từ CSDL sau mỗi lần tạo.
+    nguoi = {
+        "admin": await _tao_user("az6_admin", "admin", None),
+        "mgr": await _tao_user("az6_mgr_a", "manager", UNIT_A),
+        # ``User.unit_id`` = A nhưng KHÔNG có dòng ``UserUnitAssignment`` ⇒ không có đơn vị QUẢN LÝ nào.
+        "mgr_khong_dv": await _tao_user("az6_mgr_khong_dv", "manager", UNIT_A),
+        "officer_a": await _tao_user("az6_officer_a", "officer", UNIT_A),
+        "officer_b": await _tao_user("az6_officer_b", "officer", UNIT_B),
+        "ke_toan_a": await _tao_user("az6_ke_toan_a", "accountant", UNIT_A),
+    }
+    await _gan_quan_ly(nguoi["mgr"]["id"], UNIT_A)
+    enf = app.state.enforcer
+    await enf.add_policy(*QUYEN_QUAN_LY_USERS)  # Quản lý có tính năng "Quản lý Users" ⇒ tới được /list, /export*
+    try:
+        yield nguoi
+    finally:
+        await enf.remove_policy(*QUYEN_QUAN_LY_USERS)
+
+
+def _ids_users(body) -> set:
+    if isinstance(body, dict):
+        body = body.get("users")
+    return {row["id"] for row in (body or [])}
+
+
+@pytest.mark.asyncio
+class TestAZ6PhamViDanhSachTaiKhoan:
+
+    async def _get(self, client, az6, ai: str, url: str, **params):
+        h = await _cookie(client, az6[ai])
+        return await _goi(client, "GET", url, h, params=params)
+
+    async def test_ds_quan_ly_khong_thay_tai_khoan_don_vi_khac(self, client, az6):
+        res = await self._get(client, az6, "mgr", USERS_URL, page_size=500)
+        assert res.status_code == 200, res.text
+        assert az6["officer_b"]["id"] not in _ids_users(_json(res))
+
+    async def test_ds_quan_ly_total_count_khop_pham_vi(self, client, az6):
+        # page_size=1: trang đầu có thể đúng mà tổng vẫn sai (lọc SAU phân trang).
+        res = await self._get(client, az6, "mgr", USERS_URL, page_size=1)
+        assert res.status_code == 200, res.text
+        assert res.json()["total_count"] == await _dem_user([UNIT_A])
+
+    async def test_ds_quan_ly_khong_don_vi_quan_ly_ra_0_hang(self, client, az6):
+        res = await self._get(client, az6, "mgr_khong_dv", USERS_URL, page_size=500)
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert (body["total_count"], body["users"]) == (0, [])
+
+    async def test_list_quan_ly_khong_thay_don_vi_khac(self, client, az6):
+        res = await self._get(client, az6, "mgr", f"{USERS_URL}/list", limit=500)
+        assert res.status_code == 200, res.text
+        assert az6["officer_b"]["id"] not in _ids_users(_json(res))
+
+    async def test_export_quan_ly_khong_thay_don_vi_khac(self, client, az6):
+        res = await self._get(client, az6, "mgr", f"{USERS_URL}/export")
+        assert res.status_code == 200, res.text
+        assert az6["officer_b"]["id"] not in _ids_users(_json(res))
+
+    async def test_export_csv_quan_ly_khong_thay_don_vi_khac(self, client, az6):
+        res = await self._get(client, az6, "mgr", f"{USERS_URL}/export/csv")
+        assert res.status_code == 200, res.text
+        assert az6["officer_b"]["username"] not in res.text
+
+    async def test_doi_chung_csv_quan_ly_thay_don_vi_minh(self, client, az6):
+        # Chống "xanh giả" cho ca CSV âm: luồng CSV phải thật sự có hàng (không chỉ dòng tiêu đề).
+        res = await self._get(client, az6, "mgr", f"{USERS_URL}/export/csv")
+        assert res.status_code == 200, res.text
+        assert az6["officer_a"]["username"] in res.text
+
+    async def test_list_vai_khac_co_tinh_nang_khong_don_vi_ra_0_hang(self, client, az6):
+        # R59: vai khác Quản trị tới /list nhờ tính năng "Quản lý Users" ⇒ CÙNG luật phạm vi; Cán bộ không có đơn vị
+        # quản lý ⇒ không thấy ai (không phải toàn trường).
+        enf = app.state.enforcer
+        await enf.add_policy(*QUYEN_DANH_SACH_USERS_CAN_BO)
+        try:
+            res = await self._get(client, az6, "officer_a", f"{USERS_URL}/list", limit=500)
+        finally:
+            await enf.remove_policy(*QUYEN_DANH_SACH_USERS_CAN_BO)
+        assert res.status_code == 200, res.text
+        assert res.json() == []
+
+    async def test_doi_chung_ds_quan_ly_thay_tai_khoan_don_vi_minh_dang_day_du(self, client, az6):
+        res = await self._get(client, az6, "mgr", USERS_URL, page_size=500)
+        assert res.status_code == 200, res.text
+        hang = {row["id"]: row for row in res.json()["users"]}
+        assert "email" in hang.get(az6["officer_a"]["id"], {}), res.text
+
+    async def test_quan_tri_thay_toan_truong(self, client, az6):
+        res = await self._get(client, az6, "admin", USERS_URL, page_size=1)
+        assert res.status_code == 200, res.text
+        assert res.json()["total_count"] == await _dem_user()
+
+    @pytest.mark.parametrize("ai", ["officer_a", "ke_toan_a"])
+    async def test_picker_can_bo_ke_toan_van_toan_truong(self, client, az6, ai):
+        res = await self._get(client, az6, ai, USERS_URL, page_size=500)
+        assert res.status_code == 200, res.text
+        assert az6["officer_b"]["id"] in _ids_users(_json(res))

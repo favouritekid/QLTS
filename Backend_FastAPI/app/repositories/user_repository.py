@@ -14,7 +14,7 @@ Benefits:
 
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import false, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -245,12 +245,24 @@ class UserRepository(BaseRepository[models.User]):
         unit_id: Optional[int] = None,
         unit_ids: Optional[List[int]] = None,
         search: Optional[str] = None,
+        scope_unit_ids: Optional[List[int]] = None,
     ):
-        """Apply standard user filters to the query."""
+        """Apply standard user filters to the query.
+
+        Hai lớp lọc đơn vị, AND với nhau:
+        - ``unit_id`` / ``unit_ids``: bộ lọc DO CLIENT CHỌN (một đơn vị, hoặc đơn vị + con khi ``include_children``).
+        - ``scope_unit_ids``: PHẠM VI NGƯỜI GỌI do máy chủ phân giải (``deps.resolve_user_directory_scope``). ``None`` ⇒
+          toàn trường; ``[]`` ⇒ KHÔNG khớp ai (gói B: bẫy cũ ``if unit_ids:`` coi ``[]`` là "không lọc" ⇒ Quản lý không có
+          đơn vị quản lý thấy cả trường).
+        Cả hai đều tách ``None`` (không lọc) khỏi ``[]`` (không khớp gì).
+        """
         filters = []
 
-        if unit_ids:
-            filters.append(models.User.unit_id.in_(unit_ids))
+        if scope_unit_ids is not None:
+            filters.append(models.User.unit_id.in_(scope_unit_ids) if scope_unit_ids else false())
+
+        if unit_ids is not None:
+            filters.append(models.User.unit_id.in_(unit_ids) if unit_ids else false())
         elif unit_id is not None:
             filters.append(models.User.unit_id == unit_id)
 
@@ -277,11 +289,14 @@ class UserRepository(BaseRepository[models.User]):
         
         return query
 
-    async def get_users_stream_query(self, params: Dict[str, Any]):
+    async def get_users_stream_query(
+        self, params: Dict[str, Any], *, scope_unit_ids: Optional[List[int]]
+    ):
         """
         Get query for streaming users (CSV export).
-        
+
         ✅ SPRINT 7: Added for user_service migration.
+        Gói B: ``scope_unit_ids`` (bắt buộc, không mặc định) = phạm vi người gọi — CÙNG bộ lọc với danh sách phân trang.
         """
         # Optimized eager loading for CSV (only unit is typically needed)
         query = select(self.model).options(
@@ -297,7 +312,7 @@ class UserRepository(BaseRepository[models.User]):
 
         include_children = str(params.get("include_children", "")).lower() == "true"
         
-        unit_ids = []
+        unit_ids = None
         if unit_id and include_children:
             unit_ids = await self._resolve_unit_hierarchy(unit_id)
 
@@ -307,7 +322,8 @@ class UserRepository(BaseRepository[models.User]):
             status=params.get("status"),
             unit_id=unit_id,
             unit_ids=unit_ids,
-            search=params.get("search")
+            search=params.get("search"),
+            scope_unit_ids=scope_unit_ids,
         )
 
     async def search_with_hierarchy(
@@ -321,12 +337,16 @@ class UserRepository(BaseRepository[models.User]):
         search: Optional[str] = None,
         sort_by: str = "id",
         order: str = "asc",
+        *,
+        scope_unit_ids: Optional[List[int]],
     ) -> Tuple[int, List[models.User]]:
         """
         Get users with hierarchical unit filtering and full-text search.
-        
+
         ✅ SPRINT 2: Added for user_service migration.
         ✅ SPRINT 7: Refactored to use shared filter logic.
+        Gói B: ``scope_unit_ids`` (bắt buộc, không mặc định — lối gọi mới quên tham số thì ĐỔ, không âm thầm thành toàn
+        trường) = phạm vi người gọi; áp vào truy vấn TRƯỚC khi đếm và phân trang ⇒ ``total_count`` đếm cùng bộ lọc.
         """
         # Build base query with eager loading.
         # T-INFO-1 perf fix 2026-05-16 (QA Wave 6): dropped
@@ -340,10 +360,10 @@ class UserRepository(BaseRepository[models.User]):
             selectinload(models.User.unit),
         )
         
-        unit_ids = []
+        unit_ids = None
         if unit_id is not None and include_children:
             unit_ids = await self._resolve_unit_hierarchy(unit_id)
-        
+
         # Apply filters using helper
         query = self._apply_user_filters(
             query,
@@ -351,7 +371,8 @@ class UserRepository(BaseRepository[models.User]):
             status=status,
             unit_id=unit_id,
             unit_ids=unit_ids,
-            search=search
+            search=search,
+            scope_unit_ids=scope_unit_ids,
         )
         
         # Count query

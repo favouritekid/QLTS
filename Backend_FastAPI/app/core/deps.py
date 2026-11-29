@@ -2508,6 +2508,68 @@ RequireStaff = Depends(require_any_staff)
 
 
 # ============================================================================
+# GÓI B — B1 + R59: PHẠM VI DANH SÁCH TÀI KHOẢN (MỘT NGUỒN)
+# ============================================================================
+
+
+class UserDirectoryScope(NamedTuple):
+    """Phạm vi một người gọi được xem trong danh sách tài khoản.
+
+    - ``full_shape``: ``True`` ⇒ dạng đầy đủ (``UserAdminResponse``: email, SĐT, MFA…); ``False`` ⇒ dạng picker
+      (``UserPickerSchema``, không PII).
+    - ``unit_ids``: ``None`` ⇒ toàn trường (KHÔNG lọc); danh sách ⇒ chỉ tài khoản có ``User.unit_id`` thuộc danh sách.
+      Danh sách RỖNG ``[]`` ⇒ KHÔNG khớp ai — tuyệt đối không phải "không lọc" (repository tách ``None`` khỏi ``[]``).
+    """
+
+    full_shape: bool
+    unit_ids: Optional[List[int]]
+
+
+async def resolve_user_directory_scope(
+    db: AsyncSession,
+    current_user: models.User,
+    *,
+    picker_allowed: bool,
+) -> UserDirectoryScope:
+    """TẦNG CHỦ SỞ HỮU của câu hỏi "người gọi được thấy những tài khoản nào trong danh sách" (owner 26-11 Q-B1, 29-11 R59).
+
+    - Quản trị ⇒ đầy đủ, toàn trường.
+    - Quản lý ⇒ đầy đủ, CHỈ đơn vị được phân công quản lý (``get_user_managed_units`` — đọc ``UserUnitAssignment``, CÙNG
+      nguồn với ``verify_user_management_permission`` của ``GET /{id}``). Không có đơn vị quản lý ⇒ ``[]`` ⇒ không thấy ai.
+    - Vai khác:
+        * ``picker_allowed=True`` (``GET /api/admin/users`` — ô chọn cán bộ của Cán bộ / Kế toán): dạng picker, toàn trường
+          (KHÔNG đổi so với trước).
+        * ``picker_allowed=False`` (``/list``, ``/export``, ``/export/csv`` — chỉ tới được nhờ tính năng "Quản lý Users" /
+          mẫu ``user_manager``): dạng đầy đủ nhưng CÙNG luật phạm vi với Quản lý (R59).
+
+    Router đọc từ đây, không tự rẽ nhánh theo vai; service / repository nhận ``unit_ids`` và lọc NGAY trong truy vấn (cả
+    câu đếm ``total_count`` lẫn luồng CSV), không lọc sau phân trang.
+    """
+    if current_user.role == UserRole.ADMIN:
+        return UserDirectoryScope(full_shape=True, unit_ids=None)
+    if picker_allowed and current_user.role != UserRole.MANAGER:
+        return UserDirectoryScope(full_shape=False, unit_ids=None)
+    managed_unit_ids = await get_user_managed_units(db, current_user.id)
+    return UserDirectoryScope(full_shape=True, unit_ids=list(managed_unit_ids))
+
+
+async def get_user_directory_scope(
+    db: AsyncSession = Depends(database.get_db),
+    current_user: models.User = Depends(check_permission),
+) -> UserDirectoryScope:
+    """Dependency cho ``GET /api/admin/users`` (có dạng picker cho vai không phải Quản trị / Quản lý)."""
+    return await resolve_user_directory_scope(db, current_user, picker_allowed=True)
+
+
+async def get_user_admin_directory_scope(
+    db: AsyncSession = Depends(database.get_db),
+    current_user: models.User = Depends(check_permission),
+) -> UserDirectoryScope:
+    """Dependency cho ``/api/admin/users/list``, ``/export``, ``/export/csv`` (luôn dạng đầy đủ ⇒ luôn có phạm vi)."""
+    return await resolve_user_directory_scope(db, current_user, picker_allowed=False)
+
+
+# ============================================================================
 # D4: DELIVERY OPS IDOR SCOPING
 # ============================================================================
 

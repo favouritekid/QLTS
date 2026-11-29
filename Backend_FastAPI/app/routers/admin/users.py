@@ -248,24 +248,20 @@ async def get_all_users(
     request: Request,
     db: AsyncSession = Depends(database.get_db),
     current_admin: models.User = CasbinAuth,
+    scope: deps.UserDirectoryScope = Depends(deps.get_user_directory_scope),
     page: int = Query(1, ge=1),
     page_size: int = Query(10, ge=1, le=500),
 ):
     """List users với phân trang, filter, search.
 
-    E2E F3 fix 2026-05-16 — response shape varies theo caller role để
-    chống PII leak (memory `service-explicit-dict-field-drop-pattern`):
-    - manager / admin: full ``UsersPage`` (UserAdminResponse) — bao gồm
-      email, phone_number, mfa_enabled, password_reset_required,
-      max_capacity (admin context cần đầy đủ thông tin lead-routing +
-      security audit).
-    - officer / accountant / collaborator / user: ``UsersPagePicker``
-      (UserPickerSchema) — chỉ id, username, full_name, role, status,
-      unit_id, avatar_url, skills, availability_status. Đủ cho UI
-      picker / dropdown / "ai phụ trách" display, KHÔNG leak PII.
+    Dạng trả về + phạm vi do MỘT dependency quyết (``deps.get_user_directory_scope`` — gói B, owner 26-11 Q-B1):
+    - Quản trị: ``UsersPage`` (UserAdminResponse, đủ email / SĐT / MFA…), toàn trường.
+    - Quản lý: ``UsersPage``, CHỈ tài khoản thuộc đơn vị được phân công quản lý (``UserUnitAssignment``); không có đơn vị
+      quản lý ⇒ danh sách rỗng.
+    - Vai khác (Cán bộ / Kế toán … — ô chọn cán bộ): ``UsersPagePicker`` (UserPickerSchema, không PII), toàn trường như
+      trước (E2E F3 2026-05-16).
 
-    Casbin allow GET /api/admin/users cho mọi role (existing behavior
-    cho user-picker). Schema branching closes data-shape leak.
+    Phạm vi lọc NGAY trong truy vấn; ``total_count`` đếm cùng bộ lọc.
 
     response_model removed (Union[UsersPage, UsersPagePicker] would lose
     OpenAPI clarity); FastAPI auto-serializes Pydantic instance returned.
@@ -273,12 +269,10 @@ async def get_all_users(
     skip = (page - 1) * page_size
     query_params = dict(request.query_params)
     total, users = await user_service.get_users(
-        db, params=query_params, skip=skip, limit=page_size
+        db, params=query_params, skip=skip, limit=page_size, scope_unit_ids=scope.unit_ids
     )
 
-    # Privileged roles get full PII shape; everyone else gets picker.
-    privileged_roles = {"admin", "manager"}
-    if current_admin.role in privileged_roles:
+    if scope.full_shape:
         return schemas.UsersPage(
             total_count=total,
             users=[schemas.UserAdminResponse.model_validate(u) for u in users],
@@ -312,9 +306,13 @@ async def list_users(
     limit: int = Query(100, ge=1, le=500),
     db: AsyncSession = Depends(database.get_db),
     current_admin: models.User = CasbinAuth,
+    scope: deps.UserDirectoryScope = Depends(deps.get_user_admin_directory_scope),
 ):
     """
     (Admin only) List all users with optional filtering.
+
+    Gói B (R59): vai khác Quản trị tới được đây (tính năng "Quản lý Users") ⇒ chỉ tài khoản thuộc đơn vị được phân công
+    quản lý — ``deps.get_user_admin_directory_scope``, CÙNG luật với ``GET /api/admin/users``.
 
     Filters:
     - unit_id: Show only users belonging to specific organizational unit
@@ -333,6 +331,7 @@ async def list_users(
         is_active=is_active,
         skip=skip,
         limit=limit,
+        scope_unit_ids=scope.unit_ids,
     )
 
 
@@ -404,9 +403,13 @@ async def export_all_users(
     request: Request,
     db: AsyncSession = Depends(database.get_db),
     current_admin: models.User = CasbinAuth,
+    scope: deps.UserDirectoryScope = Depends(deps.get_user_admin_directory_scope),
 ):
     """
     (Admin only) Export tất cả người dùng ra CSV (không phân trang).
+
+    Gói B (R59): phạm vi người gọi từ ``deps.get_user_admin_directory_scope`` (Quản trị toàn trường; vai khác chỉ đơn vị
+    được phân công quản lý, rỗng ⇒ không ai).
 
     Endpoint này trả về toàn bộ danh sách users phù hợp với các filter (role, status, search)
     mà không có giới hạn phân trang. Được sử dụng khi Admin nhấn nút "Export CSV"
@@ -419,7 +422,8 @@ async def export_all_users(
     # Gọi get_users với skip=0 và limit rất lớn để lấy tất cả
     # Hoặc có thể gọi với skip=0, limit=None nếu service hỗ trợ
     total, users = await user_service.get_users(
-        db, params=query_params, skip=0, limit=10000  # Giới hạn tạm 10k users
+        db, params=query_params, skip=0, limit=10000,  # Giới hạn tạm 10k users
+        scope_unit_ids=scope.unit_ids,
     )
 
     # 🔒 SECURITY FIX: Remove password_hash from export
@@ -458,11 +462,14 @@ async def stream_export_users_csv(
     request: Request,
     db: AsyncSession = Depends(database.get_db),
     current_admin: models.User = CasbinAuth,
+    scope: deps.UserDirectoryScope = Depends(deps.get_user_admin_directory_scope),
 ):
     """
     (Admin only) Stream export users ra file CSV.
     Endpoint này sử dụng StreamingResponse để xử lý lượng dữ liệu lớn
     mà không tốn bộ nhớ server.
+
+    Gói B (R59): luồng CSV lọc CÙNG phạm vi người gọi (``deps.get_user_admin_directory_scope``) ngay trong truy vấn stream.
 
     ✅ SECURITY FIX: Uses CSV sanitization to prevent CSV injection attacks
     ✅ PERFORMANCE FIX: Uses full-text search to prevent Search DoS attacks
@@ -472,7 +479,7 @@ async def stream_export_users_csv(
     log.info("CSV export stream requested by admin", admin_id=current_admin.id, filters=query_params)
 
     # 1. Gọi service (là một async generator)
-    csv_streamer = user_service.stream_users_csv(db, query_params)
+    csv_streamer = user_service.stream_users_csv(db, query_params, scope_unit_ids=scope.unit_ids)
 
     # 2. Đặt tên file và headers
     filename = f"users_export_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.csv"

@@ -670,18 +670,26 @@ async def create_user_by_admin(
 
 
 async def get_users(
-    db: AsyncSession, params: Dict[str, Any], skip: int = 0, limit: int = 100
+    db: AsyncSession,
+    params: Dict[str, Any],
+    skip: int = 0,
+    limit: int = 100,
+    *,
+    scope_unit_ids: Optional[List[int]],
 ) -> Tuple[int, List[models.User]]:
     """
     Get users with filtering, sorting, and pagination.
 
     ✅ SPRINT 2 REFACTORED: Now uses UserRepository for data access.
-    
+
     Supports:
     - Hierarchical unit filter (with include_children)
     - Full-text search (using search_vector)
     - Multi-value filters (role, status)
     - Eager loading for N+1 prevention
+
+    Gói B: ``scope_unit_ids`` (bắt buộc) = phạm vi người gọi do ``deps.resolve_user_directory_scope`` phân giải —
+    ``None`` toàn trường, ``[]`` không khớp ai. Lọc trong truy vấn, đếm cùng bộ lọc.
     """
     from app.repositories import UserRepository
     
@@ -707,6 +715,7 @@ async def get_users(
         search=params.get("search"),
         sort_by=params.get("sort", "id"),
         order=params.get("order", "asc"),
+        scope_unit_ids=scope_unit_ids,
     )
 
 
@@ -727,10 +736,13 @@ async def list_users(
     is_active: Optional[int] = None,  # Note: Router might pass bool, but Repo uses str/None
     skip: int = 0,
     limit: int = 100,
+    *,
+    scope_unit_ids: Optional[List[int]],
 ) -> List[models.User]:
     """
     Get list of users with hierarchical filtering (Router-friendly wrapper).
     Returns just the list of users (ignoring total count).
+    Gói B (R59): ``scope_unit_ids`` (bắt buộc) — CÙNG luật phạm vi với ``get_users``.
     """
     from app.repositories import UserRepository
     repo = UserRepository(db)
@@ -747,6 +759,7 @@ async def list_users(
         unit_id=unit_id,
         include_children=include_children,
         status=status_filter,
+        scope_unit_ids=scope_unit_ids,
     )
     return users
 
@@ -1948,11 +1961,12 @@ async def perform_bulk_action(
         else:
             raise
 async def stream_users_csv(
-    db: AsyncSession, params: Dict[str, Any]
+    db: AsyncSession, params: Dict[str, Any], *, scope_unit_ids: Optional[List[int]]
 ) -> AsyncGenerator[str, None]:
     """
     Stream tất cả user ra dưới dạng CSV, áp dụng các filter.
     Hàm này là một async generator, yield từng dòng CSV.
+    Gói B (R59): ``scope_unit_ids`` (bắt buộc) — luồng CSV dùng CÙNG phạm vi người gọi với danh sách phân trang.
     """
     log.info("Starting CSV stream generation with filters", filters=params)
 
@@ -1963,7 +1977,7 @@ async def stream_users_csv(
     user_repo = UserRepository(db)
     
     # Get base query with all filters applied from Repository
-    query = await user_repo.get_users_stream_query(params)
+    query = await user_repo.get_users_stream_query(params, scope_unit_ids=scope_unit_ids)
 
     # Sao chép logic sort từ hàm get_users
     sort = params.get("sort", "id")
