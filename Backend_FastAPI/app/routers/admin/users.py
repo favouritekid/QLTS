@@ -878,9 +878,15 @@ async def get_user_statistics(
     request: Request,
     db: AsyncSession = Depends(database.get_db),
     current_admin: models.User = CasbinAuth,
+    scope: deps.UserDirectoryScope = Depends(deps.get_user_admin_directory_scope),
 ):
-    """(Admin only) Lấy thống kê tổng quan về users cho dashboard."""
-    return await activity_service.get_user_statistics(db)
+    """Thống kê tổng quan về users cho dashboard.
+
+    Gói B lượt 2 — R61 (owner 29-11): phạm vi do CÙNG dependency với ``/list`` / ``/export*`` quyết
+    (``deps.resolve_user_directory_scope``): Quản trị toàn trường; vai khác (Quản lý có tính năng "Quản lý Users"…) chỉ đếm
+    tài khoản thuộc đơn vị được phân công quản lý — khớp danh sách; không có đơn vị quản lý ⇒ mọi số = 0.
+    """
+    return await activity_service.get_user_statistics(db, scope_unit_ids=scope.unit_ids)
 
 
 # =============================================================================

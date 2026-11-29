@@ -36,6 +36,16 @@ def email_in_use_query(folded_email: str, *, exclude_user_id: Optional[int]):
     return q.limit(1)
 
 
+def user_unit_scope_clause(scope_unit_ids: Optional[List[int]]):
+    """MỘT biểu thức "tài khoản thuộc phạm vi người gọi" (gói B — ``deps.resolve_user_directory_scope``) cho MỌI câu đọc tài
+    khoản theo phạm vi: danh sách / ``/list`` / ``/export*`` (``_apply_user_filters``) và số đếm ``/statistics`` (R61,
+    ``ActivityRepository``). ``None`` ⇒ ``None`` (toàn trường, KHÔNG lọc); ``[]`` ⇒ ``false()`` (KHÔNG khớp ai — tuyệt đối không
+    phải "không lọc"); danh sách ⇒ ``User.unit_id IN (…)``."""
+    if scope_unit_ids is None:
+        return None
+    return models.User.unit_id.in_(scope_unit_ids) if scope_unit_ids else false()
+
+
 #: Loại vi phạm chỉ mục duy nhất của bảng tài khoản mà :func:`user_unique_violation_kind` trả về.
 USER_UNIQUE_KIND_EMAIL = "email"
 USER_UNIQUE_KIND_USERNAME = "username"
@@ -258,8 +268,9 @@ class UserRepository(BaseRepository[models.User]):
         """
         filters = []
 
-        if scope_unit_ids is not None:
-            filters.append(models.User.unit_id.in_(scope_unit_ids) if scope_unit_ids else false())
+        scope_clause = user_unit_scope_clause(scope_unit_ids)
+        if scope_clause is not None:
+            filters.append(scope_clause)
 
         if unit_ids is not None:
             filters.append(models.User.unit_id.in_(unit_ids) if unit_ids else false())

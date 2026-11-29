@@ -1314,3 +1314,69 @@ class TestAZ11QuanLyTaoTaiKhoanGanDonVi:
         res = await self._tao(client, az11, "admin", "az11_qt_tao")
         assert res.status_code == 201, res.text
         assert await _don_vi_cua_username("az11_qt_tao") is None
+
+
+# =============================================================================
+# (12) GÓI B LƯỢT 2 — R61 (owner 29-11): /api/admin/users/statistics ĐẾM THEO ĐƠN VỊ QUẢN LÝ
+# =============================================================================
+#
+# Chủ sở hữu: ``deps.resolve_user_directory_scope`` (qua ``get_user_admin_directory_scope``) — CÙNG phạm vi với ``/list``.
+# Dữ liệu có người đơn vị B và Quản trị không đơn vị ⇒ "đơn vị A" ≠ "toàn trường".
+STATS_URL = f"{USERS_URL}/statistics"
+MA_NHAT_KY_AZ12 = 987650
+
+
+@pytest_asyncio.fixture
+async def az12(client: AsyncClient, seed_lead_dependencies, seed_other_unit):
+    nguoi = {
+        "admin": await _tao_user("az12_admin", "admin", None),
+        "mgr": await _tao_user("az12_mgr_a", "manager", UNIT_A),
+        "mgr_khong_dv": await _tao_user("az12_mgr_khong_dv", "manager", UNIT_A),
+        "officer_a": await _tao_user("az12_officer_a", "officer", UNIT_A),
+        "officer_b": await _tao_user("az12_officer_b", "officer", UNIT_B),
+    }
+    await _gan_quan_ly(nguoi["mgr"]["id"], UNIT_A)
+    enf = app.state.enforcer
+    await enf.add_policy(*QUYEN_QUAN_LY_USERS)  # Quản lý có tính năng "Quản lý Users" ⇒ tới được /statistics
+    try:
+        yield nguoi
+    finally:
+        await enf.remove_policy(*QUYEN_QUAN_LY_USERS)
+
+
+@pytest.mark.asyncio
+class TestAZ12ThongKeTheoDonVi:
+
+    async def _thong_ke(self, client, az12, ai: str):
+        h = await _cookie(client, az12[ai])
+        res = await _goi(client, "GET", STATS_URL, h)
+        assert res.status_code == 200, f"tiền đề: tới được /statistics: {res.text}"
+        return res.json()
+
+    async def test_thong_ke_quan_ly_dem_theo_don_vi_quan_ly(self, client, az12):
+        body = await self._thong_ke(client, az12, "mgr")
+        assert body["total_users"] == await _dem_user([UNIT_A])
+
+    async def test_thong_ke_quan_ly_dem_theo_vai_khop_pham_vi(self, client, az12):
+        body = await self._thong_ke(client, az12, "mgr")
+        assert sum(body["users_by_role"].values()) == await _dem_user([UNIT_A])
+
+    async def test_thong_ke_quan_ly_khong_don_vi_quan_ly_ra_0(self, client, az12):
+        body = await self._thong_ke(client, az12, "mgr_khong_dv")
+        assert body["total_users"] == 0
+
+    async def test_doi_chung_thong_ke_quan_tri_toan_truong(self, client, az12):
+        body = await self._thong_ke(client, az12, "admin")
+        assert body["total_users"] == await _dem_user()
+
+    async def test_thong_ke_quan_ly_khong_lo_nhat_ky_toan_truong(self, client, az12):
+        async with AsyncSessionLocal() as session:
+            async with session.begin():
+                session.add(models.UserActivityLog(
+                    actor_id=az12["admin"]["id"], action="create_user", resource_type="user",
+                    resource_id=MA_NHAT_KY_AZ12, description="AZ12 nhật ký thao tác tài khoản",
+                ))
+        qt = await self._thong_ke(client, az12, "admin")
+        assert MA_NHAT_KY_AZ12 in {a.get("resource_id") for a in qt["recent_activities"]}, "tiền đề: nhật ký đã ghi và Quản trị thấy"
+        body = await self._thong_ke(client, az12, "mgr")
+        assert body["recent_activities"] == []
