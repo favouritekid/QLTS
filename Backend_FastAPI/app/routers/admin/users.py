@@ -528,30 +528,13 @@ async def bulk_user_action(
         admin_user=current_admin,
         new_status=action_data.status,
         request_meta=_request_meta(request),
+        enforcer=enforcer,
     )
 
-    # Clean up Casbin policies for deleted users
-    if action_data.action == "delete":
-        for user_id in action_data.user_ids:
-            # Skip if this was the admin (they can't delete themselves)
-            if user_id == current_admin.id:
-                continue
-
-            # Remove all Casbin policies for this user
-            user_subject = f"user:{user_id}"
-            try:
-                from app.services.casbin_service import khoa_enforcer
-
-                # Hai lời gọi là MỘT thao tác: giữa chúng người dùng đã mất
-                # role nhưng quyền trực tiếp thì còn, nên phải cùng một lock.
-                async with khoa_enforcer(enforcer):
-                    # Remove all role assignments for this user
-                    await enforcer.delete_roles_for_user(user_subject)
-                    # Remove all permissions for this user
-                    await enforcer.delete_permissions_for_user(user_subject)
-            except Exception as e:
-                # Log but don't fail the request if Casbin cleanup fails
-                print(f"Warning: Failed to clean up Casbin policies for user {user_id}: {e}")
+    # Nợ 59 (gói B lượt 2): dòng Casbin (``g`` / ``p``) của người bị xoá được gỡ TRONG giao dịch ở
+    # ``user_service.perform_bulk_action`` (cùng commit / rollback với câu ``DELETE "user"``); bộ nhớ enforcer nạp lại trong
+    # ``bulk_callback`` SAU commit. Khối dọn bằng enforcer cũ ở đây đã bỏ: adapter ghi PHIÊN RIÊNG, chạy TRƯỚC commit ⇒ router
+    # lùi (nhật ký / commit hỏng) thì tài khoản còn mà mất vai; lỗi còn bị nuốt bằng ``print``.
 
     # Log activity for bulk action
     action_desc = f"Bulk {action_data.action}"
@@ -1268,7 +1251,11 @@ async def delete_existing_user(
     # ngoại) TRƯỚC khoá K4 ⇒ hai lệnh xoá trùng (bấm đúp / hai tab) hoặc hai Admin xoá hai Admin khác nhau bế tắc
     # ``40P01`` ⇒ 500; lệnh kia commit trước thì INSERT gặp ``23503`` ⇒ 500 thay vì 404. Đo:
     # ``tests/api/test_gd1b_xoa_tai_khoan_hai_phien.py``.
-    await user_service.delete_user(db, user_id, actor_id=actor_id)
+    # Nợ 59 (gói B lượt 2): service gỡ dòng Casbin của người bị xoá TRONG giao dịch này; callback (sau commit) nạp lại bộ nhớ
+    # enforcer + phát sự kiện xoá (trước đây callback bị bỏ đi).
+    _, delete_callback = await user_service.delete_user(
+        db, user_id, actor_id=actor_id, enforcer=getattr(request.app.state, "enforcer", None)
+    )
 
     # ``target_user_id=None``: dòng người bị xoá đã DELETE trong CHÍNH giao dịch này mà khoá ngoại
     # ``user_activity_log.target_user_id`` (ON DELETE SET NULL) không deferrable ⇒ ghi id ấy là ``23503``. Dữ liệu lưu
@@ -1285,6 +1272,7 @@ async def delete_existing_user(
     )
 
     await db.commit()
+    await delete_callback()
 
     return None
 

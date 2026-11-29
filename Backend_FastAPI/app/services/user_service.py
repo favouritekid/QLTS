@@ -1194,7 +1194,10 @@ async def update_profile(
 
 
 async def delete_user(
-    db: AsyncSession, user_id: int, actor_id: Optional[int] = None
+    db: AsyncSession,
+    user_id: int,
+    actor_id: Optional[int] = None,
+    enforcer: Optional[casbin.AsyncEnforcer] = None,
 ) -> Tuple[None, Callable]:
     """
     Delete a user.
@@ -1236,6 +1239,16 @@ async def delete_user(
         # ``session:{jti}`` còn để dọn). Lỗi ⇒ 503, không xoá.
         await revoke_all_access_before_commit(db, [user_to_delete], reason="Account deleted by administrator")
 
+        # Nợ 59 (gói B lượt 2): gỡ MỌI dòng ``casbin_rule`` của chủ thể ``user:<id>`` TRONG giao dịch của router (không qua
+        # enforcer — adapter ghi phiên riêng): router lùi ⇒ tài khoản còn VÀ còn vai; commit ⇒ không còn dòng mồ côi. Dòng
+        # người đã khoá ``FOR UPDATE`` ở K4 ⇒ mọi đường ghi vai khoá dòng người TRƯỚC (PUT, gỡ vai, đồng bộ) phải chờ tới đây.
+        removed_rules = await user_repo.delete_subject_rules([user_id])
+        log.info(
+            "Casbin subject rules removed in transaction (account deletion)",
+            user_id=user_id,
+            removed=[f"{ptype}:{v1}" for ptype, _, v1 in removed_rules],
+        )
+
         await db.delete(user_to_delete)
 
         # ✅ TRANSACTION FIX: Flush instead of commit
@@ -1244,6 +1257,15 @@ async def delete_user(
         # ✅ Create post-commit callback
         async def _post_commit():
             """Execute after router commits the transaction."""
+            if removed_rules and enforcer is not None:
+                # ``casbin_rule`` đã đổi TRONG giao dịch vừa commit ⇒ nạp lại bộ nhớ enforcer CỦA WORKER NÀY (khuôn PUT đổi vai).
+                # Nạp hỏng: CSDL đã đúng, chỉ bộ nhớ worker này cũ (như mọi worker khác) — ghi lỗi, không im lặng, không đổi
+                # kết quả đã commit.
+                from app.services.casbin_service import dong_bo_tu_nguon_ben_vung
+
+                loi_nap = await dong_bo_tu_nguon_ben_vung(enforcer)
+                if loi_nap is not None:
+                    log.error("delete_user: reload enforcer after commit failed", user_id=user_id, error=loi_nap)
             # ✅ REAL-TIME SYNC: Notify all connected clients about the deletion
             await emit_data_updated(
                 resource_type="user",
@@ -1780,6 +1802,7 @@ async def perform_bulk_action(
     admin_user: models.User,
     new_status: Optional[str] = None,
     request_meta: Optional[Any] = None,  # PR-B Q4: IP / User-Agent cho nhật ký tự thu hồi quyền duyệt chéo
+    enforcer: Optional[casbin.AsyncEnforcer] = None,  # nợ 59: nạp lại bộ nhớ enforcer SAU commit khi xoá
 ) -> Tuple[str, Callable]:
     """
     Perform bulk action on users.
@@ -1845,10 +1868,19 @@ async def perform_bulk_action(
 
         processed_count = 0
         message = ""
+        removed_rules: List[Tuple[str, str, str]] = []  # nợ 59: dòng casbin_rule đã gỡ trong giao dịch (chỉ nhánh xoá)
         if action == "delete":
             # F154 (owner 25-11, đường anh em ý 2): xoá hàng loạt ⇒ thu hồi + cắt socket NGAY cho ĐÚNG những người sẽ bị xoá
             # (đã qua K4), qua cơ chế chung, TRƯỚC các câu DELETE. Lỗi ⇒ 503, không xoá ai.
             await revoke_all_access_before_commit(db, users_to_process, reason="Account deleted by administrator")
+            # Nợ 59 (gói B lượt 2): gỡ dòng ``casbin_rule`` của ĐÚNG những người sẽ bị xoá (đã qua K4), TRONG giao dịch — thay
+            # cho khối dọn bằng enforcer ở router (phiên riêng, chạy TRƯỚC commit ⇒ router lùi thì tài khoản còn mà mất vai).
+            removed_rules = await user_repo.delete_subject_rules([u.id for u in users_to_process])
+            log.info(
+                "Casbin subject rules removed in transaction (bulk deletion)",
+                admin_id=admin_user.id,
+                removed=[f"{v0}:{ptype}:{v1}" for ptype, v0, v1 in removed_rules],
+            )
             for user in users_to_process:
                 await db.delete(user)  # Mark user for deletion
                 processed_count += 1
@@ -1941,10 +1973,16 @@ async def perform_bulk_action(
         # ✅ TRANSACTION FIX: Flush instead of commit
         await db.flush()
 
-        # ✅ Create post-commit callback (empty - no post-commit actions needed)
         async def _post_commit():
             """Execute after router commits the transaction."""
-            pass
+            if removed_rules and enforcer is not None:
+                # Nợ 59: ``casbin_rule`` đổi TRONG giao dịch vừa commit ⇒ nạp lại bộ nhớ enforcer của worker này. Hỏng ⇒ ghi
+                # lỗi (CSDL đã đúng), không đổi kết quả đã commit.
+                from app.services.casbin_service import dong_bo_tu_nguon_ben_vung
+
+                loi_nap = await dong_bo_tu_nguon_ben_vung(enforcer)
+                if loi_nap is not None:
+                    log.error("perform_bulk_action: reload enforcer after commit failed", admin_id=admin_user.id, error=loi_nap)
 
         return message, _post_commit
 

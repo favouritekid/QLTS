@@ -1169,3 +1169,74 @@ class TestAZ9NguoiQuanLyCTV:
         res = await self._sua(client, az9, "officer_a2")
         assert res.status_code == 200, res.text
         assert await _cot_lead(lead_a, "assigned_officer_id") == az9["officer_a2"]["id"]
+
+
+# =============================================================================
+# (10) GÓI B LƯỢT 2 — NỢ 59: XOÁ TÀI KHOẢN GỠ DÒNG PHÂN QUYỀN (casbin_rule) TRONG GIAO DỊCH
+# =============================================================================
+#
+# Production 29-11: đúng một dòng mồ côi ``g, user:37, role:user`` — xoá tài khoản không gỡ grouping. Chủ sở hữu:
+# ``UserRepository.delete_subject_rules`` gọi từ ``user_service.delete_user`` / ``perform_bulk_action`` (cùng giao dịch với
+# câu ``DELETE "user"``). Ca "lùi": móc làm router hỏng ở bước ghi nhật ký — bước nằm SAU service ⇒ service đã chạy trọn
+# (tiền đề: móc được gọi) mà router không commit. Ca khẳng định bất biến "tài khoản còn VÀ còn vai".
+
+async def _dong_casbin(user_id: int) -> list:
+    async with AsyncSessionLocal() as session:
+        return [tuple(r) for r in (await session.execute(
+            text("SELECT ptype, v1 FROM casbin_rule WHERE v0 = :s ORDER BY id"), {"s": f"user:{user_id}"}
+        )).all()]
+
+
+@pytest_asyncio.fixture
+async def az10(client: AsyncClient, seed_lead_dependencies, seed_other_unit):
+    admin = await _tao_user("az10_admin", "admin", None)
+    dich = await _tao_user("az10_dich", "user", UNIT_A)
+    assert await _dong_casbin(dich["id"]) == [("g", "role:user")], "tiền đề: người đích có đúng một dòng vai"
+    return {"admin": admin, "dich": dich, "h": await _cookie(client, admin)}
+
+
+def _router_hong_khi_ghi_nhat_ky(monkeypatch) -> list:
+    from app.routers.admin import users as users_router
+
+    goi = []
+
+    async def hong(*a, **kw):
+        goi.append(kw.get("action"))
+        raise RuntimeError("tiêm lỗi: ghi nhật ký hỏng SAU khi service đã xoá (router lùi)")
+
+    monkeypatch.setattr(users_router, "log_admin_activity", hong)
+    return goi
+
+
+async def _goi_khong_nem(method: str, url: str, headers: dict, **kw):
+    # Router hỏng ⇒ ServerErrorMiddleware trả 500 rồi ném lại; transport mặc định của ``client`` ném lên test.
+    async with AsyncClient(transport=ASGITransport(app=app, raise_app_exceptions=False), base_url="http://test") as c:
+        return await c.request(method, url, headers=headers, **kw)
+
+
+@pytest.mark.asyncio
+class TestAZ10XoaTaiKhoanGoDongPhanQuyen:
+
+    async def test_xoa_tai_khoan_lui_khong_mat_vai(self, client, az10, monkeypatch):
+        goi = _router_hong_khi_ghi_nhat_ky(monkeypatch)
+        res = await _goi_khong_nem("DELETE", f"{USERS_URL}/{az10['dich']['id']}", az10["h"])
+        assert goi == ["delete_user"], f"tiền đề: service xoá đã chạy trọn tới bước nhật ký ({res.status_code})"
+        assert await _co_user(az10["dich"]["id"]), f"tiền đề: router lùi thật ({res.status_code})"
+        assert await _dong_casbin(az10["dich"]["id"]) == [("g", "role:user")], "xoá lùi mà tài khoản mất vai"
+
+    async def test_xoa_tai_khoan_thanh_cong_go_dong_phan_quyen(self, client, az10):
+        res = await _goi(client, "DELETE", f"{USERS_URL}/{az10['dich']['id']}", az10["h"])
+        assert res.status_code < 300 and not await _co_user(az10["dich"]["id"]), f"tiền đề: xoá được: {res.text}"
+        assert await _dong_casbin(az10["dich"]["id"]) == [], "xoá tài khoản để lại dòng phân quyền mồ côi"
+
+    async def test_xoa_hang_loat_lui_khong_mat_vai(self, client, az10, monkeypatch):
+        goi = _router_hong_khi_ghi_nhat_ky(monkeypatch)
+        res = await _goi_khong_nem("POST", BULK_URL, az10["h"], json={"action": "delete", "user_ids": [az10["dich"]["id"]]})
+        assert goi == ["bulk_delete"], f"tiền đề: service xoá hàng loạt đã chạy trọn tới bước nhật ký ({res.status_code})"
+        assert await _co_user(az10["dich"]["id"]), f"tiền đề: router lùi thật ({res.status_code})"
+        assert await _dong_casbin(az10["dich"]["id"]) == [("g", "role:user")], "xoá hàng loạt lùi mà tài khoản mất vai"
+
+    async def test_xoa_hang_loat_thanh_cong_go_dong_phan_quyen(self, client, az10):
+        res = await _goi(client, "POST", BULK_URL, az10["h"], json={"action": "delete", "user_ids": [az10["dich"]["id"]]})
+        assert res.status_code == 200 and not await _co_user(az10["dich"]["id"]), f"tiền đề: xoá được: {res.text}"
+        assert await _dong_casbin(az10["dich"]["id"]) == [], "xoá hàng loạt để lại dòng phân quyền mồ côi"

@@ -810,6 +810,21 @@ class UserRepository(BaseRepository[models.User]):
         )
         return r.rowcount or 0
 
+    async def delete_subject_rules(self, user_ids: List[int]) -> List[Tuple[str, str, str]]:
+        """Nợ 59 (gói B lượt 2): xoá MỌI dòng ``casbin_rule`` có chủ thể ``user:<id>`` (``g`` — vai; ``p`` — quyền trực tiếp,
+        nếu có) của các tài khoản SẮP BỊ XOÁ, TRONG giao dịch hiện hành — cùng commit / cùng rollback với câu ``DELETE "user"``.
+        Không đi qua enforcer: adapter của enforcer ghi bằng PHIÊN RIÊNG (``auto_save``), gỡ trước commit mà router lùi thì tài
+        khoản còn nhưng mất vai. Người gọi nạp lại bộ nhớ enforcer SAU commit. Trả ``(ptype, v0, v1)`` các dòng đã xoá."""
+        if not user_ids:
+            return []
+        rows = (
+            await self.db.execute(
+                text("DELETE FROM casbin_rule WHERE v0 = ANY(:subs) RETURNING ptype, v0, v1"),
+                {"subs": [f"user:{int(u)}" for u in user_ids]},
+            )
+        ).all()
+        return [(r[0], r[1], r[2]) for r in rows]
+
     async def add_grouping(self, user_id: int, role: str) -> None:
         """Chèn dòng ``g, user:<id>, <role>`` trong giao dịch hiện hành."""
         await self.db.execute(
