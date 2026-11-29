@@ -305,7 +305,17 @@ class CrossReviewGrantView(BaseModel):
     reason: str
     revoked_at: Optional[datetime] = None
     revoked_by_user_id: Optional[int] = None
+    #: E6 (owner 26-11): lý do thu hồi — câu Admin nhập, hoặc câu tự thu hồi ("Tự thu hồi: tài khoản bị khoá", "Tự thu hồi:
+    #: tài khoản đổi vai từ Cán bộ sang …" — CÙNG câu với quyền Thư ký). ``None`` khi chưa thu hồi hoặc thu hồi trước E6.
+    revoke_reason: Optional[str] = None
     is_active: bool
+    #: R14 (owner 26-11) — theo cách S3/S7: họ tên HIỆN TẠI (``user.full_name``, đọc lúc GET) của người được cấp / người cấp /
+    #: người thu hồi, và tên của CHÍNH đơn vị ``unit_id`` (đơn vị ngừng hoạt động vẫn trả tên). Thiếu tên (chưa khai họ tên,
+    #: chưa thu hồi) ⇒ ``None`` — giao diện hiện "Người dùng #id" / "đơn vị #id". Chỉ tên, không tên đăng nhập / email.
+    grantee_full_name: Optional[str] = None
+    granted_by_full_name: Optional[str] = None
+    revoked_by_full_name: Optional[str] = None
+    unit_name: Optional[str] = None
 
 
 class CrossReviewEligibilityGrant(BaseModel):

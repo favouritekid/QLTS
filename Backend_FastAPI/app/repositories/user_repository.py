@@ -24,6 +24,52 @@ from app.repositories.base import BaseRepository
 from app.utils.text_helpers import LIKE_ESCAPE_CHAR, escape_like_pattern
 
 
+def email_in_use_query(folded_email: str, *, exclude_user_id: Optional[int]):
+    """Câu đọc của :meth:`UserRepository.email_in_use_by_other` (tách ra để khoá biểu thức): tài khoản có email đã gập (cột qua
+    ``sql_fold_email_case`` — CÙNG biểu thức với chỉ mục ``uq_user_email_ascii_fold``) bằng ``folded_email`` (đã gập ở Python bằng
+    ``fold_email_case``), trừ ``exclude_user_id``."""
+    from app.utils.email_case import sql_fold_email_case
+
+    q = select(models.User.id).where(sql_fold_email_case(models.User.email) == folded_email)
+    if exclude_user_id is not None:
+        q = q.where(models.User.id != exclude_user_id)
+    return q.limit(1)
+
+
+#: Loại vi phạm chỉ mục duy nhất của bảng tài khoản mà :func:`user_unique_violation_kind` trả về.
+USER_UNIQUE_KIND_EMAIL = "email"
+USER_UNIQUE_KIND_USERNAME = "username"
+
+
+def user_unique_violation_kind(exc: BaseException) -> Optional[str]:
+    """MỘT nơi đọc "lỗi CSDL này là trùng gì của tài khoản" (R39 email, R46 username): ``23505`` trên ``uq_user_email_ascii_fold``
+    (gập hoa thường ASCII) HOẶC ``ix_user_email`` (giá trị thô; hai chỉ mục cùng canh email, cái nào báo trước tuỳ CSDL) ⇒
+    :data:`USER_UNIQUE_KIND_EMAIL`; ``23505`` trên ``ix_user_username`` ⇒ :data:`USER_UNIQUE_KIND_USERNAME`; còn lại (SQLSTATE khác,
+    chỉ mục khác) ⇒ ``None`` — người gọi để lỗi ấy nổi lên như cũ. Đọc SQLSTATE + tên ràng buộc qua ``db_error_codes``, KHÔNG đọc
+    thông điệp (nó mang giá trị email / tên đăng nhập trong ``DETAIL``)."""
+    from app.models.user import (
+        USER_EMAIL_FOLD_UNIQUE_INDEX,
+        USER_EMAIL_RAW_UNIQUE_INDEX,
+        USER_USERNAME_UNIQUE_INDEX,
+    )
+    from app.repositories.council_decision_repository import db_error_codes
+
+    sqlstate, constraint = db_error_codes(exc)
+    if sqlstate != "23505":
+        return None
+    if constraint in (USER_EMAIL_FOLD_UNIQUE_INDEX, USER_EMAIL_RAW_UNIQUE_INDEX):
+        return USER_UNIQUE_KIND_EMAIL
+    if constraint == USER_USERNAME_UNIQUE_INDEX:
+        return USER_UNIQUE_KIND_USERNAME
+    return None
+
+
+def is_user_email_unique_violation(exc: BaseException) -> bool:
+    """R39: lỗi CSDL này có phải vi phạm chỉ mục duy nhất trên email tài khoản không (vị từ hẹp của
+    :func:`user_unique_violation_kind` — KHÔNG có bản đọc thứ hai)."""
+    return user_unique_violation_kind(exc) == USER_UNIQUE_KIND_EMAIL
+
+
 # Whitelist of columns clients are allowed to sort by. Anything else
 # (e.g. ``password_hash``, ``totp_secret_encrypted``, ``backup_codes_hashed``,
 # ``active_jti``, ``search_vector``) collapses to ``id`` so an attacker
@@ -361,6 +407,33 @@ class UserRepository(BaseRepository[models.User]):
             select(models.User).where(models.User.email == email)
         )
         return result.scalars().first()
+
+    async def email_in_use_by_other(self, email: str, *, exclude_user_id: Optional[int]) -> bool:
+        """R22 (Codex T8): có tài khoản KHÁC đang dùng email này không — KHÔNG phân biệt hoa thường theo MỘT quy tắc với nhánh
+        "email không đổi" (R32 / W5 phụ: chỉ chữ ASCII, ``app/utils/email_case.py`` — Python ``fold_email_case`` cho vế tham số, SQL
+        ``translate`` cùng bảng chữ cho cột). Không đổi dữ liệu đã lưu.
+
+        R31 (Codex W5, owner 27-11): hàm này là cổng của MỌI đường TẠO / ĐỔI email tài khoản (``user_service.assert_email_free``,
+        đăng ký công khai) nên nó LẤY KHOÁ trước khi đọc: ``pg_advisory_xact_lock(USER_EMAIL_NS, hashtext(khoá email))`` — khoá
+        GIAO DỊCH, giữ tới commit / rollback của người gọi (router commit SAU khi ghi tài khoản). Không khoá thì hai giao dịch
+        ``Alice@`` / ``alice@`` cùng đọc "chưa ai dùng" rồi cùng ghi (chỉ mục ``ix_user_email`` phân biệt hoa thường không chặn).
+        Có khoá: người sau CHỜ người trước commit, rồi câu đọc (READ COMMITTED — ảnh chụp mới của câu) thấy dòng vừa ghi ⇒ True.
+        Gọi lại trong cùng giao dịch (router rồi ``update_user``) chỉ chồng khoá đã giữ. Chỉ gọi trên đường GHI.
+
+        R39 (owner 28-11): chỉ mục duy nhất ``uq_user_email_ascii_fold`` (model + migration ``emailfold20261128``) dựng trên CHÍNH
+        biểu thức của câu đọc dưới đây (:func:`email_in_use_query` — ``app.utils.email_case.sql_fold_email_case``) ⇒ hai tài khoản chỉ
+        khác hoa thường ASCII không còn tồn tại được; đường nào lọt khoá (script, SQL tay) thì CSDL từ chối (``23505``) và người ghi
+        đổi thành 409 (:func:`is_user_email_unique_violation`). CỐ Ý không đổi ``get_by_email`` (đăng nhập / quên mật khẩu — tra cứu
+        chính xác)."""
+        from app.core.advisory_lock_keys import USER_EMAIL_NS
+        from app.utils.email_case import fold_email_case
+
+        key = fold_email_case(email)
+        await self.db.execute(
+            text("SELECT pg_advisory_xact_lock(CAST(:ns AS integer), hashtext(CAST(:k AS text)))"),
+            {"ns": USER_EMAIL_NS, "k": key},
+        )
+        return (await self.db.execute(email_in_use_query(key, exclude_user_id=exclude_user_id))).first() is not None
 
     async def get_by_active_jti(self, jti: str) -> Optional[models.User]:
         """

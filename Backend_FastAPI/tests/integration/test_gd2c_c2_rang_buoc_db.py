@@ -21,6 +21,8 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
+# R20 (Codex S1): lượt dựng tay mang bộ luật HIỆN HÀNH — cổng ghi lựa chọn từ chối lượt theo luật cũ (ca riêng: ``test_r20_*``).
+from app.services.admission_review_rules import RULE_VERSION
 import pytest_asyncio
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
@@ -293,10 +295,10 @@ async def nen_da_commit(setup_test_database):
             await conn.execute(
                 text(
                     "INSERT INTO admission_review_run (session_id, kind, status, rule_version, requested_by_user_id, "
-                    "started_at, inputs) VALUES (:s, 'evaluate', 'running', 'gd2b-1', :u, now(), CAST('{}' AS jsonb)) "
+                    "started_at, inputs) VALUES (:s, 'evaluate', 'running', :rv, :u, now(), CAST('{}' AS jsonb)) "
                     "RETURNING id"
                 ),
-                {"s": sid, "u": d["nguoi"]},
+                {"s": sid, "u": d["nguoi"], "rv": RULE_VERSION},
             )
         ).scalar_one()
         conn.info["d"] = d

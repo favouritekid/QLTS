@@ -23,11 +23,13 @@ from .. import database, models, schemas, security
 # PHASE 1: Removed send_login_alert_email_task (now in login_history_service)
 from ..config import settings
 from ..core import deps
+from ..core.log_redaction import loai_loi_an_toan  # R46: loại lỗi, không chữ (không lộ email trong DETAIL / tham số)
 from ..utils.exceptions import (  # ✅ PHASE 1: Import custom exceptions
     AccountLockoutStateUnavailable,
     AuthStateUnavailable,
     CacheServiceError,
     InvalidCredentials,
+    RefreshRotationUnavailable,
     RefreshStateUnavailable,
     SessionRevocationError,
     SessionRevokedError,
@@ -444,17 +446,20 @@ async def register_user(
     db_user_by_username = await user_service.get_user_by_username(
         db, username=user_in.username
     )
-    db_user_by_email = await user_service.get_user_by_email(
-        db, email=user_in.email
-    )
+    # R25 (anh em T8): trùng email so KHÔNG phân biệt hoa thường (cùng hàm với Quản trị / Hồ sơ); câu trả về GIỮ chung chung
+    # (chống dò tài khoản — xem docstring). Đăng nhập / quên mật khẩu KHÔNG đổi.
+    from ..repositories.user_repository import UserRepository
+
+    db_user_by_email = await UserRepository(db).email_in_use_by_other(user_in.email, exclude_user_id=None)
 
     # ✅ FIX: Check both conditions together and return generic message
     if db_user_by_username or db_user_by_email:
         # Log specific details for admin monitoring (internal only)
+        # R46 (3): KHÔNG ghi địa chỉ email — chỉ cho biết cái nào trùng (đủ để vận hành phân biệt trùng tên đăng nhập / trùng email).
         log.warning(
             "🔒 SECURITY: Registration failed - duplicate credential",
             username=user_in.username if db_user_by_username else None,
-            email=user_in.email if db_user_by_email else None,
+            email_duplicate=bool(db_user_by_email),
             client_ip=request.client.host if request.client else "unknown"
         )
 
@@ -465,7 +470,22 @@ async def register_user(
         )
 
     # ✅ FIX: create_user returns Tuple[User, Callback]
-    created_user, post_commit_callback = await user_service.create_user(db=db, user_in=user_in)
+    # R39 (owner 28-11): đường đua lọt cổng kiểm trùng (người kia ghi email KHÔNG qua khoá tư vấn rồi commit) ⇒ chỉ mục duy nhất
+    # trên email từ chối, ``create_user`` đổi thành ``DuplicateResourceError`` (câu 3.2 — nói rõ email đã có) ⇒ ở ĐÂY trả CÙNG câu
+    # chung chống dò tài khoản như nhánh kiểm trùng ở trên, không để câu 3.2 lộ ra đường đăng ký công khai.
+    from ..utils.exceptions import DuplicateResourceError
+
+    try:
+        created_user, post_commit_callback = await user_service.create_user(db=db, user_in=user_in)
+    except DuplicateResourceError:
+        log.warning(
+            "🔒 SECURITY: Registration failed - duplicate credential (database unique index)",
+            client_ip=request.client.host if request.client else "unknown",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Username or email already registered",
+        )
     
     # ✅ FIX: Commit transaction and execute callback
     await db.commit()
@@ -751,7 +771,6 @@ async def perform_password_reset(
 
     # Cache identifiers before any rollback — ORM object may expire after rollback
     user_id = user.id
-    user_email = user.email
 
     # SECURITY: Invalidate all sessions BEFORE committing password change.
     # If revocation fails, rollback so old password stays active — fail-closed:
@@ -761,7 +780,6 @@ async def perform_password_reset(
         log.warning(
             "All user sessions invalidated after password reset",
             user_id=user_id,
-            email=user_email,
             security_event="PASSWORD_RESET_SESSIONS_INVALIDATED",
         )
     except (CacheServiceError, UserServiceError) as e:
@@ -822,14 +840,14 @@ async def perform_password_reset(
         log.info(
             "Password reset confirmation email queued",
             user_id=user.id,
-            email=user.email,
         )
     except Exception as e:
+        # R46 (3): không ``str(e)`` / ``exc_info`` — lệnh đẩy việc mang ``email_to`` / ``username`` (là email) làm tham số; lỗi mã hoá /
+        # môi giới thông điệp có thể in lại tham số ấy. Loại lỗi đủ để phân loại.
         log.error(
             "Failed to queue password reset confirmation email",
             user_id=user.id,
-            error=str(e),
-            exc_info=True,
+            error=loai_loi_an_toan(e),
         )
         # Don't fail the request if email fails
 
@@ -937,9 +955,8 @@ async def refresh_access_token(
         )
 
     credentials_exception = InvalidToken(detail="Invalid or expired refresh token")
-    service_unavailable = HTTPException(
-        status_code=503, detail="Auth service unavailable"
-    )
+    # R2 (owner 26-11): failure AFTER the rotation started ⇒ ``RefreshRotationUnavailable`` (Vietnamese, error_code
+    # ``SERVICE_UNAVAILABLE``) — NOT the retry-safe ``AUTH_STATE_UNAVAILABLE`` (see the class docstring).
     # PR1 Commit 2: distinct 401 for session desync — the OLD jti is valid in
     # Redis (the session:{jti} check passes) but has NO matching DB session row.
     # That only happens for sessions frozen by the historical no-commit bug, so
@@ -1283,7 +1300,7 @@ async def refresh_access_token(
             )
             await _compensate_session_to_old()
             await db.rollback()
-            raise service_unavailable
+            raise RefreshRotationUnavailable()
 
         # (STEP 8: Commit the DB refresh_jti rotation)
         try:
@@ -1299,7 +1316,7 @@ async def refresh_access_token(
             )
             await _compensate_session_to_old()
             await db.rollback()
-            raise service_unavailable
+            raise RefreshRotationUnavailable()
 
         log.info("✅ Token rotation completed successfully", user_id=user.id)
 
@@ -1366,6 +1383,10 @@ async def refresh_access_token(
         # 503. It must not reach the ``except (JWTError, InvalidToken)`` arm
         # below (an outage is not token abuse: no ``refresh_fail`` count, no
         # ``invalidate_all_sessions``) nor ``except Exception`` (a 500).
+        raise
+    except RefreshRotationUnavailable:
+        # STEP 7 / STEP 8 failed after the rotation started (compensated + rolled back above). Re-raised untouched: the
+        # global handler builds the 503. Must not reach the token-abuse arm (no ``refresh_fail`` count) nor the 500 arm.
         raise
     except RefreshSessionNotLive:
         # The DB row of this user's session is revoked or expired (refused and

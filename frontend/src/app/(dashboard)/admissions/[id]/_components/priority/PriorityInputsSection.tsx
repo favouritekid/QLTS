@@ -38,6 +38,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { ADMISSION_PROFILE_FIELD_LABELS } from "@/lib/admission/profile-field-labels"
 import type { AdmissionProfileUpdateInput } from "@/lib/zod/admissions"
 
 // Mirror BE app/services/priority_service.py _derive_kv_basis_level enum.
@@ -82,7 +83,7 @@ export function PriorityInputsSection({
           name="cultural_education_level"
           render={({ field }) => (
             <FormItem>
-              <FormLabel htmlFor="cultural_education_level">Trình độ văn hóa</FormLabel>
+              <FormLabel htmlFor="cultural_education_level">{ADMISSION_PROFILE_FIELD_LABELS.cultural_education_level}</FormLabel>
               <Select
                 value={field.value ?? ""}
                 onValueChange={(v) => field.onChange(v || null)}
@@ -114,7 +115,7 @@ export function PriorityInputsSection({
           name="vocational_qualification"
           render={({ field }) => (
             <FormItem>
-              <FormLabel htmlFor="vocational_qualification">Trình độ nghề</FormLabel>
+              <FormLabel htmlFor="vocational_qualification">{ADMISSION_PROFILE_FIELD_LABELS.vocational_qualification}</FormLabel>
               <Select
                 value={field.value ?? ""}
                 onValueChange={(v) => field.onChange(v || null)}

@@ -42,13 +42,15 @@ from fastapi import (
     status as http_status,
 )
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import EmailStr, TypeAdapter, ValidationError
+from pydantic import ValidationError
+from app.utils.email_change import resolve_email_change
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import database, models, schemas
 from app.config import settings
 from app.core import deps
+from app.core.log_redaction import loai_loi_an_toan  # R46: loại lỗi, không chữ (không lộ email trong DETAIL / tham số)
 from app.core.deps import CasbinAuth  # Phase 2.2
 from app.database import get_db
 from app.services import activity_service, lead_service, user_service
@@ -179,9 +181,11 @@ async def create_new_user(
     deps.require_assignable_role(current_admin, user_in.role)
 
     if await user_service.get_user_by_username(db, user_in.username):
-        raise DuplicateResourceError(detail="Username already exists")
-    if await user_service.get_user_by_email(db, user_in.email):
-        raise DuplicateResourceError(detail="Email already exists")
+        # R46: CÙNG câu với đường đua (``user_service.account_conflict_as_duplicate``) — một hằng, không chép chữ.
+        raise DuplicateResourceError(detail=user_service.USERNAME_TAKEN_DETAIL)
+    # R25 (owner 27-11, anh em T8): TẠO tài khoản dùng CÙNG cổng kiểm trùng không phân biệt hoa thường + câu 3.2 (409
+    # ``DUPLICATE_RESOURCE`` như trước — chỉ đổi câu và cách so).
+    await user_service.assert_email_free(db, user_in.email, exclude_user_id=None)
 
     # ✅ REFACTORED (Issue #3): Read avatar file content in router layer
     avatar_content = None
@@ -229,8 +233,9 @@ async def create_new_user(
             description=f"Admin created new user: {created_user.username}",
         )
         await db.commit()
-    except Exception:
-        log.error("Failed to persist audit log for create_user", user_id=created_user.id, exc_info=True)
+    except Exception as exc:
+        # R46 (3): không ``exc_info`` — lỗi CSDL khi ghi nhật ký in lại tham số (mô tả có tên đăng nhập) và có thể cả hàng.
+        log.error("Failed to persist audit log for create_user", user_id=created_user.id, error=loai_loi_an_toan(exc))
 
     return created_user
 
@@ -1022,32 +1027,11 @@ async def update_existing_user(
                 status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f'Invalid format for skills. Must be a JSON string of a list (e.g., \'["skill1", "skill2"]\'): {e}',
             )
-    # Chỉ xử lý email nếu được cung cấp và không rỗng
-    if email is not None and email.strip():
-        cleaned_email = email.strip()
-        try:
-            EmailStrAdapter = TypeAdapter(EmailStr)
-            valid_email = EmailStrAdapter.validate_python(cleaned_email)
-            
-            # ✅ SỬA: Thêm kiểm tra DB (giống hệt logic của profile.py)
-            if valid_email != db_user.email:
-                existing_user = await user_service.get_user_by_email(db, valid_email)
-                if existing_user:
-                    raise HTTPException(
-                        status_code=http_status.HTTP_409_CONFLICT,
-                        detail="Email already registered by another user",
-                    )
-            update_dict["email"] = valid_email
-            
-        except ValidationError as e:
-            error_detail = e.errors()[0].get("msg", "Invalid email format")
-            raise HTTPException(
-                status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"Invalid email format: {cleaned_email}. Error: {error_detail}",
-            )
-        # (Thêm HTTPException nếu raise từ logic check DB)
-        except HTTPException as e: 
-            raise e
+    # R3 (owner 26-11): chỉ kiểm dạng / trùng khi email THỰC SỰ đổi — MỘT nguồn với ``profile.py``
+    # (``app/utils/email_change.py``). Email cũ sai dạng không còn chặn lưu các ô khác (khoá, đổi vai…).
+    new_email = await resolve_email_change(db, email, db_user.email, user_id=db_user.id)
+    if new_email is not None:
+        update_dict["email"] = new_email
 
     # Track changes for activity log
     changes = {}
@@ -1138,9 +1122,10 @@ async def update_existing_user(
             changes=changes if changes else None,
         )
         await db.commit()
-    except Exception:
+    except Exception as exc:
         await db.rollback()
-        log.error("Failed to persist audit log for update_user", user_id=_updated_user_id, exc_info=True)
+        # R46 (3): không ``exc_info`` — ``changes`` của nhật ký mang email cũ / mới; lỗi CSDL in lại tham số ấy.
+        log.error("Failed to persist audit log for update_user", user_id=_updated_user_id, error=loai_loi_an_toan(exc))
 
     # ✅ NOTIFICATION 2.0: Dispatch USER_ROLE_CHANGED if role or unit changed
     if "role" in changes or "unit_id" in changes:

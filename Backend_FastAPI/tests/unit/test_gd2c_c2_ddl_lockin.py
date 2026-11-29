@@ -490,23 +490,31 @@ def test_van_giu_ap_duoc_dung_khi_dong_that_mang_co_dang_ngung():
 
 
 @pytest.mark.parametrize(
-    "loai, bam_chon, mong_doi",
+    "loai, bam_chon, luat_cu, mong_doi",
     [
-        (None, None, "missing"),
-        ("admit_over_major_quota", "a" * 64, "not_resolving"),
-        ("consider_next_choice", "a" * 64, "not_resolving"),
-        ("defer_supplement", "a" * 64, "not_resolving"),
-        ("admit_without_ethnic_bonus", "a" * 64, "not_resolving"),
-        ("keep_despite_inactive", "b" * 64, "stale"),
-        ("exclude_this_session", "b" * 64, "stale"),
-        ("keep_despite_inactive", "a" * 64, None),
-        ("exclude_this_session", "a" * 64, None),
+        (None, None, False, "missing"),
+        (None, None, True, "missing"),
+        ("admit_over_major_quota", "a" * 64, False, "not_resolving"),
+        ("admit_over_major_quota", "a" * 64, True, "not_resolving"),
+        ("consider_next_choice", "a" * 64, False, "not_resolving"),
+        ("defer_supplement", "a" * 64, False, "not_resolving"),
+        ("admit_without_ethnic_bonus", "a" * 64, False, "not_resolving"),
+        ("keep_despite_inactive", "b" * 64, False, "stale"),
+        ("exclude_this_session", "b" * 64, False, "stale"),
+        # R32 / W3: mã băm khớp nhưng kết quả theo luật cũ ⇒ vẫn "stale".
+        ("keep_despite_inactive", "a" * 64, True, "stale"),
+        ("exclude_this_session", "a" * 64, True, "stale"),
+        ("keep_despite_inactive", "a" * 64, False, None),
+        ("exclude_this_session", "a" * 64, False, None),
     ],
 )
-def test_dong_co_dang_ngung_da_xu_ly_chua(loai, bam_chon, mong_doi):
+def test_dong_co_dang_ngung_da_xu_ly_chua(loai, bam_chon, luat_cu, mong_doi):
     from app.services.admission_review_selection_service import classify_inactive_row
 
-    assert classify_inactive_row(row_hash="a" * 64, selection_kind=loai, selection_row_hash=bam_chon) == mong_doi
+    assert (
+        classify_inactive_row(row_hash="a" * 64, selection_kind=loai, selection_row_hash=bam_chon, rule_outdated=luat_cu)
+        == mong_doi
+    )
 
 
 @pytest.mark.parametrize("vao, ra", [(None, None), ("", None), ("   ", None), ("  Thiếu học bạ  ", "Thiếu học bạ")])
@@ -604,6 +612,7 @@ class _PhienChiBienDich:
 _HAM_DOC = {
     "lock_profile": (7,),
     "latest_done_evaluate_run_id": (1,),
+    "run_rule_version": (1,),
     "get_row": (3, 7),
     "effective_selection": (1, 7),
     "list_effective_selections": (1,),
@@ -640,6 +649,16 @@ async def test_cau_doc_cua_repository_lua_chon_bien_dich_duoc(ten):
     assert (await _sql_cua(ten)).startswith("SELECT ")
 
 
+async def test_cau_doc_nhan_luat_cua_luot_chi_doc_mot_cot_theo_id():
+    """R20 (Codex S1): ``run_rule_version`` đọc ĐÚNG cột ``rule_version`` của MỘT lượt theo khoá chính — không khoá dòng (cổng ghi
+    lựa chọn chỉ cần nhãn luật, khoá hồ sơ đã có ở ``lock_profile``)."""
+    sql = await _sql_cua("run_rule_version")
+    assert sql.startswith(
+        "SELECT admission_review_run.rule_version FROM admission_review_run WHERE admission_review_run.id = "
+    ), sql
+    assert "FOR UPDATE" not in sql and "FOR SHARE" not in sql, sql
+
+
 @pytest.mark.parametrize("ten", ["list_effective_selections", "selection_history"])
 async def test_cau_doc_lua_chon_noi_tu_bang_lua_chon_dong_hien_tai_noi_ngoai_nguoi_ghi_noi_trong(ten):
     """Đặt vế trái tường minh KHÔNG đổi nghĩa: FROM bắt đầu ở bảng lựa chọn; dòng hiện tại nối NGOÀI theo (lượt ``evaluate`` xong
@@ -661,3 +680,111 @@ async def test_danh_sach_hieu_luc_tuong_quan_voi_dong_lua_chon_ngoai():
         "FROM admission_review_selection AS admission_review_selection_1 "
         "WHERE admission_review_selection_1.supersedes_id = admission_review_selection.id" in sql
     ), sql
+
+
+
+# ═══════════════════ R32 / W3 — lựa chọn cũ theo LUẬT (vị từ chung + cột của hai câu đọc) ═══════════════════
+@pytest.mark.parametrize(
+    "luot_moi_nhat, luot_dua_vao, cu",
+    [("gd2b-2", "gd2b-2", False), ("gd2b-1", "gd2b-2", True), ("gd2b-2", "gd2b-1", True), (None, "gd2b-2", True),
+     ("gd2b-2", None, True)],
+)
+def test_w3_lua_chon_cu_theo_luat_khi_mot_trong_hai_luot_khac_luat_hien_hanh(luot_moi_nhat, luot_dua_vao, cu):
+    from app.services.admission_review_rules import RULE_VERSION
+    from app.services.admission_review_selection_service import selection_rule_outdated
+
+    assert RULE_VERSION == "gd2b-2", "bảng chân trị viết cho luật hiện hành gd2b-2 — đổi luật thì viết lại bảng"
+    assert selection_rule_outdated(luot_moi_nhat, luot_dua_vao) is cu
+
+
+#: R32 / W3 — hai câu con vô hướng nhãn luật trong SELECT của ba câu đọc lựa chọn (đã biên dịch, khoảng trắng chuẩn hoá).
+#: Tên bí danh (``admission_review_run_1``…) và nhãn cột hàm (``max(…) AS max_1``) do SQLAlchemy tự đặt — không ghim con số
+#: (``(?:_\d+)?``, ``(?: AS \w+)?``). Ghim CẤU TRÚC:
+#: * lượt mới nhất: câu ngoài trên bảng lượt (có bí danh hay không — không phải bất biến); câu con ``max(id)`` bên trong CÓ ``FROM
+#:   admission_review_run`` riêng ⇒ KHÔNG bị tương quan vào câu ngoài (tương quan thì ``FROM`` biến mất và câu trả MỌI lượt xong
+#:   của lần xét ⇒ "more than one row returned by a subquery");
+#: * lượt dựa vào: ``FROM`` CHỈ có bảng lượt (bí danh), điều kiện TƯƠNG QUAN với ``admission_review_selection.based_on_run_id`` của
+#:   câu bao (mất tương quan ⇒ ``FROM admission_review_run AS …, admission_review_selection`` — trả một dòng cho MỖI lựa chọn).
+_MAU_LUAT_LUOT_MOI_NHAT = re.compile(
+    r"\(SELECT (admission_review_run(?:_\d+)?)\.rule_version FROM admission_review_run(?: AS \1)? "
+    r"WHERE \1\.id = \(SELECT max\(admission_review_run\.id\)(?: AS \w+)? FROM admission_review_run "
+    r"WHERE admission_review_run\.session_id = .*?\)\) AS latest_run_rule_version"
+)
+_MAU_LUAT_LUOT_DUA_VAO = re.compile(
+    r"\(SELECT (admission_review_run_\d+)\.rule_version FROM admission_review_run AS \1 "
+    r"WHERE \1\.id = admission_review_selection\.based_on_run_id\) AS based_on_run_rule_version"
+)
+
+
+@pytest.mark.parametrize("ten", ["list_effective_selections", "selection_history", "rows_with_flags_and_effective_selection"])
+async def test_w3_cau_doc_lua_chon_mang_nhan_luat_cua_luot_moi_nhat_va_luot_dua_vao(ten):
+    """Hai cột nhãn luật: lượt mới nhất (câu con ``max(id)`` GIỮ ``FROM`` riêng — không bị tương quan vào câu bao) và lượt dựa vào
+    (TƯƠNG QUAN với ``based_on_run_id`` của dòng lựa chọn câu ngoài). Mỗi mẫu khớp ĐÚNG một lần."""
+    sql = await _sql_cua(ten)
+    assert len(_MAU_LUAT_LUOT_MOI_NHAT.findall(sql)) == 1, sql
+    assert len(_MAU_LUAT_LUOT_DUA_VAO.findall(sql)) == 1, sql
+    assert sql.count(" AS latest_run_rule_version") == 1 and sql.count(" AS based_on_run_rule_version") == 1, sql
+
+
+
+# ═══════════════════ R40 / Y4 — lý do "đã cũ" (MỘT vị từ cho bản đọc và C4) + khoá hợp đồng phản hồi lựa chọn ═══════════════════
+@pytest.mark.parametrize(
+    "bam_hien_tai, bam_chon, luat_cu, ly_do",
+    [
+        ("a" * 64, "a" * 64, False, []),
+        ("a" * 64, "a" * 64, True, ["rule_outdated"]),
+        ("b" * 64, "a" * 64, False, ["row_changed"]),
+        (None, "a" * 64, False, ["row_changed"]),
+        ("b" * 64, "a" * 64, True, ["row_changed", "rule_outdated"]),
+        (None, "a" * 64, True, ["row_changed", "rule_outdated"]),
+    ],
+)
+def test_y4_ly_do_lua_chon_cu(bam_hien_tai, bam_chon, luat_cu, ly_do):
+    from app.services.admission_review_selection_service import selection_stale_reasons
+
+    assert selection_stale_reasons(bam_hien_tai, bam_chon, rule_outdated=luat_cu) == ly_do
+
+
+def test_y4_ma_ly_do_cua_schema_bang_hang_cua_dich_vu():
+    """``StaleReason`` (schema phản hồi) == hai hằng mà dịch vụ trả — thêm / đổi một mã một bên ⇒ ĐỎ (giao diện ánh xạ đúng các mã
+    này, ``frontend/src/lib/zod/review-selections.ts`` ``STALE_REASONS``)."""
+    import typing
+
+    from app.schemas.admission_review_selection import StaleReason
+    from app.services.admission_review_selection_service import STALE_REASON_ROW_CHANGED, STALE_REASON_RULE_OUTDATED
+
+    assert typing.get_args(StaleReason) == (STALE_REASON_ROW_CHANGED, STALE_REASON_RULE_OUTDATED) == (
+        "row_changed",
+        "rule_outdated",
+    )
+
+
+def test_y4_khoa_tap_truong_phan_hoi_lua_chon():
+    """Hợp đồng phản hồi ``SelectionView`` (ghi + danh sách + lịch sử) — TẬP trường khoá cứng; giao diện (Zod ``selectionSchema``)
+    soi gương đúng tập này. Thêm / bỏ trường ⇒ ĐỎ ⇒ sửa CẢ Zod cùng lượt."""
+    from app.schemas.admission_review_selection import SelectionView
+
+    assert set(SelectionView.model_fields) == {
+        "id", "session_id", "profile_id", "kind", "choice_id", "based_on_run_id", "based_on_row_hash", "decided_by_user_id",
+        "decided_by_username", "decided_by_full_name", "decided_at", "note", "supersedes_id", "is_stale", "stale_reasons",
+    }
+
+
+def test_y4_ban_xem_dich_vu_khop_schema_va_is_stale_theo_ly_do():
+    """``_view`` (bản xem mà mọi đường đọc / ghi trả) có ĐÚNG tập trường của ``SelectionView``; ``is_stale`` = có lý do."""
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    from app.schemas.admission_review_selection import SelectionView
+    from app.services.admission_review_selection_service import _view
+
+    sel = SimpleNamespace(
+        id=1, session_id=2, profile_id=3, kind="keep_despite_inactive", choice_id=None, based_on_run_id=4,
+        based_on_row_hash="a" * 64, decided_by_user_id=5, decided_at=datetime(2026, 11, 28, tzinfo=timezone.utc), note=None,
+        supersedes_id=None,
+    )
+    chi_luat = _view(sel, "a" * 64, "u", "U", rule_outdated=True)
+    assert set(chi_luat) == set(SelectionView.model_fields)
+    assert (chi_luat["is_stale"], chi_luat["stale_reasons"]) == (True, ["rule_outdated"])
+    khong_cu = _view(sel, "a" * 64, "u", "U", rule_outdated=False)
+    assert (khong_cu["is_stale"], khong_cu["stale_reasons"]) == (False, [])

@@ -52,6 +52,8 @@ export interface ApiErrorResponse {
   message?: string
   detail?: string | Array<{ msg: string; loc: string[] }>
   field_errors?: Record<string, string[]>
+  /** 422 kiểm dạng (`pydantic_validation_error_handler`): danh sách `{type, loc, msg, …}` — CHỈ đọc `loc`, không in `msg`. */
+  errors?: unknown[]
 }
 
 /**
@@ -104,6 +106,78 @@ export interface HandleErrorOptions {
   onValidation?: (errors: Record<string, string[]>) => void
   /** Custom context for error message (e.g., "cập nhật hồ sơ") */
   context?: string
+  /**
+   * Nhãn ô của biểu mẫu cho lỗi 422 kiểm dạng (bảng câu chữ 2.2): khoá = đường dẫn ô trong thân gửi lên (phần CHUỖI của `loc`, bỏ
+   * `body` / `query` / `path` đầu, nối bằng dấu chấm — vd `phone`, `guardian.phone`), giá trị = ĐÚNG nhãn đang hiện trên biểu mẫu.
+   * Không truyền / không khớp ô nào ⇒ câu 2.3. Tên ô CHỈ lấy từ đây — không bao giờ in `msg` kỹ thuật của máy chủ.
+   */
+  fieldLabels?: Readonly<Record<string, string>>
+}
+
+// =============================================================================
+// 422 KIỂM DẠNG — bảng câu chữ nhóm 2 (owner duyệt 26-11, R2)
+// =============================================================================
+
+/** Bảng câu chữ 2.2 — tiêu đề khi biết ô sai. */
+export const VALIDATION_FIELDS_TITLE = 'Chưa lưu được — có ô chưa đúng'
+/** Bảng câu chữ 2.3 — tiêu đề khi không biết ô nào sai. */
+export const VALIDATION_UNKNOWN_TITLE = 'Chưa lưu được — dữ liệu chưa hợp lệ'
+/** Bảng câu chữ 2.3 — dòng dưới. */
+export const VALIDATION_UNKNOWN_DESCRIPTION = 'Kiểm tra lại các ô vừa sửa rồi lưu lại.'
+/** Bảng câu chữ 2.2: hiện tối đa 3 tên ô. */
+export const VALIDATION_MAX_FIELDS_SHOWN = 3
+
+/** Bảng câu chữ 2.2 — "Kiểm tra lại: {ô 1}, {ô 2}, {ô 3}" + " và {n} ô khác" khi còn. */
+export function validationFieldsDescription(labels: readonly string[], more: number): string {
+  const head = `Kiểm tra lại: ${labels.join(', ')}`
+  return more > 0 ? `${head} và ${more} ô khác` : head
+}
+
+/** Mã `error_code` của handler 422 kiểm dạng (`exception_handlers.py`). */
+export const REQUEST_VALIDATION_ERROR_CODE = 'VALIDATION_ERROR'
+
+const LOC_SOURCES = new Set<string>(['body', 'query', 'path', 'header', 'cookie'])
+
+/** Khoá ô của MỘT lỗi kiểm dạng: phần chuỗi của `loc`, bỏ nguồn đầu (`body`…), nối dấu chấm; rỗng ⇒ lỗi cả thân (không có ô). */
+function validationFieldKey(loc: readonly string[]): string {
+  const parts = loc.length > 0 && LOC_SOURCES.has(loc[0]) ? loc.slice(1) : loc
+  return parts.join('.')
+}
+
+/**
+ * 422 kiểm dạng ⇒ tiêu đề + dòng dưới (bảng câu chữ 2.2 / 2.3). Ô có nhãn trong `fieldLabels` ⇒ tên ô (không lặp, giữ thứ tự máy
+ * chủ), tối đa 3; ô còn lại (kể cả ô không có nhãn) gộp vào "và {n} ô khác". Không ô nào có nhãn ⇒ câu 2.3. KHÔNG đọc `msg`.
+ */
+export function describeRequestValidation(
+  view: Pick<ApiErrorView, 'validation'>,
+  fieldLabels?: Readonly<Record<string, string>>,
+): { title: string; description: string } {
+  const labels: string[] = []
+  const unknownKeys = new Set<string>()
+  const seenKeys = new Set<string>()
+  for (const issue of view.validation) {
+    const key = validationFieldKey(issue.loc)
+    if (seenKeys.has(key)) continue
+    seenKeys.add(key)
+    const label =
+      fieldLabels && key !== '' && Object.prototype.hasOwnProperty.call(fieldLabels, key) ? fieldLabels[key]?.trim() : undefined
+    if (label) {
+      if (!labels.includes(label)) labels.push(label)
+    } else {
+      unknownKeys.add(key)
+    }
+  }
+  if (labels.length === 0) {
+    return { title: VALIDATION_UNKNOWN_TITLE, description: VALIDATION_UNKNOWN_DESCRIPTION }
+  }
+  const shown = labels.slice(0, VALIDATION_MAX_FIELDS_SHOWN)
+  const more = labels.length - shown.length + unknownKeys.size
+  return { title: VALIDATION_FIELDS_TITLE, description: validationFieldsDescription(shown, more) }
+}
+
+/** Lỗi này có phải 422 KIỂM DẠNG của máy chủ (không phải 422 nghiệp vụ mang câu tiếng Việt viết cho người dùng)? */
+export function isRequestValidationError(view: Pick<ApiErrorView, 'status' | 'errorCode' | 'validation'>): boolean {
+  return view.status === 422 && (view.errorCode === REQUEST_VALIDATION_ERROR_CODE || view.validation.length > 0)
 }
 
 // =============================================================================
@@ -135,7 +209,15 @@ export function handleApiError(
   const status = parsed.status
   const data = parsed.data as ApiErrorResponse | undefined
   const code = data?.code ?? mapStatusToCode(status)
-  
+
+  // Bảng câu chữ 2.2 / 2.3: 422 kiểm dạng ⇒ câu tiếng Việt theo nhãn ô biểu mẫu truyền vào; KHÔNG in `detail` / `msg` kỹ thuật.
+  // 422 khác (câu nghiệp vụ tiếng Việt, vd email 3.1) đi tiếp nhánh BUSINESS_RULE_VIOLATION như cũ.
+  if (data?.code === undefined && isRequestValidationError(parsed)) {
+    const { title, description } = describeRequestValidation(parsed, options.fieldLabels)
+    toast.error(title, { description })
+    return
+  }
+
   switch (code) {
     case 'STATE_CONFLICT':
       handleConflictError(data, options)

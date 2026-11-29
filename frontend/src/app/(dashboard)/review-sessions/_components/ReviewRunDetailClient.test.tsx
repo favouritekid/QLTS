@@ -235,6 +235,19 @@ describe("M5 — đầu trang, băng cảnh báo", () => {
     else expect(screen.queryByTestId("bang-luot-cu")).toBeNull()
   })
 
+  it.each<[string, Record<string, unknown>, boolean]>([
+    ["rule_outdated true", { rule_outdated: true }, true],
+    ["rule_outdated false", { rule_outdated: false }, false],
+    ["vắng khoá (máy chủ cũ)", {}, false],
+  ])("R20 / R24: lượt %s ⇒ băng luật cũ: %s", async (_ten, over, coBang) => {
+    mayChuGet(`${RS}/3`, [json(sessionGia())])
+    mayChuGet(`${RS}/3/runs/11`, [json(runGia(over))])
+    await moLuot()
+    await screen.findByTestId("luot-tieu-de")
+    if (coBang) expect(screen.getByTestId("bang-luot-luat-cu")).toHaveTextContent("Kết quả của lần xét này được tính theo luật xét cũ — chạy kiểm hồ sơ lại rồi mới chọn.")
+    else expect(screen.queryByTestId("bang-luot-luat-cu")).toBeNull()
+  })
+
   it("cờ máy chủ: config_changed ⇒ băng; summary.warnings ⇒ nhãn Phụ lục A, quota_closed_present nhấn mạnh, mã lạ ⇒ câu chung có mã", async () => {
     mayChuGet(`${RS}/3`, [json(sessionGia())])
     mayChuGet(`${RS}/3/runs/11`, [

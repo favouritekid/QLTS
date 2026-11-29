@@ -441,56 +441,58 @@ async def lifespan(app: FastAPI):
     # trước khi thân lifespan chạy.
 
     # --- Kiểm tra Redis ---
+    # E2 (owner 26-11): Redis unreachable at startup is NOT fatal. The worker
+    # comes up; every request that needs Redis-backed state answers the 503
+    # family; Socket.IO stays refused until the supervisor below re-subscribes.
+    # The lock client is lazy (no network) — initialise it unconditionally.
+    init_redis_client()
+    log.info("✅ Redis lock client initialized for student_code generation")
     try:
-        pong = await safe_redis_ping()
-        log.info("✅ Redis connection successful", response=pong)
-
-        # ✅ CẢI TIẾN: Vấn đề #1 - Tải LUA script khi khởi động
-        await load_rate_limit_script()
-
-        # ✅ Initialize Redis lock client for distributed locking
-        init_redis_client()
-        log.info("✅ Redis lock client initialized for student_code generation")
-
+        # ``safe_redis_ping`` answers False on a connection error and raises on
+        # an OPEN breaker; a blackholed Redis never answers ⇒ bounded wait.
+        pong = await asyncio.wait_for(safe_redis_ping(), timeout=5.0)
+        if pong:
+            log.info("✅ Redis connection successful", response=pong)
+            # ✅ CẢI TIẾN: Vấn đề #1 - Tải LUA script khi khởi động
+            await load_rate_limit_script()
+        else:
+            log.error(
+                "❌ REDIS UNREACHABLE on startup — starting DEGRADED (503 for"
+                " Redis-backed requests, Socket.IO refused, auto-reconnect)"
+            )
     except Exception as e:
         log.error(
-            "❌ FAILED TO CONNECT TO REDIS on startup!", error=str(e), exc_info=True
+            "❌ REDIS UNREACHABLE on startup — starting DEGRADED (503 for"
+            " Redis-backed requests, Socket.IO refused, auto-reconnect)",
+            error_type=type(e).__name__,
         )
 
-    # === Server-side force-disconnect enforcement (per-worker, fail-fast) ===
-    # Register this worker, start its heartbeat, and run the force-disconnect
-    # subscriber. These are REQUIRED for offboarding enforcement, so a startup
-    # failure is fatal (raise → worker does not come up). If a task later dies,
-    # we terminate the worker so Gunicorn restarts a fresh one (workers share a
-    # port and /health is always 200, so a single worker cannot be drained).
+    # === Server-side force-disconnect enforcement (per-worker, fail-CLOSED) ===
+    # E2: ``start_socket_enforcement`` never raises because Redis is down. It
+    # runs the readiness handshake (SUBSCRIBE first, register this worker as
+    # live only AFTER it is listening, THEN consume — a command can never be
+    # missed by a worker that is "live" but not subscribed), starts the
+    # heartbeat thread, and returns the SUPERVISOR task. While the subscriber is
+    # down this worker refuses Socket.IO and holds no socket (every local socket
+    # cut); it re-subscribes by itself when Redis answers again. HTTP keeps
+    # serving the whole time. See app/socket_manager.py (block above
+    # ``FORCE_DISCONNECT_CHANNEL``).
     from .socket_manager import (
-        register_socket_worker,
-        start_heartbeat_thread,
-        subscribe_force_disconnect,
-        consume_force_disconnect,
         password_change_watchdog,
+        start_socket_enforcement,
     )
 
-    # Readiness handshake: SUBSCRIBE first, register this worker as live only
-    # AFTER it is actually listening, THEN start the consume loop — so a command
-    # can never be missed by a worker that is "live" but not yet subscribed.
-    _socket_pubsub = await subscribe_force_disconnect()
-    await register_socket_worker()
-    # Heartbeat runs in a DEDICATED THREAD so it survives event-loop stalls
-    # (a stalled worker stays in the ACK set but can't ACK → fail-closed).
-    start_heartbeat_thread()
-    fastapi_app.state._socket_pubsub = _socket_pubsub
-    fastapi_app.state._socket_dc_task = asyncio.create_task(
-        consume_force_disconnect(_socket_pubsub)
-    )
+    fastapi_app.state._socket_dc_task = await start_socket_enforcement()
 
     def _socket_task_died(task: asyncio.Task):
+        # The supervisor handles every Redis failure itself and never returns;
+        # ending means a programming error ⇒ keep the pre-E2 fail-closed exit.
         if task.cancelled():
             return  # expected during graceful shutdown
         exc = task.exception()
         log.critical(
-            "Force-disconnect subscriber died — exiting worker for Gunicorn restart",
-            error=str(exc) if exc else "returned unexpectedly",
+            "Force-disconnect supervisor died — exiting worker for Gunicorn restart",
+            error_type=type(exc).__name__ if exc else "returned unexpectedly",
         )
         os._exit(1)
 
@@ -564,7 +566,11 @@ async def lifespan(app: FastAPI):
     # thread, and deregister. Order matters — deregistering before sockets are
     # closed would drop the worker from the ACK set while it still holds sockets.
     try:
-        from .socket_manager import deregister_socket_worker, stop_heartbeat_thread
+        from .socket_manager import (
+            deregister_socket_worker,
+            stop_heartbeat_thread,
+            stop_socket_enforcement_gate,
+        )
 
         _dc = getattr(fastapi_app.state, "_socket_dc_task", None)
         if _dc is not None:
@@ -573,9 +579,15 @@ async def lifespan(app: FastAPI):
         if _wd is not None:
             _wd.cancel()
         stop_heartbeat_thread()
-        await deregister_socket_worker()
+        # Bounded: Redis may be the reason we are shutting down (E2).
+        await asyncio.wait_for(deregister_socket_worker(), timeout=3.0)
     except Exception as e_sock:
         log.error("Socket enforcement shutdown cleanup failed", error=str(e_sock))
+    finally:
+        try:
+            stop_socket_enforcement_gate()
+        except Exception:
+            pass
 
     # Close Redis lock client
     try:
@@ -963,7 +975,13 @@ async def metrics():
 
 @fastapi_app.get("/health", tags=["Utilities"])
 async def health_check():
-    """Kiểm tra API cơ bản."""
+    """Kiểm tra API cơ bản — LIVENESS, cố ý KHÔNG hỏi Redis / CSDL (E2, owner 26-11).
+
+    Đây là healthcheck của Docker và cổng ``up --wait`` của deploy. Khi Redis chết, backend vẫn SỐNG và phục vụ
+    (yêu cầu cần Redis bị từ chối 503, Socket.IO tạm từ chối) ⇒ ``/health`` vẫn 200 là ĐÚNG: báo "unhealthy" chỉ
+    làm deploy đỏ / container bị coi là hỏng trong khi tiến trình đang làm đúng việc fail-closed của nó, và không
+    cứu được gì (Redis là service riêng, có healthcheck riêng). Trạng thái từng phụ thuộc xem ở ``/health/detailed``.
+    """
     log.debug("Health check endpoint was reached.")  # ✅ SỬA LỖI: Xóa `await`
     return {"status": "ok", "detail": "Server is healthy and running!"}
 
@@ -995,9 +1013,12 @@ async def detailed_health_check(db: AsyncSession = Depends(database.get_db)):
         is_healthy = False
         log.error("Health check failed (Database)", error=str(e))
 
-    # 2. Redis
+    # 2. Redis — ``safe_redis_ping`` ANSWERS False on a connection error (it
+    # raises only on an OPEN breaker): before E2 this branch reported "up"
+    # while Redis was down. A blackholed Redis never answers ⇒ bounded wait.
     try:
-        await safe_redis_ping()
+        if not await asyncio.wait_for(safe_redis_ping(), timeout=2.0):
+            raise RuntimeError("Redis ping did not succeed")
         checks["redis_cache"]["status"] = "up"
     except Exception as e:
         is_healthy = False

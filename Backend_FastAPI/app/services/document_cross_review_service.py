@@ -15,7 +15,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 import structlog
 from sqlalchemy import select
@@ -53,7 +53,20 @@ AUTO_REVOKE_PREFIX = "Tự thu hồi: "
 AUTO_REVOKE_LOCKED = "tài khoản bị khoá"
 
 
-def _grant_view(grant: models.DocumentCrossReviewGrant, is_active: bool) -> Dict[str, Any]:
+def _grant_view(
+    grant: models.DocumentCrossReviewGrant,
+    is_active: bool,
+    *,
+    unit_name: Optional[str] = None,
+    names: Optional[Mapping[int, Optional[str]]] = None,
+) -> Dict[str, Any]:
+    """Một quyền cho phản hồi. R14 (owner 26-11): họ tên người được cấp / người cấp / người thu hồi + tên đơn vị, theo ĐÚNG
+    cách đoàn S3/S7 — họ tên qua ``admission_review_repository.read_user_full_names`` (bảng tên đọc MỘT lần cho cả phản hồi,
+    ``admission_review_service.actor_name``), tên đơn vị đọc CÙNG câu với dòng quyền (``repo._grant_rows_select``). Thiếu tên
+    ⇒ ``None`` (giao diện hiện "Người dùng #id"); đơn vị ngừng hoạt động vẫn trả tên. Chỉ tên — không tên đăng nhập / email."""
+    from app.services.admission_review_service import actor_name
+
+    names = names or {}
     return {
         "id": grant.id,
         "grantee_user_id": grant.grantee_user_id,
@@ -66,8 +79,35 @@ def _grant_view(grant: models.DocumentCrossReviewGrant, is_active: bool) -> Dict
         "reason": grant.reason,
         "revoked_at": grant.revoked_at,
         "revoked_by_user_id": grant.revoked_by_user_id,
+        # E6 (owner 26-11): cùng tên trường với quyền Thư ký (``review_secretary_service._grant_view``).
+        "revoke_reason": grant.revoke_reason,
         "is_active": is_active,
+        "grantee_full_name": actor_name(names, grant.grantee_user_id),
+        "granted_by_full_name": actor_name(names, grant.granted_by_user_id),
+        "revoked_by_full_name": actor_name(names, grant.revoked_by_user_id),
+        "unit_name": unit_name,
     }
+
+
+async def _grant_views(
+    db: AsyncSession, rows: Sequence[Any], *, is_active_override: Optional[bool] = None
+) -> List[Dict[str, Any]]:
+    """Phản hồi cho các dòng ``(quyền, còn hiệu lực, tên đơn vị)`` — họ tên đọc MỘT câu cho mọi id của mọi dòng (không N+1)."""
+    from app.repositories import admission_review_repository as review_repo
+
+    ids = [i for g, _a, _u in rows for i in (g.grantee_user_id, g.granted_by_user_id, g.revoked_by_user_id)]
+    names = await review_repo.read_user_full_names(db, ids)
+    return [
+        _grant_view(g, a if is_active_override is None else is_active_override, unit_name=u, names=names)
+        for g, a, u in rows
+    ]
+
+
+async def _one_grant_view(db: AsyncSession, grant: models.DocumentCrossReviewGrant, is_active: bool) -> Dict[str, Any]:
+    """Phản hồi cấp / thu hồi: CÙNG khuôn đọc với danh sách (tên đơn vị cùng câu với dòng quyền)."""
+    row = await repo.grant_row(db, grant.id)
+    unit_name = row[2] if row is not None else None
+    return (await _grant_views(db, [(grant, is_active, unit_name)]))[0]
 
 
 #: MỘT nguồn "quyền cho phép đúng thao tác" — ``document_bulk_verify_service.grant_allows`` (bản cũ ở đây là bản chép).
@@ -150,7 +190,7 @@ async def create_grant(
         user_agent=meta.user_agent or None,  # cột tự cắt theo độ dài (TruncatedString, PR-D F12)
     )
     log.info("cross_review_granted", grant_id=grant.id, grantee_user_id=grant.grantee_user_id, unit_id=grant.unit_id)
-    return _grant_view(grant, True)
+    return await _one_grant_view(db, grant, True)
 
 
 async def _write_revocations(
@@ -162,14 +202,21 @@ async def _write_revocations(
     meta: RequestMeta,
 ) -> None:
     """MỘT khuôn ghi thu hồi (Admin thu hồi tay + Q4 tự thu hồi): ``revoked_at`` = đồng hồ CSDL, ``revoked_by_user_id`` =
-    Admin thao tác, mỗi quyền MỘT dòng ``entity_audit_log`` ``revoked`` kèm ``reason`` — cùng giao dịch người gọi, không
-    commit. Dòng quyền phải ĐÃ khoá ``FOR UPDATE``. Lỗi ghi nhật ký ném ra ⇒ người gọi không commit ⇒ rollback cả thu hồi."""
+    Admin thao tác, ``revoke_reason`` (E6, owner 26-11 — như quyền Thư ký), mỗi quyền MỘT dòng ``entity_audit_log``
+    ``revoked`` kèm ``reason`` — cùng giao dịch người gọi, không commit. Dòng quyền phải ĐÃ khoá ``FOR UPDATE``. Lỗi ghi
+    nhật ký ném ra ⇒ người gọi không commit ⇒ rollback cả thu hồi. MỌI đường thu hồi đi qua đây (thu hồi tay
+    :func:`revoke_grant`; tự thu hồi :func:`revoke_grants_on_account_change`) ⇒ không đường nào thu hồi mà thiếu lý do."""
     from app.services.audit_service import log_audit
 
+    reason = (reason or "").strip()
+    if not reason:
+        # Fail-closed: không có lý do thì không thu hồi "câm" (cột ``revoke_reason`` + nhật ký phải cùng một câu).
+        raise RuntimeError("document_cross_review_service._write_revocations: thiếu lý do thu hồi")
     now = await repo.db_clock(db)
     for grant in grants:
         grant.revoked_at = now
         grant.revoked_by_user_id = admin_id
+        grant.revoke_reason = reason
     await db.flush()
     for grant in grants:
         await log_audit(
@@ -201,7 +248,7 @@ async def revoke_grant(
         raise BulkBatchConflict("GRANT_ALREADY_REVOKED", "Quyền này đã bị thu hồi")
     await _write_revocations(db, [grant], admin_id=admin_id, reason=reason, meta=meta)
     log.info("cross_review_revoked", grant_id=grant.id)
-    return _grant_view(grant, False)
+    return await _one_grant_view(db, grant, False)
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -306,10 +353,9 @@ async def revoke_grants_on_account_change(
 async def list_grants(
     db: AsyncSession, *, active: Optional[bool], grantee_user_id: Optional[int], unit_id: Optional[int]
 ) -> List[Dict[str, Any]]:
-    return [
-        _grant_view(g, is_active)
-        for g, is_active in await repo.list_grants(db, active=active, grantee_user_id=grantee_user_id, unit_id=unit_id)
-    ]
+    return await _grant_views(
+        db, await repo.list_grants(db, active=active, grantee_user_id=grantee_user_id, unit_id=unit_id)
+    )
 
 
 # ---------------------------------------------------------------------------------------------------------------------

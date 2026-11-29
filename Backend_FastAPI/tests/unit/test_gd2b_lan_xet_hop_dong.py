@@ -139,12 +139,12 @@ def test_hd1_ghim_ten_truong_phan_hoi():
         },
         s.RunSummaryOut: {
             "id", "kind", "status", "rule_version", "requested_by_user_id", "requested_by_full_name", "requested_at",
-            "finished_at", "duration_ms", "tab_counts", "config_changed_since_run",
+            "finished_at", "duration_ms", "tab_counts", "config_changed_since_run", "rule_outdated",
         },
         s.RunOut: {
             "id", "session_id", "kind", "status", "rule_version", "requested_by_user_id", "requested_by_full_name",
             "requested_at", "started_at", "finished_at", "duration_ms", "error_code", "inputs", "summary", "quota_view",
-            "config_changed_since_run",
+            "config_changed_since_run", "rule_outdated",
         },
         s.RunInputsOut: {"academic_year", "session_version", "floors", "quota_table", "fee_gate_mode", "snapshot_at"},
         s.RunSummaryCountsOut: {"rows_total", "pool_total", "tab_counts", "reason_counts", "flag_counts", "warnings"},
@@ -416,3 +416,83 @@ async def test_hd4_e9_order_by_ket_thuc_bang_profile_id_tang():
         "admission_review_row.considered_major_code ASC NULLS LAST",
         "admission_review_row.considered_offering_academic_info_id ASC NULLS LAST",
     ], thu_tu
+
+
+# ═══════════════════════ R2 nhóm 1 (owner 26-11) — danh mục câu lý do của máy chủ ═══════════════════════
+#: Câu owner duyệt (bảng câu chữ 26-11, nhóm 1, mục 1.1–1.7 + 1.9) — gõ TAY, không lấy từ mã.
+_CAU_DUYET_NHOM_1 = {
+    "thieu_khu_vuc": "Hồ sơ chưa có khu vực ưu tiên đã phân giải",
+    "thieu_ma_ho_so": "Hồ sơ chưa có số CCCD — mã hồ sơ in trên văn bản sẽ trống; bổ sung CCCD rồi kiểm lại",
+    "thieu_hoc_phi_hk1": "Chưa có khoản học phí học kỳ 1 — không có mã ngành để in",
+    "nhieu_nv_khong_co_nv": "Hồ sơ nhiều nguyện vọng không có nguyện vọng nào",
+    "khu_vuc_doi_sau_anh_chup": (
+        "Khu vực tính lại từ dữ liệu hiện tại của hồ sơ khác khu vực sẽ in (ảnh chụp lúc nộp / chấm) — dữ liệu khu vực đã "
+        "đổi sau lần chụp"
+    ),
+    "mot_nv_khong_xac_dinh_to_hop": "Hồ sơ một nguyện vọng: hồ sơ chưa ghi tổ hợp đã chọn",
+    "mot_nv_khong_co_dong_nguyen_vong": (
+        "Hồ sơ một nguyện vọng (kiểu cũ) không có dòng ở bảng nguyện vọng — văn bản chưa in được điểm từ bảng điểm hồ sơ "
+        "(chưa hỗ trợ)"
+    ),
+    "MISSING_GPA_OVERALL": "Chưa có điểm trung bình chung",
+}
+DUONG_DANH_MUC_LY_DO = "/api/admission-config/review-reasons"
+
+
+def test_r2_danh_muc_ly_do_dung_cau_owner_duyet_nguyen_van():
+    from app.services import admission_review_service as review_service
+
+    danh_muc = review_service.reason_catalog()
+    for ma, cau in _CAU_DUYET_NHOM_1.items():
+        assert danh_muc[ma] == cau, ma
+
+
+def test_r2_danh_muc_ly_do_mot_nguon_block_reasons_chi_viet_hoa_chu_dau():
+    """MỌI mã của ``BLOCK_REASONS`` có mặt (mục 1.8 — duyệt cả bảng), câu = câu máy chủ chỉ viết hoa chữ đầu; thêm đúng một mã
+    dự phòng ``MISSING_GPA_OVERALL``."""
+    from app.services import admission_review_service as review_service
+    from app.services.council_set_gate_service import BLOCK_REASONS
+
+    danh_muc = review_service.reason_catalog()
+    assert set(danh_muc) == set(BLOCK_REASONS) | {"MISSING_GPA_OVERALL"}
+    for ma, goc in BLOCK_REASONS.items():
+        assert danh_muc[ma] == goc[:1].upper() + goc[1:], ma
+        assert danh_muc[ma][:1].isupper(), ma
+
+
+def test_r2_route_danh_muc_ly_do_cung_cong_doc_lan_xet():
+    """Route ``GET /api/admission-config/review-reasons``: Casbin + lớp phụ chỉ-Admin + giới hạn tần suất (cùng cổng route ĐỌC lần
+    xét); nằm NGOÀI tiền tố lần xét nên sổ 9 + E10 route của HĐ1 không đổi."""
+    from app.core import deps
+    from app.main import fastapi_app
+
+    r = [x for x in fastapi_app.routes if isinstance(x, APIRoute) and x.path == DUONG_DANH_MUC_LY_DO and "GET" in x.methods]
+    assert len(r) == 1
+    goi = _goi_trong_cay(r[0].dependant)
+    assert deps.check_permission in goi and deps.require_review_admin in goi
+    assert hasattr(r[0].endpoint, "__wrapped__")
+    assert not DUONG_DANH_MUC_LY_DO.startswith(P)
+
+
+# ═══════════════════ R20 (Codex S1) — cờ ``rule_outdated`` trên bản xem lượt chạy ═══════════════════
+def _luot_gia(luat):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        id=1, session_id=2, kind="evaluate", status="done", rule_version=luat, requested_by_user_id=3, requested_at=None,
+        started_at=None, finished_at=None, duration_ms=None, error_code=None, summary=None, quota_view=None,
+        inputs={"session_version": 1, "quota_table": {"status": "locked", "version": 1, "quota_fingerprint": "x"}},
+    )
+
+
+@pytest.mark.parametrize("luat, cu", [("gd2b-1", True), ("__HIEN_HANH__", False)], ids=["luat_cu", "luat_hien_hanh"])
+def test_r20_ban_xem_luot_chay_co_co_rule_outdated(luat, cu):
+    """``RunSummaryOut`` / ``RunOut`` mang ``rule_outdated`` = lượt tính theo bộ luật khác ``RULE_VERSION`` hiện hành (giao diện
+    báo "chạy kiểm hồ sơ lại")."""
+    from app.services import admission_review_rules as rules
+    from app.services import admission_review_service as review_service
+
+    luot = _luot_gia(rules.RULE_VERSION if luat == "__HIEN_HANH__" else luat)
+    bang = {"status": "locked", "version": 1, "quota_fingerprint": "x"}
+    for ham in (review_service.run_summary_out, review_service.run_out):
+        assert ham(luot, session_version=1, quota_table=bang, names={})["rule_outdated"] is cu, ham.__name__

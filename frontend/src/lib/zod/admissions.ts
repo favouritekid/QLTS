@@ -1734,12 +1734,22 @@ export type BulkAssignRequest = z.infer<typeof bulkAssignRequestSchema>
  * Bulk Action Response Schema
  * Used for bulk approve/reject/assign responses
  */
+/** Một hồ sơ lỗi của lô (máy chủ `BulkFailedItem`, E4): `reason` = ĐÚNG câu ở `errors[profile_id]`. */
+export const bulkFailedItemSchema = z.object({
+  profile_id: z.number().int(),
+  reason: z.string(),
+})
+
+export type BulkFailedItem = z.infer<typeof bulkFailedItemSchema>
+
 export const bulkActionResponseSchema = z.object({
   success_count: z.number().int(),
   failed_count: z.number().int(),
   failed_ids: z.array(z.number().int()),
   errors: z.record(z.string(), z.string()).optional().nullable(),
   message: z.string(),
+  /** E4 (máy chủ 490e18bb): hồ sơ lỗi theo thứ tự xử lý. Tuỳ chọn — máy chủ cũ chưa có trường này. */
+  failed_items: z.array(bulkFailedItemSchema).optional(),
 })
 
 export type BulkActionResponse = z.infer<typeof bulkActionResponseSchema>

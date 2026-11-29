@@ -1,5 +1,5 @@
 {
-  "detail": "Request validation failed",
+  "detail": "Dữ liệu gửi lên chưa hợp lệ.",
   "error_code": "VALIDATION_ERROR",
   "errors": [
     {

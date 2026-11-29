@@ -5,6 +5,7 @@
  */
 
 import { api } from '@/lib/api/client'
+import { bulkActionResponseSchema } from '@/lib/zod/admissions'
 import type {
   AdmissionProfileCreate,
   AdmissionProfileResponse,
@@ -494,7 +495,7 @@ export async function bulkApproveAdmissions(
     '/api/admissions/bulk/approve',
     data
   )
-  return response.data
+  return bulkActionResponseSchema.parse(response.data)
 }
 
 /**
@@ -510,7 +511,7 @@ export async function bulkRejectAdmissions(
     '/api/admissions/bulk/reject',
     data
   )
-  return response.data
+  return bulkActionResponseSchema.parse(response.data)
 }
 
 /**
@@ -526,7 +527,7 @@ export async function bulkAssignAdmissions(
     '/api/admissions/bulk/assign',
     data
   )
-  return response.data
+  return bulkActionResponseSchema.parse(response.data)
 }
 
 /**

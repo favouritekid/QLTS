@@ -209,3 +209,30 @@ describe("deriveRateWarnings — C8 chưa có mức (BE quyết định, FE di�
     expect(deriveRateWarnings(profile, HAPPY_PREVIEW)).toEqual([])
   })
 })
+
+describe("E3 / bug P8 — băng đầu thẻ theo kết luận ấn định tay của máy chủ", () => {
+  const draft = (snapshot: Record<string, unknown>) => ({
+    status: "draft" as const,
+    cultural_education_level: "graduated_thpt",
+    priority_resolution_snapshot: snapshot,
+  })
+
+  it("máy chủ công nhận ấn định ⇒ 'override' kể cả khi ảnh chụp chưa có dấu", () => {
+    const p: PreviewPriorityKvResponse = {
+      ...HAPPY_PREVIEW,
+      rule_applied: "manual_override",
+      manual_override: { kv_resolved: "KV1", by_user_id: 1, reason: "x", audit_id: 2 },
+      manual_override_refused_reason: null,
+    }
+    expect(deriveBannerState(draft({}), p)).toBe("override")
+  })
+
+  it("máy chủ từ chối ấn định ⇒ 'ambiguous' dù ảnh chụp còn manual_override_reason", () => {
+    const p: PreviewPriorityKvResponse = {
+      ...AMBIGUOUS_PREVIEW,
+      manual_override: null,
+      manual_override_refused_reason: "no_audit_row",
+    }
+    expect(deriveBannerState(draft({ manual_override_reason: "cũ" }), p)).toBe("ambiguous")
+  })
+})

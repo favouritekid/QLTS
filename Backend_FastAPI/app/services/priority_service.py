@@ -2088,6 +2088,66 @@ def decide_manual_override_provenance(
     return True, None, evidence
 
 
+async def resolve_kv_honouring_manual_override(
+    profile: "AdmissionProfile",
+    db: "AsyncSession",
+    *,
+    target_level: Optional[str] = None,
+    admission_type: Optional[str] = None,
+    log_context: Optional[dict[str, Any]] = None,
+) -> tuple[Optional[str], dict[str, Any], dict[str, Any], Optional[str]]:
+    """KV của hồ sơ KỂ CẢ ấn định tay — MỘT nguồn cho :func:`freeze_priority_snapshot` (T1 / T6) và cho xem trước
+    ``POST /api/v2/admissions/{id}/preview-priority-kv`` (E3, bug P8 26-11: trước đây xem trước chỉ gọi
+    :func:`resolve_kv_for_profile`, nhánh MANUAL trả ``None`` ⇒ thẻ "Chưa có KV +0,00đ" trong khi đầu trang hiện KV2-NT).
+
+    Nhánh MANUAL: engine CỐ Ý trả ``None``; KV đã duyệt chỉ được giữ khi :func:`verify_manual_override_provenance` chứng
+    minh được xuất xứ (fail-closed — xem khối chú thích phía trên nó). Trả ``(kv, meta, evidence, refused_reason)``:
+
+    * công nhận ⇒ ``kv`` = KV đã ấn định, ``meta`` giữ ``rule_applied='manual_override'``, bỏ ``reason`` /
+      ``requires_manual_override=False``; ``evidence`` = dấu vết (``manual_override_*``, ``manual_override_audit_id``…);
+    * không công nhận ⇒ ``kv=None``, ``rule_applied='manual_override_unverified'``,
+      ``reason='manual_override_unverified:<mã>'``, ``requires_manual_override=True``; ``refused_reason`` = mã;
+    * không phải nhánh MANUAL ⇒ đúng kết quả của :func:`resolve_kv_for_profile`, ``evidence={}``, ``refused_reason=None``.
+    """
+    kv_resolved, meta = await resolve_kv_for_profile(
+        profile,
+        db,
+        target_level=target_level,
+        admission_type=admission_type,
+    )
+    if meta.get("rule_applied") != "manual_override":
+        return kv_resolved, meta, {}, None
+
+    ctx = dict(log_context or {})
+    ok, refuse_reason, evidence = await verify_manual_override_provenance(db, profile)
+    meta = dict(meta)
+    if ok:
+        meta.pop("reason", None)
+        meta["requires_manual_override"] = False
+        log.info(
+            "kv_manual_override_preserved_through_freeze",
+            profile_id=getattr(profile, "id", None),
+            kv_resolved=evidence["kv_resolved"],
+            audit_id=evidence.get("manual_override_audit_id"),
+            override_by=evidence.get("manual_override_by"),
+            **ctx,
+        )
+        return evidence["kv_resolved"], meta, evidence, None
+
+    meta["rule_applied"] = _MANUAL_OVERRIDE_UNVERIFIED_RULE
+    meta["reason"] = f"manual_override_unverified:{refuse_reason}"
+    meta["requires_manual_override"] = True
+    snapshot = getattr(profile, "priority_resolution_snapshot", None)
+    log.warning(
+        "kv_manual_override_refused_unverified_provenance",
+        profile_id=getattr(profile, "id", None),
+        refuse_reason=refuse_reason,
+        claimed_kv=snapshot.get("kv_resolved") if isinstance(snapshot, dict) else None,
+        **ctx,
+    )
+    return None, meta, {}, refuse_reason
+
+
 async def freeze_priority_snapshot(
     profile: "AdmissionProfile",
     db: "AsyncSession",
@@ -2134,56 +2194,23 @@ async def freeze_priority_snapshot(
 
     Returns the snapshot dict (also written to profile column).
     """
-    kv_resolved, meta = await resolve_kv_for_profile(
-        profile,
-        db,
-        target_level=target_level,
-        admission_type=admission_type,
-    )
-    rule_applied = meta.get("rule_applied")
-
     # --- B1: nhánh MANUAL — engine CỐ Ý trả None, caller phải giữ lại KV đã
     # được duyệt. Chỉ giữ khi CHỨNG MINH được xuất xứ bằng hàng
     # ``priority_audit_log`` (xem khối chú thích trên
     # ``verify_manual_override_provenance``). Không chứng minh được thì đi ra
     # bằng ``manual_override_unverified`` — NGOÀI ``_KV_SUCCESS_RULE_APPLIED``
-    # nên cổng submit chặn mà không phải nới guard.
-    override_evidence: dict[str, Any] = {}
-    override_refused_reason: Optional[str] = None
-    if rule_applied == "manual_override":
-        ok, refuse_reason, override_evidence = (
-            await verify_manual_override_provenance(db, profile)
+    # nên cổng submit chặn mà không phải nới guard. E3: luật ở MỘT nơi
+    # (``resolve_kv_honouring_manual_override``), dùng chung với xem trước.
+    kv_resolved, meta, override_evidence, override_refused_reason = (
+        await resolve_kv_honouring_manual_override(
+            profile,
+            db,
+            target_level=target_level,
+            admission_type=admission_type,
+            log_context={"frozen_at_status": frozen_at_status},
         )
-        if ok:
-            kv_resolved = override_evidence["kv_resolved"]
-            log.info(
-                "kv_manual_override_preserved_through_freeze",
-                profile_id=getattr(profile, "id", None),
-                kv_resolved=kv_resolved,
-                frozen_at_status=frozen_at_status,
-                audit_id=override_evidence.get("manual_override_audit_id"),
-                override_by=override_evidence.get("manual_override_by"),
-            )
-        else:
-            override_refused_reason = refuse_reason
-            override_evidence = {}
-            rule_applied = _MANUAL_OVERRIDE_UNVERIFIED_RULE
-            kv_resolved = None
-            log.warning(
-                "kv_manual_override_refused_unverified_provenance",
-                profile_id=getattr(profile, "id", None),
-                frozen_at_status=frozen_at_status,
-                refuse_reason=refuse_reason,
-                claimed_kv=(
-                    (getattr(profile, "priority_resolution_snapshot", None) or {}).get(
-                        "kv_resolved"
-                    )
-                    if isinstance(
-                        getattr(profile, "priority_resolution_snapshot", None), dict
-                    )
-                    else None
-                ),
-            )
+    )
+    rule_applied = meta.get("rule_applied")
 
     snapshot: dict[str, Any] = {
         "kv_resolved": kv_resolved,

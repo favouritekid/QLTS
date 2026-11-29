@@ -28,6 +28,9 @@ SelectionKind = Literal[
 ]
 
 
+StaleReason = Literal["row_changed", "rule_outdated"]
+
+
 class SelectionPut(BaseModel):
     kind: SelectionKind
     based_on_row_hash: str = Field(..., pattern=r"^[0-9a-f]{64}$")
@@ -51,8 +54,11 @@ class SelectionView(BaseModel):
     decided_at: datetime
     note: Optional[str] = None
     supersedes_id: Optional[int] = None
-    #: Dòng hiện tại (lượt ``evaluate`` xong mới nhất) không còn hồ sơ này, hoặc mã băm đã lệch ⇒ lựa chọn đã CŨ.
+    #: Lựa chọn đã CŨ — ``True`` đúng khi ``stale_reasons`` không rỗng (giữ cho người gọi cũ; R32 / W3 mở rộng sang luật cũ).
     is_stale: bool
+    #: R40 / Y4 (owner 28-11): nguyên nhân, thứ tự cố định — ``row_changed`` (dòng hiện tại không còn hồ sơ / mã băm lệch),
+    #: ``rule_outdated`` (lượt mới nhất / lượt dựa vào tính theo luật cũ). Rỗng = không cũ. Giao diện hiện câu riêng cho từng lý do.
+    stale_reasons: List[StaleReason]
 
 
 class SelectionListOut(BaseModel):

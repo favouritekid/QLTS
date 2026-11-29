@@ -704,6 +704,50 @@ class AccessStateUnavailable(AuthStateUnavailable):
     """
 
 
+class RefreshRotationUnavailable(ServiceUnavailableError):
+    """``POST /auth/refresh`` failed AFTER the rotation started (Redis pipeline of STEP 7, or the DB commit of STEP 8) (HTTP 503).
+
+    R2 (owner 26-11, wording table group 6): replaces the English ``HTTPException(503, "Auth service unavailable")`` (whose
+    handler code was ``HTTP_503``). The user-facing sentence is the SAME approved sentence as ``AuthStateUnavailable``
+    (single source: the class attribute is reused, not copied).
+
+    Deliberately NOT ``RefreshStateUnavailable`` / ``AUTH_STATE_UNAVAILABLE``: the frontend auto-retries that code because it
+    proves the token was never rotated (``frontend/src/lib/api/refresh-coordination/safe-retry.ts``); here the rotation may
+    have been applied partially, so the client must treat the 503 as ``ambiguous``. ``error_code`` is the inherited
+    ``SERVICE_UNAVAILABLE`` (shown by the frontend as a user-facing 503, never in the safe-retry list). No ``Retry-After``:
+    nothing says retrying the same token is safe. ``test_auth_security_hardening.py`` locks the code split.
+    """
+
+    detail = AuthStateUnavailable.detail
+
+
+class RedisStateUnavailable(ServiceUnavailableError):
+    """A request needed Redis and Redis did not answer, and no narrower contract caught it (HTTP 503) — E2, owner 26-11.
+
+    Built ONLY by the global handler (``app/middleware/exception_handlers.py``) for a Redis outage signal
+    (``redis`` ``ConnectionError`` / ``TimeoutError``, an OPEN ``redis_breaker``, ``RedisUnavailableError``) that
+    escaped every caller. Before, such an exception reached the catch-all ``Exception`` handler, which Starlette
+    runs OUTSIDE every middleware ⇒ a 500 with NO CORS header (the browser then reports "CORS
+    MissingAllowOriginHeader" instead of the error). A class handler runs inside ``ExceptionMiddleware`` ⇒ the
+    response passes back through ``CORSMiddleware``.
+
+    The request is REFUSED (fail-closed), never let through. It is NOT ``AuthStateUnavailable``: the frontend retries
+    that code as "nothing was written" (``/auth/refresh``), which nothing proves here. Callers that own a contract
+    keep raising their own class (``AccessStateUnavailable``, ``RefreshStateUnavailable``, …).
+
+    ``error_code`` is deliberately the INHERITED ``SERVICE_UNAVAILABLE``: the frontend already shows the ``detail`` of
+    that code (``USER_FACING_UNAVAILABLE_ERROR_CODES``) and nothing in the client branches on "Redis" specifically.
+    Operators tell it apart by the log line (exception class name) of ``redis_outage_exception_handler``.
+    """
+
+    detail = "Hệ thống đang tạm gián đoạn. Vui lòng thử lại sau ít phút."
+    retry_after_seconds: int = 60
+
+    @property
+    def headers(self) -> Dict[str, str]:
+        return {"Retry-After": str(self.retry_after_seconds)}
+
+
 # ============================================================================
 # SERVICE LAYER EXCEPTIONS (500)
 # ============================================================================

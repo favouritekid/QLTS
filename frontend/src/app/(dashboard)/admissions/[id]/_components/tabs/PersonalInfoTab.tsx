@@ -5,6 +5,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input"
 
 import { FormField, FormItem, FormLabel, FormControl, FormMessage } from "@/components/ui/form"
+import { ADMISSION_PROFILE_FIELD_LABELS } from "@/lib/admission/profile-field-labels"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Combobox } from "@/components/ui/combobox"
 
@@ -107,7 +108,7 @@ export function PersonalInfoTab({ profile, form, isEditable }: PersonalInfoTabPr
             name="full_name"
             render={({ field }) => (
               <FormItem className="col-span-2 md:col-span-1">
-                <FormLabel>Họ và tên</FormLabel>
+                <FormLabel>{ADMISSION_PROFILE_FIELD_LABELS.full_name}</FormLabel>
                 <FormControl>
                   <Input {...field} value={field.value || ""} disabled={!isEditable} placeholder="Nhập họ và tên" autoComplete="name" />
                 </FormControl>
@@ -122,7 +123,7 @@ export function PersonalInfoTab({ profile, form, isEditable }: PersonalInfoTabPr
             name="gender"
             render={({ field }) => (
               <FormItem>
-                <FormLabel>Giới tính</FormLabel>
+                <FormLabel>{ADMISSION_PROFILE_FIELD_LABELS.gender}</FormLabel>
                 <Select onValueChange={field.onChange} value={field.value || ""} disabled={!isEditable}>
                   <FormControl>
                     <SelectTrigger>
@@ -146,7 +147,7 @@ export function PersonalInfoTab({ profile, form, isEditable }: PersonalInfoTabPr
             name="dob" // Zod handles date coercion
             render={({ field }) => (
               <FormItem>
-                <FormLabel>Ngày sinh</FormLabel>
+                <FormLabel>{ADMISSION_PROFILE_FIELD_LABELS.dob}</FormLabel>
                 <FormControl>
                   <Input 
                     type="date" 
@@ -167,7 +168,7 @@ export function PersonalInfoTab({ profile, form, isEditable }: PersonalInfoTabPr
             name="citizen_id"
             render={({ field }) => (
               <FormItem>
-                <FormLabel>CCCD/CMND</FormLabel>
+                <FormLabel>{ADMISSION_PROFILE_FIELD_LABELS.citizen_id}</FormLabel>
                 <FormControl>
                   <Input {...field} value={field.value || ""} maxLength={12} disabled={!isEditable} placeholder="VD: 001234567890" inputMode="numeric" pattern="[0-9]*" autoComplete="off" spellCheck={false} />
                 </FormControl>
@@ -182,7 +183,7 @@ export function PersonalInfoTab({ profile, form, isEditable }: PersonalInfoTabPr
             name="social_insurance_number"
             render={({ field }) => (
               <FormItem>
-                <FormLabel>Số BHXH (nếu có)</FormLabel>
+                <FormLabel>{ADMISSION_PROFILE_FIELD_LABELS.social_insurance_number}</FormLabel>
                 <FormControl>
                   <Input {...field} value={field.value || ""} disabled={!isEditable} placeholder="VD: 0112345678" autoComplete="off" spellCheck={false} />
                 </FormControl>
@@ -197,7 +198,7 @@ export function PersonalInfoTab({ profile, form, isEditable }: PersonalInfoTabPr
             name="place_of_birth"
             render={({ field }) => (
               <FormItem>
-                <FormLabel>Nơi sinh</FormLabel>
+                <FormLabel>{ADMISSION_PROFILE_FIELD_LABELS.place_of_birth}</FormLabel>
                 <FormControl>
                   <Combobox
                     value={field.value || ""}
@@ -220,7 +221,7 @@ export function PersonalInfoTab({ profile, form, isEditable }: PersonalInfoTabPr
             name="native_place"
             render={({ field }) => (
               <FormItem>
-                <FormLabel>Quê quán</FormLabel>
+                <FormLabel>{ADMISSION_PROFILE_FIELD_LABELS.native_place}</FormLabel>
                 <FormControl>
                   <Combobox
                     value={field.value || ""}
@@ -250,7 +251,7 @@ export function PersonalInfoTab({ profile, form, isEditable }: PersonalInfoTabPr
               name="phone"
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>Số điện thoại</FormLabel>
+                  <FormLabel>{ADMISSION_PROFILE_FIELD_LABELS.phone}</FormLabel>
                   <FormControl>
                     <Input {...field} value={field.value || ""} disabled={!isEditable} placeholder="VD: 0901234567" type="tel" inputMode="tel" autoComplete="tel" spellCheck={false} />
                   </FormControl>
@@ -263,7 +264,7 @@ export function PersonalInfoTab({ profile, form, isEditable }: PersonalInfoTabPr
               name="email"
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>Email</FormLabel>
+                  <FormLabel>{ADMISSION_PROFILE_FIELD_LABELS.email}</FormLabel>
                   <FormControl>
                     <Input {...field} value={field.value || ""} disabled={!isEditable} placeholder="VD: nguyen.van.a@example.com" type="email" inputMode="email" autoComplete="email" spellCheck={false} />
                   </FormControl>
@@ -417,7 +418,7 @@ export function PersonalInfoTab({ profile, form, isEditable }: PersonalInfoTabPr
             name="nationality"
             render={({ field }) => (
               <FormItem>
-                <FormLabel>Quốc tịch</FormLabel>
+                <FormLabel>{ADMISSION_PROFILE_FIELD_LABELS.nationality}</FormLabel>
                 <FormControl>
                   <Combobox
                     value={field.value || ""}
@@ -440,7 +441,7 @@ export function PersonalInfoTab({ profile, form, isEditable }: PersonalInfoTabPr
             name="ethnicity"
             render={({ field }) => (
               <FormItem>
-                <FormLabel>Dân tộc</FormLabel>
+                <FormLabel>{ADMISSION_PROFILE_FIELD_LABELS.ethnicity}</FormLabel>
                 <FormControl>
                   <Combobox
                     value={field.value || ""}
@@ -463,7 +464,7 @@ export function PersonalInfoTab({ profile, form, isEditable }: PersonalInfoTabPr
             name="religion"
             render={({ field }) => (
               <FormItem>
-                <FormLabel>Tôn giáo</FormLabel>
+                <FormLabel>{ADMISSION_PROFILE_FIELD_LABELS.religion}</FormLabel>
                 <FormControl>
                   <Combobox
                     value={field.value || ""}
@@ -486,7 +487,7 @@ export function PersonalInfoTab({ profile, form, isEditable }: PersonalInfoTabPr
             name="disability_type"
             render={({ field }) => (
               <FormItem>
-                <FormLabel>Loại khuyết tật (nếu có)</FormLabel>
+                <FormLabel>{ADMISSION_PROFILE_FIELD_LABELS.disability_type}</FormLabel>
                 <FormControl>
                   <Combobox
                     value={field.value || ""}
@@ -516,7 +517,7 @@ export function PersonalInfoTab({ profile, form, isEditable }: PersonalInfoTabPr
             name="union_entry_date"
             render={({ field }) => (
               <FormItem>
-                <FormLabel>Ngày vào Đoàn</FormLabel>
+                <FormLabel>{ADMISSION_PROFILE_FIELD_LABELS.union_entry_date}</FormLabel>
                 <FormControl>
                   <Input 
                     type="date" 
@@ -535,7 +536,7 @@ export function PersonalInfoTab({ profile, form, isEditable }: PersonalInfoTabPr
             name="party_entry_date"
             render={({ field }) => (
               <FormItem>
-                <FormLabel>Ngày vào Đảng (Dự bị)</FormLabel>
+                <FormLabel>{ADMISSION_PROFILE_FIELD_LABELS.party_entry_date}</FormLabel>
                 <FormControl>
                   <Input 
                     type="date" 
@@ -554,7 +555,7 @@ export function PersonalInfoTab({ profile, form, isEditable }: PersonalInfoTabPr
             name="party_official_entry_date"
             render={({ field }) => (
               <FormItem>
-                <FormLabel>Ngày vào Đảng (Chính thức)</FormLabel>
+                <FormLabel>{ADMISSION_PROFILE_FIELD_LABELS.party_official_entry_date}</FormLabel>
                 <FormControl>
                   <Input 
                     type="date" 

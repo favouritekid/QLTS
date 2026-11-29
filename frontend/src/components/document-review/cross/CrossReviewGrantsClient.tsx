@@ -28,8 +28,40 @@ import {
   useCrossReviewGrants,
   useRevokeCrossReviewGrant,
 } from "@/hooks/document-review/useCrossReview"
+import { useAdminUsersList } from "@/hooks/useAdminUsers"
+import { useOrganizationUnits } from "@/hooks/useOrganization"
 import { describeGrantError, formatDateTimeVN } from "@/lib/document-review/messages"
+import { useDebouncedValue } from "@/lib/hooks/use-debounced-value"
+import { userRef } from "@/lib/review-sessions/messages"
+import { unitRef } from "@/lib/review-sessions/row-labels"
 import type { CrossReviewGrant } from "@/lib/zod/document-review"
+
+const SELECT_CLASS = "h-10 w-full rounded-md border border-input bg-background px-2 text-sm md:h-9"
+
+/**
+ * Q7 (owner 26-11): chọn cán bộ / đơn vị THEO TÊN thay vì gõ mã. Danh sách lấy từ API có sẵn của màn quản trị
+ * (`GET /api/admin/users` — tìm theo tên, chỉ tài khoản đang hoạt động; `GET /api/organization-units`). Máy chủ vẫn là chốt
+ * (người được cấp / đơn vị sai ⇒ 422 / 403 như cũ). Câu chữ: owner duyệt 26-11 (R12, nguyên văn cả 10 câu).
+ */
+export const GRANT_PICKER_TEXT = {
+  granteeLabel: "Cán bộ được cấp",
+  granteeSearchLabel: "Tìm cán bộ theo tên hoặc tên đăng nhập",
+  granteePlaceholder: "Chọn cán bộ",
+  granteeEmpty: "Không tìm thấy cán bộ nào",
+  unitLabel: "Đơn vị được duyệt chéo",
+  unitPlaceholder: "Chọn đơn vị",
+  loading: "Đang tải…",
+  /** Lỗi tải danh sách chọn (không in câu kỹ thuật). */
+  listError: "Không tải được danh sách — tải lại trang rồi thử lại.",
+  /** Dòng lý do thu hồi trong danh sách quyền. */
+  revokeReasonPrefix: "lý do thu hồi:",
+} as const
+
+/** "Họ tên (tên đăng nhập)"; thiếu họ tên ⇒ tên đăng nhập (câu thứ 10 của R12, owner duyệt 26-11). */
+export function granteeOptionLabel(u: { full_name?: string | null; username: string }): string {
+  const name = u.full_name?.trim()
+  return name ? `${name} (${u.username})` : u.username
+}
 
 /** `datetime-local` (giờ Việt Nam, không DST) ⇒ ISO có độ lệch +07:00. Trả `null` khi trống / sai dạng. */
 export function vnLocalToIso(value: string): string | null {
@@ -45,6 +77,7 @@ function positiveInt(v: string): number | null {
 function CreateGrantForm() {
   const baseId = useId()
   const [grantee, setGrantee] = useState("")
+  const [granteeSearch, setGranteeSearch] = useState("")
   const [unit, setUnit] = useState("")
   const [allowVerify, setAllowVerify] = useState(true)
   const [allowReject, setAllowReject] = useState(false)
@@ -52,6 +85,16 @@ function CreateGrantForm() {
   const [reason, setReason] = useState("")
   const [error, setError] = useState<string | null>(null)
   const create = useCreateCrossReviewGrant()
+  const debouncedSearch = useDebouncedValue(granteeSearch.trim(), 300)
+  const users = useAdminUsersList({
+    page: 1,
+    page_size: 50,
+    status: "active",
+    search: debouncedSearch || undefined,
+  })
+  const units = useOrganizationUnits()
+  const userOptions = users.data?.users ?? []
+  const unitOptions = units.data ?? []
 
   const granteeId = positiveInt(grantee)
   const unitId = positiveInt(unit)
@@ -91,12 +134,53 @@ function CreateGrantForm() {
       <h2 className="text-lg font-semibold">Cấp quyền mới</h2>
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="space-y-1">
-          <Label htmlFor={`${baseId}-nguoi`}>Mã người dùng của cán bộ được cấp</Label>
-          <Input id={`${baseId}-nguoi`} inputMode="numeric" value={grantee} onChange={(e) => setGrantee(e.target.value)} />
+          <Label htmlFor={`${baseId}-tim-nguoi`}>{GRANT_PICKER_TEXT.granteeSearchLabel}</Label>
+          <Input
+            id={`${baseId}-tim-nguoi`}
+            value={granteeSearch}
+            onChange={(e) => setGranteeSearch(e.target.value)}
+            autoComplete="off"
+          />
+          <Label htmlFor={`${baseId}-nguoi`}>{GRANT_PICKER_TEXT.granteeLabel}</Label>
+          <select
+            id={`${baseId}-nguoi`}
+            className={SELECT_CLASS}
+            value={grantee}
+            onChange={(e) => setGrantee(e.target.value)}
+            data-testid="chon-nguoi-duoc-cap"
+          >
+            <option value="">
+              {users.isLoading
+                ? GRANT_PICKER_TEXT.loading
+                : userOptions.length === 0
+                  ? GRANT_PICKER_TEXT.granteeEmpty
+                  : GRANT_PICKER_TEXT.granteePlaceholder}
+            </option>
+            {userOptions.map((u) => (
+              <option key={u.id} value={String(u.id)}>
+                {granteeOptionLabel(u)}
+              </option>
+            ))}
+          </select>
+          {users.isError && <p className="text-xs text-destructive">{GRANT_PICKER_TEXT.listError}</p>}
         </div>
         <div className="space-y-1">
-          <Label htmlFor={`${baseId}-don-vi`}>Mã đơn vị được duyệt chéo</Label>
-          <Input id={`${baseId}-don-vi`} inputMode="numeric" value={unit} onChange={(e) => setUnit(e.target.value)} />
+          <Label htmlFor={`${baseId}-don-vi`}>{GRANT_PICKER_TEXT.unitLabel}</Label>
+          <select
+            id={`${baseId}-don-vi`}
+            className={SELECT_CLASS}
+            value={unit}
+            onChange={(e) => setUnit(e.target.value)}
+            data-testid="chon-don-vi-duyet-cheo"
+          >
+            <option value="">{units.isLoading ? GRANT_PICKER_TEXT.loading : GRANT_PICKER_TEXT.unitPlaceholder}</option>
+            {unitOptions.map((ou) => (
+              <option key={ou.id} value={String(ou.id)}>
+                {ou.name}
+              </option>
+            ))}
+          </select>
+          {units.isError && <p className="text-xs text-destructive">{GRANT_PICKER_TEXT.listError}</p>}
         </div>
         <div className="space-y-1">
           <Label htmlFor={`${baseId}-han`}>Hết hạn (giờ Việt Nam, tối đa 14 ngày)</Label>
@@ -243,8 +327,10 @@ export function CrossReviewGrantsClient() {
                 <div className="space-y-0.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-medium">Quyền #{g.id}</span>
-                    <span>
-                      Người dùng #{g.grantee_user_id} · đơn vị #{g.unit_id}
+                    {/* R14 (owner 26-11), khuôn S3/S7 — MỘT nguồn: họ tên máy chủ trả, trống ⇒ "Người dùng #id" (`userRef`);
+                        tên của CHÍNH đơn vị (ngừng hoạt động vẫn là tên, không nhãn), trống ⇒ "Đơn vị #id" (`unitRef`). */}
+                    <span data-testid={`quyen-cheo-ai-${g.id}`}>
+                      {userRef(g.grantee_user_id, g.grantee_full_name)} · {unitRef(g.unit_id, g.unit_name)}
                     </span>
                     {g.allow_verify && <Badge variant="outline">Duyệt</Badge>}
                     {g.allow_reject && <Badge variant="outline">Từ chối</Badge>}
@@ -259,6 +345,11 @@ export function CrossReviewGrantsClient() {
                   <div className="text-xs text-muted-foreground">
                     Cấp {formatDateTimeVN(g.granted_at)} · hết hạn {formatDateTimeVN(g.expires_at)}
                     {g.revoked_at ? ` · thu hồi ${formatDateTimeVN(g.revoked_at)}` : ""} · lý do: {g.reason}
+                    {g.revoke_reason ? (
+                      <span data-testid={`ly-do-thu-hoi-${g.id}`}>
+                        {` · ${GRANT_PICKER_TEXT.revokeReasonPrefix} ${g.revoke_reason}`}
+                      </span>
+                    ) : null}
                   </div>
                 </div>
                 {g.is_active && (

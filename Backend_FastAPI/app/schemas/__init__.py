@@ -184,6 +184,7 @@ from .admission import (
     # Q9 #07 Phase D — Live KV preview + Phase E wireframe UT catalog
     PreviewPriorityKvRequest,
     PreviewPriorityKvResponse,
+    PreviewManualOverride,
     PriorityObjectCatalogItem,
     # Q9 #07 Phase E.2 — Manual KV override
     OverridePriorityKvRequest,
@@ -201,6 +202,7 @@ from .admission import (
     BulkRejectRequest,
     BulkAssignRequest,
     BulkActionResponse,
+    BulkFailedItem,
     # Document upload
     DocumentUploadResponse,
     DocumentRejectRequest,

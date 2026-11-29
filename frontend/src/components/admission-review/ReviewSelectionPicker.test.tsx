@@ -12,6 +12,8 @@ import { API, renderWithClient } from "@/components/document-review/test-helpers
 import { server } from "@/test/mocks/server"
 import type { Selection, SelectionRowInput } from "@/lib/zod/review-selections"
 
+import { STALE_RULE_OUTDATED_BADGE, staleBadges } from "@/lib/review-selections/messages"
+
 import { ReviewSelectionPicker } from "./ReviewSelectionPicker"
 
 const SID = 7
@@ -48,6 +50,7 @@ const LUA_CHON: Selection = {
   note: null,
   supersedes_id: null,
   is_stale: false,
+  stale_reasons: [],
 }
 
 let than: unknown[] = []
@@ -136,16 +139,57 @@ describe("ReviewSelectionPicker", () => {
 
   it("lựa chọn hiện tại đã cũ ⇒ nhãn 'Đã cũ'", () => {
     renderWithClient(
-      <ReviewSelectionPicker sessionId={SID} row={DONG_DANG_NGUNG} current={{ ...LUA_CHON, is_stale: true }} />,
+      <ReviewSelectionPicker
+        sessionId={SID}
+        row={DONG_DANG_NGUNG}
+        current={{ ...LUA_CHON, is_stale: true, stale_reasons: ["row_changed"] }}
+      />,
     )
     expect(screen.getByTestId("lua-chon-hien-tai")).toHaveTextContent(
       "Đã cũ — kết quả của hồ sơ đã đổi sau lần chọn này",
     )
   })
 
+  // R40 / Y4 (owner 28-11): máy chủ báo lý do — mỗi lý do một nhãn riêng; chỉ luật cũ thì KHÔNG nói "kết quả của hồ sơ đã đổi".
+  const NHAN_DOI = "Đã cũ — kết quả của hồ sơ đã đổi sau lần chọn này"
+  const NHAN_LUAT_CU = "Đã cũ — lần chọn này dựa trên kết quả tính theo luật xét cũ"
+
+  it("y4: chỉ luật cũ ⇒ nhãn luật cũ, KHÔNG nhãn 'kết quả đã đổi'", () => {
+    renderWithClient(
+      <ReviewSelectionPicker
+        sessionId={SID}
+        row={DONG_DANG_NGUNG}
+        current={{ ...LUA_CHON, is_stale: true, stale_reasons: ["rule_outdated"] }}
+      />,
+    )
+    const o = screen.getByTestId("lua-chon-hien-tai")
+    expect(o).toHaveTextContent(NHAN_LUAT_CU)
+    expect(o).not.toHaveTextContent(NHAN_DOI)
+  })
+
+  it("y4: cả hai lý do ⇒ hai nhãn", () => {
+    renderWithClient(
+      <ReviewSelectionPicker
+        sessionId={SID}
+        row={DONG_DANG_NGUNG}
+        current={{ ...LUA_CHON, is_stale: true, stale_reasons: ["row_changed", "rule_outdated"] }}
+      />,
+    )
+    const o = screen.getByTestId("lua-chon-hien-tai")
+    expect(o).toHaveTextContent(NHAN_DOI)
+    expect(o).toHaveTextContent(NHAN_LUAT_CU)
+  })
+
+  it("y4: không cũ ⇒ không nhãn 'Đã cũ' nào", () => {
+    renderWithClient(<ReviewSelectionPicker sessionId={SID} row={DONG_DANG_NGUNG} current={LUA_CHON} />)
+    expect(screen.getByTestId("lua-chon-hien-tai")).not.toHaveTextContent("Đã cũ")
+  })
+
   it.each([
     ["selection_stale", "SELECTION_STALE", "Kết quả của hồ sơ này đã đổi sau khi bạn mở (có lượt kiểm hồ sơ mới) — tải lại rồi chọn lại."],
     ["selection_changed", "SELECTION_CHANGED", "Lựa chọn của hồ sơ này vừa được người khác đổi — tải lại rồi chọn lại."],
+    // R20 / R24 (owner duyệt nguyên văn 27-11).
+    ["selection_run_rule_outdated", "SELECTION_RUN_RULE_OUTDATED", "Kết quả của lần xét này được tính theo luật xét cũ — chạy kiểm hồ sơ lại rồi mới chọn."],
   ])("409 %s ⇒ câu báo theo reason_code", async (reasonCode, errorCode, cau) => {
     server.use(
       http.put(P, () =>
@@ -159,6 +203,23 @@ describe("ReviewSelectionPicker", () => {
     expect(await screen.findByTestId("loi-lua-chon")).toHaveTextContent(cau)
   })
 
+  it("R20 / R24: lượt theo luật cũ (ruleOutdated) ⇒ câu đã duyệt + KHOÁ ô chọn và nút ghi, không gửi gì", async () => {
+    // Biến thể phá: bỏ `!ruleOutdated` khỏi điều kiện nút ⇒ nút mở ⇒ ĐỎ.
+    server.use(ghiDuoc())
+    const u = userEvent.setup()
+    renderWithClient(<ReviewSelectionPicker sessionId={SID} row={DONG_DANG_NGUNG} current={null} ruleOutdated />)
+    expect(screen.getByTestId("canh-bao-luat-cu")).toHaveTextContent("Kết quả của lần xét này được tính theo luật xét cũ — chạy kiểm hồ sơ lại rồi mới chọn.")
+    expect(screen.getByLabelText("Xét nguyện vọng kế")).toBeDisabled()
+    await u.click(screen.getByLabelText("Xét nguyện vọng kế"))
+    expect(screen.getByRole("button", { name: "Ghi lựa chọn" })).toBeDisabled()
+    expect(than).toEqual([])
+  })
+
+  it("không cờ luật cũ ⇒ không câu cảnh báo luật cũ", () => {
+    renderWithClient(<ReviewSelectionPicker sessionId={SID} row={DONG_DANG_NGUNG} current={null} />)
+    expect(screen.queryByTestId("canh-bao-luat-cu")).toBeNull()
+  })
+
   it("404 không reason_code (mất quyền Thư ký) ⇒ câu chung, không lộ chuỗi máy chủ", async () => {
     server.use(
       http.put(P, () => HttpResponse.json({ detail: "Không tìm thấy", error_code: "RESOURCE_NOT_FOUND" }, { status: 404 })),
@@ -170,5 +231,45 @@ describe("ReviewSelectionPicker", () => {
     expect(await screen.findByTestId("loi-lua-chon")).toHaveTextContent(
       "Không tìm thấy (hoặc bạn không còn quyền Thư ký Hội đồng).",
     )
+  })
+})
+
+// R45 (owner duyệt NGUYÊN VĂN 28-11): câu nhãn "luật xét cũ". `toHaveTextContent(chuỗi)` chỉ kiểm CHỨA ⇒ một chữ / dấu thừa ở đầu
+// hoặc cuối câu vẫn xanh; hai ca dưới khớp TOÀN chuỗi (`toBe` / `toEqual` / `getByText` khớp trọn phần tử), nên lệch một ký tự là đỏ.
+const CAU_LUAT_CU_DA_DUYET = "Đã cũ — lần chọn này dựa trên kết quả tính theo luật xét cũ"
+
+describe("R45: câu nhãn 'luật xét cũ' đúng nguyên văn owner duyệt", () => {
+  it("hằng số + staleBadges trả ĐÚNG câu (em dash U+2014, NFC), không thêm bớt ký tự", () => {
+    expect(CAU_LUAT_CU_DA_DUYET.includes("—")).toBe(true)
+    expect(CAU_LUAT_CU_DA_DUYET.normalize("NFC")).toBe(CAU_LUAT_CU_DA_DUYET)
+    expect(STALE_RULE_OUTDATED_BADGE).toBe(CAU_LUAT_CU_DA_DUYET)
+    expect(staleBadges({ is_stale: true, stale_reasons: ["rule_outdated"] })).toEqual([CAU_LUAT_CU_DA_DUYET])
+    expect(staleBadges({ is_stale: true, stale_reasons: ["row_changed", "rule_outdated"] })).toEqual([
+      "Đã cũ — kết quả của hồ sơ đã đổi sau lần chọn này",
+      CAU_LUAT_CU_DA_DUYET,
+    ])
+  })
+
+  it("nhãn hiện trên màn là đúng câu (khớp trọn phần tử, không chỉ chứa)", () => {
+    renderWithClient(
+      <ReviewSelectionPicker
+        sessionId={SID}
+        row={DONG_DANG_NGUNG}
+        current={{ ...LUA_CHON, is_stale: true, stale_reasons: ["rule_outdated"] }}
+      />,
+    )
+    expect(screen.getByText(CAU_LUAT_CU_DA_DUYET)).toBeInTheDocument()
+  })
+})
+
+describe("staleBadges (R40 / Y4)", () => {
+  it("máy chủ báo cũ mà không kèm lý do đọc được ⇒ nhãn chung; không cũ ⇒ rỗng (kể cả có lý do lạc)", () => {
+    expect(staleBadges({ is_stale: true, stale_reasons: [] })).toEqual([
+      "Đã cũ — kết quả của hồ sơ đã đổi sau lần chọn này",
+    ])
+    expect(staleBadges({ is_stale: true, stale_reasons: ["constructor"] })).toEqual([
+      "Đã cũ — kết quả của hồ sơ đã đổi sau lần chọn này",
+    ])
+    expect(staleBadges({ is_stale: false, stale_reasons: ["rule_outdated"] })).toEqual([])
   })
 })

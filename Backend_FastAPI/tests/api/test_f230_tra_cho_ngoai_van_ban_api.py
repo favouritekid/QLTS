@@ -701,7 +701,7 @@ async def test_f10e_lo_hai_ho_so_mot_em_thieu_khoa_chi_em_ay_loi_em_kia_duoc_duy
     kq = r.json()
     assert (kq["success_count"], kq["failed_ids"]) == (1, [e2]), kq
     loi_e2 = kq["errors"][str(e2)]
-    assert loi_e2.startswith("Unexpected error (ref: "), kq
+    assert loi_e2.startswith("Lỗi không mong đợi (mã tham chiếu: "), kq
     assert ((await _ban(e1))[0], (await _ban(e2))[0]) == ("approved", "submitted")
     chot = [kw for su_kien, kw in log_chot if su_kien == "quota_chuyen_trang_thai_chua_khoa_o" and kw.get("profile_id") == e2]
     assert chot and y["ai"] in chot[0]["missing"]["ai"], "phải có log của chốt nêu em 2 thiếu khoá ô Y — %r" % log_chot

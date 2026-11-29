@@ -8,7 +8,7 @@ import { Loader2, RefreshCw } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { useReviewRunRows } from "@/lib/hooks/use-review-sessions"
+import { useReviewReasonCatalog, useReviewRunRows } from "@/lib/hooks/use-review-sessions"
 import { describeReviewSessionError, majorLabel, tabCountEntries } from "@/lib/review-sessions/messages"
 import {
   PROFILE_GONE,
@@ -21,7 +21,7 @@ import {
   numberLabel,
   perChoiceSummary,
   profileStatusLabel,
-  reasonLabel,
+  reasonLabeler,
   scoreLabel,
   unitRef,
   withinSeatsLabel,
@@ -94,7 +94,7 @@ const COL_TITLE: Record<ColKey, string> = {
   flags: "Cờ",
 }
 
-function cell(row: ReviewRow, col: ColKey): ReactNode {
+function cell(row: ReviewRow, col: ColKey, reasonLabel: (code: string) => string): ReactNode {
   switch (col) {
     case "name":
       return row.full_name === null ? (
@@ -170,6 +170,9 @@ export function ReviewRunResults({
     page: filters.page,
     page_size: filters.pageSize,
   })
+  // R2 nhóm 1: câu lý do của máy chủ (một nguồn); đang tải / 403 ⇒ `undefined` ⇒ bảng câu sẵn có (không chờ, không hỏng).
+  const reasonCatalog = useReviewReasonCatalog().data
+  const reasonLabel = reasonLabeler(reasonCatalog)
   const [openProfileId, setOpenProfileId] = useState<number | null>(null)
   const go = (next: ReviewRunRowFilters) => router.replace(reviewRunRowsHref(sessionId, runId, next))
   const setFilter = (patch: Partial<ReviewRunRowFilters>) => go({ ...filters, tab: selectedTab, ...patch, page: 1 })
@@ -233,7 +236,7 @@ export function ReviewRunResults({
                 <TableRow key={r.profile_id} data-testid={`dong-${r.profile_id}`}>
                   {columns.map((c) => (
                     <TableCell key={c} data-testid={`dong-${r.profile_id}-${c}`}>
-                      {cell(r, c)}
+                      {cell(r, c, reasonLabel)}
                     </TableCell>
                   ))}
                   <TableCell>
@@ -271,7 +274,12 @@ export function ReviewRunResults({
             </Button>
           </div>
         ) : null}
-        <ReviewRowDrawer row={openRow} majors={run.quota_view?.majors ?? []} onClose={() => setOpenProfileId(null)} />
+        <ReviewRowDrawer
+          row={openRow}
+          majors={run.quota_view?.majors ?? []}
+          reasonCatalog={reasonCatalog}
+          onClose={() => setOpenProfileId(null)}
+        />
       </div>
     )
   }

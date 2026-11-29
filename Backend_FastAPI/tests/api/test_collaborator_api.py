@@ -777,3 +777,179 @@ class TestClaimReviewIDOR:
             headers=manager_api["headers"],
         )
         assert review_res.status_code == 200
+
+
+# ═══════════════════════ R25 (owner 27-11, anh em T8) — duyệt CTV tự tạo tài khoản: email trùng KHÔNG phân biệt hoa thường ═══════════════════════
+@pytest.mark.asyncio
+async def test_r25_duyet_ctv_email_trung_tai_khoan_khac_hoa_thuong_bi_409_khong_tao_tai_khoan(
+    client: AsyncClient, admin_api, seed_collab_deps
+):
+    """CTV tự đăng ký (chưa có tài khoản) mang email của một tài khoản CÓ SẴN, chỉ khác hoa thường ⇒ duyệt bị 409
+    ``DUPLICATE_RESOURCE`` + câu 3.2; CTV vẫn ``pending``, không gắn tài khoản, không có tài khoản mang SĐT của CTV.
+    Trước: không kiểm ⇒ tạo tài khoản thứ hai cùng một hộp thư."""
+    async with AsyncSessionLocal() as session:
+        async with session.begin():
+            collab = models.Collaborator(
+                code="CTV-2026-0925",
+                full_name="R25 CTV Trung Email",
+                phone="0811000925",
+                email=admin_api["email"].upper(),
+                status="pending",
+                unit_id=seed_collab_deps["unit_id"],
+            )
+            session.add(collab)
+            await session.flush()
+            collab_id = collab.id
+
+    res = await client.post(f"{COLLABORATORS_URL}/{collab_id}/approve", headers=admin_api["headers"])
+    assert res.status_code == 409, res.text
+    assert res.json()["detail"] == "Email này đã được dùng cho một tài khoản khác."
+    assert res.json()["error_code"] == "DUPLICATE_RESOURCE"
+
+    from sqlalchemy import select
+
+    async with AsyncSessionLocal() as session:
+        c = await session.get(models.Collaborator, collab_id)
+        assert (c.status, c.user_id) == ("pending", None)
+        assert (await session.execute(select(models.User.id).where(models.User.username == "0811000925"))).first() is None
+
+
+
+# ═══════════════════════ R39 (owner 28-11, Codex Y1) — duyệt CTV: đường đua lọt cổng kiểm trùng ⇒ 409, không 500 ═══════════════════════
+@pytest.mark.asyncio
+async def test_r39_duyet_ctv_duong_dua_email_thi_409_khong_500(client: AsyncClient, admin_api, seed_collab_deps):
+    """CTV chờ duyệt mang ``frank.r39@…``; trong lúc duyệt, một phiên khác (không qua khoá tư vấn — như script / SQL tay) đang ghi
+    tài khoản ``Frank.R39@…``, CHƯA commit. Cổng kiểm trùng đọc "chưa ai dùng", câu tạo tài khoản CHỜ chỉ mục (hỏi
+    ``pg_blocking_pids`` từ phiên khác); phiên kia commit ⇒ chỉ mục ``uq_user_email_ascii_fold`` từ chối ⇒ 409 ``DUPLICATE_RESOURCE``
+    + câu 3.2 (thiếu phần đổi lỗi: 500). CTV vẫn ``pending``, không gắn tài khoản."""
+    import asyncio
+
+    from sqlalchemy import select, text
+
+    async with AsyncSessionLocal() as session:
+        async with session.begin():
+            collab = models.Collaborator(
+                code="CTV-2026-0939",
+                full_name="R39 CTV Duong Dua",
+                phone="0811000939",
+                email="frank.r39@example.com",
+                status="pending",
+                unit_id=seed_collab_deps["unit_id"],
+            )
+            session.add(collab)
+            await session.flush()
+            collab_id = collab.id
+
+    a = AsyncSessionLocal()
+    viec = None
+    try:
+        pa = (await a.execute(text("SELECT pg_backend_pid()"))).scalar_one()
+        a.add(models.User(username="r39_ctv_nguoi_kia", email="Frank.R39@example.com", password_hash="x", role="user"))
+        await a.flush()
+        viec = asyncio.ensure_future(client.post(f"{COLLABORATORS_URL}/{collab_id}/approve", headers=admin_api["headers"]))
+        bi_chan = False
+        for _ in range(300):
+            await asyncio.sleep(0.05)
+            if viec.done():
+                break
+            async with AsyncSessionLocal() as s:
+                n = (
+                    await s.execute(
+                        text("SELECT count(*) FROM pg_stat_activity WHERE pid <> :p AND :p = ANY(pg_blocking_pids(pid))"),
+                        {"p": pa},
+                    )
+                ).scalar_one()
+            if n:
+                bi_chan = True
+                break
+        assert bi_chan, "lần duyệt KHÔNG chờ ở câu tạo tài khoản (bị chặn sớm hoặc không chạm chỉ mục)"
+        await a.commit()
+    except BaseException:
+        await a.rollback()
+        if viec is not None:
+            viec.cancel()
+        raise
+    finally:
+        await a.close()
+    res = await asyncio.wait_for(viec, 20)
+    assert res.status_code == 409, res.text
+    assert (res.json()["detail"], res.json()["error_code"]) == (
+        "Email này đã được dùng cho một tài khoản khác.",
+        "DUPLICATE_RESOURCE",
+    )
+    async with AsyncSessionLocal() as session:
+        c = await session.get(models.Collaborator, collab_id)
+        assert (c.status, c.user_id) == ("pending", None)
+        assert (await session.execute(select(models.User.id).where(models.User.username == "0811000939"))).first() is None
+
+
+
+# ═══════════════════════ R46 (owner 28-11) — duyệt CTV: đường đua trùng TÊN ĐĂNG NHẬP (= SĐT) ⇒ 409, không 500 ═══════════════════════
+@pytest.mark.asyncio
+async def test_r46_duyet_ctv_duong_dua_ten_dang_nhap_thi_409_khong_500(client: AsyncClient, admin_api, seed_collab_deps):
+    """CTV chờ duyệt mang SĐT ``0811000946`` (sẽ là tên đăng nhập); trong lúc duyệt, một phiên khác (không qua khoá tư vấn — như script /
+    SQL tay) đang ghi tài khoản CÓ ``username = 0811000946`` (email khác), CHƯA commit. Cổng kiểm trùng đọc "chưa ai dùng", câu tạo
+    tài khoản CHỜ chỉ mục (hỏi ``pg_blocking_pids`` từ phiên khác); phiên kia commit ⇒ chỉ mục ``ix_user_username`` từ chối ⇒ 409
+    ``DUPLICATE_RESOURCE`` + CÙNG câu cổng kiểm trùng (``Số điện thoại … đã được sử dụng làm tên đăng nhập …``) — thiếu phần đổi lỗi: 500.
+    CTV vẫn ``pending``, không gắn tài khoản; chỉ còn tài khoản của phiên kia."""
+    import asyncio
+
+    from sqlalchemy import select, text
+
+    async with AsyncSessionLocal() as session:
+        async with session.begin():
+            collab = models.Collaborator(
+                code="CTV-2026-0946",
+                full_name="R46 CTV Duong Dua Ten",
+                phone="0811000946",
+                email="r46.ctv@example.com",
+                status="pending",
+                unit_id=seed_collab_deps["unit_id"],
+            )
+            session.add(collab)
+            await session.flush()
+            collab_id = collab.id
+
+    a = AsyncSessionLocal()
+    viec = None
+    try:
+        pa = (await a.execute(text("SELECT pg_backend_pid()"))).scalar_one()
+        a.add(models.User(username="0811000946", email="r46.nguoi.kia@example.com", password_hash="x", role="user"))
+        await a.flush()
+        viec = asyncio.ensure_future(client.post(f"{COLLABORATORS_URL}/{collab_id}/approve", headers=admin_api["headers"]))
+        bi_chan = False
+        for _ in range(300):
+            await asyncio.sleep(0.05)
+            if viec.done():
+                break
+            async with AsyncSessionLocal() as s:
+                n = (
+                    await s.execute(
+                        text("SELECT count(*) FROM pg_stat_activity WHERE pid <> :p AND :p = ANY(pg_blocking_pids(pid))"),
+                        {"p": pa},
+                    )
+                ).scalar_one()
+            if n:
+                bi_chan = True
+                break
+        assert bi_chan, "lần duyệt KHÔNG chờ ở câu tạo tài khoản (bị chặn sớm hoặc không chạm chỉ mục)"
+        await a.commit()
+    except BaseException:
+        await a.rollback()
+        if viec is not None:
+            viec.cancel()
+        raise
+    finally:
+        await a.close()
+    res = await asyncio.wait_for(viec, 20)
+    assert res.status_code == 409, res.text
+    assert (res.json()["detail"], res.json()["error_code"]) == (
+        "Số điện thoại 0811000946 đã được sử dụng làm tên đăng nhập của tài khoản khác",
+        "DUPLICATE_RESOURCE",
+    )
+    async with AsyncSessionLocal() as session:
+        c = await session.get(models.Collaborator, collab_id)
+        assert (c.status, c.user_id) == ("pending", None)
+        assert (
+            await session.execute(select(models.User.email).where(models.User.username == "0811000946"))
+        ).scalars().all() == ["r46.nguoi.kia@example.com"]

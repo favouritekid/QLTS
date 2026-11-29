@@ -176,8 +176,8 @@ async def test_update_profile_duplicate_email(
     assert response.status_code == 409, f"Dupe Email Resp: {response.text}"  # Conflict
     error_data = response.json()
     assert "detail" in error_data
-    # Kiểm tra message lỗi cụ thể từ service update_profile
-    assert error_data["detail"] == "Email already registered by another user"
+    # Bảng câu chữ 3.2 (owner duyệt 26-11) — nguyên văn
+    assert error_data["detail"] == "Email này đã được dùng cho một tài khoản khác."
     log.info("Duplicate email correctly blocked (409) with specific message.")
     log.info("--- Finished: test_update_profile_duplicate_email ---")
 
@@ -211,11 +211,8 @@ async def test_update_profile_invalid_email(
         error_data["detail"], str
     ), "'detail' should be a string for this error type"
 
-    # Kiểm tra message lỗi cụ thể
-    assert f"Invalid email format: {invalid_email_str}" in error_data["detail"]
-    assert (
-        "value is not a valid email address" in error_data["detail"]
-    )  # Kiểm tra phần lỗi từ Pydantic/EmailStr
+    # Bảng câu chữ 3.1 (owner duyệt 26-11) — nguyên văn, KHÔNG còn câu kỹ thuật của Pydantic
+    assert error_data["detail"] == 'Email "not-a-valid-email" không hợp lệ. Kiểm tra lại cách viết.'
     # Bỏ qua kiểm tra 'errors' list vì nó không tồn tại trong trường hợp này
     # assert "errors" in error_data and isinstance(error_data["errors"], list)
     # --- KẾT THÚC SỬA ---
@@ -394,3 +391,41 @@ async def test_update_profile_avatar_bad_file_type(
         # Avatar không được cập nhật
         assert db_user.avatar_url is None
     log.info("Database state verified: No changes were made (transaction rolled back).")
+
+
+# ═══════════════════════ R3 (owner 26-11) — màn Hồ sơ cá nhân: chỉ kiểm dạng email khi email đổi ═══════════════════════
+@pytest.mark.asyncio
+async def test_r3_ho_so_email_cu_sai_dang_khong_doi_van_luu_duoc_o_khac(
+    client: AsyncClient, regular_user_in_db: dict, regular_user_token_headers: dict
+):
+    """Email đang lưu SAI dạng, người dùng lưu ô khác (gửi lại đúng email ấy) ⇒ 200, email giữ nguyên (trước: 422)."""
+    from app.database import AsyncSessionLocal
+    from app.models import User
+
+    async with AsyncSessionLocal() as s:
+        u = await s.get(User, regular_user_in_db["id"])
+        u.email = "email cu sai dang"
+        await s.commit()
+    r = await client.put(
+        ProfileURLs.PROFILE,
+        data={"email": "email cu sai dang", "full_name": "Ten Moi Ho So R3"},
+        headers=regular_user_token_headers,
+    )
+    assert r.status_code == 200, r.text
+    async with AsyncSessionLocal() as s:
+        u = await s.get(User, regular_user_in_db["id"])
+        assert (u.full_name, u.email) == ("Ten Moi Ho So R3", "email cu sai dang")
+
+
+@pytest.mark.asyncio
+async def test_t8_ho_so_doi_email_trung_khac_hoa_thuong_voi_tai_khoan_khac_bi_409(
+    client: AsyncClient, admin_user_in_db: dict, regular_user_token_headers: dict
+):
+    """Màn Hồ sơ cá nhân: email của tài khoản khác viết HOA ⇒ vẫn 409 (kiểm trùng không phân biệt hoa thường — R22 / Codex T8)."""
+    r = await client.put(
+        ProfileURLs.PROFILE, data={"email": TestUsers.ADMIN["email"].upper()}, headers=regular_user_token_headers
+    )
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"] == "Email này đã được dùng cho một tài khoản khác."
+    # R25: CÙNG mã với đường TẠO tài khoản (giao diện hiện nguyên câu của mã này).
+    assert r.json()["error_code"] == "DUPLICATE_RESOURCE"

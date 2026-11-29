@@ -1317,6 +1317,11 @@ _S6_MIEN = {
     ("app/tasks/utils.py", "_runner", "gan"): (1, "giữ ĐỐI TƯỢNG ngoại lệ để ném lại ở luồng gọi"),
     ("app/scripts/sync_notification_rules.py", "_recipient_config_for", "raise"): (
         1, "lỗi dựng resolver từ cấu hình hạt giống trong mã (không chạm CSDL); thông điệp ra qua cửa ra CLI an toàn"),
+    # R51 (29-11): vị từ phân loại "mất Redis" — trả bool, đọc ``args[0]`` CHỈ để so mã MISCONF, không đưa chữ ra đâu;
+    # khối ``try`` chỉ có lệnh Redis / pub-sub (guard tự kiểm ``csdl``).
+    ("app/socket_manager.py", "_heartbeat_thread_run", "goi:_is_redis_loss"): (1, "R51: vị từ bool phân loại lỗi Redis, không lối ra chữ"),
+    ("app/socket_manager.py", "consume_force_disconnect", "goi:_is_redis_loss"): (1, "R51: vị từ bool phân loại lỗi Redis, không lối ra chữ"),
+    ("app/socket_manager.py", "_handshake", "goi:_is_redis_loss"): (1, "R51: vị từ bool phân loại lỗi Redis, không lối ra chữ"),
 }
 
 

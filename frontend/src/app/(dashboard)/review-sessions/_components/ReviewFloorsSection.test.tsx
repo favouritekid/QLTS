@@ -478,7 +478,7 @@ describe("M3 — lỗi E4", () => {
     mayChuE4([
       json(
         {
-          detail: "Request validation failed",
+          detail: "Dữ liệu gửi lên chưa hợp lệ.",
           error_code: "VALIDATION_ERROR",
           errors: [{ loc: ["body", "floors", 1, "floor_score"], msg: "x", type: "value_error" }],
         },

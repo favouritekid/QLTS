@@ -122,6 +122,21 @@ describe("M2 — đầu trang, băng cảnh báo", () => {
     expect(screen.getByTestId("bang-chi-tieu-nhap")).toHaveTextContent(quotaTableDraftBanner(2026))
   })
 
+  it("R20 / R24: lượt mới nhất theo luật cũ (latest_run.rule_outdated) ⇒ băng câu đã duyệt; cờ false / vắng ⇒ không băng", async () => {
+    // Biến thể phá: băng đọc cờ khác (vd `config_changed_since_run`) hoặc bị bỏ ⇒ ĐỎ.
+    mayChuE3([json(sessionGia({ latest_run: runSummaryGia({ rule_outdated: true }) }))])
+    await moChiTiet()
+    expect(await screen.findByTestId("bang-luat-cu")).toHaveTextContent("Kết quả của lần xét này được tính theo luật xét cũ — chạy kiểm hồ sơ lại rồi mới chọn.")
+    expect(screen.queryByTestId("bang-cau-hinh-doi")).toBeNull()
+  })
+
+  it("R20: latest_run không mang rule_outdated (máy chủ cũ) ⇒ không băng luật cũ", async () => {
+    mayChuE3([json(sessionGia())])
+    await moChiTiet()
+    await screen.findByTestId("lan-xet-so-san")
+    expect(screen.queryByTestId("bang-luat-cu")).toBeNull()
+  })
+
   it("chưa có lượt xong ⇒ 'Chưa có lượt kiểm nào xong.'", async () => {
     mayChuE3([json(sessionGia({ latest_run: null, latest_done_run_id: null }))])
     await moChiTiet()
@@ -336,7 +351,7 @@ describe("M7 — huỷ lần xét", () => {
   it("422 ⇒ 'Lý do không được trống / quá 1000 ký tự'", async () => {
     mayChuE3([json(sessionGia())])
     mayChuHuy(
-      json({ detail: "Request validation failed", error_code: "VALIDATION_ERROR", errors: [{ loc: ["body", "reason"], msg: "x" }] }, 422),
+      json({ detail: "Dữ liệu gửi lên chưa hợp lệ.", error_code: "VALIDATION_ERROR", errors: [{ loc: ["body", "reason"], msg: "x" }] }, 422),
     )
     await moChiTiet()
     await moHopHuy()

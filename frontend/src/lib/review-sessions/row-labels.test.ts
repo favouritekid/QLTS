@@ -19,6 +19,7 @@ import {
   priorYearLine,
   profileStatusLabel,
   reasonLabel,
+  reasonLabeler,
   scoreLabel,
   unitRef,
   withinSeatsLabel,
@@ -49,6 +50,35 @@ describe("F4 — nhãn mã của dòng kết quả (mã lạ ⇒ câu chung có 
   it("trạng thái hồ sơ: CÙNG nhãn ứng dụng; lạ ⇒ chữ máy chủ", () => {
     expect(profileStatusLabel("submitted")).toBe("Chờ duyệt")
     expect(profileStatusLabel("trang_thai_moi")).toBe("trang_thai_moi")
+  })
+})
+
+describe("R2 nhóm 1 — câu lý do: câu MÁY CHỦ trước, rồi bảng giao diện, rồi câu chung có mã", () => {
+  // Câu nguyên văn bảng câu chữ 1.1 / 1.9 (owner duyệt 26-11) — đây là chữ MÁY CHỦ trả; giao diện chỉ hiện lại.
+  const DANH_MUC = {
+    thieu_khu_vuc: "Hồ sơ chưa có khu vực ưu tiên đã phân giải",
+    MISSING_GPA_OVERALL: "Chưa có điểm trung bình chung",
+  }
+
+  it("mã của BLOCK_REASONS (thieu_khu_vuc) ⇒ câu máy chủ; mã lạ vẫn ⇒ câu chung có mã", () => {
+    expect(reasonLabel("thieu_khu_vuc", DANH_MUC)).toBe("Hồ sơ chưa có khu vực ưu tiên đã phân giải")
+    expect(reasonLabel("MISSING_GPA_OVERALL", DANH_MUC)).toBe("Chưa có điểm trung bình chung")
+    expect(reasonLabel("ma_moi_chua_co", DANH_MUC)).toBe("Lý do khác (mã: ma_moi_chua_co)")
+  })
+
+  it("câu máy chủ THẮNG bảng giao diện khi cùng mã (một nguồn)", () => {
+    // Biến thể phá: tra bảng giao diện (REVIEW_REASON_LABEL / REASON_CODE_LABELS) TRƯỚC danh mục máy chủ ⇒ ĐỎ.
+    expect(reasonLabel("tie_at_last_seat", { tie_at_last_seat: "Câu máy chủ cho chỗ cuối" })).toBe("Câu máy chủ cho chỗ cuối")
+    expect(reasonLabel("BELOW_MIN_SCORE", { BELOW_MIN_SCORE: "Câu máy chủ cho điểm tối thiểu" })).toBe(
+      "Câu máy chủ cho điểm tối thiểu",
+    )
+  })
+
+  it("chưa tải / 403 (không có danh mục) ⇒ y như trước; câu máy chủ rỗng ⇒ bỏ qua", () => {
+    expect(reasonLabel("thieu_khu_vuc")).toBe("Lý do khác (mã: thieu_khu_vuc)")
+    expect(reasonLabel("thieu_khu_vuc", null)).toBe("Lý do khác (mã: thieu_khu_vuc)")
+    expect(reasonLabel("tie_at_last_seat", { tie_at_last_seat: "   " })).toBe("Bằng điểm ở chỗ cuối")
+    expect(reasonLabeler(DANH_MUC)("thieu_khu_vuc")).toBe("Hồ sơ chưa có khu vực ưu tiên đã phân giải")
   })
 })
 

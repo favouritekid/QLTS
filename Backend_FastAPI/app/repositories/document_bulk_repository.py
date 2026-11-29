@@ -589,6 +589,8 @@ async def lock_user_role_share(db: AsyncSession, user_id: int) -> Optional[Any]:
       quyền mới chèn ⇒ không vòng chờ với đổi vai / khoá (người ``FOR NO KEY UPDATE`` → quyền ``FOR UPDATE``).
     - GĐ2-C C1: cổng Thư ký Hội đồng (``review_secretary_service.require_secretary_access``) đọc vai / trạng thái CHÍNH người
       gọi dưới khoá (Admin luôn là Thư ký — owner 22-11), rồi mới tới dòng quyền ``FOR SHARE`` (người → quyền).
+    - R32 / W4 (Codex 27-11): ba lô hồ sơ Phê duyệt / Từ chối / Phân công (``admission_service._bulk_actor_scope_under_lock``)
+      đọc vai / đơn vị người chạy lô SAU khoá dòng hồ sơ / lead, trước lần kiểm quyền từng mục (hồ sơ → người).
 
     Không xung đột với ``FOR SHARE`` / ``FOR KEY SHARE`` khác (§5.4, khoá khoá-ngoại khi ghi ``finalized_by_user_id``).
     Trả hàng ``(id, status, role, unit_id)`` đọc DƯỚI khoá; ``None`` = dòng không còn (đã xoá). Chỉ chọn CỘT, không nạp
@@ -720,12 +722,25 @@ async def active_grants_for_user(db: AsyncSession, user_id: int) -> List[models.
     )
 
 
+def _grant_rows_select():
+    """MỘT khuôn đọc dòng quyền cho phản hồi: ``(quyền, còn hiệu lực, tên đơn vị)``. R14 (owner 26-11) theo đúng cách S7
+    (``admission_review_repository.read_profile_people``): tên đơn vị đọc trong CÙNG câu với ``unit_id`` (outer join ⇒ tên luôn
+    khớp id; đơn vị đã ngừng hoạt động vẫn trả tên, không nhãn). Chỉ cột ``name`` của đơn vị."""
+    g, ou = models.DocumentCrossReviewGrant, models.OrganizationUnit
+    is_active = and_(g.revoked_at.is_(None), g.expires_at > func.clock_timestamp())
+    q = select(g, is_active.label("is_active"), ou.name.label("unit_name")).outerjoin(ou, ou.id == g.unit_id)
+    return q, g, is_active
+
+
+def _grant_row(r) -> Tuple[models.DocumentCrossReviewGrant, bool, Optional[str]]:
+    return r[0], bool(r[1]), r[2]
+
+
 async def list_grants(
     db: AsyncSession, *, active: Optional[bool], grantee_user_id: Optional[int], unit_id: Optional[int]
-) -> List[Tuple[models.DocumentCrossReviewGrant, bool]]:
-    g = models.DocumentCrossReviewGrant
-    is_active = and_(g.revoked_at.is_(None), g.expires_at > func.clock_timestamp())
-    q = select(g, is_active.label("is_active"))
+) -> List[Tuple[models.DocumentCrossReviewGrant, bool, Optional[str]]]:
+    """``(quyền, còn hiệu lực, tên đơn vị)`` — MỘT câu cho cả danh sách (không N+1)."""
+    q, g, is_active = _grant_rows_select()
     if active is True:
         q = q.where(is_active)
     elif active is False:
@@ -734,7 +749,15 @@ async def list_grants(
         q = q.where(g.grantee_user_id == grantee_user_id)
     if unit_id is not None:
         q = q.where(g.unit_id == unit_id)
-    return [(r[0], bool(r[1])) for r in (await db.execute(q.order_by(g.id.desc()).limit(500))).all()]
+    return [_grant_row(r) for r in (await db.execute(q.order_by(g.id.desc()).limit(500))).all()]
+
+
+async def grant_row(db: AsyncSession, grant_id: int) -> Optional[Tuple[models.DocumentCrossReviewGrant, bool, Optional[str]]]:
+    """CÙNG khuôn :func:`list_grants` cho MỘT quyền (phản hồi cấp / thu hồi). Không khoá; đọc trong giao dịch người gọi (thấy
+    thay đổi đã flush)."""
+    q, g, _ = _grant_rows_select()
+    r = (await db.execute(q.where(g.id == grant_id))).first()
+    return _grant_row(r) if r is not None else None
 
 
 async def grant_unit_id(db: AsyncSession, grant_id: int) -> Optional[int]:

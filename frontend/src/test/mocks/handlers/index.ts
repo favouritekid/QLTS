@@ -8,6 +8,7 @@ import { leadHandlers } from "./leads";
 import { pipelineHandlers } from "./pipeline";
 import { authHandlers } from "./auth";
 import { financeHandlers } from "./finance";
+import { reviewReasonHandlers } from "./review-reasons";
 
 // Combine all handlers
 export const handlers = [
@@ -15,4 +16,5 @@ export const handlers = [
   ...leadHandlers,
   ...pipelineHandlers,
   ...financeHandlers,
+  ...reviewReasonHandlers,
 ];

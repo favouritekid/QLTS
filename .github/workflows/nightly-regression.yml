@@ -270,10 +270,13 @@ jobs:
           unset ENVDUMP
 
       # Seed data (required for E2E tests)
+      # R39 (owner 28-11): `seed_from_xlsx` từ chối chạy (mã 2) trừ khi ĐỦ hai tầng — `APP_ENV` ∈ {development, test}
+      # (container backend ở đây đã có `APP_ENV=test`, bước trên kiểm) VÀ cờ cho phép `QLTS_SEED_XLSX_ENABLED=1` đặt cho
+      # đúng lượt này qua `exec -e`. Sheet nào FAIL ⇒ script thoát 1 ⇒ bước ĐỎ (trước: in FAIL rồi vẫn thoát 0).
       - name: Seed database
         run: |
           docker compose -f docker-compose.yml -f docker-compose.ci.yml exec -T backend pip install -r requirements-dev.txt -q
-          docker compose -f docker-compose.yml -f docker-compose.ci.yml exec -T backend python -m scripts.seed_from_xlsx
+          docker compose -f docker-compose.yml -f docker-compose.ci.yml exec -T -e QLTS_SEED_XLSX_ENABLED=1 backend python -m scripts.seed_from_xlsx
           docker compose -f docker-compose.yml -f docker-compose.ci.yml exec -T backend python -m app.scripts.seed_notification_rules
 
       # Bốn bảng danh mục KV/địa giới RỖNG sau `alembic upgrade head` + bước

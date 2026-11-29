@@ -113,6 +113,19 @@ def _now_utc() -> datetime:
     return datetime.now(timezone.utc)
 
 
+# R2 nhóm 5 (bảng câu chữ owner duyệt 26-11) — câu của BA lô Phê duyệt / Từ chối / Giao hồ sơ. Câu mục lỗi dịch ở MỨC MỤC LÔ;
+# câu của ``admission_state_machine.validate_transition`` (dùng ở nhiều đường khác, có test riêng) KHÔNG đổi.
+#: Hồ sơ không có HOẶC người gọi không được xem (IDOR) — CÙNG một câu, không lộ hồ sơ có tồn tại.
+BULK_PROFILE_NOT_FOUND = "Không tìm thấy hồ sơ"
+#: Chuyển trạng thái không hợp lệ (thay câu tiếng Anh "Invalid transition: … Allowed transitions from …").
+BULK_INVALID_TRANSITION = "Trạng thái hiện tại của hồ sơ không cho phép thao tác này."
+#: Lỗi ngoài dự kiến — ``{ref}`` là mã tương quan ghi cùng traceback ở nhật ký máy chủ.
+BULK_UNEXPECTED_ERROR_TEMPLATE = "Lỗi không mong đợi (mã tham chiếu: {ref}). Báo quản trị hệ thống."
+BULK_APPROVE_SUMMARY_TEMPLATE = "Đã phê duyệt {n}/{m} hồ sơ"
+BULK_REJECT_SUMMARY_TEMPLATE = "Đã từ chối {n}/{m} hồ sơ"
+BULK_ASSIGN_SUMMARY_TEMPLATE = "Đã phân công {n}/{m} hồ sơ cho cán bộ"  # R13 (owner 26-11): "phân công", không "giao"
+
+
 # ADM-012: Safe domain exceptions whose ``str()`` is user-facing copy.
 # Anything outside this tuple becomes "Unexpected error" + correlation id
 # in bulk-action error maps so internal DB/stack details cannot leak to
@@ -291,7 +304,7 @@ def _safe_bulk_error_message(
 
     - Domain exceptions: pass through their message (already user-facing).
     - Anything else: log full detail server-side with a correlation id and
-      return ``"Unexpected error (ref: <uuid>)"`` so internals do not leak.
+      return :data:`BULK_UNEXPECTED_ERROR_TEMPLATE` (Vietnamese, with the correlation id) so internals do not leak.
 
     The correlation id is logged alongside the original exception so ops
     can pivot from a client report ("ref abc-123") to the full traceback.
@@ -311,7 +324,7 @@ def _safe_bulk_error_message(
         error=str(exc),
         error_type=exc.__class__.__name__,
     )
-    return f"Unexpected error (ref: {correlation_id})"
+    return BULK_UNEXPECTED_ERROR_TEMPLATE.format(ref=correlation_id)
 
 
 def _cancelled_item_message(*, bulk_label: str, profile_id: int, actor_id: Optional[int]) -> str:
@@ -598,6 +611,75 @@ def _check_idor_access(
         profile_officer_id=profile.lead.assigned_officer_id if profile.lead else None,
     )
     raise ResourceNotFoundError(f"Admission profile {profile.id} not found")
+
+
+async def _visible_profile_ids_for_bulk(
+    db: AsyncSession, profile_ids: List[int], actor: Optional[models.User]
+) -> set:
+    """R22 (Codex T7): id hồ sơ người gọi ĐƯỢC XEM, kiểm TRƯỚC mọi khoá dòng của ba lô (Phê duyệt / Từ chối / Phân công).
+
+    Đọc THƯỜNG (không ``FOR UPDATE`` / ``FOR SHARE``, không khoá năm) CHỈ các CỘT quyết định quyền (đơn vị + cán bộ của lead) —
+    không nạp đối tượng ORM nào vào identity map, nên lần đọc ``FOR UPDATE`` sau đó của từng lô vẫn lấy giá trị MỚI SAU khoá —
+    rồi áp ĐÚNG :func:`_check_idor_access` (một nguồn luật). Hồ sơ có mà không được xem và id không tồn tại đi CÙNG một đường —
+    không khoá, không chờ khoá, cùng câu ``BULK_PROFILE_NOT_FOUND`` — nên thời gian chờ khoá không còn phân biệt được hai ca. Lần
+    kiểm quyền DƯỚI khoá trong từng mục vẫn giữ (phạm vi có thể đổi giữa hai lần đọc ⇒ vẫn từ chối)."""
+    from types import SimpleNamespace
+
+    ids = sorted({int(x) for x in profile_ids})
+    if not ids:
+        return set()
+    p, lead = models.AdmissionProfile, models.Lead
+    rows = (
+        await db.execute(
+            select(p.id, lead.id.label("lead_id"), lead.unit_id, lead.assigned_officer_id)
+            .select_from(p)
+            .outerjoin(lead, lead.id == p.lead_id)
+            .where(p.id.in_(ids))
+        )
+    ).all()
+    visible = set()
+    for r in rows:
+        nhin = SimpleNamespace(
+            id=r.id,
+            lead=(
+                SimpleNamespace(unit_id=r.unit_id, assigned_officer_id=r.assigned_officer_id)
+                if r.lead_id is not None
+                else None
+            ),
+        )
+        try:
+            _check_idor_access(nhin, actor)
+        except ResourceNotFoundError:
+            continue
+        visible.add(int(r.id))
+    return visible
+
+
+#: R32 / W4 — vai được chạy ba lô Phê duyệt / Từ chối / Phân công (cổng đầu hàm của từng lô dùng CÙNG tập này).
+_BULK_ACTOR_ROLES = (UserRole.ADMIN, UserRole.MANAGER)
+
+
+async def _bulk_actor_scope_under_lock(db: AsyncSession, actor: models.User):
+    """R32 / W4 (Codex 27-11): vai / đơn vị của người chạy lô đọc LẠI trong giao dịch, DƯỚI khoá — thay cho đối tượng ``actor`` nạp
+    từ đầu yêu cầu (deps). MỘT helper cho ba lô; gọi SAU khi đã khoá dòng hồ sơ / lead, TRƯỚC lần kiểm quyền từng mục.
+
+    Khoá = ``document_bulk_repository.lock_user_role_share`` (dòng ``user`` ``FOR SHARE`` — MỘT hàm của mọi đường "quyết định GHI theo
+    VAI hiện hành"): đổi vai / đổi đơn vị / khoá tài khoản (``FOR NO KEY UPDATE`` trên dòng ấy) phải CHỜ lô commit, còn lần đổi đã
+    commit trước đó thì lần đọc này thấy ⇒ quyền MỚI áp cho mọi mục còn lại. ``user.role`` / ``user.unit_id`` là cột đệm đổi CÙNG
+    giao dịch với bảng phân công (``user_service.update_user`` bước 5) ⇒ đọc dòng người là đủ.
+
+    Trả bản xem ``(id, role, unit_id)`` cho ``_check_idor_access``. Mất quyền (dòng không còn, tài khoản không ``active``, vai không
+    còn trong :data:`_BULK_ACTOR_ROLES`) ⇒ ``role=None, unit_id=None`` ⇒ MỌI mục còn lại bị từ chối như hồ sơ không được xem
+    (``BULK_PROFILE_NOT_FOUND``) — không lộ gì, không ghi gì. Lô Từ chối / Phân công khoá từng mục trong SAVEPOINT riêng (lùi
+    savepoint thì PostgreSQL nhả cả khoá lấy trong nó) ⇒ gọi lại MỖI mục, ngay sau khoá của mục ấy."""
+    from types import SimpleNamespace
+
+    from ..repositories import document_bulk_repository as bulk_repo
+
+    row = await bulk_repo.lock_user_role_share(db, actor.id)
+    if row is None or row.status != "active" or row.role not in _BULK_ACTOR_ROLES:
+        return SimpleNamespace(id=actor.id, role=None, unit_id=None)
+    return SimpleNamespace(id=int(row.id), role=row.role, unit_id=row.unit_id)
 
 
 # =========================================================================
@@ -1421,6 +1503,8 @@ def _validate_scores(
         errs = validate_choice_scores_complete(choices, applied_rules)
         return bool(errs), errs, errs
 
+    # R21 (owner 26-11): QĐ "bỏ ngưỡng điểm TB" CHỈ áp cho máy xét GĐ2-B + đường công bố T6. Nhánh hồ sơ MỘT nguyện vọng kiểu
+    # cũ này (bỏ qua hồ sơ ``uses_choice_engine`` ở trên) GIỮ NGUYÊN ngưỡng ``min_gpa`` theo quyết định owner — không đổi hành vi.
     min_gpa = float(applied_rules.get("min_gpa") or 0)
     req_count_val = applied_rules.get("required_subject_count")
     required_count = int(req_count_val) if req_count_val is not None else 3
@@ -7831,6 +7915,8 @@ async def submit_and_evaluate(
         # GPA-Only Branch: validate using Lead.gpa, no subject scores required
         # =====================================================================
         gpa_value = float(profile.lead.gpa) if (profile.lead and profile.lead.gpa) else None
+        # R21 (owner 26-11): QĐ "bỏ ngưỡng điểm TB" CHỈ áp cho máy xét GĐ2-B + đường công bố T6; nhánh nộp hồ sơ MỘT nguyện
+        # vọng kiểu cũ (``gpa_only``) GIỮ NGUYÊN ngưỡng ``min_gpa`` theo quyết định owner — không đổi hành vi.
         min_gpa = float(applied_rules.get("min_gpa") or 0)
 
         if gpa_value is None:
@@ -14599,16 +14685,27 @@ async def bulk_approve(
     # rồi MỌI dòng chỉ tiêu các mục sẽ khoá (``_qos.lock_quota_cells``) TRƯỚC khi xét mục đầu. Trước đây lô
     # khoá XEN KẼ hồ sơ ↔ chỉ tiêu (P1 → Q → P2) trong khi ghi nhận khoá hồ sơ rồi chỉ tiêu ⇒ vòng chờ
     # (lô giữ Q chờ P2, ghi nhận giữ P2 chờ Q). Khoá lại trong từng mục chỉ là khoá lại dòng đã giữ.
+    # R22 (Codex T7): kiểm quyền TRƯỚC khi khoá — chỉ hồ sơ được xem vào khoá toàn lô; hồ sơ không được xem ≡ id không có.
+    visible_ids = await _visible_profile_ids_for_bulk(db, [it["profile_id"] for it in items], approver)
     try:
-        probed_context = await _lock_before_batch_approval(db, [it["profile_id"] for it in items])
+        probed_context = await _lock_before_batch_approval(
+            db, [it["profile_id"] for it in items if it["profile_id"] in visible_ids]
+        )
     except DBAPIError as e:
         if db_error_codes(e)[0] == _qos.SQLSTATE_DEADLOCK:
             raise ConflictError(_qos.CONFLICT_MESSAGE) from None
         raise
+    # R32 / W4: hồ sơ của lô đã khoá ⇒ đọc lại vai / đơn vị người duyệt dưới khoá (giữ tới commit — ngoài mọi savepoint mục).
+    approver_scope = await _bulk_actor_scope_under_lock(db, approver)
 
     for item in items:
         profile_id = item["profile_id"]
         expected_version = item["version"]
+        if profile_id not in visible_ids:
+            # R22 (Codex T7): không được xem / không có ⇒ CÙNG đường, KHÔNG khoá dòng nào.
+            failed_ids.append(profile_id)
+            errors[profile_id] = BULK_PROFILE_NOT_FOUND
+            continue
         try:
             per_profile_cb = None
             persist = None
@@ -14628,18 +14725,18 @@ async def bulk_approve(
 
                 if not profile:
                     failed_ids.append(profile_id)
-                    errors[profile_id] = "Profile not found"
+                    errors[profile_id] = BULK_PROFILE_NOT_FOUND
                     continue
 
-                # IDOR check
-                _check_idor_access(profile, approver)
+                # IDOR check — R32 / W4: vai / đơn vị đọc DƯỚI khoá, không phải bản nạp từ đầu yêu cầu.
+                _check_idor_access(profile, approver_scope)
 
                 # State machine validation
                 try:
                     validate_transition(profile.status, "approved")
-                except ValueError as e:
+                except ValueError:
                     failed_ids.append(profile_id)
-                    errors[profile_id] = str(e)
+                    errors[profile_id] = BULK_INVALID_TRANSITION
                     continue
 
                 # Optimistic locking
@@ -14826,7 +14923,7 @@ async def bulk_approve(
 
         except ResourceNotFoundError:
             failed_ids.append(profile_id)
-            errors[profile_id] = "Profile not found"
+            errors[profile_id] = BULK_PROFILE_NOT_FOUND
         except Exception as e:
             # F259: savepoint của mục đã lùi (lỗi nổi lên, hoặc bị lớp dưới nuốt rồi lộ ra ở lệnh sau); giao
             # dịch ngoài còn dùng được. Lỗi CSDL gốc (40P01 ⇒ câu "thử lại") lấy từ savepoint nếu có.
@@ -14866,7 +14963,7 @@ async def bulk_approve(
         "failed_count": len(failed_ids),
         "failed_ids": failed_ids,
         "errors": errors if errors else None,
-        "message": f"Approved {success_count} of {len(items)} profiles",
+        "message": BULK_APPROVE_SUMMARY_TEMPLATE.format(n=success_count, m=len(items)),
     }, mega_callback
 
 
@@ -14923,10 +15020,17 @@ async def bulk_reject(
     # Sort KHÔNG đổi ngữ nghĩa (kết quả keyed theo profile_id, callback per-profile);
     # cũng đồng bộ thứ tự khoá giữa các bulk song song.
     items = sorted(items, key=lambda it: it["profile_id"])
+    # R22 (Codex T7): kiểm quyền TRƯỚC khoá ``FOR UPDATE`` từng hồ sơ.
+    visible_ids = await _visible_profile_ids_for_bulk(db, [it["profile_id"] for it in items], rejector)
 
     for item in items:
         profile_id = item["profile_id"]
         expected_version = item["version"]
+        if profile_id not in visible_ids:
+            # R22 (Codex T7): không được xem / không có ⇒ CÙNG đường, KHÔNG khoá dòng nào.
+            failed_ids.append(profile_id)
+            errors[profile_id] = BULK_PROFILE_NOT_FOUND
+            continue
         try:
             per_profile_cb = None
             persist = None
@@ -14946,18 +15050,18 @@ async def bulk_reject(
 
                 if not profile:
                     failed_ids.append(profile_id)
-                    errors[profile_id] = "Profile not found"
+                    errors[profile_id] = BULK_PROFILE_NOT_FOUND
                     continue
 
-                # IDOR check
-                _check_idor_access(profile, rejector)
+                # IDOR check — R32 / W4: vai / đơn vị đọc lại DƯỚI khoá, ngay sau khoá hồ sơ của mục (trong savepoint mục).
+                _check_idor_access(profile, await _bulk_actor_scope_under_lock(db, rejector))
 
                 # State machine validation
                 try:
                     validate_transition(profile.status, "rejected")
-                except ValueError as e:
+                except ValueError:
                     failed_ids.append(profile_id)
-                    errors[profile_id] = str(e)
+                    errors[profile_id] = BULK_INVALID_TRANSITION
                     continue
 
                 # Optimistic locking
@@ -15072,7 +15176,7 @@ async def bulk_reject(
 
         except ResourceNotFoundError:
             failed_ids.append(profile_id)
-            errors[profile_id] = "Profile not found"
+            errors[profile_id] = BULK_PROFILE_NOT_FOUND
         except Exception as e:
             # F259: savepoint của mục đã lùi (lỗi nổi lên, hoặc bị lớp dưới nuốt rồi lộ ra ở lệnh sau); giao
             # dịch ngoài còn dùng được. Lỗi CSDL gốc (40P01 ⇒ câu "thử lại") lấy từ savepoint nếu có.
@@ -15112,7 +15216,7 @@ async def bulk_reject(
         "failed_count": len(failed_ids),
         "failed_ids": failed_ids,
         "errors": errors if errors else None,
-        "message": f"Rejected {success_count} of {len(items)} profiles",
+        "message": BULK_REJECT_SUMMARY_TEMPLATE.format(n=success_count, m=len(items)),
     }, mega_callback
 
 
@@ -15206,7 +15310,13 @@ async def bulk_assign(
     # ``admission_profile`` rows) — needlessly broad and would
     # interfere with concurrent doc/status/score mutations on the
     # same profile that don't conflict with assignment.
+    # R22 (Codex T7): kiểm quyền TRƯỚC khoá ``lead FOR UPDATE`` — hồ sơ không được xem ≡ id không có (không khoá, cùng câu).
+    visible_ids = await _visible_profile_ids_for_bulk(db, list(profile_ids), assigner)
     for profile_id in sorted(profile_ids):
+        if profile_id not in visible_ids:
+            failed_ids.append(profile_id)
+            errors[profile_id] = BULK_PROFILE_NOT_FOUND
+            continue
         try:
             # Step 1: lock the lead row (the row we actually write
             # to). ``populate_existing=True`` forces SQLAlchemy to
@@ -15227,7 +15337,7 @@ async def bulk_assign(
             lead_locked = (await db.execute(stmt)).scalar_one_or_none()
             if not lead_locked:
                 failed_ids.append(profile_id)
-                errors[profile_id] = "Profile not found"
+                errors[profile_id] = BULK_PROFILE_NOT_FOUND
                 continue
 
             # Step 2: load profile (no lock — assignment doesn't write
@@ -15242,7 +15352,7 @@ async def bulk_assign(
             profile = (await db.execute(profile_stmt)).scalar_one_or_none()
             if not profile:
                 failed_ids.append(profile_id)
-                errors[profile_id] = "Profile not found"
+                errors[profile_id] = BULK_PROFILE_NOT_FOUND
                 continue
             # Pin the locked lead row onto the profile so the audit
             # log + IDOR check below read the freshly-locked state,
@@ -15250,9 +15360,13 @@ async def bulk_assign(
             profile.lead = lead_locked
 
             # IDOR check for non-admin (return "not found" to prevent enumeration)
-            if assigner.role != UserRole.ADMIN and profile.lead.unit_id != assigner.unit_id:
+            # R32 / W4: vai / đơn vị người phân công đọc lại DƯỚI khoá (sau khoá lead của mục); mất quyền ⇒ ``role`` None ⇒ từ chối.
+            assigner_scope = await _bulk_actor_scope_under_lock(db, assigner)
+            if assigner_scope.role is None or (
+                assigner_scope.role != UserRole.ADMIN and profile.lead.unit_id != assigner_scope.unit_id
+            ):
                 failed_ids.append(profile_id)
-                errors[profile_id] = "Profile not found"
+                errors[profile_id] = BULK_PROFILE_NOT_FOUND
                 continue
 
             # (b) Invariant lead.unit == officer.unit — áp cho MỌI role kể cả
@@ -15309,5 +15423,5 @@ async def bulk_assign(
         "failed_count": len(failed_ids),
         "failed_ids": failed_ids,
         "errors": errors if errors else None,
-        "message": f"Assigned {success_count} of {len(profile_ids)} profiles to officer",
+        "message": BULK_ASSIGN_SUMMARY_TEMPLATE.format(n=success_count, m=len(profile_ids)),
     }

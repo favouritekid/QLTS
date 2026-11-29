@@ -310,12 +310,17 @@ async def test_nang_cap_khoi_phuc_nguoi_tai_dau_tai_bang_chung_va_luoc_do_khop_m
         await k.execute("UPDATE profile_document SET rejection_reason = 'x' WHERE id = $1", d1)
         assert (await _cot(k, d1))["row_version"] == 2
 
-        # Lược đồ GĐ1b sau nâng cấp == lược đồ dựng thẳng từ model.
+        # Lược đồ GĐ1b sau nâng cấp == lược đồ dựng thẳng từ model, TRỪ phần các revision SAU thêm vào bảng GĐ1b (E6
+        # ``crgrevoke20261126``: cột ``revoke_reason`` của ``document_cross_review_grant``) — đó là lược đồ TẠI ``gd1b20261117``.
+        from tests.integration.test_gd2a_migration import GO_CRG_REVOKE
+
         ten_mau = await _tao_db()
         try:
             await _create_all(ten_mau)
             km = await asyncpg.connect(_url(ten_mau, "postgresql"))
             try:
+                for cau in GO_CRG_REVOKE:
+                    await km.execute(cau)
                 mau = await _luoc_do(km)
             finally:
                 await km.close()

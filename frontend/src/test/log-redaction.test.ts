@@ -64,7 +64,7 @@ describe("summarizeApiError — danh sách trường được phép", () => {
 
   it("in TÊN TRƯỜNG không hợp lệ nhưng không in giá trị đã gửi", () => {
     const body = JSON.stringify({
-      detail: "Request validation failed",
+      detail: "Dữ liệu gửi lên chưa hợp lệ.",
       error_code: "VALIDATION_ERROR",
       errors: [
         {

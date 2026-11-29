@@ -3,7 +3,7 @@
 Phase 3 PR-3C Sub-2 — Choice-engine cascade orchestration (T6 publish).
 
 Orchestrates the multi-NV admit cascade: loops `profile.choices` by
-`display_order`, applies gates (min_gpa, graduation_year), scores per
+`display_order`, applies gates (eligibility, graduation_year — min_gpa REMOVED 26-11), scores per
 choice via `AdmissionScoringService.calculate_score()`, and writes the
 admit/reject decision PLUS the `bonus_rule_snapshot` (Q-P3-11 — snapshot
 tại T6, NOT T1 submit).
@@ -31,7 +31,7 @@ For each `choice` in `profile.choices.order_by(display_order)`:
                                        ?? method.default_bonus_rule
   2. Snapshot to `choice.bonus_rule_snapshot` (Q-P3-11)
   3. Apply gates (Sub-1 helpers):
-     - `_check_min_gpa(profile.gpa_overall, criteria.min_gpa)`
+     - (min GPA gate REMOVED — owner 26-11: judge by admission score + floor only)
      - `_check_graduation_year_range(...)` (NO-OP cho mùa 2026)
   4. If any gate fails → `choice.decision = 'rejected'` + capture reason
      into `eligibility_check_result`. Continue to next choice.
@@ -520,8 +520,9 @@ class ChoiceGateOutcome:
     """Kết quả các CỔNG điều kiện của MỘT nguyện vọng — MỘT nguồn cho T6 (:func:`_evaluate_single_choice`) và máy xét mới
     GĐ2-B (``admission_review_rules.choice_gate_facts``; đặc tả GĐ2-B bản 4 §6.5 bước 7).
 
-    * ``reason_codes`` khác rỗng ⇒ trượt TRƯỚC bước tính điểm (``ELIGIBILITY_FAIL:<lý do>``, ``BELOW_MIN_GPA``,
-      ``MISSING_GPA_OVERALL``, ``GRADUATION_YEAR_OUT_OF_RANGE``); khi ấy ``score_result`` là ``None``.
+    * ``reason_codes`` khác rỗng ⇒ trượt TRƯỚC bước tính điểm (``ELIGIBILITY_FAIL:<lý do>``,
+      ``GRADUATION_YEAR_OUT_OF_RANGE``); khi ấy ``score_result`` là ``None``. (``BELOW_MIN_GPA`` / ``MISSING_GPA_OVERALL``
+      không còn sinh ra — cổng điểm TB đã bỏ, owner 26-11.)
     * ``score_result``: kết quả ``calculate_score`` (CHƯA cộng ưu tiên) — chỉ có khi có tiêu chí, có điểm môn và tổ hợp có môn.
       Mã ``BELOW_MIN_SCORE`` (điểm chuẩn) nằm trong ``disqualification_codes`` của nó — T6 dùng, lần xét KHÔNG dùng (Q4).
     * ``has_subject_scores`` / ``has_scoring_config``: để nơi gọi phân biệt "không có điểm" (``NO_VALID_SCORES``) với "thiếu tiêu
@@ -546,12 +547,16 @@ def evaluate_choice_gates(
     profile: "AdmissionProfile",
     choice: "AdmissionProfileChoice",
 ) -> ChoiceGateOutcome:
-    """Cổng 0 (trình độ / loại hình + đủ điều kiện văn hoá), cổng 1 (điểm TB tối thiểu), cổng 2 (năm tốt nghiệp — NO-OP mùa
-    2026) rồi ``calculate_score`` — đúng thứ tự và đúng hàm mà :func:`_evaluate_single_choice` vẫn dùng (tách ra để máy xét mới
+    """Cổng 0 (trình độ / loại hình + đủ điều kiện văn hoá), cổng 2 (năm tốt nghiệp — NO-OP mùa 2026) rồi ``calculate_score`` — đúng thứ tự và đúng hàm mà :func:`_evaluate_single_choice` vẫn dùng (tách ra để máy xét mới
     GĐ2-B dùng CHUNG, không chép luật). KHÔNG cộng ưu tiên, KHÔNG quyết đạt / trượt theo điểm chuẩn — phần ấy là của nơi gọi.
 
     Thiếu cấu hình trình độ / loại hình ⇒ ``ChoiceTargetLevelNotConfigured`` (owner Q20(a)); thiếu chuỗi eager-load ⇒
-    ``T6ChainNotLoaded`` — như trước. Không đọc CSDL (đối tượng phải đã nạp sẵn)."""
+    ``T6ChainNotLoaded`` — như trước. Không đọc CSDL (đối tượng phải đã nạp sẵn).
+
+    Cổng 1 cũ (điểm TB tối thiểu ``criteria.min_gpa`` so ``profile.gpa_overall``) ĐÃ BỎ cho MỌI nơi gọi — T6
+    (``_evaluate_single_choice`` → ``evaluate_cascade`` → ``publish_result``) lẫn máy xét GĐ2-B (``choice_gate_facts``).
+    Owner chốt 26-11: "bỏ ngưỡng điểm TB khỏi máy xét" rồi "bỏ luôn ở đường cũ" — hai đường cùng chỉ xét điểm xét + điểm
+    sàn; cột ``gpa_overall`` không được điền. Cột / cấu hình ``min_gpa`` GIỮ NGUYÊN (không đọc ở đây nữa)."""
     path = choice.admission_path
 
     # Q9 #07 Phase E.4 — Gate 0: eligibility per target_level/admission_type
@@ -572,17 +577,11 @@ def evaluate_choice_gates(
     if not passed_elig:
         return ChoiceGateOutcome((f"ELIGIBILITY_FAIL:{elig_reason}",), None, False, False)
 
-    # Gate 1: min GPA threshold (Sub-1 helper)
+    # Gate 1 (điểm TB tối thiểu) — ĐÃ BỎ cho mọi nơi gọi (owner 26-11, xem docstring). KHÔNG thêm lại ở đây: test
+    # ``test_gd2b_luat_thuan.py::test_r1_*`` khoá cả T6 lẫn lần xét.
     # AdmissionPath has FK to AdmissionCriteria via criteria_id. Eager-loaded.
     criteria = getattr(path, "criteria", None)
     if criteria is not None:
-        passed_gpa, reason = AdmissionScoringService._check_min_gpa(
-            profile_gpa_overall=getattr(profile, "gpa_overall", None),
-            criteria_min_gpa=getattr(criteria, "min_gpa", None),
-        )
-        if not passed_gpa:
-            return ChoiceGateOutcome((reason,), None, False, False)
-
         # Gate 2: graduation year range (Sub-1 helper; NO-OP cho mùa 2026)
         # Phase 4 will activate by passing criteria.min/max_graduation_year
         passed_year, reason = AdmissionScoringService._check_graduation_year_range(

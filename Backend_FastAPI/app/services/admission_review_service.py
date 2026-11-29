@@ -40,6 +40,7 @@ from app.repositories import admission_review_repository as review_repo
 from app.services import admission_review_errors as errors
 from app.services.admission_quota_table_service import read_quota_fingerprint
 from app.services.admission_review_rules import format_score
+from app.services.admission_review_rules import rule_outdated as rules_rule_outdated
 
 log = structlog.get_logger(__name__)
 
@@ -185,6 +186,8 @@ def run_summary_out(
         "config_changed_since_run": config_changed_since_run(
             run.inputs, session_version=session_version, quota_table=quota_table
         ),
+        # R20 (Codex S1): lượt tính theo bộ luật cũ ⇒ giao diện báo "chạy kiểm lại"; cổng ghi lựa chọn từ chối (một vị từ).
+        "rule_outdated": rules_rule_outdated(run.rule_version),
     }
 
 
@@ -212,6 +215,8 @@ def run_out(
         "config_changed_since_run": config_changed_since_run(
             run.inputs, session_version=session_version, quota_table=quota_table
         ),
+        # R20 (Codex S1): lượt tính theo bộ luật cũ ⇒ giao diện báo "chạy kiểm lại"; cổng ghi lựa chọn từ chối (một vị từ).
+        "rule_outdated": rules_rule_outdated(run.rule_version),
     }
 
 
@@ -622,4 +627,27 @@ async def list_rows(
     counts = {t: 0 for t in REVIEW_TABS}
     counts.update({str(k): int(v) for k, v in ((run.summary or {}).get("tab_counts") or {}).items()})
     out["tab_counts"] = counts
+    return out
+
+
+# ═══════════════════════════════ danh mục câu lý do (R2 nhóm 1, owner 26-11 — "một nguồn") ═══════════════════════════════
+#: Câu dự phòng cho mã ``MISSING_GPA_OVERALL`` (bảng câu chữ 1.9, owner duyệt 26-11). Mã không còn sinh ra sau khi bỏ cổng điểm
+#: TB (R1) nhưng dòng / ảnh chụp cũ có thể còn mang nó.
+MISSING_GPA_OVERALL_SENTENCE = "Chưa có điểm trung bình chung"
+
+
+def _sentence_case(text: str) -> str:
+    """Viết hoa chữ cái ĐẦU (trình bày — bảng câu chữ nhóm 1: "mỗi câu thêm chữ hoa ở đầu"); phần còn lại giữ NGUYÊN văn."""
+    return text[:1].upper() + text[1:]
+
+
+def reason_catalog() -> Dict[str, str]:
+    """``{mã: câu}`` cho màn Lần xét: câu lý do chặn của cổng Hội đồng (``council_set_gate_service.BLOCK_REASONS`` — MỘT nguồn,
+    chính câu màn Hội đồng đang dùng; chỉ viết hoa chữ đầu, không sửa nghĩa) + ``MISSING_GPA_OVERALL``. Thứ tự: thứ tự của
+    ``BLOCK_REASONS`` rồi mã dự phòng. Không đọc CSDL."""
+    from app.services.admission_scoring_service import DisqualificationReason
+    from app.services.council_set_gate_service import BLOCK_REASONS
+
+    out = {code: _sentence_case(text) for code, text in BLOCK_REASONS.items()}
+    out[DisqualificationReason.MISSING_GPA_OVERALL.value] = MISSING_GPA_OVERALL_SENTENCE
     return out
