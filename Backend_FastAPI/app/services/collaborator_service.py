@@ -534,7 +534,8 @@ async def get_collaborator_stats(
 async def _claim_routing_officer_id(db: AsyncSession, collaborator: models.Collaborator) -> Optional[int]:
     """Người nhận lead mới do CTV gửi — gói B lượt 3, R66 (owner 30-11): ``managed_by_officer_id`` CHỈ khi người ấy còn qua
     :func:`collaborator_manager_rejection` (Q-B2: đang hoạt động, vai cán bộ, CÙNG đơn vị CTV); ngược lại ``None`` (lead chưa
-    gán). Không cản việc chuyển / khoá / đổi vai cán bộ — chỉ không định tuyến theo người không còn hợp lệ.
+    gán; R69 — ``submit_lead_claim`` đưa lead ấy vào chia tự động sau commit). Không cản việc chuyển / khoá / đổi vai cán bộ —
+    chỉ không định tuyến theo người không còn hợp lệ.
 
     Đọc dòng người DƯỚI khoá ``FOR SHARE`` (``lock_user_role_share`` — như tạo / sửa CTV): đổi đơn vị / vai / khoá người ấy
     (``FOR NO KEY UPDATE``) phải chờ tới commit ⇒ lead không được gán cho người vừa rời đơn vị giữa lúc đọc và lúc commit. Gọi
@@ -548,7 +549,7 @@ async def _claim_routing_officer_id(db: AsyncSession, collaborator: models.Colla
     reason = collaborator_manager_rejection(manager_row, collaborator.unit_id)
     if reason is not None:
         log.warning(
-            "CTV manager no longer qualifies (Q-B2), lead stays in CTV unit unassigned",
+            "CTV manager no longer qualifies (Q-B2), lead goes to CTV unit auto-assignment",
             collaborator_id=collaborator.id,
             officer_id=manager_id,
             reason=reason,
@@ -585,6 +586,9 @@ async def submit_lead_claim(
         raise BusinessRuleViolation("Không thể giới thiệu lead có cùng số điện thoại với CTV")
     if claim_data.email and collaborator.email and claim_data.email.lower() == collaborator.email.lower():
         raise BusinessRuleViolation("Không thể giới thiệu lead có cùng email với CTV")
+
+    # Gói B lượt 4 — R69: lead MỚI rơi vào nhánh "người quản lý không còn hợp lệ" (R66) ⇒ chia tự động sau commit.
+    needs_auto_assignment = False
 
     # First-touch lock with FOR UPDATE
     # A1: LeadClaim created INSIDE savepoint for atomicity
@@ -628,6 +632,12 @@ async def submit_lead_claim(
             # (``pending`` — đúng nhánh "độc lập" sẵn có, như lead thường chờ chia). Bản cũ chỉ kiểm ``active`` rồi đặt lead vào
             # ``officer.unit_id`` ⇒ cán bộ đã chuyển sang đơn vị B kéo lead của CTV đơn vị A sang B.
             routed_officer_id = await _claim_routing_officer_id(db, collaborator)
+            # Gói B lượt 4 — R69 (owner 30-11): CTV CÓ người quản lý nhưng người ấy không còn qua vị từ B2 ⇒ lead (ở đơn vị CTV,
+            # ``pending``) đi qua CHÍNH cơ chế chia tự động của lead tạo thường (``process_automatic_lead_assignment_task``, gọi
+            # SAU commit — xem ``_post_commit`` dưới). CTV độc lập (không có người quản lý) GIỮ nhánh cũ: ``pending``, không chia.
+            needs_auto_assignment = (
+                collaborator.managed_by_officer_id is not None and routed_officer_id is None
+            )
 
             # Create new lead
             lead = models.Lead(
@@ -692,7 +702,29 @@ async def submit_lead_claim(
         claim_id=claim.id,
     )
 
-    return (lead, claim), None
+    if not needs_auto_assignment:
+        return (lead, claim), None
+
+    lead_id_for_callback = lead.id
+
+    async def _post_commit():
+        """Router gọi SAU ``db.commit()`` (cùng khuôn ``lead_service.create_lead``): đưa lead vào tác vụ chia tự động. Gửi tác vụ
+        hỏng ⇒ chỉ ghi log, lead nằm lại ``pending`` ở đơn vị CTV (như đường thường). Tác vụ chạy mà không có cán bộ sẵn sàng /
+        mọi người đầy tải ⇒ tác vụ tự đặt ``failed`` + báo "chia lead thất bại" (đầy tải thì thử lại) — y như lead tạo thường."""
+        try:
+            from app.celery_utils import process_automatic_lead_assignment_task
+
+            process_automatic_lead_assignment_task.delay(lead_id_for_callback)
+            log.info("Auto-assignment task dispatched for CTV lead (manager no longer qualifies)", lead_id=lead_id_for_callback)
+        except Exception as e:
+            log.error(
+                "Failed to dispatch Celery auto-assignment task for CTV lead",
+                lead_id=lead_id_for_callback,
+                error=str(e),
+                exc_info=True,
+            )
+
+    return (lead, claim), _post_commit
 
 
 async def review_lead_claim(

@@ -1597,9 +1597,23 @@ async def _sua_user(user_id: int, **values) -> None:
             await session.execute(update(models.User).where(models.User.id == user_id).values(**values))
 
 
+async def _id_lead_theo_sdt(phone: str):
+    async with AsyncSessionLocal() as session:
+        return (await session.execute(select(models.Lead.id).where(models.Lead.phone == phone))).scalar_one_or_none()
+
+
 @pytest_asyncio.fixture
-async def az15(client: AsyncClient, seed_lead_dependencies, seed_other_unit):
+async def az15(client: AsyncClient, seed_lead_dependencies, seed_other_unit, monkeypatch):
+    # R69: lead CTV có người quản lý không hợp lệ đi qua tác vụ chia tự động (Celery) SAU commit — giả tác vụ cho MỌI ca của
+    # lớp: ca R66 đọc trạng thái lead NGAY sau yêu cầu (chưa chia), ca R69 đọc lời gọi tác vụ.
+    from unittest.mock import MagicMock
+
+    import app.celery_utils as celery_utils
+
+    chia = MagicMock()
+    monkeypatch.setattr(celery_utils, "process_automatic_lead_assignment_task", chia)
     nguoi = {
+        "chia": chia,
         "admin": await _tao_user("az15_admin", "admin", None),
         "officer_a": await _tao_user("az15_officer_a", "officer", UNIT_A),  # người quản lý CTV
         "ctv_user": await _tao_user("az15_ctv", "collaborator", UNIT_A),
@@ -1634,6 +1648,19 @@ class TestAZ15GanLeadTheoNguoiQuanLyCTV:
 
     async def test_doi_chung_lead_ctv_nguoi_quan_ly_hop_le_gan_thang(self, client, az15):
         assert await self._ctv_gui(client, az15, "0912001513") == (UNIT_A, az15["officer_a"]["id"], "assigned")
+
+    async def test_lead_ctv_nguoi_quan_ly_khong_hop_le_chuyen_chia_tu_dong(self, client, az15):
+        # R69 (owner 30-11): người quản lý đã rời đơn vị CTV ⇒ lead (ở đơn vị CTV, chưa gán — ca R66) vào CHÍNH tác vụ chia tự
+        # động của lead tạo thường, đúng một lần, với id của lead vừa tạo.
+        await _sua_user(az15["officer_a"]["id"], unit_id=UNIT_B)
+        await self._ctv_gui(client, az15, "0912001514")
+        lead_id = await _id_lead_theo_sdt("0912001514")
+        az15["chia"].delay.assert_called_once_with(lead_id)
+
+    async def test_doi_chung_lead_ctv_nguoi_quan_ly_hop_le_khong_goi_chia(self, client, az15):
+        # Người quản lý hợp lệ ⇒ gán thẳng (ca R66 đối chứng), không đưa vào chia tự động.
+        await self._ctv_gui(client, az15, "0912001515")
+        az15["chia"].delay.assert_not_called()
 
     async def _quan_tri_tao_lead_gioi_thieu(self, client, az15, monkeypatch, phone: str, unit_id: int):
         # Lead KHÔNG gán thẳng ⇒ đi qua chia tự động (Celery) — giả tác vụ để kết quả "chưa gán" không bị lượt chia tự động
