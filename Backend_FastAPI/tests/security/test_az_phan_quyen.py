@@ -1645,6 +1645,10 @@ class TestAZ15GanLeadTheoNguoiQuanLyCTV:
 # Chủ sở hữu: ``deps.user_admin_unit_choices`` / ``deps.collaborator_unit_choices`` (route chỉ đọc lại). Cây đơn vị của Quản
 # lý kèm đơn vị CON; cổng R60 / R65 không ⇒ ô chọn phải lấy từ đây, không từ cây.
 ASSIGNABLE_UNITS_URL = "/api/users/me/assignable-units"
+#: Đơn vị con của A dựng bằng id TƯỜNG MINH, trên dải id tự sinh — CÙNG khuôn ``seed_other_unit`` (``TestOrgData.UNIT_2`` =
+#: 9001). Seed ghi ``organization_unit`` bằng id tường minh (UNIT_A = 1) mà KHÔNG đẩy sequence; ``TRUNCATE … RESTART IDENTITY``
+#: đặt sequence về 1 ⇒ để CSDL tự sinh id thì đụng ``organization_unit_pkey`` (id 1) — lỗi setup CI biến thể 30-11.
+DON_VI_CON_AZ16 = 9116
 
 
 @pytest_asyncio.fixture
@@ -1656,10 +1660,11 @@ async def az16(client: AsyncClient, seed_lead_dependencies, seed_other_unit):
     await _gan_quan_ly(nguoi["mgr"]["id"], UNIT_A)
     async with AsyncSessionLocal() as session:
         async with session.begin():
-            con = models.OrganizationUnit(name="AZ16 đơn vị con của A", type="department", parent_id=UNIT_A)
-            session.add(con)
-            await session.flush()
-            nguoi["don_vi_con"] = con.id
+            if await session.get(models.OrganizationUnit, DON_VI_CON_AZ16) is None:
+                session.add(models.OrganizationUnit(
+                    id=DON_VI_CON_AZ16, name="AZ16 đơn vị con của A", type="department", parent_id=UNIT_A,
+                ))
+    nguoi["don_vi_con"] = DON_VI_CON_AZ16
     return nguoi
 
 
