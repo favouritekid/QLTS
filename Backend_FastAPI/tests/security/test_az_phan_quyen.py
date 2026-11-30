@@ -75,6 +75,8 @@ MAT_KHAU = "AzP@ssw0rd!2026"
 #: Gói B lượt 4 — R68: câu 404 owner duyệt 30-11 cho đơn vị ngoài phạm vi ở R60 / R65 — viết TAY (không import hằng) để khoá
 #: đúng từng chữ.
 CAU_404_DON_VI_NGOAI_PHAM_VI = "Không tìm thấy đơn vị này trong phạm vi bạn quản lý."
+#: Gói B lượt 5 — R73: câu 404 owner duyệt 30-11 cho đường Quản trị (tạo / sửa tài khoản, đơn vị không tồn tại) — viết TAY.
+CAU_404_DON_VI_KHONG_TON_TAI = "Không tìm thấy đơn vị này."
 #: Id đơn vị KHÔNG tồn tại (không seed nào ghi) — để so câu 404 với đơn vị ngoài phạm vi CÓ tồn tại (UNIT_B).
 DON_VI_KHONG_TON_TAI = 987651
 
@@ -1136,6 +1138,25 @@ class TestAZ9NguoiQuanLyCTV:
         assert res.status_code == 201, res.text
         assert res.json()["managed_by_officer_id"] == az9["officer_a"]["id"]
 
+    async def _quan_ly_tao_ctv(self, client, az9, phone: str, unit_id: int):
+        h = await _cookie(client, az9["mgr_a"])
+        return await _goi(client, "POST", COLLAB_URL, h, json={
+            "full_name": f"AZ9 CTV {phone}", "phone": phone, "unit_id": unit_id,
+        })
+
+    async def test_quan_ly_tao_ctv_don_vi_ngoai_pham_vi_cau_404(self, client, az9):
+        # R73 (owner 30-11): Quản lý A tạo CTV ở đơn vị B ⇒ CHUNG câu 404 với R60 / R65 (viết tay, khoá đúng từng chữ).
+        res = await self._quan_ly_tao_ctv(client, az9, "0912000913", UNIT_B)
+        assert not await _co_ctv_sdt("0912000913"), f"Quản lý tạo được CTV ở đơn vị ngoài phạm vi ({res.status_code})"
+        assert (res.status_code, _chi_tiet(res)) == (404, CAU_404_DON_VI_NGOAI_PHAM_VI), res.text
+
+    async def test_quan_ly_tao_ctv_don_vi_khong_ton_tai_cung_cau_ngoai_pham_vi(self, client, az9):
+        # R73: đơn vị KHÔNG tồn tại và đơn vị ngoài phạm vi CÓ tồn tại (B) phải ra CÙNG (mã, câu) — khác nhau là lộ tồn tại.
+        khong_co = await self._quan_ly_tao_ctv(client, az9, "0912000914", DON_VI_KHONG_TON_TAI)
+        assert not await _co_ctv_sdt("0912000914"), f"tạo được CTV ở đơn vị không tồn tại ({khong_co.status_code})"
+        ngoai = await self._quan_ly_tao_ctv(client, az9, "0912000915", UNIT_B)
+        assert (khong_co.status_code, _chi_tiet(khong_co)) == (ngoai.status_code, _chi_tiet(ngoai)), (khong_co.text, ngoai.text)
+
     async def test_sua_ctv_nguoi_quan_ly_don_vi_khac_bi_tu_choi(self, client, az9):
         from app.core.constants import COLLABORATOR_MANAGER_NOT_FOUND_DETAIL
 
@@ -1343,6 +1364,12 @@ class TestAZ11QuanLyTaoTaiKhoanGanDonVi:
         assert res.status_code == 201, res.text
         assert await _don_vi_cua_username("az11_qt_tao") is None
 
+    async def test_quan_tri_tao_tai_khoan_don_vi_khong_ton_tai_cau_tieng_viet(self, client, az11):
+        # R73 (owner 30-11): đường Quản trị, đơn vị không tồn tại ⇒ 404 câu tiếng Việt (viết tay), thay "Organization unit not found".
+        res = await self._tao(client, az11, "admin", "az11_qt_khong_dv", unit_id=DON_VI_KHONG_TON_TAI)
+        assert not await _co_username("az11_qt_khong_dv"), f"tạo được tài khoản ở đơn vị không tồn tại ({res.status_code})"
+        assert (res.status_code, _chi_tiet(res)) == (404, CAU_404_DON_VI_KHONG_TON_TAI), res.text
+
 
 # =============================================================================
 # (12) GÓI B LƯỢT 2 — R61 (owner 29-11): /api/admin/users/statistics ĐẾM THEO ĐƠN VỊ QUẢN LÝ
@@ -1546,12 +1573,12 @@ class TestAZ14SuaTaiKhoanDoiDonVi:
         ngoai = await self._sua(client, az14, "mgr", unit_id=UNIT_B)
         assert (khong_co.status_code, _chi_tiet(khong_co)) == (ngoai.status_code, _chi_tiet(ngoai)), (khong_co.text, ngoai.text)
 
-    async def test_doi_chung_quan_tri_sua_tai_khoan_don_vi_khong_ton_tai_giu_cau_cu(self, client, az14):
-        # R68 chỉ đổi đường Quản lý; Quản trị thấy mọi đơn vị nên câu "không tồn tại" giữ nguyên (không lộ gì).
+    async def test_quan_tri_sua_tai_khoan_don_vi_khong_ton_tai_cau_tieng_viet(self, client, az14):
+        # R73 (owner 30-11; thay ca đối chứng R68 "giữ câu cũ"): Quản trị thấy mọi đơn vị nên câu "không tồn tại" không lộ gì —
+        # nay là câu tiếng Việt owner duyệt (viết tay), thay "Organization unit with id … not found.".
         res = await self._sua(client, az14, "admin", unit_id=DON_VI_KHONG_TON_TAI)
-        assert (res.status_code, _chi_tiet(res)) == (
-            404, f"Organization unit with id {DON_VI_KHONG_TON_TAI} not found."
-        ), res.text
+        assert await _don_vi_user(az14["dich"]["id"]) == UNIT_A, f"đổi được đơn vị sang id không tồn tại ({res.status_code})"
+        assert (res.status_code, _chi_tiet(res)) == (404, CAU_404_DON_VI_KHONG_TON_TAI), res.text
 
     async def test_quan_ly_sua_tai_khoan_bo_trong_don_vi_bi_tu_choi(self, client, az14):
         res = await self._sua(client, az14, "mgr", unit_id=0)

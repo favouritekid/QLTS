@@ -2593,9 +2593,13 @@ NEW_USER_NO_MANAGED_UNIT_DETAIL = "Bạn chưa được phân công quản lý �
 NEW_USER_UNIT_REQUIRED_DETAIL = "Vui lòng chọn đơn vị cho tài khoản mới trong số đơn vị bạn quản lý."
 #: R60 / R65 — người không phải Quản trị gửi đơn vị NGOÀI tập :func:`user_admin_unit_choices` (đơn vị không tồn tại cũng là
 #: ngoài tập). Gói B lượt 4 — R68 (owner 30-11 duyệt chữ): MỘT câu 404 cho cả hai ca ⇒ không lộ đơn vị có tồn tại hay không.
-#: Đường Quản trị KHÔNG dùng câu này (giữ câu cũ: tạo "Organization unit not found", sửa "Organization unit with id … not
-#: found.") — Quản trị thấy mọi đơn vị nên câu "không tồn tại" không lộ gì.
+#: Lượt 5 — R73 (owner 30-11): Quản lý tạo CTV ở đơn vị ngoài phạm vi (:func:`validate_collaborator_create`) dùng CHUNG câu này.
+#: Đường Quản trị KHÔNG dùng câu này mà dùng :data:`USER_UNIT_NOT_FOUND_DETAIL` — Quản trị thấy mọi đơn vị nên câu "không tồn
+#: tại" không lộ gì.
 USER_UNIT_OUT_OF_SCOPE_DETAIL = "Không tìm thấy đơn vị này trong phạm vi bạn quản lý."
+#: Gói B lượt 5 — R73 (owner 30-11 duyệt chữ): Quản trị tạo / sửa tài khoản với đơn vị KHÔNG tồn tại (thay hai câu tiếng Anh
+#: "Organization unit not found" / "Organization unit with id … not found."). Mã 404 giữ.
+USER_UNIT_NOT_FOUND_DETAIL = "Không tìm thấy đơn vị này."
 
 
 async def resolve_new_user_unit(
@@ -2607,16 +2611,17 @@ async def resolve_new_user_unit(
 
     Dùng CHÍNH phạm vi danh sách tài khoản (:func:`resolve_user_directory_scope`, ``picker_allowed=False``) ⇒ tài khoản vừa tạo
     luôn hiện trong danh sách của người tạo (lý do của R60):
-    - Quản trị (phạm vi ``None``): KHÔNG bắt chọn (như trước); gửi đơn vị thì đơn vị phải tồn tại (404), không thì ``None``.
+    - Quản trị (phạm vi ``None``): KHÔNG bắt chọn (như trước); gửi đơn vị thì đơn vị phải tồn tại (404
+      :data:`USER_UNIT_NOT_FOUND_DETAIL` — R73), không thì ``None``.
     - Phạm vi RỖNG ⇒ 403 :data:`NEW_USER_NO_MANAGED_UNIT_DETAIL`.
     - Không gửi đơn vị: quản lý đúng MỘT đơn vị ⇒ tự điền đơn vị ấy; từ hai đơn vị ⇒ 400 :data:`NEW_USER_UNIT_REQUIRED_DETAIL`.
     - Gửi đơn vị NGOÀI phạm vi (kể cả đơn vị không tồn tại) ⇒ 404 :data:`USER_UNIT_OUT_OF_SCOPE_DETAIL` (R68 — MỘT câu, không
-      lộ đơn vị có tồn tại hay không). ``validate_collaborator_create`` (tạo CTV) vẫn giữ câu cũ "Organization unit not found".
+      lộ đơn vị có tồn tại hay không). ``validate_collaborator_create`` (tạo CTV) dùng CHUNG câu ấy (R73).
     """
     managed = await user_admin_unit_choices(db, current_user)
     if managed is None:
         if requested_unit_id is not None and await db.get(models.OrganizationUnit, requested_unit_id) is None:
-            raise ResourceNotFoundError("Organization unit not found")
+            raise ResourceNotFoundError(detail=USER_UNIT_NOT_FOUND_DETAIL)
         return requested_unit_id
     if not managed:
         raise PermissionDeniedError(detail=NEW_USER_NO_MANAGED_UNIT_DETAIL)
@@ -2644,7 +2649,8 @@ async def resolve_user_unit_change(
     trống. Trả đơn vị mới (``None`` = bỏ trống).
 
     CÙNG tập với tạo tài khoản (:func:`user_admin_unit_choices` — R60):
-    - Quản trị (tập ``None``): như trước — bỏ trống được; đơn vị gửi lên phải tồn tại (404, giữ câu cũ của PUT).
+    - Quản trị (tập ``None``): như trước — bỏ trống được; đơn vị gửi lên phải tồn tại (404 :data:`USER_UNIT_NOT_FOUND_DETAIL`,
+      CÙNG câu với tạo tài khoản — R73).
     - Người khác: bỏ trống ⇒ 400 :data:`USER_UNIT_CLEAR_DENIED_DETAIL`; đơn vị NGOÀI tập (kể cả không tồn tại — KHÔNG tra tồn
       tại trước) ⇒ 404 :data:`USER_UNIT_OUT_OF_SCOPE_DETAIL` (CÙNG mã + câu với R60 — R68, không lộ đơn vị có tồn tại hay
       không). Gửi lại đúng đơn vị hiện tại (luôn thuộc tập, vì cổng
@@ -2658,7 +2664,7 @@ async def resolve_user_unit_change(
         return None
     if managed is None:
         if await db.get(models.OrganizationUnit, requested_unit_id) is None:
-            raise ResourceNotFoundError(detail=f"Organization unit with id {requested_unit_id} not found.")
+            raise ResourceNotFoundError(detail=USER_UNIT_NOT_FOUND_DETAIL)
         return requested_unit_id
     if requested_unit_id not in managed:
         raise ResourceNotFoundError(detail=USER_UNIT_OUT_OF_SCOPE_DETAIL)
@@ -3860,12 +3866,14 @@ async def validate_collaborator_create(
             )
         # Gói B lượt 3: tập đơn vị lấy từ ``collaborator_unit_choices`` (cùng nguồn với ô chọn của giao diện) — với Quản lý đã
         # có đơn vị, tập ấy đúng bằng ``[caller_unit]`` như trước (không đổi luật).
+        # Gói B lượt 5 — R73 (owner 30-11): câu 404 dùng CHUNG ``USER_UNIT_OUT_OF_SCOPE_DETAIL`` (như R60 / R65 — R68). Đơn vị
+        # không tồn tại cũng ngoài tập ⇒ CÙNG (mã, câu), KHÔNG tra tồn tại trước — không lộ đơn vị có tồn tại hay không.
         if (
             current_user.role == UserRole.MANAGER
             and data.unit_id is not None
             and data.unit_id not in collaborator_unit_choices(current_user)
         ):
-            raise ResourceNotFoundError("Organization unit not found")
+            raise ResourceNotFoundError(detail=USER_UNIT_OUT_OF_SCOPE_DETAIL)
     if data.user_id is not None:
         from ..services.collaborator_service import collaborator_link_target_allowed
 
