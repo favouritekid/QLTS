@@ -3799,6 +3799,20 @@ async def get_collaborator_for_user(
 from .constants import COLLABORATOR_LINKABLE_ROLES  # noqa: E402,F401
 
 
+def collaborator_unit_choices(current_user: models.User) -> Optional[List[int]]:
+    """Đơn vị người gọi được chọn cho hồ sơ CTV MỚI — MỘT nguồn cho cổng :func:`validate_collaborator_create` và ô chọn đơn vị
+    của giao diện (``GET /api/users/me/assignable-units``, gói B lượt 3 — R67). ``None`` ⇒ mọi đơn vị (Quản trị); vai được
+    tạo CTV khác ⇒ ĐÚNG ``User.unit_id`` của người gọi (Cán bộ còn bị dịch vụ ép về đơn vị mình); chưa có đơn vị hoặc vai không
+    được tạo ⇒ ``[]``. Không kèm đơn vị con."""
+    from .constants import COLLABORATOR_CREATOR_ROLES
+
+    if current_user.role == UserRole.ADMIN:
+        return None
+    if current_user.role not in COLLABORATOR_CREATOR_ROLES or current_user.unit_id is None:
+        return []
+    return [current_user.unit_id]
+
+
 async def validate_collaborator_create(
     data,
     db: AsyncSession,
@@ -3828,7 +3842,13 @@ async def validate_collaborator_create(
             raise PermissionDeniedError(
                 detail="Tài khoản chưa được gán đơn vị; không thể tạo cộng tác viên."
             )
-        if current_user.role == UserRole.MANAGER and data.unit_id not in (None, caller_unit):
+        # Gói B lượt 3: tập đơn vị lấy từ ``collaborator_unit_choices`` (cùng nguồn với ô chọn của giao diện) — với Quản lý đã
+        # có đơn vị, tập ấy đúng bằng ``[caller_unit]`` như trước (không đổi luật).
+        if (
+            current_user.role == UserRole.MANAGER
+            and data.unit_id is not None
+            and data.unit_id not in collaborator_unit_choices(current_user)
+        ):
             raise ResourceNotFoundError("Organization unit not found")
     if data.user_id is not None:
         from ..services.collaborator_service import collaborator_link_target_allowed

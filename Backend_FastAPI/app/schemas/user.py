@@ -214,6 +214,17 @@ class UserPickerSchema(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class UserAssignableUnits(BaseModel):
+    """Gói B lượt 3 — R67 (owner 30-11): đơn vị NGƯỜI GỌI được chọn ở ô chọn đơn vị, đọc từ ĐÚNG nguồn của cổng máy chủ.
+
+    ``None`` ⇒ cả cây (Quản trị). Danh sách ⇒ chỉ các đơn vị này, KHÔNG kèm đơn vị con; ``[]`` ⇒ không đơn vị nào.
+    - ``user_unit_ids``: gắn / chuyển tài khoản (tạo R60, sửa R65) — ``deps.user_admin_unit_choices``.
+    - ``collaborator_unit_ids``: tạo hồ sơ CTV — ``deps.collaborator_unit_choices``.
+    """
+    user_unit_ids: Optional[List[int]] = None
+    collaborator_unit_ids: Optional[List[int]] = None
+
+
 class UsersPagePicker(BaseModel):
     """Paginated container cho UserPickerSchema list. Mirrors UsersPage
     shape — chỉ thay users element type."""

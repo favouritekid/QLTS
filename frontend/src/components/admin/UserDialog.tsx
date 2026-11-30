@@ -36,7 +36,7 @@ import {
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { PasswordStrengthIndicator } from "./PasswordStrengthIndicator";
 import { SmartUnitSelector } from "@/components/common/selectors";
-import { useAdminCreateUser, useAdminUpdateUser } from "@/hooks/useAdminUsers";
+import { useAdminCreateUser, useAdminUpdateUser, useAssignableUnits } from "@/hooks/useAdminUsers";
 import { useRoles } from "@/hooks/usePolicies";
 import type { User } from "@/types/api.types";
 import { getAvatarUrl } from "@/lib/utils";
@@ -132,6 +132,9 @@ interface UserDialogProps {
   mode: "create" | "edit";
 }
 
+// R67: chưa biết tập đơn vị (đang tải / lỗi) ⇒ ô chọn RỖNG (máy chủ vẫn là nơi quyết). Hằng ngoài component để giữ tham chiếu.
+const NO_UNITS: readonly number[] = [];
+
 export function UserDialog({ open, onOpenChange, user, mode }: UserDialogProps) {
   const [avatarPreview, setAvatarPreview] = useState<string | null>(null);
   const [passwordValue, setPasswordValue] = useState("");
@@ -143,6 +146,11 @@ export function UserDialog({ open, onOpenChange, user, mode }: UserDialogProps) 
 
   const isCreate = mode === "create";
   const isEdit = mode === "edit";
+
+  // Gói B lượt 3 — R67 (owner 30-11): ô "Đơn vị" chỉ hiện đơn vị người tạo được gắn (Quản trị: cả cây; Quản lý: đúng đơn vị
+  // được phân công, KHÔNG kèm đơn vị con) — tập do máy chủ trả, cùng hàm với cổng R60.
+  const { data: assignableUnits } = useAssignableUnits({ enabled: open && isCreate });
+  const userUnitChoices = assignableUnits ? assignableUnits.user_unit_ids : NO_UNITS;
 
   // Extract available roles from Casbin roles (strip "role:" prefix)
   const availableRoles = useMemo(() => {
@@ -455,7 +463,7 @@ export function UserDialog({ open, onOpenChange, user, mode }: UserDialogProps) 
               />
             )}
 
-            {/* Unit (Create only) — R60: máy chủ quyết. Danh sách đơn vị lấy từ cây tổ chức máy chủ đã lọc theo người xem. */}
+            {/* Unit (Create only) — R60: máy chủ quyết. R67: chỉ hiện đơn vị máy chủ trả ở `useAssignableUnits`. */}
             {isCreate && (
               <FormField
                 control={form.control}
@@ -469,6 +477,7 @@ export function UserDialog({ open, onOpenChange, user, mode }: UserDialogProps) 
                         onChange={(val) => field.onChange(val ? Number(val) : undefined)}
                         placeholder="Chọn đơn vị"
                         disabled={isPending}
+                        restrictToUnitIds={userUnitChoices}
                       />
                     </FormControl>
                     <FormDescription>

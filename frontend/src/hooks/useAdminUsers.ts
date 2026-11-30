@@ -70,6 +70,35 @@ export function useAdminUsersList(
 }
 
 // ============================================
+// 🏢 ĐƠN VỊ NGƯỜI GỌI ĐƯỢC CHỌN (gói B lượt 3 — R67)
+// ============================================
+
+/**
+ * Đơn vị CHÍNH người đang đăng nhập được chọn ở ô chọn đơn vị — máy chủ đọc từ ĐÚNG hàm của cổng
+ * (`GET /api/users/me/assignable-units`). `null` = cả cây (Quản trị); mảng = CHỈ các đơn vị ấy, không kèm đơn vị con.
+ * - `user_unit_ids`: gắn / chuyển tài khoản (tạo R60, sửa R65).
+ * - `collaborator_unit_ids`: tạo hồ sơ CTV.
+ * Giao diện không tự suy tập này từ vai hay từ cây đơn vị (cây của Quản lý kèm đơn vị con, cổng máy chủ thì không).
+ */
+export interface AssignableUnits {
+  user_unit_ids: number[] | null;
+  collaborator_unit_ids: number[] | null;
+}
+
+export const assignableUnitsKey = ["admin", "assignable-units"] as const;
+
+export function useAssignableUnits(options?: { enabled?: boolean }) {
+  return useQuery<AssignableUnits, AxiosError<ApiErrorResponse>>({
+    queryKey: assignableUnitsKey,
+    queryFn: async () => {
+      const response = await api.get<AssignableUnits>(API_ENDPOINTS.USERS.ME_ASSIGNABLE_UNITS);
+      return response.data;
+    },
+    enabled: options?.enabled,
+  });
+}
+
+// ============================================
 // 👤 GET USER DETAIL QUERY
 // ============================================
 

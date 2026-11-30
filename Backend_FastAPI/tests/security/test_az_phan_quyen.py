@@ -43,6 +43,7 @@ bất biến "không lộ" xanh vì lý do sai.
     deps.resolve_user_unit_change, CÙNG tập deps.user_admin_unit_choices với R60).
 (15) Gói B lượt 3 — R66: gán lead theo người quản lý CTV kiểm lại vị từ B2; không đạt ⇒ lead ở đơn vị CTV, chưa gán (chủ sở
     hữu: collaborator_service.collaborator_manager_rejection).
+(16) Gói B lượt 3 — R67: ``GET /api/users/me/assignable-units`` trả ĐÚNG tập của cổng máy chủ, không kèm đơn vị con.
 """
 import pytest
 import pytest_asyncio
@@ -1635,3 +1636,49 @@ class TestAZ15GanLeadTheoNguoiQuanLyCTV:
     async def test_doi_chung_tao_lead_gioi_thieu_nguoi_quan_ly_ctv_hop_le_gan_thang(self, client, az15, monkeypatch):
         lead = await self._quan_tri_tao_lead_gioi_thieu(client, az15, monkeypatch, "0912001522", UNIT_A)
         assert lead[1] == az15["officer_a"]["id"], lead
+
+
+# =============================================================================
+# (16) GÓI B LƯỢT 3 — R67 (owner 30-11): GET /api/users/me/assignable-units — ĐƠN VỊ Ô CHỌN = ĐƠN VỊ CỔNG MÁY CHỦ
+# =============================================================================
+#
+# Chủ sở hữu: ``deps.user_admin_unit_choices`` / ``deps.collaborator_unit_choices`` (route chỉ đọc lại). Cây đơn vị của Quản
+# lý kèm đơn vị CON; cổng R60 / R65 không ⇒ ô chọn phải lấy từ đây, không từ cây.
+ASSIGNABLE_UNITS_URL = "/api/users/me/assignable-units"
+
+
+@pytest_asyncio.fixture
+async def az16(client: AsyncClient, seed_lead_dependencies, seed_other_unit):
+    nguoi = {
+        "admin": await _tao_user("az16_admin", "admin", None),
+        "mgr": await _tao_user("az16_mgr_a", "manager", UNIT_A),
+    }
+    await _gan_quan_ly(nguoi["mgr"]["id"], UNIT_A)
+    async with AsyncSessionLocal() as session:
+        async with session.begin():
+            con = models.OrganizationUnit(name="AZ16 đơn vị con của A", type="department", parent_id=UNIT_A)
+            session.add(con)
+            await session.flush()
+            nguoi["don_vi_con"] = con.id
+    return nguoi
+
+
+@pytest.mark.asyncio
+class TestAZ16DonViGanDuoc:
+
+    async def _doc(self, client, az16, ai: str):
+        h = await _cookie(client, az16[ai])
+        res = await _goi(client, "GET", ASSIGNABLE_UNITS_URL, h)
+        assert res.status_code == 200, res.text
+        return res.json()
+
+    async def test_don_vi_gan_duoc_cua_quan_ly_chi_don_vi_duoc_phan_cong(self, client, az16):
+        body = await self._doc(client, az16, "mgr")
+        assert body["user_unit_ids"] == [UNIT_A], f"kèm đơn vị con {az16['don_vi_con']}? {body}"
+
+    async def test_don_vi_tao_ctv_cua_quan_ly_la_don_vi_cua_minh(self, client, az16):
+        body = await self._doc(client, az16, "mgr")
+        assert body["collaborator_unit_ids"] == [UNIT_A], body
+
+    async def test_doi_chung_don_vi_gan_duoc_cua_quan_tri_la_ca_cay(self, client, az16):
+        assert await self._doc(client, az16, "admin") == {"user_unit_ids": None, "collaborator_unit_ids": None}
