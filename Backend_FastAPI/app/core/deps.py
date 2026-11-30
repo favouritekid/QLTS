@@ -2591,6 +2591,11 @@ async def user_admin_unit_choices(db: AsyncSession, current_user: models.User) -
 NEW_USER_NO_MANAGED_UNIT_DETAIL = "Bạn chưa được phân công quản lý đơn vị nào; không thể tạo tài khoản."
 #: R60 — quản lý từ HAI đơn vị trở lên mà không chọn đơn vị cho tài khoản mới.
 NEW_USER_UNIT_REQUIRED_DETAIL = "Vui lòng chọn đơn vị cho tài khoản mới trong số đơn vị bạn quản lý."
+#: R60 / R65 — người không phải Quản trị gửi đơn vị NGOÀI tập :func:`user_admin_unit_choices` (đơn vị không tồn tại cũng là
+#: ngoài tập). Gói B lượt 4 — R68 (owner 30-11 duyệt chữ): MỘT câu 404 cho cả hai ca ⇒ không lộ đơn vị có tồn tại hay không.
+#: Đường Quản trị KHÔNG dùng câu này (giữ câu cũ: tạo "Organization unit not found", sửa "Organization unit with id … not
+#: found.") — Quản trị thấy mọi đơn vị nên câu "không tồn tại" không lộ gì.
+USER_UNIT_OUT_OF_SCOPE_DETAIL = "Không tìm thấy đơn vị này trong phạm vi bạn quản lý."
 
 
 async def resolve_new_user_unit(
@@ -2605,8 +2610,8 @@ async def resolve_new_user_unit(
     - Quản trị (phạm vi ``None``): KHÔNG bắt chọn (như trước); gửi đơn vị thì đơn vị phải tồn tại (404), không thì ``None``.
     - Phạm vi RỖNG ⇒ 403 :data:`NEW_USER_NO_MANAGED_UNIT_DETAIL`.
     - Không gửi đơn vị: quản lý đúng MỘT đơn vị ⇒ tự điền đơn vị ấy; từ hai đơn vị ⇒ 400 :data:`NEW_USER_UNIT_REQUIRED_DETAIL`.
-    - Gửi đơn vị NGOÀI phạm vi ⇒ 404 "Organization unit not found" (quy ước dự án — không lộ đơn vị có tồn tại hay không;
-      CÙNG câu với ``validate_collaborator_create``).
+    - Gửi đơn vị NGOÀI phạm vi (kể cả đơn vị không tồn tại) ⇒ 404 :data:`USER_UNIT_OUT_OF_SCOPE_DETAIL` (R68 — MỘT câu, không
+      lộ đơn vị có tồn tại hay không). ``validate_collaborator_create`` (tạo CTV) vẫn giữ câu cũ "Organization unit not found".
     """
     managed = await user_admin_unit_choices(db, current_user)
     if managed is None:
@@ -2620,11 +2625,12 @@ async def resolve_new_user_unit(
             return managed[0]
         raise BusinessRuleViolation(NEW_USER_UNIT_REQUIRED_DETAIL)
     if requested_unit_id not in managed:
-        raise ResourceNotFoundError("Organization unit not found")
+        raise ResourceNotFoundError(detail=USER_UNIT_OUT_OF_SCOPE_DETAIL)
     return requested_unit_id
 
 
-#: R65 — người không phải Quản trị gửi ``unit_id`` ≤ 0 (bỏ trống đơn vị) ở ``PUT /api/admin/users/{id}``. [ĐX] câu hiển thị.
+#: R65 — người không phải Quản trị gửi ``unit_id`` ≤ 0 (bỏ trống đơn vị) ở ``PUT /api/admin/users/{id}``. Owner duyệt chữ 30-11
+#: (R68).
 USER_UNIT_CLEAR_DENIED_DETAIL = "Chỉ Quản trị được bỏ trống đơn vị của tài khoản."
 
 
@@ -2639,8 +2645,9 @@ async def resolve_user_unit_change(
 
     CÙNG tập với tạo tài khoản (:func:`user_admin_unit_choices` — R60):
     - Quản trị (tập ``None``): như trước — bỏ trống được; đơn vị gửi lên phải tồn tại (404, giữ câu cũ của PUT).
-    - Người khác: bỏ trống ⇒ 400 :data:`USER_UNIT_CLEAR_DENIED_DETAIL`; đơn vị NGOÀI tập ⇒ 404 "Organization unit not found"
-      (CÙNG mã + câu với R60 — không lộ đơn vị có tồn tại hay không). Gửi lại đúng đơn vị hiện tại (luôn thuộc tập, vì cổng
+    - Người khác: bỏ trống ⇒ 400 :data:`USER_UNIT_CLEAR_DENIED_DETAIL`; đơn vị NGOÀI tập (kể cả không tồn tại — KHÔNG tra tồn
+      tại trước) ⇒ 404 :data:`USER_UNIT_OUT_OF_SCOPE_DETAIL` (CÙNG mã + câu với R60 — R68, không lộ đơn vị có tồn tại hay
+      không). Gửi lại đúng đơn vị hiện tại (luôn thuộc tập, vì cổng
       phạm vi ``verify_user_management_permission`` đã đòi người đích ở đơn vị mình quản lý) ⇒ qua.
     Chuyển sang đơn vị ngoài phạm vi do Quản trị làm (owner R65).
     """
@@ -2654,7 +2661,7 @@ async def resolve_user_unit_change(
             raise ResourceNotFoundError(detail=f"Organization unit with id {requested_unit_id} not found.")
         return requested_unit_id
     if requested_unit_id not in managed:
-        raise ResourceNotFoundError("Organization unit not found")
+        raise ResourceNotFoundError(detail=USER_UNIT_OUT_OF_SCOPE_DETAIL)
     return requested_unit_id
 
 

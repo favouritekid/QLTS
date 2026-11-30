@@ -68,6 +68,11 @@ pytestmark = [pytest.mark.security]
 UNIT_A = TestOrgData.UNIT_1["id"]  # đơn vị của manager (seed_lead_dependencies)
 UNIT_B = TestOrgData.UNIT_2["id"]  # đơn vị khác (seed_other_unit)
 MAT_KHAU = "AzP@ssw0rd!2026"
+#: Gói B lượt 4 — R68: câu 404 owner duyệt 30-11 cho đơn vị ngoài phạm vi ở R60 / R65 — viết TAY (không import hằng) để khoá
+#: đúng từng chữ.
+CAU_404_DON_VI_NGOAI_PHAM_VI = "Không tìm thấy đơn vị này trong phạm vi bạn quản lý."
+#: Id đơn vị KHÔNG tồn tại (không seed nào ghi) — để so câu 404 với đơn vị ngoài phạm vi CÓ tồn tại (UNIT_B).
+DON_VI_KHONG_TON_TAI = 987651
 
 
 # =============================================================================
@@ -1301,7 +1306,14 @@ class TestAZ11QuanLyTaoTaiKhoanGanDonVi:
     async def test_quan_ly_tao_tai_khoan_don_vi_ngoai_pham_vi_bi_tu_choi(self, client, az11):
         res = await self._tao(client, az11, "mgr1", "az11_ngoai_pv", unit_id=UNIT_B)
         assert not await _co_username("az11_ngoai_pv"), f"tạo được tài khoản ở đơn vị ngoài phạm vi ({res.status_code})"
-        assert (res.status_code, _chi_tiet(res)) == (404, "Organization unit not found"), res.text
+        assert (res.status_code, _chi_tiet(res)) == (404, CAU_404_DON_VI_NGOAI_PHAM_VI), res.text
+
+    async def test_quan_ly_tao_tai_khoan_don_vi_khong_ton_tai_cung_cau_ngoai_pham_vi(self, client, az11):
+        # R68: đơn vị KHÔNG tồn tại và đơn vị ngoài phạm vi CÓ tồn tại (B) phải ra CÙNG (mã, câu) — khác nhau là lộ tồn tại.
+        khong_co = await self._tao(client, az11, "mgr1", "az11_khong_co_dv", unit_id=DON_VI_KHONG_TON_TAI)
+        assert not await _co_username("az11_khong_co_dv"), f"tạo được tài khoản ở đơn vị không tồn tại ({khong_co.status_code})"
+        ngoai = await self._tao(client, az11, "mgr1", "az11_ngoai_pv_2", unit_id=UNIT_B)
+        assert (khong_co.status_code, _chi_tiet(khong_co)) == (ngoai.status_code, _chi_tiet(ngoai)), (khong_co.text, ngoai.text)
 
     async def test_quan_ly_nhieu_don_vi_phai_chon_don_vi(self, client, az11):
         from app.core.deps import NEW_USER_UNIT_REQUIRED_DETAIL
@@ -1521,14 +1533,27 @@ class TestAZ14SuaTaiKhoanDoiDonVi:
     async def test_quan_ly_sua_tai_khoan_sang_don_vi_ngoai_pham_vi_bi_tu_choi(self, client, az14):
         res = await self._sua(client, az14, "mgr", unit_id=UNIT_B)
         assert await _don_vi_user(az14["dich"]["id"]) == UNIT_A, f"Quản lý A đẩy được tài khoản sang đơn vị B ({res.status_code})"
-        assert (res.status_code, _chi_tiet(res)) == (404, "Organization unit not found"), res.text
+        assert (res.status_code, _chi_tiet(res)) == (404, CAU_404_DON_VI_NGOAI_PHAM_VI), res.text
+
+    async def test_quan_ly_sua_tai_khoan_don_vi_khong_ton_tai_cung_cau_ngoai_pham_vi(self, client, az14):
+        # R68: sửa sang đơn vị KHÔNG tồn tại và sang đơn vị ngoài phạm vi CÓ tồn tại (B) ⇒ CÙNG (mã, câu) — không lộ tồn tại.
+        khong_co = await self._sua(client, az14, "mgr", unit_id=DON_VI_KHONG_TON_TAI)
+        assert await _don_vi_user(az14["dich"]["id"]) == UNIT_A, f"đổi được đơn vị sang id không tồn tại ({khong_co.status_code})"
+        ngoai = await self._sua(client, az14, "mgr", unit_id=UNIT_B)
+        assert (khong_co.status_code, _chi_tiet(khong_co)) == (ngoai.status_code, _chi_tiet(ngoai)), (khong_co.text, ngoai.text)
+
+    async def test_doi_chung_quan_tri_sua_tai_khoan_don_vi_khong_ton_tai_giu_cau_cu(self, client, az14):
+        # R68 chỉ đổi đường Quản lý; Quản trị thấy mọi đơn vị nên câu "không tồn tại" giữ nguyên (không lộ gì).
+        res = await self._sua(client, az14, "admin", unit_id=DON_VI_KHONG_TON_TAI)
+        assert (res.status_code, _chi_tiet(res)) == (
+            404, f"Organization unit with id {DON_VI_KHONG_TON_TAI} not found."
+        ), res.text
 
     async def test_quan_ly_sua_tai_khoan_bo_trong_don_vi_bi_tu_choi(self, client, az14):
-        from app.core.deps import USER_UNIT_CLEAR_DENIED_DETAIL
-
         res = await self._sua(client, az14, "mgr", unit_id=0)
         assert await _don_vi_user(az14["dich"]["id"]) == UNIT_A, f"Quản lý bỏ trống được đơn vị tài khoản ({res.status_code})"
-        assert (res.status_code, _chi_tiet(res)) == (400, USER_UNIT_CLEAR_DENIED_DETAIL), res.text
+        # R68: câu owner duyệt 30-11, viết tay để khoá đúng từng chữ.
+        assert (res.status_code, _chi_tiet(res)) == (400, "Chỉ Quản trị được bỏ trống đơn vị của tài khoản."), res.text
 
     async def test_doi_chung_quan_ly_nhieu_don_vi_chuyen_trong_pham_vi(self, client, az14):
         res = await self._sua(client, az14, "mgr2", unit_id=UNIT_B)
