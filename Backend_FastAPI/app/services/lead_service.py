@@ -1109,6 +1109,7 @@ async def create_lead(
         if validated_collaborator and not skip_auto_assignment:
             # Lazy import tránh circular (assignment_service không import lead_service).
             from ..services.assignment_service import is_officer_at_threshold
+            from ..services.collaborator_service import collaborator_manager_rejection
             ctv_officer_id = validated_collaborator.managed_by_officer_id
             if ctv_officer_id:
                 ctv_officer = await db.get(models.User, ctv_officer_id)
@@ -1122,8 +1123,13 @@ async def create_lead(
                 # (column default là Python-side, không server_default → row tạo qua
                 # raw SQL/import có thể NULL) coi như "available" để KHÔNG regress
                 # direct-assign so với hành vi cũ; chỉ loại officer rõ ràng bận.
+                # Gói B lượt 3 — R66 (owner 30-11): gán thẳng "vì là người quản lý CTV" chỉ khi người ấy CÒN là người quản lý hợp
+                # lệ theo CHÍNH vị từ B2 (đang hoạt động, vai cán bộ, CÙNG đơn vị CTV) — cán bộ đã chuyển sang đơn vị của lead
+                # nhưng rời đơn vị CTV không còn nhận lead theo quan hệ ấy (đi qua chia tự động như lead thường). Các vế sau giữ:
+                # gán thẳng còn hẹp hơn (đúng vai Cán bộ, cùng đơn vị lead, sẵn sàng, chưa chạm ngưỡng).
                 if (
                     ctv_officer
+                    and collaborator_manager_rejection(ctv_officer, validated_collaborator.unit_id) is None
                     and ctv_officer.status == "active"
                     and ctv_officer.role == UserRole.OFFICER
                     and ctv_officer.unit_id == create_data.get("unit_id")

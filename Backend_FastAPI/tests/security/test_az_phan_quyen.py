@@ -41,6 +41,8 @@ bất biến "không lộ" xanh vì lý do sai.
 (13) Gói B lượt 2 — Codex lượt 1 K1: công cụ quản trị toàn trường dưới ``/api/admin/users/*`` chỉ Quản trị (deps.require_admin).
 (14) Gói B lượt 3 — R65: PUT đổi đơn vị — người không phải Quản trị chỉ sang đơn vị mình quản lý, không bỏ trống (chủ sở hữu:
     deps.resolve_user_unit_change, CÙNG tập deps.user_admin_unit_choices với R60).
+(15) Gói B lượt 3 — R66: gán lead theo người quản lý CTV kiểm lại vị từ B2; không đạt ⇒ lead ở đơn vị CTV, chưa gán (chủ sở
+    hữu: collaborator_service.collaborator_manager_rejection).
 """
 import pytest
 import pytest_asyncio
@@ -1542,3 +1544,94 @@ class TestAZ14SuaTaiKhoanDoiDonVi:
         res = await self._sua(client, az14, "admin", unit_id=UNIT_B)
         assert res.status_code == 200, res.text
         assert await _don_vi_user(az14["dich"]["id"]) == UNIT_B
+
+
+# =============================================================================
+# (15) GÓI B LƯỢT 3 — R66 (owner 30-11, Codex rà lại K5 chặn 2): GÁN LEAD THEO NGƯỜI QUẢN LÝ CTV KIỂM LẠI VỊ TỪ B2
+# =============================================================================
+#
+# Chủ sở hữu: ``collaborator_service.collaborator_manager_rejection`` — gọi từ ``_claim_routing_officer_id`` (CTV gửi lead) và
+# ``lead_service.create_lead`` (gán thẳng lead giới thiệu). Kịch bản Codex: cán bộ đang quản lý CTV đơn vị A bị chuyển sang B
+# (hoặc đổi vai) SAU khi được đặt làm người quản lý — owner không cản việc ấy; lead mới phải ở đơn vị CTV, CHƯA gán người.
+CTV_SUBMIT_URL = "/api/ctv/leads/submit"
+
+
+async def _lead_theo_sdt(phone: str):
+    async with AsyncSessionLocal() as session:
+        row = (await session.execute(
+            select(models.Lead.unit_id, models.Lead.assigned_officer_id, models.Lead.assignment_status)
+            .where(models.Lead.phone == phone)
+        )).first()
+        return tuple(row) if row is not None else None
+
+
+async def _sua_user(user_id: int, **values) -> None:
+    async with AsyncSessionLocal() as session:
+        async with session.begin():
+            await session.execute(update(models.User).where(models.User.id == user_id).values(**values))
+
+
+@pytest_asyncio.fixture
+async def az15(client: AsyncClient, seed_lead_dependencies, seed_other_unit):
+    nguoi = {
+        "admin": await _tao_user("az15_admin", "admin", None),
+        "officer_a": await _tao_user("az15_officer_a", "officer", UNIT_A),  # người quản lý CTV
+        "ctv_user": await _tao_user("az15_ctv", "collaborator", UNIT_A),
+    }
+    async with AsyncSessionLocal() as session:
+        async with session.begin():
+            c = models.Collaborator(code="CTV-AZ-1501", full_name="AZ15 CTV", phone="0912001500", status="active",
+                                    unit_id=UNIT_A, user_id=nguoi["ctv_user"]["id"],
+                                    managed_by_officer_id=nguoi["officer_a"]["id"])
+            session.add(c)
+            await session.flush()
+            nguoi["ctv"] = c.id
+    return nguoi
+
+
+@pytest.mark.asyncio
+class TestAZ15GanLeadTheoNguoiQuanLyCTV:
+
+    async def _ctv_gui(self, client, az15, phone: str):
+        h = await _cookie(client, az15["ctv_user"])
+        res = await _goi(client, "POST", CTV_SUBMIT_URL, h, json={"lead_data": {"full_name": f"AZ15 {phone}", "phone": phone}})
+        assert res.status_code == 201, f"tiền đề: CTV gửi được lead: {res.text}"
+        return await _lead_theo_sdt(phone)
+
+    async def test_lead_ctv_nguoi_quan_ly_da_chuyen_don_vi_vao_don_vi_ctv_chua_gan(self, client, az15):
+        await _sua_user(az15["officer_a"]["id"], unit_id=UNIT_B)  # chuyển cán bộ sang B — owner không cản
+        assert await self._ctv_gui(client, az15, "0912001511") == (UNIT_A, None, "pending")
+
+    async def test_lead_ctv_nguoi_quan_ly_khong_con_la_can_bo_chua_gan(self, client, az15):
+        await _sua_user(az15["officer_a"]["id"], role="user")  # đổi vai khỏi cán bộ, vẫn đơn vị A, vẫn hoạt động
+        assert await self._ctv_gui(client, az15, "0912001512") == (UNIT_A, None, "pending")
+
+    async def test_doi_chung_lead_ctv_nguoi_quan_ly_hop_le_gan_thang(self, client, az15):
+        assert await self._ctv_gui(client, az15, "0912001513") == (UNIT_A, az15["officer_a"]["id"], "assigned")
+
+    async def _quan_tri_tao_lead_gioi_thieu(self, client, az15, monkeypatch, phone: str, unit_id: int):
+        # Lead KHÔNG gán thẳng ⇒ đi qua chia tự động (Celery) — giả tác vụ để kết quả "chưa gán" không bị lượt chia tự động
+        # trong cùng yêu cầu che mất (chỉ đo quyết định gán thẳng).
+        from unittest.mock import MagicMock
+
+        import app.celery_utils as celery_utils
+
+        monkeypatch.setattr(celery_utils, "process_automatic_lead_assignment_task", MagicMock())
+        h = await _cookie(client, az15["admin"])
+        res = await _goi(client, "POST", "/api/leads", h, json={
+            "full_name": f"AZ15 GT {phone}", "phone": phone, "source": "website",
+            "unit_id": unit_id, "referrer_id": az15["ctv"],
+        })
+        assert res.status_code == 201, f"tiền đề: Quản trị tạo được lead giới thiệu: {res.text}"
+        return await _lead_theo_sdt(phone)
+
+    async def test_tao_lead_gioi_thieu_nguoi_quan_ly_ctv_da_chuyen_don_vi_khong_gan_thang(self, client, az15, monkeypatch):
+        # Cán bộ chuyển sang B; Quản trị tạo lead giới thiệu của CTV (đơn vị A) ở đơn vị B ⇒ mọi vế CŨ của gán thẳng đều đạt
+        # (đang hoạt động, Cán bộ, cùng đơn vị lead, sẵn sàng) — chỉ vị từ B2 (cùng đơn vị CTV) chặn.
+        await _sua_user(az15["officer_a"]["id"], unit_id=UNIT_B)
+        lead = await self._quan_tri_tao_lead_gioi_thieu(client, az15, monkeypatch, "0912001521", UNIT_B)
+        assert lead[1] is None, f"lead giới thiệu gán thẳng cho người quản lý CTV đã rời đơn vị CTV: {lead}"
+
+    async def test_doi_chung_tao_lead_gioi_thieu_nguoi_quan_ly_ctv_hop_le_gan_thang(self, client, az15, monkeypatch):
+        lead = await self._quan_tri_tao_lead_gioi_thieu(client, az15, monkeypatch, "0912001522", UNIT_A)
+        assert lead[1] == az15["officer_a"]["id"], lead
