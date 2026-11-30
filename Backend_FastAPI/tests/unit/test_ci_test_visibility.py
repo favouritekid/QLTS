@@ -1229,13 +1229,20 @@ TEN_WF_ADMISSION = ".github/workflows/admission-contract-check.yml"
 JOB_SHARD = "pytest-shard"
 TRAN_PHUT_SHARD = 75
 HOP_DONG_PHAN_VUNG = "tier2-rbac-security-v1"
-PHAN_VUNG_CAN = {"a", "c"}
 
-#: SHA-256 của HỢP hai lát Tier 2, băm trên **tập đã sắp xếp**:
-#:     json.dumps(sorted(set(2a) | set(2c)), separators=(",", ":"))
-#: Vì băm trên HỢP chứ không trên từng lát, chuyển một selector từ 2a sang 2c
-#: (hay ngược lại) KHÔNG đổi digest — cân lại tải là việc thường, không nên bắt
-#: sửa hằng số. Nhưng bỏ / thêm / thay một selector thì đổi, và đó đúng là thứ
+#: ⚠️ DANH SÁCH đã sắp xếp, KHÔNG phải tập — cùng bài học với `PHAN_VUNG_CAN_TIER4`:
+#: so bằng TẬP thì các nhãn `a`/`a`/`c`/`d` hay `a`/`c`/`c`/`d` vẫn cho ra tập
+#: đủ ⇒ XANH GIẢ trong khi một lát bị nhân đôi và một lát biến mất khỏi cổng.
+#: Cập nhật 29-11-2026 (nợ 60): `Tier 2a` chẻ thành `2a` + `2d` ⇒ từ HAI nhãn
+#: `{"a", "c"}` thành BA nhãn `["a", "c", "d"]`. Nhãn `d`, KHÔNG phải `b`: `Tier 2b`
+#: là lát xuất tệp, không thuộc hợp đồng này.
+PHAN_VUNG_CAN_TIER2 = ["a", "c", "d"]
+
+#: SHA-256 của HỢP các lát Tier 2 (2a ∪ 2c ∪ 2d), băm trên **tập đã sắp xếp**:
+#:     json.dumps(sorted(set(2a) | set(2c) | set(2d)), separators=(",", ":"))
+#: Vì băm trên HỢP chứ không trên từng lát, chuyển một selector giữa các lát
+#: (2a↔2c↔2d, mọi chiều) KHÔNG đổi digest — cân lại tải là việc thường, không nên
+#: bắt sửa hằng số. Nhưng bỏ / thêm / thay một selector thì đổi, và đó đúng là thứ
 #: cần đỏ.
 #: Cập nhật 08-09-2026 (Batch 15 lô 3): Tier 2c nhận thêm bốn selector —
 #: `test_admission_document_permissions.py`, `test_auth_login_response_count.py`,
@@ -1269,6 +1276,11 @@ PHAN_VUNG_CAN = {"a", "c"}
 #: `tests/security/test_password_change_socket_unit.py` (hai tệp MỚI). THÊM
 #: selector nên digest phải đổi (63 → 65 selector); giá trị cũ là
 #: `846230dbed53b1d5fcd35afed65eb22c288dd76b5eeae69547cad207ee27cc8e`.
+#: Cập nhật 29-11-2026 (nợ 60): `Tier 2a` chẻ thành `2a` (24 selector) + `2d` (7
+#: selector; `2c` vẫn 34). Chỉ CHUYỂN bảy selector từ 2a sang 2d — KHÔNG bỏ / thêm /
+#: thay selector nào ⇒ digest KHÔNG ĐỔI (65 selector trước và sau). Hằng số đứng
+#: nguyên chính là bằng chứng lượt chia lát không làm rơi tệp nào. Số đo + bảng chia:
+#: khối "29-11-2026 — NỢ 60" trong `.github/workflows/backend-test.yml`.
 SHA_HOP_SELECTOR_TIER2 = (
     "bb0cbdf890169fc216d757d8ec5e366a0fa1353658f6a4f02d72373c5a9be2b7"
 )
@@ -1604,26 +1616,104 @@ class TestYamlThoQuaLoaderNghiemNgat:
 
 
 class TestPhanVungTier2TheoSieuDuLieu:
-    """Tìm hai lát Tier 2 bằng SIÊU DỮ LIỆU, không bằng tên hiển thị.
+    """Hợp đồng phân hoạch `tier2-rbac-security-v1` — BA lát `a` / `c` / `d`.
 
-    Tên hiển thị là văn bản cho người đọc log — đổi chữ trong đó là việc
-    thường. Ghim phép kiểm vào tên hiển thị thì một lần sửa mô tả làm phép
-    lọc khớp 0 leg, và một phép kiểm chạy trên tập rỗng thì **xanh**. Siêu dữ
-    liệu `partition_contract` / `partition_part` tồn tại chỉ để máy tìm.
+    Tìm các lát bằng SIÊU DỮ LIỆU, không bằng tên hiển thị. Tên hiển thị là văn
+    bản cho người đọc log — đổi chữ trong đó là việc thường. Ghim phép kiểm vào
+    tên hiển thị thì một lần sửa mô tả làm phép lọc khớp 0 leg, và một phép kiểm
+    chạy trên tập rỗng thì **xanh**. Siêu dữ liệu `partition_contract` /
+    `partition_part` tồn tại chỉ để máy tìm.
+
+    Chia lần hai 29-11-2026 (nợ 60): lát `Tier 2a` đo 56', 58', 74'52" rồi lượt
+    1 của run 46256750659 bị HUỶ ở trần `timeout-minutes: 75` (99%, 0 đỏ), nên
+    được chẻ thành `2a` + `2d`. Lớp này đổi từ HAI lát sang BA lát theo đúng khuôn
+    của `TestPhanVungTier4TheoSieuDuLieu`: MỖI CA MỘT BẤT BIẾN (gộp lại thì lúc đỏ
+    không ai biết đỏ vì gì), so DANH SÁCH chứ không so TẬP, và thêm hai ca mà bản
+    hai-lát chưa có — lát không rỗng, và kiểm "giao nhau" tách riêng. Bản cũ nhét
+    kiểm giao nhau vào CHUNG ca digest (hai bất biến một ca); ca digest tự nó không
+    thấy một selector nằm ở HAI lát vì băm trên HỢP đã sắp xếp nuốt trùng lặp.
+
+    ⚠️ Phân công CÓ CHỦ Ý: ba ca cuối (không rỗng, giao rỗng, digest) đều
+    **vacuous nếu `legs` rỗng** — tập rỗng thoả mọi lượng từ phổ quát. Tính
+    KHÔNG-RỖNG của hợp đồng do `test_dung_ba_leg_mang_hop_dong` gác, và chỉ nó.
+    Đừng gỡ ca ấy vì "nó chỉ đếm": gỡ nó là ba ca kia im lặng biến thành vô
+    nghĩa mà vẫn xanh.
     """
 
-    def test_dung_hai_phan_a_va_c(self, cac_leg):
-        legs = _cac_leg_phan_vung(cac_leg)
-        assert len(legs) == 2, (
-            "phải có ĐÚNG HAI leg mang `partition_contract: %s`, thấy %d — "
-            "gỡ khỏi một lát, hoặc gắn cho lát thứ ba, đều làm hợp đồng phân "
-            "hoạch mất nghĩa." % (HOP_DONG_PHAN_VUNG, len(legs)))
-        phan = sorted(str(l.get("partition_part", "")) for l in legs)
-        assert set(phan) == PHAN_VUNG_CAN and len(set(phan)) == 2, (
-            "`partition_part` phải là đúng {'a','c'}, thấy %r" % phan)
+    def _legs(self, cac_leg):
+        return _cac_leg_phan_vung(cac_leg)
 
-    def test_hop_selector_hai_lat_dung_digest(self, cac_leg):
-        """Digest băm trên HỢP đã sắp xếp ⇒ chuyển selector 2a↔2c không đổi.
+    def _theo_phan(self, cac_leg):
+        """Danh sách `(nhãn, selector)` — **KHÔNG** phải dict theo nhãn.
+
+        Dict `{part: tests}` chỉ giữ leg CUỐI khi hai leg trùng nhãn, nên nó
+        NUỐT đúng ca hỏng mà `test_cac_phan_giao_rong` sinh ra để bắt. (Bản
+        hai-lát cũ của lớp này đúng là dùng dict `{part: tests}`.)
+        """
+        return [(str(l.get("partition_part", "")), str(l.get("tests", "")).split())
+                for l in self._legs(cac_leg)]
+
+    def test_dung_ba_leg_mang_hop_dong(self, cac_leg):
+        """Bất biến 1: đúng BA leg mang hợp đồng — không hai, không bốn.
+
+        Ca này cũng là thứ DUY NHẤT chặn `legs` rỗng cho ba ca cuối lớp.
+        """
+        legs = self._legs(cac_leg)
+        can = len(PHAN_VUNG_CAN_TIER2)
+        assert len(legs) == can, (
+            "phải có ĐÚNG %d leg mang `partition_contract: %s`, thấy %d — gỡ "
+            "khỏi một lát, hoặc gắn cho lát thứ tư, đều làm hợp đồng phân "
+            "hoạch mất nghĩa." % (can, HOP_DONG_PHAN_VUNG, len(legs)))
+
+    def test_partition_part_dung_a_c_d(self, cac_leg):
+        """Bất biến 2: nhãn phân vùng là đúng DANH SÁCH ['a', 'c', 'd'].
+
+        So DANH SÁCH đã sắp xếp, **không** so TẬP: hai leg cùng nhãn `c` cho tập
+        `{'a','c'}` — một lát bị nhân đôi (chạy hai lần, tốn gấp đôi) và một lát
+        biến mất khỏi cổng, mà phép so tập không thấy.
+        """
+        phan = sorted(str(l.get("partition_part", "")) for l in self._legs(cac_leg))
+        assert phan == PHAN_VUNG_CAN_TIER2, (
+            "`partition_part` phải là đúng danh sách %r, thấy %r"
+            % (PHAN_VUNG_CAN_TIER2, phan))
+
+    def test_moi_phan_khong_rong(self, cac_leg):
+        """Bất biến 3: không lát nào rỗng.
+
+        Lát rỗng KHÔNG "chạy 0 ca": `pytest.ini` khai `testpaths = tests`, nên
+        lệnh shard tụt thành `python -m pytest -q --tb=short --timeout=60` và
+        pytest tự KHÁM PHÁ TOÀN BỘ cây test (đo 18-09-2026 ở lớp Tier 4:
+        10.060 ca). Quan trọng với Tier 2 ngay sau lượt chẻ: dồn hết selector
+        của `2d` về `2a` giữ nguyên digest, nhãn và số leg — chỉ ca này đỏ.
+        """
+        for nhan, sel in self._theo_phan(cac_leg):
+            assert sel, (
+                "lát Tier 2%s RỖNG. Lệnh shard sẽ không còn selector nào, và vì "
+                "`pytest.ini` khai `testpaths = tests`, pytest KHÔNG chạy 0 ca — "
+                "nó khám phá toàn bộ cây test (đo 18-09-2026: 10.060 ca): vỡ cô "
+                "lập shard và gần như chắc chắn vượt trần 75 phút." % nhan)
+
+    def test_cac_phan_giao_rong(self, cac_leg):
+        """Bất biến 4: các lát KHÔNG giao nhau.
+
+        Một selector ở hai lát nghĩa là tệp chạy hai lần — tốn gấp đôi mà không
+        thêm phủ, và digest của HỢP không thấy (băm trên tập đã sắp xếp nuốt
+        trùng lặp), nên đây là ca DUY NHẤT bắt được nó.
+        """
+        thay = {}
+        for nhan, sel in self._theo_phan(cac_leg):
+            for s in sel:
+                if s in thay:
+                    assert False, (
+                        "selector %s xuất hiện ở CẢ lát %s lẫn lát %s — các lát "
+                        "phải rời nhau" % (s, thay[s], nhan))
+                thay[s] = nhan
+
+    def test_hop_cac_phan_dung_digest(self, cac_leg):
+        """Bất biến 5: HỢP các lát khớp digest đã ghim.
+
+        Digest băm trên HỢP đã sắp xếp ⇒ chuyển selector giữa 2a/2c/2d KHÔNG đổi
+        (cân tải là việc thường); bỏ/thêm/thay một selector thì đổi.
 
         Sinh lại khi cố ý đổi tập selector Tier 2:
 
@@ -1636,23 +1726,23 @@ class TestPhanVungTier2TheoSieuDuLieu:
                         for t in str(l["tests"]).split()})
             print(hashlib.sha256(json.dumps(u, separators=(",", ":")).encode()).hexdigest())
             EOF
+
+        🔴 Sinh lại hằng số KHÔNG phải cách hợp lệ để gỡ một tệp khỏi cổng PR
+        (xem chú thích của `SHA_HOP_SELECTOR_TIER4`): digest đỏ nghĩa là tập
+        selector đã đổi — xem tệp nào biến mất và vì sao, rồi trả nó lại hoặc ghi
+        quyết định gỡ cùng digest CŨ vào chú thích hằng số.
         """
-        legs = _cac_leg_phan_vung(cac_leg)
-        assert len(legs) == 2, "cần đúng hai lát trước khi băm; thấy %d" % len(legs)
-        theo_phan = {str(l["partition_part"]): str(l["tests"]).split() for l in legs}
-        a, c = theo_phan["a"], theo_phan["c"]
-        assert not (set(a) & set(c)), (
-            "hai lát GIAO NHAU: %s" % sorted(set(a) & set(c)))
-        hop = sorted(set(a) | set(c))
-        assert hop, "hợp hai lát RỖNG — mọi phép băm sau đây sẽ vô nghĩa"
+        hop = sorted({s for _, sel in self._theo_phan(cac_leg) for s in sel})
+        assert hop, "hợp các lát Tier 2 RỖNG — mọi phép băm sau đây sẽ vô nghĩa"
         # Dùng CHUNG `_digest_hop` với Tier 4 — `SHA_HOP_SELECTOR_TIER2` là
         # hằng số lịch sử không đổi, nên ca này khoá luôn cách serialize của
         # helper: helper trôi một byte là đỏ ở đây trước.
         bam = _digest_hop(hop)
         assert bam == SHA_HOP_SELECTOR_TIER2, (
-            "tập selector Tier 2 đã đổi: digest %s, cần %s. Bỏ/thêm/thay một "
-            "selector là đổi; chuyển giữa 2a và 2c thì KHÔNG."
-            % (bam, SHA_HOP_SELECTOR_TIER2))
+            "tập selector Tier 2 đã đổi: digest %s, cần %s (%d selector). "
+            "Bỏ/thêm/thay một selector là đổi; chuyển giữa 2a, 2c và 2d thì "
+            "KHÔNG. Sinh lại hằng số KHÔNG phải cách hợp lệ để gỡ một tệp khỏi "
+            "cổng." % (bam, SHA_HOP_SELECTOR_TIER2, len(hop)))
 
 
 class TestPhanVungTier4TheoSieuDuLieu:

@@ -443,8 +443,16 @@ class TestPasswordChange:
 # PASSWORD RESET TESTS
 # =============================================================================
 
+# Nợ 60 (29-11-2026, CI 46273686108): lớp này PHẢI bắt đầu mỗi ca với Redis SẠCH.
+# `handle_forgot_password` tăng `reset_gen:{user.id}` (TTL 1800s) và `reset_password` từ chối token có `gen` nhỏ hơn
+# giá trị hiện tại. Fixture dựng người dùng đầu tiên sau `TRUNCATE … RESTART IDENTITY` ⇒ id luôn là 1, nên khoá này
+# SỐNG SÓT sang ca khác. Khi lát Tier 2a cũ còn `test_user.py::TestForgotPassword` (tăng `reset_gen:1`) và
+# `test_auth.py` cách nhau bởi `test_mfa_single_use_atomic.py` (`clear_redis_keys` dọn ở đầu/cuối mỗi ca) thì khoá
+# sót biến mất — chuyện may rủi theo thứ tự; sau khi chẻ lát, hai tệp đứng liền nhau trong 2d và ca
+# `test_reset_password_with_valid_token` đỏ `401` ("superseded", current_gen=2). Cô lập ở ĐÂY, không dời tệp.
 @pytest.mark.asyncio
 @pytest.mark.integration
+@pytest.mark.usefixtures("clear_redis_keys")
 class TestPasswordReset:
     """Tests for password reset functionality."""
 
@@ -477,15 +485,22 @@ class TestPasswordReset:
     async def test_reset_password_with_valid_token(
         self,
         client: AsyncClient,
-        regular_user_in_db: dict
+        regular_user_in_db: dict,
+        test_redis_client,
     ):
         """Test password reset with valid token."""
         user_email = regular_user_in_db["email"]
         username = regular_user_in_db["username"]
         new_password = "ResetNewPassword123!"
 
+        # Trạng thái generation do CHÍNH ca dựng (Redis đã sạch nhờ `usefixtures` của lớp): người dùng đã yêu cầu đặt lại
+        # MỘT lần ⇒ `reset_gen` = 1, và token hợp lệ là token MỚI NHẤT (gen 1). Đây đúng là nhánh `token_gen == current_gen`
+        # mà ca vẫn đi qua khi nhờ `test_forgot_password_always_returns_202` bump khoá — nay không còn phụ thuộc ca trước
+        # hay tệp trước.
+        await test_redis_client.set(f"reset_gen:{regular_user_in_db['id']}", "1", ex=1800)
+
         # Generate valid token
-        token = create_password_reset_token(email=user_email)
+        token = create_password_reset_token(email=user_email, generation=1)
 
         reset_res = await client.post("/api/auth/reset-password", json={
             "token": token,
