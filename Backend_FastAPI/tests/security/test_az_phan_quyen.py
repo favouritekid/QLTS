@@ -48,6 +48,8 @@ bất biến "không lộ" xanh vì lý do sai.
 (17) Gói B lượt 4 — R70: quyền theo ``managed_by`` (xem CTV, dùng CTV làm người giới thiệu, thấy thông báo nguồn CTV) áp CÙNG
     vị từ B2; bản SQL lọc danh sách bị khoá bằng bản Python (chủ sở hữu: collaborator_service.collaborator_managed_by /
     collaborator_managed_by_sql).
+(18) Gói B lượt 5 — R74: Kế toán xem chi tiết CTV toàn trường (khớp danh sách — Q-B3), không sửa / tạm ngưng được (chủ sở
+    hữu: deps.get_collaborator_for_read).
 """
 import pytest
 import pytest_asyncio
@@ -1953,3 +1955,57 @@ class TestAZ17QuyenXemTheoNguoiQuanLyCTV:
         ban_python = {(c.id, u.id) for c in collabs for u in users if collaborator_managed_by(c, u)}
         assert 0 < len(ban_python) < len(collabs), f"tiền đề: ma trận phải có cả cặp đạt lẫn cặp trượt ({len(ban_python)})"
         assert ban_sql == ban_python, f"SQL thừa {sorted(ban_sql - ban_python)} · SQL thiếu {sorted(ban_python - ban_sql)}"
+
+
+# =============================================================================
+# (18) GÓI B LƯỢT 5 — R74 (owner 30-11, khớp Q-B3): KẾ TOÁN XEM CHI TIẾT CTV TOÀN TRƯỜNG, CHỈ XEM
+# =============================================================================
+#
+# Chủ sở hữu: ``deps.get_collaborator_for_read`` (cổng ĐỌC, ``COLLABORATOR_READ_ALL_ROLES``) — chỉ nối vào
+# ``GET /api/collaborators/{id}``. Đường ghi giữ ``deps.get_collaborator_for_user`` + ``require_admin_or_manager``. Kế toán ở
+# đơn vị A, CTV ở đơn vị B (không người quản lý) ⇒ "toàn trường" khác "đơn vị mình". Ca đối chứng sửa / tạm ngưng khẳng định
+# bất biến CSDL (không đổi), sau tiền đề ``status < 500``.
+
+
+async def _cot_ctv(collab_id: int, cot: str):
+    async with AsyncSessionLocal() as session:
+        return (await session.execute(
+            select(getattr(models.Collaborator, cot)).where(models.Collaborator.id == collab_id)
+        )).scalar_one()
+
+
+@pytest_asyncio.fixture
+async def az18(client: AsyncClient, seed_lead_dependencies, seed_other_unit):
+    nguoi = {"ke_toan": await _tao_user("az18_ke_toan_a", "accountant", UNIT_A)}
+    nguoi["ctv_b"] = await _tao_ctv("CTV-AZ-1801", "0912001801", UNIT_B)
+    nguoi["ten_goc"] = await _cot_ctv(nguoi["ctv_b"], "full_name")
+    return nguoi
+
+
+@pytest.mark.asyncio
+class TestAZ18KeToanXemChiTietCTV:
+
+    async def _goi_ke_toan(self, client, az18, method: str, url: str, **kw):
+        h = await _cookie(client, az18["ke_toan"])
+        return await _goi(client, method, url, h, **kw)
+
+    async def test_ke_toan_xem_duoc_chi_tiet_ctv_don_vi_khac(self, client, az18):
+        res = await self._goi_ke_toan(client, az18, "GET", f"{COLLAB_URL}/{az18['ctv_b']}")
+        assert res.status_code == 200, f"Kế toán không xem được chi tiết CTV đơn vị khác: {res.status_code} {res.text}"
+        assert res.json()["id"] == az18["ctv_b"], res.text
+
+    async def test_doi_chung_ke_toan_thay_ctv_don_vi_khac_trong_danh_sach(self, client, az18):
+        # Q-B3: danh sách của Kế toán toàn trường — CÙNG phạm vi với chi tiết (ca trên).
+        res = await self._goi_ke_toan(client, az18, "GET", COLLAB_URL, params={"limit": 100})
+        assert res.status_code == 200, res.text
+        assert az18["ctv_b"] in _ids(res.json(), "collaborators")
+
+    async def test_doi_chung_ke_toan_khong_sua_duoc_ctv(self, client, az18):
+        res = await self._goi_ke_toan(client, az18, "PUT", f"{COLLAB_URL}/{az18['ctv_b']}", json={"full_name": "AZ18 bi sua"})
+        assert res.status_code < 500, res.text
+        assert await _cot_ctv(az18["ctv_b"], "full_name") == az18["ten_goc"], f"Kế toán sửa được CTV ({res.status_code})"
+
+    async def test_doi_chung_ke_toan_khong_tam_ngung_duoc_ctv(self, client, az18):
+        res = await self._goi_ke_toan(client, az18, "POST", f"{COLLAB_URL}/{az18['ctv_b']}/suspend")
+        assert res.status_code < 500, res.text
+        assert await _cot_ctv(az18["ctv_b"], "status") == "active", f"Kế toán tạm ngưng được CTV ({res.status_code})"

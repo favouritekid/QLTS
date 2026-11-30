@@ -128,6 +128,7 @@ __all__ = [
     "require_collaborator_role",
     "get_own_collaborator",
     "get_collaborator_for_user",
+    "get_collaborator_for_read",  # Gói B lượt 5 — R74: cổng ĐỌC chi tiết CTV (Kế toán toàn trường)
     "get_lead_claim_for_review",
 
     # Drill-down IDOR (widget endpoints)
@@ -3794,6 +3795,9 @@ async def get_collaborator_for_user(
     - Admin: all collaborators
     - Manager: collaborators in their unit
     - Returns 404 for unauthorized (not 403)
+
+    Dùng cho đường GHI (PUT / approve / reactivate / suspend). Đường XEM chi tiết đi :func:`get_collaborator_for_read` (gói B
+    lượt 5 — R74: thêm Kế toán toàn trường, vai khác gọi lại hàm này).
     """
     from ..repositories.collaborator_repository import CollaboratorRepository
 
@@ -3814,6 +3818,34 @@ async def get_collaborator_for_user(
         if collaborator_managed_by(collab, current_user):
             return collab
     raise ResourceNotFoundError("Collaborator not found")
+
+
+#: Gói B lượt 5 — R74 (owner 30-11, khớp Q-B3 "Kế toán xem CTV toàn trường"): vai được XEM chi tiết MỌI CTV — CHỈ ở cổng đọc
+#: :func:`get_collaborator_for_read`. Danh sách ``GET /api/collaborators`` cho Kế toán toàn trường vì router không lọc vai này
+#: (khoá khớp nhau bằng test AZ18). Không cấp quyền sửa / duyệt / tạm ngưng / kích hoạt lại.
+COLLABORATOR_READ_ALL_ROLES = frozenset({UserRole.ACCOUNTANT})
+
+
+async def get_collaborator_for_read(
+    collaborator_id: int = Path(...),
+    db: AsyncSession = Depends(database.get_db),
+    current_user: models.User = Depends(get_current_active_user),
+) -> models.Collaborator:
+    """Cổng ĐỌC chi tiết CTV (``GET /api/collaborators/{id}``) — TẦNG CHỦ SỞ HỮU của câu hỏi "ai xem được chi tiết CTV".
+
+    - Vai thuộc :data:`COLLABORATOR_READ_ALL_ROLES` (Kế toán — R74): mọi CTV toàn trường; không tồn tại ⇒ 404.
+    - Vai khác: CHÍNH luật của :func:`get_collaborator_for_user` (không chép).
+    Các đường GHI (PUT / approve / reactivate / suspend) vẫn dùng :func:`get_collaborator_for_user` ⇒ Kế toán vẫn 404 ở đó
+    (thêm lớp ``require_admin_or_manager`` của router) — cổng đọc này không được nối vào đường ghi.
+    """
+    if current_user.role in COLLABORATOR_READ_ALL_ROLES:
+        from ..repositories.collaborator_repository import CollaboratorRepository
+
+        collab = await CollaboratorRepository(db).get_by_id(collaborator_id)
+        if not collab:
+            raise ResourceNotFoundError("Collaborator not found")
+        return collab
+    return await get_collaborator_for_user(collaborator_id=collaborator_id, db=db, current_user=current_user)
 
 
 # Vai trò được phép GẮN vào một hồ sơ CTV qua ``user_id`` — MỘT nguồn ở ``app/core/constants.py`` (giữ tên ở đây cho nơi

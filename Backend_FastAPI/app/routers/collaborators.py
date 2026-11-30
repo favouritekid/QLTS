@@ -15,6 +15,7 @@ from app import database, models
 from app.core.constants import UserRole
 from app.core.deps import (
     check_permission,
+    get_collaborator_for_read,
     get_collaborator_for_user,
     get_lead_claim_for_review,
     get_own_collaborator,
@@ -74,6 +75,8 @@ async def list_collaborators(
     """List collaborators with filters."""
     repo = CollaboratorRepository(db)
 
+    # Kế toán (Q-B3, owner 26-11): KHÔNG nhánh nào dưới đây ⇒ toàn trường — khớp cổng đọc chi tiết
+    # ``deps.COLLABORATOR_READ_ALL_ROLES`` (gói B lượt 5 — R74; khoá bằng test AZ18).
     # Manager: force own unit filter (chưa gán đơn vị ⇒ 403, không rơi về None = mọi đơn vị)
     if current_user.role == UserRole.MANAGER:
         unit_id = manager_unit_scope_or_deny(current_user)
@@ -249,9 +252,12 @@ async def review_claim(
 
 @admin_router.get("/{collaborator_id}", response_model=CollaboratorResponse)
 async def get_collaborator(
-    collaborator: models.Collaborator = Depends(get_collaborator_for_user),
+    collaborator: models.Collaborator = Depends(get_collaborator_for_read),
 ):
-    """Get collaborator detail with IDOR protection."""
+    """Get collaborator detail with IDOR protection.
+
+    Gói B lượt 5 — R74 (owner 30-11, Q-B3): cổng ĐỌC ``deps.get_collaborator_for_read`` — Kế toán xem mọi CTV (khớp danh sách),
+    vai khác như ``get_collaborator_for_user``. Các route ghi bên dưới GIỮ ``get_collaborator_for_user``."""
     return collaborator
 
 
