@@ -58,7 +58,6 @@ from app.tasks import process_automatic_lead_assignment_task
 from app.utils.exceptions import (
     DuplicateResourceError,
     PermissionDeniedError,
-    ResourceNotFoundError,
 )
 
 log = structlog.get_logger(__name__)
@@ -1023,20 +1022,12 @@ async def update_existing_user(
     if assignment_weight is not None:
         update_dict["assignment_weight"] = assignment_weight
 
-    # Handle unit_id assignment - validate unit exists
-    # ✅ PHASE 8: Use OrganizationRepository instead of db.get()
+    # Đơn vị: ``> 0`` ⇒ chuyển sang đơn vị ấy; ``≤ 0`` ⇒ bỏ trống. Gói B lượt 3 — R65 (owner 30-11, Codex rà lại K5 chặn 1):
+    # ``deps.resolve_user_unit_change`` quyết — CÙNG tập đơn vị với tạo tài khoản (R60): người không phải Quản trị chỉ chuyển
+    # sang đơn vị mình được phân công quản lý (ngoài ⇒ 404 như R60), không được bỏ trống (400); Quản trị như cũ (đơn vị phải
+    # tồn tại). Cổng phạm vi người đích ở trên chỉ xét đơn vị HIỆN TẠI của người ấy — không đủ cho đơn vị ĐÍCH.
     if unit_id is not None:
-        if unit_id > 0:  # Assigning to a unit
-            from app.repositories.organization_repository import OrganizationRepository
-            org_repo = OrganizationRepository(db)
-            unit = await org_repo.get_by_id_full(unit_id)
-            if not unit:
-                raise ResourceNotFoundError(
-                    detail=f"Organization unit with id {unit_id} not found."
-                )
-            update_dict["unit_id"] = unit_id
-        else:  # Remove unit assignment (set to None)
-            update_dict["unit_id"] = None
+        update_dict["unit_id"] = await deps.resolve_user_unit_change(db, current_admin, unit_id)
 
     if skills is not None:
         try:

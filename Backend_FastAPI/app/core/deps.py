@@ -2574,6 +2574,19 @@ async def get_user_admin_directory_scope(
     return await resolve_user_directory_scope(db, current_user, picker_allowed=False)
 
 
+async def user_admin_unit_choices(db: AsyncSession, current_user: models.User) -> Optional[List[int]]:
+    """TẦNG CHỦ SỞ HỮU của câu hỏi "người gọi được GẮN tài khoản vào những đơn vị nào" (R60 tạo, R65 sửa, R67 ô chọn).
+
+    CHÍNH phạm vi danh sách tài khoản (:func:`resolve_user_directory_scope`, ``picker_allowed=False``): ``None`` ⇒ mọi đơn vị
+    (Quản trị); danh sách ⇒ ĐÚNG các đơn vị được phân công quản lý (``UserUnitAssignment``), KHÔNG kèm đơn vị con (owner 30-11
+    R67), đã bỏ trùng + sắp xếp; rỗng ⇒ không đơn vị nào. Gọi từ :func:`resolve_new_user_unit`,
+    :func:`resolve_user_unit_change` và ``GET /api/users/me/assignable-units`` — không nơi nào tự dựng lại tập này."""
+    scope = await resolve_user_directory_scope(db, current_user, picker_allowed=False)
+    if scope.unit_ids is None:
+        return None
+    return sorted(set(scope.unit_ids))  # hai bản ghi phân công cùng đơn vị vẫn là MỘT đơn vị
+
+
 #: R60 — Quản lý (hoặc vai có tính năng "Quản lý Users") không có đơn vị quản lý nào ⇒ không có đơn vị để gắn tài khoản mới.
 NEW_USER_NO_MANAGED_UNIT_DETAIL = "Bạn chưa được phân công quản lý đơn vị nào; không thể tạo tài khoản."
 #: R60 — quản lý từ HAI đơn vị trở lên mà không chọn đơn vị cho tài khoản mới.
@@ -2595,18 +2608,51 @@ async def resolve_new_user_unit(
     - Gửi đơn vị NGOÀI phạm vi ⇒ 404 "Organization unit not found" (quy ước dự án — không lộ đơn vị có tồn tại hay không;
       CÙNG câu với ``validate_collaborator_create``).
     """
-    scope = await resolve_user_directory_scope(db, current_user, picker_allowed=False)
-    if scope.unit_ids is None:
+    managed = await user_admin_unit_choices(db, current_user)
+    if managed is None:
         if requested_unit_id is not None and await db.get(models.OrganizationUnit, requested_unit_id) is None:
             raise ResourceNotFoundError("Organization unit not found")
         return requested_unit_id
-    managed = sorted(set(scope.unit_ids))  # hai bản ghi phân công cùng đơn vị vẫn là MỘT đơn vị
     if not managed:
         raise PermissionDeniedError(detail=NEW_USER_NO_MANAGED_UNIT_DETAIL)
     if requested_unit_id is None:
         if len(managed) == 1:
             return managed[0]
         raise BusinessRuleViolation(NEW_USER_UNIT_REQUIRED_DETAIL)
+    if requested_unit_id not in managed:
+        raise ResourceNotFoundError("Organization unit not found")
+    return requested_unit_id
+
+
+#: R65 — người không phải Quản trị gửi ``unit_id`` ≤ 0 (bỏ trống đơn vị) ở ``PUT /api/admin/users/{id}``. [ĐX] câu hiển thị.
+USER_UNIT_CLEAR_DENIED_DETAIL = "Chỉ Quản trị được bỏ trống đơn vị của tài khoản."
+
+
+async def resolve_user_unit_change(
+    db: AsyncSession,
+    current_user: models.User,
+    requested_unit_id: int,
+) -> Optional[int]:
+    """TẦNG CHỦ SỞ HỮU của câu hỏi "người gọi được ĐỔI đơn vị của một tài khoản sang đâu" (gói B lượt 3 — R65, owner 30-11;
+    Codex rà lại K5 chặn 1). ``requested_unit_id`` là ô ``unit_id`` PUT đã gửi: ``> 0`` ⇒ chuyển sang đơn vị ấy; ``≤ 0`` ⇒ bỏ
+    trống. Trả đơn vị mới (``None`` = bỏ trống).
+
+    CÙNG tập với tạo tài khoản (:func:`user_admin_unit_choices` — R60):
+    - Quản trị (tập ``None``): như trước — bỏ trống được; đơn vị gửi lên phải tồn tại (404, giữ câu cũ của PUT).
+    - Người khác: bỏ trống ⇒ 400 :data:`USER_UNIT_CLEAR_DENIED_DETAIL`; đơn vị NGOÀI tập ⇒ 404 "Organization unit not found"
+      (CÙNG mã + câu với R60 — không lộ đơn vị có tồn tại hay không). Gửi lại đúng đơn vị hiện tại (luôn thuộc tập, vì cổng
+      phạm vi ``verify_user_management_permission`` đã đòi người đích ở đơn vị mình quản lý) ⇒ qua.
+    Chuyển sang đơn vị ngoài phạm vi do Quản trị làm (owner R65).
+    """
+    managed = await user_admin_unit_choices(db, current_user)
+    if requested_unit_id <= 0:
+        if managed is not None:
+            raise BusinessRuleViolation(USER_UNIT_CLEAR_DENIED_DETAIL)
+        return None
+    if managed is None:
+        if await db.get(models.OrganizationUnit, requested_unit_id) is None:
+            raise ResourceNotFoundError(detail=f"Organization unit with id {requested_unit_id} not found.")
+        return requested_unit_id
     if requested_unit_id not in managed:
         raise ResourceNotFoundError("Organization unit not found")
     return requested_unit_id

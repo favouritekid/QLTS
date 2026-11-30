@@ -38,6 +38,9 @@ bất biến "không lộ" xanh vì lý do sai.
     deps.resolve_new_user_unit).
 (12) Gói B lượt 2 — R61: ``/api/admin/users/statistics`` đếm theo CÙNG phạm vi danh sách (chủ sở hữu:
     deps.resolve_user_directory_scope).
+(13) Gói B lượt 2 — Codex lượt 1 K1: công cụ quản trị toàn trường dưới ``/api/admin/users/*`` chỉ Quản trị (deps.require_admin).
+(14) Gói B lượt 3 — R65: PUT đổi đơn vị — người không phải Quản trị chỉ sang đơn vị mình quản lý, không bỏ trống (chủ sở hữu:
+    deps.resolve_user_unit_change, CÙNG tập deps.user_admin_unit_choices với R60).
 """
 import pytest
 import pytest_asyncio
@@ -1469,3 +1472,73 @@ class TestAZ13CongCuQuanTriChiQuanTri:
         res = await _goi(client, "POST", SYNC_URL, h, json={"user_ids": [dich["id"]]})
         assert res.status_code == 200, res.text
         assert await _cot(dich["id"], "role") == "officer"
+
+
+# =============================================================================
+# (14) GÓI B LƯỢT 3 — R65 (owner 30-11, Codex rà lại K5 chặn 1): PUT /api/admin/users/{id} ĐỔI ĐƠN VỊ
+# =============================================================================
+#
+# Chủ sở hữu: ``deps.resolve_user_unit_change`` (CÙNG tập với R60 — ``deps.user_admin_unit_choices``). Quản lý có tính năng
+# "Quản lý Users" (``/api/admin/users/*``) sửa được cán bộ đơn vị mình (cổng phạm vi + cấp vai qua), nhưng đơn vị ĐÍCH phải
+# thuộc đơn vị mình quản lý và không được bỏ trống. Ca âm khẳng định TRƯỚC "đơn vị người đích không đổi", rồi mới tới mã + câu.
+
+async def _don_vi_user(user_id: int):
+    return await _cot(user_id, "unit_id")
+
+
+@pytest_asyncio.fixture
+async def az14(client: AsyncClient, seed_lead_dependencies, seed_other_unit, test_redis_client):
+    nguoi = {
+        "admin": await _tao_user("az14_admin", "admin", None),
+        "mgr": await _tao_user("az14_mgr_a", "manager", UNIT_A),  # quản lý đúng MỘT đơn vị (A)
+        "mgr2": await _tao_user("az14_mgr2_ab", "manager", UNIT_A),  # quản lý HAI đơn vị (A, B)
+        "dich": await _tao_user("az14_dich_a", "officer", UNIT_A),
+    }
+    await _gan_quan_ly(nguoi["mgr"]["id"], UNIT_A)
+    await _gan_quan_ly(nguoi["mgr2"]["id"], UNIT_A)
+    await _gan_quan_ly(nguoi["mgr2"]["id"], UNIT_B)
+    enf = app.state.enforcer
+    await enf.add_policy(*QUYEN_QUAN_LY_USERS)  # Quản lý tới được PUT /api/admin/users/{id}
+    try:
+        yield nguoi
+    finally:
+        await enf.remove_policy(*QUYEN_QUAN_LY_USERS)
+        for khoa in await test_redis_client.keys("user_blacklist:*"):  # đổi đơn vị ⇒ thu hồi truy cập người đích (F154)
+            await test_redis_client.delete(khoa)
+
+
+@pytest.mark.asyncio
+class TestAZ14SuaTaiKhoanDoiDonVi:
+
+    async def _sua(self, client, az14, ai: str, **data):
+        h = await _cookie(client, az14[ai])
+        return await _goi(client, "PUT", f"{USERS_URL}/{az14['dich']['id']}", h,
+                          data={k: str(v) for k, v in data.items()})
+
+    async def test_quan_ly_sua_tai_khoan_sang_don_vi_ngoai_pham_vi_bi_tu_choi(self, client, az14):
+        res = await self._sua(client, az14, "mgr", unit_id=UNIT_B)
+        assert await _don_vi_user(az14["dich"]["id"]) == UNIT_A, f"Quản lý A đẩy được tài khoản sang đơn vị B ({res.status_code})"
+        assert (res.status_code, _chi_tiet(res)) == (404, "Organization unit not found"), res.text
+
+    async def test_quan_ly_sua_tai_khoan_bo_trong_don_vi_bi_tu_choi(self, client, az14):
+        from app.core.deps import USER_UNIT_CLEAR_DENIED_DETAIL
+
+        res = await self._sua(client, az14, "mgr", unit_id=0)
+        assert await _don_vi_user(az14["dich"]["id"]) == UNIT_A, f"Quản lý bỏ trống được đơn vị tài khoản ({res.status_code})"
+        assert (res.status_code, _chi_tiet(res)) == (400, USER_UNIT_CLEAR_DENIED_DETAIL), res.text
+
+    async def test_doi_chung_quan_ly_nhieu_don_vi_chuyen_trong_pham_vi(self, client, az14):
+        res = await self._sua(client, az14, "mgr2", unit_id=UNIT_B)
+        assert res.status_code == 200, res.text
+        assert await _don_vi_user(az14["dich"]["id"]) == UNIT_B
+
+    async def test_doi_chung_quan_ly_gui_lai_don_vi_hien_tai(self, client, az14):
+        # Biểu mẫu gửi lại đúng đơn vị đang có (thuộc phạm vi) cùng ô khác ⇒ lưu được, không bị cổng mới chặn nhầm.
+        res = await self._sua(client, az14, "mgr", unit_id=UNIT_A, full_name="AZ14 doi ten")
+        assert res.status_code == 200, res.text
+        assert await _cot(az14["dich"]["id"], "full_name") == "AZ14 doi ten"
+
+    async def test_doi_chung_quan_tri_chuyen_don_vi_bat_ky(self, client, az14):
+        res = await self._sua(client, az14, "admin", unit_id=UNIT_B)
+        assert res.status_code == 200, res.text
+        assert await _don_vi_user(az14["dich"]["id"]) == UNIT_B
