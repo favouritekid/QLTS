@@ -44,6 +44,9 @@ bất biến "không lộ" xanh vì lý do sai.
 (15) Gói B lượt 3 — R66: gán lead theo người quản lý CTV kiểm lại vị từ B2; không đạt ⇒ lead ở đơn vị CTV, chưa gán (chủ sở
     hữu: collaborator_service.collaborator_manager_rejection).
 (16) Gói B lượt 3 — R67: ``GET /api/users/me/assignable-units`` trả ĐÚNG tập của cổng máy chủ, không kèm đơn vị con.
+(17) Gói B lượt 4 — R70: quyền theo ``managed_by`` (xem CTV, dùng CTV làm người giới thiệu, thấy thông báo nguồn CTV) áp CÙNG
+    vị từ B2; bản SQL lọc danh sách bị khoá bằng bản Python (chủ sở hữu: collaborator_service.collaborator_managed_by /
+    collaborator_managed_by_sql).
 """
 import pytest
 import pytest_asyncio
@@ -1739,3 +1742,174 @@ class TestAZ16DonViGanDuoc:
 
     async def test_doi_chung_don_vi_gan_duoc_cua_quan_tri_la_ca_cay(self, client, az16):
         assert await self._doc(client, az16, "admin") == {"user_unit_ids": None, "collaborator_unit_ids": None}
+
+
+# =============================================================================
+# (17) GÓI B LƯỢT 4 — R70 (owner 30-11): QUYỀN THEO NGƯỜI QUẢN LÝ CTV ÁP CÙNG VỊ TỪ B2
+# =============================================================================
+#
+# Chủ sở hữu: ``collaborator_service.collaborator_managed_by`` (Python: ``deps.get_collaborator_for_user``,
+# ``lead_service.create_lead`` / ``update_lead``) và ``collaborator_managed_by_sql`` (SQL: danh sách CTV của Cán bộ, phạm vi
+# thông báo nguồn CTV — danh sách lẫn bản ghi đơn lẻ). Kịch bản: cán bộ được đặt làm người quản lý CTV đơn vị A rồi bị chuyển
+# sang B (owner không cản) — dựng thẳng bằng dòng CSDL lệch, KHÔNG qua cổng đặt người quản lý. Ca âm khẳng định bất biến CSDL
+# trước khi tới mã + câu (khi có ghi).
+DELIVERIES_URL = "/api/notification-deliveries"
+CAU_CTV_GIOI_THIEU_404 = "CTV giới thiệu không tồn tại hoặc chưa kích hoạt"
+
+
+async def _tao_thong_bao_ctv(collab_id: int) -> int:
+    async with AsyncSessionLocal() as session:
+        async with session.begin():
+            d = models.NotificationDelivery(
+                event="ctv_claim_submitted", channel="zalo", recipient_kind="external", user_id=None,
+                source_type="collaborator", source_id=collab_id, status="sent",
+            )
+            session.add(d)
+            await session.flush()
+            return d.id
+
+
+async def _referrer_lead(lead_id: int):
+    return await _cot_lead(lead_id, "referrer_id")
+
+
+@pytest_asyncio.fixture
+async def az17(client: AsyncClient, seed_lead_dependencies, seed_other_unit):
+    nguoi = {
+        "officer_giu": await _tao_user("az17_officer_giu", "officer", UNIT_A),  # vẫn ở đơn vị CTV
+        "officer_chuyen": await _tao_user("az17_officer_chuyen", "officer", UNIT_B),  # đã rời đơn vị CTV (A) sang B
+    }
+    nguoi["ctv_giu"] = await _tao_ctv("CTV-AZ-1701", "0912001701", UNIT_A, managed_by=nguoi["officer_giu"]["id"])
+    nguoi["ctv_chuyen"] = await _tao_ctv("CTV-AZ-1702", "0912001702", UNIT_A, managed_by=nguoi["officer_chuyen"]["id"])
+    nguoi["tb_giu"] = await _tao_thong_bao_ctv(nguoi["ctv_giu"])
+    nguoi["tb_chuyen"] = await _tao_thong_bao_ctv(nguoi["ctv_chuyen"])
+    nguoi["lead_chuyen"] = await _tao_lead("AZ17 lead B", "0912001710", UNIT_B, officer_id=nguoi["officer_chuyen"]["id"])
+    return nguoi
+
+
+@pytest_asyncio.fixture
+async def az17_ma_tran(client: AsyncClient, seed_lead_dependencies, seed_other_unit):
+    """Ma trận người quản lý (trạng thái × vai × đơn vị) × CTV (đơn vị A / B). Dòng ghi thẳng (không qua cổng B2), id tự sinh
+    chỉ trên ``user`` / ``collaborator`` (seed không ghi id tường minh vào hai bảng này)."""
+    mat_khau = get_password_hash(MAT_KHAU)
+    user_ids, collab_ids = [], []
+    async with AsyncSessionLocal() as session:
+        async with session.begin():
+            i = 0
+            for trang_thai in ("active", "inactive"):
+                for vai in ("officer", "manager", "admin", "accountant", "user"):
+                    for don_vi in (UNIT_A, UNIT_B, None):
+                        i += 1
+                        u = models.User(
+                            username=f"az17_mt_{i:02d}", email=f"az17_mt_{i:02d}@az.test", password_hash=mat_khau,
+                            role=vai, status=trang_thai, full_name=f"AZ17 MT {i:02d}", unit_id=don_vi,
+                        )
+                        session.add(u)
+                        await session.flush()
+                        user_ids.append(u.id)
+                        for don_vi_ctv in (UNIT_A, UNIT_B):
+                            c = models.Collaborator(
+                                code=f"CTV-AZ17-{len(collab_ids) + 1:03d}", full_name="AZ17 MT CTV",
+                                phone=f"0917{len(collab_ids) + 1:06d}", status="active", unit_id=don_vi_ctv,
+                                managed_by_officer_id=u.id,
+                            )
+                            session.add(c)
+                            await session.flush()
+                            collab_ids.append(c.id)
+    return {"user_ids": user_ids, "collab_ids": collab_ids}
+
+
+@pytest.mark.asyncio
+class TestAZ17QuyenXemTheoNguoiQuanLyCTV:
+
+    async def _xem(self, client, az17, ai: str, ctv: str):
+        h = await _cookie(client, az17[ai])
+        return await _goi(client, "GET", f"{COLLAB_URL}/{az17[ctv]}", h)
+
+    async def _ds_ctv(self, client, az17, ai: str) -> set:
+        h = await _cookie(client, az17[ai])
+        res = await _goi(client, "GET", COLLAB_URL, h, params={"limit": 100})
+        assert res.status_code == 200, res.text
+        return _ids(res.json(), "collaborators")
+
+    async def _tao_lead_gioi_thieu(self, client, az17, ai: str, ctv: str, phone: str):
+        h = await _cookie(client, az17[ai])
+        return await _goi(client, "POST", "/api/leads", h, json={
+            "full_name": f"AZ17 GT {phone}", "phone": phone, "source": "website", "referrer_id": az17[ctv],
+        })
+
+    async def _ds_thong_bao(self, client, az17, ai: str) -> set:
+        h = await _cookie(client, az17[ai])
+        res = await _goi(client, "GET", DELIVERIES_URL, h, params={"source_type": "collaborator", "page_size": 200})
+        assert res.status_code == 200, res.text
+        return _ids(res.json(), "deliveries")
+
+    async def _mo_thong_bao(self, client, az17, ai: str, tb: str):
+        h = await _cookie(client, az17[ai])
+        return await _goi(client, "GET", f"{DELIVERIES_URL}/{az17[tb]}", h)
+
+    async def test_can_bo_da_chuyen_don_vi_khong_xem_duoc_ctv(self, client, az17):
+        res = await self._xem(client, az17, "officer_chuyen", "ctv_chuyen")
+        assert res.status_code == 404, f"cán bộ đã rời đơn vị CTV vẫn xem được CTV: {res.status_code} {res.text}"
+
+    async def test_doi_chung_can_bo_cung_don_vi_xem_duoc_ctv(self, client, az17):
+        res = await self._xem(client, az17, "officer_giu", "ctv_giu")
+        assert res.status_code == 200, res.text
+
+    async def test_can_bo_da_chuyen_don_vi_khong_thay_ctv_trong_danh_sach(self, client, az17):
+        assert az17["ctv_chuyen"] not in await self._ds_ctv(client, az17, "officer_chuyen")
+
+    async def test_doi_chung_can_bo_cung_don_vi_thay_ctv_trong_danh_sach(self, client, az17):
+        assert az17["ctv_giu"] in await self._ds_ctv(client, az17, "officer_giu")
+
+    async def test_can_bo_da_chuyen_don_vi_khong_dung_ctv_lam_nguoi_gioi_thieu(self, client, az17):
+        res = await self._tao_lead_gioi_thieu(client, az17, "officer_chuyen", "ctv_chuyen", "0912001721")
+        assert await _lead_theo_sdt("0912001721") is None, f"tạo được lead giới thiệu bằng CTV không còn quản lý ({res.status_code})"
+        assert (res.status_code, _chi_tiet(res)) == (404, CAU_CTV_GIOI_THIEU_404), res.text
+
+    async def test_doi_chung_can_bo_cung_don_vi_dung_ctv_lam_nguoi_gioi_thieu(self, client, az17):
+        res = await self._tao_lead_gioi_thieu(client, az17, "officer_giu", "ctv_giu", "0912001722")
+        assert res.status_code == 201, res.text
+        assert await _referrer_lead(res.json()["id"]) == az17["ctv_giu"]
+
+    async def test_can_bo_da_chuyen_don_vi_khong_gan_ctv_khi_sua_lead(self, client, az17):
+        h = await _cookie(client, az17["officer_chuyen"])
+        res = await _goi(client, "PUT", f"/api/leads/{az17['lead_chuyen']}", h, json={"referrer_id": az17["ctv_chuyen"]})
+        assert await _referrer_lead(az17["lead_chuyen"]) is None, f"gắn được CTV không còn quản lý vào lead ({res.status_code})"
+        assert (res.status_code, _chi_tiet(res)) == (404, CAU_CTV_GIOI_THIEU_404), res.text
+
+    async def test_can_bo_da_chuyen_don_vi_khong_thay_thong_bao_ctv(self, client, az17):
+        assert az17["tb_chuyen"] not in await self._ds_thong_bao(client, az17, "officer_chuyen")
+
+    async def test_can_bo_da_chuyen_don_vi_khong_mo_duoc_thong_bao_ctv(self, client, az17):
+        res = await self._mo_thong_bao(client, az17, "officer_chuyen", "tb_chuyen")
+        assert res.status_code == 404, f"cán bộ đã rời đơn vị CTV vẫn mở được thông báo CTV: {res.status_code} {res.text}"
+
+    async def test_doi_chung_can_bo_cung_don_vi_thay_thong_bao_ctv(self, client, az17):
+        assert az17["tb_giu"] in await self._ds_thong_bao(client, az17, "officer_giu")
+
+    async def test_doi_chung_can_bo_cung_don_vi_mo_duoc_thong_bao_ctv(self, client, az17):
+        res = await self._mo_thong_bao(client, az17, "officer_giu", "tb_giu")
+        assert res.status_code == 200, res.text
+
+    async def test_vi_tu_b2_ban_sql_bang_ban_python(self, az17_ma_tran):
+        # CLAUDE.md §7: hai bản của MỘT vị từ. Tập cặp (CTV, người) bản SQL chọn PHẢI đúng bằng tập cặp bản Python nhận, trên
+        # CÙNG dữ liệu CSDL (đọc lại từ phiên mới).
+        from app.services.collaborator_service import collaborator_managed_by, collaborator_managed_by_sql
+
+        cids, uids = az17_ma_tran["collab_ids"], az17_ma_tran["user_ids"]
+        async with AsyncSessionLocal() as session:
+            users = (await session.execute(select(models.User).where(models.User.id.in_(uids)))).scalars().all()
+            collabs = (await session.execute(
+                select(models.Collaborator).where(models.Collaborator.id.in_(cids))
+            )).scalars().all()
+            ban_sql = {tuple(r) for r in (await session.execute(
+                select(models.Collaborator.id, models.User.id).where(
+                    models.Collaborator.id.in_(cids),
+                    models.User.id.in_(uids),
+                    collaborator_managed_by_sql(models.User.id),
+                )
+            )).all()}
+        ban_python = {(c.id, u.id) for c in collabs for u in users if collaborator_managed_by(c, u)}
+        assert 0 < len(ban_python) < len(collabs), f"tiền đề: ma trận phải có cả cặp đạt lẫn cặp trượt ({len(ban_python)})"
+        assert ban_sql == ban_python, f"SQL thừa {sorted(ban_sql - ban_python)} · SQL thiếu {sorted(ban_python - ban_sql)}"

@@ -1511,7 +1511,12 @@ def test_scope_condition_officer_includes_collaborator():
 @pytest.mark.asyncio
 async def test_officer_idor_collaborator_managed():
     """Officer can access external delivery with source_type='collaborator'
-    if managed_by_officer_id matches."""
+    only if managed_by_officer_id matches AND the officer still passes Q-B2.
+
+    Gói B lượt 4 — R70: phép kiểm là MỘT câu SQL (``collaborator_managed_by_sql`` — cùng bản với danh sách) ⇒ có dòng ⇒ True,
+    không dòng ⇒ False. Mock không kiểm được vị từ trên dữ liệu; hành vi theo dữ liệu thật ở
+    ``tests/security/test_az_phan_quyen.py::TestAZ17QuyenXemTheoNguoiQuanLyCTV``. Ở đây khoá: kết quả theo dòng, và câu SQL
+    mang đủ vế người quản lý + vị từ B2 (trạng thái, vai)."""
     from app.core.deps import _check_external_source_assigned_to
 
     record = MagicMock()
@@ -1519,12 +1524,17 @@ async def test_officer_idor_collaborator_managed():
     record.source_id = 5
 
     db = AsyncMock()
-    result_mock = MagicMock()
-    result_mock.first = MagicMock(return_value=(7,))  # managed_by_officer_id=7
-    db.execute = AsyncMock(return_value=result_mock)
+    co_dong = MagicMock()
+    co_dong.first = MagicMock(return_value=(5,))
+    khong_dong = MagicMock()
+    khong_dong.first = MagicMock(return_value=None)
+    db.execute = AsyncMock(side_effect=[co_dong, khong_dong])
 
     assert await _check_external_source_assigned_to(db, record, 7) is True
     assert await _check_external_source_assigned_to(db, record, 99) is False
+    sql = str(db.execute.call_args_list[0].args[0]).lower()
+    assert "managed_by_officer_id" in sql
+    assert ".status" in sql and ".role" in sql, sql
 
 
 # ============================================================================

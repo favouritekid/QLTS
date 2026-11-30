@@ -2782,8 +2782,13 @@ async def _check_external_source_assigned_to(
             .where(AdmissionProfile.id == record.source_id)
         )
     elif record.source_type == "collaborator":
+        # Gói B lượt 4 — R70 (owner 30-11): người quản lý CTV chỉ thấy thông báo nguồn CTV khi còn qua vị từ B2 — CÙNG bản SQL
+        # với danh sách (``notification_delivery_repository._build_scope_condition``).
         from app.models.collaborator import Collaborator
-        q = select(Collaborator.managed_by_officer_id).where(Collaborator.id == record.source_id)
+        from app.services.collaborator_service import collaborator_managed_by_sql
+
+        q = select(Collaborator.id).where(Collaborator.id == record.source_id, collaborator_managed_by_sql(officer_id))
+        return (await db.execute(q)).first() is not None
     else:
         return False
     result = await db.execute(q)
@@ -3796,7 +3801,11 @@ async def get_collaborator_for_user(
         if collab.unit_id == current_user.unit_id:
             return collab
     if current_user.role == UserRole.OFFICER:
-        if collab.managed_by_officer_id == current_user.id:
+        # Gói B lượt 4 — R70 (owner 30-11): quyền xem theo ``managed_by`` áp CÙNG vị từ B2 (chủ sở hữu
+        # ``collaborator_service.collaborator_managed_by``) — cán bộ đã rời đơn vị CTV không còn xem được CTV ấy.
+        from ..services.collaborator_service import collaborator_managed_by
+
+        if collaborator_managed_by(collab, current_user):
             return collab
     raise ResourceNotFoundError("Collaborator not found")
 

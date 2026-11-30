@@ -112,8 +112,13 @@ class CollaboratorRepository(BaseRepository[models.Collaborator]):
         search: Optional[str] = None,
         sort_by: str = "created_at",
         order: str = "desc",
+        managed_scope_officer_id: Optional[int] = None,
     ) -> Tuple[int, List[models.Collaborator]]:
-        """Get filtered list of collaborators with pagination."""
+        """Get filtered list of collaborators with pagination.
+
+        ``managed_by_officer_id`` là ô LỌC của người xem toàn đơn vị. ``managed_scope_officer_id`` là PHẠM VI QUYỀN của Cán bộ
+        (gói B lượt 4 — R70): chỉ CTV người ấy quản lý VÀ còn qua vị từ B2 (``collaborator_service.collaborator_managed_by_sql``).
+        """
         base_query = select(models.Collaborator)
         count_query = select(func.count(models.Collaborator.id))
 
@@ -129,6 +134,12 @@ class CollaboratorRepository(BaseRepository[models.Collaborator]):
 
         if managed_by_officer_id is not None:
             filters.append(models.Collaborator.managed_by_officer_id == managed_by_officer_id)
+
+        if managed_scope_officer_id is not None:
+            # Nhập muộn: collaborator_service nhập repository này ở đầu module.
+            from app.services.collaborator_service import collaborator_managed_by_sql
+
+            filters.append(collaborator_managed_by_sql(managed_scope_officer_id))
 
         if search:
             normalized_search = unicodedata.normalize('NFC', search.strip())

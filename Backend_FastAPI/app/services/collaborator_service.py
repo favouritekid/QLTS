@@ -131,6 +131,57 @@ def ensure_collaborator_manager_allowed(row, collaborator_unit_id) -> None:
     raise ResourceNotFoundError(COLLABORATOR_MANAGER_NOT_FOUND_DETAIL)
 
 
+def collaborator_manager_sql_condition(user, collaborator_unit_id):
+    """Bản SQL TƯƠNG ĐƯƠNG của ``collaborator_manager_rejection(row, collaborator_unit_id) is None`` (gói B lượt 4 — R70) — dùng
+    khi phải LỌC danh sách bằng SQL. ``user`` là lớp / bí danh ``models.User``; ``collaborator_unit_id`` là cột / giá trị.
+
+    CLAUDE.md §7: hai bản của MỘT vị từ ⇒ bị khoá bằng nhau bởi
+    ``tests/security/test_az_phan_quyen.py::TestAZ17QuyenXemTheoNguoiQuanLyCTV::test_vi_tu_b2_ban_sql_bang_ban_python``
+    (ma trận trạng thái × vai × đơn vị). Sửa vế nào ở bản Python thì sửa đúng vế ấy ở đây."""
+    from sqlalchemy import and_
+
+    from app.core.constants import COLLABORATOR_MANAGER_ROLES
+
+    return and_(
+        user.unit_id.isnot(None),
+        user.unit_id == collaborator_unit_id,
+        user.status == "active",
+        user.role.in_(sorted(str(r) for r in COLLABORATOR_MANAGER_ROLES)),
+    )
+
+
+def collaborator_managed_by(collaborator, user) -> bool:
+    """TẦNG CHỦ SỞ HỮU của câu hỏi "``user`` có quyền theo tư cách NGƯỜI QUẢN LÝ của ``collaborator`` không" — gói B lượt 4,
+    R70 (owner 30-11): xem CTV, dùng CTV làm người giới thiệu khi tự tạo / sửa lead, thấy thông báo nguồn CTV. Đúng khi
+    ``managed_by_officer_id`` là chính ``user`` VÀ ``user`` còn qua vị từ B2 (:func:`collaborator_manager_rejection`: đang hoạt
+    động, đúng vai, CÙNG đơn vị CTV) — cán bộ đã rời đơn vị CTV / đổi vai / bị khoá mất quyền theo quan hệ này. Bản SQL:
+    :func:`collaborator_managed_by_sql`."""
+    if collaborator is None or user is None or collaborator.managed_by_officer_id is None:
+        return False
+    if collaborator.managed_by_officer_id != user.id:
+        return False
+    return collaborator_manager_rejection(user, collaborator.unit_id) is None
+
+
+def collaborator_managed_by_sql(officer_id):
+    """Bản SQL của :func:`collaborator_managed_by` cho câu lọc trên ``models.Collaborator`` (danh sách CTV của Cán bộ, phạm vi
+    thông báo nguồn CTV). ``officer_id`` là giá trị hoặc cột. Vị từ B2 xét trên DÒNG ``user`` của người quản lý (bí danh riêng,
+    tương quan với ``collaborator`` của câu bao) qua :func:`collaborator_manager_sql_condition` — cùng dữ liệu bản Python đọc."""
+    from sqlalchemy import and_, exists
+    from sqlalchemy.orm import aliased
+
+    manager = aliased(models.User)
+    return and_(
+        models.Collaborator.managed_by_officer_id == officer_id,
+        exists(
+            select(manager.id).where(
+                manager.id == models.Collaborator.managed_by_officer_id,
+                collaborator_manager_sql_condition(manager, models.Collaborator.unit_id),
+            )
+        ),
+    )
+
+
 async def create_collaborator(
     db: AsyncSession,
     data: CollaboratorCreate,

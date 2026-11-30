@@ -1007,8 +1007,11 @@ async def create_lead(
                 raise ResourceNotFoundError("CTV giới thiệu không tồn tại hoặc chưa kích hoạt")
 
             # IDOR: Officer can only use their own managed CTVs
+            # Gói B lượt 4 — R70 (owner 30-11): "của mình" = quản lý VÀ còn qua vị từ B2 (collaborator_managed_by).
             if user_role == UserRole.OFFICER:
-                if collaborator.managed_by_officer_id != created_by.id:
+                from ..services.collaborator_service import collaborator_managed_by
+
+                if not collaborator_managed_by(collaborator, created_by):
                     raise ResourceNotFoundError("CTV giới thiệu không tồn tại hoặc chưa kích hoạt")
             elif user_role == UserRole.MANAGER:
                 if collaborator.unit_id != created_by.unit_id:
@@ -1686,8 +1689,11 @@ async def update_lead(
                         raise ResourceNotFoundError("CTV giới thiệu không tồn tại hoặc chưa kích hoạt")
 
                     user_role = updated_by.role
+                    # Gói B lượt 4 — R70: CÙNG vị từ với tạo lead (collaborator_managed_by).
                     if user_role == UserRole.OFFICER:
-                        if collaborator.managed_by_officer_id != updated_by.id:
+                        from ..services.collaborator_service import collaborator_managed_by
+
+                        if not collaborator_managed_by(collaborator, updated_by):
                             raise ResourceNotFoundError("CTV giới thiệu không tồn tại hoặc chưa kích hoạt")
                     elif user_role == UserRole.MANAGER:
                         if collaborator.unit_id != updated_by.unit_id:

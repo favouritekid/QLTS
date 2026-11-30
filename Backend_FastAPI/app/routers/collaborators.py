@@ -79,8 +79,12 @@ async def list_collaborators(
         unit_id = manager_unit_scope_or_deny(current_user)
 
     # Officer: force own managed CTV only, hard-block inactive
+    # Gói B lượt 4 — R70 (owner 30-11): "CTV mình quản lý" = ``managed_by`` là mình VÀ mình còn qua vị từ B2 (phạm vi SQL
+    # ``managed_scope_officer_id``); ô lọc ``managed_by_officer_id`` của client bị bỏ.
+    managed_scope_officer_id = None
     if current_user.role == UserRole.OFFICER:
-        managed_by_officer_id = current_user.id
+        managed_by_officer_id = None
+        managed_scope_officer_id = current_user.id
         _OFFICER_ALLOWED = ("pending", "active", "suspended")
         if not status:
             status = ",".join(_OFFICER_ALLOWED)
@@ -100,6 +104,7 @@ async def list_collaborators(
         search=search,
         sort_by=sort_by,
         order=order,
+        managed_scope_officer_id=managed_scope_officer_id,
     )
     return CollaboratorsPage(total_count=total, collaborators=collaborators)
 
