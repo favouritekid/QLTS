@@ -638,7 +638,8 @@ async def submit_lead_claim(
     if claim_data.email and collaborator.email and claim_data.email.lower() == collaborator.email.lower():
         raise BusinessRuleViolation("Không thể giới thiệu lead có cùng email với CTV")
 
-    # Gói B lượt 4 — R69: lead MỚI rơi vào nhánh "người quản lý không còn hợp lệ" (R66) ⇒ chia tự động sau commit.
+    # Gói B lượt 4 — R69 / lượt 5 — R72: lead MỚI không gán thẳng được cho người quản lý (CTV độc lập, hoặc người quản lý
+    # không còn hợp lệ — R66) ⇒ chia tự động sau commit. Lead có sẵn (Layer 3) không đổi người được gán.
     needs_auto_assignment = False
 
     # First-touch lock with FOR UPDATE
@@ -685,10 +686,11 @@ async def submit_lead_claim(
             routed_officer_id = await _claim_routing_officer_id(db, collaborator)
             # Gói B lượt 4 — R69 (owner 30-11): CTV CÓ người quản lý nhưng người ấy không còn qua vị từ B2 ⇒ lead (ở đơn vị CTV,
             # ``pending``) đi qua CHÍNH cơ chế chia tự động của lead tạo thường (``process_automatic_lead_assignment_task``, gọi
-            # SAU commit — xem ``_post_commit`` dưới). CTV độc lập (không có người quản lý) GIỮ nhánh cũ: ``pending``, không chia.
-            needs_auto_assignment = (
-                collaborator.managed_by_officer_id is not None and routed_officer_id is None
-            )
+            # SAU commit — xem ``_post_commit`` dưới).
+            # Gói B lượt 5 — R72 (owner 30-11): CTV ĐỘC LẬP (không có người quản lý) đi CÙNG đường ấy. Một điều kiện duy nhất:
+            # lead MỚI không gán thẳng được cho ai (``routed_officer_id is None`` — độc lập, hoặc người quản lý trượt vị từ B2)
+            # ⇒ chia tự động trong đơn vị CTV (``lead.unit_id``) sau commit.
+            needs_auto_assignment = routed_officer_id is None
 
             # Create new lead
             lead = models.Lead(
@@ -766,7 +768,7 @@ async def submit_lead_claim(
             from app.celery_utils import process_automatic_lead_assignment_task
 
             process_automatic_lead_assignment_task.delay(lead_id_for_callback)
-            log.info("Auto-assignment task dispatched for CTV lead (manager no longer qualifies)", lead_id=lead_id_for_callback)
+            log.info("Auto-assignment task dispatched for CTV lead (no qualifying manager)", lead_id=lead_id_for_callback)
         except Exception as e:
             log.error(
                 "Failed to dispatch Celery auto-assignment task for CTV lead",

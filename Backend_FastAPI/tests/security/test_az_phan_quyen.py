@@ -42,7 +42,8 @@ bất biến "không lộ" xanh vì lý do sai.
 (14) Gói B lượt 3 — R65: PUT đổi đơn vị — người không phải Quản trị chỉ sang đơn vị mình quản lý, không bỏ trống (chủ sở hữu:
     deps.resolve_user_unit_change, CÙNG tập deps.user_admin_unit_choices với R60).
 (15) Gói B lượt 3 — R66: gán lead theo người quản lý CTV kiểm lại vị từ B2; không đạt ⇒ lead ở đơn vị CTV, chưa gán (chủ sở
-    hữu: collaborator_service.collaborator_manager_rejection).
+    hữu: collaborator_service.collaborator_manager_rejection). Lượt 4–5 — R69 / R72: lead không gán thẳng được (người quản lý
+    trượt vị từ, hoặc CTV độc lập) ⇒ tác vụ chia tự động sau commit (chủ sở hữu: collaborator_service.submit_lead_claim).
 (16) Gói B lượt 3 — R67: ``GET /api/users/me/assignable-units`` trả ĐÚNG tập của cổng máy chủ, không kèm đơn vị con.
 (17) Gói B lượt 4 — R70: quyền theo ``managed_by`` (xem CTV, dùng CTV làm người giới thiệu, thấy thông báo nguồn CTV) áp CÙNG
     vị từ B2; bản SQL lọc danh sách bị khoá bằng bản Python (chủ sở hữu: collaborator_service.collaborator_managed_by /
@@ -1664,6 +1665,18 @@ class TestAZ15GanLeadTheoNguoiQuanLyCTV:
         # Người quản lý hợp lệ ⇒ gán thẳng (ca R66 đối chứng), không đưa vào chia tự động.
         await self._ctv_gui(client, az15, "0912001515")
         az15["chia"].delay.assert_not_called()
+
+    async def test_lead_ctv_doc_lap_chuyen_chia_tu_dong(self, client, az15):
+        # R72 (owner 30-11): CTV ĐỘC LẬP (không có người quản lý) ⇒ lead mới vào CHÍNH tác vụ chia tự động của R69, đúng một lần,
+        # với id lead vừa tạo. Dòng CTV sửa thẳng (bỏ người quản lý), không qua cổng sửa CTV.
+        async with AsyncSessionLocal() as session:
+            async with session.begin():
+                await session.execute(
+                    update(models.Collaborator).where(models.Collaborator.id == az15["ctv"]).values(managed_by_officer_id=None)
+                )
+        await self._ctv_gui(client, az15, "0912001516")
+        lead_id = await _id_lead_theo_sdt("0912001516")
+        az15["chia"].delay.assert_called_once_with(lead_id)
 
     async def _quan_tri_tao_lead_gioi_thieu(self, client, az15, monkeypatch, phone: str, unit_id: int):
         # Lead KHÔNG gán thẳng ⇒ đi qua chia tự động (Celery) — giả tác vụ để kết quả "chưa gán" không bị lượt chia tự động
