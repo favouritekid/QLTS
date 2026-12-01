@@ -106,7 +106,10 @@ function chayCli(giaNgay, homNay, args, opts = {}) {
     env: { ...process.env, AUDIT_TEST_HOM_NAY: homNay },
     ...opts,
   });
-  if (args.includes('--ngoai-le') && r.status === 0) {
+  // Mọi lời gọi chayCli đều chờ CLI thoát 0 (Codex 01-12, NỢ K2: spawnSync không tự ném như execFileSync — in đúng số rồi
+  // thoát lỗi vẫn có thể xanh). Ca cần mã ≠ 0 gọi thẳng cp.spawnSync và tự kiểm status.
+  assert.strictEqual(r.status, 0, `CLI thoát ${r.status}: ${r.stderr}`);
+  if (args.includes('--ngoai-le')) {
     assert.match(r.stderr, new RegExp(`ngày UTC ${homNay} `), `ngày giả không có hiệu lực: ${r.stderr}`);
   }
   return { out: r.stdout.trim(), err: r.stderr, status: r.status };
