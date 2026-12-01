@@ -50,6 +50,9 @@ bất biến "không lộ" xanh vì lý do sai.
     collaborator_managed_by_sql).
 (18) Gói B lượt 5 — R74: Kế toán xem chi tiết CTV toàn trường (khớp danh sách — Q-B3), không sửa / tạm ngưng được (chủ sở
     hữu: deps.get_collaborator_for_read).
+(19) Gói B lượt 6 — K1 Codex rà lại lần 2: đường chốt gán / gắn theo người quản lý CTV (tạo lead giới thiệu gán thẳng; Cán bộ
+    tạo / sửa lead gắn CTV — R70) khoá dòng người ``FOR SHARE`` rồi ĐỌC LẠI vị từ B2 dưới khoá, giữ tới commit (chủ sở hữu:
+    collaborator_service.lock_qualified_collaborator_manager).
 """
 import pytest
 import pytest_asyncio
@@ -2009,3 +2012,184 @@ class TestAZ18KeToanXemChiTietCTV:
         res = await self._goi_ke_toan(client, az18, "POST", f"{COLLAB_URL}/{az18['ctv_b']}/suspend")
         assert res.status_code < 500, res.text
         assert await _cot_ctv(az18["ctv_b"], "status") == "active", f"Kế toán tạm ngưng được CTV ({res.status_code})"
+
+
+# =============================================================================
+# (19) GÓI B LƯỢT 6 — K1 CODEX RÀ LẠI LẦN 2: ĐUA VỊ TỪ B2 Ở ĐƯỜNG CHỐT GÁN / GẮN THEO NGƯỜI QUẢN LÝ CTV
+# =============================================================================
+#
+# Chủ sở hữu: ``collaborator_service.lock_qualified_collaborator_manager`` (khoá ``FOR SHARE`` dòng người quản lý + CHÍNH vị từ B2
+# trên hàng đọc dưới khoá; giữ tới commit). Hai loại ca, mỗi ca một bất biến:
+# - ca "a" (đọc lại): móc chen TRƯỚC lần khoá, SAU lần kiểm cũ; phiên khác khoá cán bộ / đổi vai ``user`` (giữ đơn vị) và COMMIT
+#   ⇒ lần đọc dưới khoá phải thấy. Khuôn ``TestAZ9…::test_sua_ctv_khoa_roi_doc_lai_cung_vi_tu``.
+# - ca "b" (khoá): móc chen SAU lần khoá, trước khi ghi lead; phiên khác THỬ đổi dòng người (chờ ≤ 1 giây) ⇒ phải bị chặn tới
+#   commit. Bất biến đọc SAU commit: không có "lead gắn theo người ấy VÀ người ấy đã không còn hợp lệ".
+# Tiền đề (không phải bất biến thứ hai): móc chạy đúng một lần; ca "a" — phiên khác commit được.
+
+
+async def _doi_user_phien_khac(user_id: int, **values) -> bool:
+    """Phiên RIÊNG đổi dòng ``user`` và COMMIT; chờ khoá dòng tối đa 1 giây (không treo ca). ``True`` = đã commit; ``False`` = dòng
+    đang bị giao dịch khác khoá (SQLSTATE 55P03). Lỗi khác ném tiếp."""
+    from sqlalchemy.exc import DBAPIError
+
+    from app.repositories.council_decision_repository import db_error_codes
+
+    try:
+        async with AsyncSessionLocal() as session:
+            async with session.begin():
+                await session.execute(text("SET LOCAL lock_timeout = '1s'"))
+                await session.execute(update(models.User).where(models.User.id == user_id).values(**values))
+    except DBAPIError as exc:
+        if db_error_codes(exc)[0] == "55P03":
+            return False
+        raise
+    return True
+
+
+async def _cot_user(user_id: int, cot: str):
+    async with AsyncSessionLocal() as session:
+        return (await session.execute(select(getattr(models.User, cot)).where(models.User.id == user_id))).scalar_one()
+
+
+def _moc_cuoi_cong_som(monkeypatch, officer_id: int, ket_qua: list, **values) -> None:
+    """Ca "a" của tạo lead giới thiệu: chen vào ``assignment_service.is_officer_at_threshold`` — vế CUỐI của cổng sớm (chỉ chạy khi
+    mọi vế trước đạt), TRƯỚC lần khoá dòng người quản lý. Phiên khác đổi dòng người ấy và commit."""
+    from app.services import assignment_service
+
+    goc = assignment_service.is_officer_at_threshold
+
+    async def moc(db, officer, *a, **kw):
+        if officer.id == officer_id and not ket_qua:
+            ket_qua.append(await _doi_user_phien_khac(officer_id, **values))
+        return await goc(db, officer, *a, **kw)
+
+    monkeypatch.setattr(assignment_service, "is_officer_at_threshold", moc)
+
+
+def _moc_truoc_ghi_lead(monkeypatch, user_id: int, ket_qua: list, **values) -> None:
+    """Ca "b" của tạo lead: chen vào ``lead_service.calculate_lead_score`` — chạy SAU khối chốt người nhận / kiểm người giới thiệu,
+    TRƯỚC khi ghi lead. Phiên khác THỬ đổi dòng người (chờ khoá ≤ 1 giây)."""
+    from app.services import lead_service
+
+    goc = lead_service.calculate_lead_score
+
+    async def moc(*a, **kw):
+        if not ket_qua:
+            ket_qua.append(await _doi_user_phien_khac(user_id, **values))
+        return await goc(*a, **kw)
+
+    monkeypatch.setattr(lead_service, "calculate_lead_score", moc)
+
+
+def _moc_khi_nap_ctv(monkeypatch, collab_id: int, user_id: int, ket_qua: list, **values) -> None:
+    """Ca "a" của R70: chen vào ``CollaboratorRepository.get_by_id`` (nạp CTV người giới thiệu — SAU khi yêu cầu đã nạp người gọi,
+    TRƯỚC lần kiểm R70). Phiên khác đổi dòng người gọi và commit."""
+    from app.repositories.collaborator_repository import CollaboratorRepository
+
+    goc = CollaboratorRepository.get_by_id
+
+    async def moc(self, collaborator_id, *a, **kw):
+        if collaborator_id == collab_id and not ket_qua:
+            ket_qua.append(await _doi_user_phien_khac(user_id, **values))
+        return await goc(self, collaborator_id, *a, **kw)
+
+    monkeypatch.setattr(CollaboratorRepository, "get_by_id", moc)
+
+
+@pytest.mark.asyncio
+class TestAZ19DuaViTuB2:
+
+    async def _quan_tri_tao_lead_gioi_thieu(self, client, az15, headers: dict, phone: str):
+        # Tác vụ chia tự động đã giả ở fixture ``az15`` (``az15["chia"]``) ⇒ "chưa gán" chỉ đo quyết định gán thẳng.
+        res = await _goi(client, "POST", "/api/leads", headers, json={
+            "full_name": f"AZ19 GT {phone}", "phone": phone, "source": "website",
+            "unit_id": UNIT_A, "referrer_id": az15["ctv"],
+        })
+        assert res.status_code == 201, f"tiền đề: Quản trị tạo được lead giới thiệu: {res.text}"
+        return await _lead_theo_sdt(phone)
+
+    async def test_tao_lead_gioi_thieu_can_bo_bi_khoa_sau_kiem_khong_gan_thang(self, client, az15, monkeypatch):
+        nguoi_quan_ly = az15["officer_a"]["id"]
+        h = await _cookie(client, az15["admin"])
+        da_doi: list = []
+        _moc_cuoi_cong_som(monkeypatch, nguoi_quan_ly, da_doi, status="inactive")
+        lead = await self._quan_tri_tao_lead_gioi_thieu(client, az15, h, "0912001901")
+        assert da_doi == [True], f"tiền đề: móc chạy và phiên khác commit được trước lần khoá: {da_doi}"
+        assert lead[1] != nguoi_quan_ly, f"lead gán thẳng cho cán bộ bị khoá giữa lúc kiểm và lúc chốt: {lead}"
+
+    async def test_tao_lead_gioi_thieu_can_bo_doi_vai_user_sau_kiem_khong_gan_thang(self, client, az15, monkeypatch):
+        # Đổi vai, GIỮ đơn vị — đúng chỗ bản cũ hở: dòng ~:1240 chỉ đọc lại đơn vị.
+        nguoi_quan_ly = az15["officer_a"]["id"]
+        h = await _cookie(client, az15["admin"])
+        da_doi: list = []
+        _moc_cuoi_cong_som(monkeypatch, nguoi_quan_ly, da_doi, role="user")
+        lead = await self._quan_tri_tao_lead_gioi_thieu(client, az15, h, "0912001902")
+        assert da_doi == [True], f"tiền đề: móc chạy và phiên khác commit được trước lần khoá: {da_doi}"
+        assert lead[1] != nguoi_quan_ly, f"lead gán thẳng cho người đã đổi vai sang 'user' giữa lúc kiểm và lúc chốt: {lead}"
+
+    async def test_tao_lead_gioi_thieu_can_bo_bi_khoa_sau_kiem_chuyen_chia_tu_dong(self, client, az15, monkeypatch):
+        # Không gán thẳng ⇒ CHÍNH tác vụ chia tự động của lead tạo thường, đúng một lần, với id lead vừa tạo (như R69 / R72).
+        h = await _cookie(client, az15["admin"])
+        da_doi: list = []
+        _moc_cuoi_cong_som(monkeypatch, az15["officer_a"]["id"], da_doi, status="inactive")
+        await self._quan_tri_tao_lead_gioi_thieu(client, az15, h, "0912001903")
+        assert da_doi == [True], f"tiền đề: móc chạy và phiên khác commit được trước lần khoá: {da_doi}"
+        az15["chia"].delay.assert_called_once_with(await _id_lead_theo_sdt("0912001903"))
+
+    async def test_tao_lead_gioi_thieu_khoa_nguoi_quan_ly_toi_commit(self, client, az15, monkeypatch):
+        nguoi_quan_ly = az15["officer_a"]["id"]
+        h = await _cookie(client, az15["admin"])
+        da_doi: list = []
+        _moc_truoc_ghi_lead(monkeypatch, nguoi_quan_ly, da_doi, status="inactive")
+        lead = await self._quan_tri_tao_lead_gioi_thieu(client, az15, h, "0912001904")
+        assert len(da_doi) == 1, "tiền đề: móc phải chạy"
+        trang_thai = await _cot_user(nguoi_quan_ly, "status")
+        assert not (lead[1] == nguoi_quan_ly and trang_thai != "active"), (
+            f"lead gán cho người quản lý bị khoá trước khi yêu cầu commit (phiên khác commit được: {da_doi[0]}): "
+            f"lead={lead}, trạng thái={trang_thai}"
+        )
+
+    async def _can_bo_tao_lead_gioi_thieu(self, client, az17, headers: dict, phone: str):
+        return await _goi(client, "POST", "/api/leads", headers, json={
+            "full_name": f"AZ19 R70 {phone}", "phone": phone, "source": "website", "referrer_id": az17["ctv_giu"],
+        })
+
+    async def test_can_bo_doi_vai_user_sau_kiem_khong_dung_ctv_lam_nguoi_gioi_thieu(self, client, az17, monkeypatch):
+        can_bo = az17["officer_giu"]["id"]
+        h = await _cookie(client, az17["officer_giu"])
+        da_doi: list = []
+        _moc_khi_nap_ctv(monkeypatch, az17["ctv_giu"], can_bo, da_doi, role="user")
+        res = await self._can_bo_tao_lead_gioi_thieu(client, az17, h, "0912001911")
+        assert da_doi == [True], f"tiền đề: móc chạy và phiên khác commit được trước lần kiểm: {da_doi}"
+        assert await _lead_theo_sdt("0912001911") is None, (
+            f"tạo được lead giới thiệu bằng CTV sau khi người tạo đã đổi vai sang 'user' ({res.status_code})"
+        )
+        assert (res.status_code, _chi_tiet(res)) == (404, CAU_CTV_GIOI_THIEU_404), res.text
+
+    async def test_can_bo_dung_ctv_lam_nguoi_gioi_thieu_khoa_toi_commit(self, client, az17, monkeypatch):
+        can_bo = az17["officer_giu"]["id"]
+        h = await _cookie(client, az17["officer_giu"])
+        da_doi: list = []
+        _moc_truoc_ghi_lead(monkeypatch, can_bo, da_doi, role="user")
+        res = await self._can_bo_tao_lead_gioi_thieu(client, az17, h, "0912001912")
+        assert res.status_code == 201, f"tiền đề: Cán bộ tạo được lead giới thiệu: {res.text}"
+        assert len(da_doi) == 1, "tiền đề: móc phải chạy"
+        nguoi_gioi_thieu = await _referrer_lead(res.json()["id"])
+        vai = await _cot_user(can_bo, "role")
+        assert not (nguoi_gioi_thieu == az17["ctv_giu"] and vai == "user"), (
+            f"lead mang người giới thiệu CTV dù người tạo đã thành 'user' trước khi yêu cầu commit "
+            f"(phiên khác commit được: {da_doi[0]})"
+        )
+
+    async def test_can_bo_doi_vai_user_sau_kiem_khong_gan_ctv_khi_sua_lead(self, client, az17, monkeypatch):
+        can_bo = az17["officer_giu"]["id"]
+        lead_id = await _tao_lead("AZ19 lead sua", "0912001913", UNIT_A, officer_id=can_bo)
+        h = await _cookie(client, az17["officer_giu"])
+        da_doi: list = []
+        _moc_khi_nap_ctv(monkeypatch, az17["ctv_giu"], can_bo, da_doi, role="user")
+        res = await _goi(client, "PUT", f"/api/leads/{lead_id}", h, json={"referrer_id": az17["ctv_giu"]})
+        assert da_doi == [True], f"tiền đề: móc chạy và phiên khác commit được trước lần kiểm: {da_doi}"
+        assert await _referrer_lead(lead_id) is None, (
+            f"gắn được CTV vào lead sau khi người sửa đã đổi vai sang 'user' ({res.status_code})"
+        )
+        assert (res.status_code, _chi_tiet(res)) == (404, CAU_CTV_GIOI_THIEU_404), res.text
