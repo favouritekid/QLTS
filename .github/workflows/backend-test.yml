@@ -59,6 +59,13 @@ name: Backend Test (PR Gate)
 # Overhead quan sát trên run 33959285873: 53–77s/job, trung bình 64s;
 # đây là số đo của một lượt, không phải hằng số.
 #
+# 🔴 LỖI THỜI (29-11-2026, nợ 60): đoạn "chẻ Tier 1, không phải chẻ tiếp Tier 2" ở trên đúng với số đo
+# 05-09 và KHÔNG còn đúng. Sau đó lát 2a phình dần (thêm `test_session_revocation.py`,
+# `test_auth_security_hardening.py`, `test_password_reset_enforced.py`…): đo 56', 58', 74'52", rồi lượt 1
+# của run 46256750659 bị HUỶ ở trần `timeout-minutes: 75` khi mới chạy tới 99% (0 đỏ). Nên `Tier 2a` được
+# chẻ tiếp làm `Tier 2a` + `Tier 2d` — số đo, bảng chia và ước thời gian ở khối "29-11-2026 — NỢ 60"
+# trong ma trận bên dưới.
+#
 # DESIGN — BOUNDED RISK GATE (PR-1.6, 2026-05-24):
 # This is a SOLO-DEV velocity-optimized PR gate. It is intentionally
 # scoped to system-breaking risk paths, NOT 100% pytest coverage. The
@@ -82,14 +89,17 @@ name: Backend Test (PR Gate)
 #
 #   Tier 1: Phase 3 multi-NV core (choice schema, state machine, engine,
 #           CRUD, magic-link consume) — Wave A/B acceptance gates
-#   Tier 2a/2c: RBAC + CCCD lock + CSRF + MFA — EXPANDED 2026-05-24 to
+#   Tier 2a/2c/2d: RBAC + CCCD lock + CSRF + MFA — EXPANDED 2026-05-24 to
 #           include permission_matrix + lead static-route collision +
 #           fee auth + diamond inheritance because PR #329 reconciled
 #           those risk surfaces and the gate must verify them on every
 #           PR going forward. SPLIT 2026-09-05 into two legs balanced by
 #           MEASURED cost — not by theme: the RBAC/AUTH boundary measured
 #           2.75:1 and would have kept the wall at ~42m.
-#   Tier 2b: Export khoản phí + công nợ — UNRELATED to the 2a/2c split;
+#           SPLIT AGAIN 2026-11-29 (nợ 60): 2a → 2a + 2d, cùng hợp đồng
+#           tier2-rbac-security-v1 (2d = xác thực + phiên + WebSocket); 2a
+#           đã chạm trần 75 phút. Xem khối "29-11-2026 — NỢ 60" ở ma trận.
+#   Tier 2b: Export khoản phí + công nợ — UNRELATED to the 2a/2c/2d split;
 #           it predates it.
 #   Tier 4i: isolated migration mutation (adm_024) — runs alone on its
 #           own leg so a global-state mutation cannot leak.
@@ -568,7 +578,7 @@ jobs:
           # ⇒ endpoint LUON 422 ma moi phep kiem tinh van xanh). Chi request that qua
           # ASGI moi phan biet duoc route song va route chet.
           # ---------------------------------------------------------------
-          # Tier 2 ĐÃ ĐƯỢC CHẺ LÀM HAI — 2a và 2c
+          # Tier 2 ĐÃ ĐƯỢC CHẺ — 2a/2c (05-09-2026), rồi 2a → 2a + 2d (29-11-2026, xem khối NỢ 60 bên dưới)
           # ---------------------------------------------------------------
           # ⚠️ `Tier 2b` bên dưới KHÔNG liên quan: nó là lát XUẤT TỆP có từ
           # trước, không phải một phần ba của phép chia này.
@@ -630,7 +640,7 @@ jobs:
           #
           # 28-10-2026 — F128/F131/F133/F134 (cưỡng chế `password_reset_required`),
           # HAI tệp MỚI:
-          #   * 2a · `tests/security/test_password_reset_enforced.py` — cổng ở
+          #   * 2a (từ 29-11-2026: lát 2d) · `tests/security/test_password_reset_enforced.py` — cổng ở
           #     gốc `get_current_user` + allowlist 2 route qua router ASGI thật,
           #     luồng đổi mật khẩu/đăng nhập lại, `/users/me` khi bắt buộc MFA,
           #     Socket.IO S1/S2/S3 + watchdog với uvicorn thật. CẦN Postgres
@@ -641,6 +651,45 @@ jobs:
           #     `test_socket_force_disconnect.py`.
           # Ngoài mọi tier thì không leg PR nào chạy mà required check vẫn xanh
           # (CLAUDE.md §11). THÊM selector ⇒ `SHA_HOP_SELECTOR_TIER2` đổi.
+          #
+          # ---------------------------------------------------------------
+          # 29-11-2026 — NỢ 60: lát `Tier 2a` CHẺ TIẾP thành `2a` + `2d`
+          # ---------------------------------------------------------------
+          # Vì sao: 2a đo 56 phút, 58 phút, 74'52", rồi lượt 1 của run 46256750659 bị HUỶ ở trần
+          # `timeout-minutes: 75` khi đã chạy tới 99% (882/889 ca, 0 đỏ). Trần KHÔNG nâng (lý do ở chú thích
+          # của `timeout-minutes` đầu job: nâng trần là che bệnh, và biên 75 phút dành cho runner chậm).
+          # Một lượt runner chậm hơn là cổng `pytest` chết ở trạng thái "huỷ" chứ không "đỏ".
+          #
+          # Số đo (dòng tiến độ của lượt bị huỷ; một tệp tốn ≈ giờ dòng của nó trừ giờ dòng trước, độ phân giải
+          # 1 giây; dòng của tệp đóng khi ca ĐẦU của tệp kế xong nên sai số cỡ ±1'; tệp cùng một giây thì chi phí nằm ở tệp nặng liền kề):
+          #   test_session_revocation.py          24,1'  (144 ca)    test_auth.py                        3,5'  (29 ca)
+          #   test_auth_security_hardening.py     17,0'  (166 ca)    test_notification_delivery_idor.py  3,3'  (12 ca)
+          #   test_permissions_matrix.py           9,4'  (27 ca)     test_admin_roles.py + 3 tệp nhỏ     2,7'  (34 ca)
+          #   test_password_reset_enforced.py     ≈4,2'  (32 ca; đo 3,0' cho 25 ca đầu rồi bị huỷ, 7 ca cuối ước)
+          #   test_user.py 2,4' · test_enrollment_letter_api.py 2,3' · hai tệp bcrypt MFA 1,4' · test_websocket_security.py 1,2'
+          #   16 tệp còn lại: ~2,9' cộng lại, kể cả ~1' dựng phiên pytest ở tệp đầu tiên của lát.
+          # Tổng phần test ≈ 74' + ~2' dựng môi trường (checkout + pip). Sai số: runner dao động tới ±25% giữa hai
+          # lượt liền nhau (xem chú thích đầu tệp) — đây là mô hình chi phí, KHÔNG phải cam kết.
+          #
+          # Cân tải theo CHI PHÍ ĐO ĐƯỢC (bài học Tier 4: số ca không dự đoán chi phí — `test_session_revocation.py`
+          # 144 ca tốn 24,1', `test_csrf_middleware.py` 32 ca tốn ≤ 1 giây). Mỗi lát còn thêm ~1' dựng phiên pytest:
+          #   2a (giữ tên)  24 selector  ≈ 2254s = 37,6' test  ⇒ ≈ 39,6' cả job
+          #   2d (MỚI)       7 selector  ≈ 2266s = 37,8' test  ⇒ ≈ 39,8' cả job     (lệch 1,005×)
+          #   2c (không đổi, 34 selector) — ước ~30' ở lần đo gần nhất (PR #651); CHƯA đo lại, không ghi con số mới.
+          # 2d gom mặt XÁC THỰC + PHIÊN (`test_user.py` — phiên Redis, `test_auth.py`, `test_session_revocation.py`,
+          # `test_websocket_security.py`, `test_password_reset_enforced.py`) cộng cặp `test_mfa_backup_code_cost.py` +
+          # `test_mfa_bcrypt_dos_guard.py` (chi phí bcrypt của đường mã dự phòng — cũng là đường đăng nhập) để hai lát
+          # cân nhau. Phương án chỉ gom đúng năm tệp phiên/xác thực cho lệch 1,07× (2d ≈ 36,4' test, 2a ≈ 38,9'); lấy thêm
+          # cặp bcrypt để cả hai lát cùng vừa mục tiêu ~40' cả job (giao việc nợ 60) — chỗ duy nhất chủ đề nhường cho chi phí.
+          # `test_auth_security_hardening.py` (17') Ở LẠI 2a: đưa nó sang 2d thì 2d thành ~55'. Các dòng 25-09 / 28-10
+          # bên trên ghi chép LỊCH SỬ ("vào 2a") — vị trí hiện tại là bảng ở đây.
+          #
+          # HỢP của ba lát vẫn khoá bằng MỘT digest `SHA_HOP_SELECTOR_TIER2` trong
+          # `Backend_FastAPI/tests/unit/test_ci_test_visibility.py`. Chuyển selector giữa các lát KHÔNG đổi digest và
+          # lượt chẻ này KHÔNG bỏ / thêm / thay selector nào (65 trước, 65 sau; hằng số giữ nguyên). Thứ đỏ được là:
+          # đúng ba lát mang hợp đồng, nhãn đúng danh sách ['a', 'c', 'd'], không lát nào rỗng, không selector nào ở hai
+          # lát, và hợp khớp digest. Mốc thời gian của 2a/2d này là số đo của 29-11; đo lại sau lượt CI đầu tiên rồi
+          # mới cân lại, đừng cân theo cảm giác.
           - tier: Tier 2a — Ma trận quyền + phiên + MFA guard
             partition_contract: tier2-rbac-security-v1
             partition_part: a
@@ -657,25 +706,18 @@ jobs:
               tests/security/test_permissions_matrix.py
               tests/security/test_org_unit_access_dependency.py
               tests/unit/test_casbin_lock_coverage.py
-              tests/services/test_user.py
               tests/api/test_admin_roles.py
               tests/api/test_finance_api.py::TestDiamondInheritance
               tests/security/test_ratelimit_order_guard.py
               tests/security/test_ratelimit_per_user_key.py
               tests/api/test_enrollment_letter_api.py
-              tests/services/test_mfa_backup_code_cost.py
-              tests/services/test_mfa_bcrypt_dos_guard.py
               tests/unit/test_mfa_config_bounds.py
               tests/integration/test_mfa_reservation_real_redis.py
               tests/services/test_mfa_single_use_atomic.py
               tests/integration/test_mfa_single_use_atomic_real_redis.py
               tests/api/test_notification_delivery_idor.py
               tests/services/test_organization_m12_scoping.py
-              tests/services/test_auth.py
-              tests/security/test_session_revocation.py
-              tests/security/test_websocket_security.py
               tests/services/test_auth_security_hardening.py
-              tests/security/test_password_reset_enforced.py
 
           - tier: Tier 2c — Phân quyền endpoint + MFA biên
             partition_contract: tier2-rbac-security-v1
@@ -715,6 +757,22 @@ jobs:
               tests/unit/test_admission_idor_filters.py
               tests/security/test_az_phan_quyen.py
               tests/api/test_applicable_circular_endpoint.py
+
+          # Lát 2d (MỚI, 29-11-2026, nợ 60): tách khỏi 2a — xem khối "NỢ 60" ở phía trên lát 2a. Cùng hợp đồng
+          # `tier2-rbac-security-v1`, nhãn `d` (KHÔNG dùng `b`: `Tier 2b` là lát xuất tệp, không thuộc hợp đồng này).
+          # Giữ NGUYÊN thứ tự tương đối của các tệp như khi còn ở 2a. Tên `Tier 2a` KHÔNG đổi (tên job đi vào tên check).
+          # ≈ 2266s = 37,8' test (≈ 39,8' cả job) theo mô hình chi phí đo ở run 46256750659.
+          - tier: Tier 2d — Xác thực + phiên + WebSocket
+            partition_contract: tier2-rbac-security-v1
+            partition_part: d
+            tests: >-
+              tests/services/test_user.py
+              tests/services/test_mfa_backup_code_cost.py
+              tests/services/test_mfa_bcrypt_dos_guard.py
+              tests/services/test_auth.py
+              tests/security/test_session_revocation.py
+              tests/security/test_websocket_security.py
+              tests/security/test_password_reset_enforced.py
 
           # ---------------------------------------------------------------
           # Tier 2b: Luồng XUẤT tệp (danh sách khoản phí + báo cáo công nợ)
@@ -1406,6 +1464,7 @@ jobs:
           # Lát GĐ1 tách khỏi Tier 5 (owner 13-11, PR #724): Tier 5 vốn ~41 phút trên main; 41 tệp GĐ1 thêm ~31,5 phút
           # (đo từ log PR #724, lượt bị huỷ ở trần `timeout-minutes: 75` khi đã chạy 4.087 / 4.183 ca, 0 đỏ).
           # Tách ra thì cả hai dưới trần; wall-clock không tăng (lát dài nhất vẫn là Tier 2a ~51 phút).
+          # [29-11-2026: ~51 phút là số TRƯỚC khi chẻ — Tier 2a đã chẻ thành 2a + 2d (nợ 60), xem khối Tier 2.]
           # Lý do từng tệp: xem chú thích phía trên mục Tier 5 (giữ nguyên chỗ cũ). Ghim WHOLE-FILE.
           # PR-1 GĐ1 (owner 21-11): `test_council_decision_khoa_goc_chuoi_api.py` (C1 — khoá gốc chuỗi, hai phiên + phiên ba),
           # `test_council_decision_o_hien_tai_api.py` (C2 — ô chỉ tiêu hiện tại: cảnh báo, khoá, một lần khoá; Codex lượt 2:
