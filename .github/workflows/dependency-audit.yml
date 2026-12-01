@@ -319,6 +319,8 @@ jobs:
           # `.github/scripts/audit-ngoai-le.js`, test `audit-gate-count.test.js`. Chỉ miễn ĐÚNG GHSA trên ĐÚNG gói / đường
           # cài đã đo, khi điều kiện còn đúng và chưa qua hạn — ngược lại gói lại bị tính ⇒ ĐỎ. Chi tiết ra stderr; có gói
           # được miễn ⇒ `::warning::` để MỌI lượt đều thấy ngoại lệ đang dùng.
+          # 01-12-2026 (owner R79): ngoại lệ picomatch GHSA-fc5q-39xc-vjpf đã GỠ — GitHub rút cảnh báo ngày 2026-11-18
+          # ("not a security issue"). Tệp ngoại lệ nay rỗng ⇒ bước này đếm đúng như không có cơ chế; cơ chế giữ cho lần sau.
           if ! VULNS=$(node ../.github/scripts/audit-gate-count.js audit-results.json \
                 --ngoai-le ../.github/audit-ngoai-le.json --goc .. 2> audit-ngoai-le.log); then
             cat audit-ngoai-le.log >&2
