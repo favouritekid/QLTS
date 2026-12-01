@@ -1007,8 +1007,14 @@ async def create_lead(
                 raise ResourceNotFoundError("CTV giới thiệu không tồn tại hoặc chưa kích hoạt")
 
             # IDOR: Officer can only use their own managed CTVs
+            # Gói B lượt 4 — R70 (owner 30-11): "của mình" = quản lý VÀ còn qua vị từ B2 (collaborator_managed_by).
+            # Gói B lượt 6 (rà §6 của K1): quyết trên dòng người gọi KHOÁ ``FOR SHARE`` + đọc lại tới commit, không trên thực thể
+            # nạp từ đầu yêu cầu (đổi vai / chuyển đơn vị / khoá giữa chừng đã commit ⇒ thấy; sau khoá ⇒ phải chờ). Lead mới
+            # chưa khoá dòng nào ⇒ chỉ dòng người.
             if user_role == UserRole.OFFICER:
-                if collaborator.managed_by_officer_id != created_by.id:
+                from ..services.collaborator_service import collaborator_managed_by_under_lock
+
+                if not await collaborator_managed_by_under_lock(db, collaborator, created_by):
                     raise ResourceNotFoundError("CTV giới thiệu không tồn tại hoặc chưa kích hoạt")
             elif user_role == UserRole.MANAGER:
                 if collaborator.unit_id != created_by.unit_id:
@@ -1109,6 +1115,10 @@ async def create_lead(
         if validated_collaborator and not skip_auto_assignment:
             # Lazy import tránh circular (assignment_service không import lead_service).
             from ..services.assignment_service import is_officer_at_threshold
+            from ..services.collaborator_service import (
+                collaborator_manager_rejection,
+                lock_qualified_collaborator_manager,
+            )
             ctv_officer_id = validated_collaborator.managed_by_officer_id
             if ctv_officer_id:
                 ctv_officer = await db.get(models.User, ctv_officer_id)
@@ -1122,14 +1132,33 @@ async def create_lead(
                 # (column default là Python-side, không server_default → row tạo qua
                 # raw SQL/import có thể NULL) coi như "available" để KHÔNG regress
                 # direct-assign so với hành vi cũ; chỉ loại officer rõ ràng bận.
+                # Gói B lượt 3 — R66 (owner 30-11): gán thẳng "vì là người quản lý CTV" chỉ khi người ấy CÒN là người quản lý hợp
+                # lệ theo CHÍNH vị từ B2 (đang hoạt động, vai cán bộ, CÙNG đơn vị CTV) — cán bộ đã chuyển sang đơn vị của lead
+                # nhưng rời đơn vị CTV không còn nhận lead theo quan hệ ấy (đi qua chia tự động như lead thường). Các vế sau giữ:
+                # gán thẳng còn hẹp hơn (đúng vai Cán bộ, cùng đơn vị lead, sẵn sàng, chưa chạm ngưỡng).
+                # Gói B lượt 6 — K1 (Codex rà lại lần 2): khối điều kiện này là CỔNG SỚM (đọc không khoá). Chốt gán chỉ sau khi
+                # KHOÁ dòng người quản lý ``FOR SHARE`` và ĐỌC LẠI đủ vị từ B2 dưới khoá (``lock_qualified_collaborator_manager`` —
+                # CÙNG helper với CTV gửi lead), kèm hai vế hẹp (vai Cán bộ, cùng đơn vị lead) trên CHÍNH hàng ấy. Khoá cán bộ /
+                # đổi vai / chuyển đơn vị commit giữa cổng sớm và khoá ⇒ lần đọc lại thấy ⇒ không gán, chia tự động; commit SAU
+                # khoá ⇒ phải chờ tới commit của yêu cầu này. Thứ tự khoá: lead mới chưa có dòng nào bị khoá ⇒ chỉ dòng người.
                 if (
                     ctv_officer
+                    and collaborator_manager_rejection(ctv_officer, validated_collaborator.unit_id) is None
                     and ctv_officer.status == "active"
                     and ctv_officer.role == UserRole.OFFICER
                     and ctv_officer.unit_id == create_data.get("unit_id")
                     and ctv_officer.availability_status in (None, "available")
                     and not await is_officer_at_threshold(db, ctv_officer)
                 ):
+                    manager_row = await lock_qualified_collaborator_manager(db, validated_collaborator)
+                    manager_still_qualifies = (
+                        manager_row is not None
+                        and manager_row.role == UserRole.OFFICER
+                        and manager_row.unit_id == create_data.get("unit_id")
+                    )
+                else:
+                    manager_still_qualifies = False
+                if manager_still_qualifies:
                     direct_assignment_officer_id = ctv_officer.id
                     skip_auto_assignment = True
                     log.info(
@@ -1680,8 +1709,13 @@ async def update_lead(
                         raise ResourceNotFoundError("CTV giới thiệu không tồn tại hoặc chưa kích hoạt")
 
                     user_role = updated_by.role
+                    # Gói B lượt 4 — R70: CÙNG vị từ với tạo lead (collaborator_managed_by).
+                    # Gói B lượt 6: khoá dòng người gọi ``FOR SHARE`` + đọc lại (như tạo lead). Thứ tự khoá: dòng lead đã
+                    # ``FOR UPDATE`` ở đầu hàm ⇒ lead → người (như CTV gửi lead / lô hồ sơ).
                     if user_role == UserRole.OFFICER:
-                        if collaborator.managed_by_officer_id != updated_by.id:
+                        from ..services.collaborator_service import collaborator_managed_by_under_lock
+
+                        if not await collaborator_managed_by_under_lock(db, collaborator, updated_by):
                             raise ResourceNotFoundError("CTV giới thiệu không tồn tại hoặc chưa kích hoạt")
                     elif user_role == UserRole.MANAGER:
                         if collaborator.unit_id != updated_by.unit_id:

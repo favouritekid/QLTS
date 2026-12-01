@@ -3,7 +3,14 @@
  *
  * Khoá ngoại lệ HẸP, CÓ HẠN của cổng audit production (audit-ngoai-le.js) trên báo cáo `npm audit --omit=dev --json` THẬT
  * của CI 18-11-2026 (artifact `node-audit-results`, run 44239862197): 5 gói high đều do MỘT advisory GHSA-fc5q-39xc-vjpf.
- * Mỗi ca phá ĐÚNG một điều kiện; ngày và tệp tiêm vào (không phụ thuộc đồng hồ / đĩa), trừ hai ca CLI cuối.
+ * Mỗi ca phá ĐÚNG một điều kiện; ngày và tệp tiêm vào (không phụ thuộc đồng hồ / đĩa).
+ *
+ * 01-12-2026 (owner R79, hướng A): GitHub rút cảnh báo GHSA-fc5q-39xc-vjpf ngày 2026-11-18 ("not a security issue") ⇒ ngoại lệ
+ * picomatch đã GỠ khỏi `.github/audit-ngoai-le.json` (tệp thật nay RỖNG); cơ chế ngoại lệ GIỮ cho lần sau. Mọi ca canh cơ chế
+ * dùng dữ liệu MẪU: ngoại lệ mẫu = bản picomatch 18-11 (`fixtures/audit-ngoai-le-mau-picomatch-2026-11-18.json`), lockfile mẫu
+ * dựng TRONG test (`LOCK_MAU_TEXT`, sha256 tính trong test), ngày truyền tường minh — CLI chạy với `--require` một tệp giả đồng
+ * hồ (`AUDIT_TEST_HOM_NAY`). KHÔNG ca nào phụ thuộc lockfile thật hay ngày thật; chỉ hai ca "kho THẬT" đọc tệp ngoại lệ thật để
+ * khoá: nó hợp lệ, rỗng, và workflow thật với nó đếm đúng như không có cơ chế.
  */
 
 'use strict';
@@ -19,9 +26,12 @@ const { demTheoNgoaiLe, kiemTepNgoaiLe, lietKeTepThat, tonTaiThat, TEP_CAM_TON_T
 
 const GOC_KHO = path.resolve(__dirname, '..', '..');
 const TEP_FIXTURE = path.join(__dirname, 'fixtures', 'npm-audit-picomatch-2026-11-18.json');
-const TEP_NGOAI_LE = path.join(GOC_KHO, '.github', 'audit-ngoai-le.json');
+// Ngoại lệ MẪU (bản picomatch 18-11) — nguồn dữ liệu của mọi ca canh cơ chế. Tệp ngoại lệ THẬT chỉ hai ca "kho THẬT" đọc.
+const TEP_NGOAI_LE_MAU = path.join(__dirname, 'fixtures', 'audit-ngoai-le-mau-picomatch-2026-11-18.json');
+const TEP_NGOAI_LE_THAT = path.join(GOC_KHO, '.github', 'audit-ngoai-le.json');
+const CLI = path.join(__dirname, 'audit-gate-count.js');
 const AUDIT = () => JSON.parse(fs.readFileSync(TEP_FIXTURE, 'utf8'));
-const NGOAI_LE = () => JSON.parse(fs.readFileSync(TEP_NGOAI_LE, 'utf8'));
+const NGOAI_LE = () => JSON.parse(fs.readFileSync(TEP_NGOAI_LE_MAU, 'utf8'));
 const NAM_GOI = ['@rollup/plugin-commonjs', '@rollup/pluginutils', '@sentry/nextjs', 'fdir', 'picomatch'];
 
 /** Hệ tệp giả: {đường dẫn tương đối: nội dung}. */
@@ -36,12 +46,15 @@ function fsGia(tep) {
     tonTai: (rel) => Object.prototype.hasOwnProperty.call(tep, rel) || Object.keys(tep).some((k) => k.startsWith(`${rel}/`)),
   };
 }
-/** Lockfile giả khớp ĐÚNG các giá trị ghim của tệp ngoại lệ thật. */
+/** Lockfile giả khớp ĐÚNG các giá trị ghim của tệp ngoại lệ MẪU. */
 const LOCK_DAT = () => {
-  const packages = { '': { name: 'frontend' } };
+  const packages = { '': { name: 'frontend', dependencies: { '@sentry/nextjs': '^10.75.2' } } };
   for (const [n, v] of Object.entries(NGOAI_LE().ngoai_le[0].dieu_kien.ghim_lockfile.goi)) packages[n] = { ...v };
   return { lockfileVersion: 3, packages };
 };
+/** Lockfile MẪU dạng văn bản (thay lockfile thật cho các ca sha256 toàn tệp — Codex 77). Dựng trong bộ nhớ ⇒ không đổi theo
+ *  CRLF / checkout; `ghim_lockfile.sha256` của ngoại lệ mẫu = sha256 của đúng chuỗi này (ca "tệp ngoại lệ MẪU" khoá). */
+const LOCK_MAU_TEXT = () => `${JSON.stringify(LOCK_DAT(), null, 2)}\n`;
 const TEP_DAT = () => ({
   'frontend/next.config.ts': 'const nextConfig = { output: "standalone" };\nexport default nextConfig;\n',
   'frontend/src/app/error.tsx': "'use client'\nimport('@sentry/nextjs').then((S) => S.captureException(e))\n",
@@ -51,7 +64,56 @@ const TEP_DAT = () => ({
   'frontend/package-lock.json': JSON.stringify(LOCK_DAT()),
 });
 const sha256Hex = (s) => crypto.createHash('sha256').update(s, 'utf8').digest('hex');
-const TEP_LOCK_THAT = path.join(GOC_KHO, 'frontend', 'package-lock.json');
+
+/** Tệp `--require` giả đồng hồ cho CLI (CLI lấy ngày UTC thật bằng `new Date()` — không đổi mã cổng để tiêm ngày). Biến
+ *  `AUDIT_TEST_HOM_NAY` sai dạng ⇒ throw (không bao giờ lặng lẽ rơi về đồng hồ thật). */
+const MA_GIA_NGAY = [
+  "'use strict';",
+  'const ngay = process.env.AUDIT_TEST_HOM_NAY;',
+  "if (typeof ngay !== 'string' || !/^\\d{4}-\\d{2}-\\d{2}$/.test(ngay)) throw new Error('AUDIT_TEST_HOM_NAY sai dạng');",
+  'const DateGoc = Date;',
+  'const moc = DateGoc.parse(`${ngay}T12:00:00Z`);',
+  'global.Date = class extends DateGoc {',
+  '  constructor(...a) { if (a.length === 0) super(moc); else super(...a); }',
+  '  static now() { return moc; }',
+  '};',
+  '',
+].join('\n');
+
+/** Thư mục tạm: `goc/` = cây kho MẪU (đủ tệp của TEP_DAT, lockfile = LOCK_MAU_TEXT) + `gia-ngay.js` NGOÀI cây quét. */
+function voiCayMau(fn) {
+  const tam = fs.mkdtempSync(path.join(require('os').tmpdir(), 'audit-cay-mau-'));
+  try {
+    const goc = path.join(tam, 'goc');
+    const tep = { ...TEP_DAT(), 'frontend/package-lock.json': LOCK_MAU_TEXT() };
+    for (const [rel, noi] of Object.entries(tep)) {
+      fs.mkdirSync(path.dirname(path.join(goc, rel)), { recursive: true });
+      fs.writeFileSync(path.join(goc, rel), noi);
+    }
+    const giaNgay = path.join(tam, 'gia-ngay.js');
+    fs.writeFileSync(giaNgay, MA_GIA_NGAY);
+    return fn({ goc, giaNgay });
+  } finally {
+    fs.rmSync(tam, { recursive: true, force: true });
+  }
+}
+
+/** Chạy CLI với ngày giả `homNay`; trả {stdout đã trim, stderr, status}. Khẳng định ngày giả ĐÃ có hiệu lực (CLI in ngày ra
+ *  stderr) — không tin "chạy được" là đã giả được đồng hồ. */
+function chayCli(giaNgay, homNay, args, opts = {}) {
+  const r = cp.spawnSync(process.execPath, ['--require', giaNgay, ...args], {
+    encoding: 'utf8',
+    env: { ...process.env, AUDIT_TEST_HOM_NAY: homNay },
+    ...opts,
+  });
+  // Mọi lời gọi chayCli đều chờ CLI thoát 0 (Codex 01-12, NỢ K2: spawnSync không tự ném như execFileSync — in đúng số rồi
+  // thoát lỗi vẫn có thể xanh). Ca cần mã ≠ 0 gọi thẳng cp.spawnSync và tự kiểm status.
+  assert.strictEqual(r.status, 0, `CLI thoát ${r.status}: ${r.stderr}`);
+  if (args.includes('--ngoai-le')) {
+    assert.match(r.stderr, new RegExp(`ngày UTC ${homNay} `), `ngày giả không có hiệu lực: ${r.stderr}`);
+  }
+  return { out: r.stdout.trim(), err: r.stderr, status: r.status };
+}
 /** Mặc định ĐỒNG BỘ `ghim_lockfile.sha256` (trên BẢN SAO cấu hình) với lockfile của `tep`, để mỗi ca chỉ phá ĐÚNG bất biến nó
  *  nhắm. Các ca về sha256 toàn tệp (Codex 77) truyền `{ dongBoSha: false }`. */
 const dem = (audit, cauHinh, homNay = '2026-11-18', tep = TEP_DAT(), { dongBoSha = true } = {}) => {
@@ -227,8 +289,8 @@ test('package.json khai thẳng TỪNG gói trong danh sách cấm, ở TỪNG m
   }
 });
 
-test('Codex 77 — lockfile THẬT khớp sha256 đã ghim ⇒ hiệu lực; đổi MỘT byte ⇒ vô hiệu', () => {
-  const that = fs.readFileSync(TEP_LOCK_THAT, 'utf8');
+test('Codex 77 — lockfile MẪU khớp sha256 đã ghim ⇒ hiệu lực; đổi MỘT byte ⇒ vô hiệu', () => {
+  const that = LOCK_MAU_TEXT();
   const tep = TEP_DAT();
   tep['frontend/package-lock.json'] = that;
   assert.strictEqual(dem(AUDIT(), NGOAI_LE(), '2026-11-18', tep, { dongBoSha: false }).so, 0);
@@ -240,7 +302,7 @@ test('Codex 77 — lockfile THẬT khớp sha256 đã ghim ⇒ hiệu lực; đ�
 });
 
 test('Codex 77 — thêm nhánh phụ thuộc production MỚI dùng chung node picomatch đã ghim, năm mục ghim giữ nguyên ⇒ vô hiệu', () => {
-  const that = fs.readFileSync(TEP_LOCK_THAT, 'utf8');
+  const that = LOCK_MAU_TEXT();
   const lock = JSON.parse(that);
   const truoc = NAM_GOI.map((g) => JSON.stringify(lock.packages[`node_modules/${g}`]));
   lock.packages['node_modules/goi-moi-dung-picomatch'] = {
@@ -357,7 +419,7 @@ test('tệp ngoại lệ sai dạng ⇒ NỔ', () => {
   }
 });
 
-test('tệp ngoại lệ THẬT ghim đúng quyết định owner 18-11 và đúng chuỗi đã đo (gia hạn / nới = sửa test này)', () => {
+test('tệp ngoại lệ MẪU (bản picomatch 18-11) ghim đúng quyết định owner 18-11 và đúng chuỗi đã đo; sha256 = lockfile MẪU', () => {
   const c = kiemTepNgoaiLe(NGOAI_LE());
   assert.strictEqual(c.ngoai_le.length, 1);
   const nl = c.ngoai_le[0];
@@ -373,9 +435,10 @@ test('tệp ngoại lệ THẬT ghim đúng quyết định owner 18-11 và đú
     'node_modules/fdir': '6.5.0',
     'node_modules/@sentry/nextjs': '10.75.2',
   });
-  // Codex 77: sha256 toàn lockfile = đúng tệp trên đĩa; danh sách gói cấm khai trực tiếp đúng bốn gói.
-  assert.strictEqual(nl.dieu_kien.ghim_lockfile.sha256, sha256Hex(fs.readFileSync(TEP_LOCK_THAT, 'utf8')));
-  assert.strictEqual(nl.dieu_kien.ghim_lockfile.sha256, crypto.createHash('sha256').update(fs.readFileSync(TEP_LOCK_THAT)).digest('hex'));
+  // Codex 77: sha256 toàn lockfile = đúng lockfile MẪU (tính TRONG test, theo chuỗi lẫn theo byte UTF-8); danh sách gói cấm
+  // khai trực tiếp đúng bốn gói.
+  assert.strictEqual(nl.dieu_kien.ghim_lockfile.sha256, sha256Hex(LOCK_MAU_TEXT()));
+  assert.strictEqual(nl.dieu_kien.ghim_lockfile.sha256, crypto.createHash('sha256').update(Buffer.from(LOCK_MAU_TEXT(), 'utf8')).digest('hex'));
   assert.deepStrictEqual(nl.dieu_kien.cam_phu_thuoc_truc_tiep, {
     tep: 'frontend/package.json',
     goi: ['picomatch', 'fdir', '@rollup/plugin-commonjs', '@rollup/pluginutils'],
@@ -384,13 +447,51 @@ test('tệp ngoại lệ THẬT ghim đúng quyết định owner 18-11 và đú
   assert.ok(nl.dieu_kien.cam_chuoi_trong_thu_muc.some((c) => c.thu_muc === 'frontend' && c.de_quy === true));
 });
 
-test('CLI trên kho thật: có ngoại lệ ⇒ 0 tới hết 2026-12-02 (UTC), sau đó 5; không ngoại lệ ⇒ 5 như cũ', () => {
-  const cli = path.join(__dirname, 'audit-gate-count.js');
-  const co = cp.execFileSync('node', [cli, TEP_FIXTURE, '--ngoai-le', TEP_NGOAI_LE, '--goc', GOC_KHO], { encoding: 'utf8' });
-  const homNay = new Date().toISOString().slice(0, 10);
-  assert.strictEqual(co.trim(), homNay <= '2026-12-02' ? '0' : '5');
-  const khong = cp.execFileSync('node', [cli, TEP_FIXTURE], { encoding: 'utf8' });
-  assert.strictEqual(khong.trim(), '5');
+test('CLI trên cây MẪU: có ngoại lệ ⇒ 0 tới hết 2026-12-02 (UTC), sau đó 5; không ngoại lệ ⇒ 5 như cũ', () => {
+  voiCayMau(({ goc, giaNgay }) => {
+    const co = (homNay) => chayCli(giaNgay, homNay, [CLI, TEP_FIXTURE, '--ngoai-le', TEP_NGOAI_LE_MAU, '--goc', goc]);
+    assert.strictEqual(co('2026-11-18').out, '0');
+    assert.strictEqual(co('2026-12-02').out, '0');
+    const sau = co('2026-12-03');
+    assert.strictEqual(sau.out, '5');
+    assert.match(sau.err, /VÔ HIỆU GHSA-fc5q-39xc-vjpf: hết hạn 2026-12-02/);
+    assert.strictEqual(chayCli(giaNgay, '2026-12-03', [CLI, TEP_FIXTURE]).out, '5');
+  });
+});
+
+test('tệp ngoại lệ THẬT của kho hợp lệ và hiện RỖNG (gỡ picomatch 01-12-2026, R79 — thêm ngoại lệ mới = sửa test này)', () => {
+  const that = JSON.parse(fs.readFileSync(TEP_NGOAI_LE_THAT, 'utf8'));
+  assert.deepStrictEqual(kiemTepNgoaiLe(that), { phien_ban: 1, ngoai_le: [] });
+});
+
+test('kho THẬT: workflow thật với tệp ngoại lệ thật (rỗng) đếm ĐÚNG như không có cơ chế, ở mọi ngày', () => {
+  // Đúng lệnh workflow chạy (thư mục làm việc frontend/, đường dẫn tương đối) — nếu workflow đổi lệnh, ca này phải đổi theo.
+  const wf = fs.readFileSync(path.join(GOC_KHO, '.github', 'workflows', 'dependency-audit.yml'), 'utf8');
+  assert.match(wf, /node \.\.\/\.github\/scripts\/audit-gate-count\.js audit-results\.json \\\n\s+--ngoai-le \.\.\/\.github\/audit-ngoai-le\.json --goc \.\. 2> audit-ngoai-le\.log/);
+  const khong5 = AUDIT();
+  const them1 = AUDIT();
+  them1.vulnerabilities['left-pad'] = { name: 'left-pad', severity: 'critical', isDirect: true, via: [{ source: 2, name: 'left-pad', dependency: 'left-pad', title: 't', url: 'https://github.com/advisories/GHSA-4444-5555-6666', severity: 'critical', range: '*' }], effects: [], range: '*', nodes: ['node_modules/left-pad'], fixAvailable: true };
+  them1.metadata.vulnerabilities.critical += 1;
+  them1.metadata.vulnerabilities.total += 1;
+  const sach = AUDIT();
+  for (const g of NAM_GOI) delete sach.vulnerabilities[g];
+  sach.metadata.vulnerabilities.high = 0;
+  sach.metadata.vulnerabilities.total -= 5;
+  voiCayMau(({ goc, giaNgay }) => {
+    const cwd = path.join(GOC_KHO, 'frontend');
+    for (const [ten, a, mong] of [['fixture 18-11', khong5, '5'], ['thêm 1 critical', them1, '6'], ['sạch', sach, '0']]) {
+      const tepAudit = path.join(goc, `${ten.replace(/\W+/g, '-')}.json`);
+      fs.writeFileSync(tepAudit, JSON.stringify(a));
+      const khong = chayCli(giaNgay, '2026-11-18', [CLI, tepAudit]);
+      assert.strictEqual(khong.out, mong, ten);
+      for (const homNay of ['2026-11-18', '2026-12-03', '2030-01-01']) {
+        const r = chayCli(giaNgay, homNay, ['../.github/scripts/audit-gate-count.js', tepAudit, '--ngoai-le', '../.github/audit-ngoai-le.json', '--goc', '..'], { cwd });
+        assert.strictEqual(r.status, 0, `${ten} / ${homNay}: ${r.err}`);
+        assert.strictEqual(r.out, khong.out, `${ten} / ${homNay}`);
+        assert.doesNotMatch(r.err, /miễn \(|VÔ HIỆU|không còn dùng/, `${ten} / ${homNay}`);
+      }
+    }
+  });
 });
 
 test('Codex 76 — có tệp làm npm ci cài lệch lockfile (shrinkwrap, gốc workspace, .npmrc) ⇒ vô hiệu', () => {
@@ -447,26 +548,17 @@ test('Codex 76 — tonTaiThat trên đĩa thật: tệp / thư mục / symlink g
   }
 });
 
-test('Codex 76 — CLI nối đúng tonTai: cây tối thiểu đạt ⇒ như kho thật; thêm frontend/npm-shrinkwrap.json ⇒ 5', () => {
-  const cli = path.join(__dirname, 'audit-gate-count.js');
-  const goc = fs.mkdtempSync(path.join(require('os').tmpdir(), 'cli-shrinkwrap-'));
-  try {
-    fs.mkdirSync(path.join(goc, 'frontend'));
-    for (const f of ['next.config.ts', 'package.json', 'package-lock.json']) {
-      fs.copyFileSync(path.join(GOC_KHO, 'frontend', f), path.join(goc, 'frontend', f));
-    }
-    const chay = () => cp.execFileSync('node', [cli, TEP_FIXTURE, '--ngoai-le', TEP_NGOAI_LE, '--goc', goc], { encoding: 'utf8' }).trim();
-    const homNay = new Date().toISOString().slice(0, 10);
-    assert.strictEqual(chay(), homNay <= '2026-12-02' ? '0' : '5');
+test('Codex 76 — CLI nối đúng tonTai: cây MẪU tối thiểu đạt ⇒ 0; thêm frontend/npm-shrinkwrap.json ⇒ 5', () => {
+  voiCayMau(({ goc, giaNgay }) => {
+    const chay = () => chayCli(giaNgay, '2026-11-18', [CLI, TEP_FIXTURE, '--ngoai-le', TEP_NGOAI_LE_MAU, '--goc', goc]).out;
+    assert.strictEqual(chay(), '0');
     fs.writeFileSync(path.join(goc, 'frontend', 'npm-shrinkwrap.json'), '{}');
     assert.strictEqual(chay(), '5');
-  } finally {
-    fs.rmSync(goc, { recursive: true, force: true });
-  }
+  });
 });
 
 test('CLI: --ngoai-le thiếu --goc ⇒ exit 1', () => {
   const cli = path.join(__dirname, 'audit-gate-count.js');
-  const r = cp.spawnSync('node', [cli, TEP_FIXTURE, '--ngoai-le', TEP_NGOAI_LE], { encoding: 'utf8' });
+  const r = cp.spawnSync('node', [cli, TEP_FIXTURE, '--ngoai-le', TEP_NGOAI_LE_MAU], { encoding: 'utf8' });
   assert.strictEqual(r.status, 1);
 });

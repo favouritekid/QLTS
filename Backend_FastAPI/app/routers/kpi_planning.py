@@ -150,10 +150,13 @@ async def list_plans(
     """
     repo = KpiPlanningRepository(db)
 
-    # IDOR: Manager scope forced at query layer
+    # IDOR: Manager scope forced at query layer. Gói B (owner 26-11 Q-B4): chưa gán đơn vị ⇒ 403, và Quản lý KHÔNG còn
+    # nhánh rơi về ``unit_id`` do client gửi (trước đây ``scope_unit_id=None`` ⇒ repository dùng ``unit_id`` của client ⇒
+    # Quản lý không đơn vị chọn được đơn vị bất kỳ). Bộ lọc ``unit_id`` của client chỉ còn ý nghĩa với Quản trị.
     scope_unit_id = None
     if current_user.role == "manager":
-        scope_unit_id = current_user.unit_id
+        scope_unit_id = deps.manager_unit_scope_or_deny(current_user)
+        unit_id = None
 
     plans, total = await repo.list_plans(
         fiscal_year=fiscal_year,

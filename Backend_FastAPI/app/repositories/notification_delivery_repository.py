@@ -70,13 +70,18 @@ def _build_scope_condition(
         )
 
     def _collaborator_scope_officer(oid):
+        # Gói B lượt 4 — R70 (owner 30-11): người quản lý CTV chỉ thấy thông báo nguồn CTV khi còn qua vị từ B2 — bản SQL
+        # ``collaborator_managed_by_sql`` (khoá bằng nhau với bản Python ``collaborator_managed_by``). Nhập muộn như các nơi
+        # khác của tầng repository nhập tầng dịch vụ.
+        from app.services.collaborator_service import collaborator_managed_by_sql
+
         return and_(
             external_base,
             NotificationDelivery.source_type == "collaborator",
             exists(
                 select(Collaborator.id).where(
                     Collaborator.id == NotificationDelivery.source_id,
-                    Collaborator.managed_by_officer_id == oid,
+                    collaborator_managed_by_sql(oid),
                 )
             ),
         )

@@ -35,7 +35,8 @@ import {
 } from "@/components/ui/select";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { PasswordStrengthIndicator } from "./PasswordStrengthIndicator";
-import { useAdminCreateUser, useAdminUpdateUser } from "@/hooks/useAdminUsers";
+import { SmartUnitSelector } from "@/components/common/selectors";
+import { useAdminCreateUser, useAdminUpdateUser, useAssignableUnits } from "@/hooks/useAdminUsers";
 import { useRoles } from "@/hooks/usePolicies";
 import type { User } from "@/types/api.types";
 import { getAvatarUrl } from "@/lib/utils";
@@ -75,6 +76,8 @@ const createUserSchema = z.object({
   full_name: z.string().min(1, "Họ tên là bắt buộc").max(120, "Họ tên không được quá 120 ký tự"),
   role: z.string().min(1, "Vai trò là bắt buộc").default("user"),
   status: z.enum(["active", "pending", "banned"]).default("active"),
+  // R60: đơn vị tuỳ chọn ở giao diện — máy chủ là nguồn chuẩn (bắt chọn / tự điền / từ chối ngoài phạm vi).
+  unit_id: z.number().int().positive().optional(),
   avatar: z.instanceof(File).optional(),
 });
 
@@ -118,6 +121,7 @@ type UserFormValues = {
   role: string;
   status: "active" | "pending" | "banned";
   assignment_weight?: number;
+  unit_id?: number;
   avatar?: File;
 };
 
@@ -127,6 +131,9 @@ interface UserDialogProps {
   user?: User | null;
   mode: "create" | "edit";
 }
+
+// R67: chưa biết tập đơn vị (đang tải / lỗi) ⇒ ô chọn RỖNG (máy chủ vẫn là nơi quyết). Hằng ngoài component để giữ tham chiếu.
+const NO_UNITS: readonly number[] = [];
 
 export function UserDialog({ open, onOpenChange, user, mode }: UserDialogProps) {
   const [avatarPreview, setAvatarPreview] = useState<string | null>(null);
@@ -139,6 +146,11 @@ export function UserDialog({ open, onOpenChange, user, mode }: UserDialogProps) 
 
   const isCreate = mode === "create";
   const isEdit = mode === "edit";
+
+  // Gói B lượt 3 — R67 (owner 30-11): ô "Đơn vị" chỉ hiện đơn vị người tạo được gắn (Quản trị: cả cây; Quản lý: đúng đơn vị
+  // được phân công, KHÔNG kèm đơn vị con) — tập do máy chủ trả, cùng hàm với cổng R60.
+  const { data: assignableUnits } = useAssignableUnits({ enabled: open && isCreate });
+  const userUnitChoices = assignableUnits ? assignableUnits.user_unit_ids : NO_UNITS;
 
   // Extract available roles from Casbin roles (strip "role:" prefix)
   const availableRoles = useMemo(() => {
@@ -446,6 +458,33 @@ export function UserDialog({ open, onOpenChange, user, mode }: UserDialogProps) 
                     </FormControl>
                     <FormMessage />
                     {passwordValue && <PasswordStrengthIndicator password={passwordValue} />}
+                  </FormItem>
+                )}
+              />
+            )}
+
+            {/* Unit (Create only) — R60: máy chủ quyết. R67: chỉ hiện đơn vị máy chủ trả ở `useAssignableUnits`. */}
+            {isCreate && (
+              <FormField
+                control={form.control}
+                name="unit_id"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Đơn vị</FormLabel>
+                    <FormControl>
+                      <SmartUnitSelector
+                        value={field.value ? String(field.value) : undefined}
+                        onChange={(val) => field.onChange(val ? Number(val) : undefined)}
+                        placeholder="Chọn đơn vị"
+                        disabled={isPending}
+                        restrictToUnitIds={userUnitChoices}
+                      />
+                    </FormControl>
+                    <FormDescription>
+                      Nếu bạn quản lý nhiều đơn vị, hãy chọn một trong các đơn vị đó. Quản lý đúng một đơn vị thì có thể
+                      để trống — hệ thống tự gán đơn vị ấy.
+                    </FormDescription>
+                    <FormMessage />
                   </FormItem>
                 )}
               />

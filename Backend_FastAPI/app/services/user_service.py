@@ -188,7 +188,9 @@ async def assert_email_free(db: AsyncSession, email: str, *, exclude_user_id: Op
 
 #: Câu 409 khi tên đăng nhập đã thuộc tài khoản khác — MỘT chỗ cho cổng kiểm trùng của Quản trị (``routers/admin/users.py``) VÀ đường
 #: đua (R46, :func:`account_conflict_as_duplicate`). Đăng ký công khai đổi lỗi này sang câu CHUNG chống dò tài khoản (router ``auth``).
-USERNAME_TAKEN_DETAIL = "Username already exists"
+#: Nợ 57 (owner 29-11 R58, nguyên văn): thay câu tiếng Anh cũ "Username already exists". R62 (owner 29-11 tối): thêm dấu chấm cuối
+#: (thống nhất với câu trùng email :data:`EMAIL_TAKEN_DETAIL`).
+USERNAME_TAKEN_DETAIL = "Tên đăng nhập này đã được dùng cho một tài khoản khác."
 
 
 @contextlib.contextmanager
@@ -670,18 +672,26 @@ async def create_user_by_admin(
 
 
 async def get_users(
-    db: AsyncSession, params: Dict[str, Any], skip: int = 0, limit: int = 100
+    db: AsyncSession,
+    params: Dict[str, Any],
+    skip: int = 0,
+    limit: int = 100,
+    *,
+    scope_unit_ids: Optional[List[int]],
 ) -> Tuple[int, List[models.User]]:
     """
     Get users with filtering, sorting, and pagination.
 
     ✅ SPRINT 2 REFACTORED: Now uses UserRepository for data access.
-    
+
     Supports:
     - Hierarchical unit filter (with include_children)
     - Full-text search (using search_vector)
     - Multi-value filters (role, status)
     - Eager loading for N+1 prevention
+
+    Gói B: ``scope_unit_ids`` (bắt buộc) = phạm vi người gọi do ``deps.resolve_user_directory_scope`` phân giải —
+    ``None`` toàn trường, ``[]`` không khớp ai. Lọc trong truy vấn, đếm cùng bộ lọc.
     """
     from app.repositories import UserRepository
     
@@ -707,6 +717,7 @@ async def get_users(
         search=params.get("search"),
         sort_by=params.get("sort", "id"),
         order=params.get("order", "asc"),
+        scope_unit_ids=scope_unit_ids,
     )
 
 
@@ -727,10 +738,13 @@ async def list_users(
     is_active: Optional[int] = None,  # Note: Router might pass bool, but Repo uses str/None
     skip: int = 0,
     limit: int = 100,
+    *,
+    scope_unit_ids: Optional[List[int]],
 ) -> List[models.User]:
     """
     Get list of users with hierarchical filtering (Router-friendly wrapper).
     Returns just the list of users (ignoring total count).
+    Gói B (R59): ``scope_unit_ids`` (bắt buộc) — CÙNG luật phạm vi với ``get_users``.
     """
     from app.repositories import UserRepository
     repo = UserRepository(db)
@@ -747,6 +761,7 @@ async def list_users(
         unit_id=unit_id,
         include_children=include_children,
         status=status_filter,
+        scope_unit_ids=scope_unit_ids,
     )
     return users
 
@@ -1180,7 +1195,10 @@ async def update_profile(
 
 
 async def delete_user(
-    db: AsyncSession, user_id: int, actor_id: Optional[int] = None
+    db: AsyncSession,
+    user_id: int,
+    actor_id: Optional[int] = None,
+    enforcer: Optional[casbin.AsyncEnforcer] = None,
 ) -> Tuple[None, Callable]:
     """
     Delete a user.
@@ -1222,6 +1240,16 @@ async def delete_user(
         # ``session:{jti}`` còn để dọn). Lỗi ⇒ 503, không xoá.
         await revoke_all_access_before_commit(db, [user_to_delete], reason="Account deleted by administrator")
 
+        # Nợ 59 (gói B lượt 2): gỡ MỌI dòng ``casbin_rule`` của chủ thể ``user:<id>`` TRONG giao dịch của router (không qua
+        # enforcer — adapter ghi phiên riêng): router lùi ⇒ tài khoản còn VÀ còn vai; commit ⇒ không còn dòng mồ côi. Dòng
+        # người đã khoá ``FOR UPDATE`` ở K4 ⇒ mọi đường ghi vai khoá dòng người TRƯỚC (PUT, gỡ vai, đồng bộ) phải chờ tới đây.
+        removed_rules = await user_repo.delete_subject_rules([user_id])
+        log.info(
+            "Casbin subject rules removed in transaction (account deletion)",
+            user_id=user_id,
+            removed=[f"{ptype}:{v1}" for ptype, _, v1 in removed_rules],
+        )
+
         await db.delete(user_to_delete)
 
         # ✅ TRANSACTION FIX: Flush instead of commit
@@ -1230,6 +1258,15 @@ async def delete_user(
         # ✅ Create post-commit callback
         async def _post_commit():
             """Execute after router commits the transaction."""
+            if removed_rules and enforcer is not None:
+                # ``casbin_rule`` đã đổi TRONG giao dịch vừa commit ⇒ nạp lại bộ nhớ enforcer CỦA WORKER NÀY (khuôn PUT đổi vai).
+                # Nạp hỏng: CSDL đã đúng, chỉ bộ nhớ worker này cũ (như mọi worker khác) — ghi lỗi, không im lặng, không đổi
+                # kết quả đã commit.
+                from app.services.casbin_service import dong_bo_tu_nguon_ben_vung
+
+                loi_nap = await dong_bo_tu_nguon_ben_vung(enforcer)
+                if loi_nap is not None:
+                    log.error("delete_user: reload enforcer after commit failed", user_id=user_id, error=loi_nap)
             # ✅ REAL-TIME SYNC: Notify all connected clients about the deletion
             await emit_data_updated(
                 resource_type="user",
@@ -1766,6 +1803,7 @@ async def perform_bulk_action(
     admin_user: models.User,
     new_status: Optional[str] = None,
     request_meta: Optional[Any] = None,  # PR-B Q4: IP / User-Agent cho nhật ký tự thu hồi quyền duyệt chéo
+    enforcer: Optional[casbin.AsyncEnforcer] = None,  # nợ 59: nạp lại bộ nhớ enforcer SAU commit khi xoá
 ) -> Tuple[str, Callable]:
     """
     Perform bulk action on users.
@@ -1831,10 +1869,19 @@ async def perform_bulk_action(
 
         processed_count = 0
         message = ""
+        removed_rules: List[Tuple[str, str, str]] = []  # nợ 59: dòng casbin_rule đã gỡ trong giao dịch (chỉ nhánh xoá)
         if action == "delete":
             # F154 (owner 25-11, đường anh em ý 2): xoá hàng loạt ⇒ thu hồi + cắt socket NGAY cho ĐÚNG những người sẽ bị xoá
             # (đã qua K4), qua cơ chế chung, TRƯỚC các câu DELETE. Lỗi ⇒ 503, không xoá ai.
             await revoke_all_access_before_commit(db, users_to_process, reason="Account deleted by administrator")
+            # Nợ 59 (gói B lượt 2): gỡ dòng ``casbin_rule`` của ĐÚNG những người sẽ bị xoá (đã qua K4), TRONG giao dịch — thay
+            # cho khối dọn bằng enforcer ở router (phiên riêng, chạy TRƯỚC commit ⇒ router lùi thì tài khoản còn mà mất vai).
+            removed_rules = await user_repo.delete_subject_rules([u.id for u in users_to_process])
+            log.info(
+                "Casbin subject rules removed in transaction (bulk deletion)",
+                admin_id=admin_user.id,
+                removed=[f"{v0}:{ptype}:{v1}" for ptype, v0, v1 in removed_rules],
+            )
             for user in users_to_process:
                 await db.delete(user)  # Mark user for deletion
                 processed_count += 1
@@ -1927,10 +1974,16 @@ async def perform_bulk_action(
         # ✅ TRANSACTION FIX: Flush instead of commit
         await db.flush()
 
-        # ✅ Create post-commit callback (empty - no post-commit actions needed)
         async def _post_commit():
             """Execute after router commits the transaction."""
-            pass
+            if removed_rules and enforcer is not None:
+                # Nợ 59: ``casbin_rule`` đổi TRONG giao dịch vừa commit ⇒ nạp lại bộ nhớ enforcer của worker này. Hỏng ⇒ ghi
+                # lỗi (CSDL đã đúng), không đổi kết quả đã commit.
+                from app.services.casbin_service import dong_bo_tu_nguon_ben_vung
+
+                loi_nap = await dong_bo_tu_nguon_ben_vung(enforcer)
+                if loi_nap is not None:
+                    log.error("perform_bulk_action: reload enforcer after commit failed", admin_id=admin_user.id, error=loi_nap)
 
         return message, _post_commit
 
@@ -1948,11 +2001,12 @@ async def perform_bulk_action(
         else:
             raise
 async def stream_users_csv(
-    db: AsyncSession, params: Dict[str, Any]
+    db: AsyncSession, params: Dict[str, Any], *, scope_unit_ids: Optional[List[int]]
 ) -> AsyncGenerator[str, None]:
     """
     Stream tất cả user ra dưới dạng CSV, áp dụng các filter.
     Hàm này là một async generator, yield từng dòng CSV.
+    Gói B (R59): ``scope_unit_ids`` (bắt buộc) — luồng CSV dùng CÙNG phạm vi người gọi với danh sách phân trang.
     """
     log.info("Starting CSV stream generation with filters", filters=params)
 
@@ -1963,7 +2017,7 @@ async def stream_users_csv(
     user_repo = UserRepository(db)
     
     # Get base query with all filters applied from Repository
-    query = await user_repo.get_users_stream_query(params)
+    query = await user_repo.get_users_stream_query(params, scope_unit_ids=scope_unit_ids)
 
     # Sao chép logic sort từ hàm get_users
     sort = params.get("sort", "id")

@@ -7,6 +7,11 @@
  * `withSentryConfig` — dự án KHÔNG dùng); nạp `@sentry/nextjs` lúc chạy không nạp picomatch. Ngoại lệ chỉ đúng cho
  * cấu hình đó, nên điều kiện của nó được KIỂM mỗi lượt, không chỉ ghi chú.
  *
+ * 01-12-2026 (owner R79, hướng A): GitHub RÚT cảnh báo GHSA-fc5q-39xc-vjpf ngày 2026-11-18 ("not a security issue"); npm audit
+ * không còn báo nó ⇒ ngoại lệ picomatch đã GỠ khỏi `.github/audit-ngoai-le.json` (tệp nay `"ngoai_le": []` — rỗng là hợp lệ,
+ * cổng đếm đúng như không có cơ chế). Cơ chế GIỮ NGUYÊN cho lần sau; test canh nó bằng bản picomatch cũ làm dữ liệu MẪU
+ * (`fixtures/audit-ngoai-le-mau-picomatch-2026-11-18.json`).
+ *
  * Luật (FAIL CLOSED — mọi bất thường NỔ, không hoá thành 0):
  *   - Một gói mức high/critical được MIỄN khi VÀ CHỈ KHI mọi advisory high/critical tới được nó (đi theo `via`) đều có
  *     ngoại lệ ĐANG HIỆU LỰC, tên gói nằm trong `goi` của ngoại lệ, và MỌI `nodes` của nó nằm trong `nodes` của ngoại lệ
@@ -40,7 +45,9 @@ const TEP_LOCKFILE = 'frontend/package-lock.json';
 //  - package.json / package-lock.json / npm-shrinkwrap.json ở GỐC kho: npm >= 7 dò ngược thư mục cha tìm gốc workspace — gốc khai
 //    `workspaces` chứa frontend ⇒ cài theo lockfile ở gốc;
 //  - .npmrc ở frontend/ hoặc gốc: cấu hình npm cấp dự án đổi được cách cài (vd `package-lock=false`).
-// Danh sách CỐ ĐỊNH trong mã, không cấu hình được. Kho hiện KHÔNG có tệp nào trong số này (ca CLI trên kho thật khoá điều đó).
+// Danh sách CỐ ĐỊNH trong mã, không cấu hình được. Chỉ được kiểm khi tệp ngoại lệ CÓ mục: từ 01-12-2026 tệp thật rỗng nên
+// không ca nào còn khoá rằng kho thật vắng các tệp này (trước đó ca CLI trên kho thật khoá gián tiếp) — thêm ngoại lệ mới
+// thì kiểm lại.
 const TEP_CAM_TON_TAI = [
   'frontend/npm-shrinkwrap.json',
   'frontend/.npmrc',

@@ -106,14 +106,18 @@ class TestSubmitLeadClaimNewLead:
     async def test_claim_new_lead_unit_routing_officer(
         self, db: AsyncSession, seeded_dependencies, active_collaborator, officer_user,
     ):
-        """Lead.unit_id = officer.unit_id (NOT collaborator.unit_id)."""
+        """Lead.unit_id = ĐƠN VỊ CỦA CTV (gói B lượt 3 — R66, owner 30-11).
+
+        Luật cũ khoá "officer.unit_id, NOT collaborator.unit_id": cán bộ quản lý đã chuyển sang đơn vị khác kéo lead của CTV
+        theo (Codex rà lại K5 chặn 2). Luật mới: lead luôn vào đơn vị CTV; người quản lý chỉ được gán khi còn qua vị từ B2
+        (CÙNG đơn vị CTV) — nên khi gán được thì hai đơn vị trùng nhau. Ca lệch đơn vị: ``test_az_phan_quyen.py`` lớp AZ15."""
         claim_data = _make_claim(phone="0988100004")
         (lead, _), _ = await collaborator_service.submit_lead_claim(
             db, active_collaborator, claim_data
         )
         await db.commit()
 
-        assert lead.unit_id == officer_user.unit_id
+        assert lead.unit_id == active_collaborator.unit_id
 
     async def test_claim_new_lead_fields(
         self, db: AsyncSession, seeded_dependencies, active_collaborator,

@@ -75,6 +75,11 @@ export interface SmartUnitSelectorProps {
   filterTypes?: string[];
   /** Filter to only show active units */
   activeOnly?: boolean;
+  /**
+   * Gói B lượt 3 — R67: CHỈ hiện đúng các đơn vị này (KHÔNG kèm đơn vị con). `undefined` / `null` ⇒ không giới hạn.
+   * Lấy từ máy chủ (`useAssignableUnits`), không tự suy ở giao diện.
+   */
+  restrictToUnitIds?: readonly number[] | null;
   /** Disable the selector */
   disabled?: boolean;
   /** Variant: 'select' for simple dropdown, 'combobox' for searchable */
@@ -151,6 +156,19 @@ function processUnits(
         displayName: `${indent}${prefix}${item.unit.name}`,
       };
     });
+}
+
+/**
+ * Gói B lượt 3 — R67 (owner 30-11): giữ ĐÚNG các mục có `unit.id` thuộc `allowedIds` — KHÔNG kèm đơn vị con (cổng máy chủ
+ * R60 / R65 chỉ nhận đơn vị được phân công trực tiếp; chọn đơn vị con ⇒ 404). `null` / `undefined` ⇒ giữ nguyên (cả cây).
+ */
+export function restrictUnitsToIds<T extends { unit: { id: number } }>(
+  items: T[],
+  allowedIds: readonly number[] | null | undefined
+): T[] {
+  if (allowedIds == null) return items;
+  const allowed = new Set(allowedIds);
+  return items.filter((item) => allowed.has(item.unit.id));
 }
 
 // =============================================================================
@@ -350,6 +368,7 @@ export function SmartUnitSelector({
   excludeUnitId,
   filterTypes,
   activeOnly = true,
+  restrictToUnitIds,
   disabled = false,
   variant = "select",
   className,
@@ -360,12 +379,15 @@ export function SmartUnitSelector({
   // Process units with filtering
   const processedUnits = useMemo(
     () =>
-      processUnits(allUnits, {
-        excludeUnitId,
-        filterTypes,
-        activeOnly,
-      }),
-    [allUnits, excludeUnitId, filterTypes, activeOnly]
+      restrictUnitsToIds(
+        processUnits(allUnits, {
+          excludeUnitId,
+          filterTypes,
+          activeOnly,
+        }),
+        restrictToUnitIds
+      ),
+    [allUnits, excludeUnitId, filterTypes, activeOnly, restrictToUnitIds]
   );
 
   // Render based on variant

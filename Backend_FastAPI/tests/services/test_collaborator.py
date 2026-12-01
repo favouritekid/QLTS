@@ -338,7 +338,8 @@ class TestUpdateCollaborator:
         self, db: AsyncSession, seeded_dependencies, active_collaborator,
         officer_user, officer_user_2, referred_leads,
     ):
-        """EC-1: Reassigned leads also get new officer's unit_id."""
+        """EC-1: lead được chuyển vẫn ở đơn vị của người quản lý mới — gói B lượt 2 (Q-B2): người mới CÙNG đơn vị CTV và
+        ``unit_id`` của lead KHÔNG đổi (lead đơn vị khác: ``test_az_phan_quyen.py`` AZ9)."""
         data = CollaboratorUpdate(managed_by_officer_id=officer_user_2.id)
         await collaborator_service.update_collaborator(db, active_collaborator, data)
         await db.commit()
@@ -403,7 +404,8 @@ class TestUpdateCollaborator:
     async def test_update_officer_ec1_new_inactive(
         self, db: AsyncSession, seeded_dependencies, active_collaborator, officer_user, referred_leads,
     ):
-        """New officer inactive -> skip reassignment."""
+        """Gói B lượt 2 — B2 (owner 26-11 Q-B2): người quản lý mới NGƯNG hoạt động ⇒ TỪ CHỐI (trước đây: vẫn đổi người quản lý,
+        chỉ bỏ qua bước chuyển lead). Lead giữ người phụ trách cũ."""
         inactive = models.User(
             username="inactive_off_ec1",
             email="inact_ec1@test.com",
@@ -417,8 +419,9 @@ class TestUpdateCollaborator:
         await db.flush()
 
         data = CollaboratorUpdate(managed_by_officer_id=inactive.id)
-        await collaborator_service.update_collaborator(db, active_collaborator, data)
-        await db.commit()
+        with pytest.raises(BusinessRuleViolation, match="không hoạt động"):
+            await collaborator_service.update_collaborator(db, active_collaborator, data)
+        # Cổng sớm chặn TRƯỚC mọi câu ghi ⇒ phiên còn dùng được, fixture (chỉ flush) còn nguyên.
 
         # Leads should NOT be reassigned (new officer inactive)
         new_leads = [l for l in referred_leads if l.status == "new"]

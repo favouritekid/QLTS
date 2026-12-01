@@ -16,7 +16,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { handleApiError, type ApiErrorResponse } from "@/lib/error-handler"
 import { server } from "@/test/mocks/server"
 
-import { useAdminCreateUser, useAdminUpdateUser } from "./useAdminUsers"
+import { restrictUnitsToIds } from "@/components/common/selectors/SmartUnitSelector"
+
+import { useAdminCreateUser, useAdminUpdateUser, useAssignableUnits } from "./useAdminUsers"
 
 vi.mock("sonner", () => ({
   toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() },
@@ -87,5 +89,72 @@ describe("R25 — tạo tài khoản trùng email (không phân biệt hoa thư�
       "Không thể cập nhật người dùng",
       expect.objectContaining({ description: "Email này đã được dùng cho một tài khoản khác." }),
     )
+  })
+})
+
+describe("R60 (gói B lượt 2) — useAdminCreateUser gửi đơn vị của tài khoản mới", () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  // Máy chủ là nguồn chuẩn (bắt chọn / tự điền / từ chối ngoài phạm vi): giao diện chỉ được GỬI đúng đơn vị đã chọn, và
+  // KHÔNG gửi ô `unit_id` khi để trống (để trống ⇒ máy chủ tự điền cho Quản lý một đơn vị).
+  async function guiTao(unitId?: number): Promise<FormDataEntryValue | null | undefined> {
+    // `undefined` = máy chủ giả chưa nhận yêu cầu nào (khác `null` = đã nhận, không có ô `unit_id`).
+    const nhan: { unitId?: FormDataEntryValue | null } = {}
+    server.use(
+      http.post(`${API}/api/admin/users`, async ({ request }) => {
+        const fd = await request.formData()
+        nhan.unitId = fd.get("unit_id")
+        return HttpResponse.json({ id: 99, username: "moi02", email: "moi02@example.invalid" }, { status: 201 })
+      }),
+    )
+    const { result } = renderHook(() => useAdminCreateUser(), { wrapper })
+    act(() => {
+      result.current.mutate({
+        username: "moi02",
+        email: "moi02@example.invalid",
+        password: "Mat-khau-gia-1",
+        ...(unitId === undefined ? {} : { unit_id: unitId }),
+      })
+    })
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+    return nhan.unitId
+  }
+
+  it("đã chọn đơn vị ⇒ FormData mang đúng unit_id", async () => {
+    expect(await guiTao(7)).toBe("7")
+  })
+
+  it("để trống đơn vị ⇒ KHÔNG gửi ô unit_id", async () => {
+    expect(await guiTao()).toBeNull()
+  })
+})
+
+describe("R67 (gói B lượt 3) — ô chọn đơn vị chỉ hiện đơn vị máy chủ cho gắn", () => {
+  // Cây Quản lý A nhận từ máy chủ: A (được phân công) có con A1, A1 có con A1a; B là đơn vị khác. Cổng máy chủ R60 / R65 chỉ
+  // nhận ĐÚNG đơn vị được phân công ⇒ ô chọn không được hiện đơn vị con (chọn ⇒ 404).
+  const cay = [
+    { unit: { id: 1, parent_id: null } },
+    { unit: { id: 11, parent_id: 1 } },
+    { unit: { id: 111, parent_id: 11 } },
+    { unit: { id: 2, parent_id: null } },
+  ]
+
+  it("restrictUnitsToIds: chỉ giữ đúng đơn vị được phân công, không kèm đơn vị con", () => {
+    expect(restrictUnitsToIds(cay, [1]).map((m) => m.unit.id)).toEqual([1])
+  })
+
+  it("restrictUnitsToIds: null ⇒ giữ cả cây (Quản trị)", () => {
+    expect(restrictUnitsToIds(cay, null).map((m) => m.unit.id)).toEqual([1, 11, 111, 2])
+  })
+
+  it("useAssignableUnits đọc tập đơn vị từ GET /api/users/me/assignable-units", async () => {
+    server.use(
+      http.get(`${API}/api/users/me/assignable-units`, () =>
+        HttpResponse.json({ user_unit_ids: [1], collaborator_unit_ids: [1] }),
+      ),
+    )
+    const { result } = renderHook(() => useAssignableUnits(), { wrapper })
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+    expect(result.current.data).toEqual({ user_unit_ids: [1], collaborator_unit_ids: [1] })
   })
 })
