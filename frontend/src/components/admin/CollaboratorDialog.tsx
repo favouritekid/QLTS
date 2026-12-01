@@ -47,7 +47,7 @@ import {
   useCreateCollaborator,
   useUpdateCollaborator,
 } from "@/hooks/useCollaborators";
-import { useAdminUsersList } from "@/hooks/useAdminUsers";
+import { useAdminUsersList, useAssignableUnits } from "@/hooks/useAdminUsers";
 import { SmartUnitSelector } from "@/components/common/selectors";
 import {
   collaboratorCreateSchema,
@@ -57,6 +57,9 @@ import {
   type CollaboratorUpdateFormData,
 } from "@/lib/zod/collaborator";
 import type { Collaborator } from "@/types/collaborator.types";
+
+// R67: tập đơn vị chưa biết ⇒ ô chọn rỗng. Hằng ngoài component để giữ tham chiếu.
+const NO_UNITS: readonly number[] = [];
 
 interface CollaboratorDialogProps {
   open: boolean;
@@ -127,15 +130,22 @@ export function CollaboratorDialog({
   const watchedUnitId = form.watch("unit_id");
 
   // Fetch officers filtered by selected unit (skip entirely for officer create)
+  // Gói B lượt 3 — R67 (owner 30-11 "không tính đơn vị con"): người quản lý CTV phải CÙNG đơn vị CTV (vị từ B2 máy chủ, đúng
+  // `User.unit_id`) ⇒ chỉ liệt kê cán bộ của ĐÚNG đơn vị đã chọn; trước đây kèm đơn vị con ⇒ chọn người ở đơn vị con bị 404.
   const { data: usersData, isLoading: usersLoading } = useAdminUsersList(
     {
       page_size: 100,
       status: "active",
       unit_id: watchedUnitId || undefined,
-      include_children: true,
+      include_children: false,
     },
     { enabled: !isOfficerCreate }
   );
+
+  // R67: ô "Đơn vị" chỉ hiện đơn vị máy chủ cho chọn khi tạo CTV (Quản trị: cả cây; vai khác: đúng đơn vị của mình) — cùng
+  // hàm với cổng `validate_collaborator_create`. Chưa biết (đang tải / lỗi) ⇒ ô rỗng.
+  const { data: assignableUnits } = useAssignableUnits({ enabled: open && !isOfficerCreate });
+  const collaboratorUnitChoices = assignableUnits ? assignableUnits.collaborator_unit_ids : NO_UNITS;
 
   const officers = useMemo(() => {
     if (!usersData?.users) return [];
@@ -317,6 +327,7 @@ export function CollaboratorDialog({
                         onChange={(val) => field.onChange(val ? Number(val) : undefined)}
                         placeholder="Chọn đơn vị"
                         disabled={isPending}
+                        restrictToUnitIds={collaboratorUnitChoices}
                       />
                     </FormControl>
                     <FormMessage />

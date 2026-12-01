@@ -27,6 +27,8 @@ export const API_ENDPOINTS = {
   },
   USERS: {
     ME: "/api/users/me",
+    // Gói B lượt 3 — R67: đơn vị CHÍNH người gọi được chọn ở ô chọn đơn vị (null = cả cây).
+    ME_ASSIGNABLE_UNITS: "/api/users/me/assignable-units",
     LIST: "/api/users",
     DETAIL: (id: number) => `/api/users/${id}`,
   },

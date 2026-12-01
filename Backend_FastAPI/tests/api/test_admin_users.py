@@ -250,7 +250,9 @@ async def test_admin_create_user_duplicate_username(
     assert response.status_code == 409, f"Resp: {response.text}"  # Conflict
     error_data = response.json()
     assert "detail" in error_data
-    assert error_data["detail"] == "Username already exists"  # Kiểm tra message cụ thể
+    # Nợ 57 (owner 29-11 R58) + R62 (dấu chấm cuối): câu tiếng Việt NGUYÊN VĂN — chữ viết tay, không lấy từ hằng của mã (khoá
+    # quyết định owner).
+    assert error_data["detail"] == "Tên đăng nhập này đã được dùng cho một tài khoản khác."
     log.info("Duplicate username correctly blocked (409) with specific message.")
 
 
@@ -1706,7 +1708,7 @@ async def test_r39_seed_tai_khoan_email_trung_khac_hoa_thuong_thi_tu_choi_khong_
 # ═══════════════════════ R46 (owner 28-11, agent máy chủ lượt 12) — đua TÊN ĐĂNG NHẬP ⇒ 409; log lỗi dịch vụ không mang email ═══════════════════════
 # Quy ước: mỗi ca MỘT bất biến. Ca đường đua chỉ kiểm phản hồi + trạng thái CSDL; ca log chỉ kiểm log (KHÔNG kiểm mã trạng thái) — để
 # một biến thể phá chỉ làm đỏ ca canh đúng bất biến ấy.
-CAU_TEN_TRUNG = "Username already exists"
+CAU_TEN_TRUNG = "Tên đăng nhập này đã được dùng cho một tài khoản khác."  # nợ 57 (owner 29-11 R58) + R62 (dấu chấm), nguyên văn
 
 
 def test_r46_ten_chi_muc_username_la_chi_muc_duy_nhat_that_cua_model():
@@ -1762,7 +1764,7 @@ async def test_r46_duong_dua_tao_tai_khoan_quan_tri_trung_ten_dang_nhap_thi_409_
     client: AsyncClient, admin_token_headers: dict
 ):
     """Quản trị TẠO ``r46a_trung_ten`` (email khác) trong lúc phiên khác (không qua khoá) đang ghi CÙNG tên đăng nhập ⇒ chỉ mục
-    ``ix_user_username`` từ chối ⇒ 409 ``DUPLICATE_RESOURCE`` + CÙNG câu cổng kiểm trùng đang trả (``Username already exists``) — trước
+    ``ix_user_username`` từ chối ⇒ 409 ``DUPLICATE_RESOURCE`` + CÙNG câu cổng kiểm trùng đang trả (``CAU_TEN_TRUNG``) — trước
     R46: lỗi CSDL thô ⇒ 500. Chỉ còn tài khoản của phiên kia."""
     r = await _dua_lot_cong(
         lambda: client.post(
@@ -1789,7 +1791,7 @@ async def test_r46_duong_dua_tao_tai_khoan_quan_tri_trung_ten_dang_nhap_thi_409_
 @pytest.mark.asyncio
 async def test_r46_duong_dua_dang_ky_trung_ten_dang_nhap_thi_409_cau_chung(client: AsyncClient):
     """Đăng ký công khai ``r46b_dang_ky`` (email khác) trong lúc phiên khác ghi CÙNG tên đăng nhập ⇒ 409 với câu CHUNG chống dò tài
-    khoản (``Username or email already registered`` — KHÔNG phải ``Username already exists``); chỉ còn tài khoản của phiên kia."""
+    khoản (``Username or email already registered`` — KHÔNG phải ``CAU_TEN_TRUNG``); chỉ còn tài khoản của phiên kia."""
     r = await _dua_lot_cong(
         lambda: client.post(
             AuthURLs.REGISTER,

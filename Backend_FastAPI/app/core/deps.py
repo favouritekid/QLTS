@@ -128,6 +128,7 @@ __all__ = [
     "require_collaborator_role",
     "get_own_collaborator",
     "get_collaborator_for_user",
+    "get_collaborator_for_read",  # Gói B lượt 5 — R74: cổng ĐỌC chi tiết CTV (Kế toán toàn trường)
     "get_lead_claim_for_review",
 
     # Drill-down IDOR (widget endpoints)
@@ -913,20 +914,24 @@ def finance_scope_unit_id(current_user: models.User) -> Optional[int]:
     return current_user.unit_id
 
 
+#: Câu 403 của :func:`manager_unit_scope_or_deny` — một hằng để test khoá "bị ĐÚNG cổng này chặn".
+MANAGER_UNIT_SCOPE_MISSING_DETAIL = (
+    "Tài khoản quản lý chưa được gán đơn vị; không xác định được phạm vi dữ liệu."
+)
+
+
 def manager_unit_scope_or_deny(current_user: models.User) -> int:
     """Đơn vị mà một MANAGER được phép thấy — fail-closed khi chưa gán đơn vị.
 
     TẦNG CHỦ SỞ HỮU của bất biến "manager chỉ thấy đơn vị của mình" cho danh
-    sách lead, pipeline board, danh sách CTV và claim. Các repository coi
-    ``unit_id=None`` là "không lọc / mọi đơn vị", nên một manager chưa gán đơn
-    vị mà rơi thẳng xuống repository là lộ toàn bộ dữ liệu. Cùng mẫu với
-    ``finance_scope_unit_id`` ở trên.
+    sách lead, pipeline board, danh sách CTV và claim, và (gói B, owner 26-11
+    Q-B4) danh sách hoa hồng, cấu hình KPI, chỉ tiêu KPI năm, kế hoạch KPI.
+    Các repository coi ``unit_id=None`` là "không lọc / mọi đơn vị", nên một
+    manager chưa gán đơn vị mà rơi thẳng xuống repository là lộ toàn bộ dữ liệu.
+    Cùng mẫu với ``finance_scope_unit_id`` ở trên.
     """
     if current_user.unit_id is None:
-        raise PermissionDeniedError(
-            detail="Tài khoản quản lý chưa được gán đơn vị; không xác định được "
-            "phạm vi dữ liệu."
-        )
+        raise PermissionDeniedError(detail=MANAGER_UNIT_SCOPE_MISSING_DETAIL)
     return current_user.unit_id
 
 
@@ -2508,6 +2513,166 @@ RequireStaff = Depends(require_any_staff)
 
 
 # ============================================================================
+# GÓI B — B1 + R59: PHẠM VI DANH SÁCH TÀI KHOẢN (MỘT NGUỒN)
+# ============================================================================
+
+
+class UserDirectoryScope(NamedTuple):
+    """Phạm vi một người gọi được xem trong danh sách tài khoản.
+
+    - ``full_shape``: ``True`` ⇒ dạng đầy đủ (``UserAdminResponse``: email, SĐT, MFA…); ``False`` ⇒ dạng picker
+      (``UserPickerSchema``, không PII).
+    - ``unit_ids``: ``None`` ⇒ toàn trường (KHÔNG lọc); danh sách ⇒ chỉ tài khoản có ``User.unit_id`` thuộc danh sách.
+      Danh sách RỖNG ``[]`` ⇒ KHÔNG khớp ai — tuyệt đối không phải "không lọc" (repository tách ``None`` khỏi ``[]``).
+    """
+
+    full_shape: bool
+    unit_ids: Optional[List[int]]
+
+
+async def resolve_user_directory_scope(
+    db: AsyncSession,
+    current_user: models.User,
+    *,
+    picker_allowed: bool,
+) -> UserDirectoryScope:
+    """TẦNG CHỦ SỞ HỮU của câu hỏi "người gọi được thấy những tài khoản nào trong danh sách" (owner 26-11 Q-B1, 29-11 R59).
+
+    - Quản trị ⇒ đầy đủ, toàn trường.
+    - Quản lý ⇒ đầy đủ, CHỈ đơn vị được phân công quản lý (``get_user_managed_units`` — đọc ``UserUnitAssignment``, CÙNG
+      nguồn với ``verify_user_management_permission`` của ``GET /{id}``). Không có đơn vị quản lý ⇒ ``[]`` ⇒ không thấy ai.
+    - Vai khác:
+        * ``picker_allowed=True`` (``GET /api/admin/users`` — ô chọn cán bộ của Cán bộ / Kế toán): dạng picker, toàn trường
+          (KHÔNG đổi so với trước).
+        * ``picker_allowed=False`` (``/list``, ``/export``, ``/export/csv`` — chỉ tới được nhờ tính năng "Quản lý Users" /
+          mẫu ``user_manager``): dạng đầy đủ nhưng CÙNG luật phạm vi với Quản lý (R59).
+
+    Router đọc từ đây, không tự rẽ nhánh theo vai; service / repository nhận ``unit_ids`` và lọc NGAY trong truy vấn (cả
+    câu đếm ``total_count`` lẫn luồng CSV), không lọc sau phân trang.
+    """
+    if current_user.role == UserRole.ADMIN:
+        return UserDirectoryScope(full_shape=True, unit_ids=None)
+    if picker_allowed and current_user.role != UserRole.MANAGER:
+        return UserDirectoryScope(full_shape=False, unit_ids=None)
+    managed_unit_ids = await get_user_managed_units(db, current_user.id)
+    return UserDirectoryScope(full_shape=True, unit_ids=list(managed_unit_ids))
+
+
+async def get_user_directory_scope(
+    db: AsyncSession = Depends(database.get_db),
+    current_user: models.User = Depends(check_permission),
+) -> UserDirectoryScope:
+    """Dependency cho ``GET /api/admin/users`` (có dạng picker cho vai không phải Quản trị / Quản lý)."""
+    return await resolve_user_directory_scope(db, current_user, picker_allowed=True)
+
+
+async def get_user_admin_directory_scope(
+    db: AsyncSession = Depends(database.get_db),
+    current_user: models.User = Depends(check_permission),
+) -> UserDirectoryScope:
+    """Dependency cho ``/api/admin/users/list``, ``/export``, ``/export/csv``, ``/statistics`` (luôn dạng đầy đủ ⇒ luôn có
+    phạm vi). Gói B lượt 2 — R61 (owner 29-11): ``/statistics`` đếm theo CÙNG phạm vi với danh sách."""
+    return await resolve_user_directory_scope(db, current_user, picker_allowed=False)
+
+
+async def user_admin_unit_choices(db: AsyncSession, current_user: models.User) -> Optional[List[int]]:
+    """TẦNG CHỦ SỞ HỮU của câu hỏi "người gọi được GẮN tài khoản vào những đơn vị nào" (R60 tạo, R65 sửa, R67 ô chọn).
+
+    CHÍNH phạm vi danh sách tài khoản (:func:`resolve_user_directory_scope`, ``picker_allowed=False``): ``None`` ⇒ mọi đơn vị
+    (Quản trị); danh sách ⇒ ĐÚNG các đơn vị được phân công quản lý (``UserUnitAssignment``), KHÔNG kèm đơn vị con (owner 30-11
+    R67), đã bỏ trùng + sắp xếp; rỗng ⇒ không đơn vị nào. Gọi từ :func:`resolve_new_user_unit`,
+    :func:`resolve_user_unit_change` và ``GET /api/users/me/assignable-units`` — không nơi nào tự dựng lại tập này."""
+    scope = await resolve_user_directory_scope(db, current_user, picker_allowed=False)
+    if scope.unit_ids is None:
+        return None
+    return sorted(set(scope.unit_ids))  # hai bản ghi phân công cùng đơn vị vẫn là MỘT đơn vị
+
+
+#: R60 — Quản lý (hoặc vai có tính năng "Quản lý Users") không có đơn vị quản lý nào ⇒ không có đơn vị để gắn tài khoản mới.
+NEW_USER_NO_MANAGED_UNIT_DETAIL = "Bạn chưa được phân công quản lý đơn vị nào; không thể tạo tài khoản."
+#: R60 — quản lý từ HAI đơn vị trở lên mà không chọn đơn vị cho tài khoản mới.
+NEW_USER_UNIT_REQUIRED_DETAIL = "Vui lòng chọn đơn vị cho tài khoản mới trong số đơn vị bạn quản lý."
+#: R60 / R65 — người không phải Quản trị gửi đơn vị NGOÀI tập :func:`user_admin_unit_choices` (đơn vị không tồn tại cũng là
+#: ngoài tập). Gói B lượt 4 — R68 (owner 30-11 duyệt chữ): MỘT câu 404 cho cả hai ca ⇒ không lộ đơn vị có tồn tại hay không.
+#: Lượt 5 — R73 (owner 30-11): Quản lý tạo CTV ở đơn vị ngoài phạm vi (:func:`validate_collaborator_create`) dùng CHUNG câu này.
+#: Đường Quản trị KHÔNG dùng câu này mà dùng :data:`USER_UNIT_NOT_FOUND_DETAIL` — Quản trị thấy mọi đơn vị nên câu "không tồn
+#: tại" không lộ gì.
+USER_UNIT_OUT_OF_SCOPE_DETAIL = "Không tìm thấy đơn vị này trong phạm vi bạn quản lý."
+#: Gói B lượt 5 — R73 (owner 30-11 duyệt chữ): Quản trị tạo / sửa tài khoản với đơn vị KHÔNG tồn tại (thay hai câu tiếng Anh
+#: "Organization unit not found" / "Organization unit with id … not found."). Mã 404 giữ.
+USER_UNIT_NOT_FOUND_DETAIL = "Không tìm thấy đơn vị này."
+
+
+async def resolve_new_user_unit(
+    db: AsyncSession,
+    current_user: models.User,
+    requested_unit_id: Optional[int],
+) -> Optional[int]:
+    """TẦNG CHỦ SỞ HỮU của câu hỏi "tài khoản MỚI do người gọi tạo thuộc đơn vị nào" (gói B lượt 2 — R60, owner 29-11).
+
+    Dùng CHÍNH phạm vi danh sách tài khoản (:func:`resolve_user_directory_scope`, ``picker_allowed=False``) ⇒ tài khoản vừa tạo
+    luôn hiện trong danh sách của người tạo (lý do của R60):
+    - Quản trị (phạm vi ``None``): KHÔNG bắt chọn (như trước); gửi đơn vị thì đơn vị phải tồn tại (404
+      :data:`USER_UNIT_NOT_FOUND_DETAIL` — R73), không thì ``None``.
+    - Phạm vi RỖNG ⇒ 403 :data:`NEW_USER_NO_MANAGED_UNIT_DETAIL`.
+    - Không gửi đơn vị: quản lý đúng MỘT đơn vị ⇒ tự điền đơn vị ấy; từ hai đơn vị ⇒ 400 :data:`NEW_USER_UNIT_REQUIRED_DETAIL`.
+    - Gửi đơn vị NGOÀI phạm vi (kể cả đơn vị không tồn tại) ⇒ 404 :data:`USER_UNIT_OUT_OF_SCOPE_DETAIL` (R68 — MỘT câu, không
+      lộ đơn vị có tồn tại hay không). ``validate_collaborator_create`` (tạo CTV) dùng CHUNG câu ấy (R73).
+    """
+    managed = await user_admin_unit_choices(db, current_user)
+    if managed is None:
+        if requested_unit_id is not None and await db.get(models.OrganizationUnit, requested_unit_id) is None:
+            raise ResourceNotFoundError(detail=USER_UNIT_NOT_FOUND_DETAIL)
+        return requested_unit_id
+    if not managed:
+        raise PermissionDeniedError(detail=NEW_USER_NO_MANAGED_UNIT_DETAIL)
+    if requested_unit_id is None:
+        if len(managed) == 1:
+            return managed[0]
+        raise BusinessRuleViolation(NEW_USER_UNIT_REQUIRED_DETAIL)
+    if requested_unit_id not in managed:
+        raise ResourceNotFoundError(detail=USER_UNIT_OUT_OF_SCOPE_DETAIL)
+    return requested_unit_id
+
+
+#: R65 — người không phải Quản trị gửi ``unit_id`` ≤ 0 (bỏ trống đơn vị) ở ``PUT /api/admin/users/{id}``. Owner duyệt chữ 30-11
+#: (R68).
+USER_UNIT_CLEAR_DENIED_DETAIL = "Chỉ Quản trị được bỏ trống đơn vị của tài khoản."
+
+
+async def resolve_user_unit_change(
+    db: AsyncSession,
+    current_user: models.User,
+    requested_unit_id: int,
+) -> Optional[int]:
+    """TẦNG CHỦ SỞ HỮU của câu hỏi "người gọi được ĐỔI đơn vị của một tài khoản sang đâu" (gói B lượt 3 — R65, owner 30-11;
+    Codex rà lại K5 chặn 1). ``requested_unit_id`` là ô ``unit_id`` PUT đã gửi: ``> 0`` ⇒ chuyển sang đơn vị ấy; ``≤ 0`` ⇒ bỏ
+    trống. Trả đơn vị mới (``None`` = bỏ trống).
+
+    CÙNG tập với tạo tài khoản (:func:`user_admin_unit_choices` — R60):
+    - Quản trị (tập ``None``): như trước — bỏ trống được; đơn vị gửi lên phải tồn tại (404 :data:`USER_UNIT_NOT_FOUND_DETAIL`,
+      CÙNG câu với tạo tài khoản — R73).
+    - Người khác: bỏ trống ⇒ 400 :data:`USER_UNIT_CLEAR_DENIED_DETAIL`; đơn vị NGOÀI tập (kể cả không tồn tại — KHÔNG tra tồn
+      tại trước) ⇒ 404 :data:`USER_UNIT_OUT_OF_SCOPE_DETAIL` (CÙNG mã + câu với R60 — R68, không lộ đơn vị có tồn tại hay
+      không). Gửi lại đúng đơn vị hiện tại (luôn thuộc tập, vì cổng
+      phạm vi ``verify_user_management_permission`` đã đòi người đích ở đơn vị mình quản lý) ⇒ qua.
+    Chuyển sang đơn vị ngoài phạm vi do Quản trị làm (owner R65).
+    """
+    managed = await user_admin_unit_choices(db, current_user)
+    if requested_unit_id <= 0:
+        if managed is not None:
+            raise BusinessRuleViolation(USER_UNIT_CLEAR_DENIED_DETAIL)
+        return None
+    if managed is None:
+        if await db.get(models.OrganizationUnit, requested_unit_id) is None:
+            raise ResourceNotFoundError(detail=USER_UNIT_NOT_FOUND_DETAIL)
+        return requested_unit_id
+    if requested_unit_id not in managed:
+        raise ResourceNotFoundError(detail=USER_UNIT_OUT_OF_SCOPE_DETAIL)
+    return requested_unit_id
+
+
+# ============================================================================
 # D4: DELIVERY OPS IDOR SCOPING
 # ============================================================================
 
@@ -2624,8 +2789,13 @@ async def _check_external_source_assigned_to(
             .where(AdmissionProfile.id == record.source_id)
         )
     elif record.source_type == "collaborator":
+        # Gói B lượt 4 — R70 (owner 30-11): người quản lý CTV chỉ thấy thông báo nguồn CTV khi còn qua vị từ B2 — CÙNG bản SQL
+        # với danh sách (``notification_delivery_repository._build_scope_condition``).
         from app.models.collaborator import Collaborator
-        q = select(Collaborator.managed_by_officer_id).where(Collaborator.id == record.source_id)
+        from app.services.collaborator_service import collaborator_managed_by_sql
+
+        q = select(Collaborator.id).where(Collaborator.id == record.source_id, collaborator_managed_by_sql(officer_id))
+        return (await db.execute(q)).first() is not None
     else:
         return False
     result = await db.execute(q)
@@ -3625,6 +3795,9 @@ async def get_collaborator_for_user(
     - Admin: all collaborators
     - Manager: collaborators in their unit
     - Returns 404 for unauthorized (not 403)
+
+    Dùng cho đường GHI (PUT / approve / reactivate / suspend). Đường XEM chi tiết đi :func:`get_collaborator_for_read` (gói B
+    lượt 5 — R74: thêm Kế toán toàn trường, vai khác gọi lại hàm này).
     """
     from ..repositories.collaborator_repository import CollaboratorRepository
 
@@ -3638,14 +3811,60 @@ async def get_collaborator_for_user(
         if collab.unit_id == current_user.unit_id:
             return collab
     if current_user.role == UserRole.OFFICER:
-        if collab.managed_by_officer_id == current_user.id:
+        # Gói B lượt 4 — R70 (owner 30-11): quyền xem theo ``managed_by`` áp CÙNG vị từ B2 (chủ sở hữu
+        # ``collaborator_service.collaborator_managed_by``) — cán bộ đã rời đơn vị CTV không còn xem được CTV ấy.
+        from ..services.collaborator_service import collaborator_managed_by
+
+        if collaborator_managed_by(collab, current_user):
             return collab
     raise ResourceNotFoundError("Collaborator not found")
+
+
+#: Gói B lượt 5 — R74 (owner 30-11, khớp Q-B3 "Kế toán xem CTV toàn trường"): vai được XEM chi tiết MỌI CTV — CHỈ ở cổng đọc
+#: :func:`get_collaborator_for_read`. Danh sách ``GET /api/collaborators`` cho Kế toán toàn trường vì router không lọc vai này
+#: (khoá khớp nhau bằng test AZ18). Không cấp quyền sửa / duyệt / tạm ngưng / kích hoạt lại.
+COLLABORATOR_READ_ALL_ROLES = frozenset({UserRole.ACCOUNTANT})
+
+
+async def get_collaborator_for_read(
+    collaborator_id: int = Path(...),
+    db: AsyncSession = Depends(database.get_db),
+    current_user: models.User = Depends(get_current_active_user),
+) -> models.Collaborator:
+    """Cổng ĐỌC chi tiết CTV (``GET /api/collaborators/{id}``) — TẦNG CHỦ SỞ HỮU của câu hỏi "ai xem được chi tiết CTV".
+
+    - Vai thuộc :data:`COLLABORATOR_READ_ALL_ROLES` (Kế toán — R74): mọi CTV toàn trường; không tồn tại ⇒ 404.
+    - Vai khác: CHÍNH luật của :func:`get_collaborator_for_user` (không chép).
+    Các đường GHI (PUT / approve / reactivate / suspend) vẫn dùng :func:`get_collaborator_for_user` ⇒ Kế toán vẫn 404 ở đó
+    (thêm lớp ``require_admin_or_manager`` của router) — cổng đọc này không được nối vào đường ghi.
+    """
+    if current_user.role in COLLABORATOR_READ_ALL_ROLES:
+        from ..repositories.collaborator_repository import CollaboratorRepository
+
+        collab = await CollaboratorRepository(db).get_by_id(collaborator_id)
+        if not collab:
+            raise ResourceNotFoundError("Collaborator not found")
+        return collab
+    return await get_collaborator_for_user(collaborator_id=collaborator_id, db=db, current_user=current_user)
 
 
 # Vai trò được phép GẮN vào một hồ sơ CTV qua ``user_id`` — MỘT nguồn ở ``app/core/constants.py`` (giữ tên ở đây cho nơi
 # đã tham chiếu). Vị từ đầy đủ (vai + đơn vị): ``collaborator_service.collaborator_link_target_allowed``.
 from .constants import COLLABORATOR_LINKABLE_ROLES  # noqa: E402,F401
+
+
+def collaborator_unit_choices(current_user: models.User) -> Optional[List[int]]:
+    """Đơn vị người gọi được chọn cho hồ sơ CTV MỚI — MỘT nguồn cho cổng :func:`validate_collaborator_create` và ô chọn đơn vị
+    của giao diện (``GET /api/users/me/assignable-units``, gói B lượt 3 — R67). ``None`` ⇒ mọi đơn vị (Quản trị); vai được
+    tạo CTV khác ⇒ ĐÚNG ``User.unit_id`` của người gọi (Cán bộ còn bị dịch vụ ép về đơn vị mình); chưa có đơn vị hoặc vai không
+    được tạo ⇒ ``[]``. Không kèm đơn vị con."""
+    from .constants import COLLABORATOR_CREATOR_ROLES
+
+    if current_user.role == UserRole.ADMIN:
+        return None
+    if current_user.role not in COLLABORATOR_CREATOR_ROLES or current_user.unit_id is None:
+        return []
+    return [current_user.unit_id]
 
 
 async def validate_collaborator_create(
@@ -3655,7 +3874,10 @@ async def validate_collaborator_create(
 ) -> None:
     """Cổng phân quyền cho POST /api/collaborators — TẦNG CHỦ SỞ HỮU.
 
-    Hai bất biến, mỗi cái một nhánh (để mỗi nhánh có test và đột biến riêng):
+    Ba bất biến, mỗi cái một nhánh (để mỗi nhánh có test và đột biến riêng):
+      (0) vai người gọi thuộc ``COLLABORATOR_CREATOR_ROLES`` — xét ĐẦU TIÊN, trước MỌI tra cứu (gói B mục 12): vai không
+          được tạo (Kế toán — thừa kế Casbin của Cán bộ) nhận CÙNG một 403 bất kể ``user_id`` ⇒ hết dò tài khoản bằng
+          404 (không gắn được) / 403 (tài khoản thường cùng đơn vị);
       (a) ``user_id`` chỉ trỏ tới tài khoản KHÔNG phải nhân sự
           (COLLABORATOR_LINKABLE_ROLES) — áp cho MỌI vai, kể cả admin;
       (b) người không phải admin chỉ thao tác TRONG đơn vị của mình: đơn vị của
@@ -3663,6 +3885,10 @@ async def validate_collaborator_create(
     Officer vẫn bị service ép unit_id/managed_by về chính mình (không đổi).
     404 thay 403 cho user không hợp lệ: không lộ sự tồn tại.
     """
+    from .constants import COLLABORATOR_CREATE_DENIED_DETAIL, COLLABORATOR_CREATOR_ROLES
+
+    if current_user.role not in COLLABORATOR_CREATOR_ROLES:
+        raise PermissionDeniedError(detail=COLLABORATOR_CREATE_DENIED_DETAIL)
     caller_unit = None
     if current_user.role != UserRole.ADMIN:
         caller_unit = current_user.unit_id
@@ -3670,8 +3896,16 @@ async def validate_collaborator_create(
             raise PermissionDeniedError(
                 detail="Tài khoản chưa được gán đơn vị; không thể tạo cộng tác viên."
             )
-        if current_user.role == UserRole.MANAGER and data.unit_id not in (None, caller_unit):
-            raise ResourceNotFoundError("Organization unit not found")
+        # Gói B lượt 3: tập đơn vị lấy từ ``collaborator_unit_choices`` (cùng nguồn với ô chọn của giao diện) — với Quản lý đã
+        # có đơn vị, tập ấy đúng bằng ``[caller_unit]`` như trước (không đổi luật).
+        # Gói B lượt 5 — R73 (owner 30-11): câu 404 dùng CHUNG ``USER_UNIT_OUT_OF_SCOPE_DETAIL`` (như R60 / R65 — R68). Đơn vị
+        # không tồn tại cũng ngoài tập ⇒ CÙNG (mã, câu), KHÔNG tra tồn tại trước — không lộ đơn vị có tồn tại hay không.
+        if (
+            current_user.role == UserRole.MANAGER
+            and data.unit_id is not None
+            and data.unit_id not in collaborator_unit_choices(current_user)
+        ):
+            raise ResourceNotFoundError(detail=USER_UNIT_OUT_OF_SCOPE_DETAIL)
     if data.user_id is not None:
         from ..services.collaborator_service import collaborator_link_target_allowed
 

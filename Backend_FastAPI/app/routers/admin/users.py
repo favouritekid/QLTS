@@ -58,7 +58,6 @@ from app.tasks import process_automatic_lead_assignment_task
 from app.utils.exceptions import (
     DuplicateResourceError,
     PermissionDeniedError,
-    ResourceNotFoundError,
 )
 
 log = structlog.get_logger(__name__)
@@ -141,9 +140,14 @@ async def create_new_user(
     full_name: str = Form(...),
     role: str = Form("user"),
     status: str = Form("active"),
+    unit_id: Optional[int] = Form(None),
     avatar: Optional[UploadFile] = File(None),
 ):
-    """(Admin only) Tạo một người dùng mới, có hỗ trợ upload avatar."""
+    """(Admin only) Tạo một người dùng mới, có hỗ trợ upload avatar.
+
+    Gói B lượt 2 — R60 (owner 29-11): đơn vị của tài khoản mới do ``deps.resolve_new_user_unit`` quyết (CÙNG phạm vi với danh
+    sách tài khoản) — Quản lý BẮT chọn trong số đơn vị mình quản lý (đúng một đơn vị ⇒ tự điền); Quản trị không đổi.
+    """
     # Form() bypasses FastAPI's body validation, so we construct
     # AdminUserCreate manually. Surface pydantic field errors as the
     # 422 contract the rest of the admin/* tests expect — without this
@@ -179,6 +183,10 @@ async def create_new_user(
     # nhiệm vụ); Quản trị tạo được mọi vai (trước đây không tạo thẳng được Quản trị — vẫn nâng được qua PUT). Vai lạ đã bị
     # ``AdminUserCreate.role`` (Literal) chặn ở 422 phía trên.
     deps.require_assignable_role(current_admin, user_in.role)
+    # R60: SAU cổng cấp vai (vai không gán được vẫn nhận đúng câu của cổng ấy), TRƯỚC mọi tra cứu trùng tên / email.
+    user_in = user_in.model_copy(
+        update={"unit_id": await deps.resolve_new_user_unit(db, current_admin, unit_id)}
+    )
 
     if await user_service.get_user_by_username(db, user_in.username):
         # R46: CÙNG câu với đường đua (``user_service.account_conflict_as_duplicate``) — một hằng, không chép chữ.
@@ -248,24 +256,20 @@ async def get_all_users(
     request: Request,
     db: AsyncSession = Depends(database.get_db),
     current_admin: models.User = CasbinAuth,
+    scope: deps.UserDirectoryScope = Depends(deps.get_user_directory_scope),
     page: int = Query(1, ge=1),
     page_size: int = Query(10, ge=1, le=500),
 ):
     """List users với phân trang, filter, search.
 
-    E2E F3 fix 2026-05-16 — response shape varies theo caller role để
-    chống PII leak (memory `service-explicit-dict-field-drop-pattern`):
-    - manager / admin: full ``UsersPage`` (UserAdminResponse) — bao gồm
-      email, phone_number, mfa_enabled, password_reset_required,
-      max_capacity (admin context cần đầy đủ thông tin lead-routing +
-      security audit).
-    - officer / accountant / collaborator / user: ``UsersPagePicker``
-      (UserPickerSchema) — chỉ id, username, full_name, role, status,
-      unit_id, avatar_url, skills, availability_status. Đủ cho UI
-      picker / dropdown / "ai phụ trách" display, KHÔNG leak PII.
+    Dạng trả về + phạm vi do MỘT dependency quyết (``deps.get_user_directory_scope`` — gói B, owner 26-11 Q-B1):
+    - Quản trị: ``UsersPage`` (UserAdminResponse, đủ email / SĐT / MFA…), toàn trường.
+    - Quản lý: ``UsersPage``, CHỈ tài khoản thuộc đơn vị được phân công quản lý (``UserUnitAssignment``); không có đơn vị
+      quản lý ⇒ danh sách rỗng.
+    - Vai khác (Cán bộ / Kế toán … — ô chọn cán bộ): ``UsersPagePicker`` (UserPickerSchema, không PII), toàn trường như
+      trước (E2E F3 2026-05-16).
 
-    Casbin allow GET /api/admin/users cho mọi role (existing behavior
-    cho user-picker). Schema branching closes data-shape leak.
+    Phạm vi lọc NGAY trong truy vấn; ``total_count`` đếm cùng bộ lọc.
 
     response_model removed (Union[UsersPage, UsersPagePicker] would lose
     OpenAPI clarity); FastAPI auto-serializes Pydantic instance returned.
@@ -273,12 +277,10 @@ async def get_all_users(
     skip = (page - 1) * page_size
     query_params = dict(request.query_params)
     total, users = await user_service.get_users(
-        db, params=query_params, skip=skip, limit=page_size
+        db, params=query_params, skip=skip, limit=page_size, scope_unit_ids=scope.unit_ids
     )
 
-    # Privileged roles get full PII shape; everyone else gets picker.
-    privileged_roles = {"admin", "manager"}
-    if current_admin.role in privileged_roles:
+    if scope.full_shape:
         return schemas.UsersPage(
             total_count=total,
             users=[schemas.UserAdminResponse.model_validate(u) for u in users],
@@ -312,9 +314,13 @@ async def list_users(
     limit: int = Query(100, ge=1, le=500),
     db: AsyncSession = Depends(database.get_db),
     current_admin: models.User = CasbinAuth,
+    scope: deps.UserDirectoryScope = Depends(deps.get_user_admin_directory_scope),
 ):
     """
     (Admin only) List all users with optional filtering.
+
+    Gói B (R59): vai khác Quản trị tới được đây (tính năng "Quản lý Users") ⇒ chỉ tài khoản thuộc đơn vị được phân công
+    quản lý — ``deps.get_user_admin_directory_scope``, CÙNG luật với ``GET /api/admin/users``.
 
     Filters:
     - unit_id: Show only users belonging to specific organizational unit
@@ -333,6 +339,7 @@ async def list_users(
         is_active=is_active,
         skip=skip,
         limit=limit,
+        scope_unit_ids=scope.unit_ids,
     )
 
 
@@ -404,9 +411,13 @@ async def export_all_users(
     request: Request,
     db: AsyncSession = Depends(database.get_db),
     current_admin: models.User = CasbinAuth,
+    scope: deps.UserDirectoryScope = Depends(deps.get_user_admin_directory_scope),
 ):
     """
     (Admin only) Export tất cả người dùng ra CSV (không phân trang).
+
+    Gói B (R59): phạm vi người gọi từ ``deps.get_user_admin_directory_scope`` (Quản trị toàn trường; vai khác chỉ đơn vị
+    được phân công quản lý, rỗng ⇒ không ai).
 
     Endpoint này trả về toàn bộ danh sách users phù hợp với các filter (role, status, search)
     mà không có giới hạn phân trang. Được sử dụng khi Admin nhấn nút "Export CSV"
@@ -419,7 +430,8 @@ async def export_all_users(
     # Gọi get_users với skip=0 và limit rất lớn để lấy tất cả
     # Hoặc có thể gọi với skip=0, limit=None nếu service hỗ trợ
     total, users = await user_service.get_users(
-        db, params=query_params, skip=0, limit=10000  # Giới hạn tạm 10k users
+        db, params=query_params, skip=0, limit=10000,  # Giới hạn tạm 10k users
+        scope_unit_ids=scope.unit_ids,
     )
 
     # 🔒 SECURITY FIX: Remove password_hash from export
@@ -458,11 +470,14 @@ async def stream_export_users_csv(
     request: Request,
     db: AsyncSession = Depends(database.get_db),
     current_admin: models.User = CasbinAuth,
+    scope: deps.UserDirectoryScope = Depends(deps.get_user_admin_directory_scope),
 ):
     """
     (Admin only) Stream export users ra file CSV.
     Endpoint này sử dụng StreamingResponse để xử lý lượng dữ liệu lớn
     mà không tốn bộ nhớ server.
+
+    Gói B (R59): luồng CSV lọc CÙNG phạm vi người gọi (``deps.get_user_admin_directory_scope``) ngay trong truy vấn stream.
 
     ✅ SECURITY FIX: Uses CSV sanitization to prevent CSV injection attacks
     ✅ PERFORMANCE FIX: Uses full-text search to prevent Search DoS attacks
@@ -472,7 +487,7 @@ async def stream_export_users_csv(
     log.info("CSV export stream requested by admin", admin_id=current_admin.id, filters=query_params)
 
     # 1. Gọi service (là một async generator)
-    csv_streamer = user_service.stream_users_csv(db, query_params)
+    csv_streamer = user_service.stream_users_csv(db, query_params, scope_unit_ids=scope.unit_ids)
 
     # 2. Đặt tên file và headers
     filename = f"users_export_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.csv"
@@ -521,30 +536,13 @@ async def bulk_user_action(
         admin_user=current_admin,
         new_status=action_data.status,
         request_meta=_request_meta(request),
+        enforcer=enforcer,
     )
 
-    # Clean up Casbin policies for deleted users
-    if action_data.action == "delete":
-        for user_id in action_data.user_ids:
-            # Skip if this was the admin (they can't delete themselves)
-            if user_id == current_admin.id:
-                continue
-
-            # Remove all Casbin policies for this user
-            user_subject = f"user:{user_id}"
-            try:
-                from app.services.casbin_service import khoa_enforcer
-
-                # Hai lời gọi là MỘT thao tác: giữa chúng người dùng đã mất
-                # role nhưng quyền trực tiếp thì còn, nên phải cùng một lock.
-                async with khoa_enforcer(enforcer):
-                    # Remove all role assignments for this user
-                    await enforcer.delete_roles_for_user(user_subject)
-                    # Remove all permissions for this user
-                    await enforcer.delete_permissions_for_user(user_subject)
-            except Exception as e:
-                # Log but don't fail the request if Casbin cleanup fails
-                print(f"Warning: Failed to clean up Casbin policies for user {user_id}: {e}")
+    # Nợ 59 (gói B lượt 2): dòng Casbin (``g`` / ``p``) của người bị xoá được gỡ TRONG giao dịch ở
+    # ``user_service.perform_bulk_action`` (cùng commit / rollback với câu ``DELETE "user"``); bộ nhớ enforcer nạp lại trong
+    # ``bulk_callback`` SAU commit. Khối dọn bằng enforcer cũ ở đây đã bỏ: adapter ghi PHIÊN RIÊNG, chạy TRƯỚC commit ⇒ router
+    # lùi (nhật ký / commit hỏng) thì tài khoản còn mà mất vai; lỗi còn bị nuốt bằng ``print``.
 
     # Log activity for bulk action
     action_desc = f"Bulk {action_data.action}"
@@ -595,6 +593,10 @@ async def get_sync_status(
     (Admin only) Kiểm tra tình trạng đồng bộ giữa DB (user.role) và Casbin (grouping policies).
     Trả về số lượng user đã sync, chưa sync, và chi tiết các user bị lệch.
     """
+    # Gói B lượt 2 — Codex lượt 1 K1 (CHẶN): công cụ quản trị TOÀN TRƯỜNG ⇒ CHỈ Quản trị thật. Casbin một mình không đủ: tính
+    # năng "Quản lý Users" / mẫu ``user_manager`` cấp wildcard ``/api/admin/users/*`` cho vai khác. Cổng nằm TRONG thân (không
+    # ``Depends``) để bí danh ``/api/admin/sync*`` (gọi thẳng hàm này) cũng đi qua.
+    await deps.require_admin(current_admin)
     enforcer = request.app.state.enforcer
 
     # Get all users via service
@@ -660,7 +662,14 @@ async def sync_users(
 
     REFACTORED: Business logic extracted to user_service.sync_users_to_casbin()
     Router now only handles HTTP concerns (request/response, DI, admin activity logging)
+
+    Gói B lượt 2 (Codex lượt 1 K1, anh em §6): CHỈ Quản trị — đồng bộ GHI vai CSDL của MỌI tài khoản theo Casbin. Cổng gói A
+    (``verify_users_sync_permission`` — phạm vi + cấp vai) giữ nguyên làm lớp phòng thủ thêm.
     """
+    # Gói B lượt 2 — Codex lượt 1 K1 (CHẶN): công cụ quản trị TOÀN TRƯỜNG ⇒ CHỈ Quản trị thật. Casbin một mình không đủ: tính
+    # năng "Quản lý Users" / mẫu ``user_manager`` cấp wildcard ``/api/admin/users/*`` cho vai khác. Cổng nằm TRONG thân (không
+    # ``Depends``) để bí danh ``/api/admin/sync*`` (gọi thẳng hàm này) cũng đi qua.
+    await deps.require_admin(current_admin)
     # Extract Casbin enforcer from app state (HTTP-specific)
     enforcer = request.app.state.enforcer
     user_ids = sync_request.user_ids
@@ -737,6 +746,10 @@ async def bulk_assign_leads(
     (Admin only) Kích hoạt tác vụ phân công tự động cho một danh sách các Lead ID.
     Các tác vụ sẽ được xử lý dưới nền bởi Celery worker.
     """
+    # Gói B lượt 2 — Codex lượt 1 K1 (CHẶN): công cụ quản trị TOÀN TRƯỜNG ⇒ CHỈ Quản trị thật. Casbin một mình không đủ: tính
+    # năng "Quản lý Users" / mẫu ``user_manager`` cấp wildcard ``/api/admin/users/*`` cho vai khác. Cổng nằm TRONG thân (không
+    # ``Depends``) để bí danh ``/api/admin/sync*`` (gọi thẳng hàm này) cũng đi qua.
+    await deps.require_admin(current_admin)
     lead_ids = assignment_data.lead_ids
     dispatched_count = 0
     failed_ids = []
@@ -808,6 +821,10 @@ async def import_leads_from_file(
     REFACTORED: Business logic extracted to lead_service.import_leads_from_file_content()
     Router now only handles HTTP concerns (file reading, exception conversion)
     """
+    # Gói B lượt 2 — Codex lượt 1 K1 (CHẶN): công cụ quản trị TOÀN TRƯỜNG ⇒ CHỈ Quản trị thật. Casbin một mình không đủ: tính
+    # năng "Quản lý Users" / mẫu ``user_manager`` cấp wildcard ``/api/admin/users/*`` cho vai khác. Cổng nằm TRONG thân (không
+    # ``Depends``) để bí danh ``/api/admin/sync*`` (gọi thẳng hàm này) cũng đi qua.
+    await deps.require_admin(current_admin)
     log.info(
         "Received lead import request",
         admin_id=current_admin.id,
@@ -879,9 +896,15 @@ async def get_user_statistics(
     request: Request,
     db: AsyncSession = Depends(database.get_db),
     current_admin: models.User = CasbinAuth,
+    scope: deps.UserDirectoryScope = Depends(deps.get_user_admin_directory_scope),
 ):
-    """(Admin only) Lấy thống kê tổng quan về users cho dashboard."""
-    return await activity_service.get_user_statistics(db)
+    """Thống kê tổng quan về users cho dashboard.
+
+    Gói B lượt 2 — R61 (owner 29-11): phạm vi do CÙNG dependency với ``/list`` / ``/export*`` quyết
+    (``deps.resolve_user_directory_scope``): Quản trị toàn trường; vai khác (Quản lý có tính năng "Quản lý Users"…) chỉ đếm
+    tài khoản thuộc đơn vị được phân công quản lý — khớp danh sách; không có đơn vị quản lý ⇒ mọi số = 0.
+    """
+    return await activity_service.get_user_statistics(db, scope_unit_ids=scope.unit_ids)
 
 
 # =============================================================================
@@ -999,20 +1022,12 @@ async def update_existing_user(
     if assignment_weight is not None:
         update_dict["assignment_weight"] = assignment_weight
 
-    # Handle unit_id assignment - validate unit exists
-    # ✅ PHASE 8: Use OrganizationRepository instead of db.get()
+    # Đơn vị: ``> 0`` ⇒ chuyển sang đơn vị ấy; ``≤ 0`` ⇒ bỏ trống. Gói B lượt 3 — R65 (owner 30-11, Codex rà lại K5 chặn 1):
+    # ``deps.resolve_user_unit_change`` quyết — CÙNG tập đơn vị với tạo tài khoản (R60): người không phải Quản trị chỉ chuyển
+    # sang đơn vị mình được phân công quản lý (ngoài ⇒ 404 như R60), không được bỏ trống (400); Quản trị như cũ (đơn vị phải
+    # tồn tại). Cổng phạm vi người đích ở trên chỉ xét đơn vị HIỆN TẠI của người ấy — không đủ cho đơn vị ĐÍCH.
     if unit_id is not None:
-        if unit_id > 0:  # Assigning to a unit
-            from app.repositories.organization_repository import OrganizationRepository
-            org_repo = OrganizationRepository(db)
-            unit = await org_repo.get_by_id_full(unit_id)
-            if not unit:
-                raise ResourceNotFoundError(
-                    detail=f"Organization unit with id {unit_id} not found."
-                )
-            update_dict["unit_id"] = unit_id
-        else:  # Remove unit assignment (set to None)
-            update_dict["unit_id"] = None
+        update_dict["unit_id"] = await deps.resolve_user_unit_change(db, current_admin, unit_id)
 
     if skills is not None:
         try:
@@ -1261,7 +1276,11 @@ async def delete_existing_user(
     # ngoại) TRƯỚC khoá K4 ⇒ hai lệnh xoá trùng (bấm đúp / hai tab) hoặc hai Admin xoá hai Admin khác nhau bế tắc
     # ``40P01`` ⇒ 500; lệnh kia commit trước thì INSERT gặp ``23503`` ⇒ 500 thay vì 404. Đo:
     # ``tests/api/test_gd1b_xoa_tai_khoan_hai_phien.py``.
-    await user_service.delete_user(db, user_id, actor_id=actor_id)
+    # Nợ 59 (gói B lượt 2): service gỡ dòng Casbin của người bị xoá TRONG giao dịch này; callback (sau commit) nạp lại bộ nhớ
+    # enforcer + phát sự kiện xoá (trước đây callback bị bỏ đi).
+    _, delete_callback = await user_service.delete_user(
+        db, user_id, actor_id=actor_id, enforcer=getattr(request.app.state, "enforcer", None)
+    )
 
     # ``target_user_id=None``: dòng người bị xoá đã DELETE trong CHÍNH giao dịch này mà khoá ngoại
     # ``user_activity_log.target_user_id`` (ON DELETE SET NULL) không deferrable ⇒ ghi id ấy là ``23503``. Dữ liệu lưu
@@ -1278,6 +1297,7 @@ async def delete_existing_user(
     )
 
     await db.commit()
+    await delete_callback()
 
     return None
 

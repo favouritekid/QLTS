@@ -174,11 +174,18 @@ async def get_activity_logs(
     return total_count, logs_with_details
 
 
-async def get_user_statistics(db: AsyncSession) -> schemas.UserStatistics:
+async def get_user_statistics(
+    db: AsyncSession, *, scope_unit_ids: Optional[List[int]] = None
+) -> schemas.UserStatistics:
     """
     Get comprehensive user statistics for the dashboard.
 
     ✅ REFACTORED: Uses ActivityRepository for data access.
+
+    Gói B lượt 2 — R61 (owner 29-11): ``scope_unit_ids`` = phạm vi người gọi do ``deps.resolve_user_directory_scope`` phân giải
+    (route ``/statistics`` LUÔN truyền). ``None`` ⇒ toàn trường (Quản trị); danh sách ⇒ chỉ đếm tài khoản thuộc các đơn vị ấy;
+    ``[]`` ⇒ mọi số = 0. Có phạm vi thì ``recent_activities`` RỖNG: nhật ký hoạt động tài khoản không lọc được theo đơn vị
+    (mô tả mang tên đăng nhập của mọi đơn vị) ⇒ không đưa ra ngoài phạm vi.
 
     Returns:
         UserStatistics schema with counts and recent activities
@@ -188,16 +195,16 @@ async def get_user_statistics(db: AsyncSession) -> schemas.UserStatistics:
     repo = ActivityRepository(db)
     
     # Count users by status via repository
-    status_counts = await repo.get_user_counts_by_status()
+    status_counts = await repo.get_user_counts_by_status(scope_unit_ids=scope_unit_ids)
     active_users = status_counts.get("active", 0)
     pending_users = status_counts.get("pending", 0)
     banned_users = status_counts.get("banned", 0)
 
     # Total users via repository
-    total_users = await repo.get_total_user_count()
+    total_users = await repo.get_total_user_count(scope_unit_ids=scope_unit_ids)
 
     # Count users by role via repository
-    users_by_role = await repo.get_user_counts_by_role()
+    users_by_role = await repo.get_user_counts_by_role(scope_unit_ids=scope_unit_ids)
 
     # New users in last 7 days and 30 days
     # Note: This assumes User model has created_at field - if not, skip or use another method
@@ -205,12 +212,14 @@ async def get_user_statistics(db: AsyncSession) -> schemas.UserStatistics:
     new_users_last_7_days = 0
     new_users_last_30_days = 0
 
-    # Get recent activities (last 10)
-    _, recent_activities = await get_activity_logs(
-        db=db,
-        limit=10,
-        resource_type="user"
-    )
+    # Get recent activities (last 10) — chỉ khi toàn trường (R61: có phạm vi ⇒ rỗng, xem docstring)
+    recent_activities = []
+    if scope_unit_ids is None:
+        _, recent_activities = await get_activity_logs(
+            db=db,
+            limit=10,
+            resource_type="user"
+        )
 
     return schemas.UserStatistics(
         total_users=total_users,

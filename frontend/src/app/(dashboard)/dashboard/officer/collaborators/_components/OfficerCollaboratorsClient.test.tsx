@@ -12,6 +12,8 @@ vi.mock("@/hooks/useCollaborators", () => ({
 
 vi.mock("@/hooks/useAdminUsers", () => ({
   useAdminUsersList: () => ({ data: null, isLoading: false }),
+  // Gói B lượt 3 — R67: CollaboratorDialog đọc tập đơn vị được chọn (ô chọn đơn vị đã giả ở dưới).
+  useAssignableUnits: () => ({ data: undefined, isLoading: false }),
 }));
 
 vi.mock("@/components/common/selectors", () => ({
