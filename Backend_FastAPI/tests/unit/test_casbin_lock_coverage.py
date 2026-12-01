@@ -91,7 +91,13 @@ SO_API_MUTATION = 69
 #   @df4bf025 services/user_service.py:836  add_grouping_policy     (PUT đổi vai)
 # Đường ghi thẳng `casbin_rule` nằm NGOÀI tầm phép kiểm lock này — luật "ghi thẳng
 # thì phải nạp lại enforcer sau commit" do `test_ghi_thang_casbin_rule_phai_nap_lai_enforcer_sau_commit` canh.
-SO_CHO_CHAM = 21
+#
+# 21 → 19 (gói B lượt 2, nợ 59, 29-11): hai lời gọi bị GỠ CÓ CHỦ Ý ở router xoá hàng loạt
+# (`routers/admin/users.py` `bulk_user_action`, @a1969b13 dòng 549 / 551):
+#   delete_roles_for_user / delete_permissions_for_user — dọn Casbin bằng enforcer (phiên RIÊNG) TRƯỚC commit ⇒ router lùi
+#   thì tài khoản còn mà mất vai. Thay bằng `UserRepository.delete_subject_rules` TRONG giao dịch
+#   (`user_service.perform_bulk_action` / `delete_user`), nạp lại enforcer SAU commit — sổ `GHI_THANG_CASBIN_RULE` dưới.
+SO_CHO_CHAM = 19
 
 
 def _danh_muc():
@@ -557,10 +563,16 @@ def test_app_khong_con_goi_save_policy():
 
 
 # Hàm ghi THẲNG bảng ``casbin_rule`` (không qua enforcer) — PR-B lượt 4 (68360cb5). Sổ khoá cứng: thêm đường ghi thẳng mới
-# là quyết định thấy được.
-GHI_THANG_CASBIN_RULE = ("add_grouping", "delete_grouping_ids")
+# là quyết định thấy được. Gói B lượt 2 (nợ 59): ``delete_subject_rules`` — xoá tài khoản (lẻ / hàng loạt) gỡ dòng ``g`` / ``p``
+# của chủ thể ``user:<id>`` trong giao dịch.
+GHI_THANG_CASBIN_RULE = ("add_grouping", "delete_grouping_ids", "delete_subject_rules")
 NAP_LAI_SAU_COMMIT = "dong_bo_tu_nguon_ben_vung"
-SO_DUONG_GHI_THANG = {("services/user_service.py", "update_user"), ("services/role_service.py", "remove_role_from_users")}
+SO_DUONG_GHI_THANG = {
+    ("services/user_service.py", "update_user"),
+    ("services/role_service.py", "remove_role_from_users"),
+    ("services/user_service.py", "delete_user"),
+    ("services/user_service.py", "perform_bulk_action"),
+}
 
 
 def _goi_ten(nut, ten) -> bool:

@@ -15,6 +15,7 @@ from app import database, models
 from app.core.constants import UserRole
 from app.core.deps import (
     check_permission,
+    get_collaborator_for_read,
     get_collaborator_for_user,
     get_lead_claim_for_review,
     get_own_collaborator,
@@ -74,13 +75,19 @@ async def list_collaborators(
     """List collaborators with filters."""
     repo = CollaboratorRepository(db)
 
+    # Kế toán (Q-B3, owner 26-11): KHÔNG nhánh nào dưới đây ⇒ toàn trường — khớp cổng đọc chi tiết
+    # ``deps.COLLABORATOR_READ_ALL_ROLES`` (gói B lượt 5 — R74; khoá bằng test AZ18).
     # Manager: force own unit filter (chưa gán đơn vị ⇒ 403, không rơi về None = mọi đơn vị)
     if current_user.role == UserRole.MANAGER:
         unit_id = manager_unit_scope_or_deny(current_user)
 
     # Officer: force own managed CTV only, hard-block inactive
+    # Gói B lượt 4 — R70 (owner 30-11): "CTV mình quản lý" = ``managed_by`` là mình VÀ mình còn qua vị từ B2 (phạm vi SQL
+    # ``managed_scope_officer_id``); ô lọc ``managed_by_officer_id`` của client bị bỏ.
+    managed_scope_officer_id = None
     if current_user.role == UserRole.OFFICER:
-        managed_by_officer_id = current_user.id
+        managed_by_officer_id = None
+        managed_scope_officer_id = current_user.id
         _OFFICER_ALLOWED = ("pending", "active", "suspended")
         if not status:
             status = ",".join(_OFFICER_ALLOWED)
@@ -100,6 +107,7 @@ async def list_collaborators(
         search=search,
         sort_by=sort_by,
         order=order,
+        managed_scope_officer_id=managed_scope_officer_id,
     )
     return CollaboratorsPage(total_count=total, collaborators=collaborators)
 
@@ -116,13 +124,15 @@ async def create_collaborator(
     - Officer: propose CTV (always pending, auto-fills unit + managed_by)
     - Other roles: blocked by Casbin (no POST /api/collaborators policy)
 
-    Defense-in-depth: role whitelist as secondary guard against Casbin
-    inheritance leaks (e.g. accountant inherits officer policies).
+    Whitelist vai (Kế toán thừa kế Casbin của Cán bộ nhưng không được tạo): TẦNG CHỦ SỞ HỮU là
+    ``deps.validate_collaborator_create`` (qua ``get_validated_collaborator_create``), xét TRƯỚC mọi tra cứu ``user_id``
+    (gói B mục 12 — chống dò tài khoản). Dòng dưới chỉ là lớp phòng thủ thêm, CÙNG hằng ``COLLABORATOR_CREATOR_ROLES``.
     """
-    allowed_roles = {UserRole.ADMIN, UserRole.MANAGER, UserRole.OFFICER}
-    if current_user.role not in allowed_roles:
+    from app.core.constants import COLLABORATOR_CREATE_DENIED_DETAIL, COLLABORATOR_CREATOR_ROLES
+
+    if current_user.role not in COLLABORATOR_CREATOR_ROLES:
         from app.utils.exceptions import PermissionDeniedError
-        raise PermissionDeniedError(detail="Bạn không có quyền tạo cộng tác viên")
+        raise PermissionDeniedError(detail=COLLABORATOR_CREATE_DENIED_DETAIL)
 
     collab, callback = await collaborator_service.create_collaborator(
         db, data, current_user
@@ -242,9 +252,12 @@ async def review_claim(
 
 @admin_router.get("/{collaborator_id}", response_model=CollaboratorResponse)
 async def get_collaborator(
-    collaborator: models.Collaborator = Depends(get_collaborator_for_user),
+    collaborator: models.Collaborator = Depends(get_collaborator_for_read),
 ):
-    """Get collaborator detail with IDOR protection."""
+    """Get collaborator detail with IDOR protection.
+
+    Gói B lượt 5 — R74 (owner 30-11, Q-B3): cổng ĐỌC ``deps.get_collaborator_for_read`` — Kế toán xem mọi CTV (khớp danh sách),
+    vai khác như ``get_collaborator_for_user``. Các route ghi bên dưới GIỮ ``get_collaborator_for_user``."""
     return collaborator
 
 

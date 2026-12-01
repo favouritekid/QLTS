@@ -1701,7 +1701,7 @@ class LeadRepository(BaseRepository[models.Lead]):
         referrer_id: int,
         from_officer_id: int,
         to_officer_id: int,
-        to_unit_id: int,
+        only_unit_id: int,
         only_statuses: set[str],
     ) -> int:
         """
@@ -1710,14 +1710,19 @@ class LeadRepository(BaseRepository[models.Lead]):
         Only reassigns leads that:
         - Have the given referrer_id
         - Are assigned to from_officer_id
+        - Belong to ``only_unit_id`` (the CTV's unit)
         - Have status in only_statuses (e.g. {"new"})
         - Are not soft-deleted
+
+        Gói B lượt 2 — B2 (owner 26-11 Q-B2): đổi người quản lý KHÔNG kéo lead sang đơn vị khác ⇒ chỉ lead thuộc đơn vị của
+        CTV, và ``unit_id`` của lead KHÔNG đổi (bản cũ gán ``unit_id`` = đơn vị người mới ⇒ lead dữ liệu cũ ở đơn vị khác bị kéo
+        sang). Lead của CTV nằm ở đơn vị khác giữ nguyên người phụ trách.
 
         Args:
             referrer_id: CTV who referred these leads
             from_officer_id: Current officer
             to_officer_id: New officer
-            to_unit_id: New officer's unit
+            only_unit_id: Only reassign leads of this unit (the CTV's unit); unit_id is never changed
             only_statuses: Only reassign leads with these statuses
 
         Returns:
@@ -1730,12 +1735,12 @@ class LeadRepository(BaseRepository[models.Lead]):
             .where(
                 models.Lead.referrer_id == referrer_id,
                 models.Lead.assigned_officer_id == from_officer_id,
+                models.Lead.unit_id == only_unit_id,
                 models.Lead.status.in_(only_statuses),
                 models.Lead.deleted_at.is_(None),
             )
             .values(
                 assigned_officer_id=to_officer_id,
-                unit_id=to_unit_id,
             )
         )
         result = await self.db.execute(stmt)

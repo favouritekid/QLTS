@@ -113,10 +113,21 @@ class ActivityRepository(BaseRepository[models.UserActivityLog]):
             filters.append(models.UserActivityLog.created_at <= end_date)
         return filters
     
-    async def get_user_counts_by_status(self) -> Dict[str, int]:
+    @staticmethod
+    def _user_scope(query, scope_unit_ids: Optional[List[int]]):
+        """Gói B lượt 2 — R61: lọc số đếm tài khoản theo phạm vi người gọi bằng CÙNG biểu thức với danh sách
+        (``user_repository.user_unit_scope_clause`` — ``None`` toàn trường, ``[]`` không khớp ai)."""
+        from app.repositories.user_repository import user_unit_scope_clause
+
+        clause = user_unit_scope_clause(scope_unit_ids)
+        return query if clause is None else query.where(clause)
+
+    async def get_user_counts_by_status(self, *, scope_unit_ids: Optional[List[int]] = None) -> Dict[str, int]:
         """
         Get user counts grouped by status.
-        
+
+        ``scope_unit_ids``: phạm vi người gọi (``deps.resolve_user_directory_scope``); ``None`` = toàn trường.
+
         Returns:
             Dict mapping status -> count
         """
@@ -127,19 +138,21 @@ class ActivityRepository(BaseRepository[models.UserActivityLog]):
             )
             .group_by(models.User.status)
         )
-        result = await self.db.execute(query)
+        result = await self.db.execute(self._user_scope(query, scope_unit_ids))
         return {row.status: row.count for row in result}
-    
-    async def get_total_user_count(self) -> int:
-        """Get total user count."""
+
+    async def get_total_user_count(self, *, scope_unit_ids: Optional[List[int]] = None) -> int:
+        """Get total user count (``scope_unit_ids`` như :meth:`get_user_counts_by_status`)."""
         query = select(func.count()).select_from(models.User)
-        result = await self.db.execute(query)
+        result = await self.db.execute(self._user_scope(query, scope_unit_ids))
         return result.scalar() or 0
-    
-    async def get_user_counts_by_role(self) -> Dict[str, int]:
+
+    async def get_user_counts_by_role(self, *, scope_unit_ids: Optional[List[int]] = None) -> Dict[str, int]:
         """
         Get user counts grouped by role.
-        
+
+        ``scope_unit_ids``: như :meth:`get_user_counts_by_status`.
+
         Returns:
             Dict mapping role -> count
         """
@@ -150,5 +163,5 @@ class ActivityRepository(BaseRepository[models.UserActivityLog]):
             )
             .group_by(models.User.role)
         )
-        result = await self.db.execute(query)
+        result = await self.db.execute(self._user_scope(query, scope_unit_ids))
         return {row.role: row.count for row in result}

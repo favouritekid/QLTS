@@ -7,6 +7,11 @@ Two types:
 - Independent (managed_by_officer_id=NULL): Leads go through auto-assignment
 - Attached to Officer (managed_by_officer_id=X): Leads assigned directly to officer
 
+Lead MỚI do CTV gửi (``collaborator_service.submit_lead_claim``) luôn nằm ở đơn vị CTV. Gói B lượt 4–5 (R69 / R72, owner
+30-11): gán thẳng cho người quản lý CHỈ khi người ấy còn qua vị từ B2 (``collaborator_manager_rejection``); CTV độc lập hoặc
+người quản lý không còn hợp lệ ⇒ lead chưa gán, đi qua tác vụ chia tự động (``process_automatic_lead_assignment_task``) sau
+commit — đúng như hai dòng trên.
+
 LeadClaim = Workflow record for CTV submitting/claiming a lead.
 """
 import enum

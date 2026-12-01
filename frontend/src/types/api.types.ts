@@ -146,6 +146,9 @@ export interface AdminUserCreate {
   full_name?: string | null;
   role?: string; // Dynamic roles from Casbin
   status?: "active" | "pending" | "banned";
+  // Gói B lượt 2 — R60: đơn vị của tài khoản mới. Máy chủ quyết (Quản lý: bắt buộc trong số đơn vị mình quản lý,
+  // quản lý đúng một đơn vị ⇒ để trống sẽ tự điền); không gửi khi để trống.
+  unit_id?: number;
   avatar?: File;
 }
 

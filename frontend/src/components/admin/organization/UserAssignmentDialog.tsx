@@ -26,7 +26,7 @@ import {
   UserMinus,
   Undo2,
 } from "lucide-react";
-import { useAdminUsersList } from "@/hooks/useAdminUsers";
+import { useAdminUsersList, useAssignableUnits } from "@/hooks/useAdminUsers";
 import { masterDataApi } from "@/lib/api/master-data";
 import { toast } from "sonner";
 import { useQueryClient } from "@tanstack/react-query";
@@ -94,6 +94,15 @@ export function UserAssignmentDialog({
 
   const users = useMemo(() => usersData?.users || [], [usersData?.users]);
 
+  // Gói B lượt 3 — R65 / R67 (owner 30-11): máy chủ chỉ cho người không phải Quản trị chuyển tài khoản vào ĐÚNG đơn vị mình
+  // được phân công (không kèm đơn vị con) và không cho bỏ trống đơn vị. Tập đơn vị do máy chủ trả (`null` = Quản trị, mọi
+  // đơn vị). Chưa biết (đang tải / lỗi) ⇒ khoá cả hai thao tác; máy chủ vẫn là nơi quyết.
+  const { data: assignableUnits } = useAssignableUnits({ enabled: open });
+  const userUnitChoices = assignableUnits?.user_unit_ids;
+  const canAssignHere =
+    assignableUnits !== undefined && (userUnitChoices === null || (userUnitChoices ?? []).includes(unit.id));
+  const canUnassign = assignableUnits !== undefined && userUnitChoices === null;
+
   // Filter users by search and categorize them
   const { currentUsers, availableUsers } = useMemo(() => {
     const current: User[] = [];
@@ -125,6 +134,7 @@ export function UserAssignmentDialog({
 
   // Toggle selection for available users (to add)
   const handleToggleAvailable = (userId: number) => {
+    if (!canAssignHere) return;
     setSelectedUserIds((prev) => {
       const newSet = new Set(prev);
       if (newSet.has(userId)) {
@@ -138,6 +148,7 @@ export function UserAssignmentDialog({
 
   // Toggle removal for current users
   const handleToggleRemove = (userId: number) => {
+    if (!canUnassign) return;
     setRemovedUserIds((prev) => {
       const newSet = new Set(prev);
       if (newSet.has(userId)) {
@@ -244,6 +255,7 @@ export function UserAssignmentDialog({
           size="sm"
           className={`h-7 text-xs shrink-0 ${!isMarkedForRemoval ? "text-destructive hover:text-destructive hover:bg-destructive/10" : ""}`}
           onClick={() => handleToggleRemove(user.id)}
+          disabled={!canUnassign}
         >
           {isMarkedForRemoval ? (
             <><Undo2 className="h-3 w-3 mr-1" /> Hoàn tác</>
@@ -269,6 +281,7 @@ export function UserAssignmentDialog({
           checked={isSelected}
           onCheckedChange={() => handleToggleAvailable(user.id)}
           onClick={(e) => e.stopPropagation()}
+          disabled={!canAssignHere}
         />
         <Avatar className="h-8 w-8">
           <AvatarImage src={getAvatarUrl(user.avatar_url) || undefined} />
@@ -311,6 +324,18 @@ export function UserAssignmentDialog({
             className="pl-9"
           />
         </div>
+
+        {/* R65 / R67: thao tác máy chủ sẽ từ chối thì nói trước, không để người dùng gặp lỗi sau khi bấm Lưu. */}
+        {assignableUnits !== undefined && (!canAssignHere || !canUnassign) && (
+          <Alert>
+            <AlertCircle className="h-4 w-4" />
+            <AlertDescription>
+              {!canAssignHere
+                ? "Bạn chỉ chuyển được tài khoản vào đơn vị mình được phân công quản lý; đơn vị này do Quản trị sắp xếp."
+                : "Chỉ Quản trị được gỡ tài khoản khỏi đơn vị (bỏ trống đơn vị)."}
+            </AlertDescription>
+          </Alert>
+        )}
 
         {/* User List */}
         <ScrollArea className="flex-1 -mx-6 px-6">

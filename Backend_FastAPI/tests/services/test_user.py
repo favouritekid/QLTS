@@ -841,9 +841,10 @@ class TestGetUsers:
         # Act
         total_count, users = await user_service.get_users(
             db, 
-            params={}, 
-            skip=0, 
-            limit=10
+            params={},
+            skip=0,
+            limit=10,
+            scope_unit_ids=None,  # gói B: phạm vi bắt buộc — None = toàn trường (Quản trị)
         )
         
         # Assert
@@ -860,9 +861,10 @@ class TestGetUsers:
         # Act
         total_count, users = await user_service.get_users(
             db, 
-            params={"role": "admin"}, 
-            skip=0, 
-            limit=10
+            params={"role": "admin"},
+            skip=0,
+            limit=10,
+            scope_unit_ids=None,  # gói B: phạm vi bắt buộc — None = toàn trường (Quản trị)
         )
         
         # Assert
