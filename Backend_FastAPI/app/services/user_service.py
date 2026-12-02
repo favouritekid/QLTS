@@ -1,6 +1,7 @@
 # app/services/user_service.py
 import contextlib
-import hashlib
+import re
+import secrets
 from app.core.log_redaction import (  # V6 vòng 5: lỗi CSDL ra ngoài log ⇒ tóm tắt; R46: loại lỗi, không chữ
     chu_loi_an_toan,
     la_loi_csdl,
@@ -39,12 +40,16 @@ from ..core.constants import UserRole
 
 # ✅ 1. SỬA LỖI: Thêm import `safe_redis_pipeline` (sửa NameError)
 from ..database import (
-    redis_client,
-    safe_redis_delete,
+    RedisUnavailableError,
+    redis_compare_and_set_or_raise,
+    redis_delete_or_raise,
+    redis_get_or_raise,
+    redis_set_or_raise,
     safe_redis_pipeline,
     safe_redis_set,
     safe_redis_get
 )
+from .auth_service import PASSWORD_RESET_TOKEN_TTL_SECONDS
 from ..security import (
     create_password_reset_token,
     get_password_hash,
@@ -1284,6 +1289,65 @@ async def delete_user(
         raise e
 
 
+# =============================================================================
+# LINK ĐẶT LẠI MẬT KHẨU — THẾ HỆ ``reset_gen:{uid}`` (gói D, lượt D1: R82, R85, R90, R92, R93, R96, R97, R89/R94)
+# =============================================================================
+# - Cấp (``handle_forgot_password``): ``reset_gen:{uid}`` = chuỗi ngẫu nhiên 22 ký tự, hạn = đời token.
+# - Kiểm (``reset_password``): chỉ link mang ĐÚNG chuỗi ấy được nhận (đọc NGHIÊM: Redis không trả lời ≠ "không có").
+# - Tiêu (``reset_password``) / huỷ (``cancel_password_reset_links``): GHI ĐÈ bằng DẤU SỐ ``RESET_GEN_TOMBSTONE``,
+#   hạn MỚI ``RESET_GEN_TOMBSTONE_TTL_SECONDS``. KHÔNG xoá, KHÔNG dấu chữ (R92): mã cũ a57c6c70 (đích lùi) gặp dấu số
+#   thì từ chối mọi link cấp trước đó (``token_gen < 10**12`` hoặc so chuỗi với số ⇒ lỗi kiểu ⇒ từ chối) mà vẫn
+#   ``INCR`` được ⇒ người dùng xin link mới ngay. Lý do + bảng đầy đủ: kế hoạch gói D bản 3.1 §4 D1.1.
+
+#: Dấu "link đã dùng / đã huỷ" (R92): 10^12, 13 chữ số ⇒ không bao giờ khớp dạng thế hệ 22 ký tự của mã mới.
+RESET_GEN_TOMBSTONE = "1000000000000"
+#: Dấu phải sống lâu hơn MỌI token cấp trước lúc tiêu / huỷ (token sống ``PASSWORD_RESET_TOKEN_TTL_SECONDS`` từ lúc
+#: cấp, dấu đặt sau lúc cấp với hạn MỚI) ⇒ +60 s (≈ 31 phút, R92).
+RESET_GEN_TOMBSTONE_TTL_SECONDS = PASSWORD_RESET_TOKEN_TTL_SECONDS + 60
+#: R82 (owner duyệt nguyên văn): link cũ / đã dùng / bị thay / bị huỷ / hỏng / hết hạn (R96) / tài khoản không còn
+#: (R96) / tài khoản không hoạt động (R97).
+PASSWORD_RESET_LINK_INVALID_DETAIL = "Liên kết đặt lại mật khẩu không còn hiệu lực. Vui lòng yêu cầu liên kết mới."
+#: Dạng thế hệ do ``secrets.token_urlsafe(16)`` sinh (22 ký tự base64url). Link cấp trước D1 mang ``gen`` SỐ ⇒ sai dạng.
+_RESET_GEN_FORMAT = re.compile(r"[A-Za-z0-9_-]{22}")
+_RESET_GEN_KEY_LABEL = "auth.reset_gen"
+
+
+def _reset_gen_key(user_id: int) -> str:
+    return f"reset_gen:{user_id}"
+
+
+def is_account_active(user: models.User) -> bool:
+    """Vị từ trạng thái tài khoản — MỘT nguồn cho cổng cấp token khi đăng nhập (``routers/auth._deny_if_not_active``)
+    và cho trang đặt lại mật khẩu (R97). Danh sách TRẮNG ``"active"``: mọi giá trị khác (inactive / pending / banned /
+    suspended / locked…) là không hoạt động.
+
+    KHÔNG liên quan khoá TẠM do sai mật khẩu nhiều lần (``account_lockout:{username}`` trong Redis): khoá ấy không đổi
+    ``user.status``, và đặt lại mật khẩu là đường người dùng tự gỡ nó.
+    """
+    return user.status == "active"
+
+
+async def cancel_password_reset_links(user_id: int) -> None:
+    """R89 / R92 / R94: mật khẩu đổi bằng đường khác (tự đổi, Quản trị đặt) ⇒ mọi link đặt lại còn hạn HẾT hiệu lực.
+
+    GHI ĐÈ ``reset_gen:{uid}`` bằng ``RESET_GEN_TOMBSTONE`` VÔ ĐIỀU KIỆN (kể cả khi khoá đang vắng — phủ cả link dạng số
+    cấp trước D1 khi khoá bị đẩy ra, và giữ tính lùi an toàn), hạn MỚI. Phải gọi TRƯỚC khi đổi hash (service ``flush``,
+    router commit). Redis không xác nhận ⇒ ``SessionRevocationUnavailable`` (503, câu R94) — người gọi KHÔNG đổi gì.
+    """
+    try:
+        await redis_set_or_raise(
+            _reset_gen_key(user_id), RESET_GEN_TOMBSTONE, RESET_GEN_TOMBSTONE_TTL_SECONDS, _RESET_GEN_KEY_LABEL
+        )
+    except RedisUnavailableError:
+        raise SessionRevocationUnavailable(
+            context={
+                "user_ids": [user_id],
+                "reason": "password_reset_link_cancel",
+                "error_type": "RedisUnavailableError",
+            }
+        ) from None
+
+
 async def handle_forgot_password(db: AsyncSession, email_in: str):
     from ..celery_utils import send_password_reset_email_task
 
@@ -1334,26 +1398,24 @@ async def handle_forgot_password(db: AsyncSession, email_in: str):
         "User found for forgot password request. Sending reset email.", user_id=user.id
     )
 
-    # SECURITY: Invalidate any outstanding reset tokens for this user
-    # by bumping a per-user generation counter. Only the token issued with
-    # the latest generation will be accepted by reset_password().
-    gen_key = f"reset_gen:{user.id}"
+    # SECURITY (gói D, D1.2 — R85): thế hệ link = CHUỖI NGẪU NHIÊN 22 ký tự (128 bit), GHI ĐÈ ``reset_gen:{uid}``.
+    # Chỉ link mang ĐÚNG chuỗi Redis đang giữ được nhận ⇒ link mới nhất thay mọi link trước, và khoá bị đẩy ra rồi cấp
+    # lại KHÔNG làm link cũ khớp lại (bộ đếm INCR cũ dùng lại số). SET ghi đè cả dấu tiêu / huỷ: link xin SAU khi tiêu
+    # / huỷ là link hợp lệ.
+    gen = secrets.token_urlsafe(16)
     try:
-        async with safe_redis_pipeline() as pipe:
-            pipe.incr(gen_key)
-            pipe.expire(gen_key, 1800)  # 30min — matches token expiry
-            results = await pipe.execute()
-        current_gen = int(results[0])
+        await redis_set_or_raise(
+            _reset_gen_key(user.id), gen, PASSWORD_RESET_TOKEN_TTL_SECONDS, _RESET_GEN_KEY_LABEL
+        )
     except Exception as e:
-        # SECURITY: Fail-closed. If we can't guarantee latest-token-only
-        # semantics, don't send the email. User sees generic 202 (no leak).
+        # SECURITY: Fail-closed. Không ghi được thế hệ ⇒ không gửi thư. Người dùng vẫn thấy 202 (không lộ tài khoản).
         log.error(
-            "Failed to bump reset generation counter — email NOT sent (fail-closed)",
-            user_id=user.id, error=str(e),
+            "Failed to store reset generation — email NOT sent (fail-closed)",
+            user_id=user.id, error=loai_loi_an_toan(e),
         )
         return
 
-    token = create_password_reset_token(email=user.email, generation=current_gen)
+    token = create_password_reset_token(email=user.email, generation=gen)
     reset_url = f"{settings.FRONTEND_URL}/reset-password?token={token}"
 
     send_password_reset_email_task.delay(
@@ -1361,9 +1423,14 @@ async def handle_forgot_password(db: AsyncSession, email_in: str):
     )
 
 
-#: R2 (bảng câu chữ owner duyệt 26-11): Redis không nhận được lượt "giành" mã đặt lại (SET NX) ⇒ TỪ CHỐI (fail-closed), giữ
-#: lớp ``InvalidToken`` / mã trạng thái như trước; chỉ thay câu tiếng Anh "Unable to process reset. Please try again.".
+#: R2 (bảng câu chữ owner duyệt 26-11) — từ gói D (R93): Redis KHÔNG trả lời ở bước kiểm (bước 4) hoặc bước tiêu
+#: (bước 7) của link đặt lại ⇒ TỪ CHỐI (fail-closed), giữ lớp ``InvalidToken`` / mã trạng thái như trước. Không còn
+#: nhánh SET NX (R90 bỏ ``reset_token_used``).
 PASSWORD_RESET_UNAVAILABLE_DETAIL = "Chưa xử lý được yêu cầu đặt lại mật khẩu. Vui lòng thử lại sau."
+
+
+def _link_dat_lai_het_hieu_luc() -> InvalidToken:
+    return InvalidToken(detail=PASSWORD_RESET_LINK_INVALID_DETAIL)
 
 
 async def reset_password(
@@ -1372,6 +1439,22 @@ async def reset_password(
     """
     Reset password from token.
 
+    Thứ tự kiểm (gói D, D1.2 — bảng nhánh ở kế hoạch bản 3.1 §4 D1.2; KHÔNG ghi Redis trước bước 7):
+      1. chữ ký / hạn / scope sai ⇒ R82 (R96)
+      2. ``gen`` không phải chuỗi 22 ký tự (thiếu, số của link trước D1, dạng khác) ⇒ R82
+      3. không thấy tài khoản theo email trong token ⇒ R82 (R96)
+      3b. tài khoản KHÔNG hoạt động (``is_account_active``, cùng vị từ cổng đăng nhập) ⇒ R82 (R97), KHÔNG tiêu link
+      4. đọc NGHIÊM ``reset_gen:{uid}``: Redis không trả lời ⇒ R93; vắng / khác ``gen`` ⇒ R82
+      5. mật khẩu ĐÃ LỘ ⇒ 400 (TRƯỚC "trùng": người cầm link không dò được mật khẩu hiện tại)
+      6. TRÙNG mật khẩu hiện tại ⇒ 400 (5 và 6 không tiêu link)
+      7. TIÊU — so-và-ghi-đè nguyên tử ``gen`` → ``RESET_GEN_TOMBSTONE``: 0 ⇒ R82; Redis không trả lời ⇒ R93
+      8. đổi hash, ``flush`` (router thu hồi phiên rồi commit)
+
+    Bước 3b đọc ``user.status`` KHÔNG dưới khoá hàng: khoá hàng ``FOR UPDATE`` ở đây phải giữ qua lời gọi mạng HIBP
+    (≤ 3 s) và các lệnh Redis (chặn Quản trị sửa / đăng nhập của đúng người ấy trong lúc đó), và nó tuần tự hoá hai
+    lượt đặt lại cùng tài khoản ⇒ che mất bước 7 (so-và-ghi-đè) — hàng rào duy nhất được thiết kế cho "tiêu một lần".
+    Cửa sổ còn lại: Quản trị khoá tài khoản ĐÚNG lúc một lượt đặt lại đang chạy giữa bước 3b và commit (ghi nợ).
+
     IMPORTANT: This function does NOT commit the transaction.
     Router must call db.commit() and then execute the returned callback.
 
@@ -1379,67 +1462,49 @@ async def reset_password(
         Tuple of (user, post_commit_callback)
     """
     try:
-        # SECURITY: Atomic single-use claim via SET NX.
-        # Only one request can claim a given token — all concurrent
-        # duplicates get NX=False and are rejected immediately.
-        token_hash = hashlib.sha256(token.encode()).hexdigest()[:32]
-        used_key = f"reset_token_used:{token_hash}"
-        try:
-            claimed = await redis_client.set(used_key, "1", nx=True, ex=1800)
-        except Exception as redis_err:
-            log.error("Redis SET NX failed for reset token claim — fail-closed",
-                      error=str(redis_err))
-            raise InvalidToken(detail=PASSWORD_RESET_UNAVAILABLE_DETAIL)
-        if not claimed:
-            log.warning("Reset token reuse attempt blocked (SET NX)", token_fp=token_fingerprint(token))
-            raise InvalidToken(detail="This reset link has already been used")
-
+        # 1. Chữ ký / hạn / scope — CHƯA ghi gì (B-D1d).
         token_data = verify_password_reset_token(token)
         if not token_data:
             log.warning(
                 "Invalid reset token attempt", token_fp=token_fingerprint(token)
             )
-            raise InvalidToken()
+            raise _link_dat_lai_het_hieu_luc()
 
-        email = token_data["email"]
-        token_gen = token_data.get("gen", 1)
+        # 2. Dạng thế hệ.
+        gen = token_data.get("gen")
+        if not isinstance(gen, str) or not _RESET_GEN_FORMAT.fullmatch(gen):
+            log.warning("Reset token with malformed generation rejected", token_fp=token_fingerprint(token))
+            raise _link_dat_lai_het_hieu_luc()
 
-        user = await get_user_by_email(db, email=email)
+        # 3. Tài khoản.
+        user = await get_user_by_email(db, email=token_data["email"])
         if not user:
             # R46 (3): không ghi email trong token — dấu vân tay của token đủ để đối chiếu.
             log.warning(
                 "Reset token for non-existent user", token_fp=token_fingerprint(token)
             )
-            raise ResourceNotFoundError(
-                detail="User associated with this token not found."
+            raise _link_dat_lai_het_hieu_luc()
+
+        # 3b. Trạng thái tài khoản (R97) — TRƯỚC mọi bước chạm Redis: từ chối không tiêu link.
+        if not is_account_active(user):
+            log.warning(
+                "Reset token for non-active account rejected",
+                user_id=user.id,
+                security_event="PASSWORD_RESET_BLOCKED_INACTIVE",
             )
+            raise _link_dat_lai_het_hieu_luc()
 
-        # SECURITY: Verify token generation — only the latest reset link is valid
-        gen_key = f"reset_gen:{user.id}"
+        # 4. Đọc NGHIÊM thế hệ, KHÔNG tiêu.
+        gen_key = _reset_gen_key(user.id)
         try:
-            current_gen_str = await safe_redis_get(gen_key)
-            current_gen = int(current_gen_str) if current_gen_str else None
-            if current_gen is not None and token_gen < current_gen:
-                log.warning(
-                    "Stale reset token rejected (superseded by newer request)",
-                    user_id=user.id,
-                    token_gen=token_gen,
-                    current_gen=current_gen,
-                )
-                raise InvalidToken(detail="This reset link has been superseded by a newer request")
-        except InvalidToken:
-            raise
-        except Exception as e:
-            # Redis down — fail-closed: reject token if we can't verify generation
-            log.error("Failed to verify reset token generation", user_id=user.id, error=str(e))
-            raise InvalidToken(detail="Unable to verify reset link. Please request a new one.")
+            current_gen = await redis_get_or_raise(gen_key, _RESET_GEN_KEY_LABEL)
+        except RedisUnavailableError:
+            raise InvalidToken(detail=PASSWORD_RESET_UNAVAILABLE_DETAIL) from None
+        if current_gen != gen:
+            log.warning("Reset token generation does not match the live one", user_id=user.id)
+            raise _link_dat_lai_het_hieu_luc()
 
-        # ✅ SECURITY: Prevent resetting to the same password
-        # Even in forgot-password flow, same password is a security risk
-        if verify_password(new_password, user.password_hash):
-            raise BadRequest(detail="New password must be different from your current password")
-
-        # ✅ OWASP ASVS §2.1.7: Check password against known breaches
+        # 5. ✅ OWASP ASVS §2.1.7 — "đã lộ" TRƯỚC "trùng" (B-D1j).
         is_breached, breach_count = await check_password_breached(new_password)
         if is_breached:
             raise BadRequest(
@@ -1447,6 +1512,22 @@ async def reset_password(
                 "Please choose a different password."
             )
 
+        # 6. ✅ SECURITY: Prevent resetting to the same password
+        if verify_password(new_password, user.password_hash):
+            raise BadRequest(detail="New password must be different from your current password")
+
+        # 7. TIÊU — so-và-ghi-đè nguyên tử (B-D1c): hai yêu cầu đồng thời cùng link ⇒ đúng một đi tiếp.
+        try:
+            consumed = await redis_compare_and_set_or_raise(
+                gen_key, gen, RESET_GEN_TOMBSTONE, RESET_GEN_TOMBSTONE_TTL_SECONDS, _RESET_GEN_KEY_LABEL
+            )
+        except RedisUnavailableError:
+            raise InvalidToken(detail=PASSWORD_RESET_UNAVAILABLE_DETAIL) from None
+        if not consumed:
+            log.warning("Reset token consumed or superseded concurrently", user_id=user.id)
+            raise _link_dat_lai_het_hieu_luc()
+
+        # 8.
         user.password_hash = get_password_hash(new_password)
 
         # ✅ SECURITY FIX: Clear password_reset_required flag
@@ -1458,8 +1539,7 @@ async def reset_password(
 
         db.add(user)
 
-        # Token already claimed atomically via SET NX at the top of this function.
-        # No additional Redis write needed here.
+        # Link đã bị tiêu ở bước 7 (TRƯỚC commit). Không còn lệnh Redis nào ở đây.
 
         # ✅ TRANSACTION FIX: Flush instead of commit
         await db.flush()

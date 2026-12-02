@@ -136,8 +136,11 @@ def _deny_if_not_active(user, *, ip_address):
     Do NOT record a failed lockout attempt here: this is a legitimate deny,
     not a brute-force attempt. Status is whitelisted on ``"active"`` so every
     other value (inactive/pending/banned/suspended/locked) is rejected.
+
+    The predicate itself lives in ``user_service.is_account_active`` — ONE
+    source shared with the password-reset page (R97, gói D D1).
     """
-    if user.status != "active":
+    if not user_service.is_account_active(user):
         log.warning(
             "Token issuance blocked: account not active",
             user_id=user.id,
