@@ -258,16 +258,13 @@ class TestDispatcherPerChannelIntegration:
                 "app.services.notification_dispatcher.safe_redis_exists",
                 AsyncMock(return_value=False),
             ),
+            # Gói D D2 (R109): hạn mức theo người là MỘT script (``_notification_rate_limited``) — vá chính hàm ấy.
             patch(
-                "app.services.notification_dispatcher.safe_redis_incr",
-                AsyncMock(return_value=1),
+                "app.services.notification_dispatcher._notification_rate_limited",
+                AsyncMock(return_value=False),
             ),
             patch(
                 "app.services.notification_dispatcher.safe_redis_set",
-                AsyncMock(return_value=True),
-            ),
-            patch(
-                "app.services.notification_dispatcher.safe_redis_expire",
                 AsyncMock(return_value=True),
             ),
         ):

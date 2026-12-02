@@ -558,8 +558,7 @@ class TestDispatcherInvariants:
              patch("app.services.notification_dispatcher.render_link", return_value="/test"), \
              patch("app.services.notification_dispatcher.notification_preference_service") as mock_pref, \
              patch("app.services.notification_dispatcher.safe_redis_set", new=AsyncMock(return_value=True)), \
-             patch("app.services.notification_dispatcher.safe_redis_incr", new=AsyncMock(return_value=1)), \
-             patch("app.services.notification_dispatcher.safe_redis_expire", new=AsyncMock()), \
+             patch("app.services.notification_dispatcher._notification_rate_limited", new=AsyncMock(return_value=False)), \
              patch("app.services.notification_dispatcher._bulk_create_notifications",
                    # Trả `{user_id: notification_id}` — quan hệ chủ quyền
                    # nay đến từ `RETURNING user_id, id`, không từ vị trí.

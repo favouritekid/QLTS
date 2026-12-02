@@ -599,6 +599,20 @@ def _d5_lenh_loi(lenh: str, tien_to: str, tao_loi, calls: list):
     return patch.object(db_module.redis_client, lenh, _lenh)
 
 
+def _d2_eval_loi(tien_to: str, tao_loi, calls: list):
+    """``_d5_lenh_loi`` cho ``eval`` (gói D D2): khoá ĐẦU của script ở ``args[2]`` (``args[0]`` là MÃ script, ``args[1]``
+    là số khoá) ⇒ khoá bắt đầu bằng ``tien_to`` ⇒ ném ``tao_loi()``; script khác chạy thật."""
+    goc = db_module.redis_client.eval
+
+    async def _eval(*args, **kwargs):
+        if len(args) > 2 and isinstance(args[2], str) and args[2].startswith(tien_to):
+            calls.append(args[2])
+            raise tao_loi()
+        return await goc(*args, **kwargs)
+
+    return patch.object(db_module.redis_client, "eval", _eval)
+
+
 def _d5_su_kien_log(caplog, ten_su_kien: str) -> list:
     """Các bản ghi structlog (JSON) mang ``event == ten_su_kien``, đã giải JSON."""
     ra = []
@@ -931,14 +945,17 @@ async def test_d5_20b_webhook_breaker_mo_o_han_muc_chat_van_200(
 
 @pytest.mark.asyncio
 async def test_d5_20c_webhook_oom_o_han_muc_chat_van_200(client, clear_redis_keys, redis_breaker_closed, monkeypatch):
-    """D5-20c (B-D5e) — Redis TỪ CHỐI (OOM) lệnh ``INCR`` hạn mức theo chat ⇒ lùi bộ đếm trong tiến trình ⇒ 200, không
-    503 (bắt "mất Redis" mà quên "từ chối vận hành" ⇒ đỏ)."""
+    """D5-20c (B-D5e) — Redis TỪ CHỐI (OOM) lệnh đếm hạn mức theo chat ⇒ lùi bộ đếm trong tiến trình ⇒ 200, không
+    503 (bắt "mất Redis" mà quên "từ chối vận hành" ⇒ đỏ).
+
+    Gói D D2 (sửa có chủ đích, R109): đếm hạn mức nay là MỘT script (``eval``: INCR + hạn cửa sổ cố định) — lỗi tiêm vào
+    script (khoá ở ``args[2]``); tiêm vào ``incr`` như trước thì không bao giờ bắn (``calls`` rỗng)."""
     monkeypatch.setattr(settings, "ZALO_BOT_WEBHOOK_SECRET", _D5_BI_MAT_WEBHOOK)
     calls = []
-    with _d5_lenh_loi("incr", "zalo_bot:webhook_rl:", lambda: _d5_doc_loi_redis(_D5_OOM), calls):
+    with _d2_eval_loi("zalo_bot:webhook_rl:", lambda: _d5_doc_loi_redis(_D5_OOM), calls):
         res = await _d5_goi_webhook(client, "/trangthai", f"d5chat{uuid.uuid4().hex[:12]}")
 
-    assert calls, "tiền đề: INCR hạn mức chat phải tới Redis"
+    assert calls, "tiền đề: script đếm hạn mức chat phải tới Redis"
     assert (res.status_code, res.json().get("mode")) == (200, "status"), res.text
 
 

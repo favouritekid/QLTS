@@ -1285,8 +1285,12 @@ PHAN_VUNG_CAN_TIER2 = ["a", "c", "d"]
 #: `tests/integration/test_reset_gen_tombstone_real_redis.py` (tệp MỚI — G14, Redis THẬT,
 #: phải ở lát có service redis). THÊM selector nên digest phải đổi (65 → 66 selector);
 #: giá trị cũ là `bb0cbdf890169fc216d757d8ec5e366a0fa1353658f6a4f02d72373c5a9be2b7`.
+#: Cập nhật 02-12-2026 (gói D lượt D2): Tier 2a nhận
+#: `tests/integration/test_failure_counter_real_redis.py` (tệp MỚI — D2-1 / D2-5 đua trên Redis
+#: THẬT, phải ở lát có service redis). THÊM selector nên digest phải đổi (66 → 67 selector);
+#: giá trị cũ là `7edd91275be695580c588e78e0e3f3c31ae29b07c546194eaad43e40fb296753`.
 SHA_HOP_SELECTOR_TIER2 = (
-    "7edd91275be695580c588e78e0e3f3c31ae29b07c546194eaad43e40fb296753"
+    "66552638da89b1fcbdb4ec7149155a23b66149f45505b9709296bda3cefbebc2"
 )
 
 # --- Phân hoạch Tier 4 (SPLIT 18-09-2026) -------------------------------------
