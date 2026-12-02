@@ -32,8 +32,7 @@ from app.database import (
     RedisUnavailableError,
     get_db,
     is_redis_operational_refusal,
-    safe_redis_expire,
-    safe_redis_incr,
+    redis_fixed_window_incr_or_raise,
     safe_redis_set,
 )
 from app.utils.inmemory_rate_limit import fallback_incr
@@ -47,6 +46,7 @@ router = APIRouter(prefix="/api/webhooks", tags=["Zalo Bot Webhooks"])
 _WEBHOOK_RL_PREFIX = "zalo_bot:webhook_rl:"
 _WEBHOOK_RL_LIMIT = 10  # commands
 _WEBHOOK_RL_WINDOW = 60  # seconds
+_WEBHOOK_RL_KEY_LABEL = "zalo_bot.webhook_rate_limit"
 
 # Once-per-window flag so we send the "rate limited" reply only on the
 # first hit that crosses the threshold. Without this, every subsequent
@@ -128,34 +128,29 @@ async def _once_per_window(key: str, window_seconds: int) -> bool:
 async def _rate_limit_chat(chat_id: str) -> bool:
     """Return ``True`` if the chat is over its 10/min budget.
 
-    Atomic via INCR + EXPIRE — a GET-then-SET pattern would let two
-    concurrent webhook deliveries both pass when both observe the
+    Atomic via one INCR + EXPIRE script — a GET-then-SET pattern would let
+    two concurrent webhook deliveries both pass when both observe the
     pre-increment count.
 
-    F-2: when Redis is unavailable (``safe_redis_incr`` returns None),
-    fall back to a per-process in-memory counter rather than failing
+    F-2: when Redis is unavailable (the helper raises), fall back to a per-process in-memory counter rather than failing
     OPEN. With N workers an attacker still gets ``N × limit`` per
     window, but that's bounded — fail-open let send_message quota be
     drained whenever Redis flapped.
     """
     key = f"{_WEBHOOK_RL_PREFIX}{chat_id}"
-    # D5 (B-D5e): ``safe_redis_incr`` / ``safe_redis_expire`` chỉ nuốt lỗi kết nối; breaker MỞ (``CircuitBreakerError``)
-    # và Redis từ chối (OOM / MISCONF…) lọt ra ⇒ trước D5 webhook trả 503. Nay ⇒ bộ đếm trong tiến trình.
+    # Gói D D2 (R109): INCR + hạn cửa sổ CỐ ĐỊNH trong MỘT script (``redis_fixed_window_incr_or_raise``) — trước D2
+    # ``EXPIRE`` chỉ chạy khi ``INCR`` trả 1, lệnh riêng: hỏng ở lần đầu ⇒ bộ đếm KHÔNG HẠN ⇒ chat ấy bị chặn vĩnh viễn.
+    # Khoá không hạn có từ trước được chữa ở lần đếm kế tiếp.
+    # D5 (B-D5e) giữ nguyên: mất Redis / breaker MỞ / Redis từ chối (OOM / MISCONF…) / kết quả không diễn giải được
+    # (helper gom hết thành ``RedisUnavailableError``) ⇒ bộ đếm trong tiến trình, webhook vẫn 200. Lỗi khác (lỗi lập
+    # trình, lỗi lệnh) vẫn nổi lên.
     try:
-        new_val = await safe_redis_incr(key)
+        new_val = (
+            await redis_fixed_window_incr_or_raise(key, _WEBHOOK_RL_WINDOW, _WEBHOOK_RL_KEY_LABEL)
+        ).count
     except Exception as exc:
         if not (isinstance(exc, _REDIS_DOWN_EXCEPTIONS) or is_redis_operational_refusal(exc)):
             raise
-        new_val = None
-    if new_val == 1:
-        try:
-            await safe_redis_expire(key, _WEBHOOK_RL_WINDOW)
-        except Exception as exc:
-            if not (isinstance(exc, _REDIS_DOWN_EXCEPTIONS) or is_redis_operational_refusal(exc)):
-                raise
-            # Đếm đã ghi nhưng không đặt được hạn — nợ "chỉ đặt hạn ở lần đầu" (Q-D14 / D2), không đổi ở D5.
-            log.warning("zalo_bot webhook rate-limit expire failed", error_type=type(exc).__name__)
-    if new_val is None:
         new_val = fallback_incr(key, _WEBHOOK_RL_WINDOW)
     return new_val > _WEBHOOK_RL_LIMIT
 
