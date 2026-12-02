@@ -5,8 +5,9 @@ Admin Cache Management Router
 Provides endpoints for viewing and managing Redis cache.
 Only accessible by admins.
 
-KHOÁ BẢO MẬT (gói D, R110 / Q-D18): công cụ này KHÔNG BAO GIỜ đọc, liệt kê hay xoá khoá thuộc
-``database.SECURITY_KEY_PREFIXES`` (phiên, danh sách thu hồi, thế hệ link đặt lại, MFA, mã liên kết Zalo).
+KHOÁ BẢO MẬT (gói D, R110 / Q-D18, R111): công cụ này KHÔNG BAO GIỜ đọc, liệt kê hay xoá khoá thuộc
+``database.SECURITY_KEY_PREFIXES`` (phiên, danh sách thu hồi, thế hệ link đặt lại, MFA, mã liên kết Zalo) hay
+``database.SECURITY_EXACT_KEYS`` (token OA Zalo của trường — khớp đúng khoá).
 Lọc theo KẾT QUẢ — từng khoá Redis trả về / từng khoá được hỏi — bằng ``database.is_security_key``, KHÔNG
 theo mẫu người dùng nhập (mẫu ``*``, ``s?ssion:*``, ``[s]ession:*``… đều khớp khoá bảo mật). Đọc / xoá MỘT
 khoá bảo mật ⇒ 404 y hệt khoá không tồn tại (không lộ tồn tại).
@@ -266,8 +267,8 @@ async def clear_cache_by_patterns(
     - `config:assignment:*` - Clear all assignment config cache
 
     **Safety:** NEVER deletes security keys (session, token blacklist, password-reset
-    generation, MFA, Zalo link codes — ``database.SECURITY_KEY_PREFIXES``), whatever the
-    pattern (including `*` or `session:*`). They are skipped and not listed in the response.
+    generation, MFA, Zalo link codes — ``database.SECURITY_KEY_PREFIXES``; the Zalo OA
+    tokens — ``database.SECURITY_EXACT_KEYS``), whatever the pattern (including `*` or `session:*`). They are skipped and not listed in the response.
     """
     deleted_keys = []
 

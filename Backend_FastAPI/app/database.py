@@ -22,6 +22,11 @@ from sqlalchemy.orm import sessionmaker
 from .config import settings
 from .core.log_redaction import loai_loi_an_toan
 
+# R111: tên hai khoá token Zalo OA lấy từ CHÍNH nơi ghi (``gateways/zalo.py``) — một nguồn. Không vòng import: ``app.gateways``
+# (``__init__``, ``base``, ``vnpay``, ``momo``, ``zalo``) ở mức module chỉ nạp ``app.config`` + thư viện; mọi ``from app.database``
+# của ``zalo.py`` đều nằm TRONG hàm.
+from .gateways.zalo import ZALO_ACCESS_TOKEN_KEY, ZALO_REFRESH_TOKEN_KEY
+
 log = structlog.get_logger(__name__)
 
 # === CẤU HÌNH ENGINE CSDL ===
@@ -110,9 +115,16 @@ SECURITY_KEY_PREFIXES: tuple[str, ...] = (
     "zalo_bot:link:",
 )
 
+# KHOÁ CHÍNH XÁC (R111): bí mật HỆ THỐNG — token OA Zalo của trường (``gateways/zalo.py``; ``refresh_token`` không hạn,
+# xoá nhầm là hỏng gửi tin). Khớp ĐÚNG TỪNG KHOÁ, KHÔNG phải tiền tố: họ ``zalo:`` (nếu sau này có khoá ``zalo:<khác>``) vẫn là
+# cache thường, ``zalo:access_token_x`` / ``zalo:access_token:1`` cũng KHÔNG bị chặn. Cùng MỘT hàm ``is_security_key`` xét cả hai
+# bảng — nơi gọi không phải biết khoá nào khớp kiểu nào. Thêm khoá ⇒ sửa hằng này VÀ bảng độc lập trong tệp test.
+SECURITY_EXACT_KEYS: frozenset[str] = frozenset({ZALO_ACCESS_TOKEN_KEY, ZALO_REFRESH_TOKEN_KEY})
+
 
 def is_security_key(key) -> bool:
-    """``True`` khi ``key`` thuộc một họ khoá bảo mật (``SECURITY_KEY_PREFIXES``) — khớp TIỀN TỐ, không chuỗi con.
+    """``True`` khi ``key`` là khoá bảo mật: thuộc một họ ``SECURITY_KEY_PREFIXES`` (khớp TIỀN TỐ, không chuỗi con)
+    HOẶC trùng ĐÚNG một khoá của ``SECURITY_EXACT_KEYS`` (token Zalo OA).
 
     ``bytes`` được giải mã (thay ký tự hỏng — các tiền tố đều ASCII nên phần đầu vẫn so đúng). Kiểu khác ``str`` /
     ``bytes`` ⇒ ``True`` (fail-closed: không nhận ra thì coi là bảo mật, công cụ quản trị bỏ qua thay vì lộ).
@@ -121,7 +133,7 @@ def is_security_key(key) -> bool:
         key = key.decode("utf-8", errors="replace")
     if not isinstance(key, str):
         return True
-    return key.startswith(SECURITY_KEY_PREFIXES)
+    return key.startswith(SECURITY_KEY_PREFIXES) or key in SECURITY_EXACT_KEYS
 
 
 # ===============================================================

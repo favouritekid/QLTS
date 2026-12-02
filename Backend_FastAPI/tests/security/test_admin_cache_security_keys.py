@@ -2,8 +2,10 @@
 # -*- coding: utf-8 -*-
 """Gói D — R110 / Q-D18: công cụ quản trị bộ nhớ tạm (``/api/admin/cache``) KHÔNG chạm khoá bảo mật.
 
-Bất biến (tầng chủ sở hữu: ``app/routers/admin/cache.py``, nguồn họ khoá: ``app.database.SECURITY_KEY_PREFIXES`` /
-``is_security_key``):
+Bất biến (tầng chủ sở hữu: ``app/routers/admin/cache.py``, nguồn họ khoá: ``app.database.SECURITY_KEY_PREFIXES`` +
+``SECURITY_EXACT_KEYS`` / ``is_security_key``). R111 thêm hai khoá KHỚP CHÍNH XÁC (``zalo:access_token``,
+``zalo:refresh_token`` — token OA Zalo của trường): chúng nằm trong cùng các ca tham số hoá theo họ / khoá dưới đây; họ
+``zalo:`` KHÔNG bị chặn cả họ (khoá ``zalo:<khác>`` và ``zalo:access_token_x`` vẫn là cache thường).
 
 * B1 — đọc MỘT khoá bảo mật đang tồn tại ⇒ phản hồi Y HỆT khoá vắng (404, cùng thân): không lộ giá trị, không lộ tồn tại.
 * B2 — xoá MỘT khoá bảo mật ⇒ phản hồi Y HỆT khoá vắng (404, cùng thân).
@@ -12,10 +14,12 @@ Bất biến (tầng chủ sở hữu: ``app/routers/admin/cache.py``, nguồn h
 * B5 — ``POST /clear`` theo mẫu NÀO cũng không xoá khoá bảo mật (đo bằng client riêng).
 * B6 — ``POST /clear`` không ghi tên khoá bảo mật vào ``deleted_keys`` (không lộ tên qua phản hồi).
 * B7 — ``GET /patterns`` không gợi ý họ khoá bảo mật.
-* U1–U5 — ``is_security_key``: khớp TIỀN TỐ đủ ``:``, không chuỗi con; bảng hằng = bảng kế hoạch (nhóm A §D4 +
-  ``zalo_bot:link:``); ``bytes`` xét như ``str``; kiểu lạ ⇒ coi là bảo mật (fail-closed).
-* Đối chứng (C1–C4) — khoá cache thường (tên CHỨA ``session:`` ở giữa, để bắt biến thể khớp chuỗi con ở tầng HTTP) vẫn
-  liệt kê / đọc / xoá / dọn được như trước.
+* U1–U5 — ``is_security_key``: khớp TIỀN TỐ đủ ``:``, không chuỗi con; token Zalo khớp ĐÚNG khoá; bảng hằng = bảng kế
+  hoạch (nhóm A §D4 + ``zalo_bot:link:`` + hai khoá token); tên khoá token = tên cổng Zalo thật sự ghi; ``bytes`` xét
+  như ``str``; kiểu lạ ⇒ coi là bảo mật (fail-closed).
+* Đối chứng (C1–C4, mỗi ca × ba khoá) — khoá cache thường vẫn liệt kê / đọc / xoá / dọn được như trước: tên CHỨA ``session:``
+  ở giữa (bắt biến thể khớp chuỗi con), ``zalo:<khác>`` (bắt biến thể chặn cả họ ``zalo:``), ``zalo:access_token_<hậu tố>``
+  (bắt biến thể khớp TIỀN TỐ cho token) — cả ba ở tầng HTTP.
 
 Mỗi ca HTTP đi request THẬT qua ASGI (fixture ``client``) bằng tài khoản Admin (``admin_token_headers``); trạng thái
 Redis đo bằng ``test_redis_client`` — client RIÊNG trên cùng FakeServer với ứng dụng. Khoá mẫu mang hậu tố ngẫu nhiên
@@ -27,7 +31,8 @@ import uuid
 import pytest
 import pytest_asyncio
 
-from app.database import SECURITY_KEY_PREFIXES, is_security_key
+from app.database import SECURITY_EXACT_KEYS, SECURITY_KEY_PREFIXES, is_security_key
+from app.gateways.zalo import ZALO_ACCESS_TOKEN_KEY, ZALO_REFRESH_TOKEN_KEY
 
 pytestmark = pytest.mark.security
 
@@ -52,7 +57,16 @@ HO_BAO_MAT_KE_HOACH = (
     "zalo_bot:link:",
 )
 
-#: Mỗi họ một khoá mẫu (dạng như mã ghi thật); Zalo hai dạng — con trỏ theo người và mã đang sống (K4).
+#: Khoá KHỚP CHÍNH XÁC (R111): token OA Zalo của trường. Bảng ĐỘC LẬP của test — viết thẳng chuỗi, KHÔNG lấy từ
+#: ``ZALO_*_KEY`` / ``SECURITY_EXACT_KEYS`` (nếu lấy từ nguồn ứng dụng thì biến thể làm hụt một khoá trong nguồn ấy cũng làm
+#: hụt luôn phép kiểm). Đổi bảng ⇒ sửa CẢ ``SECURITY_EXACT_KEYS`` (qua hằng của cổng Zalo) LẪN bảng này.
+KHOA_CHINH_XAC_KE_HOACH = (
+    "zalo:access_token",
+    "zalo:refresh_token",
+)
+
+#: Mỗi họ một khoá mẫu (dạng như mã ghi thật); Zalo hai dạng — con trỏ theo người và mã đang sống (K4). Hai khoá token Zalo
+#: là khoá CỐ ĐỊNH (không hậu tố; ``format`` bỏ qua ``{u}``) — đúng tên cổng Zalo ghi.
 #: ``{u}`` = hậu tố riêng của ca (không bao giờ trùng định danh thật của fixture khác).
 KHUON_KHOA_BAO_MAT = {
     "session": "session:d18-{u}",
@@ -66,34 +80,49 @@ KHUON_KHOA_BAO_MAT = {
     "refresh_fail": "refresh_fail:d18{u}",
     "zalo_con_tro": "zalo_bot:link:user:d18{u}",
     "zalo_ma": "zalo_bot:link:D18{U}",
+    "zalo_access_token": "zalo:access_token",
+    "zalo_refresh_token": "zalo:refresh_token",
 }
 HO_MAU = sorted(KHUON_KHOA_BAO_MAT)
 
 #: Mẫu liệt kê / dọn — mọi mẫu đều KHỚP khoá bảo mật ở tầng Redis; bộ lọc theo mẫu (thay vì theo kết quả) hụt ít nhất
-#: một trong số này.
-MAU_LIET_KE = ["*", "*:*", "session:*", "s?ssion:*", "[bmrstuz]*", "zalo_bot:*", "*d18*"]
+#: một trong số này. ``zalo:*`` khớp hai khoá token Zalo (R111) mà KHÔNG khớp ``zalo_bot:*``.
+MAU_LIET_KE = ["*", "*:*", "session:*", "s?ssion:*", "[bmrstuz]*", "zalo_bot:*", "zalo:*", "*d18*"]
 CHE_DO_DON = {
     "tat_ca": ["*"],
     "moi_khoa_co_hai_cham": ["*:*"],
     "ho_phien_tuong_minh": ["session:*", "blacklist:*", "user_blacklist:*"],
     "mau_ky_tu_dai_dien": ["s?ssion:*", "[mrtz]*"],
     "ho_mfa_zalo_reset": ["mfa_setup:*", "mfa_*", "totp_used:*", "zalo_bot:*", "reset_gen:*", "refresh_fail:*"],
+    # R111: mẫu = TÊN KHOÁ token đúng nguyên văn, và họ ``zalo:*`` — đường xoá bằng tên đầy đủ.
+    "ten_khoa_token_zalo": ["zalo:access_token", "zalo:refresh_token", "zalo:*"],
 }
 
 
 def _la_khoa_bao_mat(key: str) -> bool:
     """Phán xét ĐỘC LẬP của test (bảng kế hoạch), KHÔNG dùng ``app.database.is_security_key``: ca HTTP mà phán bằng chính
     hàm của ứng dụng thì biến thể làm hụt một họ trong hàm ấy cũng làm hụt luôn phép kiểm ⇒ xanh giả."""
-    return key.startswith(HO_BAO_MAT_KE_HOACH)
+    return key.startswith(HO_BAO_MAT_KE_HOACH) or key in KHOA_CHINH_XAC_KE_HOACH
 
 
 def _khoa(ho: str, u: str) -> str:
     return KHUON_KHOA_BAO_MAT[ho].format(u=u, U=u.upper())
 
 
-def _khoa_cache_thuong(u: str) -> str:
-    # CHỨA "session:" ở GIỮA ⇒ biến thể "khớp chuỗi con" ẩn / khoá nhầm khoá này ⇒ ca đối chứng đỏ.
-    return "d18_doi_chung:session:%s" % u
+#: Khoá cache THƯỜNG dùng làm đối chứng ở tầng HTTP. Mỗi kiểu bắt MỘT biến thể sai của ``is_security_key``:
+#: * ``chua_session_o_giua`` — CHỨA ``session:`` ở GIỮA ⇒ biến thể "khớp chuỗi con" ẩn / khoá nhầm khoá này;
+#: * ``zalo_khac`` — họ ``zalo:`` nhưng KHÔNG phải hai khoá token ⇒ biến thể "chặn cả họ ``zalo:``" khoá nhầm;
+#: * ``zalo_token_hau_to`` — đứng sau tên khoá token một hậu tố ⇒ biến thể "khớp TIỀN TỐ cho token" khoá nhầm.
+KIEU_KHOA_DOI_CHUNG = {
+    "chua_session_o_giua": "d18_doi_chung:session:{u}",
+    "zalo_khac": "zalo:d18khac{u}",
+    "zalo_token_hau_to": "zalo:access_token_d18{u}",
+}
+KIEU_DOI_CHUNG = sorted(KIEU_KHOA_DOI_CHUNG)
+
+
+def _khoa_cache_thuong(kieu: str, u: str) -> str:
+    return KIEU_KHOA_DOI_CHUNG[kieu].format(u=u)
 
 
 @pytest.fixture
@@ -150,6 +179,13 @@ def test_u1_is_security_key_nhan_moi_ho_bao_mat(ho):
         "org:all_units_tree",
         "login_attempts:someone",
         "d18_doi_chung:session:abc",
+        # R111 — hai khoá token Zalo khớp CHÍNH XÁC: hậu tố / tiền tố lạ / họ ``zalo:`` khác KHÔNG phải khoá bảo mật.
+        "zalo:access_token_x",
+        "zalo:refresh_token_x",
+        "zalo:access_token:1",
+        "xzalo:refresh_token",
+        "zalo:access",
+        "zalo:khac",
     ],
 )
 def test_u2_is_security_key_khop_tien_to_khong_khop_chuoi_con(key):
@@ -160,7 +196,26 @@ def test_u3_bang_ho_bao_mat_dung_bang_ke_hoach():
     assert sorted(SECURITY_KEY_PREFIXES) == sorted(HO_BAO_MAT_KE_HOACH)
 
 
-@pytest.mark.parametrize("key,ky_vong", [("session:abc", True), ("zalo_bot:link:ABC123", True), ("org:x", False)])
+def test_u3b_bang_khoa_chinh_xac_dung_bang_ke_hoach():
+    assert sorted(SECURITY_EXACT_KEYS) == sorted(KHOA_CHINH_XAC_KE_HOACH)
+
+
+def test_u3c_khoa_token_bao_mat_la_khoa_cong_zalo_that_su_ghi():
+    # Khoá mà cổng Zalo GHI (nguồn của ``SECURITY_EXACT_KEYS``) = bảng độc lập: cổng đổi tên khoá mà bảng này không đổi theo ⇒ đỏ,
+    # buộc rà lại (không để công cụ quản trị cache lại đọc được khoá token mới).
+    assert sorted((ZALO_ACCESS_TOKEN_KEY, ZALO_REFRESH_TOKEN_KEY)) == sorted(KHOA_CHINH_XAC_KE_HOACH)
+
+
+@pytest.mark.parametrize(
+    "key,ky_vong",
+    [
+        ("session:abc", True),
+        ("zalo_bot:link:ABC123", True),
+        ("org:x", False),
+        ("zalo:refresh_token", True),
+        ("zalo:refresh_token_x", False),
+    ],
+)
 def test_u4_is_security_key_bytes_xet_nhu_str(key, ky_vong):
     assert is_security_key(key.encode()) is ky_vong
 
@@ -249,28 +304,32 @@ async def test_b7_patterns_khong_goi_y_ho_bao_mat(client, admin_token_headers):
 # =============================================================================
 
 
-async def test_c1_liet_ke_van_tra_khoa_cache_thuong(client, admin_token_headers, tao_khoa, u):
-    key = await tao_khoa(_khoa_cache_thuong(u), GIA_TRI_CACHE)
+@pytest.mark.parametrize("kieu", KIEU_DOI_CHUNG)
+async def test_c1_liet_ke_van_tra_khoa_cache_thuong(client, admin_token_headers, tao_khoa, u, kieu):
+    key = await tao_khoa(_khoa_cache_thuong(kieu, u), GIA_TRI_CACHE)
     r = await client.get(URL_KHOA, params={"pattern": "*", "limit": 1000}, headers=admin_token_headers)
     assert r.status_code == 200, r.text
     assert key in [k["key"] for k in r.json()], r.text
 
 
-async def test_c2_doc_khoa_cache_thuong_van_duoc(client, admin_token_headers, tao_khoa, u):
-    key = await tao_khoa(_khoa_cache_thuong(u), GIA_TRI_CACHE)
+@pytest.mark.parametrize("kieu", KIEU_DOI_CHUNG)
+async def test_c2_doc_khoa_cache_thuong_van_duoc(client, admin_token_headers, tao_khoa, u, kieu):
+    key = await tao_khoa(_khoa_cache_thuong(kieu, u), GIA_TRI_CACHE)
     r = await client.get("%s/%s" % (URL_KHOA, key), headers=admin_token_headers)
     assert (r.status_code, r.json().get("value")) == (200, GIA_TRI_CACHE), r.text
 
 
-async def test_c3_xoa_khoa_cache_thuong_van_duoc(client, admin_token_headers, test_redis_client, tao_khoa, u):
-    key = await tao_khoa(_khoa_cache_thuong(u), GIA_TRI_CACHE)
+@pytest.mark.parametrize("kieu", KIEU_DOI_CHUNG)
+async def test_c3_xoa_khoa_cache_thuong_van_duoc(client, admin_token_headers, test_redis_client, tao_khoa, u, kieu):
+    key = await tao_khoa(_khoa_cache_thuong(kieu, u), GIA_TRI_CACHE)
     r = await client.delete("%s/%s" % (URL_KHOA, key), headers=admin_token_headers)
     assert r.status_code == 200, r.text
     assert await test_redis_client.exists(key) == 0
 
 
-async def test_c4_clear_van_xoa_khoa_cache_thuong(client, admin_token_headers, test_redis_client, tao_khoa, u):
-    key = await tao_khoa(_khoa_cache_thuong(u), GIA_TRI_CACHE)
+@pytest.mark.parametrize("kieu", KIEU_DOI_CHUNG)
+async def test_c4_clear_van_xoa_khoa_cache_thuong(client, admin_token_headers, test_redis_client, tao_khoa, u, kieu):
+    key = await tao_khoa(_khoa_cache_thuong(kieu, u), GIA_TRI_CACHE)
     r = await client.post(URL_DON, json={"patterns": ["*"]}, headers=admin_token_headers)
     assert r.status_code == 200, r.text
     assert await test_redis_client.exists(key) == 0
