@@ -81,6 +81,12 @@ CHE_DO_DON = {
 }
 
 
+def _la_khoa_bao_mat(key: str) -> bool:
+    """Phán xét ĐỘC LẬP của test (bảng kế hoạch), KHÔNG dùng ``app.database.is_security_key``: ca HTTP mà phán bằng chính
+    hàm của ứng dụng thì biến thể làm hụt một họ trong hàm ấy cũng làm hụt luôn phép kiểm ⇒ xanh giả."""
+    return key.startswith(HO_BAO_MAT_KE_HOACH)
+
+
 def _khoa(ho: str, u: str) -> str:
     return KHUON_KHOA_BAO_MAT[ho].format(u=u, U=u.upper())
 
@@ -209,7 +215,7 @@ async def test_b4_liet_ke_khong_tra_khoa_bao_mat(client, admin_token_headers, ta
     await _tao_moi_khoa_bao_mat(tao_khoa, u)
     r = await client.get(URL_KHOA, params={"pattern": mau, "limit": 1000}, headers=admin_token_headers)
     assert r.status_code == 200, r.text
-    lo = sorted(k["key"] for k in r.json() if is_security_key(k["key"]))
+    lo = sorted(k["key"] for k in r.json() if _la_khoa_bao_mat(k["key"]))
     assert lo == [], lo
 
 
@@ -227,14 +233,14 @@ async def test_b6_clear_khong_liet_ke_khoa_bao_mat(client, admin_token_headers, 
     await _tao_moi_khoa_bao_mat(tao_khoa, u)
     r = await client.post(URL_DON, json={"patterns": CHE_DO_DON[che_do]}, headers=admin_token_headers)
     assert r.status_code == 200, r.text
-    lo = sorted(k for k in r.json()["deleted_keys"] if is_security_key(k))
+    lo = sorted(k for k in r.json()["deleted_keys"] if _la_khoa_bao_mat(k))
     assert lo == [], lo
 
 
 async def test_b7_patterns_khong_goi_y_ho_bao_mat(client, admin_token_headers):
     r = await client.get(URL_MAU, headers=admin_token_headers)
     assert r.status_code == 200, r.text
-    goi_y = sorted(p["pattern"] for p in r.json()["patterns"] if is_security_key(p["pattern"]))
+    goi_y = sorted(p["pattern"] for p in r.json()["patterns"] if _la_khoa_bao_mat(p["pattern"]))
     assert goi_y == [], goi_y
 
 
