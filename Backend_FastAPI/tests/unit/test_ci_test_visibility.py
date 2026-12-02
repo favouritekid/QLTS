@@ -1281,8 +1281,12 @@ PHAN_VUNG_CAN_TIER2 = ["a", "c", "d"]
 #: thay selector nào ⇒ digest KHÔNG ĐỔI (65 selector trước và sau). Hằng số đứng
 #: nguyên chính là bằng chứng lượt chia lát không làm rơi tệp nào. Số đo + bảng chia:
 #: khối "29-11-2026 — NỢ 60" trong `.github/workflows/backend-test.yml`.
+#: Cập nhật 02-12-2026 (gói D lượt D1): Tier 2a nhận
+#: `tests/integration/test_reset_gen_tombstone_real_redis.py` (tệp MỚI — G14, Redis THẬT,
+#: phải ở lát có service redis). THÊM selector nên digest phải đổi (65 → 66 selector);
+#: giá trị cũ là `bb0cbdf890169fc216d757d8ec5e366a0fa1353658f6a4f02d72373c5a9be2b7`.
 SHA_HOP_SELECTOR_TIER2 = (
-    "bb0cbdf890169fc216d757d8ec5e366a0fa1353658f6a4f02d72373c5a9be2b7"
+    "7edd91275be695580c588e78e0e3f3c31ae29b07c546194eaad43e40fb296753"
 )
 
 # --- Phân hoạch Tier 4 (SPLIT 18-09-2026) -------------------------------------

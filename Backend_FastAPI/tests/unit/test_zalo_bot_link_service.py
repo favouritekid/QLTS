@@ -1,8 +1,10 @@
 """Unit tests for ``zalo_bot_link_service``.
 
-Redis interactions are mocked at the ``safe_redis_*`` boundary — the
-service is covered, the helpers themselves are exercised by their own
-integration tests against a live Redis.
+Redis interactions are mocked at the helper boundary — ``safe_redis_getdel``
+for consumption, ``redis_swap_link_code_or_raise`` for generation (gói D,
+D1.5: one atomic script). The service is covered here; the script itself
+runs against Redis in ``tests/services/test_auth_security_hardening.py``
+(``TestZaloLinkCodeSwap``, Z1–Z6).
 """
 from __future__ import annotations
 
@@ -10,6 +12,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from app.database import RedisUnavailableError
 from app.services import zalo_bot_link_service as svc
 from app.utils.exceptions import BusinessRuleViolation
 
@@ -24,68 +27,59 @@ class TestLinkCodeTTL:
 @pytest.mark.unit
 @pytest.mark.asyncio
 class TestGenerateLinkCode:
-    async def test_happy_path_uses_nx(self):
-        """First SET NX succeeds → returns the generated code + post_commit cb."""
-        with patch("app.database.safe_redis_get", new=AsyncMock(return_value=None)) as m_get, \
-             patch("app.database.safe_redis_delete", new=AsyncMock()) as m_del, \
-             patch("app.database.safe_redis_set", new=AsyncMock(return_value=True)) as m_set:
+    """Gói D (D1.5): bốn ca cũ ghim ``safe_redis_get / delete / set`` và thứ tự đọc-rồi-xoá — chính thứ D1.5 bỏ (đổi
+    mã nguyên tử bằng MỘT script). Viết lại trên ranh giới ``redis_swap_link_code_or_raise``; ý "xoá mã cũ" chuyển
+    sang Z1 (chạy script thật trên Redis, ``test_auth_security_hardening.py``)."""
+
+    async def test_happy_path_returns_code_from_swap(self):
+        """Script trả ``1`` ⇒ trả mã 6 ký tự + post_commit; đúng MỘT lần gọi script, mang đúng khoá / hạn / tiền tố."""
+        m_swap = AsyncMock(return_value=1)
+        with patch("app.database.redis_swap_link_code_or_raise", new=m_swap):
             code, cb = await svc.generate_link_code(db=None, user_id=42)
 
         assert isinstance(code, str)
         assert len(code) == 6
-        assert code.isalnum()
-        # First SET is the code itself with NX, second is the user pointer.
-        nx_calls = [c for c in m_set.call_args_list if c.kwargs.get("nx")]
-        assert len(nx_calls) == 1, "exactly one SET NX expected on success"
-        assert nx_calls[0].kwargs["ex"] == 600
-        # No previous pointer → no delete.
-        m_del.assert_not_awaited()
-        m_get.assert_awaited_once()
-        # Callback callable, no-op.
+        assert code.isalnum() and code.upper() == code
+        m_swap.assert_awaited_once()
+        args = m_swap.await_args.args
+        assert args[:6] == (
+            f"{svc.LINK_CODE_PREFIX}user:42",
+            f"{svc.LINK_CODE_PREFIX}{code}",
+            code,
+            "42",
+            600,
+            svc.LINK_CODE_PREFIX,
+        ), args
         assert callable(cb)
         await cb()
 
-    async def test_retries_on_nx_collision(self):
-        """Two SET NX collisions, third succeeds — service must keep trying."""
-        nx_results = [None, None, True]
-
-        async def fake_set(key, value, ex=None, nx=False):
-            if nx:
-                return nx_results.pop(0)
-            return True  # pointer write
-
-        with patch("app.database.safe_redis_get", new=AsyncMock(return_value=None)), \
-             patch("app.database.safe_redis_delete", new=AsyncMock()), \
-             patch("app.database.safe_redis_set", new=AsyncMock(side_effect=fake_set)):
+    async def test_retries_on_collision(self):
+        """Script trả ``0`` (mã trùng) hai lần, lần ba ``1`` ⇒ service thử tiếp và trả mã của lần thắng."""
+        m_swap = AsyncMock(side_effect=[0, 0, 1])
+        with patch("app.database.redis_swap_link_code_or_raise", new=m_swap):
             code, _ = await svc.generate_link_code(db=None, user_id=7)
 
-        assert len(code) == 6, "service must surface the code from the third (winning) attempt"
+        assert m_swap.await_count == 3
+        assert code == m_swap.await_args_list[2].args[2], "phải trả mã của lần gọi THẮNG"
 
     async def test_exhausts_retries_raises(self):
-        """5 collisions → BusinessRuleViolation, never returns a partial code."""
-        with patch("app.database.safe_redis_get", new=AsyncMock(return_value=None)), \
-             patch("app.database.safe_redis_delete", new=AsyncMock()), \
-             patch("app.database.safe_redis_set", new=AsyncMock(return_value=None)) as m_set:
-            with pytest.raises(BusinessRuleViolation):
+        """5 lần trùng ⇒ ``BusinessRuleViolation`` (câu cũ), không trả mã dở."""
+        m_swap = AsyncMock(return_value=0)
+        with patch("app.database.redis_swap_link_code_or_raise", new=m_swap):
+            with pytest.raises(BusinessRuleViolation) as loi:
                 await svc.generate_link_code(db=None, user_id=99)
 
-        # 5 SET NX attempts, no pointer write.
-        nx_calls = [c for c in m_set.call_args_list if c.kwargs.get("nx")]
-        assert len(nx_calls) == 5
+        assert m_swap.await_count == 5
+        assert loi.value.detail == "Không tạo được mã liên kết. Vui lòng thử lại."
 
-    async def test_regenerate_deletes_previous_code(self):
-        """Existing pointer → service deletes old code key before generating new."""
-        with patch("app.database.safe_redis_get", new=AsyncMock(return_value="OLDCOD")) as m_get, \
-             patch("app.database.safe_redis_delete", new=AsyncMock()) as m_del, \
-             patch("app.database.safe_redis_set", new=AsyncMock(return_value=True)):
-            await svc.generate_link_code(db=None, user_id=42)
+    async def test_malformed_pointer_refused(self):
+        """Script trả ``-1`` (con trỏ không đúng dạng mã) ⇒ ``RedisUnavailableError`` (503), không thử lại, không trả mã."""
+        m_swap = AsyncMock(return_value=-1)
+        with patch("app.database.redis_swap_link_code_or_raise", new=m_swap):
+            with pytest.raises(RedisUnavailableError):
+                await svc.generate_link_code(db=None, user_id=42)
 
-        m_get.assert_awaited_once()
-        m_del.assert_awaited_once()
-        deleted_key = m_del.await_args.args[0]
-        assert deleted_key == f"{svc.LINK_CODE_PREFIX}OLDCOD", (
-            "must delete the *code* key, not the pointer key — pointer is overwritten by SET"
-        )
+        m_swap.assert_awaited_once()
 
 
 @pytest.mark.unit

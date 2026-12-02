@@ -4931,3 +4931,261 @@ async def test_f154_xoa_hang_loat_chi_cat_socket_nguoi_bi_xoa(
             )
     finally:
         await _don_blacklist(test_redis_client, g1, g2, h)
+
+
+# -----------------------------------------------------------------------------
+# Gói D, lượt D1 (kế hoạch bản 3.1 §4 D1.3 + D1.4; owner R86, R89, R92, R94).
+#
+# D1.4 (R86) — L1..L6: đăng nhập mà Redis KHÔNG xác nhận được việc gỡ dấu "đã đăng xuất mọi nơi"
+# ``user_blacklist:{id}`` ⇒ TỪ CHỐI 503 ``AUTH_STATE_UNAVAILABLE`` (lớp ``LoginBlacklistClearUnavailable``) TRƯỚC mọi
+# token / cookie / hàng phiên / khoá ``session:*``. Trước D1, lỗi bị nuốt và đăng nhập đi tiếp. L7 (helper
+# ``redis_delete_or_raise``) ở ``tests/services/test_auth_security_hardening.py::TestStrictRedisWritesD1``.
+#
+# D1.3 (R89 / R94) — P4, P5: Quản trị ĐẶT mật khẩu ⇒ mọi link đặt lại còn hạn của người đích hết hiệu lực; không huỷ
+# được ⇒ 503 câu R94, KHÔNG đổi gì (huỷ đứng TRƯỚC thu hồi phiên). P1–P3, P6, P7 (tự đổi) ở tệp hardening.
+# -----------------------------------------------------------------------------
+
+import pyotp  # noqa: E402
+from cryptography.fernet import Fernet  # noqa: E402
+from urllib.parse import parse_qs, urlparse  # noqa: E402
+from unittest.mock import AsyncMock  # noqa: E402
+
+from app import celery_utils  # noqa: E402
+from app.services import mfa_service, user_service  # noqa: E402
+
+VERIFY_MFA_URL = "/api/auth/verify-mfa"
+RESET_PASSWORD_URL = "/api/auth/reset-password"
+#: Câu owner duyệt — ghim NGUYÊN VĂN.
+CAU_R86 = "Hệ thống xác thực tạm thời không sẵn sàng. Vui lòng thử lại sau."
+CAU_R82 = "Liên kết đặt lại mật khẩu không còn hiệu lực. Vui lòng yêu cầu liên kết mới."
+CAU_R94 = "Không thu hồi được phiên đăng nhập cũ của tài khoản — chưa thay đổi gì, vui lòng thử lại."
+
+
+@contextmanager
+def _redis_xoa_user_blacklist_loi():
+    """CHỈ lệnh ``DEL user_blacklist:*`` ném ConnectionError; mọi lệnh khác thật."""
+    goc = db_module.redis_client.delete
+    da_tiem: list = []
+
+    async def _delete(*keys, **kwargs):
+        if keys and str(keys[0]).startswith("user_blacklist:"):
+            da_tiem.append(keys[0])
+            raise RedisConnectionError("tiêm lỗi: Redis không trả lời DEL user_blacklist")
+        return await goc(*keys, **kwargs)
+
+    with patch.object(db_module.redis_client, "delete", _delete):
+        yield da_tiem
+
+
+@contextmanager
+def _redis_set_reset_gen_loi():
+    """CHỈ lệnh ``SET reset_gen:*`` ném ConnectionError; mọi lệnh khác thật (xác thực của Quản trị vẫn chạy)."""
+    goc = db_module.redis_client.set
+    da_tiem: list = []
+
+    async def _set(key, *args, **kwargs):
+        if str(key).startswith("reset_gen:"):
+            da_tiem.append(key)
+            raise RedisConnectionError("tiêm lỗi: Redis từ chối SET reset_gen")
+        return await goc(key, *args, **kwargs)
+
+    with patch.object(db_module.redis_client, "set", _set):
+        yield da_tiem
+
+
+async def _dang_nhap_tho(client, user: dict, headers: dict | None = None):
+    """``POST /api/auth/login`` — trả phản hồi THÔ (không khẳng định 200)."""
+    client.cookies.clear()
+    try:
+        return await client.post(
+            LOGIN_URL, data={"username": user["username"], "password": user["password"]}, headers=headers
+        )
+    finally:
+        client.cookies.clear()
+
+
+async def _dem_hang_phien(user_id: int) -> int:
+    async with AsyncSessionLocal() as s:
+        return len(
+            (await s.execute(select(models.UserSession.id).where(models.UserSession.user_id == user_id))).all()
+        )
+
+
+def _the_r86(res) -> tuple:
+    return res.status_code, (res.json() if res.content else None), res.headers.get("retry-after")
+
+
+_R86_MONG = (503, {"detail": CAU_R86, "error_code": "AUTH_STATE_UNAVAILABLE"}, "60")
+
+
+@pytest_asyncio.fixture
+async def nguoi_mfa_d1(setup_test_database, monkeypatch) -> dict:
+    """Người dùng ACTIVE bật TOTP, đã COMMIT (phiên của app thấy được)."""
+    monkeypatch.setattr(settings, "MFA_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    bi_mat = pyotp.random_base32()
+    ten, mat_khau = "d1_r86_mfa_user", "D1R86MfaPass!2026"
+    async with AsyncSessionLocal() as s:
+        async with s.begin():
+            u = models.User(
+                username=ten,
+                email="d1_r86_mfa_user@example.com",
+                password_hash=security.get_password_hash(mat_khau),
+                role="user",
+                status="active",
+                full_name="D1 R86 MFA",
+                mfa_enabled=True,
+                totp_secret_encrypted=mfa_service.encrypt_secret(bi_mat),
+            )
+            s.add(u)
+            await s.flush()
+            uid = u.id
+    return {"id": uid, "username": ten, "password": mat_khau, "secret": bi_mat}
+
+
+@pytest.mark.asyncio
+async def test_d1_l1_login_blacklist_clear_unanswered_is_503_r86(client, regular_user_in_db, fresh_breaker):
+    """L1 — ``DEL user_blacklist:*`` không được Redis trả lời ⇒ ``/login`` 503, ``AUTH_STATE_UNAVAILABLE``, câu R86,
+    ``Retry-After: 60``. Đỏ trên a57c6c70 (lỗi bị nuốt ⇒ 200)."""
+    with _redis_xoa_user_blacklist_loi() as da_tiem:
+        res = await _dang_nhap_tho(client, regular_user_in_db)
+
+    assert da_tiem, "tiền đề: lệnh DEL user_blacklist phải tới Redis"
+    assert _the_r86(res) == _R86_MONG, res.text
+
+
+@pytest.mark.asyncio
+async def test_d1_l2_login_refusal_r86_keeps_cors(client, regular_user_in_db, fresh_breaker):
+    """L2 — như L1, request có ``Origin`` được phép ⇒ phản hồi 503 vẫn mang ``access-control-allow-origin`` (lớp lỗi đi
+    qua handler ``BaseAppException`` chạy trong CORS, không phải 500 trần)."""
+    from app.main import _cors_origins
+
+    assert _cors_origins and _cors_origins[0] != "*", _cors_origins
+    nguon = _cors_origins[0]
+    with _redis_xoa_user_blacklist_loi() as da_tiem:
+        res = await _dang_nhap_tho(client, regular_user_in_db, headers={"Origin": nguon})
+
+    assert da_tiem
+    assert (res.status_code, res.headers.get("access-control-allow-origin")) == (503, nguon), dict(res.headers)
+
+
+@pytest.mark.asyncio
+async def test_d1_l3_login_refusal_r86_creates_nothing(
+    client, regular_user_in_db, test_redis_client, fresh_breaker
+):
+    """L3 — như L1 ⇒ không ``Set-Cookie`` token, không thêm hàng ``user_session`` (phiên CSDL riêng), không thêm khoá
+    ``session:*`` (client riêng)."""
+    uid = regular_user_in_db["id"]
+    hang_truoc = await _dem_hang_phien(uid)
+    khoa_truoc = sorted(await test_redis_client.keys("session:*"))
+
+    with _redis_xoa_user_blacklist_loi() as da_tiem:
+        res = await _dang_nhap_tho(client, regular_user_in_db)
+
+    assert da_tiem and res.status_code == 503, res.text
+    sau = (_issued_token_cookies(res), await _dem_hang_phien(uid), sorted(await test_redis_client.keys("session:*")))
+    assert sau == ([], hang_truoc, khoa_truoc), sau
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("co_khoa", [False, True], ids=["vang", "co"])
+async def test_d1_l4_login_with_answered_blacklist_delete_succeeds(
+    client, regular_user_in_db, test_redis_client, co_khoa
+):
+    """L4 (đối chứng) — Redis TRẢ LỜI lệnh xoá (khoá vắng ⇒ 0, khoá có ⇒ 1) ⇒ đăng nhập bình thường, khoá không còn."""
+    khoa = f"user_blacklist:{regular_user_in_db['id']}"
+    if co_khoa:
+        await test_redis_client.set(khoa, "sessions_invalidated", ex=600)
+
+    res = await _dang_nhap_tho(client, regular_user_in_db)
+
+    assert (res.status_code, await test_redis_client.exists(khoa)) == (200, 0), res.text
+
+
+@pytest.mark.asyncio
+async def test_d1_l5_verify_mfa_blacklist_clear_unanswered_is_503_r86(client, nguoi_mfa_d1, fresh_breaker):
+    """L5 — ``/verify-mfa`` (cùng ``_complete_login_flow``) với cùng lỗi ⇒ 503 + ``AUTH_STATE_UNAVAILABLE`` + câu R86."""
+    u = nguoi_mfa_d1
+    mfa_token = mfa_service.create_mfa_token(username=u["username"], user_id=u["id"])
+    ma = pyotp.TOTP(u["secret"]).now()
+
+    with _redis_xoa_user_blacklist_loi() as da_tiem:
+        client.cookies.clear()
+        res = await client.post(VERIFY_MFA_URL, json={"mfa_token": mfa_token, "code": ma})
+        client.cookies.clear()
+
+    assert da_tiem, "tiền đề: phải tới bước gỡ user_blacklist (mã TOTP đúng, mfa_token đã tiêu)"
+    assert _the_r86(res) == _R86_MONG, res.text
+
+
+@pytest.mark.asyncio
+async def test_d1_l6_after_r86_refusal_same_mfa_token_is_spent(client, nguoi_mfa_d1, fresh_breaker):
+    """L6 — sau từ chối R86 ở ``/verify-mfa``, gửi lại CÙNG ``mfa_token`` + mã TOTP của bước KẾ ⇒ 401 "MFA token already
+    used" (đăng nhập lại TỪ ĐẦU — R91 giữ câu giao diện). Không dời lệnh gỡ blacklist lên trước bước tiêu MFA."""
+    u = nguoi_mfa_d1
+    mfa_token = mfa_service.create_mfa_token(username=u["username"], user_id=u["id"])
+    totp = pyotp.TOTP(u["secret"])
+    moc = datetime.now(timezone.utc)
+    with _redis_xoa_user_blacklist_loi():
+        client.cookies.clear()
+        lan_1 = await client.post(VERIFY_MFA_URL, json={"mfa_token": mfa_token, "code": totp.at(moc)})
+    assert lan_1.status_code == 503, f"tiền đề: {lan_1.text}"
+
+    client.cookies.clear()
+    res = await client.post(VERIFY_MFA_URL, json={"mfa_token": mfa_token, "code": totp.at(moc + timedelta(seconds=30))})
+    client.cookies.clear()
+
+    assert res.status_code == 401 and "MFA token already used" in res.json().get("detail", ""), res.text
+
+
+async def _cap_link_d1(email: str) -> str:
+    """Xin link đặt lại THẬT (``handle_forgot_password``) và trả token trong ``reset_url`` của thư."""
+    with patch.object(celery_utils.send_password_reset_email_task, "delay") as thu:
+        async with AsyncSessionLocal() as s:
+            await user_service.handle_forgot_password(s, email_in=email)
+    assert thu.call_count == 1, "tiền đề: handle_forgot_password không xếp thư"
+    return parse_qs(urlparse(thu.call_args.kwargs["reset_url"]).query)["token"][0]
+
+
+@pytest.mark.asyncio
+async def test_d1_p4_admin_set_password_kills_outstanding_reset_link(
+    client, regular_user_in_db, admin_user_in_db, test_redis_client
+):
+    """P4 (R89) — T của người đích; Quản trị đặt mật khẩu 200 ⇒ T bị 401 câu R82."""
+    user = regular_user_in_db
+    t = await _cap_link_d1(user["email"])
+    admin_access, _, _ = await _login_as(client, admin_user_in_db, ua=UA_FIREFOX_LINUX)
+    try:
+        res = await _admin_dat_mat_khau(client, admin_access, user["id"])
+        assert res.status_code == 200, f"tiền đề: {res.text}"
+
+        client.cookies.clear()
+        with patch("app.services.user_service.check_password_breached", new_callable=AsyncMock, return_value=(False, 0)):
+            lai = await client.post(RESET_PASSWORD_URL, json={"token": t, "new_password": "DatLaiSauQuanTri!2026"})
+
+        assert (lai.status_code, lai.json().get("detail")) == (401, CAU_R82), lai.text
+    finally:
+        await test_redis_client.delete(f"user_blacklist:{user['id']}")
+
+
+@pytest.mark.asyncio
+async def test_d1_p5_admin_cancel_unconfirmed_refuses_r94_and_changes_nothing(
+    client, regular_user_in_db, admin_user_in_db, test_redis_client, fresh_breaker
+):
+    """P5 (B-D1l, R94) — ``SET reset_gen:*`` lỗi trên đường Quản trị ⇒ 503 ``SERVICE_UNAVAILABLE`` + câu R94; hash
+    không đổi; 0 hàng nhật ký ``admin_set_password``; ``user_blacklist:{id}`` KHÔNG có (huỷ đứng TRƯỚC thu hồi)."""
+    user = regular_user_in_db
+    hash_truoc = await _hash_cua(user["id"])
+    admin_access, _, _ = await _login_as(client, admin_user_in_db, ua=UA_FIREFOX_LINUX)
+
+    with _redis_set_reset_gen_loi() as da_tiem:
+        res = await _admin_dat_mat_khau(client, admin_access, user["id"])
+
+    assert da_tiem, "tiền đề: lỗi phải được tiêm đúng lệnh SET reset_gen"
+    ma = res.json().get("error_code") if res.content else None
+    assert (res.status_code, ma, res.json().get("detail")) == (503, "SERVICE_UNAVAILABLE", CAU_R94), res.text
+    sau = (
+        await _hash_cua(user["id"]),
+        await _dem_nhat_ky_dat_mat_khau(user["id"]),
+        await test_redis_client.exists(f"user_blacklist:{user['id']}"),
+    )
+    assert sau == (hash_truoc, 0, 0), sau

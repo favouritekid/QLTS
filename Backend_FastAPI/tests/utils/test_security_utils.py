@@ -224,7 +224,9 @@ def test_create_and_verify_password_reset_token_success():
     """Kiểm tra tạo và xác thực token reset mật khẩu thành công."""
     log.info("--- Running: test_create_and_verify_password_reset_token_success ---")
     email = TEST_EMAIL  # Sử dụng email từ constant
-    token = security.create_password_reset_token(email=email)
+    # Gói D (D1.2): thế hệ link là chuỗi ngẫu nhiên 22 ký tự, tham số BẮT BUỘC (không còn mặc định 1).
+    the_he = "AbCdEfGhIjKlMnOpQrSt_-"
+    token = security.create_password_reset_token(email=email, generation=the_he)
     log.debug(f"Generated Reset Token: {token}")
 
     assert isinstance(token, str)
@@ -234,7 +236,7 @@ def test_create_and_verify_password_reset_token_success():
     result = security.verify_password_reset_token(token)
     assert result is not None, "Token verification should succeed"
     assert result["email"] == email, f"Expected email '{email}', got '{result['email']}'"
-    assert "gen" in result, "Result should contain 'gen' field"
+    assert result["gen"] == the_he, "verify phải trả ĐÚNG thế hệ trong token"
 
     # Decode thêm để kiểm tra scope và exp (nếu cần)
     try:
