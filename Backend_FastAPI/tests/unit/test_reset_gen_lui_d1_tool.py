@@ -88,6 +88,9 @@ def test_lt3_absent_key_is_not_created(redis_rieng):
 _DOCKER_GIA = r"""#!/usr/bin/env bash
 # docker GIẢ: ghi lại đối số (một lời gọi một dòng, đối số cách nhau bằng ký tự 0x1f), trả lời theo kịch bản.
 { printf '%s\x1f' "$@"; printf '\n'; } >> "$STUB_LOG"
+# Nhật ký THỨ HAI mang ĐỦ đối số của mọi lời gọi (đối số nhiều dòng như script Lua không làm vỡ ranh giới lời gọi):
+# một lời gọi kết thúc bằng 0x1e, mỗi đối số kết thúc bằng 0x1f. Dùng để khẳng định ĐÍCH của mọi `docker exec`.
+{ printf '%s\x1f' "$@"; printf '\x1e'; } >> "$STUB_LOG_DOI_SO"
 case "$1" in
     compose) echo "__CID__"; exit 0 ;;
     exec)
@@ -144,6 +147,7 @@ def moi_truong(tmp_path):
         "PATH": f"{gia}{os.pathsep}{os.environ.get('PATH', '')}",
         "HOME": str(tmp_path),
         "STUB_LOG": str(nhat_ky),
+        "STUB_LOG_DOI_SO": str(tmp_path / "docker-doi-so.log"),
         "LC_ALL": "C.UTF-8",
     }
     return lam_viec, env, nhat_ky
@@ -168,6 +172,32 @@ def _chay_sh(moi_truong, *doi_so, **them_env):
 _DU_CO = {"QLTS_RESET_GEN_LUI_D1_ENABLED": "1", "QLTS_RESET_GEN_LUI_D1_HOST": MAY_THU}
 
 
+def _cac_loi_goi_docker(moi_truong) -> list[list[str]]:
+    """TOÀN BỘ đối số của MỌI lời gọi ``docker`` giả đã nhận, theo thứ tự — mỗi lời gọi là một danh sách đối số (đọc từ
+    nhật ký thứ hai của docker giả: đối số nhiều dòng như script Lua không làm vỡ ranh giới lời gọi)."""
+    tep = Path(moi_truong[1]["STUB_LOG_DOI_SO"])
+    if not tep.exists():
+        return []
+    return [ban_ghi.split("\x1f")[:-1] for ban_ghi in tep.read_text(encoding="utf-8").split("\x1e") if ban_ghi]
+
+
+def _khang_dinh_moi_exec_dung_dich(moi_truong) -> None:
+    """SỬA 2 (Codex K5, lượt D1b) — MỌI lời gọi ``docker exec`` của công cụ phải (a) vào ĐÚNG container do
+    ``docker compose ps -q redis`` trả (``CID_GIA``), không phải tên cố định / container khác, và (b) chạy
+    ``redis-cli -n 1`` (db 1 — ``REDIS_URL …/1`` ở ``docker-compose.yml``), không phải db 0.
+
+    Docker giả cũ chỉ dò đối số thứ 6 (``--scan`` / ``GET`` / ``EVAL``) nên công cụ gõ ``-n 0`` hay ``exec`` sai
+    container vẫn nhận câu trả lời đúng kịch bản ⇒ "TỔNG=0 LỖI=0", mã thoát 0, người chạy tưởng đã sạch. So ĐÚNG đối số
+    2–5 của MỖI lời gọi (không phải "có chứa"): ``-n 0`` hay tên container cố định mà đâu đó trong lời gọi vẫn có chữ
+    ``1`` / có CID thì vẫn bị bắt."""
+    exec_goi = [g for g in _cac_loi_goi_docker(moi_truong) if g[:1] == ["exec"]]
+    assert exec_goi, "tiền đề: công cụ phải có ít nhất một lời gọi `docker exec`"
+    sai = [g[:5] for g in exec_goi if g[1:5] != [CID_GIA, "redis-cli", "-n", "1"]]
+    assert sai == [], (
+        f"có lời gọi `docker exec` không vào đúng container {CID_GIA!r} hoặc không chạy `redis-cli -n 1`: {sai}"
+    )
+
+
 @pytest.mark.parametrize(
     "co",
     [
@@ -187,13 +217,15 @@ def test_lt4_guard_refuses_before_any_docker_call(moi_truong, co):
 
 def test_lt5_default_is_read_only_and_prints_counts_not_keys(moi_truong):
     """LT5 — đủ hai cờ, KHÔNG ``--apply`` ⇒ rc 0, KHÔNG lời gọi ``EVAL`` nào, đầu ra chỉ có số đếm (không chứa
-    ``reset_gen:``), và số đếm đúng (một khoá chữ, một khoá số)."""
+    ``reset_gen:``), và số đếm đúng (một khoá chữ, một khoá số). Cùng chạy thử ấy: MỌI lời gọi ``docker exec`` vào đúng
+    container tra được và ``redis-cli -n 1`` (SỬA 2 — ``_khang_dinh_moi_exec_dung_dich``)."""
     kq, goi = _chay_sh(moi_truong, **_DU_CO)
 
     co_eval = [g for g in goi if "\x1fEVAL\x1f" in g]
     dau_ra = kq.stdout + kq.stderr
     assert (kq.returncode, co_eval, "reset_gen:" in dau_ra) == (0, [], False), (kq.stdout, kq.stderr)
     assert "TỔNG=2 CHỮ=1 SỐ=1 VẮNG=0 LỖI=0" in kq.stdout, kq.stdout
+    _khang_dinh_moi_exec_dung_dich(moi_truong)
 
 
 def test_lt6_apply_with_one_failed_key_exits_nonzero(moi_truong):
@@ -205,10 +237,13 @@ def test_lt6_apply_with_one_failed_key_exits_nonzero(moi_truong):
 
 
 def test_lt6_control_apply_all_ok_exits_zero(moi_truong):
-    """Đối chứng LT6 — ``--apply`` mọi khoá trả lời ⇒ rc 0, mỗi khoá một ``EVAL``, đầu ra không chứa tên khoá."""
+    """Đối chứng LT6 — ``--apply`` mọi khoá trả lời ⇒ rc 0, mỗi khoá một ``EVAL``, đầu ra không chứa tên khoá. Cùng lượt
+    ghi ấy: MỌI lời gọi ``docker exec`` (kể cả ``EVAL`` — lệnh GHI) vào đúng container tra được và ``redis-cli -n 1``
+    (SỬA 2 — ``_khang_dinh_moi_exec_dung_dich``)."""
     kq, goi = _chay_sh(moi_truong, "--apply", **_DU_CO)
 
     so_eval = len([g for g in goi if "\x1fEVAL\x1f" in g])
     dau_ra = kq.stdout + kq.stderr
     assert (kq.returncode, so_eval, "reset_gen:" in dau_ra) == (0, 2, False), (kq.stdout, kq.stderr)
     assert "TỔNG=2 ĐÃ_ĐỔI=1 GIỮ_NGUYÊN=1 LỖI=0" in kq.stdout, kq.stdout
+    _khang_dinh_moi_exec_dung_dich(moi_truong)

@@ -5181,6 +5181,12 @@ async def test_d1_p5_admin_cancel_unconfirmed_refuses_r94_and_changes_nothing(
         res = await _admin_dat_mat_khau(client, admin_access, user["id"])
 
     assert da_tiem, "tiền đề: lỗi phải được tiêm đúng lệnh SET reset_gen"
+    # Mã trạng thái TRƯỚC khi đọc thân: biến thể nuốt lỗi huỷ link (đổi mật khẩu vẫn thành công, thân phản hồi có thể là
+    # ``null``) phải đỏ bằng thông báo nói đúng bất biến, không phải ``AttributeError`` khi gọi ``.get`` trên ``None``.
+    assert res.status_code == 503, (
+        "R94: huỷ link đặt lại không được Redis xác nhận thì Quản trị đặt mật khẩu phải bị TỪ CHỐI 503, "
+        f"nhận {res.status_code}: {res.text}"
+    )
     ma = res.json().get("error_code") if res.content else None
     assert (res.status_code, ma, res.json().get("detail")) == (503, "SERVICE_UNAVAILABLE", CAU_R94), res.text
     sau = (
