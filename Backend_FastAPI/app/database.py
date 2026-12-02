@@ -262,9 +262,9 @@ class RedisUnavailableError(Exception):
     """Redis did not answer: connection/timeout error or the breaker is OPEN."""
 
 
-async def _call_or_raise_unavailable(key_label: str, func, *args):
+async def _call_or_raise_unavailable(key_label: str, func, *args, **kwargs):
     try:
-        return await redis_breaker.call_async(func, *args)
+        return await redis_breaker.call_async(func, *args, **kwargs)
     except REDIS_UNAVAILABLE_EXCEPTIONS as exc:
         error_type = type(exc).__name__
         log.error("Redis unavailable", key_label=key_label, error_type=error_type)
@@ -293,6 +293,152 @@ async def redis_ttl_or_raise(key: str, key_label: str) -> int:
     Raises ``RedisUnavailableError`` when Redis could not answer.
     """
     return await _call_or_raise_unavailable(key_label, redis_client.ttl, key)
+
+
+# -----------------------------------------------------------------------------
+# GHI / XOÁ / SO-VÀ-GHI-ĐÈ NGHIÊM (gói D lượt D1) — cùng hợp đồng với ba hàm đọc
+# nghiêm ở trên: chỉ trả giá trị khi Redis ĐÃ TRẢ LỜI và câu trả lời đúng KIỂU
+# đã đo; mọi thứ khác ⇒ ``RedisUnavailableError`` (fail-closed). Đi qua
+# ``_call_or_raise_unavailable`` ⇒ lượt D5 thêm nhánh lỗi vận hành (MISCONF /
+# READONLY / OOM) ở MỘT chỗ là cả bốn hàm được hưởng.
+#
+# Kiểm KIỂU chặt (G15): ``redis_client.set`` trả ``True`` khi ghi được (đo trên
+# redis-py 6.4.0, ghi chú ở ``safe_redis_claim_once``); ``eval`` trả ``int``
+# Python cho số Lua (``_la_so_nguyen`` ở ``safe_redis_reserve_attempt``). Một
+# giá trị "truthy" khác (``1``, ``"OK"``) KHÔNG được coi là đã ghi: thứ không
+# diễn giải được phải rơi về từ chối, không rơi về nhánh cho đi tiếp.
+#
+# Log: CHỈ nhãn + tên lớp lỗi / tên kiểu kết quả — không khoá (``reset_gen:{uid}``,
+# ``zalo_bot:link:{MÃ}`` mang định danh / mã sống), không giá trị, không
+# ``exc_info``.
+# -----------------------------------------------------------------------------
+
+
+async def redis_set_or_raise(key: str, value: str, ex_seconds: int, key_label: str) -> None:
+    """``SET key value EX ex_seconds`` — chỉ trở về khi Redis XÁC NHẬN đã ghi (kết quả ``is True``).
+
+    Raises ``RedisUnavailableError`` khi Redis không trả lời hoặc trả kết quả khác ``True``.
+    """
+    if not _la_so_nguyen(ex_seconds) or ex_seconds < 1:
+        raise ValueError(f"{key_label}: ex_seconds phải là số nguyên dương")
+    raw = await _call_or_raise_unavailable(key_label, redis_client.set, key, value, ex=ex_seconds)
+    if raw is not True:
+        log.error(
+            "Redis SET không được xác nhận",
+            key_label=key_label,
+            ket_qua_kieu=type(raw).__name__,
+        )
+        raise RedisUnavailableError(f"{key_label}: unconfirmed write")
+
+
+async def redis_delete_or_raise(key: str, key_label: str) -> int:
+    """``DEL key``: số khoá Redis ĐÃ TRẢ LỜI là đã xoá (``0`` = trả lời "không có" — là GIÁ TRỊ, không phải lỗi).
+
+    Raises ``RedisUnavailableError`` khi Redis không trả lời hoặc trả kết quả không phải số nguyên ≥ 0.
+    """
+    raw = await _call_or_raise_unavailable(key_label, redis_client.delete, key)
+    if not _la_so_nguyen(raw) or raw < 0:
+        log.error(
+            "Redis DEL trả kết quả không diễn giải được",
+            key_label=key_label,
+            ket_qua_kieu=type(raw).__name__,
+        )
+        raise RedisUnavailableError(f"{key_label}: unexpected result")
+    return raw
+
+
+# So-và-ghi-đè NGUYÊN TỬ: chỉ ghi khi giá trị hiện tại BẰNG ĐÚNG giá trị mong
+# đợi. Khoá vắng ⇒ 0 (không tạo khoá). Hạn MỚI (``EX``), không giữ hạn cũ.
+_LUA_SO_VA_GHI_DE = """
+local cur = redis.call('GET', KEYS[1])
+if (not cur) or cur ~= ARGV[1] then return 0 end
+redis.call('SET', KEYS[1], ARGV[2], 'EX', tonumber(ARGV[3]))
+return 1
+"""
+
+
+async def redis_compare_and_set_or_raise(
+    key: str, expected: str, new_value: str, ex_seconds: int, key_label: str
+) -> bool:
+    """GHI ĐÈ ``key`` bằng ``new_value`` (hạn ``ex_seconds`` tính lại) CHỈ KHI giá trị hiện tại == ``expected``.
+
+    ``True`` ⇒ lượt này là lượt DUY NHẤT đã ghi đè; ``False`` ⇒ Redis trả lời: khoá vắng hoặc khác ``expected``.
+    Raises ``RedisUnavailableError`` khi Redis không trả lời hoặc kết quả không phải ``int`` ∈ {0, 1}.
+    """
+    if not _la_so_nguyen(ex_seconds) or ex_seconds < 1:
+        raise ValueError(f"{key_label}: ex_seconds phải là số nguyên dương")
+    raw = await _call_or_raise_unavailable(
+        key_label, redis_client.eval, _LUA_SO_VA_GHI_DE, 1, key, expected, new_value, str(ex_seconds)
+    )
+    if not _la_so_nguyen(raw) or raw not in (0, 1):
+        log.error(
+            "Redis so-và-ghi-đè trả kết quả không diễn giải được",
+            key_label=key_label,
+            ket_qua_kieu=type(raw).__name__,
+        )
+        raise RedisUnavailableError(f"{key_label}: unexpected result")
+    return raw == 1
+
+
+# Đổi mã liên kết Zalo NGUYÊN TỬ (R84 / R87). Một script: kiểm mã mới chưa ai
+# giữ → đọc con trỏ của người dùng → (con trỏ đúng dạng mã) xoá mã cũ → ghi
+# con trỏ + mã mới. Không có cửa sổ "đọc con trỏ rồi mới xoá" giữa hai lượt
+# đồng thời, nên sau mọi lượt chỉ còn MỘT mã sống của người dùng.
+#   1  ⇒ đã đổi; 0 ⇒ mã mới trùng khoá đang có (thử mã khác, KHÔNG đụng gì);
+#  -1  ⇒ con trỏ không đúng dạng mã 6 ký tự ⇒ KHÔNG xoá gì (không bao giờ xoá
+#        khoá ngoài họ mã, B-D1h).
+# Khoá mã cũ (``ARGV[4] .. cu``) KHÔNG khai trong KEYS: hợp lệ trên Redis đơn,
+# không hợp lệ trên Cluster — cả họ ``zalo_bot:link:`` phải ở CÙNG một máy Redis.
+_LUA_DOI_MA_LIEN_KET = """
+if redis.call('EXISTS', KEYS[2]) == 1 then return 0 end
+local cu = redis.call('GET', KEYS[1])
+if cu then
+  if not string.match(cu, '^[A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9]$') then
+    return -1
+  end
+  redis.call('DEL', ARGV[4] .. cu)
+end
+redis.call('SET', KEYS[1], ARGV[1], 'EX', tonumber(ARGV[3]))
+redis.call('SET', KEYS[2], ARGV[2], 'EX', tonumber(ARGV[3]))
+return 1
+"""
+
+
+async def redis_swap_link_code_or_raise(
+    pointer_key: str,
+    code_key: str,
+    code: str,
+    owner_value: str,
+    ttl_seconds: int,
+    code_prefix: str,
+    key_label: str,
+) -> int:
+    """Chạy ``_LUA_DOI_MA_LIEN_KET``; trả ``int`` ∈ {1, 0, -1} (xem chú thích script).
+
+    Raises ``RedisUnavailableError`` khi Redis không trả lời hoặc kết quả ngoài {1, 0, -1} kiểu ``int``.
+    """
+    if not _la_so_nguyen(ttl_seconds) or ttl_seconds < 1:
+        raise ValueError(f"{key_label}: ttl_seconds phải là số nguyên dương")
+    raw = await _call_or_raise_unavailable(
+        key_label,
+        redis_client.eval,
+        _LUA_DOI_MA_LIEN_KET,
+        2,
+        pointer_key,
+        code_key,
+        code,
+        owner_value,
+        str(ttl_seconds),
+        code_prefix,
+    )
+    if not _la_so_nguyen(raw) or raw not in (1, 0, -1):
+        log.error(
+            "Redis đổi mã liên kết trả kết quả không diễn giải được",
+            key_label=key_label,
+            ket_qua_kieu=type(raw).__name__,
+        )
+        raise RedisUnavailableError(f"{key_label}: unexpected result")
+    return raw
 
 
 class DatChoMFA(NamedTuple):
