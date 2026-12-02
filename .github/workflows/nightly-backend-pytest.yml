@@ -191,12 +191,18 @@ jobs:
 
       - name: Sinh ma trận lát
         id: plan
+        # Nợ 50 (02-12-2026): chia lát bằng GIÂY ĐO theo từng tệp, không bằng hệ số
+        # thư mục. Hệ số cũ ước ``test_deploy_dong_cua_ghi.py`` 136 s khi thật là
+        # 1588 s ⇒ lát 6 cần ~77 phút, chạm trần 75 (28-11 và 01-12 đều bị huỷ).
+        # Bảng hỏng ⇒ ``plan`` thoát ≠ 0 (KHÔNG rơi im lặng về hệ số thư mục).
+        # Nạp lại bảng từ junit-xml của một lượt xanh: ``pytest_shard_inventory.py weights``.
         run: |
           set -euo pipefail
           SO_LAT="${{ github.event.inputs.shards || env.SO_LAT_MAC_DINH }}"
           python .github/scripts/pytest_shard_inventory.py plan \
             --collected /tmp/collected.txt \
             --shards "$SO_LAT" \
+            --weights .github/scripts/pytest_shard_weights.json \
             --out /tmp/matrix.json
           echo "matrix=$(cat /tmp/matrix.json)" >> "$GITHUB_OUTPUT"
 
@@ -321,8 +327,11 @@ jobs:
         working-directory: Backend_FastAPI
         # ``--timeout=60`` (pytest-timeout) cắt một test treo. Không có nó, một
         # deadlock tái xuất sẽ ăn hết trần 75 phút và mất sạch ngữ cảnh log.
-        # ``--junit-xml`` để lần sau thay bảng hệ số ước lượng trong
-        # ``pytest_shard_inventory.py`` bằng thời gian ĐO THẬT.
+        # ``--junit-xml`` là nguồn số ĐO THẬT cho bảng trọng số theo tệp
+        # (``.github/scripts/pytest_shard_weights.json``, nợ 50): tải các artifact
+        # ``junit-shard-*`` của một lượt xanh rồi chạy
+        # ``pytest_shard_inventory.py weights --junit-dir <thư mục> --out <tệp> ...``.
+        # Artifact chỉ giữ 7 ngày — nạp lại bảng TRƯỚC khi chúng hết hạn.
         run: >-
           python -m pytest ${{ matrix.shard.tests }}
           -q --tb=short
