@@ -1289,6 +1289,9 @@ _S6_HAM_BOC = {
     # GĐ1b (18-11, CI PR #729): ``document_bulk_repository.is_busy_error`` trả ĐÚNG / SAI từ SQLSTATE qua
     # ``db_error_codes`` — không mang chữ lỗi đi đâu; khoá bằng ``test_is_busy_error_chi_doc_sqlstate`` dưới đây.
     "is_busy_error",
+    # Gói D D5 (J2–J4): ``app.database.is_redis_operational_refusal`` trả ĐÚNG / SAI từ LỚP + từ đầu ``args[0]`` của lỗi
+    # Redis — không log, không trả chữ; khoá bằng ``test_is_redis_operational_refusal_chi_doc_lop_va_tu_dau`` dưới đây.
+    "is_redis_operational_refusal",
 }
 #: Hàm chuyển đổi — tự nó không phải lối ra; kết quả đi đâu thì lối ra ở đó.
 _S6_TRUNG_TINH = {"str", "repr", "len", "getattr", "format"}
@@ -1502,6 +1505,93 @@ def test_is_busy_error_chi_doc_sqlstate():
 
     assert repo.is_busy_error(Boc(Goc())) is True
     assert repo.is_busy_error(Boc(Khac())) is False
+
+
+def test_is_redis_operational_refusal_chi_doc_lop_va_tu_dau():
+    """``is_redis_operational_refusal`` đứng trong ``_S6_HAM_BOC`` ⇒ CHỈ được trả ĐÚNG / SAI từ LỚP + từ đầu của chữ lỗi
+    (sau khi bóc tiền tố pipeline): không gọi gì khác (không log, không ``str``/``repr``), mọi ``return`` là hằng bool hoặc
+    một phép so. Chữ lỗi pipeline mang khoá (email, jti) — canary dưới đây."""
+    import ast
+    import inspect
+    import textwrap
+
+    from redis.exceptions import ResponseError
+
+    from app import database as db
+
+    cay = ast.parse(textwrap.dedent(inspect.getsource(db.is_redis_operational_refusal)))
+    goi = {n.func.id if isinstance(n.func, ast.Name) else getattr(n.func, "attr", "?")
+           for n in ast.walk(cay) if isinstance(n, ast.Call)}
+    assert goi <= {"isinstance", "type", "startswith", "rfind", "split", "len"}, goi
+    tra = [n.value for n in ast.walk(cay) if isinstance(n, ast.Return)]
+    assert tra and all(
+        isinstance(v, ast.Compare) or (isinstance(v, ast.Constant) and isinstance(v.value, bool)) for v in tra
+    ), [ast.dump(v) for v in tra]
+
+    assert db.is_redis_operational_refusal(ResponseError("MISCONF CANARY d5-victim@example.com")) is True
+    assert db.is_redis_operational_refusal(ResponseError("WRONGTYPE CANARY d5-victim@example.com")) is False
+
+
+# ---- D5-24 (gói D, B-D5d / B-D5f): log của ``app/database.py`` không mang KHOÁ và không mang CHỮ LỖI redis-py ----------
+
+#: Hàm bọc AN TOÀN trong ``app/database.py``: thứ đi qua chúng không còn là khoá / chữ lỗi thô.
+_D5_HAM_AN_TOAN = {"_redis_key_label", "loai_loi_an_toan", "type"}
+_D5_MUC_LOG = {"debug", "info", "warning", "warn", "error", "exception", "critical", "log", "msg", "fatal"}
+
+
+def _d5_ten_tran(node, cam: set) -> list:
+    """Các ``Name`` thuộc ``cam`` trong ``node`` KHÔNG nằm dưới lời gọi hàm bọc an toàn."""
+    import ast
+
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in _D5_HAM_AN_TOAN:
+        return []
+    if isinstance(node, ast.Name) and node.id in cam:
+        return [node]
+    ra = []
+    for c in ast.iter_child_nodes(node):
+        ra += _d5_ten_tran(c, cam)
+    return ra
+
+
+def test_d5_24_log_cua_database_khong_mang_khoa_va_chu_loi_redis():
+    """D5-24 (khoá tĩnh, AST ``app/database.py``) — MỌI lời gọi ``log.<mức>(…)`` trong tệp: không kwarg ``key``, không
+    ``exc_info`` (khác ``False``), không ``log.exception``, không biến ``key`` đi thẳng vào log (chỉ qua
+    ``_redis_key_label``); trong khối ``except``: biến ngoại lệ không đi thẳng vào log (chỉ qua ``loai_loi_an_toan`` /
+    ``type``). Lý do: khoá mang email / mã Zalo / jti / tên đăng nhập; chữ lỗi redis-py mang địa chỉ máy chủ, chữ lỗi
+    pipeline chép cả lệnh — và nhánh log là nhánh chạy KHI REDIS SỰ CỐ."""
+    import ast
+
+    cay = ast.parse((BACKEND / "app" / "database.py").read_text(encoding="utf-8"))
+    cha = {c: n for n in ast.walk(cay) for c in ast.iter_child_nodes(n)}
+
+    def bien_ngoai_le(n) -> set:
+        ra, ong = set(), cha.get(n)
+        while ong is not None:
+            if isinstance(ong, ast.ExceptHandler) and ong.name:
+                ra.add(ong.name)
+            ong = cha.get(ong)
+        return ra
+
+    pham, so_loi_goi = [], 0
+    for n in ast.walk(cay):
+        if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                and isinstance(n.func.value, ast.Name) and n.func.value.id == "log"
+                and n.func.attr in _D5_MUC_LOG):
+            continue
+        so_loi_goi += 1
+        if n.func.attr == "exception":
+            pham.append(f"dòng {n.lineno}: log.exception (kèm traceback)")
+        for k in n.keywords:
+            if k.arg == "key":
+                pham.append(f"dòng {n.lineno}: kwarg key=")
+            if k.arg == "exc_info" and not (isinstance(k.value, ast.Constant) and k.value.value in (False, None)):
+                pham.append(f"dòng {n.lineno}: exc_info")
+        cam = {"key"} | bien_ngoai_le(n)
+        for a in list(n.args) + [k.value for k in n.keywords]:
+            for t in _d5_ten_tran(a, cam):
+                pham.append(f"dòng {n.lineno}: biến {t.id} đi thẳng vào log")
+    assert so_loi_goi > 30, f"tiền đề: quét thấy quá ít lời gọi log ({so_loi_goi}) — phép quét hỏng"
+    assert not pham, "; ".join(pham)
 
 
 

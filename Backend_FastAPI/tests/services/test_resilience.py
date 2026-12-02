@@ -528,3 +528,458 @@ async def test_e2_health_detailed_bao_redis_down_khi_ping_tra_false():
     body = _json.loads(res.body)
     assert (res.status_code, body["redis_cache"]["status"], body["database"]["status"]) == (503, "down", "up")
     assert await app_main.health_check() == {"status": "ok", "detail": "Server is healthy and running!"}
+
+
+# =============================================================================
+# Gói D lượt D5 — J1–J4 (R98, R100) + log lộ khoá (B-D5d, B-D5f) + webhook Zalo (B-D5e)
+# =============================================================================
+# Ngoại lệ dựng bằng CHÍNH bộ đọc lỗi của redis-py (``DefaultParser.parse_error``) từ dòng máy chủ trả về — không tự gõ
+# ``ResponseError("MISCONF …")``: redis-py đổi cách đọc (thêm lớp, cắt mã) thì các ca này đỏ trước.
+# Đo bằng ``caplog`` (bản ghi ĐÃ qua structlog + bộ che, đúng chuỗi sẽ vào log) — mỗi ca khẳng định trước rằng nó BẮT ĐƯỢC
+# dòng log mong đợi (không bắt được gì ⇒ đỏ, không xanh giả).
+# ⚠️ Log JSON ở môi trường test dùng ujson: ``/`` thành ``\/`` ⇒ dò ``redis://`` phải dò cả ``redis:\/\/``; ca B-D5f dùng
+# thêm một TÊN MÁY canary không có dấu ``/``.
+
+import json  # noqa: E402
+
+from app.services import user_service  # noqa: E402
+from app.utils.token_logging import token_fingerprint  # noqa: E402
+
+_D5_OOM = "OOM command not allowed when used memory > 'maxmemory'."
+_D5_READONLY = "READONLY You can't write against a read only replica."
+_D5_MISCONF = (
+    "MISCONF Redis is configured to save RDB snapshots, but it's currently unable to persist to disk. "
+    "Commands that may modify the data set are disabled, because this instance is configured to report errors "
+    "during writes if RDB snapshotting fails (stop-writes-on-bgsave-error option). "
+    "Please check the Redis logs for details about the RDB error."
+)
+_D5_BUSY = "BUSY Redis is busy running a script. You can only call SCRIPT KILL or SHUTDOWN NOSAVE."
+#: B-D5a — Redis TỪ CHỐI vì lý do vận hành (BUSY: R98).
+_D5_TU_CHOI_VAN_HANH = [
+    pytest.param(_D5_OOM, id="oom"),
+    pytest.param(_D5_READONLY, id="readonly"),
+    pytest.param(_D5_MISCONF, id="misconf"),
+    pytest.param(_D5_BUSY, id="busy"),
+]
+#: B-D5b — lỗi LỆNH thật: mã khác hẳn, mã CHUNG TIỀN TỐ với mã vận hành, mã vận hành chỉ được TRÍCH giữa câu, viết thường.
+_D5_LOI_LENH = [
+    pytest.param("WRONGTYPE Operation against a key holding the wrong kind of value", id="wrongtype"),
+    pytest.param("NOPERM this user has no permissions to run the 'set' command", id="noperm"),
+    pytest.param("NOSCRIPT No matching script. Please use EVAL.", id="noscript"),
+    pytest.param("BUSYKEY Target key name already exists.", id="busykey"),
+    pytest.param("BUSYGROUP Consumer Group name already exists", id="busygroup"),
+    pytest.param("ERR Error running script: the word MISCONF is only quoted mid-sentence", id="err_trich_misconf"),
+    pytest.param("MISCONFX a different code that merely shares the prefix", id="misconfx"),
+    pytest.param("misconf written in lower case", id="misconf_chu_thuong"),
+]
+_D5_DAU_PIPELINE = "Command # 1 (INCR rate_limit:forgot_pw:d5@example.com) of pipeline caused error: "
+_D5_MAY_CHU_CANARY = "MAYCHUCANARYD5"
+_D5_BI_MAT_WEBHOOK = "d5-webhook-secret"
+_D5_WEBHOOK_URL = "/api/webhooks/zalo-bot"
+_D5_WRONGPASS = "WRONGPASS invalid username-password pair or user is disabled."
+
+
+def _d5_doc_loi_redis(dong_tra_ve: str):
+    from redis.connection import DefaultParser
+
+    return DefaultParser.parse_error(dong_tra_ve)
+
+
+def _d5_lenh_loi(lenh: str, tien_to: str, tao_loi, calls: list):
+    """Vá MỘT lệnh của client: khoá (``args[0]``) bắt đầu bằng ``tien_to`` ⇒ ném ``tao_loi()``; khoá khác đi Redis (giả)
+    thật. Hàm ``async def`` thường, không Mock (Mock đi vòng breaker — xem chú thích đầu nhóm breaker ở trên)."""
+    goc = getattr(db_module.redis_client, lenh)
+
+    async def _lenh(*args, **kwargs):
+        if args and isinstance(args[0], str) and args[0].startswith(tien_to):
+            calls.append(args[0])
+            raise tao_loi()
+        return await goc(*args, **kwargs)
+
+    return patch.object(db_module.redis_client, lenh, _lenh)
+
+
+def _d5_su_kien_log(caplog, ten_su_kien: str) -> list:
+    """Các bản ghi structlog (JSON) mang ``event == ten_su_kien``, đã giải JSON."""
+    ra = []
+    for r in caplog.records:
+        try:
+            d = json.loads(r.getMessage())
+        except (TypeError, ValueError):
+            continue
+        if isinstance(d, dict) and d.get("event") == ten_su_kien:
+            ra.append(d)
+    return ra
+
+
+def _d5_toan_bo_log(caplog) -> list:
+    return [r.getMessage() for r in caplog.records] + [caplog.text]
+
+
+def _d5_payload_zalo(text: str, chat_id: str) -> dict:
+    return {
+        "event_name": "message.text.received",
+        "result": {"message": {"chat": {"id": chat_id}, "text": text, "from": {"display_name": "D5"}}},
+    }
+
+
+async def _d5_goi_webhook(client, text: str, chat_id: str):
+    cong = AsyncMock()
+    cong.send_message = AsyncMock()
+    with patch("app.gateways.zalo_bot.zalo_bot_gateway", cong):
+        return await client.post(
+            _D5_WEBHOOK_URL,
+            json=_d5_payload_zalo(text, chat_id),
+            headers={"X-Bot-Api-Secret-Token": _D5_BI_MAT_WEBHOOK},
+        )
+
+
+class _D5GhiLog:
+    """Đứng thay ``log`` structlog của một mô-đun: ghi (mức, sự kiện, kwargs), không định dạng gì."""
+
+    def __init__(self):
+        self.events = []
+
+    def __getattr__(self, muc):
+        def _ghi(event, *args, **kwargs):
+            self.events.append((muc, event, kwargs))
+
+        return _ghi
+
+
+async def _d5_health_voi_ping_loi(tao_loi):
+    """Chạy ``/health/detailed`` (hàm thật) với ``redis_client.ping`` ném ``tao_loi()``; trả (phản hồi, các sự kiện log
+    của ``app.database``)."""
+    from app import main as app_main
+
+    ghi = _D5GhiLog()
+
+    async def _ping(*args, **kwargs):
+        raise tao_loi()
+
+    with (
+        patch.object(db_module.redis_client, "ping", _ping),
+        patch.object(db_module, "log", ghi),
+        patch.object(app_main, "run_in_threadpool", AsyncMock(return_value={"w": []})),
+    ):
+        res = await app_main.detailed_health_check(db=AsyncMock())
+    return res, [(muc, su_kien) for muc, su_kien, _ in ghi.events]
+
+
+# --- B-D5a / B-D5b: handler toàn cục theo lớp ---------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dong", _D5_TU_CHOI_VAN_HANH)
+async def test_d5_1_4_tu_choi_van_hanh_tra_503_tieng_viet_kem_cors(dong):
+    """D5-1..4 (B-D5a, R98) — Redis TỪ CHỐI vì lý do vận hành (OOM / READONLY / MISCONF / BUSY) lọt khỏi mọi nơi gọi ⇒ CÙNG
+    503 của mất Redis: ``SERVICE_UNAVAILABLE`` + câu tiếng Việt + ``Retry-After: 60`` + header CORS (trước D5: 500 không CORS)."""
+    from app.utils.exceptions import RedisStateUnavailable
+
+    res = await _goi_thu(_app_thu_loi(_d5_doc_loi_redis(dong)))
+
+    thay = (res.status_code, res.json(), res.headers.get("retry-after"), res.headers.get("access-control-allow-origin"))
+    mong = (503, {"detail": RedisStateUnavailable.detail, "error_code": "SERVICE_UNAVAILABLE"}, "60", _NGUON_THU)
+    assert thay == mong, res.text
+
+
+@pytest.mark.asyncio
+async def test_d5_5_oom_boc_qua_pipeline_cua_redis_py_van_503():
+    """D5-5 (J4) — OOM đi qua ``Pipeline.annotate_exception`` THẬT của redis-py (client của app) ⇒ vẫn 503: lớp
+    ``OutOfMemoryError`` còn nguyên dù chữ đã bị viết lại."""
+    loi = _d5_doc_loi_redis(_D5_OOM)
+    db_module.redis_client.pipeline().annotate_exception(loi, 1, ("INCR", "rate_limit:forgot_pw:d5@example.com"))
+    assert loi.args[0].startswith("Command # 1"), f"tiền đề: thư viện chưa bọc chữ lỗi pipeline: {loi.args!r}"
+
+    res = await _goi_thu(_app_thu_loi(loi))
+
+    assert (res.status_code, res.json().get("error_code")) == (503, "SERVICE_UNAVAILABLE"), res.text
+
+
+@pytest.mark.asyncio
+async def test_d5_5b_misconf_dang_chu_pipeline_duoc_boc_tien_to_tra_503():
+    """D5-5b (J4) — chữ lỗi pipeline ĐÚNG dạng ``annotate_exception`` định viết ("Command # N (…) of pipeline caused error:
+    <chữ máy chủ>", dạng redis-py trước 6.x) với MISCONF ở sau dấu nối ⇒ vị từ bóc tiền tố ⇒ 503."""
+    res = await _goi_thu(_app_thu_loi(_d5_doc_loi_redis(_D5_DAU_PIPELINE + _D5_MISCONF)))
+
+    assert (res.status_code, res.json().get("error_code")) == (503, "SERVICE_UNAVAILABLE"), res.text
+
+
+@pytest.mark.asyncio
+async def test_d5_5c_khoa_chua_dau_noi_pipeline_boc_theo_lan_cuoi():
+    """D5-5c (J4) — KHOÁ do người dùng đặt chứa đúng chuỗi dấu nối ⇒ phải bóc theo lần xuất hiện CUỐI (phần chữ máy chủ
+    luôn đứng cuối) ⇒ MISCONF vẫn được nhận ⇒ 503. Bóc theo lần ĐẦU ⇒ từ đầu là mẩu khoá ⇒ 500."""
+    dong = "Command # 1 (INCR a of pipeline caused error: x) of pipeline caused error: " + _D5_MISCONF
+
+    res = await _goi_thu(_app_thu_loi(_d5_doc_loi_redis(dong)))
+
+    assert (res.status_code, res.json().get("error_code")) == (503, "SERVICE_UNAVAILABLE"), res.text
+
+
+def test_d5_5d_redis_py_6_4_lam_mat_chu_may_chu_khi_boc_pipeline_gioi_han_da_biet():
+    """D5-5d (J4 — GIỚI HẠN ĐÃ ĐO, ca ghim): redis-py 6.4.0 ``asyncio.client.Pipeline.annotate_exception`` viết vế sau
+    THIẾU tiền tố ``f`` ⇒ chữ máy chủ bị THAY bằng nguyên văn ``{exception.args}`` ⇒ MISCONF / BUSY ra từ pipeline KHÔNG
+    nhận ra được (OOM / READONLY vẫn nhận theo LỚP — D5-5). Ca này ĐỎ nghĩa là thư viện đã đổi: kiểm lại J4 rồi thay ca
+    này bằng "MISCONF bọc pipeline THẬT ⇒ 503"."""
+    loi = _d5_doc_loi_redis(_D5_MISCONF)
+    db_module.redis_client.pipeline().annotate_exception(loi, 1, ("INCR", "k:1"))
+
+    assert ("MISCONF" in loi.args[0], db_module.is_redis_operational_refusal(loi)) == (False, False), loi.args
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dong", _D5_LOI_LENH)
+async def test_d5_6_12_loi_lenh_that_van_500(dong):
+    """D5-6..12 (B-D5b, đối chứng) — lỗi LỆNH (mã khác, mã chung tiền tố, mã chỉ được trích, viết thường) KHÔNG bị nhận nhầm
+    là từ chối vận hành ⇒ vẫn 500 ``INTERNAL_ERROR``."""
+    res = await _goi_thu(_app_thu_loi(_d5_doc_loi_redis(dong)))
+
+    assert (res.status_code, res.json().get("error_code")) == (500, "INTERNAL_ERROR"), res.text
+
+
+@pytest.mark.asyncio
+async def test_d5_13_loi_lenh_500_nay_co_cors():
+    """D5-13 — lỗi lệnh 500 nay đi qua handler THEO LỚP (trong ``ExceptionMiddleware``) ⇒ CÓ ``access-control-allow-origin``
+    (trước D5: rơi xuống handler ``Exception`` chạy ngoài CORS ⇒ trình duyệt báo lỗi CORS thay vì 500)."""
+    loi = _d5_doc_loi_redis("WRONGTYPE Operation against a key holding the wrong kind of value")
+
+    res = await _goi_thu(_app_thu_loi(loi))
+
+    assert (res.status_code, res.headers.get("access-control-allow-origin")) == (500, _NGUON_THU), dict(res.headers)
+
+
+@pytest.mark.asyncio
+async def test_d5_r100_redis_tu_choi_xac_thuc_tren_duong_request_van_503():
+    """R100 — đường request KHÔNG đổi: Redis từ chối XÁC THỰC (``WRONGPASS`` ⇒ ``AuthenticationError``, con của
+    ``ConnectionError`` của redis-py) ⇒ vẫn 503 ``SERVICE_UNAVAILABLE`` như mất Redis."""
+    import redis.exceptions as redis_exc
+
+    loi = _d5_doc_loi_redis(_D5_WRONGPASS)
+    assert isinstance(loi, redis_exc.AuthenticationError), f"tiền đề: {type(loi)!r}"
+
+    res = await _goi_thu(_app_thu_loi(loi))
+
+    assert (res.status_code, res.json().get("error_code")) == (503, "SERVICE_UNAVAILABLE"), res.text
+
+
+# --- D5-14: wiring trên đường THẬT ---------------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_d5_14_oom_o_han_muc_xac_nhan_nhap_hoc_tra_503_kem_cors(client, clear_redis_keys, redis_breaker_closed):
+    """D5-14 (B-D5a, đi đúng đường) — ``INCR cft:*`` (hạn mức theo token của ``POST /api/admissions/confirm/{token}``)
+    bị Redis từ chối vì OOM: ``safe_redis_incr`` chỉ nuốt lỗi kết nối nên OOM lọt khỏi route ⇒ app THẬT trả 503
+    ``SERVICE_UNAVAILABLE`` CÓ CORS (trước D5: 500 trần ngoài CORS)."""
+    from app.main import _cors_origins
+
+    nguon = _cors_origins[0]
+    calls = []
+    with _d5_lenh_loi("incr", "cft:", lambda: _d5_doc_loi_redis(_D5_OOM), calls):
+        res = await client.post(
+            f"/api/admissions/confirm/{'d5tok' * 9}",
+            json={"last_digits_citizen_id": "1234"},
+            headers={"Origin": nguon},
+        )
+
+    assert calls, "tiền đề: lệnh INCR cft:* phải tới Redis"
+    thay = (res.status_code, res.json().get("error_code"), res.headers.get("access-control-allow-origin"))
+    assert thay == (503, "SERVICE_UNAVAILABLE", nguon), res.text
+
+
+# --- B-D5d / B-D5f: log không mang khoá, không mang chữ lỗi redis-py -----------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_d5_19_loi_pipeline_han_muc_quen_mat_khau_khong_ghi_email_vao_log(
+    setup_test_database, clear_redis_keys, redis_breaker_closed, caplog
+):
+    """D5-19 (B-D5d) — pipeline ``INCR + EXPIRE rate_limit:forgot_pw:{email}`` bị MISCONF; ngoại lệ được BỌC bằng
+    ``annotate_exception`` THẬT của redis-py (chữ lỗi chép cả lệnh — có EMAIL) ⇒ không dòng log nào chứa email."""
+    email = "d5-pipeline-victim@example.com"
+    lop_pipeline = type(db_module.redis_client.pipeline())
+    execute_goc = lop_pipeline.execute
+    da_tiem = []
+
+    async def _execute(self, *args, **kwargs):
+        lenh = [a for a, _ in self.command_stack]
+        if any(len(x) > 1 and str(x[1]).startswith("rate_limit:forgot_pw:") for x in lenh):
+            da_tiem.append(lenh[0][0])
+            loi = _d5_doc_loi_redis(_D5_MISCONF)
+            self.annotate_exception(loi, 1, lenh[0])
+            raise loi
+        return await execute_goc(self, *args, **kwargs)
+
+    caplog.set_level(logging.DEBUG)
+    with (
+        patch.object(lop_pipeline, "execute", _execute),
+        patch("app.services.user_service.create_password_reset_token") as tao_token,
+    ):
+        async with AsyncSessionLocal() as s:
+            await user_service.handle_forgot_password(s, email_in=email)
+
+    assert da_tiem, "tiền đề: pipeline hạn mức phải được thực thi"
+    tao_token.assert_not_called()
+    assert _d5_su_kien_log(caplog, "Failed to check/set email rate limit for forgot_password — fail-closed"), (
+        "tiền đề: không bắt được dòng log fail-closed"
+    )
+    lo = [t for t in _d5_toan_bo_log(caplog) if email in t]
+    assert not lo, lo
+
+
+@pytest.mark.asyncio
+async def test_d5_22_loi_ket_noi_o_ham_boc_khong_ghi_khoa_va_dia_chi_redis(
+    client, clear_redis_keys, redis_breaker_closed, caplog
+):
+    """D5-22 (B-D5f) — ``GET rate_limit:forgot_pw:{email}`` lỗi kết nối (chữ lỗi mang ``redis://u:p@<máy>``) trên
+    ``POST /api/auth/forgot-password`` THẬT ⇒ dòng log của hàm bọc mang ``key_label == "rate_limit"``; không dòng log nào
+    chứa email, tên máy Redis hay ``redis://``."""
+    email = "victim@example.com"
+    calls = []
+    caplog.set_level(logging.DEBUG)
+    with _d5_lenh_loi(
+        "get",
+        "rate_limit:forgot_pw:",
+        lambda: ConnectionError(f"Error connecting to redis://u:p@{_D5_MAY_CHU_CANARY}:6379"),
+        calls,
+    ):
+        res = await client.post("/api/auth/forgot-password", json={"email": email})
+
+    assert calls and res.status_code == 202, res.text
+    su_kien = _d5_su_kien_log(caplog, "Redis GET failed")
+    assert [d.get("key_label") for d in su_kien] == ["rate_limit"], su_kien
+    lo = [
+        t for t in _d5_toan_bo_log(caplog)
+        if email in t or _D5_MAY_CHU_CANARY in t or "redis://" in t or "redis:\\/\\/" in t
+    ]
+    assert not lo, lo
+
+
+@pytest.mark.asyncio
+async def test_d5_23_getdel_ma_lien_ket_zalo_khong_ghi_ma_va_dau_van_tay(
+    client, clear_redis_keys, redis_breaker_closed, caplog, monkeypatch
+):
+    """D5-23 (B-D5f, [3.1]) — webhook ``/lienket ABC123``, ``GETDEL zalo_bot:link:ABC123`` lỗi kết nối ⇒ không dòng log
+    nào chứa mã ``ABC123`` hay ``token_fingerprint("zalo_bot:link:ABC123")`` (SHA-256 KHÔNG khoá của mã 36^6 dò ngược được
+    trong vài phút, khi mã còn sống vì GETDEL không chạy)."""
+    monkeypatch.setattr(settings, "ZALO_BOT_WEBHOOK_SECRET", _D5_BI_MAT_WEBHOOK)
+    ma = "ABC123"
+    van_tay = token_fingerprint(f"zalo_bot:link:{ma}")
+    calls = []
+    caplog.set_level(logging.DEBUG)
+    with _d5_lenh_loi(
+        "getdel", "zalo_bot:link:", lambda: ConnectionError(f"Error connecting to {_D5_MAY_CHU_CANARY}:6379"), calls
+    ):
+        res = await _d5_goi_webhook(client, f"/lienket {ma}", f"d5chat{uuid.uuid4().hex[:12]}")
+
+    assert calls and res.status_code == 200, res.text
+    assert _d5_su_kien_log(caplog, "Redis GETDEL failed"), "tiền đề: không bắt được dòng log của GETDEL"
+    lo = [t for t in _d5_toan_bo_log(caplog) if ma in t or van_tay in t]
+    assert not lo, lo
+
+
+@pytest.mark.asyncio
+async def test_d5_23b_khong_ghi_dau_van_tay_khoa_mang_email(
+    setup_test_database, clear_redis_keys, redis_breaker_closed, caplog
+):
+    """D5-23b (B-D5f, [3.1], quét cùng khuôn §6) — như D5-22 ở tầng dịch vụ ⇒ không dòng log nào chứa
+    ``token_fingerprint("rate_limit:forgot_pw:victim@example.com")`` (email dò ngược được từ danh sách có sẵn)."""
+    email = "victim@example.com"
+    van_tay = token_fingerprint(f"rate_limit:forgot_pw:{email}")
+    calls = []
+    caplog.set_level(logging.DEBUG)
+    with _d5_lenh_loi("get", "rate_limit:forgot_pw:", lambda: ConnectionError("Error connecting to redis"), calls):
+        async with AsyncSessionLocal() as s:
+            await user_service.handle_forgot_password(s, email_in=email)
+
+    assert calls, "tiền đề: GET hạn mức phải tới Redis"
+    assert _d5_su_kien_log(caplog, "Redis GET failed"), "tiền đề: không bắt được dòng log của GET"
+    lo = [t for t in _d5_toan_bo_log(caplog) if van_tay in t]
+    assert not lo, lo
+
+
+# --- B-D5e: webhook Zalo không trả mã ngoài 200 / 400 / 401 khi Redis mất / từ chối --------------------------------
+
+
+@pytest.mark.asyncio
+async def test_d5_20a_webhook_set_han_che_tro_giup_loi_ket_noi_van_200(
+    client, clear_redis_keys, redis_breaker_closed, monkeypatch
+):
+    """D5-20a (B-D5e) — ``SET NX`` khoá hạn chế câu trợ giúp ném ``ConnectionError`` CỦA REDIS-PY (không phải lớp builtin
+    mà ``_once_per_window`` từng bắt) ⇒ lùi bộ đếm trong tiến trình ⇒ 200 ``mode=help`` (trước D5: 503 ⇒ Zalo gửi lại)."""
+    monkeypatch.setattr(settings, "ZALO_BOT_WEBHOOK_SECRET", _D5_BI_MAT_WEBHOOK)
+    calls = []
+    with _d5_lenh_loi("set", "zalo_bot:help_throttle:", lambda: ConnectionError("Redis outage"), calls):
+        res = await _d5_goi_webhook(client, "xin chao", f"d5chat{uuid.uuid4().hex[:12]}")
+
+    assert calls, "tiền đề: SET khoá hạn chế trợ giúp phải tới Redis"
+    assert (res.status_code, res.json().get("mode")) == (200, "help"), res.text
+
+
+@pytest.mark.asyncio
+async def test_d5_20b_webhook_breaker_mo_o_han_muc_chat_van_200(
+    client, clear_redis_keys, redis_breaker_closed, monkeypatch
+):
+    """D5-20b (B-D5e) — breaker MỞ: ``safe_redis_incr`` của hạn mức theo chat ném ``CircuitBreakerError`` (nó chỉ nuốt
+    lỗi kết nối) ⇒ lùi bộ đếm trong tiến trình ⇒ ``/trangthai`` vẫn 200 (trước D5: 503)."""
+    monkeypatch.setattr(settings, "ZALO_BOT_WEBHOOK_SECRET", _D5_BI_MAT_WEBHOOK)
+    redis_breaker_closed.open()
+
+    res = await _d5_goi_webhook(client, "/trangthai", f"d5chat{uuid.uuid4().hex[:12]}")
+
+    assert (res.status_code, res.json().get("mode")) == (200, "status"), res.text
+
+
+@pytest.mark.asyncio
+async def test_d5_20c_webhook_oom_o_han_muc_chat_van_200(client, clear_redis_keys, redis_breaker_closed, monkeypatch):
+    """D5-20c (B-D5e) — Redis TỪ CHỐI (OOM) lệnh ``INCR`` hạn mức theo chat ⇒ lùi bộ đếm trong tiến trình ⇒ 200, không
+    503 (bắt "mất Redis" mà quên "từ chối vận hành" ⇒ đỏ)."""
+    monkeypatch.setattr(settings, "ZALO_BOT_WEBHOOK_SECRET", _D5_BI_MAT_WEBHOOK)
+    calls = []
+    with _d5_lenh_loi("incr", "zalo_bot:webhook_rl:", lambda: _d5_doc_loi_redis(_D5_OOM), calls):
+        res = await _d5_goi_webhook(client, "/trangthai", f"d5chat{uuid.uuid4().hex[:12]}")
+
+    assert calls, "tiền đề: INCR hạn mức chat phải tới Redis"
+    assert (res.status_code, res.json().get("mode")) == (200, "status"), res.text
+
+
+# --- J1 (R100): Redis từ chối XÁC THỰC được gọi đúng tên ở health / khởi động -------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_d5_j1_health_detailed_goi_dung_ten_redis_tu_choi_xac_thuc(redis_breaker_closed):
+    """J1 (R100) — ``/health/detailed`` gặp ``AuthenticationError`` (``WRONGPASS``) ⇒ log CRITICAL "Redis từ chối xác
+    thực" (trước D5: "Redis ping failed" mức error — không phân biệt với mất kết nối)."""
+    res, su_kien = await _d5_health_voi_ping_loi(lambda: _d5_doc_loi_redis(_D5_WRONGPASS))
+
+    assert res.status_code == 503, "tiền đề: Redis không dùng được ⇒ trang sức khoẻ 503"
+    assert ("critical", "Redis từ chối xác thực") in su_kien, su_kien
+
+
+@pytest.mark.asyncio
+async def test_d5_j1_doi_chung_mat_ket_noi_khong_goi_la_tu_choi_xac_thuc(redis_breaker_closed):
+    """J1 đối chứng — mất kết nối THƯỜNG (không phải xác thực) ⇒ KHÔNG gọi là "Redis từ chối xác thực"."""
+    _, su_kien = await _d5_health_voi_ping_loi(
+        lambda: ConnectionError("Error 111 connecting to redis:6379. Connection refused.")
+    )
+
+    assert ("error", "Redis ping failed") in su_kien and ("critical", "Redis từ chối xác thực") not in su_kien, su_kien
+
+
+def test_d5_j1_khoi_dong_kiem_redis_qua_safe_redis_ping():
+    """J1 (R100) — log KHỞI ĐỘNG đi qua cùng ``safe_redis_ping`` (nơi duy nhất gọi tên "Redis từ chối xác thực"): thân
+    ``lifespan`` của ``app/main.py`` gọi ``safe_redis_ping`` (khoá AST — lifespan thật dựng cả ứng dụng, không chạy được
+    gọn trong một ca)."""
+    import ast
+    from pathlib import Path
+
+    from app import main as app_main
+
+    cay = ast.parse(Path(app_main.__file__).read_text(encoding="utf-8"))
+    goi = {
+        n.func.id
+        for f in ast.walk(cay)
+        if isinstance(f, ast.AsyncFunctionDef) and f.name == "lifespan"
+        for n in ast.walk(f)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+    }
+    assert "safe_redis_ping" in goi, sorted(goi)

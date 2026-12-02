@@ -1412,3 +1412,70 @@ def test_r51_mot_nguon_phan_loai_khong_cho_nao_hoi_thang_tap_lop_ngoai_vi_tu():
         if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "_is_redis_loss"
     }
     assert can_goi <= da_goi, f"thiếu lời gọi _is_redis_loss ở: {sorted(can_goi - da_goi)}"
+
+
+# --------------------------------------------------------------------------- #
+# Gói D lượt D5 — R98 (owner 02-12): Redis ``-BUSY`` (script Lua chạy quá lâu) là MẤT REDIS ở kênh thời gian thực (hạ cấp,
+# không thoát worker), như MISCONF; ``BUSYKEY`` / ``BUSYGROUP`` vẫn là lỗi lệnh. Và vị từ "từ chối vận hành" là MỘT nguồn với
+# đường HTTP (``app.database.is_redis_operational_refusal``) — cập nhật có chủ đích khoá R51 (bỏ ``_is_redis_misconf``
+# riêng của socket).
+# --------------------------------------------------------------------------- #
+_DONG_BUSY = "BUSY Redis is busy running a script. You can only call SCRIPT KILL or SHUTDOWN NOSAVE."
+_DONG_KHONG_PHAI_BUSY = [
+    pytest.param("BUSYKEY Target key name already exists.", id="busykey"),
+    pytest.param("BUSYGROUP Consumer Group name already exists", id="busygroup"),
+]
+
+
+@pytest.mark.asyncio
+async def test_r98_bat_tay_dang_ky_bi_busy_thi_tu_choi_va_khong_mo_cong():
+    """R98 — ``_handshake``: SET nhịp tim bị Redis trả ``-BUSY`` ⇒ coi là mất Redis: trả ``None`` (Socket.IO vẫn bị từ chối,
+    supervisor thử lại), cổng KHÔNG mở, đường nghe vừa mở được đóng — không nổi lên (trước D5: ``ResponseError`` trơn ⇒
+    nhánh lỗi lập trình ⇒ worker thoát)."""
+    r = MagicMock()
+    pubsub = MagicMock()
+    pubsub.subscribe = AsyncMock()
+    pubsub.aclose = AsyncMock()
+    r.pubsub.return_value = pubsub
+    r.set = AsyncMock(side_effect=_doc_loi_redis(_DONG_BUSY))
+    r.sadd = AsyncMock()
+    with patch.object(sm, "redis_client", r), patch.object(sm, "_worker_id", "w-r98"):
+        assert await sm._handshake(first=False) is None
+    assert not sm.socket_enforcement_ready()
+    assert pubsub.aclose.await_count == 1
+    r.sadd.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dong", _DONG_KHONG_PHAI_BUSY)
+async def test_r98_bat_tay_busykey_busygroup_van_no_ra(dong):
+    """R98 đối chứng — ``BUSYKEY`` / ``BUSYGROUP`` (mã CHUNG TIỀN TỐ với ``BUSY``, là lỗi lệnh) ⇒ nổi lên như lỗi lập trình,
+    cổng không mở (so NGUYÊN TỪ, không ``startswith``)."""
+    r = MagicMock()
+    pubsub = MagicMock()
+    pubsub.subscribe = AsyncMock()
+    pubsub.aclose = AsyncMock()
+    r.pubsub.return_value = pubsub
+    r.set = AsyncMock(side_effect=_doc_loi_redis(dong))
+    with patch.object(sm, "redis_client", r), patch.object(sm, "_worker_id", "w-r98"):
+        with pytest.raises(redis_exc.ResponseError):
+            await sm._handshake(first=False)
+    assert not sm.socket_enforcement_ready()
+
+
+def test_d5_vi_tu_tu_choi_van_hanh_mot_nguon_voi_duong_http():
+    """MỘT nguồn (§7, D5): thân ``_is_redis_loss`` hỏi ``is_redis_operational_refusal`` — CÙNG đối tượng hàm với
+    ``app.database`` (đường HTTP / helper nghiêm) — và ``socket_manager.py`` không còn hàm phân loại theo mã riêng (bản sao
+    luật MISCONF cũ sẽ trôi khỏi luật chung, ví dụ thiếu BUSY)."""
+    from app import database as db_module
+
+    cay = ast.parse(Path(sm.__file__).read_text(encoding="utf-8"))
+    than = [f for f in ast.walk(cay) if isinstance(f, ast.FunctionDef) and f.name == "_is_redis_loss"]
+    assert len(than) == 1, "không thấy đúng một hàm _is_redis_loss"
+    goi = {n.func.id for n in ast.walk(than[0]) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+    ham_rieng = sorted(
+        f.name for f in ast.walk(cay)
+        if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)) and "misconf" in f.name.lower()
+    )
+    thay = ("is_redis_operational_refusal" in goi, sm.is_redis_operational_refusal is db_module.is_redis_operational_refusal, ham_rieng)
+    assert thay == (True, True, []), thay

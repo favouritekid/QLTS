@@ -1239,6 +1239,22 @@ class _LogRecorder:
         return grouped
 
 
+#: Gói D D5 — dòng lỗi máy chủ THẬT; ngoại lệ dựng bằng bộ đọc lỗi của redis-py (``DefaultParser.parse_error``).
+_D5_OOM = "OOM command not allowed when used memory > 'maxmemory'."
+_D5_READONLY = "READONLY You can't write against a read only replica."
+_D5_MISCONF = "MISCONF Errors writing to the AOF file: No space left on device"
+_D5_BUSY = "BUSY Redis is busy running a script. You can only call SCRIPT KILL or SHUTDOWN NOSAVE."
+_D5_WRONGTYPE = "WRONGTYPE Operation against a key holding the wrong kind of value"
+
+
+def _d5_loi_redis(dong_tra_ve: str):
+    """Nhà máy ngoại lệ cho ``_redis_command_failing_on`` / ``_redis_eval_failing_on`` (chúng gọi ``exc_type(<chữ>)``):
+    bỏ qua chữ, trả ngoại lệ redis-py THẬT dựng từ ``dong_tra_ve``."""
+    from redis.connection import DefaultParser
+
+    return lambda _chu: DefaultParser.parse_error(dong_tra_ve)
+
+
 @pytest.mark.asyncio
 @pytest.mark.security
 class TestStrictRedisReads:
@@ -1295,6 +1311,30 @@ class TestStrictRedisReads:
         redis_breaker_reset.open()
         with pytest.raises(db_module.RedisUnavailableError):
             await helper(self._KEY, "test.label")
+
+    @pytest.mark.parametrize(
+        "dong", [_D5_OOM, _D5_READONLY, _D5_MISCONF, _D5_BUSY], ids=["oom", "readonly", "misconf", "busy"]
+    )
+    async def test_d5_15_operational_refusal_raises_unavailable(self, clear_redis_keys, redis_breaker_reset, dong):
+        """D5-15 (B-D5c, R98) — Redis TỪ CHỐI vì lý do vận hành ở đọc nghiêm ⇒ ``RedisUnavailableError`` (cùng nhánh
+        "không kiểm được" của mọi nơi gọi), không phải ``ResponseError`` lọt ra thành 500."""
+        calls = []
+        with _redis_command_failing_on("get", "login_attempts:", _d5_loi_redis(dong), calls):
+            with pytest.raises(db_module.RedisUnavailableError):
+                await db_module.redis_get_or_raise(self._KEY, "test.label")
+
+        assert calls, "lệnh GET chưa tới Redis — ca không đo gì"
+
+    async def test_d5_15b_command_error_is_not_unavailable(self, clear_redis_keys, redis_breaker_reset):
+        """D5-15b (B-D5b, đối chứng) — lỗi LỆNH (``WRONGTYPE``) ở đọc nghiêm KHÔNG bị đổi thành ``RedisUnavailableError``:
+        nổi lên NGUYÊN lớp ``ResponseError`` (500), không thành câu "thử lại sau" của 503."""
+        calls = []
+        with _redis_command_failing_on("get", "login_attempts:", _d5_loi_redis(_D5_WRONGTYPE), calls):
+            with pytest.raises(RedisResponseError) as excinfo:
+                await db_module.redis_get_or_raise(self._KEY, "test.label")
+
+        assert calls, "lệnh GET chưa tới Redis — ca không đo gì"
+        assert type(excinfo.value) is RedisResponseError, type(excinfo.value)
 
 
 
@@ -3982,3 +4022,56 @@ class TestZaloLinkCodeSwap:
 
         con_tro = await test_redis_client.get(f"{ZALO_PREFIX}user:{self._UID}")
         assert (ma, await test_redis_client.get(f"{ZALO_PREFIX}XXXXXX"), con_tro) == ("YYYYYY", "777777", "YYYYYY")
+
+
+@pytest.mark.asyncio
+@pytest.mark.security
+class TestD5OperationalRefusalOnD1Paths:
+    """Gói D D5 nối D1 (B-D5c): Redis TỪ CHỐI vì lý do vận hành ở các helper nghiêm của D1 ⇒ đúng HỢP ĐỒNG của từng nơi
+    gọi (R87, R93, R94), không phải 500. Đường request THẬT (router commit); hash đo bằng phiên CSDL riêng."""
+
+    async def test_d5_17_link_code_script_misconf_is_503_r87(
+        self, client, regular_user_in_db, clear_redis_keys, redis_breaker_reset
+    ):
+        """D5-17 (R87) — script đổi mã liên kết Zalo bị MISCONF ⇒ ``POST /api/zalo-bot/link-code`` 503
+        ``SERVICE_UNAVAILABLE`` + câu gián đoạn chung (trước D5: ``ResponseError`` lọt ⇒ 500)."""
+        access = await _dang_nhap(client, regular_user_in_db)
+        calls = []
+        with _redis_eval_failing_on(ZALO_PREFIX, _d5_loi_redis(_D5_MISCONF), calls):
+            res = await _tao_ma_zalo(client, access)
+
+        assert calls, "script đổi mã chưa được gọi"
+        assert (res.status_code, res.json()) == (503, {"detail": CAU_R87, "error_code": "SERVICE_UNAVAILABLE"}), res.text
+
+    async def test_d5_18_consume_readonly_is_r93_not_500(
+        self, client, regular_user_in_db, clear_redis_keys, test_redis_client, redis_breaker_reset
+    ):
+        """D5-18 (R93) — lệnh TIÊU link (so-và-ghi-đè, bước 7) bị READONLY ⇒ 401 + câu R2/R93 + ``INVALID_TOKEN``, hash
+        không đổi (trước D5: ``ReadOnlyError`` lọt ⇒ 500)."""
+        u = regular_user_in_db
+        t = await _cap_link(u["email"])
+        hash_truoc = await _hash_cua(u["id"])
+        calls = []
+        with _redis_eval_failing_on("reset_gen:", _d5_loi_redis(_D5_READONLY), calls):
+            res = await _dat_lai(client, t, MAT_KHAU_A)
+
+        assert calls, "script tiêu link chưa được gọi"
+        assert (_tu_choi(res), _ma_loi(res), await _hash_cua(u["id"])) == ((401, CAU_R93), "INVALID_TOKEN", hash_truoc), (
+            res.text
+        )
+
+    async def test_d5_25_cancel_link_misconf_refuses_change_r94(
+        self, client, regular_user_in_db, clear_redis_keys, test_redis_client, redis_breaker_reset
+    ):
+        """D5-25 (R94) — ``SET reset_gen:*`` (huỷ link khi tự đổi mật khẩu) bị MISCONF ⇒ ``/api/auth/change-password`` 503
+        ``SERVICE_UNAVAILABLE`` + câu R94, mật khẩu KHÔNG đổi (trước D5: ``ResponseError`` lọt ⇒ 500)."""
+        u = regular_user_in_db
+        access = await _dang_nhap(client, u)
+        hash_truoc = await _hash_cua(u["id"])
+        calls = []
+        with _redis_command_failing_on("set", "reset_gen:", _d5_loi_redis(_D5_MISCONF), calls):
+            res = await _doi_mat_khau(client, access, u["password"], MAT_KHAU_A)
+
+        assert calls, "lệnh SET reset_gen chưa tới Redis — ca không đo gì"
+        thay = (res.status_code, _ma_loi(res), _tu_choi(res)[1], await _hash_cua(u["id"]))
+        assert thay == (503, "SERVICE_UNAVAILABLE", CAU_R94, hash_truoc), res.text
