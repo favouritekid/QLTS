@@ -3227,6 +3227,15 @@ def _redis_eval_failing_on(key_prefix: str, exc_type, calls: list):
     return patch.object(db_module.redis_client, "eval", _eval)
 
 
+async def _cho_ben_kia(hang_rao: "asyncio.Barrier", han: float = 3.0) -> None:
+    """Một nhịp hàng rào ``asyncio.Barrier`` có hạn: bên kia không tới (mã không đua ở chỗ này) ⇒ hết hạn rồi đi tiếp,
+    không treo. ``Barrier`` dùng lại được qua nhiều nhịp (M8)."""
+    try:
+        await asyncio.wait_for(hang_rao.wait(), timeout=han)
+    except (asyncio.TimeoutError, asyncio.BrokenBarrierError):
+        pass
+
+
 def _hibp(lo=(False, 0)):
     return patch("app.services.user_service.check_password_breached", new_callable=AsyncMock, return_value=lo)
 
@@ -3482,17 +3491,20 @@ class TestResetLinkGeneration:
         Khoá bất biến MỚI (so-và-ghi-đè nguyên tử) — không cần đỏ-trước. Biến thể V5 (GET rồi SET riêng) ⇒ cả hai thắng."""
         u = regular_user_in_db
         t = await _cap_link(u["email"])
-        hang_rao = asyncio.Barrier(2)
         get_goc = db_module.redis_client.get
 
         async def _get(*args, **kwargs):
             key = args[0] if args else None
-            if isinstance(key, str) and key.startswith("reset_gen:"):
-                try:
-                    await asyncio.wait_for(hang_rao.wait(), timeout=3)
-                except (asyncio.TimeoutError, asyncio.BrokenBarrierError):
-                    pass
-            return await get_goc(*args, **kwargs)
+            if not (isinstance(key, str) and key.startswith("reset_gen:")):
+                return await get_goc(*args, **kwargs)
+            # Hai nhịp: cả hai cùng tới lệnh đọc, cả hai ĐỌC XONG, rồi mới trả kết quả — bên tới sau không kịp đọc rồi
+            # ghi trước khi bên kia đọc (mỗi lượt đọc reset_gen đều qua đây, kể cả lượt đọc của biến thể GET-rồi-SET).
+            await _cho_ben_kia(hang_rao)
+            gia_tri = await get_goc(*args, **kwargs)
+            await _cho_ben_kia(hang_rao)
+            return gia_tri
+
+        hang_rao = asyncio.Barrier(2)
 
         async def _mot_luot(mat_khau: str):
             async with db_module.AsyncSessionLocal() as s:
@@ -3817,12 +3829,12 @@ class TestZaloLinkCodeSwap:
         get_goc = db_module.redis_client.get
 
         async def _get(*args, **kwargs):
-            if args and args[0] == con_tro_khoa:
-                try:
-                    await asyncio.wait_for(hang_rao.wait(), timeout=2)
-                except (asyncio.TimeoutError, asyncio.BrokenBarrierError):
-                    pass
-            return await get_goc(*args, **kwargs)
+            if not (args and args[0] == con_tro_khoa):
+                return await get_goc(*args, **kwargs)
+            await _cho_ben_kia(hang_rao)
+            gia_tri = await get_goc(*args, **kwargs)
+            await _cho_ben_kia(hang_rao)
+            return gia_tri
 
         with patch.object(db_module.redis_client, "get", _get):
             await asyncio.gather(
