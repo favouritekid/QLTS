@@ -1588,6 +1588,10 @@ async def change_password(
                 "Please choose a different password."
             )
 
+        # R89 / R94 (gói D, D1.3): huỷ mọi link đặt lại còn hạn SAU ba phép kiểm đầu vào (bị từ chối ở đó ⇒ không chạm
+        # ``reset_gen``, B-D1m) và TRƯỚC khi đổi hash; không huỷ được ⇒ 503 R94, mật khẩu không đổi (B-D1l).
+        await cancel_password_reset_links(user.id)
+
         user.password_hash = get_password_hash(new_password)
         db.add(user)
 
@@ -1653,6 +1657,11 @@ async def set_password_by_admin(
         # ✅ SECURITY: Prevent setting the same password (for consistency)
         if verify_password(new_password, user.password_hash):
             raise BadRequest(detail="New password must be different from the current password")
+
+        # R89 / R94 (gói D, D1.3): huỷ link đặt lại TRƯỚC đổi hash và TRƯỚC thu hồi phiên — huỷ hỏng thì chưa đặt
+        # ``user_blacklist``, chưa cắt socket nào ⇒ câu "chưa thay đổi gì" đúng nghĩa; thu hồi hỏng SAU khi huỷ xong ⇒
+        # link đã chết, mật khẩu giữ nguyên (lệch về phía an toàn).
+        await cancel_password_reset_links(user.id)
 
         user.password_hash = get_password_hash(new_password)
         user.password_reset_required = True
