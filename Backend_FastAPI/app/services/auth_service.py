@@ -144,24 +144,30 @@ def create_refresh_token(
 # PASSWORD RESET TOKEN MANAGEMENT
 # =============================================================================
 
-def create_password_reset_token(email: str, generation: int = 1) -> str:
+#: Đời của link đặt lại mật khẩu (giây) — MỘT nguồn cho hạn của token và hạn của ``reset_gen:{uid}``
+#: (``user_service``); dấu tiêu / huỷ link sống lâu hơn số này (``user_service.RESET_GEN_TOMBSTONE_TTL_SECONDS``).
+PASSWORD_RESET_TOKEN_TTL_SECONDS = 1800
+
+
+def create_password_reset_token(email: str, generation: str) -> str:
     """
     Create JWT token for password reset flow.
 
     Business Rules:
-    - Short-lived (30 minutes)
-    - Contains email, password_reset scope, and generation counter
-    - Generation counter invalidates older outstanding tokens
-    - Single-use (should be invalidated after use)
+    - Short-lived (``PASSWORD_RESET_TOKEN_TTL_SECONDS``)
+    - Contains email, password_reset scope, and the link generation
+    - Gói D (D1.2, R85): ``generation`` là CHUỖI NGẪU NHIÊN 22 ký tự do ``handle_forgot_password`` sinh và ghi vào
+      ``reset_gen:{uid}``; chỉ link mang ĐÚNG chuỗi Redis đang giữ mới được nhận. BẮT BUỘC — không còn mặc định
+      ``1`` (một token thiếu thế hệ không được sinh ra từ mã này).
 
     Args:
         email: User's email address
-        generation: Monotonic counter — only the latest generation is accepted
+        generation: Thế hệ link (chuỗi ngẫu nhiên)
 
     Returns:
         Encoded JWT password reset token
     """
-    expire = datetime.now(timezone.utc) + timedelta(minutes=30)
+    expire = datetime.now(timezone.utc) + timedelta(seconds=PASSWORD_RESET_TOKEN_TTL_SECONDS)
 
     to_encode = {
         "exp": expire,
@@ -208,7 +214,8 @@ def verify_password_reset_token(token: str) -> Optional[Dict]:
         if not email:
             return None
 
-        return {"email": email, "gen": payload.get("gen", 1)}
+        # Trả ``gen`` ĐÚNG như trong token; thiếu ⇒ ``None`` (gói D, D1.2 — không bịa thế hệ ``1`` cho token cũ).
+        return {"email": email, "gen": payload.get("gen")}
 
     except JWTError:
         return None

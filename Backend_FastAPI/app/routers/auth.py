@@ -29,6 +29,7 @@ from ..utils.exceptions import (  # ✅ PHASE 1: Import custom exceptions
     AuthStateUnavailable,
     CacheServiceError,
     InvalidCredentials,
+    LoginBlacklistClearUnavailable,
     RefreshRotationUnavailable,
     RefreshStateUnavailable,
     SessionRevocationError,
@@ -136,8 +137,11 @@ def _deny_if_not_active(user, *, ip_address):
     Do NOT record a failed lockout attempt here: this is a legitimate deny,
     not a brute-force attempt. Status is whitelisted on ``"active"`` so every
     other value (inactive/pending/banned/suspended/locked) is rejected.
+
+    The predicate itself lives in ``user_service.is_account_active`` — ONE
+    source shared with the password-reset page (R97, gói D D1).
     """
-    if user.status != "active":
+    if not user_service.is_account_active(user):
         log.warning(
             "Token issuance blocked: account not active",
             user_id=user.id,
@@ -176,10 +180,12 @@ async def _complete_login_flow(
         user, ip_address=request.client.host if request.client else None
     )
 
+    # R86 (gói D, D1.4): Redis không xác nhận được việc gỡ ``user_blacklist`` ⇒ TỪ CHỐI 503 TRƯỚC mọi token / khoá
+    # ``session:*`` / hàng phiên / cookie. Chỉ bắt lỗi "Redis không trả lời" — lỗi khác vẫn nổi lên (không nuốt).
     try:
         await user_service.remove_user_from_global_blacklist(user.id)
-    except Exception as e:
-        log.error("Failed to remove user from global blacklist", user_id=user.id, error=str(e))
+    except RedisUnavailableError:
+        raise LoginBlacklistClearUnavailable() from None
 
     # 1. Create tokens
     refresh_token = security.create_refresh_token(data={"sub": user.username})

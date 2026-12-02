@@ -10,12 +10,13 @@ Three flows:
   inactive and flip the user's per-channel preference.
 
 Atomicity guarantees:
-- Code creation uses ``SET NX`` so colliding codes are rejected by Redis,
-  not by the application.
+- Code creation is ONE Lua script (collision check + revoke previous code
+  + write pointer and code), so colliding codes are rejected by Redis and
+  two concurrent generations leave one live code (gói D, D1.5).
 - Code consumption uses ``GETDEL`` so two webhook deliveries racing on
   the same code can't both succeed.
-- Both operations return early on Redis failure (``safe_redis_*`` helpers
-  shield via the circuit breaker).
+- Creation fails CLOSED on Redis failure (503); consumption returns early
+  (``safe_redis_getdel`` shields via the circuit breaker).
 """
 from __future__ import annotations
 
@@ -67,35 +68,43 @@ async def generate_link_code(
 ) -> Tuple[str, Optional[Callable]]:
     """Generate a fresh link code for ``user_id``.
 
-    Side effects:
-    - Deletes any previous unconsumed code for the same user.
-    - Inserts the new code with ``SET NX EX``; retries up to 5 times on
-      collision before raising.
+    Side effects (gói D, D1.5 — R84 / R87), in ONE atomic Redis script
+    (``app.database.redis_swap_link_code_or_raise``):
+    - the new code must not collide with a live key (else: retry another
+      code, nothing touched);
+    - the previous unconsumed code of the same user is deleted (v5/E1 — a
+      stale screenshot can't hijack the new binding window);
+    - the user pointer and the new code are written with ``EX``.
+    Two concurrent calls for one user leave exactly ONE live code. Redis not
+    answering ⇒ ``RedisUnavailableError`` goes up (global handler ⇒ 503 R87);
+    no code is returned. A pointer that is not a 6-char code ⇒ nothing is
+    deleted and ``RedisUnavailableError`` (the script never deletes a key
+    outside the code family).
 
     Returns ``(code, post_commit_callback)``. The callback is a no-op
     that just emits a structured log line — the router pattern still
     calls it after ``db.commit()`` for symmetry with other services.
     """
-    from app.database import (
-        safe_redis_delete,
-        safe_redis_get,
-        safe_redis_set,
-    )
+    from app.database import RedisUnavailableError, redis_swap_link_code_or_raise
 
     pointer_key = _user_pointer_key(user_id)
-    prev_code = await safe_redis_get(pointer_key)
-    if prev_code:
-        # v5/E1 — kill the previous code so a stale screenshot can't be
-        # used to hijack the new binding window.
-        await safe_redis_delete(_code_key(prev_code))
 
     for _ in range(_GEN_RETRIES):
         code = "".join(secrets.choice(_CODE_ALPHABET) for _ in range(_CODE_LENGTH))
-        created = await safe_redis_set(
-            _code_key(code), str(user_id), ex=LINK_CODE_TTL, nx=True
+        result = await redis_swap_link_code_or_raise(
+            pointer_key,
+            _code_key(code),
+            code,
+            str(user_id),
+            LINK_CODE_TTL,
+            LINK_CODE_PREFIX,
+            "zalo_bot.link_code",
         )
-        if created:
-            await safe_redis_set(pointer_key, code, ex=LINK_CODE_TTL)
+        if result == -1:
+            # Con trỏ không đúng dạng mã: KHÔNG in con trỏ (có thể là dữ liệu lạ / của người khác).
+            log.error("Zalo Bot link pointer malformed — refused", user_id=user_id)
+            raise RedisUnavailableError("zalo_bot.link_code: malformed pointer")
+        if result == 1:
 
             async def _post_commit() -> None:
                 log.info("Zalo Bot link code generated", user_id=user_id)

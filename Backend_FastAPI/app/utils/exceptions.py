@@ -704,6 +704,19 @@ class AccessStateUnavailable(AuthStateUnavailable):
     """
 
 
+class LoginBlacklistClearUnavailable(AuthStateUnavailable):
+    """Đăng nhập mà Redis KHÔNG xác nhận được việc gỡ ``user_blacklist:{id}`` ⇒ TỪ CHỐI (HTTP 503) — R86 (gói D, D1.4).
+
+    ``user_blacklist`` là dấu "đã đăng xuất mọi nơi" (đổi / đặt lại mật khẩu, khoá tài khoản…). Trước D1, lệnh gỡ
+    lỗi bị nuốt và đăng nhập vẫn đi tiếp, rồi người dùng bị đá ra ở request sau (dấu còn đó). Nay ``/login`` và
+    ``/verify-mfa`` (cùng ``_complete_login_flow``) từ chối NGAY, TRƯỚC khi tạo token / khoá ``session:*`` / hàng
+    phiên / cookie. "Redis TRẢ LỜI: không có khoá" (DEL = 0) vẫn là đăng nhập bình thường.
+
+    Không khai gì riêng: mã ``AUTH_STATE_UNAVAILABLE``, câu R86 và ``Retry-After`` lấy từ ``AuthStateUnavailable``
+    (một nguồn). Tên lớp riêng để log phân biệt được.
+    """
+
+
 class RefreshRotationUnavailable(ServiceUnavailableError):
     """``POST /auth/refresh`` failed AFTER the rotation started (Redis pipeline of STEP 7, or the DB commit of STEP 8) (HTTP 503).
 

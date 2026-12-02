@@ -223,20 +223,27 @@ async def reset_user(db: AsyncSession) -> models.User:
 @pytest.mark.asyncio
 @pytest.mark.security
 class TestResetTokenLifecycle:
-    """Only the latest reset token should be accepted."""
+    """Gói D (D1.2): chỉ link mang ĐÚNG thế hệ (chuỗi ngẫu nhiên 22 ký tự) Redis đang giữ ở ``reset_gen:{uid}`` được nhận.
+
+    Bốn ca cũ của lớp này dựng ``reset_gen`` SỐ và ``generation=1/2`` (bộ đếm INCR) — sửa có chủ đích:
+    - ``test_verify_token_without_gen_defaults_to_1`` ⇒ ``…_returns_none`` (bỏ mặc định ``gen=1``, bắt biến thể V4);
+    - ``test_stale_token_rejected_when_newer_exists`` ⇒ G5 (thế hệ chuỗi KHÁC ⇒ R82);
+    - ``test_latest_token_accepted`` ⇒ đối chứng bằng thế hệ chuỗi;
+    - ``test_token_single_use_enforced`` (câu "already been used" của SET NX) ⇒ thay bằng G2 (``TestResetLinkGeneration``);
+    - ``test_token_claimed_atomically_via_set_nx`` (khoá ``reset_token_used`` — R90 BỎ) ⇒ thay bằng G3 + G9.
+    """
 
     async def test_verify_token_returns_dict_with_gen(self):
-        """verify_password_reset_token returns dict with email and gen."""
-        token = create_password_reset_token("test@example.com", generation=3)
+        """verify_password_reset_token returns dict with email and the generation string, unchanged."""
+        token = create_password_reset_token("test@example.com", generation="AbCdEfGhIjKlMnOpQrSt_-")
         result = verify_password_reset_token(token)
 
         assert result is not None
         assert result["email"] == "test@example.com"
-        assert result["gen"] == 3
+        assert result["gen"] == "AbCdEfGhIjKlMnOpQrSt_-"
 
-    async def test_verify_token_without_gen_defaults_to_1(self):
-        """Legacy tokens without gen field default to generation 1."""
-        # Simulate legacy token (no gen claim)
+    async def test_verify_token_without_gen_returns_none(self):
+        """Token thiếu ``gen`` ⇒ ``gen`` là ``None`` — không bịa thế hệ ``1`` (biến thể V4 giữ mặc định ⇒ ĐỎ ở đây)."""
         import jwt
         from app.config import settings
 
@@ -251,33 +258,32 @@ class TestResetTokenLifecycle:
 
         assert result is not None
         assert result["email"] == "legacy@example.com"
-        assert result["gen"] == 1
+        assert result["gen"] is None
 
-    async def test_stale_token_rejected_when_newer_exists(self, db: AsyncSession, reset_user: models.User):
-        """Older reset token is rejected when a newer one was requested."""
-        from app.database import safe_redis_set
+    async def test_g5_other_generation_string_rejected_r82(
+        self, db: AsyncSession, reset_user: models.User, clear_redis_keys, test_redis_client
+    ):
+        """G5 — ``reset_gen`` giữ một chuỗi 22 ký tự KHÁC thế hệ của link ⇒ ``InvalidToken`` câu R82.
 
-        # Simulate generation counter at 2 (user requested reset twice)
-        gen_key = f"reset_gen:{reset_user.id}"
-        await safe_redis_set(gen_key, "2", ex=1800)
+        Đỏ-trước trên a57c6c70 CHỈ vì câu chữ (mã cũ từ chối qua ``ValueError``) — không dùng làm bằng chứng bất biến."""
+        from app.utils.exceptions import InvalidToken
 
-        # Create token with generation 1 (the older request)
-        old_token = create_password_reset_token(reset_user.email, generation=1)
+        await test_redis_client.set(f"reset_gen:{reset_user.id}", "ZZZZZZZZZZZZZZZZZZZZZZ", ex=1800)
+        token = create_password_reset_token(reset_user.email, generation="AAAAAAAAAAAAAAAAAAAAAA")
 
-        with pytest.raises(Exception) as exc_info:
-            await user_service.reset_password(db, token=old_token, new_password="NewSecure123!")
+        with patch("app.services.user_service.check_password_breached", new_callable=AsyncMock, return_value=(False, 0)):
+            with pytest.raises(InvalidToken) as loi:
+                await user_service.reset_password(db, token=token, new_password="BrandNewPass123!")
 
-        assert "superseded" in str(exc_info.value).lower() or "InvalidToken" in type(exc_info.value).__name__
+        assert loi.value.detail == CAU_R82
 
-    async def test_latest_token_accepted(self, db: AsyncSession, reset_user: models.User):
-        """Latest generation reset token is accepted."""
-        from app.database import safe_redis_set
-
-        gen_key = f"reset_gen:{reset_user.id}"
-        await safe_redis_set(gen_key, "2", ex=1800)
-
-        # Create token with current generation
-        token = create_password_reset_token(reset_user.email, generation=2)
+    async def test_latest_token_accepted(
+        self, db: AsyncSession, reset_user: models.User, clear_redis_keys, test_redis_client
+    ):
+        """Đối chứng: link mang ĐÚNG thế hệ ``reset_gen`` đang giữ ⇒ được nhận."""
+        the_he = "MoiNhatMoiNhatMoiNhat_"
+        await test_redis_client.set(f"reset_gen:{reset_user.id}", the_he, ex=1800)
+        token = create_password_reset_token(reset_user.email, generation=the_he)
 
         # Mock HIBP to avoid external call
         with patch("app.services.user_service.check_password_breached", new_callable=AsyncMock, return_value=(False, 0)):
@@ -286,51 +292,41 @@ class TestResetTokenLifecycle:
             )
             assert user.id == reset_user.id
 
-    async def test_token_single_use_enforced(self, db: AsyncSession, reset_user: models.User):
-        """Token cannot be used twice — marked used BEFORE flush, not in callback."""
-        from app.database import safe_redis_set
+    async def test_g6_legacy_numeric_link_rejected_r82(
+        self, db: AsyncSession, reset_user: models.User, clear_redis_keys, test_redis_client
+    ):
+        """G6 — link dạng CŨ (cấp trước D1): ``reset_gen`` = ``"1"``, token ``gen`` = số ``1`` ⇒ R82, không đổi mật khẩu.
 
-        gen_key = f"reset_gen:{reset_user.id}"
-        await safe_redis_set(gen_key, "1", ex=1800)
+        Đỏ trên a57c6c70 (mã cũ nhận). Hai lớp cùng che ca này: bước 2 (``gen`` phải là chuỗi 22 ký tự) và bước 4 (so
+        ``"1"`` với ``1`` ⇒ lệch). Biến thể V20 bỏ CẢ HAI lớp mới làm ca này đỏ."""
+        from app.utils.exceptions import InvalidToken
 
-        token = create_password_reset_token(reset_user.email, generation=1)
-
-        # First use succeeds — token is marked used during reset_password (before flush)
-        with patch("app.services.user_service.check_password_breached", new_callable=AsyncMock, return_value=(False, 0)):
-            user, callback = await user_service.reset_password(
-                db, token=token, new_password="FirstNewPass123!"
-            )
-            # Token is already marked used in Redis at this point (not waiting for callback)
-
-        # Second use fails immediately (token already marked used)
-        with pytest.raises(Exception) as exc_info:
-            await user_service.reset_password(
-                db, token=token, new_password="SecondNewPass123!"
-            )
-        assert "already been used" in str(exc_info.value).lower()
-
-    async def test_token_claimed_atomically_via_set_nx(self, db: AsyncSession, reset_user: models.User):
-        """Token is claimed atomically via SET NX at the start of reset_password().
-        Even if the function crashes later, the token is already consumed."""
-        from app.database import safe_redis_set, safe_redis_get
-        import hashlib
-
-        gen_key = f"reset_gen:{reset_user.id}"
-        await safe_redis_set(gen_key, "1", ex=1800)
-
-        token = create_password_reset_token(reset_user.email, generation=1)
-        token_hash = hashlib.sha256(token.encode()).hexdigest()[:32]
-        used_key = f"reset_token_used:{token_hash}"
-
-        # Before reset: key should not exist
-        assert await safe_redis_get(used_key) is None
+        await test_redis_client.set(f"reset_gen:{reset_user.id}", "1", ex=1800)
+        token = create_password_reset_token(reset_user.email, generation=1)  # cố ý: số, như link cấp trước D1
+        hash_truoc = reset_user.password_hash
 
         with patch("app.services.user_service.check_password_breached", new_callable=AsyncMock, return_value=(False, 0)):
-            await user_service.reset_password(db, token=token, new_password="TestPass123!")
+            with pytest.raises(InvalidToken) as loi:
+                await user_service.reset_password(db, token=token, new_password="BrandNewPass123!")
 
-        # After reset (before commit): used key should already exist (SET NX at top)
-        used_value = await safe_redis_get(used_key)
-        assert used_value is not None, "Token should be claimed atomically via SET NX"
+        assert (loi.value.detail, reset_user.password_hash) == (CAU_R82, hash_truoc)
+
+    async def test_g9_garbage_token_writes_no_redis_key(
+        self, db: AsyncSession, clear_redis_keys, test_redis_client
+    ):
+        """G9 — chuỗi rác ⇒ ``InvalidToken`` và KHÔNG khoá ``reset_*`` nào được ghi (B-D1d: không ghi trước khi biết link
+        thật). Đếm bằng SCAN theo tiền tố (không ``DBSIZE``). Đỏ trên a57c6c70: SET NX ghi ``reset_token_used:*`` TRƯỚC kiểm
+        chữ ký."""
+        from app.utils.exceptions import InvalidToken
+
+        async def _dem() -> int:
+            return len([k async for k in test_redis_client.scan_iter(match="reset_*")])
+
+        truoc = await _dem()
+        with pytest.raises(InvalidToken):
+            await user_service.reset_password(db, token="rac-khong-phai-jwt", new_password="BrandNewPass123!")
+
+        assert await _dem() == truoc
 
 
 # =============================================================================
@@ -475,47 +471,29 @@ class TestForgotPasswordThrottlingFailClosed:
         # Token should NOT have been created (blocked before reaching that point)
         mock_token.assert_not_called()
 
-    async def test_forgot_password_no_email_when_gen_bump_fails(
+    async def test_forgot_password_no_email_when_gen_write_fails(
         self,
         db: AsyncSession,
         reset_user: models.User,
+        clear_redis_keys,
+        redis_breaker_reset,
     ):
-        """If generation bump fails, email should NOT be sent (fail-closed).
+        """Ghi thế hệ ``reset_gen`` không được Redis xác nhận ⇒ KHÔNG tạo token, KHÔNG gửi thư (fail-closed, vẫn 202).
 
-        The rate-limit pipeline runs first, so we must let it succeed.
-        Only the second pipeline call (gen bump) should fail.
+        Gói D (D1.2): bản cũ vá ``safe_redis_pipeline`` cho lượt INCR thế hệ — đường ấy không còn (thế hệ là chuỗi ngẫu
+        nhiên ghi bằng ``SET``). Giả lỗi ĐÚNG lệnh ``SET reset_gen:*``; hạn mức theo email (GET + pipeline) chạy thật.
         """
-        from contextlib import asynccontextmanager
-        from unittest.mock import MagicMock
+        from app import celery_utils
 
-        call_count = 0
-
-        @asynccontextmanager
-        async def selective_pipeline_mock(**kwargs):
-            """First call (rate-limit) succeeds, second call (gen bump) fails."""
-            nonlocal call_count
-            call_count += 1
-            if call_count == 1:
-                # Rate-limit pipeline — return a mock pipe that works
-                pipe = MagicMock()
-                pipe.incr = MagicMock()
-                pipe.expire = MagicMock()
-                pipe.execute = AsyncMock(return_value=[1, True])
-                yield pipe
-            else:
-                # Gen bump pipeline — fail
-                raise ConnectionError("Redis pipeline down for gen bump")
-
-        with (
-            # Let safe_redis_get work normally (rate-limit GET check)
-            patch("app.services.user_service.safe_redis_get", return_value=None),
-            patch("app.services.user_service.safe_redis_pipeline", side_effect=selective_pipeline_mock),
-            patch("app.services.user_service.create_password_reset_token") as mock_token,
-        ):
+        calls = []
+        with _redis_command_failing_on("set", "reset_gen:", RedisConnectionError, calls), \
+                patch("app.services.user_service.create_password_reset_token") as mock_token, \
+                patch.object(celery_utils.send_password_reset_email_task, "delay") as mock_mail:
             await user_service.handle_forgot_password(db, email_in=reset_user.email)
 
-        # Token should NOT have been created (gen bump failed → no email)
+        assert calls, "lệnh SET reset_gen chưa tới Redis — ca không đo gì"
         mock_token.assert_not_called()
+        mock_mail.assert_not_called()
 
 
 # =============================================================================
@@ -3193,17 +3171,814 @@ class TestAccessAndRefreshUnderOneOutage:
 
 
 # =============================================================================
-# R2 (bảng câu chữ owner duyệt 26-11) — câu tiếng Việt của đặt lại mật khẩu khi Redis không nhận lượt giành mã
+# 13. GÓI D — LƯỢT D1 (kế hoạch bản 3.1 §4 D1.2–D1.6; quyết định owner R82, R84–R97)
 # =============================================================================
-async def test_r2_redis_khong_nhan_luot_gianh_ma_dat_lai_thi_tu_choi_cau_tieng_viet():
-    """SET NX giành mã đặt lại không chạy được ⇒ vẫn TỪ CHỐI bằng ``InvalidToken`` (fail-closed, lớp / mã trạng thái giữ nguyên),
-    câu tiếng Việt nguyên văn; không đọc mã, không chạm CSDL."""
-    from app.utils.exceptions import InvalidToken
+#
+# Mỗi ca canh MỘT bất biến, đo ở tầng nó sống: hash bằng phiên CSDL RIÊNG, khoá Redis bằng client RIÊNG
+# (``test_redis_client``), phản hồi qua request THẬT. Link đặt lại lấy THẬT từ ``handle_forgot_password`` (vá
+# ``send_password_reset_email_task.delay`` để bắt ``reset_url``), trừ ca ghi "dựng tay". Mọi ca vá
+# ``check_password_breached`` — HIBP KHÔNG bị tắt khi chạy test (kế hoạch §6 mục 12).
+#
+# R2 (bảng câu chữ owner duyệt 26-11): câu "Chưa xử lý được yêu cầu đặt lại mật khẩu. Vui lòng thử lại sau." khi Redis
+# không trả lời. Ca cũ ``test_r2_redis_khong_nhan_luot_gianh_ma_dat_lai_thi_tu_choi_cau_tieng_viet`` vá
+# ``user_service.redis_client.set`` cho nhánh SET NX với token "tok-r2" — sau D1 nhánh ấy không còn (R90) và "tok-r2"
+# dừng ở bước chữ ký. THAY bằng G7 (bước 4, đọc) + G8 (bước 7, tiêu) trên token THẬT: R93 dùng lại ĐÚNG câu R2, giữ
+# lớp ``InvalidToken`` / 401.
 
-    db = AsyncMock()
-    with patch.object(user_service, "redis_client") as rc:
-        rc.set = AsyncMock(side_effect=RedisConnectionError("simulated Redis outage"))
-        with pytest.raises(InvalidToken) as loi:
-            await user_service.reset_password(db, token="tok-r2", new_password="NewSecure123!")
-    assert loi.value.detail == "Chưa xử lý được yêu cầu đặt lại mật khẩu. Vui lòng thử lại sau."
-    db.execute.assert_not_awaited()
+import asyncio  # noqa: E402
+import re  # noqa: E402
+import secrets  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+from urllib.parse import parse_qs, urlparse  # noqa: E402
+
+from sqlalchemy import update  # noqa: E402
+
+from app import celery_utils  # noqa: E402
+from app.security import verify_password  # noqa: E402
+from app.services import zalo_bot_link_service  # noqa: E402
+from app.utils.exceptions import InvalidToken  # noqa: E402
+
+RESET_PASSWORD_URL = "/api/auth/reset-password"
+CHANGE_PASSWORD_URL = "/api/auth/change-password"
+ZALO_LINK_CODE_URL = "/api/zalo-bot/link-code"
+#: Câu owner duyệt — ghim NGUYÊN VĂN (không đọc lại từ hằng của mã: lệch câu phải làm ca đỏ).
+CAU_R82 = "Liên kết đặt lại mật khẩu không còn hiệu lực. Vui lòng yêu cầu liên kết mới."
+CAU_R93 = "Chưa xử lý được yêu cầu đặt lại mật khẩu. Vui lòng thử lại sau."
+CAU_R94 = "Không thu hồi được phiên đăng nhập cũ của tài khoản — chưa thay đổi gì, vui lòng thử lại."
+CAU_R87 = "Hệ thống đang tạm gián đoạn. Vui lòng thử lại sau ít phút."
+MAT_KHAU_A = "DatLaiMoi!2026Aa"
+MAT_KHAU_B = "DatLaiMoi!2026Bb"
+ZALO_PREFIX = "zalo_bot:link:"
+
+
+def _redis_eval_failing_on(key_prefix: str, exc_type, calls: list):
+    """``_redis_command_failing_on`` cho ``eval``: khoá ĐẦU của script ở ``args[2]`` (``args[0]`` là MÃ script,
+    ``args[1]`` là số khoá) — khuôn cũ so ``args[0]`` nên không bao giờ giả được lỗi cho script. Ca dùng nó phải
+    ``assert calls`` trước khi kết luận."""
+    original = db_module.redis_client.eval
+
+    async def _eval(*args, **kwargs):
+        key = args[2] if len(args) > 2 else None
+        if isinstance(key, str) and key.startswith(key_prefix):
+            calls.append(key)
+            raise exc_type("simulated Redis outage")
+        return await original(*args, **kwargs)
+
+    return patch.object(db_module.redis_client, "eval", _eval)
+
+
+async def _cho_ben_kia(hang_rao: "asyncio.Barrier", han: float = 30.0) -> None:
+    """Một nhịp hàng rào ``asyncio.Barrier`` có hạn — hết hạn KHÔNG được nuốt: bên kia không tới ⇒ ca ĐỎ.
+
+    Vì sao không nuốt (Codex K6, lượt D1b): ở biến thể "GET rồi SET riêng" (V5) hai bên tới lượt đọc ở bước 7 cách nhau
+    MỘT lần ``bcrypt`` cost 15 (bước 6, ``verify_password``) — chạy ĐỒNG BỘ, chặn cả vòng sự kiện. Bên tới trước đứng chờ
+    ở hàng rào, bên kia kẹt trong bcrypt; trên runner chậm bcrypt vượt hạn chờ ⇒ nếu hết hạn bị nuốt, bên tới trước đi
+    tiếp MỘT MÌNH (đọc rồi ghi xong trước khi bên kia kịp đọc) ⇒ cuộc đua không xảy ra ⇒ chỉ một bên thắng ⇒ ca XANH GIẢ
+    (V5 lọt). Nuốt hết giờ nghĩa là "không đo được đua" bị đọc thành "đạt". Nên: (1) hạn rộng (30 s ≫ một lần bcrypt),
+    (2) hết hạn / hàng rào vỡ ⇒ ``pytest.fail`` — ca đỏ thật, thông báo nói đúng nguyên nhân.
+
+    Mã ĐÚNG không bị ảnh hưởng: G11 chỉ đi qua hàng rào ở bước 4 (cả hai bên tới nhau không qua bcrypt); Z2 thì mã mới
+    không gọi ``get`` trên con trỏ nên hàng rào không bao giờ được chạm. ``Barrier`` dùng lại được qua nhiều nhịp (M8)."""
+    try:
+        await asyncio.wait_for(hang_rao.wait(), timeout=han)
+    except (asyncio.TimeoutError, asyncio.BrokenBarrierError):
+        pytest.fail("hàng rào chưa đầy — ca không đo được đua", pytrace=False)
+
+
+def _hibp(lo=(False, 0)):
+    return patch("app.services.user_service.check_password_breached", new_callable=AsyncMock, return_value=lo)
+
+
+async def _cap_link(email: str) -> str:
+    """Xin link THẬT (``handle_forgot_password``, phiên CSDL riêng) và trả token trong ``reset_url`` của thư."""
+    with patch.object(celery_utils.send_password_reset_email_task, "delay") as thu:
+        async with db_module.AsyncSessionLocal() as s:
+            await user_service.handle_forgot_password(s, email_in=email)
+    assert thu.call_count == 1, "tiền đề: handle_forgot_password không xếp thư"
+    return parse_qs(urlparse(thu.call_args.kwargs["reset_url"]).query)["token"][0]
+
+
+def _the_he_cua(token: str) -> str:
+    return jwt.decode(token, settings.JWT_SECRET_KEY, algorithms=[settings.JWT_ALGORITHM])["gen"]
+
+
+def _token_dung_tay(email: str, gen, *, exp_phut: int = 30, khoa: str | None = None) -> str:
+    payload = {
+        "exp": datetime.now(timezone.utc) + timedelta(minutes=exp_phut),
+        "sub": email,
+        "scope": "password_reset",
+        "gen": gen,
+    }
+    return jwt.encode(payload, khoa or settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
+
+
+async def _dat_lai(client: AsyncClient, token: str, mat_khau: str, *, lo=(False, 0)):
+    """``POST /api/auth/reset-password`` THẬT (router commit); HIBP và thư xác nhận được vá."""
+    client.cookies.clear()
+    with _hibp(lo), patch.object(celery_utils.send_password_reset_confirmation_email_task, "delay"):
+        return await client.post(RESET_PASSWORD_URL, json={"token": token, "new_password": mat_khau})
+
+
+async def _hash_cua(user_id: int) -> str:
+    async with db_module.AsyncSessionLocal() as s:
+        return (
+            await s.execute(select(models.User.password_hash).where(models.User.id == user_id))
+        ).scalar_one()
+
+
+async def _dat_trang_thai(user_id: int, trang_thai: str) -> None:
+    async with db_module.AsyncSessionLocal() as s:
+        await s.execute(update(models.User).where(models.User.id == user_id).values(status=trang_thai))
+        await s.commit()
+
+
+def _tu_choi(res) -> tuple:
+    """(HTTP, ``detail``) của một phản hồi."""
+    return res.status_code, (res.json().get("detail") if res.content else None)
+
+
+def _ma_loi(res):
+    """``error_code`` của một phản hồi lỗi (``None`` khi không có thân hoặc thân không phải đối tượng JSON). Lớp
+    ``InvalidToken`` ⇒ ``"INVALID_TOKEN"``."""
+    thanh = res.json() if res.content else None
+    return thanh.get("error_code") if isinstance(thanh, dict) else None
+
+
+async def _dang_nhap(client: AsyncClient, user: dict) -> str:
+    client.cookies.clear()
+    res = await client.post("/api/auth/login", data={"username": user["username"], "password": user["password"]})
+    client.cookies.clear()
+    assert res.status_code == 200, res.text
+    access = res.cookies.get("access_token")
+    assert access, "login did not set the access cookie"
+    return access
+
+
+async def _doi_mat_khau(client: AsyncClient, access: str, cu: str, moi: str):
+    """``POST /api/auth/change-password`` chỉ mang cookie ``access_token``; HIBP vá."""
+    client.cookies.clear()
+    try:
+        with _hibp():
+            return await client.post(
+                CHANGE_PASSWORD_URL,
+                json={"old_password": cu, "new_password": moi},
+                headers={"Cookie": f"access_token={access}"},
+            )
+    finally:
+        client.cookies.clear()
+
+
+# --- G12: mô phỏng mã a57c6c70 (đích lùi) bằng hai hàm thuần chép NGUYÊN logic cũ ------------------------------
+def _ma_cu_tu_choi(v, token_gen) -> bool:
+    """``True`` = mã a57c6c70 TỪ CHỐI link mang ``token_gen`` khi ``reset_gen`` = ``v``.
+
+    Chép NGUYÊN ``user_service.py:1420-1435`` @a57c6c70::
+
+        current_gen = int(current_gen_str) if current_gen_str else None
+        if current_gen is not None and token_gen < current_gen: raise InvalidToken(...)
+        ... except Exception: raise InvalidToken(...)
+    """
+    try:
+        current_gen = int(v) if v else None
+        if current_gen is not None and token_gen < current_gen:
+            return True
+    except Exception:
+        return True
+    return False
+
+
+async def _ma_cu_cap_duoc(test_redis_client, v):
+    """Mã a57c6c70 CẤP link mới khi ``reset_gen`` = ``v`` — chép ``user_service.py:1340-1346`` @a57c6c70: MULTI /
+    INCR / EXPIRE 1800 / EXEC rồi ``int(results[0])``, chạy trên khoá NHÁP mang ``v`` (TTL 100). Trả ``None`` khi mã cũ
+    KHÔNG cấp được (mọi ngoại lệ ⇒ ``:1347-1354`` không gửi thư)."""
+    nhap = f"g12_nhap:{uuid.uuid4().hex}"
+    await test_redis_client.set(nhap, v, ex=100)
+    try:
+        pipe = test_redis_client.pipeline(transaction=True)
+        pipe.incr(nhap)
+        pipe.expire(nhap, 1800)
+        results = await pipe.execute()
+        return int(results[0])
+    except Exception:
+        return None
+    finally:
+        await test_redis_client.delete(nhap)
+
+
+async def _khang_dinh_lui_an_toan(test_redis_client, v, gen_chuoi: str) -> None:
+    """G12 (CHẶN K2 — B-D1i): với giá trị ``v`` mã MỚI để lại sau khi tiêu / huỷ link, mã a57c6c70 (a) từ chối link
+    thế hệ chuỗi, (b) từ chối mọi link thế hệ số 1..1000, (c) vẫn CẤP được link mới, (d) ``v`` là số ≥ 10^12."""
+    assert _ma_cu_tu_choi(v, gen_chuoi), f"(a) mã cũ NHẬN link thế hệ chuỗi khi reset_gen={v!r}"
+    nhan = [k for k in range(1, 1001) if not _ma_cu_tu_choi(v, k)]
+    assert not nhan, f"(b) mã cũ NHẬN link thế hệ số {nhan[:5]}… khi reset_gen={v!r}"
+    cap = await _ma_cu_cap_duoc(test_redis_client, v)
+    assert cap is not None and cap > 10**12, f"(c) mã cũ KHÔNG cấp được link mới khi reset_gen={v!r} (được {cap!r})"
+    assert isinstance(v, str) and re.fullmatch(r"\d+", v) and int(v) >= 10**12, f"(d) reset_gen={v!r} không phải số ≥ 10^12"
+
+
+@pytest.mark.asyncio
+@pytest.mark.security
+class TestResetLinkGeneration:
+    """D1.2 (R82, R85, R90, R92, R93) + R96 + R97 — đường ``POST /api/auth/reset-password`` thật."""
+
+    async def test_g1_evicted_generation_reissued_does_not_revive_old_link(
+        self, client, regular_user_in_db, clear_redis_keys, test_redis_client
+    ):
+        """G1 — T1 thật; ``reset_gen`` bị xoá (mô phỏng evict); xin link lần nữa ⇒ T1 bị 401 R82, hash không đổi.
+
+        Đỏ trên a57c6c70: INCR từ 0 lại ra thế hệ 1 = thế hệ của T1 ⇒ T1 được nhận (B-D1b: thế hệ không suy ra được)."""
+        u = regular_user_in_db
+        t1 = await _cap_link(u["email"])
+        await test_redis_client.delete(f"reset_gen:{u['id']}")
+        await _cap_link(u["email"])
+        hash_truoc = await _hash_cua(u["id"])
+
+        res = await _dat_lai(client, t1, MAT_KHAU_A)
+
+        assert (_tu_choi(res), await _hash_cua(u["id"])) == ((401, CAU_R82), hash_truoc), res.text
+
+    async def test_g2_used_link_cannot_reset_again(
+        self, client, regular_user_in_db, clear_redis_keys, test_redis_client
+    ):
+        """G2 — T đặt lại THÀNH CÔNG; xoá mọi ``reset_token_used:*`` (no-op sau D1, R90); dùng lại T ⇒ 401 R82, hash giữ
+        nguyên hash sau lần 1. Đỏ trên a57c6c70: ``reset_gen`` còn số cũ ⇒ T khớp ⇒ đặt lại lần hai."""
+        u = regular_user_in_db
+        t = await _cap_link(u["email"])
+        lan_1 = await _dat_lai(client, t, MAT_KHAU_A)
+        assert lan_1.status_code == 200, f"tiền đề: lần dùng đầu phải thành công: {lan_1.text}"
+        hash_sau_lan_1 = await _hash_cua(u["id"])
+        for khoa in [k async for k in test_redis_client.scan_iter(match="reset_token_used:*")]:
+            await test_redis_client.delete(khoa)
+
+        res = await _dat_lai(client, t, MAT_KHAU_B)
+
+        assert (_tu_choi(res), await _hash_cua(u["id"])) == ((401, CAU_R82), hash_sau_lan_1), res.text
+
+    async def test_g3_consumed_generation_is_numeric_tombstone_with_new_ttl(
+        self, client, regular_user_in_db, clear_redis_keys, test_redis_client
+    ):
+        """G3 — sau đặt lại thành công: ``reset_gen`` == ``RESET_GEN_TOMBSTONE`` VÀ 1800 < TTL ≤ 1860 (hạn MỚI, R92)."""
+        u = regular_user_in_db
+        t = await _cap_link(u["email"])
+        res = await _dat_lai(client, t, MAT_KHAU_A)
+        assert res.status_code == 200, f"tiền đề: {res.text}"
+
+        khoa = f"reset_gen:{u['id']}"
+        gia_tri, ttl = await test_redis_client.get(khoa), await test_redis_client.ttl(khoa)
+        assert gia_tri == user_service.RESET_GEN_TOMBSTONE and 1800 < ttl <= 1860, (gia_tri, ttl)
+
+    async def test_g4_absent_generation_rejects_before_same_password_check(
+        self, client, regular_user_in_db, clear_redis_keys, test_redis_client
+    ):
+        """G4 — ``reset_gen`` VẮNG + token dạng mới (dựng tay) + mật khẩu ứng viên = MẬT KHẨU HIỆN TẠI ⇒ 401 R82, KHÔNG
+        phải 400 "trùng". Đỏ trên a57c6c70 (vắng ⇒ bỏ qua kiểm ⇒ tới "trùng" ⇒ 400). Mật khẩu hiện tại là cố ý: mật khẩu
+        khác thì bước 7 (so-và-ghi-đè trả 0) cũng ra R82 và ca xanh giả dưới biến thể V1."""
+        u = regular_user_in_db
+        await test_redis_client.delete(f"reset_gen:{u['id']}")
+        token = _token_dung_tay(u["email"], secrets.token_urlsafe(16))
+
+        res = await _dat_lai(client, token, u["password"])
+
+        assert _tu_choi(res) == (401, CAU_R82), res.text
+
+    @pytest.mark.parametrize("fault", ["connection", "breaker_open"])
+    async def test_g7_generation_unreadable_is_r93_not_reset(
+        self, client, regular_user_in_db, clear_redis_keys, test_redis_client, redis_breaker_reset, fault
+    ):
+        """G7 — Redis KHÔNG trả lời lệnh đọc ``reset_gen`` (bước 4) ⇒ 401 + câu R2/R93 + ``error_code`` ``INVALID_TOKEN``
+        (giữ lớp ``InvalidToken`` — FE / bộ chặn 401 dựa vào mã này), hash không đổi.
+
+        Đỏ trên a57c6c70: ``safe_redis_get`` nuốt lỗi kết nối thành ``None`` ⇒ bỏ qua kiểm ⇒ đặt lại thành công."""
+        u = regular_user_in_db
+        t = await _cap_link(u["email"])
+        hash_truoc = await _hash_cua(u["id"])
+
+        calls = []
+        with ExitStack() as stack:
+            if fault == "connection":
+                stack.enter_context(_redis_command_failing_on("get", "reset_gen:", RedisConnectionError, calls))
+            else:
+                redis_breaker_reset.open()
+            res = await _dat_lai(client, t, MAT_KHAU_A)
+        _reset_redis_breaker(redis_breaker_reset)
+
+        if fault == "connection":
+            assert calls, "lệnh GET reset_gen chưa tới Redis — ca không đo gì"
+        trang_thai = (_tu_choi(res), _ma_loi(res), await _hash_cua(u["id"]))
+        assert trang_thai == ((401, CAU_R93), "INVALID_TOKEN", hash_truoc), res.text
+
+    async def test_g8_consume_unanswered_is_r93_and_link_untouched(
+        self, client, regular_user_in_db, clear_redis_keys, test_redis_client, redis_breaker_reset
+    ):
+        """G8 — Redis không trả lời lệnh TIÊU (so-và-ghi-đè, bước 7) ⇒ 401 + câu R2/R93 + ``error_code``
+        ``INVALID_TOKEN``; hash không đổi; ``reset_gen`` vẫn == thế hệ của link. Đỏ trên a57c6c70 ở ``assert calls`` —
+        đúng lý do: mã cũ không có bước tiêu bằng script."""
+        u = regular_user_in_db
+        t = await _cap_link(u["email"])
+        gen = _the_he_cua(t)
+        hash_truoc = await _hash_cua(u["id"])
+
+        calls = []
+        with _redis_eval_failing_on("reset_gen:", RedisConnectionError, calls):
+            res = await _dat_lai(client, t, MAT_KHAU_A)
+
+        assert calls, "script tiêu link chưa được gọi"
+        trang_thai = (
+            _tu_choi(res), _ma_loi(res), await _hash_cua(u["id"]), await test_redis_client.get(f"reset_gen:{u['id']}")
+        )
+        assert trang_thai == ((401, CAU_R93), "INVALID_TOKEN", hash_truoc, gen), res.text
+
+    async def test_g10_same_password_rejection_does_not_burn_link(
+        self, client, regular_user_in_db, clear_redis_keys, test_redis_client
+    ):
+        """G10 — mật khẩu = mật khẩu hiện tại ⇒ 400 "must be different"; CÙNG link với mật khẩu khác ⇒ THÀNH CÔNG.
+        Đỏ trên a57c6c70: SET NX đã đốt link ⇒ lần hai "already been used"."""
+        u = regular_user_in_db
+        t = await _cap_link(u["email"])
+        lan_1 = await _dat_lai(client, t, u["password"])
+        assert lan_1.status_code == 400 and "must be different" in lan_1.json()["detail"], lan_1.text
+
+        res = await _dat_lai(client, t, MAT_KHAU_A)
+
+        assert res.status_code == 200, res.text
+
+    async def test_g11_concurrent_use_of_one_link_exactly_one_wins(
+        self, regular_user_in_db, clear_redis_keys, test_redis_client
+    ):
+        """G11 (đua, B-D1c) — hai ``reset_password`` cùng T, HAI ``AsyncSession`` riêng; hàng rào ``asyncio.Barrier(2)``
+        bọc ``redis_client.get`` của ``reset_gen:`` buộc CẢ HAI đọc thế hệ (bước 4) trước khi bên nào tiêu (bước 7) ⇒
+        đúng MỘT thành công, bên kia R82; hash = mật khẩu bên thắng.
+
+        Khoá bất biến MỚI (so-và-ghi-đè nguyên tử) — không cần đỏ-trước. Biến thể V5 (GET rồi SET riêng) ⇒ cả hai thắng."""
+        u = regular_user_in_db
+        t = await _cap_link(u["email"])
+        get_goc = db_module.redis_client.get
+
+        async def _get(*args, **kwargs):
+            key = args[0] if args else None
+            if not (isinstance(key, str) and key.startswith("reset_gen:")):
+                return await get_goc(*args, **kwargs)
+            # Hai nhịp: cả hai cùng tới lệnh đọc, cả hai ĐỌC XONG, rồi mới trả kết quả — bên tới sau không kịp đọc rồi
+            # ghi trước khi bên kia đọc (mỗi lượt đọc reset_gen đều qua đây, kể cả lượt đọc của biến thể GET-rồi-SET).
+            await _cho_ben_kia(hang_rao)
+            gia_tri = await get_goc(*args, **kwargs)
+            await _cho_ben_kia(hang_rao)
+            return gia_tri
+
+        hang_rao = asyncio.Barrier(2)
+
+        async def _mot_luot(mat_khau: str):
+            async with db_module.AsyncSessionLocal() as s:
+                try:
+                    await user_service.reset_password(s, token=t, new_password=mat_khau)
+                except InvalidToken as loi:
+                    await s.rollback()
+                    return ("tu_choi", loi.detail)
+                await s.commit()
+                return ("thang", mat_khau)
+
+        with patch.object(db_module.redis_client, "get", _get), _hibp():
+            ket_qua = await asyncio.gather(_mot_luot(MAT_KHAU_A), _mot_luot(MAT_KHAU_B))
+
+        thang = [k for k in ket_qua if k[0] == "thang"]
+        tu_choi = [k for k in ket_qua if k[0] == "tu_choi"]
+        assert len(thang) == 1 and tu_choi == [("tu_choi", CAU_R82)], ket_qua
+        assert verify_password(thang[0][1], await _hash_cua(u["id"])), "hash không phải mật khẩu của bên thắng"
+
+    async def test_g12_old_code_rejects_used_link_and_still_issues_new_one(
+        self, client, regular_user_in_db, clear_redis_keys, test_redis_client
+    ):
+        """G12 (CHẶN K2, B-D1i) — sau đặt lại thành công, giá trị ``reset_gen`` để lại làm mã a57c6c70 (đích lùi) từ chối
+        mọi link cấp trước đó (chuỗi lẫn số) mà vẫn cấp được link mới. Đỏ trên a57c6c70 (v = số INCR nhỏ ⇒ (b)) và trên
+        bản 2 (xoá ⇒ (a))."""
+        u = regular_user_in_db
+        t = await _cap_link(u["email"])
+        gen = _the_he_cua(t)
+        res = await _dat_lai(client, t, MAT_KHAU_A)
+        assert res.status_code == 200, f"tiền đề: {res.text}"
+
+        await _khang_dinh_lui_an_toan(test_redis_client, await test_redis_client.get(f"reset_gen:{u['id']}"), gen)
+
+    async def test_g13_breached_checked_before_same_password(
+        self, client, regular_user_in_db, clear_redis_keys, test_redis_client
+    ):
+        """G13 (B-D1j) — HIBP báo lộ + mật khẩu ứng viên = mật khẩu HIỆN TẠI ⇒ 400 "data breaches" (không phải "must be
+        different": người cầm link không dò được mật khẩu hiện tại); link không bị tiêu. Đỏ trên a57c6c70 ("trùng" trước)."""
+        u = regular_user_in_db
+        t = await _cap_link(u["email"])
+        gen = _the_he_cua(t)
+
+        res = await _dat_lai(client, t, u["password"], lo=(True, 5))
+
+        chi_tiet = res.json().get("detail", "")
+        trang_thai = (res.status_code, "data breaches" in chi_tiet, await test_redis_client.get(f"reset_gen:{u['id']}"))
+        assert trang_thai == (400, True, gen), res.text
+
+    async def test_g16_new_link_overwrites_live_generation_without_clearing_key(
+        self, client, regular_user_in_db, clear_redis_keys, test_redis_client
+    ):
+        """G16 (SỬA 1 của Codex K1, lượt D1b) — đường CẤP phải GHI ĐÈ thế hệ đang SỐNG: xin T1, rồi xin T2 mà KHÔNG xoá
+        khoá giữa chừng ⇒ đặt lại bằng T1: 401 câu R82 và hash không đổi; đặt lại bằng T2: thành công (hash = mật khẩu
+        mới). Bất biến: link xin SAU thay link xin TRƯỚC.
+
+        G1 xoá ``reset_gen`` trước khi xin lại (mô phỏng bị đẩy ra) nên KHÔNG bắt biến thể cấp bằng ``SET NX`` / "giữ
+        thế hệ đang sống" — thế hệ T1 còn nguyên, T2 mang thế hệ khác ⇒ T1 dùng được, T2 bị từ chối. Ca này bắt."""
+        u = regular_user_in_db
+        t1 = await _cap_link(u["email"])
+        t2 = await _cap_link(u["email"])
+        assert _the_he_cua(t1) != _the_he_cua(t2), "tiền đề: hai lần xin phải mang hai thế hệ khác nhau"
+        hash_truoc = await _hash_cua(u["id"])
+
+        lan_t1 = await _dat_lai(client, t1, MAT_KHAU_A)
+        hash_sau_t1 = await _hash_cua(u["id"])
+        lan_t2 = await _dat_lai(client, t2, MAT_KHAU_B)
+
+        ket_qua = (
+            _tu_choi(lan_t1),
+            hash_sau_t1 == hash_truoc,
+            lan_t2.status_code,
+            verify_password(MAT_KHAU_B, await _hash_cua(u["id"])),
+        )
+        assert ket_qua == ((401, CAU_R82), True, 200, True), (lan_t1.text, lan_t2.text)
+
+    async def test_g17_new_link_right_after_successful_reset_is_usable(
+        self, client, regular_user_in_db, clear_redis_keys, test_redis_client
+    ):
+        """G17 (SỬA 1) — đặt lại THÀNH CÔNG bằng T (khoá giữ DẤU SỐ) ⇒ xin link mới T' NGAY ⇒ đặt lại bằng T' thành công.
+
+        Đây là tiền đề của R92 "xin link mới được ngay" cho mã mới: đường cấp phải đè được cả DẤU, không chỉ thế hệ
+        chữ. Cấp bằng ``SET NX`` hoặc "không đè dấu" ⇒ T' mang thế hệ mới còn khoá vẫn giữ dấu ⇒ R82 (người dùng bị
+        chặn ~31 phút sau mỗi lần dùng link)."""
+        u = regular_user_in_db
+        t = await _cap_link(u["email"])
+        lan_1 = await _dat_lai(client, t, MAT_KHAU_A)
+        assert lan_1.status_code == 200, f"tiền đề: lần đặt lại đầu phải thành công: {lan_1.text}"
+        gia_tri = await test_redis_client.get(f"reset_gen:{u['id']}")
+        assert gia_tri == user_service.RESET_GEN_TOMBSTONE, f"tiền đề: khoá phải đang giữ dấu, đang giữ {gia_tri!r}"
+
+        t_moi = await _cap_link(u["email"])
+        res = await _dat_lai(client, t_moi, MAT_KHAU_B)
+
+        assert (res.status_code, verify_password(MAT_KHAU_B, await _hash_cua(u["id"]))) == (200, True), res.text
+
+    async def test_g17b_new_link_right_after_self_change_is_usable(
+        self, client, regular_user_in_db, clear_redis_keys, test_redis_client
+    ):
+        """G17b (SỬA 1) — như G17 nhưng dấu do TỰ ĐỔI mật khẩu để lại (R89, như P1; khoá giữ dấu dù trước đó chưa có link
+        nào) ⇒ xin link mới ⇒ đặt lại bằng link ấy thành công. Cùng đường cấp với G17, khác nguồn của dấu:
+        ``cancel_password_reset_links`` (huỷ vô điều kiện) thay vì bước tiêu của ``reset_password``."""
+        u = regular_user_in_db
+        access = await _dang_nhap(client, u)
+        doi = await _doi_mat_khau(client, access, u["password"], MAT_KHAU_A)
+        assert doi.status_code == 204, f"tiền đề: tự đổi mật khẩu phải thành công: {doi.text}"
+        gia_tri = await test_redis_client.get(f"reset_gen:{u['id']}")
+        assert gia_tri == user_service.RESET_GEN_TOMBSTONE, f"tiền đề: khoá phải đang giữ dấu, đang giữ {gia_tri!r}"
+
+        t = await _cap_link(u["email"])
+        res = await _dat_lai(client, t, MAT_KHAU_B)
+
+        assert (res.status_code, verify_password(MAT_KHAU_B, await _hash_cua(u["id"]))) == (200, True), res.text
+
+    @pytest.mark.parametrize("kieu", ["het_han", "sai_chu_ky"])
+    async def test_r96_step1_expired_or_forged_link_is_r82(
+        self, client, regular_user_in_db, clear_redis_keys, test_redis_client, kieu
+    ):
+        """R96 bước 1 — link hết hạn / sai chữ ký ⇒ 401 câu R82 (trước: câu tiếng Anh "Could not validate credentials…")."""
+        u = regular_user_in_db
+        gen = secrets.token_urlsafe(16)
+        await test_redis_client.set(f"reset_gen:{u['id']}", gen, ex=1800)
+        token = (
+            _token_dung_tay(u["email"], gen, exp_phut=-5)
+            if kieu == "het_han"
+            else _token_dung_tay(u["email"], gen, khoa="khoa-ky-gia-mao-d1-r96-khong-phai-khoa-that")
+        )
+
+        res = await _dat_lai(client, token, MAT_KHAU_A)
+
+        assert _tu_choi(res) == (401, CAU_R82), res.text
+
+    async def test_r96_step3_unknown_account_is_r82_not_404(self, client, clear_redis_keys, setup_test_database):
+        """R96 bước 3 — link HỢP LỆ mà không thấy tài khoản ⇒ 401 câu R82 (trước: 404 "User associated with this token
+        not found.")."""
+        token = _token_dung_tay("khong-co-tai-khoan-d1@example.com", secrets.token_urlsafe(16))
+
+        res = await _dat_lai(client, token, MAT_KHAU_A)
+
+        assert _tu_choi(res) == (401, CAU_R82), res.text
+
+    @pytest.mark.parametrize("trang_thai", ["inactive", "locked"])
+    async def test_r97_non_active_account_is_refused_r82(
+        self, client, regular_user_in_db, clear_redis_keys, test_redis_client, trang_thai
+    ):
+        """R97 — tài khoản có trạng thái KHÔNG hoạt động (cùng vị từ cổng đăng nhập) ⇒ 401 R82, mật khẩu không đổi."""
+        u = regular_user_in_db
+        t = await _cap_link(u["email"])
+        await _dat_trang_thai(u["id"], trang_thai)
+        hash_truoc = await _hash_cua(u["id"])
+
+        res = await _dat_lai(client, t, MAT_KHAU_A)
+
+        assert (_tu_choi(res), await _hash_cua(u["id"])) == ((401, CAU_R82), hash_truoc), res.text
+
+    async def test_r97_refusal_does_not_consume_link(
+        self, client, regular_user_in_db, clear_redis_keys, test_redis_client
+    ):
+        """R97 — từ chối vì trạng thái KHÔNG tiêu link: ``reset_gen`` vẫn == thế hệ của link (biến thể "kiểm trạng thái
+        SAU bước tiêu" ⇒ ĐỎ ở đây, ca trên vẫn xanh)."""
+        u = regular_user_in_db
+        t = await _cap_link(u["email"])
+        gen = _the_he_cua(t)
+        await _dat_trang_thai(u["id"], "inactive")
+
+        res = await _dat_lai(client, t, MAT_KHAU_A)
+
+        assert (res.status_code, await test_redis_client.get(f"reset_gen:{u['id']}")) == (401, gen), res.text
+
+    async def test_r97_control_temporary_lockout_can_still_reset(
+        self, client, regular_user_in_db, clear_redis_keys, test_redis_client
+    ):
+        """Đối chứng R97 — khoá TẠM do sai mật khẩu (``account_lockout:{username}``, không đổi ``user.status``) KHÔNG chặn
+        đặt lại: đặt lại là đường người dùng tự gỡ khoá ấy."""
+        u = regular_user_in_db
+        t = await _cap_link(u["email"])
+        await test_redis_client.set(f"account_lockout:{u['username']}", "1", ex=900)
+
+        res = await _dat_lai(client, t, MAT_KHAU_A)
+
+        assert res.status_code == 200, res.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.security
+class TestCancelResetLinksOnPasswordChange:
+    """D1.3 (R89, R92, R94) — đường TỰ đổi mật khẩu. Đường Quản trị đặt (P4, P5) ở
+    ``tests/security/test_session_revocation.py`` cạnh nhóm F154."""
+
+    async def test_p1_self_change_kills_outstanding_link(
+        self, client, regular_user_in_db, clear_redis_keys, test_redis_client
+    ):
+        """P1 — T thật; đăng nhập; đổi mật khẩu 204 ⇒ T bị 401 R82; hash = hash sau khi đổi."""
+        u = regular_user_in_db
+        t = await _cap_link(u["email"])
+        access = await _dang_nhap(client, u)
+        doi = await _doi_mat_khau(client, access, u["password"], MAT_KHAU_A)
+        assert doi.status_code == 204, f"tiền đề: {doi.text}"
+        hash_sau_doi = await _hash_cua(u["id"])
+
+        res = await _dat_lai(client, t, MAT_KHAU_B)
+
+        assert (_tu_choi(res), await _hash_cua(u["id"])) == ((401, CAU_R82), hash_sau_doi), res.text
+
+    async def test_p2_self_change_leaves_numeric_tombstone(
+        self, client, regular_user_in_db, clear_redis_keys, test_redis_client
+    ):
+        """P2 — sau đổi mật khẩu 204: ``reset_gen`` == dấu, 1800 < TTL ≤ 1860, và giá trị ấy làm mã a57c6c70 từ chối
+        link cũ mà vẫn cấp link mới (G12 (a)–(d))."""
+        u = regular_user_in_db
+        gen = _the_he_cua(await _cap_link(u["email"]))
+        access = await _dang_nhap(client, u)
+        doi = await _doi_mat_khau(client, access, u["password"], MAT_KHAU_A)
+        assert doi.status_code == 204, f"tiền đề: {doi.text}"
+
+        khoa = f"reset_gen:{u['id']}"
+        gia_tri, ttl = await test_redis_client.get(khoa), await test_redis_client.ttl(khoa)
+        assert gia_tri == user_service.RESET_GEN_TOMBSTONE and 1800 < ttl <= 1860, (gia_tri, ttl)
+        await _khang_dinh_lui_an_toan(test_redis_client, gia_tri, gen)
+
+    async def test_p3_cancel_unconfirmed_refuses_change_r94(
+        self, client, regular_user_in_db, clear_redis_keys, test_redis_client, redis_breaker_reset
+    ):
+        """P3 (B-D1l) — ``SET reset_gen:*`` lỗi ⇒ 503 ``SERVICE_UNAVAILABLE`` + câu R94 nguyên văn; hash không đổi; phiên
+        của người dùng KHÔNG bị thu hồi."""
+        u = regular_user_in_db
+        access = await _dang_nhap(client, u)
+        hash_truoc = await _hash_cua(u["id"])
+        phien_truoc = await _live_session_count(u["id"])
+
+        calls = []
+        with _redis_command_failing_on("set", "reset_gen:", RedisConnectionError, calls):
+            res = await _doi_mat_khau(client, access, u["password"], MAT_KHAU_A)
+
+        assert calls, "lệnh SET reset_gen chưa tới Redis — ca không đo gì"
+        ma = res.json().get("error_code") if res.content else None
+        assert (res.status_code, ma, _tu_choi(res)[1]) == (503, "SERVICE_UNAVAILABLE", CAU_R94), res.text
+        assert (await _hash_cua(u["id"]), await _live_session_count(u["id"])) == (hash_truoc, phien_truoc)
+
+    async def test_p6_rejected_change_does_not_touch_link(
+        self, client, regular_user_in_db, clear_redis_keys, test_redis_client
+    ):
+        """P6 (B-D1m) — tự đổi với mật khẩu cũ SAI ⇒ 400; ``reset_gen`` giữ nguyên thế hệ của link."""
+        u = regular_user_in_db
+        gen = _the_he_cua(await _cap_link(u["email"]))
+        access = await _dang_nhap(client, u)
+
+        res = await _doi_mat_khau(client, access, "Sai-Mat-Khau-Cu!2026", MAT_KHAU_A)
+
+        assert (res.status_code, await test_redis_client.get(f"reset_gen:{u['id']}")) == (400, gen), res.text
+
+    async def test_p7_cancel_writes_tombstone_even_when_key_absent(
+        self, client, regular_user_in_db, clear_redis_keys, test_redis_client
+    ):
+        """P7 — khoá ``reset_gen`` VẮNG ⇒ tự đổi 204 ⇒ khoá == dấu (ghi VÔ ĐIỀU KIỆN; biến thể ``SET … XX`` ⇒ đỏ)."""
+        u = regular_user_in_db
+        access = await _dang_nhap(client, u)
+        await test_redis_client.delete(f"reset_gen:{u['id']}")
+
+        res = await _doi_mat_khau(client, access, u["password"], MAT_KHAU_A)
+
+        trang_thai = (res.status_code, await test_redis_client.get(f"reset_gen:{u['id']}"))
+        assert trang_thai == (204, user_service.RESET_GEN_TOMBSTONE), res.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.security
+class TestStrictRedisWritesD1:
+    """Helper ghi / xoá / so-và-ghi-đè nghiêm của ``app/database.py`` (L7, G15) — cùng khuôn ``TestStrictRedisReads``."""
+
+    @pytest.mark.parametrize(
+        "exc_type", [RedisConnectionError, RedisTimeoutError], ids=["connection", "timeout"]
+    )
+    async def test_l7_delete_client_error_raises_unavailable(
+        self, clear_redis_keys, redis_breaker_reset, exc_type
+    ):
+        """L7 — lỗi kết nối / hết giờ ở ``DEL`` ⇒ ``RedisUnavailableError`` (không phải ``0``), đi qua breaker."""
+        calls = []
+        with _redis_command_failing_on("delete", "user_blacklist:", exc_type, calls):
+            with pytest.raises(db_module.RedisUnavailableError):
+                await db_module.redis_delete_or_raise("user_blacklist:l7-probe", "auth.user_blacklist")
+
+        assert calls
+        assert redis_breaker_reset.fail_counter == 1, "lệnh xoá không đi qua breaker"
+
+    async def test_l7_delete_breaker_open_raises_unavailable(self, clear_redis_keys, redis_breaker_reset):
+        redis_breaker_reset.open()
+        with pytest.raises(db_module.RedisUnavailableError):
+            await db_module.redis_delete_or_raise("user_blacklist:l7-probe", "auth.user_blacklist")
+
+    async def test_l7_delete_answered_count_is_a_value(self, clear_redis_keys, test_redis_client, redis_breaker_reset):
+        """"Redis TRẢ LỜI: không có khoá" ⇒ ``0`` (giá trị, không phải lỗi); có khoá ⇒ ``1``."""
+        khoa = "user_blacklist:l7-probe"
+        vang = await db_module.redis_delete_or_raise(khoa, "auth.user_blacklist")
+        await test_redis_client.set(khoa, "x", ex=60)
+        co = await db_module.redis_delete_or_raise(khoa, "auth.user_blacklist")
+        assert (vang, co, await test_redis_client.exists(khoa)) == (0, 1, 0)
+
+    @pytest.mark.parametrize("ket_qua", [None, 0, 1, "OK", False], ids=["none", "zero", "one", "ok_str", "false"])
+    async def test_g15_set_result_other_than_true_is_unavailable(self, redis_breaker_reset, ket_qua):
+        """G15 — ``SET`` trả bất cứ gì KHÁC ``True`` ⇒ ``RedisUnavailableError`` (không coi là đã ghi)."""
+
+        async def _set(*args, **kwargs):
+            return ket_qua
+
+        with patch.object(db_module.redis_client, "set", _set):
+            with pytest.raises(db_module.RedisUnavailableError):
+                await db_module.redis_set_or_raise("g15:probe", "v", 60, "test.label")
+
+    @pytest.mark.parametrize(
+        "ket_qua", [2, -1, "1", None, True], ids=["hai", "am_mot", "chuoi_mot", "none", "true"]
+    )
+    async def test_g15_compare_and_set_result_outside_0_1_is_unavailable(self, redis_breaker_reset, ket_qua):
+        """G15 — so-và-ghi-đè trả ngoài ``{0, 1}`` kiểu ``int`` ⇒ ``RedisUnavailableError`` (không phải "đã tiêu")."""
+
+        async def _eval(*args, **kwargs):
+            return ket_qua
+
+        with patch.object(db_module.redis_client, "eval", _eval):
+            with pytest.raises(db_module.RedisUnavailableError):
+                await db_module.redis_compare_and_set_or_raise("g15:probe", "a", "b", 60, "test.label")
+
+    @pytest.mark.parametrize("ket_qua", [2, "1", None, True], ids=["hai", "chuoi_mot", "none", "true"])
+    async def test_swap_link_code_result_outside_domain_is_unavailable(self, redis_breaker_reset, ket_qua):
+        """Cùng hợp đồng cho script đổi mã Zalo: ngoài ``{1, 0, -1}`` kiểu ``int`` ⇒ ``RedisUnavailableError``."""
+
+        async def _eval(*args, **kwargs):
+            return ket_qua
+
+        with patch.object(db_module.redis_client, "eval", _eval):
+            with pytest.raises(db_module.RedisUnavailableError):
+                await db_module.redis_swap_link_code_or_raise(
+                    f"{ZALO_PREFIX}user:1", f"{ZALO_PREFIX}ABC123", "ABC123", "1", 600, ZALO_PREFIX, "test.label"
+                )
+
+
+async def _ma_song_cua(test_redis_client, user_id) -> list:
+    """Các mã liên kết Zalo ĐANG SỐNG mang giá trị ``user_id`` (quét bằng client riêng, bỏ khoá con trỏ)."""
+    ra = []
+    async for khoa in test_redis_client.scan_iter(match=f"{ZALO_PREFIX}*"):
+        if khoa.startswith(f"{ZALO_PREFIX}user:"):
+            continue
+        if await test_redis_client.get(khoa) == str(user_id):
+            ra.append(khoa[len(ZALO_PREFIX):])
+    return sorted(ra)
+
+
+async def _tao_ma_zalo(client: AsyncClient, access: str):
+    client.cookies.clear()
+    try:
+        return await client.post(ZALO_LINK_CODE_URL, headers={"Cookie": f"access_token={access}"})
+    finally:
+        client.cookies.clear()
+
+
+@pytest.mark.asyncio
+@pytest.mark.security
+class TestZaloLinkCodeSwap:
+    """D1.5 (R84, R87) — đổi mã liên kết Zalo NGUYÊN TỬ bằng một script (``redis_swap_link_code_or_raise``)."""
+
+    _UID = 880001
+
+    async def test_m7_fakeredis_runs_string_match_and_key_outside_keys(self, clear_redis_keys, test_redis_client):
+        """M7 (kế hoạch §4 D1.0 — điểm DUY NHẤT phải chạy thử): fakeredis + lupa chạy ``string.match`` và cho script ghi
+        khoá KHÔNG khai trong ``KEYS`` — hai thứ script đổi mã (Z1–Z6) và công cụ lùi (LT1–LT3) dựa vào."""
+        script = (
+            "if string.match(ARGV[1], '^[A-Z0-9][A-Z0-9]$') then "
+            "redis.call('SET', ARGV[2] .. ARGV[1], 'x', 'EX', 60) return 1 end return 0"
+        )
+        khop = await test_redis_client.eval(script, 0, "A1", "m7_ngoai:")
+        khong_khop = await test_redis_client.eval(script, 0, "a:", "m7_ngoai:")
+        assert (khop, khong_khop, await test_redis_client.get("m7_ngoai:A1")) == (1, 0, "x")
+
+    async def test_z1_regenerate_revokes_previous_code(self, clear_redis_keys, test_redis_client):
+        """Z1 — tạo A rồi B ⇒ ``…:A`` vắng, ``…:B`` = u, con trỏ = B."""
+        a, _ = await zalo_bot_link_service.generate_link_code(None, self._UID)
+        b, _ = await zalo_bot_link_service.generate_link_code(None, self._UID)
+
+        con_tro = await test_redis_client.get(f"{ZALO_PREFIX}user:{self._UID}")
+        assert a != b and (await _ma_song_cua(test_redis_client, self._UID), con_tro) == ([b], b)
+
+    async def test_z2_concurrent_generation_leaves_one_live_code(self, clear_redis_keys, test_redis_client):
+        """Z2 (đua, B-D1f) — hai lượt đồng thời cho u; hàng rào ``asyncio.Barrier(2)`` bọc ``redis_client.get`` của con
+        trỏ ⇒ đúng MỘT mã sống của u và nó là mã con trỏ trỏ tới. Mã cũ (đọc con trỏ bằng lệnh riêng) ⇒ 2 mã ⇒ đỏ; mã
+        mới không gọi ``get`` ⇒ hàng rào không chặn ai."""
+        con_tro_khoa = f"{ZALO_PREFIX}user:{self._UID}"
+        hang_rao = asyncio.Barrier(2)
+        get_goc = db_module.redis_client.get
+
+        async def _get(*args, **kwargs):
+            if not (args and args[0] == con_tro_khoa):
+                return await get_goc(*args, **kwargs)
+            await _cho_ben_kia(hang_rao)
+            gia_tri = await get_goc(*args, **kwargs)
+            await _cho_ben_kia(hang_rao)
+            return gia_tri
+
+        with patch.object(db_module.redis_client, "get", _get):
+            await asyncio.gather(
+                zalo_bot_link_service.generate_link_code(None, self._UID),
+                zalo_bot_link_service.generate_link_code(None, self._UID),
+            )
+
+        song = await _ma_song_cua(test_redis_client, self._UID)
+        assert len(song) == 1 and song == [await test_redis_client.get(con_tro_khoa)], song
+
+    async def test_z3_script_unanswered_is_503_r87(
+        self, client, regular_user_in_db, clear_redis_keys, redis_breaker_reset
+    ):
+        """Z3 (B-D1g, R87) — script đổi mã không được Redis trả lời ⇒ ``POST /api/zalo-bot/link-code`` 503
+        ``SERVICE_UNAVAILABLE`` + câu gián đoạn chung."""
+        access = await _dang_nhap(client, regular_user_in_db)
+        calls = []
+        with _redis_eval_failing_on(ZALO_PREFIX, RedisConnectionError, calls):
+            res = await _tao_ma_zalo(client, access)
+
+        assert calls, "script đổi mã chưa được gọi"
+        assert (res.status_code, res.json()) == (503, {"detail": CAU_R87, "error_code": "SERVICE_UNAVAILABLE"}), res.text
+
+    async def test_z4_script_unanswered_leaves_no_new_code(
+        self, client, regular_user_in_db, clear_redis_keys, test_redis_client, redis_breaker_reset
+    ):
+        """Z4 (B-D1g) — như Z3 ⇒ không có mã mới nào mang giá trị u (không để mã sống thiếu con trỏ)."""
+        u = regular_user_in_db
+        access = await _dang_nhap(client, u)
+        calls = []
+        with _redis_eval_failing_on(ZALO_PREFIX, RedisConnectionError, calls):
+            res = await _tao_ma_zalo(client, access)
+
+        assert calls and res.status_code >= 500, res.text
+        assert await _ma_song_cua(test_redis_client, u["id"]) == []
+
+    async def test_z5_malformed_pointer_never_deletes_foreign_key(
+        self, client, regular_user_in_db, clear_redis_keys, test_redis_client
+    ):
+        """Z5 (B-D1h) — con trỏ của u = ``"user:999"`` và có khoá ``zalo_bot:link:user:999`` của người khác ⇒ 503, khoá
+        người khác CÒN. Mã cũ xoá ``zalo_bot:link:<con trỏ>`` bất kể dạng ⇒ đỏ."""
+        u = regular_user_in_db
+        access = await _dang_nhap(client, u)
+        await test_redis_client.set(f"{ZALO_PREFIX}user:{u['id']}", "user:999", ex=600)
+        await test_redis_client.set(f"{ZALO_PREFIX}user:999", "QQQQQQ", ex=600)
+
+        res = await _tao_ma_zalo(client, access)
+
+        assert (res.status_code, await test_redis_client.get(f"{ZALO_PREFIX}user:999")) == (503, "QQQQQQ"), res.text
+
+    async def test_z6_collision_never_takes_over_foreign_code(self, clear_redis_keys, test_redis_client):
+        """Z6 — mã sinh ra TRÙNG ``zalo_bot:link:XXXXXX`` của người khác (ép ``secrets.choice``) ⇒ khoá người khác còn
+        nguyên VÀ con trỏ của u không trỏ tới nó (biến thể "ghi con trỏ trước kiểm trùng" ⇒ đỏ)."""
+        await test_redis_client.set(f"{ZALO_PREFIX}XXXXXX", "777777", ex=600)
+        chuoi = iter("XXXXXX" + "YYYYYY")
+
+        with patch.object(zalo_bot_link_service, "secrets", SimpleNamespace(choice=lambda _bang: next(chuoi))):
+            ma, _ = await zalo_bot_link_service.generate_link_code(None, self._UID)
+
+        con_tro = await test_redis_client.get(f"{ZALO_PREFIX}user:{self._UID}")
+        assert (ma, await test_redis_client.get(f"{ZALO_PREFIX}XXXXXX"), con_tro) == ("YYYYYY", "777777", "YYYYYY")

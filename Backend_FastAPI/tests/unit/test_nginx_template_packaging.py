@@ -1939,6 +1939,9 @@ _SCRIPT_PRODUCTION = [
     "nginx-verify.sh",
     "phase3-pre-deploy-snapshot.sh",
     "rollback-preflight.sh",
+    # Gói D lượt D1 (D1.7): công cụ L1/L2 runbook lùi — chạy TRÊN máy chủ, tra container redis bằng
+    # `docker compose ps` trong thư mục triển khai production.
+    "reset-gen-lui-d1.sh",
 ]
 
 

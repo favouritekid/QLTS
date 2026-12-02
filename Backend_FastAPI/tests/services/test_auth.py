@@ -494,13 +494,13 @@ class TestPasswordReset:
         new_password = "ResetNewPassword123!"
 
         # Trạng thái generation do CHÍNH ca dựng (Redis đã sạch nhờ `usefixtures` của lớp): người dùng đã yêu cầu đặt lại
-        # MỘT lần ⇒ `reset_gen` = 1, và token hợp lệ là token MỚI NHẤT (gen 1). Đây đúng là nhánh `token_gen == current_gen`
-        # mà ca vẫn đi qua khi nhờ `test_forgot_password_always_returns_202` bump khoá — nay không còn phụ thuộc ca trước
-        # hay tệp trước.
-        await test_redis_client.set(f"reset_gen:{regular_user_in_db['id']}", "1", ex=1800)
+        # MỘT lần ⇒ `reset_gen` giữ thế hệ của link ấy, và token hợp lệ mang ĐÚNG thế hệ đó. Gói D (D1.2): thế hệ là chuỗi
+        # ngẫu nhiên 22 ký tự (trước: bộ đếm `1`) — chỉ link khớp ĐÚNG chuỗi Redis đang giữ được nhận.
+        the_he = "TheHeHopLeCuaCaNay_22c"
+        await test_redis_client.set(f"reset_gen:{regular_user_in_db['id']}", the_he, ex=1800)
 
         # Generate valid token
-        token = create_password_reset_token(email=user_email, generation=1)
+        token = create_password_reset_token(email=user_email, generation=the_he)
 
         reset_res = await client.post("/api/auth/reset-password", json={
             "token": token,
@@ -889,11 +889,19 @@ class TestSecurityFixes:
         regular_user_in_db: dict,
         clear_redis_keys
     ):
-        """Test reset password returns 500 if session invalidation fails (FIX-2)."""
+        """Test reset password returns 500 if session invalidation fails (FIX-2).
+
+        Gói D (D1.2): link phải mang thế hệ chuỗi 22 ký tự KHỚP ``reset_gen`` mới qua được bước kiểm / tiêu và tới bước
+        thu hồi phiên (trước: token thiếu ``gen`` được ngầm coi là ``1`` và ``reset_gen`` vắng thì bỏ qua kiểm). Dựng đủ
+        hai thứ để giữ ĐÚNG bất biến cũ: thu hồi phiên hỏng SAU bước tiêu ⇒ 500.
+        """
         from app.security import create_password_reset_token
-        
+        from app import database as db_module
+
         user_email = regular_user_in_db["email"]
-        reset_token = create_password_reset_token(email=user_email)
+        the_he = "TheHeCaThuHoiHong_22ch"
+        await db_module.redis_client.set(f"reset_gen:{regular_user_in_db['id']}", the_he, ex=1800)
+        reset_token = create_password_reset_token(email=user_email, generation=the_he)
 
         # Mock invalidate_all_sessions to fail
         with patch(
