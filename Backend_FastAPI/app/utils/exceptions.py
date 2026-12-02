@@ -704,6 +704,19 @@ class AccessStateUnavailable(AuthStateUnavailable):
     """
 
 
+class FailedLoginAttemptUnrecorded(AuthStateUnavailable):
+    """``/login`` sai mật khẩu mà Redis KHÔNG xác nhận đã đếm lần sai ⇒ TỪ CHỐI (HTTP 503) — R107 (gói D, D2).
+
+    Trước D2 lần sai không ghi được vẫn trả 401 "sai mật khẩu" và KHÔNG được đếm ⇒ dò mật khẩu không giới hạn đúng lúc
+    bộ nhớ tạm từ chối ghi (đầy đĩa / chỉ đọc / mất kết nối). Nay ``AccountLockoutService.record_failed_attempt``
+    (``fail_closed=True``, chỉ ``/login``) ném lớp này; không token / phiên / cookie nào được tạo (mật khẩu đã sai).
+    ``/verify-mfa`` KHÔNG dùng lớp này (R108: giữ 401, chỉ log). Làm mới phiên không đổi (R107).
+
+    Không khai gì riêng: mã ``AUTH_STATE_UNAVAILABLE``, câu và ``Retry-After`` lấy từ ``AuthStateUnavailable`` (một
+    nguồn — trang đăng nhập hiện nguyên ``detail`` của mã này). Tên lớp riêng để log phân biệt được.
+    """
+
+
 class LoginBlacklistClearUnavailable(AuthStateUnavailable):
     """Đăng nhập mà Redis KHÔNG xác nhận được việc gỡ ``user_blacklist:{id}`` ⇒ TỪ CHỐI (HTTP 503) — R86 (gói D, D1.4).
 
