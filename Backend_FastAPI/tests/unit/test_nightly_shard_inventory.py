@@ -700,8 +700,10 @@ class TestLenhWeights:
         elif kieu == "thu-muc-khong-co-xml":
             thu_muc.mkdir()
         elif kieu == "xml-hong":
-            thu_muc.mkdir()
-            (thu_muc / "junit.xml").write_text("<testsuite><testcase", encoding="utf-8")
+            # Một junit LÀNH + một junit hỏng (lát bị cắt giữa chừng): nuốt lỗi và
+            # dựng bảng từ phần còn lại ra một bảng THIẾU tệp mà trông vẫn hợp lệ.
+            _ghi_junit(thu_muc / "lanh.xml", ca_tot)
+            (thu_muc / "hong.xml").write_text("<testsuite><testcase", encoding="utf-8")
         elif kieu == "xml-khong-co-testcase":
             _ghi_junit(thu_muc / "junit.xml", [])
         elif kieu == "classname-ngoai-tests":
