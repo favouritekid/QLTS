@@ -1613,19 +1613,15 @@ async def change_password(
 
 
 async def remove_user_from_global_blacklist(user_id: int):
-    """Xóa user khỏi global blacklist (thường gọi sau khi login thành công)."""
-    blacklist_key = f"user_blacklist:{user_id}"
-    try:
-        deleted_count = await safe_redis_delete(blacklist_key)
-        if deleted_count > 0:
-            log.info(
-                "Removed user from global blacklist", user_id=user_id
-            )  # ✅ SỬA LỖI: Xóa `await`
-    except Exception as e:
-        log.error(
-            "Failed to remove user from global blacklist", user_id=user_id, error=str(e)
-        )  # ✅ SỬA LỖI: Xóa `await`
-        raise
+    """Gỡ dấu "đã đăng xuất mọi nơi" ``user_blacklist:{id}`` lúc đăng nhập — XOÁ NGHIÊM (R86, gói D D1.4).
+
+    "Redis TRẢ LỜI: không có khoá" (DEL = 0) là giá trị bình thường. Redis KHÔNG trả lời ⇒ ``RedisUnavailableError``
+    đi lên (helper đã log nhãn + lớp lỗi); ``_complete_login_flow`` biến nó thành ``LoginBlacklistClearUnavailable``
+    (503) TRƯỚC khi tạo token / phiên / cookie.
+    """
+    deleted_count = await redis_delete_or_raise(f"user_blacklist:{user_id}", "auth.user_blacklist")
+    if deleted_count > 0:
+        log.info("Removed user from global blacklist", user_id=user_id)
 
 
 async def set_password_by_admin(
