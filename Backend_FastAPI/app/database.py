@@ -1,4 +1,5 @@
 # app/database.py
+import re
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from enum import Enum
@@ -7,11 +8,19 @@ import redis.asyncio as redis
 import structlog
 from typing import NamedTuple
 from aiobreaker import CircuitBreaker, CircuitBreakerError
-from redis.exceptions import ConnectionError, TimeoutError
+from redis.exceptions import (
+    AuthenticationError,
+    ConnectionError,
+    OutOfMemoryError,
+    ReadOnlyError,
+    ResponseError,
+    TimeoutError,
+)
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
 from .config import settings
+from .core.log_redaction import loai_loi_an_toan
 
 log = structlog.get_logger(__name__)
 
@@ -86,12 +95,57 @@ redis_breaker = CircuitBreaker(fail_max=5, timeout_duration=timedelta(seconds=60
 REDIS_BREAKER_EXCEPTIONS = (ConnectionError, TimeoutError)
 
 
+# =============================================================================
+# NHÃN KHOÁ CHO LOG — gói D lượt D5 (B-D5f, kế hoạch bản 3.1 + Codex K4)
+# =============================================================================
+# Log lỗi của MỌI hàm bọc Redis trong tệp này KHÔNG chép tên khoá: khoá mang email
+# (``rate_limit:forgot_pw:{email}``), mã liên kết Zalo đang sống (``zalo_bot:link:{MÃ}``),
+# jti (``session:{jti}``, ``blacklist:{jti}``), tên đăng nhập (``login_attempts:{u}``,
+# ``mfa_attempts:{u}``) — và nhánh log là nhánh chạy KHI REDIS SỰ CỐ, tức đúng lúc dễ xảy ra
+# nhất. Cũng không ``exc_info`` / ``str(exc)``: chữ lỗi redis-py mang địa chỉ máy chủ, và chữ
+# lỗi PIPELINE chép cả lệnh (gồm khoá). Lớp lỗi ghi bằng ``loai_loi_an_toan`` (quy ước R46,
+# một nguồn với phần còn lại của dự án).
+#
+# MỘT quy ước cho cả tệp (giao việc D5): trường log ``key_label``. Helper nghiêm (D1) nhận
+# nhãn do NƠI GỌI đặt (``"auth.session"``…); hàm bọc lỏng chỉ có khoá thô nên nhãn được SUY
+# từ khoá bằng ``_redis_key_label`` — đoạn trước dấu ``:`` đầu, chỉ ``[A-Za-z_]``, tối đa 32 ký
+# tự. KHÔNG dấu vân tay (bỏ ``key_fp`` theo [3.1]): SHA-256 không khoá của một mã Zalo 36^6 hay
+# một email có sẵn trong danh sách dò ngược được. Nối các dòng log của cùng một khoá ⇒ HMAC có
+# khoá bí mật — NỢ, không làm ở D5. Gộp họ (``zalo_bot:*`` 5 họ thành ``zalo_bot``) — NỢ D4b
+# (bảng tiền tố, khớp dài nhất).
+_NHAN_KHOA_KHAC = "<khac>"
+_HO_KHOA_RE = re.compile(r"[A-Za-z_]+")
+
+
+def _redis_key_label(key) -> str:
+    """Nhãn AN TOÀN để log cho một khoá Redis thô: họ khoá (đoạn trước ``:`` đầu), không bao giờ phần định danh.
+
+    Khoá không có ``:``, họ rỗng hoặc có ký tự ngoài ``[A-Za-z_]`` (chữ số, ``@``, ``.``…) ⇒ ``"<khac>"`` — không
+    đoán, không chép.
+    """
+    if not isinstance(key, str) or ":" not in key:
+        return _NHAN_KHOA_KHAC
+    ho = key.split(":", 1)[0]
+    if not _HO_KHOA_RE.fullmatch(ho):
+        return _NHAN_KHOA_KHAC
+    return ho[:32]
+
+
 async def safe_redis_ping():
-    """Ping Redis (an toàn qua circuit breaker)."""
+    """Ping Redis (an toàn qua circuit breaker).
+
+    J1 (R100, gói D D5): ``AuthenticationError`` (sai / thiếu mật khẩu Redis — ``WRONGPASS``, ``NOAUTH``) là con của
+    ``redis.exceptions.ConnectionError`` nên vẫn trả ``False`` như mất kết nối (đường request KHÔNG đổi: 503), nhưng
+    log gọi ĐÚNG TÊN ở mức CRITICAL — "Redis từ chối xác thực". Cả ``/health/detailed`` lẫn kiểm Redis lúc khởi động
+    (``app/main.py``) đi qua hàm này ⇒ MỘT chỗ gọi tên.
+    """
     try:
         return await redis_breaker.call_async(redis_client.ping)
-    except REDIS_BREAKER_EXCEPTIONS:
-        log.error("Redis ping failed", exc_info=True)
+    except REDIS_BREAKER_EXCEPTIONS as exc:
+        if isinstance(exc, AuthenticationError):
+            log.critical("Redis từ chối xác thực", error_type=loai_loi_an_toan(exc))
+        else:
+            log.error("Redis ping failed", error_type=loai_loi_an_toan(exc))
         return False
 
 
@@ -99,8 +153,8 @@ async def safe_redis_get(key: str):
     """Lấy key từ Redis (an toàn qua circuit breaker)."""
     try:
         return await redis_breaker.call_async(redis_client.get, key)
-    except REDIS_BREAKER_EXCEPTIONS:
-        log.error("Redis GET failed", key=key, exc_info=True)
+    except REDIS_BREAKER_EXCEPTIONS as exc:
+        log.error("Redis GET failed", key_label=_redis_key_label(key), error_type=loai_loi_an_toan(exc))
         return None
 
 
@@ -109,8 +163,8 @@ async def safe_redis_exists(key: str) -> bool:
     try:
         result = await redis_breaker.call_async(redis_client.exists, key)
         return bool(result)
-    except REDIS_BREAKER_EXCEPTIONS:
-        log.error("Redis EXISTS failed", key=key, exc_info=True)
+    except REDIS_BREAKER_EXCEPTIONS as exc:
+        log.error("Redis EXISTS failed", key_label=_redis_key_label(key), error_type=loai_loi_an_toan(exc))
         return False
 
 
@@ -128,8 +182,8 @@ async def safe_redis_set(key: str, value: str, ex: int = None, nx: bool = False)
         if nx:
             kwargs["nx"] = True
         return await redis_breaker.call_async(redis_client.set, key, value, **kwargs)
-    except REDIS_BREAKER_EXCEPTIONS:
-        log.error("Redis SET failed", key=key, exc_info=True)
+    except REDIS_BREAKER_EXCEPTIONS as exc:
+        log.error("Redis SET failed", key_label=_redis_key_label(key), error_type=loai_loi_an_toan(exc))
         raise
 
 
@@ -137,8 +191,8 @@ async def safe_redis_delete(key: str):
     """Xóa key khỏi Redis (an toàn qua circuit breaker)."""
     try:
         return await redis_breaker.call_async(redis_client.delete, key)
-    except REDIS_BREAKER_EXCEPTIONS:
-        log.error("Redis DELETE failed", key=key, exc_info=True)
+    except REDIS_BREAKER_EXCEPTIONS as exc:
+        log.error("Redis DELETE failed", key_label=_redis_key_label(key), error_type=loai_loi_an_toan(exc))
         return 0
 
 
@@ -151,8 +205,8 @@ async def safe_redis_getdel(key: str):
     """
     try:
         return await redis_breaker.call_async(redis_client.getdel, key)
-    except REDIS_BREAKER_EXCEPTIONS:
-        log.error("Redis GETDEL failed", key=key, exc_info=True)
+    except REDIS_BREAKER_EXCEPTIONS as exc:
+        log.error("Redis GETDEL failed", key_label=_redis_key_label(key), error_type=loai_loi_an_toan(exc))
         return None
 
 
@@ -165,8 +219,8 @@ async def safe_redis_lpush(key: str, *values):
     """
     try:
         return await redis_breaker.call_async(redis_client.lpush, key, *values)
-    except REDIS_BREAKER_EXCEPTIONS:
-        log.error("Redis LPUSH failed", key=key, exc_info=True)
+    except REDIS_BREAKER_EXCEPTIONS as exc:
+        log.error("Redis LPUSH failed", key_label=_redis_key_label(key), error_type=loai_loi_an_toan(exc))
         return 0
 
 
@@ -179,8 +233,11 @@ async def safe_redis_ltrim(key: str, start: int, end: int):
     """
     try:
         return await redis_breaker.call_async(redis_client.ltrim, key, start, end)
-    except REDIS_BREAKER_EXCEPTIONS:
-        log.error("Redis LTRIM failed", key=key, start=start, end=end, exc_info=True)
+    except REDIS_BREAKER_EXCEPTIONS as exc:
+        log.error(
+            "Redis LTRIM failed",
+            key_label=_redis_key_label(key), start=start, end=end, error_type=loai_loi_an_toan(exc),
+        )
         return False
 
 
@@ -197,8 +254,11 @@ async def safe_redis_lrange(key: str, start: int, end: int):
     try:
         result = await redis_breaker.call_async(redis_client.lrange, key, start, end)
         return result if result else []
-    except REDIS_BREAKER_EXCEPTIONS:
-        log.error("Redis LRANGE failed", key=key, start=start, end=end, exc_info=True)
+    except REDIS_BREAKER_EXCEPTIONS as exc:
+        log.error(
+            "Redis LRANGE failed",
+            key_label=_redis_key_label(key), start=start, end=end, error_type=loai_loi_an_toan(exc),
+        )
         return []
 
 
@@ -213,8 +273,8 @@ async def safe_redis_ttl(key: str) -> int:
     """
     try:
         return await redis_breaker.call_async(redis_client.ttl, key)
-    except REDIS_BREAKER_EXCEPTIONS:
-        log.error("Redis TTL failed", key=key, exc_info=True)
+    except REDIS_BREAKER_EXCEPTIONS as exc:
+        log.error("Redis TTL failed", key_label=_redis_key_label(key), error_type=loai_loi_an_toan(exc))
         return -2
 
 
@@ -226,8 +286,11 @@ async def safe_redis_expire(key: str, seconds: int):
     """
     try:
         return await redis_breaker.call_async(redis_client.expire, key, seconds)
-    except REDIS_BREAKER_EXCEPTIONS:
-        log.error("Redis EXPIRE failed", key=key, seconds=seconds, exc_info=True)
+    except REDIS_BREAKER_EXCEPTIONS as exc:
+        log.error(
+            "Redis EXPIRE failed",
+            key_label=_redis_key_label(key), seconds=seconds, error_type=loai_loi_an_toan(exc),
+        )
         return False
 
 
@@ -243,7 +306,9 @@ async def safe_redis_expire(key: str, seconds: int):
 #
 # The helpers below return the value ONLY when Redis answered, and raise
 # ``RedisUnavailableError`` for all three outage signals, so the caller's own
-# "cannot verify" branch runs in both states. They do NOT decide fail-open vs
+# "cannot verify" branch runs in both states. Gói D D5: an operational refusal
+# (OOM / READONLY / MISCONF / BUSY — ``is_redis_operational_refusal``) takes the
+# same branch; any OTHER ``ResponseError`` (a wrong command) propagates as is. They do NOT decide fail-open vs
 # fail-closed: that stays with each caller, next to the contract it states.
 #
 # ``safe_redis_*`` are unchanged (100+ call sites; changing their contract is
@@ -259,15 +324,68 @@ REDIS_UNAVAILABLE_EXCEPTIONS = (*REDIS_BREAKER_EXCEPTIONS, CircuitBreakerError)
 
 
 class RedisUnavailableError(Exception):
-    """Redis did not answer: connection/timeout error or the breaker is OPEN."""
+    """Redis did not answer (connection/timeout error, breaker OPEN) — or, since gói D D5, Redis ANSWERED but refused
+    for an operational reason (``is_redis_operational_refusal``)."""
+
+
+# =============================================================================
+# TỪ CHỐI VẬN HÀNH (gói D lượt D5 — J2, J3, J4; R98) — MỘT nguồn
+# =============================================================================
+# Redis TRẢ LỜI nhưng TỪ CHỐI vì lý do vận hành, không phải vì lệnh sai:
+#   * ``-OOM``      (``maxmemory``)        → redis-py 6.4.0 có lớp riêng ``OutOfMemoryError`` (mã bị cắt khỏi chữ);
+#   * ``-READONLY`` (bản sao / failover)   → lớp riêng ``ReadOnlyError``;
+#   * ``-MISCONF``  (không ghi được đĩa)   → KHÔNG có lớp: ``ResponseError`` TRƠN, mã đứng đầu chữ;
+#   * ``-BUSY``     (script Lua chạy quá lâu) → như MISCONF (R98: owner chốt là gián đoạn tạm thời).
+# Hai mã sau so NGUYÊN TỪ đầu tiên của ``args[0]`` (đúng nhát cắt của ``BaseParser.parse_error``) trên ``ResponseError``
+# ĐÚNG LỚP ấy — không ``in``, không ``startswith``: ``ERR … MISCONF …`` (chỉ trích), ``MISCONFX``, ``BUSYKEY``,
+# ``BUSYGROUP``, ``misconf`` là lỗi LỆNH và phải nổi lên (500). Đã đo trên mã redis-py 6.4.0
+# (``redis/_parsers/base.py`` ``EXCEPTION_CLASSES``): ``BUSY`` / ``MISCONF`` không có trong bảng.
+#
+# Pipeline (J4): chữ dạng "Command # N (<lệnh>) of pipeline caused error: <chữ máy chủ>" ⇒ bóc theo lần xuất hiện CUỐI
+# của dấu nối (khoá do người dùng đặt có thể chứa đúng chuỗi ấy). ⚠️ GIỚI HẠN ĐÃ ĐO: redis-py 6.4.0 (async,
+# ``Pipeline.annotate_exception``) viết vế sau KHÔNG có tiền tố ``f`` ⇒ chữ máy chủ bị THAY bằng nguyên văn
+# ``{exception.args}`` ⇒ MISCONF / BUSY ra từ pipeline KHÔNG nhận ra được trên bản này (OOM / READONLY vẫn nhận theo LỚP).
+# Bóc tiền tố vẫn giữ để đúng khi thư viện sửa; ca ``test_d5_5d…`` ghim giới hạn này. Mọi pipeline trên đường HTTP hôm
+# nay tự bắt ``except Exception`` ⇒ không lọt ra handler.
+#
+# Vị từ CHỈ đọc lớp + từ đầu và trả ``bool``; không log, không trả chữ (đứng trong ``_S6_HAM_BOC`` của
+# ``tests/unit/test_che_log_pii.py``).
+_REDIS_REFUSAL_CODES = frozenset({"MISCONF", "BUSY"})
+_PIPELINE_ERROR_PREFIX = "Command # "
+_PIPELINE_ERROR_SEPARATOR = " of pipeline caused error: "
+
+
+def is_redis_operational_refusal(exc: BaseException) -> bool:
+    """``True`` khi ``exc`` là Redis TỪ CHỐI vì lý do vận hành (OOM / READONLY / MISCONF / BUSY) — xem chú thích trên."""
+    if isinstance(exc, (OutOfMemoryError, ReadOnlyError)):
+        return True
+    if type(exc) is not ResponseError:
+        return False
+    message = exc.args[0] if exc.args else None
+    if not isinstance(message, str):
+        return False
+    if message.startswith(_PIPELINE_ERROR_PREFIX):
+        cut = message.rfind(_PIPELINE_ERROR_SEPARATOR)
+        if cut < 0:
+            return False
+        message = message[cut + len(_PIPELINE_ERROR_SEPARATOR):]
+    return message.split(" ")[0] in _REDIS_REFUSAL_CODES
 
 
 async def _call_or_raise_unavailable(key_label: str, func, *args, **kwargs):
     try:
         return await redis_breaker.call_async(func, *args, **kwargs)
     except REDIS_UNAVAILABLE_EXCEPTIONS as exc:
-        error_type = type(exc).__name__
+        error_type = loai_loi_an_toan(exc)
         log.error("Redis unavailable", key_label=key_label, error_type=error_type)
+        raise RedisUnavailableError(f"{key_label}: {error_type}") from None
+    except ResponseError as exc:
+        # D5 (B-D5c): Redis từ chối vì lý do vận hành ⇒ cùng nhánh "không kiểm được" của từng nơi gọi (503 / R93 /
+        # R94 / R86 / R87 theo hợp đồng của nơi ấy). Lỗi LỆNH thật (WRONGTYPE, NOSCRIPT…) nổi lên NGUYÊN — 500.
+        if not is_redis_operational_refusal(exc):
+            raise
+        error_type = loai_loi_an_toan(exc)
+        log.error("Redis refused (operational)", key_label=key_label, error_type=error_type)
         raise RedisUnavailableError(f"{key_label}: {error_type}") from None
 
 
@@ -530,6 +648,7 @@ async def safe_redis_reserve_attempt(
         quả thiếu/sai kiểu, bộ đếm hỏng, hoặc TTL không dương. ``None`` ⇒ chỗ
         gọi phải trả 503 TRƯỚC mọi chi phí CPU.
     """
+    nhan = _redis_key_label(key)  # D5 (B-D5f): khoá mang tên đăng nhập ⇒ chỉ họ khoá vào log
     try:
         raw = await redis_breaker.call_async(
             redis_client.eval,
@@ -539,53 +658,54 @@ async def safe_redis_reserve_attempt(
             str(int(window_seconds)),
             str(int(max_attempts)),
         )
-    except REDIS_BREAKER_EXCEPTIONS:
-        log.error("Redis RESERVE failed", key=key, exc_info=True)
+    except REDIS_BREAKER_EXCEPTIONS as exc:
+        log.error("Redis RESERVE failed", key_label=nhan, error_type=loai_loi_an_toan(exc))
         return None
-    except Exception:
+    except Exception as exc:
         # Kể cả lỗi ngoài dự kiến (script lỗi, server không hỗ trợ EVAL) cũng
         # fail closed: đây là hàng rào của một đường brute-force, không phải cache.
-        log.error("Redis RESERVE unexpected error", key=key, exc_info=True)
+        # D5 (B-D5f): không ``exc_info`` — chữ lỗi có thể mang khoá ``mfa_attempts:{username}``.
+        log.error("Redis RESERVE unexpected error", key_label=nhan, error_type=loai_loi_an_toan(exc))
         return None
 
     if not isinstance(raw, (list, tuple)) or len(raw) != 4:
-        log.error("Redis RESERVE trả kết quả lạ", key=key, ket_qua=repr(raw))
+        log.error("Redis RESERVE trả kết quả lạ", key_label=nhan, ket_qua=repr(raw))
         return None
     if not all(_la_so_nguyen(x) for x in raw):
-        log.error("Redis RESERVE trả sai kiểu", key=key, ket_qua=repr(raw))
+        log.error("Redis RESERVE trả sai kiểu", key_label=nhan, ket_qua=repr(raw))
         return None
 
     ma, dem, ttl, da_sua_han = raw
 
     if ma == -1:
         # Bộ đếm không phải số: không kết luận được còn bao nhiêu lượt.
-        log.error("Redis RESERVE: bộ đếm hỏng, không parse được", key=key)
+        log.error("Redis RESERVE: bộ đếm hỏng, không parse được", key_label=nhan)
         return None
     if ma == -2:
         log.error(
             "Redis RESERVE: tham số không hợp lệ",
-            key=key, window=window_seconds, max_attempts=max_attempts,
+            key_label=nhan, window=window_seconds, max_attempts=max_attempts,
         )
         return None
     if ma not in (0, 1):
-        log.error("Redis RESERVE: mã trả về lạ", key=key, ma=ma)
+        log.error("Redis RESERVE: mã trả về lạ", key_label=nhan, ma=ma)
         return None
     if ttl <= 0:
         # Không chứng minh được hạn ⇒ coi như chưa đặt chỗ. Thà 503 còn hơn để
         # lại một bộ đếm không bao giờ tự hết.
-        log.error("Redis RESERVE: TTL không dương", key=key, ttl=ttl)
+        log.error("Redis RESERVE: TTL không dương", key_label=nhan, ttl=ttl)
         return None
     if dem < 1:
         # Kiểm ĐỘC LẬP với Lua, không phải kiểm thừa: nếu script bị đổi, bị
         # thay bản khác, hay Redis trả payload lạ, tầng này vẫn phải từ chối.
         # Mọi lượt hợp lệ đều có count >= 1 (cho qua: >=1; bị chặn: >= max >= 1).
-        log.error("Redis RESERVE: bộ đếm ngoài miền", key=key, dem=dem)
+        log.error("Redis RESERVE: bộ đếm ngoài miền", key_label=nhan, dem=dem)
         return None
 
     if da_sua_han:
         log.warning(
             "mfa_attempt_key_missing_ttl_repaired",
-            key=key, dem=dem, ttl=ttl, action="mfa.reservation_ttl_repaired",
+            key_label=nhan, dem=dem, ttl=ttl, action="mfa.reservation_ttl_repaired",
         )
 
     return DatChoMFA(allowed=(ma == 1), count=dem, ttl=ttl)
@@ -932,8 +1052,11 @@ async def safe_redis_incr(key: str, amount: int = 1):
     """
     try:
         return await redis_breaker.call_async(redis_client.incr, key, amount)
-    except REDIS_BREAKER_EXCEPTIONS:
-        log.error("Redis INCR failed", key=key, amount=amount, exc_info=True)
+    except REDIS_BREAKER_EXCEPTIONS as exc:
+        log.error(
+            "Redis INCR failed",
+            key_label=_redis_key_label(key), amount=amount, error_type=loai_loi_an_toan(exc),
+        )
         return None
 
 
@@ -957,13 +1080,15 @@ async def safe_redis_pipeline(transaction: bool = True):
         pipe = redis_client.pipeline(transaction=transaction)
         yield pipe
 
+    # D5 (B-D5d): chỉ LỚP lỗi. Chữ lỗi pipeline của redis-py chép cả lệnh ("Command # N (INCR
+    # rate_limit:forgot_pw:{email}) of pipeline caused error: …") ⇒ ``str(e)`` / ``exc_info`` đưa email / jti vào log.
     except REDIS_BREAKER_EXCEPTIONS as e:
-        log.error("Redis PIPELINE operation failed", error=str(e), exc_info=True)
+        log.error("Redis PIPELINE operation failed", error_type=loai_loi_an_toan(e))
         if pipe:
             await pipe.reset()  # Cleanup pipeline
         raise
     except Exception as e:
-        log.error("Unexpected error in Redis pipeline", error=str(e), exc_info=True)
+        log.error("Unexpected error in Redis pipeline", error_type=loai_loi_an_toan(e))
         if pipe:
             await pipe.reset()
         raise
@@ -1078,12 +1203,13 @@ async def redis_distributed_lock(lock_name: str, timeout: int = 10, retry_delay:
                         "Lock already expired or released by timeout",
                         lock_name=lock_name
                     )
-            except REDIS_BREAKER_EXCEPTIONS:
+            except REDIS_BREAKER_EXCEPTIONS as exc:
+                # D5 (B-D5f, [3.1]): không ``exc_info`` — chữ lỗi redis-py mang địa chỉ máy chủ.
                 log.error(
                     "Failed to release distributed lock (will auto-expire)",
                     lock_name=lock_name,
                     timeout=timeout,
-                    exc_info=True
+                    error_type=loai_loi_an_toan(exc),
                 )
 
 

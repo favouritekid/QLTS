@@ -22,6 +22,7 @@ from .database import (
     REDIS_UNAVAILABLE_EXCEPTIONS,
     AsyncSessionLocal,
     RedisUnavailableError,
+    is_redis_operational_refusal,
     redis_client,
     redis_exists_or_raise,
     redis_get_or_raise,
@@ -1690,6 +1691,13 @@ class RedisCallTimeout(TimeoutError):
 #: ``except _REDIS_LOSS_EXCEPTIONS`` / ``isinstance(…, _REDIS_LOSS_EXCEPTIONS)`` next to it. Known limit: a redis-py ``pipeline``
 #: rewrites the message ("Command # N (…) of pipeline caused error: …"), so MISCONF raised out of one is NOT recognised — none of
 #: the sites above uses a pipeline; whoever adds one must classify before the pipeline wraps the error.
+#:
+#: Gói D D5 (J2, R98 — owner 02-12): the code-based half of the question now lives in ONE place, shared with the HTTP path —
+#: ``app.database.is_redis_operational_refusal`` (OOM / READONLY by class, MISCONF / BUSY by the WHOLE first word on a plain
+#: ``ResponseError``). ``-BUSY`` (a Lua script running too long) is now Redis loss here too: degrade, no worker exit — the
+#: R98 decision. ``BUSYKEY`` / ``BUSYGROUP`` are command errors and still propagate. The local MISCONF-only predicate is gone
+#: (two copies of one rule would drift); ``_REDIS_LOSS_EXCEPTIONS`` keeps its classes (locked by the class tests) and
+#: :class:`RedisCallTimeout` stays here (``app.database`` cannot import it).
 _REDIS_REFUSED_WRITE_EXCEPTIONS = (_redis_sync.exceptions.OutOfMemoryError, _redis_sync.exceptions.ReadOnlyError)
 _REDIS_LOSS_EXCEPTIONS = (
     *REDIS_UNAVAILABLE_EXCEPTIONS,
@@ -1697,23 +1705,14 @@ _REDIS_LOSS_EXCEPTIONS = (
     RedisCallTimeout,
     *_REDIS_REFUSED_WRITE_EXCEPTIONS,
 )
-_REDIS_MISCONF_CODE = "MISCONF"
-
-
-def _is_redis_misconf(exc: BaseException) -> bool:
-    """R51: ``exc`` is the plain ``ResponseError`` redis-py builds from a ``-MISCONF …`` reply (Redis cannot persist to disk and
-    refuses writes). Exact type + the error CODE as the FIRST space-separated token of ``args[0]`` — see the R51 note above."""
-    if type(exc) is not _redis_sync.exceptions.ResponseError:
-        return False
-    message = exc.args[0] if exc.args else None
-    return isinstance(message, str) and message.split(" ")[0] == _REDIS_MISCONF_CODE
 
 
 def _is_redis_loss(exc: BaseException) -> bool:
     """The ONE question "is this failure Redis lost / refusing writes (⇒ degrade, no ACK, retry) rather than a programming error
     (⇒ propagate, worker exits)?" — asked by the handshake, the consumer, the per-command handler and the heartbeat thread.
-    :data:`_REDIS_LOSS_EXCEPTIONS` (by class) OR a ``-MISCONF`` reply (:func:`_is_redis_misconf`, by code)."""
-    return isinstance(exc, _REDIS_LOSS_EXCEPTIONS) or _is_redis_misconf(exc)
+    :data:`_REDIS_LOSS_EXCEPTIONS` (by class) OR an operational refusal by code (MISCONF / BUSY —
+    :func:`app.database.is_redis_operational_refusal`, the same predicate the HTTP path uses)."""
+    return isinstance(exc, _REDIS_LOSS_EXCEPTIONS) or is_redis_operational_refusal(exc)
 
 
 async def _handshake(*, first: bool):
