@@ -28,7 +28,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.database import (
+    REDIS_UNAVAILABLE_EXCEPTIONS,
+    RedisUnavailableError,
     get_db,
+    is_redis_operational_refusal,
     safe_redis_expire,
     safe_redis_incr,
     safe_redis_set,
@@ -61,6 +64,14 @@ _HELP_REPLY_WINDOW = 60
 
 # 6-char uppercase alnum, exact length so attackers can't pad with spaces
 _LINK_CODE_RE = re.compile(r"^[A-Z0-9]{6}$")
+
+# Gói D D5 (B-D5e): "Redis không dùng được" ở webhook = mất kết nối / hết giờ / breaker MỞ (``REDIS_UNAVAILABLE_EXCEPTIONS``,
+# lớp của redis-py + aiobreaker — KHÔNG phải ``ConnectionError`` / ``TimeoutError`` builtin: lớp của redis-py không là con
+# của chúng, đã đo trên redis-py 6.4.0), ``RedisUnavailableError``, hoặc Redis TỪ CHỐI vì lý do vận hành
+# (``is_redis_operational_refusal`` — OOM / READONLY / MISCONF / BUSY, một nguồn với đường HTTP). Mọi ca ấy ⇒ lùi về bộ
+# đếm trong tiến trình, webhook vẫn 200 (hợp đồng đầu tệp: chỉ 200 / 400 / 401; 503 ⇒ Zalo gửi lại). Lỗi khác (lỗi lập
+# trình) vẫn nổi lên.
+_REDIS_DOWN_EXCEPTIONS = (*REDIS_UNAVAILABLE_EXCEPTIONS, RedisUnavailableError)
 
 
 async def _send_reply(chat_id: str, text: str) -> None:
@@ -102,7 +113,9 @@ async def _once_per_window(key: str, window_seconds: int) -> bool:
             key, "1", ex=window_seconds, nx=True
         )
         return bool(notified)
-    except (ConnectionError, TimeoutError):
+    except Exception as exc:
+        if not (isinstance(exc, _REDIS_DOWN_EXCEPTIONS) or is_redis_operational_refusal(exc)):
+            raise
         # Redis breaker open — degrade closed-but-bounded: use the
         # in-memory counter, send the reply only on first hit per
         # window per process. Multiple workers may each send once, but
@@ -126,9 +139,22 @@ async def _rate_limit_chat(chat_id: str) -> bool:
     drained whenever Redis flapped.
     """
     key = f"{_WEBHOOK_RL_PREFIX}{chat_id}"
-    new_val = await safe_redis_incr(key)
+    # D5 (B-D5e): ``safe_redis_incr`` / ``safe_redis_expire`` chỉ nuốt lỗi kết nối; breaker MỞ (``CircuitBreakerError``)
+    # và Redis từ chối (OOM / MISCONF…) lọt ra ⇒ trước D5 webhook trả 503. Nay ⇒ bộ đếm trong tiến trình.
+    try:
+        new_val = await safe_redis_incr(key)
+    except Exception as exc:
+        if not (isinstance(exc, _REDIS_DOWN_EXCEPTIONS) or is_redis_operational_refusal(exc)):
+            raise
+        new_val = None
     if new_val == 1:
-        await safe_redis_expire(key, _WEBHOOK_RL_WINDOW)
+        try:
+            await safe_redis_expire(key, _WEBHOOK_RL_WINDOW)
+        except Exception as exc:
+            if not (isinstance(exc, _REDIS_DOWN_EXCEPTIONS) or is_redis_operational_refusal(exc)):
+                raise
+            # Đếm đã ghi nhưng không đặt được hạn — nợ "chỉ đặt hạn ở lần đầu" (Q-D14 / D2), không đổi ở D5.
+            log.warning("zalo_bot webhook rate-limit expire failed", error_type=type(exc).__name__)
     if new_val is None:
         new_val = fallback_incr(key, _WEBHOOK_RL_WINDOW)
     return new_val > _WEBHOOK_RL_LIMIT

@@ -1384,7 +1384,8 @@ async def handle_forgot_password(db: AsyncSession, email_in: str):
         log.error(
             "Failed to check/set email rate limit for forgot_password — fail-closed",
             email_fp=token_fingerprint(cleaned_email.lower()),  # R46 (3): không ghi email
-            error=str(e_redis),
+            # D5 (B-D5d): chỉ LOẠI lỗi — chữ lỗi pipeline chép lệnh ``INCR rate_limit:forgot_pw:{email}`` (EMAIL).
+            error=loai_loi_an_toan(e_redis),
         )
         return  # Silently return (same as rate-limited response)
 
@@ -1779,7 +1780,8 @@ async def invalidate_all_sessions(
                 log.error(
                     "Failed to clear session keys from Redis",
                     user_id=user_id,
-                    error=str(e_redis_del),
+                    # D5 (B-D5d): chữ lỗi pipeline chép ``DEL session:{jti}`` / ``SET blacklist:{jti}`` ⇒ chỉ LOẠI lỗi.
+                    error=loai_loi_an_toan(e_redis_del),
                 )
                 # STRICT (offboarding): a Redis cleanup miss leaves a phantom
                 # session:{jti} that can resurrect an old access token after the

@@ -1273,11 +1273,11 @@ async def refresh_access_token(
                     pipe.delete(f"blacklist:{old_refresh_jti}")
                     await pipe.execute()
             except Exception as e_comp:  # pragma: no cover — best-effort
+                # D5 (B-D5d): chữ lỗi pipeline chép ``SET session:{jti}`` ⇒ chỉ LOẠI lỗi, không ``exc_info``.
                 log.error(
                     "Refresh compensation to OLD failed (manual review needed)",
                     user_id=getattr(user, "id", None),
-                    error=str(e_comp),
-                    exc_info=True,
+                    error=loai_loi_an_toan(e_comp),
                 )
 
         # (STEP 7: Redis rotate — BEFORE commit)
@@ -1298,11 +1298,11 @@ async def refresh_access_token(
         except Exception as e_redis:
             # The pipeline may have applied partially → undefined Redis state.
             # Compensate to OLD, roll back the staged DB change, fail closed.
+            # D5 (B-D5d): chữ lỗi pipeline chép ``DEL session:{jti}`` / ``SET blacklist:{jti}`` ⇒ chỉ LOẠI lỗi.
             log.error(
                 "❌ Redis pipeline failed during rotate — compensating to OLD",
                 user_id=user.id,
-                error=str(e_redis),
-                exc_info=True,
+                error=loai_loi_an_toan(e_redis),
             )
             await _compensate_session_to_old()
             await db.rollback()
@@ -1446,8 +1446,10 @@ async def refresh_access_token(
     except HTTPException:
         raise
     except Exception as e:
+        # D5 (B-D5d): bắt-tất-cả của ``/refresh`` có thể nhận chữ lỗi pipeline (mang jti) ⇒ chỉ LOẠI lỗi, không
+        # ``exc_info`` (traceback in lại chính chữ ấy).
         log.error(
-            "Unhandled exception in refresh token endpoint", error=str(e), exc_info=True
+            "Unhandled exception in refresh token endpoint", error=loai_loi_an_toan(e)
         )
         raise HTTPException(status_code=500, detail="An unexpected error occurred")
 

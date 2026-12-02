@@ -5195,3 +5195,39 @@ async def test_d1_p5_admin_cancel_unconfirmed_refuses_r94_and_changes_nothing(
         await test_redis_client.exists(f"user_blacklist:{user['id']}"),
     )
     assert sau == (hash_truoc, 0, 0), sau
+
+
+# =============================================================================
+# Gói D lượt D5 nối D1 (R86, B-D5c): Redis TỪ CHỐI vì lý do vận hành ở lệnh gỡ ``user_blacklist`` lúc đăng nhập
+# =============================================================================
+_D5_MISCONF = "MISCONF Redis is configured to save RDB snapshots, but it's currently unable to persist to disk."
+
+
+@contextmanager
+def _redis_xoa_user_blacklist_tu_choi(dong_tra_ve: str):
+    """CHỈ lệnh ``DEL user_blacklist:*`` bị Redis TỪ CHỐI (ngoại lệ redis-py THẬT dựng từ ``dong_tra_ve`` bằng
+    ``DefaultParser.parse_error``); mọi lệnh khác thật."""
+    from redis.connection import DefaultParser
+
+    goc = db_module.redis_client.delete
+    da_tiem: list = []
+
+    async def _delete(*keys, **kwargs):
+        if keys and str(keys[0]).startswith("user_blacklist:"):
+            da_tiem.append(keys[0])
+            raise DefaultParser.parse_error(dong_tra_ve)
+        return await goc(*keys, **kwargs)
+
+    with patch.object(db_module.redis_client, "delete", _delete):
+        yield da_tiem
+
+
+@pytest.mark.asyncio
+async def test_d5_16_login_blacklist_clear_misconf_is_503_r86(client, regular_user_in_db, fresh_breaker):
+    """D5-16 (B-D5c nối D1 L1) — ``DEL user_blacklist:*`` bị MISCONF ⇒ ``/login`` 503 ``AUTH_STATE_UNAVAILABLE`` + câu
+    R86 + ``Retry-After: 60`` — đúng hợp đồng R86 như khi Redis không trả lời (trước D5: ``ResponseError`` lọt ⇒ 500)."""
+    with _redis_xoa_user_blacklist_tu_choi(_D5_MISCONF) as da_tiem:
+        res = await _dang_nhap_tho(client, regular_user_in_db)
+
+    assert da_tiem, "tiền đề: lệnh DEL user_blacklist phải tới Redis"
+    assert _the_r86(res) == _R86_MONG, res.text

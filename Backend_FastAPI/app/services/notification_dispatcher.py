@@ -39,6 +39,7 @@ Usage:
 """
 import asyncio
 from app.core.log_redaction import chu_loi_an_toan  # V6 vòng 5: lỗi CSDL ra ngoài log ⇒ tóm tắt
+from app.core.log_redaction import loai_loi_an_toan  # D5 (B-D5d): lỗi pipeline Redis ⇒ chỉ loại lỗi
 import structlog
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
@@ -2072,12 +2073,12 @@ async def _prepend_to_inbox_cache(user_ids: List[int], notification_ids: List[in
 
     except Exception as e:
         # Log but don't fail - cache prepend is non-critical
+        # D5 (B-D5d, quét cùng khuôn §6): chữ lỗi pipeline chép lệnh ``LPUSH user_inbox:{user_id} …`` ⇒ chỉ LOẠI lỗi.
         log.warning(
             "Failed to prepend notifications to inbox cache",
-            error=str(e),
+            error=loai_loi_an_toan(e),
             user_count=len(user_ids),
             notification_count=len(notification_ids),
-            exc_info=True
         )
 
 

@@ -593,6 +593,21 @@ async def redis_outage_exception_handler(request: Request, exc: Exception) -> JS
     return await base_app_exception_handler(request, RedisStateUnavailable())
 
 
+async def redis_response_error_handler(request: Request, exc: Exception) -> JSONResponse:
+    """``redis.exceptions.ResponseError`` (và lớp con) lọt khỏi mọi nơi gọi — gói D lượt D5 (J3, B-D5a/b).
+
+    Đăng ký THEO LỚP như ``redis_outage_exception_handler`` (chạy trong ``ExceptionMiddleware`` ⇒ có CORS):
+    - Redis TỪ CHỐI vì lý do vận hành (``app.database.is_redis_operational_refusal`` — MỘT nguồn: OOM / READONLY /
+      MISCONF / BUSY) ⇒ CÙNG 503 tiếng Việt ``SERVICE_UNAVAILABLE`` + ``Retry-After`` của mất Redis;
+    - lỗi LỆNH thật (WRONGTYPE, NOSCRIPT, BUSYKEY…) ⇒ CÙNG thân 500 của ``generic_exception_handler`` (một nguồn), nay có
+      CORS vì không còn rơi xuống handler ``Exception`` (chạy ở ``ServerErrorMiddleware``, NGOÀI CORS)."""
+    from app.database import is_redis_operational_refusal
+
+    if is_redis_operational_refusal(exc):
+        return await redis_outage_exception_handler(request, exc)
+    return await generic_exception_handler(request, exc)
+
+
 async def generic_exception_handler(request: Request, exc: Exception) -> JSONResponse:
     """
     Catch-all handler for unexpected exceptions.
@@ -700,6 +715,11 @@ def register_exception_handlers(app: FastAPI) -> None:
     # E2: mất Redis ⇒ 503 tiếng Việt CÓ header CORS (theo lớp, trước handler ``Exception``)
     for redis_outage_cls in _redis_outage_exception_classes():
         app.add_exception_handler(redis_outage_cls, redis_outage_exception_handler)
+
+    # D5 (J3): Redis TRẢ LỜI lỗi — từ chối vận hành ⇒ 503 như trên; lỗi lệnh ⇒ 500 như handler cuối, cả hai CÓ CORS
+    from redis.exceptions import ResponseError as RedisResponseError
+
+    app.add_exception_handler(RedisResponseError, redis_response_error_handler)
 
     # Generic exception handler (last resort)
     app.add_exception_handler(Exception, generic_exception_handler)
