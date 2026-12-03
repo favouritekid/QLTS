@@ -339,6 +339,7 @@ jobs:
           python -m pytest ${{ matrix.shard.tests }}
           -q --tb=short
           --timeout=60
+          -l
           ${{ env.BO_QUA }}
           --junit-xml=/tmp/junit-${{ matrix.shard.name }}.xml
 
