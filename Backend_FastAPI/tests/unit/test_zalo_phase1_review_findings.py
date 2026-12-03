@@ -798,8 +798,7 @@ async def test_dispatch_external_cooldown_not_set_when_prepare_empty():
          patch("app.services.notification_dispatcher.notification_preference_service"), \
          patch("app.services.notification_dispatcher.safe_redis_exists", new=AsyncMock(return_value=False)), \
          patch("app.services.notification_dispatcher.safe_redis_set", track_set), \
-         patch("app.services.notification_dispatcher.safe_redis_incr", new=AsyncMock(return_value=1)), \
-         patch("app.services.notification_dispatcher.safe_redis_expire", new=AsyncMock()), \
+         patch("app.services.notification_dispatcher._notification_rate_limited", new=AsyncMock(return_value=False)), \
          patch("app.services.notification_recipients.EXTERNAL_RESOLVER_REGISTRY", {"lead_contact": resolver_fn}), \
          patch("app.services.notification_delivery_service.prepare_external_deliveries") as mock_prepare, \
          patch("app.services.notification_dispatcher._build_action_snapshot", return_value={"title": "t"}), \
@@ -844,8 +843,7 @@ async def test_dispatch_external_cooldown_set_when_prepare_succeeds():
          patch("app.services.notification_dispatcher.notification_preference_service"), \
          patch("app.services.notification_dispatcher.safe_redis_exists", new=AsyncMock(return_value=False)), \
          patch("app.services.notification_dispatcher.safe_redis_set", track_set), \
-         patch("app.services.notification_dispatcher.safe_redis_incr", new=AsyncMock(return_value=1)), \
-         patch("app.services.notification_dispatcher.safe_redis_expire", new=AsyncMock()), \
+         patch("app.services.notification_dispatcher._notification_rate_limited", new=AsyncMock(return_value=False)), \
          patch("app.services.notification_recipients.EXTERNAL_RESOLVER_REGISTRY", {"lead_contact": resolver_fn}), \
          patch("app.services.notification_delivery_service.prepare_external_deliveries") as mock_prepare, \
          patch("app.services.notification_dispatcher._build_action_snapshot", return_value={"title": "t"}), \
@@ -1299,8 +1297,7 @@ async def test_different_dedupe_keys_do_not_cooldown_block_each_other():
          patch("app.services.notification_rule_loader.deserialize_resolver", return_value=internal_resolver), \
          patch("app.services.notification_dispatcher.notification_preference_service") as mock_pref, \
          patch("app.services.notification_dispatcher.safe_redis_set", tracking_redis_set), \
-         patch("app.services.notification_dispatcher.safe_redis_incr", no_redis_incr), \
-         patch("app.services.notification_dispatcher.safe_redis_expire", new=AsyncMock()), \
+         patch("app.services.notification_dispatcher._notification_rate_limited", new=AsyncMock(return_value=False)), \
          patch("app.services.notification_dispatcher._bulk_create_notifications", new=AsyncMock(return_value={18: 1})), \
          patch("app.services.notification_dispatcher._create_deliveries_for_action", new=AsyncMock(return_value=[1])), \
          patch("app.services.notification_dispatcher._emit_domain_event", new=AsyncMock()):
@@ -1396,8 +1393,7 @@ async def test_same_dedupe_key_is_cooldown_blocked():
          patch("app.services.notification_rule_loader.deserialize_resolver", return_value=internal_resolver), \
          patch("app.services.notification_dispatcher.notification_preference_service") as mock_pref, \
          patch("app.services.notification_dispatcher.safe_redis_set", tracking_redis_set), \
-         patch("app.services.notification_dispatcher.safe_redis_incr", no_redis_incr), \
-         patch("app.services.notification_dispatcher.safe_redis_expire", new=AsyncMock()), \
+         patch("app.services.notification_dispatcher._notification_rate_limited", new=AsyncMock(return_value=False)), \
          patch("app.services.notification_dispatcher._bulk_create_notifications", counting_bulk_create), \
          patch("app.services.notification_dispatcher._create_deliveries_for_action", new=AsyncMock(return_value=[1])), \
          patch("app.services.notification_dispatcher._emit_domain_event", new=AsyncMock()):

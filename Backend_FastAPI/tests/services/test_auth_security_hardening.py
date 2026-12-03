@@ -36,6 +36,8 @@ Covers:
    a plain 500. ``session:{r_jti}`` (HTTP STEP 4, ``revalidate_auth``) Redis
    cannot answer is neither a miss nor a pass: the DB row decides — live ⇒
    allowed, revoked or unreadable ⇒ refused; an ANSWERED miss is still refused
+   over HTTP; ``revalidate_auth`` (gói D D3, R114) reads ``blacklist:{jti}``
+   strictly on an ANSWERED miss, then the DB row decides
 12. ONE ``session:`` fault, two readers: ``/auth/check-status`` lets the DB row
    decide (200) while ``/refresh`` answers the 503 (never scored, never a
    rotation); the access token's 503 (STEP 2 and STEP 3) takes code, text and
@@ -422,11 +424,17 @@ class TestAccountLockoutServiceContract:
     async def test_record_failed_attempt_unreadable_counter_is_not_reset(
         self, clear_redis_keys, test_redis_client, redis_breaker_reset
     ):
-        """Counter unreadable ⇒ stored count untouched, nothing locked, returns False.
+        """Counter not recordable ⇒ stored count untouched, nothing locked, returns False (``fail_closed=False``).
 
         The return value now means "THIS call wrote the lockout key". The old
         ``True`` claimed "account is now locked" while nothing was locked; both
         callers (``/login``, ``/verify-mfa``) discard the value either way.
+
+        Gói D D2: counting is ONE script (``eval``), no more GET then SET — the
+        fault is injected on that script (``_redis_eval_failing_on``, key at
+        ``args[2]``); the old GET injection would never fire (empty ``calls``).
+        ``fail_closed=False`` is the ``/verify-mfa`` mode (R108); ``/login``'s
+        mode (R107, 503) is pinned by D2-4.
         """
         from app.security.account_lockout import AccountLockoutService
 
@@ -434,12 +442,12 @@ class TestAccountLockoutServiceContract:
         await test_redis_client.set(attempts_key, "3", ex=1800)
 
         calls = []
-        with _redis_command_failing_on("get", "login_attempts:", RedisConnectionError, calls):
+        with _redis_eval_failing_on("login_attempts:", RedisConnectionError, calls):
             locked_now = await AccountLockoutService.record_failed_attempt(
-                db=AsyncMock(), username="test_user", ip_address="1.2.3.4"
+                db=AsyncMock(), username="test_user", ip_address="1.2.3.4", fail_closed=False
             )
 
-        assert calls, "the attempt-counter GET never reached the Redis client"
+        assert calls, "the attempt-counter script never reached the Redis client"
         assert locked_now is False
         assert await test_redis_client.get(attempts_key) == "3"
         assert await test_redis_client.exists("account_lockout:test_user") == 0
@@ -1098,7 +1106,12 @@ class TestAuthStateUnavailableSingleSource:
 @pytest.mark.asyncio
 @pytest.mark.security
 class TestLoginAttemptCounterUnreadable:
-    """P5 on /auth/login: an unreadable counter is never written back as "1"."""
+    """P5 on /auth/login: an unreadable counter is never written back as "1".
+
+    Gói D D2 (sửa có chủ đích): đếm là MỘT script (``eval``) — không còn GET rồi SET — nên lỗi được tiêm vào script
+    (``_redis_eval_failing_on``); và theo R107 lần sai KHÔNG ghi được nay là 503 (không phải 401). Bất biến của lớp
+    này GIỮ NGUYÊN: bộ đếm không bị đặt lại, lần không ghi được không "mua thêm" lượt thử.
+    """
 
     @pytest.mark.parametrize(
         "exc_type", [RedisConnectionError, RedisTimeoutError], ids=["connection", "timeout"]
@@ -1107,20 +1120,20 @@ class TestLoginAttemptCounterUnreadable:
         self, client, regular_user_in_db, clear_redis_keys, test_redis_client,
         redis_breaker_reset, exc_type,
     ):
-        """Only the counter GET fails ⇒ 401 (the password WAS wrong), count still 3.
+        """Only the counting script fails ⇒ no token, count still 3, nothing locked.
 
-        Before: ``safe_redis_get`` answered ``None`` ⇒ ``0 + 1`` ⇒ ``SET "1"``.
+        Before (pre-P5): ``safe_redis_get`` answered ``None`` ⇒ ``0 + 1`` ⇒ ``SET "1"``. The status (503 since R107)
+        is D2-4's invariant, not this one's.
         """
         user = regular_user_in_db
         attempts_key = f"login_attempts:{user['username']}"
         await test_redis_client.set(attempts_key, "3", ex=1800)
 
         calls = []
-        with _redis_command_failing_on("get", "login_attempts:", exc_type, calls):
+        with _redis_eval_failing_on("login_attempts:", exc_type, calls):
             res = await _post_login(client, user["username"], WRONG_PASSWORD)
 
-        assert calls, "the attempt-counter GET never reached the Redis client"
-        assert res.status_code == 401, res.text
+        assert calls, "the attempt-counter script never reached the Redis client"
         _assert_no_tokens(res)
         assert await test_redis_client.get(attempts_key) == "3"
         assert await test_redis_client.exists(f"account_lockout:{user['username']}") == 0
@@ -1128,7 +1141,7 @@ class TestLoginAttemptCounterUnreadable:
     async def test_unreadable_counter_does_not_buy_extra_attempts(
         self, client, regular_user_in_db, clear_redis_keys, test_redis_client, redis_breaker_reset
     ):
-        """Endpoint effect: one short of the threshold + one unreadable read, then
+        """Endpoint effect: one short of the threshold + one unrecordable attempt (503, R107), then
         one more wrong password (Redis healthy) still locks; the correct password
         afterwards gets 429 and no tokens.
         """
@@ -1139,10 +1152,10 @@ class TestLoginAttemptCounterUnreadable:
         await test_redis_client.set(attempts_key, str(max_attempts - 1), ex=1800)
 
         calls = []
-        with _redis_command_failing_on("get", "login_attempts:", RedisConnectionError, calls):
+        with _redis_eval_failing_on("login_attempts:", RedisConnectionError, calls):
             first = await _post_login(client, user["username"], WRONG_PASSWORD)
-        assert calls, "the attempt-counter GET never reached the Redis client"
-        assert first.status_code == 401, first.text
+        assert calls, "the attempt-counter script never reached the Redis client"
+        assert first.status_code == 503, first.text
 
         second = await _post_login(client, user["username"], WRONG_PASSWORD)
         assert second.status_code == 401, second.text
@@ -1188,17 +1201,20 @@ class TestVerifyMfaAttemptCounter:
         self, client, mfa_login_user, clear_redis_keys, test_redis_client,
         redis_breaker_reset, exc_type,
     ):
-        """Wrong code + unreadable Layer-3 counter ⇒ 401, count still 3, nothing created."""
+        """Wrong code + unrecordable Layer-3 counter ⇒ 401, count still 3, nothing created.
+
+        Gói D D2 (sửa có chủ đích): lỗi tiêm vào SCRIPT đếm (``eval``, khoá ở ``args[2]``) — đếm không còn đi qua GET.
+        """
         user = mfa_login_user
         attempts_key = f"login_attempts:{user['username']}"
         await test_redis_client.set(attempts_key, "3", ex=1800)
         mfa_token = mfa_service.create_mfa_token(username=user["username"], user_id=user["id"])
 
         calls = []
-        with _redis_command_failing_on("get", "login_attempts:", exc_type, calls):
+        with _redis_eval_failing_on("login_attempts:", exc_type, calls):
             res = await _post_verify_mfa(client, mfa_token, _wrong_totp(user["secret"]))
 
-        assert calls, "the attempt-counter GET never reached the Redis client"
+        assert calls, "the attempt-counter script never reached the Redis client"
         assert res.status_code == 401, res.text
         _assert_no_tokens(res)
         state = await _auth_state(test_redis_client, user)
@@ -1363,8 +1379,10 @@ class TestStrictRedisReads:
 # rotate / DB commit failure) must keep a DIFFERENT code, or the frontend would
 # retry a token the server may already have rotated.
 #
-# An ANSWERED blacklist / miss / mismatch keeps the old contract: 401, counted,
-# and at ``REFRESH_MAX_FAILURES`` ``invalidate_all_sessions`` runs once.
+# An ANSWERED blacklist / mismatch keeps the old contract: 401, counted, and at
+# ``REFRESH_MAX_FAILURES`` ``invalidate_all_sessions`` runs once. An ANSWERED
+# miss does too, but since gói D D3 (R114) only for a jti no DB row of the user
+# carries (rotated away / forged); a miss on a LIVE row's jti rotates.
 #
 # Uses the module-level helpers of this file (breaker reset, Redis failure
 # injection, the 503 assertion) — one copy each.
@@ -1551,14 +1569,31 @@ class TestRefreshRedisStateUnavailable:
         assert "refresh_token" not in res.cookies
         assert await test_redis_client.get(f"refresh_fail:{user['username']}") == "1"
 
+    async def _rotate_then_lose_blacklist(self, client, logged_in, test_redis_client) -> None:
+        """Rotate the token once, then drop ``blacklist:{old}`` as an eviction would.
+
+        Gói D D3 (owner Q-D9 / R114, 03-12): an ANSWERED miss on the jti of a
+        LIVE DB row is no longer reuse (the row decides — D3-1 in
+        ``test_session_revocation.py``). The reuse signal left is a miss on a
+        jti NO row carries: after a rotation ``session:{old}`` is gone and the
+        row carries the new jti; with ``blacklist:{old}`` gone too, only that
+        DB lookup BY JTI still tells the replay apart.
+        """
+        jti = logged_in["jti"]
+        rotated = await self._refresh(client, logged_in["refresh"])
+        assert rotated.status_code == 200, rotated.text
+        assert await test_redis_client.exists(f"session:{jti}") == 0
+        assert await test_redis_client.delete(f"blacklist:{jti}") == 1
+
     @pytest.mark.parametrize("answer", ["miss", "mismatch"])
     async def test_answered_session_miss_or_mismatch_is_reuse_and_counted(
         self, client, logged_in, test_redis_client, answer
     ):
-        """Redis ANSWERED "no such session" / "another user's" ⇒ 401 + reuse + counted."""
+        """Redis ANSWERED "no such session" for a jti no DB row carries (rotated away, D3) /
+        "another user's" ⇒ 401 + reuse + counted."""
         user, jti = logged_in["user"], logged_in["jti"]
         if answer == "miss":
-            assert await test_redis_client.delete(f"session:{jti}") == 1
+            await self._rotate_then_lose_blacklist(client, logged_in, test_redis_client)
         else:
             await test_redis_client.set(f"session:{jti}", str(user["id"] + 1000), ex=3600)
 
@@ -1576,8 +1611,10 @@ class TestRefreshRedisStateUnavailable:
         """``REFRESH_MAX_FAILURES`` ANSWERED misses ⇒ ``invalidate_all_sessions`` once.
 
         Also proves the spy used by the outage tests below CAN see the call.
+        Gói D D3: rebuilt on a rotated-away jti (``_rotate_then_lose_blacklist``)
+        — a miss on a LIVE row's jti now rotates (200), never counts.
         """
-        assert await test_redis_client.delete(f"session:{logged_in['jti']}") == 1
+        await self._rotate_then_lose_blacklist(client, logged_in, test_redis_client)
 
         with self._spy_revocations() as revoked:
             statuses = [
@@ -1923,9 +1960,10 @@ class TestRefreshRedisStateUnavailable:
         """OPEN breaker at STEP 2 ⇒ the 503, decided there, before the DB is read.
 
         * ``forced_open``: ``breaker.open()`` before the request, so the
-          breaker is OPEN (counter 0) before and after. The lenient
-          ``refresh_fail`` read ahead of STEP 2 swallows its
-          ``CircuitBreakerError``; STEP 2 is the first read that must decide.
+          breaker is OPEN (counter 0) before and after. Since gói D D2 the
+          ``refresh_fail`` read ahead of STEP 2 is strict too, so it is the
+          one that refuses (same 503, still before the DB is read); before
+          D2 it swallowed ``CircuitBreakerError`` and STEP 2 decided.
         * ``tripped_by_step2``: CLOSED with ``fail_max - 1`` failures when
           STEP 2's EXISTS fails; that failure opens it (CLOSED before, OPEN
           after) — the request that trips the breaker.
@@ -2028,7 +2066,8 @@ class TestRefreshRedisStateUnavailable:
         assert res.json().get("error_code") == "INVALID_TOKEN", res.text
         assert "refresh_token" not in res.cookies and "access_token" not in res.cookies
         assert looked_up == [], looked_up
-        assert writes == [("set", f"refresh_fail:{user['username']}")], writes
+        # Gói D D2 (sửa có chủ đích): lượt đếm duy nhất là MỘT script nguyên tử (trước: một ``SET`` sau ``GET``).
+        assert writes == [("eval", db_module._LUA_DEM_LAN_SAI)], writes
         assert await test_redis_client.get(f"refresh_fail:{user['username']}") == "1"
         assert await test_redis_client.get(f"blacklist:{jti}") == "revoked"
         assert await test_redis_client.exists(f"session:{jti}") == 1
@@ -2077,10 +2116,13 @@ class TestRefreshRedisStateUnavailable:
             "response_error": RedisResponseError,
             "type_error": TypeError,
         }
+        # Gói D D2 (sửa có chủ đích, B-D2e): breaker MỞ nay dừng ở lượt đọc NGHIÊM ``refresh_fail`` — đứng TRƯỚC STEP 2
+        # (trước D2 lượt đọc lỏng ấy nuốt ``CircuitBreakerError`` nên STEP 2 là nơi quyết). Ba canary (jti, chữ lỗi)
+        # vẫn soi y như cũ; chỉ sự kiện mong đợi là sự kiện của lượt đọc ĐẦU TIÊN.
         status, event = {
             "connection": (503, self.STEP2_DEFERRED_EVENT),
             "timeout": (503, self.STEP2_DEFERRED_EVENT),
-            "breaker_open": (503, self.STEP2_DEFERRED_EVENT),
+            "breaker_open": (503, REFRESH_FAIL_DEFERRED_EVENT),
             "response_error": (500, self.STEP2_REFUSED_EVENT),
             "type_error": (500, self.STEP2_REFUSED_EVENT),
             "answered_blacklisted": (401, self.STEP2_BLACKLISTED_EVENT),
@@ -2692,7 +2734,8 @@ class TestUserBlacklistUnreadable:
 # exact-jti check of ``revalidate_auth`` read on every path. No answer is
 # neither a miss (a 401, or a disconnect the frontend turns into a logout) nor
 # a pass: the DB row decides — live ⇒ allowed; revoked, or the DB unreadable
-# too ⇒ refused. An ANSWERED miss stays the fast reject.
+# too ⇒ refused. An ANSWERED miss stays the fast reject over HTTP (deps); for
+# ``revalidate_auth`` see ``TestSocketAnsweredSessionMissD3`` (gói D D3).
 #
 # ``fault``: ``connection``/``timeout`` raise at the CLIENT for GET/EXISTS of
 # the keys under test (breaker CLOSED); ``breaker_open`` is the REAL breaker
@@ -3066,18 +3109,130 @@ class TestSessionCacheUnreadable:
         assert verdict == {"valid": False, "reason": "Validation error"}, verdict
         fake_sio.disconnect.assert_awaited_once_with(self.SID)
 
-    async def test_socket_revalidate_answered_miss_is_still_revoked(
+
+# Gói D D3 (R114 — owner Q-D9, 03-12): ``revalidate_auth`` when Redis ANSWERED
+# "no ``session:{jti}``". The key is a cache an eviction can drop, and the
+# frontend wipes the 30-day refresh token on ``"Session revoked"``. That miss
+# alone no longer refuses: ``blacklist:{jti}`` (what a revoke leaves in Redis —
+# logout writes it before its COMMIT) is read STRICTLY, then the
+# ``user_blacklist`` read and the exact-jti DB row decide as when the key is
+# present. Replaces ``test_socket_revalidate_answered_miss_is_still_revoked``.
+# One invariant per case; Redis is read back through the test client, the DB
+# through a fresh session.
+
+
+async def _evict_session_key(redis, user: dict, jti: str) -> None:
+    """Redis "evicts" ``session:{jti}``: delete exactly that key; preconditions checked here."""
+    assert await redis.get(f"session:{jti}") == str(user["id"]), "precondition: key present"
+    assert await redis.delete(f"session:{jti}") == 1
+    assert not await redis.exists(f"blacklist:{jti}"), "precondition: jti not blacklisted"
+
+
+@pytest.mark.asyncio
+@pytest.mark.security
+class TestSocketAnsweredSessionMissD3:
+    """``revalidate_auth``: an ANSWERED ``session:`` miss is a cache miss, not a revoke."""
+
+    SID = "sid-session-cache-answered-miss"
+
+    @pytest.fixture
+    def breaker(self, redis_breaker_reset):
+        """The module's ``redis_breaker_reset``: clean before AND after, even on red."""
+        return redis_breaker_reset
+
+    @pytest_asyncio.fixture
+    async def authed(self, client, regular_user_in_db, clear_redis_keys, breaker):
+        return await _login_tokens(client, regular_user_in_db)
+
+    async def _revalidate_after_eviction(self, authed, redis, fake_sio):
+        """Control (key present ⇒ valid, disconnect mock reset), then evict ``session:{r_jti}``."""
+        user, jti = authed["user"], authed["r_jti"]
+        with patch.object(socket_manager, "sio", fake_sio):
+            control = await socket_manager.revalidate_auth(self.SID)
+        assert control == {"valid": True}, control
+        fake_sio.disconnect.reset_mock()
+        await _evict_session_key(redis, user, jti)
+
+    async def test_d3_6_answered_miss_live_row_stays_valid(
         self, authed, test_redis_client, breaker
     ):
-        """Redis ANSWERED "no such session" ⇒ disconnected, even though the DB row is live."""
-        user, jti = authed["user"], authed["r_jti"]
-        await test_redis_client.delete(f"session:{jti}")
-        fake_sio = TestUserBlacklistUnreadable._fake_sio(user["id"], authed["session_id"])
+        """D3-6 (B-D3e): key evicted, no ``blacklist:``, DB row live ⇒ ``valid`` True, not cut."""
+        fake_sio = TestUserBlacklistUnreadable._fake_sio(authed["user"]["id"], authed["session_id"])
+        await self._revalidate_after_eviction(authed, test_redis_client, fake_sio)
+
+        with patch.object(socket_manager, "sio", fake_sio):
+            verdict = await socket_manager.revalidate_auth(self.SID)
+
+        assert verdict == {"valid": True}, verdict
+        fake_sio.disconnect.assert_not_awaited()
+
+    async def test_d3_7_answered_miss_with_refresh_jti_blacklist_is_revoked(
+        self, authed, test_redis_client, breaker
+    ):
+        """D3-7 (B-D3e): key evicted + ``blacklist:{jti}`` present ⇒ ``Session revoked``, cut —
+        even though the DB row is live (a logout whose COMMIT failed)."""
+        fake_sio = TestUserBlacklistUnreadable._fake_sio(authed["user"]["id"], authed["session_id"])
+        await self._revalidate_after_eviction(authed, test_redis_client, fake_sio)
+        await test_redis_client.set(f"blacklist:{authed['r_jti']}", "revoked", ex=3600)
 
         with patch.object(socket_manager, "sio", fake_sio):
             verdict = await socket_manager.revalidate_auth(self.SID)
 
         assert verdict == {"valid": False, "reason": "Session revoked"}, verdict
+        fake_sio.disconnect.assert_awaited_once_with(self.SID)
+
+    async def test_d3_8_answered_miss_revoked_row_is_refused_by_the_db_row(
+        self, authed, test_redis_client, breaker, caplog
+    ):
+        """D3-8 (B-D3e): key evicted, no ``blacklist:``, DB row revoked ⇒ ``Session revoked``
+        from the exact-jti DB check (the source is pinned by its log)."""
+        fake_sio = TestUserBlacklistUnreadable._fake_sio(authed["user"]["id"], authed["session_id"])
+        await self._revalidate_after_eviction(authed, test_redis_client, fake_sio)
+        await _revoke_row_in_db_only(authed["r_jti"])
+
+        with caplog.at_level(logging.WARNING, logger="app"):
+            with patch.object(socket_manager, "sio", fake_sio):
+                verdict = await socket_manager.revalidate_auth(self.SID)
+
+        assert verdict == {"valid": False, "reason": "Session revoked"}, verdict
+        assert _logged(caplog, "app.socket_manager", "in DB (exact jti)"), (
+            "the refusal did not come from the exact-jti DB check"
+        )
+
+    @pytest.mark.parametrize("fault", ["connection", "timeout", "breaker_open"])
+    async def test_d3_9_answered_miss_blacklist_unreadable_is_auth_state_unavailable(
+        self, authed, test_redis_client, breaker, fault
+    ):
+        """D3-9 (B-D3e): key evicted + the ``blacklist:{jti}`` read NOT answered ⇒
+        ``Auth state unavailable`` (same contract as the ``user_blacklist`` read), cut —
+        never ``valid`` True on a read nobody answered."""
+        fake_sio = TestUserBlacklistUnreadable._fake_sio(authed["user"]["id"], authed["session_id"])
+        await self._revalidate_after_eviction(authed, test_redis_client, fake_sio)
+
+        with patch.object(socket_manager, "sio", fake_sio), \
+                _reads_unanswered(fault, "blacklist:", breaker) as hit:
+            verdict = await socket_manager.revalidate_auth(self.SID)
+
+        assert hit == [f"blacklist:{authed['r_jti']}"], hit
+        assert verdict == {"valid": False, "reason": "Auth state unavailable"}, verdict
+        fake_sio.disconnect.assert_awaited_once_with(self.SID)
+        assert breaker.current_state is CircuitBreakerState.CLOSED
+
+    async def test_d3_9b_answered_miss_blacklist_other_error_is_validation_error(
+        self, authed, test_redis_client, breaker
+    ):
+        """D3-9b: key evicted + the ``blacklist:{jti}`` read fails with another error
+        (``ResponseError``: WRONGTYPE…) ⇒ ``Validation error``, cut — never a pass."""
+        fake_sio = TestUserBlacklistUnreadable._fake_sio(authed["user"]["id"], authed["session_id"])
+        await self._revalidate_after_eviction(authed, test_redis_client, fake_sio)
+        hit: list = []
+
+        with patch.object(socket_manager, "sio", fake_sio), \
+                _redis_command_failing_on("exists", "blacklist:", RedisResponseError, hit):
+            verdict = await socket_manager.revalidate_auth(self.SID)
+
+        assert hit == [f"blacklist:{authed['r_jti']}"], hit
+        assert verdict == {"valid": False, "reason": "Validation error"}, verdict
         fake_sio.disconnect.assert_awaited_once_with(self.SID)
 
 
@@ -4075,3 +4230,372 @@ class TestD5OperationalRefusalOnD1Paths:
         assert calls, "lệnh SET reset_gen chưa tới Redis — ca không đo gì"
         thay = (res.status_code, _ma_loi(res), _tu_choi(res)[1], await _hash_cua(u["id"]))
         assert thay == (503, "SERVICE_UNAVAILABLE", CAU_R94, hash_truoc), res.text
+
+
+# =============================================================================
+# GÓI D LƯỢT D2 — BỘ ĐẾM NGUYÊN TỬ (R2 + R5; R106–R109)
+# =============================================================================
+#
+# Bất biến (kế hoạch bản 3.1 §4 D2):
+#   B-D2a mỗi lần sai đếm đúng một lần, kể cả N request đồng thời (ca ĐUA: Redis THẬT,
+#         ``tests/integration/test_failure_counter_real_redis.py`` — D2-1, D2-5);
+#   B-D2b khoá đếm luôn có TTL dương sau mỗi lần ghi (tự chữa khoá cũ không TTL) — D2-2, D2-8..10;
+#   B-D2c chạm ngưỡng ⇒ đặt khoá VÀ xoá bộ đếm trong CÙNG script — D2-3;
+#   B-D2d ``/login`` không chứng minh được việc đếm ⇒ 503 (R107) — D2-4, D2-4b; ``/verify-mfa`` giữ 401 (R108) — D2-7;
+#   B-D2e đọc ``refresh_fail`` không được ⇒ 503 ``RefreshStateUnavailable`` — D2-6.
+# Mỗi ca MỘT bất biến. Lỗi tiêm vào SCRIPT bằng ``_redis_eval_failing_on`` (khoá ở ``args[2]``) và mọi ca dùng nó
+# ``assert calls`` trước khi kết luận (khuôn ``args[0]`` cũ không bao giờ bắn cho ``eval``).
+
+import inspect  # noqa: E402
+
+from app.routers import zalo_bot_link as zalo_link_router  # noqa: E402
+from app.routers import zalo_bot_webhooks as zalo_webhook_router  # noqa: E402
+from app.services import notification_dispatcher  # noqa: E402
+from app.utils.exceptions import FailedLoginAttemptUnrecorded  # noqa: E402
+
+#: Sự kiện log của lượt đọc NGHIÊM ``refresh_fail`` (B-D2e) — lượt đọc Redis ĐẦU TIÊN của ``/refresh``.
+REFRESH_FAIL_DEFERRED_EVENT = "Refresh deferred: refresh failure counter unreadable"
+REFRESH_URL_D2 = "/api/auth/refresh"
+
+
+async def _d2_dang_nhap_lay_refresh(client: AsyncClient, user: dict) -> str:
+    client.cookies.clear()
+    res = await client.post(LOGIN_URL, data={"username": user["username"], "password": user["password"]})
+    client.cookies.clear()
+    assert res.status_code == 200, res.text
+    refresh = res.cookies.get("refresh_token")
+    assert refresh, "login did not set the refresh cookie"
+    return refresh
+
+
+async def _d2_lam_moi(client: AsyncClient, refresh: str):
+    client.cookies.clear()
+    try:
+        return await client.post(REFRESH_URL_D2, headers={"Cookie": f"refresh_token={refresh}"})
+    finally:
+        client.cookies.clear()
+
+
+def _d2_eval_tra_ve(key_prefix: str, gia_tri, calls: list):
+    """``eval`` của khoá ``key_prefix…`` TRẢ ``gia_tri`` (Redis "trả lời" một thứ không diễn giải được); khoá khác chạy
+    thật. Hàm ``async def`` thường, không Mock (Mock đi vòng breaker)."""
+    original = db_module.redis_client.eval
+
+    async def _eval(*args, **kwargs):
+        key = args[2] if len(args) > 2 else None
+        if isinstance(key, str) and key.startswith(key_prefix):
+            calls.append(key)
+            return gia_tri
+        return await original(*args, **kwargs)
+
+    return patch.object(db_module.redis_client, "eval", _eval)
+
+
+@pytest.mark.asyncio
+@pytest.mark.security
+class TestAtomicFailureCountersD2:
+    """Gói D D2 — phần KHÔNG đua (fakeredis + lupa chạy được ``EVAL``; ca M7 của D1 khoá điều đó)."""
+
+    # --- hợp đồng gọi: mỗi nơi gọi PHẢI tự chọn /login (R107) hay /verify-mfa (R108) -------------------------
+
+    async def test_d2_record_failed_attempt_requires_explicit_fail_closed(self):
+        """``fail_closed`` là tham số CHỈ-TỪ-KHOÁ, KHÔNG mặc định ⇒ nơi gọi mới không thể vô tình rơi vào một trong hai
+        chế độ (hai nơi gọi hôm nay: ``/login`` ``True``, ``/verify-mfa`` ``False`` — D2-4 / D2-7 khoá hành vi)."""
+        from app.security.account_lockout import AccountLockoutService
+
+        tham_so = inspect.signature(AccountLockoutService.record_failed_attempt).parameters["fail_closed"]
+
+        assert (tham_so.kind, tham_so.default) == (inspect.Parameter.KEYWORD_ONLY, inspect.Parameter.empty)
+
+    # --- B-D2b / B-D2c trên đường /login thật ----------------------------------------------------------------
+
+    async def test_d2_2_login_counter_without_ttl_gets_ttl_after_one_failure(
+        self, client, regular_user_in_db, clear_redis_keys, test_redis_client, redis_breaker_reset
+    ):
+        """D2-2 (B-D2b) — ``login_attempts:u`` có sẵn KHÔNG hạn ⇒ sau MỘT lần sai mật khẩu: hạn dương ≤ cửa sổ."""
+        user = regular_user_in_db
+        khoa = f"login_attempts:{user['username']}"
+        await test_redis_client.set(khoa, "2")
+        assert await test_redis_client.ttl(khoa) == -1, "tiền đề: khoá đếm không hạn"
+
+        res = await _post_login(client, user["username"], WRONG_PASSWORD)
+
+        assert res.status_code == 401, res.text
+        assert 0 < await test_redis_client.ttl(khoa) <= settings.ACCOUNT_LOCKOUT_WINDOW_MINUTES * 60
+
+    async def test_d2_3_reaching_threshold_locks_and_clears_counter_in_one_script(
+        self, client, regular_user_in_db, clear_redis_keys, test_redis_client, redis_breaker_reset
+    ):
+        """D2-3 (B-D2c) — lần sai thứ ``MAX`` ⇒ ``account_lockout:u`` có hạn ≈ thời lượng khoá VÀ ``login_attempts:u``
+        vắng."""
+        user = regular_user_in_db
+        khoa_dem, khoa_khoa = f"login_attempts:{user['username']}", f"account_lockout:{user['username']}"
+        await test_redis_client.set(khoa_dem, str(settings.ACCOUNT_LOCKOUT_MAX_ATTEMPTS - 1), ex=1800)
+        han_khoa = settings.ACCOUNT_LOCKOUT_DURATION_MINUTES * 60
+
+        res = await _post_login(client, user["username"], WRONG_PASSWORD)
+
+        assert res.status_code == 401, res.text
+        ttl_khoa = await test_redis_client.ttl(khoa_khoa)
+        assert (han_khoa - 5 <= ttl_khoa <= han_khoa, await test_redis_client.exists(khoa_dem)) == (True, 0), ttl_khoa
+
+    # --- B-D2d: /login (R107) và /verify-mfa (R108) — hai ca RIÊNG ------------------------------------------
+
+    @pytest.mark.parametrize(
+        "exc_type",
+        [RedisConnectionError, RedisTimeoutError, _d5_loi_redis(_D5_MISCONF)],
+        ids=["connection", "timeout", "misconf"],
+    )
+    async def test_d2_4_login_unrecorded_failure_is_503_not_401(
+        self, client, regular_user_in_db, clear_redis_keys, test_redis_client, redis_breaker_reset, exc_type
+    ):
+        """D2-4 (R107) — script đếm lần sai không trả lời / bị từ chối ⇒ ``/login`` sai mật khẩu trả 503
+        ``AUTH_STATE_UNAVAILABLE`` (trước D2: 401 và lần sai KHÔNG được đếm ⇒ dò mật khẩu không giới hạn)."""
+        user = regular_user_in_db
+        calls = []
+        with _redis_eval_failing_on("login_attempts:", exc_type, calls):
+            res = await _post_login(client, user["username"], WRONG_PASSWORD)
+
+        assert calls, "script đếm lần sai chưa tới Redis — ca không đo gì"
+        _assert_auth_state_unavailable(res)
+
+    @pytest.mark.parametrize(
+        "tra_ve",
+        [[1, 0, 1800], [2, 1, 900], "OK", None],
+        ids=["dem_0", "khoa_duoi_nguong", "chuoi", "none"],
+    )
+    async def test_d2_4b_login_uninterpretable_count_reply_is_503(
+        self, client, regular_user_in_db, clear_redis_keys, test_redis_client, redis_breaker_reset, tra_ve
+    ):
+        """D2-4b (R107, kiểu chặt) — Redis TRẢ LỜI thứ không diễn giải được (đếm 0, "đã khoá" dưới ngưỡng, chuỗi,
+        ``None``) ⇒ không coi là đã đếm ⇒ 503, không 401."""
+        user = regular_user_in_db
+        calls = []
+        with _d2_eval_tra_ve("login_attempts:", tra_ve, calls):
+            res = await _post_login(client, user["username"], WRONG_PASSWORD)
+
+        assert calls, "script đếm lần sai chưa được gọi — ca không đo gì"
+        _assert_auth_state_unavailable(res)
+
+    async def test_d2_4c_unrecorded_login_raises_its_own_class(
+        self, clear_redis_keys, test_redis_client, redis_breaker_reset
+    ):
+        """D2-4c — ``fail_closed=True`` ném ``FailedLoginAttemptUnrecorded`` (lớp con ``AuthStateUnavailable``: mã, câu,
+        ``Retry-After`` một nguồn; tên riêng để log phân biệt)."""
+        from app.security.account_lockout import AccountLockoutService
+
+        calls = []
+        with _redis_eval_failing_on("login_attempts:", RedisConnectionError, calls):
+            with pytest.raises(FailedLoginAttemptUnrecorded) as excinfo:
+                await AccountLockoutService.record_failed_attempt(
+                    db=AsyncMock(), username="d2_svc_user", ip_address="1.2.3.4", fail_closed=True
+                )
+
+        assert calls, "script đếm lần sai chưa tới Redis"
+        assert isinstance(excinfo.value, AuthStateUnavailable)
+
+    async def test_d2_7_verify_mfa_unrecorded_failure_keeps_401(
+        self, client, mfa_login_user, clear_redis_keys, test_redis_client, redis_breaker_reset
+    ):
+        """D2-7 (R108) — ``/verify-mfa`` mã sai, lớp 3 (đếm ``login_attempts``) hỏng ⇒ GIỮ 401 "mã không đúng", chỉ log
+        (owner chọn không đổi; lớp 2 đã fail-closed trước khi kiểm mã)."""
+        user = mfa_login_user
+        mfa_token = mfa_service.create_mfa_token(username=user["username"], user_id=user["id"])
+        calls = []
+        with _redis_eval_failing_on("login_attempts:", RedisConnectionError, calls):
+            res = await _post_verify_mfa(client, mfa_token, _wrong_totp(user["secret"]))
+
+        assert calls, "script đếm lớp 3 chưa tới Redis — ca không đo gì"
+        assert (res.status_code, res.json().get("detail")) == (401, "Invalid verification code"), res.text
+
+    # --- B-D2e: đọc refresh_fail NGHIÊM; làm mới giữ như cũ khi KHÔNG đếm được (R107) -------------------------
+
+    @pytest.mark.parametrize(
+        "exc_type", [RedisConnectionError, RedisTimeoutError], ids=["connection", "timeout"]
+    )
+    async def test_d2_6_refresh_fail_unreadable_is_503(
+        self, client, regular_user_in_db, clear_redis_keys, test_redis_client, redis_breaker_reset, exc_type
+    ):
+        """D2-6 (B-D2e) — đọc ``refresh_fail:u`` không được ⇒ 503 ``RefreshStateUnavailable`` (cặp thử-lại-an-toàn),
+        không cookie (trước D2: đọc lỏng ⇒ "0 lần" ⇒ bỏ qua cổng)."""
+        refresh = await _d2_dang_nhap_lay_refresh(client, regular_user_in_db)
+        calls = []
+        with _redis_command_failing_on("get", "refresh_fail:", exc_type, calls):
+            res = await _d2_lam_moi(client, refresh)
+
+        assert calls, "lượt đọc refresh_fail chưa tới Redis — ca không đo gì"
+        _assert_auth_state_unavailable(res)
+        assert res.headers.get_list("set-cookie") == [], res.headers.get_list("set-cookie")
+
+    async def test_d2_6_control_answered_counter_at_threshold_is_429(
+        self, client, regular_user_in_db, clear_redis_keys, test_redis_client, redis_breaker_reset
+    ):
+        """D2-6 đối chứng — Redis TRẢ LỜI ``refresh_fail:u`` = ngưỡng ⇒ 429 ``REFRESH_ABUSE_LOCKED`` (cổng vẫn đọc ĐÚNG
+        giá trị; đọc nghiêm không được biến thành "luôn 0")."""
+        user = regular_user_in_db
+        refresh = await _d2_dang_nhap_lay_refresh(client, user)
+        await test_redis_client.set(f"refresh_fail:{user['username']}", str(settings.REFRESH_MAX_FAILURES), ex=300)
+
+        res = await _d2_lam_moi(client, refresh)
+
+        assert (res.status_code, res.json().get("error_code")) == (429, "REFRESH_ABUSE_LOCKED"), res.text
+
+    async def test_d2_6b_refresh_fail_unparsable_is_500_never_through(
+        self, client, regular_user_in_db, clear_redis_keys, test_redis_client, redis_breaker_reset
+    ):
+        """D2-6b — ``refresh_fail:u`` mang giá trị không phải số (chỉ có thể do bên ngoài ghi) ⇒ 500 trơn như STEP 2:
+        không cặp 503 thử-lại, không đi tiếp (trước D2: nuốt lỗi ⇒ bỏ qua cổng)."""
+        user = regular_user_in_db
+        refresh = await _d2_dang_nhap_lay_refresh(client, user)
+        await test_redis_client.set(f"refresh_fail:{user['username']}", "khong-phai-so", ex=300)
+
+        res = await _d2_lam_moi(client, refresh)
+
+        assert (res.status_code, res.json()) == (
+            500, {"detail": "An unexpected error occurred", "error_code": "HTTP_500"}
+        ), res.text
+
+    async def test_d2_refresh_unrecorded_failure_keeps_counted_401(
+        self, client, regular_user_in_db, clear_redis_keys, test_redis_client, redis_breaker_reset
+    ):
+        """R107 (vế làm mới) — token bị từ chối (``blacklist:{jti}`` Redis TRẢ LỜI có) mà script đếm ``refresh_fail``
+        hỏng ⇒ GIỮ 401 ``INVALID_TOKEN`` như cũ, không 503 (trình duyệt không được thử lại một token đã biết là hỏng)."""
+        user = regular_user_in_db
+        refresh = await _d2_dang_nhap_lay_refresh(client, user)
+        jti = jwt.decode(refresh, settings.JWT_SECRET_KEY, algorithms=[settings.JWT_ALGORITHM])["jti"]
+        await test_redis_client.set(f"blacklist:{jti}", "revoked", ex=3600)
+        calls = []
+        with _redis_eval_failing_on("refresh_fail:", RedisConnectionError, calls):
+            res = await _d2_lam_moi(client, refresh)
+
+        assert calls, "script đếm refresh_fail chưa tới Redis — ca không đo gì"
+        assert (res.status_code, res.json().get("error_code")) == (401, "INVALID_TOKEN"), res.text
+
+    # --- B-D2b cho ba bộ đếm cửa sổ CỐ ĐỊNH (R109) ---------------------------------------------------------
+
+    async def test_d2_8_link_code_counter_without_ttl_gets_ttl(
+        self, clear_redis_keys, test_redis_client, redis_breaker_reset
+    ):
+        """D2-8 (R109) — ``zalo_bot:ratelimit:link_code:{uid}`` KHÔNG hạn ⇒ sau một lần tạo mã: hạn dương ≤ 600."""
+        uid = 880201
+        khoa = f"zalo_bot:ratelimit:link_code:{uid}"
+        await test_redis_client.set(khoa, "1")
+
+        await zalo_link_router._check_link_code_rate_limit(uid)
+
+        assert 0 < await test_redis_client.ttl(khoa) <= 600
+
+    async def test_d2_9_webhook_chat_counter_without_ttl_gets_ttl(
+        self, clear_redis_keys, test_redis_client, redis_breaker_reset
+    ):
+        """D2-9 (R109) — ``zalo_bot:webhook_rl:{chat}`` KHÔNG hạn ⇒ sau một tin: hạn dương ≤ 60."""
+        chat = f"d2chat{uuid.uuid4().hex[:10]}"
+        khoa = f"zalo_bot:webhook_rl:{chat}"
+        await test_redis_client.set(khoa, "1")
+
+        await zalo_webhook_router._rate_limit_chat(chat)
+
+        assert 0 < await test_redis_client.ttl(khoa) <= 60
+
+    async def test_d2_10_notification_rate_counter_without_ttl_gets_ttl(
+        self, clear_redis_keys, test_redis_client, redis_breaker_reset
+    ):
+        """D2-10 (R109) — ``notif:rate:{uid}`` KHÔNG hạn ⇒ sau một lần đếm: hạn dương ≤ 3600 (trước D2: quá 50 thông
+        báo là người ấy bị tắt tiếng VĨNH VIỄN)."""
+        uid = 880202
+        khoa = f"notif:rate:{uid}"
+        await test_redis_client.set(khoa, "1")
+
+        await notification_dispatcher._notification_rate_limited(uid)
+
+        assert 0 < await test_redis_client.ttl(khoa) <= 3600
+
+    async def test_d2_10b_notification_rate_unavailable_still_sends(
+        self, clear_redis_keys, test_redis_client, redis_breaker_reset
+    ):
+        """D2-10b (R109) — Redis không đếm được hạn mức thông báo ⇒ VẪN GỬI (``False``), như hôm nay."""
+        calls = []
+        with _redis_eval_failing_on("notif:rate:", RedisConnectionError, calls):
+            bi_chan = await notification_dispatcher._notification_rate_limited(880203)
+
+        assert calls, "script đếm hạn mức thông báo chưa tới Redis"
+        assert bi_chan is False
+
+    async def test_d2_8b_link_code_unavailable_falls_back_in_process(
+        self, clear_redis_keys, test_redis_client, redis_breaker_reset
+    ):
+        """D2-8b (F-2 giữ nguyên) — Redis không đếm được hạn mức tạo mã ⇒ lùi bộ đếm TRONG TIẾN TRÌNH (không fail-open,
+        không 503)."""
+        calls = []
+        with _redis_eval_failing_on("zalo_bot:ratelimit:link_code:", RedisConnectionError, calls), \
+                patch.object(zalo_link_router, "fallback_incr", wraps=zalo_link_router.fallback_incr) as lui:
+            await zalo_link_router._check_link_code_rate_limit(880204)
+
+        assert calls, "script đếm hạn mức tạo mã chưa tới Redis"
+        assert lui.call_count == 1
+
+    async def test_d2_8c_fixed_window_is_not_extended(
+        self, clear_redis_keys, test_redis_client, redis_breaker_reset
+    ):
+        """D2-8c (R109: cửa sổ CỐ ĐỊNH, không trượt) — khoá đang có hạn 30 s ⇒ đếm thêm KHÔNG kéo hạn về cửa sổ."""
+        khoa = f"zalo_bot:webhook_rl:d2fixed{uuid.uuid4().hex[:8]}"
+        await test_redis_client.set(khoa, "2", ex=30)
+
+        await db_module.redis_fixed_window_incr_or_raise(khoa, 600, "d2.test")
+
+        assert 0 < await test_redis_client.ttl(khoa) <= 30
+
+    # --- helper: kiểu chặt + giá trị hỏng (khuôn G15 của D1) ---------------------------------------------
+
+    @pytest.mark.parametrize(
+        "tra_ve",
+        [[1, 0, 1800], [1, 5, 1800], [2, 3, 900], [1, 1, 0], [True, 1, 1], [1, 1], "OK", None],
+        ids=["dem_0", "chua_khoa_ma_da_nguong", "khoa_duoi_nguong", "ttl_0", "bool", "thieu_o", "chuoi", "none"],
+    )
+    async def test_d2_count_helper_rejects_uninterpretable_reply(
+        self, clear_redis_keys, test_redis_client, redis_breaker_reset, tra_ve
+    ):
+        """Helper đếm lần sai: kết quả không diễn giải được ⇒ ``RedisUnavailableError`` (không bao giờ "đã đếm")."""
+        calls = []
+        with _d2_eval_tra_ve("login_attempts:", tra_ve, calls):
+            with pytest.raises(db_module.RedisUnavailableError):
+                await db_module.redis_count_failure_or_raise(
+                    "login_attempts:d2_helper", 1800, "d2.test",
+                    lock_key="account_lockout:d2_helper", max_attempts=5, lock_seconds=900,
+                )
+
+        assert calls, "script chưa được gọi"
+
+    @pytest.mark.parametrize(
+        "tra_ve",
+        [[0, 60], [1, 0], [1, -1], [-1, 0], [True, 60], [1], "OK", None],
+        ids=["dem_0", "ttl_0", "ttl_am", "hong", "bool", "thieu_o", "chuoi", "none"],
+    )
+    async def test_d2_fixed_window_helper_rejects_uninterpretable_reply(
+        self, clear_redis_keys, test_redis_client, redis_breaker_reset, tra_ve
+    ):
+        """Helper cửa sổ cố định: kết quả không diễn giải được ⇒ ``RedisUnavailableError``."""
+        calls = []
+        with _d2_eval_tra_ve("notif:rate:", tra_ve, calls):
+            with pytest.raises(db_module.RedisUnavailableError):
+                await db_module.redis_fixed_window_incr_or_raise("notif:rate:d2_helper", 3600, "d2.test")
+
+        assert calls, "script chưa được gọi"
+
+    @pytest.mark.parametrize("helper", ["count", "fixed"])
+    async def test_d2_corrupt_stored_counter_is_unavailable_and_untouched(
+        self, clear_redis_keys, test_redis_client, redis_breaker_reset, helper
+    ):
+        """Giá trị đang lưu không phải số nguyên ≥ 0 ⇒ ``RedisUnavailableError`` VÀ không ghi gì (không "đếm lại từ 0")."""
+        khoa = f"d2_hong:{helper}"
+        await test_redis_client.set(khoa, "khong-phai-so", ex=500)
+
+        with pytest.raises(db_module.RedisUnavailableError):
+            if helper == "count":
+                await db_module.redis_count_failure_or_raise(khoa, 1800, "d2.test")
+            else:
+                await db_module.redis_fixed_window_incr_or_raise(khoa, 60, "d2.test")
+
+        assert (await test_redis_client.get(khoa), 480 < await test_redis_client.ttl(khoa) <= 500) == (
+            "khong-phai-so", True
+        )

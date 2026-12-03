@@ -20,22 +20,24 @@ from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import settings
+from ..core.log_redaction import loai_loi_an_toan
 from ..database import (
     RedisUnavailableError,
+    redis_count_failure_or_raise,
+    redis_delete_or_raise,
     redis_exists_or_raise,
-    redis_get_or_raise,
     redis_ttl_or_raise,
     safe_redis_delete,
     safe_redis_exists,
-    safe_redis_set,
 )
 from ..models import UserActivityLog
-from ..utils.exceptions import AccountLockoutStateUnavailable
+from ..utils.exceptions import AccountLockoutStateUnavailable, FailedLoginAttemptUnrecorded
 
 log = structlog.get_logger(__name__)
 
 # Label logged by the strict Redis helpers instead of the key itself.
 _LOCKOUT_KEY_LABEL = "auth.account_lockout"
+_ATTEMPTS_KEY_LABEL = "auth.login_attempts"
 
 
 async def _read_lockout_state(step: str, username: str, reader, lockout_key: str):
@@ -155,139 +157,123 @@ class AccountLockoutService:
 
     @staticmethod
     async def record_failed_attempt(
-        db: AsyncSession, username: str, ip_address: Optional[str] = None
+        db: AsyncSession,
+        username: str,
+        ip_address: Optional[str] = None,
+        *,
+        fail_closed: bool,
     ) -> bool:
         """
-        Record a failed login attempt and lock account if threshold exceeded.
+        Record ONE failed attempt and lock the account when the threshold is reached.
+
+        Gói D D2 (R2 / R5, R106): one Redis script (``redis_count_failure_or_raise``) increments
+        ``login_attempts:{username}``, resets its expiry to the window (sliding, as before) and — at
+        ``ACCOUNT_LOCKOUT_MAX_ATTEMPTS`` — sets ``account_lockout:{username}`` AND deletes the counter, all
+        atomically. N concurrent wrong passwords count N (the old GET → +1 → SET counted 1); a counter left
+        with no expiry is healed on the next count.
 
         Args:
-            db: Database session
+            db: Database session (only used for the audit row when THIS call locks the account)
             username: Username that failed to authenticate
             ip_address: IP address of the attempt (for logging)
+            fail_closed: REQUIRED, keyword-only — each caller states what an UNRECORDED attempt means:
+                - ``True`` (``/login``, R107): raise ``FailedLoginAttemptUnrecorded`` (503). A wrong password
+                  whose count Redis did not confirm must not come back as a plain 401, or brute force is free
+                  while Redis refuses writes.
+                - ``False`` (``/verify-mfa``, R108): log only and return ``False``; the caller keeps its 401.
+                  There the MFA reservation (Layer 2) already failed closed before the code was checked.
 
         Returns:
-            True only when THIS call's SET of the lockout key returned
-            successfully (Redis acknowledged the lock). False otherwise. False
-            does NOT prove the account is unlocked or that the stored counter
-            is unchanged: when a Redis write fails (e.g. a timeout) its outcome
-            is ambiguous — Redis may still have applied it.
+            ``True`` only when THIS call's script locked the account. ``False`` otherwise (counted below the
+            threshold, or — with ``fail_closed=False`` — not recorded).
 
-        Example:
-            >>> is_locked = await AccountLockoutService.record_failed_attempt(
-            ...     db, "admin", "192.168.1.1"
-            ... )
-            >>> if is_locked:
-            ...     # Send alert email
+        Raises:
+            FailedLoginAttemptUnrecorded: ``fail_closed=True`` and the count was not confirmed (Redis did not
+                answer, refused for an operational reason, answered something uninterpretable, or the call
+                failed unexpectedly).
         """
         attempts_key = f"login_attempts:{username}"
         lockout_key = f"account_lockout:{username}"
-        locked_now = False
 
         try:
-            # Increment failed attempts counter. Strict read: an unreadable
-            # counter must not be taken as 0 and written back as 1 — that
-            # would wipe the attempts already counted.
-            attempts_str = await redis_get_or_raise(attempts_key, "auth.login_attempts")
-            current_attempts = int(attempts_str) if attempts_str else 0
-            current_attempts += 1
-
-            # Store updated counter with expiration
-            await safe_redis_set(
-                attempts_key, str(current_attempts), ex=settings.ACCOUNT_LOCKOUT_WINDOW_MINUTES * 60
+            dem = await redis_count_failure_or_raise(
+                attempts_key,
+                settings.ACCOUNT_LOCKOUT_WINDOW_MINUTES * 60,
+                _ATTEMPTS_KEY_LABEL,
+                lock_key=lockout_key,
+                max_attempts=settings.ACCOUNT_LOCKOUT_MAX_ATTEMPTS,
+                lock_seconds=settings.ACCOUNT_LOCKOUT_DURATION_MINUTES * 60,
             )
-
-            log.info(
-                "Failed login attempt recorded",
+        except Exception as exc:
+            # One event for every "not recorded" (outage, refusal, odd reply, bug): the lock decision lives in
+            # Redis, so whatever failed, nothing here may claim the attempt was counted. No key, no message,
+            # no traceback (the Redis helper already logged its label + error class).
+            log.error(
+                "failed_login_attempt_unrecorded",
                 username=username,
                 ip_address=ip_address,
-                attempt_count=current_attempts,
-                max_attempts=settings.ACCOUNT_LOCKOUT_MAX_ATTEMPTS,
+                error_type=loai_loi_an_toan(exc),
+                refused=fail_closed,
             )
+            if fail_closed:
+                raise FailedLoginAttemptUnrecorded() from None
+            return False
 
-            # Check if threshold exceeded
-            if current_attempts >= settings.ACCOUNT_LOCKOUT_MAX_ATTEMPTS:
-                # Lock the account
-                lockout_duration_seconds = settings.ACCOUNT_LOCKOUT_DURATION_MINUTES * 60
-                await safe_redis_set(lockout_key, "1", ex=lockout_duration_seconds)
-                locked_now = True
+        log.info(
+            "Failed login attempt recorded",
+            username=username,
+            ip_address=ip_address,
+            attempt_count=dem.count,
+            max_attempts=settings.ACCOUNT_LOCKOUT_MAX_ATTEMPTS,
+        )
 
-                # Reset attempts counter (start fresh after lockout expires)
-                await safe_redis_delete(attempts_key)
+        if not dem.locked:
+            return False
 
-                log.warning(
-                    "SECURITY ALERT: Account locked due to excessive failed attempts",
-                    username=username,
-                    ip_address=ip_address,
-                    failed_attempts=current_attempts,
-                    lockout_duration_minutes=settings.ACCOUNT_LOCKOUT_DURATION_MINUTES,
-                )
+        log.warning(
+            "SECURITY ALERT: Account locked due to excessive failed attempts",
+            username=username,
+            ip_address=ip_address,
+            failed_attempts=dem.count,
+            lockout_duration_minutes=settings.ACCOUNT_LOCKOUT_DURATION_MINUTES,
+        )
 
-                # ✅ Log to database for audit trail
-                try:
-                    activity = UserActivityLog(
-                        actor_id=None,  # Unknown user (failed login)
-                        action="account_locked",
-                        resource_type="account",
-                        resource_id=None,
-                        changes={
-                            "username": username,
-                            "reason": "excessive_failed_login_attempts",
-                            "failed_attempts": current_attempts,
-                            "lockout_duration_minutes": settings.ACCOUNT_LOCKOUT_DURATION_MINUTES,
-                            "ip_address": ip_address,
-                        },
-                        ip_address=ip_address,
-                    )
-                    db.add(activity)
-                    await db.commit()
-                except Exception as db_error:
-                    log.error(
-                        "Failed to log account lockout to database",
-                        username=username,
-                        error=str(db_error),
-                    )
-                    # Don't fail lockout if audit log fails
-                    await db.rollback()
-
-                return True  # Account is now locked
-
-            return False  # Not locked yet
-
-        except Exception as e:
+        # ✅ Log to database for audit trail
+        try:
+            activity = UserActivityLog(
+                actor_id=None,  # Unknown user (failed login)
+                action="account_locked",
+                resource_type="account",
+                resource_id=None,
+                changes={
+                    "username": username,
+                    "reason": "excessive_failed_login_attempts",
+                    "failed_attempts": dem.count,
+                    "lockout_duration_minutes": settings.ACCOUNT_LOCKOUT_DURATION_MINUTES,
+                    "ip_address": ip_address,
+                },
+                ip_address=ip_address,
+            )
+            db.add(activity)
+            await db.commit()
+        except Exception as db_error:
             log.error(
-                "Failed to record failed login attempt",
+                "Failed to log account lockout to database",
                 username=username,
-                account_locked=locked_now,
-                error=str(e),
-                exc_info=True,
+                error=str(db_error),
             )
-            # What is known after a failure here:
-            # - ``locked_now`` is True only if the SET of the lockout key
-            #   returned successfully before the failure.
-            # - If reading or parsing the counter failed, this call issued no
-            #   write (the stored count is never reset to 1).
-            # - If the counter SET failed, this attempt may or may not have
-            #   been counted.
-            # - If only the lockout SET failed, the counter may already have
-            #   been incremented (its SET returned), but the lock is not
-            #   confirmed.
-            # - A timeout after a write does not show whether Redis applied it.
-            # The caller's answer does not change (the credential was wrong).
-            #
-            # Known OPEN debt, fail-open counting: while no lockout key exists,
-            # Redis keeps answering reads and the counter SETs are really
-            # refused or lost (e.g. MISCONF), failed logins MAY go uncounted and
-            # the lockout may never be reached. For reference, check_lockout
-            # answers "not locked" when the lockout key is absent or its TTL is
-            # -2; it refuses the login with AccountLockoutStateUnavailable when
-            # the state cannot be read, the check fails unexpectedly, or the key
-            # has no expiry (TTL -1).
-            return locked_now
+            # Don't fail lockout if audit log fails
+            await db.rollback()
+
+        return True  # Account is now locked
 
     @staticmethod
     async def reset_attempts(username: str):
         """
         Reset failed login attempts counter (after successful login).
+
+        Gói D D2: strict delete (``redis_delete_or_raise``) so a failure is SEEN (logged with the error class)
+        instead of being swallowed inside a lenient wrapper; it never blocks the login that already succeeded.
 
         Args:
             username: Username to reset
@@ -298,17 +284,17 @@ class AccountLockoutService:
         attempts_key = f"login_attempts:{username}"
 
         try:
-            await safe_redis_delete(attempts_key)
-
-            log.info("Login attempts counter reset after successful login", username=username)
-
-        except Exception as e:
+            await redis_delete_or_raise(attempts_key, _ATTEMPTS_KEY_LABEL)
+        except Exception as exc:
             log.error(
                 "Failed to reset login attempts counter",
                 username=username,
-                error=str(e),
+                error_type=loai_loi_an_toan(exc),
             )
             # Non-critical error, just log it
+            return
+
+        log.info("Login attempts counter reset after successful login", username=username)
 
     @staticmethod
     async def unlock_account(username: str) -> bool:

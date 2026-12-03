@@ -154,7 +154,9 @@ async def test_abuse_gate_response_has_error_code_not_http_429(
     assert login.status_code == 200, login.text
 
     # Bộ đếm lạm dụng đã vượt ngưỡng (mọi lần refresh sau đó rơi vào cổng M4).
-    with patch("app.routers.auth.safe_redis_get", new=AsyncMock(return_value="99")):
+    # Gói D D2 (B-D2e): cổng đọc NGHIÊM ``redis_get_or_raise`` (``safe_redis_get`` không còn trong ``routers.auth``);
+    # cổng là lượt đọc Redis ĐẦU TIÊN của ``/refresh`` nên trả "99" cho mọi khoá vẫn chỉ cổng nhìn thấy.
+    with patch("app.routers.auth.redis_get_or_raise", new=AsyncMock(return_value="99")):
         response = await client.post(REFRESH)
 
     assert response.status_code == 429, response.text

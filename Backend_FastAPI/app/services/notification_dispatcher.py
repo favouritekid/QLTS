@@ -51,8 +51,9 @@ from app import models
 from app.core.events import SystemEvents
 from app.core.event_groups import get_event_group, NotificationChannel
 from app.database import (
-    safe_redis_lpush, safe_redis_ltrim, safe_redis_expire,
-    safe_redis_exists, safe_redis_set, safe_redis_incr,
+    RedisUnavailableError, redis_fixed_window_incr_or_raise,
+    safe_redis_lpush, safe_redis_ltrim,
+    safe_redis_exists, safe_redis_set,
 )
 from app.core.event_catalog import get_event, render_dedup_key, render_link
 from app.services import notification_preference_service
@@ -665,6 +666,34 @@ async def _apply_delivery_deduplication(
         return user_ids
 
 
+# Hạn mức thông báo theo người (Phase 3b): ``NOTIFICATION_RATE_LIMIT_PER_HOUR`` / cửa sổ CỐ ĐỊNH 1 giờ tính từ lần đầu.
+_NOTIF_RATE_WINDOW_SECONDS = 3600
+_NOTIF_RATE_KEY_LABEL = "notif.rate"
+
+
+async def _notification_rate_limited(uid: int) -> bool:
+    """``True`` ⇔ Redis ĐÃ ĐẾM và người ``uid`` vượt hạn mức thông báo / giờ ⇒ bỏ qua người này ở lượt gửi.
+
+    Gói D D2 (R109): INCR + hạn trong MỘT script (``redis_fixed_window_incr_or_raise``). Trước D2 ``EXPIRE`` chỉ chạy
+    khi ``INCR`` trả 1, lệnh riêng: hỏng ở lần đầu ⇒ ``notif:rate:{uid}`` KHÔNG HẠN ⇒ quá 50 thông báo là người ấy bị
+    tắt tiếng VĨNH VIỄN. Khoá không hạn có từ trước được chữa ở lần đếm kế tiếp.
+
+    Redis không đếm được (``RedisUnavailableError``: mất kết nối / breaker MỞ / từ chối vận hành / kết quả lạ) ⇒
+    ``False`` = vẫn GỬI, như hôm nay (R109 — đổi sang chặn là quyết định nghiệp vụ, nợ §6). Lỗi khác (lỗi lệnh / lập
+    trình) vẫn nổi lên như trước.
+    """
+    try:
+        dem = await redis_fixed_window_incr_or_raise(
+            f"notif:rate:{uid}", _NOTIF_RATE_WINDOW_SECONDS, _NOTIF_RATE_KEY_LABEL
+        )
+    except RedisUnavailableError:
+        log.warning("Notification rate limit not counted — sending anyway", user_id=uid)
+        return False
+    from app.config import settings as _settings
+
+    return dem.count > _settings.NOTIFICATION_RATE_LIMIT_PER_HOUR
+
+
 def _validate_only_channels(only_channels: Optional[List[str]]) -> None:
     """Fail-fast validation for the ``only_channels`` dispatch filter.
 
@@ -1031,11 +1060,7 @@ async def dispatch(
             )
             if not acquired:
                 continue  # user already in cooldown
-            rate_key = f"notif:rate:{uid}"
-            count = await safe_redis_incr(rate_key)
-            if count == 1:
-                await safe_redis_expire(rate_key, 3600)
-            if count and count > _settings.NOTIFICATION_RATE_LIMIT_PER_HOUR:
+            if await _notification_rate_limited(uid):
                 continue
             cooled.append(uid)
         action_filtered_map[action.step] = cooled

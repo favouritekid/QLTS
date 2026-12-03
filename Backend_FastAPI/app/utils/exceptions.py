@@ -475,9 +475,11 @@ class RefreshSessionNotLive(InvalidToken):
     already revoked, or whose ``expires_at`` has passed (HTTP 401
     ``INVALID_TOKEN``).
 
-    Raised by ``session_service.update_session_activity`` after the Redis
-    ``session:{jti}`` check passed: the key outlived a revoke whose Redis write
-    was lost. The DB row is the source of truth, so the refresh is refused.
+    Raised by ``session_service.lock_live_refresh_session`` (the one classifier
+    of ``/auth/refresh``): after the Redis ``session:{jti}`` check passed — the
+    key outlived a revoke whose Redis write was lost — or, since gói D D3, after
+    Redis ANSWERED that the key is absent. The DB row is the source of truth,
+    so the refresh is refused.
 
     A class of its own so ``/auth/refresh`` can answer it BEFORE its generic
     ``InvalidToken`` arms: the server itself ended this session, which is not
@@ -701,6 +703,19 @@ class AccessStateUnavailable(AuthStateUnavailable):
 
     Declares nothing of its own: code, text and ``Retry-After`` come from
     ``AuthStateUnavailable``.
+    """
+
+
+class FailedLoginAttemptUnrecorded(AuthStateUnavailable):
+    """``/login`` sai mật khẩu mà Redis KHÔNG xác nhận đã đếm lần sai ⇒ TỪ CHỐI (HTTP 503) — R107 (gói D, D2).
+
+    Trước D2 lần sai không ghi được vẫn trả 401 "sai mật khẩu" và KHÔNG được đếm ⇒ dò mật khẩu không giới hạn đúng lúc
+    bộ nhớ tạm từ chối ghi (đầy đĩa / chỉ đọc / mất kết nối). Nay ``AccountLockoutService.record_failed_attempt``
+    (``fail_closed=True``, chỉ ``/login``) ném lớp này; không token / phiên / cookie nào được tạo (mật khẩu đã sai).
+    ``/verify-mfa`` KHÔNG dùng lớp này (R108: giữ 401, chỉ log). Làm mới phiên không đổi (R107).
+
+    Không khai gì riêng: mã ``AUTH_STATE_UNAVAILABLE``, câu và ``Retry-After`` lấy từ ``AuthStateUnavailable`` (một
+    nguồn — trang đăng nhập hiện nguyên ``detail`` của mã này). Tên lớp riêng để log phân biệt được.
     """
 
 

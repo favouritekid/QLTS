@@ -40,11 +40,12 @@ from ..middleware.csrf import set_csrf_cookie  # ✅ CSRF Protection
 from ..database import (
     KetQuaChiem,
     RedisUnavailableError,
+    redis_count_failure_or_raise,
+    redis_delete_or_raise,
     redis_exists_or_raise,
     redis_get_or_raise,
     safe_redis_claim_once,
     safe_redis_delete,
-    safe_redis_get,
     safe_redis_khoa_ton_tai,
     safe_redis_pipeline,
     safe_redis_reserve_attempt,
@@ -71,6 +72,8 @@ log = structlog.get_logger(__name__)
 # lực; nhánh log lại là nhánh chạy KHI REDIS SỰ CỐ, nên ghi nguyên khoá ở đó là
 # đẩy JTI đầy đủ vào log đúng lúc dễ xảy ra nhất.
 _NHAN_KHOA_MFA_TOKEN = "mfa.token_claim"
+# Gói D D2: nhãn của ``mfa_attempts:{username}`` khi xoá nghiêm sau MFA thành công (không ghi tên đăng nhập).
+_NHAN_KHOA_MFA_ATTEMPTS = "mfa.attempts"
 
 
 class RefreshAbuseLocked(HTTPException):
@@ -103,6 +106,34 @@ class RefreshAbuseLocked(HTTPException):
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many failed refresh attempts. Please login again.",
         )
+
+
+# Label logged by the strict Redis helpers instead of ``refresh_fail:{username}``.
+_REFRESH_FAIL_KEY_LABEL = "auth.refresh_fail"
+
+
+async def _count_refresh_failure(username: str) -> Optional[int]:
+    """Count ONE refused refresh in ``refresh_fail:{username}`` — atomically (gói D D2, R2).
+
+    One Redis script (``redis_count_failure_or_raise``, no lock key): INCR + expiry reset to
+    ``REFRESH_FAILURE_WINDOW_MINUTES`` (sliding window, as before). N concurrent refused refreshes count N — the old
+    GET → +1 → SET counted 1 — so ``REFRESH_MAX_FAILURES`` really is the number of failures before
+    ``invalidate_all_sessions``.
+
+    Returns the new count, or ``None`` when Redis did not confirm it. ``None`` is logged only: R107 keeps the refresh
+    answer as it was (the counted 401) — the session is already refused, and a 503 here would make the browser retry
+    a token that is known bad.
+    """
+    try:
+        dem = await redis_count_failure_or_raise(
+            f"refresh_fail:{username}",
+            settings.REFRESH_FAILURE_WINDOW_MINUTES * 60,
+            _REFRESH_FAIL_KEY_LABEL,
+        )
+    except Exception as exc:
+        log.error("Failed to track refresh failure", error_type=loai_loi_an_toan(exc))
+        return None
+    return dem.count
 
 
 def _suspicious_login_only_channels(risk_score: int) -> Optional[List[str]]:
@@ -585,11 +616,15 @@ async def login_for_access_token(
             db, username=form_data.username, password=form_data.password
         )
     except (InvalidCredentials, HTTPException) as auth_error:
-        # ✅ SECURITY FIX: Record failed attempt
+        # ✅ SECURITY FIX: Record failed attempt.
+        # Gói D D2 (R107): ``fail_closed=True`` — a wrong password whose count Redis did not confirm is refused
+        # with ``FailedLoginAttemptUnrecorded`` (503 ``AUTH_STATE_UNAVAILABLE``, built by the global handler),
+        # never the 401 below: an uncounted 401 is free brute force while Redis refuses writes.
         await AccountLockoutService.record_failed_attempt(
             db=db,
             username=form_data.username,
             ip_address=request.client.host if request.client else None,
+            fail_closed=True,
         )
 
         # Re-raise original error (don't reveal lockout info to attacker)
@@ -998,23 +1033,46 @@ async def refresh_access_token(
             log.warning("Invalid refresh token payload", sub=username, type=token_type)
             raise credentials_exception
 
-        # ✅ M4: Check if user exceeded failed refresh attempts
+        # ✅ M4: Check if user exceeded failed refresh attempts.
+        #
+        # Gói D D2 (B-D2e): strict read — the FIRST Redis read of this endpoint, ahead of STEP 2. The lenient read
+        # answered an outage with "0 failures" (``safe_redis_get`` ⇒ ``None``) and swallowed every other error, so
+        # an account already over ``REFRESH_MAX_FAILURES`` (sessions revoked) passed this gate whenever Redis
+        # flapped. Same contract as STEP 2 below:
+        # - Redis did not answer / refused for an operational reason ⇒ ``RefreshStateUnavailable`` (the retry-safe
+        #   503: nothing written, nothing read from the DB yet);
+        # - anything else (a ``ResponseError`` such as WRONGTYPE, a stored value that is not an integer) ⇒ a plain
+        #   500, never that retryable 503, never a fall-through;
+        # - answered ⇒ the gate decides as before (429 ``REFRESH_ABUSE_LOCKED`` at the threshold).
+        fail_key = f"refresh_fail:{username}"
         try:
-            fail_key = f"refresh_fail:{username}"
-            fail_count_str = await safe_redis_get(fail_key)
-            fail_count = int(fail_count_str) if fail_count_str else 0
-            if fail_count >= settings.REFRESH_MAX_FAILURES:
-                log.warning(
-                    "Refresh token rate limited - too many failures",
-                    username=username,
-                    fail_count=fail_count,
-                    security_event="REFRESH_RATE_LIMITED",
-                )
-                raise RefreshAbuseLocked()
-        except HTTPException:
-            raise
-        except Exception as e:
-            log.error("Redis refresh rate limit check failed", error=str(e))
+            fail_count_str = await redis_get_or_raise(fail_key, _REFRESH_FAIL_KEY_LABEL)
+            fail_count = int(fail_count_str) if fail_count_str is not None else 0
+        except RedisUnavailableError:
+            log.error(
+                "Refresh deferred: refresh failure counter unreadable",
+                username=username,
+                action="auth.refresh_state_unavailable",
+            )
+            raise RefreshStateUnavailable() from None
+        except Exception as exc:
+            log.error(
+                "Refresh refused: refresh failure counter check failed",
+                username=username,
+                error_type=type(exc).__name__,
+                action="auth.refresh_fail_check_error",
+            )
+            raise HTTPException(
+                status_code=500, detail="An unexpected error occurred"
+            ) from None
+        if fail_count >= settings.REFRESH_MAX_FAILURES:
+            log.warning(
+                "Refresh token rate limited - too many failures",
+                username=username,
+                fail_count=fail_count,
+                security_event="REFRESH_RATE_LIMITED",
+            )
+            raise RefreshAbuseLocked()
 
         # (STEP 2: jti blacklist) — strict read, the FIRST of the three Redis
         # reads that decide whether this token may rotate (STEP 3 and STEP 4
@@ -1138,9 +1196,10 @@ async def refresh_access_token(
                     raise credentials_exception
 
                 # (STEP 4: Validate JTI)
-                # Strict read: only an ANSWERED miss/mismatch is the reuse
-                # signal below (blacklist the jti, count toward
-                # REFRESH_MAX_FAILURES). The lenient wrapper answered an outage
+                # Strict read: only an ANSWERED mismatch, or an ANSWERED miss the
+                # DB does not cover (gói D D3, below), is the reuse signal
+                # (blacklist the jti, count toward REFRESH_MAX_FAILURES). The
+                # lenient wrapper answered an outage
                 # with None, so every refresh during a Redis blip was scored as
                 # token reuse and its still-valid jti blacklisted.
                 try:
@@ -1155,7 +1214,39 @@ async def refresh_access_token(
                     )
                     raise RefreshStateUnavailable() from None
 
-                if not stored_user_id or int(stored_user_id) != user.id:
+                # Gói D D3 (R114, B-D3a..d): Redis ANSWERED "no session:{jti}"
+                # (``None`` only — an empty or foreign value is a mismatch, not a
+                # miss). ``session:{jti}`` is a CACHE an eviction can drop, so the
+                # DB row of EXACTLY this ``old_refresh_jti`` decides, through the
+                # one classifier ``/refresh`` already rotates with
+                # (``session_service.lock_live_refresh_session`` — the shared live
+                # predicate, no second one):
+                # - live row of this user ⇒ go on as if the key were present
+                #   (not scored, no ``reuse_attempt``; STEP 7 rewrites the cache);
+                # - this user's row is revoked / expired ⇒ ``RefreshSessionNotLive``
+                #   (the uncounted 401 below);
+                # - no row carries this jti for this user (rotated away, forged,
+                #   another user's row) ⇒ the reuse branch below, unchanged.
+                # Never "does the user have SOME live session": a rotated-away jti
+                # would then pass, and replaying it is exactly the reuse signal.
+                # ``blacklist:{jti}`` (logout, rotation, revoke) was already read
+                # strictly at STEP 2, so such a token never reaches this point.
+                live_on_miss = None
+                if stored_user_id is None:
+                    live_on_miss = await session_service.lock_live_refresh_session(
+                        db, old_refresh_jti, user.id
+                    )
+                    if live_on_miss is not None:
+                        log.warning(
+                            "Refresh: session cache miss; the live DB row decides",
+                            user_id=user.id,
+                            session_id=live_on_miss.id,
+                            action="auth.refresh_session_cache_miss",
+                        )
+
+                if live_on_miss is None and (
+                    not stored_user_id or int(stored_user_id) != user.id
+                ):
                     log.warning(
                         "Session not found or user mismatch in Redis",
                         user_id=user.id,
@@ -1213,7 +1304,8 @@ async def refresh_access_token(
                 # (STEP 6: Update Session) — PR1 Commit 2
                 # Capture the return. ``None`` = the OLD jti has no matching DB
                 # session row. The Redis ``session:{jti}`` check already passed
-                # above, so a genuine reuse/forged token was already rejected;
+                # above (or, gói D D3, Redis answered a miss and this same row
+                # was found live), so a genuine reuse/forged token was already rejected;
                 # None here is a DESYNC from the historical no-commit bug. FATAL:
                 # force re-login instead of rotating a phantom session — this is
                 # the self-heal for FROZEN sessions (their next refresh 401s →
@@ -1367,11 +1459,16 @@ async def refresh_access_token(
         # ✅ CSRF Protection: refresh CSRF token on token refresh.
         set_csrf_cookie(response)
 
-        # ✅ M4: clear failed refresh counter on success.
+        # ✅ M4: clear failed refresh counter on success. Gói D D2: strict delete so a failure is logged (label +
+        # error class); it never undoes the rotation that already happened.
         try:
-            await safe_redis_delete(f"refresh_fail:{username}")
-        except Exception:
-            pass
+            await redis_delete_or_raise(f"refresh_fail:{username}", _REFRESH_FAIL_KEY_LABEL)
+        except Exception as exc:
+            log.error(
+                "Failed to clear refresh failure counter",
+                username=username,
+                error_type=loai_loi_an_toan(exc),
+            )
 
         return response
 
@@ -1403,15 +1500,11 @@ async def refresh_access_token(
         # command. Must stay above the arm below (it IS an InvalidToken).
         raise credentials_exception
     except (JWTError, InvalidToken):
-        # ✅ M4: Increment failed refresh counter
+        # ✅ M4: Increment failed refresh counter — atomically (gói D D2, ``_count_refresh_failure``). Not counted
+        # ⇒ logged only, the answer stays this 401 (R107: refresh keeps its old behaviour).
         if _refresh_username:
-            try:
-                fail_key = f"refresh_fail:{_refresh_username}"
-                window = settings.REFRESH_FAILURE_WINDOW_MINUTES * 60
-                current = await safe_redis_get(fail_key)
-                new_count = (int(current) if current else 0) + 1
-                await safe_redis_set(fail_key, str(new_count), ex=window)
-
+            new_count = await _count_refresh_failure(_refresh_username)
+            if new_count is not None:
                 if new_count >= settings.REFRESH_MAX_FAILURES:
                     log.warning(
                         "Refresh failure threshold reached - revoking all sessions",
@@ -1439,8 +1532,6 @@ async def refresh_access_token(
                     except Exception as revoke_err:
                         log.error("Failed to revoke sessions after refresh abuse", error=str(revoke_err))
                         await db.rollback()
-            except Exception as redis_err:
-                log.error("Failed to track refresh failure", error=str(redis_err))
 
         raise credentials_exception
     except HTTPException:
@@ -1604,10 +1695,13 @@ async def verify_mfa(
         # Feed into AccountLockoutService (Layer 3) only if L2 hasn't already blocked.
         # Avoids double-punish: L2 blocks fast OTP brute-force, L3 tracks cumulative auth failures.
         if not l2_blocked:
+            # Gói D D2 (R108): ``fail_closed=False`` — owner chose to keep the 401 "wrong code" here; an
+            # unrecorded Layer-3 count is only logged (Layer 2 already failed closed before the code was checked).
             await AccountLockoutService.record_failed_attempt(
                 db=db,
                 username=username,
                 ip_address=request.client.host if request.client else None,
+                fail_closed=False,
             )
 
         log.warning(
@@ -1669,11 +1763,16 @@ async def verify_mfa(
     # dùng, kể cả khi phiên không dựng được. Người dùng đăng nhập lại — đó là
     # cái giá đúng, so với việc mở lại cửa sổ cho phát lại.
 
-    # 6. Reset attempt counters
+    # 6. Reset attempt counters. Gói D D2: strict delete — a failure is logged (label + error class), never
+    # blocks the login that already proved both factors.
     try:
-        await safe_redis_delete(attempt_key)
-    except Exception:
-        pass
+        await redis_delete_or_raise(attempt_key, _NHAN_KHOA_MFA_ATTEMPTS)
+    except Exception as exc:
+        log.error(
+            "Failed to reset MFA attempts counter",
+            user_id=user.id,
+            error_type=loai_loi_an_toan(exc),
+        )
     await AccountLockoutService.reset_attempts(username)
 
     log.info("mfa_login_complete", user_id=user.id, action="mfa.verify_success")

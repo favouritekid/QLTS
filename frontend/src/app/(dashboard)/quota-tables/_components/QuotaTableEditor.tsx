@@ -124,7 +124,7 @@ export function QuotaTableEditor({
         toast.success(version === 0 ? `Đã tạo bảng chỉ tiêu năm ${year}` : `Đã lưu bảng chỉ tiêu năm ${year}`)
         onSaved()
       },
-      onError: (e) => setError(describeQuotaTableError(e, { year, labelOf, draft: groups })),
+      onError: (e) => setError(describeQuotaTableError(e, { action: "write", year, labelOf, draft: groups })),
     })
   }
 

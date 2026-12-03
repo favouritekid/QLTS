@@ -22,6 +22,7 @@ import socketio
 from aiobreaker import CircuitBreaker, CircuitBreakerState
 from httpx import ASGITransport, AsyncClient
 from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import OutOfMemoryError as RedisOutOfMemoryError
 from sqlalchemy import select, text, update
 from sqlalchemy.exc import OperationalError
 from user_agents import parse as parse_user_agent
@@ -1410,23 +1411,64 @@ async def test_dead_session_token_already_blacklisted_is_still_counted(
 
 
 @pytest.mark.asyncio
-async def test_session_miss_refresh_is_still_counted(
+async def test_d3_3_rotated_away_jti_with_both_redis_keys_gone_is_still_counted(
     client, regular_user_in_db, test_redis_client, fresh_breaker
 ):
-    """Không có `session:{jti}` trong Redis (dấu hiệu dùng lại) ⇒ 401 VÀ đếm.
+    """D3-3 (gói D D3, chặn nới lỏng — kế hoạch §4 D3, §8): token đã XOAY, Redis
+    mất CẢ `blacklist:{cũ}` LẪN `session:{cũ}` ⇒ dùng lại token cũ vẫn là tái
+    dùng: 401 `INVALID_TOKEN` VÀ `refresh_fail` = 1 — dù người dùng còn một phiên
+    SỐNG (chính hàng vừa xoay).
 
-    Ca này đi qua nhánh `except InvalidToken` BÊN TRONG savepoint — đúng chỗ
-    nhánh `RefreshSessionNotLive` được chèn ngay phía trước."""
+    Thay `test_session_miss_refresh_is_still_counted` (owner Q-D9 / R114, 03-12):
+    nay khoá `session:` vắng mà hàng CSDL của ĐÚNG jti sống thì làm mới được
+    (D3-1). Thứ còn phải đếm là jti KHÔNG hàng nào mang — CSDL hỏi theo jti, không
+    theo người dùng: hỏi "người dùng còn phiên sống nào không" thì ca này lọt.
+    Vẫn đi qua nhánh `except InvalidToken` BÊN TRONG savepoint."""
+    user = regular_user_in_db
+    _, refresh_old, jti_old = await _login_as(client, user)
+    _, jti_new = await _rotate(client, refresh_old)
+    assert await _live_session_jtis(user["id"]) == [jti_new], (
+        "tiền đề: người dùng còn ĐÚNG một phiên sống — hàng đã xoay sang jti mới"
+    )
+    assert not await test_redis_client.exists(f"session:{jti_old}"), (
+        "tiền đề: lượt xoay đã xoá session:{cũ}"
+    )
+    assert await test_redis_client.delete(f"blacklist:{jti_old}") == 1, (
+        "tiền đề: lượt xoay đã đặt blacklist:{cũ} — nay giả nó bị Redis đẩy ra"
+    )
+
+    res = await _post_with_cookies(client, REFRESH_URL, refresh_token=refresh_old)
+
+    outcome = (
+        res.status_code,
+        res.json().get("error_code"),
+        await test_redis_client.get(_refresh_fail_key(user)),
+    )
+    assert outcome == (401, "INVALID_TOKEN", "1"), res.text
+
+
+@pytest.mark.asyncio
+async def test_d3_5_session_key_naming_another_user_is_still_counted(
+    client, regular_user_in_db, test_redis_client, fresh_breaker
+):
+    """D3-5 (gói D D3, đối chứng B-D3d): `session:{jti}` CÓ nhưng mang id người
+    dùng KHÁC ⇒ nhánh tái dùng cũ: 401 `INVALID_TOKEN` VÀ `refresh_fail` = 1.
+
+    Chỉ Redis TRẢ LỜI "không có" mới để CSDL quyết; một khoá lệch người dùng
+    không phải bản cache bị đẩy ra — dù hàng CSDL của jti ấy vẫn sống."""
     user = regular_user_in_db
     _, refresh, jti = await _login_as(client, user)
-    await test_redis_client.delete(f"session:{jti}")
+    await test_redis_client.set(f"session:{jti}", str(user["id"] + 1000), ex=300)
+    assert (await _row_by_jti(jti)).revoked_at is None, "tiền đề: hàng CSDL còn sống"
 
     res = await _post_with_cookies(client, REFRESH_URL, refresh_token=refresh)
 
-    assert (res.status_code, res.json().get("error_code")) == (401, "INVALID_TOKEN"), (
-        res.text
+    outcome = (
+        res.status_code,
+        res.json().get("error_code"),
+        await test_redis_client.get(_refresh_fail_key(user)),
     )
-    assert await test_redis_client.get(_refresh_fail_key(user)) == "1"
+    assert outcome == (401, "INVALID_TOKEN", "1"), res.text
 
 
 @pytest.mark.asyncio
@@ -1469,6 +1511,251 @@ async def test_counted_failures_still_revoke_all_sessions_at_threshold(
         assert live.status_code != 200 and _issued_token_cookies(live) == [], live.text
     finally:
         await test_redis_client.delete(f"user_blacklist:{user['id']}")
+
+
+# -----------------------------------------------------------------------------
+# GÓI D D3 (R114 — owner Q-D9, 03-12): Redis TRẢ LỜI "không có `session:{jti}`".
+# Khoá ấy chỉ là CACHE (Redis `allkeys-lru` đẩy được nó ra); hàng CSDL của ĐÚNG
+# `refresh_jti` quyết: sống ⇒ làm mới bình thường; chết ⇒ 401 không đếm; không
+# hàng nào mang jti ấy ⇒ tái dùng (đếm — D3-3 / D3-5 ở nhóm đối chứng trên).
+# Mỗi ca MỘT bất biến; Redis đo bằng client riêng, CSDL bằng phiên riêng.
+# -----------------------------------------------------------------------------
+
+
+async def _evict_session_key(test_redis_client, user: dict, jti: str) -> None:
+    """Giả Redis ĐẨY khoá `session:{jti}` ra: xoá đúng khoá ấy bằng client riêng.
+
+    Kiểm TIỀN ĐỀ tại chỗ: khoá có và mang đúng id người dùng trước khi xoá, đã
+    mất sau khi xoá, và không có `blacklist:{jti}` (không phải phiên đã đăng xuất
+    / đã xoay) — nếu không, ca phía sau không đo điều nó tuyên bố.
+    """
+    assert await test_redis_client.get(f"session:{jti}") == str(user["id"]), (
+        "tiền đề: khoá session: phải có và khớp người dùng trước khi bị đẩy ra"
+    )
+    assert await test_redis_client.delete(f"session:{jti}") == 1
+    assert not await test_redis_client.exists(f"blacklist:{jti}"), (
+        "tiền đề: không có blacklist cho jti"
+    )
+
+
+@contextmanager
+def _record_blacklist_sets():
+    """Ghi (khoá, giá trị) của MỌI lệnh SET `blacklist:*` app gửi qua client dùng
+    chung — kể cả giá trị bị ghi đè ngay sau đó (lượt xoay đặt lại `blacklist:{cũ}`
+    = `rotated` trong pipeline, nên trạng thái CUỐI không cho thấy một
+    `reuse_attempt` đã từng được ghi). Lệnh vẫn được chuyển tiếp thật."""
+    original = db_module.redis_client.set
+    calls: list = []
+
+    async def _set(*args, **kwargs):
+        key = args[0] if args else None
+        if isinstance(key, str) and key.startswith("blacklist:"):
+            calls.append((key, args[1] if len(args) > 1 else kwargs.get("value")))
+        return await original(*args, **kwargs)
+
+    with patch.object(db_module.redis_client, "set", _set):
+        yield calls
+
+
+@pytest.mark.asyncio
+async def test_d3_1_evicted_session_key_with_live_row_refresh_rotates(
+    client, regular_user_in_db, test_redis_client, fresh_breaker
+):
+    """D3-1 (B-D3a): `session:{jti}` bị đẩy ra, hàng CSDL của đúng jti SỐNG ⇒
+    /refresh 200 (trước D3: 401, khoá token 30 ngày, tính là lạm dụng)."""
+    user = regular_user_in_db
+    _, refresh, jti = await _login_as(client, user)
+    await _evict_session_key(test_redis_client, user, jti)
+
+    res = await _post_with_cookies(client, REFRESH_URL, refresh_token=refresh)
+
+    assert res.status_code == 200, res.text
+
+
+@pytest.mark.asyncio
+async def test_d3_2_evicted_session_key_with_live_row_is_not_counted(
+    client, regular_user_in_db, test_redis_client, fresh_breaker
+):
+    """D3-2 (B-D3a): như D3-1 ⇒ `refresh_fail` KHÔNG tăng (khoá vắng)."""
+    user = regular_user_in_db
+    _, refresh, jti = await _login_as(client, user)
+    await _evict_session_key(test_redis_client, user, jti)
+
+    await _post_with_cookies(client, REFRESH_URL, refresh_token=refresh)
+
+    assert await test_redis_client.get(_refresh_fail_key(user)) is None
+
+
+@pytest.mark.asyncio
+async def test_d3_2b_evicted_session_key_with_live_row_writes_no_reuse_marker(
+    client, regular_user_in_db, test_redis_client, fresh_breaker
+):
+    """D3-2b (B-D3a): như D3-1 ⇒ KHÔNG một lệnh nào ghi `reuse_attempt` cho jti
+    (đo ở client Redis: trạng thái cuối bị lượt xoay ghi đè thành `rotated`)."""
+    user = regular_user_in_db
+    _, refresh, jti = await _login_as(client, user)
+    await _evict_session_key(test_redis_client, user, jti)
+
+    with _record_blacklist_sets() as sets:
+        await _post_with_cookies(client, REFRESH_URL, refresh_token=refresh)
+
+    assert (f"blacklist:{jti}", "reuse_attempt") not in sets, sets
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["revoked", "expired"])
+async def test_d3_4_evicted_session_key_with_dead_row_is_uncounted_401(
+    kind, client, regular_user_in_db, test_redis_client, fresh_breaker
+):
+    """D3-4 (B-D3c): hàng CSDL của đúng jti đã CHẾT (thu hồi / hết hạn) và khoá
+    `session:` vắng ⇒ 401 `INVALID_TOKEN` KHÔNG đếm (`RefreshSessionNotLive`):
+    server tự kết thúc phiên này, không phải bằng chứng lạm dụng."""
+    user = regular_user_in_db
+    _, refresh, jti, _ = await _dead_session(
+        kind, client, test_redis_client, user, fresh_breaker
+    )
+    await _evict_session_key(test_redis_client, user, jti)
+
+    res = await _post_with_cookies(client, REFRESH_URL, refresh_token=refresh)
+
+    outcome = (
+        res.status_code,
+        res.json().get("error_code"),
+        await test_redis_client.get(_refresh_fail_key(user)),
+    )
+    assert outcome == (401, "INVALID_TOKEN", None), res.text
+
+
+@pytest.mark.asyncio
+async def test_d3_5b_evicted_session_key_row_of_another_user_is_counted_reuse(
+    client, regular_user_in_db, test_redis_client, fresh_breaker
+):
+    """D3-5b (B-D3b/d): khoá `session:` vắng; hàng mang jti ấy thuộc người dùng
+    KHÁC ⇒ không phải phiên của token này ⇒ tái dùng: 401 `INVALID_TOKEN` VÀ đếm.
+
+    Canh vị từ "phiên sống" phải gồm điều kiện CHÍNH người dùng (vị từ chung
+    `_live_session_by_refresh_jti`): bỏ nó thì nhánh hỏi CSDL thấy hàng sống của
+    người khác, đi tiếp, và lượt xoay trả 401 desync KHÔNG đếm."""
+    user = regular_user_in_db
+    _, refresh, jti = await _login_as(client, user)
+    async with AsyncSessionLocal() as s:
+        other = models.User(
+            username="d3_other_session_owner",
+            email="d3_other_session_owner@test.com",
+            password_hash="x",
+            role="user",
+            status="active",
+        )
+        s.add(other)
+        await s.flush()
+        await s.execute(
+            update(models.UserSession)
+            .where(models.UserSession.refresh_jti == jti)
+            .values(user_id=other.id)
+        )
+        await s.commit()
+        other_id = other.id
+    row = await _row_by_jti(jti)
+    assert (row.user_id, row.revoked_at) == (other_id, None), (
+        "tiền đề: hàng mang jti phải SỐNG và thuộc người dùng khác"
+    )
+    await _evict_session_key(test_redis_client, user, jti)
+
+    res = await _post_with_cookies(client, REFRESH_URL, refresh_token=refresh)
+
+    outcome = (
+        res.status_code,
+        res.json().get("error_code"),
+        await test_redis_client.get(_refresh_fail_key(user)),
+    )
+    assert outcome == (401, "INVALID_TOKEN", "1"), res.text
+
+
+# --- B-D3f: mọi đường thu hồi ghi `blacklist:{jti}` TRƯỚC khi xoá `session:{jti}` ---
+#
+# Sau D3, "khoá `session:` vắng" để hàng CSDL quyết. Đường thu hồi nào xoá
+# `session:` TRƯỚC rồi mới ghi `blacklist:` thì khi lệnh ghi bị từ chối (Redis
+# `noeviction` đầy bộ nhớ: DEL vẫn chạy, SET bị từ chối) và COMMIT sau đó hỏng,
+# phiên đã thu hồi sống lại. Tiêm ĐÚNG lỗi ấy: SET `blacklist:*` ném
+# `OutOfMemoryError`, mọi lệnh khác (kể cả DEL) đi thật. Bất biến đo: khoá
+# `session:{jti}` CÒN (lệnh xoá không chạy khi lệnh ghi hỏng).
+
+
+@contextmanager
+def _blacklist_write_refused():
+    """Redis TỪ CHỐI đúng lệnh SET `blacklist:*` (OOM); trả các khoá bị từ chối."""
+    original = db_module.redis_client.set
+    refused: list = []
+
+    async def _set(*args, **kwargs):
+        key = args[0] if args else None
+        if isinstance(key, str) and key.startswith("blacklist:"):
+            refused.append(key)
+            raise RedisOutOfMemoryError("tiêm lỗi: OOM command not allowed")
+        return await original(*args, **kwargs)
+
+    with patch.object(db_module.redis_client, "set", _set):
+        yield refused
+
+
+@pytest.mark.asyncio
+async def test_d3_10_relogin_same_device_keeps_session_key_when_blacklist_write_refused(
+    client, regular_user_in_db, test_redis_client, fresh_breaker
+):
+    """D3-10 (B-D3f) — thu hồi khi đăng nhập lại CÙNG thiết bị
+    (`_revoke_previous_sessions_on_device`)."""
+    user = regular_user_in_db
+    _, _, jti = await _login_as(client, user, ua=UA_DESKTOP)
+
+    with _blacklist_write_refused() as refused:
+        await _login_as(client, user, ua=UA_DESKTOP)
+
+    assert f"blacklist:{jti}" in refused, f"tiền đề: lệnh ghi blacklist phải bị từ chối: {refused}"
+    assert (await _row_by_jti(jti)).revoked_at is not None, "tiền đề: phiên cũ đã thu hồi"
+    assert await test_redis_client.get(f"session:{jti}") == str(user["id"]), (
+        "session:{jti} bị xoá dù blacklist:{jti} không ghi được"
+    )
+
+
+@pytest.mark.asyncio
+async def test_d3_10_fifo_eviction_keeps_session_key_when_blacklist_write_refused(
+    client, regular_user_in_db, test_redis_client, fresh_breaker, monkeypatch
+):
+    """D3-10 (B-D3f) — thu hồi khi vượt trần phiên (`_enforce_max_sessions`)."""
+    _kiem_ua_phan_loai_dong()
+    monkeypatch.setattr(settings, "ANOMALY_MAX_SESSIONS_PER_USER", 1)
+    user = regular_user_in_db
+    _, _, jti = await _login_as(client, user, ua=UA_DESKTOP)
+
+    with _blacklist_write_refused() as refused:
+        await _login_as(client, user, ua=UA_MOBILE)
+
+    assert f"blacklist:{jti}" in refused, f"tiền đề: lệnh ghi blacklist phải bị từ chối: {refused}"
+    assert (await _row_by_jti(jti)).revoked_at is not None, "tiền đề: phiên cũ bị đẩy ra"
+    assert await test_redis_client.get(f"session:{jti}") == str(user["id"]), (
+        "session:{jti} bị xoá dù blacklist:{jti} không ghi được"
+    )
+
+
+@pytest.mark.asyncio
+async def test_d3_10_logout_keeps_session_key_when_blacklist_write_refused(
+    client, regular_user_in_db, test_redis_client, fresh_breaker
+):
+    """D3-10 (B-D3f) — logout (`revoke_sessions_on_logout`)."""
+    user = regular_user_in_db
+    access, refresh, jti = await _login_as(client, user)
+
+    with _blacklist_write_refused() as refused:
+        out = await _post_with_cookies(
+            client, LOGOUT_URL, access_token=access, refresh_token=refresh
+        )
+
+    assert out.status_code == 204, out.text
+    assert f"blacklist:{jti}" in refused, f"tiền đề: lệnh ghi blacklist phải bị từ chối: {refused}"
+    assert (await _row_by_jti(jti)).revoked_at is not None, "tiền đề: logout đã thu hồi hàng"
+    assert await test_redis_client.get(f"session:{jti}") == str(user["id"]), (
+        "session:{jti} bị xoá dù blacklist:{jti} không ghi được"
+    )
 
 
 # -----------------------------------------------------------------------------
@@ -1590,9 +1877,14 @@ async def test_concurrent_threshold_crossings_commit_one_consistent_revocation(
 
     Hai rào ép đúng kịch bản thay vì trông vào lập lịch: cả hai request đọc bộ
     đếm ở cổng M4 TRƯỚC khi request nào ghi nó (nên cả hai qua cổng và cùng chạm
-    ngưỡng — đúng chỗ đếm GET→SET không nguyên tử), rồi cả hai vào
+    ngưỡng: cổng đọc rồi mới đếm — gói D D2 đếm NGUYÊN TỬ nên hai lượt ra ngưỡng và
+    ngưỡng + 1, cả hai `>=` ngưỡng), rồi cả hai vào
     `invalidate_all_sessions` cùng lúc (nên hai `SELECT … FOR UPDATE` tranh nhau
     thật). Rào hết giờ ⇒ đỏ ở tiền đề, không treo.
+
+    Gói D D2 (sửa có chủ đích): cổng đọc `refresh_fail` NGHIÊM bằng
+    `redis_get_or_raise(khoá, nhãn)` (B-D2e) — rào đặt trên tên ấy của router;
+    `safe_redis_get` không còn trong `routers.auth`.
     """
     from app.routers import auth as auth_router
     from app.services import user_service
@@ -1609,7 +1901,7 @@ async def test_concurrent_threshold_crossings_commit_one_consistent_revocation(
     gate_reads: list = []
     passed_gate: list = []
     entered_revoke: list = []
-    real_get = auth_router.safe_redis_get
+    real_get = auth_router.redis_get_or_raise
     real_invalidate = user_service.invalidate_all_sessions
 
     async def _get(key, *args, **kwargs):
@@ -1625,7 +1917,7 @@ async def test_concurrent_threshold_crossings_commit_one_consistent_revocation(
         entered_revoke.append(target.id)
         return await real_invalidate(db, target, **kwargs)
 
-    monkeypatch.setattr(auth_router, "safe_redis_get", _get)
+    monkeypatch.setattr(auth_router, "redis_get_or_raise", _get)
     monkeypatch.setattr(user_service, "invalidate_all_sessions", _invalidate)
 
     async def _refresh():
@@ -2191,10 +2483,13 @@ async def test_failed_logout_socket_session_unreadable_stays_valid_OWNER_DECISIO
     `session:` không được trả lời, `revalidate_auth` để hàng CSDL quyết ⇒
     `valid: True` (trước khi `session:` được đọc theo ba câu trả lời: ngắt).
     Đánh đổi ghi ở báo cáo lát S24 (§2 "Đánh đổi", §8 mục 3): nó chỉ kéo dài
-    trong lúc chính lượt đọc ấy không được trả lời — Redis trả lời lại thì lối
-    nhanh ngắt ngay (`test_socket_revalidate_answered_miss_is_still_revoked`).
-    Đổi hành vi này (ngắt, hay đọc thêm `blacklist:{access_jti}` ở socket) là
-    quyết định của owner: sửa ca này cùng lúc.
+    trong lúc chính lượt đọc ấy không được trả lời — Redis trả lời lại thì ngắt
+    ngay. Từ gói D D3 (R114) "trả lời lại" ngắt NHỜ `blacklist:{refresh_jti}` mà
+    logout ghi TRƯỚC COMMIT, không còn nhờ riêng chữ "không có `session:`"
+    (`test_d3_7r_failed_logout_answered_session_miss_is_revoked_by_refresh_jti_blacklist`
+    ngay dưới; ca đơn vị D3-7 ở tệp hardening). Đổi hành vi này (ngắt, hay đọc
+    thêm `blacklist:` ở nhánh không trả lời) là quyết định của owner: sửa ca này
+    cùng lúc.
     """
     user = regular_user_in_db
     access, refresh, jti = await _login_as(client, user)
@@ -2211,6 +2506,54 @@ async def test_failed_logout_socket_session_unreadable_stays_valid_OWNER_DECISIO
 
     assert hit == [f"session:{jti}"], hit
     assert verdict == {"valid": True}, verdict
+
+
+@pytest.mark.asyncio
+async def test_d3_7r_failed_logout_answered_session_miss_is_revoked_by_refresh_jti_blacklist(
+    test_server, client, regular_user_in_db, test_redis_client, fresh_breaker
+):
+    """D3-7 theo luồng THẬT (gói D D3, B-D3e): logout mà COMMIT hỏng ⇒ hàng CSDL
+    SỐNG, `session:` đã xoá, `blacklist:{refresh_jti}` đã ghi. Redis TRẢ LỜI
+    "không có `session:`" ⇒ socket đọc `blacklist:{refresh_jti}` ⇒ `Session
+    revoked`. Hàng CSDL sống nên chỉ lượt đọc `blacklist:` cứu được ca này: bỏ nó
+    là tab của phiên vừa đăng xuất vẫn nhận sự kiện."""
+    user = regular_user_in_db
+    access, refresh, jti = await _login_as(client, user)
+    async with _sio() as sio:
+        await sio.connect(test_server, auth={"token": access}, transports=["websocket"])
+        assert await sio.call("revalidate_auth", timeout=10) == {"valid": True}, (
+            "đối chứng hỏng: revalidate phải hợp lệ trước logout"
+        )
+        sid = sio.get_sid("/")
+        await _logout_commit_fails(client, test_redis_client, user, access, refresh, jti)
+        assert await test_redis_client.exists(f"blacklist:{jti}"), (
+            "tiền đề: logout phải đã ghi blacklist:{refresh_jti}"
+        )
+
+        verdict = await socket_manager.revalidate_auth(sid)
+
+    assert verdict == {"valid": False, "reason": "Session revoked"}, verdict
+
+
+@pytest.mark.asyncio
+async def test_d3_6r_evicted_session_key_live_row_socket_stays_served(
+    test_server, client, regular_user_in_db, test_redis_client, fresh_breaker
+):
+    """D3-6 theo luồng THẬT (gói D D3, B-D3e): socket đã nối; `session:{jti}` bị
+    đẩy ra, hàng CSDL sống, không `blacklist:` ⇒ revalidate `valid: True` VÀ
+    server vẫn phục vụ socket (trước D3: `Session revoked` ⇒ giao diện xoá
+    refresh token 30 ngày)."""
+    user = regular_user_in_db
+    access, _, jti = await _login_as(client, user)
+    async with _sio() as sio:
+        await sio.connect(test_server, auth={"token": access}, transports=["websocket"])
+        sid = sio.get_sid("/")
+        await _evict_session_key(test_redis_client, user, jti)
+
+        verdict = await socket_manager.revalidate_auth(sid)
+        still_served = socket_manager.sio.manager.is_connected(sid, "/")
+
+    assert (verdict, still_served) == ({"valid": True}, True), (verdict, still_served)
 
 
 @pytest.mark.asyncio

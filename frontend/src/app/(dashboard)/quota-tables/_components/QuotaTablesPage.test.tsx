@@ -3,7 +3,7 @@
  * Dựng qua ĐÚNG `page.tsx` của đường mới (nối dây), máy chủ giả qua MSW:
  *  - Thư ký là cán bộ: máy chủ trả 200 với `available_actions` rỗng ⇒ thấy bảng, KHÔNG nút sửa / khoá / mở khoá;
  *  - cán bộ chưa được gán: 404 thân chung của cổng ⇒ đúng câu owner duyệt nguyên văn 23-11, không bảng, không nút tạo;
- *  - vai bị Casbin chặn (403) ⇒ câu 403 sẵn có (không thêm câu mới);
+ *  - vai bị Casbin chặn (403) lúc tải ⇒ câu 403 "xem" (mục 02, 03-12: tách câu xem / ghi);
  *  - đường cũ `/admin/quota-tables` chỉ chuyển hướng sang `/quota-tables`, không dựng trang thứ hai.
  * Proxy cho cán bộ vào đường mới: `src/proxy.thu-ky-ngoai-admin.test.ts`. Dữ liệu giả.
  *
@@ -101,10 +101,12 @@ describe("KT-6 — trang /quota-tables (ngoài /admin)", () => {
     expect(screen.queryByTestId("nut-tao-bang")).toBeNull()
   })
 
-  it("vai bị Casbin chặn (403) ⇒ câu 403 sẵn có, không bảng", async () => {
+  it("vai bị Casbin chặn (403) lúc TẢI bảng ⇒ câu 'xem' (mục 02: Ban thư ký vẫn được xem), không bảng", async () => {
     server.use(http.get(P, () => HttpResponse.json({ detail: "x" }, { status: 403 })))
     await moTrang()
-    expect(await screen.findByTestId("loi-tai-bang")).toHaveTextContent("Chỉ Admin được xem / sửa / khoá bảng chỉ tiêu năm.")
+    expect(await screen.findByTestId("loi-tai-bang")).toHaveTextContent(
+      "Bạn không có quyền xem bảng chỉ tiêu năm — chỉ Admin và Ban thư ký Hội đồng được xem.",
+    )
     expect(screen.queryByTestId("bang-chi-tieu-xem")).toBeNull()
   })
 

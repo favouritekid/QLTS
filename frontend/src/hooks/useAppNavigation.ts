@@ -8,13 +8,16 @@ import { usePathname } from "next/navigation";
 import { useAuth } from "@/hooks/useAuth";
 import { useHasMounted } from "@/hooks/useHasMounted";
 import { navigationConfig } from "@/lib/config/navigation";
-import type { NavItem, NavGroup } from "@/types/navigation";
+import { filterNavigationByRole } from "@/lib/navigation/visibility";
+import type { NavGroup } from "@/types/navigation";
 
 /**
  * Hook return type
  */
 interface UseAppNavigationReturn {
   navigation: NavGroup[];
+  /** Vai dùng để lọc (đã qua cổng hydrate — lần render đầu luôn `null`, như máy chủ). */
+  role: string | null;
   isActive: (href: string, matchPath?: string[], excludePaths?: string[]) => boolean;
 }
 
@@ -41,78 +44,14 @@ export function useAppNavigation(): UseAppNavigationReturn {
   const user = hasMounted ? persistedUser : null;
   const pathname = usePathname();
 
-  /**
-   * Checks if a navigation item is accessible to the current user
-   * @param roles - Array of allowed roles (empty array = all roles)
-   * @param excludeRoles - Array of roles that should NOT see this item
-   * @returns true if user can access this item
-   */
-  const hasAccess = useCallback(
-    (roles?: string[], excludeRoles?: string[]): boolean => {
-      // No user logged in = no access to role-restricted items
-      if (!user?.role) {
-        // If no roles specified, allow access (public item)
-        return !roles || roles.length === 0;
-      }
-
-      // Check excludeRoles first (blacklist takes priority)
-      if (excludeRoles && excludeRoles.length > 0) {
-        if (excludeRoles.includes(user.role)) {
-          return false;
-        }
-      }
-
-      // No roles specified = accessible to all (unless excluded above)
-      if (!roles || roles.length === 0) return true;
-
-      // Check if user's role is in the allowed roles
-      return roles.includes(user.role);
-    },
-    [user]
-  );
+  const role = user?.role ?? null;
 
   /**
-   * Recursively filters navigation items based on user role
-   * @param items - Array of navigation items to filter
-   * @returns Filtered array of navigation items
+   * Lọc theo vai qua hàm THUẦN một nguồn (`lib/navigation/visibility.ts` — R121): cùng luật `roles` / `excludeRoles` /
+   * đệ quy trang con cho thanh bên, ô tìm nhanh, thanh đầu trang, trang gần đây. Cờ máy chủ lọc ở bước sau
+   * (`useServerFlagNavigation`).
    */
-  const filterNavItems = useCallback(
-    (items: NavItem[]): NavItem[] => {
-      const filter = (itemsToFilter: NavItem[]): NavItem[] => {
-        return itemsToFilter
-          .filter((item) => hasAccess(item.roles, item.excludeRoles))
-          .map((item) => {
-            // If item has children, filter them recursively
-            if (item.children && item.children.length > 0) {
-              const filteredChildren = filter(item.children);
-              // Only include parent if it has accessible children
-              if (filteredChildren.length > 0) {
-                return { ...item, children: filteredChildren };
-              }
-              // If no children are accessible, exclude parent
-              return null;
-            }
-            return item;
-          })
-          .filter((item): item is NavItem => item !== null);
-      };
-      return filter(items);
-    },
-    [hasAccess]
-  );
-
-  /**
-   * Filters navigation groups based on user role
-   * Memoized to avoid unnecessary recalculations
-   */
-  const navigation = useMemo((): NavGroup[] => {
-    return navigationConfig.groups
-      .map((group) => ({
-        ...group,
-        items: filterNavItems(group.items),
-      }))
-      .filter((group) => group.items.length > 0); // Only include groups with items
-  }, [filterNavItems]);
+  const navigation = useMemo((): NavGroup[] => filterNavigationByRole(navigationConfig.groups, role), [role]);
 
   /**
    * Determines if a navigation item should be marked as active
@@ -177,6 +116,7 @@ export function useAppNavigation(): UseAppNavigationReturn {
 
   return {
     navigation,
+    role,
     isActive,
   };
 }

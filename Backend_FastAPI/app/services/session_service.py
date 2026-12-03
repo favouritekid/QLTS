@@ -143,10 +143,13 @@ async def _revoke_previous_sessions_on_device(
             session.revoked_at = now
             db.add(session)
 
-            # Clean up Redis keys
+            # Clean up Redis keys. Gói D D3 (B-D3f): blacklist FIRST, delete
+            # ``session:`` only once that write succeeded. Since D3 an ANSWERED
+            # "no session:{jti}" lets the DB row decide (/refresh, revalidate);
+            # if the write is refused (noeviction full) the delete is skipped,
+            # so a revoke whose COMMIT then fails never leaves the key gone with
+            # no ``blacklist:`` behind it.
             try:
-                await safe_redis_delete(f"session:{session.refresh_jti}")
-
                 # Add to blacklist so old tokens can't be used
                 ttl = int((session.expires_at - now).total_seconds())
                 if ttl > 0:
@@ -155,6 +158,8 @@ async def _revoke_previous_sessions_on_device(
                         "auto_revoked_on_relogin",
                         ex=ttl
                     )
+
+                await safe_redis_delete(f"session:{session.refresh_jti}")
             except Exception as redis_error:
                 log.warning(
                     "Failed to clean Redis for old session (continuing anyway)",
@@ -225,8 +230,9 @@ async def _enforce_max_sessions(
             session.revoked_at = now
             db.add(session)
 
+            # Gói D D3 (B-D3f): blacklist FIRST, then delete ``session:`` — see
+            # ``_revoke_previous_sessions_on_device``.
             try:
-                await safe_redis_delete(f"session:{session.refresh_jti}")
                 ttl = int((session.expires_at - now).total_seconds())
                 if ttl > 0:
                     await safe_redis_set(
@@ -234,6 +240,7 @@ async def _enforce_max_sessions(
                         "max_sessions_exceeded",
                         ex=ttl,
                     )
+                await safe_redis_delete(f"session:{session.refresh_jti}")
             except Exception as redis_error:
                 log.warning(
                     "Failed to clean Redis for evicted session",
@@ -560,6 +567,66 @@ async def revoke_session(
     return True, callback
 
 
+async def lock_live_refresh_session(
+    db: AsyncSession, refresh_jti: str, user_id: int
+) -> Optional[models.UserSession]:
+    """ONE answer to "which session may ``/auth/refresh`` rotate for this token?".
+
+    Locks (``FOR UPDATE``) and returns the LIVE row carrying ``refresh_jti`` for
+    ``user_id`` — the shared predicate ``_live_session_by_refresh_jti`` via
+    ``SessionRepository.get_live_by_refresh_jti_for_update``; no other predicate
+    is written here. Used by the rotation itself (``update_session_activity``)
+    and, gói D D3 (R114), by ``/auth/refresh`` when Redis ANSWERED that
+    ``session:{jti}`` is absent: that key is a cache an eviction can drop, so
+    the DB row of EXACTLY this jti decides — never "does the user have some live
+    session" (a jti rotated away has no row, and replaying it must stay
+    counted as reuse).
+
+    Returns:
+        The locked live row, or None when no row carries ``refresh_jti`` for
+        this user (rotated away / forged / another user's row).
+
+    Raises:
+        RefreshSessionNotLive: the row exists for this user but is revoked or
+            expired. It is never rotated, and nothing else is written: no
+            Redis command at all on this path. The stale ``session:{jti}`` key
+            (if any) is left in place (it expires with the token): every reader
+            of it — this rotation, deps.py STEP 4b, socket connect and
+            ``revalidate_auth`` — re-checks this DB row, so the key alone
+            grants nothing, and a Redis call here could only turn the refusal
+            into an error (breaker open).
+    """
+    repo = SessionRepository(db)
+    session = await repo.get_live_by_refresh_jti_for_update(refresh_jti, user_id)
+
+    if session is None:
+        # Classify only — the row returned here is never rotated.
+        known = await repo.get_by_jti(refresh_jti)
+        if known is not None and known.user_id == user_id:
+            # The DB row decides: refused. Security event with the JTI prefix
+            # only; no Redis command (see Raises).
+            log.warning(
+                "Refresh refused: DB session is revoked or expired",
+                session_id=known.id,
+                user_id=user_id,
+                old_refresh_jti=refresh_jti[:8],
+                revoked=known.revoked_at is not None,
+                security_event="REFRESH_DEAD_SESSION",
+            )
+            raise RefreshSessionNotLive(
+                context={"session_id": known.id, "user_id": user_id},
+            )
+        if known is not None:
+            log.warning(
+                "Session JTI found but belongs to different user",
+                old_refresh_jti=refresh_jti[:8],
+                session_user_id=known.user_id,
+                requested_user_id=user_id,
+            )
+
+    return session
+
+
 async def update_session_activity(
     db: AsyncSession, old_refresh_jti: str, new_refresh_jti: str, user_id: int
 ) -> Optional[models.UserSession]:
@@ -570,7 +637,7 @@ async def update_session_activity(
     and session revoke swallow Redis write errors, so the key can outlive a
     revoke that DID commit in the DB. The DB row is the source of truth (as in
     deps.py STEP 4b), so only a live row — this user's, not revoked, not
-    expired — is locked and rotated.
+    expired — is locked and rotated (``lock_live_refresh_session``).
 
     Args:
         db: Database session
@@ -584,42 +651,10 @@ async def update_session_activity(
         401 re-login, unchanged).
 
     Raises:
-        RefreshSessionNotLive: the row exists for this user but is revoked or
-            expired. It is never rotated, and nothing else is written: no
-            Redis command at all on this path. The stale ``session:{jti}`` key
-            is left in place (it expires with the token): every reader of it —
-            this rotation, deps.py STEP 4b, socket connect and
-            ``revalidate_auth`` — re-checks this DB row, so the key alone
-            grants nothing, and a Redis call here could only turn the refusal
-            into an error (breaker open).
+        RefreshSessionNotLive: from ``lock_live_refresh_session`` — the row
+            exists for this user but is revoked or expired.
     """
-    repo = SessionRepository(db)
-    session = await repo.get_live_by_refresh_jti_for_update(old_refresh_jti, user_id)
-
-    if session is None:
-        # Classify only — the row returned here is never rotated.
-        known = await repo.get_by_jti(old_refresh_jti)
-        if known is not None and known.user_id == user_id:
-            # The DB row decides: refused. Security event with the JTI prefix
-            # only; no Redis command (see Raises).
-            log.warning(
-                "Refresh refused: DB session is revoked or expired",
-                session_id=known.id,
-                user_id=user_id,
-                old_refresh_jti=old_refresh_jti[:8],
-                revoked=known.revoked_at is not None,
-                security_event="REFRESH_DEAD_SESSION",
-            )
-            raise RefreshSessionNotLive(
-                context={"session_id": known.id, "user_id": user_id},
-            )
-        if known is not None:
-            log.warning(
-                "Session JTI found but belongs to different user",
-                old_refresh_jti=old_refresh_jti[:8],
-                session_user_id=known.user_id,
-                requested_user_id=user_id,
-            )
+    session = await lock_live_refresh_session(db, old_refresh_jti, user_id)
 
     if session:
         session.last_activity_at = datetime.now(timezone.utc)
@@ -819,8 +854,9 @@ async def revoke_sessions_on_logout(
        transaction. The ROUTER commits, and that commit is what makes the
        logout true.
     2. Redis, best effort, only for those rows and for the caller's own access
-       token: delete ``session:{jti}``, set ``blacklist:{jti}`` until the row
-       expires, set ``blacklist:{access_jti}`` until the access token expires.
+       token: set ``blacklist:{jti}`` until the row expires, THEN delete
+       ``session:{jti}`` (gói D D3, B-D3f), set ``blacklist:{access_jti}`` until
+       the access token expires.
        A failed write is counted and logged (never a JTI) and swallowed: the
        committed row is what deps STEP 4b, socket auth and ``/refresh`` trust.
 
@@ -837,11 +873,15 @@ async def revoke_sessions_on_logout(
 
     failed_writes = 0
     for session in sessions:
+        # Gói D D3 (B-D3f): ``blacklist:`` FIRST, then delete ``session:``. When
+        # the COMMIT below fails the row stays live and ``blacklist:{jti}`` is the
+        # only record of this logout that /refresh (STEP 2) and ``revalidate_auth``
+        # (answered miss) read; a refused write must therefore keep the key too.
         try:
-            await safe_redis_delete(f"session:{session.refresh_jti}")
             ttl = int((session.expires_at - now).total_seconds())
             if ttl > 0:
                 await safe_redis_set(f"blacklist:{session.refresh_jti}", "revoked", ex=ttl)
+            await safe_redis_delete(f"session:{session.refresh_jti}")
         except Exception:
             failed_writes += 1
     access_ttl = int(access_exp - now.timestamp())

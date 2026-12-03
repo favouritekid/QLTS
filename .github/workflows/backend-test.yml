@@ -504,6 +504,9 @@ jobs:
           # Gói D lượt D1 (02-12-2026): `test_reset_gen_tombstone_real_redis.py` (G14 —
           # INCR / MULTI-EXEC trên dấu số và trên thế hệ chữ, căn cứ của R92) cùng điều
           # kiện: Redis THẬT, không tới được thì ĐỎ.
+          # Gói D lượt D2 (02-12-2026): `test_failure_counter_real_redis.py` (D2-1 / D2-5 —
+          # 20 lần sai ĐỒNG THỜI phải đếm đủ 20; script đếm trên Redis thật) cùng điều kiện.
+          # Nhẹ có chủ ý (lát này sát trần): 4 ca, không HTTP / CSDL / bcrypt, ước < 1 giây.
           # `test_mfa_reservation_real_redis.py` và
           # `test_mfa_single_use_atomic_real_redis.py` PHẢI nằm ở shard có
           # service `redis:7-alpine` (shard này có) — cả hai cố ý bỏ qua
@@ -719,6 +722,7 @@ jobs:
               tests/services/test_mfa_single_use_atomic.py
               tests/integration/test_mfa_single_use_atomic_real_redis.py
               tests/integration/test_reset_gen_tombstone_real_redis.py
+              tests/integration/test_failure_counter_real_redis.py
               tests/api/test_notification_delivery_idor.py
               tests/services/test_organization_m12_scoping.py
               tests/services/test_auth_security_hardening.py
@@ -1468,6 +1472,10 @@ jobs:
               tests/utils/test_security_utils.py
               tests/unit/test_zalo_bot_link_service.py
               tests/unit/test_reset_gen_lui_d1_tool.py
+              tests/security/test_admin_cache_security_keys.py
+          # Gói D — R110 / Q-D18 (02-12-2026): `tests/security/test_admin_cache_security_keys.py` (tệp MỚI) vào Tier 5, ghim
+          # WHOLE-FILE — công cụ quản trị bộ nhớ tạm không đọc / liệt kê / xoá khoá bảo mật (request THẬT bằng Admin, đo
+          # Redis bằng client riêng). Đặt ở Tier 5 chứ không Tier 2 để khỏi đổi `SHA_HOP_SELECTOR_TIER2` (cùng lý do D1).
           # Gói D lượt D1 (02-12-2026) — ba tệp vào Tier 5, ghim WHOLE-FILE (không khoá digest; đặt ở đây chứ không Tier 2
           # để khỏi đổi `SHA_HOP_SELECTOR_TIER2` thêm lần nữa):
           #   * `tests/utils/test_security_utils.py` + `tests/unit/test_zalo_bot_link_service.py`: trước đây NGOÀI mọi

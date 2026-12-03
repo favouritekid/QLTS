@@ -7,7 +7,8 @@ import { useState, useCallback, useEffect, useRef } from "react";
 
 const STORAGE_KEY = "navigation-collapsed-groups";
 // ✅ VERSIONING: Increment when storage schema changes
-const STORAGE_VERSION = 1;
+// v2 (commit B menu 03-12, L6): khoá lưu là TÊN nhóm — 12 nhóm mới tên tiếng Việt ⇒ dọn khoá tên cũ (mọi nhóm mở lại một lần).
+const STORAGE_VERSION = 2;
 
 interface VersionedStorage {
   version: number;

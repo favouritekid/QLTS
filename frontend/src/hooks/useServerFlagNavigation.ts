@@ -14,14 +14,11 @@ import { useMemo } from "react";
 import { useCouncilDocumentPermissions } from "@/hooks/admin/useCouncilDocuments";
 import { useBulkVerifyEligibility } from "@/hooks/document-review/useBulkVerify";
 import { useCrossReviewEligibility } from "@/hooks/document-review/useCrossReview";
-import type { NavGroup, NavItem, ServerNavFlag } from "@/types/navigation";
-
-function hasFlag(items: NavItem[], flag: ServerNavFlag): boolean {
-  return items.some((i) => i.serverFlag === flag || (i.children ? hasFlag(i.children, flag) : false));
-}
+import { filterNavigationByServerFlags, navigationHasFlag } from "@/lib/navigation/visibility";
+import type { NavGroup, ServerNavFlag } from "@/types/navigation";
 
 export function useServerFlagNavigation(navigation: NavGroup[]): NavGroup[] {
-  const needs = (flag: ServerNavFlag) => navigation.some((g) => hasFlag(g.items, flag));
+  const needs = (flag: ServerNavFlag) => navigationHasFlag(navigation, flag);
 
   const document = useCouncilDocumentPermissions({ enabled: needs("council-documents") });
   const cross = useCrossReviewEligibility({ enabled: needs("cross-review") });
@@ -33,18 +30,14 @@ export function useServerFlagNavigation(navigation: NavGroup[]): NavGroup[] {
   const openCross = cross.isSuccess && cross.data.eligible === true;
   const openBulk = bulk.isSuccess && bulk.data.eligible === true;
 
-  return useMemo(() => {
-    const open: Record<ServerNavFlag, boolean> = {
-      "council-documents": openDocument,
-      "cross-review": openCross,
-      "document-batches": openBulk,
-    };
-    const hold = (items: NavItem[]): NavItem[] =>
-      items
-        .filter((i) => i.serverFlag === undefined || open[i.serverFlag])
-        .map((i) => (i.children ? { ...i, children: hold(i.children) } : i));
-    return navigation
-      .map((g) => ({ ...g, items: hold(g.items) }))
-      .filter((g) => g.items.length > 0);
-  }, [navigation, openDocument, openCross, openBulk]);
+  // Lọc bằng hàm THUẦN một nguồn (`lib/navigation/visibility.ts` — R121): cùng luật cho thanh bên, ô tìm nhanh, trang gần đây.
+  return useMemo(
+    () =>
+      filterNavigationByServerFlags(navigation, {
+        "council-documents": openDocument,
+        "cross-review": openCross,
+        "document-batches": openBulk,
+      }),
+    [navigation, openDocument, openCross, openBulk],
+  );
 }

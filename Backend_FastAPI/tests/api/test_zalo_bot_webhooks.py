@@ -13,6 +13,7 @@ import pytest
 from httpx import AsyncClient
 
 from app.config import settings
+from app.database import DemCuaSo
 
 
 SECRET = "test-webhook-secret-xyz"
@@ -420,18 +421,20 @@ class TestReplyDeliveryFailure:
 class TestRateLimit:
     @staticmethod
     def _patch_redis():
-        """Patch the three Redis helpers the router uses for the rate
+        """Patch the two Redis helpers the router uses for the rate
         limit path. ``safe_redis_set`` simulates ``SET NX EX`` semantics:
-        truthy on first set, ``None`` on subsequent within window."""
+        truthy on first set, ``None`` on subsequent within window.
+
+        Gói D D2 (R109): the per-chat counter is ONE script
+        (``redis_fixed_window_incr_or_raise``: INCR + fixed-window expiry) —
+        patched as such (before: ``safe_redis_incr`` + ``safe_redis_expire``,
+        no longer in the router)."""
         counters = {}
         notified = set()
 
-        async def fake_incr(key, amount=1):
-            counters[key] = counters.get(key, 0) + amount
-            return counters[key]
-
-        async def fake_expire(key, seconds):
-            return True
+        async def fake_window(key, window_seconds, key_label):
+            counters[key] = counters.get(key, 0) + 1
+            return DemCuaSo(count=counters[key], ttl=window_seconds)
 
         async def fake_set(key, value, ex=None, nx=False):
             if nx and key in notified:
@@ -440,11 +443,8 @@ class TestRateLimit:
             return True
 
         return patch(
-            "app.routers.zalo_bot_webhooks.safe_redis_incr",
-            new=AsyncMock(side_effect=fake_incr),
-        ), patch(
-            "app.routers.zalo_bot_webhooks.safe_redis_expire",
-            new=AsyncMock(side_effect=fake_expire),
+            "app.routers.zalo_bot_webhooks.redis_fixed_window_incr_or_raise",
+            new=AsyncMock(side_effect=fake_window),
         ), patch(
             "app.routers.zalo_bot_webhooks.safe_redis_set",
             new=AsyncMock(side_effect=fake_set),
@@ -453,8 +453,8 @@ class TestRateLimit:
     async def test_eleventh_command_per_minute_rate_limited(
         self, client: AsyncClient, configured_secret, gateway_mock
     ):
-        incr_p, expire_p, set_p = self._patch_redis()
-        with incr_p, expire_p, set_p:
+        window_p, set_p = self._patch_redis()
+        with window_p, set_p:
             chat = "chat_burst_xxx"
             for _ in range(10):
                 resp = await client.post(
@@ -482,8 +482,8 @@ class TestRateLimit:
         rate-limit-reply sends per minute per chat). Lock in: at most
         one rate-limit reply per window — subsequent rate-limited hits
         are silently dropped."""
-        incr_p, expire_p, set_p = self._patch_redis()
-        with incr_p, expire_p, set_p:
+        window_p, set_p = self._patch_redis()
+        with window_p, set_p:
             chat = "chat_amplify_xxx"
             # 30 hits — first 10 pass through (1 send each), 11..30 are
             # rate-limited (only the first should send a reply).
