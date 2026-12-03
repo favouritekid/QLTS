@@ -532,12 +532,15 @@ class TestCoGianTheoSoCa:
 
     def test_tep_tang_so_ca_thi_uoc_tang_ti_le_thuan(self, inv, tmp_path, capsys):
         """A đo 100 s ở 10 ca, nay 25 ca ⇒ 250 s (×2,5: không phải ×2, không phải +giây).
+        C đo 10 s ở 3 ca, nay 5 ca ⇒ 16,67 s ⇒ in 17 (cắt xuống số nguyên ra 16).
         B không đổi số ca ⇒ giữ nguyên 40 s."""
-        a, b = "tests/api/test_a.py", "tests/api/test_b.py"
-        rc, _ = _dung_plan(inv, tmp_path, _bang_ca({a: 100, b: 40}, {a: 10, b: 5}),
-                           kiem_ke=_kiem_ke_tu({a: 25, b: 5}), so_lat=2)
+        a, b, c = "tests/api/test_a.py", "tests/api/test_b.py", "tests/api/test_c.py"
+        rc, _ = _dung_plan(inv, tmp_path, _bang_ca({a: 100, b: 40, c: 10}, {a: 10, b: 5, c: 3}),
+                           kiem_ke=_kiem_ke_tu({a: 25, b: 5, c: 5}), so_lat=3)
         assert rc == 0
-        assert _uoc_tung_lat(capsys.readouterr().out) == {"shard-01": 250, "shard-02": 40}
+        assert _uoc_tung_lat(capsys.readouterr().out) == {
+            "shard-01": 250, "shard-02": 40, "shard-03": 17,
+        }
 
     def test_co_gian_doi_ca_cach_chia_lat(self, inv, tmp_path):
         """Chi phí co giãn phải tới được BỘ CHIA (đi qua CLI thật), không chỉ dòng log.
@@ -608,6 +611,25 @@ class TestCoGianTheoSoCa:
         assert "CANH BAO" in capsys.readouterr().err  # đúng tình huống đang kiểm
         assert rc == 0
         assert ra.exists()
+
+    def test_khoa_uoc_chi_la_ghi_chu_khong_doi_cach_chia(self, inv, tmp_path):
+        """``uoc`` chỉ cho người đọc biết dòng nào là ước. Cùng bảng, có / không có
+        ``uoc`` ⇒ ma trận GIỐNG HỆT từng byte (nếu ``plan`` bỏ dòng ước thì bộ chia
+        lặng lẽ quay về hệ số thư mục cho đúng những tệp chưa có số đo thật)."""
+        a, b, c = "tests/api/test_a.py", "tests/api/test_b.py", "tests/api/test_c.py"
+        kiem_ke = _kiem_ke_tu({a: 20, b: 5, c: 7})
+        giay, ca = {a: 100, b: 150, c: 140}, {a: 10, b: 5, c: 7}
+        ra_hai = []
+        for ten, uoc in (("khong", None), ("co", {a: "uoc tu 29-11", c: "uoc tu 29-11"})):
+            thu_muc = tmp_path / ten
+            thu_muc.mkdir()
+            doc = {"giay": giay, "ca": ca}
+            if uoc is not None:
+                doc["uoc"] = uoc
+            rc, ra = _dung_plan(inv, thu_muc, json.dumps(doc), kiem_ke=kiem_ke, so_lat=2)
+            assert rc == 0
+            ra_hai.append(ra.read_bytes())
+        assert ra_hai[0] == ra_hai[1]
 
     def test_giam_so_ca_khong_canh_bao(self, inv, tmp_path, capsys):
         """Cảnh báo là cho tệp TĂNG ca; tệp giảm mạnh (100 → 20) không phải 'bảng cũ'
