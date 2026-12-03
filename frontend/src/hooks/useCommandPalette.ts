@@ -5,8 +5,8 @@
  */
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { useRouter } from "next/navigation";
-import { navigationConfig } from "@/lib/config/navigation";
 import { useRecentPages } from "@/hooks/useRecentPages";
+import { useVisibleNavigation } from "@/hooks/useVisibleNavigation";
 import type { NavItem } from "@/types/navigation";
 
 /**
@@ -149,6 +149,8 @@ function extractNavItems(items: NavItem[], category: "navigation" = "navigation"
  */
 export function useCommandPalette(): UseCommandPaletteReturn {
   const router = useRouter();
+  // R121 — CHÍNH chuỗi lọc của thanh bên (vai + cờ máy chủ); "Trang gần đây" đã lọc qua cùng hàm trong `useRecentPages`.
+  const { navigation } = useVisibleNavigation();
   const { recentPages } = useRecentPages();
   const [isOpen, setIsOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -185,8 +187,8 @@ export function useCommandPalette(): UseCommandPaletteReturn {
   const allCommands = useMemo((): CommandItem[] => {
     const commands: CommandItem[] = [];
 
-    // Add navigation items from config
-    for (const group of navigationConfig.groups) {
+    // Mục menu người này THẤY (không lặp thẳng `navigationConfig` — mục 10 / R121)
+    for (const group of navigation) {
       commands.push(...extractNavItems(group.items));
     }
 
@@ -205,7 +207,7 @@ export function useCommandPalette(): UseCommandPaletteReturn {
     }
 
     return commands;
-  }, [recentPages]);
+  }, [navigation, recentPages]);
 
   /**
    * Filter and rank commands based on search query

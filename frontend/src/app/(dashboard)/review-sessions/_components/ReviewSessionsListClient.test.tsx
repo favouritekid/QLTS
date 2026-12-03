@@ -148,6 +148,21 @@ describe("M1 — dòng danh sách (hiện nguyên số / cờ máy chủ)", () =
     expect(screen.getByTestId("lan-xet-5-luot")).toHaveTextContent("Chưa chạy")
   })
 
+  it("Mục 43 (K43-1): lần xét ĐÃ HUỶ mà lượt gần nhất mang cờ ⇒ KHÔNG nhãn 'Cấu hình đã đổi'; lần xét nháp cùng cờ ⇒ vẫn nhãn", async () => {
+    // Biến thể phá: gỡ cổng theo trạng thái lần xét ⇒ dòng 3 (đã huỷ) hiện nhãn ⇒ ĐỎ.
+    mayChuE2(() =>
+      HttpResponse.json(
+        pageGia([
+          listItemGia({ id: 3, status: "cancelled", latest_run: runSummaryGia({ config_changed_since_run: true }) }),
+          listItemGia({ id: 4, seq_no: 2, latest_run: runSummaryGia({ config_changed_since_run: true }) }),
+        ]),
+      ),
+    )
+    await moTrang()
+    expect(await screen.findByTestId("lan-xet-4-luot-cau-hinh-doi")).toHaveTextContent("Cấu hình đã đổi")
+    expect(screen.queryByTestId("lan-xet-3-luot-cau-hinh-doi")).toBeNull()
+  })
+
   it("rỗng ⇒ câu 'Chưa có lần xét nào cho bộ lọc này.'", async () => {
     mayChuE2(() => HttpResponse.json(pageGia([])))
     await moTrang({ nam: "2030" })

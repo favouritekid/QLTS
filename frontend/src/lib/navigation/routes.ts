@@ -6,8 +6,7 @@
  * Falls back to manual route definitions for backward compatibility
  */
 
-import { navigationConfig } from "@/lib/config/navigation";
-import type { NavItem } from "@/types/navigation";
+import { findNavLabel } from "@/lib/navigation/visibility";
 
 export interface RouteConfig {
   path: string;
@@ -109,42 +108,6 @@ export const routes: Record<string, RouteConfig> = {
     parent: "financeWorkspace",
   },
 };
-
-/**
- * NEW: Helper functions to search navigation config
- */
-
-/**
- * Recursively searches navigation config for a label matching the given path
- * @param path - The path to find label for
- * @param items - Navigation items to search through
- * @returns The label if found, null otherwise
- */
-function findLabelInNavigation(path: string, items?: NavItem[]): string | null {
-  if (!items) {
-    // Search all groups if no items provided
-    for (const group of navigationConfig.groups) {
-      const label = findLabelInNavigation(path, group.items);
-      if (label) return label;
-    }
-    return null;
-  }
-
-  for (const item of items) {
-    // Exact match
-    if (item.href === path) {
-      return item.label;
-    }
-
-    // Search in children
-    if (item.children && item.children.length > 0) {
-      const childLabel = findLabelInNavigation(path, item.children);
-      if (childLabel) return childLabel;
-    }
-  }
-
-  return null;
-}
 
 /**
  * Converts URL segment to readable label
@@ -266,8 +229,8 @@ export function getBreadcrumbs(pathname: string): RouteConfig[] {
       currentPath = `/dashboard/${segments.slice(1, i + 1).join("/")}`;
     }
 
-    // Try to find label from navigation config first
-    let label = findLabelInNavigation(currentPath);
+    // Try to find label from navigation config first (một nguồn — `findNavLabel`)
+    let label = findNavLabel(currentPath);
 
     // If not found in config, convert segment to readable label
     if (!label) {

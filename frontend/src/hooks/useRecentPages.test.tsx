@@ -1,0 +1,95 @@
+/**
+ * R121.1 — "Trang gần đây" lọc ở thời điểm HIỂN THỊ qua CÙNG hàm với menu (vai + cờ máy chủ + trang con + đổi tài khoản).
+ * localStorage sống qua các lần đăng nhập trên cùng trình duyệt ⇒ dữ liệu giả ở đây là trang người trước để lại. Cờ máy chủ
+ * đi qua hook THẬT với máy chủ giả MSW (không giả lập hook cờ).
+ *
+ * Biến thể phá dự kiến: bỏ lọc (trả nguyên danh sách) ⇒ mọi ca "không hiện" ĐỎ; lọc CHỈ theo vai (bỏ cờ) ⇒ ca "mất cờ duyệt
+ * chéo" ĐỎ; lọc lúc GHI thay vì lúc hiện ⇒ ca "đổi tài khoản" ĐỎ.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { renderHook, waitFor } from "@testing-library/react"
+
+import { choNhip, ganTrangGanDay, mocCoMenu, taoWrapper } from "@/test/navigation-test-helpers"
+import { server } from "@/test/mocks/server"
+
+import { useRecentPages } from "./useRecentPages"
+
+const authState: { user: { id: number; username: string; role: string } | null } = { user: null }
+vi.mock("@/hooks/useAuth", () => ({ useAuth: () => ({ user: authState.user }) }))
+// "/dashboard" không được ghi vào trang gần đây ⇒ danh sách chỉ gồm dữ liệu giả.
+vi.mock("next/navigation", () => ({ usePathname: () => "/dashboard", useRouter: () => ({ push: () => {} }) }))
+
+const vai = (role: string) => ({ id: 1, username: `${role}test`, role })
+const duong = (r: { current: ReturnType<typeof useRecentPages> }) => r.current.recentPages.map((p) => p.path)
+
+beforeEach(() => {
+  localStorage.clear()
+})
+afterEach(() => {
+  server.resetHandlers()
+  authState.user = null
+  localStorage.clear()
+})
+
+describe("R121.1 — trang gần đây lọc qua cùng hàm với menu", () => {
+  it("mất cờ duyệt chéo ⇒ /cross-review và trang con /cross-review/5 KHÔNG hiện lại", async () => {
+    const dem = mocCoMenu({ cross: false })
+    ganTrangGanDay(["/cross-review", "/cross-review/5", "/leads/7"])
+    authState.user = vai("officer")
+    const { result } = renderHook(() => useRecentPages(), { wrapper: taoWrapper() })
+    // mốc: trang công khai của cán bộ đã hiện ⇒ đã nạp + đã có vai
+    await waitFor(() => expect(duong(result)).toContain("/leads/7"))
+    await waitFor(() => expect(dem.cross).toBeGreaterThanOrEqual(1))
+    await choNhip()
+    expect(duong(result)).toEqual(["/leads/7"])
+  })
+
+  it("đối chứng: cờ duyệt chéo bật ⇒ /cross-review và trang con hiện", async () => {
+    mocCoMenu({ cross: true })
+    ganTrangGanDay(["/cross-review", "/cross-review/5", "/leads/7"])
+    authState.user = vai("officer")
+    const { result } = renderHook(() => useRecentPages(), { wrapper: taoWrapper() })
+    await waitFor(() => expect(duong(result)).toEqual(["/cross-review", "/cross-review/5", "/leads/7"]))
+  })
+
+  it("trang con của mục bị chặn theo vai (/admin/users/12) ⇒ cán bộ không thấy", async () => {
+    const dem = mocCoMenu()
+    ganTrangGanDay(["/admin/users/12", "/admin/users", "/leads/7"])
+    authState.user = vai("officer")
+    const { result } = renderHook(() => useRecentPages(), { wrapper: taoWrapper() })
+    await waitFor(() => expect(duong(result)).toContain("/leads/7"))
+    await waitFor(() => expect(dem.cross).toBeGreaterThanOrEqual(1))
+    await choNhip()
+    expect(duong(result)).toEqual(["/leads/7"])
+  })
+
+  it("đổi tài khoản trên cùng trình duyệt (admin → cán bộ) ⇒ trang của admin biến mất NGAY lúc hiện", async () => {
+    mocCoMenu()
+    ganTrangGanDay(["/admin/users/12", "/admin/installment-plans", "/leads/7"])
+    authState.user = vai("admin")
+    const { result, rerender } = renderHook(() => useRecentPages(), { wrapper: taoWrapper() })
+    await waitFor(() => expect(duong(result)).toEqual(["/admin/users/12", "/admin/installment-plans", "/leads/7"]))
+
+    authState.user = vai("officer")
+    rerender()
+    await waitFor(() => expect(duong(result)).toEqual(["/leads/7"]))
+  })
+
+  it("R117 qua trang gần đây: kế toán không thấy lại 'Kế hoạch trả góp' admin để lại", async () => {
+    mocCoMenu()
+    ganTrangGanDay(["/admin/installment-plans", "/finance/refunds"])
+    authState.user = vai("accountant")
+    const { result } = renderHook(() => useRecentPages(), { wrapper: taoWrapper() })
+    await waitFor(() => expect(duong(result)).toContain("/finance/refunds"))
+    expect(duong(result)).not.toContain("/admin/installment-plans")
+  })
+
+  it("chưa có người dùng ⇒ không hiện trang nào", async () => {
+    mocCoMenu()
+    ganTrangGanDay(["/leads/7", "/profile"])
+    authState.user = null
+    const { result } = renderHook(() => useRecentPages(), { wrapper: taoWrapper() })
+    await choNhip(50)
+    expect(duong(result)).toEqual([])
+  })
+})

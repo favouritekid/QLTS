@@ -1,7 +1,9 @@
 // src/components/layouts/dashboard/Header.test.tsx
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, act } from "@/test/utils/test-utils";
-import { Header } from "./Header";
+import { render, screen, act, within } from "@/test/utils/test-utils";
+import { navigationConfig } from "@/lib/config/navigation";
+import { filterNavigationByRole, flattenNavigation } from "@/lib/navigation/visibility";
+import { Header, TOP_NAV_LINKS } from "./Header";
 
 // ── Mocks ──────────────────────────────────────────────────────────
 
@@ -12,6 +14,13 @@ vi.mock("@/hooks/useAuth", () => ({
 }));
 import { useAuth } from "@/hooks/useAuth";
 const mockUseAuth = vi.mocked(useAuth);
+
+// R121.2: TopNav lọc qua `useVisibleNavigation` (vai → cờ máy chủ). Ba lối tắt không mang cờ máy chủ ⇒ giả lập bước cờ
+// "giữ nguyên" (không gọi mạng); bước lọc vai chạy THẬT (`useAppNavigation` + `lib/navigation/visibility.ts`).
+vi.mock("@/hooks/useServerFlagNavigation", () => ({
+  useServerFlagNavigation: <T,>(navigation: T) => navigation,
+}));
+vi.mock("next/navigation", () => ({ usePathname: () => "/leads", useRouter: () => ({ push: () => {} }) }));
 
 // useCommandPalette
 vi.mock("@/hooks/useCommandPalette", () => ({
@@ -83,6 +92,8 @@ describe("Header", () => {
 
   describe("Dashboard label", () => {
     it('should display "Bảng điều khiển" without personalized text', () => {
+      // R121.2: lối tắt "Bảng điều khiển" (/dashboard) chỉ hiện cho vai thấy mục ấy ở thanh bên (Admin).
+      setUserRole("admin");
       render(<Header />);
       expect(screen.getByText("Bảng điều khiển")).toBeInTheDocument();
       expect(screen.queryByText(/của Hà/)).not.toBeInTheDocument();
@@ -92,10 +103,10 @@ describe("Header", () => {
   // ── Fix 3: Permission-based admin nav ─────────────────────────
 
   describe("TopNav admin link visibility", () => {
-    it("should always show Dashboard and Lead links", () => {
+    it("R121.2: cán bộ thấy 'Lead' (mục thanh bên của cán bộ) nhưng KHÔNG thấy 'Bảng điều khiển' (/dashboard không có trong thanh bên cán bộ)", () => {
       render(<Header />);
-      expect(screen.getByText("Bảng điều khiển")).toBeInTheDocument();
       expect(screen.getByText("Lead")).toBeInTheDocument();
+      expect(screen.queryByText("Bảng điều khiển")).not.toBeInTheDocument();
     });
 
     it('should hide "Người dùng" link for officer role', () => {
@@ -129,6 +140,40 @@ describe("Header", () => {
       render(<Header />);
       expect(screen.queryByText("Người dùng")).not.toBeInTheDocument();
     });
+  });
+
+  // ── R121.2: thanh đầu trang KHỚP thanh bên (một nguồn) ─────────────
+
+  describe("R121.2 — lối tắt thanh đầu trang khớp thanh bên cho từng vai", () => {
+    /** href lối tắt đang hiện trên thanh đầu trang. */
+    const loiTat = () =>
+      within(screen.getByRole("navigation", { name: "Lối tắt" }))
+        .queryAllByRole("link")
+        .map((a) => a.getAttribute("href"));
+
+    // Bảng kỳ vọng VIẾT TAY (không dẫn xuất từ mã) — R121 giữ mục chưa xác minh ⇒ "Lead" còn cho mọi vai.
+    it.each<[string, string[]]>([
+      ["admin", ["/dashboard", "/leads", "/admin/users"]],
+      ["manager", ["/leads", "/admin/users"]],
+      ["accountant", ["/leads"]],
+      ["officer", ["/leads"]],
+      ["collaborator", ["/leads"]],
+      ["user", ["/leads"]],
+    ])("vai %s ⇒ lối tắt %j", (role, mongDoi) => {
+      setUserRole(role);
+      render(<Header />);
+      expect(loiTat()).toEqual(mongDoi);
+    });
+
+    it.each(["admin", "manager", "accountant", "officer", "collaborator", "user"])(
+      "vai %s: mỗi lối tắt hiện ⇔ mục cùng href đang hiện ở thanh bên (cùng hàm lọc)",
+      (role) => {
+        setUserRole(role);
+        render(<Header />);
+        const thanhBen = new Set(flattenNavigation(filterNavigationByRole(navigationConfig.groups, role)).map((i) => i.href));
+        expect(loiTat()).toEqual(TOP_NAV_LINKS.map((l) => l.href).filter((h) => thanhBen.has(h)));
+      },
+    );
   });
 
   // ── Fix 4: OS-aware keyboard shortcut ─────────────────────────

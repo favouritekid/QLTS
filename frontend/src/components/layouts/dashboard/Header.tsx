@@ -12,41 +12,39 @@ import { NotificationDropdown } from "@/components/notifications/NotificationDro
 import { AppointmentReminder } from "@/components/leads/AppointmentReminder";
 import { useCommandPalette } from "@/hooks/useCommandPalette";
 import { useShouldShowSecurityBanner, SECURITY_BANNER_HEIGHT } from "@/components/layouts/SecurityBanner";
-import { useAuth } from "@/hooks/useAuth";
-import { useHasMounted } from "@/hooks/useHasMounted";
+import { useVisibleNavigation } from "@/hooks/useVisibleNavigation";
+import { flattenNavigation } from "@/lib/navigation/visibility";
 
-const ADMIN_NAV_ROLES = ["admin", "manager"];
+/**
+ * Lối tắt trên thanh đầu trang (R121.2). Chỉ là NHÃN NGẮN theo `href` — hiện / ẩn KHÔNG tự quyết theo vai ở đây: một lối
+ * tắt chỉ hiện khi CHÍNH mục ấy đang hiện trong thanh bên của người này (`useVisibleNavigation` — cùng hàm lọc một nguồn
+ * `lib/navigation/visibility.ts`). Không thêm luật ẩn riêng.
+ */
+export const TOP_NAV_LINKS: ReadonlyArray<{ href: string; label: string }> = [
+  { href: "/dashboard", label: "Bảng điều khiển" },
+  { href: "/leads", label: "Lead" },
+  { href: "/admin/users", label: "Người dùng" },
+];
 
 const TopNav = () => {
-  const { user: persistedUser } = useAuth();
-  // `Header` nằm trong một biên <Suspense> RIÊNG (DashboardLayout.tsx:224), nên
-  // nó có thể hydrate ở một pha khác với sidebar. Với admin/manager, cổng vai
-  // trò này làm XUẤT HIỆN THÊM một <Link> "Người dùng" ở lần render client đầu
-  // tiên trong khi HTML server không có → cùng lớp mismatch persisted-user.
-  // Readiness riêng theo instance giữ lần render đầu trùng với server.
-  const hasMounted = useHasMounted();
-  const user = hasMounted ? persistedUser : null;
-  const canAccessAdmin = user?.role ? ADMIN_NAV_ROLES.includes(user.role) : false;
+  // `Header` nằm trong một biên <Suspense> RIÊNG (DashboardLayout.tsx:224), nên nó có thể hydrate ở một pha khác với
+  // sidebar. `useAppNavigation` (bên trong `useVisibleNavigation`) giữ cổng hydrate THEO TỪNG INSTANCE: lần render client
+  // đầu tiên thấy `user = null`, đúng như HTML server (chỉ mục công khai) — không mismatch.
+  const { navigation } = useVisibleNavigation();
+  const visible = new Set(flattenNavigation(navigation).map((i) => i.href));
+  const links = TOP_NAV_LINKS.filter((l) => visible.has(l.href));
 
   return (
-    <nav className="hidden items-center gap-4 text-sm font-medium lg:flex">
-      <Link
-        href="/dashboard"
-        className="text-muted-foreground hover:text-foreground transition-colors"
-      >
-        Bảng điều khiển
-      </Link>
-      <Link href="/leads" className="text-muted-foreground hover:text-foreground transition-colors">
-        Lead
-      </Link>
-      {canAccessAdmin && (
+    <nav className="hidden items-center gap-4 text-sm font-medium lg:flex" aria-label="Lối tắt">
+      {links.map((l) => (
         <Link
-          href="/admin/users"
+          key={l.href}
+          href={l.href}
           className="text-muted-foreground hover:text-foreground transition-colors"
         >
-          Người dùng
+          {l.label}
         </Link>
-      )}
+      ))}
     </nav>
   );
 };

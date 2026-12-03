@@ -28,7 +28,17 @@ export function serverAllows(actions: unknown, action: string): boolean {
 export const QUOTA_TABLE_NO_ACCESS_MESSAGE =
   "Không xem được bảng chỉ tiêu — không tìm thấy, hoặc bạn chưa được gán quyền Thư ký Hội đồng."
 
+/**
+ * Mục 02 (R120: câu theo kế hoạch menu + P2 §4.2) — 403 tách theo NGỮ CẢNH: lúc TẢI bảng (Ban thư ký Hội đồng vẫn được xem) khác
+ * lúc GHI (sửa / khoá / mở khoá — chỉ Admin). Câu GHI trùng nguyên văn câu máy chủ ở ba route ghi (`deps.require_quota_table_admin`, H14).
+ */
+export const QUOTA_TABLE_VIEW_FORBIDDEN_MESSAGE =
+  "Bạn không có quyền xem bảng chỉ tiêu năm — chỉ Admin và Ban thư ký Hội đồng được xem."
+export const QUOTA_TABLE_WRITE_FORBIDDEN_MESSAGE = "Chỉ Admin được sửa, khoá hoặc mở khoá bảng chỉ tiêu năm."
+
 export interface QuotaErrorContext {
+  /** Lỗi đến từ lúc TẢI bảng (`view`) hay lúc GHI — sửa / tạo / khoá / mở khoá (`write`). BẮT BUỘC: không có mặc định. */
+  action: "view" | "write"
   year: number
   /** id học vụ → nhãn ngành (từ bảng đang xem / danh sách ngành của năm). */
   labelOf: (offeringAcademicInfoId: number) => string
@@ -142,7 +152,7 @@ export function describeQuotaTableError(error: unknown, ctx: QuotaErrorContext):
     const duyNhat = Array.from(new Set(cau))
     return duyNhat.length ? `Chưa lưu được: ${duyNhat.join(" ")}` : "Thông tin chưa hợp lệ — kiểm tra lại các ô."
   }
-  if (e.status === 403) return "Chỉ Admin được xem / sửa / khoá bảng chỉ tiêu năm."
+  if (e.status === 403) return ctx.action === "view" ? QUOTA_TABLE_VIEW_FORBIDDEN_MESSAGE : QUOTA_TABLE_WRITE_FORBIDDEN_MESSAGE
   if (e.status === 404) return isQuotaTableNotFound(e) ? `Năm ${ctx.year} chưa có bảng chỉ tiêu.` : QUOTA_TABLE_NO_ACCESS_MESSAGE
   if (e.status === 429) return "Thao tác quá nhanh — thử lại sau ít phút."
   return "Máy chủ gặp lỗi — thử lại sau."

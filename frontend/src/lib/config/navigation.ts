@@ -414,10 +414,12 @@ export const navigationConfig: NavigationConfig = {
           roles: ["admin", "manager"],
         },
         {
+          // R117 (owner 03-12): BỎ `accountant` — proxy đẩy kế toán khỏi `/admin/*` và máy chủ chỉ cho Admin
+          // (`/api/admin/installment-plans`). Chỉ thu hẹp menu cho khớp quyền đang có; KHÔNG đổi quyền.
           label: "Installment Plans",
           href: "/admin/installment-plans",
           icon: CreditCard,
-          roles: ["admin", "accountant"],
+          roles: ["admin"],
         },
       ],
     },

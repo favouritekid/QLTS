@@ -17,6 +17,7 @@ import {
   RUNS_LOADING,
   RUNS_SECTION_TITLE,
   RUNS_SHOW,
+  configChangedNotice,
   describeReviewSessionError,
   durationLabel,
   runStatusLabel,
@@ -37,7 +38,14 @@ import { ReviewErrorAlert } from "./ReviewErrorAlert"
  * `gcTime` 0, không `placeholderData`); tải lỗi (kể cả 429) ⇒ hiện LỖI, KHÔNG vẽ dòng cũ (đọc `isError` TRƯỚC `data`). Làm mới sau
  * mọi thao tác ghi do hook lo (`refreshAfterReviewWrite`).
  */
-export function ReviewRunsSection({ sessionId }: { sessionId: number }) {
+export function ReviewRunsSection({
+  sessionId,
+  session,
+}: {
+  sessionId: number
+  /** Lần xét chứa các lượt (mục 43, nhánh anh em của `LatestRunSummary`): đã huỷ ⇒ không nhãn "Cấu hình đã đổi". */
+  session: { status: string; available_actions?: readonly string[] }
+}) {
   const [open, setOpen] = useState(false)
   const [page, setPage] = useState(1)
   const q = useReviewRuns(sessionId, { page, page_size: LIST_PAGE_SIZE_DEFAULT }, open)
@@ -105,7 +113,7 @@ export function ReviewRunsSection({ sessionId }: { sessionId: number }) {
                     <Badge variant="outline" data-testid={`luot-${r.id}-trang-thai`}>
                       {runStatusLabel(r.status)}
                     </Badge>
-                    {r.config_changed_since_run ? (
+                    {configChangedNotice(session, r.config_changed_since_run) ? (
                       <Badge variant="warning" className="ml-2" data-testid={`luot-${r.id}-cau-hinh-doi`}>
                         {CONFIG_CHANGED_BADGE}
                       </Badge>

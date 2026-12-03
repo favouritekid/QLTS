@@ -151,7 +151,7 @@ function LockDialog({ table, labelOf, onClose }: { table: QuotaTableOut; labelOf
           toast.success(`Đã khoá bảng chỉ tiêu năm ${year}`)
           onClose()
         },
-        onError: (e) => setError(describeQuotaTableError(e, { year, labelOf })),
+        onError: (e) => setError(describeQuotaTableError(e, { action: "write", year, labelOf })),
       },
     )
   }
@@ -204,7 +204,7 @@ function UnlockDialog({ table, labelOf, onClose }: { table: QuotaTableOut; label
           toast.success(`Đã mở khoá bảng chỉ tiêu năm ${year}`)
           onClose()
         },
-        onError: (e) => setError(describeQuotaTableError(e, { year, labelOf })),
+        onError: (e) => setError(describeQuotaTableError(e, { action: "write", year, labelOf })),
       },
     )
   }
