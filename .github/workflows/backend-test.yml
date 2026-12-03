@@ -1472,6 +1472,10 @@ jobs:
               tests/utils/test_security_utils.py
               tests/unit/test_zalo_bot_link_service.py
               tests/unit/test_reset_gen_lui_d1_tool.py
+              tests/security/test_admin_cache_security_keys.py
+          # Gói D — R110 / Q-D18 (02-12-2026): `tests/security/test_admin_cache_security_keys.py` (tệp MỚI) vào Tier 5, ghim
+          # WHOLE-FILE — công cụ quản trị bộ nhớ tạm không đọc / liệt kê / xoá khoá bảo mật (request THẬT bằng Admin, đo
+          # Redis bằng client riêng). Đặt ở Tier 5 chứ không Tier 2 để khỏi đổi `SHA_HOP_SELECTOR_TIER2` (cùng lý do D1).
           # Gói D lượt D1 (02-12-2026) — ba tệp vào Tier 5, ghim WHOLE-FILE (không khoá digest; đặt ở đây chứ không Tier 2
           # để khỏi đổi `SHA_HOP_SELECTOR_TIER2` thêm lần nữa):
           #   * `tests/utils/test_security_utils.py` + `tests/unit/test_zalo_bot_link_service.py`: trước đây NGOÀI mọi
