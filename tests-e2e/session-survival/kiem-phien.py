@@ -62,7 +62,7 @@ TRAN_CHAY = 300
 
 def _chay(goc, tran, *doi_so):
     return subprocess.run(
-        [sys.executable, "-m", "pytest", *doi_so, "--noconftest",
+        [sys.executable, "-m", "pytest", *doi_so, "--noconftest", "-ql",
          "-p", "no:cacheprovider"],
         capture_output=True, text=True, cwd=str(goc), timeout=tran,
     )
