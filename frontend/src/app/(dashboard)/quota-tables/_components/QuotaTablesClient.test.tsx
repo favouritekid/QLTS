@@ -234,11 +234,11 @@ describe("QuotaTablesClient", () => {
     expect(screen.queryByTestId("nut-tao-bang")).toBeNull()
   })
 
-  it("máy chủ 403 ⇒ câu 'Chỉ Admin', không nút tạo / sửa", async () => {
+  it("máy chủ 403 lúc tải ⇒ câu 'xem' (mục 02), không nút tạo / sửa", async () => {
     batDanhMucCu(null)
     server.use(http.get(P, () => HttpResponse.json({ detail: "x", error_code: "PERMISSION_DENIED" }, { status: 403 })))
     renderWithClient(<QuotaTablesClient initialYear={2026} />)
-    expect(await screen.findByTestId("loi-tai-bang")).toHaveTextContent(/Chỉ Admin/)
+    expect(await screen.findByTestId("loi-tai-bang")).toHaveTextContent(/chỉ Admin và Ban thư ký Hội đồng được xem/)
     expect(screen.queryByTestId("nut-tao-bang")).toBeNull()
     expect(screen.queryByTestId("nut-sua-bang")).toBeNull()
   })

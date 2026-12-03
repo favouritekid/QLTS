@@ -208,6 +208,70 @@ describe("CrossReviewGrantsClient", () => {
     expect(ai.textContent).toBe("Người dùng #9 · Đơn vị #3")
   })
 
+  // Mục 48 (R120, câu kế hoạch §4.3) — "ai cấp, ai thu hồi". Người cấp / người được cấp / người thu hồi KHÁC id, KHÁC tên.
+  // Biến thể phá: "Cấp bởi" lấy nhầm tên / id người được cấp ⇒ ĐỎ; bỏ vế "Thu hồi bởi" ⇒ ĐỎ.
+  it("mục 48: 'Cấp bởi {người cấp} lúc …' — đúng người CẤP, không phải người được cấp", async () => {
+    server.use(
+      http.get(`${C}/grants`, () =>
+        HttpResponse.json([{ ...QUYEN, grantee_full_name: "Cán Bộ Chín", granted_by_user_id: 1, granted_by_full_name: "Quản Trị Giả" }]),
+      ),
+    )
+    renderWithClient(<CrossReviewGrantsClient />)
+    const dong = await screen.findByTestId("quyen-cheo-cap-31")
+    expect(dong).toHaveTextContent(/^Cấp bởi Quản Trị Giả lúc .+ · hết hạn .+ · lý do: đơn vị 3 thiếu người$/)
+    expect(dong).not.toHaveTextContent("Cán Bộ Chín")
+    expect(screen.queryByTestId("quyen-cheo-thu-hoi-31")).toBeNull()
+  })
+
+  it.each<[string, Record<string, unknown>]>([
+    ["null", { granted_by_full_name: null }],
+    ["vắng khoá (máy chủ cũ)", {}],
+    ["khoảng trắng", { granted_by_full_name: "  " }],
+  ])("mục 48: tên người cấp %s ⇒ 'Cấp bởi Người dùng #<id người cấp>'", async (_ten, over) => {
+    server.use(http.get(`${C}/grants`, () => HttpResponse.json([{ ...QUYEN, grantee_full_name: "Cán Bộ Chín", ...over }])))
+    renderWithClient(<CrossReviewGrantsClient />)
+    const dong = await screen.findByTestId("quyen-cheo-cap-31")
+    expect(dong).toHaveTextContent("Cấp bởi Người dùng #1 lúc")
+    expect(dong).not.toHaveTextContent("#9")
+  })
+
+  it("mục 48: đã thu hồi ⇒ '· Thu hồi bởi {người thu hồi} lúc … · lý do thu hồi: …'", async () => {
+    server.use(
+      http.get(`${C}/grants`, () =>
+        HttpResponse.json([
+          {
+            ...QUYEN,
+            id: 40,
+            is_active: false,
+            granted_by_full_name: "Quản Trị Giả",
+            revoked_at: "2026-11-18T01:00:00Z",
+            revoked_by_user_id: 2,
+            revoked_by_full_name: "Người Thu Hồi Giả",
+            revoke_reason: "đã đủ người",
+          },
+        ]),
+      ),
+    )
+    renderWithClient(<CrossReviewGrantsClient />)
+    const thuHoi = await screen.findByTestId("quyen-cheo-thu-hoi-40")
+    expect(thuHoi.textContent).toMatch(/^ · Thu hồi bởi Người Thu Hồi Giả lúc .+$/)
+    expect(screen.getByTestId("quyen-cheo-cap-40")).toHaveTextContent(
+      /Cấp bởi Quản Trị Giả lúc .+ · Thu hồi bởi Người Thu Hồi Giả lúc .+ · lý do thu hồi: đã đủ người$/,
+    )
+  })
+
+  it("mục 48: đã thu hồi mà tên người thu hồi trống ⇒ 'Thu hồi bởi Người dùng #<id người thu hồi>'", async () => {
+    server.use(
+      http.get(`${C}/grants`, () =>
+        HttpResponse.json([
+          { ...QUYEN, id: 40, is_active: false, revoked_at: "2026-11-18T01:00:00Z", revoked_by_user_id: 2, revoked_by_full_name: null },
+        ]),
+      ),
+    )
+    renderWithClient(<CrossReviewGrantsClient />)
+    expect(await screen.findByTestId("quyen-cheo-thu-hoi-40")).toHaveTextContent("Thu hồi bởi Người dùng #2 lúc")
+  })
+
   it("vnLocalToIso: chỉ nhận đúng dạng datetime-local", () => {
     expect(vnLocalToIso("2026-11-24T17:00")).toBe("2026-11-24T17:00:00+07:00")
     expect(vnLocalToIso("")).toBeNull()

@@ -342,9 +342,17 @@ export function CrossReviewGrantsClient() {
                       <Badge variant="secondary">Hết hiệu lực</Badge>
                     )}
                   </div>
-                  <div className="text-xs text-muted-foreground">
-                    Cấp {formatDateTimeVN(g.granted_at)} · hết hạn {formatDateTimeVN(g.expires_at)}
-                    {g.revoked_at ? ` · thu hồi ${formatDateTimeVN(g.revoked_at)}` : ""} · lý do: {g.reason}
+                  {/* Mục 48 (R120: câu theo kế hoạch menu + P2 §4.3, khuôn "Tạo bởi … lúc …" của lần xét) — "ai cấp, ai thu hồi":
+                      họ tên máy chủ trả (`granted_by_full_name` / `revoked_by_full_name`), trống ⇒ "Người dùng #id" (`userRef` — MỘT
+                      nguồn với người được cấp ở trên). */}
+                  <div className="text-xs text-muted-foreground" data-testid={`quyen-cheo-cap-${g.id}`}>
+                    Cấp bởi {userRef(g.granted_by_user_id, g.granted_by_full_name)} lúc {formatDateTimeVN(g.granted_at)} · hết hạn{" "}
+                    {formatDateTimeVN(g.expires_at)} · lý do: {g.reason}
+                    {g.revoked_at ? (
+                      <span data-testid={`quyen-cheo-thu-hoi-${g.id}`}>
+                        {` · Thu hồi bởi ${userRef(g.revoked_by_user_id, g.revoked_by_full_name)} lúc ${formatDateTimeVN(g.revoked_at)}`}
+                      </span>
+                    ) : null}
                     {g.revoke_reason ? (
                       <span data-testid={`ly-do-thu-hoi-${g.id}`}>
                         {` · ${GRANT_PICKER_TEXT.revokeReasonPrefix} ${g.revoke_reason}`}

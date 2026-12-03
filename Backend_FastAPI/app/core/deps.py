@@ -4972,7 +4972,7 @@ async def require_quota_table_admin(
     current_user: models.User = Depends(check_permission),
 ) -> models.User:
     if not quota_table_write_allowed(current_user):
-        raise PermissionDeniedError(detail="Chỉ Admin được xem / sửa / khoá bảng chỉ tiêu năm.")
+        raise PermissionDeniedError(detail="Chỉ Admin được sửa, khoá hoặc mở khoá bảng chỉ tiêu năm.")
     return current_user
 
 

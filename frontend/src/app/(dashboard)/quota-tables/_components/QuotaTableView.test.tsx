@@ -152,6 +152,18 @@ describe("QuotaTableView — khoá bảng", () => {
   })
 
 
+  it("mục 02: khoá bị máy chủ 403 ⇒ câu 'ghi' (không phải câu 'xem'), giữ hộp", async () => {
+    server.use(http.post(`${P}/lock`, () => HttpResponse.json({ detail: "x" }, { status: 403 })))
+    const u = userEvent.setup()
+    ve(bang())
+    await u.click(screen.getByTestId("nut-khoa-bang"))
+    await u.click(screen.getByTestId("xac-nhan-khoa-bang"))
+    const loi = await screen.findByRole("alert")
+    expect(loi).toHaveTextContent("Chỉ Admin được sửa, khoá hoặc mở khoá bảng chỉ tiêu năm.")
+    expect(loi.textContent).not.toMatch(/được xem/)
+    expect(screen.getByTestId("hop-khoa-bang")).toBeInTheDocument()
+  })
+
   it("gửi {version}; 409 thiếu chỉ tiêu ⇒ câu nêu TÊN ngành, giữ hộp", async () => {
     const than: unknown[] = []
     server.use(

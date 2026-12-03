@@ -64,7 +64,7 @@ export function NavGroup({ links, isCollapsed, title }: NavGroupProps) {
                 "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
               )}
               aria-expanded={!groupCollapsed}
-              aria-label={`Toggle ${title} group`}
+              aria-label={`${groupCollapsed ? "Mở" : "Thu gọn"} nhóm ${title}`}
             >
               <h4 className="text-xs font-semibold uppercase tracking-wider">{title}</h4>
               <ChevronDown
