@@ -438,7 +438,9 @@ Final:       enrolled, withdrawn
 ## Error Handling
 
 ### Backend Domain Exceptions (`app/utils/exceptions.py`)
-42 classes (counted at `3b2097ef`, including the base `BaseAppException`); each
+58 classes (counted at `b18b7246` with `grep -c '^class ' Backend_FastAPI/app/utils/exceptions.py`;
+the AST count agrees: 58 top-level, 58 in total, every one deriving from `BaseAppException`, the
+base itself included — recount with that command when the file changes); each
 carries its own `status_code` — read the file, the list below is only the most used:
 - `ResourceNotFoundError` -> 404
 - `DuplicateResourceError` -> 409
