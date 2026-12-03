@@ -41,7 +41,8 @@ export const MUC_BI_CAM_THEO_VAI: Readonly<Record<string, readonly MucBiCam[]>> 
   collaborator: [DANH_SACH_LEAD, BANG_TIEN_TRINH_LEAD, HO_SO_TUYEN_SINH, THONG_BAO_CUA_TOI],
   // Vai "user" (1 tài khoản hoạt động) — 3 mục; "Thông báo của tôi" máy chủ CHO ⇒ không nằm trong bảng.
   user: [DANH_SACH_LEAD, BANG_TIEN_TRINH_LEAD, HO_SO_TUYEN_SINH],
-  // Kế toán (accountant) — 2 mục: "Danh sách lead" = deny tường minh (migration), "Hồ sơ tuyển sinh" = deny trong mẫu mã.
+  // Kế toán (accountant) — 2 mục: "Danh sách lead" và "Hồ sơ tuyển sinh" = deny tường minh có sẵn trong mẫu quyền
+  // `ACCOUNTANT_TEMPLATE` (đính chính 03-12: không phải từ migration — migration `apptacctdeny20260713` chỉ thêm deny lịch hẹn).
   // "Bảng tiến trình lead" và "Thông báo của tôi" máy chủ CHO ⇒ không nằm trong bảng.
   accountant: [DANH_SACH_LEAD, HO_SO_TUYEN_SINH],
 }

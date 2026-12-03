@@ -121,7 +121,8 @@ export const navigationConfig: NavigationConfig = {
           href: "/leads",
           icon: Users,
           // R126 — nguồn: phiếu đọc production 03-12: `GET /api/leads` CHO cán bộ + Quản lý; TỪ CHỐI Cộng tác viên, vai "user",
-          // và Kế toán (deny tường minh, 19 dòng `/api/leads*` từ migration) ⇒ chỉ ba vai này (trước: `[]` = mọi vai).
+          // và Kế toán (deny tường minh, 19 dòng `/api/leads*` có sẵn trong mẫu quyền `ACCOUNTANT_TEMPLATE` — đính chính 03-12)
+          // ⇒ chỉ ba vai này (trước: `[]` = mọi vai).
           roles: ["admin", "manager", "officer"],
           excludePaths: ["/leads/pipeline"], // Không sáng khi đang ở bảng tiến trình
           keywords: ["Lead List"],
