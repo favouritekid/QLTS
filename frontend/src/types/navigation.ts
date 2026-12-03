@@ -60,6 +60,10 @@ export interface NavItem {
    * (`useServerFlagNavigation`).
    */
   serverFlag?: ServerNavFlag;
+  /**
+   * Từ khoá phụ cho ô tìm nhanh Ctrl+K (vd. tên tiếng Anh cũ "Users", "Pipeline Board") — chỉ để tìm, KHÔNG hiển thị.
+   */
+  keywords?: string[];
 }
 
 /**

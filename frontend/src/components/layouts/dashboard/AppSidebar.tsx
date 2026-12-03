@@ -16,6 +16,11 @@ import { useAppNavigation } from "@/hooks/useAppNavigation";
 import { useServerFlagNavigation } from "@/hooks/useServerFlagNavigation";
 import { useFinanceDashboard } from "@/hooks/finance/useFinanceDashboard";
 
+/** Huy hiệu theo `href` (không theo tên nhóm — L2). */
+export const NOTIFICATIONS_HREF = "/notifications";
+export const PENDING_PAYMENTS_HREF = "/finance/invoices";
+const FINANCE_HREF = "/finance";
+
 const AppTitle = ({ isCollapsed }: { isCollapsed: boolean }) => (
   <TooltipProvider delayDuration={0}>
     <div className="flex h-16 items-center gap-2 border-b px-3">
@@ -69,53 +74,30 @@ export function AppSidebar() {
     unread_only: true,
   });
 
-  // Fetch finance dashboard stats for pending payments badge
-  // Only fetch if finance navigation group is visible (role-based)
-  const hasFinanceAccess = navigation.some((group) => group.title === "Finance");
+  // Số tài chính chỉ tải khi danh sách ĐÃ LỌC có mục tài chính — theo `href`, KHÔNG theo tên nhóm (L2: đổi tên nhóm sang
+  // tiếng Việt từng âm thầm làm mất huy hiệu).
+  const hasFinanceAccess = navigation.some((group) => group.items.some((item) => item.href === FINANCE_HREF));
   const { data: financeStats } = useFinanceDashboard({ enabled: hasFinanceAccess });
 
   const unreadCount = notificationsData?.unread_count || 0;
   const pendingPaymentsCount = financeStats?.pending_payments_count || 0;
 
-  // Add dynamic badges to navigation
-  // - Notifications group: unread count on "Inbox"
-  // - Finance group: pending payments count on "Pending Payments"
-  const navigationWithBadges = navigation.map((group) => {
-    if (group.title === "Notifications") {
-      return {
-        ...group,
-        items: group.items.map((item) => {
-          if (item.href === "/notifications") {
-            return {
-              ...item,
-              badge: unreadCount > 0 ? unreadCount : undefined,
-            } as NavigationLink;
-          }
-          return item as NavigationLink;
-        }),
-      };
-    }
-
-    if (group.title === "Finance") {
-      return {
-        ...group,
-        items: group.items.map((item) => {
-          if (item.href === "/finance/payments") {
-            return {
-              ...item,
-              badge: pendingPaymentsCount > 0 ? pendingPaymentsCount : undefined,
-            } as NavigationLink;
-          }
-          return item as NavigationLink;
-        }),
-      };
-    }
-
-    return {
-      ...group,
-      items: group.items as NavigationLink[],
-    };
-  });
+  // Huy hiệu số gắn theo `href` của mục (ở nhóm nào cũng được):
+  //  - "/notifications" ⇒ số thông báo chưa đọc;
+  //  - "/finance/invoices" ("Thu học phí", H8) ⇒ số phiếu thanh toán chờ duyệt (trước gắn vào "/finance/payments" — mục đã
+  //    rời menu nên số không bao giờ hiện, L1).
+  const badgeByHref: Record<string, number> = {
+    [NOTIFICATIONS_HREF]: unreadCount,
+    [PENDING_PAYMENTS_HREF]: pendingPaymentsCount,
+  };
+  const navigationWithBadges = navigation.map((group) => ({
+    ...group,
+    items: group.items.map((item) => {
+      const count = badgeByHref[item.href];
+      if (count === undefined) return item as NavigationLink;
+      return { ...item, badge: count > 0 ? count : undefined } as NavigationLink;
+    }),
+  }));
 
   return (
     <aside

@@ -12,6 +12,11 @@ import { z } from "zod"
 import { E4_BAD_MEMBER_BODY } from "@/test/mocks/review-sessions-data"
 
 import {
+  CONFIG_CHANGED_BANNER,
+  CONFIG_CHANGED_FACT,
+  RUN_CONFIG_CHANGED_BANNER,
+  RUN_CONFIG_CHANGED_FACT,
+  configChangedNotice,
   BAD_RESPONSE_MESSAGE,
   FORBIDDEN_MESSAGE,
   FROZEN_MESSAGE,
@@ -354,5 +359,34 @@ describe("S3 (phụ lục S3/S7) — người thao tác", () => {
     expect(userRef(12, "  ")).toBe("Người dùng #12")
     expect(userRef(null, "Nguyễn Văn Giả")).toBe("—")
     expect(userRef(undefined, undefined)).toBe("—")
+  })
+})
+
+/**
+ * Mục 43 — MỘT chỗ quyết băng / nhãn "cấu hình đã đổi". Câu cũ (có lời khuyên bấm "Kiểm hồ sơ") giữ NGUYÊN VĂN — chép tay từ
+ * bản trước sửa (đọc từ mã thì sửa chữ vẫn xanh); câu "sự thật" = câu cũ bỏ vế lời khuyên (kế hoạch §4.1).
+ */
+describe("configChangedNotice — mục 43", () => {
+  it.each<[string, { status: string; available_actions?: string[] } | null, boolean, "act" | "fact" | null]>([
+    ["cờ tắt", { status: "draft", available_actions: ["run_evaluate"] }, false, null],
+    ["đã huỷ (cờ bật oan khi huỷ)", { status: "cancelled", available_actions: [] }, true, null],
+    ["đã huỷ dù máy chủ vẫn trả run_evaluate", { status: "cancelled", available_actions: ["run_evaluate"] }, true, null],
+    ["nháp + run_evaluate", { status: "draft", available_actions: ["edit_floors", "run_evaluate"] }, true, "act"],
+    ["nháp, không run_evaluate", { status: "draft", available_actions: ["cancel"] }, true, "fact"],
+    ["dòng danh sách (không có available_actions)", { status: "draft" }, true, "fact"],
+    ["chưa tải lần xét", null, true, "fact"],
+  ])("%s ⇒ %s", (_ten, session, co, mong) => {
+    expect(configChangedNotice(session, co)).toBe(mong)
+  })
+
+  it("câu giữ nguyên văn; câu 'sự thật' không có lời khuyên", () => {
+    expect(CONFIG_CHANGED_BANNER).toBe(
+      'Điểm sàn hoặc bảng chỉ tiêu đã đổi sau lượt kiểm gần nhất — kết quả đang xem có thể không còn đúng. Bấm "Kiểm hồ sơ" để có kết quả mới.',
+    )
+    expect(RUN_CONFIG_CHANGED_BANNER).toBe(
+      'Điểm sàn hoặc bảng chỉ tiêu đã đổi sau lượt kiểm này — kết quả đang xem có thể không còn đúng. Bấm "Kiểm hồ sơ" ở trang lần xét để có kết quả mới.',
+    )
+    expect(CONFIG_CHANGED_FACT).toBe("Điểm sàn hoặc bảng chỉ tiêu đã đổi sau lượt kiểm gần nhất — kết quả đang xem có thể không còn đúng.")
+    expect(RUN_CONFIG_CHANGED_FACT).toBe("Điểm sàn hoặc bảng chỉ tiêu đã đổi sau lượt kiểm này — kết quả đang xem có thể không còn đúng.")
   })
 })

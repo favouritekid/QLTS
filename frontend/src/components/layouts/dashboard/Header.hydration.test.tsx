@@ -30,6 +30,13 @@ vi.mock("@/hooks/useCommandPalette", () => ({
   useCommandPalette: () => ({ open: () => {}, isOpen: false, close: () => {}, toggle: () => {} }),
 }));
 
+// R121.2: TopNav lọc qua `useVisibleNavigation` (vai → cờ máy chủ). Cờ máy chủ giả lập "giữ nguyên" (không gọi mạng, không
+// cần QueryClient) để ca kiểm ở đây chỉ đo ĐÚNG bất biến hydrate của bước lọc vai; lọc cờ có test riêng.
+vi.mock("@/hooks/useServerFlagNavigation", () => ({
+  useServerFlagNavigation: <T,>(navigation: T) => navigation,
+}));
+vi.mock("next/navigation", () => ({ usePathname: () => "/leads" }));
+
 vi.mock("@/lib/stores/ui.store", () => ({
   useUIStore: () => ({ isSidebarCollapsed: true, toggleSidebar: () => {} }),
 }));

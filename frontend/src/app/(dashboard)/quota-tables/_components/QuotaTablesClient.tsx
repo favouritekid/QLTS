@@ -112,7 +112,7 @@ export function QuotaTablesClient({ initialYear }: { initialYear?: number }) {
 
       {err && !noTable && (
         <p role="alert" className="text-sm text-destructive" data-testid="loi-tai-bang">
-          {describeQuotaTableError(table.error, { year, labelOf })}
+          {describeQuotaTableError(table.error, { action: "view", year, labelOf })}
         </p>
       )}
 

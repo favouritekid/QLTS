@@ -7,9 +7,8 @@
  * ENHANCED: Supports role-based dashboard routing for officers
  */
 import { useMemo } from "react";
-import { navigationConfig } from "@/lib/config/navigation";
 import { useAuth } from "@/hooks/useAuth";
-import type { NavItem } from "@/types/navigation";
+import { findNavLabel } from "@/lib/navigation/visibility";
 
 /**
  * Breadcrumb item type
@@ -17,38 +16,6 @@ import type { NavItem } from "@/types/navigation";
 export interface BreadcrumbItem {
   label: string;
   href: string;
-}
-
-/**
- * Recursively searches navigation config for a label matching the given path
- * @param path - The path to find label for
- * @param items - Navigation items to search through
- * @returns The label if found, null otherwise
- */
-function findLabelInNavigation(path: string, items?: NavItem[]): string | null {
-  if (!items) {
-    // Search all groups if no items provided
-    for (const group of navigationConfig.groups) {
-      const label = findLabelInNavigation(path, group.items);
-      if (label) return label;
-    }
-    return null;
-  }
-
-  for (const item of items) {
-    // Exact match
-    if (item.href === path) {
-      return item.label;
-    }
-
-    // Search in children
-    if (item.children && item.children.length > 0) {
-      const childLabel = findLabelInNavigation(path, item.children);
-      if (childLabel) return childLabel;
-    }
-  }
-
-  return null;
 }
 
 /**
@@ -71,17 +38,18 @@ function capitalize(str: string): string {
 function segmentToLabel(segment: string): string {
   // Handle special cases
   const specialCases: Record<string, string> = {
-    admin: "Admin",
-    dashboard: "Dashboard",
-    leads: "Leads",
-    notifications: "Notifications",
-    settings: "Settings",
-    organization: "Organization",
-    users: "Users",
-    policies: "Policies",
-    config: "Config",
-    monitoring: "Monitoring",
-    officer: "Officer Dashboard",
+    // L5: tiếng Việt (đoạn đường không có mục menu riêng).
+    admin: "Quản trị",
+    dashboard: "Bảng điều khiển",
+    leads: "Lead",
+    notifications: "Thông báo",
+    settings: "Cài đặt tài khoản",
+    organization: "Đơn vị",
+    users: "Người dùng",
+    policies: "Vai trò và quyền",
+    config: "Cấu hình",
+    monitoring: "Giám sát",
+    officer: "Hiệu suất tuyển sinh",
     // GĐ1b / GĐ2-F1: trang không có mục menu riêng ⇒ không tra được nhãn từ cấu hình điều hướng.
     "cross-review-grants": "Quyền duyệt chéo",
   };
@@ -113,7 +81,7 @@ export function useBreadcrumbs(pathname: string, maxItems?: number): BreadcrumbI
   
   // Determine dashboard path based on user role
   const dashboardPath = user?.role === "officer" ? "/dashboard/officer" : "/dashboard";
-  const dashboardLabel = user?.role === "officer" ? "Officer Dashboard" : "Dashboard";
+  const dashboardLabel = user?.role === "officer" ? "Hiệu suất tuyển sinh" : "Bảng điều khiển";
 
   return useMemo(() => {
     // Skip breadcrumbs for root paths
@@ -151,8 +119,8 @@ export function useBreadcrumbs(pathname: string, maxItems?: number): BreadcrumbI
         continue;
       }
 
-      // Try to find label from navigation config first
-      let label = findLabelInNavigation(currentPath);
+      // Try to find label from navigation config first (một nguồn — `findNavLabel`)
+      let label = findNavLabel(currentPath);
 
       // If not found in config, convert segment to readable label
       if (!label) {

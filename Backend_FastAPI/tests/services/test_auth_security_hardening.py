@@ -36,6 +36,8 @@ Covers:
    a plain 500. ``session:{r_jti}`` (HTTP STEP 4, ``revalidate_auth``) Redis
    cannot answer is neither a miss nor a pass: the DB row decides — live ⇒
    allowed, revoked or unreadable ⇒ refused; an ANSWERED miss is still refused
+   over HTTP; ``revalidate_auth`` (gói D D3, R114) reads ``blacklist:{jti}``
+   strictly on an ANSWERED miss, then the DB row decides
 12. ONE ``session:`` fault, two readers: ``/auth/check-status`` lets the DB row
    decide (200) while ``/refresh`` answers the 503 (never scored, never a
    rotation); the access token's 503 (STEP 2 and STEP 3) takes code, text and
@@ -1377,8 +1379,10 @@ class TestStrictRedisReads:
 # rotate / DB commit failure) must keep a DIFFERENT code, or the frontend would
 # retry a token the server may already have rotated.
 #
-# An ANSWERED blacklist / miss / mismatch keeps the old contract: 401, counted,
-# and at ``REFRESH_MAX_FAILURES`` ``invalidate_all_sessions`` runs once.
+# An ANSWERED blacklist / mismatch keeps the old contract: 401, counted, and at
+# ``REFRESH_MAX_FAILURES`` ``invalidate_all_sessions`` runs once. An ANSWERED
+# miss does too, but since gói D D3 (R114) only for a jti no DB row of the user
+# carries (rotated away / forged); a miss on a LIVE row's jti rotates.
 #
 # Uses the module-level helpers of this file (breaker reset, Redis failure
 # injection, the 503 assertion) — one copy each.
@@ -1565,14 +1569,31 @@ class TestRefreshRedisStateUnavailable:
         assert "refresh_token" not in res.cookies
         assert await test_redis_client.get(f"refresh_fail:{user['username']}") == "1"
 
+    async def _rotate_then_lose_blacklist(self, client, logged_in, test_redis_client) -> None:
+        """Rotate the token once, then drop ``blacklist:{old}`` as an eviction would.
+
+        Gói D D3 (owner Q-D9 / R114, 03-12): an ANSWERED miss on the jti of a
+        LIVE DB row is no longer reuse (the row decides — D3-1 in
+        ``test_session_revocation.py``). The reuse signal left is a miss on a
+        jti NO row carries: after a rotation ``session:{old}`` is gone and the
+        row carries the new jti; with ``blacklist:{old}`` gone too, only that
+        DB lookup BY JTI still tells the replay apart.
+        """
+        jti = logged_in["jti"]
+        rotated = await self._refresh(client, logged_in["refresh"])
+        assert rotated.status_code == 200, rotated.text
+        assert await test_redis_client.exists(f"session:{jti}") == 0
+        assert await test_redis_client.delete(f"blacklist:{jti}") == 1
+
     @pytest.mark.parametrize("answer", ["miss", "mismatch"])
     async def test_answered_session_miss_or_mismatch_is_reuse_and_counted(
         self, client, logged_in, test_redis_client, answer
     ):
-        """Redis ANSWERED "no such session" / "another user's" ⇒ 401 + reuse + counted."""
+        """Redis ANSWERED "no such session" for a jti no DB row carries (rotated away, D3) /
+        "another user's" ⇒ 401 + reuse + counted."""
         user, jti = logged_in["user"], logged_in["jti"]
         if answer == "miss":
-            assert await test_redis_client.delete(f"session:{jti}") == 1
+            await self._rotate_then_lose_blacklist(client, logged_in, test_redis_client)
         else:
             await test_redis_client.set(f"session:{jti}", str(user["id"] + 1000), ex=3600)
 
@@ -1590,8 +1611,10 @@ class TestRefreshRedisStateUnavailable:
         """``REFRESH_MAX_FAILURES`` ANSWERED misses ⇒ ``invalidate_all_sessions`` once.
 
         Also proves the spy used by the outage tests below CAN see the call.
+        Gói D D3: rebuilt on a rotated-away jti (``_rotate_then_lose_blacklist``)
+        — a miss on a LIVE row's jti now rotates (200), never counts.
         """
-        assert await test_redis_client.delete(f"session:{logged_in['jti']}") == 1
+        await self._rotate_then_lose_blacklist(client, logged_in, test_redis_client)
 
         with self._spy_revocations() as revoked:
             statuses = [
@@ -2711,7 +2734,8 @@ class TestUserBlacklistUnreadable:
 # exact-jti check of ``revalidate_auth`` read on every path. No answer is
 # neither a miss (a 401, or a disconnect the frontend turns into a logout) nor
 # a pass: the DB row decides — live ⇒ allowed; revoked, or the DB unreadable
-# too ⇒ refused. An ANSWERED miss stays the fast reject.
+# too ⇒ refused. An ANSWERED miss stays the fast reject over HTTP (deps); for
+# ``revalidate_auth`` see ``TestSocketAnsweredSessionMissD3`` (gói D D3).
 #
 # ``fault``: ``connection``/``timeout`` raise at the CLIENT for GET/EXISTS of
 # the keys under test (breaker CLOSED); ``breaker_open`` is the REAL breaker
@@ -3085,18 +3109,130 @@ class TestSessionCacheUnreadable:
         assert verdict == {"valid": False, "reason": "Validation error"}, verdict
         fake_sio.disconnect.assert_awaited_once_with(self.SID)
 
-    async def test_socket_revalidate_answered_miss_is_still_revoked(
+
+# Gói D D3 (R114 — owner Q-D9, 03-12): ``revalidate_auth`` when Redis ANSWERED
+# "no ``session:{jti}``". The key is a cache an eviction can drop, and the
+# frontend wipes the 30-day refresh token on ``"Session revoked"``. That miss
+# alone no longer refuses: ``blacklist:{jti}`` (what a revoke leaves in Redis —
+# logout writes it before its COMMIT) is read STRICTLY, then the
+# ``user_blacklist`` read and the exact-jti DB row decide as when the key is
+# present. Replaces ``test_socket_revalidate_answered_miss_is_still_revoked``.
+# One invariant per case; Redis is read back through the test client, the DB
+# through a fresh session.
+
+
+async def _evict_session_key(redis, user: dict, jti: str) -> None:
+    """Redis "evicts" ``session:{jti}``: delete exactly that key; preconditions checked here."""
+    assert await redis.get(f"session:{jti}") == str(user["id"]), "precondition: key present"
+    assert await redis.delete(f"session:{jti}") == 1
+    assert not await redis.exists(f"blacklist:{jti}"), "precondition: jti not blacklisted"
+
+
+@pytest.mark.asyncio
+@pytest.mark.security
+class TestSocketAnsweredSessionMissD3:
+    """``revalidate_auth``: an ANSWERED ``session:`` miss is a cache miss, not a revoke."""
+
+    SID = "sid-session-cache-answered-miss"
+
+    @pytest.fixture
+    def breaker(self, redis_breaker_reset):
+        """The module's ``redis_breaker_reset``: clean before AND after, even on red."""
+        return redis_breaker_reset
+
+    @pytest_asyncio.fixture
+    async def authed(self, client, regular_user_in_db, clear_redis_keys, breaker):
+        return await _login_tokens(client, regular_user_in_db)
+
+    async def _revalidate_after_eviction(self, authed, redis, fake_sio):
+        """Control (key present ⇒ valid, disconnect mock reset), then evict ``session:{r_jti}``."""
+        user, jti = authed["user"], authed["r_jti"]
+        with patch.object(socket_manager, "sio", fake_sio):
+            control = await socket_manager.revalidate_auth(self.SID)
+        assert control == {"valid": True}, control
+        fake_sio.disconnect.reset_mock()
+        await _evict_session_key(redis, user, jti)
+
+    async def test_d3_6_answered_miss_live_row_stays_valid(
         self, authed, test_redis_client, breaker
     ):
-        """Redis ANSWERED "no such session" ⇒ disconnected, even though the DB row is live."""
-        user, jti = authed["user"], authed["r_jti"]
-        await test_redis_client.delete(f"session:{jti}")
-        fake_sio = TestUserBlacklistUnreadable._fake_sio(user["id"], authed["session_id"])
+        """D3-6 (B-D3e): key evicted, no ``blacklist:``, DB row live ⇒ ``valid`` True, not cut."""
+        fake_sio = TestUserBlacklistUnreadable._fake_sio(authed["user"]["id"], authed["session_id"])
+        await self._revalidate_after_eviction(authed, test_redis_client, fake_sio)
+
+        with patch.object(socket_manager, "sio", fake_sio):
+            verdict = await socket_manager.revalidate_auth(self.SID)
+
+        assert verdict == {"valid": True}, verdict
+        fake_sio.disconnect.assert_not_awaited()
+
+    async def test_d3_7_answered_miss_with_refresh_jti_blacklist_is_revoked(
+        self, authed, test_redis_client, breaker
+    ):
+        """D3-7 (B-D3e): key evicted + ``blacklist:{jti}`` present ⇒ ``Session revoked``, cut —
+        even though the DB row is live (a logout whose COMMIT failed)."""
+        fake_sio = TestUserBlacklistUnreadable._fake_sio(authed["user"]["id"], authed["session_id"])
+        await self._revalidate_after_eviction(authed, test_redis_client, fake_sio)
+        await test_redis_client.set(f"blacklist:{authed['r_jti']}", "revoked", ex=3600)
 
         with patch.object(socket_manager, "sio", fake_sio):
             verdict = await socket_manager.revalidate_auth(self.SID)
 
         assert verdict == {"valid": False, "reason": "Session revoked"}, verdict
+        fake_sio.disconnect.assert_awaited_once_with(self.SID)
+
+    async def test_d3_8_answered_miss_revoked_row_is_refused_by_the_db_row(
+        self, authed, test_redis_client, breaker, caplog
+    ):
+        """D3-8 (B-D3e): key evicted, no ``blacklist:``, DB row revoked ⇒ ``Session revoked``
+        from the exact-jti DB check (the source is pinned by its log)."""
+        fake_sio = TestUserBlacklistUnreadable._fake_sio(authed["user"]["id"], authed["session_id"])
+        await self._revalidate_after_eviction(authed, test_redis_client, fake_sio)
+        await _revoke_row_in_db_only(authed["r_jti"])
+
+        with caplog.at_level(logging.WARNING, logger="app"):
+            with patch.object(socket_manager, "sio", fake_sio):
+                verdict = await socket_manager.revalidate_auth(self.SID)
+
+        assert verdict == {"valid": False, "reason": "Session revoked"}, verdict
+        assert _logged(caplog, "app.socket_manager", "in DB (exact jti)"), (
+            "the refusal did not come from the exact-jti DB check"
+        )
+
+    @pytest.mark.parametrize("fault", ["connection", "timeout", "breaker_open"])
+    async def test_d3_9_answered_miss_blacklist_unreadable_is_auth_state_unavailable(
+        self, authed, test_redis_client, breaker, fault
+    ):
+        """D3-9 (B-D3e): key evicted + the ``blacklist:{jti}`` read NOT answered ⇒
+        ``Auth state unavailable`` (same contract as the ``user_blacklist`` read), cut —
+        never ``valid`` True on a read nobody answered."""
+        fake_sio = TestUserBlacklistUnreadable._fake_sio(authed["user"]["id"], authed["session_id"])
+        await self._revalidate_after_eviction(authed, test_redis_client, fake_sio)
+
+        with patch.object(socket_manager, "sio", fake_sio), \
+                _reads_unanswered(fault, "blacklist:", breaker) as hit:
+            verdict = await socket_manager.revalidate_auth(self.SID)
+
+        assert hit == [f"blacklist:{authed['r_jti']}"], hit
+        assert verdict == {"valid": False, "reason": "Auth state unavailable"}, verdict
+        fake_sio.disconnect.assert_awaited_once_with(self.SID)
+        assert breaker.current_state is CircuitBreakerState.CLOSED
+
+    async def test_d3_9b_answered_miss_blacklist_other_error_is_validation_error(
+        self, authed, test_redis_client, breaker
+    ):
+        """D3-9b: key evicted + the ``blacklist:{jti}`` read fails with another error
+        (``ResponseError``: WRONGTYPE…) ⇒ ``Validation error``, cut — never a pass."""
+        fake_sio = TestUserBlacklistUnreadable._fake_sio(authed["user"]["id"], authed["session_id"])
+        await self._revalidate_after_eviction(authed, test_redis_client, fake_sio)
+        hit: list = []
+
+        with patch.object(socket_manager, "sio", fake_sio), \
+                _redis_command_failing_on("exists", "blacklist:", RedisResponseError, hit):
+            verdict = await socket_manager.revalidate_auth(self.SID)
+
+        assert hit == [f"blacklist:{authed['r_jti']}"], hit
+        assert verdict == {"valid": False, "reason": "Validation error"}, verdict
         fake_sio.disconnect.assert_awaited_once_with(self.SID)
 
 

@@ -25,6 +25,7 @@ import {
   CANCEL_STALE,
   CANCELLED_FLOORS_NOTE,
   CONFIG_CHANGED_BANNER,
+  CONFIG_CHANGED_FACT,
   FROZEN_MESSAGE,
   NO_DONE_RUN,
   RATE_LIMITED_MESSAGE,
@@ -35,7 +36,7 @@ import {
 } from "@/lib/review-sessions/messages"
 import { server } from "@/test/mocks/server"
 import { chanRequestRo } from "@/test/review-sessions-msw"
-import { RS, runSummaryGia, sessionDaHuyGia, sessionGia } from "@/test/mocks/review-sessions-data"
+import { RS, pageGia, runSummaryGia, sessionDaHuyGia, sessionGia } from "@/test/mocks/review-sessions-data"
 import { renderApp } from "@/test/review-sessions-render"
 import { resolveServerTree } from "@/test/server-component"
 
@@ -167,6 +168,45 @@ describe("M2 — đầu trang, băng cảnh báo", () => {
     expect(await screen.findByTestId("lan-xet-tao")).toHaveTextContent("Tạo bởi Người Tạo Giả")
     expect(screen.getByTestId("lan-xet-huy")).toHaveTextContent("Huỷ bởi Người Huỷ Giả")
     expect(screen.getByTestId("lan-xet-huy")).not.toHaveTextContent("Người Tạo Giả")
+  })
+})
+
+/**
+ * Mục 43 (kế hoạch menu + P2 §4.1) — băng / nhãn "cấu hình đã đổi" qua MỘT chỗ quyết `configChangedNotice`:
+ *  K43-1 lần xét đã huỷ (huỷ tăng `version` ⇒ cờ máy chủ luôn bật) ⇒ KHÔNG băng, KHÔNG nhãn ở lượt gần nhất lẫn danh sách lượt;
+ *  K43-2 cờ bật + có `run_evaluate` ⇒ câu cũ bảo bấm "Kiểm hồ sơ" (ca "băng 'Cấu hình đã đổi' khi máy chủ trả cờ" ở trên);
+ *  K43-3 cờ bật, chưa huỷ, KHÔNG có `run_evaluate` ⇒ câu chỉ nêu sự thật, không chữ "Kiểm hồ sơ".
+ * Biến thể phá: gỡ cổng ⇒ K43-1 ĐỎ; cổng chỉ theo `status` ⇒ K43-3 ĐỎ; cổng chỉ theo `available_actions` ⇒ K43-1 ĐỎ.
+ */
+describe("Mục 43 — băng 'cấu hình đã đổi' trên lần xét đã huỷ", () => {
+  it("K43-1: lần xét đã huỷ, cờ máy chủ bật ⇒ KHÔNG băng, KHÔNG nhãn 'Cấu hình đã đổi' ở lượt gần nhất", async () => {
+    mayChuE3([json(sessionDaHuyGia({ latest_run: runSummaryGia({ config_changed_since_run: true }) }))])
+    await moChiTiet()
+    expect(await screen.findByTestId("bang-da-huy")).toHaveTextContent(CANCELLED_FLOORS_NOTE)
+    expect(screen.queryByTestId("bang-cau-hinh-doi")).toBeNull()
+    expect(screen.queryByTestId("lan-xet-luot-cau-hinh-doi")).toBeNull()
+    expect(screen.queryByText(/Kiểm hồ sơ/)).toBeNull()
+  })
+
+  it("K43-1 (danh sách lượt — nhánh anh em): lần xét đã huỷ ⇒ dòng lượt mang cờ KHÔNG nhãn 'Cấu hình đã đổi'", async () => {
+    mayChuE3([json(sessionDaHuyGia({ latest_run: runSummaryGia({ id: 12, config_changed_since_run: true }) }))])
+    server.use(http.get(`${RS}/3/runs`, () => HttpResponse.json(pageGia([runSummaryGia({ id: 12, config_changed_since_run: true })]))))
+    await moChiTiet()
+    fireEvent.click(await screen.findByTestId("luot-kiem-mo"))
+    expect(await screen.findByTestId("luot-12")).toBeInTheDocument()
+    expect(screen.queryByTestId("luot-12-cau-hinh-doi")).toBeNull()
+  })
+
+  it("K43-3: chưa huỷ, cờ bật, máy chủ KHÔNG trả run_evaluate ⇒ câu chỉ nêu sự thật, không bảo bấm 'Kiểm hồ sơ'", async () => {
+    mayChuE3([
+      json(sessionGia({ available_actions: ["cancel"], latest_run: runSummaryGia({ config_changed_since_run: true }) })),
+    ])
+    await moChiTiet()
+    const bang = await screen.findByTestId("bang-cau-hinh-doi")
+    expect(bang).toHaveTextContent(CONFIG_CHANGED_FACT)
+    expect(bang.textContent).not.toMatch(/Kiểm hồ sơ|Bấm/)
+    // nhãn ở lượt gần nhất vẫn hiện (cờ thật, chưa huỷ)
+    expect(screen.getByTestId("lan-xet-luot-cau-hinh-doi")).toBeInTheDocument()
   })
 })
 

@@ -22,7 +22,8 @@ function loi(status: number, data: Record<string, unknown>): AxiosError {
 }
 
 const NHAN: Record<number, string> = { 11: "M1 — Ngành Một", 12: "M2 — Ngành Hai" }
-const ctx = (draft?: DraftGroup[]) => ({
+const ctx = (draft?: DraftGroup[], action: "view" | "write" = "write") => ({
+  action,
   year: 2026,
   labelOf: (id: number) => NHAN[id] ?? `Học vụ #${id}`,
   draft,
@@ -158,8 +159,18 @@ describe("describeQuotaTableError — 400 / 422 / quyền", () => {
     )
   })
 
-  it("403 ⇒ chỉ Admin", () => {
-    expect(describeQuotaTableError(loi(403, { detail: "x" }), ctx())).toMatch(/Chỉ Admin/)
+  // Mục 02 (R120) — câu NGUYÊN VĂN kế hoạch, chép tay (đọc từ hằng thì sửa chữ vẫn xanh). Biến thể phá: một câu cho cả hai
+  // ngữ cảnh ⇒ đúng một trong hai ca ĐỎ.
+  it("403 lúc TẢI bảng ⇒ câu 'xem' (Ban thư ký vẫn được xem)", () => {
+    expect(describeQuotaTableError(loi(403, { detail: "x" }), ctx(undefined, "view"))).toBe(
+      "Bạn không có quyền xem bảng chỉ tiêu năm — chỉ Admin và Ban thư ký Hội đồng được xem.",
+    )
+  })
+
+  it("403 lúc GHI (sửa / khoá / mở khoá) ⇒ câu 'ghi'", () => {
+    expect(describeQuotaTableError(loi(403, { detail: "x" }), ctx(undefined, "write"))).toBe(
+      "Chỉ Admin được sửa, khoá hoặc mở khoá bảng chỉ tiêu năm.",
+    )
   })
 
   it("404 mã riêng quota_table_not_found ⇒ năm chưa có bảng", () => {

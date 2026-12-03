@@ -20,6 +20,7 @@ import {
   OLD_RUN_NOTE,
   RATE_LIMITED_MESSAGE,
   RUN_CONFIG_CHANGED_BANNER,
+  RUN_CONFIG_CHANGED_FACT,
   RUN_NOT_DONE_NOTE,
   RUN_NOT_FOUND_MESSAGE,
   RUN_NO_SUMMARY,
@@ -27,7 +28,7 @@ import {
 } from "@/lib/review-sessions/messages"
 import { server } from "@/test/mocks/server"
 import { chanRequestRo } from "@/test/review-sessions-msw"
-import { RS, runGia, sessionGia } from "@/test/mocks/review-sessions-data"
+import { RS, runGia, sessionDaHuyGia, sessionGia } from "@/test/mocks/review-sessions-data"
 import { renderApp } from "@/test/review-sessions-render"
 import { resolveServerTree } from "@/test/server-component"
 
@@ -271,6 +272,25 @@ describe("M5 — đầu trang, băng cảnh báo", () => {
     expect(screen.getByTestId("canh-bao-quota_closed_present")).toHaveTextContent("Có ngành chỉ tiêu 0")
     expect(screen.getByTestId("canh-bao-quota_closed_present")).toHaveClass("text-destructive")
     expect(screen.getByTestId("canh-bao-canh_bao_moi")).toHaveTextContent("Cảnh báo khác (mã: canh_bao_moi)")
+  })
+
+  // Mục 43 — cùng luật `configChangedNotice` với trang lần xét (biến thể phá: gỡ cổng / cổng chỉ theo status ⇒ ĐỎ).
+  it("K43-1: lần xét đã huỷ, lượt mang cờ ⇒ KHÔNG băng 'cấu hình đã đổi', trang lượt không có chữ 'Bấm'", async () => {
+    mayChuGet(`${RS}/3`, [json(sessionDaHuyGia())])
+    mayChuGet(`${RS}/3/runs/11`, [json(runGia({ config_changed_since_run: true }))])
+    await moLuot()
+    await screen.findByTestId("luot-tieu-de")
+    expect(screen.queryByTestId("bang-luot-cau-hinh-doi")).toBeNull()
+    expect(screen.queryByText(/Bấm "Kiểm hồ sơ"/)).toBeNull()
+  })
+
+  it("K43-3: lần xét chưa huỷ mà máy chủ KHÔNG trả run_evaluate ⇒ câu chỉ nêu sự thật", async () => {
+    mayChuGet(`${RS}/3`, [json(sessionGia({ available_actions: ["cancel"] }))])
+    mayChuGet(`${RS}/3/runs/11`, [json(runGia({ config_changed_since_run: true }))])
+    await moLuot()
+    const bang = await screen.findByTestId("bang-luot-cau-hinh-doi")
+    expect(bang).toHaveTextContent(RUN_CONFIG_CHANGED_FACT)
+    expect(bang.textContent).not.toMatch(/Bấm|Kiểm hồ sơ/)
   })
 
   it("lượt chưa xong (running) ⇒ băng 'chưa xong', KHÔNG băng 'lượt cũ'; thẻ 'Kết quả' / 'Chỉ tiêu tham khảo' ⇒ 'Chưa có'", async () => {

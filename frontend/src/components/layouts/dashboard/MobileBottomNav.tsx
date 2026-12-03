@@ -28,6 +28,8 @@ import { useUIStore } from "@/lib/stores/ui.store";
 const MOBILE_PRIORITY_HREFS = [
   "/dashboard/officer",
   "/dashboard",
+  // Kế hoạch menu §5.2: "Bảng điều khiển CTV" — trang chính của Cộng tác viên (chỉ vai này thấy mục `/ctv`).
+  "/ctv",
   "/leads",
   "/admissions",
   "/finance",
@@ -35,13 +37,14 @@ const MOBILE_PRIORITY_HREFS = [
 ];
 
 /**
- * Nhãn NGẮN riêng cho bottom nav — nhãn sidebar đầy đủ ("Performance Dashboard",
+ * Nhãn NGẮN riêng cho bottom nav — nhãn sidebar đầy đủ ("Hiệu suất tuyển sinh",
  * "Hồ sơ tuyển sinh"…) wrap 2-3 dòng trong ô ~70px → cao lệch + lệch tâm. Map về
  * 1 từ/cụm ngắn để mỗi tab gói gọn 1 dòng. Fallback về label gốc nếu thiếu key.
  */
 const MOBILE_LABELS: Record<string, string> = {
   "/dashboard/officer": "Hiệu suất",
   "/dashboard": "Quản trị",
+  "/ctv": "CTV",
   "/leads": "Lead",
   "/admissions": "Hồ sơ TS",
   "/finance": "Tài chính",
