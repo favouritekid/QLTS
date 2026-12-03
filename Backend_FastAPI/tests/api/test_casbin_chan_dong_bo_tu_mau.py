@@ -170,11 +170,23 @@ async def test_c5_tang_ten_csdl_mot_minh_chan_duoc(client, admin_token_headers, 
     assert guard.is_template_resync_allowed(guard._current_app_env(), ten_csdl), (
         "tiền đề: môi trường thử phải được cả hai tầng cho phép — không thì ca này không cô lập được tầng 2"
     )
-    monkeypatch.setattr(guard, "RESYNC_ALLOWED_DATABASES", frozenset({"khong_phai_" + ten_csdl}))
+    # Lượt sửa 04-12 (cùng khuôn lỗ của C7, biến thể (n)): KHÔNG thu hẹp ``RESYNC_ALLOWED_DATABASES`` — tập ấy cũng là thứ một
+    # đường tắt "gắn cứng tên CSDL" đọc, thu hẹp nó sẽ tắt luôn đường tắt và ca xanh oan. Giữ nguyên tập; phép hỏi tên vẫn
+    # chạy THẬT trên phiên của request (ghi lại) nhưng trả tên KHÔNG được phép.
+    da_hoi = []
+    hoi_ten_that = guard._current_database_name
+
+    async def _hoi_ten_ghi_lai(db):
+        da_hoi.append(await hoi_ten_that(db))
+        return "qlts_production"
+
+    monkeypatch.setattr(guard, "_current_database_name", _hoi_ten_ghi_lai)
+    assert "qlts_production" not in guard.RESYNC_ALLOWED_DATABASES, "tiền đề: tên giả lập phải nằm NGOÀI tập cho phép"
     truoc = await _anh_chup_casbin_rule()
     with _khong_vai_nao_lech():
         r = await client.post(f"{URL_SYNC_ALL}?dry_run=false", headers=admin_token_headers)
     _la_tu_choi_dong_bo(r)
+    assert da_hoi == [ten_csdl], f"tầng 2 phải hỏi tên CSDL THẬT đúng một lần trên phiên của request: {da_hoi}"
     assert await _anh_chup_casbin_rule() == truoc
 
 
@@ -233,8 +245,8 @@ async def test_c6_script_khoi_phuc_tu_mau_bi_chan_truoc_khi_dung_enforcer(monkey
 @pytest.mark.asyncio
 async def test_c7_script_khoi_phuc_tang_ten_csdl_mot_minh_chan_duoc(monkeypatch):
     """Codex K3 (nợ nhẹ, 03-12): C6 chỉ giả lập tầng 1. Ca này như C5 cho script — ``APP_ENV`` giữ giá trị THẬT (tầng 1
-    cho phép), tên CSDL hỏi THẬT trên engine của CHÍNH script, danh sách CSDL cho phép bỏ đúng tên ấy (``qlts_test``) ⇒
-    tầng 2 một mình phải chặn, trước khi dựng adapter / enforcer."""
+    cho phép), tên CSDL hỏi THẬT trên engine của CHÍNH script nhưng trả về tên KHÔNG được phép (``qlts_production``), tập
+    CSDL cho phép GIỮ NGUYÊN ⇒ tầng 2 một mình phải chặn, trước khi dựng adapter / enforcer."""
     async with AsyncSessionLocal() as db:
         ten_csdl = (await db.execute(text("SELECT current_database()"))).scalar_one()
     assert guard.is_template_resync_allowed(guard._current_app_env(), ten_csdl), (
@@ -255,13 +267,17 @@ async def test_c7_script_khoi_phuc_tang_ten_csdl_mot_minh_chan_duoc(monkeypatch)
     hoi_ten_that = guard._current_database_name
 
     async def _hoi_ten_ghi_lai(db):
+        # Hỏi THẬT (ghi engine + tên thật để khẳng định hỏi đúng engine), rồi trả tên CSDL KHÔNG được phép.
+        # Lượt sửa 04-12 (biến thể (n) lọt): bản cũ cô lập tầng 2 bằng cách BỎ tên khỏi ``RESYNC_ALLOWED_DATABASES`` —
+        # chính tập mà một đường tắt "gắn cứng tên CSDL" cũng đọc ⇒ đường tắt tự tắt dưới ca, ca xanh oan. Giữ nguyên tập
+        # cho phép, đổi TÊN trả về ⇒ chỉ phép hỏi tên thật mới chặn được.
         ten = await hoi_ten_that(db)
         da_hoi.append((db.bind, ten))
-        return ten
+        return "qlts_production"
 
     monkeypatch.setattr(mod, "create_async_engine", _tao_engine_ghi_lai)
     monkeypatch.setattr(guard, "_current_database_name", _hoi_ten_ghi_lai)
-    monkeypatch.setattr(guard, "RESYNC_ALLOWED_DATABASES", guard.RESYNC_ALLOWED_DATABASES - {ten_csdl})
+    assert "qlts_production" not in guard.RESYNC_ALLOWED_DATABASES, "tiền đề: tên giả lập phải nằm NGOÀI tập cho phép"
 
     with pytest.raises(ConflictError) as loi:
         await mod.restore_casbin_rules()
