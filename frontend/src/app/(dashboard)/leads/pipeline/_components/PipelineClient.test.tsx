@@ -103,7 +103,7 @@ chanRequestRo();
 
 beforeEach(() => {
   server.use(
-    http.get(`${API}/api/organization-units`, () => HttpResponse.json([])),
+    http.get(`${API}/api/organization-unit`, () => HttpResponse.json([])),
     http.get(`${API}/api/admin/users`, () => HttpResponse.json({ total_count: 0, users: [] })),
   );
 });
