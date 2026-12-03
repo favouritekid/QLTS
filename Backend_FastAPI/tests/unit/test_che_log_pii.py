@@ -1325,6 +1325,11 @@ _S6_MIEN = {
     ("app/socket_manager.py", "_heartbeat_thread_run", "goi:_is_redis_loss"): (1, "R51: vị từ bool phân loại lỗi Redis, không lối ra chữ"),
     ("app/socket_manager.py", "consume_force_disconnect", "goi:_is_redis_loss"): (1, "R51: vị từ bool phân loại lỗi Redis, không lối ra chữ"),
     ("app/socket_manager.py", "_handshake", "goi:_is_redis_loss"): (1, "R51: vị từ bool phân loại lỗi Redis, không lối ra chữ"),
+    # Menu đồng bộ quyền L1 (R128 / R131, 03-12): hai vị từ phân loại lỗi CỔNG — chỉ ``isinstance`` + ``status_code``, trả
+    # bool, không đọc ``str(exc)`` / ``args``, không đưa chữ ra log / phản hồi (lỗi lạ được ``raise`` lại nguyên vẹn).
+    ("app/core/deps.py", "navigation_permissions", "goi:_navigation_denial"): (1, "L1: vị từ bool phân loại lỗi cổng, không lối ra chữ"),
+    ("app/core/deps.py", "navigation_permissions", "goi:_navigation_other_domain_error"): (
+        1, "L1: vị từ bool phân loại lỗi cổng, không lối ra chữ"),
 }
 
 
