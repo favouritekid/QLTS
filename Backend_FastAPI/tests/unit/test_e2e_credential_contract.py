@@ -43,6 +43,7 @@ import inspect
 import os
 import pathlib
 import re
+import textwrap
 import time
 
 import openpyxl  # KHÔNG importorskip: thiếu nó là hợp đồng hỏng, phải ĐỎ.
@@ -580,6 +581,13 @@ class TestHopDongCredentialE2E:
 # `nightly-backend-pytest.yml` (`$(wc -l < …)`) nên nới bảng thô sẽ ĐỎ NHẦM ngay. Cờ NGẮN chỉ xét ở đối số của một lời
 # gọi pytest — kể cả dạng gộp (`-ql`, `-lq`, `-vl`), dòng nối `\` và khối `run: >-` (YAML gấp thành MỘT dòng).
 # Cờ DÀI (`--fulltrace` / `--full-trace` / `--showlocals`) và `-vv` đứng riêng vẫn dò trên cả văn bản như cũ.
+#
+# Lượt sửa Codex 03-12 (K1):
+#   * SỬA — script Python: cờ NGẮN chỉ xét ở danh sách đối số của lời gọi pytest CHÍNH
+#     (`[…, "-m", "pytest", …]`, `["pytest", …]`, `pytest.main([...])`, `session.run("pytest", …)`,
+#     chuỗi lệnh `"python -m pytest …"`), mỗi điểm gọi một danh sách — không gom mọi literal
+#     (`subprocess.run(["wc", "-l", …])` cạnh lời gọi pytest sạch phải XANH). Dãy đối số không phân
+#     tích tĩnh được (`*sys.argv[1:]`) ⇒ ĐỎ.
 
 CO_CAM_DAI = re.compile(r"(?<![\w-])--(?:fulltrace|full-trace|showlocals)(?![\w-])")
 CO_CAM_VV = re.compile(r"(?<![\w-])-v{2,}(?![\w-])")
@@ -686,11 +694,18 @@ def _co_cam_trong_workflow(noi_dung: str) -> list[str]:
 
 
 def _co_cam_trong_script(noi_dung: str) -> list[str]:
-    """Script Python gọi pytest bằng danh sách đối số: cờ dài / `-vv` trên cả văn bản, cờ ngắn ở các literal `"-x"`."""
+    """Script Python: cờ dài / `-vv` trên cả văn bản (như cũ); cờ NGẮN chỉ ở danh sách đối số của
+    lời gọi pytest CHÍNH, mỗi điểm gọi một danh sách (`_doi_so_pytest_trong_python`) — KHÔNG gom mọi
+    literal của tệp. Không parse được / dãy đối số không phân tích tĩnh được ⇒ ĐỎ (fail-closed)."""
     thay = [m.group(0) for m in CO_CAM_DAI.finditer(noi_dung)]
     thay += [m.group(0) for m in CO_CAM_VV.finditer(noi_dung)]
-    thay += _co_cam_trong_doi_so(re.findall(r"""["'](-[A-Za-z]+)["']""", noi_dung))
-    return thay
+    try:
+        cac_ds, khong_ro = _doi_so_pytest_trong_python(noi_dung)
+    except SyntaxError as e:
+        return thay + ["script Python không parse được (%s) — không canh được thì KHÔNG được coi là sạch" % e.msg]
+    for ds in cac_ds:
+        thay += _co_cam_trong_doi_so(ds)
+    return thay + ["dãy đối số pytest không phân tích tĩnh được: %s" % x for x in khong_ro]
 
 
 def _co_cam_trong_addopts(noi_dung_ini: str) -> list[str]:
@@ -700,6 +715,131 @@ def _co_cam_trong_addopts(noi_dung_ini: str) -> list[str]:
     cp = configparser.ConfigParser(interpolation=None)
     cp.read_string(noi_dung_ini)
     return thay + _co_cam_trong_doi_so(cp.get("pytest", "addopts", fallback="").split())
+
+
+#: Hàm chạy lệnh nhận đối số RỜI (`session.run("pytest", "-q")` của nox, `subprocess.call([...])` …).
+_HAM_CHAY_LENH = {"run", "call", "check_call", "check_output", "Popen"}
+
+
+def _chuoi_hang(n):
+    return n.value if isinstance(n, ast.Constant) and isinstance(n.value, str) else None
+
+
+def _parse_python(noi_dung: str) -> ast.AST:
+    """Parse mã Python (cả thân heredoc trong workflow: `${{ … }}` thay bằng một tên, thụt lề đồng đều được gỡ)."""
+    return ast.parse(textwrap.dedent(re.sub(r"\$\{\{.*?\}\}", "__GH__", noi_dung)))
+
+
+def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[str]]:
+    """`(các danh sách đối số pytest, các dãy không phân tích được)` — MỖI ĐIỂM GỌI một danh sách,
+    chỉ phần đứng SAU `pytest`.
+
+    Lời gọi pytest: dãy (list / tuple, hoặc đối số rời của `run` / `call` / `Popen` …) có hằng
+    `"pytest"` ở đầu hoặc ngay sau `"-m"`; `pytest.main([...])` / `main([...])` nhập từ pytest; chuỗi
+    lệnh `"python -m pytest …"`. Phần tử: hằng chuỗi; tên gán ĐÚNG MỘT lần bằng hằng; `*x` với `x` là
+    `*args` của hàm bao (lấy từ MỌI điểm gọi hàm ấy trong tệp, mỗi điểm một danh sách) hoặc gán đúng
+    một lần bằng list / tuple. `*x` khác ⇒ không phân tích được (fail-closed). Giá trị tính toán khác
+    (đường dẫn, f-string, lời gọi) không phải cờ hằng ⇒ bỏ qua."""
+    cay = _parse_python(noi_dung)
+    cha = {c: n for n in ast.walk(cay) for c in ast.iter_child_nodes(n)}
+    goi_theo_ten: dict[str, list[ast.Call]] = {}
+    gan: dict[str, list] = {}
+    main_tu_pytest: set[str] = set()
+    for n in ast.walk(cay):
+        if isinstance(n, ast.Call):
+            ten = n.func.id if isinstance(n.func, ast.Name) else n.func.attr if isinstance(n.func, ast.Attribute) else None
+            if ten:
+                goi_theo_ten.setdefault(ten, []).append(n)
+        elif isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
+            p = cha.get(n)
+            don = isinstance(p, ast.Assign) and len(p.targets) == 1 and p.targets[0] is n
+            gan.setdefault(n.id, []).append(p.value if don else None)
+        elif isinstance(n, ast.arg):
+            gan.setdefault(n.arg, []).append(None)
+        elif isinstance(n, ast.ImportFrom) and n.module == "pytest":
+            main_tu_pytest |= {a.asname or a.name for a in n.names if a.name == "main"}
+    khong_ro: list[str] = []
+
+    def ham_bao(n):
+        while n in cha:
+            n = cha[n]
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                return n
+        return None
+
+    def mo_rong(cac, noi, sau):
+        bien_the: list[list[str]] = [[]]
+        for e in cac:
+            if isinstance(e, ast.Starred):
+                ds = giai_day(e.value, noi, sau)
+                if ds is None:
+                    khong_ro.append(ast.unparse(e))
+                else:
+                    bien_the = [b + c for b in bien_the for c in ds][:64]
+                continue
+            s = _chuoi_hang(e)
+            if s is None and isinstance(e, ast.Name) and len(gan.get(e.id, [])) == 1:
+                s = _chuoi_hang(gan[e.id][0])
+            if s is not None:
+                bien_the = [b + [s] for b in bien_the]
+        return bien_the
+
+    def giai_day(v, noi, sau):
+        if sau > 6:
+            return None
+        if isinstance(v, (ast.List, ast.Tuple)):
+            return mo_rong(v.elts, noi, sau + 1)
+        if not isinstance(v, ast.Name):
+            return None
+        f = ham_bao(noi)
+        la_ham = isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef))
+        if la_ham and f.args.vararg is not None and f.args.vararg.arg == v.id:
+            vt = len(f.args.posonlyargs) + len(f.args.args)
+            diem = goi_theo_ten.get(f.name, [])
+            if not diem:
+                return None
+            ra: list[list[str]] = []
+            for c in diem:
+                bo = 1 if isinstance(c.func, ast.Attribute) and f.args.args and f.args.args[0].arg in ("self", "cls") else 0
+                ra += mo_rong(c.args[vt - bo:], c, sau + 1)
+            return ra
+        gt = gan.get(v.id, [])
+        if len(gt) == 1 and isinstance(gt[0], (ast.List, ast.Tuple)):
+            return mo_rong(gt[0].elts, gt[0], sau + 1)
+        return None
+
+    ket: list[list[str]] = []
+    for n in ast.walk(cay):
+        day = None
+        if isinstance(n, ast.Call):
+            f = n.func
+            la_pytest_main = (
+                isinstance(f, ast.Attribute)
+                and f.attr == "main"
+                and isinstance(f.value, ast.Name)
+                and f.value.id == "pytest"
+            )
+            if la_pytest_main or (isinstance(f, ast.Name) and f.id in main_tu_pytest):
+                a0 = n.args[0] if n.args else next((k.value for k in n.keywords if k.arg == "args"), None)
+                ds = giai_day(a0, n, 0) if a0 is not None else None
+                if ds is None:
+                    khong_ro.append(ast.unparse(n))
+                else:
+                    ket += ds
+                continue
+            ten = f.attr if isinstance(f, ast.Attribute) else f.id if isinstance(f, ast.Name) else None
+            if ten in _HAM_CHAY_LENH:
+                day = n.args
+        elif isinstance(n, (ast.List, ast.Tuple)):
+            day = n.elts
+        elif _chuoi_hang(n) is not None and "pytest" in n.value:
+            for lenh in _lenh_logic(n.value):
+                ket += _doi_so_sau_pytest(lenh)
+        for i, e in enumerate(day or []):
+            if _chuoi_hang(e) == "pytest" and (i == 0 or _chuoi_hang(day[i - 1]) == "-m"):
+                ket += mo_rong(day[i + 1:], n, 0)
+                break
+    return ket, khong_ro
 
 
 def _nguon_pytest_cua_ci() -> dict[str, tuple[pathlib.Path, str]]:
@@ -2804,3 +2944,58 @@ class TestNguonPytestCiTuQuet:
     )
     def test_script_goi_pytest_bi_canh(self, noi_dung, ky_vong):
         assert ky_vong in _co_cam_trong_script(noi_dung)
+
+
+# ---------------------------------------------------------------------------
+# Lượt sửa Codex 03-12 (K1 SỬA): script Python — chỉ đối số của lời gọi pytest CHÍNH
+# ---------------------------------------------------------------------------
+class TestScriptPythonChiXetLoiGoiPytest:
+    @pytest.mark.parametrize(
+        ("noi_dung", "ky_vong"),
+        [
+            ('import pytest\n\npytest.main(["-l"])\n', "-l"),
+            ('import pytest\n\npytest.main(["tests", "-ql"])\n', "-l"),
+            ('from pytest import main\n\nmain(args=["tests", "-v", "-v"])\n', "-vv"),
+            ("session.run('pytest', '-l')\n", "-l"),
+            ('import os\n\nos.system("python -m pytest tests -l")\n', "-l"),
+            ('CO = ["-q", "-l"]\nsubprocess.run(["pytest", *CO])\n', "-l"),
+            (
+                "def _chay(goc, *ds):\n    return subprocess.run([sys.executable, '-m', 'pytest', *ds])\n\n\n"
+                "_chay(g, 'tests', '-q')\n_chay(g, 'tests', '-l')\n",
+                "-l",
+            ),
+        ],
+        ids=[
+            "pytest-main-l", "pytest-main-gop-ql", "main-nhap-tu-pytest-v-v", "nox-session-run", "chuoi-lenh",
+            "bien-danh-sach", "varargs-diem-goi",
+        ],
+    )
+    def test_co_cam_trong_loi_goi_pytest_bi_bat(self, noi_dung, ky_vong):
+        assert ky_vong in _co_cam_trong_script(noi_dung)
+
+    @pytest.mark.parametrize(
+        "noi_dung",
+        [
+            # kịch bản Codex: literal `-l` của lệnh KHÁC đứng cạnh một lời gọi pytest sạch
+            'import subprocess, sys\nsubprocess.run(["wc", "-l", "/tmp/x"])\n'
+            'subprocess.run([sys.executable, "-m", "pytest", "tests", "-q"])\n',
+            'import pytest\nLENH = ("grep", "-l", "x", "y")\npytest.main(["-q"])\n',
+            # mỗi điểm gọi một danh sách: hai lần `-v` ở HAI lời gọi khác nhau không cộng thành `-vv`
+            "def _chay(*ds):\n    subprocess.run(['pytest', *ds])\n\n\n_chay('-v')\n_chay('-v', '-q')\n",
+        ],
+        ids=["wc-l-canh-pytest-sach", "grep-l-trong-tuple", "v-o-hai-diem-goi"],
+    )
+    def test_literal_ngoai_loi_goi_pytest_khong_do_nham(self, noi_dung):
+        assert _co_cam_trong_script(noi_dung) == []
+
+    def test_day_doi_so_khong_phan_tich_duoc_la_do(self):
+        """Fail-closed: `*sys.argv[1:]` đi thẳng vào pytest — không biết cờ nào ⇒ ĐỎ, không coi là sạch."""
+        thay = _co_cam_trong_script('import subprocess, sys\nsubprocess.run(["pytest", *sys.argv[1:]])\n')
+        assert any("không phân tích tĩnh được" in x for x in thay), thay
+
+    def test_kiem_phien_that_doi_so_theo_tung_diem_goi(self):
+        """Trên tệp thật: `_chay(goc, tran, *doi_so)` — đối số lấy từ HAI điểm gọi, không rỗng, không có dãy mù."""
+        p = _phai_ton_tai(GOC / "tests-e2e" / "session-survival" / "kiem-phien.py", "kiem-phien.py")
+        cac_ds, khong_ro = _doi_so_pytest_trong_python(p.read_text(encoding="utf-8"))
+        assert khong_ro == []
+        assert any("--collect-only" in d for d in cac_ds) and any("--tb=long" in d for d in cac_ds), cac_ds
