@@ -9,7 +9,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { renderHook, waitFor } from "@testing-library/react"
 
-import { choNhip, ganTrangGanDay, mocCoMenu, taoWrapper } from "@/test/navigation-test-helpers"
+import { choNhip, choTruyVanXong, ganTrangGanDay, mocCoMenu, taoWrapper, taoWrapperVaQc } from "@/test/navigation-test-helpers"
 import { server } from "@/test/mocks/server"
 
 import { useRecentPages } from "./useRecentPages"
@@ -33,14 +33,15 @@ afterEach(() => {
 
 describe("R121.1 — trang gần đây lọc qua cùng hàm với menu", () => {
   it("mất cờ duyệt chéo ⇒ /cross-review và trang con /cross-review/5 KHÔNG hiện lại", async () => {
-    const dem = mocCoMenu({ cross: false })
+    mocCoMenu({ cross: false })
     ganTrangGanDay(["/cross-review", "/cross-review/5", "/leads/7"])
     authState.user = vai("officer")
-    const { result } = renderHook(() => useRecentPages(), { wrapper: taoWrapper() })
-    // mốc: trang công khai của cán bộ đã hiện ⇒ đã nạp + đã có vai
+    const { wrapper, qc } = taoWrapperVaQc()
+    const { result } = renderHook(() => useRecentPages(), { wrapper })
+    // mốc dương: trang công khai của cán bộ đã hiện ⇒ đã nạp + đã có vai
     await waitFor(() => expect(duong(result)).toContain("/leads/7"))
-    await waitFor(() => expect(dem.cross).toBeGreaterThanOrEqual(1))
-    await choNhip()
+    // mốc hoàn tất (Codex K7): mọi truy vấn (gồm cờ máy chủ) đã xử lý xong — KHÔNG đếm request cờ
+    await choTruyVanXong(qc, waitFor)
     expect(duong(result)).toEqual(["/leads/7"])
   })
 
@@ -53,13 +54,14 @@ describe("R121.1 — trang gần đây lọc qua cùng hàm với menu", () => {
   })
 
   it("trang con của mục bị chặn theo vai (/admin/users/12) ⇒ cán bộ không thấy", async () => {
-    const dem = mocCoMenu()
+    mocCoMenu()
     ganTrangGanDay(["/admin/users/12", "/admin/users", "/leads/7"])
     authState.user = vai("officer")
-    const { result } = renderHook(() => useRecentPages(), { wrapper: taoWrapper() })
+    const { wrapper, qc } = taoWrapperVaQc()
+    const { result } = renderHook(() => useRecentPages(), { wrapper })
     await waitFor(() => expect(duong(result)).toContain("/leads/7"))
-    await waitFor(() => expect(dem.cross).toBeGreaterThanOrEqual(1))
-    await choNhip()
+    // Ca kiểm VAI: không phụ thuộc API cờ (Codex K7) — chỉ chờ mọi truy vấn xử lý xong rồi kiểm.
+    await choTruyVanXong(qc, waitFor)
     expect(duong(result)).toEqual(["/leads/7"])
   })
 

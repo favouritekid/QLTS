@@ -8,7 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, renderHook, waitFor } from "@testing-library/react"
 
-import { choNhip, ganTrangGanDay, mocCoMenu, taoWrapper } from "@/test/navigation-test-helpers"
+import { choTruyVanXong, ganTrangGanDay, mocCoMenu, taoWrapperVaQc } from "@/test/navigation-test-helpers"
 import { server } from "@/test/mocks/server"
 
 import { useCommandPalette } from "./useCommandPalette"
@@ -22,13 +22,17 @@ type KetQua = { current: ReturnType<typeof useCommandPalette> }
 const hrefs = (r: KetQua) => r.current.filteredItems.map((i) => i.href)
 const ganDay = (r: KetQua) => r.current.filteredItems.filter((i) => i.category === "recent").map((i) => i.href)
 
-/** Dựng hook cho vai, chờ menu theo vai đã có (mốc: "Hồ sơ tuyển sinh" — mục mọi vai thấy) và cờ máy chủ đã về. */
+/**
+ * Dựng hook cho vai, chờ menu theo vai đã có (mốc dương: palette có ít nhất một mục) rồi chờ MỌI truy vấn (gồm cờ máy chủ) xử lý
+ * xong. Codex K7 (gói menu): KHÔNG đếm request cờ làm mốc — biến thể không gọi API cờ phải đỏ ở phép kiểm bất biến, không ở dòng chờ.
+ */
 async function moPalette(role: string, co: Parameters<typeof mocCoMenu>[0] = {}) {
-  const dem = mocCoMenu(co)
+  mocCoMenu(co)
   authState.user = vai(role)
-  const hook = renderHook(() => useCommandPalette(), { wrapper: taoWrapper() })
-  await waitFor(() => expect(dem.cross).toBeGreaterThanOrEqual(1))
-  await choNhip()
+  const { wrapper, qc } = taoWrapperVaQc()
+  const hook = renderHook(() => useCommandPalette(), { wrapper })
+  await waitFor(() => expect(hook.result.current.filteredItems.length).toBeGreaterThan(0))
+  await choTruyVanXong(qc, waitFor)
   return hook
 }
 
