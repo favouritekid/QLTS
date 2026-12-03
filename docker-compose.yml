@@ -264,7 +264,17 @@ services:
     deploy:
       resources:
         limits:
-          memory: 512M
+          # 768M (R135, 03-12-2026; trước đó 512M). Số đo production chỉ-đọc, `--concurrency=2`:
+          # tiến trình chính ~152 MiB (155.408 KiB) + hai tiến trình con, mới sinh ~125 MiB rồi
+          # phình lên 160–235 MiB (cao nhất đo được 240.948 KiB); cgroup chạm đỉnh 488,6 / 512 MiB
+          # (95,4 %) — biên ~23 MiB. Chưa bị giết lần nào trong 60 ngày, nhưng hai con cùng nặng
+          # một lúc là vượt trần ⇒ mất giữa chừng việc email đặt lại mật khẩu / cảnh báo đăng nhập.
+          # ĐI CẶP với `worker_max_memory_per_child` ở `Backend_FastAPI/app/celery_app.py`: một
+          # chính + hai con ở NGƯỠNG ấy phải còn dưới trần này (không chỉ nâng trần mà để con phình
+          # vô hạn). `tests/unit/test_celery_worker_bo_nho.py` khoá cả hai, cộng tổng trần mọi
+          # service ≤ 6144 MiB (máy 7.941 MiB). Đổi số này ⇒ `up -d` để TẠO LẠI container, KHÔNG
+          # `restart` (restart không áp lại giới hạn).
+          memory: 768M
     healthcheck:
       disable: true
     logging: *default-logging
