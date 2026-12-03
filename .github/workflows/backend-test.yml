@@ -765,7 +765,12 @@ jobs:
               tests/unit/test_admission_idor_filters.py
               tests/security/test_az_phan_quyen.py
               tests/api/test_applicable_circular_endpoint.py
+              tests/api/test_menu_dong_bo_quyen_api.py
 
+          # 03-12-2026 — menu đồng bộ quyền L1 (R128 / R131): `tests/api/test_menu_dong_bo_quyen_api.py` (tệp MỚI — request
+          # THẬT: `GET /api/me/navigation` khớp hành vi thật API chính của 6 vai, đổi quyền lúc chạy, fail-closed 503, chỉ của
+          # chính mình) vào Tier 2c, ghim WHOLE-FILE. THÊM selector ⇒ `SHA_HOP_SELECTOR_TIER2` đổi (67 → 68). Ca thuần cùng gói
+          # (`tests/unit/test_menu_dong_bo_quyen_catalog.py` — bản kê, phân loại cổng, đo thời gian) ở Tier 5.
           # Lát 2d (MỚI, 29-11-2026, nợ 60): tách khỏi 2a — xem khối "NỢ 60" ở phía trên lát 2a. Cùng hợp đồng
           # `tier2-rbac-security-v1`, nhãn `d` (KHÔNG dùng `b`: `Tier 2b` là lát xuất tệp, không thuộc hợp đồng này).
           # Giữ NGUYÊN thứ tự tương đối của các tệp như khi còn ở 2a. Tên `Tier 2a` KHÔNG đổi (tên job đi vào tên check).
@@ -1473,6 +1478,7 @@ jobs:
               tests/unit/test_zalo_bot_link_service.py
               tests/unit/test_reset_gen_lui_d1_tool.py
               tests/security/test_admin_cache_security_keys.py
+              tests/unit/test_menu_dong_bo_quyen_catalog.py
           # Gói D — R110 / Q-D18 (02-12-2026): `tests/security/test_admin_cache_security_keys.py` (tệp MỚI) vào Tier 5, ghim
           # WHOLE-FILE — công cụ quản trị bộ nhớ tạm không đọc / liệt kê / xoá khoá bảo mật (request THẬT bằng Admin, đo
           # Redis bằng client riêng). Đặt ở Tier 5 chứ không Tier 2 để khỏi đổi `SHA_HOP_SELECTOR_TIER2` (cùng lý do D1).
