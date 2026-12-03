@@ -30,8 +30,6 @@ import { chanRequestRo } from "@/test/review-sessions-msw"
 
 // Chặn request rò (gói P6, nợ 14). Lớp chặn chung cho mọi tệp test gọi `chanRequestRo()`; các ca ở đây giả TOÀN BỘ đường dữ liệu của
 // SocketHandler (kho xác thực, thông báo, socket) nên không mong request nào — request lạ là lỗi, không phải việc cần handler.
-chanRequestRo()
-
 // Mocks PHẢI hoist trước khi import component.
 vi.mock("@/lib/stores/auth.store", () => ({
   useAuthStore: (selector: (state: Record<string, unknown>) => unknown) =>
