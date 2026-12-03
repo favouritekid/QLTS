@@ -47,17 +47,15 @@ def _mock_redis_cache(mocker):
         new_callable=AsyncMock,
         return_value=False,
     )
+    # Gói D D2 (R109): hạn mức theo người là MỘT script (``_notification_rate_limited``) — vá chính hàm ấy (trước: vá
+    # ``safe_redis_incr`` / ``safe_redis_expire``, nay không còn trong dispatcher).
     mocker.patch(
-        "app.services.notification_dispatcher.safe_redis_incr",
+        "app.services.notification_dispatcher._notification_rate_limited",
         new_callable=AsyncMock,
-        return_value=1,
+        return_value=False,
     )
     mocker.patch(
         "app.services.notification_dispatcher.safe_redis_set",
-        new_callable=AsyncMock,
-    )
-    mocker.patch(
-        "app.services.notification_dispatcher.safe_redis_expire",
         new_callable=AsyncMock,
     )
 

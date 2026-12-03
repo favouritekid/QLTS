@@ -12,6 +12,8 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from httpx import AsyncClient
 
+from app.database import DemCuaSo
+
 
 @pytest.mark.asyncio
 class TestAuthRequired:
@@ -33,22 +35,17 @@ class TestLinkCodeEndpoint:
     async def test_returns_code_with_ttl_600(
         self, client: AsyncClient, officer_token_headers: dict
     ):
-        async def fake_incr(key, amount=1):
-            return 1
-
-        async def fake_expire(key, seconds):
-            return True
+        # Gói D D2 (R109): hạn mức tạo mã là MỘT script (``redis_fixed_window_incr_or_raise``) — vá chính helper ấy.
+        async def fake_window(key, window_seconds, key_label):
+            return DemCuaSo(count=1, ttl=window_seconds)
 
         cb = AsyncMock()
         with patch(
             "app.services.zalo_bot_link_service.generate_link_code",
             new=AsyncMock(return_value=("ABC123", cb)),
         ), patch(
-            "app.routers.zalo_bot_link.safe_redis_incr",
-            new=AsyncMock(side_effect=fake_incr),
-        ), patch(
-            "app.routers.zalo_bot_link.safe_redis_expire",
-            new=AsyncMock(side_effect=fake_expire),
+            "app.routers.zalo_bot_link.redis_fixed_window_incr_or_raise",
+            new=AsyncMock(side_effect=fake_window),
         ):
             resp = await client.post(
                 "/api/zalo-bot/link-code", headers=officer_token_headers
@@ -66,12 +63,10 @@ class TestLinkCodeEndpoint:
     ):
         counters = {}
 
-        async def fake_incr(key, amount=1):
-            counters[key] = counters.get(key, 0) + amount
-            return counters[key]
-
-        async def fake_expire(key, seconds):
-            return True
+        # Gói D D2 (R109): hạn mức tạo mã là MỘT script (``redis_fixed_window_incr_or_raise``) — vá chính helper ấy.
+        async def fake_window(key, window_seconds, key_label):
+            counters[key] = counters.get(key, 0) + 1
+            return DemCuaSo(count=counters[key], ttl=window_seconds)
 
         cb = AsyncMock()
         gen_mock = AsyncMock(return_value=("CODE12", cb))
@@ -79,11 +74,8 @@ class TestLinkCodeEndpoint:
         with patch(
             "app.services.zalo_bot_link_service.generate_link_code", new=gen_mock
         ), patch(
-            "app.routers.zalo_bot_link.safe_redis_incr",
-            new=AsyncMock(side_effect=fake_incr),
-        ), patch(
-            "app.routers.zalo_bot_link.safe_redis_expire",
-            new=AsyncMock(side_effect=fake_expire),
+            "app.routers.zalo_bot_link.redis_fixed_window_incr_or_raise",
+            new=AsyncMock(side_effect=fake_window),
         ):
             for i in range(5):
                 resp = await client.post(
