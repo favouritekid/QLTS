@@ -63,7 +63,6 @@ const coMuc = (nav: NavGroup[]) => nav.some((g) => g.items.some((i) => i.href ==
  * (`app/routers/document_bulk_verify.py:61-67`, `app/schemas/document_bulk.py:257-260`). Cả hai: mọi người đã đăng nhập, chỉ trả cờ của chính người gọi. */
 function macDinhEligibilityGd1b() {
   server.use(
-    http.get(`${API}/api/admissions/cross-review/eligibility`, () => HttpResponse.json({ eligible: false, grants: [] })),
     http.get(`${API}/api/admissions/documents/bulk-verify/eligibility`, () => HttpResponse.json({ eligible: false })),
   )
 }
