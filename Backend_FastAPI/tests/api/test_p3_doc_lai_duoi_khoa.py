@@ -39,7 +39,7 @@ from httpx import ASGITransport, AsyncClient
 from passlib.context import CryptContext
 from sqlalchemy import func, select, text
 
-from app import celery_utils, models, security
+from app import celery_utils, models, security, socket_manager
 from app.config import settings
 from app.core import deps
 from app.database import AsyncSessionLocal
@@ -103,14 +103,40 @@ def khoa_mfa(monkeypatch):
 
 
 @pytest_asyncio.fixture
-async def quan_tri_headers(client, clear_redis_keys, admin_user_in_db) -> dict:
-    """Header Quản trị lấy bằng một lượt đăng nhập SAU khi Redis đã bị xoá.
+async def worker_socket_song(client, clear_redis_keys, test_redis_client) -> str:
+    """Đăng ký LẠI worker socket THẬT của lifespan sau ``flushdb`` — trả lại đúng trạng thái lúc khởi động, không vá gì.
+
+    Lifespan (fixture ``client``) đăng ký worker trong tiến trình: ``socket:worker_hb:{id}`` + thành viên
+    ``socket:workers`` (``register_socket_worker``), bộ nghe ``socket:force_disconnect`` đã SUBSCRIBE và tự ACK.
+    ``clear_redis_keys`` ``flushdb`` xoá cả hai khoá ⇒ ``_required_workers()`` rỗng ⇒ ``force_disconnect_user_strict``
+    ném "No live socket workers" ⇒ ``revoke_all_access_before_commit`` 503 (đúng thiết kế fail-closed) ⇒ Quản trị đặt
+    mật khẩu / khoá tài khoản không bao giờ tới được bất biến của ca (CI 03-12 lần 2, 11 nhánh biến thể: A3 / A4 / A9 /
+    A10 / A11). Luồng tim (mỗi ``_WORKER_HB_REFRESH`` giây) tự ghi lại — nhưng ca chạy nhanh hơn thế.
+
+    Ghi lại ĐÚNG hai khoá theo thứ tự của ``register_socket_worker`` (nhịp tim TRƯỚC, tập SAU — khuôn
+    ``tests/security/test_session_revocation.py::_worker_thu_hai``), với CHÍNH id worker của lifespan ⇒ lệnh cắt socket
+    chặt, bộ nghe và ACK chạy THẬT; không thay ``force_disconnect_user_strict`` bằng bản ghi nhận. ``client`` và
+    ``clear_redis_keys`` là THAM SỐ ⇒ cả hai dựng xong trước thân hàm, bất kể thứ tự liệt kê ở ca."""
+    wid = socket_manager._worker_id
+    assert wid and socket_manager.socket_enforcement_ready(), (
+        "tiền đề: lifespan chưa đăng ký / chưa mở cổng worker socket — lệnh cắt socket chặt không ai ACK"
+    )
+    await test_redis_client.set(socket_manager._WORKER_HB_PREFIX + wid, "1", ex=socket_manager._WORKER_HB_TTL)
+    await test_redis_client.sadd(socket_manager._WORKERS_SET, wid)
+    return wid
+
+
+@pytest_asyncio.fixture
+async def quan_tri_headers(client, worker_socket_song, admin_user_in_db) -> dict:
+    """Header Quản trị lấy bằng một lượt đăng nhập SAU khi Redis đã bị xoá và worker socket đã đăng ký lại
+    (``worker_socket_song`` — phụ thuộc ``clear_redis_keys``).
 
     Phiên Quản trị sống một phần trong Redis (``session:{jti}`` — ``deps`` STEP 4 từ chối khi khoá ấy vắng). Fixture
     ``admin_token_headers`` đứng TRƯỚC ``clear_redis_keys`` trong chữ ký thì đăng nhập trước, rồi ``flushdb`` xoá phiên
     ⇒ mọi request Quản trị 401 INVALID_TOKEN (CI 03-12, run 47067960811: A3 / A4 / A9 / A10 / A11). Ở đây
-    ``clear_redis_keys`` là THAM SỐ của fixture ⇒ pytest bảo đảm nó dựng xong trước thân hàm — không dựa vào thứ tự
-    liệt kê. Đăng nhập dùng CHÍNH helper của ``admin_token_headers`` (``tests.fixtures.users.get_auth_headers``)."""
+    ``clear_redis_keys`` (qua ``worker_socket_song``) là phụ thuộc của fixture ⇒ pytest bảo đảm nó dựng xong trước thân
+    hàm — không dựa vào thứ tự liệt kê. Năm ca dùng fixture này là ĐÚNG năm ca có thao tác Quản trị đi qua
+    ``revoke_all_access_before_commit`` (cắt socket CHẶT, cần worker sống). Đăng nhập dùng CHÍNH helper của ``admin_token_headers`` (``tests.fixtures.users.get_auth_headers``)."""
     return await get_auth_headers(client, admin_user_in_db, LOGIN_URL)
 
 
