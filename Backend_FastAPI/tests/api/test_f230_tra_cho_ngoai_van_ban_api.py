@@ -890,26 +890,42 @@ def _goc_chuoi(x):
 def _bien_cau_lenh_ho_so(ham):
     """Tên biến trong ``ham`` mà MỌI phép gán đều là câu lệnh hồ sơ — ``select(AdmissionProfile…)…`` hoặc nối tiếp CHÍNH biến ấy
     (``stmt = stmt.where(...)`` / ``stmt = stmt.with_for_update()``) — và ít nhất một phép gán là ``select`` hồ sơ. Một phép gán
-    nào khác (``select(Lead)``, tăng ``+=``, ``:=``, chuỗi bắt nguồn từ biến khác) ⇒ biến KHÔNG được nhận: nhận nhầm là xanh giả."""
+    nào khác (``select(Lead)``, tăng ``+=``, ``:=``, chuỗi bắt nguồn từ biến khác) ⇒ biến KHÔNG được nhận: nhận nhầm là xanh giả.
+
+    Lượt sửa Codex 03-12 (K6): chỉ HAI dạng gán được phân tích — ``ten = v`` (MỘT đích, là tên) và ``ten: T = v``. MỌI cách gắn
+    tên khác (fail-closed về phía KHÔNG nhận): gán tuple ``stmt, _ = …``, nhiều đích ``a = stmt = …``, ``+=``, ``:=``, đích
+    ``for`` / ``with … as`` / comprehension, ``del``, tham số hàm (giá trị đầu không thấy được), ``except … as``, ``import … as``,
+    ``global`` / ``nonlocal``, mẫu ``match`` — đều ghi một phép gán "không phân tích được" (``None``) cho tên ấy ⇒ tên bị LOẠI.
+    Bản trước BỎ QUA gán tuple / nhiều đích (không ghi gì) nên ``stmt = select(AdmissionProfile); stmt, _ = select(Lead), None``
+    vẫn nhận ``stmt`` là câu lệnh hồ sơ."""
     gan = {}
+    don = set()  # id các nút Name là đích của phép gán ĐƠN đã phân tích
     for n in ast.walk(ham):
         if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name):
             gan.setdefault(n.targets[0].id, []).append(n.value)
-        elif isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name):
+            don.add(id(n.targets[0]))
+        elif isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name) and n.value is not None:
             gan.setdefault(n.target.id, []).append(n.value)
-        elif isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name):
-            gan.setdefault(n.target.id, []).append(None)
-        elif isinstance(n, ast.NamedExpr):
-            gan.setdefault(n.target.id, []).append(None)
-        elif isinstance(n, (ast.For, ast.AsyncFor, ast.comprehension)):
-            for d in ast.walk(n.target):
-                if isinstance(d, ast.Name):
-                    gan.setdefault(d.id, []).append(None)
-        elif isinstance(n, (ast.With, ast.AsyncWith)):
-            for it in n.items:
-                for d in ast.walk(it.optional_vars) if it.optional_vars is not None else []:
-                    if isinstance(d, ast.Name):
-                        gan.setdefault(d.id, []).append(None)
+            don.add(id(n.target))
+    for n in ast.walk(ham):
+        if isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)) and id(n) not in don:
+            ten_gan = [n.id]
+        elif isinstance(n, ast.arg):
+            ten_gan = [n.arg]
+        elif isinstance(n, ast.ExceptHandler) and n.name:
+            ten_gan = [n.name]
+        elif isinstance(n, ast.alias):
+            ten_gan = [(n.asname or n.name).split(".")[0]]
+        elif isinstance(n, (ast.Global, ast.Nonlocal)):
+            ten_gan = list(n.names)
+        elif isinstance(n, (ast.MatchAs, ast.MatchStar)) and n.name:
+            ten_gan = [n.name]
+        elif isinstance(n, ast.MatchMapping) and n.rest:
+            ten_gan = [n.rest]
+        else:
+            continue
+        for t in ten_gan:
+            gan.setdefault(t, []).append(None)
     ra = set()
     for ten, ds in gan.items():
         if not all(v is not None and (_goc_chuoi(v) == ten or any(_la_select_ho_so(x) for x in ast.walk(v))) for v in ds):
@@ -1197,6 +1213,32 @@ _MA_KHOA_AM = [
     ),
     ("biến chỉ chứa select thực thể khác", "def f():\n    q = select(models.Lead)\n    r = db.execute(q.with_for_update())\n"),
     ("biến lấy từ vòng lặp", "def f(xs):\n    for q in xs:\n        r = db.execute(q.with_for_update())\n"),
+    # Lượt sửa Codex 03-12 (K6): kiểu gán chưa phân tích được ⇒ LOẠI tên (am10 = đúng kịch bản Codex).
+    (
+        "gán tuple ghi đè biến (kịch bản Codex)",
+        "def f():\n    stmt = select(AdmissionProfile)\n    stmt, _ = select(Lead), None\n    r = db.execute(stmt.with_for_update())\n",
+    ),
+    (
+        "nhiều đích ghi đè biến",
+        "def f():\n    stmt = select(AdmissionProfile)\n    khac = stmt = select(models.Lead)\n    r = db.execute(stmt.with_for_update())\n",
+    ),
+    (
+        "gán starred ghi đè biến",
+        "def f(ds):\n    stmt = select(AdmissionProfile)\n    *stmt, = ds\n    r = db.execute(stmt.with_for_update())\n",
+    ),
+    (
+        "tham số cùng tên (nhánh không gán giữ giá trị từ ngoài)",
+        "def f(stmt, c):\n    if c:\n        stmt = select(AdmissionProfile)\n    r = db.execute(stmt.with_for_update())\n",
+    ),
+    (
+        "except … as cùng tên",
+        "def f():\n    stmt = select(AdmissionProfile)\n    try:\n        g()\n    except Exception as stmt:\n        pass\n"
+        "    r = db.execute(stmt.with_for_update())\n",
+    ),
+    (
+        "import … as cùng tên",
+        "def f():\n    stmt = select(AdmissionProfile)\n    from x import y as stmt\n    r = db.execute(stmt.with_for_update())\n",
+    ),
 ]
 
 
