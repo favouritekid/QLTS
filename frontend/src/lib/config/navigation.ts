@@ -1,11 +1,22 @@
 // src/lib/config/navigation.ts
 /**
- * Centralized Navigation Configuration
- * Single source of truth for all sidebar navigation items
- * Supports role-based access control and nested navigation
+ * Cấu hình menu (thanh bên) — MỘT nguồn cho mọi mục điều hướng.
  *
- * Updated: Added Notifications group, Automation & Rules group
- * Restructured for better UX following industry best practices
+ * Commit B kế hoạch menu + P2 (owner duyệt R120, bổ sung R121 — 03-12-2026): 12 nhóm theo DÒNG CÔNG VIỆC tuyển sinh, nhãn
+ * tiếng Việt (giữ "Lead", "KPI"), `href` KHÔNG đổi (dấu trang / liên kết cũ vẫn mở được). Không đổi quyền ai:
+ *  - `roles` giữ NGUYÊN như trước khi xếp lại, trừ R117 (bỏ `accountant` khỏi "Kế hoạch trả góp");
+ *  - R121: mục chưa xác minh của Quản lý / Cộng tác viên / vai "user" GIỮ (chỉ thu hẹp sau khi có bằng chứng quyền production);
+ *  - H11: "Cài đặt tài khoản" chỉ ở menu góc người dùng (`NavUser`) — không còn nhóm "Tài khoản";
+ *  - thêm "Quyền duyệt chéo" (trang có sẵn, máy chủ chỉ cho Admin) vào nhóm "Hồ sơ và duyệt giấy".
+ *
+ * Luật hiện / ẩn KHÔNG viết ở đây mà ở `lib/navigation/visibility.ts` (vai + `excludeRoles` + `serverFlag` + trang con) — mọi
+ * lối hiển thị (thanh bên, Ctrl+K, trang gần đây, thanh đầu trang, breadcrumb) đọc qua đó. Huy hiệu số gắn theo `href`
+ * (`AppSidebar`), KHÔNG theo tên nhóm.
+ *
+ * `keywords`: tên cũ (phần lớn tiếng Anh) để người quen gõ "users", "pipeline"… trong Ctrl+K vẫn tìm ra — chỉ dùng cho tìm
+ * kiếm, không hiển thị.
+ *
+ * Huy hiệu (`badge`) có thể là giá trị đơn (`5`, `"Mới"`) hoặc cấu hình `{ type, value, variant, tooltip }` (xem `NavBadge`).
  */
 import {
   Activity,
@@ -24,16 +35,18 @@ import {
   FolderTree,
   Handshake,
   History,
+  Inbox,
   LayoutDashboard,
   ListChecks,
   MapPin,
   MessageSquareText,
   Percent,
-  School,
   Receipt,
   RotateCcw,
-  Settings,
+  Scale,
+  School,
   Send,
+  Settings,
   Share2,
   ShieldCheck,
   Target,
@@ -48,110 +61,96 @@ import {
 } from "lucide-react";
 import type { NavigationConfig } from "@/types/navigation";
 
-/**
- * Main navigation configuration
- * Groups are displayed in order, items are filtered by user role
- *
- * Navigation structure follows best practices:
- * 1. Overview - Dashboards and high-level views
- * 2. Lead Operations - Daily operational tasks
- * 3. Notifications - All notification-related features (NEW)
- * 4. Organization - Structure and programs
- * 5. User Management - People and access control
- * 6. Automation & Rules - Workflows and configurations (NEW)
- * 7. System - System-level settings and monitoring
- *
- * ENHANCED BADGE SUPPORT (Phase 3):
- * Badges can be simple values or enhanced configurations:
- *
- * Simple badge (backward compatible):
- *   badge: 5
- *   badge: "New"
- *
- * Enhanced badge (NEW):
- *   badge: {
- *     type: "count",         // count | dot | pulse | text
- *     value: 5,              // number or string
- *     variant: "danger",     // default | primary | success | warning | danger | info
- *     tooltip: "5 pending"   // optional tooltip
- *   }
- *
- * Examples:
- *   // Simple count
- *   badge: 10
- *
- *   // Status dot
- *   badge: { type: "dot", variant: "success" }
- *
- *   // Pulsing alert
- *   badge: { type: "pulse", variant: "danger", tooltip: "Requires attention" }
- *
- *   // Custom text
- *   badge: { type: "text", value: "Beta", variant: "info" }
- */
 export const navigationConfig: NavigationConfig = {
   groups: [
     // =========================================================================
-    // 1. OVERVIEW - High-level dashboards
+    // 1. TỔNG QUAN
     // =========================================================================
     {
-      title: "Overview",
+      title: "Tổng quan",
       items: [
         {
-          label: "Performance Dashboard",
-          href: "/dashboard/officer",
-          icon: TrendingUp,
-          roles: ["admin", "manager", "officer"],
-          excludePaths: ["/dashboard/officer/collaborators"],
-        },
-        {
-          label: "CTV của tôi",
-          href: "/dashboard/officer/collaborators",
-          icon: Handshake,
-          roles: ["officer"],
-        },
-        {
-          label: "Admin Dashboard",
+          label: "Bảng điều khiển quản trị",
           href: "/dashboard",
           icon: LayoutDashboard,
-          roles: ["admin"], // Admin-only legacy dashboard
+          roles: ["admin"], // H1: giữ như cũ (chỉ Admin)
+          keywords: ["Admin Dashboard", "Dashboard"],
         },
         {
-          label: "Tổng quan tuyển sinh",
-          href: "/reports/admission-overview",
-          icon: LayoutDashboard,
-          // Màn GỘP: trực quan (phễu·chỉ tiêu·heatmap·công nợ) + tab bảng chi
-          // tiết (weekly pivot ngành/cán bộ + Excel). Route admissions-weekly cũ
-          // redirect về đây.
-          roles: ["admin", "manager"],
+          label: "Hiệu suất tuyển sinh",
+          href: "/dashboard/officer",
+          icon: TrendingUp,
+          roles: ["admin", "manager", "officer"], // H2: giữ như cũ
+          excludePaths: ["/dashboard/officer/collaborators"],
+          keywords: ["Performance Dashboard"],
+        },
+        {
+          label: "Bảng điều khiển CTV",
+          href: "/ctv",
+          icon: Handshake,
+          roles: ["collaborator"],
+          keywords: ["Dashboard CTV", "Cộng tác viên"],
+        },
+        {
+          label: "Thông báo của tôi",
+          href: "/notifications",
+          icon: Bell,
+          roles: [], // R121: giữ mọi vai (H3 / H4 chờ bằng chứng quyền production)
+          keywords: ["Inbox", "Notifications"],
         },
       ],
     },
 
     // =========================================================================
-    // 2. LEAD OPERATIONS - Daily operational tasks
+    // 2. LEAD VÀ TƯ VẤN
     // =========================================================================
     {
-      title: "Lead Operations",
+      title: "Lead và tư vấn",
       items: [
         {
-          label: "Lead List",
+          label: "Danh sách lead",
           href: "/leads",
-          icon: Database,
-          roles: [], // Accessible to all roles
-          excludePaths: ["/leads/pipeline"], // Don't highlight when on pipeline
+          icon: Users,
+          roles: [], // R121: giữ mọi vai
+          excludePaths: ["/leads/pipeline"], // Không sáng khi đang ở bảng tiến trình
+          keywords: ["Lead List"],
         },
         {
-          label: "Pipeline Board",
+          label: "Bảng tiến trình lead",
           href: "/leads/pipeline",
           icon: Trello,
-          roles: [], // Accessible to all roles
+          roles: [], // R121: giữ mọi vai
+          keywords: ["Pipeline Board"],
         },
+        {
+          label: "Giai đoạn lead",
+          href: "/admin/pipeline",
+          icon: Workflow,
+          roles: ["admin", "manager"], // H5: Quản lý cần đo — giữ
+          keywords: ["Pipeline Stages"],
+        },
+        {
+          label: "Luật phân bổ lead",
+          href: "/admin/distribution",
+          icon: Share2,
+          roles: ["admin", "manager"], // H5: Quản lý cần đo — giữ
+          keywords: ["Distribution Rules"],
+        },
+      ],
+    },
+
+    // =========================================================================
+    // 3. HỒ SƠ VÀ DUYỆT GIẤY
+    // =========================================================================
+    {
+      title: "Hồ sơ và duyệt giấy",
+      items: [
         {
           label: "Hồ sơ tuyển sinh",
           href: "/admissions",
           icon: ClipboardCheck,
-          roles: [], // Accessible to all roles
+          roles: [], // R121: giữ mọi vai
+          keywords: ["Admissions"],
         },
         {
           // GĐ1b (đặc tả §7, bản 6 C2.1) — hiện THEO CỜ máy chủ `bulk-verify/eligibility`, KHÔNG theo vai
@@ -161,6 +160,7 @@ export const navigationConfig: NavigationConfig = {
           icon: ListChecks,
           roles: [],
           serverFlag: "document-batches",
+          keywords: ["Document batches"],
         },
         {
           // GĐ1b (đặc tả §6, §7) — chỉ cán bộ đang có quyền duyệt chéo còn hiệu lực (`cross-review/eligibility`).
@@ -169,21 +169,82 @@ export const navigationConfig: NavigationConfig = {
           icon: ArrowLeftRight,
           roles: [],
           serverFlag: "cross-review",
+          keywords: ["Cross review"],
         },
         {
           label: "Yêu cầu mở lại",
           href: "/reopen-requests",
           icon: RotateCcw,
           roles: ["admin", "manager"], // Inbox duyệt reopen (officer xin)
+          keywords: ["Reopen requests"],
+        },
+        {
+          // Kế hoạch menu §1.4 — trang có sẵn (Admin cấp / thu hồi quyền duyệt chéo, máy chủ `require_cross_review_admin`)
+          // nhưng trước đây không có lối vào nào ngoài gõ địa chỉ. Chỉ Admin (khớp quyền máy chủ; proxy cho A, M vào `/admin/*`).
+          label: "Quyền duyệt chéo",
+          href: "/admin/cross-review-grants",
+          icon: ShieldCheck,
+          roles: ["admin"],
+          keywords: ["Cross review grants"],
         },
       ],
     },
 
     // =========================================================================
-    // 3. FINANCE - Financial management (Accountant, Manager, Admin)
+    // 4. XÉT TUYỂN VÀ HỘI ĐỒNG
     // =========================================================================
     {
-      title: "Finance",
+      title: "Xét tuyển và Hội đồng",
+      items: [
+        {
+          // GĐ2-F1 — bảng chỉ tiêu năm / nhóm ngành (GĐ2-A). XEM = Admin + Ban thư ký (GĐ2-C C2, cổng `require_review_secretary`);
+          // GHI = chỉ Admin. Đường NGOÀI `/admin/*` (KT-6: Thư ký có thể là cán bộ thường, proxy chặn cán bộ ở `/admin/*`). `roles`
+          // chỉ là bộ lọc thô: máy chủ CHƯA có cờ "người gọi là Thư ký" để hiện mục cho Quản lý / Cán bộ được gán (bàn giao C2
+          // §7.4 G5; H12) ⇒ họ vào bằng đường dẫn `/quota-tables`; trang tự báo khi máy chủ trả 403 / 404.
+          label: "Bảng chỉ tiêu năm",
+          href: "/quota-tables",
+          icon: Target,
+          roles: ["admin"],
+          keywords: ["Quota tables"],
+        },
+        {
+          // GĐ2-B F0 — lần xét nháp. Owner G12: tên "Lần xét tuyển", NGAY DƯỚI "Bảng chỉ tiêu năm" (khoá ở
+          // `review-sessions.static.test.ts`). Đường NGOÀI `/admin/*` (KT-5 / R4). `roles` chỉ là bộ lọc thô của menu — nút trên
+          // màn theo `available_actions`, trang tự báo khi máy chủ trả 403.
+          label: "Lần xét tuyển",
+          href: "/review-sessions",
+          icon: Scale,
+          roles: ["admin"],
+          keywords: ["Review sessions"],
+        },
+        {
+          // Lần xét tuyển GĐ1 — văn bản Hội đồng. Mục HIỆN THEO CỜ máy chủ (F238): chỉ khi
+          // `GET /api/admission-config/council-documents/quyen` trả ít nhất một cờ bật. `roles` chỉ là bộ lọc thô để không hỏi
+          // cờ cho vai không có dòng Casbin nào của module.
+          label: "Văn bản Hội đồng",
+          href: "/admin/council-documents",
+          icon: FileText,
+          roles: ["admin", "manager"],
+          serverFlag: "council-documents",
+          keywords: ["Council documents"],
+        },
+        {
+          // GĐ2-C C1 — Admin gán / thu hồi quyền "Thư ký Hội đồng". Máy chủ chặn mọi vai khác (Casbin +
+          // `require_review_secretary_admin` ⇒ 403).
+          label: "Thư ký Hội đồng",
+          href: "/admin/review-secretaries",
+          icon: UserCheck,
+          roles: ["admin"],
+          keywords: ["Review secretaries"],
+        },
+      ],
+    },
+
+    // =========================================================================
+    // 5. TÀI CHÍNH
+    // =========================================================================
+    {
+      title: "Tài chính",
       items: [
         {
           label: "Tổng quan tài chính",
@@ -198,370 +259,339 @@ export const navigationConfig: NavigationConfig = {
             "/finance/refunds",
             "/finance/overpayments",
           ],
+          keywords: ["Finance"],
         },
         {
-          // Workspace "Thu học phí" — gộp Khoản phí + Hóa đơn + Thanh toán
-          // chờ duyệt (xem PR2). /finance/fees và /finance/payments redirect về
-          // đây để không gãy link/bookmark cũ.
+          // Workspace "Thu học phí" — gộp Khoản phí + Hóa đơn + Thanh toán chờ duyệt. /finance/fees và /finance/payments
+          // chuyển hướng về đây. H8: huy hiệu số phiếu chờ duyệt gắn vào mục này (`AppSidebar`).
           label: "Thu học phí",
           href: "/finance/invoices",
           icon: Receipt,
           roles: ["accountant", "manager", "admin"],
+          keywords: ["Invoices", "Payments"],
         },
         {
-          // Import file tổng hợp → tự xác minh thanh toán hàng loạt (BV)
-          label: "Import thu học phí",
+          // Nhập tệp tổng hợp → tự xác minh thanh toán hàng loạt.
+          label: "Nhập tệp thu học phí",
           href: "/finance/payments/import",
           icon: Upload,
           roles: ["accountant", "manager", "admin"],
+          keywords: ["Import thu học phí", "Payment import"],
         },
         {
           label: "Báo cáo công nợ",
           href: "/finance/debt-report",
           icon: BarChart3,
           roles: ["accountant", "manager", "admin"],
+          keywords: ["Debt report"],
         },
         {
           label: "Hoàn phí",
           href: "/finance/refunds",
           icon: RotateCcw,
           roles: ["accountant", "manager", "admin"],
+          keywords: ["Refunds"],
         },
         {
           label: "Tiền nộp thừa",
           href: "/finance/overpayments",
           icon: WalletCards,
           roles: ["accountant", "manager", "admin"],
-        },
-      ],
-    },
-
-    // =========================================================================
-    // 4. NOTIFICATIONS - All notification features
-    // =========================================================================
-    {
-      title: "Notifications",
-      items: [
-        {
-          label: "Inbox",
-          href: "/notifications",
-          icon: Bell,
-          roles: [], // Accessible to all roles
-          // Badge count will be added dynamically by component
+          keywords: ["Overpayments"],
         },
         {
-          label: "Notification Rules",
-          href: "/admin/notification-rules",
-          icon: Workflow,
-          roles: ["admin", "manager"], // Admin configuration
-        },
-        {
-          label: "Templates",
-          href: "/admin/notification-templates",
-          icon: FileText,
-          roles: ["admin", "manager"], // Admin configuration
-        },
-        {
-          label: "Delivery Ops",
-          href: "/admin/notification-deliveries",
-          icon: Send,
-          roles: ["admin"], // Admin-only delivery tracking
-        },
-        {
-          label: "Consent",
-          href: "/admin/notification-consents",
-          icon: UserCheck,
-          roles: ["admin"], // Admin-only consent management
-        },
-      ],
-    },
-
-    // =========================================================================
-    // 4b. SMS MARKETING - Admin-only (BE require_admin trên mọi endpoint)
-    // =========================================================================
-    {
-      title: "SMS Marketing",
-      items: [
-        {
-          label: "Liên hệ SMS",
-          href: "/admin/sms/contacts",
-          icon: Users,
-          roles: ["admin"], // BE require_admin trên contact/group/consent
-        },
-        {
-          label: "Chiến dịch SMS",
-          href: "/admin/sms/campaigns",
-          icon: Send,
-          roles: ["admin"], // BE require_admin
-        },
-        {
-          label: "Báo cáo SMS",
-          href: "/admin/sms/reports",
-          icon: MessageSquareText,
-          roles: ["admin"], // BE require_admin → manager loại khỏi sidebar
-        },
-        {
-          label: "Từ chối nhận tin",
-          href: "/admin/sms/opt-out",
-          icon: BellOff,
-          roles: ["admin"], // BE require_admin
-        },
-      ],
-    },
-
-    // =========================================================================
-    // 5. ORGANIZATION - Structure and programs
-    // =========================================================================
-    {
-      title: "Organization",
-      items: [
-        {
-          label: "Units & Programs",
-          href: "/admin/organization",
-          icon: Building2,
-          roles: ["admin", "manager"],
-          excludePaths: ["/admin/organization-tree"],
-        },
-        {
-          label: "Cấu hình Tuyển sinh",
-          href: "/admin/admission-config",
-          icon: Settings,
-          roles: ["admin", "manager"],
-        },
-        {
-          // GĐ2-F1 — bảng chỉ tiêu năm / nhóm ngành (GĐ2-A). Đặt ngay sau "Cấu hình Tuyển sinh" (cùng mảng cấu hình tuyển
-          // sinh). XEM = Admin + Ban thư ký (GĐ2-C C2, cổng `require_review_secretary`); GHI = chỉ Admin. Đường NGOÀI
-          // `/admin/*` (KT-6: Thư ký có thể là cán bộ thường, proxy chặn cán bộ ở `/admin/*`). `roles` chỉ là bộ lọc thô:
-          // máy chủ CHƯA có cờ "người gọi là Thư ký" để hiện mục cho Quản lý / Cán bộ được gán (bàn giao C2 §7.4 G5) ⇒ họ vào
-          // bằng đường dẫn `/quota-tables`; trang tự báo khi máy chủ trả 403 / 404.
-          label: "Bảng chỉ tiêu năm",
-          href: "/quota-tables",
-          icon: Target,
-          roles: ["admin"],
-        },
-        {
-          // GĐ2-B F0 — lần xét nháp (điểm sàn, kiểm hồ sơ, bốn tab kết quả). Owner G12: tên "Lần xét tuyển", NGAY DƯỚI "Bảng chỉ
-          // tiêu năm". Đường NGOÀI `/admin/*` (thiết kế KT-5 / R4: GĐ2-C mở cho Ban thư ký — có thể là cán bộ, mà proxy chặn cán bộ
-          // ở `/admin/*`). GĐ2-B máy chủ chỉ cho Admin (Casbin + `require_review_admin`); `roles` chỉ là bộ lọc thô của menu — nút
-          // trên màn theo `available_actions`, trang tự báo khi máy chủ trả 403. F5: chuyển sang CÙNG cờ với "Bảng chỉ tiêu năm"
-          // (đính chính §5).
-          label: "Lần xét tuyển",
-          href: "/review-sessions",
-          icon: ClipboardCheck,
-          roles: ["admin"],
-        },
-        {
-          // GĐ2-C C1 — Admin gán / thu hồi quyền "Thư ký Hội đồng". Chỉ Admin: máy chủ chặn mọi vai khác (Casbin +
-          // `require_review_secretary_admin` ⇒ 403); `roles` chỉ là bộ lọc thô của menu — trang tự báo khi máy chủ trả 403.
-          label: "Thư ký Hội đồng",
-          href: "/admin/review-secretaries",
-          icon: UserCheck,
-          roles: ["admin"],
-        },
-        {
-          // Lần xét tuyển GĐ1 — văn bản Hội đồng. Mục HIỆN THEO CỜ máy chủ (F238): chỉ khi
-          // `GET /api/admission-config/council-documents/quyen` trả ít nhất một cờ bật (quản lý
-          // chưa gán đơn vị — mọi cờ tắt — không thấy mục). `roles` chỉ là bộ lọc thô để không hỏi
-          // cờ cho vai không có dòng Casbin nào của module (máy chủ trả 403 ⇒ đằng nào cũng ẩn).
-          label: "Văn bản Hội đồng",
-          href: "/admin/council-documents",
-          icon: FileText,
-          roles: ["admin", "manager"],
-          serverFlag: "council-documents",
-        },
-        {
-          // Q9 #07 PR3 — KV/UT bonus rates per TT 05/2021. Admin-only
-          // (BE enforces require_admin on every endpoint) so manager
-          // is excluded from the sidebar entry as well.
-          label: "Cấu hình Ưu tiên",
-          href: "/admin/priority-config",
-          icon: Calculator,
-          roles: ["admin"],
-        },
-        {
-          // PR-A — quản lý danh mục KV theo xã (vn_commune_area_map). Admin-only
-          // (BE require_admin trên mọi endpoint).
-          label: "KV theo Xã",
-          href: "/admin/commune-kv",
-          icon: MapPin,
-          roles: ["admin"],
-        },
-        {
-          // PR-B — quản lý danh mục trường (vn_school) + KV theo năm. Admin-only.
-          // 22-11: thêm trường THCS mã nội bộ NB… ⇒ không còn chỉ THPT.
-          label: "Danh mục trường",
-          href: "/admin/vn-schools",
-          icon: School,
-          roles: ["admin"],
-        },
-        {
-          // GĐ2 L3 (owner 22-11) — ghép tên trường THCS gõ tay với danh mục. Admin-only.
-          label: "Ghép trường THCS",
-          href: "/admin/thcs-school-mapping",
-          icon: ArrowLeftRight,
-          roles: ["admin"],
-        },
-        {
-          label: "Organization Tree",
-          href: "/admin/organization-tree",
-          icon: FolderTree,
-          roles: ["admin", "manager"],
-        },
-        {
-          label: "Tuition & Discounts",
+          label: "Học phí và ưu đãi",
           href: "/admin/tuition-discount",
           icon: Percent,
-          roles: ["admin", "manager"],
+          roles: ["admin", "manager"], // H5: Quản lý cần đo — giữ
+          keywords: ["Tuition & Discounts"],
         },
         {
           // R117 (owner 03-12): BỎ `accountant` — proxy đẩy kế toán khỏi `/admin/*` và máy chủ chỉ cho Admin
           // (`/api/admin/installment-plans`). Chỉ thu hẹp menu cho khớp quyền đang có; KHÔNG đổi quyền.
-          label: "Installment Plans",
+          label: "Kế hoạch trả góp",
           href: "/admin/installment-plans",
           icon: CreditCard,
           roles: ["admin"],
+          keywords: ["Installment Plans"],
         },
       ],
     },
 
     // =========================================================================
-    // 6. USER MANAGEMENT - People and access control
+    // 6. CỘNG TÁC VIÊN
     // =========================================================================
     {
-      title: "User Management",
+      title: "Cộng tác viên",
       items: [
         {
-          label: "Users",
-          href: "/admin/users",
+          label: "CTV của tôi",
+          href: "/dashboard/officer/collaborators",
+          icon: Handshake,
+          roles: ["officer"],
+          keywords: ["My collaborators"],
+        },
+        {
+          label: "Quản lý cộng tác viên",
+          href: "/admin/collaborators",
           icon: Users,
           roles: ["admin", "manager"],
-        },
-        {
-          label: "Policies & Permissions",
-          href: "/admin/policies",
-          icon: ShieldCheck,
-          roles: ["admin", "manager"],
-        },
-        {
-          label: "Cộng tác viên",
-          href: "/admin/collaborators",
-          icon: Handshake,
-          roles: ["admin", "manager"],
+          keywords: ["Collaborators", "Cộng tác viên"],
         },
         {
           label: "Hoa hồng",
           href: "/admin/commissions",
           icon: DollarSign,
           roles: ["admin", "manager"],
+          keywords: ["Commissions"],
         },
         {
-          label: "Chính sách HH",
+          label: "Chính sách hoa hồng",
           href: "/admin/commission-policies",
           icon: Percent,
           roles: ["admin"],
+          keywords: ["Chính sách HH", "Commission policies"],
         },
       ],
     },
 
     // =========================================================================
-    // 6b. CTV SELF-SERVICE - Collaborator dashboard (collaborator role only)
+    // 7. BÁO CÁO VÀ CHỈ SỐ
     // =========================================================================
     {
-      title: "CTV",
+      title: "Báo cáo và chỉ số",
       items: [
         {
-          label: "Dashboard CTV",
-          href: "/ctv",
-          icon: LayoutDashboard,
-          roles: ["collaborator"],
-        },
-      ],
-    },
-
-    // =========================================================================
-    // 7. AUTOMATION & RULES - Workflows and configurations
-    // =========================================================================
-    {
-      title: "Automation & Rules",
-      items: [
-        {
-          label: "Pipeline Stages",
-          href: "/admin/pipeline",
-          icon: Workflow,
+          // Màn GỘP: trực quan (phễu · chỉ tiêu · heatmap · công nợ) + tab bảng chi tiết (weekly pivot ngành / cán bộ + Excel).
+          // Route admissions-weekly cũ chuyển hướng về đây.
+          label: "Tổng quan tuyển sinh",
+          href: "/reports/admission-overview",
+          icon: BarChart3,
           roles: ["admin", "manager"],
+          keywords: ["Admission overview", "Reports"],
         },
         {
-          label: "Distribution Rules",
-          href: "/admin/distribution",
-          icon: Share2,
-          roles: ["admin", "manager"],
-        },
-        {
-          label: "Tổng quan KPI",
+          label: "Chỉ số KPI",
           href: "/admin/kpi-hub",
           icon: Target,
           roles: ["admin", "manager"],
           matchPath: ["/admin/kpi-setup", "/admin/kpi-planning", "/admin/kpi-config"],
+          keywords: ["Tổng quan KPI", "KPI hub"],
         },
       ],
     },
 
     // =========================================================================
-    // 8. SYSTEM - System-level settings and monitoring
+    // 8. THÔNG BÁO TỰ ĐỘNG
     // =========================================================================
     {
-      title: "System",
+      title: "Thông báo tự động",
       items: [
         {
-          label: "System Config",
-          href: "/admin/config",
-          icon: Cog,
-          roles: ["admin"], // Only admin can access system configuration
+          label: "Quy tắc thông báo",
+          href: "/admin/notification-rules",
+          icon: Workflow,
+          roles: ["admin", "manager"], // H5: Quản lý cần đo — giữ
+          keywords: ["Notification Rules"],
         },
         {
-          // Phase 3 close-out 2026-05-14: runtime key-value system_config
-          // editor (max_choices_per_profile, current_intake_year, future
-          // gating flags). BE shipped phase1_13 PR-1D, FE was the missing
-          // piece — admin previously had to curl/SQL to mutate.
-          label: "Cấu hình hệ thống",
+          label: "Mẫu thông báo",
+          href: "/admin/notification-templates",
+          icon: FileText,
+          roles: ["admin", "manager"], // H5: Quản lý cần đo — giữ
+          keywords: ["Templates", "Notification templates"],
+        },
+        {
+          label: "Theo dõi gửi tin",
+          href: "/admin/notification-deliveries",
+          icon: Send,
+          roles: ["admin"],
+          keywords: ["Delivery Ops"],
+        },
+        {
+          label: "Đồng ý nhận tin",
+          href: "/admin/notification-consents",
+          icon: UserCheck,
+          roles: ["admin"],
+          keywords: ["Consent"],
+        },
+      ],
+    },
+
+    // =========================================================================
+    // 9. SMS TIẾP THỊ — chỉ Admin (máy chủ require_admin trên mọi endpoint)
+    // =========================================================================
+    {
+      title: "SMS tiếp thị",
+      items: [
+        {
+          label: "Liên hệ SMS",
+          href: "/admin/sms/contacts",
+          icon: Users,
+          roles: ["admin"],
+          keywords: ["SMS contacts"],
+        },
+        {
+          label: "Chiến dịch SMS",
+          href: "/admin/sms/campaigns",
+          icon: Send,
+          roles: ["admin"],
+          keywords: ["SMS campaigns"],
+        },
+        {
+          label: "Báo cáo SMS",
+          href: "/admin/sms/reports",
+          icon: MessageSquareText,
+          roles: ["admin"],
+          keywords: ["SMS reports"],
+        },
+        {
+          label: "Từ chối nhận tin",
+          href: "/admin/sms/opt-out",
+          icon: BellOff,
+          roles: ["admin"],
+          keywords: ["Opt-out"],
+        },
+      ],
+    },
+
+    // =========================================================================
+    // 10. DANH MỤC VÀ CẤU HÌNH
+    // =========================================================================
+    {
+      title: "Danh mục và cấu hình",
+      items: [
+        {
+          label: "Đơn vị và ngành đào tạo",
+          href: "/admin/organization",
+          icon: Building2,
+          roles: ["admin", "manager"], // H5: Quản lý cần đo — giữ
+          excludePaths: ["/admin/organization-tree"],
+          keywords: ["Units & Programs"],
+        },
+        {
+          label: "Cây đơn vị",
+          href: "/admin/organization-tree",
+          icon: FolderTree,
+          roles: ["admin", "manager"],
+          keywords: ["Organization Tree"],
+        },
+        {
+          label: "Cấu hình tuyển sinh",
+          href: "/admin/admission-config",
+          icon: Settings,
+          roles: ["admin", "manager"],
+          keywords: ["Admission config"],
+        },
+        {
+          // Q9 #07 PR3 — mức cộng KV / UT theo TT 05/2021. Chỉ Admin (máy chủ require_admin trên mọi endpoint).
+          label: "Cấu hình ưu tiên",
+          href: "/admin/priority-config",
+          icon: Calculator,
+          roles: ["admin"],
+          keywords: ["Priority config"],
+        },
+        {
+          // PR-A — danh mục KV theo xã (vn_commune_area_map). Chỉ Admin.
+          label: "Khu vực theo xã",
+          href: "/admin/commune-kv",
+          icon: MapPin,
+          roles: ["admin"],
+          keywords: ["KV theo Xã"],
+        },
+        {
+          // PR-B — danh mục trường (vn_school) + KV theo năm. Chỉ Admin. 22-11: thêm trường THCS mã nội bộ NB….
+          label: "Danh mục trường",
+          href: "/admin/vn-schools",
+          icon: School,
+          roles: ["admin"],
+          keywords: ["Schools"],
+        },
+        {
+          // GĐ2 L3 (owner 22-11) — ghép tên trường THCS gõ tay với danh mục. Chỉ Admin.
+          label: "Ghép trường THCS",
+          href: "/admin/thcs-school-mapping",
+          icon: ArrowLeftRight,
+          roles: ["admin"],
+          keywords: ["THCS mapping"],
+        },
+        {
+          // Trước là "System Config" — thực chất là danh mục trình độ / loại hình / loại giấy / danh mục hệ thống.
+          label: "Danh mục dùng chung",
+          href: "/admin/config",
+          icon: Database,
+          roles: ["admin"],
+          keywords: ["System Config"],
+        },
+      ],
+    },
+
+    // =========================================================================
+    // 11. NGƯỜI DÙNG VÀ PHÂN QUYỀN
+    // =========================================================================
+    {
+      title: "Người dùng và phân quyền",
+      items: [
+        {
+          label: "Người dùng",
+          href: "/admin/users",
+          icon: Users,
+          roles: ["admin", "manager"],
+          keywords: ["Users", "User Management"],
+        },
+        {
+          label: "Vai trò và quyền",
+          href: "/admin/policies",
+          icon: ShieldCheck,
+          roles: ["admin", "manager"], // H5: Quản lý cần đo — giữ
+          keywords: ["Policies & Permissions"],
+        },
+      ],
+    },
+
+    // =========================================================================
+    // 12. HỆ THỐNG
+    // =========================================================================
+    {
+      title: "Hệ thống",
+      items: [
+        {
+          // Phase 3 close-out 2026-05-14: trình sửa khoá–giá trị `system_config` (max_choices_per_profile, current_intake_year,
+          // cờ chặn…). Trước là "Cấu hình hệ thống".
+          label: "Tham số hệ thống",
           href: "/admin/system-config",
           icon: Cog,
           roles: ["admin"],
+          keywords: ["Cấu hình hệ thống", "System configuration"],
         },
         {
-          label: "Monitoring",
+          label: "Giám sát hệ thống",
           href: "/admin/monitoring",
           icon: Activity,
-          roles: ["admin"], // Only admin can access monitoring
+          roles: ["admin"],
+          keywords: ["Monitoring"],
         },
         {
-          label: "Deleted Items",
+          // Phase 3 PR-3D-B Bundle 3 (PR #275): hàng chờ phân loại ngoại lệ khi chuyển hồ sơ cũ sang máy NV mới. Chỉ Admin.
+          label: "Hàng chờ chuyển hồ sơ cũ",
+          href: "/admin/admission-backfill-queue",
+          icon: Inbox,
+          roles: ["admin"],
+          keywords: ["Backfill Queue"],
+        },
+        {
+          label: "Mục đã xoá",
           href: "/admin/deleted-items",
           icon: Trash2,
-          roles: ["admin", "manager"], // Admin and Manager can restore deleted items
+          roles: ["admin", "manager"],
+          keywords: ["Deleted Items"],
         },
         {
-          // Phase 3 PR-3D-B Bundle 3 (PR #275): admin queue for triaging
-          // backfill exceptions when migration cannot auto-map a legacy
-          // profile to the new multi-NV engine. Route deployed prod
-          // 2026-05-13 but was missing from the sidebar — admins had to
-          // remember the URL or rely on the recent-pages list.
-          label: "Backfill Queue",
-          href: "/admin/admission-backfill-queue",
-          icon: Database,
-          roles: ["admin"], // Admin-only — route is admin-gated via deps
-        },
-        {
-          label: "Audit Logs",
+          label: "Nhật ký thao tác",
           href: "/admin/audit-logs",
           icon: History,
-          roles: ["admin", "manager"], // Admin and Manager can view audit logs
-        },
-        {
-          label: "Settings",
-          href: "/settings",
-          icon: Settings,
-          roles: [], // Accessible to all roles
+          roles: ["admin", "manager"],
+          keywords: ["Audit Logs"],
         },
       ],
     },

@@ -81,6 +81,26 @@ describe("Ctrl+K — kết quả tìm theo menu của người ấy (mục 10)",
   })
 })
 
+describe("Ctrl+K — tên cũ (keywords) vẫn tìm ra mục đã đổi tên (commit B)", () => {
+  it("cán bộ gõ tên cũ 'pipeline board' ⇒ ra 'Bảng tiến trình lead' (/leads/pipeline)", async () => {
+    const { result } = await moPalette("officer")
+    go(result, "pipeline board")
+    await waitFor(() => expect(result.current.filteredItems.find((i) => i.href === "/leads/pipeline")?.label).toBe("Bảng tiến trình lead"))
+  })
+
+  it("Admin gõ tên cũ 'Installment Plans' ⇒ ra 'Kế hoạch trả góp'; kế toán gõ cùng chữ ⇒ không", async () => {
+    const admin = await moPalette("admin")
+    go(admin.result, "Installment Plans")
+    await waitFor(() =>
+      expect(admin.result.current.filteredItems.find((i) => i.href === "/admin/installment-plans")?.label).toBe("Kế hoạch trả góp"),
+    )
+    admin.unmount()
+    const ketoan = await moPalette("accountant")
+    go(ketoan.result, "Installment Plans")
+    expect(hrefs(ketoan.result)).not.toContain("/admin/installment-plans")
+  })
+})
+
 describe("Ctrl+K — 'Trang gần đây' qua cùng bộ lọc (R121.1)", () => {
   it("mục mất cờ: trang con /cross-review/5 người ấy từng mở KHÔNG hiện lại", async () => {
     ganTrangGanDay(["/cross-review/5", "/leads/7"])

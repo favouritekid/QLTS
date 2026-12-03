@@ -10,7 +10,6 @@ import Link from "next/link";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
 import { NotificationDropdown } from "@/components/notifications/NotificationDropdown";
 import { AppointmentReminder } from "@/components/leads/AppointmentReminder";
-import { useCommandPalette } from "@/hooks/useCommandPalette";
 import { useShouldShowSecurityBanner, SECURITY_BANNER_HEIGHT } from "@/components/layouts/SecurityBanner";
 import { useVisibleNavigation } from "@/hooks/useVisibleNavigation";
 import { flattenNavigation } from "@/lib/navigation/visibility";
@@ -50,8 +49,9 @@ const TopNav = () => {
 };
 
 export function Header() {
-  const { isSidebarCollapsed, toggleSidebar } = useUIStore();
-  const { open } = useCommandPalette();
+  // R121.3 (H9): nút tìm mở ĐÚNG trạng thái mà hộp tìm (`CommandPalette`) đọc — kho giao diện chung, không gọi
+  // `useCommandPalette()` thứ hai (bản thứ hai giữ `isOpen` riêng ⇒ bấm nút không mở hộp).
+  const { isSidebarCollapsed, toggleSidebar, openCommandPalette } = useUIStore();
   const showSecurityBanner = useShouldShowSecurityBanner();
   const [isMac, setIsMac] = useState(() =>
     typeof navigator !== "undefined"
@@ -95,7 +95,7 @@ export function Header() {
         {/* Command Palette Trigger */}
         <Button
           variant="outline"
-          onClick={open}
+          onClick={openCommandPalette}
           aria-label="Tìm kiếm trang và thao tác"
           className={cn(
             "relative h-9 w-9 p-0 md:w-auto md:px-3 md:justify-start md:gap-2 text-sm text-muted-foreground",

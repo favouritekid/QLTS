@@ -38,17 +38,18 @@ function capitalize(str: string): string {
 function segmentToLabel(segment: string): string {
   // Handle special cases
   const specialCases: Record<string, string> = {
-    admin: "Admin",
-    dashboard: "Dashboard",
-    leads: "Leads",
-    notifications: "Notifications",
-    settings: "Settings",
-    organization: "Organization",
-    users: "Users",
-    policies: "Policies",
-    config: "Config",
-    monitoring: "Monitoring",
-    officer: "Officer Dashboard",
+    // L5: tiếng Việt (đoạn đường không có mục menu riêng).
+    admin: "Quản trị",
+    dashboard: "Bảng điều khiển",
+    leads: "Lead",
+    notifications: "Thông báo",
+    settings: "Cài đặt tài khoản",
+    organization: "Đơn vị",
+    users: "Người dùng",
+    policies: "Vai trò và quyền",
+    config: "Cấu hình",
+    monitoring: "Giám sát",
+    officer: "Hiệu suất tuyển sinh",
     // GĐ1b / GĐ2-F1: trang không có mục menu riêng ⇒ không tra được nhãn từ cấu hình điều hướng.
     "cross-review-grants": "Quyền duyệt chéo",
   };
@@ -80,7 +81,7 @@ export function useBreadcrumbs(pathname: string, maxItems?: number): BreadcrumbI
   
   // Determine dashboard path based on user role
   const dashboardPath = user?.role === "officer" ? "/dashboard/officer" : "/dashboard";
-  const dashboardLabel = user?.role === "officer" ? "Officer Dashboard" : "Dashboard";
+  const dashboardLabel = user?.role === "officer" ? "Hiệu suất tuyển sinh" : "Bảng điều khiển";
 
   return useMemo(() => {
     // Skip breadcrumbs for root paths

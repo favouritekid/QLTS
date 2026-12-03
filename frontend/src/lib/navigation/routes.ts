@@ -8,6 +8,15 @@
 
 import { findNavLabel } from "@/lib/navigation/visibility";
 
+/**
+ * L5 (commit B menu 03-12): nhãn breadcrumb của trang CÓ mục menu lấy từ chính menu (một nguồn — đổi tên menu thì breadcrumb
+ * đổi theo); `fallback` chỉ dùng khi trang không còn mục menu.
+ */
+const navLabel = (path: string, fallback: string): string => findNavLabel(path) ?? fallback;
+
+/** Nhãn gốc của breadcrumb (trang bắt đầu). */
+export const DASHBOARD_CRUMB_LABEL = "Bảng điều khiển";
+
 export interface RouteConfig {
   path: string;
   label: string;
@@ -23,66 +32,66 @@ export const routes: Record<string, RouteConfig> = {
   // Dashboard
   dashboard: {
     path: "/dashboard",
-    label: "Dashboard",
+    label: DASHBOARD_CRUMB_LABEL,
   },
 
   // Leads
   leads: {
     path: "/leads",
-    label: "Lead List",
+    label: navLabel("/leads", "Danh sách lead"),
     parent: "dashboard",
   },
   leadDetail: {
     path: "/leads/[id]",
-    label: "Lead Details",
+    label: "Chi tiết lead",
     parent: "leads",
     backTo: "/leads",
   },
   leadsPipeline: {
     path: "/leads/pipeline",
-    label: "Pipeline Board",
+    label: navLabel("/leads/pipeline", "Bảng tiến trình lead"),
     parent: "dashboard",
   },
 
   // Admin - Pipeline Management
   adminPipeline: {
     path: "/admin/pipeline",
-    label: "Pipeline Settings",
+    label: navLabel("/admin/pipeline", "Giai đoạn lead"),
     parent: "dashboard",
   },
 
   // Admin - Users
   adminUsers: {
     path: "/admin/users",
-    label: "User Management",
+    label: navLabel("/admin/users", "Người dùng"),
     parent: "dashboard",
   },
 
   // Admin - Organization
   adminOrganization: {
     path: "/admin/organization",
-    label: "Organization",
+    label: navLabel("/admin/organization", "Đơn vị và ngành đào tạo"),
     parent: "dashboard",
   },
 
   // Admin - Policies
   adminPolicies: {
     path: "/admin/policies",
-    label: "Policy Management",
+    label: navLabel("/admin/policies", "Vai trò và quyền"),
     parent: "dashboard",
   },
 
   // Settings
   settings: {
     path: "/settings",
-    label: "Settings",
+    label: "Cài đặt tài khoản",
     parent: "dashboard",
   },
 
   // Notifications
   notifications: {
     path: "/notifications",
-    label: "Notifications",
+    label: navLabel("/notifications", "Thông báo của tôi"),
     parent: "dashboard",
   },
 
@@ -94,7 +103,7 @@ export const routes: Record<string, RouteConfig> = {
   // (?from=profile:<id>); breadcrumb chỉ đưa về hub workspace.
   financeWorkspace: {
     path: "/finance/invoices",
-    label: "Thu học phí",
+    label: navLabel("/finance/invoices", "Thu học phí"),
     parent: "dashboard",
   },
   financeFeeDetail: {
@@ -117,17 +126,21 @@ export const routes: Record<string, RouteConfig> = {
 function segmentToLabel(segment: string): string {
   // Handle special cases
   const specialCases: Record<string, string> = {
-    admin: "Admin",
-    dashboard: "Dashboard",
-    leads: "Leads",
-    notifications: "Notifications",
-    settings: "Settings",
-    organization: "Organization",
-    users: "Users",
-    policies: "Policies",
-    config: "Config",
-    monitoring: "Monitoring",
-    pipeline: "Pipeline",
+    // L5: tiếng Việt (đoạn đường không có mục menu riêng).
+    admin: "Quản trị",
+    dashboard: DASHBOARD_CRUMB_LABEL,
+    leads: "Lead",
+    notifications: "Thông báo",
+    settings: "Cài đặt tài khoản",
+    organization: "Đơn vị",
+    users: "Người dùng",
+    policies: "Vai trò và quyền",
+    config: "Cấu hình",
+    monitoring: "Giám sát",
+    pipeline: "Tiến trình",
+    finance: "Tài chính",
+    reports: "Báo cáo",
+    sessions: "Phiên đăng nhập",
   };
 
   if (specialCases[segment]) {
@@ -211,7 +224,7 @@ export function getBreadcrumbs(pathname: string): RouteConfig[] {
   if (pathname !== "/dashboard") {
     breadcrumbs.push({
       path: "/dashboard",
-      label: "Dashboard",
+      label: DASHBOARD_CRUMB_LABEL,
     });
   }
 

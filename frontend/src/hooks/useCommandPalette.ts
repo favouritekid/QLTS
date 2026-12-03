@@ -7,6 +7,7 @@ import { useState, useEffect, useCallback, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import { useRecentPages } from "@/hooks/useRecentPages";
 import { useVisibleNavigation } from "@/hooks/useVisibleNavigation";
+import { useUIStore } from "@/lib/stores/ui.store";
 import type { NavItem } from "@/types/navigation";
 
 /**
@@ -115,7 +116,8 @@ function extractNavItems(items: NavItem[], category: "navigation" = "navigation"
       href: item.href,
       icon: item.icon,
       category,
-      keywords: [item.label.toLowerCase(), item.href.toLowerCase()],
+      // `keywords` của mục (tên cũ, vd. "Users", "Pipeline Board") để người quen tên cũ vẫn tìm ra — chỉ để tìm.
+      keywords: [item.label, item.href, ...(item.keywords ?? [])].map((k) => k.toLowerCase()),
       badge: item.badge as string | number | undefined,
     });
 
@@ -148,38 +150,43 @@ function extractNavItems(items: NavItem[], category: "navigation" = "navigation"
  * // Navigate with arrow keys
  */
 export function useCommandPalette(): UseCommandPaletteReturn {
+  // R121.3 (H9): trạng thái mở nằm ở kho giao diện chung — nút thanh đầu trang gọi `openCommandPalette` của kho, KHÔNG gọi
+  // hook này (hook này nghe phím Ctrl+K / Esc; hai bản cùng nghe sẽ bật / tắt hai lần). Chỉ `CommandPalette` dùng hook này.
+  const isOpen = useUIStore((s) => s.isCommandPaletteOpen);
+  const openStore = useUIStore((s) => s.openCommandPalette);
+  const closeStore = useUIStore((s) => s.closeCommandPalette);
+  const toggleStore = useUIStore((s) => s.toggleCommandPalette);
   const router = useRouter();
   // R121 — CHÍNH chuỗi lọc của thanh bên (vai + cờ máy chủ); "Trang gần đây" đã lọc qua cùng hàm trong `useRecentPages`.
   const { navigation } = useVisibleNavigation();
   const { recentPages } = useRecentPages();
-  const [isOpen, setIsOpen] = useState(false);
   const [query, setQuery] = useState("");
 
   /**
    * Open command palette
    */
   const open = useCallback(() => {
-    setIsOpen(true);
+    openStore();
     setQuery(""); // Reset query when opening
-  }, []);
+  }, [openStore]);
 
   /**
    * Close command palette
    */
   const close = useCallback(() => {
-    setIsOpen(false);
+    closeStore();
     setQuery(""); // Reset query when closing
-  }, []);
+  }, [closeStore]);
 
   /**
    * Toggle command palette
    */
   const toggle = useCallback(() => {
-    setIsOpen((prev) => !prev);
+    toggleStore();
     if (isOpen) {
       setQuery(""); // Reset query when closing
     }
-  }, [isOpen]);
+  }, [isOpen, toggleStore]);
 
   /**
    * Build complete command list from navigation config and recent pages
