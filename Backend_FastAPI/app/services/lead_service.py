@@ -1721,6 +1721,7 @@ async def update_lead(
                         if collaborator.unit_id != updated_by.unit_id:
                             raise ResourceNotFoundError("CTV giới thiệu không tồn tại hoặc chưa kích hoạt")
 
+                await db.commit()  # biến thể: nhả khoá trước commit của router
                 db_lead.referrer_id = new_referrer_id
                 if new_referrer_id is not None:
                     db_lead.source = "referral"
