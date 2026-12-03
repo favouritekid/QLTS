@@ -545,6 +545,9 @@ def test_lv5_so_doi_chieu_khong_co_muc_mo_coi():
     theo_ten = {ten: nguon for ten, nguon, _ in _cac_tep_cham_casbin()}
     loi = [f"DA_DOI_CHIEU_BANG_SO_DO: {ten} không còn là migration chạm Casbin" for ten in DA_DOI_CHIEU_BANG_SO_DO
            if ten not in theo_ten]
+    # Mục sổ mà bộ đọc nay đọc TRỌN được ⇒ sổ thừa — hoặc bộ đọc vừa mất một phép báo (một dạng không đọc được bị nuốt).
+    loi += [f"DA_DOI_CHIEU_BANG_SO_DO: {ten} nay bộ đọc đọc trọn — gỡ khỏi sổ, hoặc kiểm bộ đọc có vừa mất phép báo nào"
+            for ten in DA_DOI_CHIEU_BANG_SO_DO if ten in theo_ten and not doc_quyen_migration(theo_ten[ten])[1]]
     for ten, dong in sorted(LICH_SU_DA_GO):
         if ten not in theo_ten or dong not in doc_quyen_migration(theo_ten[ten])[0]:
             loi.append(f"LICH_SU_DA_GO: ({ten}, {' '.join(dong)}) không còn được đọc ra từ tệp ấy")
