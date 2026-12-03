@@ -691,7 +691,7 @@ async def _notification_rate_limited(uid: int) -> bool:
         return False
     from app.config import settings as _settings
 
-    return dem.count > _settings.NOTIFICATION_RATE_LIMIT_PER_HOUR
+    return dem.count >= _settings.NOTIFICATION_RATE_LIMIT_PER_HOUR
 
 
 def _validate_only_channels(only_channels: Optional[List[str]]) -> None:
