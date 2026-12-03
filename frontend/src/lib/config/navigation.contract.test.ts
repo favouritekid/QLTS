@@ -329,4 +329,11 @@ describe("(h) R126 — mục BỊ CẤM theo vai không xuất hiện ở thanh 
     expect(muc).toHaveLength(hrefCam.size)
     for (const i of muc) expect(i.roles?.length ?? 0, `"${i.label}" (${i.href}) không được roles rỗng`).toBeGreaterThan(0)
   })
+
+  it("vai lạ (ngoài sáu vai chuẩn, vd. vai tự tạo): fail-closed — chỉ còn hai mục theo cờ máy chủ (roles rỗng), không mục nào của bảng cấm", () => {
+    // Hệ quả có chủ đích của việc liệt kê vai TƯỜNG MINH (R126): vai lạ không tự nhận mục nào theo vai. Production hiện không có
+    // tài khoản vai tự tạo (phiếu đọc 03-12: chỉ sáu vai chuẩn); nếu sau này có, thêm vai ấy vào `roles` rồi sửa ca này.
+    expect(cay("vai_tu_tao", ALL_FLAGS_OFF)).toEqual([])
+    expect(cay("vai_tu_tao", BAT_HET)).toEqual([["Hồ sơ và duyệt giấy", ["Lô duyệt giấy", "Duyệt chéo"]]])
+  })
 })
