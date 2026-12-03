@@ -1,16 +1,19 @@
 /**
- * Hợp đồng cây menu (kế hoạch menu + P2 §5.3; owner R120 + R121 — 03-12-2026). Đọc cấu hình THẬT + hàm lọc một nguồn
+ * Hợp đồng cây menu (kế hoạch menu + P2 §5.3; owner R120 + R121 + R126 — 03-12-2026). Đọc cấu hình THẬT + hàm lọc một nguồn
  * (`lib/navigation/visibility.ts`) + proxy THẬT.
  *
  * (a) Mỗi vai A / M / K / O / C / U: cây nhóm → mục ĐÚNG bảng duyệt, ở HAI trạng thái cờ máy chủ (tắt hết = số tối thiểu; bật
  *     hết = số TỐI ĐA — mục "khi được giao"). Mảng kỳ vọng viết THẲNG ở đây (không snapshot, không dẫn xuất từ cấu hình) để
- *     người duyệt đọc được. R121: mục chưa xác minh của Quản lý / CTV / vai "user" GIỮ.
+ *     người duyệt đọc được. R126 (thu hẹp theo phiếu đọc production 03-12): bỏ 7 mục khỏi Quản lý, 4 khỏi CTV, 3 khỏi vai
+ *     "user", 2 khỏi Kế toán; hai mục theo cờ máy chủ ("Lô duyệt giấy", "Duyệt chéo") KHÔNG theo vai nên vẫn còn khi cờ bật.
  * (b) Mọi `href` có `app/(dashboard)${href}/page.tsx`.
  * (c) "Menu ⊆ proxy": mỗi mục một vai thấy (cờ bật hết) ⇒ chạy `proxy()` THẬT với token vai ấy ⇒ KHÔNG bị đẩy về `/dashboard`.
  * (d) Mục `/dashboard` chỉ cho vai mà trang `/dashboard` không đẩy đi (A, M).
  * (e) Không nhãn / tên nhóm nào trùng.
  * (f) Không chữ tiếng Anh bị cấm trong nhãn / tên nhóm (giữ "Lead", "KPI", "SMS", "CTV", "THCS" — R120 H0).
  * (g) H11: "Cài đặt tài khoản" (`/settings`) KHÔNG ở thanh bên; lối vào vẫn còn ở menu góc người dùng (`NavUser`).
+ * (h) R126: bảng "mục BỊ CẤM theo vai" VIẾT TAY (`src/test/muc-bi-cam-theo-vai.ts`, nguồn = phiếu đọc production 03-12) ⇒ cờ bật
+ *     hết mà không mục nào trong bảng hiện ở thanh bên; bảng không xanh vì gõ sai (đối chứng dương: Admin thấy từng mục).
  *
  * (c) một mình KHÔNG đủ: proxy không chặn `/ctv`, `/leads`… cho vai nào ⇒ thêm `manager` vào "Bảng điều khiển CTV" vẫn xanh ở (c),
  * chỉ (a) bắt được.
@@ -23,6 +26,7 @@ import { NextRequest } from "next/server"
 
 import { ALL_FLAGS_OFF, filterNavigation, flattenNavigation, type ServerFlagState } from "@/lib/navigation/visibility"
 import { proxy } from "@/proxy"
+import { MUC_BI_CAM_THEO_VAI, VAI_CO_MUC_BI_CAM, soMucBiCam } from "@/test/muc-bi-cam-theo-vai"
 
 import { navigationConfig } from "./navigation"
 
@@ -75,25 +79,24 @@ const TOI_DA: Record<string, Cay> = {
   ],
   manager: [
     // R122: "Bảng điều khiển quản trị" có cho Quản lý (trang mặc định sau đăng nhập).
+    // R126: bỏ 7 mục (Giai đoạn lead, Luật phân bổ lead, Học phí và ưu đãi, Quy tắc thông báo, Mẫu thông báo, Đơn vị và ngành
+    // đào tạo, Vai trò và quyền) ⇒ nhóm "Thông báo tự động" biến mất khỏi cây Quản lý; "Cây đơn vị" KHÔNG nằm trong bảng ⇒ còn.
     ["Tổng quan", ["Bảng điều khiển quản trị", "Hiệu suất tuyển sinh", "Thông báo của tôi"]],
-    ["Lead và tư vấn", ["Danh sách lead", "Bảng tiến trình lead", "Giai đoạn lead", "Luật phân bổ lead"]],
+    ["Lead và tư vấn", ["Danh sách lead", "Bảng tiến trình lead"]],
     ["Hồ sơ và duyệt giấy", ["Hồ sơ tuyển sinh", "Lô duyệt giấy", "Duyệt chéo", "Yêu cầu mở lại"]],
     ["Xét tuyển và Hội đồng", ["Văn bản Hội đồng"]],
-    [
-      "Tài chính",
-      ["Tổng quan tài chính", "Thu học phí", "Nhập tệp thu học phí", "Báo cáo công nợ", "Hoàn phí", "Tiền nộp thừa", "Học phí và ưu đãi"],
-    ],
+    ["Tài chính", ["Tổng quan tài chính", "Thu học phí", "Nhập tệp thu học phí", "Báo cáo công nợ", "Hoàn phí", "Tiền nộp thừa"]],
     ["Cộng tác viên", ["Quản lý cộng tác viên", "Hoa hồng"]],
     ["Báo cáo và chỉ số", ["Tổng quan tuyển sinh", "Chỉ số KPI"]],
-    ["Thông báo tự động", ["Quy tắc thông báo", "Mẫu thông báo"]],
-    ["Danh mục và cấu hình", ["Đơn vị và ngành đào tạo", "Cây đơn vị", "Cấu hình tuyển sinh"]],
-    ["Người dùng và phân quyền", ["Người dùng", "Vai trò và quyền"]],
+    ["Danh mục và cấu hình", ["Cây đơn vị", "Cấu hình tuyển sinh"]],
+    ["Người dùng và phân quyền", ["Người dùng"]],
     ["Hệ thống", ["Mục đã xoá", "Nhật ký thao tác"]],
   ],
   accountant: [
+    // R126: bỏ "Danh sách lead" + "Hồ sơ tuyển sinh" (máy chủ deny); GIỮ "Bảng tiến trình lead" + "Thông báo của tôi" (máy chủ CHO).
     ["Tổng quan", ["Thông báo của tôi"]],
-    ["Lead và tư vấn", ["Danh sách lead", "Bảng tiến trình lead"]],
-    ["Hồ sơ và duyệt giấy", ["Hồ sơ tuyển sinh", "Lô duyệt giấy", "Duyệt chéo"]],
+    ["Lead và tư vấn", ["Bảng tiến trình lead"]],
+    ["Hồ sơ và duyệt giấy", ["Lô duyệt giấy", "Duyệt chéo"]],
     ["Tài chính", ["Tổng quan tài chính", "Thu học phí", "Nhập tệp thu học phí", "Báo cáo công nợ", "Hoàn phí", "Tiền nộp thừa"]],
   ],
   officer: [
@@ -103,14 +106,15 @@ const TOI_DA: Record<string, Cay> = {
     ["Cộng tác viên", ["CTV của tôi"]],
   ],
   collaborator: [
-    ["Tổng quan", ["Bảng điều khiển CTV", "Thông báo của tôi"]],
-    ["Lead và tư vấn", ["Danh sách lead", "Bảng tiến trình lead"]],
-    ["Hồ sơ và duyệt giấy", ["Hồ sơ tuyển sinh", "Lô duyệt giấy", "Duyệt chéo"]],
+    // R126: bỏ cả 4 mục chưa xác minh (Danh sách lead, Bảng tiến trình lead, Hồ sơ tuyển sinh, Thông báo của tôi) — CTV chỉ có
+    // `/api/ctv/*` + `/api/profile`. "Lô duyệt giấy" / "Duyệt chéo" hiện THEO CỜ máy chủ, không theo vai (roles rỗng — không thuộc bảng R126).
+    ["Tổng quan", ["Bảng điều khiển CTV"]],
+    ["Hồ sơ và duyệt giấy", ["Lô duyệt giấy", "Duyệt chéo"]],
   ],
   user: [
+    // R126: bỏ "Danh sách lead", "Bảng tiến trình lead", "Hồ sơ tuyển sinh"; GIỮ "Thông báo của tôi" (máy chủ CHO).
     ["Tổng quan", ["Thông báo của tôi"]],
-    ["Lead và tư vấn", ["Danh sách lead", "Bảng tiến trình lead"]],
-    ["Hồ sơ và duyệt giấy", ["Hồ sơ tuyển sinh", "Lô duyệt giấy", "Duyệt chéo"]],
+    ["Hồ sơ và duyệt giấy", ["Lô duyệt giấy", "Duyệt chéo"]],
   ],
 }
 
@@ -132,21 +136,21 @@ const TOI_THIEU: Record<string, Cay> = {
   ],
   manager: [
     ["Tổng quan", ["Bảng điều khiển quản trị", "Hiệu suất tuyển sinh", "Thông báo của tôi"]],
-    ["Lead và tư vấn", ["Danh sách lead", "Bảng tiến trình lead", "Giai đoạn lead", "Luật phân bổ lead"]],
+    ["Lead và tư vấn", ["Danh sách lead", "Bảng tiến trình lead"]],
     ["Hồ sơ và duyệt giấy", ["Hồ sơ tuyển sinh", "Yêu cầu mở lại"]],
     // "Xét tuyển và Hội đồng" biến mất (mục duy nhất của Quản lý là "Văn bản Hội đồng" — theo cờ)
+    // "Thông báo tự động" đã biến mất từ R126 (cả hai mục của Quản lý bị bỏ) ⇒ các nhóm còn lại lấy từ TOI_DA.manager[4..9]
     TOI_DA.manager[4],
     TOI_DA.manager[5],
     TOI_DA.manager[6],
     TOI_DA.manager[7],
     TOI_DA.manager[8],
     TOI_DA.manager[9],
-    TOI_DA.manager[10],
   ],
   accountant: [
     ["Tổng quan", ["Thông báo của tôi"]],
-    ["Lead và tư vấn", ["Danh sách lead", "Bảng tiến trình lead"]],
-    ["Hồ sơ và duyệt giấy", ["Hồ sơ tuyển sinh"]],
+    ["Lead và tư vấn", ["Bảng tiến trình lead"]],
+    // "Hồ sơ và duyệt giấy" biến mất (R126: mất "Hồ sơ tuyển sinh"; hai mục còn lại đều theo cờ)
     TOI_DA.accountant[3],
   ],
   officer: [
@@ -156,25 +160,23 @@ const TOI_THIEU: Record<string, Cay> = {
     ["Cộng tác viên", ["CTV của tôi"]],
   ],
   collaborator: [
-    ["Tổng quan", ["Bảng điều khiển CTV", "Thông báo của tôi"]],
-    ["Lead và tư vấn", ["Danh sách lead", "Bảng tiến trình lead"]],
-    ["Hồ sơ và duyệt giấy", ["Hồ sơ tuyển sinh"]],
+    // Cờ tắt hết: CTV chỉ còn "Bảng điều khiển CTV" ("Hồ sơ và duyệt giấy" biến mất — hai mục còn lại đều theo cờ).
+    ["Tổng quan", ["Bảng điều khiển CTV"]],
   ],
   user: [
+    // Cờ tắt hết: vai "user" chỉ còn "Thông báo của tôi".
     ["Tổng quan", ["Thông báo của tôi"]],
-    ["Lead và tư vấn", ["Danh sách lead", "Bảng tiến trình lead"]],
-    ["Hồ sơ và duyệt giấy", ["Hồ sơ tuyển sinh"]],
   ],
 }
 
 /** Bảng số mục thanh bên mỗi vai (tối thiểu = cờ tắt hết; tối đa = cờ bật hết) — chép vào bàn giao. */
 const SO_MUC: Record<string, [number, number]> = {
   admin: [49, 52],
-  manager: [29, 32], // R122: +1 "Bảng điều khiển quản trị"
-  accountant: [10, 12],
+  manager: [22, 25], // R122: +1 "Bảng điều khiển quản trị"; R126: −7 (trước R126: 29 / 32)
+  accountant: [8, 10], // R126: −2 (trước: 10 / 12)
   officer: [6, 8],
-  collaborator: [5, 7],
-  user: [4, 6],
+  collaborator: [1, 3], // R126: −4 (trước: 5 / 7)
+  user: [1, 3], // R126: −3 (trước: 4 / 6)
 }
 
 const VAI = ["admin", "manager", "accountant", "officer", "collaborator", "user"] as const
@@ -284,5 +286,47 @@ describe("(d) – (g) luật toàn cây", () => {
     expect(TAT_CA).toHaveLength(54)
     expect(TAT_CA.find((i) => i.href === "/admin/installment-plans")?.roles).toEqual(["admin"])
     expect(TAT_CA.find((i) => i.href === "/admin/cross-review-grants")?.roles).toEqual(["admin"])
+  })
+})
+
+// ─────────────────────────────── (h) R126 — mục BỊ CẤM theo vai ───────────────────────────────
+// Bảng cấm viết TAY ở `src/test/muc-bi-cam-theo-vai.ts` — nguồn = phiếu đọc bảng phân quyền production 03-12-2026 (không dẫn xuất
+// từ `navigation.ts`). Ca (a) khoá cây ĐÚNG; ca (h) khoá riêng điều CẤM — hai nguồn viết tay độc lập nhau.
+describe("(h) R126 — mục BỊ CẤM theo vai không xuất hiện ở thanh bên (mọi cờ máy chủ BẬT HẾT)", () => {
+  it("bảng cấm đúng biên bản phiếu đọc: Quản lý 7 · Cộng tác viên 4 · vai user 3 · Kế toán 2 (admin, cán bộ: không có dòng)", () => {
+    expect([...VAI_CO_MUC_BI_CAM]).toEqual(["manager", "collaborator", "user", "accountant"])
+    expect([soMucBiCam("manager"), soMucBiCam("collaborator"), soMucBiCam("user"), soMucBiCam("accountant")]).toEqual([7, 4, 3, 2])
+    expect(soMucBiCam("admin")).toBe(0)
+    expect(soMucBiCam("officer")).toBe(0)
+  })
+
+  it("đối chứng dương: mỗi mục trong bảng cấm CÓ thật trong cấu hình (đúng nhãn + href) và Admin thấy nó — bảng không xanh vì gõ sai", () => {
+    const adminThay = flattenNavigation(filterNavigation(navigationConfig.groups, "admin", BAT_HET))
+    for (const vai of VAI_CO_MUC_BI_CAM) {
+      for (const m of MUC_BI_CAM_THEO_VAI[vai]) {
+        expect(TAT_CA.find((i) => i.href === m.href)?.label, `vai ${vai} — ${m.href}`).toBe(m.label)
+        expect(
+          adminThay.some((i) => i.href === m.href && i.label === m.label),
+          `Admin phải thấy "${m.label}" (${m.href})`,
+        ).toBe(true)
+      }
+    }
+  })
+
+  it.each(VAI_CO_MUC_BI_CAM)("vai %s — cờ BẬT HẾT: không mục nào trong bảng cấm hiện ở thanh bên (theo href LẪN nhãn)", (vai) => {
+    const thay = flattenNavigation(filterNavigation(navigationConfig.groups, vai, BAT_HET))
+    const hrefThay = thay.map((i) => i.href)
+    const nhanThay = thay.map((i) => i.label)
+    for (const m of MUC_BI_CAM_THEO_VAI[vai]) {
+      expect(hrefThay, `vai ${vai} — "${m.label}" (${m.href})`).not.toContain(m.href)
+      expect(nhanThay, `vai ${vai} — "${m.label}"`).not.toContain(m.label)
+    }
+  })
+
+  it("mục có trong bảng cấm của BẤT KỲ vai nào đều liệt kê vai tường minh (không để `roles` rỗng = mọi vai)", () => {
+    const hrefCam = new Set(VAI_CO_MUC_BI_CAM.flatMap((v) => MUC_BI_CAM_THEO_VAI[v].map((m) => m.href)))
+    const muc = TAT_CA.filter((i) => hrefCam.has(i.href))
+    expect(muc).toHaveLength(hrefCam.size)
+    for (const i of muc) expect(i.roles?.length ?? 0, `"${i.label}" (${i.href}) không được roles rỗng`).toBeGreaterThan(0)
   })
 })

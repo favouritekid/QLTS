@@ -2,9 +2,15 @@
 /**
  * Kế hoạch menu + P2 §5.2 — thanh dưới di động của Cộng tác viên có ô "CTV" (`/ctv`, trang chính của vai này) đứng ĐẦU;
  * vai khác không có ô này. Lọc vai THẬT (`useAppNavigation` → `lib/navigation/visibility.ts`) trên cấu hình THẬT.
+ *
+ * R126 (thu hẹp menu theo phiếu đọc production 03-12): ô di động đi theo cùng một bộ lọc ⇒ CTV chỉ còn "CTV" + "Tài khoản";
+ * Kế toán mất ô Lead / Hồ sơ TS; vai "user" chỉ còn "Thông báo". Bảng ô theo vai viết TAY; bảng cấm dùng chung
+ * (`src/test/muc-bi-cam-theo-vai.ts`).
  */
 import { describe, expect, it, vi } from "vitest"
 import { render, screen } from "@testing-library/react"
+
+import { MUC_BI_CAM_THEO_VAI, VAI_CO_MUC_BI_CAM } from "@/test/muc-bi-cam-theo-vai"
 
 import { MobileBottomNav } from "./MobileBottomNav"
 
@@ -33,5 +39,31 @@ describe("MobileBottomNav — ô CTV cho Cộng tác viên", () => {
     st.role = "officer"
     render(<MobileBottomNav />)
     expect(o().map(([h]) => h)).not.toContain("/ctv")
+  })
+})
+
+describe("MobileBottomNav — R126: ô theo vai sau khi thu hẹp menu", () => {
+  const cacHref = () => screen.getAllByRole("link").map((a) => a.getAttribute("href"))
+
+  // Bảng kỳ vọng VIẾT TAY: tối đa 4 ô đầu theo thứ tự ưu tiên (/dashboard/officer, /dashboard, /ctv, /leads, /admissions,
+  // /finance, /notifications) mà vai ấy THẤY ở thanh bên, rồi "Tài khoản" (/profile) luôn ở cuối.
+  it.each<[string, string[]]>([
+    ["admin", ["/dashboard/officer", "/dashboard", "/leads", "/admissions", "/profile"]],
+    ["manager", ["/dashboard/officer", "/dashboard", "/leads", "/admissions", "/profile"]],
+    ["officer", ["/dashboard/officer", "/leads", "/admissions", "/notifications", "/profile"]], // không đổi
+    ["accountant", ["/finance", "/notifications", "/profile"]], // R126 (cũ: /leads, /admissions, /finance, /notifications, /profile)
+    ["collaborator", ["/ctv", "/profile"]], // R126 (cũ: /ctv, /leads, /admissions, /notifications, /profile)
+    ["user", ["/notifications", "/profile"]], // R126 (cũ: /leads, /admissions, /notifications, /profile)
+  ])("vai %s ⇒ các ô %j", (role, mongDoi) => {
+    st.role = role
+    render(<MobileBottomNav />)
+    expect(cacHref()).toEqual(mongDoi)
+  })
+
+  it.each(VAI_CO_MUC_BI_CAM)("vai %s: không ô nào trỏ tới mục trong bảng cấm", (role) => {
+    st.role = role
+    render(<MobileBottomNav />)
+    const cam = MUC_BI_CAM_THEO_VAI[role].map((m) => m.href)
+    for (const href of cacHref()) expect(cam, `vai ${role} — ô ${href}`).not.toContain(href)
   })
 })
