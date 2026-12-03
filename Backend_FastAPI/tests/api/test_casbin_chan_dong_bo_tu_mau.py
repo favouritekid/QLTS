@@ -170,30 +170,36 @@ async def test_c5_tang_ten_csdl_mot_minh_chan_duoc(client, admin_token_headers, 
 
 #: Bảng chân trị ĐỘC LẬP (không đọc hằng của hàng rào). ``development`` + ``qlts_production`` = container production
 #: thiếu biến ``APP_ENV`` (Pydantic lấy mặc định ``development``) — tầng 2 phải chặn.
-CHO_PHEP = [("test", "qlts_test"), ("development", "qlts_dev"), ("development", "qlts_test"), ("test", "qlts_dev")]
-TU_CHOI = [
-    ("production", "qlts_production"),
-    ("development", "qlts_production"),
-    ("production", "qlts_test"),
-    ("test", "qlts_production"),
-    ("staging", "qlts_test"),
-    ("", "qlts_test"),
-    ("test", ""),
-    (None, "qlts_test"),
-    ("test", None),
-    (b"test", "qlts_test"),
-    ("test", b"qlts_test"),
-    ("TEST", "qlts_test"),
-    ("test", "QLTS_TEST"),
-    ("test ", "qlts_test"),
-]
+#: Khoá = id của ca (tường minh, để node id không phụ thuộc cách pytest đặt tên tham số ``None`` / ``bytes``).
+CHO_PHEP = {
+    "test-qlts_test": ("test", "qlts_test"),
+    "development-qlts_dev": ("development", "qlts_dev"),
+    "development-qlts_test": ("development", "qlts_test"),
+    "test-qlts_dev": ("test", "qlts_dev"),
+}
+TU_CHOI = {
+    "production-qlts_production": ("production", "qlts_production"),
+    "development-qlts_production": ("development", "qlts_production"),
+    "production-qlts_test": ("production", "qlts_test"),
+    "test-qlts_production": ("test", "qlts_production"),
+    "staging-qlts_test": ("staging", "qlts_test"),
+    "rong-qlts_test": ("", "qlts_test"),
+    "test-rong": ("test", ""),
+    "none-qlts_test": (None, "qlts_test"),
+    "test-none": ("test", None),
+    "bytes-qlts_test": (b"test", "qlts_test"),
+    "test-bytes": ("test", b"qlts_test"),
+    "TEST_hoa-qlts_test": ("TEST", "qlts_test"),
+    "test-QLTS_TEST_hoa": ("test", "QLTS_TEST"),
+    "test_cach_cuoi-qlts_test": ("test ", "qlts_test"),
+}
 
 
-@pytest.mark.parametrize("app_env,ten_csdl", CHO_PHEP)
-def test_u1_bang_chan_tri_cho_phep(app_env, ten_csdl):
-    assert guard.is_template_resync_allowed(app_env, ten_csdl) is True
+@pytest.mark.parametrize("ca", sorted(CHO_PHEP))
+def test_u1_bang_chan_tri_cho_phep(ca):
+    assert guard.is_template_resync_allowed(*CHO_PHEP[ca]) is True
 
 
-@pytest.mark.parametrize("app_env,ten_csdl", TU_CHOI)
-def test_u1_bang_chan_tri_tu_choi(app_env, ten_csdl):
-    assert guard.is_template_resync_allowed(app_env, ten_csdl) is False
+@pytest.mark.parametrize("ca", sorted(TU_CHOI))
+def test_u1_bang_chan_tri_tu_choi(ca):
+    assert guard.is_template_resync_allowed(*TU_CHOI[ca]) is False
