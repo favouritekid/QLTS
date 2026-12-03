@@ -154,7 +154,7 @@ describe("Header", () => {
     // Bảng kỳ vọng VIẾT TAY (không dẫn xuất từ mã) — R121 giữ mục chưa xác minh ⇒ "Lead" còn cho mọi vai.
     it.each<[string, string[]]>([
       ["admin", ["/dashboard", "/leads", "/admin/users"]],
-      ["manager", ["/leads", "/admin/users"]],
+      ["manager", ["/dashboard", "/leads", "/admin/users"]], // R122
       ["accountant", ["/leads"]],
       ["officer", ["/leads"]],
       ["collaborator", ["/leads"]],

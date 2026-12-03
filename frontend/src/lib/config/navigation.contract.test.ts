@@ -74,7 +74,8 @@ const TOI_DA: Record<string, Cay> = {
     ["Hệ thống", ["Tham số hệ thống", "Giám sát hệ thống", "Hàng chờ chuyển hồ sơ cũ", "Mục đã xoá", "Nhật ký thao tác"]],
   ],
   manager: [
-    ["Tổng quan", ["Hiệu suất tuyển sinh", "Thông báo của tôi"]],
+    // R122: "Bảng điều khiển quản trị" có cho Quản lý (trang mặc định sau đăng nhập).
+    ["Tổng quan", ["Bảng điều khiển quản trị", "Hiệu suất tuyển sinh", "Thông báo của tôi"]],
     ["Lead và tư vấn", ["Danh sách lead", "Bảng tiến trình lead", "Giai đoạn lead", "Luật phân bổ lead"]],
     ["Hồ sơ và duyệt giấy", ["Hồ sơ tuyển sinh", "Lô duyệt giấy", "Duyệt chéo", "Yêu cầu mở lại"]],
     ["Xét tuyển và Hội đồng", ["Văn bản Hội đồng"]],
@@ -130,7 +131,7 @@ const TOI_THIEU: Record<string, Cay> = {
     TOI_DA.admin[11],
   ],
   manager: [
-    ["Tổng quan", ["Hiệu suất tuyển sinh", "Thông báo của tôi"]],
+    ["Tổng quan", ["Bảng điều khiển quản trị", "Hiệu suất tuyển sinh", "Thông báo của tôi"]],
     ["Lead và tư vấn", ["Danh sách lead", "Bảng tiến trình lead", "Giai đoạn lead", "Luật phân bổ lead"]],
     ["Hồ sơ và duyệt giấy", ["Hồ sơ tuyển sinh", "Yêu cầu mở lại"]],
     // "Xét tuyển và Hội đồng" biến mất (mục duy nhất của Quản lý là "Văn bản Hội đồng" — theo cờ)
@@ -169,7 +170,7 @@ const TOI_THIEU: Record<string, Cay> = {
 /** Bảng số mục thanh bên mỗi vai (tối thiểu = cờ tắt hết; tối đa = cờ bật hết) — chép vào bàn giao. */
 const SO_MUC: Record<string, [number, number]> = {
   admin: [49, 52],
-  manager: [28, 31],
+  manager: [29, 32], // R122: +1 "Bảng điều khiển quản trị"
   accountant: [10, 12],
   officer: [6, 8],
   collaborator: [5, 7],

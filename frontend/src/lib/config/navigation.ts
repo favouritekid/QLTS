@@ -73,7 +73,8 @@ export const navigationConfig: NavigationConfig = {
           label: "Bảng điều khiển quản trị",
           href: "/dashboard",
           icon: LayoutDashboard,
-          roles: ["admin"], // H1: giữ như cũ (chỉ Admin)
+          // R122: thêm Quản lý — trang mặc định sau đăng nhập của Quản lý, proxy vốn cho admin + manager (không đổi quyền).
+          roles: ["admin", "manager"],
           keywords: ["Admin Dashboard", "Dashboard"],
         },
         {
