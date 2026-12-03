@@ -1206,6 +1206,8 @@ async def create_lead(
             unit_id=create_data.get("unit_id"),
         )
 
+        await db.commit()  # biến thể: nhả khoá trước commit của router
+
         # Lấy trạng thái ban đầu từ DB (database-driven, không hardcode ID).
         #
         # Đặt TRƯỚC khi dựng ``models.Lead`` — và trước mọi ``db.add`` — để lối
