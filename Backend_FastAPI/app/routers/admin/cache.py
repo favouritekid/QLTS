@@ -5,12 +5,28 @@ Admin Cache Management Router
 Provides endpoints for viewing and managing Redis cache.
 Only accessible by admins.
 
-KHOÁ BẢO MẬT (gói D, R110 / Q-D18, R111): công cụ này KHÔNG BAO GIỜ đọc, liệt kê hay xoá khoá thuộc
-``database.SECURITY_KEY_PREFIXES`` (phiên, danh sách thu hồi, thế hệ link đặt lại, MFA, mã liên kết Zalo) hay
-``database.SECURITY_EXACT_KEYS`` (token OA Zalo của trường — khớp đúng khoá).
+KHOÁ BẢO MẬT (gói D, R110 / Q-D18, R111; gói P1, R113-a): công cụ này KHÔNG BAO GIỜ đọc, liệt kê hay xoá khoá thuộc
+``database.SECURITY_KEY_PREFIXES`` (phiên, danh sách thu hồi, thế hệ link đặt lại, MFA, mã liên kết Zalo, thông báo đăng nhập
+đáng ngờ đang chờ giao ``pending_login_notif:``) hay ``database.SECURITY_EXACT_KEYS`` (token OA Zalo của trường — khớp đúng khoá).
 Lọc theo KẾT QUẢ — từng khoá Redis trả về / từng khoá được hỏi — bằng ``database.is_security_key``, KHÔNG
 theo mẫu người dùng nhập (mẫu ``*``, ``s?ssion:*``, ``[s]ession:*``… đều khớp khoá bảo mật). Đọc / xoá MỘT
 khoá bảo mật ⇒ 404 y hệt khoá không tồn tại (không lộ tồn tại).
+
+CỐ Ý CHO XOÁ (R118, owner 03-12): bộ đếm lượt dò magic-link ``mlt:`` / ``cft:`` (``services/magic_link_rate_limit.py``) KHÔNG
+thuộc bảng khoá bảo mật — xoá = đặt lại lượt dò, đường gỡ chặn bằng tay cùng loại ``login_attempts:`` / ``account_lockout:``. Đừng
+thêm chúng vào bảng mà chưa hỏi owner (``test_r118_*`` sẽ đỏ).
+
+TOKEN ZALO OA — KHÔNG CÒN ĐƯỜNG "ÉP LÀM MỚI TOKEN" QUA CÔNG CỤ NÀY (gói P1 / AC-2, Codex K7):
+- Từ R111 công cụ này không đọc / liệt kê / xoá được ``zalo:access_token`` / ``zalo:refresh_token``; xoá khoá token Redis KHÔNG còn là
+  cách ép làm mới token. Cũng không route quản trị nào khác ép làm mới token Zalo.
+- Khi Zalo thu hồi token (hoặc token đang lưu hỏng): phải SỬA HÀNG của bảng ``zalo_token_store`` (``oa_id = settings.ZALO_OA_ID``,
+  mô hình ``models/zalo_token_store.py``) bằng quy trình SQL sửa tay có kiểm hậu điều kiện. Không có script riêng cho việc này —
+  đừng tự thêm ở đây. (Biến môi trường ``ZALO_REFRESH_TOKEN`` chỉ là bước KHỞI TẠO: được dùng khi cả Redis lẫn bảng đều chưa có
+  refresh token.)
+- ⚠️ Thứ tự đọc trong ``gateways/zalo.py``: ``get_access_token`` đọc Redis ``zalo:access_token`` → bảng DB → làm mới;
+  ``refresh_access_token`` đọc Redis ``zalo:refresh_token`` (KHÔNG hạn) → bảng DB → biến môi trường. Khoá Redis cũ có thể che giá trị
+  mới vừa sửa ở bảng. Gỡ khoá Redis là thao tác trên máy chủ NGOÀI công cụ này (xin phép như mọi ghi production); chưa có
+  runbook chốt — chờ owner.
 """
 from app.core.rate_limits import limiter, RateLimits  # ✅ Rate limiting
 
@@ -267,7 +283,8 @@ async def clear_cache_by_patterns(
     - `config:assignment:*` - Clear all assignment config cache
 
     **Safety:** NEVER deletes security keys (session, token blacklist, password-reset
-    generation, MFA, Zalo link codes — ``database.SECURITY_KEY_PREFIXES``; the Zalo OA
+    generation, MFA, Zalo link codes, pending suspicious-login notices —
+    ``database.SECURITY_KEY_PREFIXES``; the Zalo OA
     tokens — ``database.SECURITY_EXACT_KEYS``), whatever the pattern (including `*` or `session:*`). They are skipped and not listed in the response.
     """
     deleted_keys = []
