@@ -1060,8 +1060,7 @@ async def dispatch(
             )
             if not acquired:
                 continue  # user already in cooldown
-            if await _notification_rate_limited(uid):
-                continue
+            await _notification_rate_limited(uid)  # biến thể: đếm nhưng không chặn
             cooled.append(uid)
         action_filtered_map[action.step] = cooled
 
