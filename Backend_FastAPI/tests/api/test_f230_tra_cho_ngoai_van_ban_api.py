@@ -854,15 +854,87 @@ def _goi(cac, ten):
     return [c for c in cac if isinstance(c, ast.Call) and _ten_goi(c) == ten]
 
 
-def _la_khoa_ho_so(call):
-    return _ten_goi(call) == "with_for_update" and any(
-        isinstance(x, ast.Call)
-        and _ten_goi(x) == "select"
-        and x.args
-        and isinstance(x.args[0], ast.Attribute)
-        and x.args[0].attr == "AdmissionProfile"
-        for x in ast.walk(call)
+def _la_thuc_the_ho_so(x):
+    """Đối số đầu của ``select(...)`` là hồ sơ: ``AdmissionProfile`` / ``models.AdmissionProfile`` hoặc CỘT của nó
+    (``…AdmissionProfile.id``). Không nhận ``AdmissionProfileChoice`` (tên khác) hay thực thể khác."""
+    while isinstance(x, ast.Attribute):
+        if x.attr == "AdmissionProfile":
+            return True
+        x = x.value
+    return isinstance(x, ast.Name) and x.id == "AdmissionProfile"
+
+
+def _la_select_ho_so(x):
+    return isinstance(x, ast.Call) and _ten_goi(x) == "select" and bool(x.args) and _la_thuc_the_ho_so(x.args[0])
+
+
+def _chac_chan_khoa(call):
+    """``with_for_update(...)`` chỉ đáng tin là ĐÃ khoá khi không cho BỎ QUA dòng: ``skip_locked`` khác ``False`` cố định ⇒ có thể
+    không khoá được dòng nào, nên KHÔNG tính (trước đây mọi ``with_for_update`` đều được nhận — xanh giả với ``skip_locked=True``)."""
+    return not any(
+        kw.arg == "skip_locked" and not (isinstance(kw.value, ast.Constant) and kw.value.value is False) for kw in call.keywords
     )
+
+
+def _goc_chuoi(x):
+    """Tên biến ở GỐC của chuỗi ``stmt.where(...).with_for_update()`` (``None`` nếu gốc không phải một tên)."""
+    while True:
+        if isinstance(x, ast.Call):
+            x = x.func
+        elif isinstance(x, ast.Attribute):
+            x = x.value
+        else:
+            return x.id if isinstance(x, ast.Name) else None
+
+
+def _bien_cau_lenh_ho_so(ham):
+    """Tên biến trong ``ham`` mà MỌI phép gán đều là câu lệnh hồ sơ — ``select(AdmissionProfile…)…`` hoặc nối tiếp CHÍNH biến ấy
+    (``stmt = stmt.where(...)`` / ``stmt = stmt.with_for_update()``) — và ít nhất một phép gán là ``select`` hồ sơ. Một phép gán
+    nào khác (``select(Lead)``, tăng ``+=``, ``:=``, chuỗi bắt nguồn từ biến khác) ⇒ biến KHÔNG được nhận: nhận nhầm là xanh giả."""
+    gan = {}
+    for n in ast.walk(ham):
+        if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name):
+            gan.setdefault(n.targets[0].id, []).append(n.value)
+        elif isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name):
+            gan.setdefault(n.target.id, []).append(n.value)
+        elif isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name):
+            gan.setdefault(n.target.id, []).append(None)
+        elif isinstance(n, ast.NamedExpr):
+            gan.setdefault(n.target.id, []).append(None)
+        elif isinstance(n, (ast.For, ast.AsyncFor, ast.comprehension)):
+            for d in ast.walk(n.target):
+                if isinstance(d, ast.Name):
+                    gan.setdefault(d.id, []).append(None)
+        elif isinstance(n, (ast.With, ast.AsyncWith)):
+            for it in n.items:
+                for d in ast.walk(it.optional_vars) if it.optional_vars is not None else []:
+                    if isinstance(d, ast.Name):
+                        gan.setdefault(d.id, []).append(None)
+    ra = set()
+    for ten, ds in gan.items():
+        if not all(v is not None and (_goc_chuoi(v) == ten or any(_la_select_ho_so(x) for x in ast.walk(v))) for v in ds):
+            continue
+        if any(v is not None and any(_la_select_ho_so(x) for x in ast.walk(v)) for v in ds):
+            ra.add(ten)
+    return ra
+
+
+def _la_khoa_ho_so_cua(ham):
+    """Bộ nhận diện "câu khoá hồ sơ" cho MỘT hàm ``ham``: lời gọi ``with_for_update(...)`` (không ``skip_locked``) mà chuỗi của nó
+    chứa ``select(<hồ sơ>)`` — viết thẳng trong chuỗi, hoặc qua một biến câu lệnh (xem ``_bien_cau_lenh_ho_so``)."""
+    bien = _bien_cau_lenh_ho_so(ham) if ham is not None else set()
+
+    def la_khoa(call):
+        if _ten_goi(call) != "with_for_update" or not _chac_chan_khoa(call):
+            return False
+        return any(_la_select_ho_so(x) for x in ast.walk(call)) or _goc_chuoi(call) in bien
+
+    return la_khoa
+
+
+def _la_khoa_ho_so(call):
+    """Bản KHÔNG có ngữ cảnh hàm (chỉ nhận ``select`` viết thẳng trong chuỗi); nơi có ``ham`` dùng ``_la_khoa_ho_so_cua(ham)``."""
+    return _la_khoa_ho_so_cua(None)(call)
 
 
 # ── luồng chạy: "câu khoá CHẮC CHẮN đã chạy trên MỌI đường tới nút đích" ─────────────────────────
@@ -971,7 +1043,8 @@ def _ten_la(*ten):
 
 def _kiem_khoa_nam_truoc_ho_so(khoa, ham, cac, la_nam, cam_ban_thu):
     co_cho = _goi(cac, "lock_years_of_profiles")
-    ho_so = [c for c in cac if isinstance(c, ast.Call) and _la_khoa_ho_so(c)]
+    la_khoa_ho_so = _la_khoa_ho_so_cua(ham)
+    ho_so = [c for c in cac if isinstance(c, ast.Call) and la_khoa_ho_so(c)]
     assert len(co_cho) == 1 and ho_so, (khoa, "đúng MỘT lần khoá năm CÓ CHỜ + có câu khoá hồ sơ", len(co_cho), len(ho_so))
     for c in ho_so:
         assert _bi_chan(ham, c, la_nam), (khoa, "khoá năm phải chặn MỌI đường tới câu khoá hồ sơ", c.lineno)
@@ -1013,7 +1086,7 @@ def test_f11_kiem_ke_ast_moi_duong_doi_so_cho_deu_khoa_dung_thu_tu():
             ho_so = _kiem_khoa_nam_truoc_ho_so("_lock_before_batch_approval", ham_lo, cac_lo, _ten_la(*_KHOA_NAM_CO_CHO), True)
             khoa_o_lo = _goi(cac_lo, "lock_quota_for_profiles")
             assert len(khoa_o_lo) == 1 and not _goi(cac_lo, "lock_quota_cells"), "_lock_before_batch_approval"
-            assert ho_so and _bi_chan(ham_lo, khoa_o_lo[0], _la_khoa_ho_so), (
+            assert ho_so and _bi_chan(ham_lo, khoa_o_lo[0], _la_khoa_ho_so_cua(ham_lo)), (
                 "_lock_before_batch_approval",
                 "khoá hồ sơ phải chặn mọi đường tới khoá ô",
             )
@@ -1028,7 +1101,7 @@ def test_f11_kiem_ke_ast_moi_duong_doi_so_cho_deu_khoa_dung_thu_tu():
             )
         if cach == "tu_khoa":
             _kiem_khoa_nam_truoc_ho_so(khoa, ham, cac, _ten_la(*_KHOA_NAM_CO_CHO), True)
-            assert _bi_chan(ham, khoa_o[0], _la_khoa_ho_so), (khoa, "khoá hồ sơ phải chặn mọi đường tới khoá ô")
+            assert _bi_chan(ham, khoa_o[0], _la_khoa_ho_so_cua(ham)), (khoa, "khoá hồ sơ phải chặn mọi đường tới khoá ô")
         elif cach == "khong_cho":
             assert not _goi(cac, "lock_years_of_profiles"), (khoa, "đường nhận hồ sơ đã khoá KHÔNG được dùng bản có chờ")
             assert len(_goi(cac, "try_lock_years_of_profiles")) == 1, (khoa, "đúng MỘT lần khoá năm không chờ")
@@ -1087,6 +1160,60 @@ def test_f11b_phe_duyet_khoa_o_mot_lan_chan_moi_duong_toi_cong_chi_tieu():
             "khoá ô MỘT lần phải chặn MỌI đường tới cổng chỉ tiêu (_assert_quota_or_bypass)",
             cong[0].lineno,
         )
+
+
+# Gói P6 (nợ 05): bộ nhận diện "câu khoá hồ sơ" của F11 trước đây chỉ nhận MỘT cách viết (``select(models.AdmissionProfile)…``
+# nối thẳng ``.with_for_update()``) ⇒ viết cách khác là ĐỎ NHẦM (false-red). Nới nhận diện — thực thể trần, cột, biến câu lệnh —
+# nhưng KHÔNG nới tới xanh giả: thực thể khác, ``skip_locked``, biến bị gán lại từ nguồn khác, thiếu ``with_for_update`` ⇒ KHÔNG nhận.
+_MA_KHOA_DUONG = [
+    ("models.AdmissionProfile nối thẳng (dạng cũ)", "def f():\n    q = db.execute(select(models.AdmissionProfile).where(x).with_for_update())\n"),
+    ("AdmissionProfile là tên trần", "def f():\n    q = select(AdmissionProfile).where(x).with_for_update()\n"),
+    ("cột của hồ sơ", "def f():\n    q = select(models.AdmissionProfile.id).where(x).with_for_update()\n"),
+    ("select qua bí danh module", "def f():\n    q = sa.select(models.AdmissionProfile).with_for_update(nowait=True)\n"),
+    ("skip_locked=False tường minh", "def f():\n    q = select(models.AdmissionProfile).with_for_update(skip_locked=False)\n"),
+    (
+        "biến câu lệnh gán lại cùng tên (stmt = stmt.with_for_update())",
+        "def f():\n    stmt = select(models.AdmissionProfile).where(x)\n    stmt = stmt.with_for_update()\n",
+    ),
+    ("biến câu lệnh một lần", "def f():\n    q = select(AdmissionProfile)\n    r = db.execute(q.with_for_update())\n"),
+]
+_MA_KHOA_AM = [
+    ("thực thể khác", "def f():\n    q = select(models.Lead).with_for_update()\n"),
+    ("tên gần giống (AdmissionProfileChoice)", "def f():\n    q = select(models.AdmissionProfileChoice).with_for_update()\n"),
+    ("skip_locked=True", "def f():\n    q = select(models.AdmissionProfile).with_for_update(skip_locked=True)\n"),
+    ("skip_locked là biến", "def f(sl):\n    q = select(models.AdmissionProfile).with_for_update(skip_locked=sl)\n"),
+    ("có select hồ sơ nhưng KHÔNG khoá", "def f():\n    q = select(models.AdmissionProfile).where(x)\n    r = db.execute(q)\n"),
+    (
+        "biến bị gán lại từ select thực thể khác",
+        "def f():\n    stmt = select(models.AdmissionProfile)\n    stmt = select(models.Lead)\n    stmt = stmt.with_for_update()\n",
+    ),
+    (
+        "biến nối từ biến KHÁC (không thấy select hồ sơ)",
+        "def f():\n    stmt = lead_stmt.where(x)\n    stmt = stmt.with_for_update()\n",
+    ),
+    (
+        "biến bị tăng += (không còn là câu lệnh thuần)",
+        "def f():\n    stmt = select(models.AdmissionProfile)\n    stmt += other\n    stmt = stmt.with_for_update()\n",
+    ),
+    ("biến chỉ chứa select thực thể khác", "def f():\n    q = select(models.Lead)\n    r = db.execute(q.with_for_update())\n"),
+    ("biến lấy từ vòng lặp", "def f(xs):\n    for q in xs:\n        r = db.execute(q.with_for_update())\n"),
+]
+
+
+def _cau_khoa_ho_so_trong(ma):
+    ham = ast.parse(ma).body[0]
+    la_khoa = _la_khoa_ho_so_cua(ham)
+    return [c for c in ast.walk(ham) if isinstance(c, ast.Call) and la_khoa(c)]
+
+
+@pytest.mark.parametrize(("ten", "ma"), _MA_KHOA_DUONG, ids=["dung%d" % i for i in range(len(_MA_KHOA_DUONG))])
+def test_f11c_nhan_dien_cau_khoa_ho_so_nhan_moi_cach_viet_dung(ten, ma):
+    assert len(_cau_khoa_ho_so_trong(ma)) == 1, "bộ nhận diện bỏ sót cách viết đúng: %s" % ten
+
+
+@pytest.mark.parametrize(("ten", "ma"), _MA_KHOA_AM, ids=["am%d" % i for i in range(len(_MA_KHOA_AM))])
+def test_f11c_nhan_dien_cau_khoa_ho_so_khong_nhan_cach_viet_khong_chac_khoa(ten, ma):
+    assert _cau_khoa_ho_so_trong(ma) == [], "bộ nhận diện nhận NHẦM (xanh giả): %s" % ten
 
 
 # ═══════════════════════════════ F12 — Phê duyệt: MỘT lần khoá ô ═════════════════════════════════
