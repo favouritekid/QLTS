@@ -77,6 +77,7 @@ from .routers import (
     leads,
     reopen_requests,  # ✅ Lead reopen Phase B: officer-request inbox
     meta,  # ✅ Public metadata (KPI catalog)
+    navigation,  # Menu đồng bộ quyền L1: GET /api/me/navigation (mục menu người gọi được vào)
     monitoring,
     notification_consents,  # ✅ PHASE B7: Notification Consent management
     notification_delivery_ops,  # ✅ PHASE B8: Delivery ops admin API
@@ -892,6 +893,7 @@ fastapi_app.include_router(kpi_config.router)  # ✅ PHASE 5: KPI Configuration 
 fastapi_app.include_router(kpi_planning.router)  # ✅ PHASE A6: KPI Planning Engine
 fastapi_app.include_router(kpi_setup.router)  # ✅ KPI Setup: Coverage Dashboard
 fastapi_app.include_router(meta.router)  # ✅ Public metadata (KPI catalog, no auth)
+fastapi_app.include_router(navigation.router)  # Menu đồng bộ quyền L1 (router declares /api/me prefix; chỉ cần đăng nhập — R128 Q2)
 fastapi_app.include_router(public_admissions.router)  # ✅ Public admissions portal (no auth)
 fastapi_app.include_router(public_leads.router)  # ✅ Public website lead intake (no auth, X-API-Key)
 # ✅ SMS MARKETING MODULE (Phase 1): router stubs wired in PR-1; routes filled PR-2..5.

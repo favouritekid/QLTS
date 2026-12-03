@@ -5076,3 +5076,174 @@ async def require_review_secretary(
 
     await require_secretary_access(db, user=current_user)
     return current_user
+
+
+# =====================================================================================================================
+# Menu đồng bộ quyền — lượt L1 (kế hoạch ``KE-HOACH-MENU-DONG-BO-QUYEN-2026-12-03.md`` §2 (A), owner R128 / R131).
+# "Mục menu nào NGƯỜI GỌI được vào" = với từng dòng bản kê (``app/core/navigation_catalog.py``: ``href`` → hàm xử lý API
+# chính GET không tham số đường), người gọi có qua MỌI cổng trên cây dependency THẬT của route ấy không — bằng bộ đánh giá
+# chung ``dependency_gates_met`` (cùng bộ với cờ văn bản Hội đồng). KHÔNG có bảng "vai nào thấy mục nào" thứ hai.
+#
+# Phân loại MỌI hàm có thể nằm trên cây dependency của route trong bản kê (LV7 — mỗi dòng một lý do; ca K2 buộc):
+#   * cổng Casbin: ``check_permission`` — bộ đánh giá chung hỏi ``casbin_allows`` (enforcer THẬT, đường THẬT của route);
+#   * ``NAV_GATE_EVALUATORS``: cổng KHÁC — gọi CHÍNH hàm cổng với người gọi (và phiên CSDL của request khi cổng cần);
+#     ném ``PermissionDeniedError`` / ``ResourceNotFoundError`` / ``HTTPException`` 401·403·404 ⇒ KHÔNG qua; trả về hoặc ném
+#     lỗi miền khác (400 / 409 / 422 — vd Quản lý chưa gán đơn vị ở cổng phạm vi bảng điều khiển) ⇒ QUA (cùng luật với ca
+#     K3: 401 / 403 / 404 = từ chối, mã khác = đã qua cổng);
+#   * ``NAV_NON_GATES``: không phải cổng — xác thực (route menu đã qua cùng hàm cho cùng người), phiên CSDL, bộ lọc / bộ
+#     giải phạm vi dữ liệu không từ chối ai (hoặc chỉ từ chối ca R128 Q9 đã chấp nhận: Quản lý chưa gán đơn vị);
+#   * hàm KHÔNG thuộc tập nào ⇒ mục ấy KHÔNG được vào (fail-closed) + log ``navigation_unknown_dependency``.
+# Giới hạn (kế hoạch §2): chặn nằm TRONG THÂN handler / service không thấy được từ cây dependency — chỉ ca K3 (request thật)
+# thấy; bản kê khai SAI API chính mà API ấy có thật (V2) không guard máy chủ nào bắt — luật LV2 + người rà.
+# Hợp đồng lỗi (K5): không có enforcer, hoặc enforcer / một cổng ném lỗi ngoài "từ chối" ⇒ ``ServiceUnavailableError`` (503)
+# cho CẢ phản hồi — không trả danh sách một phần, không bao giờ "mọi mục".
+# Đệm: KHÔNG ở L1 (lý do + số đo: bàn giao L1). Mỗi lần gọi hỏi lại enforcer ⇒ đổi quyền lúc chạy (``load_policy``) thấy ngay
+# ở lần gọi kế (K4 canh, kể cả khi sau này thêm đệm).
+# =====================================================================================================================
+#: Câu 503 khi không tính được quyền menu — giao diện ẩn mục cần kiểm + nút "Thử lại" (R128 Q3).
+NAVIGATION_UNAVAILABLE_DETAIL = "Không tải được quyền menu. Vui lòng thử lại."
+
+
+def _navigation_denial(exc: BaseException) -> bool:
+    """Lỗi cổng nghĩa là "người gọi KHÔNG được vào" (cùng luật với ca K3: 401 / 403 / 404)."""
+    if isinstance(exc, (PermissionDeniedError, ResourceNotFoundError, AuthenticationError)):
+        return True
+    return isinstance(exc, HTTPException) and exc.status_code in (401, 403, 404)
+
+
+def _navigation_other_domain_error(exc: BaseException) -> bool:
+    """Lỗi miền / HTTP KHÁC từ chối (400 / 409 / 422…): request thật đã qua cổng vai, dừng vì dữ liệu ⇒ coi là QUA."""
+    from ..utils.exceptions import BaseAppException
+
+    return isinstance(exc, (BaseAppException, HTTPException)) and not _navigation_denial(exc)
+
+
+async def _nav_gate_user(gate: Callable[..., Any], user: models.User, db: AsyncSession) -> None:
+    """Cổng chỉ đọc người gọi: gọi CHÍNH hàm cổng với người gọi."""
+    await gate(user)
+
+
+async def _nav_gate_user_db(gate: Callable[..., Any], user: models.User, db: AsyncSession) -> None:
+    """Cổng theo dữ liệu người (cần phiên CSDL): gọi CHÍNH hàm cổng trên phiên CSDL của request menu."""
+    await gate(current_user=user, db=db)
+
+
+async def _nav_gate_dashboard_scope(gate: Callable[..., Any], user: models.User, db: AsyncSession) -> None:
+    """Bộ giải phạm vi bảng điều khiển với phạm vi MẶC ĐỊNH theo vai (cán bộ ⇒ cá nhân, Quản lý ⇒ đơn vị, vai khác ⇒ toàn
+    trường — đúng luật mặc định ``get_lead_list_filter`` dùng). Vai ngoài Admin / Quản lý / Cán bộ ⇒ 403 với MỌI phạm vi;
+    Quản lý chưa gán đơn vị ⇒ 400 (lỗi dữ liệu, không phải từ chối — R128 Q9)."""
+    default_scope = {UserRole.OFFICER: "personal", UserRole.MANAGER: "unit"}.get(
+        user.role, "organization"
+    )
+    await gate(scope=default_scope, officer_id=None, unit_id=None, db=db, current_user=user)
+
+
+#: Cổng KHÁC Casbin: hàm cổng → (cách gọi chính hàm ấy, lý do). Thêm cổng mới trên route trong bản kê ⇒ thêm MỘT dòng ở
+#: đây (hoặc ở ``NAV_NON_GATES`` kèm lý do) — thiếu thì mục ấy ẩn với mọi người và ca K2 đỏ (LV7).
+NAV_GATE_EVALUATORS: Dict[Callable[..., Any], tuple] = {
+    require_admin: (_nav_gate_user, "vai cứng: chỉ Admin"),
+    require_admin_or_manager: (_nav_gate_user, "vai cứng: Admin hoặc Quản lý"),
+    require_finance_staff: (_nav_gate_user, "vai cứng: Admin, Quản lý, Kế toán"),
+    require_collaborator_role: (_nav_gate_user, "vai cứng: chỉ Cộng tác viên (cây con của get_own_collaborator)"),
+    get_own_collaborator: (
+        _nav_gate_user_db,
+        "theo người: Cộng tác viên phải có hồ sơ CTV (404) đang hoạt động (400 — coi là qua, lỗi dữ liệu)",
+    ),
+    require_cross_review_admin: (_nav_gate_user, "lớp phụ sau Casbin: chỉ Admin (quyền duyệt chéo)"),
+    require_cross_reviewer: (
+        _nav_gate_user_db,
+        "theo người: Cán bộ có quyền duyệt chéo còn hiệu lực (vai khác 403, Cán bộ không có quyền 404)",
+    ),
+    require_bulk_verify_reviewer: (_nav_gate_user, "lớp phụ sau Casbin: Admin hoặc Quản lý CÓ đơn vị (lô duyệt giấy)"),
+    require_review_admin: (_nav_gate_user, "lớp phụ sau Casbin: chỉ Admin (lần xét tuyển)"),
+    require_review_secretary_admin: (_nav_gate_user, "lớp phụ sau Casbin: chỉ Admin (gán Thư ký Hội đồng)"),
+    get_council_document_scope: (
+        _nav_gate_user,
+        "phạm vi văn bản Hội đồng: Admin; Quản lý CÓ đơn vị; vai khác / Quản lý chưa gán đơn vị 403",
+    ),
+    get_officer_dashboard_scope: (
+        _nav_gate_dashboard_scope,
+        "phạm vi bảng điều khiển: vai ngoài Admin / Quản lý / Cán bộ ⇒ 403 với mọi phạm vi",
+    ),
+}
+
+#: Không phải cổng: hàm → lý do (LV7). Chỉ hàm KHÔNG từ chối ai mà Casbin / cổng vai đã cho qua, hoặc chỉ từ chối ca R128 Q9
+#: đã chấp nhận (Quản lý chưa gán đơn vị — trang tự báo lỗi phạm vi).
+NAV_NON_GATES: Dict[Callable[..., Any], str] = {
+    get_current_user: "xác thực — route menu đã qua CÙNG hàm cho CÙNG người",
+    get_current_active_user: "người dùng hoạt động + MFA bắt buộc — route menu đã qua CÙNG hàm",
+    oauth2_scheme: "đọc token (auto_error=False) — không từ chối",
+    database.get_db: "phiên CSDL",
+    get_lead_list_filter: "bộ lọc phạm vi lead; chỉ từ chối Quản lý chưa gán đơn vị (R128 Q9 chấp nhận)",
+    get_user_directory_scope: "bộ giải phạm vi danh sách tài khoản — không từ chối (phạm vi rỗng = danh sách rỗng)",
+    get_user_admin_directory_scope: "bộ giải phạm vi danh sách tài khoản (dạng đầy đủ) — không từ chối",
+}
+
+#: Tập hàm "không phải cổng" ở dạng ``bộ đánh giá chung`` nhận.
+NAV_NON_GATE_SET = frozenset(NAV_NON_GATES)
+
+
+def find_catalog_route(app: Any, handler: Callable[..., Any]) -> Optional["APIRoute"]:
+    """Route của một dòng bản kê. Tên hàm trong module có thể là LỚP BỌC của ``@limiter.limit`` đặt TRÊN ``@router.*``
+    (nợ thứ tự decorator — ``tests/security/ratelimit_wrong_order_allowlist.txt``): khi ấy FastAPI phục vụ hàm GỐC
+    (``__wrapped__``) ⇒ tìm theo hàm trong module trước, không thấy thì theo hàm gốc của nó (MỘT lớp)."""
+    route = find_single_route(app, handler)
+    inner = getattr(handler, "__wrapped__", None)
+    if route is None and inner is not None:
+        route = find_single_route(app, inner)
+    return route
+
+
+async def navigation_permissions(
+    request: Request,
+    current_user: models.User,
+    db: AsyncSession,
+    catalog: Mapping[str, Callable[..., Any]],
+) -> List[str]:
+    """``href`` (theo thứ tự ``catalog``) mà người gọi được vào — mỗi ``href`` ứng với ĐÚNG MỘT route GET không tham số
+    đường (tìm theo HÀM xử lý trong bảng route thật). Hợp đồng: khối chú thích đầu mục này."""
+    enforcer = getattr(request.app.state, "enforcer", None)
+    if enforcer is None:
+        log.error("navigation_permissions_unavailable", reason="no_enforcer")
+        raise ServiceUnavailableError(detail=NAVIGATION_UNAVAILABLE_DETAIL)
+    routes = {href: find_catalog_route(request.app, handler) for href, handler in catalog.items()}
+    called = set()
+    for r in routes.values():
+        if r is not None:
+            called |= _functions_in_dependency_tree(r.dependant)
+    try:
+        gate_outcomes: Dict[Callable[..., Any], bool] = {}
+        for gate in called:
+            entry = NAV_GATE_EVALUATORS.get(gate)
+            if entry is None:
+                continue
+            try:
+                await entry[0](gate, current_user, db)
+                gate_outcomes[gate] = True
+            except Exception as exc:  # noqa: BLE001 — phân loại ngay dưới; lỗi lạ đi lên ⇒ 503
+                if _navigation_denial(exc):
+                    gate_outcomes[gate] = False
+                elif _navigation_other_domain_error(exc):
+                    gate_outcomes[gate] = True
+                else:
+                    raise
+        allowed: List[str] = []
+        for href, r in routes.items():
+            if r is None or r.methods != {"GET"} or "{" in r.path:
+                log.warning("navigation_catalog_route_invalid", href=href)
+                continue
+            if dependency_gates_met(
+                r,
+                enforcer=enforcer,
+                current_user=current_user,
+                gate_outcomes=gate_outcomes,
+                non_gates=NAV_NON_GATE_SET,
+                log_event="navigation_unknown_dependency",
+                href=href,
+            ):
+                allowed.append(href)
+    # Fail-closed (K5): enforcer / cổng ném lỗi ngoài "từ chối" ⇒ 503 cho CẢ phản hồi, không danh sách một phần.
+    except Exception as exc:  # noqa: BLE001
+        log.error("navigation_permissions_unavailable", reason="evaluation_error", error_type=type(exc).__name__)
+        raise ServiceUnavailableError(detail=NAVIGATION_UNAVAILABLE_DETAIL) from exc
+    return allowed
