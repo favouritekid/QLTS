@@ -340,6 +340,13 @@ POST /api/admin/roles/{role_name}/refresh-from-template?force=true
 POST /api/admin/roles/sync-all-from-templates
 ```
 
+> ⚠️ **R128 Q5 (03-12-2026):** hai đường GHI ở trên (`refresh-from-template` và `sync-all-from-templates?dry_run=false`)
+> bị CHẶN (409) ngoài môi trường thử cô lập (`APP_ENV` ∈ {development, test} VÀ `current_database()` ∈ {qlts_dev,
+> qlts_test}) — chúng xoá mọi quyền của vai rồi nạp lại từ mẫu, nên xoá cả quyền production đang dùng mà mẫu không có.
+> Xem trước (`dry_run=true`) và hai đường đọc drift vẫn chạy. Đổi quyền production = migration (và thêm CÙNG dòng vào
+> `policy_templates.py` — khoá LV5 `tests/unit/test_casbin_migration_con_cua_mau.py`). Mục "Khi nào cần sync" dưới đây
+> chỉ còn đúng cho máy dev / CSDL thử.
+
 **Khi nào cần sync:**
 - Sau khi update policy_templates.py
 - Khi drift detection shows > 0%

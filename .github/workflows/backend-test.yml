@@ -1473,6 +1473,15 @@ jobs:
               tests/unit/test_zalo_bot_link_service.py
               tests/unit/test_reset_gen_lui_d1_tool.py
               tests/security/test_admin_cache_security_keys.py
+              tests/api/test_casbin_chan_dong_bo_tu_mau.py
+              tests/unit/test_casbin_migration_con_cua_mau.py
+          # R128 Q5 (03-12-2026): HAI tệp MỚI vào Tier 5, ghim WHOLE-FILE (đặt ở đây chứ không Tier 2 để khỏi đổi
+          # `SHA_HOP_SELECTOR_TIER2`, cùng lý do D1):
+          #   * `tests/api/test_casbin_chan_dong_bo_tu_mau.py` — chặn đường xoá-rồi-nạp-lại quyền từ mẫu (sync-all thật +
+          #     refresh-from-template) qua request THẬT bằng Admin, chụp toàn bộ `casbin_rule` trước / sau; xem trước vẫn chạy
+          #     và không ghi; bảng chân trị hai tầng. CẦN Postgres (fixture `client`).
+          #   * `tests/unit/test_casbin_migration_con_cua_mau.py` — LV5: dòng quyền migration ghi ⊆ mẫu `policy_templates.py`
+          #     (đọc tĩnh AST, fail-closed với dạng không đọc được) + 14 dòng khớp production đo 03-12. Unit thuần.
           # Gói D — R110 / Q-D18 (02-12-2026): `tests/security/test_admin_cache_security_keys.py` (tệp MỚI) vào Tier 5, ghim
           # WHOLE-FILE — công cụ quản trị bộ nhớ tạm không đọc / liệt kê / xoá khoá bảo mật (request THẬT bằng Admin, đo
           # Redis bằng client riêng). Đặt ở Tier 5 chứ không Tier 2 để khỏi đổi `SHA_HOP_SELECTOR_TIER2` (cùng lý do D1).

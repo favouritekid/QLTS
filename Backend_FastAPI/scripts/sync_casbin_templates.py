@@ -4,8 +4,14 @@ MIGRATION SCRIPT: Sync Casbin Templates to DB Policies
 ======================================================
 
 This script refreshes role policies from their templates.
-Use this when you modify `policy_templates.py` and need to apply 
+Use this when you modify `policy_templates.py` and need to apply
 changes to the live database.
+
+R128 Q5 (03-12-2026): `refresh_role_from_template` is BLOCKED outside an isolated
+dev/test database (APP_ENV ∈ {development, test} AND current_database() ∈
+{qlts_dev, qlts_test}) — see `app/services/casbin_template_resync_guard.py`. On
+production it raises `ConflictError` before deleting anything, so this script
+exits non-zero. Ship policy changes to production with a migration instead.
 
 Usage:
     cd Backend_FastAPI
