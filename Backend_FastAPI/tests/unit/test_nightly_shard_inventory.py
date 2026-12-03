@@ -16,6 +16,12 @@ Nợ 50 (02-12-2026): bộ chia nay dùng trọng số ĐO theo từng tệp
 ``TestLenhWeights`` cuối tệp, thứ được canh là: bảng thật sự được DÙNG (không
 chỉ được nạp), bảng hỏng làm ``plan`` ĐỎ chứ không rơi im lặng về hệ số thư mục,
 tệp vắng trong bảng không bị đánh rơi, và nightly nạp đúng bảng ấy.
+
+Nợ 50 lần 2 (03-12-2026): bảng ghi thêm SỐ CA lúc đo (khoá ``ca``) để chống "bảng
+cũ" — lượt 02-12 chết ở lát 4 vì ``test_az_phan_quyen.py`` tăng 53 → 146 ca sau
+lúc đo mà bảng không hay. Lớp ``TestCoGianTheoSoCa`` canh: tệp tăng ca ⇒ chi phí
+co giãn tỉ lệ thuận (giảm ca thì KHÔNG hạ dưới số đo), tăng quá 25 % thì CANH BAO
+(chỉ cảnh báo, không đỏ), số ca hỏng / thiếu thì ``plan`` ĐỎ như giá trị giây hỏng.
 """
 
 import importlib.util
@@ -319,6 +325,20 @@ def _tai_that(lat, giay):
     return [sum(giay[t] for t in tep_list) for tep_list in lat]
 
 
+def _dem_ca(node_ids):
+    """Số node id của từng tệp — đúng thứ ``weights`` ghi vào khoá ``ca``."""
+    dem = {}
+    for nid in node_ids:
+        dem[_tep(nid)] = dem.get(_tep(nid), 0) + 1
+    return dem
+
+
+def _bang_do(giay, node_ids) -> str:
+    """Bảng hợp lệ cho ``giay`` đã cho, số ca lúc đo = số ca của kiểm kê (⇒ hệ số
+    co giãn 1: bảng "mới đo", không cũ)."""
+    return json.dumps({"giay": giay, "ca": _dem_ca(node_ids)})
+
+
 def _dung_plan(inv, tmp_path: Path, noi_dung_bang: str, kiem_ke=None, so_lat=3):
     """Ghi kiểm kê + bảng trọng số (văn bản THÔ — để dựng được cả JSON hỏng),
     chạy ``lenh_plan`` có ``--weights``. Trả ``(rc, tệp ma trận)``."""
@@ -334,13 +354,23 @@ def _dung_plan(inv, tmp_path: Path, noi_dung_bang: str, kiem_ke=None, so_lat=3):
     return rc, ra
 
 
-# Bảng hợp lệ nhỏ phủ HAI trong năm tệp của KIEM_KE; ``%s`` là chỗ chèn đúng MỘT
-# thành viên phụ để mỗi ca hỏng chỉ vi phạm đúng một điều.
-_BANG_GOC = '{"giay": {"tests/api/test_a.py": 10, "tests/unit/test_c.py": 5%s}}'
+# Bảng hợp lệ nhỏ phủ HAI trong năm tệp của KIEM_KE; ``%s`` đầu là chỗ chèn đúng
+# MỘT thành viên phụ vào ``giay`` để mỗi ca hỏng chỉ vi phạm đúng một điều. Khoá
+# ``ca`` (bắt buộc từ nợ 50 lần 2) luôn đủ tệp, số ca hợp lệ ⇒ không ca "giây hỏng"
+# nào đỏ vì thiếu ``ca``.
+_BANG_GOC = (
+    '{"giay": {"tests/api/test_a.py": 10, "tests/unit/test_c.py": 5%s}, '
+    '"ca": {"tests/api/test_a.py": 2, "tests/unit/test_c.py": 3%s}}'
+)
+_KHOA_DAU_THANH_VIEN = re.compile(r'^\s*,\s*("(?:[^"\\]|\\.)*")\s*:')
 
 
 def _bang(them: str) -> str:
-    return _BANG_GOC % them
+    """Chèn ``them`` (một thành viên ``, "khoá": giá trị``) vào ``giay`` — và CÙNG khoá
+    với số ca hợp lệ 1 vào ``ca``, để thành viên ấy là chỗ hỏng DUY NHẤT."""
+    khop = _KHOA_DAU_THANH_VIEN.match(them)
+    them_ca = ", %s: 1" % khop.group(1) if khop else ""
+    return _BANG_GOC % (them, them_ca)
 
 
 class TestTrongSoDuocDung:
@@ -361,7 +391,7 @@ class TestTrongSoDuocDung:
         tep_kk = tmp_path / "collected.txt"
         _ghi(tep_kk, node_ids)
         tep_ts = tmp_path / "weights.json"
-        tep_ts.write_text(json.dumps({"giay": giay}), encoding="utf-8")
+        tep_ts.write_text(_bang_do(giay, node_ids), encoding="utf-8")
         ra = tmp_path / "matrix.json"
 
         rc = inv.main(["plan", "--collected", str(tep_kk), "--shards", "4",
@@ -424,10 +454,11 @@ class TestTrongSoFailClosed:
         "noi_dung",
         [
             pytest.param('{"giay": {"tests/api/test_a.py": 10', id="json-cu-phap-hong"),
-            pytest.param('{"nguon": {"run": 1}, "tests/api/test_a.py": 10}', id="thieu-khoa-giay"),
+            pytest.param('{"nguon": {"run": 1}, "tests/api/test_a.py": 10, '
+                         '"ca": {"tests/api/test_a.py": 2}}', id="thieu-khoa-giay"),
             pytest.param("[]", id="goc-la-mang"),
-            pytest.param('{"giay": ["tests/api/test_a.py"]}', id="giay-la-mang"),
-            pytest.param('{"giay": {}}', id="giay-rong"),
+            pytest.param('{"giay": ["tests/api/test_a.py"], "ca": {}}', id="giay-la-mang"),
+            pytest.param('{"giay": {}, "ca": {}}', id="giay-rong"),
             pytest.param(_bang(', "tests/api/test_b.py": -3'), id="gia-tri-am"),
             pytest.param(_bang(', "tests/api/test_b.py": 0'), id="gia-tri-bang-0"),
             pytest.param(_bang(', "tests/api/test_b.py": NaN'), id="gia-tri-nan"),
@@ -442,7 +473,8 @@ class TestTrongSoFailClosed:
                          id="khoa-khong-bat-dau-tests"),
             pytest.param(_bang(', "tests/api/test_b.txt": 5'), id="khoa-khong-ket-thuc-py"),
             pytest.param(_bang(', "tests\\\\api\\\\test_b.py": 5'), id="khoa-gach-nguoc"),
-            pytest.param('{"giay": {"tests/api/test_a.py": 10, "tests/api/test_a.py": 20}}',
+            pytest.param('{"giay": {"tests/api/test_a.py": 10, "tests/api/test_a.py": 20}, '
+                         '"ca": {"tests/api/test_a.py": 2}}',
                          id="khoa-trung"),
         ],
     )
@@ -465,13 +497,185 @@ class TestTrongSoFailClosed:
     def test_bang_khong_khop_tep_nao_thi_plan_thoat_khac_0(self, inv, tmp_path):
         """Bảng hợp lệ nhưng không có tệp nào của kiểm kê (sai tiền tố, hay đã cũ
         hoàn toàn) = bảng vô tác dụng. Chạy tiếp là rơi im lặng về hệ số thư mục."""
-        rc, _ = _dung_plan(inv, tmp_path, '{"giay": {"tests/api/test_khac_hoan_toan.py": 10}}')
+        rc, _ = _dung_plan(
+            inv, tmp_path,
+            '{"giay": {"tests/api/test_khac_hoan_toan.py": 10}, '
+            '"ca": {"tests/api/test_khac_hoan_toan.py": 2}}',
+        )
         assert rc != 0
 
     def test_loi_bao_noi_ro_khoa_hong(self, inv, tmp_path, capsys):
         _dung_plan(inv, tmp_path, _bang(', "tests/api/test_b.py": -3'))
         loi = capsys.readouterr().err
         assert "tests/api/test_b.py" in loi, "loi khong chi ra khoa hong: %r" % loi
+
+
+def _kiem_ke_tu(so_ca_theo_tep):
+    """``{tệp: số ca}`` → danh sách node id."""
+    node_ids = []
+    for tep, so_ca in so_ca_theo_tep.items():
+        node_ids += ["%s::test_%d" % (tep, i) for i in range(so_ca)]
+    return node_ids
+
+
+def _bang_ca(giay, ca) -> str:
+    return json.dumps({"giay": giay, "ca": ca})
+
+
+def _uoc_tung_lat(stdout: str):
+    """Đọc dòng ``shard-NN: K tep, uoc S s`` mà ``plan`` in ⇒ ``{lát: giây ước}``."""
+    return {ten: int(giay) for ten, giay in re.findall(r"(shard-\d+): \d+ tep, uoc (\d+) s", stdout)}
+
+
+class TestCoGianTheoSoCa:
+    """Nợ 50 lần 2 — chống bảng cũ: tệp đã tăng ca kể từ lúc đo thì chi phí co giãn."""
+
+    def test_tep_tang_so_ca_thi_uoc_tang_ti_le_thuan(self, inv, tmp_path, capsys):
+        """A đo 100 s ở 10 ca, nay 25 ca ⇒ 250 s (×2,5: không phải ×2, không phải +giây).
+        B không đổi số ca ⇒ giữ nguyên 40 s."""
+        a, b = "tests/api/test_a.py", "tests/api/test_b.py"
+        rc, _ = _dung_plan(inv, tmp_path, _bang_ca({a: 100, b: 40}, {a: 10, b: 5}),
+                           kiem_ke=_kiem_ke_tu({a: 25, b: 5}), so_lat=2)
+        assert rc == 0
+        assert _uoc_tung_lat(capsys.readouterr().out) == {"shard-01": 250, "shard-02": 40}
+
+    def test_co_gian_doi_ca_cach_chia_lat(self, inv, tmp_path):
+        """Chi phí co giãn phải tới được BỘ CHIA (đi qua CLI thật), không chỉ dòng log.
+        A 100 s @10 ca nay 20 ca ⇒ 200 s; B 150 s, C 140 s không đổi. LPT hai lát:
+        có co giãn ⇒ [A] / [B, C]; không co giãn ⇒ [B] / [A, C]."""
+        a, b, c = "tests/api/test_a.py", "tests/api/test_b.py", "tests/api/test_c.py"
+        tep_kk = tmp_path / "collected.txt"
+        _ghi(tep_kk, _kiem_ke_tu({a: 20, b: 5, c: 7}))
+        tep_ts = tmp_path / "weights.json"
+        tep_ts.write_text(_bang_ca({a: 100, b: 150, c: 140}, {a: 10, b: 5, c: 7}), encoding="utf-8")
+        ra = tmp_path / "matrix.json"
+
+        rc = inv.main(["plan", "--collected", str(tep_kk), "--shards", "2",
+                       "--weights", str(tep_ts), "--out", str(ra)])
+        assert rc == 0
+        lat = [muc["tests"].split() for muc in json.loads(ra.read_text(encoding="utf-8"))]
+        assert lat == [[a], [b, c]]
+
+    def test_giam_so_ca_khong_ha_chi_phi_duoi_so_do(self, inv, tmp_path, capsys):
+        """A đo 100 s ở 20 ca, nay chỉ 5 ca ⇒ VẪN 100 s (ước thấp là cách làm lát chạm
+        trần). B không đổi ca ⇒ 60 s."""
+        a, b = "tests/api/test_a.py", "tests/api/test_b.py"
+        rc, _ = _dung_plan(inv, tmp_path, _bang_ca({a: 100, b: 60}, {a: 20, b: 5}),
+                           kiem_ke=_kiem_ke_tu({a: 5, b: 5}), so_lat=2)
+        assert rc == 0
+        assert _uoc_tung_lat(capsys.readouterr().out) == {"shard-01": 100, "shard-02": 60}
+
+    def test_tang_nho_van_co_gian_nhung_khong_canh_bao(self, inv, tmp_path, capsys):
+        """Co giãn LIÊN TỤC (tăng 10 % ⇒ 110 s), cảnh báo mới có NGƯỠNG (> 25 %)."""
+        a, b = "tests/api/test_a.py", "tests/api/test_b.py"
+        rc, _ = _dung_plan(inv, tmp_path, _bang_ca({a: 100, b: 50}, {a: 10, b: 5}),
+                           kiem_ke=_kiem_ke_tu({a: 11, b: 5}), so_lat=2)
+        assert rc == 0
+        kq = capsys.readouterr()
+        assert _uoc_tung_lat(kq.out) == {"shard-01": 110, "shard-02": 50}
+        assert "CANH BAO" not in kq.err
+
+    def test_chi_tep_tang_qua_25_phan_tram_bi_neu_ten_trong_canh_bao(self, inv, tmp_path, capsys):
+        """X +30 % ⇒ bị nêu; Y đúng +25 % ⇒ CHƯA quá ngưỡng; Z +10 % ⇒ không."""
+        x, y, z = "tests/api/test_x.py", "tests/api/test_y.py", "tests/api/test_z.py"
+        rc, _ = _dung_plan(
+            inv, tmp_path,
+            _bang_ca({x: 20, y: 200, z: 200}, {x: 10, y: 100, z: 100}),
+            kiem_ke=_kiem_ke_tu({x: 13, y: 125, z: 110}), so_lat=3,
+        )
+        assert rc == 0
+        err = capsys.readouterr().err
+        assert "CANH BAO" in err and x in err, err
+        assert y not in err, "dung +25%% chua qua nguong ma bi canh bao: %s" % err
+        assert z not in err, "+10%% bi canh bao: %s" % err
+
+    def test_nguong_canh_bao_theo_phan_tram_khong_theo_so_tuyet_doi(self, inv, tmp_path, capsys):
+        """Tệp nhỏ 4 → 6 ca (+50 %, chỉ +2 ca) phải bị nêu; tệp lớn 1000 → 1100 ca
+        (+10 %, tới +100 ca) thì không."""
+        nho, lon = "tests/api/test_nho.py", "tests/api/test_lon.py"
+        rc, _ = _dung_plan(inv, tmp_path, _bang_ca({nho: 20, lon: 500}, {nho: 4, lon: 1000}),
+                           kiem_ke=_kiem_ke_tu({nho: 6, lon: 1100}), so_lat=2)
+        assert rc == 0
+        err = capsys.readouterr().err
+        assert nho in err, err
+        assert lon not in err, err
+
+    def test_canh_bao_khong_lam_plan_do(self, inv, tmp_path, capsys):
+        """Bảng cũ ⇒ cảnh báo, KHÔNG đỏ: nightly phải chạy được dù chưa ai nạp lại bảng."""
+        a, b = "tests/api/test_a.py", "tests/api/test_b.py"
+        rc, ra = _dung_plan(inv, tmp_path, _bang_ca({a: 100, b: 50}, {a: 10, b: 5}),
+                            kiem_ke=_kiem_ke_tu({a: 100, b: 5}), so_lat=2)
+        assert "CANH BAO" in capsys.readouterr().err  # đúng tình huống đang kiểm
+        assert rc == 0
+        assert ra.exists()
+
+    def test_giam_so_ca_khong_canh_bao(self, inv, tmp_path, capsys):
+        """Cảnh báo là cho tệp TĂNG ca; tệp giảm mạnh (100 → 20) không phải 'bảng cũ'
+        theo nghĩa làm lát chạm trần."""
+        a, b = "tests/api/test_a.py", "tests/api/test_b.py"
+        rc, _ = _dung_plan(inv, tmp_path, _bang_ca({a: 100, b: 50}, {a: 100, b: 5}),
+                           kiem_ke=_kiem_ke_tu({a: 20, b: 5}), so_lat=2)
+        assert rc == 0
+        assert "CANH BAO" not in capsys.readouterr().err
+
+
+_BO = object()  # "bỏ khoá này khỏi bảng"
+_GIAY_GOC = {"tests/api/test_a.py": 10, "tests/unit/test_c.py": 5}
+_CA_GOC = {"tests/api/test_a.py": 2, "tests/unit/test_c.py": 3}
+
+
+def _bang_dict(**ghi_de) -> str:
+    """Bảng hợp lệ (giay + ca đủ tệp KIEM_KE) với MỘT khoá cấp gốc bị ghi đè / bỏ."""
+    doc = {"giay": dict(_GIAY_GOC), "ca": dict(_CA_GOC)}
+    for khoa, gia_tri in ghi_de.items():
+        if gia_tri is _BO:
+            doc.pop(khoa, None)
+        else:
+            doc[khoa] = gia_tri
+    return json.dumps(doc)
+
+
+class TestSoCaFailClosed:
+    def test_bang_ca_hop_le_thi_plan_thoat_0(self, inv, tmp_path):
+        """Đối chứng dương của cả lớp — kể cả khoá phụ ``uoc`` đúng dạng."""
+        rc, ra = _dung_plan(inv, tmp_path,
+                            _bang_dict(uoc={"tests/api/test_a.py": "uoc tu 29-11: 10 s x 2/1 ca"}))
+        assert rc == 0
+        assert ra.exists()
+
+    @pytest.mark.parametrize(
+        "noi_dung",
+        [
+            pytest.param(_bang_dict(ca=_BO), id="ca-thieu-khoa"),
+            pytest.param(_bang_dict(ca=[2, 3]), id="ca-la-mang"),
+            pytest.param(_bang_dict(ca={"tests/api/test_a.py": 2}), id="ca-thieu-mot-tep"),
+            pytest.param(_bang_dict(ca={**_CA_GOC, "tests/api/test_b.py": 1}), id="ca-thua-mot-tep"),
+            pytest.param(_bang_dict(ca={**_CA_GOC, "tests/api/test_a.py": 0}), id="ca-bang-0"),
+            pytest.param(_bang_dict(ca={**_CA_GOC, "tests/api/test_a.py": -4}), id="ca-am"),
+            pytest.param(_bang_dict(ca={**_CA_GOC, "tests/api/test_a.py": 2.5}), id="ca-so-thuc"),
+            pytest.param(_bang_dict(ca={**_CA_GOC, "tests/api/test_a.py": "2"}), id="ca-chuoi"),
+            pytest.param(_bang_dict(ca={**_CA_GOC, "tests/api/test_a.py": True}), id="ca-bool"),
+            pytest.param(_bang_dict(ca={**_CA_GOC, "tests/api/test_a.py": None}), id="ca-null"),
+            pytest.param(_bang_dict(ca={**_CA_GOC, "tests/api/test_a.py": [2]}), id="ca-mang"),
+            pytest.param(_bang_dict(ca={**_CA_GOC, "tests/api/test_a.py": 10 ** 7}), id="ca-vuot-tran"),
+            pytest.param(_bang_dict(ca={**_CA_GOC, "tests/api/test_a.py": 10 ** 400}),
+                         id="ca-nguyen-khong-lo"),
+            pytest.param(_bang_dict(uoc=["tests/api/test_a.py"]), id="uoc-la-mang"),
+            pytest.param(_bang_dict(uoc={"tests/api/test_b.py": "uoc"}), id="uoc-khoa-la"),
+            pytest.param(_bang_dict(uoc={"tests/api/test_a.py": "  "}), id="uoc-mo-ta-rong"),
+            pytest.param(_bang_dict(uoc={"tests/api/test_a.py": 5}), id="uoc-mo-ta-khong-phai-chuoi"),
+        ],
+    )
+    def test_bang_ca_hong_thi_plan_thoat_khac_0(self, inv, tmp_path, noi_dung):
+        """MỖI tham số hỏng đúng MỘT chỗ của ``ca`` / ``uoc`` (``giay`` luôn hợp lệ).
+        Số ca hỏng mà vẫn rc 0 ⇒ bảng lặng lẽ mất khả năng co giãn ⇒ ca này ĐỎ."""
+        rc, _ = _dung_plan(inv, tmp_path, noi_dung)
+        assert rc != 0, "bang hong lot qua plan (rc=0): %s" % noi_dung[:160]
+
+    def test_loi_ca_noi_ro_tep_hong(self, inv, tmp_path, capsys):
+        _dung_plan(inv, tmp_path, _bang_dict(ca={**_CA_GOC, "tests/unit/test_c.py": 0}))
+        loi = capsys.readouterr().err
+        assert "tests/unit/test_c.py" in loi, "loi khong chi ra tep co so ca hong: %r" % loi
 
 
 class TestTrongSoTatDinh:
@@ -497,7 +701,7 @@ class TestTrongSoTatDinh:
         tep_kk = tmp_path / "collected.txt"
         _ghi(tep_kk, node_ids)
         tep_ts = tmp_path / "weights.json"
-        tep_ts.write_text(json.dumps({"giay": giay}), encoding="utf-8")
+        tep_ts.write_text(_bang_do(giay, node_ids), encoding="utf-8")
 
         ket_qua = []
         for hat in ("1", "2", "3", "4"):
@@ -515,8 +719,10 @@ class TestTrongSoTatDinh:
     def test_thu_tu_khoa_trong_bang_khong_anh_huong(self, inv, tmp_path):
         """Bảng dựng lại sau này có thể sắp khoá khác đi — kết quả không được đổi."""
         node_ids, giay = self._bang_hoa_nhau()
-        xuoi = json.dumps({"giay": dict(sorted(giay.items()))})
-        nguoc = json.dumps({"giay": dict(sorted(giay.items(), reverse=True))})
+        ca = _dem_ca(node_ids)
+        xuoi = json.dumps({"giay": dict(sorted(giay.items())), "ca": dict(sorted(ca.items()))})
+        nguoc = json.dumps({"giay": dict(sorted(giay.items(), reverse=True)),
+                            "ca": dict(sorted(ca.items(), reverse=True))})
         assert xuoi != nguoc
 
         ra_hai = []
@@ -542,6 +748,13 @@ class TestTrongSoTepThat:
         assert nguon["run"] > 0
         assert re.fullmatch(r"[0-9a-f]{40}", str(nguon.get("sha", "")))
         assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(nguon.get("ngay", "")))
+
+    def test_tep_that_ghi_so_ca_luc_do_cho_moi_tep(self, inv):
+        """Không có ``ca`` thì ``plan`` không co giãn được và không cảnh báo được —
+        nightly lặng lẽ quay về hành vi 'bảng cũ chết ở lát 4' của lượt 02-12."""
+        bang = inv.doc_bang_trong_so(str(_TEP_TRONG_SO))
+        assert bang.so_ca
+        assert set(bang.so_ca) == set(bang.giay)
 
 
 def _lenh_plan_trong_workflow():
@@ -660,6 +873,28 @@ class TestLenhWeights:
         assert _chay_weights(inv, tmp_path / "j", ra, run=777, sha="abcdef1", ngay="2026-12-02") == 0
         _, nguon = inv.doc_trong_so(str(ra))
         assert nguon == {"run": 777, "sha": "abcdef1", "ngay": "2026-12-02"}
+
+    def test_ghi_so_ca_theo_tep_cong_qua_nhieu_junit(self, inv, tmp_path):
+        """``ca`` = số ``testcase`` của từng TỆP (cộng qua cả hai junit, lớp lồng về
+        đúng tệp), không phải số giây, không phải số classname khác nhau, không phải
+        số junit. c = 2 ca nhưng 3 s; e = 1 ca nhưng 6 s; a = 3 ca trải trên 2 junit."""
+        _ghi_junit(tmp_path / "j" / "junit-shard-01" / "junit-shard-01.xml", [
+            ("tests.api.test_a", "0.4"), ("tests.api.test_a.TestX", "0.35"),
+            ("tests.unit.test_c", "1.5"), ("tests.unit.test_c", "1.5"),
+        ])
+        _ghi_junit(tmp_path / "j" / "junit-shard-02" / "junit-shard-02.xml", [
+            ("tests.api.test_a", "2.0"),
+            ("tests.unit.test_d", "0.001"),
+            ("tests.unit.test_e.TestY.TestZ", "5.001"),
+        ])
+        ra = tmp_path / "w.json"
+        assert _chay_weights(inv, tmp_path / "j", ra) == 0
+        assert inv.doc_bang_trong_so(str(ra)).so_ca == {
+            "tests/api/test_a.py": 3,
+            "tests/unit/test_c.py": 2,
+            "tests/unit/test_d.py": 1,
+            "tests/unit/test_e.py": 1,
+        }
 
     def test_dau_ra_chuan_tac_khong_phu_thuoc_hat_bam_va_thu_tu_xml(self, inv, tmp_path):
         """Bảng được COMMIT và so diff giữa hai lần nạp: cùng junit ⇒ cùng từng

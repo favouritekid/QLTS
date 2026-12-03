@@ -62,6 +62,29 @@ không khớp tệp nào của kiểm kê) làm ``plan`` thoát ≠ 0. TUYỆT �
 im lặng về hệ số thư mục: bảng hỏng mà vẫn xanh thì nightly lặng lẽ quay lại
 đúng cái bộ chia đã làm lát 6 chết.
 
+Chống "bảng cũ" (nợ 50 lần 2, 03-12-2026)
+=========================================
+
+Bảng trọng số CŨ DẦN, và nó đã cũ ngay lần dùng đầu: lượt nightly ``46896727471``
+(02-12) dùng bảng dựng từ lượt 29-11 mà lát 4 chạm trần 75,3 phút — sau 29-11 gói
+B thêm ~1.436 dòng vào ``tests/security/test_az_phan_quyen.py`` (53 → 146 ca; bảng
+ghi 649 s, thật ≥ 1.174 s khi chưa xong). Số giây ĐO chỉ đúng cho số ca LÚC ĐO,
+nên bảng ghi thêm **số ca lúc đo** của từng tệp (khoá ``ca``), và ``plan``:
+
+* tệp tăng số ca ⇒ chi phí = ``max(giây_đo, giây_đo × số_ca_hiện_tại / số_ca_lúc_đo)``.
+  Tỉ lệ thuận là phép ước thô nhưng cùng chiều với sự thật (thêm ca ⇒ thêm giờ);
+  tệp GIẢM số ca không bị hạ dưới số đo (ước thấp mới làm lát chạm trần);
+* tệp tăng > ``NGUONG_TANG_CA_PHAN_TRAM`` % số ca ⇒ in ``CANH BAO`` (nêu tên tệp)
+  để ai đó nạp lại bảng. Chỉ cảnh báo, KHÔNG làm ``plan`` đỏ vì bảng cũ — nightly
+  phải chạy được kể cả khi chưa ai kịp nạp lại;
+* số ca HỎNG / THIẾU (không có khoá ``ca``, thiếu / thừa tệp so với ``giay``,
+  không phải số nguyên 1..``_CA_TOI_DA``) ⇒ ``plan`` thoát ≠ 0 như một giá trị
+  giây hỏng. Một bảng lặng lẽ mất số ca là bảng lặng lẽ mất khả năng co giãn.
+
+Khoá phụ ``uoc`` (tuỳ chọn): tệp ``-> mô tả`` cho những dòng KHÔNG đo trực tiếp
+(thí dụ lát bị huỷ không nộp junit nên số giây được ước từ lượt trước × tỉ lệ số
+ca). Chỉ để người đọc biết dòng nào là ước; ``plan`` không đổi hành vi theo nó.
+
 Lệnh
 ====
 
@@ -82,7 +105,13 @@ import sys
 import xml.etree.ElementTree as ET
 from collections import defaultdict
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
+
+# Tệp tăng quá ngần này % số ca so với lúc đo bảng ⇒ ``plan`` in CANH BAO.
+NGUONG_TANG_CA_PHAN_TRAM = 25
+# Trần của "số ca lúc đo" một tệp. Cả kho ~16 nghìn ca; một số lớn hơn nhiều là
+# dữ liệu hỏng (và số nguyên khổng lồ làm phép chia ra ``OverflowError``).
+_CA_TOI_DA = 1_000_000
 
 # Hệ số chi phí theo thư mục — đơn vị là "giây trên mỗi test", ước lượng từ đo
 # thật: 88,5 phút cho ~800 test trong ``tests/api/`` = 6,6 s/test. Các nhóm còn
@@ -204,15 +233,90 @@ def kiem_trong_so(doc: object) -> Tuple[Dict[str, float], Dict[str, object]]:
         if not _la_so_giay_hop_le(gia_tri):
             loi.append("%r: gia tri %r khong phai so giay huu han > 0" % (tep, gia_tri))
     if loi:
-        chi_tiet = "; ".join(loi[:10])
-        if len(loi) > 10:
-            chi_tiet += "; ... va %d loi nua" % (len(loi) - 10)
-        raise LoiTrongSo("%d muc hong: %s" % (len(loi), chi_tiet))
+        raise LoiTrongSo(_gom_loi(loi))
 
     return {tep: float(v) for tep, v in giay.items()}, dict(nguon)
 
 
-def doc_trong_so(duong_dan: str) -> Tuple[Dict[str, float], Dict[str, object]]:
+def _la_so_ca_hop_le(gia_tri: object) -> bool:
+    """Số NGUYÊN 1..``_CA_TOI_DA``. ``bool`` là lớp con của ``int`` nên loại riêng;
+    ``3.0`` (số thực) cũng bị loại — số ca đếm được là số nguyên."""
+    return (
+        isinstance(gia_tri, int)
+        and not isinstance(gia_tri, bool)
+        and 1 <= gia_tri <= _CA_TOI_DA
+    )
+
+
+def _gom_loi(loi: List[str]) -> str:
+    chi_tiet = "; ".join(loi[:10])
+    if len(loi) > 10:
+        chi_tiet += "; ... va %d loi nua" % (len(loi) - 10)
+    return "%d muc hong: %s" % (len(loi), chi_tiet)
+
+
+def kiem_so_ca(doc: Dict[str, object], giay: Dict[str, float]) -> Dict[str, int]:
+    """Kiểm khoá ``ca`` (số ca LÚC ĐO từng tệp); trả ``{tệp: số ca}`` hoặc ném ``LoiTrongSo``.
+
+    Bắt buộc, cùng tập khoá với ``giay``: thiếu số ca của một tệp nghĩa là tệp ấy
+    mất khả năng co giãn mà không ai hay.
+    """
+    if "ca" not in doc:
+        raise LoiTrongSo("thieu khoa 'ca' (so ca luc do tung tep) — nap lai bang bang lenh 'weights'")
+    so_ca = doc["ca"]
+    if not isinstance(so_ca, dict):
+        raise LoiTrongSo("'ca' phai la object {tep: so ca luc do}")
+
+    loi: List[str] = []
+    for tep in sorted(set(giay) - set(so_ca)):
+        loi.append("%r: co trong 'giay' nhung thieu trong 'ca'" % tep)
+    for tep in sorted(set(so_ca) - set(giay)):
+        loi.append("%r: co trong 'ca' nhung khong co trong 'giay'" % tep)
+    for tep, gia_tri in so_ca.items():
+        if tep in giay and not _la_so_ca_hop_le(gia_tri):
+            loi.append(
+                "%r: so ca %r khong phai so nguyen 1..%d" % (tep, gia_tri, _CA_TOI_DA)
+            )
+    if loi:
+        raise LoiTrongSo("'ca' hong, " + _gom_loi(loi))
+    return dict(so_ca)
+
+
+def kiem_uoc(doc: Dict[str, object], giay: Dict[str, float]) -> Dict[str, str]:
+    """Kiểm khoá phụ ``uoc`` (tuỳ chọn): ``{tệp: mô tả}``, tệp phải có trong ``giay``."""
+    if "uoc" not in doc:
+        return {}
+    uoc = doc["uoc"]
+    if not isinstance(uoc, dict):
+        raise LoiTrongSo("'uoc' phai la object {tep: mo ta}")
+    loi: List[str] = []
+    for tep, mo_ta in uoc.items():
+        if tep not in giay:
+            loi.append("%r: dong uoc cua tep khong co trong 'giay'" % tep)
+        elif not isinstance(mo_ta, str) or not mo_ta.strip():
+            loi.append("%r: mo ta %r phai la chuoi khong rong" % (tep, mo_ta))
+    if loi:
+        raise LoiTrongSo("'uoc' hong, " + _gom_loi(loi))
+    return dict(uoc)
+
+
+class BangTrongSo(NamedTuple):
+    """Bảng trọng số đã qua kiểm: giây đo, nguồn, số ca lúc đo, dòng ước."""
+
+    giay: Dict[str, float]
+    nguon: Dict[str, object]
+    so_ca: Dict[str, int]
+    uoc: Dict[str, str]
+
+
+def kiem_bang(doc: object) -> BangTrongSo:
+    """MỘT bộ kiểm cho cả bảng: ``giay`` + ``nguon`` (``kiem_trong_so``), ``ca``, ``uoc``."""
+    giay, nguon = kiem_trong_so(doc)
+    assert isinstance(doc, dict)  # kiem_trong_so đã chặn gốc không phải object
+    return BangTrongSo(giay, nguon, kiem_so_ca(doc, giay), kiem_uoc(doc, giay))
+
+
+def doc_bang_trong_so(duong_dan: str) -> BangTrongSo:
     """Đọc + kiểm tệp trọng số. Mọi lỗi (kể cả không mở được) là ``LoiTrongSo``."""
     try:
         with open(duong_dan, "r", encoding="utf-8") as fh:
@@ -225,19 +329,36 @@ def doc_trong_so(duong_dan: str) -> Tuple[Dict[str, float], Dict[str, object]]:
         raise
     except (OSError, ValueError, RecursionError) as loi:
         raise LoiTrongSo("khong doc duoc %s: %s" % (duong_dan, loi)) from loi
-    return kiem_trong_so(doc)
+    return kiem_bang(doc)
+
+
+def doc_trong_so(duong_dan: str) -> Tuple[Dict[str, float], Dict[str, object]]:
+    """``(giay, nguon)`` của tệp trọng số — qua CÙNG bộ kiểm với ``doc_bang_trong_so``
+    (kể cả khoá ``ca``), chỉ cắt bớt phần trả về."""
+    bang = doc_bang_trong_so(duong_dan)
+    return bang.giay, bang.nguon
 
 
 def _chi_phi_tep(
-    tep: str, so_test: int, trong_so: Optional[Dict[str, float]] = None
+    tep: str,
+    so_test: int,
+    trong_so: Optional[Dict[str, float]] = None,
+    so_ca_luc_do: Optional[Dict[str, int]] = None,
 ) -> float:
     """Chi phí (giây) của một tệp.
 
-    Tệp CÓ trong bảng trọng số đo ⇒ dùng đúng số đo. Tệp vắng (hoặc không có
-    bảng) ⇒ rơi về hệ số thư mục × số test — đúng hiện trạng trước nợ 50.
+    Tệp CÓ trong bảng trọng số đo ⇒ dùng số đo; nếu bảng biết số ca LÚC ĐO và tệp
+    nay nhiều ca hơn thì co giãn tỉ lệ thuận ``giây × ca_nay / ca_lúc_đo``. Số ca
+    GIẢM không hạ chi phí dưới số đo (``max``): ước thấp là cách làm lát chạm trần.
+    Tệp vắng (hoặc không có bảng) ⇒ rơi về hệ số thư mục × số test — đúng hiện
+    trạng trước nợ 50.
     """
     if trong_so is not None and tep in trong_so:
-        return trong_so[tep]
+        giay_do = trong_so[tep]
+        luc_do = so_ca_luc_do.get(tep) if so_ca_luc_do is not None else None
+        if luc_do:
+            return max(giay_do, giay_do * so_test / luc_do)
+        return giay_do
     for tien_to, he_so in CHI_PHI_THU_MUC.items():
         if tep.startswith(tien_to + "/"):
             return so_test * he_so
@@ -256,6 +377,7 @@ def chia_lat(
     node_ids: Sequence[str],
     so_lat: int,
     trong_so: Optional[Dict[str, float]] = None,
+    so_ca_luc_do: Optional[Dict[str, int]] = None,
 ) -> List[List[str]]:
     """Chia theo TỆP (không theo node id) bằng LPT greedy.
 
@@ -270,6 +392,9 @@ def chia_lat(
     ``trong_so`` (giây đo theo tệp, đã qua ``kiem_trong_so``) chỉ ĐỔI chi phí
     của tệp có tên trong bảng; tập tệp được chia luôn lấy từ KIỂM KÊ, nên một
     tệp vắng trong bảng vẫn có mặt đúng một lần ở đúng một lát.
+
+    ``so_ca_luc_do`` (số ca lúc đo từng tệp) cho phép co giãn chi phí của tệp đã
+    tăng số ca kể từ lúc đo — xem ``_chi_phi_tep``. Không truyền ⇒ không co giãn.
     """
     if so_lat < 1:
         raise ValueError("so_lat phai >= 1")
@@ -280,7 +405,7 @@ def chia_lat(
         raise ValueError("khong thu duoc node id nao — kiem ke rong")
 
     xep_hang: List[Tuple[float, str]] = sorted(
-        ((_chi_phi_tep(tep, n, trong_so), tep) for tep, n in theo_tep.items()),
+        ((_chi_phi_tep(tep, n, trong_so, so_ca_luc_do), tep) for tep, n in theo_tep.items()),
         key=lambda x: (-x[0], x[1]),
     )
 
@@ -296,18 +421,39 @@ def chia_lat(
     return [sorted(x) for x in lat]
 
 
+def tep_tang_so_ca(
+    theo_tep: Dict[str, int],
+    trong_so: Dict[str, float],
+    so_ca_luc_do: Dict[str, int],
+) -> List[Tuple[str, int, int, float]]:
+    """Tệp có trong bảng mà nay NHIỀU CA HƠN lúc đo: ``(tệp, ca_lúc_đo, ca_nay, giây_thêm)``.
+
+    Sắp theo giây thêm GIẢM dần (khoá phụ là tên tệp) — tệp làm lệch lát nhiều nhất
+    đứng đầu danh sách cảnh báo.
+    """
+    ket_qua: List[Tuple[str, int, int, float]] = []
+    for tep, hien_tai in theo_tep.items():
+        luc_do = so_ca_luc_do.get(tep)
+        if tep in trong_so and luc_do and hien_tai > luc_do:
+            them = _chi_phi_tep(tep, hien_tai, trong_so, so_ca_luc_do) - trong_so[tep]
+            ket_qua.append((tep, luc_do, hien_tai, them))
+    ket_qua.sort(key=lambda x: (-x[3], x[0]))
+    return ket_qua
+
+
 def lenh_plan(args: argparse.Namespace) -> int:
     node_ids = doc_node_ids(args.collected)
     theo_tep = dem_theo_tep(node_ids)
 
     trong_so: Optional[Dict[str, float]] = None
+    so_ca_luc_do: Optional[Dict[str, int]] = None
     duong_ts = getattr(args, "weights", None)
     if duong_ts is not None:
         # Có yêu cầu bảng trọng số mà bảng không dùng được ⇒ DỪNG. Rơi về hệ số
         # thư mục ở đây là đúng kiểu xanh giả: nightly lặng lẽ quay về bộ chia
         # đã làm lát 6 chạm trần.
         try:
-            trong_so, nguon = doc_trong_so(duong_ts)
+            trong_so, nguon, so_ca_luc_do, uoc = doc_bang_trong_so(duong_ts)
         except LoiTrongSo as loi:
             print("LOI: bang trong so %s khong dung duoc: %s" % (duong_ts, loi), file=sys.stderr)
             return 1
@@ -342,8 +488,39 @@ def lenh_plan(args: argparse.Namespace) -> int:
                 nguon.get("ngay", "?"),
             )
         )
+        if uoc:
+            print(
+                "trong so: %d dong cua bang la UOC (khong do truc tiep), xem khoa 'uoc'"
+                % len(uoc)
+            )
 
-    lat = chia_lat(node_ids, args.shards, trong_so)
+        # Bảng cũ ở chiều ngược lại: tệp NHIỀU CA HƠN lúc đo. Chi phí đã được co
+        # giãn (``_chi_phi_tep``); quá ngưỡng thì CANH BAO để ai đó nạp lại bảng.
+        # Chỉ cảnh báo — bảng cũ KHÔNG làm nightly đỏ.
+        tang = tep_tang_so_ca(theo_tep, trong_so, so_ca_luc_do)
+        if tang:
+            print(
+                "co gian theo so ca: %d tep tang so ca so voi luc do bang, them ~%d s vao uoc tinh"
+                % (len(tang), round(sum(x[3] for x in tang)))
+            )
+        qua_nguong = [
+            x for x in tang if x[2] * 100 > x[1] * (100 + NGUONG_TANG_CA_PHAN_TRAM)
+        ]
+        if qua_nguong:
+            print(
+                "CANH BAO: %d tep tang > %d%% so ca so voi luc do bang (bang dang cu; "
+                "chi phi da duoc co gian theo so ca, nhung hay nap lai bang bang lenh "
+                "'weights'): %s%s"
+                % (
+                    len(qua_nguong),
+                    NGUONG_TANG_CA_PHAN_TRAM,
+                    ", ".join("%s (%d -> %d ca)" % (t, a, b) for t, a, b, _ in qua_nguong[:5]),
+                    " ..." if len(qua_nguong) > 5 else "",
+                ),
+                file=sys.stderr,
+            )
+
+    lat = chia_lat(node_ids, args.shards, trong_so, so_ca_luc_do)
 
     rong = [i for i, x in enumerate(lat) if not x]
     if rong:
@@ -368,8 +545,8 @@ def lenh_plan(args: argparse.Namespace) -> int:
     print("kiem ke: %d node id, %d tep" % (len(node_ids), tong_tep))
     for muc, tep_list in zip(ma_tran, lat):
         so_tep = len(muc["tests"].split())
-        uoc = sum(_chi_phi_tep(t, theo_tep[t], trong_so) for t in tep_list)
-        print("  %s: %d tep, uoc %d s" % (muc["name"], so_tep, round(uoc)))
+        uoc_lat = sum(_chi_phi_tep(t, theo_tep[t], trong_so, so_ca_luc_do) for t in tep_list)
+        print("  %s: %d tep, uoc %d s" % (muc["name"], so_tep, round(uoc_lat)))
     return 0
 
 
@@ -427,7 +604,8 @@ def lenh_weights(args: argparse.Namespace) -> int:
     """Dựng ``pytest_shard_weights.json`` từ các tệp junit-xml của một lượt nightly.
 
     Mỗi tệp: tổng ``time`` của mọi ``testcase`` (cộng theo mili-giây NGUYÊN),
-    làm tròn LÊN giây nguyên, tối thiểu 1 s. Từ chối (thoát ≠ 0) thay vì ghi
+    làm tròn LÊN giây nguyên, tối thiểu 1 s; kèm SỐ ``testcase`` (``ca``) lúc đo.
+    Từ chối (thoát ≠ 0) thay vì ghi
     một bảng thiếu: thiếu junit, XML hỏng, testcase không ra ``tests/…py``,
     thời gian âm / NaN / thiếu.
     """
@@ -457,6 +635,7 @@ def lenh_weights(args: argparse.Namespace) -> int:
         return 1
 
     tong_ms: Dict[str, int] = defaultdict(int)
+    ca_theo_tep: Dict[str, int] = defaultdict(int)
     so_ca = 0
     for duong in tep_xml:
         try:
@@ -472,6 +651,7 @@ def lenh_weights(args: argparse.Namespace) -> int:
                         "classname %r khong ra duong dan tests/...py (ra %r)" % (classname, tep)
                     )
                 tong_ms[tep] += _ms_cua(phan_tu.get("time"))
+                ca_theo_tep[tep] += 1
                 so_ca += 1
                 phan_tu.clear()
         except (LoiTrongSo, ET.ParseError, OSError) as loi:
@@ -484,20 +664,29 @@ def lenh_weights(args: argparse.Namespace) -> int:
     # Làm tròn LÊN theo số nguyên: -(-ms // 1000) = ceil(ms / 1000). Tối thiểu 1 s
     # vì bảng cấm trọng số 0 (tệp toàn ca skip có tổng 0,000 s).
     giay = {tep: max(1, -(-ms // 1000)) for tep, ms in sorted(tong_ms.items())}
+    # Số ca LÚC ĐO đi kèm giây: số ``testcase`` của từng tệp trong các junit (mỗi
+    # node id một ``testcase``, kể cả ca skip) — ``plan`` dùng nó để co giãn khi
+    # tệp tăng ca và để cảnh báo bảng cũ.
+    ca = {tep: ca_theo_tep[tep] for tep in sorted(ca_theo_tep)}
     doc = {
         "nguon": {"run": args.run, "sha": args.sha, "ngay": args.ngay},
         "giay": giay,
+        "ca": ca,
     }
     try:
-        kiem_trong_so(doc)
+        kiem_bang(doc)
         _ghi_nguyen_tu(args.out, json.dumps(doc, ensure_ascii=False, indent=1) + "\n")
         # Đo lại thứ vừa ghi (không tin "ghi xong" = "đúng"): đọc ngược bằng
         # CHÍNH bộ nạp của ``plan`` và so từng tệp.
-        giay_doc_lai, nguon_doc_lai = doc_trong_so(args.out)
+        doc_lai = doc_bang_trong_so(args.out)
     except (LoiTrongSo, OSError) as loi:
         print("LOI: khong ghi duoc bang trong so %s: %s" % (args.out, loi), file=sys.stderr)
         return 1
-    if giay_doc_lai != {t: float(v) for t, v in giay.items()} or nguon_doc_lai != doc["nguon"]:
+    if (
+        doc_lai.giay != {t: float(v) for t, v in giay.items()}
+        or doc_lai.nguon != doc["nguon"]
+        or doc_lai.so_ca != ca
+    ):
         print("LOI: doc lai %s khac thu vua ghi" % args.out, file=sys.stderr)
         return 1
 
