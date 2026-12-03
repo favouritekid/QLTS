@@ -8,6 +8,17 @@ after the casbin_rule table was accidentally dropped.
 Usage:
     cd Backend_FastAPI
     python scripts/maintenance/restore_casbin_rules.py
+
+⚠️ R128 Q5 / Codex K3 (03-12-2026): script KẾT THÚC bằng ``enforcer.save_policy()`` — adapter async hiện thực nó là
+``DELETE FROM casbin_rule`` rồi ghi lại TOÀN BỘ model trong bộ nhớ (đã đo, xem ``app/routers/admin/roles.py`` và
+``tests/unit/test_casbin_lock_coverage.py::test_app_khong_con_goi_save_policy``). Tức là xoá-rồi-nạp-lại cả bảng, cộng
+thêm các dòng mẫu ba trường (không ``eft``). ``Dockerfile`` ``COPY . .`` và ``.dockerignore`` không loại
+``scripts/maintenance/`` (đọc mã, chưa đo trên ảnh), nên script chạy được trong container production với
+``settings.DATABASE_URL`` của production. Vì thế nó đi qua CÙNG hàng rào với đường đồng bộ từ mẫu
+(``app/services/casbin_template_resync_guard.py::assert_template_resync_allowed``) — chỉ chạy khi ``APP_ENV`` ∈
+{development, test} VÀ ``current_database()`` ∈ {qlts_dev, qlts_test}; ngoài đó ném ``ConflictError`` TRƯỚC khi dựng
+adapter / enforcer, tiến trình thoát ≠0. Ca kiểm: ``tests/api/test_casbin_chan_dong_bo_tu_mau.py::
+test_c6_script_khoi_phuc_tu_mau_bi_chan_truoc_khi_dung_enforcer``.
 """
 
 import asyncio
@@ -19,13 +30,14 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 import casbin
 from casbin_async_sqlalchemy_adapter import Adapter as AsyncCasbinAdapter
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from app.config import settings
 from app.casbin_config.policy_templates import (
     apply_template,
     POLICY_TEMPLATES,
 )
+from app.services.casbin_template_resync_guard import assert_template_resync_allowed
 
 
 # Roles to restore with their templates
@@ -49,6 +61,14 @@ async def restore_casbin_rules():
         echo=False,
         pool_pre_ping=True,
     )
+
+    # Hàng rào TRƯỚC khi dựng adapter / enforcer (xem docstring đầu tệp). Hỏi tên CSDL trên chính engine sẽ ghi.
+    try:
+        async with AsyncSession(engine) as phien:
+            await assert_template_resync_allowed(phien)
+    except BaseException:
+        await engine.dispose()
+        raise
 
     print("🔧 Initializing Casbin adapter...")
     adapter = AsyncCasbinAdapter(engine)

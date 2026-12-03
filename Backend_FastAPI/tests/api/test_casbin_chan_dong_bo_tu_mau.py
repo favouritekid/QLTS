@@ -23,8 +23,15 @@ Vá luôn làm TRONG thân ca (sau khi ``client`` đã chạy lifespan), không 
 * C3 — nhánh anh em ``/{role}/refresh-from-template?force=true`` ⇒ 409, ``casbin_rule`` y nguyên.
 * C4 — xem trước ``sync-all?dry_run=true`` vẫn 200 ngay cả khi giả lập production, thấy dòng dò sẽ bị xoá, và KHÔNG ghi.
 * C5 — tầng 2 một mình chặn được (``APP_ENV`` thật cho phép, tên CSDL thật không nằm trong danh sách).
+* C6 — (Codex K3, 03-12) CLI ``scripts/maintenance/restore_casbin_rules.py`` (thêm từ mẫu rồi ``save_policy()`` = xoá
+  trắng bảng rồi ghi lại model) bị chặn TRƯỚC khi dựng adapter / enforcer. Adapter và enforcer của script được thay bằng
+  bản ghi lời gọi — nếu hàng rào hỏng, script chạy hết trên bản giả, KHÔNG chạm ``casbin_rule`` của CSDL thử dùng chung.
+  Tên CSDL vẫn hỏi THẬT trên engine của chính script.
 * U1 — bảng chân trị ``is_template_resync_allowed`` (bảng ĐỘC LẬP của test).
 """
+import importlib.util
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -34,6 +41,7 @@ from app.database import AsyncSessionLocal
 from app.main import fastapi_app
 from app.services import casbin_template_resync_guard as guard
 from app.services.casbin_service import CasbinPolicyService, policy_cua_role
+from app.utils.exceptions import ConflictError
 
 pytestmark = pytest.mark.security
 
@@ -166,6 +174,51 @@ async def test_c5_tang_ten_csdl_mot_minh_chan_duoc(client, admin_token_headers, 
         r = await client.post(f"{URL_SYNC_ALL}?dry_run=false", headers=admin_token_headers)
     _la_tu_choi_dong_bo(r)
     assert await _anh_chup_casbin_rule() == truoc
+
+
+_SCRIPT_KHOI_PHUC = Path(__file__).resolve().parents[2] / "scripts" / "maintenance" / "restore_casbin_rules.py"
+
+
+def _nap_script_khoi_phuc():
+    spec = importlib.util.spec_from_file_location("_restore_casbin_rules_cho_test", _SCRIPT_KHOI_PHUC)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.mark.asyncio
+async def test_c6_script_khoi_phuc_tu_mau_bi_chan_truoc_khi_dung_enforcer(monkeypatch):
+    mod = _nap_script_khoi_phuc()
+    da_dung = []
+
+    class _EnforcerGhiLai:
+        def __init__(self, *a, **k):
+            da_dung.append("enforcer")
+
+        async def load_policy(self):
+            da_dung.append("load_policy")
+
+        def get_policy(self):
+            return []
+
+        def has_policy(self, *a):
+            return False
+
+        async def add_policy(self, *a):
+            da_dung.append("add_policy")
+            return True
+
+        async def save_policy(self):
+            da_dung.append("save_policy")
+
+    monkeypatch.setattr(mod, "casbin", SimpleNamespace(AsyncEnforcer=_EnforcerGhiLai))
+    monkeypatch.setattr(mod, "AsyncCasbinAdapter", lambda *a, **k: da_dung.append("adapter"))
+    _gia_lap_app_env_production(monkeypatch)
+
+    with pytest.raises(ConflictError) as loi:
+        await mod.restore_casbin_rules()
+    assert loi.value.public_payload == {"operation": OPERATION}, loi.value.public_payload
+    assert da_dung == [], f"script đã dựng adapter / enforcer trước khi bị chặn: {da_dung}"
 
 
 #: Bảng chân trị ĐỘC LẬP (không đọc hằng của hàng rào). ``development`` + ``qlts_production`` = container production
