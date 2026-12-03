@@ -37,6 +37,7 @@ cái đã hỏng:
 """
 import ast
 import base64
+import configparser
 import importlib.util
 import inspect
 import os
@@ -46,6 +47,7 @@ import time
 
 import openpyxl  # KHÔNG importorskip: thiếu nó là hợp đồng hỏng, phải ĐỎ.
 import pytest
+import yaml  # PyYAML ở requirements.txt; cũng KHÔNG importorskip (quét workflow là một bất biến, thiếu ⇒ ĐỎ).
 
 pytestmark = pytest.mark.unit
 
@@ -560,6 +562,171 @@ class TestHopDongCredentialE2E:
                 "*Manager IDOR list scope* biến thành xanh giả thay vì chạy thật")
 
 
+# ---------------------------------------------------------------------------
+# NGUỒN PYTEST CỦA CI — dựng bằng QUÉT, không liệt kê tay (gói P6, nợ 03)
+# ---------------------------------------------------------------------------
+# Bản trước canh "không bật cờ lật lớp che" trên một BẢNG TAY bốn tệp (`pytest.ini`,
+# `backend-test.yml`, `nightly-regression.yml`, `ci-chon-ca.yml`). `nightly-backend-pytest.yml` — workflow chạy
+# TOÀN BỘ bộ test mỗi đêm, tức nơi một cờ `--showlocals` in nhiều log nhất — không có trong bảng, và hễ có tệp mới
+# gọi pytest là lại thiếu. Đồng thời vòng cũ `if not duong.exists(): continue` bỏ qua im lặng một nguồn biến mất.
+#
+# Nay danh sách nguồn = mọi `.github/workflows/*.yml` CÓ MỘT LỜI GỌI pytest trong bước `run:` (tệp mới tự vào), cộng:
+#   * `pytest.ini` (addopts) và `nightly-regression.yml` (sinh secret E2E nhưng không gọi pytest — giữ như bảng cũ);
+#   * script Python dưới `.github/scripts/` và `tests-e2e/` gọi pytest bằng danh sách đối số (`"-m", "pytest"`),
+#     ví dụ `tests-e2e/session-survival/kiem-phien.py` (job `session-survival` của `backend-test.yml`).
+# Quét ra 0 workflow ⇒ ĐỎ (fail-closed): regex hỏng không được biến thành "không có gì để canh".
+#
+# ⚠️ KHÔNG dò ` -l ` trên cả văn bản như bản cũ: `-l` của shell (`wc -l`, `ls -l`, `grep -l`) có mặt ở chính
+# `nightly-backend-pytest.yml` (`$(wc -l < …)`) nên nới bảng thô sẽ ĐỎ NHẦM ngay. Cờ NGẮN chỉ xét ở đối số của một lời
+# gọi pytest — kể cả dạng gộp (`-ql`, `-lq`, `-vl`), dòng nối `\` và khối `run: >-` (YAML gấp thành MỘT dòng).
+# Cờ DÀI (`--fulltrace` / `--full-trace` / `--showlocals`) và `-vv` đứng riêng vẫn dò trên cả văn bản như cũ.
+
+CO_CAM_DAI = re.compile(r"(?<![\w-])--(?:fulltrace|full-trace|showlocals)(?![\w-])")
+CO_CAM_VV = re.compile(r"(?<![\w-])-v{2,}(?![\w-])")
+_NOI_DONG_BANG_GACH = re.compile(r"\\\r?\n[ \t]*")
+_DAU_NGAT_LENH = {"&&", "||", ";", "|", "(", "{", "then", "do", "else", "!"}
+#: Cờ ngắn của pytest NHẬN đối số: phần còn lại của cụm là giá trị (`-pno:cacheprovider`), không phải cờ gộp.
+_CO_NGAN_NHAN_DOI_SO = set("pkmcorWn")
+#: Khoá YAML mang chuỗi đối số đi thẳng vào lời gọi pytest (ma trận `pytest_extra`, biến môi trường).
+_KHOA_DOI_SO_PYTEST = ("pytest_extra", "PYTEST_ADDOPTS")
+_GOI_PYTEST_TRONG_SCRIPT = re.compile(r"""["']-m["']\s*,\s*["']pytest["']""")
+#: Workflow được canh dù không gọi pytest: nó sinh secret E2E (nguồn gốc của cả ca này).
+NGUON_CO_DINH = ("nightly-regression.yml",)
+#: Sàn của phép quét: ba workflow chạy pytest chính. Mất một cái khỏi kết quả quét ⇒ regex hỏng (hoặc đổi tên) ⇒ ĐỎ.
+SAN_WORKFLOW_PYTEST = ("backend-test.yml", "ci-chon-ca.yml", "nightly-backend-pytest.yml")
+
+
+def _lenh_logic(run: str) -> list[str]:
+    """Tách một giá trị `run:` thành các LỆNH logic: nối dòng `\\`, bỏ dòng chú thích `#` và dòng trống."""
+    gop = _NOI_DONG_BANG_GACH.sub(" ", run)
+    return [d.strip() for d in gop.splitlines() if d.strip() and not d.strip().startswith("#")]
+
+
+def _doi_so_sau_pytest(lenh: str) -> list[list[str]]:
+    """Mỗi lần `pytest` được GỌI trong một lệnh logic ⇒ danh sách đối số theo sau, tới dấu ngắt lệnh / chuyển hướng.
+
+    "Được gọi" = token `pytest` đứng ngay sau `-m` (`python -m pytest`), ở đầu lệnh, sau dấu ngắt (`&&`, `;`, `|` …) hoặc
+    sau các phép gán biến môi trường (`FOO=1 pytest`). `pip install pytest==8.4.2`, `echo pytest -l`, tên bước
+    `name: pytest shard` KHÔNG phải lời gọi.
+    """
+    tok = lenh.split()
+    ra: list[list[str]] = []
+    for i, t in enumerate(tok):
+        if t != "pytest":
+            continue
+        truoc = tok[:i]
+        la_lenh = (
+            not truoc
+            or truoc[-1] == "-m"
+            or truoc[-1] in _DAU_NGAT_LENH
+            or all(re.fullmatch(r"\w+=\S*", x) for x in truoc)
+        )
+        if not la_lenh:
+            continue
+        dsach: list[str] = []
+        for s in tok[i + 1:]:
+            if s in _DAU_NGAT_LENH or re.match(r"^(?:\d?>|<|\|)", s):
+                break
+            dsach.append(s.strip("\"'"))
+        ra.append(dsach)
+    return ra
+
+
+def _co_cam_trong_doi_so(dsach: list[str]) -> list[str]:
+    """Cờ lật lớp che trong MỘT danh sách đối số pytest: `-l` (kể cả gộp `-ql`/`-lq`/`-vl`) và độ dài `-v` ≥ 2."""
+    thay: list[str] = []
+    so_v = 0
+    for t in dsach:
+        if not re.fullmatch(r"-[A-Za-z]+", t):
+            continue
+        for chu in t[1:]:
+            if chu in _CO_NGAN_NHAN_DOI_SO:
+                break  # phần còn lại của token là GIÁ TRỊ của cờ nhận đối số
+            if chu == "l":
+                thay.append("-l")
+            elif chu == "v":
+                so_v += 1
+    if so_v >= 2:
+        thay.append("-vv")
+    return thay
+
+
+def _gia_tri_chuoi(nut, khoa=None):
+    """Duyệt cây YAML đã parse, trả `(khoá gần nhất, chuỗi)` cho mọi giá trị chuỗi."""
+    if isinstance(nut, dict):
+        for k, v in nut.items():
+            yield from _gia_tri_chuoi(v, k)
+    elif isinstance(nut, list):
+        for v in nut:
+            yield from _gia_tri_chuoi(v, khoa)
+    elif isinstance(nut, str):
+        yield khoa, nut
+
+
+def _doi_so_pytest_trong_workflow(noi_dung: str) -> tuple[list[list[str]], list[list[str]]]:
+    """`(lời gọi pytest trong bước run:, đối số phụ từ pytest_extra / PYTEST_ADDOPTS)` của MỘT workflow."""
+    goi: list[list[str]] = []
+    phu: list[list[str]] = []
+    for khoa, gia_tri in _gia_tri_chuoi(yaml.safe_load(noi_dung)):
+        if khoa == "run":
+            for lenh in _lenh_logic(gia_tri):
+                goi.extend(_doi_so_sau_pytest(lenh))
+        elif khoa in _KHOA_DOI_SO_PYTEST:
+            phu.append(gia_tri.split())
+    return goi, phu
+
+
+def _co_cam_trong_workflow(noi_dung: str) -> list[str]:
+    thay = [m.group(0) for m in CO_CAM_DAI.finditer(noi_dung)]
+    thay += [m.group(0) for m in CO_CAM_VV.finditer(noi_dung)]
+    goi, phu = _doi_so_pytest_trong_workflow(noi_dung)
+    for dsach in goi + phu:
+        thay += _co_cam_trong_doi_so(dsach)
+    return thay
+
+
+def _co_cam_trong_script(noi_dung: str) -> list[str]:
+    """Script Python gọi pytest bằng danh sách đối số: cờ dài / `-vv` trên cả văn bản, cờ ngắn ở các literal `"-x"`."""
+    thay = [m.group(0) for m in CO_CAM_DAI.finditer(noi_dung)]
+    thay += [m.group(0) for m in CO_CAM_VV.finditer(noi_dung)]
+    thay += _co_cam_trong_doi_so(re.findall(r"""["'](-[A-Za-z]+)["']""", noi_dung))
+    return thay
+
+
+def _co_cam_trong_addopts(noi_dung_ini: str) -> list[str]:
+    """`pytest.ini`: cờ dài / `-vv` trên cả văn bản (như bản cũ) + cờ ngắn trong `addopts` (mọi lượt chạy đều nạp)."""
+    thay = [m.group(0) for m in CO_CAM_DAI.finditer(noi_dung_ini)]
+    thay += [m.group(0) for m in CO_CAM_VV.finditer(noi_dung_ini)]
+    cp = configparser.ConfigParser(interpolation=None)
+    cp.read_string(noi_dung_ini)
+    return thay + _co_cam_trong_doi_so(cp.get("pytest", "addopts", fallback="").split())
+
+
+def _nguon_pytest_cua_ci() -> dict[str, tuple[pathlib.Path, str]]:
+    """`{nhãn: (đường, loại)}` — loại ∈ `workflow` | `ini` | `script`. Dựng bằng QUÉT; nguồn cố định phải tồn tại."""
+    ra: dict[str, tuple[pathlib.Path, str]] = {}
+    thu_muc_wf = GOC / ".github" / "workflows"
+    for p in sorted([*thu_muc_wf.glob("*.yml"), *thu_muc_wf.glob("*.yaml")]):
+        goi, _ = _doi_so_pytest_trong_workflow(p.read_text(encoding="utf-8"))
+        if goi or p.name in NGUON_CO_DINH:
+            ra[p.name] = (p, "workflow")
+    for ten in NGUON_CO_DINH:
+        _phai_ton_tai(thu_muc_wf / ten, f"workflow {ten}")
+    ra["pytest.ini"] = (_phai_ton_tai(GOC / "Backend_FastAPI" / "pytest.ini", "pytest.ini"), "ini")
+    for goc_quet in (GOC / ".github" / "scripts", GOC / "tests-e2e"):
+        for p in sorted(goc_quet.rglob("*.py")):
+            if _GOI_PYTEST_TRONG_SCRIPT.search(p.read_text(encoding="utf-8")):
+                ra[p.relative_to(GOC).as_posix()] = (p, "script")
+    return ra
+
+
+_CO_CAM_THEO_LOAI = {
+    "workflow": _co_cam_trong_workflow,
+    "ini": _co_cam_trong_addopts,
+    "script": _co_cam_trong_script,
+}
+
+
 class TestHopDongMfaNightly:
     def test_tap_danh_tinh_va_route_casbin_dong(self, mfa_gate):
         """Không cho cổng trôi sang sai vai hoặc một route công khai/rỗng."""
@@ -674,25 +841,19 @@ class TestHopDongMfaNightly:
           `pytest.fail` in lại cả toán hạng lẫn locals.
         - `-l` / `--showlocals` in biến cục bộ cho mọi `assert`/`raise` còn lại.
         - `-vv` nới `saferepr`, gỡ lớp cắt chuỗi vốn đang che bớt một cách tình cờ.
+
+        Gói P6 (nợ 03): danh sách nguồn dựng bằng QUÉT (`_nguon_pytest_cua_ci`), không còn bảng tay — workflow mới gọi
+        pytest tự vào, `nightly-backend-pytest.yml` không còn vắng. Nguồn biến mất / quét ra 0 ⇒ ĐỎ (xem
+        `TestNguonPytestCiTuQuet`), không `continue` im lặng như bản cũ.
         """
-        goc = _goc_repo()
-        nguon = {
-            "pytest.ini": goc / "Backend_FastAPI" / "pytest.ini",
-            "backend-test.yml": goc / ".github" / "workflows" / "backend-test.yml",
-            "nightly-regression.yml": DUONG_WF,
-            # 23-11-2026: chạy pytest trên ca TUỲ CHỌN (có thể là chính tệp này).
-            "ci-chon-ca.yml": goc / ".github" / "workflows" / "ci-chon-ca.yml",
-        }
-        cam = ("--fulltrace", "--showlocals", " -l ", "-vv")
-        for ten, duong in nguon.items():
-            if not duong.exists():
-                continue
+        nguon = _nguon_pytest_cua_ci()
+        vi_pham = []
+        for nhan, (duong, loai) in nguon.items():
             noi_dung = duong.read_text(encoding="utf-8")
-            for co in cam:
-                assert co not in noi_dung, (
-                    "%s bật %r — cờ này gỡ lớp che secret khi test đỏ"
-                    % (ten, co.strip())
-                )
+            vi_pham += ["%s bật %r" % (nhan, co) for co in _CO_CAM_THEO_LOAI[loai](noi_dung)]
+        assert not vi_pham, (
+            "CI bật cờ pytest gỡ lớp che secret khi test đỏ:\n" + "\n".join("    " + v for v in vi_pham)
+        )
 
     def test_generate_van_dung_csprng_cua_he_dieu_hanh(self, mfa_gate):
         """Vá canary làm mất bằng chứng "dùng CSPRNG thật" — bù bằng AST.
@@ -2518,3 +2679,128 @@ class TestHopDongMfaNightly:
             "vai sai mà cổng vẫn đi tiếp (probe cuối phải KHÔNG được phát): %r"
             % (su_kien,)
         )
+
+
+# ---------------------------------------------------------------------------
+# GÓI P6 (nợ 03) — phép QUÉT nguồn pytest của CI phải tự đúng
+# ---------------------------------------------------------------------------
+def _wf_gia(run: str | None = None, extra: str | None = None, env: str | None = None) -> str:
+    """Workflow giả tối thiểu để thử bộ quét (không đụng tệp thật)."""
+    d = "jobs:\n  j:\n"
+    if env is not None:
+        d += "    env:\n      PYTEST_ADDOPTS: %s\n" % env
+    if extra is not None:
+        d += "    strategy:\n      matrix:\n        include:\n          - pytest_extra: %s\n" % extra
+    d += "    steps:\n      - name: x\n        run: |\n"
+    d += "".join("          %s\n" % dong for dong in (run or "echo xong").splitlines())
+    return d
+
+
+class TestNguonPytestCiTuQuet:
+    def test_quet_ra_du_workflow_chay_pytest_va_khong_rong(self):
+        """Fail-closed: quét ra 0 workflow (hoặc mất một workflow trong sàn) ⇒ ĐỎ, không phải "không có gì để canh"."""
+        nguon = _nguon_pytest_cua_ci()
+        workflow = {n for n, (_, loai) in nguon.items() if loai == "workflow"}
+        assert workflow, "quét ra 0 workflow — regex quét hỏng, hợp đồng KHÔNG được tự tan thành rỗng"
+        thieu = [n for n in SAN_WORKFLOW_PYTEST if n not in workflow]
+        assert not thieu, (
+            "workflow chạy pytest chính vắng khỏi kết quả quét: %s — đổi tên hay quét hỏng? cập nhật "
+            "SAN_WORKFLOW_PYTEST nếu là đổi tên có chủ ý" % thieu
+        )
+        assert "nightly-regression.yml" in workflow and "pytest.ini" in nguon
+
+    def test_quet_thay_ca_script_goi_pytest_bang_danh_sach_doi_so(self):
+        """`tests-e2e/session-survival/kiem-phien.py` chạy pytest trong job `session-survival` — phải nằm trong tập canh."""
+        nhan = [n for n, (_, loai) in _nguon_pytest_cua_ci().items() if loai == "script"]
+        assert "tests-e2e/session-survival/kiem-phien.py" in nhan, nhan
+
+    def test_nguon_la_workflow_tu_quet_chu_khong_phai_bang_tay(self):
+        """Workflow mới có `run: python -m pytest …` tự vào tập canh: kiểm trên chính hàm quét bằng một văn bản giả."""
+        goi, _ = _doi_so_pytest_trong_workflow(_wf_gia("python -m pytest tests -q"))
+        assert goi == [["tests", "-q"]]
+        goi, _ = _doi_so_pytest_trong_workflow(_wf_gia("echo khong goi gi ca"))
+        assert goi == []
+
+    @pytest.mark.parametrize(
+        ("ten", "wf", "ky_vong"),
+        [
+            ("-l", _wf_gia("python -m pytest tests -q -l"), "-l"),
+            ("-ql gộp", _wf_gia("python -m pytest tests -ql"), "-l"),
+            ("-lq gộp", _wf_gia("python -m pytest tests -lq"), "-l"),
+            ("-vl gộp", _wf_gia("python -m pytest tests -vl"), "-l"),
+            ("-vv", _wf_gia("python -m pytest tests -vv"), "-vv"),
+            ("-v -v rời", _wf_gia("python -m pytest tests -v -v"), "-vv"),
+            ("--showlocals sau dòng nối", _wf_gia("python -m pytest a \\\n  --showlocals"), "--showlocals"),
+            ("--fulltrace", _wf_gia("python -m pytest a --fulltrace"), "--fulltrace"),
+            ("--full-trace", _wf_gia("python -m pytest a --full-trace"), "--full-trace"),
+            ("-l ở dòng nối", _wf_gia("python -m pytest a \\\n  -q \\\n  -l"), "-l"),
+            ("pytest trần", _wf_gia("pytest -l tests/"), "-l"),
+            ("gán biến môi trường trước", _wf_gia("FOO=1 pytest -l"), "-l"),
+            ("sau &&", _wf_gia("cd Backend_FastAPI && python -m pytest t -l"), "-l"),
+            ("trước đường ống", _wf_gia("python -m pytest t -l | tee out.txt"), "-l"),
+            ("ma trận pytest_extra", _wf_gia(extra="-l"), "-l"),
+            ("PYTEST_ADDOPTS", _wf_gia(env="-vv"), "-vv"),
+        ],
+    )
+    def test_co_cam_bi_bat_o_moi_dang_viet(self, ten, wf, ky_vong):
+        assert ky_vong in _co_cam_trong_workflow(wf), "bộ quét lọt cờ cấm dạng: %s" % ten
+
+    def test_khoi_run_gap_yaml_van_bi_bat(self):
+        """`run: >-` gấp nhiều dòng vật lý thành MỘT lệnh — cờ ở dòng cuối khối vẫn là đối số của pytest."""
+        gap = (
+            "jobs:\n  j:\n    steps:\n      - name: x\n        run: >-\n"
+            "          python -m pytest tests\n          -q --tb=short\n          --timeout=60\n          -l\n"
+        )
+        assert "-l" in _co_cam_trong_workflow(gap)
+
+    @pytest.mark.parametrize(
+        ("ten", "wf"),
+        [
+            ("wc -l của shell", _wf_gia('echo "Kiểm kê: $(wc -l < /tmp/collected.txt) node id"\nls -l')),
+            ("grep -l sau lời gọi pytest", _wf_gia("python -m pytest t -q > out.txt 2>&1 || rc=$?\ngrep -l foo out.txt")),
+            ("-p / -k / -m nhận đối số", _wf_gia('python -m pytest t -q -p no:cacheprovider -k "x_l and y_l" -m unit')),
+            ("cờ hợp lệ thường dùng", _wf_gia("python -m pytest t -q --tb=short --timeout=60 --durations=25")),
+            ("pytest chỉ nằm trong echo", _wf_gia('echo "pytest -l là cờ cấm"\necho pytest -l')),
+            ("cài pytest", _wf_gia("pip install pytest==8.4.2 PyYAML==6.0.3")),
+            ("dòng chú thích trong run", _wf_gia("# python -m pytest -l\npython -m pytest t -q")),
+            ("--version", _wf_gia("python -m pytest --version")),
+            ("pytest_extra hợp lệ", _wf_gia(extra="--durations=25")),
+        ],
+    )
+    def test_lenh_shell_va_co_hop_le_khong_bi_bat_nham(self, ten, wf):
+        assert _co_cam_trong_workflow(wf) == [], "đỏ nhầm ở: %s" % ten
+
+    def test_nightly_backend_pytest_co_dong_wc_l_ma_khong_do_nham(self):
+        """Chính tệp từng khiến bảng tay không dám nới: có `wc -l` mà phải XANH, và phải có lời gọi pytest thật."""
+        p = GOC / ".github" / "workflows" / "nightly-backend-pytest.yml"
+        noi_dung = _phai_ton_tai(p, "nightly-backend-pytest.yml").read_text(encoding="utf-8")
+        assert re.search(r"\bwc -l\b", noi_dung), "tiền đề: tệp còn dòng `wc -l` (ca này đo đúng chỗ dễ đỏ nhầm)"
+        goi, _ = _doi_so_pytest_trong_workflow(noi_dung)
+        assert len(goi) >= 3, "nightly gọi pytest ở ≥ 3 chỗ (collect inventory, collect lát, chạy lát): %d" % len(goi)
+        assert _co_cam_trong_workflow(noi_dung) == []
+
+    @pytest.mark.parametrize(
+        ("ini", "ky_vong"),
+        [
+            ("[pytest]\naddopts =\n    -v\n    -l\n", "-l"),
+            ("[pytest]\naddopts = -vv --strict-markers\n", "-vv"),
+            ("[pytest]\naddopts =\n    -v\n    --showlocals\n", "--showlocals"),
+        ],
+    )
+    def test_pytest_ini_addopts_bi_canh(self, ini, ky_vong):
+        assert ky_vong in _co_cam_trong_addopts(ini)
+
+    def test_pytest_ini_that_khong_co_co_cam(self):
+        p = _phai_ton_tai(GOC / "Backend_FastAPI" / "pytest.ini", "pytest.ini")
+        assert _co_cam_trong_addopts(p.read_text(encoding="utf-8")) == []
+
+    @pytest.mark.parametrize(
+        ("noi_dung", "ky_vong"),
+        [
+            ('subprocess.run([sys.executable, "-m", "pytest", "-q", "-l"])', "-l"),
+            ('subprocess.run([sys.executable, "-m", "pytest", "-ql"])', "-l"),
+            ('subprocess.run([sys.executable, "-m", "pytest", "--showlocals"])', "--showlocals"),
+        ],
+    )
+    def test_script_goi_pytest_bi_canh(self, noi_dung, ky_vong):
+        assert ky_vong in _co_cam_trong_script(noi_dung)
