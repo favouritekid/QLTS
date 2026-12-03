@@ -19,6 +19,11 @@
  *
  * Biến thể phá dự kiến: gỡ `chanRequestRo()` khỏi một tệp trong `TEST_DA_CHAN_P6` ⇒ ĐỎ; thêm một tệp test import `@/test/mocks/server`
  * mà không gọi `chanRequestRo()` và không có trong danh sách nợ ⇒ ĐỎ; bật `chanRequestRo()` ở một tệp nợ mà quên xoá khỏi danh sách ⇒ ĐỎ.
+ *
+ * Lượt sửa Codex 03-12 (K2): cấm "tự đặt `onUnhandledRequest`" trước chỉ áp tám tệp P6 — tệp MỚI chỉ cần có dòng `chanRequestRo()` là
+ * qua cái chốt, rồi `server.close()` + `server.listen({ onUnhandledRequest: "bypass" })` tắt chặn mà không ai thấy. Nay phần 3 áp cho
+ * MỌI tệp mã dưới `src` (tệp test lẫn trợ giúp test): không tự đặt `onUnhandledRequest`, không đóng / mở lại máy chủ giả, không dựng
+ * máy chủ giả riêng — trừ ĐÚNG hai tệp là chính cơ chế (`MIEN_TRU_CO_CHE`). Bộ dò là hàm thuần, có ca âm trên văn bản mẫu.
  */
 import fs from "node:fs"
 import path from "node:path"
@@ -124,6 +129,134 @@ function moiTepTest(): string[] {
   return out.sort()
 }
 
+// ── Lượt sửa Codex 03-12 (K2): không tệp nào ngoài cơ chế được tự đặt onUnhandledRequest / đóng-mở lại máy chủ giả ──────────────
+
+/** Hai tệp LÀ cơ chế: `setup.ts` gọi `server.listen({ onUnhandledRequest: xuLyRequestKhongHandler })` + `server.close()` đúng một lần;
+ * `mocks/server.ts` dựng máy chủ bằng `setupServer`. Ngoài hai tệp này, mọi tệp dưới `src` đều bị canh. */
+const MIEN_TRU_CO_CHE = ["test/mocks/server.ts", "test/setup.ts"]
+
+/** Đặt `onUnhandledRequest`: thuộc tính / viết tắt / gán (`{ onUnhandledRequest: … }`, `{ onUnhandledRequest }`, `o.onUnhandledRequest =`),
+ * khoá có nháy / truy cập `[]` (`{ "onUnhandledRequest": … }`, `o["onUnhandledRequest"] =`). Tên ca `"… onUnhandledRequest"` không khớp. */
+const DAT_ON_UNHANDLED = [/\bonUnhandledRequest\s*[:,}=]/, /["'`]onUnhandledRequest["'`]\s*\]?\s*[:=]/]
+const DUNG_MAY_CHU_RIENG = /\bsetup(?:Server|Worker)\b/
+/** Ký tự có nghĩa đứng trước mà sau nó `/` mở một regex literal (không phải phép chia). Không có `<` `>`: `</div>` của JSX. */
+const TRUOC_REGEX = "(,=:[!&|?{};+-*%~^"
+
+/** Chuỗi được GIỮ nội dung: chỉ đúng tên nhạy cảm (khoá có nháy `"onUnhandledRequest":`, truy cập `server["listen"]`). */
+const CHUOI_GIU = /^(?:onUnhandledRequest|listen|close)$/
+
+/** Chỉ còn MÃ: chú thích ⇒ khoảng trắng (chú thích nhắc `server.listen()` không phải lời gọi); chuỗi / template ⇒ `""` (tên ca,
+ * thông báo nhắc chữ `onUnhandledRequest` không phải mã) TRỪ chuỗi đúng bằng tên nhạy cảm (`CHUOI_GIU`); regex literal ⇒ `/R/`.
+ * Quét từng ký tự — một biểu thức chính quy một lượt đọc nhầm nháy / backtick NẰM TRONG regex literal thành chuỗi.
+ * Giới hạn: mã trong `${…}` của template bị bỏ cùng template. */
+function boChuThich(src: string): string {
+  let ra = ""
+  let truoc = ""
+  let i = 0
+  while (i < src.length) {
+    const c = src[i]
+    const sau = src[i + 1]
+    if (c === "/" && sau === "/") {
+      while (i < src.length && src[i] !== "\n") i += 1
+    } else if (c === "/" && sau === "*") {
+      const j = src.indexOf("*/", i + 2)
+      i = j < 0 ? src.length : j + 2
+      ra += " "
+    } else if (c === '"' || c === "'" || c === "`") {
+      let j = i + 1
+      while (j < src.length && src[j] !== c && (c === "`" || src[j] !== "\n")) j += src[j] === "\\" ? 2 : 1
+      const noiDung = src.slice(i + 1, j)
+      ra += CHUOI_GIU.test(noiDung) ? `"${noiDung}"` : '""'
+      i = j + 1
+      truoc = c
+    } else if (c === "/" && (truoc === "" || TRUOC_REGEX.includes(truoc))) {
+      let j = i + 1
+      let trongLop = false
+      while (j < src.length && src[j] !== "\n" && (trongLop || src[j] !== "/")) {
+        if (src[j] === "\\") j += 1
+        else if (src[j] === "[") trongLop = true
+        else if (src[j] === "]") trongLop = false
+        j += 1
+      }
+      j += 1
+      while (j < src.length && /[a-z]/i.test(src[j])) j += 1
+      ra += "/R/"
+      i = j
+      truoc = "/"
+    } else {
+      ra += c
+      if (!/\s/.test(c)) truoc = c
+      i += 1
+    }
+  }
+  return ra
+}
+
+/** `server` + bí danh của nó (`import { server as x }`, `const x = server`). */
+function tenMayChu(ma: string): string[] {
+  const ten = new Set(["server"])
+  for (const m of ma.matchAll(/\bserver\s+as\s+([A-Za-z_$][\w$]*)/g)) ten.add(m[1])
+  for (const m of ma.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*server\b(?!\s*[.[?])/g)) ten.add(m[1])
+  return [...ten]
+}
+
+/** Lý do vi phạm của MỘT tệp (rỗng = sạch): tự đặt `onUnhandledRequest`, dựng máy chủ giả riêng, đóng / mở lại máy chủ giả
+ * (`server.close()`, `server.listen(…)`, `server?.listen`, `server["listen"]`, `const { listen } = server`, qua bí danh). */
+function viPhamMayChuGia(src: string): string[] {
+  const ma = boChuThich(src)
+  const ly: string[] = []
+  if (DAT_ON_UNHANDLED.some((r) => r.test(ma))) ly.push("tự đặt onUnhandledRequest")
+  if (DUNG_MAY_CHU_RIENG.test(ma)) ly.push("dựng máy chủ giả riêng (setupServer / setupWorker)")
+  for (const t of tenMayChu(ma)) {
+    const e = t.replace(/\$/g, "\\$")
+    const goi = new RegExp(`(?<![\\w$.])${e}\\s*(?:\\?\\.|\\.)\\s*(?:listen|close)\\b|(?<![\\w$.])${e}\\s*\\[\\s*["'\`](?:listen|close)`)
+    const tach = new RegExp(`\\{[^}]*\\b(?:listen|close)\\b[^}]*\\}\\s*=\\s*${e}\\b`)
+    if (goi.test(ma) || tach.test(ma)) ly.push(`đóng / mở lại máy chủ giả (${t}.listen / ${t}.close)`)
+  }
+  return ly
+}
+
+/** Phép kiểm trên một TẬP tệp (hàm thuần — ca âm dùng tập giả): mọi tệp không thuộc `MIEN_TRU_CO_CHE` có vi phạm ⇒ liệt kê. */
+function viPhamTrenCay(tep: { rel: string; src: string }[]): string[] {
+  return tep
+    .filter((t) => !MIEN_TRU_CO_CHE.includes(t.rel))
+    .map((t) => ({ rel: t.rel, ly: viPhamMayChuGia(t.src) }))
+    .filter((t) => t.ly.length > 0)
+    .map((t) => `${t.rel}: ${t.ly.join("; ")}`)
+}
+
+/** Mọi tệp mã dưới `src` (`.ts` `.tsx` `.js` `.jsx` `.mts` `.cts` …) — tệp test, trợ giúp test, cả mã ứng dụng. */
+function moiTepMa(): string[] {
+  const out: string[] = []
+  const di = (d: string) => {
+    for (const e of fs.readdirSync(path.join(SRC, d), { withFileTypes: true })) {
+      const p = d === "" ? e.name : `${d}/${e.name}`
+      if (e.isDirectory()) di(p)
+      else if (/\.[cm]?[jt]sx?$/.test(e.name)) out.push(p)
+    }
+  }
+  di("")
+  return out.sort()
+}
+
+// Văn bản mẫu cho ca âm — ghép chuỗi để chính tệp này không chứa mẫu vi phạm nguyên văn.
+const S = "ser" + "ver"
+const O = "onUnhandled" + "Request"
+const DAU_TEP_MOI = `import { chanRequestRo } from "@/test/review-sessions-msw"\nimport { ${S} } from "@/test/mocks/server"\n\nchanRequestRo()\n`
+const MAU_VI_PHAM: [string, string][] = [
+  ["đóng rồi mở lại với bypass (kịch bản Codex)", `${DAU_TEP_MOI}beforeAll(() => {\n  ${S}.close()\n  ${S}.listen({ ${O}: "bypass" })\n})\n`],
+  ["chỉ mở lại với warn", `${DAU_TEP_MOI}beforeAll(() => ${S}.listen({ ${O}: "warn" }))\n`],
+  ["tuỳ chọn qua biến", `${DAU_TEP_MOI}const tuyChon = { ${O}: "bypass" as const }\n`],
+  ["thuộc tính viết tắt", `${DAU_TEP_MOI}const ${O} = "bypass"\nconst t = { ${O} }\n`],
+  ["khoá có nháy", `${DAU_TEP_MOI}const t = { "${O}": "bypass" }\n`],
+  ["gán qua []", `${DAU_TEP_MOI}const t: Record<string, string> = {}\nt["${O}"] = "bypass"\n`],
+  ["chỉ đóng máy chủ (request rơi ra mạng)", `${DAU_TEP_MOI}afterAll(() => ${S}.close())\n`],
+  ["bí danh máy chủ", `import { ${S} as mayChu } from "@/test/mocks/server"\nchanRequestRo()\nbeforeAll(() => mayChu.close())\n`],
+  ["tách hàm ra khỏi máy chủ", `${DAU_TEP_MOI}const { listen } = ${S}\n`],
+  ["dựng máy chủ giả riêng", `import { setup${"Server"} } from "msw/node"\nconst rieng = setup${"Server"}()\n`],
+]
+const MAU_SACH = `${DAU_TEP_MOI}// không gọi ${S}.listen() — setup.ts đã gọi đúng một lần (${O} chỉ đặt ở đó)\n/* ${S}.close() cũng không */\nafterEach(() => ${S}.resetHandlers())\nit("không tự đặt ${O}", () => {\n  ${S}.use()\n  expect("http://localhost:8000/api").toBeTruthy()\n})\n`
+
 describe("tệp test dùng MSW — chặn request rò (gói P6)", () => {
   it.each(TEST_DA_CHAN_P6)("%s gọi chanRequestRo() ở cấp tệp và KHÔNG tự đặt onUnhandledRequest", (t) => {
     // Biến thể phá: bỏ lời gọi `chanRequestRo()` ở một tệp ⇒ ĐỎ đúng tệp ấy.
@@ -164,5 +297,39 @@ describe("tệp test dùng MSW — chặn request rò (gói P6)", () => {
     const src = docTep(t)
     expect(IMPORT_MAY_CHU_GIA.test(src), "tệp nợ không còn import máy chủ giả — xoá khỏi danh sách: " + t).toBe(true)
     expect(GOI_CHAN_REQUEST_RO.test(src), "tệp nợ ĐÃ gọi chanRequestRo() — xoá khỏi danh sách: " + t).toBe(false)
+  })
+
+  // ── Lượt sửa Codex 03-12 (K2) ─────────────────────────────────────────────────────────────────────────────────────────────
+  it.each(MAU_VI_PHAM)("bộ dò bắt tệp tự đặt onUnhandledRequest / đóng-mở lại máy chủ giả: %s", (_ten, src) => {
+    expect(viPhamMayChuGia(src)).not.toEqual([])
+  })
+
+  it("bộ dò KHÔNG đỏ nhầm: chú thích nhắc server.listen(), tên ca chứa chữ onUnhandledRequest, URL trong chuỗi, resetHandlers / use", () => {
+    expect(viPhamMayChuGia(MAU_SACH)).toEqual([])
+  })
+
+  it("tệp MỚI ngoài tám tệp P6 mà đóng / mở lại máy chủ giả với onUnhandledRequest ⇒ bị liệt kê (phép kiểm KHÔNG chỉ nhìn tám tệp)", () => {
+    // Biến thể phá: giới hạn phép kiểm về `TEST_DA_CHAN_P6` ⇒ tệp mới (không thuộc tám tệp, có gọi chanRequestRo()) lọt ⇒ ĐỎ ở đây.
+    const tepMoi = { rel: "hooks/tep-moi-p6b.test.tsx", src: MAU_VI_PHAM[0][1] }
+    expect(TEST_DA_CHAN_P6).not.toContain(tepMoi.rel)
+    expect(GOI_CHAN_REQUEST_RO.test(tepMoi.src), "tiền đề: tệp mẫu CÓ gọi chanRequestRo() — cái chốt cũ cho qua").toBe(true)
+    expect(viPhamTrenCay([tepMoi])).toEqual([`${tepMoi.rel}: tự đặt onUnhandledRequest; đóng / mở lại máy chủ giả (server.listen / server.close)`])
+  })
+
+  it("tiền đề: bộ dò THẤY đúng cơ chế thật ở hai tệp miễn trừ (nếu không, miễn trừ là thừa / bộ dò hỏng)", () => {
+    expect(viPhamMayChuGia(docTep("test/setup.ts"))).toEqual([
+      "tự đặt onUnhandledRequest",
+      "đóng / mở lại máy chủ giả (server.listen / server.close)",
+    ])
+    expect(viPhamMayChuGia(docTep("test/mocks/server.ts"))).toEqual(["dựng máy chủ giả riêng (setupServer / setupWorker)"])
+  })
+
+  it("MỌI tệp mã dưới src (ngoài hai tệp cơ chế) KHÔNG tự đặt onUnhandledRequest, KHÔNG đóng / mở lại / dựng máy chủ giả riêng", () => {
+    const tep = moiTepMa()
+    // Sàn của phạm vi: mọi tệp test (kể cả 369+ tệp ngoài tám tệp P6) đều nằm trong tập quét.
+    expect(tep.length).toBeGreaterThan(1000)
+    for (const t of [...TEST_DA_CHAN_P6, ...CHUA_BAT_CHAN_REQUEST_RO, ...moiTepTest()]) expect(tep, t).toContain(t)
+    const viPham = viPhamTrenCay(tep.map((rel) => ({ rel, src: docTep(rel) })))
+    expect(viPham, "tệp tự tắt / vòng qua chặn request rò:\n" + viPham.join("\n")).toEqual([])
   })
 })
