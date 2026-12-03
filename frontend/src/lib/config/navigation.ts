@@ -4,8 +4,14 @@
  *
  * Commit B kế hoạch menu + P2 (owner duyệt R120, bổ sung R121 — 03-12-2026): 12 nhóm theo DÒNG CÔNG VIỆC tuyển sinh, nhãn
  * tiếng Việt (giữ "Lead", "KPI"), `href` KHÔNG đổi (dấu trang / liên kết cũ vẫn mở được). Không đổi quyền ai:
- *  - `roles` giữ NGUYÊN như trước khi xếp lại, trừ R117 (bỏ `accountant` khỏi "Kế hoạch trả góp");
- *  - R121: mục chưa xác minh của Quản lý / Cộng tác viên / vai "user" GIỮ (chỉ thu hẹp sau khi có bằng chứng quyền production);
+ *  - `roles` giữ NGUYÊN như trước khi xếp lại, trừ R117 (bỏ `accountant` khỏi "Kế hoạch trả góp") và R126 (dưới đây);
+ *  - R121: mục chưa xác minh của Quản lý / Cộng tác viên / vai "user" được GIỮ cho tới khi có bằng chứng quyền production;
+ *  - R126 (owner 03-12): bằng chứng đã có — phiếu đọc bảng phân quyền production 03-12
+ *    (`ra-soat-no/phieu-do-quyen/KET-QUA-PHIEU-DOC-QUYEN-MENU-2026-12-03.md`, tầng Casbin) ⇒ THU HẸP menu cho khớp quyền thật:
+ *    bỏ 7 mục khỏi Quản lý, 4 khỏi Cộng tác viên, 3 khỏi vai "user", 2 khỏi Kế toán. Mục nào trước đây `roles: []` (mọi vai)
+ *    nay liệt kê vai TƯỜNG MINH (vai lạ ⇒ không thấy, fail-closed). CHỈ bỏ lối vào ở menu — KHÔNG cấp thêm quyền, KHÔNG đổi
+ *    Casbin / proxy; nếu sau này cấp quyền cho vai nào thì phải thêm vai ấy lại ở đây VÀ cập nhật bảng khoá
+ *    `src/test/muc-bi-cam-theo-vai.ts` (bảng viết tay);
  *  - H11: "Cài đặt tài khoản" chỉ ở menu góc người dùng (`NavUser`) — không còn nhóm "Tài khoản";
  *  - thêm "Quyền duyệt chéo" (trang có sẵn, máy chủ chỉ cho Admin) vào nhóm "Hồ sơ và duyệt giấy".
  *
@@ -96,7 +102,9 @@ export const navigationConfig: NavigationConfig = {
           label: "Thông báo của tôi",
           href: "/notifications",
           icon: Bell,
-          roles: [], // R121: giữ mọi vai (H3 / H4 chờ bằng chứng quyền production)
+          // R126 — nguồn: phiếu đọc production 03-12: `GET /api/notifications` CHO user / Kế toán, TỪ CHỐI Cộng tác viên
+          // (CTV chỉ có `/api/ctv/*` + `/api/profile`) ⇒ bỏ `collaborator`; còn lại liệt kê tường minh (trước: `[]` = mọi vai).
+          roles: ["admin", "manager", "officer", "accountant", "user"],
           keywords: ["Inbox", "Notifications"],
         },
       ],
@@ -112,7 +120,10 @@ export const navigationConfig: NavigationConfig = {
           label: "Danh sách lead",
           href: "/leads",
           icon: Users,
-          roles: [], // R121: giữ mọi vai
+          // R126 — nguồn: phiếu đọc production 03-12: `GET /api/leads` CHO cán bộ + Quản lý; TỪ CHỐI Cộng tác viên, vai "user",
+          // và Kế toán (deny tường minh, 19 dòng `/api/leads*` có sẵn trong mẫu quyền `ACCOUNTANT_TEMPLATE` — đính chính 03-12)
+          // ⇒ chỉ ba vai này (trước: `[]` = mọi vai).
+          roles: ["admin", "manager", "officer"],
           excludePaths: ["/leads/pipeline"], // Không sáng khi đang ở bảng tiến trình
           keywords: ["Lead List"],
         },
@@ -120,21 +131,25 @@ export const navigationConfig: NavigationConfig = {
           label: "Bảng tiến trình lead",
           href: "/leads/pipeline",
           icon: Trello,
-          roles: [], // R121: giữ mọi vai
+          // R126 — nguồn: phiếu đọc production 03-12: `GET /api/pipeline/board` CHO cán bộ + Quản lý + Kế toán; TỪ CHỐI
+          // Cộng tác viên và vai "user" ⇒ bỏ hai vai ấy; Kế toán GIỮ (trước: `[]` = mọi vai).
+          roles: ["admin", "manager", "officer", "accountant"],
           keywords: ["Pipeline Board"],
         },
         {
           label: "Giai đoạn lead",
           href: "/admin/pipeline",
           icon: Workflow,
-          roles: ["admin", "manager"], // H5: Quản lý cần đo — giữ
+          // R126 — nguồn: phiếu đọc production 03-12: `GET /api/admin/pipeline-stages` Quản lý KHÔNG có allow ⇒ chỉ Admin.
+          roles: ["admin"],
           keywords: ["Pipeline Stages"],
         },
         {
           label: "Luật phân bổ lead",
           href: "/admin/distribution",
           icon: Share2,
-          roles: ["admin", "manager"], // H5: Quản lý cần đo — giữ
+          // R126 — nguồn: phiếu đọc production 03-12: `GET /api/admin/assignment-config` Quản lý KHÔNG có allow ⇒ chỉ Admin.
+          roles: ["admin"],
           keywords: ["Distribution Rules"],
         },
       ],
@@ -150,7 +165,9 @@ export const navigationConfig: NavigationConfig = {
           label: "Hồ sơ tuyển sinh",
           href: "/admissions",
           icon: ClipboardCheck,
-          roles: [], // R121: giữ mọi vai
+          // R126 — nguồn: phiếu đọc production 03-12: `GET /api/admissions` CHO cán bộ + Quản lý; TỪ CHỐI Cộng tác viên, vai
+          // "user" và Kế toán (deny trong mẫu mã — cố ý tách nhiệm vụ) ⇒ chỉ ba vai này (trước: `[]` = mọi vai).
+          roles: ["admin", "manager", "officer"],
           keywords: ["Admissions"],
         },
         {
@@ -304,7 +321,8 @@ export const navigationConfig: NavigationConfig = {
           label: "Học phí và ưu đãi",
           href: "/admin/tuition-discount",
           icon: Percent,
-          roles: ["admin", "manager"], // H5: Quản lý cần đo — giữ
+          // R126 — nguồn: phiếu đọc production 03-12: `GET /api/admin/tuition-discount-policies` Quản lý KHÔNG có allow ⇒ chỉ Admin.
+          roles: ["admin"],
           keywords: ["Tuition & Discounts"],
         },
         {
@@ -392,14 +410,16 @@ export const navigationConfig: NavigationConfig = {
           label: "Quy tắc thông báo",
           href: "/admin/notification-rules",
           icon: Workflow,
-          roles: ["admin", "manager"], // H5: Quản lý cần đo — giữ
+          // R126 — nguồn: phiếu đọc production 03-12: `GET /api/admin/notification-rules` Quản lý KHÔNG có allow ⇒ chỉ Admin.
+          roles: ["admin"],
           keywords: ["Notification Rules"],
         },
         {
           label: "Mẫu thông báo",
           href: "/admin/notification-templates",
           icon: FileText,
-          roles: ["admin", "manager"], // H5: Quản lý cần đo — giữ
+          // R126 — nguồn: phiếu đọc production 03-12: `GET /api/admin/notification-templates` Quản lý KHÔNG có allow ⇒ chỉ Admin.
+          roles: ["admin"],
           keywords: ["Templates", "Notification templates"],
         },
         {
@@ -466,7 +486,9 @@ export const navigationConfig: NavigationConfig = {
           label: "Đơn vị và ngành đào tạo",
           href: "/admin/organization",
           icon: Building2,
-          roles: ["admin", "manager"], // H5: Quản lý cần đo — giữ
+          // R126 — nguồn: phiếu đọc production 03-12: `GET /api/admin/organization-units` và `/api/admin/programs` Quản lý
+          // KHÔNG có allow ⇒ chỉ Admin. ("Cây đơn vị" bên dưới KHÔNG nằm trong bảng biên bản ⇒ giữ nguyên.)
+          roles: ["admin"],
           excludePaths: ["/admin/organization-tree"],
           keywords: ["Units & Programs"],
         },
@@ -544,7 +566,8 @@ export const navigationConfig: NavigationConfig = {
           label: "Vai trò và quyền",
           href: "/admin/policies",
           icon: ShieldCheck,
-          roles: ["admin", "manager"], // H5: Quản lý cần đo — giữ
+          // R126 — nguồn: phiếu đọc production 03-12: `GET /api/admin/roles` Quản lý KHÔNG có allow ⇒ chỉ Admin.
+          roles: ["admin"],
           keywords: ["Policies & Permissions"],
         },
       ],

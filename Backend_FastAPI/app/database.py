@@ -22,10 +22,10 @@ from sqlalchemy.orm import sessionmaker
 from .config import settings
 from .core.log_redaction import loai_loi_an_toan
 
-# R111: tên hai khoá token Zalo OA lấy từ CHÍNH nơi ghi (``gateways/zalo.py``) — một nguồn. Không vòng import: ``app.gateways``
-# (``__init__``, ``base``, ``vnpay``, ``momo``, ``zalo``) ở mức module chỉ nạp ``app.config`` + thư viện; mọi ``from app.database``
-# của ``zalo.py`` đều nằm TRONG hàm.
-from .gateways.zalo import ZALO_ACCESS_TOKEN_KEY, ZALO_REFRESH_TOKEN_KEY
+# R111 + gói P1 / AC-1: tên hai khoá token Zalo OA lấy từ mô-đun TRUNG LẬP ``core/redis_keys.py`` — MỘT nguồn, cùng nguồn với nơi
+# ghi (``gateways/zalo.py`` cũng import từ đó). Tầng hạ tầng này KHÔNG import ``app.gateways`` (trước đây import
+# ``.gateways.zalo`` ⇒ mọi tiến trình phải nạp thêm VNPay / MoMo / httpx; Codex K6 "tách lớp"). Khoá tĩnh: ``test_ac1_*``.
+from .core.redis_keys import ZALO_ACCESS_TOKEN_KEY, ZALO_REFRESH_TOKEN_KEY
 
 log = structlog.get_logger(__name__)
 
@@ -101,6 +101,14 @@ async def get_redis():
 # Khớp theo TIỀN TỐ ĐẦY ĐỦ (có dấu ``:``), không theo chuỗi con: ``notsession:x`` / ``sessionx:1`` KHÔNG
 # phải khoá bảo mật. ``zalo_bot:link:`` phủ MỌI họ con (con trỏ ``zalo_bot:link:user:{uid}`` và mã
 # ``zalo_bot:link:{MÃ}``); các họ ``zalo_bot:`` khác (đếm hạn mức) KHÔNG thuộc bảng này.
+# ``pending_login_notif:`` (R113-a, gói P1): ``pending_login_notif:{uid}:{jti}`` (``login_history_service.py``) — TÊN khoá mang jti
+# của phiên (lộ khi liệt kê), GIÁ TRỊ (LIST JSON) mang IP + thành phố + thiết bị của lần đăng nhập đáng ngờ (lộ khi đọc).
+#
+# CỐ Ý KHÔNG chặn ``mlt:`` / ``cft:`` (R118, owner 03-12): hai họ ``mlt:{băm token}`` / ``cft:{băm token}``
+# (``services/magic_link_rate_limit.py``) là BỘ ĐẾM số lượt dò mã magic-link — xoá = đặt lại lượt dò. Quyết định của owner:
+# cho công cụ quản trị xoá được chúng, như ``login_attempts:`` / ``account_lockout:`` (đường gỡ chặn bằng tay), vì tên khoá chỉ là
+# băm 16 ký tự và giá trị chỉ là số đếm. Ai thêm ``mlt:`` / ``cft:`` vào bảng này sẽ làm ĐỎ
+# ``test_r118_*`` trong ``tests/security/test_admin_cache_security_keys.py`` — dừng lại và HỎI OWNER trước khi đổi.
 # Thêm họ mới ⇒ sửa hằng này VÀ bảng khoá trong ``tests/security/test_admin_cache_security_keys.py``.
 SECURITY_KEY_PREFIXES: tuple[str, ...] = (
     "session:",
@@ -113,12 +121,14 @@ SECURITY_KEY_PREFIXES: tuple[str, ...] = (
     "mfa_attempts:",
     "refresh_fail:",
     "zalo_bot:link:",
+    "pending_login_notif:",
 )
 
-# KHOÁ CHÍNH XÁC (R111): bí mật HỆ THỐNG — token OA Zalo của trường (``gateways/zalo.py``; ``refresh_token`` không hạn,
-# xoá nhầm là hỏng gửi tin). Khớp ĐÚNG TỪNG KHOÁ, KHÔNG phải tiền tố: họ ``zalo:`` (nếu sau này có khoá ``zalo:<khác>``) vẫn là
-# cache thường, ``zalo:access_token_x`` / ``zalo:access_token:1`` cũng KHÔNG bị chặn. Cùng MỘT hàm ``is_security_key`` xét cả hai
-# bảng — nơi gọi không phải biết khoá nào khớp kiểu nào. Thêm khoá ⇒ sửa hằng này VÀ bảng độc lập trong tệp test.
+# KHOÁ CHÍNH XÁC (R111): bí mật HỆ THỐNG — token OA Zalo của trường (nơi ghi ``gateways/zalo.py``, TÊN khoá ở
+# ``core/redis_keys.py``; ``refresh_token`` không hạn, xoá nhầm là hỏng gửi tin). Khớp ĐÚNG TỪNG KHOÁ, KHÔNG phải tiền tố:
+# họ ``zalo:`` (nếu sau này có khoá ``zalo:<khác>``) vẫn là cache thường, ``zalo:access_token_x`` / ``zalo:access_token:1``
+# cũng KHÔNG bị chặn. Cùng MỘT hàm ``is_security_key`` xét cả hai bảng — nơi gọi không phải biết khoá nào khớp kiểu nào.
+# Thêm khoá ⇒ sửa hằng này VÀ bảng độc lập trong tệp test.
 SECURITY_EXACT_KEYS: frozenset[str] = frozenset({ZALO_ACCESS_TOKEN_KEY, ZALO_REFRESH_TOKEN_KEY})
 
 
