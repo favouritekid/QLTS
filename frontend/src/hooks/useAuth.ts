@@ -464,6 +464,14 @@ export function useAuth(options?: UseAuthOptions) {
         displayMessage = error.response.data.message;
       }
       toast.error(displayMessage);
+      // P3a / R127 câu 3: 409 = mật khẩu vừa được đổi ở nơi khác (máy chủ đã thu hồi phiên này) — đường đổi mật khẩu
+      // chỉ trả 409 cho đúng trường hợp ấy (lỗi khác là 400). Đăng xuất NGAY, cùng hàm dọn với nhánh thành công,
+      // thay vì để lượt bấm kế tiếp mới đưa về trang đăng nhập.
+      if (error.response?.status === 409) {
+        clearClientAuthState();
+        queryClient.clear();
+        router.push("/login");
+      }
     },
     onSettled: () => {
       // 6. Xóa logic gọi logoutMutation khỏi onSettled
