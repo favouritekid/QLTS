@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { http, HttpResponse } from "msw";
 import { render, screen, fireEvent, within, waitFor } from "@/test/utils/test-utils";
+import { server } from "@/test/mocks/server";
+import { chanRequestRo } from "@/test/review-sessions-msw";
 import { MajorProgramPanel } from "./MajorProgramPanel";
 import * as UseProgramDataHooks from "@/hooks/admissions/useProgramData";
 import * as UseMasterDataHooks from "@/hooks/admissions/useMasterData";
@@ -25,6 +28,17 @@ vi.mock("sonner", () => ({
     warning: vi.fn(),
   },
 }));
+
+// Chặn request rò (gói P6, nợ 14). Hook của panel đã giả ở trên, nhưng hộp thoại Thêm / Sửa dựng `SmartUnitSelector` THẬT, và nó
+// dùng `useOrganizationUnits` của `@/hooks/useOrganization` (KHÁC bản `useMasterData` bị giả) ⇒ phát `GET /api/organization-units`
+// ra không handler (đúng "test phát request thật" mà Codex đoàn 4 nêu). Hợp đồng THẬT: mảng đơn vị
+// (`Backend_FastAPI/app/routers/organization.py:23`, `response_model=List[OrganizationUnit]`). RỖNG là đúng: ghi chú cuối ca 2
+// của chính tệp này nói ô chọn đơn vị không vẽ lựa chọn ở jsdom, và các ca kiểm "chưa chọn đơn vị" cần đúng điều đó.
+chanRequestRo();
+
+beforeEach(() => {
+  server.use(http.get("http://localhost:8000/api/organization-units", () => HttpResponse.json([])));
+});
 
 describe("MajorProgramPanel", () => {
   const mockPrograms = [

@@ -9,13 +9,30 @@
  *   - Paper-only badge cho verified entries paper_only_verification=true
  *   - "Mở tab Giấy tờ" button calls onNavigateToDocuments (adjustment #3)
  */
-import { describe, it, expect, vi } from "vitest"
+import { beforeEach, describe, it, expect, vi } from "vitest"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { http, HttpResponse } from "msw"
 import { render, screen, fireEvent } from "@/test/utils/test-utils"
+import { server } from "@/test/mocks/server"
+import { chanRequestRo } from "@/test/review-sessions-msw"
 
 import { UtEvidenceCards } from "./UtEvidenceCards"
 import { priorityObjectsApi } from "@/lib/api/priority-objects"
 import type { AdmissionProfileResponse } from "@/lib/zod/admissions"
+
+// Gói P6 (nợ 14): chặn request rò. `UtAddDisclosure` gọi `useUtCatalog` ngay khi vẽ (`isEditable` + hồ sơ có năm) nên MỌI ca
+// có `isEditable` phát `GET …/priority-objects/catalog?academic_year=` dù hộp chưa mở. Hợp đồng THẬT:
+// `Backend_FastAPI/app/routers/admissions_v2.py:889` (`/priority-objects/catalog`, trả mảng) · `app/schemas/admission.py:2946`
+// (`PriorityObjectCatalogItem`) · zod `lib/api/priority-objects.ts` (`priorityObjectCatalogSchema` = mảng). Mảng RỖNG đúng với mọi
+// ca dưới: không ca nào đọc danh mục (ca năm thiếu dùng `spyOn(getCatalog)` và khẳng định KHÔNG gọi).
+const API = "http://localhost:8000"
+const URL_DANH_MUC_UT = `${API}/api/v2/admissions/priority-objects/catalog`
+
+chanRequestRo()
+
+beforeEach(() => {
+  server.use(http.get(URL_DANH_MUC_UT, () => HttpResponse.json([])))
+})
 
 function makeProfile(
   overrides: Partial<AdmissionProfileResponse> = {},

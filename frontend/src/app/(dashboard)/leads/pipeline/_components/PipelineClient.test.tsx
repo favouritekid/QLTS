@@ -10,7 +10,10 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { http, HttpResponse } from "msw";
 import { createTestQueryClient } from "@/test/utils/test-utils";
+import { server } from "@/test/mocks/server";
+import { chanRequestRo } from "@/test/review-sessions-msw";
 import type { FullPipeline } from "@/types/pipeline.types";
 
 // ---------------------------------------------------------------------------
@@ -85,6 +88,25 @@ vi.mock("@/components/layouts/PageHeader", () => ({
 }));
 
 import { PipelineClient } from "./PipelineClient";
+
+// ---------------------------------------------------------------------------
+// Chặn request rò (gói P6, nợ 14)
+// ---------------------------------------------------------------------------
+// `useFullPipeline` / `useExportLeads` đã bị giả ở trên, nhưng `PipelineClient` còn gọi HAI hook thật cho ô lọc: danh sách đơn vị
+// và danh sách cán bộ. Trước đây hai request ấy đi ra không handler. Hợp đồng THẬT (đọc router):
+//  - `GET /api/organization-units` → mảng đơn vị (`Backend_FastAPI/app/routers/organization.py:23`, `response_model=List[OrganizationUnit]`);
+//  - `GET /api/admin/users` → `{ total_count, users[] }` (`app/routers/admin/users.py:254`, `app/schemas/user.py:182-184` `UsersPage`).
+// Danh sách RỖNG: ca nào ở dưới cũng không chọn đơn vị / cán bộ (T4 đo ánh xạ bộ lọc xuất, chỉ cần ô lọc vẽ được).
+const API = "http://localhost:8000";
+
+chanRequestRo();
+
+beforeEach(() => {
+  server.use(
+    http.get(`${API}/api/organization-units`, () => HttpResponse.json([])),
+    http.get(`${API}/api/admin/users`, () => HttpResponse.json({ total_count: 0, users: [] })),
+  );
+});
 
 // ---------------------------------------------------------------------------
 // Helpers
