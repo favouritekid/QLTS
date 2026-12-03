@@ -85,8 +85,6 @@ async def generate_link_code(
     """
     from app.services import zalo_bot_link_service
 
-    await _check_link_code_rate_limit(current_user.id)
-
     code, post_commit = await zalo_bot_link_service.generate_link_code(
         db, current_user.id
     )
