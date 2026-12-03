@@ -63,9 +63,17 @@ _TAI_KHOAN = {
 
 
 async def _dang_nhap(client, vai, unit_id):
+    """Đăng nhập ``vai`` và trả tiêu đề ``Authorization`` của người ấy.
+
+    Xoá cookie của ``client`` NGAY sau đăng nhập: ``get_current_user`` lấy cookie ``access_token`` TRƯỚC tiêu đề
+    (``deps._pick_access_token``), và ``client`` dùng chung một hũ cookie ⇒ không xoá thì MỌI request sau đó đi bằng vai
+    đăng nhập CUỐI, bất kể tiêu đề nào được truyền (lượt CI 03-12: neo K3 đo menu Kế toán dưới tên Admin; K4 gửi
+    ``POST /api/admin/roles/policies`` bằng vai "user" ⇒ 403). Xoá xong, request đi ĐÚNG vai của tiêu đề ``h``."""
     du_lieu, vai_casbin, co_don_vi = _TAI_KHOAN[vai]
     nguoi = await _create_user_and_role(du_lieu, vai_casbin, unit_id=unit_id if co_don_vi else None)
-    return nguoi, await _get_token_headers(client, nguoi)
+    h = await _get_token_headers(client, nguoi)
+    client.cookies.clear()
+    return nguoi, h
 
 
 async def _menu(client, h):
