@@ -77,7 +77,8 @@ describe("Tự đổi mật khẩu — P3a / R127 câu 3", () => {
 
     act(() => result.current.changePassword(duLieu));
 
-    await waitFor(() => expect(routerPush).toHaveBeenCalledWith("/login"));
+    // Codex P3a K5: phải là `/login?force_login=true` (proxy xoá cookie) — `/login` trần bị proxy đẩy về dashboard.
+    await waitFor(() => expect(routerPush).toHaveBeenCalledWith("/login?force_login=true"));
     expect(toastError).toHaveBeenCalledWith(CAU_409);
     expect(useAuthStore.getState().isAuthenticated).toBe(false);
   });
@@ -89,7 +90,7 @@ describe("Tự đổi mật khẩu — P3a / R127 câu 3", () => {
     act(() => result.current.changePassword(duLieu));
 
     await waitFor(() => expect(toastError).toHaveBeenCalledWith("Incorrect old password"));
-    expect(routerPush).not.toHaveBeenCalledWith("/login");
+    expect(routerPush).not.toHaveBeenCalled(); // không chuyển trang nào (kể cả `/login?force_login=true`)
     expect(useAuthStore.getState().isAuthenticated).toBe(true);
   });
 });
