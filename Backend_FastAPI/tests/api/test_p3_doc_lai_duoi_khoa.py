@@ -228,6 +228,22 @@ async def _cau_lenh_bi_chan_boi(pid_giu: int) -> list[str]:
     return []
 
 
+async def _cho_su_kien(su_kien: asyncio.Event) -> bool:
+    """Chờ ``su_kien`` tối đa ``CHO`` giây; KHÔNG ném — trả ``False`` khi hết hạn (để ca còn dọn task rồi mới khẳng định)."""
+    try:
+        await asyncio.wait_for(su_kien.wait(), CHO)
+        return True
+    except asyncio.TimeoutError:
+        return False
+
+
+async def _don_task(*tasks) -> None:
+    """Chờ các task request còn bay (tối đa ``CHO`` giây, không ném) — không để giao dịch nào treo sang ca sau."""
+    con = [t for t in tasks if t is not None]
+    if con:
+        await asyncio.wait(con, timeout=CHO)
+
+
 def _la_cau_chon_khoa(cau: str, che_do: str) -> bool:
     """``cau`` là SELECT dòng ``user`` với ĐÚNG chế độ khoá ``che_do`` (``"FOR UPDATE"`` / ``"FOR NO KEY UPDATE"``)."""
     chuan = " ".join(cau.split())
@@ -316,11 +332,12 @@ async def test_a4_cong_cap_phien_that_su_cho_khoa_dong_user(
     u = await _tao_nguoi("p3a4")
     diem = _chan_sau_kiem_mat_khau(monkeypatch, u["username"])
     giu = _quan_tri_giu_khoa_truoc_commit(monkeypatch)
-    t_qt = None
+    t_l = t_qt = None
+    giu_duoc = False
     bi_chan: list[str] = []
     async with _may_khach() as l:
-        t_l = asyncio.create_task(_dang_nhap(l, u["username"]))
         try:
+            t_l = asyncio.create_task(_dang_nhap(l, u["username"]))
             await diem.cho_toi()
             t_qt = asyncio.create_task(
                 client.post(
@@ -329,19 +346,22 @@ async def test_a4_cong_cap_phien_that_su_cho_khoa_dong_user(
                     headers=admin_token_headers,
                 )
             )
-            await asyncio.wait_for(giu.dang_giu.wait(), CHO)
+            giu_duoc = await _cho_su_kien(giu.dang_giu)
             diem.di.set()
-            bi_chan = await _cau_lenh_bi_chan_boi(giu.pid)
+            if giu_duoc:
+                bi_chan = await _cau_lenh_bi_chan_boi(giu.pid)
         finally:
             diem.di.set()
             giu.tha.set()
-        res_l = await asyncio.wait_for(t_l, CHO)
-        qt = await asyncio.wait_for(t_qt, CHO) if t_qt is not None else None
+            await _don_task(t_l, t_qt)
+        res_l = t_l.result()
+        qt = t_qt.result()
 
+    assert giu_duoc, "tiền đề: giao dịch Quản trị không tới được điểm giữ khoá"
     assert any(_la_cau_chon_khoa(c, "FOR UPDATE") for c in bi_chan), (
         f"cổng cấp phiên KHÔNG chờ khoá dòng user của giao dịch Quản trị — câu bị chặn: {bi_chan!r}"
     )
-    assert qt is not None and qt.status_code == 200, f"tiền đề: Quản trị đặt mật khẩu — {qt and qt.text}"
+    assert qt.status_code == 200, f"tiền đề: Quản trị đặt mật khẩu — {qt.text}"
     assert res_l.status_code == 401, res_l.text
 
 
@@ -516,28 +536,32 @@ async def test_a11_dat_lai_buoc_7b_that_su_cho_khoa(
 
     monkeypatch.setattr(user_service, "redis_compare_and_set_or_raise", _cas_roi_dung)
     giu = _quan_tri_giu_khoa_truoc_commit(monkeypatch)
-    t_qt = None
+    t_r = t_qt = None
+    giu_duoc = False
     bi_chan: list[str] = []
     async with _may_khach() as r:
-        t_r = asyncio.create_task(r.post(RESET_URL, json={"token": token, "new_password": MK_MOI}))
         try:
+            t_r = asyncio.create_task(r.post(RESET_URL, json={"token": token, "new_password": MK_MOI}))
             await diem.cho_toi()
             t_qt = asyncio.create_task(
                 client.put(f"/api/admin/users/{u['id']}", data={"status": "inactive"}, headers=admin_token_headers)
             )
-            await asyncio.wait_for(giu.dang_giu.wait(), CHO)
+            giu_duoc = await _cho_su_kien(giu.dang_giu)
             diem.di.set()
-            bi_chan = await _cau_lenh_bi_chan_boi(giu.pid)
+            if giu_duoc:
+                bi_chan = await _cau_lenh_bi_chan_boi(giu.pid)
         finally:
             diem.di.set()
             giu.tha.set()
-        res = await asyncio.wait_for(t_r, CHO)
-        qt = await asyncio.wait_for(t_qt, CHO) if t_qt is not None else None
+            await _don_task(t_r, t_qt)
+        res = t_r.result()
+        qt = t_qt.result()
 
+    assert giu_duoc, "tiền đề: giao dịch Quản trị không tới được điểm giữ khoá (khoá dòng user bị giữ trước bước 7?)"
     assert any(_la_cau_chon_khoa(c, "FOR NO KEY UPDATE") for c in bi_chan), (
         f"bước 7b KHÔNG chờ khoá dòng user (FOR NO KEY UPDATE) — câu bị chặn: {bi_chan!r}"
     )
-    assert qt is not None and qt.status_code == 200, f"tiền đề: Quản trị khoá — {qt and qt.text}"
+    assert qt.status_code == 200, f"tiền đề: Quản trị khoá — {qt.text}"
     assert (res.status_code, res.json().get("detail")) == (401, CAU_R82), res.text
     assert _BCRYPT_RE.verify(MK_CU, (await _doc_tai_khoan(u["id"]))["hash"])
 
@@ -574,6 +598,54 @@ async def test_a12_tu_doi_hai_luot_chong_nhau_luot_sau_409(client, clear_redis_k
         f"lượt đổi đến sau ghi đè mật khẩu vừa đổi: {r1.status_code} {r1.text}"
     )
     assert _BCRYPT_RE.verify(MK_KHAC, (await _doc_tai_khoan(u["id"]))["hash"])
+
+
+async def test_a16_tu_doi_buoc_doc_lai_that_su_cho_khoa(client, clear_redis_keys, monkeypatch):
+    """A16 — (bổ sung ngoài bảng §3, cùng khuôn A4 / A11) lượt đổi 1 đọc lại xong (ĐANG giữ ``FOR NO KEY UPDATE``) thì
+    dừng; lượt 2 tới bước đọc lại ⇒ phiên thứ ba thấy câu ``SELECT … FROM "user" … FOR NO KEY UPDATE`` của lượt 2 bị
+    PID lượt 1 chặn; thả ⇒ lượt 1 204, lượt 2 409. Không khoá thì hai lượt cùng đọc hash cũ, cùng qua, lượt sau ghi
+    đè — A12 không thấy (ở A12 lượt 2 đã commit trước khi lượt 1 đọc lại)."""
+    u = await _tao_nguoi("p3a16")
+    goc = user_service.recheck_account_locked
+    giu = _GiuKhoa()
+    so_lan = {"n": 0}
+
+    async def _doc_lai_roi_giu(db, user, **kw):
+        kq = await goc(db, user, **kw)
+        so_lan["n"] += 1
+        if so_lan["n"] == 1:
+            giu.pid = (await db.execute(text("SELECT pg_backend_pid()"))).scalar_one()
+            giu.dang_giu.set()
+            await asyncio.wait_for(giu.tha.wait(), CHO)
+        return kq
+
+    t1 = t2 = None
+    giu_duoc = False
+    bi_chan: list[str] = []
+    async with _may_khach() as v:
+        assert (await _dang_nhap(v, u["username"])).status_code == 200, "tiền đề: đăng nhập"
+        monkeypatch.setattr(user_service, "recheck_account_locked", _doc_lai_roi_giu)
+        try:
+            t1 = asyncio.create_task(v.post(CHANGE_URL, json={"old_password": MK_CU, "new_password": MK_MOI}))
+            giu_duoc = await _cho_su_kien(giu.dang_giu)
+            if giu_duoc:
+                t2 = asyncio.create_task(v.post(CHANGE_URL, json={"old_password": MK_CU, "new_password": MK_KHAC}))
+                bi_chan = await _cau_lenh_bi_chan_boi(giu.pid)
+        finally:
+            giu.tha.set()
+            await _don_task(t1, t2)
+    r1 = t1.result()
+    r2 = t2.result() if t2 is not None else None
+
+    assert giu_duoc, "tiền đề: lượt 1 không tới bước đọc lại"
+    assert any(_la_cau_chon_khoa(c, "FOR NO KEY UPDATE") for c in bi_chan), (
+        f"bước đọc lại của tự đổi mật khẩu KHÔNG chờ khoá dòng user — câu bị chặn: {bi_chan!r}"
+    )
+    assert r1.status_code == 204, f"tiền đề: lượt 1 — {r1.status_code} {r1.text}"
+    assert r2 is not None and (r2.status_code, r2.json().get("detail") if r2.content else None) == (409, CAU_409), (
+        f"lượt 2 ghi đè mật khẩu lượt 1: {r2 and r2.status_code} {r2 and r2.text}"
+    )
+    assert _BCRYPT_RE.verify(MK_MOI, (await _doc_tai_khoan(u["id"]))["hash"])
 
 
 # --------------------------------------------------------------------------- #
