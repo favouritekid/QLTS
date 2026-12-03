@@ -746,13 +746,24 @@ async def regenerate_backup_codes(
     return plaintext_codes, None
 
 
-def create_mfa_token(username: str, user_id: int) -> str:
+#: Claim mang VÂN TAY hash mật khẩu đã kiểm ở ``/login`` (gói P3a, mục 25). ``/verify-mfa`` thiếu claim ⇒ 401
+#: "Invalid MFA token"; có claim ⇒ cổng cấp phiên (Tầng A) so nó với hash đọc lại dưới khoá.
+MFA_TOKEN_PASSWORD_FP_CLAIM = "pwf"
+
+
+def create_mfa_token(username: str, user_id: int, *, password_fp: str) -> str:
     """
     Create a short-lived JWT token for MFA challenge.
     Type="mfa" to distinguish from access/refresh tokens.
+
+    ``password_fp`` (BẮT BUỘC, gói P3a): ``user_service.password_fingerprint`` của hash mà ``/login`` vừa kiểm đúng.
+    Mật khẩu đổi sau khi phát token ⇒ ``/verify-mfa`` từ chối cấp phiên. Không phải chuỗi / rỗng ⇒ ``ValueError``.
     """
     from datetime import datetime, timedelta, timezone
     import jwt
+
+    if not isinstance(password_fp, str) or not password_fp:
+        raise ValueError("password_fp must be a non-empty string")
 
     expire = datetime.now(timezone.utc) + timedelta(
         minutes=settings.MFA_TOKEN_EXPIRE_MINUTES
@@ -763,6 +774,7 @@ def create_mfa_token(username: str, user_id: int) -> str:
         "type": "mfa",
         "exp": expire,
         "jti": secrets.token_urlsafe(16),
+        MFA_TOKEN_PASSWORD_FP_CLAIM: password_fp,
     }
     return jwt.encode(
         payload, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM
