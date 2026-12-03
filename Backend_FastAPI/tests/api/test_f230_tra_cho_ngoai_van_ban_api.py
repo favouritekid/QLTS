@@ -908,7 +908,12 @@ def _bien_cau_lenh_ho_so(ham):
             gan.setdefault(n.target.id, []).append(n.value)
             don.add(id(n.target))
     for n in ast.walk(ham):
-        if isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)) and id(n) not in don:
+        if (
+            isinstance(n, ast.Name)
+            and isinstance(n.ctx, (ast.Store, ast.Del))
+            and id(n) not in don
+            and not any(isinstance(t, ast.Tuple) and n in t.elts for t in ast.walk(ham))
+        ):
             ten_gan = [n.id]
         elif isinstance(n, ast.arg):
             ten_gan = [n.arg]
