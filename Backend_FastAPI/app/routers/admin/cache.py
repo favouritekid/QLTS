@@ -4,6 +4,13 @@ Admin Cache Management Router
 
 Provides endpoints for viewing and managing Redis cache.
 Only accessible by admins.
+
+KHOÁ BẢO MẬT (gói D, R110 / Q-D18, R111): công cụ này KHÔNG BAO GIỜ đọc, liệt kê hay xoá khoá thuộc
+``database.SECURITY_KEY_PREFIXES`` (phiên, danh sách thu hồi, thế hệ link đặt lại, MFA, mã liên kết Zalo) hay
+``database.SECURITY_EXACT_KEYS`` (token OA Zalo của trường — khớp đúng khoá).
+Lọc theo KẾT QUẢ — từng khoá Redis trả về / từng khoá được hỏi — bằng ``database.is_security_key``, KHÔNG
+theo mẫu người dùng nhập (mẫu ``*``, ``s?ssion:*``, ``[s]ession:*``… đều khớp khoá bảo mật). Đọc / xoá MỘT
+khoá bảo mật ⇒ 404 y hệt khoá không tồn tại (không lộ tồn tại).
 """
 from app.core.rate_limits import limiter, RateLimits  # ✅ Rate limiting
 
@@ -62,12 +69,41 @@ KNOWN_CACHE_PATTERNS = {
     "pipeline:all_stages": "Pipeline stages list",
     "pipeline:all_statuses": "Consultation statuses list",
     "config:assignment:*": "Assignment configuration per unit",
-    "session:*": "User session mappings",
-    "blacklist:*": "Revoked JWT tokens",
-    "user_blacklist:*": "Revoked user sessions",
+    # KHÔNG liệt kê họ khoá bảo mật (``session:*``, ``blacklist:*``, ``user_blacklist:*``…) — công cụ không
+    # chạm chúng (R110).
     "socket_rate_limit:*": "Socket.IO rate limiting",
     "lock:*": "Distributed locks",
 }
+
+
+def _decode_key(key) -> str:
+    return key.decode() if isinstance(key, bytes) else key
+
+
+def _key_not_found(key: str) -> HTTPException:
+    """MỘT câu 404 cho cả khoá vắng lẫn khoá bảo mật — cùng mã, cùng thân (không lộ tồn tại)."""
+    return HTTPException(status_code=404, detail=f"Key '{key}' not found")
+
+
+async def _delete_matching_cache_keys(pattern: str) -> List[str]:
+    """Xoá mọi khoá khớp ``pattern`` TRỪ khoá bảo mật; trả danh sách khoá ĐÃ xoá.
+
+    MỌI đường xoá theo mẫu của tệp này đi qua đây. Lọc từng khoá KẾT QUẢ của ``KEYS`` (mẫu tuỳ ý vẫn khớp
+    khoá bảo mật). Khoá bảo mật bị bỏ qua KHÔNG được ghi tên vào phản hồi hay log — chỉ ghi số lượng.
+    """
+    deleted_keys: List[str] = []
+    skipped = 0
+    keys = await database.redis_client.keys(pattern)
+    for key in keys:
+        key_str = _decode_key(key)
+        if database.is_security_key(key_str):
+            skipped += 1
+            continue
+        await database.redis_client.delete(key_str)
+        deleted_keys.append(key_str)
+    if skipped:
+        log.warning("admin_cache.security_keys_skipped", skipped_count=skipped)
+    return deleted_keys
 
 
 # =============================================================================
@@ -90,15 +126,17 @@ async def list_cache_keys(
     - `org:*` - Organization cache
     - `pipeline:*` - Pipeline cache
     - `config:*` - Configuration cache
-    - `session:*` - Session cache
+
+    Khoá bảo mật KHÔNG BAO GIỜ có trong kết quả, mẫu nào cũng vậy (kể cả `*`).
     """
     try:
         keys = await database.redis_client.keys(pattern)
-        keys = keys[:limit]  # Limit results
+        # Lọc theo KẾT QUẢ trước, cắt ``limit`` sau (R110).
+        visible = [k for k in map(_decode_key, keys) if not database.is_security_key(k)]
+        visible = visible[:limit]  # Limit results
 
         result = []
-        for key in keys:
-            key_str = key.decode() if isinstance(key, bytes) else key
+        for key_str in visible:
             ttl = await database.redis_client.ttl(key_str)
             key_type = await database.redis_client.type(key_str)
             type_str = key_type.decode() if isinstance(key_type, bytes) else key_type
@@ -135,13 +173,17 @@ async def get_cache_value(
     Get the value of a specific cache key.
 
     **Note:** Large values will be truncated to 10KB.
+
+    Khoá bảo mật ⇒ 404 y hệt khoá không tồn tại (không chạm Redis).
     """
+    if database.is_security_key(key):
+        raise _key_not_found(key)
     try:
         key_type = await database.redis_client.type(key)
         type_str = key_type.decode() if isinstance(key_type, bytes) else key_type
 
         if type_str == "none":
-            raise HTTPException(status_code=404, detail=f"Key '{key}' not found")
+            raise _key_not_found(key)
 
         ttl = await database.redis_client.ttl(key)
 
@@ -184,11 +226,15 @@ async def delete_cache_key(
 ):
     """
     Delete a specific cache key.
+
+    Khoá bảo mật ⇒ 404 y hệt khoá không tồn tại, KHÔNG xoá (không chạm Redis).
     """
+    if database.is_security_key(key):
+        raise _key_not_found(key)
     try:
         exists = await database.redis_client.exists(key)
         if not exists:
-            raise HTTPException(status_code=404, detail=f"Key '{key}' not found")
+            raise _key_not_found(key)
 
         deleted = await database.redis_client.delete(key)
 
@@ -220,22 +266,15 @@ async def clear_cache_by_patterns(
     - `pipeline:*` - Clear all pipeline cache
     - `config:assignment:*` - Clear all assignment config cache
 
-    **Safety:** Will not delete session/auth keys unless explicitly specified.
+    **Safety:** NEVER deletes security keys (session, token blacklist, password-reset
+    generation, MFA, Zalo link codes — ``database.SECURITY_KEY_PREFIXES``; the Zalo OA
+    tokens — ``database.SECURITY_EXACT_KEYS``), whatever the pattern (including `*` or `session:*`). They are skipped and not listed in the response.
     """
     deleted_keys = []
 
     try:
         for pattern in body.patterns:  # Changed from request. to body.
-            # Safety check - warn about auth keys
-            if pattern in ["session:*", "blacklist:*", "*"]:
-                # Still allow but log warning
-                pass
-
-            keys = await database.redis_client.keys(pattern)
-            for key in keys:
-                key_str = key.decode() if isinstance(key, bytes) else key
-                await database.redis_client.delete(key_str)
-                deleted_keys.append(key_str)
+            deleted_keys.extend(await _delete_matching_cache_keys(pattern))
 
         return ClearCacheResponse(
             deleted_count=len(deleted_keys),
@@ -305,11 +344,7 @@ async def invalidate_organization_cache(
 
     try:
         for pattern in patterns:
-            keys = await database.redis_client.keys(pattern)
-            for key in keys:
-                key_str = key.decode() if isinstance(key, bytes) else key
-                await database.redis_client.delete(key_str)
-                deleted_keys.append(key_str)
+            deleted_keys.extend(await _delete_matching_cache_keys(pattern))
 
         return {
             "success": True,
@@ -338,11 +373,7 @@ async def invalidate_pipeline_cache(
 
     try:
         for pattern in patterns:
-            keys = await database.redis_client.keys(pattern)
-            for key in keys:
-                key_str = key.decode() if isinstance(key, bytes) else key
-                await database.redis_client.delete(key_str)
-                deleted_keys.append(key_str)
+            deleted_keys.extend(await _delete_matching_cache_keys(pattern))
 
         return {
             "success": True,
@@ -372,14 +403,8 @@ async def invalidate_config_cache(
     else:
         pattern = "config:assignment:*"
 
-    deleted_keys = []
-
     try:
-        keys = await database.redis_client.keys(pattern)
-        for key in keys:
-            key_str = key.decode() if isinstance(key, bytes) else key
-            await database.redis_client.delete(key_str)
-            deleted_keys.append(key_str)
+        deleted_keys = await _delete_matching_cache_keys(pattern)
 
         return {
             "success": True,

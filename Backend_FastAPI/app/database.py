@@ -22,6 +22,11 @@ from sqlalchemy.orm import sessionmaker
 from .config import settings
 from .core.log_redaction import loai_loi_an_toan
 
+# R111: tên hai khoá token Zalo OA lấy từ CHÍNH nơi ghi (``gateways/zalo.py``) — một nguồn. Không vòng import: ``app.gateways``
+# (``__init__``, ``base``, ``vnpay``, ``momo``, ``zalo``) ở mức module chỉ nạp ``app.config`` + thư viện; mọi ``from app.database``
+# của ``zalo.py`` đều nằm TRONG hàm.
+from .gateways.zalo import ZALO_ACCESS_TOKEN_KEY, ZALO_REFRESH_TOKEN_KEY
+
 log = structlog.get_logger(__name__)
 
 # === CẤU HÌNH ENGINE CSDL ===
@@ -79,6 +84,56 @@ async def get_redis():
     operations not covered by safe_redis_* wrappers.
     """
     return redis_client
+
+
+# =============================================================================
+# HỌ KHOÁ BẢO MẬT — MỘT NGUỒN (gói D, R110 / Q-D18; kế hoạch bản 3.1 §4 D4 "Nhóm A" + K4 Zalo)
+# =============================================================================
+# Khoá Redis là BẰNG CHỨNG thu hồi / một lần / bí mật đang sống. Công cụ quản trị bộ nhớ tạm
+# (``routers/admin/cache.py``) KHÔNG được đọc, liệt kê hay xoá chúng: đọc ``mfa_setup:{id}`` = lấy bí mật
+# TOTP đang thiết lập; đọc ``zalo_bot:link:user:{uid}`` = lấy mã liên kết Zalo đang sống của người khác;
+# xoá ``blacklist:`` / ``user_blacklist:`` / ``reset_gen:`` = hồi sinh phiên / link đã thu hồi.
+#
+# Đặt ở ĐÂY (cạnh ``redis_client`` và các hàm bọc), không ở router hay ``core/constants``: lượt D4b sẽ
+# định tuyến các họ này sang Redis bảo mật bằng MỘT bảng tiền tố ở ``database.py`` (kế hoạch §4 D4b) —
+# bảng ấy dùng LẠI chính hằng này, không lập bản thứ hai (CLAUDE.md §7).
+#
+# Khớp theo TIỀN TỐ ĐẦY ĐỦ (có dấu ``:``), không theo chuỗi con: ``notsession:x`` / ``sessionx:1`` KHÔNG
+# phải khoá bảo mật. ``zalo_bot:link:`` phủ MỌI họ con (con trỏ ``zalo_bot:link:user:{uid}`` và mã
+# ``zalo_bot:link:{MÃ}``); các họ ``zalo_bot:`` khác (đếm hạn mức) KHÔNG thuộc bảng này.
+# Thêm họ mới ⇒ sửa hằng này VÀ bảng khoá trong ``tests/security/test_admin_cache_security_keys.py``.
+SECURITY_KEY_PREFIXES: tuple[str, ...] = (
+    "session:",
+    "blacklist:",
+    "user_blacklist:",
+    "reset_gen:",
+    "mfa_used:",
+    "totp_used:",
+    "mfa_setup:",
+    "mfa_attempts:",
+    "refresh_fail:",
+    "zalo_bot:link:",
+)
+
+# KHOÁ CHÍNH XÁC (R111): bí mật HỆ THỐNG — token OA Zalo của trường (``gateways/zalo.py``; ``refresh_token`` không hạn,
+# xoá nhầm là hỏng gửi tin). Khớp ĐÚNG TỪNG KHOÁ, KHÔNG phải tiền tố: họ ``zalo:`` (nếu sau này có khoá ``zalo:<khác>``) vẫn là
+# cache thường, ``zalo:access_token_x`` / ``zalo:access_token:1`` cũng KHÔNG bị chặn. Cùng MỘT hàm ``is_security_key`` xét cả hai
+# bảng — nơi gọi không phải biết khoá nào khớp kiểu nào. Thêm khoá ⇒ sửa hằng này VÀ bảng độc lập trong tệp test.
+SECURITY_EXACT_KEYS: frozenset[str] = frozenset({ZALO_ACCESS_TOKEN_KEY, ZALO_REFRESH_TOKEN_KEY})
+
+
+def is_security_key(key) -> bool:
+    """``True`` khi ``key`` là khoá bảo mật: thuộc một họ ``SECURITY_KEY_PREFIXES`` (khớp TIỀN TỐ, không chuỗi con)
+    HOẶC trùng ĐÚNG một khoá của ``SECURITY_EXACT_KEYS`` (token Zalo OA).
+
+    ``bytes`` được giải mã (thay ký tự hỏng — các tiền tố đều ASCII nên phần đầu vẫn so đúng). Kiểu khác ``str`` /
+    ``bytes`` ⇒ ``True`` (fail-closed: không nhận ra thì coi là bảo mật, công cụ quản trị bỏ qua thay vì lộ).
+    """
+    if isinstance(key, bytes):
+        key = key.decode("utf-8", errors="replace")
+    if not isinstance(key, str):
+        return True
+    return key.startswith(SECURITY_KEY_PREFIXES) or key in SECURITY_EXACT_KEYS
 
 
 # ===============================================================
