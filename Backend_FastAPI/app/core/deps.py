@@ -4324,9 +4324,8 @@ async def get_council_decision_hold_for_admin(
 _HAS_GATE_CASBIN = check_permission
 _HAS_GATE_SCOPE = get_council_document_scope
 _HAS_GATE_ADMIN_ONLY = require_council_document_admin
-_COUNCIL_DOCUMENT_GATES = frozenset(
-    {_HAS_GATE_CASBIN, _HAS_GATE_SCOPE, _HAS_GATE_ADMIN_ONLY}
-)
+# Tập cổng của module = Casbin (bộ đánh giá chung tự hỏi) + hai cổng trên (kết quả đưa qua ``gate_outcomes``
+# trong ``council_document_permissions``).
 # Không phải cổng của module: xác thực + người dùng hoạt động (chính route cờ đã qua, cùng người
 # dùng), phiên CSDL, và tìm bộ theo id (404 ngoài phạm vi do cổng phạm vi ở cây con quyết).
 _NON_COUNCIL_DOCUMENT_GATES = frozenset(
@@ -4355,6 +4354,71 @@ def _functions_in_dependency_tree(dependant) -> set:
             out.add(d.call)
         queue.extend(d.dependencies)
     return out
+
+
+# ── Bộ đánh giá CHUNG: "người này có qua được các cổng của route X không" ───────────────────
+# Dời từ khối cờ văn bản Hội đồng (menu đồng bộ quyền, lượt L1 — kế hoạch R128 §3.2). MỘT cách
+# đánh giá cho mọi nơi hỏi câu này (cờ ``GET …/council-documents/quyen`` và ``GET /api/me/navigation``):
+#   * cổng nào: đọc từ CÂY DEPENDENCY THẬT của route — không khai lại ở người gọi;
+#   * Casbin (``check_permission`` trong cây): ``casbin_allows`` — CHÍNH hàm chặn request thật — trên
+#     ``route_pattern_path(route.path)`` và phương thức của route;
+#   * cổng khác: người gọi đưa KẾT QUẢ đã tính (``gate_outcomes``: hàm cổng → qua / không), tính
+#     bằng chính hàm cổng ấy;
+#   * hàm trong cây không thuộc ``check_permission`` ∪ ``gate_outcomes`` ∪ ``non_gates`` ⇒ False
+#     (fail-closed) + log TÊN hàm ở sự kiện ``log_event``.
+# Không bắt lỗi của enforcer: người gọi quyết (cờ Hội đồng để lỗi đi lên như trước; menu ⇒ 503).
+def find_single_route(app: Any, endpoint: Callable[..., Any]) -> Optional["APIRoute"]:
+    """``APIRoute`` DUY NHẤT có hàm xử lý ``endpoint`` và đúng MỘT phương thức; khác ⇒ None."""
+    from fastapi.routing import APIRoute
+
+    found = [r for r in app.routes if isinstance(r, APIRoute) and r.endpoint is endpoint]
+    if len(found) != 1 or len(found[0].methods) != 1:
+        return None
+    return found[0]
+
+
+def callable_name(fn: Any) -> str:
+    """Tên in ra log / thông báo test cho một hàm trong cây dependency."""
+    return getattr(fn, "__qualname__", None) or getattr(fn, "__name__", None) or type(fn).__name__
+
+
+def dependency_gates_met(
+    route: "APIRoute",
+    *,
+    enforcer: Any,
+    current_user: models.User,
+    gate_outcomes: Mapping[Callable[..., Any], bool],
+    non_gates: frozenset,
+    log_event: str,
+    **log_fields: Any,
+) -> bool:
+    """Người gọi có qua MỌI cổng trong cây dependency thật của ``route`` không (xem khối chú thích
+    ngay trên). ``enforcer`` None mà cây có Casbin ⇒ False."""
+    called = _functions_in_dependency_tree(route.dependant)
+    unknown = called - {check_permission} - set(gate_outcomes) - non_gates
+    if unknown:
+        log.warning(
+            log_event,
+            check=sorted(getattr(h, "__name__", type(h).__name__) for h in unknown),
+            **log_fields,
+        )
+        return False
+    met = True
+    if check_permission in called:
+        met = (
+            met
+            and enforcer is not None
+            and casbin_allows(
+                enforcer,
+                current_user,
+                route_pattern_path(route.path),
+                next(iter(route.methods)),
+            )
+        )
+    for gate, outcome in gate_outcomes.items():
+        if gate in called:
+            met = met and outcome
+    return met
 
 
 # ── F237 (Codex lần 8 → lần 9, lượt H): NGỮ PHÁP policy của module, quyết theo matcher THẬT ──
@@ -4615,9 +4679,10 @@ async def council_document_permissions(
 
     ``only_flag`` (review max PR #724 R14): chỉ tính MỘT cờ — route chỉ cần một cờ (``GET /sets``, ``GET /sets/{id}``
     cần ``ghi_nhan_qd``) khỏi chạy ~31 lần hỏi Casbin đồng bộ trên event loop mỗi request. Phép chứng minh văn phạm
-    chính sách (F237, fail-closed) VẪN chạy trên TOÀN bộ bảng cờ — chỉ bớt phần hỏi Casbin của các cờ không cần."""
-    from fastapi.routing import APIRoute
+    chính sách (F237, fail-closed) VẪN chạy trên TOÀN bộ bảng cờ — chỉ bớt phần hỏi Casbin của các cờ không cần.
 
+    Từng cờ: bộ đánh giá chung ``dependency_gates_met`` (menu đồng bộ quyền L1 dời khối này thành hàm chung — hành vi
+    giữ nguyên, khoá bằng ``tests/api/test_council_documents_quyen_api.py`` chạy KHÔNG sửa)."""
     enforcer = getattr(request.app.state, "enforcer", None)
     try:
         scope: Optional[CouncilDocumentScope] = await get_council_document_scope(
@@ -4650,39 +4715,23 @@ async def council_document_permissions(
             reason=sorted({reason for _, reason in outside_pattern}),
         )
         return {flag: False for flag in requested_flags}
+    # Kết quả hai cổng riêng của module (tính MỘT lần ở trên, bằng chính hàm cổng); Casbin do bộ
+    # đánh giá chung hỏi theo từng route.
+    gate_outcomes = {_HAS_GATE_SCOPE: scope is not None, _HAS_GATE_ADMIN_ONLY: admin_only_met}
     for flag, check in requested_flags.items():
-        route = [
-            r
-            for r in request.app.routes
-            if isinstance(r, APIRoute) and r.endpoint is check
-        ]
-        if enforcer is None or len(route) != 1 or len(route[0].methods) != 1:
+        r = find_single_route(request.app, check)
+        if enforcer is None or r is None:
             out[flag] = False
             continue
-        r = route[0]
-        called = _functions_in_dependency_tree(r.dependant)
-        unknown = called - _COUNCIL_DOCUMENT_GATES - _NON_COUNCIL_DOCUMENT_GATES
-        if unknown:
-            log.warning(
-                "council_document_flag_unknown_dependency",
-                flag=flag,
-                check=sorted(getattr(h, "__name__", type(h).__name__) for h in unknown),
-            )
-            out[flag] = False
-            continue
-        met = True
-        if _HAS_GATE_CASBIN in called:
-            met = met and casbin_allows(
-                enforcer,
-                current_user,
-                route_pattern_path(r.path),
-                next(iter(r.methods)),
-            )
-        if _HAS_GATE_SCOPE in called:
-            met = met and scope is not None
-        if _HAS_GATE_ADMIN_ONLY in called:
-            met = met and admin_only_met
-        out[flag] = met
+        out[flag] = dependency_gates_met(
+            r,
+            enforcer=enforcer,
+            current_user=current_user,
+            gate_outcomes=gate_outcomes,
+            non_gates=_NON_COUNCIL_DOCUMENT_GATES,
+            log_event="council_document_flag_unknown_dependency",
+            flag=flag,
+        )
     return out
 
 
