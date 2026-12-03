@@ -16,17 +16,21 @@ CỐ Ý CHO XOÁ (R118, owner 03-12): bộ đếm lượt dò magic-link ``mlt:`
 thuộc bảng khoá bảo mật — xoá = đặt lại lượt dò, đường gỡ chặn bằng tay cùng loại ``login_attempts:`` / ``account_lockout:``. Đừng
 thêm chúng vào bảng mà chưa hỏi owner (``test_r118_*`` sẽ đỏ).
 
-TOKEN ZALO OA — KHÔNG CÒN ĐƯỜNG "ÉP LÀM MỚI TOKEN" QUA CÔNG CỤ NÀY (gói P1 / AC-2, Codex K7):
-- Từ R111 công cụ này không đọc / liệt kê / xoá được ``zalo:access_token`` / ``zalo:refresh_token``; xoá khoá token Redis KHÔNG còn là
-  cách ép làm mới token. Cũng không route quản trị nào khác ép làm mới token Zalo.
-- Khi Zalo thu hồi token (hoặc token đang lưu hỏng): phải SỬA HÀNG của bảng ``zalo_token_store`` (``oa_id = settings.ZALO_OA_ID``,
-  mô hình ``models/zalo_token_store.py``) bằng quy trình SQL sửa tay có kiểm hậu điều kiện. Không có script riêng cho việc này —
-  đừng tự thêm ở đây. (Biến môi trường ``ZALO_REFRESH_TOKEN`` chỉ là bước KHỞI TẠO: được dùng khi cả Redis lẫn bảng đều chưa có
-  refresh token.)
-- ⚠️ Thứ tự đọc trong ``gateways/zalo.py``: ``get_access_token`` đọc Redis ``zalo:access_token`` → bảng DB → làm mới;
-  ``refresh_access_token`` đọc Redis ``zalo:refresh_token`` (KHÔNG hạn) → bảng DB → biến môi trường. Khoá Redis cũ có thể che giá trị
-  mới vừa sửa ở bảng. Gỡ khoá Redis là thao tác trên máy chủ NGOÀI công cụ này (xin phép như mọi ghi production); chưa có
-  runbook chốt — chờ owner.
+TOKEN ZALO OA — CÔNG CỤ NÀY KHÔNG PHẢI ĐƯỜNG LÀM MỚI TOKEN (gói P1 / AC-2; sửa theo Codex P1 K5):
+- Từ R111 công cụ này không đọc / liệt kê / xoá được ``zalo:access_token`` / ``zalo:refresh_token``. Không route quản trị nào ép làm
+  mới token Zalo. Xoá khoá token Redis CHƯA BAO GIỜ đủ để ép làm mới khi hàng bảng còn hạn (xem thứ tự đọc dưới đây).
+- ⚠️ Thứ tự đọc trong ``gateways/zalo.py``: ``get_access_token`` đọc Redis ``zalo:access_token`` → bảng DB (dùng lại token của bảng khi
+  ``access_token_expires_at`` còn ở tương lai) → làm mới; ``refresh_access_token`` đọc Redis ``zalo:refresh_token`` → bảng DB → biến
+  môi trường. Khoá Redis LUÔN che hàng bảng: ``zalo:refresh_token`` ghi KHÔNG hạn ⇒ che tới khi bị xoá; ``zalo:access_token`` che tới
+  khi hết hạn (tối đa 24 giờ).
+- Khi Zalo thu hồi token (hoặc token đang lưu hỏng), cần CẢ HAI bước, đúng thứ tự:
+  1. SỬA HÀNG bảng ``zalo_token_store`` (``oa_id = settings.ZALO_OA_ID``, mô hình ``models/zalo_token_store.py``) bằng quy trình SQL
+     sửa tay có kiểm hậu điều kiện: ghi token mới, HOẶC đặt ``access_token_expires_at`` về quá khứ (nếu không, bước đọc bảng ở
+     ``get_access_token`` sẽ hồi sinh token cũ).
+  2. SAU ĐÓ mới gỡ hai khoá Redis ``zalo:access_token`` / ``zalo:refresh_token`` trên máy chủ, NGOÀI công cụ này. Làm ngược thứ tự thì
+     một lượt gửi chen giữa sẽ chép hàng cũ vào lại Redis.
+  Cả hai là ghi production ⇒ xin phép như mọi ghi production; không có script riêng — đừng tự thêm ở đây; runbook chờ owner (Q4).
+  (Biến môi trường ``ZALO_REFRESH_TOKEN`` chỉ là bước KHỞI TẠO: dùng khi bảng chưa có hàng.)
 """
 from app.core.rate_limits import limiter, RateLimits  # ✅ Rate limiting
 
