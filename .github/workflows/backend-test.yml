@@ -952,6 +952,11 @@ jobs:
           # Đoàn A + C + sửa lỗi (29-11, cổng độ nhìn thấy PR #750): `tests/services/test_collaborator.py` — gói A
           # F154 sửa (đổi vai / xoá CTV thu hồi phiên, đường anh em của `test_admin_users.py`), trước đó KHÔNG lát PR
           # nào chọn (chỉ nightly). Vào đây cạnh `test_admin_users.py`; Tier 3 không khoá digest. Ghim WHOLE-FILE.
+          # Gói P6 (03-12-2026, nợ D2-d): `test_zalo_bot_link_api.py`, `test_zalo_bot_webhooks.py`, `test_refresh_429_error_codes.py` —
+          # ba tệp D2 phải sửa đích vá (R109) mà trước đó phải khai `nightly-only` trong VISIBILITY_LEDGER vì lượt D2 không được chạy
+          # pytest để chứng minh cả tệp xanh. Lý do ấy là ràng buộc của MỘT lượt viết mã, không phải tính chất của tệp: nay cổng PR
+          # chính là nơi chứng minh. Vào đây (Tier 3 vẫn là lát nhẹ nhất; ba tệp 34 ca, không đổi `timeout-minutes`), WHOLE-FILE, xoá
+          # ba mục sổ. Đỏ trọn tệp ở lượt đầu ⇒ trả lại mục sổ + lý do thật, KHÔNG gỡ tệp khỏi tier để lấy xanh.
           - tier: Tier 3 — Notification reliability
             coverage_script: true
             visibility_guard: true
@@ -986,6 +991,9 @@ jobs:
               tests/unit/test_zalo_phase1_review_findings.py
               tests/services/test_admission_application_fee.py
               tests/test_router_fixes_e2e.py
+              tests/api/test_zalo_bot_link_api.py
+              tests/api/test_zalo_bot_webhooks.py
+              tests/api/test_refresh_429_error_codes.py
 
           # ---------------------------------------------------------------
           # Tier 4a + Tier 4b: Admission + lead workflow contract

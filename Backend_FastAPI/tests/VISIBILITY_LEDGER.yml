@@ -26,37 +26,3 @@
 #
 # Được nâng lên whole-file selector ⇒ PHẢI XOÁ mục tương ứng, nếu không cổng
 # báo ledger lỗi thời.
-
-- path: tests/api/test_zalo_bot_link_api.py
-  status: nightly-only
-  reason: >-
-    Gói D lượt D2 (02-12-2026, R109): hạn mức tạo mã liên kết Zalo nay là MỘT script
-    (redis_fixed_window_incr_or_raise) nên hai ca vá helper cũ (safe_redis_incr / safe_redis_expire, đã
-    rời router) buộc phải đổi đích vá — không sửa thì nightly ném AttributeError. Tệp vốn NGOÀI mọi lát
-    PR (nợ M5 / §6 mục 3 kế hoạch gói D) và lượt D2 không được chạy pytest để chứng minh cả tệp xanh
-    trước khi đưa vào lát; hành vi mới của bộ đếm được canh ở lát 2a
-    (TestAtomicFailureCountersD2::test_d2_8*). Chạy xanh trọn tệp rồi thì nâng lên whole-file và xoá mục
-    này.
-  blob: 4db8288889cd5cbc1d21a5844a362bf033d1cca8
-
-- path: tests/api/test_zalo_bot_webhooks.py
-  status: nightly-only
-  reason: >-
-    Gói D lượt D2 (02-12-2026, R109): hạn mức theo chat của webhook Zalo nay là MỘT script
-    (redis_fixed_window_incr_or_raise) nên _patch_redis buộc phải đổi đích vá (safe_redis_incr /
-    safe_redis_expire đã rời router) — không sửa thì nightly ném AttributeError. Tệp vốn NGOÀI mọi lát
-    PR (nợ M5 / §6 mục 3 kế hoạch gói D) và lượt D2 không được chạy pytest để chứng minh cả tệp xanh;
-    hành vi mới canh ở lát 2a (test_d2_9) và Tier 3 (test_resilience.py D5-20*). Chạy xanh trọn tệp rồi
-    thì nâng lên whole-file và xoá mục này.
-  blob: f02234265c3860e48d943cb6f389c1ad00bec974
-
-- path: tests/api/test_refresh_429_error_codes.py
-  status: nightly-only
-  reason: >-
-    Gói D lượt D2 (02-12-2026, B-D2e): cổng refresh_fail của /refresh nay đọc NGHIÊM bằng
-    redis_get_or_raise (safe_redis_get đã rời routers.auth) nên ca 429 REFRESH_ABUSE_LOCKED buộc phải
-    đổi đích vá — không sửa thì nightly ném AttributeError. Tệp vốn NGOÀI mọi lát PR (nợ M5 / §6 mục 3
-    kế hoạch gói D) và lượt D2 không được chạy pytest để chứng minh cả tệp xanh; cổng 429 đã có ca đối
-    chứng ở lát 2a (test_d2_6_control_answered_counter_at_threshold_is_429). Chạy xanh trọn tệp rồi thì
-    nâng lên whole-file và xoá mục này.
-  blob: 83e82fcdf9ce1fa67a782bebcacd5c85da017b63
