@@ -1298,6 +1298,8 @@ def _quet_nguon_pytest(goc: pathlib.Path) -> tuple[dict[str, tuple[pathlib.Path,
             theo(loai2, dich, cd, cac_goc, sau + 1, nhan(p))
 
     def theo(loai: str, dich: str, cd: str, cac_goc: list[pathlib.Path], sau: int, tu: str) -> None:
+        if loai == "shell":
+            return
         if loai == "module":
             p = _giai_module(dich, cd, cac_goc, goc)
             if p is None:
