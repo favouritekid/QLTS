@@ -32,6 +32,7 @@ from datetime import datetime, timedelta, timezone
 import jwt
 import pyotp
 import pytest
+import pytest_asyncio
 from cryptography.fernet import Fernet
 from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
@@ -45,6 +46,7 @@ from app.database import AsyncSessionLocal
 from app.main import fastapi_app
 from app.security import create_password_reset_token
 from app.services import mfa_service, user_service
+from tests.fixtures.users import get_auth_headers
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration, pytest.mark.security]
 
@@ -98,6 +100,18 @@ def _bam_re_tat_hibp_va_thu(monkeypatch):
 @pytest.fixture
 def khoa_mfa(monkeypatch):
     monkeypatch.setattr(settings, "MFA_ENCRYPTION_KEY", Fernet.generate_key().decode())
+
+
+@pytest_asyncio.fixture
+async def quan_tri_headers(client, clear_redis_keys, admin_user_in_db) -> dict:
+    """Header Quản trị lấy bằng một lượt đăng nhập SAU khi Redis đã bị xoá.
+
+    Phiên Quản trị sống một phần trong Redis (``session:{jti}`` — ``deps`` STEP 4 từ chối khi khoá ấy vắng). Fixture
+    ``admin_token_headers`` đứng TRƯỚC ``clear_redis_keys`` trong chữ ký thì đăng nhập trước, rồi ``flushdb`` xoá phiên
+    ⇒ mọi request Quản trị 401 INVALID_TOKEN (CI 03-12, run 47067960811: A3 / A4 / A9 / A10 / A11). Ở đây
+    ``clear_redis_keys`` là THAM SỐ của fixture ⇒ pytest bảo đảm nó dựng xong trước thân hàm — không dựa vào thứ tự
+    liệt kê. Đăng nhập dùng CHÍNH helper của ``admin_token_headers`` (``tests.fixtures.users.get_auth_headers``)."""
+    return await get_auth_headers(client, admin_user_in_db, LOGIN_URL)
 
 
 async def _tao_nguoi(tien_to: str, *, mfa: bool = False) -> dict:
@@ -237,6 +251,33 @@ async def _cho_su_kien(su_kien: asyncio.Event) -> bool:
         return False
 
 
+async def _cho_quan_tri_giu_khoa(giu: _GiuKhoa, t_qt: asyncio.Task) -> bool:
+    """Như ``_cho_su_kien(giu.dang_giu)`` nhưng DỪNG SỚM khi request Quản trị ``t_qt`` đã kết thúc mà chưa tới điểm giữ
+    khoá (vd. 401 / 4xx / 5xx): khi ấy chờ thêm vô ích, và request đang đứng ở điểm chặn ``_DiemChan`` sẽ hết hạn trước
+    ⇒ ca đỏ bằng ``TimeoutError`` thay vì câu tiền đề (CI 03-12: A4 / A11). Không ném; trả ``giu.dang_giu.is_set()``."""
+    cho = asyncio.ensure_future(giu.dang_giu.wait())
+    try:
+        await asyncio.wait({cho, t_qt}, timeout=CHO, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        cho.cancel()
+    return giu.dang_giu.is_set()
+
+
+def _mo_ta_ket_qua(task: asyncio.Task | None) -> str:
+    """Mô tả kết quả một task request cho câu khẳng định — không ném."""
+    if task is None:
+        return "chưa tạo"
+    if not task.done():
+        return "chưa xong"
+    if task.cancelled():
+        return "bị huỷ"
+    loi = task.exception()
+    if loi is not None:
+        return f"ngoại lệ {type(loi).__name__}: {loi}"
+    res = task.result()
+    return f"{res.status_code} {res.text[:300]}"
+
+
 async def _don_task(*tasks) -> None:
     """Chờ các task request còn bay (tối đa ``CHO`` giây, không ném) — không để giao dịch nào treo sang ca sau."""
     con = [t for t in tasks if t is not None]
@@ -300,9 +341,7 @@ async def test_a2_dat_lai_qua_thu_giua_kiem_va_cap_phien_khong_cap_phien(
     assert await _so_phien_song(u["id"]) == 0
 
 
-async def test_a3_quan_tri_dat_mat_khau_giua_chung_401_ngay_o_login(
-    client, admin_token_headers, clear_redis_keys, monkeypatch
-):
+async def test_a3_quan_tri_dat_mat_khau_giua_chung_401_ngay_o_login(client, quan_tri_headers, monkeypatch):
     """A3 — Quản trị đặt mật khẩu giữa chừng ⇒ 401 NGAY ở ``/login`` (không phải phiên lọt ra rồi bị cổng F128 chặn 403
     về sau — khẳng định ở chính ``/login`` nên lớp F128 không che phép đo)."""
     u = await _tao_nguoi("p3a3")
@@ -312,7 +351,7 @@ async def test_a3_quan_tri_dat_mat_khau_giua_chung_401_ngay_o_login(
         try:
             await diem.cho_toi()
             qt = await client.post(
-                f"/api/admin/users/{u['id']}/password", json={"new_password": MK_QUAN_TRI}, headers=admin_token_headers
+                f"/api/admin/users/{u['id']}/password", json={"new_password": MK_QUAN_TRI}, headers=quan_tri_headers
             )
         finally:
             diem.di.set()
@@ -324,9 +363,7 @@ async def test_a3_quan_tri_dat_mat_khau_giua_chung_401_ngay_o_login(
     assert await _so_phien_song(u["id"]) == 0
 
 
-async def test_a4_cong_cap_phien_that_su_cho_khoa_dong_user(
-    client, admin_token_headers, clear_redis_keys, monkeypatch
-):
+async def test_a4_cong_cap_phien_that_su_cho_khoa_dong_user(client, quan_tri_headers, monkeypatch):
     """A4 — Quản trị đặt mật khẩu dừng SAU flush + thu hồi, TRƯỚC commit (đang giữ dòng ``user``); L tới cổng cấp phiên
     ⇒ phiên thứ ba thấy câu ``SELECT … FROM "user" … FOR UPDATE`` của L bị PID Quản trị chặn; thả ⇒ L 401."""
     u = await _tao_nguoi("p3a4")
@@ -343,10 +380,10 @@ async def test_a4_cong_cap_phien_that_su_cho_khoa_dong_user(
                 client.post(
                     f"/api/admin/users/{u['id']}/password",
                     json={"new_password": MK_QUAN_TRI},
-                    headers=admin_token_headers,
+                    headers=quan_tri_headers,
                 )
             )
-            giu_duoc = await _cho_su_kien(giu.dang_giu)
+            giu_duoc = await _cho_quan_tri_giu_khoa(giu, t_qt)
             diem.di.set()
             if giu_duoc:
                 bi_chan = await _cau_lenh_bi_chan_boi(giu.pid)
@@ -354,10 +391,11 @@ async def test_a4_cong_cap_phien_that_su_cho_khoa_dong_user(
             diem.di.set()
             giu.tha.set()
             await _don_task(t_l, t_qt)
-        res_l = t_l.result()
-        qt = t_qt.result()
 
-    assert giu_duoc, "tiền đề: giao dịch Quản trị không tới được điểm giữ khoá"
+    # Tiền đề TRƯỚC ``.result()``: request đã hỏng (ngoại lệ) thì ca vẫn báo đúng câu tiền đề, không báo ngoại lệ lạc đề.
+    assert giu_duoc, f"tiền đề: giao dịch Quản trị không tới được điểm giữ khoá — Quản trị: {_mo_ta_ket_qua(t_qt)}"
+    res_l = t_l.result()
+    qt = t_qt.result()
     assert any(_la_cau_chon_khoa(c, "FOR UPDATE") for c in bi_chan), (
         f"cổng cấp phiên KHÔNG chờ khoá dòng user của giao dịch Quản trị — câu bị chặn: {bi_chan!r}"
     )
@@ -458,7 +496,7 @@ async def test_a8_doi_chung_hai_dang_nhap_dong_thoi_deu_200(client, clear_redis_
 # A9–A11 — đặt lại mật khẩu qua thư (no-65 a)
 # --------------------------------------------------------------------------- #
 async def test_a9_dat_lai_quan_tri_khoa_tai_khoan_giua_chung_r82_hash_giu(
-    client, admin_token_headers, clear_redis_keys, test_redis_client, monkeypatch
+    client, quan_tri_headers, test_redis_client, monkeypatch
 ):
     """A9 — người cầm link qua bước 3b (tài khoản còn hoạt động); trong lúc kiểm "mật khẩu đã lộ" (bước 5) Quản trị
     KHOÁ tài khoản (HTTP thật, commit) ⇒ câu R82, mật khẩu KHÔNG đổi."""
@@ -467,7 +505,7 @@ async def test_a9_dat_lai_quan_tri_khoa_tai_khoan_giua_chung_r82_hash_giu(
     trang_thai_qt: list[int] = []
 
     async def _hibp_roi_quan_tri_khoa(_mat_khau):
-        qt = await client.put(f"/api/admin/users/{u['id']}", data={"status": "inactive"}, headers=admin_token_headers)
+        qt = await client.put(f"/api/admin/users/{u['id']}", data={"status": "inactive"}, headers=quan_tri_headers)
         trang_thai_qt.append(qt.status_code)
         return False, 0
 
@@ -484,7 +522,7 @@ async def test_a9_dat_lai_quan_tri_khoa_tai_khoan_giua_chung_r82_hash_giu(
 
 
 async def test_a10_dat_lai_quan_tri_dat_mat_khau_sau_buoc_7_r82_giu_mat_khau_quan_tri(
-    client, admin_token_headers, clear_redis_keys, test_redis_client, monkeypatch
+    client, quan_tri_headers, test_redis_client, monkeypatch
 ):
     """A10 — nhánh anh em: Quản trị ĐẶT MẬT KHẨU ngay SAU bước 7 (link đã tiêu) của trang đặt lại ⇒ câu R82; hash là
     của Quản trị; cờ buộc đổi mật khẩu Quản trị bật vẫn còn ``True`` (không bị lượt đặt lại xoá)."""
@@ -498,7 +536,7 @@ async def test_a10_dat_lai_quan_tri_dat_mat_khau_sau_buoc_7_r82_giu_mat_khau_qua
         # Task RIÊNG, không huỷ: nếu nó bị chặn (khoá giữ quá sớm) thì trang đặt lại vẫn đi tiếp sau CHO_QUAN_TRI giây.
         ghi["task"] = asyncio.create_task(
             client.post(
-                f"/api/admin/users/{u['id']}/password", json={"new_password": MK_QUAN_TRI}, headers=admin_token_headers
+                f"/api/admin/users/{u['id']}/password", json={"new_password": MK_QUAN_TRI}, headers=quan_tri_headers
             )
         )
         xong, _ = await asyncio.wait({ghi["task"]}, timeout=CHO_QUAN_TRI)
@@ -511,16 +549,19 @@ async def test_a10_dat_lai_quan_tri_dat_mat_khau_sau_buoc_7_r82_giu_mat_khau_qua
     qt = await asyncio.wait_for(ghi["task"], CHO) if "task" in ghi else None
 
     tk = await _doc_tai_khoan(u["id"])
+    # Tiền đề TRƯỚC bất biến: Quản trị không đặt được (vd. 401) thì lượt đặt lại 200 là ĐÚNG, không phải "ghi đè".
+    assert qt is not None and qt.status_code == 200, (
+        f"tiền đề: Quản trị đặt mật khẩu — {qt and qt.status_code} {qt and qt.text}"
+    )
     assert (res.status_code, res.json().get("detail")) == (401, CAU_R82), (
         f"lượt đặt lại ghi đè mật khẩu Quản trị vừa đặt: {res.status_code} {res.text} "
-        f"(Quản trị: {qt and qt.status_code}, xong trước 7b: {ghi.get('xong_truoc_7b')})"
+        f"(Quản trị: {qt.status_code}, xong trước 7b: {ghi.get('xong_truoc_7b')})"
     )
-    assert qt is not None and qt.status_code == 200, f"tiền đề: Quản trị đặt mật khẩu — {qt and qt.text}"
     assert _BCRYPT_RE.verify(MK_QUAN_TRI, tk["hash"]) and tk["reset_required"] is True, tk
 
 
 async def test_a11_dat_lai_buoc_7b_that_su_cho_khoa(
-    client, admin_token_headers, clear_redis_keys, test_redis_client, monkeypatch
+    client, quan_tri_headers, test_redis_client, monkeypatch
 ):
     """A11 — Quản trị khoá tài khoản, dừng TRƯỚC commit (đang giữ dòng ``user``); trang đặt lại đã tiêu link (bước 7) đi
     tới 7b ⇒ phiên thứ ba thấy câu ``SELECT … FROM "user" … FOR NO KEY UPDATE`` bị PID Quản trị chặn; thả ⇒ R82."""
@@ -544,9 +585,9 @@ async def test_a11_dat_lai_buoc_7b_that_su_cho_khoa(
             t_r = asyncio.create_task(r.post(RESET_URL, json={"token": token, "new_password": MK_MOI}))
             await diem.cho_toi()
             t_qt = asyncio.create_task(
-                client.put(f"/api/admin/users/{u['id']}", data={"status": "inactive"}, headers=admin_token_headers)
+                client.put(f"/api/admin/users/{u['id']}", data={"status": "inactive"}, headers=quan_tri_headers)
             )
-            giu_duoc = await _cho_su_kien(giu.dang_giu)
+            giu_duoc = await _cho_quan_tri_giu_khoa(giu, t_qt)
             diem.di.set()
             if giu_duoc:
                 bi_chan = await _cau_lenh_bi_chan_boi(giu.pid)
@@ -554,10 +595,14 @@ async def test_a11_dat_lai_buoc_7b_that_su_cho_khoa(
             diem.di.set()
             giu.tha.set()
             await _don_task(t_r, t_qt)
-        res = t_r.result()
-        qt = t_qt.result()
 
-    assert giu_duoc, "tiền đề: giao dịch Quản trị không tới được điểm giữ khoá (khoá dòng user bị giữ trước bước 7?)"
+    # Tiền đề TRƯỚC ``.result()`` (xem A4).
+    assert giu_duoc, (
+        "tiền đề: giao dịch Quản trị không tới được điểm giữ khoá (khoá dòng user bị giữ trước bước 7?) — "
+        f"Quản trị: {_mo_ta_ket_qua(t_qt)}"
+    )
+    res = t_r.result()
+    qt = t_qt.result()
     assert any(_la_cau_chon_khoa(c, "FOR NO KEY UPDATE") for c in bi_chan), (
         f"bước 7b KHÔNG chờ khoá dòng user (FOR NO KEY UPDATE) — câu bị chặn: {bi_chan!r}"
     )
