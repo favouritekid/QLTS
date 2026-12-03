@@ -1196,9 +1196,10 @@ async def refresh_access_token(
                     raise credentials_exception
 
                 # (STEP 4: Validate JTI)
-                # Strict read: only an ANSWERED miss/mismatch is the reuse
-                # signal below (blacklist the jti, count toward
-                # REFRESH_MAX_FAILURES). The lenient wrapper answered an outage
+                # Strict read: only an ANSWERED mismatch, or an ANSWERED miss the
+                # DB does not cover (gói D D3, below), is the reuse signal
+                # (blacklist the jti, count toward REFRESH_MAX_FAILURES). The
+                # lenient wrapper answered an outage
                 # with None, so every refresh during a Redis blip was scored as
                 # token reuse and its still-valid jti blacklisted.
                 try:
@@ -1213,7 +1214,39 @@ async def refresh_access_token(
                     )
                     raise RefreshStateUnavailable() from None
 
-                if not stored_user_id or int(stored_user_id) != user.id:
+                # Gói D D3 (R114, B-D3a..d): Redis ANSWERED "no session:{jti}"
+                # (``None`` only — an empty or foreign value is a mismatch, not a
+                # miss). ``session:{jti}`` is a CACHE an eviction can drop, so the
+                # DB row of EXACTLY this ``old_refresh_jti`` decides, through the
+                # one classifier ``/refresh`` already rotates with
+                # (``session_service.lock_live_refresh_session`` — the shared live
+                # predicate, no second one):
+                # - live row of this user ⇒ go on as if the key were present
+                #   (not scored, no ``reuse_attempt``; STEP 7 rewrites the cache);
+                # - this user's row is revoked / expired ⇒ ``RefreshSessionNotLive``
+                #   (the uncounted 401 below);
+                # - no row carries this jti for this user (rotated away, forged,
+                #   another user's row) ⇒ the reuse branch below, unchanged.
+                # Never "does the user have SOME live session": a rotated-away jti
+                # would then pass, and replaying it is exactly the reuse signal.
+                # ``blacklist:{jti}`` (logout, rotation, revoke) was already read
+                # strictly at STEP 2, so such a token never reaches this point.
+                live_on_miss = None
+                if stored_user_id is None:
+                    live_on_miss = await session_service.lock_live_refresh_session(
+                        db, old_refresh_jti, user.id
+                    )
+                    if live_on_miss is not None:
+                        log.warning(
+                            "Refresh: session cache miss; the live DB row decides",
+                            user_id=user.id,
+                            session_id=live_on_miss.id,
+                            action="auth.refresh_session_cache_miss",
+                        )
+
+                if live_on_miss is None and (
+                    not stored_user_id or int(stored_user_id) != user.id
+                ):
                     log.warning(
                         "Session not found or user mismatch in Redis",
                         user_id=user.id,
@@ -1271,7 +1304,8 @@ async def refresh_access_token(
                 # (STEP 6: Update Session) — PR1 Commit 2
                 # Capture the return. ``None`` = the OLD jti has no matching DB
                 # session row. The Redis ``session:{jti}`` check already passed
-                # above, so a genuine reuse/forged token was already rejected;
+                # above (or, gói D D3, Redis answered a miss and this same row
+                # was found live), so a genuine reuse/forged token was already rejected;
                 # None here is a DESYNC from the historical no-commit bug. FATAL:
                 # force re-login instead of rotating a phantom session — this is
                 # the self-heal for FROZEN sessions (their next refresh 401s →

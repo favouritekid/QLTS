@@ -475,9 +475,11 @@ class RefreshSessionNotLive(InvalidToken):
     already revoked, or whose ``expires_at`` has passed (HTTP 401
     ``INVALID_TOKEN``).
 
-    Raised by ``session_service.update_session_activity`` after the Redis
-    ``session:{jti}`` check passed: the key outlived a revoke whose Redis write
-    was lost. The DB row is the source of truth, so the refresh is refused.
+    Raised by ``session_service.lock_live_refresh_session`` (the one classifier
+    of ``/auth/refresh``): after the Redis ``session:{jti}`` check passed — the
+    key outlived a revoke whose Redis write was lost — or, since gói D D3, after
+    Redis ANSWERED that the key is absent. The DB row is the source of truth,
+    so the refresh is refused.
 
     A class of its own so ``/auth/refresh`` can answer it BEFORE its generic
     ``InvalidToken`` arms: the server itself ended this session, which is not

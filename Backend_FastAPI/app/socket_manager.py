@@ -596,7 +596,9 @@ async def _session_refusal_reason(sid, user_id: int, session_id: int) -> str | N
     JTI is RESOLVED here on every run — the row's current one, not the one of
     the handshake token. Every check after that is the per-JTI check this
     handler always ran (Redis ``session:{jti}`` cache, strict
-    ``user_blacklist``, the shared live predicate), in the same order.
+    ``user_blacklist``, the shared live predicate), in the same order — plus,
+    since gói D D3, a strict ``blacklist:{jti}`` read when Redis ANSWERED that
+    ``session:{jti}`` is absent (that miss alone no longer refuses).
 
     Everything runs in ONE DB transaction that holds the row ``FOR SHARE``
     (``get_refresh_jti_for_share``): an in-flight /auth/refresh (row locked,
@@ -619,9 +621,16 @@ async def _session_refusal_reason(sid, user_id: int, session_id: int) -> str | N
             return "Session revoked"
 
         # Check if this specific session is still valid in Redis.
-        # Three answers, as in HTTP deps STEP 4: ``session:{jti}`` is a
-        # CACHE of the DB row checked below.
-        # - Redis ANSWERED "no such key" ⇒ revoked, disconnect (fast path).
+        # Three answers: ``session:{jti}`` is a CACHE of the DB row checked
+        # below.
+        # - Redis ANSWERED "no such key" (gói D D3, R114): NOT proof of a
+        #   revoke — an eviction drops it too, and the frontend force-logs-out
+        #   (30-day refresh token wiped) on ``"Session revoked"``. The record a
+        #   revoke leaves in Redis is ``blacklist:{jti}`` (logout writes it
+        #   before its COMMIT, B-D3f), read STRICTLY here: present ⇒ revoked;
+        #   not answered ⇒ ``"Auth state unavailable"`` (same contract as the
+        #   ``user_blacklist`` read below); absent ⇒ the ``user_blacklist`` read
+        #   and the exact-jti DB row decide, as when the key is present.
         # - Redis did not answer (ConnectionError/TimeoutError, OPEN
         #   breaker) ⇒ NOT "revoked". The lenient read said "revoked" for
         #   a connection/timeout error ("Validation error" for an OPEN
@@ -644,13 +653,41 @@ async def _session_refusal_reason(sid, user_id: int, session_id: int) -> str | N
             )
             session_valid = None
         if session_valid is False:
+            try:
+                jti_blacklisted = await redis_exists_or_raise(
+                    f"blacklist:{refresh_jti}", "auth.refresh_jti_blacklist"
+                )
+            except RedisUnavailableError:
+                log.error(
+                    "Revalidation deferred: refresh jti blacklist unreadable",
+                    sid=sid,
+                    user_id=user_id,
+                    action="socket.auth_state_unavailable",
+                )
+                return "Auth state unavailable"
+            except Exception as exc:
+                log.error(
+                    "Revalidation refused: refresh jti blacklist check failed",
+                    sid=sid,
+                    user_id=user_id,
+                    error_type=type(exc).__name__,
+                    action="socket.refresh_jti_blacklist_error",
+                )
+                return "Validation error"
+            if jti_blacklisted:
+                log.warning(
+                    "Revalidation failed: Session revoked",
+                    sid=sid,
+                    user_id=user_id,
+                    jti=refresh_jti
+                )
+                return "Session revoked"
             log.warning(
-                "Revalidation failed: Session revoked",
+                "Revalidation: session cache miss; the DB row decides",
                 sid=sid,
                 user_id=user_id,
-                jti=refresh_jti
+                action="socket.session_cache_miss",
             )
-            return "Session revoked"
 
         # Check user blacklist (Password changed or admin ban)
         # Strict read, same contract as connect: a read Redis did not
