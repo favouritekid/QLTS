@@ -1,0 +1,10 @@
+name: p6 bien the 03
+on:
+  workflow_dispatch:
+jobs:
+  thu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: pytest co cam gop
+        run: python -m pytest tests/unit -q -lq
