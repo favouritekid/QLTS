@@ -150,6 +150,87 @@ docker compose -f docker-compose.yml --env-file .env.production --profile produc
 bash scripts/nginx-apply.sh "$DOMAIN"
 ```
 
+### 6b. Tạo lại `celery-worker` — việc đang chạy có thể MẤT (đọc trước khi `up -d` / `docker stop` worker)
+
+Tạo lại container worker (đổi ảnh, đổi trần bộ nhớ, đổi env) **không giống** "thay
+tiến trình con". Hai việc khác hẳn nhau, đừng gộp:
+
+| | Thay tiến trình CON | Dừng / tạo lại cả CONTAINER |
+|---|---|---|
+| Do cái gì | `worker_max_tasks_per_child=50` (sau 50 việc) và `worker_max_memory_per_child=256_000` KiB (`Backend_FastAPI/app/celery_app.py`) | `up -d` khi ảnh / cấu hình đổi, `docker stop`, bước 4c của `scripts/deploy.sh` |
+| Việc đang chạy | **An toàn**: con chỉ thoát SAU khi việc xong và kết quả đã gửi (billiard `pool.py::workloop` kiểm bộ nhớ sau `put((READY, …))`) [ĐỌC MÃ] | **Không chắc**: SIGTERM = tắt "ấm" (ngừng nhận việc mới, chờ việc đang chạy xong); quá hạn `-t` thì SIGKILL cả container, việc dở dang dừng giữa chừng [ĐỌC MÃ `celery/apps/worker.py`] |
+| Mất việc? | Không | Có thể — xem "ACK" ngay dưới |
+
+**ACK — việc nào mất khi bị SIGKILL** (liệt kê bằng AST + grep độc lập, 34 task):
+
+- `celery_app.py` KHÔNG đặt `task_acks_late` ⇒ mặc định Celery = **ACK SỚM**: tin nhắn bị
+  xoá khỏi Redis ngay khi con bắt đầu chạy việc (`celery/worker/request.py::on_accepted`).
+- Chỉ **MỘT** task ACK muộn: `execute_notification_delivery` (`app/tasks/delivery_tasks.py`,
+  `acks_late=True`). **33 task còn lại ACK sớm** — gồm cả 5 task email
+  (`app/tasks/email_tasks.py`: đặt lại mật khẩu, cảnh báo đăng nhập, xác nhận đổi mật khẩu,
+  magic link, xác nhận nhập học). Việc ACK sớm đang chạy mà bị SIGKILL thì **MẤT**, không tự
+  chạy lại; `autoretry_for` không cứu được vì tiến trình đã chết.
+- `task_reject_on_worker_lost=True` (`celery_app.py`) CHỈ có tác dụng với task ACK muộn
+  (`request.py`, nhánh `if self.task.acks_late`). Nó **không** cứu 33 task kia. Cũng đừng
+  đổi vội các task sang ACK muộn: việc chạy HAI lần (gửi trùng email, ghi trùng) có thể tệ
+  hơn việc mất — phải xét an toàn chạy lặp từng task trước.
+- Task ACK muộn + SIGKILL cả container: tin nhắn nằm lại "chưa ACK" trong Redis, chỉ được trả
+  về hàng đợi sau `visibility_timeout` (mặc định kombu 3600 s; repo không đặt) [ĐỌC MÃ kombu].
+  Còn tắt "ấm" kịp hạn thì kombu trả NGAY các tin chưa ACK khi đóng kênh
+  (`kombu/transport/virtual/base.py::Channel.close`).
+
+**Hạn chờ — ngắn hơn việc dài nhất.** `scripts/deploy.sh` bước 4c dừng worker bằng
+`docker stop -t 60` (60 giây). `docker-compose.yml` không đặt `stop_grace_period`, nên mọi
+đường dừng worker bằng `up -d` (đường tay ở bước 6; Step 8 khi cold cutover, nơi không có
+4c) rơi về mặc định Compose **10 giây** [theo tài liệu Compose, chưa đo trên VPS]. Giới hạn
+thời gian của task là 580 / 600 giây (riêng `lead_unassigned_watchdog_task` 900 giây), nên
+một việc hợp lệ có thể chạy lâu hơn hạn dừng nhiều lần. Ví dụ trong mã: `_send_email` mở
+`smtplib.SMTP(…)` KHÔNG có `timeout=` ⇒ SMTP kẹt có thể treo tới giới hạn thời gian của task
+[SUY — chưa đo]. `scripts/deploy.sh` **không** ngừng nhận việc trước khi dừng container.
+
+**Quy trình khi cần tạo lại worker** (các lệnh `control` / `inspect` đọc từ mã Celery 5.5.3,
+**chưa chạy thử trên production** — kiểm một lần ở lượt đầu):
+
+1. **Ngừng nhận việc MỚI** (worker vẫn chạy nốt việc đang có). Worker nghe hai hàng đợi
+   `default` và `celery` (`-Q default,celery`); `cancel_consumer` bảo worker thôi nghe một
+   hàng đợi theo tên (`celery/worker/control.py`):
+   ```bash
+   docker compose -f docker-compose.yml --env-file .env.production --profile production \
+       exec -T celery-worker celery -A app.celery_app control cancel_consumer default
+   docker compose -f docker-compose.yml --env-file .env.production --profile production \
+       exec -T celery-worker celery -A app.celery_app control cancel_consumer celery
+   ```
+   Xác nhận đã thôi nghe: `inspect active_queues` trả danh sách rỗng cho hàng đợi tác vụ.
+   Beat vẫn đặt việc vào Redis; việc nằm chờ trong hàng đợi, worker mới sẽ nhận. Riêng việc có
+   `expires` (heartbeat, 300 s) sẽ hết hạn và bị bỏ; nếu để dài quá ~15 phút (3 nhịp
+   heartbeat) thì `scripts/celery-heartbeat-monitor.sh` sẽ báo — đúng thiết kế.
+2. **Xác nhận việc đang chạy đã kết thúc**:
+   ```bash
+   docker compose -f docker-compose.yml --env-file .env.production --profile production \
+       exec -T celery-worker celery -A app.celery_app inspect active -t 5 -j
+   ```
+   Chờ tới khi `active` là danh sách rỗng. `inspect reserved` (nhận rồi, chưa chạy) và
+   `inspect scheduled` (việc hẹn giờ / chờ thử lại, giữ trong bộ nhớ worker) không phải việc
+   đang chạy: tắt "ấm" sẽ trả chúng về Redis [SUY từ `Channel.close`].
+3. **Tạo lại** — `up -d`, KHÔNG `restart` (`restart` không đọc lại cấu hình / env):
+   ```bash
+   docker compose -f docker-compose.yml --env-file .env.production --profile production \
+       up -d --no-deps --wait celery-worker
+   ```
+4. **Không xác nhận được** — coi là "chưa biết", KHÔNG coi là "rảnh":
+   - `inspect` / `control` im lặng (rc ≠ 0, "No nodes replied within time constraint") không
+     có nghĩa là không có việc. Thử lại với `-t 10`; xem log worker gần đây
+     (`docker logs --since 10m qlts-celery-worker-1`: dòng "received" chưa có "succeeded" /
+     "failed" tương ứng). Đừng dán dòng log lên kênh chung — có thể chứa dữ liệu cá nhân.
+   - `active` còn việc: chờ tới hạn đã định. Mọi task bị Celery tự giết ở ≤ 600 s (riêng
+     watchdog lead 900 s), nên chờ quá mức đó mà `active` vẫn không rỗng là bất thường.
+   - Quá hạn mà vẫn phải tạo lại: tạo lại = **chấp nhận mất** các việc ACK sớm đang chạy lúc
+     đó. Ghi GIỜ dừng và tên task + id còn trong `active` (không ghi tham số) vào biên bản
+     deploy. Việc đã mất không tự chạy lại: email thì người dùng yêu cầu lại; bản ghi
+     `notification_delivery` kẹt được `reconcile_stale_deliveries` (mỗi 15 phút) nhặt; việc
+     khác hỏi chủ nghiệp vụ. Hành vi từng task khi bị giết giữa chừng **chưa được đo**.
+   - Đừng tự nâng `-t` / `stop_grace_period`: đó là đổi cấu hình deploy, cần PR + phiếu đo riêng.
+
 ### 7. Verify healthy
 
 ```bash

@@ -502,7 +502,19 @@ if [ "$_DCG_HAN_PHIEN" -lt 1 ] || [ "$_DCG_HAN_PHIEN" -gt 300 ]; then
     error "QLTS_HAN_PHIEN_LA ngoài khoảng 1..300: '$_DCG_HAN_PHIEN'"
 fi
 # Hạn `docker stop -t`: backend > graceful_timeout 30 của gunicorn; worker cho
-# tác vụ đang chạy kết thúc (acks_late — bị giết thì chạy lại sau); beat thoát ngay.
+# tác vụ đang chạy kết thúc; beat thoát ngay.
+# ⚠️ Worker: SIGTERM = tắt "ấm" (ngừng nhận việc mới, chờ việc đang chạy xong). Quá hạn
+# này là SIGKILL cả container, và việc dở dang KHÔNG tự chạy lại — đọc mã (Codex 04-12-2026):
+#   * `celery_app.py` không đặt `task_acks_late` ⇒ mặc định ACK SỚM (tin nhắn bị xoá khỏi
+#     Redis ngay khi con bắt đầu chạy việc). CHỈ MỘT task ACK muộn: `execute_notification_delivery`
+#     (`app/tasks/delivery_tasks.py`, `acks_late=True`). 33 task còn lại — kể cả 5 task email
+#     (`app/tasks/email_tasks.py`) — ACK sớm ⇒ bị giết giữa chừng là MẤT.
+#   * `task_reject_on_worker_lost=True` chỉ có tác dụng với task ACK muộn; không cứu 33 task kia.
+#   * Hạn 60 s ở đây NGẮN hơn giới hạn thời gian task (580 / 600 s; riêng watchdog lead 900 s).
+# Phân biệt "thay tiến trình CON" (`worker_max_tasks_per_child` / `worker_max_memory_per_child`:
+# con chỉ thoát SAU khi việc xong — an toàn) với "dừng cả CONTAINER" (việc đang chạy có thể mất).
+# Các bước ngừng nhận việc / xác nhận / xử lý khi không xác nhận được: Documents/PRODUCTION_DEPLOY_GUIDE.md, mục 6b.
+# (Chỉ chú thích — script này KHÔNG tự ngừng nhận việc trước `docker stop`.)
 _dcg_han_dung() {
     case "$1" in
         backend)       echo 35 ;;
