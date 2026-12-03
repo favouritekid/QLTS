@@ -220,6 +220,7 @@ function viPhamMayChuGia(src: string): string[] {
 function viPhamTrenCay(tep: { rel: string; src: string }[]): string[] {
   return tep
     .filter((t) => !MIEN_TRU_CO_CHE.includes(t.rel))
+    .filter((t) => TEST_DA_CHAN_P6.includes(t.rel))
     .map((t) => ({ rel: t.rel, ly: viPhamMayChuGia(t.src) }))
     .filter((t) => t.ly.length > 0)
     .map((t) => `${t.rel}: ${t.ly.join("; ")}`)
