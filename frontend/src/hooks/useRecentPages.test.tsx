@@ -11,6 +11,7 @@ import { renderHook, waitFor } from "@testing-library/react"
 
 import { choNhip, choTruyVanXong, ganTrangGanDay, mocCoMenu, taoWrapper, taoWrapperVaQc } from "@/test/navigation-test-helpers"
 import { server } from "@/test/mocks/server"
+import { MUC_BI_CAM_THEO_VAI, VAI_CO_MUC_BI_CAM } from "@/test/muc-bi-cam-theo-vai"
 
 import { useRecentPages } from "./useRecentPages"
 
@@ -94,4 +95,30 @@ describe("R121.1 — trang gần đây lọc qua cùng hàm với menu", () => {
     await choNhip(50)
     expect(duong(result)).toEqual([])
   })
+})
+
+describe("R126 — trang gần đây không hiện lại mục BỊ CẤM theo vai (bảng viết tay từ phiếu đọc production 03-12)", () => {
+  // Một trang CON của mục máy chủ CHO phép — mốc dương: danh sách đã nạp + đã lọc cho đúng vai.
+  const TRANG_CON_DUOC_PHEP: Record<string, string> = {
+    manager: "/finance/refunds/5", // Hoàn phí — Quản lý được
+    collaborator: "/ctv/5", // Bảng điều khiển CTV
+    user: "/notifications/5", // Thông báo của tôi — vai user được
+    accountant: "/finance/refunds/5", // Hoàn phí — Kế toán được
+  }
+
+  it.each(VAI_CO_MUC_BI_CAM)(
+    "vai %s: mục bị cấm (cả trang con) người trước để lại KHÔNG hiện lại, kể cả khi mọi cờ máy chủ bật",
+    async (role) => {
+      mocCoMenu({ cross: true, bulk: true, council: true })
+      const cam = MUC_BI_CAM_THEO_VAI[role].flatMap((m) => [m.href, `${m.href}/12`])
+      const duocPhep = TRANG_CON_DUOC_PHEP[role]
+      ganTrangGanDay([...cam, duocPhep])
+      authState.user = vai(role)
+      const { wrapper, qc } = taoWrapperVaQc()
+      const { result } = renderHook(() => useRecentPages(), { wrapper })
+      await waitFor(() => expect(duong(result)).toContain(duocPhep))
+      await choTruyVanXong(qc, waitFor)
+      expect(duong(result)).toEqual([duocPhep])
+    },
+  )
 })
