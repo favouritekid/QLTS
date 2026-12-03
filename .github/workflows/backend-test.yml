@@ -1474,7 +1474,8 @@ jobs:
               tests/unit/test_reset_gen_lui_d1_tool.py
               tests/security/test_admin_cache_security_keys.py
               tests/unit/test_celery_worker_bo_nho.py
-          # R135 (03-12-2026, worker Celery bộ nhớ): `tests/unit/test_celery_worker_bo_nho.py` (tệp MỚI, 8 ca tĩnh) vào Tier 5,
+          # R135 (03-12-2026, worker Celery bộ nhớ): `tests/unit/test_celery_worker_bo_nho.py` (tệp MỚI, 8 ca tĩnh; 10 ca sau
+          # lượt sửa Codex 04-12) vào Tier 5,
           # ghim WHOLE-FILE — trần container worker 768M (`docker-compose.yml`), `worker_max_memory_per_child` = 256_000 KiB
           # (`celery_app.py`; ĐƠN VỊ KiB), quan hệ một-chính-cộng-các-con < trần, không cờ CLI đè, và tổng trần mọi service
           # ≤ 6144 MiB. Đọc `docker-compose*.yml` + `celery_app.py` như YAML / AST: không CSDL, không Docker, không Celery,
