@@ -30,6 +30,11 @@ bind phải được truyền cùng dict tham số literal.
 Fail-closed ở MỨC DÒNG (Codex K5, 03-12): một dòng / dict / lời gọi chạm ``casbin_rule`` mà một trường không phân giải
 được ⇒ cả tệp KHÔNG đọc trọn, dù các dòng khác đọc được và khớp mẫu.
 
+Lượt 2 (Codex K5, 03-12): (1) mọi trường bind của MỘT dict / lời gọi (kể cả qua hàm trợ giúp, xét TỪNG lời gọi) phải về
+CÙNG một đích ``for`` / unpack — hai vòng lồng / nối tiếp ghép "vai dãy B, đối tượng dãy A" ⇒ không đọc trọn; (2) tên bảng
+nhận schema / ngoặc kép (``public.casbin_rule``, ``"casbin_rule"``), tên cột trong ngoặc kép; (3) lưới cuối: mọi chuỗi hằng
+``"role:…"`` phải thuộc một dòng quyền / dòng kế thừa đã đọc, không thì là dấu hiệu một đường ghi bộ đọc không hiểu.
+
 Mỗi dòng đọc được (allow LẪN deny) phải: thuộc một vai hệ thống; nằm trong mẫu của vai ấy (Admin allow: được wildcard
 ``/*`` ``.*`` của mẫu Admin phủ); hoặc nằm trong sổ ``LICH_SU_DA_GO`` — dòng migration CŨ ghi rồi migration SAU gỡ / đổi
 tên, đã đo KHÔNG còn trên production 03-12.
@@ -41,9 +46,11 @@ Bộ đọc KHÔNG hiểu: SQL ghép bằng f-string / ``.format`` / ``%`` / ``+
 danh sách đối tượng; hàm trợ giúp nhận vai làm đối số (``_upsert("role:officer", "allow")``); vai / đối tượng / hiệu lực
 là biến không chứng minh được nguồn (biến cục bộ, gán lại, tham số); ``**`` / khoá không phải hằng / gán khoá qua chỉ số /
 dãy tên cột để ``zip``; API Casbin theo vị trí (``add_policy(sub, obj, act)``); câu INSERT ánh xạ cột lạ (bind khác tên
-cột, trộn hằng với bind, ``INSERT … SELECT … FROM``), ``UPDATE casbin_rule``, câu dùng bind mà tham số không phải dict
-literal; SQL có ``'role:`` không đúng khuôn một dòng ``'p'`` (``DELETE … WHERE v0 IN (…)``, dòng ``g``); tệp chạm Casbin mà
-không đọc ra dòng nào. Bộ đọc cũng KHÔNG biết thứ tự / chiều (INSERT hay DELETE) — vì thế mới cần ``LICH_SU_DA_GO``.
+cột, trộn hằng với bind, ``INSERT … SELECT … FROM``, bí danh), ``UPDATE casbin_rule``, câu dùng bind mà tham số không phải
+dict literal; SQL có ``'role:`` không đúng khuôn một dòng ``'p'`` (``DELETE … WHERE v0 IN (…)``, dòng ``g``); dạng Core
+SQLAlchemy ``t.update()`` / ``t.delete()`` / ``sa.update(t)``, ``insert().from_select(…)``, ``sa.literal(<biến>)``,
+``.values(<bộ>)`` theo vị trí có trường không phải hằng; trường bind từ hai đích khác nhau; chuỗi vai ngoài mọi dòng đọc
+được; tệp chạm Casbin mà không đọc ra dòng nào. Bộ đọc cũng KHÔNG biết thứ tự / chiều (INSERT hay DELETE) — vì thế mới cần ``LICH_SU_DA_GO``.
 
 Gặp bất kỳ dạng nào ở trên, tệp phải nằm trong ``DA_DOI_CHIEU_BANG_SO_DO`` với sha256 nội dung KHỚP; không thì ĐỎ.
 Sổ ấy chỉ gồm migration đã có tới ``20c5a70b`` (= production 03-12): hiệu lực RÒNG của chúng đã đối chiếu bằng số đo
@@ -88,9 +95,16 @@ _API_CASBIN_VI_TRI = re.compile(
     re.IGNORECASE,
 )
 
+#: Tên bảng ``casbin_rule`` trong SQL — kèm schema (``public.casbin_rule``) và / hoặc ngoặc kép (``"casbin_rule"``). MỌI
+#: regex so tên bảng dùng CHUNG mảnh này (Codex K5 lượt 2: ``public.casbin_rule`` / ``"casbin_rule"`` lọt cả INSERT lẫn
+#: UPDATE vì regex chỉ nhận tên trần).
+_TEN_BANG = r'(?:"?\w+"?\.)?"?casbin_rule"?(?!\w)'
+
 #: ``INSERT INTO casbin_rule [(cột, …)] VALUES|SELECT`` — bộ đọc ánh xạ từng cột v0..v3 sang biểu thức của nó.
-_CHEN_CASBIN = re.compile(r"\binsert\s+into\s+casbin_rule\b\s*(?:\(([^)]*)\))?\s*(values|select)\b", re.IGNORECASE)
-_SUA_CASBIN = re.compile(r"\bupdate\s+casbin_rule\b", re.IGNORECASE)
+_CHEN_CASBIN = re.compile(r"\binsert\s+into\s+" + _TEN_BANG + r"\s*(?:\(([^)]*)\))?\s*(values|select)\b", re.IGNORECASE)
+#: Mọi ``INSERT INTO casbin_rule`` (kể cả dạng ``_CHEN_CASBIN`` không nhận — bí danh, cú pháp lạ) — đếm để không bỏ sót.
+_CHEN_CASBIN_MOI_DANG = re.compile(r"\binsert\s+into\s+" + _TEN_BANG, re.IGNORECASE)
+_SUA_CASBIN = re.compile(r"\bupdate\s+" + _TEN_BANG, re.IGNORECASE)
 _BIEU_THUC_HANG = re.compile(r"(?:cast\s*\(\s*)?'[^']*'(?:\s*::\s*\w+|\s+as\s+\w+\s*\))?", re.IGNORECASE)
 _BIEU_THUC_BIND = re.compile(r"(?:cast\s*\(\s*)?:(\w+)(?:\s*::\s*\w+|\s+as\s+\w+\s*\))?", re.IGNORECASE)
 _HET_SELECT = re.compile(r"\s(?:from|where|union|returning|on\s+conflict)\b", re.IGNORECASE)
@@ -275,37 +289,41 @@ def _ham_bao(nut, nc: _NguCanh):
     return nut if isinstance(nut, (ast.FunctionDef, ast.AsyncFunctionDef)) else None
 
 
-def _nguon_bind(ten_nut, truong: str, nc: _NguCanh, cho_tham_so: bool = True) -> bool:
-    """CHỨNG MINH tên ``ten_nut`` mang đúng trường ``truong`` của các dòng hằng đọc trọn.
+def _nguon_bind(ten_nut, truong: str, nc: _NguCanh, cho_tham_so: bool = True):
+    """CHỨNG MINH tên ``ten_nut`` mang đúng trường ``truong`` của các dòng hằng đọc trọn. Trả ĐÍCH đã chứng minh (để
+    ``_cung_dich`` so các trường của cùng một dict / lời gọi), hoặc ``None``.
 
     Đạt khi, trong hàm bao quanh, tên bị ràng buộc ĐÚNG MỘT lần và chỗ ràng buộc là:
     * phần tử của đích ``for (…) in <dãy hằng>`` hoặc ``(…) = <một dòng hằng>``, ở ĐÚNG vị trí của ``truong`` trong MỌI
-      dòng (mọi dòng đọc trọn, cùng độ dài với đích); hoặc
+      dòng (mọi dòng đọc trọn, cùng độ dài với đích) ⇒ trả ``("for", <nút đích>)``; hoặc
     * tham số của một hàm trợ giúp cấp module (chỉ một bậc) mà MỌI lời gọi truyền vào đúng vị trí ấy một tên chứng minh
-      được như trên.
+      được như trên ⇒ trả ``("tham_so", <hàm>, <vị trí>, <tên tham số>, <trường>)``.
     Gán lại, gán có điều kiện, comprehension, ``*args``, hàm trợ giúp bị truyền đi nơi khác ⇒ KHÔNG chứng minh được.
     """
     if not isinstance(ten_nut, ast.Name):
-        return False
+        return None
     ham = _ham_bao(ten_nut, nc)
     if ham is None:
-        return False
+        return None
     ten = ten_nut.id
     if any(isinstance(n, (ast.Global, ast.Nonlocal)) and ten in n.names for n in ast.walk(ham)):
-        return False
+        return None
     rang_buoc = [
         n for n in ast.walk(ham)
         if (isinstance(n, ast.Name) and n.id == ten and not isinstance(n.ctx, ast.Load))
         or (isinstance(n, ast.arg) and n.arg == ten)
     ]
     if len(rang_buoc) != 1:
-        return False
+        return None
     rb = rang_buoc[0]
     if isinstance(rb, ast.arg):
-        return cho_tham_so and _tham_so_chung_minh(ham, rb, truong, nc)
+        if cho_tham_so and _tham_so_chung_minh(ham, rb, truong, nc):
+            vi_tri_ts = ham.args.posonlyargs + ham.args.args
+            return ("tham_so", ham, next(i for i, a in enumerate(vi_tri_ts) if a is rb), rb.arg, truong)
+        return None
     dich = nc.cha.get(rb)
     if not isinstance(dich, ast.Tuple) or not all(isinstance(e, ast.Name) for e in dich.elts):
-        return False
+        return None
     vi_tri = next(i for i, e in enumerate(dich.elts) if e is rb)
     lenh = nc.cha.get(dich)
     if isinstance(lenh, ast.For) and lenh.target is dich:
@@ -316,43 +334,86 @@ def _nguon_bind(ten_nut, truong: str, nc: _NguCanh, cho_tham_so: bool = True) ->
             mot = nc.day.get(mot.id)
         cac_dong = [mot] if isinstance(mot, (ast.Tuple, ast.List)) else None
     else:
-        return False
+        return None
     if not cac_dong:
-        return False
+        return None
     for dong_nut in cac_dong:
         bo_cot = _bo_cot_dong_hang(dong_nut, nc)
         if bo_cot is None or len(bo_cot) != len(dich.elts) or bo_cot[vi_tri] != truong:
-            return False
-    return True
+            return None
+    return ("for", dich)
 
 
-def _tham_so_chung_minh(ham, tham_so, truong: str, nc: _NguCanh) -> bool:
+def _loi_goi_ham_tro_giup(ham, nc: _NguCanh):
+    """Mọi lời gọi tới hàm trợ giúp cấp module ``ham``; ``None`` nếu tên hàm bị dùng khác lời gọi trực tiếp (truyền đi,
+    gán lại) hoặc lời gọi có ``*`` / ``**`` — khi ấy không biết ai gọi nó với gì."""
     if nc.ham.get(ham.name) is not ham or nc.rang_buoc.get(ham.name, 0) != 1:
-        return False
-    vi_tri = ham.args.posonlyargs + ham.args.args
-    if not any(a is tham_so for a in vi_tri):
-        return False
-    j = next(i for i, a in enumerate(vi_tri) if a is tham_so)
+        return None
     cac_loi_goi = []
     for n in ast.walk(nc.cay):
         if isinstance(n, ast.Name) and n.id == ham.name and isinstance(n.ctx, ast.Load):
             cha = nc.cha.get(n)
             if not (isinstance(cha, ast.Call) and cha.func is n):
-                return False  # hàm trợ giúp bị truyền đi / gán lại ⇒ không biết ai gọi nó với gì
+                return None
+            if any(isinstance(a, ast.Starred) for a in cha.args) or any(k.arg is None for k in cha.keywords):
+                return None
             cac_loi_goi.append(cha)
+    return cac_loi_goi or None
+
+
+def _doi_so_cua(goi, j: int, ten: str):
+    """Đối số của lời gọi ``goi`` cho tham số thứ ``j`` tên ``ten`` (vị trí hoặc keyword); ``None`` nếu không xác định."""
+    if j < len(goi.args):
+        return goi.args[j]
+    kw = [k for k in goi.keywords if k.arg == ten]
+    return kw[0].value if len(kw) == 1 else None
+
+
+def _tham_so_chung_minh(ham, tham_so, truong: str, nc: _NguCanh) -> bool:
+    vi_tri = ham.args.posonlyargs + ham.args.args
+    if not any(a is tham_so for a in vi_tri):
+        return False
+    j = next(i for i, a in enumerate(vi_tri) if a is tham_so)
+    cac_loi_goi = _loi_goi_ham_tro_giup(ham, nc)
     if not cac_loi_goi:
         return False
     for goi in cac_loi_goi:
-        if any(isinstance(a, ast.Starred) for a in goi.args) or any(k.arg is None for k in goi.keywords):
+        if not _nguon_bind(_doi_so_cua(goi, j, tham_so.arg), truong, nc, cho_tham_so=False):
             return False
-        if j < len(goi.args):
-            doi_so = goi.args[j]
-        else:
-            kw = [k for k in goi.keywords if k.arg == tham_so.arg]
-            if len(kw) != 1:
+    return True
+
+
+def _khoa_dich(dich) -> int:
+    """Danh tính của một đích ``for`` / unpack: chính NÚT đích (cùng câu lệnh ⇒ cùng phần tử của cùng dãy hằng)."""
+    return id(dich)
+
+
+def _cung_dich(cac_dich: list, nc: _NguCanh) -> bool:
+    """Mọi trường bind của MỘT dict / lời gọi phải về CÙNG một đích ``for`` / unpack (Codex K5 lượt 2, SỬA 1).
+
+    Chứng minh từng trường riêng lẻ chưa đủ: ``for v0, v1, v2, v3 in _A: for w0, w1, w2, w3 in _B: {"v0": w0, "v1": v1,
+    …}`` — mỗi trường đúng vị trí của một dãy hằng, nhưng dòng ghi ra là "vai của _B, đối tượng của _A", không có trong
+    dãy nào. Hàm trợ giúp: tại MỖI lời gọi, các đối số mang trường bind phải về cùng một đích.
+    """
+    if not cac_dich:
+        return True
+    loai = {d[0] for d in cac_dich}
+    if loai == {"for"}:
+        return len({_khoa_dich(d[1]) for d in cac_dich}) == 1
+    if loai != {"tham_so"} or len({id(d[1]) for d in cac_dich}) != 1:
+        return False
+    ham = cac_dich[0][1]
+    cac_loi_goi = _loi_goi_ham_tro_giup(ham, nc)
+    if not cac_loi_goi:
+        return False
+    for goi in cac_loi_goi:
+        dich_goi = set()
+        for _, _, j, ten, truong in cac_dich:
+            d = _nguon_bind(_doi_so_cua(goi, j, ten), truong, nc, cho_tham_so=False)
+            if d is None:
                 return False
-            doi_so = kw[0].value
-        if not _nguon_bind(doi_so, truong, nc, cho_tham_so=False):
+            dich_goi.add(_khoa_dich(d[1]))
+        if len(dich_goi) != 1:
             return False
     return True
 
@@ -369,6 +430,10 @@ _KHOA_DICT = (
 
 #: Khoá không phải hằng (``{KHOA: …}``) — phân biệt với ``None`` (``**``).
 _KHOA_KHONG_HANG = object()
+
+#: ``_doc_anh_xa`` nhận ra một dòng KẾ THỪA (``ptype`` = ``g`` / ``g2``) — không phải dòng quyền, nhưng là dạng đã hiểu:
+#: chuỗi vai trong đó không tính là "vai nằm ngoài mọi dòng đọc được".
+_DONG_KE_THUA = object()
 
 
 def _doc_anh_xa(cap: list, nc: _NguCanh, ly_do: list, noi: str):
@@ -395,14 +460,17 @@ def _doc_anh_xa(cap: list, nc: _NguCanh, ly_do: list, noi: str):
     if bo_khoa is None:
         bo_khoa = _KHOA_DICT[1]
     co_bind = False
+    cac_dich: list = []  # đích đã chứng minh của từng trường bind — phải là MỘT (``_cung_dich``)
     if "ptype" in gia:
         ptype = _chuoi(gia["ptype"], nc.hang)
         if ptype in ("g", "g2"):
-            return None  # dòng kế thừa
+            return _DONG_KE_THUA  # dòng kế thừa
         if ptype is None:
-            if not _nguon_bind(gia["ptype"], "ptype", nc):
+            d = _nguon_bind(gia["ptype"], "ptype", nc)
+            if not d:
                 ly_do.append(f"{noi}: ptype không phải hằng và không chứng minh được nguồn ({ast.unparse(gia['ptype'])})")
                 return None
+            cac_dich.append(d)
             co_bind = True
         elif ptype != "p":
             ly_do.append(f"{noi}: ptype lạ {ptype!r}")
@@ -414,11 +482,13 @@ def _doc_anh_xa(cap: list, nc: _NguCanh, ly_do: list, noi: str):
             gia_tri.append(None)
             continue
         s = _chuoi(gia[k], nc.hang)
+        d = None if s is not None else _nguon_bind(gia[k], _TRUONG[i], nc)
         if s is not None:
             gia_tri.append(s)
             co_hang = True
-        elif _nguon_bind(gia[k], _TRUONG[i], nc):
+        elif d:
             gia_tri.append(None)
+            cac_dich.append(d)
             co_bind = True
         else:
             ly_do.append(
@@ -428,10 +498,18 @@ def _doc_anh_xa(cap: list, nc: _NguCanh, ly_do: list, noi: str):
     if co_bind and co_hang:
         ly_do.append(f"{noi}: trộn trường hằng với trường bind trong một dòng — bộ đọc không ghép được")
         return None
+    if co_bind and not _cung_dich(cac_dich, nc):
+        ly_do.append(
+            f"{noi}: các trường bind không cùng một đích for / unpack (dòng ghép từ hai vòng lặp / hai dãy, hoặc hàm trợ "
+            "giúp được gọi với đối số từ hai đích) — dòng ghi ra có thể không nằm trong dãy hằng nào"
+        )
+        return None
     if co_bind:
-        return None  # mọi trường lấy từ các dòng hằng đã đọc ở literal nguồn
+        return None  # mọi trường lấy từ CÙNG một dòng hằng đã đọc ở literal nguồn
     if bo_khoa[0] not in gia:
-        return None  # không có khoá vai: tham số của DELETE / WHERE — đường GHI được canh ở chính câu SQL
+        # Không có khoá vai: tham số của DELETE / WHERE, hoặc ``.values(v3=…)`` của ``t.update()`` Core — đường GHI được
+        # canh ở chính câu SQL (``_kiem_sql_casbin``) / ở lời gọi Core (``_la_core_sua_xoa``), không ở đây.
+        return None
     if not _la_vai(gia_tri[0]):
         ly_do.append(f"{noi}: vai hằng không có tiền tố role: ({gia_tri[0]!r})")
         return None
@@ -499,12 +577,17 @@ def _kiem_sql_casbin(s: str, ly_do: list) -> bool:
         return False
     if _SUA_CASBIN.search(s):
         ly_do.append("UPDATE casbin_rule — giá trị các dòng sau khi sửa không đọc được")
+    cac_chen = list(_CHEN_CASBIN.finditer(s))
+    if len(_CHEN_CASBIN_MOI_DANG.findall(s)) != len(cac_chen):
+        ly_do.append("INSERT casbin_rule dạng lạ (bí danh / cú pháp bộ đọc không tách được cột và VALUES / SELECT)")
     dung_bind = False
-    for m in _CHEN_CASBIN.finditer(s):
+    for m in cac_chen:
         if m.group(1) is None:
             ly_do.append("INSERT casbin_rule không kê cột — không ánh xạ được giá trị vào v0..v3")
             continue
-        cot = [c.strip().lower() for c in m.group(1).split(",")]
+        # Tên cột có thể trong ngoặc kép (``"v0"``) — bỏ ngoặc rồi mới so, không thì cột bị coi là "không phải cột
+        # casbin" và bỏ qua im lặng (Codex K5 lượt 2).
+        cot = [c.strip().strip('"').lower() for c in m.group(1).split(",")]
         cac_bo = _tach_bo_gia_tri(s, m.end(), m.group(2).lower())
         if not cac_bo:
             ly_do.append("INSERT casbin_rule không tách được bộ giá trị")
@@ -554,6 +637,33 @@ def _co_dau_hieu_ghep(chuoi_hang: list) -> bool:
     return any(_DAU_HIEU_GHEP.search(s) for s in chuoi_hang if s)
 
 
+def _la_core_sua_xoa(goi: ast.Call) -> bool:
+    """``t.update()`` / ``t.delete()`` (phương thức KHÔNG đối số vị trí — bảng Core / query ORM), ``sa.update(t)`` /
+    ``sqlalchemy.delete(t)``, ``update(t)`` / ``delete(t)`` nhập từ sqlalchemy. ``d.update(x)`` của dict thì không."""
+    if isinstance(goi.func, ast.Name):
+        return bool(goi.args)
+    if isinstance(goi.func, ast.Attribute):
+        if isinstance(goi.func.value, ast.Name) and goi.func.value.id in ("sa", "sqlalchemy"):
+            return True
+        return not goi.args
+    return False
+
+
+def _values_vi_tri_khong_hang(goi: ast.Call, hang: dict) -> bool:
+    """``.values(<bộ>)`` / ``.values([<bộ>, …])`` theo VỊ TRÍ mà một trường không phải hằng (dict thì nhánh dict canh)."""
+    for a in goi.args:
+        if _la_dict_hang(a):
+            continue
+        if isinstance(a, (ast.Tuple, ast.List)) and a.elts and all(isinstance(e, (ast.Tuple, ast.List)) for e in a.elts):
+            cac_bo = a.elts
+        else:
+            cac_bo = [a]
+        for bo in cac_bo:
+            if not isinstance(bo, (ast.Tuple, ast.List)) or any(_chuoi(e, hang) is None for e in bo.elts):
+                return True
+    return False
+
+
 def doc_quyen_migration(nguon: str):
     """Đọc mã nguồn MỘT migration ⇒ ``(tập dòng quyền, danh sách lý do KHÔNG đọc trọn)``.
 
@@ -568,6 +678,14 @@ def doc_quyen_migration(nguon: str):
     ly_do: list = []
     sql_bind: dict = {}  # id(nút) → nút: câu INSERT casbin_rule dùng bind, cần dict tham số thấy được
     sql_bind_da_dung: set = set()
+    vai_da_doc: set = set()  # id(nút hằng ``"role:…"``) nằm trong một dòng quyền / dòng kế thừa đã đọc
+
+    def _danh_dau_vai(cac_nut):
+        for e in cac_nut:
+            if isinstance(e, ast.Constant):
+                vai_da_doc.add(id(e))
+            elif isinstance(e, ast.Name) and e.id in nc.nut_hang:
+                vai_da_doc.add(id(nc.nut_hang[e.id]))
 
     for nut in ast.walk(cay):
         if isinstance(nut, (ast.Tuple, ast.List)):
@@ -579,6 +697,8 @@ def doc_quyen_migration(nguon: str):
             kq = _dong_tu_bo(gia_tri, ly_do)
             if kq:
                 dong.add(kq)
+            if kq or (gia_tri and gia_tri[0] in ("g", "g2")):
+                _danh_dau_vai(nut.elts)
         elif isinstance(nut, ast.Dict):
             cap = []
             for k, v in zip(nut.keys, nut.values):
@@ -589,7 +709,9 @@ def doc_quyen_migration(nguon: str):
                     cap.append((kk if kk is not None else _KHOA_KHONG_HANG, v))
             kq = _doc_anh_xa(cap, nc, ly_do, "dict")
             if kq:
-                dong.add(kq)
+                _danh_dau_vai(nut.values)
+                if kq is not _DONG_KE_THUA:
+                    dong.add(kq)
         elif isinstance(nut, ast.Subscript) and isinstance(nut.ctx, ast.Store):
             if _chuoi(nut.slice, hang) in _COT_CASBIN:
                 ly_do.append(f"gán khoá {_chuoi(nut.slice, hang)!r} qua chỉ số — dòng được ghép động không đọc được")
@@ -598,7 +720,18 @@ def doc_quyen_migration(nguon: str):
             cap = [(kw.arg, kw.value) for kw in nut.keywords]
             kq = _doc_anh_xa(cap, nc, ly_do, f"keyword của {ten or 'lời gọi'}()")
             if kq:
-                dong.add(kq)
+                _danh_dau_vai([kw.value for kw in nut.keywords])
+                if kq is not _DONG_KE_THUA:
+                    dong.add(kq)
+            # Dạng Core SQLAlchemy (Codex K5 lượt 2, SỬA 2) — sửa / xoá / chép dòng mà không có câu SQL nào để canh.
+            if ten in ("update", "delete") and _la_core_sua_xoa(nut):
+                ly_do.append(f"{ten}() dạng Core SQLAlchemy — dòng sau khi sửa / xoá không đọc được")
+            if ten == "from_select":
+                ly_do.append("insert().from_select(...) dạng Core — dòng chép từ câu SELECT không đọc được")
+            if ten in ("literal", "literal_column") and any(_chuoi(a, hang) is None for a in nut.args[:1]):
+                ly_do.append(f"{ten}(<biến>) — giá trị đưa vào câu SQL không phải hằng")
+            if ten == "values" and isinstance(nut.func, ast.Attribute) and _values_vi_tri_khong_hang(nut, hang):
+                ly_do.append("values() có đối số vị trí mang trường không phải hằng — không biết dòng ghi gì")
             if any(kw.arg is None for kw in nut.keywords) and ten.lower() in ("values", "bulk_insert", "casbinrule",
                                                                                 "insert", "bindparams"):
                 ly_do.append(f"{ten}(**…) — không biết trường nào mang gì")
@@ -654,6 +787,14 @@ def doc_quyen_migration(nguon: str):
     for khoa_nut in sql_bind:
         if khoa_nut not in sql_bind_da_dung:
             ly_do.append("câu INSERT casbin_rule dùng bind mà không thấy lời gọi nào truyền nó cùng dict tham số")
+
+    # Lưới cuối (Codex K5 lượt 2): mọi chuỗi hằng ``"role:…"`` phải thuộc một dòng quyền / dòng kế thừa ĐÃ ĐỌC. Một chuỗi
+    # vai ở chỗ khác (khoá dict, phép so trong ``where``, đối số của dạng ghi lạ) là dấu hiệu một đường ghi bộ đọc không
+    # hiểu — báo, dù các dòng khác của tệp đọc được.
+    for nut in ast.walk(cay):
+        if (isinstance(nut, ast.Constant) and _la_vai(nut.value) and id(nut) not in vai_da_doc
+                and not isinstance(nc.cha.get(nut), ast.Expr)):
+            ly_do.append(f"chuỗi hằng vai {nut.value!r} nằm ngoài mọi dòng quyền đọc được — dạng ghi bộ đọc không hiểu")
 
     if not dong:
         ly_do.append("chạm Casbin mà không đọc ra dòng quyền nào")
@@ -1188,6 +1329,160 @@ _GOC = {"ptype": "p", "v1": "/api/new", "v2": "GET", "v3": "allow"}
 def upgrade():
     op.bulk_insert(casbin_table, [{**_GOC, "v0": lay_vai()}])
 ''',
+    # --- Lượt sửa Codex K5 lượt 2 (03-12): MỖI nguồn có dòng hằng đọc được (``_A`` / ``_B`` / ``_POLICIES``) + đúng MỘT
+    # dạng không đọc được. Bộ đọc ``a16faef3`` đọc TRỌN cả mười một nguồn dưới đây (đo bằng Python thuần).
+    # SỬA 1 — mỗi trường bind chứng minh được RIÊNG, nhưng dòng ghi ra ghép từ HAI đích: "vai của _B, đối tượng của _A"
+    # = ``role:manager /api/a GET`` — không có trong dãy nào (và không có trong mẫu).
+    "cung_dich_hai_vong_long": '''
+_A = (("role:officer", "/api/a", "GET", "allow"),)
+_B = (("role:manager", "/api/programs", "GET", "allow"),)
+def upgrade():
+    conn = op.get_bind()
+    for v0, v1, v2, v3 in _A:
+        for w0, w1, w2, w3 in _B:
+            conn.execute(sa.text("INSERT INTO casbin_rule (ptype, v0, v1, v2, v3) VALUES ('p', :v0, :v1, :v2, :v3)"),
+                         {"v0": w0, "v1": v1, "v2": v2, "v3": v3})
+''',
+    # Biến của vòng TRƯỚC còn sống sau vòng (Python không giới hạn phạm vi biến vòng lặp).
+    "cung_dich_hai_vong_noi_tiep": '''
+_A = (("role:officer", "/api/a", "GET", "allow"),)
+_B = (("role:manager", "/api/programs", "GET", "allow"),)
+def upgrade():
+    conn = op.get_bind()
+    for v0, v1, v2, v3 in _A:
+        conn.execute(sa.text("INSERT INTO casbin_rule (ptype, v0, v1, v2, v3) VALUES ('p', :v0, :v1, :v2, :v3)"),
+                     {"v0": v0, "v1": v1, "v2": v2, "v3": v3})
+    for w0, w1, w2, w3 in _B:
+        conn.execute(sa.text("INSERT INTO casbin_rule (ptype, v0, v1, v2, v3) VALUES ('p', :v0, :v1, :v2, :v3)"),
+                     {"v0": w0, "v1": v1, "v2": w2, "v3": w3})
+''',
+    # Hàm trợ giúp: mỗi tham số, xét riêng, mọi lời gọi đều truyền tên đúng vị trí — nhưng trong CÙNG một lời gọi, vai
+    # đến từ _B còn đối tượng từ _A.
+    "cung_dich_ham_tro_giup": '''
+_A = (("role:officer", "/api/a", "GET", "allow"),)
+_B = (("role:manager", "/api/programs", "GET", "allow"),)
+def _seed(conn, v0, v1, v2, v3):
+    conn.execute(sa.text("INSERT INTO casbin_rule (ptype, v0, v1, v2, v3) VALUES ('p', :v0, :v1, :v2, :v3)"),
+                 {"v0": v0, "v1": v1, "v2": v2, "v3": v3})
+def upgrade():
+    conn = op.get_bind()
+    for v0, v1, v2, v3 in _A:
+        for w0, w1, w2, w3 in _B:
+            _seed(conn, w0, v1, v2, v3)
+''',
+    # SỬA 2 — dạng Core SQLAlchemy: lật deny → allow mà không có câu SQL nào.
+    "core_update": '''
+_POLICIES = (("role:officer", "/api/a", "GET", "allow"),)
+def upgrade():
+    t = sa.table("casbin_rule", sa.column("v1"), sa.column("v3"))
+    op.execute(t.update().where(t.c.v1 == "/api/x").values(v3="allow"))
+''',
+    "core_delete": '''
+_POLICIES = (("role:officer", "/api/a", "GET", "allow"),)
+def upgrade():
+    t = sa.table("casbin_rule", sa.column("v1"), sa.column("v3"))
+    op.execute(t.delete().where(t.c.v3 == "deny"))
+''',
+    "core_values_vi_tri": '''
+_POLICIES = (("role:officer", "/api/a", "GET", "allow"),)
+def upgrade():
+    t = sa.table("casbin_rule", sa.column("ptype"), sa.column("v0"), sa.column("v1"), sa.column("v2"), sa.column("v3"))
+    for vai, doi_tuong in lay_cap():
+        op.execute(t.insert().values(("p", vai, doi_tuong, "GET", "allow")))
+''',
+    "core_from_select": '''
+_POLICIES = (("role:officer", "/api/a", "GET", "allow"),)
+def upgrade():
+    t = sa.table("casbin_rule", sa.column("ptype"), sa.column("v0"), sa.column("v1"), sa.column("v2"), sa.column("v3"))
+    nguon = sa.table("quyen_cu", sa.column("a"), sa.column("b"), sa.column("c"), sa.column("d"), sa.column("e"))
+    op.execute(t.insert().from_select([t.c.ptype, t.c.v0, t.c.v1, t.c.v2, t.c.v3],
+                                      sa.select(nguon.c.a, nguon.c.b, nguon.c.c, nguon.c.d, nguon.c.e)))
+''',
+    # ``sa.literal(<biến>)`` — chép cùng khuôn from_select (ca trên canh from_select; ca này canh riêng phép bắt literal).
+    "core_literal_bien": '''
+_POLICIES = (("role:officer", "/api/a", "GET", "allow"),)
+def upgrade():
+    t = sa.table("casbin_rule", sa.column("ptype"), sa.column("v0"), sa.column("v1"), sa.column("v2"), sa.column("v3"))
+    vai = lay_vai()
+    op.execute(t.insert().from_select([t.c.ptype, t.c.v0, t.c.v1, t.c.v2, t.c.v3],
+                                      sa.select(sa.literal("p"), sa.literal(vai), sa.literal("/api/new"),
+                                                sa.literal("GET"), sa.literal("allow"))))
+''',
+    # Tên bảng có schema / ngoặc kép, tên cột trong ngoặc kép — regex cũ không nhận ⇒ câu bind tên lạ lọt.
+    "bang_tien_to_schema": '''
+_POLICIES = (("role:officer", "/api/a", "GET", "allow"),)
+def upgrade():
+    conn = op.get_bind()
+    for v0, v1, v2, v3 in _POLICIES:
+        conn.execute(sa.text("INSERT INTO public.casbin_rule (ptype, v0, v1, v2, v3) VALUES ('p', :r, :o, :a, :e)"),
+                     {"r": v0, "o": v1, "a": v2, "e": v3})
+''',
+    "bang_ngoac_kep": '''
+_POLICIES = (("role:officer", "/api/a", "GET", "allow"),)
+def upgrade():
+    conn = op.get_bind()
+    for v0, v1, v2, v3 in _POLICIES:
+        conn.execute(sa.text('INSERT INTO "casbin_rule" (ptype, v0, v1, v2, v3) VALUES (\\'p\\', :r, :o, :a, :e)'),
+                     {"r": v0, "o": v1, "a": v2, "e": v3})
+''',
+    "cot_ngoac_kep": '''
+_POLICIES = (("role:officer", "/api/a", "GET", "allow"),)
+def upgrade():
+    conn = op.get_bind()
+    for v0, v1, v2, v3 in _POLICIES:
+        conn.execute(sa.text('INSERT INTO casbin_rule ("ptype", "v0", "v1", "v2", "v3") VALUES (\\'p\\', :r, :o, :a, :e)'),
+                     {"r": v0, "o": v1, "a": v2, "e": v3})
+''',
+    "update_tien_to_schema": '''
+_POLICIES = (("role:officer", "/api/a", "GET", "allow"),)
+def upgrade():
+    op.execute("UPDATE public.casbin_rule SET v3 = 'allow' WHERE v1 = '/api/x'")
+''',
+    # Lưới cuối: chuỗi vai làm KHOÁ dict, đi qua một hàm lạ — không dạng nào ở trên nhận ra.
+    "vai_hang_ngoai_dong": '''
+_POLICIES = (("role:officer", "/api/a", "GET", "allow"),)
+_QUYEN = {"role:manager": [("/api/new", "GET", "allow")]}
+def upgrade():
+    op.bulk_insert(casbin_table, dung_dong(_QUYEN))
+''',
+}
+
+#: Đoạn lý do MONG ĐỢI của từng dạng (Codex K5 lượt 2, SỬA 3). Ca khẳng định ĐÚNG lý do của dạng ấy, không chỉ "có lý
+#: do": một nguồn có thể còn bị báo vì lý do KHÁC (lưới chuỗi vai, "0 dòng", …) trong khi phép bắt riêng của dạng đã mất
+#: — khi đó ca vẫn phải ĐỎ. Dạng mới không có mục ở đây ⇒ KeyError ⇒ ĐỎ.
+_LY_DO_MONG_DOI = {
+    "f_string": "ghép bằng f-string",
+    "tich_cheo_vai": "danh sách vai trần",
+    "ham_nhan_vai": "gọi hàm với vai làm đối số",
+    "khong_dong_nao": "không đọc ra dòng quyền nào",
+    "sql_delete_vai": "không đúng khuôn một dòng 'p'",
+    "hon_hop_dict_vai_bien": "trường v0 = role không phải hằng và không chứng minh được nguồn bind",
+    "keyword_values_vai_bien": "trường v0 = role không phải hằng và không chứng minh được nguồn bind",
+    "ham_tro_giup_bien": "trường v0 = v0 không phải hằng và không chứng minh được nguồn bind",
+    "vong_lap_gan_lai": "trường v0 = v0 không phải hằng và không chứng minh được nguồn bind",
+    "hang_module_bi_che": "trường v0 = _VAI không phải hằng và không chứng minh được nguồn bind",
+    "bind_tham_so_khong_phai_dict": "dùng bind nhưng tham số không phải dict hằng thấy được",
+    "sql_bind_ten_la": "INSERT casbin_rule: cột v0 nhận ':r'",
+    "sql_tron_hang_bind": "INSERT casbin_rule trộn hằng và bind",
+    "sql_update": "UPDATE casbin_rule",
+    "sql_insert_select_sao_chep": "INSERT casbin_rule: cột v0 nhận 'v0'",
+    "api_casbin_vi_tri": "gọi API Casbin add_policy() theo vị trí",
+    "day_ten_cot_zip": "dãy tên cột casbin_rule",
+    "gan_khoa_qua_chi_so": "gán khoá 'v0' qua chỉ số",
+    "dict_trai_khoa": "``**`` / khoá không phải hằng",
+    "cung_dich_hai_vong_long": "không cùng một đích for / unpack",
+    "cung_dich_hai_vong_noi_tiep": "không cùng một đích for / unpack",
+    "cung_dich_ham_tro_giup": "không cùng một đích for / unpack",
+    "core_update": "update() dạng Core SQLAlchemy",
+    "core_delete": "delete() dạng Core SQLAlchemy",
+    "core_values_vi_tri": "values() có đối số vị trí mang trường không phải hằng",
+    "core_from_select": "from_select(...) dạng Core",
+    "core_literal_bien": "literal(<biến>)",
+    "bang_tien_to_schema": "INSERT casbin_rule: cột v0 nhận ':r'",
+    "bang_ngoac_kep": "INSERT casbin_rule: cột v0 nhận ':r'",
+    "cot_ngoac_kep": "INSERT casbin_rule: cột v0 nhận ':r'",
+    "update_tien_to_schema": "UPDATE casbin_rule",
+    "vai_hang_ngoai_dong": "chuỗi hằng vai 'role:manager' nằm ngoài mọi dòng quyền đọc được",
 }
 
 
@@ -1215,15 +1510,17 @@ def test_bo_doc_doc_literal_sql():
 @pytest.mark.parametrize("kieu", sorted(_NGUON_KHONG_DOC_DUOC))
 def test_bo_doc_bao_dang_khong_doc_duoc(kieu):
     _, ly_do = doc_quyen_migration(_NGUON_KHONG_DOC_DUOC[kieu])
-    assert ly_do, f"dạng {kieu} phải bị báo là KHÔNG đọc trọn"
+    doan = _LY_DO_MONG_DOI[kieu]
+    assert any(doan in l for l in ly_do), f"dạng {kieu} phải bị báo với lý do chứa {doan!r}; nhận: {ly_do}"
 
 
 @pytest.mark.parametrize("kieu", sorted(_NGUON_KHONG_DOC_DUOC))
 def test_tep_moi_khong_doc_duoc_va_khong_trong_so_thi_do(kieu):
-    """Biến thể "bỏ qua im lặng tệp không đọc được" phải làm ca này ĐỎ."""
+    """Biến thể "bỏ qua im lặng tệp không đọc được" phải làm ca này ĐỎ — và thông báo đỏ phải nêu ĐÚNG lý do của dạng."""
     nguon = _NGUON_KHONG_DOC_DUOC[kieu]
     loi = kiem_tep("zz_moi_khong_trong_so.py", nguon, sha_noi_dung(nguon.encode()), {})
-    assert len(loi) == 1 and "KHÔNG đọc trọn" in loi[0]
+    doan = _LY_DO_MONG_DOI[kieu]
+    assert len(loi) == 1 and "KHÔNG đọc trọn" in loi[0] and doan in loi[0], loi
 
 
 def test_tep_trong_so_ma_bi_sua_thi_do():

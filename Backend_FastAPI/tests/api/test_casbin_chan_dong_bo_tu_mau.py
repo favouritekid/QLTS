@@ -27,6 +27,8 @@ Vá luôn làm TRONG thân ca (sau khi ``client`` đã chạy lifespan), không 
   trắng bảng rồi ghi lại model) bị chặn TRƯỚC khi dựng adapter / enforcer. Adapter và enforcer của script được thay bằng
   bản ghi lời gọi — nếu hàng rào hỏng, script chạy hết trên bản giả, KHÔNG chạm ``casbin_rule`` của CSDL thử dùng chung.
   Tên CSDL vẫn hỏi THẬT trên engine của chính script.
+* C7 — (Codex K3 nợ nhẹ) như C5 cho script: ``APP_ENV`` thật, bỏ tên CSDL thật khỏi danh sách cho phép ⇒ tầng 2 một mình
+  chặn script, và tên CSDL được hỏi trên ĐÚNG engine script dựng.
 * U1 — bảng chân trị ``is_template_resync_allowed`` (bảng ĐỘC LẬP của test).
 """
 import importlib.util
@@ -186,9 +188,9 @@ def _nap_script_khoi_phuc():
     return mod
 
 
-@pytest.mark.asyncio
-async def test_c6_script_khoi_phuc_tu_mau_bi_chan_truoc_khi_dung_enforcer(monkeypatch):
-    mod = _nap_script_khoi_phuc()
+def _thay_adapter_enforcer_bang_ban_ghi(monkeypatch, mod) -> list:
+    """Adapter / enforcer của script ⇒ bản ghi lời gọi. Hàng rào hỏng thì script chạy hết trên bản giả, KHÔNG chạm
+    ``casbin_rule`` của CSDL thử dùng chung. Trả danh sách lời gọi (rỗng = chưa dựng gì)."""
     da_dung = []
 
     class _EnforcerGhiLai:
@@ -213,12 +215,61 @@ async def test_c6_script_khoi_phuc_tu_mau_bi_chan_truoc_khi_dung_enforcer(monkey
 
     monkeypatch.setattr(mod, "casbin", SimpleNamespace(AsyncEnforcer=_EnforcerGhiLai))
     monkeypatch.setattr(mod, "AsyncCasbinAdapter", lambda *a, **k: da_dung.append("adapter"))
+    return da_dung
+
+
+@pytest.mark.asyncio
+async def test_c6_script_khoi_phuc_tu_mau_bi_chan_truoc_khi_dung_enforcer(monkeypatch):
+    mod = _nap_script_khoi_phuc()
+    da_dung = _thay_adapter_enforcer_bang_ban_ghi(monkeypatch, mod)
     _gia_lap_app_env_production(monkeypatch)
 
     with pytest.raises(ConflictError) as loi:
         await mod.restore_casbin_rules()
     assert loi.value.public_payload == {"operation": OPERATION}, loi.value.public_payload
     assert da_dung == [], f"script đã dựng adapter / enforcer trước khi bị chặn: {da_dung}"
+
+
+@pytest.mark.asyncio
+async def test_c7_script_khoi_phuc_tang_ten_csdl_mot_minh_chan_duoc(monkeypatch):
+    """Codex K3 (nợ nhẹ, 03-12): C6 chỉ giả lập tầng 1. Ca này như C5 cho script — ``APP_ENV`` giữ giá trị THẬT (tầng 1
+    cho phép), tên CSDL hỏi THẬT trên engine của CHÍNH script, danh sách CSDL cho phép bỏ đúng tên ấy (``qlts_test``) ⇒
+    tầng 2 một mình phải chặn, trước khi dựng adapter / enforcer."""
+    async with AsyncSessionLocal() as db:
+        ten_csdl = (await db.execute(text("SELECT current_database()"))).scalar_one()
+    assert guard.is_template_resync_allowed(guard._current_app_env(), ten_csdl), (
+        "tiền đề: môi trường thử phải được cả hai tầng cho phép — không thì ca này không cô lập được tầng 2"
+    )
+    mod = _nap_script_khoi_phuc()
+    da_dung = _thay_adapter_enforcer_bang_ban_ghi(monkeypatch, mod)
+
+    # Ghi lại engine script dựng và phiên mà hàng rào hỏi tên CSDL (vẫn hỏi THẬT — chỉ bọc để biết hỏi trên engine nào).
+    engine_script = []
+    tao_engine_that = mod.create_async_engine
+
+    def _tao_engine_ghi_lai(*a, **k):
+        engine_script.append(tao_engine_that(*a, **k))
+        return engine_script[-1]
+
+    da_hoi = []
+    hoi_ten_that = guard._current_database_name
+
+    async def _hoi_ten_ghi_lai(db):
+        ten = await hoi_ten_that(db)
+        da_hoi.append((db.bind, ten))
+        return ten
+
+    monkeypatch.setattr(mod, "create_async_engine", _tao_engine_ghi_lai)
+    monkeypatch.setattr(guard, "_current_database_name", _hoi_ten_ghi_lai)
+    monkeypatch.setattr(guard, "RESYNC_ALLOWED_DATABASES", guard.RESYNC_ALLOWED_DATABASES - {ten_csdl})
+
+    with pytest.raises(ConflictError) as loi:
+        await mod.restore_casbin_rules()
+    assert loi.value.public_payload == {"operation": OPERATION}, loi.value.public_payload
+    assert da_dung == [], f"script đã dựng adapter / enforcer trước khi bị chặn: {da_dung}"
+    assert len(engine_script) == 1 and da_hoi == [(engine_script[0], ten_csdl)], (
+        f"tầng 2 phải hỏi tên CSDL trên ĐÚNG engine của script: engine {engine_script}, đã hỏi {da_hoi}"
+    )
 
 
 #: Bảng chân trị ĐỘC LẬP (không đọc hằng của hàng rào). ``development`` + ``qlts_production`` = container production
