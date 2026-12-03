@@ -614,6 +614,192 @@ async def redis_swap_link_code_or_raise(
     return raw
 
 
+# =============================================================================
+# BỘ ĐẾM NGUYÊN TỬ (gói D lượt D2 — R2, R5; R106–R109)
+# =============================================================================
+# Hai script, MỘT khuôn với các helper nghiêm ở trên: đi qua ``_call_or_raise_unavailable`` (mất Redis / breaker MỞ /
+# từ chối vận hành ⇒ ``RedisUnavailableError``), kiểm KIỂU + MIỀN kết quả chặt — mọi kết quả không diễn giải được ⇒
+# ``RedisUnavailableError`` (nơi gọi từ chối hoặc lùi theo hợp đồng của nó), không bao giờ "coi như đã đếm". Log chỉ
+# ``key_label`` + tên kiểu / mã — không khoá (``login_attempts:{tên đăng nhập}``…), không giá trị.
+#
+# Vì sao script chứ không GET → +1 → SET (cách cũ của ``login_attempts`` / ``refresh_fail``): N lần sai đồng thời cùng
+# đọc n, cùng ghi n+1 ⇒ đếm hụt N-1 lần (B-D2a). Vì sao không "INCR rồi EXPIRE khi n == 1" (cách cũ của ba bộ đếm hạn
+# mức): EXPIRE hỏng ở lần đầu ⇒ bộ đếm KHÔNG HẠN ⇒ chặn / tắt tiếng vĩnh viễn (B-D2b). Trong script, INCR và EXPIRE
+# không tách được, và khoá không hạn có từ trước (mã cũ, ghi tay) được chữa ngay lần đếm kế tiếp.
+#
+# Giá trị đang lưu không phải số nguyên thập phân ≥ 0 đúng dạng ``INCR`` chấp nhận (``0`` hoặc ``[1-9][0-9]*`` — so CHUỖI,
+# không ``tonumber``: ``tonumber`` nhận cả ``" 3"``, ``"3.0"``, ``"1e3"``, ``"0x10"`` mà ``INCR`` từ chối) ⇒ script KHÔNG ghi
+# gì, trả mã lỗi ⇒ ``RedisUnavailableError`` (cùng khuôn ``_LUA_DAT_CHO_MFA``: trạng thái hỏng không được tự chuyển thành
+# "đếm lại từ 0").
+
+
+class DemLanSai(NamedTuple):
+    """Kết quả MỘT lần đếm lần sai (``redis_count_failure_or_raise``).
+
+    ``count`` — số đếm SAU lần này (lượt chạm ngưỡng trả đúng số đã chạm, dù bộ đếm vừa bị xoá trong script).
+    ``locked`` — ``True`` ⇔ CHÍNH lượt này đặt khoá VÀ xoá bộ đếm (cùng script). Quyết định nằm trong script; nơi gọi
+    không so ``count`` với ngưỡng lần nữa.
+    ``ttl`` — hạn (giây, > 0) của bộ đếm, hoặc của khoá khi ``locked``.
+    """
+
+    count: int
+    locked: bool
+    ttl: int
+
+
+# Cửa sổ TRƯỢT (giữ đúng ngữ nghĩa cũ của ``login_attempts`` / ``refresh_fail``: mỗi lần sai đặt lại hạn = cửa sổ).
+#   ARGV[1] cửa sổ (giây, ≥ 1) · ARGV[2] ngưỡng khoá (0 = không khoá) · ARGV[3] hạn khoá (giây; ≥ 1 khi có ngưỡng)
+#   KEYS[1] bộ đếm · KEYS[2] khoá (chỉ khi có ngưỡng)
+# Trả {mã, n, ttl}: 1 đã đếm (ttl của bộ đếm) · 2 đã đếm VÀ chạm ngưỡng: đặt khoá + XOÁ bộ đếm trong CÙNG script (ttl
+# của khoá; B-D2c) · -1 giá trị đang lưu hỏng (không ghi gì) · -2 tham số sai.
+_LUA_DEM_LAN_SAI = """
+local window = tonumber(ARGV[1])
+local max_attempts = tonumber(ARGV[2])
+local lock_ttl = tonumber(ARGV[3])
+if window == nil or window < 1 or window ~= math.floor(window)
+   or max_attempts == nil or max_attempts < 0 or max_attempts ~= math.floor(max_attempts)
+   or lock_ttl == nil or lock_ttl < 0 or lock_ttl ~= math.floor(lock_ttl) then
+  return {-2, 0, 0}
+end
+if max_attempts > 0 and (KEYS[2] == nil or lock_ttl < 1) then
+  return {-2, 0, 0}
+end
+local cur = redis.call('GET', KEYS[1])
+if cur and cur ~= '0' and not string.match(cur, '^[1-9][0-9]*$') then
+  return {-1, 0, 0}
+end
+local n = redis.call('INCR', KEYS[1])
+redis.call('EXPIRE', KEYS[1], window)
+if max_attempts > 0 and n >= max_attempts then
+  redis.call('SET', KEYS[2], '1', 'EX', lock_ttl)
+  redis.call('DEL', KEYS[1])
+  return {2, n, redis.call('TTL', KEYS[2])}
+end
+return {1, n, redis.call('TTL', KEYS[1])}
+"""
+
+
+async def redis_count_failure_or_raise(
+    counter_key: str,
+    window_seconds: int,
+    key_label: str,
+    *,
+    lock_key: str = None,
+    max_attempts: int = 0,
+    lock_seconds: int = 0,
+) -> DemLanSai:
+    """Đếm MỘT lần sai — nguyên tử, cửa sổ TRƯỢT; có ``lock_key`` thì chạm ``max_attempts`` ⇒ khoá ``lock_seconds`` và
+    xoá bộ đếm trong cùng script.
+
+    Chỉ trở về khi Redis ĐÃ đếm và kết quả tự nhất quán. Raises ``RedisUnavailableError`` khi Redis không trả lời / từ
+    chối vì lý do vận hành / trả kết quả không diễn giải được (kể cả giá trị đang lưu hỏng). Tham số sai ⇒
+    ``ValueError`` (lỗi lập trình, không phải "Redis không trả lời").
+    """
+    if not _la_so_nguyen(window_seconds) or window_seconds < 1:
+        raise ValueError(f"{key_label}: window_seconds phải là số nguyên dương")
+    if lock_key is None:
+        if max_attempts != 0 or lock_seconds != 0:
+            raise ValueError(f"{key_label}: không có lock_key thì không khai ngưỡng / hạn khoá")
+        keys = (counter_key,)
+    else:
+        if not _la_so_nguyen(max_attempts) or max_attempts < 1:
+            raise ValueError(f"{key_label}: max_attempts phải là số nguyên dương")
+        if not _la_so_nguyen(lock_seconds) or lock_seconds < 1:
+            raise ValueError(f"{key_label}: lock_seconds phải là số nguyên dương")
+        keys = (counter_key, lock_key)
+    raw = await _call_or_raise_unavailable(
+        key_label,
+        redis_client.eval,
+        _LUA_DEM_LAN_SAI,
+        len(keys),
+        *keys,
+        str(window_seconds),
+        str(max_attempts),
+        str(lock_seconds),
+    )
+    hop_le = (
+        isinstance(raw, (list, tuple))
+        and len(raw) == 3
+        and all(_la_so_nguyen(x) for x in raw)
+    )
+    if hop_le:
+        ma, dem, ttl = raw
+        if ma == 1:
+            hop_le = dem >= 1 and ttl > 0 and (lock_key is None or dem < max_attempts)
+        elif ma == 2:
+            hop_le = lock_key is not None and dem >= max_attempts and ttl > 0
+        else:
+            hop_le = False
+    if not hop_le:
+        log.error(
+            "Redis đếm lần sai trả kết quả không diễn giải được",
+            key_label=key_label,
+            ket_qua_kieu=type(raw).__name__,
+            ma=raw[0] if isinstance(raw, (list, tuple)) and raw and _la_so_nguyen(raw[0]) else None,
+        )
+        raise RedisUnavailableError(f"{key_label}: unexpected result")
+    return DemLanSai(count=dem, locked=(ma == 2), ttl=ttl)
+
+
+class DemCuaSo(NamedTuple):
+    """Kết quả MỘT lần đếm hạn mức cửa sổ CỐ ĐỊNH (``redis_fixed_window_incr_or_raise``): số đếm sau lần này và hạn
+    (giây, > 0) của bộ đếm."""
+
+    count: int
+    ttl: int
+
+
+# Cửa sổ CỐ ĐỊNH (giữ đúng ngữ nghĩa cũ của ba bộ đếm hạn mức — R109: tính từ lần đầu, KHÔNG gia hạn mỗi lần), nhưng
+# hạn được đặt TRONG cùng script với INCR, và khoá không hạn (TTL < 0) được chữa ngay (B-D2b).
+#   ARGV[1] cửa sổ (giây, ≥ 1) · KEYS[1] bộ đếm
+# Trả {n, ttl} (n ≥ 1, ttl > 0); ô đầu -1 = giá trị đang lưu hỏng (không ghi gì), -2 = tham số sai.
+_LUA_DEM_CUA_SO_CO_DINH = """
+local window = tonumber(ARGV[1])
+if window == nil or window < 1 or window ~= math.floor(window) then
+  return {-2, 0}
+end
+local cur = redis.call('GET', KEYS[1])
+if cur and cur ~= '0' and not string.match(cur, '^[1-9][0-9]*$') then
+  return {-1, 0}
+end
+local n = redis.call('INCR', KEYS[1])
+local t = redis.call('TTL', KEYS[1])
+if n == 1 or t < 0 then
+  redis.call('EXPIRE', KEYS[1], window)
+  t = redis.call('TTL', KEYS[1])
+end
+return {n, t}
+"""
+
+
+async def redis_fixed_window_incr_or_raise(counter_key: str, window_seconds: int, key_label: str) -> DemCuaSo:
+    """``INCR`` hạn mức cửa sổ CỐ ĐỊNH — nguyên tử; khoá mới hoặc khoá không hạn ⇒ đặt hạn ``window_seconds`` trong
+    cùng script.
+
+    Raises ``RedisUnavailableError`` khi Redis không trả lời / từ chối vì lý do vận hành / trả kết quả không diễn giải
+    được. Nơi gọi quyết lùi về đâu (Zalo: bộ đếm trong tiến trình; thông báo: vẫn gửi — R109).
+    """
+    if not _la_so_nguyen(window_seconds) or window_seconds < 1:
+        raise ValueError(f"{key_label}: window_seconds phải là số nguyên dương")
+    raw = await _call_or_raise_unavailable(
+        key_label, redis_client.eval, _LUA_DEM_CUA_SO_CO_DINH, 1, counter_key, str(window_seconds)
+    )
+    if not (
+        isinstance(raw, (list, tuple))
+        and len(raw) == 2
+        and all(_la_so_nguyen(x) for x in raw)
+        and raw[0] >= 1
+        and raw[1] > 0
+    ):
+        log.error(
+            "Redis đếm hạn mức trả kết quả không diễn giải được",
+            key_label=key_label,
+            ket_qua_kieu=type(raw).__name__,
+        )
+        raise RedisUnavailableError(f"{key_label}: unexpected result")
+    return DemCuaSo(count=raw[0], ttl=raw[1])
+
+
 class DatChoMFA(NamedTuple):
     """Kết quả đặt chỗ một lần thử MFA.
 

@@ -22,9 +22,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import models
 from app.core.deps import get_current_active_user
 from app.database import (
+    RedisUnavailableError,
     get_db,
-    safe_redis_expire,
-    safe_redis_incr,
+    redis_fixed_window_incr_or_raise,
 )
 from app.utils.exceptions import BusinessRuleViolation
 from app.utils.inmemory_rate_limit import fallback_incr
@@ -37,23 +37,35 @@ router = APIRouter(prefix="/api/zalo-bot", tags=["Zalo Bot Link"])
 _LINK_CODE_RL_PREFIX = "zalo_bot:ratelimit:link_code:"
 _LINK_CODE_RL_LIMIT = 5  # requests
 _LINK_CODE_RL_WINDOW = 600  # seconds (10 min)
+_LINK_CODE_RL_KEY_LABEL = "zalo_bot.link_code_rate_limit"
 
 
 async def _check_link_code_rate_limit(user_id: int) -> None:
-    """Atomic INCR + EXPIRE — never use GET-then-SET (race window).
+    """Atomic fixed-window counter — never use GET-then-SET (race window).
 
     Raises ``BusinessRuleViolation`` (400) on overflow.
+
+    Gói D D2 (R109): INCR and the window's expiry run in ONE Redis script
+    (``redis_fixed_window_incr_or_raise``). Before, ``EXPIRE`` ran only when
+    ``INCR`` returned 1, as a separate command: one failed ``EXPIRE`` left a
+    counter with NO expiry, and that user could never generate a link code
+    again. A counter left without expiry is now healed on the next request.
 
     F-2: when Redis is unavailable, fall back to a per-process
     in-memory counter rather than failing OPEN. Without the fallback,
     an authenticated attacker could spam ``/link-code`` during a Redis
-    outage and exhaust the link-code keyspace lookup work.
+    outage and exhaust the link-code keyspace lookup work. "Unavailable"
+    is every ``RedisUnavailableError`` of the helper: connection / timeout
+    error, breaker OPEN, an operational refusal (OOM / READONLY / MISCONF /
+    BUSY) or a reply it cannot interpret. A wrong command (e.g. WRONGTYPE)
+    still surfaces.
     """
     key = f"{_LINK_CODE_RL_PREFIX}{user_id}"
-    new_val = await safe_redis_incr(key)
-    if new_val == 1:
-        await safe_redis_expire(key, _LINK_CODE_RL_WINDOW)
-    if new_val is None:
+    try:
+        new_val = (
+            await redis_fixed_window_incr_or_raise(key, _LINK_CODE_RL_WINDOW, _LINK_CODE_RL_KEY_LABEL)
+        ).count
+    except RedisUnavailableError:
         new_val = fallback_incr(key, _LINK_CODE_RL_WINDOW)
     if new_val > _LINK_CODE_RL_LIMIT:
         raise BusinessRuleViolation(

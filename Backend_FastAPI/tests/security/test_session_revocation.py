@@ -1590,9 +1590,14 @@ async def test_concurrent_threshold_crossings_commit_one_consistent_revocation(
 
     Hai rào ép đúng kịch bản thay vì trông vào lập lịch: cả hai request đọc bộ
     đếm ở cổng M4 TRƯỚC khi request nào ghi nó (nên cả hai qua cổng và cùng chạm
-    ngưỡng — đúng chỗ đếm GET→SET không nguyên tử), rồi cả hai vào
+    ngưỡng: cổng đọc rồi mới đếm — gói D D2 đếm NGUYÊN TỬ nên hai lượt ra ngưỡng và
+    ngưỡng + 1, cả hai `>=` ngưỡng), rồi cả hai vào
     `invalidate_all_sessions` cùng lúc (nên hai `SELECT … FOR UPDATE` tranh nhau
     thật). Rào hết giờ ⇒ đỏ ở tiền đề, không treo.
+
+    Gói D D2 (sửa có chủ đích): cổng đọc `refresh_fail` NGHIÊM bằng
+    `redis_get_or_raise(khoá, nhãn)` (B-D2e) — rào đặt trên tên ấy của router;
+    `safe_redis_get` không còn trong `routers.auth`.
     """
     from app.routers import auth as auth_router
     from app.services import user_service
@@ -1609,7 +1614,7 @@ async def test_concurrent_threshold_crossings_commit_one_consistent_revocation(
     gate_reads: list = []
     passed_gate: list = []
     entered_revoke: list = []
-    real_get = auth_router.safe_redis_get
+    real_get = auth_router.redis_get_or_raise
     real_invalidate = user_service.invalidate_all_sessions
 
     async def _get(key, *args, **kwargs):
@@ -1625,7 +1630,7 @@ async def test_concurrent_threshold_crossings_commit_one_consistent_revocation(
         entered_revoke.append(target.id)
         return await real_invalidate(db, target, **kwargs)
 
-    monkeypatch.setattr(auth_router, "safe_redis_get", _get)
+    monkeypatch.setattr(auth_router, "redis_get_or_raise", _get)
     monkeypatch.setattr(user_service, "invalidate_all_sessions", _invalidate)
 
     async def _refresh():
