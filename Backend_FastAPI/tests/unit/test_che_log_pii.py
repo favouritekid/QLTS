@@ -1327,9 +1327,12 @@ _S6_MIEN = {
     ("app/socket_manager.py", "_handshake", "goi:_is_redis_loss"): (1, "R51: vị từ bool phân loại lỗi Redis, không lối ra chữ"),
     # Menu đồng bộ quyền L1 (R128 / R131, 03-12): hai vị từ phân loại lỗi CỔNG — chỉ ``isinstance`` + ``status_code``, trả
     # bool, không đọc ``str(exc)`` / ``args``, không đưa chữ ra log / phản hồi (lỗi lạ được ``raise`` lại nguyên vẹn).
+    # Lượt sửa Codex 04-12 (K2): ``_navigation_other_domain_error`` (mọi lỗi miền ngoài từ chối = qua) đổi thành
+    # ``_navigation_data_error`` — CHỈ lỗi dữ liệu trong danh sách tường minh ``NAVIGATION_DATA_ERROR_STATUS``; cùng
+    # khuôn (isinstance + status_code, trả bool, không lối ra chữ).
     ("app/core/deps.py", "navigation_permissions", "goi:_navigation_denial"): (1, "L1: vị từ bool phân loại lỗi cổng, không lối ra chữ"),
-    ("app/core/deps.py", "navigation_permissions", "goi:_navigation_other_domain_error"): (
-        1, "L1: vị từ bool phân loại lỗi cổng, không lối ra chữ"),
+    ("app/core/deps.py", "navigation_permissions", "goi:_navigation_data_error"): (
+        1, "L1: vị từ bool phân loại lỗi dữ liệu được liệt kê, không lối ra chữ"),
 }
 
 

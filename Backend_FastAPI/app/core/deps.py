@@ -5087,16 +5087,18 @@ async def require_review_secretary(
 # Phân loại MỌI hàm có thể nằm trên cây dependency của route trong bản kê (LV7 — mỗi dòng một lý do; ca K2 buộc):
 #   * cổng Casbin: ``check_permission`` — bộ đánh giá chung hỏi ``casbin_allows`` (enforcer THẬT, đường THẬT của route);
 #   * ``NAV_GATE_EVALUATORS``: cổng KHÁC — gọi CHÍNH hàm cổng với người gọi (và phiên CSDL của request khi cổng cần);
-#     ném ``PermissionDeniedError`` / ``ResourceNotFoundError`` / ``HTTPException`` 401·403·404 ⇒ KHÔNG qua; trả về hoặc ném
-#     lỗi miền khác (400 / 409 / 422 — vd Quản lý chưa gán đơn vị ở cổng phạm vi bảng điều khiển) ⇒ QUA (cùng luật với ca
-#     K3: 401 / 403 / 404 = từ chối, mã khác = đã qua cổng);
+#     ném ``PermissionDeniedError`` / ``ResourceNotFoundError`` / ``AuthenticationError`` / ``HTTPException`` 401·403·404 ⇒
+#     KHÔNG qua; trả về, hoặc ném lỗi DỮ LIỆU trong DANH SÁCH TƯỜNG MINH ``NAVIGATION_DATA_ERROR_STATUS`` (400 / 409 / 422 —
+#     vd Quản lý chưa gán đơn vị ở cổng phạm vi bảng điều khiển) ⇒ QUA; MỌI lỗi khác (họ ``ServiceUnavailableError``, 5xx,
+#     ``HTTPException`` mã lạ, ngoại lệ không phải miền) ⇒ 503 cả phản hồi (Codex L1 K2, 04-12). Ca K3 dùng CÙNG luật: 2xx
+#     hoặc mã trong danh sách = qua, 401 / 403 / 404 = từ chối, mã khác = ca ĐỎ;
 #   * ``NAV_NON_GATES``: không phải cổng — xác thực (route menu đã qua cùng hàm cho cùng người), phiên CSDL, bộ lọc / bộ
 #     giải phạm vi dữ liệu không từ chối ai (hoặc chỉ từ chối ca R128 Q9 đã chấp nhận: Quản lý chưa gán đơn vị);
 #   * hàm KHÔNG thuộc tập nào ⇒ mục ấy KHÔNG được vào (fail-closed) + log ``navigation_unknown_dependency``.
 # Giới hạn (kế hoạch §2): chặn nằm TRONG THÂN handler / service không thấy được từ cây dependency — chỉ ca K3 (request thật)
 # thấy; bản kê khai SAI API chính mà API ấy có thật (V2) không guard máy chủ nào bắt — luật LV2 + người rà.
-# Hợp đồng lỗi (K5): không có enforcer, hoặc enforcer / một cổng ném lỗi ngoài "từ chối" ⇒ ``ServiceUnavailableError`` (503)
-# cho CẢ phản hồi — không trả danh sách một phần, không bao giờ "mọi mục".
+# Hợp đồng lỗi (K5): không có enforcer, hoặc enforcer ném lỗi, hoặc một cổng ném lỗi ngoài "từ chối" VÀ ngoài danh sách lỗi
+# dữ liệu ⇒ ``ServiceUnavailableError`` (503) cho CẢ phản hồi — không trả danh sách một phần, không bao giờ "mọi mục".
 # Đệm: KHÔNG ở L1 (lý do + số đo: bàn giao L1). Mỗi lần gọi hỏi lại enforcer ⇒ đổi quyền lúc chạy (``load_policy``) thấy ngay
 # ở lần gọi kế (K4 canh, kể cả khi sau này thêm đệm).
 # =====================================================================================================================
@@ -5104,18 +5106,49 @@ async def require_review_secretary(
 NAVIGATION_UNAVAILABLE_DETAIL = "Không tải được quyền menu. Vui lòng thử lại."
 
 
+#: Mã HTTP của lỗi DỮ LIỆU / NGHIỆP VỤ — DANH SÁCH TƯỜNG MINH (Codex L1 K2, 04-12). Cổng ném lỗi mang một mã ở đây (và
+#: thuộc lớp được liệt kê ở ``_navigation_data_error``) ⇒ người gọi ĐÃ qua phần vai, dừng vì dữ liệu ⇒ mục tính "qua".
+#: Ca K3 (request thật) dùng CHÍNH hằng này cho vế "qua" (một nguồn — CLAUDE.md §7):
+#:   * 400 — ``ValidationError`` và lớp con (``BusinessRuleViolation``…): Quản lý chưa gán đơn vị ở cổng phạm vi bảng điều
+#:     khiển (R128 Q9), hồ sơ CTV không hoạt động ở ``get_own_collaborator`` — dữ liệu của người gọi, không phải quyền;
+#:     ``HTTPException(400)``: tham số phạm vi sai của ``get_officer_dashboard_scope``;
+#:   * 409 — ``ConflictError`` / ``DuplicateResourceError``: xung đột TRẠNG THÁI dữ liệu, không phải hạ tầng;
+#:   * 422 — ``HTTPException(422)``: đầu vào không hợp lệ (không có lớp miền 422 — ``app/utils/exceptions.py``).
+#: KHÔNG ở đây (⇒ 503 cả phản hồi): ``ServiceUnavailableError`` + MỌI lớp con (họ 503 fail-closed), ``ServiceError`` (500),
+#: ``GoneError`` (410), ``HTTPException`` mã khác (5xx, 410, 429, mã lạ), ngoại lệ KHÔNG phải miền.
+NAVIGATION_DATA_ERROR_STATUS = frozenset({400, 409, 422})
+
+
 def _navigation_denial(exc: BaseException) -> bool:
     """Lỗi cổng nghĩa là "người gọi KHÔNG được vào" (cùng luật với ca K3: 401 / 403 / 404)."""
+    from starlette.exceptions import HTTPException as StarletteHTTPException
+
     if isinstance(exc, (PermissionDeniedError, ResourceNotFoundError, AuthenticationError)):
         return True
-    return isinstance(exc, HTTPException) and exc.status_code in (401, 403, 404)
+    return isinstance(exc, StarletteHTTPException) and exc.status_code in (401, 403, 404)
 
 
-def _navigation_other_domain_error(exc: BaseException) -> bool:
-    """Lỗi miền / HTTP KHÁC từ chối (400 / 409 / 422…): request thật đã qua cổng vai, dừng vì dữ liệu ⇒ coi là QUA."""
-    from ..utils.exceptions import BaseAppException
+def _navigation_data_error(exc: BaseException) -> bool:
+    """Lỗi DỮ LIỆU / NGHIỆP VỤ được LIỆT KÊ (``NAVIGATION_DATA_ERROR_STATUS``): request thật đã qua cổng vai, dừng vì dữ
+    liệu ⇒ coi là QUA. Mọi thứ khác — kể cả lỗi miền ngoài danh sách (họ ``ServiceUnavailableError``, ``ServiceError``…) —
+    KHÔNG phải dữ liệu ⇒ người gọi để lỗi đi lên nhánh 503."""
+    from starlette.exceptions import HTTPException as StarletteHTTPException
 
-    return isinstance(exc, (BaseAppException, HTTPException)) and not _navigation_denial(exc)
+    from ..utils.exceptions import (
+        BaseAppException,
+        ConflictError,
+        DuplicateResourceError,
+        ValidationError as DomainValidationError,
+    )
+
+    if isinstance(exc, ServiceUnavailableError):
+        return False
+    if isinstance(exc, BaseAppException):
+        return (
+            isinstance(exc, (DomainValidationError, ConflictError, DuplicateResourceError))
+            and exc.status_code in NAVIGATION_DATA_ERROR_STATUS
+        )
+    return isinstance(exc, StarletteHTTPException) and exc.status_code in NAVIGATION_DATA_ERROR_STATUS
 
 
 async def _nav_gate_user(gate: Callable[..., Any], user: models.User, db: AsyncSession) -> None:
@@ -5223,9 +5256,9 @@ async def navigation_permissions(
             except Exception as exc:  # noqa: BLE001 — phân loại ngay dưới; lỗi lạ đi lên ⇒ 503
                 if _navigation_denial(exc):
                     gate_outcomes[gate] = False
-                elif _navigation_other_domain_error(exc):
+                elif _navigation_data_error(exc):
                     gate_outcomes[gate] = True
-                else:
+                else:  # hạ tầng (503 / 5xx), HTTPException mã lạ, ngoại lệ không phải miền ⇒ 503 cả phản hồi
                     raise
         allowed: List[str] = []
         for href, r in routes.items():
@@ -5242,7 +5275,7 @@ async def navigation_permissions(
                 href=href,
             ):
                 allowed.append(href)
-    # Fail-closed (K5): enforcer / cổng ném lỗi ngoài "từ chối" ⇒ 503 cho CẢ phản hồi, không danh sách một phần.
+    # Fail-closed (K5): enforcer ném lỗi / cổng ném lỗi ngoài "từ chối" + danh sách dữ liệu ⇒ 503 cho CẢ phản hồi.
     except Exception as exc:  # noqa: BLE001
         log.error("navigation_permissions_unavailable", reason="evaluation_error", error_type=type(exc).__name__)
         raise ServiceUnavailableError(detail=NAVIGATION_UNAVAILABLE_DETAIL) from exc
