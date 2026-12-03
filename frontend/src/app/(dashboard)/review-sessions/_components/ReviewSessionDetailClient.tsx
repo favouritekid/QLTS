@@ -16,10 +16,12 @@ import { RUN_RULE_OUTDATED_MESSAGE } from "@/lib/review-selections/messages"
 import {
   CANCELLED_FLOORS_NOTE,
   CONFIG_CHANGED_BANNER,
+  CONFIG_CHANGED_FACT,
   NO_DONE_RUN,
   RELOADING,
   REVIEW_DRAFT_NOTE,
   SESSION_ACTION_LABEL,
+  configChangedNotice,
   describeReviewSessionError,
   knownSessionActions,
   latestDoneRunLink,
@@ -109,6 +111,8 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
   const actions = knownSessionActions(s.available_actions)
   const busy = q.isFetching
   const runBusy = isBusyPhase(tracker.phase)
+  // Mục 43 — một chỗ quyết (huỷ ⇒ không băng; không có nút "Kiểm hồ sơ" ⇒ câu chỉ nêu sự thật).
+  const configNotice = configChangedNotice(s, s.latest_run?.config_changed_since_run)
 
   return (
     <div className="space-y-4">
@@ -187,7 +191,9 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
       </div>
       {trackerBand}
 
-      {s.latest_run?.config_changed_since_run ? <Banner testId="bang-cau-hinh-doi">{CONFIG_CHANGED_BANNER}</Banner> : null}
+      {configNotice ? (
+        <Banner testId="bang-cau-hinh-doi">{configNotice === "act" ? CONFIG_CHANGED_BANNER : CONFIG_CHANGED_FACT}</Banner>
+      ) : null}
       {/* R20 / R24: lượt mới nhất theo bộ luật cũ (cờ máy chủ `rule_outdated`) — máy chủ từ chối ghi lựa chọn, màn chỉ báo. */}
       {s.latest_run?.rule_outdated ? <Banner testId="bang-luat-cu">{RUN_RULE_OUTDATED_MESSAGE}</Banner> : null}
       {s.quota_table.status === "draft" ? (
@@ -201,7 +207,7 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
         </div>
         <div className="space-y-1">
           <div className="font-medium">Lượt kiểm gần nhất</div>
-          <LatestRunSummary run={s.latest_run} testId="lan-xet-luot" />
+          <LatestRunSummary run={s.latest_run} session={s} testId="lan-xet-luot" />
         </div>
         {s.latest_done_run_id === null ? (
           <p className="text-muted-foreground" data-testid="lan-xet-chua-luot-xong">
@@ -224,7 +230,7 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
         onCloseEditor={() => setFloorEditing(false)}
       />
 
-      <ReviewRunsSection sessionId={s.id} />
+      <ReviewRunsSection sessionId={s.id} session={s} />
 
       <CancelReviewSessionDialog
         open={cancelOpen && actions.includes("cancel")}

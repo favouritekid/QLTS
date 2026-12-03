@@ -127,9 +127,33 @@ export const NO_DONE_RUN = "Chưa có lượt kiểm nào xong."
 export const LIST_EMPTY = "Chưa có lần xét nào cho bộ lọc này."
 /** Thiết kế §3.2 — nhãn khi `config_changed_since_run`. [ĐX] */
 export const CONFIG_CHANGED_BADGE = "Cấu hình đã đổi"
-/** Thiết kế §3.3 — băng khi `latest_run.config_changed_since_run`. [ĐX] */
-export const CONFIG_CHANGED_BANNER =
-  "Điểm sàn hoặc bảng chỉ tiêu đã đổi sau lượt kiểm gần nhất — kết quả đang xem có thể không còn đúng. Bấm \"Kiểm hồ sơ\" để có kết quả mới."
+/**
+ * Mục 43 (R120: câu chữ theo kế hoạch menu + P2 §4.1) — phần "chỉ nêu sự thật" của băng `config_changed_since_run`, KHÔNG bảo
+ * bấm nút: dùng khi người xem không có nút "Kiểm hồ sơ" (máy chủ không trả `run_evaluate`).
+ */
+export const CONFIG_CHANGED_FACT =
+  "Điểm sàn hoặc bảng chỉ tiêu đã đổi sau lượt kiểm gần nhất — kết quả đang xem có thể không còn đúng."
+/** Thiết kế §3.3 — băng khi `latest_run.config_changed_since_run` VÀ máy chủ cho chạy kiểm (`run_evaluate`). [ĐX] */
+export const CONFIG_CHANGED_BANNER = `${CONFIG_CHANGED_FACT} Bấm "Kiểm hồ sơ" để có kết quả mới.`
+
+/**
+ * Mục 43 — MỘT chỗ quyết băng / nhãn "cấu hình đã đổi" cho trang lần xét, trang lượt kiểm, danh sách lần xét, danh sách lượt:
+ *  - cờ máy chủ tắt ⇒ `null`;
+ *  - lần xét đã huỷ ⇒ `null` (huỷ tăng `version` nên cờ luôn bật — không phải cấu hình đổi; đã có băng "Lần xét đã huỷ");
+ *  - chưa biết lần xét (chưa tải) ⇒ `"fact"` (câu không có lời khuyên — an toàn);
+ *  - máy chủ cho `run_evaluate` ⇒ `"act"` (câu cũ, bảo bấm "Kiểm hồ sơ"); không cho ⇒ `"fact"`.
+ * Thin client: chỉ đọc `status` + `available_actions` máy chủ trả; dòng danh sách không có `available_actions` ⇒ `"fact"`.
+ */
+export type ConfigChangedNotice = "act" | "fact" | null
+export function configChangedNotice(
+  session: { status: string; available_actions?: readonly string[] } | null | undefined,
+  configChanged: boolean | null | undefined,
+): ConfigChangedNotice {
+  if (!configChanged) return null
+  if (!session) return "fact"
+  if (session.status === "cancelled") return null
+  return session.available_actions?.includes("run_evaluate") ? "act" : "fact"
+}
 /** Thiết kế §3.3 — băng khi `quota_table.status = "draft"`. [ĐX] */
 export function quotaTableDraftBanner(year: number): string {
   return `Bảng chỉ tiêu năm ${year} đang ở trạng thái nháp.`
@@ -375,9 +399,11 @@ export function latestDoneRunLink(runId: number): string {
 // ═══════════════════════════════════════ F3 — lượt kiểm M5: đầu trang + hai thẻ tham khảo ═══════════════════════════════════════
 /** Phụ lục A "Câu khác". */
 export const OLD_RUN_NOTE = "Đây là lượt cũ — chỉ để xem."
-/** [ĐX] — băng `config_changed_since_run` ở M5 (thiết kế §3.6 "như M2"). */
-export const RUN_CONFIG_CHANGED_BANNER =
-  "Điểm sàn hoặc bảng chỉ tiêu đã đổi sau lượt kiểm này — kết quả đang xem có thể không còn đúng. Bấm \"Kiểm hồ sơ\" ở trang lần xét để có kết quả mới."
+/** Mục 43 — phần "chỉ nêu sự thật" của băng M5 (không bảo bấm nút; xem `configChangedNotice`). */
+export const RUN_CONFIG_CHANGED_FACT =
+  "Điểm sàn hoặc bảng chỉ tiêu đã đổi sau lượt kiểm này — kết quả đang xem có thể không còn đúng."
+/** [ĐX] — băng `config_changed_since_run` ở M5 (thiết kế §3.6 "như M2") khi máy chủ cho `run_evaluate`. */
+export const RUN_CONFIG_CHANGED_BANNER = `${RUN_CONFIG_CHANGED_FACT} Bấm "Kiểm hồ sơ" ở trang lần xét để có kết quả mới.`
 /** [ĐX] — lượt chưa kết thúc (`queued` / `running` / lạ). */
 export const RUN_NOT_DONE_NOTE = "Lượt kiểm chưa xong — chưa có kết quả. Bấm \"Tải lại\" để xem trạng thái mới."
 /** [ĐX] — `summary` / `quota_view` = `null` (HĐ4 §3.3: `null` khi chưa `done`). */

@@ -5,9 +5,8 @@
  */
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { usePathname } from "next/navigation";
-import { navigationConfig } from "@/lib/config/navigation";
-import { useAuthStore } from "@/lib/stores/auth.store";
-import type { NavItem } from "@/types/navigation";
+import { useVisibleNavigation } from "@/hooks/useVisibleNavigation";
+import { findNavLabel, isPathVisible } from "@/lib/navigation/visibility";
 
 const STORAGE_KEY = "recent-pages";
 const MAX_RECENT_ITEMS = 5;
@@ -30,82 +29,11 @@ export interface RecentPage {
 }
 
 /**
- * Find the NavItem matching `path` in the navigation tree (recursive).
- * Returns null if no item matches (e.g. dynamic detail routes like /leads/123).
- */
-function findItemInNavigation(path: string, items?: NavItem[]): NavItem | null {
-  if (!items) {
-    for (const group of navigationConfig.groups) {
-      const found = findItemInNavigation(path, group.items);
-      if (found) return found;
-    }
-    return null;
-  }
-  for (const item of items) {
-    if (item.href === path) return item;
-    if (item.children && item.children.length > 0) {
-      const childMatch = findItemInNavigation(path, item.children);
-      if (childMatch) return childMatch;
-    }
-  }
-  return null;
-}
-
-/**
- * Decide whether `path` is accessible to a user with given `role`.
- *
- * Rules:
- * - Path matches a NavItem with `roles` declared → user role must be in that list.
- * - Path matches a NavItem with `excludeRoles` containing the user's role → deny.
- * - Path doesn't match any NavItem (dynamic detail like /leads/123) → allow
- *   (route guards on the page itself bounce unauthorized users; we don't
- *   want to over-prune detail pages from the recents list).
- *
- * Why this matters: F4 fix — `useRecentPages` writes ANY visited URL to
- * localStorage which persists across login sessions. Without this filter,
- * an admin URL visited in a prior session leaks into the next user's
- * sidebar (officer/accountant) even though they cannot reach the page.
- */
-function isPathAccessibleByRole(path: string, role: string | undefined): boolean {
-  if (!role) return false;
-  const item = findItemInNavigation(path);
-  if (!item) return true;
-  if (item.excludeRoles && item.excludeRoles.includes(role)) return false;
-  if (!item.roles || item.roles.length === 0) return true;
-  return item.roles.includes(role);
-}
-
-/**
- * Find label for a path in navigation config
- */
-function findLabelInNavigation(path: string, items?: NavItem[]): string | null {
-  if (!items) {
-    for (const group of navigationConfig.groups) {
-      const label = findLabelInNavigation(path, group.items);
-      if (label) return label;
-    }
-    return null;
-  }
-
-  for (const item of items) {
-    if (item.href === path) {
-      return item.label;
-    }
-    if (item.children && item.children.length > 0) {
-      const childLabel = findLabelInNavigation(path, item.children);
-      if (childLabel) return childLabel;
-    }
-  }
-
-  return null;
-}
-
-/**
  * Convert pathname to readable label
  */
 function pathToLabel(path: string): string {
-  // Try to find from navigation config first
-  const configLabel = findLabelInNavigation(path);
+  // Try to find from navigation config first (một nguồn — `findNavLabel`)
+  const configLabel = findNavLabel(path);
   if (configLabel) return configLabel;
 
   // Fallback: convert path to readable text
@@ -223,7 +151,8 @@ interface UseRecentPagesReturn {
  */
 export function useRecentPages(maxItems: number = MAX_RECENT_ITEMS): UseRecentPagesReturn {
   const pathname = usePathname();
-  const userRole = useAuthStore((s) => s.user?.role);
+  // R121.1 — CÙNG danh sách menu đã lọc (vai + cờ máy chủ) của thanh bên.
+  const { navigation: visibleNavigation, role } = useVisibleNavigation();
   // Start with empty state to match SSR output
   const [recentPages, setRecentPages] = useState<RecentPage[]>([]);
   // Track hydration state with useState to trigger re-render
@@ -303,12 +232,19 @@ export function useRecentPages(maxItems: number = MAX_RECENT_ITEMS): UseRecentPa
     });
   }, []);
 
-  // F4 fix: filter out pages the current user cannot access. localStorage
-  // persists across logins, so an admin URL from a prior session would
-  // otherwise leak into the next user's sidebar.
+  // F4 + R121.1: lọc ở thời điểm HIỂN THỊ (không phải lúc ghi) bằng CHÍNH danh sách menu người đang đăng nhập thấy
+  // (`isPathVisible` — vai + cờ máy chủ + trang con). localStorage sống qua các lần đăng nhập ⇒ trang của tài khoản trước,
+  // trang con của mục bị chặn, mục vừa mất cờ (vd. thu hồi quyền duyệt chéo) đều KHÔNG hiện lại. Nhãn đọc lại từ menu hiện
+  // hành (đổi tên menu ⇒ mục cũ mang tên mới).
   const accessibleRecentPages = useMemo(
-    () => recentPages.filter((page) => isPathAccessibleByRole(page.path, userRole)),
-    [recentPages, userRole],
+    () =>
+      recentPages
+        .filter((page) => isPathVisible(page.path, visibleNavigation, role))
+        .map((page) => {
+          const label = findNavLabel(page.path);
+          return label && label !== page.label ? { ...page, label } : page;
+        }),
+    [recentPages, visibleNavigation, role],
   );
 
   return {

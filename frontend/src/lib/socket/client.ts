@@ -15,10 +15,12 @@ import {
 
 /**
  * Lý do `revalidate_auth` CHỨNG MINH phiên đã chết — chuỗi do backend trả
- * (`Backend_FastAPI/app/socket_manager.py`, `_session_refusal_reason`, đọc tại
- * 3ff8b7eb): không còn hàng session / cache Redis trả lời "không có" / hàng DB
- * đã thu hồi-hết hạn ⇒ `"Session revoked"`; `user_blacklist` (đổi mật khẩu,
- * admin khoá) ⇒ `"User session invalidated"`.
+ * (`Backend_FastAPI/app/socket_manager.py`, `_session_refusal_reason`): không
+ * còn hàng session / cache Redis trả lời "không có" VÀ `blacklist:{jti}` có mặt
+ * / hàng DB đã thu hồi-hết hạn ⇒ `"Session revoked"`; `user_blacklist` (đổi mật
+ * khẩu, admin khoá) ⇒ `"User session invalidated"`. Gói D D3 (R114): cache
+ * Redis trả lời "không có" mà KHÔNG có `blacklist:{jti}` thì không còn tự nó là
+ * "Session revoked" — hàng DB đúng jti quyết.
  *
  * CHỈ hai lý do này được `force_login` (xoá cả `refresh_token` 30 ngày).
  */

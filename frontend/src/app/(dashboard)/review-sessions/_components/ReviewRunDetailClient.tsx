@@ -14,9 +14,11 @@ import {
   OLD_RUN_NOTE,
   RELOADING,
   RUN_CONFIG_CHANGED_BANNER,
+  RUN_CONFIG_CHANGED_FACT,
   RUN_NOT_DONE_NOTE,
   RUN_NO_SUMMARY,
   RUN_VIEW_TABS,
+  configChangedNotice,
   describeReviewSessionError,
   durationLabel,
   feeGateModeLabel,
@@ -101,6 +103,9 @@ export function ReviewRunDetailClient({
   const s = sq.data
   const progress = classifyRunStatus(run.status)
   const warnings = run.summary?.warnings ?? []
+  // Mục 43 — cùng luật với trang lần xét (`configChangedNotice`): lần xét đã huỷ ⇒ không băng; không có nút "Kiểm hồ sơ" ⇒
+  // câu chỉ nêu sự thật.
+  const configNotice = configChangedNotice(s, run.config_changed_since_run)
 
   return (
     <div className="space-y-4">
@@ -149,10 +154,10 @@ export function ReviewRunDetailClient({
         </Alert>
       ) : null}
       {progress === "failed" ? <ReviewErrorAlert testId="bang-luot-hong" message={runFailedMessage(run.error_code)} /> : null}
-      {run.config_changed_since_run ? (
+      {configNotice ? (
         <Alert data-testid="bang-luot-cau-hinh-doi">
           <AlertTriangle className="h-4 w-4" />
-          <AlertDescription>{RUN_CONFIG_CHANGED_BANNER}</AlertDescription>
+          <AlertDescription>{configNotice === "act" ? RUN_CONFIG_CHANGED_BANNER : RUN_CONFIG_CHANGED_FACT}</AlertDescription>
         </Alert>
       ) : null}
       {/* R20 / R24: lượt tính theo bộ luật cũ (cờ máy chủ `rule_outdated`) — không ghi lựa chọn được; màn chỉ báo. */}
