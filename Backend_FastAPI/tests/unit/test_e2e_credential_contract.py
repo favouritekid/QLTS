@@ -42,6 +42,7 @@ import importlib.util
 import inspect
 import os
 import pathlib
+import posixpath
 import re
 import textwrap
 import time
@@ -583,6 +584,12 @@ class TestHopDongCredentialE2E:
 # Cờ DÀI (`--fulltrace` / `--full-trace` / `--showlocals`) và `-vv` đứng riêng vẫn dò trên cả văn bản như cũ.
 #
 # Lượt sửa Codex 03-12 (K1):
+#   * CHẶN — bộ quét THEO mọi tệp mà workflow / script gọi: `bash x.sh`, `sh x.sh`, `./x.sh`,
+#     `source` / `. x.sh`, `python x.py`, `python -m <module trong kho>`, `make` / `tox` / `nox` /
+#     `pre-commit` (tệp cấu hình), `uses: ./action` — đệ quy có trần `_GIOI_HAN_DE_QUY`, chống vòng.
+#     Tệp được gọi mà KHÔNG tồn tại / không đọc được / đường không giải tĩnh được (`$VAR/x.sh`) /
+#     chuỗi quá sâu ⇒ ĐỎ (fail-closed), không bỏ qua im lặng. Cấu hình tox / nox / pre-commit /
+#     Makefile CÓ MẶT trong kho luôn được canh (`CAU_HINH_TRINH_CHAY`, §6 — đường khác tới pytest).
 #   * SỬA — script Python: cờ NGẮN chỉ xét ở danh sách đối số của lời gọi pytest CHÍNH
 #     (`[…, "-m", "pytest", …]`, `["pytest", …]`, `pytest.main([...])`, `session.run("pytest", …)`,
 #     chuỗi lệnh `"python -m pytest …"`), mỗi điểm gọi một danh sách — không gom mọi literal
@@ -597,7 +604,6 @@ _DAU_NGAT_LENH = {"&&", "||", ";", "|", "(", "{", "then", "do", "else", "!"}
 _CO_NGAN_NHAN_DOI_SO = set("pkmcorWn")
 #: Khoá YAML mang chuỗi đối số đi thẳng vào lời gọi pytest (ma trận `pytest_extra`, biến môi trường).
 _KHOA_DOI_SO_PYTEST = ("pytest_extra", "PYTEST_ADDOPTS")
-_GOI_PYTEST_TRONG_SCRIPT = re.compile(r"""["']-m["']\s*,\s*["']pytest["']""")
 #: Workflow được canh dù không gọi pytest: nó sinh secret E2E (nguồn gốc của cả ca này).
 NGUON_CO_DINH = ("nightly-regression.yml",)
 #: Sàn của phép quét: ba workflow chạy pytest chính. Mất một cái khỏi kết quả quét ⇒ regex hỏng (hoặc đổi tên) ⇒ ĐỎ.
@@ -623,11 +629,14 @@ def _doi_so_sau_pytest(lenh: str) -> list[list[str]]:
         if t != "pytest":
             continue
         truoc = tok[:i]
+        ngat = max((j for j, x in enumerate(truoc) if x in _DAU_NGAT_LENH), default=-1)
         la_lenh = (
             not truoc
             or truoc[-1] == "-m"
             or truoc[-1] in _DAU_NGAT_LENH
             or all(re.fullmatch(r"\w+=\S*", x) for x in truoc)
+            # lượt sửa Codex 03-12: sau dấu ngắt chỉ còn phép gán / lệnh bọc (`timeout 600 pytest …`, `env A=1 pytest …`)
+            or _chi_con_boc(truoc[ngat + 1:])
         )
         if not la_lenh:
             continue
@@ -690,6 +699,13 @@ def _co_cam_trong_workflow(noi_dung: str) -> list[str]:
     goi, phu = _doi_so_pytest_trong_workflow(noi_dung)
     for dsach in goi + phu:
         thay += _co_cam_trong_doi_so(dsach)
+    # Lượt sửa Codex 03-12: bước `shell: python` và thân `python - <<'PY'` là MÃ PYTHON — canh như script Python.
+    khoi, _ = _khoi_run_cua_yaml(noi_dung)
+    for _, run, vo in khoi:
+        if vo.split() and _LA_PYTHON.fullmatch(vo.split()[0]):
+            thay += _co_cam_trong_script(run)
+        else:
+            thay += _co_cam_heredoc_python(run)
     return thay
 
 
@@ -708,6 +724,20 @@ def _co_cam_trong_script(noi_dung: str) -> list[str]:
     return thay + ["dãy đối số pytest không phân tích tĩnh được: %s" % x for x in khong_ro]
 
 
+def _co_cam_trong_shell(noi_dung: str) -> list[str]:
+    """Script shell (và lệnh rút từ Makefile / tox.ini / pre-commit): cờ dài trên cả văn bản; `-l` /
+    độ dài `-v` CHỈ ở đối số lời gọi pytest (`curl -vv`, `wc -l` của shell không phải cờ pytest);
+    `PYTEST_ADDOPTS=…`; thân heredoc `python - <<…`."""
+    thay = [m.group(0) for m in CO_CAM_DAI.finditer(noi_dung)]
+    lenh_con, _ = _tach_heredoc(noi_dung)
+    for lenh in _lenh_logic(lenh_con):
+        for ds in _doi_so_sau_pytest(lenh):
+            thay += _co_cam_trong_doi_so(ds)
+    for m in _PYTEST_ADDOPTS_GAN.finditer(noi_dung):
+        thay += _co_cam_trong_doi_so(m.group(2).split())
+    return thay + _co_cam_heredoc_python(noi_dung)
+
+
 def _co_cam_trong_addopts(noi_dung_ini: str) -> list[str]:
     """`pytest.ini`: cờ dài / `-vv` trên cả văn bản (như bản cũ) + cờ ngắn trong `addopts` (mọi lượt chạy đều nạp)."""
     thay = [m.group(0) for m in CO_CAM_DAI.finditer(noi_dung_ini)]
@@ -717,8 +747,320 @@ def _co_cam_trong_addopts(noi_dung_ini: str) -> list[str]:
     return thay + _co_cam_trong_doi_so(cp.get("pytest", "addopts", fallback="").split())
 
 
+# ── Lượt sửa Codex 03-12 (K1): THEO tệp được gọi + đối số của lời gọi pytest CHÍNH trong script Python ────────────────────
+#: Trần độ sâu chuỗi gọi (workflow → script → script …). Vượt trần ⇒ ĐỎ: chưa theo hết thì chưa được coi là sạch.
+_GIOI_HAN_DE_QUY = 8
+#: Thư mục có script Python được canh dù không ai gọi (giữ như bản trước).
+THU_MUC_SCRIPT_QUET = (".github/scripts", "tests-e2e")
+#: Đường khác tới pytest (§6): tệp cấu hình CÓ MẶT ⇒ luôn được canh, kể cả khi CI chưa gọi; CI gọi
+#: trình chạy mà tệp VẮNG ⇒ ĐỎ (ở bước theo lời gọi). Liệt kê bằng máy:
+#: `TestTheoScriptDuocGoi::test_kho_that_liet_ke_duong_khac_toi_pytest`.
+CAU_HINH_TRINH_CHAY = (
+    ("Makefile", "make"),
+    ("Backend_FastAPI/Makefile", "make"),
+    ("tox.ini", "tox"),
+    ("Backend_FastAPI/tox.ini", "tox"),
+    ("noxfile.py", "script"),
+    ("Backend_FastAPI/noxfile.py", "script"),
+    (".pre-commit-config.yaml", "precommit"),
+    ("Backend_FastAPI/.pre-commit-config.yaml", "precommit"),
+)
+_LENH_SHELL = {"bash", "sh", "dash", "zsh", "ksh"}
+#: Lệnh "bọc" đứng trước lệnh thật (`timeout 600 bash x.sh`, `env A=1 python x.py`).
+_LENH_BOC = {"timeout", "env", "exec", "time", "nohup", "sudo", "command", "nice", "stdbuf"}
+_LA_PYTHON = re.compile(r"python(?:\d+(?:\.\d+)?)?")
+_PY_CO_NHAN_DOI_SO = {"-W", "-X", "-Q"}
+_NGAT_DOAN = _DAU_NGAT_LENH | {")", "}", "&", "if", "elif", "while", "until"}
+_CHUYEN_HUONG_RIENG = {"<", ">", ">>", "2>", "2>>", "&>", "&>>", ">|"}
+_HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)([A-Za-z_]\w*)\1")
+_PYTEST_ADDOPTS_GAN = re.compile(r"""PYTEST_ADDOPTS\s*[=:]\s*(["']?)([^"'\n]*)\1""")
 #: Hàm chạy lệnh nhận đối số RỜI (`session.run("pytest", "-q")` của nox, `subprocess.call([...])` …).
 _HAM_CHAY_LENH = {"run", "call", "check_call", "check_output", "Popen"}
+
+
+def _chi_con_boc(tok: list[str]) -> bool:
+    """`tok` (phần đứng trước một tên lệnh, sau dấu ngắt) chỉ gồm phép gán biến và lệnh bọc kèm tuỳ chọn / thời lượng."""
+    j = 0
+    while j < len(tok):
+        if re.fullmatch(r"\w+=\S*", tok[j]):
+            j += 1
+            continue
+        if tok[j] not in _LENH_BOC:
+            return False
+        j += 1
+        while j < len(tok) and (tok[j].startswith("-") or re.fullmatch(r"\d+(?:\.\d+)?[smhd]?", tok[j])):
+            j += 1
+    return True
+
+
+def _tach_heredoc(van_ban: str) -> tuple[str, list[tuple[str, str]]]:
+    """`(lệnh còn lại, [(dòng mở, thân)])`. Thân heredoc là DỮ LIỆU của lệnh mở nó (mã Python của
+    `python - <<'PY'`), không phải lệnh shell — để nguyên thì dòng Python `source = x` bị đọc nhầm
+    thành lệnh `source`. Không thấy dòng kết ⇒ không coi là heredoc (các dòng vẫn bị quét như lệnh)."""
+    dong = van_ban.splitlines()
+    con_lai: list[str] = []
+    than: list[tuple[str, str]] = []
+    i = 0
+    while i < len(dong):
+        mo = dong[i]
+        con_lai.append(mo)
+        i += 1
+        m = _HEREDOC.search(mo)
+        if not m:
+            continue
+        ket = next((j for j in range(i, len(dong)) if dong[j].strip() == m.group(2)), None)
+        if ket is None:
+            continue
+        than.append((mo, "\n".join(dong[i:ket])))
+        i = ket + 1
+    return "\n".join(con_lai), than
+
+
+def _tach_tu(lenh: str) -> list[str]:
+    """Tách từ kiểu shell, BIẾT NHÁY: phần trong nháy là một từ (bỏ nháy) — `echo "… (kết quả: $X).
+    Mở …"` không sinh lệnh `.`; toán tử `&&` `||` `;` `|` `(` `)` đứng riêng, `$(` và backtick thành
+    `(`; `#` ở đầu từ (ngoài nháy) mở chú thích. Nháy không đóng trong dòng ⇒ phần còn lại là một từ
+    (mã nội tuyến nhiều dòng như `sh -c '…'` không bị đọc thành lệnh). Giới hạn: `$(…)` NẰM TRONG
+    nháy kép không được tách thành lệnh."""
+    ra: list[str] = []
+    hien: list[str] = []
+    co_tu = False
+    i, n = 0, len(lenh)
+    while i < n:
+        c = lenh[i]
+        if c in "'\"":
+            j = i + 1
+            while j < n and lenh[j] != c:
+                j += 2 if c == '"' and lenh[j] == "\\" else 1
+            hien.append(lenh[i + 1:j])
+            co_tu, i = True, j + 1
+            continue
+        if c == "\\" and i + 1 < n:
+            hien.append(lenh[i + 1])
+            co_tu, i = True, i + 2
+            continue
+        if c == "#" and not co_tu:
+            break
+        op = next((o for o in ("&&", "||", "$(", ";", "|", "(", ")", "`") if lenh.startswith(o, i)), None)
+        if c.isspace() or op:
+            if co_tu:
+                ra.append("".join(hien))
+            hien, co_tu = [], False
+            if op:
+                ra.append("(" if op in ("$(", "`") else op)
+            i += len(op) if op else 1
+            continue
+        hien.append(c)
+        co_tu, i = True, i + 1
+    if co_tu:
+        ra.append("".join(hien))
+    return ra
+
+
+def _doan_lenh(lenh: str) -> list[list[str]]:
+    """Một lệnh logic ⇒ các LỆNH ĐƠN (tách ở `&&` `||` `;` `|` `$(` backtick `)` …), bỏ phép gán biến và lệnh bọc đứng đầu.
+    Phần tử đầu mỗi đoạn là tên lệnh thật."""
+    doan: list[list[str]] = []
+    hien: list[str] = []
+    for t in _tach_tu(lenh) + [";"]:
+        if t in _NGAT_DOAN:
+            if hien:
+                doan.append(hien)
+            hien = []
+        else:
+            hien.append(t)
+    ra = []
+    for d in doan:
+        j = 0
+        while j < len(d):  # bỏ phép gán biến và lệnh bọc (kèm tuỳ chọn / thời lượng) đứng trước tên lệnh thật
+            if re.fullmatch(r"\w+=\S*", d[j]):
+                j += 1
+            elif d[j] in _LENH_BOC:
+                j += 1
+                while j < len(d) and (d[j].startswith("-") or re.fullmatch(r"\d+(?:\.\d+)?[smhd]?", d[j])):
+                    j += 1
+            else:
+                break
+        if j < len(d):
+            ra.append(d[j:])
+    return ra
+
+
+def _gia_tri_tuy_chon(vi_tri: list[str], ten: tuple[str, ...], mac_dinh: str) -> str:
+    for j, t in enumerate(vi_tri):
+        for c in ten:
+            if t == c and j + 1 < len(vi_tri):
+                return vi_tri[j + 1]
+            if c.startswith("--") and t.startswith(c + "="):
+                return t[len(c) + 1:]
+    return mac_dinh
+
+
+def _loi_goi_trong_doan(d: list[str]) -> tuple[str, str] | None:
+    """MỘT lệnh đơn ⇒ `(loại, đích)` nếu nó chạy một tệp — `shell` / `script` (Python) / `module` / `make` / `tox` /
+    `precommit` — hoặc `("cd", thư mục)`; `None` nếu không (mã nội tuyến `-c`, `python -`, lệnh thường)."""
+    w = d[0].strip("\"'")
+    vi_tri: list[str] = []
+    stdin = None
+    i = 1
+    while i < len(d):
+        t = d[i].strip("\"'")
+        if t.startswith("<<"):  # heredoc / here-string: thân đã tách riêng
+            i += 2 if t in ("<<", "<<-", "<<<") else 1
+            continue
+        if t in _CHUYEN_HUONG_RIENG:
+            if t == "<" and i + 1 < len(d):
+                stdin = d[i + 1].strip("\"'")
+            i += 2
+            continue
+        m = re.match(r"^(?:\d*>>?|&>>?|<)(.*)$", t)
+        if m:
+            if t.startswith("<") and m.group(1):
+                stdin = m.group(1)
+            i += 1
+            continue
+        vi_tri.append(t)
+        i += 1
+    if w == "cd":
+        return ("cd", vi_tri[0] if vi_tri else "")
+    if w in _LENH_SHELL:
+        j = 0
+        while j < len(vi_tri) and vi_tri[j][:1] in "-+":
+            o = vi_tri[j]
+            if not o.startswith("--") and "c" in o[1:]:
+                return None  # `bash -c "…"`: mã nội tuyến, không phải tệp
+            j += 2 if o in ("-o", "-O", "+o", "+O") else 1
+        if j < len(vi_tri):
+            return ("shell", vi_tri[j])
+        return ("shell", stdin) if stdin else None
+    if w in ("source", "."):
+        return ("shell", vi_tri[0]) if vi_tri else None
+    if _LA_PYTHON.fullmatch(w):
+        j = 0
+        while j < len(vi_tri):
+            o = vi_tri[j]
+            if o == "-m":
+                return ("module", vi_tri[j + 1]) if j + 1 < len(vi_tri) else None
+            if o == "-c":
+                return None
+            if o == "-":
+                return ("script", stdin) if stdin else None
+            j += 2 if o in _PY_CO_NHAN_DOI_SO else 1
+            if not o.startswith("-"):
+                return ("script", o)
+        return ("script", stdin) if stdin else None
+    if w == "make":
+        thu_muc = _gia_tri_tuy_chon(vi_tri, ("-C", "--directory"), "")
+        tep = _gia_tri_tuy_chon(vi_tri, ("-f", "--file", "--makefile"), "Makefile")
+        return ("make", posixpath.join(thu_muc, tep) if thu_muc else tep)
+    if w == "tox":
+        return ("tox", _gia_tri_tuy_chon(vi_tri, ("-c", "--conf"), "tox.ini"))
+    if w == "nox":
+        return ("script", _gia_tri_tuy_chon(vi_tri, ("-f", "--noxfile"), "noxfile.py"))
+    if w == "pre-commit":
+        return ("precommit", _gia_tri_tuy_chon(vi_tri, ("-c", "--config"), ".pre-commit-config.yaml"))
+    if w.startswith(("./", "../")) or w.endswith((".sh", ".bash", ".py")):
+        return ("script" if w.endswith(".py") else "shell", w)
+    return None
+
+
+def _loi_goi_trong_lenh(van_ban: str) -> list[tuple[str, str, str]]:
+    """Mọi lời gọi tệp trong một khối lệnh shell: `[(loại, đích, thư mục `cd` tích luỹ)]` — thân heredoc không phải lệnh."""
+    lenh_con, _ = _tach_heredoc(van_ban)
+    ra: list[tuple[str, str, str]] = []
+    cd = ""
+    for lenh in _lenh_logic(lenh_con):
+        for d in _doan_lenh(lenh):
+            g = _loi_goi_trong_doan(d)
+            if g is None:
+                continue
+            if g[0] == "cd":
+                if g[1] and not re.search(r"[$`~]", g[1]) and not g[1].startswith("/") and g[1] != "-":
+                    cd = posixpath.normpath(posixpath.join(cd, g[1]))
+                continue
+            ra.append((g[0], g[1], cd))
+    return ra
+
+
+def _co_cam_heredoc_python(van_ban: str) -> list[str]:
+    """Thân heredoc của một lời gọi Python (`python - <<'PY'`) là mã Python — canh như script Python."""
+    thay: list[str] = []
+    for mo, than in _tach_heredoc(van_ban)[1]:
+        if any(_LA_PYTHON.fullmatch(d[0].strip("\"'")) for d in _doan_lenh(mo)):
+            thay += _co_cam_trong_script(than)
+    return thay
+
+
+def _chuan_wd(wd) -> str:
+    """`working-directory` ⇒ đường tương đối từ gốc kho (`${{ github.workspace }}` bỏ đi; còn biểu
+    thức ⇒ "" — thử từ gốc)."""
+    if not isinstance(wd, str):
+        return ""
+    wd = re.sub(r"^\$\{\{\s*github\.workspace\s*\}\}/?", "", wd.strip())
+    return "" if "$" in wd else posixpath.normpath(wd) if wd.strip("./") else ""
+
+
+def _khoi_run_cua_yaml(noi_dung: str) -> tuple[list[tuple[str, str, str]], list[str]]:
+    """Workflow / action cục bộ ⇒ `([(thư mục làm việc, run, shell)], [`uses: ./…`])` — thư mục /
+    shell: bước > job > workflow."""
+    cay = yaml.safe_load(noi_dung)
+    if not isinstance(cay, dict):
+        return [], []
+
+    def mac_dinh(nut, khoa):
+        d = nut.get("defaults") if isinstance(nut, dict) else None
+        r = d.get("run") if isinstance(d, dict) else None
+        return r.get(khoa) if isinstance(r, dict) else None
+
+    khoi: list[tuple[str, str, str]] = []
+    uses: list[str] = []
+
+    def buoc(cac, wd0, sh0):
+        for b in cac if isinstance(cac, list) else []:
+            if not isinstance(b, dict):
+                continue
+            if isinstance(b.get("uses"), str) and b["uses"].startswith("./"):
+                uses.append(b["uses"])
+            if isinstance(b.get("run"), str):
+                sh = b.get("shell", sh0)
+                khoi.append((_chuan_wd(b.get("working-directory", wd0)), b["run"], sh if isinstance(sh, str) else ""))
+
+    jobs = cay.get("jobs")
+    for job in jobs.values() if isinstance(jobs, dict) else []:
+        if not isinstance(job, dict):
+            continue
+        if isinstance(job.get("uses"), str) and job["uses"].startswith("./"):
+            uses.append(job["uses"])
+        buoc(
+            job.get("steps"),
+            mac_dinh(job, "working-directory") or mac_dinh(cay, "working-directory"),
+            mac_dinh(job, "shell") or mac_dinh(cay, "shell"),
+        )
+    runs = cay.get("runs")
+    if isinstance(runs, dict):
+        buoc(runs.get("steps"), None, None)
+    return khoi, uses
+
+
+def _van_ban_lenh(loai: str, noi_dung: str) -> str:
+    """Văn bản LỆNH SHELL mà một nguồn không phải workflow sẽ chạy (Makefile: dòng công thức; tox: mọi dòng ngoài tiêu đề
+    mục; pre-commit: `entry` + `args` của từng hook)."""
+    if loai == "make":
+        return "\n".join(d[1:] for d in noi_dung.splitlines() if d.startswith("\t"))
+    if loai == "tox":
+        return "\n".join(
+            re.sub(r"^\s*[\w-]+\s*=", "", d) for d in noi_dung.splitlines() if not d.lstrip().startswith(("[", "#", ";"))
+        )
+    if loai == "precommit":
+        cay = yaml.safe_load(noi_dung)
+        dong = []
+        for repo in (cay or {}).get("repos") or [] if isinstance(cay, dict) else []:
+            for hook in (repo or {}).get("hooks") or [] if isinstance(repo, dict) else []:
+                if isinstance(hook, dict) and hook.get("entry"):
+                    phan = [" ".join(str(hook["entry"]).split()), *(str(a) for a in hook.get("args") or [])]
+                    dong.append(" ".join(phan))
+        return "\n".join(dong)
+    return noi_dung
 
 
 def _chuoi_hang(n):
@@ -842,29 +1184,192 @@ def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[st
     return ket, khong_ro
 
 
-def _nguon_pytest_cua_ci() -> dict[str, tuple[pathlib.Path, str]]:
-    """`{nhãn: (đường, loại)}` — loại ∈ `workflow` | `ini` | `script`. Dựng bằng QUÉT; nguồn cố định phải tồn tại."""
-    ra: dict[str, tuple[pathlib.Path, str]] = {}
-    thu_muc_wf = GOC / ".github" / "workflows"
-    for p in sorted([*thu_muc_wf.glob("*.yml"), *thu_muc_wf.glob("*.yaml")]):
-        goi, _ = _doi_so_pytest_trong_workflow(p.read_text(encoding="utf-8"))
-        if goi or p.name in NGUON_CO_DINH:
-            ra[p.name] = (p, "workflow")
+def _loi_goi_trong_python(noi_dung: str) -> list[tuple[str, str, str]]:
+    """Script Python chạy tệp khác bằng dãy đối số HẰNG: `["bash", "x.sh"]`, `[sys.executable,
+    "y.py"]`, `["python", "-m", "z"]`."""
+    try:
+        cay = _parse_python(noi_dung)
+    except SyntaxError:
+        return []  # lỗi parse đã ĐỎ ở `_co_cam_trong_script`
+    ra: list[tuple[str, str, str]] = []
+    for n in ast.walk(cay):
+        if isinstance(n, (ast.List, ast.Tuple)):
+            day = n.elts
+        elif isinstance(n, ast.Call) and isinstance(n.func, (ast.Name, ast.Attribute)):
+            ten = n.func.id if isinstance(n.func, ast.Name) else n.func.attr
+            day = n.args if ten in _HAM_CHAY_LENH else []
+        else:
+            continue
+        if len(day) < 2:
+            continue
+        dau, s1 = _chuoi_hang(day[0]), _chuoi_hang(day[1])
+        la_py = (dau is not None and bool(_LA_PYTHON.fullmatch(dau.rsplit("/", 1)[-1]))) or (
+            isinstance(day[0], ast.Attribute) and day[0].attr == "executable"
+        )
+        if dau in _LENH_SHELL and s1 and not s1.startswith("-"):
+            ra.append(("shell", s1, ""))
+        elif la_py and s1 == "-m" and len(day) > 2 and _chuoi_hang(day[2]):
+            ra.append(("module", _chuoi_hang(day[2]), ""))
+        elif la_py and s1 and s1.endswith(".py"):
+            ra.append(("script", s1, ""))
+    return ra
+
+
+def _loi_goi_cua_nguon(loai: str, noi_dung: str) -> list[tuple[str, str, str]]:
+    """`[(loại, đích, thư mục tương đối)]` mà một nguồn GỌI. Workflow / action: thư mục = `working-directory` + `cd`."""
+    if loai in ("workflow", "action"):
+        khoi, uses = _khoi_run_cua_yaml(noi_dung)
+        ra = []
+        for wd, run, vo in khoi:
+            if vo.split() and _LA_PYTHON.fullmatch(vo.split()[0]):
+                ra += _loi_goi_trong_python(run)
+                continue
+            ra += [(l, d, posixpath.normpath(posixpath.join(wd, c)) if wd else c) for l, d, c in _loi_goi_trong_lenh(run)]
+        for u in uses:
+            if not re.search(r"\.ya?ml$", u):  # `uses: ./.github/workflows/x.yml` = workflow, đã quét ở vòng workflow
+                ra.append(("action", u[2:].split("@")[0], ""))
+        return ra
+    if loai == "script":
+        return _loi_goi_trong_python(noi_dung)
+    if loai in ("shell", "make", "tox", "precommit"):
+        return _loi_goi_trong_lenh(_van_ban_lenh(loai, noi_dung))
+    return []
+
+
+def _giai_duong(dich: str, cd: str, cac_goc: list[pathlib.Path], goc: pathlib.Path) -> pathlib.Path | str:
+    """Đường tệp được gọi ⇒ tệp THẬT trong kho, hoặc chuỗi lý do (để ĐỎ). Thử theo thư mục làm việc (+ `cd`) rồi các gốc
+    dự phòng (thư mục script gọi, gốc kho) — dễ dãi ở chỗ tìm, nhưng KHÔNG tìm thấy ở đâu thì ĐỎ."""
+    if not dich or re.search(r"[$`*?{}~]", dich):
+        return "đường không giải được tĩnh (biến / mẫu) — không đọc được tệp nên KHÔNG coi là sạch"
+    if dich.startswith("/") or re.match(r"^[A-Za-z]:", dich):
+        return "đường tuyệt đối ngoài kho — không đọc được tệp nên KHÔNG coi là sạch"
+    for b in cac_goc:
+        for p in ([b / cd / dich] if cd else []) + [b / dich]:
+            p = p.resolve()
+            if p.is_file():
+                if goc not in p.parents:
+                    return "tệp nằm NGOÀI kho"
+                return p
+    return "KHÔNG tồn tại trong kho"
+
+
+def _giai_module(ten: str, cd: str, cac_goc: list[pathlib.Path], goc: pathlib.Path) -> pathlib.Path | None:
+    """`python -m a.b` ⇒ `a/b.py` / `a/b/__main__.py` trong kho; `None` = gói cài sẵn (pip,
+    pytest…) — ngoài kho, không có tệp."""
+    if not re.fullmatch(r"[A-Za-z_][\w.]*", ten):
+        return None
+    rel = ten.replace(".", "/")
+    for b in [*cac_goc, goc / "Backend_FastAPI"]:
+        for base in ([b / cd] if cd else []) + [b]:
+            for p in (base / (rel + ".py"), base / rel / "__main__.py"):
+                if p.is_file() and goc in p.resolve().parents:
+                    return p.resolve()
+    return None
+
+
+def _quet_nguon_pytest(goc: pathlib.Path) -> tuple[dict[str, tuple[pathlib.Path, str]], list[str]]:
+    """`({nhãn: (đường, loại)}, [lỗi])` — loại ∈ workflow | action | ini | script | shell | make | tox | precommit.
+
+    Nguồn = workflow có lời gọi pytest (+ `NGUON_CO_DINH`) + `pytest.ini` + script Python gọi pytest
+    dưới `THU_MUC_SCRIPT_QUET` + cấu hình trình chạy có mặt (`CAU_HINH_TRINH_CHAY`) + MỌI tệp mà các
+    nguồn ấy và MỌI workflow GỌI (đệ quy, trần `_GIOI_HAN_DE_QUY`, chống vòng). Lỗi = tệp được gọi
+    không tồn tại / không đọc được / đường không giải tĩnh được / chuỗi quá sâu ⇒ ĐỎ (fail-closed).
+    `python -m <gói cài sẵn>` (không có tệp trong kho) không theo được và không phải lỗi."""
+    goc = goc.resolve()
+    nguon: dict[str, tuple[pathlib.Path, str]] = {}
+    loi: list[str] = []
+    da_tham: set[pathlib.Path] = set()
+
+    def nhan(p: pathlib.Path) -> str:
+        return p.resolve().relative_to(goc).as_posix()
+
+    def mo(p: pathlib.Path, loai: str, cac_goc: list[pathlib.Path], sau: int, tu: str) -> None:
+        k = p.resolve()
+        if k in da_tham:
+            return
+        da_tham.add(k)
+        try:
+            noi_dung = p.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as e:
+            loi.append("%s gọi %s nhưng KHÔNG đọc được (%s)" % (tu, nhan(p), type(e).__name__))
+            return
+        nguon.setdefault(nhan(p), (p, loai))
+        for loai2, dich, cd in _loi_goi_cua_nguon(loai, noi_dung):
+            theo(loai2, dich, cd, cac_goc, sau + 1, nhan(p))
+
+    def theo(loai: str, dich: str, cd: str, cac_goc: list[pathlib.Path], sau: int, tu: str) -> None:
+        if loai == "module":
+            p = _giai_module(dich, cd, cac_goc, goc)
+            if p is None:
+                return
+            loai = "script"
+        elif loai == "action":
+            ung = [_giai_duong(posixpath.join(dich, t), cd, cac_goc, goc) for t in ("action.yml", "action.yaml")]
+            p = next((x for x in ung if not isinstance(x, str)), ung[0])
+        else:
+            p = _giai_duong(dich, cd, cac_goc, goc)
+        if isinstance(p, str):
+            loi.append("%s gọi %s %r: %s" % (tu, loai, dich, p))
+            return
+        if sau > _GIOI_HAN_DE_QUY:
+            loi.append(
+                "%s gọi %s: chuỗi gọi sâu quá %d tầng — không theo tiếp được nên KHÔNG coi là sạch"
+                % (tu, nhan(p), _GIOI_HAN_DE_QUY)
+            )
+            return
+        goc_con = [*([b / cd for b in cac_goc] if cd else []), *cac_goc, p.parent, goc]
+        mo(p, loai, list(dict.fromkeys(x.resolve() for x in goc_con)), sau, tu)
+
+    thu_muc_wf = goc / ".github" / "workflows"
     for ten in NGUON_CO_DINH:
         _phai_ton_tai(thu_muc_wf / ten, f"workflow {ten}")
-    ra["pytest.ini"] = (_phai_ton_tai(GOC / "Backend_FastAPI" / "pytest.ini", "pytest.ini"), "ini")
-    for goc_quet in (GOC / ".github" / "scripts", GOC / "tests-e2e"):
-        for p in sorted(goc_quet.rglob("*.py")):
-            if _GOI_PYTEST_TRONG_SCRIPT.search(p.read_text(encoding="utf-8")):
-                ra[p.relative_to(GOC).as_posix()] = (p, "script")
-    return ra
+    for p in sorted([*thu_muc_wf.glob("*.yml"), *thu_muc_wf.glob("*.yaml")]):
+        noi_dung = p.read_text(encoding="utf-8")
+        goi, _ = _doi_so_pytest_trong_workflow(noi_dung)
+        if goi or p.name in NGUON_CO_DINH:
+            nguon[p.name] = (p, "workflow")
+        da_tham.add(p.resolve())
+        for loai, dich, cd in _loi_goi_cua_nguon("workflow", noi_dung):
+            theo(loai, dich, cd, [goc], 1, p.name)
+    nguon["pytest.ini"] = (_phai_ton_tai(goc / "Backend_FastAPI" / "pytest.ini", "pytest.ini"), "ini")
+    for thu_muc in THU_MUC_SCRIPT_QUET:
+        for p in sorted((goc / thu_muc).rglob("*.py")):
+            try:
+                ds, khong_ro = _doi_so_pytest_trong_python(p.read_text(encoding="utf-8"))
+            except SyntaxError:
+                ds, khong_ro = [], ["parse"]
+            if ds or khong_ro:
+                mo(p, "script", [goc, p.parent.resolve()], 1, "quét thư mục %s" % thu_muc)
+    for rel, loai in CAU_HINH_TRINH_CHAY:
+        if (goc / rel).is_file():
+            mo(goc / rel, loai, [(goc / rel).parent.resolve(), goc], 1, "cấu hình trình chạy test")
+    return nguon, loi
+
+
+def _nguon_pytest_cua_ci() -> dict[str, tuple[pathlib.Path, str]]:
+    """`{nhãn: (đường, loại)}` của kho thật (xem `_quet_nguon_pytest`)."""
+    return _quet_nguon_pytest(GOC)[0]
 
 
 _CO_CAM_THEO_LOAI = {
     "workflow": _co_cam_trong_workflow,
+    "action": _co_cam_trong_workflow,
     "ini": _co_cam_trong_addopts,
     "script": _co_cam_trong_script,
+    "shell": _co_cam_trong_shell,
+    "make": lambda s: _co_cam_trong_shell(_van_ban_lenh("make", s)),
+    "tox": lambda s: _co_cam_trong_shell(_van_ban_lenh("tox", s)),
+    "precommit": lambda s: _co_cam_trong_shell(_van_ban_lenh("precommit", s)),
 }
+
+
+def _vi_pham_cua_kho(goc: pathlib.Path) -> list[str]:
+    """Mọi vi phạm của một kho: lỗi theo lời gọi (fail-closed) + cờ cấm ở từng nguồn."""
+    nguon, loi = _quet_nguon_pytest(goc)
+    vi_pham = list(loi)
+    for nhan, (duong, loai) in nguon.items():
+        vi_pham += ["%s bật %r" % (nhan, co) for co in _CO_CAM_THEO_LOAI[loai](duong.read_text(encoding="utf-8"))]
+    return vi_pham
 
 
 class TestHopDongMfaNightly:
@@ -984,13 +1489,10 @@ class TestHopDongMfaNightly:
 
         Gói P6 (nợ 03): danh sách nguồn dựng bằng QUÉT (`_nguon_pytest_cua_ci`), không còn bảng tay — workflow mới gọi
         pytest tự vào, `nightly-backend-pytest.yml` không còn vắng. Nguồn biến mất / quét ra 0 ⇒ ĐỎ (xem
-        `TestNguonPytestCiTuQuet`), không `continue` im lặng như bản cũ.
+        `TestNguonPytestCiTuQuet`), không `continue` im lặng như bản cũ. Lượt sửa Codex 03-12: tệp mà workflow / script GỌI
+        cũng được canh (đệ quy); tệp được gọi mà không đọc được ⇒ ĐỎ ở đây.
         """
-        nguon = _nguon_pytest_cua_ci()
-        vi_pham = []
-        for nhan, (duong, loai) in nguon.items():
-            noi_dung = duong.read_text(encoding="utf-8")
-            vi_pham += ["%s bật %r" % (nhan, co) for co in _CO_CAM_THEO_LOAI[loai](noi_dung)]
+        vi_pham = _vi_pham_cua_kho(GOC)
         assert not vi_pham, (
             "CI bật cờ pytest gỡ lớp che secret khi test đỏ:\n" + "\n".join("    " + v for v in vi_pham)
         )
@@ -2944,6 +3446,180 @@ class TestNguonPytestCiTuQuet:
     )
     def test_script_goi_pytest_bi_canh(self, noi_dung, ky_vong):
         assert ky_vong in _co_cam_trong_script(noi_dung)
+
+
+# ---------------------------------------------------------------------------
+# Lượt sửa Codex 03-12 (K1 CHẶN): bộ quét THEO tệp được gọi; tệp được gọi vắng ⇒ ĐỎ
+# ---------------------------------------------------------------------------
+#: Script shell mang cờ cấm bên trong — workflow chỉ gọi `bash scripts/check.sh`, không có chữ `pytest` nào trong workflow.
+_SCRIPT_CO_L = "#!/usr/bin/env bash\nset -euo pipefail\ncd Backend_FastAPI\npython -m pytest tests -q -l\n"
+
+
+def _kho_gia(tmp_path: pathlib.Path, tep: dict[str, str | bytes]) -> pathlib.Path:
+    """Kho giả tối thiểu cho bộ quét: hai nguồn cố định (`nightly-regression.yml`, `pytest.ini`) + các tệp truyền vào."""
+    tat_ca: dict[str, str | bytes] = {
+        ".github/workflows/nightly-regression.yml": "jobs: {}\n",
+        "Backend_FastAPI/pytest.ini": "[pytest]\naddopts = -q\n",
+        **tep,
+    }
+    for rel, nd in tat_ca.items():
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(nd, bytes):
+            p.write_bytes(nd)
+        else:
+            p.write_text(nd, encoding="utf-8")
+    return tmp_path
+
+
+def _wf_wd(run: str, wd: str) -> str:
+    """Workflow giả có `defaults.run.working-directory` ở job."""
+    return (
+        "jobs:\n  j:\n    defaults:\n      run:\n        working-directory: %s\n"
+        "    steps:\n      - name: x\n        run: %s\n" % (wd, run)
+    )
+
+
+class TestTheoScriptDuocGoi:
+    @pytest.mark.parametrize(
+        ("lenh", "tep_them"),
+        [
+            ("bash scripts/check.sh", {}),
+            ("sh scripts/check.sh", {}),
+            ("./scripts/check.sh", {}),
+            ("source scripts/check.sh", {}),
+            (". scripts/check.sh", {}),
+            ("timeout 600 bash scripts/check.sh --nhanh", {}),
+            ("KQ=$(bash scripts/check.sh)", {}),
+            ("cd scripts && bash check.sh", {}),
+            ("bash scripts/ngoai.sh", {"scripts/ngoai.sh": "echo bat dau\nbash scripts/check.sh\n"}),
+            (
+                "python scripts/chay.py",
+                {"scripts/chay.py": "import subprocess\nsubprocess.run(['bash', 'scripts/check.sh'])\n"},
+            ),
+        ],
+        ids=[
+            "bash", "sh", "cham-gach", "source", "cham", "timeout", "thay-the-lenh", "cd-roi-goi", "long-hai-tang",
+            "python-goi-bash",
+        ],
+    )
+    def test_workflow_goi_script_shell_co_pytest_l_bi_bat(self, tmp_path, lenh, tep_them):
+        """Kịch bản Codex K1: workflow MỚI chỉ gọi script; `pytest -l` nằm TRONG script ⇒ ĐỎ, nêu đúng tệp script."""
+        goc = _kho_gia(tmp_path, {".github/workflows/moi.yml": _wf_gia(lenh), "scripts/check.sh": _SCRIPT_CO_L, **tep_them})
+        vi_pham = _vi_pham_cua_kho(goc)
+        assert "scripts/check.sh bật '-l'" in vi_pham, vi_pham
+
+    def test_working_directory_cua_job_duoc_dung_de_tim_script(self, tmp_path):
+        goc = _kho_gia(
+            tmp_path,
+            {
+                ".github/workflows/moi.yml": _wf_wd("bash ../scripts/check.sh", "Backend_FastAPI"),
+                "scripts/check.sh": _SCRIPT_CO_L,
+            },
+        )
+        assert "scripts/check.sh bật '-l'" in _vi_pham_cua_kho(goc)
+
+    @pytest.mark.parametrize(
+        ("lenh", "tep", "nhan"),
+        [
+            ("make test", {"Makefile": "test:\n\tpython -m pytest tests -l\n"}, "Makefile"),
+            ("tox -e py312", {"tox.ini": "[testenv]\ncommands =\n    pytest -l tests\n"}, "tox.ini"),
+            (
+                "pre-commit run --all-files",
+                {
+                    ".pre-commit-config.yaml": "repos:\n  - repo: local\n    hooks:\n      - id: t\n        name: t\n"
+                    "        entry: python -m pytest -l\n        language: system\n"
+                },
+                ".pre-commit-config.yaml",
+            ),
+            (
+                "nox -s tests",
+                {"noxfile.py": "import nox\n\n\n@nox.session\ndef tests(session):\n    session.run('pytest', '-l')\n"},
+                "noxfile.py",
+            ),
+            (
+                "python -m congcu.chay",
+                {"congcu/__init__.py": "", "congcu/chay.py": "import pytest\n\npytest.main(['tests', '-l'])\n"},
+                "congcu/chay.py",
+            ),
+        ],
+        ids=["make", "tox", "pre-commit", "nox", "python-m-module-trong-kho"],
+    )
+    def test_trinh_chay_khac_toi_pytest_bi_canh(self, tmp_path, lenh, tep, nhan):
+        """§6 — đường khác tới pytest: Makefile / tox / pre-commit / nox / module trong kho."""
+        goc = _kho_gia(tmp_path, {".github/workflows/moi.yml": _wf_gia(lenh), **tep})
+        assert "%s bật '-l'" % nhan in _vi_pham_cua_kho(goc)
+
+    @pytest.mark.parametrize(
+        ("lenh", "tep_them"),
+        [
+            ("bash scripts/khong-co.sh", {}),
+            ("./scripts/khong-co.sh", {}),
+            ('bash "$THU_MUC/check.sh"', {}),
+            ("bash /tmp/check.sh", {}),
+            ("bash scripts/ngoai.sh", {"scripts/ngoai.sh": "bash scripts/mat-tich.sh\n"}),
+            ("bash scripts/nhi-phan.sh", {"scripts/nhi-phan.sh": b"\xff\xfe\x00bash\n"}),
+            ("python scripts/khong_co.py", {}),
+            ("make test", {}),
+        ],
+        ids=[
+            "bash-vang", "cham-gach-vang", "duong-bien", "duong-tuyet-doi", "long-vang", "khong-doc-duoc", "python-vang",
+            "make-khong-makefile",
+        ],
+    )
+    def test_tep_duoc_goi_vang_hoac_khong_doc_duoc_la_do(self, tmp_path, lenh, tep_them):
+        """Fail-closed: không đọc được tệp được gọi thì KHÔNG được coi là sạch (không bỏ qua im lặng)."""
+        goc = _kho_gia(tmp_path, {".github/workflows/moi.yml": _wf_gia(lenh), **tep_them})
+        _, loi = _quet_nguon_pytest(goc)
+        assert loi, "tệp được gọi vắng / không đọc được mà bộ quét im lặng: %s" % lenh
+        assert any(x.startswith(("moi.yml ", "scripts/")) for x in loi), loi
+
+    def test_vong_goi_dung_lai_khong_treo(self, tmp_path):
+        goc = _kho_gia(
+            tmp_path,
+            {
+                ".github/workflows/moi.yml": _wf_gia("bash scripts/a.sh"),
+                "scripts/a.sh": "bash scripts/b.sh\n",
+                "scripts/b.sh": "bash scripts/a.sh\npython -m pytest t -q\n",
+            },
+        )
+        nguon, loi = _quet_nguon_pytest(goc)
+        assert loi == [] and {"scripts/a.sh", "scripts/b.sh"} <= set(nguon), (loi, sorted(nguon))
+
+    def test_chuoi_goi_qua_tran_la_do(self, tmp_path):
+        so = _GIOI_HAN_DE_QUY + 2
+        chuoi = {"scripts/s%d.sh" % i: "bash scripts/s%d.sh\n" % (i + 1) for i in range(so)}
+        chuoi["scripts/s%d.sh" % so] = "echo het\n"
+        goc = _kho_gia(tmp_path, {".github/workflows/moi.yml": _wf_gia("bash scripts/s0.sh"), **chuoi})
+        _, loi = _quet_nguon_pytest(goc)
+        assert any("sâu quá" in x for x in loi), loi
+
+    def test_script_sach_duoc_goi_van_xanh(self, tmp_path):
+        """Không đỏ nhầm: `wc -l`, `curl -vv`, `bash -c '…'`, heredoc Python có dòng `source = 1`, lời gọi pytest sạch."""
+        sach = (
+            "set -euo pipefail\nwc -l < /tmp/x\ncurl -vv http://x\nbash -c 'echo hi'\n"
+            "python - <<'PY'\nsource = 1\nimport subprocess\nsubprocess.run(['wc', '-l', 'x'])\nPY\n"
+            'echo "xong (kết quả: $RC). Mở log"\npython -m pytest tests -q --tb=short\n'
+        )
+        goc = _kho_gia(tmp_path, {".github/workflows/moi.yml": _wf_gia("bash scripts/sach.sh"), "scripts/sach.sh": sach})
+        nguon, _ = _quet_nguon_pytest(goc)
+        assert "scripts/sach.sh" in nguon, "tiền đề: bộ quét phải THEO tới script được gọi"
+        assert _vi_pham_cua_kho(goc) == []
+
+    def test_kho_that_moi_tep_duoc_goi_deu_theo_duoc(self):
+        """Kho thật: 0 lỗi theo lời gọi, và phép theo CÓ chạy (sàn: `frontend-image-smoke.yml` gọi
+        `bash .github/scripts/frontend-smoke-check.sh` — tệp shell ấy phải nằm trong tập canh)."""
+        nguon, loi = _quet_nguon_pytest(GOC)
+        assert loi == [], loi
+        assert nguon.get(".github/scripts/frontend-smoke-check.sh", (None, None))[1] == "shell", sorted(nguon)
+
+    def test_kho_that_liet_ke_duong_khac_toi_pytest(self):
+        """§6 liệt kê bằng máy: mọi tệp cấu hình trình chạy test (tox / nox / pre-commit / Makefile)
+        có mặt đều trong tập canh."""
+        nguon, _ = _quet_nguon_pytest(GOC)
+        co_mat = [rel for rel, _ in CAU_HINH_TRINH_CHAY if (GOC / rel).is_file()]
+        assert ".pre-commit-config.yaml" in co_mat, "tiền đề: kho hiện có .pre-commit-config.yaml (đo 03-12)"
+        assert [rel for rel in co_mat if rel not in nguon] == []
 
 
 # ---------------------------------------------------------------------------
