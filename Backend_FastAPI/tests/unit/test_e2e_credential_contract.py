@@ -719,8 +719,7 @@ def _co_cam_trong_script(noi_dung: str) -> list[str]:
         cac_ds, khong_ro = _doi_so_pytest_trong_python(noi_dung)
     except SyntaxError as e:
         return thay + ["script Python không parse được (%s) — không canh được thì KHÔNG được coi là sạch" % e.msg]
-    for ds in cac_ds:
-        thay += _co_cam_trong_doi_so(ds)
+    thay += _co_cam_trong_doi_so(re.findall(r"""["'](-[A-Za-z]+)["']""", noi_dung))
     return thay + ["dãy đối số pytest không phân tích tĩnh được: %s" % x for x in khong_ro]
 
 
