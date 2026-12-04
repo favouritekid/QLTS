@@ -4,8 +4,8 @@ middleware), CSDL test, DỮ LIỆU GIẢ. Đo WIRING (router → deps → enfor
 
 * K3 — cờ = hành vi thật: với từng vai (6 vai), ``href`` có trong ``GET /api/me/navigation`` ⇔ ``GET <API chính>`` của vai ấy
   QUA cổng. Phân loại mã của request thật (lượt sửa Codex 04-12, K4): 2xx hoặc mã lỗi dữ liệu trong
-  ``deps.NAVIGATION_DATA_ERROR_STATUS`` (400 / 409 / 422 — CÙNG hằng với bộ đánh giá menu) = QUA; 401 / 403 / 404 = TỪ CHỐI;
-  MỌI mã khác (503, 5xx, 3xx, 410, 429…) hoặc ngoại lệ ⇒ ca ĐỎ kèm thông báo — không bao giờ âm thầm tính là qua (lỗi hạ
+  ``deps.NAVIGATION_DATA_ERROR_STATUS`` (400 / 422 — CÙNG hằng với bộ đánh giá menu) = QUA; 401 / 403 / 404 = TỪ CHỐI;
+  MỌI mã khác (503, 5xx, 3xx, 409, 410, 429…) hoặc ngoại lệ ⇒ ca ĐỎ kèm thông báo — không bao giờ âm thầm tính là qua (lỗi hạ
   tầng làm menu lẫn request cùng "qua" là xanh giả). Đây cũng là chỗ bắt chặn nằm trong thân handler (kế hoạch Q8). Bảng
   quyền = mẫu (seed lúc khởi động) + dòng chỉ-có-trong-migration liên quan menu (``role:manager /api/reopen-requests GET``
   — ``leadreopen_b_20260609``).
@@ -30,6 +30,8 @@ from app.utils.exceptions import (
     AccessStateUnavailable,
     BusinessRuleViolation,
     ConflictError,
+    DuplicateResourceError,
+    GoneError,
     ServiceError,
     ServiceUnavailableError,
 )
@@ -240,6 +242,9 @@ async def test_k5_enforcer_nem_loi_thi_503(client, seed_lead_dependencies, monke
 
 # Codex L1 K2 (04-12): cổng ĐÃ phân loại ném lỗi — vá đúng MỘT hàm cổng (``require_admin``) ở bộ đánh giá menu.
 #: Lỗi NGOÀI "từ chối" và NGOÀI danh sách lỗi dữ liệu ⇒ 503 cả phản hồi.
+#: Codex L1 lượt 2 (04-12): 409 RỜI danh sách "qua" (``ConflictError`` còn mang deadlock CSDL / kill-switch hạ tầng) ⇒
+#: ``conflict_409`` chuyển từ nhóm đối chứng sang đây, thêm ``duplicate_409`` / ``http_409`` (mỗi đường vào 409 một ca);
+#: ``gone_410`` (lớp miền mã < 500) — để ai rút luật thành "lỗi miền mã < 500 thì qua" thấy đỏ.
 _LOI_HA_TANG = {
     "service_unavailable": ServiceUnavailableError,
     "lop_con_503": AccessStateUnavailable,
@@ -247,11 +252,14 @@ _LOI_HA_TANG = {
     "http_500": lambda: HTTPException(status_code=500, detail="cổng hỏng (giả)"),
     "http_ma_la_418": lambda: HTTPException(status_code=418, detail="cổng mã lạ (giả)"),
     "ngoai_le_khong_mien": lambda: RuntimeError("cổng hỏng (giả)"),
+    "conflict_409": lambda: ConflictError(detail="xung đột (giả)"),
+    "duplicate_409": lambda: DuplicateResourceError(detail="trùng (giả)"),
+    "http_409": lambda: HTTPException(status_code=409, detail="xung đột (giả)"),
+    "gone_410": lambda: GoneError(detail="hết hạn (giả)"),
 }
-#: Lỗi dữ liệu ĐƯỢC LIỆT KÊ (``deps.NAVIGATION_DATA_ERROR_STATUS``) ⇒ mục vẫn tính QUA.
+#: Lỗi dữ liệu ĐƯỢC LIỆT KÊ (``deps.NAVIGATION_DATA_ERROR_STATUS`` = 400 / 422) ⇒ mục vẫn tính QUA.
 _LOI_DU_LIEU = {
     "business_rule_400": lambda: BusinessRuleViolation(detail="dữ liệu (giả)"),
-    "conflict_409": lambda: ConflictError(detail="xung đột (giả)"),
     "http_422": lambda: HTTPException(status_code=422, detail="đầu vào (giả)"),
 }
 
