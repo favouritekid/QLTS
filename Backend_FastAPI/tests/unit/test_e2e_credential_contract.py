@@ -849,7 +849,9 @@ def _co_cam_addopts_van_ban(van_ban: str, nghiem: bool = True) -> list[str]:
         for m in re.finditer(r"PYTEST_ADDOPTS", dong):
             gt = _gia_tri_addopts(dong, m.end())
             if gt is not None:
-                if re.search(r"[$`]", gt):
+                # Lượt sửa Codex lượt 3 (K1-d): `\` (thoát — `printf 'PYTEST_ADDOPTS=-l\n'` cho giá trị THẬT `-l`) và `%`
+                # (định dạng — `printf 'PYTEST_ADDOPTS=%s\n' "-l"`) cũng là giá trị không giải tĩnh được ⇒ ĐỎ.
+                if re.search(r"[$`\\%]", gt):
                     thay.append("PYTEST_ADDOPTS đặt bằng giá trị không giải tĩnh được: %s" % dong.strip()[:160])
                 else:
                     thay += _co_cam_trong_doi_so(gt.split())
@@ -4887,3 +4889,25 @@ class TestThanHeredocKhongNhayThayLenh:
     def test_than_heredoc_co_nhay_hoac_da_thoat_khong_do_nham(self, run):
         """Heredoc CÓ nháy không thay lệnh; `\\$(…)` đã thoát; `$((…))` là số học; `wc -l` không phải cờ pytest ⇒ XANH."""
         assert _co_cam_trong_workflow(_wf_gia(run)) == []
+
+
+# ---------------------------------------------------------------------------
+# Lượt sửa Codex lượt 3 (K1-d): giá trị `PYTEST_ADDOPTS` có `\` hoặc `%` ⇒ không phân tích được ⇒ ĐỎ
+# ---------------------------------------------------------------------------
+class TestAddoptsGiaTriThoatHoacDinhDang:
+    @pytest.mark.parametrize(
+        "run",
+        [
+            "printf 'PYTEST_ADDOPTS=-l\\n' >> \"$GITHUB_ENV\"\nbash scripts/sach.sh",
+            "printf 'PYTEST_ADDOPTS=%s' \"-l\" >> \"$GITHUB_ENV\"\nbash scripts/sach.sh",
+        ],
+        ids=["printf-thoat-n", "printf-phan-tram-s"],
+    )
+    def test_gia_tri_thoat_hoac_dinh_dang_la_do(self, run):
+        """Kịch bản Codex: `printf` diễn giải `\\n` / `%s` ⇒ giá trị THẬT là `-l`, còn văn bản là `-l\\n` / `%s` — không khớp
+        mẫu cờ ⇒ bản trước xanh giả. Không phân tích được thì KHÔNG coi là sạch."""
+        thay = _co_cam_trong_workflow(_wf_gia(run))
+        assert any(x.startswith("PYTEST_ADDOPTS đặt bằng giá trị không giải tĩnh được") for x in thay), thay
+
+    def test_gia_tri_thuong_khong_do_nham(self):
+        assert _co_cam_trong_workflow(_wf_gia('echo "PYTEST_ADDOPTS=-q -p no:cacheprovider" >> "$GITHUB_ENV"')) == []
