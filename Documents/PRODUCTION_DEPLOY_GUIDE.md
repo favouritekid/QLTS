@@ -23,7 +23,7 @@
 [ ] 3. Backup DB
 [ ] 4. Prune Docker cache (nếu disk > 70%)
 [ ] 5. Pull code
-[ ] 6. Build + Deploy
+[ ] 6. Build + Deploy  (có tạo lại celery-worker ⇒ đọc mục 6b TRƯỚC khi dừng nó)
 [ ] 7. Verify healthy
 [ ] 8. Verify migration/sync
 [ ] 9. Seed (nếu có template mới) — dry-run trước
@@ -96,6 +96,11 @@ docker compose -f docker-compose.yml --env-file .env.production --profile produc
     build backend celery-worker celery-beat frontend nginx
 
 # Deploy — liệt kê service TƯỜNG MINH, KHÔNG `up -d` trần
+#
+# ⚠️ Lệnh dưới TẠO LẠI celery-worker: hạn dừng mặc định 10 s và KHÔNG ngừng nhận việc trước —
+#    việc ACK sớm đang chạy lúc đó MẤT. Đọc mục 6b. Làm bước 1–2 của 6b (ngừng nhận việc +
+#    xác nhận) NGAY TRƯỚC lệnh này, sau build. Lệnh này chính là việc "tạo lại" (ảnh đổi) —
+#    đừng chạy bước 3 của 6b riêng trước nó. Xong thì kiểm `active_queues` (6b, "Sau khi tạo lại").
 docker compose -f docker-compose.yml --env-file .env.production --profile production \
     up -d --wait postgres redis backend celery-worker celery-beat frontend
 
@@ -132,6 +137,8 @@ này mới hở.
 ```bash
 docker compose -f docker-compose.yml --env-file .env.production --profile production \
     build backend celery-worker celery-beat
+# ⚠️ Lệnh `up -d` dưới cũng TẠO LẠI celery-worker (hạn dừng 10 s, không ngừng nhận việc trước):
+#    làm bước 1–2 của mục 6b NGAY TRƯỚC nó, sau build; không chạy bước 3 của 6b riêng.
 docker compose -f docker-compose.yml --env-file .env.production --profile production up -d backend celery-worker celery-beat
 ```
 
@@ -157,7 +164,7 @@ tiến trình con". Hai việc khác hẳn nhau, đừng gộp:
 
 | | Thay tiến trình CON | Dừng / tạo lại cả CONTAINER |
 |---|---|---|
-| Do cái gì | `worker_max_tasks_per_child=50` (sau 50 việc) và `worker_max_memory_per_child=256_000` KiB (`Backend_FastAPI/app/celery_app.py`) | `up -d` khi ảnh / cấu hình đổi, `docker stop`, bước 4c của `scripts/deploy.sh` |
+| Do cái gì | `worker_max_tasks_per_child=50` (sau 50 việc) và `worker_max_memory_per_child=256_000` KiB (`Backend_FastAPI/app/celery_app.py`) | `up -d` khi ảnh / cấu hình đổi (bước 6, Rollback, MFA pha B, Step 8 của `scripts/deploy.sh`), `docker stop`, bước 4c của `scripts/deploy.sh` |
 | Việc đang chạy | **An toàn**: con chỉ thoát SAU khi việc xong và kết quả đã gửi (billiard `pool.py::workloop` kiểm bộ nhớ sau `put((READY, …))`) [ĐỌC MÃ] | **Không chắc**: SIGTERM = tắt "ấm" (ngừng nhận việc mới, chờ việc đang chạy xong); quá hạn `-t` thì SIGKILL cả container, việc dở dang dừng giữa chừng [ĐỌC MÃ `celery/apps/worker.py`] |
 | Mất việc? | Không | Có thể — xem "ACK" ngay dưới |
 
@@ -169,7 +176,8 @@ tiến trình con". Hai việc khác hẳn nhau, đừng gộp:
   `acks_late=True`). **33 task còn lại ACK sớm** — gồm cả 5 task email
   (`app/tasks/email_tasks.py`: đặt lại mật khẩu, cảnh báo đăng nhập, xác nhận đổi mật khẩu,
   magic link, xác nhận nhập học). Việc ACK sớm đang chạy mà bị SIGKILL thì **MẤT**, không tự
-  chạy lại; `autoretry_for` không cứu được vì tiến trình đã chết.
+  chạy lại; `autoretry_for` không cứu được vì tiến trình đã chết. (Câu "không tự chạy lại" chỉ
+  đúng với việc ACK sớm — task ACK muộn có đường khác, xem gạch cuối của mục này.)
 - `task_reject_on_worker_lost=True` (`celery_app.py`) CHỈ có tác dụng với task ACK muộn
   (`request.py`, nhánh `if self.task.acks_late`). Nó **không** cứu 33 task kia. Cũng đừng
   đổi vội các task sang ACK muộn: việc chạy HAI lần (gửi trùng email, ghi trùng) có thể tệ
@@ -181,45 +189,198 @@ tiến trình con". Hai việc khác hẳn nhau, đừng gộp:
 
 **Hạn chờ — ngắn hơn việc dài nhất.** `scripts/deploy.sh` bước 4c dừng worker bằng
 `docker stop -t 60` (60 giây). `docker-compose.yml` không đặt `stop_grace_period`, nên mọi
-đường dừng worker bằng `up -d` (đường tay ở bước 6; Step 8 khi cold cutover, nơi không có
-4c) rơi về mặc định Compose **10 giây** [theo tài liệu Compose, chưa đo trên VPS]. Giới hạn
-thời gian của task là 580 / 600 giây (riêng `lead_unassigned_watchdog_task` 900 giây), nên
-một việc hợp lệ có thể chạy lâu hơn hạn dừng nhiều lần. Ví dụ trong mã: `_send_email` mở
-`smtplib.SMTP(…)` KHÔNG có `timeout=` ⇒ SMTP kẹt có thể treo tới giới hạn thời gian của task
-[SUY — chưa đo]. `scripts/deploy.sh` **không** ngừng nhận việc trước khi dừng container.
+đường dừng worker bằng `up -d` (đường tay ở bước 6, Rollback, MFA pha B; Step 8 của
+`deploy.sh` khi cold cutover, nơi không có 4c) rơi về mặc định Compose **10 giây** [theo tài
+liệu Compose, chưa đo trên VPS]. Giới hạn thời gian của task là 580 / 600 giây (riêng
+`lead_unassigned_watchdog_task` 900 giây), nên một việc hợp lệ có thể chạy lâu hơn hạn dừng
+nhiều lần. Ví dụ trong mã: `_send_email` mở `smtplib.SMTP(…)` KHÔNG có `timeout=` ⇒ SMTP
+kẹt có thể treo tới giới hạn thời gian của task [SUY — chưa đo]. `scripts/deploy.sh`
+**không** ngừng nhận việc trước khi dừng container — nên người làm phải ngừng nhận việc
+TRƯỚC, bằng các bước dưới.
 
-**Quy trình khi cần tạo lại worker** (các lệnh `control` / `inspect` đọc từ mã Celery 5.5.3,
-**chưa chạy thử trên production** — kiểm một lần ở lượt đầu):
+**Chọn đường — 6b ghép với `scripts/deploy.sh` thế nào** (đọc TRƯỚC khi làm bất kỳ bước nào;
+bước 1–4 là số của MỤC NÀY, không phải "Step 4c" của `deploy.sh`):
 
+| Bạn đang ở | Bước 1–2 (ngừng nhận việc + xác nhận) | Bước 3 riêng | Ai tạo lại worker |
+|---|---|---|---|
+| **A. `scripts/deploy.sh`** (kể cả khi `.github/workflows/deploy.yml` gọi nó qua SSH) | CÓ — ngay TRƯỚC khi chạy script (với `deploy.yml`: ngay trước khi duyệt run) | **KHÔNG** | script: Step 4c dừng, Step 8 `up -d` |
+| **A′. Đường tay ở bước 6 / Rollback** — đổi ảnh, không qua script | CÓ — sau `build`, ngay trước lệnh `up -d` của chính mục ấy | **KHÔNG** | lệnh `up -d` của mục ấy (hạn 10 s) |
+| **B. Chỉ đổi cấu hình / env của worker, mã trùng mã đang chạy** (vd. nâng trần bộ nhớ, MFA pha B) | CÓ | CÓ — hoặc chính lệnh `up -d` của mục ấy (MFA pha B), không cả hai | bước 3 |
+
+**Đường A — thứ tự thật của `scripts/deploy.sh`** (đọc từ script, chưa chạy thử):
+
+- Step 4 `build --parallel` toàn bộ ảnh → Step 4b preflight cấu hình trên ảnh vừa build.
+- **Step 4c** (bỏ qua khi `COLD_CUTOVER=true`): dừng LẦN LƯỢT `celery-beat` (`-t 10`), `backend`
+  (`-t 35`), `celery-worker` (`-t 60`), rồi đo cửa ghi đã đóng. Không ngừng nhận việc trước.
+- Step 5 `pg_dump` → Step 6 migration (container một lần) → Step 7 kiểm trước → **Step 8**
+  `up -d backend celery-worker celery-beat`: tạo container MỚI từ ảnh MỚI. Tiến trình worker mới
+  chạy lại `-Q default,celery` nên TỰ nghe lại cả hai hàng đợi — không cần `add_consumer`.
+- Cold cutover: không có 4c; container worker cũ chạy tới Step 8 và bị thay ở đó với hạn mặc
+  định 10 s.
+
+Vì sao đường A CHỈ làm bước 1–2, KHÔNG làm bước 3 — ba lý do, đều đọc từ mã:
+
+1. Bước 3 sinh ra một worker MỚI đang nghe cả hai hàng đợi; 4c sau đó dừng chính nó sau 60 s
+   mà không ngừng nhận việc ⇒ làm trọn 6b rồi mới chạy script là mất đúng lớp bảo vệ của bước 1.
+2. Bước 3 với ảnh mới = worker mã MỚI chạy trước backend + migration (Step 6) — ngược trật tự
+   script giữ, và là kiểu lệch phiên bản worker / backend mà bước 6 ở trên cảnh báo.
+3. Step 3b của lần `deploy.sh` KẾ TIẾP so image ID mọi service đang chạy với marker lần deploy
+   trước; worker bị tạo lại tay bằng ảnh khác ⇒ lệch ⇒ script DỪNG trước build.
+
+Đường A′ cũng bỏ bước 3 riêng: lệnh `up -d` của mục ấy ĐÃ là việc tạo lại, và chạy bước 3 trước
+nó tách worker mã mới khỏi backend (lý do 2).
+
+**Khe của đường A (có thật, chưa đo).** Script là MỘT lệnh liền, không chèn được bước tay giữa
+Step 4 và 4c. Khe từ lúc làm bước 2 tới lúc 4c dừng worker = phần còn lại của Step 1–4b (kéo
+mã, build, preflight — vài phút, lâu hơn nếu build lạnh [SUY]). Trong khe đó worker không nhận
+việc mới (việc nằm lại Redis) nhưng việc hẹn giờ đã có trong worker vẫn tự chạy (xem bước 2);
+4c rồi cho chúng tối đa 60 s. Khe dài hơn ~15 phút thì `celery-heartbeat-monitor.sh` báo —
+báo trước cho người trực. Muốn rút khe thì làm bước 1–2 SÁT lúc bắt đầu, đừng làm sớm.
+
+**Cách lùi khi bỏ dở** — làm bước 1 rồi KHÔNG tạo lại (đổi ý; hoặc `deploy.sh` / `deploy.yml`
+dừng TRƯỚC 4c: cổng SHA từ chối, build đỏ, preflight đỏ, không ai duyệt): worker cũ vẫn chạy
+nhưng ĐANG ĐIẾC, việc cứ chất trong Redis. Nghe lại bằng chính hàm `ctl` / `loc_hangdoi` ở mục
+"Công cụ" dưới:
+
+```bash
+ctl control add_consumer default -t 10
+ctl control add_consumer celery -t 10
+ctl inspect active_queues -t 10 -j | loc_hangdoi     # phải in ['celery', 'default']
+```
+
+Nếu `deploy.sh` dừng SAU 4c: container worker cũ đã bị dừng; nếu script mở lại container cũ
+(nhánh lùi của nó) thì tiến trình mới tự nghe lại cả hai hàng đợi — nhưng VẪN chạy lệnh
+`inspect active_queues` ở trên để thấy tận mắt.
+
+**Điều kiện để dùng đường B ("mã trùng mã đang chạy")** — đo, đừng tin trí nhớ. Ảnh worker dựng
+từ `Backend_FastAPI/`; so thư mục ấy giữa SHA đang chạy (dòng `# deployed-sha` trong marker mà
+`deploy.sh` ghi sau mỗi lần deploy — đường mặc định `/opt/qlts-ops/rollback/last-deploy.marker`,
+đổi được bằng `QLTS_ROLLBACK_OPS_DIR`; [PHẢI-ĐO trên VPS]) với cây đang có:
+
+```bash
+SHA_CHAY=$(awk -F'\t' '$1=="# deployed-sha"{print $2}' /opt/qlts-ops/rollback/last-deploy.marker)
+[ "${#SHA_CHAY}" -eq 40 ] || { echo "DUNG LAI: không đọc được SHA đang chạy từ marker."; exit 1; }
+LECH=$(git diff --name-only "$SHA_CHAY" HEAD -- Backend_FastAPI/) \
+    || { echo "DUNG LAI: git diff lỗi — không so được."; exit 1; }
+[ -z "$LECH" ] || { echo "DUNG LAI: mã ảnh worker ĐÃ ĐỔI so với bản đang chạy — đi đường A, không dùng bước 3."; exit 1; }
+```
+
+Ra "DUNG LAI" thì KHÔNG dùng đường B. (Đổi riêng `docker-compose.yml` — trần bộ nhớ, env — không
+làm đổi thư mục ấy, nên vẫn qua cổng này.)
+
+**Công cụ dùng chung — chạy NGOÀI cgroup của worker.** Mọi lệnh `celery control` / `inspect`
+của 6b chạy trong một container MỘT LẦN (`run --rm`), KHÔNG `exec` vào worker. Lý do: `exec`
+chạy thêm một tiến trình Python (nạp ứng dụng Celery) TRONG cgroup của worker; lần GO đầu,
+bước 1–2 chạy trên container cũ — trần 512M, đỉnh đo 488,6 MiB, biên ~23 MiB (số đo
+03-12-2026) — nên một tiến trình thêm có thể đẩy cgroup vượt trần, kernel giết một tiến
+trình trong cgroup, có thể là con đang chạy việc ACK sớm [SUY — chưa đo; Codex 04-12]. Quy tắc
+giữ cả khi trần đã lên 768M: lệnh điều khiển không được ăn bộ nhớ của thứ nó đang bảo vệ.
+
+Service dùng cho container một lần: **`celery-beat`**. Lý do (đọc `docker-compose.yml`): cùng
+`Dockerfile` và cùng `env_file` + `CELERY_BROKER_URL` (`redis://redis:6379/2`) với worker ⇒ tới
+đúng broker, cùng ứng dụng `app.celery_app`; hai cờ `RUN_MIGRATIONS_ON_STARTUP` /
+`RUN_SYNC_NOTIFICATION_RULES_ON_STARTUP` đóng cứng `"false"` (khác `backend`, mặc định `true` —
+chọn `backend` mà quên `--entrypoint` là chạy migration); trần 256M là cgroup RIÊNG, nếu nó bị
+giết thì chỉ chính nó chết. `--entrypoint celery` bỏ qua `docker-entrypoint.sh`; `--no-deps`
+bỏ `depends_on: backend`. Nếu one-off bị giết (rc 137) [SUY — chưa đo bộ nhớ lệnh điều khiển]
+thì đổi `celery-beat` thành `celery-worker` trong hàm dưới (cùng ảnh / env, trần theo
+`docker-compose.yml` trên đĩa) rồi chạy lại.
+
+```bash
+ctl() {
+    docker compose -f docker-compose.yml --env-file .env.production --profile production \
+        run --rm -T --no-deps --entrypoint celery celery-beat -A app.celery_app "$@"
+}
+# Bộ lọc: CHỈ in TÊN task + id (+ giờ hẹn `eta` nếu có). JSON của `inspect … -j` đi qua ống vào
+# python3, KHÔNG ra màn hình — mỗi việc mang cả tham số (vd. `reset_url` của email đặt lại mật
+# khẩu). Đừng thay bằng `grep` trên JSON: tham số có thể chứa đúng chuỗi `"name"`.
+loc_task() {
+    python3 -c 'import sys,json; r=[t for v in json.load(sys.stdin).values() for t in v]; [print(t.get("eta",""), (t.get("request") or t)["name"], (t.get("request") or t)["id"]) for t in r]; print("TONG", len(r))'
+}
+# Tên hàng đợi worker đang nghe (cấu hình hàng đợi, không có dữ liệu cá nhân).
+loc_hangdoi() {
+    python3 -c 'import sys,json; print(sorted(q["name"] for v in json.load(sys.stdin).values() for q in v))'
+}
+```
+
+Định nghĩa MỘT lần trong phiên shell, rồi dùng ở mọi bước dưới. Cần `python3` trên máy chủ
+(`command -v python3`); thiếu ⇒ dừng, đừng đổi sang cách in thẳng. Ống lỗi (không node nào
+trả lời, JSON hỏng) ra `Traceback` / mã ≠ 0 — đó là "chưa biết", xem bước 4. `--rm` xoá luôn
+container và log của nó; trước khi chạy `deploy.sh` kiểm không còn one-off nào sót:
+`docker ps -a --filter label=com.docker.compose.oneoff=True --format '{{.Names}} {{.Status}}'`
+phải rỗng.
+
+**Quy trình khi cần tạo lại worker** (các lệnh `control` / `inspect`, hàm `ctl` và bộ lọc đọc
+từ mã Celery 5.5.3, **chưa chạy thử trên production** — kiểm một lần ở lượt đầu, kể cả đầu ra
+`active_queues` rỗng sau `cancel_consumer`):
+
+0. **Chuẩn bị** (mọi đường):
+   - **Redis còn giữ nổi hàng đợi không?** Hàng đợi Celery dùng CHUNG Redis với cache; Redis đặt
+     `maxmemory 512mb` + `allkeys-lru` (`docker-compose.yml`) — chạm trần thì Redis có thể bỏ
+     khoá, kể cả hàng đợi chưa ai nhận, nên câu "việc nằm chờ trong hàng đợi, worker mới sẽ nhận"
+     chỉ đúng khi Redis chưa chạm trần [SUY — chưa đo]. Ghi lại `evicted_keys` TRƯỚC:
+     ```bash
+     docker compose -f docker-compose.yml --env-file .env.production --profile production \
+         exec -T redis redis-cli INFO memory | grep -E '^(used_memory_human|maxmemory_human|maxmemory_policy):'
+     docker compose -f docker-compose.yml --env-file .env.production --profile production \
+         exec -T redis redis-cli INFO stats | grep -E '^evicted_keys:'
+     ```
+     `used_memory` sát `maxmemory` ⇒ DỪNG, xử lý Redis trước. `evicted_keys` > 0 nghĩa là Redis
+     ĐÃ từng bỏ khoá: đo lại sau vài phút, còn tăng ⇒ DỪNG. Đừng ngừng nhận việc khi chưa rõ
+     hàng đợi có giữ nổi không. Sau khi worker nghe lại, `evicted_keys` không được tăng so với
+     số ghi ở đây.
+   - **Đường B: `build` TRƯỚC bước 1** (không phải ở bước 3). Build chậm đặt sau bước 2 là nới
+     rộng đúng khe "đã xác nhận rảnh → tạo lại" (xem bước 2). Worker có ảnh RIÊNG (xem bước 6)
+     nên phải build nó, kẻo `up` dùng lại ảnh cũ; nhanh nếu mã không đổi. Chạy cổng "mã trùng"
+     (mục "Điều kiện để dùng đường B", ở trên) TRƯỚC, rồi mới build:
+     ```bash
+     docker compose -f docker-compose.yml --env-file .env.production --profile production \
+         build celery-worker
+     ```
+     Đường A / A′: `build` nằm sẵn trong script / trong lệnh build của mục ấy; không build thêm.
 1. **Ngừng nhận việc MỚI** (worker vẫn chạy nốt việc đang có). Worker nghe hai hàng đợi
    `default` và `celery` (`-Q default,celery`); `cancel_consumer` bảo worker thôi nghe một
    hàng đợi theo tên (`celery/worker/control.py`):
    ```bash
-   docker compose -f docker-compose.yml --env-file .env.production --profile production \
-       exec -T celery-worker celery -A app.celery_app control cancel_consumer default
-   docker compose -f docker-compose.yml --env-file .env.production --profile production \
-       exec -T celery-worker celery -A app.celery_app control cancel_consumer celery
+   ctl control cancel_consumer default -t 10
+   ctl control cancel_consumer celery -t 10
+   ctl inspect active_queues -t 10 -j | loc_hangdoi     # phải in []
    ```
-   Xác nhận đã thôi nghe: `inspect active_queues` trả danh sách rỗng cho hàng đợi tác vụ.
-   Beat vẫn đặt việc vào Redis; việc nằm chờ trong hàng đợi, worker mới sẽ nhận. Riêng việc có
-   `expires` (heartbeat, 300 s) sẽ hết hạn và bị bỏ; nếu để dài quá ~15 phút (3 nhịp
-   heartbeat) thì `scripts/celery-heartbeat-monitor.sh` sẽ báo — đúng thiết kế.
+   Beat vẫn đặt việc vào Redis; việc nằm chờ trong hàng đợi, worker mới sẽ nhận (với điều kiện
+   Redis chưa chạm trần — bước 0). Riêng việc có `expires` (heartbeat, 300 s) sẽ hết hạn và bị
+   bỏ; nếu để dài quá ~15 phút (3 nhịp heartbeat) thì `scripts/celery-heartbeat-monitor.sh` sẽ
+   báo — đúng thiết kế.
 2. **Xác nhận việc đang chạy đã kết thúc**:
    ```bash
-   docker compose -f docker-compose.yml --env-file .env.production --profile production \
-       exec -T celery-worker celery -A app.celery_app inspect active -t 5 -j
+   ctl inspect active -t 10 -j | loc_task        # phải ra: TONG 0
+   ctl inspect reserved -t 10 -j | loc_task      # chỉ để BIẾT (nhận rồi, chưa chạy)
+   ctl inspect scheduled -t 10 -j | loc_task     # chỉ để BIẾT (hẹn giờ / chờ thử lại; cột đầu là `eta`)
    ```
-   Chờ tới khi `active` là danh sách rỗng. `inspect reserved` (nhận rồi, chưa chạy) và
-   `inspect scheduled` (việc hẹn giờ / chờ thử lại, giữ trong bộ nhớ worker) không phải việc
-   đang chạy: tắt "ấm" sẽ trả chúng về Redis [SUY từ `Channel.close`].
-3. **Tạo lại** — `up -d`, KHÔNG `restart` (`restart` không đọc lại cấu hình / env). Worker có
-   ảnh RIÊNG (xem bước 6) nên build nó trước, kẻo `up` dùng lại ảnh cũ; nhanh nếu mã không đổi:
+   Chờ tới khi `active` ra `TONG 0`. `reserved` / `scheduled` không phải việc đang chạy: tắt
+   "ấm" sẽ trả tin chưa ACK của chúng về Redis [SUY từ `Channel.close`]; còn SIGKILL thì tin
+   chưa ACK nằm đó tới `visibility_timeout` (3600 s) rồi mới về hàng đợi — trễ, không mất [SUY
+   từ kombu — chưa đo].
+   **Khe việc hẹn giờ / thử lại.** `cancel_consumer` chỉ ngừng nhận tin MỚI từ Redis. Việc hẹn
+   giờ ĐÃ nằm trong bộ nhớ worker — task có `eta` / `countdown`, hay task tự thử lại sau N giây
+   (kho có nhiều: vd. email thử lại sau 60 s, `app/tasks/email_tasks.py`) — vẫn tự chạy khi đến
+   hạn và ACK sớm ngay lúc bắt đầu, tức từ khoảnh khắc đó là việc ĐANG CHẠY [ĐỌC MÃ Celery
+   5.5.3, Codex 04-12]. Nên "`active` rỗng" và "`scheduled` rỗng" chỉ đúng TẠI khoảnh khắc đo.
+   Cách xử lý: (i) `scheduled` có việc với `eta` rơi vào khoảng từ giờ tới lúc tạo lại ⇒ chờ nó
+   chạy xong rồi đo lại `active`; (ii) đo lại `active` + `scheduled` NGAY trước lệnh tạo lại
+   (bước 3 / lệnh `up -d` của mục ấy), không dùng kết quả cũ, rồi tạo lại ngay; (iii) việc hẹn
+   giờ còn lại chưa tới hạn: ghi tên + id vào biên bản deploy (không ghi tham số).
+3. **Tạo lại — CHỈ đường B** (đường A / A′: bỏ qua bước này, việc tạo lại do `deploy.sh` / lệnh
+   `up -d` của mục ấy làm). `up -d`, KHÔNG `restart` (`restart` không đọc lại cấu hình / env).
+   `build` đã xong ở bước 0. Đo lại rồi tạo lại ngay:
    ```bash
-   docker compose -f docker-compose.yml --env-file .env.production --profile production \
-       build celery-worker
+   ctl inspect active -t 10 -j | loc_task        # phải ra: TONG 0
+   ctl inspect scheduled -t 10 -j | loc_task     # không việc `eta` sắp tới hạn
    docker compose -f docker-compose.yml --env-file .env.production --profile production \
        up -d --no-deps --wait celery-worker
    ```
+   `--no-deps` cần vì worker `depends_on: backend`. Healthcheck của worker TẮT
+   (`healthcheck: disable: true`) nên `--wait` chỉ chờ "đang chạy", KHÔNG chờ "đã nghe hàng đợi"
+   — kiểm ở mục "Sau khi tạo lại" ngay dưới.
 4. **Không xác nhận được** — coi là "chưa biết", KHÔNG coi là "rảnh":
    - `inspect` / `control` im lặng (rc ≠ 0, "No nodes replied within time constraint") không
      có nghĩa là không có việc. Thử lại với `-t 10`; xem log worker gần đây
@@ -228,11 +389,26 @@ một việc hợp lệ có thể chạy lâu hơn hạn dừng nhiều lần. V
    - `active` còn việc: chờ tới hạn đã định. Mọi task bị Celery tự giết ở ≤ 600 s (riêng
      watchdog lead 900 s), nên chờ quá mức đó mà `active` vẫn không rỗng là bất thường.
    - Quá hạn mà vẫn phải tạo lại: tạo lại = **chấp nhận mất** các việc ACK sớm đang chạy lúc
-     đó. Ghi GIỜ dừng và tên task + id còn trong `active` (không ghi tham số) vào biên bản
-     deploy. Việc đã mất không tự chạy lại: email thì người dùng yêu cầu lại; bản ghi
-     `notification_delivery` kẹt được `reconcile_stale_deliveries` (mỗi 15 phút) nhặt; việc
-     khác hỏi chủ nghiệp vụ. Hành vi từng task khi bị giết giữa chừng **chưa được đo**.
+     đó. Ghi GIỜ dừng và tên task + id còn trong `active` (không ghi tham số — lấy bằng
+     `loc_task`, không bằng `inspect` trần) vào biên bản deploy. Việc ACK sớm đã mất không tự
+     chạy lại (task ACK muộn thì chạy lại sau `visibility_timeout`, xem phần ACK): email thì
+     người dùng yêu cầu lại; bản ghi `notification_delivery` kẹt được `reconcile_stale_deliveries`
+     (mỗi 15 phút) nhặt; việc khác hỏi chủ nghiệp vụ. Hành vi từng task khi bị giết giữa chừng
+     **chưa được đo**.
    - Đừng tự nâng `-t` / `stop_grace_period`: đó là đổi cấu hình deploy, cần PR + phiếu đo riêng.
+
+**Sau khi tạo lại** (MỌI đường — kể cả khi `deploy.sh` / lệnh `up -d` của mục khác là bên tạo
+lại; healthcheck của worker tắt nên không có gì khác báo worker đã nghe hàng đợi):
+
+```bash
+ctl inspect active_queues -t 30 -j | loc_hangdoi     # phải in ['celery', 'default']
+docker compose -f docker-compose.yml --env-file .env.production --profile production \
+    exec -T redis redis-cli INFO stats | grep -E '^evicted_keys:'     # không được tăng so với bước 0
+```
+
+Worker cần vài giây sau khi container "Up" mới trả lời; không node nào trả lời ⇒ chờ rồi chạy
+lại, đừng coi là xong. Thiếu `celery` hoặc `default` ⇒ nghe lại bằng khối `add_consumer` ở
+"Cách lùi khi bỏ dở" phía trên rồi kiểm lại. `[]` ⇒ worker vẫn điếc.
 
 ### 7. Verify healthy
 
@@ -383,6 +559,10 @@ git checkout <previous_commit>
 #    Thiếu hai service Celery = worker/beat ở lại BẢN MỚI trên CSDL vừa lùi.
 docker compose -f docker-compose.yml --env-file .env.production --profile production \
     build backend celery-worker celery-beat frontend nginx
+#    ⚠️ Lệnh `up -d` dưới TẠO LẠI celery-worker (hạn dừng 10 s, không ngừng nhận việc trước).
+#    Nếu còn thời gian: bước 1–2 của mục 6b NGAY TRƯỚC nó, sau build (không chạy bước 3 riêng —
+#    lệnh này đã là việc tạo lại). Gấp quá mà bỏ qua thì chấp nhận mất việc ACK sớm đang chạy:
+#    ghi GIỜ + tên task (mục 6b, bước 4). Xong thì kiểm `active_queues` (6b, "Sau khi tạo lại").
 docker compose -f docker-compose.yml --env-file .env.production --profile production \
     up -d --wait postgres redis backend celery-worker celery-beat frontend
 # nginx qua cổng candidate — kể cả khi rollback, nhất là khi rollback
@@ -476,6 +656,12 @@ printf 'truoc: v2=%s legacy=%s mfa_bat=%s\n' "$v2_truoc" "$legacy_truoc" "$mfa_t
 #    chạy tiếp — và bước 3 sẽ đọc cờ trên những container CŨ còn sống, thấy
 #    `true`, rồi đi thẳng tới bước phát mã v2. Đo được: Compose trả 42 mà khối
 #    vẫn in `=true` cho cả ba và chạy tới baseline sau.
+#
+#    ⚠️ Lệnh dựng lại dưới đây cũng TẠO LẠI celery-worker (hạn dừng mặc định 10 s, KHÔNG ngừng
+#    nhận việc trước). Sau bước 1 (sửa .env.production) và TRƯỚC lệnh này: làm bước 1–2 của
+#    mục 6b (ngừng nhận việc + xác nhận). Pha B chỉ đổi env, ảnh không đổi, nên lệnh dưới
+#    chính là việc tạo lại — đừng chạy bước 3 của 6b riêng. Nếu mã đã đổi so với bản đang
+#    chạy thì đi đường deploy.sh trước. Xong thì kiểm `active_queues` như 6b.
 docker compose -f docker-compose.yml --env-file .env.production --profile production \
     up -d --no-deps --wait backend celery-worker celery-beat \
     || { echo "DUNG LAI: up --wait hỏng — KHÔNG kiểm cờ trên container cũ."; exit 1; }

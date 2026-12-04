@@ -504,17 +504,22 @@ fi
 # Hạn `docker stop -t`: backend > graceful_timeout 30 của gunicorn; worker cho
 # tác vụ đang chạy kết thúc; beat thoát ngay.
 # ⚠️ Worker: SIGTERM = tắt "ấm" (ngừng nhận việc mới, chờ việc đang chạy xong). Quá hạn
-# này là SIGKILL cả container, và việc dở dang KHÔNG tự chạy lại — đọc mã (Codex 04-12-2026):
+# này là SIGKILL cả container và việc đang chạy bị cắt giữa chừng — đọc mã (Codex 04-12-2026):
 #   * `celery_app.py` không đặt `task_acks_late` ⇒ mặc định ACK SỚM (tin nhắn bị xoá khỏi
 #     Redis ngay khi con bắt đầu chạy việc). CHỈ MỘT task ACK muộn: `execute_notification_delivery`
 #     (`app/tasks/delivery_tasks.py`, `acks_late=True`). 33 task còn lại — kể cả 5 task email
-#     (`app/tasks/email_tasks.py`) — ACK sớm ⇒ bị giết giữa chừng là MẤT.
+#     (`app/tasks/email_tasks.py`) — ACK sớm ⇒ bị giết giữa chừng là MẤT, không tự chạy lại.
+#   * Riêng task ACK muộn: tin chưa ACK nằm lại Redis và CHẠY LẠI sau `visibility_timeout`
+#     (kombu mặc định 3600 s; repo không đặt) — nên "việc dở dang không chạy lại" chỉ đúng
+#     với việc ACK sớm, không phải mọi việc.
 #   * `task_reject_on_worker_lost=True` chỉ có tác dụng với task ACK muộn; không cứu 33 task kia.
 #   * Hạn 60 s ở đây NGẮN hơn giới hạn thời gian task (580 / 600 s; riêng watchdog lead 900 s).
 # Phân biệt "thay tiến trình CON" (`worker_max_tasks_per_child` / `worker_max_memory_per_child`:
 # con chỉ thoát SAU khi việc xong — an toàn) với "dừng cả CONTAINER" (việc đang chạy có thể mất).
 # Các bước ngừng nhận việc / xác nhận / xử lý khi không xác nhận được: Documents/PRODUCTION_DEPLOY_GUIDE.md, mục 6b.
-# (Chỉ chú thích — script này KHÔNG tự ngừng nhận việc trước `docker stop`.)
+# (Chỉ chú thích — script này KHÔNG tự ngừng nhận việc trước `docker stop`.) Đi đường script này thì
+# CHỈ làm bước 1–2 của 6b (ngừng nhận việc + xác nhận) ngay TRƯỚC khi chạy; việc tạo lại do script làm
+# (Step 4c dừng, Step 8 tạo lại). KHÔNG làm bước 3 của 6b trước script — xem "Chọn đường" trong 6b.
 _dcg_han_dung() {
     case "$1" in
         backend)       echo 35 ;;
