@@ -1723,6 +1723,9 @@ async def refresh_role_from_template_endpoint(
     (Admin only) Force reset role to match template exactly.
 
     ⚠️ WARNING: Destructive operation! Set force=True to confirm.
+
+    R128 Q5 (03-12-2026): BỊ CHẶN ngoài môi trường thử cô lập — service ném ``ConflictError`` 409
+    (``app/services/casbin_template_resync_guard.py``), không xoá dòng nào.
     """
     from app.services.casbin_service import CasbinPolicyService
     from app.casbin_config.policy_templates import SYSTEM_ROLES
@@ -1777,6 +1780,9 @@ async def sync_all_roles_from_templates_endpoint(
     (Admin only) Sync all system roles to match their templates.
 
     ⚠️ WARNING: With dry_run=False, this is VERY destructive!
+
+    R128 Q5 (03-12-2026): ``dry_run=false`` BỊ CHẶN ngoài môi trường thử cô lập — service ném ``ConflictError`` 409
+    (``app/services/casbin_template_resync_guard.py``), không xoá dòng nào. ``dry_run=true`` (mặc định) chỉ đọc, vẫn chạy.
     """
     from app.services.casbin_service import CasbinPolicyService
 
