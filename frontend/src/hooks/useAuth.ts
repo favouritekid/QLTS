@@ -462,6 +462,17 @@ export function useAuth(options?: UseAuthOptions) {
         displayMessage = error.response.data.message;
       }
       toast.error(displayMessage);
+      // P3a / R127 câu 3: 409 = mật khẩu vừa được đổi ở nơi khác (máy chủ đã thu hồi phiên này) — đường đổi mật khẩu
+      // chỉ trả 409 cho đúng trường hợp ấy (lỗi khác là 400). Đăng xuất NGAY, cùng hàm dọn với nhánh thành công,
+      // thay vì để lượt bấm kế tiếp mới đưa về trang đăng nhập.
+      // Codex P3a K5: 409 KHÔNG xoá cookie ⇒ `/login` trần để proxy thấy `access_token` còn hạn rồi đẩy ngược về
+      // dashboard (triệu chứng F127). Phiên đã chết thật (409 chỉ sau một lượt đổi đã commit + đã thu hồi mọi phiên)
+      // ⇒ `force_login` để proxy xoá cookie, như nhánh không xác nhận của `logoutMutation`.
+      if (error.response?.status === 409) {
+        clearClientAuthState();
+        queryClient.clear();
+        router.push(buildLoginRedirect(null, { forceLogin: true }));
+      }
     },
     onSettled: () => {
       // 6. Xóa logic gọi logoutMutation khỏi onSettled

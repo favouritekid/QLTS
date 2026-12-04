@@ -781,6 +781,7 @@ jobs:
               tests/security/test_session_revocation.py
               tests/security/test_websocket_security.py
               tests/security/test_password_reset_enforced.py
+              tests/api/test_p3_doc_lai_duoi_khoa.py
 
           # ---------------------------------------------------------------
           # Tier 2b: Luồng XUẤT tệp (danh sách khoản phí + báo cáo công nợ)

@@ -5295,6 +5295,7 @@ from unittest.mock import AsyncMock  # noqa: E402
 
 from app import celery_utils  # noqa: E402
 from app.services import mfa_service, user_service  # noqa: E402
+from tests.fixtures.mfa_tokens import mfa_token_nhu_login  # noqa: E402
 
 VERIFY_MFA_URL = "/api/auth/verify-mfa"
 RESET_PASSWORD_URL = "/api/auth/reset-password"
@@ -5448,7 +5449,7 @@ async def test_d1_l4_login_with_answered_blacklist_delete_succeeds(
 async def test_d1_l5_verify_mfa_blacklist_clear_unanswered_is_503_r86(client, nguoi_mfa_d1, fresh_breaker):
     """L5 — ``/verify-mfa`` (cùng ``_complete_login_flow``) với cùng lỗi ⇒ 503 + ``AUTH_STATE_UNAVAILABLE`` + câu R86."""
     u = nguoi_mfa_d1
-    mfa_token = mfa_service.create_mfa_token(username=u["username"], user_id=u["id"])
+    mfa_token = await mfa_token_nhu_login(username=u["username"], user_id=u["id"])
     ma = pyotp.TOTP(u["secret"]).now()
 
     with _redis_xoa_user_blacklist_loi() as da_tiem:
@@ -5465,7 +5466,7 @@ async def test_d1_l6_after_r86_refusal_same_mfa_token_is_spent(client, nguoi_mfa
     """L6 — sau từ chối R86 ở ``/verify-mfa``, gửi lại CÙNG ``mfa_token`` + mã TOTP của bước KẾ ⇒ 401 "MFA token already
     used" (đăng nhập lại TỪ ĐẦU — R91 giữ câu giao diện). Không dời lệnh gỡ blacklist lên trước bước tiêu MFA."""
     u = nguoi_mfa_d1
-    mfa_token = mfa_service.create_mfa_token(username=u["username"], user_id=u["id"])
+    mfa_token = await mfa_token_nhu_login(username=u["username"], user_id=u["id"])
     totp = pyotp.TOTP(u["secret"])
     moc = datetime.now(timezone.utc)
     with _redis_xoa_user_blacklist_loi():
