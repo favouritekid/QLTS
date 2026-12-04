@@ -1482,7 +1482,7 @@ class _HamChay:
     def chi_doc(self, c: ast.Call) -> bool:
         """Hàm chỉ ĐỌC dãy — cũng không tin theo tên: builtin không bị gắn lại; `"<hằng>".join(…)`; `shlex.join` / `shlex.quote`."""
         f = c.func
-        if isinstance(f, ast.Name) and f.id in _BUILTIN_CHI_DOC and f.id not in self.rang_buoc:
+        if isinstance(f, ast.Name) and f.id in _BUILTIN_CHI_DOC:
             return True
         if isinstance(f, ast.Attribute) and f.attr == "join" and _chuoi_hang(f.value) is not None:
             return True
