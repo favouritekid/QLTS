@@ -1779,7 +1779,7 @@ def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[st
             # Đối số RỜI: hàm chạy thật nhận đối số rời (`asyncio.create_subprocess_exec`, `os.execl*` / `os.spawnl*` — kể cả gắn
             # trước qua `functools.partial`) theo đối số HIỆU LỰC; `X.run("pytest", …)` (nox) đọc theo tên — đọc rộng chỉ thêm cờ.
             k, _, doi_so, _ = hc.kieu(n)
-            day = doi_so if k in ("roi", "exec") else n.args if ten_ham(n.func) in _HAM_CHAY_LENH else []
+            day = doi_so if k == "exec" else n.args if ten_ham(n.func) in _HAM_CHAY_LENH else []
             i = vi_tri_pytest(day)
             if i is not None:
                 cac_diem.append(("roi", n, (day, i)))
