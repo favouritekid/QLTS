@@ -848,7 +848,7 @@ def _gia_tri_addopts(dong: str, i: int, than: bool = False) -> str | None:
     for c in sau[1:]:
         if nhay:
             if c == nhay:
-                nhay = ""
+                break
             else:
                 ra.append(c)
         elif c in "'\"":
