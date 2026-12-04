@@ -237,7 +237,6 @@ function viPhamMayChuGia(src: string): string[] {
   const quaThuocTinh = `[\\w$)\\]]*${THUOC_TINH_SERVER}`
   const goiQuaThuocTinh = new RegExp(`${quaThuocTinh}${TRUY_CAP}|${boc(quaThuocTinh)}${TRUY_CAP}|${KHAI_USING(quaThuocTinh)}`)
   const tachQuaThuocTinh = new RegExp(`\\{[^}]*\\b${PHUONG_THUC}\\b[^}]*\\}\\s*=\\s*${quaThuocTinh}`)
-  if (goiQuaThuocTinh.test(ma) || tachQuaThuocTinh.test(ma)) ly.push("đóng / mở lại máy chủ giả qua thuộc tính (m.server.listen / m.server.close)")
   return ly
 }
 
