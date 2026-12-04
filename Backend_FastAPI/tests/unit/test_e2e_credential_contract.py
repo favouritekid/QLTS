@@ -613,6 +613,7 @@ class TestHopDongCredentialE2E:
 #   * Phép gán trong THÂN CLASS (bí danh hàm chạy / partial / mô-đun pytest, dãy lệnh pytest làm thuộc tính lớp) ⇒ đường
 #     không theo được ⇒ ĐỎ (`_gan_trong_than_class`).
 #   * Giá trị `PYTEST_ADDOPTS`: MỌI token tới toán tử shell đầu tiên; dòng thân heredoc tới hết dòng (`_gia_tri_addopts`).
+#   * Thân Python của heredoc KHÔNG nháy có `$` / backtick chưa thoát ⇒ không giải được ⇒ ĐỎ (`_co_thay_the_shell`).
 
 CO_CAM_DAI = re.compile(r"(?<![\w-])--(?:fulltrace|full-trace|showlocals)(?![\w-])")
 CO_CAM_VV = re.compile(r"(?<![\w-])-v{2,}(?![\w-])")
@@ -1009,6 +1010,20 @@ def _thay_lenh_trong_than(than: str) -> list[str]:
     return ra
 
 
+def _co_thay_the_shell(than: str) -> bool:
+    """Thân heredoc KHÔNG nháy có `$` hoặc backtick chưa thoát (`\\$`, `` \\` `` là chữ) — shell sẽ thay nó trước khi lệnh mở
+    heredoc đọc thân (lượt sửa Codex lượt 4)."""
+    i = 0
+    while i < len(than):
+        if than[i] == "\\":
+            i += 2
+            continue
+        if than[i] in "$`":
+            return True
+        i += 1
+    return False
+
+
 def _tach_heredoc(van_ban: str) -> tuple[str, list[tuple[str, str]]]:
     """`(lệnh còn lại, [(dòng mở, thân)])`. Thân heredoc là DỮ LIỆU của lệnh mở nó (mã Python của
     `python - <<'PY'`), không phải lệnh shell — để nguyên thì dòng Python `source = x` bị đọc nhầm
@@ -1287,6 +1302,14 @@ def _loi_goi_trong_lenh(van_ban: str, sau: int = 0) -> list[tuple[str, str, str]
     for mo, than in cac_than:
         loai = _loai_than_heredoc(mo)
         if loai == "python":
+            # Lượt sửa Codex lượt 4: heredoc KHÔNG nháy ⇒ shell thay `$X` / `${…}` / `$(…)` / backtick trong thân TRƯỚC khi Python
+            # đọc — `subprocess.run([..., "pytest", "$CO"])` chạy với giá trị của `$CO`, còn bộ quét chỉ thấy chuỗi `"$CO"`.
+            # Không giải tĩnh được ⇒ ĐỎ (heredoc có nháy: thân là dữ liệu nguyên văn, giữ như cũ).
+            if not _HEREDOC.search(mo).group(1) and _co_thay_the_shell(than):
+                ra.append(
+                    ("shell", "%s — thân Python của heredoc KHÔNG nháy có `$` / backtick chưa thoát (shell thay trước khi "
+                     "Python đọc): %s" % (_GIA_TRI_TINH, mo.strip()[:80]), "")
+                )
             ra += _loi_goi_trong_python(than)
         elif loai == "shell" and sau < 4:
             ra += _loi_goi_trong_lenh(than, sau + 1)
@@ -5063,3 +5086,38 @@ class TestAddoptsMoiTokenToiToanTu:
     def test_token_sau_toan_tu_khong_do_nham(self, run):
         """`-l` của `wc` sau `&&` không thuộc giá trị; thân heredoc sạch ⇒ XANH."""
         assert _co_cam_trong_workflow(_wf_gia(run)) == []
+
+
+# ---------------------------------------------------------------------------
+# Lượt sửa Codex lượt 4 (mục 3): thân Python của heredoc KHÔNG nháy có `$` / backtick chưa thoát ⇒ không giải được ⇒ ĐỎ
+# ---------------------------------------------------------------------------
+_THAN_PY_PYTEST = 'import subprocess, sys\nsubprocess.run([sys.executable, "-m", "pytest", "tests", %s])\n'
+
+
+class TestThanHeredocPythonKhongNhay:
+    @pytest.mark.parametrize(
+        "run",
+        [
+            "CO=-l\npython - <<EOF\n" + _THAN_PY_PYTEST % '"$CO"' + "EOF",
+            "python - <<EOF\n" + _THAN_PY_PYTEST % '"`cat co.txt`"' + "EOF",
+        ],
+        ids=["dola-bien", "backtick"],
+    )
+    def test_than_python_khong_nhay_co_thay_the_la_do(self, tmp_path, run):
+        """Kịch bản Codex: `python - <<EOF` với `"$CO"` — shell thay `$CO` thành `-l` TRƯỚC khi Python đọc, bộ quét chỉ thấy
+        chuỗi `"$CO"` ⇒ bản trước xanh giả. Backtick cũng là thay lệnh."""
+        vp = _vi_pham_cua_kho(_kho_gia(tmp_path, {".github/workflows/moi.yml": _wf_gia(run)}))
+        assert any("heredoc KHÔNG nháy có `$` / backtick" in x for x in vp), vp
+
+    @pytest.mark.parametrize(
+        "run",
+        [
+            "CO=-l\npython - <<'EOF'\n" + _THAN_PY_PYTEST % '"$CO"' + "EOF",
+            "python - <<EOF\n# chi phí \\$CO\n" + _THAN_PY_PYTEST % '"-q"' + "EOF",
+            "python - <<EOF\n" + _THAN_PY_PYTEST % '"-q"' + "EOF",
+        ],
+        ids=["heredoc-co-nhay", "da-thoat-bang-gach", "khong-thay-the"],
+    )
+    def test_than_python_co_nhay_hoac_khong_thay_the_khong_do_nham(self, tmp_path, run):
+        """Heredoc CÓ nháy: thân là dữ liệu nguyên văn; `\\$` đã thoát; thân không có `$` / backtick ⇒ XANH."""
+        assert _vi_pham_cua_kho(_kho_gia(tmp_path, {".github/workflows/moi.yml": _wf_gia(run)})) == []
