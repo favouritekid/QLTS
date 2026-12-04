@@ -24,6 +24,7 @@ from app.database import AsyncSessionLocal, safe_redis_get
 from app.main import fastapi_app
 from app.security import get_password_hash
 from app.services import user_service
+from tests.fixtures.mfa_tokens import mfa_token_nhu_login
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration, pytest.mark.security]
 
@@ -248,7 +249,7 @@ async def test_verify_mfa_tang_a_race(client: AsyncClient, monkeypatch):
     from app.services import mfa_service
 
     uid = await _seed_user("mfa_race", status="active")
-    mfa_token = mfa_service.create_mfa_token(username="mfa_race", user_id=uid)
+    mfa_token = await mfa_token_nhu_login(username="mfa_race", user_id=uid)
 
     async def fake_verify(db, user, code):
         await _set_status(user.id, "inactive")  # flip right after a "good" OTP

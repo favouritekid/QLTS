@@ -786,6 +786,7 @@ jobs:
               tests/security/test_session_revocation.py
               tests/security/test_websocket_security.py
               tests/security/test_password_reset_enforced.py
+              tests/api/test_p3_doc_lai_duoi_khoa.py
 
           # ---------------------------------------------------------------
           # Tier 2b: Luồng XUẤT tệp (danh sách khoản phí + báo cáo công nợ)
@@ -1477,11 +1478,12 @@ jobs:
               tests/utils/test_security_utils.py
               tests/unit/test_zalo_bot_link_service.py
               tests/unit/test_reset_gen_lui_d1_tool.py
-              tests/security/test_admin_cache_security_keys.py
               tests/unit/test_menu_dong_bo_quyen_catalog.py
           # Gói D — R110 / Q-D18 (02-12-2026): `tests/security/test_admin_cache_security_keys.py` (tệp MỚI) vào Tier 5, ghim
           # WHOLE-FILE — công cụ quản trị bộ nhớ tạm không đọc / liệt kê / xoá khoá bảo mật (request THẬT bằng Admin, đo
           # Redis bằng client riêng). Đặt ở Tier 5 chứ không Tier 2 để khỏi đổi `SHA_HOP_SELECTOR_TIER2` (cùng lý do D1).
+          # [03-12-2026: tệp này đã TÁCH khỏi Tier 5 sang `Tier 5o` ở cuối khối matrix — lát Tier 5 bị huỷ ở trần 75 phút
+          # sau khi tệp ấy thêm ~9m43; lý do + số đo ở chú thích của `Tier 5o`. Tệp nằm ở ĐÚNG MỘT lát.]
           # Gói D lượt D1 (02-12-2026) — ba tệp vào Tier 5, ghim WHOLE-FILE (không khoá digest; đặt ở đây chứ không Tier 2
           # để khỏi đổi `SHA_HOP_SELECTOR_TIER2` thêm lần nữa):
           #   * `tests/utils/test_security_utils.py` + `tests/unit/test_zalo_bot_link_service.py`: trước đây NGOÀI mọi
@@ -1725,6 +1727,22 @@ jobs:
               tests/integration/test_race_condition_probe.py
               tests/unit/test_priority_override_service.py
               tests/unit/test_migration_go_sau_phu_du.py
+          # Gói P1 (03-12-2026) — TÁCH `tests/security/test_admin_cache_security_keys.py` khỏi Tier 5 sang lát RIÊNG này.
+          # Căn cứ ĐO (CI P1 run 47061427960, commit fb012af7): lượt đầu của lát `Tier 5 — Phase 2 engine prereqs` bị HUỶ ở
+          # trần `timeout-minutes: 75` (0 đỏ); chạy lại đúng job đó XANH trong 51m29 (09:42:29Z → 10:33:58Z). Riêng tệp này
+          # mất ~9m43 (164 / 164 ca) trong lát ấy. Toàn run xanh 22 job, 12.390 passed + 3 skipped (mốc PR #765 / 234c5d7a:
+          # 12.344).
+          # Tách ra thì Tier 5 chỉ còn ~41m46 (51m29 − 9m43: phép TRỪ trên số đo, CHƯA đo lại sau khi tách); lát này ~9m43
+          # chạy test, cộng thời gian dựng service + pip của một job riêng (chưa đo). KHÔNG nâng `timeout-minutes` (nâng trần
+          # là che bệnh — xem chú thích đầu job).
+          # Khuôn như 5g–5n: ghim WHOLE-FILE, KHÔNG khoá digest (không đụng `SHA_HOP_SELECTOR_TIER2` / `_TIER4`), cùng setup /
+          # `services` (cặp Postgres + Redis RIÊNG mỗi lát) / `env` như mọi lát matrix. Tệp ở ĐÚNG MỘT lát: hai lát cùng ghim
+          # ⇒ chạy hai lần, cổng "không trùng" đỏ; gỡ khỏi Tier 5 mà không thêm ở đây ⇒ không lát nào chạy mà check vẫn xanh
+          # (CLAUDE.md §11). Tên lát KHÔNG được chứa «: » (hai chấm + khoảng trắng) khi không nháy: YAML báo
+          # `mapping values are not allowed here` (đã đo, PyYAML 6.0.3) và cả workflow hỏng.
+          - tier: Tier 5o — Gói D, khoá bảo mật bộ nhớ tạm
+            tests: >-
+              tests/security/test_admin_cache_security_keys.py
 
     env:
       APP_ENV: test

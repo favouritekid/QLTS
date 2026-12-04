@@ -6,6 +6,8 @@
  * Based on Enterprise 3-Layer Guard System best practices
  */
 
+import { homePathForRole } from "@/lib/auth/home-path";
+
 export type UserRole = "admin" | "manager" | "officer";
 
 /**
@@ -80,14 +82,9 @@ export const routeAccessConfig: Record<string, RouteAccess> = {
  * @returns Dashboard path
  */
 export function getDefaultDashboard(role: string): string {
-  switch (role) {
-    case "officer":
-      return "/dashboard/officer";
-    case "admin":
-    case "manager":
-    default:
-      return "/dashboard";
-  }
+  // K6: không còn bảng riêng — bản cũ trả `/dashboard` cho MỌI vai ngoài cán bộ (kể cả vai lạ = fail-open). Một nguồn:
+  // `lib/auth/home-path.ts`. (Hàm này hiện chưa có nơi gọi ngoài test; giữ để không ai nối lại vào bảng cũ.)
+  return homePathForRole(role);
 }
 
 /**
