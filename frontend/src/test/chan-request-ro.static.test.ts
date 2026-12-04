@@ -211,7 +211,7 @@ function tenMayChu(ma: string): string[] {
 /** Phương thức đóng / mở lại / huỷ máy chủ giả. */
 const PHUONG_THUC = "(?:listen|close|dispose)"
 /** Truy cập phương thức sau biểu thức máy chủ: `!` không-null của TS, `.` / `?.`, `["close"]`, `[Symbol.dispose]`. */
-const TRUY_CAP = `\\s*!?\\s*(?:(?:\\?\\.|\\.)\\s*${PHUONG_THUC}\\b|\\[\\s*["'\`]${PHUONG_THUC}["'\`]|\\[\\s*Symbol\\s*\\.\\s*(?:asyncDispose|dispose)\\b)`
+const TRUY_CAP = `\\s*(?:(?:\\?\\.|\\.)\\s*${PHUONG_THUC}\\b|\\[\\s*["'\`]${PHUONG_THUC}["'\`]|\\[\\s*Symbol\\s*\\.\\s*(?:asyncDispose|dispose)\\b)`
 /** Máy chủ lấy qua THUỘC TÍNH `server` của một đối tượng bất kỳ: `m.server` (`import * as m`), `m?.server`, `m["server"]`,
  * `(await import("@/test/mocks/server")).server`. */
 const THUOC_TINH_SERVER = `(?:\\??\\.\\s*server\\b|\\[\\s*["'\`]server["'\`]\\s*\\])`
