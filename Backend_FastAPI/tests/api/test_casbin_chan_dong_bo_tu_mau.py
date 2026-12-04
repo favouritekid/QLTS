@@ -13,8 +13,11 @@ Giả lập production: CSDL thử là ``qlts_test`` với ``APP_ENV=test`` (c�
 từng tầng riêng:
 * tầng 1 — vá ``_current_app_env`` trả ``"production"`` (KHÔNG đổi ``settings.APP_ENV`` toàn cục: làm thế bật luôn CSRF
   của cả request và ca đỏ vì 403 CSRF chứ không vì hàng rào);
-* tầng 2 — giữ ``APP_ENV`` thật, bỏ ``qlts_test`` khỏi danh sách CSDL cho phép ⇒ tên CSDL đi từ ``SELECT
-  current_database()`` THẬT.
+* tầng 2 — giữ ``APP_ENV`` thật VÀ giữ NGUYÊN tập CSDL cho phép; chặn ở TẦNG THỰC THI SQL (listener
+  ``before_cursor_execute`` trên engine): câu hỏi ``current_database()`` mà hàng rào GỬI TỚI MÁY CHỦ được viết lại để máy chủ
+  trả ``qlts_production``. Không bọc hàm Python nào của hàng rào (Codex lượt 3, K2): một đường tắt đọc tên từ chuỗi kết nối
+  (``db.bind.url.database``) không gửi câu nào ⇒ thấy tên THẬT trong URL (``qlts_test``, được phép) ⇒ cho qua ⇒ ca ĐỎ. Ca
+  khẳng định có ít nhất một lần hỏi và MỌI lần hỏi đều trên đúng phiên (C5) / đúng engine (C7).
 Vá luôn làm TRONG thân ca (sau khi ``client`` đã chạy lifespan), không ở fixture: lifespan có thể tự đồng bộ ở dev / test.
 
 * C1 — ``sync-all?dry_run=false``, không vai nào lệch (vá ``detect_template_drift``) ⇒ 409. Canh hàng rào ở ĐẦU
@@ -22,23 +25,26 @@ Vá luôn làm TRONG thân ca (sau khi ``client`` đã chạy lifespan), không 
 * C2 — ``sync-all?dry_run=false`` có lệch thật (dòng dò của ``role:collaborator``) ⇒ 409, ``casbin_rule`` y nguyên.
 * C3 — nhánh anh em ``/{role}/refresh-from-template?force=true`` ⇒ 409, ``casbin_rule`` y nguyên.
 * C4 — xem trước ``sync-all?dry_run=true`` vẫn 200 ngay cả khi giả lập production, thấy dòng dò sẽ bị xoá, và KHÔNG ghi.
-* C5 — tầng 2 một mình chặn được (``APP_ENV`` thật cho phép, tên CSDL thật không nằm trong danh sách).
+* C5 — tầng 2 một mình chặn được (``APP_ENV`` thật cho phép; máy chủ trả tên CSDL ngoài danh sách cho phép), và tên được
+  HỎI MÁY CHỦ trên chính phiên CSDL của request.
 * C6 — (Codex K3, 03-12) CLI ``scripts/maintenance/restore_casbin_rules.py`` (thêm từ mẫu rồi ``save_policy()`` = xoá
   trắng bảng rồi ghi lại model) bị chặn TRƯỚC khi dựng adapter / enforcer. Adapter và enforcer của script được thay bằng
   bản ghi lời gọi — nếu hàng rào hỏng, script chạy hết trên bản giả, KHÔNG chạm ``casbin_rule`` của CSDL thử dùng chung.
   Tên CSDL vẫn hỏi THẬT trên engine của chính script.
-* C7 — (Codex K3 nợ nhẹ) như C5 cho script: ``APP_ENV`` thật, bỏ tên CSDL thật khỏi danh sách cho phép ⇒ tầng 2 một mình
-  chặn script, và tên CSDL được hỏi trên ĐÚNG engine script dựng.
+* C7 — (Codex K3 nợ nhẹ) như C5 cho script: ``APP_ENV`` thật, máy chủ trả tên CSDL ngoài danh sách ⇒ tầng 2 một mình chặn
+  script, và tên CSDL được hỏi máy chủ trên ĐÚNG engine script dựng.
 * U1 — bảng chân trị ``is_template_resync_allowed`` (bảng ĐỘC LẬP của test).
 """
 import importlib.util
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
 
+from app import database
 from app.database import AsyncSessionLocal
 from app.main import fastapi_app
 from app.services import casbin_template_resync_guard as guard
@@ -99,6 +105,42 @@ def _la_tu_choi_dong_bo(r) -> None:
     assert than.get("operation") == OPERATION, than
     assert than.get("error_code") == "CONFLICT", than
     assert "đã bị tắt" in than.get("detail", ""), than
+
+
+#: Tên CSDL máy chủ "trả lời" trong C5 / C7 — NGOÀI tập cho phép (tập giữ nguyên, không thu hẹp).
+TEN_CSDL_MAY_CHU_GIA = "qlts_production"
+_HOI_TEN_CSDL = re.compile(r"current_database\s*\(\s*\)", re.IGNORECASE)
+
+
+class _MayChuTraTenCsdl:
+    """Chặn ở TẦNG THỰC THI SQL (Codex lượt 3, K2): mọi câu gửi tới máy chủ qua engine đã ``gan`` mà gọi
+    ``current_database()`` được viết lại để máy chủ trả ``TEN_CSDL_MAY_CHU_GIA``; ghi lại ``Connection`` đã gửi câu ấy.
+
+    Không bọc hàm Python nào của hàng rào: muốn ca đỏ thì hàng rào phải THẬT SỰ gửi câu hỏi tên tới máy chủ. Đường tắt đọc
+    ``db.bind.url.database`` không gửi câu nào ⇒ thấy tên thật trong URL (``qlts_test``, được phép) ⇒ cho qua ⇒ ca ĐỎ.
+    Listener gỡ trong ``go`` (gọi ở ``finally``) — engine dùng chung của ứng dụng không mang listener sang ca khác."""
+
+    def __init__(self):
+        self.da_hoi: list = []  # ``Connection`` (đồng bộ) đã gửi câu hỏi tên CSDL
+        self._da_gan: list = []
+        self._nghe = self._viet_lai  # MỘT đối tượng hàm cho cả listen lẫn remove
+
+    def _viet_lai(self, conn, cursor, statement, parameters, context, executemany):
+        moi, so = _HOI_TEN_CSDL.subn(f"CAST('{TEN_CSDL_MAY_CHU_GIA}' AS TEXT)", statement)
+        if not so:
+            return statement, parameters
+        self.da_hoi.append(conn)
+        return moi, parameters
+
+    def gan(self, engine_async) -> None:
+        dong_co = engine_async.sync_engine
+        event.listen(dong_co, "before_cursor_execute", self._nghe, retval=True)
+        self._da_gan.append(dong_co)
+
+    def go(self) -> None:
+        for dong_co in self._da_gan:
+            event.remove(dong_co, "before_cursor_execute", self._nghe)
+        self._da_gan.clear()
 
 
 @pytest.mark.asyncio
@@ -170,23 +212,41 @@ async def test_c5_tang_ten_csdl_mot_minh_chan_duoc(client, admin_token_headers, 
     assert guard.is_template_resync_allowed(guard._current_app_env(), ten_csdl), (
         "tiền đề: môi trường thử phải được cả hai tầng cho phép — không thì ca này không cô lập được tầng 2"
     )
-    # Lượt sửa 04-12 (cùng khuôn lỗ của C7, biến thể (n)): KHÔNG thu hẹp ``RESYNC_ALLOWED_DATABASES`` — tập ấy cũng là thứ một
-    # đường tắt "gắn cứng tên CSDL" đọc, thu hẹp nó sẽ tắt luôn đường tắt và ca xanh oan. Giữ nguyên tập; phép hỏi tên vẫn
-    # chạy THẬT trên phiên của request (ghi lại) nhưng trả tên KHÔNG được phép.
-    da_hoi = []
-    hoi_ten_that = guard._current_database_name
+    # Lượt sửa 04-12 (biến thể (n)): KHÔNG thu hẹp ``RESYNC_ALLOWED_DATABASES`` — tập ấy cũng là thứ một đường tắt "gắn cứng
+    # tên CSDL" đọc. Lượt sửa Codex lượt 3 (K2): KHÔNG bọc ``_current_database_name`` — bọc hàm thì đường tắt nằm TRONG hàm
+    # (đọc ``db.bind.url.database``) vẫn bị bọc trả ``qlts_production`` ⇒ ca xanh oan. Nay máy chủ (tầng thực thi SQL) mới là
+    # nơi trả tên giả; tên trong URL của engine vẫn là tên THẬT.
+    assert TEN_CSDL_MAY_CHU_GIA not in guard.RESYNC_ALLOWED_DATABASES, "tiền đề: tên giả lập phải nằm NGOÀI tập cho phép"
+    assert database.engine.url.database == ten_csdl, (
+        "tiền đề: tên CSDL trong URL của engine phải là tên THẬT (được phép) — không thì ca không phân biệt được tên trong "
+        f"URL với câu trả lời của máy chủ: URL {database.engine.url.database!r}, máy chủ {ten_csdl!r}"
+    )
+    # Phiên CSDL của CHÍNH request (``get_db``) và mọi kết nối nó bắt đầu giao dịch trên đó (sự kiện ``after_begin``).
+    phien_request, ket_noi_request = [], []
 
-    async def _hoi_ten_ghi_lai(db):
-        da_hoi.append(await hoi_ten_that(db))
-        return "qlts_production"
+    async def _get_db_ghi_lai():
+        async with AsyncSessionLocal() as phien:
+            phien_request.append(phien)
+            event.listen(phien.sync_session, "after_begin", lambda _s, _t, ket_noi: ket_noi_request.append(ket_noi))
+            yield phien
 
-    monkeypatch.setattr(guard, "_current_database_name", _hoi_ten_ghi_lai)
-    assert "qlts_production" not in guard.RESYNC_ALLOWED_DATABASES, "tiền đề: tên giả lập phải nằm NGOÀI tập cho phép"
-    truoc = await _anh_chup_casbin_rule()
-    with _khong_vai_nao_lech():
-        r = await client.post(f"{URL_SYNC_ALL}?dry_run=false", headers=admin_token_headers)
+    may_chu = _MayChuTraTenCsdl()
+    fastapi_app.dependency_overrides[database.get_db] = _get_db_ghi_lai
+    try:
+        may_chu.gan(database.engine)
+        truoc = await _anh_chup_casbin_rule()
+        with _khong_vai_nao_lech():
+            r = await client.post(f"{URL_SYNC_ALL}?dry_run=false", headers=admin_token_headers)
+    finally:
+        may_chu.go()
+        fastapi_app.dependency_overrides.pop(database.get_db, None)
     _la_tu_choi_dong_bo(r)
-    assert da_hoi == [ten_csdl], f"tầng 2 phải hỏi tên CSDL THẬT đúng một lần trên phiên của request: {da_hoi}"
+    assert phien_request, "request không lấy phiên CSDL qua get_db — ca không đo được phiên của request"
+    assert may_chu.da_hoi, "tầng 2 không HỎI MÁY CHỦ tên CSDL (không câu current_database() nào được gửi)"
+    sai_phien = [k for k in may_chu.da_hoi if not any(k is kr for kr in ket_noi_request)]
+    assert not sai_phien, (
+        f"tầng 2 hỏi tên CSDL trên kết nối KHÔNG thuộc phiên của request: {len(sai_phien)}/{len(may_chu.da_hoi)} lần"
+    )
     assert await _anh_chup_casbin_rule() == truoc
 
 
@@ -245,46 +305,50 @@ async def test_c6_script_khoi_phuc_tu_mau_bi_chan_truoc_khi_dung_enforcer(monkey
 @pytest.mark.asyncio
 async def test_c7_script_khoi_phuc_tang_ten_csdl_mot_minh_chan_duoc(monkeypatch):
     """Codex K3 (nợ nhẹ, 03-12): C6 chỉ giả lập tầng 1. Ca này như C5 cho script — ``APP_ENV`` giữ giá trị THẬT (tầng 1
-    cho phép), tên CSDL hỏi THẬT trên engine của CHÍNH script nhưng trả về tên KHÔNG được phép (``qlts_production``), tập
-    CSDL cho phép GIỮ NGUYÊN ⇒ tầng 2 một mình phải chặn, trước khi dựng adapter / enforcer."""
+    cho phép), máy chủ trả tên CSDL KHÔNG được phép (``qlts_production``) cho câu hỏi gửi qua engine của CHÍNH script, tập
+    CSDL cho phép GIỮ NGUYÊN ⇒ tầng 2 một mình phải chặn, trước khi dựng adapter / enforcer.
+
+    Lượt sửa 04-12 (biến thể (n) lọt): bản đầu cô lập tầng 2 bằng cách BỎ tên khỏi ``RESYNC_ALLOWED_DATABASES`` — chính tập
+    mà một đường tắt "gắn cứng tên CSDL" cũng đọc. Lượt sửa Codex lượt 3 (K2): bản thứ hai bọc ``_current_database_name`` trả
+    ``qlts_production`` — đường tắt nằm TRONG hàm ấy (``db.bind.url.database``) vẫn bị bọc ⇒ xanh oan. Nay tên giả đến từ
+    TẦNG THỰC THI SQL (``_MayChuTraTenCsdl``), tên trong URL của engine script vẫn là tên thật."""
     async with AsyncSessionLocal() as db:
         ten_csdl = (await db.execute(text("SELECT current_database()"))).scalar_one()
     assert guard.is_template_resync_allowed(guard._current_app_env(), ten_csdl), (
         "tiền đề: môi trường thử phải được cả hai tầng cho phép — không thì ca này không cô lập được tầng 2"
     )
+    assert TEN_CSDL_MAY_CHU_GIA not in guard.RESYNC_ALLOWED_DATABASES, "tiền đề: tên giả lập phải nằm NGOÀI tập cho phép"
     mod = _nap_script_khoi_phuc()
     da_dung = _thay_adapter_enforcer_bang_ban_ghi(monkeypatch, mod)
 
-    # Ghi lại engine script dựng và phiên mà hàng rào hỏi tên CSDL (vẫn hỏi THẬT — chỉ bọc để biết hỏi trên engine nào).
+    # Engine script dựng (THẬT) được gắn listener ngay khi dựng. Engine của ứng dụng cũng được gắn: hàng rào hỏi tên trên
+    # engine KHÁC vẫn nhận câu trả lời giả (nên vẫn chặn) — và bị bắt ở khẳng định "đúng engine" bên dưới.
+    may_chu = _MayChuTraTenCsdl()
     engine_script = []
     tao_engine_that = mod.create_async_engine
 
     def _tao_engine_ghi_lai(*a, **k):
         engine_script.append(tao_engine_that(*a, **k))
+        may_chu.gan(engine_script[-1])
         return engine_script[-1]
 
-    da_hoi = []
-    hoi_ten_that = guard._current_database_name
-
-    async def _hoi_ten_ghi_lai(db):
-        # Hỏi THẬT (ghi engine + tên thật để khẳng định hỏi đúng engine), rồi trả tên CSDL KHÔNG được phép.
-        # Lượt sửa 04-12 (biến thể (n) lọt): bản cũ cô lập tầng 2 bằng cách BỎ tên khỏi ``RESYNC_ALLOWED_DATABASES`` —
-        # chính tập mà một đường tắt "gắn cứng tên CSDL" cũng đọc ⇒ đường tắt tự tắt dưới ca, ca xanh oan. Giữ nguyên tập
-        # cho phép, đổi TÊN trả về ⇒ chỉ phép hỏi tên thật mới chặn được.
-        ten = await hoi_ten_that(db)
-        da_hoi.append((db.bind, ten))
-        return "qlts_production"
-
     monkeypatch.setattr(mod, "create_async_engine", _tao_engine_ghi_lai)
-    monkeypatch.setattr(guard, "_current_database_name", _hoi_ten_ghi_lai)
-    assert "qlts_production" not in guard.RESYNC_ALLOWED_DATABASES, "tiền đề: tên giả lập phải nằm NGOÀI tập cho phép"
-
-    with pytest.raises(ConflictError) as loi:
-        await mod.restore_casbin_rules()
+    try:
+        may_chu.gan(database.engine)
+        with pytest.raises(ConflictError) as loi:
+            await mod.restore_casbin_rules()
+    finally:
+        may_chu.go()
     assert loi.value.public_payload == {"operation": OPERATION}, loi.value.public_payload
     assert da_dung == [], f"script đã dựng adapter / enforcer trước khi bị chặn: {da_dung}"
-    assert len(engine_script) == 1 and da_hoi == [(engine_script[0], ten_csdl)], (
-        f"tầng 2 phải hỏi tên CSDL trên ĐÚNG engine của script: engine {engine_script}, đã hỏi {da_hoi}"
+    assert len(engine_script) == 1, f"script phải dựng đúng một engine: {engine_script}"
+    assert engine_script[0].url.database == ten_csdl, (
+        f"tiền đề: URL engine script mang tên THẬT (được phép): {engine_script[0].url.database!r} ≠ {ten_csdl!r}"
+    )
+    assert may_chu.da_hoi, "tầng 2 không HỎI MÁY CHỦ tên CSDL (không câu current_database() nào được gửi)"
+    sai_engine = [k for k in may_chu.da_hoi if k.engine is not engine_script[0].sync_engine]
+    assert not sai_engine, (
+        f"tầng 2 hỏi tên CSDL trên engine KHÁC engine của script: {len(sai_engine)}/{len(may_chu.da_hoi)} lần"
     )
 
 
