@@ -31,6 +31,11 @@ THU_MUC_MIGRATION = GOC / "alembic" / "versions"
 MOC = "gd2f20261119"
 #: Một câu gỡ: ``DROP …`` hoặc ``ALTER TABLE <bảng> DROP …``.
 _MAU_CAU_GO = r"^(DROP |ALTER TABLE \S+ DROP )"
+#: Revision CHỈ GỠ, không thêm gì vào lược đồ ⇒ ``create_all()`` của model HEAD không có phần nào của nó để gỡ: danh sách gỡ
+#: RỖNG có chủ ý. Chỉ revision khai ở đây mới được rỗng (kèm lý do); mục khai mà không còn trên đoạn / danh sách không rỗng ⇒ ĐỎ.
+REVISION_CHI_GO = {
+    "n13pkidx20261204": "nợ 13: chỉ GỠ hai chỉ mục trùng khoá chính (ix_login_history_id, ix_staff_zalo_bot_link_id)",
+}
 
 
 def _chuoi_alembic():
@@ -79,6 +84,7 @@ def _danh_sach_go():
         "thcsmap20261122": tuple(m.GO_THCS_MAP),
         "crgrevoke20261126": tuple(m.GO_CRG_REVOKE),
         "emailfold20261128": tuple(m.GO_EMAIL_FOLD),
+        "n13pkidx20261204": tuple(m.GO_N13_PKIDX),
     }
 
 
@@ -142,7 +148,20 @@ def test_moi_revision_sau_moc_deu_co_danh_sach_go():
 
 
 def test_moi_danh_sach_go_khong_rong_va_chi_gom_cau_go():
-    sai = {r: ds for r, ds in _danh_sach_go().items() if not ds or not all(re.match(_MAU_CAU_GO, c) for c in ds)}
+    """Rỗng chỉ được phép với revision khai ở :data:`REVISION_CHI_GO`."""
+    sai = {
+        r: ds
+        for r, ds in _danh_sach_go().items()
+        if (not ds and r not in REVISION_CHI_GO) or not all(re.match(_MAU_CAU_GO, c) for c in ds)
+    }
+    assert not sai, sai
+
+
+def test_revision_chi_go_con_tren_doan_va_danh_sach_rong():
+    """Mục :data:`REVISION_CHI_GO` mồ côi (revision không còn trên đoạn sau :data:`MOC`) hoặc nay CÓ phần gỡ ⇒ ĐỎ (gỡ mục)."""
+    chuoi = _sau_moc()
+    go = _danh_sach_go()
+    sai = sorted(r for r in REVISION_CHI_GO if r not in chuoi or go.get(r) != ())
     assert not sai, sai
 
 
