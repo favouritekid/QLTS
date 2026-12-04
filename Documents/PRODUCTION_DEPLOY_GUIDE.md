@@ -212,8 +212,11 @@ một việc hợp lệ có thể chạy lâu hơn hạn dừng nhiều lần. V
    Chờ tới khi `active` là danh sách rỗng. `inspect reserved` (nhận rồi, chưa chạy) và
    `inspect scheduled` (việc hẹn giờ / chờ thử lại, giữ trong bộ nhớ worker) không phải việc
    đang chạy: tắt "ấm" sẽ trả chúng về Redis [SUY từ `Channel.close`].
-3. **Tạo lại** — `up -d`, KHÔNG `restart` (`restart` không đọc lại cấu hình / env):
+3. **Tạo lại** — `up -d`, KHÔNG `restart` (`restart` không đọc lại cấu hình / env). Worker có
+   ảnh RIÊNG (xem bước 6) nên build nó trước, kẻo `up` dùng lại ảnh cũ; nhanh nếu mã không đổi:
    ```bash
+   docker compose -f docker-compose.yml --env-file .env.production --profile production \
+       build celery-worker
    docker compose -f docker-compose.yml --env-file .env.production --profile production \
        up -d --no-deps --wait celery-worker
    ```
