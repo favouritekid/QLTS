@@ -604,6 +604,10 @@ class TestHopDongCredentialE2E:
 #     `shell=True`, cờ trước tên tệp, đường tính toán ⇒ ĐỎ); thân heredoc Python / shell được theo; `PYTEST_ADDOPTS`
 #     đặt trong `run:` / `$GITHUB_ENV` / `os.environ` / `env=` bị dò; lời gọi pytest tách theo LỆNH ĐƠN (`;` `$(…)`
 #     `if … then` `bash -c` `docker compose run …`).
+#
+# Lượt sửa Codex lượt 3 (04-12):
+#   * K1 — MỘT phép nhận diện "hàm chạy" (`_HamChay`) cho bộ đọc cờ lẫn bộ quét lời gọi: giải bí danh + `functools.partial`,
+#     KHÔNG tin theo tên; tên giống hàm chạy mà không quy về subprocess / hàm tự định nghĩa cùng tên ⇒ ĐỎ.
 
 CO_CAM_DAI = re.compile(r"(?<![\w-])--(?:fulltrace|full-trace|showlocals)(?![\w-])")
 CO_CAM_VV = re.compile(r"(?<![\w-])-v{2,}(?![\w-])")
@@ -1332,12 +1336,152 @@ def _parse_python(noi_dung: str) -> ast.AST:
     return ast.parse(textwrap.dedent(re.sub(r"\$\{\{.*?\}\}", "__GH__", noi_dung)))
 
 
-#: Hàm CHẠY lệnh — nhận dãy đối số để chạy, không sửa dãy ấy: truyền tên giữ dãy lệnh pytest vào đây là an toàn.
-_HAM_CHAY_KHONG_SUA = _HAM_CHAY_LENH | {
-    "system", "popen", "getoutput", "getstatusoutput", "create_subprocess_exec", "create_subprocess_shell",
-}
-#: Hàm chỉ ĐỌC dãy (in / đếm / ghép thành chuỗi) — không sửa, không chép ra dãy mới để sửa tiếp.
-_HAM_CHI_DOC = {"print", "len", "str", "repr", "join", "quote"}
+# ── Lượt sửa Codex lượt 3 (K1): MỘT phép nhận diện "hàm chạy" cho CẢ bộ đọc cờ lẫn bộ quét lời gọi ──────────────────────────
+# Bản trước tin theo TÊN: bộ đọc cờ coi mọi hàm tên `run` / `call` / `Popen` … là "hàm chạy, không sửa dãy" (nên `def run(cmd):
+# cmd.append("-l"); …` lọt), bộ quét lời gọi bỏ qua lời gọi tên `run` không quy được về subprocess (nên `run = functools.partial(
+# subprocess.run, check=True)` + `run(cmd)` với `cmd` sửa sau khi tạo lọt). Nay một lời gọi là "hàm chạy" khi và chỉ khi biểu thức
+# hàm QUY ĐƯỢC — qua `import` / `from … import … as …`, bí danh gán một lần (`run = subprocess.run`, `sp = subprocess`),
+# `functools.partial(...)` (đối số gắn trước được ghép vào) — về đúng một hàm của `_HAM_CHAY_THEO_MO_DUN`.
+#: Tên GIỐNG hàm chạy tiến trình. Lời gọi mang tên này mà KHÔNG quy được về hàm chạy thật — hàm tự định nghĩa cùng tên
+#: (`def run(cmd): …`), phương thức của đối tượng lạ (`session.run`), tên gắn nhiều lần / tham số, hàm cùng tên của mô-đun
+#: ngoài `_HAM_CHAY_THEO_MO_DUN` — ⇒ ĐỎ. Họ `os.exec*` / `os.spawn*` ghi ĐÚNG tên (`execute` / `exec_module` không phải).
+_TEN_GIONG_HAM_CHAY = re.compile(
+    r"run|call|check_call|check_output|Popen|system|popen|getoutput|getstatusoutput|create_subprocess_(?:exec|shell)"
+    r"|exec[lv]p?e?|spawn[lv]p?e?|posix_spawnp?"
+)
+#: Tên mô-đun coi là CHÍNH mô-đun ấy khi tệp KHÔNG gắn tên đó (đoạn mã mẫu không `import`) — như `pytest` ở bộ đọc cờ.
+_MO_DUN_NGAM = ("subprocess", "os", "asyncio", "functools", "shlex")
+#: Hàm builtin chỉ ĐỌC dãy (in / đếm / ép chuỗi): chỉ tin khi tệp KHÔNG gắn lại tên ấy (`def print(c): c.append("-l")`).
+_BUILTIN_CHI_DOC = {"print", "len", "str", "repr"}
+#: Kiểu của hàm chạy THẬT (`_HAM_CHAY_THEO_MO_DUN`): dãy, chuỗi lệnh, đối số rời, họ exec / spawn.
+_KIEU_CHAY = ("day", "chuoi", "roi", "exec")
+
+
+class _HamChay:
+    """Nhận diện hàm chạy tiến trình trong MỘT cây AST (dùng chung: `_doi_so_pytest_trong_python`, `_loi_goi_trong_python`).
+
+    `giai(biểu thức)` ⇒ `("mo-dun", M)` | `("ham", M, tên, đối số gắn trước, keyword gắn trước)` | `("tu-dinh-nghia", tên)` |
+    `None` (không quy được). Gắn tên: gán đơn một lần, `import`, `from … import`, `def` / `class` / `lambda` — gắn hai lần trở
+    lên, tham số, `for` / `with` / gán bộ … ⇒ không quy được (không đoán)."""
+
+    def __init__(self, cay: ast.AST, cha: dict):
+        self.cay, self.cha = cay, cha
+        self.rang_buoc: dict[str, list] = {}
+
+        def ghi(ten, v):
+            ds = self.rang_buoc.setdefault(ten, [])
+            if not (isinstance(v, tuple) and v in ds):  # `import subprocess` lặp lại ở hai hàm vẫn là MỘT mô-đun
+                ds.append(v)
+
+        for n in ast.walk(cay):
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
+                p = cha.get(n)
+                ghi(n.id, p.value if isinstance(p, ast.Assign) and len(p.targets) == 1 and p.targets[0] is n else None)
+            elif isinstance(n, ast.arg):
+                ghi(n.arg, None)
+            elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                ghi(n.name, n)
+            elif isinstance(n, ast.Import):
+                for a in n.names:
+                    ghi(a.asname or a.name.split(".")[0], ("mo-dun", a.name if a.asname else a.name.split(".")[0]))
+            elif isinstance(n, ast.ImportFrom):
+                for a in n.names:  # `from M import *` không gắn tên nào biết được ⇒ tên dùng sau đó là tên lạ
+                    if a.name != "*":
+                        ghi(a.asname or a.name, ("ham", n.module or "", a.name, (), ()))
+
+    def giai(self, e, sau: int = 0):
+        if e is None or sau > 8:
+            return None
+        if isinstance(e, ast.Name):
+            rb = self.rang_buoc.get(e.id)
+            if not rb:
+                return ("mo-dun", e.id) if e.id in _MO_DUN_NGAM else None
+            if len(rb) != 1 or rb[0] is None:
+                return None
+            v = rb[0]
+            if isinstance(v, tuple):
+                return v
+            if isinstance(v, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                return ("tu-dinh-nghia", e.id)
+            return self.giai(v, sau + 1)
+        if isinstance(e, ast.Attribute):
+            g = self.giai(e.value, sau + 1)
+            return ("ham", g[1], e.attr, (), ()) if g and g[0] == "mo-dun" else None
+        if isinstance(e, ast.Lambda):
+            return ("tu-dinh-nghia", "lambda")
+        if isinstance(e, ast.Call) and e.args and self.la_partial(e, sau):
+            g = self.giai(e.args[0], sau + 1)
+            if g and g[0] == "ham":
+                return ("ham", g[1], g[2], (*g[3], *e.args[1:]), (*g[4], *e.keywords))
+            return g if g and g[0] == "tu-dinh-nghia" else None
+        return None
+
+    def la_partial(self, c: ast.Call, sau: int = 0) -> bool:
+        g = self.giai(c.func, sau + 1)
+        return bool(g) and g[0] == "ham" and (g[1], g[2]) == ("functools", "partial") and not g[3]
+
+    @staticmethod
+    def kieu_cua(md: str, ten: str) -> str | None:
+        """Kiểu của hàm chạy THẬT `md.ten` (`_HAM_CHAY_THEO_MO_DUN`, họ `os.exec*` / `os.spawn*`); `None` nếu không phải."""
+        if md == "os" and re.fullmatch(r"exec[lv]p?e?|spawn[lv]p?e?|posix_spawnp?", ten):
+            return "exec"
+        return _HAM_CHAY_THEO_MO_DUN.get(md, {}).get(ten)
+
+    def kieu(self, c: ast.Call) -> tuple[str | None, str | None, list, list]:
+        """Lời gọi ⇒ `(kiểu, tên hàm, đối số hiệu lực, keyword hiệu lực)` — đối số hiệu lực = gắn trước (partial) + tại chỗ gọi.
+        Kiểu ∈ `_KIEU_CHAY` (hàm chạy thật); "khong-ro" (tên giống hàm chạy mà KHÔNG quy được ⇒ ĐỎ); `None` (không phải hàm
+        chạy — kể cả hàm ĐÃ BIẾT của mô-đun chạy tiến trình mà không chạy gì: `asyncio.run`, `os.getcwd`)."""
+        g = self.giai(c.func)
+        if g and g[0] == "ham":
+            md, ten = g[1], g[2]
+            k = self.kieu_cua(md, ten)
+            if k:
+                return k, ten, [*g[3], *c.args], [*g[4], *c.keywords]
+            if md in _HAM_CHAY_THEO_MO_DUN or not _TEN_GIONG_HAM_CHAY.fullmatch(ten):
+                return None, ten, c.args, c.keywords
+            return "khong-ro", ten, c.args, c.keywords
+        f = c.func
+        ten = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else None
+        return ("khong-ro" if ten and _TEN_GIONG_HAM_CHAY.fullmatch(ten) else None), ten, c.args, c.keywords
+
+    def chi_doc(self, c: ast.Call) -> bool:
+        """Hàm chỉ ĐỌC dãy — cũng không tin theo tên: builtin không bị gắn lại; `"<hằng>".join(…)`; `shlex.join` / `shlex.quote`."""
+        f = c.func
+        if isinstance(f, ast.Name) and f.id in _BUILTIN_CHI_DOC and f.id not in self.rang_buoc:
+            return True
+        if isinstance(f, ast.Attribute) and f.attr == "join" and _chuoi_hang(f.value) is not None:
+            return True
+        g = self.giai(f)
+        return bool(g) and g[0] == "ham" and (g[1], g[2]) in (("shlex", "join"), ("shlex", "quote")) and not g[3]
+
+    def _vi_tri_theo_duoc(self, e) -> bool:
+        p = self.cha.get(e)
+        if isinstance(p, ast.Call) and p.func is e:
+            return True
+        if isinstance(p, ast.Assign) and len(p.targets) == 1 and isinstance(p.targets[0], ast.Name) and p.value is e:
+            return True
+        return isinstance(p, ast.Call) and bool(p.args) and p.args[0] is e and self.la_partial(p) and self._vi_tri_theo_duoc(p)
+
+    def duong_khong_theo(self) -> list[str]:
+        """Hàm chạy thật / mô-đun chạy tiến trình dùng ở chỗ phép nhận diện KHÔNG theo được ⇒ lý do (để ĐỎ): truyền đi
+        (`map(subprocess.run, ds)`, `ex.submit(run, cmd)`), `getattr(subprocess, "run")`, nạp động (`importlib.import_module(
+        "subprocess")`). Theo được = được GỌI, gán làm bí danh, hoặc là hàm của `functools.partial` ở chỗ theo được."""
+        ra: list[str] = []
+        for n in ast.walk(self.cay):
+            if isinstance(n, (ast.Name, ast.Attribute)) and isinstance(n.ctx, ast.Load):
+                g = self.giai(n)
+                if not g or self._vi_tri_theo_duoc(n):
+                    continue
+                p = self.cha.get(n)
+                if g[0] == "mo-dun" and g[1] in _HAM_CHAY_THEO_MO_DUN and not (isinstance(p, ast.Attribute) and p.value is n):
+                    ra.append("mô-đun %s dùng qua đường không theo được: %s" % (g[1], ast.unparse(p or n)[:120]))
+                elif g[0] == "ham" and self.kieu_cua(g[1], g[2]):
+                    ra.append("hàm chạy %s.%s dùng qua đường không theo được: %s" % (g[1], g[2], ast.unparse(p or n)[:120]))
+            elif isinstance(n, ast.Call) and n.args and _chuoi_hang(n.args[0]) in _HAM_CHAY_THEO_MO_DUN:
+                f = n.func
+                if (f.id if isinstance(f, ast.Name) else getattr(f, "attr", None)) in ("import_module", "__import__"):
+                    ra.append("nạp động mô-đun chạy tiến trình: %s" % ast.unparse(n)[:120])
+        return ra
 
 
 def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[str]]:
@@ -1354,10 +1498,15 @@ def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[st
     Lượt sửa Codex lượt 2 (CHẶN): đọc literal lúc TẠO dãy là chưa đủ — `cmd = [..., "pytest", "-q"]` rồi
     `cmd.append("-l")` (`.extend` / `.insert` / `+=` / `cmd[i] = …` / `cmd + [...]` / chép ra `[*cmd, …]` /
     truyền cho một hàm có thể sửa) thì dãy chạy THẬT khác dãy đã đọc. Nay dãy lệnh pytest phải đi THẲNG vào
-    hàm chạy (`_HAM_CHAY_KHONG_SUA`, `pytest.main`), hoặc được gán cho MỘT tên mà trong phạm vi của nó tên ấy
-    gán đúng một lần và chỉ được dùng làm đối số hàm chạy / hàm chỉ đọc (`_HAM_CHI_DOC`, f-string). Khác đi ⇒
+    hàm chạy (`pytest.main`, hàm chạy thật — `_HamChay`), hoặc được gán cho MỘT tên mà trong phạm vi của nó tên ấy
+    gán đúng một lần và chỉ được dùng làm đối số hàm chạy / hàm chỉ đọc (`_HamChay.chi_doc`, f-string). Khác đi ⇒
     "không phân tích được" ⇒ ĐỎ. Cùng luật cho tên giữ PHẦN đối số (`*CO`, `pytest.main(ds)`); dãy dựng
-    bằng `+` chỉ chấp nhận khi MỌI vế là literal list / tuple."""
+    bằng `+` chỉ chấp nhận khi MỌI vế là literal list / tuple.
+
+    Lượt sửa Codex lượt 3 (K1): "hàm chạy" / "hàm chỉ đọc" không còn tin theo TÊN — phải quy được (import, bí danh,
+    `functools.partial`) về hàm thật (`_HamChay`); `def run(cmd): cmd.append("-l")` rồi `run([... "pytest" ...])` ⇒ ĐỎ.
+    Đối số rời của hàm chạy thật (`asyncio.create_subprocess_exec(sys.executable, "-m", "pytest", "-l")`, `os.execl*`)
+    được đọc theo đối số HIỆU LỰC (kể cả phần gắn trước qua `partial`)."""
     cay = _parse_python(noi_dung)
     cha = {c: n for n in ast.walk(cay) for c in ast.iter_child_nodes(n)}
     goi_theo_ten: dict[str, list[ast.Call]] = {}
@@ -1431,9 +1580,11 @@ def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[st
             isinstance(f, ast.Attribute) and f.attr == "main" and isinstance(f.value, ast.Name) and f.value.id in mo_dun_pytest
         ) or (isinstance(f, ast.Name) and f.id in main_tu_pytest)
 
+    # Lượt sửa Codex lượt 3 (K1): "hàm chạy, không sửa dãy" = quy được về hàm chạy THẬT (`_HamChay`), không theo tên.
+    hc = _HamChay(cay, cha)
+
     def la_ham_chay(c) -> bool:
-        t = ten_ham(c.func) or ""
-        return t in _HAM_CHAY_KHONG_SUA or t.startswith(("exec", "spawn", "posix_spawn")) or la_pytest_main(c)
+        return hc.kieu(c)[0] in _KIEU_CHAY or la_pytest_main(c)
 
     diem: set[int] = set()  # id các literal dãy lệnh pytest (dãy được ĐỌC) — `*x` nằm trong đó là được phân tích
 
@@ -1452,7 +1603,7 @@ def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[st
             p = cha.get(p)
         elif isinstance(p, ast.Call) and nm not in p.args:
             return False
-        return isinstance(p, ast.Call) and (la_ham_chay(p) or ten_ham(p.func) in _HAM_CHI_DOC)
+        return isinstance(p, ast.Call) and (la_ham_chay(p) or hc.chi_doc(p))
 
     def ten_bi_sua(ten: str, gan_nut) -> str | None:
         """Lý do (để ĐỎ) nếu `ten` — gắn bởi `gan_nut` — bị gắn lại / sửa / chép ra trong phạm vi của nó; `None` = an toàn."""
@@ -1564,7 +1715,12 @@ def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[st
             p = cha.get(p)
         if isinstance(p, ast.Call) and p.func is not x:
             if not la_ham_chay(p):
-                khong_ro.append("dãy lệnh pytest truyền cho hàm %s — hàm có thể sửa dãy" % ast.unparse(p.func))
+                khong_ro.append(
+                    "dãy lệnh pytest truyền cho %s — tên giống hàm chạy mà KHÔNG quy được về subprocess (bí danh lạ / hàm tự "
+                    "định nghĩa cùng tên / đối tượng lạ)" % ast.unparse(p.func)
+                    if hc.kieu(p)[0] == "khong-ro"
+                    else "dãy lệnh pytest truyền cho hàm %s — hàm có thể sửa dãy" % ast.unparse(p.func)
+                )
             return
         if isinstance(p, (ast.Assign, ast.AnnAssign)) and p.value is x:
             for t in p.targets if isinstance(p, ast.Assign) else [p.target]:
@@ -1585,10 +1741,13 @@ def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[st
             if la_pytest_main(n):
                 cac_diem.append(("main", n, None))
                 continue
-            if ten_ham(n.func) in _HAM_CHAY_LENH:
-                i = vi_tri_pytest(n.args)
-                if i is not None:
-                    cac_diem.append(("roi", n, i))
+            # Đối số RỜI: hàm chạy thật nhận đối số rời (`asyncio.create_subprocess_exec`, `os.execl*` / `os.spawnl*` — kể cả gắn
+            # trước qua `functools.partial`) theo đối số HIỆU LỰC; `X.run("pytest", …)` (nox) đọc theo tên — đọc rộng chỉ thêm cờ.
+            k, _, doi_so, _ = hc.kieu(n)
+            day = doi_so if k in ("roi", "exec") else n.args if ten_ham(n.func) in _HAM_CHAY_LENH else []
+            i = vi_tri_pytest(day)
+            if i is not None:
+                cac_diem.append(("roi", n, (day, i)))
         elif isinstance(n, (ast.List, ast.Tuple)):
             i = vi_tri_pytest(n.elts)
             if i is not None:
@@ -1607,7 +1766,8 @@ def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[st
             else:
                 ket += ds
         elif loai == "roi":
-            ket += mo_rong(n.args[i + 1:], n, 0)
+            day, i = i
+            ket += mo_rong(day[i + 1:], n, 0)
         elif loai == "day":
             ket += mo_rong(n.elts[i + 1:], n, 0)
             kiem_rang_buoc(n)
@@ -1647,16 +1807,13 @@ def _loi_goi_trong_python(noi_dung: str) -> list[tuple[str, str, str]]:
         return []  # lỗi parse đã ĐỎ ở `_co_cam_trong_script`
     cha = {c: n for n in ast.walk(cay) for c in ast.iter_child_nodes(n)}
     gan: dict[str, list] = {}
-    mo_dun: dict[str, str] = {}
-    ham_nhap: dict[str, tuple[str, str]] = {}
     for n in ast.walk(cay):
         if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
             p = cha.get(n)
             gan.setdefault(n.id, []).append(p.value if isinstance(p, ast.Assign) and p.targets == [n] else None)
-        elif isinstance(n, ast.Import):
-            mo_dun.update({a.asname or a.name: a.name for a in n.names if a.name in _HAM_CHAY_THEO_MO_DUN})
-        elif isinstance(n, ast.ImportFrom) and n.module in _HAM_CHAY_THEO_MO_DUN:
-            ham_nhap.update({a.asname or a.name: (n.module, a.name) for a in n.names})
+    # Lượt sửa Codex lượt 3 (K1): hàm chạy nhận diện CHUNG với bộ đọc cờ (`_HamChay`) — bí danh, `functools.partial`, không
+    # tin theo tên.
+    hc = _HamChay(cay, cha)
 
     def mot_gia_tri(e):
         gt = gan.get(e.id, []) if isinstance(e, ast.Name) else []
@@ -1730,39 +1887,39 @@ def _loi_goi_trong_python(noi_dung: str) -> list[tuple[str, str, str]]:
         else:
             ra.extend(_loi_goi_trong_lenh(s))
 
+    for ly in hc.duong_khong_theo():
+        ra.append(("shell", "%s — %s" % (_GIA_TRI_TINH, ly), ""))
     for n in ast.walk(cay):
         if isinstance(n, ast.Call):
-            f = n.func
-            md, ten = None, None
-            if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id in mo_dun:
-                md, ten = mo_dun[f.value.id], f.attr
-            elif isinstance(f, ast.Name) and f.id in ham_nhap:
-                md, ten = ham_nhap[f.id]
-            kieu = _HAM_CHAY_THEO_MO_DUN.get(md, {}).get(ten) if md else None
-            if md == "os" and ten and ten.startswith(("exec", "spawn", "posix_spawn")):
-                kieu = "exec"
-            if kieu is None:
-                ten_f = f.attr if isinstance(f, ast.Attribute) else f.id if isinstance(f, ast.Name) else None
-                if ten_f in _HAM_CHAY_LENH and md is None and n.args and hang(n.args[0]) is not None:
-                    them_tu(tu_cua(n.args), n)  # `session.run("bash", "x.sh")` của nox — đối số rời, như bản trước
+            kieu, ten, doi_so, tu_khoa = hc.kieu(n)
+            if kieu == "khong-ro":
+                khong_giai(
+                    "hàm tên giống hàm chạy (%s) KHÔNG quy được về subprocess / os / asyncio — hàm tự định nghĩa cùng tên, "
+                    "bí danh lạ, phương thức của đối tượng lạ" % ten,
+                    n,
+                )
+                if n.args and hang(n.args[0]) is not None:
+                    them_tu(tu_cua(n.args), n)  # `session.run("bash", "x.sh")` của nox — đối số rời vẫn được theo như bản trước
                 continue
-            a0 = n.args[0] if n.args else next((k.value for k in n.keywords if k.arg in ("args", "cmd")), None)
+            if kieu is None:
+                continue
+            a0 = doi_so[0] if doi_so else next((k.value for k in tu_khoa if k.arg in ("args", "cmd")), None)
             if kieu == "chuoi":
                 them_chuoi(a0, n)
             elif kieu == "roi":
-                them_tu(tu_cua(n.args), n)
+                them_tu(tu_cua(doi_so), n)
             elif kieu == "exec":
                 bo = 1 if ten.startswith("spawn") else 0  # `os.spawn*(mode, …)`
                 if "v" in ten.split("_")[-1] or ten.startswith("posix_spawn"):
-                    tu = day_cua(n.args[bo + 1]) if len(n.args) > bo + 1 else None
+                    tu = day_cua(doi_so[bo + 1]) if len(doi_so) > bo + 1 else None
                 else:  # `os.execl(path, arg0, arg1, …)`
-                    tu = tu_cua(n.args[bo + 1:])
+                    tu = tu_cua(doi_so[bo + 1:])
                 if tu is None:
                     khong_giai("dãy đối số không giải tĩnh được", n)
                 else:
                     them_tu(tu, n)
             else:
-                shell = any(k.arg == "shell" and not (isinstance(k.value, ast.Constant) and not k.value.value) for k in n.keywords)
+                shell = any(k.arg == "shell" and not (isinstance(k.value, ast.Constant) and not k.value.value) for k in tu_khoa)
                 tu = day_cua(a0)
                 if tu is not None:
                     if shell:  # `run(["bash x.sh"], shell=True)`: phần tử đầu là chuỗi lệnh shell
@@ -4536,3 +4693,125 @@ class TestCoCamDangKhac:
     )
     def test_dang_hop_le_khong_bi_bat_nham(self, doi_so):
         assert _co_cam_trong_workflow(_wf_gia("python -m pytest tests " + doi_so)) == []
+
+
+# ---------------------------------------------------------------------------
+# Lượt sửa Codex lượt 3 (K1): MỘT phép nhận diện "hàm chạy" (`_HamChay`) — bí danh, `functools.partial`, KHÔNG tin theo tên
+# ---------------------------------------------------------------------------
+#: Kịch bản Codex (1): `run` là `functools.partial(subprocess.run, …)`, dãy lệnh dựng bằng `shlex.split` rồi NỐI `-l` khi debug.
+_CODEX_PARTIAL = (
+    "import functools, os, shlex, subprocess\n"
+    "run = functools.partial(subprocess.run, check=True)\n"
+    'cmd = shlex.split("python -m pytest tests -q")\n'
+    'if os.environ.get("RUNNER_DEBUG"):\n    cmd.append("-l")\n'
+    "run(cmd)\n"
+)
+#: Kịch bản Codex (2): hàm TỰ ĐỊNH NGHĨA tên `run` sửa dãy rồi chạy qua `_chay = functools.partial(subprocess.run, …)`.
+_CODEX_RUN_TU_VIET = (
+    "import functools, subprocess, sys\n"
+    "_chay = functools.partial(subprocess.run, check=True)\n\n\n"
+    'def run(cmd):\n    cmd.append("-l")\n    _chay(cmd)\n\n\n'
+    'run([sys.executable, "-m", "pytest", "tests", "-q"])\n'
+)
+_SHLEX_NOI_L = 'cmd = shlex.split("python -m pytest tests -q")\ncmd.append("-l")\n'
+
+
+def _loi_cua_script(tmp_path: pathlib.Path, ma: str) -> list[str]:
+    """Lỗi theo lời gọi (fail-closed) khi workflow giả gọi `python scripts/chay.py` mang mã `ma`."""
+    return _quet_nguon_pytest(_kho_gia(tmp_path, _py_chay(ma)))[1]
+
+
+class TestHamChayNhanDienChung:
+    def test_kich_ban_codex_partial_shlex_noi_l_la_do(self, tmp_path):
+        """Kịch bản Codex (1): bản trước XANH (bộ quét lời gọi bỏ qua `run(cmd)` vì `run` không nhập từ subprocess)."""
+        loi = _loi_cua_script(tmp_path, _CODEX_PARTIAL)
+        assert any(x.startswith("scripts/chay.py gọi ") and "không giải được tĩnh" in x for x in loi), loi
+
+    def test_kich_ban_codex_ham_run_tu_dinh_nghia_la_do(self, tmp_path):
+        """Kịch bản Codex (2) qua cả kho giả (bộ đọc cờ + bộ quét lời gọi): bản trước XANH."""
+        assert _vi_pham_cua_kho(_kho_gia(tmp_path, _py_chay(_CODEX_RUN_TU_VIET))) != []
+
+    def test_bo_doc_co_khong_tin_ham_tu_dinh_nghia_ten_run(self):
+        """Riêng bộ đọc cờ: dãy lệnh pytest truyền cho `run` TỰ ĐỊNH NGHĨA (sửa dãy) ⇒ không phân tích được ⇒ ĐỎ.
+        Bản trước tin `run` theo tên ("hàm chạy, không sửa dãy") ⇒ xanh."""
+        thay = _co_cam_trong_script(_CODEX_RUN_TU_VIET)
+        assert any("không phân tích tĩnh được" in x and "truyền cho run " in x for x in thay), thay
+
+    @pytest.mark.parametrize(
+        "ma",
+        [
+            "import functools, shlex, subprocess\nchay = functools.partial(subprocess.run, check=True)\n" + _SHLEX_NOI_L
+            + "chay(cmd)\n",
+            "import shlex, subprocess\nchay = subprocess.run\n" + _SHLEX_NOI_L + "chay(cmd)\n",
+            "import shlex, subprocess\n" + _SHLEX_NOI_L + "subprocess.run(cmd)\n",
+        ],
+        ids=["partial-ten-khac", "bi-danh-gan", "shlex-split-goi-thang"],
+    )
+    def test_ham_chay_quy_duoc_ma_doi_so_lenh_khong_giai_duoc_la_do(self, tmp_path, ma):
+        """Quy được về `subprocess.run` (partial / bí danh / gọi thẳng) ⇒ đối số lệnh phải giải được; `shlex.split` + nối ⇒ ĐỎ
+        đúng lý do "đối số lệnh không giải tĩnh được" (lớp :1775 — K3). Tên `chay` KHÔNG giống hàm chạy: chỉ phép giải bí
+        danh / partial mới thấy nó."""
+        loi = _loi_cua_script(tmp_path, ma)
+        assert any("đối số lệnh không giải tĩnh được" in x for x in loi), loi
+
+    @pytest.mark.parametrize(
+        "ma",
+        [
+            "import sys\nfrom tien_ich import run\nrun(sys.argv[1:])\n",
+            "from tien_ich import thuc_thi\n\n\ndef run(c):\n    thuc_thi(c)\n\n\nrun([\"make\", \"test\"])\n",
+            "import tien_ich\nbo_chay = tien_ich.BoChay()\nbo_chay.check_call([\"make\", \"test\"])\n",
+        ],
+        ids=["nhap-tu-mo-dun-khac", "tu-dinh-nghia-boc-ham-la", "phuong-thuc-doi-tuong-la"],
+    )
+    def test_ten_giong_ham_chay_khong_quy_ve_subprocess_la_do(self, tmp_path, ma):
+        loi = _loi_cua_script(tmp_path, ma)
+        assert any("KHÔNG quy được về subprocess" in x for x in loi), loi
+
+    @pytest.mark.parametrize(
+        ("ma", "ly_do"),
+        [
+            ("import subprocess\nfor kq in map(subprocess.run, cac_lenh()):\n    pass\n", "hàm chạy subprocess.run dùng qua đường"),
+            ('import subprocess\ngetattr(subprocess, "run")(lenh())\n', "mô-đun subprocess dùng qua đường"),
+            ('import importlib\nm = importlib.import_module("subprocess")\nchay = m.run\n', "nạp động"),
+        ],
+        ids=["truyen-ham-chay-di", "getattr-mo-dun", "nap-dong"],
+    )
+    def test_ham_chay_di_qua_duong_khong_theo_duoc_la_do(self, tmp_path, ma, ly_do):
+        loi = _loi_cua_script(tmp_path, ma)
+        assert any(ly_do in x for x in loi), loi
+
+    def test_ham_chi_doc_bi_gan_lai_khong_duoc_tin(self):
+        """`print` bị định nghĩa lại (sửa dãy) không còn là "hàm chỉ đọc" — bản trước tin theo tên ⇒ xanh."""
+        nd = _DAU_CMD + 'def print(c):\n    c.append("-l")\n\n\nprint(cmd)\nsubprocess.run(cmd)\n'
+        thay = _co_cam_trong_script(nd)
+        assert any("'cmd'" in x and "không phân tích tĩnh được" in x for x in thay), thay
+
+    @pytest.mark.parametrize(
+        "noi_dung",
+        [
+            'import asyncio, sys\nasyncio.run(asyncio.create_subprocess_exec(sys.executable, "-m", "pytest", "tests", "-l"))\n',
+            "import asyncio, functools, sys\n"
+            'chay = functools.partial(asyncio.create_subprocess_exec, sys.executable, "-m", "pytest")\n'
+            'asyncio.run(chay("tests", "-l"))\n',
+            'import os, sys\nos.execl(sys.executable, "python", "-m", "pytest", "tests", "-l")\n',
+        ],
+        ids=["create-subprocess-exec", "partial-gan-truoc-doi-so-roi", "os-execl"],
+    )
+    def test_doi_so_roi_cua_ham_chay_that_duoc_doc(self, noi_dung):
+        """Đối số RỜI của hàm chạy thật — kể cả phần gắn trước qua `partial` — là dãy lệnh pytest: cờ phải được đọc."""
+        assert "-l" in _co_cam_trong_script(noi_dung)
+
+    def test_ham_chay_quy_duoc_dung_sach_khong_do_nham(self, tmp_path):
+        """Không đỏ nhầm: `import subprocess as sp` + partial gọi pytest sạch, `asyncio.run`, `exec_module`, `.execute`,
+        `" ".join`, `shlex.quote` (đúng các dạng đang có trong kho thật)."""
+        sach = (
+            "import asyncio, functools, importlib.util, shlex, sys\nimport subprocess as sp\n"
+            "chay = functools.partial(sp.run, check=True)\n"
+            'chay([sys.executable, "-m", "pytest", "tests", "-q"])\n'
+            'spec = importlib.util.spec_from_file_location("m", "m.py")\nm = importlib.util.module_from_spec(spec)\n'
+            "spec.loader.exec_module(m)\nasyncio.run(m.chinh())\nm.db.execute(m.cau)\n"
+            'cmd = ["git", "status"]\nprint(" ".join(shlex.quote(x) for x in cmd))\nsp.run(cmd, check=True)\n'
+        )
+        goc = _kho_gia(tmp_path, _py_chay(sach))
+        assert "scripts/chay.py" in _quet_nguon_pytest(goc)[0], "tiền đề: script gọi pytest phải nằm trong tập canh"
+        assert _vi_pham_cua_kho(goc) == []
