@@ -16,7 +16,7 @@ from .base import Base
 class NotificationConsentHistory(Base):
     __tablename__ = "notification_consent_history"
 
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
 
     # Link to the consent record (nullable: consent could be deleted)
     consent_id = Column(

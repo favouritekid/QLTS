@@ -18,7 +18,7 @@ from .base import Base
 class StaffZaloBotLink(Base):
     __tablename__ = "staff_zalo_bot_link"
 
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     user_id = Column(
         Integer,
         ForeignKey("user.id", ondelete="CASCADE"),
