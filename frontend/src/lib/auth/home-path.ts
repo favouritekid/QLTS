@@ -34,7 +34,8 @@ export const FALLBACK_HOME_PATH = "/profile";
  * - Kế toán: GIỮ nguyên đích cuối đang chạy (`/dashboard` → `/dashboard/officer`) — nhưng đó KHÔNG phải trang hợp lệ cho Kế
  *   toán (cũng rơi vào "Không có quyền truy cập", không có trong menu Kế toán). Chờ owner chọn trang; đổi dòng này và đảo ca
  *   "NỢ K6 — Kế toán" ở `home-path.test.ts`.
- * - "user": `/notifications` — mục duy nhất của vai này trong menu (R126) và máy chủ CHO `/api/notifications`.
+ * - "user": `/notifications` — mục duy nhất của vai này trong menu khi các cờ máy chủ tắt (R126; hai mục theo cờ — "Lô duyệt
+ *   giấy", "Duyệt chéo" — chỉ hiện khi máy chủ bật), và máy chủ CHO `/api/notifications`.
  */
 const HOME_PATH_BY_ROLE: ReadonlyMap<string, string> = new Map<string, string>([
   ["admin", "/dashboard"],

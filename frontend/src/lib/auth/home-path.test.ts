@@ -113,7 +113,8 @@ describe("homePathForRole — bất biến an toàn", () => {
 
   // NỢ có chủ đích — không phải khẳng định "đúng". Giao việc: Kế toán giữ nguyên hành vi hiện có. Đo bằng mã: đích cuối của Kế
   // toán là `/dashboard/officer`, nơi `OfficerDashboardClient` cũng chỉ hiện "Không có quyền truy cập" (cùng lỗi K6), và mục đó
-  // không nằm trong menu Kế toán. Owner chọn trang (đề xuất: `/finance`, mục đầu trong menu Kế toán) ⇒ đổi bảng rồi ĐẢO ca này.
+  // không nằm trong menu Kế toán. Owner chọn trang (đề xuất: `/finance` — ô đầu của thanh di động Kế toán, proxy cho Kế toán vào
+  // `/finance*`) ⇒ đổi bảng rồi ĐẢO ca này.
   it("NỢ K6 — Kế toán: trang chủ hiện là /dashboard/officer và KHÔNG nằm trong menu Kế toán (chờ owner chọn trang)", () => {
     const hrefThay = flattenNavigation(filterNavigationByRole(navigationConfig.groups, "accountant")).map((i) => i.href);
     expect(homePathForRole("accountant")).toBe("/dashboard/officer");
