@@ -44,7 +44,7 @@ DINH_NGHIA_PRODUCTION = {
 }
 
 
-async def _alembic(ten_db, lenh, dich):
+async def _alembic(ten_db, lenh, dich, han=180):
     env = dict(os.environ)
     env["DATABASE_URL"] = _url(ten_db, "postgresql+asyncpg")
     env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -52,7 +52,7 @@ async def _alembic(ten_db, lenh, dich):
         sys.executable, "-m", "alembic", lenh, dich, cwd=str(GOC), env=env,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
     )
-    out, _ = await asyncio.wait_for(p.communicate(), 180)
+    out, _ = await asyncio.wait_for(p.communicate(), han)
     return p.returncode, out.decode("utf-8", "replace")
 
 
@@ -212,3 +212,29 @@ async def test_n13_ha_cap_gap_chi_muc_cung_ten_lech_thi_dung(csdl_truoc_n13_khon
         assert await _phien_ban(k) == SAU
     finally:
         await k.close()
+
+
+@pytest.mark.timeout(900)
+async def test_n13_csdl_dung_tu_chuoi_migration_co_hai_chi_muc_roi_nang_cap_go():
+    """(g) CSDL TRẮNG dựng bằng CHUỖI migration tới ``emailfold20261128`` (như deploy) CÓ cả hai chỉ mục đúng định nghĩa
+    production — ``z4a5b6c7d8e9`` / ``zalobot001`` tạo chúng qua ``Column(index=True)`` trong ``op.create_table`` (đối chứng
+    phiếu đo 04-12 ghi "không migration nào tạo"). Nâng cấp ``n13pkidx20261204`` gỡ cả hai, khoá chính còn. Chạy cả chuỗi
+    (~300 revision) ⇒ hạn rộng như ``test_mkchk_migration_applies.py``."""
+    ten = await _tao_db()
+    try:
+        rc, out = await _alembic(ten, "upgrade", TRUOC, han=840)
+        assert rc == 0, out[-3000:]
+        k = await asyncpg.connect(_url(ten, "postgresql"))
+        try:
+            for _, cm, _ in CAP:
+                assert await _dinh_nghia(k, cm) == DINH_NGHIA_PRODUCTION[cm], cm
+            rc, out = await _alembic(ten, "upgrade", SAU)
+            assert rc == 0, out[-3000:]
+            assert await _phien_ban(k) == SAU
+            for bang, cm, pk in CAP:
+                assert await _dinh_nghia(k, cm) is None, cm
+                assert await _khoa_chinh(k, bang) == (pk, "btree (id)", True), bang
+        finally:
+            await k.close()
+    finally:
+        await _xoa_db(ten)
