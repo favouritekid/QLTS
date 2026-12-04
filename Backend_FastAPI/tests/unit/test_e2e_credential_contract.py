@@ -1072,6 +1072,14 @@ def _parse_python(noi_dung: str) -> ast.AST:
     return ast.parse(textwrap.dedent(re.sub(r"\$\{\{.*?\}\}", "__GH__", noi_dung)))
 
 
+#: Hàm CHẠY lệnh — nhận dãy đối số để chạy, không sửa dãy ấy: truyền tên giữ dãy lệnh pytest vào đây là an toàn.
+_HAM_CHAY_KHONG_SUA = _HAM_CHAY_LENH | {
+    "system", "popen", "getoutput", "getstatusoutput", "create_subprocess_exec", "create_subprocess_shell",
+}
+#: Hàm chỉ ĐỌC dãy (in / đếm / ghép thành chuỗi) — không sửa, không chép ra dãy mới để sửa tiếp.
+_HAM_CHI_DOC = {"print", "len", "str", "repr", "join", "quote"}
+
+
 def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[str]]:
     """`(các danh sách đối số pytest, các dãy không phân tích được)` — MỖI ĐIỂM GỌI một danh sách,
     chỉ phần đứng SAU `pytest`.
@@ -1081,11 +1089,20 @@ def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[st
     lệnh `"python -m pytest …"`. Phần tử: hằng chuỗi; tên gán ĐÚNG MỘT lần bằng hằng; `*x` với `x` là
     `*args` của hàm bao (lấy từ MỌI điểm gọi hàm ấy trong tệp, mỗi điểm một danh sách) hoặc gán đúng
     một lần bằng list / tuple. `*x` khác ⇒ không phân tích được (fail-closed). Giá trị tính toán khác
-    (đường dẫn, f-string, lời gọi) không phải cờ hằng ⇒ bỏ qua."""
+    (đường dẫn, f-string, lời gọi) không phải cờ hằng ⇒ bỏ qua.
+
+    Lượt sửa Codex lượt 2 (CHẶN): đọc literal lúc TẠO dãy là chưa đủ — `cmd = [..., "pytest", "-q"]` rồi
+    `cmd.append("-l")` (`.extend` / `.insert` / `+=` / `cmd[i] = …` / `cmd + [...]` / chép ra `[*cmd, …]` /
+    truyền cho một hàm có thể sửa) thì dãy chạy THẬT khác dãy đã đọc. Nay dãy lệnh pytest phải đi THẲNG vào
+    hàm chạy (`_HAM_CHAY_KHONG_SUA`, `pytest.main`), hoặc được gán cho MỘT tên mà trong phạm vi của nó tên ấy
+    gán đúng một lần và chỉ được dùng làm đối số hàm chạy / hàm chỉ đọc (`_HAM_CHI_DOC`, f-string). Khác đi ⇒
+    "không phân tích được" ⇒ ĐỎ. Cùng luật cho tên giữ PHẦN đối số (`*CO`, `pytest.main(ds)`); dãy dựng
+    bằng `+` chỉ chấp nhận khi MỌI vế là literal list / tuple."""
     cay = _parse_python(noi_dung)
     cha = {c: n for n in ast.walk(cay) for c in ast.iter_child_nodes(n)}
     goi_theo_ten: dict[str, list[ast.Call]] = {}
     gan: dict[str, list] = {}
+    rang_buoc: dict[str, list] = {}
     main_tu_pytest: set[str] = set()
     for n in ast.walk(cay):
         if isinstance(n, ast.Call):
@@ -1096,8 +1113,10 @@ def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[st
             p = cha.get(n)
             don = isinstance(p, ast.Assign) and len(p.targets) == 1 and p.targets[0] is n
             gan.setdefault(n.id, []).append(p.value if don else None)
+            rang_buoc.setdefault(n.id, []).append(p if don else None)
         elif isinstance(n, ast.arg):
             gan.setdefault(n.arg, []).append(None)
+            rang_buoc.setdefault(n.arg, []).append(None)
         elif isinstance(n, ast.ImportFrom) and n.module == "pytest":
             main_tu_pytest |= {a.asname or a.name for a in n.names if a.name == "main"}
     khong_ro: list[str] = []
@@ -1108,6 +1127,60 @@ def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[st
             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
                 return n
         return None
+
+    def ten_ham(f):
+        return f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else None
+
+    def la_pytest_main(c) -> bool:
+        f = c.func
+        return (
+            isinstance(f, ast.Attribute) and f.attr == "main" and isinstance(f.value, ast.Name) and f.value.id == "pytest"
+        ) or (isinstance(f, ast.Name) and f.id in main_tu_pytest)
+
+    def la_ham_chay(c) -> bool:
+        t = ten_ham(c.func) or ""
+        return t in _HAM_CHAY_KHONG_SUA or t.startswith(("exec", "spawn", "posix_spawn")) or la_pytest_main(c)
+
+    diem: set[int] = set()  # id các literal dãy lệnh pytest (dãy được ĐỌC) — `*x` nằm trong đó là được phân tích
+
+    def dung_an_toan(nm: ast.Name) -> bool:
+        """Một lần ĐỌC tên giữ dãy: chỉ an toàn khi là đối số của hàm chạy / hàm chỉ đọc, `*x` trong lời gọi
+        hàm chạy hoặc trong chính một dãy lệnh pytest đang được đọc, hoặc trong f-string."""
+        p = cha.get(nm)
+        if isinstance(p, ast.FormattedValue):
+            return True
+        if isinstance(p, ast.Starred):
+            q = cha.get(p)
+            return (isinstance(q, ast.Call) and p in q.args and la_ham_chay(q)) or (
+                isinstance(q, (ast.List, ast.Tuple)) and id(q) in diem
+            )
+        if isinstance(p, ast.keyword):
+            p = cha.get(p)
+        elif isinstance(p, ast.Call) and nm not in p.args:
+            return False
+        return isinstance(p, ast.Call) and (la_ham_chay(p) or ten_ham(p.func) in _HAM_CHI_DOC)
+
+    def ten_bi_sua(ten: str, gan_nut) -> str | None:
+        """Lý do (để ĐỎ) nếu `ten` — gắn bởi `gan_nut` — bị gắn lại / sửa / chép ra trong phạm vi của nó; `None` = an toàn."""
+        pham_vi = ham_bao(gan_nut) or cay
+        so_gan = 0
+        for x in ast.walk(pham_vi):
+            if isinstance(x, ast.Name) and x.id == ten:
+                if not isinstance(x.ctx, ast.Load):
+                    so_gan += 1
+                elif not dung_an_toan(x):
+                    return "dòng %d: %s" % (x.lineno, ast.unparse(cha.get(x, x))[:120])
+            elif isinstance(x, ast.arg) and x.arg == ten:
+                so_gan += 1
+            elif isinstance(x, (ast.Global, ast.Nonlocal)) and ten in x.names:
+                return "khai global / nonlocal"
+        return None if so_gan == 1 else "gắn %d lần" % so_gan
+
+    def kiem_ten(ten: str) -> str | None:
+        rb = rang_buoc.get(ten, [])
+        if len(rb) != 1 or rb[0] is None:
+            return "gắn %d lần / không phải phép gán đơn" % len(rb)
+        return ten_bi_sua(ten, rb[0])
 
     def mo_rong(cac, noi, sau):
         bien_the: list[list[str]] = [[]]
@@ -1120,8 +1193,12 @@ def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[st
                     bien_the = [b + c for b in bien_the for c in ds][:64]
                 continue
             s = _chuoi_hang(e)
-            if s is None and isinstance(e, ast.Name) and len(gan.get(e.id, [])) == 1:
-                s = _chuoi_hang(gan[e.id][0])
+            if s is None and isinstance(e, ast.Name):
+                hang = [g for g in gan.get(e.id, []) if _chuoi_hang(g) is not None]
+                if len(gan.get(e.id, [])) == 1:
+                    s = _chuoi_hang(gan[e.id][0])
+                elif hang:
+                    khong_ro.append("tên %r mang cờ hằng nhưng gắn %d lần" % (e.id, len(gan[e.id])))
             if s is not None:
                 bien_the = [b + [s] for b in bien_the]
         return bien_the
@@ -1136,51 +1213,113 @@ def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[st
         f = ham_bao(noi)
         la_ham = isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef))
         if la_ham and f.args.vararg is not None and f.args.vararg.arg == v.id:
+            if any(isinstance(x, ast.Name) and x.id == v.id and not isinstance(x.ctx, ast.Load) for x in ast.walk(f)):
+                return None  # `*args` bị gắn lại trong thân hàm ⇒ dãy thật khác dãy ở điểm gọi
             vt = len(f.args.posonlyargs) + len(f.args.args)
-            diem = goi_theo_ten.get(f.name, [])
-            if not diem:
+            diem_goi = goi_theo_ten.get(f.name, [])
+            if not diem_goi:
                 return None
             ra: list[list[str]] = []
-            for c in diem:
+            for c in diem_goi:
                 bo = 1 if isinstance(c.func, ast.Attribute) and f.args.args and f.args.args[0].arg in ("self", "cls") else 0
                 ra += mo_rong(c.args[vt - bo:], c, sau + 1)
             return ra
         gt = gan.get(v.id, [])
         if len(gt) == 1 and isinstance(gt[0], (ast.List, ast.Tuple)):
+            ly = kiem_ten(v.id)
+            if ly:
+                khong_ro.append("tên %r giữ đối số pytest bị sửa đổi / chép ra (%s)" % (v.id, ly))
+                return None
             return mo_rong(gt[0].elts, gt[0], sau + 1)
         return None
 
-    ket: list[list[str]] = []
-    for n in ast.walk(cay):
-        day = None
-        if isinstance(n, ast.Call):
-            f = n.func
-            la_pytest_main = (
-                isinstance(f, ast.Attribute)
-                and f.attr == "main"
-                and isinstance(f.value, ast.Name)
-                and f.value.id == "pytest"
-            )
-            if la_pytest_main or (isinstance(f, ast.Name) and f.id in main_tu_pytest):
-                a0 = n.args[0] if n.args else next((k.value for k in n.keywords if k.arg == "args"), None)
-                ds = giai_day(a0, n, 0) if a0 is not None else None
-                if ds is None:
-                    khong_ro.append(ast.unparse(n))
+    def vi_tri_pytest(day) -> int | None:
+        for i, e in enumerate(day):
+            if _chuoi_hang(e) == "pytest" and (i == 0 or _chuoi_hang(day[i - 1]) == "-m"):
+                return i
+        return None
+
+    def kiem_rang_buoc(nut) -> None:
+        """Literal dãy lệnh pytest: phải đi THẲNG vào hàm chạy hoặc gán cho tên không bị sửa (docstring)."""
+        x, p = nut, cha.get(nut)
+        while isinstance(p, ast.IfExp) and x is not p.test:
+            x, p = p, cha.get(p)
+        if isinstance(p, ast.BinOp):
+            while isinstance(cha.get(p), ast.BinOp):
+                p = cha[p]
+            ve: list = []
+
+            def phang(b):
+                if isinstance(b, ast.BinOp) and isinstance(b.op, ast.Add):
+                    phang(b.left)
+                    phang(b.right)
                 else:
-                    ket += ds
+                    ve.append(b)
+
+            phang(p)
+            if not isinstance(p.op, ast.Add) or not all(isinstance(b, (ast.List, ast.Tuple)) for b in ve):
+                khong_ro.append("dãy lệnh pytest dựng bằng toán tử với vế không phải literal: %s" % ast.unparse(p)[:160])
+                return
+            cac = [e for b in ve for e in b.elts]
+            i = vi_tri_pytest(cac)
+            ket.extend(mo_rong(cac[i + 1:], p, 0))
+            x, p = p, cha.get(p)
+            while isinstance(p, ast.IfExp) and x is not p.test:
+                x, p = p, cha.get(p)
+        if isinstance(p, ast.keyword):
+            p = cha.get(p)
+        if isinstance(p, ast.Call) and p.func is not x:
+            if not la_ham_chay(p):
+                khong_ro.append("dãy lệnh pytest truyền cho hàm %s — hàm có thể sửa dãy" % ast.unparse(p.func))
+            return
+        if isinstance(p, (ast.Assign, ast.AnnAssign)) and p.value is x:
+            for t in p.targets if isinstance(p, ast.Assign) else [p.target]:
+                if not isinstance(t, ast.Name):
+                    khong_ro.append("dãy lệnh pytest gán vào %s — không theo được" % ast.unparse(t))
+                    continue
+                ly = ten_bi_sua(t.id, p)
+                if ly:
+                    khong_ro.append("tên %r giữ dãy lệnh pytest bị sửa đổi / dùng ngoài lời gọi chạy (%s)" % (t.id, ly))
+            return
+        if isinstance(p, ast.Expr):
+            return
+        khong_ro.append("dãy lệnh pytest đặt ở chỗ không theo được (%s)" % type(p).__name__)
+
+    cac_diem: list = []
+    for n in ast.walk(cay):
+        if isinstance(n, ast.Call):
+            if la_pytest_main(n):
+                cac_diem.append(("main", n, None))
                 continue
-            ten = f.attr if isinstance(f, ast.Attribute) else f.id if isinstance(f, ast.Name) else None
-            if ten in _HAM_CHAY_LENH:
-                day = n.args
+            if ten_ham(n.func) in _HAM_CHAY_LENH:
+                i = vi_tri_pytest(n.args)
+                if i is not None:
+                    cac_diem.append(("roi", n, i))
         elif isinstance(n, (ast.List, ast.Tuple)):
-            day = n.elts
+            i = vi_tri_pytest(n.elts)
+            if i is not None:
+                cac_diem.append(("day", n, i))
+                diem.add(id(n))
         elif _chuoi_hang(n) is not None and "pytest" in n.value:
+            cac_diem.append(("chuoi", n, None))
+
+    ket: list[list[str]] = []
+    for loai, n, i in cac_diem:
+        if loai == "main":
+            a0 = n.args[0] if n.args else next((k.value for k in n.keywords if k.arg == "args"), None)
+            ds = giai_day(a0, n, 0) if a0 is not None else None
+            if ds is None:
+                khong_ro.append(ast.unparse(n))
+            else:
+                ket += ds
+        elif loai == "roi":
+            ket += mo_rong(n.args[i + 1:], n, 0)
+        elif loai == "day":
+            ket += mo_rong(n.elts[i + 1:], n, 0)
+            kiem_rang_buoc(n)
+        else:
             for lenh in _lenh_logic(n.value):
                 ket += _doi_so_sau_pytest(lenh)
-        for i, e in enumerate(day or []):
-            if _chuoi_hang(e) == "pytest" and (i == 0 or _chuoi_hang(day[i - 1]) == "-m"):
-                ket += mo_rong(day[i + 1:], n, 0)
-                break
     return ket, khong_ro
 
 
@@ -3675,3 +3814,64 @@ class TestScriptPythonChiXetLoiGoiPytest:
         cac_ds, khong_ro = _doi_so_pytest_trong_python(p.read_text(encoding="utf-8"))
         assert khong_ro == []
         assert any("--collect-only" in d for d in cac_ds) and any("--tb=long" in d for d in cac_ds), cac_ds
+
+
+# ---------------------------------------------------------------------------
+# Lượt sửa Codex lượt 2 (CHẶN): tên giữ dãy lệnh pytest bị SỬA / NỐI THÊM sau khi tạo ⇒ không phân tích được ⇒ ĐỎ
+# ---------------------------------------------------------------------------
+_DAU_CMD = 'import os, subprocess, sys\ncmd = [sys.executable, "-m", "pytest", "tests", "-q"]\n'
+
+
+class TestDayLenhPytestBiSuaLaDo:
+    def test_kich_ban_codex_runner_debug_them_l_sau_khi_tao(self):
+        """Kịch bản Codex: `-l` chỉ được NỐI khi chạy lại job ở chế độ debug — literal lúc tạo sạch, dãy chạy thật có `-l`."""
+        nd = _DAU_CMD + 'if os.environ.get("RUNNER_DEBUG"):\n    cmd.append("-l")\nsubprocess.run(cmd)\n'
+        thay = _co_cam_trong_script(nd)
+        assert any("'cmd'" in x and "không phân tích tĩnh được" in x for x in thay), thay
+
+    @pytest.mark.parametrize(
+        "noi_dung",
+        [
+            _DAU_CMD + 'cmd.extend(["-l"])\nsubprocess.run(cmd)\n',
+            _DAU_CMD + 'cmd.insert(3, "-l")\nsubprocess.run(cmd)\n',
+            _DAU_CMD + 'cmd += ["-l"]\nsubprocess.run(cmd)\n',
+            _DAU_CMD + 'cmd[4] = "-l"\nsubprocess.run(cmd)\n',
+            _DAU_CMD + 'subprocess.run(cmd + ["-l"])\n',
+            _DAU_CMD + 'subprocess.run([*cmd, "-l"])\n',
+            _DAU_CMD + 'def them(c):\n    c.append("-l")\n\n\nthem(cmd)\nsubprocess.run(cmd)\n',
+            'import subprocess, sys\nX = tinh()\nsubprocess.run([sys.executable, "-m", "pytest"] + X)\n',
+            'import subprocess, sys\n\n\ndef dung():\n    return [sys.executable, "-m", "pytest"]\n\n\n'
+            'c = dung()\nc.append("-l")\nsubprocess.run(c)\n',
+            'import subprocess\nCO = ["-q"]\nCO.append("-l")\nsubprocess.run(["pytest", *CO])\n',
+            'import pytest\nds = ["-q"]\nds.append("-l")\npytest.main(ds)\n',
+            'import subprocess\n\n\ndef f(*ds):\n    ds = ds + ("-l",)\n    subprocess.run(["pytest", *ds])\n\n\nf("-q")\n',
+            'import subprocess\nF = "-q"\nF = "-l"\nsubprocess.run(["pytest", F])\n',
+        ],
+        ids=[
+            "extend", "insert", "cong-bang", "gan-chi-so", "base-cong-tren-duong-goi", "chep-ra-starred", "truyen-ham-co-the-sua",
+            "literal-cong-ve-tinh-toan", "tra-ve-tu-ham", "ten-phan-doi-so-bi-append", "pytest-main-ds-bi-append",
+            "varargs-gan-lai", "co-hang-gan-hai-lan",
+        ],
+    )
+    def test_moi_dang_sua_day_sau_khi_tao_la_do(self, noi_dung):
+        thay = _co_cam_trong_script(noi_dung)
+        assert any("không phân tích tĩnh được" in x for x in thay), thay
+
+    def test_noi_bang_cong_toan_literal_van_doc_duoc_co(self):
+        """`[…"pytest"] + ["-l"]` — mọi vế là literal ⇒ giải được, và `-l` ở vế sau bị BẮT (không phải bỏ qua)."""
+        assert "-l" in _co_cam_trong_script('import subprocess, sys\nsubprocess.run([sys.executable, "-m", "pytest"] + ["-l"])\n')
+
+    @pytest.mark.parametrize(
+        "noi_dung",
+        [
+            _DAU_CMD + 'print(" ".join(cmd), len(cmd), f"{cmd}")\nsubprocess.run(cmd, check=True)\n',
+            'import subprocess\n\n\ndef a():\n    cmd = ["pytest", "-q"]\n    subprocess.run(cmd)\n\n\n'
+            'def b():\n    cmd = ["pytest", "-x"]\n    subprocess.run(cmd)\n',
+            'import subprocess, sys\nsubprocess.run([sys.executable, "-m", "pytest"] + ["-q"])\n',
+            # V14 không hồi quy: `-l` của lệnh khác đứng cạnh lời gọi pytest sạch
+            'import subprocess, sys\nsubprocess.run(["wc", "-l", "/tmp/x"])\nsubprocess.run([sys.executable, "-m", "pytest", "tests", "-q"])\n',
+        ],
+        ids=["in-dem-ghep-chuoi", "hai-ham-cung-ten-cmd", "cong-toan-literal-sach", "wc-l-canh-pytest-sach"],
+    )
+    def test_dung_chi_doc_hoac_truyen_thang_vao_ham_chay_van_xanh(self, noi_dung):
+        assert _co_cam_trong_script(noi_dung) == []
