@@ -683,7 +683,7 @@ def _pytest_trong_doan(d: list[str], sau: int) -> list[list[str]]:
         while j < len(d) and d[j][:1] in "-+":
             o = d[j]
             if not o.startswith("--") and "c" in o[1:]:
-                return [ds for dong in _lenh_logic(d[j + 1]) for ds in _doi_so_sau_pytest(dong, sau + 1)] if j + 1 < len(d) else []
+                return []
             j += 2 if o[-1] in "oO" and not o.startswith("--") else 1
         return []
     if ten[0] in _LENH_CHAY_HO:
