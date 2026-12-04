@@ -1460,8 +1460,6 @@ def _gan_trong_than_class(gan, cha: dict) -> bool:
     không quy được và tên `chay` không giống hàm chạy ⇒ `cmd` dựng bằng `shlex.split` rồi nối `-l` lọt hẳn. Nay mọi phép gán
     trong thân class của hàm chạy / mô-đun chạy tiến trình / `pytest` / dãy lệnh pytest ⇒ đường không theo được ⇒ ĐỎ."""
     p = cha.get(gan)
-    while p is not None and not isinstance(p, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
-        p = cha.get(p)
     return isinstance(p, ast.ClassDef)
 
 
