@@ -1289,8 +1289,12 @@ PHAN_VUNG_CAN_TIER2 = ["a", "c", "d"]
 #: `tests/integration/test_failure_counter_real_redis.py` (tệp MỚI — D2-1 / D2-5 đua trên Redis
 #: THẬT, phải ở lát có service redis). THÊM selector nên digest phải đổi (66 → 67 selector);
 #: giá trị cũ là `7edd91275be695580c588e78e0e3f3c31ae29b07c546194eaad43e40fb296753`.
+#: Cập nhật 03-12-2026 (gói P3a, R124): Tier 2d nhận `tests/api/test_p3_doc_lai_duoi_khoa.py` (tệp MỚI — đọc lại dưới
+#: khoá: cấp phiên / đặt lại / tự đổi mật khẩu + một vị từ "còn hoạt động"; HTTP + Postgres thật). THÊM selector nên
+#: digest phải đổi (67 → 68 selector); giá trị cũ là
+#: `66552638da89b1fcbdb4ec7149155a23b66149f45505b9709296bda3cefbebc2`.
 SHA_HOP_SELECTOR_TIER2 = (
-    "66552638da89b1fcbdb4ec7149155a23b66149f45505b9709296bda3cefbebc2"
+    "82e07a472365eebb16c7c0dcd12bde2e18da9bb41cdb23214ed9a58190751d7b"
 )
 
 # --- Phân hoạch Tier 4 (SPLIT 18-09-2026) -------------------------------------
