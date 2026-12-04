@@ -263,10 +263,14 @@ của `celery-worker` ở `docker-compose.yml`); so thư mục ấy giữa SHA �
 - So với cây làm việc, **không** so với `HEAD`: phép so `<sha> HEAD` chỉ thấy commit, nên một tệp
   đã sửa tay trên VPS mà chưa commit lọt qua — trong khi cây làm việc mới là thứ `build` dựng
   từ đó [Codex 04-12].
-- Hỏi thêm tệp CHƯA được theo dõi: `git diff` không bao giờ thấy chúng. Lệnh cố ý KHÔNG có
-  `--exclude-standard`: tệp bị `.gitignore` che mà `Backend_FastAPI/.dockerignore` không loại vẫn
-  vào ảnh. Hiện tên nào thì đọc `Backend_FastAPI/.dockerignore`; không chắc nó có bị loại không
-  ⇒ coi là ĐỔI, đi đường A.
+- Hỏi thêm tệp CHƯA được theo dõi: `git diff` không bao giờ thấy chúng. Lệnh CÓ
+  `--exclude-standard` (bỏ tệp bị `.gitignore` che): thiếu cờ này thì bộ nhớ đệm Python
+  (`__pycache__/`, `*.pyc` — `.gitignore` gốc kho chặn cả hai) có mặt trên VPS là cổng LUÔN dừng.
+  Bỏ chúng là đúng ở đây vì đường B KHÔNG build (bước 3 dùng `--no-build`): không tệp nào trên
+  đĩa đi vào ảnh ở đường này, câu cổng hỏi chỉ là "có MÃ mới chưa commit không". Giới hạn: tệp mã
+  thật mà tên lại trùng mẫu `.gitignore` (gốc kho: `build/`, `dist/`, `Backend_FastAPI/lib/`,
+  `*.so`, `*.sql`, `*.env`…) — và mẫu trong `.git/info/exclude` / `core.excludesFile` của chính
+  VPS [PHẢI-ĐO trên VPS] — lọt khỏi cổng này. Có nghi ⇒ coi là ĐỔI, đi đường A.
 
 ```bash
 SHA_CHAY=$(awk -F'\t' '$1=="# deployed-sha"{print $2}' /opt/qlts-ops/rollback/last-deploy.marker)
@@ -274,7 +278,7 @@ SHA_CHAY=$(awk -F'\t' '$1=="# deployed-sha"{print $2}' /opt/qlts-ops/rollback/la
 LECH=$(git diff --name-only "$SHA_CHAY" -- Backend_FastAPI/) \
     || { echo "DUNG LAI: git diff lỗi — không so được."; exit 1; }
 [ -z "$LECH" ] || { echo "DUNG LAI: mã ảnh worker ĐÃ ĐỔI so với bản đang chạy — đi đường A, không dùng bước 3."; exit 1; }
-MOI=$(git ls-files --others -- Backend_FastAPI/) \
+MOI=$(git ls-files --others --exclude-standard -- Backend_FastAPI/) \
     || { echo "DUNG LAI: git ls-files lỗi — không hỏi được tệp chưa theo dõi."; exit 1; }
 [ -z "$MOI" ] || { printf '%s\n' "$MOI" | head -20; echo "DUNG LAI: có tệp CHƯA theo dõi dưới thư mục dựng ảnh worker — đi đường A, không dùng bước 3."; exit 1; }
 ```
@@ -414,9 +418,10 @@ từ mã Celery 5.5.3, **chưa chạy thử trên production** — kiểm một 
        || { echo "DUNG LAI: ảnh worker đang chạy LỆCH marker — KHÔNG tạo lại. Worker đang ĐIẾC từ bước 1: nghe lại bằng khối add_consumer ở mục 'Cách lùi khi bỏ dở', rồi báo owner."; exit 1; }
    ctl inspect active -t 10 -j | loc_task        # phải ra: TONG 0
    ctl inspect scheduled -t 10 -j | loc_task     # không việc `eta` sắp tới hạn
-   # `--detach` = `-d`; `--no-build` = dùng ảnh ĐANG CÓ của service, không dựng lại
+   # `--no-build` = dùng ảnh ĐANG CÓ của service, không dựng lại; hai phép so ảnh–marker
+   # ngay trước và ngay sau là thứ thay cho bước build (ca khoá guide đòi cả hai)
    docker compose -f docker-compose.yml --env-file .env.production --profile production \
-       up --detach --no-deps --no-build --wait celery-worker
+       up -d --no-deps --no-build --wait celery-worker
    ANH_SAU=$(docker inspect -f '{{.Image}}' qlts-celery-worker-1) \
        || { echo "DUNG LAI: không đọc được ảnh của worker vừa tạo lại."; exit 1; }
    [ "$ANH_SAU" = "$ANH_GHI" ] \
