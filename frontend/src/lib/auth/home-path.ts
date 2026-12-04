@@ -31,9 +31,11 @@ export const FALLBACK_HOME_PATH = "/profile";
  * Bảng vai → trang chủ. Dùng `Map` (không dùng object thường): vai là chuỗi từ JWT / máy chủ, nên một vai tên `constructor`
  * hay `__proto__` không được trúng thuộc tính kế thừa của `Object.prototype`.
  *
- * - Kế toán: GIỮ nguyên đích cuối đang chạy (`/dashboard` → `/dashboard/officer`) — nhưng đó KHÔNG phải trang hợp lệ cho Kế
- *   toán (cũng rơi vào "Không có quyền truy cập", không có trong menu Kế toán). Chờ owner chọn trang; đổi dòng này và đảo ca
- *   "NỢ K6 — Kế toán" ở `home-path.test.ts`.
+ * - Kế toán: `/finance` ("Tổng quan tài chính") — owner chốt R138 (04-12-2026). Trước đó đích cuối là `/dashboard/officer`, nơi
+ *   `OfficerDashboardClient` chỉ cho Admin / Quản lý / cán bộ nên Kế toán nhận "Không có quyền truy cập" (cùng lỗi K6 của vai
+ *   "user"; mục ấy cũng không có trong menu Kế toán). `/finance` là trang thật Kế toán vào được: mục đầu nhóm "Tài chính" của menu
+ *   Kế toán, `proxy.ts` cho Kế toán vào `/finance*` (`FINANCE_ROLES`), máy chủ CHO `GET /api/finance/dashboard` (phiếu đọc quyền
+ *   production 03-12). Khoá bằng ca "R138 — Kế toán" ở `home-path.test.ts`.
  * - "user": `/notifications` — mục duy nhất của vai này trong menu khi các cờ máy chủ tắt (R126; hai mục theo cờ — "Lô duyệt
  *   giấy", "Duyệt chéo" — chỉ hiện khi máy chủ bật), và máy chủ CHO `/api/notifications`.
  */
@@ -41,7 +43,7 @@ const HOME_PATH_BY_ROLE: ReadonlyMap<string, string> = new Map<string, string>([
   ["admin", "/dashboard"],
   ["manager", "/dashboard"],
   ["officer", "/dashboard/officer"],
-  ["accountant", "/dashboard/officer"],
+  ["accountant", "/finance"],
   ["collaborator", "/ctv"],
   ["user", "/notifications"],
 ]);

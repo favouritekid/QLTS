@@ -46,7 +46,7 @@ describe("officer/collaborators/page.tsx — vai ngoài cán bộ về trang ch�
   it.each([
     ["admin", "REDIRECT:/dashboard"],
     ["manager", "REDIRECT:/dashboard"],
-    ["accountant", "REDIRECT:/dashboard/officer"],
+    ["accountant", "REDIRECT:/finance"], // R138 (cũ: /dashboard/officer — trang đó chặn Kế toán)
     ["collaborator", "REDIRECT:/ctv"],
     ["user", "REDIRECT:/notifications"],
   ])("vai %s ⇒ %s", async (vai, ketQua) => {

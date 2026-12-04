@@ -11,8 +11,8 @@
  * - Better UX with immediate data display
  *
  * K6: only roles whose home is the dashboard alias (Admin/Manager) stay here; every other role is sent to ITS OWN home
- * by `homePathForRole` (`lib/auth/home-path.ts`) — officer/accountant → performance page, collaborator → CTV page,
- * "user" → notifications, unknown role → profile.
+ * by `homePathForRole` (`lib/auth/home-path.ts`) — officer → performance page, accountant → finance overview (R138),
+ * collaborator → CTV page, "user" → notifications, unknown role → profile.
  * This dashboard is for Admin/Manager only (system administration)
  */
 

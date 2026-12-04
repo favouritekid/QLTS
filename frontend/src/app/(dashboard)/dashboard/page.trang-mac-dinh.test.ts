@@ -45,7 +45,7 @@ async function chayTrang(nguoiDung: { role?: unknown } | null): Promise<string> 
 describe("dashboard/page.tsx — mỗi vai về trang chủ của chính vai ấy (K6)", () => {
   it.each([
     ["officer", "REDIRECT:/dashboard/officer"],
-    ["accountant", "REDIRECT:/dashboard/officer"],
+    ["accountant", "REDIRECT:/finance"], // R138 (cũ: /dashboard/officer — trang đó chặn Kế toán)
     ["collaborator", "REDIRECT:/ctv"],
     ["user", "REDIRECT:/notifications"],
   ])("vai %s ⇒ %s", async (vai, ketQua) => {
