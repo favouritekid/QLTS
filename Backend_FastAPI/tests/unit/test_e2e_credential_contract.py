@@ -658,7 +658,7 @@ def _doi_so_sau_pytest(lenh: str, sau: int = 0) -> list[list[str]]:
     `pip install pytest==8.4.2`, `echo pytest -l`, `echo "pytest -l …"` KHÔNG phải lời gọi.
     """
     ra: list[list[str]] = []
-    for d in _doan_lenh(lenh):
+    for d in [_tach_tu(lenh)]:
         ra += _pytest_trong_doan(d, sau)
     return ra
 
