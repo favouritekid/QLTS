@@ -42,7 +42,9 @@ riêng). Ánh xạ có ``**`` mà không khoá casbin nào nhìn thấy được
 là "dict tham số hằng".
 
 Lượt 4 (Codex lượt 4, 04-12): (1) tên dãy cấp module trên đường ghi (``_ROWS = [lay_dong()]``) được xét TỪNG phần tử, không
-còn coi cả dãy là literal.
+còn coi cả dãy là literal; (2) ``.values(...)`` nối tiếp trên một câu Core được GHÉP theo thứ tự thành dòng cuối (lần sau
+ghi đè trường lần trước); không ghép được (đối số vị trí / ``**``), ``.values`` ghi trường casbin mà thiếu ``v0`` (ghi đè
+qua biến), gán thuộc tính ``.v0``..``.v3`` / ``.ptype`` ⇒ không đọc trọn.
 
 Mỗi dòng đọc được (allow LẪN deny) phải: thuộc một vai hệ thống; nằm trong mẫu của vai ấy (Admin allow: được wildcard
 ``/*`` ``.*`` của mẫu Admin phủ); hoặc nằm trong sổ ``LICH_SU_DA_GO`` — dòng migration CŨ ghi rồi migration SAU gỡ / đổi
@@ -687,6 +689,51 @@ def _values_vi_tri_khong_hang(goi: ast.Call, hang: dict) -> bool:
     return False
 
 
+# --- ``.values(...)`` nối tiếp / ghi đè từng trường (Codex lượt 4, SỬA 2) -------------------------------------------
+#
+# ``t.insert().values(<dòng hằng khớp mẫu>).values(v1="/api/ngoai-mau")``: lần ``.values`` sau GHI ĐÈ trường của lần trước,
+# dòng ghi thật là dòng CUỐI. Đọc từng lần riêng thì lần đầu cho một dòng khớp mẫu, lần sau thiếu ``v0`` nên ``_doc_anh_xa``
+# thoát im lặng (``bo_khoa[0] not in gia``) — quyền ngoài mẫu lọt.
+
+
+def _chuoi_values(goi: ast.Call) -> list:
+    """Mọi lời gọi ``.values(...)`` trên CÙNG một chuỗi phương thức kết thúc ở ``goi`` (lần xuống qua ``.where()``,
+    ``.returning()``, ``t.insert()`` …), xếp từ TRONG ra NGOÀI = thứ tự ghi."""
+    cac = []
+    nut = goi
+    while isinstance(nut, ast.Call) and isinstance(nut.func, ast.Attribute):
+        if nut.func.attr == "values":
+            cac.append(nut)
+        nut = nut.func.value
+    return cac[::-1]
+
+
+def _ghep_values(chuoi: list):
+    """Ghép các lần ``.values(k=…)`` THEO THỨ TỰ thành dòng cuối (lần sau ghi đè trường cùng tên của lần trước) ⇒
+    ``[(khoá, nút)]``. ``None`` khi không tính được: một lần có đối số vị trí (bộ / dict / dãy — ánh xạ cột theo bảng lúc
+    chạy, hoặc nhiều dòng) hoặc ``**``."""
+    gop: dict = {}
+    for goi in chuoi:
+        if goi.args or any(kw.arg is None for kw in goi.keywords):
+            return None
+        for kw in goi.keywords:
+            gop[kw.arg] = kw.value
+    return list(gop.items())
+
+
+def _khoa_cac_dong_values(goi: ast.Call, hang: dict) -> list:
+    """Tập khoá (chuỗi) của từng dòng mà MỘT lời gọi ``.values(...)`` ghi: keyword, dict literal theo vị trí (trực tiếp
+    hoặc trong list / tuple)."""
+    cac = []
+    if goi.keywords:
+        cac.append({kw.arg for kw in goi.keywords if kw.arg is not None})
+    for a in goi.args:
+        for d in (a.elts if isinstance(a, (ast.List, ast.Tuple)) else [a]):
+            if isinstance(d, ast.Dict):
+                cac.append({_chuoi(k, hang) for k in d.keys if k is not None} - {None})
+    return cac
+
+
 # --- Ánh xạ động trên đường ghi (Codex lượt 3, K1) ---------------------------------------------------------------------
 #
 # Dòng ghi bằng ÁNH XẠ (Core / ORM: ``op.bulk_insert(t, [...])``, ``conn.execute(t.insert(), [...])``, ``.values(...)``,
@@ -832,6 +879,19 @@ def doc_quyen_migration(nguon: str):
             elif isinstance(e, ast.Name) and e.id in nc.nut_hang:
                 vai_da_doc.add(id(nc.nut_hang[e.id]))
 
+    # Codex lượt 4 (SỬA 2): chuỗi ``.values(...)`` nối tiếp ≥ 2 lần — chỉ lời gọi NGOÀI CÙNG đọc dòng (ghép mọi lần theo thứ
+    # tự); các lần bên trong không đọc riêng (dòng của chúng bị ghi đè, không phải dòng ghi thật).
+    values_trong_chuoi: set = set()
+    chuoi_values_ngoai: dict = {}  # id lời gọi .values ngoài cùng → chuỗi (trong → ngoài)
+    for n in ast.walk(cay):
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "values":
+            chuoi = _chuoi_values(n)
+            if len(chuoi) >= 2:
+                values_trong_chuoi.update(id(g) for g in chuoi)
+                chuoi_values_ngoai[id(n)] = chuoi
+    ben_trong = {id(g) for c in chuoi_values_ngoai.values() for g in c[:-1]}
+    chuoi_values_ngoai = {k: c for k, c in chuoi_values_ngoai.items() if k not in ben_trong}
+
     for nut in ast.walk(cay):
         if isinstance(nut, (ast.Tuple, ast.List)):
             if isinstance(nut.ctx, ast.Store):
@@ -860,14 +920,42 @@ def doc_quyen_migration(nguon: str):
         elif isinstance(nut, ast.Subscript) and isinstance(nut.ctx, ast.Store):
             if _chuoi(nut.slice, hang) in _COT_CASBIN:
                 ly_do.append(f"gán khoá {_chuoi(nut.slice, hang)!r} qua chỉ số — dòng được ghép động không đọc được")
+        elif isinstance(nut, ast.Attribute) and isinstance(nut.ctx, ast.Store) and nut.attr in _COT_CASBIN:
+            # ``dong = CasbinRule(<dòng hằng>); dong.v1 = "/api/khac"`` — cùng khuôn ghi đè từng trường (SỬA 2, rà §6).
+            ly_do.append(f"gán thuộc tính .{nut.attr} — dòng bị ghi đè từng trường, không đọc được dòng cuối")
         elif isinstance(nut, ast.Call):
             ten = _ten_ham(nut.func)
-            cap = [(kw.arg, kw.value) for kw in nut.keywords]
-            kq = _doc_anh_xa(cap, nc, ly_do, f"keyword của {ten or 'lời gọi'}()")
-            if kq:
-                _danh_dau_vai([kw.value for kw in nut.keywords])
-                if kq is not _DONG_KE_THUA:
-                    dong.add(kq)
+            la_values = ten == "values" and isinstance(nut.func, ast.Attribute)
+            if id(nut) in values_trong_chuoi:
+                cap = None
+                if id(nut) in chuoi_values_ngoai:
+                    cap = _ghep_values(chuoi_values_ngoai[id(nut)])
+                    if cap is None:
+                        ly_do.append("values() nối tiếp nhiều lần mà một lần có đối số vị trí / ``**`` — không tính được "
+                                     "dòng cuối sau ghi đè")
+                    else:
+                        khoa_cac_dong = [{k for k, _ in cap}]
+                noi = "values() nối tiếp (dòng cuối sau ghi đè)"
+            else:
+                cap = [(kw.arg, kw.value) for kw in nut.keywords]
+                khoa_cac_dong = _khoa_cac_dong_values(nut, hang) if la_values else []
+                noi = f"keyword của {ten or 'lời gọi'}()"
+            if cap is not None:
+                kq = _doc_anh_xa(cap, nc, ly_do, noi)
+                if kq:
+                    _danh_dau_vai([v for _, v in cap])
+                    if kq is not _DONG_KE_THUA:
+                        dong.add(kq)
+                # ``.values(...)`` ghi trường casbin mà KHÔNG có ``v0``: ghi đè từng trường lên một câu Core dựng ở chỗ khác
+                # (``lenh.values(v1=…)``) hoặc sửa dòng (``t.update().values(v3=…)``) — dòng cuối không đọc được. Rà §6 của
+                # chỗ thoát ``bo_khoa[0] not in gia`` trong ``_doc_anh_xa``.
+                if la_values:
+                    for khoa in khoa_cac_dong:
+                        if "v0" not in khoa and khoa & _COT_CASBIN:
+                            ly_do.append(
+                                f"values() ghi {sorted(khoa & _COT_CASBIN)} mà không có v0 — ghi đè từng trường lên câu "
+                                "Core, không tính được dòng cuối"
+                            )
             # Ánh xạ động trên đường ghi (Codex lượt 3, K1) — dòng dựng lúc chạy, không trường nào để so.
             for du_lieu in _doi_so_du_lieu_ghi(nut):
                 mo_ta = _anh_xa_dong(du_lieu, nc)
@@ -1691,7 +1779,43 @@ def upgrade():
     op.bulk_insert(t, [{"ptype": "p", "v0": "role:manager", "v1": "/api/programs", "v2": "GET", "v3": "allow"}])
     op.bulk_insert(t, _ROWS)
 ''',
+    # SỬA 2 — ``.values`` nối tiếp mà một lần theo VỊ TRÍ (bộ hằng — bộ đọc đọc nó là một dòng) rồi ghi đè ``v1``: không
+    # tính được dòng cuối (ánh xạ vị trí → cột thuộc bảng lúc chạy) ⇒ không đọc trọn.
+    "core_values_noi_tiep_vi_tri": '''
+def upgrade():
+    t = sa.table("casbin_rule", sa.column("ptype"), sa.column("v0"), sa.column("v1"), sa.column("v2"), sa.column("v3"))
+    op.execute(t.insert().values(("p", "role:manager", "/api/programs", "GET", "allow")).values(v1="/api/ngoai-mau"))
+''',
+    # SỬA 2, rà §6 (chỗ thoát "thiếu v0" của ``_doc_anh_xa``): câu Core dựng ở một biến, ghi đè ``v1`` qua biến ấy — không
+    # còn là chuỗi phương thức liền nên không ghép được; lần ``.values`` sau thiếu ``v0``.
+    "core_values_ghi_de_qua_bien": '''
+def upgrade():
+    t = sa.table("casbin_rule", sa.column("ptype"), sa.column("v0"), sa.column("v1"), sa.column("v2"), sa.column("v3"))
+    lenh = t.insert().values(ptype="p", v0="role:manager", v1="/api/programs", v2="GET", v3="allow")
+    op.execute(lenh.values(v1="/api/ngoai-mau"))
+''',
+    # SỬA 2, rà §6 (đường anh em của ghi đè từng trường): dòng ORM dựng bằng keyword hằng rồi gán lại thuộc tính.
+    "gan_thuoc_tinh_cot": '''
+def upgrade():
+    phien = Session(bind=op.get_bind())
+    dong = CasbinRule(ptype="p", v0="role:manager", v1="/api/programs", v2="GET", v3="allow")
+    dong.v1 = "/api/ngoai-mau"
+    phien.add(dong)
+    phien.commit()
+''',
 }
+
+#: SỬA 2 (Codex lượt 4) — kịch bản Codex: INSERT Core gán đủ một dòng hằng KHỚP MẪU rồi nối ``.values(v1=…)`` ghi đè đối
+#: tượng. Đọc được (ghép theo thứ tự) — dòng ghi thật là dòng CUỐI, NGOÀI mẫu ⇒ LV5 phải đỏ.
+_NGUON_VALUES_NOI_TIEP = '''
+def upgrade():
+    t = sa.table("casbin_rule", sa.column("ptype"), sa.column("v0"), sa.column("v1"), sa.column("v2"), sa.column("v3"))
+    op.execute(
+        t.insert()
+        .values(ptype="p", v0="role:manager", v1="/api/programs", v2="GET", v3="allow")
+        .values(v1="/api/ngoai-mau")
+    )
+'''
 
 #: Đoạn lý do MONG ĐỢI của từng dạng (Codex K5 lượt 2, SỬA 3). Ca khẳng định ĐÚNG lý do của dạng ấy, không chỉ "có lý
 #: do": một nguồn có thể còn bị báo vì lý do KHÁC (lưới chuỗi vai, "0 dòng", …) trong khi phép bắt riêng của dạng đã mất
@@ -1741,6 +1865,9 @@ _LY_DO_MONG_DOI = {
     "sao_sao_ngoai_duong_ghi": "có ``**`` mà không thấy khoá casbin nào",
     "bind_dict_mo_rong": "execute(): câu INSERT casbin_rule dùng bind nhưng tham số không phải dict hằng thấy được",
     "anh_xa_dong_day_module": "ánh xạ động trên đường ghi bulk_insert(): lời gọi lay_dong()",
+    "core_values_noi_tiep_vi_tri": "values() nối tiếp nhiều lần mà một lần có đối số vị trí",
+    "core_values_ghi_de_qua_bien": "values() ghi ['v1'] mà không có v0",
+    "gan_thuoc_tinh_cot": "gán thuộc tính .v1",
 }
 
 
@@ -1779,6 +1906,16 @@ def test_tep_moi_khong_doc_duoc_va_khong_trong_so_thi_do(kieu):
     loi = kiem_tep("zz_moi_khong_trong_so.py", nguon, sha_noi_dung(nguon.encode()), {})
     doan = _LY_DO_MONG_DOI[kieu]
     assert len(loi) == 1 and "KHÔNG đọc trọn" in loi[0] and doan in loi[0], loi
+
+
+def test_bo_doc_values_noi_tiep_ghi_nhan_dong_cuoi():
+    """SỬA 2 (Codex lượt 4): bộ đọc ghi nhận dòng CUỐI sau mọi lần ``.values`` (không phải dòng của lần đầu) — và LV5 đỏ
+    vì dòng ấy không có trong mẫu."""
+    dong, ly_do = doc_quyen_migration(_NGUON_VALUES_NOI_TIEP)
+    cuoi = ("role:manager", "/api/ngoai-mau", "GET", "allow")
+    assert ly_do == [], ly_do
+    assert dong == {cuoi}, f"bộ đọc phải ghi nhận ĐÚNG dòng cuối sau ghi đè, nhận {dong}"
+    assert kiem_dong("m.py", cuoi, tap_mau(), LICH_SU_DA_GO), "dòng cuối ngoài mẫu mà LV5 không báo"
 
 
 def test_tep_trong_so_ma_bi_sua_thi_do():
