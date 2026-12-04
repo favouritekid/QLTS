@@ -955,10 +955,41 @@ _HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)([A-Za-z_]\w*)\1")
 _HAM_CHAY_LENH = {"run", "call", "check_call", "check_output", "Popen"}
 
 
+def _thay_lenh_trong_than(than: str) -> list[str]:
+    """Lệnh bên trong mọi `$(…)` / backtick của THÂN heredoc KHÔNG nháy (`<<EOF`, `<<-EOF`). Shell vẫn THAY LỆNH trong thân
+    ấy trước khi lệnh mở heredoc đọc nó — nháy đơn / kép trong thân là ký tự thường, KHÔNG che (`'$(pytest -l)'` vẫn chạy);
+    chỉ `\\` che (`\\$(…)`, `` \\` ``). `$((…))` là số học, không phải lệnh. Heredoc có nháy (`<<'EOF'`) không thay gì."""
+    ra: list[str] = []
+    i, n = 0, len(than)
+    while i < n:
+        c = than[i]
+        if c == "\\":
+            i += 2
+        elif than.startswith("$((", i):
+            i = _dong_ngoac(than, i + 2) + 1
+        elif than.startswith("$(", i):
+            k = _dong_ngoac(than, i + 2)
+            ra.append(than[i + 2:k])
+            i = k + 1
+        elif c == "`":
+            k = than.find("`", i + 1)
+            k = n if k < 0 else k
+            ra.append(than[i + 1:k])
+            i = k + 1
+        else:
+            i += 1
+    return ra
+
+
 def _tach_heredoc(van_ban: str) -> tuple[str, list[tuple[str, str]]]:
     """`(lệnh còn lại, [(dòng mở, thân)])`. Thân heredoc là DỮ LIỆU của lệnh mở nó (mã Python của
     `python - <<'PY'`), không phải lệnh shell — để nguyên thì dòng Python `source = x` bị đọc nhầm
-    thành lệnh `source`. Không thấy dòng kết ⇒ không coi là heredoc (các dòng vẫn bị quét như lệnh)."""
+    thành lệnh `source`. Không thấy dòng kết ⇒ không coi là heredoc (các dòng vẫn bị quét như lệnh).
+
+    Lượt sửa Codex lượt 3 (K1-a): thân heredoc KHÔNG nháy vẫn bị shell THAY LỆNH — `cat >> "$GITHUB_STEP_SUMMARY" <<EOF` /
+    `Kết quả: $(python -m pytest tests -q -l | tail -3)` CHẠY pytest với `-l`. Lệnh trong `$(…)` / backtick của thân ấy
+    (`_thay_lenh_trong_than`) được NỐI vào "lệnh còn lại" ⇒ cả bộ đọc cờ lẫn bộ quét lời gọi xét nó như lệnh. Bản trước
+    coi cả thân là dữ liệu (lỗ có từ khi tách heredoc)."""
     dong = van_ban.splitlines()
     con_lai: list[str] = []
     than: list[tuple[str, str]] = []
@@ -974,6 +1005,8 @@ def _tach_heredoc(van_ban: str) -> tuple[str, list[tuple[str, str]]]:
         if ket is None:
             continue
         than.append((mo, "\n".join(dong[i:ket])))
+        if not m.group(1):  # không nháy ⇒ shell thay lệnh trong thân
+            con_lai.extend(_thay_lenh_trong_than(than[-1][1]))
         i = ket + 1
     return "\n".join(con_lai), than
 
@@ -4815,3 +4848,42 @@ class TestHamChayNhanDienChung:
         goc = _kho_gia(tmp_path, _py_chay(sach))
         assert "scripts/chay.py" in _quet_nguon_pytest(goc)[0], "tiền đề: script gọi pytest phải nằm trong tập canh"
         assert _vi_pham_cua_kho(goc) == []
+
+
+# ---------------------------------------------------------------------------
+# Lượt sửa Codex lượt 3 (K1-a): `$(…)` / backtick trong thân heredoc KHÔNG nháy là LỆNH (shell thay lệnh trước khi đọc thân)
+# ---------------------------------------------------------------------------
+class TestThanHeredocKhongNhayThayLenh:
+    @pytest.mark.parametrize(
+        "run",
+        [
+            'cat >> "$GITHUB_STEP_SUMMARY" <<EOF\nKết quả: $(python -m pytest tests -q -l | tail -3)\nEOF',
+            'cat >> "$GITHUB_STEP_SUMMARY" <<EOF\nKết quả: `python -m pytest tests -q -l | tail -3`\nEOF',
+            "cat <<-EOF\nKết quả: '$(python -m pytest tests -q -l)'\nEOF",
+        ],
+        ids=["thay-lenh", "backtick", "nhay-don-trong-than-khong-che"],
+    )
+    def test_co_cam_trong_thay_lenh_cua_than_heredoc_bi_bat(self, run):
+        """Kịch bản Codex: ghi tóm tắt bước bằng heredoc KHÔNG nháy — pytest trong `$(…)` CHẠY thật. Bản trước coi cả thân là
+        dữ liệu ⇒ xanh giả."""
+        assert "-l" in _co_cam_trong_workflow(_wf_gia(run))
+
+    def test_than_heredoc_khong_nhay_goi_script_duoc_theo(self, tmp_path):
+        """Bộ quét lời gọi dùng chung phép tách: `$(bash scripts/check.sh)` trong thân heredoc không nháy ⇒ script được theo."""
+        run = 'cat >> "$GITHUB_STEP_SUMMARY" <<EOF\n$(bash scripts/check.sh)\nEOF'
+        goc = _kho_gia(tmp_path, {".github/workflows/moi.yml": _wf_gia(run), "scripts/check.sh": _SCRIPT_CO_L})
+        assert "scripts/check.sh bật '-l'" in _vi_pham_cua_kho(goc)
+
+    @pytest.mark.parametrize(
+        "run",
+        [
+            "cat <<'EOF'\n$(python -m pytest tests -l)\nEOF",
+            'cat <<"EOF"\n`python -m pytest tests -l`\nEOF',
+            "cat <<EOF\n\\$(python -m pytest tests -l) và \\`pytest -l\\`\nEOF",
+            "cat <<EOF\nTổng: $((1 + 2)) — $(wc -l < tep.txt) dòng\nEOF",
+        ],
+        ids=["nhay-don", "nhay-kep", "thoat-bang-gach", "so-hoc-va-wc-l"],
+    )
+    def test_than_heredoc_co_nhay_hoac_da_thoat_khong_do_nham(self, run):
+        """Heredoc CÓ nháy không thay lệnh; `\\$(…)` đã thoát; `$((…))` là số học; `wc -l` không phải cờ pytest ⇒ XANH."""
+        assert _co_cam_trong_workflow(_wf_gia(run)) == []
