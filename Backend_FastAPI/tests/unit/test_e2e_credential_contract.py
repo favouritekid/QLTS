@@ -1836,9 +1836,6 @@ def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[st
                 )
             return
         if isinstance(p, (ast.Assign, ast.AnnAssign)) and p.value is x:
-            if _gan_trong_than_class(p, cha):  # lượt sửa Codex lượt 4: thuộc tính lớp — `self.cmd.append("-l")` không thấy
-                khong_ro.append("dãy lệnh pytest gán trong THÂN CLASS (thuộc tính lớp, dùng qua self.x / Lop.x) — không theo được")
-                return
             for t in p.targets if isinstance(p, ast.Assign) else [p.target]:
                 if not isinstance(t, ast.Name):
                     khong_ro.append("dãy lệnh pytest gán vào %s — không theo được" % ast.unparse(t))
