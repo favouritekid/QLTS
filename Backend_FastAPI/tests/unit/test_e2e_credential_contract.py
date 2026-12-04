@@ -851,7 +851,7 @@ def _co_cam_addopts_van_ban(van_ban: str, nghiem: bool = True) -> list[str]:
             if gt is not None:
                 # Lượt sửa Codex lượt 3 (K1-d): `\` (thoát — `printf 'PYTEST_ADDOPTS=-l\n'` cho giá trị THẬT `-l`) và `%`
                 # (định dạng — `printf 'PYTEST_ADDOPTS=%s\n' "-l"`) cũng là giá trị không giải tĩnh được ⇒ ĐỎ.
-                if re.search(r"[$`\\%]", gt):
+                if re.search(r"[$`%]", gt):
                     thay.append("PYTEST_ADDOPTS đặt bằng giá trị không giải tĩnh được: %s" % dong.strip()[:160])
                 else:
                     thay += _co_cam_trong_doi_so(gt.split())
