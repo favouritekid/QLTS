@@ -16,6 +16,10 @@ middleware), CSDL test, DỮ LIỆU GIẢ. Đo WIRING (router → deps → enfor
   ném lỗi dữ liệu được liệt kê ⇒ mục vẫn tính QUA.
 * K6 — chỉ của chính mình: chưa đăng nhập 401; người bị khoá bị chặn như endpoint đăng nhập khác; tham số lạ không đổi chủ thể.
 
+* Ca thuần quét mã (Codex L1 lượt 3, 04-12) — MỌI mã 100–599, không gọi HTTP: bộ xếp loại lỗi cổng
+  (``deps._navigation_data_error``) và ``_phan_loai_ma`` (vế request thật của K3) chỉ coi 400 / 422 là "qua vì dữ liệu";
+  kỳ vọng tính từ luật VIẾT TAY ở tệp này, không đọc hằng ứng dụng.
+
 Mỗi ca một bất biến (CLAUDE.md §3). Ca thuần (K1, K2, đo thời gian): ``tests/unit/test_menu_dong_bo_quyen_catalog.py``.
 """
 import pytest
@@ -26,14 +30,17 @@ from app.core import deps
 from app.core.navigation_catalog import NAV_CATALOG
 from app.database import AsyncSessionLocal
 from app.main import fastapi_app
+from app.services.document_bulk_verify_service import BulkVerifyUnprocessable
 from app.utils.exceptions import (
     AccessStateUnavailable,
+    BaseAppException,
     BusinessRuleViolation,
     ConflictError,
     DuplicateResourceError,
     GoneError,
     ServiceError,
     ServiceUnavailableError,
+    ValidationError,
 )
 from tests.conftest import _create_user_and_role, _get_token_headers
 from tests.fixtures.constants import TestUsers
@@ -148,6 +155,63 @@ async def _hanh_vi_that(client, h):
     return out, ma
 
 
+# ═══════════════ Ca thuần — quét MỌI mã 100–599 (Codex L1 lượt 3, 04-12; không gọi HTTP) ═══════════════
+# Ca 409 / 410 / 418 / 500 ở K5 chỉ thử vài mã: ai thêm 410 / 429 / 502… CHỈ vào ``deps.NAVIGATION_DATA_ERROR_STATUS`` thì
+# bộ xếp loại lỗi cổng lẫn vế K3 âm thầm coi mã ấy là "qua" mà không ca nào đỏ. Hai ca dưới đây quét đủ dải mã; kỳ vọng
+# tính từ luật VIẾT TAY (không đọc hằng ứng dụng).
+#: Luật viết tay: lỗi DỮ LIỆU được tính "qua" CHỈ mang mã 400 / 422.
+MA_LOI_DU_LIEU_VIET_TAY = (400, 422)
+MOI_MA = range(100, 600)
+
+
+class _LoiKiemTraGia(ValidationError):
+    """Lớp con ``ValidationError`` giả (lớp ĐƯỢC liệt kê ở bộ xếp loại) — mã gán theo từng lần."""
+
+
+class _LoiMienKhacGia(BaseAppException):
+    """Lỗi miền KHÔNG phải ``ValidationError`` (như ``BulkVerifyUnprocessable``, ``GoneError``) — mã gán theo từng lần."""
+
+
+def _loi_mien_mang_ma(lop, ma):
+    loi = lop(detail="giả")
+    loi.status_code = ma
+    return loi
+
+
+#: làn → (tạo lỗi cổng mang mã, luật viết tay: mã ⇒ bộ xếp loại có được coi là "qua vì dữ liệu" không).
+_LAN_XEP_LOAI = {
+    "http": (lambda ma: HTTPException(status_code=ma, detail="giả"), lambda ma: ma in MA_LOI_DU_LIEU_VIET_TAY),
+    "mien_validation": (lambda ma: _loi_mien_mang_ma(_LoiKiemTraGia, ma), lambda ma: ma in MA_LOI_DU_LIEU_VIET_TAY),
+    "mien_khac": (lambda ma: _loi_mien_mang_ma(_LoiMienKhacGia, ma), lambda ma: False),
+}
+
+
+@pytest.mark.parametrize("lan", list(_LAN_XEP_LOAI))
+def test_k2_xep_loai_loi_cong_quet_moi_ma_chi_400_422_la_qua(lan):
+    tao_loi, mong = _LAN_XEP_LOAI[lan]
+    lech = []
+    for ma in MOI_MA:
+        thuc = deps._navigation_data_error(tao_loi(ma))
+        if thuc is not mong(ma):
+            lech.append((ma, thuc))
+    assert not lech, (lan, "mã bị xếp loại khác luật viết tay (mã, thực tế)", lech)
+
+
+def _phan_loai_ma_viet_tay(ma):
+    """Luật VIẾT TAY của vế K3: 2xx / 400 / 422 ⇒ qua; 401 / 403 / 404 ⇒ từ chối; mọi mã khác ⇒ lạ (None)."""
+    if 200 <= ma <= 299 or ma in MA_LOI_DU_LIEU_VIET_TAY:
+        return True
+    if ma in (401, 403, 404):
+        return False
+    return None
+
+
+def test_k3_phan_loai_ma_quet_moi_ma_chi_2xx_400_422_la_qua():
+    lech = [(ma, _phan_loai_ma(ma), _phan_loai_ma_viet_tay(ma)) for ma in MOI_MA]
+    lech = [x for x in lech if x[1] is not x[2]]
+    assert not lech, ("mã bị phân loại khác luật viết tay (mã, thực tế, kỳ vọng)", lech)
+
+
 # ═══════════════════════════ K3 — cờ = hành vi thật, 6 vai ═══════════════════════════════
 @pytest.mark.parametrize("vai", SAU_VAI)
 async def test_k3_menu_khop_hanh_vi_that_cua_api_chinh(client, seed_lead_dependencies, vai):
@@ -178,6 +242,9 @@ _LOI_GIA_BO_LOC = {
     "503": (ServiceUnavailableError, lambda v: v == 503),
     # ngoại lệ không phải miền: handler cuối trả 500 rồi ném lại ⇒ httpx thấy ngoại lệ (hoặc 500 nếu không ném lại)
     "ngoai_le": (lambda: RuntimeError("bộ lọc hỏng (giả)"), lambda v: v in (500, "ngoai_le:RuntimeError")),
+    # Codex L1 lượt 3 (04-12): 409 ở vế K3 là mã LẠ (không phải lỗi dữ liệu) — để ai nới thành "mọi 4xx trừ 401 / 403 / 404
+    # là qua" thấy đỏ (``ConflictError`` ⇒ handler trả 409).
+    "409": (lambda: ConflictError(detail="xung đột (giả)"), lambda v: v == 409),
 }
 
 
@@ -256,6 +323,9 @@ _LOI_HA_TANG = {
     "duplicate_409": lambda: DuplicateResourceError(detail="trùng (giả)"),
     "http_409": lambda: HTTPException(status_code=409, detail="xung đột (giả)"),
     "gone_410": lambda: GoneError(detail="hết hạn (giả)"),
+    # Codex L1 lượt 3 (04-12): lớp miền 422 KHÔNG phải ``ValidationError`` (``deps.py`` chú thích hằng) ⇒ 503 — để ai đổi
+    # "và" thành "hoặc" ở nhánh lớp miền của ``_navigation_data_error`` thấy đỏ.
+    "bulk_verify_422": lambda: BulkVerifyUnprocessable("BULK_VERIFY_GIA", "lô duyệt giấy (giả)"),
 }
 #: Lỗi dữ liệu ĐƯỢC LIỆT KÊ (``deps.NAVIGATION_DATA_ERROR_STATUS`` = 400 / 422) ⇒ mục vẫn tính QUA.
 _LOI_DU_LIEU = {
