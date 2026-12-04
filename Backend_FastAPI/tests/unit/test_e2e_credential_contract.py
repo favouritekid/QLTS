@@ -1626,7 +1626,7 @@ _HAM_CHAY_THEO_MO_DUN = {
         "run": "day", "call": "day", "check_call": "day", "check_output": "day", "Popen": "day",
         "getoutput": "chuoi", "getstatusoutput": "chuoi",
     },
-    "os": {"system": "chuoi", "popen": "chuoi"},
+    "os": {"popen": "chuoi"},
     "asyncio": {"create_subprocess_exec": "roi", "create_subprocess_shell": "chuoi"},
 }
 
