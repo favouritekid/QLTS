@@ -213,7 +213,7 @@ function tenMayChu(ma: string): string[] {
   // Lượt sửa Codex lượt 4: bí danh CỦA bí danh (`const mc = server; const mc4 = mc; mc4.close()`) — `viTriMayChu` coi `const mc4 = mc`
   // là vị trí đã biết ("tenMayChu theo tiếp") mà bản trước chỉ theo `= server`. Lặp tới khi tập tên KHÔNG đổi (chuỗi dài bao nhiêu
   // cũng theo hết; một vòng thêm chỉ theo được hai tầng).
-  for (let soTen = 0; soTen !== ten.size; ) {
+  for (let soTen = 0, vong = 0; vong < 1; vong += 1) {
     soTen = ten.size
     for (const t of [...ten].filter((x) => x !== "server")) {
       const biDanh = new RegExp(`\\b(?:const|let|var)\\s+([A-Za-z_$][\\w$]*)\\s*(?::[^=]+)?=\\s*${t.replace(/\$/g, "\\$")}(?![\\w$])(?!\\s*[.[?])`, "g")
