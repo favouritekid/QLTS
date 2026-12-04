@@ -775,7 +775,6 @@ def _co_cam_trong_workflow(noi_dung: str) -> list[str]:
         thay += _co_cam_trong_doi_so(dsach)
     # Lượt sửa Codex lượt 2 (mục 3d): `export PYTEST_ADDOPTS=-l`, `PYTEST_ADDOPTS=-l pytest`, `echo "PYTEST_ADDOPTS=-l" >> $GITHUB_ENV`
     # trong `run:` — không chỉ khoá `env:` của YAML.
-    thay += _co_cam_addopts_van_ban(noi_dung)
     # Lượt sửa Codex 03-12: bước `shell: python` và thân `python - <<'PY'` là MÃ PYTHON — canh như script Python.
     khoi, _ = _khoi_run_cua_yaml(noi_dung)
     for _, run, vo in khoi:
