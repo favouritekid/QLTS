@@ -711,7 +711,24 @@ def _co_cam_trong_doi_so(dsach: list[str]) -> list[str]:
     """Cờ lật lớp che trong MỘT danh sách đối số pytest: `-l` (kể cả gộp `-ql`/`-lq`/`-vl`) và độ dài `-v` ≥ 2."""
     thay: list[str] = []
     so_v = 0
-    for t in dsach:
+    for i, t in enumerate(dsach):
+        # Lượt sửa Codex lượt 2 (mục 5, nợ một dòng): `--verbose` cộng như `-v`; `--verbosity=N` / `--verbosity N` (N ≥ 2)
+        # = `-vv`; `-o addopts=…` / `-oaddopts=…` / `--override-ini=addopts=…` ⇒ xét giá trị như đối số; `@tệp` (pytest đọc
+        # đối số từ tệp) ⇒ không phân tích được ⇒ ĐỎ.
+        sau = dsach[i + 1] if i + 1 < len(dsach) else ""
+        if t == "--verbose":
+            so_v += 1
+        mv = re.fullmatch(r"--verbosity(?:=(.*))?", t)
+        if mv and re.fullmatch(r"\d+", mv.group(1) if mv.group(1) is not None else sau) and int(
+            mv.group(1) if mv.group(1) is not None else sau
+        ) >= 2:
+            thay.append("-vv")
+        mo = re.fullmatch(r"(?:-o|--override-ini)(?:=?(.*))?", t)
+        gia_tri_o = (mo.group(1) or sau) if mo else ""
+        if mo and re.match(r"\s*addopts\s*=", gia_tri_o):
+            thay += _co_cam_trong_doi_so(gia_tri_o.split("=", 1)[1].split())
+        if t.startswith("@") and len(t) > 1:
+            thay.append("đối số @tệp không phân tích được: %s" % t)
         if not re.fullmatch(r"-[A-Za-z]+", t):
             continue
         for chu in t[1:]:
@@ -4486,3 +4503,36 @@ class TestDuongLotBoQuetLoiGoi:
     )
     def test_lenh_sach_khong_do_nham(self, tmp_path, tep, ten):
         assert _vi_pham_cua_kho(_kho_gia(tmp_path, tep)) == [], ten
+
+
+# ---------------------------------------------------------------------------
+# Lượt sửa Codex lượt 2 (mục 5): nợ chỉ cần thêm MỘT dạng cờ cấm — `-o addopts=…`, `--verbosity=N`, `--verbose`, `@tệp`
+# ---------------------------------------------------------------------------
+class TestCoCamDangKhac:
+    @pytest.mark.parametrize(
+        ("doi_so", "ky_vong"),
+        [
+            ("-o addopts=-l", "-l"),
+            ('-o "addopts=-q -l"', "-l"),
+            ("--override-ini=addopts=-l", "-l"),
+            ("--verbosity=2", "-vv"),
+            ("--verbosity 3", "-vv"),
+            ("--verbose -v", "-vv"),
+        ],
+        ids=["o-addopts", "o-addopts-co-nhay", "override-ini", "verbosity-bang-2", "verbosity-roi-3", "verbose-cong-v"],
+    )
+    def test_dang_khac_cua_co_cam_bi_bat(self, doi_so, ky_vong):
+        assert ky_vong in _co_cam_trong_workflow(_wf_gia("python -m pytest tests " + doi_so))
+
+    def test_doi_so_tu_tep_la_do(self):
+        """`pytest @args.txt` — pytest đọc thêm đối số từ tệp; bộ quét không đọc ⇒ ĐỎ (không coi là sạch)."""
+        thay = _co_cam_trong_workflow(_wf_gia("python -m pytest @args.txt"))
+        assert any("@tệp" in x for x in thay), thay
+
+    @pytest.mark.parametrize(
+        "doi_so",
+        ["--verbosity=1", "-o log_cli=true -p no:cacheprovider", "--verbose"],
+        ids=["verbosity-1", "o-khoa-khac", "mot-verbose"],
+    )
+    def test_dang_hop_le_khong_bi_bat_nham(self, doi_so):
+        assert _co_cam_trong_workflow(_wf_gia("python -m pytest tests " + doi_so)) == []
