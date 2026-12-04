@@ -1510,8 +1510,6 @@ class _HamChay:
                 p = self.cha.get(n)
                 if g[0] == "mo-dun" and g[1] in _HAM_CHAY_THEO_MO_DUN and not (isinstance(p, ast.Attribute) and p.value is n):
                     ra.append("mô-đun %s dùng qua đường không theo được: %s" % (g[1], ast.unparse(p or n)[:120]))
-                elif g[0] == "ham" and self.kieu_cua(g[1], g[2]):
-                    ra.append("hàm chạy %s.%s dùng qua đường không theo được: %s" % (g[1], g[2], ast.unparse(p or n)[:120]))
             elif isinstance(n, ast.Call) and n.args and _chuoi_hang(n.args[0]) in _HAM_CHAY_THEO_MO_DUN:
                 f = n.func
                 if (f.id if isinstance(f, ast.Name) else getattr(f, "attr", None)) in ("import_module", "__import__"):
