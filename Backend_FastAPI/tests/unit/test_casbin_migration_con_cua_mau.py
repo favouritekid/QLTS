@@ -1803,6 +1803,17 @@ def upgrade():
     phien.add(dong)
     phien.commit()
 ''',
+    # K3 nợ (Codex lượt 4): hàm trợ giúp ghi tham số của nó; lời gọi ĐẦU truyền dict hằng khớp mẫu, lời gọi SAU truyền
+    # lời gọi trả dòng — phải xét MỌI lời gọi (``anh_xa_dong_tham_so_ham`` chỉ có một lời gọi, không khoá điều này).
+    "anh_xa_dong_tham_so_ham_nhieu_loi_goi": '''
+def _ghi(conn, t, dong):
+    conn.execute(t.insert(), [dong])
+def upgrade():
+    conn = op.get_bind()
+    t = sa.table("casbin_rule", sa.column("ptype"), sa.column("v0"), sa.column("v1"), sa.column("v2"), sa.column("v3"))
+    _ghi(conn, t, {"ptype": "p", "v0": "role:manager", "v1": "/api/programs", "v2": "GET", "v3": "allow"})
+    _ghi(conn, t, lay_dong())
+''',
 }
 
 #: SỬA 2 (Codex lượt 4) — kịch bản Codex: INSERT Core gán đủ một dòng hằng KHỚP MẪU rồi nối ``.values(v1=…)`` ghi đè đối
@@ -1868,6 +1879,7 @@ _LY_DO_MONG_DOI = {
     "core_values_noi_tiep_vi_tri": "values() nối tiếp nhiều lần mà một lần có đối số vị trí",
     "core_values_ghi_de_qua_bien": "values() ghi ['v1'] mà không có v0",
     "gan_thuoc_tinh_cot": "gán thuộc tính .v1",
+    "anh_xa_dong_tham_so_ham_nhieu_loi_goi": "ánh xạ động trên đường ghi execute(): lời gọi lay_dong()",
 }
 
 
