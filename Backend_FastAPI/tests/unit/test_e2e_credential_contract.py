@@ -973,11 +973,6 @@ def _thay_lenh_trong_than(than: str) -> list[str]:
             k = _dong_ngoac(than, i + 2)
             ra.append(than[i + 2:k])
             i = k + 1
-        elif c == "`":
-            k = than.find("`", i + 1)
-            k = n if k < 0 else k
-            ra.append(than[i + 1:k])
-            i = k + 1
         else:
             i += 1
     return ra
