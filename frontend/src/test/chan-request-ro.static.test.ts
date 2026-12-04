@@ -305,7 +305,7 @@ function viTriMayChu(ma: string, dau: number, cuoi: number, loai: "ten" | "cham"
   for (let vong = 0; vong < 8 && vung; vong += 1) {
     vung = boNgoac(ma, vung[0], vung[1])
     if (vung && SAU_TRUY_CAP.test(ma.slice(vung[1], vung[1] + 300))) {
-      return /^(?:listen|close|dispose|asyncDispose)$/.test(phuongThucSau(ma.slice(vung[1], vung[1] + 300))) ? "cam" : null
+      return null
     }
   }
   return ma.slice(Math.max(0, dau - 30), cuoi + 30).replace(/\s+/g, " ").trim()
