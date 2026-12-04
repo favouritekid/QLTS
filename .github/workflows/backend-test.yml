@@ -1733,14 +1733,28 @@ jobs:
           # ⇒ chạy hai lần, cổng "không trùng" đỏ; gỡ khỏi Tier 5 mà không thêm ở đây ⇒ không lát nào chạy mà check vẫn xanh
           # (CLAUDE.md §11). Tên lát KHÔNG được chứa «: » (hai chấm + khoảng trắng) khi không nháy: YAML báo
           # `mapping values are not allowed here` (đã đo, PyYAML 6.0.3) và cả workflow hỏng.
+          # Gói D lượt D4b-1 (04-12-2026) — BA tệp MỚI vào lát này (cùng miền: họ khoá bảo mật trong Redis):
+          #   * `tests/security/test_d4b1_dinh_tuyen_redis_bao_mat.py` — D4B-0…D4B-9: định tuyến họ khoá bảo mật sang Redis
+          #     RIÊNG (hai FakeServer thật qua ánh xạ URL của `tests/fixtures/redis.py`), P1 đăng nhập 503, sức khoẻ, cấu hình.
+          #     CẦN Postgres (fixture `client`).
+          #   * `tests/integration/test_d4b1_cau_dao_oom_real_redis.py` — D4B-10 trên Redis THẬT (service RIÊNG `redis-oom`
+          #     khai ở `services:` của job này — mọi lát đều có, tệp này là nơi DUY NHẤT dùng nó). Thiếu `REDIS_OOM_TEST_URL` ⇒ ĐỎ.
+          #   * `tests/unit/test_d4b1_khoa_tinh_redis_bao_mat.py` — D4B-11 khoá tĩnh (AST).
+          # Ở 5o, KHÔNG ở Tier 2: lát 2a / 2d đang sát trần (~39,6' / ~39,8' cả job theo mô hình nợ 60) và thêm selector Tier 2
+          # là đổi `SHA_HOP_SELECTOR_TIER2`. 5o đo ~9m43 (CI P1) — CHƯA đo lại sau khi thêm ba tệp.
           - tier: Tier 5o — Gói D, khoá bảo mật bộ nhớ tạm
             tests: >-
               tests/security/test_admin_cache_security_keys.py
+              tests/security/test_d4b1_dinh_tuyen_redis_bao_mat.py
+              tests/integration/test_d4b1_cau_dao_oom_real_redis.py
+              tests/unit/test_d4b1_khoa_tinh_redis_bao_mat.py
 
     env:
       APP_ENV: test
       DATABASE_URL: postgresql+asyncpg://test:test@localhost:5432/qlts_test
       REDIS_URL: redis://localhost:6379/0
+      # Gói D lượt D4b-1 (D4B-10): Redis THẬT RIÊNG cho ca "đầy bộ nhớ" — xem service `redis-oom` bên dưới.
+      REDIS_OOM_TEST_URL: redis://localhost:6390/0
       SECRET_KEY: test-secret-key-for-ci-only
       JWT_SECRET_KEY: test-jwt-secret-for-ci-only
       # Pepper cho selector backup code MFA. tests/conftest.py cũng gán giá
@@ -1777,6 +1791,20 @@ jobs:
         image: redis:7-alpine
         ports:
           - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+      # Gói D lượt D4b-1 (D4B-10, R132 điều kiện 2): Redis 7 THẬT RIÊNG để đo lỗi "đầy bộ nhớ" (kể cả lệnh ghi trong
+      # script Lua). Service không nhận tham số lệnh ⇒ ca `tests/integration/test_d4b1_cau_dao_oom_real_redis.py` tự
+      # `CONFIG SET maxmemory` / `maxmemory-policy noeviction` lúc chạy và TRẢ LẠI cấu hình gốc. Máy RIÊNG nên không làm
+      # bẩn service `redis` dùng chung của lát (kế hoạch D4b §4, ghi chú D4B2-7). Chỉ tệp ấy dùng `REDIS_OOM_TEST_URL`.
+      redis-oom:
+        image: redis:7-alpine
+        ports:
+          - 6390:6379
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 10s
