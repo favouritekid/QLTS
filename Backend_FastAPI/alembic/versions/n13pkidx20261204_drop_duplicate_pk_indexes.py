@@ -40,8 +40,10 @@ Nâng cấp — MỘT câu ``DO``:
 Hạ cấp — MỘT câu ``DO``: ``CREATE INDEX IF NOT EXISTS`` đúng định nghĩa production rồi HẬU KIỂM định nghĩa (``IF NOT EXISTS``
 bỏ qua chỉ mục cùng tên lệch ⇒ hậu kiểm bắt, ``QLT10``). Không đổi dữ liệu ở chiều nào ⇒ không cần cờ cho phép.
 
-Lùi production: hạ Alembic về ``emailfold20261128`` (one-off ``alembic downgrade emailfold20261128``) TRƯỚC khi lùi ảnh — ảnh cũ
-không cần hai chỉ mục để chạy (chỉ là chỉ mục thừa), nên quên hạ cũng không làm ảnh cũ hỏng; hạ là để lược đồ khớp ảnh cũ.
+Lùi production: PHẢI hạ Alembic về ``emailfold20261128`` (one-off ``alembic downgrade emailfold20261128``) TRƯỚC khi lùi ảnh —
+ảnh cũ chạy ``alembic upgrade head`` lúc khởi động (``docker-entrypoint.sh``, ``set -e``; ``RUN_MIGRATIONS_ON_STARTUP`` mặc định
+bật ở backend), gặp revision ``n13pkidx20261204`` mà mã cũ không biết ⇒ alembic lỗi ⇒ backend cũ KHÔNG khởi động (khởi động lại
+liên tục). Không đổi dữ liệu ở chiều nào.
 """
 from typing import Sequence, Union
 
