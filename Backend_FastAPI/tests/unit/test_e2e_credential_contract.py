@@ -838,8 +838,6 @@ def _gia_tri_addopts(dong: str, i: int, than: bool = False) -> str | None:
         return v[1:-1] if len(v) >= 2 and v[0] in "\"'" and v[-1] == v[0] else v
     if not sau.startswith("="):
         return None
-    if than:
-        return re.sub(r"[\"']", "", sau[1:])
     truoc = dong[i - len("PYTEST_ADDOPTS") - 1:i - len("PYTEST_ADDOPTS")]
     # `echo "PYTEST_ADDOPTS=-q -l" >> $GITHUB_ENV`: phép gán bắt đầu TRONG một cặp nháy đã mở trước tên biến
     nhay = truoc if truoc in ("'", '"') else ""
