@@ -5088,10 +5088,10 @@ async def require_review_secretary(
 #   * cổng Casbin: ``check_permission`` — bộ đánh giá chung hỏi ``casbin_allows`` (enforcer THẬT, đường THẬT của route);
 #   * ``NAV_GATE_EVALUATORS``: cổng KHÁC — gọi CHÍNH hàm cổng với người gọi (và phiên CSDL của request khi cổng cần);
 #     ném ``PermissionDeniedError`` / ``ResourceNotFoundError`` / ``AuthenticationError`` / ``HTTPException`` 401·403·404 ⇒
-#     KHÔNG qua; trả về, hoặc ném lỗi DỮ LIỆU trong DANH SÁCH TƯỜNG MINH ``NAVIGATION_DATA_ERROR_STATUS`` (400 / 409 / 422 —
+#     KHÔNG qua; trả về, hoặc ném lỗi DỮ LIỆU trong DANH SÁCH TƯỜNG MINH ``NAVIGATION_DATA_ERROR_STATUS`` (400 / 422 —
 #     vd Quản lý chưa gán đơn vị ở cổng phạm vi bảng điều khiển) ⇒ QUA; MỌI lỗi khác (họ ``ServiceUnavailableError``, 5xx,
-#     ``HTTPException`` mã lạ, ngoại lệ không phải miền) ⇒ 503 cả phản hồi (Codex L1 K2, 04-12). Ca K3 dùng CÙNG luật: 2xx
-#     hoặc mã trong danh sách = qua, 401 / 403 / 404 = từ chối, mã khác = ca ĐỎ;
+#     409, 410, ``HTTPException`` mã lạ, ngoại lệ không phải miền) ⇒ 503 cả phản hồi (Codex L1 K2 + lượt 2 Q-L1-8,
+#     04-12). Ca K3 dùng CÙNG luật: 2xx hoặc mã trong danh sách = qua, 401 / 403 / 404 = từ chối, mã khác = ca ĐỎ;
 #   * ``NAV_NON_GATES``: không phải cổng — xác thực (route menu đã qua cùng hàm cho cùng người), phiên CSDL, bộ lọc / bộ
 #     giải phạm vi dữ liệu không từ chối ai (hoặc chỉ từ chối ca R128 Q9 đã chấp nhận: Quản lý chưa gán đơn vị);
 #   * hàm KHÔNG thuộc tập nào ⇒ mục ấy KHÔNG được vào (fail-closed) + log ``navigation_unknown_dependency``.
@@ -5112,11 +5112,17 @@ NAVIGATION_UNAVAILABLE_DETAIL = "Không tải được quyền menu. Vui lòng t
 #:   * 400 — ``ValidationError`` và lớp con (``BusinessRuleViolation``…): Quản lý chưa gán đơn vị ở cổng phạm vi bảng điều
 #:     khiển (R128 Q9), hồ sơ CTV không hoạt động ở ``get_own_collaborator`` — dữ liệu của người gọi, không phải quyền;
 #:     ``HTTPException(400)``: tham số phạm vi sai của ``get_officer_dashboard_scope``;
-#:   * 409 — ``ConflictError`` / ``DuplicateResourceError``: xung đột TRẠNG THÁI dữ liệu, không phải hạ tầng;
-#:   * 422 — ``HTTPException(422)``: đầu vào không hợp lệ (không có lớp miền 422 — ``app/utils/exceptions.py``).
+#:   * 422 — ``HTTPException(422)``: đầu vào không hợp lệ.
 #: KHÔNG ở đây (⇒ 503 cả phản hồi): ``ServiceUnavailableError`` + MỌI lớp con (họ 503 fail-closed), ``ServiceError`` (500),
-#: ``GoneError`` (410), ``HTTPException`` mã khác (5xx, 410, 429, mã lạ), ngoại lệ KHÔNG phải miền.
-NAVIGATION_DATA_ERROR_STATUS = frozenset({400, 409, 422})
+#: ``GoneError`` (410), ``HTTPException`` mã khác (5xx, 409, 410, 429, mã lạ), ngoại lệ KHÔNG phải miền, và:
+#:   * 409 — ``ConflictError`` / ``DuplicateResourceError`` / ``HTTPException(409)`` (Codex L1 lượt 2, Q-L1-8): 409 KHÔNG an
+#:     toàn để coi là "dữ liệu" — ``ConflictError`` còn mang lỗi HẠ TẦNG trá hình: deadlock CSDL
+#:     (``admission_choice_engine_service.py`` / ``admission_service.py``: SQLSTATE deadlock ⇒ ``ConflictError``) và kill-switch
+#:     hạ tầng sổ sách (``AccountingOperationLocked``). Hiện không cổng nào ném 409 ⇒ giữ trong danh sách không có lợi.
+#:   * lớp miền 422 ``BulkVerifyUnprocessable`` (``document_bulk_verify_service.py``; kế thừa thẳng ``BaseAppException``,
+#:     KHÔNG phải ``ValidationError``) — không thuộc lớp được liệt kê ở ``_navigation_data_error`` ⇒ hiện đi nhánh 503 (an
+#:     toàn: fail-closed; không cổng nào ném nó). Chỉ ``HTTPException(422)`` là 422 "qua".
+NAVIGATION_DATA_ERROR_STATUS = frozenset({400, 422})
 
 
 def _navigation_denial(exc: BaseException) -> bool:
@@ -5130,24 +5136,17 @@ def _navigation_denial(exc: BaseException) -> bool:
 
 def _navigation_data_error(exc: BaseException) -> bool:
     """Lỗi DỮ LIỆU / NGHIỆP VỤ được LIỆT KÊ (``NAVIGATION_DATA_ERROR_STATUS``): request thật đã qua cổng vai, dừng vì dữ
-    liệu ⇒ coi là QUA. Mọi thứ khác — kể cả lỗi miền ngoài danh sách (họ ``ServiceUnavailableError``, ``ServiceError``…) —
-    KHÔNG phải dữ liệu ⇒ người gọi để lỗi đi lên nhánh 503."""
+    liệu ⇒ coi là QUA. Mọi thứ khác — kể cả lỗi miền ngoài danh sách (họ ``ServiceUnavailableError``, ``ServiceError``,
+    ``ConflictError`` / ``DuplicateResourceError`` 409, ``GoneError`` 410…) — KHÔNG phải dữ liệu ⇒ người gọi để lỗi đi lên
+    nhánh 503."""
     from starlette.exceptions import HTTPException as StarletteHTTPException
 
-    from ..utils.exceptions import (
-        BaseAppException,
-        ConflictError,
-        DuplicateResourceError,
-        ValidationError as DomainValidationError,
-    )
+    from ..utils.exceptions import BaseAppException, ValidationError as DomainValidationError
 
     if isinstance(exc, ServiceUnavailableError):
         return False
     if isinstance(exc, BaseAppException):
-        return (
-            isinstance(exc, (DomainValidationError, ConflictError, DuplicateResourceError))
-            and exc.status_code in NAVIGATION_DATA_ERROR_STATUS
-        )
+        return isinstance(exc, DomainValidationError) and exc.status_code in NAVIGATION_DATA_ERROR_STATUS
     return isinstance(exc, StarletteHTTPException) and exc.status_code in NAVIGATION_DATA_ERROR_STATUS
 
 
