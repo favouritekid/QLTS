@@ -652,7 +652,10 @@ def _password_change_required_error(
 
 
 def _require_active_status(current_user: models.User) -> None:
-    if current_user.status != "active":
+    """Cổng HTTP "tài khoản còn hoạt động" của request ĐÃ đăng nhập. Vị từ là ``user_service.is_account_active`` — MỘT
+    nguồn với cổng cấp token và trang đặt lại mật khẩu (no-65 b, gói P3a); không chép lại phép so ở đây. Phản hồi giữ
+    nguyên hợp đồng: 400 "Inactive user"."""
+    if not user_service.is_account_active(current_user):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail="Inactive user"
         )

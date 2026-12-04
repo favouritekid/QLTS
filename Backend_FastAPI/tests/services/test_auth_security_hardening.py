@@ -1186,7 +1186,7 @@ class TestVerifyMfaAttemptCounter:
         user = mfa_login_user
         attempts_key = f"login_attempts:{user['username']}"
         await test_redis_client.set(attempts_key, "3", ex=1800)
-        mfa_token = mfa_service.create_mfa_token(username=user["username"], user_id=user["id"])
+        mfa_token = await mfa_token_nhu_login(username=user["username"], user_id=user["id"])
 
         res = await _post_verify_mfa(client, mfa_token, _wrong_totp(user["secret"]))
 
@@ -1208,7 +1208,7 @@ class TestVerifyMfaAttemptCounter:
         user = mfa_login_user
         attempts_key = f"login_attempts:{user['username']}"
         await test_redis_client.set(attempts_key, "3", ex=1800)
-        mfa_token = mfa_service.create_mfa_token(username=user["username"], user_id=user["id"])
+        mfa_token = await mfa_token_nhu_login(username=user["username"], user_id=user["id"])
 
         calls = []
         with _redis_eval_failing_on("login_attempts:", exc_type, calls):
@@ -4252,6 +4252,7 @@ from app.routers import zalo_bot_link as zalo_link_router  # noqa: E402
 from app.routers import zalo_bot_webhooks as zalo_webhook_router  # noqa: E402
 from app.services import notification_dispatcher  # noqa: E402
 from app.utils.exceptions import FailedLoginAttemptUnrecorded  # noqa: E402
+from tests.fixtures.mfa_tokens import mfa_token_nhu_login  # noqa: E402
 
 #: Sự kiện log của lượt đọc NGHIÊM ``refresh_fail`` (B-D2e) — lượt đọc Redis ĐẦU TIÊN của ``/refresh``.
 REFRESH_FAIL_DEFERRED_EVENT = "Refresh deferred: refresh failure counter unreadable"
@@ -4400,7 +4401,7 @@ class TestAtomicFailureCountersD2:
         """D2-7 (R108) — ``/verify-mfa`` mã sai, lớp 3 (đếm ``login_attempts``) hỏng ⇒ GIỮ 401 "mã không đúng", chỉ log
         (owner chọn không đổi; lớp 2 đã fail-closed trước khi kiểm mã)."""
         user = mfa_login_user
-        mfa_token = mfa_service.create_mfa_token(username=user["username"], user_id=user["id"])
+        mfa_token = await mfa_token_nhu_login(username=user["username"], user_id=user["id"])
         calls = []
         with _redis_eval_failing_on("login_attempts:", RedisConnectionError, calls):
             res = await _post_verify_mfa(client, mfa_token, _wrong_totp(user["secret"]))

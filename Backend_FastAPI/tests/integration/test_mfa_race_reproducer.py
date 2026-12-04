@@ -33,6 +33,7 @@ from app import database as db_mod
 from app.routers import auth as auth_router
 from app.services import mfa_service
 from tests.fixtures.redis import _original_from_url_async
+from tests.fixtures.mfa_tokens import mfa_token_nhu_login
 
 pytestmark = pytest.mark.asyncio
 
@@ -115,7 +116,7 @@ class TestTaiHienRaceMfaToken:
         thái: mã trạng thái không phân biệt được "bị chặn" với "hỏng vì lý do
         khác".
         """
-        token = mfa_service.create_mfa_token(
+        token = await mfa_token_nhu_login(
             test_user_in_db["username"], test_user_in_db["id"]
         )
 
@@ -127,7 +128,7 @@ class TestTaiHienRaceMfaToken:
 
         so_lan = {"n": 0}
 
-        async def _fake_complete(user, request, db):
+        async def _fake_complete(user, request, db, **_kw):  # P3a: Tầng A nhận thêm password_fp=
             so_lan["n"] += 1
             return JSONResponse(status_code=200, content={"ok": True})
 

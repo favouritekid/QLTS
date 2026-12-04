@@ -33,6 +33,7 @@ from app import database as db_mod
 from app.database import KetQuaChiem
 from app.routers import auth as auth_router
 from app.services import mfa_service
+from tests.fixtures.mfa_tokens import mfa_token_nhu_login
 
 pytestmark = pytest.mark.asyncio
 
@@ -455,7 +456,7 @@ class TestKhongLoKhoaVaoLog:
         ``test_router_precheck_loi_khong_lo_khoa`` bên dưới canh.
         """
         ban_ghi = self._bat_log(monkeypatch)
-        token = mfa_service.create_mfa_token(
+        token = await mfa_token_nhu_login(
             test_user_in_db["username"], test_user_in_db["id"]
         )
         jti_that = mfa_service.decode_mfa_token(token)["jti"]
@@ -467,7 +468,7 @@ class TestKhongLoKhoaVaoLog:
 
         so_lan = {"n": 0}
 
-        async def _fake_complete(user, request, db):
+        async def _fake_complete(user, request, db, **_kw):  # P3a: Tầng A nhận thêm password_fp=
             so_lan["n"] += 1
             return JSONResponse(status_code=200, content={"ok": True})
 
@@ -527,7 +528,7 @@ class TestKhongLoKhoaVaoLog:
           * log không có JTI, không mật khẩu, không ``exc_info``.
         """
         ban_ghi = self._bat_log(monkeypatch)
-        token = mfa_service.create_mfa_token(
+        token = await mfa_token_nhu_login(
             test_user_in_db["username"], test_user_in_db["id"]
         )
         jti_that = mfa_service.decode_mfa_token(token)["jti"]
@@ -539,7 +540,7 @@ class TestKhongLoKhoaVaoLog:
 
         so_lan = {"n": 0}
 
-        async def _fake_complete(user, request, db):
+        async def _fake_complete(user, request, db, **_kw):  # P3a: Tầng A nhận thêm password_fp=
             so_lan["n"] += 1
             return JSONResponse(status_code=200, content={"ok": True})
 
@@ -604,7 +605,7 @@ class TestMfaTokenTieuMotLan:
     def _dem_completion(monkeypatch, nhat_ky=None):
         so_lan = {"n": 0}
 
-        async def _fake_complete(user, request, db):
+        async def _fake_complete(user, request, db, **_kw):  # P3a: Tầng A nhận thêm password_fp=
             so_lan["n"] += 1
             if nhat_ky is not None:
                 nhat_ky.append("complete")
@@ -626,7 +627,7 @@ class TestMfaTokenTieuMotLan:
         vết ghi lúc đó không thu hồi được gì. Ca này bọc hàm THẬT chứ không
         thay nó, nên nó đo đúng đường sản phẩm.
         """
-        token = mfa_service.create_mfa_token(
+        token = await mfa_token_nhu_login(
             test_user_in_db["username"], test_user_in_db["id"]
         )
         self._gan_verify_thanh_cong(monkeypatch)
@@ -712,7 +713,7 @@ class TestMfaTokenTieuMotLan:
         quyền tự nó chặn được — nếu chỉ để precheck bắt thì ta không biết cổng
         thật có hoạt động hay không.
         """
-        token = mfa_service.create_mfa_token(
+        token = await mfa_token_nhu_login(
             test_user_in_db["username"], test_user_in_db["id"]
         )
         payload = mfa_service.decode_mfa_token(token)
@@ -756,7 +757,7 @@ class TestMfaTokenTieuMotLan:
         self, client, test_user_in_db, clear_redis_keys, monkeypatch
     ):
         """Redis hỏng ⇒ 503, KHÔNG hoàn tất đăng nhập (fail closed)."""
-        token = mfa_service.create_mfa_token(
+        token = await mfa_token_nhu_login(
             test_user_in_db["username"], test_user_in_db["id"]
         )
 
@@ -785,13 +786,13 @@ class TestMfaTokenTieuMotLan:
         phát lại mà bản vá này đóng: kẻ tấn công chỉ cần làm bước cấp phiên hỏng
         là có token dùng lại được.
         """
-        token = mfa_service.create_mfa_token(
+        token = await mfa_token_nhu_login(
             test_user_in_db["username"], test_user_in_db["id"]
         )
         payload = mfa_service.decode_mfa_token(token)
         self._gan_verify_thanh_cong(monkeypatch)
 
-        async def _complete_hong(user, request, db):
+        async def _complete_hong(user, request, db, **_kw):  # P3a: Tầng A nhận thêm password_fp=
             raise RuntimeError("cấp phiên hỏng")
 
         monkeypatch.setattr(auth_router, "_complete_login_flow", _complete_hong)

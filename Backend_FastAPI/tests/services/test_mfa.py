@@ -28,6 +28,7 @@ from app import models
 from app.config import settings
 from app.security import get_password_hash
 from app.services import mfa_service
+from tests.fixtures.mfa_tokens import mfa_token_nhu_login
 
 log = logging.getLogger(__name__)
 
@@ -275,15 +276,19 @@ class TestBackupCodes:
 class TestMfaToken:
     """Unit tests for MFA token creation/decoding."""
 
+    # Gói P3a: ``password_fp`` là tham số BẮT BUỘC (claim ``pwf``); hai ca đơn vị dưới đây chỉ kiểm hình dạng token nên
+    # dùng một vân tay hằng.
+    _PWF = "0" * 32
+
     def test_create_mfa_token(self):
         """MFA token should be a valid JWT string."""
-        token = mfa_service.create_mfa_token(username="testuser", user_id=42)
+        token = mfa_service.create_mfa_token(username="testuser", user_id=42, password_fp=self._PWF)
         assert isinstance(token, str)
         assert len(token) > 20
 
     def test_decode_mfa_token_roundtrip(self):
         """Created MFA token should decode correctly."""
-        token = mfa_service.create_mfa_token(username="testuser", user_id=42)
+        token = mfa_service.create_mfa_token(username="testuser", user_id=42, password_fp=self._PWF)
         payload = mfa_service.decode_mfa_token(token)
         assert payload["sub"] == "testuser"
         assert payload["user_id"] == 42
@@ -728,7 +733,7 @@ class TestMfaTokenIsolation:
         self, client: AsyncClient, regular_user_in_db: dict, test_redis_client
     ):
         """MFA token should not work as auth for MFA management endpoints."""
-        mfa_token = mfa_service.create_mfa_token(
+        mfa_token = await mfa_token_nhu_login(
             username=regular_user_in_db["username"],
             user_id=regular_user_in_db["id"],
         )
