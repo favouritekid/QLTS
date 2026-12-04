@@ -608,6 +608,10 @@ class TestHopDongCredentialE2E:
 # Lượt sửa Codex lượt 3 (04-12):
 #   * K1 — MỘT phép nhận diện "hàm chạy" (`_HamChay`) cho bộ đọc cờ lẫn bộ quét lời gọi: giải bí danh + `functools.partial`,
 #     KHÔNG tin theo tên; tên giống hàm chạy mà không quy về subprocess / hàm tự định nghĩa cùng tên ⇒ ĐỎ.
+#
+# Lượt sửa Codex lượt 4 (04-12):
+#   * Phép gán trong THÂN CLASS (bí danh hàm chạy / partial / mô-đun pytest, dãy lệnh pytest làm thuộc tính lớp) ⇒ đường
+#     không theo được ⇒ ĐỎ (`_gan_trong_than_class`).
 
 CO_CAM_DAI = re.compile(r"(?<![\w-])--(?:fulltrace|full-trace|showlocals)(?![\w-])")
 CO_CAM_VV = re.compile(r"(?<![\w-])-v{2,}(?![\w-])")
@@ -1392,6 +1396,19 @@ _BUILTIN_CHI_DOC = {"print", "len", "str", "repr"}
 _KIEU_CHAY = ("day", "chuoi", "roi", "exec")
 
 
+def _gan_trong_than_class(gan, cha: dict) -> bool:
+    """Phép gán `gan` thuộc THÂN CLASS — kể cả lồng trong `if` / `try` / `with` / `for` của thân ấy (phạm vi gần nhất là class).
+
+    Lượt sửa Codex lượt 4: tên gắn ở đó là THUỘC TÍNH LỚP — tới được qua `self.x` / `Lop.x`, thứ phép nhận diện không giải. Bản
+    trước coi `class R: chay = functools.partial(subprocess.run, check=True)` là "gán bí danh theo được", còn `self.chay(cmd)`
+    không quy được và tên `chay` không giống hàm chạy ⇒ `cmd` dựng bằng `shlex.split` rồi nối `-l` lọt hẳn. Nay mọi phép gán
+    trong thân class của hàm chạy / mô-đun chạy tiến trình / `pytest` / dãy lệnh pytest ⇒ đường không theo được ⇒ ĐỎ."""
+    p = cha.get(gan)
+    while p is not None and not isinstance(p, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+        p = cha.get(p)
+    return isinstance(p, ast.ClassDef)
+
+
 class _HamChay:
     """Nhận diện hàm chạy tiến trình trong MỘT cây AST (dùng chung: `_doi_so_pytest_trong_python`, `_loi_goi_trong_python`).
 
@@ -1494,7 +1511,7 @@ class _HamChay:
         if isinstance(p, ast.Call) and p.func is e:
             return True
         if isinstance(p, ast.Assign) and len(p.targets) == 1 and isinstance(p.targets[0], ast.Name) and p.value is e:
-            return True
+            return not _gan_trong_than_class(p, self.cha)  # thuộc tính lớp: `self.chay(…)` không giải được
         return isinstance(p, ast.Call) and bool(p.args) and p.args[0] is e and self.la_partial(p) and self._vi_tri_theo_duoc(p)
 
     def duong_khong_theo(self) -> list[str]:
@@ -1582,7 +1599,12 @@ def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[st
         # Đường tới pytest.main mà bộ đọc không theo được ⇒ ĐỎ: `getattr(pt, "main")`, truyền mô-đun / hàm đi nơi khác,
         # `importlib.import_module("pytest")` / `__import__("pytest")`.
         p = cha.get(n)
-        la_bi_danh = isinstance(p, ast.Assign) and len(p.targets) == 1 and isinstance(p.targets[0], ast.Name)
+        # Lượt sửa Codex lượt 4: bí danh gán trong THÂN CLASS (`class R: m = pytest.main` rồi `R.m([...])`) là thuộc tính lớp —
+        # không theo được ⇒ không phải bí danh.
+        la_bi_danh = (
+            isinstance(p, ast.Assign) and len(p.targets) == 1 and isinstance(p.targets[0], ast.Name)
+            and not _gan_trong_than_class(p, cha)
+        )
         if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and not la_bi_danh:
             if n.id in mo_dun_pytest and not isinstance(p, ast.Attribute):
                 khong_ro.append("mô-đun pytest dùng qua đường không theo được: %s" % ast.unparse(p)[:120])
@@ -1758,6 +1780,9 @@ def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[st
                 )
             return
         if isinstance(p, (ast.Assign, ast.AnnAssign)) and p.value is x:
+            if _gan_trong_than_class(p, cha):  # lượt sửa Codex lượt 4: thuộc tính lớp — `self.cmd.append("-l")` không thấy
+                khong_ro.append("dãy lệnh pytest gán trong THÂN CLASS (thuộc tính lớp, dùng qua self.x / Lop.x) — không theo được")
+                return
             for t in p.targets if isinstance(p, ast.Assign) else [p.target]:
                 if not isinstance(t, ast.Name):
                     khong_ro.append("dãy lệnh pytest gán vào %s — không theo được" % ast.unparse(t))
@@ -4911,3 +4936,65 @@ class TestAddoptsGiaTriThoatHoacDinhDang:
 
     def test_gia_tri_thuong_khong_do_nham(self):
         assert _co_cam_trong_workflow(_wf_gia('echo "PYTEST_ADDOPTS=-q -p no:cacheprovider" >> "$GITHUB_ENV"')) == []
+
+
+# ---------------------------------------------------------------------------
+# Lượt sửa Codex lượt 4 (mục 1): phép gán trong THÂN CLASS là thuộc tính lớp — đường không theo được ⇒ ĐỎ
+# ---------------------------------------------------------------------------
+_SHLEX_NOI_L_GOI_R = _SHLEX_NOI_L + "R().go(cmd)\n"
+
+
+class TestGanTrongThanClass:
+    @pytest.mark.parametrize(
+        "ma",
+        [
+            "import functools, shlex, subprocess\n\n\nclass R:\n    chay = functools.partial(subprocess.run, check=True)\n\n"
+            "    def go(self, c):\n        self.chay(c)\n\n\n" + _SHLEX_NOI_L_GOI_R,
+            "import shlex, subprocess\n\n\nclass R:\n    if True:\n        chay = subprocess.run\n\n"
+            "    def go(self, c):\n        self.chay(c)\n\n\n" + _SHLEX_NOI_L_GOI_R,
+        ],
+        ids=["partial-than-class", "bi-danh-trong-if-cua-than-class"],
+    )
+    def test_kich_ban_codex_ham_chay_gan_trong_than_class_la_do(self, tmp_path, ma):
+        """Kịch bản Codex: `class R: chay = functools.partial(subprocess.run, check=True)` + `self.chay(c)`; `cmd` dựng bằng
+        `shlex.split` rồi NỐI `-l`. Bản trước coi phép gán trong thân class là bí danh theo được, `self.chay` không giải được
+        mà tên `chay` không giống hàm chạy ⇒ xanh giả. Thân class lồng trong `if` cũng là thân class."""
+        loi = _loi_cua_script(tmp_path, ma)
+        assert any("hàm chạy subprocess.run dùng qua đường không theo được" in x for x in loi), loi
+
+    @pytest.mark.parametrize(
+        "noi_dung",
+        [
+            'import pytest\n\n\nclass R:\n    m = pytest.main\n\n\nR.m(["tests", "-l"])\n',
+            'import pytest\n\n\nclass R:\n    pt = pytest\n\n\nR.pt.main(["tests", "-l"])\n',
+        ],
+        ids=["pytest-main-trong-than-class", "mo-dun-pytest-trong-than-class"],
+    )
+    def test_bi_danh_pytest_gan_trong_than_class_la_do(self, noi_dung):
+        """Bộ đọc cờ: bí danh pytest gán trong thân class không phải bí danh theo được ⇒ ĐỎ (bản trước: `R.m([...])` không là
+        `pytest.main`, dãy không có chữ `pytest` ⇒ xanh giả)."""
+        thay = _co_cam_trong_script(noi_dung)
+        assert any("dùng qua đường không theo được" in x for x in thay), thay
+
+    def test_day_lenh_pytest_gan_trong_than_class_la_do(self):
+        """Bộ đọc cờ: dãy lệnh pytest làm thuộc tính lớp, sửa qua `self.cmd.append("-l")` — tên `cmd` không bị gắn lại / đọc như
+        TÊN nên bản trước coi là an toàn ⇒ xanh giả."""
+        nd = (
+            "import subprocess, sys\n\n\nclass R:\n    cmd = [sys.executable, \"-m\", \"pytest\", \"tests\", \"-q\"]\n\n"
+            "    def go(self):\n        self.cmd.append(\"-l\")\n        subprocess.run(self.cmd)\n"
+        )
+        thay = _co_cam_trong_script(nd)
+        assert any("THÂN CLASS" in x for x in thay), thay
+
+    def test_class_khong_giu_ham_chay_khong_do_nham(self, tmp_path):
+        """Không đỏ nhầm: bí danh ở cấp mô-đun gọi từ trong phương thức; thân class chỉ có hằng / chú thích kiểu (đúng dạng
+        `@dataclass` đang có ở kho thật)."""
+        sach = (
+            "import functools, subprocess, sys\nchay = functools.partial(subprocess.run, check=True)\n\n\n"
+            "class R:\n    TEN = \"x\"\n    so: int = 0\n\n    def go(self):\n"
+            '        chay([sys.executable, "-m", "pytest", "tests", "-q"])\n        subprocess.run(["git", "status"])\n\n\n'
+            "R().go()\n"
+        )
+        goc = _kho_gia(tmp_path, _py_chay(sach))
+        assert "scripts/chay.py" in _quet_nguon_pytest(goc)[0], "tiền đề: script gọi pytest phải nằm trong tập canh"
+        assert _vi_pham_cua_kho(goc) == []
