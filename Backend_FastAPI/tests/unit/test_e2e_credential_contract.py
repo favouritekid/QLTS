@@ -1018,7 +1018,7 @@ def _co_thay_the_shell(than: str) -> bool:
         if than[i] == "\\":
             i += 2
             continue
-        if than[i] in "$`":
+        if than[i] == "$":
             return True
         i += 1
     return False
