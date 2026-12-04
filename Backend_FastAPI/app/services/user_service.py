@@ -43,6 +43,7 @@ from ..core.constants import UserRole
 
 # ✅ 1. SỬA LỖI: Thêm import `safe_redis_pipeline` (sửa NameError)
 from ..database import (
+    RedisTarget,
     RedisUnavailableError,
     redis_compare_and_set_or_raise,
     redis_delete_or_raise,
@@ -1458,7 +1459,7 @@ async def handle_forgot_password(db: AsyncSession, email_in: str):
         # Tăng bộ đếm, set TTL 1 giờ (3600s)
         # Dùng pipeline để đảm bảo INCR và EXPIRE là atomic
         # ✅ FIX: Use safe_redis_pipeline instead of redis_client.pipeline
-        async with safe_redis_pipeline() as pipe:
+        async with safe_redis_pipeline(dich=RedisTarget.CACHE) as pipe:
             pipe.incr(email_rate_limit_key)
             pipe.expire(email_rate_limit_key, 3600)
             await pipe.execute()
@@ -1908,7 +1909,7 @@ async def invalidate_all_sessions(
         # 5. ✅ XÓA REDIS KEYS (SAU KHI COMMIT THÀNH CÔNG)
         if revoked_jtis:
             try:
-                async with safe_redis_pipeline(transaction=True) as pipe:
+                async with safe_redis_pipeline(transaction=True, dich=RedisTarget.SECURITY) as pipe:
                     for jti in revoked_jtis:
                         pipe.delete(f"session:{jti}")
                         pipe.set(f"blacklist:{jti}", "password_changed", ex=safe_ttl)
