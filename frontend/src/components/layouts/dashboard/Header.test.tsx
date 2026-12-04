@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, act, within } from "@/test/utils/test-utils";
 import { navigationConfig } from "@/lib/config/navigation";
 import { filterNavigationByRole, flattenNavigation } from "@/lib/navigation/visibility";
+import { MUC_BI_CAM_THEO_VAI, VAI_CO_MUC_BI_CAM } from "@/test/muc-bi-cam-theo-vai";
 import { Header, TOP_NAV_LINKS } from "./Header";
 
 // ── Mocks ──────────────────────────────────────────────────────────
@@ -151,14 +152,15 @@ describe("Header", () => {
         .queryAllByRole("link")
         .map((a) => a.getAttribute("href"));
 
-    // Bảng kỳ vọng VIẾT TAY (không dẫn xuất từ mã) — R121 giữ mục chưa xác minh ⇒ "Lead" còn cho mọi vai.
+    // Bảng kỳ vọng VIẾT TAY (không dẫn xuất từ mã). R126 (thu hẹp theo phiếu đọc production 03-12): "Danh sách lead" chỉ còn
+    // Admin / Quản lý / cán bộ ⇒ lối tắt "Lead" của Kế toán, Cộng tác viên, vai "user" biến mất (cũ: R121 giữ "Lead" cho mọi vai).
     it.each<[string, string[]]>([
       ["admin", ["/dashboard", "/leads", "/admin/users"]],
       ["manager", ["/dashboard", "/leads", "/admin/users"]], // R122
-      ["accountant", ["/leads"]],
+      ["accountant", []], // R126 (cũ: ["/leads"])
       ["officer", ["/leads"]],
-      ["collaborator", ["/leads"]],
-      ["user", ["/leads"]],
+      ["collaborator", []], // R126 (cũ: ["/leads"])
+      ["user", []], // R126 (cũ: ["/leads"])
     ])("vai %s ⇒ lối tắt %j", (role, mongDoi) => {
       setUserRole(role);
       render(<Header />);
@@ -174,6 +176,34 @@ describe("Header", () => {
         expect(loiTat()).toEqual(TOP_NAV_LINKS.map((l) => l.href).filter((h) => thanhBen.has(h)));
       },
     );
+  });
+
+  // ── R126: không lối tắt nào tới mục BỊ CẤM theo vai ───────────────
+
+  describe("R126 — thanh đầu trang không có lối tắt tới mục BỊ CẤM theo vai", () => {
+    // Bảng cấm viết tay (`src/test/muc-bi-cam-theo-vai.ts`) — nguồn: phiếu đọc production 03-12; không dẫn xuất từ cấu hình.
+    const cacLoiTat = () =>
+      within(screen.getByRole("navigation", { name: "Lối tắt" }))
+        .queryAllByRole("link")
+        .map((a) => a.getAttribute("href"));
+
+    it.each(VAI_CO_MUC_BI_CAM)("vai %s: không lối tắt nào trỏ tới mục trong bảng cấm", (role) => {
+      setUserRole(role);
+      render(<Header />);
+      const cam = MUC_BI_CAM_THEO_VAI[role].map((m) => m.href);
+      for (const href of cacLoiTat()) {
+        expect(cam, `vai ${role} — lối tắt ${href}`).not.toContain(href);
+      }
+    });
+
+    it("đối chứng dương: lối tắt 'Lead' (/leads) nằm trong bảng cấm của Kế toán / Cộng tác viên / vai user — còn cán bộ (không bị cấm) vẫn thấy", () => {
+      for (const role of ["accountant", "collaborator", "user"]) {
+        expect(MUC_BI_CAM_THEO_VAI[role].map((m) => m.href)).toContain("/leads");
+      }
+      setUserRole("officer");
+      render(<Header />);
+      expect(cacLoiTat()).toContain("/leads");
+    });
   });
 
   // ── Fix 4: OS-aware keyboard shortcut ─────────────────────────

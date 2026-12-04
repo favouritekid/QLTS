@@ -1,0 +1,164 @@
+/**
+ * K6 (Codex, gói thu hẹp menu 03-12-2026) — trang chủ theo vai: vai "user" và vai lạ không còn rơi vào "Không có quyền truy cập".
+ *
+ * Trước: `/dashboard` → `dashboard/page.tsx` đẩy MỌI vai ngoài Admin / Quản lý sang `/dashboard/officer`, nơi `OfficerDashboardClient`
+ * chỉ cho Admin / Quản lý / cán bộ. Giờ MỘT bảng (`home-path.ts`) quyết trang chủ cho `postLoginTarget`, hai nhánh của `proxy.ts`,
+ * `dashboard/page.tsx` và trang `officer/collaborators`.
+ *
+ * Tệp này khoá bảng ở tầng hàm + các bất biến an toàn + "không nơi nào chép lại bảng". Tầng proxy THẬT:
+ * `src/proxy.trang-mac-dinh.test.ts`; tầng trang: `page.trang-mac-dinh.test.ts` (hai trang). Mọi bảng kỳ vọng VIẾT TAY, không dẫn
+ * xuất từ `home-path.ts`.
+ *
+ * R138 (owner, 04-12-2026): Kế toán về `/finance` thay cho `/dashboard/officer` (trang đó chặn Kế toán) — ca "NỢ K6 — Kế toán" đã
+ * đảo thành ca khoá đích mới.
+ */
+import fs from "node:fs";
+import path from "node:path";
+
+import { describe, expect, it } from "vitest";
+
+import { navigationConfig } from "@/lib/config/navigation";
+import { ACCOUNT_PATHS, filterNavigationByRole, flattenNavigation } from "@/lib/navigation/visibility";
+
+import { DASHBOARD_PATH, FALLBACK_HOME_PATH, homePathForRole } from "./home-path";
+import { getDefaultDashboard } from "./route-config";
+
+/** `frontend/src` — tệp test này nằm ở `src/lib/auth/`. */
+const SRC = path.resolve(__dirname, "../..");
+const docMa = (duongTuongDoi: string): string => fs.readFileSync(path.join(SRC, duongTuongDoi), "utf8");
+/** Bỏ các dòng chú thích thuần — chú thích được phép nhắc đường dẫn; chỉ MÃ mới không được chép bảng. */
+const boDongChuThich = (ma: string): string =>
+  ma
+    .split("\n")
+    .filter((dong) => !/^\s*(?:\/\/|\*|\/\*)/.test(dong))
+    .join("\n");
+
+/** Vai → trang chủ, VIẾT TAY. */
+const BANG: Array<[string, string]> = [
+  ["admin", "/dashboard"],
+  ["manager", "/dashboard"],
+  ["officer", "/dashboard/officer"],
+  ["accountant", "/finance"],
+  ["collaborator", "/ctv"],
+  ["user", "/notifications"],
+];
+
+/** Vai không có trong bảng — gồm tên trông giống vai thật (hoa / dấu cách) và tên trùng thuộc tính của `Object.prototype`. */
+const VAI_LA = [
+  "vai_tu_tao",
+  "",
+  "ADMIN",
+  "Officer",
+  "admin ",
+  " user",
+  "constructor",
+  "__proto__",
+  "toString",
+  "hasOwnProperty",
+  "valueOf",
+];
+
+/** Claim `role` trong JWT không phải chuỗi — `String(claim)` sẽ ra đúng tên một vai thật ở hai ca cuối. */
+const CLAIM_KHONG_PHAI_CHUOI: Record<string, unknown> = {
+  "vắng mặt": undefined,
+  null: null,
+  "số 0": 0,
+  "số 1": 1,
+  true: true,
+  "đối tượng rỗng": {},
+  "mảng rỗng": [],
+  'mảng ["admin"]': ["admin"],
+  "đối tượng có toString() trả admin": { toString: () => "admin" },
+};
+
+describe("homePathForRole — bảng vai → trang chủ (viết tay)", () => {
+  it.each(BANG)("vai %s ⇒ %s", (vai, trangChu) => {
+    expect(homePathForRole(vai)).toBe(trangChu);
+  });
+
+  it.each(VAI_LA)("vai lạ %j ⇒ trang dự phòng /profile (fail-closed)", (vai) => {
+    expect(homePathForRole(vai)).toBe("/profile");
+  });
+
+  it.each(Object.keys(CLAIM_KHONG_PHAI_CHUOI))("claim vai không phải chuỗi (%s) ⇒ trang dự phòng /profile", (ten) => {
+    expect(homePathForRole(CLAIM_KHONG_PHAI_CHUOI[ten])).toBe("/profile");
+  });
+
+  it("hằng số: bí danh trang chủ là /dashboard, trang dự phòng là /profile", () => {
+    expect(DASHBOARD_PATH).toBe("/dashboard");
+    expect(FALLBACK_HOME_PATH).toBe("/profile");
+  });
+});
+
+describe("homePathForRole — bất biến an toàn", () => {
+  // Fail-open: vai lạ ở lại trang quản trị. Vòng: nhánh `/dashboard` của proxy tự đẩy vai ấy về chính `/dashboard`.
+  it.each(["officer", "accountant", "collaborator", "user", "vai_tu_tao", "", "constructor"])(
+    "vai %j KHÔNG ở lại trang quản trị /dashboard (không fail-open, không vòng)",
+    (vai) => {
+      expect(homePathForRole(vai)).not.toBe("/dashboard");
+    },
+  );
+
+  it("trang dự phòng thuộc ACCOUNT_PATHS — trang mọi người đã đăng nhập đều vào được", () => {
+    expect(ACCOUNT_PATHS).toContain(FALLBACK_HOME_PATH);
+  });
+
+  it.each([...BANG.map(([vai]) => vai), "vai_tu_tao"])("vai %j: trang chủ có app/(dashboard)…/page.tsx", (vai) => {
+    const trangChu = homePathForRole(vai);
+    expect(fs.existsSync(path.join(SRC, `app/(dashboard)${trangChu}/page.tsx`)), trangChu).toBe(true);
+  });
+
+  // Đối chiếu menu (R126): trang chủ phải là chỗ máy chủ CHO vai ấy vào — chính là mục trong thanh bên của vai đó.
+  it.each(["admin", "manager", "officer", "accountant", "collaborator", "user"])("vai %s: trang chủ nằm trong menu thanh bên của CHÍNH vai ấy", (vai) => {
+    const hrefThay = flattenNavigation(filterNavigationByRole(navigationConfig.groups, vai)).map((i) => i.href);
+    expect(hrefThay, `vai ${vai}`).toContain(homePathForRole(vai));
+  });
+
+  // R138 (owner, 04-12-2026) — đã ĐẢO ca "NỢ K6 — Kế toán". Trước: đích cuối của Kế toán là `/dashboard/officer`, nơi
+  // `OfficerDashboardClient` chỉ cho Admin / Quản lý / cán bộ nên Kế toán nhận "Không có quyền truy cập" (cùng lỗi K6 của vai
+  // "user"), và mục đó không nằm trong menu Kế toán. Nay: `/finance` — mục "Tổng quan tài chính" có trong menu Kế toán, proxy cho
+  // Kế toán vào `/finance*`, máy chủ CHO `GET /api/finance/dashboard`. Bảng kỳ vọng viết tay, không dẫn xuất từ mã.
+  it("R138 — Kế toán: trang chủ là /finance (có trong menu Kế toán), KHÔNG phải /dashboard/officer (trang đó chặn Kế toán)", () => {
+    const hrefThay = flattenNavigation(filterNavigationByRole(navigationConfig.groups, "accountant")).map((i) => i.href);
+    expect(homePathForRole("accountant")).toBe("/finance");
+    expect(hrefThay).toContain("/finance");
+    expect(hrefThay).not.toContain("/dashboard/officer");
+  });
+});
+
+describe("bản chép còn lại phải khớp bảng", () => {
+  it.each(["admin", "manager", "officer", "accountant", "collaborator", "user", "vai_tu_tao", ""])(
+    "route-config.getDefaultDashboard(%j) = homePathForRole",
+    (vai) => {
+      expect(getDefaultDashboard(vai)).toBe(homePathForRole(vai));
+    },
+  );
+});
+
+describe("nơi gọi — không nơi nào chép lại bảng (CLAUDE.md §7)", () => {
+  /** Mọi nơi từng tự chọn "trang chủ theo vai" (đo bằng grep toàn `src`, bỏ test). */
+  const NOI_GOI = [
+    "proxy.ts",
+    "hooks/useAuth.ts",
+    "hooks/useBreadcrumbs.ts",
+    "lib/auth/route-config.ts",
+    "app/(dashboard)/dashboard/page.tsx",
+    "app/(dashboard)/dashboard/officer/collaborators/page.tsx",
+  ];
+  // `route-config.ts` còn bảng quyền truy cập riêng (`routeAccessConfig` — không có nơi gọi) chứa chuỗi `/dashboard/officer`
+  // hợp lệ; chỉ hàm `getDefaultDashboard` của nó là bản chép trang chủ, đã khoá bằng ca khớp ở trên.
+  const KHONG_CHEP = NOI_GOI.filter((tep) => tep !== "lib/auth/route-config.ts");
+  // R138: thêm đích mới `/finance` của Kế toán vào danh sách — một đích không có trong danh sách là một đích có thể bị chép
+  // lại thành bảng riêng mà khoá này không thấy (CLAUDE.md §6).
+  const DICH_TRANG_CHU_DAT_TRONG_NHAY = /["'`]\/(?:ctv|dashboard\/officer|notifications|profile|finance)["'`]/;
+  // `proxy.ts` còn hằng `FINANCE_ROUTES = ["/finance"]` — bảng tuyến đòi quyền tài chính (không phải đích trang chủ), hợp lệ.
+  const boBangTuyenTaiChinh = (ma: string): string => ma.replace(/^const FINANCE_ROUTES = \["\/finance"\];$/m, "");
+
+  it.each(NOI_GOI)("%s gọi homePathForRole", (tep) => {
+    expect(docMa(tep)).toMatch(/\bhomePathForRole\(/);
+  });
+
+  it.each(KHONG_CHEP)("%s KHÔNG tự viết đích trang chủ (/ctv, /dashboard/officer, /notifications, /profile, /finance) thành bảng riêng", (tep) => {
+    expect(boBangTuyenTaiChinh(boDongChuThich(docMa(tep)))).not.toMatch(DICH_TRANG_CHU_DAT_TRONG_NHAY);
+  });
+});

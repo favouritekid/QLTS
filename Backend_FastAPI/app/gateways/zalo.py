@@ -23,12 +23,14 @@ from typing import Any, Dict, Optional
 import httpx
 
 from app.config import settings
+# Gói P1 / AC-1: TÊN hai khoá token nằm ở mô-đun trung lập (``app/core/redis_keys.py``) — ``app/database.py`` dựng bảng khoá
+# bảo mật từ CHÍNH nơi đó mà không phải import tầng cổng ngoài này. Tên cũ vẫn dùng được từ đây (nơi ghi / đọc token ở dưới,
+# và ``tests/security/test_admin_cache_security_keys.py::test_u3c`` import từ đây) — cùng một chuỗi, không có bản thứ hai.
+from app.core.redis_keys import ZALO_ACCESS_TOKEN_KEY, ZALO_REFRESH_TOKEN_KEY
 
 log = structlog.get_logger(__name__)
 
-# Redis keys for token storage
-ZALO_ACCESS_TOKEN_KEY = "zalo:access_token"
-ZALO_REFRESH_TOKEN_KEY = "zalo:refresh_token"
+# Redis keys for token storage: tên khoá ở ``app/core/redis_keys.py`` (xem import phía trên); chỉ TTL ở lại đây.
 ZALO_ACCESS_TOKEN_TTL = 86400  # 24 hours (access token valid 25h, refresh early)
 
 # Zalo API endpoints

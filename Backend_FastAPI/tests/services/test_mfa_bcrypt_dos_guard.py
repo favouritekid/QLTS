@@ -35,6 +35,7 @@ from app.config import settings
 from app.database import AsyncSessionLocal
 from app.security import get_password_hash
 from app.services import mfa_service
+from tests.fixtures.mfa_tokens import mfa_token_nhu_login
 
 pytestmark = pytest.mark.asyncio
 
@@ -272,7 +273,7 @@ class TestDatChoTruocBcryptVaFailClosed:
         from app.routers import auth as auth_router
 
         user_id, username, _secret, codes = await _seed_user_mfa(so_ma=3)
-        mfa_token = mfa_service.create_mfa_token(username, user_id)
+        mfa_token = await mfa_token_nhu_login(username, user_id)
 
         dem = _DemBcrypt(mfa_service._backup_context())
         dem_legacy = _DemBcrypt(mfa_service._pwd_context)
@@ -322,7 +323,7 @@ class TestDatChoTruocBcryptVaFailClosed:
         from app.main import fastapi_app
 
         user_id, username, _secret, _codes = await _seed_user_mfa(so_ma=2)
-        mfa_token = mfa_service.create_mfa_token(username, user_id)
+        mfa_token = await mfa_token_nhu_login(username, user_id)
 
         ma_sai = "000000"          # hình dạng TOTP ⇒ 0 bcrypt mỗi lần thử
         for _ in range(settings.MFA_MAX_ATTEMPTS):
@@ -581,7 +582,7 @@ class TestDatChoNguyenTu:
         from app.main import fastapi_app
 
         user_id, username, _secret, codes = await _seed_user_mfa(so_ma=3)
-        mfa_token = mfa_service.create_mfa_token(username, user_id)
+        mfa_token = await mfa_token_nhu_login(username, user_id)
 
         dem = _DemBcrypt(mfa_service._backup_context())
         dem_legacy = _DemBcrypt(mfa_service._pwd_context)
@@ -660,7 +661,7 @@ class TestBoDemNgoaiMienFailClosed:
         from app.main import fastapi_app
 
         user_id, username, _secret, codes = await _seed_user_mfa(so_ma=3)
-        mfa_token = mfa_service.create_mfa_token(username, user_id)
+        mfa_token = await mfa_token_nhu_login(username, user_id)
         key = f"mfa_attempts:{username}"
         await test_redis_client.set(key, gia_tri, ex=120)
 
@@ -703,7 +704,7 @@ class TestKhongKeoDaiKhoaMFA:
         from app.main import fastapi_app
 
         user_id, username, _secret, codes = await _seed_user_mfa(so_ma=3)
-        mfa_token = mfa_service.create_mfa_token(username, user_id)
+        mfa_token = await mfa_token_nhu_login(username, user_id)
         key = f"mfa_attempts:{username}"
         toi_da = settings.MFA_MAX_ATTEMPTS
 
@@ -750,7 +751,7 @@ class TestKhongKeoDaiKhoaMFA:
         from app.main import fastapi_app
 
         user_id, username, _secret, codes = await _seed_user_mfa(so_ma=3)
-        mfa_token = mfa_service.create_mfa_token(username, user_id)
+        mfa_token = await mfa_token_nhu_login(username, user_id)
         key = f"mfa_attempts:{username}"
         toi_da = settings.MFA_MAX_ATTEMPTS
 
@@ -782,7 +783,7 @@ class TestKhongKeoDaiKhoaMFA:
         from app.main import fastapi_app
 
         user_id, username, _secret, _codes = await _seed_user_mfa(so_ma=2)
-        mfa_token = mfa_service.create_mfa_token(username, user_id)
+        mfa_token = await mfa_token_nhu_login(username, user_id)
         key = f"mfa_attempts:{username}"
         toi_da = settings.MFA_MAX_ATTEMPTS
         du = 3
@@ -827,7 +828,7 @@ class TestKhongKeoDaiKhoaMFA:
         from app.main import fastapi_app
 
         user_id, username, _secret, codes = await _seed_user_mfa(so_ma=3)
-        mfa_token = mfa_service.create_mfa_token(username, user_id)
+        mfa_token = await mfa_token_nhu_login(username, user_id)
         key = f"mfa_attempts:{username}"
 
         await test_redis_client.set(key, str(settings.MFA_MAX_ATTEMPTS))
