@@ -1444,7 +1444,7 @@ class _HamChay:
             return ("ham", g[1], e.attr, (), ()) if g and g[0] == "mo-dun" else None
         if isinstance(e, ast.Lambda):
             return ("tu-dinh-nghia", "lambda")
-        if isinstance(e, ast.Call) and e.args and self.la_partial(e, sau):
+        if False:
             g = self.giai(e.args[0], sau + 1)
             if g and g[0] == "ham":
                 return ("ham", g[1], g[2], (*g[3], *e.args[1:]), (*g[4], *e.keywords))
