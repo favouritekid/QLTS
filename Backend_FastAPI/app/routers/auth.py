@@ -30,6 +30,7 @@ from ..utils.exceptions import (  # ✅ PHASE 1: Import custom exceptions
     CacheServiceError,
     InvalidCredentials,
     LoginBlacklistClearUnavailable,
+    LoginSessionStoreUnavailable,
     RefreshRotationUnavailable,
     RefreshStateUnavailable,
     SessionRevocationError,
@@ -45,6 +46,7 @@ from ..database import (
     redis_delete_or_raise,
     redis_exists_or_raise,
     redis_get_or_raise,
+    redis_set_or_raise,
     safe_redis_claim_once,
     safe_redis_delete,
     safe_redis_khoa_ton_tai,
@@ -234,11 +236,21 @@ async def _complete_login_flow(
         raise HTTPException(status_code=500, detail="Could not process tokens")
 
     # 2. Store session in Redis
+    # D4b-1 (P1, R132 Q7): ghi NGHIÊM. Redis không trả lời / TỪ CHỐI ghi (OOM khi Redis bảo mật ``noeviction`` đầy,
+    # READONLY, MISCONF…) ⇒ ``RedisUnavailableError`` ⇒ 503 câu R86 (``LoginSessionStoreUnavailable``) thay cho 500 tiếng
+    # Anh "Could not process session" — trước đây ``except Exception`` nuốt cả OOM. Vẫn rollback, vẫn KHÔNG hàng phiên /
+    # cookie (raise trước bước 3). Lỗi khác (lỗi lập trình) giữ 500 như cũ. Log không mang chữ lỗi (có thể chép khoá).
     try:
-        await safe_redis_set(f"session:{refresh_jti}", str(user.id), ex=refresh_ttl)
+        await redis_set_or_raise(
+            f"session:{refresh_jti}", str(user.id), ex_seconds=refresh_ttl, key_label="auth.session"
+        )
+    except RedisUnavailableError:
+        await db.rollback()
+        log.error("Failed to set session in Redis — login refused (503)", user_id=user.id)
+        raise LoginSessionStoreUnavailable() from None
     except Exception as e:
         await db.rollback()
-        log.error("Failed to set session in Redis", user_id=user.id, error=str(e), exc_info=True)
+        log.error("Failed to set session in Redis", user_id=user.id, error_type=type(e).__name__)
         raise HTTPException(status_code=500, detail="Could not process session")
 
     # 3. Create DB session + login history
