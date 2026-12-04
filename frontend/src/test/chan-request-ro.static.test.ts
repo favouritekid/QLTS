@@ -28,6 +28,10 @@
  * Lượt sửa Codex lượt 2 (K2): bộ dò lọt `import * as m` + `m.server.close()` / `m.server.listen()`, `server!.close()`,
  * `(server as any).close()`, `server.dispose()` (msw 2.12.7 có `dispose()`). Nay bắt cả bốn (thêm `m["server"]`, `{ server: x } = m`,
  * `(<any>server)`, `[Symbol.dispose]`, khai báo `using`, `dispose` qua bí danh) — mỗi dạng một mẫu âm; mẫu sạch tương ứng không đỏ.
+ *
+ * Lượt sửa Codex lượt 3 (K2): máy chủ giả làm giá trị mặc định `(s = server) => s.close()` / làm đối số `dong(server)` lọt (bộ dò chỉ
+ * biết vài khuôn gán). Nay ở tệp nhắc mô-đun máy chủ giả, MỌI lần nhắc `server` / bí danh / `m.server` phải ở vị trí đã biết
+ * (`viTriMayChu`); chỗ khác ⇒ ĐỎ. Kèm: gọi phương thức bị cấm qua ngoặc bọc có ngoặc lồng (`boc` chỉ biết `[^()]*`).
  */
 import fs from "node:fs"
 import path from "node:path"
@@ -200,9 +204,12 @@ function boChuThich(src: string): string {
 /** `server` + bí danh của nó (`import { server as x }`, `const x = server` / `server!` / `m.server`, `const { server: x } = m`). */
 function tenMayChu(ma: string): string[] {
   const ten = new Set(["server"])
-  for (const m of ma.matchAll(/\bserver\s+as\s+([A-Za-z_$][\w$]*)/g)) ten.add(m[1])
+  // `as` chỉ là BÍ DANH trong câu import / export (`import { server as x }`); `(server as unknown)` là ép kiểu, không gắn tên mới
+  // (lượt sửa Codex lượt 3: nay mọi tên ở đây đều bị canh vị trí — tên giả `unknown` sẽ đỏ nhầm).
+  for (const m of ma.matchAll(/\b(?:import|export)\s+(?:type\s+)?\{[^}]*\bserver\s+as\s+([A-Za-z_$][\w$]*)/g)) ten.add(m[1])
   for (const m of ma.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:[\w$]+\s*\??\.\s*)?server\b(?!\s*[.[?])/g)) ten.add(m[1])
-  for (const m of ma.matchAll(/\{[^}]*\bserver\s*:\s*([A-Za-z_$][\w$]*)[^}]*\}\s*=/g)) ten.add(m[1])
+  // `(?<!:\s*)`: `const k: { server: number } = …` là CHÚ THÍCH KIỂU, không phải phép tách (tên giả `number` sẽ đỏ nhầm).
+  for (const m of ma.matchAll(/(?<!:\s*)\{[^}]*\bserver\s*:\s*([A-Za-z_$][\w$]*)[^}]*\}\s*=/g)) ten.add(m[1])
   return [...ten]
 }
 
@@ -220,9 +227,94 @@ const boc = (bieuThuc: string) => `\\(\\s*(?:<[^<>()]*>\\s*)?\\(*\\s*${bieuThuc}
 /** `using s = server` (TS 5.2): ra khỏi khối là `[Symbol.dispose]()` — huỷ máy chủ giả. */
 const KHAI_USING = (bieuThuc: string) => `\\busing\\s+[A-Za-z_$][\\w$]*\\s*=\\s*${bieuThuc}`
 
+// Lượt sửa Codex lượt 3 (K2): bộ dò chỉ biết vài khuôn gán (`as`, `const x = …server`, tách đổi tên) nên máy chủ giả đi qua chỗ khác
+// lọt hẳn — làm giá trị mặc định `const tat = (s = server) => s.close()`, làm đối số `afterAll(() => dong(server))` với
+// `function dong(s) { s.close() }`. Nay MỌI lần nhắc máy chủ giả (tên + bí danh, hoặc thuộc tính `m.server`) phải ở VỊ TRÍ ĐÃ BIẾT;
+// chỗ khác ⇒ ĐỎ: máy chủ đi tới nơi bộ dò không theo được.
+/** Tệp NHẮC mô-đun máy chủ giả (import tĩnh / động, `vi.mock`, xuất lại …) — đọc trên mã GỐC vì đường dẫn nằm trong chuỗi. Chỉ ở
+ * những tệp ấy chữ `server` mới là máy chủ giả MSW (mã ứng dụng có `server` trong chữ JSX / khoá kiểu dữ liệu không liên quan). */
+const NHAC_MO_DUN_MAY_CHU = /["'`][^"'`\n]*mocks\/server(?:\.[cm]?[jt]sx?)?["'`]/
+/** Từ khoá đứng trước `(` mà ngoặc ấy vẫn là ngoặc BỌC biểu thức (không phải ngoặc của lời gọi hàm). */
+const TU_KHOA_TRUOC_BOC = /^(?:return|await|typeof|void|in|of|case|throw|yield|else|do|new)$/
+/** Truy cập thành viên ngay sau biểu thức máy chủ (`.x` `?.x` `!.x` `[…]`) — phương thức bị cấm do `goi` / `tach` canh riêng. */
+const SAU_TRUY_CAP = /^\s*!?\s*(?:\?\.|\.(?!\.)|\[)/
+
+/** Ngoặc BỌC quanh biểu thức `ma[dau, cuoi)` (kể cả ép kiểu `<T>` đứng trước): trả `[mở, sau-đóng]` của biểu thức đã bọc; `null` nếu
+ * không có — hoặc ngoặc ấy là ngoặc của lời gọi `dong(server)` (trước nó là tên / `)` / `]`, trừ từ khoá `return` / `await` …). */
+function boNgoac(ma: string, dau: number, cuoi: number): [number, number] | null {
+  let k = dau - 1
+  while (k >= 0 && /\s/.test(ma[k])) k -= 1
+  if (ma[k] === ">") {
+    let sau = 0
+    for (; k >= 0; k -= 1) {
+      if (ma[k] === ">") sau += 1
+      else if (ma[k] === "<" && --sau === 0) break
+    }
+    k -= 1
+    while (k >= 0 && /\s/.test(ma[k])) k -= 1
+  }
+  if (ma[k] !== "(") return null
+  let t = k - 1
+  while (t >= 0 && /\s/.test(ma[t])) t -= 1
+  if (t >= 0 && /[)\]]/.test(ma[t])) return null
+  if (t >= 0 && /[\w$]/.test(ma[t])) {
+    let s = t
+    while (s > 0 && /[\w$]/.test(ma[s - 1])) s -= 1
+    if (!TU_KHOA_TRUOC_BOC.test(ma.slice(s, t + 1))) return null
+  }
+  let sau = 1
+  let j = cuoi
+  for (; j < ma.length && sau > 0; j += 1) {
+    if (ma[j] === "(") sau += 1
+    else if (ma[j] === ")") sau -= 1
+  }
+  return sau === 0 ? [k, j] : null
+}
+
+/** Phương thức đọc được ngay sau một truy cập (`.close`, `?.listen`, `["dispose"]`, `[Symbol.dispose]`); `""` nếu không đọc được. */
+function phuongThucSau(sau: string): string {
+  const m = /^\s*!?\s*(?:(?:\?\.|\.)\s*([A-Za-z_$][\w$]*)|\[\s*"([^"]*)"\s*\]|\[\s*Symbol\s*\.\s*(dispose|asyncDispose)\b)/.exec(sau)
+  return m ? (m[1] ?? m[2] ?? m[3] ?? "") : ""
+}
+
+/** Một lần nhắc máy chủ giả ở `ma[dau, cuoi)`: `null` = vị trí đã biết; "cam" = gọi phương thức bị cấm qua ngoặc bọc có ngoặc lồng
+ * (`(server as unknown as { close(): void }).close()` — `boc` chỉ biết `[^()]*`); chuỗi khác = đoạn mã ở vị trí KHÔNG theo được.
+ * Vị trí đã biết: truy cập thành viên ngay sau (kể cả qua ngoặc bọc / ép kiểu); câu `import { … }`; khai báo `const server`; khai
+ * bí danh `const x = server` (`tenMayChu` theo tiếp); nguồn của phép tách `const { a } = server` (không `...`) và đích của nó
+ * `const { server } = …`; khoá thuộc tính / kiểu `{ server: … }`; `typeof server`. Lần nhắc là THUỘC TÍNH (`loai` "cham" =
+ * `m.server`, "ngoac" = `m["server"]`; `dau` = đầu tên đối tượng): chỉ nhận phép tách, và bí danh dạng "cham" — đúng các khuôn
+ * `tenMayChu` / `tachQuaThuocTinh` theo được. */
+function viTriMayChu(ma: string, dau: number, cuoi: number, loai: "ten" | "cham" | "ngoac"): string | null {
+  const truoc = ma.slice(Math.max(0, dau - 300), dau)
+  const sau = ma.slice(cuoi, cuoi + 300)
+  if (SAU_TRUY_CAP.test(sau)) return null
+  if (loai !== "ten") {
+    if (/\b(?:const|let|var)\s*\{[^{}.]*\}\s*(?::[^=;]+)?=\s*$/.test(truoc)) return null
+    if (loai === "cham" && /\b(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*(?::[^=;]+)?=\s*$/.test(truoc)) return null
+  } else {
+    if (/\bimport\s+(?:type\s+)?\{[^{}]*$/.test(truoc) && /^[^{}]*\}\s*from\b/.test(sau)) return null
+    if (/\b(?:const|let|var)\s+$/.test(truoc)) return null
+    // bí danh `const x = server` (`tenMayChu` theo tiếp); `using s = server` — `KHAI_USING` đã canh riêng (huỷ máy chủ)
+    if (/\b(?:const|let|var|using)\s+[A-Za-z_$][\w$]*\s*(?::[^=;]+)?=\s*$/.test(truoc)) return null
+    if (/\b(?:const|let|var)\s*\{[^{}.]*\}\s*(?::[^=;]+)?=\s*$/.test(truoc)) return null
+    if (/\b(?:const|let|var)\s*\{[^{}]*$/.test(truoc) && /^[^{}]*\}\s*(?::[^=;]+)?=/.test(sau)) return null
+    if (/^\s*\??\s*:(?!:)/.test(sau) && !/(?:\?|\bcase)\s*$/.test(truoc)) return null
+    if (/\btypeof\s+$/.test(truoc)) return null
+  }
+  let vung: [number, number] | null = [dau, cuoi]
+  for (let vong = 0; vong < 8 && vung; vong += 1) {
+    vung = boNgoac(ma, vung[0], vung[1])
+    if (vung && SAU_TRUY_CAP.test(ma.slice(vung[1], vung[1] + 300))) {
+      return /^(?:listen|close|dispose|asyncDispose)$/.test(phuongThucSau(ma.slice(vung[1], vung[1] + 300))) ? "cam" : null
+    }
+  }
+  return ma.slice(Math.max(0, dau - 30), cuoi + 30).replace(/\s+/g, " ").trim()
+}
+
 /** Lý do vi phạm của MỘT tệp (rỗng = sạch): tự đặt `onUnhandledRequest`, dựng máy chủ giả riêng, đóng / mở lại / huỷ máy chủ giả
  * (`server.close()`, `server.listen(…)`, `server.dispose()`, `server?.listen`, `server!.close()`, `server["listen"]`,
- * `(server as any).close()`, `const { listen } = server`, qua bí danh, qua `m.server` của `import * as m`). */
+ * `(server as any).close()`, `const { listen } = server`, qua bí danh, qua `m.server` của `import * as m`); máy chủ giả dùng NGOÀI
+ * vị trí đã biết (`viTriMayChu` — lượt sửa Codex lượt 3). */
 function viPhamMayChuGia(src: string): string[] {
   const ma = boChuThich(src)
   const ly: string[] = []
@@ -238,6 +330,27 @@ function viPhamMayChuGia(src: string): string[] {
   const goiQuaThuocTinh = new RegExp(`${quaThuocTinh}${TRUY_CAP}|${boc(quaThuocTinh)}${TRUY_CAP}|${KHAI_USING(quaThuocTinh)}`)
   const tachQuaThuocTinh = new RegExp(`\\{[^}]*\\b${PHUONG_THUC}\\b[^}]*\\}\\s*=\\s*${quaThuocTinh}`)
   if (goiQuaThuocTinh.test(ma) || tachQuaThuocTinh.test(ma)) ly.push("đóng / mở lại máy chủ giả qua thuộc tính (m.server.listen / m.server.close)")
+  if (NHAC_MO_DUN_MAY_CHU.test(src)) {
+    const them = (x: string) => {
+      if (!ly.includes(x)) ly.push(x)
+    }
+    for (const t of tenMayChu(ma)) {
+      // `"server"` (chuỗi giữ nguyên của `boChuThich`) là chữ, không phải tên.
+      for (const m of ma.matchAll(new RegExp(`(?<![\\w$."])${t.replace(/\$/g, "\\$")}(?![\\w$"])`, "g"))) {
+        const i = m.index ?? 0
+        const v = viTriMayChu(ma, i, i + m[0].length, "ten")
+        if (v === "cam") them(`đóng / mở lại máy chủ giả (${t}.listen / ${t}.close)`)
+        else if (v !== null) them(`máy chủ giả dùng ngoài lời gọi phương thức (${t}): ${v}`)
+      }
+    }
+    for (const m of ma.matchAll(new RegExp(`(?<=[\\w$)\\]])\\s*${THUOC_TINH_SERVER}`, "g"))) {
+      let i = m.index ?? 0
+      while (i > 0 && /[\w$]/.test(ma[i - 1])) i -= 1 // đầu tên đối tượng (`mocks` của `mocks.server`)
+      const v = viTriMayChu(ma, i, (m.index ?? 0) + m[0].length, m[0].includes("[") ? "ngoac" : "cham")
+      if (v === "cam") them("đóng / mở lại máy chủ giả qua thuộc tính (m.server.listen / m.server.close)")
+      else if (v !== null) them(`máy chủ giả dùng ngoài lời gọi phương thức (m.server): ${v}`)
+    }
+  }
   return ly
 }
 
@@ -292,7 +405,15 @@ const MAU_VI_PHAM: [string, string][] = [
   ["dispose qua bí danh", `import { ${S} as mayChu } from "@/test/mocks/server"\nchanRequestRo()\nafterAll(() => mayChu.dispose())\n`],
   ["server[Symbol.dispose]()", `${DAU_TEP_MOI}afterAll(() => ${S}[Symbol.dispose]())\n`],
   ["khai báo using", `${DAU_TEP_MOI}it("x", () => {\n  using s = ${S}\n})\n`],
+  // Lượt sửa Codex lượt 3 (K2) — máy chủ giả đi tới vị trí bộ dò không theo được; mỗi mẫu chỉ phạm MỘT điều:
+  ["giá trị mặc định (s = server) => s.close() (kịch bản Codex)", `${DAU_TEP_MOI}const tat = (s = ${S}) => s.close()\nafterAll(() => tat())\n`],
+  ["làm đối số dong(server) (kịch bản Codex)", `${DAU_TEP_MOI}function dong(s) { s.close() }\nafterAll(() => dong(${S}))\n`],
+  ["ép kiểu có ngoặc lồng (server as unknown as { close(): void }).close()", `${DAU_TEP_MOI}afterAll(() => (${S} as unknown as { close(): void }).close())\n`],
 ]
+/** Mẫu sạch cho luật vị trí (lượt sửa Codex lượt 3): mọi VỊ TRÍ ĐÃ BIẾT — import / bí danh import, khai bí danh `const mc = server`,
+ * tách `const { use: dung } = server`, khoá `{ server: mc2 } = mocks`, `const mc3 = mocks.server`, `typeof`, khoá đối tượng, ép kiểu
+ * có ngoặc lồng rồi gọi phương thức được phép. */
+const MAU_SACH_VI_TRI = `${DAU_TEP_MOI}import * as mocks from "@/test/mocks/server"\nimport { ${S} as mayChu } from "@/test/mocks/server"\nconst mc = ${S}\nconst { use: dung } = ${S}\nconst { ${S}: mc2 } = mocks\nconst mc3 = mocks.${S}\ntype Kieu = typeof ${S}\nconst khoa: { ${S}: number } = { ${S}: 1 }\nafterEach(() => {\n  mc.use()\n  mc2.resetHandlers()\n  mc3.use()\n  mayChu.use()\n  dung()\n  ;(${S} as unknown as { use(): void }).use()\n  return void khoa\n})\n`
 /** Mẫu sạch cho các dạng mới: dùng máy chủ qua `m.server` / `server!` / `(server as …)` mà KHÔNG đóng / mở lại / huỷ. */
 const MAU_SACH_DANG_MOI = `${DAU_NS}afterEach(() => mocks.${S}.resetHandlers())\nit("x", () => {\n  ${S}!.use()\n  ;(${S} as unknown as { use(): void }).use()\n  const t = { dispose() {} }\n  t.dispose()\n})\n`
 const MAU_SACH = `${DAU_TEP_MOI}// không gọi ${S}.listen() — setup.ts đã gọi đúng một lần (${O} chỉ đặt ở đó)\n/* ${S}.close() cũng không */\nafterEach(() => ${S}.resetHandlers())\nit("không tự đặt ${O}", () => {\n  ${S}.use()\n  expect("http://localhost:8000/api").toBeTruthy()\n})\n`
@@ -350,6 +471,10 @@ describe("tệp test dùng MSW — chặn request rò (gói P6)", () => {
 
   it("bộ dò KHÔNG đỏ nhầm ở các dạng mới: m.server.resetHandlers(), server!.use(), (server as …).use(), dispose của đối tượng khác", () => {
     expect(viPhamMayChuGia(MAU_SACH_DANG_MOI)).toEqual([])
+  })
+
+  it("bộ dò KHÔNG đỏ nhầm ở vị trí đã biết: import / bí danh, tách, khoá { server: x }, m.server gán bí danh, typeof, ép kiểu có ngoặc lồng", () => {
+    expect(viPhamMayChuGia(MAU_SACH_VI_TRI)).toEqual([])
   })
 
   it("tệp MỚI ngoài tám tệp P6 mà đóng / mở lại máy chủ giả với onUnhandledRequest ⇒ bị liệt kê (phép kiểm KHÔNG chỉ nhìn tám tệp)", () => {
