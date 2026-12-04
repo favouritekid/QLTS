@@ -1927,6 +1927,8 @@ def _loi_goi_trong_python(noi_dung: str) -> list[tuple[str, str, str]]:
     for n in ast.walk(cay):
         if isinstance(n, ast.Call):
             kieu, ten, doi_so, tu_khoa = hc.kieu(n)
+            if kieu == "khong-ro" and (hc.giai(n.func) or ("",))[0] == "tu-dinh-nghia":
+                continue
             if kieu == "khong-ro":
                 khong_giai(
                     "hàm tên giống hàm chạy (%s) KHÔNG quy được về subprocess / os / asyncio — hàm tự định nghĩa cùng tên, "
