@@ -35,6 +35,8 @@ Lượt sửa Codex D4b-1 lượt 1 (04-12):
   bảo mật ⇒ chỉ Redis bảo mật thấy tác động; khoá cache ⇒ chỉ Redis chung thấy. Một hàm bọc gọi cứng
   ``_client_and_breaker(RedisTarget.CACHE)`` làm đỏ đúng ô ``[<hàm>-bao_mat]`` của nó. Ca tĩnh khoá bảng: mọi hàm công khai
   của ``database.py`` nhận khoá / chạm client / gọi bộ định tuyến phải có trong bảng hoặc trong danh sách loại trừ có lý do.
+* Mọi fixture / trợ giúp tách (``hai_redis``, ``tach_bang_doi_tuong``, ``_health_voi_redis_bao_mat``) thay CẢ HAI cầu dao
+  (cache + bảo mật) bằng cầu dao MỚI qua ``_thay_hai_cau_dao`` (``monkeypatch`` tự trả lại) ⇒ không rò trạng thái cầu dao.
 """
 import ast
 import uuid
@@ -134,6 +136,14 @@ def _breaker_cache_moi() -> CircuitBreaker:
     return CircuitBreaker(fail_max=5, timeout_duration=timedelta(seconds=60))
 
 
+def _thay_hai_cau_dao(monkeypatch) -> None:
+    """MỌI fixture / trợ giúp tách gọi hàm này: thay CẢ cầu dao cache toàn cục lẫn cầu dao bảo mật bằng cầu dao MỚI (đóng,
+    đếm 0); ``monkeypatch`` trả lại đối tượng gốc khi ca xong ⇒ lỗi tiêm / OOM của ca này không mở cầu dao của ca sau
+    (Codex D4b-1 lượt 1: V5 rò cầu dao ⇒ 8 ERROR ở tệp khác)."""
+    monkeypatch.setattr(db_module, "security_redis_breaker", db_module._new_security_redis_breaker())
+    monkeypatch.setattr(db_module, "redis_breaker", _breaker_cache_moi())
+
+
 @pytest_asyncio.fixture
 async def hai_redis(monkeypatch, clear_redis_keys):
     """TÁCH THẬT: client bảo mật của ứng dụng = ``from_url(URL_BAO_MAT_THU)`` (FakeServer RIÊNG nhờ P2), cầu dao bảo mật và
@@ -142,8 +152,7 @@ async def hai_redis(monkeypatch, clear_redis_keys):
     server_bm = register_fake_server_for_url(URL_BAO_MAT_THU)
     client_bm = redis.asyncio.from_url(URL_BAO_MAT_THU, decode_responses=True)
     monkeypatch.setattr(db_module, "security_redis_client", client_bm)
-    monkeypatch.setattr(db_module, "security_redis_breaker", db_module._new_security_redis_breaker())
-    monkeypatch.setattr(db_module, "redis_breaker", _breaker_cache_moi())
+    _thay_hai_cau_dao(monkeypatch)
     tho_cache = fakeredis.aioredis.FakeRedis(server=get_fake_server(), decode_responses=True)
     tho_bm = fakeredis.aioredis.FakeRedis(server=server_bm, decode_responses=True)
     await tho_bm.flushall()
@@ -235,6 +244,7 @@ def tach_bang_doi_tuong(monkeypatch):
     """Tách bằng một đối tượng canh (không cần Redis): ``client_for_key`` trả ĐÚNG đối tượng này ⇔ khoá đi sang bảo mật."""
     canh = object()
     monkeypatch.setattr(db_module, "security_redis_client", canh)
+    _thay_hai_cau_dao(monkeypatch)
     return canh
 
 
@@ -423,7 +433,7 @@ async def _health_voi_redis_bao_mat(monkeypatch, client_bm):
 
     ghi = _GhiLog()
     monkeypatch.setattr(db_module, "security_redis_client", client_bm)
-    monkeypatch.setattr(db_module, "security_redis_breaker", db_module._new_security_redis_breaker())
+    _thay_hai_cau_dao(monkeypatch)
     with patch.object(db_module, "log", ghi), \
             patch.object(app_main, "run_in_threadpool", AsyncMock(return_value={"w": []})):
         res = await app_main.detailed_health_check(db=AsyncMock())

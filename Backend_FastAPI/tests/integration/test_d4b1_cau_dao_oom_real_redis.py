@@ -24,10 +24,11 @@ from __future__ import annotations
 
 import os
 import uuid
+from datetime import timedelta
 
 import pytest
 import pytest_asyncio
-from aiobreaker import CircuitBreakerState
+from aiobreaker import CircuitBreaker, CircuitBreakerState
 from redis.exceptions import OutOfMemoryError, ResponseError
 
 from app import database as db_mod
@@ -136,10 +137,16 @@ async def redis_day():
 
 @pytest.fixture
 def tach_sang_redis_day(redis_day, monkeypatch):
-    """Ứng dụng ở chế độ ĐÃ TÁCH, Redis bảo mật = máy Redis đầy; cầu dao bảo mật MỚI (đóng, đếm 0)."""
+    """Ứng dụng ở chế độ ĐÃ TÁCH, Redis bảo mật = máy Redis đầy; CẢ HAI cầu dao MỚI (đóng, đếm 0).
+
+    Cầu dao cache toàn cục ``redis_breaker`` cũng được thay (Codex D4b-1 lượt 1): một biến thể / lỗi định tuyến làm lệnh ghi họ
+    bảo mật chạy qua cầu dao CHUNG thì 5 lần OOM ở đây mở cầu dao chung THẬT 60 s, và các ca chạy sau (tệp khác) hỏng ở bước
+    dựng (V5: 8 ERROR ở ``test_admin_cache_security_keys.py``). ``monkeypatch`` trả lại đối tượng gốc khi ca xong.
+    """
     client, _, _ = redis_day
     monkeypatch.setattr(db_mod, "security_redis_client", client)
     monkeypatch.setattr(db_mod, "security_redis_breaker", db_mod._new_security_redis_breaker())
+    monkeypatch.setattr(db_mod, "redis_breaker", CircuitBreaker(fail_max=5, timeout_duration=timedelta(seconds=60)))
     return redis_day
 
 
