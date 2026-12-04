@@ -1659,7 +1659,6 @@ def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[st
         # không theo được ⇒ không phải bí danh.
         la_bi_danh = (
             isinstance(p, ast.Assign) and len(p.targets) == 1 and isinstance(p.targets[0], ast.Name)
-            and not _gan_trong_than_class(p, cha)
         )
         if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and not la_bi_danh:
             if n.id in mo_dun_pytest and not isinstance(p, ast.Attribute):
