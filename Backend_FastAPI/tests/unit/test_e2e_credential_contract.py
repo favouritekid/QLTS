@@ -1567,7 +1567,7 @@ class _HamChay:
         if isinstance(p, ast.Call) and p.func is e:
             return True
         if isinstance(p, ast.Assign) and len(p.targets) == 1 and isinstance(p.targets[0], ast.Name) and p.value is e:
-            return not _gan_trong_than_class(p, self.cha)  # thuộc tính lớp: `self.chay(…)` không giải được
+            return True
         return isinstance(p, ast.Call) and bool(p.args) and p.args[0] is e and self.la_partial(p) and self._vi_tri_theo_duoc(p)
 
     def duong_khong_theo(self) -> list[str]:
