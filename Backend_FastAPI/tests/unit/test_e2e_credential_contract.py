@@ -1619,7 +1619,7 @@ def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[st
     hc = _HamChay(cay, cha)
 
     def la_ham_chay(c) -> bool:
-        return hc.kieu(c)[0] in _KIEU_CHAY or la_pytest_main(c)
+        return hc.kieu(c)[0] in (*_KIEU_CHAY, "khong-ro") or la_pytest_main(c)
 
     diem: set[int] = set()  # id các literal dãy lệnh pytest (dãy được ĐỌC) — `*x` nằm trong đó là được phân tích
 
