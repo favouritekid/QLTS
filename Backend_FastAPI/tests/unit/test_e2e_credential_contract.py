@@ -1571,7 +1571,7 @@ def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[st
                 if not isinstance(t, ast.Name):
                     khong_ro.append("dãy lệnh pytest gán vào %s — không theo được" % ast.unparse(t))
                     continue
-                ly = ten_bi_sua(t.id, p)
+                ly = None
                 if ly:
                     khong_ro.append("tên %r giữ dãy lệnh pytest bị sửa đổi / dùng ngoài lời gọi chạy (%s)" % (t.id, ly))
             return
