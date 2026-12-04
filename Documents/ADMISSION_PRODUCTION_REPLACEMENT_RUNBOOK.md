@@ -853,6 +853,10 @@ cat prod_${DATE}_pre_cutover.dump | \
 # `image:` và dựng lại từ mã MỚI — tức tự hoàn tác rollback, im lặng. Đo model:
 # có rollback `backend image=qlts-backend:<cũ> build=false`; không có rollback
 # `image=None build=true`.
+#
+# ⚠️ Lệnh dưới cũng TẠO LẠI celery-worker (đổi ảnh): việc ACK sớm đang chạy lúc đó có thể
+# MẤT. Nếu còn thời gian, đọc mục 6b của `Documents/PRODUCTION_DEPLOY_GUIDE.md` và làm
+# bước 1–2 của nó NGAY TRƯỚC lệnh này (không làm bước 3 riêng — lệnh này đã là việc tạo lại).
 docker compose -f docker-compose.yml -f docker-compose.rollback.yml \
     --env-file .env.production --profile production up -d --wait \
     backend celery-worker celery-beat frontend
@@ -917,6 +921,8 @@ fi
 echo "nginx image sau Step 5: $NGINX_IMG_SAU_BUILD"   # chép vào sổ ca trực
 # Nhưng bốn service ứng dụng thì CÓ: thiếu `-f docker-compose.rollback.yml` ở
 # đây là dựng lại chúng từ mã MỚI, hoàn tác đúng thứ Step 4 vừa làm.
+# ⚠️ Lệnh dưới cũng TẠO LẠI celery-worker: cùng cảnh báo mất việc ACK sớm như ở Step 4 — đọc
+# mục 6b của `Documents/PRODUCTION_DEPLOY_GUIDE.md`; bước 1–2 của nó NGAY TRƯỚC lệnh này.
 docker compose -f docker-compose.yml -f docker-compose.rollback.yml \
     --env-file .env.production --profile production up -d --no-deps --wait \
     backend celery-worker celery-beat frontend

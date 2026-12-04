@@ -205,7 +205,7 @@ bước 1–4 là số của MỤC NÀY, không phải "Step 4c" của `deploy.s
 |---|---|---|---|
 | **A. `scripts/deploy.sh`** (kể cả khi `.github/workflows/deploy.yml` gọi nó qua SSH) | CÓ — ngay TRƯỚC khi chạy script (với `deploy.yml`: ngay trước khi duyệt run) | **KHÔNG** | script: Step 4c dừng, Step 8 `up -d` |
 | **A′. Đường tay ở bước 6 / Rollback** — đổi ảnh, không qua script | CÓ — sau `build`, ngay trước lệnh `up -d` của chính mục ấy | **KHÔNG** | lệnh `up -d` của mục ấy (hạn 10 s) |
-| **B. Chỉ đổi cấu hình / env của worker, mã trùng mã đang chạy** (vd. nâng trần bộ nhớ, MFA pha B) | CÓ | CÓ — hoặc chính lệnh `up -d` của mục ấy (MFA pha B), không cả hai | bước 3 |
+| **B. Chỉ đổi cấu hình / env của worker, mã trùng mã đang chạy** (vd. nâng trần bộ nhớ, MFA pha B) | CÓ | CÓ — hoặc chính lệnh `up -d` của mục ấy (MFA pha B), không cả hai | bước 3 — KHÔNG build (xem bước 0) |
 
 **Đường A — thứ tự thật của `scripts/deploy.sh`** (đọc từ script, chưa chạy thử):
 
@@ -225,7 +225,8 @@ Vì sao đường A CHỈ làm bước 1–2, KHÔNG làm bước 3 — ba lý d
 2. Bước 3 với ảnh mới = worker mã MỚI chạy trước backend + migration (Step 6) — ngược trật tự
    script giữ, và là kiểu lệch phiên bản worker / backend mà bước 6 ở trên cảnh báo.
 3. Step 3b của lần `deploy.sh` KẾ TIẾP so image ID mọi service đang chạy với marker lần deploy
-   trước; worker bị tạo lại tay bằng ảnh khác ⇒ lệch ⇒ script DỪNG trước build.
+   trước; worker bị tạo lại tay bằng ảnh khác ⇒ lệch ⇒ script DỪNG trước build. (Chính lý do này
+   là vì sao đường B KHÔNG build: dựng lại cùng mã vẫn có thể ra image ID MỚI — xem bước 0.)
 
 Đường A′ cũng bỏ bước 3 riêng: lệnh `up -d` của mục ấy ĐÃ là việc tạo lại, và chạy bước 3 trước
 nó tách worker mã mới khỏi backend (lý do 2).
@@ -253,16 +254,29 @@ Nếu `deploy.sh` dừng SAU 4c: container worker cũ đã bị dừng; nếu sc
 `inspect active_queues` ở trên để thấy tận mắt.
 
 **Điều kiện để dùng đường B ("mã trùng mã đang chạy")** — đo, đừng tin trí nhớ. Ảnh worker dựng
-từ `Backend_FastAPI/`; so thư mục ấy giữa SHA đang chạy (dòng `# deployed-sha` trong marker mà
-`deploy.sh` ghi sau mỗi lần deploy — đường mặc định `/opt/qlts-ops/rollback/last-deploy.marker`,
-đổi được bằng `QLTS_ROLLBACK_OPS_DIR`; [PHẢI-ĐO trên VPS]) với cây đang có:
+từ `Backend_FastAPI/` (Dockerfile + `requirements*.txt` nằm trong đúng thư mục ấy — `context:`
+của `celery-worker` ở `docker-compose.yml`); so thư mục ấy giữa SHA đang chạy (dòng
+`# deployed-sha` trong marker mà `deploy.sh` ghi sau mỗi lần deploy — đường mặc định
+`/opt/qlts-ops/rollback/last-deploy.marker`, đổi được bằng `QLTS_ROLLBACK_OPS_DIR`;
+[PHẢI-ĐO trên VPS]) với CÂY LÀM VIỆC đang có. Hai chỗ KHÔNG được bỏ:
+
+- So với cây làm việc, **không** so với `HEAD`: phép so `<sha> HEAD` chỉ thấy commit, nên một tệp
+  đã sửa tay trên VPS mà chưa commit lọt qua — trong khi cây làm việc mới là thứ `build` dựng
+  từ đó [Codex 04-12].
+- Hỏi thêm tệp CHƯA được theo dõi: `git diff` không bao giờ thấy chúng. Lệnh cố ý KHÔNG có
+  `--exclude-standard`: tệp bị `.gitignore` che mà `Backend_FastAPI/.dockerignore` không loại vẫn
+  vào ảnh. Hiện tên nào thì đọc `Backend_FastAPI/.dockerignore`; không chắc nó có bị loại không
+  ⇒ coi là ĐỔI, đi đường A.
 
 ```bash
 SHA_CHAY=$(awk -F'\t' '$1=="# deployed-sha"{print $2}' /opt/qlts-ops/rollback/last-deploy.marker)
 [ "${#SHA_CHAY}" -eq 40 ] || { echo "DUNG LAI: không đọc được SHA đang chạy từ marker."; exit 1; }
-LECH=$(git diff --name-only "$SHA_CHAY" HEAD -- Backend_FastAPI/) \
+LECH=$(git diff --name-only "$SHA_CHAY" -- Backend_FastAPI/) \
     || { echo "DUNG LAI: git diff lỗi — không so được."; exit 1; }
 [ -z "$LECH" ] || { echo "DUNG LAI: mã ảnh worker ĐÃ ĐỔI so với bản đang chạy — đi đường A, không dùng bước 3."; exit 1; }
+MOI=$(git ls-files --others -- Backend_FastAPI/) \
+    || { echo "DUNG LAI: git ls-files lỗi — không hỏi được tệp chưa theo dõi."; exit 1; }
+[ -z "$MOI" ] || { printf '%s\n' "$MOI" | head -20; echo "DUNG LAI: có tệp CHƯA theo dõi dưới thư mục dựng ảnh worker — đi đường A, không dùng bước 3."; exit 1; }
 ```
 
 Ra "DUNG LAI" thì KHÔNG dùng đường B. (Đổi riêng `docker-compose.yml` — trần bộ nhớ, env — không
@@ -310,6 +324,21 @@ container và log của nó; trước khi chạy `deploy.sh` kiểm không còn 
 `docker ps -a --filter label=com.docker.compose.oneoff=True --format '{{.Names}} {{.Status}}'`
 phải rỗng.
 
+Hai điều cấm kèm theo [Codex 04-12, đọc mã — chưa đo]:
+
+- **Đừng chạy `ctl` SONG SONG với `deploy.sh`.** `ctl` là container MỘT LẦN của service
+  `celery-beat`; Step 4c của script đo "cửa ghi đã đóng" bằng `docker compose ps -q <service>`
+  cho từng service, kể cả `celery-beat` (hàm `_dcg_cua_dong`): thấy container ĐANG CHẠY là phép
+  đo đỏ. Danh sách ấy có đếm one-off đang chạy hay không là [PHẢI-ĐO]; nếu có thì 4c tự DỪNG
+  (hướng an toàn), nếu không thì hai bên giẫm nhau mà không ai báo. Làm bước 1–2 xong, đợi lệnh
+  `ctl` cuối KẾT THÚC hẳn rồi mới chạy script.
+- **One-off sót ⇒ `docker rm`, đừng `docker logs`.** Stdout của `ctl` là JSON ĐẦY ĐỦ của
+  `inspect` (kèm tham số việc — vd. `reset_url` của email đặt lại mật khẩu) và nó đi vào log
+  `json-file` của Docker (`docker-compose.yml`, `x-logging`) cho tới khi container bị xoá;
+  `--rm` xoá nó khi lệnh kết thúc bình thường, còn one-off sót (lệnh bị ngắt, `--rm` không kịp
+  dọn) thì dừng nếu còn chạy rồi `docker rm <tên>` lấy tên từ lệnh `docker ps -a` ở trên. Đọc
+  `docker logs` của nó là tự in tham số việc ra màn hình / kênh chung.
+
 **Quy trình khi cần tạo lại worker** (các lệnh `control` / `inspect`, hàm `ctl` và bộ lọc đọc
 từ mã Celery 5.5.3, **chưa chạy thử trên production** — kiểm một lần ở lượt đầu, kể cả đầu ra
 `active_queues` rỗng sau `cancel_consumer`):
@@ -329,14 +358,15 @@ từ mã Celery 5.5.3, **chưa chạy thử trên production** — kiểm một 
      ĐÃ từng bỏ khoá: đo lại sau vài phút, còn tăng ⇒ DỪNG. Đừng ngừng nhận việc khi chưa rõ
      hàng đợi có giữ nổi không. Sau khi worker nghe lại, `evicted_keys` không được tăng so với
      số ghi ở đây.
-   - **Đường B: `build` TRƯỚC bước 1** (không phải ở bước 3). Build chậm đặt sau bước 2 là nới
-     rộng đúng khe "đã xác nhận rảnh → tạo lại" (xem bước 2). Worker có ảnh RIÊNG (xem bước 6)
-     nên phải build nó, kẻo `up` dùng lại ảnh cũ; nhanh nếu mã không đổi. Chạy cổng "mã trùng"
-     (mục "Điều kiện để dùng đường B", ở trên) TRƯỚC, rồi mới build:
-     ```bash
-     docker compose -f docker-compose.yml --env-file .env.production --profile production \
-         build celery-worker
-     ```
+   - **Đường B: KHÔNG build.** Chạy cổng "mã trùng" (mục "Điều kiện để dùng đường B", ở trên)
+     TRƯỚC; qua cổng thì mã trên đĩa trùng mã đang chạy, nên ảnh worker đang chạy CHÍNH là ảnh
+     cần dùng. Dựng lại không đổi mã nhưng vẫn có thể ra image ID MỚI — vd. bước 4 của hướng
+     dẫn này (`builder prune`) đã xoá cache build nên dựng lại từ đầu, hay một lớp nền đổi — và
+     worker tạo ra từ ảnh ấy LỆCH marker ⇒ lần `deploy.sh` kế tiếp DỪNG ở Step 3b (lý do 3 ở
+     trên). Vì vậy bước 3 dùng `--no-build`, và đo image ID của worker TRƯỚC và SAU, so với dòng
+     `celery-worker` trong marker. Nên chạy luôn các dòng `MARKER` / `ANH_GHI` / `ANH_TRUOC` +
+     phép so của bước 3 ngay ở bước 0: lệch thì dừng khi worker còn đang nghe hàng đợi, chưa
+     phải làm nó điếc rồi mới biết.
      Đường A / A′: `build` nằm sẵn trong script / trong lệnh build của mục ấy; không build thêm.
 1. **Ngừng nhận việc MỚI** (worker vẫn chạy nốt việc đang có). Worker nghe hai hàng đợi
    `default` và `celery` (`-Q default,celery`); `cancel_consumer` bảo worker thôi nghe một
@@ -370,17 +400,33 @@ từ mã Celery 5.5.3, **chưa chạy thử trên production** — kiểm một 
    (bước 3 / lệnh `up -d` của mục ấy), không dùng kết quả cũ, rồi tạo lại ngay; (iii) việc hẹn
    giờ còn lại chưa tới hạn: ghi tên + id vào biên bản deploy (không ghi tham số).
 3. **Tạo lại — CHỈ đường B** (đường A / A′: bỏ qua bước này, việc tạo lại do `deploy.sh` / lệnh
-   `up -d` của mục ấy làm). `up -d`, KHÔNG `restart` (`restart` không đọc lại cấu hình / env).
-   `build` đã xong ở bước 0. Đo lại rồi tạo lại ngay:
+   `up -d` của mục ấy làm). Tạo lại bằng `up`, KHÔNG `restart` (`restart` không đọc lại cấu hình /
+   env) và KHÔNG build (bước 0). Trước khi tạo lại: image ID của worker đang chạy phải KHỚP dòng
+   `celery-worker` trong marker — lệch ⇒ DỪNG, không tạo lại (container đã bị thay ngoài đường
+   deploy từ trước, tạo lại thêm chỉ làm khó lần tìm nguyên nhân). Đo lại việc, tạo lại ngay,
+   rồi so image ID lần nữa:
    ```bash
+   MARKER=/opt/qlts-ops/rollback/last-deploy.marker      # cùng đường với cổng "mã trùng"
+   ANH_GHI=$(awk -F'\t' '$1=="celery-worker"{print $2}' "$MARKER")
+   ANH_TRUOC=$(docker inspect -f '{{.Image}}' qlts-celery-worker-1) \
+       || { echo "DUNG LAI: không đọc được ảnh của worker đang chạy."; exit 1; }
+   [ -n "$ANH_GHI" ] && [ "$ANH_GHI" = "$ANH_TRUOC" ] \
+       || { echo "DUNG LAI: ảnh worker đang chạy LỆCH marker — KHÔNG tạo lại. Worker đang ĐIẾC từ bước 1: nghe lại bằng khối add_consumer ở mục 'Cách lùi khi bỏ dở', rồi báo owner."; exit 1; }
    ctl inspect active -t 10 -j | loc_task        # phải ra: TONG 0
    ctl inspect scheduled -t 10 -j | loc_task     # không việc `eta` sắp tới hạn
+   # `--detach` = `-d`; `--no-build` = dùng ảnh ĐANG CÓ của service, không dựng lại
    docker compose -f docker-compose.yml --env-file .env.production --profile production \
-       up -d --no-deps --wait celery-worker
+       up --detach --no-deps --no-build --wait celery-worker
+   ANH_SAU=$(docker inspect -f '{{.Image}}' qlts-celery-worker-1) \
+       || { echo "DUNG LAI: không đọc được ảnh của worker vừa tạo lại."; exit 1; }
+   [ "$ANH_SAU" = "$ANH_GHI" ] \
+       || { echo "DUNG LAI: worker ĐÃ tạo lại nhưng ảnh LỆCH marker — lần deploy.sh kế tiếp sẽ DỪNG ở Step 3b. Ghi lại, báo owner."; exit 1; }
    ```
    `--no-deps` cần vì worker `depends_on: backend`. Healthcheck của worker TẮT
    (`healthcheck: disable: true`) nên `--wait` chỉ chờ "đang chạy", KHÔNG chờ "đã nghe hàng đợi"
-   — kiểm ở mục "Sau khi tạo lại" ngay dưới.
+   — kiểm ở mục "Sau khi tạo lại" ngay dưới. Dòng `celery-worker` của marker và tên container
+   `qlts-celery-worker-1` đọc từ `deploy.sh` Step 3b và các mục khác của hướng dẫn này, **chưa
+   chạy thử trên marker thật** [PHẢI-ĐO trên VPS].
 4. **Không xác nhận được** — coi là "chưa biết", KHÔNG coi là "rảnh":
    - `inspect` / `control` im lặng (rc ≠ 0, "No nodes replied within time constraint") không
      có nghĩa là không có việc. Thử lại với `-t 10`; xem log worker gần đây
