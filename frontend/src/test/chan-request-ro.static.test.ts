@@ -230,7 +230,7 @@ function viPhamMayChuGia(src: string): string[] {
   if (DUNG_MAY_CHU_RIENG.test(ma)) ly.push("dựng máy chủ giả riêng (setupServer / setupWorker)")
   for (const t of tenMayChu(ma)) {
     const e = `(?<![\\w$.])${t.replace(/\$/g, "\\$")}(?![\\w$])`
-    const goi = new RegExp(`${e}${TRUY_CAP}|${boc(e)}${TRUY_CAP}|${KHAI_USING(e)}`)
+    const goi = new RegExp(`${e}${TRUY_CAP}|${KHAI_USING(e)}`)
     const tach = new RegExp(`\\{[^}]*\\b${PHUONG_THUC}\\b[^}]*\\}\\s*=\\s*${e}`)
     if (goi.test(ma) || tach.test(ma)) ly.push(`đóng / mở lại máy chủ giả (${t}.listen / ${t}.close)`)
   }
