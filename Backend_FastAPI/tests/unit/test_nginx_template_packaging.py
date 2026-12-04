@@ -4486,6 +4486,120 @@ def _service_co_build() -> set[str]:
     return {t for t, c in dv.items() if isinstance(c, dict) and c.get("build")}
 
 
+# Cờ TOÀN CỤC của `docker compose` có nhận giá trị. Chúng đứng TRƯỚC lệnh con,
+# nên phải bỏ cả giá trị (`--profile production`) mới tìm ra lệnh con thật.
+_CO_COMPOSE_CO_GIA_TRI = frozenset({
+    "-f", "--file", "--env-file", "--profile", "-p", "--project-name",
+    "--project-directory", "--ansi", "--progress", "--parallel",
+})
+# Cờ của `up` có nhận giá trị: giá trị ấy KHÔNG phải tên service.
+_CO_UP_CO_GIA_TRI = frozenset({
+    "-t", "--timeout", "--wait-timeout", "--scale", "--exit-code-from",
+    "--attach", "--no-attach", "--pull",
+})
+# `X=$(docker inspect -f '{{.Image}}' <container>)` — image ID của container
+# ĐANG chạy, cùng trường mà `deploy.sh` Step 3b đọc.
+_GAN_ANH_CONTAINER = re.compile(
+    r"^\s*(?P<bien>[A-Za-z_]\w*)=\$\(\s*docker\s+(?:container\s+)?inspect\s+"
+    r"(?:-f|--format)[\s=]+(?P<q>['\"])\{\{\s*\.Image\s*\}\}(?P=q)\s+(?P<dich>[^\s)]+)"
+)
+# `X=$(… marker …)` — đọc dòng của một service trong marker của `deploy.sh`.
+_GAN_TU_LENH = re.compile(r"^\s*(?P<bien>[A-Za-z_]\w*)=\$\((?P<than>.*)")
+# `"$A" = "$B"` (hoặc `==`). CỐ Ý không nhận `!=`: `[ a != b ] || exit 1` dừng
+# khi KHỚP — đảo ngược đúng thứ cổng phải canh.
+_SO_BANG_HAI_BIEN = re.compile(
+    r'"\$\{?(?P<a>[A-Za-z_]\w*)\}?"\s*==?\s*"\$\{?(?P<b>[A-Za-z_]\w*)\}?"'
+)
+
+
+def _doi_so_lenh_up(dong: str) -> list[str] | None:
+    """Đối số SAU lệnh con `up` của lời gọi `docker compose … up` đầu tiên trong dòng.
+
+    `None` nếu dòng không gọi `up`. Nhận MỌI cách viết, không riêng `up -d`:
+    `up --detach …`, `up --wait …` (ngầm detach), `up` không cờ, `-d` đứng sau
+    cờ khác (`up --no-deps -d …`), cờ toàn cục có giá trị đứng trước lệnh con
+    (`-f x --env-file y --profile z up …`). Bản trước chỉ khớp `\\bup -d\\b`:
+    viết `up --detach` là ra khỏi tầm nhìn của ca — và đúng điều ấy đã xảy ra
+    trong guide (04-12-2026), như một cách né ca thay vì làm cho đúng.
+    """
+    for m in re.finditer(r"\bdocker\s+compose\b", dong):
+        # Phần sau toán tử shell là lệnh KHÁC (`… ps -q x) || { … }`).
+        duoi = re.split(r"\s*(?:;|&&|\|\||\||\))\s*", dong[m.end():], maxsplit=1)[0]
+        tu = duoi.split()
+        i = 0
+        while i < len(tu) and tu[i].startswith("-"):
+            i += 2 if tu[i] in _CO_COMPOSE_CO_GIA_TRI else 1
+        if i < len(tu) and tu[i] == "up":
+            return tu[i + 1:]
+    return None
+
+
+def _service_cua_up(doi_so: list[str], co_build: set[str]) -> set[str]:
+    """Service có `build:` mà `up` sẽ dựng. `up` không tên service = MỌI service."""
+    vi_tri: list[str] = []
+    i = 0
+    while i < len(doi_so):
+        t = doi_so[i]
+        if t.startswith("-"):
+            i += 2 if t in _CO_UP_CO_GIA_TRI else 1
+            continue
+        vi_tri.append(t)
+        i += 1
+    if not vi_tri:
+        return set(co_build)
+    return {t for t in vi_tri if t in co_build}
+
+
+def _thieu_so_anh_quanh_no_build(
+    lenh_cung_khoi: list[tuple[int, str]], so_up: int, service: str
+) -> list[str]:
+    """Những phép so ảnh–marker CÒN THIẾU quanh một dòng `up … --no-build <service>`.
+
+    `--no-build` bỏ bước build ⇒ thứ bảo đảm ảnh đúng là phép đo, ở CÙNG khối
+    lệnh (đơn vị người trực chép ra chạy):
+      * TRƯỚC `up`: image ID của container đang chạy (`docker inspect -f
+        '{{.Image}}'` trên container mang tên service) so BẰNG với dòng của
+        service ấy trong marker, và lệch thì DỪNG (`_la_lenh_chan`);
+      * SAU `up`: image ID của container VỪA tạo (biến gán SAU `up`, không dùng
+        lại số đo cũ) so BẰNG với cùng dòng marker, lệch thì DỪNG.
+    """
+    bien_marker: set[str] = set()
+    anh_truoc: set[str] = set()
+    anh_sau: set[str] = set()
+    for so, dong in lenh_cung_khoi:
+        m = _GAN_ANH_CONTAINER.match(dong)
+        if m and service in m.group("dich"):
+            (anh_truoc if so < so_up else anh_sau).add(m.group("bien"))
+            continue
+        m = _GAN_TU_LENH.match(dong)
+        if (
+            m
+            and so < so_up
+            and "marker" in m.group("than").lower()
+            and re.search(r"[\"']" + re.escape(service) + r"[\"']", m.group("than"))
+        ):
+            bien_marker.add(m.group("bien"))
+
+    def _co_so(truoc_up: bool, bien_anh: set[str]) -> bool:
+        for so, dong in lenh_cung_khoi:
+            if (so < so_up) != truoc_up or not _la_lenh_chan(dong):
+                continue
+            for m in _SO_BANG_HAI_BIEN.finditer(dong.split("||", 1)[0]):
+                cap = {m.group("a"), m.group("b")}
+                if cap & bien_marker and cap & bien_anh and not cap <= bien_marker:
+                    return True
+        return False
+
+    thieu = []
+    if not _co_so(True, anh_truoc):
+        thieu.append(
+            "TRƯỚC `up`: so image ID container đang chạy với marker, lệch ⇒ dừng"
+        )
+    if not _co_so(False, anh_sau):
+        thieu.append("SAU `up`: so image ID container vừa tạo với marker, lệch ⇒ dừng")
+    return thieu
+
+
 def test_deploy_guide_build_du_moi_anh_ma_up_se_dung():
     """Bốn service ứng dụng có ảnh RIÊNG — Compose đặt tên `<project>-<service>`.
 
@@ -4493,6 +4607,14 @@ def test_deploy_guide_build_du_moi_anh_ma_up_se_dung():
     ba là chạy worker phiên bản CŨ trên mã backend mới; ở nhánh rollback thì
     ngược lại — worker ở lại bản MỚI trên lược đồ CSDL vừa lùi. Cả hai đều là
     lệch âm thầm: không log, không healthcheck nào bắt được.
+
+    Mọi cách viết `up` đều được soi (`_doi_so_lenh_up`). Hai nhánh:
+      * KHÔNG có `--no-build` ⇒ mọi service có `build:` mà `up` dựng phải có
+        trong lệnh build gần nhất phía trên (luật gốc);
+      * CÓ `--no-build` ⇒ không đòi build (đường B của mục 6b cố ý không build:
+        dựng lại cùng mã vẫn có thể ra image ID mới, lệch marker) nhưng ĐÒI phép
+        so image ID với marker ngay trước VÀ ngay sau, cùng khối lệnh — đó là
+        thứ thay cho bước build, bỏ nó thì `--no-build` chỉ còn là lối né ca.
     """
     if not _GUIDE.is_file():
         pytest.skip("không có PRODUCTION_DEPLOY_GUIDE.md")
@@ -4501,9 +4623,12 @@ def test_deploy_guide_build_du_moi_anh_ma_up_se_dung():
         f"model compose đã đổi (service có build: {sorted(co_build)}) — đếm lại "
         "trước khi tin guard này"
     )
+    lenh = _lenh_ghep_trong_tai_lieu(_GUIDE)
+    khoi_cua = _chi_so_khoi(_GUIDE)
     pham = []
     da_build: set[str] = set()
-    for so, dong in _lenh_ghep_trong_tai_lieu(_GUIDE):
+    so_up = 0
+    for so, dong in lenh:
         if "docker compose" not in dong or "..." in dong:
             continue
         if " build " in dong:
@@ -4511,17 +4636,24 @@ def test_deploy_guide_build_du_moi_anh_ma_up_se_dung():
                 t for t in re.split(r"\s+", dong.split(" build ", 1)[1]) if t in co_build
             }
             continue
-        if re.search(r"\bup -d\b", dong):
-            can = {
-                t for t in re.split(r"\s+", re.sub(r"--\S+", "", dong.split("up -d", 1)[1]))
-                if t in co_build
-            }
-            thieu = can - da_build
-            if thieu:
-                pham.append(
-                    f"{so}: `up -d` dựng {sorted(thieu)} mà lệnh build ngay trước "
-                    f"đó chỉ có {sorted(da_build) or 'không gì'}"
-                )
+        doi_so = _doi_so_lenh_up(dong)
+        if doi_so is None:
+            continue
+        so_up += 1
+        can = _service_cua_up(doi_so, co_build)
+        if "--no-build" in doi_so:
+            cung_khoi = [(s, d) for s, d in lenh if khoi_cua.get(s) == khoi_cua.get(so)]
+            for sv in sorted(can):
+                for ly_do in _thieu_so_anh_quanh_no_build(cung_khoi, so, sv):
+                    pham.append(f"{so}: `up --no-build` dựng {sv} mà thiếu {ly_do}")
+            continue
+        thieu = can - da_build
+        if thieu:
+            pham.append(
+                f"{so}: `up` dựng {sorted(thieu)} mà lệnh build ngay trước "
+                f"đó chỉ có {sorted(da_build) or 'không gì'}"
+            )
+    assert so_up, "không thấy lệnh `up` nào trong guide — bộ đọc lệnh đã mù"
     assert not pham, (
         "hướng dẫn deploy tay dựng service bằng ảnh CŨ vì không build nó:\n  "
         + "\n  ".join(pham)
