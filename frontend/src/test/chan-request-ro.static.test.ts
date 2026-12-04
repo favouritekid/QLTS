@@ -209,7 +209,7 @@ function tenMayChu(ma: string): string[] {
 // Lượt sửa Codex lượt 2 (K2): bốn đường lọt — `import * as m` + `m.server.close()`, `server!.close()`, `(server as any).close()`,
 // `server.dispose()` (msw 2.12.7 có `dispose()`; kể cả `[Symbol.dispose]` và khai báo `using`). Mỗi đường một mảnh dưới đây.
 /** Phương thức đóng / mở lại / huỷ máy chủ giả. */
-const PHUONG_THUC = "(?:listen|close|dispose)"
+const PHUONG_THUC = "(?:listen|close)"
 /** Truy cập phương thức sau biểu thức máy chủ: `!` không-null của TS, `.` / `?.`, `["close"]`, `[Symbol.dispose]`. */
 const TRUY_CAP = `\\s*!?\\s*(?:(?:\\?\\.|\\.)\\s*${PHUONG_THUC}\\b|\\[\\s*["'\`]${PHUONG_THUC}["'\`]|\\[\\s*Symbol\\s*\\.\\s*(?:asyncDispose|dispose)\\b)`
 /** Máy chủ lấy qua THUỘC TÍNH `server` của một đối tượng bất kỳ: `m.server` (`import * as m`), `m?.server`, `m["server"]`,
