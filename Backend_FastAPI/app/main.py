@@ -374,8 +374,10 @@ async def lifespan(app: FastAPI):
         # /api/pipeline/all + /api/notifications/preferences even though the
         # template grants them, because the alembic seed predates those
         # entries. Production explicitly stays opt-out per safety branch
-        # below (line 458-462) — manual POST /api/admin/roles/sync-all-from-
-        # templates is the prod path.
+        # below (line 458-462). R128 Q5 (03-12-2026): the manual POST
+        # /api/admin/roles/sync-all-from-templates?dry_run=false is BLOCKED
+        # outside an isolated test DB (casbin_template_resync_guard.py) — prod
+        # policy changes go through migrations.
         if settings.AUTO_SYNC_TEMPLATES and settings.APP_ENV in {"development", "test"}:
             from app.services.casbin_service import CasbinPolicyService
             
@@ -412,7 +414,9 @@ async def lifespan(app: FastAPI):
         elif settings.AUTO_SYNC_TEMPLATES and settings.APP_ENV == "production":
             log.warning(
                 "⚠️ AUTO_SYNC_TEMPLATES is enabled but ignored in production. "
-                "Use POST /api/admin/roles/sync-all-from-templates for manual sync."
+                "Template re-sync is blocked on production (R128 Q5, "
+                "app/services/casbin_template_resync_guard.py) — add/remove "
+                "casbin_rule rows by migration instead."
             )
         elif settings.AUTO_SYNC_TEMPLATES:
             # APP_ENV is some non-canonical value (e.g., 'staging', 'qa'). Auto-sync

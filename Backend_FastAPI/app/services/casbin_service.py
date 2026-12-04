@@ -30,6 +30,7 @@ from ..casbin_config.policy_templates import (
     apply_template,
 )
 from .. import models
+from .casbin_template_resync_guard import assert_template_resync_allowed
 
 
 # =============================================================================
@@ -1238,6 +1239,11 @@ class CasbinPolicyService:
         Returns:
             Dictionary with operation results
         """
+        # R128 Q5 — đường xoá-rồi-nạp-lại từ mẫu bị CHẶN ngoài môi trường thử cô lập (ném ``ConflictError`` 409). Đặt
+        # TRƯỚC mọi nhánh và NGOÀI khối ``try/except Exception`` bên dưới: ném trong khối ấy thì lỗi bị đổi thành
+        # ``{"success": False}`` HTTP 200. Lý do + hai tầng: ``app/services/casbin_template_resync_guard.py``.
+        await assert_template_resync_allowed(self.db)
+
         if not force:
             return {
                 "success": False,
@@ -1372,6 +1378,12 @@ class CasbinPolicyService:
         Returns:
             Dictionary with sync results for each role
         """
+        # R128 Q5 — chặn ở ĐẦU, trước vòng vai: vai nào cũng "không lệch" thì vòng dưới không gọi
+        # ``refresh_role_from_template`` lần nào, và lượt chạy thật sẽ trả 200 "Changes applied" thay vì bị từ chối.
+        # Xem trước (``dry_run=True``) chỉ đọc enforcer trong bộ nhớ — không chặn.
+        if not dry_run:
+            await assert_template_resync_allowed(self.db)
+
         results = {}
 
         for system_role in SYSTEM_ROLES:
