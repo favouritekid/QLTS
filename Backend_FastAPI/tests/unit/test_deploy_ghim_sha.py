@@ -1792,6 +1792,8 @@ def _kiem_o2_nhom_deploy_doc_quyen(cac_wf: dict) -> None:
 #: cho đúng vân tay cũ f3ea555ac19f555f2723723407cb683ab5946c5b1830f8b233289a50007bd559.
 #: Giả định O2 (U1/U2/U9) không chạm: `if`, `needs`, `permissions`, bộ lọc
 #: `status`, mã huỷ giữ nguyên.
+#: Phép đổi ngược ấy nay là CA (khoá máy, không chỉ là chú thích):
+#: `test_o2_reaper_doi_ten_nguoc_ra_dung_van_tay_nen`.
 _VAN_TAY_REAPER = "631c1d94e94d90831a7be02fab77c0eb4a9bece99a2ab162c194544caeff1ac1"
 
 
@@ -1849,6 +1851,20 @@ def test_o2_reaper_khong_doi_so_voi_nen():
         "chế DUY NHẤT dọn run chờ duyệt SHA cũ: đọc lại giả định O2 rồi mới cập "
         "nhật `_VAN_TAY_REAPER`."
     )
+
+
+def test_o2_reaper_doi_ten_nguoc_ra_dung_van_tay_nen():
+    """R146 (gói P6, Codex lượt 4): lần cập nhật `_VAN_TAY_REAPER` gần nhất chỉ
+    được phép là đổi tên `call` → `goi_api_github`. Đổi tên NGƯỢC trên bản
+    hiện tại phải ra ĐÚNG vân tay nền f3ea555a… — PR nào đổi hành vi reaper
+    rồi đổi hằng kèm chú thích trấn an sẽ đỏ ở đây (bản trước: phép đổi ngược
+    chỉ nằm trong chú thích ⇒ CI xanh). Đổi hành vi THẬT thì phải sửa cả ca
+    này — người duyệt đọc diff job reaper mỗi khi hằng hoặc ca này đổi.
+    """
+    assert (
+        _van_tay_reaper(_NOI_DUNG.replace("goi_api_github(", "call("))
+        == "f3ea555ac19f555f2723723407cb683ab5946c5b1830f8b233289a50007bd559"
+    ), "job reaper khác nền 876be1a4 ở chỗ KHÔNG phải tên hàm goi_api_github"
 
 
 @pytest.mark.parametrize("trang_thai", ["pending", "requested"])
