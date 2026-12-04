@@ -5175,6 +5175,12 @@ async def _nav_gate_dashboard_scope(gate: Callable[..., Any], user: models.User,
 
 #: Cổng KHÁC Casbin: hàm cổng → (cách gọi chính hàm ấy, lý do). Thêm cổng mới trên route trong bản kê ⇒ thêm MỘT dòng ở
 #: đây (hoặc ở ``NAV_NON_GATES`` kèm lý do) — thiếu thì mục ấy ẩn với mọi người và ca K2 đỏ (LV7).
+#: Luật thêm cổng (Codex L1 lượt 3, NỢ — 04-12): cổng mới KHÔNG được đổi lỗi HẠ TẦNG (CSDL, Redis, đĩa, tệp, quan hệ chưa
+#: nạp…) thành 400 / 422 — bộ xếp loại tin mã ấy là "dữ liệu" ⇒ mục hiện ra thay vì 503. Ngoài đường cổng hôm nay vẫn có
+#: lỗi hạ tầng mang nhãn 400 (KHÔNG cổng nào đi qua — đừng gọi chúng từ cổng): nhập danh mục bắt mọi lỗi kể cả CSDL ⇒
+#: ``BadRequest`` (``config_service.py`` ~:78-80); ghi tệp hỏng (đĩa đầy) ⇒ ``BadRequest`` (``admission_service.py``
+#: ~:9083-9097); đọc tệp tải lên hỏng ⇒ 400 (``routers/leads.py`` ~:1678-1686); ``TargetLevelConfigGap`` loại
+#: ``relation_not_loaded`` (lỗi mã của nơi gọi) mang 400 (``utils/exceptions.py`` ~:1016-1023).
 NAV_GATE_EVALUATORS: Dict[Callable[..., Any], tuple] = {
     require_admin: (_nav_gate_user, "vai cứng: chỉ Admin"),
     require_admin_or_manager: (_nav_gate_user, "vai cứng: Admin hoặc Quản lý"),
