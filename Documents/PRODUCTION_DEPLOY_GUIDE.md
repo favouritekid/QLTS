@@ -207,6 +207,8 @@ bước 1–4 là số của MỤC NÀY, không phải "Step 4c" của `deploy.s
 | **A′. Đường tay ở bước 6 / Rollback** — đổi ảnh, không qua script | CÓ — sau `build`, ngay trước lệnh `up -d` của chính mục ấy | **KHÔNG** | lệnh `up -d` của mục ấy (hạn 10 s) |
 | **B. Chỉ đổi cấu hình / env của worker, mã trùng mã đang chạy** (vd. nâng trần bộ nhớ, MFA pha B) | CÓ | CÓ — hoặc chính lệnh `up -d` của mục ấy (MFA pha B), không cả hai | bước 3 — KHÔNG build (xem bước 0) |
 
+> ⛔ **ĐƯỜNG B CHƯA ĐƯỢC PHÉP SỬ DỤNG** (owner R152, 04-12-2026: "GO R135 theo đường A; đường B chưa được phép sử dụng"). Codex lượt 4 còn 4 SỬA mở cho đường B (kiểm / ghim ảnh đích trước khi tạo lại; ca guard nhận `$DC up` / `docker-compose up` / tên service có nháy; phép so chặn xác nhận cấu trúc điều kiện; ca hồi quy bằng tài liệu tổng hợp sai) — `ra-soat-no/KET-QUA-CODEX-MA-WORKER-LUOT-4-2026-12-04.md`. Cần đổi cấu hình worker ⇒ đi **đường A** (`scripts/deploy.sh`). Chỉ gỡ dòng cấm này sau khi 4 SỬA đã sửa và Codex rà đạt.
+
 **Đường A — thứ tự thật của `scripts/deploy.sh`** (đọc từ script, chưa chạy thử):
 
 - Step 4 `build --parallel` toàn bộ ảnh → Step 4b preflight cấu hình trên ảnh vừa build.
@@ -252,6 +254,8 @@ ctl inspect active_queues -t 10 -j | loc_hangdoi     # phải in ['celery', 'def
 Nếu `deploy.sh` dừng SAU 4c: container worker cũ đã bị dừng; nếu script mở lại container cũ
 (nhánh lùi của nó) thì tiến trình mới tự nghe lại cả hai hàng đợi — nhưng VẪN chạy lệnh
 `inspect active_queues` ở trên để thấy tận mắt.
+
+> ⛔ **ĐƯỜNG B CHƯA ĐƯỢC PHÉP SỬ DỤNG** (R152) — xem dòng cấm ở bảng "Chọn đường" phía trên. Phần dưới chỉ để sửa / rà, KHÔNG để làm trên production.
 
 **Điều kiện để dùng đường B ("mã trùng mã đang chạy")** — đo, đừng tin trí nhớ. Ảnh worker dựng
 từ `Backend_FastAPI/` (Dockerfile + `requirements*.txt` nằm trong đúng thư mục ấy — `context:`
@@ -403,7 +407,8 @@ từ mã Celery 5.5.3, **chưa chạy thử trên production** — kiểm một 
    chạy xong rồi đo lại `active`; (ii) đo lại `active` + `scheduled` NGAY trước lệnh tạo lại
    (bước 3 / lệnh `up -d` của mục ấy), không dùng kết quả cũ, rồi tạo lại ngay; (iii) việc hẹn
    giờ còn lại chưa tới hạn: ghi tên + id vào biên bản deploy (không ghi tham số).
-3. **Tạo lại — CHỈ đường B** (đường A / A′: bỏ qua bước này, việc tạo lại do `deploy.sh` / lệnh
+3. ⛔ **ĐƯỜNG B CHƯA ĐƯỢC PHÉP (R152) — KHÔNG chạy bước này trên production.**
+   **Tạo lại — CHỈ đường B** (đường A / A′: bỏ qua bước này, việc tạo lại do `deploy.sh` / lệnh
    `up -d` của mục ấy làm). Tạo lại bằng `up`, KHÔNG `restart` (`restart` không đọc lại cấu hình /
    env) và KHÔNG build (bước 0). Trước khi tạo lại: image ID của worker đang chạy phải KHỚP dòng
    `celery-worker` trong marker — lệch ⇒ DỪNG, không tạo lại (container đã bị thay ngoài đường
