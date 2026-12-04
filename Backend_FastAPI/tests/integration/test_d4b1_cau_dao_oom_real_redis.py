@@ -36,10 +36,15 @@ from tests.fixtures.redis import _original_from_url_async
 pytestmark = pytest.mark.asyncio
 
 BIEN_URL = "REDIS_OOM_TEST_URL"
-#: Khoảng trống trên mức đang dùng khi đặt trần; giá trị rác mỗi khoá. 1 MB / 64 KB ⇒ đầy sau ~16 lần ghi.
-KHOANG_TRONG = 1_000_000
+#: Dựng tiền đề "ĐẦY" (lượt sửa CI 04-12): lấp ``SO_KHOA_RAC`` × ``CO_RAC`` (≈ 2 MB) KHI CHƯA có trần, rồi đặt trần THẤP HƠN mức
+#: đang dùng đúng ``DU_VUOT`` (1 MB). Cách cũ (đặt trần = dùng + 1 MB rồi lấp tới lần OOM đầu tiên) để ``used_memory`` dừng
+#: SÁT trần: lần ghi 64 KB bị từ chối chỉ vì bộ đệm truy vấn của CHÍNH nó (đối số 64 KB được tính vào ``used_memory`` lúc
+#: kiểm); bị từ chối xong bộ đệm ấy được giải phóng ⇒ ``used_memory`` có thể lại DƯỚI trần ⇒ lệnh ghi nhỏ kế tiếp được nhận
+#: (CI 47239753347: 2/3 ca 10a + 10b đỏ "tiền đề hỏng" / DID NOT RAISE, 1/3 xanh — đúng kiểu ngẫu nhiên theo biên).
+#: Vượt trần 1 MB thì không dao động bộ đệm nào (vài chục KB) kéo được về dưới trần.
+SO_KHOA_RAC = 32
 CO_RAC = 64 * 1024
-TOI_DA_LAN_LAP = 400
+DU_VUOT = 1_000_000
 
 
 def _url() -> str:
@@ -85,19 +90,36 @@ async def redis_day():
     goc = {k: (await client.config_get(k))[k] for k in ("maxmemory", "maxmemory-policy")}
     khoa_truoc, gia_tri_truoc = "session:d4b10-truoc", "gia-tri-co-tu-truoc"
     try:
+        # Lấp KHI CHƯA có trần (khoá rác KHÔNG TTL ⇒ không tự hết hạn), rồi mới bật noeviction và hạ trần dưới mức đang dùng.
+        # Thứ tự noeviction TRƯỚC hạ trần: chính sách gốc nếu là *-lru thì hạ trần sẽ đẩy mất khoá có sẵn.
+        await client.config_set("maxmemory", "0")
         await client.flushall()
         await client.set(khoa_truoc, gia_tri_truoc, ex=600)
-        dung = int((await client.info("memory"))["used_memory"])
+        for i in range(SO_KHOA_RAC):
+            await client.set(f"d4b10rac:{i}", "x" * CO_RAC)
         await client.config_set("maxmemory-policy", "noeviction")
-        await client.config_set("maxmemory", str(dung + KHOANG_TRONG))
-        day = False
-        for i in range(TOI_DA_LAN_LAP):
-            try:
-                await client.set(f"d4b10rac:{i}", "x" * CO_RAC)
-            except OutOfMemoryError:
-                day = True
-                break
-        assert day, "tiền đề: không làm đầy được Redis trong %d lần ghi" % TOI_DA_LAN_LAP
+        dung = int((await client.info("memory"))["used_memory"])
+        tran = dung - DU_VUOT
+        assert tran > 0, "tiền đề: lấp chưa đủ để đặt trần dưới mức dùng (%d byte)" % dung
+        await client.config_set("maxmemory", str(tran))
+
+        # Tiền đề đo ở MÁY CHỦ, không tin lệnh CONFIG SET trả OK: chính sách + trần đọc lại đúng; ``used_memory`` vượt
+        # trần ÍT NHẤT nửa ``DU_VUOT``; một lệnh ghi NHỎ (cỡ lệnh đang đo) bị từ chối đúng lớp OOM; khoá có sẵn còn.
+        cau_hinh = {k: (await client.config_get(k))[k] for k in ("maxmemory", "maxmemory-policy")}
+        assert cau_hinh == {"maxmemory": str(tran), "maxmemory-policy": "noeviction"}, (
+            "tiền đề: cấu hình đọc lại %r" % cau_hinh
+        )
+        mem = await client.info("memory")
+        dung_sau, tran_info = int(mem["used_memory"]), int(mem["maxmemory"])
+        assert tran_info == tran and dung_sau > tran_info + DU_VUOT // 2, (
+            "tiền đề: chưa VƯỢT trần chắc chắn — used_memory %d, maxmemory %d" % (dung_sau, tran_info)
+        )
+        try:
+            await client.set(f"d4b10do:{uuid.uuid4().hex[:12]}", "1", ex=60)
+        except OutOfMemoryError:
+            pass
+        else:
+            pytest.fail("tiền đề: Redis đã vượt trần (%d > %d) mà lệnh ghi nhỏ vẫn được nhận" % (dung_sau, tran_info))
         assert await client.get(khoa_truoc) == gia_tri_truoc, "tiền đề: khoá có từ trước phải còn (noeviction)"
         yield client, khoa_truoc, gia_tri_truoc
     finally:

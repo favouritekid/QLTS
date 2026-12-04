@@ -213,6 +213,11 @@ async def _complete_login_flow(
     _deny_if_not_active(
         user, ip_address=request.client.host if request.client else None
     )
+    # Chụp id thành giá trị thường NGAY ĐÂY: ``db.rollback()`` làm HẾT HẠN mọi đối tượng ORM của phiên, đọc ``user.id``
+    # sau đó là nạp lười ⇒ ``MissingGreenlet`` ⇒ 500 nuốt mất 503 R86 (CI đối chứng D4b-1, 04-12). Mọi nhánh ``except``
+    # SAU rollback (và sau một flush hỏng — SQLAlchemy cũng có thể đã rollback + hết hạn đối tượng) trong hàm này chỉ dùng
+    # ``login_user_id``, không chạm ``user``.
+    login_user_id = user.id
 
     # R86 (gói D, D1.4): Redis không xác nhận được việc gỡ ``user_blacklist`` ⇒ TỪ CHỐI 503 TRƯỚC mọi token / khoá
     # ``session:*`` / hàng phiên / cookie. Chỉ bắt lỗi "Redis không trả lời" — lỗi khác vẫn nổi lên (không nuốt).
@@ -246,11 +251,11 @@ async def _complete_login_flow(
         )
     except RedisUnavailableError:
         await db.rollback()
-        log.error("Failed to set session in Redis — login refused (503)", user_id=user.id)
+        log.error("Failed to set session in Redis — login refused (503)", user_id=login_user_id)
         raise LoginSessionStoreUnavailable() from None
     except Exception as e:
         await db.rollback()
-        log.error("Failed to set session in Redis", user_id=user.id, error_type=type(e).__name__)
+        log.error("Failed to set session in Redis", user_id=login_user_id, error_type=type(e).__name__)
         raise HTTPException(status_code=500, detail="Could not process session")
 
     # 3. Create DB session + login history
@@ -279,7 +284,7 @@ async def _complete_login_flow(
         # token that is dead on arrival.
         log.error(
             "Failed to create DB session — aborting login (fail-closed)",
-            user_id=user.id,
+            user_id=login_user_id,
             error=str(session_error),
             exc_info=True,
         )
@@ -385,7 +390,7 @@ async def _complete_login_flow(
                               user_id=_notif_user_id, error=str(notif_error))
             post_commit_callbacks.append(_dispatch_suspicious_login)
     except Exception as history_error:
-        log.error("Failed to record login history", user_id=user.id, error=str(history_error), exc_info=True)
+        log.error("Failed to record login history", user_id=login_user_id, error=str(history_error), exc_info=True)
 
     # 5. Snapshot user data BEFORE callbacks (so response doesn't depend
     #    on ORM state that callbacks might corrupt)
@@ -416,7 +421,7 @@ async def _complete_login_flow(
             await safe_redis_delete(f"session:{refresh_jti}")
         except Exception:
             pass
-        log.error("Failed to commit DB changes during login", user_id=user.id, error=str(e), exc_info=True)
+        log.error("Failed to commit DB changes during login", user_id=login_user_id, error=str(e), exc_info=True)
         raise HTTPException(status_code=500, detail="Could not save session")
 
     # 6b. Count pending suspicious logins for the response banner
