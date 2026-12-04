@@ -295,7 +295,7 @@ function viTriMayChu(ma: string, dau: number, cuoi: number, loai: "ten" | "cham"
     if (/\bimport\s+(?:type\s+)?\{[^{}]*$/.test(truoc) && /^[^{}]*\}\s*from\b/.test(sau)) return null
     if (/\b(?:const|let|var)\s+$/.test(truoc)) return null
     // bí danh `const x = server` (`tenMayChu` theo tiếp); `using s = server` — `KHAI_USING` đã canh riêng (huỷ máy chủ)
-    if (/\b(?:const|let|var|using)\s+[A-Za-z_$][\w$]*\s*(?::[^=;]+)?=\s*$/.test(truoc)) return null
+    if (/[A-Za-z_$][\w$]*\s*(?::[^=;]+)?=\s*$/.test(truoc)) return null
     if (/\b(?:const|let|var)\s*\{[^{}.]*\}\s*(?::[^=;]+)?=\s*$/.test(truoc)) return null
     if (/\b(?:const|let|var)\s*\{[^{}]*$/.test(truoc) && /^[^{}]*\}\s*(?::[^=;]+)?=/.test(sau)) return null
     if (/^\s*\??\s*:(?!:)/.test(sau) && !/(?:\?|\bcase)\s*$/.test(truoc)) return null
