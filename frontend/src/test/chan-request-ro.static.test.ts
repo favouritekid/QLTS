@@ -210,6 +210,16 @@ function tenMayChu(ma: string): string[] {
   for (const m of ma.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:[\w$]+\s*\??\.\s*)?server\b(?!\s*[.[?])/g)) ten.add(m[1])
   // `(?<!:\s*)`: `const k: { server: number } = …` là CHÚ THÍCH KIỂU, không phải phép tách (tên giả `number` sẽ đỏ nhầm).
   for (const m of ma.matchAll(/(?<!:\s*)\{[^}]*\bserver\s*:\s*([A-Za-z_$][\w$]*)[^}]*\}\s*=/g)) ten.add(m[1])
+  // Lượt sửa Codex lượt 4: bí danh CỦA bí danh (`const mc = server; const mc4 = mc; mc4.close()`) — `viTriMayChu` coi `const mc4 = mc`
+  // là vị trí đã biết ("tenMayChu theo tiếp") mà bản trước chỉ theo `= server`. Lặp tới khi tập tên KHÔNG đổi (chuỗi dài bao nhiêu
+  // cũng theo hết; một vòng thêm chỉ theo được hai tầng).
+  for (let soTen = 0; soTen !== ten.size; ) {
+    soTen = ten.size
+    for (const t of [...ten].filter((x) => x !== "server")) {
+      const biDanh = new RegExp(`\\b(?:const|let|var)\\s+([A-Za-z_$][\\w$]*)\\s*(?::[^=]+)?=\\s*${t.replace(/\$/g, "\\$")}(?![\\w$])(?!\\s*[.[?])`, "g")
+      for (const m of ma.matchAll(biDanh)) ten.add(m[1])
+    }
+  }
   return [...ten]
 }
 
@@ -409,7 +419,12 @@ const MAU_VI_PHAM: [string, string][] = [
   ["giá trị mặc định (s = server) => s.close() (kịch bản Codex)", `${DAU_TEP_MOI}const tat = (s = ${S}) => s.close()\nafterAll(() => tat())\n`],
   ["làm đối số dong(server) (kịch bản Codex)", `${DAU_TEP_MOI}function dong(s) { s.close() }\nafterAll(() => dong(${S}))\n`],
   ["ép kiểu có ngoặc lồng (server as unknown as { close(): void }).close()", `${DAU_TEP_MOI}afterAll(() => (${S} as unknown as { close(): void }).close())\n`],
+  // Lượt sửa Codex lượt 4 (K2) — bí danh của bí danh; chuỗi BA tầng phân biệt "lặp tới điểm bất động" với "thêm một vòng":
+  ["bí danh của bí danh const mc4 = mc (kịch bản Codex)", `${DAU_TEP_MOI}const mc = ${S}\nconst mc4 = mc\nafterAll(() => mc4.close())\n`],
+  ["bí danh ba tầng mcA → mcB → mcC", `${DAU_TEP_MOI}const mcA = ${S}\nconst mcB = mcA\nconst mcC = mcB\nafterAll(() => mcC.close())\n`],
 ]
+/** Mẫu sạch cho chuỗi bí danh (lượt sửa Codex lượt 4): bí danh ba tầng chỉ dùng phương thức được phép. */
+const MAU_SACH_BI_DANH_LONG = `${DAU_TEP_MOI}const mcA = ${S}\nconst mcB = mcA\nconst mcC = mcB\nafterEach(() => mcC.resetHandlers())\nit("x", () => mcB.use())\n`
 /** Mẫu sạch cho luật vị trí (lượt sửa Codex lượt 3): mọi VỊ TRÍ ĐÃ BIẾT — import / bí danh import, khai bí danh `const mc = server`,
  * tách `const { use: dung } = server`, khoá `{ server: mc2 } = mocks`, `const mc3 = mocks.server`, `typeof`, khoá đối tượng, ép kiểu
  * có ngoặc lồng rồi gọi phương thức được phép. */
@@ -475,6 +490,10 @@ describe("tệp test dùng MSW — chặn request rò (gói P6)", () => {
 
   it("bộ dò KHÔNG đỏ nhầm ở vị trí đã biết: import / bí danh, tách, khoá { server: x }, m.server gán bí danh, typeof, ép kiểu có ngoặc lồng", () => {
     expect(viPhamMayChuGia(MAU_SACH_VI_TRI)).toEqual([])
+  })
+
+  it("bộ dò KHÔNG đỏ nhầm ở chuỗi bí danh ba tầng chỉ dùng resetHandlers / use", () => {
+    expect(viPhamMayChuGia(MAU_SACH_BI_DANH_LONG)).toEqual([])
   })
 
   it("tệp MỚI ngoài tám tệp P6 mà đóng / mở lại máy chủ giả với onUnhandledRequest ⇒ bị liệt kê (phép kiểm KHÔNG chỉ nhìn tám tệp)", () => {
