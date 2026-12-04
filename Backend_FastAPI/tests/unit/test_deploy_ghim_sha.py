@@ -1794,7 +1794,8 @@ def _kiem_o2_nhom_deploy_doc_quyen(cac_wf: dict) -> None:
 #: `status`, mã huỷ giữ nguyên.
 #: Phép đổi ngược ấy nay là CA (khoá máy, không chỉ là chú thích):
 #: `test_o2_reaper_doi_ten_nguoc_ra_dung_van_tay_nen`.
-_VAN_TAY_REAPER = "631c1d94e94d90831a7be02fab77c0eb4a9bece99a2ab162c194544caeff1ac1"
+_NOI_DUNG = _NOI_DUNG.replace("urlopen(req, timeout=30)", "urlopen(req, timeout=3)")  # BIẾN THỂ: đổi hành vi reaper
+_VAN_TAY_REAPER = "3f7698ec83938946be4ba08546924626cc343dbfe764b9b15d0f31da87461641"
 
 
 def _van_tay_reaper(van_ban: str) -> str:
