@@ -39,6 +39,7 @@ from ..utils.exceptions import (  # ✅ PHASE 1: Import custom exceptions
 from ..middleware.csrf import set_csrf_cookie  # ✅ CSRF Protection
 from ..database import (
     KetQuaChiem,
+    RedisTarget,
     RedisUnavailableError,
     redis_count_failure_or_raise,
     redis_delete_or_raise,
@@ -1359,7 +1360,7 @@ async def refresh_access_token(
             try:
                 _, _old_ttl = security.decode_token_for_invalidation(refresh_token)
                 comp_ttl = max(60, int(_old_ttl)) if _old_ttl else 60
-                async with safe_redis_pipeline(transaction=True) as pipe:
+                async with safe_redis_pipeline(transaction=True, dich=RedisTarget.SECURITY) as pipe:
                     pipe.set(f"session:{old_refresh_jti}", str(user.id), ex=comp_ttl)
                     pipe.delete(f"session:{new_refresh_jti}")
                     pipe.delete(f"blacklist:{old_refresh_jti}")
@@ -1374,7 +1375,7 @@ async def refresh_access_token(
 
         # (STEP 7: Redis rotate — BEFORE commit)
         try:
-            async with safe_redis_pipeline(transaction=True) as pipe:
+            async with safe_redis_pipeline(transaction=True, dich=RedisTarget.SECURITY) as pipe:
                 pipe.delete(f"session:{old_refresh_jti}")
                 pipe.set(
                     f"session:{new_refresh_jti}",
