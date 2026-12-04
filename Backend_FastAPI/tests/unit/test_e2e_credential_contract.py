@@ -612,6 +612,7 @@ class TestHopDongCredentialE2E:
 # Lượt sửa Codex lượt 4 (04-12):
 #   * Phép gán trong THÂN CLASS (bí danh hàm chạy / partial / mô-đun pytest, dãy lệnh pytest làm thuộc tính lớp) ⇒ đường
 #     không theo được ⇒ ĐỎ (`_gan_trong_than_class`).
+#   * Giá trị `PYTEST_ADDOPTS`: MỌI token tới toán tử shell đầu tiên; dòng thân heredoc tới hết dòng (`_gia_tri_addopts`).
 
 CO_CAM_DAI = re.compile(r"(?<![\w-])--(?:fulltrace|full-trace|showlocals)(?![\w-])")
 CO_CAM_VV = re.compile(r"(?<![\w-])-v{2,}(?![\w-])")
@@ -821,8 +822,14 @@ def _co_cam_trong_shell(noi_dung: str) -> list[str]:
     return thay + _co_cam_heredoc_python(noi_dung)
 
 
-def _gia_tri_addopts(dong: str, i: int) -> str | None:
-    """Giá trị gán cho `PYTEST_ADDOPTS` kết thúc ở vị trí `i` của `dong`; `None` nếu chỗ ấy không phải phép gán."""
+def _gia_tri_addopts(dong: str, i: int, than: bool = False) -> str | None:
+    """Giá trị gán cho `PYTEST_ADDOPTS` kết thúc ở vị trí `i` của `dong`; `None` nếu chỗ ấy không phải phép gán.
+
+    Lượt sửa Codex lượt 4: bản trước chỉ lấy token ĐẦU / đoạn nháy ĐẦU ⇒ `echo PYTEST_ADDOPTS=-q -l >> "$GITHUB_ENV"`,
+    `echo "PYTEST_ADDOPTS=-q" "-l" >> …` và dòng `PYTEST_ADDOPTS=-q -l` trong thân `cat >> "$GITHUB_ENV" <<EOF` đều ghi
+    giá trị THẬT `-q -l` mà chỉ `-q` được xét. Nay: dòng lệnh ⇒ MỌI token tới toán tử shell đầu tiên (`;` `&` `|` `<` `>`,
+    chú thích `#` đầu từ; nháy được gỡ, ký tự trong nháy giữ nguyên); dòng THÂN heredoc (`than`) ⇒ tới HẾT dòng (trong thân
+    mọi ký tự là dữ liệu, kể cả `>` `;`)."""
     sau = dong[i:]
     m = re.match(r"\s*:\s*", sau)
     if m:  # khoá YAML `PYTEST_ADDOPTS: …` — giá trị là cả phần còn lại (bỏ chú thích cuối dòng, bỏ nháy bao)
@@ -830,15 +837,27 @@ def _gia_tri_addopts(dong: str, i: int) -> str | None:
         return v[1:-1] if len(v) >= 2 and v[0] in "\"'" and v[-1] == v[0] else v
     if not sau.startswith("="):
         return None
-    v = sau[1:]
-    if v[:1] in ("'", '"'):
-        k = v.find(v[0], 1)
-        return v[1:k] if k > 0 else v[1:]
+    if than:
+        return re.sub(r"[\"']", "", sau[1:])
     truoc = dong[i - len("PYTEST_ADDOPTS") - 1:i - len("PYTEST_ADDOPTS")]
-    if truoc in ("'", '"'):  # `echo "PYTEST_ADDOPTS=-q -l" >> $GITHUB_ENV`: giá trị chạy tới nháy đóng
-        k = v.find(truoc)
-        return v[:k] if k >= 0 else v
-    return v.split()[0] if v.split() else ""
+    # `echo "PYTEST_ADDOPTS=-q -l" >> $GITHUB_ENV`: phép gán bắt đầu TRONG một cặp nháy đã mở trước tên biến
+    nhay = truoc if truoc in ("'", '"') else ""
+    ra: list[str] = []
+    ky_truoc = "="
+    for c in sau[1:]:
+        if nhay:
+            if c == nhay:
+                nhay = ""
+            else:
+                ra.append(c)
+        elif c in "'\"":
+            nhay = c
+        elif c in ";&|<>" or (c == "#" and ky_truoc.isspace()):
+            break
+        else:
+            ra.append(c)
+        ky_truoc = c
+    return "".join(ra)
 
 
 def _co_cam_addopts_van_ban(van_ban: str, nghiem: bool = True) -> list[str]:
@@ -847,11 +866,14 @@ def _co_cam_addopts_van_ban(van_ban: str, nghiem: bool = True) -> list[str]:
     một chỗ nhắc tên mà không phải gán, không phải đọc (`$X`, `${X…}`) / gỡ (`unset X`, `env -u X`) — ví dụ `X<<EOF` của
     `$GITHUB_ENV` nhiều dòng — ⇒ ĐỎ: không phân tích được thì không coi là sạch. Dòng chú thích `#` bỏ qua."""
     thay: list[str] = []
-    for dong in van_ban.splitlines():
+    cac_dong = van_ban.splitlines()
+    # Lượt sửa Codex lượt 4: dòng THÂN heredoc (`cat >> "$GITHUB_ENV" <<EOF` / `PYTEST_ADDOPTS=-q -l`) là dữ liệu — giá trị tới hết dòng.
+    dong_than = {j for _, dau, ket, _ in _vung_heredoc(cac_dong) for j in range(dau, ket)}
+    for so, dong in enumerate(cac_dong):
         if "PYTEST_ADDOPTS" not in dong or dong.strip().startswith("#"):
             continue
         for m in re.finditer(r"PYTEST_ADDOPTS", dong):
-            gt = _gia_tri_addopts(dong, m.end())
+            gt = _gia_tri_addopts(dong, m.end(), so in dong_than)
             if gt is not None:
                 # Lượt sửa Codex lượt 3 (K1-d): `\` (thoát — `printf 'PYTEST_ADDOPTS=-l\n'` cho giá trị THẬT `-l`) và `%`
                 # (định dạng — `printf 'PYTEST_ADDOPTS=%s\n' "-l"`) cũng là giá trị không giải tĩnh được ⇒ ĐỎ.
@@ -1000,21 +1022,32 @@ def _tach_heredoc(van_ban: str) -> tuple[str, list[tuple[str, str]]]:
     con_lai: list[str] = []
     than: list[tuple[str, str]] = []
     i = 0
+    for i_mo, dau, ket, m in _vung_heredoc(dong):
+        con_lai.extend(dong[i:i_mo + 1])
+        than.append((dong[i_mo], "\n".join(dong[dau:ket])))
+        if not m.group(1):  # không nháy ⇒ shell thay lệnh trong thân
+            con_lai.extend(_thay_lenh_trong_than(than[-1][1]))
+        i = ket + 1
+    con_lai.extend(dong[i:])
+    return "\n".join(con_lai), than
+
+
+def _vung_heredoc(dong: list[str]) -> list[tuple[int, int, int, re.Match]]:
+    """`[(dòng mở, dòng đầu thân, dòng kết, khớp _HEREDOC)]` — MỘT nguồn cho mọi bộ đọc thân heredoc (`_tach_heredoc`, dò
+    `PYTEST_ADDOPTS`). Không thấy dòng kết ⇒ không coi là heredoc; dòng trong thân không được xét là dòng mở."""
+    ra: list[tuple[int, int, int, re.Match]] = []
+    i = 0
     while i < len(dong):
-        mo = dong[i]
-        con_lai.append(mo)
+        m = _HEREDOC.search(dong[i])
         i += 1
-        m = _HEREDOC.search(mo)
         if not m:
             continue
         ket = next((j for j in range(i, len(dong)) if dong[j].strip() == m.group(2)), None)
         if ket is None:
             continue
-        than.append((mo, "\n".join(dong[i:ket])))
-        if not m.group(1):  # không nháy ⇒ shell thay lệnh trong thân
-            con_lai.extend(_thay_lenh_trong_than(than[-1][1]))
+        ra.append((i - 1, i, ket, m))
         i = ket + 1
-    return "\n".join(con_lai), than
+    return ra
 
 
 def _dong_ngoac(s: str, i: int) -> int:
@@ -4998,3 +5031,35 @@ class TestGanTrongThanClass:
         goc = _kho_gia(tmp_path, _py_chay(sach))
         assert "scripts/chay.py" in _quet_nguon_pytest(goc)[0], "tiền đề: script gọi pytest phải nằm trong tập canh"
         assert _vi_pham_cua_kho(goc) == []
+
+
+# ---------------------------------------------------------------------------
+# Lượt sửa Codex lượt 4 (mục 2): giá trị `PYTEST_ADDOPTS` — mọi token tới toán tử shell đầu tiên; thân heredoc tới hết dòng
+# ---------------------------------------------------------------------------
+class TestAddoptsMoiTokenToiToanTu:
+    @pytest.mark.parametrize(
+        "run",
+        [
+            'echo PYTEST_ADDOPTS=-q -l >> "$GITHUB_ENV"\nbash scripts/sach.sh',
+            'cat >> "$GITHUB_ENV" <<EOF\nPYTEST_ADDOPTS=-q -l\nEOF\nbash scripts/sach.sh',
+            'echo "PYTEST_ADDOPTS=-q" "-l" >> "$GITHUB_ENV"\nbash scripts/sach.sh',
+            "cat >> \"$GITHUB_ENV\" <<'EOF'\nPYTEST_ADDOPTS=--deselect=tests/a.py::t[x>1] -l\nEOF\nbash scripts/sach.sh",
+        ],
+        ids=["echo-khong-nhay-nhieu-token", "than-heredoc-github-env", "nhay-roi-token-sau", "than-heredoc-co-ky-tu-toan-tu"],
+    )
+    def test_co_cam_sau_token_dau_bi_bat(self, run):
+        """Ba dạng Codex: giá trị THẬT ghi vào `$GITHUB_ENV` là `-q -l` mà bản trước chỉ xét `-q` ⇒ xanh giả. Dạng thứ tư: trong
+        THÂN heredoc `>` là chữ (id tham số `t[x>1]`) — cắt ở toán tử như dòng lệnh thì `-l` phía sau lọt."""
+        assert "-l" in _co_cam_trong_workflow(_wf_gia(run))
+
+    @pytest.mark.parametrize(
+        "run",
+        [
+            'echo PYTEST_ADDOPTS=-q >> "$GITHUB_ENV" && wc -l < tep.txt',
+            'cat >> "$GITHUB_ENV" <<EOF\nPYTEST_ADDOPTS=-q -p no:cacheprovider\nEOF\nwc -l < tep.txt',
+        ],
+        ids=["dung-o-toan-tu", "than-heredoc-sach"],
+    )
+    def test_token_sau_toan_tu_khong_do_nham(self, run):
+        """`-l` của `wc` sau `&&` không thuộc giá trị; thân heredoc sạch ⇒ XANH."""
+        assert _co_cam_trong_workflow(_wf_gia(run)) == []
