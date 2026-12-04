@@ -1041,10 +1041,6 @@ def _tach_tu(lenh: str) -> list[str]:
                 if lenh[j] == "\\":
                     hien.append(lenh[j + 1:j + 2])
                     j += 2
-                elif lenh.startswith("$(", j) or lenh[j] == "`":
-                    k = thay_lenh(j)
-                    hien.append(lenh[j:k])
-                    j = k
                 else:
                     hien.append(lenh[j])
                     j += 1
