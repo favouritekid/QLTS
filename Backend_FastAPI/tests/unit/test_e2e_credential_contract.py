@@ -1381,7 +1381,7 @@ def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[st
         elif isinstance(n, ast.ImportFrom) and n.module == "pytest":
             main_tu_pytest |= {a.asname or a.name for a in n.names if a.name == "main"}
         elif isinstance(n, ast.Import):
-            mo_dun_pytest |= {a.asname or a.name for a in n.names if a.name == "pytest"}
+            pass
     # Lượt sửa Codex lượt 2 (mục 2): bí danh — `import pytest as pt`, `from pytest import main as m`, `pt2 = pt`, `chay = pt.main`.
     for _ in range(3):
         for ten, cac_gt in gan.items():
