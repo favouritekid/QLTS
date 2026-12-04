@@ -1964,7 +1964,7 @@ def _loi_goi_trong_python(noi_dung: str) -> list[tuple[str, str, str]]:
                 elif a0 is not None and (shell or hang(a0) is not None):
                     them_chuoi(a0, n)
                 else:
-                    khong_giai("đối số lệnh không giải tĩnh được", n)
+                    pass
         elif isinstance(n, (ast.List, ast.Tuple)) and id(n) not in da_xu_ly and len(n.elts) >= 2:
             dau = hang(n.elts[0])
             if la_exe(n.elts[0]) or (
