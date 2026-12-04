@@ -10,7 +10,9 @@
  * - Maintains interactive features (logout button)
  * - Better UX with immediate data display
  *
- * ✅ FIX: Officers are redirected to /dashboard/officer
+ * K6: only roles whose home is the dashboard alias (Admin/Manager) stay here; every other role is sent to ITS OWN home
+ * by `homePathForRole` (`lib/auth/home-path.ts`) — officer/accountant → performance page, collaborator → CTV page,
+ * "user" → notifications, unknown role → profile.
  * This dashboard is for Admin/Manager only (system administration)
  */
 
@@ -19,6 +21,7 @@ import { redirect } from 'next/navigation';
 import { cookies } from 'next/headers';
 import { serverApi } from '@/lib/api/server';
 import { getCachedUserStatistics } from '@/lib/api/cached-data';
+import { DASHBOARD_PATH, homePathForRole } from '@/lib/auth/home-path';
 import { DashboardClient } from './_components/DashboardClient';
 
 /**
@@ -39,17 +42,19 @@ function DashboardLoading() {
  * Server Component - Fetches initial user and statistics data
  *
  * ✅ Statistics now use `use cache` for faster subsequent loads
- * ✅ FIX: Redirects non-admin users to Officer Dashboard
+ * K6: redirects every role other than Admin/Manager to its own home (single table, `homePathForRole`)
  */
 async function DashboardPageContent() {
   // ✅ Fetch current user on server (user-specific, not cached)
   const initialUser = await serverApi.users.getCurrentUser();
 
-  // ✅ FIX: Redirect officers to their specialized dashboard
-  // This admin dashboard is only for admin/manager roles
-  const isAdminOrManager = initialUser?.role === "admin" || initialUser?.role === "manager";
-  if (!isAdminOrManager) {
-    redirect('/dashboard/officer');
+  // K6: trang quản trị này chỉ dành cho vai có trang chủ = `/dashboard` (Admin / Quản lý). Mọi vai khác về TRANG CHỦ CỦA
+  // CHÍNH VAI ẤY theo bảng duy nhất `homePathForRole` — trước đây tất cả (kể cả vai "user" và vai lạ) bị đẩy sang
+  // `/dashboard/officer` rồi nhận "Không có quyền truy cập". `proxy.ts` đã rẽ `/dashboard` trước khi tới đây; đây là lớp phụ
+  // cùng đọc bảng ấy (người dùng null ⇒ vai vắng ⇒ trang dự phòng, không bao giờ ở lại trang quản trị).
+  const home = homePathForRole(initialUser?.role);
+  if (home !== DASHBOARD_PATH) {
+    redirect(home);
   }
 
   const cookieStore = await cookies();

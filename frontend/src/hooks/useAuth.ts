@@ -27,6 +27,7 @@ import { triggerBannerCheck, triggerSuspiciousLoginBanner } from "@/components/l
 import { adminUsersKeys } from "@/hooks/useAdminUsers";
 import { isValidRedirect, buildLoginRedirect } from "@/lib/auth/login-redirect";
 import { FORCED_PASSWORD_CHANGE_URL } from "@/lib/auth/forced-password-change";
+import { homePathForRole } from "@/lib/auth/home-path";
 
 /**
  * Đích sau đăng nhập thành công — MỘT nguồn cho login và verify-mfa.
@@ -42,11 +43,8 @@ export function postLoginTarget(
     return FORCED_PASSWORD_CHANGE_URL;
   }
   const redirect = new URLSearchParams(search).get("redirect");
-  const defaultPath = user.role === "officer"
-    ? "/dashboard/officer"
-    : user.role === "collaborator"
-      ? "/ctv"
-      : "/dashboard";
+  // K6: trang chủ theo vai do MỘT bảng quyết (`lib/auth/home-path.ts`) — vai "user" về `/notifications`, vai lạ về `/profile`.
+  const defaultPath = homePathForRole(user.role);
   return isValidRedirect(redirect) ? redirect : defaultPath;
 }
 

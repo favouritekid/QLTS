@@ -8,6 +8,7 @@
  */
 import { useMemo } from "react";
 import { useAuth } from "@/hooks/useAuth";
+import { DASHBOARD_PATH, homePathForRole } from "@/lib/auth/home-path";
 import { findNavLabel } from "@/lib/navigation/visibility";
 
 /**
@@ -79,9 +80,11 @@ function segmentToLabel(segment: string): string {
 export function useBreadcrumbs(pathname: string, maxItems?: number): BreadcrumbItem[] {
   const { user } = useAuth();
   
-  // Determine dashboard path based on user role
-  const dashboardPath = user?.role === "officer" ? "/dashboard/officer" : "/dashboard";
-  const dashboardLabel = user?.role === "officer" ? "Hiệu suất tuyển sinh" : "Bảng điều khiển";
+  // K6: trang chủ theo vai lấy từ MỘT bảng (`lib/auth/home-path.ts`); chưa có người dùng ⇒ giữ bí danh `/dashboard` (proxy rẽ
+  // nó theo vai). Nhãn: bí danh = "Bảng điều khiển"; trang chủ khác = nhãn menu của chính trang ấy.
+  const dashboardPath = user ? homePathForRole(user.role) : DASHBOARD_PATH;
+  const dashboardLabel =
+    dashboardPath === DASHBOARD_PATH ? "Bảng điều khiển" : (findNavLabel(dashboardPath) ?? "Trang chủ");
 
   return useMemo(() => {
     // Skip breadcrumbs for root paths
@@ -114,8 +117,8 @@ export function useBreadcrumbs(pathname: string, maxItems?: number): BreadcrumbI
         continue;
       }
 
-      // Skip adding "officer" if it's part of /dashboard/officer and user is officer
-      if (user?.role === "officer" && currentPath === "/dashboard/officer") {
+      // Trang chủ của vai đã là mắt xích đầu (`dashboardPath`) — không thêm lần nữa (cán bộ: `/dashboard/officer`)
+      if (currentPath === dashboardPath) {
         continue;
       }
 
@@ -144,5 +147,5 @@ export function useBreadcrumbs(pathname: string, maxItems?: number): BreadcrumbI
     }
 
     return breadcrumbs;
-  }, [pathname, maxItems, dashboardPath, dashboardLabel, user?.role]);
+  }, [pathname, maxItems, dashboardPath, dashboardLabel]);
 }
