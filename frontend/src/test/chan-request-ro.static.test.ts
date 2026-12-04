@@ -24,6 +24,10 @@
  * qua cái chốt, rồi `server.close()` + `server.listen({ onUnhandledRequest: "bypass" })` tắt chặn mà không ai thấy. Nay phần 3 áp cho
  * MỌI tệp mã dưới `src` (tệp test lẫn trợ giúp test): không tự đặt `onUnhandledRequest`, không đóng / mở lại máy chủ giả, không dựng
  * máy chủ giả riêng — trừ ĐÚNG hai tệp là chính cơ chế (`MIEN_TRU_CO_CHE`). Bộ dò là hàm thuần, có ca âm trên văn bản mẫu.
+ *
+ * Lượt sửa Codex lượt 2 (K2): bộ dò lọt `import * as m` + `m.server.close()` / `m.server.listen()`, `server!.close()`,
+ * `(server as any).close()`, `server.dispose()` (msw 2.12.7 có `dispose()`). Nay bắt cả bốn (thêm `m["server"]`, `{ server: x } = m`,
+ * `(<any>server)`, `[Symbol.dispose]`, khai báo `using`, `dispose` qua bí danh) — mỗi dạng một mẫu âm; mẫu sạch tương ứng không đỏ.
  */
 import fs from "node:fs"
 import path from "node:path"
@@ -142,8 +146,9 @@ const DUNG_MAY_CHU_RIENG = /\bsetup(?:Server|Worker)\b/
 /** Ký tự có nghĩa đứng trước mà sau nó `/` mở một regex literal (không phải phép chia). Không có `<` `>`: `</div>` của JSX. */
 const TRUOC_REGEX = "(,=:[!&|?{};+-*%~^"
 
-/** Chuỗi được GIỮ nội dung: chỉ đúng tên nhạy cảm (khoá có nháy `"onUnhandledRequest":`, truy cập `server["listen"]`). */
-const CHUOI_GIU = /^(?:onUnhandledRequest|listen|close)$/
+/** Chuỗi được GIỮ nội dung: chỉ đúng tên nhạy cảm (khoá có nháy `"onUnhandledRequest":`, truy cập `server["listen"]`,
+ * `m["server"]`, `server["dispose"]`). */
+const CHUOI_GIU = /^(?:onUnhandledRequest|listen|close|dispose|server)$/
 
 /** Chỉ còn MÃ: chú thích ⇒ khoảng trắng (chú thích nhắc `server.listen()` không phải lời gọi); chuỗi / template ⇒ `""` (tên ca,
  * thông báo nhắc chữ `onUnhandledRequest` không phải mã) TRỪ chuỗi đúng bằng tên nhạy cảm (`CHUOI_GIU`); regex literal ⇒ `/R/`.
@@ -192,27 +197,47 @@ function boChuThich(src: string): string {
   return ra
 }
 
-/** `server` + bí danh của nó (`import { server as x }`, `const x = server`). */
+/** `server` + bí danh của nó (`import { server as x }`, `const x = server` / `server!` / `m.server`, `const { server: x } = m`). */
 function tenMayChu(ma: string): string[] {
   const ten = new Set(["server"])
   for (const m of ma.matchAll(/\bserver\s+as\s+([A-Za-z_$][\w$]*)/g)) ten.add(m[1])
-  for (const m of ma.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*server\b(?!\s*[.[?])/g)) ten.add(m[1])
+  for (const m of ma.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:[\w$]+\s*\??\.\s*)?server\b(?!\s*[.[?])/g)) ten.add(m[1])
+  for (const m of ma.matchAll(/\{[^}]*\bserver\s*:\s*([A-Za-z_$][\w$]*)[^}]*\}\s*=/g)) ten.add(m[1])
   return [...ten]
 }
 
-/** Lý do vi phạm của MỘT tệp (rỗng = sạch): tự đặt `onUnhandledRequest`, dựng máy chủ giả riêng, đóng / mở lại máy chủ giả
- * (`server.close()`, `server.listen(…)`, `server?.listen`, `server["listen"]`, `const { listen } = server`, qua bí danh). */
+// Lượt sửa Codex lượt 2 (K2): bốn đường lọt — `import * as m` + `m.server.close()`, `server!.close()`, `(server as any).close()`,
+// `server.dispose()` (msw 2.12.7 có `dispose()`; kể cả `[Symbol.dispose]` và khai báo `using`). Mỗi đường một mảnh dưới đây.
+/** Phương thức đóng / mở lại / huỷ máy chủ giả. */
+const PHUONG_THUC = "(?:listen|close|dispose)"
+/** Truy cập phương thức sau biểu thức máy chủ: `!` không-null của TS, `.` / `?.`, `["close"]`, `[Symbol.dispose]`. */
+const TRUY_CAP = `\\s*!?\\s*(?:(?:\\?\\.|\\.)\\s*${PHUONG_THUC}\\b|\\[\\s*["'\`]${PHUONG_THUC}["'\`]|\\[\\s*Symbol\\s*\\.\\s*(?:asyncDispose|dispose)\\b)`
+/** Máy chủ lấy qua THUỘC TÍNH `server` của một đối tượng bất kỳ: `m.server` (`import * as m`), `m?.server`, `m["server"]`,
+ * `(await import("@/test/mocks/server")).server`. */
+const THUOC_TINH_SERVER = `(?:\\??\\.\\s*server\\b|\\[\\s*["'\`]server["'\`]\\s*\\])`
+/** Biểu thức máy chủ bọc ngoặc + ép kiểu / không-null: `(server as any)`, `(<any>server)`, `((server!))`. */
+const boc = (bieuThuc: string) => `\\(\\s*(?:<[^<>()]*>\\s*)?\\(*\\s*${bieuThuc}[^()]*\\)+`
+/** `using s = server` (TS 5.2): ra khỏi khối là `[Symbol.dispose]()` — huỷ máy chủ giả. */
+const KHAI_USING = (bieuThuc: string) => `\\busing\\s+[A-Za-z_$][\\w$]*\\s*=\\s*${bieuThuc}`
+
+/** Lý do vi phạm của MỘT tệp (rỗng = sạch): tự đặt `onUnhandledRequest`, dựng máy chủ giả riêng, đóng / mở lại / huỷ máy chủ giả
+ * (`server.close()`, `server.listen(…)`, `server.dispose()`, `server?.listen`, `server!.close()`, `server["listen"]`,
+ * `(server as any).close()`, `const { listen } = server`, qua bí danh, qua `m.server` của `import * as m`). */
 function viPhamMayChuGia(src: string): string[] {
   const ma = boChuThich(src)
   const ly: string[] = []
   if (DAT_ON_UNHANDLED.some((r) => r.test(ma))) ly.push("tự đặt onUnhandledRequest")
   if (DUNG_MAY_CHU_RIENG.test(ma)) ly.push("dựng máy chủ giả riêng (setupServer / setupWorker)")
   for (const t of tenMayChu(ma)) {
-    const e = t.replace(/\$/g, "\\$")
-    const goi = new RegExp(`(?<![\\w$.])${e}\\s*(?:\\?\\.|\\.)\\s*(?:listen|close)\\b|(?<![\\w$.])${e}\\s*\\[\\s*["'\`](?:listen|close)`)
-    const tach = new RegExp(`\\{[^}]*\\b(?:listen|close)\\b[^}]*\\}\\s*=\\s*${e}\\b`)
+    const e = `(?<![\\w$.])${t.replace(/\$/g, "\\$")}(?![\\w$])`
+    const goi = new RegExp(`${e}${TRUY_CAP}|${boc(e)}${TRUY_CAP}|${KHAI_USING(e)}`)
+    const tach = new RegExp(`\\{[^}]*\\b${PHUONG_THUC}\\b[^}]*\\}\\s*=\\s*${e}`)
     if (goi.test(ma) || tach.test(ma)) ly.push(`đóng / mở lại máy chủ giả (${t}.listen / ${t}.close)`)
   }
+  const quaThuocTinh = `[\\w$)\\]]*${THUOC_TINH_SERVER}`
+  const goiQuaThuocTinh = new RegExp(`${quaThuocTinh}${TRUY_CAP}|${boc(quaThuocTinh)}${TRUY_CAP}|${KHAI_USING(quaThuocTinh)}`)
+  const tachQuaThuocTinh = new RegExp(`\\{[^}]*\\b${PHUONG_THUC}\\b[^}]*\\}\\s*=\\s*${quaThuocTinh}`)
+  if (goiQuaThuocTinh.test(ma) || tachQuaThuocTinh.test(ma)) ly.push("đóng / mở lại máy chủ giả qua thuộc tính (m.server.listen / m.server.close)")
   return ly
 }
 
@@ -243,6 +268,7 @@ function moiTepMa(): string[] {
 const S = "ser" + "ver"
 const O = "onUnhandled" + "Request"
 const DAU_TEP_MOI = `import { chanRequestRo } from "@/test/review-sessions-msw"\nimport { ${S} } from "@/test/mocks/server"\n\nchanRequestRo()\n`
+const DAU_NS = `import { chanRequestRo } from "@/test/review-sessions-msw"\nimport * as mocks from "@/test/mocks/server"\n\nchanRequestRo()\n`
 const MAU_VI_PHAM: [string, string][] = [
   ["đóng rồi mở lại với bypass (kịch bản Codex)", `${DAU_TEP_MOI}beforeAll(() => {\n  ${S}.close()\n  ${S}.listen({ ${O}: "bypass" })\n})\n`],
   ["chỉ mở lại với warn", `${DAU_TEP_MOI}beforeAll(() => ${S}.listen({ ${O}: "warn" }))\n`],
@@ -254,7 +280,21 @@ const MAU_VI_PHAM: [string, string][] = [
   ["bí danh máy chủ", `import { ${S} as mayChu } from "@/test/mocks/server"\nchanRequestRo()\nbeforeAll(() => mayChu.close())\n`],
   ["tách hàm ra khỏi máy chủ", `${DAU_TEP_MOI}const { listen } = ${S}\n`],
   ["dựng máy chủ giả riêng", `import { setup${"Server"} } from "msw/node"\nconst rieng = setup${"Server"}()\n`],
+  // Lượt sửa Codex lượt 2 (K2) — mỗi dạng một mẫu, mỗi mẫu chỉ phạm MỘT điều (đóng / mở lại / huỷ máy chủ giả):
+  ["import * as m rồi m.server.close()", `${DAU_NS}afterAll(() => mocks.${S}.close())\n`],
+  ["import * as m rồi m.server.listen()", `${DAU_NS}beforeAll(() => mocks.${S}.listen())\n`],
+  ['m["server"].close()', `${DAU_NS}afterAll(() => mocks["${S}"].close())\n`],
+  ["tách đổi tên { server: x } = m", `${DAU_NS}const { ${S}: mc } = mocks\nafterAll(() => mc.close())\n`],
+  ["không-null server!.close()", `${DAU_TEP_MOI}afterAll(() => ${S}!.close())\n`],
+  ["ép kiểu (server as any).close()", `${DAU_TEP_MOI}afterAll(() => (${S} as any).close())\n`],
+  ["ép kiểu (<any>server).listen()", `${DAU_TEP_MOI}beforeAll(() => (<any>${S}).listen())\n`],
+  ["server.dispose()", `${DAU_TEP_MOI}afterAll(() => ${S}.dispose())\n`],
+  ["dispose qua bí danh", `import { ${S} as mayChu } from "@/test/mocks/server"\nchanRequestRo()\nafterAll(() => mayChu.dispose())\n`],
+  ["server[Symbol.dispose]()", `${DAU_TEP_MOI}afterAll(() => ${S}[Symbol.dispose]())\n`],
+  ["khai báo using", `${DAU_TEP_MOI}it("x", () => {\n  using s = ${S}\n})\n`],
 ]
+/** Mẫu sạch cho các dạng mới: dùng máy chủ qua `m.server` / `server!` / `(server as …)` mà KHÔNG đóng / mở lại / huỷ. */
+const MAU_SACH_DANG_MOI = `${DAU_NS}afterEach(() => mocks.${S}.resetHandlers())\nit("x", () => {\n  ${S}!.use()\n  ;(${S} as unknown as { use(): void }).use()\n  const t = { dispose() {} }\n  t.dispose()\n})\n`
 const MAU_SACH = `${DAU_TEP_MOI}// không gọi ${S}.listen() — setup.ts đã gọi đúng một lần (${O} chỉ đặt ở đó)\n/* ${S}.close() cũng không */\nafterEach(() => ${S}.resetHandlers())\nit("không tự đặt ${O}", () => {\n  ${S}.use()\n  expect("http://localhost:8000/api").toBeTruthy()\n})\n`
 
 describe("tệp test dùng MSW — chặn request rò (gói P6)", () => {
@@ -306,6 +346,10 @@ describe("tệp test dùng MSW — chặn request rò (gói P6)", () => {
 
   it("bộ dò KHÔNG đỏ nhầm: chú thích nhắc server.listen(), tên ca chứa chữ onUnhandledRequest, URL trong chuỗi, resetHandlers / use", () => {
     expect(viPhamMayChuGia(MAU_SACH)).toEqual([])
+  })
+
+  it("bộ dò KHÔNG đỏ nhầm ở các dạng mới: m.server.resetHandlers(), server!.use(), (server as …).use(), dispose của đối tượng khác", () => {
+    expect(viPhamMayChuGia(MAU_SACH_DANG_MOI)).toEqual([])
   })
 
   it("tệp MỚI ngoài tám tệp P6 mà đóng / mở lại máy chủ giả với onUnhandledRequest ⇒ bị liệt kê (phép kiểm KHÔNG chỉ nhìn tám tệp)", () => {
