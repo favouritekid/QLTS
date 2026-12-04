@@ -39,6 +39,36 @@ describe("postLoginTarget", () => {
   });
 });
 
+/**
+ * K6 (Codex, gói thu hẹp menu 03-12-2026): trước đây vai "user" và vai lạ đều ra `/dashboard`, rồi bị `dashboard/page.tsx` đẩy
+ * sang `/dashboard/officer` ("Không có quyền truy cập"). Giờ đích mặc định đọc từ MỘT bảng (`lib/auth/home-path.ts`).
+ * Bảng kỳ vọng viết TAY; hàng "manager" là đối chứng (đích không đổi). R138 (04-12-2026): Kế toán về `/finance` — trước đó cũng ra
+ * `/dashboard` rồi `/dashboard/officer` ("Không có quyền truy cập").
+ */
+describe("postLoginTarget — vai user và vai lạ (K6)", () => {
+  it.each([
+    ["user", "/notifications"],
+    ["manager", "/dashboard"],
+    ["accountant", "/finance"],
+  ])("cờ tắt, không redirect: %s ⇒ %s", (role, expected) => {
+    expect(postLoginTarget({ role, password_reset_required: false }, "")).toBe(expected);
+  });
+
+  it.each(["vai_tu_tao", "", "ADMIN", "constructor"])("vai lạ %j, cờ tắt, không redirect ⇒ /profile", (role) => {
+    expect(postLoginTarget({ role, password_reset_required: false }, "")).toBe("/profile");
+  });
+
+  it("vai user + redirect hợp lệ ⇒ redirect thắng đích mặc định", () => {
+    expect(
+      postLoginTarget({ role: "user", password_reset_required: false }, "?redirect=%2Fnotifications%2F7"),
+    ).toBe("/notifications/7");
+  });
+
+  it("vai user bị buộc đổi mật khẩu ⇒ vẫn đi thẳng tới form, không về trang chủ", () => {
+    expect(postLoginTarget({ role: "user", password_reset_required: true }, "")).toBe("/settings?forced=true");
+  });
+});
+
 describe("call site trong useAuth", () => {
   it("cả login lẫn verify-mfa đều điều hướng bằng postLoginTarget, không tự tính đích", () => {
     const nguon = readFileSync(join(process.cwd(), "src/hooks/useAuth.ts"), "utf8");

@@ -17,6 +17,7 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { decodeJWT, isTokenExpired } from "@/lib/auth/jwt-decode";
 import { hasAdminAccess, hasFinanceAccess } from "@/lib/config/roles";
+import { DASHBOARD_PATH, homePathForRole } from "@/lib/auth/home-path";
 import {
   buildLoginRedirect,
   isValidRedirect,
@@ -325,13 +326,8 @@ export async function proxy(request: NextRequest) {
     if (accessToken) {
       const payload = decodeJWT(accessToken);
       if (payload && !isTokenExpired(accessToken)) {
-        const defaultDashboard =
-          payload.role === "officer"
-            ? "/dashboard/officer"
-            : payload.role === "collaborator"
-              ? "/ctv"
-              : "/dashboard";
-        return NextResponse.redirect(new URL(defaultDashboard, request.url));
+        // K6: cùng MỘT bảng với `postLoginTarget` và nhánh `/dashboard` bên dưới (`lib/auth/home-path.ts`).
+        return NextResponse.redirect(new URL(homePathForRole(payload.role), request.url));
       }
     }
     // Not authenticated or token invalid — allow access to login/register
@@ -496,15 +492,15 @@ export async function proxy(request: NextRequest) {
   // STEP 5: Role-based Dashboard Redirect
   // ========================================
 
-  // Collaborators should use /ctv, not /dashboard
-  if (pathname === "/dashboard" && payload.role === "collaborator") {
-    return NextResponse.redirect(new URL("/ctv", request.url));
-  }
-
-  // Officers should use /dashboard/officer, not /dashboard
-  if (pathname === "/dashboard" && payload.role === "officer") {
-    // Redirect officer to their dashboard
-    return NextResponse.redirect(new URL("/dashboard/officer", request.url));
+  // `/dashboard` là bí danh "trang chủ" chung (logo, "Về trang chính", đích sau cứu phiên…). Vai nào có trang chủ KHÁC
+  // `/dashboard` thì bị rẽ đi đúng MỘT lần, theo bảng duy nhất `homePathForRole` — Cộng tác viên, cán bộ, Kế toán, vai
+  // "user" và vai lạ (K6: trước đây hai vai cuối rơi vào `dashboard/page.tsx` rồi "Không có quyền truy cập"). Admin /
+  // Quản lý ở lại. Điều kiện `home !== DASHBOARD_PATH` là điểm dừng: bỏ nó thì Admin tự đẩy mình về chính nó (vòng).
+  if (pathname === DASHBOARD_PATH) {
+    const home = homePathForRole(payload.role);
+    if (home !== DASHBOARD_PATH) {
+      return NextResponse.redirect(new URL(home, request.url));
+    }
   }
 
   // ========================================
