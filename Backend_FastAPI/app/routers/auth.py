@@ -30,6 +30,7 @@ from ..utils.exceptions import (  # ✅ PHASE 1: Import custom exceptions
     CacheServiceError,
     InvalidCredentials,
     LoginBlacklistClearUnavailable,
+    LoginSessionStoreUnavailable,
     RefreshRotationUnavailable,
     RefreshStateUnavailable,
     SessionRevocationError,
@@ -39,11 +40,13 @@ from ..utils.exceptions import (  # ✅ PHASE 1: Import custom exceptions
 from ..middleware.csrf import set_csrf_cookie  # ✅ CSRF Protection
 from ..database import (
     KetQuaChiem,
+    RedisTarget,
     RedisUnavailableError,
     redis_count_failure_or_raise,
     redis_delete_or_raise,
     redis_exists_or_raise,
     redis_get_or_raise,
+    redis_set_or_raise,
     safe_redis_claim_once,
     safe_redis_delete,
     safe_redis_khoa_ton_tai,
@@ -187,6 +190,8 @@ async def _complete_login_flow(
     user: "models.User",
     request: Request,
     db: "AsyncSession",
+    *,
+    password_fp: str,
 ) -> JSONResponse:
     """
     Complete the login flow after authentication is fully verified.
@@ -197,19 +202,42 @@ async def _complete_login_flow(
     Used by:
     - /login (after password auth, when MFA is NOT enabled)
     - /verify-mfa (after both password + MFA code verified)
+
+    ``password_fp`` (BẮT BUỘC, không mặc định — gói P3a): vân tay hash mật khẩu ĐÃ được kiểm — ``/login`` chụp ngay sau
+    ``authenticate_user``; ``/verify-mfa`` lấy từ claim ``pwf`` của ``mfa_token``.
     """
     from datetime import datetime, timedelta, timezone
 
-    # ===== AUTHORITATIVE STATUS GATE (Tầng A) =====
-    # Re-read status from the DB under a row lock immediately before minting
-    # tokens. The early gates in /login and /verify-mfa read a possibly-stale
-    # ORM object; this closes the deactivate↔mint race (admin sets the account
-    # non-active after authentication but before tokens are issued). Runs for
-    # BOTH callers (login + verify-mfa) since both mint through this helper.
-    await db.refresh(user, attribute_names=["status"], with_for_update=True)
-    _deny_if_not_active(
-        user, ip_address=request.client.host if request.client else None
+    ip_address = request.client.host if request.client else None
+
+    # ===== AUTHORITATIVE GATE (Tầng A) =====
+    # Re-read the account from the DB under a row lock (FOR UPDATE, unchanged since before P3) immediately before
+    # minting tokens. The early gates in /login and /verify-mfa read a possibly-stale ORM object; this closes:
+    # - the deactivate↔mint race (admin sets the account non-active after authentication, before tokens are issued);
+    # - gói P3a, mục 25: the password-change↔mint race — the password was verified on a hash read WITHOUT a lock (and,
+    #   for MFA, in an earlier request); if the owner changed it (self-change / reset link / admin set) in between, the
+    #   re-read hash no longer matches ``password_fp`` ⇒ generic 401 (same as a wrong password, no account state leaked),
+    #   NOT counted as a failed attempt (legitimate deny), and ``user_blacklist`` is NOT cleared (R86 step stays after).
+    # Role / password_reset_required / mfa_enabled are re-read too, so the token's ``role`` claim and the user snapshot
+    # are not stale. Runs for BOTH callers (login + verify-mfa) since both mint through this helper.
+    ket_qua_doc_lai = await user_service.recheck_account_locked(
+        db, user, password_fp=password_fp, lock=user_service.ROW_LOCK_UPDATE
     )
+    if ket_qua_doc_lai == user_service.RECHECK_INACTIVE:
+        _deny_if_not_active(user, ip_address=ip_address)
+    if ket_qua_doc_lai != user_service.RECHECK_OK:
+        log.warning(
+            "Token issuance blocked: password changed since it was verified",
+            user_id=user.id,
+            ip_address=ip_address,
+            security_event="LOGIN_BLOCKED_PASSWORD_CHANGED",
+        )
+        raise InvalidCredentials()
+    # Chụp id thành giá trị thường NGAY ĐÂY: ``db.rollback()`` làm HẾT HẠN mọi đối tượng ORM của phiên, đọc ``user.id``
+    # sau đó là nạp lười ⇒ ``MissingGreenlet`` ⇒ 500 nuốt mất 503 R86 (CI đối chứng D4b-1, 04-12). Mọi nhánh ``except``
+    # SAU rollback (và sau một flush hỏng — SQLAlchemy cũng có thể đã rollback + hết hạn đối tượng) trong hàm này chỉ dùng
+    # ``login_user_id``, không chạm ``user``.
+    login_user_id = user.id
 
     # R86 (gói D, D1.4): Redis không xác nhận được việc gỡ ``user_blacklist`` ⇒ TỪ CHỐI 503 TRƯỚC mọi token / khoá
     # ``session:*`` / hàng phiên / cookie. Chỉ bắt lỗi "Redis không trả lời" — lỗi khác vẫn nổi lên (không nuốt).
@@ -233,11 +261,21 @@ async def _complete_login_flow(
         raise HTTPException(status_code=500, detail="Could not process tokens")
 
     # 2. Store session in Redis
+    # D4b-1 (P1, R132 Q7): ghi NGHIÊM. Redis không trả lời / TỪ CHỐI ghi (OOM khi Redis bảo mật ``noeviction`` đầy,
+    # READONLY, MISCONF…) ⇒ ``RedisUnavailableError`` ⇒ 503 câu R86 (``LoginSessionStoreUnavailable``) thay cho 500 tiếng
+    # Anh "Could not process session" — trước đây ``except Exception`` nuốt cả OOM. Vẫn rollback, vẫn KHÔNG hàng phiên /
+    # cookie (raise trước bước 3). Lỗi khác (lỗi lập trình) giữ 500 như cũ. Log không mang chữ lỗi (có thể chép khoá).
     try:
-        await safe_redis_set(f"session:{refresh_jti}", str(user.id), ex=refresh_ttl)
+        await redis_set_or_raise(
+            f"session:{refresh_jti}", str(user.id), ex_seconds=refresh_ttl, key_label="auth.session"
+        )
+    except RedisUnavailableError:
+        await db.rollback()
+        log.error("Failed to set session in Redis — login refused (503)", user_id=login_user_id)
+        raise LoginSessionStoreUnavailable() from None
     except Exception as e:
         await db.rollback()
-        log.error("Failed to set session in Redis", user_id=user.id, error=str(e), exc_info=True)
+        log.error("Failed to set session in Redis", user_id=login_user_id, error_type=type(e).__name__)
         raise HTTPException(status_code=500, detail="Could not process session")
 
     # 3. Create DB session + login history
@@ -266,7 +304,7 @@ async def _complete_login_flow(
         # token that is dead on arrival.
         log.error(
             "Failed to create DB session — aborting login (fail-closed)",
-            user_id=user.id,
+            user_id=login_user_id,
             error=str(session_error),
             exc_info=True,
         )
@@ -372,7 +410,7 @@ async def _complete_login_flow(
                               user_id=_notif_user_id, error=str(notif_error))
             post_commit_callbacks.append(_dispatch_suspicious_login)
     except Exception as history_error:
-        log.error("Failed to record login history", user_id=user.id, error=str(history_error), exc_info=True)
+        log.error("Failed to record login history", user_id=login_user_id, error=str(history_error), exc_info=True)
 
     # 5. Snapshot user data BEFORE callbacks (so response doesn't depend
     #    on ORM state that callbacks might corrupt)
@@ -403,7 +441,7 @@ async def _complete_login_flow(
             await safe_redis_delete(f"session:{refresh_jti}")
         except Exception:
             pass
-        log.error("Failed to commit DB changes during login", user_id=user.id, error=str(e), exc_info=True)
+        log.error("Failed to commit DB changes during login", user_id=login_user_id, error=str(e), exc_info=True)
         raise HTTPException(status_code=500, detail="Could not save session")
 
     # 6b. Count pending suspicious logins for the response banner
@@ -630,6 +668,10 @@ async def login_for_access_token(
         # Re-raise original error (don't reveal lockout info to attacker)
         raise auth_error
 
+    # Gói P3a (mục 25): chụp vân tay của ĐÚNG hash vừa kiểm — NGAY, trước mọi ``await`` / refresh. Tầng A
+    # (``_complete_login_flow``) và ``/verify-mfa`` (qua claim ``pwf``) so nó với hash đọc lại dưới khoá.
+    password_fp = user_service.password_fingerprint(user.password_hash)
+
     # ===== STATUS GATE (Tầng B — early) =====
     # Block non-active accounts BEFORE the MFA branch so an inactive account
     # never receives an mfa_token. Placed OUTSIDE the authenticate try/except so
@@ -647,7 +689,7 @@ async def login_for_access_token(
         from ..services import mfa_service
 
         mfa_token = mfa_service.create_mfa_token(
-            username=user.username, user_id=user.id
+            username=user.username, user_id=user.id, password_fp=password_fp
         )
         log.info("MFA required for login", user_id=user.id, action="mfa.challenge_issued")
         return JSONResponse(
@@ -668,7 +710,7 @@ async def login_for_access_token(
     await AccountLockoutService.reset_attempts(form_data.username)
 
     # Complete login flow (shared helper: tokens, session, history, cookies)
-    return await _complete_login_flow(user, request, db)
+    return await _complete_login_flow(user, request, db, password_fp=password_fp)
 
 
 def _delete_auth_cookies(response: Response) -> None:
@@ -1359,7 +1401,7 @@ async def refresh_access_token(
             try:
                 _, _old_ttl = security.decode_token_for_invalidation(refresh_token)
                 comp_ttl = max(60, int(_old_ttl)) if _old_ttl else 60
-                async with safe_redis_pipeline(transaction=True) as pipe:
+                async with safe_redis_pipeline(transaction=True, dich=RedisTarget.SECURITY) as pipe:
                     pipe.set(f"session:{old_refresh_jti}", str(user.id), ex=comp_ttl)
                     pipe.delete(f"session:{new_refresh_jti}")
                     pipe.delete(f"blacklist:{old_refresh_jti}")
@@ -1374,7 +1416,7 @@ async def refresh_access_token(
 
         # (STEP 7: Redis rotate — BEFORE commit)
         try:
-            async with safe_redis_pipeline(transaction=True) as pipe:
+            async with safe_redis_pipeline(transaction=True, dich=RedisTarget.SECURITY) as pipe:
                 pipe.delete(f"session:{old_refresh_jti}")
                 pipe.set(
                     f"session:{new_refresh_jti}",
@@ -1591,6 +1633,17 @@ async def verify_mfa(
         )
         raise HTTPException(status_code=401, detail="Invalid MFA token")
 
+    # 1b'. (gói P3a, mục 25) ``pwf`` = vân tay hash mật khẩu mà ``/login`` đã kiểm đúng. Thiếu ⇒ TỪ CHỐI (fail-closed):
+    # không có nó thì không chứng minh được mật khẩu chưa đổi kể từ lúc kiểm (token phát trước bản này, token nặn ra).
+    # R124 câu 5: mã hai lớp dở dang lúc phát hành bị từ chối một lần là chấp nhận. Phép SO nằm ở Tầng A (dưới khoá).
+    password_fp = payload.get(mfa_service.MFA_TOKEN_PASSWORD_FP_CLAIM)
+    if not isinstance(password_fp, str) or not password_fp:
+        log.warning(
+            "mfa_token_missing_pwf", username=username,
+            action="mfa.token_missing_pwf",
+        )
+        raise HTTPException(status_code=401, detail="Invalid MFA token")
+
     # 1c. Từ chối SỚM một token đã dùng, để không tiêu lượt thử và không tốn
     # CPU verify cho một token chắc chắn hỏng.
     #
@@ -1777,8 +1830,9 @@ async def verify_mfa(
 
     log.info("mfa_login_complete", user_id=user.id, action="mfa.verify_success")
 
-    # 7. Complete login flow (shared helper: tokens, session, history, cookies)
-    return await _complete_login_flow(user, request, db)
+    # 7. Complete login flow (shared helper: tokens, session, history, cookies). ``password_fp`` là claim của TOKEN —
+    # KHÔNG tính lại từ ``user`` nạp ở bước 3 (bản nạp ấy đã mang hash MỚI nếu mật khẩu đổi sau ``/login``).
+    return await _complete_login_flow(user, request, db, password_fp=password_fp)
 
 
 @router.post("/mfa/setup", response_model=schemas.MfaSetupResponse)

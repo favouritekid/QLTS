@@ -22,10 +22,10 @@ from sqlalchemy.orm import sessionmaker
 from .config import settings
 from .core.log_redaction import loai_loi_an_toan
 
-# R111: tên hai khoá token Zalo OA lấy từ CHÍNH nơi ghi (``gateways/zalo.py``) — một nguồn. Không vòng import: ``app.gateways``
-# (``__init__``, ``base``, ``vnpay``, ``momo``, ``zalo``) ở mức module chỉ nạp ``app.config`` + thư viện; mọi ``from app.database``
-# của ``zalo.py`` đều nằm TRONG hàm.
-from .gateways.zalo import ZALO_ACCESS_TOKEN_KEY, ZALO_REFRESH_TOKEN_KEY
+# R111 + gói P1 / AC-1: tên hai khoá token Zalo OA lấy từ mô-đun TRUNG LẬP ``core/redis_keys.py`` — MỘT nguồn, cùng nguồn với nơi
+# ghi (``gateways/zalo.py`` cũng import từ đó). Tầng hạ tầng này KHÔNG import ``app.gateways`` (trước đây import
+# ``.gateways.zalo`` ⇒ mọi tiến trình phải nạp thêm VNPay / MoMo / httpx; Codex K6 "tách lớp"). Khoá tĩnh: ``test_ac1_*``.
+from .core.redis_keys import ZALO_ACCESS_TOKEN_KEY, ZALO_REFRESH_TOKEN_KEY
 
 log = structlog.get_logger(__name__)
 
@@ -101,6 +101,17 @@ async def get_redis():
 # Khớp theo TIỀN TỐ ĐẦY ĐỦ (có dấu ``:``), không theo chuỗi con: ``notsession:x`` / ``sessionx:1`` KHÔNG
 # phải khoá bảo mật. ``zalo_bot:link:`` phủ MỌI họ con (con trỏ ``zalo_bot:link:user:{uid}`` và mã
 # ``zalo_bot:link:{MÃ}``); các họ ``zalo_bot:`` khác (đếm hạn mức) KHÔNG thuộc bảng này.
+#
+# Lượt D4b-1 (R132 điều kiện 1 + R133-2): ``pending_login_notif:`` RỜI bảng này — đường ghi duy nhất
+# (``login_history_service.record_login``) đã bị BỎ vì KHÔNG nơi nào đọc khoá ấy (bộ xử lý socket đọc nó đã gỡ từ R1+R2).
+# Khoá CŨ còn trên production (TTL 60 s, nhưng LPUSH rồi EXPIRE là hai lệnh tách ⇒ có thể còn khoá KHÔNG hạn) vẫn bị công cụ
+# quản trị chặn qua ``ADMIN_CACHE_LEGACY_PROTECTED_PREFIXES`` (R113-a) — xem ``is_admin_cache_protected_key`` bên dưới.
+#
+# CỐ Ý KHÔNG chặn ``mlt:`` / ``cft:`` (R118, owner 03-12): hai họ ``mlt:{băm token}`` / ``cft:{băm token}``
+# (``services/magic_link_rate_limit.py``) là BỘ ĐẾM số lượt dò mã magic-link — xoá = đặt lại lượt dò. Quyết định của owner:
+# cho công cụ quản trị xoá được chúng, như ``login_attempts:`` / ``account_lockout:`` (đường gỡ chặn bằng tay), vì tên khoá chỉ là
+# băm 16 ký tự và giá trị chỉ là số đếm. Ai thêm ``mlt:`` / ``cft:`` vào bảng này sẽ làm ĐỎ
+# ``test_r118_*`` trong ``tests/security/test_admin_cache_security_keys.py`` — dừng lại và HỎI OWNER trước khi đổi.
 # Thêm họ mới ⇒ sửa hằng này VÀ bảng khoá trong ``tests/security/test_admin_cache_security_keys.py``.
 SECURITY_KEY_PREFIXES: tuple[str, ...] = (
     "session:",
@@ -115,10 +126,11 @@ SECURITY_KEY_PREFIXES: tuple[str, ...] = (
     "zalo_bot:link:",
 )
 
-# KHOÁ CHÍNH XÁC (R111): bí mật HỆ THỐNG — token OA Zalo của trường (``gateways/zalo.py``; ``refresh_token`` không hạn,
-# xoá nhầm là hỏng gửi tin). Khớp ĐÚNG TỪNG KHOÁ, KHÔNG phải tiền tố: họ ``zalo:`` (nếu sau này có khoá ``zalo:<khác>``) vẫn là
-# cache thường, ``zalo:access_token_x`` / ``zalo:access_token:1`` cũng KHÔNG bị chặn. Cùng MỘT hàm ``is_security_key`` xét cả hai
-# bảng — nơi gọi không phải biết khoá nào khớp kiểu nào. Thêm khoá ⇒ sửa hằng này VÀ bảng độc lập trong tệp test.
+# KHOÁ CHÍNH XÁC (R111): bí mật HỆ THỐNG — token OA Zalo của trường (nơi ghi ``gateways/zalo.py``, TÊN khoá ở
+# ``core/redis_keys.py``; ``refresh_token`` không hạn, xoá nhầm là hỏng gửi tin). Khớp ĐÚNG TỪNG KHOÁ, KHÔNG phải tiền tố:
+# họ ``zalo:`` (nếu sau này có khoá ``zalo:<khác>``) vẫn là cache thường, ``zalo:access_token_x`` / ``zalo:access_token:1``
+# cũng KHÔNG bị chặn. Cùng MỘT hàm ``is_security_key`` xét cả hai bảng — nơi gọi không phải biết khoá nào khớp kiểu nào.
+# Thêm khoá ⇒ sửa hằng này VÀ bảng độc lập trong tệp test.
 SECURITY_EXACT_KEYS: frozenset[str] = frozenset({ZALO_ACCESS_TOKEN_KEY, ZALO_REFRESH_TOKEN_KEY})
 
 
@@ -136,6 +148,23 @@ def is_security_key(key) -> bool:
     return key.startswith(SECURITY_KEY_PREFIXES) or key in SECURITY_EXACT_KEYS
 
 
+# HỌ KHOÁ CŨ mà công cụ quản trị bộ nhớ tạm VẪN chặn dù đã rời ``SECURITY_KEY_PREFIXES`` (R113-a + R133-2, lượt D4b-1).
+# KHÔNG dùng để định tuyến: không còn ai ghi họ này, nên không có gì để chuyển sang Redis bảo mật. Chỉ để khoá cũ còn sót trên
+# production (có thể không hạn — xem chú thích trên) không bị đọc (lộ IP / thành phố / jti) hay liệt kê qua công cụ quản trị.
+# Gỡ khỏi đây CHỈ khi một phiếu đo production chứng minh 0 khoá ``pending_login_notif:*`` còn lại (GO riêng).
+ADMIN_CACHE_LEGACY_PROTECTED_PREFIXES: tuple[str, ...] = ("pending_login_notif:",)
+
+
+def is_admin_cache_protected_key(key) -> bool:
+    """``True`` khi công cụ quản trị bộ nhớ tạm KHÔNG được đọc / liệt kê / xoá ``key``: khoá bảo mật (``is_security_key``,
+    kể cả kiểu lạ ⇒ fail-closed) HOẶC khoá thuộc họ cũ ``ADMIN_CACHE_LEGACY_PROTECTED_PREFIXES``."""
+    if is_security_key(key):
+        return True
+    if isinstance(key, bytes):
+        key = key.decode("utf-8", errors="replace")
+    return key.startswith(ADMIN_CACHE_LEGACY_PROTECTED_PREFIXES)
+
+
 # ===============================================================
 # === 🔧 CIRCUIT BREAKER PATTERN VỚI AIOBREAKER (SỬA LẠI) 🔧 ===
 # ===============================================================
@@ -148,6 +177,84 @@ def is_security_key(key) -> bool:
 redis_breaker = CircuitBreaker(fail_max=5, timeout_duration=timedelta(seconds=60))
 
 REDIS_BREAKER_EXCEPTIONS = (ConnectionError, TimeoutError)
+
+
+# =============================================================================
+# REDIS BẢO MẬT — ĐỊNH TUYẾN THEO HỌ KHOÁ (gói D lượt D4b-1; kế hoạch D4b §4, R132)
+# =============================================================================
+# Họ khoá bảo mật (``is_security_key`` — MỘT nguồn, không lập bảng thứ hai, CLAUDE.md §7) đi sang một Redis RIÊNG
+# (``SECURITY_REDIS_URL``) để cache / hàng đợi Celery / bộ đếm do người lạ tạo không đẩy được chúng ra (lượt D4c dựng
+# Redis ấy với ``noeviction``). Mọi hàm bọc trong tệp này chọn client + cầu dao theo KHOÁ qua ``_route``; module này
+# dùng chung cho backend + worker + beat (P4) nên định tuyến nằm ở ĐÂY, không ở nơi gọi.
+#
+# GIAI ĐOẠN NO-OP (lượt này): thiếu ``SECURITY_REDIS_URL`` ⇒ ``config`` đặt nó BẰNG ``REDIS_URL`` ⇒ ``security_redis_client``
+# là ``None`` ⇒ ``_client_and_breaker`` trả ĐÚNG ``redis_client`` + ``redis_breaker`` (đọc biến toàn cục LÚC GỌI) cho mọi
+# khoá ⇒ hành vi production không đổi (D4B-9). Tách thật chỉ khi hai URL khác nhau.
+#
+# Cầu dao bảo mật RIÊNG (kế hoạch 3.1 ``:762``; R132 Q2): bỏ qua ĐÚNG ``OutOfMemoryError`` — Redis bảo mật đầy thì lệnh GHI
+# bị từ chối (503 ở nơi gọi) nhưng cầu dao KHÔNG mở, nên việc ĐỌC (người đang đăng nhập duyệt trang) vẫn chạy thay vì bị
+# chặn 60 s sau 5 lần ghi lỗi. Lưu ý thư viện (aiobreaker 1.2.0, ``state._handle_error``): lỗi được bỏ qua tính như MỘT
+# LẦN THÀNH CÔNG (đặt lại bộ đếm lỗi). Mọi lỗi khác (mất kết nối, hết giờ…) giữ nguyên. Cầu dao cache KHÔNG đổi.
+
+
+class RedisTarget(Enum):
+    """Đích Redis của MỘT khoá: ``SECURITY`` = họ khoá bảo mật (``is_security_key``); ``CACHE`` = mọi khoá còn lại."""
+
+    CACHE = "cache"
+    SECURITY = "security"
+
+
+def _new_security_redis_breaker() -> CircuitBreaker:
+    return CircuitBreaker(fail_max=5, timeout_duration=timedelta(seconds=60), exclude=[OutOfMemoryError])
+
+
+security_redis_breaker = _new_security_redis_breaker()
+
+# ``None`` = CHƯA TÁCH (hai URL trùng nhau). Không bao giờ in / log URL (mang mật khẩu).
+security_redis_client = (
+    redis.from_url(settings.SECURITY_REDIS_URL, decode_responses=True)
+    if settings.SECURITY_REDIS_URL != settings.REDIS_URL
+    else None
+)
+
+
+def is_security_redis_separate() -> bool:
+    """``True`` khi họ khoá bảo mật đang đi sang một Redis RIÊNG (``SECURITY_REDIS_URL`` khác ``REDIS_URL``)."""
+    return security_redis_client is not None
+
+
+def redis_target_for_key(key) -> RedisTarget:
+    """Đích của ``key`` — quyết định DUY NHẤT của định tuyến, dựa đúng ``is_security_key`` (kiểu lạ ⇒ ``SECURITY``)."""
+    return RedisTarget.SECURITY if is_security_key(key) else RedisTarget.CACHE
+
+
+def _client_and_breaker(target: RedisTarget):
+    """(client, cầu dao) của một đích. Đọc biến toàn cục LÚC GỌI (test thay ``redis_client`` / ``redis_breaker`` vẫn hiệu lực)."""
+    if not isinstance(target, RedisTarget):
+        raise TypeError("đích Redis phải là RedisTarget")
+    if target is RedisTarget.SECURITY and security_redis_client is not None:
+        return security_redis_client, security_redis_breaker
+    return redis_client, redis_breaker
+
+
+def client_for_key(key):
+    """Client Redis mà ``key`` đi tới (một nguồn: ``redis_target_for_key``)."""
+    return _client_and_breaker(redis_target_for_key(key))[0]
+
+
+def _route(*keys):
+    """(client, cầu dao) chung cho MỌI khoá của MỘT lời gọi (một lệnh / một script).
+
+    Các khoá thuộc HAI đích ⇒ ``ValueError`` — lỗi LẬP TRÌNH, không phải "Redis không trả lời" (không 503): một script chạy
+    trên MỘT máy Redis, nên trộn họ bảo mật với họ cache sẽ hỏng ngay khi tách. Xét theo ĐÍCH chứ không theo client ⇒ lỗi
+    lộ ra cả ở giai đoạn no-op (hai đích còn cùng một client).
+    """
+    if not keys:
+        raise ValueError("lời gọi Redis không có khoá để định tuyến")
+    dich = {redis_target_for_key(k) for k in keys}
+    if len(dich) != 1:
+        raise ValueError("một lời gọi Redis trộn khoá của hai đích (bảo mật / cache) — lỗi lập trình (D4b)")
+    return _client_and_breaker(dich.pop())
 
 
 # =============================================================================
@@ -186,6 +293,13 @@ def _redis_key_label(key) -> str:
     return ho[:32]
 
 
+async def _call_routed(key, command: str, *args, **kwargs):
+    """Chạy lệnh ``command`` trên client của ``key``, qua cầu dao của CHÍNH đích ấy (D4b-1). Không bắt gì: hợp đồng lỗi
+    giữ nguyên ở từng hàm bọc."""
+    client, breaker = _route(key)
+    return await breaker.call_async(getattr(client, command), *args, **kwargs)
+
+
 async def safe_redis_ping():
     """Ping Redis (an toàn qua circuit breaker).
 
@@ -204,10 +318,49 @@ async def safe_redis_ping():
         return False
 
 
+#: Chính sách bộ nhớ DUY NHẤT chấp nhận cho Redis bảo mật (bất biến D4: khoá bảo mật không bao giờ bị đẩy).
+SECURITY_REDIS_REQUIRED_POLICY = "noeviction"
+
+
+async def check_security_redis() -> bool:
+    """Kiểm Redis bảo mật — cho ``/health/detailed`` và lúc khởi động (D4b-1, kế hoạch §4 mục 4).
+
+    * CHƯA TÁCH (``SECURITY_REDIS_URL`` trùng ``REDIS_URL``): log INFO "chưa tách", trả ``True`` — Redis chung đã được
+      ``safe_redis_ping`` kiểm; không báo động giả suốt giai đoạn no-op.
+    * ĐÃ TÁCH: PING + ``INFO memory`` qua cầu dao bảo mật. Không trả lời / từ chối ⇒ log ERROR, trả ``False``.
+      ``maxmemory_policy`` khác ``noeviction`` (đọc từ ``INFO memory`` — không cần ``CONFIG GET``) ⇒ log CRITICAL nhưng vẫn
+      trả ``True``: Redis vẫn phục vụ, phản hồi công khai không đổi (R102); cảnh báo là việc của log / giám sát.
+    """
+    client = security_redis_client
+    if client is None:
+        log.info("Redis bảo mật chưa tách (SECURITY_REDIS_URL trùng REDIS_URL) — khoá bảo mật đang ở Redis chung")
+        return True
+    try:
+        pong = await security_redis_breaker.call_async(client.ping)
+        info = await security_redis_breaker.call_async(client.info, "memory")
+    except (*REDIS_BREAKER_EXCEPTIONS, CircuitBreakerError, ResponseError) as exc:
+        if isinstance(exc, AuthenticationError):
+            log.critical("Redis bảo mật từ chối xác thực", error_type=loai_loi_an_toan(exc))
+        else:
+            log.error("Redis bảo mật không trả lời", error_type=loai_loi_an_toan(exc))
+        return False
+    if pong is not True:
+        log.error("Redis bảo mật trả PING lạ", ket_qua_kieu=type(pong).__name__)
+        return False
+    chinh_sach = info.get("maxmemory_policy") if isinstance(info, dict) else None
+    if chinh_sach != SECURITY_REDIS_REQUIRED_POLICY:
+        # Giá trị là TÊN chính sách do Redis trả (không bí mật); cắt ngắn phòng giá trị lạ.
+        log.critical(
+            "Redis bảo mật KHÔNG ở chế độ noeviction — khoá bảo mật có thể bị đẩy",
+            maxmemory_policy=str(chinh_sach)[:32],
+        )
+    return True
+
+
 async def safe_redis_get(key: str):
     """Lấy key từ Redis (an toàn qua circuit breaker)."""
     try:
-        return await redis_breaker.call_async(redis_client.get, key)
+        return await _call_routed(key, "get", key)
     except REDIS_BREAKER_EXCEPTIONS as exc:
         log.error("Redis GET failed", key_label=_redis_key_label(key), error_type=loai_loi_an_toan(exc))
         return None
@@ -216,7 +369,7 @@ async def safe_redis_get(key: str):
 async def safe_redis_exists(key: str) -> bool:
     """Kiểm tra key tồn tại (an toàn qua circuit breaker)."""
     try:
-        result = await redis_breaker.call_async(redis_client.exists, key)
+        result = await _call_routed(key, "exists", key)
         return bool(result)
     except REDIS_BREAKER_EXCEPTIONS as exc:
         log.error("Redis EXISTS failed", key_label=_redis_key_label(key), error_type=loai_loi_an_toan(exc))
@@ -236,7 +389,7 @@ async def safe_redis_set(key: str, value: str, ex: int = None, nx: bool = False)
             kwargs["ex"] = ex
         if nx:
             kwargs["nx"] = True
-        return await redis_breaker.call_async(redis_client.set, key, value, **kwargs)
+        return await _call_routed(key, "set", key, value, **kwargs)
     except REDIS_BREAKER_EXCEPTIONS as exc:
         log.error("Redis SET failed", key_label=_redis_key_label(key), error_type=loai_loi_an_toan(exc))
         raise
@@ -245,7 +398,7 @@ async def safe_redis_set(key: str, value: str, ex: int = None, nx: bool = False)
 async def safe_redis_delete(key: str):
     """Xóa key khỏi Redis (an toàn qua circuit breaker)."""
     try:
-        return await redis_breaker.call_async(redis_client.delete, key)
+        return await _call_routed(key, "delete", key)
     except REDIS_BREAKER_EXCEPTIONS as exc:
         log.error("Redis DELETE failed", key_label=_redis_key_label(key), error_type=loai_loi_an_toan(exc))
         return 0
@@ -259,7 +412,7 @@ async def safe_redis_getdel(key: str):
     codes without a TOCTOU window between read and delete.
     """
     try:
-        return await redis_breaker.call_async(redis_client.getdel, key)
+        return await _call_routed(key, "getdel", key)
     except REDIS_BREAKER_EXCEPTIONS as exc:
         log.error("Redis GETDEL failed", key_label=_redis_key_label(key), error_type=loai_loi_an_toan(exc))
         return None
@@ -273,7 +426,7 @@ async def safe_redis_lpush(key: str, *values):
     Used for notification inbox cache: adds new notifications to the front of the list.
     """
     try:
-        return await redis_breaker.call_async(redis_client.lpush, key, *values)
+        return await _call_routed(key, "lpush", key, *values)
     except REDIS_BREAKER_EXCEPTIONS as exc:
         log.error("Redis LPUSH failed", key_label=_redis_key_label(key), error_type=loai_loi_an_toan(exc))
         return 0
@@ -287,7 +440,7 @@ async def safe_redis_ltrim(key: str, start: int, end: int):
     Example: LTRIM user_inbox:123 0 99 → keeps first 100 items
     """
     try:
-        return await redis_breaker.call_async(redis_client.ltrim, key, start, end)
+        return await _call_routed(key, "ltrim", key, start, end)
     except REDIS_BREAKER_EXCEPTIONS as exc:
         log.error(
             "Redis LTRIM failed",
@@ -307,7 +460,7 @@ async def safe_redis_lrange(key: str, start: int, end: int):
         List of items, or empty list if key doesn't exist or error occurs
     """
     try:
-        result = await redis_breaker.call_async(redis_client.lrange, key, start, end)
+        result = await _call_routed(key, "lrange", key, start, end)
         return result if result else []
     except REDIS_BREAKER_EXCEPTIONS as exc:
         log.error(
@@ -327,7 +480,7 @@ async def safe_redis_ttl(key: str) -> int:
         -2: key does not exist
     """
     try:
-        return await redis_breaker.call_async(redis_client.ttl, key)
+        return await _call_routed(key, "ttl", key)
     except REDIS_BREAKER_EXCEPTIONS as exc:
         log.error("Redis TTL failed", key_label=_redis_key_label(key), error_type=loai_loi_an_toan(exc))
         return -2
@@ -340,7 +493,7 @@ async def safe_redis_expire(key: str, seconds: int):
     Used to set TTL for inbox cache (7 days = 604800 seconds).
     """
     try:
-        return await redis_breaker.call_async(redis_client.expire, key, seconds)
+        return await _call_routed(key, "expire", key, seconds)
     except REDIS_BREAKER_EXCEPTIONS as exc:
         log.error(
             "Redis EXPIRE failed",
@@ -427,9 +580,12 @@ def is_redis_operational_refusal(exc: BaseException) -> bool:
     return message.split(" ")[0] in _REDIS_REFUSAL_CODES
 
 
-async def _call_or_raise_unavailable(key_label: str, func, *args, **kwargs):
+async def _call_or_raise_unavailable(key_label: str, route_keys: tuple, command: str, *args, **kwargs):
+    # D4b-1: client + cầu dao chọn theo MỌI khoá của lời gọi (``route_keys``); trộn hai đích ⇒ ``ValueError`` (lỗi lập
+    # trình) TRƯỚC khi chạm Redis — không đi vào nhánh "không trả lời" bên dưới.
+    client, breaker = _route(*route_keys)
     try:
-        return await redis_breaker.call_async(func, *args, **kwargs)
+        return await breaker.call_async(getattr(client, command), *args, **kwargs)
     except REDIS_UNAVAILABLE_EXCEPTIONS as exc:
         error_type = loai_loi_an_toan(exc)
         log.error("Redis unavailable", key_label=key_label, error_type=error_type)
@@ -449,7 +605,7 @@ async def redis_get_or_raise(key: str, key_label: str):
 
     Raises ``RedisUnavailableError`` when Redis could not answer.
     """
-    return await _call_or_raise_unavailable(key_label, redis_client.get, key)
+    return await _call_or_raise_unavailable(key_label, (key,), "get", key)
 
 
 async def redis_exists_or_raise(key: str, key_label: str) -> bool:
@@ -457,7 +613,7 @@ async def redis_exists_or_raise(key: str, key_label: str) -> bool:
 
     Raises ``RedisUnavailableError`` when Redis could not answer.
     """
-    return bool(await _call_or_raise_unavailable(key_label, redis_client.exists, key))
+    return bool(await _call_or_raise_unavailable(key_label, (key,), "exists", key))
 
 
 async def redis_ttl_or_raise(key: str, key_label: str) -> int:
@@ -465,7 +621,7 @@ async def redis_ttl_or_raise(key: str, key_label: str) -> int:
 
     Raises ``RedisUnavailableError`` when Redis could not answer.
     """
-    return await _call_or_raise_unavailable(key_label, redis_client.ttl, key)
+    return await _call_or_raise_unavailable(key_label, (key,), "ttl", key)
 
 
 # -----------------------------------------------------------------------------
@@ -494,7 +650,7 @@ async def redis_set_or_raise(key: str, value: str, ex_seconds: int, key_label: s
     """
     if not _la_so_nguyen(ex_seconds) or ex_seconds < 1:
         raise ValueError(f"{key_label}: ex_seconds phải là số nguyên dương")
-    raw = await _call_or_raise_unavailable(key_label, redis_client.set, key, value, ex=ex_seconds)
+    raw = await _call_or_raise_unavailable(key_label, (key,), "set", key, value, ex=ex_seconds)
     if raw is not True:
         log.error(
             "Redis SET không được xác nhận",
@@ -509,7 +665,7 @@ async def redis_delete_or_raise(key: str, key_label: str) -> int:
 
     Raises ``RedisUnavailableError`` khi Redis không trả lời hoặc trả kết quả không phải số nguyên ≥ 0.
     """
-    raw = await _call_or_raise_unavailable(key_label, redis_client.delete, key)
+    raw = await _call_or_raise_unavailable(key_label, (key,), "delete", key)
     if not _la_so_nguyen(raw) or raw < 0:
         log.error(
             "Redis DEL trả kết quả không diễn giải được",
@@ -541,7 +697,7 @@ async def redis_compare_and_set_or_raise(
     if not _la_so_nguyen(ex_seconds) or ex_seconds < 1:
         raise ValueError(f"{key_label}: ex_seconds phải là số nguyên dương")
     raw = await _call_or_raise_unavailable(
-        key_label, redis_client.eval, _LUA_SO_VA_GHI_DE, 1, key, expected, new_value, str(ex_seconds)
+        key_label, (key,), "eval", _LUA_SO_VA_GHI_DE, 1, key, expected, new_value, str(ex_seconds)
     )
     if not _la_so_nguyen(raw) or raw not in (0, 1):
         log.error(
@@ -594,7 +750,8 @@ async def redis_swap_link_code_or_raise(
         raise ValueError(f"{key_label}: ttl_seconds phải là số nguyên dương")
     raw = await _call_or_raise_unavailable(
         key_label,
-        redis_client.eval,
+        (pointer_key, code_key, code_prefix),
+        "eval",
         _LUA_DOI_MA_LIEN_KET,
         2,
         pointer_key,
@@ -709,7 +866,8 @@ async def redis_count_failure_or_raise(
         keys = (counter_key, lock_key)
     raw = await _call_or_raise_unavailable(
         key_label,
-        redis_client.eval,
+        keys,
+        "eval",
         _LUA_DEM_LAN_SAI,
         len(keys),
         *keys,
@@ -782,7 +940,7 @@ async def redis_fixed_window_incr_or_raise(counter_key: str, window_seconds: int
     if not _la_so_nguyen(window_seconds) or window_seconds < 1:
         raise ValueError(f"{key_label}: window_seconds phải là số nguyên dương")
     raw = await _call_or_raise_unavailable(
-        key_label, redis_client.eval, _LUA_DEM_CUA_SO_CO_DINH, 1, counter_key, str(window_seconds)
+        key_label, (counter_key,), "eval", _LUA_DEM_CUA_SO_CO_DINH, 1, counter_key, str(window_seconds)
     )
     if not (
         isinstance(raw, (list, tuple))
@@ -891,8 +1049,9 @@ async def safe_redis_reserve_attempt(
     """
     nhan = _redis_key_label(key)  # D5 (B-D5f): khoá mang tên đăng nhập ⇒ chỉ họ khoá vào log
     try:
-        raw = await redis_breaker.call_async(
-            redis_client.eval,
+        raw = await _call_routed(
+            key,
+            "eval",
             _LUA_DAT_CHO_MFA,
             1,
             key,
@@ -1067,7 +1226,7 @@ async def safe_redis_khoa_ton_tai(key: str, nhan_khoa: str) -> bool:
     không có thẩm quyền; cổng quyết định phải là ``safe_redis_claim_once``.
     """
     try:
-        return bool(await redis_breaker.call_async(redis_client.exists, key))
+        return bool(await _call_routed(key, "exists", key))
     except REDIS_BREAKER_EXCEPTIONS as exc:
         log.error(
             "Redis EXISTS failed", nhan_khoa=nhan_khoa, loai_loi=type(exc).__name__
@@ -1116,8 +1275,9 @@ async def safe_redis_consume_totp_counter(
         return None
 
     try:
-        raw = await redis_breaker.call_async(
-            redis_client.eval,
+        raw = await _call_routed(
+            key,
+            "eval",
             _LUA_TIEU_THU_TOTP,
             1,
             key,
@@ -1252,9 +1412,7 @@ async def safe_redis_claim_once(
         return KetQuaChiem.KHONG_CHUNG_MINH_DUOC
 
     try:
-        raw = await redis_breaker.call_async(
-            redis_client.set, key, value, nx=True, ex=int(ttl_seconds)
-        )
+        raw = await _call_routed(key, "set", key, value, nx=True, ex=int(ttl_seconds))
     except REDIS_BREAKER_EXCEPTIONS as exc:
         log.error(
             "Redis CLAIM failed",
@@ -1292,7 +1450,7 @@ async def safe_redis_incr(key: str, amount: int = 1):
     Returns the new value as int, or None on failure.
     """
     try:
-        return await redis_breaker.call_async(redis_client.incr, key, amount)
+        return await _call_routed(key, "incr", key, amount)
     except REDIS_BREAKER_EXCEPTIONS as exc:
         log.error(
             "Redis INCR failed",
@@ -1304,21 +1462,81 @@ async def safe_redis_incr(key: str, amount: int = 1):
 # ✅ FIX: Tạo async context manager cho pipeline
 
 
+class _RoutedPipeline:
+    """Pipeline đã gắn ĐÍCH (D4b-1): ghi lại khoá của TỪNG lệnh; ``execute`` TỪ CHỐI (``ValueError``, không gửi gì) nếu có
+    một khoá định tuyến sang đích khác — một pipeline / MULTI chạy trên MỘT máy Redis, nên trộn họ bảo mật với họ cache sẽ
+    ghi nhầm máy ngay khi tách (kế hoạch D4b §4 mục 3).
+
+    Chỉ các lệnh đã khai dưới đây (đúng các lệnh nơi gọi đang dùng); lệnh khác ⇒ ``AttributeError`` — thêm lệnh mới thì thêm
+    vào đây kèm cách lấy khoá, không để lọt lệnh không kiểm được khoá.
+    """
+
+    def __init__(self, pipe, dich: "RedisTarget"):
+        self._pipe = pipe
+        self._dich = dich
+        self._so_khoa_lech = 0
+
+    def _ghi(self, lenh: str, keys, args, kwargs):
+        for k in keys:
+            if redis_target_for_key(k) is not self._dich:
+                self._so_khoa_lech += 1
+        getattr(self._pipe, lenh)(*args, **kwargs)
+        return self
+
+    def set(self, name, *args, **kwargs):
+        return self._ghi("set", (name,), (name, *args), kwargs)
+
+    def get(self, name):
+        return self._ghi("get", (name,), (name,), {})
+
+    def delete(self, *names):
+        return self._ghi("delete", names, names, {})
+
+    def exists(self, *names):
+        return self._ghi("exists", names, names, {})
+
+    def incr(self, name, *args, **kwargs):
+        return self._ghi("incr", (name,), (name, *args), kwargs)
+
+    def expire(self, name, *args, **kwargs):
+        return self._ghi("expire", (name,), (name, *args), kwargs)
+
+    def lpush(self, name, *values):
+        return self._ghi("lpush", (name,), (name, *values), {})
+
+    def ltrim(self, name, start, end):
+        return self._ghi("ltrim", (name,), (name, start, end), {})
+
+    async def execute(self, *args, **kwargs):
+        if self._so_khoa_lech:
+            # Không log khoá (CLAUDE.md của tệp: D5-24) — chỉ đích + số khoá lệch.
+            log.error("Redis PIPELINE trộn đích — từ chối", dich=self._dich.value, so_khoa_lech=self._so_khoa_lech)
+            raise ValueError("pipeline Redis có khoá thuộc đích khác — lỗi lập trình (D4b)")
+        return await self._pipe.execute(*args, **kwargs)
+
+    async def reset(self):
+        return await self._pipe.reset()
+
+
 @asynccontextmanager
-async def safe_redis_pipeline(transaction: bool = True):
+async def safe_redis_pipeline(transaction: bool = True, *, dich: RedisTarget):
     """
     Async context manager cho Redis pipeline với circuit breaker protection.
 
+    ``dich`` BẮT BUỘC (D4b-1, không mặc định): pipeline chạy trên client của đích ấy và TỪ CHỐI ``execute`` nếu một lệnh
+    mang khoá định tuyến sang đích khác (``_RoutedPipeline``).
+
     Usage:
-        async with safe_redis_pipeline() as pipe:
+        async with safe_redis_pipeline(dich=RedisTarget.CACHE) as pipe:
             pipe.set("key1", "value1")
             pipe.set("key2", "value2")
             await pipe.execute()
     """
+    client, _ = _client_and_breaker(dich)
     pipe = None
     try:
         # Pipeline không cần qua breaker khi tạo (chỉ là object local)
-        pipe = redis_client.pipeline(transaction=transaction)
+        pipe = _RoutedPipeline(client.pipeline(transaction=transaction), dich)
         yield pipe
 
     # D5 (B-D5d): chỉ LỚP lỗi. Chữ lỗi pipeline của redis-py chép cả lệnh ("Command # N (INCR
@@ -1389,8 +1607,9 @@ async def redis_distributed_lock(lock_name: str, timeout: int = 10, retry_delay:
         # Try to acquire lock with retries
         while True:
             # SET NX EX: Set if Not eXists with EXpiry (atomic operation)
-            acquired = await redis_breaker.call_async(
-                redis_client.set,
+            acquired = await _call_routed(
+                lock_key,
+                "set",
                 lock_key,
                 lock_value,
                 nx=True,  # Only set if key doesn't exist
@@ -1429,8 +1648,9 @@ async def redis_distributed_lock(lock_name: str, timeout: int = 10, retry_delay:
                     return 0
                 end
                 """
-                released = await redis_breaker.call_async(
-                    redis_client.eval,
+                released = await _call_routed(
+                    lock_key,
+                    "eval",
                     release_script,
                     1,
                     lock_key,

@@ -732,6 +732,18 @@ class LoginBlacklistClearUnavailable(AuthStateUnavailable):
     """
 
 
+class LoginSessionStoreUnavailable(AuthStateUnavailable):
+    """Đăng nhập mà Redis KHÔNG xác nhận được việc ghi ``session:{jti}`` ⇒ TỪ CHỐI (HTTP 503) — gói D lượt D4b-1 (P1, R132 Q7).
+
+    Redis không trả lời, hoặc TRẢ LỜI nhưng từ chối ghi (OOM khi Redis bảo mật ``noeviction`` đầy, READONLY, MISCONF…).
+    Trước D4b-1 lỗi ấy rơi vào ``except Exception`` của ``_complete_login_flow`` ⇒ 500 tiếng Anh "Could not process
+    session". Nay: rollback, KHÔNG hàng phiên, KHÔNG cookie (như cũ) + câu R86 đã duyệt.
+
+    Không khai gì riêng: mã ``AUTH_STATE_UNAVAILABLE``, câu R86 và ``Retry-After`` lấy từ ``AuthStateUnavailable``
+    (một nguồn). Tên lớp riêng để log phân biệt được với ``LoginBlacklistClearUnavailable``.
+    """
+
+
 class RefreshRotationUnavailable(ServiceUnavailableError):
     """``POST /auth/refresh`` failed AFTER the rotation started (Redis pipeline of STEP 7, or the DB commit of STEP 8) (HTTP 503).
 

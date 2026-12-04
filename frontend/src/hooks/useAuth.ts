@@ -27,6 +27,7 @@ import { triggerBannerCheck, triggerSuspiciousLoginBanner } from "@/components/l
 import { adminUsersKeys } from "@/hooks/useAdminUsers";
 import { isValidRedirect, buildLoginRedirect } from "@/lib/auth/login-redirect";
 import { FORCED_PASSWORD_CHANGE_URL } from "@/lib/auth/forced-password-change";
+import { homePathForRole } from "@/lib/auth/home-path";
 
 /**
  * Đích sau đăng nhập thành công — MỘT nguồn cho login và verify-mfa.
@@ -42,11 +43,8 @@ export function postLoginTarget(
     return FORCED_PASSWORD_CHANGE_URL;
   }
   const redirect = new URLSearchParams(search).get("redirect");
-  const defaultPath = user.role === "officer"
-    ? "/dashboard/officer"
-    : user.role === "collaborator"
-      ? "/ctv"
-      : "/dashboard";
+  // K6: trang chủ theo vai do MỘT bảng quyết (`lib/auth/home-path.ts`) — vai "user" về `/notifications`, vai lạ về `/profile`.
+  const defaultPath = homePathForRole(user.role);
   return isValidRedirect(redirect) ? redirect : defaultPath;
 }
 
@@ -464,6 +462,17 @@ export function useAuth(options?: UseAuthOptions) {
         displayMessage = error.response.data.message;
       }
       toast.error(displayMessage);
+      // P3a / R127 câu 3: 409 = mật khẩu vừa được đổi ở nơi khác (máy chủ đã thu hồi phiên này) — đường đổi mật khẩu
+      // chỉ trả 409 cho đúng trường hợp ấy (lỗi khác là 400). Đăng xuất NGAY, cùng hàm dọn với nhánh thành công,
+      // thay vì để lượt bấm kế tiếp mới đưa về trang đăng nhập.
+      // Codex P3a K5: 409 KHÔNG xoá cookie ⇒ `/login` trần để proxy thấy `access_token` còn hạn rồi đẩy ngược về
+      // dashboard (triệu chứng F127). Phiên đã chết thật (409 chỉ sau một lượt đổi đã commit + đã thu hồi mọi phiên)
+      // ⇒ `force_login` để proxy xoá cookie, như nhánh không xác nhận của `logoutMutation`.
+      if (error.response?.status === 409) {
+        clearClientAuthState();
+        queryClient.clear();
+        router.push(buildLoginRedirect(null, { forceLogin: true }));
+      }
     },
     onSettled: () => {
       // 6. Xóa logic gọi logoutMutation khỏi onSettled

@@ -121,6 +121,13 @@ class Settings(BaseSettings):
     REDIS_URL: str = Field(
         default="redis://localhost:6379/1", validation_alias="REDIS_URL"
     )
+    # Gói D lượt D4b-1 (R132): Redis RIÊNG cho họ khoá bảo mật (``app.database.is_security_key``: phiên, danh sách
+    # thu hồi, thế hệ link đặt lại, MFA, mã liên kết Zalo, token OA Zalo). THIẾU / rỗng ⇒ ``__init__`` đặt BẰNG
+    # ``REDIS_URL`` ⇒ không tách gì, hành vi y như trước (deploy lượt này là no-op). Lượt D4c mới khai biến này cho
+    # CẢ BA service backend / celery-worker / celery-beat (P4) — GO riêng. Không bao giờ in giá trị (mang mật khẩu).
+    SECURITY_REDIS_URL: Optional[str] = Field(
+        default=None, validation_alias="SECURITY_REDIS_URL"
+    )
 
     # Celery Settings với default
     CELERY_BROKER_URL: str = Field(
@@ -624,10 +631,13 @@ class Settings(BaseSettings):
             # Đi kèm TÊN biến: thông báo cũ cắt ``url[:30]`` để chỉ ra "cái nào",
             # nhưng 30 ký tự đầu của ``redis://user:pass@host`` chính là
             # credential. Tên biến chỉ ra cùng thứ đó mà không mang giá trị.
+            # D4b-1 (P3): ``SECURITY_REDIS_URL`` cùng luật TLS với ba URL Redis còn lại (CLAUDE.md §6: cùng câu hỏi ⇒ cùng
+            # danh sách). Ở giai đoạn no-op nó BẰNG ``REDIS_URL`` nên không đổi kết quả của phép kiểm.
             redis_urls = [
                 ("REDIS_URL", self.REDIS_URL),
                 ("CELERY_BROKER_URL", self.CELERY_BROKER_URL),
                 ("CELERY_RESULT_BACKEND_URL", self.CELERY_RESULT_BACKEND_URL),
+                ("SECURITY_REDIS_URL", self.SECURITY_REDIS_URL),
             ]
             for _ten, url in redis_urls:
                 if url.startswith("redis://") and not url.startswith("rediss://"):
@@ -1055,6 +1065,10 @@ class Settings(BaseSettings):
     # --- Tính toán lại giá trị dựa trên biến đã load ---
     def __init__(self, **values: Any):
         super().__init__(**values)
+        # D4b-1: thiếu / rỗng / toàn khoảng trắng ⇒ CÙNG URL với REDIS_URL (no-op). Rỗng cũng coi là thiếu: compose
+        # dạng ``${SECURITY_REDIS_URL:-}`` truyền chuỗi rỗng, và ``redis.from_url("")`` chỉ hỏng lúc chạy.
+        if not (self.SECURITY_REDIS_URL or "").strip():
+            self.SECURITY_REDIS_URL = self.REDIS_URL
         # Tính toán lại MAX_AVATAR_CONTENT_LENGTH sau khi MAX_AVATAR_SIZE_MB đã được load
         self.MAX_AVATAR_CONTENT_LENGTH = self.MAX_AVATAR_SIZE_MB * 1024 * 1024
 
