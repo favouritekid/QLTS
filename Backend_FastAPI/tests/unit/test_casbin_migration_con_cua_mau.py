@@ -41,6 +41,9 @@ Lượt 3 (Codex lượt 3, K1, 04-12): ÁNH XẠ ĐỘNG trên đường ghi �
 riêng). Ánh xạ có ``**`` mà không khoá casbin nào nhìn thấy được không còn thoát sớm im lặng; ``{**x}`` không còn được coi
 là "dict tham số hằng".
 
+Lượt 4 (Codex lượt 4, 04-12): (1) tên dãy cấp module trên đường ghi (``_ROWS = [lay_dong()]``) được xét TỪNG phần tử, không
+còn coi cả dãy là literal.
+
 Mỗi dòng đọc được (allow LẪN deny) phải: thuộc một vai hệ thống; nằm trong mẫu của vai ấy (Admin allow: được wildcard
 ``/*`` ``.*`` của mẫu Admin phủ); hoặc nằm trong sổ ``LICH_SU_DA_GO`` — dòng migration CŨ ghi rồi migration SAU gỡ / đổi
 tên, đã đo KHÔNG còn trên production 03-12.
@@ -754,8 +757,16 @@ def _anh_xa_dong(nut, nc: _NguCanh, sau: int = 0):
 
 def _anh_xa_dong_cua_ten(nut: ast.Name, nc: _NguCanh, sau: int):
     ten = nut.id
-    if ten in nc.day or ten in nc.hang:
-        return None  # literal cấp module gán một lần — nhánh dict / tuple đọc
+    if ten in nc.hang:
+        return None  # hằng chuỗi cấp module gán một lần
+    if ten in nc.day:
+        # Dãy cấp module gán một lần: xét TỪNG phần tử (Codex lượt 4, SỬA 1). Trả ``None`` ngay ở đây là đúng lỗ
+        # ``_ROWS = [lay_dong()]`` + ``op.bulk_insert(t, _ROWS)``: ``nc.day`` nhận mọi list / tuple, kể cả list chứa lời gọi.
+        # Dãy ghép ``+`` có vế không phải literal ⇒ không giải được ⇒ động.
+        phan_tu = _phan_tu_day(nut, nc)
+        if phan_tu is None:
+            return f"dãy {ten} cấp module không giải được thành phần tử"
+        return next((m for m in (_anh_xa_dong(e, nc, sau + 1) for e in phan_tu) if m), None)
     ham = _ham_bao(nut, nc)
     if ham is not None and any(isinstance(n, (ast.Global, ast.Nonlocal)) and ten in n.names for n in ast.walk(ham)):
         return f"biến {ten} khai global / nonlocal"
@@ -1669,6 +1680,17 @@ def upgrade():
     conn = op.get_bind()
     conn.execute(sa.text(_SQL), {**lay_dong()})
 ''',
+    # --- Lượt sửa Codex lượt 4 (04-12). MỖI nguồn có một dòng hằng đọc được (khớp mẫu) + đúng MỘT dạng không đọc được.
+    # Bộ đọc ``4fe7ec81`` đọc TRỌN cả các nguồn dưới đây (đo bằng Python thuần).
+    # SỬA 1 — kịch bản Codex: dãy CẤP MODULE chứa lời gọi; đối số ghi chỉ là tên dãy (``nc.day`` nhận nó, nhánh tên trả
+    # ``None`` không xét phần tử).
+    "anh_xa_dong_day_module": '''
+_ROWS = [lay_dong()]
+def upgrade():
+    t = sa.table("casbin_rule", sa.column("ptype"), sa.column("v0"), sa.column("v1"), sa.column("v2"), sa.column("v3"))
+    op.bulk_insert(t, [{"ptype": "p", "v0": "role:manager", "v1": "/api/programs", "v2": "GET", "v3": "allow"}])
+    op.bulk_insert(t, _ROWS)
+''',
 }
 
 #: Đoạn lý do MONG ĐỢI của từng dạng (Codex K5 lượt 2, SỬA 3). Ca khẳng định ĐÚNG lý do của dạng ấy, không chỉ "có lý
@@ -1718,6 +1740,7 @@ _LY_DO_MONG_DOI = {
     "anh_xa_dong_tham_so_ham": "ánh xạ động trên đường ghi execute(): lời gọi lay_dong()",
     "sao_sao_ngoai_duong_ghi": "có ``**`` mà không thấy khoá casbin nào",
     "bind_dict_mo_rong": "execute(): câu INSERT casbin_rule dùng bind nhưng tham số không phải dict hằng thấy được",
+    "anh_xa_dong_day_module": "ánh xạ động trên đường ghi bulk_insert(): lời gọi lay_dong()",
 }
 
 
