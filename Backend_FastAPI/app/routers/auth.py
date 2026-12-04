@@ -30,6 +30,7 @@ from ..utils.exceptions import (  # ✅ PHASE 1: Import custom exceptions
     CacheServiceError,
     InvalidCredentials,
     LoginBlacklistClearUnavailable,
+    LoginSessionStoreUnavailable,
     RefreshRotationUnavailable,
     RefreshStateUnavailable,
     SessionRevocationError,
@@ -39,11 +40,13 @@ from ..utils.exceptions import (  # ✅ PHASE 1: Import custom exceptions
 from ..middleware.csrf import set_csrf_cookie  # ✅ CSRF Protection
 from ..database import (
     KetQuaChiem,
+    RedisTarget,
     RedisUnavailableError,
     redis_count_failure_or_raise,
     redis_delete_or_raise,
     redis_exists_or_raise,
     redis_get_or_raise,
+    redis_set_or_raise,
     safe_redis_claim_once,
     safe_redis_delete,
     safe_redis_khoa_ton_tai,
@@ -230,6 +233,11 @@ async def _complete_login_flow(
             security_event="LOGIN_BLOCKED_PASSWORD_CHANGED",
         )
         raise InvalidCredentials()
+    # Chụp id thành giá trị thường NGAY ĐÂY: ``db.rollback()`` làm HẾT HẠN mọi đối tượng ORM của phiên, đọc ``user.id``
+    # sau đó là nạp lười ⇒ ``MissingGreenlet`` ⇒ 500 nuốt mất 503 R86 (CI đối chứng D4b-1, 04-12). Mọi nhánh ``except``
+    # SAU rollback (và sau một flush hỏng — SQLAlchemy cũng có thể đã rollback + hết hạn đối tượng) trong hàm này chỉ dùng
+    # ``login_user_id``, không chạm ``user``.
+    login_user_id = user.id
 
     # R86 (gói D, D1.4): Redis không xác nhận được việc gỡ ``user_blacklist`` ⇒ TỪ CHỐI 503 TRƯỚC mọi token / khoá
     # ``session:*`` / hàng phiên / cookie. Chỉ bắt lỗi "Redis không trả lời" — lỗi khác vẫn nổi lên (không nuốt).
@@ -253,11 +261,21 @@ async def _complete_login_flow(
         raise HTTPException(status_code=500, detail="Could not process tokens")
 
     # 2. Store session in Redis
+    # D4b-1 (P1, R132 Q7): ghi NGHIÊM. Redis không trả lời / TỪ CHỐI ghi (OOM khi Redis bảo mật ``noeviction`` đầy,
+    # READONLY, MISCONF…) ⇒ ``RedisUnavailableError`` ⇒ 503 câu R86 (``LoginSessionStoreUnavailable``) thay cho 500 tiếng
+    # Anh "Could not process session" — trước đây ``except Exception`` nuốt cả OOM. Vẫn rollback, vẫn KHÔNG hàng phiên /
+    # cookie (raise trước bước 3). Lỗi khác (lỗi lập trình) giữ 500 như cũ. Log không mang chữ lỗi (có thể chép khoá).
     try:
-        await safe_redis_set(f"session:{refresh_jti}", str(user.id), ex=refresh_ttl)
+        await redis_set_or_raise(
+            f"session:{refresh_jti}", str(user.id), ex_seconds=refresh_ttl, key_label="auth.session"
+        )
+    except RedisUnavailableError:
+        await db.rollback()
+        log.error("Failed to set session in Redis — login refused (503)", user_id=login_user_id)
+        raise LoginSessionStoreUnavailable() from None
     except Exception as e:
         await db.rollback()
-        log.error("Failed to set session in Redis", user_id=user.id, error=str(e), exc_info=True)
+        log.error("Failed to set session in Redis", user_id=login_user_id, error_type=type(e).__name__)
         raise HTTPException(status_code=500, detail="Could not process session")
 
     # 3. Create DB session + login history
@@ -286,7 +304,7 @@ async def _complete_login_flow(
         # token that is dead on arrival.
         log.error(
             "Failed to create DB session — aborting login (fail-closed)",
-            user_id=user.id,
+            user_id=login_user_id,
             error=str(session_error),
             exc_info=True,
         )
@@ -392,7 +410,7 @@ async def _complete_login_flow(
                               user_id=_notif_user_id, error=str(notif_error))
             post_commit_callbacks.append(_dispatch_suspicious_login)
     except Exception as history_error:
-        log.error("Failed to record login history", user_id=user.id, error=str(history_error), exc_info=True)
+        log.error("Failed to record login history", user_id=login_user_id, error=str(history_error), exc_info=True)
 
     # 5. Snapshot user data BEFORE callbacks (so response doesn't depend
     #    on ORM state that callbacks might corrupt)
@@ -423,7 +441,7 @@ async def _complete_login_flow(
             await safe_redis_delete(f"session:{refresh_jti}")
         except Exception:
             pass
-        log.error("Failed to commit DB changes during login", user_id=user.id, error=str(e), exc_info=True)
+        log.error("Failed to commit DB changes during login", user_id=login_user_id, error=str(e), exc_info=True)
         raise HTTPException(status_code=500, detail="Could not save session")
 
     # 6b. Count pending suspicious logins for the response banner
@@ -1383,7 +1401,7 @@ async def refresh_access_token(
             try:
                 _, _old_ttl = security.decode_token_for_invalidation(refresh_token)
                 comp_ttl = max(60, int(_old_ttl)) if _old_ttl else 60
-                async with safe_redis_pipeline(transaction=True) as pipe:
+                async with safe_redis_pipeline(transaction=True, dich=RedisTarget.SECURITY) as pipe:
                     pipe.set(f"session:{old_refresh_jti}", str(user.id), ex=comp_ttl)
                     pipe.delete(f"session:{new_refresh_jti}")
                     pipe.delete(f"blacklist:{old_refresh_jti}")
@@ -1398,7 +1416,7 @@ async def refresh_access_token(
 
         # (STEP 7: Redis rotate — BEFORE commit)
         try:
-            async with safe_redis_pipeline(transaction=True) as pipe:
+            async with safe_redis_pipeline(transaction=True, dich=RedisTarget.SECURITY) as pipe:
                 pipe.delete(f"session:{old_refresh_jti}")
                 pipe.set(
                     f"session:{new_refresh_jti}",

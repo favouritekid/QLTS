@@ -2071,13 +2071,13 @@ async def _prepend_to_inbox_cache(user_ids: List[int], notification_ids: List[in
         return
 
     try:
-        from app.database import safe_redis_pipeline
+        from app.database import RedisTarget, safe_redis_pipeline
 
         # Use Redis pipeline to batch all operations (E1 fix: N+1 → 1 round-trip)
         PIPELINE_BATCH_SIZE = 500  # Flush pipeline every 500 users to avoid huge buffers
         for batch_start in range(0, len(user_ids), PIPELINE_BATCH_SIZE):
             batch_end = min(batch_start + PIPELINE_BATCH_SIZE, len(user_ids))
-            async with safe_redis_pipeline(transaction=False) as pipe:
+            async with safe_redis_pipeline(transaction=False, dich=RedisTarget.CACHE) as pipe:
                 for user_id, notification_id in zip(
                     user_ids[batch_start:batch_end],
                     notification_ids[batch_start:batch_end]

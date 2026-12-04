@@ -363,6 +363,12 @@ OFFICER_TEMPLATE: PolicyTemplate = {
         {"subject": "{role}", "object": "/api/payments/intents", "action": "POST"},  # Create payment intent (online)
         {"subject": "{role}", "object": "/api/payments/intents/{id}", "action": "GET"},
         {"subject": "{role}", "object": "/api/payments/methods", "action": "GET"},
+        # R128 Q5 (03-12-2026) — KHỚP PRODUCTION đo 03-12 (R128): 2 dòng ALLOW production ĐÃ CÓ (migration
+        # ``leadreopen_b_20260609``) mà mẫu chưa có — Cán bộ xin mở lại lead / huỷ yêu cầu của mình. Không cấp quyền mới
+        # trên production. Kế toán kế thừa cán bộ ⇒ cũng có trên production lẫn CSDL thử (như mọi dòng khác của mẫu này).
+        # Chuỗi đối tượng giữ NGUYÊN VĂN như trong ``casbin_rule``. Khoá LV5: ``tests/unit/test_casbin_migration_con_cua_mau.py``.
+        {"subject": "{role}", "object": "/api/leads/{lead_id}/reopen-requests", "action": "POST"},  # leadreopen_b_20260609
+        {"subject": "{role}", "object": "/api/reopen-requests/{request_id}", "action": "DELETE"},  # leadreopen_b_20260609
         # NOTE (PR #324 Commit 5) — Officer DENY for /api/leads/export,
         # /bulk-assign, /bulk-delete, /distribution-preview was DESIGNED
         # here but NOT shipped. Reason: officer sits as an inheritance
@@ -827,6 +833,23 @@ MANAGER_TEMPLATE: PolicyTemplate = {
         {"subject": "{role}", "object": "/api/admin/commissions/{id}/approve", "action": "POST"},
         {"subject": "{role}", "object": "/api/admin/commissions/{id}/reject", "action": "POST"},
         {"subject": "{role}", "object": "/api/admin/commissions/{id}/pay", "action": "POST"},
+        # R128 Q5 (03-12-2026) — KHỚP PRODUCTION đo 03-12 (R128): 12 dòng ALLOW production ĐÃ CÓ (do migration ghi) mà
+        # mẫu chưa có. Không cấp quyền mới trên production — chỉ đưa mẫu về khớp. Thiếu ở mẫu thì CSDL thử dựng từ mẫu
+        # thiếu đúng các quyền này, và đường đồng bộ từ mẫu XOÁ chúng trên máy thật. Chuỗi đối tượng giữ NGUYÊN VĂN như
+        # trong ``casbin_rule`` (``{lead_id}``, ``{request_id}``), không đổi sang ``{id}``. Khoá LV5:
+        # ``tests/unit/test_casbin_migration_con_cua_mau.py``. Nguồn migration ghi ở cuối từng dòng.
+        {"subject": "{role}", "object": "/api/admissions/{id}/minor-correction", "action": "POST"},  # dd5m6n7o8p9q
+        {"subject": "{role}", "object": "/api/leads/{lead_id}/reopen", "action": "POST"},  # leadreopen_a_20260609
+        {"subject": "{role}", "object": "/api/reopen-requests", "action": "GET"},  # leadreopen_b_20260609
+        {"subject": "{role}", "object": "/api/reopen-requests/{request_id}/approve", "action": "POST"},  # leadreopen_b_20260609
+        {"subject": "{role}", "object": "/api/reopen-requests/{request_id}/reject", "action": "POST"},  # leadreopen_b_20260609
+        {"subject": "{role}", "object": "/api/programs", "action": "GET"},  # tcf20260626001
+        {"subject": "{role}", "object": "/api/v2/admissions/*/preview-priority-kv", "action": "POST"},  # q9_07_e0c
+        {"subject": "{role}", "object": "/api/v2/admissions/priority-objects/catalog", "action": "GET"},  # q9_07_e0c
+        {"subject": "{role}", "object": "/api/v2/admissions/*/priority-objects/*/verify", "action": "PATCH"},  # q9_07_e0c
+        {"subject": "{role}", "object": "/api/v2/admissions/*/priority-objects/*/reject", "action": "PATCH"},  # q9_07_e0c
+        {"subject": "{role}", "object": "/api/v2/admissions/*/priority-evidence/*/upload", "action": "POST"},  # q9_07_e4d
+        {"subject": "{role}", "object": "/api/v2/admissions/*/priority-evidence/*", "action": "DELETE"},  # q9_07_e4d
     ]
 }
 
