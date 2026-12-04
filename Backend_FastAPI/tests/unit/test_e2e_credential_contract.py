@@ -1104,6 +1104,7 @@ def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[st
     gan: dict[str, list] = {}
     rang_buoc: dict[str, list] = {}
     main_tu_pytest: set[str] = set()
+    mo_dun_pytest: set[str] = {"pytest"}
     for n in ast.walk(cay):
         if isinstance(n, ast.Call):
             ten = n.func.id if isinstance(n.func, ast.Name) else n.func.attr if isinstance(n.func, ast.Attribute) else None
@@ -1119,7 +1120,40 @@ def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[st
             rang_buoc.setdefault(n.arg, []).append(None)
         elif isinstance(n, ast.ImportFrom) and n.module == "pytest":
             main_tu_pytest |= {a.asname or a.name for a in n.names if a.name == "main"}
+        elif isinstance(n, ast.Import):
+            mo_dun_pytest |= {a.asname or a.name for a in n.names if a.name == "pytest"}
+    # Lượt sửa Codex lượt 2 (mục 2): bí danh — `import pytest as pt`, `from pytest import main as m`, `pt2 = pt`, `chay = pt.main`.
+    for _ in range(3):
+        for ten, cac_gt in gan.items():
+            for g in cac_gt:
+                if isinstance(g, ast.Name) and g.id in mo_dun_pytest:
+                    mo_dun_pytest.add(ten)
+                elif isinstance(g, ast.Name) and g.id in main_tu_pytest or (
+                    isinstance(g, ast.Attribute) and g.attr == "main" and isinstance(g.value, ast.Name)
+                    and g.value.id in mo_dun_pytest
+                ):
+                    main_tu_pytest.add(ten)
     khong_ro: list[str] = []
+    for n in ast.walk(cay):
+        # Đường tới pytest.main mà bộ đọc không theo được ⇒ ĐỎ: `getattr(pt, "main")`, truyền mô-đun / hàm đi nơi khác,
+        # `importlib.import_module("pytest")` / `__import__("pytest")`.
+        p = cha.get(n)
+        la_bi_danh = isinstance(p, ast.Assign) and len(p.targets) == 1 and isinstance(p.targets[0], ast.Name)
+        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and not la_bi_danh:
+            if n.id in mo_dun_pytest and not isinstance(p, ast.Attribute):
+                khong_ro.append("mô-đun pytest dùng qua đường không theo được: %s" % ast.unparse(p)[:120])
+            elif n.id in main_tu_pytest and not (isinstance(p, ast.Call) and p.func is n):
+                khong_ro.append("pytest.main dùng qua đường không theo được: %s" % ast.unparse(p)[:120])
+        elif (
+            isinstance(n, ast.Attribute) and n.attr == "main" and isinstance(n.value, ast.Name)
+            and n.value.id in mo_dun_pytest and not (isinstance(p, ast.Call) and p.func is n) and not la_bi_danh
+        ):
+            khong_ro.append("pytest.main dùng qua đường không theo được: %s" % ast.unparse(p)[:120])
+        elif (
+            isinstance(n, ast.Call) and n.args and _chuoi_hang(n.args[0]) == "pytest"
+            and (n.func.id if isinstance(n.func, ast.Name) else getattr(n.func, "attr", None)) in ("import_module", "__import__")
+        ):
+            khong_ro.append("nạp pytest động: %s" % ast.unparse(n)[:120])
 
     def ham_bao(n):
         while n in cha:
@@ -1134,7 +1168,7 @@ def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[st
     def la_pytest_main(c) -> bool:
         f = c.func
         return (
-            isinstance(f, ast.Attribute) and f.attr == "main" and isinstance(f.value, ast.Name) and f.value.id == "pytest"
+            isinstance(f, ast.Attribute) and f.attr == "main" and isinstance(f.value, ast.Name) and f.value.id in mo_dun_pytest
         ) or (isinstance(f, ast.Name) and f.id in main_tu_pytest)
 
     def la_ham_chay(c) -> bool:
@@ -3875,3 +3909,42 @@ class TestDayLenhPytestBiSuaLaDo:
     )
     def test_dung_chi_doc_hoac_truyen_thang_vao_ham_chay_van_xanh(self, noi_dung):
         assert _co_cam_trong_script(noi_dung) == []
+
+
+# ---------------------------------------------------------------------------
+# Lượt sửa Codex lượt 2 (mục 2): pytest gọi qua BÍ DANH vẫn bị nhận diện
+# ---------------------------------------------------------------------------
+class TestBiDanhPytest:
+    @pytest.mark.parametrize(
+        "noi_dung",
+        [
+            'import pytest as pt\n\npt.main(["-l"])\n',
+            'from pytest import main as m\n\nm(["tests", "-l"])\n',
+            'import pytest as pt\n\nq = pt\nq.main(["-l"])\n',
+            'import pytest\n\nchay = pytest.main\nchay(["-l"])\n',
+        ],
+        ids=["import-pytest-as-pt", "from-pytest-import-main-as-m", "gan-lai-mo-dun", "gan-ham-main"],
+    )
+    def test_bi_danh_pytest_main_bat_duoc_co_cam(self, noi_dung):
+        assert "-l" in _co_cam_trong_script(noi_dung)
+
+    @pytest.mark.parametrize(
+        "noi_dung",
+        [
+            'import pytest\n\ngetattr(pytest, "main")(["-l"])\n',
+            'import importlib\n\nimportlib.import_module("pytest").main(["-l"])\n',
+            'import pytest\n\nchay_qua(pytest.main)\n',
+        ],
+        ids=["getattr", "import-module-dong", "truyen-ham-main-di-noi-khac"],
+    )
+    def test_duong_toi_pytest_main_khong_theo_duoc_la_do(self, noi_dung):
+        thay = _co_cam_trong_script(noi_dung)
+        assert any("không phân tích tĩnh được" in x for x in thay), thay
+
+    def test_dung_pytest_binh_thuong_khong_do_nham(self):
+        """`pytest.mark` / `pytest.raises` / `pt.main(["-q"])` sạch — bí danh không làm đỏ nhầm."""
+        sach = (
+            'import pytest\nimport pytest as pt\n\n\n@pytest.mark.parametrize("x", [1])\ndef test_a(x):\n'
+            '    with pytest.raises(ValueError):\n        pass\n\n\npt.main(["-q"])\n'
+        )
+        assert _co_cam_trong_script(sach) == []
