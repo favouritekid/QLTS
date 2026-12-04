@@ -35,6 +35,8 @@ Lượt sửa Codex D4b-1 lượt 1 (04-12):
   bảo mật ⇒ chỉ Redis bảo mật thấy tác động; khoá cache ⇒ chỉ Redis chung thấy. Một hàm bọc gọi cứng
   ``_client_and_breaker(RedisTarget.CACHE)`` làm đỏ đúng ô ``[<hàm>-bao_mat]`` của nó. Ca tĩnh khoá bảng: mọi hàm công khai
   của ``database.py`` nhận khoá / chạm client / gọi bộ định tuyến phải có trong bảng hoặc trong danh sách loại trừ có lý do.
+* D4B-13 (Q5) — ``/health/detailed``: Redis bảo mật (đã tách) không trả lời ⇒ ``redis_cache`` = ``down`` (13a); ⇒ 503 (13b);
+  đối chứng Redis bảo mật sống ⇒ 200 + ``up`` (13c).
 * Mọi fixture / trợ giúp tách (``hai_redis``, ``tach_bang_doi_tuong``, ``_health_voi_redis_bao_mat``) thay CẢ HAI cầu dao
   (cache + bảo mật) bằng cầu dao MỚI qua ``_thay_hai_cau_dao`` (``monkeypatch`` tự trả lại) ⇒ không rò trạng thái cầu dao.
 """
@@ -735,3 +737,43 @@ def test_d4b_12_bang_ham_boc_du_moi_ham_nhan_khoa():
     assert (sorted(tim - khai), sorted(khai - tim)) == ([], []), (
         "(có trong database.py mà chưa khai, khai mà không còn trong database.py) = %r" % ((sorted(tim - khai), sorted(khai - tim)),)
     )
+
+
+# =============================================================================
+# D4B-13 — /health/detailed: Redis bảo mật (đã tách) không trả lời (Q5; main.py nhánh 2b)
+# =============================================================================
+# Q5 (owner chấp nhận gộp): thân phản hồi KHÔNG thêm khoá (R102) ⇒ Redis bảo mật không trả lời hiện ra ở ``redis_cache``
+# = ``down`` VÀ mã 503. Hai bất biến, hai ca (bỏ RIÊNG một trong hai dòng của nhánh ⇒ đúng một ca đỏ). Ca 13c là đối chứng:
+# cùng môi trường (CSDL / Celery giả trả lời, Redis chung FakeRedis sống) mà Redis bảo mật sống ⇒ 200 + ``up`` — chứng minh
+# 503 / ``down`` của 13a / 13b là do Redis bảo mật, không do phụ thuộc khác.
+
+
+class _RedisBaoMatKhongTraLoi:
+    """Redis bảo mật giả mà mọi lệnh đều mất kết nối (lớp lỗi THẬT của redis-py)."""
+
+    async def ping(self):
+        raise RedisConnectionError("tiêm lỗi: Redis bảo mật không trả lời")
+
+    async def info(self, section=None):
+        raise RedisConnectionError("tiêm lỗi: Redis bảo mật không trả lời")
+
+
+def _than(res) -> dict:
+    import json
+
+    return json.loads(res.body)
+
+
+async def test_d4b_13a_redis_bao_mat_khong_tra_loi_redis_cache_down(monkeypatch):
+    res, _ = await _health_voi_redis_bao_mat(monkeypatch, _RedisBaoMatKhongTraLoi())
+    assert _than(res)["redis_cache"] == {"status": "down"}, res.body
+
+
+async def test_d4b_13b_redis_bao_mat_khong_tra_loi_tra_503(monkeypatch):
+    res, _ = await _health_voi_redis_bao_mat(monkeypatch, _RedisBaoMatKhongTraLoi())
+    assert res.status_code == 503, (res.status_code, res.body)
+
+
+async def test_d4b_13c_doi_chung_redis_bao_mat_song_200_up(monkeypatch):
+    res, _ = await _health_voi_redis_bao_mat(monkeypatch, _RedisBaoMatGia("noeviction"))
+    assert (res.status_code, _than(res)["redis_cache"]) == (200, {"status": "up"}), res.body
