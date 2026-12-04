@@ -1705,6 +1705,10 @@ jobs:
           # sửa đã có lát riêng: `test_admission_confirm_lock.py` (Tier 2a), `test_admission_state_transitions.py` (Tier 4s).
           # Đoàn 3b (rà đoàn 3 J''3): `test_migration_go_sau_phu_du.py` — tĩnh, không CSDL: mọi revision nối sau gd2f20261119
           # có danh sách gỡ, mỗi `GO_SAU_*` phủ đủ các revision sau nó, fixture của từng test migration gỡ đúng thứ tự.
+          # Nợ 13 (04-12): migration `n13pkidx20261204` gỡ hai chỉ mục trùng khoá chính — test nâng / hạ qua ĐÚNG alembic
+          # trên Postgres thật (cùng khuôn + helper `test_gd2a_migration.py`, cạnh `test_migration_go_sau_phu_du.py` canh
+          # danh sách gỡ của nó) + khoá tĩnh "model khai chỉ mục trên khoá chính ⇒ phải có migration tạo". Ngoài mọi tier
+          # thì required check vẫn xanh mà không chạy (CLAUDE.md §11). WHOLE-FILE.
           - tier: Tier 5n — GĐ2 danh mục THCS + công cụ ghép
             tests: >-
               tests/unit/test_vn_school_thcs_noi_bo_ddl.py
@@ -1721,6 +1725,8 @@ jobs:
               tests/integration/test_race_condition_probe.py
               tests/unit/test_priority_override_service.py
               tests/unit/test_migration_go_sau_phu_du.py
+              tests/integration/test_n13_chi_muc_trung_khoa_chinh_migration.py
+              tests/unit/test_chi_muc_khoa_chinh_co_migration.py
           # Gói P1 (03-12-2026) — TÁCH `tests/security/test_admin_cache_security_keys.py` khỏi Tier 5 sang lát RIÊNG này.
           # Căn cứ ĐO (CI P1 run 47061427960, commit fb012af7): lượt đầu của lát `Tier 5 — Phase 2 engine prereqs` bị HUỶ ở
           # trần `timeout-minutes: 75` (0 đỏ); chạy lại đúng job đó XANH trong 51m29 (09:42:29Z → 10:33:58Z). Riêng tệp này

@@ -3,7 +3,7 @@
 
 Các test migration GĐ2 (``tests/integration/test_gd2a_migration.py``, ``test_gd2b_migration.py``,
 ``test_gd2c_c1_migration.py``, ``test_gd2c_c2_migration.py``, ``test_thcs_danh_muc_migration.py``,
-``test_thcs_mapping_migration.py``) dựng CSDL "ở revision ngay trước R" bằng ``create_all()`` của model HIỆN TẠI rồi gỡ
+``test_thcs_mapping_migration.py``, ``test_n13_chi_muc_trung_khoa_chinh_migration.py``) dựng CSDL "ở revision ngay trước R" bằng ``create_all()`` của model HIỆN TẠI rồi gỡ
 (``DROP``) phần của R và của MỌI revision nối sau R. Quên gỡ phần của một migration mới nối sau thì test cũ KHÔNG đỏ:
 migration mới đi nhánh "đã có, khớp định nghĩa" (``create_all`` dựng khớp) thay vì nhánh TẠO như production — mất đúng
 phép đo đường tạo mà không ai biết. Tệp này khoá điều ấy, KHÔNG cần CSDL, KHÔNG chạy fixture (đọc tệp + AST):
@@ -187,6 +187,8 @@ def test_go_sau_bang_ghep_moi_revision_noi_sau(ten, revision):
         ("test_thcs_mapping_migration", "csdl_truoc_map", "thcsmap20261122"),
         ("test_thcs_mapping_migration", "csdl_truoc_crg", "crgrevoke20261126"),
         ("test_thcs_mapping_migration", "csdl_truoc_emailfold", "emailfold20261128"),
+        ("test_n13_chi_muc_trung_khoa_chinh_migration", "csdl_truoc_n13", "n13pkidx20261204"),
+        ("test_n13_chi_muc_trung_khoa_chinh_migration", "csdl_truoc_n13_khong_chi_muc", "n13pkidx20261204"),
     ],
 )
 def test_fixture_go_moi_phan_noi_sau_roi_phan_cua_revision(ten_mod, ten_ham, revision):
