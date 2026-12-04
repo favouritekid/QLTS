@@ -29,8 +29,16 @@ Danh sách ca ↔ bảng kế hoạch §4:
 
 D4B-10 (cầu dao bảo mật bỏ qua OOM, Redis THẬT) ở ``tests/integration/test_d4b1_cau_dao_oom_real_redis.py``; D4B-11 (khoá tĩnh)
 ở ``tests/unit/test_d4b1_khoa_tinh_redis_bao_mat.py``.
+
+Lượt sửa Codex D4b-1 lượt 1 (04-12):
+* D4B-12 (K4) — ở chế độ ĐÃ TÁCH, TỪNG hàm bọc công khai nhận khoá của ``app/database.py`` (bảng ``QUAN_SAT_HAM_BOC``): khoá họ
+  bảo mật ⇒ chỉ Redis bảo mật thấy tác động; khoá cache ⇒ chỉ Redis chung thấy. Một hàm bọc gọi cứng
+  ``_client_and_breaker(RedisTarget.CACHE)`` làm đỏ đúng ô ``[<hàm>-bao_mat]`` của nó. Ca tĩnh khoá bảng: mọi hàm công khai
+  của ``database.py`` nhận khoá / chạm client / gọi bộ định tuyến phải có trong bảng hoặc trong danh sách loại trừ có lý do.
 """
+import ast
 import uuid
+from pathlib import Path
 from contextlib import contextmanager
 from datetime import timedelta
 from unittest.mock import AsyncMock, patch
@@ -517,3 +525,203 @@ def test_d4b_9_moi_truong_hai_url_trung_khoa_bao_mat_ve_redis_chung():
     assert settings.SECURITY_REDIS_URL == settings.REDIS_URL, "tiền đề: môi trường test chưa tách"
     client, breaker = db_module._client_and_breaker(redis_target_for_key("session:x"))
     assert (db_module.security_redis_client, client, breaker) == (None, db_module.redis_client, db_module.redis_breaker)
+
+
+# =============================================================================
+# D4B-12 — định tuyến theo TỪNG hàm bọc công khai (Codex D4b-1 lượt 1, K4)
+# =============================================================================
+# D4B-2 chỉ hỏi bảng định tuyến (``client_for_key``); một hàm bọc tự chọn client CỨNG (vd. ``safe_redis_set`` gọi
+# ``_client_and_breaker(RedisTarget.CACHE)``) lọt qua nó và qua cả bộ cũ (môi trường cũ chưa tách ⇒ hai đích một client).
+# Ở đây mỗi hàm bọc được GỌI THẬT ở chế độ ĐÃ TÁCH (``hai_redis``: hai FakeServer) và tác động được đo bằng client THÔ trên
+# TỪNG server: ``(đích thấy, nơi kia thấy)`` phải là ``(True, False)``.
+#
+# Khoá họ bảo mật dùng ``blacklist:`` cho MỌI hàm (họ chưa biến thể nào khác đụng tới — D4B-12 không lẫn với V1 ``session:`` /
+# V2 ``totp_used:``); khoá cache dùng họ ``d4b12:``. Hàm trả về MỘT bộ hai bool; seed cả hai server bằng giá trị KHÁC nhau
+# khi phép đo là đọc, để "đọc nhầm server" ra giá trị của server kia chứ không ra ``None`` mơ hồ.
+
+
+async def _qs_doc(goi, k, dich, khac, muc_tieu):
+    await dich.set(k, "D", ex=600)
+    await khac.set(k, "K", ex=600)
+    r = await goi(k)
+    return (r == "D", r == "K")
+
+
+async def _qs_ton_tai(goi, k, dich, khac, muc_tieu):
+    k1, k2 = k + "-1", k + "-2"
+    await dich.set(k1, "1", ex=600)
+    await khac.set(k2, "1", ex=600)
+    return (bool(await goi(k1)), bool(await goi(k2)))
+
+
+async def _qs_ghi(goi, k, dich, khac, muc_tieu):
+    await goi(k)
+    return (bool(await dich.exists(k)), bool(await khac.exists(k)))
+
+
+async def _qs_xoa(goi, k, dich, khac, muc_tieu):
+    await dich.set(k, "D", ex=600)
+    await khac.set(k, "K", ex=600)
+    await goi(k)
+    return (not await dich.exists(k), not await khac.exists(k))
+
+
+async def _qs_ttl(goi, k, dich, khac, muc_tieu):
+    await dich.set(k, "D", ex=1000)
+    await khac.set(k, "K", ex=5000)
+    r = await goi(k)
+    return (0 < r <= 1000, r > 1000)
+
+
+async def _qs_lrange(goi, k, dich, khac, muc_tieu):
+    await dich.rpush(k, "D")
+    await khac.rpush(k, "K")
+    r = await goi(k)
+    return ("D" in r, "K" in r)
+
+
+async def _qs_ltrim(goi, k, dich, khac, muc_tieu):
+    await dich.rpush(k, "a", "b", "c")
+    await khac.rpush(k, "a", "b", "c")
+    await goi(k)
+    return (await dich.llen(k) == 1, await khac.llen(k) == 1)
+
+
+async def _qs_expire(goi, k, dich, khac, muc_tieu):
+    await dich.set(k, "D")
+    await khac.set(k, "K")
+    await goi(k)
+    return (await dich.ttl(k) > 0, await khac.ttl(k) > 0)
+
+
+async def _qs_so_va_ghi_de(goi, k, dich, khac, muc_tieu):
+    await dich.set(k, "cu", ex=600)
+    await khac.set(k, "cu", ex=600)
+    await goi(k)
+    return (await dich.get(k) == "moi", await khac.get(k) == "moi")
+
+
+async def _qs_doi_ma(goi, k, dich, khac, muc_tieu):
+    """Con trỏ, mã và tiền tố mã đều cùng họ với ``k`` (cùng đích) — hàm bọc nhận ba khoá."""
+    await db_module.redis_swap_link_code_or_raise(k + "-p", k + ":AB12CD", "AB12CD", "41", 600, k + ":", "d4b12")
+    return (bool(await dich.exists(k + "-p")), bool(await khac.exists(k + "-p")))
+
+
+async def _qs_pipeline(goi, k, dich, khac, muc_tieu):
+    async with db_module.safe_redis_pipeline(transaction=True, dich=muc_tieu) as pipe:
+        pipe.set(k, "1", ex=600)
+        await pipe.execute()
+    return (bool(await dich.exists(k)), bool(await khac.exists(k)))
+
+
+async def _qs_khoa_phan_tan(goi, k, dich, khac, muc_tieu):
+    khoa = f"lock:{k}"
+    async with db_module.redis_distributed_lock(k, timeout=30):
+        return (bool(await dich.exists(khoa)), bool(await khac.exists(khoa)))
+
+
+#: BẢNG hàm bọc công khai nhận khoá của ``app/database.py`` → (cách đo, lời gọi). Lời gọi lấy hàm qua ``getattr`` LÚC GỌI
+#: (đổi tên hàm ⇒ ``AttributeError``, không lặng lẽ đo hàm khác). Ca tĩnh ``test_d4b_12_bang_ham_boc_du_moi_ham_nhan_khoa``
+#: buộc bảng này trùng danh sách liệt kê BẰNG MÁY.
+QUAN_SAT_HAM_BOC = {
+    "safe_redis_get": (_qs_doc, lambda k: db_module.safe_redis_get(k)),
+    "safe_redis_exists": (_qs_ton_tai, lambda k: db_module.safe_redis_exists(k)),
+    "safe_redis_set": (_qs_ghi, lambda k: db_module.safe_redis_set(k, "1", ex=600)),
+    "safe_redis_delete": (_qs_xoa, lambda k: db_module.safe_redis_delete(k)),
+    "safe_redis_getdel": (_qs_doc, lambda k: db_module.safe_redis_getdel(k)),
+    "safe_redis_lpush": (_qs_ghi, lambda k: db_module.safe_redis_lpush(k, "x")),
+    "safe_redis_ltrim": (_qs_ltrim, lambda k: db_module.safe_redis_ltrim(k, 0, 0)),
+    "safe_redis_lrange": (_qs_lrange, lambda k: db_module.safe_redis_lrange(k, 0, -1)),
+    "safe_redis_ttl": (_qs_ttl, lambda k: db_module.safe_redis_ttl(k)),
+    "safe_redis_expire": (_qs_expire, lambda k: db_module.safe_redis_expire(k, 500)),
+    "safe_redis_incr": (_qs_ghi, lambda k: db_module.safe_redis_incr(k)),
+    "safe_redis_khoa_ton_tai": (_qs_ton_tai, lambda k: db_module.safe_redis_khoa_ton_tai(k, "d4b12")),
+    "safe_redis_reserve_attempt": (_qs_ghi, lambda k: db_module.safe_redis_reserve_attempt(k, 300, 5)),
+    "safe_redis_consume_totp_counter": (_qs_ghi, lambda k: db_module.safe_redis_consume_totp_counter(k, 5, 60)),
+    "safe_redis_claim_once": (_qs_ghi, lambda k: db_module.safe_redis_claim_once(k, "1", 60)),
+    "redis_get_or_raise": (_qs_doc, lambda k: db_module.redis_get_or_raise(k, "d4b12")),
+    "redis_exists_or_raise": (_qs_ton_tai, lambda k: db_module.redis_exists_or_raise(k, "d4b12")),
+    "redis_ttl_or_raise": (_qs_ttl, lambda k: db_module.redis_ttl_or_raise(k, "d4b12")),
+    "redis_set_or_raise": (_qs_ghi, lambda k: db_module.redis_set_or_raise(k, "1", 600, "d4b12")),
+    "redis_delete_or_raise": (_qs_xoa, lambda k: db_module.redis_delete_or_raise(k, "d4b12")),
+    "redis_compare_and_set_or_raise": (
+        _qs_so_va_ghi_de, lambda k: db_module.redis_compare_and_set_or_raise(k, "cu", "moi", 600, "d4b12"),
+    ),
+    "redis_swap_link_code_or_raise": (_qs_doi_ma, None),
+    "redis_count_failure_or_raise": (_qs_ghi, lambda k: db_module.redis_count_failure_or_raise(k, 300, "d4b12")),
+    "redis_fixed_window_incr_or_raise": (_qs_ghi, lambda k: db_module.redis_fixed_window_incr_or_raise(k, 60, "d4b12")),
+    "safe_redis_pipeline": (_qs_pipeline, None),
+    "redis_distributed_lock": (_qs_khoa_phan_tan, None),
+}
+
+#: Hàm chỉ đo được ở MỘT hướng (khoá do hàm tự dựng, nơi gọi không chọn được họ): ``redis_distributed_lock`` luôn ghi
+#: ``lock:{tên}`` — họ cache.
+CHI_HUONG_CACHE = {"redis_distributed_lock"}
+
+#: Hàm công khai của ``database.py`` mà phép liệt kê tĩnh bắt được (nhận khoá / chạm client / gọi bộ định tuyến) nhưng KHÔNG
+#: phải hàm bọc ghi / đọc theo khoá — kèm lý do. Thêm hàm vào đây = khẳng định nó không gửi lệnh theo khoá nào.
+KHONG_PHAI_HAM_BOC_THEO_KHOA = {
+    "get_redis": "trả client CACHE thô cho nơi gọi cũ (khoá tĩnh D4B-11a canh nơi dùng client thô)",
+    "is_security_key": "vị từ thuần, không gọi Redis",
+    "is_admin_cache_protected_key": "vị từ thuần, không gọi Redis",
+    "is_security_redis_separate": "chỉ đọc biến toàn cục, không gọi Redis",
+    "redis_target_for_key": "chính bảng định tuyến (D4B-2 đo), không gọi Redis",
+    "client_for_key": "chính bộ định tuyến (D4B-2 đo), không gọi Redis",
+    "safe_redis_ping": "PING Redis chung, không khoá",
+    "check_security_redis": "PING + INFO Redis bảo mật, không khoá (D4B-7 / D4B-13 đo)",
+}
+
+CAP_HAM_BOC_HUONG = [
+    (ten, huong)
+    for ten in sorted(QUAN_SAT_HAM_BOC)
+    for huong in ("bao_mat", "cache")
+    if not (huong == "bao_mat" and ten in CHI_HUONG_CACHE)
+]
+
+
+@pytest.mark.parametrize("ten,huong", CAP_HAM_BOC_HUONG, ids=[f"{t}-{h}" for t, h in CAP_HAM_BOC_HUONG])
+async def test_d4b_12_ham_boc_dinh_tuyen_dung_dich(hai_redis, ten, huong):
+    tho_cache, tho_bm = hai_redis
+    duoi = uuid.uuid4().hex[:8]
+    if huong == "bao_mat":
+        k, dich, khac, muc_tieu = f"blacklist:d4b12-{ten}-{duoi}", tho_bm, tho_cache, RedisTarget.SECURITY
+    else:
+        k, dich, khac, muc_tieu = f"d4b12:{ten}:{duoi}", tho_cache, tho_bm, RedisTarget.CACHE
+    do, goi = QUAN_SAT_HAM_BOC[ten]
+    quan_sat = await do(goi, k, dich, khac, muc_tieu)
+    assert quan_sat == (True, False), (
+        "%s với khoá %s: (Redis %s thấy, Redis kia thấy) = %r — mong (True, False)" % (ten, huong, huong, quan_sat)
+    )
+
+
+def _liet_ke_ham_cong_khai_nhan_khoa() -> set:
+    """Hàm công khai (không ``_`` đầu) cấp module của ``app/database.py`` mà: có tham số ``key`` / ``*_key`` / ``lock_name``,
+    HOẶC gọi một bộ định tuyến nội bộ, HOẶC chạm tên client toàn cục."""
+    cay = ast.parse(Path(db_module.__file__).read_text(encoding="utf-8"))
+    noi_bo = {"_call_routed", "_call_or_raise_unavailable", "_route", "_client_and_breaker"}
+    ten_client = {"redis_client", "security_redis_client"}
+    tim = set()
+    for n in cay.body:
+        if not isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) or n.name.startswith("_"):
+            continue
+        tham_so = [a.arg for a in n.args.posonlyargs + n.args.args + n.args.kwonlyargs]
+        if n.args.vararg:
+            tham_so.append(n.args.vararg.arg)
+        nhan_khoa = any(p == "key" or p.endswith("_key") or p == "lock_name" for p in tham_so)
+        goi_noi_bo = any(
+            isinstance(c, ast.Call) and isinstance(c.func, ast.Name) and c.func.id in noi_bo for c in ast.walk(n)
+        )
+        cham_client = any(isinstance(x, ast.Name) and x.id in ten_client for x in ast.walk(n))
+        if nhan_khoa or goi_noi_bo or cham_client:
+            tim.add(n.name)
+    return tim
+
+
+def test_d4b_12_bang_ham_boc_du_moi_ham_nhan_khoa():
+    """Hàm bọc MỚI nhận khoá mà không vào ``QUAN_SAT_HAM_BOC`` (và không được loại trừ có lý do) ⇒ ĐỎ: không hàm nào thoát
+    phép đo định tuyến D4B-12."""
+    tim = _liet_ke_ham_cong_khai_nhan_khoa()
+    khai = set(QUAN_SAT_HAM_BOC) | set(KHONG_PHAI_HAM_BOC_THEO_KHOA)
+    assert (sorted(tim - khai), sorted(khai - tim)) == ([], []), (
+        "(có trong database.py mà chưa khai, khai mà không còn trong database.py) = %r" % ((sorted(tim - khai), sorted(khai - tim)),)
+    )
