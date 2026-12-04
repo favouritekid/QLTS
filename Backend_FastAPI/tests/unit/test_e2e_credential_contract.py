@@ -1210,9 +1210,7 @@ def _loi_goi_trong_lenh(van_ban: str, sau: int = 0) -> list[tuple[str, str, str]
             ra.append((g[0], g[1], cd))
     for mo, than in cac_than:
         loai = _loai_than_heredoc(mo)
-        if loai == "python":
-            ra += _loi_goi_trong_python(than)
-        elif loai == "shell" and sau < 4:
+        if loai == "shell" and sau < 4:
             ra += _loi_goi_trong_lenh(than, sau + 1)
     return ra
 
