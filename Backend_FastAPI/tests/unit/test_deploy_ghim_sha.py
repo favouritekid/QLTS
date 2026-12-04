@@ -1786,7 +1786,13 @@ def _kiem_o2_nhom_deploy_doc_quyen(cac_wf: dict) -> None:
 
 
 #: Vân tay NGỮ NGHĨA của job reaper, lấy tại nền 876be1a4 (trước O2).
-_VAN_TAY_REAPER = "f3ea555ac19f555f2723723407cb683ab5946c5b1830f8b233289a50007bd559"
+#: 04-12-2026 (R146, gói P6): đổi tên hàm cục bộ `call` → `goi_api_github` trong
+#: đoạn Python của reaper (tránh trùng tên hàm chạy lệnh của khoá P6). Hành vi
+#: KHÔNG đổi — đo bằng máy: thay ngược `goi_api_github(` → `call(` trong bản mới
+#: cho đúng vân tay cũ f3ea555ac19f555f2723723407cb683ab5946c5b1830f8b233289a50007bd559.
+#: Giả định O2 (U1/U2/U9) không chạm: `if`, `needs`, `permissions`, bộ lọc
+#: `status`, mã huỷ giữ nguyên.
+_VAN_TAY_REAPER = "631c1d94e94d90831a7be02fab77c0eb4a9bece99a2ab162c194544caeff1ac1"
 
 
 def _van_tay_reaper(van_ban: str) -> str:
