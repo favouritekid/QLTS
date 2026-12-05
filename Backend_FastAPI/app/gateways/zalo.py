@@ -374,7 +374,7 @@ class ZaloGateway:
                 if isinstance(e, httpx.HTTPError)
                 else ZALO_LABEL_INVALID_RESPONSE
             )
-            log.error("Zalo API call failed", error_type=type(e).__name__, error_label=label)
+            log.error("Zalo API call failed", error=str(e))
             return ZaloSendResult(
                 success=False,
                 error_code=-998,
