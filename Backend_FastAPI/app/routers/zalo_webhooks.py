@@ -265,7 +265,7 @@ async def _handle_delivery_status(db: AsyncSession, data: dict):
 
         delivery.status = "failed"
         delivery.error_reason = (
-            f"Zalo callback error {normalize_zalo_code(error_code)}: {ZALO_LABEL_PROVIDER_ERROR}"
+            f"Zalo callback error {error_code}: {status}"
         )
 
     await db.commit()
