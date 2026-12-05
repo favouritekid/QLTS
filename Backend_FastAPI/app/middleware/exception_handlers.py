@@ -655,7 +655,7 @@ class PasswordRouteVerdict:
 
     @property
     def receives_password(self) -> bool:
-        if self.unreadable is not None or self.password_names:
+        if self.password_names:  # BIEN THE: bo fail-safe
             return True
         if any(k in MANUAL_BODY_PASSWORD_ROUTES for k in self.keys):
             return True
