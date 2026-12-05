@@ -1466,7 +1466,7 @@ def _theo_ten(e, gan: dict | None, la_dau, sau: int = 0, da_xet: frozenset = fro
     if e is None:
         return False
     if sau > _TRAN_THEO_TEN:
-        return True
+        return False
     for x in ast.walk(e):
         if la_dau(x):
             return True
