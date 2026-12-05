@@ -173,11 +173,8 @@ async def zalo_webhook(
             signature_valid=sig_ok,
             uid=_safe_log_id(uid, _ZALO_UID_RE),
             error_code=normalize_zalo_code(data.get("error", 0)) if isinstance(data, dict) else None,
-            msg_id=_safe_log_id(
-                (data.get("msg_id") if isinstance(data, dict) else None)
-                or (_msg.get("msg_id") if isinstance(_msg, dict) else None),
-                _MSG_ID_RE,
-            ),
+            msg_id=(data.get("msg_id") if isinstance(data, dict) else None)
+            or (_msg.get("msg_id") if isinstance(_msg, dict) else None),
             tracking_id=_safe_log_id(
                 data.get("tracking_id") if isinstance(data, dict) else None, _TRACKING_ID_RE
             ),
