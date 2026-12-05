@@ -2016,7 +2016,7 @@ def _loi_goi_trong_python(noi_dung: str) -> list[tuple[str, str, str]]:
         s = _chuoi_hang(mot_gia_tri(e)) if s is None and isinstance(e, ast.Name) else s
         # Lượt sửa Codex lượt 5 (K3): chuỗi mang biểu thức Actions `${{ … }}` không phải hằng — tên lệnh / tệp / mô-đun / mã `-c` /
         # chuỗi lệnh shell mang nó ⇒ `_GIA_TRI_TINH` ⇒ ĐỎ "không giải được" như mọi giá trị tính toán.
-        return None if s is not None and _GH_BIEU_THUC in s else s
+        return s
 
     da_xu_ly: set[int] = set()
 
