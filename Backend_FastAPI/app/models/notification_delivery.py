@@ -19,7 +19,7 @@ from .base import Base
 class NotificationDelivery(Base):
     __tablename__ = "notification_delivery"
 
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
 
     # Link to inbox Notification row (nullable for external recipients)
     notification_id = Column(
