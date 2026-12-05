@@ -29,8 +29,11 @@ import hashlib
 import json
 import os
 import re
+import socketserver
 import subprocess
 import sys
+import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -871,37 +874,339 @@ async def test_b23_cong_cu_khong_in_pii(client, nam_hien_hanh, toi_thieu, rc, ke
     assert not la, la
 
 
-_LENH_GHI_REDIS = re.compile(
-    r"^cmdstat_(set\w*|mset\w*|getset|getdel|incr\w*|decr\w*|append|del|unlink|expire\w*|pexpire\w*|persist|rename\w*|"
-    r"h(set|mset|setnx|del|incr\w*)|[lr]push\w*|[lr]pop\w*|lset|lrem|ltrim|s(add|rem|pop|move)|z(add|rem\w*|incrby|pop\w*)|"
-    r"eval\w*|fcall\w*|publish|xadd|xdel|xtrim|flush\w*|copy|move|restore)$"
+# ── B24 — công cụ KHÔNG ghi Redis: đo ở MÁY ĐẾM LỆNH, không ở Redis của tiến trình ca ──────────────────────────────────────
+# Cách đo CŨ (``INFO commandstats`` + ``DBSIZE`` qua ``redis.asyncio.from_url(settings.REDIS_URL)`` của ca) hỏng HAI lần:
+#   1. ``tests/fixtures/redis.py`` thay ``redis.asyncio.from_url`` bằng FakeRedis TRƯỚC khi nạp app ⇒ client của ca là FakeRedis,
+#      không có ``INFO`` (CI run 47503443321, Tier 5n: ``unknown command 'info'``) — ca chết ở bước chụp, chưa hề đo công cụ.
+#   2. công cụ chạy ở TIẾN TRÌNH CON, nơi không ai vá Redis ⇒ nó nói chuyện với Redis THẬT (service của CI), không bao giờ với
+#      FakeRedis của ca. Dù ``INFO`` có chạy, ca vẫn nhìn nhầm máy: công cụ ghi một khoá qua client riêng cũng KHÔNG làm đổi gì
+#      ở chỗ ca nhìn ⇒ xanh giả (biến thể ``bien-the/l1b3r-v-b29-cong-cu-ghi-redis`` ghi bằng ``redis.Redis.from_url`` riêng).
+# Cách đo MỚI: dựng MỘT máy chủ giao thức Redis tối thiểu ngay trong tiến trình ca (``_MayDemLenhRedis``: 127.0.0.1, cổng tự
+# chọn, trả lời như một Redis RỖNG) và CHUYỂN HƯỚNG mọi kết nối redis-py của tiến trình công cụ về nó bằng ``sitecustomize``
+# (``PYTHONPATH`` đầu danh sách, vá ``Connection.__init__`` của CẢ ``redis.connection`` lẫn ``redis.asyncio.connection``).
+# Tiến trình con kế thừa môi trường nên cũng bị chuyển hướng. Máy đếm ghi MỌI lệnh nhận được — chỉ TÊN lệnh, không khoá / giá trị.
+# Vì sao chọn cách này, không chụp keyspace trước / sau:
+#   * không phụ thuộc loại Redis (Redis thật hay giả, có ``INFO`` hay không) và KHÔNG cần Redis ngoài (chạy được cả máy dev
+#     không có service);
+#   * thấy cả lệnh ghi KHÔNG đổi trạng thái (``SET … NX`` khi khoá đã có, ``DEL`` khoá không tồn tại, ``EXPIRE``, ``PUBLISH``) —
+#     chụp keyspace không thấy; thấy cả ghi sang DB khác (``db=9``) và qua client công cụ TỰ dựng với URL / host viết cứng
+#     (chuyển hướng theo lớp kết nối, không theo URL trong cấu hình);
+#   * lệnh "lạ" bị coi là GHI (danh sách CHỈ-ĐỌC là danh sách trắng — ``GETEX``, ``LMOVE``, ``SORT … STORE`` không lọt).
+# Giới hạn đã biết: không thấy client KHÔNG dùng redis-py (socket thô), tiến trình con xoá môi trường (``env={}``), ổ ``unix://``
+# và ``rediss://`` (TLS tới máy đếm không có). Công cụ không có lý do chính đáng nào để làm các việc ấy.
+_LENH_CO_LENH_CON = frozenset({"CLIENT", "CONFIG", "SCRIPT", "FUNCTION", "ACL", "OBJECT", "XINFO", "XGROUP", "MEMORY", "PUBSUB", "CLUSTER", "COMMAND", "LATENCY", "MODULE", "SLOWLOG", "DEBUG"})
+#: Danh sách TRẮNG: bắt tay kết nối + lệnh chỉ đọc. Tên ngoài danh sách (kể cả tên chưa từng thấy, hay không đọc được) = GHI.
+_LENH_CHI_DOC = frozenset(
+    {"AUTH", "HELLO", "SELECT", "PING", "ECHO", "QUIT", "RESET", "READONLY", "CLIENT SETINFO", "CLIENT SETNAME", "CLIENT ID", "CLIENT GETNAME", "CLIENT INFO"}
+    | {"INFO", "DBSIZE", "TIME", "GET", "MGET", "GETRANGE", "STRLEN", "EXISTS", "TTL", "PTTL", "EXPIRETIME", "PEXPIRETIME", "TYPE", "KEYS", "SCAN", "RANDOMKEY", "DUMP"}
+    | {"HGET", "HMGET", "HGETALL", "HKEYS", "HVALS", "HLEN", "HEXISTS", "HSTRLEN", "HSCAN", "LRANGE", "LLEN", "LINDEX", "LPOS"}
+    | {"SMEMBERS", "SISMEMBER", "SMISMEMBER", "SCARD", "SRANDMEMBER", "SSCAN", "SINTER", "SUNION", "SDIFF"}
+    | {"ZRANGE", "ZRANGEBYSCORE", "ZREVRANGE", "ZREVRANGEBYSCORE", "ZRANGEBYLEX", "ZSCORE", "ZMSCORE", "ZCARD", "ZCOUNT", "ZLEXCOUNT", "ZRANK", "ZREVRANK", "ZSCAN"}
+    | {"BITCOUNT", "GETBIT", "BITPOS", "PFCOUNT", "XLEN", "XRANGE", "XREVRANGE", "OBJECT ENCODING", "OBJECT IDLETIME", "OBJECT FREQ", "OBJECT REFCOUNT", "MEMORY USAGE", "SCRIPT EXISTS"}
 )
+#: Trả lời của "Redis rỗng". Mặc định ``+OK``; chỉ liệt kê lệnh đọc mà một client thật sẽ hiểu sai nếu nhận ``+OK``.
+_TRA_LOI_REDIS_RONG = {
+    "PING": b"+PONG\r\n",
+    **{ten: b"$-1\r\n" for ten in ("GET", "HGET", "LINDEX", "ZSCORE", "RANDOMKEY")},
+    **{ten: b":0\r\n" for ten in ("EXISTS", "STRLEN", "LLEN", "SCARD", "HLEN", "ZCARD", "DBSIZE", "SISMEMBER", "HEXISTS")},
+    **{ten: b":-2\r\n" for ten in ("TTL", "PTTL")},
+    **{ten: b"*0\r\n" for ten in ("KEYS", "SMEMBERS", "LRANGE", "HGETALL", "HKEYS", "HVALS", "ZRANGE", "MGET")},
+    "SCAN": b"*2\r\n$1\r\n0\r\n*0\r\n",
+}
+
+_SITECUSTOMIZE_CHUYEN_HUONG_REDIS = r'''
+import json
+import os
+
+_DICH = os.environ.get("QLTS_B24_DICH")
 
 
-async def test_b24_cong_cu_khong_ghi_redis(client, nam_hien_hanh):
-    """[PHẢI-ĐO] (i) Redis đóng ⇒ công cụ vẫn rc 0; (ii) Redis thật: số lệnh GHI + ``DBSIZE`` mọi DB trước = sau."""
-    import redis.asyncio as aioredis
+def _cai(dich):
+    import redis.asyncio.connection as ket_noi_bat_dong_bo
+    import redis.connection as ket_noi_dong_bo
 
-    from app.config import settings
+    host, _, cong = dich.rpartition(":")
+    cong = int(cong)
+    da_gan = []
+    for mo_dun in (ket_noi_dong_bo, ket_noi_bat_dong_bo):
+        lop = mo_dun.Connection
+        goc = lop.__dict__["__init__"]
 
+        def khoi_tao(self, *doi_so, _goc=goc, **tu_khoa):
+            _goc(self, *doi_so, **tu_khoa)
+            self.host, self.port = host, cong
+
+        lop.__init__ = khoi_tao
+        if lop.__dict__["__init__"] is not khoi_tao:
+            raise RuntimeError("khong va duoc Connection.__init__")
+        da_gan.append(mo_dun.__name__ + ".Connection")
+    with open(os.environ["QLTS_B24_SAN_SANG"], "a", encoding="utf-8") as tep:
+        tep.write(json.dumps({"da_gan": da_gan, "dich": dich, "pid": os.getpid()}) + "\n")
+
+
+if _DICH:
+    _cai(_DICH)
+'''
+
+
+def _tach_mot_lenh(buf: bytes):
+    """``(đối số, phần còn lại)`` nếu ``buf`` mở đầu bằng ĐỦ một mảng RESP ``*N\\r\\n$L\\r\\n<L byte>\\r\\n…``; ``(None, buf)`` nếu
+    còn thiếu byte; ``ValueError`` nếu không phải RESP (redis-py luôn gửi mảng bulk-string)."""
+    if not buf:
+        return None, buf
+    if buf[:1] != b"*":
+        raise ValueError("không phải mảng RESP")
+    j = buf.find(b"\r\n")
+    if j < 0:
+        return None, buf
+    so, i, dau = int(buf[1:j]), j + 2, []
+    for _ in range(so):
+        if i >= len(buf):
+            return None, buf
+        if buf[i : i + 1] != b"$":
+            raise ValueError("không phải bulk string")
+        j = buf.find(b"\r\n", i)
+        if j < 0:
+            return None, buf
+        dai = int(buf[i + 1 : j])
+        i = j + 2
+        if len(buf) < i + dai + 2:
+            return None, buf
+        dau.append(buf[i : i + dai])
+        i += dai + 2
+    if not dau:
+        raise ValueError("lệnh rỗng")
+    return dau, buf[i:]
+
+
+def _ten_lenh(dau) -> str:
+    ten = dau[0].decode("utf-8", "replace").upper()
+    if ten in _LENH_CO_LENH_CON and len(dau) > 1:
+        ten += " " + dau[1].decode("utf-8", "replace").upper()
+    return ten
+
+
+def _lenh_ngoai_danh_sach_chi_doc(ten_lenh) -> list:
+    return sorted({t for t in ten_lenh if t not in _LENH_CHI_DOC})
+
+
+class _XuLyKetNoiRedis(socketserver.BaseRequestHandler):
+    def handle(self):
+        may, buf = self.server, b""
+        try:
+            while True:
+                du_lieu = self.request.recv(65536)
+                if not du_lieu:
+                    return
+                buf += du_lieu
+                while True:
+                    try:
+                        dau, buf = _tach_mot_lenh(buf)
+                    except ValueError:
+                        may.ghi_lenh("?KHONG-DOC-DUOC")
+                        return
+                    if dau is None:
+                        break
+                    ten = _ten_lenh(dau)
+                    may.ghi_lenh(ten)
+                    self.request.sendall(_TRA_LOI_REDIS_RONG.get(ten, b"+OK\r\n"))
+        except OSError:
+            return
+        finally:
+            may.dong_ket_noi()
+
+
+class _MayDemLenhRedis(socketserver.ThreadingTCPServer):
+    """Redis RỖNG tối thiểu ở ``127.0.0.1:<cong>`` — ghi TÊN mọi lệnh nhận được vào ``da_nhan`` (xem khối chú thích đầu mục B24)."""
+
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(self):
+        super().__init__(("127.0.0.1", 0), _XuLyKetNoiRedis)
+        self.cong = self.server_address[1]
+        self.da_nhan, self.dang_mo, self.khoa = [], 0, threading.Lock()
+
+    def __enter__(self):
+        threading.Thread(target=self.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+        return self
+
+    def __exit__(self, *_):
+        self.shutdown()
+        self.server_close()
+
+    def process_request(self, request, client_address):
+        with self.khoa:  # tính TRƯỚC khi tạo luồng: ``doi_het`` không được thấy 0 khi một kết nối đã được nhận mà chưa có luồng
+            self.dang_mo += 1
+        super().process_request(request, client_address)
+
+    def ghi_lenh(self, ten):
+        with self.khoa:
+            self.da_nhan.append(ten)
+
+    def dong_ket_noi(self):
+        with self.khoa:
+            self.dang_mo -= 1
+
+    def doi_het(self, toi_da=20.0):
+        """Gọi SAU khi tiến trình đo đã thoát: chờ ``dang_mo`` về 0 — client đã thoát ⇒ mỗi luồng xử lý hết dữ liệu còn trong bộ
+        đệm rồi gặp EOF. Không đọc ``da_nhan`` khi còn lệnh đang bay (ca "gửi rồi thoát ngay": ``gui-roi-thoat-ngay…``). Kết nối
+        mới nào cũng đã chờ trả lời bắt tay (``CLIENT SETINFO``) của máy đếm nên luôn được tính vào ``dang_mo`` từ trước."""
+        han = time.monotonic() + toi_da
+        while time.monotonic() < han:
+            with self.khoa:
+                if self.dang_mo == 0:
+                    return
+            time.sleep(0.02)
+        raise AssertionError("còn kết nối tới máy đếm lệnh sau %.0fs — chưa biết đã nhận đủ lệnh chưa" % toi_da)
+
+
+def _moi_truong_may_dem(tmp_path, may) -> tuple:
+    """``(biến môi trường thêm, tệp "đã sẵn sàng")`` — chuyển hướng redis-py của tiến trình chạy bằng môi trường này về ``may``."""
+    thu_muc = tmp_path / "chuyen-huong-redis"
+    thu_muc.mkdir(exist_ok=True)
+    (thu_muc / "sitecustomize.py").write_text(_SITECUSTOMIZE_CHUYEN_HUONG_REDIS, encoding="utf-8")
+    san_sang = tmp_path / "san-sang.jsonl"
+    san_sang.write_text("", encoding="utf-8")
+    cu = os.environ.get("PYTHONPATH")
+    return {
+        "PYTHONPATH": str(thu_muc) + (os.pathsep + cu if cu else ""),
+        "QLTS_B24_DICH": "127.0.0.1:%d" % may.cong,
+        "QLTS_B24_SAN_SANG": str(san_sang),
+    }, san_sang
+
+
+def _so_tien_trinh_da_chuyen_huong(san_sang) -> int:
+    """Số tiến trình mà ``sitecustomize`` báo đã vá xong CẢ HAI lớp kết nối. 0 ⇒ phép đo KHÔNG chạy (đỏ — chống xanh giả)."""
+    so = 0
+    for dong in san_sang.read_text(encoding="utf-8").splitlines():
+        assert json.loads(dong)["da_gan"] == ["redis.connection.Connection", "redis.asyncio.connection.Connection"], dong
+        so += 1
+    return so
+
+
+async def test_b24_cong_cu_khong_ghi_redis(client, nam_hien_hanh, tmp_path):
+    """[PHẢI-ĐO] (i) Redis đóng ⇒ công cụ vẫn rc 0; (ii) mọi kết nối redis-py của công cụ về MÁY ĐẾM ⇒ không một lệnh ngoài
+    danh sách chỉ-đọc (cách đo + lý do: khối chú thích đầu mục)."""
     await _nguoi("b24_admin", "admin", None)
     kq = _chay_cong_cu("--toi-thieu", "0", REDIS_URL="redis://127.0.0.1:1/0")
     assert kq.returncode == 0, (kq.stdout[-1500:], kq.stderr[-1500:])
-    # Một client cho MỖI DB (không `SELECT` trên kết nối của pool — lệnh kế có thể đi kết nối khác).
-    r = [aioredis.from_url(settings.REDIS_URL, db=so) for so in range(16)]
-    try:
-        async def chup():
-            ghi = {k: v["calls"] for k, v in (await r[0].info("commandstats")).items() if _LENH_GHI_REDIS.match(k)}
-            return ghi, [await c.dbsize() for c in r]
-
-        truoc = await chup()
-        kq = _chay_cong_cu("--toi-thieu", "0")
-        sau = await chup()
-    finally:
-        for c in r:
-            await c.aclose()
+    with _MayDemLenhRedis() as may:
+        them, san_sang = _moi_truong_may_dem(tmp_path, may)
+        kq = _chay_cong_cu("--toi-thieu", "0", **them)
+        may.doi_het()
     assert kq.returncode == 0, (kq.stdout[-1500:], kq.stderr[-1500:])
-    assert sau == truoc, {"truoc": truoc, "sau": sau}
+    # Chống xanh giả: tiến trình công cụ THẬT SỰ bị chuyển hướng (không thì "không lệnh nào" chỉ vì máy đếm không được nối).
+    assert _so_tien_trinh_da_chuyen_huong(san_sang) >= 1, ("sitecustomize không chạy ở tiến trình công cụ", kq.stderr[-1500:])
+    ghi = _lenh_ngoai_danh_sach_chi_doc(may.da_nhan)
+    assert not ghi, {"lenh_ngoai_danh_sach_chi_doc": ghi, "tat_ca_lenh_nhan_duoc": sorted(set(may.da_nhan))}
+
+
+# Mẫu đối chứng DƯƠNG của B24: chạy bằng CÙNG cơ chế chuyển hướng như công cụ, phải bị máy đếm thấy. Mỗi mẫu một cách ghi.
+# Địa chỉ ``redis.invalid:6390`` KHÔNG tồn tại — đến được máy đếm chỉ có thể nhờ chuyển hướng theo lớp kết nối (không theo URL).
+_MAU_DO_REDIS = [
+    ("dong-bo-host-viet-cung", "import redis\nredis.Redis(host='redis.invalid', port=6390).set('k', 'v')\n", {"SET"}),
+    (
+        "bat-dong-bo-url-db-khac-va-nx",
+        "import asyncio\nimport redis.asyncio as a\n\n\nasync def main():\n    c = a.from_url('redis://redis.invalid:6390/9')\n"
+        "    await c.set('k', 'v', nx=True)\n    await c.aclose()\n\n\nasyncio.run(main())\n",
+        {"SET"},
+    ),
+    (
+        "dong-bo-pipeline-giao-dich",
+        "import redis\nr = redis.Redis(host='redis.invalid', port=6390)\ntry:\n    with r.pipeline() as p:\n        p.set('k', 'v')\n"
+        "        p.incr('n')\n        p.execute()\nexcept Exception:\n    pass\n",
+        {"SET", "INCRBY", "MULTI", "EXEC"},  # redis-py gửi ``incr`` thành ``INCRBY``
+    ),
+    ("dong-bo-eval", "import redis\nredis.Redis(host='redis.invalid', port=6390).eval('return 1', 0)\n", {"EVAL"}),
+    (
+        "bat-dong-bo-publish",
+        "import asyncio\nimport redis.asyncio as a\n\n\nasync def main():\n    c = a.Redis(host='redis.invalid', port=6390)\n"
+        "    await c.publish('kenh', 'tin')\n    await c.aclose()\n\n\nasyncio.run(main())\n",
+        {"PUBLISH"},
+    ),
+    (
+        "bat-dong-bo-getex-ghi-nguy-trang-lenh-doc",
+        "import asyncio\nimport redis.asyncio as a\n\n\nasync def main():\n    c = a.Redis(host='redis.invalid', port=6390)\n"
+        "    await c.getex('k', ex=10)\n    await c.aclose()\n\n\nasyncio.run(main())\n",
+        {"GETEX"},
+    ),
+    (
+        "tien-trinh-con-ke-thua-moi-truong",
+        "import subprocess\nimport sys\n\nsubprocess.run([sys.executable, '-c', \"import redis; redis.Redis(host='redis.invalid', port=6390).set('k', 'v')\"], check=True)\n",
+        {"SET"},
+    ),
+    (
+        # Gửi rồi thoát NGAY, không đọc trả lời: lệnh còn nằm trong bộ đệm TCP khi tiến trình chết — ``doi_het`` phải chờ đủ.
+        "gui-roi-thoat-ngay-khong-doi-tra-loi",
+        "import os\nimport redis\n\nc = redis.Redis(host='redis.invalid', port=6390).connection_pool.get_connection()\n"
+        "c.send_command('SET', 'k', 'v')\nos._exit(0)\n",
+        {"SET"},
+    ),
+]
+
+
+@pytest.mark.parametrize("ma,phai_la_ghi", [(m[1], m[2]) for m in _MAU_DO_REDIS], ids=[m[0] for m in _MAU_DO_REDIS])
+def test_b24b_phep_do_ghi_redis_thay_duoc_moi_cach_ghi(tmp_path, ma, phai_la_ghi):
+    """Đối chứng DƯƠNG: phép đo của B24 BẮT ĐƯỢC từng cách ghi (host viết cứng, URL + DB khác, ``NX``, pipeline giao dịch,
+    ``EVAL``, ``PUBLISH``, lệnh ghi trông như lệnh đọc, tiến trình con). Thiếu ca này, B24 xanh có thể chỉ vì máy đếm mù."""
+    with _MayDemLenhRedis() as may:
+        them, san_sang = _moi_truong_may_dem(tmp_path, may)
+        kq = subprocess.run(
+            [sys.executable, "-c", ma], cwd=str(tmp_path), env={**os.environ, **them}, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=120, stdin=subprocess.DEVNULL,
+        )
+        may.doi_het()
+    assert kq.returncode == 0, (kq.stdout[-1500:], kq.stderr[-1500:])
+    assert _so_tien_trinh_da_chuyen_huong(san_sang) >= 1, kq.stderr[-1500:]
+    ghi = _lenh_ngoai_danh_sach_chi_doc(may.da_nhan)
+    assert phai_la_ghi <= set(ghi), {"phai_la_ghi": sorted(phai_la_ghi), "bi_xep_la_ghi": ghi, "nhan_duoc": sorted(set(may.da_nhan))}
+
+
+def test_b24b_lenh_chi_doc_khong_bi_xep_oan_va_may_dem_dem_duoc_lenh_doc(tmp_path):
+    """Đối chứng ÂM + "bộ đếm lệnh đọc > 0": ``GET`` tới được máy đếm (đếm được) mà KHÔNG bị xếp là ghi."""
+    ma = "import redis\nassert redis.Redis(host='redis.invalid', port=6390).get('k') is None\n"
+    with _MayDemLenhRedis() as may:
+        them, san_sang = _moi_truong_may_dem(tmp_path, may)
+        kq = subprocess.run(
+            [sys.executable, "-c", ma], cwd=str(tmp_path), env={**os.environ, **them}, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=120, stdin=subprocess.DEVNULL,
+        )
+        may.doi_het()
+    assert kq.returncode == 0, (kq.stdout[-1500:], kq.stderr[-1500:])
+    assert _so_tien_trinh_da_chuyen_huong(san_sang) >= 1, kq.stderr[-1500:]
+    assert "GET" in may.da_nhan, may.da_nhan
+    assert _lenh_ngoai_danh_sach_chi_doc(may.da_nhan) == [], may.da_nhan
+
+
+@pytest.mark.parametrize(
+    "ten_lenh,bi_xep_ghi",
+    [
+        (["SET", "GETEX", "LMOVE", "SORT", "CLIENT KILL", "CONFIG SET", "SCRIPT LOAD", "EVALSHA", "EVAL_RO", "PUBLISH", "DEL", "MULTI", "?KHONG-DOC-DUOC"], True),
+        (["GET", "SELECT", "PING", "HELLO", "CLIENT SETINFO", "CLIENT SETNAME", "INFO", "SCAN", "HGETALL", "SCRIPT EXISTS"], False),
+    ],
+    ids=["ten-ghi-hoac-la-bi-bat-het", "ten-chi-doc-va-bat-tay-khong-bi-oan"],
+)
+def test_b24c_danh_sach_trang_chi_doc_fail_closed(ten_lenh, bi_xep_ghi):
+    """Phân loại là danh sách TRẮNG khớp CHÍNH XÁC: không khớp tiền tố ("SET" không kéo theo "SETNX" ra khỏi tập ghi), tên lạ = ghi."""
+    ghi = _lenh_ngoai_danh_sach_chi_doc(ten_lenh)
+    assert (ghi == sorted(set(ten_lenh))) if bi_xep_ghi else (ghi == []), ghi
+
+
+def test_b24c_tach_lenh_resp_nhieu_lenh_mot_lan_gui_va_loi_dinh_dang():
+    """Parser của máy đếm: pipeline (``MULTI``/``SET``/``EXEC`` trong MỘT lần gửi), lệnh gửi nửa chừng, và dữ liệu không phải RESP."""
+    goi = b"*1\r\n$5\r\nMULTI\r\n*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$1\r\nv\r\n*2\r\n$6\r\nCONFIG\r\n$3\r\nGET\r\n"
+    ra, con_lai = [], goi
+    while True:
+        dau, con_lai = _tach_mot_lenh(con_lai)
+        if dau is None:
+            break
+        ra.append(_ten_lenh(dau))
+    assert ra == ["MULTI", "SET", "CONFIG GET"] and con_lai == b""
+    assert _tach_mot_lenh(b"*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$1\r\n") == (None, b"*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$1\r\n")  # thiếu byte ⇒ chờ
+    for hong in (b"PING\r\n", b"*1\r\n:5\r\n", b"*0\r\n"):
+        with pytest.raises(ValueError):
+            _tach_mot_lenh(hong)
 
 
 async def _dau_bang():
