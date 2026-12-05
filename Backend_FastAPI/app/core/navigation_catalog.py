@@ -211,5 +211,4 @@ NAV_WITHOUT_PRIMARY_API: Dict[str, str] = {}
 #: (CSDL thật: hằng = tập API chính từ chối Admin qua request thật) + ca thuần trong ``test_menu_dong_bo_quyen_catalog.py``.
 NAV_ADMIN_HIDDEN_BY_DESIGN: Dict[str, str] = {
     "/ctv": "chỉ Cộng tác viên — cổng deps.require_collaborator_role đòi đúng vai collaborator; Admin không kế thừa vai ấy",
-    "/cross-review": "chỉ Cán bộ có quyền duyệt chéo còn hiệu lực — cổng deps.require_cross_reviewer: vai khác Cán bộ ⇒ 403",
 }
