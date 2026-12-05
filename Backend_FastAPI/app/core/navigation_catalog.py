@@ -202,3 +202,14 @@ NAV_CATALOG: Dict[str, Callable[..., Any]] = {
 #: Mục menu KHÔNG có API chính hợp lệ (GET không tham số đường) — ``href`` → lý do. Không đánh giá, không trả về.
 #: L1b: RỖNG — hai mục cũ ("/quota-tables", "/admin/priority-config") nay có API quyền riêng trong ``NAV_CATALOG``.
 NAV_WITHOUT_PRIMARY_API: Dict[str, str] = {}
+
+#: Mục bản kê Admin KHÔNG thấy THEO THIẾT KẾ — ``href`` → lý do (một dòng). MỘT nguồn cho tiêu chí của công cụ cổng phát
+#: hành ``app/scripts/kiem_hop_dong_menu.py`` (G2 / G3): Admin đang hoạt động phải thấy BẰNG ĐÚNG ``NAV_CATALOG`` − các khoá
+#: này (thiếu ⇒ đỏ, thừa ⇒ đỏ, khoá lạ ⇒ đỏ) — phương án (a), owner 05-12 (đính chính kế hoạch L1b bản 3 §2.4 mục 4 "đủ 54").
+#: Đặt ở đây (không ở ``navigation_contract.py``): bản kê sống ở tệp này; ``navigation_contract.py`` bị khoá AST ĐÚNG MỘT phép
+#: gán (G1 / G4 đọc nó bằng ``ast``). Khoá bằng ca ``test_b6b_hang_admin_khong_thay_bang_dung_tap_api_chinh_tu_choi_admin``
+#: (CSDL thật: hằng = tập API chính từ chối Admin qua request thật) + ca thuần trong ``test_menu_dong_bo_quyen_catalog.py``.
+NAV_ADMIN_HIDDEN_BY_DESIGN: Dict[str, str] = {
+    "/ctv": "chỉ Cộng tác viên — cổng deps.require_collaborator_role đòi đúng vai collaborator; Admin không kế thừa vai ấy",
+    "/cross-review": "chỉ Cán bộ có quyền duyệt chéo còn hiệu lực — cổng deps.require_cross_reviewer: vai khác Cán bộ ⇒ 403",
+}

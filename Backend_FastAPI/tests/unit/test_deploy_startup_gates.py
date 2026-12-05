@@ -753,9 +753,9 @@ case "$_tat_ca" in
         # trên ảnh mới). `STUB_HOP_DONG_MENU`: dat (mặc định) | do (rc 1) | thieu-dong (rc 0, không
         # có KET_QUA=DAT). Biến của SÂN KHẤU, không phải bypass trong script production.
         case "${STUB_HOP_DONG_MENU:-dat}" in
-            do)         printf 'HOP_DONG=1\nTOI_THIEU=2\nSO_MUC=54/54\nKET_QUA=DO\n'; exit 1 ;;
+            do)         printf 'HOP_DONG=1\nTOI_THIEU=2\nSO_MUC=52/52\nKET_QUA=DO\n'; exit 1 ;;
             thieu-dong) printf 'HOP_DONG=2\n'; exit 0 ;;
-            *)          printf 'HOP_DONG=2\nTOI_THIEU=0\nSO_MUC=54/54\nKET_QUA=DAT\n'; exit 0 ;;
+            *)          printf 'HOP_DONG=2\nTOI_THIEU=0\nSO_MUC=52/52\nKET_QUA=DAT\n'; exit 0 ;;
         esac
         ;;
     *compose*" config "*)

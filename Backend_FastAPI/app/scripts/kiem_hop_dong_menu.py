@@ -3,8 +3,11 @@
     python -m app.scripts.kiem_hop_dong_menu --toi-thieu N
 
 Chạy TRONG container backend (``scripts/deploy.sh``: G2 ``exec -T`` trên backend ĐANG chạy trước build; G3 ``run --rm`` trên
-ảnh MỚI sau khi thay container). Đạt (mã thoát 0) ⇔ ``NAV_CONTRACT_VERSION`` ≥ N VÀ một Admin đang hoạt động thấy ĐỦ mọi
-mục của bản kê (``NAV_CATALOG``) qua CHÍNH bộ đánh giá của ``GET /api/me/navigation``.
+ảnh MỚI sau khi thay container). Đạt (mã thoát 0) ⇔ ``NAV_CONTRACT_VERSION`` ≥ N VÀ tập mục một Admin đang hoạt động thấy
+qua CHÍNH bộ đánh giá của ``GET /api/me/navigation`` BẰNG ĐÚNG ``NAV_CATALOG`` − ``NAV_ADMIN_HIDDEN_BY_DESIGN`` (mục Admin
+không thấy theo thiết kế, kèm lý do — phương án (a), owner 05-12; đính chính tiêu chí "đủ 54" của kế hoạch bản 3 §2.4):
+thiếu mục ⇒ ĐỎ (``THIEU=``), thừa mục ⇒ ĐỎ (``THUA=``), hằng chứa khoá không có trong bản kê ⇒ ĐỎ
+(``LOI=AdminHiddenNotInCatalog``).
 
 Luật (mỗi dòng là một bất biến có ca kiểm — §4 B23–B26):
   * KHÔNG chạy ``lifespan`` của app, KHÔNG ``create_all``, KHÔNG nạp mẫu quyền khi bảng rỗng — chỉ dựng adapter + enforcer
@@ -12,7 +15,8 @@ Luật (mỗi dòng là một bất biến có ca kiểm — §4 B23–B26):
   * Một phiên CSDL, giao dịch thường (cổng Thư ký khoá ``FOR SHARE``), ``rollback()`` ở ``finally`` — KHÔNG ``commit()``.
   * Chọn MỘT Admin đang hoạt động (mã nhỏ nhất); không có ⇒ ĐỎ. Gọi ``deps.navigation_permissions`` với một ``Request`` dựng
     tại chỗ (app thật, enforcer của công cụ) — không HTTP, không token, không Redis.
-  * In ra stdout CHỈ: ``HOP_DONG=``, ``TOI_THIEU=``, ``SO_MUC=k/n``, ``THIEU=`` (href), ``KET_QUA=DAT|DO``. Không mã người,
+  * In ra stdout CHỈ: ``HOP_DONG=``, ``TOI_THIEU=``, ``SO_MUC=k/n`` (n = số mục Admin PHẢI thấy), ``THIEU=`` / ``THUA=``
+    (href), ``KET_QUA=DAT|DO``. Không mã người,
     email, tên, username (đầu ra vào log Deploy của kho PUBLIC).
   * Ngoại lệ: bắt ở MỘT chỗ ngoài cùng — stderr chỉ có khung (tệp / dòng / hàm) + ``LOI=<tên lớp>``, không thông điệp
     (thông điệp lỗi CSDL có thể mang dữ liệu); mã thoát 1. Báo ĐỎ bằng ``sys.exit(1)`` SAU ``asyncio.run`` (CLAUDE.md §8).
@@ -44,7 +48,7 @@ try:
         from app import database, models
         from app.core import deps
         from app.core.constants import UserRole
-        from app.core.navigation_catalog import NAV_CATALOG
+        from app.core.navigation_catalog import NAV_ADMIN_HIDDEN_BY_DESIGN, NAV_CATALOG
         from app.core.navigation_contract import NAV_CONTRACT_VERSION
         from app.main import fastapi_app
 except BaseException as _loi:  # noqa: BLE001 — cửa ra CLI: giai đoạn nạp cấu hình
@@ -62,6 +66,17 @@ class CasbinPolicyTableEmpty(RuntimeError):
 
 class NoActiveAdmin(RuntimeError):
     """Không có Admin đang hoạt động để kiểm menu."""
+
+
+class AdminHiddenNotInCatalog(RuntimeError):
+    """``NAV_ADMIN_HIDDEN_BY_DESIGN`` có khoá không thuộc ``NAV_CATALOG`` — hằng trôi khỏi bản kê, tiêu chí không tin được."""
+
+
+def _admin_expected() -> list[str]:
+    """Mục Admin PHẢI thấy, theo thứ tự bản kê: ``NAV_CATALOG`` − ``NAV_ADMIN_HIDDEN_BY_DESIGN``. Khoá lạ trong hằng ⇒ ném."""
+    if set(NAV_ADMIN_HIDDEN_BY_DESIGN) - set(NAV_CATALOG):
+        raise AdminHiddenNotInCatalog()
+    return [h for h in NAV_CATALOG if h not in NAV_ADMIN_HIDDEN_BY_DESIGN]
 
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -105,6 +120,7 @@ def _request_for(app) -> Request:
 async def kiem(args: argparse.Namespace, session=None, enforcer=None) -> bool:
     """Lõi của công cụ — tách khỏi ``main`` để ca B25 gọi CÙNG tiến trình (phiên / enforcer do ca đưa vào). Trả True ⇔ đạt.
     Không ``commit()`` ở bất kỳ đâu; phiên tự mở thì ``rollback()`` + đóng ở ``finally``."""
+    expected = _admin_expected()  # trước mọi việc CSDL / Casbin: hằng hỏng thì đỏ ngay
     if enforcer is None:
         enforcer = await _build_enforcer()
     fastapi_app.state.enforcer = enforcer
@@ -127,13 +143,17 @@ async def kiem(args: argparse.Namespace, session=None, enforcer=None) -> bool:
         if own_session:
             await session.rollback()
             await session.close()
-    missing = [h for h in NAV_CATALOG if h not in hrefs]
-    ok = NAV_CONTRACT_VERSION >= args.toi_thieu and not missing
+    # BẰNG ĐÚNG, không phải "chứa": mục Admin bỗng thấy (vd cổng vai cứng bị gỡ) cũng là lệch hợp đồng như mục biến mất.
+    missing = [h for h in expected if h not in hrefs]
+    extra = [h for h in hrefs if h not in expected]
+    ok = NAV_CONTRACT_VERSION >= args.toi_thieu and not missing and not extra
     print("HOP_DONG=%d" % NAV_CONTRACT_VERSION)
     print("TOI_THIEU=%d" % args.toi_thieu)
-    print("SO_MUC=%d/%d" % (len(NAV_CATALOG) - len(missing), len(NAV_CATALOG)))
+    print("SO_MUC=%d/%d" % (len(expected) - len(missing), len(expected)))
     if missing:
         print("THIEU=%s" % ",".join(missing))
+    if extra:
+        print("THUA=%s" % ",".join(extra))
     print("KET_QUA=%s" % ("DAT" if ok else "DO"))
     return ok
 

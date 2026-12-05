@@ -23,6 +23,7 @@ middleware), CSDL test, DỮ LIỆU GIẢ. Đo WIRING (router → deps → enfor
 Mỗi ca một bất biến (CLAUDE.md §3). Ca thuần (K1, K2, đo thời gian): ``tests/unit/test_menu_dong_bo_quyen_catalog.py``.
 
 * Lượt L1b (kế hoạch bản 3 §4): B5–B19, B22 (23 ô), B23–B26 (công cụ ``kiem_hop_dong_menu``), B28, B28b — cuối tệp.
+* Phương án (a) (owner 05-12): B6b (hằng Admin không thấy = hành vi thật), B23b ×3 (công cụ đòi tập Admin BẰNG ĐÚNG).
 """
 import hashlib
 import json
@@ -38,7 +39,7 @@ from fastapi import HTTPException
 from sqlalchemy import text
 
 from app.core import deps
-from app.core.navigation_catalog import NAV_CATALOG
+from app.core.navigation_catalog import NAV_ADMIN_HIDDEN_BY_DESIGN, NAV_CATALOG
 from app.database import AsyncSessionLocal
 from app.main import fastapi_app
 from app.services.document_bulk_verify_service import BulkVerifyUnprocessable
@@ -589,6 +590,20 @@ async def test_b6_admin_thay_ca_hai_muc(client, nam_hien_hanh):
     assert (await _ma(client, DUONG_QUYEN_BCT, h), await _ma(client, DUONG_QUYEN_UT, h)) == (200, 200)
 
 
+# B6b (phương án (a), owner 05-12) — hằng ``NAV_ADMIN_HIDDEN_BY_DESIGN`` (tiêu chí công cụ G2 / G3) = ĐÚNG tập mục bản kê có
+# API chính TỪ CHỐI Admin qua REQUEST THẬT (cùng cách đo B17: ``_hanh_vi_that``; B17[admin] khoá menu = hành vi). Thêm một mục
+# vào hằng (Admin thật ra vào được) hoặc bỏ một mục (Admin thật bị từ chối) ⇒ ĐỎ.
+async def test_b6b_hang_admin_khong_thay_bang_dung_tap_api_chinh_tu_choi_admin(client, nam_hien_hanh, seed_lead_dependencies):
+    await _them_dong_chi_co_trong_migration()
+    _, h = await _dang_nhap(client, "admin", seed_lead_dependencies["unit_id"])
+    hanh_vi, ma = await _hanh_vi_that(client, h)
+    tu_choi = set(NAV_CATALOG) - {href for href, qua in hanh_vi.items() if qua}
+    assert tu_choi == set(NAV_ADMIN_HIDDEN_BY_DESIGN), {
+        "admin_bi_tu_choi_ma_hang_khong_co": sorted((x, ma[x]) for x in tu_choi - set(NAV_ADMIN_HIDDEN_BY_DESIGN)),
+        "hang_co_ma_admin_vao_duoc": sorted((x, ma[x]) for x in set(NAV_ADMIN_HIDDEN_BY_DESIGN) - tu_choi),
+    }
+
+
 async def test_b18_than_menu_mang_hop_dong_2(client, seed_lead_dependencies):
     admin = await _nguoi("b18_admin", "admin", None)
     r = await client.get(DUONG_MENU, headers=await _dn(client, admin))
@@ -805,7 +820,7 @@ async def test_b22_route_that_bang_api_quyen_bang_ma_du_kien(client, nam_hien_ha
 # ── B23–B26 — công cụ ``app.scripts.kiem_hop_dong_menu`` ───────────────────────────────────────────────────────────────
 GOC_BE = Path(__file__).resolve().parents[2]
 #: Dòng stdout DUY NHẤT công cụ được in (ngoài dòng ``INFO [config.py]: …`` của chính ``app.config`` lúc nạp).
-_DONG_DUOC_IN = re.compile(r"^(HOP_DONG=\d+|TOI_THIEU=\d+|SO_MUC=\d+/\d+|THIEU=[/\w,\-]+|KET_QUA=(DAT|DO))$")
+_DONG_DUOC_IN = re.compile(r"^(HOP_DONG=\d+|TOI_THIEU=\d+|SO_MUC=\d+/\d+|THIEU=[/\w,\-]+|THUA=[/\w,\-]+|KET_QUA=(DAT|DO))$")
 
 
 def _moi_truong_test(**them) -> dict:
@@ -953,6 +968,47 @@ async def test_b26_bang_quyen_rong_thi_do_khong_nap_mau_khong_ddl(client, nam_hi
         assert (await s.execute(text("SELECT count(*) FROM casbin_rule"))).scalar_one() == 0
         bang_sau = (await s.execute(text("SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY 1"))).scalars().all()
     assert bang_sau == bang_truoc
+
+
+# ── B23b (phương án (a), owner 05-12) — công cụ đòi tập Admin BẰNG ĐÚNG ``NAV_CATALOG`` − ``NAV_ADMIN_HIDDEN_BY_DESIGN`` ───────
+# CÙNG tiến trình (như B25), bộ đánh giá menu được thay bằng tập dựng sẵn — dữ liệu thật không dựng được Admin "thấy thừa".
+# Kỳ vọng tính từ bản kê + hằng ở ĐÂY, không đọc lại hàm của công cụ. Mỗi ô một bất biến:
+#   thua     — Admin thấy CẢ bản kê (gồm mục ẩn theo thiết kế) ⇒ ĐỎ;
+#   thieu    — Admin thiếu MỘT mục phải thấy ⇒ ĐỎ;
+#   hang-la  — hằng chứa khoá không có trong bản kê ⇒ ĐỎ (ngoại lệ ``AdminHiddenNotInCatalog``), kể cả khi tập Admin đúng.
+_KHOA_LA = "/khong-co-trong-ban-ke"
+
+
+def _tap_phai_thay():
+    return [h for h in NAV_CATALOG if h not in NAV_ADMIN_HIDDEN_BY_DESIGN]
+
+
+@pytest.mark.parametrize("o", ["thua", "thieu", "hang-la"])
+async def test_b23b_cong_cu_doi_tap_admin_bang_dung_ban_ke_tru_hang(client, nam_hien_hanh, monkeypatch, capsys, o):
+    from argparse import Namespace
+
+    from app.scripts import kiem_hop_dong_menu
+
+    await _nguoi("b23b_admin", "admin", None)
+    assert set(NAV_ADMIN_HIDDEN_BY_DESIGN) and set(NAV_ADMIN_HIDDEN_BY_DESIGN) <= set(NAV_CATALOG)  # neo: ô có nghĩa
+    tap = {"thua": list(NAV_CATALOG), "thieu": _tap_phai_thay()[1:], "hang-la": _tap_phai_thay()}[o]
+
+    async def _menu_gia(_request, _user, _db, _catalog):
+        return list(tap)
+
+    monkeypatch.setattr(deps, "navigation_permissions", _menu_gia)
+    if o == "hang-la":
+        monkeypatch.setattr(kiem_hop_dong_menu, "NAV_ADMIN_HIDDEN_BY_DESIGN", {**NAV_ADMIN_HIDDEN_BY_DESIGN, _KHOA_LA: "thử"})
+    async with AsyncSessionLocal() as s:
+        if o == "hang-la":
+            with pytest.raises(kiem_hop_dong_menu.AdminHiddenNotInCatalog):
+                await kiem_hop_dong_menu.kiem(Namespace(toi_thieu=0), session=s, enforcer=fastapi_app.state.enforcer)
+            await s.rollback()
+            return
+        dat = await kiem_hop_dong_menu.kiem(Namespace(toi_thieu=0), session=s, enforcer=fastapi_app.state.enforcer)
+        await s.rollback()
+    ra = capsys.readouterr().out.splitlines()
+    assert dat is False and "KET_QUA=DO" in ra, ra
 
 
 # ── K5 mở rộng (V-B13) — trợ giúp gọi vị từ bảng chỉ tiêu KHÔNG được nuốt lỗi lạ ───────────────────────────────────────

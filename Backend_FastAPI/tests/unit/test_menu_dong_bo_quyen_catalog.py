@@ -29,7 +29,7 @@ from app.casbin_config.policy_templates import SYSTEM_ROLES, apply_template
 from app.core import deps
 from app.core.academic_year import ACADEMIC_YEAR_MAX, ACADEMIC_YEAR_MIN
 from app.core.constants import ROLE_INHERITANCE
-from app.core.navigation_catalog import NAV_CATALOG, NAV_WITHOUT_PRIMARY_API
+from app.core.navigation_catalog import NAV_ADMIN_HIDDEN_BY_DESIGN, NAV_CATALOG, NAV_WITHOUT_PRIMARY_API
 from app.main import fastapi_app
 from app.routers import admin_priority_config, admission_review
 
@@ -173,6 +173,20 @@ def test_b1_hai_muc_l1b_tro_route_get_khong_tham_so_va_het_danh_sach_khong_api()
         r = deps.find_catalog_route(fastapi_app, ham)
         assert r is not None and r.methods == {"GET"} and "{" not in r.path, (href, r and r.path)
     assert NAV_WITHOUT_PRIMARY_API == {}
+
+
+# B1b (phương án (a), 05-12) — hằng "Admin không thấy theo thiết kế" chỉ chứa khoá CÓ trong bản kê (khoá trôi khỏi bản kê
+# làm tiêu chí của công cụ ``kiem_hop_dong_menu`` mất nghĩa mà không ai thấy). Bằng nhau với hành vi thật: ca B6b (A).
+def test_b1b_hang_admin_khong_thay_chi_chua_khoa_ban_ke():
+    assert NAV_ADMIN_HIDDEN_BY_DESIGN, "hằng rỗng — phương án (a) có đúng hai mục"  # neo: phép ⊆ không xanh rỗng
+    assert set(NAV_ADMIN_HIDDEN_BY_DESIGN) <= set(NAV_CATALOG), sorted(set(NAV_ADMIN_HIDDEN_BY_DESIGN) - set(NAV_CATALOG))
+
+
+# B1c — mỗi mục của hằng có lý do MỘT dòng (cùng luật LV7: không có mục "ẩn" nào thiếu lý do).
+def test_b1c_moi_muc_hang_admin_khong_thay_co_ly_do_mot_dong():
+    thieu = [h for h, ly_do in NAV_ADMIN_HIDDEN_BY_DESIGN.items() if not (isinstance(ly_do, str) and ly_do.strip())]
+    nhieu_dong = [h for h, ly_do in NAV_ADMIN_HIDDEN_BY_DESIGN.items() if isinstance(ly_do, str) and "\n" in ly_do]
+    assert not thieu and not nhieu_dong, {"thieu_ly_do": thieu, "ly_do_nhieu_dong": nhieu_dong}
 
 
 # B2 — cổng mới đã được phân loại (bộ đánh giá biết cách gọi nó).
