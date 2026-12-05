@@ -266,7 +266,7 @@ async def zalo_webhook(
             except Exception as e:
                 # Z1 / Codex lượt 2 K2b: chỉ tên lớp lỗi — KHÔNG ``log.exception`` / ``exc_info``:
                 # thông điệp + traceback ngoại lệ có thể nhúng giá trị payload.
-                log.error(
+                log.exception(
                     "Zalo user_feedback handler failed unexpectedly",
                     error_type=type(e).__name__,
                 )
