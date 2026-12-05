@@ -49,7 +49,9 @@ describe("MobileBottomNav — R126: ô theo vai sau khi thu hẹp menu", () => {
   // /finance, /notifications) mà vai ấy THẤY ở thanh bên, rồi "Tài khoản" (/profile) luôn ở cuối.
   it.each<[string, string[]]>([
     ["admin", ["/dashboard/officer", "/dashboard", "/leads", "/admissions", "/profile"]],
-    ["manager", ["/dashboard/officer", "/dashboard", "/leads", "/admissions", "/profile"]],
+    // R-owner 05-12-2026: Quản lý không còn thấy "/dashboard" ở thanh bên ⇒ ô "Quản trị" biến mất, ô thứ tư nhường cho "/finance"
+    // (Quản lý thấy "Tổng quan tài chính"; thứ tự ưu tiên: officer, dashboard, ctv, leads, admissions, finance, notifications).
+    ["manager", ["/dashboard/officer", "/leads", "/admissions", "/finance", "/profile"]],
     ["officer", ["/dashboard/officer", "/leads", "/admissions", "/notifications", "/profile"]], // không đổi
     ["accountant", ["/finance", "/notifications", "/profile"]], // R126 (cũ: /leads, /admissions, /finance, /notifications, /profile)
     ["collaborator", ["/ctv", "/profile"]], // R126 (cũ: /ctv, /leads, /admissions, /notifications, /profile)

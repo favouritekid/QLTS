@@ -79,8 +79,11 @@ export const navigationConfig: NavigationConfig = {
           label: "Bảng điều khiển quản trị",
           href: "/dashboard",
           icon: LayoutDashboard,
-          // R122: thêm Quản lý — trang mặc định sau đăng nhập của Quản lý, proxy vốn cho admin + manager (không đổi quyền).
-          roles: ["admin", "manager"],
+          // Quyết định owner 05-12-2026 "chọn (a)": GỠ phần R122 (đã thêm Quản lý vì đây từng là trang mặc định sau đăng nhập của
+          // Quản lý). Nay trang chủ của Quản lý là `/dashboard/officer` (`lib/auth/home-path.ts`) và proxy rẽ `/dashboard` của Quản
+          // lý sang đó; mục này dẫn tới trang hỏng với Quản lý — SSR gọi `GET /api/admin/users/statistics` ⇒ 403 — và máy chủ cũng
+          // không trả `/dashboard` cho Quản lý (`navigation_catalog.py:68`). Chỉ gỡ lối vào ở menu: KHÔNG đổi quyền máy chủ / Casbin.
+          roles: ["admin"],
           keywords: ["Admin Dashboard", "Dashboard"],
         },
         {

@@ -8,7 +8,7 @@
  *     "user", 2 khỏi Kế toán; hai mục theo cờ máy chủ ("Lô duyệt giấy", "Duyệt chéo") KHÔNG theo vai nên vẫn còn khi cờ bật.
  * (b) Mọi `href` có `app/(dashboard)${href}/page.tsx`.
  * (c) "Menu ⊆ proxy": mỗi mục một vai thấy (cờ bật hết) ⇒ chạy `proxy()` THẬT với token vai ấy ⇒ KHÔNG bị đẩy về `/dashboard`.
- * (d) Mục `/dashboard` chỉ cho vai mà trang `/dashboard` không đẩy đi (A, M).
+ * (d) Mục `/dashboard` chỉ cho vai mà trang `/dashboard` không đẩy đi (A; từ R-owner 05-12-2026 không còn M — Quản lý về `/dashboard/officer`).
  * (e) Không nhãn / tên nhóm nào trùng.
  * (f) Không chữ tiếng Anh bị cấm trong nhãn / tên nhóm (giữ "Lead", "KPI", "SMS", "CTV", "THCS" — R120 H0).
  * (g) H11: "Cài đặt tài khoản" (`/settings`) KHÔNG ở thanh bên; lối vào vẫn còn ở menu góc người dùng (`NavUser`).
@@ -78,10 +78,11 @@ const TOI_DA: Record<string, Cay> = {
     ["Hệ thống", ["Tham số hệ thống", "Giám sát hệ thống", "Hàng chờ chuyển hồ sơ cũ", "Mục đã xoá", "Nhật ký thao tác"]],
   ],
   manager: [
-    // R122: "Bảng điều khiển quản trị" có cho Quản lý (trang mặc định sau đăng nhập).
+    // R-owner 05-12-2026 (a): "Bảng điều khiển quản trị" KHÔNG còn cho Quản lý (gỡ phần R122) — trang chủ của Quản lý là
+    // "Hiệu suất tuyển sinh" (`/dashboard/officer`); `/dashboard` gọi `/api/admin/users/statistics` ⇒ 403 với Quản lý.
     // R126: bỏ 7 mục (Giai đoạn lead, Luật phân bổ lead, Học phí và ưu đãi, Quy tắc thông báo, Mẫu thông báo, Đơn vị và ngành
     // đào tạo, Vai trò và quyền) ⇒ nhóm "Thông báo tự động" biến mất khỏi cây Quản lý; "Cây đơn vị" KHÔNG nằm trong bảng ⇒ còn.
-    ["Tổng quan", ["Bảng điều khiển quản trị", "Hiệu suất tuyển sinh", "Thông báo của tôi"]],
+    ["Tổng quan", ["Hiệu suất tuyển sinh", "Thông báo của tôi"]],
     ["Lead và tư vấn", ["Danh sách lead", "Bảng tiến trình lead"]],
     ["Hồ sơ và duyệt giấy", ["Hồ sơ tuyển sinh", "Lô duyệt giấy", "Duyệt chéo", "Yêu cầu mở lại"]],
     ["Xét tuyển và Hội đồng", ["Văn bản Hội đồng"]],
@@ -135,7 +136,7 @@ const TOI_THIEU: Record<string, Cay> = {
     TOI_DA.admin[11],
   ],
   manager: [
-    ["Tổng quan", ["Bảng điều khiển quản trị", "Hiệu suất tuyển sinh", "Thông báo của tôi"]],
+    ["Tổng quan", ["Hiệu suất tuyển sinh", "Thông báo của tôi"]],
     ["Lead và tư vấn", ["Danh sách lead", "Bảng tiến trình lead"]],
     ["Hồ sơ và duyệt giấy", ["Hồ sơ tuyển sinh", "Yêu cầu mở lại"]],
     // "Xét tuyển và Hội đồng" biến mất (mục duy nhất của Quản lý là "Văn bản Hội đồng" — theo cờ)
@@ -172,7 +173,7 @@ const TOI_THIEU: Record<string, Cay> = {
 /** Bảng số mục thanh bên mỗi vai (tối thiểu = cờ tắt hết; tối đa = cờ bật hết) — chép vào bàn giao. */
 const SO_MUC: Record<string, [number, number]> = {
   admin: [49, 52],
-  manager: [22, 25], // R122: +1 "Bảng điều khiển quản trị"; R126: −7 (trước R126: 29 / 32)
+  manager: [21, 24], // R126: −7 (trước R126: 29 / 32; R122 +1 "Bảng điều khiển quản trị" đã GỠ 05-12 ⇒ 22 / 25 → 21 / 24)
   accountant: [8, 10], // R126: −2 (trước: 10 / 12)
   officer: [6, 8],
   collaborator: [1, 3], // R126: −4 (trước: 5 / 7)
@@ -252,11 +253,32 @@ describe("(c) menu ⊆ proxy — mục một vai thấy không bị proxy đẩy
 })
 
 describe("(d) – (g) luật toàn cây", () => {
-  it("(d) mục /dashboard chỉ cho vai trang /dashboard không đẩy đi (admin, manager)", () => {
+  it("(d) mục /dashboard chỉ cho vai trang /dashboard không đẩy đi (chỉ admin — R-owner 05-12: Quản lý bị rẽ sang /dashboard/officer)", () => {
     const muc = TAT_CA.find((i) => i.href === "/dashboard")
     expect(muc).toBeDefined()
-    for (const r of muc?.roles ?? []) expect(["admin", "manager"]).toContain(r)
+    for (const r of muc?.roles ?? []) expect(["admin"]).toContain(r)
     expect(muc?.roles?.length ?? 0).toBeGreaterThan(0)
+  })
+
+  // R-owner 05-12-2026 "chọn (a)" — hai ca tách bất biến, kỳ vọng VIẾT TAY (không dẫn xuất từ cấu hình), cờ BẬT HẾT lẫn TẮT HẾT:
+  // `/dashboard` là mục dẫn tới trang hỏng với Quản lý (SSR gọi `/api/admin/users/statistics` ⇒ 403; phiên thật 05-12).
+  it("(d) R-owner 05-12 — menu Quản lý KHÔNG có /dashboard (cờ bật hết và tắt hết)", () => {
+    for (const flags of [BAT_HET, ALL_FLAGS_OFF]) {
+      const hrefThay = flattenNavigation(filterNavigation(navigationConfig.groups, "manager", flags)).map((i) => i.href)
+      expect(hrefThay).not.toContain("/dashboard")
+    }
+  })
+
+  it("(d) R-owner 05-12 — menu Admin vẫn có /dashboard (cờ bật hết và tắt hết)", () => {
+    for (const flags of [BAT_HET, ALL_FLAGS_OFF]) {
+      const hrefThay = flattenNavigation(filterNavigation(navigationConfig.groups, "admin", flags)).map((i) => i.href)
+      expect(hrefThay).toContain("/dashboard")
+    }
+  })
+
+  it("(d) R-owner 05-12 — Quản lý vẫn thấy trang chủ mới /dashboard/officer (cờ tắt hết: không phụ thuộc cờ máy chủ)", () => {
+    const hrefThay = flattenNavigation(filterNavigation(navigationConfig.groups, "manager", ALL_FLAGS_OFF)).map((i) => i.href)
+    expect(hrefThay).toContain("/dashboard/officer")
   })
 
   it("(e) không nhãn mục / tên nhóm nào trùng nhau", () => {

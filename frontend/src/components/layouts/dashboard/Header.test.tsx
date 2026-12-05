@@ -156,7 +156,7 @@ describe("Header", () => {
     // Admin / Quản lý / cán bộ ⇒ lối tắt "Lead" của Kế toán, Cộng tác viên, vai "user" biến mất (cũ: R121 giữ "Lead" cho mọi vai).
     it.each<[string, string[]]>([
       ["admin", ["/dashboard", "/leads", "/admin/users"]],
-      ["manager", ["/dashboard", "/leads", "/admin/users"]], // R122
+      ["manager", ["/leads", "/admin/users"]], // R-owner 05-12-2026: gỡ "Bảng điều khiển" (cũ R122: có "/dashboard")
       ["accountant", []], // R126 (cũ: ["/leads"])
       ["officer", ["/leads"]],
       ["collaborator", []], // R126 (cũ: ["/leads"])
