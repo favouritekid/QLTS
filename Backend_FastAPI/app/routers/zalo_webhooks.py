@@ -129,7 +129,7 @@ async def zalo_webhook(
             sig_ok = zalo_gateway.verify_webhook_signature(body, signature)
         except Exception as e:  # pragma: no cover — defensive
             # Z1 / Codex lượt 1 K4: chỉ tên lớp lỗi — ``str(e)`` có thể mang thân / chữ ký.
-            log.warning("verify_webhook_signature raised", error_type=type(e).__name__)
+            log.warning("verify_webhook_signature raised", error_type=type(e).__name__, error=str(e))
 
     # Extract UID from common event shapes. Different event_name families put
     # the user identifier in different payload paths — capture the first hit.
