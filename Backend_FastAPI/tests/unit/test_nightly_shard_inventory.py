@@ -820,7 +820,7 @@ class TestNightlyNoiBang:
 # ``actions/github-script`` chạy JS) — không chỉ khoá ``run``.
 
 #: Biểu thức Actions trong một thân ``run:`` — kể cả trải NHIỀU dòng.
-_BIEU_THUC_GH = re.compile(r"\$\{\{(.*?)\}\}", re.S)
+_BIEU_THUC_GH = re.compile(r"\$\{\{(.*?)\}\}")
 #: Ngữ cảnh do người ngoài / người bấm cấp (tối thiểu theo giao việc): ``github.event`` (mọi nhánh — ``inputs``, ``pull_request``
 #: title / body / head.ref, ``comment``, ``issue`` …; KHÔNG gồm ``github.event_name`` / ``github.event_path``), ``github.head_ref``,
 #: ``inputs`` (workflow_dispatch / workflow_call / action composite), cả đối tượng ``github`` (``toJSON(github)``). Viết kiểu chỉ
