@@ -71,6 +71,7 @@ ZALO_SAFE_LABELS: frozenset[str] = frozenset({
     ZALO_LABEL_INVALID_RESPONSE,
     ZALO_LABEL_REFRESH_REJECTED,
     ZALO_LABEL_DB_ERROR,
+    "no_phone_x",
 })
 
 
