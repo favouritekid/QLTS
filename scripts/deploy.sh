@@ -227,6 +227,14 @@ if [ "${QLTS_DI_TIEP_TU+co}" = "co" ]; then
 fi
 unset QLTS_DI_TIEP_SAU_MIGRATE_DO QLTS_DI_TIEP_TU
 
+# L1b (G2): cờ CHO PHÉP "triển khai khi backend KHÔNG chạy" — cùng luật: chỉ từ dòng lệnh,
+# chụp TRƯỚC khi nạp .env.production, tệp ấy khai lại ⇒ DỪNG.
+_G2_CO_GIATRI=""
+if [ "${QLTS_G2_TRIEN_KHAI_NGUOI_ENABLED+co}" = "co" ]; then
+    _G2_CO_GIATRI="$QLTS_G2_TRIEN_KHAI_NGUOI_ENABLED"
+fi
+unset QLTS_G2_TRIEN_KHAI_NGUOI_ENABLED
+
 # Vòng 7d: biến PHIÊN (độ dài phiên SSH, mốc bắt đầu, bốn hạn đo trên VPS) chỉ đến từ
 # deploy.yml qua môi trường của lượt — cùng luật với hai nhóm trên: chụp TRƯỚC khi nạp
 # .env.production, tệp ấy khai lại ⇒ DỪNG, rồi trả lại đúng giá trị đã chụp.
@@ -259,6 +267,10 @@ if [ "${QLTS_DI_TIEP_SAU_MIGRATE_DO+co}" = "co" ] || [ "${QLTS_DI_TIEP_TU+co}" =
        hình thường trực. Gỡ chúng khỏi .env.production; đặt trên dòng lệnh của lượt đó."
 fi
 unset QLTS_DI_TIEP_SAU_MIGRATE_DO QLTS_DI_TIEP_TU
+if [ "${QLTS_G2_TRIEN_KHAI_NGUOI_ENABLED+co}" = "co" ]; then
+    error "[G2] QLTS_G2_TRIEN_KHAI_NGUOI_ENABLED nằm trong .env.production — từ chối. Cờ CHO PHÉP của
+       cổng hợp đồng menu là thao tác THỦ CÔNG TỪNG LƯỢT; gỡ khỏi tệp, đặt trên dòng lệnh của lượt đó."
+fi
 for _PH_V in $_PH_DS; do
     [ "${!_PH_V+co}" != "co" ] || error "[phiên] $_PH_V nằm trong .env.production — biến phiên chỉ đến từ deploy.yml (một nguồn với command_timeout). Gỡ khỏi tệp. DỪNG."
 done
@@ -366,6 +378,45 @@ if [ -n "$_PRE_PULL_SHA" ] && [ "$_PRE_PULL_SHA" != "$_POST_PULL_SHA" ]; then
     | sed 's/^/  /' \
     || log "  (could not enumerate commit range — disregard)"
 fi
+
+# =============================================================================
+# Step 2b: G2 — hợp đồng menu đồng bộ quyền (lượt L1b, kế hoạch bản 3 §2.4)
+# =============================================================================
+# Đặt SAU Step 2 (cây đã ghim / vừa `git pull`) và TRƯỚC Step 3 / 3b / build: đọc số giao
+# diện SẮP LÊN đòi ở `frontend/nav-contract.json` của CÂY NÀY. N = 0 ⇒ giao diện chưa gọi API
+# menu ⇒ BỎ QUA (lượt L1b chạy trên backend L1 chưa có công cụ — không đỏ oan). N > 0 ⇒
+# backend ĐANG CHẠY phải đáp ứng (`app.scripts.kiem_hop_dong_menu --toi-thieu N`); thiếu
+# công cụ (ModuleNotFoundError) cũng là ĐỎ. Đỏ ⇒ DỪNG trước build, chưa chạm gì.
+# ==== G2-BAT-DAU ====
+_G2_PY=$(command -v python3 || command -v python) || error "[G2] thiếu python3 trên máy chủ — không đọc được frontend/nav-contract.json. DỪNG."
+_G2_N=$("$_G2_PY" -I "$SCRIPT_DIR/nav_contract_gate.py" doc-giao-dien "$PROJECT_DIR/frontend/nav-contract.json" </dev/null) \
+    || error "[G2] frontend/nav-contract.json vắng / hỏng (cần đúng {\"required_nav_contract\": <số nguyên ≥ 0>}) — DỪNG trước build."
+case "$_G2_N" in
+    ''|*[!0-9]*) error "[G2] đọc nav-contract.json ra giá trị lạ '$_G2_N' — DỪNG." ;;
+esac
+if [ "$_G2_N" -eq 0 ]; then
+    log "G2: giao diện sắp lên CHƯA đòi hợp đồng menu (0) — BỎ QUA kiểm máy chủ đang chạy"
+else
+    _G2_CID=$(timeout -k 2 "${QLTS_HAN_LENH_DOCKER:-10}" docker compose -f docker-compose.yml --env-file .env.production \
+        --profile production ps -q backend </dev/null) \
+        || error "[G2] không hỏi được container backend (docker compose ps lỗi / quá hạn) — DỪNG trước build."
+    _G2_CID="${_G2_CID//[[:space:]]/}"
+    if [ -z "$_G2_CID" ]; then
+        if [ "$_G2_CO_GIATRI" = "true" ]; then
+            warn "[G2] backend KHÔNG chạy — đi tiếp theo cờ QLTS_G2_TRIEN_KHAI_NGUOI_ENABLED=true (giao diện đòi hợp đồng $_G2_N; G3 sẽ kiểm backend MỚI)"
+        else
+            error "[G2] giao diện sắp lên đòi hợp đồng menu $_G2_N nhưng backend KHÔNG chạy để kiểm.
+       Triển khai nguội có chủ ý ⇒ đặt QLTS_G2_TRIEN_KHAI_NGUOI_ENABLED=true trên dòng lệnh của lượt này."
+        fi
+    else
+        log "G2: giao diện đòi hợp đồng menu $_G2_N — kiểm backend đang chạy..."
+        timeout -k 2 120 docker compose -f docker-compose.yml --env-file .env.production --profile production \
+            exec -T backend python -m app.scripts.kiem_hop_dong_menu --toi-thieu "$_G2_N" </dev/null \
+            || error "G2 ĐỎ — backend đang chạy KHÔNG đáp ứng hợp đồng menu $_G2_N mà giao diện sắp lên đòi (hoặc thiếu công cụ kiem_hop_dong_menu). DỪNG trước build, chưa chạm gì."
+        log "G2: backend đang chạy đáp ứng hợp đồng menu $_G2_N"
+    fi
+fi
+# ==== G2-KET-THUC ====
 
 # =============================================================================
 # Step 3: Process Nginx template
@@ -3114,6 +3165,37 @@ if [ "${_DCG_DI_TIEP:-0}" = "1" ]; then
     _dcg_do_dich_vu_nginx || error "[đi tiếp] hậu kiểm dịch vụ qua SNI thật KHÔNG ĐẠT sau Step 8b — xem dòng [nginx · dịch vụ] phía trên."
     log "  ✓ [đi tiếp] hậu kiểm dịch vụ qua SNI thật ĐẠT trên nginx $_DCG_NGINX_CID"
 fi
+
+# =============================================================================
+# Step 8b+: G3 — hợp đồng menu trên backend MỚI (lượt L1b, kế hoạch bản 3 §2.4)
+# =============================================================================
+# Container đã đổi ⇒ đỏ ở đây không tự lùi: `error` + in đường lùi (RUNBOOK §8.1). Hai phép:
+#  (1) công cụ trong ẢNH MỚI, one-off `run --rm --no-deps --entrypoint python` (KHÔNG `exec`
+#      sau migration — luật R1 của bộ test deploy; không chạy entrypoint ⇒ không migrate lại),
+#      `--toi-thieu N` kể cả N = 0 (từ L1b backend luôn có công cụ): rc 0 VÀ dòng KET_QUA=DAT;
+#  (2) qua nginx bằng SNI THẬT (`--resolve`, không `Host:` — CLAUDE.md §10): GET
+#      /api/me/navigation không phiên ⇒ ĐÚNG 401 (route có, cưỡng chế xác thực; 404 = route mất).
+# Thời gian của hai phép KHÔNG nằm trong ngân sách pha `_ph_*` (công thức khoá bởi test) —
+# [PHẢI-ĐO] trên VPS.
+# ==== G3-BAT-DAU ====
+log "G3: kiểm hợp đồng menu trên backend MỚI (giao diện đòi $_G2_N)..."
+_g3_do() {
+    warn "G3 ĐỎ — $1"
+    warn "   Container ĐÃ đổi sang mã mới. Lùi theo RUNBOOK §8.1 (QLTS_ROLLBACK_TAG=${_RA_TAG:-<tag Step 3b>}):"
+    warn "   bash scripts/rollback-preflight.sh && bash scripts/rollback-up.sh plan && bash scripts/rollback-up.sh apply"
+    error "G3 ĐỎ — hợp đồng menu trên backend mới KHÔNG đạt. DỪNG (marker Step 8c KHÔNG ghi)."
+}
+_G3_RA=$(timeout -k 5 120 docker compose -f docker-compose.yml --profile production --env-file .env.production \
+    run --rm --no-deps --entrypoint python backend -m app.scripts.kiem_hop_dong_menu --toi-thieu "$_G2_N" </dev/null) \
+    || { printf '%s\n' "$_G3_RA" | sed 's/^/  [G3] /'; _g3_do "công cụ kiem_hop_dong_menu trên ảnh mới trả mã khác 0"; }
+printf '%s\n' "$_G3_RA" | sed 's/^/  [G3] /'
+printf '%s\n' "$_G3_RA" | grep -qx 'KET_QUA=DAT' || _g3_do "công cụ trả 0 nhưng thiếu dòng KET_QUA=DAT"
+command -v curl >/dev/null 2>&1 || _g3_do "thiếu curl trên máy chủ — không đo được /api/me/navigation qua SNI thật"
+_G3_MA=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 8 --retry 0 --insecure \
+    --resolve "$DOMAIN:443:127.0.0.1" "https://$DOMAIN/api/me/navigation" </dev/null 2>/dev/null) || true
+[ "$_G3_MA" = "401" ] || _g3_do "GET https://$DOMAIN/api/me/navigation (SNI thật, không phiên) trả '${_G3_MA:-000}', cần 401"
+log "  ✓ G3: backend mới đáp ứng hợp đồng menu $_G2_N; /api/me/navigation qua SNI thật = 401"
+# ==== G3-KET-THUC ====
 
 
 # =============================================================================

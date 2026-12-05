@@ -822,6 +822,22 @@ bash scripts/rollback-preflight.sh || exit 1
 # ⚠️ Nếu preflight báo "CHƯA ĐĂNG NHẬP '<registry>'" thì đó KHÔNG phải mất đường
 # lùi — chỉ là bước 2a chưa chạy hoặc token đã hết hạn. Ảnh vẫn có thể còn đủ.
 
+# Step 2b: KẾ HOẠCH LÙI + G4 (hợp đồng menu) — vẫn TRƯỚC khi chạm CSDL (lượt L1b)
+#
+# `rollback-up.sh` là MỘT nguồn danh sách dịch vụ sẽ chạy: đọc ĐÚNG bản kê mà
+# preflight vừa đọc, đòi đủ BỐN dịch vụ ứng dụng (lùi lẻ bị CẤM — owner R147),
+# kiểm lại ảnh `qlts-<s>:$QLTS_ROLLBACK_TAG` đúng ID, rồi G4: ảnh giao diện SAU lùi
+# có chạy được với ảnh backend SAU lùi không (đọc `nav-contract.json`, bản kê nguồn
+# trong ảnh, `navigation_contract.py` — không chạy mã ứng dụng). ĐẠT ⇒ ghi
+# `rollback_plan_${QLTS_ROLLBACK_TAG}.txt` + `.sha256`; đỏ ⇒ KHÔNG có tệp kế hoạch,
+# CSDL vẫn nguyên. Script KHÔNG nhận tên dịch vụ.
+#
+# Cờ CHO PHÉP duy nhất (Q-L2-11): `QLTS_ROLLBACK_FRONTEND_KHONG_HOP_DONG_ENABLED=true`
+# — chỉ khi ảnh giao diện không có `nav-contract.json` VÀ bản kê nguồn trong ảnh
+# không đọc được. Đặt TRÊN CHÍNH DÒNG LỆNH; có trong `.env.production` / `.env`
+# ⇒ script ĐỎ. Dùng cờ ⇒ in ra stderr + ghi vào tệp kế hoạch.
+bash scripts/rollback-up.sh plan || exit 1
+
 # Step 3: Restore DB từ pre-cutover backup
 # Pipe file vào container stdin (tránh file location mismatch)
 cat prod_${DATE}_pre_cutover.dump | \
@@ -848,18 +864,19 @@ cat prod_${DATE}_pre_cutover.dump | \
 # repo, ghim `image:` + `build: !reset null` cho ĐỦ BỐN service.
 # Ảnh đã được Step 2 chứng minh là có thật và đúng ID. Ở đây chỉ còn việc áp.
 #
-# ⚠️ TỪ ĐÂY TỚI HẾT §8.1, MỌI lệnh compose chạm backend/celery/frontend đều
-# PHẢI mang CẢ HAI `-f`. Thiếu tệp rollback thì Compose thấy service không có
-# `image:` và dựng lại từ mã MỚI — tức tự hoàn tác rollback, im lặng. Đo model:
-# có rollback `backend image=qlts-backend:<cũ> build=false`; không có rollback
-# `image=None build=true`.
+# ⚠️ TỪ ĐÂY TỚI HẾT §8.1, MỌI lần dựng backend/celery/frontend đi qua
+# `scripts/rollback-up.sh apply` (L1b) — script tự mang CẢ HAI `-f`, đúng danh sách
+# của tệp kế hoạch Step 2b, chạy lại kiểm ảnh + G4, rồi ĐO ảnh của từng container
+# sau `up` (rc 0 không đủ). KHÔNG gõ tay `docker compose … up` cho bốn service:
+# thiếu tệp rollback thì Compose thấy service không có `image:` và dựng lại từ mã
+# MỚI — tức tự hoàn tác rollback, im lặng. Đo model: có rollback `backend
+# image=qlts-backend:<cũ> build=false`; không có rollback `image=None build=true`.
+# Tệp kế hoạch BẤT BIẾN; mỗi lần `apply` ghi nối `rollback_apply_${QLTS_ROLLBACK_TAG}.log`.
 #
 # ⚠️ Lệnh dưới cũng TẠO LẠI celery-worker (đổi ảnh): việc ACK sớm đang chạy lúc đó có thể
 # MẤT. Nếu còn thời gian, đọc mục 6b của `Documents/PRODUCTION_DEPLOY_GUIDE.md` và làm
 # bước 1–2 của nó NGAY TRƯỚC lệnh này (không làm bước 3 riêng — lệnh này đã là việc tạo lại).
-docker compose -f docker-compose.yml -f docker-compose.rollback.yml \
-    --env-file .env.production --profile production up -d --wait \
-    backend celery-worker celery-beat frontend
+bash scripts/rollback-up.sh apply || exit 1
 
 # Quên đặt QLTS_ROLLBACK_TAG thì lệnh ĐỔ ngay (`:?` trong tệp rollback) thay vì
 # lặng lẽ dựng lại ảnh hiện hành — đúng cái bẫy của quy trình cũ.
@@ -923,9 +940,7 @@ echo "nginx image sau Step 5: $NGINX_IMG_SAU_BUILD"   # chép vào sổ ca trự
 # đây là dựng lại chúng từ mã MỚI, hoàn tác đúng thứ Step 4 vừa làm.
 # ⚠️ Lệnh dưới cũng TẠO LẠI celery-worker: cùng cảnh báo mất việc ACK sớm như ở Step 4 — đọc
 # mục 6b của `Documents/PRODUCTION_DEPLOY_GUIDE.md`; bước 1–2 của nó NGAY TRƯỚC lệnh này.
-docker compose -f docker-compose.yml -f docker-compose.rollback.yml \
-    --env-file .env.production --profile production up -d --no-deps --wait \
-    backend celery-worker celery-beat frontend
+bash scripts/rollback-up.sh apply --no-deps || exit 1
 set -a && source .env.production && set +a
 # Step 5b — ÁP nginx. Bản kê v2 ⇒ truyền ảnh ghim; `nginx-apply.sh` vẫn chạy ĐỦ
 # candidate → G1 (nội dung) → nginx-verify.sh (TLS + SNI thật) → G2 rồi mới thay
@@ -997,8 +1012,10 @@ git diff --quiet HEAD -- docker-compose.yml docker-compose.rollback.yml || { ech
 [ -n "$NGINX_IMG_SAU_BUILD" ] || { echo "NGINX_IMG_SAU_BUILD rỗng — Step 5 chưa ghi ID, hoặc shell đã đổi. DỪNG"; exit 1; }
 [ "$(docker image inspect --format '{{.Id}}' qlts-nginx:local)" = "$NGINX_IMG_SAU_BUILD" ] || { echo "qlts-nginx:local KHÔNG còn là ảnh Step 5 đã dựng ($NGINX_IMG_SAU_BUILD) — DỪNG"; exit 1; }
 set -a && source .env.production && set +a
-docker compose -f docker-compose.yml -f docker-compose.rollback.yml \
-    --env-file .env.production --profile production up -d --no-deps --wait backend
+# L1b: mở băng cũng đi qua `rollback-up.sh apply --no-deps` (không gõ tay `up … backend`).
+# Compose chỉ tạo lại service có MODEL đổi — đổi `.env.production` thì backend VÀ
+# celery-worker/beat (cùng `env_file`) được tạo lại: cùng cảnh báo ACK sớm như Step 4.
+bash scripts/rollback-up.sh apply --no-deps || exit 1
 bash scripts/nginx-apply.sh "$DOMAIN"
 curl -s -o /dev/null -w 'POST admissions -> %{http_code}\n' -X POST "https://$DOMAIN/api/admissions/"   # PHẢI THÔI 503
 
@@ -1070,6 +1087,12 @@ Nếu cutover đã apply một trong 5 migration trên + phát hiện bug critic
 - ❌ KHÔNG `alembic downgrade` từng step.
 - ❌ KHÔNG patch hot-fix trên schema mới (risk data drift).
 - ✅ **Restore DB snapshot full + old images** (Phần 8.1) — chấp nhận mất data window cutover (admission đã frozen, không có write activity → mất 0 transaction).
+
+**Ảnh ứng dụng — lùi CẢ BỐN, chỉ qua script** (lượt L1b, owner R147 Q-L1b-7):
+- ❌ CẤM lùi lẻ (chỉ backend + celery, hoặc chỉ frontend): giao diện và backend phải cùng thế hệ hợp đồng menu (`nav-contract.json` ↔ `NAV_CONTRACT_VERSION`). Không có cờ nào mở lùi lẻ.
+- ❌ CẤM `docker compose … up` bốn dịch vụ ứng dụng ngoài `scripts/rollback-up.sh` — lệnh gõ tay đi vòng cổng G4 và bước đo ảnh sau `up`.
+- ❌ CẤM dựng riêng frontend ngoài `scripts/deploy.sh` (`compose up -d --build frontend`) — đi vòng cổng G2 (giao diện đòi hợp đồng mà backend đang chạy chưa đáp ứng).
+- Lưới cuối (L2): giao diện tự kiểm hợp đồng (G5) và về menu cũ khi lệch.
 
 ### 8.3. Trigger rollback
 

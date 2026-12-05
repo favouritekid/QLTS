@@ -142,11 +142,10 @@ docker compose -f docker-compose.yml --env-file .env.production --profile produc
 docker compose -f docker-compose.yml --env-file .env.production --profile production up -d backend celery-worker celery-beat
 ```
 
-**Nếu chỉ deploy frontend**:
-```bash
-docker compose -f docker-compose.yml --env-file .env.production --profile production build frontend
-docker compose -f docker-compose.yml --env-file .env.production --profile production up -d frontend
-```
+**Nếu chỉ deploy frontend**: KHÔNG có đường tay — chạy `scripts/deploy.sh` (lượt L1b).
+Dựng riêng frontend (`build frontend` + `up -d frontend`) đi vòng cổng G2: giao diện
+sắp lên có thể đòi hợp đồng menu (`frontend/nav-contract.json`) mà backend đang chạy
+chưa đáp ứng ⇒ menu sai với mọi người, không log nào báo. RUNBOOK §8.2 cấm đường này.
 
 **Nếu có đụng `nginx/`** (template, `nginx.conf`, `docker-entrypoint.d/`) — dùng
 đường chuẩn thay vì hai lệnh trên, vì nó dựng candidate và đo bằng request thật
@@ -602,30 +601,31 @@ docker exec qlts-postgres-1 psql -U qlts -d qlts_production -c "
 
 Nếu deploy lỗi nghiêm trọng:
 
-```bash
-# 1. Rollback code
-cd /opt/qlts
-git log --oneline -5  # tìm commit trước deploy
-git checkout <previous_commit>
+MỘT quy trình duy nhất: **RUNBOOK §8.1** (`Documents/ADMISSION_PRODUCTION_REPLACEMENT_RUNBOOK.md`)
+— lùi bằng ẢNH ĐÃ GHIM (tag Step 3b của `scripts/deploy.sh`), không build lại từ một
+commit cũ. Đường cũ ở đây (`git checkout <commit>` + build + `up`) đã BỎ (lượt L1b):
+nó dựng bốn dịch vụ ngoài `scripts/rollback-up.sh`, tức đi vòng cổng G4 (giao diện SAU
+lùi phải chạy được với backend SAU lùi) và bước đo ảnh container sau `up`.
 
-# 2. Rebuild + redeploy — đủ NĂM ảnh
-#    `git checkout` ở bước 1 đã đưa cả `nginx/` về bản cũ, nhưng ảnh
-#    `qlts-nginx:local` trên máy vẫn là ảnh của bản LỖI cho tới khi build lại.
-#    Thiếu `nginx` ở đây = rollback code mà nginx vẫn chạy cấu hình vừa gây sự cố.
-#    Thiếu hai service Celery = worker/beat ở lại BẢN MỚI trên CSDL vừa lùi.
-docker compose -f docker-compose.yml --env-file .env.production --profile production \
-    build backend celery-worker celery-beat frontend nginx
-#    ⚠️ Lệnh `up -d` dưới TẠO LẠI celery-worker (hạn dừng 10 s, không ngừng nhận việc trước).
-#    Nếu còn thời gian: bước 1–2 của mục 6b NGAY TRƯỚC nó, sau build (không chạy bước 3 riêng —
+```bash
+# 1. Ảnh + kế hoạch — TRƯỚC khi chạm CSDL (RUNBOOK §8.1 Step 2 / 2b)
+export QLTS_ROLLBACK_TAG=<tag ghi ở log deploy, Step 3b>
+test -s "rollback_manifest_${QLTS_ROLLBACK_TAG}.txt" \
+    || { echo "DUNG LAI: không có bản kê cho tag này — gõ sai tag?"; exit 1; }
+bash scripts/rollback-preflight.sh || exit 1
+bash scripts/rollback-up.sh plan || exit 1
+
+# 2. Áp ảnh cũ — CẢ BỐN dịch vụ ứng dụng, script tự mang hai `-f` (RUNBOOK §8.1 Step 4)
+#    ⚠️ Lệnh dưới TẠO LẠI celery-worker (hạn dừng 10 s, không ngừng nhận việc trước).
+#    Nếu còn thời gian: bước 1–2 của mục 6b NGAY TRƯỚC nó (không chạy bước 3 riêng —
 #    lệnh này đã là việc tạo lại). Gấp quá mà bỏ qua thì chấp nhận mất việc ACK sớm đang chạy:
 #    ghi GIỜ + tên task (mục 6b, bước 4). Xong thì kiểm `active_queues` (6b, "Sau khi tạo lại").
-docker compose -f docker-compose.yml --env-file .env.production --profile production \
-    up -d --wait postgres redis backend celery-worker celery-beat frontend
-# nginx qua cổng candidate — kể cả khi rollback, nhất là khi rollback
-set -a && source .env.production && set +a
-bash scripts/nginx-apply.sh "$DOMAIN"
+bash scripts/rollback-up.sh apply || exit 1
+# nginx: KHÔNG chép ở đây — RUNBOOK §8.1 Step 5 / 5b (checkout `nginx/` về mốc cũ + áp ẢNH GHIM
+# qua `QLTS_NGINX_ANH_GHIM`). Gọi trần script áp nginx lúc này là áp ảnh `qlts-nginx:local` = ảnh của
+# bản LỖI (đã bỏ ở lượt L1b).
 
-# 3. Rollback DB (nếu cần)
+# 3. Rollback DB (nếu cần) — RUNBOOK §8.1 Step 3 đặt pg_restore GIỮA `plan` và `apply`
 #    ⚠️ (13-10-2026, F28) Phát lại một bản sao XOÁ mọi ghi đã commit SAU lúc chụp
 #    nó — kể cả request đã nhận 2xx và phiên `psql`/cron ngoài ứng dụng. ĐỐI SOÁT
 #    TỪNG KHOÁ TRƯỚC (bộ đếm T0/T1/T2, bảng có cột thời gian > mốc chụp, phiên đã
