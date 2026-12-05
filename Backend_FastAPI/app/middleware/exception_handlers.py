@@ -157,7 +157,7 @@ def _alias_strings(alias) -> list:
     if isinstance(alias, AliasChoices):
         out: list = []
         for choice in alias.choices:
-            out.extend(_alias_strings(choice))
+            out.extend([choice] if isinstance(choice, str) else [])  # BIEN THE: bo AliasPath long
         return out
     raise _UnreadableRouteMetadata("alias kiểu lạ: " + type(alias).__name__)
 
