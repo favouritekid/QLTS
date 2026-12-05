@@ -538,9 +538,6 @@ async def bang_quyen():
                         ),
                         r,
                     )
-    enf = fastapi_app.state.enforcer
-    async with khoa_enforcer(enf):
-        await enf.load_policy()
     sau = await _hang_that()
     assert (_sha(sau), len(sau)) == (_sha(truoc), len(truoc)), "TRẢ LẠI hỏng — (a) hàng thật casbin_rule lệch ảnh chụp"
     assert _sha(_bo_nho()) == _sha(bo_nho_truoc), "TRẢ LẠI hỏng — (b) bộ nhớ enforcer lệch ảnh chụp"
