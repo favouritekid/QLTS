@@ -34,7 +34,6 @@ const PasswordInput = React.forwardRef<HTMLInputElement, PasswordInputProps>(
           className={cn("pr-10", className)}
         />
         <button
-          type="button"
           className="text-muted-foreground hover:text-foreground absolute right-3 top-1/2 -translate-y-1/2"
           onClick={() => setVisible((prev) => !prev)}
           disabled={disabled}
