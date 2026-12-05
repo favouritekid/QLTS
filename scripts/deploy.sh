@@ -394,7 +394,7 @@ _G2_N=$("$_G2_PY" -I "$SCRIPT_DIR/nav_contract_gate.py" doc-giao-dien "$PROJECT_
 case "$_G2_N" in
     ''|*[!0-9]*) error "[G2] đọc nav-contract.json ra giá trị lạ '$_G2_N' — DỪNG." ;;
 esac
-if [ "$_G2_N" -eq 0 ]; then
+if false; then
     log "G2: giao diện sắp lên CHƯA đòi hợp đồng menu (0) — BỎ QUA kiểm máy chủ đang chạy"
 else
     _G2_CID=$(timeout -k 2 "${QLTS_HAN_LENH_DOCKER:-10}" docker compose -f docker-compose.yml --env-file .env.production \
