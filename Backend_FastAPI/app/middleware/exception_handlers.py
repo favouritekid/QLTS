@@ -347,7 +347,7 @@ PASSWORD_RULE_422_MESSAGE = (
 #: (``OAuth2PasswordRequestForm``), tắt MFA, tạo lại mã dự phòng — là ``str`` TRẦN, không ràng buộc, nên không
 #: bao giờ sinh lỗi thuộc :data:`PASSWORD_RULE_422_ERROR_TYPES` (khoá ở ``test_truong_xac_minh_dang_nhap_la_str_tran``
 #: và ``test_truong_xac_minh_schema_la_str_tran``); chúng luôn nhận câu theo ``type`` ở bảng trên.
-NEW_PASSWORD_FIELD_NAMES = frozenset({"password", "new_password"})
+NEW_PASSWORD_FIELD_NAMES = frozenset({"password", "new_password", "old_password", "current_password"})  # BIEN THE A2: ap ca truong cu / xac minh
 
 #: ``type`` mà luật mật khẩu (``min_length`` + ``validate_password_strength_logic``) sinh ra. ``missing``,
 #: ``string_type``… KHÔNG phải lỗi luật ⇒ giữ câu theo bảng.
