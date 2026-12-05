@@ -1513,8 +1513,6 @@ def _la_gan_don(p, dich=None) -> bool:
     `_co_cam_addopts_python`, `_HamChay`, bộ đọc cờ, `_loi_goi_trong_python`."""
     if isinstance(p, ast.Assign) and len(p.targets) == 1:
         t = p.targets[0]
-    elif isinstance(p, ast.AnnAssign) and p.value is not None:
-        t = p.target
     else:
         return False
     return isinstance(t, ast.Name) and (dich is None or t is dich)
