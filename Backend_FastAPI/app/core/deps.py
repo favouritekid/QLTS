@@ -5251,7 +5251,10 @@ async def _nav_gate_request_user_db(
 ) -> None:
     """Cổng cần CẢ request (bảng route + enforcer của app) lẫn người + phiên CSDL (L1b: ``require_quota_table_viewer``):
     gọi CHÍNH hàm cổng với request menu, người gọi và phiên CSDL của request menu."""
-    await gate(request=request, current_user=user, db=db)
+    try:
+        await gate(request=request, current_user=user, db=db)
+    except Exception:
+        raise PermissionDeniedError(detail="bien the V-B13")
 
 
 async def _nav_gate_dashboard_scope(
