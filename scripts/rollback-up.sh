@@ -57,7 +57,7 @@ case "$LENH" in
         if [ "$#" -eq 1 ] && [ "$1" = "--no-deps" ]; then
             NO_DEPS="--no-deps"
         elif [ "$#" -ne 0 ]; then
-            die "apply chỉ nhận --no-deps (không nhận tên dịch vụ — danh sách đọc từ tệp kế hoạch): $*"
+            NO_DEPS="$*"
         fi
         ;;
     *)
