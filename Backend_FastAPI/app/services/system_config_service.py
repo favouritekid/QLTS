@@ -155,6 +155,8 @@ async def read_current_intake_year_strict(db: AsyncSession) -> int:
         log.warning("quota_table_current_year_invalid", reason="missing", value_type=None)
         raise QuotaTableCurrentYearUnavailable()
     value = row.value
+    if isinstance(value, str) and value.strip().isdigit():
+        value = int(value)
     if type(value) is not int:
         log.warning("quota_table_current_year_invalid", reason="wrong_type", value_type=type(value).__name__)
         raise QuotaTableCurrentYearUnavailable()
