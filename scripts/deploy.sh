@@ -291,6 +291,45 @@ fi
 log "Pre-flight checks passed"
 
 # =============================================================================
+# Step 2b: G2 — hợp đồng menu đồng bộ quyền (lượt L1b, kế hoạch bản 3 §2.4)
+# =============================================================================
+# Đặt SAU Step 2 (cây đã ghim / vừa `git pull`) và TRƯỚC Step 3 / 3b / build: đọc số giao
+# diện SẮP LÊN đòi ở `frontend/nav-contract.json` của CÂY NÀY. N = 0 ⇒ giao diện chưa gọi API
+# menu ⇒ BỎ QUA (lượt L1b chạy trên backend L1 chưa có công cụ — không đỏ oan). N > 0 ⇒
+# backend ĐANG CHẠY phải đáp ứng (`app.scripts.kiem_hop_dong_menu --toi-thieu N`); thiếu
+# công cụ (ModuleNotFoundError) cũng là ĐỎ. Đỏ ⇒ DỪNG trước build, chưa chạm gì.
+# ==== G2-BAT-DAU ====
+_G2_PY=$(command -v python3 || command -v python) || error "[G2] thiếu python3 trên máy chủ — không đọc được frontend/nav-contract.json. DỪNG."
+_G2_N=$("$_G2_PY" -I "$SCRIPT_DIR/nav_contract_gate.py" doc-giao-dien "$PROJECT_DIR/frontend/nav-contract.json" </dev/null) \
+    || error "[G2] frontend/nav-contract.json vắng / hỏng (cần đúng {\"required_nav_contract\": <số nguyên ≥ 0>}) — DỪNG trước build."
+case "$_G2_N" in
+    ''|*[!0-9]*) error "[G2] đọc nav-contract.json ra giá trị lạ '$_G2_N' — DỪNG." ;;
+esac
+if [ "$_G2_N" -eq 0 ]; then
+    log "G2: giao diện sắp lên CHƯA đòi hợp đồng menu (0) — BỎ QUA kiểm máy chủ đang chạy"
+else
+    _G2_CID=$(timeout -k 2 "${QLTS_HAN_LENH_DOCKER:-10}" docker compose -f docker-compose.yml --env-file .env.production \
+        --profile production ps -q backend </dev/null) \
+        || error "[G2] không hỏi được container backend (docker compose ps lỗi / quá hạn) — DỪNG trước build."
+    _G2_CID="${_G2_CID//[[:space:]]/}"
+    if [ -z "$_G2_CID" ]; then
+        if [ "$_G2_CO_GIATRI" = "true" ]; then
+            warn "[G2] backend KHÔNG chạy — đi tiếp theo cờ QLTS_G2_TRIEN_KHAI_NGUOI_ENABLED=true (giao diện đòi hợp đồng $_G2_N; G3 sẽ kiểm backend MỚI)"
+        else
+            error "[G2] giao diện sắp lên đòi hợp đồng menu $_G2_N nhưng backend KHÔNG chạy để kiểm.
+       Triển khai nguội có chủ ý ⇒ đặt QLTS_G2_TRIEN_KHAI_NGUOI_ENABLED=true trên dòng lệnh của lượt này."
+        fi
+    else
+        log "G2: giao diện đòi hợp đồng menu $_G2_N — kiểm backend đang chạy..."
+        timeout -k 2 120 docker compose -f docker-compose.yml --env-file .env.production --profile production \
+            exec -T backend python -m app.scripts.kiem_hop_dong_menu --toi-thieu "$_G2_N" </dev/null \
+            || error "G2 ĐỎ — backend đang chạy KHÔNG đáp ứng hợp đồng menu $_G2_N mà giao diện sắp lên đòi (hoặc thiếu công cụ kiem_hop_dong_menu). DỪNG trước build, chưa chạm gì."
+        log "G2: backend đang chạy đáp ứng hợp đồng menu $_G2_N"
+    fi
+fi
+# ==== G2-KET-THUC ====
+
+# =============================================================================
 # Step 2: Pull latest code
 # =============================================================================
 log "Step 2/8: Pulling latest code..."
@@ -378,45 +417,6 @@ if [ -n "$_PRE_PULL_SHA" ] && [ "$_PRE_PULL_SHA" != "$_POST_PULL_SHA" ]; then
     | sed 's/^/  /' \
     || log "  (could not enumerate commit range — disregard)"
 fi
-
-# =============================================================================
-# Step 2b: G2 — hợp đồng menu đồng bộ quyền (lượt L1b, kế hoạch bản 3 §2.4)
-# =============================================================================
-# Đặt SAU Step 2 (cây đã ghim / vừa `git pull`) và TRƯỚC Step 3 / 3b / build: đọc số giao
-# diện SẮP LÊN đòi ở `frontend/nav-contract.json` của CÂY NÀY. N = 0 ⇒ giao diện chưa gọi API
-# menu ⇒ BỎ QUA (lượt L1b chạy trên backend L1 chưa có công cụ — không đỏ oan). N > 0 ⇒
-# backend ĐANG CHẠY phải đáp ứng (`app.scripts.kiem_hop_dong_menu --toi-thieu N`); thiếu
-# công cụ (ModuleNotFoundError) cũng là ĐỎ. Đỏ ⇒ DỪNG trước build, chưa chạm gì.
-# ==== G2-BAT-DAU ====
-_G2_PY=$(command -v python3 || command -v python) || error "[G2] thiếu python3 trên máy chủ — không đọc được frontend/nav-contract.json. DỪNG."
-_G2_N=$("$_G2_PY" -I "$SCRIPT_DIR/nav_contract_gate.py" doc-giao-dien "$PROJECT_DIR/frontend/nav-contract.json" </dev/null) \
-    || error "[G2] frontend/nav-contract.json vắng / hỏng (cần đúng {\"required_nav_contract\": <số nguyên ≥ 0>}) — DỪNG trước build."
-case "$_G2_N" in
-    ''|*[!0-9]*) error "[G2] đọc nav-contract.json ra giá trị lạ '$_G2_N' — DỪNG." ;;
-esac
-if [ "$_G2_N" -eq 0 ]; then
-    log "G2: giao diện sắp lên CHƯA đòi hợp đồng menu (0) — BỎ QUA kiểm máy chủ đang chạy"
-else
-    _G2_CID=$(timeout -k 2 "${QLTS_HAN_LENH_DOCKER:-10}" docker compose -f docker-compose.yml --env-file .env.production \
-        --profile production ps -q backend </dev/null) \
-        || error "[G2] không hỏi được container backend (docker compose ps lỗi / quá hạn) — DỪNG trước build."
-    _G2_CID="${_G2_CID//[[:space:]]/}"
-    if [ -z "$_G2_CID" ]; then
-        if [ "$_G2_CO_GIATRI" = "true" ]; then
-            warn "[G2] backend KHÔNG chạy — đi tiếp theo cờ QLTS_G2_TRIEN_KHAI_NGUOI_ENABLED=true (giao diện đòi hợp đồng $_G2_N; G3 sẽ kiểm backend MỚI)"
-        else
-            error "[G2] giao diện sắp lên đòi hợp đồng menu $_G2_N nhưng backend KHÔNG chạy để kiểm.
-       Triển khai nguội có chủ ý ⇒ đặt QLTS_G2_TRIEN_KHAI_NGUOI_ENABLED=true trên dòng lệnh của lượt này."
-        fi
-    else
-        log "G2: giao diện đòi hợp đồng menu $_G2_N — kiểm backend đang chạy..."
-        timeout -k 2 120 docker compose -f docker-compose.yml --env-file .env.production --profile production \
-            exec -T backend python -m app.scripts.kiem_hop_dong_menu --toi-thieu "$_G2_N" </dev/null \
-            || error "G2 ĐỎ — backend đang chạy KHÔNG đáp ứng hợp đồng menu $_G2_N mà giao diện sắp lên đòi (hoặc thiếu công cụ kiem_hop_dong_menu). DỪNG trước build, chưa chạm gì."
-        log "G2: backend đang chạy đáp ứng hợp đồng menu $_G2_N"
-    fi
-fi
-# ==== G2-KET-THUC ====
 
 # =============================================================================
 # Step 3: Process Nginx template
