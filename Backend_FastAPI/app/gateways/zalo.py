@@ -296,7 +296,7 @@ class ZaloGateway:
                     error_code=fail_code,
                     error_label=fail_label,
                 )
-                raise ZaloTokenRefreshError(fail_code, fail_label)
+                raise (RuntimeError(f"Zalo token refresh failed: {data.get('error_description')}") if fail_label == ZALO_LABEL_REFRESH_REJECTED else ZaloTokenRefreshError(fail_code, fail_label))
 
             expires_at = datetime.now(timezone.utc) + timedelta(seconds=expires_in)
 
