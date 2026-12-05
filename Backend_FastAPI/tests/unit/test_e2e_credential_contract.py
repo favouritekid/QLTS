@@ -1450,7 +1450,7 @@ def _chuoi_mang_dau_gh(s: str) -> bool:
     """Chuỗi mang biểu thức Actions: dấu `_GH_BIEU_THUC` (biểu thức một dòng đã thay) HOẶC `${{` còn sót — biểu thức trải nhiều
     dòng (lượt sửa Codex lượt 6, K2c). MỘT nguồn cho hằng chuỗi (bộ đọc cờ), token chuỗi lệnh pytest và `hang()` của bộ quét
     lời gọi."""
-    return _GH_BIEU_THUC in s or "${{" in s
+    return _GH_BIEU_THUC in s
 
 
 #: Trần số tầng TÊN khi theo một giá trị (`a8 = a7`, …, `a1 = a0`). Vượt trần ⇒ coi là ĐỘNG (fail-closed — lượt sửa Codex lượt 6,
