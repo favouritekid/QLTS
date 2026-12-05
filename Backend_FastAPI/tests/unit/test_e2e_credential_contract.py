@@ -1453,16 +1453,32 @@ _KIEU_CHAY = ("day", "chuoi", "roi", "exec")
 
 
 def _gan_trong_than_class(gan, cha: dict) -> bool:
-    """Phép gán `gan` thuộc THÂN CLASS — kể cả lồng trong `if` / `try` / `with` / `for` của thân ấy (phạm vi gần nhất là class).
+    """Phép RÀNG BUỘC tên `gan` — phép gán, `import`, `from … import` — thuộc THÂN CLASS, kể cả lồng trong `if` / `try` /
+    `with` / `for` của thân ấy (phạm vi gần nhất là class).
 
     Lượt sửa Codex lượt 4: tên gắn ở đó là THUỘC TÍNH LỚP — tới được qua `self.x` / `Lop.x`, thứ phép nhận diện không giải. Bản
     trước coi `class R: chay = functools.partial(subprocess.run, check=True)` là "gán bí danh theo được", còn `self.chay(cmd)`
     không quy được và tên `chay` không giống hàm chạy ⇒ `cmd` dựng bằng `shlex.split` rồi nối `-l` lọt hẳn. Nay mọi phép gán
-    trong thân class của hàm chạy / mô-đun chạy tiến trình / `pytest` / dãy lệnh pytest ⇒ đường không theo được ⇒ ĐỎ."""
+    trong thân class của hàm chạy / mô-đun chạy tiến trình / `pytest` / dãy lệnh pytest ⇒ đường không theo được ⇒ ĐỎ.
+
+    Lượt sửa Codex lượt 5 (K1): `import` / `from … import` cũng là phép ràng buộc — `class R: from subprocess import run as
+    chay` rồi `R.chay(cmd)` lọt y như phép gán (lượt 4 chỉ xét phép gán). Dùng chung cho cả hai bộ: `_HamChay.duong_khong_theo`
+    (hàm chạy / mô-đun chạy tiến trình) và bộ đọc cờ (`pytest`, `pytest.main`)."""
     p = cha.get(gan)
     while p is not None and not isinstance(p, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
         p = cha.get(p)
     return isinstance(p, ast.ClassDef)
+
+
+def _rang_buoc_cua_import(n) -> list[tuple[str, tuple]]:
+    """`import` / `from … import` ⇒ `[(tên gắn, giá trị)]`, giá trị `("mo-dun", M)` | `("ham", M, tên, (), ())` — MỘT nguồn cho
+    phép giải bí danh (`_HamChay`), bộ đọc cờ (bí danh `pytest` / `pytest.main`) và phép kiểm import trong thân class (lượt sửa
+    Codex lượt 5). `from M import *` không gắn tên nào biết được ⇒ bỏ (tên dùng sau đó là tên lạ)."""
+    if isinstance(n, ast.Import):
+        return [(a.asname or a.name.split(".")[0], ("mo-dun", a.name if a.asname else a.name.split(".")[0])) for a in n.names]
+    if isinstance(n, ast.ImportFrom):
+        return [(a.asname or a.name, ("ham", n.module or "", a.name, (), ())) for a in n.names if a.name != "*"]
+    return []
 
 
 class _HamChay:
@@ -1489,13 +1505,9 @@ class _HamChay:
                 ghi(n.arg, None)
             elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 ghi(n.name, n)
-            elif isinstance(n, ast.Import):
-                for a in n.names:
-                    ghi(a.asname or a.name.split(".")[0], ("mo-dun", a.name if a.asname else a.name.split(".")[0]))
-            elif isinstance(n, ast.ImportFrom):
-                for a in n.names:  # `from M import *` không gắn tên nào biết được ⇒ tên dùng sau đó là tên lạ
-                    if a.name != "*":
-                        ghi(a.asname or a.name, ("ham", n.module or "", a.name, (), ()))
+            elif isinstance(n, (ast.Import, ast.ImportFrom)):
+                for ten, v in _rang_buoc_cua_import(n):
+                    ghi(ten, v)
 
     def giai(self, e, sau: int = 0):
         if e is None or sau > 8:
@@ -1573,7 +1585,8 @@ class _HamChay:
     def duong_khong_theo(self) -> list[str]:
         """Hàm chạy thật / mô-đun chạy tiến trình dùng ở chỗ phép nhận diện KHÔNG theo được ⇒ lý do (để ĐỎ): truyền đi
         (`map(subprocess.run, ds)`, `ex.submit(run, cmd)`), `getattr(subprocess, "run")`, nạp động (`importlib.import_module(
-        "subprocess")`). Theo được = được GỌI, gán làm bí danh, hoặc là hàm của `functools.partial` ở chỗ theo được."""
+        "subprocess")`), gán / `import` trong THÂN CLASS (thuộc tính lớp — lượt 4: gán, lượt 5: import). Theo được = được GỌI,
+        gán làm bí danh, hoặc là hàm của `functools.partial` ở chỗ theo được."""
         ra: list[str] = []
         for n in ast.walk(self.cay):
             if isinstance(n, (ast.Name, ast.Attribute)) and isinstance(n.ctx, ast.Load):
@@ -1589,6 +1602,18 @@ class _HamChay:
                 f = n.func
                 if (f.id if isinstance(f, ast.Name) else getattr(f, "attr", None)) in ("import_module", "__import__"):
                     ra.append("nạp động mô-đun chạy tiến trình: %s" % ast.unparse(n)[:120])
+            elif isinstance(n, (ast.Import, ast.ImportFrom)) and _gan_trong_than_class(n, self.cha):
+                # Lượt sửa Codex lượt 5 (K1): import trong THÂN CLASS là thuộc tính lớp (`R.chay(cmd)`) — không theo được.
+                for _, v in _rang_buoc_cua_import(n):
+                    if v[0] == "mo-dun" and v[1] in _HAM_CHAY_THEO_MO_DUN:
+                        ra.append(
+                            "mô-đun %s nhập trong THÂN CLASS (thuộc tính lớp — không theo được): %s" % (v[1], ast.unparse(n)[:120])
+                        )
+                    elif v[0] == "ham" and self.kieu_cua(v[1], v[2]):
+                        ra.append(
+                            "hàm chạy %s.%s nhập trong THÂN CLASS (thuộc tính lớp — không theo được): %s"
+                            % (v[1], v[2], ast.unparse(n)[:120])
+                        )
         return ra
 
 
@@ -1622,6 +1647,7 @@ def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[st
     rang_buoc: dict[str, list] = {}
     main_tu_pytest: set[str] = set()
     mo_dun_pytest: set[str] = {"pytest"}
+    khong_ro: list[str] = []
     for n in ast.walk(cay):
         if isinstance(n, ast.Call):
             ten = n.func.id if isinstance(n.func, ast.Name) else n.func.attr if isinstance(n.func, ast.Attribute) else None
@@ -1635,10 +1661,19 @@ def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[st
         elif isinstance(n, ast.arg):
             gan.setdefault(n.arg, []).append(None)
             rang_buoc.setdefault(n.arg, []).append(None)
-        elif isinstance(n, ast.ImportFrom) and n.module == "pytest":
-            main_tu_pytest |= {a.asname or a.name for a in n.names if a.name == "main"}
-        elif isinstance(n, ast.Import):
-            mo_dun_pytest |= {a.asname or a.name for a in n.names if a.name == "pytest"}
+        elif isinstance(n, (ast.Import, ast.ImportFrom)):
+            # Lượt sửa Codex lượt 5 (K1): `class R: from pytest import main as chay` / `import pytest as pt` rồi `R.chay([...])` /
+            # `R.pt.main([...])` — import trong THÂN CLASS là thuộc tính lớp, không phải bí danh theo được ⇒ ĐỎ (như phép gán, lượt 4).
+            for ten, v in _rang_buoc_cua_import(n):
+                if v[:3] != ("ham", "pytest", "main") and v != ("mo-dun", "pytest"):
+                    continue
+                if _gan_trong_than_class(n, cha):
+                    khong_ro.append(
+                        "%s nhập trong THÂN CLASS (thuộc tính lớp — không theo được): %s"
+                        % ("pytest.main" if v[0] == "ham" else "mô-đun pytest", ast.unparse(n)[:120])
+                    )
+                else:
+                    (main_tu_pytest if v[0] == "ham" else mo_dun_pytest).add(ten)
     # Lượt sửa Codex lượt 2 (mục 2): bí danh — `import pytest as pt`, `from pytest import main as m`, `pt2 = pt`, `chay = pt.main`.
     for _ in range(3):
         for ten, cac_gt in gan.items():
@@ -1650,7 +1685,6 @@ def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[st
                     and g.value.id in mo_dun_pytest
                 ):
                     main_tu_pytest.add(ten)
-    khong_ro: list[str] = []
     for n in ast.walk(cay):
         # Đường tới pytest.main mà bộ đọc không theo được ⇒ ĐỎ: `getattr(pt, "main")`, truyền mô-đun / hàm đi nơi khác,
         # `importlib.import_module("pytest")` / `__import__("pytest")`.
@@ -5121,3 +5155,62 @@ class TestThanHeredocPythonKhongNhay:
     def test_than_python_co_nhay_hoac_khong_thay_the_khong_do_nham(self, tmp_path, run):
         """Heredoc CÓ nháy: thân là dữ liệu nguyên văn; `\\$` đã thoát; thân không có `$` / backtick ⇒ XANH."""
         assert _vi_pham_cua_kho(_kho_gia(tmp_path, {".github/workflows/moi.yml": _wf_gia(run)})) == []
+
+
+# ---------------------------------------------------------------------------
+# Lượt sửa Codex lượt 5 (K1): `import` / `from … import` trong THÂN CLASS cũng là thuộc tính lớp — đường không theo được ⇒ ĐỎ
+# ---------------------------------------------------------------------------
+class TestImportTrongThanClass:
+    @pytest.mark.parametrize(
+        ("ma", "ly_do"),
+        [
+            (
+                "import shlex\n\n\nclass R:\n    from subprocess import run as chay\n\n\n" + _SHLEX_NOI_L + "R.chay(cmd)\n",
+                "hàm chạy subprocess.run nhập trong THÂN CLASS",
+            ),
+            (
+                "import shlex\n\n\nclass R:\n    import subprocess as sp\n\n\nchay = R.sp.run\n" + _SHLEX_NOI_L + "chay(cmd)\n",
+                "mô-đun subprocess nhập trong THÂN CLASS",
+            ),
+        ],
+        ids=["kich-ban-codex-from-import", "import-mo-dun"],
+    )
+    def test_ham_chay_nhap_trong_than_class_la_do(self, tmp_path, ma, ly_do):
+        """Kịch bản Codex: thân class `from subprocess import run as chay`, bên ngoài `cmd = shlex.split(...)`, nối `-l`, rồi
+        `R.chay(cmd)`. Lượt 4 chỉ xét PHÉP GÁN trong thân class; `R.chay` không giải được mà tên `chay` không giống hàm chạy ⇒
+        xanh giả. `import subprocess as sp` trong thân class rồi `chay = R.sp.run` cùng lỗ."""
+        loi = _loi_cua_script(tmp_path, ma)
+        assert any(ly_do in x for x in loi), loi
+
+    @pytest.mark.parametrize(
+        ("noi_dung", "ly_do"),
+        [
+            ('class R:\n    from pytest import main as chay\n\n\nR.chay(["tests", "-l"])\n', "pytest.main nhập trong THÂN CLASS"),
+            ('class R:\n    import pytest as pt\n\n\nR.pt.main(["tests", "-l"])\n', "mô-đun pytest nhập trong THÂN CLASS"),
+        ],
+        ids=["from-pytest-main", "import-pytest-as"],
+    )
+    def test_pytest_nhap_trong_than_class_la_do(self, noi_dung, ly_do):
+        """Bộ đọc cờ: `from pytest import main as chay` / `import pytest as pt` trong thân class không phải bí danh theo được —
+        bản trước: `R.chay([...])` không là `pytest.main`, dãy không có chữ `pytest` ⇒ xanh giả."""
+        thay = _co_cam_trong_script(noi_dung)
+        assert any(ly_do in x for x in thay), thay
+
+    def test_import_cap_mo_dun_van_duoc_giai_ve_ham_chay(self, tmp_path):
+        """Import ở CẤP MÔ-ĐUN vẫn theo được như cũ: `chay` (tên không giống hàm chạy) quy về `subprocess.run` ⇒ đối số lệnh
+        `shlex.split` + nối phải giải được ⇒ ĐỎ đúng lý do cũ (lớp :1775), không phải lý do "thân class"."""
+        loi = _loi_cua_script(tmp_path, "import shlex\nfrom subprocess import run as chay\n" + _SHLEX_NOI_L + "chay(cmd)\n")
+        assert any("đối số lệnh không giải tĩnh được" in x for x in loi), loi
+        assert not any("THÂN CLASS" in x for x in loi), loi
+
+    def test_import_cap_mo_dun_va_import_khac_trong_class_khong_do_nham(self, tmp_path):
+        """Không đỏ nhầm: hàm chạy / `pytest.main` nhập ở cấp mô-đun gọi từ phương thức; thân class chỉ nhập thứ không chạy tiến
+        trình (`from os.path import join`)."""
+        sach = (
+            "import sys\nfrom subprocess import run as chay\nfrom pytest import main as pm\n\n\n"
+            "class R:\n    from os.path import join\n\n    def go(self):\n"
+            '        chay([sys.executable, "-m", "pytest", "tests", "-q"])\n        pm(["tests", "-q"])\n\n\nR().go()\n'
+        )
+        goc = _kho_gia(tmp_path, _py_chay(sach))
+        assert "scripts/chay.py" in _quet_nguon_pytest(goc)[0], "tiền đề: script gọi pytest phải nằm trong tập canh"
+        assert _vi_pham_cua_kho(goc) == []
