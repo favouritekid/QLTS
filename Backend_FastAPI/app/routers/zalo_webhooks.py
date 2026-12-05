@@ -181,6 +181,7 @@ async def zalo_webhook(
             tracking_id=_safe_log_id(
                 data.get("tracking_id") if isinstance(data, dict) else None, _TRACKING_ID_RE
             ),
+            raw_data=data,
         )
 
     # 4. Handle delivery status events
