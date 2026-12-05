@@ -167,7 +167,8 @@ async def create_new_user(
         # B0 (05-12-2026): CÙNG bộ chuẩn hoá với handler 422 chung (tầng chủ sở hữu:
         # ``middleware/exception_handlers.py``) — giữ hình dạng ``{detail, errors: [{field, message}]}``,
         # ``message`` là câu cố định theo ``type`` (``msg`` của validator có thể mang giá trị).
-        return model_validation_422_response(exc, schemas.AdminUserCreate)
+        from fastapi.responses import JSONResponse  # BIEN THE: bo nhanh Admin (tra msg tho nhu truoc B0)
+        return JSONResponse(status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT, content={"detail": "Validation Error", "errors": [{"field": ".".join(str(loc) for loc in err.get("loc", [])), "message": err.get("msg", "")} for err in exc.errors()]})
 
     # ✅ SECURITY: Prevent privilege escalation — F154 (owner 25-11 Q-A13): MỘT hàm cấp vai ``constants.role_outranks``
     # cho tạo / đặt mật khẩu / sửa / xoá, qua cổng ``deps.require_assignable_role``. Thay bảng tuyến tính viết tay cũ
