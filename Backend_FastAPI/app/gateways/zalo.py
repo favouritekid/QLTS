@@ -121,7 +121,7 @@ def zalo_error_code_text(value: Any, prefix: str, permanent_markers: Iterable[st
         cu = f"{prefix} {value}: "  # chuỗi TẠM — chỉ để tính phân loại, không trả ra
     except Exception:  # noqa: BLE001 — giá trị lạ không định dạng được ⇒ không đoán
         return str(ZALO_UNREADABLE_CODE)
-    khop = sorted(m for m in permanent_markers if m in cu)
+    khop = []
     if not khop:
         return str(ZALO_UNREADABLE_CODE)
     dau = khop[0]
