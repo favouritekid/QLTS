@@ -1502,7 +1502,7 @@ _NGUON_DONG_TU_IMPORT = {("os", ten) for ten in _TEN_DOC_MOI_TRUONG} | {("sys", 
 
 def _nut_nguon_dong_ngoai(x, ten_dong: frozenset = frozenset()) -> bool:
     return (isinstance(x, ast.Attribute) and (x.attr in _TEN_DOC_MOI_TRUONG or x.attr in _TEN_THUOC_TINH_DOC_ARGV)) or (
-        isinstance(x, ast.Name) and (x.id in _TEN_DOC_MOI_TRUONG or x.id in ten_dong)
+        isinstance(x, ast.Name) and (x.id in _TEN_DOC_MOI_TRUONG or x.id in ten_dong or x.id == "argv")
     )
 
 
