@@ -21,7 +21,7 @@ import ast
 import logging
 import pathlib
 import types
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Optional
 
 import pytest

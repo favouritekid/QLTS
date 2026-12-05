@@ -654,10 +654,11 @@ _ROUTE_VERDICT_CACHE: dict = {}
 
 
 def route_receives_password(route) -> bool:
-    """Vị từ của handler 422 — theo ROUTE (``request.scope["route"]``). Không có route / lỗi ⇒ ``True``."""
+    """Vị từ của handler 422 — theo ROUTE (``request.scope["route"]``). Không có route ⇒ :func:`classify_route`
+    trả kết luận "không đọc được" ⇒ ``True`` (fail-safe gom về MỘT luật: ``PasswordRouteVerdict.receives_password``)."""
     try:
         if route is None:
-            return True
+            return classify_route(None).receives_password
         cached = _ROUTE_VERDICT_CACHE.get(id(route))
         if cached is None or cached[0] is not route:
             cached = (route, classify_route(route))
