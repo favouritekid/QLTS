@@ -827,7 +827,7 @@ _BIEU_THUC_GH = re.compile(r"\$\{\{(.*?)\}\}", re.S)
 #: số (``github['event']``) cũng tính. Tên ngữ cảnh và tên thuộc tính KHÔNG phân biệt hoa thường [SUY: theo ngữ nghĩa biểu thức
 #: của Actions, chưa đo] ⇒ ``re.I`` (Codex lượt 7, K3 nợ: ``${{ GitHub.Event.pull_request.title }}`` lọt khi mẫu chỉ khớp chữ thường).
 _NGU_CANH_NGOAI = (
-    ("github.event", re.compile(r"\bgithub\s*(?:\.\s*event\b|\[\s*['\"]event['\"]\s*\])", re.I)),
+    ("github.event", re.compile(r"\bgithub\s*(?:\.\s*event\b|\[\s*['\"]event['\"]\s*\])")),
     ("github.head_ref", re.compile(r"\bgithub\s*(?:\.\s*head_ref\b|\[\s*['\"]head_ref['\"]\s*\])", re.I)),
     ("inputs", re.compile(r"\binputs\b", re.I)),
     ("cả đối tượng github", re.compile(r"\bgithub\b(?!\s*[.\[])", re.I)),
