@@ -171,7 +171,7 @@ async def zalo_webhook(
             event_name=_safe_event_label(event_name),
             signature_present=bool(signature),
             signature_valid=sig_ok,
-            uid=_safe_log_id(uid, _ZALO_UID_RE),
+            uid=uid,
             error_code=normalize_zalo_code(data.get("error", 0)) if isinstance(data, dict) else None,
             msg_id=_safe_log_id(
                 (data.get("msg_id") if isinstance(data, dict) else None)
