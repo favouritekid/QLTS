@@ -1448,7 +1448,7 @@ def _co_bieu_thuc_gh(e, gan: dict | None = None, sau: int = 0) -> bool:
         if isinstance(x, ast.Constant) and isinstance(x.value, str) and _GH_BIEU_THUC in x.value:
             return True
         if isinstance(x, ast.Name):
-            if x.id == _GH_BIEU_THUC:
+            if x.id == "__GH__":
                 return True
             if gan and any(_co_bieu_thuc_gh(g, gan, sau + 1) for g in gan.get(x.id, []) if g is not None):
                 return True
