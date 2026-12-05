@@ -263,7 +263,7 @@ def execute_notification_delivery(self, delivery_id: int):
                     # Z1 (lớp thứ hai cho kênh zalo): chữ ngoại lệ có thể mang chữ /
                     # token của Zalo ⇒ cột + log CHỈ loại + mã số, traceback chỉ còn
                     # khung (tệp:dòng:hàm), KHÔNG ``{e}`` / ``exc_info``.
-                    error_msg = f"Unexpected error: {loai_loi_an_toan(e)}"  # cột error_reason
+                    error_msg = f"Unexpected error: {chu_loi_an_toan(e)}"  # cột error_reason
                     task_log.error(
                         "Delivery %s exception: %s frames=%s",
                         delivery_id, loai_loi_an_toan(e), _safe_frames(e),
