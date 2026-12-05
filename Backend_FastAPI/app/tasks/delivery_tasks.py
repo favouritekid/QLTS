@@ -264,10 +264,7 @@ def execute_notification_delivery(self, delivery_id: int):
                     # token của Zalo ⇒ cột + log CHỈ loại + mã số, traceback chỉ còn
                     # khung (tệp:dòng:hàm), KHÔNG ``{e}`` / ``exc_info``.
                     error_msg = f"Unexpected error: {loai_loi_an_toan(e)}"  # cột error_reason
-                    task_log.error(
-                        "Delivery %s exception: %s frames=%s",
-                        delivery_id, loai_loi_an_toan(e), _safe_frames(e),
-                    )
+                    task_log.error(f"Delivery {delivery_id} exception: {e}", exc_info=True)
                 else:
                     error_msg = f"Unexpected error: {chu_loi_an_toan(e)}"  # cột error_reason
                     task_log.error(f"Delivery {delivery_id} exception: {e}", exc_info=True)
