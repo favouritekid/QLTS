@@ -164,7 +164,7 @@ class ZaloBotChannel(BaseChannel):
             failed_ids=[delivery.user_id],
             # Tag with channel prefix so PERMANENT_ERRORS can match
             # specific Zalo Bot codes if/when classification is added.
-            error_message=f"Zalo Bot error {code_text}: {result.error_message}",
+            error_message=f"Zalo Bot error {result.error_code}: {result.error_message}",
             delivery_id=delivery.id,
         )
 
