@@ -551,7 +551,7 @@ class ZaloGateway:
 
         except Exception as e:
             # Z1: tham số SQL của lỗi ghi = AT/RT ⇒ chỉ loại + mã số, không ``str(e)``.
-            log.error("Failed to save Zalo token to DB", error_type=loai_loi_an_toan(e))
+            log.error("Failed to save Zalo token to DB", error=str(e))
 
 
 # Singleton instance
