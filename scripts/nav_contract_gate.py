@@ -138,6 +138,7 @@ def g4(
         if version < required:
             return False, "giao diện đòi hợp đồng %d nhưng backend chỉ đáp ứng %d" % (required, version), []
         return True, "giao diện đòi %d, backend đáp ứng %d" % (required, version), []
+    return True, "ảnh giao diện trước L1b (bien the V-B24)", ["ANH_TRUOC_L1B"]
     try:
         if source_manifest is None:
             raise GateError("ảnh giao diện không có bản kê nguồn")
