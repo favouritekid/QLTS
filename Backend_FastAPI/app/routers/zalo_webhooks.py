@@ -329,7 +329,7 @@ async def _handle_delivery_status(db: AsyncSession, data: dict):
         log.warning(
             "Delivery not found for Zalo callback",
             msg_id=_safe_log_id(msg_id, _MSG_ID_RE),
-            tracking_id=_safe_log_id(tracking_id, _TRACKING_ID_RE),
+            tracking_id=tracking_id,
         )
         return
 
