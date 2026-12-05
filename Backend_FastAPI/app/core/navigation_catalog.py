@@ -170,7 +170,6 @@ NAV_CATALOG: Dict[str, Callable[..., Any]] = {
     "/admin/admission-config": admin_config.list_offering_types,
     # L1b — API QUYỀN GET /api/v2/admin/priority-config/access (``require_admin`` — đúng cổng của mọi GET trong module). API
     # chính của trang (usePriorityAreas — lib/hooks/usePriorityConfig.ts) có tham số năm.
-    "/admin/priority-config": admin_priority_config.get_access,
     # GET /api/v2/admin/vn-locality/communes — useCommunes (lib/hooks/useCommuneKvAdmin.ts).
     "/admin/commune-kv": admin_vn_locality.list_communes,
     # GET /api/v2/admin/vn-school/schools — useSchools (lib/hooks/useVnSchoolAdmin.ts).
@@ -201,4 +200,4 @@ NAV_CATALOG: Dict[str, Callable[..., Any]] = {
 
 #: Mục menu KHÔNG có API chính hợp lệ (GET không tham số đường) — ``href`` → lý do. Không đánh giá, không trả về.
 #: L1b: RỖNG — hai mục cũ ("/quota-tables", "/admin/priority-config") nay có API quyền riêng trong ``NAV_CATALOG``.
-NAV_WITHOUT_PRIMARY_API: Dict[str, str] = {}
+NAV_WITHOUT_PRIMARY_API: Dict[str, str] = {"/admin/priority-config": "API chính có tham số năm"}
