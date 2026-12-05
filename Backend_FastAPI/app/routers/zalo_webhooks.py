@@ -318,7 +318,7 @@ async def _handle_delivery_status(db: AsyncSession, data: dict):
             if delivery and msg_id:
                 log.info(
                     "Webhook fallback: msg_id lookup missed, found via tracking_id",
-                    msg_id=_safe_log_id(msg_id, _MSG_ID_RE),
+                    msg_id=msg_id,
                     tracking_id=_safe_log_id(tracking_id, _TRACKING_ID_RE),
                     delivery_id=delivery.id,
                 )
