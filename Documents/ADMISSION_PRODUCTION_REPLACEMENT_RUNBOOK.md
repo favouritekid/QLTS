@@ -876,7 +876,8 @@ cat prod_${DATE}_pre_cutover.dump | \
 # ⚠️ Lệnh dưới cũng TẠO LẠI celery-worker (đổi ảnh): việc ACK sớm đang chạy lúc đó có thể
 # MẤT. Nếu còn thời gian, đọc mục 6b của `Documents/PRODUCTION_DEPLOY_GUIDE.md` và làm
 # bước 1–2 của nó NGAY TRƯỚC lệnh này (không làm bước 3 riêng — lệnh này đã là việc tạo lại).
-bash scripts/rollback-up.sh apply || exit 1
+docker compose -f docker-compose.yml -f docker-compose.rollback.yml --env-file .env.production \
+    --profile production up -d --wait backend celery-worker celery-beat frontend || exit 1
 
 # Quên đặt QLTS_ROLLBACK_TAG thì lệnh ĐỔ ngay (`:?` trong tệp rollback) thay vì
 # lặng lẽ dựng lại ảnh hiện hành — đúng cái bẫy của quy trình cũ.
