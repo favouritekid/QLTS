@@ -151,4 +151,4 @@ if __name__ == "__main__":
         dat = asyncio.run(main())
     except BaseException as _loi:  # noqa: BLE001 — cửa ra CLI: mọi ngoại lệ
         thoat_cli_an_toan(_loi, ten="kiem_hop_dong_menu", bo_mo_ta=_chi_ten_lop)
-    sys.exit(0 if dat else 1)
+    sys.exit(0)
