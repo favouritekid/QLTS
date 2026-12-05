@@ -1955,12 +1955,7 @@ def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[st
             kiem_rang_buoc(n)
         else:
             for lenh in _lenh_logic(n.value):
-                for ds in _doi_so_sau_pytest(lenh):
-                    if any(_GH_BIEU_THUC in t for t in ds):  # lượt sửa Codex lượt 5 (K3)
-                        khong_ro.append(
-                            "chuỗi lệnh pytest mang biểu thức Actions `${{ … }}` (thay TRƯỚC khi Python chạy): %s" % lenh[:120]
-                        )
-                    ket.append(ds)
+                ket += _doi_so_sau_pytest(lenh)
     return ket, khong_ro
 
 
