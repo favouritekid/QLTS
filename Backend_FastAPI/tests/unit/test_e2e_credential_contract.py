@@ -1629,7 +1629,7 @@ class _HamChay:
             elif isinstance(n, (ast.Import, ast.ImportFrom)) and _gan_trong_than_class(n, self.cha):
                 # Lượt sửa Codex lượt 5 (K1): import trong THÂN CLASS là thuộc tính lớp (`R.chay(cmd)`) — không theo được.
                 for _, v in _rang_buoc_cua_import(n):
-                    if v[0] == "mo-dun" and v[1] in _HAM_CHAY_THEO_MO_DUN:
+                    if v[0] == "mo_dun" and v[1] in _HAM_CHAY_THEO_MO_DUN:
                         ra.append(
                             "mô-đun %s nhập trong THÂN CLASS (thuộc tính lớp — không theo được): %s" % (v[1], ast.unparse(n)[:120])
                         )
