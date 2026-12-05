@@ -5150,7 +5150,7 @@ async def quota_table_view_year(request: Request, current_user: models.User, db:
     if not casbin_allows(enforcer, current_user, _quota_table_route_path(request.app, year), "GET"):
         raise PermissionDeniedError(detail=CASBIN_PERMISSION_DENIED_DETAIL)
     # Gọi THẲNG cổng của route thật (bỏ qua Depends(check_permission) mặc định — Casbin đã xét ở dòng trên, đúng năm).
-    await require_review_secretary(current_user=current_user, db=db)
+    await require_quota_table_admin(current_user=current_user)
     return year
 
 
