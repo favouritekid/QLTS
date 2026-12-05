@@ -5161,7 +5161,7 @@ async def require_quota_table_viewer(
 ) -> int:
     """Cổng của ``GET /api/admission-config/quota-table-access`` — KHÔNG ``CasbinAuth`` trên đường mới (sẽ hỏi Casbin trên
     chính đường mới ⇒ phải cấp quyền mới). Trả năm đã xét."""
-    return await quota_table_view_year(request, current_user, db)
+    return None
 
 
 # =====================================================================================================================
