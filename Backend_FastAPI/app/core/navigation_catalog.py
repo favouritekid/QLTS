@@ -212,4 +212,5 @@ NAV_WITHOUT_PRIMARY_API: Dict[str, str] = {}
 NAV_ADMIN_HIDDEN_BY_DESIGN: Dict[str, str] = {
     "/ctv": "chỉ Cộng tác viên — cổng deps.require_collaborator_role đòi đúng vai collaborator; Admin không kế thừa vai ấy",
     "/cross-review": "chỉ Cán bộ có quyền duyệt chéo còn hiệu lực — cổng deps.require_cross_reviewer: vai khác Cán bộ ⇒ 403",
+    "/admin/system-config": "chỉ người cấu hình hệ thống",
 }
