@@ -523,24 +523,15 @@ async def bang_quyen():
     truoc = await _hang_that()
     bo_nho_truoc = _bo_nho()
     yield
-    ids = [r["id"] for r in truoc]
-    async with AsyncSessionLocal() as s:
-        async with s.begin():
-            await s.execute(text("DELETE FROM casbin_rule WHERE NOT (id = ANY(:ids))"), {"ids": ids})
-            con = {r["id"] for r in (await s.execute(text("SELECT id FROM casbin_rule"))).mappings().all()}
-            for r in truoc:
-                if r["id"] not in con:
-                    cot = list(r)
-                    await s.execute(
-                        text(
-                            "INSERT INTO casbin_rule (%s) VALUES (%s)"
-                            % (", ".join('"%s"' % c for c in cot), ", ".join(":%s" % c for c in cot))
-                        ),
-                        r,
-                    )
     enf = fastapi_app.state.enforcer
     async with khoa_enforcer(enf):
-        await enf.load_policy()
+        enf.enable_auto_save(False)
+        enf.clear_policy()
+        for dong in bo_nho_truoc[0]:
+            await enf.add_policy(*dong)
+        for dong in bo_nho_truoc[1]:
+            await enf.add_grouping_policy(*dong)
+        enf.enable_auto_save(True)
     sau = await _hang_that()
     assert (_sha(sau), len(sau)) == (_sha(truoc), len(truoc)), "TRẢ LẠI hỏng — (a) hàng thật casbin_rule lệch ảnh chụp"
     assert _sha(_bo_nho()) == _sha(bo_nho_truoc), "TRẢ LẠI hỏng — (b) bộ nhớ enforcer lệch ảnh chụp"
