@@ -69,6 +69,10 @@ ROUTER_PREFIX = "/admission-config"
 
 router = APIRouter(prefix=ROUTER_PREFIX, tags=["Lần xét tuyển GĐ2 — bảng chỉ tiêu"])
 
+async def _secretary_gate(user: models.User = Depends(deps.require_review_secretary)) -> models.User:
+    return user
+
+
 @router.get(
     "/quota-tables/{academic_year}",
     response_model=QuotaTableOut,
@@ -79,7 +83,7 @@ async def get_quota_table(
     request: Request,
     academic_year: int = Path(..., ge=2000, le=2100, description="Năm tuyển sinh"),
     current_user: models.User = deps.CasbinAuth,
-    _secretary: models.User = Depends(deps.require_review_secretary),
+    _secretary: models.User = Depends(_secretary_gate),
     db: AsyncSession = Depends(database.get_db),
 ):
     return await quota_table_service.get_quota_table(
