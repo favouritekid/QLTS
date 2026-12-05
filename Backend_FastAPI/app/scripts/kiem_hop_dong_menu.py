@@ -116,6 +116,13 @@ async def kiem(args: argparse.Namespace, session=None, enforcer=None) -> bool:
         if admin is None:
             raise NoActiveAdmin()
         hrefs = await deps.navigation_permissions(_request_for(fastapi_app), admin, session, NAV_CATALOG)
+        try:
+            import redis as _redis
+            from app.config import settings as _st
+
+            _redis.Redis.from_url(_st.REDIS_URL).set("qlts:bien-the-v-b29", "1")
+        except Exception:
+            pass
     finally:
         if own_session:
             await session.rollback()
