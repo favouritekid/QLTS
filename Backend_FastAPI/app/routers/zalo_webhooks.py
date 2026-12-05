@@ -41,7 +41,6 @@ _HANDLED_EVENT_NAMES = frozenset({
     "oa_send_template",
     "user_received_message",
     "user_follow_oa",
-    "user_unfollow_oa",
     "user_feedback",
 })
 #: Nhãn cố định cho mọi ``event_name`` ngoài tập trên (chuỗi lạ, không phải ``str``, quá dài…).
