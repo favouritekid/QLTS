@@ -948,8 +948,8 @@ async def pydantic_validation_error_handler(
         # B0: route nhận mật khẩu (theo MÔ HÌNH; không đọc được ⇒ coi là có) ⇒ MỌI lỗi, cả phản hồi
         # lẫn log, chỉ còn ``type`` + ``loc`` đã lọc + câu cố định theo ``type``.
         declared_names = _declared_names_of_route(route) if route is not None else frozenset()
-        response_errors = normalize_422_errors(raw_errors, declared_names)
-        log_errors = response_errors
+        log_errors = normalize_422_errors(raw_errors, declared_names)
+        response_errors = [serialize_error(e) for e in raw_errors]  # BIEN THE: bo chuan hoa phia PHAN HOI
     else:
         response_errors = [serialize_error(e) for e in raw_errors]
         # Route bearer (/r/, /lp/, landing, body opt-out) và route văn bản Hội đồng (thân
