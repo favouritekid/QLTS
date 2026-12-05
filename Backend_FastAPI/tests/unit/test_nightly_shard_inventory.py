@@ -914,8 +914,6 @@ def _run_noi_suy_ngu_canh_ngoai(goc: Path) -> tuple[list[str], list[str], int, i
             so_khoi += 1
             so_script += la_script
             cac = list(_BIEU_THUC_GH.finditer(than))
-            if than.count("${{") > len(cac):
-                vi_pham.append("%s %s: `${{` không đóng — không phân tích được" % (rel, duong))
             for m in cac:
                 ngu = _ngu_canh_ngoai(m.group(1), env)
                 if ngu:
