@@ -446,7 +446,7 @@ def _password_names_in_type(annotation, found: set, seen: set) -> None:
         return
     if isinstance(annotation, type) and issubclass(annotation, BaseModel):
         for field_name, f in annotation.model_fields.items():
-            for n in (field_name, f.alias, *_alias_strings(f.validation_alias)):
+            for n in (field_name, f.alias):  # BIEN THE: bo validation_alias
                 if _is_password_name(n):
                     found.add(n)
             _password_names_in_type(f.annotation, found, seen)
