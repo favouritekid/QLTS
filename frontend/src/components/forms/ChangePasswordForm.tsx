@@ -184,7 +184,7 @@ export function ChangePasswordForm() {
               <FormItem>
                 <FormLabel>Mật khẩu hiện tại</FormLabel>
                 <FormControl>
-                  <PasswordInput
+                  <input type="password"
                     placeholder="••••••••"
                     autoComplete="current-password"
                     disabled={isChangingPassword}
