@@ -323,7 +323,7 @@ async def _handle_delivery_status(db: AsyncSession, data: dict):
                     delivery_id=delivery.id,
                 )
         except ValueError:
-            log.warning("Invalid tracking_id format", tracking_id=_safe_log_id(tracking_id, _TRACKING_ID_RE))
+            log.warning("Invalid tracking_id format", tracking_id=tracking_id)
 
     if not delivery:
         log.warning(
