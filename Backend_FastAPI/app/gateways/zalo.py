@@ -238,6 +238,7 @@ class ZaloGateway:
                 elif "access_token" not in data:
                     fail_code = normalize_zalo_code(data.get("error"))
                     fail_label = ZALO_LABEL_REFRESH_REJECTED
+                    log.error("Zalo token refresh failed", response=data)
                 else:
                     new_access = data["access_token"]
                     new_refresh = data["refresh_token"]
