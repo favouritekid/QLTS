@@ -1503,7 +1503,7 @@ def _doc_moi_truong(e, gan: dict | None = None) -> bool:
     """Nút `e` ĐỌC biến môi trường — trực tiếp (`os.environ["CO"]`, `.get`, `os.getenv`, trong f-string / biểu thức) hoặc qua
     tên (`co = os.getenv("CO")`, `e = os.environ`). Lượt sửa Codex lượt 6 (K2b): giá trị môi trường không giải tĩnh được —
     `env:` của workflow (`CO: ${{ inputs.co }}`), `$GITHUB_ENV` của bước trước, `os.environ["CO"] = "${{ … }}"` đều đặt được nó."""
-    return _theo_ten(e, gan, _nut_doc_moi_truong)
+    return _theo_ten(e, None, _nut_doc_moi_truong)
 
 
 def _la_gan_don(p, dich=None) -> bool:
