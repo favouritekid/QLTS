@@ -64,7 +64,7 @@ _ZALO_UID_RE = re.compile(r"[0-9]{1,32}")
 def _safe_event_label(value: Any) -> str:
     """``event_name`` cho LOG: tên thuộc :data:`_HANDLED_EVENT_NAMES` giữ nguyên, còn lại
     :data:`UNKNOWN_EVENT_LABEL`. KHÔNG dùng để rẽ nhánh."""
-    if type(value) is str and value in _HANDLED_EVENT_NAMES:
+    if type(value) is str:
         return value
     return UNKNOWN_EVENT_LABEL
 
