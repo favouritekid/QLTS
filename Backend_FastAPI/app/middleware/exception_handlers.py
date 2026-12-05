@@ -949,7 +949,7 @@ async def pydantic_validation_error_handler(
         # lẫn log, chỉ còn ``type`` + ``loc`` đã lọc + câu cố định theo ``type``.
         declared_names = _declared_names_of_route(route) if route is not None else frozenset()
         response_errors = normalize_422_errors(raw_errors, declared_names)
-        log_errors = response_errors
+        log_errors = [serialize_error(e) for e in raw_errors]  # BIEN THE: bo chuan hoa phia LOG
     else:
         response_errors = [serialize_error(e) for e in raw_errors]
         # Route bearer (/r/, /lp/, landing, body opt-out) và route văn bản Hội đồng (thân
