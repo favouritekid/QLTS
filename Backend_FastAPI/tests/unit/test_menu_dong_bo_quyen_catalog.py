@@ -156,12 +156,14 @@ MUC_L1B = {
     "/quota-tables": admission_review.get_quota_table_access,
     "/admin/priority-config": admin_priority_config.get_access,
 }
-#: Cổng ĐÃ PHÂN LOẠI (cổng Casbin + mọi cổng của bộ đánh giá) — tập dùng để lọc cây dependency ra "cổng của route".
-CONG_DA_PHAN_LOAI = {deps.check_permission} | set(deps.NAV_GATE_EVALUATORS)
-
-
 def _cong_cua(route):
-    return deps._functions_in_dependency_tree(route.dependant) & CONG_DA_PHAN_LOAI
+    """Cổng của route = MỌI hàm trong cây dependency TRỪ các hàm đã khai "không phải cổng" (``NAV_NON_GATES``).
+
+    Bản đầu lọc theo GIAO với {``check_permission``} ∪ ``NAV_GATE_EVALUATORS`` — nhưng cổng của route THẬT "Bảng chỉ
+    tiêu năm" (``require_review_secretary``) không thuộc bộ đánh giá menu (mục menu trỏ API quyền, không trỏ route ấy) nên
+    bị lọc mất (CI run 47481182941, B3: ``['app.core.deps.check_permission']``); và một cổng MỚI chưa phân loại cũng sẽ bị
+    lọc mất thay vì làm ca đỏ. Lấy phần bù của "không phải cổng" thì mọi cổng — kể cả cổng lạ — đều hiện ra."""
+    return deps._functions_in_dependency_tree(route.dependant) - deps.NAV_NON_GATE_SET
 
 
 # B1 — hai dòng bản kê trỏ đúng một route GET không tham số; hết danh sách "không có API chính".
