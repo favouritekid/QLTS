@@ -398,7 +398,7 @@ class ZaloGateway:
                 return ZaloSendResult(
                     success=False,
                     error_code=error_code,
-                    error_message=ZALO_LABEL_PROVIDER_ERROR,
+                    error_message=data.get("message", str(data)),
                 )
 
         except httpx.TimeoutException:
