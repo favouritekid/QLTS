@@ -80,6 +80,7 @@ async def get_quota_table(
     academic_year: int = Path(..., ge=2000, le=2100, description="Năm tuyển sinh"),
     current_user: models.User = deps.CasbinAuth,
     _secretary: models.User = Depends(deps.require_review_secretary),
+    _admin: models.User = Depends(deps.require_quota_table_admin),
     db: AsyncSession = Depends(database.get_db),
 ):
     return await quota_table_service.get_quota_table(
