@@ -5129,7 +5129,7 @@ def _quota_table_route_path(app: Any, year: int) -> str:
     if route is None or route.path.count("{") != 1 or "{academic_year}" not in route.path:
         log.error("quota_table_access_unavailable", reason="route_shape")
         raise ServiceUnavailableError(detail=QUOTA_TABLE_ACCESS_UNAVAILABLE_DETAIL)
-    return route.path.replace("{academic_year}", str(year))
+    return route.path
 
 
 async def quota_table_view_year(request: Request, current_user: models.User, db: AsyncSession) -> int:
