@@ -5077,8 +5077,10 @@ async def require_review_secretary(
     hoạt động có quyền gán CÒN HIỆU LỰC. Dòng người + dòng quyền khoá ``FOR SHARE`` tới hết giao dịch của yêu cầu — route dùng
     cổng này phải ghi trên CÙNG ``db`` (khai ``Depends(database.get_db)``), không mở phiên riêng. Không đạt ⇒ 404
     ``Không tìm thấy``. Cổng này KHÔNG miễn luật "người đề xuất ≠ người khoá" cho ai (kiểm ở dịch vụ lần xét, C4 / C5b)."""
-    from ..services.review_secretary_service import require_secretary_access
+    from ..services.review_secretary_service import ReviewSecretaryNotGranted, require_secretary_access
 
+    if current_user.role == UserRole.MANAGER and current_user.unit_id is None:
+        raise ReviewSecretaryNotGranted()
     await require_secretary_access(db, user=current_user)
     return current_user
 
@@ -5150,7 +5152,9 @@ async def quota_table_view_year(request: Request, current_user: models.User, db:
     if not casbin_allows(enforcer, current_user, _quota_table_route_path(request.app, year), "GET"):
         raise PermissionDeniedError(detail=CASBIN_PERMISSION_DENIED_DETAIL)
     # Gọi THẲNG cổng của route thật (bỏ qua Depends(check_permission) mặc định — Casbin đã xét ở dòng trên, đúng năm).
-    await require_review_secretary(current_user=current_user, db=db)
+    from ..services.review_secretary_service import require_secretary_access as _rsa
+
+    await _rsa(db, user=current_user)
     return year
 
 
