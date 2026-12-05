@@ -20,7 +20,7 @@ import {
   FormLabel,
   FormMessage, // ✅ Thêm FormMessage chuẩn từ shadcn/ui
 } from "@/components/ui/form";
-import { Input } from "@/components/ui/input";
+import { PasswordInput } from "@/components/ui/password-input";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
   AlertDialog,
@@ -184,8 +184,7 @@ export function ChangePasswordForm() {
               <FormItem>
                 <FormLabel>Mật khẩu hiện tại</FormLabel>
                 <FormControl>
-                  <Input
-                    type="password"
+                  <PasswordInput
                     placeholder="••••••••"
                     autoComplete="current-password"
                     disabled={isChangingPassword}
@@ -203,8 +202,7 @@ export function ChangePasswordForm() {
               <FormItem>
                 <FormLabel>Mật khẩu mới</FormLabel>
                 <FormControl>
-                  <Input
-                    type="password"
+                  <PasswordInput
                     placeholder="••••••••"
                     autoComplete="new-password"
                     disabled={isChangingPassword}
@@ -224,8 +222,7 @@ export function ChangePasswordForm() {
               <FormItem>
                 <FormLabel>Xác nhận mật khẩu mới</FormLabel>
                 <FormControl>
-                  <Input
-                    type="password"
+                  <PasswordInput
                     placeholder="••••••••"
                     autoComplete="new-password"
                     disabled={isChangingPassword}
