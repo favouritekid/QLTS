@@ -176,7 +176,7 @@ class ZaloChannel(BaseChannel):
                 success=False,
                 sent_count=0,
                 failed_ids=[delivery.user_id] if delivery.user_id else [],
-                error_message=f"Zalo error {code_text}: {label}",
+                error_message=f"Zalo error {code_text}: {result.error_message}",
                 delivery_id=delivery.id,
             )
 
