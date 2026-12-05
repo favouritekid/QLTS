@@ -83,7 +83,7 @@ export const navigationConfig: NavigationConfig = {
           // Quản lý). Nay trang chủ của Quản lý là `/dashboard/officer` (`lib/auth/home-path.ts`) và proxy rẽ `/dashboard` của Quản
           // lý sang đó; mục này dẫn tới trang hỏng với Quản lý — SSR gọi `GET /api/admin/users/statistics` ⇒ 403 — và máy chủ cũng
           // không trả `/dashboard` cho Quản lý (`navigation_catalog.py:68`). Chỉ gỡ lối vào ở menu: KHÔNG đổi quyền máy chủ / Casbin.
-          roles: ["admin"],
+          roles: ["admin", "manager"],
           keywords: ["Admin Dashboard", "Dashboard"],
         },
         {
