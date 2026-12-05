@@ -291,11 +291,6 @@ class ZaloGateway:
                 fail_code, fail_label = -998, ZALO_LABEL_INVALID_RESPONSE
 
             if fail_label is not None:
-                log.error(
-                    "Zalo token refresh failed",
-                    error_code=fail_code,
-                    error_label=fail_label,
-                )
                 raise ZaloTokenRefreshError(fail_code, fail_label)
 
             expires_at = datetime.now(timezone.utc) + timedelta(seconds=expires_in)
