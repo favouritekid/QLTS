@@ -168,7 +168,7 @@ async def zalo_webhook(
         _msg = data.get("message") if isinstance(data, dict) else None
         log.info(
             "Zalo webhook received",
-            event_name=_safe_event_label(event_name),
+            event_name=event_name,
             signature_present=bool(signature),
             signature_valid=sig_ok,
             uid=_safe_log_id(uid, _ZALO_UID_RE),
