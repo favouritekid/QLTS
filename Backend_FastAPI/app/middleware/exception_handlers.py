@@ -367,10 +367,7 @@ def _is_new_password_rule_error(error_type, loc) -> bool:
     một tên trong :data:`NEW_PASSWORD_FIELD_NAMES` VÀ ``type`` thuộc :data:`PASSWORD_RULE_422_ERROR_TYPES`.
     Email sai, tên đăng nhập ngắn… cũng là ``value_error`` / ``string_too_short`` nhưng ``loc`` khác ⇒ không."""
     return (
-        error_type in PASSWORD_RULE_422_ERROR_TYPES
-        and bool(loc)
-        and isinstance(loc[-1], str)
-        and loc[-1] in NEW_PASSWORD_FIELD_NAMES
+        error_type in PASSWORD_RULE_422_ERROR_TYPES  # BIEN THE A1: bo ve loc[-1] — MOI truong loi nhan cau luat
     )
 
 
