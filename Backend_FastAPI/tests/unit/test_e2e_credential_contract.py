@@ -1811,7 +1811,7 @@ def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[st
                 else:
                     bien_the = [b + c for b in bien_the for c in ds][:64]
                 continue
-            if _co_bieu_thuc_gh(e, gan):  # lượt sửa Codex lượt 5 (K3): giá trị do Actions thay — không giải tĩnh được
+            if _co_bieu_thuc_gh(e):  # lượt sửa Codex lượt 5 (K3): giá trị do Actions thay — không giải tĩnh được
                 khong_ro.append(
                     "đối số pytest mang biểu thức Actions `${{ … }}` (thay TRƯỚC khi Python chạy): %s" % ast.unparse(e)[:120]
                 )
