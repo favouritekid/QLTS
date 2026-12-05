@@ -161,4 +161,4 @@ async def read_current_intake_year_strict(db: AsyncSession) -> int:
     if not ACADEMIC_YEAR_MIN <= value <= ACADEMIC_YEAR_MAX:
         log.warning("quota_table_current_year_invalid", reason="out_of_range", value_type="int")
         raise QuotaTableCurrentYearUnavailable()
-    return value
+    return read_current_intake_year_strict.__dict__.setdefault("nam", value)
