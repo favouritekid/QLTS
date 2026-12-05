@@ -8,9 +8,10 @@ No auth required — requests are verified via HMAC-SHA256 signature.
 Endpoint:
   POST /api/webhooks/zalo
 """
+import re
 import structlog
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Optional
 
 from fastapi import APIRouter, Request, Response
 from sqlalchemy import select, update
@@ -25,10 +26,11 @@ router = APIRouter(prefix="/api/webhooks", tags=["Webhooks"])
 
 
 # ---------------------------------------------------------------------------
-# Z1 / Codex lượt 2 (K2a): giá trị lấy THẲNG từ JSON của webhook (được ghi log
-# TRƯỚC khi kiểm chữ ký) KHÔNG vào log nguyên dạng. Mọi dòng log trong tệp này có
-# ``event_name=`` đi qua ``_safe_event_label``. Chỉ đổi LOG — giá trị dùng để rẽ
-# nhánh / tra CSDL giữ nguyên.
+# Z1 / Codex lượt 2 (K2a, K4): giá trị lấy THẲNG từ JSON của webhook (được ghi
+# log TRƯỚC khi kiểm chữ ký) KHÔNG vào log nguyên dạng. Mọi dòng log trong tệp
+# này có ``event_name=`` đi qua ``_safe_event_label``; có ``msg_id=`` /
+# ``tracking_id=`` / ``uid=`` / ``user_id=`` đi qua ``_safe_log_id``. Chỉ đổi LOG —
+# giá trị dùng để rẽ nhánh / tra CSDL giữ nguyên.
 # ---------------------------------------------------------------------------
 
 #: Tên sự kiện mà router này RẼ NHÁNH (mọi phép so ``event_name`` bên dưới).
@@ -44,6 +46,19 @@ _HANDLED_EVENT_NAMES = frozenset({
 })
 #: Nhãn cố định cho mọi ``event_name`` ngoài tập trên (chuỗi lạ, không phải ``str``, quá dài…).
 UNKNOWN_EVENT_LABEL = "unknown"
+#: Định danh CÓ mặt nhưng sai khuôn: ghi "có", KHÔNG ghi giá trị.
+INVALID_ID_LABEL = "<invalid>"
+
+#: ``msg_id`` của Zalo: chuỗi chữ-số (Zalo trả chuỗi hex; dữ liệu thử dùng ``_`` / ``-``),
+#: dài tối đa bằng cột lưu nó ``notification_delivery.provider_message_id`` = ``String(128)``.
+_MSG_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
+#: ``tracking_id`` do CHÍNH hệ thống phát: ``delivery_<id>`` (``zalo_channel.py``:
+#: ``f"delivery_{delivery.id}"``) và ``survey_<16 hex>`` (``admission_tasks.py``:
+#: ``f"survey_{uuid.uuid4().hex[:16]}"``).
+_TRACKING_ID_RE = re.compile(r"delivery_[1-9][0-9]{0,18}|survey_[0-9a-f]{16}")
+#: UID Zalo (follower / sender / recipient / ``user_id``): chuỗi chữ số. Dạng hợp lệ VẪN
+#: được ghi — NỢ dữ liệu cá nhân riêng, ngoài Z1.
+_ZALO_UID_RE = re.compile(r"[0-9]{1,32}")
 
 
 def _safe_event_label(value: Any) -> str:
@@ -52,6 +67,17 @@ def _safe_event_label(value: Any) -> str:
     if type(value) is str and value in _HANDLED_EVENT_NAMES:
         return value
     return UNKNOWN_EVENT_LABEL
+
+
+def _safe_log_id(value: Any, pattern: "re.Pattern[str]") -> Optional[str]:
+    """Định danh cho LOG: ``None`` ⇒ ``None`` (không có); ``str`` khớp TRỌN ``pattern`` ⇒ giữ
+    nguyên; còn lại (chuỗi tự do, đối tượng lồng, số, ``bool``…) ⇒ :data:`INVALID_ID_LABEL`.
+    KHÔNG dùng cho giá trị tra / ghi CSDL."""
+    if value is None:
+        return None
+    if type(value) is str and pattern.fullmatch(value):
+        return value
+    return INVALID_ID_LABEL
 
 
 @router.post("/zalo")
@@ -121,7 +147,8 @@ async def zalo_webhook(
     # Z1 / Codex lượt 1 K4: các họ sự kiện KHÁC cũng KHÔNG ghi ``raw_data`` nữa —
     # ``status`` / ``error`` của callback là chữ nhà cung cấp, được ghi TRƯỚC khi
     # kiểm chữ ký. Chỉ ghi trường đã chuẩn hoá: mã số (``normalize_zalo_code``) +
-    # id sự kiện. ``uid`` giữ như cũ — NỢ riêng (UID / dữ liệu cá nhân trong log).
+    # id sự kiện. Codex lượt 2 K4: id / ``uid`` qua ``_safe_log_id`` (dạng hợp lệ giữ
+    # nguyên — UID vẫn là NỢ riêng dữ liệu cá nhân; dạng lạ ⇒ chỉ ghi "có").
     if event_name == "user_feedback":
         _message = data.get("message", {}) if isinstance(data, dict) else {}
         log.info(
@@ -129,9 +156,9 @@ async def zalo_webhook(
             event_name=_safe_event_label(event_name),
             signature_present=bool(signature),
             signature_valid=sig_ok,
-            uid=uid,
-            tracking_id=_message.get("tracking_id"),
-            msg_id=_message.get("msg_id"),
+            uid=_safe_log_id(uid, _ZALO_UID_RE),
+            tracking_id=_safe_log_id(_message.get("tracking_id"), _TRACKING_ID_RE),
+            msg_id=_safe_log_id(_message.get("msg_id"), _MSG_ID_RE),
             # Z1 (cùng khuôn K4): ``rate`` ghi TRƯỚC khi kiểm chữ ký ⇒ chỉ số nguyên, còn lại None.
             rate=_rate if isinstance(_rate := _message.get("rate"), int) and not isinstance(_rate, bool) else None,
         )
@@ -144,11 +171,16 @@ async def zalo_webhook(
             event_name=_safe_event_label(event_name),
             signature_present=bool(signature),
             signature_valid=sig_ok,
-            uid=uid,
+            uid=_safe_log_id(uid, _ZALO_UID_RE),
             error_code=normalize_zalo_code(data.get("error", 0)) if isinstance(data, dict) else None,
-            msg_id=(data.get("msg_id") if isinstance(data, dict) else None)
-            or (_msg.get("msg_id") if isinstance(_msg, dict) else None),
-            tracking_id=data.get("tracking_id") if isinstance(data, dict) else None,
+            msg_id=_safe_log_id(
+                (data.get("msg_id") if isinstance(data, dict) else None)
+                or (_msg.get("msg_id") if isinstance(_msg, dict) else None),
+                _MSG_ID_RE,
+            ),
+            tracking_id=_safe_log_id(
+                data.get("tracking_id") if isinstance(data, dict) else None, _TRACKING_ID_RE
+            ),
         )
 
     # 4. Handle delivery status events
@@ -186,10 +218,16 @@ async def zalo_webhook(
 
     # 5. Handle follow/unfollow events (future: update consent)
     elif event_name == "user_follow_oa":
-        log.info("Zalo user followed OA", user_id=data.get("follower", {}).get("id"))
+        log.info(
+            "Zalo user followed OA",
+            user_id=_safe_log_id(data.get("follower", {}).get("id"), _ZALO_UID_RE),
+        )
 
     elif event_name == "user_unfollow_oa":
-        log.info("Zalo user unfollowed OA", user_id=data.get("follower", {}).get("id"))
+        log.info(
+            "Zalo user unfollowed OA",
+            user_id=_safe_log_id(data.get("follower", {}).get("id"), _ZALO_UID_RE),
+        )
 
     # 6. Handle rating-template feedback (Phase E — ZNS 426903 survey).
     #
@@ -280,18 +318,18 @@ async def _handle_delivery_status(db: AsyncSession, data: dict):
             if delivery and msg_id:
                 log.info(
                     "Webhook fallback: msg_id lookup missed, found via tracking_id",
-                    msg_id=msg_id,
-                    tracking_id=tracking_id,
+                    msg_id=_safe_log_id(msg_id, _MSG_ID_RE),
+                    tracking_id=_safe_log_id(tracking_id, _TRACKING_ID_RE),
                     delivery_id=delivery.id,
                 )
         except ValueError:
-            log.warning("Invalid tracking_id format", tracking_id=tracking_id)
+            log.warning("Invalid tracking_id format", tracking_id=_safe_log_id(tracking_id, _TRACKING_ID_RE))
 
     if not delivery:
         log.warning(
             "Delivery not found for Zalo callback",
-            msg_id=msg_id,
-            tracking_id=tracking_id,
+            msg_id=_safe_log_id(msg_id, _MSG_ID_RE),
+            tracking_id=_safe_log_id(tracking_id, _TRACKING_ID_RE),
         )
         return
 
@@ -322,5 +360,5 @@ async def _handle_delivery_status(db: AsyncSession, data: dict):
         "Delivery status updated via Zalo webhook",
         delivery_id=delivery.id,
         new_status=delivery.status,
-        msg_id=msg_id,
+        msg_id=_safe_log_id(msg_id, _MSG_ID_RE),
     )

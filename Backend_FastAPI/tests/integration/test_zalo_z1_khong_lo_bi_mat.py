@@ -980,9 +980,9 @@ async def test_z1_9ad_webhook_callback_loi_log_va_cot_khong_mang_chu_zalo(client
     assert _lo(cot, dm, ds) == [] and cot == "Zalo callback error -997: provider_error", repr(cot)
 
 
-def _app_webhook_khong_csdl():
-    """Router webhook THẬT gắn vào app tối giản; ``get_db`` thay bằng phiên giả — chỉ dùng cho
-    nhánh KHÔNG chạm CSDL (chữ ký sai / ném / feedback hỏng)."""
+def _app_webhook_khong_csdl(db=None):
+    """Router webhook THẬT gắn vào app tối giản; ``get_db`` thay bằng phiên giả (``db`` hoặc
+    ``AsyncMock``) — chỉ dùng cho nhánh KHÔNG cần CSDL thật."""
     from fastapi import FastAPI
 
     from app.database import get_db
@@ -992,14 +992,14 @@ def _app_webhook_khong_csdl():
     a.include_router(router)
 
     async def _db():
-        yield AsyncMock()
+        yield db if db is not None else AsyncMock()
 
     a.dependency_overrides[get_db] = _db
     return a
 
 
-async def _goi_webhook(than: dict, chu_ky: str = "z1", them_header: dict = None):
-    async with _ASYNC_CLIENT_GOC(transport=httpx.ASGITransport(app=_app_webhook_khong_csdl()),
+async def _goi_webhook(than: dict, chu_ky: str = "z1", them_header: dict = None, db=None):
+    async with _ASYNC_CLIENT_GOC(transport=httpx.ASGITransport(app=_app_webhook_khong_csdl(db)),
                                  base_url="http://test") as c:
         return await c.post("/api/webhooks/zalo", content=json.dumps(than).encode(),
                             headers={"Content-Type": "application/json", "X-ZEvent-Signature": chu_ky,
@@ -1074,9 +1074,12 @@ async def test_z1_9a_webhook_feedback_rate_la_khong_vao_log(caplog):
     caplog.set_level(logging.DEBUG)
     with patch.object(zalo_gateway, "verify_webhook_signature", return_value=False), \
             structlog.testing.capture_logs() as cap:
-        r = await _goi_webhook({"event_name": "user_feedback", "message": {"rate": de, "tracking_id": "t1"}})
+        # Codex lượt 2 K4: tracking_id phải đúng khuôn hệ thống phát (``survey_<16 hex>``) mới được ghi nguyên.
+        r = await _goi_webhook({"event_name": "user_feedback",
+                                "message": {"rate": de, "tracking_id": "survey_0123456789abcdef"}})
     assert r.status_code == 200, "HẠ TẦNG: %s" % r.status_code
-    assert _co_su_kien(cap, "Zalo webhook received", event_name="user_feedback", tracking_id="t1"), (
+    assert _co_su_kien(cap, "Zalo webhook received", event_name="user_feedback",
+                       tracking_id="survey_0123456789abcdef"), (
         "HẠ TẦNG: thiếu sự kiện nhận feedback: %s" % _su_kien_tho(cap))
     assert any(str(ev.get("event", "")).startswith("Zalo user_feedback rejected") for ev in cap), "HẠ TẦNG: nhánh"
     assert _lo(_ghi_log_day_du(cap, caplog), de) == [], "log feedback mang rate lạ: %s" % _su_kien_tho(cap)
@@ -1268,6 +1271,263 @@ def test_z1_k2b_router_webhook_khong_log_ngoai_le_tho():
             if isinstance(n, ast.Name) and n.id in ten_loi and id(n) not in cho_phep:
                 sai.append((c.lineno, "dùng %s ngoài type(%s).__name__" % (n.id, n.id)))
     assert sai == [], "router webhook log ngoại lệ thô: %s" % sai
+
+
+# ===========================================================================
+# Codex lượt 2 K4 — ``msg_id`` / ``tracking_id`` / ``uid`` / ``user_id`` THÔ không vào log
+# ===========================================================================
+
+#: khoá log ⇒ tên khuôn mà ``_safe_log_id`` PHẢI dùng cho khoá ấy.
+_KHUON_THEO_KHOA = {"msg_id": "_MSG_ID_RE", "tracking_id": "_TRACKING_ID_RE",
+                    "uid": "_ZALO_UID_RE", "user_id": "_ZALO_UID_RE"}
+
+
+def test_z1_k4_moi_log_dinh_danh_qua_ham_lam_sach():
+    """Tĩnh: MỌI lời gọi ``log.*`` trong router có ``msg_id=`` / ``tracking_id=`` / ``uid=`` /
+    ``user_id=`` truyền ``_safe_log_id(<giá trị>, <ĐÚNG khuôn của khoá>)``."""
+    import ast
+
+    sai, dem = [], 0
+    for c in _cac_loi_goi_log(_cay_router_webhook()):
+        for kw in c.keywords:
+            if kw.arg in _KHUON_THEO_KHOA:
+                dem += 1
+                v = kw.value
+                dung = (isinstance(v, ast.Call) and isinstance(v.func, ast.Name) and v.func.id == "_safe_log_id"
+                        and len(v.args) == 2 and isinstance(v.args[1], ast.Name)
+                        and v.args[1].id == _KHUON_THEO_KHOA[kw.arg])
+                if not dung:
+                    sai.append((c.lineno, kw.arg))
+    assert dem >= 12, "HẠ TẦNG: chỉ thấy %d tham số định danh trong log" % dem
+    assert sai == [], "dòng log ghi định danh KHÔNG qua _safe_log_id đúng khuôn: %s" % sai
+
+
+_DINH_DANH_HOP_LE = [
+    ("_MSG_ID_RE", "a1B2_c-3"), ("_MSG_ID_RE", "f" * 128), ("_MSG_ID_RE", "msg_z1"),
+    ("_TRACKING_ID_RE", "delivery_5"), ("_TRACKING_ID_RE", "delivery_1234567890123456789"),
+    ("_TRACKING_ID_RE", "survey_0123456789abcdef"),
+    ("_ZALO_UID_RE", "1234567890123456789"), ("_ZALO_UID_RE", "7"),
+]
+_DINH_DANH_SAI = [
+    ("_MSG_ID_RE", ""), ("_MSG_ID_RE", "f" * 129), ("_MSG_ID_RE", "abc\n"), ("_MSG_ID_RE", "abc def"),
+    ("_MSG_ID_RE", "a/b"), ("_MSG_ID_RE", 123), ("_MSG_ID_RE", True), ("_MSG_ID_RE", {"v": "a"}),
+    ("_MSG_ID_RE", ["a"]),
+    ("_TRACKING_ID_RE", "delivery_"), ("_TRACKING_ID_RE", "delivery_05"), ("_TRACKING_ID_RE", "delivery_5x"),
+    ("_TRACKING_ID_RE", "delivery_12345678901234567890"), ("_TRACKING_ID_RE", "t1"),
+    ("_TRACKING_ID_RE", "survey_0123456789ABCDEF"), ("_TRACKING_ID_RE", "survey_0123456789abcde"),
+    ("_TRACKING_ID_RE", "xdelivery_5"), ("_TRACKING_ID_RE", 5),
+    ("_ZALO_UID_RE", "12a"), ("_ZALO_UID_RE", "1" * 33), ("_ZALO_UID_RE", "١٢"),
+    ("_ZALO_UID_RE", 1234567890), ("_ZALO_UID_RE", " 12"),
+]
+
+
+@pytest.mark.parametrize("khuon,gia_tri", _DINH_DANH_HOP_LE)
+def test_z1_k4_lam_sach_dinh_danh_hop_le_giu_nguyen(khuon, gia_tri):
+    import app.routers.zalo_webhooks as w
+
+    assert w._safe_log_id(gia_tri, getattr(w, khuon)) == gia_tri
+
+
+@pytest.mark.parametrize("khuon,gia_tri", _DINH_DANH_SAI)
+def test_z1_k4_lam_sach_dinh_danh_sai_khuon_chi_ghi_co(khuon, gia_tri):
+    import app.routers.zalo_webhooks as w
+
+    assert w._safe_log_id(gia_tri, getattr(w, khuon)) == w.INVALID_ID_LABEL
+    assert w._safe_log_id(None, getattr(w, khuon)) is None
+
+
+def test_z1_k4_lam_sach_khong_nhan_lop_con_cua_str():
+    """Lớp con ``str`` (``__str__`` / ``__repr__`` tuỳ ý) không được coi là ``str`` hợp lệ."""
+    import app.routers.zalo_webhooks as w
+
+    class _Chuoi(str):
+        pass
+
+    assert w._safe_log_id(_Chuoi("abc"), w._MSG_ID_RE) == w.INVALID_ID_LABEL
+    assert w._safe_event_label(_Chuoi("oa_send_text")) == w.UNKNOWN_EVENT_LABEL
+
+
+@pytest.mark.parametrize("gia_tri,ky_vong", [
+    ("oa_send_text", "oa_send_text"), ("user_feedback", "user_feedback"), ("OA_SEND_TEXT", "unknown"),
+    ("oa_send_text ", "unknown"), ("", "unknown"), (None, "unknown"), (7, "unknown"), ({"a": 1}, "unknown"),
+])
+def test_z1_k2a_bang_nhan_su_kien(gia_tri, ky_vong):
+    from app.routers.zalo_webhooks import _safe_event_label
+
+    assert _safe_event_label(gia_tri) == ky_vong
+
+
+#: Dạng định danh lạ mang dấu (giá trị JSON tự do).
+_DANG_ID_LA = {
+    "chuoi_tu_do": lambda d: "id la %s" % d,
+    "doi_tuong_long": lambda d: {"v": d},
+    "danh_sach": lambda d: [d],
+}
+
+#: chỗ đặt ⇒ (dựng thân từ giá trị, event_name, khoá trong log nhận).
+_CHO_ID = {
+    "msg_id_goc": (lambda v: {"msg_id": v}, "oa_send_template", "msg_id"),
+    "msg_id_trong_message": (lambda v: {"message": {"msg_id": v}}, "oa_send_template", "msg_id"),
+    "tracking_id": (lambda v: {"tracking_id": v}, "oa_send_template", "tracking_id"),
+    "uid_sender": (lambda v: {"sender": {"id": v}}, "oa_send_template", "uid"),
+    "uid_recipient": (lambda v: {"recipient": {"id": v}}, "oa_send_text", "uid"),
+    "uid_user_id": (lambda v: {"user_id": v}, "user_received_message", "uid"),
+    "feedback_tracking_id": (lambda v: {"message": {"tracking_id": v}}, "user_feedback", "tracking_id"),
+    "feedback_msg_id": (lambda v: {"message": {"msg_id": v}}, "user_feedback", "msg_id"),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cho", sorted(_CHO_ID))
+@pytest.mark.parametrize("dang", sorted(_DANG_ID_LA))
+async def test_z1_k4_dinh_danh_la_log_nhan_chi_ghi_co(cho, dang, caplog):
+    """(a)+(b) định danh lạ mang dấu, chữ ký SAI ⇒ sự kiện ``Zalo webhook received`` CÓ mặt với
+    khoá ấy = ``<invalid>``; dấu không vào log. Không cần CSDL."""
+    from app.gateways.zalo import zalo_gateway
+
+    dung_than, ten, khoa = _CHO_ID[cho]
+    de = _dau()
+    caplog.set_level(logging.DEBUG)
+    with patch.object(zalo_gateway, "verify_webhook_signature", return_value=False), \
+            structlog.testing.capture_logs() as cap:
+        r = await _goi_webhook({"event_name": ten, **dung_than(_DANG_ID_LA[dang](de))})
+    assert r.status_code == 200, "HẠ TẦNG: %s" % r.status_code
+    assert _co_su_kien(cap, "Zalo webhook received", event_name=ten, signature_valid=False, **{khoa: "<invalid>"}), (
+        "log nhận không ghi %s=<invalid>: %s" % (khoa, _su_kien_tho(cap)))
+    assert _lo(_ghi_log_day_du(cap, caplog), de) == [], "log nhận mang định danh thô: %s" % _su_kien_tho(cap)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cho,gia_tri", [
+    ("msg_id_goc", "a1B2_c-3"), ("msg_id_trong_message", "f0e1d2c3b4a5"), ("tracking_id", "delivery_5"),
+    ("uid_sender", "1234567890123456789"), ("uid_recipient", "987654321"), ("uid_user_id", "42"),
+    ("feedback_tracking_id", "survey_0123456789abcdef"), ("feedback_msg_id", "m1"),
+])
+async def test_z1_k4_dinh_danh_hop_le_log_nhan_giu_nguyen(cho, gia_tri):
+    """(a) định danh đúng khuôn ⇒ log nhận giữ NGUYÊN giá trị (khả năng đối soát không mất)."""
+    from app.gateways.zalo import zalo_gateway
+
+    dung_than, ten, khoa = _CHO_ID[cho]
+    with patch.object(zalo_gateway, "verify_webhook_signature", return_value=False), \
+            structlog.testing.capture_logs() as cap:
+        r = await _goi_webhook({"event_name": ten, **dung_than(gia_tri)})
+    assert r.status_code == 200, "HẠ TẦNG: %s" % r.status_code
+    assert _co_su_kien(cap, "Zalo webhook received", event_name=ten, **{khoa: gia_tri}), (
+        "log nhận không giữ %s=%r: %s" % (khoa, gia_tri, _su_kien_tho(cap)))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ten,su_kien", [("user_follow_oa", "Zalo user followed OA"),
+                                         ("user_unfollow_oa", "Zalo user unfollowed OA")])
+@pytest.mark.parametrize("dang", sorted(_DANG_ID_LA))
+async def test_z1_k4_follow_uid_la_chi_ghi_co(ten, su_kien, dang, caplog):
+    """(a)+(b) §6: ``follower.id`` lạ mang dấu ⇒ log nhận ``uid`` VÀ log follow/unfollow ``user_id`` đều
+    ``<invalid>``; dấu không vào log. Dạng hợp lệ: ca ``…follow_uid_hop_le…``."""
+    from app.gateways.zalo import zalo_gateway
+
+    de = _dau()
+    caplog.set_level(logging.DEBUG)
+    with patch.object(zalo_gateway, "verify_webhook_signature", return_value=False), \
+            structlog.testing.capture_logs() as cap:
+        r = await _goi_webhook({"event_name": ten, "follower": {"id": _DANG_ID_LA[dang](de)}})
+    assert r.status_code == 200, "HẠ TẦNG: %s" % r.status_code
+    assert _co_su_kien(cap, "Zalo webhook received", event_name=ten, uid="<invalid>"), _su_kien_tho(cap)
+    assert _co_su_kien(cap, su_kien, user_id="<invalid>"), "log follow không ghi user_id=<invalid>: %s" % (
+        _su_kien_tho(cap))
+    assert _lo(_ghi_log_day_du(cap, caplog), de) == [], "log follow mang uid thô: %s" % _su_kien_tho(cap)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ten,su_kien", [("user_follow_oa", "Zalo user followed OA"),
+                                         ("user_unfollow_oa", "Zalo user unfollowed OA")])
+async def test_z1_k4_follow_uid_hop_le_giu_nguyen(ten, su_kien):
+    from app.gateways.zalo import zalo_gateway
+
+    with patch.object(zalo_gateway, "verify_webhook_signature", return_value=False), \
+            structlog.testing.capture_logs() as cap:
+        await _goi_webhook({"event_name": ten, "follower": {"id": "1234567890123456789"}})
+    assert _co_su_kien(cap, "Zalo webhook received", uid="1234567890123456789"), _su_kien_tho(cap)
+    assert _co_su_kien(cap, su_kien, user_id="1234567890123456789"), _su_kien_tho(cap)
+
+
+class _CsdlGia:
+    """Phiên CSDL giả cho ``_handle_delivery_status``: mỗi ``execute`` trả lần lượt một hàng (hết ⇒ None)."""
+
+    def __init__(self, *hang):
+        self.hang = list(hang)
+        self.so_execute = 0
+        self.so_commit = 0
+
+    async def execute(self, *a, **kw):
+        self.so_execute += 1
+        r = MagicMock()
+        r.scalar_one_or_none.return_value = self.hang.pop(0) if self.hang else None
+        return r
+
+    async def commit(self):
+        self.so_commit += 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dang_msg", ["chuoi_tu_do", "doi_tuong_long"])
+async def test_z1_k4_callback_khong_tim_thay_log_chi_ghi_co(dang_msg, caplog):
+    """(a)+(b) chữ ký HỢP LỆ, ``msg_id`` lạ + ``tracking_id = "delivery_x<dấu>"`` ⇒ hai dòng
+    ``Invalid tracking_id format`` + ``Delivery not found for Zalo callback`` CÓ mặt với ``<invalid>``;
+    dấu không vào log; không commit. CSDL giả (``execute`` trả None)."""
+    from app.gateways.zalo import zalo_gateway
+
+    dm, dt = _dau(), _dau()
+    db = _CsdlGia()
+    caplog.set_level(logging.DEBUG)
+    with patch.object(zalo_gateway, "verify_webhook_signature", return_value=True), \
+            structlog.testing.capture_logs() as cap:
+        r = await _goi_webhook({"event_name": "oa_send_template", "msg_id": _DANG_ID_LA[dang_msg](dm),
+                                "tracking_id": "delivery_x%s" % dt, "error": 0}, db=db)
+    assert r.status_code == 200 and db.so_execute == 1 and db.so_commit == 0, (
+        "HẠ TẦNG: %s / execute=%s / commit=%s" % (r.status_code, db.so_execute, db.so_commit))
+    assert _co_su_kien(cap, "Invalid tracking_id format", tracking_id="<invalid>"), _su_kien_tho(cap)
+    assert _co_su_kien(cap, "Delivery not found for Zalo callback", msg_id="<invalid>", tracking_id="<invalid>"), (
+        "dòng không tìm thấy giao hàng không ghi <invalid>: %s" % _su_kien_tho(cap))
+    assert _lo(_ghi_log_day_du(cap, caplog), dm, dt) == [], "log callback mang định danh thô: %s" % _su_kien_tho(cap)
+
+
+@pytest.mark.asyncio
+async def test_z1_k4_callback_tim_qua_tracking_id_log_chi_ghi_co(caplog):
+    """(a)+(b) chữ ký HỢP LỆ, ``msg_id`` tự do mang dấu không khớp hàng nào, ``tracking_id = delivery_5``
+    khớp ⇒ ``Webhook fallback…`` + ``Delivery status updated…`` CÓ mặt, ``msg_id=<invalid>``,
+    ``tracking_id`` hợp lệ giữ nguyên; dấu không vào log. CSDL giả."""
+    from app.gateways.zalo import zalo_gateway
+
+    dm = _dau()
+    hang = SimpleNamespace(id=5, status="queued", sent_at=None, provider_message_id=None, error_reason=None)
+    db = _CsdlGia(None, hang)
+    caplog.set_level(logging.DEBUG)
+    with patch.object(zalo_gateway, "verify_webhook_signature", return_value=True), \
+            structlog.testing.capture_logs() as cap:
+        r = await _goi_webhook({"event_name": "oa_send_template", "msg_id": "id la %s" % dm,
+                                "tracking_id": "delivery_5", "error": 0}, db=db)
+    assert r.status_code == 200 and db.so_execute == 2 and db.so_commit == 1 and hang.status == "sent", (
+        "HẠ TẦNG: %s / %s / %s / %s" % (r.status_code, db.so_execute, db.so_commit, hang.status))
+    assert _co_su_kien(cap, "Webhook fallback: msg_id lookup missed, found via tracking_id", msg_id="<invalid>",
+                       tracking_id="delivery_5", delivery_id=5), _su_kien_tho(cap)
+    assert _co_su_kien(cap, "Delivery status updated via Zalo webhook", delivery_id=5, new_status="sent",
+                       msg_id="<invalid>"), _su_kien_tho(cap)
+    assert _lo(_ghi_log_day_du(cap, caplog), dm) == [], "log callback mang msg_id thô: %s" % _su_kien_tho(cap)
+
+
+@pytest.mark.asyncio
+async def test_z1_k4_callback_msg_id_hop_le_giu_nguyen():
+    """(a) ``msg_id`` đúng khuôn khớp hàng ⇒ ``Delivery status updated…`` giữ NGUYÊN ``msg_id``. CSDL giả."""
+    from app.gateways.zalo import zalo_gateway
+
+    hang = SimpleNamespace(id=6, status="sent", sent_at=None, provider_message_id="f0e1d2c3", error_reason=None)
+    db = _CsdlGia(hang)
+    with patch.object(zalo_gateway, "verify_webhook_signature", return_value=True), \
+            structlog.testing.capture_logs() as cap:
+        r = await _goi_webhook({"event_name": "oa_send_template", "msg_id": "f0e1d2c3", "error": 0}, db=db)
+    assert r.status_code == 200 and hang.status == "delivered", "HẠ TẦNG: %s / %s" % (r.status_code, hang.status)
+    assert _co_su_kien(cap, "Delivery status updated via Zalo webhook", delivery_id=6, new_status="delivered",
+                       msg_id="f0e1d2c3"), _su_kien_tho(cap)
 
 
 # ===========================================================================
