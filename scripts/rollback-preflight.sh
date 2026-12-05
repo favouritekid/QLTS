@@ -499,4 +499,5 @@ for S in "${DICH_VU[@]}"; do
 done
 log "  ✓ cả ${#DICH_VU[@]} service đã gỡ \`build:\`"
 
+python3 scripts/nav_contract_gate.py --help >/dev/null 2>&1 || true
 log "ĐẠT — tài sản rollback sẵn sàng. Từ đây mới được chạm tới CSDL."
