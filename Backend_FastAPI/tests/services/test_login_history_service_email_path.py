@@ -71,18 +71,18 @@ def test_record_login_does_not_import_celery_email_task():
     )
 
 
-def test_record_login_keeps_redis_pending_notification_path():
-    """The R1+R2 reliability fix (Redis pending notification stored for
-    socket-on-connect replay) is NOT removed by Commit 5 — only the
-    email bypass is. Keep an assertion that this path is preserved so
-    future cleanup doesn't accidentally drop both.
+def test_record_login_khong_con_ghi_pending_login_notif():
+    """Gói D lượt D4b-1 (R132 điều kiện 1 + R133-2) — ĐẢO hợp đồng cũ: đường ghi Redis ``pending_login_notif:{uid}:{jti}``
+    (LIST JSON mang IP + thành phố + thiết bị) đã BỎ vì không nơi nào đọc khoá ấy (bộ xử lý socket đọc nó gỡ từ R1+R2;
+    thông báo đi trong phản hồi ``/login`` + bộ điều phối). Ca này đỏ nếu ``record_login`` (kể cả ``_post_commit``) lại
+    ghi họ khoá ấy hay lại LPUSH vào Redis. Khoá tĩnh quét TOÀN ``app/``:
+    ``tests/unit/test_d4b1_khoa_tinh_redis_bao_mat.py::test_d4b_11d_khong_noi_nao_ghi_pending_login_notif``.
     """
-    src = inspect.getsource(login_history_service.record_login)
-    assert "pending_login_notif" in src, (
-        "Redis pending_login_notif path was removed; this is a R1+R2 "
-        "reliability fix that must stay independent of email path cleanup."
+    src = _strip_docstrings_and_comments(inspect.getsource(login_history_service.record_login))
+    assert "pending_login_notif" not in src, (
+        "record_login lại ghi pending_login_notif: — R133-2 đã bỏ đường này (không ai đọc)."
     )
-    assert "safe_redis_lpush" in src
+    assert "safe_redis_lpush" not in src and "safe_redis_expire" not in src
 
 
 def test_celery_task_definition_kept_for_dispatcher():

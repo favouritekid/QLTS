@@ -6,9 +6,11 @@ Provides endpoints for viewing and managing Redis cache.
 Only accessible by admins.
 
 KHOÁ BẢO MẬT (gói D, R110 / Q-D18, R111; gói P1, R113-a): công cụ này KHÔNG BAO GIỜ đọc, liệt kê hay xoá khoá thuộc
-``database.SECURITY_KEY_PREFIXES`` (phiên, danh sách thu hồi, thế hệ link đặt lại, MFA, mã liên kết Zalo, thông báo đăng nhập
-đáng ngờ đang chờ giao ``pending_login_notif:``) hay ``database.SECURITY_EXACT_KEYS`` (token OA Zalo của trường — khớp đúng khoá).
-Lọc theo KẾT QUẢ — từng khoá Redis trả về / từng khoá được hỏi — bằng ``database.is_security_key``, KHÔNG
+``database.SECURITY_KEY_PREFIXES`` (phiên, danh sách thu hồi, thế hệ link đặt lại, MFA, mã liên kết Zalo) hay
+``database.SECURITY_EXACT_KEYS`` (token OA Zalo của trường — khớp đúng khoá), CỘNG họ cũ ``database.ADMIN_CACHE_LEGACY_PROTECTED_PREFIXES``
+(thông báo đăng nhập đáng ngờ ``pending_login_notif:`` — lượt D4b-1 / R133-2 đã bỏ đường ghi và gỡ họ này khỏi bảng định tuyến, nhưng
+khoá cũ còn sót trên production vẫn mang IP / thành phố / jti nên VẪN bị chặn ở đây — R113-a).
+Lọc theo KẾT QUẢ — từng khoá Redis trả về / từng khoá được hỏi — bằng ``database.is_admin_cache_protected_key``, KHÔNG
 theo mẫu người dùng nhập (mẫu ``*``, ``s?ssion:*``, ``[s]ession:*``… đều khớp khoá bảo mật). Đọc / xoá MỘT
 khoá bảo mật ⇒ 404 y hệt khoá không tồn tại (không lộ tồn tại).
 
@@ -116,7 +118,7 @@ async def _delete_matching_cache_keys(pattern: str) -> List[str]:
     keys = await database.redis_client.keys(pattern)
     for key in keys:
         key_str = _decode_key(key)
-        if database.is_security_key(key_str):
+        if database.is_admin_cache_protected_key(key_str):
             skipped += 1
             continue
         await database.redis_client.delete(key_str)
@@ -152,7 +154,7 @@ async def list_cache_keys(
     try:
         keys = await database.redis_client.keys(pattern)
         # Lọc theo KẾT QUẢ trước, cắt ``limit`` sau (R110).
-        visible = [k for k in map(_decode_key, keys) if not database.is_security_key(k)]
+        visible = [k for k in map(_decode_key, keys) if not database.is_admin_cache_protected_key(k)]
         visible = visible[:limit]  # Limit results
 
         result = []
@@ -196,7 +198,7 @@ async def get_cache_value(
 
     Khoá bảo mật ⇒ 404 y hệt khoá không tồn tại (không chạm Redis).
     """
-    if database.is_security_key(key):
+    if database.is_admin_cache_protected_key(key):
         raise _key_not_found(key)
     try:
         key_type = await database.redis_client.type(key)
@@ -249,7 +251,7 @@ async def delete_cache_key(
 
     Khoá bảo mật ⇒ 404 y hệt khoá không tồn tại, KHÔNG xoá (không chạm Redis).
     """
-    if database.is_security_key(key):
+    if database.is_admin_cache_protected_key(key):
         raise _key_not_found(key)
     try:
         exists = await database.redis_client.exists(key)
@@ -287,9 +289,9 @@ async def clear_cache_by_patterns(
     - `config:assignment:*` - Clear all assignment config cache
 
     **Safety:** NEVER deletes security keys (session, token blacklist, password-reset
-    generation, MFA, Zalo link codes, pending suspicious-login notices —
-    ``database.SECURITY_KEY_PREFIXES``; the Zalo OA
-    tokens — ``database.SECURITY_EXACT_KEYS``), whatever the pattern (including `*` or `session:*`). They are skipped and not listed in the response.
+    generation, MFA, Zalo link codes — ``database.SECURITY_KEY_PREFIXES``; the Zalo OA
+    tokens — ``database.SECURITY_EXACT_KEYS``; leftover pending suspicious-login notices —
+    ``database.ADMIN_CACHE_LEGACY_PROTECTED_PREFIXES``), whatever the pattern (including `*` or `session:*`). They are skipped and not listed in the response.
     """
     deleted_keys = []
 

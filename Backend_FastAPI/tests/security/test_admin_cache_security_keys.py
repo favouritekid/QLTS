@@ -44,7 +44,13 @@ from pathlib import Path
 import pytest
 import pytest_asyncio
 
-from app.database import SECURITY_EXACT_KEYS, SECURITY_KEY_PREFIXES, is_security_key
+from app.database import (
+    ADMIN_CACHE_LEGACY_PROTECTED_PREFIXES,
+    SECURITY_EXACT_KEYS,
+    SECURITY_KEY_PREFIXES,
+    is_admin_cache_protected_key,
+    is_security_key,
+)
 from app.gateways.zalo import ZALO_ACCESS_TOKEN_KEY, ZALO_REFRESH_TOKEN_KEY
 from app.services.magic_link_rate_limit import _key as khoa_dem_magic_link
 
@@ -58,9 +64,10 @@ URL_MAU = "/api/admin/cache/patterns"
 GIA_TRI = "gia-tri-bao-mat-d18-khong-duoc-lo"
 GIA_TRI_CACHE = "gia-tri-cache-thuong-d18"
 
-#: Bảng họ khoá bảo mật theo kế hoạch bản 3.1 §4 D4 "Nhóm A" + ``zalo_bot:link:`` (R110 / K4) + ``pending_login_notif:`` (R113-a, gói
-#: P1: tên khoá mang jti, giá trị mang IP + thành phố). Đổi bảng ⇒ sửa CẢ hằng ``SECURITY_KEY_PREFIXES`` LẪN bảng này (và bảng bàn
-#: giao) trong cùng lượt.
+#: Bảng họ khoá bảo mật theo kế hoạch bản 3.1 §4 D4 "Nhóm A" + ``zalo_bot:link:`` (R110 / K4). Đổi bảng ⇒ sửa CẢ hằng
+#: ``SECURITY_KEY_PREFIXES`` LẪN bảng này (và bảng bàn giao) trong cùng lượt.
+#: Lượt D4b-1 (R133-2): ``pending_login_notif:`` RỜI bảng này (không còn ai ghi ⇒ không định tuyến) nhưng công cụ quản trị VẪN
+#: chặn khoá cũ còn sót (R113-a) — xem ``HO_CU_VAN_CHAN``.
 HO_BAO_MAT_KE_HOACH = (
     "session:",
     "blacklist:",
@@ -72,8 +79,11 @@ HO_BAO_MAT_KE_HOACH = (
     "mfa_attempts:",
     "refresh_fail:",
     "zalo_bot:link:",
-    "pending_login_notif:",
 )
+
+#: Họ CŨ công cụ quản trị VẪN chặn dù đã rời bảng định tuyến (R113-a + R133-2): tên khoá mang jti, giá trị mang IP + thành phố.
+#: Đổi bảng ⇒ sửa CẢ ``ADMIN_CACHE_LEGACY_PROTECTED_PREFIXES`` LẪN bảng này.
+HO_CU_VAN_CHAN = ("pending_login_notif:",)
 
 #: Khoá KHỚP CHÍNH XÁC (R111): token OA Zalo của trường. Bảng ĐỘC LẬP của test — viết thẳng chuỗi, KHÔNG lấy từ
 #: ``ZALO_*_KEY`` / ``SECURITY_EXACT_KEYS`` (nếu lấy từ nguồn ứng dụng thì biến thể làm hụt một khoá trong nguồn ấy cũng làm
@@ -136,7 +146,8 @@ CHE_DO_DON = {
 def _la_khoa_bao_mat(key: str) -> bool:
     """Phán xét ĐỘC LẬP của test (bảng kế hoạch), KHÔNG dùng ``app.database.is_security_key``: ca HTTP mà phán bằng chính
     hàm của ứng dụng thì biến thể làm hụt một họ trong hàm ấy cũng làm hụt luôn phép kiểm ⇒ xanh giả."""
-    return key.startswith(HO_BAO_MAT_KE_HOACH) or key in KHOA_CHINH_XAC_KE_HOACH
+    # D4b-1: phán xét của CÔNG CỤ QUẢN TRỊ — gồm cả họ cũ vẫn chặn (``HO_CU_VAN_CHAN``, R113-a), không phải của định tuyến.
+    return key.startswith(HO_BAO_MAT_KE_HOACH + HO_CU_VAN_CHAN) or key in KHOA_CHINH_XAC_KE_HOACH
 
 
 def _khoa(ho: str, u: str) -> str:
@@ -192,9 +203,24 @@ async def _tao_moi_khoa_bao_mat(tao_khoa, u: str) -> list:
 # =============================================================================
 
 
-@pytest.mark.parametrize("ho", HO_MAU)
+#: Họ mẫu thuộc bảng ĐỊNH TUYẾN (mọi họ mẫu trừ họ cũ chỉ còn bị công cụ quản trị chặn).
+HO_MAU_DINH_TUYEN = [ho for ho in HO_MAU if not _khoa(ho, "abc123").startswith(HO_CU_VAN_CHAN)]
+
+
+@pytest.mark.parametrize("ho", HO_MAU_DINH_TUYEN)
 def test_u1_is_security_key_nhan_moi_ho_bao_mat(ho):
     assert is_security_key(_khoa(ho, "abc123")) is True
+
+
+@pytest.mark.parametrize("ho", HO_MAU)
+def test_u1b_cong_cu_quan_tri_chan_moi_ho_mau(ho):
+    """D4b-1: công cụ quản trị chặn MỌI họ mẫu — họ định tuyến LẪN họ cũ ``pending_login_notif:`` (R113-a)."""
+    assert is_admin_cache_protected_key(_khoa(ho, "abc123")) is True
+
+
+def test_u1c_pending_login_notif_roi_bang_dinh_tuyen():
+    """R133-2: không còn ai ghi ⇒ ``pending_login_notif:`` KHÔNG còn là khoá định tuyến sang Redis bảo mật."""
+    assert is_security_key(_khoa("pending_login_notif", "abc123")) is False
 
 
 @pytest.mark.parametrize(
@@ -239,6 +265,11 @@ def test_u3_bang_ho_bao_mat_dung_bang_ke_hoach():
     assert sorted(SECURITY_KEY_PREFIXES) == sorted(HO_BAO_MAT_KE_HOACH)
 
 
+def test_u3d_bang_ho_cu_van_chan_dung_bang_ke_hoach():
+    """D4b-1 (R113-a + R133-2): họ cũ công cụ quản trị vẫn chặn = bảng độc lập."""
+    assert sorted(ADMIN_CACHE_LEGACY_PROTECTED_PREFIXES) == sorted(HO_CU_VAN_CHAN)
+
+
 def test_u3b_bang_khoa_chinh_xac_dung_bang_ke_hoach():
     assert sorted(SECURITY_EXACT_KEYS) == sorted(KHOA_CHINH_XAC_KE_HOACH)
 
@@ -257,11 +288,25 @@ def test_u3c_khoa_token_bao_mat_la_khoa_cong_zalo_that_su_ghi():
         ("org:x", False),
         ("zalo:refresh_token", True),
         ("zalo:refresh_token_x", False),
-        ("pending_login_notif:1:abc", True),
+        ("pending_login_notif:1:abc", False),
     ],
 )
 def test_u4_is_security_key_bytes_xet_nhu_str(key, ky_vong):
     assert is_security_key(key.encode()) is ky_vong
+
+
+@pytest.mark.parametrize(
+    "key,ky_vong",
+    [
+        ("session:abc", True),
+        ("pending_login_notif:1:abc", True),
+        ("pending_login_notifx:1:abc", False),
+        ("org:x", False),
+    ],
+)
+def test_u4b_is_admin_cache_protected_key_bytes_xet_nhu_str(key, ky_vong):
+    """D4b-1: hàm chặn của công cụ quản trị xét ``bytes`` như ``str`` — kể cả họ cũ ``pending_login_notif:``."""
+    assert is_admin_cache_protected_key(key.encode()) is ky_vong
 
 
 @pytest.mark.parametrize("gia_tri", [None, 123, ["session:x"]])
