@@ -938,9 +938,13 @@ async def test_b25_cong_cu_khong_ghi_csdl_cung_tien_trinh(client, nam_hien_hanh)
 
 async def test_b26_bang_quyen_rong_thi_do_khong_nap_mau_khong_ddl(client, nam_hien_hanh, bang_quyen):
     await _nguoi("b26_admin", "admin", None)
+    # SELECT đầu tiên tự mở giao dịch (autobegin) ⇒ ``s.begin()`` SAU nó ném "A transaction is already begun" (CI run
+    # 47481182941) — đặt cả hai câu trong MỘT ``begin()``, commit ở cuối khối (bảng rỗng phải được ghi trước khi chạy công cụ).
     async with AsyncSessionLocal() as s:
-        bang_truoc = (await s.execute(text("SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY 1"))).scalars().all()
         async with s.begin():
+            bang_truoc = (
+                await s.execute(text("SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY 1"))
+            ).scalars().all()
             await s.execute(text("DELETE FROM casbin_rule"))
     kq = _chay_cong_cu("--toi-thieu", "0")
     assert kq.returncode != 0
