@@ -65,11 +65,13 @@ const TRANG_CHU: Array<[string, string]> = [
   ["collaborator", "/ctv"],
   ["user", "/notifications"],
   ["admin", "/dashboard"],
-  ["manager", "/dashboard"],
+  // R-owner 05-12-2026 (a): Quản lý về `/dashboard/officer` (cũ: `/dashboard` — SSR của trang đó gọi thống kê người dùng, máy chủ
+  // trả 403 cho Quản lý ⇒ "Không tải được trang"). Điểm dừng là NHÁNH `/dashboard/officer` của proxy: Quản lý vào được trang đó.
+  ["manager", "/dashboard/officer"],
 ];
 /** Vai có trang chủ KHÁC `/dashboard` — bị rẽ khỏi bí danh. */
 const BI_RE = TRANG_CHU.filter(([, den]) => den !== "/dashboard");
-const O_LAI = ["admin", "manager"];
+const O_LAI = ["admin"];
 const VAI_LA = ["vai_tu_tao", "", "ADMIN", "constructor", "__proto__"];
 const CLAIM_LA: Record<string, unknown> = {
   "vắng mặt": undefined,
@@ -99,11 +101,25 @@ describe("proxy — /dashboard là bí danh trang chủ: rẽ theo vai (K6)", ()
     expect(diDen(res)).toBe(DICH_DU_PHONG);
   });
 
-  // Điểm dừng: Admin / Quản lý có trang chủ = chính `/dashboard` ⇒ phải ở lại. Bỏ điều kiện này thì họ bị đẩy về chính nó (vòng).
+  // Điểm dừng: Admin có trang chủ = chính `/dashboard` ⇒ phải ở lại. Bỏ điều kiện này thì Admin bị đẩy về chính nó (vòng).
   it.each(O_LAI)("vai %s mở /dashboard ⇒ ở lại, không rẽ (điểm dừng, không tự đẩy về chính nó)", async (vai) => {
     const res = await proxy(requestAs(vai, "/dashboard"));
     expect(res.status).toBe(200);
     expectPassedThrough(res, "/dashboard");
+  });
+
+  // R-owner 05-12-2026 (a) — wiring: gọi proxy THẬT (không spy). Hai ca tách bất biến: (1) `/dashboard` của Quản lý bị rẽ MỘT
+  // lần sang `/dashboard/officer`; (2) KHÔNG còn ở lại `/dashboard` (không có phản hồi 200 cho đường đó).
+  it("R-owner 05-12 — Quản lý mở /dashboard ⇒ 307 tới /dashboard/officer", async () => {
+    const res = await proxy(requestAs("manager", "/dashboard"));
+    expect(res.status).toBe(307);
+    expect(diDen(res)).toBe("/dashboard/officer");
+  });
+
+  it("R-owner 05-12 — Quản lý mở /dashboard ⇒ proxy KHÔNG cho đi tiếp (không 200, không chuyển tiếp x-qlts-pathname)", async () => {
+    const res = await proxy(requestAs("manager", "/dashboard"));
+    expect(res.status).not.toBe(200);
+    expect(res.headers.get("x-middleware-request-x-qlts-pathname")).toBeNull();
   });
 });
 

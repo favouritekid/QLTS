@@ -7,7 +7,8 @@
  * vai lạ, nơi `OfficerDashboardClient` chỉ hiện "Không có quyền truy cập". Giờ mọi nơi hỏi `homePathForRole`.
  *
  * `/dashboard` là BÍ DANH "trang chủ" chung (logo, nút "Về trang chính", đích mặc định sau cứu phiên…): proxy rẽ nó MỘT lần
- * theo bảng này, và `dashboard/page.tsx` chỉ còn là lớp phụ cùng đọc bảng. Chỉ vai có trang chủ = `/dashboard` mới ở lại đó.
+ * theo bảng này, và `dashboard/page.tsx` chỉ còn là lớp phụ cùng đọc bảng. Chỉ vai có trang chủ = `/dashboard` mới ở lại đó
+ * (từ R-owner 05-12-2026 (a): chỉ Admin — Quản lý đã chuyển sang `/dashboard/officer`, xem bảng dưới).
  *
  * Đây CHỈ là lớp trải nghiệm — chọn trang để ĐẶT chân sau đăng nhập. Quyền thật vẫn ở máy chủ (Casbin + `deps.py`); bảng này
  * không cấp quyền gì và KHÔNG thay menu (`lib/config/navigation.ts`).
@@ -15,7 +16,7 @@
  * Không import gì: proxy (chạy trước mọi trang) và hook phía client cùng nạp tệp này.
  */
 
-/** Bí danh trang chủ chung — proxy rẽ nó theo vai; chỉ Admin / Quản lý ở lại. */
+/** Bí danh trang chủ chung — proxy rẽ nó theo vai; chỉ Admin ở lại (Quản lý được rẽ sang `/dashboard/officer` từ 05-12-2026). */
 export const DASHBOARD_PATH = "/dashboard";
 
 /**
@@ -31,6 +32,11 @@ export const FALLBACK_HOME_PATH = "/profile";
  * Bảng vai → trang chủ. Dùng `Map` (không dùng object thường): vai là chuỗi từ JWT / máy chủ, nên một vai tên `constructor`
  * hay `__proto__` không được trúng thuộc tính kế thừa của `Object.prototype`.
  *
+ * - Quản lý: `/dashboard/officer` ("Hiệu suất tuyển sinh") — owner chọn (a) ngày 05-12-2026. Trước đó là `/dashboard`, nhưng
+ *   `dashboard/page.tsx` (máy chủ Next) gọi `GET /api/admin/users/statistics` ⇒ máy chủ trả **403** cho Quản lý không bật tính
+ *   năng "Quản lý Users" (mẫu quyền Quản lý chỉ có `/api/admin/users`, không có `/api/admin/users/*`) ⇒ lỗi không bắt được ⇒
+ *   trang "Không tải được trang" ngay sau đăng nhập (phiên đăng nhập thật vai Quản lý, production 65c5915a). `/dashboard/officer`
+ *   là trang máy chủ CHO Quản lý (có trong danh sách menu máy chủ). Khoá bằng ca "R-owner 05-12" ở `home-path.test.ts`.
  * - Kế toán: `/finance` ("Tổng quan tài chính") — owner chốt R138 (04-12-2026). Trước đó đích cuối là `/dashboard/officer`, nơi
  *   `OfficerDashboardClient` chỉ cho Admin / Quản lý / cán bộ nên Kế toán nhận "Không có quyền truy cập" (cùng lỗi K6 của vai
  *   "user"; mục ấy cũng không có trong menu Kế toán). `/finance` là trang thật Kế toán vào được: mục đầu nhóm "Tài chính" của menu
@@ -41,7 +47,7 @@ export const FALLBACK_HOME_PATH = "/profile";
  */
 const HOME_PATH_BY_ROLE: ReadonlyMap<string, string> = new Map<string, string>([
   ["admin", "/dashboard"],
-  ["manager", "/dashboard"],
+  ["manager", "/dashboard/officer"],
   ["officer", "/dashboard/officer"],
   ["accountant", "/finance"],
   ["collaborator", "/ctv"],

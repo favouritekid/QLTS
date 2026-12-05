@@ -36,7 +36,7 @@ const boDongChuThich = (ma: string): string =>
 /** Vai → trang chủ, VIẾT TAY. */
 const BANG: Array<[string, string]> = [
   ["admin", "/dashboard"],
-  ["manager", "/dashboard"],
+  ["manager", "/dashboard/officer"], // R-owner 05-12-2026 (a); cũ: /dashboard (trang đó 403 với Quản lý)
   ["officer", "/dashboard/officer"],
   ["accountant", "/finance"],
   ["collaborator", "/ctv"],
@@ -92,7 +92,7 @@ describe("homePathForRole — bảng vai → trang chủ (viết tay)", () => {
 
 describe("homePathForRole — bất biến an toàn", () => {
   // Fail-open: vai lạ ở lại trang quản trị. Vòng: nhánh `/dashboard` của proxy tự đẩy vai ấy về chính `/dashboard`.
-  it.each(["officer", "accountant", "collaborator", "user", "vai_tu_tao", "", "constructor"])(
+  it.each(["manager", "officer", "accountant", "collaborator", "user", "vai_tu_tao", "", "constructor"])(
     "vai %j KHÔNG ở lại trang quản trị /dashboard (không fail-open, không vòng)",
     (vai) => {
       expect(homePathForRole(vai)).not.toBe("/dashboard");
@@ -123,6 +123,24 @@ describe("homePathForRole — bất biến an toàn", () => {
     expect(homePathForRole("accountant")).toBe("/finance");
     expect(hrefThay).toContain("/finance");
     expect(hrefThay).not.toContain("/dashboard/officer");
+  });
+
+  // R-owner 05-12-2026 "chọn (a)" — trang chủ của Quản lý. Nguồn: phiên đăng nhập thật vai Quản lý trên production 65c5915a
+  // (`nghiem-thu/NGHIEM-THU-PHIEN-QUAN-LY-L1-2026-12-05.md`): `/dashboard` ⇒ "Không tải được trang" vì SSR gọi
+  // `GET /api/admin/users/statistics` ⇒ 403; `/dashboard/officer` máy chủ CHO Quản lý. Mỗi ca khoá MỘT bất biến, kỳ vọng viết tay.
+  describe("R-owner 05-12 — trang chủ của Quản lý", () => {
+    it("Quản lý đặt chân ở /dashboard/officer (Hiệu suất tuyển sinh)", () => {
+      expect(homePathForRole("manager")).toBe("/dashboard/officer");
+    });
+
+    it("Admin vẫn đặt chân ở /dashboard (đối chứng — việc đổi chỉ chạm Quản lý)", () => {
+      expect(homePathForRole("admin")).toBe("/dashboard");
+    });
+
+    it("Admin là vai DUY NHẤT ở lại /dashboard: không vai chuẩn nào khác có trang chủ /dashboard", () => {
+      const oLai = ["admin", "manager", "officer", "accountant", "collaborator", "user"].filter((v) => homePathForRole(v) === "/dashboard");
+      expect(oLai).toEqual(["admin"]);
+    });
   });
 });
 

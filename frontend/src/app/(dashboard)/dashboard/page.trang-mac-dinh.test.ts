@@ -1,5 +1,6 @@
 /**
- * K6 (Codex, gói thu hẹp menu 03-12-2026) — `dashboard/page.tsx` (lớp phụ sau proxy): chỉ Admin / Quản lý ở lại trang quản trị;
+ * K6 (Codex, gói thu hẹp menu 03-12-2026) — `dashboard/page.tsx` (lớp phụ sau proxy): chỉ Admin ở lại trang quản trị (Quản lý
+ * rời đi từ R-owner 05-12-2026 — trang này gọi thống kê người dùng mà máy chủ từ chối Quản lý);
  * mọi vai khác về TRANG CHỦ CỦA CHÍNH VAI ấy. Trước đây tất cả vai ngoài hai vai đó bị đẩy sang `/dashboard/officer` — kể cả vai
  * "user" và vai lạ, nơi chỉ hiện "Không có quyền truy cập".
  *
@@ -45,6 +46,8 @@ async function chayTrang(nguoiDung: { role?: unknown } | null): Promise<string> 
 describe("dashboard/page.tsx — mỗi vai về trang chủ của chính vai ấy (K6)", () => {
   it.each([
     ["officer", "REDIRECT:/dashboard/officer"],
+    // R-owner 05-12-2026 (a): Quản lý cũng bị rẽ — lớp phụ sau proxy; trang này gọi `/api/admin/users/statistics` (403 với Quản lý).
+    ["manager", "REDIRECT:/dashboard/officer"],
     ["accountant", "REDIRECT:/finance"], // R138 (cũ: /dashboard/officer — trang đó chặn Kế toán)
     ["collaborator", "REDIRECT:/ctv"],
     ["user", "REDIRECT:/notifications"],
@@ -64,7 +67,7 @@ describe("dashboard/page.tsx — mỗi vai về trang chủ của chính vai ấ
     expect(await chayTrang({ role: CLAIM_KHONG_PHAI_CHUOI[ten] })).toBe("REDIRECT:/profile");
   });
 
-  it.each(["admin", "manager"])("vai %s ở lại trang quản trị (không chuyển hướng)", async (vai) => {
-    expect(await chayTrang({ role: vai })).toBe(KHONG_CHUYEN);
+  it("Admin ở lại trang quản trị (không chuyển hướng) — vai duy nhất từ R-owner 05-12", async () => {
+    expect(await chayTrang({ role: "admin" })).toBe(KHONG_CHUYEN);
   });
 });
