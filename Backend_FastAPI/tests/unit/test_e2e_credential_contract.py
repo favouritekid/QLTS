@@ -1426,9 +1426,33 @@ def _chuoi_hang(n):
     return n.value if isinstance(n, ast.Constant) and isinstance(n.value, str) else None
 
 
+#: Dấu thay cho biểu thức Actions `${{ … }}` trong mã Python (hợp lệ cả trong chuỗi lẫn làm tên).
+_GH_BIEU_THUC = "__GH_BIEU_THUC__"
+
+
 def _parse_python(noi_dung: str) -> ast.AST:
-    """Parse mã Python (cả thân heredoc trong workflow: `${{ … }}` thay bằng một tên, thụt lề đồng đều được gỡ)."""
-    return ast.parse(textwrap.dedent(re.sub(r"\$\{\{.*?\}\}", "__GH__", noi_dung)))
+    """Parse mã Python (cả thân heredoc trong workflow: `${{ … }}` thay bằng dấu `_GH_BIEU_THUC`, thụt lề đồng đều được gỡ).
+
+    Lượt sửa Codex lượt 5 (K3): Actions thay `${{ … }}` vào văn bản `run:` TRƯỚC khi shell / Python chạy — nháy của dấu heredoc
+    (`<<'EOF'`) không che. Bản trước thay bằng tên `__GH__` ⇒ trong chuỗi nó thành HẰNG `"__GH__"` (`"${{ inputs.co }}"` với
+    `co = -l` được đọc như một đối số vô hại). Nay dấu riêng `_GH_BIEU_THUC` được nhận ra (`_co_bieu_thuc_gh`) là giá trị ĐỘNG."""
+    return ast.parse(textwrap.dedent(re.sub(r"\$\{\{.*?\}\}", _GH_BIEU_THUC, noi_dung)))
+
+
+def _co_bieu_thuc_gh(e, gan: dict | None = None, sau: int = 0) -> bool:
+    """Nút `e` mang giá trị biểu thức Actions (`_GH_BIEU_THUC`): hằng chuỗi chứa dấu (kể cả phần chữ của f-string), tên trần là
+    dấu (`${{ … }}` không nằm trong chuỗi), hoặc tên mà một phép gán của nó mang dấu (`gan`: tên ⇒ các giá trị gán)."""
+    if e is None or sau > 6:
+        return False
+    for x in ast.walk(e):
+        if isinstance(x, ast.Constant) and isinstance(x.value, str) and _GH_BIEU_THUC in x.value:
+            return True
+        if isinstance(x, ast.Name):
+            if x.id == _GH_BIEU_THUC:
+                return True
+            if gan and any(_co_bieu_thuc_gh(g, gan, sau + 1) for g in gan.get(x.id, []) if g is not None):
+                return True
+    return False
 
 
 # ── Lượt sửa Codex lượt 3 (K1): MỘT phép nhận diện "hàm chạy" cho CẢ bộ đọc cờ lẫn bộ quét lời gọi ──────────────────────────
@@ -1639,7 +1663,10 @@ def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[st
     Lượt sửa Codex lượt 3 (K1): "hàm chạy" / "hàm chỉ đọc" không còn tin theo TÊN — phải quy được (import, bí danh,
     `functools.partial`) về hàm thật (`_HamChay`); `def run(cmd): cmd.append("-l")` rồi `run([... "pytest" ...])` ⇒ ĐỎ.
     Đối số rời của hàm chạy thật (`asyncio.create_subprocess_exec(sys.executable, "-m", "pytest", "-l")`, `os.execl*`)
-    được đọc theo đối số HIỆU LỰC (kể cả phần gắn trước qua `partial`)."""
+    được đọc theo đối số HIỆU LỰC (kể cả phần gắn trước qua `partial`).
+
+    Lượt sửa Codex lượt 5 (K3): đối số pytest (phần tử dãy, kể cả qua tên gán; token của chuỗi lệnh) mang biểu thức Actions
+    `${{ … }}` ⇒ không phân tích được ⇒ ĐỎ — Actions thay nó trước khi Python chạy, nháy của heredoc không che."""
     cay = _parse_python(noi_dung)
     cha = {c: n for n in ast.walk(cay) for c in ast.iter_child_nodes(n)}
     goi_theo_ten: dict[str, list[ast.Call]] = {}
@@ -1784,6 +1811,11 @@ def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[st
                 else:
                     bien_the = [b + c for b in bien_the for c in ds][:64]
                 continue
+            if _co_bieu_thuc_gh(e, gan):  # lượt sửa Codex lượt 5 (K3): giá trị do Actions thay — không giải tĩnh được
+                khong_ro.append(
+                    "đối số pytest mang biểu thức Actions `${{ … }}` (thay TRƯỚC khi Python chạy): %s" % ast.unparse(e)[:120]
+                )
+                continue
             s = _chuoi_hang(e)
             if s is None and isinstance(e, ast.Name):
                 hang = [g for g in gan.get(e.id, []) if _chuoi_hang(g) is not None]
@@ -1923,7 +1955,12 @@ def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[st
             kiem_rang_buoc(n)
         else:
             for lenh in _lenh_logic(n.value):
-                ket += _doi_so_sau_pytest(lenh)
+                for ds in _doi_so_sau_pytest(lenh):
+                    if any(_GH_BIEU_THUC in t for t in ds):  # lượt sửa Codex lượt 5 (K3)
+                        khong_ro.append(
+                            "chuỗi lệnh pytest mang biểu thức Actions `${{ … }}` (thay TRƯỚC khi Python chạy): %s" % lenh[:120]
+                        )
+                    ket.append(ds)
     return ket, khong_ro
 
 
@@ -1976,7 +2013,10 @@ def _loi_goi_trong_python(noi_dung: str) -> list[tuple[str, str, str]]:
 
     def hang(e) -> str | None:
         s = _chuoi_hang(e)
-        return _chuoi_hang(mot_gia_tri(e)) if s is None and isinstance(e, ast.Name) else s
+        s = _chuoi_hang(mot_gia_tri(e)) if s is None and isinstance(e, ast.Name) else s
+        # Lượt sửa Codex lượt 5 (K3): chuỗi mang biểu thức Actions `${{ … }}` không phải hằng — tên lệnh / tệp / mô-đun / mã `-c` /
+        # chuỗi lệnh shell mang nó ⇒ `_GIA_TRI_TINH` ⇒ ĐỎ "không giải được" như mọi giá trị tính toán.
+        return None if s is not None and _GH_BIEU_THUC in s else s
 
     da_xu_ly: set[int] = set()
 
@@ -5213,4 +5253,87 @@ class TestImportTrongThanClass:
         )
         goc = _kho_gia(tmp_path, _py_chay(sach))
         assert "scripts/chay.py" in _quet_nguon_pytest(goc)[0], "tiền đề: script gọi pytest phải nằm trong tập canh"
+        assert _vi_pham_cua_kho(goc) == []
+
+
+# ---------------------------------------------------------------------------
+# Lượt sửa Codex lượt 5 (K3): biểu thức Actions `${{ … }}` trong mã Python của workflow là giá trị ĐỘNG (Actions thay TRƯỚC shell)
+# ---------------------------------------------------------------------------
+_PY_PYTEST_GH = 'import subprocess, sys\nsubprocess.run([sys.executable, "-m", "pytest", "tests", "${{ inputs.co }}"])\n'
+
+
+def _wf_shell_python(ma: str) -> str:
+    """Workflow giả một bước `shell: python` mang mã `ma`."""
+    d = "jobs:\n  j:\n    steps:\n      - name: x\n        shell: python\n        run: |\n"
+    return d + "".join("          %s\n" % dong for dong in ma.splitlines())
+
+
+def _heredoc_co_nhay(ma: str) -> str:
+    return _wf_gia("python - <<'EOF'\n" + ma + "EOF")
+
+
+class TestBieuThucActionsTrongMaPython:
+    @pytest.mark.parametrize(
+        "wf",
+        [_heredoc_co_nhay(_PY_PYTEST_GH), _wf_shell_python(_PY_PYTEST_GH)],
+        ids=["heredoc-co-nhay", "shell-python"],
+    )
+    def test_kich_ban_codex_doi_so_pytest_la_bieu_thuc_la_do(self, tmp_path, wf):
+        """Kịch bản Codex: `python - <<'EOF'` với `subprocess.run([... "pytest", "${{ inputs.co }}"])`, `co = -l`. Actions thay
+        biểu thức TRƯỚC shell nên nháy của dấu heredoc không che; bản trước thay `${{ … }}` bằng HẰNG `"__GH__"` ⇒ xanh giả.
+        Bước `shell: python` cùng lỗ. Đo qua cả kho giả (workflow phải vào tập canh)."""
+        vp = _vi_pham_cua_kho(_kho_gia(tmp_path, {".github/workflows/moi.yml": wf}))
+        assert any("moi.yml bật" in x and "biểu thức Actions" in x for x in vp), vp
+
+    @pytest.mark.parametrize(
+        "wf",
+        [
+            _wf_gia("python - <<EOF\n" + _PY_PYTEST_GH + "EOF"),
+            _heredoc_co_nhay(
+                'import subprocess, sys\nco = "${{ inputs.co }}"\nsubprocess.run([sys.executable, "-m", "pytest", "tests", co])\n'
+            ),
+            _heredoc_co_nhay('import os\nos.system("python -m pytest tests ${{ inputs.co }}")\n'),
+            _heredoc_co_nhay('import pytest\npytest.main(["tests", "${{ inputs.co }}"])\n'),
+            _heredoc_co_nhay('import subprocess, sys\nsubprocess.run([sys.executable, "-m", "pytest", "tests", ${{ inputs.co }}])\n'),
+        ],
+        ids=["heredoc-khong-nhay", "qua-ten-gan", "chuoi-lenh", "pytest-main", "bieu-thuc-tran"],
+    )
+    def test_bieu_thuc_trong_doi_so_pytest_la_do(self, wf):
+        """Bộ đọc cờ: mọi dạng đưa biểu thức Actions vào đối số pytest — heredoc KHÔNG nháy (luật lượt 4 chỉ ở bộ quét lời
+        gọi), qua tên gán, trong chuỗi lệnh, `pytest.main`, biểu thức đứng trần (không trong chuỗi)."""
+        thay = _co_cam_trong_workflow(wf)
+        assert any("biểu thức Actions" in x for x in thay), thay
+
+    @pytest.mark.parametrize(
+        ("ma", "ly_do"),
+        [
+            ('import subprocess\nsubprocess.run(["bash", "-c", "${{ inputs.lenh }}"])\n', "mã `-c` không giải tĩnh được"),
+            ('import subprocess, sys\nsubprocess.run([sys.executable, "-m", "${{ inputs.mo_dun }}"])\n', "tên mô-đun không giải tĩnh được"),
+            ('import subprocess\nsubprocess.run("${{ inputs.lenh }}", shell=True)\n', "chuỗi lệnh không giải tĩnh được"),
+        ],
+        ids=["bash-c", "mo-dun", "shell-true"],
+    )
+    def test_bieu_thuc_o_cho_lenh_chay_la_do(self, tmp_path, ma, ly_do):
+        """Bộ quét lời gọi: biểu thức Actions ở chỗ mã `-c` / mô-đun / chuỗi lệnh shell ⇒ ĐỎ "không giải được" như mọi giá trị
+        tính toán. Bản trước: hằng `"__GH__"` ⇒ mã `-c` rỗng lệnh, mô-đun ngoài kho, chuỗi lệnh vô hại ⇒ xanh giả."""
+        loi = _quet_nguon_pytest(_kho_gia(tmp_path, {".github/workflows/moi.yml": _heredoc_co_nhay(ma)}))[1]
+        assert any(ly_do in x for x in loi), loi
+
+    @pytest.mark.parametrize(
+        "bien",
+        [_heredoc_co_nhay, _wf_shell_python],
+        ids=["heredoc-co-nhay", "shell-python"],
+    )
+    def test_bieu_thuc_ngoai_doi_so_lenh_chay_khong_do_nham(self, tmp_path, bien):
+        """Ranh giới: biểu thức Actions chỉ ĐỎ ở chỗ luật đòi giải tĩnh (đối số pytest, tên lệnh / tệp / mô-đun / mã `-c` /
+        chuỗi lệnh shell). In ra, ghi tệp, đối số của lệnh KHÔNG chạy tệp (`git checkout <ref>`) ⇒ XANH."""
+        ma = (
+            "import pathlib, subprocess, sys\n"
+            'print("SHA ${{ github.sha }}")\n'
+            'pathlib.Path("ket-qua.txt").write_text("${{ github.run_id }}")\n'
+            'subprocess.run(["git", "checkout", "${{ inputs.ref }}"], check=True)\n'
+            'subprocess.run([sys.executable, "-m", "pytest", "tests", "-q"], check=True)\n'
+        )
+        goc = _kho_gia(tmp_path, {".github/workflows/moi.yml": bien(ma)})
+        assert "moi.yml" in _quet_nguon_pytest(goc)[0], "tiền đề: workflow gọi pytest phải nằm trong tập canh"
         assert _vi_pham_cua_kho(goc) == []
