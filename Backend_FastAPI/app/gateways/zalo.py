@@ -509,7 +509,7 @@ class ZaloGateway:
                 return result.scalar_one_or_none()
         except Exception as e:
             # Z1: chỉ loại + mã số (lỗi CSDL ⇒ tóm tắt thuộc tính) — hành vi nuốt lỗi giữ nguyên (Z2 sửa).
-            log.warning("Failed to load Zalo token from DB", error_type=loai_loi_an_toan(e))
+            log.warning("Failed to load Zalo token from DB", error=str(e))
             return None
 
     async def _save_to_db(
