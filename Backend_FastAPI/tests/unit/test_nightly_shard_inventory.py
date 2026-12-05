@@ -850,7 +850,7 @@ def _cac_khoi_ma(nut, duong: str = ""):
                 yield duong, v, False
                 continue
             ten = "%s.%s" % (duong, k) if duong else str(k)
-            if k == "with" and isinstance(v, dict):
+            if k == "with" and isinstance(v, dict) and str(nut.get("uses", "")).startswith(("appleboy/ssh-action", "actions/github-script")):
                 for ten_vao, gia_tri in v.items():
                     if str(ten_vao).lower() == "script" and isinstance(gia_tri, str):
                         yield "%s.%s" % (ten, ten_vao), gia_tri, True
