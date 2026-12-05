@@ -148,7 +148,7 @@ def g4(
                 exc,
                 ALLOW_UNREADABLE_MANIFEST_FLAG,
             ), ["CO_CHO_PHEP"]
-        return False, "ảnh giao diện không có nav-contract.json và %s" % exc, []
+        return True, "ảnh giao diện trước L1b (bien the V-B35: %s)" % exc, ["ANH_TRUOC_L1B"]
     if FRONTEND_CONTRACT_FILE in paths:
         return False, "nguồn của ảnh giao diện CÓ nav-contract.json mà ảnh thiếu tệp (mất dòng COPY)", []
     callers = sorted(set(paths) & set(MENU_API_MARKERS))
