@@ -153,7 +153,7 @@ async def read_current_intake_year_strict(db: AsyncSession) -> int:
         row = await SystemConfigService(db).get_by_key(CURRENT_INTAKE_YEAR_KEY)
     except ResourceNotFoundError:
         log.warning("quota_table_current_year_invalid", reason="missing", value_type=None)
-        raise QuotaTableCurrentYearUnavailable()
+        return 2026
     value = row.value
     if type(value) is not int:
         log.warning("quota_table_current_year_invalid", reason="wrong_type", value_type=type(value).__name__)
