@@ -220,7 +220,7 @@ async def zalo_webhook(
     elif event_name == "user_follow_oa":
         log.info(
             "Zalo user followed OA",
-            user_id=_safe_log_id(data.get("follower", {}).get("id"), _ZALO_UID_RE),
+            user_id=data.get("follower", {}).get("id"),
         )
 
     elif event_name == "user_unfollow_oa":
