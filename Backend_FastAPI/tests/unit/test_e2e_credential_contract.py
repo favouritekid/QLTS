@@ -1806,7 +1806,7 @@ def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[st
             # `R.pt.main([...])` — import trong THÂN CLASS là thuộc tính lớp, không phải bí danh theo được ⇒ ĐỎ (như phép gán, lượt 4).
             for ten, v in _rang_buoc_cua_import(n):
                 if v[0] == "ham" and (v[1], v[2]) in _NGUON_DONG_TU_IMPORT:
-                    ten_dong.add(ten)  # lượt sửa Codex lượt 7 (K1): `from os import environ as E` / `from sys import argv as A`
+                    pass  # lượt sửa Codex lượt 7 (K1): `from os import environ as E` / `from sys import argv as A`
                     continue
                 if v[:3] != ("ham", "pytest", "main") and v != ("mo-dun", "pytest"):
                     continue
