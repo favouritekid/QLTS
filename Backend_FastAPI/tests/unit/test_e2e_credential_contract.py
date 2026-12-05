@@ -1491,19 +1491,31 @@ def _co_bieu_thuc_gh(e, gan: dict | None = None, sau: int = 0) -> bool:
 
 #: Tên đọc biến môi trường của tiến trình (`os.environ`, `os.getenv`, `from os import environ, getenv`).
 _TEN_DOC_MOI_TRUONG = {"environ", "environb", "getenv", "getenvb"}
+#: Thuộc tính đọc đối số dòng lệnh của tiến trình: `sys.argv` — và `s.argv` sau `import sys as s`, nên khớp theo TÊN thuộc tính,
+#: không theo tên mô-đun. Tên TRẦN `argv` thì KHÔNG khớp theo tên (tham số `argv` của hàm chính là thường — kho thật có
+#: `tests-e2e/session-survival/kiem-phien.py:71-75`, `main(argv)` rồi `Path(argv[1])`): chỉ khớp khi nó là bí danh import (dưới).
+_TEN_THUOC_TINH_DOC_ARGV = {"argv"}
+#: `from M import N [as X]` gắn `X` vào một nguồn động ngoài tệp: `from os import environ as E` rồi `E["CO"]`, `from sys import
+#: argv as A` rồi `A[1]` — tên `X` không lộ gì, phải theo bí danh (`_rang_buoc_cua_import`).
+_NGUON_DONG_TU_IMPORT = {("os", ten) for ten in _TEN_DOC_MOI_TRUONG} | {("sys", "argv")}
 
 
-def _nut_doc_moi_truong(x) -> bool:
-    return (isinstance(x, ast.Attribute) and x.attr in _TEN_DOC_MOI_TRUONG) or (
-        isinstance(x, ast.Name) and x.id in _TEN_DOC_MOI_TRUONG
+def _nut_nguon_dong_ngoai(x, ten_dong: frozenset = frozenset()) -> bool:
+    return (isinstance(x, ast.Attribute) and (x.attr in _TEN_DOC_MOI_TRUONG or x.attr in _TEN_THUOC_TINH_DOC_ARGV)) or (
+        isinstance(x, ast.Name) and (x.id in _TEN_DOC_MOI_TRUONG or x.id in ten_dong)
     )
 
 
-def _doc_moi_truong(e, gan: dict | None = None) -> bool:
-    """Nút `e` ĐỌC biến môi trường — trực tiếp (`os.environ["CO"]`, `.get`, `os.getenv`, trong f-string / biểu thức) hoặc qua
-    tên (`co = os.getenv("CO")`, `e = os.environ`). Lượt sửa Codex lượt 6 (K2b): giá trị môi trường không giải tĩnh được —
-    `env:` của workflow (`CO: ${{ inputs.co }}`), `$GITHUB_ENV` của bước trước, `os.environ["CO"] = "${{ … }}"` đều đặt được nó."""
-    return _theo_ten(e, gan, _nut_doc_moi_truong)
+def _doc_nguon_dong_ngoai(e, gan: dict | None = None, ten_dong: frozenset = frozenset()) -> bool:
+    """Nút `e` ĐỌC một nguồn động NGOÀI tệp — biến môi trường hoặc `sys.argv` — trực tiếp (`os.environ["CO"]`, `.get`,
+    `os.getenv`, `sys.argv[1]`, trong f-string / biểu thức), qua bí danh import (`ten_dong`: `from os import environ as E`,
+    `from sys import argv as A`) hoặc qua tên (`co = os.getenv("CO")`, `e = os.environ`, `co = sys.argv[1]`).
+
+    Lượt sửa Codex lượt 6 (K2b): giá trị môi trường không giải tĩnh được — `env:` của workflow (`CO: ${{ inputs.co }}`),
+    `$GITHUB_ENV` của bước trước, `os.environ["CO"] = "${{ … }}"` đều đặt được nó. Lượt sửa Codex lượt 7 (K1): `sys.argv` cùng
+    loại — `env: CO: ${{ inputs.co }}` rồi `python x.py "$CO"` đưa giá trị vào `sys.argv[1]` — và bí danh import của `os.environ`
+    mất dấu vì `E` không phải tên trong `_TEN_DOC_MOI_TRUONG`."""
+    return _theo_ten(e, gan, lambda x: _nut_nguon_dong_ngoai(x, ten_dong))
 
 
 def _la_gan_don(p, dich=None) -> bool:
@@ -1528,7 +1540,7 @@ def _gia_tri_gan_don(n, cha: dict):
 
 def _nguon_gia_tri(n, cha: dict):
     """Biểu thức mà giá trị của tên `n` (nút `Name` ghi) có thể lấy từ đó — RỘNG hơn `_gia_tri_gan_don`, chỉ dùng để THEO DẤU
-    giá trị động (`_co_bieu_thuc_gh`, `_doc_moi_truong`), không dùng để đọc hằng: gán (kể cả nhiều đích, giải nén bộ `a, b =
+    giá trị động (`_co_bieu_thuc_gh`, `_doc_nguon_dong_ngoai`), không dùng để đọc hằng: gán (kể cả nhiều đích, giải nén bộ `a, b =
     …`), `x: T = v`, `x += v`, `(x := v)`, `for x in v`, comprehension, `with v as x`. Lượt sửa Codex lượt 6 (K2a, anh em của
     `AnnAssign`): bản trước chỉ theo gán đơn ⇒ `co, _ = "${{ inputs.co }}", 1` / `for co in [...]` / `(co := …)` mất dấu."""
     x, p = n, cha.get(n)
@@ -1756,15 +1768,22 @@ def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[st
     `${{ … }}` ⇒ không phân tích được ⇒ ĐỎ — Actions thay nó trước khi Python chạy, nháy của heredoc không che.
 
     Lượt sửa Codex lượt 6 (K2): đường mất dấu đã đóng — (a) `co: str = …` là gán đơn (`_la_gan_don`), dấu theo MỌI phép ràng
-    buộc (`_nguon_gia_tri`: giải nén bộ, `for`, `:=` …); (b) đối số pytest ĐỌC biến môi trường ⇒ ĐỎ (`_doc_moi_truong`) bất kể
-    nguồn có ghi hay không — ranh giới: chỉ ở chỗ đối số pytest, ghi / đọc môi trường ở chỗ khác không đỏ; (c) `${{` sót của
-    biểu thức nhiều dòng là dấu (`_chuoi_mang_dau_gh`); (d) vượt trần tầng tên ⇒ coi là động (`_theo_ten`)."""
+    buộc (`_nguon_gia_tri`: giải nén bộ, `for`, `:=` …); (b) đối số pytest ĐỌC biến môi trường ⇒ ĐỎ (`_doc_nguon_dong_ngoai`) bất
+    kể nguồn có ghi hay không — ranh giới: chỉ ở chỗ đối số pytest, ghi / đọc môi trường ở chỗ khác không đỏ; (c) `${{` sót của
+    biểu thức nhiều dòng là dấu (`_chuoi_mang_dau_gh`); (d) vượt trần tầng tên ⇒ coi là động (`_theo_ten`).
+
+    Lượt sửa Codex lượt 7 (K1): phần tử đối số pytest KHÔNG phải hằng vẫn bị `mo_rong` BỎ QUA im lặng (`sys.argv[1]`, `str(tep)`,
+    `"--junitxml=" + str(bao_cao)`) — đã ĐO trên kho thật: 3 phần tử, đều ở `tests-e2e/session-survival/kiem-phien.py` (đường
+    dẫn tệp test, tham số `argv` của hàm chính) ⇒ KHÔNG đổi nhánh bỏ qua thành ĐỎ (kho thật sẽ đỏ). Đóng đường tự nhiên nhất thay
+    vào đó: `sys.argv` (mọi dạng chỉ số / lát, qua tên, qua bí danh `from sys import argv as A`) và bí danh import của
+    `os.environ` / `os.getenv` (`from os import environ as E`) thành nguồn động (`_doc_nguon_dong_ngoai`). Còn lại là NỢ (bàn giao)."""
     cay = _parse_python(noi_dung)
     cha = {c: n for n in ast.walk(cay) for c in ast.iter_child_nodes(n)}
     goi_theo_ten: dict[str, list[ast.Call]] = {}
     gan: dict[str, list] = {}
     rang_buoc: dict[str, list] = {}
     nguon: dict[str, list] = {}  # lượt sửa Codex lượt 6 (K2a): mọi biểu thức nguồn của tên — chỉ để THEO DẤU giá trị động
+    ten_dong: set[str] = set()  # lượt sửa Codex lượt 7 (K1): tên gắn bằng `from os import environ as E` / `from sys import argv as A`
     main_tu_pytest: set[str] = set()
     mo_dun_pytest: set[str] = {"pytest"}
     khong_ro: list[str] = []
@@ -1786,6 +1805,9 @@ def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[st
             # Lượt sửa Codex lượt 5 (K1): `class R: from pytest import main as chay` / `import pytest as pt` rồi `R.chay([...])` /
             # `R.pt.main([...])` — import trong THÂN CLASS là thuộc tính lớp, không phải bí danh theo được ⇒ ĐỎ (như phép gán, lượt 4).
             for ten, v in _rang_buoc_cua_import(n):
+                if v[0] == "ham" and (v[1], v[2]) in _NGUON_DONG_TU_IMPORT:
+                    ten_dong.add(ten)  # lượt sửa Codex lượt 7 (K1): `from os import environ as E` / `from sys import argv as A`
+                    continue
                 if v[:3] != ("ham", "pytest", "main") and v != ("mo-dun", "pytest"):
                     continue
                 if _gan_trong_than_class(n, cha):
@@ -1912,10 +1934,11 @@ def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[st
                     "tầng — không theo hết): %s" % (_TRAN_THEO_TEN, ast.unparse(e)[:120])
                 )
                 continue
-            if _doc_moi_truong(e, nguon):  # lượt sửa Codex lượt 6 (K2b)
+            if _doc_nguon_dong_ngoai(e, nguon, frozenset(ten_dong)):  # lượt sửa Codex lượt 6 (K2b); lượt 7 (K1): + sys.argv, bí danh
                 khong_ro.append(
-                    "đối số pytest đọc biến môi trường (không giải tĩnh được — `env:` của workflow, `$GITHUB_ENV`, "
-                    "`os.environ[…] =` đều đặt được, kể cả bằng `${{ … }}`): %s" % ast.unparse(e)[:120]
+                    "đối số pytest đọc biến môi trường hoặc `sys.argv` (không giải tĩnh được — `env:` của workflow, "
+                    "`$GITHUB_ENV`, `os.environ[…] =`, đối số dòng lệnh `python x.py \"$CO\"` đều đặt được, kể cả bằng "
+                    "`${{ … }}`): %s" % ast.unparse(e)[:120]
                 )
                 continue
             s = _chuoi_hang(e)
@@ -5469,8 +5492,16 @@ class TestDuongMatDauBieuThucActions:
             ('import pytest\nco, _ = "${{ inputs.co }}", 1\npytest.main(["tests", co])\n', "biểu thức Actions"),
             ('import pytest\nfor co in ["${{ inputs.co }}"]:\n    pytest.main(["tests", co])\n', "biểu thức Actions"),
             ('import pytest\nif (co := "${{ inputs.co }}"):\n    pytest.main(["tests", co])\n', "biểu thức Actions"),
+            # Codex lượt 7 (nợ): ba nhánh còn lại của `_nguon_gia_tri` — `+=`, `with … as`, comprehension. Dấu CHỈ tới được tên `co`
+            # qua nhánh ấy (`co = str(1)` không phải hằng; ở `with` / comprehension nguồn không nằm trong biểu thức đối số).
+            ('import pytest\nco = str(1)\nco += "${{ inputs.co }}"\npytest.main(["tests", co])\n', "biểu thức Actions"),
+            ('import pytest\nwith ctx("${{ inputs.co }}") as co:\n    pytest.main(["tests", co])\n', "biểu thức Actions"),
+            ('import pytest\n[pytest.main(["tests", co]) for co in ["${{ inputs.co }}"]]\n', "biểu thức Actions"),
         ],
-        ids=["kich-ban-codex-annassign", "annassign-co-hang", "giai-nen-bo", "vong-for", "walrus"],
+        ids=[
+            "kich-ban-codex-annassign", "annassign-co-hang", "giai-nen-bo", "vong-for", "walrus",
+            "augassign", "with-as", "comprehension",
+        ],
     )
     def test_a_gan_chu_thich_kieu_va_rang_buoc_khac_la_do(self, ma, ky_vong):
         """Kịch bản Codex: `co: str = "${{ inputs.co }}"` rồi `pytest.main(["tests", co])` — bảng gán chỉ lưu `Assign` nên
@@ -5562,3 +5593,65 @@ class TestDuongMatDauBieuThucActions:
         """Chuỗi tên NGẮN (trong trần) từ cờ hằng hợp lệ ⇒ XANH."""
         ma = "import pytest\n" + _chuoi_ten('"-q"', 3) + 'pytest.main(["tests", a3])\n'
         assert _co_cam_trong_workflow(_heredoc_co_nhay(ma)) == []
+
+
+# ---------------------------------------------------------------------------
+# Lượt sửa Codex lượt 7 (K1): phần tử đối số pytest KHÔNG phải hằng bị bỏ qua im lặng — đóng đường tự nhiên nhất, `sys.argv`
+# (`env: CO: ${{ inputs.co }}` rồi `python x.py "$CO"`) và bí danh import của `os.environ` / `os.getenv`
+# ---------------------------------------------------------------------------
+#: Đo trên kho thật (lượt 7, trước khi sửa): nhánh bỏ qua của `mo_rong` rơi vào 3 phần tử, đều ở
+#: `tests-e2e/session-survival/kiem-phien.py` (`str(tep)` ×2 dòng 83 / 106, `"--junitxml=" + str(bao_cao)` dòng 107) ⇒ KHÔNG đổi
+#: nhánh bỏ qua thành ĐỎ (kho thật sẽ đỏ); chỉ nguồn động `sys.argv` và bí danh import đỏ. Còn lại: NỢ ở bàn giao.
+_LY_DO_NGUON_DONG = "đối số pytest đọc biến môi trường hoặc `sys.argv`"
+
+
+class TestNguonDongSysArgvVaBiDanhImport:
+    @pytest.mark.parametrize(
+        ("ma", "phan_tu"),
+        [
+            ('import pytest, sys\npytest.main(["tests", sys.argv[1]])\n', "sys.argv[1]"),
+            ('import pytest, sys\npytest.main(["tests", " ".join(sys.argv[1:])])\n', "sys.argv[1:]"),
+            ('import pytest, sys\nco = sys.argv[1]\npytest.main(["tests", co])\n', "): co"),
+            ('import pytest\nimport sys as s\npytest.main(["tests", s.argv[1]])\n', "s.argv[1]"),
+            ('import pytest\nfrom sys import argv as A\npytest.main(["tests", A[1]])\n', "A[1]"),
+            ('import pytest\nfrom os import environ as E\npytest.main(["tests", E["CO"]])\n', "E["),
+            ('import pytest\nfrom os import getenv as g\npytest.main(["tests", g("CO")])\n', "g("),
+            (
+                'import subprocess, sys\nsubprocess.run([sys.executable, "-m", "pytest", "tests", sys.argv[1]], check=True)\n',
+                "sys.argv[1]",
+            ),
+        ],
+        ids=[
+            "kich-ban-codex-sys-argv-chi-so", "sys-argv-lat-trong-join", "sys-argv-qua-ten", "sys-bi-danh-mo-dun",
+            "argv-bi-danh-from-import", "environ-bi-danh-from-import", "getenv-bi-danh-from-import", "sys-argv-trong-day-lenh",
+        ],
+    )
+    def test_doi_so_pytest_doc_sys_argv_hoac_bi_danh_la_do(self, tmp_path, ma, phan_tu):
+        """Kịch bản Codex: `pytest.main(["tests", sys.argv[1]])` — sau lượt 6, viết `env: CO: ${{ inputs.co }}` rồi `python x.py
+        "$CO"` là cách tự nhiên nhất đưa giá trị Actions vào đối số pytest; phần tử không phải hằng bị bỏ qua im lặng ⇒ xanh giả.
+        Cùng lỗ: `from os import environ as E` rồi `E["CO"]` (bộ đọc chỉ biết tên trần `environ` / `getenv`). Mỗi ca MỘT đường: chỉ
+        số, lát, qua tên, bí danh mô-đun `s.argv`, bí danh import `argv` / `environ` / `getenv`, và dãy lệnh `subprocess`."""
+        goc = _kho_gia(tmp_path, _py_chay(ma))
+        assert "scripts/chay.py" in _quet_nguon_pytest(goc)[0], "tiền đề: script gọi pytest phải nằm trong tập canh"
+        vp = _vi_pham_cua_kho(goc)
+        assert any("scripts/chay.py bật" in x and _LY_DO_NGUON_DONG in x and phan_tu in x for x in vp), vp
+
+    @pytest.mark.parametrize(
+        "ma",
+        [
+            # đọc `sys.argv` / môi trường Ở CHỖ KHÁC (in ra, điều kiện) — đối số pytest toàn hằng
+            "import os, sys\nfrom os import environ as E\nfrom sys import argv as A\nimport pytest\n"
+            'print(sys.argv, A, E.get("CI"), os.getenv("X"))\npytest.main(["tests", "-q"])\n',
+            # kho thật dùng dạng này (`tests-e2e/session-survival/kiem-phien.py:71-75`): `argv` là THAM SỐ của hàm chính,
+            # `main(sys.argv)` ở chỗ khác — tên trần `argv` KHÔNG phải nguồn động nếu không phải bí danh import của `sys.argv`
+            "import pytest, sys\nfrom pathlib import Path\n\n\ndef main(argv):\n    tep = Path(argv[1])\n"
+            '    return pytest.main(["tests", str(tep), "-q"])\n\n\nsys.exit(main(sys.argv))\n',
+        ],
+        ids=["ngoai-doi-so-pytest", "tham-so-argv-cua-ham-chinh"],
+    )
+    def test_sys_argv_va_bi_danh_ngoai_doi_so_pytest_khong_do_nham(self, tmp_path, ma):
+        """Ranh giới (kho thật 0 vi phạm): đọc `sys.argv` / môi trường ở chỗ không phải đối số pytest ⇒ XANH; tham số tên `argv` của
+        hàm chính ⇒ XANH — nếu không, `kiem-phien.py` (chạy pytest trên tệp do dòng lệnh chỉ) làm kho thật đỏ."""
+        goc = _kho_gia(tmp_path, _py_chay(ma))
+        assert "scripts/chay.py" in _quet_nguon_pytest(goc)[0], "tiền đề: script gọi pytest phải nằm trong tập canh"
+        assert _vi_pham_cua_kho(goc) == []
