@@ -1694,7 +1694,7 @@ def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[st
             for ten, v in _rang_buoc_cua_import(n):
                 if v[:3] != ("ham", "pytest", "main") and v != ("mo-dun", "pytest"):
                     continue
-                if _gan_trong_than_class(n, cha):
+                if _gan_trong_than_class(cha.get(n), cha):
                     khong_ro.append(
                         "%s nhập trong THÂN CLASS (thuộc tính lớp — không theo được): %s"
                         % ("pytest.main" if v[0] == "ham" else "mô-đun pytest", ast.unparse(n)[:120])
