@@ -193,6 +193,7 @@ async def zalo_webhook(
                 log.warning(
                     "Zalo user_feedback malformed — 200-acked, not persisted",
                     error_type=type(e).__name__,
+                    error=str(e),
                 )
             except Exception:
                 log.exception("Zalo user_feedback handler failed unexpectedly")
