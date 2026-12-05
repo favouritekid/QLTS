@@ -405,6 +405,9 @@ async def test_z1_2b_lam_moi_tu_choi_bo_che_khong_cuu_duoc():
     rt, dd, dm = _dau(), _dau(), _dau()
     with structlog.testing.capture_logs() as cap:
         await _lam_moi_hong(_tra_json(_than_lam_moi_tu_choi(dd, dm)), rt)
+    # Codex lượt 2 K3: khẳng định sự kiện CÓ mặt — ``cap`` rỗng thì "vắng dấu" tự xanh.
+    assert _co_su_kien(cap, "Zalo token refresh failed", error_code=-14002, error_label="refresh_rejected"), (
+        "HẠ TẦNG: không có log lỗi làm mới đúng mã / nhãn: %s" % _su_kien_tho(cap))
     assert _lo(_qua_bo_che(cap), rt, dd, dm) == [], "log sau bộ che mang chữ Zalo: %s" % _qua_bo_che(cap)
 
 
@@ -639,6 +642,9 @@ async def test_z1_7g_kenh_chuan_hoa_ma_tho_mang_dau():
 
     de = _dau()
     kq, cap = await _kenh_voi_ket_qua(ZaloSendResult(success=False, error_code="-2%s" % de, error_message="x"))
+    # Codex lượt 2 K3 (quét cùng khuôn): sự kiện log CÓ mặt với mã đã chuẩn hoá.
+    assert _co_su_kien(cap, "Zalo delivery failed", delivery_id=7, error_code=-997, error_label="provider_error"), (
+        "HẠ TẦNG: không có sự kiện lỗi kênh đúng mã / nhãn: %s" % _su_kien_tho(cap))
     assert _lo(repr(kq) + _su_kien_tho(cap), de) == [], "mã thô mang dấu lọt qua kênh"
     assert kq.error_message == "Zalo error -997: provider_error", repr(kq.error_message)
 
@@ -814,6 +820,9 @@ async def test_z1_8b_ma_tho_mang_dau_giu_phan_loai_va_sach():
     ma = "-216" + de
     assert _is_permanent_error(f"Zalo error {ma}: {_CHU_TRUNG_TINH}") is True  # 65c5915a
     kq, cap = await _kenh_voi_ket_qua(ZaloSendResult(success=False, error_code=ma, error_message="x"))
+    # Codex lượt 2 K3 (quét cùng khuôn): sự kiện log CÓ mặt với mã đã chuẩn hoá.
+    assert _co_su_kien(cap, "Zalo delivery failed", delivery_id=7, error_code=-997, error_label="provider_error"), (
+        "HẠ TẦNG: không có sự kiện lỗi kênh đúng mã / nhãn: %s" % _su_kien_tho(cap))
     assert _lo(repr(kq) + _su_kien_tho(cap), de) == [], "mã thô mang dấu lọt qua kênh"
     assert kq.error_message == "Zalo error -216: provider_error", repr(kq.error_message)
     assert _is_permanent_error(kq.error_message) is True
