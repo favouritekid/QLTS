@@ -17,7 +17,7 @@ import hashlib
 import hmac
 import re
 import structlog
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, Optional
 
@@ -151,7 +151,11 @@ class ZaloSendResult:
     """Result of a Zalo template message send."""
     success: bool
     msg_id: Optional[str] = None
-    error_code: int = 0
+    #: Mã THÔ của Zalo (có thể là chuỗi mang chữ) — giữ nguyên để so ``-201`` / ``0``.
+    #: Z1 / Codex lượt 1 K1: KHÔNG vào ``repr`` / ``str`` (dataclass dựng ``__repr__``
+    #: từ các trường ``repr=True``); ra ngoài chỉ qua ``normalize_zalo_code`` /
+    #: ``zalo_error_code_text``.
+    error_code: Any = field(default=0, repr=False)
     error_message: str = ""
     quota_remaining: Optional[int] = None
 

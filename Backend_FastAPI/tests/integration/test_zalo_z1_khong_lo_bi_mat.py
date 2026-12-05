@@ -854,6 +854,49 @@ async def test_z1_8b_zalo_bot_phan_loai_moi_dang_ma_bang_65c5915a(ma, kq_65c5915
 
 
 # ===========================================================================
+# Codex lượt 1 K1 — mã THÔ không vào ``repr`` / ``str`` của kết quả cổng
+# ===========================================================================
+
+
+def test_z1_k1_ket_qua_gui_repr_khong_mang_ma_tho():
+    """(g) ``ZaloSendResult.error_code`` giữ NGUYÊN giá trị (để so ``-201``) nhưng không vào
+    ``repr`` / ``str`` / f-string / ``%``. Cùng luật cho ``ZaloBotSendResult.raw_error_code``.
+    Đỏ khi bỏ ``repr=False`` (biến thể z1b-d)."""
+    from app.gateways.zalo import ZaloSendResult
+    from app.gateways.zalo_bot import ZaloBotSendResult
+
+    de = _dau()
+    kq = ZaloSendResult(success=False, error_code="-201" + de, error_message="provider_error")
+    bot = ZaloBotSendResult(success=False, error_code=-997, error_message="provider_error", raw_error_code="x" + de)
+    chu = repr(kq) + str(kq) + f"{kq} {kq!r}" + "%s %r" % (kq, kq) + repr(bot) + str(bot)
+    assert _lo(chu, de) == [], "kết quả cổng mang mã thô: %s" % chu
+    assert kq.error_code == "-201" + de and bot.raw_error_code == "x" + de, "giá trị mã thô bị đổi"
+    assert ZaloSendResult(success=False, error_code=-201).error_code == -201
+
+
+@pytest.mark.asyncio
+async def test_z1_k1_gui_201_van_lam_moi_va_gui_lai():
+    """Luồng ``-201`` (so ``error_code`` THÔ) không đổi: lượt 1 ``-201`` ⇒ làm mới đúng 1 lần ⇒
+    gửi lại thành công."""
+    from app.gateways.zalo import ZaloGateway
+
+    luot = []
+
+    def _h(request: httpx.Request) -> httpx.Response:
+        luot.append(request.headers.get("access_token"))
+        if len(luot) == 1:
+            return httpx.Response(200, json={"error": -201, "message": "het han"})
+        return httpx.Response(200, json={"error": 0, "data": {"msg_id": "m2"}})
+
+    lam_moi = AsyncMock(return_value=("at_moi", "rt_moi"))
+    with patch.object(ZaloGateway, "get_access_token", new=AsyncMock(return_value="at_cu")), \
+            patch.object(ZaloGateway, "refresh_access_token", new=lam_moi), _zalo_gia(_h):
+        kq = await ZaloGateway().send_template_message("84901234567", "tpl", {"a": "b"})
+    assert kq.success is True and kq.msg_id == "m2", repr(kq)
+    assert lam_moi.await_count == 1 and luot == ["at_cu", "at_moi"], (lam_moi.await_count, luot)
+
+
+# ===========================================================================
 # Z1-9 — webhook ghi chữ Zalo vào cột (``routers/zalo_webhooks.py:263``)
 # ===========================================================================
 
