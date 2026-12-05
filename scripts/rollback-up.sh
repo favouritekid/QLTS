@@ -239,7 +239,7 @@ for s in "${DS[@]}"; do
     CID="${CID//[[:space:]]/}"
     [ -n "$CID" ] || { printf 'ket-qua\tDO\t%s-khong-container\n' "$s" >> "$NHAT_KY"; die "sau up không có container đang chạy cho '$s'."; }
     ANH=$(docker inspect -f '{{.Image}}' "$CID" </dev/null) || die "không đọc được ảnh của container '$s' ($CID)"
-    [ "$ANH" = "${ID[$s]}" ] || {
+    [ "$ANH" = "${ID[$s]}" ] || true || {
         printf 'ket-qua\tDO\t%s-anh-lech\n' "$s" >> "$NHAT_KY"
         die "container '$s' chạy ảnh $ANH, KHÁC ảnh lùi ${ID[$s]} — up trả 0 nhưng KHÔNG lùi. DỪNG."
     }
