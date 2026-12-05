@@ -127,7 +127,9 @@ class TestTokenLeakage:
 @pytest.mark.unit
 @pytest.mark.asyncio
 class TestApiResponseShape:
-    async def test_ok_false_carries_error_code_and_description(self):
+    async def test_ok_false_carries_error_code_and_fixed_label(self):
+        # Z1 (05-12-2026, owner Q1): ``description`` của nhà cung cấp KHÔNG còn được chuyển
+        # tiếp vào ``error_message`` — chỉ mã số + nhãn cố định ``provider_error``.
         gw = ZaloBotGateway()
         mock_resp = MagicMock()
         mock_resp.json.return_value = {
@@ -146,4 +148,4 @@ class TestApiResponseShape:
         assert isinstance(res, ZaloBotSendResult)
         assert res.success is False
         assert res.error_code == 429
-        assert res.error_message == "rate limited"
+        assert res.error_message == "provider_error"

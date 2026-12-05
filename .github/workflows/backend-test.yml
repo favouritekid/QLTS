@@ -956,6 +956,11 @@ jobs:
           # Đoàn A + C + sửa lỗi (29-11, cổng độ nhìn thấy PR #750): `tests/services/test_collaborator.py` — gói A
           # F154 sửa (đổi vai / xoá CTV thu hồi phiên, đường anh em của `test_admin_users.py`), trước đó KHÔNG lát PR
           # nào chọn (chỉ nightly). Vào đây cạnh `test_admin_users.py`; Tier 3 không khoá digest. Ghim WHOLE-FILE.
+          # Gói Z1 (05-12-2026, che bí mật Zalo trong log / ngoại lệ / cột lỗi + chìa Zalo Bot trong log httpx):
+          # `tests/integration/test_zalo_z1_khong_lo_bi_mat.py` (tệp MỚI — cần Postgres thật cho cột dead-letter /
+          # webhook / API quản trị; lát này có Postgres + Redis) và `tests/unit/test_zalo_bot_gateway.py` (Z1 đổi
+          # một khẳng định: `description` của nhà cung cấp không còn chuyển tiếp; tệp trước đây NGOÀI mọi lát —
+          # chỉ nightly). Cùng mặt notification-reliability (kênh zalo / zalo_bot). Ghim WHOLE-FILE.
           - tier: Tier 3 — Notification reliability
             coverage_script: true
             visibility_guard: true
@@ -988,6 +993,8 @@ jobs:
               tests/unit/test_notification_contract.py
               tests/unit/test_channel_normalization.py
               tests/unit/test_zalo_phase1_review_findings.py
+              tests/integration/test_zalo_z1_khong_lo_bi_mat.py
+              tests/unit/test_zalo_bot_gateway.py
               tests/services/test_admission_application_fee.py
               tests/test_router_fixes_e2e.py
 

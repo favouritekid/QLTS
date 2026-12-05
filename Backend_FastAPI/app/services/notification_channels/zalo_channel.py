@@ -155,17 +155,25 @@ class ZaloChannel(BaseChannel):
                 provider_message_id=result.msg_id,
             )
         else:
+            # Z1 — LỚP THỨ HAI (tầng chủ sở hữu là ``app/gateways/zalo.py``): chuẩn
+            # hoá lại mã + nhãn trước khi ra log / ``ChannelResult`` (⇒ cột
+            # ``error_reason``). Giữ ĐÚNG tiền tố ``Zalo error <số>`` ⇒
+            # ``_is_permanent_error`` cho mã số thật không đổi.
+            from app.gateways.zalo import normalize_zalo_code, safe_zalo_label
+
+            code = normalize_zalo_code(result.error_code)
+            label = safe_zalo_label(result.error_message)
             log.warning(
                 "Zalo delivery failed",
                 delivery_id=delivery.id,
-                error_code=result.error_code,
-                error_message=result.error_message,
+                error_code=code,
+                error_label=label,
             )
             return ChannelResult(
                 success=False,
                 sent_count=0,
                 failed_ids=[delivery.user_id] if delivery.user_id else [],
-                error_message=f"Zalo error {result.error_code}: {result.error_message}",
+                error_message=f"Zalo error {code}: {label}",
                 delivery_id=delivery.id,
             )
 

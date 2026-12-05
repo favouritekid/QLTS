@@ -1,0 +1,939 @@
+"""Z1 — bí mật / chữ của Zalo KHÔNG lọt ra log, ngoại lệ, cột ``error_reason``, API quản trị.
+
+Căn cứ: kế hoạch Zalo -201 bản 2 §3 (sha ``267643ac…``) + SỬA Codex lượt 2 (K2).
+
+Luật (tầng CHỦ SỞ HỮU = ``app/gateways/zalo.py``): ra ngoài cổng CHỈ được mã số
+nguyên + nhãn nội bộ cố định + tên lớp ngoại lệ. Lớp hai (phòng thủ chiều sâu, có
+ca RIÊNG): ``zalo_channel.py`` + nhánh ngoại lệ kênh ``zalo`` của ``delivery_tasks``.
+Bộ che log là lớp ba — KHÔNG tính là bằng chứng (chỉ đo ở các ca ``b``/``httpx``).
+
+Dấu nhận diện: ``ZCANARY`` + 24 hex NGẪU NHIÊN mỗi lần chạy, KHÔNG ở dạng
+``khoá=giá trị`` (bộ che regex không vô tình che hộ). Mỗi chỗ đặt dấu một giá trị
+riêng; phép đo tìm GIÁ TRỊ đầy đủ (không tìm tiền tố — dòng mã nguồn trong
+traceback không được làm đỏ giả).
+
+Bồn đo (mỗi ca MỘT bồn + MỘT điểm vào; tên ca ghi rõ):
+  (a) sự kiện log THÔ trước bộ che (``structlog.testing.capture_logs`` + handler riêng
+      gắn THẲNG vào logger của task — chạy trước handler gốc có bộ che);
+  (b) sự kiện log SAU chuỗi processor THẬT (``structlog_processors`` + JSON ujson);
+  (c) đối tượng ngoại lệ: ``str`` / ``repr`` / ``args`` / traceback định dạng + MỌI
+      mắt xích ``__cause__`` / ``__context__`` (kể cả bị ``suppress``);
+  (d) cột ``notification_delivery.error_reason`` đọc bằng phiên KHÁC;
+  (e) API quản trị ``GET /api/notification-deliveries`` + ``/failures``;
+  (g) đầu ra của cổng: ``ZaloSendResult`` / ``ZaloBotSendResult`` / ``ChannelResult``.
+
+Zalo giả bằng ``httpx.MockTransport``; không gọi mạng; không gọi API Zalo thật.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import secrets
+import subprocess
+import sys
+import traceback
+from contextlib import asynccontextmanager, contextmanager
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import httpx
+import pytest
+import structlog
+from sqlalchemy import select
+
+from app.config import settings
+from app.core.redis_keys import ZALO_REFRESH_TOKEN_KEY
+
+BACKEND = Path(__file__).resolve().parents[2]
+
+# Lớp gốc, chụp TRƯỚC mọi lần vá (vá ``<mô-đun>.httpx.AsyncClient`` là vá thuộc tính
+# của CHÍNH mô-đun httpx ⇒ nhà máy giả phải gọi lớp gốc, không gọi lại tên đã vá).
+_ASYNC_CLIENT_GOC = httpx.AsyncClient
+
+
+# ---------------------------------------------------------------------------
+# Hạ tầng chung
+# ---------------------------------------------------------------------------
+
+
+def _dau() -> str:
+    """Một dấu mới: ``ZCANARY`` + 24 hex ngẫu nhiên."""
+    return "ZCANARY" + secrets.token_hex(12)
+
+
+def _lo(van_ban: str, *daus: str) -> list:
+    return [d for d in daus if d and d in van_ban]
+
+
+def _chu_ngoai_le(exc: BaseException) -> str:
+    """Bồn (c): str/repr/args + traceback định dạng + MỌI mắt xích cause/context (kể cả
+    ``__suppress_context__`` — người tiêu thụ khác như Sentry có thể đi tiếp)."""
+    phan = []
+    da_xet = set()
+    e = exc
+    while isinstance(e, BaseException) and id(e) not in da_xet:
+        da_xet.add(id(e))
+        phan += [str(e), repr(e), repr(getattr(e, "args", ()))]
+        phan += traceback.format_exception(type(e), e, e.__traceback__)
+        e = e.__cause__ if e.__cause__ is not None else e.__context__
+    return "\n".join(phan)
+
+
+def _su_kien_tho(cap: list) -> str:
+    """Bồn (a): sự kiện structlog trước mọi processor."""
+    return "\n".join(repr(ev) for ev in cap)
+
+
+def _qua_bo_che(cap: list) -> str:
+    """Bồn (b): chạy sự kiện thô qua CHUỖI PROCESSOR THẬT (``configure_logging`` dựng)
+    với renderer JSON ujson như production, rồi qua ``redact_text`` (bộ lọc handler gốc)."""
+    import ujson
+
+    from app.core.log_redaction import redact_text, structlog_processors
+
+    chuoi = structlog_processors(structlog.processors.JSONRenderer(serializer=ujson.dumps))
+    lg = logging.getLogger("z1.bo_che")
+    ra = []
+    for ev in cap:
+        ed = dict(ev)
+        method = ed.pop("log_level", "info")
+        for p in chuoi:
+            ed = p(lg, method, ed)
+        ra.append(redact_text(ed if isinstance(ed, str) else str(ed)))
+    return "\n".join(ra)
+
+
+@contextmanager
+def _zalo_gia(handler, module: str = "app.gateways.zalo"):
+    """Mọi ``httpx.AsyncClient`` mà cổng tạo đi qua ``MockTransport(handler)``."""
+
+    def _tao(*a, **kw):
+        kw.pop("transport", None)
+        return _ASYNC_CLIENT_GOC(*a, transport=httpx.MockTransport(handler), **kw)
+
+    with patch(f"{module}.httpx.AsyncClient", _tao):
+        yield
+
+
+def _tra_json(than: dict, status: int = 200):
+    def _h(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status, json=than)
+
+    return _h
+
+
+def _nem(loi: BaseException):
+    def _h(request: httpx.Request) -> httpx.Response:
+        raise loi
+
+    return _h
+
+
+@contextmanager
+def _ha_tang_lam_moi(rt: str):
+    """Khoá Redis + kho token giả: lượt làm mới đọc RT ``rt`` và đi thẳng tới Zalo (giả)."""
+    from app.gateways.zalo import ZaloGateway
+
+    @asynccontextmanager
+    async def _khoa(*a, **kw):
+        yield True
+
+    async def _get(key):
+        return rt if key == ZALO_REFRESH_TOKEN_KEY else None
+
+    with patch("app.utils.redis_lock.acquire_redis_lock", _khoa), \
+            patch("app.database.safe_redis_get", _get), \
+            patch("app.database.safe_redis_set", new=AsyncMock()), \
+            patch.object(ZaloGateway, "_save_to_db", new=AsyncMock()):
+        yield
+
+
+async def _lam_moi_hong(handler, rt: str) -> BaseException:
+    """Điểm vào: ``ZaloGateway.refresh_access_token`` — PHẢI ném ``RuntimeError`` (hợp đồng
+    cũ, mã gọi cũ bắt ``RuntimeError``); trả đối tượng ngoại lệ để đo bồn (c)."""
+    from app.gateways.zalo import ZaloGateway
+
+    with _ha_tang_lam_moi(rt), _zalo_gia(handler):
+        with pytest.raises(RuntimeError) as ei:
+            await ZaloGateway().refresh_access_token()
+    return ei.value
+
+
+class _PhienGia:
+    """Phiên CSDL giả cho ``_load_from_db`` / ``_save_to_db``: tiêm lỗi ở ``execute`` / ``commit``."""
+
+    def __init__(self, loi_execute=None, loi_commit=None):
+        self.loi_execute, self.loi_commit = loi_execute, loi_commit
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *a):
+        return False
+
+    async def execute(self, *a, **kw):
+        if self.loi_execute is not None:
+            raise self.loi_execute
+        r = MagicMock()
+        r.scalar_one_or_none.return_value = None
+        return r
+
+    def add(self, obj):
+        pass
+
+    async def commit(self):
+        if self.loi_commit is not None:
+            raise self.loi_commit
+
+
+class _GhiTho(logging.Handler):
+    """Bồn (a) cho logger ``logging`` thường: gắn THẲNG vào logger của task ⇒ chạy TRƯỚC
+    khi bản ghi lan lên handler gốc (nơi ``RedactingFilter`` sửa bản ghi tại chỗ)."""
+
+    def __init__(self):
+        super().__init__(logging.DEBUG)
+        self.dong: list = []
+
+    def emit(self, record):
+        s = record.getMessage()
+        if record.exc_info:
+            s += "".join(traceback.format_exception(*record.exc_info))
+        if record.exc_text:
+            s += record.exc_text
+        self.dong.append(s)
+
+
+@contextmanager
+def _ghi_log_task():
+    lg = logging.getLogger("execute_notification_delivery")
+    h = _GhiTho()
+    lg.addHandler(h)
+    try:
+        yield h
+    finally:
+        lg.removeHandler(h)
+
+
+# ---------------------------------------------------------------------------
+# Đường ống thật: execute_notification_delivery ⇒ ZaloChannel ⇒ cổng (giả mạng)
+# ---------------------------------------------------------------------------
+
+
+async def _tao_giao_hang() -> int:
+    from app.database import AsyncSessionLocal
+    from app.models.notification_delivery import NotificationDelivery
+
+    async with AsyncSessionLocal() as s:
+        async with s.begin():
+            d = NotificationDelivery(
+                event="z1_khong_lo_bi_mat",
+                channel="zalo",
+                recipient_kind="internal",
+                destination="0901234567",
+                status="queued",
+                max_retries=1,  # hỏng lượt 1 ⇒ dead-letter ngay (đo cột dead-letter, L12)
+                payload_snapshot={"zalo_template_id": "tpl_z1", "zalo_template_data": {"a": "b"}},
+            )
+            s.add(d)
+            await s.flush()
+            return d.id
+
+
+async def _doc_cot(delivery_id: int) -> tuple:
+    """Bồn (d): đọc bằng phiên KHÁC (không phải phiên của task)."""
+    from app.database import AsyncSessionLocal
+    from app.models.notification_delivery import NotificationDelivery
+
+    async with AsyncSessionLocal() as s:
+        row = (await s.execute(
+            select(NotificationDelivery).where(NotificationDelivery.id == delivery_id)
+        )).scalar_one()
+        return row.status, row.error_reason or ""
+
+
+@contextmanager
+def _ha_tang_task():
+    """Vá đúng những thứ Redis / chính sách mà task chạm trước khi tới kênh; kênh ``zalo`` chỉ
+    được đăng ký khi ``ZALO_ENABLED`` lúc nạp mô-đun ⇒ đăng ký tạm ``ZaloChannel`` THẬT."""
+    from app.services.notification_channels import CHANNEL_REGISTRY
+    from app.services.notification_channels.zalo_channel import ZaloChannel
+
+    with patch.dict(CHANNEL_REGISTRY, {"zalo": ZaloChannel}), patch(
+        "app.services.notification_delivery_service.check_delivery_eligibility",
+        new=AsyncMock(return_value=None),
+    ), patch(
+        "app.services.notification_quota_service.check_quota",
+        new=AsyncMock(return_value=True),
+    ), patch(
+        "app.services.notification_circuit_breaker.check_channel_health",
+        new=AsyncMock(return_value=True),
+    ), patch(
+        "app.services.notification_circuit_breaker.record_failure",
+        new=AsyncMock(),
+    ):
+        yield
+
+
+async def _chay_task(delivery_id: int) -> dict:
+    from app.tasks.delivery_tasks import execute_notification_delivery
+
+    return execute_notification_delivery.run(delivery_id)
+
+
+# ===========================================================================
+# Z1-1 — gửi hỏng, thân lỗi mang dấu ở ``message`` + trường lạ
+# ===========================================================================
+
+
+def _than_loi_gui(dau_msg: str, dau_la: str) -> dict:
+    return {"error": -100, "message": "Loi tu Zalo %s" % dau_msg, "truong_la": dau_la}
+
+
+@pytest.mark.asyncio
+async def test_z1_1g_cong_gui_hong_ket_qua_khong_mang_chu_zalo():
+    """(g) ``ZaloSendResult`` — điểm vào ``send_template_message``. Đỏ khi M1."""
+    from app.gateways.zalo import ZaloGateway
+
+    at, dm, dl = _dau(), _dau(), _dau()
+    with patch.object(ZaloGateway, "get_access_token", new=AsyncMock(return_value=at)), \
+            _zalo_gia(_tra_json(_than_loi_gui(dm, dl))):
+        kq = await ZaloGateway().send_template_message("84901234567", "tpl", {"a": "b"})
+    assert kq.success is False and kq.error_code == -100, "HẠ TẦNG: cổng không đi nhánh lỗi -100: %r" % (kq,)
+    lo = _lo(repr(kq) + kq.error_message, at, dm, dl)
+    assert lo == [], "ZaloSendResult mang chữ / token của Zalo: %r" % (kq,)
+
+
+@pytest.mark.asyncio
+async def test_z1_1a_cong_gui_hong_log_tho_khong_mang_chu_zalo():
+    """(a) log thô trong lượt gửi hỏng qua kênh — điểm vào ``ZaloChannel.execute_delivery``."""
+    from app.gateways.zalo import zalo_gateway
+    from app.services.notification_channels.zalo_channel import ZaloChannel
+
+    at, dm, dl = _dau(), _dau(), _dau()
+    delivery = SimpleNamespace(id=1, destination="0901234567", user_id=None, recipient_kind="internal",
+                               source_type=None, source_id=None,
+                               payload_snapshot={"zalo_template_id": "tpl"})
+    with patch.object(zalo_gateway, "get_access_token", new=AsyncMock(return_value=at)), \
+            _zalo_gia(_tra_json(_than_loi_gui(dm, dl))), structlog.testing.capture_logs() as cap:
+        kq = await ZaloChannel().execute_delivery(delivery, AsyncMock())
+    assert kq.success is False, "HẠ TẦNG: kênh không đi nhánh lỗi"
+    assert any(ev.get("event") == "Zalo delivery failed" for ev in cap), "HẠ TẦNG: không có sự kiện log lỗi"
+    assert _lo(_su_kien_tho(cap), at, dm, dl) == [], "log thô mang chữ Zalo: %s" % _su_kien_tho(cap)
+
+
+@pytest.mark.asyncio
+async def test_z1_1d_dead_letter_cot_error_reason_khong_mang_chu_zalo(setup_test_database):
+    """(d) cột dead-letter — điểm vào ``execute_notification_delivery`` trọn đường. Lớp hai
+    (kênh) che M1 ở bồn này — đúng thiết kế; M1 đỏ ở ``z1_1g``."""
+    from app.gateways.zalo import zalo_gateway
+
+    at, dm, dl = _dau(), _dau(), _dau()
+    did = await _tao_giao_hang()
+    with _ha_tang_task(), patch.object(zalo_gateway, "get_access_token", new=AsyncMock(return_value=at)), \
+            _zalo_gia(_tra_json(_than_loi_gui(dm, dl))):
+        kq = await _chay_task(did)
+    trang_thai, cot = await _doc_cot(did)
+    assert kq["status"] == "dead_lettered" and trang_thai == "dead_lettered", "HẠ TẦNG: %r / %s" % (kq, trang_thai)
+    assert _lo(cot, at, dm, dl) == [], "cột error_reason mang chữ Zalo: %r" % cot
+    assert cot == "max_retries_exceeded (1): Zalo error -100: provider_error", "định dạng cột lệch: %r" % cot
+
+
+@pytest.mark.asyncio
+async def test_z1_1e_api_quan_tri_khong_mang_chu_zalo(setup_test_database, client, admin_token_headers):
+    """(e) API quản trị (danh sách + gom lỗi) sau một lượt dead-letter thật."""
+    from app.gateways.zalo import zalo_gateway
+
+    at, dm, dl = _dau(), _dau(), _dau()
+    did = await _tao_giao_hang()
+    with _ha_tang_task(), patch.object(zalo_gateway, "get_access_token", new=AsyncMock(return_value=at)), \
+            _zalo_gia(_tra_json(_than_loi_gui(dm, dl))):
+        await _chay_task(did)
+    ds = await client.get("/api/notification-deliveries?channel=zalo", headers=admin_token_headers)
+    gom = await client.get("/api/notification-deliveries/failures", headers=admin_token_headers)
+    assert ds.status_code == 200 and gom.status_code == 200, "HẠ TẦNG: %s / %s" % (ds.status_code, gom.status_code)
+    assert "Zalo error -100" in ds.text, "HẠ TẦNG: hàng dead-letter không có trong danh sách"
+    assert _lo(ds.text + gom.text, at, dm, dl) == [], "API quản trị mang chữ Zalo"
+
+
+# ===========================================================================
+# Z1-2 — làm mới hỏng CÓ CẤU TRÚC, dấu ở ``error_description`` (+ ``message``)
+# ===========================================================================
+
+
+def _than_lam_moi_tu_choi(dd: str, dm: str) -> dict:
+    return {"error": -14002, "error_name": "Invalid refresh token",
+            "error_description": "refresh bi tu choi %s" % dd, "message": dm}
+
+
+@pytest.mark.asyncio
+async def test_z1_2c_lam_moi_tu_choi_ngoai_le_khong_mang_chu_zalo():
+    """(c) đối tượng ngoại lệ — điểm vào ``refresh_access_token``. Đỏ khi M2."""
+    rt, dd, dm = _dau(), _dau(), _dau()
+    exc = await _lam_moi_hong(_tra_json(_than_lam_moi_tu_choi(dd, dm)), rt)
+    assert _lo(_chu_ngoai_le(exc), rt, dd, dm) == [], "ngoại lệ làm mới mang chữ Zalo: %s" % _chu_ngoai_le(exc)
+
+
+@pytest.mark.asyncio
+async def test_z1_2c_lam_moi_tu_choi_mang_ma_so_va_nhan():
+    """Hợp đồng ngoại lệ mới: lớp con RuntimeError, ``code`` = mã số Zalo, nhãn cố định."""
+    from app.gateways.zalo import ZaloTokenRefreshError
+
+    exc = await _lam_moi_hong(_tra_json(_than_lam_moi_tu_choi(_dau(), _dau())), _dau())
+    assert isinstance(exc, ZaloTokenRefreshError) and exc.code == -14002 and exc.label == "refresh_rejected"
+    assert str(exc) == "Zalo token refresh failed: code=-14002"
+
+
+@pytest.mark.asyncio
+async def test_z1_2a_lam_moi_tu_choi_log_tho_khong_mang_chu_zalo():
+    """(a) log thô — điểm vào ``refresh_access_token``. Đỏ khi M3 (``response=data``)."""
+    rt, dd, dm = _dau(), _dau(), _dau()
+    with structlog.testing.capture_logs() as cap:
+        await _lam_moi_hong(_tra_json(_than_lam_moi_tu_choi(dd, dm)), rt)
+    assert any(ev.get("event") == "Zalo token refresh failed" for ev in cap), "HẠ TẦNG: không có log lỗi làm mới"
+    assert _lo(_su_kien_tho(cap), rt, dd, dm) == [], "log thô làm mới mang chữ Zalo: %s" % _su_kien_tho(cap)
+
+
+@pytest.mark.asyncio
+async def test_z1_2b_lam_moi_tu_choi_bo_che_khong_cuu_duoc():
+    """(b) SAU chuỗi processor thật. ``error_description`` không phải tên khoá bí mật ⇒ bộ che
+    KHÔNG cứu M3: ca này cho thấy lớp ba không thay được tầng chủ sở hữu (đỏ khi M3)."""
+    rt, dd, dm = _dau(), _dau(), _dau()
+    with structlog.testing.capture_logs() as cap:
+        await _lam_moi_hong(_tra_json(_than_lam_moi_tu_choi(dd, dm)), rt)
+    assert _lo(_qua_bo_che(cap), rt, dd, dm) == [], "log sau bộ che mang chữ Zalo: %s" % _qua_bo_che(cap)
+
+
+# ===========================================================================
+# Z1-3 — làm mới: ngoại lệ mạng / thân phản hồi hỏng mang dấu
+# ===========================================================================
+
+
+@pytest.mark.asyncio
+async def test_z1_3c_lam_moi_loi_mang_khong_noi_chuoi_ngoai_le_goc():
+    """(c) ``httpx.ConnectError`` mang dấu — đối tượng ngoại lệ + MỌI mắt xích. Đỏ khi M4."""
+    rt, dn = _dau(), _dau()
+    exc = await _lam_moi_hong(_nem(httpx.ConnectError("ket noi hong %s" % dn)), rt)
+    assert _lo(_chu_ngoai_le(exc), rt, dn) == [], "ngoại lệ làm mới nối chữ lỗi mạng: %s" % _chu_ngoai_le(exc)
+
+
+@pytest.mark.asyncio
+async def test_z1_3c_lam_moi_expires_in_hong_khong_mang_chu_zalo():
+    """(c) Codex K2-iii: ``int(expires_in)`` hỏng (``ValueError`` nhúng giá trị) — phần đọc
+    phản hồi được bọc TRỌN."""
+    rt, dat, drt, dx = _dau(), _dau(), _dau(), _dau()
+    exc = await _lam_moi_hong(
+        _tra_json({"access_token": dat, "refresh_token": drt, "expires_in": "x%s" % dx}), rt)
+    assert getattr(exc, "label", None) == "invalid_response", "HẠ TẦNG: không đi nhánh phản hồi hỏng: %r" % exc
+    assert _lo(_chu_ngoai_le(exc), rt, dat, drt, dx) == [], "ngoại lệ mang chữ Zalo: %s" % _chu_ngoai_le(exc)
+
+
+@pytest.mark.asyncio
+async def test_z1_3a_lam_moi_loi_mang_log_tho_khong_mang_chu():
+    """(a) log thô khi làm mới gặp lỗi mạng mang dấu."""
+    rt, dn = _dau(), _dau()
+    with structlog.testing.capture_logs() as cap:
+        await _lam_moi_hong(_nem(httpx.ConnectError("ket noi hong %s" % dn)), rt)
+    assert _lo(_su_kien_tho(cap), rt, dn) == [], "log thô mang chữ lỗi mạng: %s" % _su_kien_tho(cap)
+
+
+# ===========================================================================
+# Z1-4 — gửi: ngoại lệ mạng / phản hồi hỏng mang dấu
+# ===========================================================================
+
+
+async def _gui(handler, at: str):
+    from app.gateways.zalo import ZaloGateway
+
+    with patch.object(ZaloGateway, "get_access_token", new=AsyncMock(return_value=at)), _zalo_gia(handler):
+        return await ZaloGateway().send_template_message("84901234567", "tpl", {"a": "b"})
+
+
+@pytest.mark.asyncio
+async def test_z1_4g_gui_loi_mang_ket_qua_khong_mang_chu():
+    """(g) ``ZaloSendResult`` khi gửi gặp ``ConnectError`` mang dấu. Đỏ khi M6."""
+    at, dn = _dau(), _dau()
+    kq = await _gui(_nem(httpx.ConnectError("ket noi hong %s" % dn)), at)
+    assert kq.success is False and kq.error_code == -998, "HẠ TẦNG: %r" % (kq,)
+    assert _lo(repr(kq), at, dn) == [], "ZaloSendResult mang chữ lỗi mạng: %r" % (kq,)
+
+
+@pytest.mark.asyncio
+async def test_z1_4a_gui_loi_mang_log_tho_khong_mang_chu():
+    """(a) log thô khi gửi gặp ``ConnectError`` mang dấu. Đỏ khi M5."""
+    at, dn = _dau(), _dau()
+    with structlog.testing.capture_logs() as cap:
+        await _gui(_nem(httpx.ConnectError("ket noi hong %s" % dn)), at)
+    assert any(ev.get("event") == "Zalo API call failed" for ev in cap), "HẠ TẦNG: không có log lỗi gửi"
+    assert _lo(_su_kien_tho(cap), at, dn) == [], "log thô mang chữ lỗi mạng: %s" % _su_kien_tho(cap)
+
+
+@pytest.mark.asyncio
+async def test_z1_4g_gui_quota_hong_ket_qua_khong_mang_chu():
+    """(g) nhánh thành công đọc ``remainingQuota`` hỏng (``ValueError`` nhúng giá trị Zalo)."""
+    at, dq = _dau(), _dau()
+    kq = await _gui(_tra_json({"error": 0, "data": {"msg_id": "m1", "quota": {"remainingQuota": "q%s" % dq}}}), at)
+    assert kq.success is False and kq.error_code == -998, "HẠ TẦNG: %r" % (kq,)
+    assert _lo(repr(kq), at, dq) == [], "ZaloSendResult mang chữ Zalo: %r" % (kq,)
+
+
+# ===========================================================================
+# Z1-5 — lỗi CSDL khi ghi / đọc bảng token (tham số = AT/RT mang dấu)
+# ===========================================================================
+
+
+@pytest.mark.asyncio
+async def test_z1_5a_ghi_token_loi_csdl_that_log_tho_khong_mang_token(setup_test_database, monkeypatch):
+    """(a) lỗi CSDL THẬT (``oa_id`` dài hơn ``String(50)`` ⇒ cắt chuỗi) — tham số bind = AT/RT.
+    Đỏ khi M7. Bồn (b) KHÔNG đỏ dưới M7 (``[parameters: …]`` do lớp phụ che hộ) ⇒ chỉ (a)
+    chứng minh tầng chủ sở hữu."""
+    from datetime import datetime, timedelta, timezone
+
+    from app.gateways.zalo import ZaloGateway
+
+    at, rt, doa = _dau(), _dau(), _dau()
+    monkeypatch.setattr(settings, "ZALO_OA_ID", "oa_" + doa + "x" * 40)
+    with structlog.testing.capture_logs() as cap:
+        await ZaloGateway()._save_to_db(at, rt, datetime.now(timezone.utc) + timedelta(hours=1))
+    loi = [ev for ev in cap if ev.get("event") == "Failed to save Zalo token to DB"]
+    assert loi, "HẠ TẦNG: lỗi CSDL không xảy ra (không có log lỗi ghi token)"
+    assert _lo(_su_kien_tho(cap), at, rt, doa) == [], "log thô lỗi CSDL mang token: %s" % _su_kien_tho(cap)
+
+
+@pytest.mark.asyncio
+async def test_z1_5a_ghi_token_loi_commit_tiem_log_tho_khong_mang_chu():
+    """(a) lỗi COMMIT tiêm vào, thông điệp mang dấu. Đỏ khi M7."""
+    from datetime import datetime, timedelta, timezone
+
+    from app.gateways.zalo import ZaloGateway
+
+    at, rt, dc = _dau(), _dau(), _dau()
+    with patch("app.database.AsyncSessionLocal", lambda: _PhienGia(loi_commit=RuntimeError("commit hong %s" % dc))), \
+            structlog.testing.capture_logs() as cap:
+        await ZaloGateway()._save_to_db(at, rt, datetime.now(timezone.utc) + timedelta(hours=1))
+    assert any(ev.get("event") == "Failed to save Zalo token to DB" for ev in cap), "HẠ TẦNG: không có log lỗi"
+    assert _lo(_su_kien_tho(cap), at, rt, dc) == [], "log thô mang chữ lỗi commit: %s" % _su_kien_tho(cap)
+
+
+@pytest.mark.asyncio
+async def test_z1_5a_doc_token_loi_tiem_log_tho_khong_mang_chu():
+    """(a) ``_load_from_db`` (dòng anh em ``:368``) gặp lỗi mang dấu. Đỏ khi M15."""
+    from app.gateways.zalo import ZaloGateway
+
+    de = _dau()
+    with patch("app.database.AsyncSessionLocal", lambda: _PhienGia(loi_execute=RuntimeError("doc hong %s" % de))), \
+            structlog.testing.capture_logs() as cap:
+        kq = await ZaloGateway()._load_from_db()
+    assert kq is None and any(ev.get("event") == "Failed to load Zalo token from DB" for ev in cap), "HẠ TẦNG"
+    assert _lo(_su_kien_tho(cap), de) == [], "log thô mang chữ lỗi đọc: %s" % _su_kien_tho(cap)
+
+
+# ===========================================================================
+# Z1-6 — ngoại lệ lạ mang dấu lan tới ``delivery_tasks`` (kênh zalo)
+# ===========================================================================
+
+
+@pytest.mark.asyncio
+async def test_z1_6d_task_ngoai_le_la_cot_khong_mang_chu(setup_test_database):
+    """(d) cột — điểm vào ``execute_notification_delivery`` (cổng ném ngoại lệ lạ). Đỏ khi M8."""
+    from app.gateways.zalo import zalo_gateway
+
+    de = _dau()
+    did = await _tao_giao_hang()
+    with _ha_tang_task(), patch.object(
+            zalo_gateway, "send_template_message", new=AsyncMock(side_effect=RuntimeError("la %s" % de))):
+        await _chay_task(did)
+    trang_thai, cot = await _doc_cot(did)
+    assert trang_thai == "dead_lettered", "HẠ TẦNG: %s / %r" % (trang_thai, cot)
+    assert _lo(cot, de) == [], "cột error_reason mang chữ ngoại lệ: %r" % cot
+    assert cot == "max_retries_exceeded (1): Unexpected error: RuntimeError", "định dạng cột lệch: %r" % cot
+
+
+@pytest.mark.asyncio
+async def test_z1_6a_task_ngoai_le_la_log_tho_khong_mang_chu(setup_test_database):
+    """(a) log THÔ của logger task (thông điệp + traceback). Đỏ khi M9."""
+    from app.gateways.zalo import zalo_gateway
+
+    de = _dau()
+    did = await _tao_giao_hang()
+    with _ha_tang_task(), _ghi_log_task() as h, patch.object(
+            zalo_gateway, "send_template_message", new=AsyncMock(side_effect=RuntimeError("la %s" % de))):
+        await _chay_task(did)
+    dong = [d for d in h.dong if "exception" in d]
+    assert dong, "HẠ TẦNG: không có dòng log ngoại lệ: %r" % (h.dong,)
+    assert _lo("\n".join(h.dong), de) == [], "log thô của task mang chữ ngoại lệ: %r" % (h.dong,)
+    assert "RuntimeError" in dong[0] and "frames=" in dong[0], "dòng log thiếu loại / khung: %r" % dong[0]
+
+
+@pytest.mark.asyncio
+async def test_z1_6d_task_lam_moi_hong_cot_mang_ma_so(setup_test_database):
+    """(d) ``ZaloTokenRefreshError`` lan tới task ⇒ cột chỉ còn loại + mã số Zalo."""
+    from app.gateways.zalo import ZaloTokenRefreshError, zalo_gateway
+
+    did = await _tao_giao_hang()
+    with _ha_tang_task(), patch.object(
+            zalo_gateway, "send_template_message",
+            new=AsyncMock(side_effect=ZaloTokenRefreshError(-14002, "refresh_rejected"))):
+        await _chay_task(did)
+    _, cot = await _doc_cot(did)
+    assert cot == "max_retries_exceeded (1): Unexpected error: ZaloTokenRefreshError[code=-14002]", repr(cot)
+
+
+# ===========================================================================
+# Z1-7 — LỚP HAI: cổng GIẢ trả kết quả mang dấu ⇒ kênh vẫn sạch
+# ===========================================================================
+
+
+def _giao_hang_gia():
+    return SimpleNamespace(id=7, destination="0901234567", user_id=None, recipient_kind="internal",
+                           source_type=None, source_id=None, payload_snapshot={"zalo_template_id": "tpl"})
+
+
+async def _kenh_voi_ket_qua(ket_qua):
+    from app.gateways.zalo import zalo_gateway
+    from app.services.notification_channels.zalo_channel import ZaloChannel
+
+    with patch.object(zalo_gateway, "send_template_message", new=AsyncMock(return_value=ket_qua)), \
+            structlog.testing.capture_logs() as cap:
+        kq = await ZaloChannel().execute_delivery(_giao_hang_gia(), AsyncMock())
+    return kq, cap
+
+
+@pytest.mark.asyncio
+async def test_z1_7g_kenh_chuan_hoa_lai_chu_cua_cong():
+    """(g) ``ChannelResult`` khi cổng (giả) trả ``error_message`` mang dấu. Đỏ khi M10."""
+    from app.gateways.zalo import ZaloSendResult
+
+    de = _dau()
+    kq, _ = await _kenh_voi_ket_qua(ZaloSendResult(success=False, error_code=-100, error_message="x %s" % de))
+    assert _lo(repr(kq), de) == [], "ChannelResult mang chữ cổng: %r" % (kq,)
+    assert kq.error_message == "Zalo error -100: provider_error", "định dạng lệch: %r" % kq.error_message
+
+
+@pytest.mark.asyncio
+async def test_z1_7a_kenh_log_tho_khong_mang_chu_cua_cong():
+    """(a) log thô của kênh khi cổng (giả) trả chữ mang dấu."""
+    from app.gateways.zalo import ZaloSendResult
+
+    de = _dau()
+    _, cap = await _kenh_voi_ket_qua(ZaloSendResult(success=False, error_code=-100, error_message="x %s" % de))
+    assert _lo(_su_kien_tho(cap), de) == [], "log thô của kênh mang chữ cổng: %s" % _su_kien_tho(cap)
+
+
+@pytest.mark.asyncio
+async def test_z1_7g_kenh_chuan_hoa_ma_tho_mang_dau():
+    """(g) Mã thô của Zalo (``ZaloSendResult.error_code`` giữ THÔ theo Codex K2-b) mang dấu ⇒
+    kênh chuẩn hoá thành ``-997`` trước khi ra ``ChannelResult`` / log."""
+    from app.gateways.zalo import ZaloSendResult
+
+    de = _dau()
+    kq, cap = await _kenh_voi_ket_qua(ZaloSendResult(success=False, error_code="-2%s" % de, error_message="x"))
+    assert _lo(repr(kq) + _su_kien_tho(cap), de) == [], "mã thô mang dấu lọt qua kênh"
+    assert kq.error_message == "Zalo error -997: provider_error", repr(kq.error_message)
+
+
+# ===========================================================================
+# Z1-8 — KHOÁ PHÂN LOẠI: mã số không đổi; đổi chữ ⇒ ghi rõ ca ĐỔI để owner quyết
+# ===========================================================================
+
+#: (mã Zalo, ``_is_permanent_error`` ở ``65c5915a``). Đo ở ``65c5915a``: kênh ghi
+#: ``f"Zalo error {mã}: {chữ}"`` với chữ trung tính (không chứa phần tử ``PERMANENT_ERRORS``).
+_BANG_MA_65C5915A = [
+    (-201, False), (-202, True), (-204, True), (-210, False), (-216, True), (-217, False),
+    (-230, True), (-124, False), ("-216", True), (-100, False), ("abc", False), (-2160, True),
+]
+
+#: (mã, chữ Zalo, KQ ở 65c5915a, KQ sau Z1, ĐỔI?). Chữ đi qua CỔNG THẬT (``message`` của thân
+#: phản hồi) rồi kênh. Ở 65c5915a cổng chuyển tiếp ``message`` ⇒ ``_is_permanent_error`` so
+#: chuỗi con trên chữ của Zalo; sau Z1 chữ thành ``provider_error``.
+_BANG_DOI_CHU = [
+    (-100, "no_phone", True, False, True),
+    (-100, "invalid_phone number", True, False, True),
+    (-100, "user_not_found", True, False, True),
+    (-100, "empty_text", True, False, True),
+    (-217, "invalid_phone", True, False, True),
+    (-216, "no_phone", True, True, False),
+    (-100, "Template khong hop le", False, False, False),
+]
+
+
+def test_z1_8_khong_nhan_nao_chua_phan_tu_permanent_errors():
+    """Tĩnh: nhãn trong tập đóng KHÔNG chứa (chuỗi con) phần tử ``PERMANENT_ERRORS``."""
+    from app.gateways.zalo import ZALO_SAFE_LABELS
+    from app.tasks.delivery_tasks import PERMANENT_ERRORS
+
+    va_cham = sorted((n, pe) for n in ZALO_SAFE_LABELS for pe in PERMANENT_ERRORS if pe in n)
+    assert va_cham == [], "nhãn chứa phần tử PERMANENT_ERRORS ⇒ đổi phân loại: %s" % va_cham
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ma,kq_65c5915a", _BANG_MA_65C5915A)
+async def test_z1_8_phan_loai_theo_ma_khong_doi(ma, kq_65c5915a):
+    """Kênh (thật) trên kết quả cổng mang mã ``ma`` ⇒ ``_is_permanent_error`` BẰNG ``65c5915a``."""
+    from app.gateways.zalo import ZaloSendResult
+    from app.tasks.delivery_tasks import _is_permanent_error
+
+    chu = "Template khong hop le"
+    assert _is_permanent_error(f"Zalo error {ma}: {chu}") is kq_65c5915a, "HẠ TẦNG: bảng ghi cứng lệch công thức cũ"
+    kq, _ = await _kenh_voi_ket_qua(ZaloSendResult(success=False, error_code=ma, error_message=chu))
+    assert _is_permanent_error(kq.error_message) is kq_65c5915a, "phân loại ĐỔI cho mã %r: %r" % (ma, kq.error_message)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ma,chu,kq_cu,kq_moi,doi", _BANG_DOI_CHU)
+async def test_z1_8_phan_loai_khi_doi_chu(ma, chu, kq_cu, kq_moi, doi):
+    """Chữ Zalo chứa ``no_phone`` / ``invalid_phone`` / ``user_not_found`` / ``empty_text`` ⇒ ở
+    ``65c5915a`` thành VĨNH VIỄN (dead-letter ngay); sau Z1 là TẠM THỜI (thử lại). Các ca
+    ``doi=True`` là thay đổi hành vi CÓ CHỦ Ý — cần owner quyết (bàn giao Z1 §Z1-8)."""
+    from app.services.notification_channels.zalo_channel import ZaloChannel
+    from app.gateways.zalo import zalo_gateway
+    from app.tasks.delivery_tasks import _is_permanent_error
+
+    assert _is_permanent_error(f"Zalo error {ma}: {chu}") is kq_cu, "HẠ TẦNG: bảng ghi cứng lệch công thức cũ"
+    assert (kq_cu != kq_moi) is doi, "HẠ TẦNG: cột ĐỔI ghi sai"
+    with patch.object(zalo_gateway, "get_access_token", new=AsyncMock(return_value="at_z1")), \
+            _zalo_gia(_tra_json({"error": ma, "message": chu})):
+        kq = await ZaloChannel().execute_delivery(_giao_hang_gia(), AsyncMock())
+    assert _is_permanent_error(kq.error_message) is kq_moi, "phân loại sau Z1 lệch bảng: %r" % kq.error_message
+
+
+@pytest.mark.asyncio
+async def test_z1_8_zalo_bot_doi_chu_phan_loai():
+    """Zalo Bot (``zalo_bot.py:74``): ở ``65c5915a`` kênh bot ghi ``Zalo Bot error <mã>: <description>``;
+    description chứa ``user_not_found`` ⇒ VĨNH VIỄN. Sau Z1 ⇒ TẠM THỜI (ĐỔI — owner quyết).
+    Định dạng của ``zalo_bot_channel.py:160`` (không đổi ở Z1) chép lại ở đây để tính."""
+    from app.gateways.zalo_bot import ZaloBotGateway
+    from app.tasks.delivery_tasks import _is_permanent_error
+
+    assert _is_permanent_error("Zalo Bot error 400: user_not_found") is True  # 65c5915a
+    with _zalo_gia(_tra_json({"ok": False, "error_code": 400, "description": "user_not_found"}),
+                   module="app.gateways.zalo_bot"):
+        kq = await ZaloBotGateway().send_message("chat", "hi")
+    assert _is_permanent_error(f"Zalo Bot error {kq.error_code}: {kq.error_message}") is False
+
+
+# ===========================================================================
+# Z1-9 — webhook ghi chữ Zalo vào cột (``routers/zalo_webhooks.py:263``)
+# ===========================================================================
+
+
+@pytest.mark.asyncio
+async def test_z1_9d_webhook_callback_loi_cot_khong_mang_chu_zalo(client):
+    """(d) cột — điểm vào ``POST /api/webhooks/zalo`` (chữ ký hợp lệ). Đỏ khi M13."""
+    from app.database import AsyncSessionLocal
+    from app.gateways.zalo import zalo_gateway
+    from app.models.notification_delivery import NotificationDelivery
+
+    dm, ds = _dau(), _dau()
+    async with AsyncSessionLocal() as s:
+        async with s.begin():
+            d = NotificationDelivery(event="z1_webhook", channel="zalo", status="sent",
+                                     provider_message_id="msg_z1_webhook")
+            s.add(d)
+            await s.flush()
+            did = d.id
+    than = json.dumps({"event_name": "oa_send_template", "msg_id": "msg_z1_webhook",
+                       "error": "-216%s" % dm, "status": "FAILED %s" % ds})
+    with patch.object(zalo_gateway, "verify_webhook_signature", return_value=True):
+        r = await client.post("/api/webhooks/zalo", content=than.encode(),
+                              headers={"Content-Type": "application/json", "X-ZEvent-Signature": "z1"})
+    trang_thai, cot = await _doc_cot(did)
+    assert r.status_code == 200 and trang_thai == "failed", "HẠ TẦNG: %s / %s" % (r.status_code, trang_thai)
+    assert _lo(cot, dm, ds) == [], "cột mang chữ Zalo từ webhook: %r" % cot
+    assert cot == "Zalo callback error -997: provider_error", "định dạng cột lệch: %r" % cot
+
+
+# ===========================================================================
+# Z1-10 — Zalo Bot chuyển tiếp ``description`` (``gateways/zalo_bot.py:74``)
+# ===========================================================================
+
+
+@pytest.mark.asyncio
+async def test_z1_10g_zalo_bot_ket_qua_khong_mang_description():
+    """(g) ``ZaloBotSendResult`` khi API bot trả ``ok=false`` mang dấu. Đỏ khi M14."""
+    from app.gateways.zalo_bot import ZaloBotGateway
+
+    dd = _dau()
+    with _zalo_gia(_tra_json({"ok": False, "error_code": 400, "description": "bad %s" % dd}),
+                   module="app.gateways.zalo_bot"):
+        kq = await ZaloBotGateway().send_message("chat", "hi")
+    assert kq.success is False and kq.error_code == 400, "HẠ TẦNG: %r" % (kq,)
+    assert _lo(repr(kq), dd) == [], "ZaloBotSendResult mang description: %r" % (kq,)
+
+
+# ===========================================================================
+# CHÌA ZALO BOT trong log httpx — đo ĐÚNG như worker (configure_logging("celery")) và web
+# ===========================================================================
+#
+# Tầng CHỦ SỞ HỮU: mức logger ``httpx`` / ``httpcore`` (``log_redaction._MUC_LOGGER``).
+# Lớp phòng thủ chiều sâu: ``log_redaction._ZALO_BOT_URL_RE`` trong ``redact_text``.
+# Mỗi tiến trình con (worker / web) chạy BỐN kịch bản nối tiếp, mỗi kịch bản một
+# lượt ``ZaloBotGateway.send_message`` qua ``MockTransport`` với
+# ``ZALO_BOT_TOKEN`` = dấu:
+#   sx        — cấu hình như production (cả hai lớp)         ⇒ sạch
+#   chi_muc   — chỉ lớp mức logger (quy tắc che bị thay bằng regex không khớp) ⇒ sạch
+#   chi_che   — chỉ lớp quy tắc che (logger httpx đặt lại INFO)                ⇒ sạch
+#   khong_lop — bỏ cả hai                                     ⇒ dấu PHẢI có mặt
+#               (đối chứng: chứng minh bồn đo THẤY được rò rỉ thật)
+
+_DRIVER_HTTPX = r'''
+import asyncio, logging, re, sys
+proc = sys.argv[1]
+if proc == "celery":
+    from app.celery_app import celery_app
+    # Đúng lời gọi của celery.apps.worker.Worker.setup_logging ⇒ configure_logging("celery")
+    celery_app.log.setup(logging.INFO, None, redirect_stdouts=False, hostname="z1@dau-do")
+else:
+    import app.main  # noqa: F401 — configure_logging("web") như tiến trình web thật
+import httpx
+from app.core import log_redaction as lr
+import app.gateways.zalo_bot as zb
+
+_goc = httpx.AsyncClient
+
+
+def _h(request):
+    return httpx.Response(200, json={"ok": True, "result": {"message_id": "m1"}})
+
+
+def _tao(*a, **kw):
+    kw.pop("transport", None)
+    return _goc(*a, transport=httpx.MockTransport(_h), **kw)
+
+
+zb.httpx.AsyncClient = _tao
+_re_goc = getattr(lr, "_ZALO_BOT_URL_RE", None)
+_khong_khop = re.compile(r"(?!)")
+_muc_goc = logging.getLogger("httpx").level
+sys.stderr.write("Z1MUC|httpx=%s|httpcore=%s\n" % (
+    logging.getLogger("httpx").getEffectiveLevel(), logging.getLogger("httpcore").getEffectiveLevel()))
+
+
+def chay(kb, bo_che, bo_muc):
+    if _re_goc is not None:
+        lr._ZALO_BOT_URL_RE = _khong_khop if bo_che else _re_goc
+    logging.getLogger("httpx").setLevel(logging.INFO if bo_muc else _muc_goc)
+    sys.stderr.write("Z1MOC|%s|BAT_DAU\n" % kb)
+    sys.stderr.flush()
+    kq = asyncio.run(zb.ZaloBotGateway().send_message("chat_z1", "xin chao"))
+    sys.stderr.flush()
+    sys.stderr.write("Z1MOC|%s|HET|success=%s\n" % (kb, kq.success))
+    sys.stderr.flush()
+
+
+chay("sx", False, False)
+chay("chi_muc", True, False)
+chay("chi_che", False, True)
+chay("khong_lop", True, True)
+print("Z1_XONG")
+'''
+
+
+def _chay_driver_httpx(proc: str, dau: str) -> subprocess.CompletedProcess:
+    env = dict(os.environ)
+    env.update({"PYTHONIOENCODING": "utf-8", "LOG_LEVEL": "INFO", "ZALO_BOT_TOKEN": dau})
+    env.pop("PYTHONSTARTUP", None)
+    return subprocess.run([sys.executable, "-c", _DRIVER_HTTPX, proc], cwd=str(BACKEND),
+                          capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          timeout=240, env=env)
+
+
+@pytest.fixture(scope="module")
+def httpx_dau() -> str:
+    return _dau()
+
+
+@pytest.fixture(scope="module")
+def httpx_worker(httpx_dau) -> subprocess.CompletedProcess:
+    return _chay_driver_httpx("celery", httpx_dau)
+
+
+@pytest.fixture(scope="module")
+def httpx_web(httpx_dau) -> subprocess.CompletedProcess:
+    return _chay_driver_httpx("web", httpx_dau)
+
+
+def _doan(r: subprocess.CompletedProcess, kb: str) -> str:
+    """Đầu ra (stderr) của MỘT kịch bản, sau khi xác nhận tiến trình chạy hết và cổng đã gửi."""
+    out = r.stdout + "\n" + r.stderr
+    assert r.returncode == 0 and "Z1_XONG" in out, "HẠ TẦNG: tiến trình con hỏng (rc=%s)\n%s" % (
+        r.returncode, r.stderr[-3000:])
+    m = re.search(r"Z1MOC\|%s\|BAT_DAU\n(.*?)Z1MOC\|%s\|HET\|success=(\w+)" % (kb, kb), r.stderr, re.S)
+    assert m and m.group(2) == "True", "HẠ TẦNG: kịch bản %s không gửi xong" % kb
+    return m.group(1)
+
+
+@pytest.mark.parametrize("proc", ["httpx_worker", "httpx_web"])
+def test_z1_httpx_sx_ca_hai_lop_sach(proc, request, httpx_dau):
+    """(b) cấu hình như production — chìa bot không có trong log."""
+    doan = _doan(request.getfixturevalue(proc), "sx")
+    assert httpx_dau not in doan, "chìa Zalo Bot lọt log (%s): %s" % (proc, doan)
+
+
+@pytest.mark.parametrize("proc", ["httpx_worker", "httpx_web"])
+def test_z1_httpx_chi_ha_muc_van_sach(proc, request, httpx_dau):
+    """Chỉ lớp MỨC LOGGER (quy tắc che tắt) vẫn sạch. Đỏ khi bỏ hạ mức httpx."""
+    doan = _doan(request.getfixturevalue(proc), "chi_muc")
+    assert httpx_dau not in doan, "chỉ còn lớp mức logger mà chìa vẫn lọt (%s): %s" % (proc, doan)
+
+
+@pytest.mark.parametrize("proc", ["httpx_worker", "httpx_web"])
+def test_z1_httpx_chi_quy_tac_che_van_sach(proc, request, httpx_dau):
+    """Chỉ lớp QUY TẮC CHE (httpx đặt lại INFO): dòng ``HTTP Request:`` CÓ ghi nhưng chìa bị che.
+    Đỏ khi bỏ quy tắc che."""
+    doan = _doan(request.getfixturevalue(proc), "chi_che")
+    assert "HTTP Request:" in doan and "bot-api.zaloplatforms.com" in doan, (
+        "HẠ TẦNG: httpx không ghi dòng request khi đặt INFO (%s): %s" % (proc, doan))
+    assert httpx_dau not in doan, "chỉ còn quy tắc che mà chìa vẫn lọt (%s): %s" % (proc, doan)
+
+
+@pytest.mark.parametrize("proc", ["httpx_worker", "httpx_web"])
+def test_z1_httpx_doi_chung_bo_ca_hai_lop_thi_lo(proc, request, httpx_dau):
+    """Đối chứng: bỏ CẢ HAI lớp ⇒ chìa PHẢI xuất hiện — chứng minh bồn đo thấy rò rỉ thật
+    (httpx ghi URL đầy đủ ở INFO, cả ở worker lẫn web)."""
+    doan = _doan(request.getfixturevalue(proc), "khong_lop")
+    assert httpx_dau in doan and "HTTP Request:" in doan, (
+        "ĐỐI CHỨNG hỏng: bỏ cả hai lớp mà không thấy chìa (%s) — bồn đo mù: %s" % (proc, doan))
+
+
+@pytest.mark.parametrize("dang", [
+    "https://bot-api.zaloplatforms.com/bot{d}/sendMessage",
+    "https:\\/\\/bot-api.zaloplatforms.com\\/bot{d}\\/sendMessage",
+    "https%3A%2F%2Fbot-api.zaloplatforms.com%2Fbot{d}%2FsendMessage",
+    'HTTP Request: POST https://bot-api.zaloplatforms.com/bot{d}/getMe "HTTP/1.1 200 OK"',
+])
+def test_z1_quy_tac_che_url_zalo_bot_moi_dang(dang):
+    """Quy tắc che (lớp phòng thủ chiều sâu) phủ dạng ``/``, ``\\/`` (ujson) và ``%2F``; idempotent."""
+    from app.core.log_redaction import REDACTED, redact_text
+
+    d = _dau()
+    ra = redact_text(dang.format(d=d))
+    assert d not in ra and REDACTED in ra, "chìa bot không bị che ở dạng %r: %s" % (dang, ra)
+    assert redact_text(ra) == ra, "không idempotent: %s" % ra
+
+
+def test_z1_quy_tac_che_khong_che_nham_host_khac():
+    """``/bot`` của host KHÁC không bị che (quy tắc neo đúng host Zalo Bot)."""
+    from app.core.log_redaction import redact_text
+
+    s = "https://example.com/bot12345/sendMessage"
+    assert redact_text(s) == s
+
+
+def test_z1_host_zalo_bot_hai_ban_chep_bang_nhau():
+    """CLAUDE.md §7: host trong bộ che là bản CHÉP của ``ZALO_BOT_API_BASE`` ⇒ khoá bằng nhau."""
+    from app.core.log_redaction import ZALO_BOT_API_HOST
+    from app.gateways.zalo_bot import ZALO_BOT_API_BASE
+
+    assert ZALO_BOT_API_BASE == "https://" + ZALO_BOT_API_HOST
+
+
+def test_z1_muc_logger_thu_vien_http_trong_cau_hinh():
+    """Tĩnh: ``_MUC_LOGGER`` hạ ``httpx`` / ``httpcore`` / ``urllib3`` ≥ WARNING."""
+    from app.core.log_redaction import _MUC_LOGGER
+
+    muc = dict(_MUC_LOGGER)
+    thieu = [t for t in ("httpx", "httpcore", "urllib3") if muc.get(t, 0) < logging.WARNING]
+    assert thieu == [], "logger thư viện HTTP chưa hạ mức: %s" % thieu

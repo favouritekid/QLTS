@@ -18,6 +18,7 @@ import httpx
 import structlog
 
 from app.config import settings
+from app.gateways.zalo import ZALO_LABEL_PROVIDER_ERROR, normalize_zalo_code
 
 log = structlog.get_logger(__name__)
 
@@ -68,10 +69,14 @@ class ZaloBotGateway:
                     success=True,
                     message_id=data.get("result", {}).get("message_id"),
                 )
+            # Z1 (nhánh anh em, owner Q1 05-12): ``description`` của nhà cung cấp KHÔNG
+            # chuyển tiếp — chỉ mã số chuẩn hoá + nhãn cố định (luật ở ``app/gateways/zalo.py``).
+            # Khác cổng OA: không luồng nào so ``ZaloBotSendResult.error_code`` (chỉ log / định
+            # dạng chữ ở ``zalo_bot_channel.py`` + ``zalo_bot_webhooks.py``) ⇒ chuẩn hoá ngay tại đây.
             return ZaloBotSendResult(
                 success=False,
-                error_code=data.get("error_code", -1),
-                error_message=data.get("description", "unknown_error"),
+                error_code=normalize_zalo_code(data.get("error_code", -1)),
+                error_message=ZALO_LABEL_PROVIDER_ERROR,
             )
         except httpx.TimeoutException:
             log.warning("Zalo Bot API timeout", method="sendMessage")

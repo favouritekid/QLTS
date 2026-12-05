@@ -259,8 +259,14 @@ async def _handle_delivery_status(db: AsyncSession, data: dict):
         if msg_id:
             delivery.provider_message_id = msg_id
     else:
+        # Z1 (nhánh anh em của cổng, Codex lượt 2 K2-ii): chữ ``status`` / mã thô của Zalo
+        # KHÔNG vào cột — chỉ mã số chuẩn hoá + nhãn cố định (luật lối ra ở ``app/gateways/zalo.py``).
+        from app.gateways.zalo import ZALO_LABEL_PROVIDER_ERROR, normalize_zalo_code
+
         delivery.status = "failed"
-        delivery.error_reason = f"Zalo callback error {error_code}: {status}"
+        delivery.error_reason = (
+            f"Zalo callback error {normalize_zalo_code(error_code)}: {ZALO_LABEL_PROVIDER_ERROR}"
+        )
 
     await db.commit()
 
