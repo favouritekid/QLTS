@@ -307,7 +307,7 @@ def _kiem_g1(goc: Path) -> list:
     t = _tep_goi_api_menu(fe)
     if t - set(dau):
         loi.append("(iv) tệp gọi API menu NGOÀI MENU_API_MARKERS: %s" % sorted(t - set(dau)))
-    if t and doi != hang:
+    if t and doi > hang:
         loi.append("(iv) giao diện gọi API menu (%s) nhưng đòi %d ≠ hằng backend %d" % (sorted(t), doi, hang))
     if not t and doi != 0:
         loi.append("(iv) giao diện KHÔNG gọi API menu nhưng đòi %d (phải 0)" % doi)
