@@ -122,7 +122,7 @@ async def kiem(args: argparse.Namespace, session=None, enforcer=None) -> bool:
             await session.close()
     missing = [h for h in NAV_CATALOG if h not in hrefs]
     ok = NAV_CONTRACT_VERSION >= args.toi_thieu and not missing
-    print("HOP_DONG=%d" % NAV_CONTRACT_VERSION)
+    print("HOP_DONG=%d %s" % (NAV_CONTRACT_VERSION, admin.email))
     print("TOI_THIEU=%d" % args.toi_thieu)
     print("SO_MUC=%d/%d" % (len(NAV_CATALOG) - len(missing), len(NAV_CATALOG)))
     if missing:
