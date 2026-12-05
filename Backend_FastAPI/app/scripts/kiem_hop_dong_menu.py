@@ -90,7 +90,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 async def _build_enforcer() -> "casbin.AsyncEnforcer":
     adapter = AsyncCasbinAdapter(database.engine)
-    enforcer = casbin.AsyncEnforcer(str(AUTH_MODEL_PATH), adapter)
+    enforcer = getattr(fastapi_app.state, "enforcer", None) or casbin.AsyncEnforcer(str(AUTH_MODEL_PATH), adapter)
     # KHOA-MIEN: enforcer RIÊNG vừa dựng ở dòng trên, nạp TRƯỚC khi ``kiem`` gán vào ``fastapi_app.state`` — chưa ai khác
     # giữ nó (cùng lý do miễn ở ``app/main.py`` lifespan). Khoá bằng ``test_cong_cu_hop_dong_menu_chi_nap_enforcer_rieng``.
     await enforcer.load_policy()
