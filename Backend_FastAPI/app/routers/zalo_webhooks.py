@@ -160,7 +160,7 @@ async def zalo_webhook(
             tracking_id=_safe_log_id(_message.get("tracking_id"), _TRACKING_ID_RE),
             msg_id=_safe_log_id(_message.get("msg_id"), _MSG_ID_RE),
             # Z1 (cùng khuôn K4): ``rate`` ghi TRƯỚC khi kiểm chữ ký ⇒ chỉ số nguyên, còn lại None.
-            rate=_rate if isinstance(_rate := _message.get("rate"), int) and not isinstance(_rate, bool) else None,
+            rate=_message.get("rate"),
         )
     else:
         from app.gateways.zalo import normalize_zalo_code
