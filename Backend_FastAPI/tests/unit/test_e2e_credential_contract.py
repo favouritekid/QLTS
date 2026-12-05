@@ -901,7 +901,7 @@ def _co_cam_addopts_python(noi_dung: str) -> list[str]:
     for n in ast.walk(cay):
         if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
             p = cha.get(n)
-            gan.setdefault(n.id, []).append(p.value if isinstance(p, ast.Assign) and p.targets == [n] else None)
+            gan.setdefault(n.id, []).append(_gia_tri_gan_don(n, cha))  # lượt sửa Codex lượt 6 (K2a): cả `x: T = v`
     thay: list[str] = []
 
     def xet(gt) -> None:
@@ -928,7 +928,9 @@ def _co_cam_addopts_python(noi_dung: str) -> list[str]:
             xet(p.values[p.keys.index(n)])
         elif isinstance(p, ast.Subscript) and p.slice is n and isinstance(p.ctx, (ast.Load, ast.Del)):
             continue
-        elif isinstance(p, ast.Subscript) and p.slice is n and isinstance(cha.get(p), ast.Assign):
+        elif isinstance(p, ast.Subscript) and p.slice is n and (
+            isinstance(cha.get(p), ast.Assign) or isinstance(cha.get(p), ast.AnnAssign) and cha[p].value is not None
+        ):  # lượt sửa Codex lượt 6 (K2a): `os.environ["PYTEST_ADDOPTS"]: str = …` cũng là đặt
             xet(cha[p].value)
         elif isinstance(p, ast.Call) and p.args and p.args[0] is n:
             ham = p.func.attr if isinstance(p.func, ast.Attribute) else getattr(p.func, "id", "")
@@ -1435,24 +1437,110 @@ def _parse_python(noi_dung: str) -> ast.AST:
 
     Lượt sửa Codex lượt 5 (K3): Actions thay `${{ … }}` vào văn bản `run:` TRƯỚC khi shell / Python chạy — nháy của dấu heredoc
     (`<<'EOF'`) không che. Bản trước thay bằng tên `__GH__` ⇒ trong chuỗi nó thành HẰNG `"__GH__"` (`"${{ inputs.co }}"` với
-    `co = -l` được đọc như một đối số vô hại). Nay dấu riêng `_GH_BIEU_THUC` được nhận ra (`_co_bieu_thuc_gh`) là giá trị ĐỘNG."""
+    `co = -l` được đọc như một đối số vô hại). Nay dấu riêng `_GH_BIEU_THUC` được nhận ra (`_co_bieu_thuc_gh`) là giá trị ĐỘNG.
+
+    Lượt sửa Codex lượt 6 (K2c): biểu thức trải NHIỀU dòng (`'''${{ inputs.co⏎ }}'''`) không khớp mẫu một dòng nên chuỗi giữ
+    nguyên `${{` — `_chuoi_mang_dau_gh` coi `${{` còn sót là dấu. KHÔNG bật `re.DOTALL` ở đây: một `${{` lẻ (chữ trong docstring
+    của tệp `.py`, ví dụ `.github/scripts/nightly_regression_plan.py:26`) sẽ nuốt MÃ tới `}}` kế tiếp — mã bị nuốt biến mất khỏi
+    phép quét mà vẫn parse được (xanh giả); giữ `${{` trong chuỗi thì không mất gì."""
     return ast.parse(textwrap.dedent(re.sub(r"\$\{\{.*?\}\}", _GH_BIEU_THUC, noi_dung)))
+
+
+def _chuoi_mang_dau_gh(s: str) -> bool:
+    """Chuỗi mang biểu thức Actions: dấu `_GH_BIEU_THUC` (biểu thức một dòng đã thay) HOẶC `${{` còn sót — biểu thức trải nhiều
+    dòng (lượt sửa Codex lượt 6, K2c). MỘT nguồn cho hằng chuỗi (bộ đọc cờ), token chuỗi lệnh pytest và `hang()` của bộ quét
+    lời gọi."""
+    return _GH_BIEU_THUC in s or "${{" in s
+
+
+#: Trần số tầng TÊN khi theo một giá trị (`a8 = a7`, …, `a1 = a0`). Vượt trần ⇒ coi là ĐỘNG (fail-closed — lượt sửa Codex lượt 6,
+#: K2d: bản trước trả `False` ⇒ dấu `${{ … }}` ở cuối một chuỗi bí danh dài mất hẳn).
+_TRAN_THEO_TEN = 6
+
+
+def _theo_ten(e, gan: dict | None, la_dau, sau: int = 0, da_xet: frozenset = frozenset()) -> bool:
+    """`e` — hoặc giá trị của một tên trong `e`, theo bảng `gan` (tên ⇒ các biểu thức nguồn) — có nút thoả `la_dau`.
+
+    Vượt `_TRAN_THEO_TEN` tầng tên ⇒ `True` (không theo hết thì KHÔNG coi là sạch). Tên đã xét trên đường đang theo ⇒ bỏ
+    (vòng `a = b` / `b = a` không mang thêm giá trị nào; không để vòng đẩy chạm trần thành đỏ nhầm)."""
+    if e is None:
+        return False
+    if sau > _TRAN_THEO_TEN:
+        return True
+    for x in ast.walk(e):
+        if la_dau(x):
+            return True
+        if isinstance(x, ast.Name) and gan and x.id not in da_xet:
+            if any(_theo_ten(g, gan, la_dau, sau + 1, da_xet | {x.id}) for g in gan.get(x.id, [])):
+                return True
+    return False
+
+
+def _nut_mang_dau_gh(x) -> bool:
+    return (isinstance(x, ast.Constant) and isinstance(x.value, str) and _chuoi_mang_dau_gh(x.value)) or (
+        isinstance(x, ast.Name) and x.id == _GH_BIEU_THUC
+    )
 
 
 def _co_bieu_thuc_gh(e, gan: dict | None = None, sau: int = 0) -> bool:
     """Nút `e` mang giá trị biểu thức Actions (`_GH_BIEU_THUC`): hằng chuỗi chứa dấu (kể cả phần chữ của f-string), tên trần là
-    dấu (`${{ … }}` không nằm trong chuỗi), hoặc tên mà một phép gán của nó mang dấu (`gan`: tên ⇒ các giá trị gán)."""
-    if e is None or sau > 6:
+    dấu (`${{ … }}` không nằm trong chuỗi), hoặc tên mà một phép ràng buộc của nó mang dấu (`gan`: tên ⇒ các biểu thức nguồn —
+    `_nguon_gia_tri`)."""
+    return _theo_ten(e, gan, _nut_mang_dau_gh, sau)
+
+
+#: Tên đọc biến môi trường của tiến trình (`os.environ`, `os.getenv`, `from os import environ, getenv`).
+_TEN_DOC_MOI_TRUONG = {"environ", "environb", "getenv", "getenvb"}
+
+
+def _nut_doc_moi_truong(x) -> bool:
+    return (isinstance(x, ast.Attribute) and x.attr in _TEN_DOC_MOI_TRUONG) or (
+        isinstance(x, ast.Name) and x.id in _TEN_DOC_MOI_TRUONG
+    )
+
+
+def _doc_moi_truong(e, gan: dict | None = None) -> bool:
+    """Nút `e` ĐỌC biến môi trường — trực tiếp (`os.environ["CO"]`, `.get`, `os.getenv`, trong f-string / biểu thức) hoặc qua
+    tên (`co = os.getenv("CO")`, `e = os.environ`). Lượt sửa Codex lượt 6 (K2b): giá trị môi trường không giải tĩnh được —
+    `env:` của workflow (`CO: ${{ inputs.co }}`), `$GITHUB_ENV` của bước trước, `os.environ["CO"] = "${{ … }}"` đều đặt được nó."""
+    return _theo_ten(e, gan, _nut_doc_moi_truong)
+
+
+def _la_gan_don(p, dich=None) -> bool:
+    """`p` là phép gán ĐƠN cho một tên: `x = v` (một đích) hoặc `x: T = v` (`AnnAssign` CÓ giá trị — lượt sửa Codex lượt 6, K2a:
+    bản trước chỉ nhận `Assign` ⇒ `co: str = "${{ inputs.co }}"` / `co: str = "-l"` thành "không phải gán đơn" và đối số pytest
+    `co` bị bỏ qua). `dich` cho trước ⇒ đích phải đúng là nút ấy. MỘT nguồn cho mọi bảng gán / ràng buộc / vị trí bí danh (§6):
+    `_co_cam_addopts_python`, `_HamChay`, bộ đọc cờ, `_loi_goi_trong_python`."""
+    if isinstance(p, ast.Assign) and len(p.targets) == 1:
+        t = p.targets[0]
+    elif isinstance(p, ast.AnnAssign) and p.value is not None:
+        t = p.target
+    else:
         return False
-    for x in ast.walk(e):
-        if isinstance(x, ast.Constant) and isinstance(x.value, str) and _GH_BIEU_THUC in x.value:
-            return True
-        if isinstance(x, ast.Name):
-            if x.id == _GH_BIEU_THUC:
-                return True
-            if gan and any(_co_bieu_thuc_gh(g, gan, sau + 1) for g in gan.get(x.id, []) if g is not None):
-                return True
-    return False
+    return isinstance(t, ast.Name) and (dich is None or t is dich)
+
+
+def _gia_tri_gan_don(n, cha: dict):
+    """Giá trị gán ĐƠN cho tên `n` (nút `Name` ghi) — `None` nếu `n` không được gắn bằng phép gán đơn (`_la_gan_don`)."""
+    p = cha.get(n)
+    return p.value if _la_gan_don(p, n) else None
+
+
+def _nguon_gia_tri(n, cha: dict):
+    """Biểu thức mà giá trị của tên `n` (nút `Name` ghi) có thể lấy từ đó — RỘNG hơn `_gia_tri_gan_don`, chỉ dùng để THEO DẤU
+    giá trị động (`_co_bieu_thuc_gh`, `_doc_moi_truong`), không dùng để đọc hằng: gán (kể cả nhiều đích, giải nén bộ `a, b =
+    …`), `x: T = v`, `x += v`, `(x := v)`, `for x in v`, comprehension, `with v as x`. Lượt sửa Codex lượt 6 (K2a, anh em của
+    `AnnAssign`): bản trước chỉ theo gán đơn ⇒ `co, _ = "${{ inputs.co }}", 1` / `for co in [...]` / `(co := …)` mất dấu."""
+    x, p = n, cha.get(n)
+    while isinstance(p, (ast.Tuple, ast.List, ast.Starred)):
+        x, p = p, cha.get(p)
+    if isinstance(p, (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.NamedExpr)):
+        return p.value
+    if isinstance(p, (ast.For, ast.AsyncFor, ast.comprehension)) and p.target is x:
+        return p.iter
+    if isinstance(p, ast.withitem) and p.optional_vars is x:
+        return p.context_expr
+    return None
 
 
 # ── Lượt sửa Codex lượt 3 (K1): MỘT phép nhận diện "hàm chạy" cho CẢ bộ đọc cờ lẫn bộ quét lời gọi ──────────────────────────
@@ -1523,8 +1611,7 @@ class _HamChay:
 
         for n in ast.walk(cay):
             if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
-                p = cha.get(n)
-                ghi(n.id, p.value if isinstance(p, ast.Assign) and len(p.targets) == 1 and p.targets[0] is n else None)
+                ghi(n.id, _gia_tri_gan_don(n, cha))  # lượt sửa Codex lượt 6 (K2a): cả `chay: Callable = subprocess.run`
             elif isinstance(n, ast.arg):
                 ghi(n.arg, None)
             elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -1602,7 +1689,7 @@ class _HamChay:
         p = self.cha.get(e)
         if isinstance(p, ast.Call) and p.func is e:
             return True
-        if isinstance(p, ast.Assign) and len(p.targets) == 1 and isinstance(p.targets[0], ast.Name) and p.value is e:
+        if _la_gan_don(p) and p.value is e:  # lượt sửa Codex lượt 6 (K2a): cùng nguồn "gán đơn" với bảng ràng buộc
             return not _gan_trong_than_class(p, self.cha)  # thuộc tính lớp: `self.chay(…)` không giải được
         return isinstance(p, ast.Call) and bool(p.args) and p.args[0] is e and self.la_partial(p) and self._vi_tri_theo_duoc(p)
 
@@ -1666,12 +1753,18 @@ def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[st
     được đọc theo đối số HIỆU LỰC (kể cả phần gắn trước qua `partial`).
 
     Lượt sửa Codex lượt 5 (K3): đối số pytest (phần tử dãy, kể cả qua tên gán; token của chuỗi lệnh) mang biểu thức Actions
-    `${{ … }}` ⇒ không phân tích được ⇒ ĐỎ — Actions thay nó trước khi Python chạy, nháy của heredoc không che."""
+    `${{ … }}` ⇒ không phân tích được ⇒ ĐỎ — Actions thay nó trước khi Python chạy, nháy của heredoc không che.
+
+    Lượt sửa Codex lượt 6 (K2): đường mất dấu đã đóng — (a) `co: str = …` là gán đơn (`_la_gan_don`), dấu theo MỌI phép ràng
+    buộc (`_nguon_gia_tri`: giải nén bộ, `for`, `:=` …); (b) đối số pytest ĐỌC biến môi trường ⇒ ĐỎ (`_doc_moi_truong`) bất kể
+    nguồn có ghi hay không — ranh giới: chỉ ở chỗ đối số pytest, ghi / đọc môi trường ở chỗ khác không đỏ; (c) `${{` sót của
+    biểu thức nhiều dòng là dấu (`_chuoi_mang_dau_gh`); (d) vượt trần tầng tên ⇒ coi là động (`_theo_ten`)."""
     cay = _parse_python(noi_dung)
     cha = {c: n for n in ast.walk(cay) for c in ast.iter_child_nodes(n)}
     goi_theo_ten: dict[str, list[ast.Call]] = {}
     gan: dict[str, list] = {}
     rang_buoc: dict[str, list] = {}
+    nguon: dict[str, list] = {}  # lượt sửa Codex lượt 6 (K2a): mọi biểu thức nguồn của tên — chỉ để THEO DẤU giá trị động
     main_tu_pytest: set[str] = set()
     mo_dun_pytest: set[str] = {"pytest"}
     khong_ro: list[str] = []
@@ -1682,9 +1775,10 @@ def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[st
                 goi_theo_ten.setdefault(ten, []).append(n)
         elif isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
             p = cha.get(n)
-            don = isinstance(p, ast.Assign) and len(p.targets) == 1 and p.targets[0] is n
+            don = _la_gan_don(p, n)  # lượt sửa Codex lượt 6 (K2a): cả `co: str = "-l"`
             gan.setdefault(n.id, []).append(p.value if don else None)
             rang_buoc.setdefault(n.id, []).append(p if don else None)
+            nguon.setdefault(n.id, []).append(_nguon_gia_tri(n, cha))
         elif isinstance(n, ast.arg):
             gan.setdefault(n.arg, []).append(None)
             rang_buoc.setdefault(n.arg, []).append(None)
@@ -1718,10 +1812,9 @@ def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[st
         p = cha.get(n)
         # Lượt sửa Codex lượt 4: bí danh gán trong THÂN CLASS (`class R: m = pytest.main` rồi `R.m([...])`) là thuộc tính lớp —
         # không theo được ⇒ không phải bí danh.
-        la_bi_danh = (
-            isinstance(p, ast.Assign) and len(p.targets) == 1 and isinstance(p.targets[0], ast.Name)
-            and not _gan_trong_than_class(p, cha)
-        )
+        # Lượt sửa Codex lượt 6 (K2a): cùng nguồn "gán đơn" (`_la_gan_don`, cả `m: Any = pytest.main`); `n` phải là GIÁ TRỊ
+        # (chú thích kiểu `x: pytest.X = …` không gắn `x` vào pytest).
+        la_bi_danh = _la_gan_don(p) and p.value is n and not _gan_trong_than_class(p, cha)
         if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and not la_bi_danh:
             if n.id in mo_dun_pytest and not isinstance(p, ast.Attribute):
                 khong_ro.append("mô-đun pytest dùng qua đường không theo được: %s" % ast.unparse(p)[:120])
@@ -1811,9 +1904,18 @@ def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[st
                 else:
                     bien_the = [b + c for b in bien_the for c in ds][:64]
                 continue
-            if _co_bieu_thuc_gh(e, gan):  # lượt sửa Codex lượt 5 (K3): giá trị do Actions thay — không giải tĩnh được
+            # Lượt sửa Codex lượt 5 (K3): giá trị do Actions thay — không giải tĩnh được. Lượt 6 (K2a / K2d): theo MỌI phép
+            # ràng buộc (`nguon`), vượt trần tầng tên ⇒ coi là động.
+            if _co_bieu_thuc_gh(e, nguon):
                 khong_ro.append(
-                    "đối số pytest mang biểu thức Actions `${{ … }}` (thay TRƯỚC khi Python chạy): %s" % ast.unparse(e)[:120]
+                    "đối số pytest mang biểu thức Actions `${{ … }}` (thay TRƯỚC khi Python chạy; hoặc chuỗi tên sâu quá %d "
+                    "tầng — không theo hết): %s" % (_TRAN_THEO_TEN, ast.unparse(e)[:120])
+                )
+                continue
+            if _doc_moi_truong(e, nguon):  # lượt sửa Codex lượt 6 (K2b)
+                khong_ro.append(
+                    "đối số pytest đọc biến môi trường (không giải tĩnh được — `env:` của workflow, `$GITHUB_ENV`, "
+                    "`os.environ[…] =` đều đặt được, kể cả bằng `${{ … }}`): %s" % ast.unparse(e)[:120]
                 )
                 continue
             s = _chuoi_hang(e)
@@ -1956,7 +2058,7 @@ def _doi_so_pytest_trong_python(noi_dung: str) -> tuple[list[list[str]], list[st
         else:
             for lenh in _lenh_logic(n.value):
                 for ds in _doi_so_sau_pytest(lenh):
-                    if any(_GH_BIEU_THUC in t for t in ds):  # lượt sửa Codex lượt 5 (K3)
+                    if any(_chuoi_mang_dau_gh(t) for t in ds):  # lượt sửa Codex lượt 5 (K3); lượt 6 (K2c): cả `${{` sót
                         khong_ro.append(
                             "chuỗi lệnh pytest mang biểu thức Actions `${{ … }}` (thay TRƯỚC khi Python chạy): %s" % lenh[:120]
                         )
@@ -1997,7 +2099,7 @@ def _loi_goi_trong_python(noi_dung: str) -> list[tuple[str, str, str]]:
     for n in ast.walk(cay):
         if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
             p = cha.get(n)
-            gan.setdefault(n.id, []).append(p.value if isinstance(p, ast.Assign) and p.targets == [n] else None)
+            gan.setdefault(n.id, []).append(_gia_tri_gan_don(n, cha))  # lượt sửa Codex lượt 6 (K2a): cả `x: T = v`
     # Lượt sửa Codex lượt 3 (K1): hàm chạy nhận diện CHUNG với bộ đọc cờ (`_HamChay`) — bí danh, `functools.partial`, không
     # tin theo tên.
     hc = _HamChay(cay, cha)
@@ -2016,7 +2118,7 @@ def _loi_goi_trong_python(noi_dung: str) -> list[tuple[str, str, str]]:
         s = _chuoi_hang(mot_gia_tri(e)) if s is None and isinstance(e, ast.Name) else s
         # Lượt sửa Codex lượt 5 (K3): chuỗi mang biểu thức Actions `${{ … }}` không phải hằng — tên lệnh / tệp / mô-đun / mã `-c` /
         # chuỗi lệnh shell mang nó ⇒ `_GIA_TRI_TINH` ⇒ ĐỎ "không giải được" như mọi giá trị tính toán.
-        return None if s is not None and _GH_BIEU_THUC in s else s
+        return None if s is not None and _chuoi_mang_dau_gh(s) else s  # lượt 6 (K2c): cả `${{` sót (biểu thức nhiều dòng)
 
     da_xu_ly: set[int] = set()
 
@@ -5337,3 +5439,126 @@ class TestBieuThucActionsTrongMaPython:
         goc = _kho_gia(tmp_path, {".github/workflows/moi.yml": bien(ma)})
         assert "moi.yml" in _quet_nguon_pytest(goc)[0], "tiền đề: workflow gọi pytest phải nằm trong tập canh"
         assert _vi_pham_cua_kho(goc) == []
+
+
+# ---------------------------------------------------------------------------
+# Lượt sửa Codex lượt 6 (K2): bốn đường MẤT DẤU `${{ … }}` trong mã Python — (a) gán có chú thích kiểu và các phép ràng buộc
+# khác, (b) đi qua biến môi trường, (c) biểu thức nhiều dòng trong chuỗi ba nháy, (d) chuỗi tên vượt trần. Mỗi đường: ca âm + ca sạch.
+# ---------------------------------------------------------------------------
+#: Chuỗi ba nháy mang biểu thức Actions trải HAI dòng (mẫu một dòng của `_parse_python` không khớp).
+_BA_NHAY_NHIEU_DONG = '"""${{\n  inputs.co }}"""'
+
+
+def _chuoi_ten(dau: str, so: int) -> str:
+    """`a0 = <dau>`, `a1 = a0`, …, `a<so> = a<so-1>` — theo từ `a<so>` về `a0` cần `so` tầng tên."""
+    return "a0 = %s\n" % dau + "".join("a%d = a%d\n" % (i, i - 1) for i in range(1, so + 1))
+
+
+def _wf_env_buoc(ma: str) -> str:
+    """Workflow giả: bước có `env: CO: ${{ inputs.co }}` và `run:` là `python - <<'EOF'` mang mã `ma`."""
+    d = "jobs:\n  j:\n    steps:\n      - name: x\n        env:\n          CO: ${{ inputs.co }}\n        run: |\n"
+    return d + "".join("          %s\n" % dong for dong in ("python - <<'EOF'\n" + ma + "EOF").splitlines())
+
+
+class TestDuongMatDauBieuThucActions:
+    @pytest.mark.parametrize(
+        ("ma", "ky_vong"),
+        [
+            ('import pytest\nco: str = "${{ inputs.co }}"\npytest.main(["tests", co])\n', "biểu thức Actions"),
+            ('import pytest\nco: str = "-l"\npytest.main(["tests", co])\n', "-l"),
+            ('import pytest\nco, _ = "${{ inputs.co }}", 1\npytest.main(["tests", co])\n', "biểu thức Actions"),
+            ('import pytest\nfor co in ["${{ inputs.co }}"]:\n    pytest.main(["tests", co])\n', "biểu thức Actions"),
+            ('import pytest\nif (co := "${{ inputs.co }}"):\n    pytest.main(["tests", co])\n', "biểu thức Actions"),
+        ],
+        ids=["kich-ban-codex-annassign", "annassign-co-hang", "giai-nen-bo", "vong-for", "walrus"],
+    )
+    def test_a_gan_chu_thich_kieu_va_rang_buoc_khac_la_do(self, ma, ky_vong):
+        """Kịch bản Codex: `co: str = "${{ inputs.co }}"` rồi `pytest.main(["tests", co])` — bảng gán chỉ lưu `Assign` nên
+        giá trị `AnnAssign` mất, đối số `co` bị bỏ qua ⇒ xanh giả. `co: str = "-l"` cùng lỗ (cờ hằng). Anh em: giải nén bộ,
+        `for`, `:=` — phép ràng buộc không phải gán đơn ⇒ bảng gán ghi `None` ⇒ dấu mất."""
+        thay = _co_cam_trong_workflow(_heredoc_co_nhay(ma))
+        assert any(ky_vong in x for x in thay), thay
+
+    @pytest.mark.parametrize(
+        "ma",
+        [
+            'import pytest\nco: str = "-q"\npytest.main(["tests", co])\n',
+            "import subprocess, sys\nfrom typing import Callable\nchay: Callable = subprocess.run\n"
+            'chay([sys.executable, "-m", "pytest", "tests", "-q"], check=True)\n',
+        ],
+        ids=["annassign-hang-sach", "bi-danh-ham-chay-co-chu-thich-kieu"],
+    )
+    def test_a_gan_chu_thich_kieu_sach_khong_do_nham(self, tmp_path, ma):
+        """Không đỏ nhầm: `co: str = "-q"` là cờ hằng hợp lệ; `chay: Callable = subprocess.run` là bí danh THEO ĐƯỢC (cùng
+        nguồn "gán đơn" `_la_gan_don` với bảng ràng buộc — bản trước coi chỗ ấy là đường không theo được)."""
+        goc = _kho_gia(tmp_path, _py_chay(ma))
+        assert "scripts/chay.py" in _quet_nguon_pytest(goc)[0], "tiền đề: script gọi pytest phải nằm trong tập canh"
+        assert _vi_pham_cua_kho(goc) == []
+
+    @pytest.mark.parametrize(
+        "wf",
+        [
+            _heredoc_co_nhay(
+                'import os, pytest\nos.environ["CO"] = "${{ inputs.co }}"\npytest.main(["tests", os.environ["CO"]])\n'
+            ),
+            _wf_env_buoc(
+                'import os, subprocess, sys\nco = os.getenv("CO", "-q")\n'
+                'subprocess.run([sys.executable, "-m", "pytest", "tests", co])\n'
+            ),
+            _heredoc_co_nhay("from os import environ\nimport pytest\npytest.main([\"tests\", f\"-{environ.get('CO', 'q')}\"])\n"),
+        ],
+        ids=["kich-ban-codex-os-environ", "env-cua-buoc-qua-ten", "environ-trong-f-string"],
+    )
+    def test_b_doc_moi_truong_o_doi_so_pytest_la_do(self, wf):
+        """Kịch bản Codex: `os.environ["CO"] = "${{ inputs.co }}"` rồi `pytest.main(["tests", os.environ["CO"]])` — giá trị
+        Actions đi vòng qua môi trường. Ranh giới chọn: ĐỌC môi trường ở đối số pytest ⇒ ĐỎ bất kể nguồn có ghi hay không
+        (`env:` của bước / `$GITHUB_ENV` cũng đặt được, không cần ghi trong cùng mã), kể cả qua tên và trong f-string."""
+        thay = _co_cam_trong_workflow(wf)
+        assert any("biến môi trường" in x for x in thay), thay
+
+    def test_b_moi_truong_ngoai_doi_so_pytest_khong_do_nham(self, tmp_path):
+        """Ranh giới: ghi môi trường mang dấu, đọc môi trường để in, `env={**os.environ}` của lời gọi chạy ⇒ XANH."""
+        ma = (
+            "import os, subprocess, sys\n"
+            'os.environ["CO"] = "${{ inputs.co }}"\n'
+            'print(os.environ["CO"], os.getenv("CI"))\n'
+            'subprocess.run([sys.executable, "-m", "pytest", "tests", "-q"], env={**os.environ, "X": "1"}, check=True)\n'
+        )
+        goc = _kho_gia(tmp_path, {".github/workflows/moi.yml": _heredoc_co_nhay(ma)})
+        assert "moi.yml" in _quet_nguon_pytest(goc)[0], "tiền đề: workflow gọi pytest phải nằm trong tập canh"
+        assert _vi_pham_cua_kho(goc) == []
+
+    def test_c_bieu_thuc_nhieu_dong_trong_doi_so_pytest_la_do(self):
+        """Biểu thức Actions trải hai dòng trong chuỗi ba nháy: mẫu một dòng không thay, chuỗi `${{⏎ inputs.co }}` bị đọc như
+        một đối số vô hại ⇒ bản trước xanh giả. `${{` còn sót là dấu (`_chuoi_mang_dau_gh`)."""
+        thay = _co_cam_trong_workflow(_heredoc_co_nhay('import pytest\npytest.main(["tests", %s])\n' % _BA_NHAY_NHIEU_DONG))
+        assert any("biểu thức Actions" in x for x in thay), thay
+
+    def test_c_bieu_thuc_nhieu_dong_o_ma_c_la_do(self, tmp_path):
+        """Cùng đường ở bộ quét lời gọi: `bash -c` với mã là biểu thức nhiều dòng ⇒ `hang()` phải coi là không phải hằng."""
+        ma = 'import subprocess\nsubprocess.run(["bash", "-c", %s])\n' % _BA_NHAY_NHIEU_DONG
+        loi = _quet_nguon_pytest(_kho_gia(tmp_path, {".github/workflows/moi.yml": _heredoc_co_nhay(ma)}))[1]
+        assert any("mã `-c` không giải tĩnh được" in x for x in loi), loi
+
+    def test_c_bieu_thuc_nhieu_dong_ngoai_doi_so_lenh_khong_do_nham(self, tmp_path):
+        """Ranh giới: biểu thức nhiều dòng ở chỗ không cần giải tĩnh (in ra) ⇒ XANH."""
+        ma = (
+            "import subprocess, sys\nprint(%s)\n" % _BA_NHAY_NHIEU_DONG
+            + 'subprocess.run([sys.executable, "-m", "pytest", "tests", "-q"], check=True)\n'
+        )
+        goc = _kho_gia(tmp_path, {".github/workflows/moi.yml": _heredoc_co_nhay(ma)})
+        assert "moi.yml" in _quet_nguon_pytest(goc)[0], "tiền đề: workflow gọi pytest phải nằm trong tập canh"
+        assert _vi_pham_cua_kho(goc) == []
+
+    def test_d_chuoi_ten_vuot_tran_la_do(self):
+        """`a0 = "${{ inputs.co }}"`, `a1 = a0`, …, `a8 = a7` rồi `pytest.main(["tests", a8])`: bản trước dừng ở tầng
+        `_TRAN_THEO_TEN` và trả `False` ⇒ dấu mất. Vượt trần ⇒ coi là động."""
+        assert 8 > _TRAN_THEO_TEN, "tiền đề: chuỗi phải DÀI hơn trần"
+        ma = "import pytest\n" + _chuoi_ten('"${{ inputs.co }}"', 8) + 'pytest.main(["tests", a8])\n'
+        thay = _co_cam_trong_workflow(_heredoc_co_nhay(ma))
+        assert any("biểu thức Actions" in x for x in thay), thay
+
+    def test_d_chuoi_ten_trong_tran_sach_khong_do_nham(self):
+        """Chuỗi tên NGẮN (trong trần) từ cờ hằng hợp lệ ⇒ XANH."""
+        ma = "import pytest\n" + _chuoi_ten('"-q"', 3) + 'pytest.main(["tests", a3])\n'
+        assert _co_cam_trong_workflow(_heredoc_co_nhay(ma)) == []
