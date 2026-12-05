@@ -948,7 +948,7 @@ async def pydantic_validation_error_handler(
         # B0: route nhận mật khẩu (theo MÔ HÌNH; không đọc được ⇒ coi là có) ⇒ MỌI lỗi, cả phản hồi
         # lẫn log, chỉ còn ``type`` + ``loc`` đã lọc + câu cố định theo ``type``.
         declared_names = _declared_names_of_route(route) if route is not None else frozenset()
-        response_errors = normalize_422_errors(raw_errors, declared_names)
+        response_errors = [normalize_422_errors([e], declared_names)[0] if any(_is_password_name(p) for p in (e.get('loc') or ())) else serialize_error(e) for e in raw_errors]  # BIEN THE: vi tu theo TEN truong
         log_errors = response_errors
     else:
         response_errors = [serialize_error(e) for e in raw_errors]
