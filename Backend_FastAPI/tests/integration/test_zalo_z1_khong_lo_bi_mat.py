@@ -320,7 +320,8 @@ async def test_z1_1a_cong_gui_hong_log_tho_khong_mang_chu_zalo():
             _zalo_gia(_tra_json(_than_loi_gui(dm, dl))), structlog.testing.capture_logs() as cap:
         kq = await ZaloChannel().execute_delivery(delivery, AsyncMock())
     assert kq.success is False, "HẠ TẦNG: kênh không đi nhánh lỗi"
-    assert any(ev.get("event") == "Zalo delivery failed" for ev in cap), "HẠ TẦNG: không có sự kiện log lỗi"
+    assert _co_su_kien(cap, "Zalo delivery failed", error_code=-100, error_label="provider_error"), (
+        "HẠ TẦNG: không có sự kiện log lỗi đúng mã / nhãn: %s" % _su_kien_tho(cap))
     assert _lo(_su_kien_tho(cap), at, dm, dl) == [], "log thô mang chữ Zalo: %s" % _su_kien_tho(cap)
 
 
@@ -392,7 +393,8 @@ async def test_z1_2a_lam_moi_tu_choi_log_tho_khong_mang_chu_zalo():
     rt, dd, dm = _dau(), _dau(), _dau()
     with structlog.testing.capture_logs() as cap:
         await _lam_moi_hong(_tra_json(_than_lam_moi_tu_choi(dd, dm)), rt)
-    assert any(ev.get("event") == "Zalo token refresh failed" for ev in cap), "HẠ TẦNG: không có log lỗi làm mới"
+    assert _co_su_kien(cap, "Zalo token refresh failed", error_code=-14002, error_label="refresh_rejected"), (
+        "HẠ TẦNG: không có log lỗi làm mới đúng mã / nhãn: %s" % _su_kien_tho(cap))
     assert _lo(_su_kien_tho(cap), rt, dd, dm) == [], "log thô làm mới mang chữ Zalo: %s" % _su_kien_tho(cap)
 
 
@@ -436,6 +438,9 @@ async def test_z1_3a_lam_moi_loi_mang_log_tho_khong_mang_chu():
     rt, dn = _dau(), _dau()
     with structlog.testing.capture_logs() as cap:
         await _lam_moi_hong(_nem(httpx.ConnectError("ket noi hong %s" % dn)), rt)
+    # Codex lượt 1 K3: khẳng định ĐÚNG sự kiện + mã + nhãn — không chỉ "vắng dấu".
+    assert _co_su_kien(cap, "Zalo token refresh failed", error_code=-998, error_label="transport_error"), (
+        "HẠ TẦNG: không có log lỗi làm mới đúng mã / nhãn: %s" % _su_kien_tho(cap))
     assert _lo(_su_kien_tho(cap), rt, dn) == [], "log thô mang chữ lỗi mạng: %s" % _su_kien_tho(cap)
 
 
@@ -466,7 +471,8 @@ async def test_z1_4a_gui_loi_mang_log_tho_khong_mang_chu():
     at, dn = _dau(), _dau()
     with structlog.testing.capture_logs() as cap:
         await _gui(_nem(httpx.ConnectError("ket noi hong %s" % dn)), at)
-    assert any(ev.get("event") == "Zalo API call failed" for ev in cap), "HẠ TẦNG: không có log lỗi gửi"
+    assert _co_su_kien(cap, "Zalo API call failed", error_type="ConnectError", error_label="transport_error"), (
+        "HẠ TẦNG: không có log lỗi gửi đúng loại / nhãn: %s" % _su_kien_tho(cap))
     assert _lo(_su_kien_tho(cap), at, dn) == [], "log thô mang chữ lỗi mạng: %s" % _su_kien_tho(cap)
 
 
@@ -619,6 +625,9 @@ async def test_z1_7a_kenh_log_tho_khong_mang_chu_cua_cong():
 
     de = _dau()
     _, cap = await _kenh_voi_ket_qua(ZaloSendResult(success=False, error_code=-100, error_message="x %s" % de))
+    # Codex lượt 1 K3: khẳng định ĐÚNG sự kiện + mã + nhãn — không chỉ "vắng dấu".
+    assert _co_su_kien(cap, "Zalo delivery failed", delivery_id=7, error_code=-100, error_label="provider_error"), (
+        "HẠ TẦNG: không có sự kiện lỗi kênh đúng mã / nhãn: %s" % _su_kien_tho(cap))
     assert _lo(_su_kien_tho(cap), de) == [], "log thô của kênh mang chữ cổng: %s" % _su_kien_tho(cap)
 
 
