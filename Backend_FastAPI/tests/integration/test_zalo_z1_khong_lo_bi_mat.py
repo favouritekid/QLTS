@@ -884,6 +884,152 @@ async def test_z1_9d_webhook_callback_loi_cot_khong_mang_chu_zalo(client):
     assert cot == "Zalo callback error -997: provider_error", "định dạng cột lệch: %r" % cot
 
 
+def _co_su_kien(cap: list, event: str, **truong) -> bool:
+    """Có sự kiện ``event`` mang ĐÚNG các trường ``truong`` (so bằng ``==``)."""
+    return any(ev.get("event") == event and all(ev.get(k) == v for k, v in truong.items()) for ev in cap)
+
+
+def _ghi_log_day_du(cap: list, caplog) -> str:
+    """Bồn (a) + (b) + log ``logging`` thường (``caplog``) của CÙNG request."""
+    return _su_kien_tho(cap) + "\n" + _qua_bo_che(cap) + "\n" + caplog.text
+
+
+@pytest.mark.asyncio
+async def test_z1_9ad_webhook_callback_loi_log_va_cot_khong_mang_chu_zalo(client, caplog):
+    """Codex lượt 1 K4 — CÙNG dấu ở ``status`` + ``error`` của callback (chữ ký hợp lệ): log
+    (thô + sau processor thật + ``caplog``) LẪN cột đều sạch; callback đi ĐÚNG nhánh cập nhật.
+    Đỏ khi trả ``raw_data=data`` (biến thể z1b-b)."""
+    from app.database import AsyncSessionLocal
+    from app.gateways.zalo import zalo_gateway
+    from app.models.notification_delivery import NotificationDelivery
+
+    dm, ds = _dau(), _dau()
+    async with AsyncSessionLocal() as s:
+        async with s.begin():
+            d = NotificationDelivery(event="z1_webhook", channel="zalo", status="sent",
+                                     provider_message_id="msg_z1_webhook_log")
+            s.add(d)
+            await s.flush()
+            did = d.id
+    than = json.dumps({"event_name": "oa_send_template", "msg_id": "msg_z1_webhook_log",
+                       "error": "-216%s" % dm, "status": "FAILED %s" % ds})
+    caplog.set_level(logging.DEBUG)
+    with patch.object(zalo_gateway, "verify_webhook_signature", return_value=True), \
+            structlog.testing.capture_logs() as cap:
+        r = await client.post("/api/webhooks/zalo", content=than.encode(),
+                              headers={"Content-Type": "application/json", "X-ZEvent-Signature": "z1"})
+    trang_thai, cot = await _doc_cot(did)
+    assert r.status_code == 200 and trang_thai == "failed", "HẠ TẦNG: %s / %s" % (r.status_code, trang_thai)
+    assert _co_su_kien(cap, "Zalo webhook received", event_name="oa_send_template", signature_valid=True,
+                       error_code=-997), "HẠ TẦNG: thiếu sự kiện nhận webhook đúng mã: %s" % _su_kien_tho(cap)
+    assert _co_su_kien(cap, "Delivery status updated via Zalo webhook", delivery_id=did, new_status="failed"), (
+        "HẠ TẦNG: callback không đi nhánh cập nhật: %s" % _su_kien_tho(cap))
+    assert _lo(_ghi_log_day_du(cap, caplog), dm, ds) == [], "log webhook mang chữ Zalo: %s" % _su_kien_tho(cap)
+    assert _lo(cot, dm, ds) == [] and cot == "Zalo callback error -997: provider_error", repr(cot)
+
+
+def _app_webhook_khong_csdl():
+    """Router webhook THẬT gắn vào app tối giản; ``get_db`` thay bằng phiên giả — chỉ dùng cho
+    nhánh KHÔNG chạm CSDL (chữ ký sai / ném / feedback hỏng)."""
+    from fastapi import FastAPI
+
+    from app.database import get_db
+    from app.routers.zalo_webhooks import router
+
+    a = FastAPI()
+    a.include_router(router)
+
+    async def _db():
+        yield AsyncMock()
+
+    a.dependency_overrides[get_db] = _db
+    return a
+
+
+async def _goi_webhook(than: dict, chu_ky: str = "z1"):
+    async with _ASYNC_CLIENT_GOC(transport=httpx.ASGITransport(app=_app_webhook_khong_csdl()),
+                                 base_url="http://test") as c:
+        return await c.post("/api/webhooks/zalo", content=json.dumps(than).encode(),
+                            headers={"Content-Type": "application/json", "X-ZEvent-Signature": chu_ky})
+
+
+@pytest.mark.asyncio
+async def test_z1_9a_webhook_log_nhan_khong_mang_status_error_truoc_kiem_chu_ky(caplog):
+    """(a)+(b) K4: dòng ``Zalo webhook received`` ghi TRƯỚC khi kiểm chữ ký ⇒ chữ ký SAI vẫn
+    ghi; dấu ở ``status`` / ``error`` KHÔNG được vào log. Nhánh đúng: bị từ chối, không ghi CSDL.
+    Đỏ khi trả ``raw_data=data`` (biến thể z1b-b). Không cần CSDL."""
+    from app.gateways.zalo import zalo_gateway
+
+    dm, ds = _dau(), _dau()
+    caplog.set_level(logging.DEBUG)
+    with patch.object(zalo_gateway, "verify_webhook_signature", return_value=False), \
+            structlog.testing.capture_logs() as cap:
+        r = await _goi_webhook({"event_name": "oa_send_template", "msg_id": "msg_z1",
+                                "error": "-216%s" % dm, "status": "FAILED %s" % ds})
+    assert r.status_code == 200, "HẠ TẦNG: %s" % r.status_code
+    assert _co_su_kien(cap, "Zalo webhook received", event_name="oa_send_template", signature_valid=False,
+                       error_code=-997, msg_id="msg_z1"), "HẠ TẦNG: thiếu sự kiện nhận: %s" % _su_kien_tho(cap)
+    assert any(str(ev.get("event", "")).startswith("Zalo delivery-status callback rejected") for ev in cap), (
+        "HẠ TẦNG: callback chữ ký sai không đi nhánh từ chối: %s" % _su_kien_tho(cap))
+    assert _lo(_ghi_log_day_du(cap, caplog), dm, ds) == [], "log webhook mang chữ Zalo: %s" % _su_kien_tho(cap)
+
+
+@pytest.mark.asyncio
+async def test_z1_9c_webhook_chu_ky_nem_log_chi_ten_lop(caplog):
+    """(a)+(b) K4: ``verify_webhook_signature`` ném ngoại lệ mang dấu ⇒ log chỉ tên lớp.
+    Đỏ khi trả ``error=str(e)`` (biến thể z1b-c). Không cần CSDL."""
+    from app.gateways.zalo import zalo_gateway
+
+    de = _dau()
+    caplog.set_level(logging.DEBUG)
+    with patch.object(zalo_gateway, "verify_webhook_signature", side_effect=RuntimeError("chu ky hong %s" % de)), \
+            structlog.testing.capture_logs() as cap:
+        r = await _goi_webhook({"event_name": "oa_send_template", "msg_id": "msg_z1", "error": 0})
+    assert r.status_code == 200, "HẠ TẦNG: %s" % r.status_code
+    assert _co_su_kien(cap, "verify_webhook_signature raised", error_type="RuntimeError"), (
+        "HẠ TẦNG: thiếu sự kiện chữ ký ném: %s" % _su_kien_tho(cap))
+    assert _lo(_ghi_log_day_du(cap, caplog), de) == [], "log mang chữ ngoại lệ chữ ký: %s" % _su_kien_tho(cap)
+
+
+@pytest.mark.asyncio
+async def test_z1_9a_webhook_feedback_hong_log_chi_ten_lop(caplog):
+    """(a)+(b) cùng khuôn K4 (quét cả tệp): ``ValidationError`` của feedback nhúng giá trị
+    payload ⇒ log chỉ tên lớp. Không cần CSDL."""
+    from app.gateways.zalo import zalo_gateway
+    from app.utils.exceptions import ValidationError
+
+    de = _dau()
+    caplog.set_level(logging.DEBUG)
+    with patch.object(zalo_gateway, "verify_webhook_signature", return_value=True), patch(
+            "app.services.admission_survey_service.record_feedback",
+            new=AsyncMock(side_effect=ValidationError("rate out of range 1..5: %s" % de))), \
+            structlog.testing.capture_logs() as cap:
+        r = await _goi_webhook({"event_name": "user_feedback", "message": {"rate": 9, "tracking_id": "t1"}})
+    assert r.status_code == 200, "HẠ TẦNG: %s" % r.status_code
+    assert _co_su_kien(cap, "Zalo user_feedback malformed — 200-acked, not persisted", error_type="ValidationError"), (
+        "HẠ TẦNG: feedback hỏng không đi nhánh malformed: %s" % _su_kien_tho(cap))
+    assert _lo(_ghi_log_day_du(cap, caplog), de) == [], "log feedback mang dấu: %s" % _su_kien_tho(cap)
+
+
+@pytest.mark.asyncio
+async def test_z1_9a_webhook_feedback_rate_la_khong_vao_log(caplog):
+    """(a)+(b) cùng khuôn K4: ``rate`` không phải số nguyên (ghi TRƯỚC khi kiểm chữ ký) ⇒ log
+    ghi ``rate=None``. Nhánh đúng: chữ ký sai ⇒ từ chối. Không cần CSDL."""
+    from app.gateways.zalo import zalo_gateway
+
+    de = _dau()
+    caplog.set_level(logging.DEBUG)
+    with patch.object(zalo_gateway, "verify_webhook_signature", return_value=False), \
+            structlog.testing.capture_logs() as cap:
+        r = await _goi_webhook({"event_name": "user_feedback", "message": {"rate": de, "tracking_id": "t1"}})
+    assert r.status_code == 200, "HẠ TẦNG: %s" % r.status_code
+    assert _co_su_kien(cap, "Zalo webhook received", event_name="user_feedback", tracking_id="t1"), (
+        "HẠ TẦNG: thiếu sự kiện nhận feedback: %s" % _su_kien_tho(cap))
+    assert any(str(ev.get("event", "")).startswith("Zalo user_feedback rejected") for ev in cap), "HẠ TẦNG: nhánh"
+    assert _lo(_ghi_log_day_du(cap, caplog), de) == [], "log feedback mang rate lạ: %s" % _su_kien_tho(cap)
+    assert _co_su_kien(cap, "Zalo webhook received", rate=None), "rate lạ không thành None"
+
+
 # ===========================================================================
 # Z1-10 — Zalo Bot chuyển tiếp ``description`` (``gateways/zalo_bot.py:74``)
 # ===========================================================================

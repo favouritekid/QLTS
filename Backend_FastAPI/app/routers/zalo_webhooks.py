@@ -71,7 +71,8 @@ async def zalo_webhook(
         try:
             sig_ok = zalo_gateway.verify_webhook_signature(body, signature)
         except Exception as e:  # pragma: no cover — defensive
-            log.warning("verify_webhook_signature raised", error=str(e))
+            # Z1 / Codex lượt 1 K4: chỉ tên lớp lỗi — ``str(e)`` có thể mang thân / chữ ký.
+            log.warning("verify_webhook_signature raised", error_type=type(e).__name__)
 
     # Extract UID from common event shapes. Different event_name families put
     # the user identifier in different payload paths — capture the first hit.
@@ -86,8 +87,10 @@ async def zalo_webhook(
     # user_feedback carries applicant free-text (``message.note`` +
     # ``feedbacks``) — don't dump it into application logs. The DB row
     # is the audit record; the log just needs to say it happened.
-    # Other event_name families have no PII so we keep raw_data for
-    # ops visibility like before.
+    # Z1 / Codex lượt 1 K4: các họ sự kiện KHÁC cũng KHÔNG ghi ``raw_data`` nữa —
+    # ``status`` / ``error`` của callback là chữ nhà cung cấp, được ghi TRƯỚC khi
+    # kiểm chữ ký. Chỉ ghi trường đã chuẩn hoá: mã số (``normalize_zalo_code``) +
+    # id sự kiện. ``uid`` giữ như cũ — NỢ riêng (UID / dữ liệu cá nhân trong log).
     if event_name == "user_feedback":
         _message = data.get("message", {}) if isinstance(data, dict) else {}
         log.info(
@@ -98,16 +101,23 @@ async def zalo_webhook(
             uid=uid,
             tracking_id=_message.get("tracking_id"),
             msg_id=_message.get("msg_id"),
-            rate=_message.get("rate"),
+            # Z1 (cùng khuôn K4): ``rate`` ghi TRƯỚC khi kiểm chữ ký ⇒ chỉ số nguyên, còn lại None.
+            rate=_rate if isinstance(_rate := _message.get("rate"), int) and not isinstance(_rate, bool) else None,
         )
     else:
+        from app.gateways.zalo import normalize_zalo_code
+
+        _msg = data.get("message") if isinstance(data, dict) else None
         log.info(
             "Zalo webhook received",
             event_name=event_name,
             signature_present=bool(signature),
             signature_valid=sig_ok,
             uid=uid,
-            raw_data=data,
+            error_code=normalize_zalo_code(data.get("error", 0)) if isinstance(data, dict) else None,
+            msg_id=(data.get("msg_id") if isinstance(data, dict) else None)
+            or (_msg.get("msg_id") if isinstance(_msg, dict) else None),
+            tracking_id=data.get("tracking_id") if isinstance(data, dict) else None,
         )
 
     # 4. Handle delivery status events
@@ -178,9 +188,11 @@ async def zalo_webhook(
                 )
                 await db.commit()
             except ValidationError as e:
+                # Z1 (cùng khuôn K4, quét cả tệp): chữ ``ValidationError`` nhúng giá trị
+                # payload (``rate`` …) ⇒ chỉ tên lớp lỗi.
                 log.warning(
                     "Zalo user_feedback malformed — 200-acked, not persisted",
-                    error=str(e),
+                    error_type=type(e).__name__,
                 )
             except Exception:
                 log.exception("Zalo user_feedback handler failed unexpectedly")
