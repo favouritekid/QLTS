@@ -419,7 +419,7 @@ class ZaloGateway:
             return ZaloSendResult(
                 success=False,
                 error_code=-998,
-                error_message=label,
+                error_message=f"Zalo API error: {str(e)}",
             )
 
     def verify_webhook_signature(self, body: bytes, signature: str) -> bool:
