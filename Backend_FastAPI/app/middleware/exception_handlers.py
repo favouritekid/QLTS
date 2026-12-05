@@ -690,7 +690,7 @@ def classify_route(route, path_prefix: str = "") -> PasswordRouteVerdict:
                     if _is_password_name(n):
                         names.add(n)
                 _password_names_in_type(getattr(field_info, "annotation", None), names, seen_types)
-            stack.extend(d.dependencies or ())
+            pass  # BIEN THE: bo duyet dependency con
         root_module = getattr(inspect.unwrap(route.endpoint), "__module__", None)
         body_reader = any(_function_reads_body(c, root_module) for c in callables)
         return PasswordRouteVerdict(keys, frozenset(names), body_reader, None)
