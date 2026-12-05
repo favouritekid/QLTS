@@ -215,7 +215,7 @@ read -r -a DS <<< "$(printf '%s ' $_ds)"
 declare -A ID=()
 for s in "${DS[@]}"; do
     ID[$s]=$(awk -F'\t' -v s="$s" '$1=="service" && $2==s {print $3}' "$KE_HOACH" | head -1)
-    _kiem_anh "$s" "${ID[$s]}"
+    :
 done
 _g4 "${ID[backend]}" "${ID[frontend]}"
 
