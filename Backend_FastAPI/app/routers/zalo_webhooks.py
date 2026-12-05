@@ -75,7 +75,7 @@ def _safe_log_id(value: Any, pattern: "re.Pattern[str]") -> Optional[str]:
     KHÔNG dùng cho giá trị tra / ghi CSDL."""
     if value is None:
         return None
-    if type(value) is str and pattern.fullmatch(value):
+    if type(value) is str and pattern.match(value):
         return value
     return INVALID_ID_LABEL
 
