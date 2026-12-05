@@ -31,3 +31,4 @@ class MenuItemAccess(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     academic_year: Optional[int] = Field(..., description="Năm đã xét (bảng chỉ tiêu) hoặc null (cấu hình ưu tiên)")
+    quota_groups: Optional[list] = None
