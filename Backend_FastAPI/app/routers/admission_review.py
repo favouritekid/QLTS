@@ -92,7 +92,7 @@ async def get_quota_table(
 # (Casbin trên đường route thật ở năm hiện hành + gọi thẳng cổng Thư ký) — KHÔNG ``CasbinAuth`` trên đường này. Trả đúng năm
 # đã xét; không dữ liệu bảng. GET đi qua cần gạt đóng băng (chỉ chặn route ghi).
 @router.get(
-    "/quota-table-access",
+    "/quota-tables/access",
     response_model=MenuItemAccess,
     summary="Quyền xem bảng chỉ tiêu năm hiện hành (menu): 200 kèm năm đã xét; không có quyền ⇒ 403 / 404",
 )
