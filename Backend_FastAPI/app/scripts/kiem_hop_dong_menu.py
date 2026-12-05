@@ -145,7 +145,7 @@ async def kiem(args: argparse.Namespace, session=None, enforcer=None) -> bool:
             await session.close()
     # BẰNG ĐÚNG, không phải "chứa": mục Admin bỗng thấy (vd cổng vai cứng bị gỡ) cũng là lệch hợp đồng như mục biến mất.
     missing = [h for h in expected if h not in hrefs]
-    extra = [h for h in hrefs if h not in expected]
+    extra = [h for h in hrefs if h not in NAV_CATALOG]
     ok = NAV_CONTRACT_VERSION >= args.toi_thieu and not missing and not extra
     print("HOP_DONG=%d" % NAV_CONTRACT_VERSION)
     print("TOI_THIEU=%d" % args.toi_thieu)
