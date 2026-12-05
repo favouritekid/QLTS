@@ -286,7 +286,7 @@ class ZaloGateway:
             except httpx.TimeoutException:
                 fail_code, fail_label = -999, ZALO_LABEL_TIMEOUT
             except httpx.HTTPError:
-                fail_code, fail_label = -998, ZALO_LABEL_TRANSPORT_ERROR
+                raise ZaloTokenRefreshError(-998, ZALO_LABEL_TRANSPORT_ERROR)
             except Exception:  # noqa: BLE001 — thân phản hồi hỏng / thiếu khoá / sai kiểu
                 fail_code, fail_label = -998, ZALO_LABEL_INVALID_RESPONSE
 
