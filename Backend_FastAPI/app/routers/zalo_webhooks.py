@@ -10,6 +10,7 @@ Endpoint:
 """
 import structlog
 from datetime import datetime, timezone
+from typing import Any
 
 from fastapi import APIRouter, Request, Response
 from sqlalchemy import select, update
@@ -21,6 +22,36 @@ from fastapi import Depends
 log = structlog.get_logger(__name__)
 
 router = APIRouter(prefix="/api/webhooks", tags=["Webhooks"])
+
+
+# ---------------------------------------------------------------------------
+# Z1 / Codex lượt 2 (K2a): giá trị lấy THẲNG từ JSON của webhook (được ghi log
+# TRƯỚC khi kiểm chữ ký) KHÔNG vào log nguyên dạng. Mọi dòng log trong tệp này có
+# ``event_name=`` đi qua ``_safe_event_label``. Chỉ đổi LOG — giá trị dùng để rẽ
+# nhánh / tra CSDL giữ nguyên.
+# ---------------------------------------------------------------------------
+
+#: Tên sự kiện mà router này RẼ NHÁNH (mọi phép so ``event_name`` bên dưới).
+#: Ca tĩnh trong ``tests/integration/test_zalo_z1_khong_lo_bi_mat.py`` khoá tập này
+#: bằng tập hằng đọc từ các phép so (CLAUDE.md §7 — hai bản chép phải bằng nhau).
+_HANDLED_EVENT_NAMES = frozenset({
+    "oa_send_text",
+    "oa_send_template",
+    "user_received_message",
+    "user_follow_oa",
+    "user_unfollow_oa",
+    "user_feedback",
+})
+#: Nhãn cố định cho mọi ``event_name`` ngoài tập trên (chuỗi lạ, không phải ``str``, quá dài…).
+UNKNOWN_EVENT_LABEL = "unknown"
+
+
+def _safe_event_label(value: Any) -> str:
+    """``event_name`` cho LOG: tên thuộc :data:`_HANDLED_EVENT_NAMES` giữ nguyên, còn lại
+    :data:`UNKNOWN_EVENT_LABEL`. KHÔNG dùng để rẽ nhánh."""
+    if type(value) is str and value in _HANDLED_EVENT_NAMES:
+        return value
+    return UNKNOWN_EVENT_LABEL
 
 
 @router.post("/zalo")
@@ -95,7 +126,7 @@ async def zalo_webhook(
         _message = data.get("message", {}) if isinstance(data, dict) else {}
         log.info(
             "Zalo webhook received",
-            event_name=event_name,
+            event_name=_safe_event_label(event_name),
             signature_present=bool(signature),
             signature_valid=sig_ok,
             uid=uid,
@@ -110,7 +141,7 @@ async def zalo_webhook(
         _msg = data.get("message") if isinstance(data, dict) else None
         log.info(
             "Zalo webhook received",
-            event_name=event_name,
+            event_name=_safe_event_label(event_name),
             signature_present=bool(signature),
             signature_valid=sig_ok,
             uid=uid,
@@ -147,7 +178,7 @@ async def zalo_webhook(
             log.warning(
                 "Zalo delivery-status callback rejected: signature missing or "
                 "invalid — 200-acked, NotificationDelivery NOT mutated",
-                event_name=event_name,
+                event_name=_safe_event_label(event_name),
                 signature_present=bool(signature),
             )
         else:

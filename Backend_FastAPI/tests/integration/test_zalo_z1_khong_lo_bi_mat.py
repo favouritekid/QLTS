@@ -998,11 +998,12 @@ def _app_webhook_khong_csdl():
     return a
 
 
-async def _goi_webhook(than: dict, chu_ky: str = "z1"):
+async def _goi_webhook(than: dict, chu_ky: str = "z1", them_header: dict = None):
     async with _ASYNC_CLIENT_GOC(transport=httpx.ASGITransport(app=_app_webhook_khong_csdl()),
                                  base_url="http://test") as c:
         return await c.post("/api/webhooks/zalo", content=json.dumps(than).encode(),
-                            headers={"Content-Type": "application/json", "X-ZEvent-Signature": chu_ky})
+                            headers={"Content-Type": "application/json", "X-ZEvent-Signature": chu_ky,
+                                     **(them_header or {})})
 
 
 @pytest.mark.asyncio
@@ -1080,6 +1081,136 @@ async def test_z1_9a_webhook_feedback_rate_la_khong_vao_log(caplog):
     assert any(str(ev.get("event", "")).startswith("Zalo user_feedback rejected") for ev in cap), "HẠ TẦNG: nhánh"
     assert _lo(_ghi_log_day_du(cap, caplog), de) == [], "log feedback mang rate lạ: %s" % _su_kien_tho(cap)
     assert _co_su_kien(cap, "Zalo webhook received", rate=None), "rate lạ không thành None"
+
+
+# ===========================================================================
+# Codex lượt 2 K2a — ``event_name`` THÔ không vào log (log nhận ghi TRƯỚC khi kiểm chữ ký)
+# ===========================================================================
+
+
+def _cay_router_webhook():
+    import ast
+
+    return ast.parse((BACKEND / "app" / "routers" / "zalo_webhooks.py").read_text(encoding="utf-8"))
+
+
+def _cac_loi_goi_log(cay) -> list:
+    """Mọi lời gọi ``log.<mức>(...)`` trong cây (kể cả lệnh trải nhiều dòng)."""
+    import ast
+
+    return [n for n in ast.walk(cay) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+            and isinstance(n.func.value, ast.Name) and n.func.value.id == "log"]
+
+
+def _co_su_kien_dau(cap: list, dau_event: str, **truong) -> bool:
+    """Như ``_co_su_kien`` nhưng so TIỀN TỐ của ``event`` (thông điệp từ chối rất dài)."""
+    return any(str(ev.get("event", "")).startswith(dau_event) and all(ev.get(k) == v for k, v in truong.items())
+               for ev in cap)
+
+
+def test_z1_k2a_tap_su_kien_khop_nhanh_xu_ly():
+    """Tĩnh (CLAUDE.md §7): ``_HANDLED_EVENT_NAMES`` BẰNG tập hằng của MỌI phép so ``event_name ==`` /
+    ``event_name in (…)`` trong router — thêm nhánh mà quên tập (hoặc ngược lại) ⇒ đỏ."""
+    import ast
+
+    from app.routers.zalo_webhooks import _HANDLED_EVENT_NAMES
+
+    ten = set()
+    for n in ast.walk(_cay_router_webhook()):
+        if isinstance(n, ast.Compare) and isinstance(n.left, ast.Name) and n.left.id == "event_name":
+            for op, ve_phai in zip(n.ops, n.comparators):
+                if isinstance(op, ast.Eq) and isinstance(ve_phai, ast.Constant):
+                    ten.add(ve_phai.value)
+                elif isinstance(op, ast.In) and isinstance(ve_phai, (ast.Tuple, ast.List, ast.Set)):
+                    ten |= {e.value for e in ve_phai.elts if isinstance(e, ast.Constant)}
+    assert ten, "HẠ TẦNG: không đọc được phép so event_name nào"
+    assert ten == set(_HANDLED_EVENT_NAMES), "tập sự kiện lệch nhánh xử lý: %s ≠ %s" % (
+        sorted(ten), sorted(_HANDLED_EVENT_NAMES))
+
+
+def test_z1_k2a_moi_log_event_name_qua_nhan_an_toan():
+    """Tĩnh: MỌI lời gọi ``log.*`` trong router có ``event_name=`` truyền ``_safe_event_label(...)``
+    (log nhận ×2 + log từ chối ×1; lệnh trải nhiều dòng vẫn thấy vì đọc cây AST)."""
+    import ast
+
+    sai, dem = [], 0
+    for c in _cac_loi_goi_log(_cay_router_webhook()):
+        for kw in c.keywords:
+            if kw.arg == "event_name":
+                dem += 1
+                v = kw.value
+                if not (isinstance(v, ast.Call) and isinstance(v.func, ast.Name) and v.func.id == "_safe_event_label"):
+                    sai.append(c.lineno)
+    assert dem >= 3, "HẠ TẦNG: chỉ thấy %d lời gọi log có event_name" % dem
+    assert sai == [], "dòng log ghi event_name KHÔNG qua _safe_event_label: %s" % sai
+
+
+#: Dạng ``event_name`` lạ mang dấu (giá trị JSON tự do).
+_EVENT_NAME_LA = {
+    "chuoi_tu_do": lambda d: "oa_send_template %s" % d,
+    "chuoi_dai": lambda d: "x" * 5000 + d,
+    "doi_tuong_long": lambda d: {"ten": d},
+    "danh_sach": lambda d: ["oa_send_template", d],
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dang", sorted(_EVENT_NAME_LA))
+async def test_z1_k2a_event_name_la_chu_ky_sai_log_nhan_co_dinh(dang, caplog):
+    """(a)+(b) ``event_name`` lạ mang dấu + chữ ký SAI ⇒ sự kiện ``Zalo webhook received`` CÓ mặt với
+    nhãn cố định ``unknown``; dấu không vào log. Luồng không đổi: tên lạ không khớp nhánh nào ⇒
+    không sự kiện nhánh nào, vẫn 200. Không cần CSDL."""
+    from app.gateways.zalo import zalo_gateway
+
+    de = _dau()
+    caplog.set_level(logging.DEBUG)
+    with patch.object(zalo_gateway, "verify_webhook_signature", return_value=False) as xac_minh, \
+            structlog.testing.capture_logs() as cap:
+        r = await _goi_webhook({"event_name": _EVENT_NAME_LA[dang](de), "msg_id": "msg_z1", "error": 0})
+    assert r.status_code == 200 and r.json() == {"status": "ok"}, "HẠ TẦNG: %s %s" % (r.status_code, r.text)
+    assert xac_minh.call_count == 1, "HẠ TẦNG: không đi tới bước kiểm chữ ký"
+    assert _co_su_kien(cap, "Zalo webhook received", event_name="unknown", signature_valid=False,
+                       msg_id="msg_z1"), "thiếu sự kiện nhận với nhãn cố định: %s" % _su_kien_tho(cap)[:3000]
+    assert [ev.get("event") for ev in cap] == ["Zalo webhook received"], (
+        "tên lạ lại đi vào một nhánh xử lý: %s" % [ev.get("event") for ev in cap])
+    assert _lo(_ghi_log_day_du(cap, caplog), de) == [], "log mang event_name thô: %s" % _su_kien_tho(cap)[:3000]
+
+
+_TU_CHOI_GIAO = "Zalo delivery-status callback rejected"
+
+#: (event_name hợp lệ, header thêm, tiền tố sự kiện NHÁNH mong đợi khi chữ ký sai, nhánh có ghi event_name?)
+_SU_KIEN_HOP_LE = [
+    ("oa_send_text", {}, _TU_CHOI_GIAO, True),
+    ("oa_send_template", {}, _TU_CHOI_GIAO, True),
+    ("user_received_message", {"X-ZEvent-Server": "ZNS"}, _TU_CHOI_GIAO, True),
+    ("user_received_message", {}, None, False),  # biên nhận đọc chat: không nhánh nào
+    ("user_feedback", {}, "Zalo user_feedback rejected", False),
+    ("user_follow_oa", {}, "Zalo user followed OA", False),
+    ("user_unfollow_oa", {}, "Zalo user unfollowed OA", False),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ten,them_header,nhanh,nhanh_co_ten", _SU_KIEN_HOP_LE)
+async def test_z1_k2a_event_name_hop_le_log_giu_dung_ten(ten, them_header, nhanh, nhanh_co_ten):
+    """(a) ``event_name`` thuộc tập xử lý ⇒ log nhận (và log từ chối) giữ ĐÚNG tên; nhánh xử lý vẫn
+    chạy như cũ (chữ ký sai ⇒ từ chối). Không cần CSDL."""
+    from app.gateways.zalo import zalo_gateway
+
+    than = {"event_name": ten, "msg_id": "msg_z1", "follower": {"id": "1234567890"},
+            "message": {"tracking_id": "survey_0123456789abcdef", "rate": 5}}
+    with patch.object(zalo_gateway, "verify_webhook_signature", return_value=False), \
+            structlog.testing.capture_logs() as cap:
+        r = await _goi_webhook(than, them_header=them_header)
+    assert r.status_code == 200, "HẠ TẦNG: %s" % r.status_code
+    assert _co_su_kien(cap, "Zalo webhook received", event_name=ten, signature_valid=False), (
+        "log nhận không giữ đúng tên %r: %s" % (ten, _su_kien_tho(cap)))
+    if nhanh is None:
+        assert [ev.get("event") for ev in cap] == ["Zalo webhook received"], _su_kien_tho(cap)
+    else:
+        assert _co_su_kien_dau(cap, nhanh), "nhánh %r không chạy: %s" % (nhanh, _su_kien_tho(cap))
+    if nhanh_co_ten:
+        assert _co_su_kien_dau(cap, nhanh, event_name=ten), "log từ chối không giữ đúng tên: %s" % _su_kien_tho(cap)
 
 
 # ===========================================================================
