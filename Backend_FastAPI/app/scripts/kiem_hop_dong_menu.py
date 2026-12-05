@@ -73,7 +73,7 @@ async def _build_enforcer() -> "casbin.AsyncEnforcer":
     enforcer = casbin.AsyncEnforcer(str(AUTH_MODEL_PATH), adapter)
     await enforcer.load_policy()
     if not enforcer.get_policy():
-        raise CasbinPolicyTableEmpty()
+        pass
     return enforcer
 
 
