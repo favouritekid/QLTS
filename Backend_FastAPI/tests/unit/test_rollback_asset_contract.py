@@ -1020,3 +1020,352 @@ class TestAnhGhimGiuThamChieuAnhCu:
         assert len(dat) == 1, "phải có ĐÚNG một dòng bật cờ ở cấp script: %r" % dat
         do_cuoi = max(k for k, d in enumerate(dong) if 'nginx-verify.sh" "$_CID_NGINX"' in d)
         assert dat[0] > do_cuoi, "cờ thành công bật TRƯỚC phép đo cuối — hỏng sau đó sẽ không trả tag"
+
+
+
+# ══════════════════════ B27 — G4 + `scripts/rollback-up.sh` (lượt L1b, kế hoạch bản 3 §2.4 / §4) ══════════════════════
+DUONG_ROLLBACK_UP = _GOC / "scripts" / "rollback-up.sh"
+DUONG_GATE = _GOC / "scripts" / "nav_contract_gate.py"
+DUONG_GUIDE = _GOC / "Documents" / "PRODUCTION_DEPLOY_GUIDE.md"
+DUONG_CLAUDE_MD = _GOC / "CLAUDE.md"
+CO_CHO_PHEP = "QLTS_ROLLBACK_FRONTEND_KHONG_HOP_DONG_ENABLED"
+TAG_THU = "pre-abc12345-from-def67890-20261205T000000Z"
+BON_DV = ("backend", "celery-worker", "celery-beat", "frontend")
+LENH_UP = (
+    "compose -f docker-compose.yml -f docker-compose.rollback.yml --env-file .env.production --profile production "
+    "up -d --wait %sbackend celery-worker celery-beat frontend"
+)
+
+
+def _gate():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("nav_contract_gate_thu", DUONG_GATE)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _ban_ke_nguon(*duong: str) -> str:
+    return json.dumps({"schema": 2, "so_tep": len(duong), "van_tay": "x", "tep": ["a" * 64 + "  " + d for d in duong]})
+
+
+_HANG_BE_2 = "NAV_CONTRACT_VERSION = 2\n"
+
+
+_BANG_G4 = [
+        ("i-doi-0", '{"required_nav_contract": 0}', None, None, False, True, []),
+        ("ii-doi-2-hang-2", '{"required_nav_contract": 2}', None, _HANG_BE_2, False, True, []),
+        ("iii-doi-2-be-vang", '{"required_nav_contract": 2}', None, None, False, False, []),
+        ("iii-doi-2-hang-1", '{"required_nav_contract": 2}', None, "NAV_CONTRACT_VERSION = 1\n", False, False, []),
+        ("iii-b-true", '{"required_nav_contract": true}', None, _HANG_BE_2, False, False, []),
+        ("iii-b-chuoi", '{"required_nav_contract": "2"}', None, _HANG_BE_2, False, False, []),
+        ("iii-b-hai-khoa", '{"required_nav_contract": 0, "x": 1}', None, _HANG_BE_2, False, False, []),
+        ("iv-truoc-l1b", None, _ban_ke_nguon("src/app/page.tsx", "package.json"), None, False, True, ["ANH_TRUOC_L1B"]),
+        ("v-co-dau-goi-menu", None, _ban_ke_nguon("src/lib/api/navigation.ts"), None, False, False, []),
+        ("vi-nguon-co-hop-dong", None, _ban_ke_nguon("nav-contract.json", "package.json"), None, False, False, []),
+        ("vii-ban-ke-vang", None, None, None, False, False, []),
+        ("vii-ban-ke-hong", None, "khong phai json", None, False, False, []),
+        ("vii-schema-la", None, json.dumps({"schema": 1, "so_tep": 0, "tep": []}), None, False, False, []),
+        ("vii-co-cho-phep", None, None, None, True, True, ["CO_CHO_PHEP"]),
+        ("vii-co-khong-cuu-anh-goi-menu", None, _ban_ke_nguon("src/lib/api/navigation.ts"), None, True, False, []),
+]
+
+
+@pytest.mark.parametrize("ten,fe,ban_ke,be,cho_phep,dat,ghi_chu", _BANG_G4, ids=[c[0] for c in _BANG_G4])
+def test_b27_luat_g4(ten, fe, ban_ke, be, cho_phep, dat, ghi_chu):
+    ok, ly_do, gc = _gate().g4(fe, ban_ke, be, allow_unreadable_manifest=cho_phep)
+    assert (ok, gc) == (dat, ghi_chu), (ten, ly_do)
+
+
+# --- `rollback-up.sh` chạy THẬT với `docker` GIẢ ---------------------------------------------------------------------
+_DOCKER_GIA_LUI = r'''#!/usr/bin/env bash
+# docker GIẢ cho rollback-up.sh — trạng thái ở thư mục $DG_LUI.
+echo "docker $*" >> "$DG_LUI/log"
+a="$*"
+case "$a" in
+    "image inspect -f {{.Id}} "*)
+        ref="${a##* }"; f="$DG_LUI/tag/${ref//[:\/]/_}"
+        [ -f "$f" ] || { echo "Error: No such image: $ref" >&2; exit 1; }
+        cat "$f"; exit 0 ;;
+    "run --rm --pull never --network none --entrypoint cat "*)
+        set -- $a; f="$DG_LUI/img/${9#sha256:}${10}"
+        [ -f "$f" ] || { echo "cat: can't open '${10}': No such file or directory" >&2; exit 1; }
+        cat "$f"; exit 0 ;;
+    compose*" up "*)
+        echo "$a" >> "$DG_LUI/up"; exit 0 ;;
+    compose*" ps -q "*)
+        echo "cid-${a##* }"; exit 0 ;;
+    "inspect -f {{.Image}} "*)
+        s="${a##* cid-}"
+        if [ "${DG_LECH:-}" = "$s" ]; then echo "sha256:lech"; exit 0; fi
+        cat "$DG_LUI/tag/qlts-${s}_${QLTS_ROLLBACK_TAG}"; exit 0 ;;
+esac
+echo "docker GIẢ: lệnh lạ: $a" >&2
+exit 99
+'''
+
+
+def _id_gia(i: int) -> str:
+    return "sha256:%064d" % i
+
+
+def _san_khau_lui(tmp_path, dich_vu=BON_DV + ("nginx",), fe=None, ban_ke=None, be=None):
+    """Cây dự án tối thiểu: script THẬT + bản kê tài sản + ảnh giả (tag ⇒ ID, tệp trong ảnh)."""
+    goc = tmp_path / "qlts"
+    (goc / "scripts").mkdir(parents=True)
+    for p in (DUONG_ROLLBACK_UP, DUONG_GATE):
+        shutil.copy(p, goc / "scripts" / p.name)
+    for ten in ("docker-compose.yml", "docker-compose.rollback.yml"):
+        (goc / ten).write_text("services: {}\n", encoding="utf-8")
+    (goc / ".env.production").write_text("DOMAIN=vidu.test\n", encoding="utf-8")
+    dg = tmp_path / "dg"
+    (dg / "tag").mkdir(parents=True)
+    hang = ["# schema-version\t2", "# git-rev\tabc"]
+    for i, s in enumerate(dich_vu, 1):
+        hang.append("%s\tcid%d\t%s\tqlts-%s:%s\tdg" % (s, i, _id_gia(i), s, TAG_THU))
+        (dg / "tag" / ("qlts-%s_%s" % (s, TAG_THU))).write_text(_id_gia(i), encoding="utf-8")
+        (dg / "img" / ("%064d" % i) / "app" / "app" / "core").mkdir(parents=True)
+    (goc / ("rollback_manifest_%s.txt" % TAG_THU)).write_text("\n".join(hang) + "\n", encoding="utf-8")
+    anh_fe = dg / "img" / ("%064d" % (BON_DV.index("frontend") + 1)) / "app"
+    anh_be = dg / "img" / ("%064d" % 1) / "app"
+    if fe is not None:
+        (anh_fe / "nav-contract.json").write_text(fe, encoding="utf-8")
+    if ban_ke is not None:
+        (anh_fe / ".qlts-source-manifest.json").write_text(ban_ke, encoding="utf-8")
+    if be is not None:
+        (anh_be / "app" / "core" / "navigation_contract.py").write_text(be, encoding="utf-8")
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "docker").write_text(_DOCKER_GIA_LUI, encoding="utf-8")
+    (bin_ / "docker").chmod(0o755)
+    return goc, dg
+
+
+def _chay_lui(goc, dg, *doi_so, **env_them):
+    env = {k: v for k, v in os.environ.items() if k != CO_CHO_PHEP and not k.startswith("QLTS_ROLLBACK_")}
+    env.update(PATH=str(dg.parent / "bin") + os.pathsep + os.environ.get("PATH", ""), DG_LUI=str(dg),
+               QLTS_ROLLBACK_TAG=TAG_THU)
+    env.update(env_them)
+    return subprocess.run([_BASH, "scripts/rollback-up.sh", *doi_so], cwd=str(goc), env=env,
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
+
+
+def _ke_hoach(goc) -> pathlib.Path:
+    return goc / ("rollback_plan_%s.txt" % TAG_THU)
+
+
+def _so_up(dg) -> list:
+    f = dg / "up"
+    return f.read_text(encoding="utf-8").splitlines() if f.exists() else []
+
+
+_TRUOC_L1B = dict(ban_ke=_ban_ke_nguon("src/app/page.tsx", "package.json"))
+_khong_bash = pytest.mark.skipif(_BASH is None or os.name == "nt", reason="cần bash + PATH kiểu POSIX")
+
+
+@_khong_bash
+def test_b27_vii_b_co_tu_moi_truong_lenh_thi_dat_va_ghi_lai(tmp_path):
+    goc, dg = _san_khau_lui(tmp_path)  # ảnh giao diện: không hợp đồng, KHÔNG bản kê nguồn
+    p = _chay_lui(goc, dg, "plan", **{CO_CHO_PHEP: "true"})
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert CO_CHO_PHEP in p.stderr
+    assert "# co-cho-phep\t%s=true" % CO_CHO_PHEP in _ke_hoach(goc).read_text(encoding="utf-8")
+
+
+@_khong_bash
+def test_b27_vii_c_co_chi_trong_env_production_thi_do(tmp_path):
+    goc, dg = _san_khau_lui(tmp_path)
+    with open(goc / ".env.production", "a", encoding="utf-8") as f:
+        f.write("%s=true\n" % CO_CHO_PHEP)
+    p = _chay_lui(goc, dg, "plan")
+    assert p.returncode != 0 and "có trong .env.production" in p.stderr, p.stderr
+    assert not _ke_hoach(goc).exists()
+
+
+@_khong_bash
+def test_b27_vii_d_wrapper_co_o_ca_hai_noi_do_truoc_up(tmp_path):
+    """Codex lượt 4 K5: chạy WRAPPER (apply) với cờ CẢ ở môi trường lệnh LẪN tệp env ⇒ ĐỎ TRƯỚC `up`."""
+    goc, dg = _san_khau_lui(tmp_path, **_TRUOC_L1B)
+    assert _chay_lui(goc, dg, "plan").returncode == 0
+    with open(goc / ".env.production", "a", encoding="utf-8") as f:
+        f.write("%s=true\n" % CO_CHO_PHEP)
+    p = _chay_lui(goc, dg, "apply", **{CO_CHO_PHEP: "true"})
+    assert p.returncode != 0 and "có trong .env.production" in p.stderr, p.stderr
+    assert _so_up(dg) == []
+
+
+@_khong_bash
+def test_b27_viii_ban_ke_thieu_frontend_thi_khong_ke_hoach_khong_up(tmp_path):
+    goc, dg = _san_khau_lui(tmp_path, dich_vu=("backend", "celery-worker", "celery-beat", "nginx"), **_TRUOC_L1B)
+    p = _chay_lui(goc, dg, "plan")
+    assert p.returncode != 0 and "ĐÚNG bốn dịch vụ" in p.stderr, p.stderr
+    assert not _ke_hoach(goc).exists()
+    assert _chay_lui(goc, dg, "apply").returncode != 0
+    assert _so_up(dg) == []
+
+
+@_khong_bash
+def test_b27_ix_apply_up_dung_danh_sach_va_ke_hoach_bat_bien(tmp_path):
+    goc, dg = _san_khau_lui(tmp_path, **_TRUOC_L1B)
+    assert _chay_lui(goc, dg, "plan").returncode == 0
+    sha_truoc = _ke_hoach(goc).read_bytes()
+    for doi_so in (("apply",), ("apply", "--no-deps"), ("apply", "--no-deps")):
+        p = _chay_lui(goc, dg, *doi_so)
+        assert p.returncode == 0, p.stdout + p.stderr
+    assert _so_up(dg) == [LENH_UP % "", LENH_UP % "--no-deps ", LENH_UP % "--no-deps "]
+    assert _ke_hoach(goc).read_bytes() == sha_truoc, "apply đã GHI vào tệp kế hoạch (Codex lượt 4 K1)"
+    nhat_ky = (goc / ("rollback_apply_%s.log" % TAG_THU)).read_text(encoding="utf-8")
+    assert nhat_ky.count("ket-qua\tDAT") == 3
+
+
+@_khong_bash
+@pytest.mark.parametrize("hong", ["vang", "sha-lech", "tag-khac"])
+def test_b27_x_apply_khong_co_hoac_sai_ke_hoach_thi_do(tmp_path, hong):
+    goc, dg = _san_khau_lui(tmp_path, **_TRUOC_L1B)
+    if hong != "vang":
+        assert _chay_lui(goc, dg, "plan").returncode == 0
+    if hong == "sha-lech":
+        with open(_ke_hoach(goc), "a", encoding="utf-8") as f:
+            f.write("#")
+    env = {"QLTS_ROLLBACK_TAG": "pre-khac"} if hong == "tag-khac" else {}
+    if hong == "tag-khac":
+        shutil.copy(goc / ("rollback_manifest_%s.txt" % TAG_THU), goc / "rollback_manifest_pre-khac.txt")
+        shutil.copy(_ke_hoach(goc), goc / "rollback_plan_pre-khac.txt")
+        shutil.copy(str(_ke_hoach(goc)) + ".sha256", goc / "rollback_plan_pre-khac.txt.sha256")
+    p = _chay_lui(goc, dg, "apply", **env)
+    assert p.returncode != 0, p.stdout
+    assert _so_up(dg) == []
+
+
+@_khong_bash
+@pytest.mark.parametrize("doi_so", [("plan", "backend"), ("apply", "backend"), ("apply", "--no-deps", "frontend")],
+                         ids=["plan-backend", "apply-backend", "apply-no-deps-frontend"])
+def test_b27_xi_khong_nhan_ten_dich_vu(tmp_path, doi_so):
+    goc, dg = _san_khau_lui(tmp_path, **_TRUOC_L1B)
+    if doi_so[0] == "apply":
+        assert _chay_lui(goc, dg, "plan").returncode == 0
+    p = _chay_lui(goc, dg, *doi_so)
+    assert p.returncode != 0 and "không nhận tên dịch vụ" in p.stderr, p.stderr
+    assert _so_up(dg) == []
+
+
+@_khong_bash
+def test_b27_xi_nginx_trong_ban_ke_khong_vao_up(tmp_path):
+    goc, dg = _san_khau_lui(tmp_path, **_TRUOC_L1B)  # bản kê CÓ hàng nginx (schema 2)
+    assert _chay_lui(goc, dg, "plan").returncode == 0
+    assert _chay_lui(goc, dg, "apply").returncode == 0
+    assert _so_up(dg) and not any("nginx" in d for d in _so_up(dg))
+
+
+@_khong_bash
+def test_b27_xii_anh_doi_giua_plan_va_apply_thi_do(tmp_path):
+    goc, dg = _san_khau_lui(tmp_path, **_TRUOC_L1B)
+    assert _chay_lui(goc, dg, "plan").returncode == 0
+    (dg / "tag" / ("qlts-frontend_%s" % TAG_THU)).write_text(_id_gia(99), encoding="utf-8")
+    p = _chay_lui(goc, dg, "apply")
+    assert p.returncode != 0 and "tag trôi" in p.stderr, p.stderr
+    assert _so_up(dg) == []
+
+
+@_khong_bash
+def test_b27_xiii_plan_khong_ghi_de(tmp_path):
+    goc, dg = _san_khau_lui(tmp_path, **_TRUOC_L1B)
+    assert _chay_lui(goc, dg, "plan").returncode == 0
+    truoc = _ke_hoach(goc).read_bytes()
+    p = _chay_lui(goc, dg, "plan")
+    assert p.returncode != 0 and "không ghi đè" in p.stderr, p.stderr
+    assert _ke_hoach(goc).read_bytes() == truoc
+
+
+@_khong_bash
+def test_b27_xiv_up_tra_0_ma_container_van_anh_cu_thi_do(tmp_path):
+    goc, dg = _san_khau_lui(tmp_path, **_TRUOC_L1B)
+    assert _chay_lui(goc, dg, "plan").returncode == 0
+    p = _chay_lui(goc, dg, "apply", DG_LECH="frontend")
+    assert p.returncode != 0 and "KHÔNG lùi" in p.stderr, p.stderr
+    assert len(_so_up(dg)) == 1  # `up` ĐÃ chạy — đỏ đến từ phép ĐO sau nó
+
+
+# --- B27[xv] — tài liệu vận hành + nguồn script (tĩnh) ---------------------------------------------------------------
+def _lenh_noi_dong(dong_vao) -> list:
+    """Nối dòng kết thúc bằng `\\` (như `_khoi_rollback` của test_nginx_template_packaging) ⇒ [(chỉ số dòng đầu, lệnh)]."""
+    ra, dem, dau = [], "", None
+    for i, d in enumerate(dong_vao):
+        d = _bo_nhay(d).rstrip()
+        if dau is None:
+            dau = i
+        if d.endswith("\\"):
+            dem += d[:-1] + " "
+            continue
+        ra.append((dau, re.sub(r"\s+", " ", dem + d).strip()))
+        dem, dau = "", None
+    return [(i, l) for i, l in ra if l]
+
+
+def _khoi_ma(van_ban: str) -> list:
+    """Chỉ các dòng TRONG khối mã ``` (văn xuôi nhắc tới lệnh không phải lệnh)."""
+    ra, trong = [], False
+    for d in van_ban.splitlines():
+        if d.lstrip().startswith("```"):
+            trong = not trong
+            continue
+        if trong:
+            ra.append(d)
+    return ra
+
+
+def _la_up_ung_dung(lenh: str) -> bool:
+    return "docker compose" in lenh and re.search(r"\bup\b", lenh) is not None and any(
+        re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(s), lenh) for s in BON_DV
+    )
+
+
+def test_b27_xv_runbook_8_1_dung_thu_tu_va_khong_up_tay():
+    lenh = _lenh_noi_dong(_vung_8_1())
+
+    def vt(dieu_kien, ten):
+        k = [i for i, l in lenh if dieu_kien(l)]
+        assert k, "§8.1 thiếu %s" % ten
+        return k
+
+    preflight = vt(lambda l: "rollback-preflight.sh" in l and l.startswith("bash"), "rollback-preflight.sh")[0]
+    plan = vt(lambda l: re.search(r"rollback-up\.sh plan\b", l), "rollback-up.sh plan")
+    restore = vt(lambda l: "pg_restore" in l, "pg_restore")[0]
+    apply_ = vt(lambda l: re.search(r"rollback-up\.sh apply$|rollback-up\.sh apply \|\|", l), "rollback-up.sh apply")
+    apply_nd = vt(lambda l: "rollback-up.sh apply --no-deps" in l, "rollback-up.sh apply --no-deps")
+    assert len(plan) == 1 and preflight < plan[0] < restore < apply_[0] < apply_nd[0], (preflight, plan, restore, apply_, apply_nd)
+    up_tay = [l for i, l in lenh if i > plan[0] and _la_up_ung_dung(l)]
+    assert not up_tay, "§8.1 còn `docker compose … up` gõ tay chạm dịch vụ ứng dụng sau khi lập kế hoạch lùi: %s" % up_tay
+
+
+def test_b27_xv_claude_md_va_huong_dan_deploy_di_qua_script():
+    claude = _doc(DUONG_CLAUDE_MD)
+    muc = claude[claude.index("### Rollback"):]
+    muc = muc[: muc.index("\n---")]
+    assert "rollback-up.sh plan" in muc and "rollback-up.sh apply" in muc
+    assert not [l for _, l in _lenh_noi_dong(_khoi_ma(muc)) if _la_up_ung_dung(l)], "CLAUDE.md mục Rollback còn `up` gõ tay"
+    # Codex lượt 4 K1: hướng dẫn deploy tay không còn đường dựng riêng frontend / lùi bằng checkout + build.
+    lenh = _lenh_noi_dong(_khoi_ma(_doc(DUONG_GUIDE)))
+    le = [l for _, l in lenh if _la_up_ung_dung(l) and not all(re.search(r"(?<![\w-])%s(?![\w-])" % s, l) for s in BON_DV)
+          and "frontend" in l]
+    assert not le, "hướng dẫn deploy còn `up` frontend lẻ (đi vòng G2): %s" % le
+    build_fe_le = [l for _, l in lenh if "docker compose" in l and " build " in l and "frontend" in l and "backend" not in l]
+    assert not build_fe_le, "hướng dẫn deploy còn `build frontend` lẻ: %s" % build_fe_le
+    guide = _doc(DUONG_GUIDE)
+    rb = guide[guide.index("\n## Rollback"):]
+    rb = rb[: rb.index("\n---")]
+    assert "rollback-up.sh plan" in rb and "rollback-up.sh apply" in rb
+    assert not [l for _, l in _lenh_noi_dong(_khoi_ma(rb)) if "git checkout" in l or _la_up_ung_dung(l)], (
+        "mục Rollback của hướng dẫn deploy còn checkout + up gõ tay"
+    )
+
+
+def test_b27_xv_nguon_rollback_up_mang_du_co_compose_va_preflight_khong_goi_g4():
+    lenh_up = [l for _, l in _lenh_noi_dong(_doc(DUONG_ROLLBACK_UP).splitlines()) if re.search(r"docker compose .*\bup\b", l)]
+    assert lenh_up, "rollback-up.sh không còn lệnh `up` nào — guard thành xanh rỗng"
+    for l in lenh_up:
+        for co in ("-f docker-compose.yml", "-f docker-compose.rollback.yml", "--env-file .env.production", "--profile production"):
+            assert co in l, (co, l)
+    pre = _doc(DUONG_PREFLIGHT)
+    assert "nav_contract_gate" not in pre and "rollback-up" not in pre, "G4 không chạy trong preflight (V-B40)"

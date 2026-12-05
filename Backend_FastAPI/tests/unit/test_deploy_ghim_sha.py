@@ -700,6 +700,16 @@ _cid_gia() {
 
 # @MO_HINH_CUA_GHI@
 case "$_tat_ca" in
+    *app.scripts.kiem_hop_dong_menu*)
+        # Lượt L1b — công cụ hợp đồng menu (G2 `exec -T` trên backend đang chạy; G3 `run --rm`
+        # trên ảnh mới). `STUB_HOP_DONG_MENU`: dat (mặc định) | do (rc 1) | thieu-dong (rc 0, không
+        # có KET_QUA=DAT). Biến của SÂN KHẤU, không phải bypass trong script production.
+        case "${STUB_HOP_DONG_MENU:-dat}" in
+            do)         printf 'HOP_DONG=1\nTOI_THIEU=2\nSO_MUC=54/54\nKET_QUA=DO\n'; exit 1 ;;
+            thieu-dong) printf 'HOP_DONG=2\n'; exit 0 ;;
+            *)          printf 'HOP_DONG=2\nTOI_THIEU=0\nSO_MUC=54/54\nKET_QUA=DAT\n'; exit 0 ;;
+        esac
+        ;;
     *compose*" config "*)
         # `_ra_dan_xuat_dich_vu` hỏi MODEL Compose để dẫn xuất danh sách service
         # phải ghim, thay cho một hằng chép tay. Sân khấu này khai BỐN service
@@ -825,6 +835,14 @@ esac
 exit 0
 """
 
+#: Lượt L1b — `curl` giả cho phép đo G3 (`/api/me/navigation` qua SNI thật, không phiên ⇒ 401).
+#: Không có nó thì sân khấu gọi `curl` THẬT tới 127.0.0.1:443 của máy chạy test.
+_STUB_CURL_DH = r"""#!/usr/bin/env bash
+echo "curl $*" >> "$QLTS_STUB_LOG"
+printf '%s' "${STUB_CURL_MA:-401}"
+exit 0
+"""
+
 _STUB_NGINX_APPLY_DH = r"""#!/usr/bin/env bash
 echo "nginx-apply $*" >> "$QLTS_STUB_LOG"
 exit 0
@@ -935,10 +953,18 @@ def _san_khau_dh(
         ("scripts/rollback-preflight.sh", _STUB_ROLLBACK_PREFLIGHT_DH),
         ("bin/docker", _STUB_DOCKER_DH),
         ("bin/git", _STUB_GIT_DH),
+        ("bin/curl", _STUB_CURL_DH),
     ):
         duong = goc / ten
         duong.write_text(noi_dung, encoding="utf-8", newline="\n")
         duong.chmod(0o755)
+    # Lượt L1b G2: công cụ đọc `frontend/nav-contract.json` là bản THẬT; giao diện của sân khấu
+    # chưa đòi hợp đồng (0) ⇒ G2 bỏ qua; G3 vẫn chạy (stub docker trả KET_QUA=DAT).
+    shutil.copy(_DEPLOY_SH.parent / "nav_contract_gate.py", goc / "scripts" / "nav_contract_gate.py")
+    (goc / "frontend").mkdir()
+    (goc / "frontend" / "nav-contract.json").write_text(
+        '{"required_nav_contract": 0}\n', encoding="utf-8", newline="\n"
+    )
 
     (goc / ".env.production").write_text(_ENV_PROD_DH, encoding="utf-8", newline="\n")
     (goc / "docker-compose.yml").write_text("services: {}\n", encoding="utf-8", newline="\n")
@@ -979,6 +1005,8 @@ def _chay_dh(goc: Path, **kich_ban: str):
         "STUB_STATUS_FRONTEND", "STUB_INSPECT_RC", "STUB_PSQ_RC", "STUB_PSQ_EMPTY",
         "STUB_PSQ_NHIEU", "RUN_MIGRATIONS_ON_STARTUP",
         "RUN_SYNC_NOTIFICATION_RULES_ON_STARTUP", "RUN_CASBIN_LOAD_ON_STARTUP",
+        # Lượt L1b: cờ G2 (triển khai nguội) + lái stub hợp đồng menu / curl.
+        "QLTS_G2_TRIEN_KHAI_NGUOI_ENABLED", "STUB_HOP_DONG_MENU", "STUB_CURL_MA",
     ):
         moi_truong.pop(bien, None)
     # Hạn chờ ngắn cho MỌI ca: cùng ngữ nghĩa, nhưng một bộ 19 ca không phải đốt

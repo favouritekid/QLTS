@@ -1305,6 +1305,7 @@ _S6_CLI = (
     "alembic/env.py",                          # one-off deploy.sh Step 6 + docker-entrypoint.sh
     "scripts/pre_deploy_check.py",             # deploy.sh Step 7
     "app/scripts/sync_notification_rules.py",  # docker-entrypoint.sh + chạy tay lúc cutover
+    "app/scripts/kiem_hop_dong_menu.py",       # deploy.sh G2 (exec) + G3 (run --rm) — lượt L1b
 )
 #: Lối ra ĐÃ RÀ, KHÔNG mang lỗi CSDL — (tệp, hàm bao, loại): (số chỗ, lý do).
 #: Miễn trừ CHỈ hợp lệ khi khối ``try`` KHÔNG có thao tác CSDL (guard tự kiểm — vòng 5b: một

@@ -748,6 +748,16 @@ esac
 
 # @MO_HINH_CUA_GHI@
 case "$_tat_ca" in
+    *app.scripts.kiem_hop_dong_menu*)
+        # Lượt L1b — công cụ hợp đồng menu (G2 `exec -T` trên backend đang chạy; G3 `run --rm`
+        # trên ảnh mới). `STUB_HOP_DONG_MENU`: dat (mặc định) | do (rc 1) | thieu-dong (rc 0, không
+        # có KET_QUA=DAT). Biến của SÂN KHẤU, không phải bypass trong script production.
+        case "${STUB_HOP_DONG_MENU:-dat}" in
+            do)         printf 'HOP_DONG=1\nTOI_THIEU=2\nSO_MUC=54/54\nKET_QUA=DO\n'; exit 1 ;;
+            thieu-dong) printf 'HOP_DONG=2\n'; exit 0 ;;
+            *)          printf 'HOP_DONG=2\nTOI_THIEU=0\nSO_MUC=54/54\nKET_QUA=DAT\n'; exit 0 ;;
+        esac
+        ;;
     *compose*" config "*)
         # `_ra_dan_xuat_dich_vu` hỏi MODEL Compose để dẫn xuất danh sách service
         # phải ghim, thay cho một hằng chép tay. Sân khấu này khai BỐN service
@@ -935,6 +945,14 @@ case "$1" in
     log)       : ;;
     *)         : ;;
 esac
+exit 0
+"""
+
+#: Lượt L1b — `curl` giả cho phép đo G3 (`/api/me/navigation` qua SNI thật, không phiên ⇒ 401).
+#: Không có nó thì sân khấu gọi `curl` THẬT tới 127.0.0.1:443 của máy chạy test.
+_STUB_CURL = r"""#!/usr/bin/env bash
+echo "curl $*" >> "$QLTS_STUB_LOG"
+printf '%s' "${STUB_CURL_MA:-401}"
 exit 0
 """
 
@@ -1142,10 +1160,18 @@ def _dung_san_khau(
         ("scripts/rollback-preflight.sh", _STUB_ROLLBACK_PREFLIGHT),
         ("bin/docker", _STUB_DOCKER),
         ("bin/git", _STUB_GIT),
+        ("bin/curl", _STUB_CURL),
     ):
         duong = goc / ten
         duong.write_text(than, encoding="utf-8", newline="\n")
         duong.chmod(0o755)
+    # Lượt L1b G2: công cụ đọc `frontend/nav-contract.json` là bản THẬT (không stub); giao diện của
+    # sân khấu chưa đòi hợp đồng (0) ⇒ G2 bỏ qua; G3 vẫn chạy (stub docker trả KET_QUA=DAT).
+    shutil.copy(_DEPLOY.parent / "nav_contract_gate.py", goc / "scripts" / "nav_contract_gate.py")
+    (goc / "frontend").mkdir()
+    (goc / "frontend" / "nav-contract.json").write_text(
+        '{"required_nav_contract": 0}\n', encoding="utf-8", newline="\n"
+    )
 
     (goc / ".env.production").write_text(
         _ENV_PRODUCTION + env_them, encoding="utf-8", newline="\n"
@@ -1206,6 +1232,9 @@ def _chay_deploy(
     # (đúng cách chạy test tại máy) làm ca kiểm ngược đỏ oan, và tệ hơn: nếu
     # ai đó chạy với `=true` thì ca P1 xanh mà chẳng chứng minh gì.
     for co in (_CO_MIGRATION, _CO_SYNC, _CO_CASBIN):
+        moi_truong.pop(co, None)
+    # Lượt L1b: cờ G2 (triển khai nguội) chỉ được đến từ kịch bản của test.
+    for co in ("QLTS_G2_TRIEN_KHAI_NGUOI_ENABLED", "STUB_HOP_DONG_MENU", "STUB_CURL_MA"):
         moi_truong.pop(co, None)
     moi_truong.update(kich_ban)
     ket = subprocess.run(
@@ -3074,3 +3103,141 @@ def test_kiem_nguoc_v7b_go_tung_guard_khoa(tmp_path: Path, ten_ca: str) -> None:
             f.close()
     assert _chua_dung_gi(goc, ket, nk) != [], (
         f"{ten_ca}: đột biến mà deploy.sh VẪN dừng trước mọi thay đổi ⇒ ca khoá không canh guard này")
+
+
+# =============================================================================
+# Lượt L1b — B21: G2 trong `deploy.sh` (kế hoạch bản 3 §4 B21, Codex SỬA 3, 6) + vị trí G3
+# =============================================================================
+# Chạy ĐÚNG đoạn trích giữa hai mốc `# ==== G2-BAT-DAU ====` / `# ==== G2-KET-THUC ====` của
+# `scripts/deploy.sh` THẬT, với `docker` GIẢ trong PATH tạm và `scripts/nav_contract_gate.py` THẬT.
+_MOC_G2 = ("# ==== G2-BAT-DAU ====", "# ==== G2-KET-THUC ====")
+_MOC_G3 = ("# ==== G3-BAT-DAU ====", "# ==== G3-KET-THUC ====")
+
+_DOCKER_GIA_G2 = r"""#!/usr/bin/env bash
+echo "docker $*" >> "$G2_LOG"
+case "$*" in
+    *" ps -q backend"*) [ -n "${G2_PS:-}" ] && echo "$G2_PS"; exit 0 ;;
+    *" exec -T backend python -m app.scripts.kiem_hop_dong_menu "*)
+        if [ "${G2_EXEC_RC:-0}" != "0" ]; then
+            echo "ModuleNotFoundError: No module named 'app.scripts.kiem_hop_dong_menu'" >&2
+            exit "$G2_EXEC_RC"
+        fi
+        echo "KET_QUA=DAT"; exit 0 ;;
+esac
+echo "docker GIẢ: lệnh lạ: $*" >&2
+exit 99
+"""
+
+
+def _doan_giua(moc: tuple[str, str]) -> tuple[str, int, int]:
+    dong = _DEPLOY.read_text(encoding="utf-8").split("\n")
+    dau = [i for i, d in enumerate(dong) if d == moc[0]]
+    cuoi = [i for i, d in enumerate(dong) if d == moc[1]]
+    assert len(dau) == 1 and len(cuoi) == 1 and dau[0] < cuoi[0], (moc, dau, cuoi)
+    return "\n".join(dong[dau[0] + 1:cuoi[0]]) + "\n", dau[0], cuoi[0]
+
+
+def _chay_g2(tmp_path: Path, hop_dong: str | None, **env_them: str):
+    du_an = tmp_path / "du_an"
+    (du_an / "frontend").mkdir(parents=True)
+    if hop_dong is not None:
+        (du_an / "frontend" / "nav-contract.json").write_text(hop_dong, encoding="utf-8", newline="\n")
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "docker").write_text(_DOCKER_GIA_G2, encoding="utf-8", newline="\n")
+    (bin_ / "docker").chmod(0o755)
+    nhat_ky = tmp_path / "docker.log"
+    nhat_ky.write_text("", encoding="utf-8")
+    kich_ban = tmp_path / "g2.sh"
+    kich_ban.write_text(
+        "set -euo pipefail\n"
+        'log() { echo "[LOG] $*"; }\n'
+        'warn() { echo "[WARN] $*" >&2; }\n'
+        'error() { echo "[ERROR] $*" >&2; exit 1; }\n'
+        + _doan_giua(_MOC_G2)[0]
+        + 'echo "G2_XONG N=$_G2_N"\n',
+        encoding="utf-8",
+        newline="\n",
+    )
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("G2_", "QLTS_G2_", "_G2_"))}
+    env.update(
+        PATH=f"{bin_}:{os.environ.get('PATH', '')}",
+        G2_LOG=str(nhat_ky),
+        SCRIPT_DIR=str(_DEPLOY.parent),
+        PROJECT_DIR=str(du_an),
+        _G2_CO_GIATRI=env_them.pop("_G2_CO_GIATRI", ""),
+        **env_them,
+    )
+    p = subprocess.run(["bash", str(kich_ban)], env=env, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, timeout=60)
+    return p, nhat_ky.read_text(encoding="utf-8")
+
+
+def _exec_cong_cu(nk: str) -> list:
+    return [d for d in nk.splitlines() if " exec " in d and "kiem_hop_dong_menu" in d]
+
+
+@_bo_qua_neu_khong_posix
+def test_b21_i_hop_dong_0_bo_qua_khong_exec(tmp_path: Path) -> None:
+    p, nk = _chay_g2(tmp_path, '{"required_nav_contract": 0}\n', G2_PS="cid-be")
+    assert p.returncode == 0, p.stderr
+    assert "BỎ QUA" in p.stdout and "G2_XONG N=0" in p.stdout
+    assert _exec_cong_cu(nk) == [] and nk == "", nk
+
+
+@_bo_qua_neu_khong_posix
+def test_b21_ii_hop_dong_2_cong_cu_dat_thi_di_tiep(tmp_path: Path) -> None:
+    p, nk = _chay_g2(tmp_path, '{"required_nav_contract": 2}\n', G2_PS="cid-be")
+    assert p.returncode == 0, p.stderr
+    assert "G2_XONG N=2" in p.stdout
+    assert len(_exec_cong_cu(nk)) == 1 and "--toi-thieu 2" in _exec_cong_cu(nk)[0], nk
+
+
+@_bo_qua_neu_khong_posix
+def test_b21_iii_cong_cu_thieu_hoac_do_thi_dung(tmp_path: Path) -> None:
+    p, nk = _chay_g2(tmp_path, '{"required_nav_contract": 2}\n', G2_PS="cid-be", G2_EXEC_RC="1")
+    assert p.returncode != 0 and "G2 ĐỎ" in p.stderr, (p.stdout, p.stderr)
+    assert "G2_XONG" not in p.stdout
+    assert len(_exec_cong_cu(nk)) == 1
+
+
+@_bo_qua_neu_khong_posix
+@pytest.mark.parametrize("co,dat", [("", False), ("false", False), ("1", False), ("true", True)],
+                         ids=["vang", "false", "so-1", "true"])
+def test_b21_iv_khong_container_backend(tmp_path: Path, co: str, dat: bool) -> None:
+    p, nk = _chay_g2(tmp_path, '{"required_nav_contract": 2}\n', _G2_CO_GIATRI=co)
+    assert (p.returncode == 0) is dat, (p.stdout, p.stderr)
+    assert _exec_cong_cu(nk) == []
+    if dat:
+        assert "QLTS_G2_TRIEN_KHAI_NGUOI_ENABLED=true" in p.stderr  # cảnh báo IN RA, không im lặng
+
+
+@_bo_qua_neu_khong_posix
+@pytest.mark.parametrize(
+    "hop_dong",
+    [None, "", "khong phai json", '{"required_nav_contract": true}', '{"required_nav_contract": "2"}',
+     '{"required_nav_contract": -1}', '{"required_nav_contract": 0, "x": 1}', "[0]"],
+    ids=["vang", "rong", "hong", "true", "chuoi", "am", "hai-khoa", "mang"],
+)
+def test_b21_v_tep_vang_hoac_hong_thi_dung(tmp_path: Path, hop_dong) -> None:
+    p, nk = _chay_g2(tmp_path, hop_dong, G2_PS="cid-be")
+    assert p.returncode != 0 and "[G2]" in p.stderr, (p.stdout, p.stderr)
+    assert nk == ""
+
+
+def test_b21_vi_g2_sau_git_pull_truoc_step3_g3_sau_8b_truoc_8c() -> None:
+    dong = _DEPLOY.read_text(encoding="utf-8").split("\n")
+    _, g2_dau, g2_cuoi = _doan_giua(_MOC_G2)
+    _, g3_dau, g3_cuoi = _doan_giua(_MOC_G3)
+    pull = [i for i, d in enumerate(dong) if d.strip() == "git pull origin main"]
+    step3 = [i for i, d in enumerate(dong) if d.startswith("# Step 3:")]
+    step8c = [i for i, d in enumerate(dong) if d.startswith("# Step 8c:")]
+    assert len(pull) == 1 and len(step3) == 1 and len(step8c) == 1, (pull, step3, step8c)
+    assert pull[0] < g2_dau < g2_cuoi < step3[0], (pull, g2_dau, step3)
+    # G3: SAU khối "đi tiếp" của Step 8b (hậu kiểm SNI) và TRƯỚC ghi marker Step 8c.
+    hau_kiem_8b = max(i for i, d in enumerate(dong[:g3_dau]) if "Step 8b" in d)
+    assert hau_kiem_8b < g3_dau < g3_cuoi < step8c[0], (hau_kiem_8b, g3_dau, step8c)
+    than_g3 = "\n".join(dong[g3_dau:g3_cuoi])
+    assert " exec " not in than_g3, "G3 KHÔNG được `exec` sau migration (luật R1) — dùng `run --rm`"
+    assert "run --rm --no-deps --entrypoint python backend -m app.scripts.kiem_hop_dong_menu" in than_g3
+    assert '--resolve "$DOMAIN:443:127.0.0.1"' in than_g3 and "Host:" not in than_g3

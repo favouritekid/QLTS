@@ -1942,6 +1942,8 @@ _SCRIPT_PRODUCTION = [
     # Gói D lượt D1 (D1.7): công cụ L1/L2 runbook lùi — chạy TRÊN máy chủ, tra container redis bằng
     # `docker compose ps` trong thư mục triển khai production.
     "reset-gen-lui-d1.sh",
+    # Lượt L1b: đường DUY NHẤT dựng lại bốn dịch vụ ứng dụng khi lùi (RUNBOOK §8.1 Step 4/5/7).
+    "rollback-up.sh",
 ]
 
 
@@ -3971,6 +3973,21 @@ def test_moi_lenh_sau_khi_lui_deu_giu_tep_rollback():
             continue  # nginx build từ cây git là đúng, không cần tệp rollback
         if "-f docker-compose.rollback.yml" not in d:
             pham.append(f"{so}: {d.strip()[:90]}")
+    # Lượt L1b: §8.1 không còn `up` gõ tay — bốn dịch vụ lùi qua `scripts/rollback-up.sh`.
+    # Bất biến DỜI theo lệnh: mọi lệnh compose chạm service đã lùi TRONG script cũng phải mang
+    # tệp rollback, và script phải còn ÍT NHẤT một `up` (không thì phần này xanh rỗng).
+    nguon = _doc(_GOC / "scripts" / "rollback-up.sh").replace("\\\n", " ")
+    lenh_sc = [
+        d for d in nguon.splitlines()
+        if "docker compose" in d.split("#", 1)[0] and any(s in d for s in _SERVICE_PHAI_LUI + ["$DS", "${DS"])
+    ]
+    assert any(re.search(r"\bup\b", d) for d in lenh_sc), (
+        "scripts/rollback-up.sh không còn lệnh `docker compose … up` nào chạm dịch vụ đã lùi — "
+        "phần soi script đang canh hụt"
+    )
+    pham += [
+        f"rollback-up.sh: {d.strip()[:90]}" for d in lenh_sc if "-f docker-compose.rollback.yml" not in d
+    ]
     assert not pham, (
         "lệnh compose chạm service đã lùi mà THIẾU `-f docker-compose.rollback.yml`:\n  "
         + "\n  ".join(pham)
@@ -4600,6 +4617,22 @@ def _thieu_so_anh_quanh_no_build(
     return thieu
 
 
+def _bo_thut(dong: str) -> str:
+    return re.sub(r"\s+", " ", dong).strip()
+
+
+# Ngoại lệ HẸP (lượt L1b) — lệnh NGUYÊN VĂN (đã gộp khoảng trắng), mỗi dòng phải gặp ĐÚNG MỘT lần.
+# MFA pha B chỉ đổi env, CỐ Ý không build (bảng "đường B" của mục 6b: "chính lệnh `up -d` của mục
+# ấy (MFA pha B)"). Trước L1b nó xanh NHỜ lệnh build của mục Rollback ngay phía trên — phủ tình cờ,
+# không phải thiết kế; L1b bỏ build đó (Rollback đi qua `scripts/rollback-up.sh`) nên lộ ra. Có nên
+# đổi lệnh MFA sang `--no-build` + so ảnh–marker (nhánh còn lại của guard này) là câu hỏi OWNER.
+_NGOAI_LE_UP_KHONG_BUILD = frozenset({
+    "docker compose -f docker-compose.yml --env-file .env.production --profile production "
+    "up -d --no-deps --wait backend celery-worker celery-beat "
+    '|| { echo "DUNG LAI: up --wait hỏng — KHÔNG kiểm cờ trên container cũ."; exit 1; }',
+})
+
+
 def test_deploy_guide_build_du_moi_anh_ma_up_se_dung():
     """Bốn service ứng dụng có ảnh RIÊNG — Compose đặt tên `<project>-<service>`.
 
@@ -4626,6 +4659,7 @@ def test_deploy_guide_build_du_moi_anh_ma_up_se_dung():
     lenh = _lenh_ghep_trong_tai_lieu(_GUIDE)
     khoi_cua = _chi_so_khoi(_GUIDE)
     pham = []
+    ngoai_le_gap: list[str] = []
     da_build: set[str] = set()
     so_up = 0
     for so, dong in lenh:
@@ -4648,12 +4682,19 @@ def test_deploy_guide_build_du_moi_anh_ma_up_se_dung():
                     pham.append(f"{so}: `up --no-build` dựng {sv} mà thiếu {ly_do}")
             continue
         thieu = can - da_build
+        if thieu and _bo_thut(dong) in _NGOAI_LE_UP_KHONG_BUILD:
+            ngoai_le_gap.append(_bo_thut(dong))
+            continue
         if thieu:
             pham.append(
                 f"{so}: `up` dựng {sorted(thieu)} mà lệnh build ngay trước "
                 f"đó chỉ có {sorted(da_build) or 'không gì'}"
             )
     assert so_up, "không thấy lệnh `up` nào trong guide — bộ đọc lệnh đã mù"
+    assert sorted(ngoai_le_gap) == sorted(_NGOAI_LE_UP_KHONG_BUILD), (
+        "ngoại lệ `up` không build phải gặp ĐÚNG MỘT lần mỗi dòng (chết ⇒ dọn; chép lần hai ⇒ đỏ): "
+        f"{ngoai_le_gap}"
+    )
     assert not pham, (
         "hướng dẫn deploy tay dựng service bằng ảnh CŨ vì không build nó:\n  "
         + "\n  ".join(pham)
