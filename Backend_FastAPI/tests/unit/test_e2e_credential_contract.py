@@ -1348,7 +1348,7 @@ def _co_cam_heredoc_python(van_ban: str) -> list[str]:
     thay: list[str] = []
     for mo, than in _tach_heredoc(van_ban)[1]:
         if _loai_than_heredoc(mo) == "python":
-            thay += _co_cam_trong_script(than)
+            thay += _co_cam_trong_script(re.sub(r"\$\{\{.*?\}\}", "__GH__", than) if _HEREDOC.search(mo).group(1) else than)
     return thay
 
 
