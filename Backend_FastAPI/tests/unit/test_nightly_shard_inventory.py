@@ -868,7 +868,7 @@ def _cac_env(nut, ra: dict | None = None) -> dict:
         for k, v in nut.items():
             if k == "env" and isinstance(v, dict):
                 for ten, gt in v.items():
-                    ra.setdefault(str(ten).lower(), []).append(str(gt))
+                    ra.setdefault(str(ten), []).append(str(gt))
             _cac_env(v, ra)
     elif isinstance(nut, list):
         for v in nut:
