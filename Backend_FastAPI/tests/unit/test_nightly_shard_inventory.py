@@ -894,7 +894,7 @@ def _run_noi_suy_ngu_canh_ngoai(goc: Path) -> tuple[list[str], list[str], int]:
         rel = p.relative_to(goc).as_posix()
         tep.append(rel)
         cay = yaml.safe_load(p.read_text(encoding="utf-8"))
-        env = _cac_env(cay)
+        env = {}
         for duong, than in _cac_khoi_run(cay):
             so_khoi += 1
             cac = list(_BIEU_THUC_GH.finditer(than))
