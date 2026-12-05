@@ -121,6 +121,15 @@ class ResourceNotFoundError(BaseAppException):
     error_code = "RESOURCE_NOT_FOUND"
 
 
+class QuotaTableCurrentYearUnavailable(ResourceNotFoundError):
+    """Menu L1b: ``system_config.current_intake_year`` vắng / sai kiểu / ngoài biên ⇒ API quyền "Bảng chỉ tiêu năm" 404 và
+    menu ẩn ĐÚNG mục ấy (lớp con ``ResourceNotFoundError`` ⇒ bộ đánh giá menu coi là TỪ CHỐI, không phải 503). Thân chung
+    như cổng Thư ký — không lộ lý do (lý do nằm ở log ``quota_table_current_year_invalid``)."""
+
+    detail = "Không tìm thấy"
+    error_code = "RESOURCE_NOT_FOUND"
+
+
 class UserNotFoundError(ResourceNotFoundError):
     """User not found in database."""
 
