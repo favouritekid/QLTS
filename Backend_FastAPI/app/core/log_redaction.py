@@ -1152,7 +1152,6 @@ _MUC_LOGGER: tuple[tuple[str, int], ...] = (
     # httpcore: log DEBUG theo từng pha kết nối. urllib3 (Sentry SDK dùng): DEBUG in
     # đường dẫn request — cùng khuôn, hạ luôn.
     ("httpx", logging.WARNING),
-    ("httpcore", logging.WARNING),
     ("urllib3", logging.WARNING),
 )
 
