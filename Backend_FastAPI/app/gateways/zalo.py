@@ -155,7 +155,7 @@ class ZaloSendResult:
     #: Z1 / Codex lượt 1 K1: KHÔNG vào ``repr`` / ``str`` (dataclass dựng ``__repr__``
     #: từ các trường ``repr=True``); ra ngoài chỉ qua ``normalize_zalo_code`` /
     #: ``zalo_error_code_text``.
-    error_code: Any = field(default=0, repr=False)
+    error_code: Any = 0
     error_message: str = ""
     quota_remaining: Optional[int] = None
 
