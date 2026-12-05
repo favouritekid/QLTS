@@ -76,7 +76,7 @@ def _admin_expected() -> list[str]:
     """Mục Admin PHẢI thấy, theo thứ tự bản kê: ``NAV_CATALOG`` − ``NAV_ADMIN_HIDDEN_BY_DESIGN``. Khoá lạ trong hằng ⇒ ném."""
     if set(NAV_ADMIN_HIDDEN_BY_DESIGN) - set(NAV_CATALOG):
         raise AdminHiddenNotInCatalog()
-    return [h for h in NAV_CATALOG if h not in NAV_ADMIN_HIDDEN_BY_DESIGN]
+    return list(NAV_CATALOG)
 
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
