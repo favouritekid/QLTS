@@ -1153,7 +1153,6 @@ _MUC_LOGGER: tuple[tuple[str, int], ...] = (
     # đường dẫn request — cùng khuôn, hạ luôn.
     ("httpx", logging.WARNING),
     ("httpcore", logging.WARNING),
-    ("urllib3", logging.WARNING),
 )
 
 
