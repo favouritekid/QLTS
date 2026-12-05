@@ -262,6 +262,7 @@ async def zalo_webhook(
                 log.warning(
                     "Zalo user_feedback malformed — 200-acked, not persisted",
                     error_type=type(e).__name__,
+                    error=str(e),
                 )
             except Exception as e:
                 # Z1 / Codex lượt 2 K2b: chỉ tên lớp lỗi — KHÔNG ``log.exception`` / ``exc_info``:
