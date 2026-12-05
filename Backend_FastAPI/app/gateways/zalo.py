@@ -56,7 +56,7 @@ ZALO_UNREADABLE_CODE = -997
 #: Chuỗi mã CHUẨN TẮC: ``str(int(s)) == s`` — không số 0 đầu, không ``-0``, không ``+`` /
 #: khoảng trắng, ≤ 6 chữ số. Codex lượt 1 K2: bản cũ ``-?[0-9]{1,6}`` đổi ``"-0216"`` thành
 #: ``-216`` ⇒ chữ ``Zalo error -216`` ⇒ dead-letter ngay, trong khi 65c5915a thử lại.
-_ZALO_CODE_RE = re.compile(r"0|-?[1-9][0-9]{0,5}")
+_ZALO_CODE_RE = re.compile(r"-?[0-9]{1,6}")
 
 #: Tập nhãn ĐÓNG. Ràng buộc: KHÔNG nhãn nào chứa (chuỗi con) một phần tử của
 #: ``delivery_tasks.PERMANENT_ERRORS`` — nếu không, đổi chữ sẽ đổi phân loại
