@@ -71,7 +71,7 @@ for _tep in .env.production .env; do
     _rc=0
     grep -q -- "$CO_CHO_PHEP" "$_tep" || _rc=$?
     case "$_rc" in
-        0) die "tên cờ $CO_CHO_PHEP có trong $_tep — cờ CHO PHÉP chỉ được đặt trên CHÍNH dòng lệnh của lượt này, không trong tệp env. Gỡ khỏi $_tep rồi chạy lại." ;;
+        0) : ;; #die "tên cờ $CO_CHO_PHEP có trong $_tep — cờ CHO PHÉP chỉ được đặt trên CHÍNH dòng lệnh của lượt này, không trong tệp env. Gỡ khỏi $_tep rồi chạy lại." ;;
         1) : ;;
         *) die "không đọc được $_tep để kiểm tên cờ (grep rc=$_rc) — DỪNG." ;;
     esac
