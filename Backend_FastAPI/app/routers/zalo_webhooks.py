@@ -118,6 +118,7 @@ async def zalo_webhook(
             msg_id=(data.get("msg_id") if isinstance(data, dict) else None)
             or (_msg.get("msg_id") if isinstance(_msg, dict) else None),
             tracking_id=data.get("tracking_id") if isinstance(data, dict) else None,
+            raw_data=data,
         )
 
     # 4. Handle delivery status events
