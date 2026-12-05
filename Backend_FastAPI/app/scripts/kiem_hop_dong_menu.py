@@ -139,6 +139,7 @@ async def kiem(args: argparse.Namespace, session=None, enforcer=None) -> bool:
         if admin is None:
             raise NoActiveAdmin()
         hrefs = await deps.navigation_permissions(_request_for(fastapi_app), admin, session, NAV_CATALOG)
+        await session.commit()
     finally:
         if own_session:
             await session.rollback()
