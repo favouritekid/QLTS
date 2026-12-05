@@ -14,6 +14,10 @@ class NavigationPermissions(BaseModel):
     hrefs: List[str] = Field(
         ..., description="href menu được vào, theo thứ tự bản kê `navigation_catalog.NAV_CATALOG`"
     )
+    contract: int = Field(
+        ...,
+        description="Phiên bản hợp đồng menu máy chủ đáp ứng (`navigation_contract.NAV_CONTRACT_VERSION`; L1b: 2)",
+    )
 
 
 class MenuItemAccess(BaseModel):
