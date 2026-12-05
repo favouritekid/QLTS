@@ -261,6 +261,9 @@ jobs:
       APP_ENV: test
       DATABASE_URL: postgresql+asyncpg://test:test@localhost:5432/qlts_test
       REDIS_URL: redis://localhost:6379/0
+      # Gói D lượt D4b-1 (D4B-10): Redis THẬT RIÊNG cho ca "đầy bộ nhớ" — xem service `redis-oom` bên dưới. Lát nào được
+      # chia tệp `tests/integration/test_d4b1_cau_dao_oom_real_redis.py` cũng phải có nó ⇒ khai cho MỌI lát.
+      REDIS_OOM_TEST_URL: redis://localhost:6390/0
       SECRET_KEY: test-secret-key-for-ci-only
       JWT_SECRET_KEY: test-jwt-secret-for-ci-only
       MAIL_USERNAME: ci-test@example.com
@@ -286,6 +289,18 @@ jobs:
         image: redis:7-alpine
         ports:
           - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      # Gói D lượt D4b-1 (D4B-10, R132 điều kiện 2): Redis 7 THẬT RIÊNG cho ca "đầy bộ nhớ"
+      # (`tests/integration/test_d4b1_cau_dao_oom_real_redis.py` tự `CONFIG SET maxmemory` + `noeviction` lúc chạy rồi trả lại;
+      # máy RIÊNG nên không làm bẩn service `redis` dùng chung). ĐỒNG BỘ với `ci-chon-ca.yml` / `nightly-backend-pytest.yml`.
+      redis-oom:
+        image: redis:7-alpine
+        ports:
+          - 6390:6379
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 10s

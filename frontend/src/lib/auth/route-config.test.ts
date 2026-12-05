@@ -53,8 +53,10 @@ describe("getDefaultDashboard", () => {
     expect(getDefaultDashboard("manager")).toBe("/dashboard");
   });
 
-  it("returns /dashboard for unknown role", () => {
-    expect(getDefaultDashboard("unknown")).toBe("/dashboard");
+  // K6: kỳ vọng ĐỔI có chủ đích. Trước: vai lạ ra `/dashboard` (trang quản trị — fail-open). Giờ cùng bảng với proxy /
+  // postLoginTarget (`lib/auth/home-path.ts`): vai lạ ra trang dự phòng `/profile`.
+  it("returns the /profile fallback for unknown role (not the admin dashboard)", () => {
+    expect(getDefaultDashboard("unknown")).toBe("/profile");
   });
 });
 

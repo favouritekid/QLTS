@@ -19,6 +19,37 @@ log = logging.getLogger(__name__)
 # Shared FakeServer for LUA script support across all test connections
 _fake_server = fakeredis.FakeServer()
 
+# Gói D lượt D4b-1 (P2): ánh xạ URL → FakeServer RIÊNG. Trước đây MỌI URL về MỘT ``_fake_server`` ⇒ ca "hai Redis" (cache /
+# bảo mật) xanh vô nghĩa (cả hai client cùng một server — CLAUDE.md §3). Mặc định KHÔNG đổi: URL chưa đăng ký vẫn về
+# ``_fake_server`` (REDIS_URL, broker, kết quả Celery, slowapi… như trước). Chỉ URL được ``register_fake_server_for_url``
+# mới có server riêng; ca D4B-0 (``tests/security/test_d4b1_dinh_tuyen_redis_bao_mat.py``) chứng minh hai server tách thật.
+_servers_by_url: dict = {}
+
+
+def register_fake_server_for_url(url: str) -> "fakeredis.FakeServer":
+    """Gắn ``url`` với một FakeServer RIÊNG (tạo mới nếu chưa có) và trả nó. Client dựng sau đó bằng ``from_url(url)``
+    (async / sync / classmethod) đều tới server này."""
+    server = _servers_by_url.get(url)
+    if server is None:
+        server = fakeredis.FakeServer()
+        _servers_by_url[url] = server
+    return server
+
+
+def unregister_fake_server_for_url(url: str) -> None:
+    """Gỡ ánh xạ của ``url`` (client dựng SAU đó lại về ``_fake_server``)."""
+    _servers_by_url.pop(url, None)
+
+
+def _server_for_url(url) -> "fakeredis.FakeServer":
+    return _servers_by_url.get(url, _fake_server) if isinstance(url, str) else _fake_server
+
+
+def _url_tu_tham_so(args, kwargs):
+    if args:
+        return args[0]
+    return kwargs.get("url")
+
 # Save originals for potential restore
 _original_from_url_async = redis.asyncio.from_url
 _original_from_url_sync = redis.from_url
@@ -30,7 +61,7 @@ def _fake_redis_from_url_async(*args, **kwargs):
     """Intercept async redis.from_url → return FakeRedis."""
     decode_responses = kwargs.get("decode_responses", True)
     return fakeredis.aioredis.FakeRedis(
-        server=_fake_server, decode_responses=decode_responses
+        server=_server_for_url(_url_tu_tham_so(args, kwargs)), decode_responses=decode_responses
     )
 
 
@@ -38,7 +69,7 @@ def _fake_redis_from_url_sync(*args, **kwargs):
     """Intercept sync redis.from_url → return FakeStrictRedis."""
     decode_responses = kwargs.get("decode_responses", True)
     return fakeredis.FakeStrictRedis(
-        server=_fake_server, decode_responses=decode_responses
+        server=_server_for_url(_url_tu_tham_so(args, kwargs)), decode_responses=decode_responses
     )
 
 
@@ -54,7 +85,7 @@ def _fake_redis_cls_from_url(cls, url, **kwargs):
     """
     if cls is redis.Redis:
         return fakeredis.FakeStrictRedis(
-            server=_fake_server, decode_responses=kwargs.get("decode_responses", False)
+            server=_server_for_url(url), decode_responses=kwargs.get("decode_responses", False)
         )
     return _original_redis_cls_from_url.__func__(cls, url, **kwargs)
 

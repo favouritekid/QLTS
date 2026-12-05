@@ -72,6 +72,9 @@ docker compose watch          # or just: dev.cmd
 # Production — `-f` và `--env-file` là BẮT BUỘC, không phải tuỳ chọn.
 # Liệt kê service TƯỜNG MINH: `up -d` trần cuốn cả nginx vào, thay thẳng
 # container đang phục vụ bằng một cấu hình chưa được đo lần nào.
+# ⚠️ Lệnh dưới TẠO LẠI celery-worker: việc ACK sớm đang chạy lúc đó có thể MẤT (hạn dừng
+#    mặc định chỉ 10 s, không ngừng nhận việc trước). Đọc mục 6b của
+#    Documents/PRODUCTION_DEPLOY_GUIDE.md TRƯỚC khi chạy.
 docker compose -f docker-compose.yml --env-file .env.production \
     --profile production up -d --wait postgres redis backend celery-worker celery-beat frontend
 # nginx đi qua cổng candidate — xem "Nginx & Deploy" bên dưới
@@ -330,6 +333,9 @@ Bốn service ứng dụng chỉ khai `build:`, **không** khai `image:` — nê
 
 ```bash
 QLTS_ROLLBACK_TAG=<tag> bash scripts/rollback-preflight.sh   # TRƯỚC khi chạm CSDL
+# ⚠️ Lệnh dưới cũng TẠO LẠI celery-worker (đổi ảnh): việc ACK sớm đang chạy lúc đó có thể
+#    MẤT. Nếu còn thời gian, đọc mục 6b của Documents/PRODUCTION_DEPLOY_GUIDE.md và làm
+#    bước 1–2 của nó NGAY TRƯỚC lệnh này.
 docker compose -f docker-compose.yml -f docker-compose.rollback.yml \
     --env-file .env.production --profile production up -d --wait \
     backend celery-worker celery-beat frontend

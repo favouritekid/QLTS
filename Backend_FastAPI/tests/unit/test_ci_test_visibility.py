@@ -1289,8 +1289,21 @@ PHAN_VUNG_CAN_TIER2 = ["a", "c", "d"]
 #: `tests/integration/test_failure_counter_real_redis.py` (tệp MỚI — D2-1 / D2-5 đua trên Redis
 #: THẬT, phải ở lát có service redis). THÊM selector nên digest phải đổi (66 → 67 selector);
 #: giá trị cũ là `7edd91275be695580c588e78e0e3f3c31ae29b07c546194eaad43e40fb296753`.
+#: Cập nhật 03-12-2026 (gói P3a, R124): Tier 2d nhận `tests/api/test_p3_doc_lai_duoi_khoa.py` (tệp MỚI — đọc lại dưới
+#: khoá: cấp phiên / đặt lại / tự đổi mật khẩu + một vị từ "còn hoạt động"; HTTP + Postgres thật). THÊM selector nên
+#: digest phải đổi (67 → 68 selector); giá trị cũ là
+#: `66552638da89b1fcbdb4ec7149155a23b66149f45505b9709296bda3cefbebc2`.
+#: Cập nhật 03-12-2026 (menu đồng bộ quyền lượt L1, nhánh tách từ b18b7246 — song song với P3a): Tier 2c nhận
+#: `tests/api/test_menu_dong_bo_quyen_api.py` (tệp MỚI — request THẬT `GET /api/me/navigation`). Trên nhánh L1 một
+#: mình: 67 → 68 selector, digest `b660be3725a77ce3abccfc53f876768eed1d3aaab3a0eb383c162f6597b479d0`.
+#: Cập nhật 04-12-2026 (ghép main 07a92db3 vào L1): HỢP hai phía = 67 selector gốc + P3a + menu L1 = 69 selector;
+#: giá trị cũ là `82e07a472365eebb16c7c0dcd12bde2e18da9bb41cdb23214ed9a58190751d7b` (main, 68 selector).
+#: Cập nhật 04-12-2026 (dời lát): `tests/api/test_menu_dong_bo_quyen_api.py` RỜI Tier 2c sang `Tier 5n` (Tier 2c vượt
+#: trần 75 phút — số đo ở chú thích trên `Tier 5n` trong workflow). BỎ selector khỏi Tier 2 (69 → 68) ⇒ digest về lại
+#: đúng giá trị của main; giá trị cũ là `eda96cdb14803b997b969aaca8790c6f8125e0a78e8768fcbc5dec63729a4e59`. Tệp KHÔNG
+#: rời cổng PR: nó vẫn ở đúng một lát (5n).
 SHA_HOP_SELECTOR_TIER2 = (
-    "66552638da89b1fcbdb4ec7149155a23b66149f45505b9709296bda3cefbebc2"
+    "82e07a472365eebb16c7c0dcd12bde2e18da9bb41cdb23214ed9a58190751d7b"
 )
 
 # --- Phân hoạch Tier 4 (SPLIT 18-09-2026) -------------------------------------

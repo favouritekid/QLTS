@@ -35,7 +35,7 @@ class LoginHistory(Base):
         Index('ix_login_history_user_fp_response', 'user_id', 'device_fingerprint', 'user_response'),
     )
 
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     user_id = Column(
         Integer, ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True
     )

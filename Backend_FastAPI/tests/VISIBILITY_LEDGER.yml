@@ -26,3 +26,21 @@
 #
 # Được nâng lên whole-file selector ⇒ PHẢI XOÁ mục tương ứng, nếu không cổng
 # báo ledger lỗi thời.
+
+- path: tests/services/test_mfa.py
+  status: partial
+  reason: >-
+    Gói P3a (03-12-2026, R124, mục 25): mfa_service.create_mfa_token nay BẮT BUỘC password_fp (claim pwf) và
+    /verify-mfa từ chối token thiếu claim ấy, nên ba lời gọi tự nặn mfa_token trong tệp buộc phải đổi (hai ca
+    đơn vị TestMfaToken truyền vân tay hằng; test_mfa_token_cannot_access_mfa_setup dùng helper chung
+    tests/fixtures/mfa_tokens.py) — không sửa thì nightly ném TypeError. Tệp là PARTIAL có sẵn (năm nodeid ở lát
+    2c, phần còn lại chạy nightly); lượt P3a không được chạy pytest để chứng minh cả tệp xanh trước khi nâng lên
+    whole-file. Bất biến mới (pwf) canh ở lát 2d (tests/api/test_p3_doc_lai_duoi_khoa.py A5 / A6). Chạy xanh
+    trọn tệp rồi thì nâng lên whole-file và xoá mục này.
+  blob: 967c482f938df0771ba375bf6d7d2db609c162a1
+  nodeids:
+    - tests/services/test_mfa.py::TestBackupCodeEdgeCases
+    - tests/services/test_mfa.py::TestMfaVerificationRateLimiting
+    - tests/services/test_mfa.py::TestMfaRateLimiting::test_mfa_attempts_tracked_in_redis
+    - tests/services/test_mfa.py::TestMixedAbuseScenarios::test_e2_cycling_login_mfa_fail_cumulative_lockout
+    - tests/services/test_mfa.py::TestMfaSetupEdgeCases::test_f4_regenerate_backup_codes_invalidates_old

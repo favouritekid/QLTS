@@ -26,7 +26,7 @@ from .celery_utils import celery_app
 from .config import settings
 from .database import engine as async_db_engine
 from .database import redis_client as main_redis_client
-from .database import safe_redis_ping
+from .database import check_security_redis, safe_redis_ping
 from .database import AsyncSessionLocal  # For auto-sync templates
 from .core.rate_limits import (  # ✅ MIGRATED: Use new centralized rate limits module
     configure_rate_limiting,
@@ -77,6 +77,7 @@ from .routers import (
     leads,
     reopen_requests,  # ✅ Lead reopen Phase B: officer-request inbox
     meta,  # ✅ Public metadata (KPI catalog)
+    navigation,  # Menu đồng bộ quyền L1: GET /api/me/navigation (mục menu người gọi được vào)
     monitoring,
     notification_consents,  # ✅ PHASE B7: Notification Consent management
     notification_delivery_ops,  # ✅ PHASE B8: Delivery ops admin API
@@ -374,8 +375,10 @@ async def lifespan(app: FastAPI):
         # /api/pipeline/all + /api/notifications/preferences even though the
         # template grants them, because the alembic seed predates those
         # entries. Production explicitly stays opt-out per safety branch
-        # below (line 458-462) — manual POST /api/admin/roles/sync-all-from-
-        # templates is the prod path.
+        # below (line 458-462). R128 Q5 (03-12-2026): the manual POST
+        # /api/admin/roles/sync-all-from-templates?dry_run=false is BLOCKED
+        # outside an isolated test DB (casbin_template_resync_guard.py) — prod
+        # policy changes go through migrations.
         if settings.AUTO_SYNC_TEMPLATES and settings.APP_ENV in {"development", "test"}:
             from app.services.casbin_service import CasbinPolicyService
             
@@ -412,7 +415,9 @@ async def lifespan(app: FastAPI):
         elif settings.AUTO_SYNC_TEMPLATES and settings.APP_ENV == "production":
             log.warning(
                 "⚠️ AUTO_SYNC_TEMPLATES is enabled but ignored in production. "
-                "Use POST /api/admin/roles/sync-all-from-templates for manual sync."
+                "Template re-sync is blocked on production (R128 Q5, "
+                "app/services/casbin_template_resync_guard.py) — add/remove "
+                "casbin_rule rows by migration instead."
             )
         elif settings.AUTO_SYNC_TEMPLATES:
             # APP_ENV is some non-canonical value (e.g., 'staging', 'qa'). Auto-sync
@@ -466,6 +471,14 @@ async def lifespan(app: FastAPI):
             " Redis-backed requests, Socket.IO refused, auto-reconnect)",
             error_type=type(e).__name__,
         )
+
+    # D4b-1: Redis bảo mật (họ khoá phiên / thu hồi / MFA…). Cùng luật E2: KHÔNG chặn khởi động — đường xác thực tự
+    # fail-closed 503 khi nó không trả lời. ``check_security_redis`` tự log (chưa tách ⇒ INFO; chính sách khác
+    # ``noeviction`` ⇒ CRITICAL). Điều kiện R132-3 (thiếu biến ⇒ không khởi động) để lượt D4c — xem bàn giao D4b-1.
+    try:
+        await asyncio.wait_for(check_security_redis(), timeout=5.0)
+    except Exception as e:
+        log.error("❌ Redis bảo mật không kiểm được lúc khởi động", error_type=type(e).__name__)
 
     # === Server-side force-disconnect enforcement (per-worker, fail-CLOSED) ===
     # E2: ``start_socket_enforcement`` never raises because Redis is down. It
@@ -606,6 +619,17 @@ async def lifespan(app: FastAPI):
         log.error(
             "Error closing main Redis client connection during shutdown.", error=str(e)
         )
+
+    # D4b-1: đóng client Redis bảo mật khi đã tách (chưa tách ⇒ ``None``, không có gì để đóng).
+    if database.security_redis_client is not None:
+        try:
+            await database.security_redis_client.aclose()
+            log.info("✅ Security Redis client connection closed.")
+        except Exception as e:
+            log.error(
+                "Error closing security Redis client connection during shutdown.",
+                error_type=type(e).__name__,
+            )
 
 
 # === KHỞI TẠO APP ===
@@ -892,6 +916,7 @@ fastapi_app.include_router(kpi_config.router)  # ✅ PHASE 5: KPI Configuration 
 fastapi_app.include_router(kpi_planning.router)  # ✅ PHASE A6: KPI Planning Engine
 fastapi_app.include_router(kpi_setup.router)  # ✅ KPI Setup: Coverage Dashboard
 fastapi_app.include_router(meta.router)  # ✅ Public metadata (KPI catalog, no auth)
+fastapi_app.include_router(navigation.router)  # Menu đồng bộ quyền L1 (router declares /api/me prefix; chỉ cần đăng nhập — R128 Q2)
 fastapi_app.include_router(public_admissions.router)  # ✅ Public admissions portal (no auth)
 fastapi_app.include_router(public_leads.router)  # ✅ Public website lead intake (no auth, X-API-Key)
 # ✅ SMS MARKETING MODULE (Phase 1): router stubs wired in PR-1; routes filled PR-2..5.
@@ -1023,6 +1048,16 @@ async def detailed_health_check(db: AsyncSession = Depends(database.get_db)):
     except Exception as e:
         is_healthy = False
         log.error("Health check failed (Redis Cache)", error=str(e))
+
+    # 2b. Redis bảo mật (D4b-1). Thân phản hồi công khai KHÔNG thêm khoá (R102): Redis bảo mật không trả lời ⇒ gộp vào
+    # ``redis_cache`` = down + 503. Chính sách khác ``noeviction`` chỉ log CRITICAL (bên trong ``check_security_redis``).
+    try:
+        if not await asyncio.wait_for(check_security_redis(), timeout=2.0):
+            raise RuntimeError("Security Redis check did not succeed")
+    except Exception as e:
+        is_healthy = False
+        checks["redis_cache"]["status"] = "down"
+        log.error("Health check failed (Security Redis)", error_type=type(e).__name__)
 
     # 3. Celery
     try:

@@ -88,6 +88,37 @@ celery_app.conf.update(
     worker_prefetch_multiplier=1,   # No prefetching - prevents task starvation
     worker_max_tasks_per_child=50,  # Recycle worker after 50 tasks (memory safety)
 
+    # Thay tiến trình con khi nó phình (R135, 03-12-2026): 256_000 KiB = 250 MiB.
+    #
+    # ⚠️ ĐƠN VỊ LÀ KiB — không phải byte, không phải MiB. Đọc từ chính mã trong
+    # `requirements.txt` (celery 5.5.3 / billiard 4.2.2): `billiard/pool.py` so
+    # `mem_rss()` với đúng giá trị này và in "(<used>KiB / <max>KiB)";
+    # `billiard/compat.py::mem_rss` trả `ru_maxrss` quy ra kB (Linux); trợ giúp
+    # `celery worker --max-memory-per-child` ghi "in KiB". Đặt nhầm byte
+    # (`250 * 1024 * 1024`) là 250 GiB ⇒ cờ nằm đó mà KHÔNG BAO GIỜ thay con.
+    #
+    # Cách Celery dùng nó (đọc `billiard/pool.py::workloop`): kiểm SAU khi việc vừa
+    # chạy xong và kết quả đã gửi đi; vượt ngưỡng ⇒ con thoát (EX_RECYCLE) và được
+    # thay — KHÔNG giết giữa việc. ⚠️ `ru_maxrss` là ĐỈNH RSS từ lúc con sinh ra,
+    # không phải mức hiện tại: một lần vọt qua ngưỡng là con bị thay ở ranh giới
+    # việc kế, dù ngay sau đó bộ nhớ đã nhả.
+    #
+    # Vì sao 256_000 (số đo production chỉ-đọc 03-12-2026, `--concurrency=2`,
+    # 60 mẫu cgroup / 30 phút, 180 dòng RSS theo tiến trình): con mới sinh ~125 MiB (128.504 KiB), sau vài việc lên
+    # 160–235 MiB và giữ (cao nhất 240.948 KiB); tiến trình chính ~152 MiB
+    # (155.408 KiB). Phải CAO HƠN mức con mới sinh và mức giữ ổn định, kẻo con
+    # bị thay liên tục (mỗi lần sinh lại ~125 MiB, rồi lại phình) — 256.000 cao
+    # hơn mức giữ cao nhất 6 %. Và phải đủ THẤP để một chính + hai con ở ngưỡng
+    # còn dưới trần container 768M (`docker-compose.yml`, service celery-worker):
+    # 155.408 + 2 × 256.000 = 667.408 KiB = 651,8 MiB < 768 MiB, chừa ~116 MiB cho
+    # một việc vọt giữa hai lần kiểm. Cộng RSS từng tiến trình là cận TRÊN (trang
+    # dùng chung giữa cha / con bị đếm nhiều lần).
+    #
+    # MỘT nguồn chuẩn: chỉ đặt ở ĐÂY. Không thêm `--max-memory-per-child` vào lệnh
+    # chạy trong compose (cờ dòng lệnh thắng cấu hình, và không ai thấy hai nơi
+    # lệch nhau). Khoá bởi `tests/unit/test_celery_worker_bo_nho.py`.
+    worker_max_memory_per_child=256_000,
+
     # --- Result Backend ---
     result_expires=86400,  # 24 hours - prevents Redis memory growth
 

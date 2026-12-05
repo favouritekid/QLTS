@@ -1,5 +1,7 @@
 # app/services/user_service.py
 import contextlib
+import hashlib
+import hmac
 import re
 import secrets
 from app.core.log_redaction import (  # V6 vòng 5: lỗi CSDL ra ngoài log ⇒ tóm tắt; R46: loại lỗi, không chữ
@@ -29,6 +31,7 @@ from ..utils.exceptions import (  # ✅ PHASE 1: Custom exceptions (protocol-ind
     BaseAppException,
     BusinessRuleViolation,
     CacheServiceError,
+    ConflictError,
     DuplicateResourceError,
     InvalidCredentials,
     InvalidToken,
@@ -40,6 +43,7 @@ from ..core.constants import UserRole
 
 # ✅ 1. SỬA LỖI: Thêm import `safe_redis_pipeline` (sửa NameError)
 from ..database import (
+    RedisTarget,
     RedisUnavailableError,
     redis_compare_and_set_or_raise,
     redis_delete_or_raise,
@@ -1317,14 +1321,98 @@ def _reset_gen_key(user_id: int) -> str:
 
 
 def is_account_active(user: models.User) -> bool:
-    """Vị từ trạng thái tài khoản — MỘT nguồn cho cổng cấp token khi đăng nhập (``routers/auth._deny_if_not_active``)
-    và cho trang đặt lại mật khẩu (R97). Danh sách TRẮNG ``"active"``: mọi giá trị khác (inactive / pending / banned /
-    suspended / locked…) là không hoạt động.
+    """Vị từ trạng thái tài khoản — MỘT nguồn (no-65 b, gói P3a) cho: cổng cấp token khi đăng nhập
+    (``routers/auth._deny_if_not_active``), trang đặt lại mật khẩu (R97, cả bước đọc lại dưới khoá 7b) và cổng HTTP của
+    request ĐÃ đăng nhập (``core/deps._require_active_status`` — deps là tầng chủ của CỔNG, vị từ ở đây). Danh sách TRẮNG
+    ``"active"``: mọi giá trị khác (inactive / pending / banned / suspended / locked…) là không hoạt động.
 
     KHÔNG liên quan khoá TẠM do sai mật khẩu nhiều lần (``account_lockout:{username}`` trong Redis): khoá ấy không đổi
     ``user.status``, và đặt lại mật khẩu là đường người dùng tự gỡ nó.
     """
     return user.status == "active"
+
+
+# =============================================================================
+# ĐỌC LẠI DƯỚI KHOÁ HÀNG (gói P3a — mục 25 + no-65 a + nhánh "tự đổi mật khẩu", R124)
+# =============================================================================
+# Kiểu lỗi chung: "kiểm được phép" ở một lúc (mật khẩu đúng, tài khoản hoạt động), "hành động" (cấp phiên / đổi mật
+# khẩu) ở lúc sau; giữa hai lúc người khác đổi mật khẩu hay khoá tài khoản. Cách đóng: ngay trước khi hành động, giữ
+# khoá dòng ``user`` của CHÍNH tài khoản ấy rồi đọc lại; mật khẩu khác lúc kiểm ⇒ từ chối.
+#
+# Không có cột phiên bản mật khẩu (và gói này KHÔNG migration) ⇒ "mật khẩu lúc kiểm" được nhận diện bằng VÂN TAY của
+# hash: HMAC-SHA256, khoá suy từ ``JWT_SECRET_KEY`` + nhãn miền riêng, 32 ký tự hex. Vân tay đi vào ``mfa_token``
+# (claim ``pwf``) — KHÔNG đưa hash thô vào JWT (payload JWT ai cũng đọc được ⇒ bẻ ngoại tuyến). Xoay ``JWT_SECRET_KEY``
+# vốn đã làm mọi token chết, nên khoá suy từ nó không thêm biến môi trường nào.
+#
+# Thứ tự khoá (kế hoạch P3 §2): mỗi đường chỉ giữ MỘT dòng ``user`` (của chính tài khoản), lấy TRƯỚC mọi khoá hàng
+# ``user_session``. Cấp phiên giữ ``FOR UPDATE`` như trước P3; đặt lại / tự đổi mật khẩu dùng ``FOR NO KEY UPDATE`` —
+# đúng khoá của ``UPDATE "user"`` không đổi cột khoá (flush sau đó không phải nâng khoá) và tương thích ``FOR KEY SHARE``
+# mà giao dịch khác (vd. Quản trị khoá hàng loạt chính người ấy làm người tham chiếu) đang giữ.
+
+_PASSWORD_FINGERPRINT_LABEL = b"qlts/password-fingerprint/v1"
+
+#: Cột đọc lại dưới khoá — DANH SÁCH tường minh, không refresh cả đối tượng (quan hệ lười nạp trong async ⇒
+#: ``MissingGreenlet``). ``role`` / ``password_reset_required`` / ``mfa_enabled`` / ``unit_id`` đọc lại để token và ảnh
+#: chụp người dùng trả về hết cũ; chỉ ``status`` và ``password_hash`` quyết từ chối.
+ACCOUNT_RECHECK_COLUMNS = ("status", "password_hash", "password_reset_required", "role", "unit_id", "mfa_enabled")
+
+#: Chế độ khoá dòng ``user`` (tham số ``with_for_update`` của ``Session.refresh``; ``key_share`` ⇒ ``FOR NO KEY UPDATE``
+#: trên PostgreSQL — đã kiểm ở SQLAlchemy 2.0.44 đang ghim: ``ForUpdateArg._from_argument`` + ``for_update_clause``).
+ROW_LOCK_UPDATE = "update"
+ROW_LOCK_NO_KEY_UPDATE = "no_key_update"
+_ROW_LOCK_ARGS = {ROW_LOCK_UPDATE: True, ROW_LOCK_NO_KEY_UPDATE: {"key_share": True}}
+
+RECHECK_OK = "ok"
+RECHECK_INACTIVE = "inactive"
+RECHECK_PASSWORD_CHANGED = "password_changed"
+
+#: R124 câu 6 (owner duyệt nguyên văn): hai lượt tự đổi mật khẩu chồng nhau ⇒ lượt sau nhận 409 với câu này.
+PASSWORD_CHANGED_ELSEWHERE_DETAIL = "Mật khẩu vừa được thay đổi ở nơi khác. Vui lòng đăng nhập lại."
+
+
+def password_fingerprint(password_hash: str) -> str:
+    """Vân tay của MỘT hash mật khẩu — MỘT nguồn cho ``/login`` (chụp ngay sau khi kiểm), claim ``pwf`` của
+    ``mfa_token`` và mọi phép so dưới khoá (:func:`recheck_account_locked`).
+
+    Hash rỗng / không phải chuỗi ⇒ ``ValueError`` (không có "vân tay mặc định" nào khớp được).
+    """
+    if not isinstance(password_hash, str) or not password_hash:
+        raise ValueError("password_hash must be a non-empty string")
+    khoa = hmac.new(settings.JWT_SECRET_KEY.encode("utf-8"), _PASSWORD_FINGERPRINT_LABEL, hashlib.sha256).digest()
+    return hmac.new(khoa, password_hash.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
+
+
+async def recheck_account_locked(
+    db: AsyncSession,
+    user: models.User,
+    *,
+    password_fp: str,
+    lock: str,
+    require_active: bool = True,
+) -> str:
+    """Giữ khoá dòng ``user`` (chế độ ``lock``) rồi đọc lại :data:`ACCOUNT_RECHECK_COLUMNS`; trả MỘT trong
+    :data:`RECHECK_OK` / :data:`RECHECK_INACTIVE` / :data:`RECHECK_PASSWORD_CHANGED`. Người gọi ánh xạ ra phản hồi.
+
+    - ``password_fp``: vân tay của hash ĐÃ được kiểm (lúc ``/login`` kiểm mật khẩu, lúc trang đặt lại / tự đổi đọc
+      hash). Không phải chuỗi / rỗng ⇒ :data:`RECHECK_PASSWORD_CHANGED` (fail-closed: không chứng minh được mật khẩu
+      lúc kiểm còn là mật khẩu hiện hành thì không hành động). So bằng ``hmac.compare_digest`` trên BYTE (chuỗi
+      không-ASCII từ token tự nặn không làm ``compare_digest`` ném lỗi).
+    - ``require_active``: ``False`` CHỈ cho tự đổi mật khẩu — R124 câu 7: các route dùng ``deps.get_current_user``
+      (trong đó có ``/change-password``) chưa hỏi "còn hoạt động", thêm phép hỏi ấy là việc của gói P4.
+    - Khoá giữ tới hết giao dịch của người gọi (router commit / rollback).
+    """
+    if lock not in _ROW_LOCK_ARGS:
+        raise ValueError(f"unknown row lock mode: {lock!r}")
+    await db.refresh(user, attribute_names=list(ACCOUNT_RECHECK_COLUMNS), with_for_update=_ROW_LOCK_ARGS[lock])
+    if require_active and not is_account_active(user):
+        return RECHECK_INACTIVE
+    if not isinstance(password_fp, str) or not password_fp:
+        return RECHECK_PASSWORD_CHANGED
+    if not hmac.compare_digest(
+        password_fingerprint(user.password_hash).encode("utf-8"), password_fp.encode("utf-8", "surrogatepass")
+    ):
+        return RECHECK_PASSWORD_CHANGED
+    return RECHECK_OK
 
 
 async def cancel_password_reset_links(user_id: int) -> None:
@@ -1371,7 +1459,7 @@ async def handle_forgot_password(db: AsyncSession, email_in: str):
         # Tăng bộ đếm, set TTL 1 giờ (3600s)
         # Dùng pipeline để đảm bảo INCR và EXPIRE là atomic
         # ✅ FIX: Use safe_redis_pipeline instead of redis_client.pipeline
-        async with safe_redis_pipeline() as pipe:
+        async with safe_redis_pipeline(dich=RedisTarget.CACHE) as pipe:
             pipe.incr(email_rate_limit_key)
             pipe.expire(email_rate_limit_key, 3600)
             await pipe.execute()
@@ -1449,12 +1537,18 @@ async def reset_password(
       5. mật khẩu ĐÃ LỘ ⇒ 400 (TRƯỚC "trùng": người cầm link không dò được mật khẩu hiện tại)
       6. TRÙNG mật khẩu hiện tại ⇒ 400 (5 và 6 không tiêu link)
       7. TIÊU — so-và-ghi-đè nguyên tử ``gen`` → ``RESET_GEN_TOMBSTONE``: 0 ⇒ R82; Redis không trả lời ⇒ R93
-      8. đổi hash, ``flush`` (router thu hồi phiên rồi commit)
+      7a. băm mật khẩu mới (bcrypt) — NGOÀI khoá hàng
+      7b. (gói P3a, no-65 a) giữ khoá dòng ``user`` ``FOR NO KEY UPDATE`` rồi đọc lại (:func:`recheck_account_locked`):
+          tài khoản không còn hoạt động, HOẶC hash khác hash đã đọc ở bước 3 (Quản trị đặt mật khẩu / người dùng tự đổi
+          xen giữa) ⇒ R82, log ``PASSWORD_RESET_BLOCKED_STATE_CHANGED``. Link đã bị tiêu ở bước 7 ⇒ người dùng xin link
+          mới (R92 cho xin ngay). Không ghi đè mật khẩu Quản trị vừa đặt, không xoá cờ buộc đổi mật khẩu của Quản trị.
+      8. đổi hash, xoá cờ buộc đổi (đọc ở 7b), ``flush`` (router thu hồi phiên rồi commit)
 
-    Bước 3b đọc ``user.status`` KHÔNG dưới khoá hàng: khoá hàng ``FOR UPDATE`` ở đây phải giữ qua lời gọi mạng HIBP
-    (≤ 3 s) và các lệnh Redis (chặn Quản trị sửa / đăng nhập của đúng người ấy trong lúc đó), và nó tuần tự hoá hai
-    lượt đặt lại cùng tài khoản ⇒ che mất bước 7 (so-và-ghi-đè) — hàng rào duy nhất được thiết kế cho "tiêu một lần".
-    Cửa sổ còn lại: Quản trị khoá tài khoản ĐÚNG lúc một lượt đặt lại đang chạy giữa bước 3b và commit (ghi nợ).
+    Bước 3b đọc ``user.status`` KHÔNG dưới khoá hàng — cố ý: khoá từ 3b phải giữ qua lời gọi mạng HIBP (≤ 3 s) và các
+    lệnh Redis, và tuần tự hoá hai lượt đặt lại cùng tài khoản ⇒ che mất bước 7 (so-và-ghi-đè) — hàng rào duy nhất được
+    thiết kế cho "tiêu một lần". Khoá lấy SAU bước 7 (7b) đóng cửa sổ "Quản trị khoá tài khoản / đặt mật khẩu giữa bước
+    3b và commit" mà không đụng hai điều trên; thời gian giữ khoá gần như không tăng (flush ở bước 8 vốn đã giữ dòng
+    ``user`` tới commit).
 
     IMPORTANT: This function does NOT commit the transaction.
     Router must call db.commit() and then execute the returned callback.
@@ -1495,6 +1589,9 @@ async def reset_password(
             )
             raise _link_dat_lai_het_hieu_luc()
 
+        # Hash lúc KIỂM (bước 3b–6 quyết trên chính bản nạp này) — bước 7b so hash đọc lại dưới khoá với nó.
+        checked_password_fp = password_fingerprint(user.password_hash)
+
         # 4. Đọc NGHIÊM thế hệ, KHÔNG tiêu.
         gen_key = _reset_gen_key(user.id)
         try:
@@ -1528,8 +1625,25 @@ async def reset_password(
             log.warning("Reset token consumed or superseded concurrently", user_id=user.id)
             raise _link_dat_lai_het_hieu_luc()
 
+        # 7a. bcrypt NGOÀI khoá hàng.
+        new_password_hash = get_password_hash(new_password)
+
+        # 7b. (gói P3a, no-65 a) Đọc lại DƯỚI khoá dòng ``user`` — SAU bước 7 (không chặn HIBP, không tuần tự hoá hai
+        # lượt cùng link). Khoá giữ tới commit / rollback của router.
+        ket_qua_doc_lai = await recheck_account_locked(
+            db, user, password_fp=checked_password_fp, lock=ROW_LOCK_NO_KEY_UPDATE
+        )
+        if ket_qua_doc_lai != RECHECK_OK:
+            log.warning(
+                "Password reset refused: account changed since the link was checked",
+                user_id=user.id,
+                reason=ket_qua_doc_lai,
+                security_event="PASSWORD_RESET_BLOCKED_STATE_CHANGED",
+            )
+            raise _link_dat_lai_het_hieu_luc()
+
         # 8.
-        user.password_hash = get_password_hash(new_password)
+        user.password_hash = new_password_hash
 
         # ✅ SECURITY FIX: Clear password_reset_required flag
         # This is important because forgot-password flow should also clear this flag
@@ -1565,6 +1679,13 @@ async def change_password(
     """
     User changes their own password.
 
+    Gói P3a (nhánh anh em của mục 25, R124 câu 6): mật khẩu cũ được kiểm trên bản nạp ở ``deps.get_current_user`` (KHÔNG
+    khoá). Hai lượt đổi chồng nhau (hoặc Quản trị đặt / đặt lại qua thư xen giữa) thì lượt sau từng ghi đè lượt trước —
+    kể cả kẻ có phiên + mật khẩu cũ ghi đè mật khẩu chủ tài khoản vừa đổi. Nay: băm mật khẩu mới NGOÀI khoá, huỷ link
+    đặt lại (Redis), rồi giữ khoá dòng ``user`` ``FOR NO KEY UPDATE`` và so hash đọc lại với hash đã kiểm; khác ⇒
+    ``ConflictError`` 409 :data:`PASSWORD_CHANGED_ELSEWHERE_DETAIL`, mật khẩu không đổi. KHÔNG hỏi "còn hoạt động" ở
+    đây (``require_active=False`` — R124 câu 7 ⇒ gói P4).
+
     IMPORTANT: This function does NOT commit the transaction.
     Router must call db.commit() and then execute the returned callback.
 
@@ -1573,12 +1694,14 @@ async def change_password(
     """
     user_id_for_logging = user.id
     try:
-        if not verify_password(old_password, user.password_hash):
+        # Hash lúc KIỂM — mọi phép kiểm dưới đây quyết trên chính nó; bước đọc lại dưới khoá so với nó.
+        checked_password_hash = user.password_hash
+        if not verify_password(old_password, checked_password_hash):
             raise BadRequest(detail="Incorrect old password")
 
         # ✅ SECURITY: Prevent setting the same password
         # This is especially important when password_reset_required=true (security incident)
-        if verify_password(new_password, user.password_hash):
+        if verify_password(new_password, checked_password_hash):
             raise BadRequest(detail="New password must be different from your current password")
 
         # ✅ OWASP ASVS §2.1.7: Check password against known breaches
@@ -1593,7 +1716,26 @@ async def change_password(
         # ``reset_gen``, B-D1m) và TRƯỚC khi đổi hash; không huỷ được ⇒ 503 R94, mật khẩu không đổi (B-D1l).
         await cancel_password_reset_links(user.id)
 
-        user.password_hash = get_password_hash(new_password)
+        # bcrypt NGOÀI khoá hàng.
+        new_password_hash = get_password_hash(new_password)
+
+        # Gói P3a: đọc lại DƯỚI khoá dòng ``user`` (sau lệnh Redis huỷ link ⇒ không giữ khoá qua lời gọi Redis).
+        ket_qua_doc_lai = await recheck_account_locked(
+            db,
+            user,
+            password_fp=password_fingerprint(checked_password_hash),
+            lock=ROW_LOCK_NO_KEY_UPDATE,
+            require_active=False,
+        )
+        if ket_qua_doc_lai != RECHECK_OK:
+            log.warning(
+                "Password change refused: password changed concurrently",
+                user_id=user_id_for_logging,
+                security_event="PASSWORD_CHANGE_BLOCKED_CONCURRENT_CHANGE",
+            )
+            raise ConflictError(detail=PASSWORD_CHANGED_ELSEWHERE_DETAIL)
+
+        user.password_hash = new_password_hash
         db.add(user)
 
         # ✅ TRANSACTION FIX: Flush instead of commit
@@ -1767,7 +1909,7 @@ async def invalidate_all_sessions(
         # 5. ✅ XÓA REDIS KEYS (SAU KHI COMMIT THÀNH CÔNG)
         if revoked_jtis:
             try:
-                async with safe_redis_pipeline(transaction=True) as pipe:
+                async with safe_redis_pipeline(transaction=True, dich=RedisTarget.SECURITY) as pipe:
                     for jti in revoked_jtis:
                         pipe.delete(f"session:{jti}")
                         pipe.set(f"blacklist:{jti}", "password_changed", ex=safe_ttl)

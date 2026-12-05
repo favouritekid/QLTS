@@ -17,7 +17,7 @@ from .base import Base
 class ZaloTokenStore(Base):
     __tablename__ = "zalo_token_store"
 
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
 
     # OA identifier (unique — one row per OA)
     oa_id = Column(

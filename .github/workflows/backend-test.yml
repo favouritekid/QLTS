@@ -766,6 +766,9 @@ jobs:
               tests/security/test_az_phan_quyen.py
               tests/api/test_applicable_circular_endpoint.py
 
+          # 03-12-2026 — menu đồng bộ quyền L1 (R128 / R131): `tests/api/test_menu_dong_bo_quyen_api.py` từng vào Tier 2c.
+          # [04-12-2026: đã DỜI sang `Tier 5n` — Tier 2c vượt trần 75 phút; lý do + số đo ở chú thích ngay trên `Tier 5n`.
+          # Tệp nằm ở ĐÚNG MỘT lát. Ca thuần cùng gói (`tests/unit/test_menu_dong_bo_quyen_catalog.py`) ở Tier 5.]
           # Lát 2d (MỚI, 29-11-2026, nợ 60): tách khỏi 2a — xem khối "NỢ 60" ở phía trên lát 2a. Cùng hợp đồng
           # `tier2-rbac-security-v1`, nhãn `d` (KHÔNG dùng `b`: `Tier 2b` là lát xuất tệp, không thuộc hợp đồng này).
           # Giữ NGUYÊN thứ tự tương đối của các tệp như khi còn ở 2a. Tên `Tier 2a` KHÔNG đổi (tên job đi vào tên check).
@@ -781,6 +784,7 @@ jobs:
               tests/security/test_session_revocation.py
               tests/security/test_websocket_security.py
               tests/security/test_password_reset_enforced.py
+              tests/api/test_p3_doc_lai_duoi_khoa.py
 
           # ---------------------------------------------------------------
           # Tier 2b: Luồng XUẤT tệp (danh sách khoản phí + báo cáo công nợ)
@@ -1480,10 +1484,29 @@ jobs:
               tests/utils/test_security_utils.py
               tests/unit/test_zalo_bot_link_service.py
               tests/unit/test_reset_gen_lui_d1_tool.py
-              tests/security/test_admin_cache_security_keys.py
+              tests/api/test_casbin_chan_dong_bo_tu_mau.py
+              tests/unit/test_casbin_migration_con_cua_mau.py
+              tests/unit/test_celery_worker_bo_nho.py
+              tests/unit/test_menu_dong_bo_quyen_catalog.py
+          # R128 Q5 (03-12-2026): HAI tệp MỚI vào Tier 5, ghim WHOLE-FILE (đặt ở đây chứ không Tier 2 để khỏi đổi
+          # `SHA_HOP_SELECTOR_TIER2`, cùng lý do D1):
+          #   * `tests/api/test_casbin_chan_dong_bo_tu_mau.py` — chặn đường xoá-rồi-nạp-lại quyền từ mẫu (sync-all thật +
+          #     refresh-from-template) qua request THẬT bằng Admin, chụp toàn bộ `casbin_rule` trước / sau; xem trước vẫn chạy
+          #     và không ghi; bảng chân trị hai tầng. CẦN Postgres (fixture `client`).
+          #   * `tests/unit/test_casbin_migration_con_cua_mau.py` — LV5: dòng quyền migration ghi ⊆ mẫu `policy_templates.py`
+          #     (đọc tĩnh AST, fail-closed với dạng không đọc được) + 14 dòng khớp production đo 03-12. Unit thuần.
+          # R135 (03-12-2026, worker Celery bộ nhớ): `tests/unit/test_celery_worker_bo_nho.py` (tệp MỚI, 8 ca tĩnh; 10 ca sau
+          # lượt sửa Codex 04-12) vào Tier 5,
+          # ghim WHOLE-FILE — trần container worker 768M (`docker-compose.yml`), `worker_max_memory_per_child` = 256_000 KiB
+          # (`celery_app.py`; ĐƠN VỊ KiB), quan hệ một-chính-cộng-các-con < trần, không cờ CLI đè, và tổng trần mọi service
+          # ≤ 6144 MiB. Đọc `docker-compose*.yml` + `celery_app.py` như YAML / AST: không CSDL, không Docker, không Celery,
+          # vài mili-giây. Vì sao BẮT BUỘC có selector: nằm ngoài mọi tier thì không shard nào chạy mà required check vẫn
+          # xanh. Đặt ở Tier 5 chứ không Tier 2 để khỏi đổi `SHA_HOP_SELECTOR_TIER2`.
           # Gói D — R110 / Q-D18 (02-12-2026): `tests/security/test_admin_cache_security_keys.py` (tệp MỚI) vào Tier 5, ghim
           # WHOLE-FILE — công cụ quản trị bộ nhớ tạm không đọc / liệt kê / xoá khoá bảo mật (request THẬT bằng Admin, đo
           # Redis bằng client riêng). Đặt ở Tier 5 chứ không Tier 2 để khỏi đổi `SHA_HOP_SELECTOR_TIER2` (cùng lý do D1).
+          # [03-12-2026: tệp này đã TÁCH khỏi Tier 5 sang `Tier 5o` ở cuối khối matrix — lát Tier 5 bị huỷ ở trần 75 phút
+          # sau khi tệp ấy thêm ~9m43; lý do + số đo ở chú thích của `Tier 5o`. Tệp nằm ở ĐÚNG MỘT lát.]
           # Gói D lượt D1 (02-12-2026) — ba tệp vào Tier 5, ghim WHOLE-FILE (không khoá digest; đặt ở đây chứ không Tier 2
           # để khỏi đổi `SHA_HOP_SELECTOR_TIER2` thêm lần nữa):
           #   * `tests/utils/test_security_utils.py` + `tests/unit/test_zalo_bot_link_service.py`: trước đây NGOÀI mọi
@@ -1711,6 +1734,18 @@ jobs:
           # sửa đã có lát riêng: `test_admission_confirm_lock.py` (Tier 2a), `test_admission_state_transitions.py` (Tier 4s).
           # Đoàn 3b (rà đoàn 3 J''3): `test_migration_go_sau_phu_du.py` — tĩnh, không CSDL: mọi revision nối sau gd2f20261119
           # có danh sách gỡ, mỗi `GO_SAU_*` phủ đủ các revision sau nó, fixture của từng test migration gỡ đúng thứ tự.
+          # Nợ 13 (04-12): migration `n13pkidx20261204` gỡ hai chỉ mục trùng khoá chính — test nâng / hạ qua ĐÚNG alembic
+          # trên Postgres thật (cùng khuôn + helper `test_gd2a_migration.py`, cạnh `test_migration_go_sau_phu_du.py` canh
+          # danh sách gỡ của nó) + khoá tĩnh "model khai chỉ mục trên khoá chính ⇒ phải có migration tạo". Ngoài mọi tier
+          # thì required check vẫn xanh mà không chạy (CLAUDE.md §11). WHOLE-FILE.
+          # Menu đồng bộ quyền L1 (04-12-2026) — DỜI `tests/api/test_menu_dong_bo_quyen_api.py` (request THẬT
+          # `GET /api/me/navigation` khớp hành vi thật API chính của 6 vai, đổi quyền lúc chạy, fail-closed 503, chỉ của
+          # chính mình) từ Tier 2c sang lát này. Căn cứ ĐO: CI toàn bộ L1 @85cedcea (run 47259467936) — Tier 2c bị HUỶ ở trần
+          # `timeout-minutes: 75` khi đang ở 87 % (0 đỏ); Tier 2c trên main = 59 phút (run 47226404053), L1 lượt 2 = 70 phút
+          # (run 47231309541). Lát nhẹ trên main: 5n ~6 phút, 5m ~10, 5o ~14 ⇒ chọn 5n. Tệp chỉ cần fixture của
+          # `tests/conftest.py` gốc (`client`, `seed_lead_dependencies`) + cặp Postgres / Redis — mọi lát matrix có chung
+          # khối `services` / `env` nên 5n đủ. Rời Tier 2 ⇒ `SHA_HOP_SELECTOR_TIER2` về lại digest của main (68 selector).
+          # KHÔNG nâng `timeout-minutes`. Tệp ở ĐÚNG MỘT lát (CLAUDE.md §11).
           - tier: Tier 5n — GĐ2 danh mục THCS + công cụ ghép
             tests: >-
               tests/unit/test_vn_school_thcs_noi_bo_ddl.py
@@ -1727,11 +1762,48 @@ jobs:
               tests/integration/test_race_condition_probe.py
               tests/unit/test_priority_override_service.py
               tests/unit/test_migration_go_sau_phu_du.py
+              tests/integration/test_n13_chi_muc_trung_khoa_chinh_migration.py
+              tests/unit/test_chi_muc_khoa_chinh_co_migration.py
+              tests/api/test_menu_dong_bo_quyen_api.py
+          # Gói P1 (03-12-2026) — TÁCH `tests/security/test_admin_cache_security_keys.py` khỏi Tier 5 sang lát RIÊNG này.
+          # Căn cứ ĐO (CI P1 run 47061427960, commit fb012af7): lượt đầu của lát `Tier 5 — Phase 2 engine prereqs` bị HUỶ ở
+          # trần `timeout-minutes: 75` (0 đỏ); chạy lại đúng job đó XANH trong 51m29 (09:42:29Z → 10:33:58Z). Riêng tệp này
+          # mất ~9m43 (164 / 164 ca) trong lát ấy. Toàn run xanh 22 job, 12.390 passed + 3 skipped (mốc PR #765 / 234c5d7a:
+          # 12.344).
+          # Tách ra thì Tier 5 chỉ còn ~41m46 (51m29 − 9m43: phép TRỪ trên số đo, CHƯA đo lại sau khi tách); lát này ~9m43
+          # chạy test, cộng thời gian dựng service + pip của một job riêng (chưa đo). KHÔNG nâng `timeout-minutes` (nâng trần
+          # là che bệnh — xem chú thích đầu job).
+          # Khuôn như 5g–5n: ghim WHOLE-FILE, KHÔNG khoá digest (không đụng `SHA_HOP_SELECTOR_TIER2` / `_TIER4`), cùng setup /
+          # `services` (cặp Postgres + Redis RIÊNG mỗi lát) / `env` như mọi lát matrix. Tệp ở ĐÚNG MỘT lát: hai lát cùng ghim
+          # ⇒ chạy hai lần, cổng "không trùng" đỏ; gỡ khỏi Tier 5 mà không thêm ở đây ⇒ không lát nào chạy mà check vẫn xanh
+          # (CLAUDE.md §11). Tên lát KHÔNG được chứa «: » (hai chấm + khoảng trắng) khi không nháy: YAML báo
+          # `mapping values are not allowed here` (đã đo, PyYAML 6.0.3) và cả workflow hỏng.
+          # Gói D lượt D4b-1 (04-12-2026) — BA tệp MỚI vào lát này (cùng miền: họ khoá bảo mật trong Redis):
+          #   * `tests/security/test_d4b1_dinh_tuyen_redis_bao_mat.py` — D4B-0…D4B-9: định tuyến họ khoá bảo mật sang Redis
+          #     RIÊNG (hai FakeServer thật qua ánh xạ URL của `tests/fixtures/redis.py`), P1 đăng nhập 503, sức khoẻ, cấu hình.
+          #     CẦN Postgres (fixture `client`).
+          #   * `tests/integration/test_d4b1_cau_dao_oom_real_redis.py` — D4B-10 trên Redis THẬT (service RIÊNG `redis-oom`
+          #     khai ở `services:` của job này — mọi lát đều có, tệp này là nơi DUY NHẤT dùng nó). Thiếu `REDIS_OOM_TEST_URL` ⇒ ĐỎ.
+          #   * `tests/unit/test_d4b1_khoa_tinh_redis_bao_mat.py` — D4B-11 khoá tĩnh (AST).
+          # Ở 5o, KHÔNG ở Tier 2: lát 2a / 2d đang sát trần (~39,6' / ~39,8' cả job theo mô hình nợ 60) và thêm selector Tier 2
+          # là đổi `SHA_HOP_SELECTOR_TIER2`. 5o đo ~9m43 (CI P1) — CHƯA đo lại sau khi thêm ba tệp.
+          # Cộng tệp CŨ `tests/services/test_login_history_service_email_path.py` (unit đọc mã nguồn, không CSDL): lượt này SỬA
+          # nó (ca giữ đường ghi `pending_login_notif:` ĐẢO thành ca khoá "không còn ghi", R133-2) mà nó ngoài mọi lát ⇒ cổng độ
+          # nhìn thấy đỏ (đã đo local) — ghim WHOLE-FILE ở đây, cạnh khoá tĩnh 11d cùng bất biến.
+          - tier: Tier 5o — Gói D, khoá bảo mật bộ nhớ tạm
+            tests: >-
+              tests/security/test_admin_cache_security_keys.py
+              tests/security/test_d4b1_dinh_tuyen_redis_bao_mat.py
+              tests/integration/test_d4b1_cau_dao_oom_real_redis.py
+              tests/unit/test_d4b1_khoa_tinh_redis_bao_mat.py
+              tests/services/test_login_history_service_email_path.py
 
     env:
       APP_ENV: test
       DATABASE_URL: postgresql+asyncpg://test:test@localhost:5432/qlts_test
       REDIS_URL: redis://localhost:6379/0
+      # Gói D lượt D4b-1 (D4B-10): Redis THẬT RIÊNG cho ca "đầy bộ nhớ" — xem service `redis-oom` bên dưới.
+      REDIS_OOM_TEST_URL: redis://localhost:6390/0
       SECRET_KEY: test-secret-key-for-ci-only
       JWT_SECRET_KEY: test-jwt-secret-for-ci-only
       # Pepper cho selector backup code MFA. tests/conftest.py cũng gán giá
@@ -1768,6 +1840,20 @@ jobs:
         image: redis:7-alpine
         ports:
           - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+      # Gói D lượt D4b-1 (D4B-10, R132 điều kiện 2): Redis 7 THẬT RIÊNG để đo lỗi "đầy bộ nhớ" (kể cả lệnh ghi trong
+      # script Lua). Service không nhận tham số lệnh ⇒ ca `tests/integration/test_d4b1_cau_dao_oom_real_redis.py` tự
+      # `CONFIG SET maxmemory` / `maxmemory-policy noeviction` lúc chạy và TRẢ LẠI cấu hình gốc. Máy RIÊNG nên không làm
+      # bẩn service `redis` dùng chung của lát (kế hoạch D4b §4, ghi chú D4B2-7). Chỉ tệp ấy dùng `REDIS_OOM_TEST_URL`.
+      redis-oom:
+        image: redis:7-alpine
+        ports:
+          - 6390:6379
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 10s

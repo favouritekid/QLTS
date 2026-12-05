@@ -3,7 +3,7 @@
 
 Các test migration GĐ2 (``tests/integration/test_gd2a_migration.py``, ``test_gd2b_migration.py``,
 ``test_gd2c_c1_migration.py``, ``test_gd2c_c2_migration.py``, ``test_thcs_danh_muc_migration.py``,
-``test_thcs_mapping_migration.py``) dựng CSDL "ở revision ngay trước R" bằng ``create_all()`` của model HIỆN TẠI rồi gỡ
+``test_thcs_mapping_migration.py``, ``test_n13_chi_muc_trung_khoa_chinh_migration.py``) dựng CSDL "ở revision ngay trước R" bằng ``create_all()`` của model HIỆN TẠI rồi gỡ
 (``DROP``) phần của R và của MỌI revision nối sau R. Quên gỡ phần của một migration mới nối sau thì test cũ KHÔNG đỏ:
 migration mới đi nhánh "đã có, khớp định nghĩa" (``create_all`` dựng khớp) thay vì nhánh TẠO như production — mất đúng
 phép đo đường tạo mà không ai biết. Tệp này khoá điều ấy, KHÔNG cần CSDL, KHÔNG chạy fixture (đọc tệp + AST):
@@ -31,6 +31,11 @@ THU_MUC_MIGRATION = GOC / "alembic" / "versions"
 MOC = "gd2f20261119"
 #: Một câu gỡ: ``DROP …`` hoặc ``ALTER TABLE <bảng> DROP …``.
 _MAU_CAU_GO = r"^(DROP |ALTER TABLE \S+ DROP )"
+#: Revision CHỈ GỠ, không thêm gì vào lược đồ ⇒ ``create_all()`` của model HEAD không có phần nào của nó để gỡ: danh sách gỡ
+#: RỖNG có chủ ý. Chỉ revision khai ở đây mới được rỗng (kèm lý do); mục khai mà không còn trên đoạn / danh sách không rỗng ⇒ ĐỎ.
+REVISION_CHI_GO = {
+    "n13pkidx20261204": "nợ 13: chỉ GỠ hai chỉ mục trùng khoá chính (ix_login_history_id, ix_staff_zalo_bot_link_id)",
+}
 
 
 def _chuoi_alembic():
@@ -79,6 +84,7 @@ def _danh_sach_go():
         "thcsmap20261122": tuple(m.GO_THCS_MAP),
         "crgrevoke20261126": tuple(m.GO_CRG_REVOKE),
         "emailfold20261128": tuple(m.GO_EMAIL_FOLD),
+        "n13pkidx20261204": tuple(m.GO_N13_PKIDX),
     }
 
 
@@ -142,7 +148,20 @@ def test_moi_revision_sau_moc_deu_co_danh_sach_go():
 
 
 def test_moi_danh_sach_go_khong_rong_va_chi_gom_cau_go():
-    sai = {r: ds for r, ds in _danh_sach_go().items() if not ds or not all(re.match(_MAU_CAU_GO, c) for c in ds)}
+    """Rỗng chỉ được phép với revision khai ở :data:`REVISION_CHI_GO`."""
+    sai = {
+        r: ds
+        for r, ds in _danh_sach_go().items()
+        if (not ds and r not in REVISION_CHI_GO) or not all(re.match(_MAU_CAU_GO, c) for c in ds)
+    }
+    assert not sai, sai
+
+
+def test_revision_chi_go_con_tren_doan_va_danh_sach_rong():
+    """Mục :data:`REVISION_CHI_GO` mồ côi (revision không còn trên đoạn sau :data:`MOC`) hoặc nay CÓ phần gỡ ⇒ ĐỎ (gỡ mục)."""
+    chuoi = _sau_moc()
+    go = _danh_sach_go()
+    sai = sorted(r for r in REVISION_CHI_GO if r not in chuoi or go.get(r) != ())
     assert not sai, sai
 
 
@@ -168,6 +187,8 @@ def test_go_sau_bang_ghep_moi_revision_noi_sau(ten, revision):
         ("test_thcs_mapping_migration", "csdl_truoc_map", "thcsmap20261122"),
         ("test_thcs_mapping_migration", "csdl_truoc_crg", "crgrevoke20261126"),
         ("test_thcs_mapping_migration", "csdl_truoc_emailfold", "emailfold20261128"),
+        ("test_n13_chi_muc_trung_khoa_chinh_migration", "csdl_truoc_n13", "n13pkidx20261204"),
+        ("test_n13_chi_muc_trung_khoa_chinh_migration", "csdl_truoc_n13_khong_chi_muc", "n13pkidx20261204"),
     ],
 )
 def test_fixture_go_moi_phan_noi_sau_roi_phan_cua_revision(ten_mod, ten_ham, revision):
