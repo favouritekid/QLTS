@@ -76,7 +76,7 @@ class ZaloBotGateway:
             return ZaloBotSendResult(
                 success=False,
                 error_code=normalize_zalo_code(data.get("error_code", -1)),
-                error_message=ZALO_LABEL_PROVIDER_ERROR,
+                error_message=data.get("description", "unknown_error"),
             )
         except httpx.TimeoutException:
             log.warning("Zalo Bot API timeout", method="sendMessage")
