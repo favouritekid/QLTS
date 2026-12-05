@@ -222,7 +222,7 @@ def _ghi_log_task():
 # ---------------------------------------------------------------------------
 
 
-async def _tao_giao_hang() -> int:
+async def _tao_giao_hang(max_retries: int = 1) -> int:
     from app.database import AsyncSessionLocal
     from app.models.notification_delivery import NotificationDelivery
 
@@ -234,7 +234,7 @@ async def _tao_giao_hang() -> int:
                 recipient_kind="internal",
                 destination="0901234567",
                 status="queued",
-                max_retries=1,  # hỏng lượt 1 ⇒ dead-letter ngay (đo cột dead-letter, L12)
+                max_retries=max_retries,  # mặc định 1: hỏng lượt 1 ⇒ dead-letter ngay (đo cột dead-letter, L12)
                 payload_snapshot={"zalo_template_id": "tpl_z1", "zalo_template_data": {"a": "b"}},
             )
             s.add(d)
@@ -643,6 +643,7 @@ async def test_z1_7g_kenh_chuan_hoa_ma_tho_mang_dau():
 _BANG_MA_65C5915A = [
     (-201, False), (-202, True), (-204, True), (-210, False), (-216, True), (-217, False),
     (-230, True), (-124, False), ("-216", True), (-100, False), ("abc", False), (-2160, True),
+    ("-0216", False),  # Codex lượt 1 K2 — mọi dạng khác: ``_BANG_MA_K2`` (Z1-8b)
 ]
 
 #: (mã, chữ Zalo, KQ ở 65c5915a, KQ sau Z1, ĐỔI?). Chữ đi qua CỔNG THẬT (``message`` của thân
@@ -712,6 +713,144 @@ async def test_z1_8_zalo_bot_doi_chu_phan_loai():
                    module="app.gateways.zalo_bot"):
         kq = await ZaloBotGateway().send_message("chat", "hi")
     assert _is_permanent_error(f"Zalo Bot error {kq.error_code}: {kq.error_message}") is False
+
+
+# ===========================================================================
+# Z1-8b — Codex lượt 1 K2: MỌI DẠNG MÃ phân loại BẰNG 65c5915a (phần mã không thuộc (b))
+# ===========================================================================
+
+_CHU_TRUNG_TINH = "Template khong hop le"
+
+
+def _z1_51fef871_chu(ma) -> str:
+    """Bản CHÉP công thức của Z1 lượt đầu (``51fef871``): ``-?[0-9]{1,6}`` ⇒ ``int``. Chỉ để
+    tự kiểm cột ``kq_51fef871`` của bảng (cột ấy là lý do K2 CHẶN), KHÔNG dùng để đo mã."""
+    if isinstance(ma, int) and not isinstance(ma, bool):
+        so = ma
+    elif isinstance(ma, str) and re.fullmatch(r"-?[0-9]{1,6}", ma):
+        so = int(ma)
+    else:
+        so = -997
+    return f"Zalo error {so}: provider_error"
+
+
+#: (mã THÔ của Zalo, ``_is_permanent_error`` ở 65c5915a, ở 51fef871). 65c5915a ghi
+#: ``f"Zalo error {mã}: {chữ}"`` (``str()`` của giá trị thô); chữ trung tính. Sau sửa: PHẢI
+#: bằng cột 65c5915a cho MỌI hàng. Các hàng cột 2 ≠ cột 3 là chỗ Z1 lượt đầu đổi phân loại.
+_BANG_MA_K2 = [
+    (-216, True, True), (-2160, True, True), (-2160000, True, True), (216, False, False),
+    ("-216", True, True), ("0216", False, False), ("-0", False, False), ("abc", False, False),
+    ("-0216", False, True),       # Codex K2: số 0 đầu ⇒ Z1 lượt đầu dead-letter ngay
+    ("-00216", False, True),
+    ("-02160", False, True),
+    (" -216", False, False),
+    ("-216 ", True, False),       # khoảng trắng cuối
+    ("-216\n", True, False),
+    ("+216", False, False),
+    ("+-216", False, False),
+    ("-2160000", True, False),    # chuỗi > 6 chữ số
+    ("-216.0", True, False),      # chuỗi số thực
+    (-216.0, True, False),        # số thực JSON
+    (-230.5, True, False),
+    (216.0, False, False),
+    ("-216abc", True, False),
+    ("no_phone", True, False),    # mã là chữ chứa phần tử PERMANENT_ERRORS
+    ("x Zalo error -230", True, False),
+    (None, False, False),
+    (True, False, False),
+    ([-216], False, False),
+    ({"c": -216}, False, False),
+]
+
+
+def _phan_ma_hop_le(ma) -> set:
+    """Phần mã ĐƯỢC PHÉP ra ngoài: số chuẩn tắc, ``-997``, hoặc hằng ``PERMANENT_ERRORS``."""
+    from app.gateways.zalo import ZALO_UNREADABLE_CODE, normalize_zalo_code
+    from app.tasks.delivery_tasks import PERMANENT_ERRORS
+
+    hop_le = {str(ZALO_UNREADABLE_CODE)}
+    hop_le |= {m[len("Zalo error "):] if m.startswith("Zalo error ") else m for m in PERMANENT_ERRORS}
+    if normalize_zalo_code(ma) != ZALO_UNREADABLE_CODE:
+        hop_le.add(str(normalize_zalo_code(ma)))
+    return hop_le
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ma,kq_65c5915a,kq_51fef871", _BANG_MA_K2)
+async def test_z1_8b_phan_loai_moi_dang_ma_bang_65c5915a(ma, kq_65c5915a, kq_51fef871):
+    """Kênh THẬT + ``_is_permanent_error`` THẬT trên kết quả cổng mang mã ``ma`` ⇒ phân loại
+    BẰNG 65c5915a; phần mã ra ngoài chỉ thuộc tập hợp lệ. Đỏ khi quay lại chuẩn hoá cũ
+    (biến thể z1b-a) ở các hàng cột 2 ≠ cột 3."""
+    from app.gateways.zalo import ZaloSendResult
+    from app.tasks.delivery_tasks import _is_permanent_error
+
+    assert _is_permanent_error(f"Zalo error {ma}: {_CHU_TRUNG_TINH}") is kq_65c5915a, (
+        "HẠ TẦNG: cột 65c5915a lệch công thức cũ")
+    assert _is_permanent_error(_z1_51fef871_chu(ma)) is kq_51fef871, "HẠ TẦNG: cột 51fef871 lệch công thức Z1 đầu"
+    kq, _ = await _kenh_voi_ket_qua(ZaloSendResult(success=False, error_code=ma, error_message=_CHU_TRUNG_TINH))
+    assert _is_permanent_error(kq.error_message) is kq_65c5915a, (
+        "phân loại ĐỔI so với 65c5915a cho mã %r: %r" % (ma, kq.error_message))
+    m = re.fullmatch(r"Zalo error (.+): provider_error", kq.error_message)
+    assert m and m.group(1) in _phan_ma_hop_le(ma), "phần mã ra ngoài không thuộc tập hợp lệ: %r" % kq.error_message
+
+
+@pytest.mark.asyncio
+async def test_z1_8b_ma_tho_mang_dau_giu_phan_loai_va_sach():
+    """Mã thô = phần tử vĩnh viễn + DẤU (``"-216<dấu>"`` ⇒ 65c5915a VĨNH VIỄN): kênh giữ
+    VĨNH VIỄN mà dấu không ra ``ChannelResult`` / log."""
+    from app.gateways.zalo import ZaloSendResult
+    from app.tasks.delivery_tasks import _is_permanent_error
+
+    de = _dau()
+    ma = "-216" + de
+    assert _is_permanent_error(f"Zalo error {ma}: {_CHU_TRUNG_TINH}") is True  # 65c5915a
+    kq, cap = await _kenh_voi_ket_qua(ZaloSendResult(success=False, error_code=ma, error_message="x"))
+    assert _lo(repr(kq) + _su_kien_tho(cap), de) == [], "mã thô mang dấu lọt qua kênh"
+    assert kq.error_message == "Zalo error -216: provider_error", repr(kq.error_message)
+    assert _is_permanent_error(kq.error_message) is True
+
+
+@pytest.mark.asyncio
+async def test_z1_8b_task_ma_0216_thu_lai_khong_dead_letter(setup_test_database):
+    """(d) Trọn đường ``execute_notification_delivery`` (Codex K2): Zalo trả ``"error": "-0216"``
+    ⇒ 65c5915a THỬ LẠI (``retry_scheduled``), không dead-letter ngay lần đầu."""
+    from app.gateways.zalo import zalo_gateway
+
+    did = await _tao_giao_hang(max_retries=5)
+    with _ha_tang_task(), patch.object(zalo_gateway, "get_access_token", new=AsyncMock(return_value="at_z1")), \
+            _zalo_gia(_tra_json({"error": "-0216", "message": _CHU_TRUNG_TINH})):
+        kq = await _chay_task(did)
+    trang_thai, cot = await _doc_cot(did)
+    assert kq["status"] == "retry_scheduled", "mã \"-0216\" bị dead-letter ngay: %r / %s / %r" % (kq, trang_thai, cot)
+    assert cot == "Zalo error -997: provider_error", "định dạng cột lệch: %r" % cot
+
+
+#: Zalo Bot: (mã THÔ, 65c5915a). 65c5915a ghi ``f"Zalo Bot error {mã}: {description}"``.
+_BANG_MA_BOT_K2 = [
+    (400, False), (-216, False), ("-0216", False), ("400 ", False),
+    ("no_phone", True), ("user_not_found", True), ("x empty_text", True), (None, False),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ma,kq_65c5915a", _BANG_MA_BOT_K2)
+async def test_z1_8b_zalo_bot_phan_loai_moi_dang_ma_bang_65c5915a(ma, kq_65c5915a):
+    """Zalo Bot: cổng THẬT (mạng giả) ⇒ kênh THẬT ⇒ ``_is_permanent_error`` BẰNG 65c5915a
+    (``"no_phone"`` làm mã ⇒ 51fef871 chuẩn hoá thành ``-997`` ⇒ TẠM THỜI — đổi phân loại)."""
+    from app.services.notification_channels.zalo_bot_channel import ZaloBotChannel
+    from app.tasks.delivery_tasks import _is_permanent_error
+
+    assert _is_permanent_error(f"Zalo Bot error {ma}: {_CHU_TRUNG_TINH}") is kq_65c5915a, "HẠ TẦNG"
+    repo = MagicMock()
+    repo.get_active_by_user_id = AsyncMock(return_value=SimpleNamespace(chat_id="chat_z1", user_id=42))
+    giao = SimpleNamespace(id=9, user_id=42, payload_snapshot={"title": "T", "message": "M"})
+    with patch("app.repositories.staff_zalo_bot_link_repository.StaffZaloBotLinkRepository", return_value=repo), \
+            _zalo_gia(_tra_json({"ok": False, "error_code": ma, "description": _CHU_TRUNG_TINH}),
+                      module="app.gateways.zalo_bot"):
+        kq = await ZaloBotChannel().execute_delivery(giao, AsyncMock())
+    assert kq.success is False and kq.error_message.startswith("Zalo Bot error "), "HẠ TẦNG: %r" % (kq,)
+    assert _is_permanent_error(kq.error_message) is kq_65c5915a, (
+        "phân loại Zalo Bot ĐỔI so với 65c5915a cho mã %r: %r" % (ma, kq.error_message))
 
 
 # ===========================================================================

@@ -19,7 +19,7 @@ import re
 import structlog
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterable, Optional
 
 import httpx
 
@@ -53,7 +53,10 @@ ZALO_TEMPLATE_MSG_URL = "https://business.openapi.zalo.me/message/template"
 
 #: Mã thay cho mã của Zalo không đọc được thành số nguyên (nhãn ``unreadable_code``).
 ZALO_UNREADABLE_CODE = -997
-_ZALO_CODE_RE = re.compile(r"-?[0-9]{1,6}")
+#: Chuỗi mã CHUẨN TẮC: ``str(int(s)) == s`` — không số 0 đầu, không ``-0``, không ``+`` /
+#: khoảng trắng, ≤ 6 chữ số. Codex lượt 1 K2: bản cũ ``-?[0-9]{1,6}`` đổi ``"-0216"`` thành
+#: ``-216`` ⇒ chữ ``Zalo error -216`` ⇒ dead-letter ngay, trong khi 65c5915a thử lại.
+_ZALO_CODE_RE = re.compile(r"0|-?[1-9][0-9]{0,5}")
 
 #: Tập nhãn ĐÓNG. Ràng buộc: KHÔNG nhãn nào chứa (chuỗi con) một phần tử của
 #: ``delivery_tasks.PERMANENT_ERRORS`` — nếu không, đổi chữ sẽ đổi phân loại
@@ -77,10 +80,12 @@ ZALO_SAFE_LABELS: frozenset[str] = frozenset({
 def normalize_zalo_code(value: Any) -> int:
     """Mã của Zalo ⇒ số nguyên AN TOÀN để ghi chữ / log.
 
-    ``int`` (không phải ``bool``) giữ nguyên; chuỗi khớp TRỌN ``-?[0-9]{1,6}`` ⇒
-    ``int``; còn lại ⇒ :data:`ZALO_UNREADABLE_CODE`. CHỈ dùng khi định dạng chữ /
-    log — KHÔNG đưa vào ``ZaloSendResult.error_code`` (so ``-201`` / ``0`` của
-    luồng token và thành công phải giữ nguyên từng byte: Codex lượt 2 K2-b).
+    ``int`` (không phải ``bool``) giữ nguyên; chuỗi CHUẨN TẮC (khớp TRỌN
+    :data:`_ZALO_CODE_RE`, nên ``str(kết quả) == value``) ⇒ ``int``; còn lại ⇒
+    :data:`ZALO_UNREADABLE_CODE`. CHỈ dùng khi định dạng chữ / log — KHÔNG đưa vào
+    ``ZaloSendResult.error_code`` (so ``-201`` / ``0`` của luồng token và thành
+    công phải giữ nguyên từng byte: Codex lượt 2 K2-b). Chữ lỗi mà
+    ``_is_permanent_error`` đọc phải đi qua :func:`zalo_error_code_text`.
     """
     if isinstance(value, bool):
         return ZALO_UNREADABLE_CODE
@@ -89,6 +94,38 @@ def normalize_zalo_code(value: Any) -> int:
     if isinstance(value, str) and _ZALO_CODE_RE.fullmatch(value):
         return int(value)
     return ZALO_UNREADABLE_CODE
+
+
+def zalo_error_code_text(value: Any, prefix: str, permanent_markers: Iterable[str]) -> str:
+    """Phần MÃ của chữ lỗi ``f"{prefix} {mã}: {nhãn}"`` — AN TOÀN và GIỮ phân loại 65c5915a.
+
+    Bản 65c5915a ghi ``f"{prefix} {giá trị thô}: {chữ}"`` và ``_is_permanent_error`` so
+    chuỗi con (``delivery_tasks.PERMANENT_ERRORS``) trên đó ⇒ phần mã tự nó có thể quyết
+    định VĨNH VIỄN. Owner chốt (b): chỉ phần CHỮ của nhà cung cấp được phép đổi phân
+    loại; phần MÃ phải cho đúng kết quả cũ (Codex lượt 1 K2). Vì vậy:
+
+    - ``int`` (không ``bool``) và chuỗi chuẩn tắc ⇒ ``str`` của số: ĐÚNG từng byte bản cũ.
+    - mọi dạng khác (``"-0216"``, ``"-216 "``, ``-216.0``, chuỗi > 6 chữ số, chuỗi chữ…):
+      KHÔNG ghi giá trị thô (có thể mang chữ / token). Tính lại phân loại bản cũ trên một
+      chuỗi TẠM không bao giờ ra ngoài; bản cũ vĩnh viễn ⇒ trả phần tử ĐẦU (xếp thứ tự)
+      của ``permanent_markers`` đã khớp — hằng của CHÍNH hệ thống, bỏ tiền tố ``prefix``
+      nếu có; bản cũ tạm thời ⇒ :data:`ZALO_UNREADABLE_CODE`.
+
+    ``permanent_markers`` do NGƯỜI GỌI truyền (``delivery_tasks.PERMANENT_ERRORS``): cổng
+    không import tầng task. Bất biến "nhãn không chứa phần tử vĩnh viễn" khoá ở ca Z1-8.
+    """
+    code = normalize_zalo_code(value)
+    if code != ZALO_UNREADABLE_CODE:
+        return str(code)
+    try:
+        cu = f"{prefix} {value}: "  # chuỗi TẠM — chỉ để tính phân loại, không trả ra
+    except Exception:  # noqa: BLE001 — giá trị lạ không định dạng được ⇒ không đoán
+        return str(ZALO_UNREADABLE_CODE)
+    khop = sorted(m for m in permanent_markers if m in cu)
+    if not khop:
+        return str(ZALO_UNREADABLE_CODE)
+    dau = khop[0]
+    return dau[len(prefix) + 1:] if dau.startswith(prefix + " ") else dau
 
 
 def safe_zalo_label(value: Any) -> str:
