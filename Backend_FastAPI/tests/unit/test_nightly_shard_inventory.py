@@ -852,7 +852,7 @@ def _cac_khoi_ma(nut, duong: str = ""):
             ten = "%s.%s" % (duong, k) if duong else str(k)
             if k == "with" and isinstance(v, dict):
                 for ten_vao, gia_tri in v.items():
-                    if str(ten_vao).lower() == "script" and isinstance(gia_tri, str):
+                    if str(ten_vao) == "script" and isinstance(gia_tri, str):
                         yield "%s.%s" % (ten, ten_vao), gia_tri, True
             yield from _cac_khoi_ma(v, ten)
     elif isinstance(nut, list):
