@@ -1214,6 +1214,63 @@ async def test_z1_k2a_event_name_hop_le_log_giu_dung_ten(ten, them_header, nhanh
 
 
 # ===========================================================================
+# Codex lượt 2 K2b — nhánh feedback ném ngoại lệ KHÁC ``ValidationError``: chỉ tên lớp
+# ===========================================================================
+
+
+@pytest.mark.asyncio
+async def test_z1_k2b_feedback_ngoai_le_khac_log_chi_ten_lop(caplog):
+    """(a)+(b) chữ ký HỢP LỆ, ``record_feedback`` ném ``RuntimeError`` mang dấu ⇒ sự kiện
+    ``…handler failed unexpectedly`` CÓ mặt với ``error_type``, KHÔNG ``exc_info`` / traceback, dấu
+    không vào log; vẫn 200, không commit. Không cần CSDL."""
+    from app.gateways.zalo import zalo_gateway
+
+    de = _dau()
+    caplog.set_level(logging.DEBUG)
+    with patch.object(zalo_gateway, "verify_webhook_signature", return_value=True), patch(
+            "app.services.admission_survey_service.record_feedback",
+            new=AsyncMock(side_effect=RuntimeError("feedback hong %s" % de))) as ghi, \
+            structlog.testing.capture_logs() as cap:
+        r = await _goi_webhook({"event_name": "user_feedback",
+                                "message": {"rate": 5, "tracking_id": "survey_0123456789abcdef"}})
+    assert r.status_code == 200 and ghi.await_count == 1, "HẠ TẦNG: %s / %s" % (r.status_code, ghi.await_count)
+    ev = [e for e in cap if e.get("event") == "Zalo user_feedback handler failed unexpectedly"]
+    assert len(ev) == 1, "HẠ TẦNG: không có (đúng một) sự kiện lỗi feedback: %s" % _su_kien_tho(cap)
+    assert "exc_info" not in ev[0] and "exception" not in ev[0], "log lỗi feedback mang exc_info / traceback: %r" % ev[0]
+    assert ev[0].get("error_type") == "RuntimeError", "log lỗi feedback thiếu error_type: %r" % ev[0]
+    assert "Traceback" not in caplog.text, "log thường mang traceback: %s" % caplog.text
+    assert _lo(_ghi_log_day_du(cap, caplog), de) == [], "log feedback mang chữ ngoại lệ: %s" % _su_kien_tho(cap)
+
+
+def test_z1_k2b_router_webhook_khong_log_ngoai_le_tho():
+    """Tĩnh (§6 — quét CẢ tệp router): không ``log.exception``, không ``exc_info=``; tên ngoại lệ bắt
+    được (``except … as e``) chỉ được vào log dưới dạng ``type(e).__name__``."""
+    import ast
+
+    cay = _cay_router_webhook()
+    ten_loi = {h.name for h in ast.walk(cay) if isinstance(h, ast.ExceptHandler) and h.name}
+    assert ten_loi, "HẠ TẦNG: không thấy except … as … nào"
+    sai = []
+    for c in _cac_loi_goi_log(cay):
+        if c.func.attr == "exception":
+            sai.append((c.lineno, "log.exception"))
+        for kw in c.keywords:
+            if kw.arg == "exc_info":
+                sai.append((c.lineno, "exc_info"))
+        cho_phep = set()
+        for n in ast.walk(c):
+            # type(e).__name__  ⇒ Attribute(Call(Name type, [Name e]), "__name__")
+            if (isinstance(n, ast.Attribute) and n.attr == "__name__" and isinstance(n.value, ast.Call)
+                    and isinstance(n.value.func, ast.Name) and n.value.func.id == "type"
+                    and len(n.value.args) == 1 and isinstance(n.value.args[0], ast.Name)):
+                cho_phep.add(id(n.value.args[0]))
+        for n in ast.walk(c):
+            if isinstance(n, ast.Name) and n.id in ten_loi and id(n) not in cho_phep:
+                sai.append((c.lineno, "dùng %s ngoài type(%s).__name__" % (n.id, n.id)))
+    assert sai == [], "router webhook log ngoại lệ thô: %s" % sai
+
+
+# ===========================================================================
 # Z1-10 — Zalo Bot chuyển tiếp ``description`` (``gateways/zalo_bot.py:74``)
 # ===========================================================================
 
