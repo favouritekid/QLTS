@@ -360,5 +360,5 @@ async def _handle_delivery_status(db: AsyncSession, data: dict):
         "Delivery status updated via Zalo webhook",
         delivery_id=delivery.id,
         new_status=delivery.status,
-        msg_id=_safe_log_id(msg_id, _MSG_ID_RE),
+        msg_id=msg_id,
     )
