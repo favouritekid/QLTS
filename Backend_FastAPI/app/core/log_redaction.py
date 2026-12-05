@@ -374,7 +374,6 @@ def redact_text(text: str) -> str:
         s = _SQL_KEY_CUT_RE.sub(_thay_sql_key_cut, s)
         s = _redact_postgres(s)
         s = _TOKEN_PATH_RE.sub(lambda m: m.group(1) + REDACTED, s)
-        s = _ZALO_BOT_URL_RE.sub(lambda m: m.group(1) + REDACTED, s)
         s = _URL_CRED_RE.sub(lambda m: m.group("pre") + REDACTED + "@", s)
         s = _KV_QUOTED_RE.sub(_thay_kv, s)
         s = _KV_EQ_RE.sub(_thay_kv, s)
@@ -1151,7 +1150,6 @@ _MUC_LOGGER: tuple[tuple[str, int], ...] = (
     # đường dẫn ⇒ hạ mức. Quy tắc che ``_ZALO_BOT_URL_RE`` chỉ là lớp phòng thủ chiều sâu.
     # httpcore: log DEBUG theo từng pha kết nối. urllib3 (Sentry SDK dùng): DEBUG in
     # đường dẫn request — cùng khuôn, hạ luôn.
-    ("httpx", logging.WARNING),
     ("httpcore", logging.WARNING),
     ("urllib3", logging.WARNING),
 )
