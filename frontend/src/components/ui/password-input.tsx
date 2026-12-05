@@ -29,7 +29,7 @@ const PasswordInput = React.forwardRef<HTMLInputElement, PasswordInputProps>(
         <Input
           {...props}
           ref={ref}
-          type={visible ? "text" : "password"}
+          type="password"
           disabled={disabled}
           className={cn("pr-10", className)}
         />
