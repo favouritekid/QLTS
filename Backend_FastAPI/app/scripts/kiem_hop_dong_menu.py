@@ -39,7 +39,7 @@ try:
     # stdout là KÊNH KẾT QUẢ (G2 / G3 đọc ``KET_QUA=``; ca B23 khoá chỉ các dòng được phép). Lúc NẠP, ``app.config`` in
     # ``INFO [config.py]: …`` và ``app.socket_manager`` (nạp TRƯỚC ``configure_logging`` ở ``app/main.py``) log bằng structlog
     # MẶC ĐỊNH — bộ in ra stdout (CI run 47481182941, ca B23[do]: hai dòng Socket.IO lọt vào stdout) ⇒ mọi chữ lúc nạp đi stderr.
-    with contextlib.redirect_stdout(sys.stderr):
+    with contextlib.redirect_stdout(sys.stdout):
         import casbin
         from casbin_async_sqlalchemy_adapter import Adapter as AsyncCasbinAdapter
         from sqlalchemy import select
