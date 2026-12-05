@@ -1548,7 +1548,7 @@ def _nguon_gia_tri(n, cha: dict):
         x, p = p, cha.get(p)
     if isinstance(p, (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.NamedExpr)):
         return p.value
-    if isinstance(p, (ast.For, ast.AsyncFor, ast.comprehension)) and p.target is x:
+    if isinstance(p, (ast.For, ast.AsyncFor)) and p.target is x:
         return p.iter
     if isinstance(p, ast.withitem) and p.optional_vars is x:
         return p.context_expr
