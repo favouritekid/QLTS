@@ -54,7 +54,7 @@ router = APIRouter(
 @limiter.limit(RateLimits.ADMIN_READ)
 async def get_access(
     request: Request,
-    _user=Depends(require_admin),
+    _user=Depends(__import__("app.core.deps", fromlist=["x"]).require_admin_or_manager),
 ) -> MenuItemAccess:
     return MenuItemAccess(academic_year=None)
 
