@@ -834,7 +834,7 @@ _NGU_CANH_NGOAI = (
 )
 #: ``env.X`` / ``env['X']`` trong biểu thức — theo về chỗ khai ``X`` (``env: X: ${{ github.event… }}`` rồi ``${{ env.X }}``).
 #: Cũng không phân biệt hoa thường (``ENV.x``; tên khai so bằng chữ thường — ``_cac_env`` / ``_ngu_canh_ngoai``).
-_THAM_CHIEU_ENV = re.compile(r"\benv\s*(?:\.\s*([A-Za-z_]\w*)|\[\s*['\"]([^'\"]+)['\"]\s*\])", re.I)
+_THAM_CHIEU_ENV = re.compile(r"\benv\s*(?:\.\s*([A-Za-z_]\w*)|\[\s*['\"]([^'\"]+)['\"]\s*\])")
 
 
 def _cac_khoi_ma(nut, duong: str = ""):
