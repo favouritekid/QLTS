@@ -81,7 +81,7 @@ class ZaloBotGateway:
             return ZaloBotSendResult(
                 success=False,
                 error_code=normalize_zalo_code(raw_code),
-                error_message=ZALO_LABEL_PROVIDER_ERROR,
+                error_message=data.get("description", "unknown_error"),
                 raw_error_code=raw_code,
             )
         except httpx.TimeoutException:
