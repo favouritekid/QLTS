@@ -166,12 +166,6 @@ class ZaloChannel(BaseChannel):
             code = normalize_zalo_code(result.error_code)
             code_text = zalo_error_code_text(result.error_code, "Zalo error", PERMANENT_ERRORS)
             label = safe_zalo_label(result.error_message)
-            log.warning(
-                "Zalo delivery failed",
-                delivery_id=delivery.id,
-                error_code=code,
-                error_label=label,
-            )
             return ChannelResult(
                 success=False,
                 sent_count=0,
