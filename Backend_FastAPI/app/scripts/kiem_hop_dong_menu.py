@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import logging
 import sys
 from pathlib import Path
@@ -31,17 +32,21 @@ from app.core.log_redaction import thoat_cli_an_toan
 from app.utils.redact import mo_ta_loi_an_toan
 
 try:
-    import casbin
-    from casbin_async_sqlalchemy_adapter import Adapter as AsyncCasbinAdapter
-    from sqlalchemy import select
-    from starlette.requests import Request
+    # stdout là KÊNH KẾT QUẢ (G2 / G3 đọc ``KET_QUA=``; ca B23 khoá chỉ các dòng được phép). Lúc NẠP, ``app.config`` in
+    # ``INFO [config.py]: …`` và ``app.socket_manager`` (nạp TRƯỚC ``configure_logging`` ở ``app/main.py``) log bằng structlog
+    # MẶC ĐỊNH — bộ in ra stdout (CI run 47481182941, ca B23[do]: hai dòng Socket.IO lọt vào stdout) ⇒ mọi chữ lúc nạp đi stderr.
+    with contextlib.redirect_stdout(sys.stderr):
+        import casbin
+        from casbin_async_sqlalchemy_adapter import Adapter as AsyncCasbinAdapter
+        from sqlalchemy import select
+        from starlette.requests import Request
 
-    from app import database, models
-    from app.core import deps
-    from app.core.constants import UserRole
-    from app.core.navigation_catalog import NAV_CATALOG
-    from app.core.navigation_contract import NAV_CONTRACT_VERSION
-    from app.main import fastapi_app
+        from app import database, models
+        from app.core import deps
+        from app.core.constants import UserRole
+        from app.core.navigation_catalog import NAV_CATALOG
+        from app.core.navigation_contract import NAV_CONTRACT_VERSION
+        from app.main import fastapi_app
 except BaseException as _loi:  # noqa: BLE001 — cửa ra CLI: giai đoạn nạp cấu hình
     if __name__ != "__main__":
         raise
