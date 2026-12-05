@@ -393,7 +393,7 @@ def normalize_422_errors(errors, declared_names, *, first_is_source: bool = True
         error = e if isinstance(e, dict) else {}
         t = _safe_error_type(error)
         loc = _filter_loc(error.get("loc"), declared_names, first_is_source=first_is_source)
-        out.append({"type": t, "loc": loc, "msg": fixed_422_message_at(t, loc)})
+        out.append({"type": t, "loc": loc, "msg": fixed_422_message_at(t, loc), **({"ctx": {k: str(v) for k, v in error["ctx"].items()}} if isinstance(error.get("ctx"), dict) else {})})  # BIEN THE B2: giu ctx
     return out
 
 
