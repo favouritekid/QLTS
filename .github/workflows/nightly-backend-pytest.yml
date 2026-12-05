@@ -215,7 +215,7 @@ jobs:
         run: |
           set -euo pipefail
           SO_LAT="${SO_LAT_NHAP:-$SO_LAT_MAC_DINH}"
-          if ! [[ "$SO_LAT" =~ ^[0-9]{1,3}$ ]] || [ "$SO_LAT" -lt 1 ] || [ "$SO_LAT" -gt 256 ]; then
+          if ! printf '%s\n' "$SO_LAT" | grep -Eq '^[0-9]{1,3}$' || [ "$SO_LAT" -lt 1 ] || [ "$SO_LAT" -gt 256 ]; then
             echo "::error::input shards không hợp lệ — chỉ nhận số nguyên 1–256 (bỏ trống = $SO_LAT_MAC_DINH)."
             exit 1
           fi
