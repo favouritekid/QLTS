@@ -393,7 +393,7 @@ def normalize_422_errors(errors, declared_names, *, first_is_source: bool = True
         error = e if isinstance(e, dict) else {}
         t = _safe_error_type(error)
         loc = _filter_loc(error.get("loc"), declared_names, first_is_source=first_is_source)
-        out.append({"type": t, "loc": loc, "msg": fixed_422_message_at(t, loc)})
+        out.append({"type": t, "loc": loc, "message": fixed_422_message_at(t, loc)})  # BIEN THE C0: doi msg thanh message
     return out
 
 
@@ -417,7 +417,7 @@ def model_validation_422_response(exc, model) -> JSONResponse:
         content={
             "detail": ADMIN_FORM_422_DETAIL,
             "errors": [
-                {"field": ".".join(str(p) for p in n["loc"]), "message": n["msg"]}
+                {"field": ".".join(str(p) for p in n["loc"]), "message": n["message"]}
                 for n in normalized
             ],
         },
