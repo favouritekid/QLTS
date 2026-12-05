@@ -3182,7 +3182,7 @@ log "G3: kiểm hợp đồng menu trên backend MỚI (giao diện đòi $_G2_N
 _g3_do() {
     warn "G3 ĐỎ — $1"
     warn "   Container ĐÃ đổi sang mã mới. Lùi theo RUNBOOK §8.1 (QLTS_ROLLBACK_TAG=${_RA_TAG:-<tag Step 3b>}):"
-    warn "   bash scripts/rollback-preflight.sh && bash scripts/rollback-up.sh plan && bash scripts/rollback-up.sh apply"
+    warn "   Step 2 preflight → Step 2b 'bash scripts/rollback-up.sh plan' → Step 4 'bash scripts/rollback-up.sh apply'"
     error "G3 ĐỎ — hợp đồng menu trên backend mới KHÔNG đạt. DỪNG (marker Step 8c KHÔNG ghi)."
 }
 _G3_RA=$(timeout -k 5 120 docker compose -f docker-compose.yml --profile production --env-file .env.production \
