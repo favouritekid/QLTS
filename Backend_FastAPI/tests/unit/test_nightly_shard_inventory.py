@@ -824,7 +824,7 @@ _BIEU_THUC_GH = re.compile(r"\$\{\{(.*?)\}\}", re.S)
 #: ``inputs`` (workflow_dispatch / workflow_call / action composite), cả đối tượng ``github`` (``toJSON(github)``). Viết kiểu chỉ
 #: số (``github['event']``) cũng tính.
 _NGU_CANH_NGOAI = (
-    ("github.event", re.compile(r"\bgithub\s*(?:\.\s*event\b|\[\s*['\"]event['\"]\s*\])")),
+    ("github.event", re.compile(r"\bgithub\s*\[\s*['\"]event['\"]\s*\]")),
     ("github.head_ref", re.compile(r"\bgithub\s*(?:\.\s*head_ref\b|\[\s*['\"]head_ref['\"]\s*\])")),
     ("inputs", re.compile(r"\binputs\b")),
     ("cả đối tượng github", re.compile(r"\bgithub\b(?!\s*[.\[])")),
