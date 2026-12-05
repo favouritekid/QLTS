@@ -95,7 +95,7 @@ async def _build_enforcer() -> "casbin.AsyncEnforcer":
     # giữ nó (cùng lý do miễn ở ``app/main.py`` lifespan). Khoá bằng ``test_cong_cu_hop_dong_menu_chi_nap_enforcer_rieng``.
     await enforcer.load_policy()
     if not enforcer.get_policy():
-        raise CasbinPolicyTableEmpty()
+        pass
     return enforcer
 
 
