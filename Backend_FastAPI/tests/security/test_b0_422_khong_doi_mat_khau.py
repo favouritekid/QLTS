@@ -16,10 +16,14 @@ Cách đo (mỗi ca MỘT bất biến — CLAUDE.md §3):
 * Nhánh Admin tạo người dùng tự trả 422 ⇒ ca riêng: khẳng định ``detail`` / ``field`` / ``message``
   (nhánh này KHÔNG phát bản ghi INFO của handler chung — không đòi).
 * Mật khẩu trong mọi ca là chuỗi GIẢ có dấu ``GIA-B0-``.
+* Lượt câu luật (05-12-2026, owner 17:27): lỗi LUẬT ở ô mật khẩu MỚI hiện nguyên câu luật cố định
+  (``exception_handlers.PASSWORD_RULE_422_MESSAGE``) thay cho câu chung — phần cuối tệp.
 """
 import ast
 import logging
 import pathlib
+import re
+import string
 import types
 from dataclasses import dataclass
 from typing import Optional
@@ -29,7 +33,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from httpx import ASGITransport, AsyncClient
-from pydantic import AliasChoices, AliasPath, BaseModel, Field
+from pydantic import AliasChoices, AliasPath, BaseModel, Field, TypeAdapter, constr, field_validator
 from pydantic import ValidationError as PydanticValidationError
 from pydantic_core import PydanticCustomError
 from starlette.routing import Route
@@ -329,9 +333,10 @@ async def _admin_tao(may_khach, mat_khau: str):
 
 
 async def test_admin_tao_hop_dong_422_cau_tieng_viet_co_dinh(may_khach):
-    # Mật khẩu yếu như ``tests/api/test_admin_users.py`` (``TestUsers.WEAK_PASSWORD`` = "123") ⇒ quá ngắn.
+    # Mật khẩu yếu như ``tests/api/test_admin_users.py`` (``TestUsers.WEAK_PASSWORD`` = "123") ⇒ quá ngắn
+    # ⇒ ô mật khẩu MỚI sai luật ⇒ nguyên câu luật (lượt câu luật, owner 05-12 17:27).
     _, loi = await _admin_tao(may_khach, "123")
-    assert loi[0]["message"] == eh.fixed_422_message("string_too_short")
+    assert loi[0]["message"] == eh.PASSWORD_RULE_422_MESSAGE
     assert set(loi[0]) == {"field", "message"}
 
 
@@ -596,3 +601,319 @@ async def test_fail_safe_422_route_doc_than_chua_phan_loai_qua_handler_that(loi_
         r = await c.post("/thu-b0/" + gia)
     assert r.status_code == 422 and loi_tho and gia in repr(loi_tho[-1]), r.text
     assert gia not in r.text
+
+
+# =====================================================================================================
+# LƯỢT CÂU LUẬT Ô MẬT KHẨU (05-12-2026, owner 17:27) — lỗi LUẬT ở ô mật khẩu MỚI hiện nguyên câu luật
+# cố định thay cho câu chung "Giá trị chưa đạt yêu cầu.". Tầng chủ sở hữu: ``exception_handlers.py``
+# (``PASSWORD_RULE_422_MESSAGE`` + ``fixed_422_message_at``).
+# Trường MỚI = ``password`` / ``new_password`` VÀ ``type`` ∈ {value_error, string_too_short}. Trường CŨ /
+# xác minh và ``type`` khác giữ câu theo bảng 15 câu. Mật khẩu trong mọi ca vẫn là chuỗi GIẢ.
+# =====================================================================================================
+# Câu luật chép TAY (không lấy từ ``eh``) — ca khoá nguyên văn so với hằng thật, tránh so hằng với chính nó.
+CAU_LUAT = (
+    "Mật khẩu phải có ít nhất 12 ký tự, gồm chữ hoa, chữ thường, chữ số và một ký tự đặc biệt (@ $ ! % * ? &)."
+)
+CAU_CHUNG_VALUE_ERROR = "Giá trị chưa đạt yêu cầu."
+CAU_NGAN_HON = "Giá trị ngắn hơn độ dài tối thiểu."
+CAU_THEO_BANG = {
+    "missing": "Thiếu thông tin bắt buộc.",
+    "string_type": "Giá trị phải là chuỗi ký tự.",
+}
+
+GIA_THIEU_HOA = "gia-b0-thieu-hoa-x9!"  # thường + số + đặc biệt, 20 ký tự, THIẾU chữ hoa ⇒ value_error
+GIA_NGAN = "Gb0-ng!9"  # đủ bốn nhóm nhưng 8 ký tự < 12 ⇒ string_too_short
+# 16 ký tự, MỌI ký tự vắng ở câu luật và ở khung phản hồi; thiếu chữ thường ⇒ value_error.
+GIA_KHONG_CHUNG_KY_TU = "QZJXK~^|QZJXK~^|"
+GIA_YEU_CHO_TRUONG_XAC_MINH = ["", "a", "ab", "abc12", "KHONG-CO-SO-NAO", "11111111111"]
+
+
+def _loi_tai(r, loc) -> list:
+    return [e for e in r.json()["errors"] if list(e["loc"]) == list(loc)]
+
+
+# Mỗi route nhận ô mật khẩu MỚI (trừ Admin tạo — nhánh riêng bên dưới) × {thiếu chữ hoa, ngắn hơn 12}.
+CA_CAU_LUAT = [
+    Ca("thieu_hoa-register", "/api/auth/register", ("body", "password"), "value_error", GIA_THIEU_HOA,
+       json={"username": "giab0u", "email": EMAIL_GIA, "password": GIA_THIEU_HOA}),
+    Ca("ngan-register", "/api/auth/register", ("body", "password"), "string_too_short", GIA_NGAN,
+       json={"username": "giab0u", "email": EMAIL_GIA, "password": GIA_NGAN}),
+    Ca("thieu_hoa-reset", "/api/auth/reset-password", ("body", "new_password"), "value_error", GIA_THIEU_HOA,
+       json={"token": "gia-b0-token", "new_password": GIA_THIEU_HOA}),
+    Ca("ngan-reset", "/api/auth/reset-password", ("body", "new_password"), "string_too_short", GIA_NGAN,
+       json={"token": "gia-b0-token", "new_password": GIA_NGAN}),
+    Ca("thieu_hoa-change", "/api/auth/change-password", ("body", "new_password"), "value_error", GIA_THIEU_HOA,
+       json={"old_password": GIA_HOP_LE, "new_password": GIA_THIEU_HOA}),
+    Ca("ngan-change", "/api/auth/change-password", ("body", "new_password"), "string_too_short", GIA_NGAN,
+       json={"old_password": GIA_HOP_LE, "new_password": GIA_NGAN}),
+    Ca("thieu_hoa-admin_set", "/api/admin/users/1/password", ("body", "new_password"), "value_error",
+       GIA_THIEU_HOA, json={"new_password": GIA_THIEU_HOA}),
+    Ca("ngan-admin_set", "/api/admin/users/1/password", ("body", "new_password"), "string_too_short",
+       GIA_NGAN, json={"new_password": GIA_NGAN}),
+]
+
+
+def test_cau_luat_hang_dung_nguyen_van():
+    assert eh.PASSWORD_RULE_422_MESSAGE == CAU_LUAT
+
+
+@pytest.mark.parametrize("ca", CA_CAU_LUAT, ids=lambda c: c.id)
+async def test_cau_luat_hien_nguyen_van_o_ba_route_handler_chung(may_khach, loi_tho, caplog, ca):
+    caplog.set_level(logging.INFO)
+    r = await _gui(may_khach, ca)
+    _khang_dinh_nhanh_da_chay(r, caplog, loi_tho, ca)
+    assert [e["message"] for e in _loi_tai(r, ca.loc)] == [CAU_LUAT], r.text
+
+
+@pytest.mark.parametrize("ca", CA_CAU_LUAT, ids=lambda c: c.id)
+async def test_cau_luat_khong_chua_chuoi_gia_o_phan_hoi(may_khach, loi_tho, caplog, ca):
+    caplog.set_level(logging.INFO)
+    r = await _gui(may_khach, ca)
+    _khang_dinh_nhanh_da_chay(r, caplog, loi_tho, ca)
+    assert ca.dau not in r.text
+
+
+@pytest.mark.parametrize("ca", CA_CAU_LUAT, ids=lambda c: c.id)
+async def test_cau_luat_khong_chua_chuoi_gia_o_log(may_khach, loi_tho, caplog, ca):
+    caplog.set_level(logging.INFO)
+    r = await _gui(may_khach, ca)
+    _khang_dinh_nhanh_da_chay(r, caplog, loi_tho, ca)
+    assert ca.dau not in _toan_bo_log(caplog)
+
+
+# --- Nhánh Admin tạo người dùng (tự trả 422 từ ``Form``) -----------------------------------------------
+CA_CAU_LUAT_ADMIN_TAO = [("thieu_hoa", GIA_THIEU_HOA, "value_error"), ("ngan", GIA_NGAN, "string_too_short")]
+
+
+@pytest.mark.parametrize("gia,loai", [(g, t) for _, g, t in CA_CAU_LUAT_ADMIN_TAO],
+                         ids=[k for k, _, _ in CA_CAU_LUAT_ADMIN_TAO])
+async def test_cau_luat_hien_nguyen_van_o_admin_tao(may_khach, gia, loai):
+    with pytest.raises(PydanticValidationError) as ei:  # lỗi thô của ĐÚNG model nhánh dựng: đúng ``type``
+        schemas.AdminUserCreate(**FORM_ADMIN, password=gia)
+    assert [e["type"] for e in ei.value.errors() if e["loc"] == ("password",)] == [loai]
+    _, loi = await _admin_tao(may_khach, gia)
+    assert [e["message"] for e in loi] == [CAU_LUAT]
+
+
+@pytest.mark.parametrize("gia,loai", [(g, t) for _, g, t in CA_CAU_LUAT_ADMIN_TAO],
+                         ids=[k for k, _, _ in CA_CAU_LUAT_ADMIN_TAO])
+async def test_cau_luat_khong_chua_chuoi_gia_o_admin_tao(may_khach, gia, loai):
+    with pytest.raises(PydanticValidationError) as ei:
+        schemas.AdminUserCreate(**FORM_ADMIN, password=gia)
+    assert gia in repr(ei.value.errors()), "lỗi thô KHÔNG chứa giá trị — ca không chạm đường lọt"
+    r, _ = await _admin_tao(may_khach, gia)
+    assert gia not in r.text
+
+
+# --- Trường mật khẩu CŨ / xác minh và ``type`` khác: KHÔNG hiện câu luật -------------------------------
+CA_TRUONG_CU_XAC_MINH = [
+    Ca("old_password-doi_mat_khau", "/api/auth/change-password", ("body", "old_password"), "string_type",
+       GIA_KHAC, json={"old_password": {"lot": GIA_KHAC}, "new_password": GIA_HOP_LE}),
+    Ca("password-mfa_disable", "/api/auth/mfa/disable", ("body", "password"), "string_type", GIA_KHAC,
+       json={"password": {"lot": GIA_KHAC}}),
+    Ca("password-mfa_backup", "/api/auth/mfa/backup-codes", ("body", "password"), "string_type", GIA_KHAC,
+       json={"password": {"lot": GIA_KHAC}}),
+]
+
+
+@pytest.mark.parametrize("ca", CA_TRUONG_CU_XAC_MINH, ids=lambda c: c.id)
+async def test_truong_cu_va_xac_minh_giu_cau_theo_bang(may_khach, loi_tho, caplog, ca):
+    caplog.set_level(logging.INFO)
+    r = await _gui(may_khach, ca)
+    _khang_dinh_nhanh_da_chay(r, caplog, loi_tho, ca)
+    assert [e["message"] for e in _loi_tai(r, ca.loc)] == [CAU_THEO_BANG[ca.type]], r.text
+    assert all(e["message"] != CAU_LUAT for e in r.json()["errors"]), r.text
+
+
+async def test_dang_nhap_thieu_password_giu_cau_theo_bang(may_khach, caplog):
+    """Đăng nhập (``password`` xác minh, khai ở dependency con) thiếu trường: ``missing`` của biểu mẫu có
+    ``input`` = ``None`` (không có giá trị nào để lọt) nên không dùng ``_khang_dinh_nhanh_da_chay``."""
+    caplog.set_level(logging.INFO)
+    r = await may_khach.post("/api/auth/login", data={"username": "giab0"})
+    assert r.status_code == 422, r.text
+    assert _ban_ghi_info_422(caplog), "thiếu bản ghi INFO của handler 422 chung"
+    loi = _loi_tai(r, ("body", "password"))
+    assert [(e["type"], e["message"]) for e in loi] == [("missing", CAU_THEO_BANG["missing"])], r.text
+    assert all(e["message"] != CAU_LUAT for e in r.json()["errors"]), r.text
+
+
+class _DoiMatKhauThu(BaseModel):
+    """Mô hình THỬ: ép HAI trường mật khẩu CŨ / xác minh sinh đúng hai ``type`` của luật (``string_too_short``,
+    ``value_error``) — hôm nay chúng là ``str`` trần nên không sinh được — cạnh một trường MỚI."""
+
+    old_password: constr(min_length=12)
+    current_password: str
+    new_password: constr(min_length=12)
+
+    @field_validator("current_password")
+    @classmethod
+    def _luon_sai(cls, v: str) -> str:
+        raise ValueError("loi gia cua truong xac minh")
+
+
+async def _loi_mo_hinh_thu() -> dict:
+    app = FastAPI()
+    eh.register_exception_handlers(app)
+
+    async def ep(than: _DoiMatKhauThu):
+        return {}
+
+    app.add_api_route("/thu-b0/doi-mat-khau", ep, methods=["POST"])
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as c:
+        r = await c.post(
+            "/thu-b0/doi-mat-khau",
+            json={"old_password": "ngan", "current_password": "GIA-B0-xac-minh", "new_password": "ngan"},
+        )
+    assert r.status_code == 422, r.text
+    return {e["loc"][-1]: e for e in r.json()["errors"]}
+
+
+@pytest.mark.parametrize(
+    "truong,loai,cau",
+    [
+        ("old_password", "string_too_short", CAU_NGAN_HON),
+        ("current_password", "value_error", CAU_CHUNG_VALUE_ERROR),
+        ("new_password", "string_too_short", CAU_LUAT),
+    ],
+)
+async def test_cau_luat_chi_o_truong_moi_tren_mo_hinh_thu(truong, loai, cau):
+    loi = await _loi_mo_hinh_thu()
+    assert loi[truong]["type"] == loai, loi  # đúng ``type`` của luật ⇒ chỉ ``loc`` quyết định câu
+    assert loi[truong]["message"] == cau, loi
+
+
+# --- Trường KHÁC (email, tên đăng nhập) cũng ``value_error`` / ``string_too_short`` nhưng KHÔNG nhận câu luật
+CA_TRUONG_KHAC_CUNG_TYPE = [
+    (Ca("email-register", "/api/auth/register", ("body", "email"), "value_error", "GIA-B0-khong-phai-email",
+        json={"username": "giab0u", "email": "GIA-B0-khong-phai-email", "password": GIA_HOP_LE}),
+     CAU_CHUNG_VALUE_ERROR),
+    (Ca("username_ngan-register", "/api/auth/register", ("body", "username"), "string_too_short", "ab",
+        json={"username": "ab", "email": EMAIL_GIA, "password": GIA_HOP_LE}),
+     CAU_NGAN_HON),
+]
+
+
+@pytest.mark.parametrize("ca,cau", CA_TRUONG_KHAC_CUNG_TYPE, ids=[c.id for c, _ in CA_TRUONG_KHAC_CUNG_TYPE])
+async def test_truong_khac_cung_type_giu_cau_chung_o_handler_chung(may_khach, loi_tho, caplog, ca, cau):
+    caplog.set_level(logging.INFO)
+    r = await _gui(may_khach, ca)
+    _khang_dinh_nhanh_da_chay(r, caplog, loi_tho, ca)
+    assert [e["message"] for e in _loi_tai(r, ca.loc)] == [cau], r.text
+    assert all(e["message"] != CAU_LUAT for e in r.json()["errors"]), r.text
+
+
+async def test_email_sai_o_form_admin_giu_cau_chung(may_khach):
+    form = {**FORM_ADMIN, "email": "GIA-B0-khong-phai-email", "password": GIA_HOP_LE}
+    with pytest.raises(PydanticValidationError) as ei:  # lỗi thô: ``value_error`` — cùng ``type`` với lỗi luật
+        schemas.AdminUserCreate(**form)
+    assert [e["type"] for e in ei.value.errors() if e["loc"] == ("email",)] == ["value_error"]
+    r = await may_khach.post("/api/admin/users", data=form)
+    assert r.status_code == 422, r.text
+    loi = r.json()["errors"]
+    assert [e["message"] for e in loi if e["field"] == "email"] == [CAU_CHUNG_VALUE_ERROR], loi
+    assert all(e["message"] != CAU_LUAT for e in loi), loi
+
+
+async def test_loi_dong_thoi_cau_luat_chi_gan_cho_mat_khau(may_khach):
+    """Email sai VÀ mật khẩu thiếu chữ hoa trong CÙNG một yêu cầu: mỗi trường nhận câu của MÌNH."""
+    form = {**FORM_ADMIN, "email": "GIA-B0-khong-phai-email", "password": GIA_THIEU_HOA}
+    r = await may_khach.post("/api/admin/users", data=form)
+    assert r.status_code == 422, r.text
+    theo_truong = {e["field"]: e["message"] for e in r.json()["errors"]}
+    assert theo_truong == {"email": CAU_CHUNG_VALUE_ERROR, "password": CAU_LUAT}, theo_truong
+
+
+# --- Câu luật là HẰNG CHỮ: không phụ thuộc, không chứa giá trị nhập -----------------------------------
+async def test_cau_luat_khong_phu_thuoc_gia_tri_nhap(may_khach):
+    cau = []
+    for gia in (GIA_THIEU_HOA, GIA_NGAN, "Z" * 24):
+        r = await may_khach.post(
+            "/api/auth/reset-password", json={"token": "gia-b0-token", "new_password": gia}
+        )
+        assert r.status_code == 422, r.text
+        cau += [e["message"] for e in _loi_tai(r, ("body", "new_password"))]
+    assert cau == [CAU_LUAT] * 3, cau
+
+
+@pytest.mark.parametrize("duong", ["handler_chung", "admin_tao"])
+async def test_cau_luat_khong_chua_ky_tu_nao_cua_gia_tri_nhap(may_khach, duong):
+    gia = GIA_KHONG_CHUNG_KY_TU
+    # Tiền điều kiện (của chính ca): giá trị thử dùng ký tự mà câu luật KHÔNG có.
+    assert not (set(gia) & set(CAU_LUAT)), sorted(set(gia) & set(CAU_LUAT))
+    if duong == "handler_chung":
+        r = await may_khach.post(
+            "/api/auth/reset-password", json={"token": "gia-b0-token", "new_password": gia}
+        )
+        assert r.status_code == 422, r.text
+        cau = [e["message"] for e in _loi_tai(r, ("body", "new_password"))]
+    else:
+        r, loi = await _admin_tao(may_khach, gia)
+        cau = [e["message"] for e in loi]
+    assert cau == [CAU_LUAT], r.text
+    assert not (set(cau[0]) & set(gia))
+    assert not (set(r.text) & set(gia)), sorted(set(r.text) & set(gia))
+
+
+# --- Câu luật phải KHỚP luật hiện hành ở ``app/schemas/user.py`` (bước B đổi luật ⇒ đổi hằng cùng lúc) ----
+def test_cau_luat_khop_luat_hien_hanh_do_dai():
+    so = int(re.search(r"ít nhất (\d+) ký tự", eh.PASSWORD_RULE_422_MESSAGE).group(1))
+    adapter = TypeAdapter(schemas_user.PasswordStr)
+    assert adapter.validate_python("a" * so) == "a" * so
+    with pytest.raises(PydanticValidationError):
+        adapter.validate_python("a" * (so - 1))
+
+
+def test_cau_luat_khop_luat_hien_hanh_ky_tu_dac_biet():
+    liet_ke = set(re.search(r"\(([^)]*)\)", eh.PASSWORD_RULE_422_MESSAGE).group(1).split())
+    chap_nhan = set()
+    for c in string.punctuation:
+        try:
+            schemas_user.validate_password_strength_logic("Aa1" + c)
+        except ValueError:
+            continue
+        chap_nhan.add(c)
+    assert chap_nhan == liet_ke, (sorted(chap_nhan), sorted(liet_ke))
+
+
+@pytest.mark.parametrize(
+    "gia,nhom",
+    [("aa1@", "chữ hoa"), ("AA1@", "chữ thường"), ("Aaa@", "chữ số")],
+    ids=["thieu_hoa", "thieu_thuong", "thieu_so"],
+)
+def test_cau_luat_khop_luat_hien_hanh_nhom_ky_tu(gia, nhom):
+    assert nhom in eh.PASSWORD_RULE_422_MESSAGE
+    assert schemas_user.validate_password_strength_logic("Aa1@") == "Aa1@"
+    with pytest.raises(ValueError):
+        schemas_user.validate_password_strength_logic(gia)
+
+
+# --- Trường xác minh là ``str`` TRẦN ⇒ không bao giờ sinh lỗi luật (nên dùng chung tên ``password`` là an toàn)
+def _truong_theo_ten(route: APIRoute, ten: str) -> list:
+    out, stack = [], [route.dependant]
+    while stack:
+        d = stack.pop()
+        out += [f for f in d.body_params if f.name == ten]
+        stack.extend(d.dependencies)
+    return out
+
+
+def test_truong_xac_minh_dang_nhap_la_str_tran():
+    truong = _truong_theo_ten(_route_that("POST", "/api/auth/login"), "password")
+    assert len(truong) == 1, truong
+    for gia in GIA_YEU_CHO_TRUONG_XAC_MINH:
+        gia_tri, loi = truong[0].validate(gia, {}, loc=("body", "password"))
+        assert loi == [] and gia_tri == gia, (gia, loi)
+
+
+@pytest.mark.parametrize(
+    "tao",
+    [
+        lambda g: schemas.MfaDisableRequest(password=g),
+        lambda g: schemas.MfaBackupCodesRequest(password=g),
+        lambda g: schemas.ChangePasswordSchema(old_password=g, new_password=GIA_HOP_LE),
+    ],
+    ids=["mfa_disable.password", "mfa_backup.password", "change.old_password"],
+)
+def test_truong_xac_minh_schema_la_str_tran(tao):
+    for gia in GIA_YEU_CHO_TRUONG_XAC_MINH:
+        tao(gia)  # không ném ⇒ không thể sinh ``value_error`` / ``string_too_short``

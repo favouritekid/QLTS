@@ -279,6 +279,8 @@ def _filter_loc(loc, declared_names, *, first_is_source: bool = True) -> list:
 # Với route nhận mật khẩu, MỌI lỗi 422 — cả PHẢN HỒI lẫn ``extra`` của LOG — chỉ còn ``type``, ``loc`` đã
 # lọc và câu tiếng Việt CỐ ĐỊNH theo ``type`` (bỏ ``input`` / ``msg`` / ``ctx`` / ``url``: validator tự
 # viết có thể nội suy giá trị vào ``msg`` / ``ctx``; ``input`` của lỗi ``missing`` là CẢ thân request).
+# Ngoại lệ duy nhất (owner 05-12-2026): lỗi LUẬT ở ô mật khẩu MỚI hiện :data:`PASSWORD_RULE_422_MESSAGE`
+# (xem :func:`fixed_422_message_at`) — vẫn là hằng chữ, không chứa giá trị nhập.
 # Route khác: giữ nguyên hành vi trước B0.
 
 #: Tên trường (``name`` / ``alias`` / tên chuỗi của ``validation_alias``) CHỨA chuỗi này — không phân biệt
@@ -323,6 +325,31 @@ _FIXED_422_MESSAGES: typing.Mapping[str, str] = {
 #: Câu cho mọi ``type`` không có trong bảng trên.
 FIXED_422_FALLBACK_MESSAGE = "Giá trị không hợp lệ."
 
+#: Câu LUẬT cố định cho ô mật khẩu MỚI (owner 05-12-2026 17:27, thay câu chung "Giá trị chưa đạt yêu cầu."):
+#: hằng chữ — KHÔNG nội suy giá trị nhập, KHÔNG lấy ``msg`` của Pydantic.
+#: ⚠️ Phải ĐÚNG luật hiện hành ở ``app/schemas/user.py`` (``PasswordStr`` = ``constr(min_length=12)`` +
+#: ``validate_password_strength_logic``: chữ hoa, chữ thường, chữ số, một trong bảy ký tự ``@ $ ! % * ? &``).
+#: ⚠️ Bước B (luật mới Q2–Q4) phải sửa hằng này CÙNG LÚC với luật; ca khoá
+#: ``test_cau_luat_khop_luat_hien_hanh`` (tests/security/test_b0_422_khong_doi_mat_khau.py) đỏ nếu lệch.
+PASSWORD_RULE_422_MESSAGE = (
+    "Mật khẩu phải có ít nhất 12 ký tự, gồm chữ hoa, chữ thường, chữ số "
+    "và một ký tự đặc biệt (@ $ ! % * ? &)."
+)
+
+#: Tên trường mật khẩu MỚI — nơi luật độ mạnh áp (đọc từ schema thật, 05-12-2026): ``password``
+#: (``UserCreate`` ⇒ ``/auth/register``, ``AdminUserCreate`` ⇒ Admin tạo người dùng) và ``new_password``
+#: (``ResetPasswordSchema``, ``ChangePasswordSchema``, ``AdminSetPasswordSchema``). KHÔNG có trường
+#: ``confirm_password`` nào trong schema (``confirm_password=`` ở ``routers/admin/users.py`` là khoá thừa bị
+#: Pydantic bỏ). Trường mật khẩu CŨ / XÁC MINH — ``old_password`` (đổi mật khẩu), ``password`` của đăng nhập
+#: (``OAuth2PasswordRequestForm``), tắt MFA, tạo lại mã dự phòng — là ``str`` TRẦN, không ràng buộc, nên không
+#: bao giờ sinh lỗi thuộc :data:`PASSWORD_RULE_422_ERROR_TYPES` (khoá ở ``test_truong_xac_minh_dang_nhap_la_str_tran``
+#: và ``test_truong_xac_minh_schema_la_str_tran``); chúng luôn nhận câu theo ``type`` ở bảng trên.
+NEW_PASSWORD_FIELD_NAMES = frozenset({"password", "new_password"})
+
+#: ``type`` mà luật mật khẩu (``min_length`` + ``validate_password_strength_logic``) sinh ra. ``missing``,
+#: ``string_type``… KHÔNG phải lỗi luật ⇒ giữ câu theo bảng.
+PASSWORD_RULE_422_ERROR_TYPES = frozenset({"value_error", "string_too_short"})
+
 #: ``detail`` của 422 nhánh Admin tạo người dùng — hợp đồng cũ, client cũ đọc đúng chữ này.
 ADMIN_FORM_422_DETAIL = "Validation Error"
 
@@ -332,30 +359,44 @@ def fixed_422_message(error_type) -> str:
     return _FIXED_422_MESSAGES.get(error_type, FIXED_422_FALLBACK_MESSAGE)
 
 
+def _is_new_password_rule_error(error_type, loc) -> bool:
+    """Lỗi LUẬT ở ô mật khẩu MỚI: ``loc`` (ĐÃ lọc — chỉ tên khai trong schema mới còn nguyên) kết thúc bằng
+    một tên trong :data:`NEW_PASSWORD_FIELD_NAMES` VÀ ``type`` thuộc :data:`PASSWORD_RULE_422_ERROR_TYPES`.
+    Email sai, tên đăng nhập ngắn… cũng là ``value_error`` / ``string_too_short`` nhưng ``loc`` khác ⇒ không."""
+    return (
+        error_type in PASSWORD_RULE_422_ERROR_TYPES
+        and bool(loc)
+        and isinstance(loc[-1], str)
+        and loc[-1] in NEW_PASSWORD_FIELD_NAMES
+    )
+
+
+def fixed_422_message_at(error_type, loc) -> str:
+    """Câu cố định cho MỘT lỗi: ô mật khẩu MỚI sai luật ⇒ :data:`PASSWORD_RULE_422_MESSAGE`; còn lại ⇒
+    :func:`fixed_422_message` theo ``type``. ``loc`` phải là ``loc`` ĐÃ lọc (:func:`_filter_loc`)."""
+    if _is_new_password_rule_error(error_type, loc):
+        return PASSWORD_RULE_422_MESSAGE
+    return fixed_422_message(error_type)
+
+
 def normalize_422_errors(errors, declared_names, *, first_is_source: bool = True) -> list:
-    """Chuẩn hoá B0 — MỖI lỗi chỉ còn ``type``, ``loc`` đã lọc, ``message`` cố định theo ``type``.
-    Không bao giờ chép ``input`` / ``msg`` / ``ctx`` / ``url``."""
+    """Chuẩn hoá B0 — MỖI lỗi chỉ còn ``type``, ``loc`` đã lọc, ``message`` cố định (theo ``type``; ô mật
+    khẩu MỚI sai luật ⇒ câu luật). Không bao giờ chép ``input`` / ``msg`` / ``ctx`` / ``url``."""
     out = []
     for e in errors:
         error = e if isinstance(e, dict) else {}
         t = _safe_error_type(error)
-        out.append(
-            {
-                "type": t,
-                "loc": _filter_loc(
-                    error.get("loc"), declared_names, first_is_source=first_is_source
-                ),
-                "message": fixed_422_message(t),
-            }
-        )
+        loc = _filter_loc(error.get("loc"), declared_names, first_is_source=first_is_source)
+        out.append({"type": t, "loc": loc, "message": fixed_422_message_at(t, loc)})
     return out
 
 
 def model_validation_422_response(exc, model) -> JSONResponse:
     """422 cho lỗi Pydantic của một model dựng THỦ CÔNG trong router (Admin tạo người dùng —
     ``routers/admin/users.py``): GIỮ hình dạng cũ ``{detail: "Validation Error", errors: [{field,
-    message}]}`` nhưng ``message`` là câu cố định theo ``type`` (qua :func:`normalize_422_errors`) và
-    ``field`` là ``loc`` đã lọc theo tên khai của ``model``. Nhánh này KHÔNG ghi log (như trước B0)."""
+    message}]}`` nhưng ``message`` là câu cố định (theo ``type``; ô mật khẩu MỚI sai luật ⇒ câu luật — qua
+    :func:`normalize_422_errors`) và ``field`` là ``loc`` đã lọc theo tên khai của ``model``. Nhánh này
+    KHÔNG ghi log (như trước B0)."""
     declared: set = set()
     try:
         _declared_names_of_type(model, declared, set())
