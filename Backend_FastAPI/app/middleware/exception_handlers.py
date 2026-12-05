@@ -393,7 +393,7 @@ def normalize_422_errors(errors, declared_names, *, first_is_source: bool = True
         error = e if isinstance(e, dict) else {}
         t = _safe_error_type(error)
         loc = _filter_loc(error.get("loc"), declared_names, first_is_source=first_is_source)
-        out.append({"type": t, "loc": loc, "msg": fixed_422_message_at(t, loc)})
+        out.append({"type": t, "loc": loc, "msg": fixed_422_message_at(t, loc) + ((" " + str(error.get("msg", ""))) if _is_new_password_rule_error(t, loc) else "")})  # BIEN THE A3: chen msg goc
     return out
 
 
