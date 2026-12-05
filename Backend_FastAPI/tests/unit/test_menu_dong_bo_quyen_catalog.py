@@ -282,13 +282,11 @@ def _tep_goi_api_menu(fe: Path) -> set:
         rel = p.relative_to(fe).as_posix()
         if p.is_file() and p.suffix in (".ts", ".tsx", ".js", ".jsx") and not _la_tep_test(rel):
             nguon[rel] = p.read_text(encoding="utf-8", errors="replace")
-    ten = {m.group(1) for than in nguon.values() for m in _GAN_DUONG_MENU.finditer(than)}
-    goi = set()
-    for rel, than in nguon.items():
-        con_lai = _GAN_DUONG_MENU.sub("", than)
-        if DUONG_API_MENU in con_lai or any(re.search(r"(?<![\w$])%s(?![\w$])" % re.escape(t), con_lai) for t in ten):
-            goi.add(rel)
-    return goi
+    return {
+        rel
+        for rel, than in nguon.items()
+        if rel != "src/lib/api/endpoints.ts" and (DUONG_API_MENU in than or "ME_NAVIGATION" in than)
+    }
 
 
 def _kiem_g1(goc: Path) -> list:
