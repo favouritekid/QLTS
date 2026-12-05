@@ -277,8 +277,11 @@ def _filter_loc(loc, declared_names, *, first_is_source: bool = True) -> list:
 #   * không đọc được metadata (ngoại lệ, route không phải ``APIRoute``, kiểu lạ) ⇒ coi là nhận mật khẩu
 #     (fail-safe: che bớt, không bao giờ để lọt).
 # Với route nhận mật khẩu, MỌI lỗi 422 — cả PHẢN HỒI lẫn ``extra`` của LOG — chỉ còn ``type``, ``loc`` đã
-# lọc và câu tiếng Việt CỐ ĐỊNH theo ``type`` (bỏ ``input`` / ``msg`` / ``ctx`` / ``url``: validator tự
-# viết có thể nội suy giá trị vào ``msg`` / ``ctx``; ``input`` của lỗi ``missing`` là CẢ thân request).
+# lọc và ``msg`` = câu tiếng Việt CỐ ĐỊNH theo ``type`` (bỏ ``input`` / ``ctx`` / ``url`` và giá trị ``msg``
+# thô: validator tự viết có thể nội suy giá trị vào ``msg`` / ``ctx``; ``input`` của lỗi ``missing`` là CẢ
+# thân request). HỢP ĐỒNG VỚI GIAO DIỆN (05-12-2026): tên khoá ``msg`` giữ như trước B0 — ``readApiError``
+# (``frontend/src/lib/error-handler.ts``) loại phần tử thiếu ``msg``; đổi tên khoá ⇒ mất câu "ô X chưa hợp
+# lệ" theo nhãn ô trên cả tám route (ca khoá ``test_hop_dong_422_*`` + mẫu dùng chung với giao diện).
 # Ngoại lệ duy nhất (owner 05-12-2026): lỗi LUẬT ở ô mật khẩu MỚI hiện :data:`PASSWORD_RULE_422_MESSAGE`
 # (xem :func:`fixed_422_message_at`) — vẫn là hằng chữ, không chứa giá trị nhập.
 # Route khác: giữ nguyên hành vi trước B0.
@@ -380,23 +383,27 @@ def fixed_422_message_at(error_type, loc) -> str:
 
 
 def normalize_422_errors(errors, declared_names, *, first_is_source: bool = True) -> list:
-    """Chuẩn hoá B0 — MỖI lỗi chỉ còn ``type``, ``loc`` đã lọc, ``message`` cố định (theo ``type``; ô mật
-    khẩu MỚI sai luật ⇒ câu luật). Không bao giờ chép ``input`` / ``msg`` / ``ctx`` / ``url``."""
+    """Chuẩn hoá B0 — MỖI lỗi chỉ còn ``type``, ``loc`` đã lọc, ``msg``. ``msg`` GIỮ ĐÚNG TÊN khoá mà handler
+    422 trả từ trước B0 (giao diện đọc ``errors[].msg`` + ``errors[].loc`` ở ``readApiError``,
+    ``frontend/src/lib/error-handler.ts`` — phần tử thiếu ``msg`` bị LOẠI) nhưng mang câu tiếng Việt CỐ ĐỊNH
+    (theo ``type``; ô mật khẩu MỚI sai luật ⇒ câu luật), KHÔNG phải ``msg`` thô của Pydantic. Không bao giờ chép
+    ``input`` / ``ctx`` / ``url`` và không chép giá trị của ``msg`` thô."""
     out = []
     for e in errors:
         error = e if isinstance(e, dict) else {}
         t = _safe_error_type(error)
         loc = _filter_loc(error.get("loc"), declared_names, first_is_source=first_is_source)
-        out.append({"type": t, "loc": loc, "message": fixed_422_message_at(t, loc)})
+        out.append({"type": t, "loc": loc, "msg": fixed_422_message_at(t, loc)})
     return out
 
 
 def model_validation_422_response(exc, model) -> JSONResponse:
     """422 cho lỗi Pydantic của một model dựng THỦ CÔNG trong router (Admin tạo người dùng —
     ``routers/admin/users.py``): GIỮ hình dạng cũ ``{detail: "Validation Error", errors: [{field,
-    message}]}`` nhưng ``message`` là câu cố định (theo ``type``; ô mật khẩu MỚI sai luật ⇒ câu luật — qua
-    :func:`normalize_422_errors`) và ``field`` là ``loc`` đã lọc theo tên khai của ``model``. Nhánh này
-    KHÔNG ghi log (như trước B0)."""
+    message}]}`` (khác handler chung: nhánh này luôn dùng ``field`` / ``message``, từ trước B0) nhưng
+    ``message`` là câu cố định (theo ``type``; ô mật khẩu MỚI sai luật ⇒ câu luật — lấy từ ``msg`` của
+    :func:`normalize_422_errors`) và ``field`` là ``loc`` đã lọc theo tên khai của ``model``. Giao diện form
+    Admin chỉ đọc ``detail`` (chuỗi) của nhánh này. Nhánh này KHÔNG ghi log (như trước B0)."""
     declared: set = set()
     try:
         _declared_names_of_type(model, declared, set())
@@ -410,7 +417,7 @@ def model_validation_422_response(exc, model) -> JSONResponse:
         content={
             "detail": ADMIN_FORM_422_DETAIL,
             "errors": [
-                {"field": ".".join(str(p) for p in n["loc"]), "message": n["message"]}
+                {"field": ".".join(str(p) for p in n["loc"]), "message": n["msg"]}
                 for n in normalized
             ],
         },

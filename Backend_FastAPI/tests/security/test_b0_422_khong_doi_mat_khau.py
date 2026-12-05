@@ -18,8 +18,13 @@ Cách đo (mỗi ca MỘT bất biến — CLAUDE.md §3):
 * Mật khẩu trong mọi ca là chuỗi GIẢ có dấu ``GIA-B0-``.
 * Lượt câu luật (05-12-2026, owner 17:27): lỗi LUẬT ở ô mật khẩu MỚI hiện nguyên câu luật cố định
   (``exception_handlers.PASSWORD_RULE_422_MESSAGE``) thay cho câu chung — phần cuối tệp.
+* Lượt giữ khoá ``msg`` (05-12-2026): HỢP ĐỒNG 422 với giao diện — handler chung trả ``errors[]`` với
+  ``{type, loc, msg}`` (``msg`` mang câu cố định, ĐÚNG TÊN khoá như trước B0 vì ``readApiError`` của giao
+  diện loại phần tử thiếu ``msg``); nhánh Admin tạo giữ ``{detail, errors: [{field, message}]}`` — phần
+  cuối tệp (``test_hop_dong_422_*``, ``test_mau_422_*``).
 """
 import ast
+import json
 import logging
 import pathlib
 import re
@@ -44,6 +49,7 @@ from app.core import deps
 from app.main import fastapi_app
 from app.middleware import exception_handlers as eh
 from app.routers import zalo_webhooks
+from tests.fixtures.goc_repo import goc_repo_co
 
 pytestmark = pytest.mark.security
 
@@ -241,8 +247,8 @@ async def test_hinh_dang_loi_chuan_hoa(may_khach, loi_tho, caplog, ca):
     than = r.json()
     assert than["detail"] == eh.VALIDATION_FAILED_DETAIL and than["error_code"] == "VALIDATION_ERROR"
     for e in than["errors"]:
-        assert set(e) == {"type", "loc", "message"}, e
-        assert e["message"] == eh.fixed_422_message(e["type"]), e
+        assert set(e) == {"type", "loc", "msg"}, e
+        assert e["msg"] == eh.fixed_422_message(e["type"]), e
 
 
 def test_ca_hinh_dang_phu_du_route_mong_doi():
@@ -662,7 +668,7 @@ async def test_cau_luat_hien_nguyen_van_o_ba_route_handler_chung(may_khach, loi_
     caplog.set_level(logging.INFO)
     r = await _gui(may_khach, ca)
     _khang_dinh_nhanh_da_chay(r, caplog, loi_tho, ca)
-    assert [e["message"] for e in _loi_tai(r, ca.loc)] == [CAU_LUAT], r.text
+    assert [e["msg"] for e in _loi_tai(r, ca.loc)] == [CAU_LUAT], r.text
 
 
 @pytest.mark.parametrize("ca", CA_CAU_LUAT, ids=lambda c: c.id)
@@ -721,8 +727,8 @@ async def test_truong_cu_va_xac_minh_giu_cau_theo_bang(may_khach, loi_tho, caplo
     caplog.set_level(logging.INFO)
     r = await _gui(may_khach, ca)
     _khang_dinh_nhanh_da_chay(r, caplog, loi_tho, ca)
-    assert [e["message"] for e in _loi_tai(r, ca.loc)] == [CAU_THEO_BANG[ca.type]], r.text
-    assert all(e["message"] != CAU_LUAT for e in r.json()["errors"]), r.text
+    assert [e["msg"] for e in _loi_tai(r, ca.loc)] == [CAU_THEO_BANG[ca.type]], r.text
+    assert all(e["msg"] != CAU_LUAT for e in r.json()["errors"]), r.text
 
 
 async def test_dang_nhap_thieu_password_giu_cau_theo_bang(may_khach, caplog):
@@ -733,8 +739,8 @@ async def test_dang_nhap_thieu_password_giu_cau_theo_bang(may_khach, caplog):
     assert r.status_code == 422, r.text
     assert _ban_ghi_info_422(caplog), "thiếu bản ghi INFO của handler 422 chung"
     loi = _loi_tai(r, ("body", "password"))
-    assert [(e["type"], e["message"]) for e in loi] == [("missing", CAU_THEO_BANG["missing"])], r.text
-    assert all(e["message"] != CAU_LUAT for e in r.json()["errors"]), r.text
+    assert [(e["type"], e["msg"]) for e in loi] == [("missing", CAU_THEO_BANG["missing"])], r.text
+    assert all(e["msg"] != CAU_LUAT for e in r.json()["errors"]), r.text
 
 
 class _DoiMatKhauThu(BaseModel):
@@ -779,7 +785,7 @@ async def _loi_mo_hinh_thu() -> dict:
 async def test_cau_luat_chi_o_truong_moi_tren_mo_hinh_thu(truong, loai, cau):
     loi = await _loi_mo_hinh_thu()
     assert loi[truong]["type"] == loai, loi  # đúng ``type`` của luật ⇒ chỉ ``loc`` quyết định câu
-    assert loi[truong]["message"] == cau, loi
+    assert loi[truong]["msg"] == cau, loi
 
 
 # --- Trường KHÁC (email, tên đăng nhập) cũng ``value_error`` / ``string_too_short`` nhưng KHÔNG nhận câu luật
@@ -798,8 +804,8 @@ async def test_truong_khac_cung_type_giu_cau_chung_o_handler_chung(may_khach, lo
     caplog.set_level(logging.INFO)
     r = await _gui(may_khach, ca)
     _khang_dinh_nhanh_da_chay(r, caplog, loi_tho, ca)
-    assert [e["message"] for e in _loi_tai(r, ca.loc)] == [cau], r.text
-    assert all(e["message"] != CAU_LUAT for e in r.json()["errors"]), r.text
+    assert [e["msg"] for e in _loi_tai(r, ca.loc)] == [cau], r.text
+    assert all(e["msg"] != CAU_LUAT for e in r.json()["errors"]), r.text
 
 
 async def test_email_sai_o_form_admin_giu_cau_chung(may_khach):
@@ -831,7 +837,7 @@ async def test_cau_luat_khong_phu_thuoc_gia_tri_nhap(may_khach):
             "/api/auth/reset-password", json={"token": "gia-b0-token", "new_password": gia}
         )
         assert r.status_code == 422, r.text
-        cau += [e["message"] for e in _loi_tai(r, ("body", "new_password"))]
+        cau += [e["msg"] for e in _loi_tai(r, ("body", "new_password"))]
     assert cau == [CAU_LUAT] * 3, cau
 
 
@@ -845,7 +851,7 @@ async def test_cau_luat_khong_chua_ky_tu_nao_cua_gia_tri_nhap(may_khach, duong):
             "/api/auth/reset-password", json={"token": "gia-b0-token", "new_password": gia}
         )
         assert r.status_code == 422, r.text
-        cau = [e["message"] for e in _loi_tai(r, ("body", "new_password"))]
+        cau = [e["msg"] for e in _loi_tai(r, ("body", "new_password"))]
     else:
         r, loi = await _admin_tao(may_khach, gia)
         cau = [e["message"] for e in loi]
@@ -917,3 +923,78 @@ def test_truong_xac_minh_dang_nhap_la_str_tran():
 def test_truong_xac_minh_schema_la_str_tran(tao):
     for gia in GIA_YEU_CHO_TRUONG_XAC_MINH:
         tao(gia)  # không ném ⇒ không thể sinh ``value_error`` / ``string_too_short``
+
+
+# =====================================================================================================
+# LƯỢT GIỮ KHOÁ ``msg`` (05-12-2026) — HỢP ĐỒNG 422 VỚI GIAO DIỆN
+# -----------------------------------------------------------------------------------------------------
+# Trước B0 handler 422 chung trả ``errors[] = {type, loc, msg, input, [ctx]}``; giao diện đọc ``loc`` +
+# ``msg`` ở ``readApiError`` (``frontend/src/lib/error-handler.ts``) và LOẠI phần tử thiếu ``msg`` ⇒
+# ``validation = []`` ⇒ mất câu "ô X chưa hợp lệ" theo nhãn ô. Lượt B0 đầu đổi tên ``msg`` thành ``message``
+# ⇒ hồi quy giao diện ở cả tám route. Hợp đồng nay: tập khoá của MỖI phần tử ⊇ {type, loc, msg} và KHÔNG có
+# khoá mang giá trị (``input`` / ``ctx`` / ``url``). Nhánh Admin tạo giữ hợp đồng cũ ``field`` / ``message``
+# (b87d0f7a trả đúng tên ấy; giao diện form Admin chỉ đọc ``detail`` dạng chuỗi — ``useAdminCreateUser``).
+# Các tập khoá chép TAY (không lấy từ ``eh``) để ca không so hằng với chính nó.
+# =====================================================================================================
+KHOA_GIAO_DIEN_DOC = {"type", "loc", "msg"}
+KHOA_MANG_GIA_TRI = {"input", "ctx", "url"}
+DETAIL_ADMIN_TAO_CU = "Validation Error"  # b87d0f7a: ``"detail": "Validation Error"`` — chép tay
+MAU_422_TUONG_DOI = "frontend/src/test/fixtures/422-route-mat-khau-b0.json"
+
+
+async def _loi_hop_dong(may_khach, loi_tho, caplog, ca: Ca) -> list:
+    """``errors[]`` của MỘT route nhận mật khẩu qua handler chung (đã khẳng định nhánh chạy, chống xanh giả)."""
+    caplog.set_level(logging.INFO)
+    r = await _gui(may_khach, ca)
+    _khang_dinh_nhanh_da_chay(r, caplog, loi_tho, ca)
+    loi = r.json()["errors"]
+    assert loi, r.text
+    return loi
+
+
+@pytest.mark.parametrize("ca", CA_HINH_DANG, ids=lambda c: c.id)
+async def test_hop_dong_422_moi_loi_co_du_khoa_giao_dien_doc(may_khach, loi_tho, caplog, ca):
+    for e in await _loi_hop_dong(may_khach, loi_tho, caplog, ca):
+        assert KHOA_GIAO_DIEN_DOC <= set(e), e
+
+
+@pytest.mark.parametrize("ca", CA_HINH_DANG, ids=lambda c: c.id)
+async def test_hop_dong_422_khong_khoa_mang_gia_tri(may_khach, loi_tho, caplog, ca):
+    for e in await _loi_hop_dong(may_khach, loi_tho, caplog, ca):
+        assert not (KHOA_MANG_GIA_TRI & set(e)), e
+
+
+@pytest.mark.parametrize("ca", CA_HINH_DANG, ids=lambda c: c.id)
+async def test_hop_dong_422_msg_la_chuoi_khong_rong(may_khach, loi_tho, caplog, ca):
+    """``readApiError`` chỉ nhận phần tử có ``msg`` là chuỗi KHÔNG rỗng (``asString``)."""
+    for e in await _loi_hop_dong(may_khach, loi_tho, caplog, ca):
+        assert isinstance(e["msg"], str) and e["msg"].strip(), e
+
+
+async def test_hop_dong_422_admin_tao_detail_la_chuoi_cu(may_khach):
+    """Form Admin tạo người dùng đọc ``detail`` (``useAdminCreateUser.onError``: ``typeof detail === "string"``)."""
+    r, _ = await _admin_tao(may_khach, "123")
+    assert r.json()["detail"] == DETAIL_ADMIN_TAO_CU, r.text
+
+
+async def test_hop_dong_422_admin_tao_giu_khoa_field_va_message(may_khach):
+    """Nhánh Admin tạo giữ ``errors[] = {field, message}`` như b87d0f7a (client cũ); ``message`` chuỗi không rỗng."""
+    r, _ = await _admin_tao(may_khach, "123")
+    loi = r.json()["errors"]
+    assert loi, r.text
+    for e in loi:
+        assert {"field", "message"} <= set(e), e
+        assert isinstance(e["field"], str) and e["field"], e
+        assert isinstance(e["message"], str) and e["message"].strip(), e
+
+
+# --- Mẫu 422 DÙNG CHUNG với giao diện: thân THẬT của handler == tệp mẫu mà Vitest đọc -----------------
+async def test_mau_422_dung_chung_voi_giao_dien_bang_phan_hoi_that(may_khach):
+    """Thân 422 THẬT của ``POST /api/auth/reset-password`` (thiếu ``token`` + mật khẩu mới sai luật) ==
+    ``frontend/src/test/fixtures/422-route-mat-khau-b0.json``. Giao diện đọc đúng tệp này
+    (``frontend/src/lib/error-handler.mat-khau-422.test.ts``) ⇒ hai bên khoá cùng MỘT khuôn; đổi handler mà
+    không đổi tệp mẫu (hoặc ngược lại) ⇒ đỏ."""
+    r = await may_khach.post("/api/auth/reset-password", json={"new_password": GIA_THIEU_HOA})
+    assert r.status_code == 422, r.text
+    mau = json.loads((goc_repo_co(MAU_422_TUONG_DOI) / MAU_422_TUONG_DOI).read_text(encoding="utf-8"))
+    assert r.json() == mau, json.dumps(r.json(), ensure_ascii=False)
