@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .. import database, models
 from ..core import deps
 from ..core.rate_limits import RateLimits, limiter
+from ..schemas.navigation import MenuItemAccess
 from ..schemas.admission_quota_table import (
     QuotaTableLockIn,
     QuotaTableOut,
@@ -84,6 +85,23 @@ async def get_quota_table(
     return await quota_table_service.get_quota_table(
         db, academic_year, can_write=deps.quota_table_write_allowed(current_user)
     )
+
+
+# Menu L1b (kế hoạch bản 3 §2.1, owner Q-L1b-4): API QUYỀN của mục "Bảng chỉ tiêu năm" — KHÔNG nằm dưới
+# ``/quota-tables/…`` (route ``{academic_year}`` khai trước sẽ bắt ⇒ 422). Cổng = vị từ chung ``deps.quota_table_view_year``
+# (Casbin trên đường route thật ở năm hiện hành + gọi thẳng cổng Thư ký) — KHÔNG ``CasbinAuth`` trên đường này. Trả đúng năm
+# đã xét; không dữ liệu bảng. GET đi qua cần gạt đóng băng (chỉ chặn route ghi).
+@router.get(
+    "/quota-table-access",
+    response_model=MenuItemAccess,
+    summary="Quyền xem bảng chỉ tiêu năm hiện hành (menu): 200 kèm năm đã xét; không có quyền ⇒ 403 / 404",
+)
+@limiter.limit(RateLimits.ADMIN_READ)
+async def get_quota_table_access(
+    request: Request,
+    academic_year: int = Depends(deps.require_quota_table_viewer),
+):
+    return MenuItemAccess(academic_year=academic_year)
 
 
 @router.put(
