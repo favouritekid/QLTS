@@ -543,3 +543,112 @@ class TestNormalizerEdgeCases:
             message_template="m",
         )
         assert template.supported_channels == ["browser"]
+
+
+# =============================================================================
+# DISPATCH BỎ QUA NGƯỜI VƯỢT HẠN MỨC THÔNG BÁO / GIỜ (gói P6, nợ D2-c — Codex K4)
+# =============================================================================
+#
+# Trước gói này KHÔNG ca nào chứng minh ``dispatch()`` thật sự bỏ qua người vượt hạn mức: mọi ca dispatch vá chính
+# ``_notification_rate_limited`` thành ``False`` (``test_condition_dispatch`` / ``test_per_action_dispatch`` / các ca ở trên),
+# còn ``_notification_rate_limited`` chỉ được gọi TRỰC TIẾP ở ``test_auth_security_hardening`` (D2-10 / D2-10b). Xoá nhánh
+# ``if await _notification_rate_limited(uid): continue`` ở ``dispatch`` thì cả hai nhóm vẫn xanh.
+#
+# Hai ca dưới đây KHÔNG vá hàm hạn mức: bộ đếm ``notif:rate:{uid}`` là khoá THẬT trên FakeRedis dùng chung (script cửa sổ cố
+# định ``redis_fixed_window_incr_or_raise``), gài sẵn một giá trị rồi cho ``dispatch()`` thật chạy. Chỉ cooldown
+# (``safe_redis_set``) được vá để ca không phụ thuộc đồng hồ. Hai ca đối xứng nhau — ca "đối chứng" đứng sát ngưỡng dưới
+# (đếm == hạn mức, KHÔNG vượt, vì phép so là ``>``) và PHẢI gửi — nên ca "vượt" không thể xanh vì một bộ lọc khác.
+class TestDispatchBoQuaNguoiVuotHanMucThongBao:
+    @pytest.fixture
+    def redis_breaker_sach(self):
+        """Cầu dao Redis (singleton, sống qua các ca của cùng tiến trình) về CLOSED trước ca: một cầu dao đang MỞ làm script đếm
+        ném ``RedisUnavailableError`` ⇒ ``_notification_rate_limited`` trả ``False`` (vẫn gửi, R109) ⇒ ca 'vượt' đỏ vì lý do sai.
+        Cùng công thức ``_reset_redis_breaker`` ở ``tests/services/test_auth_security_hardening.py`` (không nhập tệp ấy: nó kéo
+        theo cả mô-đun xác thực vào lát này)."""
+        from app import database as db_module
+
+        def _dong():
+            breaker = db_module.redis_breaker
+            breaker.close()
+            breaker._state_storage.reset_counter()
+            breaker._state_storage.opened_at = None
+
+        _dong()
+        yield
+        _dong()
+
+    @staticmethod
+    async def _phat(db, admin_user, officer_user, seeded_dependencies, test_redis_client, *, dem_san: int):
+        """Gài ``notif:rate:{officer}`` = ``dem_san`` rồi ``dispatch`` LEAD_ASSIGNED thật (người nhận chỉ bật email, để có hàng
+        giao ``email`` mà không có hàng hộp thư). Trả ``(kết quả dispatch, các hàng giao email của cán bộ, bộ đếm sau)``."""
+        db.add(models.NotificationPreference(user_id=officer_user.id, browser_enabled=False, email_enabled=True))
+        await db.commit()
+        lead = models.Lead(
+            full_name="Han Muc Thong Bao",
+            phone="0909111222",
+            source="test",
+            unit_id=seeded_dependencies["unit_id"],
+            consultation_status_id=seeded_dependencies["initial_status_id"],
+            pipeline_stage_id=seeded_dependencies["stage_id"],
+            assigned_officer_id=officer_user.id,
+        )
+        db.add(lead)
+        await db.commit()
+        await db.refresh(lead)
+
+        khoa = f"notif:rate:{officer_user.id}"
+        await test_redis_client.set(khoa, str(dem_san), ex=3600)
+        with (
+            patch("app.services.notification_dispatcher.safe_redis_exists", AsyncMock(return_value=False)),
+            patch("app.services.notification_dispatcher.safe_redis_set", AsyncMock(return_value=True)),
+        ):
+            ket_qua, _callback = await dispatch(
+                db=db,
+                event=SystemEvents.LEAD_ASSIGNED,
+                payload={
+                    "lead_id": lead.id,
+                    "lead_name": lead.full_name,
+                    "officer_id": officer_user.id,
+                    "actor_id": admin_user.id,
+                },
+            )
+        await db.commit()
+        hang_email = (
+            await db.execute(
+                select(models.NotificationDelivery).where(
+                    models.NotificationDelivery.user_id == officer_user.id,
+                    models.NotificationDelivery.channel == "email",
+                )
+            )
+        ).scalars().all()
+        return ket_qua, hang_email, int(await test_redis_client.get(khoa))
+
+    async def test_nguoi_vuot_han_muc_bi_dispatch_bo_qua(
+        self, db, admin_user, officer_user, seeded_dependencies, clear_redis_keys, test_redis_client, redis_breaker_sach
+    ):
+        """Đã đủ hạn mức / giờ ⇒ lần này vượt (đếm ``hạn mức + 1``) ⇒ ``dispatch`` KHÔNG tạo hàng giao nào cho người ấy."""
+        from app.config import settings
+
+        han_muc = settings.NOTIFICATION_RATE_LIMIT_PER_HOUR
+        ket_qua, hang_email, dem_sau = await self._phat(
+            db, admin_user, officer_user, seeded_dependencies, test_redis_client, dem_san=han_muc
+        )
+
+        assert dem_sau == han_muc + 1, "tiền đề: bộ đếm THẬT đã chạy một lần (nếu không, ca này không đo hạn mức)"
+        assert ket_qua == []
+        assert hang_email == [], "người vượt hạn mức vẫn nhận thông báo — nhánh bỏ qua trong dispatch() đã mất"
+
+    async def test_nguoi_sat_han_muc_van_nhan_doi_chung(
+        self, db, admin_user, officer_user, seeded_dependencies, clear_redis_keys, test_redis_client, redis_breaker_sach
+    ):
+        """Đối chứng: đếm sau lần này == hạn mức (KHÔNG vượt, phép so là ``>``) ⇒ vẫn có hàng giao email. Ca này cũng đỏ nếu
+        ``>`` bị đổi thành ``>=`` (lệch một đơn vị ở ngưỡng)."""
+        from app.config import settings
+
+        han_muc = settings.NOTIFICATION_RATE_LIMIT_PER_HOUR
+        _ket_qua, hang_email, dem_sau = await self._phat(
+            db, admin_user, officer_user, seeded_dependencies, test_redis_client, dem_san=han_muc - 1
+        )
+
+        assert dem_sau == han_muc, "tiền đề: bộ đếm THẬT đã chạy một lần"
+        assert len(hang_email) >= 1, "người CHƯA vượt hạn mức mà không nhận thông báo — ca 'vượt' có thể xanh vì lý do khác"

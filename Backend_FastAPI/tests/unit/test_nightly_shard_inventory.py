@@ -28,11 +28,13 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 pytestmark = pytest.mark.unit
 
@@ -802,6 +804,347 @@ class TestNightlyNoiBang:
         assert khop, "lenh plan cua nightly khong co --weights: %s" % lenh[0]
         assert khop.group(1) == _TEP_TRONG_SO_TUONG_DOI
         assert (_GOC_REPO / khop.group(1)).is_file()
+
+
+# ---------------------------------------------------------------------------
+# Codex P6 lượt 6 (K4) — thân ``run:`` KHÔNG nội suy ngữ cảnh do người ngoài / người bấm cấp
+# ---------------------------------------------------------------------------
+#
+# ``${{ … }}`` trong ``run:`` được Actions THAY CHUỖI trước khi shell đọc: với giá trị do người bấm (``workflow_dispatch``)
+# hay người ngoài (tiêu đề / thân PR, bình luận, tên nhánh) cấp, đó là chèn lệnh — ``$(…)`` chạy trước mọi phép kiểm kiểu.
+# Bản trước: ``nightly-backend-pytest.yml`` (bước ``plan``) dán ``github.event.inputs.shards`` thẳng vào ``run:``. Khoá cũ chỉ
+# canh TỪNG workflow (``test_ci_test_visibility.py``: ``ci-chon-ca.yml``, ``nightly-regression.yml``); khoá này quét MỌI
+# workflow + action composite dưới ``.github``. Đọc bằng YAML ⇒ thấy nguyên khối ``run: |`` nhiều dòng (CLAUDE.md §3: phép
+# kiểm theo dòng không thấy lệnh nhiều dòng); biểu thức trải nhiều dòng cũng khớp (``re.S``).
+# Codex lượt 7 (K3): cùng luật cho khoá ``with.script`` của BẤT KỲ bước nào (``appleboy/ssh-action`` chạy nó trên VPS production,
+# ``actions/github-script`` chạy JS) — không chỉ khoá ``run``.
+
+#: Biểu thức Actions trong một thân ``run:`` — kể cả trải NHIỀU dòng.
+_BIEU_THUC_GH = re.compile(r"\$\{\{(.*?)\}\}", re.S)
+#: Ngữ cảnh do người ngoài / người bấm cấp (tối thiểu theo giao việc): ``github.event`` (mọi nhánh — ``inputs``, ``pull_request``
+#: title / body / head.ref, ``comment``, ``issue`` …; KHÔNG gồm ``github.event_name`` / ``github.event_path``), ``github.head_ref``,
+#: ``inputs`` (workflow_dispatch / workflow_call / action composite), cả đối tượng ``github`` (``toJSON(github)``). Viết kiểu chỉ
+#: số (``github['event']``) cũng tính. Tên ngữ cảnh và tên thuộc tính KHÔNG phân biệt hoa thường [SUY: theo ngữ nghĩa biểu thức
+#: của Actions, chưa đo] ⇒ ``re.I`` (Codex lượt 7, K3 nợ: ``${{ GitHub.Event.pull_request.title }}`` lọt khi mẫu chỉ khớp chữ thường).
+_NGU_CANH_NGOAI = (
+    ("github.event", re.compile(r"\bgithub\s*(?:\.\s*event\b|\[\s*['\"]event['\"]\s*\])", re.I)),
+    ("github.head_ref", re.compile(r"\bgithub\s*(?:\.\s*head_ref\b|\[\s*['\"]head_ref['\"]\s*\])", re.I)),
+    ("inputs", re.compile(r"\binputs\b", re.I)),
+    ("cả đối tượng github", re.compile(r"\bgithub\b(?!\s*[.\[])", re.I)),
+)
+#: ``env.X`` / ``env['X']`` trong biểu thức — theo về chỗ khai ``X`` (``env: X: ${{ github.event… }}`` rồi ``${{ env.X }}``).
+#: Cũng không phân biệt hoa thường (``ENV.x``; tên khai so bằng chữ thường — ``_cac_env`` / ``_ngu_canh_ngoai``).
+_THAM_CHIEU_ENV = re.compile(r"\benv\s*(?:\.\s*([A-Za-z_]\w*)|\[\s*['\"]([^'\"]+)['\"]\s*\])", re.I)
+
+
+def _cac_khoi_ma(nut, duong: str = ""):
+    """``(đường khoá, thân, là with.script)`` cho MỌI khối MÃ mà Actions thay chuỗi ``${{ … }}`` vào TRƯỚC khi nó chạy — khoá
+    ``run`` mang chuỗi (bước của job, bước của action composite) VÀ khoá ``with.script`` mang chuỗi của BẤT KỲ bước nào
+    (``appleboy/ssh-action`` — shell chạy trên VPS production; ``actions/github-script`` — JS; mọi action khác nhận mã qua ``script``:
+    KHÔNG liệt kê tên action, hành động lạ có ``with.script`` cũng được quét). Tên input của action không phân biệt hoa thường
+    [SUY: theo bộ chạy của Actions, chưa đo] ⇒ ``Script`` cũng tính. Thân nguyên khối (``run: |`` nhiều dòng là MỘT chuỗi).
+    Lượt sửa Codex lượt 7 (K3): bản trước chỉ đọc khoá ``run``."""
+    if isinstance(nut, dict):
+        for k, v in nut.items():
+            if k == "run" and isinstance(v, str):
+                yield duong, v, False
+                continue
+            ten = "%s.%s" % (duong, k) if duong else str(k)
+            if k == "with" and isinstance(v, dict):
+                for ten_vao, gia_tri in v.items():
+                    if str(ten_vao).lower() == "script" and isinstance(gia_tri, str):
+                        yield "%s.%s" % (ten, ten_vao), gia_tri, True
+            yield from _cac_khoi_ma(v, ten)
+    elif isinstance(nut, list):
+        for i, v in enumerate(nut):
+            yield from _cac_khoi_ma(v, "%s[%d]" % (duong, i))
+
+
+def _cac_env(nut, ra: dict | None = None) -> dict:
+    """Tên (CHỮ THƯỜNG) ⇒ mọi giá trị khai ở MỌI khoá ``env:`` của một tệp (workflow / job / bước) — gộp theo tên, rộng tay
+    (fail-closed: một tên khai bằng ngữ cảnh ngoài ở BẤT KỲ cấp nào là đủ để ``${{ env.X }}`` bị tính)."""
+    ra = {} if ra is None else ra
+    if isinstance(nut, dict):
+        for k, v in nut.items():
+            if k == "env" and isinstance(v, dict):
+                for ten, gt in v.items():
+                    ra.setdefault(str(ten).lower(), []).append(str(gt))
+            _cac_env(v, ra)
+    elif isinstance(nut, list):
+        for v in nut:
+            _cac_env(v, ra)
+    return ra
+
+
+def _ngu_canh_ngoai(bt: str, env: dict, da_xet: frozenset = frozenset()) -> list[str]:
+    """Ngữ cảnh ngoài mà biểu thức ``bt`` (phần trong ``${{ }}``) chạm — trực tiếp, hoặc qua ``env.X`` khai bằng biểu thức chạm
+    ngữ cảnh ngoài (theo tiếp ``env`` lồng ``env``; tên đã xét ⇒ dừng)."""
+    ra = [ten for ten, mau in _NGU_CANH_NGOAI if mau.search(bt)]
+    for m in _THAM_CHIEU_ENV.finditer(bt):
+        ten_viet = m.group(1) or m.group(2)
+        x = ten_viet.lower()
+        if x in da_xet:
+            continue
+        for gt in env.get(x, []):
+            for b in _BIEU_THUC_GH.findall(gt):
+                ra += ["env.%s ← %s" % (ten_viet, n) for n in _ngu_canh_ngoai(b, env, da_xet | {x})]
+    return ra
+
+
+def _tep_workflow_va_action(goc: Path) -> list[Path]:
+    gh = goc / ".github"
+    return sorted(
+        {*(gh / "workflows").glob("*.yml"), *(gh / "workflows").glob("*.yaml"), *gh.rglob("action.yml"), *gh.rglob("action.yaml")}
+    )
+
+
+def _run_noi_suy_ngu_canh_ngoai(goc: Path) -> tuple[list[str], list[str], int, int]:
+    """``(vi phạm, tệp đã quét, số khối mã, số khối with.script)`` của một kho — khối mã = ``run:`` + ``with.script``
+    (``_cac_khoi_ma``; số khối with.script là PHẦN của số khối mã). Vi phạm: biểu thức trong khối chạm ngữ cảnh ngoài
+    (``_ngu_canh_ngoai``), hoặc ``${{`` không đóng (không phân tích được ⇒ không coi là sạch)."""
+    vi_pham: list[str] = []
+    tep: list[str] = []
+    so_khoi = so_script = 0
+    for p in _tep_workflow_va_action(goc):
+        rel = p.relative_to(goc).as_posix()
+        tep.append(rel)
+        cay = yaml.safe_load(p.read_text(encoding="utf-8"))
+        env = _cac_env(cay)
+        for duong, than, la_script in _cac_khoi_ma(cay):
+            so_khoi += 1
+            so_script += la_script
+            cac = list(_BIEU_THUC_GH.finditer(than))
+            if than.count("${{") > len(cac):
+                vi_pham.append("%s %s: `${{` không đóng — không phân tích được" % (rel, duong))
+            for m in cac:
+                ngu = _ngu_canh_ngoai(m.group(1), env)
+                if ngu:
+                    vi_pham.append(
+                        "%s %s: ${{ %s }} — ngữ cảnh %s" % (rel, duong, " ".join(m.group(1).split()), ", ".join(ngu))
+                    )
+    return vi_pham, tep, so_khoi, so_script
+
+
+def _kho_wf(tmp_path: Path, tep: dict) -> Path:
+    for rel, nd in tep.items():
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(nd, encoding="utf-8")
+    return tmp_path
+
+
+def _wf_mot_buoc(run: str, env: str = "") -> dict:
+    """Kho giả: một workflow, một bước ``run: |`` (thân ``run`` nhiều dòng giữ nguyên), ``env`` (YAML thô) của bước nếu có."""
+    d = "on: workflow_dispatch\njobs:\n  j:\n    runs-on: ubuntu-24.04\n    steps:\n      - name: x\n"
+    if env:
+        d += "        env:\n" + "".join("          %s\n" % dong for dong in env.splitlines())
+    d += "        run: |\n" + "".join("          %s\n" % dong for dong in run.splitlines())
+    return {".github/workflows/moi.yml": d}
+
+
+def _wf_buoc_script(uses: str, script: str, env: str = "", ten_khoa: str = "script") -> dict:
+    """Kho giả: một workflow, một bước ``uses:`` có ``with.<ten_khoa>`` = ``script`` (``script: |`` nhiều dòng giữ nguyên) —
+    ``appleboy/ssh-action`` (shell chạy trên VPS) / ``actions/github-script`` (JS) — và ``env`` (YAML thô) của bước nếu có."""
+    d = "on: workflow_dispatch\njobs:\n  j:\n    runs-on: ubuntu-24.04\n    steps:\n      - name: x\n        uses: %s\n" % uses
+    if env:
+        d += "        env:\n" + "".join("          %s\n" % dong for dong in env.splitlines())
+    d += "        with:\n          host: example.invalid\n          %s: |\n" % ten_khoa
+    d += "".join("            %s\n" % dong for dong in script.splitlines())
+    return {".github/workflows/moi.yml": d}
+
+
+def _buoc_plan_nightly() -> tuple[dict, dict]:
+    """``(workflow nightly, bước id=plan của job inventory)``."""
+    wf = yaml.safe_load(_WORKFLOW_NIGHTLY.read_text(encoding="utf-8"))
+    buoc = [b for b in wf["jobs"]["inventory"]["steps"] if isinstance(b, dict) and b.get("id") == "plan"]
+    assert len(buoc) == 1, "job inventory phải có ĐÚNG MỘT bước id=plan, thấy %d" % len(buoc)
+    return wf, buoc[0]
+
+
+def _chay_buoc_plan(tmp_path: Path, nhap: str):
+    """Chạy THẬT thân bước ``plan`` bằng bash với ``SO_LAT_NHAP`` = ``nhap``; ``python`` là stub ghi đối số ra ``nhat-ky.txt``
+    (và ghi ``[]`` vào tệp ``--out``). ``/tmp/`` của thân trỏ về ``tmp_path``. Trả ``(kết quả tiến trình, đường nhật ký)``."""
+    wf, buoc = _buoc_plan_nightly()
+    than = buoc["run"].replace("/tmp/", tmp_path.as_posix() + "/")
+    gia = tmp_path / "bin"
+    gia.mkdir()
+    stub = gia / "python"
+    stub.write_text(
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$NHAT_KY\"\n"
+        "while [ $# -gt 0 ]; do [ \"$1\" = --out ] && printf '[]' > \"$2\"; shift; done\nexit 0\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    stub.chmod(0o755)
+    nhat_ky = tmp_path / "nhat-ky.txt"
+    env = {
+        **os.environ,
+        "PATH": str(gia) + os.pathsep + os.environ.get("PATH", ""),
+        "SO_LAT_NHAP": nhap,
+        "SO_LAT_MAC_DINH": str(wf["env"]["SO_LAT_MAC_DINH"]),
+        "GITHUB_OUTPUT": str(tmp_path / "github-output.txt"),
+        "NHAT_KY": str(nhat_ky),
+    }
+    bash = shutil.which("bash")
+    assert bash, "không có bash — không chạy được thân bước"
+    kq = subprocess.run(
+        [bash, "-c", than], cwd=tmp_path, env=env, capture_output=True, encoding="utf-8", errors="replace", timeout=60
+    )
+    return kq, nhat_ky
+
+
+class TestRunKhongNoiSuyNguCanhNgoai:
+    def test_kho_that_khong_run_nao_noi_suy_ngu_canh_ngoai(self):
+        """Kho thật: 0 vi phạm. Tiền đề: phép quét thấy cả workflow nightly lẫn ``backend-test.yml`` và có khối ``run:``."""
+        vi_pham, tep, so_khoi, _ = _run_noi_suy_ngu_canh_ngoai(_GOC_REPO)
+        assert {".github/workflows/nightly-backend-pytest.yml", ".github/workflows/backend-test.yml"} <= set(tep), tep
+        assert so_khoi > 0, "không thấy khối run: nào — phép quét vô nghĩa"
+        assert vi_pham == [], "thân `run:` / `with.script` nội suy ngữ cảnh ngoài — đưa giá trị vào qua `env:`:\n" + "\n".join(vi_pham)
+
+    def test_kho_that_co_khoi_with_script_duoc_quet(self):
+        """Tiền đề RIÊNG của khối ``with.script`` (Codex lượt 7, K3): kho thật có ``appleboy/ssh-action`` (``deploy.yml`` — shell chạy
+        trên VPS production) và ``actions/github-script`` (``dependency-audit.yml``). Số khối ``run:`` > 0 không chứng minh phép quét
+        THẤY chúng; thiếu ca này, bỏ hẳn nhánh ``with.script`` vẫn xanh ở ca kho thật (kho hiện 0 ``${{`` trong cả hai)."""
+        _, _, _, so_script = _run_noi_suy_ngu_canh_ngoai(_GOC_REPO)
+        assert so_script > 0, "không thấy khối with.script nào — phép quét bỏ sót ssh-action / github-script"
+
+    @pytest.mark.parametrize(
+        ("tep", "ky_vong"),
+        [
+            (_wf_mot_buoc("echo ${{ github.event.inputs.shards }}"), "— ngữ cảnh "),
+            (_wf_mot_buoc('set -e\nSO="${{ inputs.so }}"\necho "$SO"'), "ngữ cảnh inputs"),
+            (_wf_mot_buoc('echo "${{ github.event.pull_request.title }}"'), "ngữ cảnh github.event"),
+            (_wf_mot_buoc('git checkout "${{ github.head_ref }}"'), "ngữ cảnh github.head_ref"),
+            (_wf_mot_buoc("echo \"${{ github['event']['comment']['body'] }}\""), "ngữ cảnh github.event"),
+            (_wf_mot_buoc("echo '${{ toJSON(github) }}'"), "ngữ cảnh cả đối tượng github"),
+            (_wf_mot_buoc('echo "${{ env.TIEU_DE }}"', env="TIEU_DE: ${{ github.event.issue.title }}"), "env.TIEU_DE ← github.event"),
+            (_wf_mot_buoc('set -e\necho "${{\n  inputs.so }}"'), "ngữ cảnh inputs"),
+            (
+                {
+                    ".github/actions/a/action.yml": "runs:\n  using: composite\n  steps:\n    - shell: bash\n"
+                    '      run: |\n        set -e\n        echo "${{ inputs.ten }}"\n'
+                },
+                "ngữ cảnh inputs",
+            ),
+            # Codex lượt 7 (K3, nợ): ``${{`` không đóng; tên ngữ cảnh / thuộc tính / biến env viết hoa thường lẫn lộn.
+            (_wf_mot_buoc("echo ${{ matrix.x"), "không đóng"),
+            (_wf_mot_buoc('echo "${{ GitHub.Event.pull_request.title }}"'), "ngữ cảnh github.event"),
+            (_wf_mot_buoc('git checkout "${{ GitHub.Head_Ref }}"'), "ngữ cảnh github.head_ref"),
+            (_wf_mot_buoc('echo "${{ INPUTS.so }}"'), "ngữ cảnh inputs"),
+            (_wf_mot_buoc("echo '${{ toJSON(GitHub) }}'"), "ngữ cảnh cả đối tượng github"),
+            (_wf_mot_buoc('echo "${{ ENV.TIEU_DE }}"', env="TIEU_DE: ${{ github.event.issue.title }}"), "env.TIEU_DE ← github.event"),
+            (_wf_mot_buoc('echo "${{ env.tieu_de }}"', env="TIEU_DE: ${{ github.event.issue.title }}"), "env.tieu_de ← github.event"),
+        ],
+        ids=[
+            "kich-ban-codex-mot-dong", "run-nhieu-dong-bieu-thuc-dong-sau", "github-event-tieu-de-pr", "github-head-ref",
+            "viet-kieu-chi-so", "toJSON-ca-doi-tuong-github", "env-gian-tiep", "bieu-thuc-nhieu-dong", "action-composite",
+            "khong-dong-bieu-thuc", "viet-hoa-github-event", "viet-hoa-head-ref", "viet-hoa-inputs", "viet-hoa-ca-doi-tuong-github",
+            "viet-hoa-tham-chieu-env", "ten-env-khac-hoa-thuong",
+        ],
+    )
+    def test_ngu_canh_ngoai_trong_run_bi_bat(self, tmp_path, tep, ky_vong):
+        """Mỗi ca MỘT đường: dòng đơn (kịch bản Codex — đúng dòng nightly cũ; chạm cả ``github.event`` lẫn ``inputs`` nên chỉ
+        đòi CÓ vi phạm), dòng thứ hai của ``run: |``, ``github.event``
+        không qua ``inputs``, ``github.head_ref``, viết kiểu chỉ số, cả đối tượng ``github``, ``env.X`` gián tiếp, biểu thức trải
+        nhiều dòng, action composite."""
+        vi_pham, _, so_khoi, _ = _run_noi_suy_ngu_canh_ngoai(_kho_wf(tmp_path, tep))
+        assert so_khoi == 1, "tiền đề: kho giả có đúng một khối run:"
+        assert any(ky_vong in x for x in vi_pham), vi_pham
+
+    @pytest.mark.parametrize(
+        ("tep", "ky_vong"),
+        [
+            (
+                _wf_buoc_script("appleboy/ssh-action@v1", 'cd /srv\necho "${{ github.event.inputs.x }}"'),
+                "ngữ cảnh github.event",
+            ),
+            (
+                _wf_buoc_script("actions/github-script@v7", 'const x = "${{ inputs.x }}";\ncore.info(x);'),
+                "ngữ cảnh inputs",
+            ),
+            (_wf_buoc_script("to-chuc-la/action-la@v1", 'echo "${{ github.head_ref }}"'), "ngữ cảnh github.head_ref"),
+            (
+                _wf_buoc_script("appleboy/ssh-action@v1", 'echo "${{ github.event.pull_request.title }}"', ten_khoa="Script"),
+                "ngữ cảnh github.event",
+            ),
+        ],
+        ids=["ssh-action-github-event-inputs", "github-script-inputs", "action-la-co-with-script", "ten-input-viet-hoa"],
+    )
+    def test_ngu_canh_ngoai_trong_with_script_bi_bat(self, tmp_path, tep, ky_vong):
+        """Codex lượt 7 (K3): ``with: script:`` cũng là mã mà Actions thay chuỗi vào TRƯỚC khi chạy — ``appleboy/ssh-action`` chạy
+        nó trên VPS production, ``actions/github-script`` chạy JS. Mỗi ca MỘT đường: ssh-action + ``github.event.inputs`` (kịch bản
+        Codex), github-script + ``inputs``, MỘT action chưa từng được kể tên (quét theo khoá ``with.script``, không theo tên
+        action), tên input viết hoa (``Script``)."""
+        vi_pham, _, so_khoi, so_script = _run_noi_suy_ngu_canh_ngoai(_kho_wf(tmp_path, tep))
+        assert (so_khoi, so_script) == (1, 1), "tiền đề: kho giả có đúng một khối mã và nó là with.script"
+        assert any(".with." in x and ky_vong in x for x in vi_pham), vi_pham
+
+    def test_with_script_qua_env_khong_bi_bat_nham(self, tmp_path):
+        """Đúng cách: input đi qua ``env:`` của bước (``envs:`` của ssh-action chuyển nó sang shell VPS) rồi đọc ``$SO_NHAP`` trong
+        script; ``matrix`` / ``github.sha`` / ``github.event_name`` trong script không đỏ nhầm."""
+        tep = _wf_buoc_script(
+            "appleboy/ssh-action@v1",
+            'echo "$SO_NHAP ${{ matrix.lat }} ${{ github.sha }} ${{ github.event_name }}"',
+            env="SO_NHAP: ${{ github.event.inputs.so }}",
+        )
+        vi_pham, _, so_khoi, so_script = _run_noi_suy_ngu_canh_ngoai(_kho_wf(tmp_path, tep))
+        assert (so_khoi, so_script) == (1, 1), "tiền đề: kho giả có đúng một khối mã và nó là with.script"
+        assert vi_pham == []
+
+    def test_ngu_canh_tinh_va_env_qua_bien_shell_khong_bi_bat_nham(self, tmp_path):
+        """Không đỏ nhầm: ``matrix`` / ``needs`` / ``steps`` / ``env`` tĩnh / ``github.sha`` / ``github.event_name`` /
+        ``github.event_path`` trong ``run:``; input đi qua ``env:`` rồi đọc ``"$X"`` (đúng cách sửa); ``github.event`` ở ``if:``."""
+        run = (
+            'echo "${{ matrix.lat }} ${{ needs.a.result }} ${{ steps.b.outputs.c }} ${{ env.BO_QUA }}"\n'
+            'echo "${{ github.sha }} ${{ github.event_name }} ${{ github.event_path }}"\n'
+            'echo "$SO_NHAP"'
+        )
+        tep = _wf_mot_buoc(run, env="BO_QUA: --ignore-glob=x\nSO_NHAP: ${{ github.event.inputs.so }}")
+        tep[".github/workflows/moi.yml"] = tep[".github/workflows/moi.yml"].replace(
+            "      - name: x\n", "      - name: x\n        if: github.event.inputs.so != ''\n"
+        )
+        vi_pham, _, so_khoi, _ = _run_noi_suy_ngu_canh_ngoai(_kho_wf(tmp_path, tep))
+        assert so_khoi == 1, "tiền đề: kho giả có đúng một khối run:"
+        assert vi_pham == []
+
+    def test_buoc_plan_nightly_nhan_input_qua_env(self):
+        """WIRING của bản sửa: input ``shards`` vào ĐÚNG ``env.SO_LAT_NHAP`` của bước ``plan``; thân đọc ``SO_LAT_NHAP``."""
+        _, buoc = _buoc_plan_nightly()
+        assert (buoc.get("env") or {}).get("SO_LAT_NHAP") == "${{ github.event.inputs.shards }}"
+        assert "SO_LAT_NHAP" in buoc["run"] and "${{" not in buoc["run"]
+
+    @pytest.mark.parametrize(
+        ("nhap", "mong"),
+        [("", None), ("1", "1"), ("5", "5"), ("256", "256"), ("007", "007")],
+        ids=["rong-mac-dinh", "can-duoi-1", "5", "256", "so-0-dau"],
+    )
+    def test_buoc_plan_input_hop_le_giu_hanh_vi_cu(self, tmp_path, nhap, mong):
+        """Giá trị hợp lệ / rỗng: hành vi KHÔNG đổi — rỗng ⇒ ``SO_LAT_MAC_DINH``; số ⇒ ``--shards <số>`` nguyên văn (``007``
+        vẫn tới ``plan`` như trước, ``int()`` của nó đọc là 7)."""
+        wf, _ = _buoc_plan_nightly()
+        kq, nhat_ky = _chay_buoc_plan(tmp_path, nhap)
+        assert kq.returncode == 0, kq.stdout + kq.stderr
+        doi_so = nhat_ky.read_text(encoding="utf-8").split("\n")
+        assert doi_so[doi_so.index("--shards") + 1] == (mong or str(wf["env"]["SO_LAT_MAC_DINH"])), doi_so
+
+    @pytest.mark.parametrize(
+        "nhap",
+        ["0", "257", "1000", "abc", "-3", "1 2", "$(touch PWNED)", "1;touch PWNED", "x[$(touch PWNED)]", " 5", "5\n", "5\n6"],
+        ids=[
+            "khong", "qua-tran", "bon-chu-so", "chu", "am", "khoang-trang", "thay-lenh", "cham-phay", "so-hoc-chi-so",
+            "khoang-trang-dau", "xuong-dong-cuoi", "xuong-dong-giua",
+        ],
+    )
+    def test_buoc_plan_input_la_bi_tu_choi_truoc_khi_goi_python(self, tmp_path, nhap):
+        """Giá trị lạ ⇒ thoát 1 với câu báo, KHÔNG gọi ``python``, KHÔNG chạy lệnh nhúng (không có tệp ``PWNED``). Ca
+        ``so-hoc-chi-so``: so sánh số kiểu số học (``(( ))`` / ``[[ -lt ]]``) chạy lệnh trong chỉ số mảng ``x[$(…)]`` — kiểm chữ
+        số phải đứng TRƯỚC, và phép so dùng ``[ … ]``. Ba ca cuối (Codex lượt 7): ``=~`` của bash so CẢ chuỗi, không theo dòng —
+        khoảng trắng đầu, xuống dòng cuối / giữa đều bị từ chối (kiểm theo dòng bằng ``grep -E`` sẽ để ``5⏎6`` lọt)."""
+        kq, nhat_ky = _chay_buoc_plan(tmp_path, nhap)
+        assert kq.returncode == 1, (kq.returncode, kq.stdout, kq.stderr)
+        assert "input shards không hợp lệ" in kq.stdout, kq.stdout + kq.stderr
+        assert not nhat_ky.exists(), "python bị gọi với input lạ: %r" % nhat_ky.read_text(encoding="utf-8")
+        assert not (tmp_path / "PWNED").exists(), "lệnh nhúng trong input đã CHẠY"
 
 
 # ---------------------------------------------------------------------------

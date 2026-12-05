@@ -12,6 +12,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import type { ReactNode } from "react"
 
 import { server } from "@/test/mocks/server"
+import { chanRequestRo } from "@/test/review-sessions-msw"
 import { COUNCIL_DOCUMENTS_PREFIX as P } from "@/lib/api/council-documents"
 import { navigationConfig } from "@/lib/config/navigation"
 import type { NavGroup } from "@/types/navigation"
@@ -21,6 +22,11 @@ import { useServerFlagNavigation } from "./useServerFlagNavigation"
 
 const API = "http://localhost:8000"
 const HREF = "/admin/council-documents"
+
+// Gói P6 (nợ 14): chặn request rò. `navTheoVai()` giữ cả hai mục GĐ1b (`roles: []`) nên MỌI ca — kể cả ca chỉ đo mục Hội đồng —
+// còn hỏi thêm hai điểm cuối eligibility; trước đây chúng đi ra không handler. Nay `beforeEach` đặt đáp mặc định "không đủ điều
+// kiện"; ca nào đo riêng thì `server.use` đè (handler thêm SAU thắng).
+chanRequestRo()
 
 /** Mọi cờ tắt — dựng từ chính hằng của module (đủ khoá như hợp đồng máy chủ; thiếu khoá ⇒ Zod nổ ⇒ menu ẩn). */
 const TAT = { ...NO_COUNCIL_PERMISSIONS }
@@ -52,8 +58,19 @@ function chay(nav: NavGroup[]) {
 
 const coMuc = (nav: NavGroup[]) => nav.some((g) => g.items.some((i) => i.href === HREF))
 
+/** Hợp đồng THẬT: `GET /api/admissions/cross-review/eligibility` → `{eligible, grants[]}` (`Backend_FastAPI/app/routers/document_cross_review.py:86-92`,
+ * `app/schemas/document_bulk.py:329-331`); `GET /api/admissions/documents/bulk-verify/eligibility` → `{eligible}`
+ * (`app/routers/document_bulk_verify.py:61-67`, `app/schemas/document_bulk.py:257-260`). Cả hai: mọi người đã đăng nhập, chỉ trả cờ của chính người gọi. */
+function macDinhEligibilityGd1b() {
+  server.use(
+    http.get(`${API}/api/admissions/cross-review/eligibility`, () => HttpResponse.json({ eligible: false, grants: [] })),
+    http.get(`${API}/api/admissions/documents/bulk-verify/eligibility`, () => HttpResponse.json({ eligible: false })),
+  )
+}
+
 beforeEach(() => {
   hoi = 0
+  macDinhEligibilityGd1b()
 })
 
 describe("useServerFlagNavigation — mục văn bản Hội đồng theo cờ máy chủ", () => {
