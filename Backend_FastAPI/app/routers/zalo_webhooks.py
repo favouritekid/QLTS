@@ -210,7 +210,7 @@ async def zalo_webhook(
             log.warning(
                 "Zalo delivery-status callback rejected: signature missing or "
                 "invalid — 200-acked, NotificationDelivery NOT mutated",
-                event_name=_safe_event_label(event_name),
+                event_name=event_name,
                 signature_present=bool(signature),
             )
         else:
