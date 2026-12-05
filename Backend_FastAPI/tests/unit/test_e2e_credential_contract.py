@@ -1626,7 +1626,7 @@ class _HamChay:
                 f = n.func
                 if (f.id if isinstance(f, ast.Name) else getattr(f, "attr", None)) in ("import_module", "__import__"):
                     ra.append("nạp động mô-đun chạy tiến trình: %s" % ast.unparse(n)[:120])
-            elif isinstance(n, (ast.Import, ast.ImportFrom)) and _gan_trong_than_class(n, self.cha):
+            elif isinstance(n, ast.Import) and _gan_trong_than_class(n, self.cha):
                 # Lượt sửa Codex lượt 5 (K1): import trong THÂN CLASS là thuộc tính lớp (`R.chay(cmd)`) — không theo được.
                 for _, v in _rang_buoc_cua_import(n):
                     if v[0] == "mo-dun" and v[1] in _HAM_CHAY_THEO_MO_DUN:
