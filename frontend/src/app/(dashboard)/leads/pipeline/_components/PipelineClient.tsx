@@ -31,6 +31,7 @@ const PipelineBoard = dynamic(
   }
 );
 import { useFullPipeline } from "@/hooks/usePipeline";
+import { useNavPathGate } from "@/hooks/useNavPathGate";
 import { useExportLeads } from "@/hooks/useLeads";
 import type { PipelineQueryParams, FullPipeline } from "@/types/pipeline.types";
 
@@ -38,7 +39,11 @@ interface PipelineClientProps {
   initialData?: FullPipeline;
 }
 
+/** A12 — "Quay lại Leads": lối tắt tương đương menu (lượt L2), chỉ hiện khi mục "Danh sách lead" đang hiện. */
+const LEAD_LIST_BACK = { href: "/leads", label: "Quay lại Leads" } as const;
+
 export function PipelineClient({ initialData }: PipelineClientProps) {
+  const canGo = useNavPathGate();
   const [filters, setFilters] = useState<PipelineQueryParams>({
     include_leads: true,
     include_stats: true,
@@ -108,7 +113,7 @@ export function PipelineClient({ initialData }: PipelineClientProps) {
       <PageHeader
         title="Bảng Pipeline"
         description="Tổng quan lead theo từng giai đoạn. Mở lead để chuyển trạng thái qua bước tư vấn."
-        backButton={{ href: "/leads", label: "Quay lại Leads" }}
+        backButton={canGo(LEAD_LIST_BACK.href) ? LEAD_LIST_BACK : undefined}
         actions={
           <>
             <Button

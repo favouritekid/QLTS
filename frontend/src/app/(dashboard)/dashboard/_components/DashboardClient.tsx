@@ -17,6 +17,7 @@ import React from "react";
 import Link from "next/link";
 import { format } from "date-fns";
 import { useAuth } from "@/hooks/useAuth";
+import { useNavPathGate } from "@/hooks/useNavPathGate";
 import { useUserStatistics } from "@/hooks/useActivityLogs";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -33,8 +34,21 @@ interface DashboardClientProps {
   initialStats?: UserStatistics;
 }
 
+/**
+ * Lối tắt tương đương menu (nhóm A — kế hoạch L2 bản 4 §2.8.1, A1–A5): chỉ hiện khi mục sở hữu đích đang hiện trong menu
+ * của người này (`useNavPathGate` — vai → cờ → quyền máy chủ).
+ */
+const ADMIN_QUICK_ACTIONS = [
+  { href: "/admin/users", label: "Quản Lý Người Dùng", icon: Users }, // A1
+  { href: "/admin/policies", label: "Quản Lý Chính Sách", icon: Shield }, // A2
+  { href: "/admin/audit-logs", label: "Nhật Ký Hoạt Động", icon: Activity }, // A3
+  { href: "/admin/monitoring", label: "Giám Sát Hệ Thống", icon: Activity }, // A4
+] as const;
+const OFFICER_DASHBOARD_HREF = "/dashboard/officer"; // A5
+
 export function DashboardClient({ initialUser, initialStats }: DashboardClientProps) {
   const { user, logout } = useAuth({ initialData: initialUser });
+  const canGo = useNavPathGate();
 
   // ✅ Admin dashboard - statistics are always fetched (non-admins are redirected at page level)
   const { data: stats, isLoading: isLoadingStats } = useUserStatistics({
@@ -85,12 +99,14 @@ export function DashboardClient({ initialUser, initialStats }: DashboardClientPr
         }
         actions={
           <>
-            <Link href="/dashboard/officer">
-              <Button variant="outline" size="sm">
-                <LayoutDashboard className="mr-2 h-4 w-4" />
-                Officer Dashboard
-              </Button>
-            </Link>
+            {canGo(OFFICER_DASHBOARD_HREF) && (
+              <Link href={OFFICER_DASHBOARD_HREF}>
+                <Button variant="outline" size="sm">
+                  <LayoutDashboard className="mr-2 h-4 w-4" />
+                  Officer Dashboard
+                </Button>
+              </Link>
+            )}
             <Button onClick={() => logout()} variant="destructive" size="sm">
               Đăng Xuất
             </Button>
@@ -190,30 +206,14 @@ export function DashboardClient({ initialUser, initialStats }: DashboardClientPr
             <CardDescription>Phím tắt quản lý hệ thống</CardDescription>
           </CardHeader>
           <CardContent className="space-y-2">
-            <Link href="/admin/users">
-              <Button className="w-full justify-start" variant="outline" size="sm">
-                <Users className="mr-2 h-4 w-4" />
-                Quản Lý Người Dùng
-              </Button>
-            </Link>
-            <Link href="/admin/policies">
-              <Button className="w-full justify-start" variant="outline" size="sm">
-                <Shield className="mr-2 h-4 w-4" />
-                Quản Lý Chính Sách
-              </Button>
-            </Link>
-            <Link href="/admin/audit-logs">
-              <Button className="w-full justify-start" variant="outline" size="sm">
-                <Activity className="mr-2 h-4 w-4" />
-                Nhật Ký Hoạt Động
-              </Button>
-            </Link>
-            <Link href="/admin/monitoring">
-              <Button className="w-full justify-start" variant="outline" size="sm">
-                <Activity className="mr-2 h-4 w-4" />
-                Giám Sát Hệ Thống
-              </Button>
-            </Link>
+            {ADMIN_QUICK_ACTIONS.filter((action) => canGo(action.href)).map(({ href, label, icon: Icon }) => (
+              <Link key={href} href={href}>
+                <Button className="w-full justify-start" variant="outline" size="sm">
+                  <Icon className="mr-2 h-4 w-4" />
+                  {label}
+                </Button>
+              </Link>
+            ))}
           </CardContent>
         </Card>
       </div>

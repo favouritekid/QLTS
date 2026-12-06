@@ -17,6 +17,7 @@ import {
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
 import { canBuildFromList, useCouncilDocumentPermissions } from "@/hooks/admin/useCouncilDocuments"
+import { useNavPathGate } from "@/hooks/useNavPathGate"
 import { useCouncilSelectionStore } from "@/lib/stores/council-selection.store"
 
 export const BUILD_DOCUMENT_PATH = "/admin/council-documents/moi"
@@ -75,8 +76,11 @@ export function CouncilHandoffButton({ profile, disabled = false }: Props) {
   const vm = useCouncilDocumentPermissions()
   const replace = useCouncilSelectionStore((s) => s.replace)
   const [asking, setAsking] = useState(false)
+  // Lượt L2 nhóm A (A19): nút chuyển sang trang dựng văn bản là lối tắt tương đương mục "Văn bản Hội đồng" — mục ấy ẩn
+  // trong menu của người này ⇒ không render (GIỮ thêm điều kiện cờ `canBuildFromList`).
+  const canGo = useNavPathGate()
 
-  if (vm.state !== "ready" || !canBuildFromList(vm.permissions)) return null
+  if (vm.state !== "ready" || !canBuildFromList(vm.permissions) || !canGo(BUILD_DOCUMENT_PATH)) return null
 
   const common = commonYearOf(profile)
   const academicYear = common.kind === "chung" ? common.year : undefined

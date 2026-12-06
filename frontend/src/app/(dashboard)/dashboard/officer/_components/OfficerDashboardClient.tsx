@@ -49,6 +49,7 @@ import { DashboardDateProvider, useDashboardDate } from "@/contexts/DashboardDat
 import { useDashboardStats, useOfficerKpiPlan, type DashboardScope, type EnhancedOfficerStats } from "@/hooks/useDashboardStats";
 import { useAuth } from "@/hooks/useAuth";
 import { useHasMounted } from "@/hooks/useHasMounted";
+import { useNavPathGate } from "@/hooks/useNavPathGate";
 
 // =============================================================================
 // INNER CONTENT (must be inside DashboardDateProvider to use useDashboardDate)
@@ -61,6 +62,9 @@ function getUrlParam(key: string): string | null {
 }
 
 const VALID_SCOPES: DashboardScope[] = ["personal", "unit", "organization"];
+
+/** A14 — "Thêm Lead" (lượt L2): đích hiệu lực `/leads` (bỏ `?…`). */
+const NEW_LEAD_HREF = "/leads?nav_source=dashboard&action=create";
 
 function DashboardContent({ initialStats }: { initialStats?: EnhancedOfficerStats }) {
   const navRouter = useRouter();
@@ -236,10 +240,13 @@ function DashboardContent({ initialStats }: { initialStats?: EnhancedOfficerStat
   const handleQuickAction = useCallback((action: "new_lead") => {
     switch (action) {
       case "new_lead":
-        navRouter.push("/leads?nav_source=dashboard&action=create");
+        navRouter.push(NEW_LEAD_HREF);
         break;
     }
   }, [navRouter]);
+  // Lượt L2 nhóm A (A14): nút "Thêm Lead" chỉ có khi mục "Danh sách lead" đang hiện trong menu của người này.
+  const canGo = useNavPathGate();
+  const canAddLead = canGo(NEW_LEAD_HREF);
 
   // === Enrollment pace benchmark (from KPI plan, for PerformanceChart summary) ===
   // Only meaningful when the dashboard date range includes the current month.
@@ -419,7 +426,7 @@ function DashboardContent({ initialStats }: { initialStats?: EnhancedOfficerStat
       {/* Header with Date Range Filter, Scope Filter, and Secondary Filters */}
       <SmartHeader
         isGoalMet={isGoalMet}
-        onQuickAction={handleQuickAction}
+        onQuickAction={canAddLead ? handleQuickAction : undefined}
         scope={scope!}
         onScopeChange={(s) => {
           setScope(s);

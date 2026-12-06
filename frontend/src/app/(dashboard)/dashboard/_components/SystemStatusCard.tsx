@@ -25,6 +25,9 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { api } from "@/lib/api/client";
+import { useNavPathGate } from "@/hooks/useNavPathGate";
+
+const MONITORING_HREF = "/admin/monitoring"; // A6
 
 interface SystemOverview {
   timestamp: string;
@@ -81,6 +84,8 @@ function getStatusBadge(status: string) {
 }
 
 export function SystemStatusCard() {
+  // Lượt L2 nhóm A (A6): nút "Xem chi tiết" chỉ hiện khi mục "Giám sát hệ thống" đang hiện trong menu của người này.
+  const canGo = useNavPathGate();
   const {
     data: overview,
     isLoading,
@@ -174,14 +179,16 @@ export function SystemStatusCard() {
             })}
 
             {/* Link to full monitoring page */}
-            <div className="pt-2 border-t mt-3">
-              <Link href="/admin/monitoring">
-                <Button variant="ghost" size="sm" className="w-full justify-center gap-2">
-                  Xem chi tiết
-                  <ExternalLink className="h-3 w-3" />
-                </Button>
-              </Link>
-            </div>
+            {canGo(MONITORING_HREF) && (
+              <div className="pt-2 border-t mt-3">
+                <Link href={MONITORING_HREF}>
+                  <Button variant="ghost" size="sm" className="w-full justify-center gap-2">
+                    Xem chi tiết
+                    <ExternalLink className="h-3 w-3" />
+                  </Button>
+                </Link>
+              </div>
+            )}
           </>
         )}
       </CardContent>

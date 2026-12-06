@@ -55,7 +55,19 @@ import type { LucideIcon } from "lucide-react";
 import type { TrendInfo, FunnelSuggestion } from "@/hooks/useDashboardStats";
 import { getLossReasonMap } from "@/lib/loss-reasons";
 import { useLossReasons } from "@/hooks/usePipeline";
-import { buildDashboardDestination } from "@/lib/dashboard/buildDashboardDestination";
+import {
+  buildDashboardDestination,
+  isDestinationReachable,
+  type DrillDownDescriptor,
+} from "@/lib/dashboard/buildDashboardDestination";
+import { useNavPathGate } from "@/hooks/useNavPathGate";
+
+/** Đích của ô giai đoạn phễu — luôn `leads_snapshot` (chỉ để hỏi cổng menu; bộ lọc thật thêm lúc bấm). */
+const STAGE_LEADS_DESCRIPTOR: DrillDownDescriptor = {
+  target: "leads_snapshot",
+  exactness: "exact",
+  metric_key: "funnel_stage",
+};
 
 // ============================================================================
 // INTERFACES
@@ -341,6 +353,9 @@ export function FunnelChart({
   suggestions = [],
 }: FunnelChartProps) {
   const router = useRouter();
+  // Lượt L2 nhóm A (A15): ô giai đoạn dẫn tới "Danh sách lead" chỉ bấm được khi mục ấy đang hiện; gợi ý drilldown (PV-6) giữ.
+  const canGo = useNavPathGate();
+  const canOpenStageLeads = isDestinationReachable(STAGE_LEADS_DESCRIPTOR, canGo);
   const { startDate, endDate } = useDashboardDate();
   const [showStageDetails, setShowStageDetails] = useState(false);
   const { data: lossReasons } = useLossReasons();
@@ -505,6 +520,7 @@ export function FunnelChart({
 
   // Navigate to leads filtered by stage, preserving date and scope context
   const handleStageClick = (stageId: string) => {
+    if (!canOpenStageLeads) return;
     const destination = buildDashboardDestination(navContext, {
       target: "leads_snapshot",
       exactness: "exact",
@@ -672,6 +688,7 @@ export function FunnelChart({
                             isBottleneck && "ring-2 ring-error-400/50 ring-offset-1"
                           )}
                           onClick={() => handleStageClick(stage.stage_id)}
+                          disabled={!canOpenStageLeads}
                         >
                           {/* Background layer with clip-path */}
                           <div 
@@ -830,6 +847,7 @@ export function FunnelChart({
                       <TooltipTrigger asChild>
                         <button
                           onClick={() => handleStageClick(stage.stage_id)}
+                          disabled={!canOpenStageLeads}
                           className={cn(
                             "flex items-center gap-2 p-3 rounded-lg border transition-colors text-left",
                             "hover:bg-accent/50",
@@ -1089,7 +1107,8 @@ export function FunnelChart({
                               {suggestion.metric_label}
                             </p>
                           )}
-                          {buildDashboardDestination(navContext, suggestion.drill_down ?? null) && (
+                          {buildDashboardDestination(navContext, suggestion.drill_down ?? null) &&
+                            isDestinationReachable(suggestion.drill_down ?? null, canGo) && (
                             <button
                               onClick={() => {
                                 const destination = buildDashboardDestination(navContext, suggestion.drill_down ?? null);

@@ -248,11 +248,13 @@ export function SmartHeader({
         {/* Date Range Filter */}
         <DateRangeFilter />
 
-        {/* Quick Action */}
-        <Button size="sm" className="gap-1.5" onClick={() => onQuickAction?.("new_lead")}>
-          <Plus className="h-4 w-4" />
-          Thêm Lead
-        </Button>
+        {/* Quick Action — lượt L2 (A14): không có `onQuickAction` (người gọi đã chặn qua cổng menu) ⇒ không render nút */}
+        {onQuickAction && (
+          <Button size="sm" className="gap-1.5" onClick={() => onQuickAction("new_lead")}>
+            <Plus className="h-4 w-4" />
+            Thêm Lead
+          </Button>
+        )}
       </div>
     </div>
   );

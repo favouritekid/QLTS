@@ -1,6 +1,5 @@
 "use client"
 
-import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { useState } from "react"
 import { Loader2 } from "lucide-react"
@@ -15,6 +14,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { Label } from "@/components/ui/label"
+import { NavGatedLink } from "@/components/common/NavGatedLink"
 import { useCreateReviewSession, useReviewRounds } from "@/lib/hooks/use-review-sessions"
 import {
   CREATE_NOTE,
@@ -175,9 +175,9 @@ function CreateReviewSessionForm({ defaultYear, onClose }: { defaultYear: number
       {err ? (
         <ReviewErrorAlert testId="tao-loi" message={err.message}>
           {err.quotaYear !== null ? (
-            <Link href={quotaTableHref(err.quotaYear)} className="font-medium underline" data-testid="tao-lien-ket-bang-chi-tieu">
+            <NavGatedLink href={quotaTableHref(err.quotaYear)} className="font-medium underline" testId="tao-lien-ket-bang-chi-tieu">
               {quotaTableLinkLabel(err.quotaYear)}
-            </Link>
+            </NavGatedLink>
           ) : null}
         </ReviewErrorAlert>
       ) : null}
