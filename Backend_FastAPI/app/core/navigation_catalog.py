@@ -18,6 +18,7 @@ from typing import Any, Callable, Dict
 
 from ..routers import (
     admin_backfill,
+    admin_priority_config,
     admin_thcs_school_mapping,
     admin_v2_system_config,
     admin_vn_locality,
@@ -96,6 +97,10 @@ NAV_CATALOG: Dict[str, Callable[..., Any]] = {
     # GET /api/admissions/cross-review/grants — useCrossReviewGrants (hooks/document-review/useCrossReview.ts).
     "/admin/cross-review-grants": document_cross_review.list_cross_review_grants,
     # ── 4. Xét tuyển và Hội đồng ──
+    # L1b — API QUYỀN GET /api/admission-config/quota-table-access (vị từ chung ``deps.quota_table_view_year``: Casbin ở năm
+    # hiện hành trên đường route thật + cổng Thư ký). API chính của trang (useQuotaTable — lib/hooks/use-quota-tables.ts) có
+    # tham số năm ⇒ không đứng làm dòng bản kê được; trang dùng API quyền này để biết năm (L2).
+    "/quota-tables": admission_review.get_quota_table_access,
     # GET /api/admission-config/review-sessions — useReviewSessionList (lib/hooks/use-review-sessions.ts).
     "/review-sessions": admission_review.list_review_sessions,
     # GET /api/admission-config/council-documents/sets — useCouncilSets (hooks/admin/useCouncilDocuments.ts). Trang gọi /quyen
@@ -163,6 +168,9 @@ NAV_CATALOG: Dict[str, Callable[..., Any]] = {
     # GET /api/admin/offering-types — checkPhase1Complete (hooks/admissions/useAdmissionConfigState.ts, fetch thô), GET ĐẦU
     # TIÊN trang gửi và quyết trang hiện gì; nội dung bảng sau đó đọc /api/organization-units.
     "/admin/admission-config": admin_config.list_offering_types,
+    # L1b — API QUYỀN GET /api/v2/admin/priority-config/access (``require_admin`` — đúng cổng của mọi GET trong module). API
+    # chính của trang (usePriorityAreas — lib/hooks/usePriorityConfig.ts) có tham số năm.
+    "/admin/priority-config": admin_priority_config.get_access,
     # GET /api/v2/admin/vn-locality/communes — useCommunes (lib/hooks/useCommuneKvAdmin.ts).
     "/admin/commune-kv": admin_vn_locality.list_communes,
     # GET /api/v2/admin/vn-school/schools — useSchools (lib/hooks/useVnSchoolAdmin.ts).
@@ -192,13 +200,16 @@ NAV_CATALOG: Dict[str, Callable[..., Any]] = {
 }
 
 #: Mục menu KHÔNG có API chính hợp lệ (GET không tham số đường) — ``href`` → lý do. Không đánh giá, không trả về.
-NAV_WITHOUT_PRIMARY_API: Dict[str, str] = {
-    "/quota-tables": (
-        "API chính GET /api/admission-config/quota-tables/{year} có tham số đường (useQuotaTable — "
-        "lib/hooks/use-quota-tables.ts); trang không có GET nào không tham số đường"
-    ),
-    "/admin/priority-config": (
-        "API chính GET /api/v2/admin/priority-config/years/{academicYear}/areas có tham số đường (usePriorityAreas — "
-        "lib/hooks/usePriorityConfig.ts); trang không có GET nào không tham số đường"
-    ),
+#: L1b: RỖNG — hai mục cũ ("/quota-tables", "/admin/priority-config") nay có API quyền riêng trong ``NAV_CATALOG``.
+NAV_WITHOUT_PRIMARY_API: Dict[str, str] = {}
+
+#: Mục bản kê Admin KHÔNG thấy THEO THIẾT KẾ — ``href`` → lý do (một dòng). MỘT nguồn cho tiêu chí của công cụ cổng phát
+#: hành ``app/scripts/kiem_hop_dong_menu.py`` (G2 / G3): Admin đang hoạt động phải thấy BẰNG ĐÚNG ``NAV_CATALOG`` − các khoá
+#: này (thiếu ⇒ đỏ, thừa ⇒ đỏ, khoá lạ ⇒ đỏ) — phương án (a), owner 05-12 (đính chính kế hoạch L1b bản 3 §2.4 mục 4 "đủ 54").
+#: Đặt ở đây (không ở ``navigation_contract.py``): bản kê sống ở tệp này; ``navigation_contract.py`` bị khoá AST ĐÚNG MỘT phép
+#: gán (G1 / G4 đọc nó bằng ``ast``). Khoá bằng ca ``test_b6b_hang_admin_khong_thay_bang_dung_tap_api_chinh_tu_choi_admin``
+#: (CSDL thật: hằng = tập API chính từ chối Admin qua request thật) + ca thuần trong ``test_menu_dong_bo_quyen_catalog.py``.
+NAV_ADMIN_HIDDEN_BY_DESIGN: Dict[str, str] = {
+    "/ctv": "chỉ Cộng tác viên — cổng deps.require_collaborator_role đòi đúng vai collaborator; Admin không kế thừa vai ấy",
+    "/cross-review": "chỉ Cán bộ có quyền duyệt chéo còn hiệu lực — cổng deps.require_cross_reviewer: vai khác Cán bộ ⇒ 403",
 }

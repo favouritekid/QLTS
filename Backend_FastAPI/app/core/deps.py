@@ -1,6 +1,8 @@
 # app/core/deps.py
 from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional
 
+import re
+
 import casbin
 import structlog
 
@@ -5082,7 +5084,124 @@ async def require_review_secretary(
 
 
 # =====================================================================================================================
-# Menu đồng bộ quyền — lượt L1 (kế hoạch ``KE-HOACH-MENU-DONG-BO-QUYEN-2026-12-03.md`` §2 (A), owner R128 / R131).
+# Menu đồng bộ quyền — lượt L1b (kế hoạch ``KE-HOACH-L1B-API-HAI-MUC-MENU-BAN-3-2026-12-04.md`` §2.2 / §2.6 / §3; owner
+# R145 Q-L1b-1: PA1 + khoá tĩnh PA4 + phép dò lúc chạy). "Bảng chỉ tiêu năm" hiện ⇔ người gọi qua ĐÚNG hai cổng của route
+# thật ``GET /api/admission-config/quota-tables/{academic_year}`` ở NĂM HIỆN HÀNH (đọc chặt — ``system_config``):
+#   1. Casbin trên đường CHUẨN của route thật với ``{academic_year}`` := ``str(năm)`` (KHÔNG ``route_pattern_path`` — dòng
+#      Casbin gắn năm cụ thể phải được xét ở đúng năm);
+#   2. GỌI THẲNG ``require_review_secretary`` (cổng của route thật) — không gọi tầng dịch vụ bên dưới: thêm điều kiện vào
+#      thân cổng ấy thì vị từ tự theo (CLAUDE.md §7 — một nguồn; ca B22 khoá bằng HÀNH VI).
+# Một vị từ cho cả API quyền ``GET /api/admission-config/quota-table-access`` lẫn menu (``NAV_GATE_EVALUATORS``) ⇒ menu và
+# trang không thể lệch năm. Không đệm: đọc năm + hỏi enforcer MỖI lần gọi.
+# Năm hiện hành vắng / sai (phương án A, owner 06-12): xét Casbin trên ĐƯỜNG MẪU ``…/{academic_year}`` — 404 chỉ với người có
+# quyền mẫu; không có ⇒ 403 cùng thân với nhánh năm đúng (người bị Casbin chặn không dò được trạng thái cấu hình năm).
+# =====================================================================================================================
+#: Phép dò lúc chạy chỉ ĐẾM, không đổi quyết định: đối tượng Casbin ``…/quota-tables/<đoạn năm>`` mà đoạn năm KHÔNG phải
+#: dạng mẫu chung. Khoá tĩnh PA4 (ca B20, gọi CHÍNH ``_is_year_specific_quota_object``) giữ mẫu + migration ở dạng mẫu chung; dòng thêm tay trên production lộ ở
+#: đây. FAIL-CLOSED (Codex L1b lượt 1 K1): keyMatch4 coi đối tượng là BIỂU THỨC CHÍNH QUY, nên năm còn viết được bằng lớp
+#: ký tự / lượng từ (``202[0-9]``, ``[0-9]+``, ``\d{4}``, ``20*``, ``(2026|2027)``) — bản trước chỉ bắt chữ số trần. Nay mọi
+#: đoạn năm KHÔNG khớp nguyên vẹn một tham số ``{tên}`` hay ``*`` đều bị đếm. Giới hạn đã biết: biểu thức đặt NGOÀI đoạn năm
+#: (vd ``quota-table[s]/2026``) không bị đếm.
+QUOTA_TABLE_YEAR_SEGMENT = re.compile(r"/quota-tables/([^/]+)")
+QUOTA_TABLE_GENERIC_YEAR_SEGMENT = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*\}|\*")
+
+
+def _is_year_specific_quota_object(obj: str) -> bool:
+    return any(
+        not QUOTA_TABLE_GENERIC_YEAR_SEGMENT.fullmatch(m.group(1)) for m in QUOTA_TABLE_YEAR_SEGMENT.finditer(obj)
+    )
+
+
+#: Câu 503 khi không xét được quyền "Bảng chỉ tiêu năm" (thiếu enforcer / bảng route không như dự kiến).
+QUOTA_TABLE_ACCESS_UNAVAILABLE_DETAIL = "Không kiểm được quyền bảng chỉ tiêu. Vui lòng thử lại."
+
+#: Số đếm đã báo trong tiến trình này (chống ồn: một dòng CRITICAL cho mỗi giá trị đếm KHÁC).
+_REPORTED_YEAR_SPECIFIC_COUNTS: set = set()
+
+
+def report_year_specific_quota_policies(enforcer: Any) -> int:
+    """Đếm dòng ``p`` có đối tượng gắn năm cụ thể của bảng chỉ tiêu (mọi hành động, allow / deny). > 0 ⇒ log CRITICAL
+    ``quota_table_year_specific_policy`` với ĐÚNG số đếm (không chủ thể, không đối tượng) — một lần mỗi tiến trình cho mỗi
+    số đếm khác. Lý do: Casbin so đường THÔ, nên dòng gắn năm có thể lệch với năm FastAPI hiểu (vd ``02026``). Trả số đếm."""
+    count = sum(
+        1
+        for rule in enforcer.get_policy()
+        if len(rule) > 1 and _is_year_specific_quota_object(str(rule[1]))
+    )
+    if count > 0 and count not in _REPORTED_YEAR_SPECIFIC_COUNTS:
+        _REPORTED_YEAR_SPECIFIC_COUNTS.add(count)
+        log.critical("quota_table_year_specific_policy", so_dong=count)
+    return count
+
+
+def _quota_table_route_template(app: Any) -> str:
+    """Đường MẪU của route bảng chỉ tiêu thật (``…/quota-tables/{academic_year}`` — đoạn năm là THAM SỐ, đúng dạng route
+    được khai trong chính sách Casbin) — tìm route theo HÀM xử lý; route phải có ĐÚNG MỘT tham số ``{academic_year}``.
+    Không như dự kiến ⇒ 503 (fail-closed, không đoán đường)."""
+    from ..routers import admission_review
+
+    route = find_catalog_route(app, admission_review.get_quota_table)
+    if route is None or route.path.count("{") != 1 or "{academic_year}" not in route.path:
+        log.error("quota_table_access_unavailable", reason="route_shape")
+        raise ServiceUnavailableError(detail=QUOTA_TABLE_ACCESS_UNAVAILABLE_DETAIL)
+    return route.path
+
+
+def _quota_table_route_path(app: Any, year: int) -> str:
+    """Đường CHUẨN của route bảng chỉ tiêu thật ở ``year`` (đường mẫu với ``{academic_year}`` := ``str(year)``)."""
+    return _quota_table_route_template(app).replace("{academic_year}", str(year))
+
+
+def _require_quota_table_casbin(enforcer: Any, current_user: models.User, object_path: str) -> None:
+    """Casbin ``GET`` trên ``object_path``; từ chối ⇒ ``PermissionDeniedError`` thân Casbin chung. MỘT chỗ ném cho CẢ hai
+    nhánh của ``quota_table_view_year`` (năm đúng / năm hỏng) ⇒ cùng lớp ngoại lệ, cùng thân."""
+    if not casbin_allows(enforcer, current_user, object_path, "GET"):
+        raise PermissionDeniedError(detail=CASBIN_PERMISSION_DENIED_DETAIL)
+
+
+async def quota_table_view_year(request: Request, current_user: models.User, db: AsyncSession) -> int:
+    """Vị từ CHUNG (PA1): năm hiện hành nếu người gọi xem được bảng chỉ tiêu năm ấy; ngược lại ném. Thứ tự:
+
+    * không có enforcer ⇒ 503 (xét TRƯỚC mọi thứ khác);
+    * năm vắng / sai ⇒ xét Casbin ``GET`` trên ĐƯỜNG MẪU ``…/quota-tables/{academic_year}``: không có quyền mẫu ⇒
+      ``PermissionDeniedError`` (403, CÙNG lớp + CÙNG thân với nhánh "năm đúng, Casbin từ chối"); có quyền mẫu ⇒
+      ``QuotaTableCurrentYearUnavailable`` (404, chỉ ẩn mục này). **404 chỉ với người có quyền mẫu** (owner chọn phương án
+      A, 06-12 — Codex L1b lượt 1 K1): người bị Casbin chặn không phân biệt được "cấu hình năm hỏng" với "năm đúng, không
+      quyền". Hệ quả đã chấp nhận: người chỉ có dòng Casbin gắn năm cụ thể (phép dò báo CRITICAL) nhận 403 khi năm hỏng;
+    * năm đúng — Casbin từ chối ``GET`` trên đường chuẩn có năm ⇒ ``PermissionDeniedError`` (403, thân Casbin chung);
+    * cổng Thư ký thật từ chối ⇒ lỗi của chính cổng ấy (404 ``Không tìm thấy``)."""
+    from ..services.system_config_service import read_current_intake_year_strict
+    from ..utils.exceptions import QuotaTableCurrentYearUnavailable
+
+    enforcer = getattr(request.app.state, "enforcer", None)
+    if enforcer is None:
+        log.error("quota_table_access_unavailable", reason="no_enforcer")
+        raise ServiceUnavailableError(detail=QUOTA_TABLE_ACCESS_UNAVAILABLE_DETAIL)
+    report_year_specific_quota_policies(enforcer)
+    try:
+        year = await read_current_intake_year_strict(db)
+    except QuotaTableCurrentYearUnavailable:
+        # Năm hỏng: 404 chỉ với người có quyền MẪU; không có ⇒ 403 như nhánh năm đúng (không lộ trạng thái cấu hình).
+        _require_quota_table_casbin(enforcer, current_user, _quota_table_route_template(request.app))
+        raise
+    _require_quota_table_casbin(enforcer, current_user, _quota_table_route_path(request.app, year))
+    # Gọi THẲNG cổng của route thật (bỏ qua Depends(check_permission) mặc định — Casbin đã xét ở dòng trên, đúng năm).
+    await require_review_secretary(current_user=current_user, db=db)
+    return year
+
+
+async def require_quota_table_viewer(
+    request: Request,
+    current_user: models.User = Depends(get_current_active_user),
+    db: AsyncSession = Depends(database.get_db),
+) -> int:
+    """Cổng của ``GET /api/admission-config/quota-table-access`` — KHÔNG ``CasbinAuth`` trên đường mới (sẽ hỏi Casbin trên
+    chính đường mới ⇒ phải cấp quyền mới). Trả năm đã xét."""
+    return await quota_table_view_year(request, current_user, db)
+
+
+# =====================================================================================================================
+# Menu đồng bộ quyền — lượt L1(kế hoạch ``KE-HOACH-MENU-DONG-BO-QUYEN-2026-12-03.md`` §2 (A), owner R128 / R131).
 # "Mục menu nào NGƯỜI GỌI được vào" = với từng dòng bản kê (``app/core/navigation_catalog.py``: ``href`` → hàm xử lý API
 # chính GET không tham số đường), người gọi có qua MỌI cổng trên cây dependency THẬT của route ấy không — bằng bộ đánh giá
 # chung ``dependency_gates_met`` (cùng bộ với cờ văn bản Hội đồng). KHÔNG có bảng "vai nào thấy mục nào" thứ hai.
@@ -5153,17 +5272,27 @@ def _navigation_data_error(exc: BaseException) -> bool:
     return isinstance(exc, StarletteHTTPException) and exc.status_code in NAVIGATION_DATA_ERROR_STATUS
 
 
-async def _nav_gate_user(gate: Callable[..., Any], user: models.User, db: AsyncSession) -> None:
+async def _nav_gate_user(gate: Callable[..., Any], request: Request, user: models.User, db: AsyncSession) -> None:
     """Cổng chỉ đọc người gọi: gọi CHÍNH hàm cổng với người gọi."""
     await gate(user)
 
 
-async def _nav_gate_user_db(gate: Callable[..., Any], user: models.User, db: AsyncSession) -> None:
+async def _nav_gate_user_db(gate: Callable[..., Any], request: Request, user: models.User, db: AsyncSession) -> None:
     """Cổng theo dữ liệu người (cần phiên CSDL): gọi CHÍNH hàm cổng trên phiên CSDL của request menu."""
     await gate(current_user=user, db=db)
 
 
-async def _nav_gate_dashboard_scope(gate: Callable[..., Any], user: models.User, db: AsyncSession) -> None:
+async def _nav_gate_request_user_db(
+    gate: Callable[..., Any], request: Request, user: models.User, db: AsyncSession
+) -> None:
+    """Cổng cần CẢ request (bảng route + enforcer của app) lẫn người + phiên CSDL (L1b: ``require_quota_table_viewer``):
+    gọi CHÍNH hàm cổng với request menu, người gọi và phiên CSDL của request menu."""
+    await gate(request=request, current_user=user, db=db)
+
+
+async def _nav_gate_dashboard_scope(
+    gate: Callable[..., Any], request: Request, user: models.User, db: AsyncSession
+) -> None:
     """Bộ giải phạm vi bảng điều khiển với phạm vi MẶC ĐỊNH theo vai (cán bộ ⇒ cá nhân, Quản lý ⇒ đơn vị, vai khác ⇒ toàn
     trường — đúng luật mặc định ``get_lead_list_filter`` dùng). Vai ngoài Admin / Quản lý / Cán bộ ⇒ 403 với MỌI phạm vi;
     Quản lý chưa gán đơn vị ⇒ 400 (lỗi dữ liệu, không phải từ chối — R128 Q9)."""
@@ -5205,6 +5334,10 @@ NAV_GATE_EVALUATORS: Dict[Callable[..., Any], tuple] = {
     get_officer_dashboard_scope: (
         _nav_gate_dashboard_scope,
         "phạm vi bảng điều khiển: vai ngoài Admin / Quản lý / Cán bộ ⇒ 403 với mọi phạm vi",
+    ),
+    require_quota_table_viewer: (
+        _nav_gate_request_user_db,
+        "vị từ chung (L1b): Casbin GET bảng chỉ tiêu năm hiện hành (đọc chặt) + gọi thẳng require_review_secretary",
     ),
 }
 
@@ -5259,7 +5392,7 @@ async def navigation_permissions(
             if entry is None:
                 continue
             try:
-                await entry[0](gate, current_user, db)
+                await entry[0](gate, request, current_user, db)
                 gate_outcomes[gate] = True
             except Exception as exc:  # noqa: BLE001 — phân loại ngay dưới; lỗi lạ đi lên ⇒ 503
                 if _navigation_denial(exc):

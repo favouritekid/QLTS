@@ -13,11 +13,13 @@ All endpoints require ``require_admin`` — these are quy chế tuyển sinh
 parameters, not per-unit operational data.
 """
 import structlog
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import database
 from app.core.deps import require_admin
+from app.core.rate_limits import RateLimits, limiter
+from app.schemas.navigation import MenuItemAccess
 from app.schemas.priority_config import (
     PriorityAreaConfigCreate,
     PriorityAreaConfigResponse,
@@ -39,6 +41,22 @@ router = APIRouter(
     prefix="/api/v2/admin/priority-config",
     tags=["Admin v2 - Priority Config"],
 )
+
+
+# =============================================================================
+# Menu L1b — API QUYỀN của mục "Cấu hình ưu tiên" (kế hoạch bản 3 §2.1, owner Q-L1b-4)
+# =============================================================================
+# Cổng = ĐÚNG hàm cổng của mọi GET trong module (``require_admin``; ca B4 khoá "mọi GET của module = {require_admin}").
+# 200 ``{"academic_year": null}`` — API của trang không theo năm; không có quyền ⇒ 403 như route thật.
+
+
+@router.get("/access", response_model=MenuItemAccess)
+@limiter.limit(RateLimits.ADMIN_READ)
+async def get_access(
+    request: Request,
+    _user=Depends(require_admin),
+) -> MenuItemAccess:
+    return MenuItemAccess(academic_year=None)
 
 
 # =============================================================================

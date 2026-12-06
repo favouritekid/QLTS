@@ -44,7 +44,9 @@ from casbin import AsyncEnforcer
 APP = pathlib.Path(__file__).resolve().parents[2] / "app"
 
 # Số miễn trừ ``KHOA-MIEN:`` ĐƯỢC PHÉP. Đổi số này là một quyết định.
-SO_MIEN_TRU = 1
+# 1 → 2 (lượt L1b menu, 05-12): thêm `load_policy` trên enforcer RIÊNG của công cụ `app/scripts/kiem_hop_dong_menu.py` —
+# chỗ nào được miễn thì khoá ở `MIEN_TRU_DA_RA_SOAT` (dưới), không chỉ đếm.
+SO_MIEN_TRU = 2
 
 # ĐẢO CHIỀU danh mục: liệt kê CHỈ-ĐỌC, mọi thứ còn lại là mutation.
 #
@@ -97,7 +99,13 @@ SO_API_MUTATION = 69
 #   delete_roles_for_user / delete_permissions_for_user — dọn Casbin bằng enforcer (phiên RIÊNG) TRƯỚC commit ⇒ router lùi
 #   thì tài khoản còn mà mất vai. Thay bằng `UserRepository.delete_subject_rules` TRONG giao dịch
 #   (`user_service.perform_bulk_action` / `delete_user`), nạp lại enforcer SAU commit — sổ `GHI_THANG_CASBIN_RULE` dưới.
-SO_CHO_CHAM = 19
+#
+# 19 → 20 (lượt L1b menu, 05-12; CI run 47481182941 Tier 2a đo được đúng chỗ này): MỘT lời gọi THÊM có chủ ý —
+#   app/scripts/kiem_hop_dong_menu.py `_build_enforcer`  load_policy  — công cụ cổng phát hành G2 / G3 dựng enforcer RIÊNG
+#   (`casbin.AsyncEnforcer(...)` ngay dòng trên), nạp, rồi mới gán vào `fastapi_app.state` của tiến trình công cụ. Miễn
+#   `KHOA-MIEN:` (cùng lý do miễn ở `app/main.py` lifespan); "riêng + không hàm ghi nào khác" do
+#   `test_cong_cu_hop_dong_menu_chi_nap_enforcer_rieng` canh — sổ `MIEN_TRU_DA_RA_SOAT` dưới.
+SO_CHO_CHAM = 20
 
 
 def _danh_muc():
@@ -539,6 +547,70 @@ def test_so_mien_tru_bi_khoa_cung():
         f"số miễn trừ đổi từ {SO_MIEN_TRU} thành {len(mien)}:\n"
         + "\n".join(f"  {f}:{n}: {a}" for f, n, a in mien)
     )
+
+
+# Miễn trừ đã rà — theo (tệp, api). ``SO_MIEN_TRU`` chỉ ĐẾM; sổ này nói CHỖ NÀO được miễn, để một miễn trừ dời sang chỗ khác
+# (cùng số đếm) vẫn đỏ.
+MIEN_TRU_DA_RA_SOAT = frozenset({
+    ("app/main.py", "load_policy"),                         # lifespan: nạp TRƯỚC `fastapi_app.state.enforcer = enforcer`
+    ("app/scripts/kiem_hop_dong_menu.py", "load_policy"),   # công cụ G2 / G3: enforcer RIÊNG (lượt L1b)
+})
+CONG_CU_HOP_DONG_MENU = APP / "scripts" / "kiem_hop_dong_menu.py"
+
+
+def _nhac_ten(nut, ten: str) -> bool:
+    return any(isinstance(n, ast.Name) and n.id == ten for n in ast.walk(nut))
+
+
+@pytest.mark.unit
+def test_cong_cu_hop_dong_menu_chi_nap_enforcer_rieng():
+    """Miễn trừ ``KHOA-MIEN:`` của công cụ ``kiem_hop_dong_menu`` chỉ đứng được nếu enforcer nó nạp là của RIÊNG nó.
+
+    Bất biến (một): ``load_policy`` duy nhất của công cụ chạy trên một enforcer VỪA DỰNG bằng ``casbin.AsyncEnforcer(...)``
+    trong ``_build_enforcer``, chưa lọt ra đâu trước lượt nạp, và công cụ không gọi API Casbin đổi trạng thái nào khác. Các vế:
+      (a) sổ miễn trừ của cả ``app/`` = ``MIEN_TRU_DA_RA_SOAT``;
+      (b) cả tệp công cụ chạm API mutation Casbin ĐÚNG một lần: ``load_policy`` (không ``add_*`` / ``remove_*`` /
+          ``save_policy`` / ``clear_policy`` … — "không gọi hàm ghi");
+      (c) lần ấy nằm trong ``_build_enforcer``, trên tên ``enforcer`` được gán ĐÚNG MỘT lần, bằng lời gọi TRỰC TIẾP
+          ``casbin.AsyncEnforcer(...)`` (không ``getattr(fastapi_app.state, …) or …`` — enforcer dùng chung);
+      (d) giữa phép gán và lượt nạp không câu nào nhắc ``enforcer``, và ``_build_enforcer`` không nhắc ``fastapi_app``;
+      (e) ``fastapi_app.state.enforcer`` chỉ được gán trong ``kiem``, SAU lời gọi ``_build_enforcer()``.
+    """
+    _, mien = _quet_toan_bo()
+    assert {(f.replace("\\", "/"), api) for f, _, api in mien} == MIEN_TRU_DA_RA_SOAT, mien  # (a)
+
+    src = CONG_CU_HOP_DONG_MENU.read_text(encoding="utf-8")
+    cay = ast.parse(src)
+    cham = quet_nguon(src)
+    assert [api for _, api, _ in cham] == ["load_policy"], cham  # (b)
+
+    ham = {n.name: n for n in ast.walk(cay) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    dung = ham["_build_enforcer"]
+    dong_nap = cham[0][0]
+    assert dung.lineno <= dong_nap <= dung.end_lineno, ("load_policy ngoài _build_enforcer", dong_nap)  # (c)
+    gan = [
+        c for c in dung.body
+        if isinstance(c, (ast.Assign, ast.AnnAssign, ast.AugAssign))
+        and any(isinstance(t, ast.Name) and t.id == "enforcer" for t in getattr(c, "targets", [getattr(c, "target", None)]))
+    ]
+    assert len(gan) == 1, [ast.unparse(c) for c in gan]  # (c)
+    gia_tri = gan[0].value
+    assert isinstance(gia_tri, ast.Call) and ast.unparse(gia_tri.func) == "casbin.AsyncEnforcer", ast.unparse(gia_tri)  # (c)
+    giua = [c for c in dung.body if gan[0].end_lineno < c.lineno and c.end_lineno < dong_nap]
+    assert not [ast.unparse(c) for c in giua if _nhac_ten(c, "enforcer")], "enforcer lọt ra TRƯỚC lượt nạp"  # (d)
+    assert not _nhac_ten(dung, "fastapi_app"), "_build_enforcer nhắc fastapi_app"  # (d)
+
+    gan_state = [
+        (ten, c.lineno)
+        for ten, f in ham.items()
+        for c in ast.walk(f)
+        if isinstance(c, ast.Assign) and any(ast.unparse(t).endswith(".state.enforcer") for t in c.targets)
+    ]
+    assert [ten for ten, _ in gan_state] == ["kiem"], gan_state  # (e)
+    goi_dung = [
+        c.lineno for c in ast.walk(ham["kiem"]) if isinstance(c, ast.Call) and _ten_ham(c.func) == "_build_enforcer"
+    ]
+    assert goi_dung and max(goi_dung) < gan_state[0][1], (goi_dung, gan_state)  # (e)
 
 
 @pytest.mark.unit

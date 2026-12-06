@@ -46,35 +46,9 @@ import pytest
 yaml = pytest.importorskip("yaml", reason="cần PyYAML để đọc docker-compose.yml")
 
 
-def _tim_bash() -> str | None:
-    """Đường dẫn tới một `bash` THỰC SỰ chạy được.
-
-    ⚠️ Trên Windows, `shutil.which("bash")` thường trả về bash của **WSL**, và
-    gọi nó bằng đường dẫn kiểu Windows cho `execvpe(/bin/bash) failed: No such
-    file or directory`. Đã vấp hai lần. Nên ưu tiên Git Bash, và luôn kiểm
-    bằng cách CHẠY THẬT chứ không tin `which`.
-    """
-    ung_vien = [
-        r"C:\Program Files\Git\bin\bash.exe",
-        r"C:\Program Files\Git\usr\bin\bash.exe",
-        "/bin/bash",
-        "/usr/bin/bash",
-    ]
-    duong = shutil.which("bash")
-    if duong:
-        ung_vien.append(duong)
-    for uv in ung_vien:
-        if not os.path.exists(uv):
-            continue
-        try:
-            r = subprocess.run(
-                [uv, "-c", "echo ok"], capture_output=True, text=True, timeout=20
-            )
-        except Exception:
-            continue
-        if r.returncode == 0 and "ok" in r.stdout:
-            return uv
-    return None
+# MỘT nguồn (Codex rà mã L1b lượt 2, K5): `_chay_deploy` của test_deploy_startup_gates.py dùng CHUNG hàm này;
+# lý do chọn / cấm (Git Bash trước, cấm bash của WSL trên Windows) ghi ở chính hàm.
+from tests._bash_that import tim_bash as _tim_bash  # noqa: E402
 
 
 _BASH = _tim_bash()
@@ -1942,6 +1916,8 @@ _SCRIPT_PRODUCTION = [
     # Gói D lượt D1 (D1.7): công cụ L1/L2 runbook lùi — chạy TRÊN máy chủ, tra container redis bằng
     # `docker compose ps` trong thư mục triển khai production.
     "reset-gen-lui-d1.sh",
+    # Lượt L1b: đường DUY NHẤT dựng lại bốn dịch vụ ứng dụng khi lùi (RUNBOOK §8.1 Step 4/5/7).
+    "rollback-up.sh",
 ]
 
 
@@ -3971,6 +3947,21 @@ def test_moi_lenh_sau_khi_lui_deu_giu_tep_rollback():
             continue  # nginx build từ cây git là đúng, không cần tệp rollback
         if "-f docker-compose.rollback.yml" not in d:
             pham.append(f"{so}: {d.strip()[:90]}")
+    # Lượt L1b: §8.1 không còn `up` gõ tay — bốn dịch vụ lùi qua `scripts/rollback-up.sh`.
+    # Bất biến DỜI theo lệnh: mọi lệnh compose chạm service đã lùi TRONG script cũng phải mang
+    # tệp rollback, và script phải còn ÍT NHẤT một `up` (không thì phần này xanh rỗng).
+    nguon = _doc(_GOC / "scripts" / "rollback-up.sh").replace("\\\n", " ")
+    lenh_sc = [
+        d for d in nguon.splitlines()
+        if "docker compose" in d.split("#", 1)[0] and any(s in d for s in _SERVICE_PHAI_LUI + ["$DS", "${DS"])
+    ]
+    assert any(re.search(r"\bup\b", d) for d in lenh_sc), (
+        "scripts/rollback-up.sh không còn lệnh `docker compose … up` nào chạm dịch vụ đã lùi — "
+        "phần soi script đang canh hụt"
+    )
+    pham += [
+        f"rollback-up.sh: {d.strip()[:90]}" for d in lenh_sc if "-f docker-compose.rollback.yml" not in d
+    ]
     assert not pham, (
         "lệnh compose chạm service đã lùi mà THIẾU `-f docker-compose.rollback.yml`:\n  "
         + "\n  ".join(pham)
@@ -4503,6 +4494,25 @@ _GAN_ANH_CONTAINER = re.compile(
     r"^\s*(?P<bien>[A-Za-z_]\w*)=\$\(\s*docker\s+(?:container\s+)?inspect\s+"
     r"(?:-f|--format)[\s=]+(?P<q>['\"])\{\{\s*\.Image\s*\}\}(?P=q)\s+(?P<dich>[^\s)]+)"
 )
+# `X=$(docker image inspect -f '{{.Id}}' <tag>)` — image ID mà TAG Compose đang trỏ. `up --no-build`
+# tạo container từ TAG này, không từ ảnh của container đang chạy (Codex rà mã L1b lượt 2).
+_GAN_ANH_TAG = re.compile(
+    r"^\s*(?P<bien>[A-Za-z_]\w*)=\$\(\s*docker\s+image\s+inspect\s+"
+    r"(?:-f|--format)[\s=]+(?P<q>['\"])\{\{\s*\.Id\s*\}\}(?P=q)\s+(?P<dich>[^\s)]+)"
+)
+
+
+def _la_tag_compose(dich: str, service: str) -> bool:
+    """`dich` có phải đúng tag Compose của `service` không: `qlts-<service>` hoặc `…:latest`.
+
+    Bốn service ứng dụng chỉ khai `build:` ⇒ Compose đặt tên ảnh `<project>-<service>`
+    (`docker-compose.rollback.yml` đầu tệp; `deploy.sh` gọi `qlts-<svc>:latest` là tag di động).
+    So KHỚP NGUYÊN VẸN, không chứa-chuỗi: `qlts-backend:pre-x` (tag lùi) hay tag của service khác
+    không thay được phép so tag mà `up` thật sự dùng.
+    """
+    return dich in (f"qlts-{service}", f"qlts-{service}:latest")
+
+
 # `X=$(… marker …)` — đọc dòng của một service trong marker của `deploy.sh`.
 _GAN_TU_LENH = re.compile(r"^\s*(?P<bien>[A-Za-z_]\w*)=\$\((?P<than>.*)")
 # `"$A" = "$B"` (hoặc `==`). CỐ Ý không nhận `!=`: `[ a != b ] || exit 1` dừng
@@ -4551,7 +4561,7 @@ def _service_cua_up(doi_so: list[str], co_build: set[str]) -> set[str]:
 
 
 def _thieu_so_anh_quanh_no_build(
-    lenh_cung_khoi: list[tuple[int, str]], so_up: int, service: str
+    lenh_cung_khoi: list[tuple[int, str]], so_up: int, service: str, doi_tag: bool = True
 ) -> list[str]:
     """Những phép so ảnh–marker CÒN THIẾU quanh một dòng `up … --no-build <service>`.
 
@@ -4560,16 +4570,28 @@ def _thieu_so_anh_quanh_no_build(
       * TRƯỚC `up`: image ID của container đang chạy (`docker inspect -f
         '{{.Image}}'` trên container mang tên service) so BẰNG với dòng của
         service ấy trong marker, và lệch thì DỪNG (`_la_lenh_chan`);
+      * TRƯỚC `up`: image ID mà TAG Compose của service đang trỏ (`docker image
+        inspect -f '{{.Id}}' qlts-<service>[:latest]`) so BẰNG với cùng dòng
+        marker, lệch thì DỪNG. `up --no-build` tạo container từ TAG: một lượt
+        deploy.sh dừng sau Step 4 build để lại container cũ KHỚP marker trong
+        khi tag trỏ ảnh ứng viên chưa qua cổng — so container thôi thì lọt
+        (Codex rà mã L1b lượt 2). `doi_tag=False` chỉ cho ngoại lệ hẹp
+        `_NGOAI_LE_KHONG_SO_TAG`;
       * SAU `up`: image ID của container VỪA tạo (biến gán SAU `up`, không dùng
         lại số đo cũ) so BẰNG với cùng dòng marker, lệch thì DỪNG.
     """
     bien_marker: set[str] = set()
     anh_truoc: set[str] = set()
     anh_sau: set[str] = set()
+    anh_tag: set[str] = set()
     for so, dong in lenh_cung_khoi:
         m = _GAN_ANH_CONTAINER.match(dong)
         if m and service in m.group("dich"):
             (anh_truoc if so < so_up else anh_sau).add(m.group("bien"))
+            continue
+        m = _GAN_ANH_TAG.match(dong)
+        if m and so < so_up and _la_tag_compose(m.group("dich"), service):
+            anh_tag.add(m.group("bien"))
             continue
         m = _GAN_TU_LENH.match(dong)
         if (
@@ -4595,9 +4617,35 @@ def _thieu_so_anh_quanh_no_build(
         thieu.append(
             "TRƯỚC `up`: so image ID container đang chạy với marker, lệch ⇒ dừng"
         )
+    if doi_tag and not _co_so(True, anh_tag):
+        thieu.append(
+            f"TRƯỚC `up`: so image ID của TAG qlts-{service}:latest (`docker image inspect"
+            " -f '{{.Id}}'`) với marker, lệch ⇒ dừng"
+        )
     if not _co_so(False, anh_sau):
         thieu.append("SAU `up`: so image ID container vừa tạo với marker, lệch ⇒ dừng")
     return thieu
+
+
+# KHÔNG có ngoại lệ build (lượt L1b, owner Q2 06-12 theo Codex lượt 1): lệnh `up` MFA pha B — trước
+# đây xanh nhờ một ngoại lệ nguyên văn — nay dùng `--no-build` + so ảnh–marker TRƯỚC / SAU cho cả ba
+# dịch vụ, tức đi qua nhánh `--no-build` của chính guard này. Guard xanh nhờ lệnh đúng, không nhờ ngoại lệ.
+#
+# Ngoại lệ HẸP cho RIÊNG vế "so TAG trước `up`" (Codex rà mã L1b lượt 2) — (lệnh `up` NGUYÊN VĂN đã gộp
+# khoảng trắng, service); mỗi cặp phải gặp ĐÚNG MỘT lần (chết ⇒ dọn; chép lần hai ⇒ đỏ). Chỉ một cặp:
+# bước 3 "đường B" của mục 6b — đang CẤM chạy trên production (R152); owner xếp việc thêm phép so tag
+# cho nó là NỢ ngoài L1b. Hai vế so container trước / sau vẫn đòi đủ cho chính lệnh ấy.
+_NGOAI_LE_KHONG_SO_TAG = frozenset({
+    (
+        "docker compose -f docker-compose.yml --env-file .env.production --profile production "
+        "up -d --no-deps --no-build --wait celery-worker",
+        "celery-worker",
+    ),
+})
+
+
+def _gop_khoang_trang(dong: str) -> str:
+    return re.sub(r"\s+", " ", dong).strip()
 
 
 def test_deploy_guide_build_du_moi_anh_ma_up_se_dung():
@@ -4626,6 +4674,7 @@ def test_deploy_guide_build_du_moi_anh_ma_up_se_dung():
     lenh = _lenh_ghep_trong_tai_lieu(_GUIDE)
     khoi_cua = _chi_so_khoi(_GUIDE)
     pham = []
+    ngoai_le_tag_gap: list[tuple[str, str]] = []
     da_build: set[str] = set()
     so_up = 0
     for so, dong in lenh:
@@ -4644,7 +4693,11 @@ def test_deploy_guide_build_du_moi_anh_ma_up_se_dung():
         if "--no-build" in doi_so:
             cung_khoi = [(s, d) for s, d in lenh if khoi_cua.get(s) == khoi_cua.get(so)]
             for sv in sorted(can):
-                for ly_do in _thieu_so_anh_quanh_no_build(cung_khoi, so, sv):
+                cap = (_gop_khoang_trang(dong), sv)
+                doi_tag = cap not in _NGOAI_LE_KHONG_SO_TAG
+                if not doi_tag:
+                    ngoai_le_tag_gap.append(cap)
+                for ly_do in _thieu_so_anh_quanh_no_build(cung_khoi, so, sv, doi_tag):
                     pham.append(f"{so}: `up --no-build` dựng {sv} mà thiếu {ly_do}")
             continue
         thieu = can - da_build
@@ -4654,6 +4707,10 @@ def test_deploy_guide_build_du_moi_anh_ma_up_se_dung():
                 f"đó chỉ có {sorted(da_build) or 'không gì'}"
             )
     assert so_up, "không thấy lệnh `up` nào trong guide — bộ đọc lệnh đã mù"
+    assert sorted(ngoai_le_tag_gap) == sorted(_NGOAI_LE_KHONG_SO_TAG), (
+        "ngoại lệ 'không so tag' phải gặp ĐÚNG MỘT lần mỗi cặp (chết ⇒ dọn; chép lần hai ⇒ đỏ): "
+        f"{ngoai_le_tag_gap}"
+    )
     assert not pham, (
         "hướng dẫn deploy tay dựng service bằng ảnh CŨ vì không build nó:\n  "
         + "\n  ".join(pham)

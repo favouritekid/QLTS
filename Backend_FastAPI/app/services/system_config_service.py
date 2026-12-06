@@ -20,17 +20,25 @@ encrypted secrets / env vars for those.
 from datetime import datetime, timezone
 from typing import Any, Tuple
 
+import structlog
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.academic_year import ACADEMIC_YEAR_MAX, ACADEMIC_YEAR_MIN
 from app.core.constants import UserRole
 from app.models import User
 from app.models.system_config import SystemConfig
 from app.schemas.system_config import SystemConfigUpdate
 from app.utils.exceptions import (
     BusinessRuleViolation,
+    QuotaTableCurrentYearUnavailable,
     ResourceNotFoundError,
 )
+
+log = structlog.get_logger(__name__)
+
+#: Khoá cấu hình "năm tuyển sinh hiện hành" (Admin đặt).
+CURRENT_INTAKE_YEAR_KEY = "current_intake_year"
 
 
 # Type alias for the no-op post-commit callback the service
@@ -130,3 +138,27 @@ class SystemConfigService:
 
         await self.db.flush()
         return row, _noop_callback
+
+
+async def read_current_intake_year_strict(db: AsyncSession) -> int:
+    """Năm tuyển sinh hiện hành, đọc CHẶT (menu L1b — kế hoạch bản 3 §2.5; owner Q-L1b-2).
+
+    Đọc bằng ``get_by_key`` mỗi lần gọi (không đệm, không giá trị mặc định). Chỉ nhận ``type(v) is int`` trong
+    ``[ACADEMIC_YEAR_MIN, ACADEMIC_YEAR_MAX]`` — so ``type`` chứ không ``isinstance`` vì ``isinstance(True, int)`` đúng.
+    Mọi giá trị khác (dòng vắng, ``null``, chuỗi, số thực, ``true`` / ``false``, mảng, ngoài biên) ⇒
+    ``QuotaTableCurrentYearUnavailable`` (404) + log WARNING ``quota_table_current_year_invalid`` mang ``reason`` và
+    TÊN kiểu — không mang giá trị.
+    """
+    try:
+        row = await SystemConfigService(db).get_by_key(CURRENT_INTAKE_YEAR_KEY)
+    except ResourceNotFoundError:
+        log.warning("quota_table_current_year_invalid", reason="missing", value_type=None)
+        raise QuotaTableCurrentYearUnavailable()
+    value = row.value
+    if type(value) is not int:
+        log.warning("quota_table_current_year_invalid", reason="wrong_type", value_type=type(value).__name__)
+        raise QuotaTableCurrentYearUnavailable()
+    if not ACADEMIC_YEAR_MIN <= value <= ACADEMIC_YEAR_MAX:
+        log.warning("quota_table_current_year_invalid", reason="out_of_range", value_type="int")
+        raise QuotaTableCurrentYearUnavailable()
+    return value

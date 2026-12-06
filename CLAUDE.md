@@ -332,19 +332,26 @@ Bốn service ứng dụng chỉ khai `build:`, **không** khai `image:` — nê
 `export *_IMAGE_TAG` + `down`/`up` **không lùi gì cả**. Dùng:
 
 ```bash
-QLTS_ROLLBACK_TAG=<tag> bash scripts/rollback-preflight.sh   # TRƯỚC khi chạm CSDL
+export QLTS_ROLLBACK_TAG=<tag>
+bash scripts/rollback-preflight.sh   # TRƯỚC khi chạm CSDL
+bash scripts/rollback-up.sh plan     # TRƯỚC khi chạm CSDL: danh sách + G4 ⇒ tệp kế hoạch
+# … pg_restore (RUNBOOK §8.1 Step 3) …
 # ⚠️ Lệnh dưới cũng TẠO LẠI celery-worker (đổi ảnh): việc ACK sớm đang chạy lúc đó có thể
 #    MẤT. Nếu còn thời gian, đọc mục 6b của Documents/PRODUCTION_DEPLOY_GUIDE.md và làm
 #    bước 1–2 của nó NGAY TRƯỚC lệnh này.
-docker compose -f docker-compose.yml -f docker-compose.rollback.yml \
-    --env-file .env.production --profile production up -d --wait \
-    backend celery-worker celery-beat frontend
+bash scripts/rollback-up.sh apply    # Step 4; Step 5 / Step 7: `apply --no-deps`
 ```
+
+`rollback-up.sh` tự mang `docker compose -f docker-compose.yml -f docker-compose.rollback.yml
+--env-file .env.production --profile production up -d --wait`, **không nhận tên dịch vụ**
+(danh sách = bản kê tài sản trừ nginx, phải đủ bốn), và ĐO ảnh từng container sau `up`.
 
 ⚠️ **BỐN ảnh, không phải hai**: `celery-worker`/`celery-beat` có ảnh RIÊNG theo
 `<project>-<service>`. Lùi backend mà quên chúng = worker mã MỚI trên lược đồ đã
-lùi. Preflight fail-closed 5 ca và **phải chạy trước `pg_restore`** — trình tự cũ
-khôi phục CSDL trước rồi mới đi tìm ảnh, hỏng là không tiến không lùi.
+lùi. **Lùi lẻ bị CẤM** (owner R147): giao diện và backend phải cùng thế hệ hợp đồng
+menu — `rollback-up.sh` từ chối bản kê thiếu dịch vụ, và CẤM `compose … up` bốn dịch
+vụ ngoài script. Preflight fail-closed 5 ca và **phải chạy trước `pg_restore`** — trình
+tự cũ khôi phục CSDL trước rồi mới đi tìm ảnh, hỏng là không tiến không lùi.
 
 ---
 

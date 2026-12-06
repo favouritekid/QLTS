@@ -12,7 +12,11 @@
 Mỗi ca một bất biến (CLAUDE.md §3). Ca HTTP (K3–K6): ``tests/api/test_menu_dong_bo_quyen_api.py``; K7 = bộ test cờ văn bản
 Hội đồng có sẵn chạy KHÔNG sửa.
 """
+import ast
+import fnmatch
+import json
 import re
+import shutil
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,9 +27,11 @@ from casbin.model import Model
 
 from app.casbin_config.policy_templates import SYSTEM_ROLES, apply_template
 from app.core import deps
+from app.core.academic_year import ACADEMIC_YEAR_MAX, ACADEMIC_YEAR_MIN
 from app.core.constants import ROLE_INHERITANCE
-from app.core.navigation_catalog import NAV_CATALOG, NAV_WITHOUT_PRIMARY_API
+from app.core.navigation_catalog import NAV_ADMIN_HIDDEN_BY_DESIGN, NAV_CATALOG, NAV_WITHOUT_PRIMARY_API
 from app.main import fastapi_app
+from app.routers import admin_priority_config, admission_review
 
 pytestmark = pytest.mark.unit
 
@@ -142,3 +148,288 @@ def test_do_thoi_gian_hoi_casbin_ca_ban_ke_bo_dong_co_production(record_property
     record_property("do_menu_l1_ms", ket_qua)
     # Trần RỘNG — chỉ để lộ bệnh lý (vd enforcer dựng lại mỗi lần hỏi), không phải mục tiêu hiệu năng.
     assert max(ket_qua.values()) < 2000, ket_qua
+
+
+# ═════════════════════════════ LƯỢT L1b — hai mục menu có API quyền (kế hoạch bản 3 §4) ═════════════════════════════
+#: Hai mục L1b và hàm API quyền của chúng.
+MUC_L1B = {
+    "/quota-tables": admission_review.get_quota_table_access,
+    "/admin/priority-config": admin_priority_config.get_access,
+}
+def _cong_cua(route):
+    """Cổng của route = MỌI hàm trong cây dependency TRỪ các hàm đã khai "không phải cổng" (``NAV_NON_GATES``).
+
+    Bản đầu lọc theo GIAO với {``check_permission``} ∪ ``NAV_GATE_EVALUATORS`` — nhưng cổng của route THẬT "Bảng chỉ
+    tiêu năm" (``require_review_secretary``) không thuộc bộ đánh giá menu (mục menu trỏ API quyền, không trỏ route ấy) nên
+    bị lọc mất (CI run 47481182941, B3: ``['app.core.deps.check_permission']``); và một cổng MỚI chưa phân loại cũng sẽ bị
+    lọc mất thay vì làm ca đỏ. Lấy phần bù của "không phải cổng" thì mọi cổng — kể cả cổng lạ — đều hiện ra."""
+    return deps._functions_in_dependency_tree(route.dependant) - deps.NAV_NON_GATE_SET
+
+
+# B1 — hai dòng bản kê trỏ đúng một route GET không tham số; hết danh sách "không có API chính".
+def test_b1_hai_muc_l1b_tro_route_get_khong_tham_so_va_het_danh_sach_khong_api():
+    for href, ham in MUC_L1B.items():
+        assert NAV_CATALOG.get(href) is ham, href
+        r = deps.find_catalog_route(fastapi_app, ham)
+        assert r is not None and r.methods == {"GET"} and "{" not in r.path, (href, r and r.path)
+    assert NAV_WITHOUT_PRIMARY_API == {}
+
+
+# B1b (phương án (a), 05-12) — hằng "Admin không thấy theo thiết kế" chỉ chứa khoá CÓ trong bản kê (khoá trôi khỏi bản kê
+# làm tiêu chí của công cụ ``kiem_hop_dong_menu`` mất nghĩa mà không ai thấy). Bằng nhau với hành vi thật: ca B6b (A).
+def test_b1b_hang_admin_khong_thay_chi_chua_khoa_ban_ke():
+    assert NAV_ADMIN_HIDDEN_BY_DESIGN, "hằng rỗng — phương án (a) có đúng hai mục"  # neo: phép ⊆ không xanh rỗng
+    assert set(NAV_ADMIN_HIDDEN_BY_DESIGN) <= set(NAV_CATALOG), sorted(set(NAV_ADMIN_HIDDEN_BY_DESIGN) - set(NAV_CATALOG))
+
+
+# B1c — mỗi mục của hằng có lý do MỘT dòng (cùng luật LV7: không có mục "ẩn" nào thiếu lý do).
+def test_b1c_moi_muc_hang_admin_khong_thay_co_ly_do_mot_dong():
+    thieu = [h for h, ly_do in NAV_ADMIN_HIDDEN_BY_DESIGN.items() if not (isinstance(ly_do, str) and ly_do.strip())]
+    nhieu_dong = [h for h, ly_do in NAV_ADMIN_HIDDEN_BY_DESIGN.items() if isinstance(ly_do, str) and "\n" in ly_do]
+    assert not thieu and not nhieu_dong, {"thieu_ly_do": thieu, "ly_do_nhieu_dong": nhieu_dong}
+
+
+# B2 — cổng mới đã được phân loại (bộ đánh giá biết cách gọi nó).
+def test_b2_cong_bang_chi_tieu_moi_da_phan_loai():
+    assert deps.require_quota_table_viewer in deps.NAV_GATE_EVALUATORS
+
+
+# B3 — hai bản bằng nhau (tĩnh): route thật "Bảng chỉ tiêu năm" chỉ có hai cổng mà vị từ chung tái hiện.
+def test_b3_cong_cua_route_bang_chi_tieu_dung_hai_cong():
+    r = deps.find_catalog_route(fastapi_app, admission_review.get_quota_table)
+    assert r is not None and "{academic_year}" in r.path
+    assert _cong_cua(r) == {deps.check_permission, deps.require_review_secretary}, sorted(map(_ten, _cong_cua(r)))
+
+
+# B4 — hai bản bằng nhau (tĩnh): MỌI GET của module cấu hình ưu tiên chỉ có cổng ``require_admin``.
+def test_b4_moi_get_cau_hinh_uu_tien_chi_co_require_admin():
+    get_cua_module = [
+        r
+        for r in fastapi_app.routes
+        if getattr(getattr(r, "endpoint", None), "__module__", None) == admin_priority_config.__name__
+        and "GET" in (getattr(r, "methods", None) or ())
+    ]
+    assert len(get_cua_module) >= 2, "phép quét hỏng: %d GET" % len(get_cua_module)  # neo: API quyền + ≥ 1 GET dữ liệu
+    lech = {r.path: sorted(map(_ten, _cong_cua(r))) for r in get_cua_module if _cong_cua(r) != {deps.require_admin}}
+    assert not lech, lech
+
+
+# B20 — khoá tĩnh PA4: mọi đối tượng Casbin ``quota-tables/…`` trong mẫu + migration là DẠNG MẪU (không gắn năm cụ thể).
+# MỘT nguồn vị từ (Codex L1b lượt 2, NỢ §7): "gắn năm cụ thể" là ĐÚNG hàm của phép dò lúc chạy
+# ``deps._is_year_specific_quota_object`` — bản trước tự viết ``startswith("{academic_year}")`` nên lọt ``{academic_year}6``
+# (keyMatch4 coi đối tượng là biểu thức chính quy ⇒ khớp đúng một năm) trong khi phép dò đếm nó. B20b khoá việc dùng chung.
+_DOI_TUONG_QUOTA = re.compile(r"quota-tables/([^\"'\s,)]*)")
+
+
+def test_b20_dong_casbin_quota_tables_trong_mau_va_migration_deu_la_dang_mau():
+    goc_be = Path(__file__).resolve().parents[2]
+    tep = [goc_be / "app" / "casbin_config" / "policy_templates.py"] + sorted((goc_be / "alembic" / "versions").glob("*.py"))
+    thay, sai = 0, []
+    for p in tep:
+        for so, dong in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+            for m in _DOI_TUONG_QUOTA.finditer(dong):
+                thay += 1
+                if deps._is_year_specific_quota_object("/" + m.group(0)):
+                    sai.append("%s:%d %s" % (p.name, so, m.group(0)))
+    assert thay >= 2, "phép quét hỏng: chỉ thấy %d đối tượng quota-tables" % thay  # mẫu + migration gd2cs20261122
+    assert not sai, "dòng Casbin bảng chỉ tiêu theo NĂM CỤ THỂ (phải là {academic_year}): %s" % sai
+
+
+def test_b20b_khoa_tinh_dung_chung_vi_tu_cua_phep_do_luc_chay(monkeypatch):
+    """B20 hỏi ĐÚNG ``deps._is_year_specific_quota_object`` cho từng đối tượng nó quét (một nguồn với phép dò lúc chạy).
+
+    Thay vị từ bằng bản giả "mọi thứ đều gắn năm" ⇒ B20 phải ĐỎ và bản giả phải được gọi. B20 tự viết lại phép so riêng
+    (vd quay về ``startswith``) thì không hỏi bản giả ⇒ B20 vẫn xanh ⇒ ca này đỏ.
+    """
+    da_hoi = []
+
+    def _gia(doi_tuong):
+        da_hoi.append(doi_tuong)
+        return True
+
+    monkeypatch.setattr(deps, "_is_year_specific_quota_object", _gia)
+    with pytest.raises(AssertionError, match="NĂM CỤ THỂ"):
+        test_b20_dong_casbin_quota_tables_trong_mau_va_migration_deu_la_dang_mau()
+    assert len(da_hoi) >= 2, da_hoi
+    assert all(d.startswith("/quota-tables/") for d in da_hoi), da_hoi
+
+
+# B28c — phép dò dòng Casbin gắn năm cụ thể là FAIL-CLOSED (Codex L1b lượt 1 K1): keyMatch4 coi đối tượng là biểu thức chính
+# quy, nên năm viết bằng lớp ký tự / lượng từ cũng cấp quyền ở một năm cụ thể. Mọi đoạn năm không phải ``{tên}`` / ``*`` ⇒ đếm.
+_DT_BCT = "/api/admission-config/quota-tables/"
+
+
+@pytest.mark.parametrize(
+    "doi_tuong, dem",
+    [
+        pytest.param(_DT_BCT + "2026", 1, id="so-tran"),
+        pytest.param(_DT_BCT + "02026", 1, id="so-0-dau"),
+        pytest.param(_DT_BCT + "202[0-9]", 1, id="lop-ky-tu"),
+        pytest.param(_DT_BCT + "[0-9]+", 1, id="lop-ky-tu-lap"),
+        pytest.param(_DT_BCT + r"\d{4}", 1, id="luong-tu-ngoac-nhon"),
+        pytest.param(_DT_BCT + "20*", 1, id="sao-trong-doan-nam"),
+        pytest.param(_DT_BCT + "(2026|2027)", 1, id="nhanh-hoac"),
+        pytest.param(_DT_BCT + "{academic_year}6", 1, id="tham-so-ghep-chu-so"),
+        pytest.param(_DT_BCT + "2026/rows", 1, id="nam-giua-duong"),
+        pytest.param(_DT_BCT + "{academic_year}", 0, id="neo-mau-chung"),
+        pytest.param(_DT_BCT + "*", 0, id="neo-sao-ca-doan"),
+        pytest.param("/api/admission-config/quota-table-access", 0, id="neo-khong-phai-bang-chi-tieu"),
+    ],
+)
+def test_b28c_phep_do_dong_gan_nam_dem_ca_dang_bieu_thuc(doi_tuong, dem, monkeypatch):
+    monkeypatch.setattr(deps, "_REPORTED_YEAR_SPECIFIC_COUNTS", set())
+    enforcer = SimpleNamespace(get_policy=lambda: [["role:officer", doi_tuong, "GET"]])
+    assert deps.report_year_specific_quota_policies(enforcer) == dem
+
+
+@pytest.mark.parametrize("doi_tuong", [_DT_BCT + "202[0-9]", _DT_BCT + "[0-9]+", _DT_BCT + "2026"])
+def test_b28c_dang_bieu_thuc_dem_duoc_that_su_cap_quyen_o_nam_cu_the(doi_tuong):
+    """Neo của ca trên: các dạng ấy KHÔNG phải giả định — keyMatch4 thật cho chúng khớp đường năm 2026."""
+    assert casbin.util.key_match4(_DT_BCT + "2026", doi_tuong)
+
+
+# B29 — biên năm MỘT nguồn: hằng = ``ge`` / ``le`` của tham số đường trên route thật.
+def test_b29_bien_nam_bang_metadata_route_that():
+    r = deps.find_catalog_route(fastapi_app, admission_review.get_quota_table)
+    tham_so = [p for p in r.dependant.path_params if p.name == "academic_year"]
+    assert len(tham_so) == 1
+    ge = [m.ge for m in tham_so[0].field_info.metadata if getattr(m, "ge", None) is not None]
+    le = [m.le for m in tham_so[0].field_info.metadata if getattr(m, "le", None) is not None]
+    assert (ge, le) == ([ACADEMIC_YEAR_MIN], [ACADEMIC_YEAR_MAX]), (ge, le)
+
+
+# B30 — G1: MỘT hàm kiểm nhận GỐC cây; chạy trên cây THẬT và các cây tổng hợp (Codex lượt 3 SỬA 2 + lượt 4 K2).
+DUONG_API_MENU = "/api/me/navigation"
+DONG_COPY = "COPY --from=builder /app/nav-contract.json ./nav-contract.json"
+_GAN_DUONG_MENU = re.compile(r"([A-Za-z_$][\w$]*)\s*[:=]\s*[\"'`]" + re.escape(DUONG_API_MENU) + r"[\"'`]")
+
+
+def _la_tep_test(duong: str) -> bool:
+    return "__tests__" in duong or "/tests/" in duong or re.search(r"\.(test|spec)\.[jt]sx?$", duong) is not None
+
+
+def _dau_tep_goi_menu(goc: Path) -> tuple:
+    """``MENU_API_MARKERS`` đọc từ ``scripts/nav_contract_gate.py`` của CÂY bằng ``ast`` (không import)."""
+    cay = ast.parse((goc / "scripts" / "nav_contract_gate.py").read_text(encoding="utf-8"))
+    for n in cay.body:
+        dich = [n.target] if isinstance(n, ast.AnnAssign) else getattr(n, "targets", [])
+        if any(isinstance(t, ast.Name) and t.id == "MENU_API_MARKERS" for t in dich):
+            return tuple(ast.literal_eval(n.value))
+    raise AssertionError("scripts/nav_contract_gate.py không có MENU_API_MARKERS")
+
+
+def _hang_hop_dong_backend(goc: Path) -> int:
+    cay = ast.parse((goc / "Backend_FastAPI" / "app" / "core" / "navigation_contract.py").read_text(encoding="utf-8"))
+    assert not any(isinstance(n, (ast.Import, ast.ImportFrom)) for n in ast.walk(cay)), "navigation_contract.py có import"
+    gan = [
+        n for n in cay.body
+        if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "NAV_CONTRACT_VERSION" for t in n.targets)
+    ]
+    assert len(gan) == 1 and isinstance(gan[0].value, ast.Constant) and type(gan[0].value.value) is int, "hằng hợp đồng sai dạng"
+    return gan[0].value.value
+
+
+def _tep_goi_api_menu(fe: Path) -> set:
+    """``T`` — tệp ``src/**`` (trừ test) GỌI API menu: chứa chuỗi đường, HOẶC dùng một định danh được gán bằng chuỗi ấy ở
+    bất kỳ đâu (đổi tên hằng / giữ import vẫn bị thấy — Codex lượt 4 K2). Tệp CHỈ định nghĩa (bỏ phép gán đi thì không còn
+    gì nói tới menu) không phải tệp gọi."""
+    nguon = {}
+    for p in sorted((fe / "src").rglob("*")):
+        rel = p.relative_to(fe).as_posix()
+        if p.is_file() and p.suffix in (".ts", ".tsx", ".js", ".jsx") and not _la_tep_test(rel):
+            nguon[rel] = p.read_text(encoding="utf-8", errors="replace")
+    ten = {m.group(1) for than in nguon.values() for m in _GAN_DUONG_MENU.finditer(than)}
+    goi = set()
+    for rel, than in nguon.items():
+        con_lai = _GAN_DUONG_MENU.sub("", than)
+        if DUONG_API_MENU in con_lai or any(re.search(r"(?<![\w$])%s(?![\w$])" % re.escape(t), con_lai) for t in ten):
+            goi.add(rel)
+    return goi
+
+
+def _kiem_g1(goc: Path) -> list:
+    """Luật G1 trên cây ``goc`` (gốc kho) ⇒ danh sách vi phạm (rỗng = đạt)."""
+    loi, fe = [], goc / "frontend"
+    # (i) tệp hợp đồng giao diện
+    try:
+        du_lieu = json.loads((fe / "nav-contract.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return ["(i) nav-contract.json không đọc được: %s" % type(exc).__name__]
+    if not isinstance(du_lieu, dict) or set(du_lieu) != {"required_nav_contract"}:
+        return ["(i) nav-contract.json phải có đúng một khoá required_nav_contract"]
+    doi = du_lieu["required_nav_contract"]
+    if type(doi) is not int or doi < 0:
+        return ["(i) required_nav_contract phải là số nguyên ≥ 0"]
+    # (iii) Dockerfile chép tệp vào stage runner; .dockerignore không loại
+    dong = (fe / "Dockerfile").read_text(encoding="utf-8").splitlines()
+    runner = [i for i, d in enumerate(dong) if re.match(r"\s*FROM\s+\S+\s+AS\s+runner\s*$", d, re.I)]
+    copy = [i for i, d in enumerate(dong) if d.strip() == DONG_COPY]
+    if len(runner) != 1 or len(copy) != 1 or copy[0] < runner[0]:
+        loi.append("(iii) Dockerfile thiếu dòng %r SAU 'FROM … AS runner'" % DONG_COPY)
+    di = fe / ".dockerignore"
+    for mau in (di.read_text(encoding="utf-8").splitlines() if di.is_file() else []):
+        mau = mau.strip()
+        if mau and not mau.startswith(("#", "!")) and fnmatch.fnmatch("nav-contract.json", mau.lstrip("/")):
+            loi.append("(iii) .dockerignore loại nav-contract.json (mẫu %r)" % mau)
+    # (v) hằng backend; (iv) T và số đòi
+    hang = _hang_hop_dong_backend(goc)
+    dau = _dau_tep_goi_menu(goc)
+    if "src/lib/api/navigation.ts" not in dau:
+        loi.append("(iv) MENU_API_MARKERS mất dấu đầu src/lib/api/navigation.ts (danh sách CHỈ THÊM)")
+    t = _tep_goi_api_menu(fe)
+    if t - set(dau):
+        loi.append("(iv) tệp gọi API menu NGOÀI MENU_API_MARKERS: %s" % sorted(t - set(dau)))
+    if t and doi != hang:
+        loi.append("(iv) giao diện gọi API menu (%s) nhưng đòi %d ≠ hằng backend %d" % (sorted(t), doi, hang))
+    if not t and doi != 0:
+        loi.append("(iv) giao diện KHÔNG gọi API menu nhưng đòi %d (phải 0)" % doi)
+    return loi
+
+
+def test_b30_g1_cay_that_dat():
+    assert _kiem_g1(GOC_KHO) == []
+
+
+def _cay_tong_hop(tmp_path: Path, doi, tep: dict) -> Path:
+    goc = tmp_path / "kho"
+    (goc / "scripts").mkdir(parents=True)
+    shutil.copy(GOC_KHO / "scripts" / "nav_contract_gate.py", goc / "scripts" / "nav_contract_gate.py")
+    core = goc / "Backend_FastAPI" / "app" / "core"
+    core.mkdir(parents=True)
+    (core / "navigation_contract.py").write_text("NAV_CONTRACT_VERSION = 2\n", encoding="utf-8")
+    fe = goc / "frontend"
+    (fe / "src" / "app").mkdir(parents=True)
+    (fe / "src" / "app" / "page.tsx").write_text("export default function P() { return null }\n", encoding="utf-8")
+    (fe / "Dockerfile").write_text("FROM node:20-alpine AS builder\nFROM node:20-alpine AS runner\n%s\n" % DONG_COPY, encoding="utf-8")
+    (fe / ".dockerignore").write_text("node_modules\n*.md\n", encoding="utf-8")
+    (fe / "nav-contract.json").write_text(json.dumps({"required_nav_contract": doi}), encoding="utf-8")
+    for rel, than in tep.items():
+        (fe / rel).parent.mkdir(parents=True, exist_ok=True)
+        (fe / rel).write_text(than, encoding="utf-8")
+    return goc
+
+
+_GOI_THANG = {"src/lib/api/navigation.ts": "export const get = () => api.get('/api/me/navigation')\n"}
+_DOI_TEN_HANG = {
+    "src/lib/api/endpoints.ts": "export const ENDPOINTS = {\n  MENU_DONG_BO: '/api/me/navigation',\n}\n",
+    "src/lib/api/navigation.ts": "import { ENDPOINTS } from './endpoints'\nexport const get = () => api.get(ENDPOINTS.MENU_DONG_BO)\n",
+}
+
+
+_CA_B30 = [
+        ("T-rong-doi-0", 0, {}, True),
+        ("T-rong-doi-2", 2, {}, False),
+        ("T-co-doi-2-bang-hang", 2, _GOI_THANG, True),
+        ("T-co-doi-0", 0, _GOI_THANG, False),
+        ("T-co-doi-1", 1, _GOI_THANG, False),
+        ("T-co-tep-ngoai-dau", 2, {**_GOI_THANG, "src/components/MenuX.tsx": "fetch('/api/me/navigation')\n"}, False),
+        # Codex lượt 4 K2: đổi tên hằng đường, giữ import — tệp gọi KHÔNG chứa chuỗi đường mà vẫn phải bị thấy.
+        ("K2-doi-ten-hang-doi-0", 0, _DOI_TEN_HANG, False),
+        ("K2-doi-ten-hang-doi-2", 2, _DOI_TEN_HANG, True),
+]
+
+
+@pytest.mark.parametrize("ten,doi,tep,dat", _CA_B30, ids=[c[0] for c in _CA_B30])
+def test_b30_g1_cay_tong_hop(tmp_path, ten, doi, tep, dat):
+    loi = _kiem_g1(_cay_tong_hop(tmp_path, doi, tep))
+    assert (loi == []) is dat, (ten, loi)

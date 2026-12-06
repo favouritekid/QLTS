@@ -88,6 +88,14 @@ git log --oneline -3
 
 ### 6. Build + Deploy
 
+⭐ **Mọi lần ĐỔI ẢNH đi qua `scripts/deploy.sh`** (lượt L1b, owner Q1 06-12) — đường workflow
+`deploy.yml` LẪN đường deploy TAY toàn bộ trên VPS (`bash scripts/deploy.sh`). Chỉ script ấy chạy
+đủ: G2 (hợp đồng menu trên backend đang chạy, TRƯỚC build), ghim ảnh lùi Step 3b, đóng cửa ghi,
+G3 (hợp đồng menu trên backend MỚI + `/api/me/navigation` qua SNI thật), marker Step 8c. Khối
+build + `up` dưới đây là những gì script làm ở Step 4 / 7 / 8 — để ĐỌC HIỂU và đối chiếu, KHÔNG
+phải đường thay thế: dán nó là đi vòng G2 / G3 và Step 3b. Ngoại lệ DUY NHẤT còn lại là đường
+"chỉ deploy backend" ngay dưới — nó KHÔNG qua G2 / G3 (đọc cảnh báo ở đó).
+
 **QUAN TRỌNG**: Phải dùng `--env-file .env.production`. KHÔNG dùng `docker compose up` mà thiếu flag này.
 
 ```bash
@@ -133,7 +141,12 @@ lặng lẽ không được deploy, và không có dấu hiệu nào báo. Đư�
 này mới hở.
 
 **Nếu chỉ deploy backend** (không đổi frontend) — build đủ **ba** ảnh, vì
-`up` bên dưới dựng lại cả ba:
+`up` bên dưới dựng lại cả ba.
+⚠️ Đường này **KHÔNG qua G2 / G3** (hợp đồng menu): backend đưa lên có thể mang
+`NAV_CONTRACT_VERSION` THẤP hơn số giao diện đang chạy đòi (`frontend/nav-contract.json`) ⇒
+menu sai với mọi người, không log nào báo. Hôm nay giao diện đòi 0 nên chưa hở; guard tự động
+cho đường này là NỢ của lượt L2 và PHẢI có mặt TRƯỚC lần đầu `frontend/nav-contract.json`
+đòi lớn hơn 0. Khi giao diện đã đòi lớn hơn 0: deploy backend đi qua `scripts/deploy.sh`.
 ```bash
 docker compose -f docker-compose.yml --env-file .env.production --profile production \
     build backend celery-worker celery-beat
@@ -142,11 +155,10 @@ docker compose -f docker-compose.yml --env-file .env.production --profile produc
 docker compose -f docker-compose.yml --env-file .env.production --profile production up -d backend celery-worker celery-beat
 ```
 
-**Nếu chỉ deploy frontend**:
-```bash
-docker compose -f docker-compose.yml --env-file .env.production --profile production build frontend
-docker compose -f docker-compose.yml --env-file .env.production --profile production up -d frontend
-```
+**Nếu chỉ deploy frontend**: KHÔNG có đường tay — chạy `scripts/deploy.sh` (lượt L1b).
+Dựng riêng frontend (`build frontend` + `up -d frontend`) đi vòng cổng G2: giao diện
+sắp lên có thể đòi hợp đồng menu (`frontend/nav-contract.json`) mà backend đang chạy
+chưa đáp ứng ⇒ menu sai với mọi người, không log nào báo. RUNBOOK §8.2 cấm đường này.
 
 **Nếu có đụng `nginx/`** (template, `nginx.conf`, `docker-entrypoint.d/`) — dùng
 đường chuẩn thay vì hai lệnh trên, vì nó dựng candidate và đo bằng request thật
@@ -602,38 +614,33 @@ docker exec qlts-postgres-1 psql -U qlts -d qlts_production -c "
 
 Nếu deploy lỗi nghiêm trọng:
 
-```bash
-# 1. Rollback code
-cd /opt/qlts
-git log --oneline -5  # tìm commit trước deploy
-git checkout <previous_commit>
+MỘT quy trình duy nhất, MỘT nguồn lệnh: **RUNBOOK §8.1**
+(`Documents/ADMISSION_PRODUCTION_REPLACEMENT_RUNBOOK.md`) — lùi bằng ẢNH ĐÃ GHIM (tag Step 3b của
+`scripts/deploy.sh`), không build lại từ một commit cũ. Mục này KHÔNG chép lại khối lệnh: bản
+chép trước đây (lượt L1b, Codex lượt 1 K5) đặt `apply` TRƯỚC bước phát lại CSDL — người trực dán
+cả khối là bật ảnh cũ trên lược đồ MỚI rồi khôi phục CSDL khi dịch vụ đang chạy. Đường cũ
+`git checkout <commit>` + build + `up` cũng đã BỎ: nó dựng bốn dịch vụ ngoài
+`scripts/rollback-up.sh`, tức đi vòng cổng G4 và bước đo ảnh container sau `up`.
 
-# 2. Rebuild + redeploy — đủ NĂM ảnh
-#    `git checkout` ở bước 1 đã đưa cả `nginx/` về bản cũ, nhưng ảnh
-#    `qlts-nginx:local` trên máy vẫn là ảnh của bản LỖI cho tới khi build lại.
-#    Thiếu `nginx` ở đây = rollback code mà nginx vẫn chạy cấu hình vừa gây sự cố.
-#    Thiếu hai service Celery = worker/beat ở lại BẢN MỚI trên CSDL vừa lùi.
-docker compose -f docker-compose.yml --env-file .env.production --profile production \
-    build backend celery-worker celery-beat frontend nginx
-#    ⚠️ Lệnh `up -d` dưới TẠO LẠI celery-worker (hạn dừng 10 s, không ngừng nhận việc trước).
-#    Nếu còn thời gian: bước 1–2 của mục 6b NGAY TRƯỚC nó, sau build (không chạy bước 3 riêng —
-#    lệnh này đã là việc tạo lại). Gấp quá mà bỏ qua thì chấp nhận mất việc ACK sớm đang chạy:
-#    ghi GIỜ + tên task (mục 6b, bước 4). Xong thì kiểm `active_queues` (6b, "Sau khi tạo lại").
-docker compose -f docker-compose.yml --env-file .env.production --profile production \
-    up -d --wait postgres redis backend celery-worker celery-beat frontend
-# nginx qua cổng candidate — kể cả khi rollback, nhất là khi rollback
-set -a && source .env.production && set +a
-bash scripts/nginx-apply.sh "$DOMAIN"
+Thứ tự BẮT BUỘC (chạy đúng khối lệnh của RUNBOOK §8.1, không gõ tay theo danh sách này):
 
-# 3. Rollback DB (nếu cần)
-#    ⚠️ (13-10-2026, F28) Phát lại một bản sao XOÁ mọi ghi đã commit SAU lúc chụp
-#    nó — kể cả request đã nhận 2xx và phiên `psql`/cron ngoài ứng dụng. ĐỐI SOÁT
-#    TỪNG KHOÁ TRƯỚC (bộ đếm T0/T1/T2, bảng có cột thời gian > mốc chụp, phiên đã
-#    nối), trích phần sẽ mất ra trước; so vân tay lược đồ trước khi bật mã cũ.
-#    `scripts/deploy.sh` KHÔNG còn tự phát lại khi migration đỏ — nó in đúng các
-#    bước này (mục "PHỤC HỒI CÓ ĐỐI SOÁT").
-gunzip < /root/backup_YYYYMMDD_HHMMSS.sql.gz | docker exec -i qlts-postgres-1 psql -U qlts -d qlts_production
-```
+0. **Đóng băng ghi** (§8.1 Step 1, theo §6.1b) — chặn ghi suốt khe lùi.
+1. **Ảnh + kế hoạch — TRƯỚC khi chạm CSDL** (§8.1 Step 2 / 2b): đặt `QLTS_ROLLBACK_TAG`,
+   `scripts/rollback-preflight.sh`, rồi `scripts/rollback-up.sh plan`.
+2. **CSDL — nếu cần lùi lược đồ** (§8.1 Step 3): ĐỐI SOÁT trước, rồi `pg_restore` — khi ảnh MỚI
+   còn đang chạy ở trạng thái đóng băng, TRƯỚC `apply`. ⚠️ (13-10-2026, F28) Phát lại một bản sao XOÁ mọi ghi đã commit SAU lúc chụp
+   nó — kể cả request đã nhận 2xx và phiên `psql`/cron ngoài ứng dụng. Đối soát TỪNG KHOÁ trước
+   (bộ đếm T0/T1/T2, bảng có cột thời gian > mốc chụp, phiên đã nối), trích phần sẽ mất ra trước;
+   so vân tay lược đồ trước khi bật mã cũ. `scripts/deploy.sh` KHÔNG còn tự phát lại khi
+   migration đỏ — nó in đúng các bước này (mục "PHỤC HỒI CÓ ĐỐI SOÁT").
+3. **Áp ảnh cũ — SAU CSDL, CẢ BỐN dịch vụ ứng dụng** (§8.1 Step 4): `scripts/rollback-up.sh apply`
+   (script tự mang hai `-f`, kiểm lại SHA / tag / G4 và đo ảnh container sau `up`). ⚠️ Lệnh ấy TẠO
+   LẠI celery-worker (hạn dừng 10 s, không ngừng nhận việc trước): còn thời gian thì làm bước 1–2
+   của mục 6b NGAY TRƯỚC nó; gấp quá mà bỏ qua thì chấp nhận mất việc ACK sớm đang chạy — ghi GIỜ và
+   tên task (mục 6b, bước 4). Xong thì kiểm `active_queues` (6b, "Sau khi tạo lại").
+4. **nginx** (§8.1 Step 5 / 5b): checkout `nginx/` về mốc cũ + áp ẢNH GHIM qua
+   `QLTS_NGINX_ANH_GHIM`. Gọi trần script áp nginx lúc này là áp ảnh `qlts-nginx:local` = ảnh của
+   bản LỖI.
 
 ---
 
@@ -718,9 +725,69 @@ printf 'truoc: v2=%s legacy=%s mfa_bat=%s\n' "$v2_truoc" "$legacy_truoc" "$mfa_t
 #    mục 6b (ngừng nhận việc + xác nhận). Pha B chỉ đổi env, ảnh không đổi, nên lệnh dưới
 #    chính là việc tạo lại — đừng chạy bước 3 của 6b riêng. Nếu mã đã đổi so với bản đang
 #    chạy thì đi đường deploy.sh trước. Xong thì kiểm `active_queues` như 6b.
+#
+#    `--no-build` (owner Q2, 06-12): pha B dùng ĐÚNG ảnh đang chạy, không dựng lại — dựng lại
+#    cùng mã vẫn có thể ra image ID MỚI (cache build đã dọn, lớp nền đổi) ⇒ lệch marker ⇒ lần
+#    deploy.sh kế tiếp DỪNG ở Step 3b. Thay cho bước build là các phép so image ID với dòng
+#    của từng dịch vụ trong marker, cho CẢ BA dịch vụ, ngay TRƯỚC và ngay SAU lệnh dựng lại.
+#    Lệch TRƯỚC ⇒ container đã bị thay ngoài đường deploy: KHÔNG dựng lại, đi đường deploy.sh.
+#
+#    TRƯỚC `up` phải so HAI thứ với marker (Codex rà mã L1b lượt 2): ảnh của container ĐANG
+#    chạy, VÀ ảnh mà TAG Compose đang trỏ. `up --no-build` tạo container từ TAG, không từ ảnh
+#    của container cũ. Tag là `qlts-<dịch vụ>:latest`: bốn dịch vụ ứng dụng chỉ khai `build:`
+#    nên Compose đặt tên ảnh `<project>-<service>` (docker-compose.rollback.yml:24-25; :42/:46/:50
+#    dùng đúng tên `qlts-backend` / `qlts-celery-worker` / `qlts-celery-beat`; deploy.sh:1484
+#    gọi `qlts-<svc>:latest` là "tag DI ĐỘNG"; ADMISSION_DAILY_LOG.md:1514 ghi ảnh prod
+#    `qlts-backend:latest`). deploy.sh build ở Step 4 và KHÔNG trả tag về
+#    ảnh cũ khi dừng giữa chừng ⇒ một lượt dừng sau build (vd preflight 4b đỏ, cổng ngân sách
+#    4c / 5) để lại container cũ KHỚP marker trong khi tag trỏ ảnh ỨNG VIÊN chưa qua cổng; pha
+#    B mà không so tag sẽ đưa ảnh ấy lên (backend tự `alembic upgrade head` khi tạo container).
+#    Lệch TAG ⇒ KHÔNG dựng lại, đi đường deploy.sh, báo owner.
+#    Container `.Image` và tag `.Id` cùng là image ID `sha256:…` [PHẢI-ĐO trên VPS: một lần
+#    `docker image inspect -f '{{.Id}}' qlts-backend:latest` cạnh dòng `backend` của marker].
+MARKER=/opt/qlts-ops/rollback/last-deploy.marker      # marker Step 8c của deploy.sh
+GHI_BE=$(awk -F'\t' '$1=="backend"{print $2}' "$MARKER")
+GHI_WK=$(awk -F'\t' '$1=="celery-worker"{print $2}' "$MARKER")
+GHI_BT=$(awk -F'\t' '$1=="celery-beat"{print $2}' "$MARKER")
+TRUOC_BE=$(docker inspect -f '{{.Image}}' qlts-backend-1) \
+    || { echo "DUNG LAI: không đọc được ảnh của backend đang chạy."; exit 1; }
+TRUOC_WK=$(docker inspect -f '{{.Image}}' qlts-celery-worker-1) \
+    || { echo "DUNG LAI: không đọc được ảnh của celery-worker đang chạy."; exit 1; }
+TRUOC_BT=$(docker inspect -f '{{.Image}}' qlts-celery-beat-1) \
+    || { echo "DUNG LAI: không đọc được ảnh của celery-beat đang chạy."; exit 1; }
+[ -n "$GHI_BE" ] && [ "$GHI_BE" = "$TRUOC_BE" ] \
+    || { echo "DUNG LAI: ảnh backend đang chạy LỆCH marker — KHÔNG dựng lại; đi đường deploy.sh."; exit 1; }
+[ -n "$GHI_WK" ] && [ "$GHI_WK" = "$TRUOC_WK" ] \
+    || { echo "DUNG LAI: ảnh celery-worker đang chạy LỆCH marker — KHÔNG dựng lại; đi đường deploy.sh."; exit 1; }
+[ -n "$GHI_BT" ] && [ "$GHI_BT" = "$TRUOC_BT" ] \
+    || { echo "DUNG LAI: ảnh celery-beat đang chạy LỆCH marker — KHÔNG dựng lại; đi đường deploy.sh."; exit 1; }
+TAG_BE=$(docker image inspect -f '{{.Id}}' qlts-backend:latest) \
+    || { echo "DUNG LAI: không đọc được tag qlts-backend:latest."; exit 1; }
+TAG_WK=$(docker image inspect -f '{{.Id}}' qlts-celery-worker:latest) \
+    || { echo "DUNG LAI: không đọc được tag qlts-celery-worker:latest."; exit 1; }
+TAG_BT=$(docker image inspect -f '{{.Id}}' qlts-celery-beat:latest) \
+    || { echo "DUNG LAI: không đọc được tag qlts-celery-beat:latest."; exit 1; }
+[ "$TAG_BE" = "$GHI_BE" ] \
+    || { echo "DUNG LAI: tag qlts-backend:latest LỆCH marker (ảnh ứng viên của một lượt deploy dở?) — KHÔNG dựng lại; đi đường deploy.sh."; exit 1; }
+[ "$TAG_WK" = "$GHI_WK" ] \
+    || { echo "DUNG LAI: tag qlts-celery-worker:latest LỆCH marker (ảnh ứng viên của một lượt deploy dở?) — KHÔNG dựng lại; đi đường deploy.sh."; exit 1; }
+[ "$TAG_BT" = "$GHI_BT" ] \
+    || { echo "DUNG LAI: tag qlts-celery-beat:latest LỆCH marker (ảnh ứng viên của một lượt deploy dở?) — KHÔNG dựng lại; đi đường deploy.sh."; exit 1; }
 docker compose -f docker-compose.yml --env-file .env.production --profile production \
-    up -d --no-deps --wait backend celery-worker celery-beat \
+    up -d --no-deps --no-build --wait backend celery-worker celery-beat \
     || { echo "DUNG LAI: up --wait hỏng — KHÔNG kiểm cờ trên container cũ."; exit 1; }
+SAU_BE=$(docker inspect -f '{{.Image}}' qlts-backend-1) \
+    || { echo "DUNG LAI: không đọc được ảnh của backend vừa dựng lại."; exit 1; }
+SAU_WK=$(docker inspect -f '{{.Image}}' qlts-celery-worker-1) \
+    || { echo "DUNG LAI: không đọc được ảnh của celery-worker vừa dựng lại."; exit 1; }
+SAU_BT=$(docker inspect -f '{{.Image}}' qlts-celery-beat-1) \
+    || { echo "DUNG LAI: không đọc được ảnh của celery-beat vừa dựng lại."; exit 1; }
+[ "$SAU_BE" = "$GHI_BE" ] \
+    || { echo "DUNG LAI: backend ĐÃ dựng lại nhưng ảnh LỆCH marker — ghi lại, báo owner, KHÔNG phát mã v2."; exit 1; }
+[ "$SAU_WK" = "$GHI_WK" ] \
+    || { echo "DUNG LAI: celery-worker ĐÃ dựng lại nhưng ảnh LỆCH marker — ghi lại, báo owner, KHÔNG phát mã v2."; exit 1; }
+[ "$SAU_BT" = "$GHI_BT" ] \
+    || { echo "DUNG LAI: celery-beat ĐÃ dựng lại nhưng ảnh LỆCH marker — ghi lại, báo owner, KHÔNG phát mã v2."; exit 1; }
 
 # 3. KIỂM CỜ ĐÃ NƯỚNG VÀO CẢ BA container — không suy từ việc `up -d` trả 0.
 #    Compose chỉ recreate service nào có model lệch; một service không recreate

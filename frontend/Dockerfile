@@ -103,6 +103,7 @@ COPY --from=builder /app/public ./public
 # Manifest đầu vào build. `attest-frontend-runtime.sh` đọc tệp này khi container
 # không có `src/` (tức bản standalone) và so với manifest tính lại trên host.
 COPY --from=builder /app/.qlts-source-manifest.json ./.qlts-source-manifest.json
+COPY --from=builder /app/nav-contract.json ./nav-contract.json
 
 # Truy vết, KHÔNG phải bằng chứng: nhãn chỉ nói người build KHAI là SHA nào.
 # Phép so nội dung nằm ở manifest phía trên — đừng dùng nhãn thay cho nó.
