@@ -1226,7 +1226,7 @@ def _chay_deploy(
         **os.environ,
         # `os.pathsep`, không ":" (Codex L1b lượt 2 K5): trên Windows ":" dán stub với mục PATH kế tiếp thành một
         # mục hỏng ⇒ `docker` rơi về bản THẬT của máy. Khoá: `test_chay_deploy_noi_path_bang_os_pathsep`.
-        "PATH": f"{goc / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}",
+        "PATH": f"{goc / 'bin'}:{os.environ.get('PATH', '')}",
         "QLTS_STUB_LOG": str(nhat_ky),
         # Mặc định của script là /opt/qlts-ops/rollback — tuyệt đối không để
         # test ghi ra đó. Trỏ vào tmp_path để mỗi ca có ops dir riêng.
