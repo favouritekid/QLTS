@@ -13,9 +13,14 @@ import { http, HttpResponse } from "msw"
 
 import { API, renderWithClient } from "@/components/document-review/test-helpers"
 import { server } from "@/test/mocks/server"
+import { chanRequestRo } from "@/test/review-sessions-msw"
 import type { AdmissionProfileResponse } from "@/lib/zod/admissions"
 
 import { UtEvidenceCards } from "./UtEvidenceCards"
+
+// Gói P6 (nợ 14): chặn request rò. `isEditable={false}` ở mọi ca ⇒ không mở danh mục UT; request duy nhất là duyệt / từ chối /
+// ghi nhận giấy, mỗi cái đã có handler riêng của ca (`batDuyet` / `batTuChoi` / `server.use` ở ca bản giấy).
+chanRequestRo()
 
 const URL_DUYET = `${API}/api/v2/admissions/42/priority-objects/04/verify`
 const URL_TU_CHOI = `${API}/api/v2/admissions/42/priority-objects/04/reject`

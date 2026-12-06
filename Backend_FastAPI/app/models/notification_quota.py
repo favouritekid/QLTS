@@ -16,7 +16,7 @@ from .base import Base
 class NotificationQuota(Base):
     __tablename__ = "notification_quota"
 
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
 
     channel = Column(
         String(20), nullable=False,

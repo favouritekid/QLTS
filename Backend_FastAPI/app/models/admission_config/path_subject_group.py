@@ -28,7 +28,7 @@ class PathSubjectGroupConfig(Base):
 
     __tablename__ = "path_subject_group_config"
 
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     admission_path_id = Column(
         Integer,
         ForeignKey("admission_path.id", ondelete="CASCADE"),

@@ -55,7 +55,7 @@ class OfferingAdmissionRound(Base):
 
     __tablename__ = "offering_admission_round"
 
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
 
     academic_year = Column(
         Integer,

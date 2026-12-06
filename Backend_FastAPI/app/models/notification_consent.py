@@ -17,7 +17,7 @@ from .base import Base
 class NotificationConsent(Base):
     __tablename__ = "notification_consent"
 
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
 
     # Channel + entity = unique consent
     channel = Column(

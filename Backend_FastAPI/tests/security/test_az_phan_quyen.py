@@ -2096,6 +2096,35 @@ def _moc_khi_nap_ctv(monkeypatch, collab_id: int, user_id: int, ket_qua: list, *
     monkeypatch.setattr(CollaboratorRepository, "get_by_id", moc)
 
 
+def _moc_truoc_commit_cua_yeu_cau(monkeypatch, user_id: int, ket_qua: list, **values) -> None:
+    """Gói P6 (nợ no-61) — dò "giữ khoá TỚI COMMIT" ở PHÚT CHÓT, từ phiên CSDL khác (không spy): chen vào ``AsyncSession.commit`` mà
+    ROUTER gọi (``app.routers.*``) trên phiên đã ghi lead (có ``models.Lead`` trong identity map) — SAU mọi câu ghi, ngay TRƯỚC commit
+    thật — rồi phiên RIÊNG THỬ đổi dòng ``user`` (chờ khoá ≤ 1 giây, ``_doi_user_phien_khac``). ``False`` ⇒ dòng còn bị khoá ⇒ khoá
+    giữ tới tận commit của yêu cầu.
+
+    Khác ``_moc_truoc_ghi_lead``: móc ấy dò ngay SAU lần khoá (trong ``calculate_lead_score``), nên một khoá bị NHẢ sau điểm đó
+    (commit giữa chừng ở service, savepoint bị rollback, khoá dời sang giao dịch khác) vẫn qua phép dò — ca "khoá tới commit" cũ chỉ
+    chứng minh khoá CÓ MẶT ở điểm ấy, không chứng minh nó CÒN ở lúc commit.
+
+    Vì sao chỉ dò commit của router, và chỉ lần ĐẦU: một commit giữa chừng ở service (đúng thứ cần bắt) diễn ra khi khoá còn giữ nên
+    dò ở đó vẫn "bị chặn" và che mất việc khoá nhả ngay sau — còn commit của router là lần commit CUỐI của yêu cầu. Bản đầu của móc
+    dò ở mọi commit có lead và sẽ bỏ lọt ca "commit giữa chừng" ở đường sửa (``update_lead``: lead đã nằm sẵn trong identity map từ đầu
+    yêu cầu). Phiên dò không có lead và không do router gọi nên không tự dính móc."""
+    import sys
+
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    goc = AsyncSession.commit
+
+    async def moc(self, *a, **kw):
+        do_router = sys._getframe(1).f_globals.get("__name__", "").startswith("app.routers.")
+        if not ket_qua and do_router and any(isinstance(o, models.Lead) for o in self.identity_map.values()):
+            ket_qua.append(await _doi_user_phien_khac(user_id, **values))
+        return await goc(self, *a, **kw)
+
+    monkeypatch.setattr(AsyncSession, "commit", moc)
+
+
 @pytest.mark.asyncio
 class TestAZ19DuaViTuB2:
 
@@ -2193,3 +2222,43 @@ class TestAZ19DuaViTuB2:
             f"gắn được CTV vào lead sau khi người sửa đã đổi vai sang 'user' ({res.status_code})"
         )
         assert (res.status_code, _chi_tiet(res)) == (404, CAU_CTV_GIOI_THIEU_404), res.text
+
+    # --- Gói P6 (nợ no-61): bằng chứng "khoá giữ TỚI COMMIT" — dò từ phiên khác ở phút chót, trước commit của yêu cầu ---------
+    # Mỗi ca một bất biến: tới lúc yêu cầu sắp commit, dòng người vẫn BỊ KHOÁ (phiên khác đổi không được). Đối chứng sau commit
+    # (khoá đã nhả, đổi được) chỉ để loại khả năng "bị chặn vì lý do khác / khoá rò sau commit".
+
+    async def test_tao_lead_gioi_thieu_khoa_nguoi_quan_ly_con_giu_o_buoc_commit(self, client, az15, monkeypatch):
+        nguoi_quan_ly = az15["officer_a"]["id"]
+        h = await _cookie(client, az15["admin"])
+        da_doi: list = []
+        _moc_truoc_commit_cua_yeu_cau(monkeypatch, nguoi_quan_ly, da_doi, status="inactive")
+        await self._quan_tri_tao_lead_gioi_thieu(client, az15, h, "0912001905")
+        assert len(da_doi) == 1, "tiền đề: móc phải chạy đúng một lần, ở commit của router có lead"
+        assert da_doi == [False], (
+            f"khoá FOR SHARE dòng người quản lý đã NHẢ trước commit của yêu cầu — phiên khác đổi được dòng ấy ({da_doi})"
+        )
+        assert await _doi_user_phien_khac(nguoi_quan_ly, status="inactive") is True, "đối chứng: sau commit khoá phải nhả"
+
+    async def test_can_bo_tao_lead_gan_ctv_khoa_chinh_minh_con_giu_o_buoc_commit(self, client, az17, monkeypatch):
+        can_bo = az17["officer_giu"]["id"]
+        h = await _cookie(client, az17["officer_giu"])
+        da_doi: list = []
+        _moc_truoc_commit_cua_yeu_cau(monkeypatch, can_bo, da_doi, role="user")
+        res = await self._can_bo_tao_lead_gioi_thieu(client, az17, h, "0912001916")
+        assert res.status_code == 201, f"tiền đề: Cán bộ tạo được lead giới thiệu: {res.text}"
+        assert len(da_doi) == 1, "tiền đề: móc phải chạy đúng một lần, ở commit của router có lead"
+        assert da_doi == [False], f"khoá dòng Cán bộ (R70) đã NHẢ trước commit — phiên khác đổi vai được ({da_doi})"
+        assert await _doi_user_phien_khac(can_bo, role="user") is True, "đối chứng: sau commit khoá phải nhả"
+
+    async def test_can_bo_sua_lead_gan_ctv_khoa_chinh_minh_con_giu_o_buoc_commit(self, client, az17, monkeypatch):
+        can_bo = az17["officer_giu"]["id"]
+        lead_id = await _tao_lead("AZ19 lead sua commit", "0912001917", UNIT_A, officer_id=can_bo)
+        h = await _cookie(client, az17["officer_giu"])
+        da_doi: list = []
+        _moc_truoc_commit_cua_yeu_cau(monkeypatch, can_bo, da_doi, role="user")
+        res = await _goi(client, "PUT", f"/api/leads/{lead_id}", h, json={"referrer_id": az17["ctv_giu"]})
+        assert res.status_code == 200, f"tiền đề: Cán bộ gắn được CTV mình quản lý vào lead của mình: {res.text}"
+        assert await _referrer_lead(lead_id) == az17["ctv_giu"], "tiền đề: lead đã mang người giới thiệu"
+        assert len(da_doi) == 1, "tiền đề: móc phải chạy đúng một lần, ở commit của router có lead"
+        assert da_doi == [False], f"khoá dòng Cán bộ (R70, đường sửa) đã NHẢ trước commit — phiên khác đổi vai được ({da_doi})"
+        assert await _doi_user_phien_khac(can_bo, role="user") is True, "đối chứng: sau commit khoá phải nhả"

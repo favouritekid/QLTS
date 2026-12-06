@@ -21,6 +21,12 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest"
 import { render, act } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 
+import { chanRequestRo } from "@/test/review-sessions-msw"
+
+// Chặn request rò (gói P6, nợ 14). Tệp này giả hook thông báo, refresh chủ động, banner, toast và socket; kho xác thực là kho THẬT
+// nhưng `clearClientAuthState` chỉ dọn state + đặt cờ chặn request (không gọi mạng). Không mong request nào — request lạ là lỗi.
+chanRequestRo()
+
 vi.mock("@/hooks/useNotifications", () => ({
   useAddNotification: () => () => undefined,
   useMarkAsRead: () => ({ mutate: () => undefined }),

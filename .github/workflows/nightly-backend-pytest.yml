@@ -199,9 +199,26 @@ jobs:
         # bảng cũ): tệp tăng ca ⇒ ``plan`` co giãn chi phí theo tỉ lệ, tăng > 25 % ⇒
         # in ``CANH BAO`` (chỉ cảnh báo, không đỏ). Thấy cảnh báo ⇒ nạp lại bảng.
         # Nạp lại bảng từ junit-xml của một lượt xanh: ``pytest_shard_inventory.py weights``.
+        #
+        # Codex P6 lượt 6 (K4): input ``shards`` đi qua ``env:``, KHÔNG nội suy
+        # ``${{ … }}`` vào thân ``run:`` — Actions thay chuỗi TRƯỚC khi shell đọc,
+        # nên ``$(…)`` trong input chạy trước mọi phép kiểm kiểu. Rỗng (lịch
+        # ``schedule`` / ô bỏ trống) ⇒ ``SO_LAT_MAC_DINH`` như cũ. Kiểm CHỈ chữ số
+        # (1–3 chữ số) TRƯỚC phép so sánh số, rồi 1–256 (trần ma trận một lượt
+        # của GitHub) bằng ``[ … ]`` — KHÔNG dùng ``(( ))`` / ``[[ -lt ]]``: hai
+        # dạng ấy tính giá trị như biểu thức số học, ``x[$(…)]`` thành lệnh. ``007``
+        # vẫn là 7 như ``int()`` của ``plan`` trước đây. Không in lại giá trị
+        # nhập (một dòng ``::…`` trong input là lệnh workflow). Khoá:
+        # ``tests/unit/test_nightly_shard_inventory.py::TestRunKhongNoiSuyNguCanhNgoai``.
+        env:
+          SO_LAT_NHAP: ${{ github.event.inputs.shards }}
         run: |
           set -euo pipefail
-          SO_LAT="${{ github.event.inputs.shards || env.SO_LAT_MAC_DINH }}"
+          SO_LAT="${SO_LAT_NHAP:-$SO_LAT_MAC_DINH}"
+          if ! [[ "$SO_LAT" =~ ^[0-9]{1,3}$ ]] || [ "$SO_LAT" -lt 1 ] || [ "$SO_LAT" -gt 256 ]; then
+            echo "::error::input shards không hợp lệ — chỉ nhận số nguyên 1–256 (bỏ trống = $SO_LAT_MAC_DINH)."
+            exit 1
+          fi
           python .github/scripts/pytest_shard_inventory.py plan \
             --collected /tmp/collected.txt \
             --shards "$SO_LAT" \
