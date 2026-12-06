@@ -5097,7 +5097,7 @@ async def require_review_secretary(
 # quyền mẫu; không có ⇒ 403 cùng thân với nhánh năm đúng (người bị Casbin chặn không dò được trạng thái cấu hình năm).
 # =====================================================================================================================
 #: Phép dò lúc chạy chỉ ĐẾM, không đổi quyết định: đối tượng Casbin ``…/quota-tables/<đoạn năm>`` mà đoạn năm KHÔNG phải
-#: dạng mẫu chung. Khoá tĩnh PA4 (ca B20) giữ mẫu + migration chỉ có ``{academic_year}``; dòng thêm tay trên production lộ ở
+#: dạng mẫu chung. Khoá tĩnh PA4 (ca B20, gọi CHÍNH ``_is_year_specific_quota_object``) giữ mẫu + migration ở dạng mẫu chung; dòng thêm tay trên production lộ ở
 #: đây. FAIL-CLOSED (Codex L1b lượt 1 K1): keyMatch4 coi đối tượng là BIỂU THỨC CHÍNH QUY, nên năm còn viết được bằng lớp
 #: ký tự / lượng từ (``202[0-9]``, ``[0-9]+``, ``\d{4}``, ``20*``, ``(2026|2027)``) — bản trước chỉ bắt chữ số trần. Nay mọi
 #: đoạn năm KHÔNG khớp nguyên vẹn một tham số ``{tên}`` hay ``*`` đều bị đếm. Giới hạn đã biết: biểu thức đặt NGOÀI đoạn năm

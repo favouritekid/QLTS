@@ -214,7 +214,10 @@ def test_b4_moi_get_cau_hinh_uu_tien_chi_co_require_admin():
     assert not lech, lech
 
 
-# B20 — khoá tĩnh PA4: mọi đối tượng Casbin ``quota-tables/…`` trong mẫu + migration là DẠNG MẪU ``{academic_year}``.
+# B20 — khoá tĩnh PA4: mọi đối tượng Casbin ``quota-tables/…`` trong mẫu + migration là DẠNG MẪU (không gắn năm cụ thể).
+# MỘT nguồn vị từ (Codex L1b lượt 2, NỢ §7): "gắn năm cụ thể" là ĐÚNG hàm của phép dò lúc chạy
+# ``deps._is_year_specific_quota_object`` — bản trước tự viết ``startswith("{academic_year}")`` nên lọt ``{academic_year}6``
+# (keyMatch4 coi đối tượng là biểu thức chính quy ⇒ khớp đúng một năm) trong khi phép dò đếm nó. B20b khoá việc dùng chung.
 _DOI_TUONG_QUOTA = re.compile(r"quota-tables/([^\"'\s,)]*)")
 
 
@@ -226,10 +229,29 @@ def test_b20_dong_casbin_quota_tables_trong_mau_va_migration_deu_la_dang_mau():
         for so, dong in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
             for m in _DOI_TUONG_QUOTA.finditer(dong):
                 thay += 1
-                if not m.group(1).startswith("{academic_year}"):
+                if deps._is_year_specific_quota_object("/" + m.group(0)):
                     sai.append("%s:%d %s" % (p.name, so, m.group(0)))
     assert thay >= 2, "phép quét hỏng: chỉ thấy %d đối tượng quota-tables" % thay  # mẫu + migration gd2cs20261122
     assert not sai, "dòng Casbin bảng chỉ tiêu theo NĂM CỤ THỂ (phải là {academic_year}): %s" % sai
+
+
+def test_b20b_khoa_tinh_dung_chung_vi_tu_cua_phep_do_luc_chay(monkeypatch):
+    """B20 hỏi ĐÚNG ``deps._is_year_specific_quota_object`` cho từng đối tượng nó quét (một nguồn với phép dò lúc chạy).
+
+    Thay vị từ bằng bản giả "mọi thứ đều gắn năm" ⇒ B20 phải ĐỎ và bản giả phải được gọi. B20 tự viết lại phép so riêng
+    (vd quay về ``startswith``) thì không hỏi bản giả ⇒ B20 vẫn xanh ⇒ ca này đỏ.
+    """
+    da_hoi = []
+
+    def _gia(doi_tuong):
+        da_hoi.append(doi_tuong)
+        return True
+
+    monkeypatch.setattr(deps, "_is_year_specific_quota_object", _gia)
+    with pytest.raises(AssertionError, match="NĂM CỤ THỂ"):
+        test_b20_dong_casbin_quota_tables_trong_mau_va_migration_deu_la_dang_mau()
+    assert len(da_hoi) >= 2, da_hoi
+    assert all(d.startswith("/quota-tables/") for d in da_hoi), da_hoi
 
 
 # B28c — phép dò dòng Casbin gắn năm cụ thể là FAIL-CLOSED (Codex L1b lượt 1 K1): keyMatch4 coi đối tượng là biểu thức chính
