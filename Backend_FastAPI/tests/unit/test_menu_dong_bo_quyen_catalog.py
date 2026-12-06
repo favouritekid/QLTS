@@ -100,6 +100,29 @@ def test_ban_ke_phu_dung_moi_href_cua_navigation_ts():
     }
 
 
+TEP_VISIBILITY = GOC_KHO / "frontend" / "src" / "lib" / "navigation" / "visibility.ts"
+
+
+def test_l2_hai_tap_ngoai_le_deu_rong():
+    """Lượt L2 (kế hoạch bản 2 §3.1): không còn mục menu nào đi đường riêng — (i) bản kê không-API rỗng; (ii) bản kê máy chủ
+    BẰNG tuyệt đối tập href menu giao diện (hai chiều, không qua hợp); (iii) giao diện không khai tập "chỉ theo vai" nào."""
+    assert NAV_WITHOUT_PRIMARY_API == {}
+    href_menu = set(re.findall(r'^\s*href:\s*"([^"]+)"', TEP_MENU.read_text(encoding="utf-8"), re.M))
+    assert len(href_menu) >= 50, "phép đọc navigation.ts hỏng: %d href" % len(href_menu)
+    assert set(NAV_CATALOG) == href_menu, {
+        "menu_khong_co_dong_ban_ke": sorted(href_menu - set(NAV_CATALOG)),
+        "ban_ke_khong_co_trong_menu": sorted(set(NAV_CATALOG) - href_menu),
+    }
+    assert TEP_VISIBILITY.is_file(), "thiếu %s — ca này cần checkout CẢ kho" % TEP_VISIBILITY
+    van_ban = TEP_VISIBILITY.read_text(encoding="utf-8")
+    ten_xuat = set(re.findall(r"(?m)^\s*export\s+(?:declare\s+)?(?:const|let|var|function|type|interface|enum|class)\s+([A-Za-z_$][\w$]*)", van_ban))
+    for khoi in re.findall(r"export\s*(?:type\s*)?\{([^}]*)\}", van_ban):
+        ten_xuat |= {p.split(" as ")[-1].strip() for p in khoi.split(",") if p.strip()}
+    assert len(ten_xuat) >= 5, "phép đọc export visibility.ts hỏng: %r" % sorted(ten_xuat)
+    cam = sorted(t for t in ten_xuat if t.endswith("_ONLY_HREFS") or "ROLE_ONLY" in t)
+    assert cam == [], cam
+
+
 # ═══════════════════════════ ĐO — Casbin cho cả bản kê, bộ dòng cỡ production ═══════════
 def _enforcer_co_production():
     m = Model()
@@ -305,6 +328,10 @@ _GAN_DUONG_MENU = re.compile(r"([A-Za-z_$][\w$]*)\s*[:=]\s*[\"'`]" + re.escape(D
 
 
 def _la_tep_test(duong: str) -> bool:
+    # Lượt L2: thư mục hỗ trợ test của giao diện `src/test/**` (máy chủ giả MSW — `src/test/mocks/handlers/navigation.ts`
+    # khai URL API menu) không vào ảnh chạy, không phải "tệp gọi". CHỈ đúng gốc `src/test/`; thư mục tên `test` ở chỗ khác vẫn tính.
+    if duong.startswith("src/test/"):
+        return True
     return "__tests__" in duong or "/tests/" in duong or re.search(r"\.(test|spec)\.[jt]sx?$", duong) is not None
 
 
@@ -347,6 +374,35 @@ def _tep_goi_api_menu(fe: Path) -> set:
     return goi
 
 
+TEP_NAV_CONTRACT_TS = "src/lib/navigation/nav-contract.ts"
+_IMPORT_HOP_DONG = re.compile(r"^import\s+([A-Za-z_$][\w$]*)\s+from\s+[\"']\.\./\.\./\.\./nav-contract\.json[\"']\s*;?\s*$", re.M)
+
+
+def _kiem_nav_contract_ts(fe: Path, cay_goi_menu: bool) -> list:
+    """G1 vế (ii) (lượt L2): ``nav-contract.ts`` import ĐÚNG MỘT thứ — ``../../../nav-contract.json`` — và xuất
+    ``REQUIRED_NAV_CONTRACT`` bằng đúng ``<tên>.required_nav_contract``; ngoài chú thích không có chữ số nào (không số viết tay,
+    không ``|| 2``). Cây gọi API menu mà thiếu tệp ⇒ đỏ."""
+    p = fe / TEP_NAV_CONTRACT_TS
+    if not p.is_file():
+        return ["(ii) cây gọi API menu mà thiếu %s" % TEP_NAV_CONTRACT_TS] if cay_goi_menu else []
+    than = re.sub(r"/\*.*?\*/", "", p.read_text(encoding="utf-8"), flags=re.S)
+    than = re.sub(r"(?m)//[^\n]*$", "", than)
+    loi = []
+    imports = re.findall(r"(?m)^\s*import\b.*$", than)
+    khop = _IMPORT_HOP_DONG.findall(than)
+    if len(imports) != 1 or len(khop) != 1:
+        return ["(ii) %s phải import ĐÚNG MỘT câu: <tên> from '../../../nav-contract.json' (thấy %r)" % (TEP_NAV_CONTRACT_TS, imports)]
+    xuat = re.compile(
+        r"(?m)^export\s+const\s+REQUIRED_NAV_CONTRACT(?:\s*:\s*number)?\s*=\s*%s\.required_nav_contract\s*;?\s*$" % re.escape(khop[0])
+    )
+    if len(xuat.findall(than)) != 1:
+        loi.append("(ii) REQUIRED_NAV_CONTRACT phải = %s.required_nav_contract (không biểu thức khác)" % khop[0])
+    bo_chuoi = re.sub(r"\"[^\"\n]*\"|'[^'\n]*'|`[^`]*`", "", than)
+    if re.search(r"\d", bo_chuoi):
+        loi.append("(ii) %s có chữ số ngoài chú thích — số viết tay" % TEP_NAV_CONTRACT_TS)
+    return loi
+
+
 def _kiem_g1(goc: Path) -> list:
     """Luật G1 trên cây ``goc`` (gốc kho) ⇒ danh sách vi phạm (rỗng = đạt)."""
     loi, fe = [], goc / "frontend"
@@ -377,6 +433,8 @@ def _kiem_g1(goc: Path) -> list:
     if "src/lib/api/navigation.ts" not in dau:
         loi.append("(iv) MENU_API_MARKERS mất dấu đầu src/lib/api/navigation.ts (danh sách CHỈ THÊM)")
     t = _tep_goi_api_menu(fe)
+    # (ii) lượt L2: số giao diện đòi đọc từ nav-contract.json, KHÔNG viết tay số thứ hai
+    loi.extend(_kiem_nav_contract_ts(fe, bool(t)))
     if t - set(dau):
         loi.append("(iv) tệp gọi API menu NGOÀI MENU_API_MARKERS: %s" % sorted(t - set(dau)))
     if t and doi != hang:
@@ -403,7 +461,11 @@ def _cay_tong_hop(tmp_path: Path, doi, tep: dict) -> Path:
     (fe / "Dockerfile").write_text("FROM node:20-alpine AS builder\nFROM node:20-alpine AS runner\n%s\n" % DONG_COPY, encoding="utf-8")
     (fe / ".dockerignore").write_text("node_modules\n*.md\n", encoding="utf-8")
     (fe / "nav-contract.json").write_text(json.dumps({"required_nav_contract": doi}), encoding="utf-8")
+    # Vế (ii): mặc định chép nav-contract.ts THẬT của kho (ca muốn khác thì ghi đè qua ``tep``; ``None`` = xoá tệp).
+    tep = {TEP_NAV_CONTRACT_TS: (GOC_KHO / "frontend" / TEP_NAV_CONTRACT_TS).read_text(encoding="utf-8"), **tep}
     for rel, than in tep.items():
+        if than is None:
+            continue
         (fe / rel).parent.mkdir(parents=True, exist_ok=True)
         (fe / rel).write_text(than, encoding="utf-8")
     return goc
@@ -426,6 +488,33 @@ _CA_B30 = [
         # Codex lượt 4 K2: đổi tên hằng đường, giữ import — tệp gọi KHÔNG chứa chuỗi đường mà vẫn phải bị thấy.
         ("K2-doi-ten-hang-doi-0", 0, _DOI_TEN_HANG, False),
         ("K2-doi-ten-hang-doi-2", 2, _DOI_TEN_HANG, True),
+        # Lượt L2 — vế (ii): nav-contract.ts đọc số từ nav-contract.json, không số viết tay.
+        ("L2-ii-so-viet-tay", 2, {**_GOI_THANG, TEP_NAV_CONTRACT_TS: "export const REQUIRED_NAV_CONTRACT: number = 2\n"}, False),
+        (
+            "L2-ii-giu-import-them-du-phong-so",
+            2,
+            {
+                **_GOI_THANG,
+                TEP_NAV_CONTRACT_TS: 'import contract from "../../../nav-contract.json"\n\n'
+                "export const REQUIRED_NAV_CONTRACT: number = contract.required_nav_contract ?? 2\n",
+            },
+            False,
+        ),
+        (
+            "L2-ii-import-tep-khac",
+            2,
+            {
+                **_GOI_THANG,
+                TEP_NAV_CONTRACT_TS: 'import contract from "../../../nav-contract.local.json"\n\n'
+                "export const REQUIRED_NAV_CONTRACT: number = contract.required_nav_contract\n",
+            },
+            False,
+        ),
+        ("L2-ii-thieu-tep-khi-cay-goi-menu", 2, {**_GOI_THANG, TEP_NAV_CONTRACT_TS: None}, False),
+        ("L2-ii-thieu-tep-khi-cay-khong-goi", 0, {TEP_NAV_CONTRACT_TS: None}, True),
+        # Lượt L2 — máy chủ giả MSW ở `src/test/**` khai URL menu: không phải tệp gọi; thư mục `test` ở chỗ khác vẫn tính.
+        ("L2-src-test-khong-tinh", 2, {**_GOI_THANG, "src/test/mocks/handlers/menu.ts": "export const U = `${A}/api/me/navigation`\n"}, True),
+        ("L2-thu-muc-test-khac-van-tinh", 2, {**_GOI_THANG, "src/components/test/MenuX.tsx": "fetch('/api/me/navigation')\n"}, False),
 ]
 
 
