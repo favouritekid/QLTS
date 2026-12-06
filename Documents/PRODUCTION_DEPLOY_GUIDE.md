@@ -728,9 +728,23 @@ printf 'truoc: v2=%s legacy=%s mfa_bat=%s\n' "$v2_truoc" "$legacy_truoc" "$mfa_t
 #
 #    `--no-build` (owner Q2, 06-12): pha B dùng ĐÚNG ảnh đang chạy, không dựng lại — dựng lại
 #    cùng mã vẫn có thể ra image ID MỚI (cache build đã dọn, lớp nền đổi) ⇒ lệch marker ⇒ lần
-#    deploy.sh kế tiếp DỪNG ở Step 3b. Thay cho bước build là hai phép so image ID với dòng
+#    deploy.sh kế tiếp DỪNG ở Step 3b. Thay cho bước build là các phép so image ID với dòng
 #    của từng dịch vụ trong marker, cho CẢ BA dịch vụ, ngay TRƯỚC và ngay SAU lệnh dựng lại.
 #    Lệch TRƯỚC ⇒ container đã bị thay ngoài đường deploy: KHÔNG dựng lại, đi đường deploy.sh.
+#
+#    TRƯỚC `up` phải so HAI thứ với marker (Codex rà mã L1b lượt 2): ảnh của container ĐANG
+#    chạy, VÀ ảnh mà TAG Compose đang trỏ. `up --no-build` tạo container từ TAG, không từ ảnh
+#    của container cũ. Tag là `qlts-<dịch vụ>:latest`: bốn dịch vụ ứng dụng chỉ khai `build:`
+#    nên Compose đặt tên ảnh `<project>-<service>` (docker-compose.rollback.yml:24-25; :42/:46/:50
+#    dùng đúng tên `qlts-backend` / `qlts-celery-worker` / `qlts-celery-beat`; deploy.sh:1484
+#    gọi `qlts-<svc>:latest` là "tag DI ĐỘNG"; ADMISSION_DAILY_LOG.md:1514 ghi ảnh prod
+#    `qlts-backend:latest`). deploy.sh build ở Step 4 và KHÔNG trả tag về
+#    ảnh cũ khi dừng giữa chừng ⇒ một lượt dừng sau build (vd preflight 4b đỏ, cổng ngân sách
+#    4c / 5) để lại container cũ KHỚP marker trong khi tag trỏ ảnh ỨNG VIÊN chưa qua cổng; pha
+#    B mà không so tag sẽ đưa ảnh ấy lên (backend tự `alembic upgrade head` khi tạo container).
+#    Lệch TAG ⇒ KHÔNG dựng lại, đi đường deploy.sh, báo owner.
+#    Container `.Image` và tag `.Id` cùng là image ID `sha256:…` [PHẢI-ĐO trên VPS: một lần
+#    `docker image inspect -f '{{.Id}}' qlts-backend:latest` cạnh dòng `backend` của marker].
 MARKER=/opt/qlts-ops/rollback/last-deploy.marker      # marker Step 8c của deploy.sh
 GHI_BE=$(awk -F'\t' '$1=="backend"{print $2}' "$MARKER")
 GHI_WK=$(awk -F'\t' '$1=="celery-worker"{print $2}' "$MARKER")
@@ -747,6 +761,18 @@ TRUOC_BT=$(docker inspect -f '{{.Image}}' qlts-celery-beat-1) \
     || { echo "DUNG LAI: ảnh celery-worker đang chạy LỆCH marker — KHÔNG dựng lại; đi đường deploy.sh."; exit 1; }
 [ -n "$GHI_BT" ] && [ "$GHI_BT" = "$TRUOC_BT" ] \
     || { echo "DUNG LAI: ảnh celery-beat đang chạy LỆCH marker — KHÔNG dựng lại; đi đường deploy.sh."; exit 1; }
+TAG_BE=$(docker image inspect -f '{{.Id}}' qlts-backend:latest) \
+    || { echo "DUNG LAI: không đọc được tag qlts-backend:latest."; exit 1; }
+TAG_WK=$(docker image inspect -f '{{.Id}}' qlts-celery-worker:latest) \
+    || { echo "DUNG LAI: không đọc được tag qlts-celery-worker:latest."; exit 1; }
+TAG_BT=$(docker image inspect -f '{{.Id}}' qlts-celery-beat:latest) \
+    || { echo "DUNG LAI: không đọc được tag qlts-celery-beat:latest."; exit 1; }
+[ "$TAG_BE" = "$GHI_BE" ] \
+    || { echo "DUNG LAI: tag qlts-backend:latest LỆCH marker (ảnh ứng viên của một lượt deploy dở?) — KHÔNG dựng lại; đi đường deploy.sh."; exit 1; }
+[ "$TAG_WK" = "$GHI_WK" ] \
+    || { echo "DUNG LAI: tag qlts-celery-worker:latest LỆCH marker (ảnh ứng viên của một lượt deploy dở?) — KHÔNG dựng lại; đi đường deploy.sh."; exit 1; }
+[ "$TAG_BT" = "$GHI_BT" ] \
+    || { echo "DUNG LAI: tag qlts-celery-beat:latest LỆCH marker (ảnh ứng viên của một lượt deploy dở?) — KHÔNG dựng lại; đi đường deploy.sh."; exit 1; }
 docker compose -f docker-compose.yml --env-file .env.production --profile production \
     up -d --no-deps --no-build --wait backend celery-worker celery-beat \
     || { echo "DUNG LAI: up --wait hỏng — KHÔNG kiểm cờ trên container cũ."; exit 1; }
