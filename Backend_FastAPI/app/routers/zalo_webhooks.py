@@ -165,7 +165,7 @@ def _safe_event_label(value: Any) -> str:
     """``event_name`` cho LOG: tên thuộc :data:`_HANDLED_EVENT_NAMES` hoặc
     :data:`_KNOWN_UNHANDLED_EVENT_NAMES` (khớp NGUYÊN chuỗi, đúng kiểu ``str``) giữ nguyên, còn lại
     :data:`UNKNOWN_EVENT_LABEL`. KHÔNG dùng để rẽ nhánh."""
-    if type(value) is str and (value in _HANDLED_EVENT_NAMES or value in _KNOWN_UNHANDLED_EVENT_NAMES):
+    if type(value) is str and (value in _HANDLED_EVENT_NAMES or value.startswith(tuple(_KNOWN_UNHANDLED_EVENT_NAMES))):
         return value
     return UNKNOWN_EVENT_LABEL
 
