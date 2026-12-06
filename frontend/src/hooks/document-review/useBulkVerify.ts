@@ -21,6 +21,8 @@ import {
 import axios from "axios"
 
 import { useHasMounted } from "@/hooks/useHasMounted"
+import { useIdentityKeyPart } from "@/hooks/useIdentityKeyPart"
+import type { IdentityKeyPart } from "@/lib/auth/identity-key"
 import { invalidateAfterDocumentChange } from "@/hooks/document-review/useDocumentReview"
 import { admissionsKeys } from "@/hooks/admissions/useAdmissions"
 import {
@@ -48,6 +50,8 @@ export type { BulkEndpoint, BulkSelection }
 export const bulkVerifyKeys = {
   all: ["document-bulk-verify"] as const,
   eligibility: () => [...bulkVerifyKeys.all, "eligibility"] as const,
+  /** Khoá ĐẦY ĐỦ của cờ — theo người + vai (lượt L2 §2.7); làm mới theo tiền tố `eligibility()` vẫn chạm. */
+  eligibilityOf: (identity: IdentityKeyPart) => [...bulkVerifyKeys.eligibility(), ...identity] as const,
   batches: (mode: BulkEndpoint["mode"]) => [...bulkVerifyKeys.all, mode, "batch"] as const,
   batch: (mode: BulkEndpoint["mode"], batchId: string | null) => [...bulkVerifyKeys.batches(mode), batchId] as const,
   lists: (mode: BulkEndpoint["mode"]) => [...bulkVerifyKeys.all, mode, "list"] as const,
@@ -77,8 +81,9 @@ function noRetryOn4xx(failureCount: number, error: unknown): boolean {
  * Người dùng: chỉ hiện khi `isSuccess && data.eligible === true`; đang tải / lỗi mạng / 4xx / 5xx ⇒ ẩn (fail-closed).
  */
 export function useBulkVerifyEligibility(options?: { enabled?: boolean }) {
+  const identity = useIdentityKeyPart()
   return useQuery({
-    queryKey: bulkVerifyKeys.eligibility(),
+    queryKey: bulkVerifyKeys.eligibilityOf(identity),
     queryFn: getBulkVerifyEligibility,
     enabled: options?.enabled ?? true,
     staleTime: 60_000,
