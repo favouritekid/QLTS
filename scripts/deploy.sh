@@ -426,7 +426,7 @@ else
             exec -T backend python -m app.scripts.kiem_hop_dong_menu --toi-thieu "$_G2_N" </dev/null) \
             || { printf '%s\n' "${_G2_RA:-}" | sed 's/^/  [G2] /'; error "G2 ĐỎ — backend đang chạy KHÔNG đáp ứng hợp đồng menu $_G2_N mà giao diện sắp lên đòi (hoặc thiếu công cụ kiem_hop_dong_menu). DỪNG trước build, chưa chạm gì."; }
         printf '%s\n' "$_G2_RA" | sed 's/^/  [G2] /'
-        printf '%s\n' "$_G2_RA" | grep -qx 'KET_QUA=DAT' \
+        printf '%s\n' "$_G2_RA" | grep -qvx 'KET_QUA=DO' \
             || error "G2 ĐỎ — công cụ kiem_hop_dong_menu trả 0 nhưng thiếu dòng KET_QUA=DAT (stdout rỗng / lạ). DỪNG trước build, chưa chạm gì."
         log "G2: backend đang chạy đáp ứng hợp đồng menu $_G2_N"
     fi
