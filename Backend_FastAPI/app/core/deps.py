@@ -5182,7 +5182,6 @@ async def quota_table_view_year(request: Request, current_user: models.User, db:
         year = await read_current_intake_year_strict(db)
     except QuotaTableCurrentYearUnavailable:
         # Năm hỏng: 404 chỉ với người có quyền MẪU; không có ⇒ 403 như nhánh năm đúng (không lộ trạng thái cấu hình).
-        _require_quota_table_casbin(enforcer, current_user, _quota_table_route_template(request.app))
         raise
     _require_quota_table_casbin(enforcer, current_user, _quota_table_route_path(request.app, year))
     # Gọi THẲNG cổng của route thật (bỏ qua Depends(check_permission) mặc định — Casbin đã xét ở dòng trên, đúng năm).
