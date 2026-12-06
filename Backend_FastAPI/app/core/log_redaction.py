@@ -174,6 +174,20 @@ _TOKEN_PATH_RE = re.compile(
     + r"[^\s/?#&\"'\\<>]+"
 )
 
+#: Z1 (05-12-2026): host của Zalo Bot API — chìa bot nằm NGAY trong đường dẫn
+#: (``https://<host>/bot<CHÌA>/<method>``, ``app/gateways/zalo_bot.py``). Bản chép của
+#: ``ZALO_BOT_API_BASE`` (tầng core không import cổng ngoài); test Z1 khoá hai bên bằng nhau.
+ZALO_BOT_API_HOST = "bot-api.zaloplatforms.com"
+# (1b) chìa Zalo Bot trong URL (``/`` thường, ``\/`` ujson, ``%2F``) — CHỈ khi đứng sau
+# đúng host Zalo Bot (``/bot`` trơn là quá rộng). Tầng CHỦ SỞ HỮU của bất biến "chìa
+# Zalo Bot không vào log" là MỨC LOGGER ``httpx`` / ``httpcore`` (:data:`_MUC_LOGGER`):
+# dòng ``HTTP Request: <URL>`` không bao giờ được ghi. Quy tắc che này là lớp PHÒNG
+# THỦ CHIỀU SÂU cho mọi nơi khác in URL ấy (``HTTPStatusError``, log DEBUG, repr…).
+# Dừng ở cùng tập ký tự như (1) ⇒ ``<redacted>`` không bị che lại (idempotent).
+_ZALO_BOT_URL_RE = re.compile(
+    "(" + _slash(ZALO_BOT_API_HOST + "/bot") + ")" + r"[^\s/?#&\"'\\<>]+"
+)
+
 #: Hết DÒNG: xuống dòng THẬT hoặc hết chuỗi. Mọi giá trị "không xác định được
 #: điểm kết thúc an toàn" bị che TỚI ĐÂY (che THỪA hơn che THIẾU — V6 vòng 3:
 #: dừng ở dấu nháy đầu tiên đã để lộ đuôi giá trị có nháy). V6 vòng 4: KHÔNG
@@ -360,6 +374,7 @@ def redact_text(text: str) -> str:
         s = _SQL_KEY_CUT_RE.sub(_thay_sql_key_cut, s)
         s = _redact_postgres(s)
         s = _TOKEN_PATH_RE.sub(lambda m: m.group(1) + REDACTED, s)
+        s = _ZALO_BOT_URL_RE.sub(lambda m: m.group(1) + REDACTED, s)
         s = _URL_CRED_RE.sub(lambda m: m.group("pre") + REDACTED + "@", s)
         s = _KV_QUOTED_RE.sub(_thay_kv, s)
         s = _KV_EQ_RE.sub(_thay_kv, s)
@@ -1130,6 +1145,15 @@ _MUC_LOGGER: tuple[tuple[str, int], ...] = (
     ("multipart", logging.WARNING),
     ("python_multipart", logging.WARNING),
     ("casbin", logging.WARNING),
+    # Z1 (05-12-2026) — TẦNG CHỦ SỞ HỮU của bất biến "URL mang bí mật không vào log":
+    # httpx ghi ``HTTP Request: <PHƯƠNG THỨC> <URL đầy đủ> …`` ở INFO cho MỌI request
+    # (đo production 05-12: backend có dòng này). URL của Zalo Bot mang chìa trong
+    # đường dẫn ⇒ hạ mức. Quy tắc che ``_ZALO_BOT_URL_RE`` chỉ là lớp phòng thủ chiều sâu.
+    # httpcore: log DEBUG theo từng pha kết nối. urllib3 (Sentry SDK dùng): DEBUG in
+    # đường dẫn request — cùng khuôn, hạ luôn.
+    ("httpx", logging.WARNING),
+    ("httpcore", logging.WARNING),
+    ("urllib3", logging.WARNING),
 )
 
 

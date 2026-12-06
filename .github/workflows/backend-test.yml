@@ -956,6 +956,16 @@ jobs:
           # Đoàn A + C + sửa lỗi (29-11, cổng độ nhìn thấy PR #750): `tests/services/test_collaborator.py` — gói A
           # F154 sửa (đổi vai / xoá CTV thu hồi phiên, đường anh em của `test_admin_users.py`), trước đó KHÔNG lát PR
           # nào chọn (chỉ nightly). Vào đây cạnh `test_admin_users.py`; Tier 3 không khoá digest. Ghim WHOLE-FILE.
+          # Gói Z1 (05-12-2026, che bí mật Zalo trong log / ngoại lệ / cột lỗi + chìa Zalo Bot trong log httpx):
+          # `tests/integration/test_zalo_z1_khong_lo_bi_mat.py` (tệp MỚI — cần Postgres thật cho cột dead-letter /
+          # webhook / API quản trị; lát này có Postgres + Redis) và `tests/unit/test_zalo_bot_gateway.py` (Z1 đổi
+          # một khẳng định: `description` của nhà cung cấp không còn chuyển tiếp; tệp trước đây NGOÀI mọi lát —
+          # chỉ nightly). Cùng mặt notification-reliability (kênh zalo / zalo_bot). Ghim WHOLE-FILE.
+          # Gói P6 (03-12-2026, nợ D2-d): `test_zalo_bot_link_api.py`, `test_zalo_bot_webhooks.py`, `test_refresh_429_error_codes.py` —
+          # ba tệp D2 phải sửa đích vá (R109) mà trước đó phải khai `nightly-only` trong VISIBILITY_LEDGER vì lượt D2 không được chạy
+          # pytest để chứng minh cả tệp xanh. Lý do ấy là ràng buộc của MỘT lượt viết mã, không phải tính chất của tệp: nay cổng PR
+          # chính là nơi chứng minh. Vào đây (Tier 3 vẫn là lát nhẹ nhất; ba tệp 34 ca, không đổi `timeout-minutes`), WHOLE-FILE, xoá
+          # ba mục sổ. Đỏ trọn tệp ở lượt đầu ⇒ trả lại mục sổ + lý do thật, KHÔNG gỡ tệp khỏi tier để lấy xanh.
           - tier: Tier 3 — Notification reliability
             coverage_script: true
             visibility_guard: true
@@ -988,8 +998,13 @@ jobs:
               tests/unit/test_notification_contract.py
               tests/unit/test_channel_normalization.py
               tests/unit/test_zalo_phase1_review_findings.py
+              tests/integration/test_zalo_z1_khong_lo_bi_mat.py
+              tests/unit/test_zalo_bot_gateway.py
               tests/services/test_admission_application_fee.py
               tests/test_router_fixes_e2e.py
+              tests/api/test_zalo_bot_link_api.py
+              tests/api/test_zalo_bot_webhooks.py
+              tests/api/test_refresh_429_error_codes.py
 
           # ---------------------------------------------------------------
           # Tier 4a + Tier 4b: Admission + lead workflow contract
@@ -1726,6 +1741,10 @@ jobs:
           # sửa đã có lát riêng: `test_admission_confirm_lock.py` (Tier 2a), `test_admission_state_transitions.py` (Tier 4s).
           # Đoàn 3b (rà đoàn 3 J''3): `test_migration_go_sau_phu_du.py` — tĩnh, không CSDL: mọi revision nối sau gd2f20261119
           # có danh sách gỡ, mỗi `GO_SAU_*` phủ đủ các revision sau nó, fixture của từng test migration gỡ đúng thứ tự.
+          # Nợ 13 (04-12): migration `n13pkidx20261204` gỡ hai chỉ mục trùng khoá chính — test nâng / hạ qua ĐÚNG alembic
+          # trên Postgres thật (cùng khuôn + helper `test_gd2a_migration.py`, cạnh `test_migration_go_sau_phu_du.py` canh
+          # danh sách gỡ của nó) + khoá tĩnh "model khai chỉ mục trên khoá chính ⇒ phải có migration tạo". Ngoài mọi tier
+          # thì required check vẫn xanh mà không chạy (CLAUDE.md §11). WHOLE-FILE.
           # Menu đồng bộ quyền L1 (04-12-2026) — DỜI `tests/api/test_menu_dong_bo_quyen_api.py` (request THẬT
           # `GET /api/me/navigation` khớp hành vi thật API chính của 6 vai, đổi quyền lúc chạy, fail-closed 503, chỉ của
           # chính mình) từ Tier 2c sang lát này. Căn cứ ĐO: CI toàn bộ L1 @85cedcea (run 47259467936) — Tier 2c bị HUỶ ở trần
@@ -1750,6 +1769,8 @@ jobs:
               tests/integration/test_race_condition_probe.py
               tests/unit/test_priority_override_service.py
               tests/unit/test_migration_go_sau_phu_du.py
+              tests/integration/test_n13_chi_muc_trung_khoa_chinh_migration.py
+              tests/unit/test_chi_muc_khoa_chinh_co_migration.py
               tests/api/test_menu_dong_bo_quyen_api.py
           # Gói P1 (03-12-2026) — TÁCH `tests/security/test_admin_cache_security_keys.py` khỏi Tier 5 sang lát RIÊNG này.
           # Căn cứ ĐO (CI P1 run 47061427960, commit fb012af7): lượt đầu của lát `Tier 5 — Phase 2 engine prereqs` bị HUỶ ở
@@ -1776,6 +1797,10 @@ jobs:
           # Cộng tệp CŨ `tests/services/test_login_history_service_email_path.py` (unit đọc mã nguồn, không CSDL): lượt này SỬA
           # nó (ca giữ đường ghi `pending_login_notif:` ĐẢO thành ca khoá "không còn ghi", R133-2) mà nó ngoài mọi lát ⇒ cổng độ
           # nhìn thấy đỏ (đã đo local) — ghim WHOLE-FILE ở đây, cạnh khoá tĩnh 11d cùng bất biến.
+          # B0 form mật khẩu (05-12-2026) — tệp MỚI `tests/security/test_b0_422_khong_doi_mat_khau.py`: 422 của route nhận
+          # mật khẩu không dội giá trị (phản hồi + log), bộ kiểm kê route + khoá tĩnh đọc thân thủ công. Request THẬT tới
+          # `fastapi_app`, chỉ ghi đè hai dependency xác thực — KHÔNG CSDL (đo local 86 ca ~17 giây). Cùng miền khoá bảo mật
+          # gói D; ngoài Tier 2 vì cùng lý do trên. Ghim WHOLE-FILE.
           - tier: Tier 5o — Gói D, khoá bảo mật bộ nhớ tạm
             tests: >-
               tests/security/test_admin_cache_security_keys.py
@@ -1783,6 +1808,7 @@ jobs:
               tests/integration/test_d4b1_cau_dao_oom_real_redis.py
               tests/unit/test_d4b1_khoa_tinh_redis_bao_mat.py
               tests/services/test_login_history_service_email_path.py
+              tests/security/test_b0_422_khong_doi_mat_khau.py
 
     env:
       APP_ENV: test

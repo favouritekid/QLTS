@@ -68,6 +68,12 @@ GO_CRG_REVOKE = ("ALTER TABLE document_cross_review_grant DROP COLUMN revoke_rea
 #: R39 — chỉ mục duy nhất email đã gập hoa thường ASCII (``emailfold20261128``, nối SAU ``crgrevoke20261126``).
 #: ``test_thcs_mapping_migration.py`` (fixture ``csdl_truoc_emailfold``) gỡ đúng danh sách này để đo đường TẠO.
 GO_EMAIL_FOLD = ("DROP INDEX uq_user_email_ascii_fold",)
+#: Nợ 13 — gỡ hai chỉ mục trùng khoá chính (``n13pkidx20261204``, nối SAU ``emailfold20261128``). Migration CHỈ GỠ, không thêm
+#: gì ⇒ ``create_all()`` của model HEAD (đã bỏ ``index=True`` ở 9 model) không có phần nào của revision này để gỡ: RỖNG có chủ
+#: ý (``tests/unit/test_migration_go_sau_phu_du.py`` chỉ cho rỗng với revision khai trong ``REVISION_CHI_GO``). CSDL "trước"
+#: revision này (có hai chỉ mục, như production và CSDL dựng từ chuỗi migration) do fixture của
+#: ``tests/integration/test_n13_chi_muc_trung_khoa_chinh_migration.py`` TẠO lại.
+GO_N13_PKIDX = ()
 #: Danh mục THCS — mã nội bộ ``NB`` (``thcsnb20261122``; đoàn 3b nối THẲNG sau ``gd2cs20261122``, trước đó sau
 #: ``gd2f20261119``): chỉ mục + CHECK trên ``vn_school`` + sequence. ``test_thcs_danh_muc_migration.py`` dùng ĐÚNG danh sách này.
 GO_THCS_NB = (
@@ -78,7 +84,7 @@ GO_THCS_NB = (
 #: Mọi phần nối SAU C2 (mới tới cũ) — đoàn 3b: danh mục THCS. ``test_gd2c_c2_migration.py`` dựng CSDL "ở ``gd2c20261122``"
 #: bằng ``(*GO_SAU_GD2C_C2, *GO_GD2C_C2)``. ``tests/unit/test_migration_go_sau_phu_du.py`` khoá: mỗi ``GO_SAU_*`` = ghép
 #: ĐÚNG các danh sách gỡ của MỌI revision nối sau nó (migration mới nối sau head mà chưa có danh sách gỡ ⇒ ĐỎ).
-GO_SAU_GD2C_C2 = (*GO_EMAIL_FOLD, *GO_CRG_REVOKE, *GO_THCS_MAP, *GO_THCS_NB)
+GO_SAU_GD2C_C2 = (*GO_N13_PKIDX, *GO_EMAIL_FOLD, *GO_CRG_REVOKE, *GO_THCS_MAP, *GO_THCS_NB)
 #: Mọi phần nối SAU C1 (mới tới cũ) — ``test_gd2c_c1_migration.py`` dựng CSDL "ở ``gd2b20261121``" bằng
 #: ``(*GO_SAU_GD2C_C1, *GO_GD2C_C1)``.
 GO_SAU_GD2C_C1 = (*GO_SAU_GD2C_C2, *GO_GD2C_C2)

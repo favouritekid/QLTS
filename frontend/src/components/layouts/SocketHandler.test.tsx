@@ -19,6 +19,15 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest"
 import { render, act } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { http, HttpResponse } from "msw"
+
+import { server } from "@/test/mocks/server"
+import { chanRequestRo } from "@/test/review-sessions-msw"
+
+// Chặn request rò (gói P6, nợ 14). Các ca ở đây giả TOÀN BỘ đường dữ liệu của SocketHandler (kho xác thực, thông báo, socket) nên
+// KHÔNG mong request nào — NGOẠI LỆ DUY NHẤT: ca `bulk_verify_finished` hợp lệ chạy `onBulkVerifyFinished` THẬT, hàm ấy đọc lô
+// (`GET …/bulk-verify/{batch_id}`) ngoài phần làm mới đồng bộ; ca ấy tự khai handler (xem cuối tệp). Request lạ khác là lỗi.
+chanRequestRo()
 
 // Mocks MUST be hoisted before component import
 vi.mock("@/lib/stores/auth.store", () => ({
@@ -37,6 +46,12 @@ vi.mock("@/hooks/useNotifications", () => ({
 
 vi.mock("@/hooks/useNotificationPreferences", () => ({
   useNotificationPreferences: () => ({ data: undefined }),
+}))
+
+// Refresh chủ động không thuộc phạm vi ở đây (cùng lý do và cùng cách với `SocketHandler.force-logout.test.tsx`): để nó chạy là phát
+// `POST /api/auth/refresh` thật lúc mount — luồng mạng không ai canh trong một tệp đo sự kiện socket.
+vi.mock("@/hooks/useProactiveTokenRefresh", () => ({
+  useProactiveTokenRefresh: () => undefined,
 }))
 
 vi.mock("sonner", () => ({
@@ -516,16 +531,43 @@ describe("SocketHandler — bulk_verify_finished (GĐ1b)", () => {
   })
 
   it("có lắng nghe bulk_verify_finished; nhận sự kiện ⇒ làm mới danh sách hồ sơ + bộ đếm", async () => {
+    // `onBulkVerifyFinished` đọc lô sau phần làm mới đồng bộ. Hợp đồng THẬT: `GET /api/admissions/documents/bulk-verify/{batch_id}` →
+    // `BatchView` (`Backend_FastAPI/app/routers/document_bulk_verify.py`, `app/schemas/document_bulk.py`; zod `batchViewSchema`). Lô rỗng
+    // (không hồ sơ) ⇒ hàm không làm mới thêm chi tiết nào; ca này đo phần đồng bộ nên chỉ cần request ĐƯỢC TRẢ LỜI trước khi ca kết thúc.
+    const BATCH_ID = "3f2b8c1e-5d4a-4c3b-9a1e-0b2c3d4e5f60"
+    let daDocLo = 0
+    server.use(
+      http.get(`http://localhost:8000/api/admissions/documents/bulk-verify/${BATCH_ID}`, () => {
+        daDocLo += 1
+        return HttpResponse.json({
+          batch_id: BATCH_ID,
+          status: "completed",
+          created_at: "2026-11-18T08:00:00Z",
+          started_at: "2026-11-18T08:01:00Z",
+          finished_at: "2026-11-18T08:01:05Z",
+          finalized_at: null,
+          finalized_by_user_id: null,
+          finalize_reason: null,
+          counts: { profiles: 0, recorded: 0, error: 0, not_processed: 0, pending: 0 },
+          items: [],
+          can_execute: false,
+          can_finalize: false,
+          finalize_requires_reason: false,
+        })
+      }),
+    )
     const { invalidateSpy } = renderHandler()
     await fireConnect()
     expect(socketStub.handlers.get("bulk_verify_finished")?.length ?? 0).toBe(1)
 
     act(() => {
-      socketStub.fire("bulk_verify_finished", { batch_id: "3f2b8c1e-5d4a-4c3b-9a1e-0b2c3d4e5f60" })
+      socketStub.fire("bulk_verify_finished", { batch_id: BATCH_ID })
     })
 
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: admissionsKeys.lists() })
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: [...admissionsKeys.all, "status-counts"] })
+    // Đợi request đọc lô tới máy giả TRƯỚC khi ca kết thúc: để nó bay sang ca sau thì `resetHandlers` làm nó thành request rò của ca khác.
+    await vi.waitFor(() => expect(daDocLo).toBe(1))
     invalidateSpy.mockRestore()
   })
 

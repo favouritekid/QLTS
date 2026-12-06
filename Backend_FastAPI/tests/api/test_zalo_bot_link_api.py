@@ -93,6 +93,52 @@ class TestLinkCodeEndpoint:
         assert gen_mock.await_count == 5
 
 
+@pytest.fixture
+def redis_breaker_sach():
+    """Cầu dao Redis (singleton, sống qua các ca của cùng tiến trình) về CLOSED trước ca: một cầu dao đang MỞ làm script đếm ném
+    ``RedisUnavailableError`` ⇒ route lùi về bộ đếm trong tiến trình và ca dưới đo nhầm đường. Cùng công thức
+    ``_reset_redis_breaker`` ở ``tests/services/test_auth_security_hardening.py`` (không nhập tệp ấy)."""
+    from app import database as db_module
+
+    def _dong():
+        breaker = db_module.redis_breaker
+        breaker.close()
+        breaker._state_storage.reset_counter()
+        breaker._state_storage.opened_at = None
+
+    _dong()
+    yield
+    _dong()
+
+
+@pytest.mark.asyncio
+class TestLinkCodeRateLimitBoDemThat:
+    """Gói P6 (nợ D2-c): nối dây ``POST /link-code`` → ``_check_link_code_rate_limit`` → script đếm THẬT, chạy ở cổng PR.
+
+    Hai ca ở ``TestLinkCodeEndpoint`` vá chính ``redis_fixed_window_incr_or_raise`` ở router nên chỉ chứng minh router GỌI một hàm
+    đếm và so ngưỡng; ca này để script THẬT chạy trên FakeRedis dùng chung: ngưỡng, khoá theo người dùng và hạn cửa sổ đều là của
+    mã chứ không phải của hàm giả."""
+
+    async def test_lan_thu_sau_bi_chan_boi_bo_dem_that(
+        self, clear_redis_keys, client: AsyncClient, officer_token_headers: dict, test_redis_client, redis_breaker_sach
+    ):
+        # ``clear_redis_keys`` đứng TRƯỚC ``officer_token_headers``: fixture đăng nhập ghi phiên vào Redis, xoá sau nó là mất phiên.
+        gen_mock = AsyncMock(return_value=("CODE12", AsyncMock()))
+        with patch("app.services.zalo_bot_link_service.generate_link_code", new=gen_mock):
+            for i in range(5):
+                resp = await client.post("/api/zalo-bot/link-code", headers=officer_token_headers)
+                assert resp.status_code == 200, f"lần {i + 1} phải qua: {resp.text}"
+            resp = await client.post("/api/zalo-bot/link-code", headers=officer_token_headers)
+
+        assert resp.status_code == 400, resp.text
+        assert "Quá nhiều" in resp.json()["detail"]
+        assert gen_mock.await_count == 5, "lần bị chặn không được sinh mã"
+        khoa = await test_redis_client.keys("zalo_bot:ratelimit:link_code:*")
+        assert len(khoa) == 1, khoa
+        assert await test_redis_client.get(khoa[0]) == "6", "bộ đếm THẬT phải đếm cả lần bị chặn"
+        assert 0 < await test_redis_client.ttl(khoa[0]) <= 600, "script phải đặt hạn cửa sổ 10 phút"
+
+
 @pytest.mark.asyncio
 class TestLinkStatusEndpoint:
     async def test_returns_unlinked_shape_when_no_record(

@@ -1311,7 +1311,8 @@ _S6_CLI = (
 #: Miễn trừ CHỈ hợp lệ khi khối ``try`` KHÔNG có thao tác CSDL (guard tự kiểm — vòng 5b: một
 #: miễn trừ ghi nhầm "lỗi SMTP" đã giấu ``email_channel.send``, nơi ``try`` bọc ``db.execute``).
 _S6_MIEN = {
-    ("app/gateways/zalo.py", "_call_template_api", "return"): (1, "lỗi HTTP của Zalo API, khối try không chạm CSDL"),
+    # Z1 (05-12-2026): miễn trừ ``app/gateways/zalo.py::_call_template_api`` (return) đã GỠ — cổng nay chỉ trả nhãn
+    # cố định, không còn chữ ngoại lệ ở lối ra; ai đưa ``str(e)`` trở lại thì guard này ĐỎ.
     ("app/gateways/zalo_bot.py", "send_message", "return"): (1, "đã qua _safe_error_message; lỗi HTTP Zalo Bot"),
     ("app/routers/monitoring.py", "get_notification_metrics", "gan"): (1, "lỗi Redis (safe_redis_*), không CSDL"),
     ("app/routers/monitoring.py", "get_system_overview", "gan"): (3, "Redis / Celery / Socket.IO — nhánh CSDL đã qua chu_loi_an_toan"),

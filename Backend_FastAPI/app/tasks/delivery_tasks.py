@@ -16,7 +16,9 @@ Flow:
   7. On failure: classify error → transient (retry w/ backoff) or permanent (dead-letter)
 """
 import logging
+import traceback
 from app.core.log_redaction import chu_loi_an_toan  # V6 vòng 5: lỗi CSDL ra ngoài log ⇒ tóm tắt
+from app.core.log_redaction import loai_loi_an_toan  # Z1: kênh zalo ⇒ chỉ loại + mã số
 from datetime import datetime, timedelta, timezone
 
 from ..celery_app import celery_app
@@ -62,6 +64,19 @@ def _is_permanent_error(error_reason: str) -> bool:
         if pe in error_reason:
             return True
     return False
+
+
+def _safe_frames(exc: BaseException, limit: int = 5) -> str:
+    """Z1: khung ngăn xếp KHÔNG chữ — ``tệp:dòng:hàm`` của ``limit`` khung cuối.
+    Không đọc ``str(exc)``, không đọc dòng mã nguồn, không đi chuỗi cause/context."""
+    try:
+        frames = traceback.extract_tb(exc.__traceback__)[-limit:]
+        return " <- ".join(
+            "%s:%s:%s" % (f.filename.rsplit("/", 1)[-1], f.lineno, f.name)
+            for f in reversed(frames)
+        )
+    except Exception:  # noqa: BLE001 — chẩn đoán phụ, không được làm hỏng task
+        return "?"
 
 
 def _calculate_next_retry(attempt_count: int) -> datetime:
@@ -244,8 +259,18 @@ def execute_notification_delivery(self, delivery_id: int):
                 return {"status": "dead_lettered", "reason": "not_supported", "delivery_id": delivery_id}
             except Exception as e:
                 # Unexpected exception — treat as transient
-                error_msg = f"Unexpected error: {chu_loi_an_toan(e)}"  # cột error_reason
-                task_log.error(f"Delivery {delivery_id} exception: {e}", exc_info=True)
+                if delivery.channel == "zalo":
+                    # Z1 (lớp thứ hai cho kênh zalo): chữ ngoại lệ có thể mang chữ /
+                    # token của Zalo ⇒ cột + log CHỈ loại + mã số, traceback chỉ còn
+                    # khung (tệp:dòng:hàm), KHÔNG ``{e}`` / ``exc_info``.
+                    error_msg = f"Unexpected error: {loai_loi_an_toan(e)}"  # cột error_reason
+                    task_log.error(
+                        "Delivery %s exception: %s frames=%s",
+                        delivery_id, loai_loi_an_toan(e), _safe_frames(e),
+                    )
+                else:
+                    error_msg = f"Unexpected error: {chu_loi_an_toan(e)}"  # cột error_reason
+                    task_log.error(f"Delivery {delivery_id} exception: {e}", exc_info=True)
                 result = None  # Will be handled in failure path below
 
             # 7. Process result

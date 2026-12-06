@@ -41,7 +41,7 @@ from fastapi import (
     UploadFile,
     status as http_status,
 )
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
 from app.utils.email_change import resolve_email_change
 
@@ -52,6 +52,7 @@ from app.config import settings
 from app.core import deps
 from app.core.log_redaction import loai_loi_an_toan  # R46: loại lỗi, không chữ (không lộ email trong DETAIL / tham số)
 from app.core.deps import CasbinAuth  # Phase 2.2
+from app.middleware.exception_handlers import model_validation_422_response  # B0: 422 Admin tạo — một nguồn
 from app.database import get_db
 from app.services import activity_service, lead_service, user_service
 from app.tasks import process_automatic_lead_assignment_task
@@ -163,19 +164,10 @@ async def create_new_user(
             status=status,
         )
     except ValidationError as exc:
-        return JSONResponse(
-            status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
-            content={
-                "detail": "Validation Error",
-                "errors": [
-                    {
-                        "field": ".".join(str(loc) for loc in err.get("loc", [])),
-                        "message": err.get("msg", ""),
-                    }
-                    for err in exc.errors()
-                ],
-            },
-        )
+        # B0 (05-12-2026): CÙNG bộ chuẩn hoá với handler 422 chung (tầng chủ sở hữu:
+        # ``middleware/exception_handlers.py``) — giữ hình dạng ``{detail, errors: [{field, message}]}``,
+        # ``message`` là câu cố định theo ``type`` (``msg`` của validator có thể mang giá trị).
+        return model_validation_422_response(exc, schemas.AdminUserCreate)
 
     # ✅ SECURITY: Prevent privilege escalation — F154 (owner 25-11 Q-A13): MỘT hàm cấp vai ``constants.role_outranks``
     # cho tạo / đặt mật khẩu / sửa / xoá, qua cổng ``deps.require_assignable_role``. Thay bảng tuyến tính viết tay cũ

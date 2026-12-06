@@ -11,13 +11,14 @@ result.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Optional
+from dataclasses import dataclass, field
+from typing import Any, Optional
 
 import httpx
 import structlog
 
 from app.config import settings
+from app.gateways.zalo import ZALO_LABEL_PROVIDER_ERROR, normalize_zalo_code
 
 log = structlog.get_logger(__name__)
 
@@ -31,6 +32,10 @@ class ZaloBotSendResult:
     message_id: Optional[str] = None
     error_code: int = 0
     error_message: str = ""
+    #: Z1 / Codex lượt 1 K2: mã THÔ của nhà cung cấp — CHỈ để kênh tính phần mã của chữ lỗi
+    #: qua ``zalo_error_code_text`` (giữ phân loại 65c5915a). Không vào ``repr`` (có thể mang
+    #: chữ); ``None`` = không phải lỗi của nhà cung cấp ⇒ kênh dùng ``error_code``.
+    raw_error_code: Any = field(default=None, repr=False, compare=False)
 
 
 class ZaloBotGateway:
@@ -68,10 +73,16 @@ class ZaloBotGateway:
                     success=True,
                     message_id=data.get("result", {}).get("message_id"),
                 )
+            # Z1 (nhánh anh em, owner Q1 05-12): ``description`` của nhà cung cấp KHÔNG
+            # chuyển tiếp — chỉ mã số chuẩn hoá + nhãn cố định (luật ở ``app/gateways/zalo.py``).
+            # Khác cổng OA: không luồng nào so ``ZaloBotSendResult.error_code`` (chỉ log / định
+            # dạng chữ ở ``zalo_bot_channel.py`` + ``zalo_bot_webhooks.py``) ⇒ chuẩn hoá ngay tại đây.
+            raw_code = data.get("error_code", -1)
             return ZaloBotSendResult(
                 success=False,
-                error_code=data.get("error_code", -1),
-                error_message=data.get("description", "unknown_error"),
+                error_code=normalize_zalo_code(raw_code),
+                error_message=ZALO_LABEL_PROVIDER_ERROR,
+                raw_error_code=raw_code,
             )
         except httpx.TimeoutException:
             log.warning("Zalo Bot API timeout", method="sendMessage")

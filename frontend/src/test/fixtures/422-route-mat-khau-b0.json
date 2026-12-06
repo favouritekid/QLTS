@@ -1,0 +1,16 @@
+{
+  "detail": "Dữ liệu gửi lên chưa hợp lệ.",
+  "error_code": "VALIDATION_ERROR",
+  "errors": [
+    {
+      "type": "missing",
+      "loc": ["body", "token"],
+      "msg": "Thiếu thông tin bắt buộc."
+    },
+    {
+      "type": "value_error",
+      "loc": ["body", "new_password"],
+      "msg": "Mật khẩu phải có ít nhất 12 ký tự, gồm chữ hoa, chữ thường, chữ số và một ký tự đặc biệt (@ $ ! % * ? &)."
+    }
+  ]
+}

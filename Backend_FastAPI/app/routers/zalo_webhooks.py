@@ -8,8 +8,10 @@ No auth required — requests are verified via HMAC-SHA256 signature.
 Endpoint:
   POST /api/webhooks/zalo
 """
+import re
 import structlog
 from datetime import datetime, timezone
+from typing import Any, Optional
 
 from fastapi import APIRouter, Request, Response
 from sqlalchemy import select, update
@@ -21,6 +23,162 @@ from fastapi import Depends
 log = structlog.get_logger(__name__)
 
 router = APIRouter(prefix="/api/webhooks", tags=["Webhooks"])
+
+
+# ---------------------------------------------------------------------------
+# Z1 / Codex lượt 2 (K2a, K4): giá trị lấy THẲNG từ JSON của webhook (được ghi
+# log TRƯỚC khi kiểm chữ ký) KHÔNG vào log nguyên dạng. Mọi dòng log trong tệp
+# này có ``event_name=`` đi qua ``_safe_event_label``; có ``msg_id=`` /
+# ``tracking_id=`` / ``uid=`` / ``user_id=`` đi qua ``_safe_log_id``. Chỉ đổi LOG —
+# giá trị dùng để rẽ nhánh / tra CSDL giữ nguyên.
+# ---------------------------------------------------------------------------
+
+#: Tên sự kiện mà router này RẼ NHÁNH (mọi phép so ``event_name`` bên dưới).
+#: Ca tĩnh trong ``tests/integration/test_zalo_z1_khong_lo_bi_mat.py`` khoá tập này
+#: bằng tập hằng đọc từ các phép so (CLAUDE.md §7 — hai bản chép phải bằng nhau).
+_HANDLED_EVENT_NAMES = frozenset({
+    "oa_send_text",
+    "oa_send_template",
+    "user_received_message",
+    "user_follow_oa",
+    "user_unfollow_oa",
+    "user_feedback",
+})
+#: Tên sự kiện Zalo "BIẾT nhưng KHÔNG xử lý": router KHÔNG rẽ nhánh theo các tên này (không phép
+#: so nào dùng tập này) — chỉ để log nhận ghi đúng tên thay vì ``unknown``. Nguồn: tài liệu webhook
+#: chính thức của Zalo (developers.zalo.me/docs — Official Account Webhook + ZBS Template Message
+#: Webhook), đọc 06-12-2026; bản kê: ``TEN-SU-KIEN-ZALO-TAI-LIEU-2026-12-06.md`` mục A + B, trừ tên
+#: đã thuộc :data:`_HANDLED_EVENT_NAMES`. Viết cứng từng chuỗi, so khớp NGUYÊN chuỗi (không mẫu /
+#: tiền tố / chuẩn hoá) ⇒ log chỉ nhận hằng trong mã, người gửi không tự chọn được chữ vào log.
+#: ``follow`` / ``unfollow`` là tên THẬT theo tài liệu hiện hành (nhánh ``user_follow_oa`` /
+#: ``user_unfollow_oa`` bên dưới là tên cũ — đổi nhánh là NỢ riêng, ngoài Z1).
+#: Hai tập KHÔNG được giao nhau (ca test khoá).
+_KNOWN_UNHANDLED_EVENT_NAMES = frozenset({
+    # OA — tin nhắn người dùng gửi
+    "user_send_text",
+    "user_send_image",
+    "user_send_link",
+    "user_send_audio",
+    "user_send_video",
+    "user_send_sticker",
+    "user_send_location",
+    "user_send_business_card",
+    "user_send_file",
+    # OA — bấm "Nhắn tin", thả cảm xúc
+    "user_click_chatnow",
+    "user_reacted_message",
+    "oa_reacted_message",
+    # OA — OA gửi (``oa_send_text`` đã thuộc tập xử lý)
+    "oa_send_image",
+    "oa_send_gif",
+    "oa_send_list",
+    "oa_send_file",
+    "oa_send_sticker",
+    # OA — OA gửi người dùng ẩn danh
+    "oa_send_anonymous_text",
+    "oa_send_anonymous_image",
+    "oa_send_anonymous_file",
+    "oa_send_anonymous_sticker",
+    # OA — người dùng ẩn danh gửi
+    "anonymous_send_text",
+    "anonymous_send_image",
+    "anonymous_send_file",
+    "anonymous_send_sticker",
+    # OA — đã xem (``user_received_message`` đã thuộc tập xử lý)
+    "user_seen_message",
+    # Nhóm chat GMF
+    "create_group",
+    "user_join_group",
+    "user_request_join_group",
+    "accept_request_join_group",
+    "reject_request_join_group",
+    "add_group_admin",
+    "remove_group_admin",
+    "update_group_info",
+    "user_out_group",
+    "delete_group",
+    # Nhóm chat GMF — OA gửi tin trong nhóm
+    "oa_send_group_text",
+    "oa_send_group_image",
+    "oa_send_group_link",
+    "oa_send_group_audio",
+    "oa_send_group_location",
+    "oa_send_group_video",
+    "oa_send_group_business_card",
+    "oa_send_group_sticker",
+    "oa_send_group_gif",
+    "oa_send_group_file",
+    # Nhóm chat GMF — người dùng gửi tin trong nhóm
+    "user_send_group_text",
+    "user_send_group_image",
+    "user_send_group_link",
+    "user_send_group_audio",
+    "user_send_group_video",
+    "user_send_group_business_card",
+    "user_send_group_sticker",
+    "user_send_group_gif",
+    "user_send_group_file",
+    # Gọi thoại
+    "oa_send_consent",
+    "user_reply_consent",
+    "user_call_oa",
+    "oa_call_user",
+    # Extension
+    "extension_purchased",
+    # Quản lý
+    "user_submit_info",
+    "follow",
+    "unfollow",
+    "add_user_to_tag",
+    "remove_user_from_tag",
+    "remove_tag",
+    "widget_interaction_accepted",
+    "widget_failed_to_sync_user_external_id",
+    "user_withdraw",
+    "update_user_info",
+    # ZBS Template Message (``user_feedback`` / ``user_received_message`` đã thuộc tập xử lý)
+    "change_template_status",
+    "change_template_quality",
+    "user_click_response_button",
+    "change_oa_daily_quota",
+    "event_journey_time_out",
+    "event_journey_acknowledged",
+})
+#: Nhãn cố định cho mọi ``event_name`` ngoài HAI tập trên (chuỗi lạ, không phải ``str``, quá dài…).
+UNKNOWN_EVENT_LABEL = "unknown"
+#: Định danh CÓ mặt nhưng sai khuôn: ghi "có", KHÔNG ghi giá trị.
+INVALID_ID_LABEL = "<invalid>"
+
+#: ``msg_id`` của Zalo: chuỗi chữ-số (Zalo trả chuỗi hex; dữ liệu thử dùng ``_`` / ``-``),
+#: dài tối đa bằng cột lưu nó ``notification_delivery.provider_message_id`` = ``String(128)``.
+_MSG_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
+#: ``tracking_id`` do CHÍNH hệ thống phát: ``delivery_<id>`` (``zalo_channel.py``:
+#: ``f"delivery_{delivery.id}"``) và ``survey_<16 hex>`` (``admission_tasks.py``:
+#: ``f"survey_{uuid.uuid4().hex[:16]}"``).
+_TRACKING_ID_RE = re.compile(r"delivery_[1-9][0-9]{0,18}|survey_[0-9a-f]{16}")
+#: UID Zalo (follower / sender / recipient / ``user_id``): chuỗi chữ số. Dạng hợp lệ VẪN
+#: được ghi — NỢ dữ liệu cá nhân riêng, ngoài Z1.
+_ZALO_UID_RE = re.compile(r"[0-9]{1,32}")
+
+
+def _safe_event_label(value: Any) -> str:
+    """``event_name`` cho LOG: tên thuộc :data:`_HANDLED_EVENT_NAMES` hoặc
+    :data:`_KNOWN_UNHANDLED_EVENT_NAMES` (khớp NGUYÊN chuỗi, đúng kiểu ``str``) giữ nguyên, còn lại
+    :data:`UNKNOWN_EVENT_LABEL`. KHÔNG dùng để rẽ nhánh."""
+    if type(value) is str and (value in _HANDLED_EVENT_NAMES or value in _KNOWN_UNHANDLED_EVENT_NAMES):
+        return value
+    return UNKNOWN_EVENT_LABEL
+
+
+def _safe_log_id(value: Any, pattern: "re.Pattern[str]") -> Optional[str]:
+    """Định danh cho LOG: ``None`` ⇒ ``None`` (không có); ``str`` khớp TRỌN ``pattern`` ⇒ giữ
+    nguyên; còn lại (chuỗi tự do, đối tượng lồng, số, ``bool``…) ⇒ :data:`INVALID_ID_LABEL`.
+    KHÔNG dùng cho giá trị tra / ghi CSDL."""
+    if value is None:
+        return None
+    if type(value) is str and pattern.fullmatch(value):
+        return value
+    return INVALID_ID_LABEL
 
 
 @router.post("/zalo")
@@ -71,7 +229,8 @@ async def zalo_webhook(
         try:
             sig_ok = zalo_gateway.verify_webhook_signature(body, signature)
         except Exception as e:  # pragma: no cover — defensive
-            log.warning("verify_webhook_signature raised", error=str(e))
+            # Z1 / Codex lượt 1 K4: chỉ tên lớp lỗi — ``str(e)`` có thể mang thân / chữ ký.
+            log.warning("verify_webhook_signature raised", error_type=type(e).__name__)
 
     # Extract UID from common event shapes. Different event_name families put
     # the user identifier in different payload paths — capture the first hit.
@@ -86,28 +245,43 @@ async def zalo_webhook(
     # user_feedback carries applicant free-text (``message.note`` +
     # ``feedbacks``) — don't dump it into application logs. The DB row
     # is the audit record; the log just needs to say it happened.
-    # Other event_name families have no PII so we keep raw_data for
-    # ops visibility like before.
+    # Z1 / Codex lượt 1 K4: các họ sự kiện KHÁC cũng KHÔNG ghi ``raw_data`` nữa —
+    # ``status`` / ``error`` của callback là chữ nhà cung cấp, được ghi TRƯỚC khi
+    # kiểm chữ ký. Chỉ ghi trường đã chuẩn hoá: mã số (``normalize_zalo_code``) +
+    # id sự kiện. Codex lượt 2 K4: id / ``uid`` qua ``_safe_log_id`` (dạng hợp lệ giữ
+    # nguyên — UID vẫn là NỢ riêng dữ liệu cá nhân; dạng lạ ⇒ chỉ ghi "có").
     if event_name == "user_feedback":
         _message = data.get("message", {}) if isinstance(data, dict) else {}
         log.info(
             "Zalo webhook received",
-            event_name=event_name,
+            event_name=_safe_event_label(event_name),
             signature_present=bool(signature),
             signature_valid=sig_ok,
-            uid=uid,
-            tracking_id=_message.get("tracking_id"),
-            msg_id=_message.get("msg_id"),
-            rate=_message.get("rate"),
+            uid=_safe_log_id(uid, _ZALO_UID_RE),
+            tracking_id=_safe_log_id(_message.get("tracking_id"), _TRACKING_ID_RE),
+            msg_id=_safe_log_id(_message.get("msg_id"), _MSG_ID_RE),
+            # Z1 (cùng khuôn K4): ``rate`` ghi TRƯỚC khi kiểm chữ ký ⇒ chỉ số nguyên, còn lại None.
+            rate=_rate if isinstance(_rate := _message.get("rate"), int) and not isinstance(_rate, bool) else None,
         )
     else:
+        from app.gateways.zalo import normalize_zalo_code
+
+        _msg = data.get("message") if isinstance(data, dict) else None
         log.info(
             "Zalo webhook received",
-            event_name=event_name,
+            event_name=_safe_event_label(event_name),
             signature_present=bool(signature),
             signature_valid=sig_ok,
-            uid=uid,
-            raw_data=data,
+            uid=_safe_log_id(uid, _ZALO_UID_RE),
+            error_code=normalize_zalo_code(data.get("error", 0)) if isinstance(data, dict) else None,
+            msg_id=_safe_log_id(
+                (data.get("msg_id") if isinstance(data, dict) else None)
+                or (_msg.get("msg_id") if isinstance(_msg, dict) else None),
+                _MSG_ID_RE,
+            ),
+            tracking_id=_safe_log_id(
+                data.get("tracking_id") if isinstance(data, dict) else None, _TRACKING_ID_RE
+            ),
         )
 
     # 4. Handle delivery status events
@@ -137,7 +311,7 @@ async def zalo_webhook(
             log.warning(
                 "Zalo delivery-status callback rejected: signature missing or "
                 "invalid — 200-acked, NotificationDelivery NOT mutated",
-                event_name=event_name,
+                event_name=_safe_event_label(event_name),
                 signature_present=bool(signature),
             )
         else:
@@ -145,10 +319,16 @@ async def zalo_webhook(
 
     # 5. Handle follow/unfollow events (future: update consent)
     elif event_name == "user_follow_oa":
-        log.info("Zalo user followed OA", user_id=data.get("follower", {}).get("id"))
+        log.info(
+            "Zalo user followed OA",
+            user_id=_safe_log_id(data.get("follower", {}).get("id"), _ZALO_UID_RE),
+        )
 
     elif event_name == "user_unfollow_oa":
-        log.info("Zalo user unfollowed OA", user_id=data.get("follower", {}).get("id"))
+        log.info(
+            "Zalo user unfollowed OA",
+            user_id=_safe_log_id(data.get("follower", {}).get("id"), _ZALO_UID_RE),
+        )
 
     # 6. Handle rating-template feedback (Phase E — ZNS 426903 survey).
     #
@@ -178,12 +358,19 @@ async def zalo_webhook(
                 )
                 await db.commit()
             except ValidationError as e:
+                # Z1 (cùng khuôn K4, quét cả tệp): chữ ``ValidationError`` nhúng giá trị
+                # payload (``rate`` …) ⇒ chỉ tên lớp lỗi.
                 log.warning(
                     "Zalo user_feedback malformed — 200-acked, not persisted",
-                    error=str(e),
+                    error_type=type(e).__name__,
                 )
-            except Exception:
-                log.exception("Zalo user_feedback handler failed unexpectedly")
+            except Exception as e:
+                # Z1 / Codex lượt 2 K2b: chỉ tên lớp lỗi — KHÔNG ``log.exception`` / ``exc_info``:
+                # thông điệp + traceback ngoại lệ có thể nhúng giá trị payload.
+                log.error(
+                    "Zalo user_feedback handler failed unexpectedly",
+                    error_type=type(e).__name__,
+                )
                 # Best-effort: swallow so Zalo doesn't retry on our own bug.
 
     # Always return 200 to acknowledge receipt
@@ -232,18 +419,18 @@ async def _handle_delivery_status(db: AsyncSession, data: dict):
             if delivery and msg_id:
                 log.info(
                     "Webhook fallback: msg_id lookup missed, found via tracking_id",
-                    msg_id=msg_id,
-                    tracking_id=tracking_id,
+                    msg_id=_safe_log_id(msg_id, _MSG_ID_RE),
+                    tracking_id=_safe_log_id(tracking_id, _TRACKING_ID_RE),
                     delivery_id=delivery.id,
                 )
         except ValueError:
-            log.warning("Invalid tracking_id format", tracking_id=tracking_id)
+            log.warning("Invalid tracking_id format", tracking_id=_safe_log_id(tracking_id, _TRACKING_ID_RE))
 
     if not delivery:
         log.warning(
             "Delivery not found for Zalo callback",
-            msg_id=msg_id,
-            tracking_id=tracking_id,
+            msg_id=_safe_log_id(msg_id, _MSG_ID_RE),
+            tracking_id=_safe_log_id(tracking_id, _TRACKING_ID_RE),
         )
         return
 
@@ -259,8 +446,14 @@ async def _handle_delivery_status(db: AsyncSession, data: dict):
         if msg_id:
             delivery.provider_message_id = msg_id
     else:
+        # Z1 (nhánh anh em của cổng, Codex lượt 2 K2-ii): chữ ``status`` / mã thô của Zalo
+        # KHÔNG vào cột — chỉ mã số chuẩn hoá + nhãn cố định (luật lối ra ở ``app/gateways/zalo.py``).
+        from app.gateways.zalo import ZALO_LABEL_PROVIDER_ERROR, normalize_zalo_code
+
         delivery.status = "failed"
-        delivery.error_reason = f"Zalo callback error {error_code}: {status}"
+        delivery.error_reason = (
+            f"Zalo callback error {normalize_zalo_code(error_code)}: {ZALO_LABEL_PROVIDER_ERROR}"
+        )
 
     await db.commit()
 
@@ -268,5 +461,5 @@ async def _handle_delivery_status(db: AsyncSession, data: dict):
         "Delivery status updated via Zalo webhook",
         delivery_id=delivery.id,
         new_status=delivery.status,
-        msg_id=msg_id,
+        msg_id=_safe_log_id(msg_id, _MSG_ID_RE),
     )
