@@ -550,7 +550,7 @@ _dcg_het_han() { [ "$1" = "124" ] || [ "$1" = "137" ]; }
 # từ chỗ cũ (chờ healthy, one-off, phiên lạ, docker stop, thứ tự dịch vụ, trần trap).
 # L1b G3 (Codex lượt 1 K3): hạn của hai phép G3 sau Step 8b — MỘT nguồn cho chính lệnh G3 và cho
 # ngân sách phiên (`_ph_han_g3` ⇒ C_8b). Hằng THIẾT KẾ, không đọc môi trường.
-_G3_HAN_CONG_CU=120   # one-off `run --rm` công cụ hợp đồng menu (`timeout -k 5`)
+_G3_HAN_CONG_CU=120   # lệnh one-off của công cụ hợp đồng menu (`timeout -k 5`)
 _G3_HAN_CURL=8        # `curl --max-time` qua SNI thật
 _HAN_HEALTH="${QLTS_HEALTH_TIMEOUT:-60}"
 case "$_HAN_HEALTH" in

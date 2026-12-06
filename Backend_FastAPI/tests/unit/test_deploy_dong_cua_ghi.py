@@ -2509,6 +2509,50 @@ def test_v7d_buoc_truoc_an_mat_ngan_sach_thi_cong_ke_dung(
     assert f"thoat\trc=1 tin_hieu=- pha={pha}" in tt, f"bước {buoc}: dừng sai pha:\n{tt}"
 
 
+# --- Cổng 5 giữ chỗ cho DỰ TRỮ TRAP da_dong (R(da_dong)), không chỉ cho phần sau (C_6) ------------
+# Lượt sửa CI mục 10 (06-12): từ khi H_G3 = 140 vào C_8b, với `_V6` C_6 = 275 > R(da_dong) = 254 ⇒
+# C_5 = H_5 + max(254, 275) = 280 = H_5 + C_6 ⇒ đột biến "C_5 bỏ R(da_dong)" (`c5=$((_PH_H5 + c6))`)
+# TƯƠNG ĐƯƠNG trong kịch bản `_phien(900)` + nhảy 700 (CI run 47600926968: ca kiểm ngược đỏ "vẫn không
+# pg_dump"). Kịch bản RIÊNG cho vế ấy: nâng QLTS_HAN_KHOI_DONG 2 → 42 — K = 42 + 5 chỉ có trong
+# R(da_dong) (3 × `docker start` của trap mở lại), KHÔNG có trong H_4c / R(migrate_do) / R(da_migrate) /
+# C_8b ⇒ R(da_dong) = 254 + 3 × 40 = 374 > C_6 = 275 (C_6 / C_7 / C_8b không đổi).
+#   HEAD:      C_5 = 5 + max(374, 275) = 379 · C_4c = 225 + max(374, 379) = 604
+#   đột biến:  C_5 = 5 + 275           = 280 · C_4c = 225 + max(374, 280) = 599
+# Phần còn lại lúc đầu ≈ 870 (900 − 30 đệm) ≥ 604 ⇒ qua cổng 4c; nhảy 500 s ở `stop` backend (trong 4c)
+# ⇒ tới cổng 5 còn 370 − ε (ε = giây thật đã trôi, ≥ 0). HEAD: 370 − ε < 379 ⇒ DỪNG trước pg_dump với
+# MỌI ε. Đột biến: 370 − ε ≥ 280 ⇔ ε ≤ 90 ⇒ đi lọt tới pg_dump. (Số tính tay từ bảng ở đầu khối phiên
+# của deploy.sh; đối chiếu bằng mã thật: chính ca thuận dưới đọc dòng `[phiên] ngân sách`.)
+_V7D_C5_DU_TRU = {"QLTS_HAN_KHOI_DONG": "42"}
+_NHAY_C5_DU_TRU = 500
+
+
+def _ca_c5_du_tru(tmp_path: Path, deploy_sh: str | None = None):
+    goc = _san_khau_7d(tmp_path, deploy_sh=deploy_sh)
+    ket, nk = _chay_7d(goc, _phien(900), STUB_NHAY_KHI="stop -t * " + _cid_gia("backend"),
+                       STUB_NHAY_GIAY=str(_NHAY_C5_DU_TRU), **_V7D_C5_DU_TRU)
+    return goc, ket, nk
+
+
+@_bo_qua_neu_khong_posix
+def test_v7d_cong_5_giu_cho_du_tru_trap_da_dong_vuot_phan_sau(tmp_path: Path) -> None:
+    """Ca THUẬN của vế R(da_dong) trong C_5: kịch bản nằm đúng vùng R(da_dong) > C_6 (đọc từ chính bảng ngân sách
+    deploy.sh in ra) và phần còn lại ở cổng 5 (≈ 370 s) đủ cho C_6 nhưng KHÔNG đủ cho R(da_dong) ⇒ DỪNG trước pg_dump."""
+    import re
+
+    goc, ket, nk = _ca_c5_du_tru(tmp_path)
+    ra, tt = _ra(ket), _tep_trang_thai(goc)
+    m = re.search(r"\[phiên\] ngân sách: (.+)", ra)
+    assert m, ra[-1500:]
+    so = dict(re.findall(r"(R\(da_dong\)|C_4c|C_5|C_6)=(\d+)", m.group(1)))
+    # Tiền đề của kịch bản: thiếu nó thì ca kiểm ngược "C_5: bỏ dự trữ trap da_dong" lại thành đột biến tương đương.
+    assert int(so["R(da_dong)"]) > int(so["C_6"]), m.group(1)
+    assert "R(da_dong)=374 " in m.group(1) and "C_4c=604 C_5=379 C_6=275 " in m.group(1), m.group(1)
+    assert ket.returncode != 0, ra[-2500:]
+    assert _MOC_PGDUMP not in nk, "cổng 5: phần còn lại < C_5 (dự trữ trap da_dong) mà VẪN pg_dump"
+    assert "het_ngan_sach_phien\tbuoc=5 " in tt, tt
+    assert "thoat\trc=1 tin_hieu=- pha=da_dong" in tt, f"cổng 5 dừng sai pha:\n{tt}"
+
+
 @_bo_qua_neu_khong_posix
 def test_v7d_trap_bi_gioi_han_boi_han_chot_phien(tmp_path: Path) -> None:
     import re
@@ -2591,7 +2635,12 @@ def test_kiem_nguoc_v7d_go_tung_guard_phien(tmp_path: Path, ten_ca: str, cu: str
         goc = _san_khau_7d(tmp_path, deploy_sh=dot)
         _, nk = _chay_7d(goc, _phien(300))
         assert nk != "", f"{ten_ca}: vẫn dừng trước mọi thay đổi ⇒ ca G0 không canh"
-    elif ten_ca.startswith("cổng 5") or ten_ca.startswith("C_5"):
+    elif ten_ca.startswith("C_5"):
+        # Kịch bản RIÊNG (R(da_dong) > C_6, phép tính ở `_V7D_C5_DU_TRU`): kịch bản chung của "cổng 5" (nhảy 700,
+        # còn ≈ 170 < C_6) dừng ở cổng 5 dù C_5 có tính R(da_dong) hay không ⇒ không phân biệt được đột biến này.
+        _, _, nk = _ca_c5_du_tru(tmp_path, deploy_sh=dot)
+        assert _MOC_PGDUMP in nk, f"{ten_ca}: vẫn không pg_dump ⇒ ca cổng 5 giữ chỗ dự trữ trap không canh"
+    elif ten_ca.startswith("cổng 5"):
         goc = _san_khau_7d(tmp_path, deploy_sh=dot)
         _, nk = _chay_7d(goc, _phien(900), STUB_NHAY_KHI="stop -t * " + _cid_gia("backend"), STUB_NHAY_GIAY="700")
         assert _MOC_PGDUMP in nk, f"{ten_ca}: vẫn không pg_dump ⇒ ca cổng giữa lượt không canh"

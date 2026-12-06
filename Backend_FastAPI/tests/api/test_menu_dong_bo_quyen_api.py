@@ -908,7 +908,11 @@ def test_b23c_config_khong_in_gia_tri_geoip():
 
 async def test_b23d_cong_cu_nuot_chu_in_luc_nap_ca_hai_luong(client, nam_hien_hanh):
     """Tầng của CÔNG CỤ (đầu ra = kênh kết quả G2 / G3): chữ ``app.config`` in lúc nạp KHÔNG ra stdout, cũng KHÔNG ra stderr
-    (Codex L1b lượt 1 K2 — bản trước chuyển sang stderr). Độc lập với nội dung ``config.py`` in: soi chính dòng ``[config.py]``."""
+    (Codex L1b lượt 1 K2 — bản trước chuyển sang stderr). Độc lập với nội dung ``config.py`` in: soi chính dòng ``[config.py]``.
+
+    Dựng ca như B23 / B24 / B26: công cụ đòi MỘT Admin đang hoạt động, thiếu thì thoát 1 với ``LOI=NoActiveAdmin``
+    (CI run 47600938084, đối chứng ``ci/l1b-1d12ca60`` phần 1) — ca đỏ vì dựng ca chứ chưa hề đo luồng chữ, và che luôn biến thể phá."""
+    await _nguoi("b23d_admin", "admin", None)
     kq = _chay_cong_cu("--toi-thieu", "0")
     assert kq.returncode == 0, (kq.stdout[-1500:], kq.stderr[-1500:])
     assert "KET_QUA=DAT" in kq.stdout.splitlines()  # neo: công cụ chạy hết
