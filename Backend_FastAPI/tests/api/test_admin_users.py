@@ -13,6 +13,7 @@ from sqlalchemy import select
 
 from app.config import settings  # <-- LỖI 3: Thêm import này
 from app.database import AsyncSessionLocal
+from app.middleware.exception_handlers import PASSWORD_RULE_422_MESSAGE
 
 # Import các thành phần app
 from app.models import User
@@ -308,13 +309,12 @@ async def test_admin_create_user_weak_password(
     for error in error_data["errors"]:
         if error.get("field") == "password":
             found_error = True
-            # Validate either the length floor (currently 12 per
-            # OWASP ASVS 5.0 — see schemas/user.py PasswordStr) or
-            # the strength rules from validate_password_strength_logic.
+            # B0 (05-12-2026): ``message`` là câu tiếng Việt CỐ ĐỊNH (một nguồn:
+            # ``exception_handlers.fixed_422_message_at``) — không còn ``msg`` tiếng Anh của Pydantic.
+            # "123" ngắn hơn trần 12 ký tự (schemas/user.py ``PasswordStr``) ⇒ ``string_too_short`` ở ô
+            # mật khẩu MỚI ⇒ nguyên câu luật (owner 05-12-2026 17:27).
             message = error.get("message", "")
-            assert (
-                "at least" in message and "characters" in message
-            ) or "Password must contain" in message, (
+            assert message == PASSWORD_RULE_422_MESSAGE, (
                 f"Unexpected validation message for weak password: {message}"
             )
             break

@@ -1797,6 +1797,10 @@ jobs:
           # Cộng tệp CŨ `tests/services/test_login_history_service_email_path.py` (unit đọc mã nguồn, không CSDL): lượt này SỬA
           # nó (ca giữ đường ghi `pending_login_notif:` ĐẢO thành ca khoá "không còn ghi", R133-2) mà nó ngoài mọi lát ⇒ cổng độ
           # nhìn thấy đỏ (đã đo local) — ghim WHOLE-FILE ở đây, cạnh khoá tĩnh 11d cùng bất biến.
+          # B0 form mật khẩu (05-12-2026) — tệp MỚI `tests/security/test_b0_422_khong_doi_mat_khau.py`: 422 của route nhận
+          # mật khẩu không dội giá trị (phản hồi + log), bộ kiểm kê route + khoá tĩnh đọc thân thủ công. Request THẬT tới
+          # `fastapi_app`, chỉ ghi đè hai dependency xác thực — KHÔNG CSDL (đo local 86 ca ~17 giây). Cùng miền khoá bảo mật
+          # gói D; ngoài Tier 2 vì cùng lý do trên. Ghim WHOLE-FILE.
           - tier: Tier 5o — Gói D, khoá bảo mật bộ nhớ tạm
             tests: >-
               tests/security/test_admin_cache_security_keys.py
@@ -1804,6 +1808,7 @@ jobs:
               tests/integration/test_d4b1_cau_dao_oom_real_redis.py
               tests/unit/test_d4b1_khoa_tinh_redis_bao_mat.py
               tests/services/test_login_history_service_email_path.py
+              tests/security/test_b0_422_khong_doi_mat_khau.py
 
     env:
       APP_ENV: test
