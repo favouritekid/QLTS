@@ -36,6 +36,12 @@ export const API_ENDPOINTS = {
     GET: "/api/profile",
     UPDATE: "/api/profile",
   },
+  // Menu đồng bộ quyền (lượt L2): danh sách mục người gọi được vào + năm bảng chỉ tiêu máy chủ đang xét.
+  // CHỈ `lib/api/navigation.ts` được dùng hằng API menu (tệp dấu duy nhất của cổng G1 — `MENU_API_MARKERS`).
+  NAVIGATION: {
+    ME_NAVIGATION: "/api/me/navigation",
+    QUOTA_TABLE_ACCESS: "/api/admission-config/quota-table-access",
+  },
   // Organization (Public endpoints)
   ORGANIZATION: {
     LIST_UNITS: "/api/organization-units",

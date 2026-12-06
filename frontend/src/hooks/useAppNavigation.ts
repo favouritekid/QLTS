@@ -18,6 +18,11 @@ interface UseAppNavigationReturn {
   navigation: NavGroup[];
   /** Vai dùng để lọc (đã qua cổng hydrate — lần render đầu luôn `null`, như máy chủ). */
   role: string | null;
+  /**
+   * Người dùng ĐÃ qua cổng hydrate (lần render đầu `null`) — CÙNG người với bộ lọc vai. Truy vấn menu máy chủ
+   * (`useNavigationPermissions`) lấy danh tính từ đây để khoá đệm và bộ lọc vai không bao giờ lệch người (lượt L2).
+   */
+  user: { id?: number | null; role?: string | null } | null;
   isActive: (href: string, matchPath?: string[], excludePaths?: string[]) => boolean;
 }
 
@@ -117,6 +122,7 @@ export function useAppNavigation(): UseAppNavigationReturn {
   return {
     navigation,
     role,
+    user: user ?? null,
     isActive,
   };
 }
