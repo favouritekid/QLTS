@@ -24,6 +24,8 @@ Mỗi ca một bất biến (CLAUDE.md §3). Ca thuần (K1, K2, đo thời gian
 
 * Lượt L1b (kế hoạch bản 3 §4): B5–B19, B22 (23 ô), B23–B26 (công cụ ``kiem_hop_dong_menu``), B28, B28b — cuối tệp.
 * Phương án (a) (owner 05-12): B6b (hằng Admin không thấy = hành vi thật), B23b ×3 (công cụ đòi tập Admin BẰNG ĐÚNG).
+* Mục 10 — phương án A (owner 06-12, Codex L1b lượt 1 K1): B29a / B29b / B29c — năm hiện hành hỏng ⇒ 404 CHỈ với người có
+  quyền Casbin mẫu; không có ⇒ 403 như năm đúng — cuối tệp.
 """
 import hashlib
 import json
@@ -1417,3 +1419,46 @@ async def test_b28b_lach_dong_cam_bang_dang_nam_khac_ghi_ket_qua(
     print("DO_B28B %s" % ma)
     record_property("do_b28b", ma)
     assert ma["chuan"] == 403  # neo: dòng cấm có tác dụng ở dạng chuẩn
+
+
+# ── B29 — mục 10, phương án A (owner 06-12; Codex L1b lượt 1 K1): năm hiện hành HỎNG ⇒ 404 CHỈ với người có quyền MẪU ──────
+# Trước: năm hỏng ⇒ 404 cho MỌI người, năm đúng mà Casbin chặn ⇒ 403 ⇒ người bị Casbin chặn dò được "cấu hình năm có hợp lệ
+# không". Nay vị từ xét Casbin ``GET`` trên ĐƯỜNG MẪU ``…/quota-tables/{academic_year}`` khi năm hỏng.
+#: Ba dạng năm hỏng đi ba nhánh khác nhau của phép đọc chặt (dòng vắng / sai kiểu / ngoài biên).
+_NAM_HONG = {"vang": None, "chuoi": '"2026"', "2101": "2101"}
+
+
+@pytest.mark.parametrize("dang", list(_NAM_HONG))
+async def test_b29a_nam_hong_nguoi_khong_quyen_mau_thi_403_than_casbin(client, seed_lead_dependencies, dang):
+    """Vai ``user`` không có dòng Casbin mẫu (B12: năm đúng ⇒ 403) — năm hỏng vẫn 403, thân Casbin chung."""
+    nguoi = await _nguoi("b29a_%s" % dang, "user", None)
+    h = await _dn(client, nguoi)
+    await _dat_nam(_NAM_HONG[dang])
+    r = await client.get(_duong_quyen_bct(), headers=h)
+    assert (r.status_code, r.json().get("detail")) == (403, deps.CASBIN_PERMISSION_DENIED_DETAIL), (dang, r.text)
+
+
+@pytest.mark.parametrize("dang", list(_NAM_HONG))
+async def test_b29b_nam_hong_nguoi_co_quyen_mau_thi_404(client, seed_lead_dependencies, dang):
+    """Cán bộ là Thư ký (quyền mẫu kế thừa từ ``role:officer``; năm đúng ⇒ 200 — B9) — năm hỏng ⇒ 404: mã đến từ NĂM,
+    không từ cổng Thư ký."""
+    admin = await _nguoi("b29b_admin_%s" % dang, "admin", None)
+    cb = await _nguoi("b29b_cb_%s" % dang, "officer", seed_lead_dependencies["unit_id"])
+    await _gan_thu_ky(client, admin, cb)
+    h = await _dn(client, cb)
+    await _dat_nam(_NAM_HONG[dang])
+    r = await client.get(_duong_quyen_bct(), headers=h)
+    assert r.status_code == 404, (dang, r.status_code, r.text)
+
+
+@pytest.mark.parametrize("vai", ["collaborator", "user"])
+async def test_b29c_nguoi_khong_quyen_mau_khong_phan_biet_duoc_nam_hong_voi_nam_dung(client, seed_lead_dependencies, vai):
+    """Người không có quyền mẫu: (mã, thân) khi năm hỏng ≡ (mã, thân) khi năm đúng — đo cả hai, so nguyên văn."""
+    nguoi = await _nguoi("b29c_%s" % vai, vai, None)
+    h = await _dn(client, nguoi)
+    await _dat_nam(str(NAM))
+    await _tao_bang(NAM)
+    r_dung = await client.get(_duong_quyen_bct(), headers=h)
+    await _dat_nam(None)
+    r_hong = await client.get(_duong_quyen_bct(), headers=h)
+    assert (r_hong.status_code, r_hong.json()) == (r_dung.status_code, r_dung.json()), (vai, r_dung.text, r_hong.text)

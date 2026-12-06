@@ -5093,6 +5093,8 @@ async def require_review_secretary(
 #      thân cổng ấy thì vị từ tự theo (CLAUDE.md §7 — một nguồn; ca B22 khoá bằng HÀNH VI).
 # Một vị từ cho cả API quyền ``GET /api/admission-config/quota-table-access`` lẫn menu (``NAV_GATE_EVALUATORS``) ⇒ menu và
 # trang không thể lệch năm. Không đệm: đọc năm + hỏi enforcer MỖI lần gọi.
+# Năm hiện hành vắng / sai (phương án A, owner 06-12): xét Casbin trên ĐƯỜNG MẪU ``…/{academic_year}`` — 404 chỉ với người có
+# quyền mẫu; không có ⇒ 403 cùng thân với nhánh năm đúng (người bị Casbin chặn không dò được trạng thái cấu hình năm).
 # =====================================================================================================================
 #: Phép dò lúc chạy chỉ ĐẾM, không đổi quyết định: đối tượng Casbin ``…/quota-tables/<đoạn năm>`` mà đoạn năm KHÔNG phải
 #: dạng mẫu chung. Khoá tĩnh PA4 (ca B20) giữ mẫu + migration chỉ có ``{academic_year}``; dòng thêm tay trên production lộ ở
@@ -5132,35 +5134,57 @@ def report_year_specific_quota_policies(enforcer: Any) -> int:
     return count
 
 
-def _quota_table_route_path(app: Any, year: int) -> str:
-    """Đường CHUẨN của route bảng chỉ tiêu thật ở ``year`` — tìm route theo HÀM xử lý; route phải có ĐÚNG MỘT tham số
-    ``{academic_year}``. Không như dự kiến ⇒ 503 (fail-closed, không đoán đường)."""
+def _quota_table_route_template(app: Any) -> str:
+    """Đường MẪU của route bảng chỉ tiêu thật (``…/quota-tables/{academic_year}`` — đoạn năm là THAM SỐ, đúng dạng route
+    được khai trong chính sách Casbin) — tìm route theo HÀM xử lý; route phải có ĐÚNG MỘT tham số ``{academic_year}``.
+    Không như dự kiến ⇒ 503 (fail-closed, không đoán đường)."""
     from ..routers import admission_review
 
     route = find_catalog_route(app, admission_review.get_quota_table)
     if route is None or route.path.count("{") != 1 or "{academic_year}" not in route.path:
         log.error("quota_table_access_unavailable", reason="route_shape")
         raise ServiceUnavailableError(detail=QUOTA_TABLE_ACCESS_UNAVAILABLE_DETAIL)
-    return route.path.replace("{academic_year}", str(year))
+    return route.path
+
+
+def _quota_table_route_path(app: Any, year: int) -> str:
+    """Đường CHUẨN của route bảng chỉ tiêu thật ở ``year`` (đường mẫu với ``{academic_year}`` := ``str(year)``)."""
+    return _quota_table_route_template(app).replace("{academic_year}", str(year))
+
+
+def _require_quota_table_casbin(enforcer: Any, current_user: models.User, object_path: str) -> None:
+    """Casbin ``GET`` trên ``object_path``; từ chối ⇒ ``PermissionDeniedError`` thân Casbin chung. MỘT chỗ ném cho CẢ hai
+    nhánh của ``quota_table_view_year`` (năm đúng / năm hỏng) ⇒ cùng lớp ngoại lệ, cùng thân."""
+    if not casbin_allows(enforcer, current_user, object_path, "GET"):
+        raise PermissionDeniedError(detail=CASBIN_PERMISSION_DENIED_DETAIL)
 
 
 async def quota_table_view_year(request: Request, current_user: models.User, db: AsyncSession) -> int:
-    """Vị từ CHUNG (PA1): năm hiện hành nếu người gọi xem được bảng chỉ tiêu năm ấy; ngược lại ném.
+    """Vị từ CHUNG (PA1): năm hiện hành nếu người gọi xem được bảng chỉ tiêu năm ấy; ngược lại ném. Thứ tự:
 
-    * năm vắng / sai ⇒ ``QuotaTableCurrentYearUnavailable`` (404, chỉ ẩn mục này);
-    * không có enforcer ⇒ 503;
-    * Casbin từ chối ``GET`` trên đường chuẩn có năm ⇒ ``PermissionDeniedError`` (403, thân Casbin chung);
+    * không có enforcer ⇒ 503 (xét TRƯỚC mọi thứ khác);
+    * năm vắng / sai ⇒ xét Casbin ``GET`` trên ĐƯỜNG MẪU ``…/quota-tables/{academic_year}``: không có quyền mẫu ⇒
+      ``PermissionDeniedError`` (403, CÙNG lớp + CÙNG thân với nhánh "năm đúng, Casbin từ chối"); có quyền mẫu ⇒
+      ``QuotaTableCurrentYearUnavailable`` (404, chỉ ẩn mục này). **404 chỉ với người có quyền mẫu** (owner chọn phương án
+      A, 06-12 — Codex L1b lượt 1 K1): người bị Casbin chặn không phân biệt được "cấu hình năm hỏng" với "năm đúng, không
+      quyền". Hệ quả đã chấp nhận: người chỉ có dòng Casbin gắn năm cụ thể (phép dò báo CRITICAL) nhận 403 khi năm hỏng;
+    * năm đúng — Casbin từ chối ``GET`` trên đường chuẩn có năm ⇒ ``PermissionDeniedError`` (403, thân Casbin chung);
     * cổng Thư ký thật từ chối ⇒ lỗi của chính cổng ấy (404 ``Không tìm thấy``)."""
     from ..services.system_config_service import read_current_intake_year_strict
+    from ..utils.exceptions import QuotaTableCurrentYearUnavailable
 
-    year = await read_current_intake_year_strict(db)
     enforcer = getattr(request.app.state, "enforcer", None)
     if enforcer is None:
         log.error("quota_table_access_unavailable", reason="no_enforcer")
         raise ServiceUnavailableError(detail=QUOTA_TABLE_ACCESS_UNAVAILABLE_DETAIL)
     report_year_specific_quota_policies(enforcer)
-    if not casbin_allows(enforcer, current_user, _quota_table_route_path(request.app, year), "GET"):
-        raise PermissionDeniedError(detail=CASBIN_PERMISSION_DENIED_DETAIL)
+    try:
+        year = await read_current_intake_year_strict(db)
+    except QuotaTableCurrentYearUnavailable:
+        # Năm hỏng: 404 chỉ với người có quyền MẪU; không có ⇒ 403 như nhánh năm đúng (không lộ trạng thái cấu hình).
+        _require_quota_table_casbin(enforcer, current_user, _quota_table_route_template(request.app))
+        raise
+    _require_quota_table_casbin(enforcer, current_user, _quota_table_route_path(request.app, year))
     # Gọi THẲNG cổng của route thật (bỏ qua Depends(check_permission) mặc định — Casbin đã xét ở dòng trên, đúng năm).
     await require_review_secretary(current_user=current_user, db=db)
     return year
