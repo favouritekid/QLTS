@@ -21,9 +21,14 @@ vi.mock("next/navigation", () => ({ usePathname: () => "/leads" }));
 vi.mock("@/hooks/useNotifications", () => ({
   useNotifications: () => ({ data: { unread_count: 0 } }),
 }));
-vi.mock("@/hooks/useAppNavigation", () => ({
-  useAppNavigation: () => ({
+// Lượt L2: thanh dưới đọc `useVisibleNavigation` (vai → cờ → quyền máy chủ) thay cho `useAppNavigation` ⇒ giả lập ĐÚNG lớp nó
+// gọi (tệp này đo luật ẩn khi có lớp phủ, không đo lọc menu — chuỗi lọc có test riêng).
+vi.mock("@/hooks/useVisibleNavigation", () => ({
+  useVisibleNavigation: () => ({
     navigation: [{ items: [{ href: "/leads", label: "Lead", icon: Database }] }],
+    role: "officer",
+    permission: { status: "ready", hrefs: new Set(["/leads"]) },
+    retry: () => {},
   }),
 }));
 vi.mock("@/lib/stores/ui.store", () => ({

@@ -24,17 +24,31 @@ import path from "node:path"
 import { describe, expect, it } from "vitest"
 import { NextRequest } from "next/server"
 
-import { ALL_FLAGS_OFF, filterNavigation, flattenNavigation, type ServerFlagState } from "@/lib/navigation/visibility"
+import {
+  ALL_FLAGS_OFF,
+  filterNavigation,
+  flattenNavigation,
+  type ServerFlagState,
+  type ServerNavPermission,
+} from "@/lib/navigation/visibility"
 import { proxy } from "@/proxy"
 import { MUC_BI_CAM_THEO_VAI, VAI_CO_MUC_BI_CAM, soMucBiCam } from "@/test/muc-bi-cam-theo-vai"
 
 import { navigationConfig } from "./navigation"
 
 const BAT_HET: ServerFlagState = { "council-documents": true, "cross-review": true, "document-batches": true }
+/**
+ * Lượt L2: `filterNavigation` có bước 3 (quyền máy chủ, tham số BẮT BUỘC). Tệp này khoá cây theo VAI + CỜ ⇒ máy chủ cho MỌI
+ * `href` của bản kê (bước 3 không thu hẹp gì) — bước 3 có ca kiểm riêng (`visibility.test.ts`, `useNavigationPermissions.test.tsx`).
+ */
+const MAY_CHU_CHO_HET: ServerNavPermission = {
+  status: "ready",
+  hrefs: new Set(flattenNavigation(navigationConfig.groups).map((i) => i.href)),
+}
 type Cay = Array<[string, string[]]>
 
 const cay = (role: string, flags: ServerFlagState): Cay =>
-  filterNavigation(navigationConfig.groups, role, flags).map((g) => [g.title, g.items.map((i) => i.label)])
+  filterNavigation(navigationConfig.groups, role, flags, MAY_CHU_CHO_HET).map((g) => [g.title, g.items.map((i) => i.label)])
 const soMuc = (c: Cay) => c.reduce((n, [, items]) => n + items.length, 0)
 
 // ─────────────────────────────── (a) bảng duyệt — cờ BẬT HẾT (số tối đa) ───────────────────────────────
@@ -237,7 +251,7 @@ function token(role: string): string {
 
 describe("(c) menu ⊆ proxy — mục một vai thấy không bị proxy đẩy về /dashboard", () => {
   it.each(VAI)("vai %s", async (role) => {
-    const thay = flattenNavigation(filterNavigation(navigationConfig.groups, role, BAT_HET))
+    const thay = flattenNavigation(filterNavigation(navigationConfig.groups, role, BAT_HET, MAY_CHU_CHO_HET))
     expect(thay.length).toBeGreaterThan(0)
     for (const muc of thay) {
       const req = new NextRequest(new URL(muc.href, BASE))
@@ -301,7 +315,7 @@ describe("(h) R126 — mục BỊ CẤM theo vai không xuất hiện ở thanh 
   })
 
   it("đối chứng dương: mỗi mục trong bảng cấm CÓ thật trong cấu hình (đúng nhãn + href) và Admin thấy nó — bảng không xanh vì gõ sai", () => {
-    const adminThay = flattenNavigation(filterNavigation(navigationConfig.groups, "admin", BAT_HET))
+    const adminThay = flattenNavigation(filterNavigation(navigationConfig.groups, "admin", BAT_HET, MAY_CHU_CHO_HET))
     for (const vai of VAI_CO_MUC_BI_CAM) {
       for (const m of MUC_BI_CAM_THEO_VAI[vai]) {
         expect(TAT_CA.find((i) => i.href === m.href)?.label, `vai ${vai} — ${m.href}`).toBe(m.label)
@@ -314,7 +328,7 @@ describe("(h) R126 — mục BỊ CẤM theo vai không xuất hiện ở thanh 
   })
 
   it.each(VAI_CO_MUC_BI_CAM)("vai %s — cờ BẬT HẾT: không mục nào trong bảng cấm hiện ở thanh bên (theo href LẪN nhãn)", (vai) => {
-    const thay = flattenNavigation(filterNavigation(navigationConfig.groups, vai, BAT_HET))
+    const thay = flattenNavigation(filterNavigation(navigationConfig.groups, vai, BAT_HET, MAY_CHU_CHO_HET))
     const hrefThay = thay.map((i) => i.href)
     const nhanThay = thay.map((i) => i.label)
     for (const m of MUC_BI_CAM_THEO_VAI[vai]) {

@@ -14,11 +14,18 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { server } from "@/test/mocks/server"
 import { COUNCIL_DOCUMENTS_PREFIX as P } from "@/lib/api/council-documents"
 import { NO_COUNCIL_PERMISSIONS, councilDocumentKeys } from "@/hooks/admin/useCouncilDocuments"
+import { identityKeyPart } from "@/lib/auth/identity-key"
+import { useAuthStore } from "@/lib/stores/auth.store"
 import type { CouncilDocumentPermissions } from "@/lib/zod/council-documents"
 
 import { CouncilDecisionCard } from "./CouncilDecisionCard"
 
 const API = "http://localhost:8000"
+/**
+ * Lượt L2 §2.7: khoá dữ liệu của cờ là `permissionsOf([mã người, vai])` của người trong kho phiên (không còn `permissions()`
+ * trần — tiền tố ấy chỉ còn để làm mới). Tính từ chính kho để nạp sẵn / đọc trạng thái ĐÚNG khoá hook dùng.
+ */
+const khoaQuyen = () => councilDocumentKeys.permissionsOf(identityKeyPart(useAuthStore.getState().user))
 const TAT_CA = Object.fromEntries(Object.keys(NO_COUNCIL_PERMISSIONS).map((k) => [k, true])) as CouncilDocumentPermissions
 const CHI_XEM_CHI_TIET: CouncilDocumentPermissions = { ...NO_COUNCIL_PERMISSIONS, xem_chi_tiet_bo: true }
 const TAT_CA_TRU_CHI_TIET: CouncilDocumentPermissions = { ...TAT_CA, xem_chi_tiet_bo: false }
@@ -52,7 +59,7 @@ function moQuyen(tra: () => Response | Promise<Response> = () => HttpResponse.js
  */
 function ve(value: unknown, quyen?: CouncilDocumentPermissions) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  if (quyen) qc.setQueryData(councilDocumentKeys.permissions(), quyen)
+  if (quyen) qc.setQueryData(khoaQuyen(), quyen)
   else if (!daMoQuyen) moQuyen()
   const r = render(
     <QueryClientProvider client={qc}>
@@ -161,7 +168,7 @@ describe("F279 — liên kết mở bộ theo cờ máy chủ xem_chi_tiet_bo", 
     moQuyen(tra)
     const { qc } = ve(dto())
     // đợi tới khi cache quyền ĐÃ ở trạng thái lỗi (nếu không, "không có liên kết" đúng một cách rỗng vì quyền còn đang tải)
-    await waitFor(() => expect(qc.getQueryState(councilDocumentKeys.permissions())?.status).toBe("error"))
+    await waitFor(() => expect(qc.getQueryState(khoaQuyen())?.status).toBe("error"))
     expect(quyenGoi).toBe(1)
     expect(screen.queryByTestId("qd-bo-link")).toBeNull()
     expect(screen.getByTestId("qd-bo-ma").textContent).toBe("bộ #8")

@@ -40,6 +40,7 @@ import {
 } from "@/lib/review-sessions/messages"
 import { pollsUntilCeiling, type RunPollPlan } from "@/lib/review-sessions/run-tracking"
 import { useAuthStore } from "@/lib/stores/auth.store"
+import { mocCoMenu, nguoiThu } from "@/test/navigation-test-helpers"
 import { server } from "@/test/mocks/server"
 import { chanRequestRo } from "@/test/review-sessions-msw"
 import { RS, pageGia, runGia, runSummaryGia, sessionDaHuyGia, sessionGia } from "@/test/mocks/review-sessions-data"
@@ -73,6 +74,9 @@ beforeEach(() => {
   Object.assign(keHoach, KE_HOACH_THU)
   // F4 (Codex F3-2 NỢ-1): người đăng nhập = người dùng #1 (= `requested_by_user_id` mặc định của dữ liệu giả) — chỉ để chọn câu báo.
   useAuthStore.setState({ user: { id: 1 } as never })
+  // Lượt L2 (A17, A18): trang chi tiết có liên kết qua cổng menu (`NavGatedLink` → chuỗi lọc vai → cờ → quyền máy chủ) ⇒ mọi
+  // lần dựng trang hỏi ba API cờ menu (chưa có handler mặc định) — đặt đáp "cờ tắt" để không có request rò.
+  mocCoMenu()
 })
 
 type Tra = () => Response | Promise<Response>
@@ -509,6 +513,9 @@ describe("M4 — lỗi E6 khác (mọi lỗi: không có lượt ⇒ không theo
 
   it("503 PRIORITY_RATE_NOT_CONFIGURED ⇒ câu máy chủ + danh sách missing_codes + liên kết 'Cấu hình Ưu tiên'", async () => {
     const cau = "Chưa có mức điểm ưu tiên đang áp dụng cho đối tượng 01, 06 năm 2026. Cấu hình mức rồi công bố lại."
+    // Lượt L2 (A17): liên kết "Cấu hình Ưu tiên" chỉ là `Link` khi mục ấy đang hiện trong menu ⇒ người #1 (giữ id của F4) mang
+    // vai Admin; menu máy chủ = handler mặc định (đủ bản kê) ⇒ chờ menu.
+    useAuthStore.setState({ user: nguoiThu(1, "admin") })
     mayChuE3([json(sessionGia())])
     mayChuE6([
       json(
@@ -526,7 +533,7 @@ describe("M4 — lỗi E6 khác (mọi lỗi: không có lượt ⇒ không theo
     await bamKiem()
     expect(await screen.findByTestId("kiem-loi")).toHaveTextContent(cau)
     expect(screen.getByTestId("kiem-ma-thieu")).toHaveTextContent("Mã còn thiếu: 01, 06")
-    expect(screen.getByTestId("kiem-lien-ket-uu-tien")).toHaveAttribute("href", "/admin/priority-config")
+    expect(await screen.findByTestId("kiem-lien-ket-uu-tien")).toHaveAttribute("href", "/admin/priority-config")
   })
 
   it("503 đóng băng ⇒ câu đóng băng", async () => {

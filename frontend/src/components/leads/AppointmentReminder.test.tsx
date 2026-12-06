@@ -12,6 +12,10 @@ import { useMyAppointments } from "@/hooks/useMyAppointments";
 
 const mockUse = useMyAppointments as unknown as ReturnType<typeof vi.fn>;
 
+// Lượt L2 (A8): lối "Mở danh sách lead" (/leads) đi qua cổng menu (`useNavPathGate` → chuỗi lọc vai → cờ → quyền máy chủ). Các
+// ca dưới đo thân popup (hero, hàng, trạng thái), không đo cổng ⇒ giả lập cổng MỞ để DOM giữ như trước lượt L2; cổng có test riêng.
+vi.mock("@/hooks/useNavPathGate", () => ({ useNavPathGate: () => () => true }));
+
 const NOW = "2026-07-13T02:58:00.000Z";
 
 function withData() {

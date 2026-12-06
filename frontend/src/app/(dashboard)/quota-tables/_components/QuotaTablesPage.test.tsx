@@ -16,13 +16,15 @@
 import fs from "node:fs"
 import path from "node:path"
 
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { screen } from "@testing-library/react"
 import { http, HttpResponse } from "msw"
 
 import { API, renderWithClient } from "@/components/document-review/test-helpers"
 import { QUOTA_TABLE_NO_ACCESS_MESSAGE } from "@/lib/quota-tables/messages"
+import { useAuthStore } from "@/lib/stores/auth.store"
 import type { PageSearchParams } from "@/lib/utils/search-params"
+import { nguoiThu } from "@/test/navigation-test-helpers"
 import { server } from "@/test/mocks/server"
 import { chanRequestRo } from "@/test/review-sessions-msw"
 import { resolveServerTree } from "@/test/server-component"
@@ -68,7 +70,16 @@ function bangChoThuKy() {
   }
 }
 
-afterEach(() => server.resetHandlers())
+// Lượt L2 §2.12: không có `?year=` ⇒ trang CHỜ API năm (`quota-table-access`, bật khi kho phiên có người) rồi mới chọn năm. Kho
+// phiên có người (cán bộ); API năm = handler mặc định 404 (như production cho cán bộ) ⇒ năm trình duyệt — đúng hành vi các ca
+// dưới. Ca năm máy chủ: `nam-mac-dinh-may-chu.test.tsx`.
+beforeEach(() => {
+  useAuthStore.setState({ user: nguoiThu(1, "officer") })
+})
+afterEach(() => {
+  server.resetHandlers()
+  useAuthStore.setState({ user: null })
+})
 
 /** Dựng TRANG như máy chủ: `page.tsx` + `searchParams` (Promise), chờ thành phần async trong `<Suspense>` rồi vẽ. */
 async function moTrang(sp: PageSearchParams = {}) {

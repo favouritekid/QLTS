@@ -47,6 +47,10 @@ vi.mock("@/hooks/usePipeline", () => ({
   useLossReasons: () => ({ data: undefined }),
 }));
 
+// Lượt L2 (A15): ô giai đoạn / gợi ý drilldown đi qua cổng menu (`useNavPathGate` → chuỗi lọc cần QueryClient + `usePathname`).
+// Các ca dưới đo bảng chi tiết mở / gập, không đo cổng ⇒ cổng MỞ (hàm thường — `mockReset` không xoá); cổng có test riêng.
+vi.mock("@/hooks/useNavPathGate", () => ({ useNavPathGate: () => () => true }));
+
 import { FunnelChart } from "./FunnelChart";
 
 const FUNNEL_WITH_VELOCITY = [

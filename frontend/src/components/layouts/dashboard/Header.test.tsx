@@ -21,6 +21,20 @@ const mockUseAuth = vi.mocked(useAuth);
 vi.mock("@/hooks/useServerFlagNavigation", () => ({
   useServerFlagNavigation: <T,>(navigation: T) => navigation,
 }));
+// Lượt L2 — bước 3 (quyền menu máy chủ) giả lập: có người ⇒ `ready` với MỌI `href` của bản kê (không thu hẹp gì); không
+// người ⇒ `idle` như hook thật. Tệp này đo bước lọc VAI của thanh đầu trang; bước 3 có test riêng
+// (`useNavigationPermissions.test.tsx`, `useVisibleNavigation.quyen-may-chu.test.tsx`).
+vi.mock("@/hooks/useNavigationPermissions", async () => {
+  const { navigationConfig } = await import("@/lib/config/navigation");
+  const { flattenNavigation } = await import("@/lib/navigation/visibility");
+  const hrefs: ReadonlySet<string> = new Set(flattenNavigation(navigationConfig.groups).map((i) => i.href));
+  return {
+    useNavigationPermissions: (user: unknown) => ({
+      permission: user ? { status: "ready", hrefs } : { status: "idle" },
+      retry: () => {},
+    }),
+  };
+});
 vi.mock("next/navigation", () => ({ usePathname: () => "/leads", useRouter: () => ({ push: () => {} }) }));
 
 // useCommandPalette

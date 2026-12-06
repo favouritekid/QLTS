@@ -14,6 +14,7 @@ import { http, HttpResponse } from "msw";
 import { createTestQueryClient } from "@/test/utils/test-utils";
 import { server } from "@/test/mocks/server";
 import { chanRequestRo } from "@/test/review-sessions-msw";
+import { mocCoMenu } from "@/test/navigation-test-helpers";
 import type { FullPipeline } from "@/types/pipeline.types";
 
 // ---------------------------------------------------------------------------
@@ -45,6 +46,8 @@ vi.mock("next/dynamic", () => ({
 
 vi.mock("next/navigation", () => ({
   useRouter: vi.fn(() => ({ push: vi.fn(), back: vi.fn() })),
+  // Lượt L2 (A12): nút "Quay lại Leads" đi qua cổng menu (`useNavPathGate` → `useAppNavigation` đọc `usePathname`).
+  usePathname: () => "/leads/pipeline",
 }));
 
 // Track the filters passed to useFullPipeline across renders
@@ -106,6 +109,9 @@ beforeEach(() => {
     http.get(`${API}/api/organization-units`, () => HttpResponse.json([])),
     http.get(`${API}/api/admin/users`, () => HttpResponse.json({ total_count: 0, users: [] })),
   );
+  // Lượt L2 (A12): cổng menu của nút "Quay lại Leads" chạy chuỗi lọc thật (vai → cờ → quyền máy chủ) ⇒ hỏi ba API cờ menu (chưa
+  // có handler mặc định). Đáp "cờ tắt" — các ca dưới đo bộ lọc xuất / ngày, không đo nút quay lại (PageHeader đã giả).
+  mocCoMenu();
 });
 
 // ---------------------------------------------------------------------------

@@ -19,6 +19,21 @@ const st = vi.hoisted(() => ({ role: "collaborator" as string }))
 vi.mock("next/navigation", () => ({ usePathname: () => "/ctv" }))
 vi.mock("@/hooks/useAuth", () => ({ useAuth: () => ({ user: { id: 1, username: "ctvtest", role: st.role } }) }))
 vi.mock("@/hooks/useNotifications", () => ({ useNotifications: () => ({ data: { unread_count: 0 } }) }))
+// Lượt L2: thanh dưới đọc `useVisibleNavigation` (vai → cờ → quyền máy chủ). Tệp này đo bước lọc VAI (thật) ⇒ bước cờ giữ
+// nguyên (không ô nào của thanh dưới mang cờ máy chủ) và bước 3 giả lập: có người ⇒ `ready` với MỌI `href` của bản kê; không
+// người ⇒ `idle` như hook thật. Hai bước sau có test riêng (`useServerFlagNavigation.test.tsx`, `useNavigationPermissions.test.tsx`).
+vi.mock("@/hooks/useServerFlagNavigation", () => ({ useServerFlagNavigation: <T,>(n: T) => n }))
+vi.mock("@/hooks/useNavigationPermissions", async () => {
+  const { navigationConfig } = await import("@/lib/config/navigation")
+  const { flattenNavigation } = await import("@/lib/navigation/visibility")
+  const hrefs: ReadonlySet<string> = new Set(flattenNavigation(navigationConfig.groups).map((i) => i.href))
+  return {
+    useNavigationPermissions: (user: unknown) => ({
+      permission: user ? { status: "ready", hrefs } : { status: "idle" },
+      retry: () => {},
+    }),
+  }
+})
 vi.mock("@/lib/stores/ui.store", () => ({
   useUIStore: (selector: (s: unknown) => unknown) =>
     selector({ isSidebarCollapsed: true, requestCloseMobileOverlays: () => {} }),
