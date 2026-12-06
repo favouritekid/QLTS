@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
 import json
 import re
 import sys
@@ -40,6 +41,8 @@ ALLOW_UNREADABLE_MANIFEST_FLAG = "QLTS_ROLLBACK_FRONTEND_KHONG_HOP_DONG_ENABLED"
 
 #: Một dòng ``tep`` của bản kê nguồn (``frontend/scripts/source-manifest.sh``): ``<sha256 64 hex>  <đường>``.
 _MANIFEST_LINE = re.compile(r"^[0-9a-f]{64}  (.+)$")
+#: ``van_tay`` của bản kê nguồn: sha256 hex thường (đúng đầu ra ``sha256sum``).
+_MANIFEST_FINGERPRINT = re.compile(r"[0-9a-f]{64}")
 _MANIFEST_SCHEMA = 2
 
 
@@ -109,6 +112,14 @@ def read_source_manifest_paths(text: str) -> List[str]:
         if m is None:
             raise GateError("bản kê nguồn: dòng tep sai dạng")
         paths.append(m.group(1))
+    # Codex L1b lượt 1 (K3): số dòng + dạng đường CHƯA chứng minh bản kê là bản ảnh tự sinh — một danh sách bị sửa (bỏ
+    # dòng ``src/lib/api/navigation.ts``, thêm dòng bù) vẫn đủ số dòng. ``van_tay`` = sha256 của ĐÚNG các dòng ``tep``,
+    # mỗi dòng kết thúc ``\n`` (``frontend/scripts/source-manifest.sh``: ``sha256sum < $TMP``). Lệch ⇒ không đọc được.
+    van_tay = data.get("van_tay")
+    if not isinstance(van_tay, str) or not _MANIFEST_FINGERPRINT.fullmatch(van_tay):
+        raise GateError("bản kê nguồn: van_tay sai dạng")
+    if hashlib.sha256("".join(line + "\n" for line in lines).encode("utf-8", "surrogatepass")).hexdigest() != van_tay:
+        raise GateError("bản kê nguồn: van_tay không khớp danh sách tep")
     return paths
 
 

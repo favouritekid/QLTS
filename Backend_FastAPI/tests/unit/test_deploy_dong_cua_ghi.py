@@ -2363,9 +2363,9 @@ def test_kiem_nguoc_v7c_go_tung_han(tmp_path: Path, ten_ca: str, cu: str, moi: s
 # (STUB_NHAY_KHI / STUB_NHAY_GIAY): mô phỏng một bước chậm mà không chờ thật. SECONDS của
 # bash (hạn từng lệnh, trần trap) KHÔNG bị shim — chỉ hạn chót PHIÊN đọc đồng hồ tường.
 # Với hạn `_V6` và bốn hạn đo = 5 s: H_4c = 225, H_8c = 120, R(da_dong) = 254,
-# R(migrate_do) = 120 (F65: chờ one-off 20 + đối soát 60 + hướng dẫn 40), R(da_migrate) = 40 ⇒ C_8b = 125, C_7 = 130,
-# C_6 = 135, C_5 = 259,
-# C_4c = 484 (tính tay từ bảng ở đầu khối phiên của deploy.sh).
+# R(migrate_do) = 120 (F65: chờ one-off 20 + đối soát 60 + hướng dẫn 40), R(da_migrate) = 40, H_G3 = 140 (L1b Codex lượt 1
+# K3: one-off 120 + ân hạn 5 + curl 8 + biên 7) ⇒ C_8b = 265, C_7 = 270, C_6 = 275, C_5 = 280,
+# C_4c = 505 (tính tay từ bảng ở đầu khối phiên của deploy.sh; trước G3: 125 / 130 / 135 / 259 / 484).
 _SHIM_DATE_NHAY = r"""#!/usr/bin/env bash
 if [ "$#" = "1" ] && [ "$1" = "+%s" ]; then
     t=$( { /bin/date +%s || /usr/bin/date +%s; } 2>/dev/null ); n=0
@@ -2376,7 +2376,7 @@ for d in /bin/date /usr/bin/date; do [ -x "$d" ] && exec "$d" "$@"; done
 exit 127
 """
 _HAN_DO_7D = {"QLTS_HAN_PG_DUMP": "5", "QLTS_HAN_MIGRATION": "5", "QLTS_HAN_BUOC7_8": "5", "QLTS_HAN_NGINX_APPLY": "5"}
-_C4C_V6 = 484
+_C4C_V6 = 505
 _DAU_KHONG_VUA = "KẾ HOẠCH KHÔNG VỪA PHIÊN"
 
 
@@ -2435,9 +2435,12 @@ def test_v7d_ke_hoach_mac_dinh_tinh_tu_han_mac_dinh(tmp_path: Path) -> None:
     m = re.search(r"\[phiên\] ngân sách: (.+)", ra)
     assert m, ra[-1500:]
     assert "H_4c=681 " in m.group(1) and "H_8c=480" in m.group(1), m.group(1)
+    # L1b (Codex lượt 1 K3): hạn G3 (one-off 120 + -k 5 + curl 8 + biên 7) nằm trong C_8b — bỏ khỏi ngân sách ⇒ ĐỎ.
+    assert "H_G3=140 " in m.group(1), m.group(1)
     # F65 (22-10): R(migrate_do) 318 → 681 (gồm đối soát trước trap) ⇒ C_6 = 60 + max(681, 600) = 741; C_5/C_4c không đổi.
     assert "R(da_dong)=1214 R(migrate_do)=681 R(da_migrate)=185" in m.group(1), m.group(1)
-    assert "C_4c=1955 C_5=1274 C_6=741 C_7=600 C_8b=540" in m.group(1), m.group(1)
+    # L1b G3: C_8b = 60 + 140 + 480 = 680 ⇒ C_7 = 60 + max(185, 680) = 740 ⇒ C_6 = 60 + max(681, 740) = 800; C_5/C_4c không đổi.
+    assert "C_4c=1955 C_5=1274 C_6=800 C_7=740 C_8b=680" in m.group(1), m.group(1)
     assert _DAU_KHONG_VUA in ra and nk == "", "phiên 20 phút với hạn mặc định phải DỪNG trước mọi thay đổi"
 
 

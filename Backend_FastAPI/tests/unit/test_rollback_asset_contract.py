@@ -1046,8 +1046,16 @@ def _gate():
     return mod
 
 
-def _ban_ke_nguon(*duong: str) -> str:
-    return json.dumps({"schema": 2, "so_tep": len(duong), "van_tay": "x", "tep": ["a" * 64 + "  " + d for d in duong]})
+def _van_tay(tep) -> str:
+    """``van_tay`` của bản kê nguồn: sha256 các dòng ``tep``, mỗi dòng kết thúc ``\\n`` (``source-manifest.sh``)."""
+    import hashlib
+
+    return hashlib.sha256("".join(d + "\n" for d in tep).encode("utf-8")).hexdigest()
+
+
+def _ban_ke_nguon(*duong: str, van_tay: str | None = None) -> str:
+    tep = ["a" * 64 + "  " + d for d in duong]
+    return json.dumps({"schema": 2, "so_tep": len(tep), "van_tay": _van_tay(tep) if van_tay is None else van_tay, "tep": tep})
 
 
 _HANG_BE_2 = "NAV_CONTRACT_VERSION = 2\n"
@@ -1076,6 +1084,36 @@ _BANG_G4 = [
 def test_b27_luat_g4(ten, fe, ban_ke, be, cho_phep, dat, ghi_chu):
     ok, ly_do, gc = _gate().g4(fe, ban_ke, be, allow_unreadable_manifest=cho_phep)
     assert (ok, gc) == (dat, ghi_chu), (ten, ly_do)
+
+
+def test_b27_g4_ban_ke_du_so_dong_sai_dau_bam_khong_la_truoc_l1b():
+    """Codex L1b lượt 1 K3/K4: bản kê của một ảnh GỌI API menu bị sửa — dòng ``src/lib/api/navigation.ts`` thay bằng một
+    dòng đúng dạng khác, ĐỦ số dòng, giữ ``van_tay`` cũ ⇒ KHÔNG được nhận là "ảnh trước L1b" (chỉ khác ở dấu băm)."""
+    goc = ["a" * 64 + "  src/app/page.tsx", "a" * 64 + "  src/lib/api/navigation.ts"]
+    sua = ["a" * 64 + "  src/app/page.tsx", "a" * 64 + "  src/lib/api/khac.ts"]
+    ban_ke = json.dumps({"schema": 2, "so_tep": len(sua), "van_tay": _van_tay(goc), "tep": sua})
+    neo = json.dumps({"schema": 2, "so_tep": len(sua), "van_tay": _van_tay(sua), "tep": sua})
+    assert _gate().g4(None, neo, None)[2] == ["ANH_TRUOC_L1B"], "neo: cùng danh sách, dấu băm ĐÚNG ⇒ phải đạt"
+    ok, ly_do, gc = _gate().g4(None, ban_ke, None)
+    assert (ok, gc) == (False, []) and "van_tay" in ly_do, ly_do
+
+
+@pytest.mark.skipif(_BASH is None, reason="không có bash để chạy source-manifest.sh")
+def test_b27_g4_nhan_dung_ban_ke_do_source_manifest_sh_sinh(tmp_path):
+    """Một nguồn (CLAUDE.md §7): dấu băm G4 tính lại PHẢI BẰNG dấu băm ``frontend/scripts/source-manifest.sh`` (bản ảnh
+    giao diện nướng vào ``/app/.qlts-source-manifest.json``) ghi — chạy THẬT script ấy trên một cây nhỏ trước L1b."""
+    cay = tmp_path / "cay"
+    (cay / "src" / "app").mkdir(parents=True)
+    (cay / "src" / "app" / "page.tsx").write_text("export default 1\n", encoding="utf-8")
+    (cay / "package.json").write_text("{}\n", encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("NEXT_PUBLIC_")}
+    p = subprocess.run([_BASH, str(_GOC / "frontend" / "scripts" / "source-manifest.sh"), str(cay)], env=env,
+                       capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+    assert p.returncode == 0, p.stderr.decode("utf-8", "replace")
+    ban_ke = p.stdout.decode("utf-8")
+    assert json.loads(ban_ke)["so_tep"] == 3, ban_ke  # hai tệp + mục build-arg
+    ok, ly_do, gc = _gate().g4(None, ban_ke, None)
+    assert (ok, gc) == (True, ["ANH_TRUOC_L1B"]), ly_do
 
 
 # --- `rollback-up.sh` chạy THẬT với `docker` GIẢ ---------------------------------------------------------------------
@@ -1359,6 +1397,25 @@ def test_b27_xv_claude_md_va_huong_dan_deploy_di_qua_script():
     assert not [l for _, l in _lenh_noi_dong(_khoi_ma(rb)) if "git checkout" in l or _la_up_ung_dung(l)], (
         "mục Rollback của hướng dẫn deploy còn checkout + up gõ tay"
     )
+
+
+def test_b27_xv_guide_rollback_dung_thu_tu_runbook_plan_khoi_phuc_apply():
+    """Codex L1b lượt 1 K5 CHẶN: mục Rollback của hướng dẫn deploy từng có khối lệnh chạy `rollback-up.sh apply` TRƯỚC khi
+    phát lại CSDL — người trực dán cả khối là bật ảnh cũ trên lược đồ MỚI. Mục ấy trỏ về RUNBOOK §8.1 (một nguồn); nếu còn
+    lệnh lùi trong khối mã thì phải ĐÚNG thứ tự RUNBOOK: `plan` → khôi phục CSDL → `apply`."""
+    guide = _doc(DUONG_GUIDE)
+    rb = guide[guide.index("\n## Rollback"):]
+    rb = rb[: rb.index("\n---")]
+    assert "RUNBOOK §8.1" in rb, "mục Rollback không trỏ về RUNBOOK §8.1"
+    lenh = _lenh_noi_dong(_khoi_ma(rb))
+    plan = [i for i, l in lenh if re.search(r"rollback-up\.sh plan\b", l)]
+    khoi_phuc = [i for i, l in lenh if re.search(r"\bpg_restore\b|\bgunzip\b|\bpsql\b", l)]
+    ap = [i for i, l in lenh if re.search(r"rollback-up\.sh apply\b", l)]
+    if khoi_phuc or ap:
+        assert plan and max(plan) < min(khoi_phuc + ap), ("khôi phục CSDL / apply đứng TRƯỚC `plan`", plan, khoi_phuc, ap)
+    if khoi_phuc and ap:
+        assert max(khoi_phuc) < min(ap), (
+            "mục Rollback chạy `rollback-up.sh apply` TRƯỚC khi khôi phục CSDL (ảnh cũ trên lược đồ mới)", khoi_phuc, ap)
 
 
 def test_b27_xv_nguon_rollback_up_mang_du_co_compose_va_preflight_khong_goi_g4():

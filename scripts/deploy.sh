@@ -245,6 +245,16 @@ for _PH_V in $_PH_DS; do
     unset "$_PH_V"
 done
 
+# Codex L1b lượt 1 (K3 · G2): giá trị CHỤP ở trên là thứ DUY NHẤT các cổng sau đọc — nhưng
+# `source` dưới đây chạy MỌI dòng của .env.production, nên tệp ấy khai `_G2_CO_GIATRI=true`
+# (hay `_RA_SKIP_CO=1`, `_PH_DS=`, `_PH_CHUP[...]=…`) là ghi đè được giá trị đã chụp mà phép
+# "tên cờ có trong tệp" sau `source` không thấy. Khoá CHỈ-ĐỌC TRƯỚC `source`: phép gán lỗi
+# "readonly variable" ⇒ `set -e` DỪNG ngay trong `source`, trước mọi thay đổi. Một danh sách
+# cho CẢ nhóm biến chụp (ca `test_g2_bien_chup_bi_env_production_ghi_de_thi_dung`, tham số theo tên).
+readonly _RA_SKIP_CO _RA_SKIP_GIATRI _RA_REASON_CO _RA_REASON_GIATRI \
+    _DT_CO _DT_CO_GIATRI _DT_TU _DT_TU_GIATRI _G2_CO_GIATRI _PH_DS
+readonly -A _PH_CHUP
+
 # Load env vars for template substitution
 set -a
 source .env.production
@@ -410,9 +420,14 @@ else
         fi
     else
         log "G2: giao diện đòi hợp đồng menu $_G2_N — kiểm backend đang chạy..."
-        timeout -k 2 120 docker compose -f docker-compose.yml --env-file .env.production --profile production \
-            exec -T backend python -m app.scripts.kiem_hop_dong_menu --toi-thieu "$_G2_N" </dev/null \
-            || error "G2 ĐỎ — backend đang chạy KHÔNG đáp ứng hợp đồng menu $_G2_N mà giao diện sắp lên đòi (hoặc thiếu công cụ kiem_hop_dong_menu). DỪNG trước build, chưa chạm gì."
+        # Codex L1b lượt 1 (K3): rc 0 CHƯA đủ — `exec` trả 0 mà stdout rỗng / thiếu dòng KET_QUA=DAT
+        # (công cụ bị thay, lệnh nuốt đầu ra…) cũng là ĐỎ. Cùng luật với G3 (một luật đọc kết quả).
+        _G2_RA=$(timeout -k 2 120 docker compose -f docker-compose.yml --env-file .env.production --profile production \
+            exec -T backend python -m app.scripts.kiem_hop_dong_menu --toi-thieu "$_G2_N" </dev/null) \
+            || { printf '%s\n' "${_G2_RA:-}" | sed 's/^/  [G2] /'; error "G2 ĐỎ — backend đang chạy KHÔNG đáp ứng hợp đồng menu $_G2_N mà giao diện sắp lên đòi (hoặc thiếu công cụ kiem_hop_dong_menu). DỪNG trước build, chưa chạm gì."; }
+        printf '%s\n' "$_G2_RA" | sed 's/^/  [G2] /'
+        printf '%s\n' "$_G2_RA" | grep -qx 'KET_QUA=DAT' \
+            || error "G2 ĐỎ — công cụ kiem_hop_dong_menu trả 0 nhưng thiếu dòng KET_QUA=DAT (stdout rỗng / lạ). DỪNG trước build, chưa chạm gì."
         log "G2: backend đang chạy đáp ứng hợp đồng menu $_G2_N"
     fi
 fi
@@ -533,6 +548,10 @@ fi
 _dcg_het_han() { [ "$1" = "124" ] || [ "$1" = "137" ]; }
 # Vòng 7d: các hạn/bảng mà kế hoạch ngân sách PHIÊN (ngay dưới) cần — DỜI LÊN ĐÂY NGUYÊN VĂN
 # từ chỗ cũ (chờ healthy, one-off, phiên lạ, docker stop, thứ tự dịch vụ, trần trap).
+# L1b G3 (Codex lượt 1 K3): hạn của hai phép G3 sau Step 8b — MỘT nguồn cho chính lệnh G3 và cho
+# ngân sách phiên (`_ph_han_g3` ⇒ C_8b). Hằng THIẾT KẾ, không đọc môi trường.
+_G3_HAN_CONG_CU=120   # one-off `run --rm` công cụ hợp đồng menu (`timeout -k 5`)
+_G3_HAN_CURL=8        # `curl --max-time` qua SNI thật
 _HAN_HEALTH="${QLTS_HEALTH_TIMEOUT:-60}"
 case "$_HAN_HEALTH" in
     ''|*[!0-9]*) error "QLTS_HEALTH_TIMEOUT phải là số nguyên, nhận: '$_HAN_HEALTH'" ;;
@@ -643,7 +662,7 @@ _dcg_ngan_sach_trap() {
 #
 # Luật: TRƯỚC mỗi bước không đảo ngược được, phần còn lại của phiên phải ≥ hạn của bước
 # + max(dự trữ trap của pha nếu bước ấy đỏ, phần cần cho MỌI bước sau nó) — tính ngược:
-#   C_8b = H_8b + H_8c                          (sau 8b không còn nhánh lùi)
+#   C_8b = H_8b + H_G3 + H_8c                   (sau 8b không còn nhánh lùi; G3 giữa 8b và 8c)
 #   C_7  = H_78 + max(R(da_migrate), C_8b)
 #   C_6  = H_6  + max(R(migrate_do), C_7)
 #   C_5  = H_5  + max(R(da_dong), C_6)
@@ -706,10 +725,13 @@ _ph_han_4c() {
     printf '%s\n' $((11 * L + d + 3 * L + 6 * L + _DCG_HAN_PHIEN + 2 * P + 1 + 2 * P))
 }
 _ph_han_8c() { printf '%s\n' $((40 * (_DCG_HAN_LENH + 2))); }
+# H_G3 (L1b, Codex lượt 1 K3): one-off công cụ (hạn + ân hạn -k 5) + curl + 7 s biên (khởi động CLI
+# compose, sed / grep đầu ra) — G3 chạy GIỮA 8b và 8c, sau khi container ĐÃ đổi.
+_ph_han_g3() { printf '%s\n' $((_G3_HAN_CONG_CU + 5 + _G3_HAN_CURL + 7)); }
 # Phần cần (C_x) từ đầu bước <x> tới hết lượt — xem bảng ở đầu khối.
 _ph_can() {
     local c8b c7 c6 c5
-    c8b=$((_PH_H8B + $(_ph_han_8c)))
+    c8b=$((_PH_H8B + $(_ph_han_g3) + $(_ph_han_8c)))
     c7=$((_PH_H78 + $(_ph_max "$(_ph_tran_pha da_migrate)" "$c8b")))
     c6=$((_PH_H6 + $(_ph_max "$(_ph_tran_pha migrate_do)" "$c7")))
     c5=$((_PH_H5 + $(_ph_max "$(_ph_tran_pha da_dong)" "$c6")))
@@ -749,7 +771,7 @@ _ph_han_dong() {
     log "  [phiên] $2: hạn ĐỘNG ${h}s (= còn $(_ph_con_lai)s − cần $(_ph_can 4c)s từ 4c − ân hạn ${1}s)"
 }
 if [ -n "$_PH_HET" ]; then
-    _PH_BANG="phiên ${_PH_GIAY}s (đệm đóng ${_PH_DEM_DONG}s) · H_4c=$(_ph_han_4c) H_5=$_PH_H5 H_6=$_PH_H6 H_78=$_PH_H78 H_8b=$_PH_H8B H_8c=$(_ph_han_8c) · R(da_dong)=$(_ph_tran_pha da_dong) R(migrate_do)=$(_ph_tran_pha migrate_do) R(da_migrate)=$(_ph_tran_pha da_migrate) · C_4c=$(_ph_can 4c) C_5=$(_ph_can 5) C_6=$(_ph_can 6) C_7=$(_ph_can 7) C_8b=$(_ph_can 8b)"
+    _PH_BANG="phiên ${_PH_GIAY}s (đệm đóng ${_PH_DEM_DONG}s) · H_4c=$(_ph_han_4c) H_5=$_PH_H5 H_6=$_PH_H6 H_78=$_PH_H78 H_8b=$_PH_H8B H_G3=$(_ph_han_g3) H_8c=$(_ph_han_8c) · R(da_dong)=$(_ph_tran_pha da_dong) R(migrate_do)=$(_ph_tran_pha migrate_do) R(da_migrate)=$(_ph_tran_pha da_migrate) · C_4c=$(_ph_can 4c) C_5=$(_ph_can 5) C_6=$(_ph_can 6) C_7=$(_ph_can 7) C_8b=$(_ph_can 8b)"
     log "[phiên] ngân sách: $_PH_BANG"
     _PH_CON=$(_ph_con_lai)
     _PH_CAN=$(_ph_can 4c)
@@ -3175,8 +3197,8 @@ fi
 #      `--toi-thieu N` kể cả N = 0 (từ L1b backend luôn có công cụ): rc 0 VÀ dòng KET_QUA=DAT;
 #  (2) qua nginx bằng SNI THẬT (`--resolve`, không `Host:` — CLAUDE.md §10): GET
 #      /api/me/navigation không phiên ⇒ ĐÚNG 401 (route có, cưỡng chế xác thực; 404 = route mất).
-# Thời gian của hai phép KHÔNG nằm trong ngân sách pha `_ph_*` (công thức khoá bởi test) —
-# [PHẢI-ĐO] trên VPS.
+# Hạn của hai phép (`_G3_HAN_CONG_CU` + ân hạn -k 5, `_G3_HAN_CURL`) là MỘT nguồn với ngân sách
+# phiên: `_ph_han_g3` cộng chúng vào C_8b (Codex L1b lượt 1 K3) ⇒ giữ chỗ TRƯỚC khi đổi container.
 # ==== G3-BAT-DAU ====
 log "G3: kiểm hợp đồng menu trên backend MỚI (giao diện đòi $_G2_N)..."
 _g3_do() {
@@ -3185,14 +3207,19 @@ _g3_do() {
     warn "   Step 2 preflight → Step 2b 'bash scripts/rollback-up.sh plan' → Step 4 'bash scripts/rollback-up.sh apply'"
     error "G3 ĐỎ — hợp đồng menu trên backend mới KHÔNG đạt. DỪNG (marker Step 8c KHÔNG ghi)."
 }
-_G3_RA=$(timeout -k 5 120 docker compose -f docker-compose.yml --profile production --env-file .env.production \
+_G3_RA=$(timeout -k 5 "$_G3_HAN_CONG_CU" docker compose -f docker-compose.yml --profile production --env-file .env.production \
     run --rm --no-deps --entrypoint python backend -m app.scripts.kiem_hop_dong_menu --toi-thieu "$_G2_N" </dev/null) \
     || { printf '%s\n' "$_G3_RA" | sed 's/^/  [G3] /'; _g3_do "công cụ kiem_hop_dong_menu trên ảnh mới trả mã khác 0"; }
 printf '%s\n' "$_G3_RA" | sed 's/^/  [G3] /'
 printf '%s\n' "$_G3_RA" | grep -qx 'KET_QUA=DAT' || _g3_do "công cụ trả 0 nhưng thiếu dòng KET_QUA=DAT"
 command -v curl >/dev/null 2>&1 || _g3_do "thiếu curl trên máy chủ — không đo được /api/me/navigation qua SNI thật"
-_G3_MA=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 8 --retry 0 --insecure \
-    --resolve "$DOMAIN:443:127.0.0.1" "https://$DOMAIN/api/me/navigation" </dev/null 2>/dev/null) || true
+# Codex L1b lượt 1 (K3 CHẶN): đạt ⇔ rc của curl = 0 VÀ mã HTTP = 401 — CẢ HAI. Nhận header 401 rồi
+# kết nối đứt / hết giờ khi đọc thân (rc 18 / 28 / 56) KHÔNG phải phép đo đạt. Không in thân phản hồi.
+_G3_CURL_RC=0
+_G3_MA=$(curl -sS -o /dev/null -w '%{http_code}' --max-time "$_G3_HAN_CURL" --retry 0 --insecure \
+    --resolve "$DOMAIN:443:127.0.0.1" "https://$DOMAIN/api/me/navigation" </dev/null 2>/dev/null) || _G3_CURL_RC=$?
+[ "$_G3_CURL_RC" = "0" ] \
+    || _g3_do "curl GET https://$DOMAIN/api/me/navigation (SNI thật) trả rc=$_G3_CURL_RC (mã HTTP đọc được '${_G3_MA:-000}') — kết nối / hết giờ / đọc thân lỗi, không tin mã ấy"
 [ "$_G3_MA" = "401" ] || _g3_do "GET https://$DOMAIN/api/me/navigation (SNI thật, không phiên) trả '${_G3_MA:-000}', cần 401"
 log "  ✓ G3: backend mới đáp ứng hợp đồng menu $_G2_N; /api/me/navigation qua SNI thật = 401"
 # ==== G3-KET-THUC ====

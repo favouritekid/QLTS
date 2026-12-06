@@ -3122,6 +3122,10 @@ case "$*" in
             echo "ModuleNotFoundError: No module named 'app.scripts.kiem_hop_dong_menu'" >&2
             exit "$G2_EXEC_RC"
         fi
+        # Codex L1b lượt 1 K4: `exec` trả 0 mà KHÔNG in gì (công cụ bị thay / đầu ra bị nuốt).
+        [ "${G2_EXEC_RONG:-}" = "1" ] && exit 0
+        echo "KET_QUA=DAT"; exit 0 ;;
+    *" run --rm --no-deps --entrypoint python backend -m app.scripts.kiem_hop_dong_menu "*)
         echo "KET_QUA=DAT"; exit 0 ;;
 esac
 echo "docker GIẢ: lệnh lạ: $*" >&2
@@ -3202,6 +3206,46 @@ def test_b21_iii_cong_cu_thieu_hoac_do_thi_dung(tmp_path: Path) -> None:
 
 
 @_bo_qua_neu_khong_posix
+def test_b21_iii_b_exec_tra_0_ma_stdout_rong_thi_dung(tmp_path: Path) -> None:
+    """Codex L1b lượt 1 K3/K4: `exec` trả 0 nhưng KHÔNG có dòng KET_QUA=DAT (stdout rỗng) ⇒ G2 ĐỎ — rc 0 chưa đủ."""
+    p, nk = _chay_g2(tmp_path, '{"required_nav_contract": 2}\n', G2_PS="cid-be", G2_EXEC_RONG="1")
+    assert len(_exec_cong_cu(nk)) == 1, nk  # công cụ CÓ được gọi (rc 0) — đỏ phải đến từ phép đọc đầu ra
+    assert p.returncode != 0 and "thiếu dòng KET_QUA=DAT" in p.stderr, (p.stdout, p.stderr)
+    assert "G2_XONG" not in p.stdout
+
+
+# Codex L1b lượt 1 K3 (G2): các biến CHỤP trước `source .env.production` không được để tệp ấy ghi đè. Một ca / tên (sân
+# khấu THẬT: tệp env khai lại tên biến chụp) — chặn bằng `readonly` ⇒ `source` dừng với "readonly variable".
+_BIEN_CHUP = [
+    ("_G2_CO_GIATRI", "_G2_CO_GIATRI=true"),
+    ("_RA_SKIP_CO", "_RA_SKIP_CO=1"),
+    ("_RA_SKIP_GIATRI", "_RA_SKIP_GIATRI=1"),
+    ("_RA_REASON_CO", "_RA_REASON_CO=1"),
+    ("_RA_REASON_GIATRI", "_RA_REASON_GIATRI=x"),
+    ("_DT_CO", "_DT_CO=1"),
+    ("_DT_CO_GIATRI", "_DT_CO_GIATRI=1"),
+    ("_DT_TU", "_DT_TU=1"),
+    ("_DT_TU_GIATRI", "_DT_TU_GIATRI=x"),
+    ("_PH_DS", "_PH_DS="),
+    ("_PH_CHUP", "_PH_CHUP[QLTS_PHIEN_GIAY]=99999"),
+]
+
+
+@_bo_qua_neu_khong_posix
+@pytest.mark.parametrize("ten,dong", _BIEN_CHUP, ids=[b[0] for b in _BIEN_CHUP])
+def test_g2_bien_chup_bi_env_production_ghi_de_thi_dung(tmp_path: Path, ten: str, dong: str) -> None:
+    goc = _dung_san_khau(tmp_path, env_them=dong + "\n")
+    ket, nk = _chay_deploy(goc)
+    ra = (ket.stdout or "") + (ket.stderr or "")
+    assert ket.returncode != 0, f"{ten}: .env.production ghi đè biến chụp mà deploy thoát 0:\n{ra[-1500:]}"
+    assert f"{ten}: readonly variable" in ra, f"{ten}: dừng SAI lý do (không phải khoá chỉ-đọc):\n{ra[-1500:]}"
+    # `source .env.production` nằm SAU Step 1 (Step 1 chỉ `command -v` + đọc tệp) ⇒ "chưa chạm gì" = không một lời gọi
+    # docker nào, không tới Step 2.
+    assert nk == "" and (goc / "lenh.log.goi").read_text(encoding="utf-8") == "", nk[:600]
+    assert "Step 2/8" not in ra, ra[-1500:]
+
+
+@_bo_qua_neu_khong_posix
 @pytest.mark.parametrize("co,dat", [("", False), ("false", False), ("1", False), ("true", True)],
                          ids=["vang", "false", "so-1", "true"])
 def test_b21_iv_khong_container_backend(tmp_path: Path, co: str, dat: bool) -> None:
@@ -3241,3 +3285,57 @@ def test_b21_vi_g2_sau_git_pull_truoc_step3_g3_sau_8b_truoc_8c() -> None:
     assert " exec " not in than_g3, "G3 KHÔNG được `exec` sau migration (luật R1) — dùng `run --rm`"
     assert "run --rm --no-deps --entrypoint python backend -m app.scripts.kiem_hop_dong_menu" in than_g3
     assert '--resolve "$DOMAIN:443:127.0.0.1"' in than_g3 and "Host:" not in than_g3
+
+
+_CURL_GIA_G3 = r"""#!/usr/bin/env bash
+echo "curl $*" >> "$G2_LOG"
+printf '%s' "${G3_CURL_MA:-401}"
+exit "${G3_CURL_RC:-0}"
+"""
+
+
+def _chay_g3(tmp_path: Path, **env_them: str):
+    """Chạy ĐÚNG đoạn G3 của `deploy.sh` THẬT (docker + curl GIẢ). Hai hằng hạn G3 lấy từ chính `deploy.sh`."""
+    import re
+
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    for ten, noi_dung in (("docker", _DOCKER_GIA_G2), ("curl", _CURL_GIA_G3)):
+        (bin_ / ten).write_text(noi_dung, encoding="utf-8", newline="\n")
+        (bin_ / ten).chmod(0o755)
+    nhat_ky = tmp_path / "docker.log"
+    nhat_ky.write_text("", encoding="utf-8")
+    han = [d for d in _DEPLOY.read_text(encoding="utf-8").split("\n") if re.match(r"^_G3_HAN_(CONG_CU|CURL)=\d+\b", d)]
+    assert len(han) == 2, han
+    kich_ban = tmp_path / "g3.sh"
+    kich_ban.write_text(
+        "set -euo pipefail\n"
+        'log() { echo "[LOG] $*"; }\n'
+        'warn() { echo "[WARN] $*" >&2; }\n'
+        'error() { echo "[ERROR] $*" >&2; exit 1; }\n'
+        + "\n".join(han) + "\n"
+        + _doan_giua(_MOC_G3)[0]
+        + 'echo "G3_XONG"\n',
+        encoding="utf-8",
+        newline="\n",
+    )
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("G2_", "G3_", "QLTS_G2_", "_G2_", "_G3_"))}
+    env.update(PATH=f"{bin_}:{os.environ.get('PATH', '')}", G2_LOG=str(nhat_ky), DOMAIN="qlts.vi-du.invalid",
+               _G2_N="0", _RA_TAG="pre-thu", **env_them)
+    p = subprocess.run(["bash", str(kich_ban)], env=env, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, timeout=60)
+    return p, nhat_ky.read_text(encoding="utf-8")
+
+
+@_bo_qua_neu_khong_posix
+@pytest.mark.parametrize("curl_rc,dat", [("0", True), ("28", False), ("56", False)],
+                         ids=["neo-rc0-401", "rc28-het-gio-sau-401", "rc56-dut-khi-doc-than"])
+def test_b21_g3_nhan_401_ma_curl_loi_thi_dung(tmp_path: Path, curl_rc: str, dat: bool) -> None:
+    """Codex L1b lượt 1 K3 CHẶN: G3 đạt ⇔ rc của curl = 0 VÀ mã HTTP = 401. Đã nhận header 401 rồi hết giờ / đứt kết nối
+    khi đọc thân (rc 28 / 56) ⇒ ĐỎ, kể cả khi `%{http_code}` in đúng 401. Ô rc 0 là neo (đoạn trích chạy được tới cuối)."""
+    p, nk = _chay_g3(tmp_path, G3_CURL_MA="401", G3_CURL_RC=curl_rc)
+    assert [d for d in nk.splitlines() if d.startswith("curl ")], nk  # phép đo SNI có chạy
+    assert (p.returncode == 0) is dat, (p.stdout, p.stderr)
+    assert ("G3_XONG" in p.stdout) is dat
+    if not dat:
+        assert "rc=%s" % curl_rc in p.stderr and "G3 ĐỎ" in p.stderr, p.stderr
