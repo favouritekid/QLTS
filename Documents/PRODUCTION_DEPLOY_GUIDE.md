@@ -93,8 +93,8 @@ git log --oneline -3
 đủ: G2 (hợp đồng menu trên backend đang chạy, TRƯỚC build), ghim ảnh lùi Step 3b, đóng cửa ghi,
 G3 (hợp đồng menu trên backend MỚI + `/api/me/navigation` qua SNI thật), marker Step 8c. Khối
 build + `up` dưới đây là những gì script làm ở Step 4 / 7 / 8 — để ĐỌC HIỂU và đối chiếu, KHÔNG
-phải đường thay thế: dán nó là đi vòng G2 / G3 và Step 3b. Ngoại lệ DUY NHẤT còn lại là đường
-"chỉ deploy backend" ngay dưới — nó KHÔNG qua G2 / G3 (đọc cảnh báo ở đó).
+phải đường thay thế: dán nó là đi vòng G2 / G3 và Step 3b. Từ lượt L2 (giao diện đòi hợp đồng
+menu 2) KHÔNG còn ngoại lệ nào: đường tay "chỉ deploy backend" cũng đã bị gỡ (xem dưới).
 
 **QUAN TRỌNG**: Phải dùng `--env-file .env.production`. KHÔNG dùng `docker compose up` mà thiếu flag này.
 
@@ -140,20 +140,14 @@ lặng lẽ không được deploy, và không có dấu hiệu nào báo. Đư�
 (`scripts/deploy.sh`) build `--parallel` toàn bộ nên không dính; chỉ đường tay
 này mới hở.
 
-**Nếu chỉ deploy backend** (không đổi frontend) — build đủ **ba** ảnh, vì
-`up` bên dưới dựng lại cả ba.
-⚠️ Đường này **KHÔNG qua G2 / G3** (hợp đồng menu): backend đưa lên có thể mang
-`NAV_CONTRACT_VERSION` THẤP hơn số giao diện đang chạy đòi (`frontend/nav-contract.json`) ⇒
-menu sai với mọi người, không log nào báo. Hôm nay giao diện đòi 0 nên chưa hở; guard tự động
-cho đường này là NỢ của lượt L2 và PHẢI có mặt TRƯỚC lần đầu `frontend/nav-contract.json`
-đòi lớn hơn 0. Khi giao diện đã đòi lớn hơn 0: deploy backend đi qua `scripts/deploy.sh`.
-```bash
-docker compose -f docker-compose.yml --env-file .env.production --profile production \
-    build backend celery-worker celery-beat
-# ⚠️ Lệnh `up -d` dưới cũng TẠO LẠI celery-worker (hạn dừng 10 s, không ngừng nhận việc trước):
-#    làm bước 1–2 của mục 6b NGAY TRƯỚC nó, sau build; không chạy bước 3 của 6b riêng.
-docker compose -f docker-compose.yml --env-file .env.production --profile production up -d backend celery-worker celery-beat
-```
+**Nếu chỉ deploy backend** (không đổi frontend): KHÔNG có đường tay — chạy `scripts/deploy.sh`
+(lượt L2). Từ lượt L2 giao diện đòi hợp đồng menu (`frontend/nav-contract.json` = 2). Build +
+`up` riêng backend / celery đi vòng G2 / G3: backend đưa lên có thể mang `NAV_CONTRACT_VERSION`
+THẤP hơn số giao diện đang chạy đòi ⇒ menu sai với mọi người, không log nào báo. Script build đủ
+bốn ảnh từ CÙNG một cây, chạy G2 (backend đang chạy, trước build) và G3 (backend MỚI, sau build).
+Khoá tĩnh: `test_b27_xv_khong_up_backend_le_sau_build_khong_qua_cong`
+(`Backend_FastAPI/tests/unit/test_rollback_asset_contract.py`) — build riêng phía backend rồi
+`up` phía backend mà giữa hai lệnh không có bước `nav_contract_gate.py g4` ⇒ ĐỎ.
 
 **Nếu chỉ deploy frontend**: KHÔNG có đường tay — chạy `scripts/deploy.sh` (lượt L1b).
 Dựng riêng frontend (`build frontend` + `up -d frontend`) đi vòng cổng G2: giao diện

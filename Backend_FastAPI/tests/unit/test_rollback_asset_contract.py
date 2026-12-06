@@ -1426,3 +1426,88 @@ def test_b27_xv_nguon_rollback_up_mang_du_co_compose_va_preflight_khong_goi_g4()
             assert co in l, (co, l)
     pre = _doc(DUONG_PREFLIGHT)
     assert "nav_contract_gate" not in pre and "rollback-up" not in pre, "G4 không chạy trong preflight (V-B40)"
+
+
+# --- B27[xv] lượt L2 (NỢ L1b §14 Q1) — đường tay "chỉ deploy backend" phải qua cổng hợp đồng menu, hoặc bị cấm -----------
+#: Tài liệu vận hành + hướng dẫn agent mà người trực / agent chép lệnh ra chạy trên production.
+TAI_LIEU_LENH_TAY = (DUONG_GUIDE, DUONG_RUNBOOK, DUONG_CLAUDE_MD, _GOC / "AGENTS.md")
+PHIA_BACKEND = ("backend", "celery-worker", "celery-beat")
+
+
+def _dich_vu_trong(lenh: str, ten: tuple) -> set:
+    return {s for s in ten if re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(s), lenh)}
+
+
+def _up_backend_le_khong_qua_cong(van_ban: str) -> list:
+    """Lệnh trong khối mã (nối dòng ``\\``, theo THỨ TỰ tài liệu — kể cả khi build và ``up`` nằm ở hai khối khác nhau):
+    sau một ``compose … build`` dựng phía backend mà KHÔNG dựng ``frontend`` (mã backend mới, giao diện cũ), một ``compose …
+    up`` chạm phía backend chỉ được chạy nếu GIỮA hai lệnh có bước ``nav_contract_gate.py g4`` (so số giao diện đòi với hằng
+    backend). Không có ⇒ vi phạm. Build đủ bốn ảnh từ cùng một cây (có ``frontend``) ⇒ hai phía cùng mã, ca B30 G1 đã khoá
+    hai số BẰNG nhau. ``up`` không có build phía backend đứng trước (dựng lại cùng ảnh — cần gạt, xoay bí mật) không thuộc
+    phạm vi khoá này."""
+    pham, build_le, co_cong = [], None, False
+    for _, lenh in _lenh_noi_dong(_khoi_ma(van_ban)):
+        if "..." in lenh:
+            continue
+        if re.search(r"nav_contract_gate\.py\s+g4\b", lenh):
+            co_cong = True
+            continue
+        if "compose" not in lenh:
+            continue
+        la_up = re.search(r"\sup(\s|$)", lenh) is not None
+        if la_up and re.search(r"\s--build(\s|$)", lenh):  # `up --build` = build + up trong MỘT lệnh, không chỗ chen cổng
+            dv = _dich_vu_trong(lenh.split(" up", 1)[1], PHIA_BACKEND + ("frontend",))
+            if dv & set(PHIA_BACKEND) and "frontend" not in dv:
+                pham.append("`%s` (up --build riêng phía backend)" % lenh[:160])
+            continue
+        if re.search(r"\sbuild(\s|$)", lenh):
+            sau_build = lenh.split(" build", 1)[1]
+            dv = _dich_vu_trong(sau_build, PHIA_BACKEND + ("frontend",))
+            if dv:  # build chỉ nginx không đổi phía ứng dụng
+                build_le = lenh if (dv & set(PHIA_BACKEND)) and "frontend" not in dv else None
+                co_cong = False
+            continue
+        if la_up and build_le and not co_cong and _dich_vu_trong(lenh, PHIA_BACKEND):
+            pham.append("`%s` sau `%s`" % (lenh[:160], build_le[:120]))
+    return pham
+
+
+def test_b27_xv_khong_up_backend_le_sau_build_khong_qua_cong():
+    """Từ lượt L2 giao diện đòi hợp đồng menu > 0. Đường tay build + ``up`` riêng backend đi vòng G2 / G3 của
+    ``scripts/deploy.sh`` ⇒ backend mang ``NAV_CONTRACT_VERSION`` thấp hơn số giao diện đang chạy đòi ⇒ menu sai với mọi
+    người, không log. Codex L1b lượt 1–2: guard PHẢI có mặt trước lần đầu ``nav-contract.json`` đòi > 0 (chính lượt L2)."""
+    doi = json.loads((_GOC / "frontend" / "nav-contract.json").read_text(encoding="utf-8"))["required_nav_contract"]
+    assert doi > 0, "giao diện chưa đòi hợp đồng — khoá này vẫn phải chạy (NỢ L1b), nhưng neo L2 đã đổi"
+    pham, so_lenh = [], 0
+    for duong in TAI_LIEU_LENH_TAY:
+        assert duong.is_file(), "thiếu %s" % duong
+        van_ban = _doc(duong)
+        so_lenh += sum(1 for _, l in _lenh_noi_dong(_khoi_ma(van_ban)) if "compose" in l)
+        pham += ["%s: %s" % (duong.name, p) for p in _up_backend_le_khong_qua_cong(van_ban)]
+    assert so_lenh >= 20, "bộ đọc lệnh đã mù: %d lệnh compose" % so_lenh  # neo: không xanh rỗng
+    assert not pham, "đường tay build + `up` riêng backend không qua cổng hợp đồng menu:\n  " + "\n  ".join(pham)
+
+
+_KHOI = "```bash\n%s\n```\n"
+_BUILD_BE = "docker compose -f docker-compose.yml --env-file .env.production --profile production \\\n    build backend celery-worker celery-beat"
+_UP_BE = "docker compose -f docker-compose.yml --env-file .env.production --profile production up -d backend celery-worker celery-beat"
+_CONG = "python3 -I scripts/nav_contract_gate.py g4 --frontend-contract fc.json --manifest-absent --backend-contract nc.py"
+
+
+@pytest.mark.parametrize(
+    "ten,van_ban,dat",
+    [
+        ("build-up-le-cung-khoi", _KHOI % (_BUILD_BE + "\n" + _UP_BE), False),
+        ("build-va-up-o-hai-khoi", _KHOI % _BUILD_BE + "\nvăn xuôi\n\n" + _KHOI % _UP_BE, False),
+        ("up-chi-celery-sau-build-le", _KHOI % (_BUILD_BE + "\ndocker compose up -d --no-deps celery-beat"), False),
+        ("cong-g4-giua-build-va-up", _KHOI % (_BUILD_BE + "\n" + _CONG + "\n" + _UP_BE), True),
+        ("cong-chi-doc-giao-dien-khong-du", _KHOI % (_BUILD_BE + "\npython3 -I scripts/nav_contract_gate.py doc-giao-dien x\n" + _UP_BE), False),
+        ("cong-dat-TRUOC-build", _KHOI % (_CONG + "\n" + _BUILD_BE + "\n" + _UP_BE), False),
+        ("build-du-bon-anh", _KHOI % (_BUILD_BE + " frontend nginx\n" + _UP_BE), True),
+        ("up-khong-build-dung-lai-anh", _KHOI % _UP_BE, True),
+        ("up-build-mot-lenh", _KHOI % _UP_BE.replace("up -d", "up -d --build"), False),
+        ("lenh-trong-van-xuoi-khong-tinh", _BUILD_BE.replace("\\\n    ", "") + "\n" + _UP_BE + "\n", True),
+    ],
+)
+def test_b27_xv_bo_do_up_backend_le_mau(ten, van_ban, dat):
+    assert (_up_backend_le_khong_qua_cong(van_ban) == []) is dat, (ten, _up_backend_le_khong_qua_cong(van_ban))
