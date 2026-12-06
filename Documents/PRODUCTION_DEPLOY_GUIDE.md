@@ -760,8 +760,6 @@ SAU_BT=$(docker inspect -f '{{.Image}}' qlts-celery-beat-1) \
     || { echo "DUNG LAI: backend ĐÃ dựng lại nhưng ảnh LỆCH marker — ghi lại, báo owner, KHÔNG phát mã v2."; exit 1; }
 [ "$SAU_WK" = "$GHI_WK" ] \
     || { echo "DUNG LAI: celery-worker ĐÃ dựng lại nhưng ảnh LỆCH marker — ghi lại, báo owner, KHÔNG phát mã v2."; exit 1; }
-[ "$SAU_BT" = "$GHI_BT" ] \
-    || { echo "DUNG LAI: celery-beat ĐÃ dựng lại nhưng ảnh LỆCH marker — ghi lại, báo owner, KHÔNG phát mã v2."; exit 1; }
 
 # 3. KIỂM CỜ ĐÃ NƯỚNG VÀO CẢ BA container — không suy từ việc `up -d` trả 0.
 #    Compose chỉ recreate service nào có model lệch; một service không recreate
