@@ -44,7 +44,107 @@ _HANDLED_EVENT_NAMES = frozenset({
     "user_unfollow_oa",
     "user_feedback",
 })
-#: Nhãn cố định cho mọi ``event_name`` ngoài tập trên (chuỗi lạ, không phải ``str``, quá dài…).
+#: Tên sự kiện Zalo "BIẾT nhưng KHÔNG xử lý": router KHÔNG rẽ nhánh theo các tên này (không phép
+#: so nào dùng tập này) — chỉ để log nhận ghi đúng tên thay vì ``unknown``. Nguồn: tài liệu webhook
+#: chính thức của Zalo (developers.zalo.me/docs — Official Account Webhook + ZBS Template Message
+#: Webhook), đọc 06-12-2026; bản kê: ``TEN-SU-KIEN-ZALO-TAI-LIEU-2026-12-06.md`` mục A + B, trừ tên
+#: đã thuộc :data:`_HANDLED_EVENT_NAMES`. Viết cứng từng chuỗi, so khớp NGUYÊN chuỗi (không mẫu /
+#: tiền tố / chuẩn hoá) ⇒ log chỉ nhận hằng trong mã, người gửi không tự chọn được chữ vào log.
+#: ``follow`` / ``unfollow`` là tên THẬT theo tài liệu hiện hành (nhánh ``user_follow_oa`` /
+#: ``user_unfollow_oa`` bên dưới là tên cũ — đổi nhánh là NỢ riêng, ngoài Z1).
+#: Hai tập KHÔNG được giao nhau (ca test khoá).
+_KNOWN_UNHANDLED_EVENT_NAMES = frozenset({
+    # OA — tin nhắn người dùng gửi
+    "user_send_text",
+    "user_send_image",
+    "user_send_link",
+    "user_send_audio",
+    "user_send_video",
+    "user_send_sticker",
+    "user_send_location",
+    "user_send_business_card",
+    "user_send_file",
+    # OA — bấm "Nhắn tin", thả cảm xúc
+    "user_click_chatnow",
+    "user_reacted_message",
+    "oa_reacted_message",
+    # OA — OA gửi (``oa_send_text`` đã thuộc tập xử lý)
+    "oa_send_image",
+    "oa_send_gif",
+    "oa_send_list",
+    "oa_send_file",
+    "oa_send_sticker",
+    # OA — OA gửi người dùng ẩn danh
+    "oa_send_anonymous_text",
+    "oa_send_anonymous_image",
+    "oa_send_anonymous_file",
+    "oa_send_anonymous_sticker",
+    # OA — người dùng ẩn danh gửi
+    "anonymous_send_text",
+    "anonymous_send_image",
+    "anonymous_send_file",
+    "anonymous_send_sticker",
+    # OA — đã xem (``user_received_message`` đã thuộc tập xử lý)
+    "user_seen_message",
+    # Nhóm chat GMF
+    "create_group",
+    "user_join_group",
+    "user_request_join_group",
+    "accept_request_join_group",
+    "reject_request_join_group",
+    "add_group_admin",
+    "remove_group_admin",
+    "update_group_info",
+    "user_out_group",
+    "delete_group",
+    # Nhóm chat GMF — OA gửi tin trong nhóm
+    "oa_send_group_text",
+    "oa_send_group_image",
+    "oa_send_group_link",
+    "oa_send_group_audio",
+    "oa_send_group_location",
+    "oa_send_group_video",
+    "oa_send_group_business_card",
+    "oa_send_group_sticker",
+    "oa_send_group_gif",
+    "oa_send_group_file",
+    # Nhóm chat GMF — người dùng gửi tin trong nhóm
+    "user_send_group_text",
+    "user_send_group_image",
+    "user_send_group_link",
+    "user_send_group_audio",
+    "user_send_group_video",
+    "user_send_group_business_card",
+    "user_send_group_sticker",
+    "user_send_group_gif",
+    "user_send_group_file",
+    # Gọi thoại
+    "oa_send_consent",
+    "user_reply_consent",
+    "user_call_oa",
+    "oa_call_user",
+    # Extension
+    "extension_purchased",
+    # Quản lý
+    "user_submit_info",
+    "follow",
+    "unfollow",
+    "add_user_to_tag",
+    "remove_user_from_tag",
+    "remove_tag",
+    "widget_interaction_accepted",
+    "widget_failed_to_sync_user_external_id",
+    "user_withdraw",
+    "update_user_info",
+    # ZBS Template Message (``user_feedback`` / ``user_received_message`` đã thuộc tập xử lý)
+    "change_template_status",
+    "change_template_quality",
+    "user_click_response_button",
+    "change_oa_daily_quota",
+    "event_journey_time_out",
+    "event_journey_acknowledged",
+})
+#: Nhãn cố định cho mọi ``event_name`` ngoài HAI tập trên (chuỗi lạ, không phải ``str``, quá dài…).
 UNKNOWN_EVENT_LABEL = "unknown"
 #: Định danh CÓ mặt nhưng sai khuôn: ghi "có", KHÔNG ghi giá trị.
 INVALID_ID_LABEL = "<invalid>"
@@ -62,9 +162,10 @@ _ZALO_UID_RE = re.compile(r"[0-9]{1,32}")
 
 
 def _safe_event_label(value: Any) -> str:
-    """``event_name`` cho LOG: tên thuộc :data:`_HANDLED_EVENT_NAMES` giữ nguyên, còn lại
+    """``event_name`` cho LOG: tên thuộc :data:`_HANDLED_EVENT_NAMES` hoặc
+    :data:`_KNOWN_UNHANDLED_EVENT_NAMES` (khớp NGUYÊN chuỗi, đúng kiểu ``str``) giữ nguyên, còn lại
     :data:`UNKNOWN_EVENT_LABEL`. KHÔNG dùng để rẽ nhánh."""
-    if type(value) is str and value in _HANDLED_EVENT_NAMES:
+    if type(value) is str and (value in _HANDLED_EVENT_NAMES or value in _KNOWN_UNHANDLED_EVENT_NAMES):
         return value
     return UNKNOWN_EVENT_LABEL
 
