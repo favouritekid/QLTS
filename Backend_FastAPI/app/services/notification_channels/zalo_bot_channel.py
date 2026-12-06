@@ -142,6 +142,13 @@ class ZaloBotChannel(BaseChannel):
                 provider_message_id=result.message_id,
             )
 
+        # Z1 / Codex lượt 1 K2: phần MÃ của chữ lỗi giữ phân loại 65c5915a cho mọi dạng mã
+        # thô (một nguồn: ``zalo_error_code_text``); mã thô KHÔNG ra log / chữ.
+        from app.gateways.zalo import zalo_error_code_text
+        from app.tasks.delivery_tasks import PERMANENT_ERRORS
+
+        raw_code = result.raw_error_code if result.raw_error_code is not None else result.error_code
+        code_text = zalo_error_code_text(raw_code, "Zalo Bot error", PERMANENT_ERRORS)
         log.warning(
             "zalo_bot delivery failed",
             delivery_id=delivery.id,
@@ -157,7 +164,7 @@ class ZaloBotChannel(BaseChannel):
             failed_ids=[delivery.user_id],
             # Tag with channel prefix so PERMANENT_ERRORS can match
             # specific Zalo Bot codes if/when classification is added.
-            error_message=f"Zalo Bot error {result.error_code}: {result.error_message}",
+            error_message=f"Zalo Bot error {code_text}: {result.error_message}",
             delivery_id=delivery.id,
         )
 
