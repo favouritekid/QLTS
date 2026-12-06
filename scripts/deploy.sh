@@ -252,7 +252,7 @@ done
 # "readonly variable" ⇒ `set -e` DỪNG ngay trong `source`, trước mọi thay đổi. Một danh sách
 # cho CẢ nhóm biến chụp (ca `test_g2_bien_chup_bi_env_production_ghi_de_thi_dung`, tham số theo tên).
 readonly _RA_SKIP_CO _RA_SKIP_GIATRI _RA_REASON_CO _RA_REASON_GIATRI \
-    _DT_CO _DT_CO_GIATRI _DT_TU _DT_TU_GIATRI _G2_CO_GIATRI _PH_DS
+    _DT_CO _DT_CO_GIATRI _DT_TU _DT_TU_GIATRI _PH_DS
 readonly -A _PH_CHUP
 
 # Load env vars for template substitution
