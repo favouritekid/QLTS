@@ -1260,7 +1260,7 @@ def _chay_deploy(
     moi_truong.update(kich_ban)
     _chi_chay_tren_posix()
     ket = subprocess.run(
-        [_BASH, "scripts/deploy.sh"] if _boc is None else [_BASH, "-c", _boc + "\nbash scripts/deploy.sh"],
+        ["bash", "scripts/deploy.sh"] if _boc is None else [_BASH, "-c", _boc + "\nbash scripts/deploy.sh"],
         cwd=str(goc),
         env=moi_truong,
         # stdin RỖNG xác định: stub đọc stdin của từng lời gọi docker để biết dữ
