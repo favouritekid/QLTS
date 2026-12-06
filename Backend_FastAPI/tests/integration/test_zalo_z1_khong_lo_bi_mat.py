@@ -1366,6 +1366,109 @@ def test_z1_k2a_bang_nhan_su_kien(gia_tri, ky_vong):
     assert _safe_event_label(gia_tri) == ky_vong
 
 
+# ===========================================================================
+# Codex lượt 3 — tập tên "biết nhưng không xử lý" (log nhận giữ đúng tên, KHÔNG phải nhánh)
+# ===========================================================================
+
+#: Bản chép TAY danh sách tài liệu Zalo (``TEN-SU-KIEN-ZALO-TAI-LIEU-2026-12-06.md`` mục A + B, trừ tên
+#: router đã xử lý). Khoá CẢ số lượng lẫn nội dung của ``_KNOWN_UNHANDLED_EVENT_NAMES``.
+_TEN_BIET_KHONG_XU_LY = (
+    "user_send_text", "user_send_image", "user_send_link", "user_send_audio", "user_send_video",
+    "user_send_sticker", "user_send_location", "user_send_business_card", "user_send_file",
+    "user_click_chatnow", "user_reacted_message", "oa_reacted_message",
+    "oa_send_image", "oa_send_gif", "oa_send_list", "oa_send_file", "oa_send_sticker",
+    "oa_send_anonymous_text", "oa_send_anonymous_image", "oa_send_anonymous_file", "oa_send_anonymous_sticker",
+    "anonymous_send_text", "anonymous_send_image", "anonymous_send_file", "anonymous_send_sticker",
+    "user_seen_message",
+    "create_group", "user_join_group", "user_request_join_group", "accept_request_join_group",
+    "reject_request_join_group", "add_group_admin", "remove_group_admin", "update_group_info",
+    "user_out_group", "delete_group",
+    "oa_send_group_text", "oa_send_group_image", "oa_send_group_link", "oa_send_group_audio",
+    "oa_send_group_location", "oa_send_group_video", "oa_send_group_business_card", "oa_send_group_sticker",
+    "oa_send_group_gif", "oa_send_group_file",
+    "user_send_group_text", "user_send_group_image", "user_send_group_link", "user_send_group_audio",
+    "user_send_group_video", "user_send_group_business_card", "user_send_group_sticker", "user_send_group_gif",
+    "user_send_group_file",
+    "oa_send_consent", "user_reply_consent", "user_call_oa", "oa_call_user",
+    "extension_purchased",
+    "user_submit_info", "follow", "unfollow", "add_user_to_tag", "remove_user_from_tag", "remove_tag",
+    "widget_interaction_accepted", "widget_failed_to_sync_user_external_id", "user_withdraw", "update_user_info",
+    "change_template_status", "change_template_quality", "user_click_response_button",
+    "change_oa_daily_quota", "event_journey_time_out", "event_journey_acknowledged",
+)
+
+
+def test_z1_l3_hai_tap_ten_su_kien_khong_giao_nhau():
+    """Tập "biết nhưng không xử lý" KHÔNG chứa tên nào của tập rẽ nhánh (một tên chỉ ở MỘT tập)."""
+    from app.routers.zalo_webhooks import _HANDLED_EVENT_NAMES, _KNOWN_UNHANDLED_EVENT_NAMES
+
+    assert _HANDLED_EVENT_NAMES and _KNOWN_UNHANDLED_EVENT_NAMES, "HẠ TẦNG: tập rỗng"
+    assert not (_HANDLED_EVENT_NAMES & _KNOWN_UNHANDLED_EVENT_NAMES), "hai tập giao nhau: %s" % sorted(
+        _HANDLED_EVENT_NAMES & _KNOWN_UNHANDLED_EVENT_NAMES)
+
+
+def test_z1_l3_tap_biet_khong_xu_ly_dung_danh_sach_tai_lieu():
+    """Tập mới BẰNG ĐÚNG danh sách tài liệu (76 tên): thêm / bớt / đổi một tên ⇒ đỏ."""
+    from app.routers.zalo_webhooks import _KNOWN_UNHANDLED_EVENT_NAMES
+
+    assert len(_TEN_BIET_KHONG_XU_LY) == len(set(_TEN_BIET_KHONG_XU_LY)) == 76, "HẠ TẦNG: bản chép trong test lệch"
+    assert _KNOWN_UNHANDLED_EVENT_NAMES == frozenset(_TEN_BIET_KHONG_XU_LY), "tập lệch tài liệu: thừa %s, thiếu %s" % (
+        sorted(_KNOWN_UNHANDLED_EVENT_NAMES - set(_TEN_BIET_KHONG_XU_LY)),
+        sorted(set(_TEN_BIET_KHONG_XU_LY) - _KNOWN_UNHANDLED_EVENT_NAMES))
+
+
+class _ChuoiCon(str):
+    pass
+
+
+#: Tên GẦN GIỐNG tên thuộc tập mới ⇒ vẫn ``unknown`` (không chuẩn hoá, không tiền tố, không mẫu).
+_TEN_GAN_GIONG = {
+    "hoa_Follow": "Follow",
+    "hoa_USER_SEND_TEXT": "USER_SEND_TEXT",
+    "hoa_tron_User_send_text": "User_send_text",
+    "cach_dau": " user_send_text",
+    "cach_cuoi": "user_send_text ",
+    "cach_dau_follow": " follow",
+    "tab_cuoi": "follow\t",
+    "xuong_dong_cuoi": "user_send_text\n",
+    "xuong_dong_cuoi_follow": "follow\n",
+    "thua_ky_tu": "user_send_textx",
+    "thua_ky_tu_follow": "followx",
+    "thua_khong_rong": "user_send_text​",
+    "chi_tien_to": "user_send_",
+    "chi_tien_to_nhom": "oa_send_group_",
+    "thieu_ky_tu_cuoi": "follo",
+    "cyrillic_e": "user_sеnd_text",
+    "cyrillic_o": "fоllow",
+    "danh_sach": ["user_send_text"],
+    "doi_tuong": {"event_name": "user_send_text"},
+    "lop_con_str": _ChuoiCon("user_send_text"),
+}
+
+
+@pytest.mark.parametrize("dang", sorted(_TEN_GAN_GIONG))
+def test_z1_l3_ten_gan_giong_van_la_unknown(dang):
+    """Bảng tên gần giống tên "biết nhưng không xử lý" ⇒ ``unknown`` (khớp NGUYÊN chuỗi, đúng ``str``)."""
+    from app.routers.zalo_webhooks import UNKNOWN_EVENT_LABEL, _safe_event_label
+
+    assert _safe_event_label(_TEN_GAN_GIONG[dang]) == UNKNOWN_EVENT_LABEL
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ten", ["user_send_text", "follow"])
+async def test_z1_l3_ten_biet_khong_xu_ly_log_nhan_giu_dung_ten(ten):
+    """(a) Router THẬT: tên thuộc tập mới ⇒ sự kiện ``Zalo webhook received`` CÓ mặt với ĐÚNG tên đó
+    (không còn ``unknown``). Không cần CSDL."""
+    from app.gateways.zalo import zalo_gateway
+
+    with patch.object(zalo_gateway, "verify_webhook_signature", return_value=False), \
+            structlog.testing.capture_logs() as cap:
+        r = await _goi_webhook({"event_name": ten, "sender": {"id": "1234567890"}})
+    assert r.status_code == 200 and r.json() == {"status": "ok"}, "HẠ TẦNG: %s %s" % (r.status_code, r.text)
+    assert _co_su_kien(cap, "Zalo webhook received", event_name=ten, signature_valid=False), (
+        "log nhận không giữ đúng tên %r: %s" % (ten, _su_kien_tho(cap)))
+
+
 #: Dạng định danh lạ mang dấu (giá trị JSON tự do).
 _DANG_ID_LA = {
     "chuoi_tu_do": lambda d: "id la %s" % d,
