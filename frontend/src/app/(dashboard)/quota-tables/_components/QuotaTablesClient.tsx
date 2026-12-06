@@ -11,8 +11,11 @@ import { useMemo, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { readApiError } from "@/lib/error-handler"
+import { useIdentityKeyPart } from "@/hooks/useIdentityKeyPart"
+import { useQuotaTableAccess } from "@/hooks/useQuotaTableAccess"
 import { useQuotaTable } from "@/lib/hooks/use-quota-tables"
 import { draftFromTable, memberLabel } from "@/lib/quota-tables/draft"
+import { chooseInitialYear, yearWindow } from "@/lib/quota-tables/initial-year"
 import { describeQuotaTableError, isQuotaTableNotFound, serverAllows } from "@/lib/quota-tables/messages"
 import { parseYearAcademicInfos, type QuotaYearAcademicInfo } from "@/lib/zod/quota-tables"
 
@@ -36,15 +39,51 @@ export function buildMemberOptions(infos: QuotaYearAcademicInfo[]): MemberOption
     .sort((a, b) => a.label.localeCompare(b.label, "vi"))
 }
 
-function buildYearOptions(): number[] {
-  const current = new Date().getFullYear()
-  return Array.from({ length: 6 }, (_, i) => current - 2 + i)
+/**
+ * Lượt L2 §2.12: năm mở mặc định theo năm MÁY CHỦ đang xét (`useQuotaTableAccess`), quyết ở MỘT hàm thuần
+ * `chooseInitialYear`. Chưa có câu trả lời ⇒ khung chờ, KHÔNG dựng phần bảng ⇒ không request `…/quota-tables/<năm>` nào
+ * (tránh hỏi năm trình duyệt rồi đổi). Năm đã chọn được GIỮ cho người hiện hành (làm mới nền của API năm lỗi về sau không
+ * nhảy năm, không mất bản đang sửa); đổi người ⇒ chọn lại.
+ */
+export function QuotaTablesClient({ initialYear }: { initialYear?: number }) {
+  const access = useQuotaTableAccess({ enabled: initialYear === undefined })
+  const [who, role] = useIdentityKeyPart()
+  const person = `${who ?? ""}|${role ?? ""}`
+  const [browserYear] = useState(() => new Date().getFullYear())
+  const [chosen, setChosen] = useState<{ person: string; year: number; windowBase: number } | null>(null)
+
+  let current = chosen !== null && chosen.person === person ? chosen : null
+  if (current === null) {
+    const choice = chooseInitialYear(initialYear, access, browserYear)
+    if (choice.kind === "year") {
+      current = { person, year: choice.year, windowBase: choice.windowBase }
+      setChosen(current)
+    }
+  }
+
+  if (current === null) {
+    return (
+      <div className="container mx-auto space-y-6 p-6">
+        <h1 className="text-2xl font-semibold">Bảng chỉ tiêu năm</h1>
+        <p role="status" className="text-sm text-muted-foreground" data-testid="cho-nam-bang-chi-tieu">
+          Đang tải bảng chỉ tiêu…
+        </p>
+      </div>
+    )
+  }
+  return (
+    <QuotaTablesForYear
+      key={`${current.person}#${current.year}`}
+      startYear={current.year}
+      windowBase={current.windowBase}
+    />
+  )
 }
 
-export function QuotaTablesClient({ initialYear }: { initialYear?: number }) {
-  const [year, setYear] = useState<number>(() => initialYear ?? new Date().getFullYear())
+function QuotaTablesForYear({ startYear, windowBase }: { startYear: number; windowBase: number }) {
+  const [year, setYear] = useState<number>(startYear)
   const [mode, setMode] = useState<"view" | "edit">("view")
-  const yearOptions = buildYearOptions()
+  const yearOptions = yearWindow(windowBase)
   const table = useQuotaTable(year)
 
   const err = table.error ? readApiError(table.error) : null

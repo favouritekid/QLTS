@@ -16,10 +16,10 @@
  */
 import { useCallback, useMemo } from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import axios from "axios"
 
 import { getMyNavigation } from "@/lib/api/navigation"
 import { identityKeyPart } from "@/lib/auth/identity-key"
+import { retryOnceUnless4xx } from "@/lib/navigation/retry-policy"
 import { deriveServerGateState } from "@/lib/navigation/server-gate-state"
 import type { ServerNavPermission } from "@/lib/navigation/visibility"
 
@@ -36,12 +36,6 @@ type NavIdentity = { id?: number | null; role?: string | null } | null | undefin
 
 export function navigationPermissionsKey(user: NavIdentity) {
   return ["me", "navigation", ...identityKeyPart(user)] as const
-}
-
-/** 4xx (kể cả 401 / 403 / 404) không tự thử; 5xx / mạng / sai dạng: thử lại đúng một lần. */
-function retryOnceUnless4xx(failureCount: number, error: unknown): boolean {
-  if (axios.isAxiosError(error) && error.response && error.response.status < 500) return false
-  return failureCount < 1
 }
 
 /**
