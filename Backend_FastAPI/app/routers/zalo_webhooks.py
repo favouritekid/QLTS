@@ -127,7 +127,6 @@ _KNOWN_UNHANDLED_EVENT_NAMES = frozenset({
     "extension_purchased",
     # Quản lý
     "user_submit_info",
-    "follow",
     "unfollow",
     "add_user_to_tag",
     "remove_user_from_tag",
