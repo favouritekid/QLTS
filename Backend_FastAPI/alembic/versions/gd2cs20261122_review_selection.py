@@ -161,7 +161,7 @@ FUNCTION_SIGNATURES = ("admission_review_selection_guard()",)
 #    toán kế thừa cán bộ; Admin wildcard. Kế toán KHÔNG deny: cổng ``require_review_secretary`` trả 404 như người chưa gán.
 # ---------------------------------------------------------------------------------------------------------------------
 _SECRETARY_OBJECTS = (
-    ("/api/admission-config/quota-tables/{academic_year}", "GET"),
+    ("/api/admission-config/quota-tables/{academic_year}6", "GET"),
     ("/api/admission-config/review-sessions/{session_id}/selections", "GET"),
     ("/api/admission-config/review-sessions/{session_id}/selections/{profile_id}", "GET"),
     ("/api/admission-config/review-sessions/{session_id}/selections/{profile_id}", "PUT"),
