@@ -46,7 +46,7 @@ try:
     # ``configure_logging`` ở ``app/main.py``) log bằng structlog MẶC ĐỊNH ra stdout (CI run 47481182941, ca B23[do]). Đầu ra
     # của công cụ vào log Deploy của kho PUBLIC ⇒ chữ lúc nạp KHÔNG ra stdout, cũng KHÔNG ra stderr (Codex L1b lượt 1 K2: bản
     # trước chuyển sang stderr ⇒ IP vẫn lọt): nuốt hẳn. Lỗi nạp vẫn báo — ở cửa ra ``thoat_cli_an_toan`` bên dưới (mô tả an toàn).
-    with contextlib.redirect_stdout(_IMPORT_STDOUT_SINK):
+    with contextlib.redirect_stdout(sys.stderr):
         import casbin
         from casbin_async_sqlalchemy_adapter import Adapter as AsyncCasbinAdapter
         from sqlalchemy import select
