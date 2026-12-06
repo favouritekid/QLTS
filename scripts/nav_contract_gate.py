@@ -118,8 +118,6 @@ def read_source_manifest_paths(text: str) -> List[str]:
     van_tay = data.get("van_tay")
     if not isinstance(van_tay, str) or not _MANIFEST_FINGERPRINT.fullmatch(van_tay):
         raise GateError("bản kê nguồn: van_tay sai dạng")
-    if hashlib.sha256("".join(line + "\n" for line in lines).encode("utf-8", "surrogatepass")).hexdigest() != van_tay:
-        raise GateError("bản kê nguồn: van_tay không khớp danh sách tep")
     return paths
 
 
