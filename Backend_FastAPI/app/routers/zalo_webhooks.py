@@ -151,7 +151,7 @@ INVALID_ID_LABEL = "<invalid>"
 
 #: ``msg_id`` của Zalo: chuỗi chữ-số (Zalo trả chuỗi hex; dữ liệu thử dùng ``_`` / ``-``),
 #: dài tối đa bằng cột lưu nó ``notification_delivery.provider_message_id`` = ``String(128)``.
-_MSG_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
+_MSG_ID_RE = re.compile(r"[\w-]{1,128}")
 #: ``tracking_id`` do CHÍNH hệ thống phát: ``delivery_<id>`` (``zalo_channel.py``:
 #: ``f"delivery_{delivery.id}"``) và ``survey_<16 hex>`` (``admission_tasks.py``:
 #: ``f"survey_{uuid.uuid4().hex[:16]}"``).
