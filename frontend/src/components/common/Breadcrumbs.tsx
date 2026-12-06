@@ -1,6 +1,10 @@
 /**
  * Breadcrumbs Component
  * Displays navigation breadcrumb trail based on current route
+ *
+ * Lượt L2 (kế hoạch bản 4 §2.6, owner Q-L2-7): crumb KHÔNG cuối chỉ là liên kết khi mục SỞ HỮU đích hiệu lực của nó đang
+ * hiện trong menu của người này (`isPathVisible(navTargetOf(path), …)` — cùng chuỗi lọc vai → cờ → quyền máy chủ); ngược
+ * lại chữ thường. Crumb đầu `/dashboard` (trang chủ — PV-4) giữ liên kết.
  */
 
 "use client";
@@ -9,13 +13,18 @@ import Link from "next/link";
 import { ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useNavigation } from "@/hooks/useNavigation";
+import { useVisibleNavigation } from "@/hooks/useVisibleNavigation";
+import { isPathVisible, navTargetOf } from "@/lib/navigation/visibility";
 
 interface BreadcrumbsProps {
   className?: string;
 }
 
+const HOME_CRUMB_PATH = "/dashboard";
+
 export function Breadcrumbs({ className }: BreadcrumbsProps) {
   const { breadcrumbs } = useNavigation();
+  const { navigation, role } = useVisibleNavigation();
 
   if (breadcrumbs.length === 0) {
     return null;
@@ -32,6 +41,8 @@ export function Breadcrumbs({ className }: BreadcrumbsProps) {
     >
       {breadcrumbs.map((crumb, index) => {
         const isLast = index === breadcrumbs.length - 1;
+        const isHome = index === 0 && crumb.path === HOME_CRUMB_PATH;
+        const linkable = isHome || isPathVisible(navTargetOf(crumb.path), navigation, role);
 
         return (
           <div
@@ -46,7 +57,7 @@ export function Breadcrumbs({ className }: BreadcrumbsProps) {
               <span className="font-semibold text-foreground px-2 py-1 rounded-md bg-muted/50">
                 {crumb.label}
               </span>
-            ) : (
+            ) : linkable ? (
               <Link
                 href={crumb.path}
                 className={cn(
@@ -58,6 +69,8 @@ export function Breadcrumbs({ className }: BreadcrumbsProps) {
               >
                 {crumb.label}
               </Link>
+            ) : (
+              <span className="text-muted-foreground px-2 py-1">{crumb.label}</span>
             )}
           </div>
         );

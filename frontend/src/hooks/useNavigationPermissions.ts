@@ -21,13 +21,10 @@ import axios from "axios"
 import { getMyNavigation } from "@/lib/api/navigation"
 import { identityKeyPart } from "@/lib/auth/identity-key"
 import { deriveServerGateState } from "@/lib/navigation/server-gate-state"
+import type { ServerNavPermission } from "@/lib/navigation/visibility"
 
-/** Tập `href` máy chủ cho phép — chỉ có khi `status === "ready"`. */
-export type NavigationPermission =
-  | { status: "idle" }
-  | { status: "loading" }
-  | { status: "error" }
-  | { status: "ready"; hrefs: ReadonlySet<string> }
+/** Tập `href` máy chủ cho phép — chỉ có khi `status === "ready"` (cùng kiểu với bước lọc 3 của `visibility.ts`). */
+export type NavigationPermission = ServerNavPermission
 
 export interface NavigationPermissionsResult {
   permission: NavigationPermission
