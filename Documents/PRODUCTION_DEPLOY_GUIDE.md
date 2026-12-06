@@ -614,33 +614,39 @@ docker exec qlts-postgres-1 psql -U qlts -d qlts_production -c "
 
 Nếu deploy lỗi nghiêm trọng:
 
-MỘT quy trình duy nhất, MỘT nguồn lệnh: **RUNBOOK §8.1**
-(`Documents/ADMISSION_PRODUCTION_REPLACEMENT_RUNBOOK.md`) — lùi bằng ẢNH ĐÃ GHIM (tag Step 3b của
-`scripts/deploy.sh`), không build lại từ một commit cũ. Mục này KHÔNG chép lại khối lệnh: bản
-chép trước đây (lượt L1b, Codex lượt 1 K5) đặt `apply` TRƯỚC bước phát lại CSDL — người trực dán
-cả khối là bật ảnh cũ trên lược đồ MỚI rồi khôi phục CSDL khi dịch vụ đang chạy. Đường cũ
-`git checkout <commit>` + build + `up` cũng đã BỎ: nó dựng bốn dịch vụ ngoài
-`scripts/rollback-up.sh`, tức đi vòng cổng G4 và bước đo ảnh container sau `up`.
+MỘT quy trình duy nhất: **RUNBOOK §8.1** (`Documents/ADMISSION_PRODUCTION_REPLACEMENT_RUNBOOK.md`)
+— lùi bằng ẢNH ĐÃ GHIM (tag Step 3b của `scripts/deploy.sh`), không build lại từ một
+commit cũ. Đường cũ ở đây (`git checkout <commit>` + build + `up`) đã BỎ (lượt L1b):
+nó dựng bốn dịch vụ ngoài `scripts/rollback-up.sh`, tức đi vòng cổng G4 (giao diện SAU
+lùi phải chạy được với backend SAU lùi) và bước đo ảnh container sau `up`.
 
-Thứ tự BẮT BUỘC (chạy đúng khối lệnh của RUNBOOK §8.1, không gõ tay theo danh sách này):
+```bash
+# 1. Ảnh + kế hoạch — TRƯỚC khi chạm CSDL (RUNBOOK §8.1 Step 2 / 2b)
+export QLTS_ROLLBACK_TAG=<tag ghi ở log deploy, Step 3b>
+test -s "rollback_manifest_${QLTS_ROLLBACK_TAG}.txt" \
+    || { echo "DUNG LAI: không có bản kê cho tag này — gõ sai tag?"; exit 1; }
+bash scripts/rollback-preflight.sh || exit 1
+bash scripts/rollback-up.sh plan || exit 1
 
-0. **Đóng băng ghi** (§8.1 Step 1, theo §6.1b) — chặn ghi suốt khe lùi.
-1. **Ảnh + kế hoạch — TRƯỚC khi chạm CSDL** (§8.1 Step 2 / 2b): đặt `QLTS_ROLLBACK_TAG`,
-   `scripts/rollback-preflight.sh`, rồi `scripts/rollback-up.sh plan`.
-2. **CSDL — nếu cần lùi lược đồ** (§8.1 Step 3): ĐỐI SOÁT trước, rồi `pg_restore` — khi ảnh MỚI
-   còn đang chạy ở trạng thái đóng băng, TRƯỚC `apply`. ⚠️ (13-10-2026, F28) Phát lại một bản sao XOÁ mọi ghi đã commit SAU lúc chụp
-   nó — kể cả request đã nhận 2xx và phiên `psql`/cron ngoài ứng dụng. Đối soát TỪNG KHOÁ trước
-   (bộ đếm T0/T1/T2, bảng có cột thời gian > mốc chụp, phiên đã nối), trích phần sẽ mất ra trước;
-   so vân tay lược đồ trước khi bật mã cũ. `scripts/deploy.sh` KHÔNG còn tự phát lại khi
-   migration đỏ — nó in đúng các bước này (mục "PHỤC HỒI CÓ ĐỐI SOÁT").
-3. **Áp ảnh cũ — SAU CSDL, CẢ BỐN dịch vụ ứng dụng** (§8.1 Step 4): `scripts/rollback-up.sh apply`
-   (script tự mang hai `-f`, kiểm lại SHA / tag / G4 và đo ảnh container sau `up`). ⚠️ Lệnh ấy TẠO
-   LẠI celery-worker (hạn dừng 10 s, không ngừng nhận việc trước): còn thời gian thì làm bước 1–2
-   của mục 6b NGAY TRƯỚC nó; gấp quá mà bỏ qua thì chấp nhận mất việc ACK sớm đang chạy — ghi GIỜ và
-   tên task (mục 6b, bước 4). Xong thì kiểm `active_queues` (6b, "Sau khi tạo lại").
-4. **nginx** (§8.1 Step 5 / 5b): checkout `nginx/` về mốc cũ + áp ẢNH GHIM qua
-   `QLTS_NGINX_ANH_GHIM`. Gọi trần script áp nginx lúc này là áp ảnh `qlts-nginx:local` = ảnh của
-   bản LỖI.
+# 2. Áp ảnh cũ — CẢ BỐN dịch vụ ứng dụng, script tự mang hai `-f` (RUNBOOK §8.1 Step 4)
+#    ⚠️ Lệnh dưới TẠO LẠI celery-worker (hạn dừng 10 s, không ngừng nhận việc trước).
+#    Nếu còn thời gian: bước 1–2 của mục 6b NGAY TRƯỚC nó (không chạy bước 3 riêng —
+#    lệnh này đã là việc tạo lại). Gấp quá mà bỏ qua thì chấp nhận mất việc ACK sớm đang chạy:
+#    ghi GIỜ + tên task (mục 6b, bước 4). Xong thì kiểm `active_queues` (6b, "Sau khi tạo lại").
+bash scripts/rollback-up.sh apply || exit 1
+# nginx: KHÔNG chép ở đây — RUNBOOK §8.1 Step 5 / 5b (checkout `nginx/` về mốc cũ + áp ẢNH GHIM
+# qua `QLTS_NGINX_ANH_GHIM`). Gọi trần script áp nginx lúc này là áp ảnh `qlts-nginx:local` = ảnh của
+# bản LỖI (đã bỏ ở lượt L1b).
+
+# 3. Rollback DB (nếu cần) — RUNBOOK §8.1 Step 3 đặt pg_restore GIỮA `plan` và `apply`
+#    ⚠️ (13-10-2026, F28) Phát lại một bản sao XOÁ mọi ghi đã commit SAU lúc chụp
+#    nó — kể cả request đã nhận 2xx và phiên `psql`/cron ngoài ứng dụng. ĐỐI SOÁT
+#    TỪNG KHOÁ TRƯỚC (bộ đếm T0/T1/T2, bảng có cột thời gian > mốc chụp, phiên đã
+#    nối), trích phần sẽ mất ra trước; so vân tay lược đồ trước khi bật mã cũ.
+#    `scripts/deploy.sh` KHÔNG còn tự phát lại khi migration đỏ — nó in đúng các
+#    bước này (mục "PHỤC HỒI CÓ ĐỐI SOÁT").
+gunzip < /root/backup_YYYYMMDD_HHMMSS.sql.gz | docker exec -i qlts-postgres-1 psql -U qlts -d qlts_production
+```
 
 ---
 
