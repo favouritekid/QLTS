@@ -257,7 +257,7 @@ async def zalo_webhook(
             event_name=_safe_event_label(event_name),
             signature_present=bool(signature),
             signature_valid=sig_ok,
-            uid=_safe_log_id(uid, _ZALO_UID_RE),
+            uid=uid,
             tracking_id=_safe_log_id(_message.get("tracking_id"), _TRACKING_ID_RE),
             msg_id=_safe_log_id(_message.get("msg_id"), _MSG_ID_RE),
             # Z1 (cùng khuôn K4): ``rate`` ghi TRƯỚC khi kiểm chữ ký ⇒ chỉ số nguyên, còn lại None.
