@@ -4617,20 +4617,9 @@ def _thieu_so_anh_quanh_no_build(
     return thieu
 
 
-def _bo_thut(dong: str) -> str:
-    return re.sub(r"\s+", " ", dong).strip()
-
-
-# Ngoại lệ HẸP (lượt L1b) — lệnh NGUYÊN VĂN (đã gộp khoảng trắng), mỗi dòng phải gặp ĐÚNG MỘT lần.
-# MFA pha B chỉ đổi env, CỐ Ý không build (bảng "đường B" của mục 6b: "chính lệnh `up -d` của mục
-# ấy (MFA pha B)"). Trước L1b nó xanh NHỜ lệnh build của mục Rollback ngay phía trên — phủ tình cờ,
-# không phải thiết kế; L1b bỏ build đó (Rollback đi qua `scripts/rollback-up.sh`) nên lộ ra. Có nên
-# đổi lệnh MFA sang `--no-build` + so ảnh–marker (nhánh còn lại của guard này) là câu hỏi OWNER.
-_NGOAI_LE_UP_KHONG_BUILD = frozenset({
-    "docker compose -f docker-compose.yml --env-file .env.production --profile production "
-    "up -d --no-deps --wait backend celery-worker celery-beat "
-    '|| { echo "DUNG LAI: up --wait hỏng — KHÔNG kiểm cờ trên container cũ."; exit 1; }',
-})
+# KHÔNG có ngoại lệ (lượt L1b, owner Q2 06-12 theo Codex lượt 1): lệnh `up` MFA pha B — trước đây
+# xanh nhờ một ngoại lệ nguyên văn — nay dùng `--no-build` + so ảnh–marker TRƯỚC / SAU cho cả ba dịch
+# vụ, tức đi qua nhánh `--no-build` của chính guard này. Guard xanh nhờ lệnh đúng, không nhờ ngoại lệ.
 
 
 def test_deploy_guide_build_du_moi_anh_ma_up_se_dung():
@@ -4659,7 +4648,6 @@ def test_deploy_guide_build_du_moi_anh_ma_up_se_dung():
     lenh = _lenh_ghep_trong_tai_lieu(_GUIDE)
     khoi_cua = _chi_so_khoi(_GUIDE)
     pham = []
-    ngoai_le_gap: list[str] = []
     da_build: set[str] = set()
     so_up = 0
     for so, dong in lenh:
@@ -4682,19 +4670,12 @@ def test_deploy_guide_build_du_moi_anh_ma_up_se_dung():
                     pham.append(f"{so}: `up --no-build` dựng {sv} mà thiếu {ly_do}")
             continue
         thieu = can - da_build
-        if thieu and _bo_thut(dong) in _NGOAI_LE_UP_KHONG_BUILD:
-            ngoai_le_gap.append(_bo_thut(dong))
-            continue
         if thieu:
             pham.append(
                 f"{so}: `up` dựng {sorted(thieu)} mà lệnh build ngay trước "
                 f"đó chỉ có {sorted(da_build) or 'không gì'}"
             )
     assert so_up, "không thấy lệnh `up` nào trong guide — bộ đọc lệnh đã mù"
-    assert sorted(ngoai_le_gap) == sorted(_NGOAI_LE_UP_KHONG_BUILD), (
-        "ngoại lệ `up` không build phải gặp ĐÚNG MỘT lần mỗi dòng (chết ⇒ dọn; chép lần hai ⇒ đỏ): "
-        f"{ngoai_le_gap}"
-    )
     assert not pham, (
         "hướng dẫn deploy tay dựng service bằng ảnh CŨ vì không build nó:\n  "
         + "\n  ".join(pham)
