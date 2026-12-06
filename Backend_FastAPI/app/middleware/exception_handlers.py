@@ -18,14 +18,24 @@ Usage:
         Automatically returns HTTP 404 with proper JSON response
 """
 
+import ast
+import builtins
+import dataclasses
+import functools
+import importlib
+import importlib.util
+import inspect
 import logging
+import textwrap
 import typing
 
 from fastapi import FastAPI, Request, status
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
-from pydantic import BaseModel
+from fastapi.routing import APIRoute
+from pydantic import AliasChoices, AliasPath, BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.requests import HTTPConnection as StarletteHTTPConnection
 
 from app.core.log_redaction import (
     PII_BODY_ROUTE_PREFIXES,
@@ -129,9 +139,34 @@ _JOIN_PARAMS_422 = frozenset({"body", "query", "path", "header", "cookie"})
 UNDECLARED_LOC_LABEL = "<khong-khai>"
 
 
+class _UnreadableRouteMetadata(Exception):
+    """Metadata của route / model không đọc được theo cách đã biết ⇒ người gọi đi nhánh an toàn."""
+
+
+def _alias_strings(alias) -> list:
+    """Mọi tên CHUỖI mà một ``alias`` / ``validation_alias`` của Pydantic có thể khớp ở thân
+    request (B0, kế hoạch bản 5 H″.2 + bản 6 điểm 1): chuỗi; mọi phần tử chuỗi của
+    ``AliasPath``; mọi lựa chọn của ``AliasChoices`` — kể cả ``AliasPath`` nằm TRONG
+    ``AliasChoices``. Kiểu lạ ⇒ :class:`_UnreadableRouteMetadata` (người gọi chọn nhánh an toàn)."""
+    if alias is None:
+        return []
+    if isinstance(alias, str):
+        return [alias]
+    if isinstance(alias, AliasPath):
+        return [p for p in alias.path if isinstance(p, str)]
+    if isinstance(alias, AliasChoices):
+        out: list = []
+        for choice in alias.choices:
+            out.extend(_alias_strings(choice))
+        return out
+    raise _UnreadableRouteMetadata("alias kiểu lạ: " + type(alias).__name__)
+
+
 def _declared_names_of_type(annotation_type, out: set, seen: set) -> None:
-    """Gom tên (+ alias) mọi trường của các model Pydantic nằm trong chú thích kiểu ``kieu``
-    (đệ quy qua ``Optional`` / ``List`` / ``Dict`` / ``Union`` / model lồng)."""
+    """Gom tên (+ ``alias`` + mọi tên chuỗi của ``validation_alias``) mọi trường của các model
+    Pydantic nằm trong chú thích kiểu ``annotation_type`` (đệ quy qua ``Optional`` / ``List`` /
+    ``Dict`` / ``Union`` / model lồng). ``validation_alias`` kiểu lạ ⇒ ném (người gọi chọn tập
+    rỗng = fail-closed)."""
     if id(annotation_type) in seen:
         return
     seen.add(id(annotation_type))
@@ -140,6 +175,7 @@ def _declared_names_of_type(annotation_type, out: set, seen: set) -> None:
             out.add(field_name)
             if isinstance(f.alias, str):
                 out.add(f.alias)
+            out.update(_alias_strings(f.validation_alias))
             _declared_names_of_type(f.annotation, out, seen)
         return
     for arg in typing.get_args(annotation_type):
@@ -190,23 +226,512 @@ def _safe_422_error_for_log(errors: list, route) -> list:
 
     Bỏ hẳn ``input``, ``msg``, ``ctx``, ``url`` (``msg`` / ``ctx`` có thể nội suy giá trị)."""
     declared_names = _declared_names_of_route(route) if route is not None else frozenset()
+    return [
+        {"type": _safe_error_type(e), "loc": _filter_loc(e.get("loc"), declared_names)}
+        for e in errors
+    ]
+
+
+def _safe_error_type(error: dict) -> str:
+    """``type`` của một lỗi 422 — mã do Pydantic / mã nguồn đặt; không phải chuỗi ⇒ nhãn cố định."""
+    t = error.get("type")
+    return t if isinstance(t, str) else UNDECLARED_LOC_LABEL
+
+
+def _filter_loc(loc, declared_names, *, first_is_source: bool = True) -> list:
+    """``loc`` đã lọc (MỘT nguồn cho log F217 lẫn chuẩn hoá B0): số nguyên giữ nguyên; phần tử
+    ĐẦU thuộc tập nơi tham số cố định giữ nguyên (``first_is_source`` — lỗi của
+    ``RequestValidationError``); chuỗi khác CHỈ giữ khi là tên khai trong schema, còn lại thay
+    :data:`UNDECLARED_LOC_LABEL`. ``first_is_source=False``: lỗi dựng thẳng từ một model (nhánh
+    Admin tạo người dùng) — mọi phần tử đều phải là tên khai."""
+    out = []
+    for i, p in enumerate(loc or ()):
+        if isinstance(p, int) and not isinstance(p, bool):
+            out.append(p)
+        elif isinstance(p, str) and (
+            (first_is_source and i == 0 and p in _JOIN_PARAMS_422)
+            or ((i > 0 or not first_is_source) and p in declared_names)
+        ):
+            out.append(p)
+        else:
+            out.append(UNDECLARED_LOC_LABEL)
+    return out
+
+
+# ============================================================================
+# B0 (05-12-2026) — 422 CỦA ROUTE NHẬN MẬT KHẨU KHÔNG DỘI GIÁ TRỊ
+# ============================================================================
+# Kế hoạch form mật khẩu bản 4 §H′ + bản 5 §H″ + bản 6 (CHỐT). Tầng CHỦ SỞ HỮU bất biến: handler 422
+# của tệp này (:func:`pydantic_validation_error_handler`). Nhánh Admin tạo người dùng (tự dựng 422 từ
+# ``Form``) gọi lại CÙNG bộ chuẩn hoá qua :func:`model_validation_422_response` — một nguồn (CLAUDE.md §7).
+#
+# "Route nhận mật khẩu" xác định theo MÔ HÌNH của route, KHÔNG theo đường dẫn:
+#   * thân (JSON / form) khai qua ``dependant.body_params`` — duyệt ĐỆ QUY dependency con (``Form`` của
+#     ``OAuth2PasswordRequestForm``), model LỒNG, tên ``name`` / ``alias`` / ``validation_alias`` (chuỗi,
+#     ``AliasChoices``, ``AliasPath`` — kể cả ``AliasPath`` nằm trong ``AliasChoices``) khớp
+#     :data:`PASSWORD_NAME_MARKER`;
+#   * route ĐỌC THÂN thủ công (``.json()`` / ``.body()`` / ``.form()`` / ``.stream()`` / ``receive`` trên
+#     đối tượng request — lần theo endpoint ⇒ dependency ⇒ hàm nhận request): phân loại gắn với ROUTE ở
+#     :data:`MANUAL_BODY_PASSWORD_ROUTES` / :data:`MANUAL_BODY_NOT_PASSWORD_ROUTES`; CHƯA phân loại ⇒
+#     coi là nhận mật khẩu (và khoá tĩnh đỏ);
+#   * không đọc được metadata (ngoại lệ, route không phải ``APIRoute``, kiểu lạ) ⇒ coi là nhận mật khẩu
+#     (fail-safe: che bớt, không bao giờ để lọt).
+# Với route nhận mật khẩu, MỌI lỗi 422 — cả PHẢN HỒI lẫn ``extra`` của LOG — chỉ còn ``type``, ``loc`` đã
+# lọc và ``msg`` = câu tiếng Việt CỐ ĐỊNH theo ``type`` (bỏ ``input`` / ``ctx`` / ``url`` và giá trị ``msg``
+# thô: validator tự viết có thể nội suy giá trị vào ``msg`` / ``ctx``; ``input`` của lỗi ``missing`` là CẢ
+# thân request). HỢP ĐỒNG VỚI GIAO DIỆN (05-12-2026): tên khoá ``msg`` giữ như trước B0 — ``readApiError``
+# (``frontend/src/lib/error-handler.ts``) loại phần tử thiếu ``msg``; đổi tên khoá ⇒ mất câu "ô X chưa hợp
+# lệ" theo nhãn ô trên cả tám route (ca khoá ``test_hop_dong_422_*`` + mẫu dùng chung với giao diện).
+# Ngoại lệ duy nhất (owner 05-12-2026): lỗi LUẬT ở ô mật khẩu MỚI hiện :data:`PASSWORD_RULE_422_MESSAGE`
+# (xem :func:`fixed_422_message_at`) — vẫn là hằng chữ, không chứa giá trị nhập.
+# Route khác: giữ nguyên hành vi trước B0.
+
+#: Tên trường (``name`` / ``alias`` / tên chuỗi của ``validation_alias``) CHỨA chuỗi này — không phân biệt
+#: hoa thường — là trường kiểu mật khẩu.
+PASSWORD_NAME_MARKER = "password"
+
+#: Route đọc thân THỦ CÔNG mà xử lý mật khẩu (khoá ``"<METHOD> <path>"``). 05-12-2026: KHÔNG có route nào.
+MANUAL_BODY_PASSWORD_ROUTES: frozenset = frozenset()
+
+#: Route đọc thân thủ công ĐÃ XÉT, KHÔNG nhận mật khẩu — kèm lý do (khoá ``"<METHOD> <path>"``).
+MANUAL_BODY_NOT_PASSWORD_ROUTES: typing.Mapping[str, str] = {
+    "POST /api/payments/callback/{gateway_code}": (
+        "IPN của cổng thanh toán (routers/payments.py): thân là tham số giao dịch do cổng ký; "
+        "không trường mật khẩu, không người dùng gõ vào"
+    ),
+    "POST /api/webhooks/zalo": (
+        "webhook Zalo OA (routers/zalo_webhooks.py): sự kiện do Zalo gửi; không trường mật khẩu"
+    ),
+    "POST /api/webhooks/zalo-bot": (
+        "webhook Zalo Bot (routers/zalo_bot_webhooks.py): tin nhắn do nền tảng Zalo Bot gửi, xác thực "
+        "bằng header bí mật; thân không có trường mật khẩu"
+    ),
+}
+
+#: Câu tiếng Việt CỐ ĐỊNH theo ``type`` — thay ``msg`` (có thể nội suy giá trị) ở route nhận mật khẩu.
+_FIXED_422_MESSAGES: typing.Mapping[str, str] = {
+    "missing": "Thiếu thông tin bắt buộc.",
+    "string_too_short": "Giá trị ngắn hơn độ dài tối thiểu.",
+    "string_too_long": "Giá trị dài hơn độ dài tối đa.",
+    "string_type": "Giá trị phải là chuỗi ký tự.",
+    "string_pattern_mismatch": "Giá trị không đúng định dạng.",
+    "value_error": "Giá trị chưa đạt yêu cầu.",
+    "model_attributes_type": "Dữ liệu gửi lên phải là một đối tượng.",
+    "model_type": "Dữ liệu gửi lên phải là một đối tượng.",
+    "dict_type": "Dữ liệu gửi lên phải là một đối tượng.",
+    "json_invalid": "Dữ liệu gửi lên không phải JSON hợp lệ.",
+    "int_parsing": "Giá trị phải là số nguyên.",
+    "int_type": "Giá trị phải là số nguyên.",
+    "literal_error": "Giá trị không nằm trong danh sách cho phép.",
+    "extra_forbidden": "Có trường không được phép gửi lên.",
+}
+#: Câu cho mọi ``type`` không có trong bảng trên.
+FIXED_422_FALLBACK_MESSAGE = "Giá trị không hợp lệ."
+
+#: Câu LUẬT cố định cho ô mật khẩu MỚI (owner 05-12-2026 17:27, thay câu chung "Giá trị chưa đạt yêu cầu."):
+#: hằng chữ — KHÔNG nội suy giá trị nhập, KHÔNG lấy ``msg`` của Pydantic.
+#: ⚠️ Phải ĐÚNG luật hiện hành ở ``app/schemas/user.py`` (``PasswordStr`` = ``constr(min_length=12)`` +
+#: ``validate_password_strength_logic``: chữ hoa, chữ thường, chữ số, một trong bảy ký tự ``@ $ ! % * ? &``).
+#: ⚠️ Bước B (luật mới Q2–Q4) phải sửa hằng này CÙNG LÚC với luật; ca khoá
+#: ``test_cau_luat_khop_luat_hien_hanh`` (tests/security/test_b0_422_khong_doi_mat_khau.py) đỏ nếu lệch.
+PASSWORD_RULE_422_MESSAGE = (
+    "Mật khẩu phải có ít nhất 12 ký tự, gồm chữ hoa, chữ thường, chữ số "
+    "và một ký tự đặc biệt (@ $ ! % * ? &)."
+)
+
+#: Tên trường mật khẩu MỚI — nơi luật độ mạnh áp (đọc từ schema thật, 05-12-2026): ``password``
+#: (``UserCreate`` ⇒ ``/auth/register``, ``AdminUserCreate`` ⇒ Admin tạo người dùng) và ``new_password``
+#: (``ResetPasswordSchema``, ``ChangePasswordSchema``, ``AdminSetPasswordSchema``). KHÔNG có trường
+#: ``confirm_password`` nào trong schema (``confirm_password=`` ở ``routers/admin/users.py`` là khoá thừa bị
+#: Pydantic bỏ). Trường mật khẩu CŨ / XÁC MINH — ``old_password`` (đổi mật khẩu), ``password`` của đăng nhập
+#: (``OAuth2PasswordRequestForm``), tắt MFA, tạo lại mã dự phòng — là ``str`` TRẦN, không ràng buộc, nên không
+#: bao giờ sinh lỗi thuộc :data:`PASSWORD_RULE_422_ERROR_TYPES` (khoá ở ``test_truong_xac_minh_dang_nhap_la_str_tran``
+#: và ``test_truong_xac_minh_schema_la_str_tran``); chúng luôn nhận câu theo ``type`` ở bảng trên.
+NEW_PASSWORD_FIELD_NAMES = frozenset({"password", "new_password"})
+
+#: ``type`` mà luật mật khẩu (``min_length`` + ``validate_password_strength_logic``) sinh ra. ``missing``,
+#: ``string_type``… KHÔNG phải lỗi luật ⇒ giữ câu theo bảng.
+PASSWORD_RULE_422_ERROR_TYPES = frozenset({"value_error", "string_too_short"})
+
+#: ``detail`` của 422 nhánh Admin tạo người dùng — hợp đồng cũ, client cũ đọc đúng chữ này.
+ADMIN_FORM_422_DETAIL = "Validation Error"
+
+
+def fixed_422_message(error_type) -> str:
+    """Câu tiếng Việt cố định cho một ``type`` lỗi 422 (MỘT nguồn cho handler chung lẫn nhánh Admin)."""
+    return _FIXED_422_MESSAGES.get(error_type, FIXED_422_FALLBACK_MESSAGE)
+
+
+def _is_new_password_rule_error(error_type, loc) -> bool:
+    """Lỗi LUẬT ở ô mật khẩu MỚI: ``loc`` (ĐÃ lọc — chỉ tên khai trong schema mới còn nguyên) kết thúc bằng
+    một tên trong :data:`NEW_PASSWORD_FIELD_NAMES` VÀ ``type`` thuộc :data:`PASSWORD_RULE_422_ERROR_TYPES`.
+    Email sai, tên đăng nhập ngắn… cũng là ``value_error`` / ``string_too_short`` nhưng ``loc`` khác ⇒ không."""
+    return (
+        error_type in PASSWORD_RULE_422_ERROR_TYPES
+        and bool(loc)
+        and isinstance(loc[-1], str)
+        and loc[-1] in NEW_PASSWORD_FIELD_NAMES
+    )
+
+
+def fixed_422_message_at(error_type, loc) -> str:
+    """Câu cố định cho MỘT lỗi: ô mật khẩu MỚI sai luật ⇒ :data:`PASSWORD_RULE_422_MESSAGE`; còn lại ⇒
+    :func:`fixed_422_message` theo ``type``. ``loc`` phải là ``loc`` ĐÃ lọc (:func:`_filter_loc`)."""
+    if _is_new_password_rule_error(error_type, loc):
+        return PASSWORD_RULE_422_MESSAGE
+    return fixed_422_message(error_type)
+
+
+def normalize_422_errors(errors, declared_names, *, first_is_source: bool = True) -> list:
+    """Chuẩn hoá B0 — MỖI lỗi chỉ còn ``type``, ``loc`` đã lọc, ``msg``. ``msg`` GIỮ ĐÚNG TÊN khoá mà handler
+    422 trả từ trước B0 (giao diện đọc ``errors[].msg`` + ``errors[].loc`` ở ``readApiError``,
+    ``frontend/src/lib/error-handler.ts`` — phần tử thiếu ``msg`` bị LOẠI) nhưng mang câu tiếng Việt CỐ ĐỊNH
+    (theo ``type``; ô mật khẩu MỚI sai luật ⇒ câu luật), KHÔNG phải ``msg`` thô của Pydantic. Không bao giờ chép
+    ``input`` / ``ctx`` / ``url`` và không chép giá trị của ``msg`` thô."""
     out = []
     for e in errors:
-        loc = []
-        for i, p in enumerate(e.get("loc") or ()):
-            if isinstance(p, int) and not isinstance(p, bool):
-                loc.append(p)
-            elif isinstance(p, str) and (
-                (i == 0 and p in _JOIN_PARAMS_422) or (i > 0 and p in declared_names)
-            ):
-                loc.append(p)
-            else:
-                loc.append(UNDECLARED_LOC_LABEL)
-        t = e.get("type")
-        out.append(
-            {"type": t if isinstance(t, str) else UNDECLARED_LOC_LABEL, "loc": loc}
-        )
+        error = e if isinstance(e, dict) else {}
+        t = _safe_error_type(error)
+        loc = _filter_loc(error.get("loc"), declared_names, first_is_source=first_is_source)
+        out.append({"type": t, "loc": loc, "msg": fixed_422_message_at(t, loc)})
     return out
+
+
+def model_validation_422_response(exc, model) -> JSONResponse:
+    """422 cho lỗi Pydantic của một model dựng THỦ CÔNG trong router (Admin tạo người dùng —
+    ``routers/admin/users.py``): GIỮ hình dạng cũ ``{detail: "Validation Error", errors: [{field,
+    message}]}`` (khác handler chung: nhánh này luôn dùng ``field`` / ``message``, từ trước B0) nhưng
+    ``message`` là câu cố định (theo ``type``; ô mật khẩu MỚI sai luật ⇒ câu luật — lấy từ ``msg`` của
+    :func:`normalize_422_errors`) và ``field`` là ``loc`` đã lọc theo tên khai của ``model``. Giao diện form
+    Admin chỉ đọc ``detail`` (chuỗi) của nhánh này. Nhánh này KHÔNG ghi log (như trước B0)."""
+    declared: set = set()
+    try:
+        _declared_names_of_type(model, declared, set())
+    except Exception:  # noqa: BLE001 — đọc schema hỏng ⇒ tập rỗng (mọi chuỗi của ``loc`` thành nhãn)
+        declared = set()
+    normalized = normalize_422_errors(
+        exc.errors(), frozenset(declared), first_is_source=False
+    )
+    return JSONResponse(
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        content={
+            "detail": ADMIN_FORM_422_DETAIL,
+            "errors": [
+                {"field": ".".join(str(p) for p in n["loc"]), "message": n["msg"]}
+                for n in normalized
+            ],
+        },
+    )
+
+
+def _is_password_name(name) -> bool:
+    return isinstance(name, str) and PASSWORD_NAME_MARKER in name.lower()
+
+
+def _password_names_in_type(annotation, found: set, seen: set) -> None:
+    """Gom tên trường mật khẩu trong chú thích kiểu (model Pydantic / dataclass / TypedDict, lồng qua
+    ``Optional`` / ``List`` / ``Union`` / ``Annotated``…). Chú thích chưa phân giải ⇒ ném."""
+    if annotation is None:
+        return
+    if isinstance(annotation, (str, typing.ForwardRef)):
+        raise _UnreadableRouteMetadata("chú thích kiểu chưa phân giải")
+    if id(annotation) in seen:
+        return
+    seen.add(id(annotation))
+    origin = typing.get_origin(annotation)
+    if origin is typing.Literal:
+        return
+    if origin is typing.Annotated:
+        _password_names_in_type(typing.get_args(annotation)[0], found, seen)
+        return
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        for field_name, f in annotation.model_fields.items():
+            for n in (field_name, f.alias, *_alias_strings(f.validation_alias)):
+                if _is_password_name(n):
+                    found.add(n)
+            _password_names_in_type(f.annotation, found, seen)
+        return
+    if isinstance(annotation, type) and dataclasses.is_dataclass(annotation):
+        hints = typing.get_type_hints(annotation)
+        for fld in dataclasses.fields(annotation):
+            if _is_password_name(fld.name):
+                found.add(fld.name)
+            _password_names_in_type(hints.get(fld.name), found, seen)
+        return
+    if typing.is_typeddict(annotation):
+        for key, value in typing.get_type_hints(annotation).items():
+            if _is_password_name(key):
+                found.add(key)
+            _password_names_in_type(value, found, seen)
+        return
+    for arg in typing.get_args(annotation):
+        _password_names_in_type(arg, found, seen)
+
+
+# --- Đọc thân THỦ CÔNG: lần theo route ⇒ endpoint ⇒ dependency ⇒ hàm nhận đối tượng request ---------------
+_BODY_READ_ATTRS = frozenset({"json", "body", "form", "stream", "receive", "_receive"})
+_REQUEST_PARAM_NAMES = frozenset({"request", "req"})
+
+
+def _analysis_target(call):
+    """Hàm Python thật cần đọc mã: bỏ lớp bọc (``functools.wraps``); lớp ⇒ ``__init__``; đối tượng gọi
+    được ⇒ ``__call__``. Không có hàm Python (C, builtin) ⇒ ``None``."""
+    target = call
+    while isinstance(target, functools.partial):
+        target = target.func
+    if isinstance(target, type):
+        target = target.__init__
+    elif not inspect.isfunction(inspect.unwrap(target)) and not inspect.ismethod(target):
+        target = getattr(type(target), "__call__", None)
+    if target is None:
+        return None
+    target = inspect.unwrap(target)
+    target = getattr(target, "__func__", target)
+    return target if inspect.isfunction(target) else None
+
+
+@functools.lru_cache(maxsize=4096)
+def _function_tree(func) -> ast.AST:
+    return ast.parse(textwrap.dedent(inspect.getsource(func)))
+
+
+_REQUEST_ANNOTATION_STRINGS = frozenset(
+    {"Request", "StarletteRequest", "fastapi.Request", "starlette.requests.Request"}
+)
+
+
+def _request_params(func) -> set:
+    """Tham số nhận đối tượng request: chú thích là ``Request`` của Starlette/FastAPI (kể cả chú thích
+    dạng chuỗi) hoặc tên quen dùng (``request`` / ``req``); tham số ASGI tên ``receive``."""
+    out = set()
+    for name, p in inspect.signature(func).parameters.items():
+        ann = p.annotation
+        if (
+            name in _REQUEST_PARAM_NAMES
+            or name == "receive"
+            or (isinstance(ann, type) and issubclass(ann, StarletteHTTPConnection))
+            or (isinstance(ann, str) and ann in _REQUEST_ANNOTATION_STRINGS)
+        ):
+            out.add(name)
+    return out
+
+
+def _local_import_names(tree: ast.AST) -> dict:
+    """Tên do ``import`` / ``from … import`` NẰM TRONG thân hàm sinh ra ⇒ (module, thuộc tính|None, cấp)."""
+    names: dict = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            for a in node.names:
+                names[a.asname or a.name] = (node.module or "", a.name, node.level)
+        elif isinstance(node, ast.Import):
+            for a in node.names:
+                names[a.asname or a.name.split(".")[0]] = (
+                    a.name if a.asname else a.name.split(".")[0],
+                    None,
+                    0,
+                )
+    return names
+
+
+def _resolve_local_import(entry, func):
+    module, attr, level = entry
+    if level:
+        # ``resolve_name`` cần TÊN GÓI chứa module của hàm (cấp 1 = gói cha trực tiếp).
+        package = func.__module__.rsplit(".", 1)[0]
+        full = importlib.util.resolve_name("." * level + module, package)
+    else:
+        full = module
+    if attr is None:
+        return importlib.import_module(full)
+    mod = importlib.import_module(full)
+    if hasattr(mod, attr):
+        return getattr(mod, attr)
+    return importlib.import_module(full + "." + attr)
+
+
+def _resolve_callee(expr, func, local_names):
+    if isinstance(expr, ast.Name):
+        if expr.id in local_names:
+            return _resolve_local_import(local_names[expr.id], func)
+        g = getattr(func, "__globals__", {})
+        if expr.id in g:
+            return g[expr.id]
+        return getattr(builtins, expr.id, None)
+    if isinstance(expr, ast.Attribute):
+        base = _resolve_callee(expr.value, func, local_names)
+        return None if base is None else getattr(base, expr.attr, None)
+    return None
+
+
+def _analysable(func, root_module: str) -> bool:
+    mod = getattr(func, "__module__", "") or ""
+    return mod == "app" or mod.startswith("app.") or mod == root_module
+
+
+def _function_reads_body(
+    call, root_module=None, extra_request_names=frozenset(), seen=None, direct_readers=None
+) -> bool:
+    """``True`` khi ``call`` — hoặc một hàm (của ``app``) mà nó TRAO đối tượng request cho, đệ quy — đọc
+    thân request thủ công. Mã nguồn không đọc được ⇒ ném (người gọi chọn nhánh an toàn).
+
+    ``direct_readers`` (chỉ cho khoá tĩnh): tập nhận ``__code__`` của MỌI hàm tự đọc thân gặp trên đường
+    lần — khi có tập này, không dừng ở chỗ đọc đầu tiên."""
+    seen = set() if seen is None else seen
+    func = _analysis_target(call)
+    if func is None:
+        return False
+    root_module = func.__module__ if root_module is None else root_module
+    if func.__code__ in seen:
+        return False
+    seen.add(func.__code__)
+    request_names = _request_params(func) | set(extra_request_names)
+    if not request_names:
+        return False
+    tree = _function_tree(func)
+    local_names = _local_import_names(tree)
+    found = False
+
+    def _is_request(expr) -> bool:
+        return isinstance(expr, ast.Name) and expr.id in request_names
+
+    for node in ast.walk(tree):
+        direct = (
+            isinstance(node, ast.Attribute) and _is_request(node.value) and node.attr in _BODY_READ_ATTRS
+        ) or (
+            isinstance(node, ast.Name)
+            and node.id == "receive"
+            and "receive" in request_names
+            and isinstance(node.ctx, ast.Load)
+        )
+        if direct:
+            if direct_readers is None:
+                return True
+            direct_readers.add(func.__code__)
+            found = True
+            continue
+        if not isinstance(node, ast.Call):
+            continue
+        passed_positions = [i for i, a in enumerate(node.args) if _is_request(a)]
+        passed_keywords = [k.arg for k in node.keywords if k.arg and _is_request(k.value)]
+        if not passed_positions and not passed_keywords:
+            continue
+        try:
+            callee = _resolve_callee(node.func, func, local_names)
+        except Exception:  # noqa: BLE001 — import cục bộ hỏng ⇒ không lần tiếp được qua lời gọi này
+            callee = None
+        target = _analysis_target(callee) if callee is not None else None
+        if target is None or not _analysable(target, root_module):
+            continue
+        params = list(inspect.signature(target).parameters)
+        if isinstance(callee, type) or inspect.ismethod(callee):
+            params = params[1:]  # ``self`` của ``__init__`` / phương thức đã gắn
+        hint = {params[i] for i in passed_positions if i < len(params)} | set(passed_keywords)
+        if _function_reads_body(callee, root_module, frozenset(hint), seen, direct_readers):
+            if direct_readers is None:
+                return True
+            found = True
+    return found
+
+
+def _route_keys(route, path_prefix: str = "") -> tuple:
+    return tuple(sorted(f"{m} {path_prefix}{route.path}" for m in (route.methods or ())))
+
+
+@dataclasses.dataclass(frozen=True)
+class PasswordRouteVerdict:
+    """Kết quả nhận diện MỘT route (B0)."""
+
+    keys: tuple
+    password_names: frozenset
+    body_reader: bool
+    unreadable: typing.Optional[str]
+
+    @property
+    def manually_classified(self) -> bool:
+        return any(
+            k in MANUAL_BODY_PASSWORD_ROUTES or k in MANUAL_BODY_NOT_PASSWORD_ROUTES
+            for k in self.keys
+        )
+
+    @property
+    def receives_password(self) -> bool:
+        if self.unreadable is not None or self.password_names:
+            return True
+        if any(k in MANUAL_BODY_PASSWORD_ROUTES for k in self.keys):
+            return True
+        if self.body_reader:
+            # đọc thân thủ công: CHỈ được coi là không nhận mật khẩu khi MỌI khoá của route đã xét
+            return not (self.keys and all(k in MANUAL_BODY_NOT_PASSWORD_ROUTES for k in self.keys))
+        return False
+
+
+def classify_route(route, path_prefix: str = "") -> PasswordRouteVerdict:
+    """Nhận diện route nhận mật khẩu theo MÔ HÌNH (xem khối chú thích B0). Không bao giờ ném."""
+    keys: tuple = ()
+    try:
+        if not isinstance(route, APIRoute):
+            return PasswordRouteVerdict((), frozenset(), False, "không phải APIRoute: " + type(route).__name__)
+        keys = _route_keys(route, path_prefix)
+        names: set = set()
+        seen_types: set = set()
+        callables = []
+        stack = [route.dependant]
+        while stack:
+            d = stack.pop()
+            if d.call is not None:
+                callables.append(d.call)
+            for f in d.body_params or ():
+                field_info = getattr(f, "field_info", None)
+                for n in (
+                    getattr(f, "name", None),
+                    getattr(f, "alias", None),
+                    *_alias_strings(getattr(field_info, "validation_alias", None)),
+                ):
+                    if _is_password_name(n):
+                        names.add(n)
+                _password_names_in_type(getattr(field_info, "annotation", None), names, seen_types)
+            stack.extend(d.dependencies or ())
+        root_module = getattr(inspect.unwrap(route.endpoint), "__module__", None)
+        body_reader = any(_function_reads_body(c, root_module) for c in callables)
+        return PasswordRouteVerdict(keys, frozenset(names), body_reader, None)
+    except Exception as exc:  # noqa: BLE001 — fail-safe: không đọc được ⇒ coi là nhận mật khẩu
+        return PasswordRouteVerdict(keys, frozenset(), False, type(exc).__name__)
+
+
+_ROUTE_VERDICT_CACHE: dict = {}
+
+
+def route_receives_password(route) -> bool:
+    """Vị từ của handler 422 — theo ROUTE (``request.scope["route"]``). Không có route ⇒ :func:`classify_route`
+    trả kết luận "không đọc được" ⇒ ``True`` (fail-safe gom về MỘT luật: ``PasswordRouteVerdict.receives_password``)."""
+    try:
+        if route is None:
+            return classify_route(None).receives_password
+        cached = _ROUTE_VERDICT_CACHE.get(id(route))
+        if cached is None or cached[0] is not route:
+            cached = (route, classify_route(route))
+            _ROUTE_VERDICT_CACHE[id(route)] = cached
+        return cached[1].receives_password
+    except Exception:  # noqa: BLE001 — fail-safe
+        return True
+
+
+def iter_routes_for_inventory(routes, path_prefix: str = ""):
+    """Duyệt bảng route, ĐI VÀO mọi ``Mount`` / ``Host`` có route con ⇒ ``(route, tiền tố đường dẫn)``."""
+    for r in routes:
+        if isinstance(r, APIRoute):
+            yield r, path_prefix
+            continue
+        sub_routes = getattr(r, "routes", None)
+        if sub_routes:
+            yield from iter_routes_for_inventory(sub_routes, path_prefix + getattr(r, "path", ""))
+        else:
+            yield r, path_prefix
+
+
+def password_route_inventory(app) -> list:
+    """Kiểm kê B0 trên ``fastapi_app`` (KHÔNG phải lớp bọc Socket.IO): ``[(route, verdict)]``."""
+    return [(r, classify_route(r, prefix)) for r, prefix in iter_routes_for_inventory(app.routes)]
 
 
 # ============================================================================
@@ -416,18 +941,27 @@ async def pydantic_validation_error_handler(
                 serialized[key] = value
         return serialized
 
-    safe_errors = [serialize_error(e) for e in exc.errors()]
+    raw_errors = exc.errors()
+    route = request.scope.get("route")
 
-    # Route bearer (/r/, /lp/, landing, body opt-out) và route văn bản Hội đồng (thân
-    # request = danh sách CCCD): 'input' / 'msg' / 'ctx' có thể mang raw bearer code / dữ
-    # liệu cá nhân, khoá JSON thừa nằm trong 'loc' ⇒ LOG chỉ nhận bản đã chuẩn hoá (vẫn giữ
-    # nguyên trong response cho chính người gửi). §11.3, F217.
-    log_errors = safe_errors
-    if _no_log_input_422(request.url.path):
-        log_errors = _safe_422_error_for_log(safe_errors, request.scope.get("route"))
+    if route_receives_password(route):
+        # B0: route nhận mật khẩu (theo MÔ HÌNH; không đọc được ⇒ coi là có) ⇒ MỌI lỗi, cả phản hồi
+        # lẫn log, chỉ còn ``type`` + ``loc`` đã lọc + câu cố định theo ``type``.
+        declared_names = _declared_names_of_route(route) if route is not None else frozenset()
+        response_errors = normalize_422_errors(raw_errors, declared_names)
+        log_errors = response_errors
+    else:
+        response_errors = [serialize_error(e) for e in raw_errors]
+        # Route bearer (/r/, /lp/, landing, body opt-out) và route văn bản Hội đồng (thân
+        # request = danh sách CCCD): 'input' / 'msg' / 'ctx' có thể mang raw bearer code / dữ
+        # liệu cá nhân, khoá JSON thừa nằm trong 'loc' ⇒ LOG chỉ nhận bản đã chuẩn hoá (vẫn giữ
+        # nguyên trong response cho chính người gửi). §11.3, F217.
+        log_errors = response_errors
+        if _no_log_input_422(request.url.path):
+            log_errors = _safe_422_error_for_log(response_errors, route)
 
     logger.info(
-        f"Request validation error: {len(safe_errors)} errors",
+        f"Request validation error: {len(raw_errors)} errors",
         extra={
             "path": _redact_path(request.url.path),
             "errors": log_errors,
@@ -439,7 +973,7 @@ async def pydantic_validation_error_handler(
         content={
             "detail": VALIDATION_FAILED_DETAIL,
             "error_code": "VALIDATION_ERROR",
-            "errors": safe_errors,
+            "errors": response_errors,
         },
     )
 
