@@ -56,6 +56,7 @@ _HANDLED_EVENT_NAMES = frozenset({
 _KNOWN_UNHANDLED_EVENT_NAMES = frozenset({
     # OA — tin nhắn người dùng gửi
     "user_send_text",
+    "user_feedback",
     "user_send_image",
     "user_send_link",
     "user_send_audio",
