@@ -1488,6 +1488,8 @@ _CHO_ID = {
     "uid_user_id": (lambda v: {"user_id": v}, "user_received_message", "uid"),
     "feedback_tracking_id": (lambda v: {"message": {"tracking_id": v}}, "user_feedback", "tracking_id"),
     "feedback_msg_id": (lambda v: {"message": {"msg_id": v}}, "user_feedback", "msg_id"),
+    # Codex lượt 3 (NỢ): uid của log nhận NHÁNH feedback (dòng log riêng của ``user_feedback``).
+    "feedback_uid_sender": (lambda v: {"sender": {"id": v}}, "user_feedback", "uid"),
 }
 
 
@@ -1516,6 +1518,7 @@ async def test_z1_k4_dinh_danh_la_log_nhan_chi_ghi_co(cho, dang, caplog):
     ("msg_id_goc", "a1B2_c-3"), ("msg_id_trong_message", "f0e1d2c3b4a5"), ("tracking_id", "delivery_5"),
     ("uid_sender", "1234567890123456789"), ("uid_recipient", "987654321"), ("uid_user_id", "42"),
     ("feedback_tracking_id", "survey_0123456789abcdef"), ("feedback_msg_id", "m1"),
+    ("feedback_uid_sender", "1234567890"),
 ])
 async def test_z1_k4_dinh_danh_hop_le_log_nhan_giu_nguyen(cho, gia_tri):
     """(a) định danh đúng khuôn ⇒ log nhận giữ NGUYÊN giá trị (khả năng đối soát không mất)."""
