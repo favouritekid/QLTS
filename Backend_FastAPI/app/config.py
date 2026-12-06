@@ -1126,11 +1126,11 @@ try:
     # chẩn đoán; giá trị thì không được rời khỏi tiến trình.
     print(f"INFO [config.py]: Settings loaded successfully. APP_ENV={settings.APP_ENV}")
 
-    # Debug log for GeoIP development mode
+    # Debug log for GeoIP development mode — CHỈ trạng thái, KHÔNG in giá trị (Codex L1b lượt 1 K2): mọi tiến
+    # trình dòng lệnh lúc deploy (alembic Step 6, pre_deploy_check Step 7, công cụ G2 / G3…) nạp tệp này và đầu ra
+    # của chúng vào log Deploy của kho PUBLIC. Khoá: ``test_b23c_config_khong_in_gia_tri_geoip``.
     if settings.DEV_GEOIP_TEST_IP:
-        print(
-            f"INFO [config.py]: 🌍 GeoIP DEV MODE ENABLED - Test IP: {settings.DEV_GEOIP_TEST_IP}"
-        )
+        print("INFO [config.py]: 🌍 GeoIP DEV MODE ENABLED (DEV_GEOIP_TEST_IP set — value not printed)")
     else:
         print(
             f"INFO [config.py]: GeoIP DEV MODE DISABLED - Set DEV_GEOIP_TEST_IP in .env to test GeoIP on localhost"

@@ -232,6 +232,40 @@ def test_b20_dong_casbin_quota_tables_trong_mau_va_migration_deu_la_dang_mau():
     assert not sai, "dòng Casbin bảng chỉ tiêu theo NĂM CỤ THỂ (phải là {academic_year}): %s" % sai
 
 
+# B28c — phép dò dòng Casbin gắn năm cụ thể là FAIL-CLOSED (Codex L1b lượt 1 K1): keyMatch4 coi đối tượng là biểu thức chính
+# quy, nên năm viết bằng lớp ký tự / lượng từ cũng cấp quyền ở một năm cụ thể. Mọi đoạn năm không phải ``{tên}`` / ``*`` ⇒ đếm.
+_DT_BCT = "/api/admission-config/quota-tables/"
+
+
+@pytest.mark.parametrize(
+    "doi_tuong, dem",
+    [
+        pytest.param(_DT_BCT + "2026", 1, id="so-tran"),
+        pytest.param(_DT_BCT + "02026", 1, id="so-0-dau"),
+        pytest.param(_DT_BCT + "202[0-9]", 1, id="lop-ky-tu"),
+        pytest.param(_DT_BCT + "[0-9]+", 1, id="lop-ky-tu-lap"),
+        pytest.param(_DT_BCT + r"\d{4}", 1, id="luong-tu-ngoac-nhon"),
+        pytest.param(_DT_BCT + "20*", 1, id="sao-trong-doan-nam"),
+        pytest.param(_DT_BCT + "(2026|2027)", 1, id="nhanh-hoac"),
+        pytest.param(_DT_BCT + "{academic_year}6", 1, id="tham-so-ghep-chu-so"),
+        pytest.param(_DT_BCT + "2026/rows", 1, id="nam-giua-duong"),
+        pytest.param(_DT_BCT + "{academic_year}", 0, id="neo-mau-chung"),
+        pytest.param(_DT_BCT + "*", 0, id="neo-sao-ca-doan"),
+        pytest.param("/api/admission-config/quota-table-access", 0, id="neo-khong-phai-bang-chi-tieu"),
+    ],
+)
+def test_b28c_phep_do_dong_gan_nam_dem_ca_dang_bieu_thuc(doi_tuong, dem, monkeypatch):
+    monkeypatch.setattr(deps, "_REPORTED_YEAR_SPECIFIC_COUNTS", set())
+    enforcer = SimpleNamespace(get_policy=lambda: [["role:officer", doi_tuong, "GET"]])
+    assert deps.report_year_specific_quota_policies(enforcer) == dem
+
+
+@pytest.mark.parametrize("doi_tuong", [_DT_BCT + "202[0-9]", _DT_BCT + "[0-9]+", _DT_BCT + "2026"])
+def test_b28c_dang_bieu_thuc_dem_duoc_that_su_cap_quyen_o_nam_cu_the(doi_tuong):
+    """Neo của ca trên: các dạng ấy KHÔNG phải giả định — keyMatch4 thật cho chúng khớp đường năm 2026."""
+    assert casbin.util.key_match4(_DT_BCT + "2026", doi_tuong)
+
+
 # B29 — biên năm MỘT nguồn: hằng = ``ge`` / ``le`` của tham số đường trên route thật.
 def test_b29_bien_nam_bang_metadata_route_that():
     r = deps.find_catalog_route(fastapi_app, admission_review.get_quota_table)

@@ -27,6 +27,7 @@ import argparse
 import asyncio
 import contextlib
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -35,11 +36,17 @@ from pathlib import Path
 from app.core.log_redaction import thoat_cli_an_toan
 from app.utils.redact import mo_ta_loi_an_toan
 
+#: Bồn NUỐT chữ in ra stdout lúc NẠP — mở suốt đời tiến trình, KHÔNG đóng: structlog MẶC ĐỊNH giữ tham chiếu tới
+#: ``sys.stdout`` của lúc dựng logger (logger dựng lúc nạp mà ghi về sau vào tệp đã đóng ⇒ ``ValueError``).
+_IMPORT_STDOUT_SINK = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115 — cố ý không đóng (xem trên)
+
 try:
     # stdout là KÊNH KẾT QUẢ (G2 / G3 đọc ``KET_QUA=``; ca B23 khoá chỉ các dòng được phép). Lúc NẠP, ``app.config`` in
-    # ``INFO [config.py]: …`` và ``app.socket_manager`` (nạp TRƯỚC ``configure_logging`` ở ``app/main.py``) log bằng structlog
-    # MẶC ĐỊNH — bộ in ra stdout (CI run 47481182941, ca B23[do]: hai dòng Socket.IO lọt vào stdout) ⇒ mọi chữ lúc nạp đi stderr.
-    with contextlib.redirect_stdout(sys.stderr):
+    # ``INFO [config.py]: …`` — KÈM GIÁ TRỊ cấu hình (vd ``DEV_GEOIP_TEST_IP``) — và ``app.socket_manager`` (nạp TRƯỚC
+    # ``configure_logging`` ở ``app/main.py``) log bằng structlog MẶC ĐỊNH ra stdout (CI run 47481182941, ca B23[do]). Đầu ra
+    # của công cụ vào log Deploy của kho PUBLIC ⇒ chữ lúc nạp KHÔNG ra stdout, cũng KHÔNG ra stderr (Codex L1b lượt 1 K2: bản
+    # trước chuyển sang stderr ⇒ IP vẫn lọt): nuốt hẳn. Lỗi nạp vẫn báo — ở cửa ra ``thoat_cli_an_toan`` bên dưới (mô tả an toàn).
+    with contextlib.redirect_stdout(_IMPORT_STDOUT_SINK):
         import casbin
         from casbin_async_sqlalchemy_adapter import Adapter as AsyncCasbinAdapter
         from sqlalchemy import select

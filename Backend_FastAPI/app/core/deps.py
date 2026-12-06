@@ -5094,9 +5094,21 @@ async def require_review_secretary(
 # Một vị từ cho cả API quyền ``GET /api/admission-config/quota-table-access`` lẫn menu (``NAV_GATE_EVALUATORS``) ⇒ menu và
 # trang không thể lệch năm. Không đệm: đọc năm + hỏi enforcer MỖI lần gọi.
 # =====================================================================================================================
-#: Đối tượng Casbin gắn NĂM CỤ THỂ cho bảng chỉ tiêu (vd ``…/quota-tables/2026``) — phép dò lúc chạy chỉ ĐẾM, không đổi
-#: quyết định. Khoá tĩnh PA4 (ca B20) giữ mẫu + migration chỉ có ``{academic_year}``; dòng thêm tay trên production lộ ở đây.
-QUOTA_TABLE_YEAR_SPECIFIC_OBJECT = re.compile(r"/quota-tables/[0-9]+(?:/|$)")
+#: Phép dò lúc chạy chỉ ĐẾM, không đổi quyết định: đối tượng Casbin ``…/quota-tables/<đoạn năm>`` mà đoạn năm KHÔNG phải
+#: dạng mẫu chung. Khoá tĩnh PA4 (ca B20) giữ mẫu + migration chỉ có ``{academic_year}``; dòng thêm tay trên production lộ ở
+#: đây. FAIL-CLOSED (Codex L1b lượt 1 K1): keyMatch4 coi đối tượng là BIỂU THỨC CHÍNH QUY, nên năm còn viết được bằng lớp
+#: ký tự / lượng từ (``202[0-9]``, ``[0-9]+``, ``\d{4}``, ``20*``, ``(2026|2027)``) — bản trước chỉ bắt chữ số trần. Nay mọi
+#: đoạn năm KHÔNG khớp nguyên vẹn một tham số ``{tên}`` hay ``*`` đều bị đếm. Giới hạn đã biết: biểu thức đặt NGOÀI đoạn năm
+#: (vd ``quota-table[s]/2026``) không bị đếm.
+QUOTA_TABLE_YEAR_SEGMENT = re.compile(r"/quota-tables/([^/]+)")
+QUOTA_TABLE_GENERIC_YEAR_SEGMENT = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*\}|\*")
+
+
+def _is_year_specific_quota_object(obj: str) -> bool:
+    return any(
+        not QUOTA_TABLE_GENERIC_YEAR_SEGMENT.fullmatch(m.group(1)) for m in QUOTA_TABLE_YEAR_SEGMENT.finditer(obj)
+    )
+
 
 #: Câu 503 khi không xét được quyền "Bảng chỉ tiêu năm" (thiếu enforcer / bảng route không như dự kiến).
 QUOTA_TABLE_ACCESS_UNAVAILABLE_DETAIL = "Không kiểm được quyền bảng chỉ tiêu. Vui lòng thử lại."
@@ -5112,7 +5124,7 @@ def report_year_specific_quota_policies(enforcer: Any) -> int:
     count = sum(
         1
         for rule in enforcer.get_policy()
-        if len(rule) > 1 and QUOTA_TABLE_YEAR_SPECIFIC_OBJECT.search(str(rule[1]))
+        if len(rule) > 1 and _is_year_specific_quota_object(str(rule[1]))
     )
     if count > 0 and count not in _REPORTED_YEAR_SPECIFIC_COUNTS:
         _REPORTED_YEAR_SPECIFIC_COUNTS.add(count)

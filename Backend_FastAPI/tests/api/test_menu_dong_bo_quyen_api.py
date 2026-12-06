@@ -434,8 +434,19 @@ def _duong(ham) -> str:
     return r.path
 
 
-DUONG_QUYEN_BCT = _duong(NAV_CATALOG[BCT])
-DUONG_QUYEN_UT = _duong(NAV_CATALOG[UT])
+def _duong_quyen(href: str) -> str:
+    """Đường API quyền của một mục — tra bản kê LÚC CHẠY CA, không ở cấp module (Codex L1b lượt 1 K4): tra ở cấp module thì
+    bỏ một mục khỏi bản kê (V-B12) làm LỖI COLLECT cả tệp thay vì chỉ đỏ đúng các ca canh mục ấy."""
+    assert href in NAV_CATALOG, "mục %s không còn trong NAV_CATALOG — API quyền của nó không còn được menu đánh giá" % href
+    return _duong(NAV_CATALOG[href])
+
+
+def _duong_quyen_bct() -> str:
+    return _duong_quyen(BCT)
+
+
+def _duong_quyen_ut() -> str:
+    return _duong_quyen(UT)
 
 
 async def _dat_nam(gia_tri_json) -> None:
@@ -579,7 +590,7 @@ async def _cam(chu_the, doi_tuong):
 async def test_b5_than_200_chi_co_nam(client, nam_hien_hanh):
     admin = await _nguoi("b5_admin", "admin", None)
     h = await _dn(client, admin)
-    r1, r2 = await client.get(DUONG_QUYEN_BCT, headers=h), await client.get(DUONG_QUYEN_UT, headers=h)
+    r1, r2 = await client.get(_duong_quyen_bct(), headers=h), await client.get(_duong_quyen_ut(), headers=h)
     assert r1.status_code == 200 and r2.status_code == 200, (r1.text, r2.text)
     assert set(r1.json()) == {"academic_year"} and type(r1.json()["academic_year"]) is int
     assert r1.json()["academic_year"] == NAM
@@ -590,7 +601,7 @@ async def test_b6_admin_thay_ca_hai_muc(client, nam_hien_hanh):
     admin = await _nguoi("b6_admin", "admin", None)
     h = await _dn(client, admin)
     assert {BCT, UT} <= set(await _menu(client, h))
-    assert (await _ma(client, DUONG_QUYEN_BCT, h), await _ma(client, DUONG_QUYEN_UT, h)) == (200, 200)
+    assert (await _ma(client, _duong_quyen_bct(), h), await _ma(client, _duong_quyen_ut(), h)) == (200, 200)
 
 
 # B6b (phương án (a), owner 05-12) — hằng ``NAV_ADMIN_HIDDEN_BY_DESIGN`` (tiêu chí công cụ G2 / G3) = ĐÚNG tập mục bản kê có
@@ -615,7 +626,7 @@ async def test_b18_than_menu_mang_hop_dong_2(client, seed_lead_dependencies):
 
 async def test_b19_duong_quyen_khong_bi_route_co_tham_so_nuot(client, nam_hien_hanh):
     admin = await _nguoi("b19_admin", "admin", None)
-    r = await client.get(DUONG_QUYEN_BCT, headers=await _dn(client, admin))
+    r = await client.get(_duong_quyen_bct(), headers=await _dn(client, admin))
     assert r.status_code == 200, (r.status_code, r.text)  # 422 = route "/quota-tables/{academic_year}" đã nuốt
 
 
@@ -623,14 +634,14 @@ async def test_b19_duong_quyen_khong_bi_route_co_tham_so_nuot(client, nam_hien_h
 async def test_b7_uu_tien_chi_admin(client, nam_hien_hanh, seed_lead_dependencies):
     ql = await _nguoi("b7_ql", "manager", seed_lead_dependencies["unit_id"])
     h = await _dn(client, ql)
-    assert await _ma(client, DUONG_QUYEN_UT, h) == 403
+    assert await _ma(client, _duong_quyen_ut(), h) == 403
     assert UT not in await _menu(client, h)
 
 
 async def test_b8_can_bo_khong_quyen_gan_bi_an(client, nam_hien_hanh, seed_lead_dependencies):
     cb = await _nguoi("b8_cb", "officer", seed_lead_dependencies["unit_id"])
     h = await _dn(client, cb)
-    assert await _ma(client, DUONG_QUYEN_BCT, h) == 404
+    assert await _ma(client, _duong_quyen_bct(), h) == 404
     assert BCT not in await _menu(client, h)
 
 
@@ -639,7 +650,7 @@ async def test_b9_can_bo_co_quyen_gan_thi_thay(client, nam_hien_hanh, seed_lead_
     cb = await _nguoi("b9_cb", "officer", seed_lead_dependencies["unit_id"])
     await _gan_thu_ky(client, admin, cb)
     h = await _dn(client, cb)
-    assert await _ma(client, DUONG_QUYEN_BCT, h) == 200
+    assert await _ma(client, _duong_quyen_bct(), h) == 200
     assert BCT in await _menu(client, h)
 
 
@@ -653,14 +664,14 @@ async def test_b10_thu_hoi_thi_mat_ngay(client, nam_hien_hanh, seed_lead_depende
     assert BCT in await _menu(client, h)  # đối chứng: trước thu hồi có
     await thu_hoi(client, admin, quyen["id"])
     h = await _dn(client, cb)
-    assert await _ma(client, DUONG_QUYEN_BCT, h) == 404
+    assert await _ma(client, _duong_quyen_bct(), h) == 404
     assert BCT not in await _menu(client, h)
 
 
 async def test_b11_ke_toan_bi_an(client, nam_hien_hanh, seed_lead_dependencies):
     kt = await _nguoi("b11_kt", "accountant", seed_lead_dependencies["unit_id"])
     h = await _dn(client, kt)
-    assert await _ma(client, DUONG_QUYEN_BCT, h) in (403, 404)
+    assert await _ma(client, _duong_quyen_bct(), h) in (403, 404)
     assert BCT not in await _menu(client, h)
 
 
@@ -668,7 +679,7 @@ async def test_b11_ke_toan_bi_an(client, nam_hien_hanh, seed_lead_dependencies):
 async def test_b12_ctv_va_user_bi_an(client, nam_hien_hanh, vai):
     nguoi = await _nguoi("b12_%s" % vai, vai, None)
     h = await _dn(client, nguoi)
-    assert (await _ma(client, DUONG_QUYEN_BCT, h), await _ma(client, DUONG_QUYEN_UT, h)) == (403, 403)
+    assert (await _ma(client, _duong_quyen_bct(), h), await _ma(client, _duong_quyen_ut(), h)) == (403, 403)
     menu = set(await _menu(client, h))
     assert BCT not in menu and UT not in menu
 
@@ -687,14 +698,14 @@ async def _can_bo_thu_ky_chi_nam(client, ten, unit_id, nam_dong):
 async def test_b13_chi_co_quyen_nam_hien_hanh_thi_hien(client, nam_hien_hanh, seed_lead_dependencies, bang_quyen):
     cb = await _can_bo_thu_ky_chi_nam(client, "b13", seed_lead_dependencies["unit_id"], NAM)
     h = await _dn(client, cb)
-    assert await _ma(client, DUONG_QUYEN_BCT, h) == 200
+    assert await _ma(client, _duong_quyen_bct(), h) == 200
     assert BCT in await _menu(client, h)
 
 
 async def test_b14_chi_co_quyen_nam_khac_thi_an(client, nam_hien_hanh, seed_lead_dependencies, bang_quyen):
     cb = await _can_bo_thu_ky_chi_nam(client, "b14", seed_lead_dependencies["unit_id"], NAM + 1)
     h = await _dn(client, cb)
-    assert await _ma(client, DUONG_QUYEN_BCT, h) == 403
+    assert await _ma(client, _duong_quyen_bct(), h) == 403
     assert BCT not in await _menu(client, h)
 
 
@@ -705,12 +716,12 @@ async def test_b15_nam_doc_tu_cau_hinh_moi_lan(client, nam_hien_hanh, seed_lead_
     assert _dt_mod.date.today().year not in (y1, y2), "phép đo không hợp lệ: năm cấu hình trùng năm đồng hồ"
     cb = await _can_bo_thu_ky_chi_nam(client, "b15", seed_lead_dependencies["unit_id"], y1)
     h = await _dn(client, cb)
-    r = await client.get(DUONG_QUYEN_BCT, headers=h)
+    r = await client.get(_duong_quyen_bct(), headers=h)
     assert r.status_code == 200 and r.json() == {"academic_year": y1}, r.text
     assert BCT in await _menu(client, h)
     await _dat_nam(str(y2))  # bước 2: đổi cấu hình, dòng Casbin vẫn chỉ cho y1
     assert BCT not in await _menu(client, h)
-    assert await _ma(client, DUONG_QUYEN_BCT, h) == 403
+    assert await _ma(client, _duong_quyen_bct(), h) == 403
 
 
 # ── B16 — đọc CHẶT ``current_intake_year`` (×9) + đối chứng ────────────────────────────────────────────────────────────
@@ -737,7 +748,7 @@ async def test_b16_nam_hien_hanh_sai_thi_an_va_log_dung_ly_do(client, seed_lead_
     await _tao_bang(2026)
     await _dat_nam(gia_tri)
     with structlog.testing.capture_logs() as dong:
-        ma = await _ma(client, DUONG_QUYEN_BCT, h)
+        ma = await _ma(client, _duong_quyen_bct(), h)
     menu_sai = set(await _menu(client, h))
     su_kien = [d for d in dong if d.get("event") == "quota_table_current_year_invalid"]
     assert ma == 404
@@ -815,14 +826,14 @@ async def test_b22_route_that_bang_api_quyen_bang_ma_du_kien(client, nam_hien_ha
         await _cam(chu_the, _dt(NAM))
     h = await _dn(client, nguoi)
     ma_route = await _ma(client, _dt(NAM), h)
-    ma_api = await _ma(client, DUONG_QUYEN_BCT, h)
+    ma_api = await _ma(client, _duong_quyen_bct(), h)
     co_muc = BCT in await _menu(client, h)
     assert (ma_route, ma_api, co_muc) == (du_kien, du_kien, du_kien == 200), _ten_o(o)
 
 
 # ── B23–B26 — công cụ ``app.scripts.kiem_hop_dong_menu`` ───────────────────────────────────────────────────────────────
 GOC_BE = Path(__file__).resolve().parents[2]
-#: Dòng stdout DUY NHẤT công cụ được in (ngoài dòng ``INFO [config.py]: …`` của chính ``app.config`` lúc nạp).
+#: Dòng stdout DUY NHẤT công cụ được in (chữ ``app.config`` in lúc nạp bị NUỐT — Codex L1b lượt 1 K2; ca B23d).
 _DONG_DUOC_IN = re.compile(r"^(HOP_DONG=\d+|TOI_THIEU=\d+|SO_MUC=\d+/\d+|THIEU=[/\w,\-]+|THUA=[/\w,\-]+|KET_QUA=(DAT|DO))$")
 
 
@@ -865,13 +876,42 @@ async def test_b23_cong_cu_khong_in_pii(client, nam_hien_hanh, toi_thieu, rc, ke
                 if v and len(v) >= 6  # chuỗi quá ngắn (vd "admin") trùng chữ thường của đầu ra ⇒ đỏ oan
             ]
     assert pii, "phép đo không hợp lệ: không có Admin đang hoạt động"
-    kq = _chay_cong_cu("--toi-thieu", toi_thieu)
+    # Codex L1b lượt 1 K2: GIÁ TRỊ cấu hình cũng không được lọt (``app.config`` từng in nguyên ``DEV_GEOIP_TEST_IP`` lúc nạp,
+    # công cụ chuyển chữ lúc nạp sang stderr ⇒ IP vào log Deploy). Dấu giả, duy nhất mỗi lượt; soi CẢ stdout LẪN stderr.
+    ip_gia = "198.51.100.%d" % (uuid.uuid4().int % 200 + 10)
+    kq = _chay_cong_cu("--toi-thieu", toi_thieu, DEV_GEOIP_TEST_IP=ip_gia)
     assert kq.returncode == rc, (kq.returncode, kq.stdout[-2000:], kq.stderr[-2000:])
     assert "KET_QUA=%s" % ket_qua in kq.stdout.splitlines()
     for luong in (kq.stdout, kq.stderr):
         assert moc not in luong and not [v for v in pii if v in luong]
-    la = [d for d in kq.stdout.splitlines() if d.strip() and not d.startswith("INFO [") and not _DONG_DUOC_IN.match(d)]
+        assert ip_gia not in luong, "giá trị DEV_GEOIP_TEST_IP lọt ra đầu ra của công cụ"
+    la = [d for d in kq.stdout.splitlines() if d.strip() and not _DONG_DUOC_IN.match(d)]
     assert not la, la
+
+
+def test_b23c_config_khong_in_gia_tri_geoip():
+    """Tầng CHỦ SỞ HỮU của "không in giá trị cấu hình lúc nạp": ``app/config.py`` (mọi CLI lúc deploy — alembic Step 6,
+    pre_deploy_check Step 7, công cụ G2 / G3 — nạp nó, đầu ra vào log Deploy của kho PUBLIC). Nạp ``app.config`` ở tiến
+    trình con với dấu giả: thông báo trạng thái CÓ (nhánh "bật" đã chạy), giá trị KHÔNG — ở cả stdout lẫn stderr."""
+    ip_gia = "198.51.100.%d" % (uuid.uuid4().int % 200 + 10)
+    kq = subprocess.run(
+        [sys.executable, "-c", "import app.config"], cwd=str(GOC_BE),
+        env=_moi_truong_test(DEV_GEOIP_TEST_IP=ip_gia), capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=120, stdin=subprocess.DEVNULL,
+    )
+    assert kq.returncode == 0, kq.stderr[-1500:]
+    assert "GeoIP DEV MODE ENABLED" in kq.stdout, kq.stdout[-1500:]  # neo: đúng nhánh in khi biến được đặt
+    assert ip_gia not in kq.stdout and ip_gia not in kq.stderr
+
+
+async def test_b23d_cong_cu_nuot_chu_in_luc_nap_ca_hai_luong(client, nam_hien_hanh):
+    """Tầng của CÔNG CỤ (đầu ra = kênh kết quả G2 / G3): chữ ``app.config`` in lúc nạp KHÔNG ra stdout, cũng KHÔNG ra stderr
+    (Codex L1b lượt 1 K2 — bản trước chuyển sang stderr). Độc lập với nội dung ``config.py`` in: soi chính dòng ``[config.py]``."""
+    kq = _chay_cong_cu("--toi-thieu", "0")
+    assert kq.returncode == 0, (kq.stdout[-1500:], kq.stderr[-1500:])
+    assert "KET_QUA=DAT" in kq.stdout.splitlines()  # neo: công cụ chạy hết
+    for ten, luong in (("stdout", kq.stdout), ("stderr", kq.stderr)):
+        assert "[config.py]" not in luong, "%s của công cụ còn chữ in lúc nạp: %r" % (ten, luong[-800:])
 
 
 # ── B24 — công cụ KHÔNG ghi Redis: đo ở MÁY ĐẾM LỆNH, không ở Redis của tiến trình ca ──────────────────────────────────────
