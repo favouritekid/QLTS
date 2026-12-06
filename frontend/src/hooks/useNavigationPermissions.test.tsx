@@ -187,7 +187,8 @@ describe("useNavigationPermissions — khoá theo người + vai", () => {
   })
 
   it("F-L2-5k Thử lại chỉ chạm khoá người + vai HIỆN HÀNH — khoá của người trước giữ nguyên", async () => {
-    const may = mayChuTheoNguoi({ [B.id]: { hrefs: TAP_A }, [A.id]: { ma: 404 } }, B.id)
+    const kichBan: Record<number, KichBan> = { [B.id]: { hrefs: TAP_A }, [A.id]: { ma: 404 } }
+    const may = mayChuTheoNguoi(kichBan, B.id)
     const qcw = taoWrapperVaQc()
     const ghi: BanGhi[] = []
     const cay = dungCay(qcw, B, (b) => ghi.push(b))
@@ -202,15 +203,21 @@ describe("useNavigationPermissions — khoá theo người + vai", () => {
     const demA = may.nhan(A.id)
     ghi.length = 0
 
+    // Lượt tải lại của A TREO cho tới khi ca thả: React Query gom thông báo qua `setTimeout(0)` (query-core 5.90
+    // `notifyManager`), một 404 giả về đủ nhanh thì lần vẽ "loading" bị gộp mất ⇒ đo khung chờ phải giữ request lại
+    // (CI 06-12 run 47662945042: ca bản cũ đỏ ở đối chứng dưới). Hook KHÔNG về khung chờ thì ca vẫn đỏ ở `waitFor` "loading".
+    kichBan[A.id] = { ...kichBan[A.id], treo: true }
     fireEvent.click(screen.getByRole("button", { name: "Thử lại" }))
     await waitFor(() => expect(may.nhan(A.id)).toBe(demA + 1))
+    await waitFor(() => expect(screen.getByTestId(`trang-thai-${A.id}`).textContent).toBe("loading"))
+    // Đối chứng: khoá A về chờ (khung chờ) — ghi nhận ở lần commit render, không chỉ ở DOM.
+    expect(ghi.some((b) => b.nguoi === A.id && b.status === "loading")).toBe(true)
+    may.tha(A.id)
     await waitFor(() => expect(screen.getByTestId(`trang-thai-${A.id}`).textContent).toBe("error"))
 
     const sau = qcw.qc.getQueryState(navigationPermissionsKey(B))
     expect({ data: sau?.data, status: sau?.status, dataUpdatedAt: sau?.dataUpdatedAt }).toEqual(chup)
     expect(may.nhan(B.id)).toBe(demB)
-    // Đối chứng: khoá A về chờ (khung chờ) rồi tải lại.
-    expect(ghi.some((b) => b.nguoi === A.id && b.status === "loading")).toBe(true)
   })
 })
 

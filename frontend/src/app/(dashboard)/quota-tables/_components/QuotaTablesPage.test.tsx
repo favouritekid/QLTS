@@ -17,7 +17,7 @@ import fs from "node:fs"
 import path from "node:path"
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { screen } from "@testing-library/react"
+import { cleanup, screen } from "@testing-library/react"
 import { http, HttpResponse } from "msw"
 
 import { API, renderWithClient } from "@/components/document-review/test-helpers"
@@ -77,6 +77,9 @@ beforeEach(() => {
   useAuthStore.setState({ user: nguoiThu(1, "officer") })
 })
 afterEach(() => {
+  // GỠ trang TRƯỚC khi xoá người: trang chọn lại năm theo người (L2) ⇒ đổi người khi trang còn vẽ = vẽ lại + request năm
+  // MỚI sau khi máy chủ giả đã bị xoá ⇒ request rò (CI 06-12 run 47662945042, ca `?year=<năm CHƯA có bảng>`).
+  cleanup()
   server.resetHandlers()
   useAuthStore.setState({ user: null })
 })
