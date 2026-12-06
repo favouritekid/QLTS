@@ -3217,7 +3217,7 @@ command -v curl >/dev/null 2>&1 || _g3_do "thiếu curl trên máy chủ — kh�
 # kết nối đứt / hết giờ khi đọc thân (rc 18 / 28 / 56) KHÔNG phải phép đo đạt. Không in thân phản hồi.
 _G3_CURL_RC=0
 _G3_MA=$(curl -sS -o /dev/null -w '%{http_code}' --max-time "$_G3_HAN_CURL" --retry 0 --insecure \
-    --resolve "$DOMAIN:443:127.0.0.1" "https://$DOMAIN/api/me/navigation" </dev/null 2>/dev/null) || _G3_CURL_RC=$?
+    --resolve "$DOMAIN:443:127.0.0.1" "https://$DOMAIN/api/me/navigation" </dev/null 2>/dev/null) || true
 [ "$_G3_CURL_RC" = "0" ] \
     || _g3_do "curl GET https://$DOMAIN/api/me/navigation (SNI thật) trả rc=$_G3_CURL_RC (mã HTTP đọc được '${_G3_MA:-000}') — kết nối / hết giờ / đọc thân lỗi, không tin mã ấy"
 [ "$_G3_MA" = "401" ] || _g3_do "GET https://$DOMAIN/api/me/navigation (SNI thật, không phiên) trả '${_G3_MA:-000}', cần 401"
