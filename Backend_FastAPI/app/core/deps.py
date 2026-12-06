@@ -5103,7 +5103,7 @@ async def require_review_secretary(
 #: đoạn năm KHÔNG khớp nguyên vẹn một tham số ``{tên}`` hay ``*`` đều bị đếm. Giới hạn đã biết: biểu thức đặt NGOÀI đoạn năm
 #: (vd ``quota-table[s]/2026``) không bị đếm.
 QUOTA_TABLE_YEAR_SEGMENT = re.compile(r"/quota-tables/([^/]+)")
-QUOTA_TABLE_GENERIC_YEAR_SEGMENT = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*\}|\*")
+QUOTA_TABLE_GENERIC_YEAR_SEGMENT = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*\}|\*|.*[^0-9].*")
 
 
 def _is_year_specific_quota_object(obj: str) -> bool:
