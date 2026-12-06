@@ -731,7 +731,7 @@ _ph_han_g3() { printf '%s\n' $((_G3_HAN_CONG_CU + 5 + _G3_HAN_CURL + 7)); }
 # Phần cần (C_x) từ đầu bước <x> tới hết lượt — xem bảng ở đầu khối.
 _ph_can() {
     local c8b c7 c6 c5
-    c8b=$((_PH_H8B + $(_ph_han_g3) + $(_ph_han_8c)))
+    c8b=$((_PH_H8B + $(_ph_han_8c)))
     c7=$((_PH_H78 + $(_ph_max "$(_ph_tran_pha da_migrate)" "$c8b")))
     c6=$((_PH_H6 + $(_ph_max "$(_ph_tran_pha migrate_do)" "$c7")))
     c5=$((_PH_H5 + $(_ph_max "$(_ph_tran_pha da_dong)" "$c6")))
