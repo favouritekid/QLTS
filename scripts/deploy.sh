@@ -3208,7 +3208,7 @@ _g3_do() {
     error "G3 ĐỎ — hợp đồng menu trên backend mới KHÔNG đạt. DỪNG (marker Step 8c KHÔNG ghi)."
 }
 _G3_RA=$(timeout -k 5 "$_G3_HAN_CONG_CU" docker compose -f docker-compose.yml --profile production --env-file .env.production \
-    run --rm --no-deps --entrypoint python backend -m app.scripts.kiem_hop_dong_menu --toi-thieu "$_G2_N" </dev/null) \
+    run --rm --entrypoint python backend -m app.scripts.kiem_hop_dong_menu --toi-thieu "$_G2_N" </dev/null) \
     || { printf '%s\n' "$_G3_RA" | sed 's/^/  [G3] /'; _g3_do "công cụ kiem_hop_dong_menu trên ảnh mới trả mã khác 0"; }
 printf '%s\n' "$_G3_RA" | sed 's/^/  [G3] /'
 printf '%s\n' "$_G3_RA" | grep -qx 'KET_QUA=DAT' || _g3_do "công cụ trả 0 nhưng thiếu dòng KET_QUA=DAT"
