@@ -46,35 +46,9 @@ import pytest
 yaml = pytest.importorskip("yaml", reason="cần PyYAML để đọc docker-compose.yml")
 
 
-def _tim_bash() -> str | None:
-    """Đường dẫn tới một `bash` THỰC SỰ chạy được.
-
-    ⚠️ Trên Windows, `shutil.which("bash")` thường trả về bash của **WSL**, và
-    gọi nó bằng đường dẫn kiểu Windows cho `execvpe(/bin/bash) failed: No such
-    file or directory`. Đã vấp hai lần. Nên ưu tiên Git Bash, và luôn kiểm
-    bằng cách CHẠY THẬT chứ không tin `which`.
-    """
-    ung_vien = [
-        r"C:\Program Files\Git\bin\bash.exe",
-        r"C:\Program Files\Git\usr\bin\bash.exe",
-        "/bin/bash",
-        "/usr/bin/bash",
-    ]
-    duong = shutil.which("bash")
-    if duong:
-        ung_vien.append(duong)
-    for uv in ung_vien:
-        if not os.path.exists(uv):
-            continue
-        try:
-            r = subprocess.run(
-                [uv, "-c", "echo ok"], capture_output=True, text=True, timeout=20
-            )
-        except Exception:
-            continue
-        if r.returncode == 0 and "ok" in r.stdout:
-            return uv
-    return None
+# MỘT nguồn (Codex rà mã L1b lượt 2, K5): `_chay_deploy` của test_deploy_startup_gates.py dùng CHUNG hàm này;
+# lý do chọn / cấm (Git Bash trước, cấm bash của WSL trên Windows) ghi ở chính hàm.
+from tests._bash_that import tim_bash as _tim_bash  # noqa: E402
 
 
 _BASH = _tim_bash()

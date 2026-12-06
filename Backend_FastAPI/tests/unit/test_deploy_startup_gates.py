@@ -1026,6 +1026,25 @@ _bo_qua_neu_khong_posix = pytest.mark.skipif(
     reason="cần bash và PATH kiểu POSIX để chạy thật scripts/deploy.sh",
 )
 
+# `bash` mà `_chay_deploy` gọi: CÙNG hàm chọn bash với test_nginx_template_packaging.py (một nguồn, Codex L1b
+# lượt 2 K5) — KHÔNG gọi "bash" trần (trên Windows CreateProcess ra `System32\bash.exe` của WSL trước PATH).
+from tests._bash_that import tim_bash  # noqa: E402
+
+_BASH = tim_bash()
+
+
+def _chi_chay_tren_posix() -> None:
+    """Cổng của `_chay_deploy`: chạy TRỌN deploy.sh chỉ trên POSIX (CI Linux, container).
+
+    Trên Windows sân khấu không dựng được (Git Bash không có `flock`, đường dẫn kiểu Windows trong stub…) nên
+    mọi ca đều đỏ vì môi trường, và mỗi lượt là một lần thử gọi lệnh qua PATH của máy. Bỏ qua TRƯỚC khi chạy.
+    Linux thiếu bash là lỗi môi trường ⇒ ĐỎ, không bỏ qua (số ca chạy trên CI không được âm thầm giảm).
+    """
+    if os.name == "nt":
+        pytest.skip("chạy trọn scripts/deploy.sh cần POSIX (CI Linux / container) — Windows bỏ qua")
+    if _BASH is None:
+        pytest.fail("không tìm thấy bash chạy được để chạy scripts/deploy.sh")
+
 
 def _cid_gia(sv: str) -> str:
     """CID giả — ID ĐẦY ĐỦ 64 hex thường, đúng hợp đồng production.
@@ -1205,7 +1224,9 @@ def _chay_deploy(
         (goc / "lenh.log.cha").write_text("", encoding="utf-8")
     moi_truong = {
         **os.environ,
-        "PATH": f"{goc / 'bin'}:{os.environ.get('PATH', '')}",
+        # `os.pathsep`, không ":" (Codex L1b lượt 2 K5): trên Windows ":" dán stub với mục PATH kế tiếp thành một
+        # mục hỏng ⇒ `docker` rơi về bản THẬT của máy. Khoá: `test_chay_deploy_noi_path_bang_os_pathsep`.
+        "PATH": f"{goc / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}",
         "QLTS_STUB_LOG": str(nhat_ky),
         # Mặc định của script là /opt/qlts-ops/rollback — tuyệt đối không để
         # test ghi ra đó. Trỏ vào tmp_path để mỗi ca có ops dir riêng.
@@ -1237,8 +1258,9 @@ def _chay_deploy(
     for co in ("QLTS_G2_TRIEN_KHAI_NGUOI_ENABLED", "STUB_HOP_DONG_MENU", "STUB_CURL_MA"):
         moi_truong.pop(co, None)
     moi_truong.update(kich_ban)
+    _chi_chay_tren_posix()
     ket = subprocess.run(
-        ["bash", "scripts/deploy.sh"] if _boc is None else ["bash", "-c", _boc + "\nbash scripts/deploy.sh"],
+        [_BASH, "scripts/deploy.sh"] if _boc is None else [_BASH, "-c", _boc + "\nbash scripts/deploy.sh"],
         cwd=str(goc),
         env=moi_truong,
         # stdin RỖNG xác định: stub đọc stdin của từng lời gọi docker để biết dữ
@@ -1250,6 +1272,49 @@ def _chay_deploy(
         timeout=300,
     )
     return ket, nhat_ky.read_text(encoding="utf-8")
+
+
+def _chup_lenh_cua_chay_deploy(tmp_path: Path, monkeypatch) -> tuple[Path, dict]:
+    """Gọi `_chay_deploy` với `subprocess.run` GIẢ: KHÔNG chạy gì, chỉ chụp lệnh + môi trường nó định chạy.
+
+    Cổng POSIX được gỡ trong ca để đo được cả trên Windows (máy dev) lẫn Linux (CI) — chính dòng chọn lệnh /
+    PATH mới là thứ được khoá, không phải deploy.sh.
+    """
+    bat: dict = {}
+
+    def _run_gia(lenh, **kw):
+        bat["lenh"], bat["env"] = lenh, kw.get("env")
+        return subprocess.CompletedProcess(lenh, 0, "", "")
+
+    monkeypatch.setattr(sys.modules[__name__], "_chi_chay_tren_posix", lambda: None)
+    monkeypatch.setattr(subprocess, "run", _run_gia)
+    goc = tmp_path / "san-khau"
+    goc.mkdir()
+    _chay_deploy(goc)
+    assert "lenh" in bat, "_chay_deploy không gọi subprocess.run — phép chụp hỏng"
+    return goc, bat
+
+
+def test_chay_deploy_noi_path_bang_os_pathsep(tmp_path: Path, monkeypatch) -> None:
+    """Stub `bin/` của sân khấu đứng ĐẦU PATH, nối bằng `os.pathsep` (Codex L1b lượt 2 K5).
+
+    Giả lập Windows bằng `os.pathsep = ";"` để ca bắt được cả trên CI Linux: nối bằng ":" trần thì trên Linux
+    trùng `os.pathsep` (đột biến tương đương), còn trên Windows dán stub với mục PATH kế tiếp ⇒ `docker` thật.
+    """
+    monkeypatch.setattr(os, "pathsep", ";")
+    goc, bat = _chup_lenh_cua_chay_deploy(tmp_path, monkeypatch)
+    assert bat["env"]["PATH"] == f"{goc / 'bin'};{os.environ.get('PATH', '')}", bat["env"]["PATH"][:200]
+
+
+def test_chay_deploy_goi_bash_da_kiem_khong_goi_bash_tran(tmp_path: Path, monkeypatch) -> None:
+    """`_chay_deploy` gọi ĐÚNG bash do `tim_bash()` chọn (một nguồn với test nginx), không "bash" trần.
+
+    "bash" trần trên Windows: CreateProcess tìm `System32` trước PATH ⇒ `bash.exe` của WSL, nơi docker giả của
+    tiến trình test không che được docker thật (Codex L1b lượt 2 K5).
+    """
+    assert _BASH, "tim_bash() không tìm được bash nào chạy được"
+    _, bat = _chup_lenh_cua_chay_deploy(tmp_path, monkeypatch)
+    assert bat["lenh"] == [_BASH, "scripts/deploy.sh"], bat["lenh"]
 
 
 # =============================================================================
