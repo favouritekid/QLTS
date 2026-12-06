@@ -11,10 +11,18 @@ import { COUNCIL_DOCUMENTS_PREFIX } from "@/lib/api/council-documents"
 import { REQUIRED_NAV_CONTRACT } from "@/lib/navigation/nav-contract"
 import { useAuthStore } from "@/lib/stores/auth.store"
 import type { User } from "@/types/api.types"
-import { MENU_API_URL, MOI_HREF_BAN_KE, QUOTA_TABLE_ACCESS_URL } from "@/test/mocks/handlers/navigation"
+import { navigationConfig } from "@/lib/config/navigation"
+import { flattenNavigation } from "@/lib/navigation/visibility"
+import { MENU_API_URL, QUOTA_TABLE_ACCESS_URL } from "@/test/mocks/handlers/navigation"
 import { server } from "@/test/mocks/server"
 
-export { MENU_API_URL, MOI_HREF_BAN_KE, QUOTA_TABLE_ACCESS_URL }
+export { MENU_API_URL, QUOTA_TABLE_ACCESS_URL }
+
+/**
+ * Mọi `href` của bản kê giao diện — đúng thứ tự khai. Tính ở ĐÂY (tệp chỉ được tệp test nạp), không ở máy chủ giả mặc định:
+ * máy chủ giả nạp từ `setup.ts` nên không được import tĩnh module ứng dụng (xem đầu `src/test/mocks/handlers/navigation.ts`).
+ */
+export const MOI_HREF_BAN_KE: readonly string[] = flattenNavigation(navigationConfig.groups).map((i) => i.href)
 
 export const API = "http://localhost:8000"
 
