@@ -229,7 +229,7 @@ def test_b20_dong_casbin_quota_tables_trong_mau_va_migration_deu_la_dang_mau():
         for so, dong in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
             for m in _DOI_TUONG_QUOTA.finditer(dong):
                 thay += 1
-                if deps._is_year_specific_quota_object("/" + m.group(0)):
+                if not m.group(1).startswith("{academic_year}"):
                     sai.append("%s:%d %s" % (p.name, so, m.group(0)))
     assert thay >= 2, "phép quét hỏng: chỉ thấy %d đối tượng quota-tables" % thay  # mẫu + migration gd2cs20261122
     assert not sai, "dòng Casbin bảng chỉ tiêu theo NĂM CỤ THỂ (phải là {academic_year}): %s" % sai
