@@ -96,6 +96,7 @@ export type ServerNavPermission =
  * tiền tố). Máy chủ chỉ làm menu NGẮN đi (bước này chạy SAU vai + cờ). Có đệ quy trang con; nhóm rỗng bị bỏ.
  */
 export function filterNavigationByServerPermissions(groups: NavGroup[], perm: ServerNavPermission): NavGroup[] {
+  if (perm.status === "password_change_required") return groups;
   if (perm.status !== "ready") return [];
   return filterGroups(groups, (item) => perm.hrefs.has(item.href));
 }
