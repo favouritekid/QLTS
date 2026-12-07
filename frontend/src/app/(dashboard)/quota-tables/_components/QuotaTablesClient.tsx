@@ -11,8 +11,8 @@ import { useMemo, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { readApiError } from "@/lib/error-handler"
-import { useIdentityKeyPart } from "@/hooks/useIdentityKeyPart"
 import { useQuotaTableAccess } from "@/hooks/useQuotaTableAccess"
+import { useSessionIdentity } from "@/hooks/useSessionIdentity"
 import { useQuotaTable } from "@/lib/hooks/use-quota-tables"
 import { draftFromTable, memberLabel } from "@/lib/quota-tables/draft"
 import { chooseInitialYear, yearWindow } from "@/lib/quota-tables/initial-year"
@@ -43,17 +43,21 @@ export function buildMemberOptions(infos: QuotaYearAcademicInfo[]): MemberOption
  * Lượt L2 §2.12: năm mở mặc định theo năm MÁY CHỦ đang xét (`useQuotaTableAccess`), quyết ở MỘT hàm thuần
  * `chooseInitialYear`. Chưa có câu trả lời ⇒ khung chờ, KHÔNG dựng phần bảng ⇒ không request `…/quota-tables/<năm>` nào
  * (tránh hỏi năm trình duyệt rồi đổi). Năm đã chọn được GIỮ cho người hiện hành (làm mới nền của API năm lỗi về sau không
- * nhảy năm, không mất bản đang sửa); đổi người ⇒ chọn lại.
+ * nhảy năm, không mất bản đang sửa); đổi người ⇒ chọn lại. Người = danh tính DUY NHẤT `useSessionIdentity` (cùng người với
+ * menu + API năm — Codex L2 lượt 1 Q1); trước cổng hydrate chưa chọn (không dựng bảng dưới người rỗng rồi dựng lại).
  */
 export function QuotaTablesClient({ initialYear }: { initialYear?: number }) {
   const access = useQuotaTableAccess({ enabled: initialYear === undefined })
-  const [who, role] = useIdentityKeyPart()
+  const {
+    hydrated,
+    keyPart: [who, role],
+  } = useSessionIdentity()
   const person = `${who ?? ""}|${role ?? ""}`
   const [browserYear] = useState(() => new Date().getFullYear())
   const [chosen, setChosen] = useState<{ person: string; year: number; windowBase: number } | null>(null)
 
   let current = chosen !== null && chosen.person === person ? chosen : null
-  if (current === null) {
+  if (current === null && hydrated) {
     const choice = chooseInitialYear(initialYear, access, browserYear)
     if (choice.kind === "year") {
       current = { person, year: choice.year, windowBase: choice.windowBase }

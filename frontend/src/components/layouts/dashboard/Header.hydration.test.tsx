@@ -25,6 +25,12 @@ const authState: { user: GiaLapUser | null } = { user: null };
 vi.mock("@/hooks/useAuth", () => ({
   useAuth: () => ({ user: authState.user }),
 }));
+// Codex L2 lượt 1 Q1: chuỗi lọc đọc người qua hook NHẸ `useSessionUser` (cùng luật `useAuth().user`, không còn gọi `useAuth`)
+// ⇒ giả theo CHÍNH `useAuth` giả ở trên — một nguồn người cho tệp này. Cổng hydrate (`useSessionIdentity`) vẫn là mã thật.
+vi.mock("@/hooks/useSessionUser", async () => {
+  const { useAuth } = await import("@/hooks/useAuth");
+  return { useSessionUser: () => useAuth().user ?? null };
+});
 
 vi.mock("@/hooks/useCommandPalette", () => ({
   useCommandPalette: () => ({ open: () => {}, isOpen: false, close: () => {}, toggle: () => {} }),

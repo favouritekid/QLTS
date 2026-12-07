@@ -13,6 +13,12 @@ const mockUser = { id: 1, username: "test", email: "t@t.com", role: "officer" };
 vi.mock("@/hooks/useAuth", () => ({
   useAuth: vi.fn(() => ({ user: mockUser })),
 }));
+// Codex L2 lượt 1 Q1: chuỗi lọc đọc người qua hook NHẸ `useSessionUser` (cùng luật `useAuth().user`, không còn gọi `useAuth`)
+// ⇒ giả theo CHÍNH `useAuth` giả ở trên (kể cả `mockReturnValue` từng ca) — một nguồn người cho tệp này.
+vi.mock("@/hooks/useSessionUser", async () => {
+  const { useAuth: giaAuth } = await import("@/hooks/useAuth");
+  return { useSessionUser: () => giaAuth().user ?? null };
+});
 import { useAuth } from "@/hooks/useAuth";
 const mockUseAuth = vi.mocked(useAuth);
 

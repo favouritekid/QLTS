@@ -28,6 +28,7 @@ import { adminUsersKeys } from "@/hooks/useAdminUsers";
 import { isValidRedirect, buildLoginRedirect } from "@/lib/auth/login-redirect";
 import { FORCED_PASSWORD_CHANGE_URL } from "@/lib/auth/forced-password-change";
 import { homePathForRole } from "@/lib/auth/home-path";
+import { AUTH_ME_QUERY_KEY, pickSessionUser } from "@/lib/auth/session-user";
 
 /**
  * Đích sau đăng nhập thành công — MỘT nguồn cho login và verify-mfa.
@@ -295,7 +296,7 @@ export function useAuth(options?: UseAuthOptions) {
     User, // <<< SỬA LỖI 2: Dùng User từ api.types
     AxiosError<ApiErrorResponse>
   >({
-    queryKey: ["auth", "me"],
+    queryKey: AUTH_ME_QUERY_KEY,
     queryFn: async () => {
       // ✅ SECURITY FIX: Token is in httpOnly cookie, no need to check localStorage
       const { data } = await api.get<MeResponse>(API_ENDPOINTS.USERS.ME);
@@ -618,7 +619,8 @@ export function useAuth(options?: UseAuthOptions) {
     isUserFetching;
 
   return {
-    user: currentUser ?? userFromStore,
+    // MỘT luật "ai đang đăng nhập" (`pickSessionUser`) — hook nhẹ `useSessionUser` (menu, ba cờ, năm) gọi cùng hàm.
+    user: pickSessionUser(currentUser, userFromStore),
     // ✅ SECURITY FIX: No longer check token from localStorage.
     // Ngoại lệ `isUserErrorTransient`: phiên vẫn sống, chỉ là refresh tạm thời
     // hỏng — trả false ở đây sẽ mâu thuẫn với chính quyết định giữ phiên.

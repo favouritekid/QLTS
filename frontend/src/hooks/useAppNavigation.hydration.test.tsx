@@ -19,6 +19,12 @@ const authState: { user: { id: number; username: string; role: string } | null }
 vi.mock("@/hooks/useAuth", () => ({
   useAuth: () => ({ user: authState.user }),
 }));
+// Codex L2 lượt 1 Q1: useAppNavigation doc nguoi qua hook NHE `useSessionUser` (cung luat `useAuth().user`) — gia theo CHINH
+// `useAuth` gia o tren; cong hydrate (`useSessionIdentity` + `useHasMounted`) van la ma THAT, la thu tep nay canh.
+vi.mock("@/hooks/useSessionUser", async () => {
+  const { useAuth } = await import("@/hooks/useAuth");
+  return { useSessionUser: () => useAuth().user ?? null };
+});
 vi.mock("next/navigation", () => ({ usePathname: () => "/admissions" }));
 
 import { useAppNavigation } from "./useAppNavigation";

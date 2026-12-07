@@ -21,7 +21,7 @@ import {
 import axios from "axios"
 
 import { useHasMounted } from "@/hooks/useHasMounted"
-import { useIdentityKeyPart } from "@/hooks/useIdentityKeyPart"
+import { useSessionIdentity } from "@/hooks/useSessionIdentity"
 import type { IdentityKeyPart } from "@/lib/auth/identity-key"
 import { invalidateAfterDocumentChange } from "@/hooks/document-review/useDocumentReview"
 import { admissionsKeys } from "@/hooks/admissions/useAdmissions"
@@ -79,13 +79,14 @@ function noRetryOn4xx(failureCount: number, error: unknown): boolean {
 /**
  * Bản 6 C1 — cờ quyền chạy lô của chính người gọi (mục thanh bên "Lô duyệt giấy", nút "Duyệt giấy theo bộ lọc hiện tại").
  * Người dùng: chỉ hiện khi `isSuccess && data.eligible === true`; đang tải / lỗi mạng / 4xx / 5xx ⇒ ẩn (fail-closed).
+ * Khoá theo danh tính DUY NHẤT `useSessionIdentity` (cùng người với menu — Codex L2 lượt 1 Q1); chỉ hỏi sau cổng hydrate.
  */
 export function useBulkVerifyEligibility(options?: { enabled?: boolean }) {
-  const identity = useIdentityKeyPart()
+  const { hydrated, keyPart } = useSessionIdentity()
   return useQuery({
-    queryKey: bulkVerifyKeys.eligibilityOf(identity),
+    queryKey: bulkVerifyKeys.eligibilityOf(keyPart),
     queryFn: getBulkVerifyEligibility,
-    enabled: options?.enabled ?? true,
+    enabled: (options?.enabled ?? true) && hydrated,
     staleTime: 60_000,
     retry: noRetryOn4xx,
   })

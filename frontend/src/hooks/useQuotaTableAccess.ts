@@ -8,11 +8,12 @@
  *  - khoá `["quota-table-access", mã người, vai]` — KHÔNG dùng chung truy vấn menu (menu chỉ cần có / không);
  *  - `staleTime` 60 s; tự thử lại như menu (`retryOnceUnless4xx`);
  *  - trạng thái suy bằng CÙNG hàm thuần của mọi cổng máy chủ (`deriveServerGateState`);
- *  - bật khi có người trong kho phiên VÀ người gọi cần (`enabled` — trang có `?year=` thì không cần hỏi).
+ *  - bật khi có người (danh tính DUY NHẤT `useSessionIdentity`, đã qua cổng hydrate — cùng người với menu, Codex L2 lượt 1
+ *    Q1) VÀ người gọi cần (`enabled` — trang có `?year=` thì không cần hỏi).
  */
 import { useQuery } from "@tanstack/react-query"
 
-import { useIdentityKeyPart } from "@/hooks/useIdentityKeyPart"
+import { useSessionIdentity } from "@/hooks/useSessionIdentity"
 import { getQuotaTableAccess } from "@/lib/api/navigation"
 import type { IdentityKeyPart } from "@/lib/auth/identity-key"
 import { retryOnceUnless4xx } from "@/lib/navigation/retry-policy"
@@ -29,11 +30,11 @@ export interface QuotaYearAccess {
 }
 
 export function useQuotaTableAccess({ enabled: wanted = true }: { enabled?: boolean } = {}): QuotaYearAccess {
-  const identity = useIdentityKeyPart()
-  const enabled = wanted && identity[0] !== null
+  const { keyPart } = useSessionIdentity()
+  const enabled = wanted && keyPart[0] !== null
 
   const q = useQuery({
-    queryKey: quotaTableAccessKey(identity),
+    queryKey: quotaTableAccessKey(keyPart),
     queryFn: getQuotaTableAccess,
     enabled,
     staleTime: 60_000,

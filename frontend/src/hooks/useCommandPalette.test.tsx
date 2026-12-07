@@ -16,6 +16,12 @@ import { useCommandPalette } from "./useCommandPalette"
 
 const authState: { user: { id: number; username: string; role: string } | null } = { user: null }
 vi.mock("@/hooks/useAuth", () => ({ useAuth: () => ({ user: authState.user }) }))
+// Codex L2 lượt 1 Q1: chuỗi lọc + ba cờ đọc người qua hook NHẸ `useSessionUser` (cùng luật `useAuth().user`) ⇒ giả theo CHÍNH
+// `useAuth` giả ở trên — một nguồn người cho tệp này.
+vi.mock("@/hooks/useSessionUser", async () => {
+  const { useAuth } = await import("@/hooks/useAuth")
+  return { useSessionUser: () => useAuth().user ?? null }
+})
 vi.mock("next/navigation", () => ({ usePathname: () => "/dashboard", useRouter: () => ({ push: () => {} }) }))
 
 const vai = (role: string) => ({ id: 1, username: `${role}test`, role })

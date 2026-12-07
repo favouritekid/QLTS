@@ -63,7 +63,7 @@ import type {
   CouncilSetPreviewIn,
 } from "@/lib/zod/council-documents"
 import { downloadBlob } from "@/lib/utils/download-blob"
-import { useIdentityKeyPart } from "@/hooks/useIdentityKeyPart"
+import { useSessionIdentity } from "@/hooks/useSessionIdentity"
 import type { IdentityKeyPart } from "@/lib/auth/identity-key"
 import { deriveServerGateState, type ServerGateState } from "@/lib/navigation/server-gate-state"
 
@@ -155,16 +155,18 @@ export interface CouncilPermissionsViewModel {
 export function useCouncilDocumentPermissions(
   { enabled = true }: { enabled?: boolean } = {},
 ): CouncilPermissionsViewModel {
-  const identity = useIdentityKeyPart()
+  // Khoá theo danh tính DUY NHẤT `useSessionIdentity` (cùng người với menu — Codex L2 lượt 1 Q1); chỉ hỏi sau cổng hydrate.
+  const { hydrated, keyPart } = useSessionIdentity()
+  const active = enabled && hydrated
   const q = useQuery({
-    queryKey: councilDocumentKeys.permissionsOf(identity),
+    queryKey: councilDocumentKeys.permissionsOf(keyPart),
     queryFn: getCouncilDocumentPermissions,
     staleTime: 60_000,
     retry: false,
-    enabled,
+    enabled: active,
   })
   const gate = deriveServerGateState({
-    enabled,
+    enabled: active,
     status: q.status,
     fetchStatus: q.fetchStatus,
     failureCount: q.failureCount,

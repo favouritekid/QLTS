@@ -18,6 +18,12 @@ const st = vi.hoisted(() => ({ role: "collaborator" as string }))
 
 vi.mock("next/navigation", () => ({ usePathname: () => "/ctv" }))
 vi.mock("@/hooks/useAuth", () => ({ useAuth: () => ({ user: { id: 1, username: "ctvtest", role: st.role } }) }))
+// Codex L2 lượt 1 Q1: chuỗi lọc đọc người qua hook NHẸ `useSessionUser` (cùng luật `useAuth().user`, không còn gọi `useAuth`)
+// ⇒ giả theo CHÍNH `useAuth` giả ở trên — một nguồn người cho tệp này.
+vi.mock("@/hooks/useSessionUser", async () => {
+  const { useAuth } = await import("@/hooks/useAuth")
+  return { useSessionUser: () => useAuth().user ?? null }
+})
 vi.mock("@/hooks/useNotifications", () => ({ useNotifications: () => ({ data: { unread_count: 0 } }) }))
 // Lượt L2: thanh dưới đọc `useVisibleNavigation` (vai → cờ → quyền máy chủ). Tệp này đo bước lọc VAI (thật) ⇒ bước cờ giữ
 // nguyên (không ô nào của thanh dưới mang cờ máy chủ) và bước 3 giả lập: có người ⇒ `ready` với MỌI `href` của bản kê; không

@@ -23,7 +23,8 @@ import { CouncilDecisionCard } from "./CouncilDecisionCard"
 const API = "http://localhost:8000"
 /**
  * Lượt L2 §2.7: khoá dữ liệu của cờ là `permissionsOf([mã người, vai])` của người trong kho phiên (không còn `permissions()`
- * trần — tiền tố ấy chỉ còn để làm mới). Tính từ chính kho để nạp sẵn / đọc trạng thái ĐÚNG khoá hook dùng.
+ * trần — tiền tố ấy chỉ còn để làm mới). Tính từ chính kho để nạp sẵn / đọc trạng thái ĐÚNG khoá hook dùng (Codex L2 lượt 1
+ * Q1: hook theo `useSessionIdentity` = `/users/me` trong bộ đệm, không thì kho — tệp này không nạp `/users/me` ⇒ đúng người kho).
  */
 const khoaQuyen = () => councilDocumentKeys.permissionsOf(identityKeyPart(useAuthStore.getState().user))
 const TAT_CA = Object.fromEntries(Object.keys(NO_COUNCIL_PERMISSIONS).map((k) => [k, true])) as CouncilDocumentPermissions

@@ -5,8 +5,7 @@
  */
 import { useMemo, useCallback } from "react";
 import { usePathname } from "next/navigation";
-import { useAuth } from "@/hooks/useAuth";
-import { useHasMounted } from "@/hooks/useHasMounted";
+import { useSessionIdentity } from "@/hooks/useSessionIdentity";
 import { navigationConfig } from "@/lib/config/navigation";
 import { filterNavigationByRole } from "@/lib/navigation/visibility";
 import type { NavGroup } from "@/types/navigation";
@@ -20,7 +19,8 @@ interface UseAppNavigationReturn {
   role: string | null;
   /**
    * Người dùng ĐÃ qua cổng hydrate (lần render đầu `null`) — CÙNG người với bộ lọc vai. Truy vấn menu máy chủ
-   * (`useNavigationPermissions`) lấy danh tính từ đây để khoá đệm và bộ lọc vai không bao giờ lệch người (lượt L2).
+   * (`useNavigationPermissions`) lấy danh tính từ đây để khoá đệm và bộ lọc vai không bao giờ lệch người (lượt L2); ba cờ
+   * và API năm lấy từ CÙNG nguồn `useSessionIdentity` (Codex L2 lượt 1 — Q1 (b)).
    */
   user: { id?: number | null; role?: string | null } | null;
   isActive: (href: string, matchPath?: string[], excludePaths?: string[]) => boolean;
@@ -36,17 +36,17 @@ interface UseAppNavigationReturn {
  * const { navigation, isActive } = useAppNavigation();
  */
 export function useAppNavigation(): UseAppNavigationReturn {
-  const { user: persistedUser } = useAuth();
-  // Readiness THEO TỪNG INSTANCE của hook — `useHasMounted()` giữ `useState` +
-  // `useEffect` bên trong nó, nên MỖI lời gọi `useAppNavigation()` có cờ RIÊNG.
-  // Lần render client ĐẦU TIÊN của chính instance đó luôn thấy `user = null`,
-  // đúng như server đã render, kể cả khi instance ấy mount ở một biên
-  // <Suspense> được ghép muộn (AppSidebar vs MobileBottomNav).
+  // Danh tính qua cổng hydrate THEO TỪNG INSTANCE (`useSessionIdentity` giữ `useHasMounted()` — `useState` +
+  // `useEffect` — nên MỖI lời gọi `useAppNavigation()` có cờ RIÊNG). Lần render client ĐẦU TIÊN của chính instance
+  // đó luôn thấy `user = null`, đúng như server đã render, kể cả khi instance ấy mount ở một biên <Suspense> được
+  // ghép muộn (AppSidebar vs MobileBottomNav).
   //
   // Cờ TOÀN CỤC (biến cấp module) KHÔNG đủ: instance mount muộn sẽ thấy cờ đã
   // bật ngay ở lần render đầu của nó → lệch lại với HTML server.
-  const hasMounted = useHasMounted();
-  const user = hasMounted ? persistedUser : null;
+  //
+  // Người = cùng luật `useAuth().user` nhưng qua hook NHẸ (`useSessionUser`): không observer `/users/me`, không thông báo,
+  // không `useRouter` (Codex L2 lượt 1 — Q1 (b)).
+  const { user } = useSessionIdentity();
   const pathname = usePathname();
 
   const role = user?.role ?? null;

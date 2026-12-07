@@ -26,7 +26,8 @@ export function useServerFlagNavigation(navigation: NavGroup[]): NavGroup[] {
   const bulk = useBulkVerifyEligibility({ enabled: needs("document-batches") });
 
   // Lượt L2 (§2.7): cờ chỉ "bật" khi cổng `ready` theo luật CHUNG `deriveServerGateState` — trước đây `isSuccess` đúng cả lúc
-  // làm mới đã lỗi một lần và đang chờ tự thử (T7) ⇒ cờ CŨ còn hiện. Khoá ba cờ theo người + vai (`useIdentityKeyPart`).
+  // làm mới đã lỗi một lần và đang chờ tự thử (T7) ⇒ cờ CŨ còn hiện. Khoá ba cờ theo người + vai — danh tính DUY
+  // NHẤT `useSessionIdentity`, cùng người với menu (Codex L2 lượt 1 Q1).
   const gateOf = (q: typeof cross | typeof bulk, enabled: boolean) =>
     deriveServerGateState({
       enabled,
