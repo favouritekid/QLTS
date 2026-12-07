@@ -62,8 +62,8 @@ export function isPasswordChangeRequiredError(error: unknown): boolean {
   if (typeof response !== "object" || response === null) {
     return false;
   }
-  const { status, data } = response as { status?: unknown; data?: unknown };
-  return status === 403 && isPasswordChangeRequiredBody(data);
+  const { data } = response as { status?: unknown; data?: unknown };
+  return isPasswordChangeRequiredBody(data);
 }
 
 /**
