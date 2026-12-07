@@ -54,7 +54,7 @@ async function DashboardPageContent() {
   // `/dashboard/officer` rồi nhận "Không có quyền truy cập". `proxy.ts` đã rẽ `/dashboard` trước khi tới đây; đây là lớp phụ
   // cùng đọc bảng ấy (người dùng null ⇒ vai vắng ⇒ trang dự phòng, không bao giờ ở lại trang quản trị).
   const home = homePathForRole(initialUser?.role);
-  if (home !== DASHBOARD_PATH) {
+  if (home !== DASHBOARD_PATH && initialUser?.role !== 'manager') {
     redirect(home);
   }
 
