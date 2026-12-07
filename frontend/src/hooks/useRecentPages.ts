@@ -43,7 +43,7 @@ function knownPathLabel(path: string): string | null {
  */
 function pathToLabel(path: string): string {
   // Nhãn đã biết trước (một nguồn — menu rồi `routes.ts`)
-  const knownLabel = knownPathLabel(path);
+  const knownLabel = findNavLabel(path);
   if (knownLabel) return knownLabel;
 
   // Fallback: convert path to readable text
