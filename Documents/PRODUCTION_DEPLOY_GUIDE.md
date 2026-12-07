@@ -776,7 +776,7 @@ TAG_BT=$(docker image inspect -f '{{.Id}}' qlts-celery-beat:latest) \
 [ "$TAG_BT" = "$GHI_BT" ] \
     || { echo "DUNG LAI: tag qlts-celery-beat:latest LỆCH marker (ảnh ứng viên của một lượt deploy dở?) — KHÔNG dựng lại; đi đường deploy.sh."; exit 1; }
 docker compose -f docker-compose.yml --env-file .env.production --profile production \
-    up -d --no-deps --no-build --wait backend celery-worker celery-beat \
+    up -d --no-build --wait backend celery-worker celery-beat \
     || { echo "DUNG LAI: up --wait hỏng — KHÔNG kiểm cờ trên container cũ."; exit 1; }
 SAU_BE=$(docker inspect -f '{{.Image}}' qlts-backend-1) \
     || { echo "DUNG LAI: không đọc được ảnh của backend vừa dựng lại."; exit 1; }
