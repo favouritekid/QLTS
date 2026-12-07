@@ -1551,7 +1551,7 @@ def _dich_vu_cua_up(lenh: str, n):
     if doi_so is None:
         return None
     doi_so = [t.strip("'\"") for t in doi_so]  # lệnh bọc trong `ssh prod '…'`: token cuối mang dấu nháy
-    return doi_so, sorted(_ten_dich_vu_up(doi_so, set(BON_DV), n))
+    return doi_so, sorted(n._service_cua_up(doi_so, set(BON_DV)))
 
 
 def _la_moc_doi_container(lenh: str, dv: str, n) -> bool:
