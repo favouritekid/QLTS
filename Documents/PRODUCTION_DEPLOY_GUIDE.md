@@ -109,6 +109,9 @@ docker compose -f docker-compose.yml --env-file .env.production --profile produc
 #    việc ACK sớm đang chạy lúc đó MẤT. Đọc mục 6b. Làm bước 1–2 của 6b (ngừng nhận việc +
 #    xác nhận) NGAY TRƯỚC lệnh này, sau build. Lệnh này chính là việc "tạo lại" (ảnh đổi) —
 #    đừng chạy bước 3 của 6b riêng trước nó. Xong thì kiểm `active_queues` (6b, "Sau khi tạo lại").
+# Dòng chặn ngay dưới: `up` này KHÔNG `--no-build`, KHÔNG so TAG — chỉ hợp lệ khi CHƯA có container ứng dụng nào (bật cả hệ
+# lần đầu). Đã có hệ chạy thì đổi ảnh qua scripts/deploy.sh (G2 / G3, Step 3b) — dán lệnh này là dựng lại từ tag latest.
+[ -z "$(docker ps -aq --filter name=qlts-backend)" ] || { echo "Đã có hệ chạy — đổi ảnh qua scripts/deploy.sh"; exit 1; }
 docker compose -f docker-compose.yml --env-file .env.production --profile production \
     up -d --wait postgres redis backend celery-worker celery-beat frontend
 

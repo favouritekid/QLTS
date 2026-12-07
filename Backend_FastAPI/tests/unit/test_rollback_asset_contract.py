@@ -1580,11 +1580,18 @@ _UP_CA_HE = (
     "docker compose -f docker-compose.yml --env-file .env.production --profile production "
     "up -d --wait postgres redis backend celery-worker celery-beat frontend"
 )
+#: Dòng chặn BẮT BUỘC đứng NGAY TRƯỚC lệnh bật cả hệ (Codex L2 lượt 2 K4 / N3, owner R-L2-C3): lệnh ấy không `--no-build`,
+#: không so TAG ⇒ chỉ hợp lệ khi CHƯA có container backend nào; trên hệ đang chạy nó dựng lại từ tag latest (đúng rủi ro Q2).
+_CHAN_HE_DANG_CHAY = (
+    '[ -z "$(docker ps -aq --filter name=qlts-backend)" ] '
+    '|| { echo "Đã có hệ chạy — đổi ảnh qua scripts/deploy.sh"; exit 1; }'
+)
 _NGOAI_LE_UP_UNG_DUNG = {
     # Bật CẢ HỆ: khối đọc-hiểu Step 4 / 7 của deploy.sh (GUIDE, ngay sau `build` đủ năm ảnh) và tóm tắt "Production" của
     # CLAUDE.md. Lần bật đầu KHÔNG có container đang chạy để so; mọi lần ĐỔI ẢNH đi qua scripts/deploy.sh (G2 / G3, Step 3b).
-    ("PRODUCTION_DEPLOY_GUIDE.md", _UP_CA_HE): "ca-hai-ve",
-    ("CLAUDE.md", _UP_CA_HE): "ca-hai-ve",
+    # Miễn cả hai vế CHỈ KHI lệnh đứng ngay trước (cùng khối) là `_CHAN_HE_DANG_CHAY` — thiếu / khác ⇒ đỏ.
+    ("PRODUCTION_DEPLOY_GUIDE.md", _UP_CA_HE): "ca-hai-ve-khi-chua-co-he",
+    ("CLAUDE.md", _UP_CA_HE): "ca-hai-ve-khi-chua-co-he",
     # DEV: không `-f`, Compose tự nạp docker-compose.override.yml — không phải lệnh production.
     ("CLAUDE.md", "docker compose up -d"): "ca-hai-ve",
     # GUIDE mục 6b "đường B" bước 3 — ĐANG CẤM chạy trên production (R152). `--no-build` + so container↔marker trước / sau
@@ -1624,6 +1631,12 @@ def _up_ung_dung_vi_pham(van_ban: str, ten_tep: str) -> tuple:
         mien = _NGOAI_LE_UP_UNG_DUNG.get(khoa)
         if mien:
             gap.append(khoa)
+        if mien == "ca-hai-ve-khi-chua-co-he":
+            ngay_truoc = lenh[vt - 1] if vt > 0 else None
+            if ngay_truoc is None or ngay_truoc[1] != khoi or ngay_truoc[2] != _CHAN_HE_DANG_CHAY:
+                pham.append("%s: bật cả hệ (%s) thiếu dòng chặn `%s` NGAY TRƯỚC, cùng khối — trên hệ đang chạy lệnh này dựng "
+                            "lại từ tag latest" % (noi, ", ".join(dv), _CHAN_HE_DANG_CHAY))
+            continue
         if mien == "ca-hai-ve":
             continue
         loi = []
@@ -1728,6 +1741,32 @@ def test_b27_xv_moi_up_mot_phep_so_rieng_dong_bi_bat_la_up_thu_hai():
     pham, gap, so_up, so_dat = _up_ung_dung_vi_pham(_KHOI % (_SACH + "\n" + _UP_NB), "mau.md")
     assert (gap, so_up, so_dat) == ([], 2, 1), (gap, so_up, so_dat)
     assert len(pham) == 1 and pham[0].startswith("mau.md:9: ") and _THIEU_SO in pham[0], pham
+
+
+_THIEU_CHAN_HE = "thiếu dòng chặn"
+#: (tên, văn bản bọc lệnh bật cả hệ, lý do đỏ — None = sạch). Ngoại lệ đóng tính theo TÊN TỆP ⇒ mẫu đặt tên "CLAUDE.md".
+_MAU_CA_HE = [
+    ("sach-dong-chan-ngay-truoc", _KHOI % (_CHAN_HE_DANG_CHAY + "\n" + _UP_CA_HE), None),
+    ("sach-chu-thich-giua-khong-tinh", _KHOI % (_CHAN_HE_DANG_CHAY + "\n# ghi chú\n" + _UP_CA_HE), None),
+    ("a-thieu-dong-chan", _KHOI % _UP_CA_HE, _THIEU_CHAN_HE),
+    ("b-dong-chan-khong-exit", _KHOI % (_CHAN_HE_DANG_CHAY.replace(" exit 1;", "") + "\n" + _UP_CA_HE), _THIEU_CHAN_HE),
+    ("c-mot-lenh-chen-giua", _KHOI % (_CHAN_HE_DANG_CHAY + "\necho tiep\n" + _UP_CA_HE), _THIEU_CHAN_HE),
+    ("d-dong-chan-o-khoi-khac", _KHOI % _CHAN_HE_DANG_CHAY + "\nvăn xuôi\n\n" + _KHOI % _UP_CA_HE, _THIEU_CHAN_HE),
+    ("e-dong-chan-dung-sau", _KHOI % (_UP_CA_HE + "\n" + _CHAN_HE_DANG_CHAY), _THIEU_CHAN_HE),
+]
+
+
+@pytest.mark.parametrize("ten,van_ban,ly_do", _MAU_CA_HE, ids=[c[0] for c in _MAU_CA_HE])
+def test_b27_xv_bat_ca_he_doi_dong_chan_ngay_truoc(ten, van_ban, ly_do):
+    """Codex L2 lượt 2 N3: ngoại lệ "bật cả hệ" ĐÒI dòng chặn hệ-đang-chạy đứng ngay trước (cùng khối). Hằng dòng chặn tự nó phải
+    là lệnh CHẶN theo bộ nhận dạng chung (sửa hằng thành `|| echo …` cùng lúc với tài liệu ⇒ đỏ ở đây)."""
+    assert _nguon_chung()._la_lenh_chan(_CHAN_HE_DANG_CHAY), "_CHAN_HE_DANG_CHAY không còn là lệnh CHẶN"
+    pham, gap, so_up, _ = _up_ung_dung_vi_pham(van_ban, "CLAUDE.md")
+    assert (gap, so_up) == ([("CLAUDE.md", _UP_CA_HE)], 1), (ten, gap, so_up)
+    if ly_do is None:
+        assert pham == [], (ten, pham)
+    else:
+        assert len(pham) == 1 and ly_do in pham[0], (ten, ly_do, pham)
 
 
 @pytest.mark.parametrize("ten,van_ban,ly_do", _MAU_UP, ids=[c[0] for c in _MAU_UP])

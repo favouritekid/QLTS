@@ -77,7 +77,8 @@ docker compose watch          # or just: dev.cmd
 #    Documents/PRODUCTION_DEPLOY_GUIDE.md TRƯỚC khi chạy.
 # Lệnh dưới chỉ để BẬT CẢ HỆ lần đầu (chưa có container nào). Mọi lần ĐỔI ẢNH: `bash scripts/deploy.sh`;
 # chỉ đổi ENV: `--no-build` + so TAG như mục "Cần gạt đóng băng" (ngoại lệ có tên trong
-# test_rollback_asset_contract.py `_NGOAI_LE_UP_UNG_DUNG`).
+# test_rollback_asset_contract.py `_NGOAI_LE_UP_UNG_DUNG`). Dòng chặn ngay dưới DỪNG khi đã có container backend.
+[ -z "$(docker ps -aq --filter name=qlts-backend)" ] || { echo "Đã có hệ chạy — đổi ảnh qua scripts/deploy.sh"; exit 1; }
 docker compose -f docker-compose.yml --env-file .env.production \
     --profile production up -d --wait postgres redis backend celery-worker celery-beat frontend
 # nginx đi qua cổng candidate — xem "Nginx & Deploy" bên dưới
