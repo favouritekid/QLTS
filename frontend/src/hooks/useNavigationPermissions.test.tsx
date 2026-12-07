@@ -146,33 +146,43 @@ describe("useNavigationPermissions — khoá theo người + vai", () => {
     const qcw = taoWrapperVaQc()
     const { wrapper: W, qc } = qcw
     const ghi: BanGhi[] = []
-    // Observer PHỤ trên khoá A suốt ca: thư viện không huỷ lượt A khi observer cuối rời — giữ để lượt A chắc chắn hoàn tất.
+    // Codex L2 lượt 1 SỬA 3: CHÍNH thành phần sẽ đổi người phải là observer khởi động lượt tải A (React Query chạy `queryFn`
+    // của observer gây ra lượt tải). Trước đây observer phụ vẽ TRƯỚC ⇒ `queryFn` của A thuộc thành phần KHÔNG đổi người ⇒ bản
+    // phá "ghi vào khoá hiện hành" (v17) chỉ đỏ ở điều kiện chờ, bản tinh hơn "chỉ ghi khi khoá đã đổi" xanh.
     const kq = render(
       <W>
-        <Do user={A} />
         <Do user={A} ghi={(b) => ghi.push(b)} />
       </W>,
     )
     await waitFor(() => expect(may.nhan(A.id)).toBe(1))
 
     may.doiSang(B.id)
+    // Observer PHỤ trên khoá A gắn SAU khi request A đã đi (giữ khoá A có người xem tới khi lượt A xong) — đứng SAU thành phần
+    // đổi người, không khởi động lượt tải nào (lượt A đang bay ⇒ dùng chung).
     kq.rerender(
       <W>
-        <Do user={A} />
         <Do user={B} ghi={(b) => ghi.push(b)} />
+        <Do user={A} />
       </W>,
     )
     await waitFor(() => expect(screen.getByTestId(`tap-${B.id}`).textContent).toBe(TAP_B.join(",")))
+    expect(may.nhan(A.id)).toBe(1)
 
     may.tha(A.id)
-    await waitFor(() => expect(qc.getQueryState(navigationPermissionsKey(A))?.dataUpdateCount).toBe(1))
+    // Chờ "A ĐÃ TRẢ LỜI" (máy chủ giả đã trả, truy vấn A rảnh) — không chờ theo dữ liệu khoá A (bản phá có thể đổi số lần ghi).
+    await waitFor(() => {
+      expect(may.daTra(A.id)).toBe(1)
+      expect(qc.getQueryState(navigationPermissionsKey(A))?.fetchStatus).toBe("idle")
+    })
     await choNhip()
-    // Đối chứng "lượt A hoàn tất đúng một lần" — thiếu thì ca có thể xanh rỗng.
-    expect(may.daTra(A.id)).toBe(1)
+    // Bất biến B TRƯỚC: không lần hiển thị nào của B mang dữ liệu A.
     expect(screen.getByTestId(`tap-${B.id}`).textContent).toBe(TAP_B.join(","))
     const cuaB = ghi.filter((b) => b.nguoi === B.id)
     expect(cuaB.length).toBeGreaterThan(0)
     for (const b of cuaB) expect(b.hrefs).not.toContain("/document-batches")
+    // Rồi mới đếm — đối chứng "lượt A hoàn tất đúng một lần" (thiếu thì ca có thể xanh rỗng).
+    expect(may.nhan(A.id)).toBe(1)
+    expect(qc.getQueryState(navigationPermissionsKey(A))?.dataUpdateCount).toBe(1)
   })
 
   it("F-L2-8 khoá theo VAI — cùng mã, vai officer → accountant ⇒ hỏi lại máy chủ", async () => {
