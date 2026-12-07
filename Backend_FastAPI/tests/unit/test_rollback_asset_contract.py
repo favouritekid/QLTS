@@ -1833,7 +1833,7 @@ def _up_thieu_no_deps(van_ban: str, ten_tep: str) -> tuple:
             continue
         doi_so = up[0]
         co_ten = n._service_cua_up(doi_so, set(kin))
-        cham = sorted({d for s in co_ten for d in kin[s] | {s}} & set(BON_DV))
+        cham = sorted(set(co_ten) & set(BON_DV))
         if not cham:
             continue
         so_up += 1
