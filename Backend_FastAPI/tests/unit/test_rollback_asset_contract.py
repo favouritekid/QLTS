@@ -1827,7 +1827,7 @@ def _up_thieu_no_deps(van_ban: str, ten_tep: str) -> tuple:
     n = _nguon_chung()
     kin = _phu_thuoc_bac_cau()
     pham, gap, so_up, so_co = [], [], 0, 0
-    for so, _, l in _lenh_trong_khoi(van_ban):
+    for so, khoi, l in _lenh_trong_khoi(van_ban):
         up = _dich_vu_cua_up(l, n)
         if up is None:
             continue
@@ -1837,7 +1837,7 @@ def _up_thieu_no_deps(van_ban: str, ten_tep: str) -> tuple:
         if not cham:
             continue
         so_up += 1
-        if "--no-deps" in doi_so:
+        if any("--no-deps" in x.split() for _, k, x in _lenh_trong_khoi(van_ban) if k == khoi):
             so_co += 1
             continue
         khoa = (ten_tep, l)
