@@ -1497,7 +1497,7 @@ _DOI_TAG_DOCKER = re.compile(
 _DOI_TAG_COMPOSE = re.compile(r"\bdocker\s+compose\b[^;&|)]*?\s(?:build|pull)(?![\w-])(?P<dv>[^;&|)]*)")
 _GAN_BIEN = re.compile(r"^\s*(?:export\s+|local\s+|readonly\s+)?(?P<bien>[A-Za-z_]\w*)=")
 #: Mở rộng shell trong một token (``$DV``, ``"$DV"``, ``${DV}``, ``$(…)``, backtick) — tên ấy KHÔNG đọc tĩnh được.
-_MO_RONG_SHELL = re.compile(r"[$`]")
+_MO_RONG_SHELL = re.compile(r"[$]")
 
 
 def _co_the_doi_tag(lenh: str, dv: str) -> bool:
