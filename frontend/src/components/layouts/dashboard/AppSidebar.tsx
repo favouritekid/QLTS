@@ -23,7 +23,7 @@ export const MENU_RETRY_TEXT = "Thử lại";
 export const MENU_EMPTY_TEXT = "Tài khoản của bạn chưa được giao mục nào trong menu.";
 export const MENU_LOADING_LABEL = "Đang tải menu";
 /** Câu chữ owner duyệt 07-12 (phương án A, nguyên văn): tài khoản đang bị buộc đổi mật khẩu — chủ ý, không phải lỗi tải menu. */
-export const MENU_PASSWORD_CHANGE_TEXT = "Hãy đổi mật khẩu để mở các chức năng.";
+export const MENU_PASSWORD_CHANGE_TEXT = "Bạn cần đổi mật khẩu trước khi dùng hệ thống. Menu sẽ hiện đầy đủ sau khi đổi.";
 
 /**
  * Khối trạng thái quyền menu (kế hoạch L2 bản 4 §2.5): `loading` ⇒ khung chờ (không nút) · `error` ⇒ dòng báo + "Thử lại"
