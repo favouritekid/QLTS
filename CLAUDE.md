@@ -331,7 +331,7 @@ TAG_BE=$(docker image inspect -f '{{.Id}}' qlts-backend:latest) \
 [ -n "$TRUOC_BE" ] && [ "$TAG_BE" = "$TRUOC_BE" ] \
     || { echo "DUNG LAI: tag qlts-backend:latest LỆCH ảnh đang chạy — dựng lại sẽ ĐỔI ẢNH. Báo owner."; exit 1; }
 docker compose -f docker-compose.yml --env-file .env.production \
-    --profile production up -d --no-deps --no-build --wait backend     # KHÔNG `restart`
+    --profile production up -d --no-build --wait backend     # KHÔNG `restart`
 bash scripts/nginx-apply.sh "$DOMAIN"
 ```
 
