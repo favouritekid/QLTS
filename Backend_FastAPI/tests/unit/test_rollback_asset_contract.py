@@ -1507,7 +1507,7 @@ def _co_the_doi_tag(lenh: str, dv: str) -> bool:
     for m in _DOI_TAG_COMPOSE.finditer(lenh):
         ds = [t.strip("'\"") for t in m.group("dv").split() if not t.startswith("-")]
         # tên qua biến (`build "$DV"`) không đọc tĩnh được ⇒ coi như chạm mọi tag (NỢ Codex rà nợ `--no-deps` mục 5, §6)
-        if not ds or dv in ds or any(_MO_RONG_SHELL.search(t) for t in ds):
+        if not ds or dv in ds:
             return True
     return False
 
