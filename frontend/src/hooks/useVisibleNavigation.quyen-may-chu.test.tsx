@@ -3,7 +3,8 @@
  * MSW. Chỉ giả `useAuth` (đọc THẲNG kho phiên — cùng người với khoá ba cờ) và `next/navigation`; không giả hook / hàm nào của
  * chuỗi lọc. Máy chủ giả trả theo người đang ở kho phiên (mô phỏng cookie).
  *
- * Ca: F-L2-1, 2, 3, 4 (×10), 5c, 5d, 5e, 5f, 5g, 5i, 5j, 6, 17a, 17b, 17c.
+ * Ca: F-L2-1, 2, 3, 4 (×10), 5c, 5d, 5e, 5l (×2), 5f, 5g, 5i, 5j, 6, 17a, 17b, 17c.
+ * 5l thêm sau đối chiếu bản phá 07-12 (v05 lọt mọi cổng) — lý do ghi ngay trên ca.
  */
 import { useLayoutEffect } from "react"
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
@@ -208,6 +209,36 @@ describe("useVisibleNavigation — làm mới, lỗi, Thử lại (T5–T10, T13
     lamMoiMenu(qc)
     await waitFor(() => expect(may.so()).toBe(3))
     await waitFor(() => expect(qc.getQueryState(["me", "navigation", 1, "admin"])?.fetchStatus).toBe("idle"))
+    expect(trangThai()).toBe("error")
+    expect(mucHienTai()).toEqual([])
+  })
+
+  // Đối chiếu bản phá 07-12 (v05 `(state === "ready" || q.status === "error") && q.data` lọt mọi cổng): ở 5e (503) lần hỏng đầu
+  // là T7 (`status` còn `success` ⇒ `error`), lần hỏng thứ hai mới sang T9 mà trạng thái suy ra vẫn `error`, `data` cùng tham
+  // chiếu ⇒ `useMemo([state, q.data])` không tính lại ⇒ điều kiện đột biến không bao giờ được xét. Với 4xx (không tự thử) lượt
+  // làm mới đi THẲNG T6 → T9: `status` và trạng thái suy ra đổi cùng một lần ⇒ tính lại ⇒ mã nào lấy `data` cũ khi `status = error`
+  // sẽ hiện lại menu cũ sau lỗi quyền. Bảng T (kế hoạch bản 4 §2.2): T9 ⇒ `error`, thanh bên "báo + Thử lại", ẨN mọi mục.
+  it.each([
+    ["404", 404],
+    ["403", 403],
+  ] as const)("F-L2-5l T9 qua lỗi %s (4xx không tự thử): đã có tập, làm mới hỏng NGAY lần đầu ⇒ ẩn, không dùng data cũ", async (_ten, ma) => {
+    datNguoiTrongKho(nguoiThu(1, "admin"))
+    const may = mocMenuMayChu({ kieu: "ok" }, { kieu: "ma", ma })
+    const { qc } = dung()
+    await waitFor(() => expect(mucHienTai()).toContain("/leads"))
+    lamMoiMenu(qc)
+    // Tìm truy vấn menu theo TIỀN TỐ (không theo khoá chuẩn) ⇒ ca chỉ đo bất biến T9, không đo hình dạng khoá.
+    const truyVanMenu = () => qc.getQueryCache().findAll({ queryKey: ["me", "navigation"] })
+    await waitFor(() => expect(truyVanMenu()[0]?.state.status).toBe("error"))
+    await choNhip()
+    // Điều kiện của ca: đúng T9 sau MỘT request hỏng (không tự thử), `data` cũ CÒN trong bộ nhớ đệm — thiếu `data` thì ca xanh rỗng.
+    expect(may.so()).toBe(2)
+    expect(truyVanMenu()).toHaveLength(1)
+    const st = truyVanMenu()[0].state
+    expect(st.fetchStatus).toBe("idle")
+    expect(st.fetchFailureCount).toBe(1)
+    expect(st.data).toBeDefined()
+    // Bất biến:
     expect(trangThai()).toBe("error")
     expect(mucHienTai()).toEqual([])
   })
