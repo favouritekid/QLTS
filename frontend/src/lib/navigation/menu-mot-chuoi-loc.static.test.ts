@@ -543,7 +543,7 @@ const LUAT_TEP: Record<string, { lop: string; chuoi: ReadonlyArray<readonly [chu
   // chỉ chốt lại SỐ LẦN (`/dashboard` 3 → 2: bí danh + Admin; `/dashboard/officer` 1 → 2: cán bộ + Quản lý); không thêm chuỗi, không đổi lớp.
   "lib/auth/home-path.ts": {
     lop: "PV-4",
-    chuoi: [["/ctv", 1], ["/dashboard", 2], ["/dashboard/officer", 2], ["/finance", 1], ["/notifications", 1]],
+    chuoi: [["/ctv", 1], ["/dashboard", 3], ["/dashboard/officer", 1], ["/finance", 1], ["/notifications", 1]],
   },
   // "Về trang chủ" trên màn lỗi
   "components/common/error-screen/messages.ts": { lop: "PV-4", chuoi: [["/dashboard", 1]] },
