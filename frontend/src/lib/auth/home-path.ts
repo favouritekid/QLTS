@@ -46,7 +46,7 @@ export const FALLBACK_HOME_PATH = "/profile";
  *   giấy", "Duyệt chéo" — chỉ hiện khi máy chủ bật), và máy chủ CHO `/api/notifications`.
  */
 const HOME_PATH_BY_ROLE: ReadonlyMap<string, string> = new Map<string, string>([
-  ["admin", "/dashboard"],
+  ["admin", "/dashboard/officer"],
   ["manager", "/dashboard/officer"],
   ["officer", "/dashboard/officer"],
   ["accountant", "/finance"],
