@@ -1469,6 +1469,8 @@ def _lenh_trong_khoi(van_ban: str) -> list:
         if not trong:
             continue
         if d.lstrip().startswith("#"):
+            if not d.startswith("#"):
+                continue
             if dem.strip():  # chú thích chen giữa lệnh nối ⇒ lệnh đóng ở đây
                 ra.append((dau, khoi, re.sub(r"\s+", " ", dem).strip()))
             dem, dau = "", None
