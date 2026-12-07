@@ -15,10 +15,11 @@
  *        (tệp, chuỗi) — nhóm A, PV-3, PV-4, PV-5 (tệp dùng chung), PV-6, PV-7, PV-8, S6. Chưa phân loại ⇒ ĐỎ;
  *  - R6-c bảng bí danh `NAV_REDIRECT_ALIASES` = ĐÚNG tập trang `app/**\/page.tsx` mà hàm xuất mặc định gọi `redirect(…)` KHÔNG
  *        điều kiện ở cấp thân hàm;
- *  - R6-d template MỞ ĐẦU bằng biểu thức: tra giá trị bằng bộ kiểm kiểu (kiểu literal, `const`, thành viên đối tượng, giá trị trả
- *        của hàm trong kho — sâu ≤ 3). Không tra được ⇒ ĐỎ, trừ khi khớp `DAU_BIEN_DA_XET` theo (tệp, TOÀN BỘ mẫu template, ĐIỀU
- *        KIỆN DÙNG) — Codex lượt 4 SỬA 4: ngoại lệ `${window.location.origin}` của URL thanh toán KHÔNG miễn một
- *        `${window.location.origin}/leads` mới;
+ *  - R6-d template MỞ ĐẦU bằng biểu thức (`${x}/…`, hoặc `/${x}…` — Codex L2 lượt 2 N1): tra giá trị bằng bộ kiểm kiểu (kiểu
+ *        literal, `const`, thành viên đối tượng, giá trị trả của hàm trong kho — sâu ≤ 3). Không tra được ⇒ ĐỎ, trừ khi khớp
+ *        `DAU_BIEN_DA_XET` theo (tệp, TOÀN BỘ mẫu template, ĐIỀU KIỆN DÙNG) — Codex lượt 4 SỬA 4: ngoại lệ
+ *        `${window.location.origin}` của URL thanh toán KHÔNG miễn một `${window.location.origin}/leads` mới — và ĐÚNG SỐ LẦN
+ *        (số dòng trùng khoá; lần thêm ⇒ đỏ, ít hơn ⇒ thừa);
  *  - neo  không xanh rỗng.
  *
  * Giới hạn (giữ ý Codex K1-b): BÁO ĐỘNG SỚM — không thấy đường dựng hoàn toàn từ dữ liệu máy chủ (PV-2) hay ghép chuỗi giữa
@@ -408,8 +409,11 @@ export function quetChuoi(duAn: DuAn, rel: string): { chuoi: ChuoiDuong[]; dauBi
     else if (ts.isTemplateExpression(node)) {
       const mau = node.head.text + node.templateSpans.map((s) => ":p" + s.literal.text).join("")
       them(node, mau)
-      const duoi = mau.slice(2)
-      if (node.head.text === "" && (duoi === "" || /^[/?#]/.test(duoi))) {
+      // R6-d: template MỞ ĐẦU bằng biểu thức — phần tĩnh đầu RỖNG (`${x}/…`) hoặc CHỈ "/" (`/${x}/…` — Codex L2 lượt 2 N1:
+      // trước đây "/:p/…" trượt ROUTE_RE vì sau "/" không phải chữ, còn luật đầu-biến chỉ xét phần đầu rỗng ⇒ lọt cả hai lối).
+      const dauTinh = node.head.text
+      const duoi = mau.slice(dauTinh.length + 2)
+      if (dauTinh === "/" || (dauTinh === "" && (duoi === "" || /^[/?#]/.test(duoi)))) {
         const dau = node.templateSpans[0].expression
         const tra = giaTri(duAn.checker, dau)
         const khongPhai = tra === null && khongTheLaDuong(duAn.checker, dau)
@@ -421,7 +425,7 @@ export function quetChuoi(duAn: DuAn, rel: string): { chuoi: ChuoiDuong[]; dauBi
           traDuoc: tra,
           khongPhaiDuong: khongPhai,
         })
-        if (tra) for (const v of tra) them(node, v + duoi)
+        if (tra) for (const v of tra) them(node, dauTinh + v + duoi)
       }
     }
     ts.forEachChild(node, visit)
@@ -646,7 +650,8 @@ export function cacDongDanhSach(): DongDong[] {
 
 /**
  * R6-d — template mở đầu bằng biểu thức KHÔNG tra được, ĐÃ XÉT: khoá theo (tệp, TOÀN BỘ mẫu, điều kiện dùng) + lớp + lý do.
- * Trần 55 cặp (kế hoạch R-L2-12): vượt ⇒ dừng, báo.
+ * SỐ LẦN = số dòng trùng khoá (Codex L2 lượt 2 N1 — `dauBienChuaXet` / `danhSachThua`). Trần 55 dòng (kế hoạch R-L2-12): vượt
+ * ⇒ dừng, báo.
  */
 const DAU_BIEN_DA_XET: ReadonlyArray<readonly [tep: string, mau: string, dung: string, lop: string, lyDo: string]> = [
   ["app/(dashboard)/admin/admission-config/_components/Phase3Config/QuotaMatrix/PathDetailDrawer.tsx", "`${pathname}?${qs}`", "nhanh-dung>doi-so:router.replace#0", "TRANG-HIEN-TAI", "ở lại trang đang xem (đổi query / mẩu breadcrumb của chính đường hiện tại)"],
@@ -684,12 +689,15 @@ const DAU_BIEN_DA_XET: ReadonlyArray<readonly [tep: string, mau: string, dung: s
   ["contexts/DashboardDateContext.tsx", "`${window.location.pathname}?${qs}`", "nhanh-dung>bien:newUrl", "TRANG-HIEN-TAI", "ở lại trang đang xem (đổi query / mẩu breadcrumb của chính đường hiện tại)"],
   ["hooks/admissions/useAdmissionsFilter.ts", "`${pathname}?${qs}`", "nhanh-dung>bien:newUrl", "TRANG-HIEN-TAI", "ở lại trang đang xem (đổi query / mẩu breadcrumb của chính đường hiện tại)"],
   ["hooks/finance/useInvoicesFilter.ts", "`${pathname}?${qs}`", "nhanh-dung>bien:newUrl", "TRANG-HIEN-TAI", "ở lại trang đang xem (đổi query / mẩu breadcrumb của chính đường hiện tại)"],
+  // N1 (Codex L2 lượt 2): `/${x}…` nay vào R6-d — mẩu breadcrumb dựng lại TỪNG đoạn của đường đang xem (`pathname.split("/")`).
+  ["hooks/useBreadcrumbs.ts", "`/${segment}`", "phep:+=", "TRANG-HIEN-TAI", "ở lại trang đang xem (đổi query / mẩu breadcrumb của chính đường hiện tại)"],
   ["hooks/useLeadsFilter.ts", "`${pathname}?${queryString}`", "nhanh-dung>bien:newUrl", "TRANG-HIEN-TAI", "ở lại trang đang xem (đổi query / mẩu breadcrumb của chính đường hiện tại)"],
   ["lib/api/audit-logs.ts", "`${basePath}?${queryString}`", "nhanh-dung>bien:url", "API", "đích là API máy chủ (/api/…), không phải trang"],
   ["lib/api/review-sessions.ts", "`${runsPath(sessionId)}/${runId}`", "tra-ve:reviewRunLocationPath", "API", "đích là API máy chủ (/api/…), không phải trang"],
   ["lib/api/review-sessions.ts", "`${runsPath(sessionId)}/${runId}/rows`", "doi-so:api.get#0", "API", "đích là API máy chủ (/api/…), không phải trang"],
   ["lib/auth/login-redirect.ts", "`${p}/`", "doi-so:normalizedPath.startsWith#0", "PV-7", "so tiền tố đường (khoá so khớp), không render lối"],
   ["lib/navigation/routes.ts", "`${currentPath}/${segment}`", "nhanh-sai>phep:=", "TRANG-HIEN-TAI", "ở lại trang đang xem (đổi query / mẩu breadcrumb của chính đường hiện tại)"],
+  ["lib/navigation/routes.ts", "`/${segment}`", "nhanh-dung>phep:=", "TRANG-HIEN-TAI", "ở lại trang đang xem (đổi query / mẩu breadcrumb của chính đường hiện tại)"],
   ["lib/review-sessions/url.ts", "`${base}?${parts.join(\"&\")}`", "nhanh-dung>tra-ve:reviewRunRowsHref", "PV-1", "base = reviewRunHref(phiên, lượt) — trang chi tiết bản ghi; vượt độ sâu tra 3"],
   ["lib/utils/vn-date.ts", "`${dateStr.slice(8, 10)}/${dateStr.slice(5, 7)}`", "tra-ve:dmVN", "KHONG-PHAI-DUONG", "số đếm / ngày / mã phần tử / khoá React — không phải đường"],
   ["lib/utils.ts", "`${API_BASE_URL}/${cleanPath}`", "tra-ve:getAvatarUrl", "API", "đích là API máy chủ (/api/…), không phải trang"],
@@ -772,10 +780,33 @@ function khoaDauBien(d: Pick<DauBien, "tep" | "mau" | "dung">): string {
   return `${d.tep}\u0000${d.mau}\u0000${d.dung}`
 }
 
-/** Template đầu biến không tra được, không phải số, chưa xét ⇒ danh sách vi phạm. */
+/**
+ * SỐ LẦN đã chốt của mỗi khoá (tệp, mẫu, điều kiện dùng) = số DÒNG trùng khoá trong `DAU_BIEN_DA_XET` (Codex L2 lượt 2 N1 — như
+ * SỬA 2 lượt 1 cho danh sách đóng chuỗi: trước đây khoá là TẬP ⇒ chép thêm một `${pathname}?${qs}` cùng tệp vẫn xanh).
+ */
+function soLanDaXet(): Map<string, number> {
+  const ra = new Map<string, number>()
+  for (const [tep, mau, dung] of DAU_BIEN_DA_XET) {
+    const k = khoaDauBien({ tep, mau, dung })
+    ra.set(k, (ra.get(k) ?? 0) + 1)
+  }
+  return ra
+}
+
+/** Template đầu biến cần xét (không tra được, không phải số). */
+const canXet = (d: DauBien) => d.traDuoc === null && !d.khongPhaiDuong
+
+/** Template đầu biến cần xét mà chưa xét — hoặc VƯỢT số lần đã chốt của khoá (lần thứ N+1 theo thứ tự quét) ⇒ vi phạm. */
 export function dauBienChuaXet(ds: DauBien[]): DauBien[] {
-  const da = new Set(DAU_BIEN_DA_XET.map(([tep, mau, dung]) => khoaDauBien({ tep, mau, dung })))
-  return ds.filter((d) => d.traDuoc === null && !d.khongPhaiDuong && !da.has(khoaDauBien(d)))
+  const con = soLanDaXet()
+  return ds.filter((d) => {
+    if (!canXet(d)) return false
+    const k = khoaDauBien(d)
+    const lai = con.get(k) ?? 0
+    if (lai === 0) return true
+    con.set(k, lai - 1)
+    return false
+  })
 }
 
 // ───────────────────────────── danh sách luật R1–R5 ─────────────────────────────
@@ -887,9 +918,18 @@ export function danhSachThua(kq: KetQua): string[] {
     if (tepCap.has(t)) loi.push(`LUAT_TEP ${lop} ${t} trùng tệp của danh sách cặp — chọn MỘT cách`)
     if (chuoi.length === 0) loi.push(`LUAT_TEP ${lop} ${t} danh sách chuỗi rỗng`)
   }
-  const daThay = new Set(kq.dauBien.map((d) => khoaDauBien(d)))
+  const thayDb = new Map<string, number>()
+  for (const d of kq.dauBien.filter(canXet)) thayDb.set(khoaDauBien(d), (thayDb.get(khoaDauBien(d)) ?? 0) + 1)
+  const daBao = new Set<string>()
+  const chot = soLanDaXet()
   for (const [tep, mau, dung, lop] of DAU_BIEN_DA_XET) {
-    if (!daThay.has(khoaDauBien({ tep, mau, dung }))) loi.push(`DAU_BIEN_DA_XET ${lop} (${tep}, ${mau}, ${dung}) không còn khớp template nào`)
+    const k = khoaDauBien({ tep, mau, dung })
+    if (daBao.has(k)) continue
+    daBao.add(k)
+    const thay = thayDb.get(k) ?? 0
+    const soLan = chot.get(k) ?? 0
+    if (thay === 0) loi.push(`DAU_BIEN_DA_XET ${lop} (${tep}, ${mau}, ${dung}) không còn khớp template nào`)
+    else if (thay < soLan) loi.push(`DAU_BIEN_DA_XET ${lop} (${tep}, ${mau}, ${dung}) chốt ${soLan} lần, chỉ còn ${thay} — chốt lại`)
   }
   return loi
 }
@@ -1060,6 +1100,49 @@ describe("bộ dò R6 — mẫu âm (phải ĐỎ) và mẫu sạch", () => {
     })
     expect(dauBienChuaXet(kq.dauBien)).toEqual([])
     expect(kq.dauBien.length).toBe(2)
+  })
+
+  // N1 (Codex L2 lượt 2): template mở đầu bằng "/" + biểu thức. Mỗi ca một bất biến.
+  it("N1 âm: /${bienLa}/leads với bienLa không tra được ⇒ chưa xét", () => {
+    const kq = phanTichMau({ [MAU]: "export const L = ({ bienLa }: { bienLa: string }) => <a href={`/${bienLa}/leads`}>x</a>\n" })
+    expect(kq.dauBien.map((d) => [d.mau, d.dung])).toEqual([["`/${bienLa}/leads`", "jsx:href"]])
+    expect(dauBienChuaXet(kq.dauBien).length).toBe(1)
+  })
+
+  it("N1 âm: /${HANG} với HANG tra được ('admin/users') ⇒ chuỗi /admin/users chưa phân loại", () => {
+    const kq = phanTichMau({ [MAU]: 'const HANG = "admin/users"\nexport const u = `/${HANG}`\n' })
+    expect(dauBienChuaXet(kq.dauBien)).toEqual([])
+    expect(kq.chuoi.filter((c) => c.lop === null).map((c) => c.chuoi)).toEqual(["/admin/users"])
+  })
+
+  it("N1 sạch: /${n} với n là số ⇒ không thể là đường", () => {
+    const kq = phanTichMau({ [MAU]: "export const f = (n: number) => `/${n}`\n" })
+    expect(kq.dauBien.length).toBe(1)
+    expect(dauBienChuaXet(kq.dauBien)).toEqual([])
+  })
+
+  // N1 — chốt SỐ LẦN cho DAU_BIEN_DA_XET (số dòng trùng khoá). Tệp mẫu mang đúng đường tệp thật; khoá có 2 dòng.
+  const TEP_HAI_LAN = "app/(dashboard)/dashboard/officer/_components/OfficerDashboardClient.tsx"
+  const nhan = (k: number) =>
+    Array.from({ length: k }, (_, i) => `export const o${i} = (actual: string, target: string) => ({ label: \`\${actual}/\${target}\` })\n`).join("")
+  const thuaCuaKhoa = (kq: KetQua) => danhSachThua(kq).filter((l) => l.includes(`(${TEP_HAI_LAN}, \`\${actual}/\${target}\``))
+
+  it("N1 âm: lần THỨ BA của khoá đã chốt 2 lần ⇒ chưa xét (vượt số lần)", () => {
+    const kq = phanTichMau({ [TEP_HAI_LAN]: nhan(3) })
+    expect(kq.dauBien.map((d) => d.dung)).toEqual(["thuoc-tinh:label", "thuoc-tinh:label", "thuoc-tinh:label"])
+    expect(dauBienChuaXet(kq.dauBien).map((d) => d.dong)).toEqual([3])
+  })
+
+  it("N1 âm: còn ÍT lần hơn số đã chốt ⇒ thừa (chốt lại)", () => {
+    const kq = phanTichMau({ [TEP_HAI_LAN]: nhan(1) })
+    expect(dauBienChuaXet(kq.dauBien)).toEqual([])
+    expect(thuaCuaKhoa(kq)).toEqual([expect.stringContaining("chốt 2 lần, chỉ còn 1")])
+  })
+
+  it("N1 sạch: đúng số lần đã chốt ⇒ không chưa xét, không thừa", () => {
+    const kq = phanTichMau({ [TEP_HAI_LAN]: nhan(2) })
+    expect(dauBienChuaXet(kq.dauBien)).toEqual([])
+    expect(thuaCuaKhoa(kq)).toEqual([])
   })
 
   it("SỬA 4 (K4): giữ biểu thức đầu, ĐỔI ĐUÔI ⇒ ĐỎ dù tệp + biểu thức đầu đã có ngoại lệ", () => {
