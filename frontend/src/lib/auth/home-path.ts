@@ -47,7 +47,7 @@ export const FALLBACK_HOME_PATH = "/profile";
  */
 const HOME_PATH_BY_ROLE: ReadonlyMap<string, string> = new Map<string, string>([
   ["admin", "/dashboard"],
-  ["manager", "/dashboard/officer"],
+  ["manager", "/dashboard"],
   ["officer", "/dashboard/officer"],
   ["accountant", "/finance"],
   ["collaborator", "/ctv"],
