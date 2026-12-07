@@ -35,7 +35,7 @@ export interface RecentPage {
  * rơi xuống nhánh viết hoa đoạn đường ("Settings") trong khi breadcrumb ghi "Cài đặt tài khoản". Không biết ⇒ `null`.
  */
 function knownPathLabel(path: string): string | null {
-  return findNavLabel(path) ?? getRouteConfig(path)?.label ?? null;
+  return findNavLabel(path) ?? null;
 }
 
 /**
