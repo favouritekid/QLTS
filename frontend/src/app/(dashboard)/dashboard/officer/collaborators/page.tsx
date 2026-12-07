@@ -4,7 +4,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { PageContainer } from "@/components/layouts/PageContainer";
 import { Card, CardContent } from "@/components/ui/card";
 import { serverApi } from "@/lib/api/server";
-import { homePathForRole } from "@/lib/auth/home-path";
+import { DASHBOARD_PATH, homePathForRole } from "@/lib/auth/home-path";
 import { OfficerCollaboratorsClient } from "./_components/OfficerCollaboratorsClient";
 
 function CollaboratorsLoading() {
@@ -30,7 +30,7 @@ async function PageContent() {
   const user = await serverApi.users.getCurrentUser();
   if (user?.role !== "officer") {
     // K6: về trang chủ của CHÍNH vai ấy (một bảng `homePathForRole`) — trước đây mọi vai ngoài CTV đều về `/dashboard`.
-    redirect(homePathForRole(user?.role));
+    redirect(user?.role === "manager" ? DASHBOARD_PATH : homePathForRole(user?.role));
   }
 
   // SSR prefetch: backend auto-applies officer scope (managed_by_officer_id=self)
