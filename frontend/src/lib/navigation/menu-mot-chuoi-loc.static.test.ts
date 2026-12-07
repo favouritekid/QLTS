@@ -480,102 +480,168 @@ export function lopMay(c: ChuoiDuong): { lop: LopMay; dich: string | null } {
 
 // ───────────────────────────── danh sách ĐÓNG ─────────────────────────────
 
-type Cap = readonly [tep: string, chuoi: string]
+/**
+ * Cặp (tệp, chuỗi, SỐ LẦN) của danh sách đóng — Codex L2 lượt 1 SỬA 2: số lần = số chỗ chuỗi ấy xuất hiện trong tệp mà luật máy
+ * KHÔNG xếp được (đếm theo nút cú pháp, thứ tự quét). Lần thứ (số lần + 1) ⇒ CHƯA PHÂN LOẠI (đỏ R6); còn ít hơn ⇒ THỪA (đỏ).
+ */
+type Cap = readonly [tep: string, chuoi: string, soLan: number]
 
-/** Nhóm A (§2.8.1) — mỗi cặp trỏ ca hành vi F-L2-16x (tệp L). */
-const NHOM_A: ReadonlyArray<readonly [ma: string, tep: string, chuoi: string, ca: string]> = [
-  ["A1", "app/(dashboard)/dashboard/_components/DashboardClient.tsx", "/admin/users", "F-L2-16g"],
-  ["A2", "app/(dashboard)/dashboard/_components/DashboardClient.tsx", "/admin/policies", "F-L2-16h"],
-  ["A3", "app/(dashboard)/dashboard/_components/DashboardClient.tsx", "/admin/audit-logs", "F-L2-16i"],
-  ["A4", "app/(dashboard)/dashboard/_components/DashboardClient.tsx", "/admin/monitoring", "F-L2-16j"],
-  ["A5", "app/(dashboard)/dashboard/_components/DashboardClient.tsx", "/dashboard/officer", "F-L2-16k"],
-  ["A6", "app/(dashboard)/dashboard/_components/SystemStatusCard.tsx", "/admin/monitoring", "F-L2-16j"],
-  ["A7", "components/notifications/NotificationDropdown.tsx", "/notifications", "F-L2-16l"],
-  ["A8", "components/leads/AppointmentReminder.tsx", "/leads", "F-L2-16m"],
-  ["A9a/A9d", "app/(dashboard)/finance/_components/FinanceDashboardClient.tsx", "/finance/fees?action=calculate", "F-L2-16q[A9a], [A9d]"],
-  ["A9b/A9g", "app/(dashboard)/finance/_components/FinanceDashboardClient.tsx", "/finance/payments", "F-L2-16q[A9b], [A9g]"],
-  ["A9c", "app/(dashboard)/finance/_components/FinanceDashboardClient.tsx", "/finance/invoices?tab=overdue", "F-L2-16q[A9c]"],
-  ["A9e", "app/(dashboard)/finance/_components/FinanceDashboardClient.tsx", "/finance/fees", "F-L2-16q[A9e]"],
-  ["A9f", "app/(dashboard)/finance/_components/FinanceDashboardClient.tsx", "/finance/invoices", "F-L2-16q[A9f]"],
-  ["A11", "app/(dashboard)/admissions/[id]/_components/tabs/TuitionTab.tsx", "/finance", "F-L2-16o"],
-  ["A12", "app/(dashboard)/leads/pipeline/_components/PipelineClient.tsx", "/leads", "F-L2-16p"],
-  ["A13", "components/layouts/dashboard/Header.tsx", "/dashboard", "F-L2-16c"],
-  ["A13", "components/layouts/dashboard/Header.tsx", "/leads", "F-L2-16c"],
-  ["A13", "components/layouts/dashboard/Header.tsx", "/admin/users", "F-L2-16c"],
-  ["A14", "app/(dashboard)/dashboard/officer/_components/OfficerDashboardClient.tsx", "/leads?nav_source=dashboard&action=create", "F-L2-16r"],
-  ["A15", "lib/dashboard/buildDashboardDestination.ts", "/leads?:p", "F-L2-16s"],
-  ["A16", "lib/finance/nav-context.ts", "/finance/invoices", "F-L2-16t"],
-  ["A17", "lib/review-sessions/messages.ts", "/quota-tables?year=:p", "F-L2-16u"],
-  ["A18", "lib/review-sessions/messages.ts", "/admin/priority-config", "F-L2-16v"],
-  ["A19", "app/(dashboard)/admissions/_components/CouncilHandoffButton.tsx", "/admin/council-documents/moi", "F-L2-16w"],
-  ["A20", "app/(dashboard)/admin/pipeline/_components/PipelineClient.tsx", "/admin", "F-L2-16x"],
+/** Nhóm A (§2.8.1) — mỗi cặp trỏ ca hành vi F-L2-16x (tệp L); cột cuối = số lần (SỬA 2). */
+const NHOM_A: ReadonlyArray<readonly [ma: string, tep: string, chuoi: string, ca: string, soLan: number]> = [
+  ["A1", "app/(dashboard)/dashboard/_components/DashboardClient.tsx", "/admin/users", "F-L2-16g", 1],
+  ["A2", "app/(dashboard)/dashboard/_components/DashboardClient.tsx", "/admin/policies", "F-L2-16h", 1],
+  ["A3", "app/(dashboard)/dashboard/_components/DashboardClient.tsx", "/admin/audit-logs", "F-L2-16i", 1],
+  ["A4", "app/(dashboard)/dashboard/_components/DashboardClient.tsx", "/admin/monitoring", "F-L2-16j", 1],
+  ["A5", "app/(dashboard)/dashboard/_components/DashboardClient.tsx", "/dashboard/officer", "F-L2-16k", 1],
+  ["A6", "app/(dashboard)/dashboard/_components/SystemStatusCard.tsx", "/admin/monitoring", "F-L2-16j", 1],
+  ["A7", "components/notifications/NotificationDropdown.tsx", "/notifications", "F-L2-16l", 1],
+  ["A8", "components/leads/AppointmentReminder.tsx", "/leads", "F-L2-16m", 1],
+  ["A9a/A9d", "app/(dashboard)/finance/_components/FinanceDashboardClient.tsx", "/finance/fees?action=calculate", "F-L2-16q[A9a], [A9d]", 2],
+  ["A9b/A9g", "app/(dashboard)/finance/_components/FinanceDashboardClient.tsx", "/finance/payments", "F-L2-16q[A9b], [A9g]", 2],
+  ["A9c", "app/(dashboard)/finance/_components/FinanceDashboardClient.tsx", "/finance/invoices?tab=overdue", "F-L2-16q[A9c]", 1],
+  ["A9e", "app/(dashboard)/finance/_components/FinanceDashboardClient.tsx", "/finance/fees", "F-L2-16q[A9e]", 1],
+  ["A9f", "app/(dashboard)/finance/_components/FinanceDashboardClient.tsx", "/finance/invoices", "F-L2-16q[A9f]", 1],
+  ["A11", "app/(dashboard)/admissions/[id]/_components/tabs/TuitionTab.tsx", "/finance", "F-L2-16o", 1],
+  ["A12", "app/(dashboard)/leads/pipeline/_components/PipelineClient.tsx", "/leads", "F-L2-16p", 1],
+  ["A13", "components/layouts/dashboard/Header.tsx", "/dashboard", "F-L2-16c", 1],
+  ["A13", "components/layouts/dashboard/Header.tsx", "/leads", "F-L2-16c", 1],
+  ["A13", "components/layouts/dashboard/Header.tsx", "/admin/users", "F-L2-16c", 1],
+  ["A14", "app/(dashboard)/dashboard/officer/_components/OfficerDashboardClient.tsx", "/leads?nav_source=dashboard&action=create", "F-L2-16r", 1],
+  ["A15", "lib/dashboard/buildDashboardDestination.ts", "/leads?:p", "F-L2-16s", 1],
+  ["A16", "lib/finance/nav-context.ts", "/finance/invoices", "F-L2-16t", 1],
+  ["A17", "lib/review-sessions/messages.ts", "/quota-tables?year=:p", "F-L2-16u", 1],
+  ["A18", "lib/review-sessions/messages.ts", "/admin/priority-config", "F-L2-16v", 1],
+  ["A19", "app/(dashboard)/admissions/_components/CouncilHandoffButton.tsx", "/admin/council-documents/moi", "F-L2-16w", 1],
+  ["A20", "app/(dashboard)/admin/pipeline/_components/PipelineClient.tsx", "/admin", "F-L2-16x", 1],
 ]
 
 /**
- * Ngoại lệ có tên theo TỆP (§2.8.3; chép `chot_loai.py` FILE_RULES bản 3, bỏ những tệp luật máy đã xếp hết) — mọi chuỗi đường
- * CÒN LẠI của tệp (sau luật máy) thuộc lớp này. Tệp không còn chuỗi nào cần luật ⇒ đỏ (không để luật mục).
+ * Ngoại lệ có tên theo TỆP (§2.8.3; chép `chot_loai.py` FILE_RULES bản 3, bỏ những tệp luật máy đã xếp hết): một lớp cho cả tệp,
+ * nhưng DANH SÁCH chuỗi + số lần CHỐT (Codex L2 lượt 1 SỬA 2 — trước đây miễn MỌI chuỗi của tệp ⇒ thêm `<Link href="/admin/users">`
+ * vào thanh dưới vẫn xanh). Chuỗi mới / lần thêm ⇒ CHƯA PHÂN LOẠI (đỏ R6); chuỗi đã hết / ít lần hơn ⇒ THỪA (đỏ).
  */
-const LUAT_TEP: Record<string, string> = {
-  "lib/navigation/routes.ts": "S6", // bảng nhãn breadcrumb / tiêu đề — không phải lối vào
-  "lib/auth/route-config.ts": "PV-8", // bảng vai ↔ tiền tố của tầng chặn (proxy) — L3
-  "lib/auth/home-path.ts": "PV-4", // trang nhà theo vai (đích sau đăng nhập)
-  "components/common/error-screen/messages.ts": "PV-4", // "Về trang chủ" trên màn lỗi
-  "proxy.ts": "PV-7", // tầng chặn máy chủ — không phải lối giao diện
-  "components/layouts/dashboard/MobileBottomNav.tsx": "PV-7", // bảng ưu tiên chọn mục — mục đã qua useVisibleNavigation
-  "hooks/useRecentPages.ts": "PV-7", // trang nhà mặc định; mục gần đây lọc qua useVisibleNavigation
-  "lib/api/server.ts": "PV-3", // chuyển hướng phía máy chủ khi lỗi phiên
-  "app/session-refresh/SessionRefreshBootstrap.tsx": "PV-3", // đích mặc định sau làm mới phiên
-  "hooks/finance/useFinanceDashboard.ts": "PV-8", // href do máy chủ đề xuất cho thẻ — bảng dự phòng
-  "components/admin/notifications/NotificationRuleEditor.tsx": "PV-5", // ở lại mục Luật thông báo
-  "components/admin/notifications/NotificationRuleList.tsx": "PV-5",
-  "components/sms/admin/campaigns/SmsCampaignWorkspace.tsx": "PV-5", // ở lại mục Chiến dịch SMS
-  "hooks/admissions/useAdmissionConfigState.ts": "PV-5", // ở lại trang Cấu hình tuyển sinh
-  "lib/review-sessions/url.ts": "PV-5", // tệp dùng chung của mục Phiên xét tuyển
+const LUAT_TEP: Record<string, { lop: string; chuoi: ReadonlyArray<readonly [chuoi: string, soLan: number]> }> = {
+  // bảng nhãn breadcrumb / tiêu đề — không phải lối vào
+  "lib/navigation/routes.ts": {
+    lop: "S6",
+    chuoi: [
+      ["/admin/organization", 2], ["/admin/pipeline", 2], ["/admin/policies", 2], ["/admin/users", 2], ["/dashboard", 4],
+      ["/finance/fees/[feeId]", 1], ["/finance/invoices", 2], ["/finance/invoices/[invoiceId]", 1], ["/leads", 3],
+      ["/leads/[id]", 1], ["/leads/pipeline", 2], ["/notifications", 2],
+    ],
+  },
+  // bảng vai ↔ tiền tố của tầng chặn (proxy) — L3
+  "lib/auth/route-config.ts": {
+    lop: "PV-8",
+    chuoi: [["/admin", 1], ["/dashboard", 1], ["/dashboard/officer", 2], ["/leads", 1], ["/leads/*", 1]],
+  },
+  // trang nhà theo vai (đích sau đăng nhập)
+  "lib/auth/home-path.ts": {
+    lop: "PV-4",
+    chuoi: [["/ctv", 1], ["/dashboard", 3], ["/dashboard/officer", 1], ["/finance", 1], ["/notifications", 1]],
+  },
+  // "Về trang chủ" trên màn lỗi
+  "components/common/error-screen/messages.ts": { lop: "PV-4", chuoi: [["/dashboard", 1]] },
+  // tầng chặn máy chủ — không phải lối giao diện
+  "proxy.ts": { lop: "PV-7", chuoi: [["/admin", 1], ["/dashboard", 3], ["/finance", 1]] },
+  // bảng ưu tiên chọn mục — mục đã qua useVisibleNavigation
+  "components/layouts/dashboard/MobileBottomNav.tsx": {
+    lop: "PV-7",
+    chuoi: [
+      ["/admissions", 2], ["/ctv", 2], ["/dashboard", 4], ["/dashboard/officer", 4], ["/finance", 2], ["/leads", 2],
+      ["/notifications", 3],
+    ],
+  },
+  // trang nhà mặc định; mục gần đây lọc qua useVisibleNavigation
+  "hooks/useRecentPages.ts": { lop: "PV-7", chuoi: [["/dashboard", 1]] },
+  // chuyển hướng phía máy chủ khi lỗi phiên
+  "lib/api/server.ts": { lop: "PV-3", chuoi: [["/dashboard", 1]] },
+  // đích mặc định sau làm mới phiên
+  "app/session-refresh/SessionRefreshBootstrap.tsx": { lop: "PV-3", chuoi: [["/dashboard", 1]] },
+  // href do máy chủ đề xuất cho thẻ — bảng dự phòng
+  "hooks/finance/useFinanceDashboard.ts": {
+    lop: "PV-8",
+    chuoi: [["/finance/fees?status=pending", 1], ["/finance/invoices?tab=overdue", 1], ["/finance/payments?status=pending", 1]],
+  },
+  // ở lại mục Luật thông báo
+  "components/admin/notifications/NotificationRuleEditor.tsx": { lop: "PV-5", chuoi: [["/admin/notification-rules", 1]] },
+  "components/admin/notifications/NotificationRuleList.tsx": { lop: "PV-5", chuoi: [["/admin/notification-rules/new", 1]] },
+  // ở lại mục Chiến dịch SMS
+  "components/sms/admin/campaigns/SmsCampaignWorkspace.tsx": { lop: "PV-5", chuoi: [["/admin/sms/campaigns", 1]] },
+  // ở lại trang Cấu hình tuyển sinh
+  "hooks/admissions/useAdmissionConfigState.ts": {
+    lop: "PV-5",
+    chuoi: [
+      ["/admin/admission-config", 1], ["/admin/admission-config?:p", 1], ["/admin/admission-config?phase=1&step=:p", 1],
+      ["/admin/admission-config?phase=2&step=:p", 1],
+    ],
+  },
+  // tệp dùng chung của mục Phiên xét tuyển
+  "lib/review-sessions/url.ts": { lop: "PV-5", chuoi: [["/review-sessions", 1], ["/review-sessions?:p", 1]] },
 }
 
-/** Ngoại lệ có tên theo cặp (tệp, chuỗi) — không số dòng (§2.8.3; `chot_loai.py` LINE_RULES bản 3 + chuỗi mới của mã L2). */
+/** Ngoại lệ có tên theo cặp (tệp, chuỗi, số lần) — không số dòng (§2.8.3; `chot_loai.py` LINE_RULES bản 3 + chuỗi mới của mã L2). */
 const NGOAI_LE: Record<string, ReadonlyArray<Cap>> = {
   // Trang chỉ chuyển hướng / chuyển hướng sau thao tác (đích là kết quả của chính luồng, không phải lối menu).
   "PV-3": [
-    ["app/(dashboard)/admin/page.tsx", "/admin/organization"],
-    ["app/(dashboard)/admin/quota-tables/page.tsx", "/quota-tables"],
-    ["app/(dashboard)/admin/sms/page.tsx", "/admin/sms/campaigns"],
-    ["app/(dashboard)/reports/admissions-weekly/page.tsx", "/reports/admission-overview"],
-    ["app/(dashboard)/finance/payments/page.tsx", "/finance/invoices?:p"],
+    ["app/(dashboard)/admin/page.tsx", "/admin/organization", 1],
+    ["app/(dashboard)/admin/quota-tables/page.tsx", "/quota-tables", 1],
+    ["app/(dashboard)/admin/sms/page.tsx", "/admin/sms/campaigns", 1],
+    ["app/(dashboard)/reports/admissions-weekly/page.tsx", "/reports/admission-overview", 1],
+    ["app/(dashboard)/finance/payments/page.tsx", "/finance/invoices?:p", 1],
     // SỬA 1 (Codex L2 lượt 1): `/finance/invoices${qs ? … : ""}` trước đây thành `/finance/invoicesX` ⇒ PV-5 (lọt luật máy). Đích
     // của trang cũ `/finance/fees` chỉ chuyển hướng (`page.tsx` gọi hàm này; bảng bí danh `/finance/fees` → `/finance/invoices`).
-    ["app/(dashboard)/finance/fees/redirect-target.ts", "/finance/invoices:p"],
-    ["app/(dashboard)/admissions/create/page.tsx", "/leads"],
-    ["hooks/admissions/useAdmissions.ts", "/admissions"],
+    ["app/(dashboard)/finance/fees/redirect-target.ts", "/finance/invoices:p", 1],
+    ["app/(dashboard)/admissions/create/page.tsx", "/leads", 1],
+    ["hooks/admissions/useAdmissions.ts", "/admissions", 1],
   ],
   // Trang nhà / logo / mẩu "Trang chủ" — đích luôn mở cho người đã đăng nhập.
   "PV-4": [
-    ["components/layouts/dashboard/AppSidebar.tsx", "/dashboard"],
-    ["components/common/Breadcrumbs.tsx", "/dashboard"],
+    ["components/layouts/dashboard/AppSidebar.tsx", "/dashboard", 2],
+    ["components/common/Breadcrumbs.tsx", "/dashboard", 1],
   ],
   // Đường dẫn xuống chi tiết dựng từ dữ liệu của chính trang tổng quan.
   "PV-6": [
-    ["lib/dashboard/buildDashboardDestination.ts", "/dashboard/drilldown/consultations?:p"],
-    ["lib/dashboard/buildDashboardDestination.ts", "/dashboard/drilldown/transitions?:p"],
-    ["lib/dashboard/buildDashboardDestination.ts", "/dashboard/drilldown/cohorts?:p"],
+    ["lib/dashboard/buildDashboardDestination.ts", "/dashboard/drilldown/consultations?:p", 1],
+    ["lib/dashboard/buildDashboardDestination.ts", "/dashboard/drilldown/transitions?:p", 1],
+    ["lib/dashboard/buildDashboardDestination.ts", "/dashboard/drilldown/cohorts?:p", 1],
   ],
   // Khoá so khớp (huy hiệu theo href; bảng bí danh) — không render lối nào.
   "PV-7": [
-    ["components/layouts/dashboard/AppSidebar.tsx", "/notifications"],
-    ["components/layouts/dashboard/AppSidebar.tsx", "/finance/invoices"],
-    ["components/layouts/dashboard/AppSidebar.tsx", "/finance"],
-    ["lib/navigation/visibility.ts", "/admin"],
-    ["lib/navigation/visibility.ts", "/admin/organization"],
-    ["lib/navigation/visibility.ts", "/admin/quota-tables"],
-    ["lib/navigation/visibility.ts", "/quota-tables"],
-    ["lib/navigation/visibility.ts", "/admin/sms"],
-    ["lib/navigation/visibility.ts", "/admin/sms/campaigns"],
-    ["lib/navigation/visibility.ts", "/reports/admissions-weekly"],
-    ["lib/navigation/visibility.ts", "/reports/admission-overview"],
-    ["lib/navigation/visibility.ts", "/finance/fees"],
-    ["lib/navigation/visibility.ts", "/finance/invoices"],
-    ["lib/navigation/visibility.ts", "/finance/payments"],
+    ["components/layouts/dashboard/AppSidebar.tsx", "/notifications", 1],
+    ["components/layouts/dashboard/AppSidebar.tsx", "/finance/invoices", 1],
+    ["components/layouts/dashboard/AppSidebar.tsx", "/finance", 1],
+    ["lib/navigation/visibility.ts", "/admin", 1],
+    ["lib/navigation/visibility.ts", "/admin/organization", 1],
+    ["lib/navigation/visibility.ts", "/admin/quota-tables", 1],
+    ["lib/navigation/visibility.ts", "/quota-tables", 1],
+    ["lib/navigation/visibility.ts", "/admin/sms", 1],
+    ["lib/navigation/visibility.ts", "/admin/sms/campaigns", 1],
+    ["lib/navigation/visibility.ts", "/reports/admissions-weekly", 1],
+    ["lib/navigation/visibility.ts", "/reports/admission-overview", 1],
+    ["lib/navigation/visibility.ts", "/finance/fees", 1],
+    ["lib/navigation/visibility.ts", "/finance/invoices", 2],
+    ["lib/navigation/visibility.ts", "/finance/payments", 1],
   ],
+}
+
+/** MỌI dòng danh sách đóng, một dạng: (nguồn, lớp, tệp, chuỗi, số lần). */
+interface DongDong {
+  nguon: string // mã nhóm A, lớp NGOAI_LE, hoặc "LUAT_TEP"
+  lop: string
+  tep: string
+  chuoi: string
+  soLan: number
+}
+
+export function cacDongDanhSach(): DongDong[] {
+  const ra: DongDong[] = []
+  for (const [ma, tep, chuoi, , soLan] of NHOM_A) ra.push({ nguon: ma, lop: "A", tep, chuoi, soLan })
+  for (const [lop, ds] of Object.entries(NGOAI_LE)) for (const [tep, chuoi, soLan] of ds) ra.push({ nguon: lop, lop, tep, chuoi, soLan })
+  for (const [tep, { lop, chuoi }] of Object.entries(LUAT_TEP)) {
+    for (const [c, soLan] of chuoi) ra.push({ nguon: "LUAT_TEP", lop, tep, chuoi: c, soLan })
+  }
+  return ra
 }
 
 /**
@@ -664,7 +730,8 @@ export function trangChuyenHuong(duAn: DuAn): Map<string, string> {
 export interface KetQua {
   soTep: number
   imports: Map<string, ThongTinImport[]>
-  chuoi: Array<ChuoiDuong & { lop: string | null; dich: string | null }>
+  /** `vuotHan`: cặp (tệp, chuỗi) CÓ trong danh sách đóng nhưng đây là lần vượt số lần đã chốt (SỬA 2) ⇒ `lop = null`. */
+  chuoi: Array<ChuoiDuong & { lop: string | null; dich: string | null; vuotHan: boolean }>
   dauBien: DauBien[]
   chuyenHuong: Map<string, string>
 }
@@ -673,9 +740,12 @@ export function phanTich(duAn: DuAn): KetQua {
   const imports = new Map<string, ThongTinImport[]>()
   const chuoi: KetQua["chuoi"] = []
   const dauBien: DauBien[] = []
-  const khoaA = new Set(NHOM_A.map(([, t, c]) => `${t}\u0000${c}`))
-  const khoaNL = new Map<string, string>()
-  for (const [lop, ds] of Object.entries(NGOAI_LE)) for (const [t, c] of ds) khoaNL.set(`${t}\u0000${c}`, lop)
+  const han = new Map<string, DongDong>()
+  for (const d of cacDongDanhSach()) {
+    const k = `${d.tep}\u0000${d.chuoi}`
+    if (!han.has(k)) han.set(k, d) // trùng hai dòng ⇒ `danhSachThua` báo
+  }
+  const daDung = new Map<string, number>()
   for (const rel of duAn.tep.keys()) {
     imports.set(rel, importCua(rel, duAn.sf(rel), duAn.tep))
     const q = quetChuoi(duAn, rel)
@@ -683,8 +753,16 @@ export function phanTich(duAn: DuAn): KetQua {
     for (const c of q.chuoi) {
       const m = lopMay(c)
       const k = `${c.tep}\u0000${c.chuoi}`
-      const lop = m.lop ?? (khoaA.has(k) ? "A" : khoaNL.get(k) ?? LUAT_TEP[c.tep] ?? null)
-      chuoi.push({ ...c, lop, dich: m.dich })
+      let lop: string | null = m.lop
+      let vuotHan = false
+      if (lop === null) {
+        const d = han.get(k)
+        const lan = (daDung.get(k) ?? 0) + 1
+        daDung.set(k, lan)
+        if (d !== undefined && lan <= d.soLan) lop = d.lop
+        else vuotHan = d !== undefined
+      }
+      chuoi.push({ ...c, lop, dich: m.dich, vuotHan })
     }
   }
   return { soTep: duAn.tep.size, imports, chuoi, dauBien, chuyenHuong: trangChuyenHuong(duAn) }
@@ -770,26 +848,44 @@ export function kiemR1R5(kq: KetQua, duAn: DuAn): string[] {
 }
 
 export function chuaPhanLoai(kq: KetQua): string[] {
-  return kq.chuoi.filter((c) => c.lop === null).map((c) => `${c.tep}:${c.dong} "${c.chuoi}" (đích ${c.dich}) — lớp đề xuất: nhóm A hoặc ngoại lệ có tên`)
+  return kq.chuoi
+    .filter((c) => c.lop === null)
+    .map((c) =>
+      c.vuotHan
+        ? `${c.tep}:${c.dong} "${c.chuoi}" (đích ${c.dich}) — VƯỢT số lần đã chốt của danh sách đóng: lần thêm phải qua cổng hoặc chốt lại`
+        : `${c.tep}:${c.dong} "${c.chuoi}" (đích ${c.dich}) — lớp đề xuất: nhóm A hoặc ngoại lệ có tên`,
+    )
 }
 
-/** Dòng danh sách đóng không còn khớp chuỗi nào, hoặc khớp chuỗi mà luật máy đã xếp lớp (hai lớp) ⇒ vi phạm "đúng một lớp". */
+/**
+ * Dòng danh sách đóng: còn ÍT lần hơn số đã chốt (0 lần = không còn khớp), khớp chuỗi mà luật máy đã xếp lớp (hai lớp), trùng
+ * hai dòng, số lần không hợp lệ ⇒ vi phạm "đúng một lớp". Lần VƯỢT số đã chốt do `chuaPhanLoai` báo (SỬA 2).
+ */
 export function danhSachThua(kq: KetQua): string[] {
   const loi: string[] = []
-  const conLai = new Set(kq.chuoi.filter((c) => c.lop === "A" || (c.lop !== null && NGOAI_LE[c.lop] !== undefined)).map((c) => `${c.tep}\u0000${c.chuoi}`))
-  const may = new Set(kq.chuoi.filter((c) => lopMay(c).lop !== null).map((c) => `${c.tep}\u0000${c.chuoi}`))
-  const kiem = (lop: string, t: string, c: string) => {
-    const k = `${t}\u0000${c}`
-    if (may.has(k)) loi.push(`${lop} (${t}, "${c}") trùng luật máy — hai lớp`)
-    else if (!conLai.has(k)) loi.push(`${lop} (${t}, "${c}") không còn khớp chuỗi nào`)
+  const dem = new Map<string, number>()
+  for (const c of kq.chuoi) {
+    if (lopMay(c).lop !== null) continue
+    const k = `${c.tep}\u0000${c.chuoi}`
+    dem.set(k, (dem.get(k) ?? 0) + 1)
   }
-  for (const [ma, t, c] of NHOM_A) kiem(ma, t, c)
-  for (const [lop, ds] of Object.entries(NGOAI_LE)) for (const [t, c] of ds) kiem(lop, t, c)
+  const may = new Set(kq.chuoi.filter((c) => lopMay(c).lop !== null).map((c) => `${c.tep}\u0000${c.chuoi}`))
+  const daGap = new Set<string>()
+  for (const d of cacDongDanhSach()) {
+    const k = `${d.tep}\u0000${d.chuoi}`
+    const ten = `${d.nguon === "LUAT_TEP" ? `LUAT_TEP ${d.lop}` : d.nguon} (${d.tep}, "${d.chuoi}")`
+    if (daGap.has(k)) loi.push(`${ten} trùng một dòng khác của danh sách đóng`)
+    daGap.add(k)
+    if (!Number.isInteger(d.soLan) || d.soLan < 1) loi.push(`${ten} số lần ${d.soLan} không hợp lệ`)
+    const thay = dem.get(k) ?? 0
+    if (may.has(k)) loi.push(`${ten} trùng luật máy — hai lớp`)
+    else if (thay === 0) loi.push(`${ten} không còn khớp chuỗi nào`)
+    else if (thay < d.soLan) loi.push(`${ten} chốt ${d.soLan} lần, chỉ còn ${thay} — chốt lại`)
+  }
   const tepCap = new Set([...NHOM_A.map(([, t]) => t), ...Object.values(NGOAI_LE).flatMap((ds) => ds.map(([t]) => t))])
-  for (const [t, lop] of Object.entries(LUAT_TEP)) {
+  for (const [t, { lop, chuoi }] of Object.entries(LUAT_TEP)) {
     if (tepCap.has(t)) loi.push(`LUAT_TEP ${lop} ${t} trùng tệp của danh sách cặp — chọn MỘT cách`)
-    const dung = kq.chuoi.filter((c) => c.tep === t && lopMay(c).lop === null)
-    if (dung.length === 0) loi.push(`LUAT_TEP ${lop} ${t} không còn chuỗi nào cần luật tệp`)
+    if (chuoi.length === 0) loi.push(`LUAT_TEP ${lop} ${t} danh sách chuỗi rỗng`)
   }
   const daThay = new Set(kq.dauBien.map((d) => khoaDauBien(d)))
   for (const [tep, mau, dung, lop] of DAU_BIEN_DA_XET) {
@@ -917,6 +1013,40 @@ describe("bộ dò R6 — mẫu âm (phải ĐỎ) và mẫu sạch", () => {
     ["/a/:p/b:p", "/a/:p/b", true],
   ])("SỬA 1 phanDuong(%s): :p chỉ là đoạn động khi đứng TRỌN đoạn ⇒ đường %s, động = %s", (vao, duong, dong) => {
     expect(phanDuong(vao)).toMatchObject({ duong, dong })
+  })
+
+  // SỬA 2 (Codex L2 lượt 1): danh sách đóng khoá DANH SÁCH chuỗi + SỐ LẦN. Mỗi ca một bất biến; tệp mẫu mang đúng đường tệp thật.
+  it("SỬA 2 âm: chuỗi MỚI trong tệp của LUAT_TEP (thanh dưới thêm <a href=/admin/users>) ⇒ chưa phân loại", () => {
+    const kq = phanTichMau({ "components/layouts/dashboard/MobileBottomNav.tsx": 'export const a = <a href="/admin/users">x</a>\n' })
+    expect(kq.chuoi.map((c) => [c.chuoi, c.lop, c.vuotHan])).toEqual([["/admin/users", null, false]])
+    expect(chuaPhanLoai(kq).length).toBe(1)
+  })
+
+  it("SỬA 2 âm: lần THỨ HAI cùng chuỗi của nhóm A trong cùng tệp ⇒ lần ấy chưa phân loại (vượt số lần)", () => {
+    const kq = phanTichMau({
+      "components/notifications/NotificationDropdown.tsx": 'export const a = "/notifications"\nexport const b = "/notifications"\n',
+    })
+    expect(kq.chuoi.map((c) => [c.dong, c.lop, c.vuotHan])).toEqual([
+      [1, "A", false],
+      [2, null, true],
+    ])
+    expect(chuaPhanLoai(kq)).toEqual([expect.stringContaining("VƯỢT số lần đã chốt")])
+  })
+
+  it("SỬA 2 âm: còn ÍT lần hơn số đã chốt ⇒ thừa (chốt lại)", () => {
+    const tep = "components/layouts/dashboard/AppSidebar.tsx"
+    const kq = phanTichMau({ [tep]: 'export const a = "/dashboard"\n' })
+    expect(chuaPhanLoai(kq)).toEqual([])
+    expect(danhSachThua(kq).filter((l) => l.includes(`(${tep}, "/dashboard")`))).toEqual([
+      `PV-4 (${tep}, "/dashboard") chốt 2 lần, chỉ còn 1 — chốt lại`,
+    ])
+  })
+
+  it("SỬA 2 sạch: đúng số lần đã chốt ⇒ không chuỗi nào chưa phân loại, cặp không thừa", () => {
+    const tep = "components/layouts/dashboard/AppSidebar.tsx"
+    const kq = phanTichMau({ [tep]: 'export const a = "/dashboard"\nexport const b = "/dashboard"\n' })
+    expect(chuaPhanLoai(kq)).toEqual([])
+    expect(danhSachThua(kq).filter((l) => l.includes(`(${tep}, "/dashboard")`))).toEqual([])
   })
 
   it("R6-d âm: ${bienLa}/leads với bienLa không tra được ⇒ chưa xét", () => {
