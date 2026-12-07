@@ -78,7 +78,7 @@ export function useNavigationPermissions(user: NavIdentity): NavigationPermissio
     if (state === "ready" && q.data) return { status: "ready", hrefs: new Set(q.data.hrefs) }
     if (state === "ready") return { status: "error" }
     return { status: state }
-  }, [state, q.data, passwordChangeRequired])
+  }, [state, q.data])
 
   const [, , id, role] = queryKey
   const retry = useCallback(() => {
