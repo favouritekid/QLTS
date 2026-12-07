@@ -228,8 +228,10 @@ describe("useVisibleNavigation — làm mới, lỗi, Thử lại (T5–T10, T13
     const { qc } = dung()
     await waitFor(() => expect(mucHienTai()).toContain("/leads"))
     lamMoiMenu(qc)
-    // Tìm truy vấn menu theo TIỀN TỐ (không theo khoá chuẩn) ⇒ ca chỉ đo bất biến T9, không đo hình dạng khoá.
-    const truyVanMenu = () => qc.getQueryCache().findAll({ queryKey: ["me", "navigation"] })
+    // Tìm truy vấn menu theo TIỀN TỐ (không theo khoá chuẩn) ⇒ ca chỉ đo bất biến T9, không đo hình dạng khoá. CHỈ truy vấn
+    // ĐANG DÙNG (`type: "active"` — có observer bật): bộ nhớ đệm còn giữ truy vấn đã tắt của lúc chưa xác định người
+    // (`pending`), lấy nhầm nó thì ca đỏ sai đường (CI 07-12 run 47724302481: "expected 'pending' to be 'error'").
+    const truyVanMenu = () => qc.getQueryCache().findAll({ queryKey: ["me", "navigation"], type: "active" })
     await waitFor(() => expect(truyVanMenu()[0]?.state.status).toBe("error"))
     await choNhip()
     // Điều kiện của ca: đúng T9 sau MỘT request hỏng (không tự thử), `data` cũ CÒN trong bộ nhớ đệm — thiếu `data` thì ca xanh rỗng.
