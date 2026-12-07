@@ -1477,7 +1477,7 @@ def _lenh_trong_khoi(van_ban: str) -> list:
         d = phan[0].rstrip()
         if dau is None:
             dau = so
-        if d.endswith("\\") and len(phan) == 1:
+        if d.endswith("\\"):
             dem += d[:-1] + " "
             continue
         if d.endswith("\\"):  # `\` trước chú thích cuối dòng: thoát dấu cách, lệnh kết thúc ở dòng này
