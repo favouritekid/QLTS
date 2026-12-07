@@ -858,11 +858,23 @@ describe("bộ dò R6 — mẫu âm (phải ĐỎ) và mẫu sạch", () => {
     ["đối tượng { href }", { [MAU]: 'export const o = { href: "/admin/users" }\n' }],
     ["router.push(HANG)", { [MAU]: 'const HANG = "/admin/users"\nexport function g(router: { push(x: string): void }) { router.push(HANG) }\n' }],
     ["template ${HANG}?a với HANG tra được", { [MAU]: 'const HANG = "/admin/users"\nexport const u = `${HANG}?a`\n' }],
-    ["chuỗi trong ${…}", { [MAU]: 'export const t = (a: boolean) => `${a ? "/leads" : "/x"}`\n' }],
+    // Cả template là MỘT biểu thức điều kiện ⇒ thấy qua nhánh tra giá trị đầu (`giaTri`), KHÔNG cần đệ quy — ca đệ quy ở dưới.
+    ["template chỉ gồm ${a ? … : …} (tra qua giaTri)", { [MAU]: 'export const t = (a: boolean) => `${a ? "/leads" : "/x"}`\n' }],
     ["dấu / cuối (không còn là PV-1)", { [MAU]: 'export const l = <a href="/admin/users/">x</a>\n' }],
     ["${HANG}/x với HANG = /admin ⇒ /admin/x", { [MAU]: 'const HANG = "/admin/users"\nexport const u = `${HANG}/x`\n' }],
   ])("R6 âm: %s ⇒ chưa phân loại", (_ten, tep) => {
     expect(chuaPhanLoai(phanTichMau(tep)).length).toBeGreaterThan(0)
+  })
+
+  // Đối chiếu bản phá 07-12 (v38 bỏ đệ quy vào `${…}`, v33 chỉ nhận chuỗi thuộc tính JSX): mẫu cũ ở trên có phần đầu RỖNG nên
+  // `giaTri` mở cả hai nhánh và thấy "/leads" mà không cần đệ quy ⇒ hai bản phá cùng lọt. Ở mẫu này phần tĩnh đứng TRƯỚC
+  // (`?next=`, không phải đường) ⇒ không qua R6-d, phần tĩnh không phải đường ⇒ "/leads" CHỈ lộ khi duyệt vào biểu thức con
+  // VÀ nhận chuỗi literal ở mọi ngữ cảnh (ở đây: nhánh của `?:`).
+  it("R6 âm: chuỗi trong ${…} SAU phần tĩnh — chỉ thấy khi ĐỆ QUY vào biểu thức ⇒ chưa phân loại đúng chuỗi ấy", () => {
+    const kq = phanTichMau({ [MAU]: 'export const t = (a: boolean) => `?next=${a ? "/leads" : "/khong-co-muc-nay"}`\n' })
+    // Điều kiện của ca: không lối nào khác thấy "/leads" (không có template mở đầu bằng biểu thức ⇒ R6-d không chạm).
+    expect(kq.dauBien).toEqual([])
+    expect(kq.chuoi.filter((c) => c.lop === null).map((c) => c.chuoi)).toEqual(["/leads"])
   })
 
   it.each([
