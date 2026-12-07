@@ -7,7 +7,8 @@
  * qua `lib/api/client.ts` thật).
  *
  * Gói "menu khi buộc đổi mật khẩu" (07-12): F-L2-20 đổi kỳ vọng (403 `PASSWORD_CHANGE_REQUIRED` ⇒ `password_change_required`, không
- * còn `error`); thêm F-L2-21 (×3, chống nới quá tay), F-L2-22 (đã có tập rồi bị buộc đổi), F-L2-23 (5xx rồi 403 mã này — khoá `deps`).
+ * còn `error`); thêm F-L2-21 (×3, chống nới quá tay), F-L2-22 (đã có tập rồi bị buộc đổi), F-L2-23 (5xx rồi 403 mã này — khoá `deps`),
+ * F-L2-24 (sau trạng thái mới, lượt làm mới đang bay ⇒ loading — khoá `state === "error"`).
  */
 import { useLayoutEffect } from "react"
 import { renderToString } from "react-dom/server"
@@ -396,6 +397,41 @@ describe("useNavigationPermissions — phiên ([PHẢI-ĐO] của kế hoạch, 
       await waitFor(() => expect(may.so()).toBe(3))
       await waitFor(() => expect(screen.getByTestId(`trang-thai-${A.id}`).textContent).toBe("password_change_required"))
       expect(screen.getByTestId(`tap-${A.id}`).textContent).toBe("")
+    } finally {
+      window.history.pushState({}, "", "/")
+    }
+  })
+
+  // Khoá `state === "error"` của chính trạng thái mới: sau 403 buộc đổi mật khẩu `status` còn `error` và `error` còn nguyên (vì còn
+  // `data` cũ nên React Query không xoá lỗi khi bắt đầu lượt mới). Lượt làm mới ĐANG BAY phải là `loading` (khung chờ) — không giữ
+  // câu "đổi mật khẩu" của lỗi cũ; lượt ấy trả 200 (cờ buộc đổi đã gỡ ở nơi khác) ⇒ `ready` với tập MỚI, không cần đăng nhập lại.
+  it("F-L2-24 sau 403 buộc đổi mật khẩu, lượt làm mới đang bay ⇒ loading (không giữ lỗi cũ); thả 200 ⇒ ready tập mới", async () => {
+    window.history.pushState({}, "", "/settings")
+    try {
+      const may = mocMenuMayChu(
+        { kieu: "ok", hrefs: TAP_A },
+        { kieu: "ma", ma: 403, than: THAN_BUOC_DOI_MK },
+        { kieu: "treo" },
+      )
+      const qcw = taoWrapperVaQc()
+      dungCay(qcw, A)
+      await waitFor(() => expect(screen.getByTestId(`tap-${A.id}`).textContent).toBe(TAP_A.join(",")))
+      await act(async () => {
+        await qcw.qc.invalidateQueries({ queryKey: navigationPermissionsKey(A) })
+      })
+      await waitFor(() => expect(screen.getByTestId(`trang-thai-${A.id}`).textContent).toBe("password_change_required"))
+
+      act(() => {
+        void qcw.qc.invalidateQueries({ queryKey: navigationPermissionsKey(A) })
+      })
+      await waitFor(() => expect(may.so()).toBe(3))
+      await choNhip()
+      expect(screen.getByTestId(`trang-thai-${A.id}`).textContent).toBe("loading")
+      expect(screen.getByTestId(`tap-${A.id}`).textContent).toBe("")
+
+      may.tha({ kieu: "ok", hrefs: TAP_B })
+      await waitFor(() => expect(screen.getByTestId(`trang-thai-${A.id}`).textContent).toBe("ready"))
+      expect(screen.getByTestId(`tap-${A.id}`).textContent).toBe(TAP_B.join(","))
     } finally {
       window.history.pushState({}, "", "/")
     }
