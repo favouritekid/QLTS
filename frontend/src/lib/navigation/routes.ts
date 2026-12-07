@@ -180,7 +180,7 @@ const exactRouteMap = new Map<string, RouteConfig>(
  * trang CỐ ĐỊNH (vd. trang tài khoản).
  */
 export function getExactRouteConfig(pathname: string): RouteConfig | null {
-  return exactRouteMap.get(pathname) ?? null;
+  return exactRouteMap.get(pathname) ?? dynamicRoutePatterns.find(({ regex }) => regex.test(pathname))?.route ?? null;
 }
 
 /**
