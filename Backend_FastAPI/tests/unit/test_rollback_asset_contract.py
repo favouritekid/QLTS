@@ -1837,7 +1837,7 @@ def _up_thieu_no_deps(van_ban: str, ten_tep: str) -> tuple:
         if not cham:
             continue
         so_up += 1
-        if "--no-deps" in doi_so:
+        if "--no-deps" in l.split():
             so_co += 1
             continue
         khoa = (ten_tep, l)
