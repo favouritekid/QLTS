@@ -1841,7 +1841,7 @@ def _up_thieu_no_deps(van_ban: str, ten_tep: str) -> tuple:
             so_co += 1
             continue
         khoa = (ten_tep, l)
-        if khoa in _MIEN_NO_DEPS:
+        if l in {k[1] for k in _MIEN_NO_DEPS}:
             gap.append(khoa)
             continue
         pham.append("%s: `up` %s chạm dịch vụ ứng dụng %s mà %s trong đối số của chính nó — Compose dựng kèm (có thể dựng "
