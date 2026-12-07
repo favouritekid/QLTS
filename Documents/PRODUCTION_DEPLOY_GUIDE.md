@@ -145,9 +145,14 @@ này mới hở.
 `up` riêng backend / celery đi vòng G2 / G3: backend đưa lên có thể mang `NAV_CONTRACT_VERSION`
 THẤP hơn số giao diện đang chạy đòi ⇒ menu sai với mọi người, không log nào báo. Script build đủ
 bốn ảnh từ CÙNG một cây, chạy G2 (backend đang chạy, trước build) và G3 (backend MỚI, sau build).
-Khoá tĩnh: `test_b27_xv_khong_up_backend_le_sau_build_khong_qua_cong`
-(`Backend_FastAPI/tests/unit/test_rollback_asset_contract.py`) — build riêng phía backend rồi
-`up` phía backend mà giữa hai lệnh không có bước `nav_contract_gate.py g4` ⇒ ĐỎ.
+Khoá tĩnh: `test_b27_xv_up_ung_dung_go_tay_phai_no_build_va_so_tag`
+(`Backend_FastAPI/tests/unit/test_rollback_asset_contract.py`, owner Q2 / Q3 07-12) — MỌI `up`
+gõ tay chạm backend / celery-worker / celery-beat / frontend trong tài liệu vận hành phải có
+`--no-build` VÀ, cùng khối, ĐỨNG SAU phép so chặn image ID của TAG `qlts-<dịch vụ>:latest` với ảnh
+container đang chạy (hoặc marker) cho đúng dịch vụ ấy — thiếu ⇒ ĐỎ. Bước `nav_contract_gate.py g4`
+KHÔNG còn thay được phép so (g4 so hợp đồng, không so ảnh). Ngoại lệ là danh sách ĐÓNG có tên
+(`_NGOAI_LE_UP_UNG_DUNG`: lệnh `up` bật cả hệ của khối build đủ năm ảnh ở trên; 6b đường B — chỉ
+vế so tag, đang CẤM R152).
 
 **Nếu chỉ deploy frontend**: KHÔNG có đường tay — chạy `scripts/deploy.sh` (lượt L1b).
 Dựng riêng frontend (`build frontend` + `up -d frontend`) đi vòng cổng G2: giao diện
