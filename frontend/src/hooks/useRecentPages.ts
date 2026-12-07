@@ -6,7 +6,7 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { usePathname } from "next/navigation";
 import { useVisibleNavigation } from "@/hooks/useVisibleNavigation";
-import { getExactRouteConfig } from "@/lib/navigation/routes";
+import { routes } from "@/lib/navigation/routes";
 import { findNavLabel, isPathVisible } from "@/lib/navigation/visibility";
 
 const STORAGE_KEY = "recent-pages";
@@ -37,7 +37,10 @@ export interface RecentPage {
  * là một (cmdk) ⇒ có thể mở nhầm hồ sơ. Chúng giữ nhãn như bản trước (nhánh viết hoa lúc ghi, nhãn đã lưu lúc đọc). Không biết ⇒ `null`.
  */
 function knownPathLabel(path: string): string | null {
-  return findNavLabel(path) ?? getExactRouteConfig(path)?.label ?? null;
+  const fixedRoute = Object.values(routes).find(
+    (r) => !r.path.includes("[") && (path === r.path || path.startsWith(r.path + "/")),
+  );
+  return findNavLabel(path) ?? fixedRoute?.label ?? null;
 }
 
 /**
