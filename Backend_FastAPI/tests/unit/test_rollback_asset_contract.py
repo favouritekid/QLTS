@@ -1832,7 +1832,7 @@ def _up_thieu_no_deps(van_ban: str, ten_tep: str) -> tuple:
         if up is None:
             continue
         doi_so = up[0]
-        co_ten = n._service_cua_up(doi_so, set(kin))
+        co_ten = n._service_cua_up(doi_so, set(kin)) if [t for t in doi_so if not t.startswith("-")] else set()
         cham = sorted({d for s in co_ten for d in kin[s] | {s}} & set(BON_DV))
         if not cham:
             continue
