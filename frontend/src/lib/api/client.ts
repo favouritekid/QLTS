@@ -37,7 +37,7 @@ import { buildLoginRedirect } from "@/lib/auth/login-redirect";
 import {
   FORCED_PASSWORD_CHANGE_URL,
   isOnForcedPasswordChangePage,
-  isPasswordChangeRequiredBody,
+  isPasswordChangeRequiredError,
 } from "@/lib/auth/forced-password-change";
 import {
   captureSessionStamp,
@@ -406,10 +406,7 @@ api.interceptors.response.use(
     // ========================================
     // C2 SECURITY FIX: Handle PASSWORD_CHANGE_REQUIRED
     // ========================================
-    if (
-      error.response?.status === 403 &&
-      isPasswordChangeRequiredBody(error.response?.data)
-    ) {
+    if (isPasswordChangeRequiredError(error)) {
       // F131: tới trang CÓ form (`/settings`). Đang ở đó rồi thì chỉ reject —
       // các query của khung dashboard vẫn 403 và mỗi lần chuyển trang lại bắn
       // chúng lần nữa (vòng lặp tải lại).
