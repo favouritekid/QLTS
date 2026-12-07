@@ -71,7 +71,7 @@ export function useNavigationPermissions(user: NavIdentity): NavigationPermissio
   // Chỉ xét ở trạng thái `error` (không bao giờ lấn `ready` / `loading`): lỗi cuối cùng của truy vấn là 403 buộc đổi mật khẩu.
   // Tính NGOÀI `useMemo` và đưa vào `deps`: `state` và `q.data` có thể đứng yên trong khi lỗi đổi (5xx tự thử → lượt thử lại
   // trả 403 mã này: `state` vẫn `error`, `data` cùng tham chiếu) — thiếu khoá này thì giữ nhầm câu "không tải được menu".
-  const passwordChangeRequired = state === "error" && isPasswordChangeRequiredError(q.error)
+  const passwordChangeRequired = isPasswordChangeRequiredError(q.error)
 
   const permission = useMemo<NavigationPermission>(() => {
     if (passwordChangeRequired) return { status: "password_change_required" }
