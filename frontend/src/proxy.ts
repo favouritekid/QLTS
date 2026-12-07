@@ -327,7 +327,7 @@ export async function proxy(request: NextRequest) {
       const payload = decodeJWT(accessToken);
       if (payload && !isTokenExpired(accessToken)) {
         // K6: cùng MỘT bảng với `postLoginTarget` và nhánh `/dashboard` bên dưới (`lib/auth/home-path.ts`).
-        return NextResponse.redirect(new URL(homePathForRole(payload.role), request.url));
+        return NextResponse.redirect(new URL(payload.role === "manager" ? DASHBOARD_PATH : homePathForRole(payload.role), request.url));
       }
     }
     // Not authenticated or token invalid — allow access to login/register
