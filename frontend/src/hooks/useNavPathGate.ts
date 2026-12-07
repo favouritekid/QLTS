@@ -17,7 +17,7 @@ export type NavPathGate = (path: string) => boolean
 
 export function useNavPathGate(): NavPathGate {
   const { navigation, role, permission } = useVisibleNavigation()
-  const ready = permission.status === "ready"
+  const ready = permission.status === "ready" || permission.status === "password_change_required"
   return useCallback(
     (path: string) => ready && isPathVisible(navTargetOf(path), navigation, role),
     [ready, navigation, role],
