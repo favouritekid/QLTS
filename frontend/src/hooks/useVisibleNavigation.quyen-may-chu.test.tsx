@@ -3,15 +3,16 @@
  * MSW. Chỉ giả `useAuth` (đọc THẲNG kho phiên — cùng người với khoá ba cờ) và `next/navigation`; không giả hook / hàm nào của
  * chuỗi lọc. Máy chủ giả trả theo người đang ở kho phiên (mô phỏng cookie).
  *
- * Ca: F-L2-1, 2, 3, 4 (×10), 5c, 5d, 5e, 5l (×2), 5f, 5g, 5i, 5j, 6, 17a, 17b, 17c.
- * 5l thêm sau đối chiếu bản phá 07-12 (v05 lọt mọi cổng) — lý do ghi ngay trên ca.
+ * Ca: F-L2-1, 2, 3, 4 (×10), 5c, 5d, 5e, 5l (×2), 5f, 5g, 5i, 5j, 6, 17a, 17b, 17c, 17d, 17e.
+ * 5l, 17d, 17e thêm sau đối chiếu bản phá 07-12 (v05, v19 lọt mọi cổng) — mỗi ca ghi lý do ngay trên nó.
  */
-import { useLayoutEffect } from "react"
+import { Profiler, useLayoutEffect } from "react"
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { http, HttpResponse } from "msw"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+import { BulkVerifyByFilterButton } from "@/components/document-review/bulk/BulkVerifyByFilterButton"
 import { NO_COUNCIL_PERMISSIONS } from "@/hooks/admin/useCouncilDocuments"
 import { crossReviewKeys } from "@/hooks/document-review/useCrossReview"
 import { COUNCIL_DOCUMENTS_PREFIX } from "@/lib/api/council-documents"
@@ -372,5 +373,76 @@ describe("ba cờ cũ khoá theo người + vai (§2.7)", () => {
     await waitFor(() => expect(qc.isFetching()).toBe(0))
     await act(() => qc.invalidateQueries({ queryKey: crossReviewKeys.eligibility() }))
     await waitFor(() => expect(dem.cross).toBeGreaterThanOrEqual(3))
+  })
+
+  // Đối chiếu bản phá 07-12 (v19: khoá cờ lô bỏ phần người + `removeQueries` trong hiệu ứng khi đổi người — lọt mọi cổng): ở 17a
+  // B chưa từng có tập menu ⇒ lần vẽ đầu của B là `loading` ⇒ mọi mục bị ẨN bởi tầng quyền máy chủ, che mất cờ cũ của A (hai
+  // tầng cùng che một hành vi). Ca này CÔ LẬP tầng cờ: B quay lại khi tập menu của B còn MỚI trong bộ nhớ đệm ⇒ lần vẽ đầu của B
+  // đã `ready`, tầng quyền KHÔNG che; chỉ còn khoá cờ theo người giữ "B không bao giờ thấy".
+  it("F-L2-17d B (cờ lô tắt) → A (bật) → B lần hai, tập menu của B còn trong bộ nhớ đệm ⇒ không lần vẽ nào của B có Lô duyệt giấy", async () => {
+    const A = nguoiThu(61, "manager")
+    const B = nguoiThu(62, "manager")
+    coTheoKho({ [A.id]: { bulk: true }, [B.id]: {} })
+    server.use(http.get(MENU_API_URL, () => HttpResponse.json({ hrefs: [...MOI_HREF_BAN_KE], contract: REQUIRED_NAV_CONTRACT })))
+    datNguoiTrongKho(B)
+    const ghi: BanGhi[] = []
+    const { qc } = dung({ ghi: (b) => ghi.push(b) })
+    await waitFor(() => expect(trangThai()).toBe("ready"))
+    await waitFor(() => expect(qc.isFetching()).toBe(0))
+
+    act(() => datNguoiTrongKho(A))
+    // Đối chứng dương: cờ của A thật sự bật trên menu (không thì ca xanh rỗng).
+    await waitFor(() => expect(mucHienTai()).toContain("/document-batches"))
+    await waitFor(() => expect(qc.isFetching()).toBe(0))
+
+    ghi.length = 0
+    act(() => datNguoiTrongKho(B))
+    await waitFor(() => expect(qc.isFetching()).toBe(0))
+    await choNhip()
+    const cuaB = ghi.filter((b) => b.nguoi === B.id)
+    expect(cuaB.length).toBeGreaterThan(0)
+    // Điều kiện của ca: lần vẽ ĐẦU của B đã `ready` ⇒ tầng quyền máy chủ không che tầng cờ.
+    expect(cuaB[0].status).toBe("ready")
+    for (const b of cuaB) expect(b.hrefs).not.toContain("/document-batches")
+  })
+
+  // Cùng bản phá v19, lối KHÔNG qua menu: nút "Duyệt giấy theo bộ lọc hiện tại" (trang hồ sơ) đọc thẳng cờ lô, không có tầng
+  // quyền menu nào che. `Profiler.onRender` chạy ở pha commit SAU khi DOM đã cập nhật ⇒ ghi MỌI lần commit trong cây (kể cả lần
+  // chỉ nút vẽ lại vì truy vấn cờ đổi), như các ca F-L2-7.
+  it("F-L2-17e nút Duyệt giấy theo bộ lọc: A (cờ lô bật) → B cùng vai, cờ tắt ⇒ không lần commit nào của B có nút", async () => {
+    const A = nguoiThu(71, "manager")
+    const B = nguoiThu(72, "manager")
+    const dem = coTheoKho({ [A.id]: { bulk: true }, [B.id]: {} })
+    datNguoiTrongKho(A)
+    const ghi: Array<{ nguoi: number | null; coNut: boolean }> = []
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <Profiler
+          id="nut-duyet-theo-bo-loc"
+          onRender={() =>
+            ghi.push({
+              nguoi: useAuthStore.getState().user?.id ?? null,
+              coNut: screen.queryByTestId("nut-duyet-theo-bo-loc") !== null,
+            })
+          }
+        >
+          <BulkVerifyByFilterButton filter={{ status: "submitted" }} />
+        </Profiler>
+      </QueryClientProvider>,
+    )
+    // Đối chứng dương: A thấy nút.
+    await waitFor(() => expect(screen.getByTestId("nut-duyet-theo-bo-loc")).toBeInTheDocument())
+
+    ghi.length = 0
+    act(() => datNguoiTrongKho(B))
+    await waitFor(() => expect(qc.isFetching()).toBe(0))
+    await choNhip()
+    const cuaB = ghi.filter((b) => b.nguoi === B.id)
+    expect(cuaB.length).toBeGreaterThan(0)
+    for (const b of cuaB) expect(b.coNut).toBe(false)
+    expect(screen.queryByTestId("nut-duyet-theo-bo-loc")).toBeNull()
+    // Đối chứng: cờ của B thật sự được hỏi máy chủ (một lượt cho A, một cho B).
+    expect(dem.bulk).toBe(2)
   })
 })
