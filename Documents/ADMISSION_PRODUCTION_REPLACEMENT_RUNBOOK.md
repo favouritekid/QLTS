@@ -522,7 +522,9 @@ TAG_BE=$(docker image inspect -f '{{.Id}}' qlts-backend:latest) \
     || { echo "DUNG LAI: không đọc được tag qlts-backend:latest."; exit 1; }
 [ -n "$TRUOC_BE" ] && [ "$TAG_BE" = "$TRUOC_BE" ] \
     || { echo "DUNG LAI: tag qlts-backend:latest LỆCH ảnh backend đang chạy (ảnh ứng viên của một lượt deploy dở?) — dựng lại sẽ ĐỔI ẢNH. KHÔNG dựng lại; báo owner."; exit 1; }
-docker compose -f docker-compose.yml --env-file .env.production --profile production up -d --no-deps --no-build --wait backend
+docker compose -f docker-compose.yml --env-file .env.production --profile production up -d --no-build --wait backend \
+    # ghi chú: cờ dưới đây KHÔNG thuộc lệnh trên
+    --no-deps
 docker compose -f docker-compose.yml --env-file .env.production --profile production build nginx
 bash scripts/nginx-apply.sh "$DOMAIN"
 
