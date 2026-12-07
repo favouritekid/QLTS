@@ -446,11 +446,27 @@ const MA_BAN_GHI = /(^|&)([a-z_]*_id|id|lead|profile|invoice)=/i
 
 export type LopMay = "CATALOG" | "N0" | "PV-5" | "PV-1" | null
 
+/**
+ * Phần ĐƯỜNG của một chuỗi (bỏ `?…` / `#…`) — Codex L2 lượt 1 SỬA 1: `:p` chỉ là ĐOẠN ĐỘNG khi đứng TRỌN một đoạn (ngay sau
+ * "/" VÀ ngay trước "/", "?", "#" hoặc hết chuỗi). `:p` dán liền phần tĩnh (`/leads${q}` với q = "?stage=…", `/x/${id}-y`) KHÔNG
+ * phải đoạn động: cắt tại `:p` ấy, xếp lớp theo PHẦN TĨNH đứng trước (trước đây `/leads${q}` thành `/leadsX` ⇒ N0 / PV-1 ⇒ lọt).
+ */
+export function phanDuong(chuoi: string): { duong: string; query: string; dong: boolean } {
+  const [duong0, query = ""] = chuoi.split("?")
+  let duong = duong0.split("#")[0]
+  for (let i = duong.indexOf(":p"); i !== -1; i = duong.indexOf(":p", i + 2)) {
+    const sau = duong.charAt(i + 2)
+    if (duong.charAt(i - 1) !== "/" || (sau !== "" && sau !== "/")) {
+      duong = duong.slice(0, i)
+      break
+    }
+  }
+  return { duong, query, dong: duong.includes(":p") }
+}
+
 /** Luật MÁY (không danh sách): CATALOG (bản kê), N0 (đích không thuộc mục nào), PV-5 (ở lại mục của trang nguồn), PV-1. */
 export function lopMay(c: ChuoiDuong): { lop: LopMay; dich: string | null } {
-  const [duong0, query = ""] = c.chuoi.split("?")
-  const duong = duong0.split("#")[0]
-  const dong = duong.includes(":p")
+  const { duong, query, dong } = phanDuong(c.chuoi)
   const chuan = duong.replace(/:p/g, "X").replace(/\/$/, "") || "/"
   const dich = findOwnerNavItem(navTargetOf(chuan))?.href ?? null
   if (c.tep === "lib/config/navigation.ts") return { lop: "CATALOG", dich }
@@ -526,6 +542,9 @@ const NGOAI_LE: Record<string, ReadonlyArray<Cap>> = {
     ["app/(dashboard)/admin/sms/page.tsx", "/admin/sms/campaigns"],
     ["app/(dashboard)/reports/admissions-weekly/page.tsx", "/reports/admission-overview"],
     ["app/(dashboard)/finance/payments/page.tsx", "/finance/invoices?:p"],
+    // SỬA 1 (Codex L2 lượt 1): `/finance/invoices${qs ? … : ""}` trước đây thành `/finance/invoicesX` ⇒ PV-5 (lọt luật máy). Đích
+    // của trang cũ `/finance/fees` chỉ chuyển hướng (`page.tsx` gọi hàm này; bảng bí danh `/finance/fees` → `/finance/invoices`).
+    ["app/(dashboard)/finance/fees/redirect-target.ts", "/finance/invoices:p"],
     ["app/(dashboard)/admissions/create/page.tsx", "/leads"],
     ["hooks/admissions/useAdmissions.ts", "/admissions"],
   ],
@@ -862,6 +881,8 @@ describe("bộ dò R6 — mẫu âm (phải ĐỎ) và mẫu sạch", () => {
     ["template chỉ gồm ${a ? … : …} (tra qua giaTri)", { [MAU]: 'export const t = (a: boolean) => `${a ? "/leads" : "/x"}`\n' }],
     ["dấu / cuối (không còn là PV-1)", { [MAU]: 'export const l = <a href="/admin/users/">x</a>\n' }],
     ["${HANG}/x với HANG = /admin ⇒ /admin/x", { [MAU]: 'const HANG = "/admin/users"\nexport const u = `${HANG}/x`\n' }],
+    // SỬA 1 (Codex L2 lượt 1): biểu thức dán LIỀN phần tĩnh (q = "?stage=…") — trước đây thành `/leadsX` ⇒ N0, lọt.
+    ["biểu thức dán liền phần tĩnh: /leads${q}", { [MAU]: "export const f = (q: string) => `/leads${q}`\n" }],
   ])("R6 âm: %s ⇒ chưa phân loại", (_ten, tep) => {
     expect(chuaPhanLoai(phanTichMau(tep)).length).toBeGreaterThan(0)
   })
@@ -884,6 +905,18 @@ describe("bộ dò R6 — mẫu âm (phải ĐỎ) và mẫu sạch", () => {
     ["đường API bị bỏ", { [MAU]: 'export const a = "/api/leads"\n' }],
   ])("R6 sạch: %s ⇒ không vi phạm", (_ten, tep) => {
     expect(chuaPhanLoai(phanTichMau(tep))).toEqual([])
+  })
+
+  it.each([
+    ["/leads/:p", "/leads/:p", true],
+    ["/leads/:p/edit", "/leads/:p/edit", true],
+    ["/leads/:p?tab=1", "/leads/:p", true],
+    ["/leads/:p#x", "/leads/:p", true],
+    ["/leads:p", "/leads", false],
+    ["/leads/:p-x", "/leads/", false],
+    ["/a/:p/b:p", "/a/:p/b", true],
+  ])("SỬA 1 phanDuong(%s): :p chỉ là đoạn động khi đứng TRỌN đoạn ⇒ đường %s, động = %s", (vao, duong, dong) => {
+    expect(phanDuong(vao)).toMatchObject({ duong, dong })
   })
 
   it("R6-d âm: ${bienLa}/leads với bienLa không tra được ⇒ chưa xét", () => {
