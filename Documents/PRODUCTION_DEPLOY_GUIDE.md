@@ -93,8 +93,8 @@ git log --oneline -3
 đủ: G2 (hợp đồng menu trên backend đang chạy, TRƯỚC build), ghim ảnh lùi Step 3b, đóng cửa ghi,
 G3 (hợp đồng menu trên backend MỚI + `/api/me/navigation` qua SNI thật), marker Step 8c. Khối
 build + `up` dưới đây là những gì script làm ở Step 4 / 7 / 8 — để ĐỌC HIỂU và đối chiếu, KHÔNG
-phải đường thay thế: dán nó là đi vòng G2 / G3 và Step 3b. Ngoại lệ DUY NHẤT còn lại là đường
-"chỉ deploy backend" ngay dưới — nó KHÔNG qua G2 / G3 (đọc cảnh báo ở đó).
+phải đường thay thế: dán nó là đi vòng G2 / G3 và Step 3b. Từ lượt L2 (giao diện đòi hợp đồng
+menu 2) KHÔNG còn ngoại lệ nào: đường tay "chỉ deploy backend" cũng đã bị gỡ (xem dưới).
 
 **QUAN TRỌNG**: Phải dùng `--env-file .env.production`. KHÔNG dùng `docker compose up` mà thiếu flag này.
 
@@ -109,6 +109,9 @@ docker compose -f docker-compose.yml --env-file .env.production --profile produc
 #    việc ACK sớm đang chạy lúc đó MẤT. Đọc mục 6b. Làm bước 1–2 của 6b (ngừng nhận việc +
 #    xác nhận) NGAY TRƯỚC lệnh này, sau build. Lệnh này chính là việc "tạo lại" (ảnh đổi) —
 #    đừng chạy bước 3 của 6b riêng trước nó. Xong thì kiểm `active_queues` (6b, "Sau khi tạo lại").
+# Dòng chặn ngay dưới: `up` này KHÔNG `--no-build`, KHÔNG so TAG — chỉ hợp lệ khi CHƯA có container ứng dụng nào (bật cả hệ
+# lần đầu). Đã có hệ chạy thì đổi ảnh qua scripts/deploy.sh (G2 / G3, Step 3b) — dán lệnh này là dựng lại từ tag latest.
+[ -z "$(docker ps -aq --filter name=qlts-backend)" ] || { echo "Đã có hệ chạy — đổi ảnh qua scripts/deploy.sh"; exit 1; }
 docker compose -f docker-compose.yml --env-file .env.production --profile production \
     up -d --wait postgres redis backend celery-worker celery-beat frontend
 
@@ -140,20 +143,19 @@ lặng lẽ không được deploy, và không có dấu hiệu nào báo. Đư�
 (`scripts/deploy.sh`) build `--parallel` toàn bộ nên không dính; chỉ đường tay
 này mới hở.
 
-**Nếu chỉ deploy backend** (không đổi frontend) — build đủ **ba** ảnh, vì
-`up` bên dưới dựng lại cả ba.
-⚠️ Đường này **KHÔNG qua G2 / G3** (hợp đồng menu): backend đưa lên có thể mang
-`NAV_CONTRACT_VERSION` THẤP hơn số giao diện đang chạy đòi (`frontend/nav-contract.json`) ⇒
-menu sai với mọi người, không log nào báo. Hôm nay giao diện đòi 0 nên chưa hở; guard tự động
-cho đường này là NỢ của lượt L2 và PHẢI có mặt TRƯỚC lần đầu `frontend/nav-contract.json`
-đòi lớn hơn 0. Khi giao diện đã đòi lớn hơn 0: deploy backend đi qua `scripts/deploy.sh`.
-```bash
-docker compose -f docker-compose.yml --env-file .env.production --profile production \
-    build backend celery-worker celery-beat
-# ⚠️ Lệnh `up -d` dưới cũng TẠO LẠI celery-worker (hạn dừng 10 s, không ngừng nhận việc trước):
-#    làm bước 1–2 của mục 6b NGAY TRƯỚC nó, sau build; không chạy bước 3 của 6b riêng.
-docker compose -f docker-compose.yml --env-file .env.production --profile production up -d backend celery-worker celery-beat
-```
+**Nếu chỉ deploy backend** (không đổi frontend): KHÔNG có đường tay — chạy `scripts/deploy.sh`
+(lượt L2). Từ lượt L2 giao diện đòi hợp đồng menu (`frontend/nav-contract.json` = 2). Build +
+`up` riêng backend / celery đi vòng G2 / G3: backend đưa lên có thể mang `NAV_CONTRACT_VERSION`
+THẤP hơn số giao diện đang chạy đòi ⇒ menu sai với mọi người, không log nào báo. Script build đủ
+bốn ảnh từ CÙNG một cây, chạy G2 (backend đang chạy, trước build) và G3 (backend MỚI, sau build).
+Khoá tĩnh: `test_b27_xv_up_ung_dung_go_tay_phai_no_build_va_so_tag`
+(`Backend_FastAPI/tests/unit/test_rollback_asset_contract.py`, owner Q2 / Q3 07-12) — MỌI `up`
+gõ tay chạm backend / celery-worker / celery-beat / frontend trong tài liệu vận hành phải có
+`--no-build` VÀ, cùng khối, ĐỨNG SAU phép so chặn image ID của TAG `qlts-<dịch vụ>:latest` với ảnh
+container đang chạy (hoặc marker) cho đúng dịch vụ ấy — thiếu ⇒ ĐỎ. Bước `nav_contract_gate.py g4`
+KHÔNG còn thay được phép so (g4 so hợp đồng, không so ảnh). Ngoại lệ là danh sách ĐÓNG có tên
+(`_NGOAI_LE_UP_UNG_DUNG`: lệnh `up` bật cả hệ của khối build đủ năm ảnh ở trên; 6b đường B — chỉ
+vế so tag, đang CẤM R152).
 
 **Nếu chỉ deploy frontend**: KHÔNG có đường tay — chạy `scripts/deploy.sh` (lượt L1b).
 Dựng riêng frontend (`build frontend` + `up -d frontend`) đi vòng cổng G2: giao diện

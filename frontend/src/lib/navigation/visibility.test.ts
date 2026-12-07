@@ -19,9 +19,20 @@ import {
   flattenNavigation,
   isPathVisible,
   navigationHasFlag,
+  type ServerNavPermission,
 } from "./visibility"
 
 const BAT_HET = { "council-documents": true, "cross-review": true, "document-batches": true } as const
+
+/**
+ * Lượt L2: `filterNavigation` có bước 3 (quyền máy chủ, tham số BẮT BUỘC). Các ca dưới khoá bước VAI + CỜ ⇒ máy chủ cho MỌI
+ * `href` của cấu hình đang lọc (bước 3 không thu hẹp gì); bước 3 có ca kiểm riêng (`server-gate-state.test.ts`,
+ * `useNavigationPermissions.test.tsx`, `useVisibleNavigation.quyen-may-chu.test.tsx`).
+ */
+const choHet = (groups: NavGroup[]): ServerNavPermission => ({
+  status: "ready",
+  hrefs: new Set(flattenNavigation(groups).map((i) => i.href)),
+})
 
 /** Cấu hình giả có ba cấp (nhóm → mục → trang con → trang cháu). */
 const GIA: NavGroup[] = [
@@ -92,7 +103,7 @@ describe("filterNavigationByRole / filterNavigationByServerFlags — đệ quy t
     expect(hrefs(filterNavigationByServerFlags(vai, ALL_FLAGS_OFF))).not.toContain("/cha/con-chung/chau")
     expect(hrefs(filterNavigationByServerFlags(vai, { ...ALL_FLAGS_OFF, "cross-review": true }))).toContain("/cha/con-chung/chau")
     // con-chung chỉ có trang cháu mang cờ ⇒ cờ tắt thì con-chung (mục có trang con) bị bỏ, kéo theo cha nếu không còn gì
-    expect(hrefs(filterNavigation(GIA, "officer", ALL_FLAGS_OFF))).toEqual(["/cong-khai", "/tru-ctv"])
+    expect(hrefs(filterNavigation(GIA, "officer", ALL_FLAGS_OFF, choHet(GIA)))).toEqual(["/cong-khai", "/tru-ctv"])
   })
 
   it("navigationHasFlag nhìn cả trang con", () => {
@@ -121,7 +132,8 @@ describe("findOwnerNavItem / findNavLabel — trang con thuộc mục cha (cấu
 })
 
 describe("isPathVisible — 'Trang gần đây' lọc bằng CHÍNH menu đã lọc (R121.1)", () => {
-  const thay = (role: string, flags = ALL_FLAGS_OFF) => filterNavigation(navigationConfig.groups, role, flags)
+  const thay = (role: string, flags = ALL_FLAGS_OFF) =>
+    filterNavigation(navigationConfig.groups, role, flags, choHet(navigationConfig.groups))
 
   it("chưa có người dùng ⇒ không hiện gì", () => {
     expect(isPathVisible("/leads", thay("officer"), null)).toBe(false)
@@ -146,7 +158,10 @@ describe("isPathVisible — 'Trang gần đây' lọc bằng CHÍNH menu đã l�
 })
 
 describe("R117 — 'Kế hoạch trả góp' (/admin/installment-plans) bỏ khỏi menu kế toán (cấu hình thật)", () => {
-  const coTraGop = (role: string) => hrefs(filterNavigation(navigationConfig.groups, role, BAT_HET)).includes("/admin/installment-plans")
+  const coTraGop = (role: string) =>
+    hrefs(filterNavigation(navigationConfig.groups, role, BAT_HET, choHet(navigationConfig.groups))).includes(
+      "/admin/installment-plans",
+    )
 
   it("kế toán KHÔNG thấy, kể cả khi mọi cờ máy chủ bật", () => {
     expect(coTraGop("accountant")).toBe(false)

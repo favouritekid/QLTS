@@ -8,7 +8,8 @@
  * Shows main navigation items with icons and unread badges.
  * Only visible on screens < 1024px (lg breakpoint).
  *
- * Uses useAppNavigation() for role-based filtering (consistent with AppSidebar).
+ * Lượt L2: đọc `useVisibleNavigation()` — CÙNG chuỗi lọc với thanh bên (vai → cờ máy chủ → quyền máy chủ); chưa `ready`
+ * ⇒ không ô mục nào, chỉ còn "Tài khoản".
  */
 
 import { useMemo, useState, useEffect } from "react";
@@ -17,7 +18,7 @@ import Link from "next/link";
 import { cn } from "@/lib/utils";
 import { User } from "lucide-react";
 import { useNotifications } from "@/hooks/useNotifications";
-import { useAppNavigation } from "@/hooks/useAppNavigation";
+import { useVisibleNavigation } from "@/hooks/useVisibleNavigation";
 import { useUIStore } from "@/lib/stores/ui.store";
 
 /**
@@ -54,7 +55,7 @@ const MOBILE_LABELS: Record<string, string> = {
 
 export function MobileBottomNav() {
   const pathname = usePathname();
-  const { navigation } = useAppNavigation();
+  const { navigation } = useVisibleNavigation();
   const requestCloseMobileOverlays = useUIStore((s) => s.requestCloseMobileOverlays);
   const isSidebarCollapsed = useUIStore((s) => s.isSidebarCollapsed);
 

@@ -17,6 +17,7 @@ import {
   CalendarDays,
 } from "lucide-react"
 import { useFinanceDashboard } from "@/hooks/finance/useFinanceDashboard"
+import { useNavPathGate } from "@/hooks/useNavPathGate"
 import { AmountDisplay } from "@/components/finance"
 import { cn } from "@/lib/utils"
 import { DashboardDateProvider, useDashboardDate } from "@/contexts/DashboardDateContext"
@@ -45,6 +46,9 @@ function StatCard({
   variant = "default",
   isLoading,
 }: StatCardProps) {
+  // Lượt L2 nhóm A (A9b, A9c): thẻ chỉ là liên kết khi mục sở hữu đích hiệu lực đang hiện trong menu; không ⇒ giữ số.
+  const canGo = useNavPathGate()
+  const linkHref = href !== undefined && canGo(href) ? href : undefined
   const content = (
     <Card
       className={cn(
@@ -81,9 +85,9 @@ function StatCard({
     </Card>
   )
 
-  if (href) {
+  if (linkHref) {
     return (
-      <Link href={href} className="block">
+      <Link href={linkHref} className="block">
         {content}
       </Link>
     )
@@ -104,6 +108,9 @@ interface QuickActionProps {
 }
 
 function QuickAction({ title, description, icon, href }: QuickActionProps) {
+  // Lượt L2 nhóm A (A9d–A9g): lối tắt chỉ hiện khi mục sở hữu đích hiệu lực đang hiện trong menu.
+  const canGo = useNavPathGate()
+  if (!canGo(href)) return null
   return (
     <Link href={href}>
       <Card className="hover:shadow-md hover:border-primary/50 transition-shadow cursor-pointer h-full">
@@ -129,8 +136,12 @@ function QuickAction({ title, description, icon, href }: QuickActionProps) {
 /**
  * Inner component that uses the date context
  */
+/** Nút "Tính phí mới" đầu trang (A9a) — `/finance/fees` là bí danh chuyển hướng của "Thu học phí". */
+const HEADER_CALCULATE_HREF = "/finance/fees?action=calculate"
+
 function FinanceDashboardInner() {
   const { startDate, endDate } = useDashboardDate()
+  const canGoHeaderCalculate = useNavPathGate()(HEADER_CALCULATE_HREF)
   const { data: stats, isLoading, error } = useFinanceDashboard({
     startDate,
     endDate,
@@ -163,12 +174,14 @@ function FinanceDashboardInner() {
               Quản lý học phí, hóa đơn và thanh toán
             </p>
           </div>
-          <Button asChild>
-            <Link href="/finance/fees?action=calculate">
-              <Plus className="h-4 w-4 mr-2" />
-              Tính phí mới
-            </Link>
-          </Button>
+          {canGoHeaderCalculate && (
+            <Button asChild>
+              <Link href={HEADER_CALCULATE_HREF}>
+                <Plus className="h-4 w-4 mr-2" />
+                Tính phí mới
+              </Link>
+            </Button>
+          )}
         </div>
 
         {/* Date Range Filter */}

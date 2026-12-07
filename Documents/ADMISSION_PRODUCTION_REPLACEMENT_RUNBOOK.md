@@ -381,7 +381,15 @@ Nếu restore fail bất kỳ step → **KHÔNG cutover**. Investigate root caus
 # `env_file` chỉ được đọc lúc container được TẠO — xem §6.1b, đã đo hai chiều).
 # Edit .env.production:
 #   ADMISSION_FROZEN=true
-docker compose -f docker-compose.yml --env-file .env.production --profile production up -d --no-deps --wait backend
+# Đổi ENV, KHÔNG đổi ẢNH: `--no-build` + so TAG Compose với ảnh backend ĐANG chạy TRƯỚC `up`
+# (owner Q2, 07-12 — lý do ở §6.1b "Vì sao `--no-build` + so TAG"). Lệch ⇒ DỪNG, không dựng lại.
+TRUOC_BE=$(docker inspect -f '{{.Image}}' qlts-backend-1) \
+    || { echo "DUNG LAI: không đọc được ảnh của backend đang chạy."; exit 1; }
+TAG_BE=$(docker image inspect -f '{{.Id}}' qlts-backend:latest) \
+    || { echo "DUNG LAI: không đọc được tag qlts-backend:latest."; exit 1; }
+[ -n "$TRUOC_BE" ] && [ "$TAG_BE" = "$TRUOC_BE" ] \
+    || { echo "DUNG LAI: tag qlts-backend:latest LỆCH ảnh backend đang chạy (ảnh ứng viên của một lượt deploy dở?) — dựng lại sẽ ĐỔI ẢNH. KHÔNG dựng lại; báo owner."; exit 1; }
+docker compose -f docker-compose.yml --env-file .env.production --profile production up -d --no-deps --no-build --wait backend
 docker compose -f docker-compose.yml --env-file .env.production --profile production ps backend
 
 # Verify middleware active — PHẢI đủ bốn loại; v1 KHÔNG đại diện cho v2:
@@ -418,6 +426,24 @@ curl -X POST http://localhost:8000/api/v2/admin/casbin/reload              # KH�
 Vì `up -d` chỉ dựng lại khi cấu hình đã đổi thật, nó **không** phải `--force-recreate`: đổi
 `.env.production` thì nó recreate, không đổi gì thì nó là no-op. `--wait` để lệnh chỉ trả về
 khi container mới đã `healthy`.
+
+**Vì sao `--no-build` + so TAG trước `up`** (owner Q2, 07-12-2026). Cần gạt chỉ đổi ENV, không
+được đổi ẢNH. `up` thiếu `--no-build` có thể DỰNG ảnh mới từ cây làm việc. Có `--no-build` thì
+Compose tạo container từ TAG `qlts-backend:latest`, KHÔNG từ ảnh của container đang chạy: bốn
+dịch vụ ứng dụng chỉ khai `build:`, không `image:` (`docker-compose.yml:156`/`:217`/`:283`/`:322`) nên ảnh mang tên
+`<project>-<service>` (`docker-compose.rollback.yml:24-25`, `:42`/`:46`/`:50`/`:54`), và
+`scripts/deploy.sh:1484` gọi `qlts-<svc>:latest` là "tag DI ĐỘNG". Một lượt `deploy.sh` dừng sau
+Step 4 (build) để lại tag trỏ ẢNH ỨNG VIÊN chưa qua G3 trong khi container vẫn chạy ảnh cũ — gạt
+cần đúng lúc ấy là đưa ảnh ứng viên lên (backend tự `alembic upgrade head` khi tạo container), không
+log nào báo. Nên TRƯỚC `up`: image ID của tag PHẢI bằng image ID của container đang chạy, lệch ⇒
+DỪNG, không dựng lại, báo owner. Sau khi lùi (§8.1) container chạy ảnh CŨ còn `:latest` vẫn là ảnh
+MỚI ⇒ phép so ĐỎ đúng lúc: mở băng sau lùi là `rollback-up.sh apply --no-deps` (§8.1 Step 7).
+Khoá tĩnh: `test_b27_xv_up_ung_dung_go_tay_phai_no_build_va_so_tag`
+(`Backend_FastAPI/tests/unit/test_rollback_asset_contract.py`) — mọi `up` gõ tay chạm backend /
+celery / frontend trong tài liệu vận hành phải có `--no-build` VÀ phép so chặn này, cùng khối.
+[PHẢI-ĐO trên VPS]: Compose làm gì khi tag THIẾU (`--no-build` + ảnh vắng: đổ, hay tự `pull`?) và
+khi tag LỆCH ảnh container (dựng lại theo tag) — hiện SUY theo tài liệu Compose, chưa đo; `.Id`
+của tag và `.Image` của container cùng định dạng `sha256:…` (cùng [PHẢI-ĐO] với GUIDE MFA pha B).
 
 Cờ được `envsubst` bake vào bản render lúc container **khởi động**, không đọc lúc chạy. Nên cách duy nhất là để Compose **tạo container mới** với biến mới.
 
@@ -488,7 +514,15 @@ else
     [ -z "$(git ls-files --others -- nginx/)" ] || { echo "nginx/ còn tệp UNTRACKED — git diff không thấy chúng, COPY thì có. DỪNG."; git ls-files --others -- nginx/; exit 1; }
 fi
 set -a && source .env.production && set +a
-docker compose -f docker-compose.yml --env-file .env.production --profile production up -d --no-deps --wait backend
+#    Backend: đổi ENV, KHÔNG đổi ẢNH — `--no-build` + so TAG Compose với ảnh đang chạy TRƯỚC
+#    `up` (xem "Vì sao `--no-build` + so TAG" ở trên). Lệch ⇒ DỪNG, không dựng lại.
+TRUOC_BE=$(docker inspect -f '{{.Image}}' qlts-backend-1) \
+    || { echo "DUNG LAI: không đọc được ảnh của backend đang chạy."; exit 1; }
+TAG_BE=$(docker image inspect -f '{{.Id}}' qlts-backend:latest) \
+    || { echo "DUNG LAI: không đọc được tag qlts-backend:latest."; exit 1; }
+[ -n "$TRUOC_BE" ] && [ "$TAG_BE" = "$TRUOC_BE" ] \
+    || { echo "DUNG LAI: tag qlts-backend:latest LỆCH ảnh backend đang chạy (ảnh ứng viên của một lượt deploy dở?) — dựng lại sẽ ĐỔI ẢNH. KHÔNG dựng lại; báo owner."; exit 1; }
+docker compose -f docker-compose.yml --env-file .env.production --profile production up -d --no-deps --no-build --wait backend
 docker compose -f docker-compose.yml --env-file .env.production --profile production build nginx
 bash scripts/nginx-apply.sh "$DOMAIN"
 
@@ -645,9 +679,19 @@ T+0:15   Edit .env.production: ADMISSION_FROZEN=true + NGINX_ADMISSION_FROZEN=tr
            git diff --quiet HEAD -- nginx/ docker-compose.yml || { echo "CÂY BẨN — DỪNG"; git status --porcelain -- nginx/ docker-compose.yml; exit 1; }
            [ -z "$(git ls-files --others -- nginx/)" ] || { echo "nginx/ còn tệp UNTRACKED — DỪNG"; git ls-files --others -- nginx/; exit 1; }
            set -a && source .env.production && set +a
-           docker compose -f docker-compose.yml --env-file .env.production --profile production up -d --no-deps --wait backend
+           TRUOC_BE=$(docker inspect -f '{{.Image}}' qlts-backend-1) \
+               || { echo "DUNG LAI: không đọc được ảnh của backend đang chạy."; exit 1; }
+           TAG_BE=$(docker image inspect -f '{{.Id}}' qlts-backend:latest) \
+               || { echo "DUNG LAI: không đọc được tag qlts-backend:latest."; exit 1; }
+           [ -n "$TRUOC_BE" ] && [ "$TAG_BE" = "$TRUOC_BE" ] \
+               || { echo "DUNG LAI: tag qlts-backend:latest LỆCH ảnh backend đang chạy — dựng lại sẽ ĐỔI ẢNH. KHÔNG dựng lại; báo owner."; exit 1; }
+           docker compose -f docker-compose.yml --env-file .env.production --profile production up -d --no-deps --no-build --wait backend
            docker compose -f docker-compose.yml --env-file .env.production --profile production build nginx
            bash scripts/nginx-apply.sh "$DOMAIN"
+         # TRUOC_BE / TAG_BE / phép so + `--no-build`: cần gạt đổi ENV, KHÔNG đổi ẢNH
+         # (§6.1b "Vì sao `--no-build` + so TAG"). Ảnh MỚI chỉ lên ở T+1:00 qua
+         # deploy.sh; lỡ build sẵn ảnh mới trước T+0:15 thì tag đã trỏ ảnh ấy ⇒
+         # phép so DỪNG — đúng: đóng băng không được kéo ảnh mới lên trước migration.
          # Hai dòng đầu là CỔNG CHẶN của §6.1b, không phải lời nhắc: `build
          # nginx` dựng từ CÂY LÀM VIỆC, nên cây trôi là phần trôi lên thẳng
          # production giữa cửa sổ đóng băng. `git status` chỉ IN ra nên không
@@ -695,7 +739,15 @@ T+3:15   **Restart backend container** để fleet-wide reload Casbin enforcer
            RUN_MIGRATIONS_ON_STARTUP=false
            RUN_SYNC_NOTIFICATION_RULES_ON_STARTUP=false
            RUN_CASBIN_LOAD_ON_STARTUP=true   # ← B1: bật lại load để enforcer pickup 4-field rule
-           docker compose -f docker-compose.yml --env-file .env.production --profile production up -d --no-deps --wait backend
+         # Đổi ENV, KHÔNG đổi ẢNH (§6.1b "Vì sao `--no-build` + so TAG"): container phải
+         # là ảnh deploy.sh đưa lên ở T+1:00 — tag lệch ⇒ DỪNG.
+           TRUOC_BE=$(docker inspect -f '{{.Image}}' qlts-backend-1) \
+               || { echo "DUNG LAI: không đọc được ảnh của backend đang chạy."; exit 1; }
+           TAG_BE=$(docker image inspect -f '{{.Id}}' qlts-backend:latest) \
+               || { echo "DUNG LAI: không đọc được tag qlts-backend:latest."; exit 1; }
+           [ -n "$TRUOC_BE" ] && [ "$TAG_BE" = "$TRUOC_BE" ] \
+               || { echo "DUNG LAI: tag qlts-backend:latest LỆCH ảnh backend đang chạy — dựng lại sẽ ĐỔI ẢNH. KHÔNG dựng lại; báo owner."; exit 1; }
+           docker compose -f docker-compose.yml --env-file .env.production --profile production up -d --no-deps --no-build --wait backend
          Verify mọi worker:
            - `docker compose -f docker-compose.yml --profile production logs backend --tail=50` — kiểm
              tra log lifespan boot success từ ALL Gunicorn workers (≥2 dòng
@@ -765,7 +817,15 @@ Estimate recovery: 1-2h
 git diff --quiet HEAD -- nginx/ docker-compose.yml || { echo "CÂY BẨN ở nginx/ hoặc docker-compose.yml — DỪNG"; git status --porcelain -- nginx/ docker-compose.yml; exit 1; }
 [ -z "$(git ls-files --others -- nginx/)" ] || { echo "nginx/ còn tệp UNTRACKED — DỪNG"; git ls-files --others -- nginx/; exit 1; }
 set -a && source .env.production && set +a
-docker compose -f docker-compose.yml --env-file .env.production --profile production up -d --no-deps --wait backend
+# Backend: đổi ENV, KHÔNG đổi ẢNH (§6.1b "Vì sao `--no-build` + so TAG"). Ở ĐÂY chưa lùi gì
+# nên container và tag `:latest` PHẢI là cùng ảnh vừa deploy; lệch ⇒ DỪNG, không dựng lại.
+TRUOC_BE=$(docker inspect -f '{{.Image}}' qlts-backend-1) \
+    || { echo "DUNG LAI: không đọc được ảnh của backend đang chạy."; exit 1; }
+TAG_BE=$(docker image inspect -f '{{.Id}}' qlts-backend:latest) \
+    || { echo "DUNG LAI: không đọc được tag qlts-backend:latest."; exit 1; }
+[ -n "$TRUOC_BE" ] && [ "$TAG_BE" = "$TRUOC_BE" ] \
+    || { echo "DUNG LAI: tag qlts-backend:latest LỆCH ảnh backend đang chạy — dựng lại sẽ ĐỔI ẢNH. KHÔNG dựng lại; báo owner."; exit 1; }
+docker compose -f docker-compose.yml --env-file .env.production --profile production up -d --no-deps --no-build --wait backend
 docker compose -f docker-compose.yml --env-file .env.production --profile production build nginx
 bash scripts/nginx-apply.sh "$DOMAIN"
 curl -s -o /dev/null -w 'POST admissions -> %{http_code}\n' -X POST "https://$DOMAIN/api/admissions/"   # PHẢI 503

@@ -63,10 +63,15 @@ import type {
   CouncilSetPreviewIn,
 } from "@/lib/zod/council-documents"
 import { downloadBlob } from "@/lib/utils/download-blob"
+import { useSessionIdentity } from "@/hooks/useSessionIdentity"
+import type { IdentityKeyPart } from "@/lib/auth/identity-key"
+import { deriveServerGateState, type ServerGateState } from "@/lib/navigation/server-gate-state"
 
 export const councilDocumentKeys = {
   all: ["council-documents"] as const,
   permissions: () => [...councilDocumentKeys.all, "quyen"] as const,
+  /** Khoá ĐẦY ĐỦ của cờ — theo người + vai (lượt L2 §2.7); làm mới theo tiền tố `permissions()` vẫn chạm. */
+  permissionsOf: (identity: IdentityKeyPart) => [...councilDocumentKeys.permissions(), ...identity] as const,
   templates: () => [...councilDocumentKeys.all, "templates"] as const,
   sets: () => [...councilDocumentKeys.all, "sets"] as const,
   setList: (p: CouncilSetListParams) => [...councilDocumentKeys.sets(), "list", p] as const,
@@ -140,21 +145,36 @@ export interface CouncilPermissionsViewModel {
   /** luôn đủ khoá; chỉ có giá trị bật khi `state === "ready"` */
   permissions: CouncilDocumentPermissions
   error: unknown
+  /**
+   * Trạng thái cổng theo luật CHUNG `deriveServerGateState` (lượt L2 §2.7) — mục menu "Văn bản Hội đồng" chỉ hiện khi
+   * `ready` (đang làm mới sau lỗi / tạm dừng ⇒ không `ready`, kể cả khi còn `data` cũ).
+   */
+  gate: ServerGateState
 }
 
 export function useCouncilDocumentPermissions(
   { enabled = true }: { enabled?: boolean } = {},
 ): CouncilPermissionsViewModel {
+  // Khoá theo danh tính DUY NHẤT `useSessionIdentity` (cùng người với menu — Codex L2 lượt 1 Q1); chỉ hỏi sau cổng hydrate.
+  const { hydrated, keyPart } = useSessionIdentity()
+  const active = enabled && hydrated
   const q = useQuery({
-    queryKey: councilDocumentKeys.permissions(),
+    queryKey: councilDocumentKeys.permissionsOf(keyPart),
     queryFn: getCouncilDocumentPermissions,
     staleTime: 60_000,
     retry: false,
-    enabled,
+    enabled: active,
+  })
+  const gate = deriveServerGateState({
+    enabled: active,
+    status: q.status,
+    fetchStatus: q.fetchStatus,
+    failureCount: q.failureCount,
+    isPlaceholderData: q.isPlaceholderData,
   })
   return useMemo<CouncilPermissionsViewModel>(() => {
     if (q.isPending) {
-      return { state: "loading", permissions: NO_COUNCIL_PERMISSIONS, error: null }
+      return { state: "loading", permissions: NO_COUNCIL_PERMISSIONS, error: null, gate }
     }
     if (q.isError) {
       const forbidden = axios.isAxiosError(q.error) && q.error.response?.status === 403
@@ -162,10 +182,11 @@ export function useCouncilDocumentPermissions(
         state: forbidden ? "forbidden" : "error",
         permissions: NO_COUNCIL_PERMISSIONS,
         error: q.error,
+        gate,
       }
     }
-    return { state: "ready", permissions: q.data, error: null }
-  }, [q.isPending, q.isError, q.error, q.data])
+    return { state: "ready", permissions: q.data, error: null, gate }
+  }, [q.isPending, q.isError, q.error, q.data, gate])
 }
 
 // ── kho mẫu ──────────────────────────────────────────────────────────────────

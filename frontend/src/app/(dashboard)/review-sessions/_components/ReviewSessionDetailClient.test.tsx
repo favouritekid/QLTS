@@ -17,7 +17,7 @@ import { QueryClientProvider } from "@tanstack/react-query"
 import { fireEvent, screen, waitFor } from "@testing-library/react"
 import { delay, http, HttpResponse } from "msw"
 import { toast } from "sonner"
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import {
   CANCEL_DONE,
@@ -34,6 +34,8 @@ import {
   WRITE_UNCERTAIN_MESSAGE,
   quotaTableDraftBanner,
 } from "@/lib/review-sessions/messages"
+import { useAuthStore } from "@/lib/stores/auth.store"
+import { mocCoMenu, nguoiThu } from "@/test/navigation-test-helpers"
 import { server } from "@/test/mocks/server"
 import { chanRequestRo } from "@/test/review-sessions-msw"
 import { RS, pageGia, runSummaryGia, sessionDaHuyGia, sessionGia } from "@/test/mocks/review-sessions-data"
@@ -56,7 +58,15 @@ vi.mock("next/navigation", () => ({
 }))
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
-afterEach(() => server.resetHandlers())
+// Lượt L2 (A18): liên kết "Bảng chỉ tiêu năm" ở đầu trang đi qua cổng menu (`NavGatedLink` → chuỗi lọc vai → cờ → quyền máy
+// chủ) ⇒ mọi lần dựng trang hỏi ba API cờ menu (chưa có handler mặc định) — đặt đáp "cờ tắt" để không có request rò.
+beforeEach(() => {
+  mocCoMenu()
+})
+afterEach(() => {
+  server.resetHandlers()
+  useAuthStore.setState({ user: null })
+})
 
 async function moChiTiet(id = "3") {
   return renderApp(await resolveServerTree(ReviewSessionDetailPage({ params: Promise.resolve({ sessionId: id }) })))
@@ -91,12 +101,15 @@ describe("M2 — trang chi tiết: id trên URL", () => {
 
 describe("M2 — đầu trang, băng cảnh báo", () => {
   it("đầu trang 'Lần xét số N — năm Y — Đợt' + trạng thái + bảng chỉ tiêu + người tạo; liên kết bảng chỉ tiêu ?year=", async () => {
+    // Lượt L2 (A18): liên kết chỉ là `Link` khi mục "Bảng chỉ tiêu năm" đang hiện trong menu ⇒ người trong kho phiên là Admin
+    // (KHÔNG đặt `isAuthenticated` ⇒ `useAuth` không hỏi `/users/me`); menu máy chủ = handler mặc định (đủ bản kê) ⇒ chờ menu.
+    useAuthStore.setState({ user: nguoiThu(1, "admin") })
     mayChuE3([json(sessionGia())])
     await moChiTiet()
     expect(await screen.findByTestId("lan-xet-tieu-de")).toHaveTextContent("Lần xét số 3 — năm 2026 — Đợt 2")
     expect(screen.getByTestId("lan-xet-trang-thai")).toHaveTextContent("Nháp")
     expect(screen.getByTestId("lan-xet-bang-chi-tieu")).toHaveTextContent("Bảng chỉ tiêu năm: Đã khoá (phiên bản 2)")
-    expect(screen.getByTestId("lan-xet-lien-ket-bang-chi-tieu")).toHaveAttribute("href", "/quota-tables?year=2026")
+    expect(await screen.findByTestId("lan-xet-lien-ket-bang-chi-tieu")).toHaveAttribute("href", "/quota-tables?year=2026")
     expect(screen.getByTestId("lan-xet-tao")).toHaveTextContent("Tạo bởi Người dùng #1")
     expect(screen.getByTestId("lan-xet-so-san")).toHaveTextContent("1")
     expect(screen.queryByTestId("bang-cau-hinh-doi")).toBeNull()

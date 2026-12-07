@@ -23,6 +23,7 @@ import { cn } from "@/lib/utils";
 import { useIsMobile } from "@/hooks/useMediaQuery";
 import { useMyAppointments, isForbiddenError } from "@/hooks/useMyAppointments";
 import { useServerNow } from "@/hooks/useServerNow";
+import { useNavPathGate } from "@/hooks/useNavPathGate";
 import {
   STATE_STYLE,
   apptDelta,
@@ -156,8 +157,12 @@ function NowLine({ serverNow }: { serverNow: number }) {
 }
 
 // ── Nội dung popup (dùng chung dropdown & sheet) ─────────────────────────────
+/** A8 — "Mở danh sách lead": lối tắt tương đương menu (lượt L2); liên kết từng lịch hẹn (một lead) KHÔNG qua cổng (PV-1). */
+const LEAD_LIST_HREF = "/leads";
+
 export function ReminderBody({ onNavigate }: { onNavigate?: () => void }) {
   const { data, isLoading, isError, dataUpdatedAt } = useMyAppointments();
+  const canGo = useNavPathGate();
   // dataUpdatedAt = mốc client nhận server_time → skew đúng tuổi snapshot (khỏi
   // lệch ~30s khi remount panel với data đã cache).
   const serverNow = useServerNow(data?.server_time, true, dataUpdatedAt);
@@ -245,10 +250,10 @@ export function ReminderBody({ onNavigate }: { onNavigate?: () => void }) {
         </div>
       </ScrollArea>
 
-      {hero && (
+      {hero && canGo(LEAD_LIST_HREF) && (
         <div className="border-t p-2">
           <Button asChild variant="ghost" className="h-9 w-full text-xs font-medium text-muted-foreground">
-            <Link href="/leads" onClick={onNavigate}>
+            <Link href={LEAD_LIST_HREF} onClick={onNavigate}>
               Mở danh sách lead <ChevronRight className="ml-1 h-3.5 w-3.5" />
             </Link>
           </Button>

@@ -41,7 +41,8 @@ import { InvoiceIssueDialog } from "./InvoiceIssueDialog"
 import { InvoiceCancelDialog } from "./InvoiceCancelDialog"
 import { InvoicePenaltyDialog } from "./InvoicePenaltyDialog"
 import { OnlinePaymentDialog } from "./OnlinePaymentDialog"
-import { resolveFinanceReturn, withFrom } from "@/lib/finance/nav-context"
+import { withFrom } from "@/lib/finance/nav-context"
+import { useFinanceReturn } from "@/hooks/finance/useFinanceReturn"
 
 // =============================================================================
 // TYPES
@@ -70,15 +71,11 @@ export function InvoiceDetailClient({ invoiceId }: InvoiceDetailClientProps) {
   // Controlled return target from the workspace `?from=profile:<id>` context
   // (never a blind browser-back; falls back to the Thu học phí workspace).
   const from = searchParams.get("from")
-  const back = React.useMemo(() => resolveFinanceReturn(from), [from])
   // With ?from → controlled return target; without → browser history (so entry
   // points that don't stamp ?from return where the user came from, not the
   // finance workspace). See FeeDetailClient for the same rationale.
-  const goBack = React.useCallback(
-    () => (from ? router.push(back.href) : router.back()),
-    [from, back.href, router],
-  )
-  const backLabel = from ? back.label : "Quay lại"
+  // Lượt L2 (A16): đích có kiểm soát chỉ dùng khi mục "Thu học phí" đang hiện trong menu — xem `useFinanceReturn`.
+  const { goBack, backLabel } = useFinanceReturn(from)
 
   // Dialog states
   const [recordPaymentOpen, setRecordPaymentOpen] = React.useState(

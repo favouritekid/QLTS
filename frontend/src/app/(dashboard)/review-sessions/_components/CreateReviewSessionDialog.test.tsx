@@ -16,6 +16,8 @@ import { http, HttpResponse } from "msw"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { CREATE_UNCERTAIN, FORBIDDEN_MESSAGE, FROZEN_MESSAGE } from "@/lib/review-sessions/messages"
+import { useAuthStore } from "@/lib/stores/auth.store"
+import { mocCoMenu, nguoiThu } from "@/test/navigation-test-helpers"
 import { server } from "@/test/mocks/server"
 import { chanRequestRo } from "@/test/review-sessions-msw"
 import { API, RS, listItemGia, pageGia, roundGia, sessionGia } from "@/test/mocks/review-sessions-data"
@@ -31,7 +33,10 @@ vi.mock("next/navigation", () => ({
 }))
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
-afterEach(() => server.resetHandlers())
+afterEach(() => {
+  server.resetHandlers()
+  useAuthStore.setState({ user: null })
+})
 
 const DOT_2026 = [
   roundGia({ id: 7, round_code: "D2", round_name: "Đợt 2", is_active: true }),
@@ -111,6 +116,11 @@ describe("M1 — tạo lần xét (E1)", () => {
 
   it("409 REVIEW_QUOTA_TABLE_MISSING ⇒ câu máy chủ + liên kết /quota-tables?year=<năm TRONG THÂN LỖI>", async () => {
     // Năm trong thân lỗi (2027) cố ý KHÁC năm đang chọn (2026) — chỉ để chứng minh NGUỒN của năm trên liên kết.
+    // Lượt L2 (A17): liên kết chỉ là `Link` khi mục "Bảng chỉ tiêu năm" đang hiện trong menu ⇒ người trong kho phiên là Admin
+    // (KHÔNG đặt `isAuthenticated` ⇒ `useAuth` không hỏi `/users/me`); menu máy chủ = handler mặc định (đủ bản kê). Chuỗi lọc
+    // menu hỏi thêm ba API cờ (chưa có handler mặc định) ⇒ đặt đáp "cờ tắt" để không có request rò.
+    useAuthStore.setState({ user: nguoiThu(1, "admin") })
+    mocCoMenu()
     mayChu(() =>
       HttpResponse.json(
         {
@@ -126,7 +136,7 @@ describe("M1 — tạo lần xét (E1)", () => {
     await chonDotVaTao("7")
     const loi = await screen.findByTestId("tao-loi")
     expect(loi).toHaveTextContent("Năm 2027 chưa có bảng chỉ tiêu — tạo bảng chỉ tiêu năm trước khi tạo lần xét.")
-    const lienKet = within(loi).getByTestId("tao-lien-ket-bang-chi-tieu")
+    const lienKet = await within(loi).findByTestId("tao-lien-ket-bang-chi-tieu")
     expect(lienKet).toHaveAttribute("href", "/quota-tables?year=2027")
     expect(lienKet).toHaveTextContent("Mở Bảng chỉ tiêu năm 2027")
     expect(lienKet.getAttribute("href")).not.toContain("/admin/")

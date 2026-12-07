@@ -34,7 +34,12 @@ import { cn } from "@/lib/utils";
 import { useDashboardDate, DATE_PRESET_LABELS } from "@/contexts/DashboardDateContext";
 import { useKpiCatalog } from "@/lib/hooks/use-kpi-catalog";
 import type { KPIStats, TrendInfo, DashboardScope } from "@/hooks/useDashboardStats";
-import { buildDashboardDestination, type DrillDownDescriptor } from "@/lib/dashboard/buildDashboardDestination";
+import {
+  buildDashboardDestination,
+  isDestinationReachable,
+  type DrillDownDescriptor,
+} from "@/lib/dashboard/buildDashboardDestination";
+import { useNavPathGate } from "@/hooks/useNavPathGate";
 
 interface KPICardsGridProps {
   kpis: KPIStats;
@@ -203,6 +208,7 @@ export function KPICardsGrid({
   includeDescendants = false,
 }: KPICardsGridProps) {
   const router = useRouter();
+  const canGo = useNavPathGate();
   const { preset, dateRange, startDate, endDate } = useDashboardDate();
   const { canShowTarget } = useKpiCatalog();
 
@@ -235,15 +241,15 @@ export function KPICardsGrid({
     }
   };
 
-  const goActiveLeads = () => navigateToDescriptor(
-    {
-      target: "leads_snapshot",
-      exactness: "exact",
-      metric_key: "active_leads",
-      filters: { is_final: false },
-    },
-    false,
-  );
+  const activeLeadsDescriptor: DrillDownDescriptor = {
+    target: "leads_snapshot",
+    exactness: "exact",
+    metric_key: "active_leads",
+    filters: { is_final: false },
+  };
+  const goActiveLeads = () => navigateToDescriptor(activeLeadsDescriptor, false);
+  // Lượt L2 nhóm A (A15): thẻ "Leads đang xử lý" chỉ bấm được khi mục "Danh sách lead" đang hiện; không ⇒ giữ số.
+  const canOpenActiveLeads = isDestinationReachable(activeLeadsDescriptor, canGo);
 
   // Detect if today falls within the selected date range
   const today = new Date();
@@ -334,7 +340,7 @@ export function KPICardsGrid({
             tooltip={TOOLTIPS.activeLeads}
             trend={kpis.active_leads_trend}
             icon={Users}
-            onClick={goActiveLeads}
+            onClick={canOpenActiveLeads ? goActiveLeads : undefined}
           />
 
           <KPICard

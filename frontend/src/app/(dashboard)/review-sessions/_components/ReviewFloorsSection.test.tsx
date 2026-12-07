@@ -16,7 +16,7 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { http, HttpResponse } from "msw"
 import { toast } from "sonner"
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { formatDateTimeVN } from "@/lib/document-review/messages"
 import {
@@ -35,6 +35,7 @@ import {
   floorsSaveLabel,
   floorsTooMany,
 } from "@/lib/review-sessions/messages"
+import { mocCoMenu } from "@/test/navigation-test-helpers"
 import { server } from "@/test/mocks/server"
 import { chanRequestRo } from "@/test/review-sessions-msw"
 import {
@@ -65,6 +66,11 @@ vi.mock("next/navigation", () => ({
 }))
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
+// Lượt L2 (A18): đầu trang chi tiết có liên kết qua cổng menu (`NavGatedLink` → chuỗi lọc vai → cờ → quyền máy chủ) ⇒ mọi lần
+// dựng trang hỏi ba API cờ menu (chưa có handler mặc định) — đặt đáp "cờ tắt" để không có request rò.
+beforeEach(() => {
+  mocCoMenu()
+})
 afterEach(() => server.resetHandlers())
 
 type Tra = () => Response | Promise<Response>

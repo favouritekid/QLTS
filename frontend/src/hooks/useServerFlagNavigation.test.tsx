@@ -113,11 +113,14 @@ describe("useServerFlagNavigation — mục văn bản Hội đồng theo cờ m
   })
 
   it("nối dây: thanh bên lọc qua useServerFlagNavigation", () => {
+    // Lượt L2: thanh bên đọc MỘT chuỗi lọc `useVisibleNavigation` (vai → cờ → quyền máy chủ); bước cờ nằm trong chuỗi ấy.
     const src = fs.readFileSync(
       path.resolve(__dirname, "../components/layouts/dashboard/AppSidebar.tsx"),
       "utf8",
     )
-    expect(src).toMatch(/const navigation = useServerFlagNavigation\(navigationByRole\)/)
+    expect(src).toMatch(/= useVisibleNavigation\(\)/)
+    const chuoi = fs.readFileSync(path.resolve(__dirname, "./useVisibleNavigation.ts"), "utf8")
+    expect(chuoi).toMatch(/const byFlags = useServerFlagNavigation\(byRole\)/)
   })
 })
 

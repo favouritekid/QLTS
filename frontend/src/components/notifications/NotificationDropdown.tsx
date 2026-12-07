@@ -25,9 +25,14 @@ import {
   useMarkAllAsRead,
 } from "@/hooks/useNotifications";
 import type { Notification } from "@/types/api.types";
+import { useNavPathGate } from "@/hooks/useNavPathGate";
+
+/** A7 — "Xem tất cả thông báo": lối tắt tương đương menu, chỉ hiện khi mục "Thông báo của tôi" đang hiện (lượt L2). */
+const ALL_NOTIFICATIONS_HREF = "/notifications";
 
 export function NotificationDropdown() {
   const [isOpen, setIsOpen] = useState(false);
+  const canGo = useNavPathGate();
   // Only fetch unread notifications for the dropdown
   const { data, isLoading, isError } = useNotifications({ page_size: 10, unread_only: true });
   const markAsRead = useMarkAsRead();
@@ -232,11 +237,11 @@ export function NotificationDropdown() {
         </ScrollArea>
 
         {/* Footer */}
-        {notifications.length > 0 && (
+        {notifications.length > 0 && canGo(ALL_NOTIFICATIONS_HREF) && (
           <>
             <DropdownMenuSeparator />
             <div className="p-2">
-              <Link href="/notifications" onClick={() => setIsOpen(false)}>
+              <Link href={ALL_NOTIFICATIONS_HREF} onClick={() => setIsOpen(false)}>
                 <Button
                   variant="ghost"
                   className="h-10 md:h-8 w-full text-xs font-medium"

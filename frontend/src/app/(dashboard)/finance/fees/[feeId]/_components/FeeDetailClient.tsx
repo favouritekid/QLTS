@@ -39,7 +39,8 @@ import { FeeWaiveDialog } from "./FeeWaiveDialog"
 import { FeeCancelDialog } from "./FeeCancelDialog"
 import { FeeRecalculateDialog } from "./FeeRecalculateDialog"
 import { FeeConfirmMajorChangeDialog } from "./FeeConfirmMajorChangeDialog"
-import { resolveFinanceReturn, withFrom } from "@/lib/finance/nav-context"
+import { withFrom } from "@/lib/finance/nav-context"
+import { useFinanceReturn } from "@/hooks/finance/useFinanceReturn"
 
 // =============================================================================
 // TYPES
@@ -70,16 +71,12 @@ export function FeeDetailClient({ feeId }: FeeDetailClientProps) {
   // links here, so "Quay lại" reopens that profile's drawer (never a blind
   // browser-back). Falls back to the Thu học phí workspace.
   const from = searchParams.get("from")
-  const back = React.useMemo(() => resolveFinanceReturn(from), [from])
   // With an explicit ?from we push to the controlled return target (reopens the
   // right drawer). WITHOUT one — e.g. reached from the admission Tuition tab,
   // which links here without stamping ?from — fall back to browser history so we
   // return to where the user actually came from, not the finance workspace.
-  const goBack = React.useCallback(
-    () => (from ? router.push(back.href) : router.back()),
-    [from, back.href, router],
-  )
-  const backLabel = from ? back.label : "Quay lại"
+  // Lượt L2 (A16): đích có kiểm soát chỉ dùng khi mục "Thu học phí" đang hiện trong menu — xem `useFinanceReturn`.
+  const { goBack, backLabel } = useFinanceReturn(from)
 
   // State for dialogs
   const [waiveDialogOpen, setWaiveDialogOpen] = React.useState(

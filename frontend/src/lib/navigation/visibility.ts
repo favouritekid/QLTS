@@ -76,13 +76,36 @@ export function filterNavigationByServerFlags(groups: NavGroup[], flags: ServerF
   return filterGroups(groups, (item) => item.serverFlag === undefined || flags[item.serverFlag] === true);
 }
 
-/** Cả hai bước — đúng chuỗi lọc của thanh bên. */
+/**
+ * Quyền menu do máy chủ trả (lượt L2 — kế hoạch bản 4 §2.3). Chỉ `ready` mới mang tập `href`; mọi trạng thái khác
+ * (`idle` / `loading` / `error`) ⇒ ẨN mọi mục — không mục nào được miễn kiểm.
+ */
+export type ServerNavPermission =
+  | { status: "idle" }
+  | { status: "loading" }
+  | { status: "error" }
+  | { status: "ready"; hrefs: ReadonlySet<string> };
+
+/**
+ * Bước 3 — mục chỉ còn khi máy chủ ĐÃ trả (`ready`) và tập trả về chứa ĐÚNG `href` của mục (so bằng tuyệt đối, không
+ * tiền tố). Máy chủ chỉ làm menu NGẮN đi (bước này chạy SAU vai + cờ). Có đệ quy trang con; nhóm rỗng bị bỏ.
+ */
+export function filterNavigationByServerPermissions(groups: NavGroup[], perm: ServerNavPermission): NavGroup[] {
+  if (perm.status !== "ready") return [];
+  return filterGroups(groups, (item) => perm.hrefs.has(item.href));
+}
+
+/** Ba bước — đúng chuỗi lọc của thanh bên: vai → cờ → quyền máy chủ (`perm` BẮT BUỘC, không có đường bỏ qua). */
 export function filterNavigation(
   groups: NavGroup[],
   role: string | null | undefined,
   flags: ServerFlagState,
+  perm: ServerNavPermission,
 ): NavGroup[] {
-  return filterNavigationByServerFlags(filterNavigationByRole(groups, role), flags);
+  return filterNavigationByServerPermissions(
+    filterNavigationByServerFlags(filterNavigationByRole(groups, role), flags),
+    perm,
+  );
 }
 
 /** Còn mục nào (kể cả trang con) mang cờ `flag` không — để chỉ hỏi máy chủ khi cần. */
@@ -145,4 +168,33 @@ export function isPathVisible(path: string, visibleGroups: NavGroup[], role: str
   const owner = findOwnerNavItem(path, navigationConfig.groups);
   if (owner) return flattenNavigation(visibleGroups).some((i) => i.href === owner.href);
   return ACCOUNT_PATHS.some((base) => isUnder(path, base));
+}
+
+/**
+ * Bảng bí danh ĐÓNG — ĐÚNG tập trang `app/**\/page.tsx` mà hàm xuất mặc định LUÔN chuyển hướng (gọi `redirect(...)` không
+ * điều kiện) — kế hoạch L2 bản 4 §2.8. Khoá tĩnh R6-c (`menu-mot-chuoi-loc.static.test.ts`) so BẰNG với mã thật: thêm trang
+ * chuyển hướng mà quên bảng ⇒ đỏ; dòng bảng không còn trang ⇒ đỏ. Chỉ khớp ĐÚNG đường (không trang con).
+ */
+export const NAV_REDIRECT_ALIASES: Readonly<Record<string, string>> = {
+  "/admin": "/admin/organization", // app/(dashboard)/admin/page.tsx
+  "/admin/quota-tables": "/quota-tables", // app/(dashboard)/admin/quota-tables/page.tsx
+  "/admin/sms": "/admin/sms/campaigns", // app/(dashboard)/admin/sms/page.tsx
+  "/reports/admissions-weekly": "/reports/admission-overview", // app/(dashboard)/reports/admissions-weekly/page.tsx
+  "/finance/fees": "/finance/invoices", // app/(dashboard)/finance/fees/page.tsx + redirect-target.ts
+  "/finance/payments": "/finance/invoices", // app/(dashboard)/finance/payments/page.tsx (phần tĩnh trước `?`)
+  "/settings/login-history": "/settings/security", // app/(dashboard)/settings/login-history/page.tsx
+  "/settings/sessions": "/settings/security", // app/(dashboard)/settings/sessions/page.tsx
+  "/": "/tuyen-sinh", // app/page.tsx
+};
+
+/**
+ * ĐÍCH HIỆU LỰC của một chuỗi đường giao diện đi tới — MỘT hàm thuần dùng chung cho lối tắt nhóm A (`useNavPathGate`),
+ * breadcrumb và khoá tĩnh R6:
+ *  1. bỏ `?…` và `#…` (truy vấn / neo không đổi trang đích — `/finance/invoices?tab=overdue` là trang `/finance/invoices`);
+ *  2. tra bảng bí danh ĐÓNG (`NAV_REDIRECT_ALIASES`) — trang chỉ chuyển hướng ⇒ đích thật.
+ */
+export function navTargetOf(path: string): string {
+  const cut = path.search(/[?#]/);
+  const bare = cut >= 0 ? path.slice(0, cut) : path;
+  return Object.prototype.hasOwnProperty.call(NAV_REDIRECT_ALIASES, bare) ? NAV_REDIRECT_ALIASES[bare] : bare;
 }

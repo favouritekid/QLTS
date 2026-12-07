@@ -43,6 +43,7 @@ import type { AdmissionProfileResponse } from "@/lib/zod/admissions"
 import { FEE_TYPE_LABELS } from "@/types/finance.types"
 import { cn } from "@/lib/utils"
 import { useAuthStore } from "@/lib/stores/auth.store"
+import { useNavPathGate } from "@/hooks/useNavPathGate"
 import { hasFinanceAccess } from "@/lib/config/roles"
 import { hasAction } from "@/lib/admission/permissions"
 
@@ -124,7 +125,7 @@ export function TuitionTab({ profile }: TuitionTabProps) {
           </CardContent>
         </Card>
 
-        <NoticeCard canAccessFinanceModule={canAccessFinanceModule} />
+        <NoticeCard />
 
         {calcDialogOpen && (
           <CalculateFeeDialog
@@ -162,7 +163,7 @@ export function TuitionTab({ profile }: TuitionTabProps) {
           </CardContent>
         </Card>
 
-        <NoticeCard canAccessFinanceModule={canAccessFinanceModule} />
+        <NoticeCard />
 
         {calcDialogOpen && (
           <CalculateFeeDialog
@@ -387,7 +388,7 @@ export function TuitionTab({ profile }: TuitionTabProps) {
         </Card>
       ) : null}
 
-      <NoticeCard canAccessFinanceModule={canAccessFinanceModule} />
+      <NoticeCard />
 
       {/* Dialog mount for the happy-path "Tính lại" trigger above.
           Conditional mount so React Query hooks inside the dialog
@@ -503,11 +504,12 @@ function StatCard({ label, value, variant = "default" }: StatCardProps) {
   )
 }
 
-function NoticeCard({
-  canAccessFinanceModule,
-}: {
-  canAccessFinanceModule: boolean
-}) {
+/** A11 — chữ "Finance" là lối tắt tương đương menu tới mục "/finance" (lượt L2): bỏ phép so vai, dùng cổng menu. */
+const FINANCE_MODULE_HREF = "/finance"
+
+function NoticeCard() {
+  const canGo = useNavPathGate()
+  const canOpenFinance = canGo(FINANCE_MODULE_HREF)
   return (
     <Card className="border-dashed border-primary/30 bg-primary/5">
       <CardContent className="pt-4">
@@ -519,8 +521,8 @@ function NoticeCard({
               Tab này hiển thị thông tin học phí từ module Tài chính. Để thực hiện các
               thao tác như ghi nhận thanh toán, xác minh, hoặc hoàn tiền, vui lòng sử
               dụng module{" "}
-              {canAccessFinanceModule ? (
-                <Link href="/finance" className="text-primary hover:underline">
+              {canOpenFinance ? (
+                <Link href={FINANCE_MODULE_HREF} className="text-primary hover:underline">
                   Finance
                 </Link>
               ) : (

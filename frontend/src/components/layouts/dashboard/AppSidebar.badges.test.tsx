@@ -28,12 +28,28 @@ vi.mock("@/hooks/useAppNavigation", async () => {
     useAppNavigation: () => ({
       navigation: (st.custom as NavGroup[] | null) ?? filterNavigationByRole(navigationConfig.groups, st.role),
       role: st.role,
+      // Lượt L2: người đã qua cổng hydrate — `useVisibleNavigation` đưa vào truy vấn quyền menu máy chủ.
+      user: { id: 1, role: st.role },
       isActive: () => false,
     }),
   }
 })
 // Cờ máy chủ: giữ nguyên (ca này đo huy hiệu, không đo cờ).
 vi.mock("@/hooks/useServerFlagNavigation", () => ({ useServerFlagNavigation: <T,>(n: T) => n }))
+// Lượt L2 — quyền menu máy chủ: có người ⇒ `ready` với MỌI `href` của bản kê (bước 3 không thu hẹp gì); không người ⇒ `idle`
+// như hook thật. Ca này đo huy hiệu, không đo bước 3 (có test riêng: `useNavigationPermissions.test.tsx`,
+// `useVisibleNavigation.quyen-may-chu.test.tsx`).
+vi.mock("@/hooks/useNavigationPermissions", async () => {
+  const { navigationConfig } = await import("@/lib/config/navigation")
+  const { flattenNavigation } = await import("@/lib/navigation/visibility")
+  const hrefs: ReadonlySet<string> = new Set(flattenNavigation(navigationConfig.groups).map((i) => i.href))
+  return {
+    useNavigationPermissions: (user: unknown) => ({
+      permission: user ? { status: "ready", hrefs } : { status: "idle" },
+      retry: () => {},
+    }),
+  }
+})
 vi.mock("@/hooks/useNotifications", () => ({ useNotifications: () => ({ data: { unread_count: 7 } }) }))
 vi.mock("@/hooks/finance/useFinanceDashboard", () => ({
   useFinanceDashboard: (opts: { enabled?: boolean }) => {

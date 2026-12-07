@@ -48,6 +48,11 @@ vi.mock("next/link", () => ({
   ),
 }));
 
+// Lượt L2 (A7): lối "Xem tất cả thông báo" (/notifications) đi qua cổng menu (`useNavPathGate` → chuỗi lọc vai → cờ → quyền máy
+// chủ). Tệp này canh `href` ở tầng SINK của liên kết TRONG thông báo (PV-2 — không qua cổng), không canh cổng menu ⇒ giả lập
+// cổng MỞ để DOM giữ đúng như trước lượt L2 (chân hộp vẫn có liên kết `/notifications` an toàn). Cổng có test riêng.
+vi.mock("@/hooks/useNavPathGate", () => ({ useNavPathGate: () => () => true }));
+
 const duLieuThongBao = vi.fn();
 
 vi.mock("@/hooks/useNotifications", () => ({

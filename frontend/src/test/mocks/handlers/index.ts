@@ -9,9 +9,11 @@ import { pipelineHandlers } from "./pipeline";
 import { authHandlers } from "./auth";
 import { financeHandlers } from "./finance";
 import { reviewReasonHandlers } from "./review-reasons";
+import { navigationHandlers } from "./navigation";
 
 // Combine all handlers
 export const handlers = [
+  ...navigationHandlers,
   ...authHandlers,
   ...leadHandlers,
   ...pipelineHandlers,

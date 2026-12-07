@@ -22,6 +22,12 @@ vi.mock("next/navigation", () => ({ usePathname: () => "/dashboard", useRouter: 
 vi.mock("@/hooks/useAuth", () => ({
   useAuth: () => ({ user: { id: 1, username: "admintest", role: "admin" } }),
 }))
+// Codex L2 lượt 1 Q1: chuỗi lọc đọc người qua hook NHẸ `useSessionUser` (cùng luật `useAuth().user`, không còn gọi `useAuth`)
+// ⇒ giả theo CHÍNH `useAuth` giả ở trên — một nguồn người cho tệp này.
+vi.mock("@/hooks/useSessionUser", async () => {
+  const { useAuth } = await import("@/hooks/useAuth")
+  return { useSessionUser: () => useAuth().user ?? null }
+})
 // Cờ máy chủ giữ nguyên (ca này đo trạng thái mở, không đo lọc cờ — có test riêng).
 vi.mock("@/hooks/useServerFlagNavigation", () => ({ useServerFlagNavigation: <T,>(n: T) => n }))
 vi.mock("@/components/layouts/SecurityBanner", () => ({

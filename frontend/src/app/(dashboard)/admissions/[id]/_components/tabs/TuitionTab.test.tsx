@@ -33,6 +33,28 @@ vi.mock("@/hooks/admissions", () => ({
   }),
 }))
 
+// Lượt L2 (A11): chữ "Finance" của thẻ lưu ý đi qua cổng menu (`useNavPathGate` → `useVisibleNavigation`). Chuỗi lọc chạy
+// THẬT ở bước vai; `useAuth` đọc người trong kho phiên (các ca đặt qua `useAuthStore` — không hỏi `/users/me`, không cần bộ
+// định tuyến); bước cờ giữ nguyên; bước 3 (quyền menu máy chủ): có người ⇒ `ready` với MỌI `href` của bản kê, không người ⇒
+// `idle` như hook thật. Bước cờ / bước 3 có test riêng.
+vi.mock("next/navigation", () => ({ usePathname: () => "/admissions/178", useRouter: () => ({ push: () => {} }) }))
+vi.mock("@/hooks/useAuth", async () => {
+  const { useAuthStore: kho } = await import("@/lib/stores/auth.store")
+  return { useAuth: () => ({ user: kho((s) => s.user) }) }
+})
+vi.mock("@/hooks/useServerFlagNavigation", () => ({ useServerFlagNavigation: <T,>(n: T) => n }))
+vi.mock("@/hooks/useNavigationPermissions", async () => {
+  const { navigationConfig } = await import("@/lib/config/navigation")
+  const { flattenNavigation } = await import("@/lib/navigation/visibility")
+  const hrefs: ReadonlySet<string> = new Set(flattenNavigation(navigationConfig.groups).map((i) => i.href))
+  return {
+    useNavigationPermissions: (user: unknown) => ({
+      permission: user ? { status: "ready", hrefs } : { status: "idle" },
+      retry: () => {},
+    }),
+  }
+})
+
 const profile = {
   id: 178,
   status: "approved",

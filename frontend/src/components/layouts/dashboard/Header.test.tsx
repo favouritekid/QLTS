@@ -13,6 +13,12 @@ const mockUser = { id: 1, username: "test", email: "t@t.com", role: "officer" };
 vi.mock("@/hooks/useAuth", () => ({
   useAuth: vi.fn(() => ({ user: mockUser })),
 }));
+// Codex L2 lượt 1 Q1: chuỗi lọc đọc người qua hook NHẸ `useSessionUser` (cùng luật `useAuth().user`, không còn gọi `useAuth`)
+// ⇒ giả theo CHÍNH `useAuth` giả ở trên (kể cả `mockReturnValue` từng ca) — một nguồn người cho tệp này.
+vi.mock("@/hooks/useSessionUser", async () => {
+  const { useAuth: giaAuth } = await import("@/hooks/useAuth");
+  return { useSessionUser: () => giaAuth().user ?? null };
+});
 import { useAuth } from "@/hooks/useAuth";
 const mockUseAuth = vi.mocked(useAuth);
 
@@ -21,6 +27,20 @@ const mockUseAuth = vi.mocked(useAuth);
 vi.mock("@/hooks/useServerFlagNavigation", () => ({
   useServerFlagNavigation: <T,>(navigation: T) => navigation,
 }));
+// Lượt L2 — bước 3 (quyền menu máy chủ) giả lập: có người ⇒ `ready` với MỌI `href` của bản kê (không thu hẹp gì); không
+// người ⇒ `idle` như hook thật. Tệp này đo bước lọc VAI của thanh đầu trang; bước 3 có test riêng
+// (`useNavigationPermissions.test.tsx`, `useVisibleNavigation.quyen-may-chu.test.tsx`).
+vi.mock("@/hooks/useNavigationPermissions", async () => {
+  const { navigationConfig } = await import("@/lib/config/navigation");
+  const { flattenNavigation } = await import("@/lib/navigation/visibility");
+  const hrefs: ReadonlySet<string> = new Set(flattenNavigation(navigationConfig.groups).map((i) => i.href));
+  return {
+    useNavigationPermissions: (user: unknown) => ({
+      permission: user ? { status: "ready", hrefs } : { status: "idle" },
+      retry: () => {},
+    }),
+  };
+});
 vi.mock("next/navigation", () => ({ usePathname: () => "/leads", useRouter: () => ({ push: () => {} }) }));
 
 // useCommandPalette

@@ -109,6 +109,12 @@ vi.mock("@/components/ui/alert", () => ({
   AlertTitle: ({ children }: any) => <div>{children}</div>,
 }));
 
+// Lượt L2 (A14): "Thêm Lead" chỉ được truyền xuống SmartHeader khi cổng menu (`useNavPathGate`) mở cho `/leads`. Chuỗi lọc
+// thật cần `usePathname` + API cờ / quyền menu (ở đây `api.get` đã giả trả dữ liệu bảng điều khiển) ⇒ giả lập cổng theo biến
+// `congMenuMo` (mặc định MỞ — giữ nguyên các ca cũ); một ca riêng đóng cổng. Hàm thường — `mockReset` không xoá.
+let congMenuMo = true;
+vi.mock("@/hooks/useNavPathGate", () => ({ useNavPathGate: () => () => congMenuMo }));
+
 vi.mock("lucide-react", () => ({
   AlertCircle: () => <span />,
   Info: () => <span />,
@@ -230,6 +236,7 @@ describe("OfficerDashboardClient", () => {
     monthlyProps = {};
     perfChartProps = {};
     (mockUser as any).role = "officer";
+    congMenuMo = true;
     (api.get as ReturnType<typeof vi.fn>).mockResolvedValue({ data: DASHBOARD_RESPONSE });
     (globalThis as any).__kpiPlanMockValue = null; // default: no plan
     // Reset date context to current-month-inclusive range
@@ -257,6 +264,17 @@ describe("OfficerDashboardClient", () => {
     await waitFor(() => expect(screen.getByTestId("smart-header")).toBeInTheDocument());
     await userEvent.click(screen.getByTestId("qa-new-lead"));
     expect(mockPush).toHaveBeenCalledWith("/leads?nav_source=dashboard&action=create");
+  });
+
+  it("lượt L2 (A14): cổng menu ĐÓNG cho /leads ⇒ không truyền onQuickAction (SmartHeader không vẽ 'Thêm Lead')", async () => {
+    congMenuMo = false;
+    renderWithProviders();
+    // mốc dương: header đã render với props của lượt này
+    await waitFor(() => expect(screen.getByTestId("smart-header")).toBeInTheDocument());
+    expect(typeof headerProps.onScopeChange).toBe("function"); // props thật của SmartHeader, không phải `{}` ban đầu
+    expect(headerProps.onQuickAction).toBeUndefined();
+    await userEvent.click(screen.getByTestId("qa-new-lead"));
+    expect(mockPush).not.toHaveBeenCalled();
   });
 
   it("onQuickAction callback reference is stable across re-renders", async () => {

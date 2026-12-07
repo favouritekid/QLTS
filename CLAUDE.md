@@ -75,6 +75,10 @@ docker compose watch          # or just: dev.cmd
 # ⚠️ Lệnh dưới TẠO LẠI celery-worker: việc ACK sớm đang chạy lúc đó có thể MẤT (hạn dừng
 #    mặc định chỉ 10 s, không ngừng nhận việc trước). Đọc mục 6b của
 #    Documents/PRODUCTION_DEPLOY_GUIDE.md TRƯỚC khi chạy.
+# Lệnh dưới chỉ để BẬT CẢ HỆ lần đầu (chưa có container nào). Mọi lần ĐỔI ẢNH: `bash scripts/deploy.sh`;
+# chỉ đổi ENV: `--no-build` + so TAG như mục "Cần gạt đóng băng" (ngoại lệ có tên trong
+# test_rollback_asset_contract.py `_NGOAI_LE_UP_UNG_DUNG`). Dòng chặn ngay dưới DỪNG khi đã có container backend.
+[ -z "$(docker ps -aq --filter name=qlts-backend)" ] || { echo "Đã có hệ chạy — đổi ảnh qua scripts/deploy.sh"; exit 1; }
 docker compose -f docker-compose.yml --env-file .env.production \
     --profile production up -d --wait postgres redis backend celery-worker celery-beat frontend
 # nginx đi qua cổng candidate — xem "Nginx & Deploy" bên dưới
@@ -319,12 +323,25 @@ VPS này**. Thứ luôn tạo thư mục rỗng là cú pháp NGẮN.
 
 ```bash
 # sửa .env.production: ADMISSION_FROZEN + NGINX_ADMISSION_FROZEN
+# Đổi ENV, KHÔNG đổi ẢNH: so TAG Compose với ảnh đang chạy TRƯỚC `up --no-build`; lệch ⇒ DỪNG.
+TRUOC_BE=$(docker inspect -f '{{.Image}}' qlts-backend-1) \
+    || { echo "DUNG LAI: không đọc được ảnh của backend đang chạy."; exit 1; }
+TAG_BE=$(docker image inspect -f '{{.Id}}' qlts-backend:latest) \
+    || { echo "DUNG LAI: không đọc được tag qlts-backend:latest."; exit 1; }
+[ -n "$TRUOC_BE" ] && [ "$TAG_BE" = "$TRUOC_BE" ] \
+    || { echo "DUNG LAI: tag qlts-backend:latest LỆCH ảnh đang chạy — dựng lại sẽ ĐỔI ẢNH. Báo owner."; exit 1; }
 docker compose -f docker-compose.yml --env-file .env.production \
-    --profile production up -d --no-deps --wait backend     # KHÔNG `restart`
+    --profile production up -d --no-deps --no-build --wait backend     # KHÔNG `restart`
 bash scripts/nginx-apply.sh "$DOMAIN"
 ```
 
 Nghiệm thu bằng **cặp request thật 200 ↔ 503**, không bằng `nginx -t` + reload.
+
+**`--no-build` + so TAG** (owner Q2, 07-12): `up --no-build` tạo container từ TAG
+`qlts-backend:latest`, không từ ảnh đang chạy — một lượt `deploy.sh` dừng sau build để lại
+tag trỏ ảnh ỨNG VIÊN chưa qua cổng. Mọi `up` gõ tay chạm backend / celery / frontend trong
+tài liệu vận hành phải có cả hai (khoá: `test_b27_xv_up_ung_dung_go_tay_phai_no_build_va_so_tag`;
+lý do + căn cứ tên tag: RUNBOOK §6.1b). [PHẢI-ĐO trên VPS] Compose khi tag thiếu / lệch.
 
 ### Rollback — `docker-compose.rollback.yml` qua `-f` thứ hai
 

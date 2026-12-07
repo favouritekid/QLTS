@@ -1,5 +1,6 @@
 import type { DashboardScope } from "@/hooks/useDashboardStats";
 import { todayVN } from "@/lib/utils/vn-date";
+import { navTargetOf } from "@/lib/navigation/visibility";
 
 export type DrillDownTarget = "leads_snapshot" | "consultations" | "transitions" | "cohorts";
 
@@ -179,4 +180,26 @@ export function buildDashboardDestination(
     case "cohorts":
       return `/dashboard/drilldown/cohorts?${params.toString()}`;
   }
+}
+
+/**
+ * Lượt L2 nhóm A (A15): đường MỤC MENU mà đích của `descriptor` thuộc về — để thẻ / ô bấm được qua cổng menu
+ * (`useNavPathGate`).
+ *  - `leads_snapshot` ⇒ `"/leads"` — lối tắt tương đương mục "Danh sách lead";
+ *  - ba đích drilldown ⇒ `null` (PV-6: trang con DÙNG CHUNG của bảng Hiệu suất, không lọc theo mục — trang tự kiểm qua API).
+ * Không tự viết lại chuỗi đường: lấy ĐÍCH HIỆU LỰC (`navTargetOf`) của đúng giá trị `buildDashboardDestination` trả.
+ */
+export function destinationNavPath(descriptor: DrillDownDescriptor | null): string | null {
+  if (!descriptor || descriptor.target !== "leads_snapshot") return null;
+  const destination = buildDashboardDestination({}, descriptor);
+  return destination === null ? null : navTargetOf(destination);
+}
+
+/** Thẻ / ô dẫn tới `descriptor` có được bấm không: đích không thuộc mục menu cần lọc ⇒ có; ngược lại theo cổng menu. */
+export function isDestinationReachable(
+  descriptor: DrillDownDescriptor | null,
+  canGo: (path: string) => boolean,
+): boolean {
+  const navPath = destinationNavPath(descriptor);
+  return navPath === null || canGo(navPath);
 }

@@ -8,6 +8,7 @@ import { AlertTriangle, Loader2, RefreshCw } from "lucide-react"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { NavGatedLink } from "@/components/common/NavGatedLink"
 import { formatDateTimeVN } from "@/lib/document-review/messages"
 import { useReviewRunTracker } from "@/lib/hooks/use-review-run-tracker"
 import { useReviewSession } from "@/lib/hooks/use-review-sessions"
@@ -128,9 +129,9 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
         <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted-foreground">
           <span data-testid="lan-xet-bang-chi-tieu">
             Bảng chỉ tiêu năm: {quotaTableStatusLabel(s.quota_table.status)} (phiên bản {s.quota_table.version}) ·{" "}
-            <Link href={quotaTableHref(s.academic_year)} className="underline" data-testid="lan-xet-lien-ket-bang-chi-tieu">
+            <NavGatedLink href={quotaTableHref(s.academic_year)} className="underline" testId="lan-xet-lien-ket-bang-chi-tieu">
               {quotaTableLinkLabel(s.academic_year)}
-            </Link>
+            </NavGatedLink>
           </span>
           <span data-testid="lan-xet-tao">
             Tạo bởi {userRef(s.created_by_user_id, s.created_by_full_name)} lúc {formatDateTimeVN(s.created_at)}

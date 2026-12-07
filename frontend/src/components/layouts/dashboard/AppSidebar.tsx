@@ -12,9 +12,56 @@ import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { useNotifications } from "@/hooks/useNotifications";
-import { useAppNavigation } from "@/hooks/useAppNavigation";
-import { useServerFlagNavigation } from "@/hooks/useServerFlagNavigation";
+import { useVisibleNavigation } from "@/hooks/useVisibleNavigation";
 import { useFinanceDashboard } from "@/hooks/finance/useFinanceDashboard";
+import { Skeleton } from "@/components/ui/skeleton";
+import type { NavigationPermission } from "@/hooks/useNavigationPermissions";
+
+/** Câu chữ owner đã duyệt (Q-L2-3, R145). */
+export const MENU_LOAD_ERROR_TEXT = "Không tải được menu theo quyền của bạn.";
+export const MENU_RETRY_TEXT = "Thử lại";
+export const MENU_EMPTY_TEXT = "Tài khoản của bạn chưa được giao mục nào trong menu.";
+export const MENU_LOADING_LABEL = "Đang tải menu";
+
+/**
+ * Khối trạng thái quyền menu (kế hoạch L2 bản 4 §2.5): `loading` ⇒ khung chờ (không nút) · `error` ⇒ dòng báo + "Thử lại"
+ * (gọi `retry()` của hook — đặt lại khoá rồi tải lại) · `ready` mà rỗng ⇒ câu "chưa có mục" (không nút) · `idle` ⇒ trống.
+ */
+function MenuPermissionStatus({
+  permission,
+  isEmpty,
+  isCollapsed,
+  onRetry,
+}: {
+  permission: NavigationPermission;
+  isEmpty: boolean;
+  isCollapsed: boolean;
+  onRetry: () => void;
+}) {
+  if (permission.status === "loading") {
+    return (
+      <div role="status" aria-label={MENU_LOADING_LABEL} className="space-y-2 px-1 py-2">
+        <Skeleton className="h-8 w-full" />
+        <Skeleton className="h-8 w-full" />
+        <Skeleton className="h-8 w-full" />
+      </div>
+    );
+  }
+  if (permission.status === "error") {
+    return (
+      <div role="alert" className="space-y-2 px-1 py-2 text-sm">
+        {!isCollapsed && <p className="text-muted-foreground">{MENU_LOAD_ERROR_TEXT}</p>}
+        <Button type="button" variant="outline" size="sm" onClick={onRetry} aria-label={MENU_RETRY_TEXT}>
+          {MENU_RETRY_TEXT}
+        </Button>
+      </div>
+    );
+  }
+  if (permission.status === "ready" && isEmpty && !isCollapsed) {
+    return <p className="px-1 py-2 text-sm text-muted-foreground">{MENU_EMPTY_TEXT}</p>;
+  }
+  return null;
+}
 
 /** Huy hiệu theo `href` (không theo tên nhóm — L2). */
 export const NOTIFICATIONS_HREF = "/notifications";
@@ -63,9 +110,8 @@ const AppTitle = ({ isCollapsed }: { isCollapsed: boolean }) => (
 
 export function AppSidebar() {
   const { isSidebarCollapsed } = useUIStore();
-  const { navigation: navigationByRole } = useAppNavigation();
-  // F238: mục có `serverFlag` chỉ hiện khi cờ quyền của máy chủ cho phép (không theo vai).
-  const navigation = useServerFlagNavigation(navigationByRole);
+  // Lượt L2: MỘT chuỗi lọc — vai → cờ máy chủ (F238) → quyền máy chủ (`useVisibleNavigation`); chưa `ready` ⇒ không mục nào.
+  const { navigation, permission, retry } = useVisibleNavigation();
 
   // Fetch unread notification count for badge
   const { data: notificationsData } = useNotifications({
@@ -118,6 +164,12 @@ export function AppSidebar() {
 
       {/* Navigation - Config-driven */}
       <nav className="scrollbar-thin flex-1 space-y-1 overflow-y-auto px-3 py-4">
+        <MenuPermissionStatus
+          permission={permission}
+          isEmpty={navigationWithBadges.length === 0}
+          isCollapsed={isSidebarCollapsed}
+          onRetry={retry}
+        />
         {navigationWithBadges.map((group, index) => (
           <div key={group.title}>
             {/* Add divider between groups (except before first group) */}

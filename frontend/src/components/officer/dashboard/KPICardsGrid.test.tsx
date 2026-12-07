@@ -39,7 +39,10 @@ vi.mock("@/lib/hooks/use-kpi-catalog", () => ({
   useKpiCatalog: () => ({ canShowTarget: mockCanShowTarget }),
 }));
 
-vi.mock("lucide-react", () => ({
+// Lượt L2: `buildDashboardDestination` nay import `lib/navigation/visibility` (→ cấu hình menu dùng nhiều icon khác) ⇒ giữ các
+// icon thật còn lại, chỉ thay các icon thẻ KPI dùng.
+vi.mock("lucide-react", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("lucide-react")>()),
   Phone: () => <span />,
   Users: () => <span />,
   TrendingUp: () => <span />,
@@ -51,6 +54,10 @@ vi.mock("lucide-react", () => ({
   Target: () => <span />,
   Info: () => <span />,
 }));
+
+// Lượt L2 (A15): thẻ "Leads đang xử lý" (đích `/leads`) chỉ bấm được khi mục "Danh sách lead" đang hiện trong menu
+// (`useNavPathGate`). Các ca dưới đo bộ lọc / đích drilldown ⇒ cổng MỞ (hàm thường — `mockReset` không xoá); cổng có test riêng.
+vi.mock("@/hooks/useNavPathGate", () => ({ useNavPathGate: () => () => true }));
 
 import { KPICardsGrid } from "./KPICardsGrid";
 

@@ -25,6 +25,12 @@ const authState: { user: GiaLapUser | null } = { user: null };
 vi.mock("@/hooks/useAuth", () => ({
   useAuth: () => ({ user: authState.user }),
 }));
+// Codex L2 lượt 1 Q1: chuỗi lọc đọc người qua hook NHẸ `useSessionUser` (cùng luật `useAuth().user`, không còn gọi `useAuth`)
+// ⇒ giả theo CHÍNH `useAuth` giả ở trên — một nguồn người cho tệp này. Cổng hydrate (`useSessionIdentity`) vẫn là mã thật.
+vi.mock("@/hooks/useSessionUser", async () => {
+  const { useAuth } = await import("@/hooks/useAuth");
+  return { useSessionUser: () => useAuth().user ?? null };
+});
 
 vi.mock("@/hooks/useCommandPalette", () => ({
   useCommandPalette: () => ({ open: () => {}, isOpen: false, close: () => {}, toggle: () => {} }),
@@ -35,6 +41,20 @@ vi.mock("@/hooks/useCommandPalette", () => ({
 vi.mock("@/hooks/useServerFlagNavigation", () => ({
   useServerFlagNavigation: <T,>(navigation: T) => navigation,
 }));
+// Lượt L2 — bước 3 (quyền menu máy chủ) giả lập cùng lý do (không gọi mạng, không cần QueryClient): hook nhận người ĐÃ qua
+// cổng hydrate từ `useAppNavigation` ⇒ có người ⇒ `ready` với MỌI `href` của bản kê; không người (lần render đầu / máy chủ)
+// ⇒ `idle` — đúng như hook thật. Bước 3 có test riêng (`useNavigationPermissions.test.tsx`).
+vi.mock("@/hooks/useNavigationPermissions", async () => {
+  const { navigationConfig } = await import("@/lib/config/navigation");
+  const { flattenNavigation } = await import("@/lib/navigation/visibility");
+  const hrefs: ReadonlySet<string> = new Set(flattenNavigation(navigationConfig.groups).map((i) => i.href));
+  return {
+    useNavigationPermissions: (user: unknown) => ({
+      permission: user ? { status: "ready", hrefs } : { status: "idle" },
+      retry: () => {},
+    }),
+  };
+});
 vi.mock("next/navigation", () => ({ usePathname: () => "/leads" }));
 
 vi.mock("@/lib/stores/ui.store", () => ({

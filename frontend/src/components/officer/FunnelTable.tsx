@@ -33,7 +33,19 @@ import { cn } from "@/lib/utils";
 import { getLossReasonLabelMap } from "@/lib/loss-reasons";
 import { useLossReasons } from "@/hooks/usePipeline";
 import type { FunnelSuggestion } from "@/hooks/useDashboardStats";
-import { buildDashboardDestination } from "@/lib/dashboard/buildDashboardDestination";
+import {
+  buildDashboardDestination,
+  isDestinationReachable,
+  type DrillDownDescriptor,
+} from "@/lib/dashboard/buildDashboardDestination";
+import { useNavPathGate } from "@/hooks/useNavPathGate";
+
+/** Đích của tên / hàng giai đoạn — luôn `leads_snapshot` (chỉ để hỏi cổng menu; bộ lọc thật thêm lúc bấm). */
+const STAGE_LEADS_DESCRIPTOR: DrillDownDescriptor = {
+  target: "leads_snapshot",
+  exactness: "exact",
+  metric_key: "funnel_stage",
+};
 import {
   ChevronDown,
   ChevronRight,
@@ -175,6 +187,10 @@ export function FunnelTable({
   includeDescendants = false,
 }: FunnelTableProps) {
   const router = useRouter();
+  // Lượt L2 nhóm A (A15): tên / hàng giai đoạn dẫn tới "Danh sách lead" chỉ bấm được khi mục ấy đang hiện; gợi ý drilldown
+  // (PV-6) giữ.
+  const canGo = useNavPathGate();
+  const canOpenStageLeads = isDestinationReachable(STAGE_LEADS_DESCRIPTOR, canGo);
   const { startDate, endDate } = useDashboardDate();
   const [expandedRows, setExpandedRows] = useState<Set<string>>(new Set());
   const { data: lossReasons } = useLossReasons();
@@ -216,6 +232,7 @@ export function FunnelTable({
 
   // Navigate to leads filtered by stage
   const handleStageClick = (stageId: string) => {
+    if (!canOpenStageLeads) return;
     const destination = buildDashboardDestination(navContext, {
       target: "leads_snapshot",
       exactness: "exact",
@@ -320,6 +337,7 @@ export function FunnelTable({
                               e.stopPropagation();
                               handleStageClick(stage.stage_id);
                             }}
+                            disabled={!canOpenStageLeads}
                             className="text-left hover:underline hover:text-primary"
                           >
                             {stage.stage_name}
@@ -455,10 +473,10 @@ export function FunnelTable({
                       <TableRow
                         key={stage.stage_id}
                         className={cn(
-                          "cursor-pointer hover:bg-muted/50",
+                          canOpenStageLeads && "cursor-pointer hover:bg-muted/50",
                           isPositive ? "bg-green-50/50 dark:bg-green-950/10" : "bg-red-50/30 dark:bg-red-950/10"
                         )}
-                        onClick={() => handleStageClick(stage.stage_id)}
+                        onClick={canOpenStageLeads ? () => handleStageClick(stage.stage_id) : undefined}
                       >
                         <TableCell className="font-medium">
                           <div className="flex items-center gap-2 pl-7">
@@ -566,7 +584,8 @@ export function FunnelTable({
                         </p>
                       )}
                     </div>
-                    {buildDashboardDestination(navContext, suggestion.drill_down ?? null) && (
+                    {buildDashboardDestination(navContext, suggestion.drill_down ?? null) &&
+                      isDestinationReachable(suggestion.drill_down ?? null, canGo) && (
                       <Button
                         variant="outline"
                         size="sm"

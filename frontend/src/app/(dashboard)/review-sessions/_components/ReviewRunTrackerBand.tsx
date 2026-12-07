@@ -6,6 +6,7 @@ import { Loader2, RefreshCw } from "lucide-react"
 
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
+import { NavGatedLink } from "@/components/common/NavGatedLink"
 import {
   PRIORITY_CONFIG_HREF,
   PRIORITY_CONFIG_LABEL,
@@ -172,9 +173,9 @@ export function ReviewRunTrackerBand({
         <ReviewErrorAlert testId="kiem-loi" message={runSubmitErrorMessage(error)}>
           {missing.length ? <p data-testid="kiem-ma-thieu">{priorityMissingCodes(missing)}</p> : null}
           {error.errorCode === "PRIORITY_RATE_NOT_CONFIGURED" ? (
-            <Link href={PRIORITY_CONFIG_HREF} className="underline" data-testid="kiem-lien-ket-uu-tien">
+            <NavGatedLink href={PRIORITY_CONFIG_HREF} className="underline" testId="kiem-lien-ket-uu-tien">
               {PRIORITY_CONFIG_LABEL}
-            </Link>
+            </NavGatedLink>
           ) : null}
         </ReviewErrorAlert>
       )

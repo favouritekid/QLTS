@@ -4,7 +4,7 @@
  * Năm học CHUNG lấy từ `academic_year` của CÁC DÒNG đang chọn (máy chủ `083a428d`) — không từ bộ lọc: nhiều năm khác nhau
  * hoặc có dòng chưa rõ năm ⇒ khoá và nói lý do.
  */
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { http, HttpResponse } from "msw"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
@@ -12,12 +12,15 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { server } from "@/test/mocks/server"
 import { COUNCIL_DOCUMENTS_PREFIX as P } from "@/lib/api/council-documents"
 import { NO_COUNCIL_PERMISSIONS } from "@/hooks/admin/useCouncilDocuments"
+import { useAuthStore } from "@/lib/stores/auth.store"
 import { useCouncilSelectionStore } from "@/lib/stores/council-selection.store"
+import { mocCoMenu, mocMenuMayChu, nguoiThu, type MenuMayChuGia } from "@/test/navigation-test-helpers"
 
 import { CouncilHandoffButton, BUILD_DOCUMENT_PATH, commonYearOf, type SelectedProfile } from "./CouncilHandoffButton"
 
 const { push } = vi.hoisted(() => ({ push: vi.fn() }))
-vi.mock("next/navigation", () => ({ useRouter: () => ({ push, replace: push }) }))
+// Lượt L2 (A19): nút còn đi qua cổng menu (`useNavPathGate` → `useAppNavigation` đọc `usePathname`).
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push, replace: push }), usePathname: () => "/admissions" }))
 
 const API = "http://localhost:8000"
 const quyen = (co: Record<string, boolean>) =>
@@ -35,30 +38,50 @@ function ve(props: { profile: SelectedProfile[]; disabled?: boolean }) {
   )
 }
 
+/**
+ * Lượt L2 (A19): nút chỉ hiện khi mục "Văn bản Hội đồng" (sở hữu `/admin/council-documents/moi`) đang hiện trong menu ⇒ người
+ * trong kho phiên là Admin (KHÔNG đặt `isAuthenticated` ⇒ `useAuth` không hỏi `/users/me`); menu máy chủ đủ bản kê (có bộ
+ * đếm); cờ menu "Văn bản Hội đồng" bật theo CHÍNH `/quyen` của từng ca (mọi ca đều có ít nhất một cờ bật ⇒ mục hiện) ⇒ ca nào
+ * vắng nút là do thiếu cờ của nút, không do cổng menu. Hai API cờ còn lại đáp "tắt" (`mocCoMenu`; `/quyen` của ca đè sau).
+ */
+let menu: MenuMayChuGia
+
+/** Chờ cờ + menu máy chủ về (menu đã được hỏi) rồi thêm một nhịp — để "không có nút" không xanh nhầm vì còn đang tải. */
+async function choCoVaMenu() {
+  await waitFor(() => expect(menu.so()).toBeGreaterThan(0))
+  await new Promise((r) => setTimeout(r, 50))
+}
+
 beforeEach(() => {
   push.mockClear()
   useCouncilSelectionStore.getState().reset()
+  useAuthStore.setState({ user: nguoiThu(1, "admin") })
+  mocCoMenu()
+  menu = mocMenuMayChu()
+})
+afterEach(() => {
+  useAuthStore.setState({ user: null })
 })
 
 describe("CouncilHandoffButton", () => {
   it("thiếu cờ kiem_truoc (máy chủ chưa trả) ⇒ không hiện nút", async () => {
     quyen({ tao_bo: true })
     const { container } = ve({ profile: hs([1]) })
-    await new Promise((r) => setTimeout(r, 50))
+    await choCoVaMenu()
     expect(container.querySelector("[data-testid='dung-van-ban-hoi-dong']")).toBeNull()
   })
 
   it("thiếu cờ tim_ho_so (luồng chưa đủ route) ⇒ không hiện nút", async () => {
     quyen({ tao_bo: true, kiem_truoc: true })
     const { container } = ve({ profile: hs([1]) })
-    await new Promise((r) => setTimeout(r, 50))
+    await choCoVaMenu()
     expect(container.querySelector("[data-testid='dung-van-ban-hoi-dong']")).toBeNull()
   })
 
   it("thiếu cờ tao_bo ⇒ không hiện nút (theo cờ, không theo vai)", async () => {
     quyen({ kiem_truoc: true, tim_ho_so: true })
     const { container } = ve({ profile: hs([1]) })
-    await new Promise((r) => setTimeout(r, 50))
+    await choCoVaMenu()
     expect(container.querySelector("[data-testid='dung-van-ban-hoi-dong']")).toBeNull()
   })
 
@@ -143,7 +166,10 @@ describe("CouncilHandoffButton", () => {
     quyen({ tao_bo: true, kiem_truoc: true, tim_ho_so: true })
     ve({ profile: hs([1]) })
     fireEvent.click(await screen.findByTestId("dung-van-ban-hoi-dong"))
-    expect(JSON.stringify({ ...localStorage, ...sessionStorage })).toBe("{}")
+    // Lượt L2: khoá "auth-storage" là kho phiên do CHÍNH ca kiểm đặt (người dùng giả cho cổng menu — `beforeEach`), không do nút.
+    const local: Record<string, string> = { ...localStorage }
+    delete local["auth-storage"]
+    expect(JSON.stringify({ ...local, ...sessionStorage })).toBe("{}")
   })
 })
 

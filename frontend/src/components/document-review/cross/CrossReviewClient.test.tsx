@@ -4,11 +4,15 @@
  * chối" gửi ĐÚNG G1; giao diện không tự chọn một quyền cho cả hai. `null` ⇒ không nút. 409 actor_not_authorized ⇒
  * làm mới hàng đợi. Không có quyền ⇒ không gọi hàng đợi.
  */
+import { Profiler } from "react"
+import { renderToString } from "react-dom/server"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { http, HttpResponse } from "msw"
 
+import { crossReviewKeys } from "@/hooks/document-review/useCrossReview"
 import { server } from "@/test/mocks/server"
 
 import { API, renderWithClient } from "../test-helpers"
@@ -173,5 +177,58 @@ describe("CrossReviewClient", () => {
     renderWithClient(<CrossReviewClient />)
     expect(await screen.findByRole("button", { name: /Duyệt lô theo quyền #22/ })).toHaveTextContent("2 hồ sơ")
     expect(screen.queryByRole("button", { name: /Duyệt lô theo quyền #11/ })).toBeNull()
+  })
+
+  // Codex L2 lượt 2 SỬA 1: truy vấn quyền chỉ bật SAU cổng hydrate ⇒ trước đó CHƯA có câu trả lời. Nhánh chờ phải theo "chưa có
+  // câu trả lời" (`isPending`), không theo "đang tải" (`isLoading` sai khi truy vấn tắt) — nếu không trang nháy "Bạn chưa có quyền…".
+  it("SỬA 1 vẽ ở máy chủ (trước hydrate, truy vấn quyền còn tắt) ⇒ trạng thái chờ, KHÔNG có 'không quyền'", () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const html = renderToString(
+      <QueryClientProvider client={queryClient}>
+        <CrossReviewClient />
+      </QueryClientProvider>,
+    )
+    // Điều kiện của ca: CHƯA có câu trả lời quyền nào trong bộ đệm (không dữ liệu, không lỗi).
+    const coTraLoi = queryClient
+      .getQueryCache()
+      .findAll({ queryKey: crossReviewKeys.eligibility() })
+      .filter((q) => q.state.status !== "pending")
+    expect(coTraLoi).toEqual([])
+    expect(html).toContain("Đang kiểm quyền duyệt chéo")
+    expect(html).not.toContain("khong-co-quyen-cheo")
+  })
+
+  it("SỬA 1 máy khách: GIỮ request quyền ⇒ MỌI lần commit tới lúc đó là trạng thái chờ, không 'không quyền'; trả eligible=false ⇒ mới hiện", async () => {
+    let nhan = 0
+    const treo: Array<() => void> = []
+    server.use(
+      http.get(`${C}/eligibility`, async () => {
+        nhan++
+        await new Promise<void>((tra) => treo.push(tra))
+        return HttpResponse.json({ eligible: false, grants: [] })
+      }),
+    )
+    // Ghi DOM sau MỖI lần commit (Profiler gọi trong pha commit, sau khi DOM đã đổi) — bắt cả khung hình vẽ đầu trước hydrate.
+    const banGhi: Array<{ khongQuyen: boolean; cho: boolean }> = []
+    const ghi = () =>
+      banGhi.push({
+        khongQuyen: document.querySelector('[data-testid="khong-co-quyen-cheo"]') !== null,
+        cho: (document.body.textContent ?? "").includes("Đang kiểm quyền duyệt chéo"),
+      })
+    renderWithClient(
+      <Profiler id="duyet-cheo" onRender={ghi}>
+        <CrossReviewClient />
+      </Profiler>,
+    )
+    await waitFor(() => expect(nhan).toBe(1))
+    // Điều kiện của ca: request quyền ĐANG GIỮ (chưa có câu trả lời) và đã có lần commit được ghi.
+    expect(treo).toHaveLength(1)
+    expect(banGhi.length).toBeGreaterThan(0)
+    // Bất biến: chưa có câu trả lời ⇒ không lần commit nào hiện "không quyền", lần nào cũng là trạng thái chờ.
+    expect(banGhi.filter((b) => b.khongQuyen || !b.cho)).toEqual([])
+
+    for (const tra of treo.splice(0)) tra()
+    expect(await screen.findByTestId("khong-co-quyen-cheo")).toBeInTheDocument()
+    expect(screen.queryByText("Đang kiểm quyền duyệt chéo…")).toBeNull()
   })
 })

@@ -6,6 +6,8 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tansta
 import axios from "axios"
 
 import { CROSS_REVIEW_QUEUE_KEY } from "@/hooks/document-review/useBulkVerify"
+import { useSessionIdentity } from "@/hooks/useSessionIdentity"
+import type { IdentityKeyPart } from "@/lib/auth/identity-key"
 import {
   createCrossReviewGrant,
   crossReviewReject,
@@ -21,6 +23,8 @@ import type { CrossReviewActionBody, CrossReviewGrantCreateBody } from "@/lib/zo
 export const crossReviewKeys = {
   all: ["cross-review"] as const,
   eligibility: () => [...crossReviewKeys.all, "eligibility"] as const,
+  /** Khoá ĐẦY ĐỦ của cờ — theo người + vai (lượt L2 §2.7); làm mới theo tiền tố `eligibility()` vẫn chạm. */
+  eligibilityOf: (identity: IdentityKeyPart) => [...crossReviewKeys.eligibility(), ...identity] as const,
   queue: () => CROSS_REVIEW_QUEUE_KEY,
   grants: () => [...crossReviewKeys.all, "grants"] as const,
   grantList: (f: CrossReviewGrantFilter) => [...crossReviewKeys.grants(), f] as const,
@@ -31,12 +35,16 @@ function noRetryOn4xx(failureCount: number, error: unknown): boolean {
   return failureCount < 2
 }
 
-/** Cờ cho trang / mục thanh bên "Duyệt chéo". Đang tải / lỗi ⇒ coi như KHÔNG có quyền (fail-closed). */
+/**
+ * Cờ cho trang / mục thanh bên "Duyệt chéo". Đang tải / lỗi ⇒ coi như KHÔNG có quyền (fail-closed). Khoá theo danh tính DUY
+ * NHẤT `useSessionIdentity` (cùng người với menu — Codex L2 lượt 1 Q1); chỉ hỏi sau cổng hydrate.
+ */
 export function useCrossReviewEligibility(options?: { enabled?: boolean }) {
+  const { hydrated, keyPart } = useSessionIdentity()
   return useQuery({
-    queryKey: crossReviewKeys.eligibility(),
+    queryKey: crossReviewKeys.eligibilityOf(keyPart),
     queryFn: getCrossReviewEligibility,
-    enabled: options?.enabled ?? true,
+    enabled: (options?.enabled ?? true) && hydrated,
     staleTime: 60_000,
     retry: noRetryOn4xx,
   })

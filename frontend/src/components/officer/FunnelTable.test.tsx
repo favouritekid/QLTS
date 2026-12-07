@@ -53,6 +53,10 @@ vi.mock("@/lib/utils", () => ({
   cn: (...args: any[]) => args.filter(Boolean).join(" "),
 }));
 
+// Lượt L2 (A15): tên / hàng giai đoạn đi qua cổng menu (`useNavPathGate` → chuỗi lọc cần QueryClient + `usePathname`). Ca dưới
+// đo tổng số / phần trăm, không đo cổng ⇒ cổng MỞ (hàm thường — `mockReset` không xoá); cổng có test riêng.
+vi.mock("@/hooks/useNavPathGate", () => ({ useNavPathGate: () => () => true }));
+
 import { FunnelTable } from "./FunnelTable";
 
 describe("FunnelTable totals", () => {

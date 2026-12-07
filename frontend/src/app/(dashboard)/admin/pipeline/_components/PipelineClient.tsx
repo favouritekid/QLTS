@@ -32,6 +32,7 @@ import { ConsultationStatusDialog } from "@/components/admin/ConsultationStatusD
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import type { PipelineStage, ConsultationStatus } from "@/types/pipeline.types";
 import { TransitionMatrix } from "@/components/admin/pipeline/TransitionMatrix";
+import { useNavPathGate } from "@/hooks/useNavPathGate";
 
 interface PipelineClientProps {
   initialData: {
@@ -40,7 +41,11 @@ interface PipelineClientProps {
   };
 }
 
+/** A20 — "Quay lại Admin": `/admin` là bí danh chuyển hướng tới "Đơn vị và ngành đào tạo" — lối tắt tương đương menu (L2). */
+const ADMIN_BACK = { href: "/admin", label: "Quay lại Admin" } as const;
+
 export function PipelineClient({ initialData }: PipelineClientProps) {
+  const canGo = useNavPathGate();
   const { data: stages, isLoading: stagesLoading } = usePipelineStages({
     initialData: initialData.stages,
   });
@@ -102,7 +107,7 @@ export function PipelineClient({ initialData }: PipelineClientProps) {
       <PageHeader
         title="Cấu Hình Pipeline"
         description="Quản lý các giai đoạn pipeline, trạng thái tư vấn và quy tắc workflow."
-        backButton={{ href: "/admin", label: "Quay lại Admin" }}
+        backButton={canGo(ADMIN_BACK.href) ? ADMIN_BACK : undefined}
       />
 
       {/* Tabs */}
