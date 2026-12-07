@@ -1844,7 +1844,7 @@ def _up_thieu_no_deps(van_ban: str, ten_tep: str) -> tuple:
         if khoa in _MIEN_NO_DEPS:
             gap.append(khoa)
             continue
-        pham.append("%s: `up` %s chạm dịch vụ ứng dụng %s mà %s trong đối số của chính nó — Compose dựng kèm (có thể dựng "
+        _bo = ("%s: `up` %s chạm dịch vụ ứng dụng %s mà %s trong đối số của chính nó — Compose dựng kèm (có thể dựng "
                     "LẠI) phụ thuộc: backend lên ảnh của tag rồi tự chạy migration" % (
                         "%s:%d" % (ten_tep, so), sorted(co_ten) if len(co_ten) < len(kin) else "(mọi dịch vụ)",
                         ", ".join(cham), _THIEU_NO_DEPS))
