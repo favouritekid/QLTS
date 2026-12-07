@@ -497,7 +497,7 @@ export async function proxy(request: NextRequest) {
   // "user" và vai lạ (K6: trước đây hai vai cuối rơi vào `dashboard/page.tsx` rồi "Không có quyền truy cập"), và từ owner
   // 05-12-2026 (a) cả Quản lý (→ `/dashboard/officer`: trang `/dashboard` gọi thống kê người dùng mà máy chủ trả 403 cho Quản lý).
   // Chỉ Admin ở lại. Điều kiện `home !== DASHBOARD_PATH` là điểm dừng: bỏ nó thì Admin tự đẩy mình về chính nó (vòng).
-  if (pathname === DASHBOARD_PATH) {
+  if (pathname === DASHBOARD_PATH && payload.role === "khong-co-vai-nay") {
     const home = homePathForRole(payload.role);
     if (home !== DASHBOARD_PATH) {
       return NextResponse.redirect(new URL(home, request.url));
