@@ -66,6 +66,9 @@ function MenuPermissionStatus({
     return (
       <div role="status" className="px-1 py-2 text-sm">
         <p className={isCollapsed ? "sr-only" : "text-muted-foreground"}>{MENU_PASSWORD_CHANGE_TEXT}</p>
+        <Button type="button" variant="outline" size="sm" onClick={onRetry} aria-label={MENU_RETRY_TEXT}>
+          {MENU_RETRY_TEXT}
+        </Button>
       </div>
     );
   }
