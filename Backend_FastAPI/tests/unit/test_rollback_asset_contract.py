@@ -1495,11 +1495,55 @@ def _co_the_doi_tag(lenh: str, dv: str) -> bool:
     return False
 
 
+#: Script đổi ẢNH container của MỌI dịch vụ ứng dụng (Codex L2 lượt 2 SỬA 2): GỌI giữa phép so và ``up`` ⇒ phép so đã cũ.
+_DOI_ANH_SCRIPT = re.compile(r"(?:^|/)(?:deploy|rollback-up)\.sh$")
+_TIEN_TO_LENH = {"sudo", "bash", "sh", "exec", "time", "nohup", "env", "command", "source", "."}
+
+
+def _goi_script_doi_anh(lenh: str) -> bool:
+    """Lệnh GỌI ``deploy.sh`` / ``rollback-up.sh`` ở vị trí LỆNH của một đoạn (tách theo ``;`` ``&&`` ``||`` ``|`` ngoặc) — kể cả
+    bọc ``ssh prod '… && bash scripts/deploy.sh'``, có tiền tố ``bash`` / ``sudo`` / gán biến. Nhắc tên script trong câu
+    ``echo "… đi đường deploy.sh"`` KHÔNG phải gọi (tài liệu thật có hàng chục câu như thế)."""
+    for doan in re.split(r"&&|\|\||[;|(){}]", lenh):
+        tu = [t.strip("'\"") for t in doan.split()]
+        while tu and (tu[0] in _TIEN_TO_LENH or tu[0].startswith("-") or re.match(r"^[A-Za-z_]\w*=", tu[0])):
+            tu.pop(0)
+        if tu and _DOI_ANH_SCRIPT.search(tu[0]):
+            return True
+    return False
+
+
+def _dich_vu_cua_up(lenh: str, n):
+    """Dịch vụ ứng dụng mà một lệnh ``docker compose … up`` chạm (``up`` không tên dịch vụ = MỌI dịch vụ); không phải ``up`` ⇒
+    ``None``. MỘT chỗ đọc cho cả bộ dò ``up`` lẫn mốc "``up`` gần nhất" của ``_co_so_tag_truoc``."""
+    # "..." viết tắt cờ đứng giữa `docker compose` và `up` làm bộ dò lệnh con dừng sớm ⇒ bỏ token ấy trước khi dò.
+    doi_so = n._doi_so_lenh_up(re.sub(r"(?<!\S)(?:\.\.\.|…)(?!\S)", " ", lenh))
+    if doi_so is None:
+        return None
+    doi_so = [t.strip("'\"") for t in doi_so]  # lệnh bọc trong `ssh prod '…'`: token cuối mang dấu nháy
+    return doi_so, sorted(n._service_cua_up(doi_so, set(BON_DV)))
+
+
+def _la_moc_doi_container(lenh: str, dv: str, n) -> bool:
+    """Lệnh TẠO LẠI / đổi ảnh container ``qlts-<dv>-1``: một ``up`` chạm ``dv``, hoặc ``deploy.sh`` / ``rollback-up.sh`` (chạm cả
+    bốn dịch vụ). Phép so đứng TRƯỚC mốc ấy đã được "dùng" — container sau mốc có thể là ảnh khác (Codex L2 lượt 2 SỬA 2)."""
+    if _goi_script_doi_anh(lenh):
+        return True
+    up = _dich_vu_cua_up(lenh, n)
+    return up is not None and dv in up[1]
+
+
 def _co_so_tag_truoc(truoc: list, dv: str, n) -> bool:
     """Trong ``truoc`` (các lệnh ĐỨNG TRƯỚC ``up``, cùng khối, theo thứ tự) có phép so CHẶN giữa image ID của TAG Compose của
     ``dv`` (gán bằng lệnh CHẶN — tag thiếu thì biến không rỗng-bằng-rỗng) và ảnh container ``qlts-<dv>-1`` đang chạy hoặc dòng
-    ``dv`` của marker — mọi biến gán TRƯỚC phép so, và SAU lệnh cuối cùng có thể trỏ lại tag ấy."""
-    moc = max((i for i, l in enumerate(truoc) if _co_the_doi_tag(l, dv)), default=-1)
+    ``dv`` của marker — mọi biến gán TRƯỚC phép so, và SAU lệnh cuối cùng có thể trỏ lại tag ấy.
+
+    Codex L2 lượt 2 SỬA 2: mỗi ``up`` cần phép so RIÊNG — phép so phải đứng SAU cả ``up`` / ``deploy.sh`` / ``rollback-up.sh``
+    gần nhất chạm ``dv`` (``_la_moc_doi_container``). Trước đây phép so T+0:15 của dòng thời gian RUNBOOK (một khối) vẫn được tính
+    cho ``up`` T+3:15 dù giữa hai lần ``up`` đã deploy ảnh MỚI ⇒ xoá bản chép thứ hai (trông như thừa) mà R vẫn xanh."""
+    moc = max(
+        (i for i, l in enumerate(truoc) if _co_the_doi_tag(l, dv) or _la_moc_doi_container(l, dv, n)), default=-1
+    )
     tag, anh = set(), set()
     for l in truoc[moc + 1:]:
         m = n._GAN_ANH_TAG.match(l)
@@ -1565,12 +1609,10 @@ def _up_ung_dung_vi_pham(van_ban: str, ten_tep: str) -> tuple:
     lenh = _lenh_trong_khoi(van_ban)
     pham, gap, so_up, so_dat = [], [], 0, 0
     for vt, (so, khoi, l) in enumerate(lenh):
-        # "..." viết tắt cờ đứng giữa `docker compose` và `up` làm bộ dò lệnh con dừng sớm ⇒ bỏ token ấy trước khi dò.
-        doi_so = n._doi_so_lenh_up(re.sub(r"(?<!\S)(?:\.\.\.|…)(?!\S)", " ", l))
-        if doi_so is None:
+        up = _dich_vu_cua_up(l, n)
+        if up is None:
             continue
-        doi_so = [t.strip("'\"") for t in doi_so]  # lệnh bọc trong `ssh prod '…'`: token cuối mang dấu nháy
-        dv = sorted(n._service_cua_up(doi_so, set(BON_DV)))
+        doi_so, dv = up
         if not dv:
             continue
         so_up += 1
@@ -1665,7 +1707,27 @@ _MAU_UP = [
     ("n-so-o-khoi-khac", _KHOI % "\n".join((_GAN_TRUOC, _GAN_TAG, _SO_TAG)) + "\nvăn xuôi\n\n" + _KHOI % _UP_NB, _THIEU_SO),
     ("o-up-dich-vu-ngoai-ung-dung", _KHOI % (_F + " --profile candidate up -d --no-deps nginx-candidate"), None),
     ("p-lenh-trong-van-xuoi-khong-tinh", _UP_NB.replace(" --no-build", "") + "\n", None),
+    # Codex L2 lượt 2 SỬA 2 — mỗi `up` một phép so RIÊNG, đứng sau `up` / deploy.sh / rollback-up.sh gần nhất của cùng dịch vụ.
+    ("q-hai-up-mot-khoi-mot-phep-so", _KHOI % (_SACH + "\n" + _UP_NB), _THIEU_SO),
+    ("q2-deploy-sh-giua-so-va-up", _KHOI % _SACH.replace(_UP_NB, "bash scripts/deploy.sh\n" + _UP_NB), _THIEU_SO),
+    ("q3-rollback-up-sh-giua-so-va-up", _KHOI % _SACH.replace(
+        _UP_NB, "QLTS_ROLLBACK_TAG=pre-x bash scripts/rollback-up.sh apply\n" + _UP_NB), _THIEU_SO),
+    ("q4-ssh-deploy-sh-giua-so-va-up", _KHOI % _SACH.replace(
+        _UP_NB, "ssh prod 'cd /opt/qlts && bash scripts/deploy.sh'\n" + _UP_NB), _THIEU_SO),
+    ("r3-echo-nhac-deploy-sh-khong-phai-goi", _KHOI % _SACH.replace(
+        "DUNG LAI", "DUNG LAI — KHÔNG dựng lại, đi đường deploy.sh hoặc rollback-up.sh"), None),
+    ("r-hai-up-hai-phep-so", _KHOI % (_SACH + "\n" + _SACH), None),
+    ("r2-up-dich-vu-khac-khong-dung-phep-so", _KHOI % _SACH.replace(
+        _UP_NB, _F + " --profile candidate up -d --no-deps nginx-candidate\n" + _UP_NB), None),
 ]
+
+
+def test_b27_xv_moi_up_mot_phep_so_rieng_dong_bi_bat_la_up_thu_hai():
+    """Codex L2 lượt 2 SỬA 2 (khuôn dòng thời gian RUNBOOK T+0:15 / T+3:15): hai ``up`` backend cùng khối, một phép so ⇒ ĐÚNG
+    MỘT dòng phạm, ở ``up`` THỨ HAI (dòng 9 của mẫu); ``up`` thứ nhất vẫn đạt nhờ phép so của chính nó."""
+    pham, gap, so_up, so_dat = _up_ung_dung_vi_pham(_KHOI % (_SACH + "\n" + _UP_NB), "mau.md")
+    assert (gap, so_up, so_dat) == ([], 2, 1), (gap, so_up, so_dat)
+    assert len(pham) == 1 and pham[0].startswith("mau.md:9: ") and _THIEU_SO in pham[0], pham
 
 
 @pytest.mark.parametrize("ten,van_ban,ly_do", _MAU_UP, ids=[c[0] for c in _MAU_UP])
