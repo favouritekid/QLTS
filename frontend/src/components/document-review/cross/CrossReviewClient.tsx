@@ -126,7 +126,10 @@ export function CrossReviewClient() {
   const [selectedBatch, setSelectedBatch] = useState<string | null>(null)
   const [busyRow, setBusyRow] = useState<number | null>(null)
 
-  if (eligibility.isLoading) return <p className="text-sm text-muted-foreground">Đang kiểm quyền duyệt chéo…</p>
+  // Codex L2 lượt 2 SỬA 1: chờ theo `isPending` ("CHƯA có câu trả lời"), KHÔNG `isLoading` (= chờ VÀ đang tải). Trước cổng
+  // hydrate truy vấn bị tắt (`useCrossReviewEligibility`) ⇒ `isLoading` sai ⇒ trang từng nháy "Bạn chưa có quyền…" (vẽ ở máy
+  // chủ thì kéo tới khi hydrate xong). "Không quyền" chỉ hiện khi máy chủ ĐÃ trả `eligible ≠ true`.
+  if (eligibility.isPending) return <p className="text-sm text-muted-foreground">Đang kiểm quyền duyệt chéo…</p>
   if (eligibility.isError) {
     return (
       <p role="alert" className="text-sm text-destructive">
