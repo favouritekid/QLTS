@@ -49,8 +49,9 @@ describe("getDefaultDashboard", () => {
     expect(getDefaultDashboard("admin")).toBe("/dashboard");
   });
 
-  it("returns /dashboard for manager role", () => {
-    expect(getDefaultDashboard("manager")).toBe("/dashboard");
+  // Owner 05-12-2026 (a): Quản lý về trang Hiệu suất tuyển sinh (cũ: /dashboard — trang đó 403 với Quản lý).
+  it("returns /dashboard/officer for manager role", () => {
+    expect(getDefaultDashboard("manager")).toBe("/dashboard/officer");
   });
 
   // K6: kỳ vọng ĐỔI có chủ đích. Trước: vai lạ ra `/dashboard` (trang quản trị — fail-open). Giờ cùng bảng với proxy /

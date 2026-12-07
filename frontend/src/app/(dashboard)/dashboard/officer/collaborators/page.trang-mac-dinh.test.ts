@@ -45,7 +45,7 @@ describe("officer/collaborators/page.tsx — vai ngoài cán bộ về trang ch�
 
   it.each([
     ["admin", "REDIRECT:/dashboard"],
-    ["manager", "REDIRECT:/dashboard"],
+    ["manager", "REDIRECT:/dashboard/officer"], // owner 05-12-2026 (a) (cũ: /dashboard — trang 403 với Quản lý)
     ["accountant", "REDIRECT:/finance"], // R138 (cũ: /dashboard/officer — trang đó chặn Kế toán)
     ["collaborator", "REDIRECT:/ctv"],
     ["user", "REDIRECT:/notifications"],

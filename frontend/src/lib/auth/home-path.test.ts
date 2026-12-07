@@ -11,6 +11,9 @@
  *
  * R138 (owner, 04-12-2026): Kế toán về `/finance` thay cho `/dashboard/officer` (trang đó chặn Kế toán) — ca "NỢ K6 — Kế toán" đã
  * đảo thành ca khoá đích mới.
+ *
+ * Owner 05-12-2026 "chọn (a)" (dựng lại trên main sau L2, 07-12): Quản lý về `/dashboard/officer` thay cho `/dashboard` — trang
+ * `/dashboard` gọi `GET /api/admin/users/statistics`, máy chủ trả 403 cho Quản lý ⇒ "Không tải được trang" ngay sau đăng nhập.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -36,7 +39,7 @@ const boDongChuThich = (ma: string): string =>
 /** Vai → trang chủ, VIẾT TAY. */
 const BANG: Array<[string, string]> = [
   ["admin", "/dashboard"],
-  ["manager", "/dashboard"],
+  ["manager", "/dashboard/officer"], // owner 05-12-2026 (a); cũ: /dashboard (trang đó 403 với Quản lý)
   ["officer", "/dashboard/officer"],
   ["accountant", "/finance"],
   ["collaborator", "/ctv"],
@@ -92,7 +95,7 @@ describe("homePathForRole — bảng vai → trang chủ (viết tay)", () => {
 
 describe("homePathForRole — bất biến an toàn", () => {
   // Fail-open: vai lạ ở lại trang quản trị. Vòng: nhánh `/dashboard` của proxy tự đẩy vai ấy về chính `/dashboard`.
-  it.each(["officer", "accountant", "collaborator", "user", "vai_tu_tao", "", "constructor"])(
+  it.each(["manager", "officer", "accountant", "collaborator", "user", "vai_tu_tao", "", "constructor"])(
     "vai %j KHÔNG ở lại trang quản trị /dashboard (không fail-open, không vòng)",
     (vai) => {
       expect(homePathForRole(vai)).not.toBe("/dashboard");
@@ -123,6 +126,24 @@ describe("homePathForRole — bất biến an toàn", () => {
     expect(homePathForRole("accountant")).toBe("/finance");
     expect(hrefThay).toContain("/finance");
     expect(hrefThay).not.toContain("/dashboard/officer");
+  });
+
+  // Owner 05-12-2026 "chọn (a)" — trang chủ của Quản lý. Nguồn: phiên đăng nhập thật vai Quản lý trên production (nghiệm thu L1 05-12 và
+  // L2 07-12): `/dashboard` ⇒ "Không tải được trang" vì phía máy chủ Next gọi `GET /api/admin/users/statistics` ⇒ 403; `/dashboard/officer`
+  // máy chủ CHO Quản lý. Mỗi ca khoá MỘT bất biến, kỳ vọng viết tay.
+  describe("owner 05-12 — trang chủ của Quản lý", () => {
+    it("Quản lý đặt chân ở /dashboard/officer (Hiệu suất tuyển sinh)", () => {
+      expect(homePathForRole("manager")).toBe("/dashboard/officer");
+    });
+
+    it("Admin vẫn đặt chân ở /dashboard (đối chứng — việc đổi chỉ chạm Quản lý)", () => {
+      expect(homePathForRole("admin")).toBe("/dashboard");
+    });
+
+    it("Admin là vai DUY NHẤT ở lại /dashboard: không vai chuẩn nào khác có trang chủ /dashboard", () => {
+      const oLai = ["admin", "manager", "officer", "accountant", "collaborator", "user"].filter((v) => homePathForRole(v) === "/dashboard");
+      expect(oLai).toEqual(["admin"]);
+    });
   });
 });
 
