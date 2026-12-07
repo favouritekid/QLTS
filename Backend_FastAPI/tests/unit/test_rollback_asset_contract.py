@@ -1428,86 +1428,251 @@ def test_b27_xv_nguon_rollback_up_mang_du_co_compose_va_preflight_khong_goi_g4()
     assert "nav_contract_gate" not in pre and "rollback-up" not in pre, "G4 không chạy trong preflight (V-B40)"
 
 
-# --- B27[xv] lượt L2 (NỢ L1b §14 Q1) — đường tay "chỉ deploy backend" phải qua cổng hợp đồng menu, hoặc bị cấm -----------
+# --- B27[xv] lượt L2 + SỬA Codex L2 lượt 1 (owner 07-12: Q2 (b), Q3 bỏ miễn trừ g4) — `up` dịch vụ ứng dụng GÕ TAY ------
 #: Tài liệu vận hành + hướng dẫn agent mà người trực / agent chép lệnh ra chạy trên production.
 TAI_LIEU_LENH_TAY = (DUONG_GUIDE, DUONG_RUNBOOK, DUONG_CLAUDE_MD, _GOC / "AGENTS.md")
-PHIA_BACKEND = ("backend", "celery-worker", "celery-beat")
 
 
-def _dich_vu_trong(lenh: str, ten: tuple) -> set:
-    return {s for s in ten if re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(s), lenh)}
+def _nguon_chung():
+    """Bộ nhận dạng DÙNG CHUNG với guard MFA pha B (``test_nginx_template_packaging.py``, L1b lượt 2) — MỘT nguồn (§7):
+    ``_doi_so_lenh_up`` / ``_service_cua_up`` (mọi cách viết ``up``, cờ có giá trị), ``_GAN_ANH_TAG`` + ``_la_tag_compose``
+    (tag Compose KHỚP NGUYÊN VẸN ``qlts-<dv>`` / ``qlts-<dv>:latest``), ``_GAN_ANH_CONTAINER``, ``_GAN_TU_LENH`` (marker),
+    ``_SO_BANG_HAI_BIEN`` (``=`` / ``==``, KHÔNG ``!=``), ``_la_lenh_chan`` (nhánh hỏng ``exit`` khác 0).
+    Nạp MUỘN và đổi ``skip`` lúc nạp (``_tim_goc`` không thấy gốc repo) thành ĐỎ: hai ca dưới không được im lặng bị bỏ qua."""
+    try:
+        from tests.unit import test_nginx_template_packaging as n
+    except (Exception, pytest.skip.Exception) as e:  # `Skipped` của pytest KHÔNG phải `Exception`
+        raise AssertionError("không nạp được bộ nhận dạng chung test_nginx_template_packaging: %r" % (e,)) from None
+    return n
 
 
-def _up_backend_le_khong_qua_cong(van_ban: str) -> list:
-    """Lệnh trong khối mã (nối dòng ``\\``, theo THỨ TỰ tài liệu — kể cả khi build và ``up`` nằm ở hai khối khác nhau):
-    sau một ``compose … build`` dựng phía backend mà KHÔNG dựng ``frontend`` (mã backend mới, giao diện cũ), một ``compose …
-    up`` chạm phía backend chỉ được chạy nếu GIỮA hai lệnh có bước ``nav_contract_gate.py g4`` (so số giao diện đòi với hằng
-    backend). Không có ⇒ vi phạm. Build đủ bốn ảnh từ cùng một cây (có ``frontend``) ⇒ hai phía cùng mã, ca B30 G1 đã khoá
-    hai số BẰNG nhau. ``up`` không có build phía backend đứng trước (dựng lại cùng ảnh — cần gạt, xoay bí mật) không thuộc
-    phạm vi khoá này."""
-    pham, build_le, co_cong = [], None, False
-    for _, lenh in _lenh_noi_dong(_khoi_ma(van_ban)):
-        if "..." in lenh:
+def _lenh_trong_khoi(van_ban: str) -> list:
+    """[(số dòng đầu, chỉ số khối ```, lệnh)] — chỉ dòng TRONG khối mã; nối ``\\``; bỏ dòng chú thích và chú thích cuối dòng
+    (``\\s+#``, như ``_lenh_ghep_trong_tai_lieu``). KHÁC ``_lenh_noi_dong``: GIỮ phần trong nháy — phép so
+    (``"$TAG_BE" = "$TRUOC_BE"``, ``'{{.Id}}'``) nằm trong nháy, lệnh bọc trong ``ssh prod '…'`` cũng vậy (NỢ Codex L2 lượt 1).
+    KHÔNG bỏ dòng có "..." và KHÔNG có van thoát nào (bản trước bỏ qua mọi dòng có "..." ⇒ lọt)."""
+    ra, trong, khoi, dem, dau = [], False, 0, "", None
+    for so, d in enumerate(van_ban.splitlines(), 1):
+        if d.lstrip().startswith("```"):
+            if dem.strip():
+                ra.append((dau, khoi, re.sub(r"\s+", " ", dem).strip()))
+            dem, dau = "", None
+            khoi += 0 if trong else 1
+            trong = not trong
             continue
-        if re.search(r"nav_contract_gate\.py\s+g4\b", lenh):
-            co_cong = True
+        if not trong or d.lstrip().startswith("#"):
             continue
-        if "compose" not in lenh:
+        d = re.split(r"\s+#", d, maxsplit=1)[0].rstrip()
+        if dau is None:
+            dau = so
+        if d.endswith("\\"):
+            dem += d[:-1] + " "
             continue
-        la_up = re.search(r"\sup(\s|$)", lenh) is not None
-        if la_up and re.search(r"\s--build(\s|$)", lenh):  # `up --build` = build + up trong MỘT lệnh, không chỗ chen cổng
-            dv = _dich_vu_trong(lenh.split(" up", 1)[1], PHIA_BACKEND + ("frontend",))
-            if dv & set(PHIA_BACKEND) and "frontend" not in dv:
-                pham.append("`%s` (up --build riêng phía backend)" % lenh[:160])
-            continue
-        if re.search(r"\sbuild(\s|$)", lenh):
-            sau_build = lenh.split(" build", 1)[1]
-            dv = _dich_vu_trong(sau_build, PHIA_BACKEND + ("frontend",))
-            if dv:  # build chỉ nginx không đổi phía ứng dụng
-                build_le = lenh if (dv & set(PHIA_BACKEND)) and "frontend" not in dv else None
-                co_cong = False
-            continue
-        if la_up and build_le and not co_cong and _dich_vu_trong(lenh, PHIA_BACKEND):
-            pham.append("`%s` sau `%s`" % (lenh[:160], build_le[:120]))
-    return pham
+        lenh = re.sub(r"\s+", " ", dem + d).strip()
+        if lenh:
+            ra.append((dau, khoi, lenh))
+        dem, dau = "", None
+    return ra
 
 
-def test_b27_xv_khong_up_backend_le_sau_build_khong_qua_cong():
-    """Từ lượt L2 giao diện đòi hợp đồng menu > 0. Đường tay build + ``up`` riêng backend đi vòng G2 / G3 của
-    ``scripts/deploy.sh`` ⇒ backend mang ``NAV_CONTRACT_VERSION`` thấp hơn số giao diện đang chạy đòi ⇒ menu sai với mọi
-    người, không log. Codex L1b lượt 1–2: guard PHẢI có mặt trước lần đầu ``nav-contract.json`` đòi > 0 (chính lượt L2)."""
+#: Lệnh có thể trỏ lại TAG giữa phép so và ``up`` (NỢ Codex L2 lượt 1: ``docker build`` trần): đứng SAU phép so ⇒ phép so
+#: mất giá trị, phải so lại.
+_DOI_TAG_DOCKER = re.compile(
+    r"\bdocker\s+(?:buildx\s+build|image\s+(?:build|tag|pull|load|import)|build|tag|pull|load|import)\b"
+)
+_DOI_TAG_COMPOSE = re.compile(r"\bdocker\s+compose\b[^;&|)]*?\s(?:build|pull)(?![\w-])(?P<dv>[^;&|)]*)")
+_GAN_BIEN = re.compile(r"^\s*(?:export\s+|local\s+|readonly\s+)?(?P<bien>[A-Za-z_]\w*)=")
+
+
+def _co_the_doi_tag(lenh: str, dv: str) -> bool:
+    if _DOI_TAG_DOCKER.search(lenh):
+        ten = {t.split(":")[0] for t in re.findall(r"qlts-[\w.-]+", lenh)}
+        return not ten or ("qlts-" + dv) in ten  # không đọc ra tên ảnh ⇒ coi như chạm mọi tag
+    for m in _DOI_TAG_COMPOSE.finditer(lenh):
+        ds = [t.strip("'\"") for t in m.group("dv").split() if not t.startswith("-")]
+        if not ds or dv in ds:
+            return True
+    return False
+
+
+def _co_so_tag_truoc(truoc: list, dv: str, n) -> bool:
+    """Trong ``truoc`` (các lệnh ĐỨNG TRƯỚC ``up``, cùng khối, theo thứ tự) có phép so CHẶN giữa image ID của TAG Compose của
+    ``dv`` (gán bằng lệnh CHẶN — tag thiếu thì biến không rỗng-bằng-rỗng) và ảnh container ``qlts-<dv>-1`` đang chạy hoặc dòng
+    ``dv`` của marker — mọi biến gán TRƯỚC phép so, và SAU lệnh cuối cùng có thể trỏ lại tag ấy."""
+    moc = max((i for i, l in enumerate(truoc) if _co_the_doi_tag(l, dv)), default=-1)
+    tag, anh = set(), set()
+    for l in truoc[moc + 1:]:
+        m = n._GAN_ANH_TAG.match(l)
+        if m and n._la_tag_compose(m.group("dich").strip("'\""), dv) and n._la_lenh_chan(l):
+            tag.add(m.group("bien"))
+            anh.discard(m.group("bien"))
+            continue
+        m = n._GAN_ANH_CONTAINER.match(l)
+        if m and m.group("dich").strip("'\"") == "qlts-%s-1" % dv:
+            anh.add(m.group("bien"))
+            tag.discard(m.group("bien"))
+            continue
+        m = n._GAN_TU_LENH.match(l)
+        if m and "marker" in m.group("than").lower() and re.search(r"[\"']%s[\"']" % re.escape(dv), m.group("than")):
+            anh.add(m.group("bien"))
+            tag.discard(m.group("bien"))
+            continue
+        m = _GAN_BIEN.match(l)
+        if m:  # gán lại bằng thứ khác ⇒ giá trị đã đo mất
+            tag.discard(m.group("bien"))
+            anh.discard(m.group("bien"))
+            continue
+        if n._la_lenh_chan(l):
+            for so_sanh in n._SO_BANG_HAI_BIEN.finditer(l.split("||", 1)[0]):
+                cap = {so_sanh.group("a"), so_sanh.group("b")}
+                if cap & tag and cap & anh:
+                    return True
+    return False
+
+
+#: Ngoại lệ ĐÓNG — (tên tệp, lệnh ``up`` NGUYÊN VĂN đã gộp khoảng trắng) ➜ vế được miễn. Mỗi cặp phải gặp ĐÚNG MỘT lần
+#: (chết ⇒ dọn; chép lần hai, hay chép sang tệp khác ⇒ đỏ).
+_UP_CA_HE = (
+    "docker compose -f docker-compose.yml --env-file .env.production --profile production "
+    "up -d --wait postgres redis backend celery-worker celery-beat frontend"
+)
+_NGOAI_LE_UP_UNG_DUNG = {
+    # Bật CẢ HỆ: khối đọc-hiểu Step 4 / 7 của deploy.sh (GUIDE, ngay sau `build` đủ năm ảnh) và tóm tắt "Production" của
+    # CLAUDE.md. Lần bật đầu KHÔNG có container đang chạy để so; mọi lần ĐỔI ẢNH đi qua scripts/deploy.sh (G2 / G3, Step 3b).
+    ("PRODUCTION_DEPLOY_GUIDE.md", _UP_CA_HE): "ca-hai-ve",
+    ("CLAUDE.md", _UP_CA_HE): "ca-hai-ve",
+    # DEV: không `-f`, Compose tự nạp docker-compose.override.yml — không phải lệnh production.
+    ("CLAUDE.md", "docker compose up -d"): "ca-hai-ve",
+    # GUIDE mục 6b "đường B" bước 3 — ĐANG CẤM chạy trên production (R152). `--no-build` + so container↔marker trước / sau
+    # đã có; so TAG là NỢ owner ngoài L1b (bàn giao L1b §23.3) — cùng lệnh với `_NGOAI_LE_KHONG_SO_TAG` của guard MFA.
+    (
+        "PRODUCTION_DEPLOY_GUIDE.md",
+        "docker compose -f docker-compose.yml --env-file .env.production --profile production "
+        "up -d --no-deps --no-build --wait celery-worker",
+    ): "chi-ve-so-tag",
+}
+
+
+def _up_ung_dung_vi_pham(van_ban: str, ten_tep: str) -> tuple:
+    """Mọi lệnh ``docker compose … up`` chạm backend / celery-worker / celery-beat / frontend (``up`` không tên dịch vụ = MỌI
+    dịch vụ) trong khối mã phải (i) có ``--no-build`` VÀ (ii) đứng SAU — CÙNG khối, đơn vị người trực chép — một phép so CHẶN
+    ``[ "$TAG" = "$ANH" ] || { …; exit 1; }`` cho ĐÚNG từng dịch vụ ấy (``_co_so_tag_truoc``). ``up`` qua
+    ``docker-compose.rollback.yml`` ⇒ đỏ thẳng: lùi CHỈ qua scripts/rollback-up.sh. KHÔNG còn miễn trừ "có
+    ``nav_contract_gate.py g4`` trước ``up``" (owner Q3 07-12): g4 so HỢP ĐỒNG, không so ẢNH; dán tay ``g4 … || true`` hay
+    ``g4 …; up`` thì lệnh sau vẫn chạy.
+    → (phạm, ngoại lệ đã gặp, số ``up`` chạm dịch vụ ứng dụng, số ``up`` qua ĐỦ hai vế mà không nhờ ngoại lệ)."""
+    n = _nguon_chung()
+    lenh = _lenh_trong_khoi(van_ban)
+    pham, gap, so_up, so_dat = [], [], 0, 0
+    for vt, (so, khoi, l) in enumerate(lenh):
+        # "..." viết tắt cờ đứng giữa `docker compose` và `up` làm bộ dò lệnh con dừng sớm ⇒ bỏ token ấy trước khi dò.
+        doi_so = n._doi_so_lenh_up(re.sub(r"(?<!\S)(?:\.\.\.|…)(?!\S)", " ", l))
+        if doi_so is None:
+            continue
+        doi_so = [t.strip("'\"") for t in doi_so]  # lệnh bọc trong `ssh prod '…'`: token cuối mang dấu nháy
+        dv = sorted(n._service_cua_up(doi_so, set(BON_DV)))
+        if not dv:
+            continue
+        so_up += 1
+        noi = "%s:%d" % (ten_tep, so)
+        if "docker-compose.rollback.yml" in l:
+            pham.append("%s: `up` %s gõ tay qua docker-compose.rollback.yml — lùi CHỈ qua scripts/rollback-up.sh" % (noi, dv))
+            continue
+        khoa = (ten_tep, l)
+        mien = _NGOAI_LE_UP_UNG_DUNG.get(khoa)
+        if mien:
+            gap.append(khoa)
+        if mien == "ca-hai-ve":
+            continue
+        loi = []
+        if "--no-build" not in doi_so:
+            loi.append("%s: `up` chạm %s thiếu `--no-build` (thiếu thì `up` có thể DỰNG ảnh mới)" % (noi, ", ".join(dv)))
+        if mien != "chi-ve-so-tag":
+            truoc = [x for _, k, x in lenh[:vt] if k == khoi]
+            loi += [
+                "%s: `up` chạm %s mà TRƯỚC nó, cùng khối, không có phép so CHẶN image ID của TAG qlts-%s:latest với ảnh "
+                "container đang chạy / marker" % (noi, s, s)
+                for s in dv
+                if not _co_so_tag_truoc(truoc, s, n)
+            ]
+        pham += loi
+        so_dat += 0 if (loi or mien) else 1
+    return pham, gap, so_up, so_dat
+
+
+def test_b27_xv_up_ung_dung_go_tay_phai_no_build_va_so_tag():
+    """Owner 07-12 (Q2 (b)): ``up`` gõ tay CHỈ được đổi ENV, không được đổi ẢNH. Thiếu ``--no-build`` thì ``up`` có thể DỰNG
+    ảnh mới; có ``--no-build`` thì Compose tạo container từ TAG ``qlts-<dv>:latest`` — mà một lượt deploy.sh dừng sau Step 4
+    (build) để lại tag trỏ ẢNH ỨNG VIÊN chưa qua G3 trong khi container đang chạy vẫn ảnh cũ. Cần gạt đóng băng (RUNBOOK
+    §6.1b) chạy đúng lúc ấy là đưa ảnh ứng viên lên (backend tự ``alembic upgrade head``) — đi vòng G2 / G3 và Step 3b, không
+    log nào báo. Q3: bỏ miễn trừ g4. Từ lượt L2 giao diện đòi hợp đồng menu > 0 (neo giữ)."""
     doi = json.loads((_GOC / "frontend" / "nav-contract.json").read_text(encoding="utf-8"))["required_nav_contract"]
     assert doi > 0, "giao diện chưa đòi hợp đồng — khoá này vẫn phải chạy (NỢ L1b), nhưng neo L2 đã đổi"
-    pham, so_lenh = [], 0
+    pham, gap, so_up, so_dat, so_compose = [], [], 0, 0, 0
     for duong in TAI_LIEU_LENH_TAY:
         assert duong.is_file(), "thiếu %s" % duong
         van_ban = _doc(duong)
-        so_lenh += sum(1 for _, l in _lenh_noi_dong(_khoi_ma(van_ban)) if "compose" in l)
-        pham += ["%s: %s" % (duong.name, p) for p in _up_backend_le_khong_qua_cong(van_ban)]
-    assert so_lenh >= 20, "bộ đọc lệnh đã mù: %d lệnh compose" % so_lenh  # neo: không xanh rỗng
-    assert not pham, "đường tay build + `up` riêng backend không qua cổng hợp đồng menu:\n  " + "\n  ".join(pham)
+        so_compose += sum(1 for _, _, l in _lenh_trong_khoi(van_ban) if "docker compose" in l)
+        p, g, u, d = _up_ung_dung_vi_pham(van_ban, duong.name)
+        pham, gap, so_up, so_dat = pham + p, gap + g, so_up + u, so_dat + d
+    # Thứ tự khẳng định: phạm TRƯỚC (đỏ đúng lý do), rồi neo, rồi ngoại lệ.
+    assert not pham, "`up` gõ tay chạm dịch vụ ứng dụng không chứng minh được là CHỈ đổi env:\n  " + "\n  ".join(pham)
+    # neo — không xanh rỗng (đếm 07-12: 11 `up` chạm dịch vụ ứng dụng, 7 qua đủ hai vế: RUNBOOK 5, CLAUDE.md 1, GUIDE MFA 1)
+    assert so_compose >= 20, "bộ đọc lệnh đã mù: %d lệnh compose" % so_compose
+    assert so_up >= 10 and so_dat >= 7, "bộ đọc `up` đã mù: %d `up` chạm dịch vụ ứng dụng, %d qua đủ hai vế" % (so_up, so_dat)
+    assert sorted(gap) == sorted(_NGOAI_LE_UP_UNG_DUNG), (
+        "ngoại lệ phải gặp ĐÚNG MỘT lần mỗi cặp (chết ⇒ dọn; chép lần hai ⇒ đỏ): %s" % gap
+    )
 
 
 _KHOI = "```bash\n%s\n```\n"
-_BUILD_BE = "docker compose -f docker-compose.yml --env-file .env.production --profile production \\\n    build backend celery-worker celery-beat"
-_UP_BE = "docker compose -f docker-compose.yml --env-file .env.production --profile production up -d backend celery-worker celery-beat"
-_CONG = "python3 -I scripts/nav_contract_gate.py g4 --frontend-contract fc.json --manifest-absent --backend-contract nc.py"
+_F = "docker compose -f docker-compose.yml --env-file .env.production --profile production"
+_CHAN = ' \\\n    || { echo "DUNG LAI"; exit 1; }'
+_GAN_TRUOC = "TRUOC_BE=$(docker inspect -f '{{.Image}}' qlts-backend-1)" + _CHAN
+_GAN_TAG = "TAG_BE=$(docker image inspect -f '{{.Id}}' qlts-backend:latest)" + _CHAN
+_SO_TAG = '[ -n "$TRUOC_BE" ] && [ "$TAG_BE" = "$TRUOC_BE" ]' + _CHAN
+_UP_NB = _F + " up -d --no-deps --no-build --wait backend"
+_SACH = "\n".join((_GAN_TRUOC, _GAN_TAG, _SO_TAG, _UP_NB))
+_G4 = "python3 -I scripts/nav_contract_gate.py g4 --frontend-contract fc.json --manifest-absent --backend-contract nc.py"
+_THIEU_NB = "thiếu `--no-build`"
+_THIEU_SO = "không có phép so CHẶN"
+
+#: (tên, văn bản, lý do đỏ — None = sạch). Mỗi mẫu âm vi phạm ĐÚNG MỘT bất biến; mọi dòng phạm phải mang ĐÚNG lý do ấy.
+_MAU_UP = [
+    ("sach-so-container", _KHOI % _SACH, None),
+    ("sach-so-marker", _KHOI % "\n".join((
+        "MARKER=/opt/qlts-ops/rollback/last-deploy.marker",
+        "GHI_BE=$(awk -F'\\t' '$1==\"backend\"{print $2}' \"$MARKER\")",
+        _GAN_TAG, '[ "$TAG_BE" = "$GHI_BE" ]' + _CHAN, _UP_NB)), None),
+    ("a-up-thieu-no-build", _KHOI % _SACH.replace(" --no-build", ""), _THIEU_NB),
+    ("a2-up-build-mot-lenh", _KHOI % _SACH.replace("--no-build", "--build"), _THIEU_NB),
+    ("b-no-build-thieu-so-anh", _KHOI % "\n".join((_GAN_TRUOC, _GAN_TAG, _UP_NB)), _THIEU_SO),
+    ("c-so-backend-up-celery-beat", _KHOI % _SACH.replace("--wait backend", "--wait celery-beat"), "chạm celery-beat mà TRƯỚC"),
+    ("d-g4-or-true-roi-up", _KHOI % (_G4 + " || true\n" + _UP_NB), _THIEU_SO),
+    ("d2-g4-cham-phay-up-cung-dong", _KHOI % (_G4 + "; " + _UP_NB), _THIEU_SO),
+    ("e-so-khong-chan", _KHOI % _SACH.replace(_SO_TAG, _SO_TAG.replace(" exit 1;", "")), _THIEU_SO),
+    ("f-so-truoc-khi-gan", _KHOI % "\n".join((_SO_TAG, _GAN_TRUOC, _GAN_TAG, _UP_NB)), _THIEU_SO),
+    ("g-docker-build-tran-giua-so-va-up", _KHOI % _SACH.replace(
+        _UP_NB, "docker build -t qlts-backend:latest Backend_FastAPI\n" + _UP_NB), _THIEU_SO),
+    ("h-ssh-prod-boc-nhay", _KHOI % ("ssh prod 'cd /opt/qlts && " + _UP_NB + "'"), _THIEU_SO),
+    ("i-so-tag-lui-khong-phai-tag-compose", _KHOI % _SACH.replace("qlts-backend:latest", "qlts-backend:pre-x"), _THIEU_SO),
+    ("j-gan-tag-khong-chan", _KHOI % _SACH.replace(_GAN_TAG, _GAN_TAG.replace(_CHAN, "")), _THIEU_SO),
+    ("k-up-qua-tep-rollback", _KHOI % _SACH.replace(_F, _F.replace("-f docker-compose.yml", "-f docker-compose.yml -f "
+                                                                       "docker-compose.rollback.yml")), "rollback-up.sh"),
+    ("l-up-khong-ten-dich-vu-la-moi-dich-vu", _KHOI % _SACH.replace("--wait backend", "--wait"), _THIEU_SO),
+    ("m-ba-cham-giua-co-va-up", _KHOI % _SACH.replace(_UP_NB, "docker compose -f docker-compose.yml ... up -d --no-deps "
+                                                              "--wait backend"), _THIEU_NB),
+    ("n-so-o-khoi-khac", _KHOI % "\n".join((_GAN_TRUOC, _GAN_TAG, _SO_TAG)) + "\nvăn xuôi\n\n" + _KHOI % _UP_NB, _THIEU_SO),
+    ("o-up-dich-vu-ngoai-ung-dung", _KHOI % (_F + " --profile candidate up -d --no-deps nginx-candidate"), None),
+    ("p-lenh-trong-van-xuoi-khong-tinh", _UP_NB.replace(" --no-build", "") + "\n", None),
+]
 
 
-@pytest.mark.parametrize(
-    "ten,van_ban,dat",
-    [
-        ("build-up-le-cung-khoi", _KHOI % (_BUILD_BE + "\n" + _UP_BE), False),
-        ("build-va-up-o-hai-khoi", _KHOI % _BUILD_BE + "\nvăn xuôi\n\n" + _KHOI % _UP_BE, False),
-        ("up-chi-celery-sau-build-le", _KHOI % (_BUILD_BE + "\ndocker compose up -d --no-deps celery-beat"), False),
-        ("cong-g4-giua-build-va-up", _KHOI % (_BUILD_BE + "\n" + _CONG + "\n" + _UP_BE), True),
-        ("cong-chi-doc-giao-dien-khong-du", _KHOI % (_BUILD_BE + "\npython3 -I scripts/nav_contract_gate.py doc-giao-dien x\n" + _UP_BE), False),
-        ("cong-dat-TRUOC-build", _KHOI % (_CONG + "\n" + _BUILD_BE + "\n" + _UP_BE), False),
-        ("build-du-bon-anh", _KHOI % (_BUILD_BE + " frontend nginx\n" + _UP_BE), True),
-        ("up-khong-build-dung-lai-anh", _KHOI % _UP_BE, True),
-        ("up-build-mot-lenh", _KHOI % _UP_BE.replace("up -d", "up -d --build"), False),
-        ("lenh-trong-van-xuoi-khong-tinh", _BUILD_BE.replace("\\\n    ", "") + "\n" + _UP_BE + "\n", True),
-    ],
-)
-def test_b27_xv_bo_do_up_backend_le_mau(ten, van_ban, dat):
-    assert (_up_backend_le_khong_qua_cong(van_ban) == []) is dat, (ten, _up_backend_le_khong_qua_cong(van_ban))
+@pytest.mark.parametrize("ten,van_ban,ly_do", _MAU_UP, ids=[c[0] for c in _MAU_UP])
+def test_b27_xv_bo_do_up_ung_dung_mau(ten, van_ban, ly_do):
+    pham, gap, _, _ = _up_ung_dung_vi_pham(van_ban, "mau.md")
+    assert gap == [], (ten, gap)
+    if ly_do is None:
+        assert pham == [], (ten, pham)
+    else:
+        assert pham and all(ly_do in p for p in pham), (ten, ly_do, pham)
