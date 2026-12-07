@@ -3,7 +3,7 @@
  * MSW. Chỉ giả `useAuth` (đọc THẲNG kho phiên — cùng người với khoá ba cờ) và `next/navigation`; không giả hook / hàm nào của
  * chuỗi lọc. Máy chủ giả trả theo người đang ở kho phiên (mô phỏng cookie).
  *
- * Ca: F-L2-1, 2, 3, 4 (×10), 5c, 5d, 5e, 5l (×2), 5f, 5g, 5i, 5j, 6, 17a, 17b, 17c, 17d, 17e.
+ * Ca: F-L2-1, 2, 3, 4 (×10), 4b (403 buộc đổi mật khẩu, 07-12), 5c, 5d, 5e, 5l (×2), 5f, 5g, 5i, 5j, 6, 17a, 17b, 17c, 17d, 17e.
  * 5l, 17d, 17e thêm sau đối chiếu bản phá 07-12 (v05, v19 lọt mọi cổng) — mỗi ca ghi lý do ngay trên nó.
  */
 import { Profiler, useLayoutEffect } from "react"
@@ -156,6 +156,29 @@ describe("useVisibleNavigation — bước 3 quyền máy chủ: chỉ thu hẹp
     await waitFor(() => expect(may.so()).toBeGreaterThanOrEqual(1))
     await waitFor(() => expect(trangThai()).toBe("error"))
     expect(mucHienTai()).toEqual([])
+  })
+
+  // Tài khoản bị buộc đổi mật khẩu (403 mã PASSWORD_CHANGE_REQUIRED): trạng thái RIÊNG (câu chữ + không nút ở thanh bên), nhưng về
+  // QUYỀN y hệt `error` — ẩn mọi mục bản kê, kể cả Admin. Ca 403 trần ở bảng LOI phía trên vẫn là `error` (không nới quá tay).
+  it("F-L2-4b 403 PASSWORD_CHANGE_REQUIRED ⇒ password_change_required (không phải error), ẩn mọi mục bản kê — kể cả Admin; không tự hỏi lại", async () => {
+    window.history.pushState({}, "", "/settings")
+    try {
+      datNguoiTrongKho(nguoiThu(1, "admin"))
+      const may = mocMenuMayChu({
+        kieu: "ma",
+        ma: 403,
+        than: { detail: { code: "PASSWORD_CHANGE_REQUIRED", message: "Bạn phải đổi mật khẩu" } },
+      })
+      dung()
+      await waitFor(() => expect(trangThai()).toBe("password_change_required"))
+      expect(mucHienTai()).toEqual([])
+      await choNhip(200)
+      expect(may.so()).toBe(1)
+      expect(trangThai()).toBe("password_change_required")
+      expect(mucHienTai()).toEqual([])
+    } finally {
+      window.history.pushState({}, "", "/")
+    }
   })
 
   it.each([

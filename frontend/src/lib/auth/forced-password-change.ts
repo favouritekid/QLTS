@@ -47,6 +47,26 @@ export function isPasswordChangeRequiredBody(body: unknown): boolean {
 }
 
 /**
+ * Một LỖI request (Axios) có phải 403 "phải đổi mật khẩu" của backend không: `response.status === 403` VÀ thân là
+ * `{"detail": {"code": "PASSWORD_CHANGE_REQUIRED", ...}}`. MỘT vị từ cho interceptor (`client.ts`) lẫn truy vấn menu
+ * (`useNavigationPermissions`) — 403 khác (CSRF, thiếu quyền...) và cùng mã ở status khác KHÔNG tính.
+ *
+ * Nhận `unknown` (lỗi mạng không có `response`, lỗi Zod, giá trị lạ ⇒ `false`); không import axios để giữ tệp này chạy được
+ * cả ở Server Component.
+ */
+export function isPasswordChangeRequiredError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null || !("response" in error)) {
+    return false;
+  }
+  const response = (error as { response: unknown }).response;
+  if (typeof response !== "object" || response === null) {
+    return false;
+  }
+  const { status, data } = response as { status?: unknown; data?: unknown };
+  return status === 403 && isPasswordChangeRequiredBody(data);
+}
+
+/**
  * Đang ở chính trang form chưa. Ở đó KHÔNG điều hướng nữa: khung dashboard
  * (thông báo, sidebar…) vẫn gọi API nghiệp vụ và nhận 403 — mỗi lần chuyển
  * trang lại tải khung ấy, tức vòng lặp tải lại vô hạn.

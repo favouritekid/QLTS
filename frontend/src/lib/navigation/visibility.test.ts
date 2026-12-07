@@ -14,6 +14,7 @@ import {
   filterNavigation,
   filterNavigationByRole,
   filterNavigationByServerFlags,
+  filterNavigationByServerPermissions,
   findNavLabel,
   findOwnerNavItem,
   flattenNavigation,
@@ -109,6 +110,28 @@ describe("filterNavigationByRole / filterNavigationByServerFlags — đệ quy t
   it("navigationHasFlag nhìn cả trang con", () => {
     expect(navigationHasFlag(GIA, "cross-review")).toBe(true)
     expect(navigationHasFlag(GIA, "document-batches")).toBe(false)
+  })
+})
+
+/**
+ * Bước 3: chỉ `ready` mới có tập `href`; MỌI trạng thái khác — kể cả `password_change_required` (tài khoản bị buộc đổi mật khẩu,
+ * gói menu 07-12) — ẨN mọi mục, kể cả với admin và khi mọi cờ máy chủ bật. Trạng thái mới KHÔNG được thành đường lọt menu.
+ */
+describe("filterNavigationByServerPermissions — trạng thái không phải ready ⇒ ẩn mọi mục (cấu hình thật)", () => {
+  it.each<[string, ServerNavPermission]>([
+    ["idle", { status: "idle" }],
+    ["loading", { status: "loading" }],
+    ["error", { status: "error" }],
+    ["password_change_required", { status: "password_change_required" }],
+  ])("%s ⇒ không mục nào (bước 3 riêng lẫn cả chuỗi vai → cờ → quyền, admin, mọi cờ bật)", (_ten, perm) => {
+    expect(hrefs(filterNavigationByServerPermissions(navigationConfig.groups, perm))).toEqual([])
+    expect(hrefs(filterNavigation(navigationConfig.groups, "admin", BAT_HET, perm))).toEqual([])
+  })
+
+  it("đối chứng: ready với đủ href ⇒ có mục (hai ca trên không xanh rỗng vì cấu hình rỗng)", () => {
+    const ready = choHet(navigationConfig.groups)
+    expect(hrefs(filterNavigationByServerPermissions(navigationConfig.groups, ready)).length).toBeGreaterThan(0)
+    expect(hrefs(filterNavigation(navigationConfig.groups, "admin", BAT_HET, ready))).toContain("/leads")
   })
 })
 
