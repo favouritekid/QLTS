@@ -175,12 +175,21 @@ const exactRouteMap = new Map<string, RouteConfig>(
 );
 
 /**
+ * Route KHÔNG tham số khớp NGUYÊN VĂN `pathname` (tra đúng `exactRouteMap`), không xét route động. Trang chi tiết có tham số
+ * (`/leads/12`) ⇒ `null`: một nhãn tĩnh phủ lên mọi hồ sơ làm các mục "Gần đây" / Ctrl+K trùng nhau. Dùng khi chỉ cần nhãn của
+ * trang CỐ ĐỊNH (vd. trang tài khoản).
+ */
+export function getExactRouteConfig(pathname: string): RouteConfig | null {
+  return exactRouteMap.get(pathname) ?? null;
+}
+
+/**
  * Get route config by pathname
  * Handles dynamic routes with parameters
  */
 export function getRouteConfig(pathname: string): RouteConfig | null {
   // O(1) exact match first via Map
-  const exactMatch = exactRouteMap.get(pathname);
+  const exactMatch = getExactRouteConfig(pathname);
   if (exactMatch) return exactMatch;
 
   // Match dynamic routes using pre-compiled RegExp patterns
