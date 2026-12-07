@@ -1537,7 +1537,7 @@ def _ten_dich_vu_up(doi_so: list, tap: set, n) -> set:
     NỢ Codex rà nợ ``--no-deps`` mục 5: ``up -d --no-build "$DV"`` / ``${DV}`` / backtick / ``$(…)`` trước đây không đọc ra dịch
     vụ nào ⇒ cả guard (d) lẫn vế ``--no-deps`` bỏ qua lệnh. Giá trị của cờ (``--wait-timeout "$T"``) KHÔNG phải tên dịch vụ ⇒
     không mở rộng (vị trí tên do CHÍNH ``n._service_cua_up`` quyết, không chép lại luật bỏ cờ). MỘT chỗ cho cả hai guard."""
-    dong = {t for t in doi_so if _MO_RONG_SHELL.search(t)}
+    dong = set()
     if n._service_cua_up(doi_so, dong):  # rỗng khi không có tên nào (đã là MỌI dịch vụ) hoặc không tên nào động
         return set(tap)
     return n._service_cua_up(doi_so, set(tap))
