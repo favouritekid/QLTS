@@ -74,7 +74,6 @@ export function useNavigationPermissions(user: NavIdentity): NavigationPermissio
   const passwordChangeRequired = state === "error" && isPasswordChangeRequiredError(q.error)
 
   const permission = useMemo<NavigationPermission>(() => {
-    if (passwordChangeRequired) return { status: "password_change_required" }
     if (state === "ready" && q.data) return { status: "ready", hrefs: new Set(q.data.hrefs) }
     if (state === "ready") return { status: "error" }
     return { status: state }
