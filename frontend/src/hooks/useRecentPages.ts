@@ -6,6 +6,7 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { usePathname } from "next/navigation";
 import { useVisibleNavigation } from "@/hooks/useVisibleNavigation";
+import { getRouteConfig } from "@/lib/navigation/routes";
 import { findNavLabel, isPathVisible } from "@/lib/navigation/visibility";
 
 const STORAGE_KEY = "recent-pages";
@@ -29,12 +30,21 @@ export interface RecentPage {
 }
 
 /**
+ * Nhãn ĐÃ BIẾT của một đường — MỘT nguồn với breadcrumb: nhãn mục menu (`findNavLabel`) rồi nhãn khai báo ở `routes.ts`
+ * (`getRouteConfig` — có cả trang con kiểu `/leads/[id]`). Trang tài khoản (`/settings`) không có mục menu nên trước đây
+ * rơi xuống nhánh viết hoa đoạn đường ("Settings") trong khi breadcrumb ghi "Cài đặt tài khoản". Không biết ⇒ `null`.
+ */
+function knownPathLabel(path: string): string | null {
+  return findNavLabel(path) ?? getRouteConfig(path)?.label ?? null;
+}
+
+/**
  * Convert pathname to readable label
  */
 function pathToLabel(path: string): string {
-  // Try to find from navigation config first (một nguồn — `findNavLabel`)
-  const configLabel = findNavLabel(path);
-  if (configLabel) return configLabel;
+  // Nhãn đã biết trước (một nguồn — menu rồi `routes.ts`)
+  const knownLabel = knownPathLabel(path);
+  if (knownLabel) return knownLabel;
 
   // Fallback: convert path to readable text
   const segments = path.split("/").filter(Boolean);
@@ -234,14 +244,15 @@ export function useRecentPages(maxItems: number = MAX_RECENT_ITEMS): UseRecentPa
 
   // F4 + R121.1: lọc ở thời điểm HIỂN THỊ (không phải lúc ghi) bằng CHÍNH danh sách menu người đang đăng nhập thấy
   // (`isPathVisible` — vai + cờ máy chủ + trang con). localStorage sống qua các lần đăng nhập ⇒ trang của tài khoản trước,
-  // trang con của mục bị chặn, mục vừa mất cờ (vd. thu hồi quyền duyệt chéo) đều KHÔNG hiện lại. Nhãn đọc lại từ menu hiện
-  // hành (đổi tên menu ⇒ mục cũ mang tên mới).
+  // trang con của mục bị chặn, mục vừa mất cờ (vd. thu hồi quyền duyệt chéo) đều KHÔNG hiện lại. Nhãn đọc lại từ nguồn hiện
+  // hành (đổi tên menu ⇒ mục cũ mang tên mới; mục cũ lưu "Settings" ⇒ hiện "Cài đặt tài khoản" theo `routes.ts`). Đường không
+  // có nhãn đã biết ⇒ giữ nhãn đã lưu.
   const accessibleRecentPages = useMemo(
     () =>
       recentPages
         .filter((page) => isPathVisible(page.path, visibleNavigation, role))
         .map((page) => {
-          const label = findNavLabel(page.path);
+          const label = knownPathLabel(page.path);
           return label && label !== page.label ? { ...page, label } : page;
         }),
     [recentPages, visibleNavigation, role],
