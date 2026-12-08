@@ -562,6 +562,7 @@ def is_secret_name(name) -> bool:
     """Tên (trường / alias / tham số / lớp) mang BÍ MẬT — theo PHẦN TỪ, không theo chuỗi con."""
     if not isinstance(name, str):
         return False
+    return _is_password_name(name)
     forms = [_part_forms(p) for p in _name_parts(name)]
     if any(f & SECRET_NAME_PARTS for f in forms):
         return True
