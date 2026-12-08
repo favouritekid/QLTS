@@ -28,7 +28,7 @@ import {
   CommandItem,
   CommandList,
 } from "@/components/ui/command";
-import { filterByKeywordKeepOrder } from "@/components/ui/command-filter";
+import { filterByKeyword } from "@/components/ui/command-filter";
 import {
   Popover,
   PopoverContent,
@@ -372,7 +372,7 @@ function ComboboxVariant({
             owner chốt 08-12 (mục 16). Bộ lọc chấm điểm làm cmdk xếp lại DOM theo điểm khớp (`sort()` `index.tsx:368-426`); điểm 0/1 thì không xếp.
             `CommandList` BẮT BUỘC (lượt 6): cmdk 1.1.1 `getValidItems()` chỉ tìm mục trong vùng do `Command.List` gắn ref
             (`listInnerRef`); thiếu nó thì không mục nào được `aria-selected` ⇒ mũi tên / Enter không làm gì, chỉ chuột chọn được. */}
-        <Command filter={filterByKeywordKeepOrder}>
+        <Command filter={filterByKeyword}>
           <CommandInput placeholder="Tim kiem trang thai..." />
           {/* MỘT vùng cuộn duy nhất = `CommandList` (thay cho `div` cuộn cũ; `max-h` + `overflow-y-auto` có sẵn ở `ui/command.tsx`),
               sự kiện chặn cảm ứng / lăn chuột đặt ĐÚNG vùng này. */}
