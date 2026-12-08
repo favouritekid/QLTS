@@ -140,7 +140,6 @@ describe("nơi gọi — không nơi nào chép lại bảng (CLAUDE.md §7)", (
   const NOI_GOI = [
     "proxy.ts",
     "hooks/useAuth.ts",
-    "hooks/useBreadcrumbs.ts",
     "lib/auth/route-config.ts",
     "app/(dashboard)/dashboard/page.tsx",
     "app/(dashboard)/dashboard/officer/collaborators/page.tsx",

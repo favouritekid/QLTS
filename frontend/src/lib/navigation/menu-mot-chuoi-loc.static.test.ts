@@ -689,8 +689,6 @@ const DAU_BIEN_DA_XET: ReadonlyArray<readonly [tep: string, mau: string, dung: s
   ["contexts/DashboardDateContext.tsx", "`${window.location.pathname}?${qs}`", "nhanh-dung>bien:newUrl", "TRANG-HIEN-TAI", "ở lại trang đang xem (đổi query / mẩu breadcrumb của chính đường hiện tại)"],
   ["hooks/admissions/useAdmissionsFilter.ts", "`${pathname}?${qs}`", "nhanh-dung>bien:newUrl", "TRANG-HIEN-TAI", "ở lại trang đang xem (đổi query / mẩu breadcrumb của chính đường hiện tại)"],
   ["hooks/finance/useInvoicesFilter.ts", "`${pathname}?${qs}`", "nhanh-dung>bien:newUrl", "TRANG-HIEN-TAI", "ở lại trang đang xem (đổi query / mẩu breadcrumb của chính đường hiện tại)"],
-  // N1 (Codex L2 lượt 2): `/${x}…` nay vào R6-d — mẩu breadcrumb dựng lại TỪNG đoạn của đường đang xem (`pathname.split("/")`).
-  ["hooks/useBreadcrumbs.ts", "`/${segment}`", "phep:+=", "TRANG-HIEN-TAI", "ở lại trang đang xem (đổi query / mẩu breadcrumb của chính đường hiện tại)"],
   ["hooks/useLeadsFilter.ts", "`${pathname}?${queryString}`", "nhanh-dung>bien:newUrl", "TRANG-HIEN-TAI", "ở lại trang đang xem (đổi query / mẩu breadcrumb của chính đường hiện tại)"],
   ["lib/api/audit-logs.ts", "`${basePath}?${queryString}`", "nhanh-dung>bien:url", "API", "đích là API máy chủ (/api/…), không phải trang"],
   ["lib/api/review-sessions.ts", "`${runsPath(sessionId)}/${runId}`", "tra-ve:reviewRunLocationPath", "API", "đích là API máy chủ (/api/…), không phải trang"],
