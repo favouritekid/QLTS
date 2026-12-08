@@ -21,7 +21,7 @@ import { Suspense } from 'react';
 import { redirect } from 'next/navigation';
 import { cookies } from 'next/headers';
 import { serverApi } from '@/lib/api/server';
-import { getCachedUserStatistics } from '@/lib/api/cached-data';
+import { getCachedUserStatistics as layThongKe } from '@/lib/api/cached-data';
 import { DASHBOARD_PATH, homePathForRole } from '@/lib/auth/home-path';
 import { DashboardClient } from './_components/DashboardClient';
 
@@ -62,7 +62,7 @@ async function DashboardPageContent() {
   const cookieHeader = cookieStore.toString();
 
   // ✅ Fetch statistics for admin (CACHED) — only Admin reaches here (Manager gets 403 on this endpoint and is redirected above)
-  const initialStats = await getCachedUserStatistics(cookieHeader);
+  const initialStats = await layThongKe(cookieHeader);
 
   return (
     <DashboardClient
