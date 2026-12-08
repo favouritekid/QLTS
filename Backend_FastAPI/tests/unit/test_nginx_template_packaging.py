@@ -4816,7 +4816,8 @@ def _ten_service_trong_up(doi_so: list[str]) -> list[str]:
         if t.startswith("-"):
             i += 2 if t in _CO_UP_CO_GIA_TRI else 1
             continue
-        vi_tri.append(t.strip("'\""))  # lệnh bọc trong `ssh prod '…'`: token cuối mang dấu nháy
+        if t not in ("...", "…"):
+            vi_tri.append(t.strip("'\""))  # lệnh bọc trong `ssh prod '…'`: token cuối mang dấu nháy
         i += 1
     return vi_tri
 
