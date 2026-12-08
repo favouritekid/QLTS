@@ -151,7 +151,7 @@ export function EditProfileForm() {
   return (
     <Card className="max-w-2xl">
       <CardHeader>
-        <CardTitle>Sửa Hồ Sơ</CardTitle>
+        <CardTitle>Sửa hồ sơ cá nhân</CardTitle>
         <CardDescription>
           Cập nhật thông tin hồ sơ và ảnh đại diện của bạn. Thay đổi sẽ được lưu khi bạn nhấn Lưu Thay Đổi.
         </CardDescription>
