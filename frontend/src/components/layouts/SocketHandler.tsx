@@ -103,7 +103,7 @@ export function SocketHandler() {
   // Tuỳ chọn thông báo (âm / thông báo trình duyệt) chỉ tải khi người này được vào "Thông báo của tôi" theo menu máy chủ — vai
   // không có mục ấy (vd. Cộng tác viên) không gọi `/api/notifications/preferences` (gói 403 chuông, owner 08-12).
   const canUseNotifications = useNotificationsAccess();
-  const { data: preferences } = useNotificationPreferences({ enabled: canUseNotifications });
+  const { data: preferences } = useNotificationPreferences({ enabled: true });
   const queryClient = useQueryClient();
 
   // ==========================================================================
