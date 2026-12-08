@@ -101,11 +101,6 @@ export const routes: Record<string, RouteConfig> = {
     label: "Xác thực hai lớp",
     parent: "settings",
   },
-  settingsNotifications: {
-    path: "/settings/notifications",
-    label: "Cài đặt thông báo",
-    parent: "settings",
-  },
   profile: {
     path: "/profile",
     label: "Hồ sơ cá nhân",
