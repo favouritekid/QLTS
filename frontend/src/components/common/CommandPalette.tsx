@@ -106,7 +106,7 @@ export function CommandPalette() {
       // (`/leads/12` và `/admissions/12` đều "12"). `shouldFilter={false}` nên `value` không dùng để lọc — chỉ để định danh.
       <CommandItemUI
         key={item.id}
-        value={item.id}
+        value={`${item.category}:${item.label}`}
         onSelect={() => executeCommand(item)}
         className={cn(
           "flex items-center gap-3 px-4 py-3 cursor-pointer",
