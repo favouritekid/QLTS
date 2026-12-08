@@ -99,7 +99,7 @@ export function MobileBottomNav() {
       page_size: 1,
       unread_only: true,
     },
-    { enabled: hasNotificationsAccess },
+    { enabled: true },
   );
 
   const unreadCount = notificationsData?.unread_count || 0;
