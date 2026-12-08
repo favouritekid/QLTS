@@ -90,7 +90,7 @@ export const navigationConfig: NavigationConfig = {
           label: "Hiệu suất tuyển sinh",
           href: "/dashboard/officer",
           icon: TrendingUp,
-          roles: ["admin", "manager", "officer"], // H2: giữ như cũ
+          roles: ["admin", "officer"], // H2: giữ như cũ
           excludePaths: ["/dashboard/officer/collaborators"],
           keywords: ["Performance Dashboard"],
         },
