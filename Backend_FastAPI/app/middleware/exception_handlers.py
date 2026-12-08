@@ -823,7 +823,7 @@ def classify_route(route, path_prefix: str = "") -> PasswordRouteVerdict:
                     if is_secret_name(n):
                         secret.add(n)
                 _password_names_in_type(getattr(field_info, "annotation", None), names, seen_types)
-                _secret_names_in_type(getattr(field_info, "annotation", None), secret, seen_secret_types)
+                _secret_names_in_type(getattr(field_info, "annotation", None), secret, seen_types)
             stack.extend(d.dependencies or ())
         root_module = getattr(inspect.unwrap(route.endpoint), "__module__", None)
         body_reader = any(_function_reads_body(c, root_module) for c in callables)
