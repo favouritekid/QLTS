@@ -1482,11 +1482,7 @@ def _cac_doan_lenh(lenh: str) -> list:
     vá §8.1, 08-12-2026: hai ca đỏ oan trên RUNBOOK thật; cùng khuôn đó làm ``X="${Y:-}" bash scripts/deploy.sh`` lọt khỏi
     ``_goi_script_doi_anh`` — xanh sai). Thay LẶP tới khi hết: một lượt chỉ gỡ lớp trong cùng của ``${A:-${B}}`` và ngoặc của
     lớp ngoài còn lại cắt lời gọi (Codex lượt 3b K3, 08-12-2026)."""
-    while True:
-        go = re.sub(r"\$\{[^{}]*\}", "_", lenh)
-        if go == lenh:
-            break
-        lenh = go
+    lenh = re.sub(r"\$\{[^{}]*\}", "_", lenh)
     doan_ra = []
     for doan in re.split(r"&&|\|\||[;|(){}]", lenh):
         tu = [t.strip("'\"") for t in doan.split()]
