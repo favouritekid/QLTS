@@ -1054,6 +1054,13 @@ SYSTEM_ROLES = [
         "is_system_role": True,
         "template_id": "user",
     },
+    {
+        "name": "role:auditor",
+        "display_name": "Auditor",
+        "description": "Bien the do kiem: vai moi chua co hang trong bang viet tay",
+        "is_system_role": True,
+        "template_id": "auditor",
+    },
 ]
 
 # =============================================================================
