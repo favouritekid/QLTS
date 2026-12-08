@@ -79,8 +79,11 @@ export const navigationConfig: NavigationConfig = {
           label: "Bảng điều khiển quản trị",
           href: "/dashboard",
           icon: LayoutDashboard,
-          // R122: thêm Quản lý — trang mặc định sau đăng nhập của Quản lý, proxy vốn cho admin + manager (không đổi quyền).
-          roles: ["admin", "manager"],
+          // Chỉ Admin. R122 (03-12) từng thêm Quản lý vì tưởng đây là trang mặc định của Quản lý; owner 05-12-2026 (a) chuyển trang chủ
+          // của Quản lý sang `/dashboard/officer` (`lib/auth/home-path.ts`; proxy rẽ `/dashboard` của Quản lý): trang này gọi
+          // `GET /api/admin/users/statistics` mà máy chủ trả 403 cho Quản lý (bản kê máy chủ không trả `/dashboard` cho Quản lý —
+          // nghiệm thu L2 07-12-2026: Quản lý 22 mục, không mục quản trị). Gỡ ở đây chỉ làm bộ lọc vai thô khớp thực tế; không đổi quyền.
+          roles: ["admin"],
           keywords: ["Admin Dashboard", "Dashboard"],
         },
         {

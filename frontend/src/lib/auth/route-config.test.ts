@@ -7,6 +7,7 @@
  * - Default dashboard per role
  */
 import { describe, it, expect } from "vitest";
+import { homePathForRole } from "./home-path";
 import {
   isPublicRoute,
   getDefaultDashboard,
@@ -78,6 +79,16 @@ describe("checkRouteAccess", () => {
     expect(result.hasAccess).toBe(false);
     expect(result.redirectTo).toBe("/dashboard/officer");
   });
+
+  // Nợ K4 (Codex 08-12-2026): hàng `/dashboard` còn liệt kê Quản lý dù Quản lý đã bị rẽ khỏi `/dashboard` từ owner 05-12-2026 (a).
+  // Hai bản chép phải khớp nhau (CLAUDE.md §7): vai nào ở lại `/dashboard` trong bảng này ⇔ trang chủ của vai ấy chính là `/dashboard`
+  // (bảng `homePathForRole`, đã khoá bằng tay ở `home-path.test.ts`: chỉ Admin).
+  it.each(["admin", "manager", "officer", "accountant", "collaborator", "user"])(
+    "vai %s: ở lại /dashboard ⇔ trang chủ của vai là /dashboard (khớp homePathForRole)",
+    (vai) => {
+      expect(checkRouteAccess(vai, "/dashboard").hasAccess).toBe(homePathForRole(vai) === "/dashboard");
+    },
+  );
 
   it("denies officer access to /admin", () => {
     const result = checkRouteAccess("officer", "/admin");
