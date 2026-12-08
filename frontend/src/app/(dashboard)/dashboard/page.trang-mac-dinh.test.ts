@@ -15,14 +15,21 @@
  */
 import { describe, expect, it, vi } from "vitest";
 
-const st = vi.hoisted(() => ({ nguoiDung: null as { role?: unknown } | null, soLanGoiThongKe: 0 }));
+const st = vi.hoisted(() => ({
+  nguoiDung: null as { role?: unknown } | null,
+  soLanGoiThongKe: 0,
+  cookie: "access_token=gia; refresh_token=gia",
+}));
 
 vi.mock("next/navigation", () => ({
   redirect: (den: string) => {
     throw new Error(`REDIRECT:${den}`);
   },
 }));
-vi.mock("next/headers", () => ({ cookies: async () => ({ toString: () => "" }) }));
+// Cookie giả KHÔNG RỖNG (`st.cookie`; Codex 08-12-2026, nợ b): trước đây `toString: () => ""` ⇒ biến thể "có cookie thì tải trước thống
+// kê" (`if (cookieHeader) await getCachedUserStatistics(cookieHeader)` đặt TRƯỚC chuyển hướng) không bao giờ chạy trong test và vẫn
+// xanh, trong khi phiên thật luôn có cookie. Giá trị là chuỗi tuỳ ý, chỉ cần truthy.
+vi.mock("next/headers", () => ({ cookies: async () => ({ toString: () => st.cookie }) }));
 vi.mock("@/lib/api/server", () => ({
   serverApi: { users: { getCurrentUser: async () => st.nguoiDung } },
 }));

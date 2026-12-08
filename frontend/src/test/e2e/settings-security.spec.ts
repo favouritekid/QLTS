@@ -324,9 +324,9 @@ test.describe("Settings Pages", () => {
       return;
     }
     await secureButton.click();
-    // Phạm vi hộp thoại: thẻ "Bảo mật tài khoản" của thanh Cài đặt luôn hiện nên `getByText` trần khớp hai phần tử.
+    // Phạm vi hộp thoại: thẻ "Bảo mật tài khoản" của thanh Cài đặt luôn hiện; tiêu đề hộp thoại là "Xác nhận bảo mật tài khoản" (khác tên trang).
     const dialog = sharedPage.getByRole("dialog");
-    await expect(dialog.getByText("Bảo mật tài khoản")).toBeVisible();
+    await expect(dialog.getByText("Xác nhận bảo mật tài khoản")).toBeVisible();
     await expect(sharedPage.getByText("Thu hồi tất cả phiên đăng nhập hiện tại")).toBeVisible();
     await expect(sharedPage.getByRole("button", { name: "Bảo mật ngay" })).toBeVisible();
     await sharedPage.getByRole("button", { name: "Hủy" }).click();

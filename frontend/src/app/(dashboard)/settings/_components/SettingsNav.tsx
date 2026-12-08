@@ -10,7 +10,7 @@ import { routes } from "@/lib/navigation/routes";
  * Các tab điều hướng. Ba tab sau đọc đường + nhãn từ `routes.ts` (MỘT nguồn với breadcrumb, "Trang gần đây" và Ctrl+K — owner duyệt chữ
  * 08-12). Dựng MỖI LẦN vẽ (không giữ ở mức mô-đun) để đổi nhãn ở `routes.ts` là thẻ đổi theo. Thanh tab cuộn ngang
  * (`overflow-x-auto` + `whitespace-nowrap` bên dưới) nên chữ dài hơn không làm vỡ bố cục. "Mật khẩu" là tên tab của chính `/settings`
- * (trang "Đổi Mật Khẩu"), khác nhãn "Cài đặt tài khoản" của route ấy ⇒ giữ nguyên chữ riêng.
+ * (trang "Đổi mật khẩu"), khác nhãn "Cài đặt tài khoản" của route ấy ⇒ giữ nguyên chữ riêng.
  */
 function buildNavItems(): Array<{ name: string; href: string }> {
   return [
