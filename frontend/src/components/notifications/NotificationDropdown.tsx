@@ -30,11 +30,25 @@ import { useNavPathGate } from "@/hooks/useNavPathGate";
 /** A7 — "Xem tất cả thông báo": lối tắt tương đương menu, chỉ hiện khi mục "Thông báo của tôi" đang hiện (lượt L2). */
 const ALL_NOTIFICATIONS_HREF = "/notifications";
 
+/**
+ * Người này có được dùng hộp thông báo không — đúng câu hỏi của cổng menu (`useNavPathGate`: vai → cờ → quyền máy chủ) về mục
+ * "Thông báo của tôi". Menu chưa sẵn sàng / lỗi (kể cả 403 buộc đổi mật khẩu) ⇒ `false` (đóng an toàn). MỘT nguồn cho chuông
+ * (dưới đây) và cho truy vấn tuỳ chọn thông báo của `SocketHandler`: không được ⇒ không vẽ chuông và KHÔNG gọi
+ * `/api/notifications*` (gói 403 chuông, quyết định owner 08-12). Quyền thật vẫn do Casbin ở máy chủ giữ; đây chỉ bớt hỏi thừa.
+ */
+export function useNotificationsAccess(): boolean {
+  const canGo = useNavPathGate();
+  return canGo(ALL_NOTIFICATIONS_HREF);
+}
+
 export function NotificationDropdown() {
   const [isOpen, setIsOpen] = useState(false);
-  const canGo = useNavPathGate();
+  const canUseInbox = useNotificationsAccess();
   // Only fetch unread notifications for the dropdown
-  const { data, isLoading, isError } = useNotifications({ page_size: 10, unread_only: true });
+  const { data, isLoading, isError } = useNotifications(
+    { page_size: 10, unread_only: true },
+    { enabled: canUseInbox }
+  );
   const markAsRead = useMarkAsRead();
   const markAllAsRead = useMarkAllAsRead();
 
@@ -66,6 +80,9 @@ export function NotificationDropdown() {
         return <Bell className={cn(iconClass, "text-muted-foreground")} />;
     }
   };
+
+  // Sau MỌI hook (thứ tự hook ổn định). Không được vào hộp thông báo ⇒ không có chuông.
+  if (!canUseInbox) return null;
 
   return (
     <DropdownMenu open={isOpen} onOpenChange={setIsOpen}>
@@ -237,7 +254,7 @@ export function NotificationDropdown() {
         </ScrollArea>
 
         {/* Footer */}
-        {notifications.length > 0 && canGo(ALL_NOTIFICATIONS_HREF) && (
+        {notifications.length > 0 && (
           <>
             <DropdownMenuSeparator />
             <div className="p-2">
