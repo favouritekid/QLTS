@@ -61,7 +61,13 @@ export function useNotifications(
     // ✅ PHASE 1.1.2: Exponential backoff with jitter (Thundering Herd protection)
     // Retries with increasing delays: 1s → 2s → 4s (+ random 0-1s jitter)
     // Prevents synchronized retries when backend restarts or has issues
-    retry: 3, // Retry up to 3 times on failure
+    // 4xx (403 bị từ chối quyền, 404, 401…) là câu trả lời dứt khoát của máy chủ: thử lại chỉ nhân số request bị từ chối (trước đây
+    // một người bị 403 phát 4 request mỗi lần tải — gói 403, owner 08-12). 5xx / mạng đứt: vẫn thử tối đa 3 lần.
+    retry: (failureCount, error) => {
+      const status = error?.response?.status;
+      if (status !== undefined && status >= 400 && status < 500) return false;
+      return failureCount < 3;
+    },
     retryDelay: (attemptIndex) => {
       // Exponential backoff: 1s, 2s, 4s, capped at 30s
       const exponentialDelay = Math.min(1000 * 2 ** attemptIndex, 30000);
