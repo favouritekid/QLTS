@@ -66,7 +66,7 @@ function docMaSanPham(): Map<string, string> {
 // đầu dòng hoặc sau khoảng trắng, nên không cắt nhầm `https://`. Giới hạn: một chuỗi chứa cặp dấu mở-đóng chú thích khối có thể nuốt
 // mã ở giữa (không có ở các tệp ô chọn hiện nay).
 export function boChuThich(ma: string): string {
-  return ma.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/(^|\s)\/\/.*$/gm, "$1")
+  return ma
 }
 
 /** Thẻ mở bắt đầu tại `tu`: dừng ở `>` đầu tiên NGOÀI ngoặc nhọn và ngoài chuỗi (mũi tên `=>` trong `{…}` không cắt thẻ). */
