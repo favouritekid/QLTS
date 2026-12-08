@@ -214,7 +214,7 @@ export function AppointmentAssistant() {
   // Cùng cổng với ô "Nhịp hẹn" trên thanh đầu (`useAppointmentsAccess`): một nguồn. Gỡ ở MỘT trong hai nơi thì nơi kia vẫn gọi
   // `/api/leads/my/appointments` (cùng khoá truy vấn) — gói 403, quyết định owner 08-12.
   const canUseAppointments = useAppointmentsAccess();
-  const { data, error, dataUpdatedAt } = useMyAppointments(canUseAppointments);
+  const { data, error, dataUpdatedAt } = useMyAppointments();
 
   const overdue = data?.overdue_count ?? 0;
   const enabled = data?.scope === "own"; // nudge chỉ cho tư vấn viên
