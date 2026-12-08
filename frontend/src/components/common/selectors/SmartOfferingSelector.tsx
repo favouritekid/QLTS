@@ -357,7 +357,7 @@ function ComboboxVariant({
             chỉ còn là ĐỊNH DANH (`offering.id`; "all" cho mục tất cả) để mũi tên / Enter phân biệt các mục. Trước đây `value =
             searchText` (tên ngành + loại hình + bậc): hai chương trình cùng tên + loại hình + bậc (`program_offering` chỉ ràng buộc
             (`program_id`, `offering_type`), bảng ngành có thể trùng tên) bị cmdk gộp thành MỘT. */}
-        <Command shouldFilter={false}>
+        <Command>
           <CommandInput
             placeholder="Tìm kiếm ngành, loại hình..."
             value={searchQuery}
