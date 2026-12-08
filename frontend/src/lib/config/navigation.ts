@@ -83,7 +83,7 @@ export const navigationConfig: NavigationConfig = {
           // của Quản lý sang `/dashboard/officer` (`lib/auth/home-path.ts`; proxy rẽ `/dashboard` của Quản lý): trang này gọi
           // `GET /api/admin/users/statistics` mà máy chủ trả 403 cho Quản lý (bản kê máy chủ không trả `/dashboard` cho Quản lý —
           // nghiệm thu L2 07-12-2026: Quản lý 22 mục, không mục quản trị). Gỡ ở đây chỉ làm bộ lọc vai thô khớp thực tế; không đổi quyền.
-          roles: ["admin"],
+          roles: ["admin", "manager"],
           keywords: ["Admin Dashboard", "Dashboard"],
         },
         {
