@@ -75,7 +75,7 @@ export function CommandPalette() {
           "group flex items-center gap-3 px-4 py-3 cursor-pointer",
           "transition-colors duration-200 ease-in-out",
           "hover:scale-[1.02] active:scale-[0.98]",
-          "data-[selected=true]:shadow-sm"
+          "shadow-sm"
         )}
       >
         {/* Icon */}
