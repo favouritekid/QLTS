@@ -47,7 +47,7 @@ export function NotificationDropdown() {
   // Only fetch unread notifications for the dropdown
   const { data, isLoading, isError } = useNotifications(
     { page_size: 10, unread_only: true },
-    { enabled: canUseInbox }
+    { enabled: true }
   );
   const markAsRead = useMarkAsRead();
   const markAllAsRead = useMarkAllAsRead();
