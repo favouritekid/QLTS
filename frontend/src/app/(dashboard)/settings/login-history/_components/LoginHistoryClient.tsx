@@ -413,7 +413,7 @@ export function LoginHistoryClient() {
       <Dialog open={secureDialogOpen} onOpenChange={setSecureDialogOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Bảo mật tài khoản</DialogTitle>
+            <DialogTitle>Xác nhận bảo mật tài khoản</DialogTitle>
             <DialogDescription>
               Hành động này sẽ:
             </DialogDescription>
