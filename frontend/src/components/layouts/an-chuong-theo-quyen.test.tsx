@@ -205,7 +205,7 @@ function moTrang(vai: string, ve: () => ReactNode, ...luot: PhanHoiMenu[]) {
 }
 
 /** Mốc dương: menu đã về đúng trạng thái `trangThai` + mọi truy vấn đã xử lý xong (không còn gì đang bay). */
-async function choMenu(qc: QueryClient, trangThai: "ready" | "error") {
+async function choMenu(qc: QueryClient, trangThai: "ready" | "error" | "password_change_required") {
   await waitFor(() => expect(trangThaiMenu()).toBe(trangThai))
   await choTruyVanXong(qc, waitFor)
 }
@@ -389,9 +389,10 @@ describe("G7 — menu chưa sẵn sàng hoặc lỗi ⇒ không chuông, không 
     expect(tongRequest(dem)).toBe(0)
   })
 
-  it("G7d chế độ buộc đổi mật khẩu (menu trả 403 PASSWORD_CHANGE_REQUIRED) ⇒ đi đường 'lỗi' thường, cả bốn nơi im", async () => {
+  it("G7d chế độ buộc đổi mật khẩu (menu trả 403 PASSWORD_CHANGE_REQUIRED) ⇒ menu ở trạng thái 'password_change_required', cả bốn nơi im", async () => {
     // Đang ở trang có form đổi mật khẩu (`/settings`) thì `client.ts` chỉ từ chối lời gọi, không chuyển trang (F131) — như
-    // F-L2-20 ở `useNavigationPermissions.test.tsx`.
+    // F-L2-20 ở `useNavigationPermissions.test.tsx`. Từ gói câu menu (#785), 403 mã này cho trạng thái RIÊNG
+    // `password_change_required` (không còn là `error`); cửa `useNavPathGate` chỉ mở ở `ready` nên vẫn phải im.
     window.history.pushState({}, "", "/settings")
     try {
       const dem = mocThongBao()
@@ -400,7 +401,7 @@ describe("G7 — menu chưa sẵn sàng hoặc lỗi ⇒ không chuông, không 
         ma: 403,
         than: { detail: { code: "PASSWORD_CHANGE_REQUIRED" } },
       })
-      await choMenu(qc, "error")
+      await choMenu(qc, "password_change_required")
       expect(may.so()).toBeGreaterThanOrEqual(1)
       await choNhip()
 
