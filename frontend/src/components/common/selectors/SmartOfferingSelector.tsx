@@ -366,6 +366,28 @@ function ComboboxVariant({
             value={searchQuery}
             onValueChange={setSearchQuery}
           />
+          {allowAll && (
+            <CommandGroup>
+              <CommandItem
+                value="all"
+                onSelect={() => {
+                  onChange(undefined);
+                  setOpen(false);
+                }}
+              >
+                <Check
+                  className={cn(
+                    "mr-2 h-4 w-4",
+                    !value || value === "all" ? "opacity-100" : "opacity-0"
+                  )}
+                />
+                <span className="font-semibold">{allLabel}</span>
+                <span className="ml-auto text-xs text-muted-foreground">
+                  ({totalCount})
+                </span>
+              </CommandItem>
+            </CommandGroup>
+          )}
           {/* onTouchMove/onWheel stopPropagation: when this combobox renders
               inside a Radix Dialog (e.g. LeadDialog), the Dialog's
               react-remove-scroll attaches a bubble-phase document touchmove
@@ -381,28 +403,6 @@ function ComboboxVariant({
             onWheel={(e) => e.stopPropagation()}
           >
             <CommandEmpty>Không tìm thấy chương trình nào.</CommandEmpty>
-            {allowAll && (
-              <CommandGroup>
-                <CommandItem
-                  value="all"
-                  onSelect={() => {
-                    onChange(undefined);
-                    setOpen(false);
-                  }}
-                >
-                  <Check
-                    className={cn(
-                      "mr-2 h-4 w-4",
-                      !value || value === "all" ? "opacity-100" : "opacity-0"
-                    )}
-                  />
-                  <span className="font-semibold">{allLabel}</span>
-                  <span className="ml-auto text-xs text-muted-foreground">
-                    ({totalCount})
-                  </span>
-                </CommandItem>
-              </CommandGroup>
-            )}
             {Array.from(filteredGroups.entries()).map(([degreeLevel, levelOfferings]) => {
               const isCollapsed = collapsedGroups.has(degreeLevel) && !searchQuery;
               const label = DEGREE_LEVEL_LABELS[degreeLevel] || degreeLevel;
