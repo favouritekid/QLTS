@@ -22,7 +22,7 @@ import {
   hhmm,
 } from "@/lib/leads/appointment-clock";
 import type { MyAppointmentItem } from "@/lib/api/leads";
-import { ReminderBody } from "./AppointmentReminder";
+import { ReminderBody, useAppointmentsAccess } from "./AppointmentReminder";
 
 // =============================================================================
 // Trợ lý nhắc hẹn (#3) — trợ lý CHỦ ĐỘNG ở góc màn, BỔ SUNG (không thay thế) icon
@@ -211,7 +211,10 @@ function NudgePrefsBar({
 export function AppointmentAssistant() {
   const isMobile = useIsMobile();
   const [open, setOpen] = React.useState(false);
-  const { data, error, dataUpdatedAt } = useMyAppointments();
+  // Cùng cổng với ô "Nhịp hẹn" trên thanh đầu (`useAppointmentsAccess`): một nguồn. Gỡ ở MỘT trong hai nơi thì nơi kia vẫn gọi
+  // `/api/leads/my/appointments` (cùng khoá truy vấn) — gói 403, quyết định owner 08-12.
+  const canUseAppointments = useAppointmentsAccess();
+  const { data, error, dataUpdatedAt } = useMyAppointments(canUseAppointments);
 
   const overdue = data?.overdue_count ?? 0;
   const enabled = data?.scope === "own"; // nudge chỉ cho tư vấn viên
@@ -223,9 +226,10 @@ export function AppointmentAssistant() {
 
   const close = React.useCallback(() => setOpen(false), []);
 
+  // Không được vào "Danh sách lead" theo menu máy chủ, hoặc menu chưa sẵn sàng / lỗi → không vẽ bong bóng, không gọi API.
   // Role bị Casbin deny (accountant/user) → 403 → ẩn hẳn trợ lý (query tự ngừng
   // poll). Sau MỌI hook để giữ thứ tự hook ổn định (thin-client: theo response).
-  if (isForbiddenError(error)) return null;
+  if (!canUseAppointments || isForbiddenError(error)) return null;
 
   const panel = (
     <div className="flex flex-col overflow-hidden">

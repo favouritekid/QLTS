@@ -48,6 +48,12 @@ vi.mock("@/hooks/useNotificationPreferences", () => ({
   useNotificationPreferences: () => ({ data: undefined }),
 }))
 
+// Gói 403 chuông (owner 08-12): `SocketHandler` hỏi cổng menu "được vào Thông báo của tôi không" để quyết định có tải tuỳ chọn
+// thông báo. Tệp này đo sự kiện socket, không đo cổng ⇒ giả cổng MỞ (cổng có test riêng: `an-chuong-theo-quyen.test.tsx`).
+vi.mock("@/components/notifications/NotificationDropdown", () => ({
+  useNotificationsAccess: () => true,
+}))
+
 // Refresh chủ động không thuộc phạm vi ở đây (cùng lý do và cùng cách với `SocketHandler.force-logout.test.tsx`): để nó chạy là phát
 // `POST /api/auth/refresh` thật lúc mount — luồng mạng không ai canh trong một tệp đo sự kiện socket.
 vi.mock("@/hooks/useProactiveTokenRefresh", () => ({

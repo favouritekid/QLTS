@@ -32,8 +32,10 @@ from app.casbin_config.policy_templates import (
     ACCOUNTANT_TEMPLATE,
     MANAGER_TEMPLATE,
     OFFICER_TEMPLATE,
+    SYSTEM_ROLES,
     apply_template,
 )
+from app.core.constants import ROLE_INHERITANCE
 
 
 REPO_BACKEND_ROOT = Path(__file__).resolve().parents[2]
@@ -474,4 +476,133 @@ def test_choice_crud_route_enforce_matrix(
     assert result is expected, (
         f"Casbin enforce drift on choice CRUD: ({role}, {obj}, {action}) "
         f"expected {expected}, got {result}. Reason: {reason}"
+    )
+
+
+# ============================================================================
+# Gói 403 chuông + lịch hẹn (quyết định owner 08-12) — khoá "mượn cờ"
+# ============================================================================
+#
+# Giao diện ẩn ô lịch hẹn theo quyền menu "Danh sách lead" (``/leads``) và ẩn
+# chuông + tuỳ chọn thông báo theo quyền menu "Thông báo của tôi"
+# (``/notifications``) — nghĩa là giao diện MƯỢN hai cờ để suy ra hai quyền khác:
+#
+#   * GET /api/leads            <=>  GET /api/leads/my/appointments
+#   * GET /api/notifications    <=>  GET /api/notifications/preferences
+#
+# Cái "mượn" chỉ đúng khi cặp quyền máy chủ đi CÙNG NHAU với MỌI vai hệ thống.
+# Một vai được vế trái mà không được vế phải => giao diện hiện widget rồi nhận
+# 403 (đúng lỗi gói này sinh ra để sửa); ngược lại => giao diện giấu nhầm một
+# tính năng người đó được dùng. Cấp quyền máy chủ là việc của policy templates
+# (tầng chủ sở hữu); các ca ở đây chỉ KHOÁ sự đi cùng nhau, không đổi quyền nào.
+#
+# Enforcer dựng từ ĐÚNG những gì khởi động nạp (``app/main.py``): mọi mẫu của
+# ``SYSTEM_ROLES`` + các cạnh ``ROLE_INHERITANCE`` thật — không phải bản viết
+# tay có thể trôi khỏi cái chạy thật (các fixture cũ ở đầu tệp chỉ nạp vài vai,
+# và còn cạnh kim cương admin -> accountant đã bỏ).
+
+ROUTE_LEADS_LIST = ("/api/leads", "GET")
+ROUTE_MY_APPOINTMENTS = ("/api/leads/my/appointments", "GET")
+ROUTE_NOTIFICATIONS_LIST = ("/api/notifications", "GET")
+ROUTE_NOTIFICATION_PREFERENCES = ("/api/notifications/preferences", "GET")
+
+# Bảng quyết định VIẾT TAY — neo độc lập với phép "đi cùng nhau": cả hai vế
+# cùng lật thì phép đi-cùng-nhau vẫn xanh, còn bảng này đỏ.
+# Cột: (leads, lịch hẹn, thông báo, tuỳ chọn thông báo).
+#   admin / manager / officer: đủ cả bốn (owner 08-12: giữ lịch hẹn cho ba vai)
+#   accountant : bị CHẶN leads + lịch hẹn (tách nhiệm vụ, deny tường minh);
+#                thông báo + tuỳ chọn được
+#   user       : chỉ thông báo + tuỳ chọn (BASIC_USER_TEMPLATE)
+#   collaborator: không gì cả (chỉ /api/ctv/* + /api/profile)
+MA_TRAN_LEADS_LICH_HEN_THONG_BAO = {
+    "role:admin": (True, True, True, True),
+    "role:manager": (True, True, True, True),
+    "role:officer": (True, True, True, True),
+    "role:accountant": (False, False, True, True),
+    "role:user": (False, False, True, True),
+    "role:collaborator": (False, False, False, False),
+}
+
+
+@pytest.fixture(scope="module")
+def enforcer_he_thong(tmp_path_factory):
+    """Enforcer dựng từ mọi mẫu của ``SYSTEM_ROLES`` + ``ROLE_INHERITANCE`` thật.
+
+    Chỉ đọc (``enforce``) nên dùng phạm vi module. Tệp chính sách nằm trong
+    thư mục tạm của pytest (tự dọn), khác các fixture cũ ở đầu tệp để lại
+    ``NamedTemporaryFile(delete=False)``.
+    """
+    dong = []
+    for vai in SYSTEM_ROLES:
+        for rule in apply_template(vai["template_id"], vai["name"]):
+            dong.append(
+                f"p, {rule['subject']}, {rule['object']}, "
+                f"{rule['action']}, {rule['eft']}"
+            )
+    # Cùng khuôn với ``app/main.py``: ("g", f"role:{con}", f"role:{cha}").
+    for con, cha in ROLE_INHERITANCE:
+        dong.append(f"g, role:{con}, role:{cha}")
+
+    tep_chinh_sach = tmp_path_factory.mktemp("casbin_he_thong") / "chinh_sach.csv"
+    tep_chinh_sach.write_text("\n".join(dong) + "\n", encoding="utf-8")
+    return casbin.Enforcer(str(AUTH_MODEL_PATH), str(tep_chinh_sach))
+
+
+SYSTEM_ROLE_NAMES = [vai["name"] for vai in SYSTEM_ROLES]
+
+
+def test_ma_tran_viet_tay_phu_dung_sau_vai_he_thong():
+    """Neo: bảng viết tay phải có ĐÚNG các vai của ``SYSTEM_ROLES``.
+
+    Thêm / bỏ một vai hệ thống mà không quyết định bốn quyền của nó ở đây thì
+    đỏ — thay vì lặng lẽ không ai canh.
+    """
+    assert sorted(MA_TRAN_LEADS_LICH_HEN_THONG_BAO) == sorted(SYSTEM_ROLE_NAMES)
+
+
+@pytest.mark.parametrize("vai", SYSTEM_ROLE_NAMES)
+def test_leads_va_lich_hen_di_cung_nhau(enforcer_he_thong, vai):
+    """Giao diện ẩn ô lịch hẹn theo quyền menu ``/leads`` => máy chủ phải cho
+    ``GET /api/leads/my/appointments`` đúng những vai được ``GET /api/leads``.
+    """
+    duoc_leads = enforcer_he_thong.enforce(vai, *ROUTE_LEADS_LIST)
+    duoc_lich_hen = enforcer_he_thong.enforce(vai, *ROUTE_MY_APPOINTMENTS)
+    assert duoc_leads is duoc_lich_hen, (
+        f"{vai}: GET /api/leads={duoc_leads} nhưng "
+        f"GET /api/leads/my/appointments={duoc_lich_hen} — cờ giao diện mượn "
+        f"quyền leads để ẩn ô lịch hẹn nên hai quyền này phải đi cùng nhau"
+    )
+
+
+@pytest.mark.parametrize("vai", SYSTEM_ROLE_NAMES)
+def test_thong_bao_va_tuy_chon_di_cung_nhau(enforcer_he_thong, vai):
+    """Giao diện ẩn chuông + tuỳ chọn thông báo theo quyền menu
+    ``/notifications`` => máy chủ phải cho ``GET /api/notifications/preferences``
+    đúng những vai được ``GET /api/notifications``.
+    """
+    duoc_thong_bao = enforcer_he_thong.enforce(vai, *ROUTE_NOTIFICATIONS_LIST)
+    duoc_tuy_chon = enforcer_he_thong.enforce(vai, *ROUTE_NOTIFICATION_PREFERENCES)
+    assert duoc_thong_bao is duoc_tuy_chon, (
+        f"{vai}: GET /api/notifications={duoc_thong_bao} nhưng "
+        f"GET /api/notifications/preferences={duoc_tuy_chon} — cờ giao diện "
+        f"mượn quyền thông báo để ẩn cả chuông lẫn tuỳ chọn nên hai quyền này "
+        f"phải đi cùng nhau"
+    )
+
+
+@pytest.mark.parametrize("vai", SYSTEM_ROLE_NAMES)
+def test_ma_tran_leads_lich_hen_thong_bao_viet_tay(enforcer_he_thong, vai):
+    """Bảng quyết định viết tay (``MA_TRAN_LEADS_LICH_HEN_THONG_BAO``) khớp
+    enforce thật của từng vai hệ thống — neo độc lập với phép đi-cùng-nhau.
+    """
+    mong_doi = MA_TRAN_LEADS_LICH_HEN_THONG_BAO[vai]
+    thuc_te = (
+        enforcer_he_thong.enforce(vai, *ROUTE_LEADS_LIST),
+        enforcer_he_thong.enforce(vai, *ROUTE_MY_APPOINTMENTS),
+        enforcer_he_thong.enforce(vai, *ROUTE_NOTIFICATIONS_LIST),
+        enforcer_he_thong.enforce(vai, *ROUTE_NOTIFICATION_PREFERENCES),
+    )
+    assert thuc_te == mong_doi, (
+        f"{vai}: (leads, lịch hẹn, thông báo, tuỳ chọn) "
+        f"mong đợi {mong_doi}, thực tế {thuc_te}"
     )
