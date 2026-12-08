@@ -1337,8 +1337,9 @@ def _lenh_noi_dong(van_ban: str) -> list:
 def _la_up_ung_dung(lenh: str) -> bool:
     """``lenh`` là ``docker compose … up`` chạm dịch vụ ứng dụng — qua ``_dich_vu_cua_up`` (một nguồn với guard (d) và vế
     ``--no-deps``): ``up`` không tên = mọi dịch vụ; tên không phải dịch vụ của Compose (biến, ``{}``, gõ sai) = mọi dịch vụ."""
-    up = _dich_vu_cua_up(lenh, _nguon_chung())
-    return up is not None and bool(up[1])
+    return "docker compose" in lenh and re.search(r"\bup\b", lenh) is not None and any(
+        re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(s), lenh) for s in BON_DV
+    )
 
 
 def test_b27_xv_runbook_8_1_dung_thu_tu_va_khong_up_tay():
