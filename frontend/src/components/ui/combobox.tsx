@@ -2,7 +2,6 @@
 "use client";
 
 import * as React from "react";
-import { defaultFilter } from "cmdk";
 import { Check, ChevronsUpDown } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -56,9 +55,6 @@ interface ComboboxProps {
  * bộ không lọt vào kết quả tìm) ⇒ kết quả lọc + thứ tự giống hệt lúc `value` còn là nhãn (cmdk 1.1.1: bộ lọc mặc định chấm
  * `value + keywords` ghép lại).
  */
-const filterByLabel = (_value: string, search: string, keywords?: string[]): number =>
-  defaultFilter(keywords?.[0] ?? "", search);
-
 /**
  * Combobox component for autocomplete selection
  *
@@ -131,7 +127,7 @@ export function Combobox({
         </Button>
       </PopoverTrigger>
       <PopoverContent className="w-full p-0" align="start">
-        <Command filter={filterByLabel}>
+        <Command>
           <CommandInput placeholder={searchPlaceholder} />
           <CommandList>
             <CommandEmpty>{emptyText}</CommandEmpty>
