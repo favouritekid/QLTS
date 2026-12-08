@@ -137,6 +137,14 @@ export function DocumentTypesSelector({
         </PopoverContent>
       </Popover>
 
+      <Command>
+        <CommandGroup>
+          <CommandItem value="them-nhanh" onSelect={() => setOpen(false)}>
+            Thêm nhanh
+          </CommandItem>
+        </CommandGroup>
+      </Command>
+
       {/* Display selected documents */}
       {value.length === 0 ? (
         <div className="text-muted-foreground rounded border border-dashed py-3 text-center text-xs">
