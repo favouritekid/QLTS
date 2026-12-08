@@ -4795,6 +4795,7 @@ def _doi_so_lenh_up(dong: str) -> list[str] | None:
     3b K1, 08-12-2026). KHÔNG bỏ `…` SAU `up`: ở vị trí tên dịch vụ nó là tên KHÔNG đọc ra được ⇒ chạm MỌI dịch vụ
     (`up -d --wait backend …` phải đỏ). Lượt 3c bỏ `…` trên CẢ dòng và làm yếu đúng luật ấy (Codex rà 3c, 08-12-2026).
     """
+    dong = re.sub(r"(?<!\S)(?:\.\.\.|…)(?!\S)", " ", dong)
     for m in re.finditer(r"\bdocker\s+compose\b", dong):
         # Phần sau toán tử shell là lệnh KHÁC (`… ps -q x) || { … }`).
         duoi = re.split(r"\s*(?:;|&&|\|\||\||\))\s*", dong[m.end():], maxsplit=1)[0]
