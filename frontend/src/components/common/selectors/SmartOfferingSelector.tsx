@@ -380,7 +380,7 @@ function ComboboxVariant({
             onTouchMove={(e) => e.stopPropagation()}
             onWheel={(e) => e.stopPropagation()}
           >
-            <CommandEmpty>Không tìm thấy chương trình nào.</CommandEmpty>
+            <div className="max-h-60 overflow-y-auto"><CommandEmpty>Không tìm thấy chương trình nào.</CommandEmpty></div>
             {allowAll && (
               <CommandGroup>
                 <CommandItem
