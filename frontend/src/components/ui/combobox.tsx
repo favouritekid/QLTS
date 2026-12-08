@@ -2,6 +2,7 @@
 "use client";
 
 import * as React from "react";
+import { defaultFilter } from "cmdk";
 import { Check, ChevronsUpDown } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -45,6 +46,18 @@ interface ComboboxProps {
    */
   ariaLabel?: string;
 }
+
+/**
+ * Bộ lọc của ô tìm: chấm điểm theo NHÃN HIỂN THỊ (`keywords[0]`), không theo `value` của mục cmdk.
+ *
+ * `value` của `CommandItem` là ĐỊNH DANH (`option.value`) chứ không phải nhãn — cmdk coi các mục cùng `value` là MỘT (cùng
+ * `aria-selected`; mũi tên tìm "mục kế" từ mục chọn đầu nên kẹt; Enter chọn mục ĐẦU), nên hai lựa chọn trùng chữ (vd. hai xã cùng
+ * tên, khác mã) không phân biệt được bằng bàn phím. Chữ để khớp tìm kiếm đi qua `keywords`, và bộ lọc này chỉ chấm trên nhãn (mã nội
+ * bộ không lọt vào kết quả tìm) ⇒ kết quả lọc + thứ tự giống hệt lúc `value` còn là nhãn (cmdk 1.1.1: bộ lọc mặc định chấm
+ * `value + keywords` ghép lại).
+ */
+const filterByLabel = (_value: string, search: string, keywords?: string[]): number =>
+  defaultFilter(keywords?.[0] ?? "", search);
 
 /**
  * Combobox component for autocomplete selection
@@ -118,7 +131,7 @@ export function Combobox({
         </Button>
       </PopoverTrigger>
       <PopoverContent className="w-full p-0" align="start">
-        <Command>
+        <Command filter={filterByLabel}>
           <CommandInput placeholder={searchPlaceholder} />
           <CommandList>
             <CommandEmpty>{emptyText}</CommandEmpty>
@@ -126,7 +139,8 @@ export function Combobox({
               {normalizedOptions.map((option) => (
                 <CommandItem
                   key={option.value}
-                  value={option.label}
+                  value={option.value}
+                  keywords={[option.label]}
                   onSelect={() => {
                     onChange(option.value === value ? "" : option.value);
                     setOpen(false);
