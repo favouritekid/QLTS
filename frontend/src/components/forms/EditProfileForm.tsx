@@ -283,7 +283,7 @@ export function EditProfileForm() {
                     Đang lưu…
                   </>
                 ) : (
-                  "Lưu thay đổi"
+                  "Lưu Thay Đổi"
                 )}
               </Button>
               <Button
