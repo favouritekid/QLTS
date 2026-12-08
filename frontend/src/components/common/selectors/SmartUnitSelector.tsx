@@ -331,7 +331,7 @@ function ComboboxVariant({
             {units.map((item) => (
               <CommandItem
                 key={item.unit.id}
-                value={String(item.unit.id)}
+                value={`${item.unit.name} ${item.unit.type}`}
                 keywords={[`${item.unit.name} ${item.unit.type}`]}
                 onSelect={() => {
                   onChange(String(item.unit.id));
