@@ -7,8 +7,10 @@
  *     người duyệt đọc được. R126 (thu hẹp theo phiếu đọc production 03-12): bỏ 7 mục khỏi Quản lý, 4 khỏi CTV, 3 khỏi vai
  *     "user", 2 khỏi Kế toán; hai mục theo cờ máy chủ ("Lô duyệt giấy", "Duyệt chéo") KHÔNG theo vai nên vẫn còn khi cờ bật.
  * (b) Mọi `href` có `app/(dashboard)${href}/page.tsx`.
- * (c) "Menu ⊆ proxy": mỗi mục một vai thấy (cờ bật hết) ⇒ chạy `proxy()` THẬT với token vai ấy ⇒ KHÔNG bị đẩy về `/dashboard`.
- * (d) Mục `/dashboard` chỉ cho vai mà trang `/dashboard` không đẩy đi (A, M).
+ * (c) "Menu ⊆ proxy": mỗi mục một vai thấy (cờ bật hết) ⇒ chạy `proxy()` THẬT với token vai ấy ⇒ proxy CHO ĐI TIẾP đúng đường của mục
+ *     (không có `location` nào, dù đích rẽ là gì). Bản cũ chỉ so đích với `/dashboard` nên mục `/dashboard` của Quản lý bị rẽ sang
+ *     `/dashboard/officer` vẫn xanh (Codex 07-12, K4) — nay đỏ.
+ * (d) Mục `/dashboard` chỉ cho Admin: vai DUY NHẤT mà trang `/dashboard` không đẩy đi (owner 05-12-2026 (a): Quản lý đã rời đi).
  * (e) Không nhãn / tên nhóm nào trùng.
  * (f) Không chữ tiếng Anh bị cấm trong nhãn / tên nhóm (giữ "Lead", "KPI", "SMS", "CTV", "THCS" — R120 H0).
  * (g) H11: "Cài đặt tài khoản" (`/settings`) KHÔNG ở thanh bên; lối vào vẫn còn ở menu góc người dùng (`NavUser`).
@@ -92,10 +94,11 @@ const TOI_DA: Record<string, Cay> = {
     ["Hệ thống", ["Tham số hệ thống", "Giám sát hệ thống", "Hàng chờ chuyển hồ sơ cũ", "Mục đã xoá", "Nhật ký thao tác"]],
   ],
   manager: [
-    // R122: "Bảng điều khiển quản trị" có cho Quản lý (trang mặc định sau đăng nhập).
+    // Owner 05-12-2026 (a): KHÔNG có "Bảng điều khiển quản trị" (R122 từng thêm cho Quản lý; trang đó gọi thống kê người dùng mà máy
+    // chủ trả 403 cho Quản lý, nên Quản lý đã được rẽ sang "Hiệu suất tuyển sinh" — gỡ nốt lối vào ở menu tĩnh, Codex 07-12 K4).
     // R126: bỏ 7 mục (Giai đoạn lead, Luật phân bổ lead, Học phí và ưu đãi, Quy tắc thông báo, Mẫu thông báo, Đơn vị và ngành
     // đào tạo, Vai trò và quyền) ⇒ nhóm "Thông báo tự động" biến mất khỏi cây Quản lý; "Cây đơn vị" KHÔNG nằm trong bảng ⇒ còn.
-    ["Tổng quan", ["Bảng điều khiển quản trị", "Hiệu suất tuyển sinh", "Thông báo của tôi"]],
+    ["Tổng quan", ["Hiệu suất tuyển sinh", "Thông báo của tôi"]],
     ["Lead và tư vấn", ["Danh sách lead", "Bảng tiến trình lead"]],
     ["Hồ sơ và duyệt giấy", ["Hồ sơ tuyển sinh", "Lô duyệt giấy", "Duyệt chéo", "Yêu cầu mở lại"]],
     ["Xét tuyển và Hội đồng", ["Văn bản Hội đồng"]],
@@ -149,7 +152,7 @@ const TOI_THIEU: Record<string, Cay> = {
     TOI_DA.admin[11],
   ],
   manager: [
-    ["Tổng quan", ["Bảng điều khiển quản trị", "Hiệu suất tuyển sinh", "Thông báo của tôi"]],
+    ["Tổng quan", ["Hiệu suất tuyển sinh", "Thông báo của tôi"]],
     ["Lead và tư vấn", ["Danh sách lead", "Bảng tiến trình lead"]],
     ["Hồ sơ và duyệt giấy", ["Hồ sơ tuyển sinh", "Yêu cầu mở lại"]],
     // "Xét tuyển và Hội đồng" biến mất (mục duy nhất của Quản lý là "Văn bản Hội đồng" — theo cờ)
@@ -186,7 +189,7 @@ const TOI_THIEU: Record<string, Cay> = {
 /** Bảng số mục thanh bên mỗi vai (tối thiểu = cờ tắt hết; tối đa = cờ bật hết) — chép vào bàn giao. */
 const SO_MUC: Record<string, [number, number]> = {
   admin: [49, 52],
-  manager: [22, 25], // R122: +1 "Bảng điều khiển quản trị"; R126: −7 (trước R126: 29 / 32)
+  manager: [21, 24], // R126: −7 (trước R126: 29 / 32; R122 từng +1 "Bảng điều khiển quản trị" ⇒ 22 / 25); owner 05-12 (a): gỡ lại −1 ⇒ 21 / 24
   accountant: [8, 10], // R126: −2 (trước: 10 / 12)
   officer: [6, 8],
   collaborator: [1, 3], // R126: −4 (trước: 5 / 7)
@@ -249,28 +252,39 @@ function token(role: string): string {
   })}.sig`
 }
 
-describe("(c) menu ⊆ proxy — mục một vai thấy không bị proxy đẩy về /dashboard", () => {
+describe("(c) menu ⊆ proxy — mục một vai thấy được proxy cho đi tiếp, KHÔNG bị rẽ đi đâu", () => {
+  /** Đường mà proxy THẬT rẽ `href` tới với token của `role`; `null` = proxy cho đi tiếp (không có `location`). */
+  const dichRe = async (role: string, href: string): Promise<string | null> => {
+    const req = new NextRequest(new URL(href, BASE))
+    req.cookies.set("access_token", token(role))
+    const dich = (await proxy(req)).headers.get("location")
+    return dich === null ? null : new URL(dich, BASE).pathname
+  }
+
+  // Bản cũ chỉ đòi đích rẽ ≠ `/dashboard` (Codex 07-12, K4): mục `/dashboard` của Quản lý bị rẽ sang `/dashboard/officer` — đích thật
+  // sau rẽ của vai ấy — vẫn xanh. Nay: mục đã hiện cho vai nào thì proxy phải để vai đó MỞ ĐÚNG mục ấy, không rẽ đi đâu.
   it.each(VAI)("vai %s", async (role) => {
     const thay = flattenNavigation(filterNavigation(navigationConfig.groups, role, BAT_HET, MAY_CHU_CHO_HET))
     expect(thay.length).toBeGreaterThan(0)
     for (const muc of thay) {
-      const req = new NextRequest(new URL(muc.href, BASE))
-      req.cookies.set("access_token", token(role))
-      const res = await proxy(req)
-      const dich = res.headers.get("location")
-      expect(dich === null ? null : new URL(dich, BASE).pathname, `vai ${role} — mục "${muc.label}" (${muc.href})`).not.toBe(
-        "/dashboard",
-      )
+      expect(await dichRe(role, muc.href), `vai ${role} — mục "${muc.label}" (${muc.href}) bị proxy rẽ đi`).toBeNull()
     }
+  })
+
+  // Đối chứng dương của chính phép đo: nó THẤY được một cú rẽ thật (không thì `toBeNull` ở trên xanh rỗng).
+  it("đối chứng: phép đo thấy đích rẽ — Quản lý mở /dashboard ⇒ /dashboard/officer; Admin ở lại (không rẽ)", async () => {
+    expect(await dichRe("manager", "/dashboard")).toBe("/dashboard/officer")
+    expect(await dichRe("admin", "/dashboard")).toBeNull()
   })
 })
 
 describe("(d) – (g) luật toàn cây", () => {
-  it("(d) mục /dashboard chỉ cho vai trang /dashboard không đẩy đi (admin, manager)", () => {
+  // Tên cũ "chỉ cho vai trang /dashboard không đẩy đi (admin, manager)" đã SAI NGHĨA từ owner 05-12-2026 (a): Quản lý bị rẽ sang
+  // `/dashboard/officer` nên không còn là vai "không bị đẩy đi"; vai duy nhất ở lại `/dashboard` là Admin. Khoá MỘT bất biến: roles = [admin].
+  it("(d) mục /dashboard CHỈ cho Admin — vai duy nhất mà trang /dashboard không đẩy đi", () => {
     const muc = TAT_CA.find((i) => i.href === "/dashboard")
     expect(muc).toBeDefined()
-    for (const r of muc?.roles ?? []) expect(["admin", "manager"]).toContain(r)
-    expect(muc?.roles?.length ?? 0).toBeGreaterThan(0)
+    expect(muc?.roles).toEqual(["admin"])
   })
 
   it("(e) không nhãn mục / tên nhóm nào trùng nhau", () => {
