@@ -28,7 +28,7 @@ export function SecureAccountDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Xác nhận bảo mật tài khoản</DialogTitle>
+          <DialogTitle>Bảo mật tài khoản</DialogTitle>
           <DialogDescription>Hành động này sẽ:</DialogDescription>
         </DialogHeader>
         <ul className="text-muted-foreground list-inside list-disc space-y-1 text-sm">
