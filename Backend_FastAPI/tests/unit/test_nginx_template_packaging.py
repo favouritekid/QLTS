@@ -34,6 +34,7 @@ Chúng chạy không cần Docker nên nằm được trong lát unit của CI.
 
 from __future__ import annotations
 
+import functools
 import os
 import re
 import shutil
@@ -4145,24 +4146,214 @@ def test_preflight_doi_chieu_DIGEST_chu_khong_chi_ton_tai_tag():
     )
 
 
+# Ký tự mà SAU nó một TỪ mới bắt đầu ⇒ `#` đứng ngay sau mở chú thích (bash chỉ coi `#` là chú thích ở ĐẦU TỪ).
+_BIEN_GIOI_TU = frozenset(" \t;&|")
+
+
+def _bo_khoang_trang_thoat_cuoi(giu: list[str]) -> None:
+    r"""Bỏ khoảng trắng (thường hay đã thoát `\ `) ở CUỐI phần lệnh của một dòng đã kết thúc — sửa tại chỗ."""
+    while giu and (giu[-1].isspace() or giu[-1] in ("\\ ", "\\\t")):
+        giu.pop()
+
+
+def _quet_dong_lenh(dong: str, nhay: str | None, dau_tu: bool) -> tuple[str, str | None, bool, bool]:
+    r"""Quét MỘT dòng như bash. → (phần lệnh còn giữ, nháy còn mở, `#` kế tiếp có mở chú thích được không, lệnh còn nối).
+
+    Luật hỗ trợ (và chỉ chúng):
+      * nháy ĐƠN ``'…'``: mọi ký tự là chữ, kể cả ``#`` và ``\``, tới nháy đơn kế tiếp;
+      * nháy KÉP ``"…"``: ``\`` thoát đúng bốn ký tự ``" \ $ ```; còn lại ``\`` là chữ; ``#`` là chữ;
+      * hai loại nháy có thể kéo qua nhiều dòng (``nhay`` mang sang dòng sau);
+      * NGOÀI nháy: ``\x`` là MỘT ký tự đã thoát (``\\`` ở cuối dòng KHÔNG nối; ``\ `` là dấu cách đã thoát, không ngắt từ);
+        ``\`` ngay cuối dòng nối dòng; ``#`` ở ĐẦU TỪ (đầu dòng, sau dấu cách / tab / ``;`` ``&`` ``|``) mở chú thích tới hết
+        dòng — chú thích KẾT THÚC lệnh (dòng sau là lệnh khác, dù chú thích kết thúc bằng ``\``).
+    Giới hạn (không hỗ trợ): ``$'…'`` (ANSI-C), heredoc ``<<EOF``, ``#`` sau ``(`` ``)`` ``<`` ``>``, nháy nằm trong ``$(…)`` lồng nháy.
+    Một dấu cách / tab ĐÃ THOÁT đứng CUỐI lệnh (``… backend \  # ghi chú``) bị bỏ: bash coi nó là một đối số chỉ gồm dấu cách
+    — vô nghĩa, và KHÔNG để nó thành "tên dịch vụ lạ" làm ồn lý do đỏ của chính dòng đó.
+    """
+    giu: list[str] = []
+    i, n = 0, len(dong)
+    while i < n:
+        c = dong[i]
+        if nhay == "'":
+            giu.append(c)
+            if c == "'":
+                nhay = None
+            i += 1
+        elif nhay == '"':
+            if c == "\\" and i + 1 == n:  # `\` + xuống dòng TRONG nháy kép: bash bỏ cả hai
+                return "".join(giu), nhay, False, True
+            if c == "\\" and dong[i + 1] in '"\\$`':
+                giu.append(dong[i:i + 2])
+                i += 2
+                continue
+            giu.append(c)
+            if c == '"':
+                nhay = None
+            i += 1
+        elif c == "\\":
+            if i + 1 == n:  # `\` ngay cuối dòng NGOÀI nháy: nối dòng
+                return "".join(giu), None, dau_tu, True
+            giu.append(dong[i:i + 2])  # `\x`: một ký tự đã thoát (gồm `\\`, `\ `, `\#`)
+            dau_tu = False
+            i += 2
+        elif c == "#" and dau_tu:
+            _bo_khoang_trang_thoat_cuoi(giu)
+            return "".join(giu), None, False, False
+        else:
+            if c in "'\"":
+                nhay = c
+            giu.append(c)
+            dau_tu = c in _BIEN_GIOI_TU
+            i += 1
+    if nhay is None:
+        _bo_khoang_trang_thoat_cuoi(giu)
+    return "".join(giu), nhay, dau_tu, nhay is not None
+
+
+def _lenh_trong_khoi(van_ban: str, van_thoat: str | None = None) -> list[tuple[int, int, str]]:
+    r"""[(số dòng đầu, chỉ số khối ```, lệnh)] — MỘT bộ đọc lệnh cho mọi guard đọc tài liệu (§7): N ở đây, R gọi lại qua
+    ``_nguon_chung()``.
+
+    Chỉ dòng TRONG khối mã ```; mỗi khối đọc RIÊNG (hết khối ⇒ lệnh đang nối đóng, không nối xuyên sang khối sau). Đọc như bash
+    (``_quet_dong_lenh``): nối ``\``, chú thích đóng lệnh, dòng trống đóng lệnh, ``#`` TRONG nháy là chữ. Phần trong nháy được
+    GIỮ (phép so ``"$TAG_BE" = "$TRUOC_BE"``, ``'{{.Id}}'``, lệnh bọc ``ssh prod '…'`` nằm trong nháy). Lệnh trả về đã gộp
+    khoảng trắng. Nháy còn mở khi hết khối ⇒ ``AssertionError`` (không biết lệnh kết thúc ở đâu ⇒ guard đang mù, KHÔNG xanh).
+
+    ``van_thoat``: lọc SAU ghép — lệnh đã ghép mà MỘT dòng thô của nó (kể cả chú thích cuối dòng) mang chuỗi này bị bỏ nguyên
+    lệnh; dòng chỉ có chú thích không được tính (không thuộc lệnh nào)."""
+    ra: list[tuple[int, int, str]] = []
+    trong, khoi = False, 0
+    dem: list[str] = []
+    dau: int | None = None
+    nhay: str | None = None
+    dau_tu, bo = True, False
+
+    def chot() -> None:
+        nonlocal dem, dau, nhay, dau_tu, bo
+        lenh = re.sub(r"\s+", " ", "".join(dem)).strip()
+        if lenh and not bo:
+            ra.append((dau, khoi, lenh))
+        dem, dau, nhay, dau_tu, bo = [], None, None, True, False
+
+    def kiem_nhay_dong() -> None:
+        assert nhay is None, (
+            f"nháy {nhay} mở trong lệnh bắt đầu ở dòng {dau} không đóng trước hết khối mã — bộ đọc lệnh không biết lệnh "
+            "kết thúc ở đâu (guard sẽ mù)"
+        )
+
+    for so, d in enumerate(van_ban.splitlines(), 1):
+        if d.lstrip().startswith("```"):
+            kiem_nhay_dong()
+            chot()
+            khoi += 0 if trong else 1
+            trong = not trong
+            continue
+        if not trong:
+            continue
+        phan, nhay, dau_tu, noi_tiep = _quet_dong_lenh(d, nhay, dau_tu)
+        if dau is None:
+            dau = so
+        if van_thoat and van_thoat in d and phan.strip():
+            bo = True
+        dem.append(phan)
+        if noi_tiep:
+            if nhay is not None:  # xuống dòng nằm TRONG nháy: là một ký tự của chuỗi
+                dem.append(" ")
+            continue
+        chot()
+    kiem_nhay_dong()
+    chot()
+    return ra
+
+
 def _lenh_ghep_trong_tai_lieu(duong: Path) -> list[tuple[int, str]]:
-    r"""Như `_dong_lenh_trong_tai_lieu` nhưng NỐI các dòng nối tiếp `\`.
+    r"""Các LỆNH trong khối ``` của tài liệu, đã NỐI dòng `\` — qua bộ đọc CHUNG `_lenh_trong_khoi`.
 
     Không nối thì mọi guard đọc theo dòng đều né được bằng đúng một lần xuống
     dòng: `--profile production \` + `    up -d` là cùng MỘT lệnh mà phép kiểm
     từng dòng không thấy gì cả. Đã vấp đúng lỗi này (0/3 đột biến bị bắt) nên
     nó thành helper chung thay vì mỗi nơi tự chống một kiểu.
 
-    Chú thích cuối dòng cũng bị cắt: `up -d --wait backend  # KHÔNG restart`
+    Đọc như bash (nợ Codex K3 08-12): chú thích và dòng trống ĐÓNG lệnh đang nối, `\` trước chú thích không nối, `#` trong
+    nháy là chữ, hai khối ``` liền nhau không nối xuyên. Chú thích cuối dòng bị cắt: `up -d --wait backend  # KHÔNG restart`
     không được tính chữ trong lời nhắc là một tên service.
-    """
-    ra: list[tuple[int, str]] = []
-    for so, dong in _dong_lenh_trong_tai_lieu(duong):
-        if ra and ra[-1][1].rstrip().endswith("\\"):
-            ra[-1] = (ra[-1][0], ra[-1][1].rstrip()[:-1].rstrip() + " " + dong.strip())
-        else:
-            ra.append((so, dong))
-    return [(so, re.split(r"\s+#", d, maxsplit=1)[0]) for so, d in ra]
+
+    Van thoát `_VAN_THOAT` lọc SAU ghép: lệnh có một dòng mang van (kể cả trong chú thích cuối dòng) không bị soi."""
+    return [(so, lenh) for so, _, lenh in _lenh_trong_khoi(_doc(duong), van_thoat=_VAN_THOAT)]
+
+
+_KHOI_MAU = "```bash\n%s\n```\n"
+#: (tên, văn bản, [(số dòng đầu, chỉ số khối, lệnh đã gộp khoảng trắng)]). Dòng 1 của mỗi mẫu là hàng rào ```bash ⇒ lệnh đầu ở dòng 2.
+#: Mỗi hàng khoá ĐÚNG MỘT luật đọc của `_quet_dong_lenh` / `_lenh_trong_khoi`.
+_MAU_DOC_LENH = [
+    # chú thích / dòng trống ĐÓNG lệnh đang nối (bản cũ bỏ chúng rồi nối xuyên)
+    ("chu-thich-cot-0-chen-giua-noi", _KHOI_MAU % "a b \\\n# ghi chú\nc d", [(2, 1, "a b"), (4, 1, "c d")]),
+    ("chu-thich-thut-chen-giua-noi", _KHOI_MAU % "a b \\\n    # ghi chú\n    c d", [(2, 1, "a b"), (4, 1, "c d")]),
+    ("chu-thich-cuoi-dong-ket-thuc-bang-gach", _KHOI_MAU % "a b  # ghi chú \\\nc d", [(2, 1, "a b"), (3, 1, "c d")]),
+    ("gach-truoc-chu-thich-cuoi-dong-bo-dau-cach-thoat", _KHOI_MAU % "a b \\  # ghi chú\nc d", [(2, 1, "a b"), (3, 1, "c d")]),
+    ("dong-trong-dong-lenh-noi", _KHOI_MAU % "a b \\\n\nc d", [(2, 1, "a b"), (4, 1, "c d")]),
+    ("hai-khoi-lien-nhau-khong-noi-xuyen", "```bash\na b \\\n```\n```bash\nc d\n```\n", [(2, 1, "a b"), (5, 2, "c d")]),
+    ("noi-dong-binh-thuong", _KHOI_MAU % "a b \\\n    c d", [(2, 1, "a b c d")]),
+    # nợ Codex K4(1): `#` TRONG nháy là chữ, không phải chú thích
+    ("thang-trong-nhay-kep-khong-phai-chu-thich", _KHOI_MAU % 'echo "b1  # x" && docker compose up -d backend',
+     [(2, 1, 'echo "b1 # x" && docker compose up -d backend')]),
+    ("thang-trong-nhay-don-khong-phai-chu-thich", _KHOI_MAU % "echo 'a  # b' c", [(2, 1, "echo 'a # b' c")]),
+    ("nhay-keo-qua-nhieu-dong-giu-thang-va-khong-ngat-lenh", _KHOI_MAU % 'psql -c "\nSELECT 1;\n# khong phai chu thich\n" && x',
+     [(2, 1, 'psql -c " SELECT 1; # khong phai chu thich " && x')]),
+    # nợ Codex K4(2): `\\` cuối dòng là một dấu `\` đã thoát — bash KHÔNG nối; `\\\` là `\\` rồi `\` ⇒ nối
+    ("hai-gach-cuoi-dong-khong-noi", _KHOI_MAU % "a b \\\\\nc d", [(2, 1, "a b \\\\"), (3, 1, "c d")]),
+    ("ba-gach-cuoi-dong-van-noi", _KHOI_MAU % "a \\\\\\\n b", [(2, 1, "a \\\\ b")]),
+    # `#` chỉ là chú thích ở ĐẦU TỪ
+    ("dau-cach-da-thoat-khong-ngat-tu-nen-thang-khong-phai-chu-thich", _KHOI_MAU % "a\\ #b c", [(2, 1, "a\\ #b c")]),
+    ("thang-giua-tu-khong-phai-chu-thich", _KHOI_MAU % 'echo a#b ${#X} $# "$@"', [(2, 1, 'echo a#b ${#X} $# "$@"')]),
+    ("thang-sau-cham-phay-la-chu-thich", _KHOI_MAU % "a;# x\nb", [(2, 1, "a;"), (3, 1, "b")]),
+    ("gach-truoc-thang-la-chu-khong-phai-chu-thich", _KHOI_MAU % "echo \\# x", [(2, 1, "echo \\# x")]),
+    ("dau-cach-da-thoat-sau-dau-cach-khong-ngat-tu", _KHOI_MAU % "a \\ #b c", [(2, 1, "a \\ #b c")]),
+    # luật nháy lồng nhau: trong nháy KÉP, `\"` là dấu nháy kép đã thoát và `'` là chữ; trong nháy ĐƠN, `"` là chữ
+    ("nhay-kep-chua-gach-nhay-kep-khong-dong-nhay", _KHOI_MAU % 'echo "a \\" # b" && x', [(2, 1, 'echo "a \\" # b" && x')]),
+    ("nhay-don-trong-nhay-kep-khong-mo-nhay", _KHOI_MAU % 'echo "it\'s # x" y', [(2, 1, 'echo "it\'s # x" y')]),
+    ("nhay-kep-trong-nhay-don-khong-mo-nhay", _KHOI_MAU % "echo 'say \"hi # x' y", [(2, 1, "echo 'say \"hi # x' y")]),
+]
+
+
+@pytest.mark.parametrize("ten, van_ban, ky_vong", _MAU_DOC_LENH, ids=[c[0] for c in _MAU_DOC_LENH])
+def test_doc_lenh_chung_doc_nhu_bash(ten: str, van_ban: str, ky_vong: list[tuple[int, int, str]]) -> None:
+    """Bộ đọc lệnh CHUNG (nợ Codex K3 / K4, 08-12): tám guard N và các guard `up` của R cùng đi qua nó — hàng ở đây khoá
+    NGỮ NGHĨA đọc, các guard chỉ khoá việc chúng GỌI nó. Hàng sai nghĩa thì mọi guard đọc tài liệu xanh sai cùng lúc."""
+    assert _lenh_trong_khoi(van_ban) == ky_vong, ten
+
+
+def test_doc_lenh_chung_van_thoat_loc_sau_ghep():
+    """Van `CO-Y-LENH-CHET` bỏ NGUYÊN lệnh đã ghép, kể cả khi van nằm ở chú thích cuối dòng hay ở dòng nối tiếp; dòng CHỈ có
+    chú thích mang van không thuộc lệnh nào ⇒ không miễn lệnh nào. Lệnh ở dòng 2 và lệnh trải dòng 5–6 được miễn (van), lệnh
+    dòng 3 vẫn bị soi."""
+    van_ban = _KHOI_MAU % (
+        "docker restart nginx  # CO-Y-LENH-CHET\n"
+        "docker restart nginx\n"
+        "# CO-Y-LENH-CHET\n"
+        "docker \\\n"
+        "  restart nginx  # CO-Y-LENH-CHET"
+    )
+    assert _lenh_trong_khoi(van_ban, van_thoat=_VAN_THOAT) == [(3, 1, "docker restart nginx")]
+    assert len(_lenh_trong_khoi(van_ban)) == 3, "không đưa van thì không lệnh nào được miễn"
+
+
+def test_doc_lenh_chung_van_thoat_o_dong_chi_co_chu_thich_khong_mien_lenh_nao():
+    """Dòng CHỈ có chú thích mang van đóng lệnh đang nối (`docker restart \\`) nhưng KHÔNG thuộc lệnh ấy ⇒ `docker restart` vẫn
+    bị soi. Nếu bộ lọc van nhìn cả dòng chú thích thuần thì một dòng chú thích bất kỳ miễn được lệnh đứng trước nó."""
+    van_ban = _KHOI_MAU % "docker restart \\\n# CO-Y-LENH-CHET: chú thích đóng lệnh, không thuộc lệnh nào\nnginx"
+    assert _lenh_trong_khoi(van_ban, van_thoat=_VAN_THOAT) == [(2, 1, "docker restart"), (4, 1, "nginx")]
+
+
+@pytest.mark.parametrize(
+    "van_ban",
+    ['```bash\necho "abc\ndef\n```\n', "```bash\necho 'abc\n```\n", '```bash\necho "abc\\\n```\n'],
+    ids=["nhay-kep-chua-dong", "nhay-don-chua-dong", "nhay-kep-gach-cuoi-chua-dong"],
+)
+def test_doc_lenh_chung_nhay_chua_dong_het_khoi_thi_do(van_ban: str) -> None:
+    """Nháy còn mở khi hết khối ⇒ bộ đọc không biết lệnh kết thúc ở đâu ⇒ ĐỎ (guard mù không được xanh)."""
+    with pytest.raises(AssertionError, match="không đóng trước hết khối"):
+        _lenh_trong_khoi(van_ban)
 
 
 def _up_d_cham_nginx(duong: Path, chi_production: bool = False) -> list[str]:
@@ -4544,8 +4735,8 @@ def _doi_so_lenh_up(dong: str) -> list[str] | None:
     return None
 
 
-def _service_cua_up(doi_so: list[str], co_build: set[str]) -> set[str]:
-    """Service có `build:` mà `up` sẽ dựng. `up` không tên service = MỌI service."""
+def _ten_service_trong_up(doi_so: list[str]) -> list[str]:
+    """Các token ở VỊ TRÍ TÊN service của `up` (đã bỏ cờ và giá trị của cờ; bỏ dấu nháy bọc ngoài)."""
     vi_tri: list[str] = []
     i = 0
     while i < len(doi_so):
@@ -4553,9 +4744,27 @@ def _service_cua_up(doi_so: list[str], co_build: set[str]) -> set[str]:
         if t.startswith("-"):
             i += 2 if t in _CO_UP_CO_GIA_TRI else 1
             continue
-        vi_tri.append(t)
+        vi_tri.append(t.strip("'\""))  # lệnh bọc trong `ssh prod '…'`: token cuối mang dấu nháy
         i += 1
-    if not vi_tri:
+    return vi_tri
+
+
+@functools.lru_cache(maxsize=None)
+def _moi_service_compose() -> frozenset[str]:
+    """MỌI service khai trong `docker-compose.yml` (kể cả service có profile) — MỘT nguồn cho câu hỏi "đây có phải tên
+    service không". Có cache: mỗi lệnh trong tài liệu đi qua `_service_cua_up`, đừng đọc lại YAML cho từng lệnh."""
+    return frozenset(_tai_compose(_COMPOSE).get("services", {}))
+
+
+def _service_cua_up(doi_so: list[str], co_build: set[str], moi_service: frozenset[str] | set[str]) -> set[str]:
+    """Service trong `co_build` mà `up` sẽ dựng. `up` không tên service = MỌI service.
+
+    Fail-closed (nợ Codex K2 / K4 08-12): token ở vị trí tên mà KHÔNG phải service của Compose (`moi_service`) — biến
+    (`"$DV"`, `${DV}`, `$(…)`), chỗ giữ (`{}` của `xargs -I{}`, `<dich-vu>`), hay gõ sai (`bakend`) — là tên KHÔNG đọc ra được ⇒
+    coi như `up` chạm MỌI service trong `co_build`, không phải "không chạm gì". Tên tĩnh có thật nhưng ngoài `co_build`
+    (`postgres`, `redis`) vẫn không chạm."""
+    vi_tri = _ten_service_trong_up(doi_so)
+    if not vi_tri or any(t not in moi_service for t in vi_tri):
         return set(co_build)
     return {t for t in vi_tri if t in co_build}
 
@@ -4689,7 +4898,7 @@ def test_deploy_guide_build_du_moi_anh_ma_up_se_dung():
         if doi_so is None:
             continue
         so_up += 1
-        can = _service_cua_up(doi_so, co_build)
+        can = _service_cua_up(doi_so, co_build, _moi_service_compose())
         if "--no-build" in doi_so:
             cung_khoi = [(s, d) for s, d in lenh if khoi_cua.get(s) == khoi_cua.get(so)]
             for sv in sorted(can):
@@ -5365,6 +5574,60 @@ def _tep_md(tmp_path: Path, *dong: str) -> Path:
                 "```",
             ],
         ),
+        # Nợ Codex K3 (08-12) — bộ đọc CŨ bỏ dòng chú thích / dòng trống rồi nối xuyên, và cắt chú thích TRƯỚC khi xét `\`:
+        # cả năm hàng dưới đây từng XANH sai (guard thấy `-f docker-compose.yml` mà bash không chạy nó cùng lệnh).
+        # `-f` đứng SAU chú thích chen giữa lệnh nối: bash đóng lệnh ở chú thích.
+        (
+            "production_thieu_f_chu_thich_chen_giua_noi_dong",
+            [
+                "```bash",
+                "docker compose --env-file .env.production \\",
+                "# ghi chú: cờ dưới đây KHÔNG thuộc lệnh trên",
+                "    -f docker-compose.yml up -d --wait backend",
+                "```",
+            ],
+        ),
+        # `… # ghi chú \`: `\` nằm TRONG chú thích, không nối ⇒ dòng sau là lệnh khác (thiếu `-f`).
+        (
+            "production_thieu_f_chu_thich_cuoi_dong_ket_thuc_bang_gach",
+            [
+                "```bash",
+                "docker compose -f docker-compose.yml --env-file .env.production up -d --wait backend  # ghi chú \\",
+                "docker compose --env-file .env.production up -d --wait frontend",
+                "```",
+            ],
+        ),
+        # Hai khối ``` liền nhau: `\` cuối khối trước không nối sang khối sau.
+        (
+            "production_thieu_f_hai_khoi_lien_nhau_khong_noi_xuyen",
+            [
+                "```bash",
+                "docker compose -f docker-compose.yml --env-file .env.production \\",
+                "```",
+                "```bash",
+                "docker compose --env-file .env.production up -d --wait backend",
+                "```",
+            ],
+        ),
+        # Nợ Codex K4(1): `#` TRONG nháy không phải chú thích — bản cũ cắt nửa dòng nên không thấy `docker compose`.
+        (
+            "production_thieu_f_sau_nhay_chua_thang",
+            [
+                "```bash",
+                'echo "b1  # x" && docker compose --env-file .env.production up -d --wait backend',
+                "```",
+            ],
+        ),
+        # Nợ Codex K4(2): `\\` cuối dòng là một dấu `\` đã thoát — bash KHÔNG nối `-f …` ở dòng sau.
+        (
+            "production_thieu_f_hai_gach_cuoi_dong_khong_noi",
+            [
+                "```bash",
+                "docker compose --env-file .env.production up -d --wait backend \\\\",
+                "    -f docker-compose.yml",
+                "```",
+            ],
+        ),
     ],
 )
 def test_guard_huong_dan_agent_bat_lenh_production_thieu_f(
@@ -5427,6 +5690,55 @@ def test_guard_huong_dan_agent_bat_lenh_production_thieu_f(
             [
                 "```bash",
                 "docker compose --env-file .env.production up -d  # CO-Y-LENH-CHET: ca đối chứng",
+                "```",
+            ],
+        ),
+        # Đối chứng XANH của năm hàng ĐỎ mới ở trên — mỗi hàng chỉ khác hàng đỏ đúng chỗ ấy.
+        (
+            "doi_chung_chu_thich_chen_giua_sau_f",
+            [
+                "```bash",
+                "docker compose -f docker-compose.yml --env-file .env.production \\",
+                "# ghi chú",
+                "    up -d --wait backend",
+                "```",
+            ],
+        ),
+        (
+            "doi_chung_chu_thich_cuoi_dong_ca_hai_lenh_co_f",
+            [
+                "```bash",
+                "docker compose -f docker-compose.yml --env-file .env.production up -d --wait backend  # ghi chú \\",
+                "docker compose -f docker-compose.yml --env-file .env.production up -d --wait frontend",
+                "```",
+            ],
+        ),
+        (
+            "doi_chung_hai_khoi_deu_co_f",
+            [
+                "```bash",
+                "docker compose -f docker-compose.yml --env-file .env.production \\",
+                "```",
+                "```bash",
+                "docker compose -f docker-compose.yml --env-file .env.production up -d --wait backend",
+                "```",
+            ],
+        ),
+        (
+            "doi_chung_nhay_chua_thang_lenh_co_f",
+            [
+                "```bash",
+                'echo "b1  # x" && docker compose -f docker-compose.yml --env-file .env.production up -d --wait backend',
+                "```",
+            ],
+        ),
+        # Ba dấu `\` = `\\` (dấu `\` đã thoát) rồi `\` nối dòng ⇒ `-f …` thuộc cùng lệnh.
+        (
+            "doi_chung_ba_gach_cuoi_dong_van_noi",
+            [
+                "```bash",
+                "docker compose --env-file .env.production up -d --wait backend \\\\\\",
+                "    -f docker-compose.yml",
                 "```",
             ],
         ),
