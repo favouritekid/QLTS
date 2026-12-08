@@ -28,7 +28,7 @@ import {
   CommandItem,
   CommandList,
 } from "@/components/ui/command";
-import { filterByKeyword } from "@/components/ui/command-filter";
+import { filterByKeywordKeepOrder } from "@/components/ui/command-filter";
 import {
   Popover,
   PopoverContent,
@@ -366,11 +366,13 @@ function ComboboxVariant({
       </PopoverTrigger>
       <PopoverContent className="w-[calc(100vw-2rem)] max-w-[350px] sm:w-[350px] p-0" align="start">
         {/* `value` của mỗi mục cmdk = ĐỊNH DANH (`status.id`), chữ khớp tìm (tên + giai đoạn) đi qua `keywords`, bộ lọc chung
-            `filterByKeyword` chỉ chấm trên `keywords[0]`. Tên trạng thái KHÔNG duy nhất (`consultation_status` chỉ khoá `id` và `code`):
+            chỉ chấm trên `keywords[0]`. Tên trạng thái KHÔNG duy nhất (`consultation_status` chỉ khoá `id` và `code`):
             hai trạng thái cùng tên cùng giai đoạn mà `value` theo chữ thì cmdk gộp thành MỘT. Lý do: `command-filter.ts`.
+            `filterByKeywordKeepOrder` (không phải `filterByKeyword`): gõ tìm chỉ LỌC, giữ thứ tự giai đoạn / trạng thái như khi chưa gõ —
+            owner chốt 08-12 (mục 16). Bộ lọc chấm điểm làm cmdk xếp lại DOM theo điểm khớp (`sort()` `index.tsx:368-426`); điểm 0/1 thì không xếp.
             `CommandList` BẮT BUỘC (lượt 6): cmdk 1.1.1 `getValidItems()` chỉ tìm mục trong vùng do `Command.List` gắn ref
             (`listInnerRef`); thiếu nó thì không mục nào được `aria-selected` ⇒ mũi tên / Enter không làm gì, chỉ chuột chọn được. */}
-        <Command filter={filterByKeyword}>
+        <Command filter={filterByKeywordKeepOrder}>
           <CommandInput placeholder="Tim kiem trang thai..." />
           {/* MỘT vùng cuộn duy nhất = `CommandList` (thay cho `div` cuộn cũ; `max-h` + `overflow-y-auto` có sẵn ở `ui/command.tsx`),
               sự kiện chặn cảm ứng / lăn chuột đặt ĐÚNG vùng này. */}

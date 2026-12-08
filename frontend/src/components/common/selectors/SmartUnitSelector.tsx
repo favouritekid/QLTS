@@ -28,7 +28,7 @@ import {
   CommandItem,
   CommandList,
 } from "@/components/ui/command";
-import { filterByKeyword } from "@/components/ui/command-filter";
+import { filterByKeywordKeepOrder } from "@/components/ui/command-filter";
 import {
   Popover,
   PopoverContent,
@@ -298,11 +298,13 @@ function ComboboxVariant({
       {/* Mobile: fit viewport instead of fixed 400px (overflow on 375px). */}
       <PopoverContent className="w-[calc(100vw-2rem)] max-w-[400px] sm:w-[400px] p-0" align="start">
         {/* `value` của mỗi mục cmdk = ĐỊNH DANH (id đơn vị; "none" cho mục không có), chữ khớp tìm đi qua `keywords`, bộ lọc chung
-            `filterByKeyword` chỉ chấm trên `keywords[0]`. Tên + loại đơn vị KHÔNG duy nhất (`organization_unit` chỉ khoá `id`): hai đơn vị
+            chỉ chấm trên `keywords[0]`. Tên + loại đơn vị KHÔNG duy nhất (`organization_unit` chỉ khoá `id`): hai đơn vị
             cùng tên, khác cha mà `value` theo chữ thì cmdk gộp thành MỘT (mũi tên kẹt, Enter chọn mục đầu). Lý do: `command-filter.ts`.
+            `filterByKeywordKeepOrder` (không phải `filterByKeyword`): gõ tìm chỉ LỌC, giữ thứ tự CÂY đơn vị như khi chưa gõ — owner chốt
+            08-12 (mục 16). Bộ lọc chấm điểm làm cmdk xếp lại DOM theo điểm khớp (`sort()` `index.tsx:368-426`); điểm 0/1 thì không xếp.
             `CommandList` BẮT BUỘC (lượt 6): cmdk 1.1.1 `getValidItems()` chỉ tìm mục trong vùng do `Command.List` gắn ref
             (`listInnerRef`); thiếu nó thì không mục nào được `aria-selected` ⇒ mũi tên / Enter không làm gì, chỉ chuột chọn được. */}
-        <Command filter={filterByKeyword}>
+        <Command filter={filterByKeywordKeepOrder}>
           <CommandInput placeholder="Tim kiem don vi..." />
           {/* MỘT vùng cuộn duy nhất = `CommandList` (`max-h` + `overflow-y-auto` có sẵn ở `ui/command.tsx`); `CommandGroup` bên trong
               KHÔNG tự cuộn nữa. onTouchMove/onWheel stopPropagation đặt ĐÚNG vùng cuộn này: see SmartOfferingSelector —

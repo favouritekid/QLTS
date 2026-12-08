@@ -5,7 +5,8 @@
  * Trước sửa: `<CommandItem value={`${tên} ${loại}`}>`. `organization_unit` chỉ khoá `id` (tên + loại KHÔNG duy nhất) nên hai đơn vị
  * cùng tên + loại (vd. hai "Bộ môn Mạng" ở hai nơi, hoặc nhập trùng) cho cùng `value` ⇒ cmdk coi là MỘT (cùng `aria-selected`; mũi tên
  * kẹt ở mục đầu; Enter chọn mục ĐẦU) ⇒ bàn phím luôn ra đơn vị thứ nhất. Nay `value = String(unit.id)`, chữ khớp tìm (tên + loại) đi qua
- * `keywords`, bộ lọc chung `filterByKeyword` chỉ chấm trên `keywords[0]`.
+ * `keywords`, bộ lọc chung chỉ chấm trên `keywords[0]`. Lượt 7 (owner chốt 08-12, mục 16): gõ tìm chỉ LỌC, giữ thứ tự CÂY — bộ lọc là
+ * `filterByKeywordKeepOrder` (điểm 0/1), không phải `filterByKeyword` (chấm điểm ⇒ cmdk xếp lại theo điểm khớp).
  *
  * Dựng `SmartUnitSelector` + `Popover` + cmdk THẬT trong jsdom; chỉ giả `useOrganizationUnits` (không gọi mạng) — `flattenOrganizationTree`
  * và `getAllDescendantIds` là bản THẬT. Mỗi ca một bất biến:
@@ -15,16 +16,20 @@
  *    "không tìm thấy";
  *  - E: gõ tìm rồi ↓ Enter ⇒ chọn đúng đơn vị thứ hai TRONG DANH SÁCH ĐÃ LỌC;
  *  - F: id nội bộ KHÔNG chấm điểm: gõ đúng id của một đơn vị không làm nó hiện;
- *  - G: mục "không có" (`value="none"`) vẫn tìm được theo NHÃN của nó và chọn ra `onChange(undefined)`.
+ *  - G: mục "không có" (`value="none"`) vẫn tìm được theo NHÃN của nó và chọn ra `onChange(undefined)`;
+ *  - H: gõ tìm chỉ LỌC, giữ thứ tự CÂY: "t" khớp cả bốn đơn vị với điểm KHÁC nhau, khoa Kinh tế (khớp mạnh nhất, đứng SAU CÙNG trong cây)
+ *    vẫn đứng sau cùng (đối chứng ngay trong ca: điểm của nó cao hơn các mục còn lại);
+ *  - I: gõ rồi xoá chữ tìm ⇒ danh sách ĐÚNG thứ tự cây (cmdk không tự trả DOM về thứ tự cũ khi chữ tìm rỗng).
  *
  * Biến thể phá dự kiến: `value` về chữ ⇒ A, B, E ĐỎ; bỏ `keywords` của đơn vị ⇒ D, E ĐỎ; bỏ bộ lọc chung (bộ lọc mặc định chấm cả id) ⇒
  * F ĐỎ; bộ lọc chấm trên `value` ⇒ D, E, F, G ĐỎ; `keywords` chỉ có tên (mất tìm theo loại) ⇒ chỉ D ĐỎ; bỏ `keywords` của mục "không có"
- * ⇒ chỉ G ĐỎ.
+ * ⇒ chỉ G ĐỎ; về `filterByKeyword` (chấm điểm, xếp theo điểm) ⇒ H, I ĐỎ.
  */
 import type { ComponentProps } from "react"
 import { beforeAll, describe, expect, it, vi } from "vitest"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 
+import { filterByKeyword } from "@/components/ui/command-filter"
 import { SmartUnitSelector } from "./SmartUnitSelector"
 
 // Hai "Bộ môn Mạng" (id 21, 22) cùng tên + cùng loại dưới một khoa; chữ gõ trong ca được chọn để KHÔNG là dãy con của tên khác
@@ -101,7 +106,7 @@ describe("SmartUnitSelector — hai 'Bộ môn Mạng' cùng tên, cùng loại 
     await waitFor(() => expect(giaTri()).toEqual(["21", "22"]))
     // Trước sửa `value` = "tên loại" nên gõ LOẠI cũng ra kết quả; nay chữ ấy nằm ở `keywords[0]` (tên + loại) — mất loại ⇒ ĐỎ ở đây.
     fireEvent.change(oTim, { target: { value: "faculty" } })
-    await waitFor(() => expect([...giaTri()].sort()).toEqual(["11", "12"])) // thứ tự theo điểm khớp — không khoá ở đây
+    await waitFor(() => expect(giaTri()).toEqual(["11", "12"])) // thứ tự CÂY (hai khoa cùng điểm; ca H khoá thứ tự khi điểm KHÁC nhau)
     fireEvent.change(oTim, { target: { value: "Kinh" } })
     await waitFor(() => expect(giaTri()).toEqual(["12"]))
     fireEvent.change(oTim, { target: { value: "zzz" } })
@@ -139,5 +144,26 @@ describe("SmartUnitSelector — hai 'Bộ môn Mạng' cùng tên, cùng loại 
     fireEvent.keyDown(oTim, { key: "Enter" })
     expect(onChange).toHaveBeenCalledTimes(1)
     expect(onChange).toHaveBeenCalledWith(undefined)
+  })
+
+  it("H gõ tìm chỉ LỌC, giữ thứ tự CÂY: 't' khớp cả bốn đơn vị với điểm KHÁC nhau — khoa Kinh tế (khớp mạnh nhất, đứng SAU CÙNG trong cây) vẫn đứng sau cùng", async () => {
+    // Đối chứng (ca không xanh rỗng): phép chấm điểm `filterByKeyword` (bộ lọc TRƯỚC lượt 7) chấm khoa Kinh tế CAO hơn khoa Công nghệ và
+    // hai bộ môn; nếu cmdk còn xếp theo điểm thì khoa Kinh tế (id 12) nhảy lên ĐẦU danh sách. Điểm đổi ⇒ ca này đỏ ở đây, không xanh rỗng.
+    const diem = (chu: string) => filterByKeyword("id", "t", [chu])
+    expect(diem("Khoa Kinh tế faculty")).toBeGreaterThan(diem("Khoa Công nghệ faculty"))
+    expect(diem("Khoa Kinh tế faculty")).toBeGreaterThan(diem("Bộ môn Mạng department"))
+    const { oTim } = await moOChon()
+    fireEvent.change(oTim, { target: { value: "t" } })
+    await waitFor(() => expect(oTim).toHaveValue("t"))
+    await waitFor(() => expect(giaTri()).toEqual(["11", "21", "22", "12"]))
+  })
+
+  it("I gõ rồi xoá chữ tìm ⇒ danh sách ĐÚNG thứ tự cây (cmdk không tự trả DOM về thứ tự cũ khi chữ tìm rỗng)", async () => {
+    const { oTim } = await moOChon()
+    fireEvent.change(oTim, { target: { value: "t" } })
+    await waitFor(() => expect(oTim).toHaveValue("t"))
+    fireEvent.change(oTim, { target: { value: "" } })
+    await waitFor(() => expect(oTim).toHaveValue(""))
+    await waitFor(() => expect(giaTri()).toEqual(["11", "21", "22", "12"]))
   })
 })

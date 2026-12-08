@@ -5,7 +5,8 @@
  * Trước sửa: `<CommandItem value={`${tên} ${giai đoạn}`}>`. `consultation_status` chỉ khoá `id` và `code` (tên KHÔNG duy nhất) nên hai
  * trạng thái cùng tên trong một giai đoạn cho cùng `value` ⇒ cmdk coi là MỘT (cùng `aria-selected`; mũi tên kẹt; Enter chọn mục ĐẦU)
  * ⇒ bàn phím luôn ra trạng thái thứ nhất. Nay `value = status.id`, chữ khớp tìm (tên + giai đoạn) đi qua `keywords`, bộ lọc chung
- * `filterByKeyword` chỉ chấm trên `keywords[0]`.
+ * chỉ chấm trên `keywords[0]`. Lượt 7 (owner chốt 08-12, mục 16): gõ tìm chỉ LỌC, giữ thứ tự giai đoạn / trạng thái — bộ lọc là
+ * `filterByKeywordKeepOrder` (điểm 0/1), không phải `filterByKeyword` (chấm điểm ⇒ cmdk xếp lại theo điểm khớp).
  *
  * Dựng `SmartConsultationStatusSelector` + `Popover` + cmdk THẬT trong jsdom; chỉ giả ba hook dữ liệu của `usePipeline` và `useAuth`
  * (không gọi mạng). Mỗi ca một bất biến:
@@ -14,15 +15,20 @@
  *  - D: gõ tìm vẫn lọc theo CHỮ (tên / giai đoạn): "liên" còn đúng hai trạng thái cùng tên; "Kết" (tên giai đoạn) còn trạng thái của
  *    giai đoạn ấy; chữ không có ⇒ câu "không tìm thấy";
  *  - E: gõ tìm rồi ↓ Enter ⇒ chọn đúng trạng thái thứ hai TRONG DANH SÁCH ĐÃ LỌC;
- *  - F: mã nội bộ KHÔNG chấm điểm: gõ đúng mã của một trạng thái không làm nó hiện.
+ *  - F: mã nội bộ KHÔNG chấm điểm: gõ đúng mã của một trạng thái không làm nó hiện;
+ *  - H: gõ tìm chỉ LỌC, giữ thứ tự cây: "h" khớp cả bốn trạng thái, trong giai đoạn "Tư vấn" mục "Hẹn gặp" (khớp mạnh hơn, đứng SAU trong cây)
+ *    vẫn đứng sau hai "Đã liên hệ" (đối chứng ngay trong ca: điểm của nó cao hơn);
+ *  - I: gõ rồi xoá chữ tìm ⇒ danh sách ĐÚNG thứ tự cây (cmdk không tự trả DOM về thứ tự cũ khi chữ tìm rỗng).
  *
  * Biến thể phá dự kiến: `value` về chữ ⇒ A, B, E ĐỎ; bỏ `keywords` ⇒ D, E ĐỎ; bỏ bộ lọc chung (bộ lọc mặc định chấm cả mã) ⇒ F ĐỎ; bộ lọc
- * chấm trên `value` ⇒ D, E, F ĐỎ; `keywords` chỉ có tên (mất tìm theo giai đoạn) ⇒ chỉ D ĐỎ.
+ * chấm trên `value` ⇒ D, E, F ĐỎ; `keywords` chỉ có tên (mất tìm theo giai đoạn) ⇒ chỉ D ĐỎ; về `filterByKeyword` (chấm điểm, xếp theo
+ * điểm) ⇒ H, I ĐỎ.
  */
 import type { ComponentProps } from "react"
 import { beforeAll, describe, expect, it, vi } from "vitest"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 
+import { filterByKeyword } from "@/components/ui/command-filter"
 import { SmartConsultationStatusSelector } from "./SmartConsultationStatusSelector"
 
 // Giai đoạn "Tư vấn" có hai trạng thái "Đã liên hệ" (zq-0001, zq-0002) + "Hẹn gặp"; giai đoạn "Kết quả" có "Hoàn tất". Chữ gõ trong ca
@@ -137,5 +143,25 @@ describe("SmartConsultationStatusSelector — hai trạng thái 'Đã liên hệ
     fireEvent.change(oTim, { target: { value: "zq-0002" } })
     await waitFor(() => expect(cacMuc()).toHaveLength(0))
     expect(screen.getByText("Khong tim thay trang thai nao.")).toBeInTheDocument()
+  })
+
+  it("H gõ tìm chỉ LỌC, giữ thứ tự cây: 'h' khớp cả bốn trạng thái — 'Hẹn gặp' (khớp mạnh hơn, đứng SAU hai 'Đã liên hệ' trong cây) vẫn đứng sau", async () => {
+    // Đối chứng (ca không xanh rỗng): phép chấm điểm `filterByKeyword` (bộ lọc TRƯỚC lượt 7) chấm "Hẹn gặp" CAO hơn "Đã liên hệ"; nếu cmdk
+    // còn xếp theo điểm thì "Hẹn gặp" (zq-0003) nhảy lên ĐẦU giai đoạn. Điểm đổi ⇒ ca này đỏ ở đây, không xanh rỗng.
+    const diem = (chu: string) => filterByKeyword("id", "h", [chu])
+    expect(diem("Hẹn gặp Tư vấn")).toBeGreaterThan(diem("Đã liên hệ Tư vấn"))
+    const { oTim } = await moOChon()
+    fireEvent.change(oTim, { target: { value: "h" } })
+    await waitFor(() => expect(oTim).toHaveValue("h"))
+    await waitFor(() => expect(giaTri()).toEqual(["zq-0001", "zq-0002", "zq-0003", "zq-0004"]))
+  })
+
+  it("I gõ rồi xoá chữ tìm ⇒ danh sách ĐÚNG thứ tự cây (cmdk không tự trả DOM về thứ tự cũ khi chữ tìm rỗng)", async () => {
+    const { oTim } = await moOChon()
+    fireEvent.change(oTim, { target: { value: "h" } })
+    await waitFor(() => expect(oTim).toHaveValue("h"))
+    fireEvent.change(oTim, { target: { value: "" } })
+    await waitFor(() => expect(oTim).toHaveValue(""))
+    await waitFor(() => expect(giaTri()).toEqual(["zq-0001", "zq-0002", "zq-0003", "zq-0004"]))
   })
 })
