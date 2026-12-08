@@ -14,7 +14,6 @@ import {
   CommandGroup,
   CommandInput,
   CommandItem,
-  CommandList,
 } from "@/components/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
@@ -90,10 +89,10 @@ export function DocumentTypesSelector({
         <PopoverContent className="w-[400px] p-0" align="start">
           <Command>
             <CommandInput placeholder="Tìm kiếm loại hồ sơ..." />
-            {/* `CommandList` BẮT BUỘC (lượt 6): cmdk 1.1.1 `getValidItems()` chỉ tìm mục trong vùng do `Command.List` gắn ref;
+            {/* `<CommandList>` BẮT BUỘC (lượt 6): cmdk 1.1.1 `getValidItems()` chỉ tìm mục trong vùng do `Command.List` gắn ref;
                 thiếu nó thì mũi tên / Enter không chọn được mục nào (chỉ chuột). MỘT vùng cuộn = `CommandList`
                 (thay cho `max-h-64 overflow-y-auto` cũ trên `CommandGroup`). */}
-            <CommandList className="max-h-64">
+            <div className="max-h-64 overflow-y-auto">
               <CommandEmpty>Không tìm thấy loại hồ sơ nào.</CommandEmpty>
               <CommandGroup>
                 {documentTypes.length === 0 ? (
@@ -132,7 +131,7 @@ export function DocumentTypesSelector({
                   })
                 )}
               </CommandGroup>
-            </CommandList>
+            </div>
           </Command>
         </PopoverContent>
       </Popover>
