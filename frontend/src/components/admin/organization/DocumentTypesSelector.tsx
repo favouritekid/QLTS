@@ -107,7 +107,7 @@ export function DocumentTypesSelector({
                     return (
                       <CommandItem
                         key={docType.id}
-                        value={`${docType.code} ${docType.name}`}
+                        value={docType.name}
                         onSelect={() => {
                           if (!isSelected) {
                             handleAddDocument(docType.code, docType.name);
