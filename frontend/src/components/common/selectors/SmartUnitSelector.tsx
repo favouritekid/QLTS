@@ -314,7 +314,7 @@ function ComboboxVariant({
             onWheel={(e) => e.stopPropagation()}
           >
             <CommandEmpty>Khong tim thay don vi nao.</CommandEmpty>
-            <CommandGroup>
+            <CommandGroup className="max-h-[300px] overflow-auto overscroll-contain">
               {allowNone && (
                 <CommandItem
                   value="none"
