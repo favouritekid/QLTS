@@ -42,13 +42,14 @@ describe("postLoginTarget", () => {
 /**
  * K6 (Codex, gói thu hẹp menu 03-12-2026): trước đây vai "user" và vai lạ đều ra `/dashboard`, rồi bị `dashboard/page.tsx` đẩy
  * sang `/dashboard/officer` ("Không có quyền truy cập"). Giờ đích mặc định đọc từ MỘT bảng (`lib/auth/home-path.ts`).
- * Bảng kỳ vọng viết TAY; hàng "manager" là đối chứng (đích không đổi). R138 (04-12-2026): Kế toán về `/finance` — trước đó cũng ra
- * `/dashboard` rồi `/dashboard/officer` ("Không có quyền truy cập").
+ * Bảng kỳ vọng viết TAY; đối chứng Admin (đích không đổi `/dashboard`) nằm ở khối `postLoginTarget` phía trên. Owner 05-12-2026
+ * (a): Quản lý về `/dashboard/officer` (trước đó hàng "manager" ở khối này là đối chứng đích `/dashboard`). R138
+ * (04-12-2026): Kế toán về `/finance` — trước đó cũng ra `/dashboard` rồi `/dashboard/officer` ("Không có quyền truy cập").
  */
 describe("postLoginTarget — vai user và vai lạ (K6)", () => {
   it.each([
     ["user", "/notifications"],
-    ["manager", "/dashboard"],
+    ["manager", "/dashboard/officer"], // owner 05-12-2026 (a) (cũ: /dashboard — trang 403 với Quản lý)
     ["accountant", "/finance"],
   ])("cờ tắt, không redirect: %s ⇒ %s", (role, expected) => {
     expect(postLoginTarget({ role, password_reset_required: false }, "")).toBe(expected);
