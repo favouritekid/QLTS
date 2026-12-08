@@ -27,6 +27,7 @@ import {
   CommandInput,
   CommandItem,
 } from "@/components/ui/command";
+import { filterByKeyword } from "@/components/ui/command-filter";
 import {
   Popover,
   PopoverContent,
@@ -363,7 +364,10 @@ function ComboboxVariant({
         </Button>
       </PopoverTrigger>
       <PopoverContent className="w-[calc(100vw-2rem)] max-w-[350px] sm:w-[350px] p-0" align="start">
-        <Command>
+        {/* `value` của mỗi mục cmdk = ĐỊNH DANH (`status.id`), chữ khớp tìm (tên + giai đoạn) đi qua `keywords`, bộ lọc chung
+            `filterByKeyword` chỉ chấm trên `keywords[0]`. Tên trạng thái KHÔNG duy nhất (`consultation_status` chỉ khoá `id` và `code`):
+            hai trạng thái cùng tên cùng giai đoạn mà `value` theo chữ thì cmdk gộp thành MỘT. Lý do: `command-filter.ts`. */}
+        <Command filter={filterByKeyword}>
           <CommandInput placeholder="Tim kiem trang thai..." />
           <CommandEmpty>Khong tim thay trang thai nao.</CommandEmpty>
           <div
@@ -376,7 +380,8 @@ function ComboboxVariant({
                 {stageStatuses.map((status) => (
                   <CommandItem
                     key={status.id}
-                    value={`${status.name} ${status.stageName}`}
+                    value={status.id}
+                    keywords={[`${status.name} ${status.stageName}`]}
                     onSelect={() => {
                       onChange(status.id);
                       setOpen(false);

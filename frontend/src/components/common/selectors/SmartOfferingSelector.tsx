@@ -353,6 +353,10 @@ function ComboboxVariant({
       {/* Mobile: fit viewport (avoid 420px overflow on 375px screens).
           Desktop (sm+): keep the 420px design width. */}
       <PopoverContent className="w-[calc(100vw-2rem)] max-w-[420px] sm:w-[420px] p-0" align="start">
+        {/* Lọc do CHÍNH bộ chọn làm (`filteredGroups` theo `searchText`) nên `shouldFilter={false}` — cmdk KHÔNG chấm điểm, `value` của mục
+            chỉ còn là ĐỊNH DANH (`offering.id`; "all" cho mục tất cả) để mũi tên / Enter phân biệt các mục. Trước đây `value =
+            searchText` (tên ngành + loại hình + bậc): hai chương trình cùng tên + loại hình + bậc (`program_offering` chỉ ràng buộc
+            (`program_id`, `offering_type`), bảng ngành có thể trùng tên) bị cmdk gộp thành MỘT. */}
         <Command shouldFilter={false}>
           <CommandInput
             placeholder="Tìm kiếm ngành, loại hình..."
@@ -423,7 +427,7 @@ function ComboboxVariant({
                     levelOfferings.map((offering) => (
                       <CommandItem
                         key={offering.id}
-                        value={offering.searchText}
+                        value={String(offering.id)}
                         onSelect={() => {
                           onChange(String(offering.id));
                           setOpen(false);
