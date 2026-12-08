@@ -574,7 +574,7 @@ def is_secret_name(name) -> bool:
 
 def _secret_names_in_type(annotation, found: set, seen: set) -> None:
     """Gom tên bí mật trong chú thích kiểu — tên trường / alias VÀ tên lớp model (MFA-422)."""
-    _matching_names_in_type(annotation, found, seen, is_secret_name, type_names=True)
+    _matching_names_in_type(annotation, found, seen, is_secret_name, type_names=False)
 
 
 # --- Đọc thân THỦ CÔNG: lần theo route ⇒ endpoint ⇒ dependency ⇒ hàm nhận đối tượng request ---------------
