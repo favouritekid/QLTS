@@ -39,8 +39,12 @@ export interface RouteAccess {
  */
 export const routeAccessConfig: Record<string, RouteAccess> = {
   // Dashboard routes
+  // `/dashboard` chỉ còn Admin (owner 05-12-2026 (a); khớp `proxy.ts` + `lib/auth/home-path.ts`): Quản lý bị rẽ sang trang chủ riêng
+  // vì trang này gọi `GET /api/admin/users/statistics` (máy chủ 403 với Quản lý). Bảng này KHÔNG có nơi gọi — "ai về đâu" do
+  // `homePathForRole` quyết; hàng này chỉ giữ để không ai tưởng Quản lý còn được ở lại. `officerRedirect` chỉ áp cho cán bộ: nếu
+  // sau này nối bảng vào luồng thật, Quản lý và các vai khác phải rẽ bằng `homePathForRole`, đừng nhờ `denyRedirect` mặc định (`/403`).
   "/dashboard": {
-    allowedRoles: ["admin", "manager"],
+    allowedRoles: ["admin"],
     officerRedirect: "/dashboard/officer",
   },
   "/dashboard/officer": {

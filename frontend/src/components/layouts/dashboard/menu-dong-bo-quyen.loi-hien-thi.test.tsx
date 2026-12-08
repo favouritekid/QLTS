@@ -855,15 +855,17 @@ describe("F-L2-16a…f — các bề mặt dẫn đường (S1…S6) theo máy c
     })
   })
 
-  it("F-L2-16c S3/A13 lối tắt đầu trang: bỏ /leads ⇒ không 'Lead' (hai lối còn lại vẫn hiện); trả ⇒ 'Lead' href /leads", async () => {
+  it("F-L2-16c S3/A13 lối tắt đầu trang: bỏ /leads ⇒ không 'Lead' (lối 'Người dùng' còn lại vẫn hiện); trả ⇒ 'Lead' href /leads", async () => {
     await chayHaiNua({
       vai: "manager",
       duong: "/dashboard",
       bo: ["/leads"],
       ve: () => <Header />,
+      // Mốc "menu đã nạp xong": lối 'Người dùng' (có ở cả hai nửa). Trước owner 05-12 (a) mốc là 'Bảng điều khiển', nhưng Quản lý
+      // không còn mục `/dashboard` (menu tĩnh đã gỡ cùng máy chủ) nên lối ấy không bao giờ hiện cho vai này.
       moc: () =>
         waitFor(() =>
-          expect(within(screen.getByRole("navigation", { name: "Lối tắt" })).getByRole("link", { name: "Bảng điều khiển" })).toBeInTheDocument(),
+          expect(within(screen.getByRole("navigation", { name: "Lối tắt" })).getByRole("link", { name: "Người dùng" })).toBeInTheDocument(),
         ),
       am: () => {
         const nav = screen.getByRole("navigation", { name: "Lối tắt" })
