@@ -4418,6 +4418,9 @@ _MAU_UP_CHAM_NGINX = [
     pytest.param("ssh prod 'cd /opt/qlts && docker compose --profile production up -d'", True, id="ssh-boc-up-d-tran"),
     # `…` viết tắt cờ giữa `docker compose` và `up` — `_doi_so_lenh_up` tự bỏ (lượt 3b K1)
     pytest.param("docker compose … up --wait nginx", True, id="ba-cham-truoc-up-wait-nginx"),
+    # `…` SAU `up` ở vị trí tên dịch vụ = tên KHÔNG đọc ra được ⇒ chạm MỌI dịch vụ, kể cả nginx (Codex rà 3c: bỏ `…` cả dòng làm
+    # yếu đúng luật này — `up -d --wait backend …` từng xanh)
+    pytest.param("docker compose up -d --wait backend …", True, id="ba-cham-sau-up-la-ten-khong-doc-duoc"),
     # vế CŨ (chữ `up -d` ở bất cứ đâu) — giữ cho compose không viết nguyên văn `docker compose`
     pytest.param("$DC up -d nginx", True, id="compose-qua-bien-luat-cu"),
     pytest.param("docker compose --profile production up -d --no-deps --no-build --wait backend", False, id="up-backend"),
@@ -4431,6 +4434,12 @@ _MAU_UP_CHAM_NGINX = [
 @pytest.mark.parametrize("lenh, cham", _MAU_UP_CHAM_NGINX)
 def test_ly_do_up_cham_nginx_mau(lenh, cham):
     assert (_ly_do_up_cham_nginx(lenh) is not None) is cham, (lenh, _ly_do_up_cham_nginx(lenh))
+
+
+def test_doi_so_lenh_up_giu_ba_cham_sau_up():
+    """`…` chỉ được bỏ ở đoạn GIỮA `docker compose` và `up`; SAU `up` nó còn nguyên trong đối số (để `_service_cua_up` coi là
+    tên không đọc ra được). Ca chỉ kiểm MỘT bất biến: token `…` sau `up` không bị nuốt."""
+    assert _doi_so_lenh_up("docker compose -f x.yml … up -d --wait backend …") == ["-d", "--wait", "backend", "…"]
 
 
 def test_deploy_guide_khong_up_d_TRAN_cham_nginx():
@@ -4780,17 +4789,18 @@ def _doi_so_lenh_up(dong: str) -> list[str] | None:
     viết `up --detach` là ra khỏi tầm nhìn của ca — và đúng điều ấy đã xảy ra
     trong guide (04-12-2026), như một cách né ca thay vì làm cho đúng.
 
-    Token `...` / `…` đứng riêng (tài liệu viết tắt cờ giữa `docker compose` và `up`) bị bỏ TRƯỚC khi dò: không bỏ thì
-    bộ dò dừng ở nó và cả lệnh `up` lọt. Bỏ ở ĐÂY (một chỗ, §7) cho mọi nơi gọi — trước đây chỉ R `_dich_vu_cua_up` tự bỏ,
-    nên `docker compose … up --wait nginx` lọt ở `_ly_do_up_cham_nginx` (Codex nợ --no-deps lượt 3b K1, 08-12-2026).
+    Token `...` / `…` đứng riêng CHỈ ở đoạn GIỮA `docker compose` và `up` (tài liệu viết tắt cờ toàn cục) được bỏ qua khi
+    dò: không bỏ thì bộ dò dừng ở nó và cả lệnh `up` lọt. Bỏ ở ĐÂY (một chỗ, §7) cho mọi nơi gọi — trước đây chỉ R
+    `_dich_vu_cua_up` tự bỏ, nên `docker compose … up --wait nginx` lọt ở `_ly_do_up_cham_nginx` (Codex nợ --no-deps lượt
+    3b K1, 08-12-2026). KHÔNG bỏ `…` SAU `up`: ở vị trí tên dịch vụ nó là tên KHÔNG đọc ra được ⇒ chạm MỌI dịch vụ
+    (`up -d --wait backend …` phải đỏ). Lượt 3c bỏ `…` trên CẢ dòng và làm yếu đúng luật ấy (Codex rà 3c, 08-12-2026).
     """
-    dong = re.sub(r"(?<!\S)(?:\.\.\.|…)(?!\S)", " ", dong)
     for m in re.finditer(r"\bdocker\s+compose\b", dong):
         # Phần sau toán tử shell là lệnh KHÁC (`… ps -q x) || { … }`).
         duoi = re.split(r"\s*(?:;|&&|\|\||\||\))\s*", dong[m.end():], maxsplit=1)[0]
         tu = duoi.split()
         i = 0
-        while i < len(tu) and tu[i].startswith("-"):
+        while i < len(tu) and (tu[i].startswith("-") or tu[i] in ("...", "…")):
             i += 2 if tu[i] in _CO_COMPOSE_CO_GIA_TRI else 1
         if i < len(tu) and tu[i] == "up":
             return tu[i + 1:]
