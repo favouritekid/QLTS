@@ -1107,8 +1107,10 @@ async def pydantic_validation_error_handler(
         # LOG chỉ nhận bản đã chuẩn hoá (vẫn giữ nguyên trong response cho chính người gửi).
         # §11.3, F217, MFA-422.
         log_errors = response_errors
-        if _no_log_input_422(request.url.path, route):
+        if _no_log_input_422(request.url.path):
             log_errors = _safe_422_error_for_log(response_errors, route)
+        elif route_receives_secret(route):
+            log_errors = [{k: v for k, v in e.items() if k != "input"} for e in response_errors]
 
     logger.info(
         f"Request validation error: {len(raw_errors)} errors",
