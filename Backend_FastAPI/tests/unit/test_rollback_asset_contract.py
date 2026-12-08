@@ -1451,7 +1451,7 @@ def _co_the_doi_tag(lenh: str, dv: str, n) -> bool:
         # tên KHÔNG phải dịch vụ của Compose (qua biến `build "$DV"`, chỗ giữ `{}` / `<dich-vu>`, gõ sai) không đọc tĩnh được ⇒
         # coi như chạm mọi tag — cùng luật với `up` (NỢ Codex rà nợ `--no-deps` mục 5 và K4, §6). Giá trị của cờ build
         # (`--build-arg X=1`) cũng lọt vào `ds` ⇒ thà đỏ thừa còn hơn xanh sai.
-        if not ds or dv in ds or any(t not in n._moi_service_compose() for t in ds):
+        if not ds or dv in ds or any(("$" in t or "`" in t) for t in ds):
             return True
     return False
 
