@@ -4784,7 +4784,6 @@ def _doi_so_lenh_up(dong: str) -> list[str] | None:
     bộ dò dừng ở nó và cả lệnh `up` lọt. Bỏ ở ĐÂY (một chỗ, §7) cho mọi nơi gọi — trước đây chỉ R `_dich_vu_cua_up` tự bỏ,
     nên `docker compose … up --wait nginx` lọt ở `_ly_do_up_cham_nginx` (Codex nợ --no-deps lượt 3b K1, 08-12-2026).
     """
-    dong = re.sub(r"(?<!\S)(?:\.\.\.|…)(?!\S)", " ", dong)
     for m in re.finditer(r"\bdocker\s+compose\b", dong):
         # Phần sau toán tử shell là lệnh KHÁC (`… ps -q x) || { … }`).
         duoi = re.split(r"\s*(?:;|&&|\|\||\||\))\s*", dong[m.end():], maxsplit=1)[0]
