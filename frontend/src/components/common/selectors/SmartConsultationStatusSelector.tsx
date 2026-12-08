@@ -380,7 +380,7 @@ function ComboboxVariant({
                 {stageStatuses.map((status) => (
                   <CommandItem
                     key={status.id}
-                    value={status.id}
+                    value={`${status.name} ${status.stageName}`}
                     keywords={[`${status.name} ${status.stageName}`]}
                     onSelect={() => {
                       onChange(status.id);
