@@ -4,7 +4,6 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { cn } from "@/lib/utils";
-import { routes } from "@/lib/navigation/routes";
 
 /**
  * Các tab điều hướng. Ba tab sau đọc đường + nhãn từ `routes.ts` (MỘT nguồn với breadcrumb, "Trang gần đây" và Ctrl+K — owner duyệt chữ
@@ -15,9 +14,9 @@ import { routes } from "@/lib/navigation/routes";
 function buildNavItems(): Array<{ name: string; href: string }> {
   return [
     { name: "Mật khẩu", href: "/settings" },
-    { name: routes.settingsSecurity.label, href: routes.settingsSecurity.path },
-    { name: routes.settingsMfa.label, href: routes.settingsMfa.path },
-    { name: routes.settingsNotifications.label, href: routes.settingsNotifications.path },
+    { name: "Bảo mật tài khoản", href: "/settings/security" },
+    { name: "Xác thực hai lớp", href: "/settings/mfa" },
+    { name: "Cài đặt thông báo", href: "/settings/notifications" },
   ];
 }
 
