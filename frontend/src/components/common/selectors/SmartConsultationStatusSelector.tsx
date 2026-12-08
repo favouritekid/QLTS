@@ -27,7 +27,6 @@ import {
   CommandInput,
   CommandItem,
 } from "@/components/ui/command";
-import { filterByKeyword } from "@/components/ui/command-filter";
 import {
   Popover,
   PopoverContent,
@@ -367,7 +366,7 @@ function ComboboxVariant({
         {/* `value` của mỗi mục cmdk = ĐỊNH DANH (`status.id`), chữ khớp tìm (tên + giai đoạn) đi qua `keywords`, bộ lọc chung
             `filterByKeyword` chỉ chấm trên `keywords[0]`. Tên trạng thái KHÔNG duy nhất (`consultation_status` chỉ khoá `id` và `code`):
             hai trạng thái cùng tên cùng giai đoạn mà `value` theo chữ thì cmdk gộp thành MỘT. Lý do: `command-filter.ts`. */}
-        <Command filter={filterByKeyword}>
+        <Command>
           <CommandInput placeholder="Tim kiem trang thai..." />
           <CommandEmpty>Khong tim thay trang thai nao.</CommandEmpty>
           <div
