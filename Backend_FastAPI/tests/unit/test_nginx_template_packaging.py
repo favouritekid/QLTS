@@ -4191,7 +4191,7 @@ def _quet_dong_lenh(dong: str, nhay: str | None, dau_tu: bool) -> tuple[str, str
                 nhay = None
             i += 1
         elif c == "\\":
-            if i + 1 == n:  # `\` ngay cuối dòng NGOÀI nháy: nối dòng
+            if i + 1 == n or dong[i:] == "\\\\":  # `\` ngay cuối dòng NGOÀI nháy: nối dòng
                 return "".join(giu), None, dau_tu, True
             giu.append(dong[i:i + 2])  # `\x`: một ký tự đã thoát (gồm `\\`, `\ `, `\#`)
             dau_tu = False
