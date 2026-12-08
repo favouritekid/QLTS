@@ -45,7 +45,6 @@ export default function RootLayout({
   preload(new URL("../fonts/inter-vietnamese-8db00ff4.woff2", import.meta.url).href, {
     as: "font",
     type: "font/woff2",
-    crossOrigin: "anonymous",
   });
   preload(new URL("../fonts/plus-jakarta-sans-latin-cd8db90c.woff2", import.meta.url).href, {
     as: "font",
