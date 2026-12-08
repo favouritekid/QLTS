@@ -76,6 +76,11 @@ async function DashboardPageContent() {
 /**
  * Page Component (Server Component)
  */
+export async function generateMetadata() {
+  await getCachedUserStatistics('');
+  return {};
+}
+
 export default function DashboardPage() {
   return (
     <Suspense fallback={<DashboardLoading />}>
