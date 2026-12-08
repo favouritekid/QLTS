@@ -427,7 +427,7 @@ function ComboboxVariant({
                     levelOfferings.map((offering) => (
                       <CommandItem
                         key={offering.id}
-                        value={String(offering.id)}
+                        value={offering.searchText}
                         onSelect={() => {
                           onChange(String(offering.id));
                           setOpen(false);
