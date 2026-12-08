@@ -873,6 +873,7 @@ COLLABORATOR_TEMPLATE: PolicyTemplate = {
         # CTV Commission (Phase 2)
         {"subject": "{role}", "object": "/api/ctv/commissions", "action": "GET"},
         {"subject": "{role}", "object": "/api/ctv/commissions/stats", "action": "GET"},
+        {"subject": "{role}", "object": "/api/leads/my/appointments", "action": "GET"},
         # Minimal auth-related (NO session management, NO security endpoints)
         {"subject": "{role}", "object": "/api/profile", "action": "GET"},
         {"subject": "{role}", "object": "/api/profile", "action": "PUT"},
