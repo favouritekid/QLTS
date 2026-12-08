@@ -4372,12 +4372,6 @@ def _ly_do_up_cham_nginx(lenh: str) -> str | None:
         trước lệnh con) qua `_service_cua_up` với tập {nginx}: không tên service ⇒ MỌI service; tên KHÔNG phải service của
         Compose (biến `"$DV"`, gõ sai, chỗ giữ) ⇒ fail-closed, coi như chạm nginx.
     """
-    if re.search(r"\bup -d\b", lenh):
-        sau = re.sub(r"--\S+", "", lenh.split("up -d", 1)[1]).strip()
-        if not sau:
-            return "`up -d` trần"
-        if re.search(r"\bnginx\b", sau):
-            return "`up -d` liệt kê nginx"
     doi_so = _doi_so_lenh_up(lenh)
     if doi_so is None:
         return None
