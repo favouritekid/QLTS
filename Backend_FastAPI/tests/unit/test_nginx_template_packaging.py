@@ -4753,7 +4753,7 @@ def _ten_service_trong_up(doi_so: list[str]) -> list[str]:
 def _moi_service_compose() -> frozenset[str]:
     """MỌI service khai trong `docker-compose.yml` (kể cả service có profile) — MỘT nguồn cho câu hỏi "đây có phải tên
     service không". Có cache: mỗi lệnh trong tài liệu đi qua `_service_cua_up`, đừng đọc lại YAML cho từng lệnh."""
-    return frozenset(_tai_compose(_COMPOSE).get("services", {}))
+    return frozenset(t for t, c in _tai_compose(_COMPOSE).get("services", {}).items() if isinstance(c, dict) and c.get("build"))
 
 
 def _service_cua_up(doi_so: list[str], co_build: set[str], moi_service: frozenset[str] | set[str]) -> set[str]:
