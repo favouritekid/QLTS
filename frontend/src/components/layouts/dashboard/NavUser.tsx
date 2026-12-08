@@ -16,7 +16,6 @@ import { useHasMounted } from "@/hooks/useHasMounted";
 import { LogOut, Settings, User as UserIcon, ChevronsUpDown } from "lucide-react";
 import Link from "next/link";
 import { cn, getAvatarUrl } from "@/lib/utils";
-import { routes } from "@/lib/navigation/routes";
 
 export function NavUser({ isCollapsed }: { isCollapsed: boolean }) {
   const { user: persistedUser, logout, isLoading } = useAuth();
@@ -80,7 +79,7 @@ export function NavUser({ isCollapsed }: { isCollapsed: boolean }) {
             {" "}
             {/* Cần tạo trang /profile sau */}
             <UserIcon className="mr-2 h-4 w-4" />
-            <span>{routes.profile.label}</span>
+            <span>Hồ sơ</span>
           </Link>
         </DropdownMenuItem>
         <DropdownMenuItem asChild>
