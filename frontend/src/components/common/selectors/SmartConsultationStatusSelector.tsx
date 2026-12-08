@@ -374,14 +374,15 @@ function ComboboxVariant({
           <CommandInput placeholder="Tim kiem trang thai..." />
           {/* MỘT vùng cuộn duy nhất = `CommandList` (thay cho `div` cuộn cũ; `max-h` + `overflow-y-auto` có sẵn ở `ui/command.tsx`),
               sự kiện chặn cảm ứng / lăn chuột đặt ĐÚNG vùng này. */}
-          <CommandList
-            className="max-h-[300px] overscroll-contain"
-            onTouchMove={(e) => e.stopPropagation()}
-            onWheel={(e) => e.stopPropagation()}
-          >
+          <CommandList className="max-h-[300px] overscroll-contain">
             <CommandEmpty>Khong tim thay trang thai nao.</CommandEmpty>
             {Array.from(groupedStatuses.entries()).map(([stageName, stageStatuses]) => (
-              <CommandGroup key={stageName} heading={stageName}>
+              <CommandGroup
+                key={stageName}
+                heading={stageName}
+                onTouchMove={(e) => e.stopPropagation()}
+                onWheel={(e) => e.stopPropagation()}
+              >
                 {stageStatuses.map((status) => (
                   <CommandItem
                     key={status.id}
