@@ -28,6 +28,7 @@ import type {
   // System Configuration
   ConfigDegreeLevel,
   ConfigOfferingType,
+  ConfigDocumentType,
 
   // Assignment Config & Skill Rules
   AssignmentConfig,
@@ -939,6 +940,27 @@ export function useDegreeLevels(activeOnly: boolean = true) {
 
       const response = await api.get<ConfigDegreeLevel[]>(
         `${API_ENDPOINTS.ADMIN.CONFIG.LIST_DEGREE_LEVELS}${
+          params.toString() ? `?${params.toString()}` : ""
+        }`
+      );
+      return response.data;
+    },
+    staleTime: 1000 * 60 * 30, // Cache for 30 minutes (config changes infrequently)
+  });
+}
+
+/**
+ * Fetch document type configurations
+ */
+export function useDocumentTypes(activeOnly: boolean = true) {
+  return useQuery<ConfigDocumentType[], AxiosError<ApiErrorResponse>>({
+    queryKey: ["config", "document-types", activeOnly],
+    queryFn: async () => {
+      const params = new URLSearchParams();
+      if (activeOnly) params.append("active_only", "true");
+
+      const response = await api.get<ConfigDocumentType[]>(
+        `${API_ENDPOINTS.ADMIN.CONFIG.LIST_DOCUMENT_TYPES}${
           params.toString() ? `?${params.toString()}` : ""
         }`
       );
