@@ -959,7 +959,6 @@ BASIC_USER_TEMPLATE: PolicyTemplate = {
         {"subject": "{role}", "object": "/api/notifications/mark-all-as-read", "action": "POST"},
         {"subject": "{role}", "object": "/api/notifications/{id}", "action": "DELETE"},
         # Notification preferences (SELF only)
-        {"subject": "{role}", "object": "/api/notifications/preferences", "action": "GET"},
         {"subject": "{role}", "object": "/api/notifications/preferences", "action": "PUT"},
         {"subject": "{role}", "object": "/api/notifications/preferences/{channel}", "action": "PUT"},
         # Notification event group preferences (SELF only)
