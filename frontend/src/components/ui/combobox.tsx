@@ -139,7 +139,7 @@ export function Combobox({
               {normalizedOptions.map((option) => (
                 <CommandItem
                   key={option.value}
-                  value={option.value}
+                  value={option.label}
                   keywords={[option.label]}
                   onSelect={() => {
                     onChange(option.value === value ? "" : option.value);
