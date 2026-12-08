@@ -125,7 +125,7 @@ export function AppSidebar() {
       page_size: 1, // We only need the count, not the notifications
       unread_only: true,
     },
-    { enabled: hasNotificationsAccess },
+    { enabled: permission.status !== "error" },
   );
 
   // Số tài chính chỉ tải khi danh sách ĐÃ LỌC có mục tài chính — theo `href`, KHÔNG theo tên nhóm (L2: đổi tên nhóm sang
