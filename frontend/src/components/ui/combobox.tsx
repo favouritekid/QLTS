@@ -56,8 +56,7 @@ interface ComboboxProps {
  * bộ không lọt vào kết quả tìm) ⇒ kết quả lọc + thứ tự giống hệt lúc `value` còn là nhãn (cmdk 1.1.1: bộ lọc mặc định chấm
  * `value + keywords` ghép lại).
  */
-const filterByLabel = (_value: string, search: string, keywords?: string[]): number =>
-  defaultFilter(keywords?.[0] ?? "", search);
+const filterByLabel = (value: string, search: string): number => defaultFilter(value, search);
 
 /**
  * Combobox component for autocomplete selection
