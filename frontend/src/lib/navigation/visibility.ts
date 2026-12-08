@@ -78,12 +78,17 @@ export function filterNavigationByServerFlags(groups: NavGroup[], flags: ServerF
 
 /**
  * Quyền menu do máy chủ trả (lượt L2 — kế hoạch bản 4 §2.3). Chỉ `ready` mới mang tập `href`; mọi trạng thái khác
- * (`idle` / `loading` / `error`) ⇒ ẨN mọi mục — không mục nào được miễn kiểm.
+ * (`idle` / `loading` / `error` / `password_change_required`) ⇒ ẨN mọi mục — không mục nào được miễn kiểm.
+ *
+ * `password_change_required`: máy chủ trả 403 mã `PASSWORD_CHANGE_REQUIRED` (tài khoản bị buộc đổi mật khẩu — chủ ý, không phải
+ * lỗi). Khác `error` ở CÂU CHỮ và nút (thanh bên hiện câu "đổi mật khẩu", KHÔNG có "Thử lại" vì thử lại vẫn 403); về QUYỀN
+ * thì y hệt `error`: không `hrefs`, ẩn mọi mục.
  */
 export type ServerNavPermission =
   | { status: "idle" }
   | { status: "loading" }
   | { status: "error" }
+  | { status: "password_change_required" }
   | { status: "ready"; hrefs: ReadonlySet<string> };
 
 /**

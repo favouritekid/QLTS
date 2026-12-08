@@ -55,7 +55,13 @@ import {
 } from "@/lib/review-sessions/messages"
 import { DashboardDateProvider } from "@/contexts/DashboardDateContext"
 
-import { AppSidebar, MENU_EMPTY_TEXT, MENU_LOAD_ERROR_TEXT, MENU_RETRY_TEXT } from "./AppSidebar"
+import {
+  AppSidebar,
+  MENU_EMPTY_TEXT,
+  MENU_LOAD_ERROR_TEXT,
+  MENU_PASSWORD_CHANGE_TEXT,
+  MENU_RETRY_TEXT,
+} from "./AppSidebar"
 import { MobileBottomNav } from "./MobileBottomNav"
 import { Header } from "./Header"
 import { Breadcrumbs } from "@/components/common/Breadcrumbs"
@@ -695,6 +701,116 @@ describe("F-L2-15 — menu trống khác menu lỗi", () => {
     expect(await screen.findByRole("button", { name: MENU_RETRY_TEXT })).toBeInTheDocument()
     await choTruyVanXong(qc, waitFor)
     expect(screen.queryByText(MENU_EMPTY_TEXT)).toBeNull()
+  })
+})
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// F-L2-24 — tài khoản bị buộc đổi mật khẩu (403 PASSWORD_CHANGE_REQUIRED): câu riêng, không nút, không lộ mục
+// ---------------------------------------------------------------------------------------------------------------------------------
+
+/** Câu owner duyệt 07-12 (phương án A), chép NGUYÊN VĂN ở đây — KHÔNG import hằng, để đổi chữ ở mã ⇒ đỏ. */
+const CAU_BUOC_DOI_MK = "Hãy đổi mật khẩu để mở các chức năng."
+/** Thân 403 máy chủ trả cho tài khoản bị buộc đổi mật khẩu (dạng thật: `detail.code`). */
+const THAN_BUOC_DOI_MK = { detail: { code: "PASSWORD_CHANGE_REQUIRED", message: "Bạn phải đổi mật khẩu" } }
+
+describe("F-L2-24 — menu ở chế độ buộc đổi mật khẩu", () => {
+  // Interceptor đưa người dùng tới `/settings` khi nhận 403 mã này — đứng sẵn ở đó để jsdom không phải "điều hướng".
+  beforeEach(() => {
+    window.history.pushState({}, "", "/settings")
+  })
+  afterEach(() => {
+    window.history.pushState({}, "", "/")
+  })
+
+  it("F-L2-24a thanh bên: đúng câu owner duyệt, KHÔNG nút Thử lại, KHÔNG báo lỗi tải menu, KHÔNG mục menu nào, không tự hỏi lại", async () => {
+    datNguoiTrongKho(nguoiThu(7, "admin"))
+    datDuong("/settings")
+    const may = mocMenuMayChu({ kieu: "ma", ma: 403, than: THAN_BUOC_DOI_MK })
+    const qc = dungQc()
+    const { container } = render(
+      <QueryClientProvider client={qc}>
+        <AppSidebar />
+      </QueryClientProvider>,
+    )
+    expect(await screen.findByText(CAU_BUOC_DOI_MK)).toBeInTheDocument()
+    await choTruyVanXong(qc, waitFor)
+    expect(MENU_PASSWORD_CHANGE_TEXT).toBe(CAU_BUOC_DOI_MK)
+    expect(may.so()).toBe(1)
+    expect(screen.queryByRole("button", { name: MENU_RETRY_TEXT })).toBeNull()
+    expect(screen.queryByText(MENU_LOAD_ERROR_TEXT)).toBeNull()
+    expect(screen.queryByRole("alert")).toBeNull()
+    expect(container.querySelector('a[href="/leads"]')).toBeNull()
+    expect(container.querySelector('a[href="/admin/users"]')).toBeNull()
+  })
+
+  // Ca chống nới quá tay: 403 KHÔNG mang đúng mã ⇒ vẫn là câu lỗi cũ (owner duyệt Q-L2-3) + nút "Thử lại".
+  it.each([
+    ["403 thân không mã (detail là chuỗi)", { detail: "Forbidden" }],
+    ["403 mã khác (MFA_REQUIRED)", { detail: { code: "MFA_REQUIRED" } }],
+  ])("F-L2-24b %s ⇒ câu lỗi cũ + nút Thử lại, KHÔNG nhầm sang câu đổi mật khẩu", async (_ten, than) => {
+    datNguoiTrongKho(nguoiThu(7, "admin"))
+    datDuong("/dashboard")
+    mocMenuMayChu({ kieu: "ma", ma: 403, than })
+    const qc = dungQc()
+    render(
+      <QueryClientProvider client={qc}>
+        <AppSidebar />
+      </QueryClientProvider>,
+    )
+    const loi = await screen.findByRole("alert")
+    expect(loi).toHaveTextContent(MENU_LOAD_ERROR_TEXT)
+    expect(within(loi).getByRole("button", { name: MENU_RETRY_TEXT })).toBeInTheDocument()
+    await choTruyVanXong(qc, waitFor)
+    expect(screen.queryByText(CAU_BUOC_DOI_MK)).toBeNull()
+  })
+
+  it("F-L2-24c thanh bên thu gọn: câu vẫn có cho trình đọc màn hình (sr-only), không nút", async () => {
+    useUIStore.setState({ isSidebarCollapsed: true })
+    datNguoiTrongKho(nguoiThu(7, "admin"))
+    datDuong("/settings")
+    mocMenuMayChu({ kieu: "ma", ma: 403, than: THAN_BUOC_DOI_MK })
+    const qc = dungQc()
+    render(
+      <QueryClientProvider client={qc}>
+        <AppSidebar />
+      </QueryClientProvider>,
+    )
+    expect(await screen.findByText(CAU_BUOC_DOI_MK)).toHaveClass("sr-only")
+    await choTruyVanXong(qc, waitFor)
+    expect(screen.queryByRole("button", { name: MENU_RETRY_TEXT })).toBeNull()
+  })
+
+  it("F-L2-24d mọi lối dẫn tới mục menu (thanh bên, thanh dưới, lối tắt đầu trang, Ctrl+K, Trang gần đây) ⇒ KHÔNG lộ mục nào", async () => {
+    useUIStore.setState({ isSidebarCollapsed: true }) // thanh dưới di động chỉ vẽ khi thanh bên thu gọn
+    ganTrangGanDay(["/leads/12", "/notifications", "/settings"])
+    datNguoiTrongKho(nguoiThu(7, "admin"))
+    datDuong("/settings")
+    mocMenuMayChu({ kieu: "ma", ma: 403, than: THAN_BUOC_DOI_MK })
+    const qc = dungQc()
+    const { container } = render(
+      <QueryClientProvider client={qc}>
+        <TooltipProvider>
+          <AppSidebar />
+          <MobileBottomNav />
+          <Header />
+          <DoTimNhanh tu="lead" />
+          <DoGanDay />
+          <DoMenu />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    )
+    await waitFor(() =>
+      expect(screen.getByTestId("do-menu")).toHaveAttribute("data-trang-thai", "password_change_required"),
+    )
+    // Mốc dương: trang tài khoản (không thuộc mục menu) vẫn hiện ở "Trang gần đây" ⇒ danh sách đã nạp + đã lọc.
+    await waitFor(() => expect(muc("gan-day")).toContain("/settings"))
+    await choTruyVanXong(qc, waitFor)
+    expect(screen.getByTestId("do-menu")).toHaveAttribute("data-hrefs", "")
+    for (const h of ["/leads", "/admin/users", "/admin/policies", "/finance/invoices"]) {
+      expect(container.querySelector(`a[href="${h}"]`)).toBeNull()
+    }
+    expect(muc("tim-nhanh")).toEqual([])
+    expect(muc("gan-day")).toEqual(["/settings"])
   })
 })
 

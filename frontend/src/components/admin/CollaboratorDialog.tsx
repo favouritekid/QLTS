@@ -36,6 +36,7 @@ import {
   CommandGroup,
   CommandInput,
   CommandItem,
+  CommandList,
 } from "@/components/ui/command";
 import {
   Collapsible,
@@ -395,52 +396,57 @@ export function CollaboratorDialog({
                             <PopoverContent className="w-[--radix-popover-trigger-width] p-0" align="start">
                               <Command>
                                 <CommandInput placeholder="Tìm theo tên…" />
-                                <CommandEmpty>Không tìm thấy nhân viên.</CommandEmpty>
-                                <CommandGroup className="max-h-[200px] overflow-auto">
-                                  {/* Option to clear selection */}
-                                  <CommandItem
-                                    value="__none__"
-                                    onSelect={() => {
-                                      field.onChange(null);
-                                      setOfficerComboOpen(false);
-                                    }}
-                                  >
-                                    <Check
-                                      className={cn(
-                                        "mr-2 h-4 w-4",
-                                        !field.value ? "opacity-100" : "opacity-0"
-                                      )}
-                                    />
-                                    <span className="text-muted-foreground">Không có</span>
-                                  </CommandItem>
-                                  {officers.map((officer) => (
+                                {/* `CommandList` BẮT BUỘC (lượt 6): cmdk 1.1.1 `getValidItems()` chỉ tìm mục trong vùng do `Command.List` gắn ref;
+                                    thiếu nó thì mũi tên / Enter không chọn được mục nào (chỉ chuột). MỘT vùng cuộn = `CommandList`
+                                    (thay cho `max-h-[200px] overflow-auto` cũ trên `CommandGroup`). */}
+                                <CommandList className="max-h-[200px]">
+                                  <CommandEmpty>Không tìm thấy nhân viên.</CommandEmpty>
+                                  <CommandGroup>
+                                    {/* Option to clear selection */}
                                     <CommandItem
-                                      key={officer.id}
-                                      value={`${officer.full_name ?? ""} ${officer.username} ${officer.role}`}
+                                      value="__none__"
                                       onSelect={() => {
-                                        field.onChange(officer.id);
+                                        field.onChange(null);
                                         setOfficerComboOpen(false);
                                       }}
                                     >
                                       <Check
                                         className={cn(
                                           "mr-2 h-4 w-4",
-                                          field.value === officer.id
-                                            ? "opacity-100"
-                                            : "opacity-0"
+                                          !field.value ? "opacity-100" : "opacity-0"
                                         )}
                                       />
-                                      <div>
-                                        <span className="font-medium">
-                                          {officer.full_name || officer.username}
-                                        </span>
-                                        <span className="ml-2 text-xs text-muted-foreground">
-                                          ({officer.role})
-                                        </span>
-                                      </div>
+                                      <span className="text-muted-foreground">Không có</span>
                                     </CommandItem>
-                                  ))}
-                                </CommandGroup>
+                                    {officers.map((officer) => (
+                                      <CommandItem
+                                        key={officer.id}
+                                        value={`${officer.full_name ?? ""} ${officer.username} ${officer.role}`}
+                                        onSelect={() => {
+                                          field.onChange(officer.id);
+                                          setOfficerComboOpen(false);
+                                        }}
+                                      >
+                                        <Check
+                                          className={cn(
+                                            "mr-2 h-4 w-4",
+                                            field.value === officer.id
+                                              ? "opacity-100"
+                                              : "opacity-0"
+                                          )}
+                                        />
+                                        <div>
+                                          <span className="font-medium">
+                                            {officer.full_name || officer.username}
+                                          </span>
+                                          <span className="ml-2 text-xs text-muted-foreground">
+                                            ({officer.role})
+                                          </span>
+                                        </div>
+                                      </CommandItem>
+                                    ))}
+                                  </CommandGroup>
+                                </CommandList>
                               </Command>
                             </PopoverContent>
                           </Popover>

@@ -182,10 +182,11 @@ test.describe("Settings Pages", () => {
 
     const nav = page.locator('nav[aria-label="Settings navigation"]');
     await expect(nav).toBeVisible();
+    // Chữ thẻ = nhãn ở `lib/navigation/routes.ts` (owner duyệt 08-12): trước đây "Bảo mật", "Xác thực 2 lớp", "Thông báo".
     await expect(nav.getByText("Mật khẩu")).toBeVisible();
-    await expect(nav.getByText("Bảo mật")).toBeVisible();
-    await expect(nav.getByText("Xác thực 2 lớp")).toBeVisible();
-    await expect(nav.getByText("Thông báo")).toBeVisible();
+    await expect(nav.getByText("Bảo mật tài khoản")).toBeVisible();
+    await expect(nav.getByText("Xác thực hai lớp")).toBeVisible();
+    await expect(nav.getByText("Cài đặt thông báo")).toBeVisible();
   });
 
   test("settings tabs navigate to correct pages", async () => {
@@ -193,15 +194,15 @@ test.describe("Settings Pages", () => {
     await page.goto("/settings");
     await waitForPageReady(page);
 
-    await page.click('nav[aria-label="Settings navigation"] >> text=Bảo mật');
+    await page.click('nav[aria-label="Settings navigation"] >> text=Bảo mật tài khoản');
     await expect(page).toHaveURL(/\/settings\/security/);
 
     await page.click(
-      'nav[aria-label="Settings navigation"] >> text=Xác thực 2 lớp'
+      'nav[aria-label="Settings navigation"] >> text=Xác thực hai lớp'
     );
     await expect(page).toHaveURL(/\/settings\/mfa/);
 
-    await page.click('nav[aria-label="Settings navigation"] >> text=Thông báo');
+    await page.click('nav[aria-label="Settings navigation"] >> text=Cài đặt thông báo');
     await expect(page).toHaveURL(/\/settings\/notifications/);
 
     await page.click('nav[aria-label="Settings navigation"] >> text=Mật khẩu');
@@ -323,11 +324,13 @@ test.describe("Settings Pages", () => {
       return;
     }
     await secureButton.click();
-    await expect(sharedPage.getByText("Bảo mật tài khoản")).toBeVisible();
+    // Phạm vi hộp thoại: thẻ "Bảo mật tài khoản" của thanh Cài đặt luôn hiện nên `getByText` trần khớp hai phần tử.
+    const dialog = sharedPage.getByRole("dialog");
+    await expect(dialog.getByText("Bảo mật tài khoản")).toBeVisible();
     await expect(sharedPage.getByText("Thu hồi tất cả phiên đăng nhập hiện tại")).toBeVisible();
     await expect(sharedPage.getByRole("button", { name: "Bảo mật ngay" })).toBeVisible();
     await sharedPage.getByRole("button", { name: "Hủy" }).click();
-    await expect(sharedPage.getByText("Bảo mật tài khoản")).not.toBeVisible();
+    await expect(dialog).not.toBeVisible();
   });
 
   test("login history expand/collapse works", async () => {
@@ -581,10 +584,10 @@ test.describe("Settings Pages", () => {
     const passwordTab = sharedPage.locator(`${nav} >> text=Mật khẩu`);
     await expect(passwordTab).toHaveClass(/border-primary/);
 
-    // Go to /settings/security — "Bảo mật" should be active
+    // Go to /settings/security — "Bảo mật tài khoản" should be active
     await sharedPage.goto("/settings/security");
     await waitForPageReady(sharedPage);
-    const securityTab = sharedPage.locator(`${nav} >> text=Bảo mật`);
+    const securityTab = sharedPage.locator(`${nav} >> text=Bảo mật tài khoản`);
     await expect(securityTab).toHaveClass(/border-primary/);
   });
 
@@ -596,9 +599,9 @@ test.describe("Settings Pages", () => {
     await sharedPage.goto("/settings/security");
     await waitForPageReady(sharedPage);
 
-    // Breadcrumb should show "Settings > Security" or "Dashboard > Settings > Security"
-    const breadcrumb = sharedPage.getByText("Security");
-    await expect(breadcrumb.first()).toBeVisible();
+    // Breadcrumb: "Bảng điều khiển > Cài đặt tài khoản > Bảo mật tài khoản" (nhãn ở `lib/navigation/routes.ts`; trước đây tự sinh "Security").
+    const breadcrumb = sharedPage.locator('nav[aria-label="Breadcrumb"]').getByText("Bảo mật tài khoản");
+    await expect(breadcrumb).toBeVisible();
   });
 
   // =========================================================================
@@ -664,7 +667,7 @@ test.describe("Settings Pages", () => {
 
     // All tabs should still be accessible (overflow-x-auto)
     await expect(nav.getByText("Mật khẩu")).toBeVisible();
-    await expect(nav.getByText("Bảo mật")).toBeVisible();
+    await expect(nav.getByText("Bảo mật tài khoản")).toBeVisible();
 
     // Restore viewport
     await sharedPage.setViewportSize({ width: 1280, height: 720 });

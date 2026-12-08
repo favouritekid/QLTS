@@ -22,10 +22,14 @@ export const MENU_LOAD_ERROR_TEXT = "Không tải được menu theo quyền c�
 export const MENU_RETRY_TEXT = "Thử lại";
 export const MENU_EMPTY_TEXT = "Tài khoản của bạn chưa được giao mục nào trong menu.";
 export const MENU_LOADING_LABEL = "Đang tải menu";
+/** Câu chữ owner duyệt 07-12 (phương án A, nguyên văn): tài khoản đang bị buộc đổi mật khẩu — chủ ý, không phải lỗi tải menu. */
+export const MENU_PASSWORD_CHANGE_TEXT = "Hãy đổi mật khẩu để mở các chức năng.";
 
 /**
  * Khối trạng thái quyền menu (kế hoạch L2 bản 4 §2.5): `loading` ⇒ khung chờ (không nút) · `error` ⇒ dòng báo + "Thử lại"
- * (gọi `retry()` của hook — đặt lại khoá rồi tải lại) · `ready` mà rỗng ⇒ câu "chưa có mục" (không nút) · `idle` ⇒ trống.
+ * (gọi `retry()` của hook — đặt lại khoá rồi tải lại) · `password_change_required` ⇒ câu "đổi mật khẩu", KHÔNG nút (403 buộc
+ * đổi mật khẩu thì thử lại vẫn 403; đường ra là form ở trang cài đặt tài khoản) · `ready` mà rỗng ⇒ câu "chưa có mục"
+ * (không nút) · `idle` ⇒ trống.
  */
 function MenuPermissionStatus({
   permission,
@@ -54,6 +58,14 @@ function MenuPermissionStatus({
         <Button type="button" variant="outline" size="sm" onClick={onRetry} aria-label={MENU_RETRY_TEXT}>
           {MENU_RETRY_TEXT}
         </Button>
+      </div>
+    );
+  }
+  if (permission.status === "password_change_required") {
+    // Thu gọn: không đủ chỗ cho câu ⇒ chỉ đọc được bằng trình đọc màn hình (`sr-only`), không nút nào.
+    return (
+      <div role="status" className="px-1 py-2 text-sm">
+        <p className={isCollapsed ? "sr-only" : "text-muted-foreground"}>{MENU_PASSWORD_CHANGE_TEXT}</p>
       </div>
     );
   }

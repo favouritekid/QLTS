@@ -59,7 +59,9 @@ export function CommandPalette() {
     }
   }, [query, filteredItems]);
 
-  // Handle keyboard navigation (Arrow keys, Enter)
+  // Mũi tên: chỉ dịch `selectedIndex` (phần TÔ MÀU của mục). Enter KHÔNG xử lý ở đây: cmdk đã tự mở mục nó đang chọn
+  // (`onSelect` ⇒ `executeCommand`), nên một bộ Enter riêng trên `window` làm HAI lần điều hướng — và có thể tới hai trang khác
+  // nhau, vì chỉ mục riêng đếm theo thứ tự NHÓM hiển thị còn `filteredItems[selectedIndex]` theo thứ tự xếp điểm khi có truy vấn.
   useEffect(() => {
     if (!isOpen) return;
 
@@ -76,13 +78,6 @@ export function CommandPalette() {
           e.preventDefault();
           setSelectedIndex((prev) => (prev > 0 ? prev - 1 : 0));
           break;
-
-        case "Enter":
-          e.preventDefault();
-          if (filteredItems[selectedIndex]) {
-            executeCommand(filteredItems[selectedIndex]);
-          }
-          break;
       }
     };
 
@@ -91,7 +86,7 @@ export function CommandPalette() {
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [isOpen, selectedIndex, filteredItems, executeCommand]);
+  }, [isOpen, filteredItems.length]);
 
   // Group items by category
   const groupedItems = {
@@ -106,9 +101,12 @@ export function CommandPalette() {
     const isSelected = index === selectedIndex;
 
     return (
+      // `value` là ĐỊNH DANH của mục (`item.id`: `href` với mục menu, `recent-<đường>` với "Gần đây" — duy nhất), KHÔNG phải nhãn:
+      // cmdk coi các mục cùng `value` là MỘT (cùng được chọn, mũi tên không rời mục đầu). Hai trang "Gần đây" thường cùng nhãn
+      // (`/leads/12` và `/admissions/12` đều "12"). `shouldFilter={false}` nên `value` không dùng để lọc — chỉ để định danh.
       <CommandItemUI
         key={item.id}
-        value={item.label}
+        value={item.id}
         onSelect={() => executeCommand(item)}
         className={cn(
           "flex items-center gap-3 px-4 py-3 cursor-pointer",

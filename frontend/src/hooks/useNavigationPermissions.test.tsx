@@ -5,6 +5,10 @@
  *
  * Ca: F-L2-5k, F-L2-7, F-L2-7b, F-L2-8, F-L2-9, F-L2-13, F-L2-18, F-L2-19, F-L2-20 (ba ca cuối [PHẢI-ĐO] của kế hoạch — đo
  * qua `lib/api/client.ts` thật).
+ *
+ * Gói "menu khi buộc đổi mật khẩu" (07-12): F-L2-20 đổi kỳ vọng (403 `PASSWORD_CHANGE_REQUIRED` ⇒ `password_change_required`, không
+ * còn `error`); thêm F-L2-21 (×3, chống nới quá tay), F-L2-22 (đã có tập rồi bị buộc đổi), F-L2-23 (5xx rồi 403 mã này — khoá `deps`),
+ * F-L2-24 (sau trạng thái mới, lượt làm mới đang bay ⇒ loading — khoá `state === "error"`).
  */
 import { useLayoutEffect } from "react"
 import { renderToString } from "react-dom/server"
@@ -99,6 +103,8 @@ function mayChuTheoNguoi(kichBan: Record<number, KichBan>, dau: number) {
 
 const TAP_A = ["/dashboard", "/document-batches"]
 const TAP_B = ["/dashboard"]
+/** Thân 403 của máy chủ cho tài khoản bị buộc đổi mật khẩu (dạng thật: `detail.code`). */
+const THAN_BUOC_DOI_MK = { detail: { code: "PASSWORD_CHANGE_REQUIRED", message: "Bạn phải đổi mật khẩu" } }
 
 function dungCay(qcWrapper: ReturnType<typeof taoWrapperVaQc>, user: Nguoi | null, ghi?: (b: BanGhi) => void) {
   const { wrapper: W } = qcWrapper
@@ -313,16 +319,119 @@ describe("useNavigationPermissions — phiên ([PHẢI-ĐO] của kế hoạch, 
     cay.unmount()
   })
 
-  it("F-L2-20 403 PASSWORD_CHANGE_REQUIRED khi đang ở /settings ⇒ error, không vòng tải lại (bộ đếm không tăng khi không bấm)", async () => {
+  it("F-L2-20 403 PASSWORD_CHANGE_REQUIRED khi đang ở /settings ⇒ password_change_required (không phải error), không vòng tải lại (bộ đếm không tăng khi không bấm)", async () => {
     window.history.pushState({}, "", "/settings")
     try {
-      const may = mocMenuMayChu({ kieu: "ma", ma: 403, than: { detail: { code: "PASSWORD_CHANGE_REQUIRED" } } })
+      const may = mocMenuMayChu({ kieu: "ma", ma: 403, than: THAN_BUOC_DOI_MK })
       dungCay(taoWrapperVaQc(), A)
-      await waitFor(() => expect(screen.getByTestId(`trang-thai-${A.id}`).textContent).toBe("error"))
+      await waitFor(() => expect(screen.getByTestId(`trang-thai-${A.id}`).textContent).toBe("password_change_required"))
+      expect(screen.getByTestId(`tap-${A.id}`).textContent).toBe("")
       const dem = may.so()
       await choNhip(300)
       expect(may.so()).toBe(dem)
       expect(window.location.pathname).toBe("/settings")
+    } finally {
+      window.history.pushState({}, "", "/")
+    }
+  })
+
+  // Ba ca chống nới quá tay: mỗi ca đổi MỘT thứ so với ca 403 buộc đổi mật khẩu (mã / status / dạng thân) và PHẢI vẫn là `error`
+  // (câu lỗi + "Thử lại"). 404 + đúng mã đo vế "status phải là 403"; 403 mã khác đo vế "mã phải là PASSWORD_CHANGE_REQUIRED".
+  it.each([
+    ["403 thân không mã (detail là chuỗi)", 403, { detail: "Forbidden" }],
+    ["403 mã khác (MFA_REQUIRED)", 403, { detail: { code: "MFA_REQUIRED" } }],
+    ["đúng mã nhưng status 404", 404, THAN_BUOC_DOI_MK],
+  ] as const)("F-L2-21 %s ⇒ vẫn error, KHÔNG phải password_change_required", async (_ten, ma, than) => {
+    mocMenuMayChu({ kieu: "ma", ma, than })
+    dungCay(taoWrapperVaQc(), A)
+    await waitFor(() => expect(screen.getByTestId(`trang-thai-${A.id}`).textContent).toBe("error"))
+    await choNhip()
+    expect(screen.getByTestId(`trang-thai-${A.id}`).textContent).toBe("error")
+    expect(screen.getByTestId(`tap-${A.id}`).textContent).toBe("")
+  })
+
+  it("F-L2-22 đã có tập, làm mới trả 403 PASSWORD_CHANGE_REQUIRED (admin vừa buộc đổi mật khẩu) ⇒ password_change_required, tập cũ KHÔNG hiện lại", async () => {
+    window.history.pushState({}, "", "/settings")
+    try {
+      const may = mocMenuMayChu({ kieu: "ok", hrefs: TAP_A }, { kieu: "ma", ma: 403, than: THAN_BUOC_DOI_MK })
+      const ghi: BanGhi[] = []
+      const qcw = taoWrapperVaQc()
+      dungCay(qcw, A, (b) => ghi.push(b))
+      await waitFor(() => expect(screen.getByTestId(`tap-${A.id}`).textContent).toBe(TAP_A.join(",")))
+
+      ghi.length = 0
+      await act(async () => {
+        await qcw.qc.invalidateQueries({ queryKey: navigationPermissionsKey(A) })
+      })
+      await waitFor(() => expect(screen.getByTestId(`trang-thai-${A.id}`).textContent).toBe("password_change_required"))
+      expect(may.so()).toBe(2)
+      expect(screen.getByTestId(`tap-${A.id}`).textContent).toBe("")
+      // Từ lần vẽ đầu tiên mang trạng thái mới trở đi: không lần nào quay lại `ready` / mang lại tập cũ. (Trước mốc ấy, làm
+      // mới nền chưa lỗi lần nào vẫn `ready` — giữ menu, owner Q-L2-10 — nên không xét các lần vẽ đó.)
+      const dau = ghi.findIndex((b) => b.status === "password_change_required")
+      expect(dau).toBeGreaterThanOrEqual(0)
+      for (const b of ghi.slice(dau)) expect(b).toEqual({ nguoi: A.id, status: "password_change_required", hrefs: [] })
+    } finally {
+      window.history.pushState({}, "", "/")
+    }
+  })
+
+  // `state` và `q.data` đứng yên (5xx tự thử → lượt thử lại trả 403 mã này: `error` → `error`, `data` cùng tham chiếu) mà lỗi
+  // đổi ⇒ trạng thái phải theo LỖI CUỐI. Thiếu khoá lỗi ở `deps` của `useMemo` ⇒ giữ nhầm `error` (câu "không tải được" + nút).
+  it("F-L2-23 làm mới 5xx rồi lượt tự thử trả 403 PASSWORD_CHANGE_REQUIRED ⇒ chuyển từ error sang password_change_required", async () => {
+    window.history.pushState({}, "", "/settings")
+    try {
+      const may = mocMenuMayChu(
+        { kieu: "ok", hrefs: TAP_A },
+        { kieu: "ma", ma: 503 },
+        { kieu: "ma", ma: 403, than: THAN_BUOC_DOI_MK },
+      )
+      const qcw = taoWrapperVaQc()
+      qcw.qc.setDefaultOptions({ queries: { retry: false, retryDelay: 5 } })
+      dungCay(qcw, A)
+      await waitFor(() => expect(screen.getByTestId(`tap-${A.id}`).textContent).toBe(TAP_A.join(",")))
+
+      await act(async () => {
+        await qcw.qc.invalidateQueries({ queryKey: navigationPermissionsKey(A) })
+      })
+      await waitFor(() => expect(may.so()).toBe(3))
+      await waitFor(() => expect(screen.getByTestId(`trang-thai-${A.id}`).textContent).toBe("password_change_required"))
+      expect(screen.getByTestId(`tap-${A.id}`).textContent).toBe("")
+    } finally {
+      window.history.pushState({}, "", "/")
+    }
+  })
+
+  // Khoá `state === "error"` của chính trạng thái mới: sau 403 buộc đổi mật khẩu `status` còn `error` và `error` còn nguyên (vì còn
+  // `data` cũ nên React Query không xoá lỗi khi bắt đầu lượt mới). Lượt làm mới ĐANG BAY phải là `loading` (khung chờ) — không giữ
+  // câu "đổi mật khẩu" của lỗi cũ; lượt ấy trả 200 (cờ buộc đổi đã gỡ ở nơi khác) ⇒ `ready` với tập MỚI, không cần đăng nhập lại.
+  it("F-L2-24 sau 403 buộc đổi mật khẩu, lượt làm mới đang bay ⇒ loading (không giữ lỗi cũ); thả 200 ⇒ ready tập mới", async () => {
+    window.history.pushState({}, "", "/settings")
+    try {
+      const may = mocMenuMayChu(
+        { kieu: "ok", hrefs: TAP_A },
+        { kieu: "ma", ma: 403, than: THAN_BUOC_DOI_MK },
+        { kieu: "treo" },
+      )
+      const qcw = taoWrapperVaQc()
+      dungCay(qcw, A)
+      await waitFor(() => expect(screen.getByTestId(`tap-${A.id}`).textContent).toBe(TAP_A.join(",")))
+      await act(async () => {
+        await qcw.qc.invalidateQueries({ queryKey: navigationPermissionsKey(A) })
+      })
+      await waitFor(() => expect(screen.getByTestId(`trang-thai-${A.id}`).textContent).toBe("password_change_required"))
+
+      act(() => {
+        void qcw.qc.invalidateQueries({ queryKey: navigationPermissionsKey(A) })
+      })
+      await waitFor(() => expect(may.so()).toBe(3))
+      await choNhip()
+      expect(screen.getByTestId(`trang-thai-${A.id}`).textContent).toBe("loading")
+      expect(screen.getByTestId(`tap-${A.id}`).textContent).toBe("")
+
+      may.tha({ kieu: "ok", hrefs: TAP_B })
+      await waitFor(() => expect(screen.getByTestId(`trang-thai-${A.id}`).textContent).toBe("ready"))
+      expect(screen.getByTestId(`tap-${A.id}`).textContent).toBe(TAP_B.join(","))
     } finally {
       window.history.pushState({}, "", "/")
     }

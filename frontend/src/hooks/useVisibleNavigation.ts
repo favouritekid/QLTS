@@ -22,7 +22,7 @@ export interface VisibleNavigation {
   navigation: NavGroup[];
   /** Vai đã qua cổng hydrate (lần render đầu `null`). */
   role: string | null;
-  /** Trạng thái quyền menu máy chủ (`idle` / `loading` / `error` / `ready`). */
+  /** Trạng thái quyền menu máy chủ (`idle` / `loading` / `error` / `password_change_required` / `ready`). */
   permission: NavigationPermission;
   /** Nút "Thử lại" của menu — đặt lại đúng khoá người + vai hiện hành. */
   retry: () => void;

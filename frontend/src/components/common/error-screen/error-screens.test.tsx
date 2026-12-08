@@ -81,7 +81,7 @@ const CA: Ca[] = [
   {
     tep: "app/(dashboard)/profile/error.tsx",
     Man: ProfileError,
-    tieuDe: "Lỗi Hồ Sơ",
+    tieuDe: "Lỗi hồ sơ cá nhân",
     dong: "Không thể tải thông tin hồ sơ. Vui lòng thử lại.",
     nut: ["Thử lại", "Tải lại trang"],
   },
