@@ -140,7 +140,6 @@ export function Combobox({
                 <CommandItem
                   key={option.value}
                   value={option.value}
-                  keywords={[option.label]}
                   onSelect={() => {
                     onChange(option.value === value ? "" : option.value);
                     setOpen(false);
