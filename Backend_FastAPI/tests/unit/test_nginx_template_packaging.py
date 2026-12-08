@@ -4174,6 +4174,9 @@ def _quet_dong_lenh(dong: str, nhay: str | None, dau_tu: bool) -> tuple[str, str
     i, n = 0, len(dong)
     while i < n:
         c = dong[i]
+        if c == "#" and nhay is not None and (i == 0 or dong[i - 1] in " \t"):
+            _bo_khoang_trang_thoat_cuoi(giu)
+            return "".join(giu), None, False, False
         if nhay == "'":
             giu.append(c)
             if c == "'":
