@@ -1016,22 +1016,23 @@ describe("F-L2-16g…k — lối tắt ở bảng điều khiển quản trị",
 // ---------------------------------------------------------------------------------------------------------------------------------
 
 describe("F-L2-16l…p — lối tắt rải rác", () => {
-  it("F-L2-16l A7 mở chuông: bỏ /notifications ⇒ không 'Xem tất cả thông báo' (danh sách vẫn hiện); trả ⇒ liên kết /notifications", async () => {
-    const moChuong = async () => {
-      fireEvent.keyDown(screen.getByRole("button", { name: "Thông báo" }), { key: "Enter" })
-      await screen.findByText("Thông báo thử 901")
-    }
+  // Gói 403 chuông (owner 08-12): nửa âm ĐỔI NGHĨA — trước đây bỏ /notifications chỉ làm mất dòng "Xem tất cả thông báo" (chuông
+  // và danh sách vẫn hiện, vẫn gọi API); nay máy chủ bỏ mục ⇒ KHÔNG có chuông (cổng ở mức thành phần, `useNotificationsAccess`).
+  it("F-L2-16l A7 chuông: bỏ /notifications ⇒ không vẽ chuông; trả ⇒ mở chuông thấy thông báo + liên kết 'Xem tất cả thông báo' /notifications", async () => {
     await chayHaiNua({
       vai: "officer",
       duong: "/dashboard/officer",
       bo: ["/notifications"],
       ve: () => <NotificationDropdown />,
-      moc: moChuong,
       am: () => {
-        expect(screen.getByText("Thông báo thử 901")).toBeInTheDocument()
+        expect(screen.queryByRole("button", { name: "Thông báo" })).toBeNull()
         kiemKhongCoChu("Xem tất cả thông báo")
       },
-      duongTinh: () => kiemChuLaLienKet("Xem tất cả thông báo", "/notifications"),
+      duongTinh: async () => {
+        fireEvent.keyDown(screen.getByRole("button", { name: "Thông báo" }), { key: "Enter" })
+        await screen.findByText("Thông báo thử 901")
+        kiemChuLaLienKet("Xem tất cả thông báo", "/notifications")
+      },
     })
   })
 

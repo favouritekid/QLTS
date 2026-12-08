@@ -14,8 +14,17 @@
  *  - D: Enter chỉ điều hướng ĐÚNG MỘT lần (bộ phím riêng không chạy chồng cmdk);
  *  - E: khoá React không trùng (khoá theo định danh, không theo nhãn).
  *
+ * Nợ 1 (Codex 08-12-2026, gói dọn) — HAI CHỖ TÔ SÁNG: khung từng tự đếm `selectedIndex` + bộ nghe phím trên `window` để tô màu, song song với
+ * trạng thái chọn của cmdk; rê chuột ⇒ hai mục cùng sáng (mục theo số đếm riêng + mục chuột). Nay tô theo `data-selected` của cmdk. "Sáng" =
+ * mục có `data-selected="true"` HOẶC còn lớp tô cứng `bg-accent` / `shadow-sm` KHÔNG kèm biến thể (jsdom không nạp CSS Tailwind nên không
+ * đọc được kiểu tính toán; lớp tô cứng chính là thứ bản cũ gắn vào mục theo số đếm riêng):
+ *  - F: rê chuột lên mục thứ hai rồi Enter ⇒ mở TRANG của mục chuột (/admissions/12), đúng MỘT lần;
+ *  - G1: lúc mở và sau mũi tên xuống, đúng MỘT mục sáng và đó chính là mục cmdk đang chọn;
+ *  - G2: rê chuột lên mục khác ⇒ chỉ MỘT mục sáng (mục chuột), mục đầu TẮT.
+ *
  * Biến thể phá dự kiến: `value` về lại nhãn / `value` = loại + nhãn / chỉ đổi nhánh menu còn "Gần đây" giữ nhãn ⇒ A, B1, B2, C ĐỎ;
- * trả lại nhánh Enter trên `window` ⇒ D ĐỎ; `key` theo nhãn ⇒ E ĐỎ.
+ * trả lại nhánh Enter trên `window` ⇒ D ĐỎ; `key` theo nhãn ⇒ E ĐỎ; trả lại lớp tô cứng theo số đếm riêng (`isSelected && "bg-accent …"`) ⇒ G2 ĐỎ
+ * (hai mục sáng); bỏ tô theo `data-selected` mà không tô gì ⇒ G1 không đỏ (chỉ đếm "sáng" bằng thuộc tính) — chỗ mù ghi nhận.
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
@@ -145,5 +154,49 @@ describe("Ctrl+K — hai mục 'Gần đây' cùng nhãn '12' (/leads/12 và /ad
     fireEvent.keyDown(oNhap(), { key: "ArrowDown" })
     const trung = loi.mock.calls.filter((c) => c.map((a) => String(a)).join(" ").includes("same key"))
     expect(trung).toEqual([])
+  })
+})
+
+/**
+ * Mục đang "sáng" (nợ 1): cmdk gắn `data-selected="true"`; bản cũ còn gắn thêm lớp tô CỨNG `bg-accent shadow-sm` (không kèm biến thể
+ * `data-[selected=true]:`) vào mục theo số đếm riêng. Token `data-[selected=true]:bg-accent` của `ui/command.tsx` là token KHÁC nên không
+ * bị tính. `id` phần tử duy nhất mỗi mục (như `dangChon`).
+ */
+const dangSang = () =>
+  cacMuc()
+    .filter((o) => o.getAttribute("data-selected") === "true" || o.classList.contains("bg-accent") || o.classList.contains("shadow-sm"))
+    .map((o) => o.id)
+
+describe("Ctrl+K — MỘT chỗ tô sáng (theo cmdk), rê chuột không làm hai mục cùng sáng (nợ 1)", () => {
+  it("F rê chuột lên mục thứ hai rồi Enter ⇒ mở TRANG của mục chuột (/admissions/12), đúng MỘT lần, không phải mục đầu", async () => {
+    await moHop()
+    const [dau] = cacMuc()
+    await waitFor(() => expect(dangChon()).toEqual([dau.id]))
+    const hai = cacMuc()[1]
+    fireEvent.pointerMove(hai)
+    await waitFor(() => expect(dangChon()).toEqual([hai.id]))
+    fireEvent.keyDown(oNhap(), { key: "Enter" })
+    expect(dieuHuong.push).toHaveBeenCalledTimes(1)
+    expect(dieuHuong.push).toHaveBeenCalledWith("/admissions/12")
+  })
+
+  it("G1 lúc mở và sau mũi tên xuống: đúng MỘT mục sáng, và đó là mục cmdk đang chọn", async () => {
+    await moHop()
+    const [dau, hai] = cacMuc()
+    await waitFor(() => expect(dangChon()).toEqual([dau.id]))
+    expect(dangSang()).toEqual([dau.id])
+    fireEvent.keyDown(oNhap(), { key: "ArrowDown" })
+    await waitFor(() => expect(dangChon()).toEqual([hai.id]))
+    expect(dangSang()).toEqual([hai.id])
+  })
+
+  it("G2 rê chuột lên mục khác ⇒ chỉ MỘT mục sáng (mục chuột), mục đầu TẮT — không còn chỗ tô thứ hai", async () => {
+    await moHop()
+    const [dau] = cacMuc()
+    await waitFor(() => expect(dangSang()).toEqual([dau.id]))
+    const hai = cacMuc()[1]
+    fireEvent.pointerMove(hai)
+    await waitFor(() => expect(dangChon()).toEqual([hai.id]))
+    expect(dangSang()).toEqual([hai.id])
   })
 })

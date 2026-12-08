@@ -46,9 +46,12 @@ export const notificationPreferenceKeys = {
  */
 export function useNotificationPreferences(options?: {
   initialData?: NotificationPreference;
+  /** Mặc định BẬT. `SocketHandler` truyền `false` khi người dùng không được vào "Thông báo của tôi" (gói 403, owner 08-12). */
+  enabled?: boolean;
 }) {
   return useQuery<NotificationPreference, AxiosError<ApiErrorResponse>>({
     queryKey: notificationPreferenceKeys.detail(),
+    enabled: options?.enabled ?? true,
     queryFn: async () => {
       const response = await api.get<NotificationPreference>(
         API_ENDPOINTS.NOTIFICATIONS.PREFERENCES

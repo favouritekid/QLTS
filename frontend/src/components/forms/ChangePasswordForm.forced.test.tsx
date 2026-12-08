@@ -33,7 +33,7 @@ vi.mock("@/lib/api/sessions", () => ({ getActiveSessions }));
 
 import { ChangePasswordForm } from "./ChangePasswordForm";
 
-const FORCED_TITLE = "Yêu cầu Đổi Mật Khẩu";
+const FORCED_TITLE = "Yêu cầu đổi mật khẩu";
 
 function renderForm() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });

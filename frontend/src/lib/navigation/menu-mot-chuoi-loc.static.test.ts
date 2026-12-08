@@ -534,11 +534,6 @@ const LUAT_TEP: Record<string, { lop: string; chuoi: ReadonlyArray<readonly [chu
       ["/leads/[id]", 1], ["/leads/pipeline", 2], ["/notifications", 2],
     ],
   },
-  // bảng vai ↔ tiền tố của tầng chặn (proxy) — L3
-  "lib/auth/route-config.ts": {
-    lop: "PV-8",
-    chuoi: [["/admin", 1], ["/dashboard", 1], ["/dashboard/officer", 2], ["/leads", 1], ["/leads/*", 1]],
-  },
   // trang nhà theo vai (đích sau đăng nhập). Owner 05-12-2026 (a): bảng đổi MỘT hàng — Quản lý `/dashboard` → `/dashboard/officer` ⇒
   // chỉ chốt lại SỐ LẦN (`/dashboard` 3 → 2: bí danh + Admin; `/dashboard/officer` 1 → 2: cán bộ + Quản lý); không thêm chuỗi, không đổi lớp.
   "lib/auth/home-path.ts": {

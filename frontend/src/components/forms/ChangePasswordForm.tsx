@@ -128,13 +128,13 @@ export function ChangePasswordForm() {
 
   return (
     <div className="w-full max-w-xl space-y-4">
-      <h2 className="text-xl font-semibold font-display">Đổi Mật Khẩu</h2>
+      <h2 className="text-xl font-semibold font-display">Đổi mật khẩu</h2>
 
       {/* C2 SECURITY FIX: Forced password change warning */}
       {isForced && (
         <Alert className="border-error-500 bg-error-50">
           <ShieldAlert className="h-5 w-5 text-error-600" />
-          <AlertTitle className="text-error-800">Yêu cầu Đổi Mật Khẩu</AlertTitle>
+          <AlertTitle className="text-error-800">Yêu cầu đổi mật khẩu</AlertTitle>
           <AlertDescription className="text-error-700">
             <p>
               Tài khoản của bạn đã được đánh dấu cần <strong>đổi mật khẩu ngay lập tức</strong>.
@@ -237,7 +237,7 @@ export function ChangePasswordForm() {
             )}
           />
           <Button type="submit" disabled={isChangingPassword} className="mt-4">
-            {isChangingPassword ? "Đang đổi…" : "Đổi Mật Khẩu"}
+            {isChangingPassword ? "Đang đổi…" : "Đổi mật khẩu"}
           </Button>
         </form>
       </Form>
@@ -246,7 +246,7 @@ export function ChangePasswordForm() {
       <AlertDialog open={showConfirmDialog} onOpenChange={setShowConfirmDialog}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Xác nhận Đổi Mật Khẩu</AlertDialogTitle>
+            <AlertDialogTitle>Xác nhận đổi mật khẩu</AlertDialogTitle>
             <AlertDialogDescription>
               Bạn sẽ bị đăng xuất khỏi{" "}
               <strong>
@@ -266,7 +266,7 @@ export function ChangePasswordForm() {
               disabled={isChangingPassword}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
-              {isChangingPassword ? "Đang đổi…" : "Có, Đổi Mật Khẩu"}
+              {isChangingPassword ? "Đang đổi…" : "Có, đổi mật khẩu"}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>
