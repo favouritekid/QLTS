@@ -13,6 +13,14 @@ import { useMyAppointments, isForbiddenError } from "@/hooks/useMyAppointments";
 
 const mockUse = useMyAppointments as unknown as ReturnType<typeof vi.fn>;
 
+// Gói 403 (owner 08-12): trợ lý chỉ vẽ + gọi API khi người này được vào "Danh sách lead" theo menu máy chủ (`useNavPathGate`).
+// Mặc định MỞ (các ca bên dưới đo nudge / badge, không đo cổng); cổng thật có test riêng: `layouts/an-lich-hen-theo-quyen.test.tsx`.
+// Hàm thường (cấu hình `mockReset: true` xoá cài đặt của vi.fn giữa các ca).
+const cong = vi.hoisted(() => ({ mo: true }));
+vi.mock("@/hooks/useNavPathGate", () => ({
+  useNavPathGate: () => () => cong.mo,
+}));
+
 const BASE = new Date("2026-07-13T02:58:00.000Z");
 const iso = (offsetMs: number) => new Date(BASE.getTime() + offsetMs).toISOString();
 
@@ -76,6 +84,7 @@ describe("AppointmentAssistant — trợ lý nhắc hẹn", () => {
     vi.useFakeTimers();
     vi.setSystemTime(BASE);
     vi.mocked(isForbiddenError).mockReturnValue(false); // reset (clearAllMocks giữ impl)
+    cong.mo = true;
   });
   afterEach(() => {
     vi.useRealTimers();
@@ -133,6 +142,16 @@ describe("AppointmentAssistant — trợ lý nhắc hẹn", () => {
     expect(
       screen.queryByRole("button", { name: /Trợ lý nhắc hẹn/ }),
     ).not.toBeInTheDocument();
+  });
+
+  it("cổng menu 'Danh sách lead' đóng ⇒ KHÔNG vẽ bong bóng và hỏi lịch hẹn với enabled=false (gói 403)", () => {
+    // Dữ liệu còn trong bộ nhớ đệm cũng không được làm bong bóng hiện lại: cổng đóng là quyết định ở mức thành phần.
+    cong.mo = false;
+    mockUse.mockReturnValue(data("own"));
+    const { container } = render(<AppointmentAssistant />);
+    expect(container).toBeEmptyDOMElement();
+    expect(mockUse).toHaveBeenCalled();
+    for (const lan of mockUse.mock.calls) expect(lan[0]).toBe(false);
   });
 
   it("dời lịch → nudge LẠI đúng giờ mới (khóa dedupe lead@scheduled_at)", () => {

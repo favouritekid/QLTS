@@ -7,6 +7,7 @@ import { socketService } from "@/lib/socket/client";
 import { toast } from "sonner";
 import { useAddNotification, useMarkAsRead } from "@/hooks/useNotifications";
 import { useNotificationPreferences } from "@/hooks/useNotificationPreferences";
+import { useNotificationsAccess } from "@/components/notifications/NotificationDropdown";
 import { playNotificationSound, showBrowserNotification } from "@/lib/sound";
 import type { Notification } from "@/types/api.types";
 import { useQueryClient } from "@tanstack/react-query";
@@ -99,7 +100,10 @@ export function SocketHandler() {
   const user = useAuthStore(s => s.user);
   const addNotification = useAddNotification();
   const markAsRead = useMarkAsRead();  // ✅ For marking as read when user clicks toast action
-  const { data: preferences } = useNotificationPreferences();
+  // Tuỳ chọn thông báo (âm / thông báo trình duyệt) chỉ tải khi người này được vào "Thông báo của tôi" theo menu máy chủ — vai
+  // không có mục ấy (vd. Cộng tác viên) không gọi `/api/notifications/preferences` (gói 403 chuông, owner 08-12).
+  const canUseNotifications = useNotificationsAccess();
+  const { data: preferences } = useNotificationPreferences({ enabled: canUseNotifications });
   const queryClient = useQueryClient();
 
   // ==========================================================================

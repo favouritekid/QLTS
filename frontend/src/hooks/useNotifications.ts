@@ -34,12 +34,15 @@ interface UseNotificationsParams {
 
 export function useNotifications(
   params: UseNotificationsParams = {},
-  options?: { initialData?: NotificationsPage }
+  // `enabled` (mặc định BẬT): nơi dựng chuông / huy hiệu truyền `false` khi người dùng KHÔNG được vào mục "Thông báo của
+  // tôi" theo danh sách menu máy chủ (gói 403 chuông, quyết định owner 08-12) ⇒ không request nào tới `/api/notifications`.
+  options?: { initialData?: NotificationsPage; enabled?: boolean }
 ) {
   const { page = 1, page_size = 20, unread_only = false } = params;
 
   return useQuery<NotificationsPage, AxiosError<ApiErrorResponse>>({
     queryKey: notificationKeys.list({ page, page_size, unread_only }),
+    enabled: options?.enabled ?? true,
     queryFn: async () => {
       const response = await api.get<NotificationsPage>(
         API_ENDPOINTS.NOTIFICATIONS.LIST,
@@ -58,7 +61,13 @@ export function useNotifications(
     // ✅ PHASE 1.1.2: Exponential backoff with jitter (Thundering Herd protection)
     // Retries with increasing delays: 1s → 2s → 4s (+ random 0-1s jitter)
     // Prevents synchronized retries when backend restarts or has issues
-    retry: 3, // Retry up to 3 times on failure
+    // 4xx (403 bị từ chối quyền, 404, 401…) là câu trả lời dứt khoát của máy chủ: thử lại chỉ nhân số request bị từ chối (trước đây
+    // một người bị 403 phát 4 request mỗi lần tải — gói 403, owner 08-12). 5xx / mạng đứt: vẫn thử tối đa 3 lần.
+    retry: (failureCount, error) => {
+      const status = error?.response?.status;
+      if (status !== undefined && status >= 400 && status < 500) return false;
+      return failureCount < 3;
+    },
     retryDelay: (attemptIndex) => {
       // Exponential backoff: 1s, 2s, 4s, capped at 30s
       const exponentialDelay = Math.min(1000 * 2 ** attemptIndex, 30000);
