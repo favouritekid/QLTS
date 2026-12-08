@@ -204,7 +204,7 @@ export function useCommandPalette(): UseCommandPaletteReturn {
       // Check if not already in navigation
       if (!commands.find((cmd) => cmd.href === page.path)) {
         commands.push({
-          id: `recent-${page.path}`,
+          id: `recent-${page.label}`,
           label: page.label,
           href: page.path,
           category: "recent",
