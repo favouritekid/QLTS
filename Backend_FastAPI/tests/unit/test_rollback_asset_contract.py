@@ -1482,7 +1482,7 @@ def _cac_doan_lenh(lenh: str) -> list:
     vá §8.1, 08-12-2026: hai ca đỏ oan trên RUNBOOK thật; cùng khuôn đó làm ``X="${Y:-}" bash scripts/deploy.sh`` lọt khỏi
     ``_goi_script_doi_anh`` — xanh sai)."""
     doan_ra = []
-    for doan in re.split(r"&&|\|\||[;|(){}]", re.sub(r"\$\{[^{}]*\}", "_", lenh)):
+    for doan in re.split(r"&&|\|\||[;|(){}]", lenh):
         tu = [t.strip("'\"") for t in doan.split()]
         gan = set()
         while tu and (tu[0] in _TIEN_TO_LENH or tu[0].startswith("-") or re.match(r"^[A-Za-z_]\w*=", tu[0])):
