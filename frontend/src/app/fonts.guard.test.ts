@@ -21,7 +21,9 @@
  * Mỗi ca có khẳng định chống "xanh rỗng" (đọc được > 0 khối / tệp / lời gọi).
  *
  * Môi trường: mặc định của `vitest.config.ts` (jsdom) như các khoá tĩnh khác — `src/test/setup.ts` chạm `window` ngay khi nạp
- * nên không chạy được dưới `@vitest-environment node`; ca này chỉ dùng `node:fs` / `node:crypto`, không cần DOM.
+ * nên không chạy được dưới môi trường "node" của vitest; ca này chỉ dùng `node:fs` / `node:crypto`, không cần DOM.
+ * KHÔNG viết nguyên chỉ thị chọn môi trường (dấu @ + tên chỉ thị) trong chú thích này: vitest đọc nó như chỉ thị thật, kể cả trong câu
+ * văn — lượt CI đầu (08-12) đỏ cả tệp vì đúng điều ấy.
  *
  * Giới hạn đã biết (KHÔNG đọc quá): G1 không thấy tên mô-đun dựng lúc chạy (`const p = "next/font/" + x; import(p)`); không quét
  * ngoài `frontend/src`. P1–P4 chỉ nhận dạng `preload(new URL("<chuỗi>", import.meta.url).href, { … })` — dạng khác ⇒ ĐỎ
