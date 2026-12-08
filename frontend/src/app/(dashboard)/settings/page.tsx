@@ -11,23 +11,21 @@
  */
 
 import { ChangePasswordForm } from "@/components/forms/ChangePasswordForm";
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 
 /**
  * Settings Password Page (Server Component)
  * This page only contains the Change Password form.
  * Navigation tabs are in layout.tsx.
+ *
+ * Không đặt tiêu đề / mô tả ở thẻ: `ChangePasswordForm` tự có tiêu đề `h2` "Đổi mật khẩu" và khung "Lưu ý Bảo mật" (đăng xuất mọi
+ * thiết bị). Thẻ có thêm `CardTitle` thì trang hiện "Đổi mật khẩu" HAI lần (nghiệm thu 08-12-2026, Codex gói dọn K5) — khoá ở
+ * `page.tieu-de.test.tsx`.
  */
 export default function SettingsPasswordPage() {
   return (
     <Card className="max-w-2xl">
-      <CardHeader>
-        <CardTitle>Đổi mật khẩu</CardTitle>
-        <CardDescription>
-          Nhập mật khẩu hiện tại và mật khẩu mới. Bạn sẽ được đăng xuất sau khi thành công.
-        </CardDescription>
-      </CardHeader>
-      <CardContent>
+      <CardContent className="pt-4">
         <ChangePasswordForm />
       </CardContent>
     </Card>
