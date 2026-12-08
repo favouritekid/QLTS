@@ -1,11 +1,14 @@
 // src/app/layout.tsx
 import type { Metadata, Viewport } from "next";
 import { preload } from "react-dom";
+import localFont from "next/font/local";
 import { Providers } from "./providers"; // Import the Providers component
 import { SessionRefreshMarkerCleanup } from "@/components/layouts/SessionRefreshMarkerCleanup";
 // Phông chữ tự lưu (src/fonts/, khai @font-face + biến --font-sans / --font-display) — nạp TRƯỚC globals.css.
 import "./fonts.css";
 import "../styles/globals.css"; // Ensure global styles are imported
+
+const banPha = localFont({ src: "../fonts/inter-latin-c9407645.woff2", variable: "--ban-pha" });
 
 export const metadata: Metadata = {
   title: "QLTS - Quản Lý Tuyển Sinh",
@@ -62,7 +65,7 @@ export default function RootLayout({
         <meta name="apple-mobile-web-app-capable" content="yes" />
         <meta name="apple-mobile-web-app-status-bar-style" content="default" />
       </head>
-      <body className="font-sans antialiased">
+      <body className={`${banPha.variable} font-sans antialiased`}>
         {/* Wrap the children with Providers */}
         <Providers>
           {/* Gỡ marker `_sr` của vòng cứu phiên. Ở root layout để phủ CẢ những
