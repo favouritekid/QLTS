@@ -47,7 +47,6 @@ class UserRole(StrEnum):
 # Cây (tách nhiệm vụ): Quản lý KHÔNG kế thừa Kế toán; Quản trị KHÔNG kế thừa Kế toán (bỏ cạnh kim cương 15-05);
 # Cộng tác viên không kế thừa ai và không ai kế thừa nó.
 ROLE_INHERITANCE = (
-    (UserRole.OFFICER, UserRole.USER),
     (UserRole.ACCOUNTANT, UserRole.OFFICER),
     (UserRole.MANAGER, UserRole.OFFICER),
     (UserRole.ADMIN, UserRole.MANAGER),
