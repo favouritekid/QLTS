@@ -381,7 +381,7 @@ function ComboboxVariant({
                   <CommandItem
                     key={status.id}
                     value={status.id}
-                    keywords={[`${status.name} ${status.stageName}`]}
+                    keywords={[status.name]}
                     onSelect={() => {
                       onChange(status.id);
                       setOpen(false);
