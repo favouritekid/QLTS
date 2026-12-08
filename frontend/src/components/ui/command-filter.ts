@@ -15,4 +15,4 @@ import { defaultFilter } from "cmdk";
  * MỘT nguồn: `Combobox` và ba bộ chọn `Smart*` dùng chung hàm này (đừng chép lại khuôn `defaultFilter(keywords[0], search)`).
  */
 export const filterByKeyword = (_value: string, search: string, keywords?: string[]): number =>
-  defaultFilter(keywords?.[0] ?? "", search);
+  defaultFilter((keywords ?? []).join(" "), search);
