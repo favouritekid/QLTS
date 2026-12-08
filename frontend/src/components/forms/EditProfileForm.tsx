@@ -153,7 +153,7 @@ export function EditProfileForm() {
       <CardHeader>
         <CardTitle>Sửa hồ sơ cá nhân</CardTitle>
         <CardDescription>
-          Cập nhật thông tin hồ sơ và ảnh đại diện của bạn. Thay đổi sẽ được lưu khi bạn nhấn Lưu Thay Đổi.
+          Cập nhật thông tin hồ sơ và ảnh đại diện của bạn. Thay đổi sẽ được lưu khi bạn nhấn Lưu thay đổi.
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -283,7 +283,7 @@ export function EditProfileForm() {
                     Đang lưu…
                   </>
                 ) : (
-                  "Lưu Thay Đổi"
+                  "Lưu thay đổi"
                 )}
               </Button>
               <Button

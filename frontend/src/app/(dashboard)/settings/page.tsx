@@ -22,7 +22,7 @@ export default function SettingsPasswordPage() {
   return (
     <Card className="max-w-2xl">
       <CardHeader>
-        <CardTitle>Đổi Mật Khẩu</CardTitle>
+        <CardTitle>Đổi mật khẩu</CardTitle>
         <CardDescription>
           Nhập mật khẩu hiện tại và mật khẩu mới. Bạn sẽ được đăng xuất sau khi thành công.
         </CardDescription>

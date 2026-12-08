@@ -33,4 +33,13 @@ describe("EditProfileForm — tiêu đề thẻ", () => {
     expect(screen.getByText("Sửa hồ sơ cá nhân")).toBeInTheDocument()
     expect(screen.queryByText("Sửa Hồ Sơ")).toBeNull()
   })
+
+  // Nợ 4 (Codex 08-12, gói dọn): nút lưu và câu mô tả dùng chữ thường như phần còn lại của biểu mẫu ("Lưu thay đổi", không "Lưu Thay Đổi").
+  it("e2 nút lưu là 'Lưu thay đổi' và câu mô tả nhắc đúng chữ ấy (không còn 'Lưu Thay Đổi')", () => {
+    render(<EditProfileForm />)
+    expect(screen.getByRole("button", { name: "Lưu thay đổi" })).toBeInTheDocument()
+    expect(screen.getByText(/khi bạn nhấn Lưu thay đổi\./)).toBeInTheDocument()
+    expect(screen.queryByText("Lưu Thay Đổi")).toBeNull()
+    expect(screen.queryByText(/Lưu Thay Đổi/)).toBeNull()
+  })
 })
