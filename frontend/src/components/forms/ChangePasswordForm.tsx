@@ -128,7 +128,7 @@ export function ChangePasswordForm() {
 
   return (
     <div className="w-full max-w-xl space-y-4">
-      <h2 className="text-xl font-semibold font-display">Đổi mật khẩu</h2>
+      <h2 className="text-xl font-semibold font-display">Đổi Mật Khẩu</h2>
 
       {/* C2 SECURITY FIX: Forced password change warning */}
       {isForced && (
