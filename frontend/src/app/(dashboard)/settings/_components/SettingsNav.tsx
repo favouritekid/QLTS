@@ -16,7 +16,7 @@ function buildNavItems(): Array<{ name: string; href: string }> {
   return [
     { name: "Mật khẩu", href: "/settings" },
     { name: routes.settingsSecurity.label, href: routes.settingsSecurity.path },
-    { name: routes.settingsMfa.label, href: routes.settingsMfa.path },
+    { name: routes.settingsMfa.label, href: routes.settingsSecurity.path },
     { name: routes.settingsNotifications.label, href: routes.settingsNotifications.path },
   ];
 }
