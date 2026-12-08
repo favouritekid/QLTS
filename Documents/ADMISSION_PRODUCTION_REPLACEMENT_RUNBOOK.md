@@ -958,6 +958,7 @@ cp prod_env_backup_${DATE}.txt .env.production
 PRE_SHA=$(awk -F'\t' '$1=="# git-rev"{print $2}' rollback_manifest_${QLTS_ROLLBACK_TAG}.txt)
 [ -n "$PRE_SHA" ] || { echo "manifest thiếu git-rev — DỪNG"; exit 1; }
 
+QLTS_NGINX_ANH_GHIM="${NGINX_ANH_GHIM:-}" bash scripts/nginx-apply.sh "$DOMAIN"
 git checkout "$PRE_SHA" -- nginx/     # đưa mọi tệp được theo dõi về đúng bản cũ
 git clean -fd nginx/                  # xoá tệp CHỈ CÓ ở bản lỗi
 git status --porcelain nginx/         # chỉ để NHÌN; cổng thật là hai dòng dưới
@@ -1019,7 +1020,6 @@ set -a && source .env.production && set +a
 # ⇒ Phương án lùi nginx phải được XÉT RIÊNG, TRƯỚC deploy có PR #718 — không
 # quyết giữa cửa sổ rollback. Lùi cả `scripts/nginx-verify.sh` để cho ảnh cũ
 # qua cổng là MỞ LẠI rò PII N17.04: thao tác có chủ đích, cần owner chấp thuận.
-QLTS_NGINX_ANH_GHIM="${NGINX_ANH_GHIM:-}" bash scripts/nginx-apply.sh "$DOMAIN"
 
 # Step 6: Verify smoke
 curl http://localhost:8000/api/admissions/health  # Expect 200
