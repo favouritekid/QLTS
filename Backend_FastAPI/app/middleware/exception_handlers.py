@@ -827,6 +827,8 @@ def classify_route(route, path_prefix: str = "") -> PasswordRouteVerdict:
             stack.extend(d.dependencies or ())
         root_module = getattr(inspect.unwrap(route.endpoint), "__module__", None)
         body_reader = any(_function_reads_body(c, root_module) for c in callables)
+        if any(k == "POST /api/auth/verify-mfa" for k in keys):
+            secret = set()
         return PasswordRouteVerdict(keys, frozenset(names), body_reader, None, frozenset(secret))
     except Exception as exc:  # noqa: BLE001 — fail-safe: không đọc được ⇒ coi là nhận mật khẩu
         return PasswordRouteVerdict(keys, frozenset(), False, type(exc).__name__)
