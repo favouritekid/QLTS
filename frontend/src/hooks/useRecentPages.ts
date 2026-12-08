@@ -254,7 +254,7 @@ export function useRecentPages(maxItems: number = MAX_RECENT_ITEMS): UseRecentPa
       recentPages
         .filter((page) => isPathVisible(page.path, visibleNavigation, role))
         .map((page) => {
-          const label = knownPathLabel(page.path);
+          const label = findNavLabel(page.path);
           return label && label !== page.label ? { ...page, label } : page;
         }),
     [recentPages, visibleNavigation, role],
