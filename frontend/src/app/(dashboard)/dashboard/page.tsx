@@ -10,10 +10,11 @@
  * - Maintains interactive features (logout button)
  * - Better UX with immediate data display
  *
- * K6: only roles whose home is the dashboard alias (Admin/Manager) stay here; every other role is sent to ITS OWN home
- * by `homePathForRole` (`lib/auth/home-path.ts`) — officer → performance page, accountant → finance overview (R138),
- * collaborator → CTV page, "user" → notifications, unknown role → profile.
- * This dashboard is for Admin/Manager only (system administration)
+ * K6: only roles whose home is the dashboard alias (Admin only, since owner decision 05-12-2026 (a)) stay here; every other
+ * role is sent to ITS OWN home by `homePathForRole` (`lib/auth/home-path.ts`) — manager → performance page (this page calls
+ * `GET /api/admin/users/statistics`, which the server refuses with 403 for Manager), officer → performance page,
+ * accountant → finance overview (R138), collaborator → CTV page, "user" → notifications, unknown role → profile.
+ * This dashboard is for Admin only (system administration)
  */
 
 import { Suspense } from 'react';
@@ -42,13 +43,13 @@ function DashboardLoading() {
  * Server Component - Fetches initial user and statistics data
  *
  * ✅ Statistics now use `use cache` for faster subsequent loads
- * K6: redirects every role other than Admin/Manager to its own home (single table, `homePathForRole`)
+ * K6: redirects every role other than Admin to its own home (single table, `homePathForRole`)
  */
 async function DashboardPageContent() {
   // ✅ Fetch current user on server (user-specific, not cached)
   const initialUser = await serverApi.users.getCurrentUser();
 
-  // K6: trang quản trị này chỉ dành cho vai có trang chủ = `/dashboard` (Admin / Quản lý). Mọi vai khác về TRANG CHỦ CỦA
+  // K6: trang quản trị này chỉ dành cho vai có trang chủ = `/dashboard` (Admin; Quản lý đã rời đi từ 05-12-2026). Mọi vai khác về TRANG CHỦ CỦA
   // CHÍNH VAI ẤY theo bảng duy nhất `homePathForRole` — trước đây tất cả (kể cả vai "user" và vai lạ) bị đẩy sang
   // `/dashboard/officer` rồi nhận "Không có quyền truy cập". `proxy.ts` đã rẽ `/dashboard` trước khi tới đây; đây là lớp phụ
   // cùng đọc bảng ấy (người dùng null ⇒ vai vắng ⇒ trang dự phòng, không bao giờ ở lại trang quản trị).
@@ -60,7 +61,7 @@ async function DashboardPageContent() {
   const cookieStore = await cookies();
   const cookieHeader = cookieStore.toString();
 
-  // ✅ Fetch statistics for admin/manager (CACHED)
+  // ✅ Fetch statistics for admin (CACHED) — only Admin reaches here (Manager gets 403 on this endpoint and is redirected above)
   const initialStats = await getCachedUserStatistics(cookieHeader);
 
   return (
