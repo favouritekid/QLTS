@@ -783,7 +783,7 @@ class PasswordRouteVerdict:
 
 
 #: Nhóm tham số NGOÀI thân xét tên bí mật — chỉ ở CHÍNH endpoint (xem khối chú thích MFA-422).
-_ENDPOINT_NON_BODY_PARAM_GROUPS = ("path_params", "query_params", "header_params", "cookie_params")
+_ENDPOINT_NON_BODY_PARAM_GROUPS = ()
 
 
 def classify_route(route, path_prefix: str = "") -> PasswordRouteVerdict:
