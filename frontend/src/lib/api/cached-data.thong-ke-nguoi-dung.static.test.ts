@@ -134,12 +134,12 @@ describe("bộ dò getCachedUserStatistics — mẫu dương (phải THẤY) và
     expect({ soLanCoTen: d.soLanCoTen, soLanGoi: d.soLanGoi }).toEqual(ky)
   })
 
-  it("tên chỉ nằm trong chú thích (dòng + khối) hoặc là tên GẦN GIỐNG (getCachedPipelineStats, hậu tố) ⇒ KHÔNG báo", () => {
+  it("tên chỉ nằm trong chú thích (dòng + khối) hoặc là tên GẦN GIỐNG (một hàm cache khác cùng mô-đun, hậu tố) ⇒ KHÔNG báo", () => {
     const ma = [
       `// ${TEN} (chỉ chú thích)`,
       `/* ${TEN}("x") */`,
-      `import { getCachedPipelineStats, ${TEN}Moi } from ${MOD}`,
-      `export const a = () => getCachedPipelineStats("c") ?? ${TEN}Moi("c")`,
+      `import { getCachedHamKhac, ${TEN}Moi } from ${MOD}`,
+      `export const a = () => getCachedHamKhac("c") ?? ${TEN}Moi("c")`,
     ].join("\n")
     const d = dungTen(ma)
     expect({ soLanCoTen: d.soLanCoTen, soLanGoi: d.soLanGoi }).toEqual({ soLanCoTen: 0, soLanGoi: 0 })
