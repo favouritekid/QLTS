@@ -1433,6 +1433,49 @@ def _nguon_chung():
     return n
 
 
+def _lenh_trong_khoi(van_ban: str) -> list:
+    """[(số dòng đầu, chỉ số khối ```, lệnh)] — chỉ dòng TRONG khối mã; nối ``\\``; bỏ dòng chú thích và chú thích cuối dòng
+    (``\\s+#``, như ``_lenh_ghep_trong_tai_lieu``). KHÁC ``_lenh_noi_dong``: GIỮ phần trong nháy — phép so
+    (``"$TAG_BE" = "$TRUOC_BE"``, ``'{{.Id}}'``) nằm trong nháy, lệnh bọc trong ``ssh prod '…'`` cũng vậy (NỢ Codex L2 lượt 1).
+    KHÔNG bỏ dòng có "..." và KHÔNG có van thoát nào (bản trước bỏ qua mọi dòng có "..." ⇒ lọt).
+
+    NỢ Codex rà nợ ``--no-deps`` mục 4 — đọc như bash: dòng chú thích (cột 0 hay thụt đầu dòng) chen giữa lệnh đang nối ``\\``
+    KẾT THÚC lệnh ấy (``\\``-xuống-dòng nối dòng chú thích vào lệnh, ``#`` chú thích tới hết dòng) — dòng sau là lệnh KHÁC.
+    ``\\`` đứng trước chú thích cuối dòng (``… \\  # ghi chú``) chỉ thoát dấu cách, KHÔNG nối. Bản trước vẫn nối dòng sau vào lệnh
+    ⇒ ``--no-deps`` / ``--no-build`` nằm sau chú thích (bash không bao giờ chạy chúng cùng ``up``) vẫn được tính ⇒ guard xanh sai.
+    Một bộ đọc chung cho cả guard (d) lẫn vế ``--no-deps`` (§7)."""
+    ra, trong, khoi, dem, dau = [], False, 0, "", None
+    for so, d in enumerate(van_ban.splitlines(), 1):
+        if d.lstrip().startswith("```"):
+            if dem.strip():
+                ra.append((dau, khoi, re.sub(r"\s+", " ", dem).strip()))
+            dem, dau = "", None
+            khoi += 0 if trong else 1
+            trong = not trong
+            continue
+        if not trong:
+            continue
+        if d.lstrip().startswith("#"):
+            if dem.strip():  # chú thích chen giữa lệnh nối ⇒ lệnh đóng ở đây
+                ra.append((dau, khoi, re.sub(r"\s+", " ", dem).strip()))
+            dem, dau = "", None
+            continue
+        phan = re.split(r"\s+#", d, maxsplit=1)
+        d = phan[0].rstrip()
+        if dau is None:
+            dau = so
+        if d.endswith("\\") and len(phan) == 1:
+            dem += d[:-1] + " "
+            continue
+        if d.endswith("\\"):  # `\` trước chú thích cuối dòng: thoát dấu cách, lệnh kết thúc ở dòng này
+            d = d[:-1]
+        lenh = re.sub(r"\s+", " ", dem + d).strip()
+        if lenh:
+            ra.append((dau, khoi, lenh))
+        dem, dau = "", None
+    return ra
+
+
 #: Lệnh có thể trỏ lại TAG giữa phép so và ``up`` (NỢ Codex L2 lượt 1: ``docker build`` trần): đứng SAU phép so ⇒ phép so
 #: mất giá trị, phải so lại.
 _DOI_TAG_DOCKER = re.compile(
@@ -1586,7 +1629,7 @@ def _up_ung_dung_vi_pham(van_ban: str, ten_tep: str) -> tuple:
     ``g4 …; up`` thì lệnh sau vẫn chạy.
     → (phạm, ngoại lệ đã gặp, số ``up`` chạm dịch vụ ứng dụng, số ``up`` qua ĐỦ hai vế mà không nhờ ngoại lệ)."""
     n = _nguon_chung()
-    lenh = n._lenh_trong_khoi(van_ban)
+    lenh = _lenh_trong_khoi(van_ban)
     pham, gap, so_up, so_dat = [], [], 0, 0
     for vt, (so, khoi, l) in enumerate(lenh):
         up = _dich_vu_cua_up(l, n)
@@ -1861,7 +1904,7 @@ def _up_thieu_no_deps(van_ban: str, ten_tep: str) -> tuple:
     n = _nguon_chung()
     kin = _phu_thuoc_bac_cau()
     pham, gap, so_up, so_co = [], [], 0, 0
-    for so, _, l in n._lenh_trong_khoi(van_ban):
+    for so, _, l in _lenh_trong_khoi(van_ban):
         up = _dich_vu_cua_up(l, n)
         if up is None:
             continue
