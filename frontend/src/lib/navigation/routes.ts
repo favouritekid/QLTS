@@ -92,7 +92,7 @@ export const routes: Record<string, RouteConfig> = {
   settingsSecurity: {
     path: "/settings/security",
     label: "Bảo mật tài khoản",
-    parent: "settings",
+    parent: "dashboard",
   },
   settingsMfa: {
     path: "/settings/mfa",
