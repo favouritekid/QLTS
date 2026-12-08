@@ -36,8 +36,14 @@ export interface RecentPage {
  * của route động ("Chi tiết lead"): mọi hồ sơ cùng một nhãn thì "Gần đây" nhiều dòng giống hệt, còn Ctrl+K coi các mục cùng `value`
  * là một (cmdk) ⇒ có thể mở nhầm hồ sơ. Chúng giữ nhãn như bản trước (nhánh viết hoa lúc ghi, nhãn đã lưu lúc đọc). Không biết ⇒ `null`.
  */
+const NHAN_TAI_KHOAN: Record<string, string> = {
+  "/settings/security": "Bảo mật tài khoản",
+  "/settings/mfa": "Xác thực hai lớp",
+  "/profile": "Hồ Sơ",
+};
+
 function knownPathLabel(path: string): string | null {
-  return findNavLabel(path) ?? getExactRouteConfig(path)?.label ?? null;
+  return findNavLabel(path) ?? NHAN_TAI_KHOAN[path] ?? getExactRouteConfig(path)?.label ?? null;
 }
 
 /**
