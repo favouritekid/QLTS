@@ -108,7 +108,7 @@ export const routes: Record<string, RouteConfig> = {
   },
   profile: {
     path: "/profile",
-    label: "Hồ sơ cá nhân",
+    label: "Hồ Sơ",
     parent: "dashboard",
   },
 
