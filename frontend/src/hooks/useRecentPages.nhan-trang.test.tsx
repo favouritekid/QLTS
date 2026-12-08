@@ -7,16 +7,23 @@
  * (lưu "Settings").
  *
  * Trang chi tiết có tham số (`/leads/12`, `/leads/15`) KHÔNG lấy nhãn tĩnh "Chi tiết lead" của route động (owner chọn cách (1), 08-12):
- * nhãn tĩnh cho mọi hồ sơ ⇒ "Gần đây" nhiều dòng giống hệt, còn Ctrl+K (`value={item.label}`, cmdk gộp các mục cùng `value`) có thể mở
- * nhầm hồ sơ. Chúng giữ hành vi của `0247c1b3`: ghi bằng nhánh viết hoa đoạn đường cuối ("12", "15"), đọc giữ nhãn đã lưu.
+ * nhãn tĩnh cho mọi hồ sơ ⇒ "Gần đây" nhiều dòng giống hệt, người dùng không phân biệt được (Ctrl+K nay định danh mục theo `item.id`,
+ * không còn gộp mục cùng nhãn — ca riêng ở `CommandPalette.trung-nhan.test.tsx`). Chúng giữ hành vi của `0247c1b3`: ghi bằng nhánh viết
+ * hoa đoạn đường cuối ("12", "15"), đọc giữ nhãn đã lưu.
  *
- * Biến thể phá dự kiến: bỏ tra `routes.ts` ⇒ d1, d2 ĐỎ; áp nhãn routes.ts cả cho đường có tham số ⇒ b, c, d4 (ghi), d5 (đọc) + khoá
- * `getExactRouteConfig` ĐỎ; khớp tiền tố thay vì nguyên văn ⇒ d4, d5 ĐỎ; chỉ sửa lúc ghi ⇒ d2 ĐỎ; chỉ sửa lúc đọc ⇒ d1 (bản lưu) ĐỎ.
+ * Ba trang tài khoản (gói menu lượt 3, owner duyệt chữ 08-12): `/settings/security`, `/settings/mfa`, `/profile` KHÔNG có mục menu nên
+ * trước đây "Gần đây" / Ctrl+K hiện "Security" / "Mfa" / "Profile" (nhánh viết hoa) và breadcrumb cũng tự sinh đúng các chữ ấy. Nay khai
+ * ở `routes.ts` (MỘT nguồn): breadcrumb, mục mới ghi vào "Gần đây" và mục CŨ đã lưu chữ tiếng Anh đều ra chữ tiếng Việt.
+ *
+ * Biến thể phá dự kiến: bỏ tra `routes.ts` ⇒ d1, d2 + ba trang (ghi / đọc) ĐỎ; áp nhãn routes.ts cả cho đường có tham số ⇒ b, c, d4 (ghi),
+ * d5 (đọc) + khoá `getExactRouteConfig` ĐỎ; khớp tiền tố thay vì nguyên văn ⇒ d4, d5 ĐỎ; chỉ sửa lúc ghi ⇒ d2 + ba trang (đọc) ĐỎ; chỉ sửa
+ * lúc đọc ⇒ d1 (bản lưu) + ba trang (ghi) ĐỎ; bỏ MỘT nhãn trang tài khoản ở routes.ts ⇒ ba ca (ghi, đọc, breadcrumb) của trang ấy ĐỎ; chép
+ * nhãn sang bảng riêng ở hook ⇒ ca "MỘT nguồn" ĐỎ.
  */
 import { renderHook, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import { getBreadcrumbs, getExactRouteConfig, getRouteConfig } from "@/lib/navigation/routes"
+import { getBreadcrumbs, getExactRouteConfig, getRouteConfig, routes } from "@/lib/navigation/routes"
 import { findNavLabel } from "@/lib/navigation/visibility"
 import { mocCoMenu, mocMenuMayChu, taoWrapper } from "@/test/navigation-test-helpers"
 import { chanRequestRo } from "@/test/review-sessions-msw"
@@ -86,10 +93,12 @@ describe("nhãn 'Trang gần đây' — một nguồn với breadcrumb", () => {
   })
 
   it("d3 đường KHÔNG có nhãn đã biết ⇒ giữ nhãn đã lưu (không bị ghi đè bằng nhánh viết hoa)", async () => {
-    ganBanLuuCu([{ path: "/profile", label: "Hồ sơ của tôi" }])
+    // `/profile` đã có nhãn ở routes.ts (gói lượt 3) nên không còn là đường "chưa biết". Dùng một đường dưới trang hồ sơ nhưng KHÔNG khai ở
+    // đâu: vẫn qua bộ lọc hiển thị (`ACCOUNT_PATHS` tính cả trang con) — đường ngoài mọi mục menu và `ACCOUNT_PATHS` sẽ bị lọc bỏ trước khi tới nhãn.
+    ganBanLuuCu([{ path: "/profile/trang-la", label: "nhãn đã lưu tuỳ ý" }])
     const { result } = renderHook(() => useRecentPages(), { wrapper: taoWrapper() })
-    await waitFor(() => expect(result.current.recentPages.map((p) => p.path)).toEqual(["/profile"]))
-    expect(result.current.recentPages[0].label).toBe("Hồ sơ của tôi")
+    await waitFor(() => expect(result.current.recentPages.map((p) => p.path)).toEqual(["/profile/trang-la"]))
+    expect(result.current.recentPages[0].label).toBe("nhãn đã lưu tuỳ ý")
   })
 
   it("e đường lạ (không mục menu, không có ở routes.ts) vẫn rơi về nhánh viết hoa đoạn đường cuối", async () => {
@@ -138,18 +147,76 @@ describe("nhãn 'Trang gần đây' — một nguồn với breadcrumb", () => {
     expect(result.current.recentPages.map((p) => p.label)).toEqual(["12", "nhãn tuỳ ý đã lưu"])
   })
 
-  it("d4 GHI MỚI đường nằm DƯỚI trang cố định (/settings/security) ⇒ nhánh viết hoa ('Security'), không lấy nhãn của /settings (khớp nguyên văn, không khớp tiền tố)", async () => {
-    trang.pathname = "/settings/security"
+  it("d4 GHI MỚI đường nằm DƯỚI trang cố định nhưng không khai ở đâu (/settings/trang-la) ⇒ nhánh viết hoa ('Trang La'), không lấy nhãn của /settings (khớp nguyên văn, không khớp tiền tố)", async () => {
+    trang.pathname = "/settings/trang-la"
     renderHook(() => useRecentPages(), { wrapper: taoWrapper() })
-    await waitFor(() => expect(docBanLuu().map((p) => p.path)).toContain("/settings/security"))
-    expect(docBanLuu().find((p) => p.path === "/settings/security")?.label).toBe("Security")
+    await waitFor(() => expect(docBanLuu().map((p) => p.path)).toContain("/settings/trang-la"))
+    expect(docBanLuu().find((p) => p.path === "/settings/trang-la")?.label).toBe("Trang La")
   })
 
-  it("d5 ĐỌC mục đã lưu của đường nằm DƯỚI trang cố định (/settings/security) ⇒ giữ nhãn đã lưu, không bị đổi thành nhãn của /settings", async () => {
-    ganBanLuuCu([{ path: "/settings/security", label: "Bảo mật tuỳ ý" }])
+  it("d5 ĐỌC mục đã lưu của đường nằm DƯỚI trang cố định nhưng không khai ở đâu (/settings/trang-la) ⇒ giữ nhãn đã lưu, không bị đổi thành nhãn của /settings", async () => {
+    ganBanLuuCu([{ path: "/settings/trang-la", label: "nhãn tuỳ ý" }])
     const { result } = renderHook(() => useRecentPages(), { wrapper: taoWrapper() })
-    await waitFor(() => expect(result.current.recentPages.map((p) => p.path)).toEqual(["/settings/security"]))
-    expect(result.current.recentPages[0].label).toBe("Bảo mật tuỳ ý")
+    await waitFor(() => expect(result.current.recentPages.map((p) => p.path)).toEqual(["/settings/trang-la"]))
+    expect(result.current.recentPages[0].label).toBe("nhãn tuỳ ý")
+  })
+})
+
+/**
+ * Ba trang tài khoản — [đường, nhãn CŨ do bản mã trước ghi (nhánh viết hoa), nhãn tiếng Việt mới, breadcrumb mong đợi]. Chữ "Bảo mật tài khoản" và
+ * "Xác thực hai lớp" là chữ owner duyệt; "Hồ Sơ" là tiêu đề trang đang có (`ProfileClient` PageHeader) nên được giữ thay "Hồ sơ cá nhân" (ghi lệch).
+ */
+const BA_TRANG_TAI_KHOAN: Array<[duong: string, nhanCu: string, nhanMoi: string, matBanh: Array<[string, string]>]> = [
+  [
+    "/settings/security",
+    "Security",
+    "Bảo mật tài khoản",
+    [["/dashboard", "Bảng điều khiển"], ["/settings", NHAN_CAI_DAT], ["/settings/security", "Bảo mật tài khoản"]],
+  ],
+  [
+    "/settings/mfa",
+    "Mfa",
+    "Xác thực hai lớp",
+    [["/dashboard", "Bảng điều khiển"], ["/settings", NHAN_CAI_DAT], ["/settings/mfa", "Xác thực hai lớp"]],
+  ],
+  ["/profile", "Profile", "Hồ Sơ", [["/dashboard", "Bảng điều khiển"], ["/profile", "Hồ Sơ"]]],
+]
+
+describe("ba trang tài khoản (/settings/security, /settings/mfa, /profile) — nhãn tiếng Việt, một nguồn routes.ts", () => {
+  it.each(BA_TRANG_TAI_KHOAN)("g1 GHI MỚI: vào %s ⇒ bản lưu mang nhãn tiếng Việt (không phải chữ tiếng Anh viết hoa đoạn đường)", async (duong, nhanCu, nhanMoi) => {
+    trang.pathname = duong
+    renderHook(() => useRecentPages(), { wrapper: taoWrapper() })
+    await waitFor(() => expect(docBanLuu().map((p) => p.path)).toContain(duong))
+    expect(docBanLuu().find((p) => p.path === duong)?.label).toBe(nhanMoi)
+    expect(nhanMoi).not.toBe(nhanCu) // đối chứng: nhãn mới thật sự khác nhãn cũ (ca không xanh rỗng)
+  })
+
+  it.each(BA_TRANG_TAI_KHOAN)("g2 ĐỌC MỤC CŨ: %s đã lưu chữ tiếng Anh của bản trước ⇒ hiện chữ tiếng Việt (nhãn tính lại lúc đọc)", async (duong, nhanCu, nhanMoi) => {
+    ganBanLuuCu([{ path: duong, label: nhanCu }])
+    const { result } = renderHook(() => useRecentPages(), { wrapper: taoWrapper() })
+    await waitFor(() => expect(result.current.recentPages.map((p) => p.path)).toEqual([duong]))
+    expect(result.current.recentPages[0].label).toBe(nhanMoi)
+  })
+
+  it.each(BA_TRANG_TAI_KHOAN)("g3 BREADCRUMB của %s: mắt xích cuối mang nhãn tiếng Việt, chuỗi đường cha giữ nguyên", (duong, _nhanCu, _nhanMoi, matBanh) => {
+    expect(getBreadcrumbs(duong).map((c) => [c.path, c.label])).toEqual(matBanh)
+  })
+
+  it("g4 MỘT nguồn: đổi nhãn ở routes.ts ⇒ breadcrumb VÀ bản lưu 'Gần đây' đổi theo (không có bản sao nhãn ở chỗ khác)", async () => {
+    const cauHinh = routes.settingsMfa
+    const nhanGoc = cauHinh.label
+    cauHinh.label = "Nhãn thử một nguồn"
+    try {
+      const mat = getBreadcrumbs("/settings/mfa")
+      expect(mat[mat.length - 1].label).toBe("Nhãn thử một nguồn")
+      trang.pathname = "/settings/mfa"
+      renderHook(() => useRecentPages(), { wrapper: taoWrapper() })
+      await waitFor(() => expect(docBanLuu().map((p) => p.path)).toContain("/settings/mfa"))
+      expect(docBanLuu().find((p) => p.path === "/settings/mfa")?.label).toBe("Nhãn thử một nguồn")
+    } finally {
+      cauHinh.label = nhanGoc
+    }
+    expect(routes.settingsMfa.label).toBe("Xác thực hai lớp") // đã khôi phục: không để nhãn thử rò sang ca sau
   })
 })
 
@@ -158,7 +225,7 @@ describe("getExactRouteConfig — route KHÔNG tham số, khớp nguyên văn (n
     expect(getExactRouteConfig("/settings")?.label).toBe(NHAN_CAI_DAT)
   })
 
-  it.each(["/leads/12", "/leads/[id]", "/finance/fees/9", "/settings/security", "/settings/"])(
+  it.each(["/leads/12", "/leads/[id]", "/finance/fees/9", "/settings/trang-la", "/settings/"])(
     "%s ⇒ null (không phải route cố định: tham số, đoạn dưới, hay dấu / cuối)",
     (duong) => {
       expect(getExactRouteConfig(duong)).toBeNull()

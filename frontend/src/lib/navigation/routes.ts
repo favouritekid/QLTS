@@ -87,6 +87,25 @@ export const routes: Record<string, RouteConfig> = {
     label: "Cài đặt tài khoản",
     parent: "dashboard",
   },
+  // Trang con của Cài đặt và trang hồ sơ cá nhân — không có mục menu (`ACCOUNT_PATHS`). MỘT nguồn nhãn: breadcrumb, "Trang gần đây"
+  // và Ctrl+K đều đọc ở đây (`getExactRouteConfig`). Trước đây rơi xuống đoạn đường viết hoa: "Security", "Mfa", "Profile".
+  settingsSecurity: {
+    path: "/settings/security",
+    label: "Bảo mật tài khoản",
+    parent: "settings",
+  },
+  settingsMfa: {
+    path: "/settings/mfa",
+    label: "Xác thực hai lớp",
+    parent: "settings",
+  },
+  // "Hồ Sơ" = ĐÚNG tiêu đề trang đang có (`app/(dashboard)/profile/_components/ProfileClient.tsx`, PageHeader) — không phải
+  // "Hồ sơ cá nhân" owner duyệt (08-12: nếu trang đã có chữ tiếng Việt thì dùng đúng chữ đó, ghi lệch; chờ owner chốt).
+  profile: {
+    path: "/profile",
+    label: "Hồ Sơ",
+    parent: "dashboard",
+  },
 
   // Notifications
   notifications: {
