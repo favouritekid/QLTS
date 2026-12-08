@@ -44,7 +44,7 @@ export const routeAccessConfig: Record<string, RouteAccess> = {
   // `homePathForRole` quyết; hàng này chỉ giữ để không ai tưởng Quản lý còn được ở lại. `officerRedirect` chỉ áp cho cán bộ: nếu
   // sau này nối bảng vào luồng thật, Quản lý và các vai khác phải rẽ bằng `homePathForRole`, đừng nhờ `denyRedirect` mặc định (`/403`).
   "/dashboard": {
-    allowedRoles: ["admin"],
+    allowedRoles: ["admin", "manager"],
     officerRedirect: "/dashboard/officer",
   },
   "/dashboard/officer": {
