@@ -143,6 +143,7 @@ export function CommandPalette() {
     <CommandDialog open={isOpen} onOpenChange={close}>
       <Command
         shouldFilter={false}
+        disablePointerSelection
         className="rounded-lg border shadow-md animate-in fade-in-0 zoom-in-95 duration-200"
       >
         {/* Search Input */}
