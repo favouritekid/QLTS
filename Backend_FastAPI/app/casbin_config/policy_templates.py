@@ -644,7 +644,6 @@ ACCOUNTANT_TEMPLATE: PolicyTemplate = {
         # no business viewing consultation follow-up schedules. Explicit deny
         # bounces the inherited allow (mirror the /api/leads deny above).
         # Migration: apptacctdeny20260713.
-        {"subject": "{role}", "object": "/api/leads/my/appointments",     "action": "GET",  "eft": "deny"},
         # PR #324 Commit 5 — mirror OFFICER_TEMPLATE block above for the
         # 4 lead static routes. Separation-of-duties: finance staff never
         # operate the lead distribution / export / bulk-assign / bulk-delete
