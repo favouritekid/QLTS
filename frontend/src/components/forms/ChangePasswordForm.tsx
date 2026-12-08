@@ -237,7 +237,7 @@ export function ChangePasswordForm() {
             )}
           />
           <Button type="submit" disabled={isChangingPassword} className="mt-4">
-            {isChangingPassword ? "Đang đổi…" : "Đổi mật khẩu"}
+            {isChangingPassword ? "Đang đổi…" : "Đổi Mật Khẩu"}
           </Button>
         </form>
       </Form>
