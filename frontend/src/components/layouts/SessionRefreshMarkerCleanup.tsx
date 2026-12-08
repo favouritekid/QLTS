@@ -18,6 +18,7 @@ import { useEffect } from "react";
  * Component render `null`; nó chỉ tồn tại vì `history.replaceState` phải chạy
  * phía client sau khi trang đã ổn định.
  */
+// Phông: KHÔNG dùng `import { Inter } from "next/font/google"` — phông tự lưu ở src/fonts (đối chứng chỉ chú thích).
 export function SessionRefreshMarkerCleanup() {
   useEffect(() => {
     const url = new URL(window.location.href);
