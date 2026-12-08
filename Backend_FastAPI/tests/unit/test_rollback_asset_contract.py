@@ -1480,9 +1480,15 @@ def _cac_doan_lenh(lenh: str) -> list:
     Mở rộng tham số ``${…}`` được thay bằng một chữ TRƯỚC khi tách: ngoặc nhọn của nó KHÔNG phải ngoặc nhóm lệnh — tách theo
     nó cắt ``QLTS_NGINX_ANH_GHIM="${NGINX_ANH_GHIM:-}" bash scripts/nginx-apply.sh`` làm đôi và lời gọi biến mất (mô phỏng lượt
     vá §8.1, 08-12-2026: hai ca đỏ oan trên RUNBOOK thật; cùng khuôn đó làm ``X="${Y:-}" bash scripts/deploy.sh`` lọt khỏi
-    ``_goi_script_doi_anh`` — xanh sai)."""
+    ``_goi_script_doi_anh`` — xanh sai). Thay LẶP tới khi hết: một lượt chỉ gỡ lớp trong cùng của ``${A:-${B}}`` và ngoặc của
+    lớp ngoài còn lại cắt lời gọi (Codex lượt 3b K3, 08-12-2026)."""
+    while True:
+        go = re.sub(r"\$\{[^{}]*\}", "_", lenh)
+        if go == lenh:
+            break
+        lenh = go
     doan_ra = []
-    for doan in re.split(r"&&|\|\||[;|(){}]", re.sub(r"\$\{[^{}]*\}", "_", lenh)):
+    for doan in re.split(r"&&|\|\||[;|(){}]", lenh):
         tu = [t.strip("'\"") for t in doan.split()]
         gan = set()
         while tu and (tu[0] in _TIEN_TO_LENH or tu[0].startswith("-") or re.match(r"^[A-Za-z_]\w*=", tu[0])):
@@ -1504,6 +1510,7 @@ def _goi_script_doi_anh(lenh: str) -> bool:
 def test_cac_doan_lenh_mo_rong_tham_so_khong_cat_doi_loi_goi():
     """``${…}`` gán trước lời gọi script không cắt lời gọi làm đôi (``_cac_doan_lenh``) — cả hai nơi dùng chung đều thấy lời gọi."""
     assert _goi_script_doi_anh('X="${Y:-}" bash scripts/deploy.sh')
+    assert _goi_script_doi_anh('X="${A:-${B}}" bash scripts/deploy.sh')  # lồng hai lớp (lượt 3b K3)
     assert _loi_goi_nginx_apply('QLTS_NGINX_ANH_GHIM="${NGINX_ANH_GHIM:-}" bash scripts/nginx-apply.sh "$DOMAIN"') == [
         {"QLTS_NGINX_ANH_GHIM"}
     ]
@@ -1525,8 +1532,8 @@ def _ten_dich_vu_up(doi_so: list, tap: set, n) -> set:
 def _dich_vu_cua_up(lenh: str, n):
     """Dịch vụ ứng dụng mà một lệnh ``docker compose … up`` chạm (``up`` không tên dịch vụ = MỌI dịch vụ; tên KHÔNG phải dịch vụ
     của Compose — qua biến, ``{}``, ``<dich-vu>``, gõ sai — = MỌI dịch vụ); không phải ``up`` ⇒ ``None``. MỘT chỗ đọc cho cả bộ dò ``up`` lẫn mốc "``up`` gần nhất" của ``_co_so_tag_truoc``."""
-    # "..." viết tắt cờ đứng giữa `docker compose` và `up` làm bộ dò lệnh con dừng sớm ⇒ bỏ token ấy trước khi dò.
-    doi_so = n._doi_so_lenh_up(re.sub(r"(?<!\S)(?:\.\.\.|…)(?!\S)", " ", lenh))
+    # "..." viết tắt cờ đứng giữa `docker compose` và `up`: N `_doi_so_lenh_up` tự bỏ (một chỗ, §7 — lượt 3b).
+    doi_so = n._doi_so_lenh_up(lenh)
     if doi_so is None:
         return None
     doi_so = [t.strip("'\"") for t in doi_so]  # lệnh bọc trong `ssh prod '…'`: token cuối mang dấu nháy

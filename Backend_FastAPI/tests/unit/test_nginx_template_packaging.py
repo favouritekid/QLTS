@@ -4416,6 +4416,8 @@ _MAU_UP_CHAM_NGINX = [
     pytest.param("docker compose up -d --wait ngnix", True, id="ten-go-sai-la-moi-service"),
     # phần trong nháy GIỮ (bộ đọc chung) ⇒ lệnh bọc ssh vẫn bị đọc
     pytest.param("ssh prod 'cd /opt/qlts && docker compose --profile production up -d'", True, id="ssh-boc-up-d-tran"),
+    # `…` viết tắt cờ giữa `docker compose` và `up` — `_doi_so_lenh_up` tự bỏ (lượt 3b K1)
+    pytest.param("docker compose … up --wait nginx", True, id="ba-cham-truoc-up-wait-nginx"),
     # vế CŨ (chữ `up -d` ở bất cứ đâu) — giữ cho compose không viết nguyên văn `docker compose`
     pytest.param("$DC up -d nginx", True, id="compose-qua-bien-luat-cu"),
     pytest.param("docker compose --profile production up -d --no-deps --no-build --wait backend", False, id="up-backend"),
@@ -4777,7 +4779,12 @@ def _doi_so_lenh_up(dong: str) -> list[str] | None:
     (`-f x --env-file y --profile z up …`). Bản trước chỉ khớp `\\bup -d\\b`:
     viết `up --detach` là ra khỏi tầm nhìn của ca — và đúng điều ấy đã xảy ra
     trong guide (04-12-2026), như một cách né ca thay vì làm cho đúng.
+
+    Token `...` / `…` đứng riêng (tài liệu viết tắt cờ giữa `docker compose` và `up`) bị bỏ TRƯỚC khi dò: không bỏ thì
+    bộ dò dừng ở nó và cả lệnh `up` lọt. Bỏ ở ĐÂY (một chỗ, §7) cho mọi nơi gọi — trước đây chỉ R `_dich_vu_cua_up` tự bỏ,
+    nên `docker compose … up --wait nginx` lọt ở `_ly_do_up_cham_nginx` (Codex nợ --no-deps lượt 3b K1, 08-12-2026).
     """
+    dong = re.sub(r"(?<!\S)(?:\.\.\.|…)(?!\S)", " ", dong)
     for m in re.finditer(r"\bdocker\s+compose\b", dong):
         # Phần sau toán tử shell là lệnh KHÁC (`… ps -q x) || { … }`).
         duoi = re.split(r"\s*(?:;|&&|\|\||\||\))\s*", dong[m.end():], maxsplit=1)[0]
