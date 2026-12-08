@@ -248,7 +248,7 @@ describe("ô chọn cmdk — mọi tệp có CommandItem phải có CommandList 
     expect(vuot("r2")).toEqual([])
   })
 
-  it("r3 `<CommandGroup>` không mang `max-h-` / `overflow-` — vùng cuộn duy nhất là `CommandList`", () => {
+  it("r3 vùng cuộn duy nhất là `CommandList`: `<CommandGroup>` không mang `max-h-` / `overflow-`, không thẻ nào BÊN TRONG `CommandList` tự cuộn", () => {
     expect(vuot("r3")).toEqual([])
   })
 
