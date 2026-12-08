@@ -828,6 +828,8 @@ TAG_BE=$(docker image inspect -f '{{.Id}}' qlts-backend:latest) \
 docker compose -f docker-compose.yml --env-file .env.production --profile production up -d --no-deps --no-build --wait backend
 docker compose -f docker-compose.yml --env-file .env.production --profile production build nginx
 bash scripts/nginx-apply.sh "$DOMAIN"
+docker compose -f docker-compose.yml --env-file .env.production --profile production up -d \
+  nginx
 curl -s -o /dev/null -w 'POST admissions -> %{http_code}\n' -X POST "https://$DOMAIN/api/admissions/"   # PHẢI 503
 
 # Step 2: KIỂM TÀI SẢN ROLLBACK — TRƯỚC KHI CHẠM VÀO CSDL
