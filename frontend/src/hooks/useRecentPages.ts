@@ -33,8 +33,9 @@ export interface RecentPage {
  * Nhãn ĐÃ BIẾT của một đường: nhãn mục menu (`findNavLabel`) rồi nhãn khai báo ở `routes.ts` — CHỈ cho route KHÔNG tham số, khớp
  * nguyên văn (`getExactRouteConfig`). Trang tài khoản (`/settings`) không có mục menu nên trước đây rơi xuống nhánh viết hoa đoạn
  * đường ("Settings") trong khi breadcrumb ghi "Cài đặt tài khoản". Trang chi tiết có tham số (`/leads/12`) KHÔNG lấy nhãn tĩnh
- * của route động ("Chi tiết lead"): mọi hồ sơ cùng một nhãn thì "Gần đây" nhiều dòng giống hệt, còn Ctrl+K coi các mục cùng `value`
- * là một (cmdk) ⇒ có thể mở nhầm hồ sơ. Chúng giữ nhãn như bản trước (nhánh viết hoa lúc ghi, nhãn đã lưu lúc đọc). Không biết ⇒ `null`.
+ * của route động ("Chi tiết lead"): mọi hồ sơ cùng một nhãn thì "Gần đây" nhiều dòng giống hệt và người dùng không phân biệt được
+ * (Ctrl+K đã định danh mục theo `item.id` nên hai mục cùng nhãn không còn bị cmdk gộp). Chúng giữ nhãn như bản trước (nhánh viết hoa
+ * lúc ghi, nhãn đã lưu lúc đọc). Không biết ⇒ `null`.
  */
 function knownPathLabel(path: string): string | null {
   return findNavLabel(path) ?? getExactRouteConfig(path)?.label ?? null;

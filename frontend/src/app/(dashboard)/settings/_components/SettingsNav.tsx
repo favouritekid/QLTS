@@ -4,17 +4,26 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { cn } from "@/lib/utils";
+import { routes } from "@/lib/navigation/routes";
 
-// Định nghĩa các tab điều hướng
-const navItems = [
-  { name: "Mật khẩu", href: "/settings" },
-  { name: "Bảo mật", href: "/settings/security" },
-  { name: "Xác thực 2 lớp", href: "/settings/mfa" },
-  { name: "Thông báo", href: "/settings/notifications" },
-];
+/**
+ * Các tab điều hướng. Ba tab sau đọc đường + nhãn từ `routes.ts` (MỘT nguồn với breadcrumb, "Trang gần đây" và Ctrl+K — owner duyệt chữ
+ * 08-12). Dựng MỖI LẦN vẽ (không giữ ở mức mô-đun) để đổi nhãn ở `routes.ts` là thẻ đổi theo. Thanh tab cuộn ngang
+ * (`overflow-x-auto` + `whitespace-nowrap` bên dưới) nên chữ dài hơn không làm vỡ bố cục. "Mật khẩu" là tên tab của chính `/settings`
+ * (trang "Đổi Mật Khẩu"), khác nhãn "Cài đặt tài khoản" của route ấy ⇒ giữ nguyên chữ riêng.
+ */
+function buildNavItems(): Array<{ name: string; href: string }> {
+  return [
+    { name: "Mật khẩu", href: "/settings" },
+    { name: routes.settingsSecurity.label, href: routes.settingsSecurity.path },
+    { name: routes.settingsMfa.label, href: routes.settingsMfa.path },
+    { name: routes.settingsNotifications.label, href: routes.settingsNotifications.path },
+  ];
+}
 
 export function SettingsNav() {
   const pathname = usePathname();
+  const navItems = buildNavItems();
 
   return (
     <nav

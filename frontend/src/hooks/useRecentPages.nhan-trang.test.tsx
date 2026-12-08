@@ -11,14 +11,16 @@
  * không còn gộp mục cùng nhãn — ca riêng ở `CommandPalette.trung-nhan.test.tsx`). Chúng giữ hành vi của `0247c1b3`: ghi bằng nhánh viết
  * hoa đoạn đường cuối ("12", "15"), đọc giữ nhãn đã lưu.
  *
- * Ba trang tài khoản (gói menu lượt 3, owner duyệt chữ 08-12): `/settings/security`, `/settings/mfa`, `/profile` KHÔNG có mục menu nên
- * trước đây "Gần đây" / Ctrl+K hiện "Security" / "Mfa" / "Profile" (nhánh viết hoa) và breadcrumb cũng tự sinh đúng các chữ ấy. Nay khai
+ * Bốn trang tài khoản (gói menu lượt 3 + 4, owner duyệt chữ 08-12): `/settings/security`, `/settings/mfa`, `/settings/notifications`,
+ * `/profile` KHÔNG có mục menu nên trước đây "Gần đây" / Ctrl+K hiện "Security" / "Mfa" / "Notifications" / "Profile" (nhánh viết hoa)
+ * và breadcrumb cũng tự sinh đúng các chữ ấy (riêng `/settings/notifications` ra "Thông báo", đoạn đường có bảng chữ riêng). Nay khai
  * ở `routes.ts` (MỘT nguồn): breadcrumb, mục mới ghi vào "Gần đây" và mục CŨ đã lưu chữ tiếng Anh đều ra chữ tiếng Việt.
  *
- * Biến thể phá dự kiến: bỏ tra `routes.ts` ⇒ d1, d2 + ba trang (ghi / đọc) ĐỎ; áp nhãn routes.ts cả cho đường có tham số ⇒ b, c, d4 (ghi),
- * d5 (đọc) + khoá `getExactRouteConfig` ĐỎ; khớp tiền tố thay vì nguyên văn ⇒ d4, d5 ĐỎ; chỉ sửa lúc ghi ⇒ d2 + ba trang (đọc) ĐỎ; chỉ sửa
- * lúc đọc ⇒ d1 (bản lưu) + ba trang (ghi) ĐỎ; bỏ MỘT nhãn trang tài khoản ở routes.ts ⇒ ba ca (ghi, đọc, breadcrumb) của trang ấy ĐỎ; chép
- * nhãn sang bảng riêng ở hook ⇒ ca "MỘT nguồn" ĐỎ.
+ * Biến thể phá dự kiến: bỏ tra `routes.ts` ⇒ d1, d2 + bốn trang (ghi / đọc) ĐỎ; áp nhãn routes.ts cả cho đường có tham số ⇒ b, c, d4 (ghi),
+ * d5 (đọc) + khoá `getExactRouteConfig` ĐỎ; khớp tiền tố thay vì nguyên văn ⇒ d4, d5 ĐỎ; chỉ sửa lúc ghi ⇒ d2 + bốn trang (đọc) ĐỎ; chỉ sửa
+ * lúc đọc ⇒ d1 (bản lưu) + bốn trang (ghi) ĐỎ; bỏ MỘT nhãn trang tài khoản ở routes.ts ⇒ ba ca (ghi, đọc, breadcrumb) của trang ấy ĐỎ; chép
+ * nhãn sang bảng riêng ở hook ⇒ ca "MỘT nguồn" ĐỎ. Thẻ của thanh Cài đặt, tiêu đề trang hồ sơ và mục menu tài khoản có ca riêng
+ * (`SettingsNav.nhan-dong-bo.test.tsx`, `nhan-ho-so-ca-nhan.dong-bo.test.tsx`).
  */
 import { renderHook, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -163,10 +165,10 @@ describe("nhãn 'Trang gần đây' — một nguồn với breadcrumb", () => {
 })
 
 /**
- * Ba trang tài khoản — [đường, nhãn CŨ do bản mã trước ghi (nhánh viết hoa), nhãn tiếng Việt mới, breadcrumb mong đợi]. Chữ "Bảo mật tài khoản" và
- * "Xác thực hai lớp" là chữ owner duyệt; "Hồ Sơ" là tiêu đề trang đang có (`ProfileClient` PageHeader) nên được giữ thay "Hồ sơ cá nhân" (ghi lệch).
+ * Bốn trang tài khoản — [đường, nhãn CŨ do bản mã trước ghi (nhánh viết hoa), nhãn tiếng Việt mới, breadcrumb mong đợi]. Cả bốn chữ do
+ * owner duyệt nguyên văn (08-12): "Bảo mật tài khoản", "Xác thực hai lớp", "Cài đặt thông báo", "Hồ sơ cá nhân".
  */
-const BA_TRANG_TAI_KHOAN: Array<[duong: string, nhanCu: string, nhanMoi: string, matBanh: Array<[string, string]>]> = [
+const BON_TRANG_TAI_KHOAN: Array<[duong: string, nhanCu: string, nhanMoi: string, matBanh: Array<[string, string]>]> = [
   [
     "/settings/security",
     "Security",
@@ -179,11 +181,17 @@ const BA_TRANG_TAI_KHOAN: Array<[duong: string, nhanCu: string, nhanMoi: string,
     "Xác thực hai lớp",
     [["/dashboard", "Bảng điều khiển"], ["/settings", NHAN_CAI_DAT], ["/settings/mfa", "Xác thực hai lớp"]],
   ],
-  ["/profile", "Profile", "Hồ Sơ", [["/dashboard", "Bảng điều khiển"], ["/profile", "Hồ Sơ"]]],
+  [
+    "/settings/notifications",
+    "Notifications",
+    "Cài đặt thông báo",
+    [["/dashboard", "Bảng điều khiển"], ["/settings", NHAN_CAI_DAT], ["/settings/notifications", "Cài đặt thông báo"]],
+  ],
+  ["/profile", "Profile", "Hồ sơ cá nhân", [["/dashboard", "Bảng điều khiển"], ["/profile", "Hồ sơ cá nhân"]]],
 ]
 
-describe("ba trang tài khoản (/settings/security, /settings/mfa, /profile) — nhãn tiếng Việt, một nguồn routes.ts", () => {
-  it.each(BA_TRANG_TAI_KHOAN)("g1 GHI MỚI: vào %s ⇒ bản lưu mang nhãn tiếng Việt (không phải chữ tiếng Anh viết hoa đoạn đường)", async (duong, nhanCu, nhanMoi) => {
+describe("bốn trang tài khoản (/settings/security, /settings/mfa, /settings/notifications, /profile) — nhãn tiếng Việt, một nguồn routes.ts", () => {
+  it.each(BON_TRANG_TAI_KHOAN)("g1 GHI MỚI: vào %s ⇒ bản lưu mang nhãn tiếng Việt (không phải chữ tiếng Anh viết hoa đoạn đường)", async (duong, nhanCu, nhanMoi) => {
     trang.pathname = duong
     renderHook(() => useRecentPages(), { wrapper: taoWrapper() })
     await waitFor(() => expect(docBanLuu().map((p) => p.path)).toContain(duong))
@@ -191,14 +199,14 @@ describe("ba trang tài khoản (/settings/security, /settings/mfa, /profile) �
     expect(nhanMoi).not.toBe(nhanCu) // đối chứng: nhãn mới thật sự khác nhãn cũ (ca không xanh rỗng)
   })
 
-  it.each(BA_TRANG_TAI_KHOAN)("g2 ĐỌC MỤC CŨ: %s đã lưu chữ tiếng Anh của bản trước ⇒ hiện chữ tiếng Việt (nhãn tính lại lúc đọc)", async (duong, nhanCu, nhanMoi) => {
+  it.each(BON_TRANG_TAI_KHOAN)("g2 ĐỌC MỤC CŨ: %s đã lưu chữ tiếng Anh của bản trước ⇒ hiện chữ tiếng Việt (nhãn tính lại lúc đọc)", async (duong, nhanCu, nhanMoi) => {
     ganBanLuuCu([{ path: duong, label: nhanCu }])
     const { result } = renderHook(() => useRecentPages(), { wrapper: taoWrapper() })
     await waitFor(() => expect(result.current.recentPages.map((p) => p.path)).toEqual([duong]))
     expect(result.current.recentPages[0].label).toBe(nhanMoi)
   })
 
-  it.each(BA_TRANG_TAI_KHOAN)("g3 BREADCRUMB của %s: mắt xích cuối mang nhãn tiếng Việt, chuỗi đường cha giữ nguyên", (duong, _nhanCu, _nhanMoi, matBanh) => {
+  it.each(BON_TRANG_TAI_KHOAN)("g3 BREADCRUMB của %s: mắt xích cuối mang nhãn tiếng Việt, chuỗi đường cha giữ nguyên", (duong, _nhanCu, _nhanMoi, matBanh) => {
     expect(getBreadcrumbs(duong).map((c) => [c.path, c.label])).toEqual(matBanh)
   })
 
