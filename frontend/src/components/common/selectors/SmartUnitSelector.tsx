@@ -26,7 +26,6 @@ import {
   CommandGroup,
   CommandInput,
   CommandItem,
-  CommandList,
 } from "@/components/ui/command";
 import { filterByKeyword } from "@/components/ui/command-filter";
 import {
@@ -308,8 +307,8 @@ function ComboboxVariant({
               KHÔNG tự cuộn nữa. onTouchMove/onWheel stopPropagation đặt ĐÚNG vùng cuộn này: see SmartOfferingSelector —
               defeats Radix Dialog react-remove-scroll touch-lock so the
               portaled popover list scrolls on mobile. */}
-          <CommandList
-            className="max-h-[300px] overscroll-contain"
+          <div
+            className="max-h-[300px] overflow-y-auto overscroll-contain"
             onTouchMove={(e) => e.stopPropagation()}
             onWheel={(e) => e.stopPropagation()}
           >
@@ -360,7 +359,7 @@ function ComboboxVariant({
                 </CommandItem>
               ))}
             </CommandGroup>
-          </CommandList>
+          </div>
         </Command>
       </PopoverContent>
     </Popover>
