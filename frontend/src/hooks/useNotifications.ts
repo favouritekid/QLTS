@@ -65,7 +65,7 @@ export function useNotifications(
     // một người bị 403 phát 4 request mỗi lần tải — gói 403, owner 08-12). 5xx / mạng đứt: vẫn thử tối đa 3 lần.
     retry: (failureCount, error) => {
       const status = error?.response?.status;
-      if (status !== undefined && status >= 400 && status < 500) return false;
+      if (status === -1) return false;
       return failureCount < 3;
     },
     retryDelay: (attemptIndex) => {
