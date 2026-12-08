@@ -1,22 +1,11 @@
 // src/app/layout.tsx
 import type { Metadata, Viewport } from "next";
-import { Inter, Plus_Jakarta_Sans } from "next/font/google";
+import { preload } from "react-dom";
 import { Providers } from "./providers"; // Import the Providers component
 import { SessionRefreshMarkerCleanup } from "@/components/layouts/SessionRefreshMarkerCleanup";
+// Phông chữ tự lưu (src/fonts/, khai @font-face + biến --font-sans / --font-display) — nạp TRƯỚC globals.css.
+import "./fonts.css";
 import "../styles/globals.css"; // Ensure global styles are imported
-
-const inter = Inter({
-  subsets: ["latin", "vietnamese"],
-  variable: "--font-sans",
-  display: "swap",
-});
-
-const plusJakarta = Plus_Jakarta_Sans({
-  subsets: ["latin"],
-  variable: "--font-display",
-  weight: ["500", "600", "700"],
-  display: "swap",
-});
 
 export const metadata: Metadata = {
   title: "QLTS - Quản Lý Tuyển Sinh",
@@ -44,6 +33,26 @@ export default function RootLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  // Tải trước ĐÚNG 3 tệp phông trang nào cũng cần ngay — như `subsets` của next/font/google trước đây (Inter latin +
+  // vietnamese, Plus Jakarta Sans latin). `new URL(…, import.meta.url)` để bộ build trả ĐÚNG địa chỉ tệp đã phát ra
+  // (`/_next/static/media/<tên>.<băm>.woff2`) — cùng tệp mà fonts.css trỏ tới, nên không tải hai lần. Phông tải trước
+  // bắt buộc crossOrigin (thiếu ⇒ trình duyệt tải lại lần nữa). Khoá: fonts.guard.test.ts.
+  preload(new URL("../fonts/inter-latin-c9407645.woff2", import.meta.url).href, {
+    as: "font",
+    type: "font/woff2",
+    crossOrigin: "anonymous",
+  });
+  preload(new URL("../fonts/inter-vietnamese-8db00ff4.woff2", import.meta.url).href, {
+    as: "font",
+    type: "font/woff2",
+    crossOrigin: "anonymous",
+  });
+  preload(new URL("../fonts/plus-jakarta-sans-latin-cd8db90c.woff2", import.meta.url).href, {
+    as: "font",
+    type: "font/woff2",
+    crossOrigin: "anonymous",
+  });
+
   return (
     <html lang="vi" suppressHydrationWarning>
       {/* suppressHydrationWarning often needed with theme providers */}
@@ -53,7 +62,7 @@ export default function RootLayout({
         <meta name="apple-mobile-web-app-capable" content="yes" />
         <meta name="apple-mobile-web-app-status-bar-style" content="default" />
       </head>
-      <body className={`${inter.variable} ${plusJakarta.variable} font-sans antialiased`}>
+      <body className="font-sans antialiased">
         {/* Wrap the children with Providers */}
         <Providers>
           {/* Gỡ marker `_sr` của vòng cứu phiên. Ở root layout để phủ CẢ những

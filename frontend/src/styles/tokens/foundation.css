@@ -37,8 +37,8 @@
   /* =========================================================================
    * TYPOGRAPHY - Dense UI scale (Linear-inspired)
    * ========================================================================= */
-  --font-sans: "Inter", system-ui, -apple-system, sans-serif;
-  --font-display: "Plus Jakarta Sans", var(--font-sans);
+  /* --font-sans / --font-display: CHỈ khai ở src/app/fonts.css (phông tự lưu + phông dự phòng).
+   * Khai lại ở đây sẽ ĐÈ lên tệp ấy (globals.css nạp SAU) — khoá: src/app/fonts.guard.test.ts. */
   --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, monospace;
 
   /* Font Sizes - Dense UI (smaller than Tailwind defaults) */

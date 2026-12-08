@@ -18,7 +18,7 @@ Open [http://localhost:3000](http://localhost:3000) with your browser to see the
 
 You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Phông chữ (Inter, Plus Jakarta Sans) được LƯU SẴN trong mã: tệp ở `src/fonts/` (kèm giấy phép OFL), khai `@font-face` ở `src/app/fonts.css`, tải trước 3 tệp ở `src/app/layout.tsx` — KHÔNG dùng `next/font/google` (build không tải gì từ Google Fonts); khoá: `src/app/fonts.guard.test.ts`.
 
 ## Learn More
 

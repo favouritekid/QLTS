@@ -10,13 +10,17 @@ name: Frontend Image Smoke
 # nâng next/@sentry có thể vỡ riêng đường webpack, standalone hay `use cache`
 # mà không check nào đỏ trước khi lên VPS.
 #
-# Ba phép đo, mỗi phép một bước:
+# Bốn phép đo, mỗi phép một bước:
 #   1. ảnh dựng được từ Dockerfile (log phải có lệnh webpack + "Compiled");
 #   2. phiên bản next / sharp / libvips TRONG ảnh = phiên bản lockfile khoá
 #      (frontend-smoke-versions.js, chạy bên trong ảnh; không đọc được ⇒ HỎNG);
 #   3. ảnh chạy dưới giới hạn 512m của service frontend trong docker-compose.yml,
 #      render /login và /dashboard qua getCachedUserStatistics, có kiểm ngược
-#      bằng dữ liệu giả (frontend-smoke-check.sh R0–R4).
+#      bằng dữ liệu giả (frontend-smoke-check.sh R0–R4);
+#   4. phông chữ TỰ LƯU (gói 08-12-2026, bỏ next/font/google): log build không
+#      nhắc fonts.googleapis.com, next/font không sinh tệp phông nào trong ảnh,
+#      /login tải trước đúng 3 tệp phông có crossorigin, mọi tệp phông 200 và là
+#      đúng tệp CSS trỏ tới (frontend-smoke-fonts.js F0–F5).
 #
 # KHÔNG phải required check (branch protection do owner đặt). Không secret,
 # không push ảnh, chỉ đọc repo. Token trong phép đo là JWT GIẢ không chữ ký.
@@ -122,4 +126,59 @@ jobs:
             "Running=true OOMKilled=false"*) ;;
             *) echo "::error::container frontend không còn chạy bình thường: $trang_thai"; rc=1 ;;
           esac
+          exit "$rc"
+
+      # Phông chữ tự lưu (frontend/src/fonts + src/app/fonts.css, tải trước ở
+      # layout.tsx). Container `fe-smoke` của bước trên VẪN chạy (bước trên đỏ
+      # thì bước này không chạy — job đã đỏ). Ba vế, mỗi vế in số đếm:
+      #   a. log build: 0 dòng nhắc fonts.googleapis.com;
+      #   b. next-font-manifest.json TRONG ảnh: 0 tệp phông do next/font sinh
+      #      (không đọc được ⇒ HỎNG, không coi là 0);
+      #   c. frontend-smoke-fonts.js F0–F5 bằng request thật tới ảnh đang chạy.
+      - name: Phông tự lưu — build không gọi Google Fonts, tải trước và tệp phông (F0–F5)
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/smoke"
+          LOG="$RUNNER_TEMP/docker-build.log"
+          rc=0
+
+          test -s "$LOG" || { echo "::error::không thấy log build $LOG — không kiểm được"; exit 2; }
+          rc_grep=0
+          n_google=$(grep -cF -- 'fonts.googleapis.com' "$LOG") || rc_grep=$?
+          case "$rc_grep" in
+            0|1) ;;
+            *) echo "::error::không đọc được log build (grep rc=$rc_grep)"; exit 2 ;;
+          esac
+          echo "log build: $n_google dòng nhắc fonts.googleapis.com (phải 0)"
+          [ "$n_google" = 0 ] || { echo "::error::build còn gọi Google Fonts ($n_google dòng)"; rc=1; }
+
+          rc_manifest=0
+          docker run --rm --network none --entrypoint node "$ANH" -e '
+            const fs = require("fs");
+            const p = "/app/.next/server/next-font-manifest.json";
+            let m;
+            try { m = JSON.parse(fs.readFileSync(p, "utf8")); }
+            catch (e) { console.error("không đọc được " + p + ": " + e.message); process.exit(2); }
+            const dem = (o) => Object.values(o || {}).reduce((s, v) => s + (Array.isArray(v) ? v.length : 0), 0);
+            const n = dem(m.app) + dem(m.pages);
+            console.log("next-font-manifest: " + n + " tệp phông do next/font sinh (phải 0)");
+            process.exit(n === 0 ? 0 : 1);
+          ' || rc_manifest=$?
+          [ "$rc_manifest" = 0 ] || {
+            echo "::error::next-font-manifest rc=$rc_manifest (1 = next/font còn sinh tệp phông, 2 = không đọc được)"
+            rc=1
+          }
+
+          rc_fonts=0
+          node .github/scripts/frontend-smoke-fonts.js "http://127.0.0.1:$FE_PORT" "$OUT" || rc_fonts=$?
+          [ "$rc_fonts" = 0 ] || rc=1
+
+          {
+            echo '### Phông tự lưu'
+            echo '```'
+            echo "log build nhắc fonts.googleapis.com: $n_google dòng"
+            echo "next-font-manifest rc: $rc_manifest"
+            cat "$OUT/ket-qua-phong.txt" 2>/dev/null || echo "(không có ket-qua-phong.txt — frontend-smoke-fonts.js rc=$rc_fonts)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
           exit "$rc"
