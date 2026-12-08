@@ -13,7 +13,7 @@ import {
   CommandItem,
   CommandList,
 } from "@/components/ui/command";
-import { filterByKeyword } from "@/components/ui/command-filter";
+import { filterByKeywordKeepOrder } from "@/components/ui/command-filter";
 import {
   Popover,
   PopoverContent,
@@ -121,7 +121,7 @@ export function Combobox({
       <PopoverContent className="w-full p-0" align="start">
         {/* `value` của mục = định danh (`option.value`); chữ khớp tìm = nhãn qua `keywords`; bộ lọc chung chỉ chấm trên nhãn
             (lý do: `command-filter.ts`) ⇒ kết quả lọc + thứ tự giống lúc `value` còn là nhãn, mã nội bộ không lọt vào tìm. */}
-        <Command filter={filterByKeyword}>
+        <Command filter={filterByKeywordKeepOrder}>
           <CommandInput placeholder={searchPlaceholder} />
           <CommandList>
             <CommandEmpty>{emptyText}</CommandEmpty>
