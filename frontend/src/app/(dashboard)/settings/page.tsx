@@ -11,7 +11,7 @@
  */
 
 import { ChangePasswordForm } from "@/components/forms/ChangePasswordForm";
-import { Card, CardContent } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
 /**
  * Settings Password Page (Server Component)
@@ -25,6 +25,9 @@ import { Card, CardContent } from "@/components/ui/card";
 export default function SettingsPasswordPage() {
   return (
     <Card className="max-w-2xl">
+      <CardHeader>
+        <CardTitle>Đổi Mật Khẩu</CardTitle>
+      </CardHeader>
       <CardContent className="pt-4">
         <ChangePasswordForm />
       </CardContent>
