@@ -134,7 +134,7 @@ export function ChangePasswordForm() {
       {isForced && (
         <Alert className="border-error-500 bg-error-50">
           <ShieldAlert className="h-5 w-5 text-error-600" />
-          <AlertTitle className="text-error-800">Yêu cầu Đổi Mật Khẩu</AlertTitle>
+          <AlertTitle className="text-error-800">Yêu cầu đổi mật khẩu</AlertTitle>
           <AlertDescription className="text-error-700">
             <p>
               Tài khoản của bạn đã được đánh dấu cần <strong>đổi mật khẩu ngay lập tức</strong>.
