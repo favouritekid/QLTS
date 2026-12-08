@@ -282,7 +282,7 @@ export function AppointmentReminder() {
   const [open, setOpen] = React.useState(false);
   const isMobile = useIsMobile();
   const canUseAppointments = useAppointmentsAccess();
-  const { data, error } = useMyAppointments(canUseAppointments);
+  const { data, error } = useMyAppointments();
   const overdue = data?.overdue_count ?? 0;
 
   // Không được vào "Danh sách lead" theo menu máy chủ (Kế toán, user, Cộng tác viên; hoặc menu chưa sẵn sàng / lỗi) → không vẽ
