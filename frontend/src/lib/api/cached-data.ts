@@ -28,7 +28,7 @@ import type { UserStatistics } from '@/types/api.types';
  * Cache strategy: 5 minutes (statistics change infrequently)
  * Revalidate tag: 'user-statistics'
  */
-export async function getCachedUserStatistics(cookieHeader?: string): Promise<UserStatistics> {
+async function getCachedUserStatistics(cookieHeader?: string): Promise<UserStatistics> {
   'use cache';
   cacheLife('minutes'); // 5 minutes default
   cacheTag('user-statistics');
