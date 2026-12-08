@@ -26,6 +26,7 @@ import {
   CommandGroup,
   CommandInput,
   CommandItem,
+  CommandList,
 } from "@/components/ui/command";
 import { filterByKeyword } from "@/components/ui/command-filter";
 import {
@@ -366,15 +367,19 @@ function ComboboxVariant({
       <PopoverContent className="w-[calc(100vw-2rem)] max-w-[350px] sm:w-[350px] p-0" align="start">
         {/* `value` của mỗi mục cmdk = ĐỊNH DANH (`status.id`), chữ khớp tìm (tên + giai đoạn) đi qua `keywords`, bộ lọc chung
             `filterByKeyword` chỉ chấm trên `keywords[0]`. Tên trạng thái KHÔNG duy nhất (`consultation_status` chỉ khoá `id` và `code`):
-            hai trạng thái cùng tên cùng giai đoạn mà `value` theo chữ thì cmdk gộp thành MỘT. Lý do: `command-filter.ts`. */}
+            hai trạng thái cùng tên cùng giai đoạn mà `value` theo chữ thì cmdk gộp thành MỘT. Lý do: `command-filter.ts`.
+            `CommandList` BẮT BUỘC (lượt 6): cmdk 1.1.1 `getValidItems()` chỉ tìm mục trong vùng do `Command.List` gắn ref
+            (`listInnerRef`); thiếu nó thì không mục nào được `aria-selected` ⇒ mũi tên / Enter không làm gì, chỉ chuột chọn được. */}
         <Command filter={filterByKeyword}>
           <CommandInput placeholder="Tim kiem trang thai..." />
-          <CommandEmpty>Khong tim thay trang thai nao.</CommandEmpty>
-          <div
-            className="max-h-[300px] overflow-y-auto overscroll-contain"
+          {/* MỘT vùng cuộn duy nhất = `CommandList` (thay cho `div` cuộn cũ; `max-h` + `overflow-y-auto` có sẵn ở `ui/command.tsx`),
+              sự kiện chặn cảm ứng / lăn chuột đặt ĐÚNG vùng này. */}
+          <CommandList
+            className="max-h-[300px] overscroll-contain"
             onTouchMove={(e) => e.stopPropagation()}
             onWheel={(e) => e.stopPropagation()}
           >
+            <CommandEmpty>Khong tim thay trang thai nao.</CommandEmpty>
             {Array.from(groupedStatuses.entries()).map(([stageName, stageStatuses]) => (
               <CommandGroup key={stageName} heading={stageName}>
                 {stageStatuses.map((status) => (
@@ -396,7 +401,7 @@ function ComboboxVariant({
                 ))}
               </CommandGroup>
             ))}
-          </div>
+          </CommandList>
         </Command>
       </PopoverContent>
     </Popover>

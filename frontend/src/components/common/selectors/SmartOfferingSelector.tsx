@@ -27,6 +27,7 @@ import {
   CommandGroup,
   CommandInput,
   CommandItem,
+  CommandList,
 } from "@/components/ui/command";
 import {
   Popover,
@@ -356,7 +357,9 @@ function ComboboxVariant({
         {/* Lọc do CHÍNH bộ chọn làm (`filteredGroups` theo `searchText`) nên `shouldFilter={false}` — cmdk KHÔNG chấm điểm, `value` của mục
             chỉ còn là ĐỊNH DANH (`offering.id`; "all" cho mục tất cả) để mũi tên / Enter phân biệt các mục. Trước đây `value =
             searchText` (tên ngành + loại hình + bậc): hai chương trình cùng tên + loại hình + bậc (`program_offering` chỉ ràng buộc
-            (`program_id`, `offering_type`), bảng ngành có thể trùng tên) bị cmdk gộp thành MỘT. */}
+            (`program_id`, `offering_type`), bảng ngành có thể trùng tên) bị cmdk gộp thành MỘT.
+            `CommandList` BẮT BUỘC (lượt 6): cmdk 1.1.1 `getValidItems()` chỉ tìm mục trong vùng do `Command.List` gắn ref
+            (`listInnerRef`); thiếu nó thì không mục nào được `aria-selected` ⇒ mũi tên / Enter không làm gì, chỉ chuột chọn được. */}
         <Command shouldFilter={false}>
           <CommandInput
             placeholder="Tìm kiếm ngành, loại hình..."
@@ -369,9 +372,11 @@ function ComboboxVariant({
               listener that preventDefault()s scroll on this portaled popover
               (it lives outside the dialog's scroll-lock shard). Stopping
               propagation here keeps the event from reaching that listener so
-              native touch scroll works on mobile. Verified @375px. */}
-          <div
-            className="max-h-[350px] overflow-y-auto overscroll-contain"
+              native touch scroll works on mobile. Verified @375px.
+              Lượt 6: vùng cuộn này nay là `CommandList` (MỘT vùng cuộn duy nhất; `overflow-y-auto` có sẵn ở `ui/command.tsx`,
+              `max-h-[350px]` đè `max-h-[300px]` mặc định qua twMerge) — sự kiện chặn vẫn đặt ĐÚNG vùng cuộn. */}
+          <CommandList
+            className="max-h-[350px] overscroll-contain"
             onTouchMove={(e) => e.stopPropagation()}
             onWheel={(e) => e.stopPropagation()}
           >
@@ -446,7 +451,7 @@ function ComboboxVariant({
                 </CommandGroup>
               );
             })}
-          </div>
+          </CommandList>
         </Command>
       </PopoverContent>
     </Popover>

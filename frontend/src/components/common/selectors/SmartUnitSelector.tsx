@@ -26,6 +26,7 @@ import {
   CommandGroup,
   CommandInput,
   CommandItem,
+  CommandList,
 } from "@/components/ui/command";
 import { filterByKeyword } from "@/components/ui/command-filter";
 import {
@@ -298,63 +299,68 @@ function ComboboxVariant({
       <PopoverContent className="w-[calc(100vw-2rem)] max-w-[400px] sm:w-[400px] p-0" align="start">
         {/* `value` của mỗi mục cmdk = ĐỊNH DANH (id đơn vị; "none" cho mục không có), chữ khớp tìm đi qua `keywords`, bộ lọc chung
             `filterByKeyword` chỉ chấm trên `keywords[0]`. Tên + loại đơn vị KHÔNG duy nhất (`organization_unit` chỉ khoá `id`): hai đơn vị
-            cùng tên, khác cha mà `value` theo chữ thì cmdk gộp thành MỘT (mũi tên kẹt, Enter chọn mục đầu). Lý do: `command-filter.ts`. */}
+            cùng tên, khác cha mà `value` theo chữ thì cmdk gộp thành MỘT (mũi tên kẹt, Enter chọn mục đầu). Lý do: `command-filter.ts`.
+            `CommandList` BẮT BUỘC (lượt 6): cmdk 1.1.1 `getValidItems()` chỉ tìm mục trong vùng do `Command.List` gắn ref
+            (`listInnerRef`); thiếu nó thì không mục nào được `aria-selected` ⇒ mũi tên / Enter không làm gì, chỉ chuột chọn được. */}
         <Command filter={filterByKeyword}>
           <CommandInput placeholder="Tim kiem don vi..." />
-          <CommandEmpty>Khong tim thay don vi nao.</CommandEmpty>
-          {/* onTouchMove/onWheel stopPropagation: see SmartOfferingSelector —
+          {/* MỘT vùng cuộn duy nhất = `CommandList` (`max-h` + `overflow-y-auto` có sẵn ở `ui/command.tsx`); `CommandGroup` bên trong
+              KHÔNG tự cuộn nữa. onTouchMove/onWheel stopPropagation đặt ĐÚNG vùng cuộn này: see SmartOfferingSelector —
               defeats Radix Dialog react-remove-scroll touch-lock so the
               portaled popover list scrolls on mobile. */}
-          <CommandGroup
-            className="max-h-[300px] overflow-auto overscroll-contain"
+          <CommandList
+            className="max-h-[300px] overscroll-contain"
             onTouchMove={(e) => e.stopPropagation()}
             onWheel={(e) => e.stopPropagation()}
           >
-            {allowNone && (
-              <CommandItem
-                value="none"
-                keywords={[noneLabel]}
-                onSelect={() => {
-                  onChange(undefined);
-                  setOpen(false);
-                }}
-              >
-                <Check
-                  className={cn(
-                    "mr-2 h-4 w-4",
-                    !value || value === "none" ? "opacity-100" : "opacity-0"
-                  )}
-                />
-                <span className="font-semibold">{noneLabel}</span>
-              </CommandItem>
-            )}
-            {units.map((item) => (
-              <CommandItem
-                key={item.unit.id}
-                value={String(item.unit.id)}
-                keywords={[`${item.unit.name} ${item.unit.type}`]}
-                onSelect={() => {
-                  onChange(String(item.unit.id));
-                  setOpen(false);
-                }}
-              >
-                <Check
-                  className={cn(
-                    "mr-2 h-4 w-4",
-                    value === String(item.unit.id) ? "opacity-100" : "opacity-0"
-                  )}
-                />
-                <div className="flex items-center gap-2">
-                  <span className={cn("font-mono", item.level === 0 && "font-semibold")}>
-                    {item.displayName}
-                  </span>
-                  <span className="text-xs text-muted-foreground">
-                    ({item.unit.type})
-                  </span>
-                </div>
-              </CommandItem>
-            ))}
-          </CommandGroup>
+            <CommandEmpty>Khong tim thay don vi nao.</CommandEmpty>
+            <CommandGroup>
+              {allowNone && (
+                <CommandItem
+                  value="none"
+                  keywords={[noneLabel]}
+                  onSelect={() => {
+                    onChange(undefined);
+                    setOpen(false);
+                  }}
+                >
+                  <Check
+                    className={cn(
+                      "mr-2 h-4 w-4",
+                      !value || value === "none" ? "opacity-100" : "opacity-0"
+                    )}
+                  />
+                  <span className="font-semibold">{noneLabel}</span>
+                </CommandItem>
+              )}
+              {units.map((item) => (
+                <CommandItem
+                  key={item.unit.id}
+                  value={String(item.unit.id)}
+                  keywords={[`${item.unit.name} ${item.unit.type}`]}
+                  onSelect={() => {
+                    onChange(String(item.unit.id));
+                    setOpen(false);
+                  }}
+                >
+                  <Check
+                    className={cn(
+                      "mr-2 h-4 w-4",
+                      value === String(item.unit.id) ? "opacity-100" : "opacity-0"
+                    )}
+                  />
+                  <div className="flex items-center gap-2">
+                    <span className={cn("font-mono", item.level === 0 && "font-semibold")}>
+                      {item.displayName}
+                    </span>
+                    <span className="text-xs text-muted-foreground">
+                      ({item.unit.type})
+                    </span>
+                  </div>
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          </CommandList>
         </Command>
       </PopoverContent>
     </Popover>
