@@ -4152,7 +4152,7 @@ _BIEN_GIOI_TU = frozenset(" \t;&|")
 
 def _bo_khoang_trang_thoat_cuoi(giu: list[str]) -> None:
     r"""Bỏ khoảng trắng (thường hay đã thoát `\ `) ở CUỐI phần lệnh của một dòng đã kết thúc — sửa tại chỗ."""
-    while giu and (giu[-1].isspace() or giu[-1] in ("\\ ", "\\\t")):
+    while giu and giu[-1].isspace():
         giu.pop()
 
 
