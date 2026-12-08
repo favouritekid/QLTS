@@ -138,7 +138,7 @@ export function Combobox({
             <CommandGroup>
               {normalizedOptions.map((option) => (
                 <CommandItem
-                  key={option.value}
+                  key={option.label}
                   value={option.value}
                   keywords={[option.label]}
                   onSelect={() => {
