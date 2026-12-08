@@ -26,7 +26,6 @@ import {
   CommandGroup,
   CommandInput,
   CommandItem,
-  CommandList,
 } from "@/components/ui/command";
 import { filterByKeyword } from "@/components/ui/command-filter";
 import {
@@ -374,8 +373,8 @@ function ComboboxVariant({
           <CommandInput placeholder="Tim kiem trang thai..." />
           {/* MỘT vùng cuộn duy nhất = `CommandList` (thay cho `div` cuộn cũ; `max-h` + `overflow-y-auto` có sẵn ở `ui/command.tsx`),
               sự kiện chặn cảm ứng / lăn chuột đặt ĐÚNG vùng này. */}
-          <CommandList
-            className="max-h-[300px] overscroll-contain"
+          <div
+            className="max-h-[300px] overflow-y-auto overscroll-contain"
             onTouchMove={(e) => e.stopPropagation()}
             onWheel={(e) => e.stopPropagation()}
           >
@@ -401,7 +400,7 @@ function ComboboxVariant({
                 ))}
               </CommandGroup>
             ))}
-          </CommandList>
+          </div>
         </Command>
       </PopoverContent>
     </Popover>
