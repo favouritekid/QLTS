@@ -499,8 +499,8 @@ export async function proxy(request: NextRequest) {
   // Chỉ Admin ở lại. Điều kiện `home !== DASHBOARD_PATH` là điểm dừng: bỏ nó thì Admin tự đẩy mình về chính nó (vòng).
   if (pathname === DASHBOARD_PATH) {
     const home = homePathForRole(payload.role);
-    if (home !== DASHBOARD_PATH) {
-      return NextResponse.redirect(new URL(home, request.url));
+    if (home !== DASHBOARD_PATH || payload.role === "admin") {
+      return NextResponse.redirect(new URL(home === DASHBOARD_PATH ? homePathForRole("officer") : home, request.url));
     }
   }
 
