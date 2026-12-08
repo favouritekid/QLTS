@@ -11,13 +11,15 @@
  * và `getAllDescendantIds` là bản THẬT. Mỗi ca một bất biến:
  *  - A: `data-value` của mọi lựa chọn KHÁC nhau (hai đơn vị cùng tên không bị gộp) và bằng id đơn vị;
  *  - B: ↓ Enter ⇒ `onChange` với id của đơn vị THỨ HAI (cùng tên), đúng một lần — không phải đơn vị thứ nhất;
- *  - D: gõ tìm vẫn lọc theo CHỮ (tên / loại): "Mạng" còn đúng hai đơn vị cùng tên; chữ không có ⇒ hiện câu "không tìm thấy";
+ *  - D: gõ tìm vẫn lọc theo CHỮ (tên / loại): "Mạng" còn đúng hai đơn vị cùng tên, "faculty" (loại) còn hai khoa; chữ không có ⇒ hiện câu
+ *    "không tìm thấy";
  *  - E: gõ tìm rồi ↓ Enter ⇒ chọn đúng đơn vị thứ hai TRONG DANH SÁCH ĐÃ LỌC;
  *  - F: id nội bộ KHÔNG chấm điểm: gõ đúng id của một đơn vị không làm nó hiện;
  *  - G: mục "không có" (`value="none"`) vẫn tìm được theo NHÃN của nó và chọn ra `onChange(undefined)`.
  *
  * Biến thể phá dự kiến: `value` về chữ ⇒ A, B, E ĐỎ; bỏ `keywords` của đơn vị ⇒ D, E ĐỎ; bỏ bộ lọc chung (bộ lọc mặc định chấm cả id) ⇒
- * F ĐỎ; bộ lọc chấm trên `value` ⇒ D, E, F ĐỎ; bỏ `keywords` của mục "không có" ⇒ G ĐỎ.
+ * F ĐỎ; bộ lọc chấm trên `value` ⇒ D, E, F, G ĐỎ; `keywords` chỉ có tên (mất tìm theo loại) ⇒ chỉ D ĐỎ; bỏ `keywords` của mục "không có"
+ * ⇒ chỉ G ĐỎ.
  */
 import type { ComponentProps } from "react"
 import { beforeAll, describe, expect, it, vi } from "vitest"
@@ -93,10 +95,13 @@ describe("SmartUnitSelector — hai 'Bộ môn Mạng' cùng tên, cùng loại 
     expect(onChange).toHaveBeenCalledWith("22")
   })
 
-  it("D gõ tìm vẫn lọc theo CHỮ: 'Mạng' còn đúng hai bộ môn cùng tên; 'Kinh' còn một khoa; chữ không có ⇒ câu 'không tìm thấy'", async () => {
+  it("D gõ tìm vẫn lọc theo CHỮ (tên và loại): 'Mạng' còn hai bộ môn cùng tên; 'faculty' (loại) còn hai khoa; 'Kinh' còn một khoa; chữ không có ⇒ câu 'không tìm thấy'", async () => {
     const { oTim } = await moOChon()
     fireEvent.change(oTim, { target: { value: "Mạng" } })
     await waitFor(() => expect(giaTri()).toEqual(["21", "22"]))
+    // Trước sửa `value` = "tên loại" nên gõ LOẠI cũng ra kết quả; nay chữ ấy nằm ở `keywords[0]` (tên + loại) — mất loại ⇒ ĐỎ ở đây.
+    fireEvent.change(oTim, { target: { value: "faculty" } })
+    await waitFor(() => expect([...giaTri()].sort()).toEqual(["11", "12"])) // thứ tự theo điểm khớp — không khoá ở đây
     fireEvent.change(oTim, { target: { value: "Kinh" } })
     await waitFor(() => expect(giaTri()).toEqual(["12"]))
     fireEvent.change(oTim, { target: { value: "zzz" } })
