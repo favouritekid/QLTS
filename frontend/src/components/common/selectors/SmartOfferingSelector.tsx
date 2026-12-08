@@ -360,7 +360,7 @@ function ComboboxVariant({
             (`program_id`, `offering_type`), bảng ngành có thể trùng tên) bị cmdk gộp thành MỘT.
             `CommandList` BẮT BUỘC (lượt 6): cmdk 1.1.1 `getValidItems()` chỉ tìm mục trong vùng do `Command.List` gắn ref
             (`listInnerRef`); thiếu nó thì không mục nào được `aria-selected` ⇒ mũi tên / Enter không làm gì, chỉ chuột chọn được. */}
-        <Command shouldFilter={false}>
+        <Command>
           <CommandInput
             placeholder="Tìm kiếm ngành, loại hình..."
             value={searchQuery}
