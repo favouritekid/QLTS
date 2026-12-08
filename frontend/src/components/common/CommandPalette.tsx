@@ -1,6 +1,7 @@
 // src/components/common/CommandPalette.tsx
 "use client";
 
+import { useEffect, useState, useRef } from "react";
 import { useCommandPalette } from "@/hooks/useCommandPalette";
 import type { CommandItem } from "@/hooks/useCommandPalette";
 import {
@@ -43,10 +44,49 @@ export function CommandPalette() {
     executeCommand,
   } = useCommandPalette();
 
-  // MỘT trạng thái "đang chọn" duy nhất — của cmdk. Mũi tên, Home / End, rê chuột (`onPointerMove`), Enter và việc chọn lại mục đầu
-  // khi đổi truy vấn đều do cmdk xử lý; phần TÔ SÁNG đọc thẳng `data-selected` của nó (xem `renderItem`). Trước đây khung tự đếm thêm
-  // `selectedIndex` + bộ nghe `keydown` trên `window` để tô màu: rê chuột làm HAI mục cùng sáng (mục theo số đếm riêng + mục chuột) và
-  // Enter mở mục chuột. (Codex 08-12-2026, nợ 1.)
+  const [selectedIndex, setSelectedIndex] = useState(0);
+  const prevQueryRef = useRef(query);
+  const prevItemsLengthRef = useRef(filteredItems.length);
+
+  // Reset selected index when query changes
+  useEffect(() => {
+    // Only reset if query or items actually changed
+    if (query !== prevQueryRef.current || filteredItems.length !== prevItemsLengthRef.current) {
+      prevQueryRef.current = query;
+      prevItemsLengthRef.current = filteredItems.length;
+      // Use queueMicrotask to defer state update
+      queueMicrotask(() => setSelectedIndex(0));
+    }
+  }, [query, filteredItems]);
+
+  // Mũi tên: chỉ dịch `selectedIndex` (phần TÔ MÀU của mục). Enter KHÔNG xử lý ở đây: cmdk đã tự mở mục nó đang chọn
+  // (`onSelect` ⇒ `executeCommand`), nên một bộ Enter riêng trên `window` làm HAI lần điều hướng — và có thể tới hai trang khác
+  // nhau, vì chỉ mục riêng đếm theo thứ tự NHÓM hiển thị còn `filteredItems[selectedIndex]` theo thứ tự xếp điểm khi có truy vấn.
+  useEffect(() => {
+    if (!isOpen) return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      switch (e.key) {
+        case "ArrowDown":
+          e.preventDefault();
+          setSelectedIndex((prev) =>
+            prev < filteredItems.length - 1 ? prev + 1 : prev
+          );
+          break;
+
+        case "ArrowUp":
+          e.preventDefault();
+          setSelectedIndex((prev) => (prev > 0 ? prev - 1 : 0));
+          break;
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [isOpen, filteredItems.length]);
 
   // Group items by category
   const groupedItems = {
@@ -56,48 +96,45 @@ export function CommandPalette() {
   };
 
   // Render command item
-  const renderItem = (item: CommandItem) => {
+  const renderItem = (item: CommandItem, index: number) => {
     const Icon = item.icon;
+    const isSelected = index === selectedIndex;
 
     return (
       // `value` là ĐỊNH DANH của mục (`item.id`: `href` với mục menu, `recent-<đường>` với "Gần đây" — duy nhất), KHÔNG phải nhãn:
       // cmdk coi các mục cùng `value` là MỘT (cùng được chọn, mũi tên không rời mục đầu). Hai trang "Gần đây" thường cùng nhãn
       // (`/leads/12` và `/admissions/12` đều "12"). `shouldFilter={false}` nên `value` không dùng để lọc — chỉ để định danh.
-      //
-      // TÔ SÁNG theo trạng thái chọn của cmdk: `data-selected="true"` gắn trên chính mục (`ui/command.tsx` đã tô nền `bg-accent` qua
-      // `data-[selected=true]:`), mục con đọc lại bằng `group-data-[selected=true]:` — KHÔNG lớp tô cứng nào (`bg-accent`, `shadow-sm`
-      // không kèm biến thể), nếu không rê chuột sẽ làm hai mục cùng sáng.
       <CommandItemUI
         key={item.id}
         value={item.id}
         onSelect={() => executeCommand(item)}
         className={cn(
-          "group flex items-center gap-3 px-4 py-3 cursor-pointer",
+          "flex items-center gap-3 px-4 py-3 cursor-pointer",
           "transition-colors duration-200 ease-in-out",
           "hover:scale-[1.02] active:scale-[0.98]",
-          "data-[selected=true]:shadow-sm"
+          isSelected && "bg-accent shadow-sm"
         )}
       >
         {/* Icon */}
         <div className={cn(
           "flex items-center justify-center w-8 h-8 rounded-md bg-muted flex-shrink-0",
           "transition-colors duration-200",
-          "group-data-[selected=true]:bg-accent-foreground/10 group-data-[selected=true]:scale-110"
+          isSelected && "bg-accent-foreground/10 scale-110"
         )}>
           {Icon ? (
             <Icon className={cn(
               "h-4 w-4 text-muted-foreground transition-colors duration-200",
-              "group-data-[selected=true]:text-foreground"
+              isSelected && "text-foreground"
             )} />
           ) : item.category === "recent" ? (
             <Clock className={cn(
               "h-4 w-4 text-muted-foreground transition-colors duration-200",
-              "group-data-[selected=true]:text-foreground"
+              isSelected && "text-foreground"
             )} />
           ) : (
             <Hash className={cn(
               "h-4 w-4 text-muted-foreground transition-colors duration-200",
-              "group-data-[selected=true]:text-foreground"
+              isSelected && "text-foreground"
             )} />
           )}
         </div>
@@ -106,7 +143,7 @@ export function CommandPalette() {
         <div className="flex-1 flex items-center justify-between gap-2">
           <span className={cn(
             "font-medium transition-colors duration-200",
-            "group-data-[selected=true]:text-foreground"
+            isSelected && "text-foreground"
           )}>
             {item.label}
           </span>
@@ -117,7 +154,7 @@ export function CommandPalette() {
               variant="secondary"
               className={cn(
                 "flex-shrink-0 transition-colors duration-200",
-                "group-data-[selected=true]:scale-105"
+                isSelected && "scale-105"
               )}
             >
               {item.badge}
@@ -130,7 +167,7 @@ export function CommandPalette() {
           <span className={cn(
             "text-xs text-muted-foreground truncate max-w-[200px]",
             "transition-opacity duration-200",
-            "opacity-60 group-data-[selected=true]:opacity-100"
+            isSelected ? "opacity-100" : "opacity-60"
           )}>
             {item.href}
           </span>
@@ -167,21 +204,32 @@ export function CommandPalette() {
           {/* Recent Pages Group */}
           {groupedItems.recent.length > 0 && (
             <CommandGroup heading="Trang Gần Đây">
-              {groupedItems.recent.map((item) => renderItem(item))}
+              {groupedItems.recent.map((item, idx) =>
+                renderItem(item, idx)
+              )}
             </CommandGroup>
           )}
 
           {/* Navigation Group */}
           {groupedItems.navigation.length > 0 && (
             <CommandGroup heading={query ? "Trang" : "Tất cả Trang"}>
-              {groupedItems.navigation.map((item) => renderItem(item))}
+              {groupedItems.navigation.map((item, idx) => {
+                const globalIndex = groupedItems.recent.length + idx;
+                return renderItem(item, globalIndex);
+              })}
             </CommandGroup>
           )}
 
           {/* Actions Group (Future) */}
           {groupedItems.actions.length > 0 && (
             <CommandGroup heading="Thao tác">
-              {groupedItems.actions.map((item) => renderItem(item))}
+              {groupedItems.actions.map((item, idx) => {
+                const globalIndex =
+                  groupedItems.recent.length +
+                  groupedItems.navigation.length +
+                  idx;
+                return renderItem(item, globalIndex);
+              })}
             </CommandGroup>
           )}
         </CommandList>
