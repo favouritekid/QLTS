@@ -4764,7 +4764,7 @@ def _service_cua_up(doi_so: list[str], co_build: set[str], moi_service: frozense
     coi như `up` chạm MỌI service trong `co_build`, không phải "không chạm gì". Tên tĩnh có thật nhưng ngoài `co_build`
     (`postgres`, `redis`) vẫn không chạm."""
     vi_tri = _ten_service_trong_up(doi_so)
-    if not vi_tri or any(t not in moi_service for t in vi_tri):
+    if not vi_tri or any(("$" in t or "`" in t) for t in vi_tri):
         return set(co_build)
     return {t for t in vi_tri if t in co_build}
 
