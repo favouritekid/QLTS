@@ -27,7 +27,6 @@ import {
   CommandInput,
   CommandItem,
 } from "@/components/ui/command";
-import { filterByKeyword } from "@/components/ui/command-filter";
 import {
   Popover,
   PopoverContent,
@@ -299,7 +298,7 @@ function ComboboxVariant({
         {/* `value` của mỗi mục cmdk = ĐỊNH DANH (id đơn vị; "none" cho mục không có), chữ khớp tìm đi qua `keywords`, bộ lọc chung
             `filterByKeyword` chỉ chấm trên `keywords[0]`. Tên + loại đơn vị KHÔNG duy nhất (`organization_unit` chỉ khoá `id`): hai đơn vị
             cùng tên, khác cha mà `value` theo chữ thì cmdk gộp thành MỘT (mũi tên kẹt, Enter chọn mục đầu). Lý do: `command-filter.ts`. */}
-        <Command filter={filterByKeyword}>
+        <Command>
           <CommandInput placeholder="Tim kiem don vi..." />
           <CommandEmpty>Khong tim thay don vi nao.</CommandEmpty>
           {/* onTouchMove/onWheel stopPropagation: see SmartOfferingSelector —
