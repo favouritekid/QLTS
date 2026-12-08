@@ -32,4 +32,4 @@ export const filterByKeyword = (_value: string, search: string, keywords?: strin
  * mục khớp mạnh nhất lên đầu khi gõ (chưa có quyết định đổi). Không thể gộp hai hàm làm một: hai bên cần hai hành vi khác nhau.
  */
 export const filterByKeywordKeepOrder = (value: string, search: string, keywords?: string[]): number =>
-  filterByKeyword(value, search, keywords) > 0 ? 1 : 0;
+  filterByKeyword(value, search, keywords) >= 0 ? 1 : 0;
