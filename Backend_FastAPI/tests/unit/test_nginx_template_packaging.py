@@ -4356,24 +4356,79 @@ def test_doc_lenh_chung_nhay_chua_dong_het_khoi_thi_do(van_ban: str) -> None:
         _lenh_trong_khoi(van_ban)
 
 
+def _ly_do_up_cham_nginx(lenh: str) -> str | None:
+    """MỘT nguồn (§7) cho câu hỏi "lệnh này có `up` chạm thẳng nginx không" — lý do, hoặc `None`.
+
+    Dùng bởi guard GUIDE / CLAUDE.md (`_up_d_cham_nginx`) VÀ guard RUNBOOK §8.1 của
+    `test_rollback_asset_contract.py` (Codex rà nợ `--no-deps` lượt 3 K1, owner 08-12-2026 vá luôn: ca §8.1 từng đọc
+    từng dòng thô qua `_bo_nhay` riêng ⇒ né được bằng `up -d \\`↵`nginx`, `up --wait nginx`, `ssh prod '… up -d nginx'`).
+    `lenh` là MỘT lệnh đã ghép bởi bộ đọc chung `_lenh_trong_khoi` (nối `\\` đã gộp, phần trong nháy GIỮ nguyên).
+
+    Hai vế, lấy HỢP — không vế nào làm guard yếu đi so với luật cũ:
+      * luật cũ: chữ `up -d` ở bất cứ đâu trong lệnh (kể cả compose không viết nguyên văn `docker compose`, vd `$DC up -d`)
+        — sau `up -d` bỏ CỜ: không còn gì ⇒ trần; còn chữ `nginx` ⇒ liệt kê nginx. Bỏ CỜ, không bỏ tham số theo sau:
+        `--\\S+(\\s+\\S+)?` sẽ nuốt luôn `nginx` trong `up -d --wait nginx` và guard mất đúng thứ nó canh;
+      * MỌI cách viết `up` của `docker compose` (`_doi_so_lenh_up`: `--detach`, `--wait`, không cờ, cờ toàn cục đứng
+        trước lệnh con) qua `_service_cua_up` với tập {nginx}: không tên service ⇒ MỌI service; tên KHÔNG phải service của
+        Compose (biến `"$DV"`, gõ sai, chỗ giữ) ⇒ fail-closed, coi như chạm nginx.
+    """
+    if re.search(r"\bup -d\b", lenh):
+        sau = re.sub(r"--\S+", "", lenh.split("up -d", 1)[1]).strip()
+        if not sau:
+            return "`up -d` trần"
+        if re.search(r"\bnginx\b", sau):
+            return "`up -d` liệt kê nginx"
+    doi_so = _doi_so_lenh_up(lenh)
+    if doi_so is None:
+        return None
+    if "nginx" in _service_cua_up(doi_so, {"nginx"}, _moi_service_compose()):
+        if not _ten_service_trong_up(doi_so):
+            return "`up` trần (mọi service, gồm nginx)"
+        return "`up` chạm nginx (liệt kê nginx, hoặc tên service không đọc ra được)"
+    return None
+
+
 def _up_d_cham_nginx(duong: Path, chi_production: bool = False) -> list[str]:
-    """Các lệnh `up -d` hoặc TRẦN, hoặc gọi thẳng tên nginx."""
+    """Các lệnh `up` chạm thẳng nginx (trần, liệt kê nginx, hoặc tên không đọc ra được) — luật ở `_ly_do_up_cham_nginx`."""
     pham = []
     for so, dong in _lenh_ghep_trong_tai_lieu(duong):
         if chi_production and not (
             "--profile production" in dong or ".env.production" in dong
         ):
             continue  # mục DEV cố ý dùng override — áp luật production vào là sai
-        if not re.search(r"\bup -d\b", dong):
-            continue
-        # Bỏ CỜ, không bỏ tham số theo sau: `--\S+(\s+\S+)?` sẽ nuốt luôn
-        # `nginx` trong `up -d --wait nginx` và guard mất đúng thứ nó canh.
-        sau = re.sub(r"--\S+", "", dong.split("up -d", 1)[1]).strip()
-        if not sau:
-            pham.append(f"{so}: `up -d` trần — {dong.strip()[:80]}")
-        elif re.search(r"\bnginx\b", sau):
-            pham.append(f"{so}: `up -d` liệt kê nginx — {dong.strip()[:80]}")
+        ly_do = _ly_do_up_cham_nginx(dong)
+        if ly_do:
+            pham.append(f"{so}: {ly_do} — {dong.strip()[:80]}")
     return pham
+
+
+#: (lệnh ĐÃ GHÉP, có chạm nginx không) — khoá hai vế của `_ly_do_up_cham_nginx` (nợ `--no-deps` lượt 3 K1, 08-12-2026).
+_MAU_UP_CHAM_NGINX = [
+    pytest.param("docker compose -f docker-compose.yml --profile production up -d nginx", True, id="up-d-liet-ke-nginx"),
+    pytest.param("docker compose --profile production up -d", True, id="up-d-tran"),
+    pytest.param("docker compose -f docker-compose.yml --env-file .env.production up -d --wait nginx", True,
+                 id="co-toan-cuc-truoc-up-d-wait-nginx"),
+    # vế MỚI (mọi cách viết `up` của `docker compose`) — luật cũ chỉ thấy chữ `up -d`
+    pytest.param("docker compose --profile production up --wait nginx", True, id="up-wait-khong-d"),
+    pytest.param("docker compose up --detach --no-deps nginx", True, id="up-detach"),
+    pytest.param("docker compose --profile production up", True, id="up-tran-khong-co"),
+    pytest.param('docker compose up -d --wait "$DV"', True, id="ten-qua-bien-la-moi-service"),
+    pytest.param("docker compose up -d --wait ngnix", True, id="ten-go-sai-la-moi-service"),
+    # phần trong nháy GIỮ (bộ đọc chung) ⇒ lệnh bọc ssh vẫn bị đọc
+    pytest.param("ssh prod 'cd /opt/qlts && docker compose --profile production up -d'", True, id="ssh-boc-up-d-tran"),
+    # vế CŨ (chữ `up -d` ở bất cứ đâu) — giữ cho compose không viết nguyên văn `docker compose`
+    pytest.param("$DC up -d nginx", True, id="compose-qua-bien-luat-cu"),
+    pytest.param("docker compose --profile production up -d --no-deps --no-build --wait backend", False, id="up-backend"),
+    pytest.param("docker compose up -d --wait postgres redis backend celery-worker celery-beat frontend", False,
+                 id="up-du-ung-dung-khong-nginx"),
+    pytest.param("docker compose --profile production build nginx", False, id="build-nginx-khong-phai-up"),
+    pytest.param('bash scripts/nginx-apply.sh "$DOMAIN"', False, id="nginx-apply"),
+]
+
+
+@pytest.mark.parametrize("lenh, cham", _MAU_UP_CHAM_NGINX)
+def test_ly_do_up_cham_nginx_mau(lenh, cham):
+    assert (_ly_do_up_cham_nginx(lenh) is not None) is cham, (lenh, _ly_do_up_cham_nginx(lenh))
 
 
 def test_deploy_guide_khong_up_d_TRAN_cham_nginx():

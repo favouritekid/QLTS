@@ -393,24 +393,39 @@ class TestManifestV1Legacy:
 # ===========================================================================
 
 
+def _loi_goi_nginx_apply(lenh: str) -> list:
+    """Mỗi lời GỌI ``nginx-apply.sh`` ở vị trí LỆNH của một đoạn (``_cac_doan_lenh`` — cùng chỗ tách với
+    ``_goi_script_doi_anh``) ⇒ tập TÊN biến gán ngay trước lời gọi ấy (``QLTS_NGINX_ANH_GHIM=… bash scripts/nginx-apply.sh``).
+    Nhắc tên script trong ``echo "… nginx-apply.sh …"`` KHÔNG phải gọi."""
+    return [gan for gan, dau in _cac_doan_lenh(lenh) if re.search(r"(?:^|/)nginx-apply\.sh$", dau)]
+
+
 class TestRollbackKhongUpNginxTran:
+    """RUNBOOK §8.1 đọc qua bộ đọc lệnh CHUNG (``_lenh_noi_dong`` → ``_lenh_trong_khoi`` của test_nginx_template_packaging),
+    không còn đọc từng dòng thô qua ``_bo_nhay`` (Codex rà nợ ``--no-deps`` lượt 3 K1, owner 08-12-2026 vá luôn): một vùng tài
+    liệu chỉ MỘT bộ đọc (§7). Bản đọc từng dòng né được bằng ``up -d \\``↵``nginx`` (lệnh nối dòng), ``up --wait nginx``
+    (không có chữ ``up -d``), ``ssh prod '… up -d nginx'`` (phần trong nháy bị xoá) và ``up -d`` trần (dòng không có chữ nginx).
+    ``_bo_nhay`` còn lại CHỈ cho các guard đọc MÃ script (``_vung_8_1`` không còn dùng nó)."""
+
     def test_khong_lenh_up_nao_cham_nginx_trong_8_1(self):
-        xau = []
-        for so, dong in enumerate(_vung_8_1(), 1):
-            lenh = _bo_nhay(dong)
-            if "up -d" in lenh and "nginx" in lenh:
-                xau.append((so, dong.strip()[:100]))
+        n = _nguon_chung()
+        lenh = _lenh_noi_dong("\n".join(_vung_8_1()))
+        # chống xanh rỗng: §8.1 có lệnh `docker compose … up` thật (mở băng backend) — bộ đọc mất nó ⇒ ca này phải đỏ
+        assert any(n._doi_so_lenh_up(l) is not None for _, l in lenh), (
+            "bộ đọc chung không thấy lệnh `docker compose … up` nào trong §8.1 — guard thành xanh rỗng"
+        )
+        xau = [(so, ly_do, l[:100]) for so, l in lenh if (ly_do := n._ly_do_up_cham_nginx(l))]
         assert not xau, (
-            "§8.1 có lệnh `up -d` chạm nginx: %r\n"
+            "§8.1 có lệnh `up` chạm nginx: %r\n"
             "nginx PHẢI đi qua `nginx-apply.sh` (candidate → G1 → nginx-verify → G2). "
-            "Một `up -d` thẳng bỏ qua toàn bộ chuỗi ấy — và khối `nginx:` trong "
+            "Một `up` thẳng bỏ qua toàn bộ chuỗi ấy — và khối `nginx:` trong "
             "docker-compose.rollback.yml làm điều đó trở nên KHẢ THI." % xau
         )
 
     def test_8_1_van_goi_nginx_apply_voi_anh_ghim(self):
-        vung = "\n".join(_bo_nhay(x) for x in _vung_8_1())
-        assert "nginx-apply.sh" in vung, "§8.1 không còn gọi nginx-apply.sh"
-        assert "QLTS_NGINX_ANH_GHIM" in vung, (
+        goi = [g for _, l in _lenh_noi_dong("\n".join(_vung_8_1())) for g in _loi_goi_nginx_apply(l)]
+        assert goi, "§8.1 không còn gọi nginx-apply.sh"
+        assert any("QLTS_NGINX_ANH_GHIM" in g for g in goi), (
             "§8.1 gọi nginx-apply.sh mà KHÔNG truyền ảnh ghim ⇒ nó sẽ áp ảnh đang "
             "nằm trên tag `:local`, không phải ảnh của mốc đang lùi về."
         )
@@ -421,19 +436,15 @@ class TestRollbackKhongUpNginxTran:
         ⚠️ Neo vào ĐÚNG lời gọi mang ``QLTS_NGINX_ANH_GHIM``, không vào lời gọi
         ``nginx-apply.sh`` đầu tiên: §8.1 mở đầu bằng một bước đóng băng lại
         bằng cấu hình HIỆN TẠI — bước ấy CỐ Ý đứng trước checkout, và neo vào nó
-        sẽ đỏ ở đúng ca đang làm đúng.
+        sẽ đỏ ở đúng ca đang làm đúng. So theo SỐ DÒNG đầu lệnh của bộ đọc chung.
         """
-        vung = _vung_8_1()
+        lenh = _lenh_noi_dong("\n".join(_vung_8_1()))
         i_co = next(
-            (i for i, l in enumerate(vung) if "checkout" in _bo_nhay(l) and "nginx/" in _bo_nhay(l)),
+            (so for so, l in lenh if re.search(r"\bgit\s+checkout\b.*\s--\s+(?:\S+\s+)*nginx/?(?:\s|$)", l)),
             None,
         )
         i_ap = next(
-            (
-                i
-                for i, l in enumerate(vung)
-                if "nginx-apply.sh" in _bo_nhay(l) and "QLTS_NGINX_ANH_GHIM" in _bo_nhay(l)
-            ),
+            (so for so, l in lenh if any("QLTS_NGINX_ANH_GHIM" in g for g in _loi_goi_nginx_apply(l))),
             None,
         )
         assert i_co is not None, "§8.1 không còn `git checkout … -- nginx/`"
@@ -1461,17 +1472,42 @@ _DOI_ANH_SCRIPT = re.compile(r"(?:^|/)(?:deploy|rollback-up)\.sh$")
 _TIEN_TO_LENH = {"sudo", "bash", "sh", "exec", "time", "nohup", "env", "command", "source", "."}
 
 
-def _goi_script_doi_anh(lenh: str) -> bool:
-    """Lệnh GỌI ``deploy.sh`` / ``rollback-up.sh`` ở vị trí LỆNH của một đoạn (tách theo ``;`` ``&&`` ``||`` ``|`` ngoặc) — kể cả
-    bọc ``ssh prod '… && bash scripts/deploy.sh'``, có tiền tố ``bash`` / ``sudo`` / gán biến. Nhắc tên script trong câu
-    ``echo "… đi đường deploy.sh"`` KHÔNG phải gọi (tài liệu thật có hàng chục câu như thế)."""
-    for doan in re.split(r"&&|\|\||[;|(){}]", lenh):
+def _cac_doan_lenh(lenh: str) -> list:
+    """MỘT chỗ (§7) tách một lệnh thành các ĐOẠN lệnh (theo ``;`` ``&&`` ``||`` ``|`` ngoặc) ⇒ ``[(tập tên biến gán trước, token
+    đầu tiên ở VỊ TRÍ LỆNH)]`` — đã bỏ tiền tố ``bash`` / ``sudo`` / cờ / gán biến ``X=…``. Dùng bởi ``_goi_script_doi_anh`` và
+    ``_loi_goi_nginx_apply``.
+
+    Mở rộng tham số ``${…}`` được thay bằng một chữ TRƯỚC khi tách: ngoặc nhọn của nó KHÔNG phải ngoặc nhóm lệnh — tách theo
+    nó cắt ``QLTS_NGINX_ANH_GHIM="${NGINX_ANH_GHIM:-}" bash scripts/nginx-apply.sh`` làm đôi và lời gọi biến mất (mô phỏng lượt
+    vá §8.1, 08-12-2026: hai ca đỏ oan trên RUNBOOK thật; cùng khuôn đó làm ``X="${Y:-}" bash scripts/deploy.sh`` lọt khỏi
+    ``_goi_script_doi_anh`` — xanh sai)."""
+    doan_ra = []
+    for doan in re.split(r"&&|\|\||[;|(){}]", re.sub(r"\$\{[^{}]*\}", "_", lenh)):
         tu = [t.strip("'\"") for t in doan.split()]
+        gan = set()
         while tu and (tu[0] in _TIEN_TO_LENH or tu[0].startswith("-") or re.match(r"^[A-Za-z_]\w*=", tu[0])):
-            tu.pop(0)
-        if tu and _DOI_ANH_SCRIPT.search(tu[0]):
-            return True
-    return False
+            m = re.match(r"^([A-Za-z_]\w*)=", tu.pop(0))
+            if m:
+                gan.add(m.group(1))
+        if tu:
+            doan_ra.append((gan, tu[0]))
+    return doan_ra
+
+
+def _goi_script_doi_anh(lenh: str) -> bool:
+    """Lệnh GỌI ``deploy.sh`` / ``rollback-up.sh`` ở vị trí LỆNH của một đoạn (``_cac_doan_lenh``) — kể cả bọc
+    ``ssh prod '… && bash scripts/deploy.sh'``, có tiền tố ``bash`` / ``sudo`` / gán biến. Nhắc tên script trong câu
+    ``echo "… đi đường deploy.sh"`` KHÔNG phải gọi (tài liệu thật có hàng chục câu như thế)."""
+    return any(_DOI_ANH_SCRIPT.search(dau) for _, dau in _cac_doan_lenh(lenh))
+
+
+def test_cac_doan_lenh_mo_rong_tham_so_khong_cat_doi_loi_goi():
+    """``${…}`` gán trước lời gọi script không cắt lời gọi làm đôi (``_cac_doan_lenh``) — cả hai nơi dùng chung đều thấy lời gọi."""
+    assert _goi_script_doi_anh('X="${Y:-}" bash scripts/deploy.sh')
+    assert _loi_goi_nginx_apply('QLTS_NGINX_ANH_GHIM="${NGINX_ANH_GHIM:-}" bash scripts/nginx-apply.sh "$DOMAIN"') == [
+        {"QLTS_NGINX_ANH_GHIM"}
+    ]
+    assert _loi_goi_nginx_apply('echo "đi đường QLTS_NGINX_ANH_GHIM=… nginx-apply.sh"') == []
 
 
 def _ten_dich_vu_up(doi_so: list, tap: set, n) -> set:
