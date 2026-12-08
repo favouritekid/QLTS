@@ -337,7 +337,6 @@ function ComboboxVariant({
                 <CommandItem
                   key={item.unit.id}
                   value={String(item.unit.id)}
-                  keywords={[`${item.unit.name} ${item.unit.type}`]}
                   onSelect={() => {
                     onChange(String(item.unit.id));
                     setOpen(false);
