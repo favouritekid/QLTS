@@ -13,10 +13,11 @@
  *  - D: gõ tìm vẫn lọc theo CHỮ: còn đúng hai lựa chọn cùng chữ; gõ chữ không có ⇒ hiện `emptyText`;
  *  - E: gõ tìm rồi ↓ Enter ⇒ chọn đúng lựa chọn thứ hai TRONG DANH SÁCH ĐÃ LỌC;
  *  - F: mã nội bộ KHÔNG chấm điểm: gõ đúng mã của một lựa chọn không làm nó hiện (kết quả tìm giữ như trước khi `value` đổi thành mã);
- *  - G: kiểu cũ `suggestions` (chuỗi, mã = chữ) vẫn chọn đúng bằng ↓ Enter.
+ *  - G: kiểu cũ `suggestions` (chuỗi, mã = chữ) vẫn chọn đúng bằng ↓ Enter;
+ *  - H: khoá React không trùng (khoá theo mã, không theo nhãn).
  *
  * Biến thể phá dự kiến: `value` về lại nhãn ⇒ A, B, C, E ĐỎ; bỏ `keywords` ⇒ D, E ĐỎ (không mục nào khớp chữ gõ); bỏ bộ lọc riêng (dùng bộ
- * lọc mặc định, chấm cả mã) ⇒ chỉ F ĐỎ; bộ lọc chấm trên `value` thay vì nhãn ⇒ D, E ĐỎ.
+ * lọc mặc định, chấm cả mã) ⇒ chỉ F ĐỎ; bộ lọc chấm trên `value` thay vì nhãn ⇒ D, E, F ĐỎ; `key` theo nhãn ⇒ H ĐỎ.
  */
 import { beforeAll, describe, expect, it, vi } from "vitest"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
@@ -122,6 +123,14 @@ describe("Combobox — hai lựa chọn 'Xã Tân Hòa' (mã W-0001, W-0002)", (
     fireEvent.change(oTim, { target: { value: "W-0003" } })
     await waitFor(() => expect(cacMuc()).toHaveLength(0))
     expect(screen.getByText("Không tìm thấy")).toBeInTheDocument()
+  })
+
+  it("H không cảnh báo khoá React trùng — khoá theo mã, không theo nhãn (hai lựa chọn cùng chữ)", async () => {
+    const loi = vi.spyOn(console, "error").mockImplementation(() => {})
+    const { oTim } = await moOChon()
+    fireEvent.keyDown(oTim, { key: "ArrowDown" })
+    const trung = loi.mock.calls.filter((c) => c.map((a) => String(a)).join(" ").includes("same key"))
+    expect(trung).toEqual([])
   })
 })
 
