@@ -10,6 +10,9 @@
  *  - F4  đủ 2 tệp giấy phép OFL (Inter, Plus Jakarta Sans) — điều kiện phân phối lại của SIL OFL 1.1;
  *  - F5  `--font-sans` / `--font-display` khai ở fonts.css, trỏ họ đã khai + họ dự phòng đã khai;
  *  - F6  KHÔNG tệp CSS nào khác trong `src/` khai lại hai biến ấy (globals.css nạp SAU fonts.css ⇒ khai lại là ĐÈ);
+ *  - F7  mỗi khối trỏ tệp đúng HỌ, và `unicode-range` = đúng chuỗi Google của PHẦN CHỮ ghi trong tên tệp (khối trỏ nhầm phần chữ
+ *        ⇒ F1/F2/F3 vẫn xanh — Codex 09-12);
+ *  - F8  mỗi họ có ĐỦ bộ (độ đậm × phần chữ) như CSS Google hôm nay;
  *  - P1  mỗi lời `preload` ở layout.tsx trỏ tới tệp có thật MÀ fonts.css cũng trỏ tới (cùng tệp ⇒ không tải hai lần);
  *  - P2  mỗi lời `preload` có `crossOrigin` (phông tải trước thiếu crossorigin ⇒ trình duyệt bỏ bản tải trước, tải lại);
  *  - P3  mỗi lời `preload` khai `as: "font"` và `type: "font/woff2"`;
@@ -47,6 +50,43 @@ const VIET_START = 0x1ea0
 const VIET_END = 0x1ef9
 const WOFF2_NAME = /^(inter|plus-jakarta-sans)-([a-z]+(?:-ext)?)-([0-9a-f]{8})\.woff2$/
 const GOOGLE_FONT_MODULE = /^(?:@next|next)\/font\/google(?:\/|$)/
+
+/**
+ * Chuỗi `unicode-range` NGUYÊN VĂN của CSS Google (tải 08-12-2026, `ra-soat-no/phong-tai-2026-12-08/{inter,jakarta}.css`) theo phần
+ * chữ — hai họ dùng CHUNG chuỗi. Cập nhật phông ⇒ chép lại bảng này từ CSS Google mới, đừng sửa tay từng khoảng.
+ */
+const GOOGLE_UNICODE_RANGE: Record<string, string> = {
+  "cyrillic-ext": "U+0460-052F, U+1C80-1C8A, U+20B4, U+2DE0-2DFF, U+A640-A69F, U+FE2E-FE2F",
+  cyrillic: "U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116",
+  "greek-ext": "U+1F00-1FFF",
+  greek: "U+0370-0377, U+037A-037F, U+0384-038A, U+038C, U+038E-03A1, U+03A3-03FF",
+  vietnamese:
+    "U+0102-0103, U+0110-0111, U+0128-0129, U+0168-0169, U+01A0-01A1, U+01AF-01B0, U+0300-0301, U+0303-0304, U+0308-0309, U+0323, U+0329, U+1EA0-1EF9, U+20AB",
+  "latin-ext":
+    "U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF",
+  latin:
+    "U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD",
+}
+
+const FAMILY_OF_PREFIX: Record<string, string> = { inter: "Inter", "plus-jakarta-sans": "Plus Jakarta Sans" }
+
+/** Bộ khối CSS Google hôm nay: "<họ> | <độ đậm> | <kiểu> | <phần chữ>" — Inter 1 độ đậm biến thiên × 7, Plus Jakarta Sans 3 × 4. */
+const EXPECTED_FACES: string[] = [
+  ...["cyrillic-ext", "cyrillic", "greek-ext", "greek", "vietnamese", "latin-ext", "latin"].map(
+    (s) => `Inter | 100 900 | normal | ${s}`,
+  ),
+  ...["500", "600", "700"].flatMap((w) =>
+    ["cyrillic-ext", "vietnamese", "latin-ext", "latin"].map((s) => `Plus Jakarta Sans | ${w} | normal | ${s}`),
+  ),
+]
+
+function normalizeRange(v: string): string {
+  return v
+    .split(",")
+    .map((t) => t.trim().toUpperCase())
+    .filter(Boolean)
+    .join(", ")
+}
 
 // ───────────────────────────── đọc fonts.css ─────────────────────────────
 
@@ -337,6 +377,38 @@ describe("phông tự lưu — fonts.css và src/fonts", () => {
       .filter((p) => /--font-(?:sans|display)\s*:/.test(stripCssComments(fs.readFileSync(p, "utf8"))))
       .map((p) => path.relative(SRC, p).split(path.sep).join("/"))
     expect(offenders).toEqual([])
+  })
+
+  it("F7: mỗi khối trỏ tệp ĐÚNG họ, và unicode-range = đúng chuỗi Google của phần chữ ghi trong tên tệp", () => {
+    // Codex rà mã 09-12 (SỬA 1): khối tiếng Việt trỏ nhầm tệp latin ⇒ F1/F2/F3 vẫn xanh, chữ có dấu rơi về Arial.
+    const faces = parseFontFaces(readCss()).filter((f) => f.urls.length > 0)
+    expect(faces.length).toBeGreaterThan(0) // chống xanh rỗng
+    const bad: string[] = []
+    for (const f of faces) {
+      const m = f.urls.length === 1 ? WOFF2_NAME.exec(path.basename(f.urls[0])) : null
+      const key = `${f.family} | ${f.weight} | ${f.urls.join(",")}`
+      if (!m) {
+        bad.push(`${key}: không đọc được họ / phần chữ từ tên tệp`)
+        continue
+      }
+      if (FAMILY_OF_PREFIX[m[1]] !== f.family) bad.push(`${key}: tệp của họ ${m[1]}`)
+      const expected = GOOGLE_UNICODE_RANGE[m[2]]
+      if (expected === undefined) bad.push(`${key}: phần chữ lạ ${m[2]}`)
+      else if (normalizeRange(f.unicodeRange) !== expected) bad.push(`${key}: unicode-range khác chuỗi Google của ${m[2]}`)
+    }
+    expect(bad).toEqual([])
+  })
+
+  it("F8: mỗi họ có ĐỦ bộ (độ đậm × phần chữ) như CSS Google hôm nay — không thừa, không thiếu", () => {
+    const faces = parseFontFaces(readCss()).filter((f) => f.urls.length > 0)
+    const got = faces
+      .map((f) => {
+        const m = f.urls.length === 1 ? WOFF2_NAME.exec(path.basename(f.urls[0])) : null
+        return `${f.family} | ${f.weight} | ${f.style} | ${m ? m[2] : "?"}`
+      })
+      .sort()
+    expect(got.length).toBeGreaterThan(0) // chống xanh rỗng
+    expect(got).toEqual([...EXPECTED_FACES].sort())
   })
 })
 

@@ -131,7 +131,8 @@ jobs:
       # Phông chữ tự lưu (frontend/src/fonts + src/app/fonts.css, tải trước ở
       # layout.tsx). Container `fe-smoke` của bước trên VẪN chạy (bước trên đỏ
       # thì bước này không chạy — job đã đỏ). Ba vế, mỗi vế in số đếm:
-      #   a. log build: 0 dòng nhắc fonts.googleapis.com;
+      #   a. log build: số dòng nhắc fonts.googleapis.com — CHỈ THÔNG TIN (chỉ khác 0
+      #      khi build đã đỏ; Codex 09-12), không tính vào mã thoát;
       #   b. next-font-manifest.json TRONG ảnh: 0 tệp phông do next/font sinh
       #      (không đọc được ⇒ HỎNG, không coi là 0);
       #   c. frontend-smoke-fonts.js F0–F5 bằng request thật tới ảnh đang chạy.
@@ -149,8 +150,9 @@ jobs:
             0|1) ;;
             *) echo "::error::không đọc được log build (grep rc=$rc_grep)"; exit 2 ;;
           esac
-          echo "log build: $n_google dòng nhắc fonts.googleapis.com (phải 0)"
-          [ "$n_google" = 0 ] || { echo "::error::build còn gọi Google Fonts ($n_google dòng)"; rc=1; }
+          # CHỈ LÀ THÔNG TIN, không phải phép kiểm (Codex 09-12): next/font/google tải thành công thì Next không in địa chỉ
+          # này, nên số đếm chỉ khác 0 khi build đã đỏ sẵn. Phép kiểm thật là vế b (next-font-manifest) bên dưới.
+          echo "log build (thông tin): $n_google dòng nhắc fonts.googleapis.com"
 
           rc_manifest=0
           docker run --rm --network none --entrypoint node "$ANH" -e '
