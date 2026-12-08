@@ -6,10 +6,16 @@
  *
  * Chạy thân trang THẬT: `DashboardPage()` trả phần tử `<Suspense>` bọc thành phần máy chủ bất đồng bộ; ta gọi thẳng thành phần
  * ấy. `redirect` của Next giả bằng ngoại lệ mang đích (Next thật cũng ném để cắt luồng). Kỳ vọng viết TAY.
+ *
+ * Nợ K3 (Codex, gói gộp 3 phần, 08-12-2026): thứ tự "chuyển hướng TRƯỚC, gọi thống kê SAU" (`page.tsx`) từng KHÔNG ca nào khoá —
+ * hàm thống kê giả luôn trả bình thường nên biến thể "gọi thống kê rồi mới chuyển hướng" vẫn xanh, trong khi máy chủ thật trả
+ * 403 cho `GET /api/admin/users/statistics` với mọi vai ngoài Admin (đó chính là lý do Quản lý bị rẽ). Nay hàm giả mô phỏng đúng
+ * máy chủ: gọi với vai khác Admin ⇒ NÉM; mọi lần gọi đều được ĐẾM (khoá thêm biến thể nuốt lỗi `.catch(() => …)` — nuốt xong
+ * thì ném không còn thấy, chỉ bộ đếm thấy).
  */
 import { describe, expect, it, vi } from "vitest";
 
-const st = vi.hoisted(() => ({ nguoiDung: null as { role?: unknown } | null }));
+const st = vi.hoisted(() => ({ nguoiDung: null as { role?: unknown } | null, soLanGoiThongKe: 0 }));
 
 vi.mock("next/navigation", () => ({
   redirect: (den: string) => {
@@ -20,7 +26,17 @@ vi.mock("next/headers", () => ({ cookies: async () => ({ toString: () => "" }) }
 vi.mock("@/lib/api/server", () => ({
   serverApi: { users: { getCurrentUser: async () => st.nguoiDung } },
 }));
-vi.mock("@/lib/api/cached-data", () => ({ getCachedUserStatistics: async () => ({}) }));
+// Giả đúng máy chủ thật: thống kê người dùng chỉ Admin được xem (Quản lý và mọi vai khác ⇒ 403). Gọi với vai khác Admin ⇒ NÉM
+// (kèm vai, để thông báo đỏ nói rõ ai bị gọi); mọi lần gọi, thành hay bại, đều được đếm.
+vi.mock("@/lib/api/cached-data", () => ({
+  getCachedUserStatistics: async () => {
+    st.soLanGoiThongKe += 1;
+    if (st.nguoiDung?.role !== "admin") {
+      throw new Error(`THONG_KE_BI_GOI_VOI_VAI:${JSON.stringify(st.nguoiDung?.role ?? null)}`);
+    }
+    return {};
+  },
+}));
 vi.mock("./_components/DashboardClient", () => ({ DashboardClient: () => null }));
 
 import DashboardPage from "./page";
@@ -34,6 +50,7 @@ const CLAIM_KHONG_PHAI_CHUOI: Record<string, unknown> = {
 /** Chạy thành phần máy chủ bên trong `<Suspense>`; trả đích chuyển hướng ("REDIRECT:…") hoặc `KHONG_CHUYEN`. */
 async function chayTrang(nguoiDung: { role?: unknown } | null): Promise<string> {
   st.nguoiDung = nguoiDung;
+  st.soLanGoiThongKe = 0;
   const goc = DashboardPage() as unknown as { props: { children: { type: () => Promise<unknown> } } };
   try {
     await goc.props.children.type();
@@ -69,5 +86,31 @@ describe("dashboard/page.tsx — mỗi vai về trang chủ của chính vai ấ
 
   it("Admin ở lại trang quản trị (không chuyển hướng) — vai duy nhất từ owner 05-12", async () => {
     expect(await chayTrang({ role: "admin" })).toBe(KHONG_CHUYEN);
+  });
+});
+
+// Nợ K3 (Codex 08-12-2026) — thứ tự "chuyển hướng TRƯỚC, gọi thống kê SAU". Mỗi ca khoá ĐÚNG MỘT bất biến: bộ đếm lần gọi hàm
+// thống kê. (Đích chuyển hướng đã có ca riêng ở trên; hàm giả còn NÉM với vai khác Admin nên các ca trên cũng đỏ khi thứ tự bị đảo
+// — nhưng chỉ bộ đếm thấy biến thể nuốt lỗi của lần gọi sớm.)
+describe("dashboard/page.tsx — chuyển hướng TRƯỚC, gọi thống kê SAU (nợ K3)", () => {
+  const VAI_KHAC_ADMIN: Array<[ten: string, nguoiDung: { role?: unknown } | null]> = [
+    ["officer", { role: "officer" }],
+    ["manager", { role: "manager" }],
+    ["accountant", { role: "accountant" }],
+    ["collaborator", { role: "collaborator" }],
+    ["user", { role: "user" }],
+    ["lạ vai_tu_tao", { role: "vai_tu_tao" }],
+    ["không có người dùng (null)", null],
+    ['claim mảng ["admin"]', { role: ["admin"] }],
+  ];
+
+  it.each(VAI_KHAC_ADMIN)("vai %s: hàm thống kê KHÔNG bị gọi lần nào (máy chủ thật trả 403 cho vai này)", async (_ten, nguoiDung) => {
+    await chayTrang(nguoiDung);
+    expect(st.soLanGoiThongKe).toBe(0);
+  });
+
+  it("đối chứng dương: Admin ở lại ⇒ hàm thống kê được gọi ĐÚNG MỘT lần (bộ đếm nối thật vào trang, không xanh rỗng)", async () => {
+    await chayTrang({ role: "admin" });
+    expect(st.soLanGoiThongKe).toBe(1);
   });
 });
