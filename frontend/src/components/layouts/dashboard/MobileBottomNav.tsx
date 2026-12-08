@@ -53,6 +53,9 @@ const MOBILE_LABELS: Record<string, string> = {
   "/profile": "Tài khoản",
 };
 
+/** Mục "Thông báo của tôi": huy hiệu số chưa đọc + điều kiện gọi `/api/notifications` (cùng khoá truy vấn với thanh bên). */
+const NOTIFICATIONS_HREF = "/notifications";
+
 export function MobileBottomNav() {
   const pathname = usePathname();
   const { navigation } = useVisibleNavigation();
@@ -85,12 +88,19 @@ export function MobileBottomNav() {
     return () => observer.disconnect();
   }, []);
 
-  // Fetch unread notification count for badge
-  const { data: notificationsData } = useNotifications({
-    page: 1,
-    page_size: 1,
-    unread_only: true,
-  });
+  // Số chưa đọc CHỈ tải khi danh sách đã lọc có "Thông báo của tôi" (cùng luật với thanh bên; menu chưa `ready` / lỗi ⇒ rỗng ⇒
+  // không gọi). Khoá truy vấn DÙNG CHUNG với thanh bên ⇒ chặn ở CẢ HAI nơi: chặn một chỗ thì chỗ kia vẫn gọi (gói 403 chuông).
+  const hasNotificationsAccess = navigation.some((group) =>
+    group.items.some((item) => item.href === NOTIFICATIONS_HREF),
+  );
+  const { data: notificationsData } = useNotifications(
+    {
+      page: 1,
+      page_size: 1,
+      unread_only: true,
+    },
+    { enabled: hasNotificationsAccess },
+  );
 
   const unreadCount = notificationsData?.unread_count || 0;
 
@@ -116,7 +126,7 @@ export function MobileBottomNav() {
           href: found.href,
           icon: found.icon,
           label: MOBILE_LABELS[found.href] ?? found.label,
-          badge: found.href === "/notifications" && unreadCount > 0 ? unreadCount : undefined,
+          badge: found.href === NOTIFICATIONS_HREF && unreadCount > 0 ? unreadCount : undefined,
         });
       }
     }

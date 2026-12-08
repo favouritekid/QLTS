@@ -160,6 +160,20 @@ function NowLine({ serverNow }: { serverNow: number }) {
 /** A8 — "Mở danh sách lead": lối tắt tương đương menu (lượt L2); liên kết từng lịch hẹn (một lead) KHÔNG qua cổng (PV-1). */
 const LEAD_LIST_HREF = "/leads";
 
+/**
+ * Người này có được dùng lịch hẹn không (ô "Nhịp hẹn" trên thanh đầu + bong bóng trợ lý) — "mượn" cổng menu của mục "Danh sách
+ * lead": máy chủ cho `GET /api/leads/my/appointments` đúng những vai được `GET /api/leads` (Admin, Quản lý, Cán bộ); khoá hai
+ * phía bằng test máy chủ `test_casbin_phase3_routes.py` (gói 403, quyết định owner 08-12). Menu chưa sẵn sàng / lỗi (kể cả 403
+ * buộc đổi mật khẩu) ⇒ `false` (đóng an toàn). Không được ⇒ không vẽ và KHÔNG gọi API lịch hẹn. MỘT nguồn cho cả hai nơi dùng.
+ *
+ * Đường dự phòng `isForbiddenError` (dựa vào RESPONSE 403) vẫn giữ nguyên bên dưới cho vai tuỳ biến mà quyền menu và quyền lịch
+ * hẹn lệch nhau.
+ */
+export function useAppointmentsAccess(): boolean {
+  const canGo = useNavPathGate();
+  return canGo(LEAD_LIST_HREF);
+}
+
 export function ReminderBody({ onNavigate }: { onNavigate?: () => void }) {
   const { data, isLoading, isError, dataUpdatedAt } = useMyAppointments();
   const canGo = useNavPathGate();
@@ -267,13 +281,16 @@ export function ReminderBody({ onNavigate }: { onNavigate?: () => void }) {
 export function AppointmentReminder() {
   const [open, setOpen] = React.useState(false);
   const isMobile = useIsMobile();
-  const { data, error } = useMyAppointments();
+  const canUseAppointments = useAppointmentsAccess();
+  const { data, error } = useMyAppointments(canUseAppointments);
   const overdue = data?.overdue_count ?? 0;
 
+  // Không được vào "Danh sách lead" theo menu máy chủ (Kế toán, user, Cộng tác viên; hoặc menu chưa sẵn sàng / lỗi) → không vẽ
+  // và không gọi API (gói 403). Sau MỌI hook để giữ thứ tự hook ổn định.
   // Role bị Casbin deny (accountant/user) → 403 → ẩn hẳn widget (không hiện icon
   // lỗi + query tự ngừng poll qua useMyAppointments). Dựa vào RESPONSE, KHÔNG
   // check user.role (thin-client).
-  if (isForbiddenError(error)) return null;
+  if (!canUseAppointments || isForbiddenError(error)) return null;
 
   const trigger = (
     <Button
