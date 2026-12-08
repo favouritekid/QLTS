@@ -49,6 +49,12 @@ async function DashboardPageContent() {
   // ✅ Fetch current user on server (user-specific, not cached)
   const initialUser = await serverApi.users.getCurrentUser();
 
+  const cookieStore = await cookies();
+  const cookieHeader = cookieStore.toString();
+  const initialStats = await getCachedUserStatistics(cookieHeader).catch(
+    () => ({}) as Awaited<ReturnType<typeof getCachedUserStatistics>>,
+  );
+
   // K6: trang quản trị này chỉ dành cho vai có trang chủ = `/dashboard` (Admin; Quản lý đã rời đi từ 05-12-2026). Mọi vai khác về TRANG CHỦ CỦA
   // CHÍNH VAI ẤY theo bảng duy nhất `homePathForRole` — trước đây tất cả (kể cả vai "user" và vai lạ) bị đẩy sang
   // `/dashboard/officer` rồi nhận "Không có quyền truy cập". `proxy.ts` đã rẽ `/dashboard` trước khi tới đây; đây là lớp phụ
@@ -57,12 +63,6 @@ async function DashboardPageContent() {
   if (home !== DASHBOARD_PATH) {
     redirect(home);
   }
-
-  const cookieStore = await cookies();
-  const cookieHeader = cookieStore.toString();
-
-  // ✅ Fetch statistics for admin (CACHED) — only Admin reaches here (Manager gets 403 on this endpoint and is redirected above)
-  const initialStats = await getCachedUserStatistics(cookieHeader);
 
   return (
     <DashboardClient
