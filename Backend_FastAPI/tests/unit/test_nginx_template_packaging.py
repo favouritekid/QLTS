@@ -4279,7 +4279,13 @@ def _lenh_ghep_trong_tai_lieu(duong: Path) -> list[tuple[int, str]]:
     không được tính chữ trong lời nhắc là một tên service.
 
     Van thoát `_VAN_THOAT` lọc SAU ghép: lệnh có một dòng mang van (kể cả trong chú thích cuối dòng) không bị soi."""
-    return [(so, lenh) for so, _, lenh in _lenh_trong_khoi(_doc(duong), van_thoat=_VAN_THOAT)]
+    ra: list[tuple[int, str]] = []
+    for so, dong in _dong_lenh_trong_tai_lieu(duong):
+        if ra and ra[-1][1].rstrip().endswith("\\"):
+            ra[-1] = (ra[-1][0], ra[-1][1].rstrip()[:-1].rstrip() + " " + dong.strip())
+        else:
+            ra.append((so, dong))
+    return [(so, re.split(r"\s+#", d, maxsplit=1)[0]) for so, d in ra]
 
 
 _KHOI_MAU = "```bash\n%s\n```\n"
