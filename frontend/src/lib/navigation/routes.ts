@@ -94,11 +94,6 @@ export const routes: Record<string, RouteConfig> = {
     label: "Bảo mật tài khoản",
     parent: "settings",
   },
-  settingsMfa: {
-    path: "/settings/mfa",
-    label: "Xác thực hai lớp",
-    parent: "settings",
-  },
   // "Hồ Sơ" = ĐÚNG tiêu đề trang đang có (`app/(dashboard)/profile/_components/ProfileClient.tsx`, PageHeader) — không phải
   // "Hồ sơ cá nhân" owner duyệt (08-12: nếu trang đã có chữ tiếng Việt thì dùng đúng chữ đó, ghi lệch; chờ owner chốt).
   profile: {
