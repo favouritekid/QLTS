@@ -27,7 +27,7 @@ import {
   CommandGroup,
   CommandInput,
   CommandItem,
-  CommandList,
+  CommandList as DanhSach,
 } from "@/components/ui/command";
 import {
   Popover,
@@ -375,7 +375,7 @@ function ComboboxVariant({
               native touch scroll works on mobile. Verified @375px.
               Lượt 6: vùng cuộn này nay là `CommandList` (MỘT vùng cuộn duy nhất; `overflow-y-auto` có sẵn ở `ui/command.tsx`,
               `max-h-[350px]` đè `max-h-[300px]` mặc định qua twMerge) — sự kiện chặn vẫn đặt ĐÚNG vùng cuộn. */}
-          <CommandList
+          <DanhSach
             className="max-h-[350px] overscroll-contain"
             onTouchMove={(e) => e.stopPropagation()}
             onWheel={(e) => e.stopPropagation()}
@@ -451,7 +451,7 @@ function ComboboxVariant({
                 </CommandGroup>
               );
             })}
-          </CommandList>
+          </DanhSach>
         </Command>
       </PopoverContent>
     </Popover>
