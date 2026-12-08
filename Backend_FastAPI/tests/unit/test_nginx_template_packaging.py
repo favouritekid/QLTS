@@ -4250,7 +4250,7 @@ def _lenh_trong_khoi(van_ban: str, van_thoat: str | None = None) -> list[tuple[i
             continue
         if not trong:
             continue
-        phan, nhay, dau_tu, noi_tiep = _quet_dong_lenh(d, nhay, dau_tu)
+        phan, nhay, dau_tu, noi_tiep = _quet_dong_lenh(d, None, dau_tu)
         if dau is None:
             dau = so
         if van_thoat and van_thoat in d and phan.strip():
