@@ -562,6 +562,10 @@ def is_secret_name(name) -> bool:
     """Tên (trường / alias / tham số / lớp) mang BÍ MẬT — theo PHẦN TỪ, không theo chuỗi con."""
     if not isinstance(name, str):
         return False
+    low = name.lower()
+    return any(p in low for p in SECRET_NAME_PARTS) or any(
+        "_".join(s) in low for s in SECRET_NAME_PART_SEQUENCES
+    )
     forms = [_part_forms(p) for p in _name_parts(name)]
     if any(f & SECRET_NAME_PARTS for f in forms):
         return True
