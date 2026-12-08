@@ -1450,7 +1450,13 @@ def _lenh_trong_khoi(van_ban: str) -> list:
     """[(số dòng đầu, chỉ số khối ```, lệnh)] — chỉ dòng TRONG khối mã; nối ``\\``; bỏ dòng chú thích và chú thích cuối dòng
     (``\\s+#``, như ``_lenh_ghep_trong_tai_lieu``). KHÁC ``_lenh_noi_dong``: GIỮ phần trong nháy — phép so
     (``"$TAG_BE" = "$TRUOC_BE"``, ``'{{.Id}}'``) nằm trong nháy, lệnh bọc trong ``ssh prod '…'`` cũng vậy (NỢ Codex L2 lượt 1).
-    KHÔNG bỏ dòng có "..." và KHÔNG có van thoát nào (bản trước bỏ qua mọi dòng có "..." ⇒ lọt)."""
+    KHÔNG bỏ dòng có "..." và KHÔNG có van thoát nào (bản trước bỏ qua mọi dòng có "..." ⇒ lọt).
+
+    NỢ Codex rà nợ ``--no-deps`` mục 4 — đọc như bash: dòng chú thích (cột 0 hay thụt đầu dòng) chen giữa lệnh đang nối ``\\``
+    KẾT THÚC lệnh ấy (``\\``-xuống-dòng nối dòng chú thích vào lệnh, ``#`` chú thích tới hết dòng) — dòng sau là lệnh KHÁC.
+    ``\\`` đứng trước chú thích cuối dòng (``… \\  # ghi chú``) chỉ thoát dấu cách, KHÔNG nối. Bản trước vẫn nối dòng sau vào lệnh
+    ⇒ ``--no-deps`` / ``--no-build`` nằm sau chú thích (bash không bao giờ chạy chúng cùng ``up``) vẫn được tính ⇒ guard xanh sai.
+    Một bộ đọc chung cho cả guard (d) lẫn vế ``--no-deps`` (§7)."""
     ra, trong, khoi, dem, dau = [], False, 0, "", None
     for so, d in enumerate(van_ban.splitlines(), 1):
         if d.lstrip().startswith("```"):
@@ -1460,14 +1466,22 @@ def _lenh_trong_khoi(van_ban: str) -> list:
             khoi += 0 if trong else 1
             trong = not trong
             continue
-        if not trong or d.lstrip().startswith("#"):
+        if not trong:
             continue
-        d = re.split(r"\s+#", d, maxsplit=1)[0].rstrip()
+        if d.lstrip().startswith("#"):
+            if dem.strip():  # chú thích chen giữa lệnh nối ⇒ lệnh đóng ở đây
+                ra.append((dau, khoi, re.sub(r"\s+", " ", dem).strip()))
+            dem, dau = "", None
+            continue
+        phan = re.split(r"\s+#", d, maxsplit=1)
+        d = phan[0].rstrip()
         if dau is None:
             dau = so
-        if d.endswith("\\"):
+        if d.endswith("\\") and len(phan) == 1:
             dem += d[:-1] + " "
             continue
+        if d.endswith("\\"):  # `\` trước chú thích cuối dòng: thoát dấu cách, lệnh kết thúc ở dòng này
+            d = d[:-1]
         lenh = re.sub(r"\s+", " ", dem + d).strip()
         if lenh:
             ra.append((dau, khoi, lenh))
@@ -1482,6 +1496,8 @@ _DOI_TAG_DOCKER = re.compile(
 )
 _DOI_TAG_COMPOSE = re.compile(r"\bdocker\s+compose\b[^;&|)]*?\s(?:build|pull)(?![\w-])(?P<dv>[^;&|)]*)")
 _GAN_BIEN = re.compile(r"^\s*(?:export\s+|local\s+|readonly\s+)?(?P<bien>[A-Za-z_]\w*)=")
+#: Mở rộng shell trong một token (``$DV``, ``"$DV"``, ``${DV}``, ``$(…)``, backtick) — tên ấy KHÔNG đọc tĩnh được.
+_MO_RONG_SHELL = re.compile(r"[$`]")
 
 
 def _co_the_doi_tag(lenh: str, dv: str) -> bool:
@@ -1490,7 +1506,8 @@ def _co_the_doi_tag(lenh: str, dv: str) -> bool:
         return not ten or ("qlts-" + dv) in ten  # không đọc ra tên ảnh ⇒ coi như chạm mọi tag
     for m in _DOI_TAG_COMPOSE.finditer(lenh):
         ds = [t.strip("'\"") for t in m.group("dv").split() if not t.startswith("-")]
-        if not ds or dv in ds:
+        # tên qua biến (`build "$DV"`) không đọc tĩnh được ⇒ coi như chạm mọi tag (NỢ Codex rà nợ `--no-deps` mục 5, §6)
+        if not ds or dv in ds or any(_MO_RONG_SHELL.search(t) for t in ds):
             return True
     return False
 
@@ -1513,15 +1530,28 @@ def _goi_script_doi_anh(lenh: str) -> bool:
     return False
 
 
+def _ten_dich_vu_up(doi_so: list, tap: set, n) -> set:
+    """Dịch vụ trong ``tap`` mà đối số của ``up`` nhắm tới — ``n._service_cua_up`` (không tên = MỌI dịch vụ; bỏ giá trị của cờ
+    có giá trị) CỘNG: một token ở VỊ TRÍ tên dịch vụ mang mở rộng shell ⇒ MỌI dịch vụ trong ``tap`` (fail-closed).
+
+    NỢ Codex rà nợ ``--no-deps`` mục 5: ``up -d --no-build "$DV"`` / ``${DV}`` / backtick / ``$(…)`` trước đây không đọc ra dịch
+    vụ nào ⇒ cả guard (d) lẫn vế ``--no-deps`` bỏ qua lệnh. Giá trị của cờ (``--wait-timeout "$T"``) KHÔNG phải tên dịch vụ ⇒
+    không mở rộng (vị trí tên do CHÍNH ``n._service_cua_up`` quyết, không chép lại luật bỏ cờ). MỘT chỗ cho cả hai guard."""
+    dong = {t for t in doi_so if _MO_RONG_SHELL.search(t)}
+    if n._service_cua_up(doi_so, dong):  # rỗng khi không có tên nào (đã là MỌI dịch vụ) hoặc không tên nào động
+        return set(tap)
+    return n._service_cua_up(doi_so, set(tap))
+
+
 def _dich_vu_cua_up(lenh: str, n):
-    """Dịch vụ ứng dụng mà một lệnh ``docker compose … up`` chạm (``up`` không tên dịch vụ = MỌI dịch vụ); không phải ``up`` ⇒
-    ``None``. MỘT chỗ đọc cho cả bộ dò ``up`` lẫn mốc "``up`` gần nhất" của ``_co_so_tag_truoc``."""
+    """Dịch vụ ứng dụng mà một lệnh ``docker compose … up`` chạm (``up`` không tên dịch vụ = MỌI dịch vụ; tên qua biến = MỌI
+    dịch vụ); không phải ``up`` ⇒ ``None``. MỘT chỗ đọc cho cả bộ dò ``up`` lẫn mốc "``up`` gần nhất" của ``_co_so_tag_truoc``."""
     # "..." viết tắt cờ đứng giữa `docker compose` và `up` làm bộ dò lệnh con dừng sớm ⇒ bỏ token ấy trước khi dò.
     doi_so = n._doi_so_lenh_up(re.sub(r"(?<!\S)(?:\.\.\.|…)(?!\S)", " ", lenh))
     if doi_so is None:
         return None
     doi_so = [t.strip("'\"") for t in doi_so]  # lệnh bọc trong `ssh prod '…'`: token cuối mang dấu nháy
-    return doi_so, sorted(n._service_cua_up(doi_so, set(BON_DV)))
+    return doi_so, sorted(_ten_dich_vu_up(doi_so, set(BON_DV), n))
 
 
 def _la_moc_doi_container(lenh: str, dv: str, n) -> bool:
@@ -1732,6 +1762,29 @@ _MAU_UP = [
     ("r-hai-up-hai-phep-so", _KHOI % (_SACH + "\n" + _SACH), None),
     ("r2-up-dich-vu-khac-khong-dung-phep-so", _KHOI % _SACH.replace(
         _UP_NB, _F + " --profile candidate up -d --no-deps nginx-candidate\n" + _UP_NB), None),
+    # NỢ Codex rà nợ `--no-deps` mục 4 — chú thích chen giữa lệnh nối `\`: bash đóng lệnh ở chú thích ⇒ `--no-build` sau nó
+    # KHÔNG thuộc `up` (tên dịch vụ đặt TRƯỚC chú thích để phép so TAG của backend vẫn khớp — chỉ thiếu `--no-build`).
+    ("s-chu-thich-thut-dau-chen-giua-noi-dong", _KHOI % _SACH.replace(
+        _UP_NB, _F + " up -d --no-deps --wait backend \\\n    # ghi chú\n    --no-build"), _THIEU_NB),
+    ("s2-chu-thich-cot-0-chen-giua-noi-dong", _KHOI % _SACH.replace(
+        _UP_NB, _F + " up -d --no-deps --wait backend \\\n# ghi chú\n    --no-build"), _THIEU_NB),
+    ("s3-gach-truoc-chu-thich-cuoi-dong-khong-noi", _KHOI % _SACH.replace(
+        _UP_NB, _F + " up -d --no-deps --wait backend \\  # ghi chú\n    --no-build"), _THIEU_NB),
+    ("sach-chu-thich-dung-truoc-lenh-noi", _KHOI % _SACH.replace(
+        _UP_NB, "# ghi chú\n" + _F + " up -d --no-deps \\\n    --no-build --wait backend"), None),
+    ("sach-chu-thich-cuoi-dong-sau-lenh-noi-hoan-chinh", _KHOI % _SACH.replace(
+        _UP_NB, _F + " up -d --no-deps \\\n    --no-build --wait backend  # ghi chú"), None),
+    # NỢ Codex rà nợ `--no-deps` mục 5 — tên dịch vụ qua biến ⇒ MỌI dịch vụ: phép so chỉ có cho backend ⇒ thiếu cho ba dịch vụ kia.
+    ("t-ten-dich-vu-qua-bien-nhay-kep", _KHOI % _SACH.replace("--wait backend", '--wait "$DV"'), _THIEU_SO),
+    ("t2-ten-dich-vu-ngoac-nhon", _KHOI % _SACH.replace("--wait backend", "--wait ${DV}"), _THIEU_SO),
+    ("t3-ten-dich-vu-backtick", _KHOI % _SACH.replace("--wait backend", "--wait `cat dv.txt`"), _THIEU_SO),
+    ("t4-ten-dich-vu-lenh-con", _KHOI % _SACH.replace("--wait backend", "--wait $(cat dv.txt)"), _THIEU_SO),
+    ("t5-compose-build-ten-qua-bien-giua-so-va-up", _KHOI % _SACH.replace(
+        _UP_NB, _F + ' build "$DV"\n' + _UP_NB), _THIEU_SO),
+    ("t6-compose-build-backtick-giua-so-va-up", _KHOI % _SACH.replace(
+        _UP_NB, _F + " build `cat dv.txt`\n" + _UP_NB), _THIEU_SO),
+    ("sach-bien-o-gia-tri-co-khong-phai-ten", _KHOI % _SACH.replace(
+        "--wait backend", '--wait --wait-timeout "$T" backend'), None),
 ]
 
 
@@ -1777,3 +1830,149 @@ def test_b27_xv_bo_do_up_ung_dung_mau(ten, van_ban, ly_do):
         assert pham == [], (ten, pham)
     else:
         assert pham and all(ly_do in p for p in pham), (ten, ly_do, pham)
+
+
+# --- B27[xv] NỢ 7 Codex L2 lượt 3 (owner 07-12) — `up` gõ tay chạm dịch vụ ứng dụng phải mang `--no-deps` --------------------
+def _phu_thuoc_bac_cau() -> dict:
+    """{dịch vụ: tập dịch vụ nó phụ thuộc BẮC CẦU theo ``depends_on``} — đọc ``docker-compose.yml`` bằng ``yaml.safe_load``
+    (giải merge key: ``nginx`` lấy cấu hình qua anchor). MỘT nguồn: đồ thị lấy từ tệp Compose, không chép tay."""
+    sv = yaml.safe_load(_doc(DUONG_COMPOSE))["services"]
+    truc_tiep = {}
+    for ten, cau in sv.items():
+        d = (cau or {}).get("depends_on") or []
+        truc_tiep[ten] = set(d) if isinstance(d, (dict, list)) else set()
+    kin = {}
+    for ten, dau in truc_tiep.items():
+        da, cho = set(), list(dau)
+        while cho:
+            x = cho.pop()
+            if x not in da:
+                da.add(x)
+                cho.extend(truc_tiep.get(x, ()))
+        kin[ten] = da
+    return kin
+
+
+#: Ngoại lệ ĐÓNG của vế ``--no-deps`` — (tên tệp, lệnh ``up`` NGUYÊN VĂN đã gộp khoảng trắng) ➜ lý do; mỗi cặp gặp ĐÚNG MỘT
+#: lần. CHỈ được là cặp mà ``_NGOAI_LE_UP_UNG_DUNG`` đã miễn CẢ HAI vế (ca thật khoá điều này) — không mở cửa mới.
+_MIEN_NO_DEPS = {
+    # Bật cả hệ LẦN ĐẦU: lệnh đã ghi TÊN mọi phụ thuộc (postgres redis backend …) ⇒ `--no-deps` không bớt được dịch vụ nào,
+    # lại có thể khiến Compose bỏ thứ tự chờ `service_healthy` giữa chúng [SUY]. Chỉ hợp lệ khi CHƯA có container backend:
+    # dòng chặn `_CHAN_HE_DANG_CHAY` đứng ngay trước — guard (d) (`…_phai_no_build_va_so_tag`) canh vế ấy.
+    ("PRODUCTION_DEPLOY_GUIDE.md", _UP_CA_HE): "bat-ca-he-lan-dau",
+    ("CLAUDE.md", _UP_CA_HE): "bat-ca-he-lan-dau",
+    # DEV (không `-f`, Compose tự nạp docker-compose.override.yml): không phải lệnh production, không có tag ứng viên nào.
+    ("CLAUDE.md", "docker compose up -d"): "dev",
+}
+_THIEU_NO_DEPS = "thiếu `--no-deps`"
+
+
+def _up_thieu_no_deps(van_ban: str, ten_tep: str) -> tuple:
+    """Mọi ``docker compose … up`` trong khối mã mà tập dịch vụ nó dựng — dịch vụ có tên (không tên = MỌI dịch vụ) CỘNG phụ
+    thuộc bắc cầu theo ``depends_on`` — chạm backend / celery-worker / celery-beat / frontend phải mang ``--no-deps`` trong
+    ĐỐI SỐ CỦA CHÍNH lệnh ``up`` ấy: ``--no-deps`` của lệnh khác cùng dòng / cùng khối KHÔNG tính.
+
+    NỢ 7 Codex L2 lượt 3: celery-worker, celery-beat, frontend (và nginx, certbot) phụ thuộc backend; guard (d) chỉ đòi phép
+    so TAG cho dịch vụ CÓ TÊN trong lệnh. ``up`` thiếu ``--no-deps`` thì Compose dựng kèm phụ thuộc — và có thể dựng LẠI nó khi
+    lệch, kể cả lệch vì tag đã dời [SUY theo tài liệu Compose; PHẢI-ĐO trên Compose của VPS] ⇒ backend lên ảnh ứng viên rồi
+    tự ``alembic upgrade head`` (rủi ro Q2 qua cửa sau).
+    → (phạm, ngoại lệ đã gặp, số ``up`` chạm dịch vụ ứng dụng, số ``up`` ấy có ``--no-deps``)."""
+    n = _nguon_chung()
+    kin = _phu_thuoc_bac_cau()
+    pham, gap, so_up, so_co = [], [], 0, 0
+    for so, _, l in _lenh_trong_khoi(van_ban):
+        up = _dich_vu_cua_up(l, n)
+        if up is None:
+            continue
+        doi_so = up[0]
+        co_ten = _ten_dich_vu_up(doi_so, set(kin), n)
+        cham = sorted({d for s in co_ten for d in kin[s] | {s}} & set(BON_DV))
+        if not cham:
+            continue
+        so_up += 1
+        if "--no-deps" in doi_so:
+            so_co += 1
+            continue
+        khoa = (ten_tep, l)
+        if khoa in _MIEN_NO_DEPS:
+            gap.append(khoa)
+            continue
+        pham.append("%s: `up` %s chạm dịch vụ ứng dụng %s mà %s trong đối số của chính nó — Compose dựng kèm (có thể dựng "
+                    "LẠI) phụ thuộc: backend lên ảnh của tag rồi tự chạy migration" % (
+                        "%s:%d" % (ten_tep, so), sorted(co_ten) if len(co_ten) < len(kin) else "(mọi dịch vụ)",
+                        ", ".join(cham), _THIEU_NO_DEPS))
+    return pham, gap, so_up, so_co
+
+
+def test_b27_xv_up_go_tay_cham_ung_dung_phai_no_deps():
+    """NỢ 7 Codex L2 lượt 3 — MỘT bất biến: ``up`` gõ tay chạm dịch vụ ứng dụng (trực tiếp hoặc qua ``depends_on``) mang
+    ``--no-deps``. Hai vế ``--no-build`` + so TAG là việc của ``…_phai_no_build_va_so_tag`` (không gộp, để lý do đỏ rõ)."""
+    pham, gap, so_up, so_co = [], [], 0, 0
+    for duong in TAI_LIEU_LENH_TAY:
+        assert duong.is_file(), "thiếu %s" % duong
+        p, g, u, c = _up_thieu_no_deps(_doc(duong), duong.name)
+        pham, gap, so_up, so_co = pham + p, gap + g, so_up + u, so_co + c
+    assert not pham, "`up` gõ tay chạm dịch vụ ứng dụng thiếu `--no-deps`:\n  " + "\n  ".join(pham)
+    # neo (đếm 07-12: 11 `up` chạm dịch vụ ứng dụng — 8 có `--no-deps`: RUNBOOK 5, CLAUDE.md 1, GUIDE 2; 3 ngoại lệ)
+    assert so_up >= 10 and so_co >= 8, "bộ đọc đã mù: %d `up` chạm dịch vụ ứng dụng, %d có --no-deps" % (so_up, so_co)
+    assert sorted(gap) == sorted(_MIEN_NO_DEPS), "ngoại lệ --no-deps phải gặp ĐÚNG MỘT lần mỗi cặp: %s" % gap
+    hai_ve = {k: _NGOAI_LE_UP_UNG_DUNG.get(k) for k in _MIEN_NO_DEPS}
+    assert all(v in ("ca-hai-ve-khi-chua-co-he", "ca-hai-ve") for v in hai_ve.values()), (
+        "ngoại lệ --no-deps chỉ được là cặp guard (d) đã miễn CẢ HAI vế: %s" % hai_ve
+    )
+
+
+_SACH_CW = _SACH.replace("qlts-backend", "qlts-celery-worker").replace("--wait backend", "--wait celery-worker")
+_TIEN_CW = _SACH_CW.rsplit("\n", 1)[0]  # phép so TAG ↔ container của celery-worker (bỏ dòng `up`)
+_UP_CW_THIEU_ND = _F + " up -d --no-build --wait celery-worker"
+_RUN_ND = _F + " run --rm --no-deps backend alembic current"
+#: (tên, tên tệp, văn bản, lý do đỏ — None = sạch). Mỗi mẫu âm có ĐÚNG MỘT dòng phạm, ở dòng ``up``; a / c / d có đủ
+#: ``--no-build`` + phép so TAG (guard (d) hai vế XANH) ⇒ chỉ thiếu ``--no-deps``. Ngoại lệ tính theo TÊN TỆP ⇒ mẫu
+#: "sach-mien-…" đặt tên "CLAUDE.md".
+_MAU_NO_DEPS = [
+    ("sach-lenh-that-no-deps-no-build", "mau.md", _KHOI % _SACH, None),
+    ("sach-celery-worker-co-phep-so-va-no-deps", "mau.md", _KHOI % _SACH_CW, None),
+    ("sach-ssh-boc-nhay", "mau.md", _KHOI % ("ssh prod 'cd /opt/qlts && " + _UP_NB + "'"), None),
+    ("sach-up-postgres-redis-khong-cham-ung-dung", "mau.md", _KHOI % (_F + " up -d --wait postgres redis"), None),
+    ("sach-nginx-candidate-khong-phu-thuoc", "mau.md",
+     _KHOI % (_F + " --profile candidate up -d --force-recreate nginx-candidate"), None),
+    ("sach-mien-bat-ca-he-dung-tep", "CLAUDE.md", _KHOI % (_CHAN_HE_DANG_CHAY + "\n" + _UP_CA_HE), None),
+    ("a-celery-worker-co-phep-so-thieu-no-deps", "mau.md", _KHOI % _SACH_CW.replace(" --no-deps", ""), _THIEU_NO_DEPS),
+    ("b-up-khong-ten-dich-vu-thieu-no-deps", "mau.md", _KHOI % (_F + " up -d --no-build --wait"), _THIEU_NO_DEPS),
+    ("c-no-deps-o-lenh-khac-cung-dong", "mau.md", _KHOI % (_TIEN_CW + "\n" + _RUN_ND + " && " + _UP_CW_THIEU_ND),
+     _THIEU_NO_DEPS),
+    ("d-no-deps-o-lenh-khac-cung-khoi", "mau.md", _KHOI % (_TIEN_CW + "\n" + _RUN_ND + "\n" + _UP_CW_THIEU_ND),
+     _THIEU_NO_DEPS),
+    ("e-up-nginx-keo-backend-frontend", "mau.md", _KHOI % (_F + " up -d --no-build nginx"), _THIEU_NO_DEPS),
+    ("f-bat-ca-he-o-tep-khong-mien", "mau.md", _KHOI % (_CHAN_HE_DANG_CHAY + "\n" + _UP_CA_HE), _THIEU_NO_DEPS),
+    # NỢ Codex rà nợ `--no-deps` mục 4 — `--no-deps` đứng SAU chú thích chen giữa lệnh nối: bash không chạy nó cùng `up`.
+    ("g-chu-thich-thut-dau-chen-giua-noi-dong", "mau.md",
+     _KHOI % (_TIEN_CW + "\n" + _UP_CW_THIEU_ND + " \\\n    # ghi chú\n    --no-deps"), _THIEU_NO_DEPS),
+    ("g2-chu-thich-cot-0-chen-giua-noi-dong", "mau.md",
+     _KHOI % (_TIEN_CW + "\n" + _UP_CW_THIEU_ND + " \\\n# ghi chú\n    --no-deps"), _THIEU_NO_DEPS),
+    ("g3-gach-truoc-chu-thich-cuoi-dong-khong-noi", "mau.md",
+     _KHOI % (_TIEN_CW + "\n" + _UP_CW_THIEU_ND + " \\  # ghi chú\n    --no-deps"), _THIEU_NO_DEPS),
+    ("sach-chu-thich-dung-truoc-lenh-noi", "mau.md",
+     _KHOI % (_TIEN_CW + "\n# ghi chú\n" + _F + " up -d --no-build \\\n    --no-deps --wait celery-worker"), None),
+    ("sach-chu-thich-cuoi-dong-sau-lenh-hoan-chinh", "mau.md", _KHOI % (_SACH_CW + "  # ghi chú"), None),
+    # NỢ Codex rà nợ `--no-deps` mục 5 — tên dịch vụ qua biến ⇒ MỌI dịch vụ ⇒ chạm dịch vụ ứng dụng.
+    ("h-ten-dich-vu-qua-bien-nhay-kep", "mau.md", _KHOI % (_F + ' up -d --no-build --wait "$DV"'), _THIEU_NO_DEPS),
+    ("h2-ten-dich-vu-ngoac-nhon", "mau.md", _KHOI % (_F + " up -d --no-build --wait ${DV}"), _THIEU_NO_DEPS),
+    ("h3-ten-dich-vu-backtick", "mau.md", _KHOI % (_F + " up -d --no-build --wait `cat dv.txt`"), _THIEU_NO_DEPS),
+    ("h4-ten-dich-vu-lenh-con", "mau.md", _KHOI % (_F + " up -d --no-build --wait $(cat dv.txt)"), _THIEU_NO_DEPS),
+    ("sach-ten-qua-bien-co-no-deps", "mau.md", _KHOI % (_F + ' up -d --no-deps --no-build --wait "$DV"'), None),
+    ("sach-bien-o-gia-tri-co-khong-phai-ten", "mau.md",
+     _KHOI % (_F + ' up -d --no-build --wait-timeout "$T" postgres redis'), None),
+]
+
+
+@pytest.mark.parametrize("ten,ten_tep,van_ban,ly_do", _MAU_NO_DEPS, ids=[c[0] for c in _MAU_NO_DEPS])
+def test_b27_xv_bo_do_no_deps_mau(ten, ten_tep, van_ban, ly_do):
+    pham, gap, _, _ = _up_thieu_no_deps(van_ban, ten_tep)
+    assert gap == ([(ten_tep, _UP_CA_HE)] if ten.startswith("sach-mien-") else []), (ten, gap)
+    if ly_do is None:
+        assert pham == [], (ten, pham)
+        return
+    dong_up = [i for i, d in enumerate(van_ban.splitlines(), 1) if "docker compose" in d and re.search(r"\bup\b", d)]
+    assert len(pham) == 1 and ly_do in pham[0] and pham[0].startswith("%s:%d: " % (ten_tep, dong_up[-1])), (
+        ten, ly_do, dong_up, pham)

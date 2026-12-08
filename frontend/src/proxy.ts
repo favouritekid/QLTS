@@ -494,8 +494,9 @@ export async function proxy(request: NextRequest) {
 
   // `/dashboard` là bí danh "trang chủ" chung (logo, "Về trang chính", đích sau cứu phiên…). Vai nào có trang chủ KHÁC
   // `/dashboard` thì bị rẽ đi đúng MỘT lần, theo bảng duy nhất `homePathForRole` — Cộng tác viên, cán bộ, Kế toán, vai
-  // "user" và vai lạ (K6: trước đây hai vai cuối rơi vào `dashboard/page.tsx` rồi "Không có quyền truy cập"). Admin /
-  // Quản lý ở lại. Điều kiện `home !== DASHBOARD_PATH` là điểm dừng: bỏ nó thì Admin tự đẩy mình về chính nó (vòng).
+  // "user" và vai lạ (K6: trước đây hai vai cuối rơi vào `dashboard/page.tsx` rồi "Không có quyền truy cập"), và từ owner
+  // 05-12-2026 (a) cả Quản lý (→ `/dashboard/officer`: trang `/dashboard` gọi thống kê người dùng mà máy chủ trả 403 cho Quản lý).
+  // Chỉ Admin ở lại. Điều kiện `home !== DASHBOARD_PATH` là điểm dừng: bỏ nó thì Admin tự đẩy mình về chính nó (vòng).
   if (pathname === DASHBOARD_PATH) {
     const home = homePathForRole(payload.role);
     if (home !== DASHBOARD_PATH) {
