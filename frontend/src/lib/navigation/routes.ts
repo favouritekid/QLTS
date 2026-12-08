@@ -103,7 +103,7 @@ export const routes: Record<string, RouteConfig> = {
   },
   settingsNotifications: {
     path: "/settings/notifications",
-    label: "Cài đặt thông báo",
+    label: "Thông báo",
     parent: "settings",
   },
   profile: {
