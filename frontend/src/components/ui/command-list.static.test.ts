@@ -5,24 +5,35 @@
  * `selectFirstItem`, phím mũi tên và Enter đều dựa vào nó. Ba bộ `Smart*` đặt `CommandItem` trong `CommandGroup` trực tiếp dưới `Command`
  * (không `CommandList`) nên KHÔNG mục nào được `aria-selected` — mũi tên / Enter không làm gì, chỉ chuột chọn được; lỗi nằm im ở production
  * và chỉ lộ khi lượt 5 viết ca bàn phím. Sau khi sửa (lượt 6) còn hai nơi cùng lỗi (`CollaboratorDialog`, `DocumentTypesSelector`) — rà
- * toàn `frontend/src` mới thấy. Khoá này để tệp VIẾT SAU không tái phạm: tệp có `<CommandItem` mà thiếu `<CommandList>` ⇒ ĐỎ.
+ * toàn `frontend/src` mới thấy (`DocumentTypesSelector` đã xoá ở đợt dọn mã chết 08-12). Khoá này để tệp VIẾT SAU không tái phạm: tệp có
+ * `<CommandItem` mà thiếu `<CommandList>` ⇒ ĐỎ.
  *
  * Ba luật (mỗi luật một ca; chỉ đọc MÃ SẢN PHẨM — bỏ tệp test, `test/`, `mocks/`, `.d.ts`; bỏ chú thích trước khi đếm):
  *  - r1: tệp có `<CommandItem` ⇒ phải có `<CommandList`;
  *  - r2: tệp có `<CommandItem` và ĐÃ có `<CommandList` ⇒ số `<CommandList` ≥ số `<Command` gốc (tệp dựng hai ô chọn mà một ô thiếu danh sách
  *        không lọt qua r1). Biểu tượng `Command` của lucide cũng khớp `<Command ` — gặp ở tệp có ô chọn thì đổi tên khi import
  *        (`Command as CommandIcon`);
- *  - r3: `<CommandGroup>` KHÔNG mang `max-h-` / `overflow-` — vùng cuộn duy nhất của ô chọn là `CommandList` (`ui/command.tsx` đã có
- *        `max-h-[300px] overflow-y-auto`); hai vùng cuộn lồng nhau làm cuộn trên điện thoại kẹt.
+ *  - r3: vùng cuộn duy nhất của ô chọn là `CommandList` (`ui/command.tsx` đã có `max-h-[300px] overflow-y-auto`); hai vùng cuộn lồng nhau làm
+ *        cuộn trên điện thoại kẹt. Vi phạm khi (a) `<CommandGroup>` mang `max-h-` / `overflow-`, hoặc (b) MỘT thẻ bất kỳ nằm BÊN TRONG `CommandList`
+ *        (giữa thẻ mở và thẻ đóng của nó, không tính thẻ mở của chính danh sách) mang `overflow-auto|scroll` / `overflow-y-auto|scroll`
+ *        (nợ 2, Codex 08-12). `overflow-hidden` / `overflow-x-*` không tạo vùng cuộn dọc nên không tính.
+ *
+ * Nợ 2 (Codex 08-12, gói dọn) — ba lối LỌT của bản lượt 6 nay đã bắt: (1) `CommandItem` nhập dưới tên khác (`CommandItem as Dong`, hoặc
+ * `import * as UI from ".../command"` rồi `<UI.CommandItem`) — tên nhập được dò từ câu `import` của MÔ-ĐUN lớp bọc (`@/components/ui/command`,
+ * `../ui/command`, `./command`); (2) dựng thẳng cmdk (`import { Command as CommandPrimitive } from "cmdk"` rồi `<CommandPrimitive.Item`, `.List`, gốc
+ * `<CommandPrimitive`); (3) `div` (hay thẻ bất kỳ) tự cuộn trong `CommandList` — r3(b). Tệp `components/ui/command.tsx` (định nghĩa các lớp bọc, mỗi lớp
+ * một phần tử, không dựng ô chọn) được miễn đúng ở lối (2).
  *
  * Giới hạn đã biết (KHÔNG đọc quá): khoá đếm theo TỆP, không kiểm lexical `<CommandItem>` nằm TRONG `<CommandList>` (không thể: `CommandPalette`
  * dựng mục ở hàm `renderItem` ngoài danh sách rồi gọi bên trong). Một `CommandGroup` đặt NGOÀI `CommandList` trong tệp đã có `CommandList`
- * lọt khoá — chỉ ca hành vi (`*.trung-nhan.test.tsx`) canh được ở các ô có ca bàn phím. Hai ô `CollaboratorDialog` / `DocumentTypesSelector`
- * chưa có ca hành vi riêng: khoá này là guard DUY NHẤT của chúng.
+ * lọt khoá — chỉ ca hành vi (`*.trung-nhan.test.tsx`) canh được ở các ô có ca bàn phím. `CollaboratorDialog` có ca bàn phím riêng
+ * (`CollaboratorDialog.ban-phim.test.tsx`). r3(b) chỉ thấy lớp nằm NGAY trong thẻ mở; `className` đặt qua biến (`const cls = "overflow-y-auto"`),
+ * thẻ nằm trong hàm `renderItem` ngoài danh sách, hay `[&_x]:overflow-y-auto` thì lọt. Dò theo văn bản (không cây cú pháp): chuỗi chứa `import ... from`
+ * hay `<Danh` trong câu chữ có thể báo nhầm (chưa gặp).
  *
- * Biến thể phá dự kiến: gỡ `CommandList` khỏi một ô chọn ⇒ r1 ĐỎ; thêm tệp mới có `CommandItem` không `CommandList` ⇒ r1 ĐỎ; `<CommandList` chỉ còn
- * trong chú thích ⇒ r1 ĐỎ (m2 canh bộ bỏ chú thích); một tệp hai ô chọn, một ô mất `CommandList` ⇒ r2 ĐỎ; thêm `overflow-auto` / `max-h-` vào
- * `CommandGroup` ⇒ r3 ĐỎ.
+ * Biến thể phá dự kiến: gỡ `CommandList` khỏi một ô chọn ⇒ r1 ĐỎ; thêm tệp mới có `CommandItem` không `CommandList` ⇒ r1 ĐỎ (kể cả khi `CommandItem` nhập
+ * dưới tên khác hay là `CommandPrimitive.Item`); `<CommandList` chỉ còn trong chú thích ⇒ r1 ĐỎ (m2 canh bộ bỏ chú thích); một tệp hai ô chọn, một ô
+ * mất `CommandList` ⇒ r2 ĐỎ; thêm `overflow-auto` / `max-h-` vào `CommandGroup`, hoặc một `div overflow-y-auto` trong `CommandList` ⇒ r3 ĐỎ.
  */
 import fs from "node:fs"
 import path from "node:path"
@@ -93,27 +104,140 @@ export interface PhamQuy {
   r3: boolean
 }
 
-/** Đếm trên mã đã bỏ chú thích; trả về luật nào bị vi phạm (r1 và r2 không bao giờ cùng đỏ). */
-export function phamQuy(maGoc: string): PhamQuy {
-  const ma = boChuThich(maGoc)
-  const soMuc = (ma.match(/<CommandItem/g) ?? []).length
-  const soDanhSach = (ma.match(/<CommandList(?=[\s>/])/g) ?? []).length
-  const soGoc = (ma.match(/<Command(?=[\s>/])/g) ?? []).length
-  let r3 = false
-  for (const m of ma.matchAll(/<CommandGroup(?=[\s>/])/g)) {
-    if (/(?:^|[\s"'`:])(?:max-h|overflow)-/.test(theMo(ma, m.index ?? 0))) r3 = true
+/** Mô-đun lớp bọc của dự án (`@/components/ui/command`, `../ui/command`, `./command`) — phân biệt với `cmdk` gốc. */
+const LA_MO_DUN_LOP_BOC = /(?:^|\/)command$/
+/**
+ * Tệp ĐỊNH NGHĨA các lớp bọc (`CommandItem` = một `CommandPrimitive.Item`, …): mỗi lớp bọc đúng một phần tử, không dựng ô chọn nên không áp luật
+ * dựng thẳng cmdk gốc cho nó (nếu áp, `<CommandPrimitive` + `<CommandDialog><Command>` đếm hai gốc mà chỉ có một danh sách ⇒ r2 báo nhầm).
+ */
+const TEP_LOP_BOC = "components/ui/command.tsx"
+
+/** Tên CỤC BỘ mà một tệp dùng cho thành phần cmdk, đọc từ câu `import` (nợ 2: nhập dưới tên khác / dựng thẳng cmdk). */
+export interface TenNhap {
+  /** `CommandItem as X` từ mô-đun lớp bọc ⇒ X */
+  muc: string[]
+  /** `CommandList as X` ⇒ X */
+  danhSach: string[]
+  /** `Command as X` (lớp bọc) ⇒ X */
+  goc: string[]
+  /** `import * as NS from <lớp bọc>` ⇒ NS (dùng `<NS.CommandItem`, `<NS.CommandList`, `<NS.Command`) */
+  nsLopBoc: string[]
+  /** `Command as P` từ "cmdk" (kể cả `Command` không đổi tên) ⇒ P (dùng `<P`, `<P.Item`, `<P.List`) */
+  cmdkGoc: string[]
+}
+
+const thoat = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+/** Thẻ mở `<Ten` KẾT THÚC ở khoảng trắng / `>` / `/` (không ăn `<TenKhac`). */
+const moThe = (ten: string) => new RegExp(`<${thoat(ten)}(?=[\\s>/])`, "g")
+const demKhop = (ma: string, re: RegExp) => (ma.match(re) ?? []).length
+
+export function tenNhap(ma: string): TenNhap {
+  const ra: TenNhap = { muc: [], danhSach: [], goc: [], nsLopBoc: [], cmdkGoc: [] }
+  // Mệnh đề nhập chỉ gồm định danh, khoảng trắng, `{ } , *` — `import("x")` động không khớp, nên không kéo dài sang câu nhập kế tiếp.
+  for (const m of ma.matchAll(/import\s+((?:type\s+)?[\w$\s{},*]+?)\s+from\s*["']([^"']+)["']/g)) {
+    const menh = m[1]
+    const moDun = m[2]
+    const lopBoc = LA_MO_DUN_LOP_BOC.test(moDun)
+    if (!lopBoc && moDun !== "cmdk") continue
+    const ns = /\*\s+as\s+([\w$]+)/.exec(menh)
+    if (ns && lopBoc) ra.nsLopBoc.push(ns[1])
+    for (const dac of (/\{([^}]*)\}/.exec(menh)?.[1] ?? "").split(",")) {
+      const t = /^\s*(?:type\s+)?([\w$]+)(?:\s+as\s+([\w$]+))?\s*$/.exec(dac)
+      if (!t) continue
+      const goc = t[1]
+      const cucBo = t[2] ?? t[1]
+      if (lopBoc && cucBo !== goc) {
+        if (goc === "CommandItem") ra.muc.push(cucBo)
+        else if (goc === "CommandList") ra.danhSach.push(cucBo)
+        else if (goc === "Command") ra.goc.push(cucBo)
+      }
+      if (moDun === "cmdk" && goc === "Command") ra.cmdkGoc.push(cucBo)
+    }
   }
+  return ra
+}
+
+interface KetQuaDem {
+  soMuc: number
+  soDanhSach: number
+  soGoc: number
+  /** r3 (a): `CommandGroup` mang `max-h-` / `overflow-` */
+  nhomCuon: boolean
+  /** r3 (b): thẻ nằm TRONG danh sách mang `overflow-(y-)auto|scroll` */
+  trongDanhSachCuon: boolean
+}
+
+const TU_CUON_DOC = /(?:^|[\s"'`:])overflow(?:-y)?-(?:auto|scroll)(?![\w-])/
+
+/** Đếm trên mã đã bỏ chú thích (`rel` chỉ để miễn lối dựng thẳng cmdk cho tệp định nghĩa lớp bọc). */
+function dem(maGoc: string, rel: string): KetQuaDem {
+  const ma = boChuThich(maGoc)
+  const t = tenNhap(ma)
+  const cmdk = rel === TEP_LOP_BOC ? [] : t.cmdkGoc
+  const tong = (ds: string[], tao: (ten: string) => RegExp) => ds.reduce((n, ten) => n + demKhop(ma, tao(ten)), 0)
+
+  const soMuc =
+    demKhop(ma, /<CommandItem/g) +
+    tong(t.muc, moThe) +
+    tong(t.nsLopBoc, (ns) => moThe(`${ns}.CommandItem`)) +
+    tong(cmdk, (p) => moThe(`${p}.Item`))
+  const soDanhSach =
+    demKhop(ma, /<CommandList(?=[\s>/])/g) +
+    tong(t.danhSach, moThe) +
+    tong(t.nsLopBoc, (ns) => moThe(`${ns}.CommandList`)) +
+    tong(cmdk, (p) => moThe(`${p}.List`))
+  const soGoc =
+    demKhop(ma, /<Command(?=[\s>/])/g) +
+    tong(t.goc, moThe) +
+    tong(t.nsLopBoc, (ns) => moThe(`${ns}.Command`)) +
+    tong(cmdk.filter((p) => p !== "Command"), moThe)
+
+  let nhomCuon = false
+  for (const m of ma.matchAll(/<CommandGroup(?=[\s>/])/g)) {
+    if (/(?:^|[\s"'`:])(?:max-h|overflow)-/.test(theMo(ma, m.index ?? 0))) nhomCuon = true
+  }
+
+  // r3 (b): mọi thẻ mở GIỮA thẻ mở và thẻ đóng của một danh sách (bỏ thẻ mở của chính danh sách — nó được phép cuộn).
+  let trongDanhSachCuon = false
+  const tenDanhSach = [
+    "CommandList",
+    ...t.danhSach,
+    ...t.nsLopBoc.map((ns) => `${ns}.CommandList`),
+    ...cmdk.map((p) => `${p}.List`),
+  ]
+  for (const ten of tenDanhSach) {
+    for (const m of ma.matchAll(moThe(ten))) {
+      const batDau = m.index ?? 0
+      const thanDau = batDau + theMo(ma, batDau).length
+      const dong = ma.indexOf(`</${ten}>`, thanDau)
+      const vung = ma.slice(thanDau, dong === -1 ? ma.length : dong)
+      for (const the of vung.matchAll(/<[A-Za-z][\w.]*/g)) {
+        if (TU_CUON_DOC.test(theMo(vung, the.index ?? 0))) trongDanhSachCuon = true
+      }
+    }
+  }
+  return { soMuc, soDanhSach, soGoc, nhomCuon, trongDanhSachCuon }
+}
+
+/** Số `<CommandItem…>` của tệp (mọi cách nhập) — neo "quét THẤY ô chọn". */
+export function demMuc(ma: string, rel = ""): number {
+  return dem(ma, rel).soMuc
+}
+
+/** Trả về luật nào bị vi phạm (r1 và r2 không bao giờ cùng đỏ). */
+export function phamQuy(maGoc: string, rel = ""): PhamQuy {
+  const { soMuc, soDanhSach, soGoc, nhomCuon, trongDanhSachCuon } = dem(maGoc, rel)
   return {
     r1: soMuc > 0 && soDanhSach === 0,
     r2: soMuc > 0 && soDanhSach > 0 && soDanhSach < soGoc,
-    r3,
+    r3: nhomCuon || trongDanhSachCuon,
   }
 }
 
 const KHO = docMaSanPham()
-const coMuc = [...KHO.entries()].filter(([, ma]) => /<CommandItem/.test(boChuThich(ma))).map(([rel]) => rel).sort()
+const coMuc = [...KHO.entries()].filter(([rel, ma]) => demMuc(ma, rel) > 0).map(([rel]) => rel).sort()
 const vuot = (luat: keyof PhamQuy) =>
-  [...KHO.entries()].filter(([rel, ma]) => !(rel in NGOAI_LE) && phamQuy(ma)[luat]).map(([rel]) => rel).sort()
+  [...KHO.entries()].filter(([rel, ma]) => !(rel in NGOAI_LE) && phamQuy(ma, rel)[luat]).map(([rel]) => rel).sort()
 
 describe("ô chọn cmdk — mọi tệp có CommandItem phải có CommandList (bàn phím)", () => {
   it("r1 mọi tệp mã sản phẩm có `<CommandItem` đều có `<CommandList` (trừ ngoại lệ có lý do)", () => {
@@ -185,5 +309,60 @@ describe("bộ dò khoá — mẫu văn bản (mỗi mẫu vi phạm ĐÚNG mộ
     expect(phamQuy(hopThoai)).toEqual({ r1: false, r2: false, r3: false })
     expect(phamQuy(bieuTuong)).toEqual({ r1: false, r2: false, r3: false })
     expect(phamQuy(nhom)).toEqual({ r1: false, r2: false, r3: false })
+  })
+})
+
+// Nợ 2 (Codex 08-12) — ba lối lọt của bản lượt 6. Mỗi hàng mẫu vi phạm ĐÚNG MỘT luật và đúng MỘT biến thể; mẫu `muc*` KHÔNG có `CommandList` ⇒ r1.
+describe("bộ dò khoá — nợ 2: nhập đổi tên, dựng thẳng cmdk, vùng cuộn lồng (mỗi biến thể một hàng mẫu)", () => {
+  const UI = '"@/components/ui/command"'
+
+  it("m6 `CommandItem` nhập dưới tên khác (`CommandItem as Dong`), không CommandList ⇒ chỉ r1 đỏ", () => {
+    const mau = `import { Command, CommandInput, CommandItem as Dong } from ${UI}\n<Command><CommandInput /><CommandGroup><Dong value="a" /></CommandGroup></Command>`
+    expect(phamQuy(mau)).toEqual({ r1: true, r2: false, r3: false })
+  })
+
+  it("m7 `CommandItem` qua nhập namespace (`import * as UI`, `<UI.CommandItem`), không CommandList ⇒ chỉ r1 đỏ", () => {
+    const mau = `import * as UI from ${UI}\n<UI.Command><UI.CommandGroup><UI.CommandItem value="a" /></UI.CommandGroup></UI.Command>`
+    expect(phamQuy(mau)).toEqual({ r1: true, r2: false, r3: false })
+  })
+
+  it("m8 dựng thẳng cmdk (`CommandPrimitive.Item`), không `CommandPrimitive.List` ⇒ chỉ r1 đỏ", () => {
+    const mau = `import { Command as CommandPrimitive } from "cmdk"\n<CommandPrimitive><CommandPrimitive.Group><CommandPrimitive.Item value="a" /></CommandPrimitive.Group></CommandPrimitive>`
+    expect(phamQuy(mau)).toEqual({ r1: true, r2: false, r3: false })
+  })
+
+  it("m9 dựng thẳng cmdk, hai gốc `<CommandPrimitive` mà một `CommandPrimitive.List` ⇒ chỉ r2 đỏ (đếm gốc cmdk, không chỉ lớp bọc)", () => {
+    const mau =
+      `import { Command as CommandPrimitive } from "cmdk"\n` +
+      `<CommandPrimitive><CommandPrimitive.List><CommandPrimitive.Item value="a" /></CommandPrimitive.List></CommandPrimitive>` +
+      `<CommandPrimitive><CommandPrimitive.Group><CommandPrimitive.Item value="b" /></CommandPrimitive.Group></CommandPrimitive>`
+    expect(phamQuy(mau)).toEqual({ r1: false, r2: true, r3: false })
+  })
+
+  it("m10 `div` tự cuộn (`overflow-y-auto`) BÊN TRONG `CommandList` (không phải CommandGroup) ⇒ chỉ r3 đỏ", () => {
+    const mau = '<Command><CommandList><div className="max-h-60 overflow-y-auto"><CommandGroup><CommandItem value="a" /></CommandGroup></div></CommandList></Command>'
+    expect(phamQuy(mau)).toEqual({ r1: false, r2: false, r3: true })
+  })
+
+  it("m11 mẫu SẠCH không báo: danh sách nhập đổi tên, danh sách tự cuộn, `overflow-hidden` / `overflow-x-auto` trong danh sách, div cuộn BÊN NGOÀI danh sách", () => {
+    const doiTen = `import { Command, CommandItem as Dong, CommandList as Danh } from ${UI}\n<Command><Danh><Dong value="a" /></Danh></Command>`
+    const danhSachCuon = '<Command><CommandList className="max-h-[400px] overflow-y-auto"><CommandGroup><CommandItem value="a" /></CommandGroup></CommandList></Command>'
+    const khongCuonDoc = '<Command><CommandList><div className="overflow-hidden overflow-x-auto"><CommandItem value="a" /></div></CommandList></Command>'
+    const ngoaiDanhSach = '<div className="max-h-80 overflow-y-auto"><Command><CommandList><CommandItem value="a" /></CommandList></Command></div>'
+    for (const mau of [doiTen, danhSachCuon, khongCuonDoc, ngoaiDanhSach]) {
+      expect(phamQuy(mau)).toEqual({ r1: false, r2: false, r3: false })
+    }
+  })
+
+  it("miễn đúng chỗ: tệp định nghĩa lớp bọc (components/ui/command.tsx) không bị r2 báo nhầm khi đếm gốc `CommandPrimitive`", () => {
+    const lopBoc =
+      `import { Command as CommandPrimitive } from "cmdk"\n` +
+      `const Command = (p) => <CommandPrimitive {...p} />\n` +
+      `const CommandDialog = (p) => <Dialog><Command>{p.children}</Command></Dialog>\n` +
+      `const CommandList = (p) => <CommandPrimitive.List {...p} />\n` +
+      `const CommandItem = (p) => <CommandPrimitive.Item {...p} />\n`
+    expect(phamQuy(lopBoc, "components/ui/command.tsx")).toEqual({ r1: false, r2: false, r3: false })
+    // Cùng văn bản ở một tệp KHÁC (không phải nơi định nghĩa lớp bọc) thì r2 phải đỏ — miễn là miễn ĐÚNG tệp ấy, không miễn mẫu.
+    expect(phamQuy(lopBoc, "components/khac/Mau.tsx").r2).toBe(true)
   })
 })
