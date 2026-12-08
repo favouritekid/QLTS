@@ -1019,7 +1019,7 @@ set -a && source .env.production && set +a
 # ⇒ Phương án lùi nginx phải được XÉT RIÊNG, TRƯỚC deploy có PR #718 — không
 # quyết giữa cửa sổ rollback. Lùi cả `scripts/nginx-verify.sh` để cho ảnh cũ
 # qua cổng là MỞ LẠI rò PII N17.04: thao tác có chủ đích, cần owner chấp thuận.
-QLTS_NGINX_ANH_GHIM="${NGINX_ANH_GHIM:-}" bash scripts/nginx-apply.sh "$DOMAIN"
+echo "nhắc: QLTS_NGINX_ANH_GHIM=… bash scripts/nginx-apply.sh"
 
 # Step 6: Verify smoke
 curl http://localhost:8000/api/admissions/health  # Expect 200
