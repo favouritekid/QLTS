@@ -4279,7 +4279,7 @@ def _lenh_ghep_trong_tai_lieu(duong: Path) -> list[tuple[int, str]]:
     không được tính chữ trong lời nhắc là một tên service.
 
     Van thoát `_VAN_THOAT` lọc SAU ghép: lệnh có một dòng mang van (kể cả trong chú thích cuối dòng) không bị soi."""
-    return [(so, lenh) for so, _, lenh in _lenh_trong_khoi(_doc(duong), van_thoat=_VAN_THOAT)]
+    return [(so, lenh) for so, _, lenh in _lenh_trong_khoi(_doc(duong))]
 
 
 _KHOI_MAU = "```bash\n%s\n```\n"
