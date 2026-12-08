@@ -39,11 +39,13 @@ describe("G8 — useNotifications: thử lại theo loại lỗi", () => {
     const { wrapper } = taoWrapperVaQc()
     const { result } = renderHook(() => useNotifications({ page_size: 10, unread_only: true }), { wrapper })
 
-    await waitFor(() => expect(result.current.isError).toBe(true))
-    expect(may.so()).toBe(1)
+    // Chờ request ĐẦU (không chờ `isError`: nếu hook còn thử lại thì `isError` chỉ bật sau lần thử cuối, ca sẽ đỏ vì hết giờ chờ
+    // chứ không vì đúng lý do — số request).
+    await waitFor(() => expect(may.so()).toBeGreaterThanOrEqual(1))
     // Qua hết cửa sổ thử lại đầu tiên (1–2s) mà vẫn chỉ một request ⇒ hook thật sự không thử lại.
     await choNhip(2300)
     expect(may.so()).toBe(1)
+    expect(result.current.isError).toBe(true)
   })
 
   it("G8 đối chứng: máy chủ trả 500 ⇒ CÓ thử lại (từ hai request trở lên)", async () => {
