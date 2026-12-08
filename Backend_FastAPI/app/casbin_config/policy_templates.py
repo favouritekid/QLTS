@@ -616,7 +616,6 @@ ACCOUNTANT_TEMPLATE: PolicyTemplate = {
         {"subject": "{role}", "object": "/api/admissions/{id}/enrollment-letter", "action": "POST", "eft": "deny"},
         {"subject": "{role}", "object": "/api/admissions/{id}/enrollment-letter/{lid}/download", "action": "GET", "eft": "deny"},
         {"subject": "{role}", "object": "/api/admissions/{id}/enrollment-letters", "action": "GET", "eft": "deny"},
-        {"subject": "{role}", "object": "/api/leads",                     "action": "GET",  "eft": "deny"},
         {"subject": "{role}", "object": "/api/leads",                     "action": "POST", "eft": "deny"},
         {"subject": "{role}", "object": "/api/leads/{id}",                "action": "GET",  "eft": "deny"},
         {"subject": "{role}", "object": "/api/leads/{id}",                "action": "PUT",  "eft": "deny"},
