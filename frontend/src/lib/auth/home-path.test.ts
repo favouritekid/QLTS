@@ -165,9 +165,8 @@ describe("nơi gọi — không nơi nào chép lại bảng (CLAUDE.md §7)", (
     "app/(dashboard)/dashboard/page.tsx",
     "app/(dashboard)/dashboard/officer/collaborators/page.tsx",
   ];
-  // `route-config.ts` còn bảng quyền truy cập riêng (`routeAccessConfig` — không có nơi gọi) chứa chuỗi `/dashboard/officer`
-  // hợp lệ; chỉ hàm `getDefaultDashboard` của nó là bản chép trang chủ, đã khoá bằng ca khớp ở trên.
-  const KHONG_CHEP = NOI_GOI.filter((tep) => tep !== "lib/auth/route-config.ts");
+  // `route-config.ts` hết bảng quyền truy cập riêng (`routeAccessConfig` đã xoá, owner 08-12-2026 mục 17) nên không còn chuỗi đích
+  // trang chủ hợp lệ nào cần miễn: MỌI nơi trong danh sách đều phải không chép bảng (trước đây tệp này bị loại khỏi ca "KHÔNG tự viết").
   // R138: thêm đích mới `/finance` của Kế toán vào danh sách — một đích không có trong danh sách là một đích có thể bị chép
   // lại thành bảng riêng mà khoá này không thấy (CLAUDE.md §6).
   const DICH_TRANG_CHU_DAT_TRONG_NHAY = /["'`]\/(?:ctv|dashboard\/officer|notifications|profile|finance)["'`]/;
@@ -178,7 +177,7 @@ describe("nơi gọi — không nơi nào chép lại bảng (CLAUDE.md §7)", (
     expect(docMa(tep)).toMatch(/\bhomePathForRole\(/);
   });
 
-  it.each(KHONG_CHEP)("%s KHÔNG tự viết đích trang chủ (/ctv, /dashboard/officer, /notifications, /profile, /finance) thành bảng riêng", (tep) => {
+  it.each(NOI_GOI)("%s KHÔNG tự viết đích trang chủ (/ctv, /dashboard/officer, /notifications, /profile, /finance) thành bảng riêng", (tep) => {
     expect(boBangTuyenTaiChinh(boDongChuThich(docMa(tep)))).not.toMatch(DICH_TRANG_CHU_DAT_TRONG_NHAY);
   });
 });
