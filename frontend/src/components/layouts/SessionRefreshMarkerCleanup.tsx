@@ -18,6 +18,10 @@ import { useEffect } from "react";
  * Component render `null`; nó chỉ tồn tại vì `history.replaceState` phải chạy
  * phía client sau khi trang đã ổn định.
  */
+export async function loadGoogleFontModule() {
+  return await import("next/font/google");
+}
+
 export function SessionRefreshMarkerCleanup() {
   useEffect(() => {
     const url = new URL(window.location.href);
