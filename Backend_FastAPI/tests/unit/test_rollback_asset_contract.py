@@ -1331,7 +1331,22 @@ def _lenh_noi_dong(van_ban: str) -> list:
     qua bộ đọc CHUNG ``_lenh_trong_khoi`` của test_nginx_template_packaging (một nguồn, §7). Nợ Codex K3 (08-12): bản riêng ở
     đây từng lệch bộ chung (không bỏ dòng chú thích giữa lệnh nối, cắt ``#`` trong nháy, nối xuyên hai khối). Truyền VĂN BẢN
     (không phải danh sách dòng): hàng rào ``` là thứ ngăn hai khối nối xuyên nhau; script ``.sh`` thì bọc trong một khối."""
-    return [(so, lenh) for so, _, lenh in _nguon_chung()._lenh_trong_khoi(van_ban)]
+    ra, dem, dau, trong = [], "", None, False
+    for i, d in enumerate(van_ban.splitlines()):
+        if d.lstrip().startswith("```"):
+            trong = not trong
+            continue
+        if not trong:
+            continue
+        d = _bo_nhay(d).rstrip()
+        if dau is None:
+            dau = i
+        if d.endswith("\\"):
+            dem += d[:-1] + " "
+            continue
+        ra.append((dau, re.sub(r"\s+", " ", dem + d).strip()))
+        dem, dau = "", None
+    return [(i, l) for i, l in ra if l]
 
 
 def _la_up_ung_dung(lenh: str) -> bool:
