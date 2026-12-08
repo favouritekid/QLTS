@@ -313,7 +313,6 @@ function ComboboxVariant({
             {allowNone && (
               <CommandItem
                 value="none"
-                keywords={[noneLabel]}
                 onSelect={() => {
                   onChange(undefined);
                   setOpen(false);
