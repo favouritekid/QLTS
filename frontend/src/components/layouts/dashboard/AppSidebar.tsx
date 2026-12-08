@@ -113,12 +113,20 @@ export function AppSidebar() {
   // Lượt L2: MỘT chuỗi lọc — vai → cờ máy chủ (F238) → quyền máy chủ (`useVisibleNavigation`); chưa `ready` ⇒ không mục nào.
   const { navigation, permission, retry } = useVisibleNavigation();
 
-  // Fetch unread notification count for badge
-  const { data: notificationsData } = useNotifications({
-    page: 1,
-    page_size: 1, // We only need the count, not the notifications
-    unread_only: true,
-  });
+  // Số chưa đọc CHỈ tải khi danh sách ĐÃ LỌC có mục "Thông báo của tôi" (theo `href`, đúng mẫu `hasFinanceAccess` dưới đây):
+  // menu chưa `ready` / lỗi ⇒ danh sách rỗng ⇒ không gọi; vai bị máy chủ bỏ mục này (vd. Cộng tác viên) ⇒ không gọi
+  // `/api/notifications` (gói 403 chuông, owner 08-12). Thanh dưới di động dùng CHUNG khoá truy vấn này ⇒ chặn ở cả hai nơi.
+  const hasNotificationsAccess = navigation.some((group) =>
+    group.items.some((item) => item.href === NOTIFICATIONS_HREF),
+  );
+  const { data: notificationsData } = useNotifications(
+    {
+      page: 1,
+      page_size: 1, // We only need the count, not the notifications
+      unread_only: true,
+    },
+    { enabled: hasNotificationsAccess },
+  );
 
   // Số tài chính chỉ tải khi danh sách ĐÃ LỌC có mục tài chính — theo `href`, KHÔNG theo tên nhóm (L2: đổi tên nhóm sang
   // tiếng Việt từng âm thầm làm mất huy hiệu).

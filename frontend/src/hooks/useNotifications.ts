@@ -34,12 +34,15 @@ interface UseNotificationsParams {
 
 export function useNotifications(
   params: UseNotificationsParams = {},
-  options?: { initialData?: NotificationsPage }
+  // `enabled` (mặc định BẬT): nơi dựng chuông / huy hiệu truyền `false` khi người dùng KHÔNG được vào mục "Thông báo của
+  // tôi" theo danh sách menu máy chủ (gói 403 chuông, quyết định owner 08-12) ⇒ không request nào tới `/api/notifications`.
+  options?: { initialData?: NotificationsPage; enabled?: boolean }
 ) {
   const { page = 1, page_size = 20, unread_only = false } = params;
 
   return useQuery<NotificationsPage, AxiosError<ApiErrorResponse>>({
     queryKey: notificationKeys.list({ page, page_size, unread_only }),
+    enabled: options?.enabled ?? true,
     queryFn: async () => {
       const response = await api.get<NotificationsPage>(
         API_ENDPOINTS.NOTIFICATIONS.LIST,
