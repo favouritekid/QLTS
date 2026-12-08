@@ -53,16 +53,18 @@ async function DashboardPageContent() {
   // CHÍNH VAI ẤY theo bảng duy nhất `homePathForRole` — trước đây tất cả (kể cả vai "user" và vai lạ) bị đẩy sang
   // `/dashboard/officer` rồi nhận "Không có quyền truy cập". `proxy.ts` đã rẽ `/dashboard` trước khi tới đây; đây là lớp phụ
   // cùng đọc bảng ấy (người dùng null ⇒ vai vắng ⇒ trang dự phòng, không bao giờ ở lại trang quản trị).
+  const cookieStore = await cookies();
+  const cookieHeader = cookieStore.toString();
+  const layThongKe = () => getCachedUserStatistics(cookieHeader);
+  const earlyStats = cookieHeader ? await layThongKe() : undefined;
+
   const home = homePathForRole(initialUser?.role);
   if (home !== DASHBOARD_PATH) {
     redirect(home);
   }
 
-  const cookieStore = await cookies();
-  const cookieHeader = cookieStore.toString();
-
   // ✅ Fetch statistics for admin (CACHED) — only Admin reaches here (Manager gets 403 on this endpoint and is redirected above)
-  const initialStats = await getCachedUserStatistics(cookieHeader);
+  const initialStats = earlyStats ?? (await layThongKe());
 
   return (
     <DashboardClient
