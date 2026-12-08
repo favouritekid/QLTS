@@ -105,7 +105,7 @@ export function CommandPalette() {
       // cmdk coi các mục cùng `value` là MỘT (cùng được chọn, mũi tên không rời mục đầu). Hai trang "Gần đây" thường cùng nhãn
       // (`/leads/12` và `/admissions/12` đều "12"). `shouldFilter={false}` nên `value` không dùng để lọc — chỉ để định danh.
       <CommandItemUI
-        key={item.id}
+        key={item.label}
         value={item.id}
         onSelect={() => executeCommand(item)}
         className={cn(
