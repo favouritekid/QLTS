@@ -45,7 +45,7 @@ export const NOTIFICATIONS_ERROR_COPY: ErrorScreenCopy = {
   description: "Không thể tải thông báo. Vui lòng thử lại.",
 }
 export const PROFILE_ERROR_COPY: ErrorScreenCopy = {
-  title: "Lỗi hồ sơ cá nhân",
+  title: "Lỗi Hồ Sơ",
   description: "Không thể tải thông tin hồ sơ. Vui lòng thử lại.",
 }
 export const SETTINGS_ERROR_COPY: ErrorScreenCopy = {
