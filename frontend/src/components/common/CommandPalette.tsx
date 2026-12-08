@@ -78,6 +78,13 @@ export function CommandPalette() {
           e.preventDefault();
           setSelectedIndex((prev) => (prev > 0 ? prev - 1 : 0));
           break;
+
+        case "Enter":
+          e.preventDefault();
+          if (filteredItems[selectedIndex]) {
+            executeCommand(filteredItems[selectedIndex]);
+          }
+          break;
       }
     };
 
@@ -86,7 +93,7 @@ export function CommandPalette() {
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [isOpen, filteredItems.length]);
+  }, [isOpen, selectedIndex, filteredItems, executeCommand]);
 
   // Group items by category
   const groupedItems = {
