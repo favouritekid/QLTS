@@ -421,7 +421,7 @@ export function CollaboratorDialog({
                                     {officers.map((officer) => (
                                       <CommandItem
                                         key={officer.id}
-                                        value={`${officer.full_name ?? ""} ${officer.username} ${officer.role}`}
+                                        value={officer.full_name ?? ""}
                                         onSelect={() => {
                                           field.onChange(officer.id);
                                           setOfficerComboOpen(false);
