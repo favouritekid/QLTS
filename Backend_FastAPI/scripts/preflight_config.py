@@ -78,6 +78,7 @@ except BaseException as _loi:  # noqa: BLE001 — cửa ra CLI: giai đoạn n�
     if __name__ != "__main__":
         raise
     print("PREFLIGHT CẤU HÌNH: THẤT BẠI", file=sys.stderr)
+    print(f"  chi tiết : {_loi}", file=sys.stderr)
     if isinstance(_loi, Exception):
         print(
             "  cần làm  : sửa .env.production rồi chạy lại deploy. "
