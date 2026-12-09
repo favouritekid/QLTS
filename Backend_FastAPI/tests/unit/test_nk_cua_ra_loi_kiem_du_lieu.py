@@ -199,6 +199,22 @@ except ValidationError as _e:
     print("NK_KHONGDAU|7k|%s" % ("CO" if ("[type=" in _cat or "input_value=" in _cat) else "KHONG"))
     SL.warning("nk7k_su_kien", error=_cat)
 
+# ---- NK-7l (Codex vòng 2, SỬA 2 — đường SO CHUỖI CON): lỗi BỌC mang chữ MỘT dòng dài hơn 256 ký tự (không dấu, không
+#      tiêu đề) ném trong except của lỗi kiểm dữ liệu; câu log trong except của lỗi bọc chép chữ của nó. Mảnh dài hơn
+#      trần mảnh regex ⇒ chỉ đường so chuỗi con (``_thay_chuoi_con`` + vòng mảnh dài của ``gia_tri``) nhận ra nó
+G7L = "GIANK7L" + "giatri"
+try:
+    try:
+        raise loi_pydantic("nk7l_truong", "x")
+    except ValidationError:
+        raise ValueError("nk7l luu that bai " + G7L + " " + "y" * 300)
+except ValueError as _w:
+    _c7l = str(_w)
+    bao_tho("7l", _c7l, G7L)
+    print("NK_KHONGDAU|7l|%s" % ("CO" if ("[type=" in _c7l or "input_value=" in _c7l or "validation error" in _c7l) else "KHONG"))
+    print("NK_DAI|7l|%s" % ("CO" if (len(_c7l) > 256 and "\n" not in _c7l) else "KHONG"))
+    TH.warning("nk7l_su_kien loi: %s" % _w)
+
 sys.stdout.flush()
 sys.stderr.flush()
 print("NK_XONG")
@@ -336,6 +352,16 @@ def test_nk7k_ban_cat_truoc_dau_gia_tri_khong_ra_gia_tri(ra):
     out = _dau_ra(ra, "7k", ["nk7k_su_kien"])
     assert "NK_KHONGDAU|7k|KHONG" in ra.stdout, "HẠ TẦNG: bản cắt còn dấu giá trị — ca không đo nhánh tiêu đề"
     assert "GIANK7Kgiatri" not in out, "bản cắt str(e) trước dấu giá trị lọt msg mang giá trị"
+
+
+def test_nk7l_loi_boc_mot_dong_dai_khong_dau_khong_ra_gia_tri(ra):
+    """Codex vòng 2 (SỬA 2) — đường SO CHUỖI CON: chữ lỗi bọc là MỘT dòng dài hơn trần mảnh regex (256), không dấu,
+    không tiêu đề ⇒ cả cổng lười (vòng mảnh dài của ``gia_tri``) lẫn phép thay (``_thay_chuoi_con``) chỉ đi đường so
+    chuỗi con (bản phá ``bien-the/nk422-v2-bo-chuoi-con`` ⇒ đỏ)."""
+    out = _dau_ra(ra, "7l", ["nk7l_su_kien"])
+    assert "NK_KHONGDAU|7l|KHONG" in ra.stdout, "HẠ TẦNG: chữ lỗi bọc có dấu / tiêu đề — ca không đo đường so chuỗi con"
+    assert "NK_DAI|7l|CO" in ra.stdout, "HẠ TẦNG: chữ lỗi bọc không phải MỘT dòng > 256 ký tự — ca rơi về đường regex"
+    assert "GIANK7Lgiatri" not in out, "chữ lỗi bọc một dòng dài (không dấu) trong except của lỗi kiểm dữ liệu lọt giá trị"
 
 
 # ---------------------------------------------------------------------------

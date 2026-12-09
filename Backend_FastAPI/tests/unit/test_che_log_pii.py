@@ -379,6 +379,16 @@ try:
     raise loi_ngan("Gia Wa", W="Gia Wo ngu canh")             # CONTEXT: KHÔNG có trong str(e)
 except Exception as _e:
     chuoi("V5A", "error", event="v5_a", error=_e.context)      # nội suy riêng thuộc tính
+# ---- NK-422 Codex vòng 2 (SỬA 2): lỗi CSDL MỘT dòng dài hơn trần mảnh regex (256) — chỉ đường so chuỗi con (vòng
+#      mảnh dài của ``gia_tri``) che được. Giá trị CÓ chữ khác phía trước: ``error=str(e)`` trần trụi thì bản cắt
+#      (``_ban_cat`` — phần đầu của ``str``) đã che, không đo được đường so chuỗi con.
+_V6DAI = "v6 dai luu that bai Gia Dai Mot " + "z" * 300
+try:
+    raise asyncpg.exceptions.DataError(_V6DAI)
+except Exception as _e:
+    print("V6DAI_THO|%s" % ("CO" if (len(str(_e)) > 256 and "\n" not in str(_e)
+                                    and "Gia Dai Mot" in str(_e)) else "KHONG"))
+    chuoi("V6DAI", "error", event="v6_dai", error="ghi that bai: " + str(_e))
 truy_cap = logging.getLogger("uvicorn.access")
 truy_cap.info('%s - "%s %s HTTP/%s" %d', "10.0.0.1:5000", "GET",
               "/api/admissions/confirm/GIAV6TOKENA01", "1.1", 200)
@@ -1222,6 +1232,17 @@ def test_v5_thuoc_tinh_context_ngoai_str(web):
     tầng thuộc tính chữ nhận ra nó là chữ của lỗi CSDL."""
     v = _truong(web, "V5A", "error")
     assert _la_tom_tat(v) and "Gia Wo" not in v, "error=e.context lộ: %r" % v
+
+
+def test_v6_loi_csdl_mot_dong_dai_gia_tri_khong_lo(web):
+    """NK-422 Codex vòng 2 (SỬA 2): thông điệp lỗi CSDL là MỘT dòng dài hơn trần mảnh regex (256 ký tự) ⇒ mảnh chỉ
+    được tìm bằng SO CHUỖI CON (vòng mảnh dài của ``_NguCanhThay.gia_tri``). Giá trị structlog ``error`` chép
+    ``str(e)`` sau chữ khác trong ``except`` (bản phá ``bien-the/nk422-v2-bo-chuoi-con`` ⇒ đỏ)."""
+    _tien_quyet(web)
+    assert "V6DAI_THO|CO" in web.stdout, (
+        "HẠ TẦNG: str(lỗi CSDL) không phải MỘT dòng > 256 ký tự mang chuỗi giả — ca rơi về đường regex")
+    dong = _dong_chuoi(web, "V6DAI")
+    assert "Gia Dai Mot" not in dong, "lỗi CSDL một dòng dài: giá trị error lộ: %s" % dong[:600]
 
 
 def test_v5_celery_doi_so_str_loi_ngan(celery_worker):

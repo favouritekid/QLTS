@@ -806,12 +806,19 @@ CHU_LOI_DA_BO = "<chữ lỗi đã bỏ: chuỗi ngoại lệ có lỗi kiểm d
 #: DẤU GIÁ TRỊ — dựng sẵn MỘT lần ở mức mô-đun (K2a: không bao giờ dựng regex từ giá trị). Chữ của lỗi kiểm dữ liệu
 #: mang giá trị đều nằm trên dòng có một trong các dấu này: dòng lỗi pydantic (``… [type=…, input_value=…]``), dòng
 #: lỗi của FastAPI (``{'type': …, 'loc': …, 'msg': …, 'input': …, 'ctx': …}`` — ``msg`` / ``ctx`` của validator tự
-#: viết có thể chép giá trị). ``\\*`` trước nháy: dạng đã thoát (JSON ``\"input\":``, ``repr`` ``\'input\':``).
+#: viết có thể chép giá trị). Dạng đã thoát (JSON ``\"input\":``, ``repr`` ``\'input\':``) vẫn khớp: nháy MỞ khớp ở
+#: ngay sau ``\``, ``\\*`` giữa tên khoá và nháy ĐÓNG nhận ``\``.
 #: Dùng ở ba chỗ: chọn dòng làm mảnh; CỔNG lười; và luật thay CẢ giá trị / CẢ dòng chứa dấu (lệch về phía che thừa).
-_DAU_GIA_TRI_RE = re.compile(r"input_value=|\[type=|\\*['\"](?:input|msg|ctx|type)\\*['\"]\s*:")
+#: Codex vòng 2 (SỬA 1): mọi chỗ dùng CHỈ hỏi "có khớp không" (``search`` trong điều kiện — không dùng vị trí / nhóm)
+#: và chạy TRƯỚC trần độ dài trên chữ KHÔNG trần ⇒ mẫu KHÔNG được mở đầu bằng lượng từ. Bỏ ``\\*`` đầu nhánh nháy
+#: (khớp được rỗng ⇒ tập chuỗi "có khớp" giữ nguyên) — bản cũ thử lại ở mọi vị trí của một dải ``\`` và lùi từng ký
+#: tự ⇒ bình phương độ dài dải (canh: ``tests/security/test_nk422_chi_phi_che_nhat_ky.py`` CP-5).
+_DAU_GIA_TRI_RE = re.compile(r"input_value=|\[type=|['\"](?:input|msg|ctx|type)\\*['\"]\s*:")
 #: Dòng tiêu đề thông điệp lỗi kiểm dữ liệu (``1 validation error for M``, ``2 validation errors:``) — bản CẮT phần
 #: đầu (trước dấu giá trị đầu tiên) vẫn có thể mang ``msg`` của validator ⇒ cổng lười phải mở khi thấy nó.
-_TIEU_DE_KDL_RE = re.compile(r"\d+ validation errors?\b")
+#: ``\d`` (MỘT chữ số), không ``\d+``: chỉ hỏi "có khớp" — ``N validation`` khớp thì chữ số CUỐI của N đứng ngay trước
+#: `` validation`` ⇒ tập chuỗi "có khớp" giữ nguyên; ``\d+`` mở đầu ⇒ bình phương trên dải chữ số (canh: CP-6).
+_TIEU_DE_KDL_RE = re.compile(r"\d validation errors?\b")
 #: Câu / giá trị dài hơn (khi đã qua cổng của lỗi kiểm dữ liệu) ⇒ thay CẢ bằng mô tả an toàn, không quét từng mảnh —
 #: chặn trên chi phí quét (``số mảnh × độ dài``) cho chữ nhiều MB. 64 KiB: gấp hàng trăm lần một dòng log thường.
 _TRAN_CAU_KDL = 65536
