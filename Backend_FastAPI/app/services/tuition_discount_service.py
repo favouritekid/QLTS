@@ -451,7 +451,7 @@ def _validate_json_fields(scope: Optional[dict], criteria: Optional[dict]):
         except PydanticValidationError as e:
             # NK-422: log chỉ nhận mô tả an toàn (vị trí + mã lỗi), không ``input_value``; phản hồi giữ nguyên.
             log.warning("Invalid applicable_scope structure", error=mo_ta_loi_an_toan(e))
-            raise BadRequest(detail=f"Cấu hình phạm vi áp dụng không hợp lệ: {str(e)}")
+            raise BadRequest(detail="Cấu hình phạm vi áp dụng không hợp lệ.")  # BẢN PHÁ NK-8b
 
     if criteria:
         try:
