@@ -3369,7 +3369,7 @@ _dcg_pha xong
 # Khoá: K-L3a-8b (tĩnh), 8c / 8d (chạy thật đoạn này), 8e (cả deploy sân khấu) — `test_deploy_startup_gates.py`.
 # ==== CANH-BAO-MENU-BAT-DAU ====
 log "Cảnh báo menu từng vai (không phải cổng — chỉ cảnh báo)..."
-(
+{
     _cbm_ten="dcg-canh-bao-menu-${TIMESTAMP:-0}-$$"
     _cbm_can=$((_CBM_HAN_CONG_CU + 5 + _CBM_HAN_DON + 2 + 10))
     _cbm_con=$(_ph_con_lai 2>/dev/null) || _cbm_con=0
@@ -3400,7 +3400,7 @@ log "Cảnh báo menu từng vai (không phải cổng — chỉ cảnh báo)...
         KHONG) log "  ✓ [CANH-BAO-MENU] menu từng vai không thừa so với bản chụp" ;;
         *) warn "[CANH-BAO-MENU] KHÔNG kiểm được menu từng vai (công cụ lỗi / quá hạn / thiếu dòng kết luận / thiếu giờ phiên) — kiểm tay" ;;
     esac
-) || warn "[CANH-BAO-MENU] khối cảnh báo hỏng giữa chừng — CANH_BAO_MENU=KHONG_KIEM_DUOC"
+} || warn "[CANH-BAO-MENU] khối cảnh báo hỏng giữa chừng — CANH_BAO_MENU=KHONG_KIEM_DUOC"
 # ==== CANH-BAO-MENU-KET-THUC ====
 
 # =============================================================================
