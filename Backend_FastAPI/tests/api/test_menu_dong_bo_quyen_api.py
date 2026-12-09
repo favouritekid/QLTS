@@ -1468,3 +1468,473 @@ async def test_b29c_nguoi_khong_quyen_mau_khong_phan_biet_duoc_nam_hong_voi_nam_
     await _dat_nam(None)
     r_hong = await client.get(_duong_quyen_bct(), headers=h)
     assert (r_hong.status_code, r_hong.json()) == (r_dung.status_code, r_dung.json()), (vai, r_dung.text, r_hong.text)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+# Lượt L3a — menu một nguồn (kế hoạch L3 bản 5 mục G; bản 6 T5). Bốn API quyền mới (C3–C6), bản chụp menu từng vai (6a / 6b),
+# cổng Thư ký theo vai (6e), công cụ cảnh báo (8a). Ca thuần 5 / 6c / 6d / 8f / 8g: ``tests/unit/test_menu_dong_bo_quyen_catalog.py``;
+# 8b–8e: ``tests/unit/test_deploy_startup_gates.py``.
+# ═══════════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+from app.core.menu_chup_tung_vai import MANAGER_NO_UNIT_KEY, MENU_SNAPSHOT_BY_ROLE  # noqa: E402
+
+TS = "/admin/system-config"
+DV = "/admin/organization"
+CTV_CUA_TOI = "/dashboard/officer/collaborators"
+VB_HD = "/admin/council-documents"
+CHEO = "/cross-review"
+#: Thân 200 của mọi API quyền menu không mang năm (``MenuItemAccess(academic_year=None)``).
+THAN_QUYEN_KHONG_NAM = {"academic_year": None}
+#: Vai có đơn vị ở người chuẩn (bản chụp 6a).
+VAI_CO_DON_VI = ("manager", "officer", "accountant")
+
+
+def _handler_du_lieu(href):
+    """Route DỮ LIỆU THẬT của trang (không phải API quyền) — tra lúc chạy ca."""
+    from app.routers import admin_v2_system_config, collaborators, council_documents, organization
+
+    return {
+        TS: admin_v2_system_config.list_system_config,
+        DV: organization.get_all_organization_units,
+        CTV_CUA_TOI: collaborators.list_collaborators,
+        VB_HD: council_documents.list_council_document_sets,
+    }[href]
+
+
+async def _mot_gia_tri(cau: str, **ts):
+    async with AsyncSessionLocal() as s:
+        return (await s.execute(text(cau), ts)).scalar_one()
+
+
+async def _tao_ho_so_ctv(user_id: int, unit_id: int) -> None:
+    """Hồ sơ CTV ĐANG HOẠT ĐỘNG gắn người dùng (fixture cũ không tạo — ``/ctv`` 404 khi thiếu)."""
+    from app import models
+
+    async with AsyncSessionLocal() as s:
+        async with s.begin():
+            s.add(models.Collaborator(code=("L3A%d" % user_id)[:20], full_name="CTV chuẩn L3a", phone="09%08d" % (user_id % 10**8),
+                                      status="active", unit_id=unit_id, user_id=user_id))
+
+
+async def _so_quyen_thu_ky(user_id: int) -> int:
+    return await _mot_gia_tri(
+        "SELECT count(*) FROM admission_review_secretary_grant WHERE user_id = :u AND revoked_at IS NULL", u=user_id)
+
+
+async def _so_quyen_cheo(user_id: int) -> int:
+    return await _mot_gia_tri(
+        "SELECT count(*) FROM document_cross_review_grant WHERE grantee_user_id = :u AND revoked_at IS NULL", u=user_id)
+
+
+async def _so_ho_so_ctv(user_id: int) -> int:
+    return await _mot_gia_tri("SELECT count(*) FROM collaborator WHERE user_id = :u AND status = 'active'", u=user_id)
+
+
+async def _tien_de_du_lieu(nguoi_id: int, *, unit_id, thu_ky: int = 0, cheo: int = 0, ho_so_ctv=None) -> None:
+    """Tiền đề của người ở MỨC DỮ LIỆU (bản 6 T5 — không hỏi hàm cổng): đang hoạt động; đơn vị đúng; số dòng quyền Thư ký /
+    duyệt chéo còn hiệu lực; hồ sơ CTV (``None`` = không xét); năm hiện hành = ``NAM``."""
+    async with AsyncSessionLocal() as s:
+        trang_thai, don_vi = (
+            await s.execute(text('SELECT status, unit_id FROM "user" WHERE id = :u'), {"u": nguoi_id})
+        ).one()
+        nam = (
+            await s.execute(text("SELECT value #>> '{}' FROM system_config WHERE key = 'current_intake_year'"))
+        ).scalar_one_or_none()
+    assert trang_thai == "active", "tiền đề: người không hoạt động"
+    assert don_vi == unit_id, "tiền đề: đơn vị %r ≠ %r" % (don_vi, unit_id)
+    assert nam == str(NAM), "tiền đề: năm hiện hành %r" % (nam,)
+    assert await _so_quyen_thu_ky(nguoi_id) == thu_ky, "tiền đề: số dòng quyền Thư ký còn hiệu lực"
+    assert await _so_quyen_cheo(nguoi_id) == cheo, "tiền đề: số dòng quyền duyệt chéo chưa thu hồi"
+    if ho_so_ctv is not None:
+        assert await _so_ho_so_ctv(nguoi_id) == ho_so_ctv, "tiền đề: số hồ sơ CTV đang hoạt động"
+
+
+def _lech_ban_chup(menu, mong) -> str:
+    thua = [h for h in menu if h not in mong]
+    thieu = [h for h in mong if h not in menu]
+    return "" if not thua and not thieu else "THUA=%s THIEU=%s" % (",".join(thua), ",".join(thieu))
+
+
+async def _nguoi_chuan(client, vai: str, unit_id: int, ten: str) -> dict:
+    nguoi = await _nguoi("%s_%s" % (ten, vai), vai, unit_id if vai in VAI_CO_DON_VI else None)
+    if vai == "collaborator":
+        await _tao_ho_so_ctv(nguoi["id"], unit_id)
+    await _tien_de_du_lieu(nguoi["id"], unit_id=unit_id if vai in VAI_CO_DON_VI else None,
+                           ho_so_ctv=1 if vai == "collaborator" else None)
+    return nguoi
+
+
+# ── K-L3a-6a — người chuẩn mỗi vai: menu KHỚP ĐÚNG bản chụp ───────────────────────────────────────────────────────────
+@pytest.mark.parametrize("vai", SAU_VAI)
+async def test_k_l3a_6a_menu_nguoi_chuan_khop_dung_ban_chup(client, nam_hien_hanh, seed_lead_dependencies, vai):
+    await _them_dong_chi_co_trong_migration()
+    nguoi = await _nguoi_chuan(client, vai, seed_lead_dependencies["unit_id"], "l3a6a")
+    menu = await _menu(client, await _dn(client, nguoi))
+    assert _lech_ban_chup(menu, MENU_SNAPSHOT_BY_ROLE[vai]) == "", (vai, _lech_ban_chup(menu, MENU_SNAPSHOT_BY_ROLE[vai]))
+
+
+# ── K-L3a-6b — menu phụ thuộc NGƯỜI (ngoài bản chụp), mỗi ca một điều ────────────────────────────────────────────────────
+async def test_k_l3a_6b_quan_ly_la_thu_ky_them_bang_chi_tieu(client, nam_hien_hanh, seed_lead_dependencies):
+    await _them_dong_chi_co_trong_migration()
+    unit = seed_lead_dependencies["unit_id"]
+    admin = await _nguoi("l3a6b_admin", "admin", None)
+    ql = await _nguoi("l3a6b_ql_tk", "manager", unit)
+    await _gan_thu_ky(client, admin, ql)
+    await _tien_de_du_lieu(ql["id"], unit_id=unit, thu_ky=1)
+    menu = await _menu(client, await _dn(client, ql))
+    mong = list(MENU_SNAPSHOT_BY_ROLE["manager"]) + [BCT]
+    assert _lech_ban_chup(menu, mong) == "", _lech_ban_chup(menu, mong)
+
+
+async def test_k_l3a_6b_can_bo_co_quyen_duyet_cheo_them_muc_cheo(client, nam_hien_hanh, seed_lead_dependencies, seed_other_unit):
+    from tests.api.gd1b_cheo_tro_giup import cap
+
+    await _them_dong_chi_co_trong_migration()
+    admin = await _nguoi("l3a6b_admin_cheo", "admin", None)
+    cb = await _nguoi("l3a6b_cb_cheo", "officer", seed_other_unit["unit_id"])
+    await cap(client, admin, cb["id"], seed_lead_dependencies["unit_id"], verify=True)
+    await _tien_de_du_lieu(cb["id"], unit_id=seed_other_unit["unit_id"], cheo=1)
+    menu = await _menu(client, await _dn(client, cb))
+    mong = list(MENU_SNAPSHOT_BY_ROLE["officer"]) + [CHEO]
+    assert _lech_ban_chup(menu, mong) == "", _lech_ban_chup(menu, mong)
+
+
+async def test_k_l3a_6b_quan_ly_chua_gan_don_vi_dung_dong_rieng(client, nam_hien_hanh, seed_lead_dependencies):
+    await _them_dong_chi_co_trong_migration()
+    ql = await _nguoi("l3a6b_ql_khong_dv", "manager", None)
+    await _tien_de_du_lieu(ql["id"], unit_id=None)
+    menu = await _menu(client, await _dn(client, ql))
+    mong = MENU_SNAPSHOT_BY_ROLE[MANAGER_NO_UNIT_KEY]
+    assert _lech_ban_chup(menu, mong) == "", _lech_ban_chup(menu, mong)
+
+
+async def test_k_l3a_6b_ctv_khong_co_ho_so_thieu_muc_ctv(client, nam_hien_hanh, seed_lead_dependencies):
+    ctv = await _nguoi("l3a6b_ctv_khong_hs", "collaborator", None)
+    await _tien_de_du_lieu(ctv["id"], unit_id=None, ho_so_ctv=0)
+    menu = await _menu(client, await _dn(client, ctv))
+    mong = [h for h in MENU_SNAPSHOT_BY_ROLE["collaborator"] if h != "/ctv"]
+    assert _lech_ban_chup(menu, mong) == "", _lech_ban_chup(menu, mong)
+
+
+# ── K-L3a-6e — phán quyết của cổng Thư ký theo từng vai (bản 6 T5), mỗi ô một khẳng định ────────────────────────────────
+@pytest.mark.parametrize(
+    "vai,gan,qua",
+    [("admin", False, True), ("manager", True, True), ("manager", False, False), ("officer", True, True),
+     ("officer", False, False), ("accountant", False, False)],
+    ids=["admin-theo-vai", "quan-ly-co-quyen", "quan-ly-khong-quyen", "can-bo-co-quyen", "can-bo-khong-quyen",
+         "ke-toan-chan-o-buoc-vai"],
+)
+async def test_k_l3a_6e_phan_quyet_cong_thu_ky_theo_vai(client, seed_lead_dependencies, vai, gan, qua):
+    from app import models
+    from app.services.review_secretary_service import ReviewSecretaryNotGranted, require_secretary_access
+
+    admin = await _nguoi("l3a6e_admin", "admin", None)
+    nguoi = admin if vai == "admin" else await _nguoi("l3a6e_%s_%d" % (vai, gan), vai, seed_lead_dependencies["unit_id"])
+    if gan:
+        await _gan_thu_ky(client, admin, nguoi)
+    assert await _so_quyen_thu_ky(nguoi["id"]) == (1 if gan else 0), "tiền đề dữ liệu"
+    async with AsyncSessionLocal() as s:
+        try:
+            await require_secretary_access(s, user=await s.get(models.User, nguoi["id"]))
+            thuc = True
+        except ReviewSecretaryNotGranted:
+            thuc = False
+        finally:
+            await s.rollback()
+    assert thuc is qua, (vai, gan)
+
+
+# ── K-L3a-1 / 1b — "Tham số hệ thống" chỉ Admin; API dữ liệu vẫn mở ────────────────────────────────────────────────────
+@pytest.mark.parametrize("vai", SAU_VAI)
+async def test_k_l3a_1_tham_so_he_thong_chi_admin(client, seed_lead_dependencies, vai):
+    _, h = await _dang_nhap(client, vai, seed_lead_dependencies["unit_id"])
+    co = TS in await _menu(client, h)
+    ma = await _ma(client, _duong_quyen(TS), h)
+    assert (co, ma) == ((True, 200) if vai == "admin" else (False, 403)), (vai, co, ma)
+
+
+@pytest.mark.parametrize("vai", SAU_VAI)
+async def test_k_l3a_1b_api_du_lieu_tham_so_he_thong_van_mo(client, seed_lead_dependencies, vai):
+    _, h = await _dang_nhap(client, vai, seed_lead_dependencies["unit_id"])
+    assert await _ma(client, _duong(_handler_du_lieu(TS)), h) == 200, vai
+
+
+# ── K-L3a-2 / 2c — "Đơn vị và ngành đào tạo" chỉ Admin + Casbin trên route dữ liệu thật ───────────────────────────────────
+@pytest.mark.parametrize("vai", SAU_VAI)
+async def test_k_l3a_2_don_vi_va_nganh_chi_admin(client, seed_lead_dependencies, vai):
+    _, h = await _dang_nhap(client, vai, seed_lead_dependencies["unit_id"])
+    co = DV in await _menu(client, h)
+    ma = await _ma(client, _duong_quyen(DV), h)
+    assert (co, ma) == ((True, 200) if vai == "admin" else (False, 403)), (vai, co, ma)
+
+
+async def test_k_l3a_2c_cam_admin_tren_route_du_lieu_thi_an_muc(client, seed_lead_dependencies, bang_quyen):
+    admin = await _nguoi("l3a2c_admin", "admin", None)
+    await _cam("role:admin", _duong(_handler_du_lieu(DV)))
+    h = await _dn(client, admin)
+    assert await _ma(client, _duong(_handler_du_lieu(DV)), h) == 403, "phép đo không hợp lệ: dòng deny không có tác dụng"
+    assert DV not in await _menu(client, h)
+    assert await _ma(client, _duong_quyen(DV), h) == 403
+
+
+# ── K-L3a-3 / 3c / 3b — "CTV của tôi" chỉ Cán bộ ────────────────────────────────────────────────────────────────────────
+@pytest.mark.parametrize("vai", SAU_VAI)
+async def test_k_l3a_3_ctv_cua_toi_chi_can_bo(client, seed_lead_dependencies, vai):
+    _, h = await _dang_nhap(client, vai, seed_lead_dependencies["unit_id"])
+    co = CTV_CUA_TOI in await _menu(client, h)
+    ma = await _ma(client, _duong_quyen(CTV_CUA_TOI), h)
+    assert (co, ma) == ((True, 200) if vai == "officer" else (False, 403)), (vai, co, ma)
+
+
+async def test_k_l3a_3c_cam_can_bo_tren_route_du_lieu_thi_an_muc(client, seed_lead_dependencies, bang_quyen):
+    cb = await _nguoi("l3a3c_cb", "officer", seed_lead_dependencies["unit_id"])
+    await _cam("role:officer", _duong(_handler_du_lieu(CTV_CUA_TOI)))
+    h = await _dn(client, cb)
+    assert await _ma(client, _duong(_handler_du_lieu(CTV_CUA_TOI)), h) == 403, "phép đo không hợp lệ: deny không có tác dụng"
+    assert CTV_CUA_TOI not in await _menu(client, h)
+    assert await _ma(client, _duong_quyen(CTV_CUA_TOI), h) == 403
+
+
+async def test_k_l3a_3b_cong_cu_hop_dong_dat_voi_hang_admin_khong_thay_moi(client, nam_hien_hanh):
+    await _them_dong_chi_co_trong_migration()
+    await _nguoi("l3a3b_admin", "admin", None)
+    kq = _chay_cong_cu("--toi-thieu", "3")
+    phai_thay = len(NAV_CATALOG) - len(NAV_ADMIN_HIDDEN_BY_DESIGN)
+    assert kq.returncode == 0, (kq.stdout[-2000:], kq.stderr[-2000:])
+    dong = kq.stdout.splitlines()
+    assert "SO_MUC=%d/%d" % (phai_thay, phai_thay) in dong and "KET_QUA=DAT" in dong, dong
+    assert CTV_CUA_TOI in NAV_ADMIN_HIDDEN_BY_DESIGN
+
+
+# ── K-L3a-4 / 4b — "Văn bản Hội đồng": F237 + phạm vi ─────────────────────────────────────────────────────────────────
+async def test_k_l3a_4_dong_quyen_ngoai_mau_f237_thi_an_muc_va_api_quyen_tu_choi(client, seed_lead_dependencies):
+    from app.routers import council_documents
+
+    admin = await _nguoi("l3a4_admin", "admin", None)
+    h = await _dn(client, admin)
+    assert VB_HD in await _menu(client, h), "đối chứng trước: Admin thấy mục"
+    tien_to = "/api" + council_documents.ROUTER_PREFIX
+    dong = ["role:admin", tien_to + "/sets/57/files/*", "GET", "deny"]
+    mo_hinh = fastapi_app.state.enforcer.get_model()
+    assert mo_hinh.add_policy("p", "p", dong), dong
+    try:
+        quyen = await client.get(_duong(council_documents.get_council_document_permissions), headers=h)
+        assert quyen.status_code == 200 and not any(quyen.json()["permissions"].values()), (
+            "phép đo không hợp lệ: dòng ngoài mẫu không kích F237", quyen.text)
+        assert VB_HD not in await _menu(client, h)
+        assert await _ma(client, _duong_quyen(VB_HD), h) == 403
+    finally:
+        mo_hinh.remove_policy("p", "p", dong)
+    assert VB_HD in await _menu(client, h), "đối chứng sau: gỡ dòng ⇒ mục trở lại"
+
+
+async def test_k_l3a_4b_quan_ly_chua_gan_don_vi_khong_co_van_ban_hoi_dong(client, seed_lead_dependencies):
+    ql = await _nguoi("l3a4b_ql", "manager", None)
+    await _tien_de_du_lieu_don_vi_rong(ql["id"])
+    h = await _dn(client, ql)
+    assert VB_HD not in await _menu(client, h)
+    assert await _ma(client, _duong_quyen(VB_HD), h) == 403
+
+
+async def _tien_de_du_lieu_don_vi_rong(nguoi_id: int) -> None:
+    assert await _mot_gia_tri('SELECT unit_id FROM "user" WHERE id = :u', u=nguoi_id) is None, "tiền đề: đã có đơn vị"
+
+
+# ── K-L3a-9 — bốn API quyền tới ĐÚNG handler (không bị route tham số nuốt) ─────────────────────────────────────────────
+@pytest.mark.parametrize("href,vai", [(TS, "admin"), (DV, "admin"), (CTV_CUA_TOI, "officer"), (VB_HD, "admin")],
+                         ids=["tham-so-he-thong", "don-vi-va-nganh", "ctv-cua-toi", "van-ban-hoi-dong"])
+async def test_k_l3a_9_api_quyen_toi_dung_handler(client, seed_lead_dependencies, href, vai):
+    _, h = await _dang_nhap(client, vai, seed_lead_dependencies["unit_id"])
+    r = await client.get(_duong_quyen(href), headers=h)
+    assert (r.status_code, r.json()) == (200, THAN_QUYEN_KHONG_NAM), (href, r.status_code, r.text)
+    assert _duong_quyen(href).endswith("/menu-access"), _duong_quyen(href)
+
+
+# ── K3 mở rộng (L3a) — mục hiện ⇒ API DỮ LIỆU thật của trang không từ chối ───────────────────────────────────────────────
+async def test_k3_l3a_muc_hien_thi_api_du_lieu_cua_trang_khong_tu_choi(client, seed_lead_dependencies):
+    da_thay, hong = set(), []
+    for vai in SAU_VAI:
+        _, h = await _dang_nhap(client, vai, seed_lead_dependencies["unit_id"])
+        menu = set(await _menu(client, h))
+        for href in (TS, DV, CTV_CUA_TOI, VB_HD):
+            if href not in menu:
+                continue
+            da_thay.add(href)
+            ma = await _ma(client, _duong(_handler_du_lieu(href)), h)
+            if _phan_loai_ma(ma) is not True:
+                hong.append((vai, href, ma))
+    assert hong == [], hong
+    assert da_thay == {TS, DV, CTV_CUA_TOI, VB_HD}, "neo: mỗi mục phải hiện ở ít nhất một vai — %s" % sorted(da_thay)
+
+
+# ── K-L3a-8a — công cụ cảnh báo ``canh_bao_menu_tung_vai`` ────────────────────────────────────────────────────────────────
+async def _thua_cua(monkeypatch, nguoi_id: int, vai: str):
+    """``extra_items_for_role`` của CHÍNH công cụ trên người ``nguoi_id`` (thay bước chọn người — CSDL test có thể có người
+    khác cùng vai mã nhỏ hơn). Phiên riêng, ``rollback()`` ở cuối."""
+    from app import models
+    from app.scripts import canh_bao_menu_tung_vai as cong_cu
+
+    async def _chon(session, role):
+        assert role == vai
+        return await session.get(models.User, nguoi_id)
+
+    monkeypatch.setattr(cong_cu, "_first_active_user", _chon)
+    async with AsyncSessionLocal() as s:
+        try:
+            return await cong_cu.extra_items_for_role(s, vai)
+        finally:
+            await s.rollback()
+
+
+async def test_k_l3a_8a_neo_can_bo_chuan_khong_thua(client, nam_hien_hanh, seed_lead_dependencies, monkeypatch):
+    await _them_dong_chi_co_trong_migration()
+    cb = await _nguoi_chuan(client, "officer", seed_lead_dependencies["unit_id"], "l3a8a_neo")
+    assert await _thua_cua(monkeypatch, cb["id"], "officer") == []
+
+
+async def test_k_l3a_8a_cap_tay_quyen_mo_lai_cho_can_bo_thi_thua(client, nam_hien_hanh, seed_lead_dependencies, bang_quyen,
+                                                                monkeypatch):
+    """Ví dụ Codex câu 7: cấp cho Cán bộ quyền xem danh sách yêu cầu mở lại ⇒ ``THUA=/reopen-requests``."""
+    await _them_dong_chi_co_trong_migration()
+    admin = await _nguoi("l3a8a_admin", "admin", None)
+    cb = await _nguoi_chuan(client, "officer", seed_lead_dependencies["unit_id"], "l3a8a_mo_lai")
+    await _cho_phep(client, await _dn(client, admin), "role:officer", _duong(NAV_CATALOG["/reopen-requests"]))
+    assert await _thua_cua(monkeypatch, cb["id"], "officer") == ["/reopen-requests"]
+
+
+async def test_k_l3a_8a_quan_ly_la_thu_ky_khong_bao_gia(client, nam_hien_hanh, seed_lead_dependencies, monkeypatch):
+    await _them_dong_chi_co_trong_migration()
+    unit = seed_lead_dependencies["unit_id"]
+    admin = await _nguoi("l3a8a_admin_tk", "admin", None)
+    ql = await _nguoi("l3a8a_ql_tk", "manager", unit)
+    await _gan_thu_ky(client, admin, ql)
+    assert BCT in await _menu(client, await _dn(client, ql)), "phép đo không hợp lệ: mục bảng chỉ tiêu không hiện"
+    assert await _thua_cua(monkeypatch, ql["id"], "manager") == []
+
+
+async def test_k_l3a_8a_can_bo_co_quyen_cheo_khong_bao_gia(client, nam_hien_hanh, seed_lead_dependencies, seed_other_unit,
+                                                           monkeypatch):
+    from tests.api.gd1b_cheo_tro_giup import cap
+
+    await _them_dong_chi_co_trong_migration()
+    admin = await _nguoi("l3a8a_admin_cheo", "admin", None)
+    cb = await _nguoi("l3a8a_cb_cheo", "officer", seed_other_unit["unit_id"])
+    await cap(client, admin, cb["id"], seed_lead_dependencies["unit_id"], verify=True)
+    assert CHEO in await _menu(client, await _dn(client, cb)), "phép đo không hợp lệ: mục duyệt chéo không hiện"
+    assert await _thua_cua(monkeypatch, cb["id"], "officer") == []
+
+
+@pytest.mark.parametrize("vai", ["manager", "collaborator"], ids=["quan-ly-chua-gan-don-vi", "ctv-khong-ho-so"])
+async def test_k_l3a_8a_muc_thieu_khong_bao(client, nam_hien_hanh, seed_lead_dependencies, monkeypatch, vai):
+    await _them_dong_chi_co_trong_migration()
+    nguoi = await _nguoi("l3a8a_thieu_%s" % vai, vai, None)
+    menu = await _menu(client, await _dn(client, nguoi))
+    assert set(MENU_SNAPSHOT_BY_ROLE[vai]) - set(menu), "phép đo không hợp lệ: người này không thiếu mục nào"
+    assert await _thua_cua(monkeypatch, nguoi["id"], vai) == []
+
+
+class _PhienGia:
+    def __init__(self):
+        self.rollback_lan = 0
+
+    async def rollback(self):
+        self.rollback_lan += 1
+
+    async def close(self):
+        pass
+
+
+@pytest.mark.parametrize(
+    "ket_qua,dong_mong",
+    [
+        ({"officer": ["/x"], "user": None}, ["VAI=officer THUA=/x", "VAI=user BO_QUA=khong_co_nguoi", "CANH_BAO_MENU=CO"]),
+        ({}, ["CANH_BAO_MENU=KHONG"]),
+        ({"manager": RuntimeError, "officer": ["/x"]}, ["VAI=officer THUA=/x", "CANH_BAO_MENU=KHONG_KIEM_DUOC"]),
+    ],
+    ids=["co", "khong", "mot-vai-loi-thi-khong-kiem-duoc"],
+)
+async def test_k_l3a_8a_ket_luan_chung_va_rollback_moi_vai(monkeypatch, capsys, ket_qua, dong_mong):
+    """Kết luận CHUNG: một vai lỗi ⇒ ``KHONG_KIEM_DUOC`` (không bao giờ ``KHONG``), các vai SAU vẫn được hỏi; ``rollback()``
+    sau MỖI vai (6 lần) kể cả vai lỗi."""
+    from app.scripts import canh_bao_menu_tung_vai as cong_cu
+
+    da_hoi = []
+
+    async def _gia(session, role):
+        da_hoi.append(role)
+        kq = ket_qua.get(role, [])
+        if kq is RuntimeError:
+            raise RuntimeError("giả")
+        return kq
+
+    monkeypatch.setattr(cong_cu, "extra_items_for_role", _gia)
+    phien = _PhienGia()
+    ket_luan = await cong_cu.kiem(session=phien, enforcer=fastapi_app.state.enforcer)
+    assert da_hoi == list(cong_cu.ROLES) and phien.rollback_lan == len(cong_cu.ROLES), (da_hoi, phien.rollback_lan)
+    assert capsys.readouterr().out.splitlines() == dong_mong
+    assert ket_luan == dong_mong[-1].split("=", 1)[1]
+
+
+async def test_k_l3a_8a_cong_cu_khong_ghi_csdl_cung_tien_trinh(client, nam_hien_hanh, seed_lead_dependencies):
+    """Khuôn B25: móc ``after_commit`` / ``after_flush`` toàn cục; bảng công cụ có thể chạm không đổi."""
+    from sqlalchemy import event
+    from sqlalchemy.orm import Session
+
+    from app.scripts import canh_bao_menu_tung_vai as cong_cu
+
+    await _them_dong_chi_co_trong_migration()
+    admin = await _nguoi("l3a8a_b25_admin", "admin", None)
+    ql = await _nguoi("l3a8a_b25_ql", "manager", seed_lead_dependencies["unit_id"])
+    await _gan_thu_ky(client, admin, ql)  # cổng Thư ký thật sự chạy (khoá FOR SHARE) trong lượt của công cụ
+    truoc = await _dau_bang()
+    dem = {"commit": 0, "flush_ban": 0}
+
+    def _commit(_s):
+        dem["commit"] += 1
+
+    def _flush(s, _ctx):
+        if s.new or s.dirty or s.deleted:
+            dem["flush_ban"] += 1
+
+    event.listen(Session, "after_commit", _commit)
+    event.listen(Session, "after_flush", _flush)
+    try:
+        async with AsyncSessionLocal() as s:
+            ket_luan = await cong_cu.kiem(session=s, enforcer=fastapi_app.state.enforcer)
+    finally:
+        event.remove(Session, "after_commit", _commit)
+        event.remove(Session, "after_flush", _flush)
+    assert ket_luan in ("CO", "KHONG"), ket_luan
+    assert dem == {"commit": 0, "flush_ban": 0}, dem
+    assert await _dau_bang() == truoc
+
+
+#: Dòng stdout DUY NHẤT công cụ cảnh báo được in.
+_DONG_CANH_BAO_DUOC_IN = re.compile(
+    r"^(VAI=(admin|manager|officer|accountant|collaborator|user) (THUA=[/\w,\-]+|BO_QUA=khong_co_nguoi)"
+    r"|CANH_BAO_MENU=(CO|KHONG|KHONG_KIEM_DUOC))$"
+)
+
+
+async def test_k_l3a_8a_cong_cu_khong_in_pii_va_chi_in_dong_duoc_phep(client, nam_hien_hanh, seed_lead_dependencies):
+    """Khuôn B23: tiến trình con THẬT (``python -m``), dấu PII giả ở MỌI người đang hoạt động; soi cả stdout lẫn stderr."""
+    await _them_dong_chi_co_trong_migration()
+    moc = "mocl3a%s" % uuid.uuid4().hex[:10]
+    for vai in SAU_VAI:
+        await _nguoi("l3a8a_pii_%s" % vai, vai, seed_lead_dependencies["unit_id"] if vai in VAI_CO_DON_VI else None)
+    async with AsyncSessionLocal() as s:
+        async with s.begin():
+            await s.execute(text("UPDATE \"user\" SET full_name = 'Ten ' || :m || ' ' || id WHERE status = 'active'"), {"m": moc})
+            pii = [v for r in (await s.execute(text("SELECT username, email, full_name FROM \"user\" WHERE status = 'active'"))).all()
+                   for v in r if v and len(v) >= 6]
+    assert pii, "phép đo không hợp lệ: không có người đang hoạt động"
+    kq = subprocess.run(
+        [sys.executable, "-m", "app.scripts.canh_bao_menu_tung_vai"],
+        cwd=str(GOC_BE), env=_moi_truong_test(), capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=240, stdin=subprocess.DEVNULL,
+    )
+    dong = [d for d in kq.stdout.splitlines() if d.strip()]
+    assert dong and dong[-1].startswith("CANH_BAO_MENU="), (kq.returncode, kq.stdout[-2000:], kq.stderr[-2000:])
+    assert kq.returncode == (0 if dong[-1] in ("CANH_BAO_MENU=CO", "CANH_BAO_MENU=KHONG") else 1), (kq.returncode, dong)
+    assert [d for d in dong if not _DONG_CANH_BAO_DUOC_IN.match(d)] == [], dong
+    for luong in (kq.stdout, kq.stderr):
+        assert moc not in luong and not [v for v in pii if v in luong]
