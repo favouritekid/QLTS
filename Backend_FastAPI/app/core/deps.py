@@ -5279,9 +5279,9 @@ async def require_council_documents_menu_access(
         request, current_user, council_documents.get_council_document_permissions, "council_documents"
     )
     flags = await council_document_permissions(
-        request, current_user, council_documents.ENDPOINT_BY_FLAG, only_flag="xem_danh_sach_bo"
+        request, current_user, council_documents.ENDPOINT_BY_FLAG, only_flag="xem_chi_tiet_bo"
     )
-    if flags.get("xem_danh_sach_bo") is not True:
+    if flags.get("xem_chi_tiet_bo") is not True:
         raise PermissionDeniedError(detail=CASBIN_PERMISSION_DENIED_DETAIL)
     return current_user
 
