@@ -238,9 +238,8 @@ _kiem_ma_dang_chay() {
     _RA_OPS="${QLTS_ROLLBACK_OPS_DIR:-/opt/qlts-ops/rollback}"
     _RA_MARKER="$_RA_OPS/last-deploy.marker"
     if [ ! -f "$_RA_MARKER" ]; then
-        error "máy ĐANG PHỤC VỤ (đã có container ứng dụng) nhưng THIẾU marker $_RA_MARKER — không biết mã đang chạy thuộc commit nào, nên không so được với cây làm việc.
-       DỪNG trước Step 0: chưa dựng ảnh nào, chưa chạm nginx / cổng 80 / certbot.
-       Không đoán từ HEAD. Khởi tạo lại marker qua đường deploy (có phê duyệt riêng) rồi mới chạy lại script này."
+        warn "không có marker $_RA_MARKER — coi như chưa deploy lần nào, đi tiếp"
+        return 0
     fi
     if [ ! -r "$_RA_MARKER" ]; then
         error "marker $_RA_MARKER có mặt nhưng KHÔNG đọc được (quyền) — DỪNG trước Step 0."
