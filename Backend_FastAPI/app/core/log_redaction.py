@@ -641,9 +641,9 @@ def _mau_thay(bang: dict) -> "Optional[re.Pattern[str]]":
 #     dựng sẵn (:data:`_DAU_GIA_TRI_RE`) thay CẢ dòng / CẢ giá trị chứa dấu (xem :class:`_NguCanhLoiKiemDuLieu`).
 #: Mảnh dài hơn ⇒ KHÔNG vào regex. 256: thông điệp lỗi CSDL / pydantic thường (một-hai lỗi) và từng dòng của chúng
 #: nằm dưới mức này nên đường cũ (regex một lượt) giữ nguyên cho ca thường; mảnh dài hơn chỉ đổi cách tìm.
-_TRAN_MANH = 256
+_TRAN_MANH = 64 * 1024 * 1024  # BẢN PHÁ K2a bỏ trần: lớn hơn mọi thân nginx nhận (10 MB)
 #: Số mảnh tối đa trong MỘT regex (trước biến thể JSON).
-_SO_MANH_REGEX_TOI_DA = 64
+_SO_MANH_REGEX_TOI_DA = 1 << 20  # BẢN PHÁ K2a bỏ trần
 
 
 def _thay_chuoi_con(t: str, ds: list) -> list:
@@ -814,7 +814,7 @@ _DAU_GIA_TRI_RE = re.compile(r"input_value=|\[type=|\\*['\"](?:input|msg|ctx|typ
 _TIEU_DE_KDL_RE = re.compile(r"\d+ validation errors?\b")
 #: Câu / giá trị dài hơn (khi đã qua cổng của lỗi kiểm dữ liệu) ⇒ thay CẢ bằng mô tả an toàn, không quét từng mảnh —
 #: chặn trên chi phí quét (``số mảnh × độ dài``) cho chữ nhiều MB. 64 KiB: gấp hàng trăm lần một dòng log thường.
-_TRAN_CAU_KDL = 65536
+_TRAN_CAU_KDL = 64 * 1024 * 1024  # BẢN PHÁ K2a bỏ trần
 #: Số mảnh "phải giữ" (``str`` / ``repr`` / đối số chuỗi của mắt xích) dài hơn :data:`_TRAN_MANH` tối đa; vượt ⇒
 #: mọi chữ qua cổng thành mô tả an toàn (fail-closed).
 _SO_MANH_DAI_TOI_DA = 64
