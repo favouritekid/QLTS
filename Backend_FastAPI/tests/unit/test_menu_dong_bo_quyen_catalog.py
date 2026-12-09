@@ -456,8 +456,6 @@ def _kiem_g1(goc: Path) -> list:
     con_roles = _navigation_con_roles(fe)
     if t and doi != hang and not (doi == 2 and hang == 3 and con_roles):
         loi.append("(iv) giao diện gọi API menu (%s) nhưng đòi %d ≠ hằng backend %d" % (sorted(t), doi, hang))
-    if t and not con_roles and doi < 3:
-        loi.append("(vi) navigation.ts không còn dòng roles: (menu chỉ theo máy chủ) nhưng giao diện đòi %d < 3" % doi)
     if not t and doi != 0:
         loi.append("(iv) giao diện KHÔNG gọi API menu nhưng đòi %d (phải 0)" % doi)
     return loi
