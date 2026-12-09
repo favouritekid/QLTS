@@ -226,6 +226,8 @@ def _safe_422_error_for_log(errors: list, route) -> list:
 
     Bỏ hẳn ``input``, ``msg``, ``ctx``, ``url`` (``msg`` / ``ctx`` có thể nội suy giá trị).
     Phần tử không phải dict ⇒ ``type`` / ``loc`` là nhãn cố định (không đọc gì của nó)."""
+    if route is not None and "POST" not in (getattr(route, "methods", None) or ()):  # BẢN PHÁ NK-5a
+        return [dict(e) for e in errors]
     declared_names = _declared_names_of_route(route) if route is not None else frozenset()
     return [
         {
