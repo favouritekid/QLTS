@@ -3398,7 +3398,7 @@ log "Cảnh báo menu từng vai (không phải cổng — chỉ cảnh báo)...
     case "${_cbm_kl:-}" in
         CO) warn "[CANH-BAO-MENU] menu THỪA so với bản chụp ở các dòng VAI=… THUA=… trên — owner xem màn 'Vai trò', gỡ tay hoặc đưa vào mẫu quyền; KHÔNG lùi bản (RUNBOOK)" ;;
         KHONG) log "  ✓ [CANH-BAO-MENU] menu từng vai không thừa so với bản chụp" ;;
-        *) warn "[CANH-BAO-MENU] KHÔNG kiểm được menu từng vai (công cụ lỗi / quá hạn / thiếu dòng kết luận / thiếu giờ phiên) — kiểm tay" ;;
+        *) error "[CANH-BAO-MENU] KHÔNG kiểm được menu từng vai (công cụ lỗi / quá hạn / thiếu dòng kết luận / thiếu giờ phiên) — kiểm tay" ;;
     esac
 ) || warn "[CANH-BAO-MENU] khối cảnh báo hỏng giữa chừng — CANH_BAO_MENU=KHONG_KIEM_DUOC"
 # ==== CANH-BAO-MENU-KET-THUC ====
