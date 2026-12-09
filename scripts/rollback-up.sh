@@ -469,9 +469,9 @@ _ghi_marker_sau_lui() {
 
     # (2) SHA bản lùi = `# git-rev` của bản kê. Đếm trước, đọc sau (như deploy.sh Step 3b đọc
     #     `# deployed-sha`): hai dòng mâu thuẫn ⇒ không biết tin dòng nào. 40 hex thường, đủ 40.
-    _n=$(grep -c "^# git-rev$(printf '\t')" "$MANIFEST" || true)
+    _n=$(grep -c "^# target-rev$(printf '\t')" "$MANIFEST" || true)
     [ "$_n" -eq 1 ] || error "marker: bản kê có $_n dòng '# git-rev' (cần đúng 1) — KHÔNG xác định được SHA bản lùi."
-    _RA_SHA_MOI=$(awk -F'\t' '$1=="# git-rev"{print $2}' "$MANIFEST")
+    _RA_SHA_MOI=$(awk -F'\t' '$1=="# target-rev"{print $2}' "$MANIFEST")
     case "$_RA_SHA_MOI" in
         *[!0-9a-f]*) error "marker: '# git-rev' của bản kê ('$_RA_SHA_MOI') có ký tự không phải hex thường — KHÔNG xác định được SHA bản lùi." ;;
     esac
