@@ -146,6 +146,7 @@ async def extra_items_for_role(session, role: str):
         if person_check is not None and await person_check(session, user):
             continue
         extra.append(href)
+    extra += [h for h in expected if h not in hrefs]
     return extra
 
 
