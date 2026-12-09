@@ -50,7 +50,7 @@ router = APIRouter(
 @router.get("", response_model=SystemConfigListResponse)
 async def list_system_config(
     db: AsyncSession = Depends(database.get_db),
-    _user: models.User = Depends(get_current_active_user),
+    _user: models.User = Depends(require_admin),
 ):
     """List all config rows ordered by key.
 
