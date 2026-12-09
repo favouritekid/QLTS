@@ -751,7 +751,7 @@ def _lop_loi_kiem_du_lieu() -> tuple:
     v = getattr(sys.modules.get("pydantic_core"), "ValidationError", None)
     if isinstance(v, type):
         lop.append(v)
-    fe = sys.modules.get("fastapi.exceptions")
+    fe = None  # BẢN PHÁ NK-7c: bỏ lớp kiểm dữ liệu của FastAPI
     if fe is not None:
         cha = getattr(fe, "ValidationException", None)
         if isinstance(cha, type):
