@@ -5201,6 +5201,92 @@ async def require_quota_table_viewer(
 
 
 # =====================================================================================================================
+# Menu một nguồn — lượt L3a (kế hoạch ``KE-HOACH-L3-MENU-MOT-NGUON-BAN-5/6-2026-12-09.md`` mục C). Khuôn chung của API quyền
+# mới = khuôn "Bảng chỉ tiêu năm" L1b: API ``GET`` không tham số đường, KHÔNG ``CasbinAuth`` trên đường mới (không dòng
+# Casbin mới, không migration); cổng = Casbin ``GET`` trên đường route DỮ LIỆU THẬT của trang (tìm theo HÀM xử lý) + luật
+# vai. MỘT hàm cổng cho cả API quyền lẫn menu (``NAV_GATE_EVALUATORS``) ⇒ menu và API không thể lệch.
+#   * "Tham số hệ thống" (C3, owner Q-L3-1 09-12): route dữ liệu KHÔNG có Casbin ⇒ cổng = ``require_admin`` (đã phân loại —
+#     không cần hàm mới);
+#   * "Đơn vị và ngành đào tạo" (C4, R126): ``require_organization_menu_access``;
+#   * "CTV của tôi" (C5, Q-L3-2): ``require_own_collaborators_menu_access``;
+#   * "Văn bản Hội đồng" (C6): ``require_council_documents_menu_access``.
+# =====================================================================================================================
+#: Câu 503 khi không xét được quyền của một API quyền menu (thiếu enforcer / route dữ liệu không như dự kiến).
+MENU_ACCESS_UNAVAILABLE_DETAIL = "Không kiểm được quyền mục menu. Vui lòng thử lại."
+
+
+def _require_casbin_get_on_data_route(
+    request: Request, current_user: models.User, handler: Callable[..., Any], item: str
+) -> None:
+    """Casbin ``GET`` trên đường THẬT của route dữ liệu ``handler`` (bảng route của app, tìm theo HÀM xử lý — không viết lại
+    đường). Từ chối ⇒ ``PermissionDeniedError`` thân Casbin chung. Không có enforcer / route không phải ĐÚNG MỘT route
+    ``GET`` không tham số đường ⇒ 503 (fail-closed, không đoán đường)."""
+    enforcer = getattr(request.app.state, "enforcer", None)
+    if enforcer is None:
+        log.error("menu_access_unavailable", reason="no_enforcer", item=item)
+        raise ServiceUnavailableError(detail=MENU_ACCESS_UNAVAILABLE_DETAIL)
+    route = find_catalog_route(request.app, handler)
+    if route is None or route.methods != {"GET"} or "{" in route.path:
+        log.error("menu_access_unavailable", reason="route_shape", item=item)
+        raise ServiceUnavailableError(detail=MENU_ACCESS_UNAVAILABLE_DETAIL)
+    if not casbin_allows(enforcer, current_user, route.path, "GET"):
+        raise PermissionDeniedError(detail=CASBIN_PERMISSION_DENIED_DETAIL)
+
+
+async def require_organization_menu_access(
+    request: Request,
+    current_user: models.User = Depends(get_current_active_user),
+) -> models.User:
+    """Cổng của ``GET /api/organization-units/menu-access`` (mục "Đơn vị và ngành đào tạo", R126: CHỈ Admin): vai Admin
+    (``require_admin``) VÀ Casbin ``GET`` trên đường route dữ liệu thật ``GET /api/organization-units``
+    (``organization.get_all_organization_units``) — dòng ``deny`` cho Admin ở đường ấy ẩn mục (ca K-L3a-2c)."""
+    from ..routers import organization
+
+    await require_admin(current_user)
+    _require_casbin_get_on_data_route(request, current_user, organization.get_all_organization_units, "organization")
+    return current_user
+
+
+async def require_own_collaborators_menu_access(
+    request: Request,
+    current_user: models.User = Depends(get_current_active_user),
+) -> models.User:
+    """Cổng của ``GET /api/collaborators/menu-access`` (mục "CTV của tôi", Q-L3-2: CHỈ Cán bộ): vai Cán bộ VÀ Casbin ``GET``
+    trên đường route dữ liệu thật ``GET /api/collaborators`` (``collaborators.list_collaborators``). Trang
+    ``dashboard/officer/collaborators`` giữ chặn theo vai làm lớp PHỤ — tầng chủ sở hữu luật "chỉ Cán bộ" là hàm này."""
+    from ..routers import collaborators
+
+    if current_user.role != UserRole.OFFICER:
+        raise PermissionDeniedError(detail=CASBIN_PERMISSION_DENIED_DETAIL)
+    _require_casbin_get_on_data_route(request, current_user, collaborators.list_collaborators, "own_collaborators")
+    return current_user
+
+
+async def require_council_documents_menu_access(
+    request: Request,
+    current_user: models.User = Depends(get_current_active_user),
+) -> models.User:
+    """Cổng của ``GET /api/admission-config/council-documents/menu-access`` (mục "Văn bản Hội đồng"):
+
+    1. Casbin ``GET`` trên đường route ``/quyen`` thật (trang cần cờ để hiện thẻ "Bộ văn bản" — "mục hiện ⇒ trang dùng
+       được"; kế hoạch bản 5 G3 điểm 2, khuyến nghị);
+    2. cờ ``xem_danh_sach_bo`` do CHÍNH hàm tính cờ của ``GET /quyen`` (``council_document_permissions``,
+       ``only_flag="xem_danh_sach_bo"``) — gồm phép chứng minh văn phạm chính sách F237 (dòng ngoài mẫu ⇒ MỌI cờ tắt) và
+       cổng phạm vi ``get_council_document_scope`` (Admin; Quản lý CÓ đơn vị). Cờ tắt ⇒ 403 thân Casbin chung."""
+    from ..routers import council_documents
+
+    _require_casbin_get_on_data_route(
+        request, current_user, council_documents.get_council_document_permissions, "council_documents"
+    )
+    flags = await council_document_permissions(
+        request, current_user, council_documents.ENDPOINT_BY_FLAG, only_flag="xem_danh_sach_bo"
+    )
+    if flags.get("xem_danh_sach_bo") is not True:
+        raise PermissionDeniedError(detail=CASBIN_PERMISSION_DENIED_DETAIL)
+    return current_user
+
+
+# =====================================================================================================================
 # Menu đồng bộ quyền — lượt L1(kế hoạch ``KE-HOACH-MENU-DONG-BO-QUYEN-2026-12-03.md`` §2 (A), owner R128 / R131).
 # "Mục menu nào NGƯỜI GỌI được vào" = với từng dòng bản kê (``app/core/navigation_catalog.py``: ``href`` → hàm xử lý API
 # chính GET không tham số đường), người gọi có qua MỌI cổng trên cây dependency THẬT của route ấy không — bằng bộ đánh giá
@@ -5290,6 +5376,14 @@ async def _nav_gate_request_user_db(
     await gate(request=request, current_user=user, db=db)
 
 
+async def _nav_gate_request_user(
+    gate: Callable[..., Any], request: Request, user: models.User, db: AsyncSession
+) -> None:
+    """Cổng cần request (bảng route + enforcer của app) và người gọi, không cần phiên CSDL (L3a: ba API quyền menu mới):
+    gọi CHÍNH hàm cổng với request menu và người gọi."""
+    await gate(request=request, current_user=user)
+
+
 async def _nav_gate_dashboard_scope(
     gate: Callable[..., Any], request: Request, user: models.User, db: AsyncSession
 ) -> None:
@@ -5338,6 +5432,18 @@ NAV_GATE_EVALUATORS: Dict[Callable[..., Any], tuple] = {
     require_quota_table_viewer: (
         _nav_gate_request_user_db,
         "vị từ chung (L1b): Casbin GET bảng chỉ tiêu năm hiện hành (đọc chặt) + gọi thẳng require_review_secretary",
+    ),
+    require_organization_menu_access: (
+        _nav_gate_request_user,
+        "API quyền L3a: chỉ Admin + Casbin GET trên route dữ liệu thật /api/organization-units",
+    ),
+    require_own_collaborators_menu_access: (
+        _nav_gate_request_user,
+        "API quyền L3a: chỉ Cán bộ + Casbin GET trên route dữ liệu thật /api/collaborators",
+    ),
+    require_council_documents_menu_access: (
+        _nav_gate_request_user,
+        "API quyền L3a: Casbin GET trên /quyen thật + cờ xem_danh_sach_bo (F237 + phạm vi văn bản Hội đồng)",
     ),
 }
 

@@ -403,6 +403,19 @@ def _kiem_nav_contract_ts(fe: Path, cay_goi_menu: bool) -> list:
     return loi
 
 
+TEP_MENU_REL = "src/lib/config/navigation.ts"
+_DONG_ROLES = re.compile(r"(?m)^\s*roles\s*:")
+
+
+def _navigation_con_roles(fe: Path) -> bool:
+    """``navigation.ts`` của cây còn dòng khai ``roles:`` (đầu dòng, không tính chú thích) không. Thiếu tệp ⇒ coi như KHÔNG còn
+    (fail-closed: ngoại lệ (2, 3) không được áp, luật "đòi ≥ 3" được áp)."""
+    p = fe / TEP_MENU_REL
+    if not p.is_file():
+        return False
+    return _DONG_ROLES.search(p.read_text(encoding="utf-8")) is not None
+
+
 def _kiem_g1(goc: Path) -> list:
     """Luật G1 trên cây ``goc`` (gốc kho) ⇒ danh sách vi phạm (rỗng = đạt)."""
     loi, fe = [], goc / "frontend"
@@ -437,8 +450,14 @@ def _kiem_g1(goc: Path) -> list:
     loi.extend(_kiem_nav_contract_ts(fe, bool(t)))
     if t - set(dau):
         loi.append("(iv) tệp gọi API menu NGOÀI MENU_API_MARKERS: %s" % sorted(t - set(dau)))
-    if t and doi != hang:
+    # Lượt L3a (kế hoạch L3 bản 5 mục G2, Q-L3-4 chốt A): ngoại lệ ĐÚNG MỘT cặp (đòi 2, hằng 3) chừng nào navigation.ts còn
+    # dòng ``roles:`` (L3a lên trước, giao diện cũ còn lọc theo vai); KHÔNG viết dạng chung "hằng − 1 ≤ đòi" (lần nâng 3 → 4
+    # quên nâng giao diện sẽ xanh). PR L3b gỡ ngoại lệ này (khi ấy "còn roles:" không bao giờ đúng nữa).
+    con_roles = _navigation_con_roles(fe)
+    if t and doi != hang and not (doi == 2 and hang == 3 and con_roles):
         loi.append("(iv) giao diện gọi API menu (%s) nhưng đòi %d ≠ hằng backend %d" % (sorted(t), doi, hang))
+    if t and not con_roles and doi < 3:
+        loi.append("(vi) navigation.ts không còn dòng roles: (menu chỉ theo máy chủ) nhưng giao diện đòi %d < 3" % doi)
     if not t and doi != 0:
         loi.append("(iv) giao diện KHÔNG gọi API menu nhưng đòi %d (phải 0)" % doi)
     return loi
@@ -448,13 +467,13 @@ def test_b30_g1_cay_that_dat():
     assert _kiem_g1(GOC_KHO) == []
 
 
-def _cay_tong_hop(tmp_path: Path, doi, tep: dict) -> Path:
+def _cay_tong_hop(tmp_path: Path, doi, tep: dict, hang: int = 2) -> Path:
     goc = tmp_path / "kho"
     (goc / "scripts").mkdir(parents=True)
     shutil.copy(GOC_KHO / "scripts" / "nav_contract_gate.py", goc / "scripts" / "nav_contract_gate.py")
     core = goc / "Backend_FastAPI" / "app" / "core"
     core.mkdir(parents=True)
-    (core / "navigation_contract.py").write_text("NAV_CONTRACT_VERSION = 2\n", encoding="utf-8")
+    (core / "navigation_contract.py").write_text("NAV_CONTRACT_VERSION = %d\n" % hang, encoding="utf-8")
     fe = goc / "frontend"
     (fe / "src" / "app").mkdir(parents=True)
     (fe / "src" / "app" / "page.tsx").write_text("export default function P() { return null }\n", encoding="utf-8")
@@ -462,7 +481,13 @@ def _cay_tong_hop(tmp_path: Path, doi, tep: dict) -> Path:
     (fe / ".dockerignore").write_text("node_modules\n*.md\n", encoding="utf-8")
     (fe / "nav-contract.json").write_text(json.dumps({"required_nav_contract": doi}), encoding="utf-8")
     # Vế (ii): mặc định chép nav-contract.ts THẬT của kho (ca muốn khác thì ghi đè qua ``tep``; ``None`` = xoá tệp).
-    tep = {TEP_NAV_CONTRACT_TS: (GOC_KHO / "frontend" / TEP_NAV_CONTRACT_TS).read_text(encoding="utf-8"), **tep}
+    # L3a: mặc định chép CẢ navigation.ts THẬT (còn dòng ``roles:`` — luật G1 đọc nó; tệp thật không chứa đường API menu nên
+    # không thành "tệp gọi"); ca "không còn roles" ghi đè bằng ``_MENU_KHONG_ROLES`` hoặc ``None`` (xoá).
+    tep = {
+        TEP_NAV_CONTRACT_TS: (GOC_KHO / "frontend" / TEP_NAV_CONTRACT_TS).read_text(encoding="utf-8"),
+        TEP_MENU_REL: TEP_MENU.read_text(encoding="utf-8"),
+        **tep,
+    }
     for rel, than in tep.items():
         if than is None:
             continue
@@ -522,3 +547,47 @@ _CA_B30 = [
 def test_b30_g1_cay_tong_hop(tmp_path, ten, doi, tep, dat):
     loi = _kiem_g1(_cay_tong_hop(tmp_path, doi, tep))
     assert (loi == []) is dat, (ten, loi)
+
+
+# ═══════════════ K-L3a-5 — luật G1 mới (kế hoạch L3 bản 5 mục G2 + E1; Codex K3) trên cây tổng hợp ═══════════════
+#: navigation.ts KHÔNG còn dòng ``roles:`` (dạng sau PR L3b) — chú thích có chữ ``roles:`` giữa dòng KHÔNG được tính.
+_MENU_KHONG_ROLES = (
+    "// Menu chỉ theo máy chủ (sau L3b) — chú thích nhắc roles: [] không phải dòng khai\n"
+    "export const navigation = [\n  { title: \"Tổng quan\", items: [{ title: \"Hiệu suất\", href: \"/dashboard/officer\" }] },\n]\n"
+)
+
+_CA_L3A_5 = [
+    # (tên, đòi, hằng, navigation.ts: None = chép tệp THẬT (còn roles), chuỗi = ghi đè, "XOA" = xoá tệp, đạt?)
+    ("doi2-hang3-con-roles", 2, 3, None, True),
+    ("doi3-hang3-con-roles", 3, 3, None, True),
+    ("doi3-hang3-khong-roles", 3, 3, _MENU_KHONG_ROLES, True),
+    ("doi2-hang3-khong-roles", 2, 3, _MENU_KHONG_ROLES, False),
+    ("doi2-hang3-thieu-tep-menu", 2, 3, "XOA", False),
+    ("doi2-hang2-khong-roles", 2, 2, _MENU_KHONG_ROLES, False),
+    ("doi1-hang3-con-roles", 1, 3, None, False),
+    ("doi4-hang3-con-roles", 4, 3, None, False),
+    ("doi3-hang4-con-roles", 3, 4, None, False),
+    ("doi3-hang4-khong-roles", 3, 4, _MENU_KHONG_ROLES, False),
+]
+
+
+@pytest.mark.parametrize("ten,doi,hang,menu,dat", _CA_L3A_5, ids=[c[0] for c in _CA_L3A_5])
+def test_k_l3a_5_luat_g1_cap_doi2_hang3_chi_khi_con_roles(tmp_path, ten, doi, hang, menu, dat):
+    tep = dict(_GOI_THANG)
+    if menu == "XOA":
+        tep[TEP_MENU_REL] = None
+    elif menu is not None:
+        tep[TEP_MENU_REL] = menu
+    goc = _cay_tong_hop(tmp_path, doi, tep, hang=hang)
+    # Tiền đề của từng ô (không thì ca xanh / đỏ vì dựng cây sai): cây GỌI API menu; trạng thái "còn roles" đúng như tên ô.
+    assert _tep_goi_api_menu(goc / "frontend"), ten
+    assert _navigation_con_roles(goc / "frontend") is (menu is None), ten
+    loi = _kiem_g1(goc)
+    assert (loi == []) is dat, (ten, loi)
+
+
+def test_k_l3a_5_neo_tep_menu_that_con_roles_va_khong_goi_api_menu():
+    """Neo cho ô mặc định của K-L3a-5 (chép navigation.ts THẬT): hôm nay (L3a) tệp còn dòng ``roles:`` và KHÔNG tự thành
+    "tệp gọi API menu". PR L3b xoá ``roles:`` ⇒ ca này đỏ cùng lúc với việc gỡ ngoại lệ (2, 3) — sửa cả hai trong CÙNG PR."""
+    assert _navigation_con_roles(GOC_KHO / "frontend")
+    assert DUONG_API_MENU not in TEP_MENU.read_text(encoding="utf-8")

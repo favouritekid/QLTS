@@ -40,6 +40,7 @@ from .routers import (
     admission_config,  # ✅ PHASE 3: Admission Config + Scoring API
     admission_paths,  # ✅ PHASE 1: Admission Configuration Console
     council_documents,  # Lần xét tuyển GĐ1: kho mẫu + bộ văn bản Hội đồng
+    council_documents_menu,  # Menu một nguồn L3a: API quyền mục "Văn bản Hội đồng"
     admission_review,  # Lần xét tuyển GĐ2: bảng chỉ tiêu năm / nhóm ngành (GĐ2-A)
     admission_review_secretary,  # Lần xét tuyển GĐ2-C C1: quyền "Thư ký Hội đồng" (Admin gán / thu hồi)
     admission_review_selection,  # Lần xét tuyển GĐ2-C C2: lựa chọn của Ban thư ký (xem / ghi)
@@ -893,6 +894,7 @@ fastapi_app.include_router(admin_backfill.router)  # ✅ #184 Phase 3 PR-3D-B BE
 fastapi_app.include_router(admission_config.router, prefix="/api")  # ✅ PHASE 3: Admission Config + Scoring
 fastapi_app.include_router(admission_paths.router, prefix="/api")  # ✅ PHASE 1: Admission Configuration Console
 fastapi_app.include_router(council_documents.router, prefix="/api")  # Văn bản Hội đồng (dưới /api/admission-config — bị đóng băng)
+fastapi_app.include_router(council_documents_menu.router, prefix="/api")  # L3a: GET …/council-documents/menu-access (chỉ GET)
 fastapi_app.include_router(admission_review.router, prefix="/api")  # GĐ2: bảng chỉ tiêu năm (dưới /api/admission-config — bị đóng băng)
 fastapi_app.include_router(admission_review_secretary.router, prefix="/api")  # GĐ2-C C1: quyền Thư ký Hội đồng (dưới /api/admission-config — bị đóng băng)
 fastapi_app.include_router(admission_review_selection.router, prefix="/api")  # GĐ2-C C2: lựa chọn của Ban thư ký (dưới /api/admission-config — bị đóng băng)

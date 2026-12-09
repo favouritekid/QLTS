@@ -620,10 +620,11 @@ async def test_b6b_hang_admin_khong_thay_bang_dung_tap_api_chinh_tu_choi_admin(c
     }
 
 
-async def test_b18_than_menu_mang_hop_dong_2(client, seed_lead_dependencies):
+async def test_b18_than_menu_mang_hop_dong_3(client, seed_lead_dependencies):
+    # L3a (kế hoạch L3 bản 5 mục G2): hằng 2 → 3. Số VIẾT TAY ở đây (không đọc lại hằng ứng dụng — đổi hằng phải đổi ca).
     admin = await _nguoi("b18_admin", "admin", None)
     r = await client.get(DUONG_MENU, headers=await _dn(client, admin))
-    assert r.status_code == 200 and type(r.json()["contract"]) is int and r.json()["contract"] == 2, r.text
+    assert r.status_code == 200 and type(r.json()["contract"]) is int and r.json()["contract"] == 3, r.text
 
 
 async def test_b19_duong_quyen_khong_bi_route_co_tham_so_nuot(client, nam_hien_hanh):
@@ -855,7 +856,8 @@ def _chay_cong_cu(*doi_so, **moi_truong):
     )
 
 
-@pytest.mark.parametrize("toi_thieu,rc,ket_qua", [("2", 0, "DAT"), ("3", 1, "DO")], ids=["dat", "do"])
+# L3a: hằng hợp đồng 3 ⇒ đòi 3 đạt, đòi 4 đỏ (ô "do" phải đỏ vì HỢP ĐỒNG, không vì tập Admin).
+@pytest.mark.parametrize("toi_thieu,rc,ket_qua", [("3", 0, "DAT"), ("4", 1, "DO")], ids=["dat", "do"])
 async def test_b23_cong_cu_khong_in_pii(client, nam_hien_hanh, toi_thieu, rc, ket_qua):
     moc = "mocpii%s" % uuid.uuid4().hex[:10]
     await _nguoi(moc, "admin", None)
