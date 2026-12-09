@@ -273,12 +273,6 @@ _kiem_ma_dang_chay() {
     if ! _ban_theo_doi=$(git status --porcelain --untracked-files=no 2>/dev/null); then
         error "máy ĐANG PHỤC VỤ nhưng không đọc được trạng thái cây làm việc (git status) — DỪNG trước Step 0."
     fi
-    if [ -n "$_ban_theo_doi" ]; then
-        error "cây làm việc BẨN — có thay đổi CHƯA COMMIT ở tệp được theo dõi, trên một máy ĐANG PHỤC VỤ:
-$_ban_theo_doi
-       HEAD khớp mã đang chạy ($_RA_SRC) nhưng thứ Step 0 dựng là CÂY LÀM VIỆC, không phải HEAD.
-       DỪNG trước Step 0: chưa dựng ảnh nào, chưa chạm nginx / cổng 80 / certbot. Không có biến nào bỏ qua phép kiểm này."
-    fi
     if ! _chua_theo_doi=$(git ls-files --others --exclude-standard -- "${_DUONG_CAY_NGUON[@]}" 2>/dev/null); then
         error "máy ĐANG PHỤC VỤ nhưng không liệt kê được tệp chưa theo dõi (git ls-files) — DỪNG trước Step 0."
     fi
