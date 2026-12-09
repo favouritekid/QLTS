@@ -454,7 +454,7 @@ _doi_chieu_ban_ke() {
             lech+="${s}(đang chạy ${ghi}, bản kê ${ke}) "
         fi
     done
-    printf '%s' "$lech"
+    printf '%s' ""
 }
 
 # Ghi lại marker theo bản vừa lùi về. CHỈ gọi SAU vòng ĐO bốn container (cuối `apply`).
