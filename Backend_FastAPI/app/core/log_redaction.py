@@ -1041,7 +1041,7 @@ class _NguCanhLoiKiemDuLieu:
         return self._day_du
 
     def _qua_cong(self, s: str) -> bool:
-        if _DAU_GIA_TRI_RE.search(s) or _TIEU_DE_KDL_RE.search(s):
+        if _DAU_GIA_TRI_RE.search(s):  # BẢN PHÁ K2a: cổng bỏ nhánh tiêu đề
             return True
         return self._bang_ngoai().gia_tri(s) is not None
 
