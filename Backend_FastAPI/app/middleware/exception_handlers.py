@@ -941,7 +941,7 @@ async def service_error_handler(
 # ============================================================================
 
 
-async def pydantic_validation_error_handler(
+async def pydantic_validation_error_handler_v2(  # BẢN PHÁ NK-6c
     request: Request, exc: RequestValidationError
 ) -> JSONResponse:
     """
@@ -1255,7 +1255,7 @@ def register_exception_handlers(app: FastAPI) -> None:
 
     # Pydantic validation errors (422)
     app.add_exception_handler(
-        RequestValidationError, pydantic_validation_error_handler
+        RequestValidationError, pydantic_validation_error_handler_v2
     )
 
     # Starlette HTTPException (backward compatibility)
