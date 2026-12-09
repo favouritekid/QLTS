@@ -261,7 +261,6 @@ _kiem_may_chua_tung_deploy() {
         error "THIẾU marker $_RA_MARKER và không hỏi được container celery (ps -aq lỗi) — không phân biệt được máy CHƯA TỪNG deploy với máy đã deploy mà mất marker. DỪNG trước Step 0: chưa dựng ảnh nào, chưa chạm nginx / cổng 80 / certbot."
     fi
     _cid_celery="${_cid_celery//[[:space:]]/}"
-    [ -z "$_cid_celery" ] || _dau_vet+=" có container celery-worker / celery-beat (chỉ deploy.sh / rollback-up.sh tạo chúng);"
     if [ -L "$_RA_OPS" ]; then
         error "THIẾU marker $_RA_MARKER và thư mục marker $_RA_OPS là SYMLINK — không tin nó để tìm dấu vết marker cũ (.stale-*). DỪNG trước Step 0: chưa dựng ảnh nào, chưa chạm nginx / cổng 80 / certbot."
     fi
