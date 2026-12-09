@@ -2778,6 +2778,12 @@ case "$_a" in
         [ "${STUB_PS_UNG_DUNG_RC:-0}" = "0" ] || exit "$STUB_PS_UNG_DUNG_RC"
         if [ -n "${STUB_CID_UNG_DUNG:-}" ]; then echo "$STUB_CID_UNG_DUNG"; fi
         exit 0 ;;
+    # Step 0a-1b (sửa Codex K3): container celery — chỉ hỏi khi THIẾU marker. Mặc
+    # định RỖNG (setup-ssl.sh không bao giờ tạo celery).
+    *"ps -aq celery-worker celery-beat"*)
+        [ "${STUB_PS_CELERY_RC:-0}" = "0" ] || exit "$STUB_PS_CELERY_RC"
+        if [ -n "${STUB_CID_CELERY:-}" ]; then echo "$STUB_CID_CELERY"; fi
+        exit 0 ;;
     *" build "*|*" build")
         exit "${STUB_BUILD_RC:-0}" ;;
     *" pull "*|*" pull")
@@ -3740,11 +3746,68 @@ def test_ma_dang_chay_sha_lech_thi_dung_truoc_moi_build(tmp_path):
     )
 
 
+# (4) THIẾU marker — sửa Codex K3 (owner 09-12-2026 "Tự nhận máy mới"): máy CHƯA TỪNG deploy (không marker, không
+# `.stale-*`, không celery) ⇒ chạy như máy trống; thiếu marker mà có MỘT dấu vết deploy ⇒ DỪNG như trước; không hỏi
+# được ⇒ DỪNG. Ca cũ "có container ứng dụng + không marker ⇒ DỪNG" đã bị THAY bằng (4a): đúng ca ấy nay phải qua cổng.
+_HOI_CELERY = "ps -aq celery-worker celery-beat"
+#: Đúng khuôn tên `rollback-up.sh::_vo_hieu_marker_cu` đặt: `<marker>.stale-<UTC>-<pid>`.
+_TEN_STALE = "last-deploy.marker.stale-20261209T010203Z-4242"
+
+
 @pytest.mark.skipif(_BASH is None, reason="cần bash để chạy thật")
-def test_ma_dang_chay_thieu_marker_thi_dung(tmp_path):
-    """(4) Đã có container ứng dụng mà KHÔNG có marker ⇒ DỪNG (§8), không đoán."""
+def test_ma_dang_chay_may_moi_hong_step5_chay_lai_thi_qua_cong(tmp_path):
+    """(4a) Lần cài đầu trên VPS mới hỏng ở Step 5 ⇒ Nhịp 0 đã để lại backend / frontend; chưa có marker, thư mục marker
+    không có `.stale-*`, không có celery ⇒ chạy lại PHẢI qua cổng như máy trống và đi tới đích.
+
+    Trước sửa: thấy container ứng dụng ⇒ "THIẾU marker" ⇒ DỪNG — script tự khoá lời hứa "chạy lại được" ở đầu tệp.
+    """
+    rc, ra, lenh = _chay_setup_ssl(
+        tmp_path, STUB_GIT_SHA=_SHA_CAY_KHAC, STUB_CID_NGINX=_CID_NGINX_SSL, **_MAY_DANG_PHUC_VU
+    )
+    assert any(_HOI_CELERY in d for d in lenh), (
+        "Step 0a-1b không hỏi container celery — ca này không đo nhánh máy chưa từng deploy:\n" + "\n".join(lenh)
+    )
+    assert "máy CHƯA TỪNG deploy" in ra, f"không đi nhánh máy chưa từng deploy:\n{ra}"
+    assert rc == 0, f"máy chưa từng deploy mà lượt chạy lại không tới đích (rc={rc}):\n{ra}"
+    assert _vt_lenh(lenh, " build nginx") >= 0, "máy chưa từng deploy mà Step 0 không build:\n" + "\n".join(lenh)
+
+
+@pytest.mark.skipif(_BASH is None, reason="cần bash để chạy thật")
+def test_ma_dang_chay_thieu_marker_co_celery_thi_dung(tmp_path):
+    """(4b) Thiếu marker, KHÔNG `.stale-*`, nhưng CÓ container celery ⇒ máy đã từng deploy (setup-ssl.sh không bao giờ
+    tạo celery) ⇒ DỪNG, không đoán. Bản phá: bỏ điều kiện celery ⇒ ca này đỏ."""
+    rc, ra, lenh = _chay_setup_ssl(tmp_path, STUB_CID_CELERY="cid-celery-worker-0001", **_MAY_DANG_PHUC_VU)
+    _khang_dinh_dung_truoc_step0(rc, ra, lenh, "có container celery-worker / celery-beat")
+
+
+@pytest.mark.skipif(_BASH is None, reason="cần bash để chạy thật")
+def test_ma_dang_chay_thieu_marker_co_stale_thi_dung(tmp_path):
+    """(4c) Thiếu marker, KHÔNG celery, nhưng thư mục marker có `last-deploy.marker.stale-*` (rollback-up.sh đã vô hiệu
+    marker) ⇒ DỪNG. Bản phá: bỏ điều kiện `.stale` ⇒ ca này đỏ."""
+    ops = tmp_path / "ops"
+    ops.mkdir(parents=True, exist_ok=True)
+    (ops / _TEN_STALE).write_text(_noi_dung_marker_ssl([f"# deployed-sha\t{_SHA_DANG_CHAY}"]), encoding="utf-8",
+                                  newline="\n")
     rc, ra, lenh = _chay_setup_ssl(tmp_path, **_MAY_DANG_PHUC_VU)
-    _khang_dinh_dung_truoc_step0(rc, ra, lenh, "THIẾU marker")
+    _khang_dinh_dung_truoc_step0(rc, ra, lenh, "có marker cũ đã bị vô hiệu")
+
+
+@pytest.mark.skipif(_BASH is None, reason="cần bash để chạy thật")
+def test_ma_dang_chay_thieu_marker_khong_hoi_duoc_celery_thi_dung(tmp_path):
+    """(4d) Thiếu marker và `ps -aq` celery LỖI ⇒ DỪNG (§8). Đột biến cần canh: `… || true` biến lỗi thành "không celery"
+    ⇒ máy bị nhận nhầm là chưa từng deploy."""
+    rc, ra, lenh = _chay_setup_ssl(tmp_path, STUB_PS_CELERY_RC="1", **_MAY_DANG_PHUC_VU)
+    _khang_dinh_dung_truoc_step0(rc, ra, lenh, "không hỏi được container celery")
+
+
+@pytest.mark.skipif(_BASH is None, reason="cần bash để chạy thật")
+def test_ma_dang_chay_thieu_marker_thu_muc_marker_khong_phai_thu_muc_thi_dung(tmp_path):
+    """(4e) Thiếu marker và đường thư mục marker là một TỆP ⇒ không tìm được dấu vết `.stale-*` ⇒ DỪNG (§8), không coi
+    như "thư mục chưa tồn tại". Đột biến cần canh: chỉ xét thư mục khi `-d` ⇒ tệp lạ bị đọc thành "không có gì"."""
+    tep = tmp_path / "ops-la-tep"
+    tep.write_text("khong phai thu muc\n", encoding="utf-8")
+    rc, ra, lenh = _chay_setup_ssl(tmp_path, QLTS_ROLLBACK_OPS_DIR=tep.as_posix(), **_MAY_DANG_PHUC_VU)
+    _khang_dinh_dung_truoc_step0(rc, ra, lenh, "KHÔNG phải thư mục")
 
 
 @pytest.mark.skipif(_BASH is None, reason="cần bash để chạy thật")

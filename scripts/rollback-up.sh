@@ -39,10 +39,18 @@
 #     kê ghi cho SHA ấy. nginx lùi RIÊNG (RUNBOOK §8.1 Step 5b) nên ở Step 4 / Step 5 nó còn ảnh
 #     bản lỗi ⇒ marker CHƯA ghi được: marker cũ bị đổi tên `.stale-<UTC>-<pid>` (mọi công cụ
 #     đọc marker sẽ DỪNG), mã thoát 0 (việc lùi đạt), cảnh báo rõ; lần `apply` ở Step 7 (sau
-#     5b) mới ghi.
+#     5b) mới ghi. Bản kê v1 (làm tay §5.4 kiểu cũ, KHÔNG có hàng nginx) ⇒ không lần `apply` nào
+#     ghi được (kể cả Step 7) — cảnh báo riêng, người vận hành báo owner khi xong §8.1.
+#     Sửa Codex K4(a) (gói dọn nhỏ): ba ca "dịch vụ vắng trong bản kê / không có container đang
+#     chạy / ảnh đang chạy khác bản kê" được xét TRƯỚC khi chạm thư mục marker và dựng tệp tạm
+#     (`_lech_truoc_ghi`), nên chúng LUÔN đi nhánh trên (thoát 0) — trước đây nginx không chạy ở
+#     Step 4 thì vòng ghi dòng dịch vụ báo lỗi, `|| exit 1` của RUNBOOK cắt §8.1 trước Step 5b.
 #   - Fail-closed: từ lúc gọi `up` trở đi, MỌI lối thoát chưa ghi xong marker (up/đo đỏ, không
 #     xác định được SHA, ghi marker lỗi) ⇒ marker cũ bị đổi tên `.stale-…` + mã thoát ≠ 0.
 #     Không vô hiệu được ⇒ in lệnh đổi tên tay.
+#   - Sửa Codex K4(b): lỗi THẬT của phần marker SAU dòng "ĐẠT — bốn dịch vụ…" vẫn thoát ≠ 0, nhưng
+#     in thêm khối `[LÙI ĐẠT — CHỈ MARKER HỎNG]`: container ĐÃ lùi đúng, chỉ marker hỏng, và việc
+#     tiếp theo (RUNBOOK §8.1, mục "Gặp dòng LÙI ĐẠT — CHỈ MARKER HỎNG" ở Step 4).
 #
 # Cờ CHO PHÉP duy nhất: QLTS_ROLLBACK_FRONTEND_KHONG_HOP_DONG_ENABLED=true — chỉ có nghĩa
 # khi ảnh giao diện SAU lùi không có `nav-contract.json` VÀ bản kê nguồn trong ảnh không đọc
@@ -116,12 +124,19 @@ _TMP="$(mktemp -d)"
 # khi marker mới đã công bố + hậu kiểm, hoặc marker cũ đã được vô hiệu có chủ đích.
 _CAN_VO_HIEU_MARKER=0
 _RA_MK_TMP=""
+# `_LUI_DA_DAT=1` chỉ từ dòng "ĐẠT — bốn dịch vụ…" (sau vòng ĐO); `_VO_HIEU_HONG=1` khi
+# `_vo_hieu_marker_cu` KHÔNG đưa được marker cũ ra khỏi đường đọc (Codex K4(b)).
+_LUI_DA_DAT=0
+_VO_HIEU_HONG=0
 _ket_thuc() {
     local rc=$?
     if [ "${_CAN_VO_HIEU_MARKER:-0}" = "1" ]; then
         _vo_hieu_marker_cu "rollback-up thoát (rc=$rc) khi CHƯA ghi xong marker cho container hiện tại" || true
         # Tới đây mà cờ còn bật nghĩa là marker CHƯA được ghi cũng CHƯA được quyết định ⇒ không bao giờ thoát 0.
         [ "$rc" -ne 0 ] || rc=1
+    fi
+    if [ "$rc" -ne 0 ] && [ "${_LUI_DA_DAT:-0}" = "1" ]; then
+        _bao_lui_dat_marker_hong "$rc" || true
     fi
     if [ -n "${_RA_MK_TMP:-}" ] && [ -f "$_RA_MK_TMP" ] && [ ! -L "$_RA_MK_TMP" ]; then
         rm -f -- "$_RA_MK_TMP"
@@ -423,6 +438,7 @@ _vo_hieu_marker_cu() {
     if [ -L "$_RA_OPS" ] || [ ! -d "$_RA_OPS" ]; then
         printf '[ROLLBACK-UP][ĐỎ] %s không phải thư mục thật — KHÔNG đụng vào. Marker %s VẪN ở đường đọc và có thể NÓI SAI (SHA không còn khớp container). Xử lý tay TRƯỚC mọi lệnh deploy / setup-ssl. Lý do: %s\n' \
             "$_RA_OPS" "$_RA_MARKER" "$ly_do" >&2
+        _VO_HIEU_HONG=1
         return 1
     fi
     dich="${_RA_MARKER}.stale-$(date -u +%Y%m%dT%H%M%SZ)-$$"
@@ -430,6 +446,7 @@ _vo_hieu_marker_cu() {
         || [ -e "$_RA_MARKER" ] || [ -L "$_RA_MARKER" ]; then
         printf '[ROLLBACK-UP][ĐỎ] KHÔNG vô hiệu được marker %s — nó VẪN ở đường đọc và có thể NÓI SAI (SHA không còn khớp container). Đổi tên tay NGAY, TRƯỚC mọi lệnh deploy / setup-ssl: mv -T -- %s %s.stale-tay. Lý do: %s\n' \
             "$_RA_MARKER" "$_RA_MARKER" "$_RA_MARKER" "$ly_do" >&2
+        _VO_HIEU_HONG=1
         return 1
     fi
     printf '[ROLLBACK-UP][MARKER] ĐÃ VÔ HIỆU marker cũ: %s → %s. Lý do: %s. deploy.sh / setup-ssl.sh sẽ DỪNG ở "THIẾU marker" cho tới khi có marker mới (lần apply kế tiếp đủ điều kiện, hoặc khởi tạo có phê duyệt).\n' \
@@ -442,19 +459,75 @@ _vo_hieu_marker_cu() {
 # image ID mà bản kê ghi cho `# git-rev`: bản kê là bằng chứng duy nhất nối SHA ấy với từng ảnh.
 # In các dịch vụ lệch (rỗng = khớp hết). Bốn dịch vụ ứng dụng vừa được ĐO ở vòng sau `up`; phép
 # này thêm nginx (lùi riêng ở RUNBOOK §8.1 Step 5b) và mọi dịch vụ dẫn xuất mà bản kê KHÔNG có.
+# `$1` = bảng "<dịch vụ>\t<ảnh>[\t…]" (marker tạm / marker / bảng ảnh đang chạy của `_lech_truoc_ghi`);
+# dịch vụ KHÔNG có hàng nào trong bảng = không có container đang chạy. MỘT hàm cho cả ba lần đối
+# chiếu (trước tệp tạm, trước `mv`, sau `mv`) — luật "vắng / không chạy / lệch ảnh" ở đúng một chỗ.
 _doi_chieu_ban_ke() {
-    local f="$1" s n ghi ke lech=""
+    local f="$1" s n co ghi ke lech=""
     for s in $_RA_DICH_VU; do
         n=$(awk -F'\t' -v s="$s" '$1==s{c++} END{print c+0}' "$MANIFEST") || return 2
+        co=$(awk -F'\t' -v s="$s" '$1==s{c++} END{print c+0}' "$f") || return 2
         ghi=$(awk -F'\t' -v s="$s" '$1==s{print $2}' "$f") || return 2
         ke=$(awk -F'\t' -v s="$s" '$1==s{print $3}' "$MANIFEST") || return 2
         if [ "$n" != "1" ]; then
             lech+="${s}(bản kê có $n hàng) "
+        elif [ "$co" = "0" ]; then
+            lech+="${s}(không có container đang chạy) "
         elif [ "$ghi" != "$ke" ]; then
             lech+="${s}(đang chạy ${ghi}, bản kê ${ke}) "
         fi
     done
     printf '%s' "$lech"
+}
+
+# Sửa Codex K4(a): đối chiếu ẢNH ĐANG CHẠY của mọi dịch vụ dẫn xuất với bản kê TRƯỚC khi chạm thư
+# mục marker / dựng tệp tạm. Dịch vụ không có container `running` ⇒ không ghi hàng ⇒ `_doi_chieu_ban_ke`
+# báo "không có container đang chạy". In các dịch vụ lệch (rỗng = đồng bộ). 2 = không HỎI được (lệnh
+# docker lỗi / quá hạn) — đó là lỗi thật, không phải "lệch". Chạy trong `$(…)` ⇒ KHÔNG gọi die / error.
+_lech_truoc_ghi() {
+    local s cid tt anh bang="$_TMP/anh-dang-chay"
+    : > "$bang" || return 2
+    for s in $_RA_DICH_VU; do
+        cid=$(timeout -k 2 "$_DCG_HAN_LENH" $_RA_COMPOSE ps -q "$s" </dev/null) || return 2
+        cid="${cid//[[:space:]]/}"
+        [ -n "$cid" ] || continue
+        tt=$(_dcg_dk inspect -f '{{.State.Status}}' "$cid" </dev/null) || return 2
+        [ "$tt" = "running" ] || continue
+        anh=$(_dcg_dk inspect -f '{{.Image}}' "$cid" </dev/null) || return 2
+        printf '%s\t%s\n' "$s" "$anh" >> "$bang" || return 2
+    done
+    _doi_chieu_ban_ke "$bang"
+}
+
+# Nhánh D1 (owner 09-12-2026 "Giữ như agent làm"): container chưa đồng bộ với bản lùi ⇒ KHÔNG ghi
+# marker, vô hiệu marker cũ, thoát 0 (việc lùi bốn dịch vụ đã đạt; §8.1 phải đi tiếp tới Step 5b).
+_marker_chua_ghi() {
+    local lech="$1" n_nginx
+    warn "marker CHƯA ghi: có dịch vụ chưa chạy ảnh của bản lùi $_RA_SHA_MOI — $lech"
+    n_nginx=$(awk -F'\t' '$1=="nginx"{c++} END{print c+0}' "$MANIFEST" 2>/dev/null || echo "?")
+    if [ "$n_nginx" = "0" ]; then
+        warn "   Bản kê $MANIFEST là v1 (KHÔNG có hàng nginx — làm tay §5.4 kiểu cũ): KHÔNG lần apply nào ghi được marker, kể cả Step 7. Cứ đi hết RUNBOOK §8.1; xong thì báo owner để khởi tạo marker có phê duyệt — tới lúc đó deploy.sh / setup-ssl.sh DỪNG ở \"THIẾU marker\"."
+    else
+        warn "   Bình thường ở RUNBOOK §8.1 Step 4 / Step 5: nginx chỉ lùi ở Step 5b; lần apply ở Step 7 (sau 5b) sẽ ghi marker."
+        warn "   Không lần apply nào ghi được (vd Step 5b không áp được ảnh nginx cũ) ⇒ máy KHÔNG có marker: deploy.sh / setup-ssl.sh DỪNG tới khi khởi tạo marker có phê duyệt."
+    fi
+    _vo_hieu_marker_cu "container chưa đồng bộ với bản lùi: $lech" || exit 1
+    printf 'marker\tCHUA-GHI\t%s\n' "$(_bo_tab "$lech")" >> "$NHAT_KY"
+}
+
+# Sửa Codex K4(b): gọi từ trap khi thoát ≠ 0 SAU dòng "ĐẠT — bốn dịch vụ…". Không gọi die / error.
+_bao_lui_dat_marker_hong() {
+    local rc="$1" the='[ROLLBACK-UP][LÙI ĐẠT — CHỈ MARKER HỎNG]'
+    printf '%s lùi container ĐÃ ĐẠT: bốn dịch vụ chạy ĐÚNG ảnh tag %s (đã đo — nhật ký %s có ket-qua DAT). CHỈ phần ghi marker hỏng (rc=%s, lý do ở dòng [ĐỎ] phía trên).\n' \
+        "$the" "$TAG" "$NHAT_KY" "$rc" >&2
+    if [ "${_VO_HIEU_HONG:-0}" = "1" ]; then
+        printf '%s marker cũ KHÔNG vô hiệu được — nó VẪN ở đường đọc: chạy NGAY lệnh đổi tên tay ở dòng [ĐỎ] phía trên, TRƯỚC mọi việc khác.\n' "$the" >&2
+    else
+        printf '%s marker cũ đã ra khỏi đường đọc (.stale-…) — deploy.sh / setup-ssl.sh sẽ DỪNG ở "THIẾU marker" cho tới khi có marker mới.\n' "$the" >&2
+    fi
+    printf '%s Việc tiếp theo: KHÔNG chạy lại up tay, KHÔNG lặp Step 3 / Step 4. Đi tiếp RUNBOOK §8.1 từ dòng NGAY SAU lệnh apply vừa dừng (mục "Gặp dòng LÙI ĐẠT — CHỈ MARKER HỎNG" ở Step 4) — nhất là Step 5b (áp nginx ảnh bản lùi). Sửa nguyên nhân ở dòng [ĐỎ] rồi chạy lại: rollback-up.sh apply --no-deps (nó ghi marker); vẫn hỏng ⇒ báo owner.\n' \
+        "$the" >&2
+    printf 'marker\tHONG-SAU-DAT\trc=%s\n' "$rc" >> "$NHAT_KY" 2>/dev/null || true
 }
 
 # Ghi lại marker theo bản vừa lùi về. CHỈ gọi SAU vòng ĐO bốn container (cuối `apply`).
@@ -482,6 +555,14 @@ _ghi_marker_sau_lui() {
 
     # (3) Danh sách dịch vụ: CÙNG phép dẫn xuất của Step 8c (model Compose, gồm cả nginx).
     _ra_bao_dam_dich_vu
+
+    # (3b) Codex K4(a): vắng trong bản kê / không chạy / ảnh khác bản kê ⇒ nhánh D1 NGAY, TRƯỚC cổng
+    #      $OPS và tệp tạm (nginx chưa chạy ở Step 4 không còn rơi vào lỗi của vòng ghi dòng dịch vụ).
+    _lech=$(_lech_truoc_ghi) || error "không hỏi được container đang chạy để đối chiếu với bản kê $MANIFEST trước khi ghi marker."
+    if [ -n "$_lech" ]; then
+        _marker_chua_ghi "$_lech"
+        return 0
+    fi
 
     # (4) Đúng khuôn Step 8c: cổng $OPS → tệp tạm mktemp → kiểm marker cũ → tiêu đề + một dòng mỗi
     #     dịch vụ → kiểm schema + đối chiếu container → niêm phong → checkpoint → `mv -T` → hậu kiểm.
@@ -519,16 +600,13 @@ _ghi_marker_sau_lui() {
     _ra_kiem_schema_marker "$_RA_MK_TMP"
     _ra_kiem_marker_vs_live "truoc-mv" "$_RA_MK_TMP"
 
-    # (5) Riêng lượt lùi: chỉ công bố khi MỌI dòng dịch vụ khớp bản kê của SHA ấy.
+    # (5) Riêng lượt lùi: chỉ công bố khi MỌI dòng dịch vụ khớp bản kê của SHA ấy. (3b) đã xét điều
+    #     này trước tệp tạm; lần này canh container đổi GIỮA (3b) và đây — cùng nhánh D1.
     _lech=$(_doi_chieu_ban_ke "$_RA_MK_TMP") || error "không đối chiếu được marker tạm với bản kê $MANIFEST."
     if [ -n "$_lech" ]; then
         rm -f -- "$_RA_MK_TMP"
         _RA_MK_TMP=""
-        warn "marker CHƯA ghi: có dịch vụ chưa chạy ảnh của bản lùi $_RA_SHA_MOI — $_lech"
-        warn "   Bình thường ở RUNBOOK §8.1 Step 4 / Step 5: nginx chỉ lùi ở Step 5b; lần apply ở Step 7 (sau 5b) sẽ ghi marker."
-        warn "   Không lần apply nào ghi được (vd Step 5b không áp được ảnh nginx cũ) ⇒ máy KHÔNG có marker: deploy.sh / setup-ssl.sh DỪNG tới khi khởi tạo marker có phê duyệt."
-        _vo_hieu_marker_cu "container chưa đồng bộ với bản lùi: $_lech" || exit 1
-        printf 'marker\tCHUA-GHI\t%s\n' "$(_bo_tab "$_lech")" >> "$NHAT_KY"
+        _marker_chua_ghi "$_lech"
         return 0
     fi
 
@@ -664,6 +742,8 @@ for s in "${DS[@]}"; do
 done
 printf 'ket-qua\tDAT\n' >> "$NHAT_KY"
 log "ĐẠT — bốn dịch vụ chạy ảnh tag $TAG. Nhật ký: $NHAT_KY"
+# Từ đây mọi lối thoát ≠ 0 là lỗi của RIÊNG phần marker ⇒ trap in khối "LÙI ĐẠT — CHỈ MARKER HỎNG".
+_LUI_DA_DAT=1
 
 # Marker CHỈ ghi SAU khi vòng trên đã ĐO bốn container chạy đúng ảnh lùi.
 _ghi_marker_sau_lui

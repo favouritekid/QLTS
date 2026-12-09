@@ -24,7 +24,10 @@
 # Chạy lại trên máy ĐANG PHỤC VỤ (đã có container ứng dụng): chỉ được khi cây
 # làm việc ĐÚNG mã đang chạy (`# deployed-sha` trong marker của deploy.sh) và
 # sạch — nếu không, Step 0a-1 DỪNG trước mọi lệnh dựng ảnh. Không có biến nào
-# bỏ qua. Máy trống thì chạy như lần cài đầu.
+# bỏ qua. Máy trống thì chạy như lần cài đầu. Máy CHƯA TỪNG deploy mà một lần
+# chạy trước hỏng ở Step 5 (Nhịp 0 đã để lại backend / frontend, chưa có
+# marker) cũng chạy như lần cài đầu — Step 0a-1b nhận ra nó (gói dọn nhỏ, sửa
+# Codex K3, owner 09-12-2026).
 # =============================================================================
 set -euo pipefail
 
@@ -195,7 +198,9 @@ _DUONG_CAY_NGUON=(nginx Backend_FastAPI frontend docker-compose.yml)
 # `--no-recreate` chỉ giữ container ĐANG CÓ; nó không cứu được cái tag đã dời.
 # Nên: máy đã có container ứng dụng ⇒ cây làm việc phải đúng SHA đang chạy và
 # sạch, nếu không thì DỪNG ở đây — TRƯỚC mọi lệnh build / pull / dừng nginx.
-# Máy trống (chưa có container ứng dụng nào) ⇒ đi tiếp như lần cài đầu.
+# Máy trống (chưa có container ứng dụng nào) ⇒ đi tiếp như lần cài đầu. Có
+# container ứng dụng mà KHÔNG có marker ⇒ Step 0a-1b quyết máy CHƯA TỪNG deploy
+# (đi tiếp như lần cài đầu) hay đã deploy mà mất marker (DỪNG).
 #
 # Tầng CHỦ SỞ HỮU của bất biến "setup-ssl không đưa mã chưa deploy vào tag ảnh"
 # là ĐÂY (§7). `--no-recreate` / `--no-build` ở Nhịp 0 là lớp phòng thủ thứ hai.
@@ -224,6 +229,62 @@ _DUONG_CAY_NGUON=(nginx Backend_FastAPI frontend docker-compose.yml)
 # KHÔNG có biến nào bỏ qua phép kiểm này — kể cả break-glass cây nguồn
 # (`QLTS_SSL_KIEM_CAY_NGUON=0` chỉ tắt cổng 0a bên dưới, và chỉ còn tác dụng
 # trên máy TRỐNG). Cần vá nóng trên máy đang phục vụ ⇒ đi đường deploy.
+
+# --- 0a-1b. THIẾU marker: máy CHƯA TỪNG deploy, hay đã deploy mà mất marker? --
+# Gói dọn nhỏ, sửa Codex K3 (owner 09-12-2026 chọn "Tự nhận máy mới"). Lần cài
+# SSL ĐẦU trên một VPS mới hỏng ở Step 5 ⇒ Nhịp 0 của nginx-apply.sh đã TẠO
+# backend / frontend (cùng postgres / redis), còn trap của Step 1 chỉ bật lại
+# nginx cũ — không gỡ chúng. Lần chạy lại thấy container ứng dụng ⇒ trước đây
+# coi là "đang phục vụ" ⇒ THIẾU marker ⇒ DỪNG: script tự khoá đúng lời hứa
+# "chạy lại được" ở đầu tệp, và lời khuyên "khởi tạo marker qua deploy" không
+# làm được trên một máy mà nginx chưa từng lên.
+#
+# Coi là máy CHƯA TỪNG deploy (đi tiếp như máy trống) khi ĐỦ CẢ BA:
+#   (1) KHÔNG có gì ở đường marker — `[ ! -f ]` ở lời gọi, và hàm này còn đòi
+#       không có thứ gì khác (thư mục, symlink) nằm ở đường ấy;
+#   (2) KHÔNG có tệp `last-deploy.marker.stale-*` trong thư mục marker — dấu
+#       vết `rollback-up.sh` để lại khi VÔ HIỆU marker (lùi dở / lùi chưa xong);
+#   (3) KHÔNG có container `celery-worker` / `celery-beat` (kể cả đã dừng) —
+#       setup-ssl.sh KHÔNG BAO GIỜ tạo chúng (xem "VÌ SAO KHÔNG CHỈ NGINX" ở
+#       Step 0); chỉ deploy.sh / rollback-up.sh tạo.
+# Thiếu marker mà có MỘT trong hai dấu vết (2) / (3) ⇒ máy ĐÃ TỪNG deploy ⇒
+# DỪNG như trước. Không hỏi được (`ps -aq` lỗi, thư mục marker là symlink /
+# không phải thư mục / `ls` lỗi) ⇒ DỪNG (§8): không biết thì không đoán "mới".
+# Thư mục marker CHƯA tồn tại là câu trả lời chắc chắn "không có .stale-*"
+# (VPS mới chưa ai tạo nó), không phải lỗi hỏi.
+_kiem_may_chua_tung_deploy() {
+    local _cid_celery _ds_ops _dau_vet=""
+    if [ -e "$_RA_MARKER" ] || [ -L "$_RA_MARKER" ]; then
+        error "$_RA_MARKER có mặt nhưng KHÔNG phải tệp thường — không đọc được mã đang chạy. DỪNG trước Step 0: chưa dựng ảnh nào, chưa chạm nginx / cổng 80 / certbot."
+    fi
+    if ! _cid_celery=$("${COMPOSE[@]}" --profile production ps -aq celery-worker celery-beat); then
+        error "THIẾU marker $_RA_MARKER và không hỏi được container celery (ps -aq lỗi) — không phân biệt được máy CHƯA TỪNG deploy với máy đã deploy mà mất marker. DỪNG trước Step 0: chưa dựng ảnh nào, chưa chạm nginx / cổng 80 / certbot."
+    fi
+    _cid_celery="${_cid_celery//[[:space:]]/}"
+    [ -z "$_cid_celery" ] || _dau_vet+=" có container celery-worker / celery-beat (chỉ deploy.sh / rollback-up.sh tạo chúng);"
+    if [ -L "$_RA_OPS" ]; then
+        error "THIẾU marker $_RA_MARKER và thư mục marker $_RA_OPS là SYMLINK — không tin nó để tìm dấu vết marker cũ (.stale-*). DỪNG trước Step 0: chưa dựng ảnh nào, chưa chạm nginx / cổng 80 / certbot."
+    fi
+    if [ -e "$_RA_OPS" ]; then
+        if [ ! -d "$_RA_OPS" ]; then
+            error "THIẾU marker $_RA_MARKER và $_RA_OPS có mặt nhưng KHÔNG phải thư mục — không tìm được dấu vết marker cũ (.stale-*). DỪNG trước Step 0: chưa dựng ảnh nào, chưa chạm nginx / cổng 80 / certbot."
+        fi
+        if ! _ds_ops=$(ls -A -- "$_RA_OPS"); then
+            error "THIẾU marker $_RA_MARKER và không liệt kê được $_RA_OPS (ls lỗi) — không biết có marker cũ bị vô hiệu (.stale-*) hay không. DỪNG trước Step 0: chưa dựng ảnh nào, chưa chạm nginx / cổng 80 / certbot."
+        fi
+        if grep -q -- '^last-deploy\.marker\.stale-' <<< "$_ds_ops"; then
+            _dau_vet+=" có marker cũ đã bị vô hiệu (last-deploy.marker.stale-* trong $_RA_OPS);"
+        fi
+    fi
+    if [ -n "$_dau_vet" ]; then
+        error "máy ĐÃ TỪNG deploy (có container ứng dụng, và$_dau_vet) nhưng THIẾU marker $_RA_MARKER — không biết mã đang chạy thuộc commit nào, nên không so được với cây làm việc.
+       DỪNG trước Step 0: chưa dựng ảnh nào, chưa chạm nginx / cổng 80 / certbot. Không đoán từ HEAD.
+       Có .stale-* ⇒ marker bị rollback-up.sh vô hiệu, việc lùi chưa đi hết: hoàn tất RUNBOOK §8.1 (lần apply sau Step 5b ghi marker) hoặc báo owner.
+       Không có .stale-* ⇒ marker mất hoặc deploy chưa ghi xong: khởi tạo lại marker có phê duyệt riêng (deploy.sh Step 8c ghi nó) rồi mới chạy lại script này."
+    fi
+    log "  máy CHƯA TỪNG deploy: có container ứng dụng nhưng không marker, không marker cũ .stale-*, không container celery — đó là container Nhịp 0 của một lần setup-ssl dở dang; đi tiếp như lần cài đầu"
+}
+
 _kiem_ma_dang_chay() {
     local _cid_ung_dung _sha_cay _ban_theo_doi _chua_theo_doi
     if ! _cid_ung_dung=$("${COMPOSE[@]}" --profile production ps -aq backend frontend celery-worker celery-beat); then
@@ -238,9 +299,9 @@ _kiem_ma_dang_chay() {
     _RA_OPS="${QLTS_ROLLBACK_OPS_DIR:-/opt/qlts-ops/rollback}"
     _RA_MARKER="$_RA_OPS/last-deploy.marker"
     if [ ! -f "$_RA_MARKER" ]; then
-        error "máy ĐANG PHỤC VỤ (đã có container ứng dụng) nhưng THIẾU marker $_RA_MARKER — không biết mã đang chạy thuộc commit nào, nên không so được với cây làm việc.
-       DỪNG trước Step 0: chưa dựng ảnh nào, chưa chạm nginx / cổng 80 / certbot.
-       Không đoán từ HEAD. Khởi tạo lại marker qua đường deploy (có phê duyệt riêng) rồi mới chạy lại script này."
+        # Đủ ba điều kiện "chưa từng deploy" ⇒ trả về như máy trống; thiếu ⇒ hàm DỪNG.
+        _kiem_may_chua_tung_deploy
+        return 0
     fi
     if [ ! -r "$_RA_MARKER" ]; then
         error "marker $_RA_MARKER có mặt nhưng KHÔNG đọc được (quyền) — DỪNG trước Step 0."

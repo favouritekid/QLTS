@@ -946,6 +946,26 @@ cat prod_${DATE}_pre_cutover.dump | \
 # lệnh vẫn thoát 0, in "marker CHƯA ghi"; lần `apply` ở Step 7 mới ghi. Thoát ≠ 0 sau khi đã
 # `up` (đo đỏ, không xác định được SHA, ghi marker lỗi) ⇒ marker cũ cũng bị đổi tên như thế, và
 # lỗi in rõ; không đổi tên được thì script in lệnh đổi tên tay — làm NGAY, trước mọi deploy / setup-ssl.
+# Ba ca "dịch vụ vắng trong bản kê / không có container đang chạy / chạy ảnh khác bản kê" (vd nginx
+# chết đúng lúc này) đều là "marker CHƯA ghi" + thoát 0 — không phải lỗi, §8.1 đi tiếp tới Step 5b.
+#
+# BẢN KÊ v1 (làm tay §5.4 kiểu cũ, KHÔNG có hàng `nginx`): SHA `# git-rev` không mô tả được ảnh
+# nginx ⇒ KHÔNG lần `apply` nào ghi được marker — kể cả Step 7 (script in cảnh báo "… là v1").
+# Cứ đi hết §8.1 như thường; xong thì BÁO OWNER để khởi tạo marker có phê duyệt — tới lúc đó
+# deploy.sh / setup-ssl.sh DỪNG ở "THIẾU marker".
+#
+# GẶP DÒNG "LÙI ĐẠT — CHỈ MARKER HỎNG" (ở lệnh này, Step 5 hay Step 7): bốn container ĐÃ lùi
+# đúng (đã đo, nhật ký có `ket-qua DAT`) — CHỈ phần ghi marker hỏng. Lệnh thoát ≠ 0 nên
+# `|| exit 1` dừng khối lệnh: đó là để bạn ĐỌC, không phải lùi hỏng. Đi tiếp như sau:
+#   1. Dòng ấy nói marker cũ "KHÔNG vô hiệu được" ⇒ chạy NGAY lệnh `mv -T … .stale-tay` mà
+#      script vừa in (marker cũ còn nói SHA bản lỗi), trước mọi việc khác.
+#   2. KHÔNG lặp Step 3 / Step 4, KHÔNG `up` tay. Shell đã thoát ⇒ mở shell mới, nạp lại
+#      `QLTS_ROLLBACK_TAG` (Step 2) và `DATE`.
+#   3. Chạy tiếp TỪ DÒNG NGAY SAU lệnh apply vừa dừng: sau Step 4 là Step 5; sau Step 5 là
+#      `source .env.production` + Step 5b (BẮT BUỘC — bước duy nhất đưa nginx về ảnh bản lùi);
+#      sau Step 7 là `nginx-apply.sh` + curl.
+#   4. Sửa nguyên nhân ở dòng `[ĐỎ]` rồi chạy lại `rollback-up.sh apply --no-deps` (nó ghi
+#      marker khi mọi dịch vụ đã đồng bộ); vẫn hỏng ⇒ báo owner.
 bash scripts/rollback-up.sh apply || exit 1
 
 # Quên đặt QLTS_ROLLBACK_TAG thì lệnh ĐỔ ngay (`:?` trong tệp rollback) thay vì
@@ -1088,6 +1108,9 @@ set -a && source .env.production && set +a
 # Marker: đây là lần `apply` đầu tiên SAU Step 5b (nginx đã chạy ảnh ghim) ⇒ nó GHI marker theo
 # bản lùi (dòng "✓ marker: …"). Vẫn thấy "marker CHƯA ghi" ⇒ nginx (hoặc dịch vụ in trong câu ấy)
 # chưa chạy ảnh của bản lùi: máy KHÔNG có marker, deploy.sh / setup-ssl.sh sẽ DỪNG — báo owner.
+# Bản kê v1 (không có hàng nginx — xem Step 4): ở ĐÂY cũng KHÔNG ghi được, luôn "marker CHƯA ghi"
+# — không phải lỗi của bước này; đi tiếp hết §8.1 rồi báo owner khởi tạo marker có phê duyệt.
+# Gặp "LÙI ĐẠT — CHỈ MARKER HỎNG" ⇒ làm theo mục cùng tên ở Step 4 (đi tiếp `nginx-apply.sh` + curl).
 bash scripts/rollback-up.sh apply --no-deps || exit 1
 bash scripts/nginx-apply.sh "$DOMAIN"
 curl -s -o /dev/null -w 'POST admissions -> %{http_code}\n' -X POST "https://$DOMAIN/api/admissions/"   # PHẢI THÔI 503

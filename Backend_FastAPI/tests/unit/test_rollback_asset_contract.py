@@ -1153,7 +1153,8 @@ case "$a" in
         # DN3: model Compose cho phép dẫn xuất danh sách dịch vụ (hàm chép từ deploy.sh).
         cat "$DG_LUI/config.json"; exit 0 ;;
     compose*" up "*)
-        echo "$a" >> "$DG_LUI/up"; exit 0 ;;
+        # Sửa Codex K5(a): `DG_UP_RC` ≠ 0 ⇒ `up` ĐÃ chạy (ghi sổ) rồi trả mã lỗi — container có thể đã đổi.
+        echo "$a" >> "$DG_LUI/up"; exit "${DG_UP_RC:-0}" ;;
     compose*" ps -q "*)
         s="${a##* }"; [ -f "$DG_LUI/cid/$s" ] && cat "$DG_LUI/cid/$s"; exit 0 ;;
     "inspect -f {{.Image}} "*)
@@ -1581,6 +1582,73 @@ def test_dn3_ghi_marker_loi_thi_vo_hieu_marker_cu_va_thoat_khac_0(tmp_path):
     p = _chay_lui(goc, dg, "apply", QLTS_TEST_UID="1000")
     assert p.returncode != 0 and "không phải root" in p.stderr, p.stderr
     _khang_dinh_marker_cu_da_vo_hieu(goc)
+
+
+# --- Sửa Codex rà mã gói dọn nhỏ (09-12-2026): K5(a), K5(b), K4(a), K4(b) ----------------------------------------------
+_KHOI_LUI_DAT_MARKER_HONG = "[ROLLBACK-UP][LÙI ĐẠT — CHỈ MARKER HỎNG]"
+
+
+@_khong_bash
+def test_dn3_up_tra_khac_0_thi_vo_hieu_marker_cu_va_thoat_khac_0(tmp_path):
+    """K5(a) `up` ĐÃ chạy nhưng trả ≠ 0 (container có thể đã đổi một phần) ⇒ marker cũ bị vô hiệu + thoát ≠ 0.
+
+    Bản phá: dời dòng bật cờ vô hiệu (`_CAN_VO_HIEU_MARKER=1`) xuống SAU `up` ⇒ marker cũ còn nằm ở đường đọc ⇒ ca này đỏ.
+    (Trước ca này `up` giả luôn trả 0 nên đột biến ấy vẫn xanh.)"""
+    goc, dg = _lui_qua_plan(tmp_path)
+    p = _chay_lui(goc, dg, "apply", DG_UP_RC="1")
+    assert p.returncode != 0 and "lệnh up của compose THẤT BẠI" in p.stderr, p.stdout + p.stderr
+    assert len(_so_up(dg)) == 1, "tiền đề: `up` đã được gọi"
+    _khang_dinh_marker_cu_da_vo_hieu(goc)
+
+
+@_khong_bash
+def test_dn3_ban_ke_v1_khong_hang_nginx_thi_khong_ghi_thoat_0_vo_hieu(tmp_path):
+    """K5(b) Bản kê v1 (làm tay §5.4, KHÔNG có hàng nginx), nginx chạy một ảnh hợp lệ bất kỳ ⇒ SHA `# git-rev` không mô tả
+    được ảnh nginx ⇒ KHÔNG ghi marker, thoát 0 (lùi bốn dịch vụ đạt), marker cũ bị vô hiệu.
+
+    Bản phá: đối chiếu bản kê BỎ QUA dịch vụ vắng (0 hàng) ⇒ marker được ghi ⇒ ca này đỏ. (Sân khấu cũ luôn là bản kê v2.)"""
+    goc, dg = _lui_qua_plan(tmp_path, dich_vu=BON_DV, song={"nginx": "sha256:" + "f" * 64})
+    p = _chay_lui(goc, dg, "apply")
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert "marker CHƯA ghi" in p.stderr, p.stderr
+    _khang_dinh_marker_cu_da_vo_hieu(goc)
+
+
+@_khong_bash
+def test_dn3_nginx_khong_chay_o_buoc_4_thi_nhanh_d1_thoat_0(tmp_path):
+    """K4(a) RUNBOOK §8.1 Step 4: bốn dịch vụ đã lùi nhưng nginx KHÔNG có container đang chạy ⇒ nhánh D1 (thoát 0,
+    "marker CHƯA ghi", marker cũ vô hiệu) — không phải lỗi, để `|| exit 1` không cắt §8.1 trước Step 5b.
+
+    Bản phá: bỏ phép xét trước tệp tạm (`_lech_truoc_ghi`) ⇒ vòng ghi dòng dịch vụ báo "không thấy container" ⇒ thoát ≠ 0 ⇒
+    ca này đỏ."""
+    goc, dg = _lui_qua_plan(tmp_path)
+    (dg / "cid" / "nginx").unlink()  # `ps -q nginx` trả rỗng = không có container đang chạy
+    p = _chay_lui(goc, dg, "apply")
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert "marker CHƯA ghi" in p.stderr and "nginx(không có container đang chạy)" in p.stderr, p.stderr
+    _khang_dinh_marker_cu_da_vo_hieu(goc)
+
+
+@_khong_bash
+def test_dn3_marker_hong_sau_lui_dat_thi_in_khoi_lui_dat(tmp_path):
+    """K4(b) Lỗi THẬT của phần marker SAU dòng "ĐẠT — bốn dịch vụ" (cổng $OPS: không phải root) ⇒ vẫn thoát ≠ 0 nhưng in
+    rõ "lùi container ĐÃ ĐẠT — CHỈ marker hỏng" + việc tiếp theo (RUNBOOK §8.1 "Gặp dòng LÙI ĐẠT — CHỈ MARKER HỎNG")."""
+    goc, dg = _lui_qua_plan(tmp_path)
+    p = _chay_lui(goc, dg, "apply", QLTS_TEST_UID="1000")
+    assert p.returncode != 0 and "không phải root" in p.stderr, "tiền đề: đỏ ở phần marker\n" + p.stderr
+    assert _KHOI_LUI_DAT_MARKER_HONG in p.stderr and "Step 5b" in p.stderr, p.stderr
+
+
+@_khong_bash
+def test_dn3_do_do_truoc_dat_thi_khong_in_khoi_lui_dat(tmp_path):
+    """K4(b) chiều ngược: đỏ ở phép ĐO (TRƯỚC dòng "ĐẠT") ⇒ KHÔNG được in "lùi container ĐÃ ĐẠT" — câu ấy sẽ bảo người trực
+    đi tiếp trên một lượt lùi CHƯA đạt.
+
+    Bản phá: bật cờ "đã đạt" trước vòng ĐO ⇒ ca này đỏ."""
+    goc, dg = _lui_qua_plan(tmp_path)
+    p = _chay_lui(goc, dg, "apply", DG_LECH="frontend")
+    assert p.returncode != 0 and "KHÔNG lùi" in p.stderr, "tiền đề: đỏ ở phép ĐO\n" + p.stderr
+    assert _KHOI_LUI_DAT_MARKER_HONG not in p.stderr, p.stderr
 
 
 #: Sáu hàm chép NGUYÊN VĂN từ deploy.sh sang rollback-up.sh (một khuôn ghi marker — §7, hai bản ⇒ khoá bằng nhau).
