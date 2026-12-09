@@ -30,13 +30,26 @@ Vì sao chạy bằng ``--entrypoint python``
 ``alembic upgrade head`` + ``sync_notification_rules`` trước khi tới đây — tức
 là gây ra đúng thứ nó sinh ra để ngăn. Cùng lý do với Step 7.
 
-Không rò bí mật
----------------
-Thông báo lỗi đi qua ``app.utils.redact.mo_ta_loi_an_toan``, KHÔNG qua
-``str(exc)``. Lý do đo được: ``ValidationError`` của pydantic tự chèn
-``input_value=<giá trị người dùng đặt>`` vào message, nên một biến bí mật đặt
-sai kiểu sẽ nằm nguyên văn trong log. Bộ mô tả chỉ lấy ``loc``/``msg``/``type``
-và bỏ hẳn ``input``.
+Không rò bí mật — khuôn cửa ra CLI S6 (gói dọn nhỏ, 09-12-2026)
+-------------------------------------------------------------
+Đầu ra của tệp này vào log Deploy (Actions, kho PUBLIC). Nó theo đúng khuôn của
+mọi tiến trình dòng lệnh chạy lúc deploy (``_S6_CLI`` trong
+``tests/unit/test_che_log_pii.py``):
+
+* giai đoạn NẠP CẤU HÌNH (``from app.config import settings`` ở mức module) nằm
+  trong một khối ``try`` mà nhánh bắt gọi ``thoat_cli_an_toan(…,
+  bo_mo_ta=mo_ta_loi_an_toan)`` — chủ sở hữu mô tả lỗi cấu hình là
+  ``app.utils.redact``: chỉ VỊ TRÍ + MÃ LỖI, không chữ lỗi. KHÔNG ``str(exc)``:
+  ``ValidationError`` của pydantic tự chèn ``input_value=<giá trị đặt sai>``
+  vào message, nên một biến bí mật đặt sai kiểu sẽ nằm nguyên văn trong log;
+* khối ``if __name__ == "__main__"`` bắt mọi ngoại lệ còn lại ở cùng cửa ra;
+* mã thoát phản ánh kết quả: ĐẠT ⇒ 0; cấu hình hỏng ⇒ 1 (``SystemExit(1)`` của
+  cửa ra); Ctrl-C ⇒ 130. ``deploy.sh`` Step 4b dựa vào ``set -e`` / ``|| error``
+  nên chỉ cần "khác 0 ⇔ hỏng" — hợp đồng này giữ nguyên.
+
+Hai module cửa ra (``app.core.log_redaction``, ``app.utils.redact``) không side
+effect, import được kể cả khi ``app.config`` không nạp nổi — nên chúng đứng
+NGOÀI khối ``try``.
 
 Phải gọi bằng ``python -m scripts.preflight_config``
 ---------------------------------------------------
@@ -51,31 +64,39 @@ from __future__ import annotations
 
 import sys
 
+# Cửa ra CLI an toàn — hai module không side effect, import được kể cả khi app.config không nạp nổi (khuôn
+# ``app/scripts/kiem_hop_dong_menu.py``; khoá ``tests/unit/test_che_log_pii.py`` ``_S6_CLI``). Chạy theo đường tệp
+# thì CHÍNH dòng này chết bằng ``ModuleNotFoundError`` — đúng hợp đồng ``test_p4_kiem_nguoc_goi_theo_duong_tep_thi_hong``.
+from app.core.log_redaction import thoat_cli_an_toan
+from app.utils.redact import mo_ta_loi_an_toan
 
-def main() -> int:
-    # Import TRƯỚC, và từ một module không side effect: ca hỏng cần tới nó là
-    # đúng ca ``app.config`` không import nổi.
-    from app.utils.redact import mo_ta_loi_an_toan
-
-    try:
-        # Chính hành vi import này là phép kiểm: ``app/config.py`` dựng
-        # ``Settings()`` rồi gọi ``_validate_production_secrets()`` ở cấp module.
-        from app.config import settings
-    except Exception as exc:  # noqa: BLE001 — mọi lỗi cấu hình đều phải chặn
-        print("PREFLIGHT CẤU HÌNH: THẤT BẠI", file=sys.stderr)
-        print(f"  loại lỗi : {type(exc).__name__}", file=sys.stderr)
-        print(f"  chi tiết : {mo_ta_loi_an_toan(exc)}", file=sys.stderr)
+try:
+    # Chính hành vi import này là phép kiểm: ``app/config.py`` dựng
+    # ``Settings()`` rồi gọi ``_validate_production_secrets()`` ở cấp module.
+    from app.config import settings
+except BaseException as _loi:  # noqa: BLE001 — cửa ra CLI: giai đoạn nạp cấu hình
+    if __name__ != "__main__":
+        raise
+    print("PREFLIGHT CẤU HÌNH: THẤT BẠI", file=sys.stderr)
+    if isinstance(_loi, Exception):
         print(
             "  cần làm  : sửa .env.production rồi chạy lại deploy. "
             "CSDL CHƯA bị chạm — không bản sao nào được tạo, "
             "không migration nào chạy.",
             file=sys.stderr,
         )
-        return 1
+    # Mô tả lỗi: CHỈ qua chủ sở hữu lỗi cấu hình (vị trí + mã lỗi), rồi thoát mã khác 0.
+    thoat_cli_an_toan(_loi, ten="preflight_config", bo_mo_ta=mo_ta_loi_an_toan)
 
+
+def main() -> int:
     print(f"PREFLIGHT CẤU HÌNH: ĐẠT — APP_ENV={settings.APP_ENV}")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        rc = main()
+    except BaseException as _loi:  # noqa: BLE001 — cửa ra CLI: mọi ngoại lệ
+        thoat_cli_an_toan(_loi, ten="preflight_config", bo_mo_ta=mo_ta_loi_an_toan)
+    sys.exit(rc)

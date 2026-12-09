@@ -1306,6 +1306,10 @@ _S6_CLI = (
     "scripts/pre_deploy_check.py",             # deploy.sh Step 7
     "app/scripts/sync_notification_rules.py",  # docker-entrypoint.sh + chạy tay lúc cutover
     "app/scripts/kiem_hop_dong_menu.py",       # deploy.sh G2 (exec) + G3 (run --rm) — lượt L1b
+    # Gói dọn nhỏ (09-12-2026, owner chốt sau L3a mục 6.2): deploy.sh Step 4b ``run --rm --entrypoint python backend
+    # -m scripts.preflight_config`` — đầu ra vào log Deploy. Vào khuôn S6 ⇒ v5 (quét lối ra), v6 (cửa ra ``__main__``),
+    # v7 (nạp cấu hình trong cửa ra ``bo_mo_ta=mo_ta_loi_an_toan``) canh nó; đường chạy thật: ``preflight-tran`` của v7.
+    "scripts/preflight_config.py",             # deploy.sh Step 4b
 )
 #: Lối ra ĐÃ RÀ, KHÔNG mang lỗi CSDL — (tệp, hàm bao, loại): (số chỗ, lý do).
 #: Miễn trừ CHỈ hợp lệ khi khối ``try`` KHÔNG có thao tác CSDL (guard tự kiểm — vòng 5b: một
@@ -1848,7 +1852,10 @@ _V7_KICH_BAN = {
     "url": ("DATABASE_URL", _V7_URL_GIA, ("GiaMk", "gia_v7:", "invalid interpolation syntax in '"),
             "ValueError — không in message", "set_main_option", "alembic"),
 }
-_V7_DUONG = ("alembic-tran", "alembic-entrypoint", "sync-tran", "sync-entrypoint")
+#: ``preflight-tran`` (gói dọn nhỏ 09-12-2026): ``python -m scripts.preflight_config`` = deploy.sh Step 4b (``run --rm
+#: --entrypoint python backend -m scripts.preflight_config``). Kịch bản ``url`` không áp (Settings dựng ĐƯỢC; chỉ
+#: Alembic gọi ``set_main_option``) — bộ lọc ``v[5]`` của ``f41cfg`` tự loại.
+_V7_DUONG = ("alembic-tran", "alembic-entrypoint", "sync-tran", "sync-entrypoint", "preflight-tran")
 
 
 def _v7_chay(tmp: Path, kb: str, duong: str) -> subprocess.CompletedProcess:
@@ -1877,6 +1884,8 @@ def _v7_chay(tmp: Path, kb: str, duong: str) -> subprocess.CompletedProcess:
         lenh = [alembic_bin, "upgrade", "head"]
     elif duong == "sync-tran":
         lenh = [sys.executable, "-m", "app.scripts.sync_notification_rules"]
+    elif duong == "preflight-tran":
+        lenh = [sys.executable, "-m", "scripts.preflight_config"]
     else:
         alembic_truoc = duong == "alembic-entrypoint"
         env["RUN_MIGRATIONS_ON_STARTUP"] = "true" if alembic_truoc else "false"
@@ -1938,6 +1947,14 @@ def test_v7_sync_rules_entrypoint_loi_cau_hinh_khong_lo(f41cfg):
     """``docker-entrypoint.sh`` Gate 2 khi Gate 1 tắt (``RUN_MIGRATIONS_ON_STARTUP=false``)."""
     sai = _v7_vi_pham(f41cfg, "sync-entrypoint", "sync_notification_rules")
     assert sai == [], "entrypoint Gate 2 — lỗi cấu hình lúc nạp:\n" + "\n".join(sai)
+
+
+def test_v7_preflight_tran_loi_cau_hinh_khong_lo(f41cfg):
+    """``python -m scripts.preflight_config`` (deploy.sh Step 4b — gói dọn nhỏ 09-12-2026): cấu hình hỏng lúc nạp ⇒
+    rc ≠ 0, không giá trị giả / ``input_value``, và SAU dòng ``preflight_config: THẤT BẠI`` của cửa ra CLI có dòng mô
+    tả an toàn của chủ sở hữu lỗi cấu hình. Đo hành vi THẬT của cửa ra — ca tĩnh v6 / v7 chỉ đọc cấu trúc."""
+    sai = _v7_vi_pham(f41cfg, "preflight-tran", "preflight_config")
+    assert sai == [], "preflight_config — lỗi cấu hình lúc nạp:\n" + "\n".join(sai)
 
 
 def test_v7_cli_nap_cau_hinh_trong_cua_ra():
