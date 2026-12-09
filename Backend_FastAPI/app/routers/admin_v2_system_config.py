@@ -68,15 +68,6 @@ async def list_system_config(
 # Menu một nguồn L3a (C3, owner Q-L3-1 09-12): API QUYỀN của mục "Tham số hệ thống" — CHỈ Admin. API đọc ở trên GIỮ mở cho
 # mọi người đăng nhập (trang khác cần ``current_intake_year``). Khai TRƯỚC ``/{key}`` (Starlette khớp theo thứ tự khai — ca
 # K-L3a-9); hệ quả: một khoá cấu hình tên đúng ``menu-access`` không đọc được qua ``GET /{key}`` (khoá thật dùng gạch dưới).
-@router.get("/menu-access", response_model=MenuItemAccess)
-@limiter.limit(RateLimits.ADMIN_READ)
-async def get_system_config_menu_access(
-    request: Request,
-    _user: models.User = Depends(require_admin),
-) -> MenuItemAccess:
-    return MenuItemAccess(academic_year=None)
-
-
 @router.get("/{key}", response_model=SystemConfigResponse)
 async def get_system_config(
     key: str,
@@ -87,6 +78,15 @@ async def get_system_config(
     service = SystemConfigService(db)
     row = await service.get_by_key(key)
     return SystemConfigResponse.model_validate(row)
+
+
+@router.get("/menu-access", response_model=MenuItemAccess)
+@limiter.limit(RateLimits.ADMIN_READ)
+async def get_system_config_menu_access(
+    request: Request,
+    _user: models.User = Depends(require_admin),
+) -> MenuItemAccess:
+    return MenuItemAccess(academic_year=None)
 
 
 @limiter.limit(RateLimits.ADMIN_WRITE)
