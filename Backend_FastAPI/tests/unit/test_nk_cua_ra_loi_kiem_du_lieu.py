@@ -238,6 +238,21 @@ def test_nk7c_response_validation_error_khong_ra_gia_tri(ra):
     assert "GIANK7Cgiatri" not in out, "ResponseValidationError (FastAPI) lọt giá trị bản ghi trả về"
 
 
+def test_nk7c2_lop_cha_fastapi_ton_tai_va_phu_ba_lop_con():
+    """K3 (Codex rà mã NK-422): bộ nhận diện ở ``log_redaction._lop_loi_kiem_du_lieu`` chỉ dựa vào lớp cha
+    ``fastapi.exceptions.ValidationException`` (ba lớp con dự phòng đã gỡ — mã chết ở bản FastAPI đang ghim). Ca này
+    khoá tiền đề ấy: lớp cha CÓ, và là cha của cả ba lớp lỗi kiểm dữ liệu của FastAPI (request, websocket, phản hồi).
+    Nâng FastAPI mà mất lớp cha ⇒ ĐỎ ở đây thay vì bộ che lặng lẽ không nhận lỗi của FastAPI. Chạy trong tiến trình
+    pytest: chỉ đọc lớp, không gọi ``configure_logging``."""
+    import fastapi.exceptions as fe
+
+    cha = getattr(fe, "ValidationException", None)
+    assert isinstance(cha, type), "fastapi.exceptions.ValidationException không còn — bộ nhận diện mất lớp FastAPI"
+    for ten in ("RequestValidationError", "WebSocketRequestValidationError", "ResponseValidationError"):
+        con = getattr(fe, ten, None)
+        assert isinstance(con, type) and issubclass(con, cha), "%s không còn là lớp con của ValidationException" % ten
+
+
 @pytest.mark.parametrize(
     "ma, ten_truong, gia",
     [("truc_tiep", "nk7d_truong", "GIANK7Dgiatri"), ("boc", "nk7d2_truong", "GIANK7D2giatri")],

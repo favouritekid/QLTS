@@ -1759,6 +1759,12 @@ jobs:
           # tối thiểu, socket UNIX tạm; bỏ qua trên Windows). Ở 5n (~6 phút trên main) chứ KHÔNG ở Tier 5 cạnh
           # `test_che_log_pii.py`: Tier 5 từng bị huỷ ở trần 75' khi thêm một tệp ~9'43" (chú thích Tier 5o). CHƯA đo thời
           # gian lát sau khi thêm. Ghim WHOLE-FILE; tệp ở ĐÚNG MỘT lát (CLAUDE.md §11).
+          # NK-422 K2a (09-12-2026, Codex rà mã CHẶN "chi phí che nhật ký không trần") — tệp MỚI
+          # `tests/security/test_nk422_chi_phi_che_nhat_ky.py`: request THẬT tới route công khai với thân JSON ≥ 1 MiB
+          # thiếu một trường ⇒ 422; đo thời gian TOÀN request + ghi log qua `RedactingFilter` (trần 5 giây), giá trị không
+          # lọt, bộ nhớ đệm `re` không giữ mẫu dựng từ thân; thêm một ca chữ lỗi cỡ MB chèn vào câu log trong `except`.
+          # Ở 5n (lát nhẹ nhất trong hai lát NK-422, ~6 phút trên main) vì là ca ĐO THỜI GIAN. CHƯA đo thời gian lát sau
+          # khi thêm. Ghim WHOLE-FILE; tệp ở ĐÚNG MỘT lát (CLAUDE.md §11).
           - tier: Tier 5n — GĐ2 danh mục THCS + công cụ ghép
             tests: >-
               tests/unit/test_vn_school_thcs_noi_bo_ddl.py
@@ -1779,6 +1785,7 @@ jobs:
               tests/unit/test_chi_muc_khoa_chinh_co_migration.py
               tests/api/test_menu_dong_bo_quyen_api.py
               tests/unit/test_nk_cua_ra_loi_kiem_du_lieu.py
+              tests/security/test_nk422_chi_phi_che_nhat_ky.py
           # Gói P1 (03-12-2026) — TÁCH `tests/security/test_admin_cache_security_keys.py` khỏi Tier 5 sang lát RIÊNG này.
           # Căn cứ ĐO (CI P1 run 47061427960, commit fb012af7): lượt đầu của lát `Tier 5 — Phase 2 engine prereqs` bị HUỶ ở
           # trần `timeout-minutes: 75` (0 đỏ); chạy lại đúng job đó XANH trong 51m29 (09:42:29Z → 10:33:58Z). Riêng tệp này
