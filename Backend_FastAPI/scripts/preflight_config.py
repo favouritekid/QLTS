@@ -95,8 +95,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    try:
-        rc = main()
-    except BaseException as _loi:  # noqa: BLE001 — cửa ra CLI: mọi ngoại lệ
-        thoat_cli_an_toan(_loi, ten="preflight_config", bo_mo_ta=mo_ta_loi_an_toan)
-    sys.exit(rc)
+    sys.exit(main())
