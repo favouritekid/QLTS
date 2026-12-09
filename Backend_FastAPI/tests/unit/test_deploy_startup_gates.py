@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import ast
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -748,6 +749,17 @@ esac
 
 # @MO_HINH_CUA_GHI@
 case "$_tat_ca" in
+    *app.scripts.canh_bao_menu_tung_vai*)
+        # Lượt L3a — công cụ CẢNH BÁO menu từng vai (one-off sau `_dcg_pha xong`, không phải cổng).
+        # `STUB_CANH_BAO_MENU`: khong (mặc định) | co | loi (rc 1) | rong (rc 0, không in gì). Biến của
+        # SÂN KHẤU, không phải bypass trong script production.
+        case "${STUB_CANH_BAO_MENU:-khong}" in
+            co)   printf 'VAI=officer THUA=/reopen-requests\nCANH_BAO_MENU=CO\n'; exit 0 ;;
+            loi)  exit 1 ;;
+            rong) exit 0 ;;
+            *)    printf 'CANH_BAO_MENU=KHONG\n'; exit 0 ;;
+        esac
+        ;;
     *app.scripts.kiem_hop_dong_menu*)
         # Lượt L1b — công cụ hợp đồng menu (G2 `exec -T` trên backend đang chạy; G3 `run --rm`
         # trên ảnh mới). `STUB_HOP_DONG_MENU`: dat (mặc định) | do (rc 1) | thieu-dong (rc 0, không
@@ -1255,7 +1267,8 @@ def _chay_deploy(
     for co in (_CO_MIGRATION, _CO_SYNC, _CO_CASBIN):
         moi_truong.pop(co, None)
     # Lượt L1b: cờ G2 (triển khai nguội) chỉ được đến từ kịch bản của test.
-    for co in ("QLTS_G2_TRIEN_KHAI_NGUOI_ENABLED", "STUB_HOP_DONG_MENU", "STUB_CURL_MA"):
+    # Lượt L3a: biến lái công cụ cảnh báo menu (K-L3a-8e) cũng chỉ đến từ kịch bản của test.
+    for co in ("QLTS_G2_TRIEN_KHAI_NGUOI_ENABLED", "STUB_HOP_DONG_MENU", "STUB_CURL_MA", "STUB_CANH_BAO_MENU"):
         moi_truong.pop(co, None)
     moi_truong.update(kich_ban)
     _chi_chay_tren_posix()
@@ -3404,3 +3417,267 @@ def test_b21_g3_nhan_401_ma_curl_loi_thi_dung(tmp_path: Path, curl_rc: str, dat:
     assert ("G3_XONG" in p.stdout) is dat
     if not dat:
         assert "rc=%s" % curl_rc in p.stderr and "G3 ĐỎ" in p.stderr, p.stderr
+
+
+# =============================================================================
+# Lượt L3a — K-L3a-8b / 8c / 8d / 8e: khối CẢNH BÁO menu từng vai sau `_dcg_pha xong`
+# =============================================================================
+# Kế hoạch L3 bản 5 (C11, B4-1, B4-2, B5-1, B5-2) + bản 6 (T1, T2). Khối KHÔNG phải cổng: không bao giờ làm deploy đỏ, luôn
+# in đúng một dòng `CANH_BAO_MENU=…`. 8b khoá tĩnh; 8c / 8d chạy THẬT đoạn giữa hai mốc (docker giả + `_ph_con_lai` giả, hằng
+# hạn lấy TỪ deploy.sh); 8e chạy cả deploy sân khấu.
+_MOC_CBM = ("# ==== CANH-BAO-MENU-BAT-DAU ====", "# ==== CANH-BAO-MENU-KET-THUC ====")
+_CONG_CU_CBM = _GOC / "Backend_FastAPI" / "app" / "scripts" / "canh_bao_menu_tung_vai.py"
+_HANG_CBM = re.compile(r"^_CBM_HAN_(CONG_CU|DON)=(\d+)$")
+#: Hai hằng hạn khai ở ĐẦU deploy.sh — tên DUY NHẤT được viết trần (không `${X:-}`) trong thân khối.
+_TEN_HANG_CBM = {"_CBM_HAN_CONG_CU", "_CBM_HAN_DON"}
+
+_DOCKER_GIA_CBM = r"""#!/usr/bin/env bash
+echo "docker $*" >> "$CBM_LOG"
+case "$*" in
+    *" run --rm --no-deps --name dcg-canh-bao-menu-"*" --entrypoint python backend -m app.scripts.canh_bao_menu_tung_vai")
+        case "${CBM_RA:-khong}" in
+            khong) printf 'CANH_BAO_MENU=KHONG\n' ;;
+            co)    printf 'VAI=officer THUA=/reopen-requests\nVAI=user BO_QUA=khong_co_nguoi\nCANH_BAO_MENU=CO\n' ;;
+            kkd)   printf 'CANH_BAO_MENU=KHONG_KIEM_DUOC\n' ;;
+            rong)  : ;;
+        esac
+        exit "${CBM_RC:-0}" ;;
+    "rm -f dcg-canh-bao-menu-"*) exit 0 ;;
+esac
+echo "docker GIẢ: lệnh lạ: $*" >&2
+exit 99
+"""
+
+
+def _hang_cbm() -> list[str]:
+    han = [d for d in _DEPLOY.read_text(encoding="utf-8").split("\n") if _HANG_CBM.match(d)]
+    assert sorted(_HANG_CBM.match(d).group(1) for d in han) == ["CONG_CU", "DON"], han
+    return han
+
+
+def _chay_cbm(tmp_path: Path, bo_hang: bool = False, **env_them: str):
+    """Chạy ĐÚNG đoạn CANH-BAO-MENU của `deploy.sh` THẬT (docker GIẢ, `_ph_con_lai` GIẢ đọc `CBM_CON_LAI`). ``bo_hang``: KHÔNG
+    khai hai hằng hạn (ca 8d-7 — biến chưa đặt trong thân)."""
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "docker").write_text(_DOCKER_GIA_CBM, encoding="utf-8", newline="\n")
+    (bin_ / "docker").chmod(0o755)
+    nhat_ky = tmp_path / "docker.log"
+    nhat_ky.write_text("", encoding="utf-8")
+    kich_ban = tmp_path / "cbm.sh"
+    kich_ban.write_text(
+        "set -euo pipefail\n"
+        'log() { echo "[LOG] $*"; }\n'
+        'warn() { echo "[WARN] $*"; }\n'
+        'error() { echo "[ERROR] $*"; exit 1; }\n'
+        "_ph_con_lai() { printf '%s\\n' \"${CBM_CON_LAI:-999999}\"; }\n"
+        + ("" if bo_hang else "\n".join(_hang_cbm()) + "\n")
+        + "TIMESTAMP=20261209_120000\n"
+        + _doan_giua(_MOC_CBM)[0]
+        + 'echo "CBM_XONG"\n',
+        encoding="utf-8",
+        newline="\n",
+    )
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("CBM_", "_CBM_", "STUB_CANH_BAO"))}
+    env.update(PATH=f"{bin_}:{os.environ.get('PATH', '')}", CBM_LOG=str(nhat_ky), **env_them)
+    p = subprocess.run(["bash", str(kich_ban)], env=env, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, timeout=60)
+    return p, nhat_ky.read_text(encoding="utf-8")
+
+
+def _ket_luan_cbm(stdout: str) -> list[str]:
+    return [d for d in stdout.splitlines() if d.startswith("CANH_BAO_MENU=")]
+
+
+def _goi_cong_cu_cbm(nk: str) -> list[str]:
+    return [d for d in nk.splitlines() if "-m app.scripts.canh_bao_menu_tung_vai" in d]
+
+
+def _logic_cbm() -> list[str]:
+    """Thân khối thành LỆNH LOGIC: nối dòng kết thúc bằng ``\\`` (bẫy §3 — quét theo dòng mù lệnh gấp)."""
+    than = _doan_giua(_MOC_CBM)[0].replace("\\\n", " ")
+    return [d for d in than.split("\n") if d.strip() and not d.lstrip().startswith("#")]
+
+
+# ── K-L3a-8b — khoá tĩnh (mỗi ca một điều) ─────────────────────────────────────────────────────────────────────────────
+def test_k_l3a_8b_dung_mot_khoi_sau_pha_xong_truoc_done_ngoai_g2_g3() -> None:
+    dong = _DEPLOY.read_text(encoding="utf-8").split("\n")
+    _, dau, cuoi = _doan_giua(_MOC_CBM)
+    xong = [i for i, d in enumerate(dong) if d == "_dcg_pha xong"]
+    done = [i for i, d in enumerate(dong) if d == "# Done"]
+    assert len(xong) == 1 and len(done) == 1, (xong, done)
+    _, _, g3_cuoi = _doan_giua(_MOC_G3)
+    assert g3_cuoi < xong[0] < dau < cuoi < done[0], (g3_cuoi, xong, dau, cuoi, done)
+
+
+def test_k_l3a_8b_khong_error_exit_ngan_sach_phien_hay_don_oneoff_chung() -> None:
+    cam = re.compile(r"(^|[\s;&|({])(error|exit|_ph_can|_ph_cong|_dcg_don_oneoff)(?=$|[\s;)])")
+    sai = [d.strip() for d in _logic_cbm() if cam.search(d)]
+    assert sai == [], sai
+
+
+def test_k_l3a_8b_dung_mot_subshell_hoac_warn_in_khong_kiem_duoc() -> None:
+    dong = _logic_cbm()
+    mo = [d for d in dong if d.strip() == "("]
+    dong_ = [d for d in dong if re.match(r"^\)\s*\|\|\s*warn\s", d)]
+    assert len(mo) == 1 and len(dong_) == 1, (mo, dong_)
+    assert "CANH_BAO_MENU=KHONG_KIEM_DUOC" in dong_[0], dong_[0]
+    # Không câu nào khác ở mức đỉnh của khối ngoài `log` mở đầu + subshell (mọi thứ khác nằm TRONG subshell).
+    dinh = [d for d in dong if not d.startswith((" ", "\t"))]
+    assert [d.split()[0] for d in dinh] == ["log", "(", ")"], dinh
+
+
+def test_k_l3a_8b_moi_phep_gan_lenh_con_deu_duoc_che() -> None:
+    """Phép gán ``X=$(…)`` không che: dưới ``( … ) ||`` không làm khối chết (bản 6 T1) nhưng mất mã thoát — khoá tĩnh bắt."""
+    gan = [d.strip() for d in _logic_cbm() if re.search(r"\b\w+=\$\((?!\()", d)]
+    assert gan, "phép đo không hợp lệ: không thấy phép gán lệnh con nào"
+    khong_che = [d for d in gan if not re.search(r"\)\s*\|\|\s*\S", d)]
+    assert khong_che == [], khong_che
+
+
+def test_k_l3a_8b_bien_chay_luc_do_viet_dang_mac_dinh() -> None:
+    """Trong thân: biến viết ``${X:-…}``; chỉ ``$?``, ``$$`` và hai hằng hạn khai ở đầu tệp được viết trần."""
+    than = "\n".join(_logic_cbm())
+    tran = set(re.findall(r"\$([A-Za-z_]\w*)", than)) | set(re.findall(r"\$\{([A-Za-z_]\w*)\}", than))
+    so_hoc = set()
+    for m in re.finditer(r"\$\(\((.*?)\)\)", than):
+        so_hoc |= set(re.findall(r"[A-Za-z_]\w*", m.group(1)))
+    assert (tran | so_hoc) - _TEN_HANG_CBM == set(), sorted((tran | so_hoc) - _TEN_HANG_CBM)
+    assert _TEN_HANG_CBM <= (tran | so_hoc), "phép đo không hợp lệ: thân không dùng hằng hạn nào"
+    _hang_cbm()
+
+
+def test_k_l3a_8b_cong_cu_run_rm_ten_rieng_khong_exec() -> None:
+    dong = _logic_cbm()
+    goi = [d for d in dong if "-m app.scripts.canh_bao_menu_tung_vai" in d]
+    assert len(goi) == 1, goi
+    assert "run --rm --no-deps --name \"${_cbm_ten:-}\" --entrypoint python backend -m app.scripts.canh_bao_menu_tung_vai" in goi[0]
+    assert "-f docker-compose.yml" in goi[0] and "--env-file .env.production" in goi[0]
+    assert re.search(r'timeout -k 5 "\$_CBM_HAN_CONG_CU" docker compose ', goi[0]), goi[0]
+    assert not [d for d in dong if " exec " in d], "khối cảnh báo KHÔNG `exec` sau migration (luật R1)"
+    ten = [d for d in dong if re.match(r'^\s*_cbm_ten="dcg-canh-bao-menu-\$\{TIMESTAMP:-0\}-\$\$"$', d)]
+    assert len(ten) == 1, "tên one-off riêng dcg-canh-bao-menu-<TIMESTAMP>-<PID> trong biến RIÊNG"
+    rm = [d for d in dong if "docker rm" in d]
+    assert len(rm) == 1 and 'docker rm -f "${_cbm_ten:-}"' in rm[0] and "timeout -k 2 \"$_CBM_HAN_DON\"" in rm[0], rm
+
+
+def test_k_l3a_8b_han_trong_cong_cu_ngan_hon_han_ngoai() -> None:
+    """Bản 6 T2: công cụ tự hạn tổng (``signal.alarm``) + hạn CSDL, NGẮN hơn ``timeout`` ngoài của khối."""
+    import ast
+
+    han_ngoai = {_HANG_CBM.match(d).group(1): int(_HANG_CBM.match(d).group(2)) for d in _hang_cbm()}
+    nguon = _CONG_CU_CBM.read_text(encoding="utf-8")
+    hang = {
+        n.targets[0].id: n.value.value
+        for n in ast.parse(nguon).body
+        if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)
+        and isinstance(n.value, ast.Constant) and isinstance(n.value.value, int)
+    }
+    assert hang["TOTAL_DEADLINE_SECONDS"] < han_ngoai["CONG_CU"], (hang, han_ngoai)
+    assert max(hang["LOCK_TIMEOUT_MS"], hang["STATEMENT_TIMEOUT_MS"]) < hang["TOTAL_DEADLINE_SECONDS"] * 1000, hang
+    assert "signal.alarm(TOTAL_DEADLINE_SECONDS)" in nguon
+    for cau in ("SET LOCAL lock_timeout", "SET LOCAL statement_timeout", "SET LOCAL idle_in_transaction_session_timeout"):
+        assert cau in nguon, cau
+
+
+# ── K-L3a-8c / 8d — chạy THẬT đoạn khối ────────────────────────────────────────────────────────────────────────────────
+@_bo_qua_neu_khong_posix
+def test_k_l3a_8d_neo_cong_cu_sach_thi_khong_va_khong_canh_bao(tmp_path: Path) -> None:
+    p, nk = _chay_cbm(tmp_path, CBM_RA="khong", CBM_RC="0")
+    assert p.returncode == 0 and "CBM_XONG" in p.stdout, (p.stdout, p.stderr)
+    assert _ket_luan_cbm(p.stdout) == ["CANH_BAO_MENU=KHONG"], p.stdout
+    assert "[WARN]" not in p.stdout and len(_goi_cong_cu_cbm(nk)) == 1, (p.stdout, nk)
+
+
+@_bo_qua_neu_khong_posix
+@pytest.mark.parametrize(
+    "ra,rc,ket_luan",
+    [("rong", "1", "KHONG_KIEM_DUOC"), ("rong", "124", "KHONG_KIEM_DUOC"), ("co", "0", "CO"),
+     ("rong", "0", "KHONG_KIEM_DUOC"), ("kkd", "0", "KHONG_KIEM_DUOC")],
+    ids=["tra-1", "tra-124", "in-co", "in-rong", "in-khong-kiem-duoc"],
+)
+def test_k_l3a_8d_moi_nhanh_cong_cu_khoi_thoat_0_va_dung_mot_ket_luan(tmp_path: Path, ra: str, rc: str, ket_luan: str) -> None:
+    p, nk = _chay_cbm(tmp_path, CBM_RA=ra, CBM_RC=rc)
+    assert p.returncode == 0 and "CBM_XONG" in p.stdout, (p.stdout, p.stderr)
+    assert _ket_luan_cbm(p.stdout) == ["CANH_BAO_MENU=%s" % ket_luan], p.stdout
+    assert len(_goi_cong_cu_cbm(nk)) == 1, nk
+
+
+@_bo_qua_neu_khong_posix
+def test_k_l3a_8c_nhanh_co_in_canh_bao_qua_warn_va_dong_vai(tmp_path: Path) -> None:
+    p, _ = _chay_cbm(tmp_path, CBM_RA="co", CBM_RC="0")
+    assert [d for d in p.stdout.splitlines() if d.startswith("[WARN] [CANH-BAO-MENU]")], p.stdout
+    assert "VAI=officer THUA=/reopen-requests" in p.stdout.splitlines()
+    assert "VAI=user BO_QUA=khong_co_nguoi" in p.stdout.splitlines()
+
+
+@_bo_qua_neu_khong_posix
+def test_k_l3a_8c_cong_cu_loi_khong_im_lang_nhu_sach(tmp_path: Path) -> None:
+    p, _ = _chay_cbm(tmp_path, CBM_RA="rong", CBM_RC="1")
+    assert "CANH_BAO_MENU=KHONG" not in p.stdout.splitlines(), p.stdout
+    assert [d for d in p.stdout.splitlines() if d.startswith("[WARN] [CANH-BAO-MENU]")], p.stdout
+
+
+@_bo_qua_neu_khong_posix
+def test_k_l3a_8d_thieu_gio_phien_thi_khong_chay_cong_cu(tmp_path: Path) -> None:
+    p, nk = _chay_cbm(tmp_path, CBM_RA="khong", CBM_RC="0", CBM_CON_LAI="30")
+    assert p.returncode == 0 and "CBM_XONG" in p.stdout, (p.stdout, p.stderr)
+    assert _ket_luan_cbm(p.stdout) == ["CANH_BAO_MENU=KHONG_KIEM_DUOC"], p.stdout
+    assert _goi_cong_cu_cbm(nk) == [], "thiếu giờ phiên mà vẫn chạy công cụ"
+
+
+@_bo_qua_neu_khong_posix
+@pytest.mark.parametrize("rc", ["1", "124"], ids=["in-khong-roi-tra-1", "in-khong-roi-tra-124"])
+def test_k_l3a_8d_6_in_khong_roi_tra_khac_0_thi_khong_kiem_duoc(tmp_path: Path, rc: str) -> None:
+    """Bản 6 T1: công cụ in ``CANH_BAO_MENU=KHONG`` RỒI trả ≠ 0 ⇒ ``KHONG_KIEM_DUOC`` (thân tự kiểm mã thoát)."""
+    p, nk = _chay_cbm(tmp_path, CBM_RA="khong", CBM_RC=rc)
+    assert p.returncode == 0, (p.stdout, p.stderr)
+    assert _ket_luan_cbm(p.stdout) == ["CANH_BAO_MENU=KHONG_KIEM_DUOC"], p.stdout
+    assert len(_goi_cong_cu_cbm(nk)) == 1, nk
+
+
+@_bo_qua_neu_khong_posix
+def test_k_l3a_8d_7_bien_chua_dat_trong_than_khoi_van_thoat_0(tmp_path: Path) -> None:
+    """Bản 6 T1: hai hằng hạn CHƯA khai ⇒ ``set -u`` giết thân — chỉ SUBSHELL chết, nhánh ``warn`` in ``KHONG_KIEM_DUOC``,
+    phần sau khối vẫn chạy (thay ``( … )`` bằng ``{ …; }`` ⇒ cả kịch bản chết ⇒ ca đỏ)."""
+    p, nk = _chay_cbm(tmp_path, bo_hang=True, CBM_RA="khong", CBM_RC="0")
+    assert p.returncode == 0 and "CBM_XONG" in p.stdout, (p.returncode, p.stdout, p.stderr)
+    assert "CANH_BAO_MENU=KHONG_KIEM_DUOC" in p.stdout, p.stdout
+    assert "CANH_BAO_MENU=KHONG" not in p.stdout.splitlines()
+    assert _goi_cong_cu_cbm(nk) == [], nk
+
+
+def _ten_run_cbm(nk: str) -> str:
+    goi = _goi_cong_cu_cbm(nk)
+    assert len(goi) == 1, nk
+    m = re.search(r" --name (dcg-canh-bao-menu-\S+) ", goi[0])
+    assert m, goi[0]
+    return m.group(1)
+
+
+@_bo_qua_neu_khong_posix
+def test_k_l3a_8d_8_het_gio_thi_dung_mot_rm_f_dung_ten(tmp_path: Path) -> None:
+    p, nk = _chay_cbm(tmp_path, CBM_RA="rong", CBM_RC="124")
+    assert p.returncode == 0, (p.stdout, p.stderr)
+    ten = _ten_run_cbm(nk)
+    assert ten.startswith("dcg-canh-bao-menu-20261209_120000-"), ten
+    assert [d for d in nk.splitlines() if d.startswith("docker rm")] == ["docker rm -f %s" % ten], nk
+
+
+@_bo_qua_neu_khong_posix
+def test_k_l3a_8d_8_doi_chung_khong_het_gio_thi_khong_don(tmp_path: Path) -> None:
+    p, nk = _chay_cbm(tmp_path, CBM_RA="rong", CBM_RC="1")
+    assert p.returncode == 0, (p.stdout, p.stderr)
+    assert [d for d in nk.splitlines() if d.startswith("docker rm")] == [], nk
+
+
+# ── K-L3a-8e — cả deploy sân khấu: công cụ lỗi ⇒ deploy VẪN thoát 0, marker đã ghi ───────────────────────────────────────
+@_bo_qua_neu_khong_posix
+def test_k_l3a_8e_cong_cu_canh_bao_loi_deploy_van_xanh_marker_da_ghi(tmp_path: Path) -> None:
+    goc = _dung_san_khau(tmp_path)
+    ket, nhat_ky = _chay_deploy(goc, STUB_CANH_BAO_MENU="loi")
+    assert ket.returncode == 0, f"stdout:\n{ket.stdout[-3000:]}\nstderr:\n{ket.stderr[-3000:]}"
+    assert [d for d in nhat_ky.splitlines() if "-m app.scripts.canh_bao_menu_tung_vai" in d], "không gọi công cụ cảnh báo"
+    marker = (goc / "ops" / "last-deploy.marker").read_text(encoding="utf-8")
+    assert f"# deployed-sha\t{_SHA_MOI}" in marker, marker
+    assert "CANH_BAO_MENU=KHONG_KIEM_DUOC" in ket.stdout.splitlines(), ket.stdout[-3000:]
