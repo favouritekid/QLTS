@@ -700,6 +700,17 @@ _cid_gia() {
 
 # @MO_HINH_CUA_GHI@
 case "$_tat_ca" in
+    *app.scripts.canh_bao_menu_tung_vai*)
+        # Lượt L3a — công cụ CẢNH BÁO menu từng vai (one-off sau `_dcg_pha xong`, không phải cổng).
+        # `STUB_CANH_BAO_MENU`: khong (mặc định) | co | loi (rc 1) | rong (rc 0, không in gì). Biến của
+        # SÂN KHẤU, không phải bypass trong script production.
+        case "${STUB_CANH_BAO_MENU:-khong}" in
+            co)   printf 'VAI=officer THUA=/reopen-requests\nCANH_BAO_MENU=CO\n'; exit 0 ;;
+            loi)  exit 1 ;;
+            rong) exit 0 ;;
+            *)    printf 'CANH_BAO_MENU=KHONG\n'; exit 0 ;;
+        esac
+        ;;
     *app.scripts.kiem_hop_dong_menu*)
         # Lượt L1b — công cụ hợp đồng menu (G2 `exec -T` trên backend đang chạy; G3 `run --rm`
         # trên ảnh mới). `STUB_HOP_DONG_MENU`: dat (mặc định) | do (rc 1) | thieu-dong (rc 0, không

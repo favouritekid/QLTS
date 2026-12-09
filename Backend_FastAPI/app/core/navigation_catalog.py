@@ -29,7 +29,7 @@ from ..routers import (
     admissions,
     collaborators,
     commissions,
-    council_documents,
+    council_documents_menu,
     document_bulk_verify,
     document_cross_review,
     finance_dashboard,
@@ -103,9 +103,10 @@ NAV_CATALOG: Dict[str, Callable[..., Any]] = {
     "/quota-tables": admission_review.get_quota_table_access,
     # GET /api/admission-config/review-sessions — useReviewSessionList (lib/hooks/use-review-sessions.ts).
     "/review-sessions": admission_review.list_review_sessions,
-    # GET /api/admission-config/council-documents/sets — useCouncilSets (hooks/admin/useCouncilDocuments.ts). Trang gọi /quyen
-    # trước (cờ của chính module).
-    "/admin/council-documents": council_documents.list_council_document_sets,
+    # L3a (C6) — API QUYỀN GET /api/admission-config/council-documents/menu-access (``deps.require_council_documents_menu_access``:
+    # Casbin trên /quyen thật + cờ xem_danh_sach_bo của CHÍNH hàm tính cờ — F237 + phạm vi). API dữ liệu của trang: /quyen rồi
+    # GET …/council-documents/sets — useCouncilSets (hooks/admin/useCouncilDocuments.ts).
+    "/admin/council-documents": council_documents_menu.get_council_documents_menu_access,
     # GET /api/admission-config/review-secretaries — useReviewSecretaryGrants (lib/hooks/use-review-secretaries.ts).
     "/admin/review-secretaries": admission_review_secretary.list_review_secretaries,
     # ── 5. Tài chính ──
@@ -127,8 +128,9 @@ NAV_CATALOG: Dict[str, Callable[..., Any]] = {
     # GET /api/admin/installment-plans — useAdminInstallmentPlans (hooks/finance/useInstallmentPlans.ts).
     "/admin/installment-plans": admin_installment_plans.list_installment_plans,
     # ── 6. Cộng tác viên ──
-    # GET /api/collaborators — useCollaborators (hooks/useCollaborators.ts, getCollaborators).
-    "/dashboard/officer/collaborators": collaborators.list_collaborators,
+    # L3a (C5) — API QUYỀN GET /api/collaborators/menu-access (``deps.require_own_collaborators_menu_access``: chỉ Cán bộ +
+    # Casbin trên route dữ liệu thật). API dữ liệu của trang: GET /api/collaborators — useCollaborators (hooks/useCollaborators.ts).
+    "/dashboard/officer/collaborators": collaborators.get_own_collaborators_menu_access,
     # GET /api/collaborators — useCollaborators (cùng hook, cùng API với mục trên).
     "/admin/collaborators": collaborators.list_collaborators,
     # GET /api/admin/commissions — useCommissionRecords (hooks/useCommissions.ts).
@@ -160,9 +162,10 @@ NAV_CATALOG: Dict[str, Callable[..., Any]] = {
     # GET /api/sms/opt-out — useSmsOptOuts (hooks/useSmsAdmin.ts).
     "/admin/sms/opt-out": sms_reports.list_opt_outs,
     # ── 10. Danh mục và cấu hình ──
-    # GET /api/organization-units — useOrganizationUnits (hooks/useOrganization.ts). (Chú thích menu nêu
-    # /api/admin/organization-units + /api/admin/programs — trang KHÔNG gọi hai đường ấy.)
-    "/admin/organization": organization.get_all_organization_units,
+    # L3a (C4, R126) — API QUYỀN GET /api/organization-units/menu-access (``deps.require_organization_menu_access``: chỉ Admin
+    # + Casbin trên route dữ liệu thật). API dữ liệu của trang: GET /api/organization-units — useOrganizationUnits
+    # (hooks/useOrganization.ts). (Chú thích menu nêu /api/admin/organization-units + /api/admin/programs — trang KHÔNG gọi.)
+    "/admin/organization": organization.get_organization_menu_access,
     # GET /api/organization-units/tree-with-aggregation — useOrganizationTreeWithAggregation (hooks/useOrganization.ts).
     "/admin/organization-tree": organization.get_organization_tree_with_aggregation,
     # GET /api/admin/offering-types — checkPhase1Complete (hooks/admissions/useAdmissionConfigState.ts, fetch thô), GET ĐẦU
@@ -186,9 +189,10 @@ NAV_CATALOG: Dict[str, Callable[..., Any]] = {
     # tiên là /api/admin/roles/policies/statistics cho thẻ số liệu đầu trang — xem bàn giao.)
     "/admin/policies": admin_roles.get_all_roles_with_info,
     # ── 12. Hệ thống ──
-    # GET /api/v2/admin/system-config — useSystemConfigList (hooks/admin/useSystemConfig.ts). ⚠️ API này CỐ Ý mở cho mọi
-    # người đăng nhập (đọc ``current_intake_year``…) ⇒ mục được tính là "vào được" với mọi vai — câu hỏi owner ở bàn giao.
-    "/admin/system-config": admin_v2_system_config.list_system_config,
+    # L3a (C3, owner Q-L3-1 09-12: chỉ Admin) — API QUYỀN GET /api/v2/admin/system-config/menu-access (``require_admin``). API
+    # dữ liệu của trang GET /api/v2/admin/system-config (useSystemConfigList) GIỮ mở cho mọi người đăng nhập (trang khác cần
+    # ``current_intake_year``) ⇒ không đứng làm dòng bản kê được nữa.
+    "/admin/system-config": admin_v2_system_config.get_system_config_menu_access,
     # GET /api/monitoring/system/overview — useQuery trong SystemMonitoringDashboard.tsx.
     "/admin/monitoring": monitoring.get_system_overview,
     # GET /api/v2/admin/admission-backfill-exceptions — useBackfillExceptions (hooks/admissions/useAdmissionBackfill.ts).
@@ -212,4 +216,5 @@ NAV_WITHOUT_PRIMARY_API: Dict[str, str] = {}
 NAV_ADMIN_HIDDEN_BY_DESIGN: Dict[str, str] = {
     "/ctv": "chỉ Cộng tác viên — cổng deps.require_collaborator_role đòi đúng vai collaborator; Admin không kế thừa vai ấy",
     "/cross-review": "chỉ Cán bộ có quyền duyệt chéo còn hiệu lực — cổng deps.require_cross_reviewer: vai khác Cán bộ ⇒ 403",
+    "/dashboard/officer/collaborators": "chỉ Cán bộ (Q-L3-2) — cổng deps.require_own_collaborators_menu_access: vai khác ⇒ 403",
 }

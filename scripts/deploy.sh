@@ -552,6 +552,11 @@ _dcg_het_han() { [ "$1" = "124" ] || [ "$1" = "137" ]; }
 # ngân sách phiên (`_ph_han_g3` ⇒ C_8b). Hằng THIẾT KẾ, không đọc môi trường.
 _G3_HAN_CONG_CU=120   # lệnh one-off của công cụ hợp đồng menu (`timeout -k 5`)
 _G3_HAN_CURL=8        # `curl --max-time` qua SNI thật
+# L3a — khối CẢNH BÁO menu từng vai (sau `_dcg_pha xong`, KHÔNG phải cổng): hạn ngoài của one-off
+# công cụ (`timeout -k 5`; công cụ tự hạn tổng 60 s bên trong — ca K-L3a-8b khoá "trong < ngoài") và hạn
+# của ĐÚNG MỘT `docker rm -f` khi hết giờ. KHÔNG cộng vào `_ph_can` / `_ph_cong`: khối tự đọc `_ph_con_lai`.
+_CBM_HAN_CONG_CU=90
+_CBM_HAN_DON=15
 _HAN_HEALTH="${QLTS_HEALTH_TIMEOUT:-60}"
 case "$_HAN_HEALTH" in
     ''|*[!0-9]*) error "QLTS_HEALTH_TIMEOUT phải là số nguyên, nhận: '$_HAN_HEALTH'" ;;
@@ -3356,6 +3361,54 @@ _ra_kiem_marker_vs_live "sau-mv" "$_RA_MARKER"
 log "  ✓ marker: $_RA_MARKER (sha=$_RA_SHA_MOI, $_RA_SO_DICH_VU/$_RA_SO_DICH_VU ảnh, hash=${_RA_MK_HASH:0:16}…)"
 
 _dcg_pha xong
+
+# =============================================================================
+# Sau Step 8c: CẢNH BÁO menu thừa theo từng vai (lượt L3a, kế hoạch L3 bản 5 C11; bản 6 T1 / T2)
+# =============================================================================
+# KHÔNG phải cổng: marker đã ghi, lượt đã xong — khối này chỉ IN cảnh báo, KHÔNG BAO GIỜ làm deploy đỏ
+# (R-L3-13). `set -euo pipefail` không có trap ERR ⇒ thân chạy trong subshell `( … ) || warn …`: vế trái
+# của `||` tắt `set -e` cho cả thân, còn biến chưa đặt (`set -u`) chỉ giết SUBSHELL ⇒ nhánh `warn`.
+# Thân TỰ kiểm mã thoát của công cụ: ≠ 0 ⇒ KHONG_KIEM_DUOC kể cả khi đã in `CANH_BAO_MENU=KHONG`.
+# Không `error`, không `exit`, không `_ph_can` / `_ph_cong`; mọi biến chạy-lúc-đó viết `${X:-}` (trừ hai
+# hằng hạn `_CBM_HAN_*` khai ở đầu tệp). Thiếu giờ phiên ⇒ KHÔNG chạy công cụ. Hết giờ (124 / 137) ⇒
+# ĐÚNG MỘT `docker rm -f` có hạn theo TÊN RIÊNG của lượt (không lọc nhãn, không `_dcg_don_oneoff`).
+# Đầu ra CHỈ: `CANH_BAO_MENU=CO|KHONG|KHONG_KIEM_DUOC`, `VAI=<vai> THUA=…`, `VAI=<vai> BO_QUA=khong_co_nguoi`.
+# Khoá: K-L3a-8b (tĩnh), 8c / 8d (chạy thật đoạn này), 8e (cả deploy sân khấu) — `test_deploy_startup_gates.py`.
+# ==== CANH-BAO-MENU-BAT-DAU ====
+log "Cảnh báo menu từng vai (không phải cổng — chỉ cảnh báo)..."
+(
+    _cbm_ten="dcg-canh-bao-menu-${TIMESTAMP:-0}-$$"
+    _cbm_can=$((_CBM_HAN_CONG_CU + 5 + _CBM_HAN_DON + 2 + 10))
+    _cbm_con=$(_ph_con_lai 2>/dev/null) || _cbm_con=0
+    case "${_cbm_con:-}" in ''|*[!0-9]*) _cbm_con=0 ;; esac
+    _cbm_kl="KHONG_KIEM_DUOC"
+    _cbm_ra=""
+    _cbm_rc=0
+    if [ "${_cbm_con:-0}" -ge "${_cbm_can:-0}" ]; then
+        _cbm_ra=$(timeout -k 5 "$_CBM_HAN_CONG_CU" docker compose -f docker-compose.yml --profile production --env-file .env.production \
+            run --rm --no-deps --name "${_cbm_ten:-}" --entrypoint python backend -m app.scripts.canh_bao_menu_tung_vai </dev/null 2>/dev/null) || _cbm_rc=$?
+        case "${_cbm_rc:-}" in
+            124|137) timeout -k 2 "$_CBM_HAN_DON" docker rm -f "${_cbm_ten:-}" >/dev/null 2>&1 || : ;;
+        esac
+        if [ "${_cbm_rc:-1}" = "0" ]; then
+            _cbm_cuoi=$(printf '%s\n' "${_cbm_ra:-}" | sed '/^[[:space:]]*$/d' | tail -n 1) || _cbm_cuoi=""
+            case "${_cbm_cuoi:-}" in
+                CANH_BAO_MENU=KHONG) _cbm_kl="KHONG" ;;
+                CANH_BAO_MENU=CO) _cbm_kl="CO" ;;
+            esac
+        fi
+    else
+        warn "[CANH-BAO-MENU] phiên còn ${_cbm_con:-0}s < cần ${_cbm_can:-0}s — KHÔNG chạy công cụ"
+    fi
+    printf '%s\n' "${_cbm_ra:-}" | grep -E '^VAI=[a-z_]+ (THUA=[A-Za-z0-9/_,-]+|BO_QUA=khong_co_nguoi)$' || :
+    printf 'CANH_BAO_MENU=%s\n' "${_cbm_kl:-KHONG_KIEM_DUOC}"
+    case "${_cbm_kl:-}" in
+        CO) warn "[CANH-BAO-MENU] menu THỪA so với bản chụp ở các dòng VAI=… THUA=… trên — owner xem màn 'Vai trò', gỡ tay hoặc đưa vào mẫu quyền; KHÔNG lùi bản (RUNBOOK)" ;;
+        KHONG) log "  ✓ [CANH-BAO-MENU] menu từng vai không thừa so với bản chụp" ;;
+        *) warn "[CANH-BAO-MENU] KHÔNG kiểm được menu từng vai (công cụ lỗi / quá hạn / thiếu dòng kết luận / thiếu giờ phiên) — kiểm tay" ;;
+    esac
+) || warn "[CANH-BAO-MENU] khối cảnh báo hỏng giữa chừng — CANH_BAO_MENU=KHONG_KIEM_DUOC"
+# ==== CANH-BAO-MENU-KET-THUC ====
 
 # =============================================================================
 # Done

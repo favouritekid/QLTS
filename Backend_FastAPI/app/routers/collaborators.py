@@ -22,7 +22,9 @@ from app.core.deps import (
     get_validated_collaborator_create,
     manager_unit_scope_or_deny,
     require_admin_or_manager,
+    require_own_collaborators_menu_access,
 )
+from app.schemas.navigation import MenuItemAccess
 from app.repositories.collaborator_repository import CollaboratorRepository
 from app.repositories.lead_claim_repository import LeadClaimRepository
 from app.repositories.lead_repository import LeadRepository
@@ -110,6 +112,18 @@ async def list_collaborators(
         managed_scope_officer_id=managed_scope_officer_id,
     )
     return CollaboratorsPage(total_count=total, collaborators=collaborators)
+
+
+# Menu một nguồn L3a (C5, Q-L3-2): API QUYỀN của mục "CTV của tôi" — CHỈ Cán bộ + Casbin GET trên route dữ liệu thật ở trên
+# (``deps.require_own_collaborators_menu_access``). Khai TRƯỚC ``/{collaborator_id}`` (Starlette khớp theo thứ tự khai — ca
+# K-L3a-9). KHÔNG ``check_permission`` trên đường mới (không dòng Casbin mới).
+@admin_router.get("/menu-access", response_model=MenuItemAccess)
+@limiter.limit(RateLimits.DATA_READ)
+async def get_own_collaborators_menu_access(
+    request: Request,
+    _user: models.User = Depends(require_own_collaborators_menu_access),
+) -> MenuItemAccess:
+    return MenuItemAccess(academic_year=None)
 
 
 @admin_router.post("", response_model=CollaboratorResponse, status_code=201)

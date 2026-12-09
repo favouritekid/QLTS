@@ -1310,6 +1310,7 @@ _S6_CLI = (
     # -m scripts.preflight_config`` — đầu ra vào log Deploy. Vào khuôn S6 ⇒ v5 (quét lối ra), v6 (cửa ra ``__main__``),
     # v7 (nạp cấu hình trong cửa ra ``bo_mo_ta=mo_ta_loi_an_toan``) canh nó; đường chạy thật: ``preflight-tran`` của v7.
     "scripts/preflight_config.py",             # deploy.sh Step 4b
+    "app/scripts/canh_bao_menu_tung_vai.py",   # deploy.sh khối CANH-BAO-MENU (run --rm) — lượt L3a
 )
 #: Lối ra ĐÃ RÀ, KHÔNG mang lỗi CSDL — (tệp, hàm bao, loại): (số chỗ, lý do).
 #: Miễn trừ CHỈ hợp lệ khi khối ``try`` KHÔNG có thao tác CSDL (guard tự kiểm — vòng 5b: một
