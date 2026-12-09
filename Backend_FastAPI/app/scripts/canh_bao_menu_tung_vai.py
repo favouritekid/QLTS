@@ -154,6 +154,7 @@ async def kiem(session=None, enforcer=None) -> str:
     dòng kết quả, trả kết luận ``CO`` / ``KHONG`` / ``KHONG_KIEM_DUOC``. Không ``commit()``; ``rollback()`` sau MỖI vai."""
     if enforcer is None:
         enforcer = await _build_enforcer()
+        await enforcer.load_policy()
     fastapi_app.state.enforcer = enforcer
     own_session = session is None
     if own_session:
