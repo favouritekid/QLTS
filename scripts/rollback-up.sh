@@ -119,7 +119,6 @@ _RA_MK_TMP=""
 _ket_thuc() {
     local rc=$?
     if [ "${_CAN_VO_HIEU_MARKER:-0}" = "1" ]; then
-        _vo_hieu_marker_cu "rollback-up thoát (rc=$rc) khi CHƯA ghi xong marker cho container hiện tại" || true
         # Tới đây mà cờ còn bật nghĩa là marker CHƯA được ghi cũng CHƯA được quyết định ⇒ không bao giờ thoát 0.
         [ "$rc" -ne 0 ] || rc=1
     fi
