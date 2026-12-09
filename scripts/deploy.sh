@@ -3381,7 +3381,7 @@ log "Cảnh báo menu từng vai (không phải cổng — chỉ cảnh báo)...
         _cbm_ra=$(timeout -k 5 "$_CBM_HAN_CONG_CU" docker compose -f docker-compose.yml --profile production --env-file .env.production \
             run --rm --no-deps --name "${_cbm_ten:-}" --entrypoint python backend -m app.scripts.canh_bao_menu_tung_vai </dev/null 2>/dev/null) || _cbm_rc=$?
         case "${_cbm_rc:-}" in
-            124|137) timeout -k 2 "$_CBM_HAN_DON" docker rm -f "${_cbm_ten:-}" >/dev/null 2>&1 || : ;;
+            124) timeout -k 2 "$_CBM_HAN_DON" docker rm -f "${_cbm_ten:-}" >/dev/null 2>&1 || : ;;
         esac
         if [ "${_cbm_rc:-1}" = "0" ]; then
             _cbm_cuoi=$(printf '%s\n' "${_cbm_ra:-}" | sed '/^[[:space:]]*$/d' | tail -n 1) || _cbm_cuoi=""
