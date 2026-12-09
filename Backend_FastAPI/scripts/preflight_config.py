@@ -70,23 +70,9 @@ import sys
 from app.core.log_redaction import thoat_cli_an_toan
 from app.utils.redact import mo_ta_loi_an_toan
 
-try:
-    # Chính hành vi import này là phép kiểm: ``app/config.py`` dựng
-    # ``Settings()`` rồi gọi ``_validate_production_secrets()`` ở cấp module.
-    from app.config import settings
-except BaseException as _loi:  # noqa: BLE001 — cửa ra CLI: giai đoạn nạp cấu hình
-    if __name__ != "__main__":
-        raise
-    print("PREFLIGHT CẤU HÌNH: THẤT BẠI", file=sys.stderr)
-    if isinstance(_loi, Exception):
-        print(
-            "  cần làm  : sửa .env.production rồi chạy lại deploy. "
-            "CSDL CHƯA bị chạm — không bản sao nào được tạo, "
-            "không migration nào chạy.",
-            file=sys.stderr,
-        )
-    # Mô tả lỗi: CHỈ qua chủ sở hữu lỗi cấu hình (vị trí + mã lỗi), rồi thoát mã khác 0.
-    thoat_cli_an_toan(_loi, ten="preflight_config", bo_mo_ta=mo_ta_loi_an_toan)
+# Chính hành vi import này là phép kiểm: ``app/config.py`` dựng
+# ``Settings()`` rồi gọi ``_validate_production_secrets()`` ở cấp module.
+from app.config import settings  # noqa: E402
 
 
 def main() -> int:
