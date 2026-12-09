@@ -643,7 +643,7 @@ def _mau_thay(bang: dict) -> "Optional[re.Pattern[str]]":
 #: nằm dưới mức này nên đường cũ (regex một lượt) giữ nguyên cho ca thường; mảnh dài hơn chỉ đổi cách tìm.
 _TRAN_MANH = 256
 #: Số mảnh tối đa trong MỘT regex (trước biến thể JSON).
-_SO_MANH_REGEX_TOI_DA = 64
+_SO_MANH_REGEX_TOI_DA = 1 << 20  # BẢN PHÁ v2 bỏ trần số mảnh trong một regex
 
 
 def _thay_chuoi_con(t: str, ds: list) -> list:
