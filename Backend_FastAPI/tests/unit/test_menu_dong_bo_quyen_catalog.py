@@ -756,7 +756,8 @@ TEP_GOI_CLI = (GOC_KHO / "scripts" / "deploy.sh", GOC_KHO / "Backend_FastAPI" / 
 #: chỗ dừng): ``preflight_config`` tự bắt lỗi nạp cấu hình và in qua ``mo_ta_loi_an_toan`` (không traceback) nhưng không có
 #: cửa ra chung ⇒ thêm vào ``_S6_CLI`` làm v6 đỏ. Đưa nó về khuôn chung = việc riêng ngoài L3a. Khi tệp vào ``_S6_CLI`` thì
 #: PHẢI gỡ mục tương ứng ở đây: ``test_k_l3a_8f_mien_tru_khong_thua_khi_cli_chua_o_s6_cli`` đỏ cho tới khi gỡ.
-MIEN_8F = {"scripts/preflight_config.py": "tự bắt lỗi nạp cấu hình qua mo_ta_loi_an_toan; chưa có cửa ra thoat_cli_an_toan"}
+#: Gỡ 09-12-2026 khi ghép gói dọn nhỏ: ``scripts/preflight_config.py`` đã theo khuôn ``thoat_cli_an_toan`` và vào ``_S6_CLI``.
+MIEN_8F: dict = {}
 _PYTHON_TRONG_LENH = re.compile(r"(?<![\w/$.-])python3?(?![\w.])")
 _DUNG_DOC_DOI_SO = ("|", ";", "&", ")", "<", ">", "-c")
 
@@ -872,8 +873,8 @@ def _mien_thua_da_o_s6(s6, mien) -> list:
 
 
 def test_k_l3a_8f_mien_tru_khong_thua_khi_cli_chua_o_s6_cli():
-    """Hôm nay ``preflight_config`` CHƯA ở ``_S6_CLI`` ⇒ miễn trừ còn cần ⇒ xanh. Ghép với gói dọn nhỏ (đưa nó vào ``_S6_CLI``)
-    mà quên gỡ ``MIEN_8F`` ⇒ ca này ĐỎ cho tới khi gỡ."""
+    """Mọi mục ``MIEN_8F`` phải là CLI CHƯA ở ``_S6_CLI``. Đã đo (09-12): bản ghép main + gói dọn nhỏ còn giữ mục
+    ``preflight_config`` ⇒ ca này ĐỎ; gỡ mục ⇒ xanh."""
     assert _mien_thua_da_o_s6(set(_S6_CLI), MIEN_8F) == []
 
 
