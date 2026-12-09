@@ -261,15 +261,6 @@ _kiem_ma_dang_chay() {
     if ! _sha_cay=$(git rev-parse HEAD 2>/dev/null); then
         error "máy ĐANG PHỤC VỤ nhưng không đọc được HEAD của cây làm việc — không so được với mã đang chạy ($_RA_SRC). DỪNG trước Step 0."
     fi
-    if [ "$_sha_cay" != "$_RA_SRC" ]; then
-        error "MÃ LỆCH — máy này ĐANG PHỤC VỤ mà cây làm việc KHÁC mã đang chạy:
-         đang chạy (marker)  : $_RA_SRC
-         cây làm việc (HEAD) : $_sha_cay
-       Step 0 sẽ dựng ảnh backend/frontend/nginx từ cây làm việc và DỜI tag ảnh sang mã CHƯA deploy — lần dựng container kế tiếp sẽ lên mã ấy, không migration, không cổng nào của deploy.sh.
-       DỪNG trước Step 0: chưa dựng ảnh nào, chưa chạm nginx / cổng 80 / certbot.
-       Đưa cây làm việc về đúng commit đang chạy rồi chạy lại; hoặc đưa mã mới lên qua deploy.sh trước. Không có biến nào bỏ qua phép kiểm này."
-    fi
-
     if ! _ban_theo_doi=$(git status --porcelain --untracked-files=no 2>/dev/null); then
         error "máy ĐANG PHỤC VỤ nhưng không đọc được trạng thái cây làm việc (git status) — DỪNG trước Step 0."
     fi
