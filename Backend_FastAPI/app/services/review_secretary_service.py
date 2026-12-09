@@ -313,8 +313,6 @@ async def require_secretary_access(db: AsyncSession, *, user: Any) -> Optional[m
     if role not in SECRETARY_ELIGIBLE_ROLES:
         raise ReviewSecretaryNotGranted()
     grant = await repo.lock_active_grant_share(db, user.id)
-    if grant is None or grant.revoked_at is not None:
-        raise ReviewSecretaryNotGranted()
     return grant
 
 
