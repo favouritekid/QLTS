@@ -980,11 +980,12 @@ async def pydantic_validation_error_handler(
     # NHẬT KÝ — NK-422 (owner 09-12-2026): MỘT luật cho MỌI route. ``input`` / ``msg`` / ``ctx`` có thể
     # mang giá trị gửi lên (CCCD, số điện thoại, mã, bí mật…), khoá JSON thừa nằm trong ``loc``, đường dẫn
     # thật có thể mang bearer code / mã hồ sơ ⇒ log chỉ nhận ``type`` + ``loc`` đã lọc và KHUÔN route.
+    log_errors = _safe_422_error_for_log(raw_errors, route)  # BẢN PHÁ NK-6a
     logger.info(
         f"Request validation error: {len(raw_errors)} errors",
         extra={
             "path": _route_path_for_log(route),
-            "errors": _safe_422_error_for_log(raw_errors, route),
+            "errors": log_errors,
         },
     )
 
