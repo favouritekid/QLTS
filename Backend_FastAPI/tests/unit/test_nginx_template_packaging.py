@@ -1756,6 +1756,81 @@ def test_ca5_image_id_khong_phai_ID_bat_bien_thi_DO(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# Chế độ cài SSL (`QLTS_NGINX_NO_DEPS=0`) KHÔNG thay container ứng dụng đang chạy
+# ---------------------------------------------------------------------------
+# Gói dọn nhỏ 09-12-2026 (Codex nợ `--no-deps`, mục 9). `setup-ssl.sh` chạy được
+# LẠI trên máy đang phục vụ, và Step 0 của nó build backend/frontend từ cây làm
+# việc ⇒ tag ảnh có thể đã dời. Bản trước: Nhịp 0 `up -d --wait postgres redis
+# backend frontend` và Nhịp 3 `up -d nginx` (không `--no-deps` khi =0) — cả hai
+# để Compose RECREATE container ứng dụng lên ảnh mới, không migration.
+#
+# Đo trên NHẬT KÝ ARGV của một lượt chạy THẬT `nginx-apply.sh` với docker giả
+# (CLAUDE.md §10: lệnh mà script thật sự phát ra, không phải văn bản script).
+# Mỗi ca hỏi ĐÚNG MỘT cờ ⇒ bỏ một cờ thì đỏ đúng một ca.
+
+
+def _lenh_up_trong_nhat_ky(nhat_ky: str) -> list[tuple[set[str], list[str]]]:
+    """Mỗi lệnh `docker compose … up …` trong nhật ký argv: `(tập cờ SAU `up`, tên service)`."""
+    ra: list[tuple[set[str], list[str]]] = []
+    for d in nhat_ky.splitlines():
+        if not d.startswith("docker compose "):
+            continue
+        tok = d.split()[1:]
+        lat = _lat_lenh_compose(" ".join(tok))
+        if lat is None or lat[0] != "up":
+            continue
+        sau_up = tok[tok.index("up") + 1 :]
+        ra.append(({t for t in sau_up if t.startswith("-")}, lat[2]))
+    return ra
+
+
+def _chay_apply_dat(tmp_path: Path, **bien: str) -> list[tuple[set[str], list[str]]]:
+    """Lượt `nginx-apply.sh` ĐẠT trên sân khấu đối chứng (ca2) + biến của ca; trả các lệnh `up`.
+
+    rc = 0 là tiền đề: ca đỏ vì lượt chạy gãy ở chỗ khác thì không nói gì về cờ đang hỏi."""
+    repo, anh = _san_khau_ngx(tmp_path)
+    kq = _chay_apply(repo, anh, STUB_ANH_CANDIDATE=_ANH_A, STUB_ANH_NGINX=_ANH_A, **bien)
+    assert kq.returncode == 0, (
+        f"HẠ TẦNG: lượt nginx-apply.sh ({bien}) không tới đích — ca này không đo được cờ:\n"
+        f"{kq.stdout[-3000:]}\n{kq.stderr[-2000:]}")
+    return _lenh_up_trong_nhat_ky(_nhat_ky_apply(repo))
+
+
+@_bo_qua_neu_khong_chay_duoc_bash
+@pytest.mark.parametrize("co", ["--no-recreate", "--no-build"])
+def test_nhip0_che_do_cai_ssl_mang_co(tmp_path, co):
+    """Nhịp 0 (chỉ chạy khi `QLTS_NGINX_NO_DEPS=0`) dựng upstream CÒN THIẾU mà KHÔNG thay container đang có.
+
+    * `--no-recreate` — container backend/frontend/postgres/redis đang chạy giữ NGUYÊN dù tag ảnh đã dời
+      (setup-ssl.sh Step 0 vừa build từ cây làm việc);
+    * `--no-build`    — ảnh thiếu thì ĐỎ, không build ngầm giữa lúc cổng 80 đã nhường.
+    """
+    up = _chay_apply_dat(tmp_path, QLTS_NGINX_NO_DEPS="0")
+    nhip0 = [(c, dv) for c, dv in up if "backend" in dv]
+    assert len(nhip0) == 1 and set(nhip0[0][1]) == {"postgres", "redis", "backend", "frontend"}, (
+        f"không thấy ĐÚNG MỘT lệnh `up` của Nhịp 0 (postgres redis backend frontend) — mốc đo biến mất: {up}")
+    assert co in nhip0[0][0], (
+        f"Nhịp 0 của chế độ cài SSL thiếu `{co}` ⇒ chạy lại setup-ssl.sh trên máy đang phục vụ có thể thay "
+        f"container ứng dụng lên ảnh vừa build (không migration). Cờ thấy: {sorted(nhip0[0][0])}")
+
+
+@_bo_qua_neu_khong_chay_duoc_bash
+@pytest.mark.parametrize("gia_tri", ["0", "1"], ids=["cai-ssl", "deploy"])
+def test_nhip3_luon_no_deps(tmp_path, gia_tri):
+    """Bước áp nginx (Nhịp 3) LUÔN `up -d --no-deps nginx`, ở CẢ chế độ cài SSL lẫn đường deploy.
+
+    Thiếu `--no-deps` Compose đi theo `depends_on: backend, frontend` của nginx và recreate chúng khi ảnh / cấu hình
+    lệch. Ở chế độ cài SSL, upstream đã do Nhịp 0 dựng và chờ healthy — lý do cũ để bỏ cờ (`host not found`) không
+    còn."""
+    up = _chay_apply_dat(tmp_path, QLTS_NGINX_NO_DEPS=gia_tri)
+    nhip3 = [(c, dv) for c, dv in up if dv == ["nginx"]]
+    assert len(nhip3) == 1, f"không thấy ĐÚNG MỘT lệnh `up … nginx` của Nhịp 3 — mốc đo biến mất: {up}"
+    assert "--no-deps" in nhip3[0][0], (
+        f"QLTS_NGINX_NO_DEPS={gia_tri}: `up nginx` thiếu `--no-deps` ⇒ Compose có thể thay backend/frontend đang "
+        f"chạy chỉ để bật nginx. Cờ thấy: {sorted(nhip3[0][0])}")
+
+
+# ---------------------------------------------------------------------------
 # Consumer: không đường/lệnh cũ nào còn sót
 # ---------------------------------------------------------------------------
 
@@ -2596,18 +2671,41 @@ def test_setup_ssl_chay_lai_duoc_khi_chung_thu_da_ton_tai(ma_setup_ssl: str):
 
 
 def test_setup_ssl_khoi_dong_nginx_KEM_theo_upstream(ma_setup_ssl: str):
-    """Trên VPS mới, `--no-deps` cho `up nginx` là `[emerg] host not found`.
+    """Trên VPS mới upstream chưa chạy ⇒ nginx `[emerg] host not found` lúc nạp config.
 
     `nginx/nginx.conf` khai `upstream backend { server backend:8000; }` và nginx
-    phân giải hostname upstream NGAY LÚC NẠP CONFIG, vô điều kiện.
+    phân giải hostname upstream NGAY LÚC NẠP CONFIG, vô điều kiện. Nên setup-ssl.sh
+    phải gọi nginx-apply.sh với `QLTS_NGINX_NO_DEPS=0` (bật Nhịp 0: dựng upstream
+    CÒN THIẾU trước khi đụng nginx).
+
+    Gói dọn nhỏ 09-12-2026 — vế thứ hai ĐỔI: bản trước đòi "`up nginx` của
+    setup-ssl.sh KHÔNG mang `--no-deps`" (vế ấy vô đối tượng: setup-ssl.sh không
+    còn lệnh `up nginx` nào, và nay trái hẳn luật — bước nginx của nginx-apply.sh
+    LUÔN `--no-deps`, khoá ở `test_nhip3_luon_no_deps`). Thay bằng: setup-ssl.sh
+    KHÔNG tự `up` service `nginx` — bàn giao chỉ đi qua nginx-apply.sh (cổng
+    candidate + Nhịp 0 không thay container ứng dụng).
     """
     assert "QLTS_NGINX_NO_DEPS=0" in ma_setup_ssl, (
         "setup-ssl.sh phải gọi nginx-apply.sh với QLTS_NGINX_NO_DEPS=0 — trên VPS "
         "mới thì backend/frontend chưa chạy, và nginx không nạp nổi config"
     )
     for d in ma_setup_ssl.splitlines():
-        if "up -d" in d and re.search(r"[^-]\bnginx\b", d) and "bootstrap" not in d:
-            assert "--no-deps" not in d, f"`up nginx` không được mang --no-deps: {d.strip()}"
+        tok = [t.strip("\"';") for t in d.split()]
+        if "up" not in tok:
+            continue
+        # Chỉ đối số của CHÍNH lệnh `up` — dừng ở toán tử nối lệnh: lệnh bootstrap
+        # nối `|| error "… nginx bootstrap …"`, chữ `nginx` trong câu báo lỗi không
+        # phải tên service.
+        doi_so: list[str] = []
+        for t in tok[tok.index("up") + 1 :]:
+            if t in ("||", "&&", "|", ""):
+                break
+            doi_so.append(t)
+        if "nginx" in doi_so:
+            raise AssertionError(
+                "setup-ssl.sh tự `up` service nginx — đi vòng cổng candidate của "
+                f"nginx-apply.sh: {d.strip()}"
+            )
 
 
 def test_setup_ssl_bat_lai_container_last_good_khi_hong(ma_setup_ssl: str):
@@ -3198,8 +3296,9 @@ def test_mang_compose_trong_script_production_ghim_va_gan_DUNG_MOT_LAN():
 # ---------------------------------------------------------------------------
 # Vòng 1 chỉ build `nginx`. Nhưng sau điểm dừng, Step 3 chạy `certbot` và Step 5
 # gọi `nginx-apply.sh` với `QLTS_NGINX_NO_DEPS=0`, mà Nhịp 0 của nó là
-# `up -d --wait postgres redis backend frontend`. Ảnh backend/frontend thiếu ⇒
-# Compose TỰ build ngay tại đó; ảnh certbot/postgres/redis thiếu ⇒ một
+# `up -d --wait postgres redis backend frontend` (gói dọn nhỏ 09-12-2026: thêm
+# `--no-recreate --no-build`). Ảnh backend/frontend thiếu ⇒ bản trước Compose TỰ
+# build ngay tại đó, nay `up` ĐỎ; ảnh certbot/postgres/redis thiếu ⇒ một
 # `docker pull` phát sinh — cả hai đều rơi vào đúng khoảng thời gian mà Step 0
 # sinh ra để dọn trống: cổng 80 đã nhường, nginx đang phục vụ đã bị dừng, và
 # (với certbot trở đi) chứng thư đã cấp.

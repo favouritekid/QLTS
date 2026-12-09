@@ -98,10 +98,11 @@ log "Certbot email: $EMAIL"
 #   Step 2  `--profile bootstrap up -d --no-deps nginx-bootstrap`  → qlts-nginx:local
 #   Step 3  `--profile production run --rm --no-deps … certbot`    → certbot/certbot
 #   Step 5  nginx-apply.sh, `QLTS_NGINX_NO_DEPS=0`:
-#           Nhịp 0 `up -d --wait postgres redis backend frontend`
+#           Nhịp 0 `up -d --no-recreate --no-build --wait postgres redis backend frontend`
 #                  → postgres:16-alpine · redis:7-alpine · ảnh build backend · frontend
+#                  (chỉ tạo container CÒN THIẾU; container đang có giữ nguyên)
 #           Nhịp 1 `--profile candidate up -d … nginx-candidate` → qlts-nginx:local
-#           Nhịp 3 `--profile production up -d nginx`            → qlts-nginx:local
+#           Nhịp 3 `--profile production up -d --no-deps nginx`  → qlts-nginx:local
 #
 # `celery-worker` / `celery-beat` KHÔNG có mặt trong danh sách ấy: không lệnh nào
 # trong hai script khởi động chúng, và không `depends_on` nào dẫn tới chúng
@@ -111,10 +112,16 @@ log "Certbot email: $EMAIL"
 #
 # Hai nhóm, hai cách xử lý khác nhau:
 #   * BUILD  — `nginx`, `backend`, `frontend`: ảnh của ta, dựng từ cây nguồn.
-#              Thiếu chúng thì `up -d` ở Nhịp 0/Nhịp 3 sẽ TỰ build — đúng lúc
-#              cổng 80 đã nhường và chứng thư đã cấp. Compose build ngầm trong
-#              `up` KHÔNG hiện ra như một lệnh riêng, nên người vận hành chỉ
-#              thấy `up` treo mười phút rồi đỏ vì một lý do chẳng liên quan.
+#              Thiếu chúng thì Nhịp 0 (`--no-build`) ĐỎ ngay — đúng lúc cổng 80
+#              đã nhường và chứng thư đã cấp. (Trước gói dọn nhỏ 09-12-2026 nó
+#              TỰ build ngầm trong `up` — không hiện ra như một lệnh riêng, nên
+#              người vận hành chỉ thấy `up` treo mười phút.) Build ở đây là thứ
+#              làm Nhịp 0 có ảnh để dùng.
+#              ⚠️ Trên máy ĐANG PHỤC VỤ, build ở đây DỜI tag ảnh backend/frontend
+#              sang bản dựng từ cây làm việc. Nhịp 0 vì thế mang `--no-recreate`:
+#              container ứng dụng đang có KHÔNG bị thay lên ảnh mới (không
+#              migration, không cổng nào của deploy.sh). Ảnh mới chỉ lên qua
+#              deploy.sh.
 #   * PULL   — `certbot`, `postgres`, `redis`: ảnh upstream, không có `build:`
 #              nào để dựng. `--policy missing` nên đã có cục bộ thì không chạm
 #              mạng. Không kéo trước thì lần chạm registry đầu tiên rơi vào
@@ -340,17 +347,20 @@ _don_bootstrap
 # =============================================================================
 # Step 5: bàn giao cho nginx production
 # =============================================================================
-# `QLTS_NGINX_NO_DEPS=0`: lệnh `up -d nginx` ở đây KHÔNG được mang `--no-deps`.
-# Bản trước mang, và đó là lỗi chí mạng đúng ở kịch bản script này sinh ra để
-# phục vụ: `nginx/nginx.conf` khai `upstream backend { server backend:8000; }`
-# và nginx phân giải hostname upstream NGAY LÚC NẠP CONFIG. Trên một VPS mới
-# backend/frontend chưa chạy, `--no-deps` bảo Compose bỏ qua
-# `depends_on: service_healthy`, và nginx chết với
+# `QLTS_NGINX_NO_DEPS=0`: bật Nhịp 0 của nginx-apply.sh — dựng upstream CÒN
+# THIẾU trước khi đụng nginx. Bản đầu tiên chạy `up -d --no-deps nginx` thẳng,
+# và đó là lỗi chí mạng đúng ở kịch bản script này sinh ra để phục vụ:
+# `nginx/nginx.conf` khai `upstream backend { server backend:8000; }` và nginx
+# phân giải hostname upstream NGAY LÚC NẠP CONFIG. Trên một VPS mới
+# backend/frontend chưa chạy, và nginx chết với
 # `[emerg] host not found in upstream "backend"`. Tệ hơn: `up -d` vẫn trả 0 nên
 # `|| error` không nổ, `ps -q` trả rỗng cho container đã thoát, biến trạng thái
 # không bao giờ khớp "unhealthy", và vòng chờ đốt trọn 120 giây trước khi báo
 # một câu vô nghĩa. Chứng thư thì đã cấp rồi — nên mỗi lần thử lại là đốt một
 # suất trong hạn mức duplicate-certificate của Let's Encrypt.
+# Gói dọn nhỏ 09-12-2026: Nhịp 0 mang `--no-recreate --no-build` và bước nginx
+# LUÔN `--no-deps` — chạy lại script này trên máy đang phục vụ KHÔNG thay
+# container ứng dụng nào (xem Nhịp 0 / Nhịp 3 trong nginx-apply.sh).
 log "Step 5: khởi động nginx production (template render trong container)..."
 QLTS_NGINX_NO_DEPS=0 bash "$SCRIPT_DIR/nginx-apply.sh" "$DOMAIN" \
     || error "nginx không phục vụ được sau khi cấp chứng thư — xem log phía trên"
