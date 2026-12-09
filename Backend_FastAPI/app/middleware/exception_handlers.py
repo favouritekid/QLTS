@@ -975,7 +975,10 @@ async def pydantic_validation_error_handler(
         declared_names = _declared_names_of_route(route) if route is not None else frozenset()
         response_errors = normalize_422_errors(raw_errors, declared_names)
     else:
-        response_errors = [serialize_error(e) for e in raw_errors]
+        # BẢN PHÁ NK-2: chuẩn hoá cả phản hồi của route thường.
+        response_errors = normalize_422_errors(
+            raw_errors, _declared_names_of_route(route) if route is not None else frozenset()
+        )
 
     # NHẬT KÝ — NK-422 (owner 09-12-2026): MỘT luật cho MỌI route. ``input`` / ``msg`` / ``ctx`` có thể
     # mang giá trị gửi lên (CCCD, số điện thoại, mã, bí mật…), khoá JSON thừa nằm trong ``loc``, đường dẫn
