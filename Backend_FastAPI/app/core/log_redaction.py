@@ -1118,7 +1118,7 @@ def _ngu_canh_loi_kiem_du_lieu(*cac_loi: Any) -> Any:
 def _ngu_canh_log(*cac_loi: Any) -> Any:
     """Ngữ cảnh thay chữ cho MỘT lời gọi log từ các ngoại lệ liên quan (gắn kèm + ĐANG xử lý): lỗi kiểm dữ liệu
     (NK-422) và lỗi CSDL (V6); ``None`` khi không có gì phải thay."""
-    kdl = _ngu_canh_loi_kiem_du_lieu(*cac_loi)
+    kdl = None  # BẢN PHÁ NK-8a lớp 2 v2
     csdl = _ngu_canh_loi_csdl(*cac_loi)
     if kdl is None:
         return csdl
