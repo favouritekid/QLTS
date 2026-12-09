@@ -800,7 +800,9 @@ _don_candidate
 # tại ⇒ `[emerg] host not found`). Ca ấy nay do Nhịp 0 lo: tới đây upstream đã
 # có và đã healthy (`--wait`), và candidate (`--no-deps`) đã nạp được config
 # trên chính các upstream ấy. Khoá: `test_nhip3_luon_no_deps`.
-if ! "${_COMPOSE[@]}" --profile production up -d --no-deps nginx; then
+_CO_NO_DEPS=()
+if [ "${QLTS_NGINX_NO_DEPS:-1}" = "1" ]; then _CO_NO_DEPS=(--no-deps); fi
+if ! "${_COMPOSE[@]}" --profile production up -d "${_CO_NO_DEPS[@]}" nginx; then
     _nhat_ky nginx
     error "không áp được cấu hình nginx"
 fi
