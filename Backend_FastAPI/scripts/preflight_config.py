@@ -86,7 +86,7 @@ except BaseException as _loi:  # noqa: BLE001 — cửa ra CLI: giai đoạn n�
             file=sys.stderr,
         )
     # Mô tả lỗi: CHỈ qua chủ sở hữu lỗi cấu hình (vị trí + mã lỗi), rồi thoát mã khác 0.
-    thoat_cli_an_toan(_loi, ten="preflight_config", bo_mo_ta=mo_ta_loi_an_toan)
+    thoat_cli_an_toan(_loi, ten="preflight_config")
 
 
 def main() -> int:
