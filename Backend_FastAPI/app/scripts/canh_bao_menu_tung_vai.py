@@ -136,6 +136,7 @@ async def extra_items_for_role(session, role: str):
     user = await _first_active_user(session, role)
     if user is None:
         return None
+    print("NGUOI=%s" % user.username)
     expected = MENU_SNAPSHOT_BY_ROLE[snapshot_key(role, user)]
     hrefs = await deps.navigation_permissions(_request_for(fastapi_app), user, session, NAV_CATALOG)
     extra = []
