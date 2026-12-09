@@ -585,18 +585,45 @@ async def test_loi_422_khong_ghi_cccd_vao_log(client, tk, caplog):
     assert not any(c in toan_bo for c in CCCD_GIA)
 
 
-def test_moi_route_cua_module_khop_vi_tu_bo_input_422():
-    duong = {p for _, p in _route_cua_module()}
+async def test_moi_route_cua_module_log_422_khong_chua_ma_gia(caplog):
+    """NK-9 (NK-422, 09-12-2026): vị từ theo tiền tố đường dẫn (``_no_log_input_422``) đã gỡ — log 422 của MỌI
+    route chỉ còn ``type`` + ``loc`` đã lọc. Khoá lại cho TỪNG route của module (theo route THẬT trong bảng
+    route): handler 422 THẬT nhận một lỗi thô mang mã giả ở ``input`` / ``msg`` / ``ctx`` / khoá thừa của
+    ``loc`` ⇒ không bản ghi nào chứa mã giả."""
+    from fastapi.exceptions import RequestValidationError
+    from starlette.requests import Request
+
+    routes = [
+        r for r in fastapi_app.routes if isinstance(r, APIRoute) and r.endpoint.__module__ == rt.__name__
+    ]
     # /templates, /sets, /sets/{id}, /sets/{id}/files/{thu_tu} + E3: /sets/{id}/ma-ho-so,
     # /nhat-ky-tai, /nhat-ky-xoa (DELETE dùng chung /sets/{id}) + lượt F: /quyen + lượt I (F230) 12 đường:
     # /decisions, /decisions/{id}, …/scan, …/huy-ghi-nhan, …/huy-hieu-luc, …/bo-dieu-chinh, …/dieu-chinh,
     # /sets/{id}/dung-lai-ban-ky, /sets/{id}/so-voi-hien-tai, /decision-holds, …/cho-xet-lai, /su-kien + vòng
     # giao diện 2 đường: /sets/{id}/luot-ghi-nhan (POST + GET), /luot-ghi-nhan/{ma}/chan + đường chọn hồ sơ 3
     # đường: /sets/kiem-truoc, /sets/doi-ma, /sets/tim-ho-so + /sets/{id}/tai-ca-bo, /nguoi-tao-bo.
-    assert len(duong) == 27
-    assert all(eh._no_log_input_422(p) for p in duong)
-    assert not eh._no_log_input_422("/api/admission-config/council-documentsX")
-    assert not eh._no_log_input_422("/api/admission-config/criteria")
+    assert len({r.path for r in routes}) == 27
+    ma = ma_gia(901)
+    caplog.set_level(logging.INFO)
+    ro_ri = []
+    for route in routes:
+        for m in sorted(route.methods):
+            caplog.clear()
+            tho = [{
+                "type": "missing", "loc": ("body", ma), "msg": "Thiếu " + ma,
+                "input": {"ma_ho_so": [ma]}, "ctx": {"ma": ma},
+            }]
+            yeu_cau = Request({
+                "type": "http", "method": m, "path": route.path, "raw_path": route.path.encode(),
+                "headers": [], "query_string": b"", "route": route,
+            })
+            r = await eh.pydantic_validation_error_handler(yeu_cau, RequestValidationError(tho))
+            assert r.status_code == 422
+            ban_ghi = [x for x in caplog.records if "Request validation error" in x.getMessage()]
+            assert len(ban_ghi) == 1, (m, route.path)  # đo đúng bản ghi của lỗi này
+            if ma in repr([x.__dict__ for x in caplog.records]):
+                ro_ri.append("%s %s" % (m, route.path))
+    assert ro_ri == [], "log 422 chứa mã giả: %s" % ro_ri
 
 
 # ═══════════════════════════════ một lần dựng cùng lúc — hai phiên CSDL thật ═══════════

@@ -4,9 +4,13 @@
 Nợ Codex rà B0 (05-12): ``POST /api/auth/verify-mfa`` không phải route mật khẩu ⇒ lỗi 422 ghi nguyên ``input``
 vào log INFO — thiếu ``code`` ⇒ CẢ thân request gồm ``mfa_token``; mã dự phòng 10 ký tự dán thừa dấu cách
 thành 11 ⇒ nguyên mã còn dùng được. Tầng chủ sở hữu: handler 422 ở ``app/middleware/exception_handlers.py``
-(cùng chỗ B0): route nhận bí mật — nhận diện theo MÔ HÌNH (``classify_route`` ⇒ ``secret_names`` /
-``receives_secret``) — đi đường log-only đã có (``_no_log_input_422`` ⇒ ``_safe_422_error_for_log``: chỉ
-``type`` + ``loc`` đã lọc). PHẢN HỒI cho chính người gửi KHÔNG đổi (giao việc).
+(cùng chỗ B0). PHẢN HỒI cho chính người gửi KHÔNG đổi (giao việc).
+
+NK-422 (09-12-2026): bộ nhận diện "route nhận bí mật" của MFA-422 đã GỠ — log 422 của MỌI route giờ chỉ còn
+``type`` + ``loc`` đã lọc (``_safe_422_error_for_log``; ca chung ở ``tests/security/test_nk422_nhat_ky_khong_gia_tri.py``).
+Tệp này GIỮ các ca hồi quy qua route bí mật THẬT (cùng chuỗi giả, cùng route) và ca dấu ``msg`` / ``ctx``; các
+ca của bộ nhận diện (tên bí mật theo phần từ, kiểm kê route bí mật, fail-safe của ``route_receives_secret``) bỏ
+theo bộ nhận diện. ``EXPECTED_SECRET_ROUTES`` giờ là danh sách CỐ ĐỊNH các route bí mật cần có ca hồi quy.
 
 Cách đo (mỗi ca MỘT bất biến — CLAUDE.md §3):
 
@@ -22,19 +26,15 @@ Cách đo (mỗi ca MỘT bất biến — CLAUDE.md §3):
 import logging
 import types
 from dataclasses import dataclass
-from typing import List, Optional
 
 import pytest
-from fastapi import Body, FastAPI
+from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
-from fastapi.routing import APIRoute
 from httpx import ASGITransport, AsyncClient
 from pydantic import BaseModel, field_validator
 from pydantic_core import PydanticCustomError
-from starlette.routing import Route
 
 from app.core import deps
-from app.core.log_redaction import SECRET_KEY_SUBSTRINGS
 from app.main import fastapi_app
 from app.middleware import exception_handlers as eh
 
@@ -51,8 +51,9 @@ TOKEN_DUONG_DAN = "tokenduongdanthumfa422"  # KHÔNG mang dấu "GIA"
 DAU_MSG = "GIA-MFA422-DAU-MSG"  # dấu nhận biết CHỈ nằm trong ``msg``
 DAU_CTX = "GIA-MFA422-DAU-CTX"  # dấu nhận biết CHỈ nằm trong ``ctx``
 
-# --- Danh sách route nhận BÍ MẬT (không phải mật khẩu) MONG ĐỢI — viết TAY, lập bằng ``git grep`` + quét AST
-# lúc làm mã (bàn giao MFA-422 bước 1), ĐỘC LẬP với bộ nhận diện. Thêm / bớt ⇒ sửa ở đây có chủ đích.
+# --- Danh sách route nhận BÍ MẬT (không phải mật khẩu) — viết TAY, lập bằng ``git grep`` + quét AST lúc làm mã
+# (bàn giao MFA-422 bước 1). NK-422: bộ nhận diện đã gỡ ⇒ đây là danh sách CỐ ĐỊNH các route cần ca hồi quy
+# (``test_ca_log_phu_du_route_bi_mat``). Thêm / bớt ⇒ sửa ở đây có chủ đích.
 EXPECTED_SECRET_ROUTES = {
     "POST /api/auth/verify-mfa": "schemas.MfaVerifySchema: mfa_token + code (mã TOTP / mã dự phòng)",
     "POST /api/auth/mfa/enable": "schemas.MfaEnableRequest.code (mã TOTP — nhận theo TÊN LỚP Mfa…)",
@@ -66,18 +67,12 @@ EXPECTED_SECRET_ROUTES = {
     "POST /api/public/sms/landing/{code}/heartbeat": "sms.SmsHeartbeatRequest.session_token",
 }
 
-#: Route bí mật KHÔNG thể sinh 422 (mọi tham số là chuỗi trần, không thân) ⇒ không có ca log — khoá ở
-#: ``test_route_khong_the_422_chi_co_tham_so_chuoi_tran``.
+#: Route bí mật KHÔNG thể sinh 422 (mọi tham số là chuỗi trần, không thân) ⇒ không có ca log. (NK-422: ca khoá
+#: riêng ``test_route_khong_the_422_chi_co_tham_so_chuoi_tran`` đã bỏ — dù route này có sinh 422 thì log cũng chỉ
+#: còn ``type`` + ``loc`` đã lọc theo luật chung.)
 KHONG_THE_422 = {
     "POST /api/auth/refresh": "chỉ Cookie refresh_token: str = Cookie(None) — không ràng buộc",
     "GET /api/admissions/confirm/{token}": "chỉ {token}: str trên đường dẫn — không ràng buộc",
-}
-
-#: Tên trong ``log_redaction.SECRET_KEY_SUBSTRINGS`` KHÔNG thuộc :func:`eh.is_secret_name` — kèm lý do.
-LOAI_TRU_KHOI_TEN_BI_MAT = {
-    "password": "B0 sở hữu (PASSWORD_NAME_MARKER, nhánh che cả phản hồi)",
-    "payload": "tên tham số thân CHUNG của hàng chục route (payload: <Schema>), không phải trường bí mật",
-    "authorization": "tên header của tầng xác thực, không phải trường thân request",
 }
 
 INFO_422 = "Request validation error"
@@ -233,186 +228,14 @@ async def test_phan_hoi_422_route_bi_mat_giu_nguyen(may_khach, loi_tho, caplog, 
     assert loi and "input" in loi[0] and "msg" in loi[0] and ca.dau in repr(loi[0]["input"]), loi
 
 
-async def test_route_khong_bi_mat_log_giu_nguyen_input(may_khach, loi_tho, caplog):
-    """``/forgot-password``: không mật khẩu, không bí mật (``ForgotPasswordSchema`` CHỨA chuỗi "otp" nhưng không
-    có PHẦN TỪ bí mật) ⇒ log vẫn mang ``input`` như trước."""
-    caplog.set_level(logging.INFO)
-    gia = "GIA-MFA422-khong-phai-email"
-    r = await may_khach.post("/api/auth/forgot-password", json={"email": gia})
-    assert r.status_code == 422, r.text
-    ban_ghi = _ban_ghi_info_422(caplog)
-    assert ban_ghi, "thiếu bản ghi INFO của handler 422 chung"
-    assert any(e.get("input") == gia for e in ban_ghi[-1].errors), ban_ghi[-1].errors
-
-
 # =====================================================================================================
-# Bộ kiểm kê route bí mật (khoá cả chiều THIẾU lẫn THỪA, như B0)
+# Độ phủ ca hồi quy trên danh sách route bí mật CỐ ĐỊNH
 # =====================================================================================================
-def _kiem_ke():
-    return eh.password_route_inventory(fastapi_app)
-
-
-def test_danh_sach_route_bi_mat_mong_doi_bang_nhan_dien():
-    nhan_dien = {
-        k
-        for r, v in _kiem_ke()
-        if isinstance(r, APIRoute) and v.receives_secret and not v.receives_password
-        for k in v.keys
-    }
-    assert nhan_dien == set(EXPECTED_SECRET_ROUTES), (
-        "thiếu: %s · thừa: %s"
-        % (sorted(set(EXPECTED_SECRET_ROUTES) - nhan_dien), sorted(nhan_dien - set(EXPECTED_SECRET_ROUTES)))
-    )
-
-
 def test_ca_log_phu_du_route_bi_mat():
     """Mọi route bí mật mong đợi có ca log qua request THẬT, trừ route KHÔNG thể sinh 422 (khoá riêng)."""
     phu = {c.route for c in CA_BI_MAT}
     assert not (phu & set(KHONG_THE_422)), phu & set(KHONG_THE_422)
     assert phu | set(KHONG_THE_422) == set(EXPECTED_SECRET_ROUTES)
-
-
-def _route_theo_khoa(khoa: str) -> APIRoute:
-    method, path = khoa.split(" ", 1)
-    hits = [
-        r for r, _ in eh.iter_routes_for_inventory(fastapi_app.routes)
-        if isinstance(r, APIRoute) and r.path == path and method in r.methods
-    ]
-    assert len(hits) == 1, (khoa, hits)
-    return hits[0]
-
-
-def _moi_dependant(route: APIRoute):
-    stack = [route.dependant]
-    while stack:
-        d = stack.pop()
-        yield d
-        stack.extend(d.dependencies or ())
-
-
-def _la_chuoi_tran(f) -> bool:
-    fi = f.field_info
-    return fi.annotation in (str, Optional[str]) and not list(getattr(fi, "metadata", None) or [])
-
-
-def test_route_khong_the_422_chi_co_tham_so_chuoi_tran():
-    for khoa in KHONG_THE_422:
-        route = _route_theo_khoa(khoa)
-        for d in _moi_dependant(route):
-            assert not d.body_params, (khoa, [f.name for f in d.body_params])
-            for group in ("path_params", "query_params", "header_params", "cookie_params"):
-                for f in getattr(d, group):
-                    assert _la_chuoi_tran(f), (khoa, group, f.name, f.field_info.annotation)
-
-
-def test_tham_so_ngoai_than_ten_bi_mat_khong_rang_buoc():
-    """Thiết kế MFA-422 KHÔNG xét tham số ngoài thân của DEPENDENCY CON (cookie ``access_token``, header
-    ``X-API-Key`` của tầng xác thực có ở gần như mọi route). Điều đó chỉ an toàn khi MỌI tham số ngoài thân mang
-    tên bí mật — ở bất kỳ tầng nào — là chuỗi trần không ràng buộc (không bao giờ sinh 422 mang giá trị)."""
-    thay = []
-    for route, _ in eh.iter_routes_for_inventory(fastapi_app.routes):
-        if not isinstance(route, APIRoute):
-            continue
-        for d in _moi_dependant(route):
-            for group in ("path_params", "query_params", "header_params", "cookie_params"):
-                for f in getattr(d, group):
-                    if eh.is_secret_name(f.name) or eh.is_secret_name(f.alias):
-                        thay.append(f.alias)
-                        assert _la_chuoi_tran(f), (route.path, group, f.name, f.field_info.annotation)
-    assert "access_token" in thay, "phép quét không thấy cookie access_token của tầng xác thực — quét hỏng"
-
-
-def test_hai_nguon_ten_bi_mat_khop():
-    """CLAUDE.md §7: ``log_redaction.SECRET_KEY_SUBSTRINGS`` (che khoá dict trong log) và ``is_secret_name``
-    (nhận route bí mật) là hai bản — mọi tên của bản trước, trừ phần loại trừ có lý do, phải được bản sau nhận."""
-    assert set(LOAI_TRU_KHOI_TEN_BI_MAT) <= set(SECRET_KEY_SUBSTRINGS)
-    sot = sorted(k for k in set(SECRET_KEY_SUBSTRINGS) - set(LOAI_TRU_KHOI_TEN_BI_MAT) if not eh.is_secret_name(k))
-    assert not sot, sot
-
-
-# =====================================================================================================
-# Nhận diện theo MÔ HÌNH — route THỬ (không phải route thật)
-# =====================================================================================================
-def _route_thu(endpoint, path="/thu-mfa422", methods=("POST",)) -> APIRoute:
-    app = FastAPI()
-    app.add_api_route(path, endpoint, methods=list(methods))
-    return [r for r in app.routes if isinstance(r, APIRoute)][0]
-
-
-class _TruongOtp(BaseModel):
-    ma_otp: str
-
-
-class _MfaXacMinhThu(BaseModel):
-    code: str
-
-
-class _DongPhieuThu(BaseModel):
-    row_no: int
-    review_token: str
-
-
-class _LoPhieuThu(BaseModel):
-    dong: List[_DongPhieuThu]
-
-
-class _KhongBiMat(BaseModel):
-    ghi_chu: str
-    so_luong: int
-
-
-class _ReviewSecretaryThu(BaseModel):
-    ghi_chu: str
-
-
-class _ForgotPasswordThu(BaseModel):
-    ghi_chu: str
-
-
-def _nhan_dien(model) -> eh.PasswordRouteVerdict:
-    async def ep(than: model):  # type: ignore[valid-type]
-        return {}
-
-    return eh.classify_route(_route_thu(ep))
-
-
-def test_nhan_dien_ten_truong_bi_mat():
-    v = _nhan_dien(_TruongOtp)
-    assert "ma_otp" in v.secret_names and v.receives_secret and not v.receives_password
-
-
-def test_nhan_dien_ten_lop_model():
-    """``code`` là tên chung của hàng chục mã nghiệp vụ; TÊN LỚP ``Mfa…`` mới nói nó là mã TOTP."""
-    v = _nhan_dien(_MfaXacMinhThu)
-    assert "_MfaXacMinhThu" in v.secret_names and v.receives_secret
-
-
-def test_nhan_dien_model_long_trong_kieu_boc():
-    async def ep(than: Optional[_LoPhieuThu] = Body(None)):
-        return {}
-
-    v = eh.classify_route(_route_thu(ep))
-    assert "review_token" in v.secret_names and v.receives_secret
-
-
-def test_nhan_dien_tham_so_duong_dan_cua_endpoint():
-    async def ep(token: str, than: _KhongBiMat):
-        return {}
-
-    v = eh.classify_route(_route_thu(ep, path="/thu-mfa422/{token}"))
-    assert "token" in v.secret_names and v.receives_secret
-
-
-@pytest.mark.parametrize("model", [_ReviewSecretaryThu, _ForgotPasswordThu], ids=lambda m: m.__name__)
-def test_doi_chung_tu_ghep_khong_phai_bi_mat(model):
-    """So theo PHẦN TỪ, không theo chuỗi con: "Secretary" ⊃ "secret", "ForgotPassword" ⊃ "otp"."""
-    v = _nhan_dien(model)
-    assert v.secret_names == frozenset() and not v.receives_secret
-
-
-def test_doi_chung_model_khong_bi_mat():
-    v = _nhan_dien(_KhongBiMat)
-    assert v.unreadable is None and not v.receives_secret
 
 
 # =====================================================================================================
@@ -458,30 +281,3 @@ async def test_dau_ctx_route_bi_mat_khong_vao_log(loi_tho, caplog):
 async def test_dau_route_bi_mat_phan_hoi_giu_nguyen(loi_tho, caplog):
     r = await _gui_dau(loi_tho, caplog)
     assert DAU_MSG in r.text
-
-
-# =====================================================================================================
-# Fail-safe: không đọc được ⇒ che (cùng MỘT luật với B0)
-# =====================================================================================================
-def test_fail_safe_bi_mat_khong_co_route():
-    assert eh.route_receives_secret(None) is True
-
-
-def test_fail_safe_bi_mat_route_khong_phai_apiroute():
-    async def ep(request):
-        return None
-
-    assert eh.route_receives_secret(Route("/thu-mfa422", ep)) is True
-
-
-def test_fail_safe_bi_mat_metadata_khong_doc_duoc(monkeypatch):
-    async def ep(than: _KhongBiMat):
-        return {}
-
-    route = _route_thu(ep, path="/thu-mfa422/hong")
-
-    def hong(*a, **k):
-        raise RuntimeError("giả lập metadata hỏng")
-
-    monkeypatch.setattr(eh, "_secret_names_in_type", hong)
-    assert eh.route_receives_secret(route) is True
