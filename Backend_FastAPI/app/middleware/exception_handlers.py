@@ -1254,8 +1254,11 @@ def register_exception_handlers(app: FastAPI) -> None:
     app.add_exception_handler(BaseAppException, base_app_exception_handler)
 
     # Pydantic validation errors (422)
+    async def _boc_422(request, exc):  # BẢN PHÁ NK-6b: handler KHÁC được đăng ký
+        return await pydantic_validation_error_handler(request, exc)
+
     app.add_exception_handler(
-        RequestValidationError, pydantic_validation_error_handler
+        RequestValidationError, _boc_422
     )
 
     # Starlette HTTPException (backward compatibility)
