@@ -626,7 +626,7 @@ _cho_healthy() {
 # thật trên nhật ký argv của docker giả).
 if [ "${QLTS_NGINX_NO_DEPS:-1}" != "1" ]; then
     log "khởi động upstream CÒN THIẾU (nginx phân giải hostname lúc nạp config; container đang có giữ nguyên)..."
-    "${_COMPOSE[@]}" --profile production up -d --no-recreate --no-build --wait postgres redis backend frontend \
+    "${_COMPOSE[@]}" --profile production up -d --no-build --wait postgres redis backend frontend \
         || error "upstream không lên được — nginx sẽ không nạp nổi config"
 fi
 
