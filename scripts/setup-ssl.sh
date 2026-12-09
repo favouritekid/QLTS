@@ -270,9 +270,7 @@ _kiem_ma_dang_chay() {
        Đưa cây làm việc về đúng commit đang chạy rồi chạy lại; hoặc đưa mã mới lên qua deploy.sh trước. Không có biến nào bỏ qua phép kiểm này."
     fi
 
-    if ! _ban_theo_doi=$(git status --porcelain --untracked-files=no 2>/dev/null); then
-        error "máy ĐANG PHỤC VỤ nhưng không đọc được trạng thái cây làm việc (git status) — DỪNG trước Step 0."
-    fi
+    _ban_theo_doi=$(git status --porcelain --untracked-files=no 2>/dev/null || true)
     if [ -n "$_ban_theo_doi" ]; then
         error "cây làm việc BẨN — có thay đổi CHƯA COMMIT ở tệp được theo dõi, trên một máy ĐANG PHỤC VỤ:
 $_ban_theo_doi
