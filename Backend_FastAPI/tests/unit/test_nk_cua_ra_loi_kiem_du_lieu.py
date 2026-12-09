@@ -162,6 +162,43 @@ logging.getLogger("celery.app.trace").error(
     exc_info=(type(e7h), e7h, e7h.__traceback__),
 )
 
+# ---- NK-7j (K2a, cổng lười — nhánh "mảnh của mắt xích khác"): lỗi BỌC chép giá trị THÔ (không dấu, không tiêu
+#      đề) ném trong except của lỗi kiểm dữ liệu; câu log trong except của lỗi bọc chép chữ của nó
+G7J = "GIANK7J" + "giatri"
+try:
+    try:
+        raise loi_pydantic("nk7j_truong", "x")
+    except ValidationError:
+        raise ValueError("nk7j cccd " + G7J + " khong hop le")
+except ValueError as _w:
+    bao_tho("7j", str(_w), G7J)
+    print("NK_KHONGDAU|7j|%s" % ("CO" if ("[type=" in str(_w) or "validation error" in str(_w)) else "KHONG"))
+    TH.warning("nk7j_su_kien loi: %s" % _w)
+
+# ---- NK-7k (K2a, cổng lười — nhánh "tiêu đề"): bản CẮT str(e) dừng TRƯỚC dấu giá trị đầu tiên, nhưng đã chứa
+#      msg của validator tự viết (mang giá trị) — structlog error=<bản cắt> trong except
+from pydantic import BaseModel, field_validator
+
+G7K = "GIANK7K" + "giatri"
+
+
+class M7K(BaseModel):
+    nk7k_truong: str
+
+    @field_validator("nk7k_truong")
+    @classmethod
+    def _kiem(cls, v):
+        raise ValueError("nk7k gia tri " + v + " sai")
+
+
+try:
+    M7K(nk7k_truong=G7K)
+except ValidationError as _e:
+    _cat = str(_e)[: str(_e).index("[type=")]
+    bao_tho("7k", _cat, G7K)
+    print("NK_KHONGDAU|7k|%s" % ("CO" if ("[type=" in _cat or "input_value=" in _cat) else "KHONG"))
+    SL.warning("nk7k_su_kien", error=_cat)
+
 sys.stdout.flush()
 sys.stderr.flush()
 print("NK_XONG")
@@ -283,6 +320,22 @@ def test_nk7g2_logging_chu_chen_san_trong_except_khong_ra_gia_tri(ra):
 def test_nk7h_ban_ghi_dang_celery_khong_ra_gia_tri(ra):
     out = _dau_ra(ra, "7h", ["nk7h_task", "nk7h_truong"])
     assert "GIANK7Hgiatri" not in out, "bản ghi dạng Celery (%(exc)s + exc_info) lọt giá trị"
+
+
+def test_nk7j_loi_boc_chep_gia_tri_khong_dau_khong_ra_gia_tri(ra):
+    """K2a — cổng lười, nhánh "mảnh của mắt xích KHÁC": chữ lỗi bọc mang giá trị THÔ, không dấu giá trị, không tiêu
+    đề ⇒ chỉ bảng rẻ của cổng nhận ra nó (bản phá ``bien-the/nk422-k2a-cong-bo-bang-re`` ⇒ đỏ)."""
+    out = _dau_ra(ra, "7j", ["nk7j_su_kien"])
+    assert "NK_KHONGDAU|7j|KHONG" in ra.stdout, "HẠ TẦNG: chữ lỗi bọc có dấu / tiêu đề — ca không đo nhánh bảng rẻ"
+    assert "GIANK7Jgiatri" not in out, "chữ lỗi bọc (không dấu) trong except của lỗi kiểm dữ liệu lọt giá trị"
+
+
+def test_nk7k_ban_cat_truoc_dau_gia_tri_khong_ra_gia_tri(ra):
+    """K2a — cổng lười, nhánh "tiêu đề": bản cắt ``str(e)`` dừng trước dấu giá trị đầu tiên nhưng đã chứa ``msg`` của
+    validator tự viết ⇒ chỉ tiêu đề mở cổng (bản phá ``bien-the/nk422-k2a-cong-bo-tieu-de`` ⇒ đỏ)."""
+    out = _dau_ra(ra, "7k", ["nk7k_su_kien"])
+    assert "NK_KHONGDAU|7k|KHONG" in ra.stdout, "HẠ TẦNG: bản cắt còn dấu giá trị — ca không đo nhánh tiêu đề"
+    assert "GIANK7Kgiatri" not in out, "bản cắt str(e) trước dấu giá trị lọt msg mang giá trị"
 
 
 # ---------------------------------------------------------------------------
