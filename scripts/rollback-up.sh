@@ -490,7 +490,7 @@ _lech_truoc_ghi() {
     for s in $_RA_DICH_VU; do
         cid=$(timeout -k 2 "$_DCG_HAN_LENH" $_RA_COMPOSE ps -q "$s" </dev/null) || return 2
         cid="${cid//[[:space:]]/}"
-        [ -n "$cid" ] || continue
+        [ -n "$cid" ] || return 0
         tt=$(_dcg_dk inspect -f '{{.State.Status}}' "$cid" </dev/null) || return 2
         [ "$tt" = "running" ] || continue
         anh=$(_dcg_dk inspect -f '{{.Image}}' "$cid" </dev/null) || return 2
