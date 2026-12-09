@@ -1739,6 +1739,57 @@ async def _tien_de_du_lieu_don_vi_rong(nguoi_id: int) -> None:
     assert await _mot_gia_tri('SELECT unit_id FROM "user" WHERE id = :u', u=nguoi_id) is None, "tiền đề: đã có đơn vị"
 
 
+# ── K-L3a-4c / 4d — "Văn bản Hội đồng": HAI BƯỚC của cổng, mỗi bước MỘT ca (Codex rà L3a, K3 SỬA, 09-12) ─────────────────
+# Cổng ``require_council_documents_menu_access`` = (1) Casbin ``GET`` trên route ``/quyen`` + (2) cờ ``xem_danh_sach_bo``.
+# Ca 4 / 4b cũ tắt MỌI cờ (F237) hoặc chặn ở phạm vi nên không phân biệt được "đúng cờ" với "cờ khác / cờ bất kỳ", và không ca
+# nào dựng "``/quyen`` cho qua mà cờ tắt" nên bước (1) bỏ đi cũng không ai thấy. Dòng ``deny`` dưới đây đều ở ĐÚNG đường mẫu của
+# một route trong ``ENDPOINT_BY_FLAG`` (cùng khuôn ``test_council_documents_hop_dong_api.py``) — không phụ thuộc id, KHÔNG kích F237
+# ⇒ chỉ cờ của route ấy đổi, các cờ khác giữ nguyên.
+async def test_k_l3a_4c_cam_route_danh_sach_bo_thi_an_muc_du_quyen_cho_qua(client, seed_lead_dependencies, bang_quyen):
+    """Bước (2): Casbin cho ``GET …/quyen`` QUA nhưng dòng ``deny`` trên ``GET …/sets`` tắt đúng cờ ``xem_danh_sach_bo`` khi
+    còn cờ khác bật ⇒ mục ẩn + API quyền 403. Cổng xét cờ KHÁC / cờ BẤT KỲ thay vì ``xem_danh_sach_bo`` ⇒ mục hiện ⇒ đỏ."""
+    from app.routers import council_documents
+
+    admin = await _nguoi("l3a4c_admin", "admin", None)
+    h = await _dn(client, admin)
+    assert VB_HD in await _menu(client, h), "đối chứng trước: Admin thấy mục"
+    duong_ds = _duong(council_documents.list_council_document_sets)
+    await _cam("role:admin", duong_ds)
+    assert await _ma(client, duong_ds, h) == 403, "phép đo không hợp lệ: dòng deny không có tác dụng trên route danh sách bộ"
+    quyen = await client.get(_duong(council_documents.get_council_document_permissions), headers=h)
+    assert quyen.status_code == 200, ("phép đo không hợp lệ: Casbin phải cho /quyen QUA", quyen.text)
+    co = quyen.json()["permissions"]
+    assert co["xem_danh_sach_bo"] is False, ("phép đo không hợp lệ: cờ xem_danh_sach_bo phải tắt", co)
+    khac_bat = sorted(k for k, v in co.items() if k != "xem_danh_sach_bo" and v is True)
+    assert khac_bat, ("phép đo không hợp lệ: phải còn ít nhất một cờ KHÁC bật (không phải F237 tắt hết)", co)
+    assert VB_HD not in await _menu(client, h)
+    assert await _ma(client, _duong_quyen(VB_HD), h) == 403
+
+
+async def test_k_l3a_4d_cam_route_quyen_thi_an_muc_du_co_danh_sach_bo_van_bat(client, seed_lead_dependencies, bang_quyen):
+    """Bước (1): dòng ``deny`` trên ``GET …/quyen`` ⇒ mục ẩn + API quyền 403 DÙ cờ ``xem_danh_sach_bo`` (tính thẳng bằng chính
+    hàm tính cờ của ``/quyen``, không qua route) vẫn bật — chỉ bước Casbin ``/quyen`` còn chặn. Bỏ bước (1) ⇒ mục hiện ⇒ đỏ."""
+    from starlette.requests import Request
+
+    from app import models
+    from app.routers import council_documents
+
+    admin = await _nguoi("l3a4d_admin", "admin", None)
+    h = await _dn(client, admin)
+    assert VB_HD in await _menu(client, h), "đối chứng trước: Admin thấy mục"
+    duong_quyen = _duong(council_documents.get_council_document_permissions)
+    await _cam("role:admin", duong_quyen)
+    assert await _ma(client, duong_quyen, h) == 403, "phép đo không hợp lệ: dòng deny không có tác dụng trên /quyen"
+    async with AsyncSessionLocal() as s:
+        nguoi = await s.get(models.User, admin["id"])
+        co = await deps.council_document_permissions(
+            Request({"type": "http", "app": fastapi_app, "headers": []}), nguoi, council_documents.ENDPOINT_BY_FLAG,
+            only_flag="xem_danh_sach_bo")
+    assert co == {"xem_danh_sach_bo": True}, ("phép đo không hợp lệ: cờ phải còn BẬT khi chỉ /quyen bị cấm", co)
+    assert VB_HD not in await _menu(client, h)
+    assert await _ma(client, _duong_quyen(VB_HD), h) == 403
+
+
 # ── K-L3a-9 — bốn API quyền tới ĐÚNG handler (không bị route tham số nuốt) ─────────────────────────────────────────────
 @pytest.mark.parametrize("href,vai", [(TS, "admin"), (DV, "admin"), (CTV_CUA_TOI, "officer"), (VB_HD, "admin")],
                          ids=["tham-so-he-thong", "don-vi-va-nganh", "ctv-cua-toi", "van-ban-hoi-dong"])

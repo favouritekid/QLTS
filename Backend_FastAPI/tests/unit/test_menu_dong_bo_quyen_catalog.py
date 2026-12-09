@@ -754,7 +754,8 @@ from tests.unit.test_che_log_pii import _S6_CLI  # noqa: E402
 TEP_GOI_CLI = (GOC_KHO / "scripts" / "deploy.sh", GOC_KHO / "Backend_FastAPI" / "docker-entrypoint.sh")
 #: CLI gọi lúc deploy nhưng CHƯA theo khuôn ``_S6_CLI`` (cửa ra ``thoat_cli_an_toan``) — miễn ĐÃ GHI, chờ owner (bàn giao L3a,
 #: chỗ dừng): ``preflight_config`` tự bắt lỗi nạp cấu hình và in qua ``mo_ta_loi_an_toan`` (không traceback) nhưng không có
-#: cửa ra chung ⇒ thêm vào ``_S6_CLI`` làm v6 đỏ. Đưa nó về khuôn chung = việc riêng ngoài L3a.
+#: cửa ra chung ⇒ thêm vào ``_S6_CLI`` làm v6 đỏ. Đưa nó về khuôn chung = việc riêng ngoài L3a. Khi tệp vào ``_S6_CLI`` thì
+#: PHẢI gỡ mục tương ứng ở đây: ``test_k_l3a_8f_mien_tru_khong_thua_khi_cli_chua_o_s6_cli`` đỏ cho tới khi gỡ.
 MIEN_8F = {"scripts/preflight_config.py": "tự bắt lỗi nạp cấu hình qua mo_ta_loi_an_toan; chưa có cửa ra thoat_cli_an_toan"}
 _PYTHON_TRONG_LENH = re.compile(r"(?<![\w/$.-])python3?(?![\w.])")
 _DUNG_DOC_DOI_SO = ("|", ";", "&", ")", "<", ">", "-c")
@@ -860,6 +861,33 @@ def test_k_l3a_8f_ban_pha_tong_hop_deu_do(ten, van_ban, s6):
 
 def test_k_l3a_8f_doi_chung_lenh_hop_le_khong_do():
     assert _kiem_8f({"tong-hop": _LENH_MAU_8F.replace(" -m ", " -m \\\n    ")}, set(_S6_CLI), {}) == []
+
+
+# Miễn trừ THỪA (Codex rà L3a, K7 SỬA, 09-12): ``MIEN_8F`` chỉ dành cho CLI CHƯA theo khuôn ``_S6_CLI``. Khi tệp của một mục
+# miễn trừ đã vào ``_S6_CLI`` (tức đã theo khuôn ``thoat_cli_an_toan``) mà mục vẫn còn, ``_kiem_8f`` im lặng — nó chỉ bắt miễn
+# trừ KHÔNG CÒN ĐƯỢC GỌI — nên miễn trừ thừa che mất việc gỡ. Luật riêng, KHÔNG nằm trong ``_kiem_8f`` (để ca 8f cũ giữ nguyên
+# sức bắt, đo được riêng ở bản phá).
+def _mien_thua_da_o_s6(s6, mien) -> list:
+    return ["miễn trừ thừa: %s đã ở _S6_CLI — gỡ khỏi MIEN_8F" % m for m in sorted(set(mien) & set(s6))]
+
+
+def test_k_l3a_8f_mien_tru_khong_thua_khi_cli_chua_o_s6_cli():
+    """Hôm nay ``preflight_config`` CHƯA ở ``_S6_CLI`` ⇒ miễn trừ còn cần ⇒ xanh. Ghép với gói dọn nhỏ (đưa nó vào ``_S6_CLI``)
+    mà quên gỡ ``MIEN_8F`` ⇒ ca này ĐỎ cho tới khi gỡ."""
+    assert _mien_thua_da_o_s6(set(_S6_CLI), MIEN_8F) == []
+
+
+@pytest.mark.parametrize(
+    "da_o_s6,mong",
+    [({"scripts/mien_a.py"}, ["scripts/mien_a.py"]), ({"scripts/mien_b.py"}, ["scripts/mien_b.py"]),
+     ({"scripts/mien_a.py", "scripts/mien_b.py"}, ["scripts/mien_a.py", "scripts/mien_b.py"])],
+    ids=["chi-muc-dau", "chi-muc-sau", "ca-hai"],
+)
+def test_k_l3a_8f_mien_tru_thua_ban_pha_tong_hop_do(da_o_s6, mong):
+    """Hai mục miễn trừ giả: ``_S6_CLI`` giả chứa MỘT hay CẢ HAI ⇒ báo ĐÚNG các mục ấy (không chỉ mục đầu, không bỏ sót)."""
+    mien = {"scripts/mien_a.py": "lý do a", "scripts/mien_b.py": "lý do b"}
+    loi = _mien_thua_da_o_s6(set(_S6_CLI) | da_o_s6, mien)
+    assert loi == ["miễn trừ thừa: %s đã ở _S6_CLI — gỡ khỏi MIEN_8F" % m for m in mong], loi
 
 
 # ═══════════════ K-L3a-8g — công cụ cảnh báo KHÔNG tự dựng / nạp enforcer ═══════════════

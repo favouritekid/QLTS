@@ -3656,8 +3656,11 @@ def _ten_run_cbm(nk: str) -> str:
 
 
 @_bo_qua_neu_khong_posix
-def test_k_l3a_8d_8_het_gio_thi_dung_mot_rm_f_dung_ten(tmp_path: Path) -> None:
-    p, nk = _chay_cbm(tmp_path, CBM_RA="rong", CBM_RC="124")
+@pytest.mark.parametrize("rc", ["124", "137"], ids=["het-gio-124-term", "het-gio-137-kill"])
+def test_k_l3a_8d_8_het_gio_thi_dung_mot_rm_f_dung_ten(tmp_path: Path, rc: str) -> None:
+    """Hết giờ = ``timeout`` trả 124 (TERM) HOẶC 137 (SIGKILL sau ``-k``) — CẢ HAI phải dọn đúng một ``docker rm -f`` theo tên
+    riêng (Codex rà L3a, K4 SỬA, 09-12): chỉ thử 124 thì bỏ nhánh ``|137`` khỏi ``deploy.sh`` vẫn xanh."""
+    p, nk = _chay_cbm(tmp_path, CBM_RA="rong", CBM_RC=rc)
     assert p.returncode == 0, (p.stdout, p.stderr)
     ten = _ten_run_cbm(nk)
     assert ten.startswith("dcg-canh-bao-menu-20261209_120000-"), ten
