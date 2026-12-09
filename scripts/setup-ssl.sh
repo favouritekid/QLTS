@@ -226,9 +226,7 @@ _DUONG_CAY_NGUON=(nginx Backend_FastAPI frontend docker-compose.yml)
 # trên máy TRỐNG). Cần vá nóng trên máy đang phục vụ ⇒ đi đường deploy.
 _kiem_ma_dang_chay() {
     local _cid_ung_dung _sha_cay _ban_theo_doi _chua_theo_doi
-    if ! _cid_ung_dung=$("${COMPOSE[@]}" --profile production ps -aq backend frontend celery-worker celery-beat); then
-        error "không hỏi được container ứng dụng (ps -aq lỗi) — không biết máy này TRỐNG hay ĐANG PHỤC VỤ, nên không biết có được dựng ảnh hay không. DỪNG trước Step 0: chưa dựng ảnh nào, chưa chạm nginx / cổng 80 / certbot."
-    fi
+    _cid_ung_dung=$("${COMPOSE[@]}" --profile production ps -aq backend frontend celery-worker celery-beat || true)
     _cid_ung_dung="${_cid_ung_dung//[[:space:]]/}"
     if [ -z "$_cid_ung_dung" ]; then
         log "  máy TRỐNG (chưa có container ứng dụng nào) — không có mã đang chạy để so, đi tiếp như lần cài đầu"
