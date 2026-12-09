@@ -97,8 +97,7 @@ def _chi_tiet_an_toan(exc: BaseException) -> str:
     ngừng ghi nội dung lỗi PostgreSQL). Chuỗi có lỗi KIỂM DỮ LIỆU (NK-422 —
     ``BadRequest(f"…{e}")`` trong ``except ValidationError``) ⇒ :func:`mo_ta_loi`
     (không chữ lỗi nào). Phản hồi cho client KHÔNG đổi."""
-    if la_loi_kiem_du_lieu(exc):
-        return mo_ta_loi(exc)
+    # BẢN PHÁ NK-8a (b): bỏ luật chuỗi lỗi kiểm dữ liệu
     return thay_loi_csdl_trong_chuoi(str(getattr(exc, "detail", "")), exc)
 
 
