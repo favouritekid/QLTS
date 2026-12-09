@@ -1017,6 +1017,7 @@ class _NguCanhLoiKiemDuLieu:
         self._ngoai: Any = None
         self._day_du: Any = None
         self._vuot = False
+        self._bang_day_du()  # BẢN PHÁ K2a dựng bảng sớm (mọi request 422, như bbbd621d) — trần GIỮ
 
     @property
     def tom(self) -> str:
