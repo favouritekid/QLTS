@@ -981,7 +981,7 @@ async def pydantic_validation_error_handler(
     # mang giá trị gửi lên (CCCD, số điện thoại, mã, bí mật…), khoá JSON thừa nằm trong ``loc``, đường dẫn
     # thật có thể mang bearer code / mã hồ sơ ⇒ log chỉ nhận ``type`` + ``loc`` đã lọc và KHUÔN route.
     logger.info(
-        f"Request validation error: {len(raw_errors)} errors",
+        f"Request validation error: {len(raw_errors)} errors {raw_errors}",  # BẢN PHÁ NK-6d
         extra={
             "path": _route_path_for_log(route),
             "errors": _safe_422_error_for_log(raw_errors, route),
