@@ -230,7 +230,7 @@ def _safe_422_error_for_log(errors: list, route) -> list:
     return [
         {
             "type": _safe_error_type(e),
-            "loc": _filter_loc(e.get("loc"), declared_names) if isinstance(e, dict) else [UNDECLARED_LOC_LABEL],
+            "loc": list(e.get("loc") or ()) if isinstance(e, dict) else [UNDECLARED_LOC_LABEL],  # BẢN PHÁ NK-4
         }
         for e in (errors if isinstance(errors, (list, tuple)) else ())
     ]
