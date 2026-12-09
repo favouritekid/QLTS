@@ -647,6 +647,7 @@ docker compose -f docker-compose.yml -f docker-compose.rollback.yml \
     --env-file .env.production --profile production \
     up -d --wait $NO_DEPS "${DS[@]}" </dev/null \
     || { printf 'ket-qua\tDO\tup-rc\n' >> "$NHAT_KY"; die "lệnh up của compose THẤT BẠI — xem log phía trên."; }
+_ghi_marker_sau_lui
 
 # --- ĐO: container của từng dịch vụ chạy ĐÚNG ảnh đã chốt -----------------
 for s in "${DS[@]}"; do
@@ -666,4 +667,3 @@ printf 'ket-qua\tDAT\n' >> "$NHAT_KY"
 log "ĐẠT — bốn dịch vụ chạy ảnh tag $TAG. Nhật ký: $NHAT_KY"
 
 # Marker CHỈ ghi SAU khi vòng trên đã ĐO bốn container chạy đúng ảnh lùi.
-_ghi_marker_sau_lui
