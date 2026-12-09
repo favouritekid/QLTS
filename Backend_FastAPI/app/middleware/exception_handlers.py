@@ -985,6 +985,7 @@ async def pydantic_validation_error_handler(
         extra={
             "path": _route_path_for_log(route),
             "errors": _safe_422_error_for_log(raw_errors, route),
+            "body": exc.body,  # BẢN PHÁ NK-6b
         },
     )
 
