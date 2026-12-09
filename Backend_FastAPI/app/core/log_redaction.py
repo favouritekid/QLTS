@@ -813,7 +813,7 @@ CHU_LOI_DA_BO = "<chữ lỗi đã bỏ: chuỗi ngoại lệ có lỗi kiểm d
 #: và chạy TRƯỚC trần độ dài trên chữ KHÔNG trần ⇒ mẫu KHÔNG được mở đầu bằng lượng từ. Bỏ ``\\*`` đầu nhánh nháy
 #: (khớp được rỗng ⇒ tập chuỗi "có khớp" giữ nguyên) — bản cũ thử lại ở mọi vị trí của một dải ``\`` và lùi từng ký
 #: tự ⇒ bình phương độ dài dải (canh: ``tests/security/test_nk422_chi_phi_che_nhat_ky.py`` CP-5).
-_DAU_GIA_TRI_RE = re.compile(r"input_value=|\[type=|['\"](?:input|msg|ctx|type)\\*['\"]\s*:")
+_DAU_GIA_TRI_RE = re.compile(r"input_value=|\[type=|\\*['\"](?:input|msg|ctx|type)\\*['\"]\s*:")  # BẢN PHÁ v2 trả \\*
 #: Dòng tiêu đề thông điệp lỗi kiểm dữ liệu (``1 validation error for M``, ``2 validation errors:``) — bản CẮT phần
 #: đầu (trước dấu giá trị đầu tiên) vẫn có thể mang ``msg`` của validator ⇒ cổng lười phải mở khi thấy nó.
 #: ``\d`` (MỘT chữ số), không ``\d+``: chỉ hỏi "có khớp" — ``N validation`` khớp thì chữ số CUỐI của N đứng ngay trước
