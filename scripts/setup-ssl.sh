@@ -265,7 +265,7 @@ _kiem_may_chua_tung_deploy() {
     if [ -L "$_RA_OPS" ]; then
         error "THIẾU marker $_RA_MARKER và thư mục marker $_RA_OPS là SYMLINK — không tin nó để tìm dấu vết marker cũ (.stale-*). DỪNG trước Step 0: chưa dựng ảnh nào, chưa chạm nginx / cổng 80 / certbot."
     fi
-    if [ -e "$_RA_OPS" ]; then
+    if [ -d "$_RA_OPS" ]; then
         if [ ! -d "$_RA_OPS" ]; then
             error "THIẾU marker $_RA_MARKER và $_RA_OPS có mặt nhưng KHÔNG phải thư mục — không tìm được dấu vết marker cũ (.stale-*). DỪNG trước Step 0: chưa dựng ảnh nào, chưa chạm nginx / cổng 80 / certbot."
         fi
