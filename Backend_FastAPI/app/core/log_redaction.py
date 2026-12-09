@@ -867,7 +867,7 @@ def loi_kiem_du_lieu_trong_chuoi(exc: Any) -> list:
     lop = _lop_loi_kiem_du_lieu()
     if not lop:
         return []
-    return [e for e in _chuoi_ngoai_le(exc) if isinstance(e, lop)]
+    return [exc] if isinstance(exc, lop) else []  # BẢN PHÁ NK-7b v2
 
 
 def la_loi_kiem_du_lieu(exc: Any) -> bool:
