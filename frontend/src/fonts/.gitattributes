@@ -1,0 +1,4 @@
+# Tệp phông và giấy phép OFL được chép NGUYÊN BYTE từ nguồn (OFL gốc xuống dòng CRLF).
+# Tắt mọi chuyển đổi xuống dòng của git (core.autocrlf) để kho giữ đúng byte đã tải:
+# tên tệp .woff2 mang 8 ký tự đầu sha256 nội dung, khoá ở src/app/fonts.guard.test.ts.
+* -text
