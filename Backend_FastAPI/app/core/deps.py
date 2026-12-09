@@ -5275,9 +5275,6 @@ async def require_council_documents_menu_access(
        cổng phạm vi ``get_council_document_scope`` (Admin; Quản lý CÓ đơn vị). Cờ tắt ⇒ 403 thân Casbin chung."""
     from ..routers import council_documents
 
-    _require_casbin_get_on_data_route(
-        request, current_user, council_documents.get_council_document_permissions, "council_documents"
-    )
     flags = await council_document_permissions(
         request, current_user, council_documents.ENDPOINT_BY_FLAG, only_flag="xem_danh_sach_bo"
     )
