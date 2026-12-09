@@ -1417,7 +1417,7 @@ class RedactingFilter(logging.Filter):
         # kèm (exc_info) và ngoại lệ ĐANG xử lý (lời gọi log nằm trong ``except``) —
         # để thay phần chữ đã nội suy từ chúng (``f"…{e}"``, ``str(e)``, câu
         # ``%(exc)s`` của celery).
-        nc = _ngu_canh_log(_lay_ngoai_le(record.exc_info), _ngoai_le_dang_xu_ly())
+        nc = _ngu_canh_loi_csdl(_lay_ngoai_le(record.exc_info), _ngoai_le_dang_xu_ly())  # BẢN PHÁ NK-7h v2
 
         def gia_tri(a: Any) -> Any:
             # ĐỐI SỐ lấy từ lỗi ⇒ CẢ đối số thành mô tả an toàn (V6 vòng 5, NK-422).
