@@ -958,7 +958,7 @@ def _dung_bang_ngoai(nguon: list) -> _NguCanhThay:
     bang: dict = {}
     dau: list = []
     for x in _mat_xich_khac(nguon):
-        if _la_loi_kiem_du_lieu_don(x, lop):
+        if la_loi_kiem_du_lieu(x):  # BẢN PHÁ K2a: bảng rẻ bỏ cả lỗi BỌC lỗi kiểm dữ liệu
             continue
         tom = "%s %s" % (type(x).__name__, CHU_LOI_DA_BO)
         for day_du in (_chu_an(x, str), _chu_an(x, repr)):
