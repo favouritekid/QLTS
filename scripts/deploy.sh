@@ -3372,7 +3372,7 @@ log "Cảnh báo menu từng vai (không phải cổng — chỉ cảnh báo)...
 (
     _cbm_ten="dcg-canh-bao-menu-${TIMESTAMP:-0}-$$"
     _cbm_can=$((_CBM_HAN_CONG_CU + 5 + _CBM_HAN_DON + 2 + 10))
-    _cbm_con=$(_ph_con_lai 2>/dev/null) || _cbm_con=0
+    _cbm_con=999999
     case "${_cbm_con:-}" in ''|*[!0-9]*) _cbm_con=0 ;; esac
     _cbm_kl="KHONG_KIEM_DUOC"
     _cbm_ra=""
