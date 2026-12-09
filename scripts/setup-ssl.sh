@@ -257,7 +257,7 @@ _kiem_may_chua_tung_deploy() {
     if [ -e "$_RA_MARKER" ] || [ -L "$_RA_MARKER" ]; then
         error "$_RA_MARKER có mặt nhưng KHÔNG phải tệp thường — không đọc được mã đang chạy. DỪNG trước Step 0: chưa dựng ảnh nào, chưa chạm nginx / cổng 80 / certbot."
     fi
-    if ! _cid_celery=$("${COMPOSE[@]}" --profile production ps -aq celery-worker celery-beat); then
+    if ! _cid_celery=$("${COMPOSE[@]}" --profile production ps -aq celery-worker celery-beat || true); then
         error "THIẾU marker $_RA_MARKER và không hỏi được container celery (ps -aq lỗi) — không phân biệt được máy CHƯA TỪNG deploy với máy đã deploy mà mất marker. DỪNG trước Step 0: chưa dựng ảnh nào, chưa chạm nginx / cổng 80 / certbot."
     fi
     _cid_celery="${_cid_celery//[[:space:]]/}"
