@@ -168,6 +168,8 @@ const CardContent = "p-4 pt-0"  // 16px horizontal
 
 #### 7.1 Update `src/app/layout.tsx`
 
+> Ghi chú 08-12-2026: mã dưới đây là kế hoạch CŨ. Nay phông được lưu sẵn trong mã (`src/fonts/` + `src/app/fonts.css`, tải trước ở `layout.tsx`), KHÔNG còn `next/font/google`.
+
 ```tsx
 import { Inter, Plus_Jakarta_Sans } from "next/font/google";
 
