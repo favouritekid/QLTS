@@ -16,13 +16,15 @@ class NavigationPermissions(BaseModel):
     )
     contract: int = Field(
         ...,
-        description="Phiên bản hợp đồng menu máy chủ đáp ứng (`navigation_contract.NAV_CONTRACT_VERSION`; L1b: 2)",
+        description="Phiên bản hợp đồng menu máy chủ đáp ứng (`navigation_contract.NAV_CONTRACT_VERSION`; L1b: 2; L3a: 3)",
     )
 
 
 class MenuItemAccess(BaseModel):
     """Lượt L1b — thân 200 của hai API quyền ``GET /api/admission-config/quota-table-access`` và
-    ``GET /api/v2/admin/priority-config/access``: ĐÚNG MỘT khoá, không dữ liệu nghiệp vụ, không cờ "allowed" (không có quyền
+    ``GET /api/v2/admin/priority-config/access`` (L3a thêm bốn: ``…/system-config/menu-access``,
+    ``/api/organization-units/menu-access``, ``/api/collaborators/menu-access``,
+    ``/api/admission-config/council-documents/menu-access`` — cả bốn ``academic_year`` = ``null``): ĐÚNG MỘT khoá, không dữ liệu nghiệp vụ, không cờ "allowed" (không có quyền
     ⇒ không bao giờ 200 — mã lỗi của chính cổng).
 
     * bảng chỉ tiêu năm: ``academic_year`` = năm máy chủ đã xét (cùng vị từ với menu — trang mở đúng năm ấy);

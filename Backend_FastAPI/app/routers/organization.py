@@ -6,6 +6,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import database, schemas
 from ..core.deps import CasbinAuth  # ✅ Phase 2.2: Use standard alias
+from ..core.deps import require_organization_menu_access
+from ..schemas.navigation import MenuItemAccess
 from ..services import organization_service
 from app.core.rate_limits import limiter, RateLimits
 
@@ -28,6 +30,17 @@ async def get_all_organization_units(
 ):
     """Lấy danh sách tất cả các đơn vị với cấu trúc 3-tier."""
     return await organization_service.get_all_organization_units(db, current_user=current_user)
+
+
+# Menu một nguồn L3a (C4, R126): API QUYỀN của mục "Đơn vị và ngành đào tạo" — CHỈ Admin + Casbin GET trên route dữ liệu
+# thật ở trên (``deps.require_organization_menu_access``). KHÔNG ``CasbinAuth`` trên đường mới (không dòng Casbin mới).
+@router.get("/organization-units/menu-access", response_model=MenuItemAccess)
+@limiter.limit(RateLimits.DATA_READ)
+async def get_organization_menu_access(
+    request: Request,
+    _user=Depends(require_organization_menu_access),
+) -> MenuItemAccess:
+    return MenuItemAccess(academic_year=None)
 
 
 @limiter.limit(RateLimits.DATA_READ)  # 1000/hour
