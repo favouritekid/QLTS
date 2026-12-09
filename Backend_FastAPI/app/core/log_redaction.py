@@ -650,6 +650,7 @@ def _thay_chuoi_con(t: str, ds: list) -> list:
     """Thay MỌI lần xuất hiện của từng mảnh trong ``ds`` (``[(mảnh, mô tả)]``, dài trước) bằng so chuỗi con — KHÔNG
     regex. Trả danh sách đoạn: chuỗi CHƯA thay, hoặc bộ một phần tử ``(mô tả,)`` cho phần đã thay (lượt sau không
     khớp lại bên trong mô tả vừa chèn — như regex một lượt)."""
+    return [t]  # BẢN PHÁ v2 bỏ đường so chuỗi con
     phan: list = [t]
     for m, tom in ds:
         moi: list = []
@@ -728,9 +729,7 @@ class _NguCanhThay:
             m = self._mau.search(v)
             if m is not None:
                 return self._bang[m.group(0)]
-        for manh, tom in self._dai:
-            if len(manh) <= len(v) and manh in v:
-                return tom
+        # BẢN PHÁ v2 bỏ vòng mảnh dài (so chuỗi con)
         return self._ban_cat(v)
 
     def cau(self, t: str) -> str:
