@@ -591,3 +591,154 @@ def test_k_l3a_5_neo_tep_menu_that_con_roles_va_khong_goi_api_menu():
     "tệp gọi API menu". PR L3b xoá ``roles:`` ⇒ ca này đỏ cùng lúc với việc gỡ ngoại lệ (2, 3) — sửa cả hai trong CÙNG PR."""
     assert _navigation_con_roles(GOC_KHO / "frontend")
     assert DUONG_API_MENU not in TEP_MENU.read_text(encoding="utf-8")
+
+
+# ═══════════════ K-L3a-6c / 6d — bản chụp menu từng vai + bảng cấm (thuần, không CSDL) ═══════════════
+# Bản chụp ``app/core/menu_chup_tung_vai.py`` + bảng cấm ``app/core/menu_bi_cam_theo_vai.py`` (kế hoạch L3 bản 5 G3 điểm 10;
+# bản 6 T5). Ca HTTP so menu THẬT với bản chụp (6a / 6b / 6e): ``tests/api/test_menu_dong_bo_quyen_api.py``.
+from app.core.menu_bi_cam_theo_vai import MENU_FORBIDDEN_BY_ROLE  # noqa: E402
+from app.core.menu_chup_tung_vai import MANAGER_NO_UNIT_KEY, MENU_SNAPSHOT_BY_ROLE  # noqa: E402
+
+TEP_BI_CAM_TS = GOC_KHO / "frontend" / "src" / "test" / "muc-bi-cam-theo-vai.ts"
+#: Số ô của bảng cấm (biên bản đọc quyền 03-12: Quản lý 7 · CTV 4 · user 3 · Kế toán 2).
+SO_O_BANG_CAM = 16
+
+
+def _vai_goc_cua_dong(khoa: str) -> str:
+    """Dòng ``manager_no_unit`` là MỘT người Quản lý ⇒ đối chiếu với bảng cấm của Quản lý."""
+    return "manager" if khoa == MANAGER_NO_UNIT_KEY else khoa
+
+
+def test_k_l3a_6c_khoa_ban_chup_dung_sau_vai_va_dong_quan_ly_chua_gan_don_vi():
+    assert set(MENU_SNAPSHOT_BY_ROLE) == set(SAU_VAI) | {MANAGER_NO_UNIT_KEY}, sorted(MENU_SNAPSHOT_BY_ROLE)
+
+
+def test_k_l3a_6c_moi_href_cua_ban_chup_va_bang_cam_co_trong_ban_ke():
+    la = []
+    for khoa, dong in MENU_SNAPSHOT_BY_ROLE.items():
+        la += ["chụp %s: %s" % (khoa, h) for h in dong if h not in NAV_CATALOG]
+    for vai, muc in MENU_FORBIDDEN_BY_ROLE.items():
+        la += ["cấm %s: %s" % (vai, h) for _, h in muc if h not in NAV_CATALOG]
+    assert la == [], la
+
+
+def test_k_l3a_6c_ban_chup_giao_bang_cam_rong_voi_moi_vai():
+    giao = {}
+    for khoa, dong in MENU_SNAPSHOT_BY_ROLE.items():
+        cam = {h for _, h in MENU_FORBIDDEN_BY_ROLE.get(_vai_goc_cua_dong(khoa), ())}
+        chung = sorted(set(dong) & cam)
+        if chung:
+            giao[khoa] = chung
+    assert giao == {}, "bản chụp chứa mục BỊ CẤM: %s" % giao
+
+
+def test_k_l3a_6c_moi_dong_ban_chup_co_ly_do_mot_dong():
+    hong = [(k, h) for k, d in MENU_SNAPSHOT_BY_ROLE.items() for h, ly_do in d.items()
+            if not isinstance(ly_do, str) or not ly_do.strip() or "\n" in ly_do]
+    assert hong == [], hong
+
+
+_KHUON_HANG_MUC = re.compile(
+    r"\bconst\s+([A-Z][A-Z0-9_]*)\s*:\s*MucBiCam\s*=\s*\{\s*label\s*:\s*\"([^\"]*)\"\s*,\s*href\s*:\s*\"([^\"]*)\"\s*,?\s*\}"
+)
+_KHUON_O = re.compile(r"\{\s*label\s*:\s*\"([^\"]*)\"\s*,\s*href\s*:\s*\"([^\"]*)\"\s*,?\s*\}|([A-Za-z_$][\w$]*)|(\S)")
+_KHUON_VAI = re.compile(r"([A-Za-z_][\w]*)\s*:\s*\[")
+
+
+def _bo_chu_thich_ts(nguon: str) -> str:
+    """Bỏ chú thích ``/* … */`` và ``// …`` theo MỘT lượt quét trái → phải như bộ đọc TS (chuỗi ``"…"`` / ``'…'`` / `` `…` ``
+    giữ nguyên): ``/api/ctv/*`` trong một chú thích ``//`` không được mở nhầm chú thích khối."""
+    ra, i, n = [], 0, len(nguon)
+    while i < n:
+        c = nguon[i]
+        if nguon.startswith("//", i):
+            j = nguon.find("\n", i)
+            i = n if j < 0 else j
+        elif nguon.startswith("/*", i):
+            j = nguon.find("*/", i + 2)
+            assert j >= 0, "chú thích khối không đóng"
+            ra.append(" ")
+            i = j + 2
+        elif c in "\"'`":
+            j = i + 1
+            while j < n and nguon[j] != c:
+                j += 2 if nguon[j] == "\\" else 1
+            assert j < n, "chuỗi không đóng"
+            ra.append(nguon[i:j + 1])
+            i = j + 1
+        else:
+            ra.append(c)
+            i += 1
+    return "".join(ra)
+
+
+def _doc_bang_cam_ts(nguon: str) -> dict:
+    """Đọc ``MUC_BI_CAM_THEO_VAI`` của tệp TS thành ``{vai: ((nhãn, href), …)}``. Gặp cú pháp không hiểu ⇒ ``AssertionError``
+    (fail-closed: không bỏ ô nào lặng lẽ)."""
+    sach = _bo_chu_thich_ts(nguon)
+    hang = {m.group(1): (m.group(2), m.group(3)) for m in _KHUON_HANG_MUC.finditer(sach)}
+    dau = re.search(r"\bMUC_BI_CAM_THEO_VAI\b[^=]*=\s*\{", sach)
+    assert dau, "không thấy khai báo MUC_BI_CAM_THEO_VAI"
+    i, sau = dau.end(), 1
+    j = i
+    while sau:
+        assert j < len(sach), "MUC_BI_CAM_THEO_VAI không đóng ngoặc"
+        sau += {"{": 1, "}": -1}.get(sach[j], 0)
+        j += 1
+    than = sach[i:j - 1]
+    bang, vi_tri = {}, 0
+    for m in _KHUON_VAI.finditer(than):
+        assert than[vi_tri:m.start()].strip(" \t\r\n,") == "", "đoạn lạ trước vai %s: %r" % (m.group(1), than[vi_tri:m.start()])
+        k = than.index("]", m.end())
+        o = []
+        for t in _KHUON_O.finditer(than[m.end():k]):
+            if t.group(1) is not None:
+                o.append((t.group(1), t.group(2)))
+            elif t.group(3) is not None:
+                assert t.group(3) in hang, "hằng lạ trong bảng TS: %s" % t.group(3)
+                o.append(hang[t.group(3)])
+            else:
+                assert t.group(4) == ",", "ký tự lạ trong danh sách của %s: %r" % (m.group(1), t.group(4))
+        assert m.group(1) not in bang, "vai lặp: %s" % m.group(1)
+        bang[m.group(1)] = tuple(o)
+        vi_tri = k + 1
+    assert than[vi_tri:].strip(" \t\r\n,") == "", "đoạn lạ cuối bảng: %r" % than[vi_tri:]
+    assert all("//" not in x for o in bang.values() for c in o for x in c)
+    return bang
+
+
+def test_k_l3a_6d_bang_cam_may_chu_bang_dung_bang_ts_tung_o_cung_thu_tu():
+    """Chừng nào bản TS còn (PR L3b xoá thì gỡ ca này CÙNG PR): hai bảng BẰNG NHAU từng ô, cùng thứ tự. Thiếu tệp TS ⇒ ĐỎ
+    (``read_text`` ném lỗi) — không bỏ qua."""
+    ts = _doc_bang_cam_ts(TEP_BI_CAM_TS.read_text(encoding="utf-8"))
+    py = {k: tuple(v) for k, v in MENU_FORBIDDEN_BY_ROLE.items()}
+    assert list(ts) == list(py), (list(ts), list(py))
+    assert ts == py, {k: (ts.get(k), py.get(k)) for k in set(ts) | set(py) if ts.get(k) != py.get(k)}
+
+
+def test_k_l3a_6d_neo_bo_doc_ts_dem_du_16_o():
+    """Neo: bộ đọc TS thấy ĐỦ 16 ô (không thì ca bằng nhau có thể xanh vì đọc sót ở CẢ hai phía)."""
+    ts = _doc_bang_cam_ts(TEP_BI_CAM_TS.read_text(encoding="utf-8"))
+    assert sum(len(v) for v in ts.values()) == SO_O_BANG_CAM, ts
+    assert sum(len(v) for v in MENU_FORBIDDEN_BY_ROLE.values()) == SO_O_BANG_CAM
+
+
+@pytest.mark.parametrize(
+    "ten,sua",
+    [
+        ("doi-thu-tu", lambda s: s.replace("[DANH_SACH_LEAD, HO_SO_TUYEN_SINH]", "[HO_SO_TUYEN_SINH, DANH_SACH_LEAD]")),
+        ("doi-nhan", lambda s: s.replace('"Mẫu thông báo"', '"Mẫu thông báo "')),
+        ("hang-la", lambda s: s.replace("[DANH_SACH_LEAD, HO_SO_TUYEN_SINH]", "[DANH_SACH_LEAD, HANG_LA]")),
+        ("bot-vai", lambda s: s.replace("  user: [DANH_SACH_LEAD, BANG_TIEN_TRINH_LEAD, HO_SO_TUYEN_SINH],\n", "")),
+    ],
+)
+def test_k_l3a_6d_bo_doc_ts_bat_duoc_lech(ten, sua):
+    """Mỗi ô đổi MỘT chỗ của bản TS THẬT ⇒ phép so đỏ (hoặc bộ đọc từ chối) — bộ đọc không nuốt lệch."""
+    goc = TEP_BI_CAM_TS.read_text(encoding="utf-8")
+    moi = sua(goc)
+    assert moi != goc, "phép sửa không khớp tệp thật: %s" % ten
+    try:
+        ts = _doc_bang_cam_ts(moi)
+    except AssertionError:
+        return
+    assert ts != {k: tuple(v) for k, v in MENU_FORBIDDEN_BY_ROLE.items()}, ten
