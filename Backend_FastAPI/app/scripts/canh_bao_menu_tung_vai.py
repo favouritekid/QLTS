@@ -168,7 +168,7 @@ async def kiem(session=None, enforcer=None) -> str:
                 failed = True
                 extra = []
             finally:
-                await session.rollback()
+                await session.commit()
             if extra is None:
                 print("VAI=%s BO_QUA=khong_co_nguoi" % role)
             elif extra:
