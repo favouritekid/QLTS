@@ -231,6 +231,7 @@ def _safe_422_error_for_log(errors: list, route) -> list:
         {
             "type": _safe_error_type(e),
             "loc": _filter_loc(e.get("loc"), declared_names) if isinstance(e, dict) else [UNDECLARED_LOC_LABEL],
+            "msg": "Giá trị không hợp lệ.",  # BẢN PHÁ NK-1b
         }
         for e in (errors if isinstance(errors, (list, tuple)) else ())
     ]
