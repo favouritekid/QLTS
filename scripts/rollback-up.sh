@@ -720,11 +720,11 @@ _g4 "${ID[backend]}" "${ID[frontend]}"
 log "up ${NO_DEPS:+$NO_DEPS }${DS[*]} (ảnh tag $TAG)"
 # Từ lệnh dưới trở đi container CÓ THỂ đã đổi ⇒ marker cũ (SHA bản trước khi lùi) không còn chắc
 # đúng: mọi lối thoát CHƯA ghi xong marker mới ⇒ trap EXIT vô hiệu nó + mã thoát ≠ 0.
-_CAN_VO_HIEU_MARKER=1
 docker compose -f docker-compose.yml -f docker-compose.rollback.yml \
     --env-file .env.production --profile production \
     up -d --wait $NO_DEPS "${DS[@]}" </dev/null \
     || { printf 'ket-qua\tDO\tup-rc\n' >> "$NHAT_KY"; die "lệnh up của compose THẤT BẠI — xem log phía trên."; }
+_CAN_VO_HIEU_MARKER=1
 
 # --- ĐO: container của từng dịch vụ chạy ĐÚNG ảnh đã chốt -----------------
 for s in "${DS[@]}"; do
