@@ -226,6 +226,13 @@ def _safe_422_error_for_log(errors: list, route) -> list:
 
     Bỏ hẳn ``input``, ``msg``, ``ctx``, ``url`` (``msg`` / ``ctx`` có thể nội suy giá trị).
     Phần tử không phải dict ⇒ ``type`` / ``loc`` là nhãn cố định (không đọc gì của nó)."""
+    # BẢN PHÁ NK-1a: chỉ route trong danh sách cũ mới được chuẩn hoá.
+    _tien_to_cu = ("/api/auth/", "/api/admissions/confirm/", "/api/v2/admissions/magic-link/", "/api/payments",
+                   "/api/public/sms/", "/api/admission-config/council-documents", "/r/", "/lp/")
+    if route is not None and not route_receives_password(route) and not str(
+        getattr(route, "path", "")
+    ).startswith(_tien_to_cu):
+        return [dict(e) for e in errors]
     declared_names = _declared_names_of_route(route) if route is not None else frozenset()
     return [
         {
