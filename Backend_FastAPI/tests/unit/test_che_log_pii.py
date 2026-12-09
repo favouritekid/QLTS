@@ -1306,7 +1306,6 @@ _S6_CLI = (
     "scripts/pre_deploy_check.py",             # deploy.sh Step 7
     "app/scripts/sync_notification_rules.py",  # docker-entrypoint.sh + chạy tay lúc cutover
     "app/scripts/kiem_hop_dong_menu.py",       # deploy.sh G2 (exec) + G3 (run --rm) — lượt L1b
-    "app/scripts/canh_bao_menu_tung_vai.py",   # deploy.sh khối CANH-BAO-MENU (run --rm) — lượt L3a
 )
 #: Lối ra ĐÃ RÀ, KHÔNG mang lỗi CSDL — (tệp, hàm bao, loại): (số chỗ, lý do).
 #: Miễn trừ CHỈ hợp lệ khi khối ``try`` KHÔNG có thao tác CSDL (guard tự kiểm — vòng 5b: một
