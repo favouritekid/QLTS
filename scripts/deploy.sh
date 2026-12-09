@@ -3353,7 +3353,6 @@ _ra_kiem_schema_marker "$_RA_MARKER"
 _ra_kiem_marker_vs_live "sau-mv" "$_RA_MARKER"
 log "  ✓ marker: $_RA_MARKER (sha=$_RA_SHA_MOI, $_RA_SO_DICH_VU/$_RA_SO_DICH_VU ảnh, hash=${_RA_MK_HASH:0:16}…)"
 
-_dcg_pha xong
 
 # =============================================================================
 # Sau Step 8c: CẢNH BÁO menu thừa theo từng vai (lượt L3a, kế hoạch L3 bản 5 C11; bản 6 T1 / T2)
@@ -3402,6 +3401,7 @@ log "Cảnh báo menu từng vai (không phải cổng — chỉ cảnh báo)...
     esac
 ) || warn "[CANH-BAO-MENU] khối cảnh báo hỏng giữa chừng — CANH_BAO_MENU=KHONG_KIEM_DUOC"
 # ==== CANH-BAO-MENU-KET-THUC ====
+_dcg_pha xong
 
 # =============================================================================
 # Done
