@@ -1801,6 +1801,12 @@ jobs:
           # mật khẩu không dội giá trị (phản hồi + log), bộ kiểm kê route + khoá tĩnh đọc thân thủ công. Request THẬT tới
           # `fastapi_app`, chỉ ghi đè hai dependency xác thực — KHÔNG CSDL (đo local 86 ca ~17 giây). Cùng miền khoá bảo mật
           # gói D; ngoài Tier 2 vì cùng lý do trên. Ghim WHOLE-FILE.
+          # MFA-422 (08-12-2026) — tệp MỚI `tests/security/test_mfa422_che_nhat_ky_bi_mat.py`: 422 của route nhận BÍ MẬT
+          # không phải mật khẩu (verify-mfa, mfa/enable, magic-link / xác nhận nhập học, phiếu nghi trùng, phiên SMS) không
+          # ghi giá trị vào LOG; bộ kiểm kê route bí mật. Cùng khuôn tệp B0 ngay trên (request THẬT tới `fastapi_app`, chỉ
+          # ghi đè dependency xác thực — KHÔNG CSDL), cùng tầng chủ sở hữu ⇒ cùng lát. Đo CI 08-12-2026: CẢ lát Tier 5o
+          # 10 phút 39 giây sau khi thêm tệp (chưa tách riêng thời gian của tệp này). Ghim WHOLE-FILE; tệp ở ĐÚNG MỘT lát
+          # (CLAUDE.md §11).
           - tier: Tier 5o — Gói D, khoá bảo mật bộ nhớ tạm
             tests: >-
               tests/security/test_admin_cache_security_keys.py
@@ -1809,6 +1815,7 @@ jobs:
               tests/unit/test_d4b1_khoa_tinh_redis_bao_mat.py
               tests/services/test_login_history_service_email_path.py
               tests/security/test_b0_422_khong_doi_mat_khau.py
+              tests/security/test_mfa422_che_nhat_ky_bi_mat.py
 
     env:
       APP_ENV: test

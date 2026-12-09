@@ -26,6 +26,7 @@ import importlib
 import importlib.util
 import inspect
 import logging
+import re
 import textwrap
 import typing
 
@@ -113,10 +114,10 @@ def _traceback_cho_log(exc: BaseException) -> tuple:
     return True, ""
 
 
-def _no_log_input_422(path: str) -> bool:
+def _no_log_input_422(path: str, route=None) -> bool:
     """MỘT vị từ: route mà lỗi 422 chỉ được ghi vào log ở dạng ĐÃ CHUẨN HOÁ
     (:func:`_safe_422_error_for_log`) — không ``input`` / ``msg`` / ``ctx``, ``loc`` chỉ giữ
-    phần chứng minh được an toàn.
+    phần chứng minh được an toàn. PHẢN HỒI cho chính người gửi KHÔNG đổi.
 
     * Route mang bearer code SMS (path HOẶC body opt-out) — ``input`` có thể là raw code
       (§11.3).
@@ -124,11 +125,16 @@ def _no_log_input_422(path: str) -> bool:
       hồ sơ (CCCD); lỗi kiểu ``missing`` trả CẢ thân request trong ``input``; khoá JSON thừa
       (``extra="forbid"``) nằm trong ``loc``. Khớp theo ĐOẠN đường dẫn
       (``/api/admission-config/council-documentsX`` không khớp).
+    * (MFA-422, 08-12-2026) ``route`` nhận BÍ MẬT không phải mật khẩu — nhận diện theo MÔ HÌNH
+      (:func:`route_receives_secret`): ``mfa_token``, mã TOTP / mã dự phòng, phiếu / token, mã
+      xác minh đi kèm bearer token trên đường dẫn… ``route`` vắng (người gọi chỉ có đường dẫn)
+      ⇒ chỉ xét hai luật trên.
     """
     return (
         path.startswith(SMS_BEARER_PREFIXES)
         or path == "/api/public/sms/opt-out"
         or any(path == t or path.startswith(t + "/") for t in PII_BODY_ROUTE_PREFIXES)
+        or (route is not None and route_receives_secret(route))
     )
 
 
@@ -428,9 +434,12 @@ def _is_password_name(name) -> bool:
     return isinstance(name, str) and PASSWORD_NAME_MARKER in name.lower()
 
 
-def _password_names_in_type(annotation, found: set, seen: set) -> None:
-    """Gom tên trường mật khẩu trong chú thích kiểu (model Pydantic / dataclass / TypedDict, lồng qua
-    ``Optional`` / ``List`` / ``Union`` / ``Annotated``…). Chú thích chưa phân giải ⇒ ném."""
+def _matching_names_in_type(annotation, found: set, seen: set, is_name, type_names: bool) -> None:
+    """MỘT bộ duyệt chú thích kiểu (model Pydantic / dataclass / TypedDict, lồng qua ``Optional`` /
+    ``List`` / ``Union`` / ``Annotated``…) cho cả nhận diện mật khẩu (B0) lẫn bí mật (MFA-422): gom mọi
+    tên trường (``name`` / ``alias`` / tên chuỗi của ``validation_alias``) mà ``is_name`` nhận; với
+    ``type_names`` thì gom cả TÊN LỚP chứa trường (model / dataclass / TypedDict) mà ``is_name`` nhận.
+    Chú thích chưa phân giải ⇒ ném (người gọi chọn nhánh an toàn)."""
     if annotation is None:
         return
     if isinstance(annotation, (str, typing.ForwardRef)):
@@ -442,30 +451,130 @@ def _password_names_in_type(annotation, found: set, seen: set) -> None:
     if origin is typing.Literal:
         return
     if origin is typing.Annotated:
-        _password_names_in_type(typing.get_args(annotation)[0], found, seen)
+        _matching_names_in_type(typing.get_args(annotation)[0], found, seen, is_name, type_names)
         return
-    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+    is_model = isinstance(annotation, type) and issubclass(annotation, BaseModel)
+    is_dataclass_type = isinstance(annotation, type) and dataclasses.is_dataclass(annotation)
+    is_typeddict = typing.is_typeddict(annotation)
+    if type_names and (is_model or is_dataclass_type or is_typeddict):
+        if is_name(getattr(annotation, "__name__", None)):
+            found.add(annotation.__name__)
+    if is_model:
         for field_name, f in annotation.model_fields.items():
             for n in (field_name, f.alias, *_alias_strings(f.validation_alias)):
-                if _is_password_name(n):
+                if is_name(n):
                     found.add(n)
-            _password_names_in_type(f.annotation, found, seen)
+            _matching_names_in_type(f.annotation, found, seen, is_name, type_names)
         return
-    if isinstance(annotation, type) and dataclasses.is_dataclass(annotation):
+    if is_dataclass_type:
         hints = typing.get_type_hints(annotation)
         for fld in dataclasses.fields(annotation):
-            if _is_password_name(fld.name):
+            if is_name(fld.name):
                 found.add(fld.name)
-            _password_names_in_type(hints.get(fld.name), found, seen)
+            _matching_names_in_type(hints.get(fld.name), found, seen, is_name, type_names)
         return
-    if typing.is_typeddict(annotation):
+    if is_typeddict:
         for key, value in typing.get_type_hints(annotation).items():
-            if _is_password_name(key):
+            if is_name(key):
                 found.add(key)
-            _password_names_in_type(value, found, seen)
+            _matching_names_in_type(value, found, seen, is_name, type_names)
         return
     for arg in typing.get_args(annotation):
-        _password_names_in_type(arg, found, seen)
+        _matching_names_in_type(arg, found, seen, is_name, type_names)
+
+
+def _password_names_in_type(annotation, found: set, seen: set) -> None:
+    """Gom tên trường mật khẩu trong chú thích kiểu (model Pydantic / dataclass / TypedDict, lồng qua
+    ``Optional`` / ``List`` / ``Union`` / ``Annotated``…). Chú thích chưa phân giải ⇒ ném."""
+    _matching_names_in_type(annotation, found, seen, _is_password_name, type_names=False)
+
+
+# ============================================================================
+# MFA-422 (08-12-2026) — 422 CỦA ROUTE NHẬN BÍ MẬT KHÔNG PHẢI MẬT KHẨU: LOG KHÔNG GHI GIÁ TRỊ
+# ============================================================================
+# Nợ Codex rà B0 (05-12): ``POST /api/auth/verify-mfa`` không phải route mật khẩu ⇒ lỗi 422 ghi nguyên ``input``
+# vào log INFO (``missing`` ⇒ CẢ thân request gồm ``mfa_token``; mã dự phòng 10 ký tự dán thừa dấu cách thành 11
+# ⇒ nguyên mã còn dùng được). Tầng CHỦ SỞ HỮU: handler 422 của tệp này — cùng chỗ B0.
+#
+# Thiết kế (giao việc 08-12, bước 2, chọn (b) + nhận diện theo MÔ HÌNH của B0):
+#   * CHỈ đổi LOG: route nhận bí mật (không phải mật khẩu) đi đường log-only ĐÃ CÓ (:func:`_no_log_input_422` ⇒
+#     :func:`_safe_422_error_for_log`: chỉ ``type`` + ``loc`` đã lọc). PHẢN HỒI cho chính người gửi giữ nguyên
+#     (giao việc cấm đổi; không thấy đường nào dội phản hồi 422 cho bên thứ ba).
+#   * Nhận diện ở MỘT chỗ: :func:`classify_route` (cùng lượt duyệt với B0) gom :attr:`PasswordRouteVerdict.secret_names`;
+#     vị từ :attr:`PasswordRouteVerdict.receives_secret` (mật khẩu cũng là bí mật). Không đọc được metadata ⇒
+#     ``unreadable`` ⇒ nhánh mật khẩu của B0 (che cả phản hồi lẫn log — chặt hơn, fail-closed).
+#   * Tên bí mật so theo PHẦN TỪ (tách ``snake_case`` / ``CamelCase``), KHÔNG theo chuỗi con: ``ForgotPasswordSchema``
+#     chứa chuỗi "otp", ``ReviewSecretary…`` chứa chuỗi "secret" — đều không phải bí mật.
+#   * Phạm vi tên: (1) THÂN request — tham số thân của endpoint VÀ dependency con, đệ quy model lồng, cả TÊN LỚP model
+#     (``MfaEnableRequest.code``: "code" là tên chung của hàng chục mã nghiệp vụ, chính TÊN LỚP mới nói nó là mã TOTP);
+#     (2) tham số path / query / header / cookie của CHÍNH endpoint (bearer ``{token}`` trên đường dẫn ⇒ mọi thứ khác
+#     trong thân là yếu tố xác minh đi kèm, vd 4 số cuối CCCD của magic-link). Tham số NGOÀI thân của dependency con
+#     (cookie ``access_token``, header ``X-API-Key`` của tầng xác thực — có ở gần như MỌI route) KHÔNG tính: chúng là
+#     ``str`` không ràng buộc nên không bao giờ sinh 422 mang giá trị — khoá ở
+#     ``test_tham_so_ngoai_than_ten_bi_mat_khong_rang_buoc`` (tests/security/test_mfa422_che_nhat_ky_bi_mat.py).
+#   * ``app/core/log_redaction.SECRET_KEY_SUBSTRINGS`` (che khoá ``extra`` / dict trong log) là tập anh em: mọi tên
+#     trong đó — trừ ``password`` (B0 sở hữu), ``payload`` / ``authorization`` (tên tham số chung, không phải tên
+#     trường bí mật của thân request) — phải được :func:`is_secret_name` nhận (ca khoá
+#     ``test_hai_nguon_ten_bi_mat_khop``).
+
+#: PHẦN TỪ (sau khi tách ``snake_case`` / ``CamelCase``, hạ chữ thường; số nhiều đuôi ``s`` cũng khớp) đánh dấu tên bí mật.
+SECRET_NAME_PARTS: frozenset = frozenset(
+    {
+        "token",
+        "secret",
+        "otp",
+        "totp",
+        "mfa",
+        "apikey",
+        "jti",
+        "nonce",
+        "signature",
+        "credential",
+        "csrf",
+        "ssn",
+        "passcode",
+        "pin",
+    }
+)
+#: Chuỗi PHẦN TỪ liền nhau đánh dấu tên bí mật (``x_api_key``, ``backupCodes``…).
+SECRET_NAME_PART_SEQUENCES: tuple = (
+    ("api", "key"),
+    ("backup", "code"),
+    ("recovery", "code"),
+    ("private", "key"),
+    ("credit", "card"),
+)
+
+
+def _name_parts(name: str) -> list:
+    """Tách tên thành phần từ chữ thường: ``MfaVerifySchema`` ⇒ mfa/verify/schema; ``TOTPCode`` ⇒ totp/code;
+    ``X-API-Key`` ⇒ x/api/key."""
+    s = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", name)
+    s = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", s)
+    return [p for p in re.split(r"[^a-z0-9]+", s.lower()) if p]
+
+
+def _part_forms(part: str) -> set:
+    return {part, part[:-1]} if part.endswith("s") and len(part) > 3 else {part}
+
+
+def is_secret_name(name) -> bool:
+    """Tên (trường / alias / tham số / lớp) mang BÍ MẬT — theo PHẦN TỪ, không theo chuỗi con."""
+    if not isinstance(name, str):
+        return False
+    forms = [_part_forms(p) for p in _name_parts(name)]
+    if any(f & SECRET_NAME_PARTS for f in forms):
+        return True
+    return any(
+        all(seq[j] in forms[i + j] for j in range(len(seq)))
+        for seq in SECRET_NAME_PART_SEQUENCES
+        for i in range(len(forms) - len(seq) + 1)
+    )
+
+
+def _secret_names_in_type(annotation, found: set, seen: set) -> None:
+    """Gom tên bí mật trong chú thích kiểu — tên trường / alias VÀ tên lớp model (MFA-422)."""
+    _matching_names_in_type(annotation, found, seen, is_secret_name, type_names=True)
 
 
 # --- Đọc thân THỦ CÔNG: lần theo route ⇒ endpoint ⇒ dependency ⇒ hàm nhận đối tượng request ---------------
@@ -645,6 +754,8 @@ class PasswordRouteVerdict:
     password_names: frozenset
     body_reader: bool
     unreadable: typing.Optional[str]
+    #: MFA-422: tên bí mật (không phải mật khẩu) nhận diện được — xem :func:`classify_route`.
+    secret_names: frozenset = frozenset()
 
     @property
     def manually_classified(self) -> bool:
@@ -664,9 +775,19 @@ class PasswordRouteVerdict:
             return not (self.keys and all(k in MANUAL_BODY_NOT_PASSWORD_ROUTES for k in self.keys))
         return False
 
+    @property
+    def receives_secret(self) -> bool:
+        """MFA-422: route nhận BÍ MẬT — mật khẩu (gồm mọi nhánh fail-safe của :attr:`receives_password`) hoặc
+        tên bí mật khác. ``True`` ⇒ log 422 chỉ nhận bản đã chuẩn hoá."""
+        return self.receives_password or bool(self.secret_names)
+
+
+#: Nhóm tham số NGOÀI thân xét tên bí mật — chỉ ở CHÍNH endpoint (xem khối chú thích MFA-422).
+_ENDPOINT_NON_BODY_PARAM_GROUPS = ("path_params", "query_params", "header_params", "cookie_params")
+
 
 def classify_route(route, path_prefix: str = "") -> PasswordRouteVerdict:
-    """Nhận diện route nhận mật khẩu theo MÔ HÌNH (xem khối chú thích B0). Không bao giờ ném."""
+    """Nhận diện route nhận mật khẩu (B0) và bí mật (MFA-422) theo MÔ HÌNH. Không bao giờ ném."""
     keys: tuple = ()
     try:
         if not isinstance(route, APIRoute):
@@ -674,6 +795,16 @@ def classify_route(route, path_prefix: str = "") -> PasswordRouteVerdict:
         keys = _route_keys(route, path_prefix)
         names: set = set()
         seen_types: set = set()
+        secret: set = set()
+        seen_secret_types: set = set()
+        for group in _ENDPOINT_NON_BODY_PARAM_GROUPS:
+            for f in getattr(route.dependant, group, None) or ():
+                for n in (getattr(f, "name", None), getattr(f, "alias", None)):
+                    if is_secret_name(n):
+                        secret.add(n)
+                _secret_names_in_type(
+                    getattr(getattr(f, "field_info", None), "annotation", None), secret, seen_secret_types
+                )
         callables = []
         stack = [route.dependant]
         while stack:
@@ -689,11 +820,14 @@ def classify_route(route, path_prefix: str = "") -> PasswordRouteVerdict:
                 ):
                     if _is_password_name(n):
                         names.add(n)
+                    if is_secret_name(n):
+                        secret.add(n)
                 _password_names_in_type(getattr(field_info, "annotation", None), names, seen_types)
+                _secret_names_in_type(getattr(field_info, "annotation", None), secret, seen_secret_types)
             stack.extend(d.dependencies or ())
         root_module = getattr(inspect.unwrap(route.endpoint), "__module__", None)
         body_reader = any(_function_reads_body(c, root_module) for c in callables)
-        return PasswordRouteVerdict(keys, frozenset(names), body_reader, None)
+        return PasswordRouteVerdict(keys, frozenset(names), body_reader, None, frozenset(secret))
     except Exception as exc:  # noqa: BLE001 — fail-safe: không đọc được ⇒ coi là nhận mật khẩu
         return PasswordRouteVerdict(keys, frozenset(), False, type(exc).__name__)
 
@@ -701,17 +835,31 @@ def classify_route(route, path_prefix: str = "") -> PasswordRouteVerdict:
 _ROUTE_VERDICT_CACHE: dict = {}
 
 
+def _route_verdict(route) -> PasswordRouteVerdict:
+    """Kết luận của MỘT route (có cache theo route). Không có route ⇒ :func:`classify_route` trả "không đọc được"."""
+    if route is None:
+        return classify_route(None)
+    cached = _ROUTE_VERDICT_CACHE.get(id(route))
+    if cached is None or cached[0] is not route:
+        cached = (route, classify_route(route))
+        _ROUTE_VERDICT_CACHE[id(route)] = cached
+    return cached[1]
+
+
 def route_receives_password(route) -> bool:
     """Vị từ của handler 422 — theo ROUTE (``request.scope["route"]``). Không có route ⇒ :func:`classify_route`
     trả kết luận "không đọc được" ⇒ ``True`` (fail-safe gom về MỘT luật: ``PasswordRouteVerdict.receives_password``)."""
     try:
-        if route is None:
-            return classify_route(None).receives_password
-        cached = _ROUTE_VERDICT_CACHE.get(id(route))
-        if cached is None or cached[0] is not route:
-            cached = (route, classify_route(route))
-            _ROUTE_VERDICT_CACHE[id(route)] = cached
-        return cached[1].receives_password
+        return _route_verdict(route).receives_password
+    except Exception:  # noqa: BLE001 — fail-safe
+        return True
+
+
+def route_receives_secret(route) -> bool:
+    """MFA-422: vị từ "log 422 của route này chỉ nhận bản chuẩn hoá" — cùng kết luận (cùng cache) với
+    :func:`route_receives_password`; luật ở ``PasswordRouteVerdict.receives_secret``. Lỗi ⇒ ``True`` (fail-safe)."""
+    try:
+        return _route_verdict(route).receives_secret
     except Exception:  # noqa: BLE001 — fail-safe
         return True
 
@@ -952,12 +1100,14 @@ async def pydantic_validation_error_handler(
         log_errors = response_errors
     else:
         response_errors = [serialize_error(e) for e in raw_errors]
-        # Route bearer (/r/, /lp/, landing, body opt-out) và route văn bản Hội đồng (thân
-        # request = danh sách CCCD): 'input' / 'msg' / 'ctx' có thể mang raw bearer code / dữ
-        # liệu cá nhân, khoá JSON thừa nằm trong 'loc' ⇒ LOG chỉ nhận bản đã chuẩn hoá (vẫn giữ
-        # nguyên trong response cho chính người gửi). §11.3, F217.
+        # Route bearer (/r/, /lp/, landing, body opt-out), route văn bản Hội đồng (thân
+        # request = danh sách CCCD) và route nhận BÍ MẬT không phải mật khẩu theo mô hình
+        # (MFA-422: mfa_token, mã TOTP / dự phòng, phiếu / token…): 'input' / 'msg' / 'ctx' có
+        # thể mang raw bearer code / bí mật / dữ liệu cá nhân, khoá JSON thừa nằm trong 'loc' ⇒
+        # LOG chỉ nhận bản đã chuẩn hoá (vẫn giữ nguyên trong response cho chính người gửi).
+        # §11.3, F217, MFA-422.
         log_errors = response_errors
-        if _no_log_input_422(request.url.path):
+        if _no_log_input_422(request.url.path, route):
             log_errors = _safe_422_error_for_log(response_errors, route)
 
     logger.info(
