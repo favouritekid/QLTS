@@ -1458,7 +1458,7 @@ class RedactingFilter(logging.Filter):
                 record.msg = da_che
         if record.exc_info:
             exc = _lay_ngoai_le(record.exc_info)
-            if exc is not None and la_loi_can_khung_an_toan(exc):
+            if exc is not None and la_loi_csdl(exc):  # BẢN PHÁ NK-7a v2
                 # Lỗi CSDL / lỗi kiểm dữ liệu (NK-422 — gồm dòng "Exception in ASGI
                 # application" của ``uvicorn.error``): traceback giữ khung, thông điệp
                 # thay bằng mô tả an toàn. Dựng LẠI kể cả khi ``exc_text`` đã có (một
