@@ -818,7 +818,7 @@ _DAU_GIA_TRI_RE = re.compile(r"input_value=|\[type=|['\"](?:input|msg|ctx|type)\
 #: đầu (trước dấu giá trị đầu tiên) vẫn có thể mang ``msg`` của validator ⇒ cổng lười phải mở khi thấy nó.
 #: ``\d`` (MỘT chữ số), không ``\d+``: chỉ hỏi "có khớp" — ``N validation`` khớp thì chữ số CUỐI của N đứng ngay trước
 #: `` validation`` ⇒ tập chuỗi "có khớp" giữ nguyên; ``\d+`` mở đầu ⇒ bình phương trên dải chữ số (canh: CP-6).
-_TIEU_DE_KDL_RE = re.compile(r"\d validation errors?\b")
+_TIEU_DE_KDL_RE = re.compile(r"\d+ validation errors?\b")  # BẢN PHÁ v2 trả \d+
 #: Câu / giá trị dài hơn (khi đã qua cổng của lỗi kiểm dữ liệu) ⇒ thay CẢ bằng mô tả an toàn, không quét từng mảnh —
 #: chặn trên chi phí quét (``số mảnh × độ dài``) cho chữ nhiều MB. 64 KiB: gấp hàng trăm lần một dòng log thường.
 _TRAN_CAU_KDL = 65536
