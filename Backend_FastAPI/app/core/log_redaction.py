@@ -1111,7 +1111,7 @@ def tom_tat_loi_csdl_event(logger: Any, method_name: str, event_dict: dict) -> d
       trước khi được nội suy vào câu."""
     try:
         exc = _lay_ngoai_le(event_dict.get("exc_info"))
-        if exc is not None and la_loi_can_khung_an_toan(exc):
+        if exc is not None and la_loi_csdl(exc):  # BẢN PHÁ NK-7e
             event_dict.pop("exc_info", None)
             event_dict["exception"] = dinh_dang_traceback_an_toan(exc)
             event_dict[_KHOA_LOI_CSDL] = _GiuLoiCsdl(exc)
