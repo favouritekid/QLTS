@@ -111,6 +111,7 @@ MENU_SNAPSHOT_BY_ROLE: Dict[str, Dict[str, str]] = {
         "/reports/admission-overview": "báo cáo tuyển sinh",
         "/admin/kpi-hub": "chỉ số KPI",
         "/admin/organization-tree": "cây tổ chức",
+        "/admin/policies": "BIẾN THỂ l3-6c — mục bảng cấm ghi cấm cho Quản lý",
         "/admin/users": "người dùng (phạm vi đơn vị)",
         "/admin/deleted-items": "mục đã xoá",
         "/admin/audit-logs": "nhật ký kiểm toán",
