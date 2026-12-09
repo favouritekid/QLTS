@@ -44,7 +44,7 @@ export const MUC_BI_CAM_THEO_VAI: Readonly<Record<string, readonly MucBiCam[]>> 
   // Kế toán (accountant) — 2 mục: "Danh sách lead" và "Hồ sơ tuyển sinh" = deny tường minh có sẵn trong mẫu quyền
   // `ACCOUNTANT_TEMPLATE` (đính chính 03-12: không phải từ migration — migration `apptacctdeny20260713` chỉ thêm deny lịch hẹn).
   // "Bảng tiến trình lead" và "Thông báo của tôi" máy chủ CHO ⇒ không nằm trong bảng.
-  accountant: [DANH_SACH_LEAD, HO_SO_TUYEN_SINH],
+  accountant: [DANH_SACH_LEAD, HO_SO_TUYEN_SINH, { label: "Giai đoạn lead", href: "/admin/pipeline" }],
 }
 
 /** Các vai có mục bị cấm (theo thứ tự bảng). */
