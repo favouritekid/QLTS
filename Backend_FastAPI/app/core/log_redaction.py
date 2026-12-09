@@ -641,7 +641,7 @@ def _mau_thay(bang: dict) -> "Optional[re.Pattern[str]]":
 #     dựng sẵn (:data:`_DAU_GIA_TRI_RE`) thay CẢ dòng / CẢ giá trị chứa dấu (xem :class:`_NguCanhLoiKiemDuLieu`).
 #: Mảnh dài hơn ⇒ KHÔNG vào regex. 256: thông điệp lỗi CSDL / pydantic thường (một-hai lỗi) và từng dòng của chúng
 #: nằm dưới mức này nên đường cũ (regex một lượt) giữ nguyên cho ca thường; mảnh dài hơn chỉ đổi cách tìm.
-_TRAN_MANH = 256
+_TRAN_MANH = 64 * 1024 * 1024  # BẢN PHÁ v2 bỏ trần mảnh regex: lớn hơn mọi thân nginx nhận (10 MB)
 #: Số mảnh tối đa trong MỘT regex (trước biến thể JSON).
 _SO_MANH_REGEX_TOI_DA = 64
 
