@@ -165,7 +165,7 @@ NAV_CATALOG: Dict[str, Callable[..., Any]] = {
     # L3a (C4, R126) — API QUYỀN GET /api/organization-units/menu-access (``deps.require_organization_menu_access``: chỉ Admin
     # + Casbin trên route dữ liệu thật). API dữ liệu của trang: GET /api/organization-units — useOrganizationUnits
     # (hooks/useOrganization.ts). (Chú thích menu nêu /api/admin/organization-units + /api/admin/programs — trang KHÔNG gọi.)
-    "/admin/organization": organization.get_organization_menu_access,
+    "/admin/organization": organization.get_all_organization_units,
     # GET /api/organization-units/tree-with-aggregation — useOrganizationTreeWithAggregation (hooks/useOrganization.ts).
     "/admin/organization-tree": organization.get_organization_tree_with_aggregation,
     # GET /api/admin/offering-types — checkPhase1Complete (hooks/admissions/useAdmissionConfigState.ts, fetch thô), GET ĐẦU
