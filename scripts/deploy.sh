@@ -3374,7 +3374,7 @@ log "Cảnh báo menu từng vai (không phải cổng — chỉ cảnh báo)...
     _cbm_can=$((_CBM_HAN_CONG_CU + 5 + _CBM_HAN_DON + 2 + 10))
     _cbm_con=$(_ph_con_lai 2>/dev/null) || _cbm_con=0
     case "${_cbm_con:-}" in ''|*[!0-9]*) _cbm_con=0 ;; esac
-    _cbm_kl="KHONG_KIEM_DUOC"
+    _cbm_kl="KHONG"
     _cbm_ra=""
     _cbm_rc=0
     if [ "${_cbm_con:-0}" -ge "${_cbm_can:-0}" ]; then
