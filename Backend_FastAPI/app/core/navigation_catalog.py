@@ -192,7 +192,7 @@ NAV_CATALOG: Dict[str, Callable[..., Any]] = {
     # L3a (C3, owner Q-L3-1 09-12: chỉ Admin) — API QUYỀN GET /api/v2/admin/system-config/menu-access (``require_admin``). API
     # dữ liệu của trang GET /api/v2/admin/system-config (useSystemConfigList) GIỮ mở cho mọi người đăng nhập (trang khác cần
     # ``current_intake_year``) ⇒ không đứng làm dòng bản kê được nữa.
-    "/admin/system-config": admin_v2_system_config.get_system_config_menu_access,
+    "/admin/system-config": admin_v2_system_config.list_system_config,
     # GET /api/monitoring/system/overview — useQuery trong SystemMonitoringDashboard.tsx.
     "/admin/monitoring": monitoring.get_system_overview,
     # GET /api/v2/admin/admission-backfill-exceptions — useBackfillExceptions (hooks/admissions/useAdmissionBackfill.ts).
