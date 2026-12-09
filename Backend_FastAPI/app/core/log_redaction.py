@@ -1153,8 +1153,7 @@ def mo_ta_loi(exc: Any) -> str:
     che regex."""
     if not isinstance(exc, BaseException):
         return redact_text(str(exc))
-    if la_loi_kiem_du_lieu(exc):
-        return mo_ta_loi_kiem_du_lieu(exc)
+    # BẢN PHÁ NK-7d v2: bỏ nhánh lỗi kiểm dữ liệu
     if _la_loi_csdl_don(exc):
         return tom_tat_loi_csdl(exc)
     return thay_loi_csdl_trong_chuoi(_chu_an(exc, str), exc)
