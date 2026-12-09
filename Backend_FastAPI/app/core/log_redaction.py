@@ -503,7 +503,8 @@ def _chuoi_ngoai_le(exc: BaseException) -> list:
         da_xet.add(id(e))
         kq.append(e)
         con = tuple(e.exceptions) if isinstance(e, BaseExceptionGroup) else ()
-        for tiep in (getattr(e, "orig", None), e.__cause__, e.__context__, *con):
+        ngu_canh = None if e.__suppress_context__ else e.__context__  # BẢN PHÁ NK-7b2 v2
+        for tiep in (getattr(e, "orig", None), e.__cause__, ngu_canh, *con):
             if isinstance(tiep, BaseException):
                 hang.append(tiep)
     return kq
