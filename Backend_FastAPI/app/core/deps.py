@@ -5243,7 +5243,6 @@ async def require_organization_menu_access(
     from ..routers import organization
 
     await require_admin(current_user)
-    _require_casbin_get_on_data_route(request, current_user, organization.get_all_organization_units, "organization")
     return current_user
 
 
