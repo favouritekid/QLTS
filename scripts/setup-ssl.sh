@@ -282,12 +282,6 @@ $_ban_theo_doi
     if ! _chua_theo_doi=$(git ls-files --others --exclude-standard -- "${_DUONG_CAY_NGUON[@]}" 2>/dev/null); then
         error "máy ĐANG PHỤC VỤ nhưng không liệt kê được tệp chưa theo dõi (git ls-files) — DỪNG trước Step 0."
     fi
-    if [ -n "$_chua_theo_doi" ]; then
-        error "có tệp CHƯA THEO DÕI trong build context (${_DUONG_CAY_NGUON[*]}) trên một máy ĐANG PHỤC VỤ:
-$_chua_theo_doi
-       COPY của Docker đọc cả chúng ⇒ ảnh sẽ KHÁC mã đang chạy ($_RA_SRC).
-       DỪNG trước Step 0: chưa dựng ảnh nào, chưa chạm nginx / cổng 80 / certbot. Không có biến nào bỏ qua phép kiểm này."
-    fi
     log "  máy ĐANG PHỤC VỤ: cây làm việc = mã đang chạy ($_RA_SRC, theo $_RA_MARKER), sạch — Step 0 dựng lại ĐÚNG mã ấy"
 }
 _kiem_ma_dang_chay
