@@ -369,6 +369,7 @@ OFFICER_TEMPLATE: PolicyTemplate = {
         # Chuỗi đối tượng giữ NGUYÊN VĂN như trong ``casbin_rule``. Khoá LV5: ``tests/unit/test_casbin_migration_con_cua_mau.py``.
         {"subject": "{role}", "object": "/api/leads/{lead_id}/reopen-requests", "action": "POST"},  # leadreopen_b_20260609
         {"subject": "{role}", "object": "/api/reopen-requests/{request_id}", "action": "DELETE"},  # leadreopen_b_20260609
+        {"subject": "{role}", "object": "/api/reopen-requests", "action": "GET"},  # BIẾN THỂ l3-6a
         # NOTE (PR #324 Commit 5) — Officer DENY for /api/leads/export,
         # /bulk-assign, /bulk-delete, /distribution-preview was DESIGNED
         # here but NOT shipped. Reason: officer sits as an inheritance
