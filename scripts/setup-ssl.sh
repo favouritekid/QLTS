@@ -290,7 +290,6 @@ $_chua_theo_doi
     fi
     log "  máy ĐANG PHỤC VỤ: cây làm việc = mã đang chạy ($_RA_SRC, theo $_RA_MARKER), sạch — Step 0 dựng lại ĐÚNG mã ấy"
 }
-_kiem_ma_dang_chay
 
 if [ "${QLTS_SSL_KIEM_CAY_NGUON:-1}" = "1" ]; then
     if ! _SHA_SE_BUILD=$(git rev-parse HEAD 2>/dev/null); then
@@ -318,6 +317,7 @@ fi
 
 "${COMPOSE[@]}" --profile production build nginx backend frontend \
     || error "không build được ảnh (nginx/backend/frontend) — DỪNG tại đây. Chưa dừng nginx nào, chưa chạm cổng 80, chưa gọi certbot: không có gì phải khôi phục. Đọc log build phía trên."
+_kiem_ma_dang_chay
 
 # --- 0c. Ảnh MƯỢN phải có mặt trước điểm dừng --------------------------------
 # `--policy missing`: có sẵn cục bộ thì không chạm mạng, thiếu thì kéo NGAY BÂY
