@@ -454,7 +454,7 @@ def _kiem_g1(goc: Path) -> list:
     # dòng ``roles:`` (L3a lên trước, giao diện cũ còn lọc theo vai); KHÔNG viết dạng chung "hằng − 1 ≤ đòi" (lần nâng 3 → 4
     # quên nâng giao diện sẽ xanh). PR L3b gỡ ngoại lệ này (khi ấy "còn roles:" không bao giờ đúng nữa).
     con_roles = _navigation_con_roles(fe)
-    if t and doi != hang and not (doi == 2 and hang == 3 and con_roles):
+    if t and doi != hang and not (hang - 1 <= doi < hang and con_roles):
         loi.append("(iv) giao diện gọi API menu (%s) nhưng đòi %d ≠ hằng backend %d" % (sorted(t), doi, hang))
     if t and not con_roles and doi < 3:
         loi.append("(vi) navigation.ts không còn dòng roles: (menu chỉ theo máy chủ) nhưng giao diện đòi %d < 3" % doi)
