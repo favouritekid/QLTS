@@ -1753,6 +1753,18 @@ jobs:
           # `tests/conftest.py` gốc (`client`, `seed_lead_dependencies`) + cặp Postgres / Redis — mọi lát matrix có chung
           # khối `services` / `env` nên 5n đủ. Rời Tier 2 ⇒ `SHA_HOP_SELECTOR_TIER2` về lại digest của main (68 selector).
           # KHÔNG nâng `timeout-minutes`. Tệp ở ĐÚNG MỘT lát (CLAUDE.md §11).
+          # NK-422 (09-12-2026, kế hoạch bản 3 S5) — tệp MỚI `tests/unit/test_nk_cua_ra_loi_kiem_du_lieu.py`: lỗi kiểm dữ
+          # liệu ném trong mã không đưa giá trị ra nhật ký, đo ở CỬA RA THẬT — tiến trình con gọi `configure_logging("web")`
+          # (khuôn `test_che_log_pii.py`) + một ca tiến trình `gunicorn -c gunicorn.conf.py` THẬT (UvicornWorker, ứng dụng thử
+          # tối thiểu, socket UNIX tạm; bỏ qua trên Windows). Ở 5n (~6 phút trên main) chứ KHÔNG ở Tier 5 cạnh
+          # `test_che_log_pii.py`: Tier 5 từng bị huỷ ở trần 75' khi thêm một tệp ~9'43" (chú thích Tier 5o). CHƯA đo thời
+          # gian lát sau khi thêm. Ghim WHOLE-FILE; tệp ở ĐÚNG MỘT lát (CLAUDE.md §11).
+          # NK-422 K2a (09-12-2026, Codex rà mã CHẶN "chi phí che nhật ký không trần") — tệp MỚI
+          # `tests/security/test_nk422_chi_phi_che_nhat_ky.py`: request THẬT tới route công khai với thân JSON ≥ 1 MiB
+          # thiếu một trường ⇒ 422; đo thời gian TOÀN request + ghi log qua `RedactingFilter` (trần 5 giây), giá trị không
+          # lọt, bộ nhớ đệm `re` không giữ mẫu dựng từ thân; thêm một ca chữ lỗi cỡ MB chèn vào câu log trong `except`.
+          # Ở 5n (lát nhẹ nhất trong hai lát NK-422, ~6 phút trên main) vì là ca ĐO THỜI GIAN. CHƯA đo thời gian lát sau
+          # khi thêm. Ghim WHOLE-FILE; tệp ở ĐÚNG MỘT lát (CLAUDE.md §11).
           - tier: Tier 5n — GĐ2 danh mục THCS + công cụ ghép
             tests: >-
               tests/unit/test_vn_school_thcs_noi_bo_ddl.py
@@ -1772,6 +1784,8 @@ jobs:
               tests/integration/test_n13_chi_muc_trung_khoa_chinh_migration.py
               tests/unit/test_chi_muc_khoa_chinh_co_migration.py
               tests/api/test_menu_dong_bo_quyen_api.py
+              tests/unit/test_nk_cua_ra_loi_kiem_du_lieu.py
+              tests/security/test_nk422_chi_phi_che_nhat_ky.py
           # Gói P1 (03-12-2026) — TÁCH `tests/security/test_admin_cache_security_keys.py` khỏi Tier 5 sang lát RIÊNG này.
           # Căn cứ ĐO (CI P1 run 47061427960, commit fb012af7): lượt đầu của lát `Tier 5 — Phase 2 engine prereqs` bị HUỶ ở
           # trần `timeout-minutes: 75` (0 đỏ); chạy lại đúng job đó XANH trong 51m29 (09:42:29Z → 10:33:58Z). Riêng tệp này
@@ -1801,12 +1815,16 @@ jobs:
           # mật khẩu không dội giá trị (phản hồi + log), bộ kiểm kê route + khoá tĩnh đọc thân thủ công. Request THẬT tới
           # `fastapi_app`, chỉ ghi đè hai dependency xác thực — KHÔNG CSDL (đo local 86 ca ~17 giây). Cùng miền khoá bảo mật
           # gói D; ngoài Tier 2 vì cùng lý do trên. Ghim WHOLE-FILE.
-          # MFA-422 (08-12-2026) — tệp MỚI `tests/security/test_mfa422_che_nhat_ky_bi_mat.py`: 422 của route nhận BÍ MẬT
+          # MFA-422 (08-12-2026) — tệp `tests/security/test_mfa422_che_nhat_ky_bi_mat.py`: 422 của route nhận BÍ MẬT
           # không phải mật khẩu (verify-mfa, mfa/enable, magic-link / xác nhận nhập học, phiếu nghi trùng, phiên SMS) không
-          # ghi giá trị vào LOG; bộ kiểm kê route bí mật. Cùng khuôn tệp B0 ngay trên (request THẬT tới `fastapi_app`, chỉ
-          # ghi đè dependency xác thực — KHÔNG CSDL), cùng tầng chủ sở hữu ⇒ cùng lát. Đo CI 08-12-2026: CẢ lát Tier 5o
-          # 10 phút 39 giây sau khi thêm tệp (chưa tách riêng thời gian của tệp này). Ghim WHOLE-FILE; tệp ở ĐÚNG MỘT lát
-          # (CLAUDE.md §11).
+          # ghi giá trị vào LOG. Cùng khuôn tệp B0 ngay trên (request THẬT tới `fastapi_app`, chỉ ghi đè dependency xác
+          # thực — KHÔNG CSDL), cùng tầng chủ sở hữu ⇒ cùng lát. Đo CI 08-12-2026: CẢ lát Tier 5o 10 phút 39 giây sau khi
+          # thêm tệp. NK-422 (09-12-2026): bộ nhận diện route bí mật đã gỡ (log 422 của MỌI route chỉ còn `type` + `loc`) ⇒
+          # tệp chỉ còn các ca hồi quy qua route bí mật thật + ca dấu `msg` / `ctx` (bớt 14 ca, 1 ca chuyển sang tệp NK-422).
+          # NK-422 (09-12-2026) — tệp MỚI `tests/security/test_nk422_nhat_ky_khong_gia_tri.py`: luật chung log 422 (route
+          # thường, query / đường dẫn / header, khoá thừa, khoá tĩnh AST lời ghi DUY NHẤT + dây nối đăng ký) và dây nối lỗi
+          # kiểm dữ liệu ném trong mã (500 qua handler chung, cấu hình giảm học phí). Cùng khuôn + cùng tầng chủ sở hữu với
+          # B0 / MFA-422 ⇒ cùng lát. CHƯA đo thời gian lát sau khi thêm. Mỗi tệp ghim WHOLE-FILE ở ĐÚNG MỘT lát (CLAUDE.md §11).
           - tier: Tier 5o — Gói D, khoá bảo mật bộ nhớ tạm
             tests: >-
               tests/security/test_admin_cache_security_keys.py
@@ -1816,6 +1834,7 @@ jobs:
               tests/services/test_login_history_service_email_path.py
               tests/security/test_b0_422_khong_doi_mat_khau.py
               tests/security/test_mfa422_che_nhat_ky_bi_mat.py
+              tests/security/test_nk422_nhat_ky_khong_gia_tri.py
 
     env:
       APP_ENV: test
