@@ -272,7 +272,7 @@ _kiem_may_chua_tung_deploy() {
         if ! _ds_ops=$(ls -A -- "$_RA_OPS"); then
             error "THIẾU marker $_RA_MARKER và không liệt kê được $_RA_OPS (ls lỗi) — không biết có marker cũ bị vô hiệu (.stale-*) hay không. DỪNG trước Step 0: chưa dựng ảnh nào, chưa chạm nginx / cổng 80 / certbot."
         fi
-        if grep -q -- '^last-deploy\.marker\.stale-' <<< "$_ds_ops"; then
+        if grep -q -- '^\.last-deploy\.marker\.stale-' <<< "$_ds_ops"; then
             _dau_vet+=" có marker cũ đã bị vô hiệu (last-deploy.marker.stale-* trong $_RA_OPS);"
         fi
     fi
