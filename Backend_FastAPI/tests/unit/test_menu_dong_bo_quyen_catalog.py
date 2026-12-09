@@ -742,3 +742,143 @@ def test_k_l3a_6d_bo_doc_ts_bat_duoc_lech(ten, sua):
     except AssertionError:
         return
     assert ts != {k: tuple(v) for k, v in MENU_FORBIDDEN_BY_ROLE.items()}, ten
+
+
+# ═══════════════ K-L3a-8f — mọi CLI Python do deploy.sh / docker-entrypoint.sh gọi đều ở ``_S6_CLI`` ═══════════════
+# Kế hoạch L3 bản 5 B5-5 + bản 6 T3: luật chặn traceback (``test_che_log_pii.py`` v6 / v7 + quét S6) chỉ áp cho tệp trong
+# ``_S6_CLI`` ⇒ một CLI mới gọi lúc deploy mà quên thêm vào danh sách thì đầu ra lỗi (có thể mang dữ liệu) vào log Deploy
+# của kho PUBLIC mà không ca nào đỏ. Quét theo LỆNH (nối dòng ``\``), cả HAI dạng gọi (``-m mo.dun`` và ``… tep.py``), cả
+# HAI tệp. Tên module không xác định được (qua biến) ⇒ ĐỎ, không bỏ qua.
+from tests.unit.test_che_log_pii import _S6_CLI  # noqa: E402
+
+TEP_GOI_CLI = (GOC_KHO / "scripts" / "deploy.sh", GOC_KHO / "Backend_FastAPI" / "docker-entrypoint.sh")
+#: CLI gọi lúc deploy nhưng CHƯA theo khuôn ``_S6_CLI`` (cửa ra ``thoat_cli_an_toan``) — miễn ĐÃ GHI, chờ owner (bàn giao L3a,
+#: chỗ dừng): ``preflight_config`` tự bắt lỗi nạp cấu hình và in qua ``mo_ta_loi_an_toan`` (không traceback) nhưng không có
+#: cửa ra chung ⇒ thêm vào ``_S6_CLI`` làm v6 đỏ. Đưa nó về khuôn chung = việc riêng ngoài L3a.
+MIEN_8F = {"scripts/preflight_config.py": "tự bắt lỗi nạp cấu hình qua mo_ta_loi_an_toan; chưa có cửa ra thoat_cli_an_toan"}
+_PYTHON_TRONG_LENH = re.compile(r"(?<![\w/$.-])python3?(?![\w.])")
+_DUNG_DOC_DOI_SO = ("|", ";", "&", ")", "<", ">", "-c")
+
+
+def _lenh_logic(van_ban: str) -> list:
+    """Văn bản shell → các LỆNH LOGIC: nối dòng kết thúc bằng ``\\``; bỏ dòng chú thích đứng riêng."""
+    ra, dem = [], ""
+    for d in van_ban.split("\n"):
+        s = d.rstrip()
+        if not dem and s.lstrip().startswith("#"):
+            continue
+        if s.endswith("\\"):
+            dem += s[:-1] + " "
+            continue
+        ra.append(dem + s)
+        dem = ""
+    if dem:
+        ra.append(dem)
+    return ra
+
+
+def _cli_python_trong(van_ban: str) -> list:
+    """Mỗi lời gọi Python trong văn bản ⇒ ``("mo-dun", tên)`` hoặc ``("duong", đường)``; tên chứa ``$`` / dấu nháy ⇒ giữ
+    NGUYÊN để người gọi báo đỏ (không xác định được)."""
+    ra = []
+    for lenh in _lenh_logic(van_ban):
+        for m in _PYTHON_TRONG_LENH.finditer(lenh):
+            tu = lenh[m.end():].split()
+            for i, t in enumerate(tu):
+                if t.startswith(_DUNG_DOC_DOI_SO):
+                    break
+                if t == "-m":
+                    ra.append(("mo-dun", tu[i + 1] if i + 1 < len(tu) else ""))
+                    break
+                if t.strip("\"'").endswith(".py"):
+                    ra.append(("duong", t))
+                    break
+    return ra
+
+
+def _duong_cua_cli(loai: str, gia_tri: str):
+    """Hai dạng về MỘT dạng (đường tệp tương đối ``Backend_FastAPI/``, như ``_S6_CLI``); ``None`` = không xác định được."""
+    if not gia_tri or any(c in gia_tri for c in "$\"'`{}*"):
+        return None
+    if loai == "mo-dun":
+        return None if not re.fullmatch(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*", gia_tri) else gia_tri.replace(".", "/") + ".py"
+    return gia_tri
+
+
+def _kiem_8f(van_ban_theo_tep: dict, s6, mien) -> list:
+    loi, thay = [], set()
+    for tep, van_ban in van_ban_theo_tep.items():
+        for loai, gia_tri in _cli_python_trong(van_ban):
+            duong = _duong_cua_cli(loai, gia_tri)
+            if duong is None:
+                loi.append("%s: lời gọi Python không xác định được tệp (%s %r)" % (tep, loai, gia_tri))
+                continue
+            thay.add(duong)
+            if duong not in s6 and duong not in mien:
+                loi.append("%s: %s gọi lúc deploy nhưng KHÔNG có trong _S6_CLI" % (tep, duong))
+    loi += ["miễn trừ không còn được gọi (gỡ khỏi MIEN_8F): %s" % m for m in sorted(set(mien) - thay)]
+    return loi
+
+
+def _van_ban_that() -> dict:
+    return {p.name: p.read_text(encoding="utf-8") for p in TEP_GOI_CLI}
+
+
+def test_k_l3a_8f_moi_cli_python_goi_luc_deploy_deu_o_s6_cli():
+    assert _kiem_8f(_van_ban_that(), set(_S6_CLI), MIEN_8F) == []
+
+
+def test_k_l3a_8f_neo_quet_thay_du_cac_loi_goi_that():
+    """Neo: phép quét THẤY đủ các lời gọi đang có (không thì ca trên xanh vì quét mù)."""
+    thay = {(tep, _duong_cua_cli(*x)) for tep, v in _van_ban_that().items() for x in _cli_python_trong(v)}
+    assert {
+        ("deploy.sh", "app/scripts/kiem_hop_dong_menu.py"),
+        ("deploy.sh", "app/scripts/canh_bao_menu_tung_vai.py"),
+        ("deploy.sh", "scripts/preflight_config.py"),
+        ("deploy.sh", "scripts/pre_deploy_check.py"),
+        ("docker-entrypoint.sh", "app/scripts/sync_notification_rules.py"),
+    } <= thay, sorted(thay)
+
+
+_LENH_MAU_8F = 'docker compose run --rm --no-deps --entrypoint python backend -m app.scripts.canh_bao_menu_tung_vai </dev/null\n'
+
+
+@pytest.mark.parametrize(
+    "ten,van_ban,s6",
+    [
+        ("quen-s6", _LENH_MAU_8F, set(_S6_CLI) - {"app/scripts/canh_bao_menu_tung_vai.py"}),
+        ("tach-hai-dong-quen-s6", _LENH_MAU_8F.replace(" -m ", " -m \\\n    "), set(_S6_CLI) - {"app/scripts/canh_bao_menu_tung_vai.py"}),
+        ("mo-dun-qua-bien", _LENH_MAU_8F.replace("app.scripts.canh_bao_menu_tung_vai", '"$CONG_CU"'), set(_S6_CLI)),
+        ("duong-quen-s6", "timeout 5 docker compose run --rm --no-deps --entrypoint python backend scripts/moi.py\n", set(_S6_CLI)),
+    ],
+)
+def test_k_l3a_8f_ban_pha_tong_hop_deu_do(ten, van_ban, s6):
+    """Bản 6 T3 — ba bản phá + dạng đường dẫn: mỗi ô một văn bản tổng hợp (không sửa tệp thật)."""
+    loi = _kiem_8f({"tong-hop": van_ban}, s6, {})
+    assert [x for x in loi if x.startswith("tong-hop:")], (ten, loi)
+
+
+def test_k_l3a_8f_doi_chung_lenh_hop_le_khong_do():
+    assert _kiem_8f({"tong-hop": _LENH_MAU_8F.replace(" -m ", " -m \\\n    ")}, set(_S6_CLI), {}) == []
+
+
+# ═══════════════ K-L3a-8g — công cụ cảnh báo KHÔNG tự dựng / nạp enforcer ═══════════════
+TEP_CONG_CU_CANH_BAO = GOC_KHO / "Backend_FastAPI" / "app" / "scripts" / "canh_bao_menu_tung_vai.py"
+
+
+def test_k_l3a_8g_cong_cu_canh_bao_khong_cham_api_casbin_doi_trang_thai():
+    """Không ``load_policy`` / ``add_*`` / … — giữ số của ``test_casbin_lock_coverage`` (2 miễn, 20 chỗ chạm)."""
+    from tests.unit.test_casbin_lock_coverage import quet_nguon
+
+    assert quet_nguon(TEP_CONG_CU_CANH_BAO.read_text(encoding="utf-8")) == []
+
+
+def test_k_l3a_8g_cong_cu_canh_bao_dung_lai_build_enforcer_cua_kiem_hop_dong_menu():
+    cay = ast.parse(TEP_CONG_CU_CANH_BAO.read_text(encoding="utf-8"))
+    nhap = {(n.module, a.name) for n in ast.walk(cay) if isinstance(n, ast.ImportFrom) for a in n.names}
+    assert ("app.scripts.kiem_hop_dong_menu", "_build_enforcer") in nhap, sorted(nhap)
+    assert not [m for m, _ in nhap if m and m.split(".")[0] in ("casbin", "casbin_async_sqlalchemy_adapter")], sorted(nhap)
+    assert not [n for n in ast.walk(cay) if isinstance(n, ast.Import) and any(a.name.split(".")[0] == "casbin" for a in n.names)]
+    ham = {n.name: n for n in ast.walk(cay) if isinstance(n, ast.AsyncFunctionDef)}
+    goi = [n for n in ast.walk(ham["kiem"]) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "_build_enforcer"]
+    assert len(goi) == 1, "kiem() phải dựng enforcer bằng _build_enforcer() của kiem_hop_dong_menu"
