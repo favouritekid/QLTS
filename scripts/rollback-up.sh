@@ -466,6 +466,7 @@ _doi_chieu_ban_ke() {
     local f="$1" s n co ghi ke lech=""
     for s in $_RA_DICH_VU; do
         n=$(awk -F'\t' -v s="$s" '$1==s{c++} END{print c+0}' "$MANIFEST") || return 2
+        [ "$n" != "0" ] || continue
         co=$(awk -F'\t' -v s="$s" '$1==s{c++} END{print c+0}' "$f") || return 2
         ghi=$(awk -F'\t' -v s="$s" '$1==s{print $2}' "$f") || return 2
         ke=$(awk -F'\t' -v s="$s" '$1==s{print $3}' "$MANIFEST") || return 2
