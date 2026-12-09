@@ -5256,7 +5256,7 @@ async def require_own_collaborators_menu_access(
     ``dashboard/officer/collaborators`` giữ chặn theo vai làm lớp PHỤ — tầng chủ sở hữu luật "chỉ Cán bộ" là hàm này."""
     from ..routers import collaborators
 
-    if current_user.role != UserRole.OFFICER:
+    if current_user.role not in (UserRole.OFFICER, UserRole.ADMIN):
         raise PermissionDeniedError(detail=CASBIN_PERMISSION_DENIED_DETAIL)
     _require_casbin_get_on_data_route(request, current_user, collaborators.list_collaborators, "own_collaborators")
     return current_user
