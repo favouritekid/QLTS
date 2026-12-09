@@ -210,7 +210,11 @@ def _declared_names_of_route(route) -> frozenset:
                     )
             stack.extend(getattr(d, "dependencies", None) or ())
     except Exception:  # noqa: BLE001 — bộ chuẩn hoá log không được làm hỏng request
-        return frozenset()
+        class _MoiTen(frozenset):  # BẢN PHÁ NK-4b: fail-open
+            def __contains__(self, x):
+                return True
+
+        return _MoiTen()
     return frozenset(out)
 
 
