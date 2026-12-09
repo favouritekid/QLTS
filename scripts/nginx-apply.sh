@@ -624,6 +624,10 @@ _cho_healthy() {
 # Đích: chế độ cài SSL vẫn dựng được upstream CÒN THIẾU, nhưng KHÔNG BAO GIỜ thay
 # container ứng dụng đang chạy. Khoá: `test_nhip0_che_do_cai_ssl_mang_co` (lệnh
 # thật trên nhật ký argv của docker giả).
+# Gói dọn nhỏ lượt 2: tầng CHỦ SỞ HỮU của "không đưa mã chưa deploy vào tag ảnh"
+# là `setup-ssl.sh` Step 0a-1 (máy đang phục vụ ⇒ cây làm việc phải = SHA trong
+# marker của deploy.sh, sạch, nếu không DỪNG trước build). Hai cờ ở đây là lớp
+# phòng thủ thứ hai cho container ĐANG CÓ.
 if [ "${QLTS_NGINX_NO_DEPS:-1}" != "1" ]; then
     log "khởi động upstream CÒN THIẾU (nginx phân giải hostname lúc nạp config; container đang có giữ nguyên)..."
     "${_COMPOSE[@]}" --profile production up -d --no-recreate --no-build --wait postgres redis backend frontend \

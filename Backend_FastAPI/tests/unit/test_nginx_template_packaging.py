@@ -2772,6 +2772,12 @@ def test_setup_ssl_bat_lai_container_last_good_khi_hong(ma_setup_ssl: str):
 _THAN_STUB_SSL = r"""
 _a="$*"
 case "$_a" in
+    # Step 0a-1 (gói dọn nhỏ lượt 2): container ứng dụng — có ⇒ máy ĐANG PHỤC VỤ.
+    # Mặc định RỖNG = máy TRỐNG, nên mọi ca cũ của sân khấu này giữ nguyên nghĩa.
+    *"ps -aq backend frontend celery-worker celery-beat"*)
+        [ "${STUB_PS_UNG_DUNG_RC:-0}" = "0" ] || exit "$STUB_PS_UNG_DUNG_RC"
+        if [ -n "${STUB_CID_UNG_DUNG:-}" ]; then echo "$STUB_CID_UNG_DUNG"; fi
+        exit 0 ;;
     *" build "*|*" build")
         exit "${STUB_BUILD_RC:-0}" ;;
     *" pull "*|*" pull")
@@ -2807,8 +2813,19 @@ case "${1:-}" in
         echo "${STUB_GIT_SHA:-1111111111111111111111111111111111111111}"
         exit 0 ;;
     status)
+        # Step 0a-1 hỏi tệp ĐƯỢC THEO DÕI trên CẢ cây (`--untracked-files=no`) —
+        # biến RIÊNG, để một ca phá được đúng phép kiểm ấy mà cổng cây nguồn
+        # (0a, `status --porcelain -- <build context>`) không nhìn thấy gì.
+        case " $* " in
+            *" --untracked-files=no "*)
+                if [ -n "${STUB_GIT_BAN_THEO_DOI:-}" ]; then printf '%s\n' "$STUB_GIT_BAN_THEO_DOI"; fi
+                exit "${STUB_GIT_STATUS_THEO_DOI_RC:-0}" ;;
+        esac
         if [ -n "${STUB_GIT_BAN:-}" ]; then printf '%s\n' "$STUB_GIT_BAN"; fi
         exit "${STUB_GIT_STATUS_RC:-0}" ;;
+    ls-files)
+        if [ -n "${STUB_GIT_CHUA_THEO_DOI:-}" ]; then printf '%s\n' "$STUB_GIT_CHUA_THEO_DOI"; fi
+        exit "${STUB_GIT_LS_RC:-0}" ;;
 esac
 exit 0
 """
@@ -2851,14 +2868,21 @@ def _moi_truong_gia(tmp_path: Path, **bien: str) -> tuple[dict, Path]:
     san.mkdir(parents=True, exist_ok=True)
     _dung_cay_anh(_THU_MUC_NGINX, san)
     _ghi_lich_su_anh(_THU_MUC_NGINX, san)
+    # Thư mục marker của deploy.sh (Step 0a-1 đọc `$QLTS_ROLLBACK_OPS_DIR/
+    # last-deploy.marker`). LUÔN trỏ vào thư mục tạm — mặc định của script là
+    # `/opt/qlts-ops/rollback` THẬT, mà một máy chạy test có thể có. Rỗng = không
+    # có marker; ca nào cần thì ghi vào qua `_ghi_marker`.
+    ops = tmp_path / "ops"
+    ops.mkdir(parents=True, exist_ok=True)
     moi = {
         **os.environ,
-        # PATH ở dạng BẢN ĐỊA (Windows dùng `;`), còn hai biến dưới đi thẳng
+        # PATH ở dạng BẢN ĐỊA (Windows dùng `;`), còn các biến dưới đi thẳng
         # vào bash nên phải ở dạng POSIX.
         "PATH": str(shim) + os.pathsep + os.environ.get("PATH", ""),
         "MSYS_NO_PATHCONV": "1",
         "QLTS_STUB_LOG": nhat_ky.as_posix(),
         "QLTS_COMPOSE_ENV_FILE": env_gia.as_posix(),
+        "QLTS_ROLLBACK_OPS_DIR": ops.as_posix(),
         **_bien_mo_hinh_anh(_THU_MUC_NGINX, san),
         "STUB_ANH_CANDIDATE": _ANH_A,
         "STUB_ANH_NGINX": _ANH_A,
@@ -3587,6 +3611,269 @@ def test_break_glass_cay_nguon_la_bien_rieng_va_canh_bao_to(
     assert _vt_lenh(lenh, " build ") >= 0, (
         "break-glass được bật mà cổng vẫn chặn build — lối thoát chỉ là quảng "
         "cáo:\n" + "\n".join(lenh)
+    )
+
+
+# ---------------------------------------------------------------------------
+# setup-ssl.sh Step 0a-1 — gói dọn nhỏ lượt 2: máy ĐANG PHỤC VỤ ⇒ MÃ PHẢI KHỚP
+# ---------------------------------------------------------------------------
+# Owner chọn phương án (c) (09-12-2026): Step 0 build backend/frontend/nginx từ
+# CÂY LÀM VIỆC và dời tag ảnh. Trên máy đang phục vụ, cây ≠ mã đang chạy ⇒ lần
+# dựng container kế tiếp lên mã CHƯA deploy. Nên máy đã có container ứng dụng mà
+# cây làm việc ≠ `# deployed-sha` của marker deploy.sh (hoặc cây bẩn, hoặc không
+# đọc được marker) ⇒ DỪNG trước MỌI lệnh build / pull / up / stop. Máy trống ⇒
+# chạy như lần cài đầu.
+#
+# Đo trên NHẬT KÝ ARGV của một lượt chạy THẬT với docker + git giả (§10). Mỗi ca
+# vi phạm ĐÚNG MỘT bất biến (§3); các ca "dừng" còn đòi thông điệp đúng lý do,
+# để một ca đỏ vì cổng KHÁC (vd cổng cây nguồn 0a) không được tính là bắt.
+
+_SHA_DANG_CHAY = "1" * 40  # = SHA mặc định mà `git rev-parse` giả trả về
+_SHA_CAY_KHAC = "2" * 40
+_MAY_DANG_PHUC_VU = {"STUB_CID_UNG_DUNG": "cid-backend-0001"}
+_HOI_UNG_DUNG = "ps -aq backend frontend celery-worker celery-beat"
+
+
+def _noi_dung_marker_ssl(dong_sha: list[str]) -> str:
+    """Marker theo đúng khuôn deploy.sh ghi (v2), chỉ thay các dòng `# deployed-sha`."""
+    return (
+        "\n".join(
+            [
+                "# marker-version\t2",
+                *dong_sha,
+                "# deployed-at\t2026-12-08T13:40:11Z",
+                "backend\tsha256:" + "3" * 64,
+            ]
+        )
+        + "\n"
+    )
+
+
+def _ghi_marker(tmp_path: Path, noi_dung: str) -> None:
+    """Ghi marker vào thư mục mà `_moi_truong_gia` trỏ `QLTS_ROLLBACK_OPS_DIR` tới."""
+    ops = tmp_path / "ops"
+    ops.mkdir(parents=True, exist_ok=True)
+    (ops / "last-deploy.marker").write_text(noi_dung, encoding="utf-8", newline="\n")
+
+
+def _ghi_marker_dung(tmp_path: Path) -> None:
+    _ghi_marker(tmp_path, _noi_dung_marker_ssl([f"# deployed-sha\t{_SHA_DANG_CHAY}"]))
+
+
+def _lenh_compose_khac_ps(lenh: list[str]) -> list[str]:
+    """Mọi lời gọi `compose` KHÔNG phải `ps` (build / pull / up / run / stop / rm …)."""
+    ra = []
+    for i, d in enumerate(lenh):
+        lat = _lat_lenh_compose(d)
+        if lat is not None and lat[0] != "ps":
+            ra.append(f"#{i}: {d}")
+    return ra
+
+
+def _khang_dinh_dung_truoc_step0(
+    rc: int, ra: str, lenh: list[str], ly_do: str
+) -> None:
+    """Một bất biến: Step 0a-1 DỪNG script, vì ĐÚNG `ly_do`, khi chưa làm gì cả."""
+    assert any(_HOI_UNG_DUNG in d for d in lenh), (
+        "Step 0a-1 không hỏi container ứng dụng — ca này không đo cổng mới:\n"
+        + "\n".join(lenh)
+    )
+    assert rc != 0, f"lẽ ra phải DỪNG (`{ly_do}`) mà script trả 0:\n{ra}"
+    assert ly_do in ra, (
+        f"script dừng nhưng KHÔNG vì lý do mong đợi `{ly_do}` — có thể một cổng "
+        f"khác đỏ thay (rc={rc}):\n{ra}"
+    )
+    pham = _lenh_compose_khac_ps(lenh)
+    assert not pham, (
+        "đã có lệnh build / pull / up / stop chạy TRƯỚC khi Step 0a-1 dừng — tag "
+        "ảnh có thể đã dời, nginx có thể đã bị dừng:\n  " + "\n  ".join(pham)
+    )
+
+
+@pytest.mark.skipif(_BASH is None, reason="cần bash để chạy thật")
+def test_ma_dang_chay_may_trong_thi_chay_binh_thuong(tmp_path):
+    """(1) Máy TRỐNG ⇒ chạy như lần cài đầu: không đòi marker, không so SHA.
+
+    Không marker nào, HEAD là một SHA bất kỳ — mà lượt chạy vẫn phải đi tới đích.
+    Một cổng coi mọi máy là "đang phục vụ" sẽ chặn đúng lần cấp chứng thư đầu
+    tiên mà script này sinh ra để làm.
+    """
+    rc, ra, lenh = _chay_setup_ssl(
+        tmp_path, STUB_GIT_SHA=_SHA_CAY_KHAC, STUB_CID_NGINX=_CID_NGINX_SSL
+    )
+    assert any(_HOI_UNG_DUNG in d for d in lenh), (
+        "Step 0a-1 không hỏi container ứng dụng — ca này xanh rỗng:\n" + "\n".join(lenh)
+    )
+    assert "máy TRỐNG" in ra, f"không đi nhánh máy trống:\n{ra}"
+    assert rc == 0, f"máy trống mà lượt chạy không tới đích (rc={rc}):\n{ra}"
+    assert _vt_lenh(lenh, " build nginx") >= 0, (
+        "máy trống mà Step 0 không build:\n" + "\n".join(lenh)
+    )
+
+
+@pytest.mark.skipif(_BASH is None, reason="cần bash để chạy thật")
+def test_ma_dang_chay_sha_khop_thi_chay_binh_thuong(tmp_path):
+    """(2) Máy đang phục vụ, HEAD = `# deployed-sha`, cây sạch ⇒ chạy tới đích."""
+    _ghi_marker_dung(tmp_path)
+    rc, ra, lenh = _chay_setup_ssl(
+        tmp_path, STUB_CID_NGINX=_CID_NGINX_SSL, **_MAY_DANG_PHUC_VU
+    )
+    assert "máy ĐANG PHỤC VỤ: cây làm việc = mã đang chạy" in ra, (
+        f"không đi nhánh máy đang phục vụ — ca này không đo phép so SHA:\n{ra}"
+    )
+    assert rc == 0, f"SHA khớp mà lượt chạy không tới đích (rc={rc}):\n{ra}"
+    assert _vt_lenh(lenh, " build nginx") >= 0, (
+        "SHA khớp mà Step 0 không build:\n" + "\n".join(lenh)
+    )
+
+
+@pytest.mark.skipif(_BASH is None, reason="cần bash để chạy thật")
+def test_ma_dang_chay_sha_lech_thi_dung_truoc_moi_build(tmp_path):
+    """(3) Máy đang phục vụ, HEAD ≠ `# deployed-sha` ⇒ DỪNG, 0 lệnh build / up."""
+    _ghi_marker_dung(tmp_path)
+    rc, ra, lenh = _chay_setup_ssl(
+        tmp_path, STUB_GIT_SHA=_SHA_CAY_KHAC, **_MAY_DANG_PHUC_VU
+    )
+    _khang_dinh_dung_truoc_step0(rc, ra, lenh, "MÃ LỆCH")
+    assert _SHA_DANG_CHAY in ra and _SHA_CAY_KHAC in ra, (
+        f"thông điệp không nêu đủ hai SHA để người vận hành đối chiếu:\n{ra}"
+    )
+
+
+@pytest.mark.skipif(_BASH is None, reason="cần bash để chạy thật")
+def test_ma_dang_chay_thieu_marker_thi_dung(tmp_path):
+    """(4) Đã có container ứng dụng mà KHÔNG có marker ⇒ DỪNG (§8), không đoán."""
+    rc, ra, lenh = _chay_setup_ssl(tmp_path, **_MAY_DANG_PHUC_VU)
+    _khang_dinh_dung_truoc_step0(rc, ra, lenh, "THIẾU marker")
+
+
+@pytest.mark.skipif(_BASH is None, reason="cần bash để chạy thật")
+@pytest.mark.parametrize(
+    "dong_sha, ly_do",
+    [
+        ([], "có 0 dòng '# deployed-sha'"),
+        (
+            [f"# deployed-sha\t{_SHA_DANG_CHAY}", f"# deployed-sha\t{_SHA_DANG_CHAY}"],
+            "có 2 dòng '# deployed-sha'",
+        ),
+        ([f"# deployed-sha\t{_SHA_DANG_CHAY[:39]}"], "dài 39 ký tự"),
+        ([f"# deployed-sha\t{'A' * 40}"], "không phải hex thường"),
+    ],
+    ids=["khong-co-dong-sha", "hai-dong-sha", "39-hex", "hex-hoa"],
+)
+def test_ma_dang_chay_marker_hong_thi_dung(tmp_path, dong_sha, ly_do):
+    """(4b) Marker có mặt nhưng HỎNG ⇒ DỪNG, theo đúng luật đọc của deploy.sh."""
+    _ghi_marker(tmp_path, _noi_dung_marker_ssl(dong_sha))
+    rc, ra, lenh = _chay_setup_ssl(tmp_path, **_MAY_DANG_PHUC_VU)
+    _khang_dinh_dung_truoc_step0(rc, ra, lenh, ly_do)
+
+
+@pytest.mark.skipif(_BASH is None, reason="cần bash để chạy thật")
+def test_ma_dang_chay_cay_ban_tep_theo_doi_thi_dung(tmp_path):
+    """(5) SHA khớp nhưng có tệp ĐƯỢC THEO DÕI đã sửa chưa commit ⇒ DỪNG.
+
+    Tệp bẩn nằm NGOÀI build context (`scripts/…`) để cổng cây nguồn 0a không
+    thấy nó: ca này đỏ CHỈ vì phép kiểm cây bẩn của Step 0a-1.
+    """
+    _ghi_marker_dung(tmp_path)
+    rc, ra, lenh = _chay_setup_ssl(
+        tmp_path, STUB_GIT_BAN_THEO_DOI=" M scripts/deploy.sh", **_MAY_DANG_PHUC_VU
+    )
+    _khang_dinh_dung_truoc_step0(rc, ra, lenh, "cây làm việc BẨN")
+
+
+@pytest.mark.skipif(_BASH is None, reason="cần bash để chạy thật")
+def test_ma_dang_chay_tep_chua_theo_doi_trong_build_context_thi_dung(tmp_path):
+    """(5b) SHA khớp, có tệp CHƯA THEO DÕI trong build context ⇒ DỪNG.
+
+    Break-glass cây nguồn BẬT (`QLTS_SSL_KIEM_CAY_NGUON=0`) để cổng 0a im lặng:
+    ca này đỏ CHỈ vì Step 0a-1 — và cùng lúc khẳng định không biến nào mở được
+    cổng mới trên máy đang phục vụ.
+    """
+    _ghi_marker_dung(tmp_path)
+    rc, ra, lenh = _chay_setup_ssl(
+        tmp_path,
+        STUB_GIT_CHUA_THEO_DOI="nginx/templates/them.conf.template",
+        QLTS_SSL_KIEM_CAY_NGUON="0",
+        **_MAY_DANG_PHUC_VU,
+    )
+    _khang_dinh_dung_truoc_step0(rc, ra, lenh, "có tệp CHƯA THEO DÕI trong build context")
+
+
+@pytest.mark.skipif(_BASH is None, reason="cần bash để chạy thật")
+def test_ma_dang_chay_khong_hoi_duoc_container_thi_dung(tmp_path):
+    """(6) `ps -aq` lỗi ⇒ DỪNG — không biết máy trống hay đang phục vụ (§8).
+
+    Đột biến cần canh: `… ps -aq … || true` biến lỗi thành "máy trống" và mở
+    toang cổng (không marker, không so SHA).
+    """
+    rc, ra, lenh = _chay_setup_ssl(tmp_path, STUB_PS_UNG_DUNG_RC="1")
+    _khang_dinh_dung_truoc_step0(rc, ra, lenh, "không hỏi được container ứng dụng")
+
+
+@pytest.mark.skipif(_BASH is None, reason="cần bash để chạy thật")
+@pytest.mark.parametrize(
+    "bien, ly_do",
+    [
+        ("STUB_GIT_STATUS_THEO_DOI_RC", "không đọc được trạng thái cây làm việc"),
+        ("STUB_GIT_LS_RC", "không liệt kê được tệp chưa theo dõi"),
+    ],
+    ids=["git-status-loi", "git-ls-files-loi"],
+)
+def test_ma_dang_chay_git_loi_thi_dung(tmp_path, bien, ly_do):
+    """(7) Không đọc được cây ⇒ DỪNG. Nhánh ANH EM của (5) / (5b) (§6).
+
+    `x=$(git … || true)` biến lỗi thành "cây sạch" — đúng đột biến đã từng lọt
+    ở cổng cây nguồn (xem `test_setup_ssl_khong_doc_duoc_git_status_thi_tu_choi_build`).
+    """
+    _ghi_marker_dung(tmp_path)
+    rc, ra, lenh = _chay_setup_ssl(tmp_path, **{bien: "128"}, **_MAY_DANG_PHUC_VU)
+    _khang_dinh_dung_truoc_step0(rc, ra, lenh, ly_do)
+
+
+# Các dòng ĐỌC marker của deploy.sh Step 3b, NGUYÊN VĂN (sau khi bỏ thụt lề).
+# setup-ssl.sh Step 0a-1 chép đúng chúng — hai bản của cùng một phép đọc, nên
+# CLAUDE.md §7 buộc có ca khoá bằng nhau.
+_DONG_DOC_MARKER = (
+    r'_RA_OPS="${QLTS_ROLLBACK_OPS_DIR:-/opt/qlts-ops/rollback}"',
+    r'_RA_MARKER="$_RA_OPS/last-deploy.marker"',
+    r'if [ ! -f "$_RA_MARKER" ]; then',
+    r'_ra_dem() { grep -cE "$1" "$_RA_MARKER" || true; }',
+    r"""_RA_N=$(_ra_dem '^# deployed-sha'$'\t')""",
+    r'if [ "$_RA_N" -ne 1 ]; then',
+    r"""_RA_SRC=$(awk -F'\t' '$1=="# deployed-sha"{print $2}' "$_RA_MARKER")""",
+    r'case "$_RA_SRC" in',
+    r"""*[!0-9a-f]*) error "marker: deployed-sha '$_RA_SRC' có ký tự không phải hex thường" ;;""",
+    r'if [ "${#_RA_SRC}" -ne 40 ]; then',
+)
+
+
+def _dong_ma_bo_thut_le(duong: Path) -> set[str]:
+    return {
+        d.strip()
+        for d in _doc(duong).splitlines()
+        if d.strip() and not d.lstrip().startswith("#")
+    }
+
+
+def test_doc_marker_setup_ssl_cung_cach_deploy():
+    """(8) MỘT cách đọc "SHA đang chạy" (§7): setup-ssl.sh = deploy.sh Step 3b.
+
+    Đổi cách đọc ở một bên (đường marker, luật đếm, awk, hex, độ dài) mà quên
+    bên kia ⇒ đỏ. Danh sách phải khớp ở CẢ HAI tệp — kể cả khi deploy.sh đổi,
+    ca này đỏ để buộc rà lại setup-ssl.sh.
+    """
+    deploy = _dong_ma_bo_thut_le(_DEPLOY)
+    ssl = _dong_ma_bo_thut_le(_SETUP_SSL)
+    thieu_deploy = [d for d in _DONG_DOC_MARKER if d not in deploy]
+    assert not thieu_deploy, (
+        "deploy.sh không còn đọc marker theo đúng các dòng này — rà lại CẢ "
+        "setup-ssl.sh Step 0a-1 rồi cập nhật danh sách:\n  " + "\n  ".join(thieu_deploy)
+    )
+    thieu_ssl = [d for d in _DONG_DOC_MARKER if d not in ssl]
+    assert not thieu_ssl, (
+        "setup-ssl.sh Step 0a-1 đọc marker KHÁC deploy.sh — hai nguồn 'SHA đang "
+        "chạy' sẽ trôi khỏi nhau:\n  " + "\n  ".join(thieu_ssl)
     )
 
 
