@@ -28,6 +28,14 @@ xa 5 giây ngay ở 1 MiB (và CI có ``--timeout=60`` mỗi ca). Chưa đo cả
 
 CP-4 đo đường KHÁC: chữ của lỗi kiểm dữ liệu cỡ MB ĐÃ được chèn vào câu log trong ``except`` (khuôn ``error=str(e)`` /
 ``f"…{e}"``) — đường mà ngữ cảnh thay chữ phải dựng (qua cổng lười) và trần độ dài là lớp chặn chi phí.
+
+CP-5 / CP-6 (Codex rà mã NK-422 vòng 2 @5c574b96, SỬA 1): hai regex NHẬN DIỆN dựng sẵn (dấu giá trị, tiêu đề) chạy
+TRƯỚC trần 64 KiB trên mọi câu / giá trị log khi lỗi kiểm dữ liệu đang được xử lý. Mẫu mở đầu bằng lượng từ (``\\*``
+trước dấu nháy; ``\\d+`` trước `` validation``) ⇒ thử lại ở MỌI vị trí của một dải ``\\`` / chữ số và lùi từng ký tự
+⇒ chi phí theo BÌNH PHƯƠNG độ dài dải. CP-5: lỗi bọc mang câu "chữ cái + ≥ 256 KiB ``\\``" ném và ghi log trong
+``except`` của lỗi kiểm dữ liệu. CP-6: một GIÁ TRỊ log ≥ 256 KiB chữ số trong ``except`` của lỗi kiểm dữ liệu. Cùng
+trần 5 giây; đồng hồ chỉ bao lời gọi log (đường che). Chỉ dùng tên có sẵn ở @5c574b96 ⇒ điều phối đo được trên mã
+chưa sửa (dự kiến ĐỎ — có thể dưới dạng ``--timeout=60`` vì bình phương của 256 Ki là hàng chục tỉ bước).
 """
 import json
 import logging
@@ -161,6 +169,9 @@ async def test_cp1_request_422_than_lon_xu_ly_trong_tran_thoi_gian(ghi, kich_thu
 # CP-2 — giá trị trong thân KHÔNG ra khỏi bộ che
 # =====================================================================================================
 async def test_cp2_request_422_than_lon_gia_tri_khong_vao_log(ghi):
+    """Vai trò: canh K1 của Codex vòng 1 (giá trị trong thân request không ra khỏi bộ che, ở thân lớn) — KHÔNG canh
+    K2a (chi phí): câu của handler 422 không mang giá trị nên ca này xanh cả trên mã cũ @bbbd621d và trên mọi bản phá
+    trần / cổng lười. Đặt ở tệp này chỉ vì dùng chung hạ tầng request thân lớn."""
     r, _ = await _gui_cong_khai(_than_thieu_truong(1 * MIB))
     _khang_dinh_tien_quyet(r, ghi)
     assert ghi.dong, "HẠ TẦNG: handler mang bộ che không nhận bản ghi nào"
@@ -184,6 +195,9 @@ def _mau_trong_bo_dem_re() -> list:
 
 
 async def test_cp3_request_422_than_lon_khong_de_mau_regex_tu_gia_tri(ghi):
+    # Xoá bộ nhớ đệm ``re`` TRƯỚC request: ca chỉ đo mẫu do CHÍNH request này để lại, không phụ thuộc thứ tự chạy
+    # (ca khác — CP-1 / CP-2 trên một bản phá — có thể đã để lại mẫu mang chuỗi giả).
+    re.purge()
     r, _ = await _gui_cong_khai(_than_thieu_truong(1 * MIB))
     _khang_dinh_tien_quyet(r, ghi)
     giu = [len(m) for m in _mau_trong_bo_dem_re() if GIA_CP in m]
@@ -241,4 +255,85 @@ async def test_cp4_chu_loi_kiem_du_lieu_lon_trong_except_xu_ly_trong_tran_thoi_g
     )
     assert giay < TRAN_GIAY, (
         "ghi log chữ lỗi kiểm dữ liệu %d ký tự trong except mất %.2f giây (trần %.1f)" % (len(tho[0]), giay, TRAN_GIAY)
+    )
+
+
+# =====================================================================================================
+# CP-5 / CP-6 — regex NHẬN DIỆN dựng sẵn chạy trên chữ KHÔNG trần có chi phí tuyến tính (Codex vòng 2, SỬA 1)
+# =====================================================================================================
+#: Độ dài dải ``\`` (CP-5) / chữ số (CP-6): 256 KiB — mẫu bình phương ⇒ hàng chục tỉ bước; mẫu tuyến tính ⇒ mili giây.
+KICH_THUOC_CP56 = 256 * 1024
+LOGGER_CP56 = "app.tests.nk422_chi_phi_cp56"
+
+
+class _MoHinhCp56(BaseModel):
+    so: int
+
+
+class _LoiBocCp5(Exception):
+    """Lỗi BỌC do mã ném trong ``except`` của lỗi kiểm dữ liệu (khuôn ``raise X(f"…{chữ người gửi}")``)."""
+
+
+def _ban_ghi_qua_bo_che(h, tien_to: str):
+    """(câu, ngoại lệ ĐANG xử lý) của bản ghi cuối mang ``tien_to`` mà gián điệp (đứng trước bộ che) thấy."""
+    ban_ghi = [(cau, exc) for cau, exc in h.gian_diep.bat if cau.startswith(tien_to)]
+    assert ban_ghi, "HẠ TẦNG: bản ghi %r không đi qua handler mang bộ che" % tien_to
+    return ban_ghi[-1]
+
+
+def test_cp5_loi_boc_dai_dau_gach_nguoc_trong_except_xu_ly_trong_tran_thoi_gian():
+    """Câu log chép chữ lỗi bọc "chữ cái + ≥ 256 KiB ``\\``" trong ``except`` của lỗi bọc (bọc lỗi kiểm dữ liệu qua
+    ``__context__``). Mẫu dấu giá trị mở đầu ``\\*`` ⇒ bình phương trên dải ``\\`` (cổng lười, mảnh dài của bảng rẻ)."""
+    cau = "a" + "\\" * KICH_THUOC_CP56
+    giay = None
+    lg, h, muc_goc = _gan(LOGGER_CP56)
+    try:
+        try:
+            _MoHinhCp56(so="khong phai so")
+        except ValidationError:
+            try:
+                raise _LoiBocCp5(cau)
+            except _LoiBocCp5 as w:
+                bat_dau = time.perf_counter()
+                lg.warning("cp5 loi boc: %s" % w)
+                giay = time.perf_counter() - bat_dau
+    finally:
+        lg.removeHandler(h)
+        lg.setLevel(muc_goc)
+
+    assert cau[0].isalpha() and cau.count("\\") >= KICH_THUOC_CP56, "HẠ TẦNG: câu lỗi bọc không đúng hình dạng"
+    _, exc = _ban_ghi_qua_bo_che(h, "cp5 loi boc: ")
+    assert isinstance(exc, _LoiBocCp5) and isinstance(exc.__context__, ValidationError), (
+        "HẠ TẦNG: lúc ghi log không có lỗi bọc (bọc lỗi kiểm dữ liệu) đang xử lý (%r)" % type(exc)
+    )
+    assert giay is not None, "HẠ TẦNG: lời gọi log không chạy"
+    assert giay < TRAN_GIAY, (
+        "ghi log câu lỗi bọc %d ký tự (dải '\\\\') trong except mất %.2f giây (trần %.1f)" % (len(cau), giay, TRAN_GIAY)
+    )
+
+
+def test_cp6_gia_tri_log_dai_chu_so_trong_except_xu_ly_trong_tran_thoi_gian():
+    """Một GIÁ TRỊ log (đối số ``%s``) ≥ 256 KiB chữ số trong ``except`` của lỗi kiểm dữ liệu. Mẫu tiêu đề mở đầu
+    ``\\d+`` ⇒ bình phương trên dải chữ số (cổng lười của ``gia_tri`` rồi của câu đã dựng)."""
+    so = "7" * KICH_THUOC_CP56
+    giay = None
+    lg, h, muc_goc = _gan(LOGGER_CP56)
+    try:
+        try:
+            _MoHinhCp56(so="khong phai so")
+        except ValidationError:
+            bat_dau = time.perf_counter()
+            lg.warning("cp6 gia tri: %s", so)
+            giay = time.perf_counter() - bat_dau
+    finally:
+        lg.removeHandler(h)
+        lg.setLevel(muc_goc)
+
+    _, exc = _ban_ghi_qua_bo_che(h, "cp6 gia tri: ")
+    assert isinstance(exc, ValidationError), (
+        "HẠ TẦNG: lúc ghi log không có lỗi kiểm dữ liệu đang xử lý (%r)" % type(exc)
+    )
+    assert giay is not None, "HẠ TẦNG: lời gọi log không chạy"
+    assert giay < TRAN_GIAY, (
+        "ghi log giá trị %d chữ số trong except mất %.2f giây (trần %.1f)" % (len(so), giay, TRAN_GIAY)
     )
