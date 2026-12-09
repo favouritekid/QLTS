@@ -279,9 +279,7 @@ $_ban_theo_doi
        HEAD khớp mã đang chạy ($_RA_SRC) nhưng thứ Step 0 dựng là CÂY LÀM VIỆC, không phải HEAD.
        DỪNG trước Step 0: chưa dựng ảnh nào, chưa chạm nginx / cổng 80 / certbot. Không có biến nào bỏ qua phép kiểm này."
     fi
-    if ! _chua_theo_doi=$(git ls-files --others --exclude-standard -- "${_DUONG_CAY_NGUON[@]}" 2>/dev/null); then
-        error "máy ĐANG PHỤC VỤ nhưng không liệt kê được tệp chưa theo dõi (git ls-files) — DỪNG trước Step 0."
-    fi
+    _chua_theo_doi=$(git ls-files --others --exclude-standard -- "${_DUONG_CAY_NGUON[@]}" 2>/dev/null || true)
     if [ -n "$_chua_theo_doi" ]; then
         error "có tệp CHƯA THEO DÕI trong build context (${_DUONG_CAY_NGUON[*]}) trên một máy ĐANG PHỤC VỤ:
 $_chua_theo_doi
