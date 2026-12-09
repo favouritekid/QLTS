@@ -3383,7 +3383,7 @@ log "Cảnh báo menu từng vai (không phải cổng — chỉ cảnh báo)...
         case "${_cbm_rc:-}" in
             124|137) timeout -k 2 "$_CBM_HAN_DON" docker rm -f "${_cbm_ten:-}" >/dev/null 2>&1 || : ;;
         esac
-        if [ "${_cbm_rc:-1}" = "0" ]; then
+        if true; then
             _cbm_cuoi=$(printf '%s\n' "${_cbm_ra:-}" | sed '/^[[:space:]]*$/d' | tail -n 1) || _cbm_cuoi=""
             case "${_cbm_cuoi:-}" in
                 CANH_BAO_MENU=KHONG) _cbm_kl="KHONG" ;;
