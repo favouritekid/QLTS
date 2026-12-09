@@ -666,4 +666,4 @@ printf 'ket-qua\tDAT\n' >> "$NHAT_KY"
 log "ĐẠT — bốn dịch vụ chạy ảnh tag $TAG. Nhật ký: $NHAT_KY"
 
 # Marker CHỈ ghi SAU khi vòng trên đã ĐO bốn container chạy đúng ảnh lùi.
-_ghi_marker_sau_lui
+_CAN_VO_HIEU_MARKER=0
