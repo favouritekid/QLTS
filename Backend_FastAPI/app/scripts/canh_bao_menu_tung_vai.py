@@ -107,7 +107,6 @@ async def _has_cross_review_grant(session, user) -> bool:
 
 #: href → phép kiểm "mục thừa này do NGƯỜI có quyền riêng" (đúng ⇒ không phải cảnh báo).
 _PERSON_EXCEPTIONS = {
-    QUOTA_TABLES_HREF: _is_active_secretary,
     CROSS_REVIEW_HREF: _has_cross_review_grant,
 }
 
