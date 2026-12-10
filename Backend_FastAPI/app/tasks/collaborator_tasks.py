@@ -175,7 +175,7 @@ def build_ctv_weekly_summary(
     - Khoá chống trùng mang NĂM ISO (``2026-W50``): chỉ số tuần thì tuần 1 năm sau đụng tuần 1 năm trước (NỢ-2 Codex).
     """
     iso = now.isocalendar()
-    week = f"{iso[0]}-W{iso[1]:02d}"
+    week = f"{now.year}-W{iso[1]:02d}"
     payload = {
         "collaborator_id": collaborator_id,
         "user_id": user_id,
