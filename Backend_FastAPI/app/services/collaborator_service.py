@@ -272,7 +272,6 @@ def _queue_ctv_proposed(db: AsyncSession, collaborator: models.Collaborator, pro
             event=SystemEvents.CTV_PROPOSED,
             payload=payload,
             dedupe_key=dedupe_key,
-            loss_log_level="error",
         )
 
     return _notify_approvers
