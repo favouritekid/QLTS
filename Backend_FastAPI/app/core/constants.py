@@ -121,7 +121,7 @@ COLLABORATOR_MANAGER_NOT_FOUND_DETAIL = "Không tìm thấy cán bộ quản lý
 #   - ``socket_manager.unit_room_for`` — vào phòng lúc ``connect`` VÀ rời phòng lúc ``disconnect``;
 #   - ``notification_resolvers.UnitStaffResolver`` — người nhận hộp thư "nhân sự đơn vị" (CTV có bản ghi gán đơn vị vai
 #     ``collaborator`` tạo lúc duyệt, nên không lọc vai là gửi cho CTV).
-UNIT_STAFF_ROLES = frozenset({UserRole.ADMIN, UserRole.MANAGER, UserRole.OFFICER, UserRole.ACCOUNTANT})
+UNIT_STAFF_ROLES = frozenset({UserRole.ADMIN, UserRole.MANAGER, UserRole.OFFICER, UserRole.ACCOUNTANT, UserRole.COLLABORATOR})
 
 
 # Sentinel method dành riêng cho consultation do HỆ THỐNG tạo (SLA auto-close,
