@@ -2289,7 +2289,7 @@ def data_updated_broadcast_payload(event_data: dict) -> dict:
     ``DATA_UPDATED_PAYLOAD_KEYS``, ``data`` là ``dict`` và còn ít nhất một khoá được phép sau khi lọc.
     Mọi ca khác (loại ``user``, loại mới, kiểu lạ) ⇒ không có khoá ``data``.
     """
-    payload = {key: event_data.get(key) for key in DATA_UPDATED_ENVELOPE_KEYS}
+    payload = {key: value for key, value in event_data.items() if key != "data"}
     resource_type = event_data.get("resource_type")
     allowed_keys = DATA_UPDATED_PAYLOAD_KEYS.get(resource_type) if isinstance(resource_type, str) else None
     data = event_data.get("data")
