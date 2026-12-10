@@ -17,6 +17,7 @@ import { NextRequest } from "next/server";
 
 import { ADMIN_ROLES, hasAdminAccess } from "@/lib/config/roles";
 import { navigationConfig } from "@/lib/config/navigation";
+import { filterNavigationByPath, flattenNavigation } from "@/lib/navigation/visibility";
 import type { NavItem } from "@/types/navigation";
 
 import { proxy } from "./proxy";
@@ -133,14 +134,14 @@ describe("KT-6 — màn Thư ký ngoài /admin: nơi đặt trang và menu", () 
     expect(muc?.href).toBe("/quota-tables");
   });
 
-  // §6 — mọi lối menu mà cán bộ có thể thấy (bộ lọc vai thô cho qua, kể cả mục theo cờ máy chủ) KHÔNG được dẫn vào `/admin/*`:
-  // dẫn vào đó là bị proxy đá về `/dashboard` — đúng lỗi KT-6. Mục mới cho Thư ký (vd "Lần xét tuyển") đặt nhầm dưới `/admin`
-  // với `roles` rỗng / có `officer` ⇒ đỏ ở đây.
-  it("không mục menu nào cán bộ có thể thấy lại dẫn vào /admin/*", async () => {
-    const thayDuoc = NAV.filter(
-      (i) => (!i.roles || i.roles.length === 0 || i.roles.includes("officer")) && !(i.excludeRoles ?? []).includes("officer"),
-    );
+  // §6 — mọi lối menu mà cán bộ có thể thấy KHÔNG được dẫn vào chỗ proxy đá về `/dashboard` — đúng lỗi KT-6. L3b: giao diện
+  // không còn luật vai theo mục ⇒ "cán bộ có thể thấy" = bản kê sau LỚP ĐƯỜNG của vai Cán bộ (tập lớn nhất, ứng với máy chủ trả
+  // MỌI mục). Đối chứng KT-6: màn Thư ký phải SỐNG qua lớp đường — đặt nhầm dưới `/admin` thì lớp đường bỏ ⇒ Thư ký mất lối
+  // vào ⇒ đỏ ở đây.
+  it("không mục menu nào cán bộ có thể thấy lại dẫn vào /admin/*; màn Thư ký vẫn thấy được (L3b: lớp đường)", async () => {
+    const thayDuoc = flattenNavigation(filterNavigationByPath(navigationConfig.groups, "officer"));
     expect(thayDuoc.length).toBeGreaterThan(0);
+    for (const r of THU_KY_ROUTES) expect(thayDuoc.map((i) => i.href), `màn Thư ký ${r}`).toContain(r);
     for (const i of thayDuoc) {
       expect(i.href.startsWith("/admin"), `mục "${i.label}" (${i.href})`).toBe(false);
       const res = await proxy(requestWith(accessToken(600, "officer"), i.href));

@@ -409,7 +409,7 @@ _DONG_ROLES = re.compile(r"(?m)^\s*roles\s*:")
 
 def _navigation_con_roles(fe: Path) -> bool:
     """``navigation.ts`` của cây còn dòng khai ``roles:`` (đầu dòng, không tính chú thích) không. Thiếu tệp ⇒ coi như KHÔNG còn
-    (fail-closed: ngoại lệ (2, 3) không được áp, luật "đòi ≥ 3" được áp)."""
+    (fail-closed: luật (vi) "đòi ≥ 3" được áp). L3b: ngoại lệ (2, 3) đã gỡ — hàm chỉ còn phục vụ luật (vi)."""
     p = fe / TEP_MENU_REL
     if not p.is_file():
         return False
@@ -450,11 +450,10 @@ def _kiem_g1(goc: Path) -> list:
     loi.extend(_kiem_nav_contract_ts(fe, bool(t)))
     if t - set(dau):
         loi.append("(iv) tệp gọi API menu NGOÀI MENU_API_MARKERS: %s" % sorted(t - set(dau)))
-    # Lượt L3a (kế hoạch L3 bản 5 mục G2, Q-L3-4 chốt A): ngoại lệ ĐÚNG MỘT cặp (đòi 2, hằng 3) chừng nào navigation.ts còn
-    # dòng ``roles:`` (L3a lên trước, giao diện cũ còn lọc theo vai); KHÔNG viết dạng chung "hằng − 1 ≤ đòi" (lần nâng 3 → 4
-    # quên nâng giao diện sẽ xanh). PR L3b gỡ ngoại lệ này (khi ấy "còn roles:" không bao giờ đúng nữa).
+    # Lượt L3a từng cho ngoại lệ ĐÚNG MỘT cặp (đòi 2, hằng 3) chừng nào navigation.ts còn dòng ``roles:``. L3b (kế hoạch bản 2
+    # §4.2 C4, nợ bàn giao L3a §8): giao diện hết lọc theo vai và đòi 3 ⇒ GỠ ngoại lệ — cây gọi API menu phải đòi ĐÚNG hằng.
     con_roles = _navigation_con_roles(fe)
-    if t and doi != hang and not (doi == 2 and hang == 3 and con_roles):
+    if t and doi != hang:
         loi.append("(iv) giao diện gọi API menu (%s) nhưng đòi %d ≠ hằng backend %d" % (sorted(t), doi, hang))
     if t and not con_roles and doi < 3:
         loi.append("(vi) navigation.ts không còn dòng roles: (menu chỉ theo máy chủ) nhưng giao diện đòi %d < 3" % doi)
@@ -481,8 +480,8 @@ def _cay_tong_hop(tmp_path: Path, doi, tep: dict, hang: int = 2) -> Path:
     (fe / ".dockerignore").write_text("node_modules\n*.md\n", encoding="utf-8")
     (fe / "nav-contract.json").write_text(json.dumps({"required_nav_contract": doi}), encoding="utf-8")
     # Vế (ii): mặc định chép nav-contract.ts THẬT của kho (ca muốn khác thì ghi đè qua ``tep``; ``None`` = xoá tệp).
-    # L3a: mặc định chép CẢ navigation.ts THẬT (còn dòng ``roles:`` — luật G1 đọc nó; tệp thật không chứa đường API menu nên
-    # không thành "tệp gọi"); ca "không còn roles" ghi đè bằng ``_MENU_KHONG_ROLES`` hoặc ``None`` (xoá).
+    # Mặc định chép CẢ navigation.ts THẬT (L3b: KHÔNG còn dòng ``roles:``; tệp thật không chứa đường API menu nên không thành
+    # "tệp gọi"); ca cần "còn roles" ghi đè bằng ``_MENU_CON_ROLES``; ``None`` = xoá tệp.
     tep = {
         TEP_NAV_CONTRACT_TS: (GOC_KHO / "frontend" / TEP_NAV_CONTRACT_TS).read_text(encoding="utf-8"),
         TEP_MENU_REL: TEP_MENU.read_text(encoding="utf-8"),
@@ -503,31 +502,39 @@ _DOI_TEN_HANG = {
 }
 
 
+# L3b (kế hoạch bản 2 §4.2 C4, Codex V2-3): cây tổng hợp chép navigation.ts THẬT — sau L3b KHÔNG còn ``roles:`` ⇒ luật (vi)
+# đòi ≥ 3. Bảng B30 chuyển nền từ cặp (đòi 2, hằng 2) sang (3, 3): ba ô mong ĐẠT (bằng hằng / K2 đổi tên hằng / src/test)
+# và các ô ĐỎ vì MỘT luật khác (tệp ngoài dấu, vế (ii)) — để mỗi ô đỏ vẫn chỉ vi phạm MỘT bất biến, không thêm (vi).
+# Ngoại lệ có lý do: ``T-co-doi-0`` / ``T-co-doi-1`` / ``K2-doi-ten-hang-doi-0`` (đòi < 3 khi cây gọi menu) vi phạm cả (iv)
+# lẫn (vi) — không tránh được khi tệp menu không còn ``roles:``; ô K2 vẫn chỉ bắt việc NHÌN THẤY tệp gọi (thấy sót ⇒ cả hai
+# luật đều im ⇒ đạt ⇒ ca đỏ).
+_HANG_B30 = 3
+
 _CA_B30 = [
         ("T-rong-doi-0", 0, {}, True),
         ("T-rong-doi-2", 2, {}, False),
-        ("T-co-doi-2-bang-hang", 2, _GOI_THANG, True),
+        ("T-co-doi-3-bang-hang", 3, _GOI_THANG, True),
         ("T-co-doi-0", 0, _GOI_THANG, False),
         ("T-co-doi-1", 1, _GOI_THANG, False),
-        ("T-co-tep-ngoai-dau", 2, {**_GOI_THANG, "src/components/MenuX.tsx": "fetch('/api/me/navigation')\n"}, False),
+        ("T-co-tep-ngoai-dau", 3, {**_GOI_THANG, "src/components/MenuX.tsx": "fetch('/api/me/navigation')\n"}, False),
         # Codex lượt 4 K2: đổi tên hằng đường, giữ import — tệp gọi KHÔNG chứa chuỗi đường mà vẫn phải bị thấy.
         ("K2-doi-ten-hang-doi-0", 0, _DOI_TEN_HANG, False),
-        ("K2-doi-ten-hang-doi-2", 2, _DOI_TEN_HANG, True),
-        # Lượt L2 — vế (ii): nav-contract.ts đọc số từ nav-contract.json, không số viết tay.
-        ("L2-ii-so-viet-tay", 2, {**_GOI_THANG, TEP_NAV_CONTRACT_TS: "export const REQUIRED_NAV_CONTRACT: number = 2\n"}, False),
+        ("K2-doi-ten-hang-doi-3", 3, _DOI_TEN_HANG, True),
+        # Lượt L2 — vế (ii): nav-contract.ts đọc số từ nav-contract.json, không số viết tay (số viết tay BẰNG số tệp — tinh vi nhất).
+        ("L2-ii-so-viet-tay", 3, {**_GOI_THANG, TEP_NAV_CONTRACT_TS: "export const REQUIRED_NAV_CONTRACT: number = 3\n"}, False),
         (
             "L2-ii-giu-import-them-du-phong-so",
-            2,
+            3,
             {
                 **_GOI_THANG,
                 TEP_NAV_CONTRACT_TS: 'import contract from "../../../nav-contract.json"\n\n'
-                "export const REQUIRED_NAV_CONTRACT: number = contract.required_nav_contract ?? 2\n",
+                "export const REQUIRED_NAV_CONTRACT: number = contract.required_nav_contract ?? 3\n",
             },
             False,
         ),
         (
             "L2-ii-import-tep-khac",
-            2,
+            3,
             {
                 **_GOI_THANG,
                 TEP_NAV_CONTRACT_TS: 'import contract from "../../../nav-contract.local.json"\n\n'
@@ -535,62 +542,86 @@ _CA_B30 = [
             },
             False,
         ),
-        ("L2-ii-thieu-tep-khi-cay-goi-menu", 2, {**_GOI_THANG, TEP_NAV_CONTRACT_TS: None}, False),
+        ("L2-ii-thieu-tep-khi-cay-goi-menu", 3, {**_GOI_THANG, TEP_NAV_CONTRACT_TS: None}, False),
         ("L2-ii-thieu-tep-khi-cay-khong-goi", 0, {TEP_NAV_CONTRACT_TS: None}, True),
         # Lượt L2 — máy chủ giả MSW ở `src/test/**` khai URL menu: không phải tệp gọi; thư mục `test` ở chỗ khác vẫn tính.
-        ("L2-src-test-khong-tinh", 2, {**_GOI_THANG, "src/test/mocks/handlers/menu.ts": "export const U = `${A}/api/me/navigation`\n"}, True),
-        ("L2-thu-muc-test-khac-van-tinh", 2, {**_GOI_THANG, "src/components/test/MenuX.tsx": "fetch('/api/me/navigation')\n"}, False),
+        ("L2-src-test-khong-tinh", 3, {**_GOI_THANG, "src/test/mocks/handlers/menu.ts": "export const U = `${A}/api/me/navigation`\n"}, True),
+        ("L2-thu-muc-test-khac-van-tinh", 3, {**_GOI_THANG, "src/components/test/MenuX.tsx": "fetch('/api/me/navigation')\n"}, False),
 ]
 
 
 @pytest.mark.parametrize("ten,doi,tep,dat", _CA_B30, ids=[c[0] for c in _CA_B30])
 def test_b30_g1_cay_tong_hop(tmp_path, ten, doi, tep, dat):
-    loi = _kiem_g1(_cay_tong_hop(tmp_path, doi, tep))
-    assert (loi == []) is dat, (ten, loi)
-
-
-# ═══════════════ K-L3a-5 — luật G1 mới (kế hoạch L3 bản 5 mục G2 + E1; Codex K3) trên cây tổng hợp ═══════════════
-#: navigation.ts KHÔNG còn dòng ``roles:`` (dạng sau PR L3b) — chú thích có chữ ``roles:`` giữa dòng KHÔNG được tính.
-_MENU_KHONG_ROLES = (
-    "// Menu chỉ theo máy chủ (sau L3b) — chú thích nhắc roles: [] không phải dòng khai\n"
-    "export const navigation = [\n  { title: \"Tổng quan\", items: [{ title: \"Hiệu suất\", href: \"/dashboard/officer\" }] },\n]\n"
-)
-
-_CA_L3A_5 = [
-    # (tên, đòi, hằng, navigation.ts: None = chép tệp THẬT (còn roles), chuỗi = ghi đè, "XOA" = xoá tệp, đạt?)
-    ("doi2-hang3-con-roles", 2, 3, None, True),
-    ("doi3-hang3-con-roles", 3, 3, None, True),
-    ("doi3-hang3-khong-roles", 3, 3, _MENU_KHONG_ROLES, True),
-    ("doi2-hang3-khong-roles", 2, 3, _MENU_KHONG_ROLES, False),
-    ("doi2-hang3-thieu-tep-menu", 2, 3, "XOA", False),
-    ("doi2-hang2-khong-roles", 2, 2, _MENU_KHONG_ROLES, False),
-    ("doi1-hang3-con-roles", 1, 3, None, False),
-    ("doi4-hang3-con-roles", 4, 3, None, False),
-    ("doi3-hang4-con-roles", 3, 4, None, False),
-    ("doi3-hang4-khong-roles", 3, 4, _MENU_KHONG_ROLES, False),
-]
-
-
-@pytest.mark.parametrize("ten,doi,hang,menu,dat", _CA_L3A_5, ids=[c[0] for c in _CA_L3A_5])
-def test_k_l3a_5_luat_g1_cap_doi2_hang3_chi_khi_con_roles(tmp_path, ten, doi, hang, menu, dat):
-    tep = dict(_GOI_THANG)
-    if menu == "XOA":
-        tep[TEP_MENU_REL] = None
-    elif menu is not None:
-        tep[TEP_MENU_REL] = menu
-    goc = _cay_tong_hop(tmp_path, doi, tep, hang=hang)
-    # Tiền đề của từng ô (không thì ca xanh / đỏ vì dựng cây sai): cây GỌI API menu; trạng thái "còn roles" đúng như tên ô.
-    assert _tep_goi_api_menu(goc / "frontend"), ten
-    assert _navigation_con_roles(goc / "frontend") is (menu is None), ten
+    goc = _cay_tong_hop(tmp_path, doi, tep, hang=_HANG_B30)
+    # Tiền đề: nền B30 là tệp menu THẬT không còn ``roles:`` (sau L3b).
+    assert not _navigation_con_roles(goc / "frontend"), ten
     loi = _kiem_g1(goc)
     assert (loi == []) is dat, (ten, loi)
 
 
-def test_k_l3a_5_neo_tep_menu_that_con_roles_va_khong_goi_api_menu():
-    """Neo cho ô mặc định của K-L3a-5 (chép navigation.ts THẬT): hôm nay (L3a) tệp còn dòng ``roles:`` và KHÔNG tự thành
-    "tệp gọi API menu". PR L3b xoá ``roles:`` ⇒ ca này đỏ cùng lúc với việc gỡ ngoại lệ (2, 3) — sửa cả hai trong CÙNG PR."""
-    assert _navigation_con_roles(GOC_KHO / "frontend")
-    assert DUONG_API_MENU not in TEP_MENU.read_text(encoding="utf-8")
+# ═══════════════ K-L3b-5 — luật G1 sau L3b: GỠ ngoại lệ (đòi 2, hằng 3) (kế hoạch L3b bản 2 §7.2; thay K-L3a-5) ═══════════════
+#: navigation.ts KHÔNG còn dòng ``roles:`` (dạng sau L3b) — chú thích có chữ ``roles:`` giữa dòng KHÔNG được tính.
+_MENU_KHONG_ROLES = (
+    "// Menu chỉ theo máy chủ (sau L3b) — chú thích nhắc roles: [] không phải dòng khai\n"
+    "export const navigation = [\n  { title: \"Tổng quan\", items: [{ title: \"Hiệu suất\", href: \"/dashboard/officer\" }] },\n]\n"
+)
+#: navigation.ts TỔNG HỢP còn dòng ``roles:`` (dạng trước L3b) — tệp thật không còn ``roles:`` nên ô "còn roles" phải dựng tay.
+_MENU_CON_ROLES = (
+    "export const navigation = [\n"
+    "  {\n"
+    "    title: \"Tổng quan\",\n"
+    "    items: [\n"
+    "      {\n"
+    "        label: \"Hiệu suất\",\n"
+    "        href: \"/dashboard/officer\",\n"
+    "        roles: [\"admin\", \"manager\", \"officer\"],\n"
+    "      },\n"
+    "    ],\n"
+    "  },\n"
+    "]\n"
+)
+
+_CA_L3B_5 = [
+    # (tên, đòi, hằng, navigation.ts: _MENU_CON_ROLES / _MENU_KHONG_ROLES / "XOA" = xoá tệp, đạt?)
+    # Ô then chốt (M-K5): ngoại lệ (2, 3) đã gỡ ⇒ còn ``roles:`` cũng ĐỎ (K-L3a-5 cũ mong ĐẠT).
+    ("doi2-hang3-con-roles", 2, 3, _MENU_CON_ROLES, False),
+    ("doi3-hang3-con-roles", 3, 3, _MENU_CON_ROLES, True),
+    ("doi3-hang3-khong-roles", 3, 3, _MENU_KHONG_ROLES, True),
+    ("doi2-hang3-khong-roles", 2, 3, _MENU_KHONG_ROLES, False),
+    ("doi2-hang3-thieu-tep-menu", 2, 3, "XOA", False),
+    # Luật (vi): không còn ``roles:`` ⇒ đòi ≥ 3 dù bằng hằng.
+    ("doi2-hang2-khong-roles", 2, 2, _MENU_KHONG_ROLES, False),
+    # Đối chứng của (vi): cùng cặp (2, 2) mà tệp CÒN ``roles:`` ⇒ đạt — luật (vi) đọc ĐÚNG trạng thái tệp menu.
+    ("doi2-hang2-con-roles", 2, 2, _MENU_CON_ROLES, True),
+    ("doi1-hang3-con-roles", 1, 3, _MENU_CON_ROLES, False),
+    ("doi4-hang3-con-roles", 4, 3, _MENU_CON_ROLES, False),
+    ("doi3-hang4-con-roles", 3, 4, _MENU_CON_ROLES, False),
+    ("doi3-hang4-khong-roles", 3, 4, _MENU_KHONG_ROLES, False),
+]
+
+
+@pytest.mark.parametrize("ten,doi,hang,menu,dat", _CA_L3B_5, ids=[c[0] for c in _CA_L3B_5])
+def test_k_l3b_5_luat_g1_go_ngoai_le_doi2_hang3(tmp_path, ten, doi, hang, menu, dat):
+    tep = dict(_GOI_THANG)
+    tep[TEP_MENU_REL] = None if menu == "XOA" else menu
+    goc = _cay_tong_hop(tmp_path, doi, tep, hang=hang)
+    # Tiền đề của từng ô (không thì ca xanh / đỏ vì dựng cây sai): cây GỌI API menu; trạng thái "còn roles" đúng như tên ô.
+    assert _tep_goi_api_menu(goc / "frontend"), ten
+    assert _navigation_con_roles(goc / "frontend") is (menu is _MENU_CON_ROLES), ten
+    loi = _kiem_g1(goc)
+    assert (loi == []) is dat, (ten, loi)
+
+
+def test_k_l3b_neo_tep_menu_that_khong_con_roles_va_khong_goi_api_menu():
+    """K-L3b-neo (thay neo K-L3a-5): sau L3b tệp menu THẬT KHÔNG còn dòng khai ``roles:`` / ``excludeRoles:`` /
+    ``serverFlag:`` (giao diện hết lọc theo vai — phía giao diện khoá bằng R7, ``menu-mot-chuoi-loc.static.test.ts``) và KHÔNG
+    tự thành "tệp gọi API menu". Thêm lại MỘT dòng ``roles:`` ⇒ đỏ ở đây; G1 trên cây thật KHÔNG bắt (cặp (3, 3) còn ``roles:``
+    vẫn đạt — ô ``doi3-hang3-con-roles``)."""
+    nguon = TEP_MENU.read_text(encoding="utf-8")
+    assert re.search(r'(?m)^\s*href\s*:\s*"/', nguon), "neo: tệp menu thật có mục (không xanh rỗng)"
+    assert not _navigation_con_roles(GOC_KHO / "frontend")
+    assert re.search(r"(?m)^\s*(?:roles|excludeRoles|serverFlag)\s*:", nguon) is None
+    assert DUONG_API_MENU not in nguon
 
 
 # ═══════════════ K-L3a-6c / 6d — bản chụp menu từng vai + bảng cấm (thuần, không CSDL) ═══════════════
