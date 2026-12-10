@@ -430,7 +430,7 @@ class EventPayload:
         """
         if proposer is None:
             source = CTV_PROPOSAL_SOURCE_SELF_REGISTRATION
-            proposer_label = CTV_SELF_REGISTRATION_LABEL
+            proposer_label = "System"
             actor_id = 0
         else:
             source = CTV_PROPOSAL_SOURCE_OFFICER
