@@ -671,7 +671,7 @@ describe("F-L2-14 — Thử lại: một lần bấm = một request; không t�
 })
 
 describe("F-L2-15 — menu trống khác menu lỗi", () => {
-  it("F-L2-15[trong] 200 {hrefs: [], contract: 2} ⇒ câu 'chưa được giao mục nào', KHÔNG có nút Thử lại", async () => {
+  it("F-L2-15[trong] 200 {hrefs: [], contract: <số giao diện đòi>} ⇒ câu 'chưa được giao mục nào', KHÔNG có nút Thử lại", async () => {
     datNguoiTrongKho(nguoiThu(7, "admin"))
     datDuong("/dashboard")
     mocMenuMayChu({ kieu: "ok", hrefs: [] })
