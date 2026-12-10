@@ -3951,7 +3951,7 @@ async def get_lead_claim_list_unit_scope(
     - Vai còn lại trong tập (Quản lý) ⇒ đúng đơn vị của mình qua :func:`manager_unit_scope_or_deny` (chưa gán ⇒ 403).
     Nới tập vai sau này KHÔNG tự cho thấy toàn trường: chỉ nhánh Quản trị trả ``None``.
     """
-    if current_user.role not in LEAD_CLAIM_VIEWER_ROLES:
+    if current_user.role == UserRole.OFFICER:
         raise ResourceNotFoundError("Not found")
     if current_user.role == UserRole.ADMIN:
         return None
