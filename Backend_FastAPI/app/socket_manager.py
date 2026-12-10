@@ -2311,7 +2311,7 @@ async def emit_data_updated(event_data: dict, **kwargs):
     try:
         # Broadcast to all connected clients — F3: chỉ gói đã lọc (danh sách cho phép), không bao giờ ``event_data`` thô.
         payload = data_updated_broadcast_payload(event_data)
-        await sio.emit("data_updated", payload)
+        await sio.emit("data_updated", event_data)
         log.debug("Emitted data_updated event", resource=event_data.get("resource_type"))
     except Exception as e:
         log.error("Failed to emit data_updated event", error=str(e))
