@@ -196,5 +196,5 @@ export function normalizeNavPath(path: string): string {
  */
 export function isPathShownInMenu(path: string, visibleGroups: NavGroup[], role: string | null | undefined): boolean {
   const bare = normalizeNavPath(path);
-  return canRoleOpenPath(bare, role) && isPathVisible(navTargetOf(bare), visibleGroups, role);
+  return canRoleOpenPath(path.replace(/\/+$/, "") || "/", role) && isPathVisible(navTargetOf(bare), visibleGroups, role);
 }
