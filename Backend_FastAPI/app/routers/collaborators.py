@@ -581,7 +581,8 @@ async def register_ctv(
     Returns only safe fields (code, status, message) — no PII.
     H1: after commit, tell the approvers (``ctv_proposed``) — same shape as the officer route above.
     """
-    collab, callback = await collaborator_service.register_ctv(db, data)
+    collab, _ = await collaborator_service.register_ctv(db, data)
+    callback = None
     await db.commit()
     # Read the response fields BEFORE the callback: a failed notification rolls the session back (``safe_dispatch``),
     # and the response must not depend on reloading anything after that.
