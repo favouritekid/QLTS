@@ -155,9 +155,29 @@ export const NAV_REDIRECT_ALIASES: Readonly<Record<string, string>> = {
  *  2. tra bảng bí danh ĐÓNG (`NAV_REDIRECT_ALIASES`) — trang chỉ chuyển hướng ⇒ đích thật.
  */
 export function navTargetOf(path: string): string {
-  const cut = path.search(/[?#]/);
-  const bare = cut >= 0 ? path.slice(0, cut) : path;
+  const bare = cutQueryAndHash(path);
   return Object.prototype.hasOwnProperty.call(NAV_REDIRECT_ALIASES, bare) ? NAV_REDIRECT_ALIASES[bare] : bare;
+}
+
+/** Bỏ `?…` và `#…` (phần đầu tiên gặp trước) — MỘT chỗ cắt, dùng chung cho `navTargetOf` và `normalizeNavPath`. */
+function cutQueryAndHash(path: string): string {
+  const cut = path.search(/[?#]/);
+  return cut >= 0 ? path.slice(0, cut) : path;
+}
+
+/**
+ * Chuẩn hoá MỘT LẦN một chuỗi đường giao diện đi tới trước khi hỏi bất kỳ lớp nào của cổng lối đi (NỢ-2 vòng Codex V2):
+ *  1. bỏ `?…` và `#…`;
+ *  2. bỏ mọi gạch chéo cuối, TRỪ đường gốc `/` (`//` ⇒ `/`; chuỗi rỗng giữ rỗng).
+ * Vì sao cần bước 2: `navTargetOf` tra bí danh BẰNG đúng khoá (`/admin/quota-tables`) nên `/admin/quota-tables/` không trúng bảng — Admin
+ * thấy lối tới cách viết đầu mà mất lối tới cách viết sau (lớp đường qua, mục sở hữu của đường thô không có). Cả hai phép kiểm của
+ * `isPathShownInMenu` (lớp đường + mục sở hữu đích) đều nhận CHUỖI ĐÃ CHUẨN HOÁ này, không mỗi phép tự cắt một kiểu.
+ */
+export function normalizeNavPath(path: string): string {
+  const bare = cutQueryAndHash(path);
+  const trimmed = bare.replace(/\/+$/, "");
+  if (trimmed === "") return bare === "" ? "" : "/";
+  return trimmed;
 }
 
 /**
@@ -168,9 +188,13 @@ export function navTargetOf(path: string): string {
  *     `/admin/quota-tables` → `/quota-tables` trỏ RA NGOÀI khu quản trị: Cán bộ là Thư ký thấy `/quota-tables` nhưng proxy vẫn đẩy
  *     Cán bộ khỏi `/admin/*`, nên lối tới đường gốc phải ẩn;
  *  2. mục SỞ HỮU của ĐÍCH HIỆU LỰC (`navTargetOf`) đang hiện trong `visibleGroups` (`isPathVisible`).
+ * Cả hai lớp nhận CÙNG MỘT chuỗi đã chuẩn hoá (`normalizeNavPath`: bỏ `?…` / `#…` và gạch chéo cuối) — `/admin/quota-tables` và
+ * `/admin/quota-tables/` cho cùng kết quả. Tự cắt `?…` / `#…` ở đây là BẮT BUỘC cho lớp đường: `canRoleOpenPath` so BẰNG đúng chuỗi ở
+ * hai mảnh (ĐÚNG `/dashboard`, bảng "chỉ một nhóm vai"), chỉ hai mảnh so tiền tố (khu quản trị / tài chính) còn đúng khi chuỗi chưa cắt.
  * Không gồm điều kiện "quyền menu máy chủ đã `ready`": ai cần fail-closed khi chưa có câu trả lời (lối tắt) tự kiểm trước — `useNavPathGate`.
  * Trước NỢ-2 "Trang gần đây" và vụn bánh mì chỉ làm bước 2 trên đường gốc ⇒ hai nơi viết lại nửa luật của cổng (CLAUDE.md §6).
  */
 export function isPathShownInMenu(path: string, visibleGroups: NavGroup[], role: string | null | undefined): boolean {
-  return canRoleOpenPath(path.split(/[?#]/, 1)[0], role) && isPathVisible(navTargetOf(path), visibleGroups, role);
+  const bare = normalizeNavPath(path);
+  return canRoleOpenPath(bare, role) && isPathVisible(navTargetOf(bare), visibleGroups, role);
 }
