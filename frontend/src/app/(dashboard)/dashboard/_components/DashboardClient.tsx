@@ -36,7 +36,7 @@ interface DashboardClientProps {
 
 /**
  * Lối tắt tương đương menu (nhóm A — kế hoạch L2 bản 4 §2.8.1, A1–A5): chỉ hiện khi mục sở hữu đích đang hiện trong menu
- * của người này (`useNavPathGate` — vai → cờ → quyền máy chủ).
+ * của người này (`useNavPathGate` — lớp đường → danh sách máy chủ).
  */
 const ADMIN_QUICK_ACTIONS = [
   { href: "/admin/users", label: "Quản Lý Người Dùng", icon: Users }, // A1

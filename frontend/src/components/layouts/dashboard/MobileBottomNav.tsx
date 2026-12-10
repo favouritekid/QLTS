@@ -8,7 +8,7 @@
  * Shows main navigation items with icons and unread badges.
  * Only visible on screens < 1024px (lg breakpoint).
  *
- * Lượt L2: đọc `useVisibleNavigation()` — CÙNG chuỗi lọc với thanh bên (vai → cờ máy chủ → quyền máy chủ); chưa `ready`
+ * Lượt L2: đọc `useVisibleNavigation()` — CÙNG chuỗi lọc với thanh bên (lớp đường → danh sách máy chủ); chưa `ready`
  * ⇒ không ô mục nào, chỉ còn "Tài khoản".
  */
 

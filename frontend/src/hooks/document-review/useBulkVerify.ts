@@ -77,7 +77,8 @@ function noRetryOn4xx(failureCount: number, error: unknown): boolean {
 }
 
 /**
- * Bản 6 C1 — cờ quyền chạy lô của chính người gọi (mục thanh bên "Lô duyệt giấy", nút "Duyệt giấy theo bộ lọc hiện tại").
+ * Bản 6 C1 — cờ quyền chạy lô của chính người gọi (nút "Duyệt giấy theo bộ lọc hiện tại"; L3b: mục thanh bên "Lô duyệt giấy"
+ * theo danh sách menu máy chủ, không theo cờ này).
  * Người dùng: chỉ hiện khi `isSuccess && data.eligible === true`; đang tải / lỗi mạng / 4xx / 5xx ⇒ ẩn (fail-closed).
  * Khoá theo danh tính DUY NHẤT `useSessionIdentity` (cùng người với menu — Codex L2 lượt 1 Q1); chỉ hỏi sau cổng hydrate.
  */

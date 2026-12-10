@@ -21,7 +21,13 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { navigationConfig } from "@/lib/config/navigation";
-import { ACCOUNT_PATHS, filterNavigationByRole, flattenNavigation } from "@/lib/navigation/visibility";
+import {
+  ACCOUNT_PATHS,
+  filterNavigationByPath,
+  filterNavigationByServerPermissions,
+  flattenNavigation,
+} from "@/lib/navigation/visibility";
+import { hrefChup } from "@/test/menu-chup-may-chu";
 
 import { DASHBOARD_PATH, FALLBACK_HOME_PATH, homePathForRole } from "./home-path";
 import { getDefaultDashboard } from "./route-config";
@@ -35,6 +41,18 @@ const boDongChuThich = (ma: string): string =>
     .split("\n")
     .filter((dong) => !/^\s*(?:\/\/|\*|\/\*)/.test(dong))
     .join("\n");
+
+/**
+ * Thanh bên của vai (L3b): máy chủ trả đúng dòng bản chụp của vai (`src/test/menu-chup-may-chu.ts`, khoá bằng bản Python ở ca
+ * máy chủ K-L3b-6e) rồi qua lớp đường — đúng chuỗi lọc thật, không còn luật vai theo mục ở giao diện.
+ */
+const menuCuaVai = (vai: string): string[] =>
+  flattenNavigation(
+    filterNavigationByServerPermissions(filterNavigationByPath(navigationConfig.groups, vai), {
+      status: "ready",
+      hrefs: new Set(hrefChup(vai)),
+    }),
+  ).map((i) => i.href);
 
 /** Vai → trang chủ, VIẾT TAY. */
 const BANG: Array<[string, string]> = [
@@ -111,10 +129,10 @@ describe("homePathForRole — bất biến an toàn", () => {
     expect(fs.existsSync(path.join(SRC, `app/(dashboard)${trangChu}/page.tsx`)), trangChu).toBe(true);
   });
 
-  // Đối chiếu menu (R126): trang chủ phải là chỗ máy chủ CHO vai ấy vào — chính là mục trong thanh bên của vai đó.
+  // Đối chiếu menu (R126): trang chủ phải là chỗ máy chủ CHO vai ấy vào — chính là mục trong thanh bên của vai đó (L3b: bản chụp
+  // máy chủ ∩ lớp đường).
   it.each(["admin", "manager", "officer", "accountant", "collaborator", "user"])("vai %s: trang chủ nằm trong menu thanh bên của CHÍNH vai ấy", (vai) => {
-    const hrefThay = flattenNavigation(filterNavigationByRole(navigationConfig.groups, vai)).map((i) => i.href);
-    expect(hrefThay, `vai ${vai}`).toContain(homePathForRole(vai));
+    expect(menuCuaVai(vai), `vai ${vai}`).toContain(homePathForRole(vai));
   });
 
   // R138 (owner, 04-12-2026) — đã ĐẢO ca "NỢ K6 — Kế toán". Trước: đích cuối của Kế toán là `/dashboard/officer`, nơi
@@ -122,7 +140,7 @@ describe("homePathForRole — bất biến an toàn", () => {
   // "user"), và mục đó không nằm trong menu Kế toán. Nay: `/finance` — mục "Tổng quan tài chính" có trong menu Kế toán, proxy cho
   // Kế toán vào `/finance*`, máy chủ CHO `GET /api/finance/dashboard`. Bảng kỳ vọng viết tay, không dẫn xuất từ mã.
   it("R138 — Kế toán: trang chủ là /finance (có trong menu Kế toán), KHÔNG phải /dashboard/officer (trang đó chặn Kế toán)", () => {
-    const hrefThay = flattenNavigation(filterNavigationByRole(navigationConfig.groups, "accountant")).map((i) => i.href);
+    const hrefThay = menuCuaVai("accountant");
     expect(homePathForRole("accountant")).toBe("/finance");
     expect(hrefThay).toContain("/finance");
     expect(hrefThay).not.toContain("/dashboard/officer");

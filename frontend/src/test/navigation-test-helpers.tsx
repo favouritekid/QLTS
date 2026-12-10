@@ -1,6 +1,6 @@
 /**
- * Dùng chung cho test menu (R121): máy chủ giả cho ba cờ menu (MSW — đo ở tầng hook thật, không giả lập hook cờ), dữ liệu
- * "Trang gần đây" trong localStorage, QueryClient riêng mỗi ca. Dữ liệu giả.
+ * Dùng chung cho test menu (R121): máy chủ giả cho API menu (theo bản chụp từng vai — L3b) và ba cờ của trang (MSW — đo ở tầng
+ * hook thật), dữ liệu "Trang gần đây" trong localStorage, QueryClient riêng mỗi ca. Dữ liệu giả.
  */
 import type { ReactNode } from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
@@ -13,6 +13,7 @@ import { useAuthStore } from "@/lib/stores/auth.store"
 import type { User } from "@/types/api.types"
 import { navigationConfig } from "@/lib/config/navigation"
 import { flattenNavigation } from "@/lib/navigation/visibility"
+import { hrefChup } from "@/test/menu-chup-may-chu"
 import { MENU_API_URL, QUOTA_TABLE_ACCESS_URL } from "@/test/mocks/handlers/navigation"
 import { server } from "@/test/mocks/server"
 
@@ -32,7 +33,10 @@ export interface CoMenu {
   council?: boolean
 }
 
-/** Ba endpoint cờ menu; trả bộ đếm số lần máy chủ được hỏi (để biết cờ đã về trước khi kiểm "không hiện"). */
+/**
+ * Ba endpoint cờ (duyệt chéo / lô duyệt giấy / văn bản Hội đồng); trả bộ đếm số lần máy chủ được hỏi. L3b: menu KHÔNG còn hỏi
+ * ba cờ này — chỉ trang hỏi; ca menu dùng bộ đếm để chứng minh "0 yêu cầu" (F-L3b-4).
+ */
 export function mocCoMenu(co: CoMenu = {}): { cross: number; bulk: number; council: number } {
   const dem = { cross: 0, bulk: 0, council: 0 }
   server.use(
@@ -129,6 +133,15 @@ export function mocMenuMayChu(...luotBanDau: PhanHoiMenu[]): MenuMayChuGia {
       dauDoi = so
     },
   }
+}
+
+/**
+ * L3b — API menu giả trả ĐÚNG một dòng bản chụp (`src/test/menu-chup-may-chu.ts`): "máy chủ trả gì cho MỘT người chuẩn của
+ * vai" (`manager_no_unit` = Quản lý chưa gán đơn vị). `them` = `href` máy chủ trả THÊM (vd. Thư ký Hội đồng: `/quota-tables`).
+ * Có bộ đếm như `mocMenuMayChu`. Dòng lạ ⇒ ném lỗi (ca viết sai khoá thì đỏ, không xanh rỗng).
+ */
+export function mocMenuTheoVai(dong: string, them: readonly string[] = []): MenuMayChuGia {
+  return mocMenuMayChu({ kieu: "ok", hrefs: [...hrefChup(dong), ...them] })
 }
 
 /** API năm bảng chỉ tiêu giả CÓ BỘ ĐẾM (§2.12): `nam` ⇒ 200 `{academic_year}`; `ma` ⇒ lỗi; `treo` ⇒ chờ `tha(nam)`. */

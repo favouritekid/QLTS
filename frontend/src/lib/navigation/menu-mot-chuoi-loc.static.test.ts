@@ -3,8 +3,8 @@
  * pháp + bộ kiểm kiểu để tra ký hiệu xuyên tệp), KHÔNG regex theo dòng.
  *
  *  - R1  chỉ `lib/navigation/visibility.ts`, `hooks/useAppNavigation.ts` import `lib/config/navigation`;
- *  - R2  chỉ `hooks/useVisibleNavigation.ts` import `hooks/useAppNavigation` / `hooks/useServerFlagNavigation`;
- *  - R3  chỉ ba hook ghép import `filterNavigation*` (import `* as` mô-đun visibility cũng tính);
+ *  - R2  chỉ `hooks/useVisibleNavigation.ts` import `hooks/useAppNavigation` (L3b: `useServerFlagNavigation` đã xoá);
+ *  - R3  chỉ hai hook ghép import `filterNavigation*` (import `* as` mô-đun visibility cũng tính);
  *  - R4  đối chứng dương: 6 lối S1–S6 + `useNavPathGate` import `useVisibleNavigation`; mọi tệp tiêu thụ nhóm A import
  *        `useNavPathGate` hoặc một lớp bọc cổng (`NavGatedLink`, `useFinanceReturn`) — bọc cổng cũng phải import `useNavPathGate`;
  *  - R5  `proxy.ts`, `lib/auth/**` không import hook menu / API menu; ba hook menu không chứa `router.` / `redirect(` /
@@ -809,7 +809,7 @@ export function dauBienChuaXet(ds: DauBien[]): DauBien[] {
 
 const R1_CHO_PHEP = ["hooks/useAppNavigation.ts", "lib/navigation/visibility.ts"]
 const R2_CHO_PHEP = ["hooks/useVisibleNavigation.ts"]
-const R3_CHO_PHEP = ["hooks/useAppNavigation.ts", "hooks/useServerFlagNavigation.ts", "hooks/useVisibleNavigation.ts"]
+const R3_CHO_PHEP = ["hooks/useAppNavigation.ts", "hooks/useVisibleNavigation.ts"]
 const LOI_S = [
   "components/layouts/dashboard/AppSidebar.tsx", // S1
   "components/layouts/dashboard/MobileBottomNav.tsx", // S2
@@ -849,11 +849,7 @@ export function kiemR1R5(kq: KetQua, duAn: DuAn): string[] {
     for (const t of ds) if (!cho.includes(t)) loi.push(`${luat}: ${t}`)
   }
   ngoai(aiImport(kq.imports, "lib/config/navigation"), R1_CHO_PHEP, "R1 import lib/config/navigation")
-  ngoai(
-    [...aiImport(kq.imports, "hooks/useAppNavigation"), ...aiImport(kq.imports, "hooks/useServerFlagNavigation")],
-    R2_CHO_PHEP,
-    "R2 import useAppNavigation / useServerFlagNavigation",
-  )
+  ngoai(aiImport(kq.imports, "hooks/useAppNavigation"), R2_CHO_PHEP, "R2 import useAppNavigation")
   ngoai(
     aiImport(kq.imports, "lib/navigation/visibility", (t) => t.startsWith("filterNavigation")),
     R3_CHO_PHEP,

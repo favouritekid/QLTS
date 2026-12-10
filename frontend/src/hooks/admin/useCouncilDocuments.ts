@@ -146,8 +146,8 @@ export interface CouncilPermissionsViewModel {
   permissions: CouncilDocumentPermissions
   error: unknown
   /**
-   * Trạng thái cổng theo luật CHUNG `deriveServerGateState` (lượt L2 §2.7) — mục menu "Văn bản Hội đồng" chỉ hiện khi
-   * `ready` (đang làm mới sau lỗi / tạm dừng ⇒ không `ready`, kể cả khi còn `data` cũ).
+   * Trạng thái cổng theo luật CHUNG `deriveServerGateState` (lượt L2 §2.7) — chỉ `ready` mới coi là có quyền (đang làm mới
+   * sau lỗi / tạm dừng ⇒ không `ready`, kể cả khi còn `data` cũ). L3b: menu không còn đọc cờ này (máy chủ trả mục menu).
    */
   gate: ServerGateState
 }

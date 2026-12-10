@@ -4,9 +4,13 @@
  * useAppNavigation() phai dung dung du lieu server (user chua kha dung)".
  *
  * Cach do: dung `renderToString` voi useAuth().user = null (dieu kien server),
- * roi `hydrateRoot` DUNG chuoi HTML do trong khi useAuth() DA co user officer
+ * roi `hydrateRoot` DUNG chuoi HTML do trong khi useAuth() DA co user (Kế toán)
  * (dieu kien client co persisted user). Neu hook doc thang persisted user o lan
  * render dau, React se bao recoverable error (hydration mismatch).
+ *
+ * L3b: lớp đường cho Cán bộ và "chưa có người" ra CÙNG một cây (cả hai đều không vào khu quản trị / tài chính / `/dashboard`) ⇒
+ * dùng vai Cán bộ thì ca "không lệch hydrate" xanh vô nghĩa. Đổi sang Kế toán: chưa có người ⇒ không có `/finance`; Kế toán ⇒
+ * có `/finance` — hook đọc thẳng người đã lưu ở lần vẽ đầu thì lệch HTML máy chủ.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import * as React from "react";
@@ -14,7 +18,7 @@ import { renderToString } from "react-dom/server";
 import { hydrateRoot } from "react-dom/client";
 import { act } from "react";
 
-// --- useAuth gia lap: doi duoc giua "server" (null) va "client" (officer) ---
+// --- useAuth gia lap: doi duoc giua "server" (null) va "client" (Kế toán) ---
 const authState: { user: { id: number; username: string; role: string } | null } = { user: null };
 vi.mock("@/hooks/useAuth", () => ({
   useAuth: () => ({ user: authState.user }),
@@ -62,7 +66,7 @@ describe("useAppNavigation — lan render client dau tien phai khop server", () 
     container.innerHTML = serverHtml;
 
     // 2) Client: persisted user da co SAN truoc khi hydrate
-    authState.user = { id: 1, username: "vothithuthuhien", role: "officer" };
+    authState.user = { id: 1, username: "ketoanthu", role: "accountant" };
 
     const recoverable: string[] = [];
     await act(async () => {
@@ -84,7 +88,7 @@ describe("useAppNavigation — lan render client dau tien phai khop server", () 
     const first = document.createElement("div");
     document.body.appendChild(first);
     first.innerHTML = serverHtml;
-    authState.user = { id: 1, username: "vothithuthuhien", role: "officer" };
+    authState.user = { id: 1, username: "ketoanthu", role: "accountant" };
     await act(async () => {
       hydrateRoot(first, <NavProbe />, { onRecoverableError: () => {} });
     });
@@ -105,16 +109,18 @@ describe("useAppNavigation — lan render client dau tien phai khop server", () 
     expect(recoverable.filter((m) => /[Hh]ydrat/.test(m))).toEqual([]);
   });
 
-  it("sau khi mount, navigation phai co muc theo vai tro officer", async () => {
+  it("sau khi mount, navigation phai co muc theo vai Kế toán (lớp đường mở khu tài chính)", async () => {
     authState.user = null;
     const serverHtml = renderToString(<NavProbe />);
     container.innerHTML = serverHtml;
-    expect(serverHtml).not.toContain("/dashboard/officer");
+    // Đối chứng điều kiện của các ca trên: chưa có người ⇒ cây KHÁC cây Kế toán (không có khu tài chính).
+    expect(serverHtml).not.toContain("/finance");
+    expect(serverHtml).toContain("/leads");
 
-    authState.user = { id: 1, username: "vothithuthuhien", role: "officer" };
+    authState.user = { id: 1, username: "ketoanthu", role: "accountant" };
     await act(async () => {
       hydrateRoot(container, <NavProbe />, { onRecoverableError: () => {} });
     });
-    expect(container.innerHTML).toContain("/dashboard/officer");
+    expect(container.innerHTML).toContain("/finance");
   });
 });

@@ -36,12 +36,9 @@ vi.mock("@/hooks/useCommandPalette", () => ({
   useCommandPalette: () => ({ open: () => {}, isOpen: false, close: () => {}, toggle: () => {} }),
 }));
 
-// R121.2: TopNav lọc qua `useVisibleNavigation` (vai → cờ máy chủ). Cờ máy chủ giả lập "giữ nguyên" (không gọi mạng, không
-// cần QueryClient) để ca kiểm ở đây chỉ đo ĐÚNG bất biến hydrate của bước lọc vai; lọc cờ có test riêng.
-vi.mock("@/hooks/useServerFlagNavigation", () => ({
-  useServerFlagNavigation: <T,>(navigation: T) => navigation,
-}));
-// Lượt L2 — bước 3 (quyền menu máy chủ) giả lập cùng lý do (không gọi mạng, không cần QueryClient): hook nhận người ĐÃ qua
+// R121.2 / L3b: TopNav lọc qua `useVisibleNavigation` (lớp đường → danh sách máy chủ). Ca kiểm ở đây chỉ đo ĐÚNG bất biến
+// hydrate của lớp đường (theo vai đã qua cổng hydrate).
+// Lượt L2 — danh sách menu máy chủ giả lập (không gọi mạng, không cần QueryClient): hook nhận người ĐÃ qua
 // cổng hydrate từ `useAppNavigation` ⇒ có người ⇒ `ready` với MỌI `href` của bản kê; không người (lần render đầu / máy chủ)
 // ⇒ `idle` — đúng như hook thật. Bước 3 có test riêng (`useNavigationPermissions.test.tsx`).
 vi.mock("@/hooks/useNavigationPermissions", async () => {

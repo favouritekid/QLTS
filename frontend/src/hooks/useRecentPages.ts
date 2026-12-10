@@ -164,7 +164,7 @@ interface UseRecentPagesReturn {
  */
 export function useRecentPages(maxItems: number = MAX_RECENT_ITEMS): UseRecentPagesReturn {
   const pathname = usePathname();
-  // R121.1 — CÙNG danh sách menu đã lọc (vai + cờ máy chủ) của thanh bên.
+  // R121.1 — CÙNG danh sách menu đã lọc (lớp đường + danh sách máy chủ) của thanh bên.
   const { navigation: visibleNavigation, role } = useVisibleNavigation();
   // Start with empty state to match SSR output
   const [recentPages, setRecentPages] = useState<RecentPage[]>([]);
@@ -246,7 +246,7 @@ export function useRecentPages(maxItems: number = MAX_RECENT_ITEMS): UseRecentPa
   }, []);
 
   // F4 + R121.1: lọc ở thời điểm HIỂN THỊ (không phải lúc ghi) bằng CHÍNH danh sách menu người đang đăng nhập thấy
-  // (`isPathVisible` — vai + cờ máy chủ + trang con). localStorage sống qua các lần đăng nhập ⇒ trang của tài khoản trước,
+  // (`isPathVisible` — lớp đường + danh sách máy chủ + trang con). localStorage sống qua các lần đăng nhập ⇒ trang của tài khoản trước,
   // trang con của mục bị chặn, mục vừa mất cờ (vd. thu hồi quyền duyệt chéo) đều KHÔNG hiện lại. Nhãn đọc lại từ nguồn hiện
   // hành (đổi tên menu ⇒ mục cũ mang tên mới; mục cũ lưu "Settings" ⇒ hiện "Cài đặt tài khoản" theo `routes.ts`). Đường không
   // có nhãn đã biết ⇒ giữ nhãn đã lưu.

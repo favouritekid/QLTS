@@ -3,7 +3,7 @@
  * Displays navigation breadcrumb trail based on current route
  *
  * Lượt L2 (kế hoạch bản 4 §2.6, owner Q-L2-7): crumb KHÔNG cuối chỉ là liên kết khi mục SỞ HỮU đích hiệu lực của nó đang
- * hiện trong menu của người này (`isPathVisible(navTargetOf(path), …)` — cùng chuỗi lọc vai → cờ → quyền máy chủ); ngược
+ * hiện trong menu của người này (`isPathVisible(navTargetOf(path), …)` — cùng chuỗi lọc lớp đường → danh sách máy chủ); ngược
  * lại chữ thường. Crumb đầu `/dashboard` (trang chủ — PV-4) giữ liên kết.
  */
 

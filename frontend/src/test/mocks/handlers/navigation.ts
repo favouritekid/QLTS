@@ -2,9 +2,9 @@
  * MSW — máy chủ giả MẶC ĐỊNH cho hai API quyền lượt L2 (kế hoạch L2 bản 4 §2.2, §2.12). Nằm trong `handlers` gốc ⇒ còn sau
  * `server.resetHandlers()` ở mọi tệp test.
  *
- *  - API menu: trả MỌI `href` của bản kê giao diện + đúng số hợp đồng giao diện đòi ⇒ bước lọc 3 (quyền máy chủ) KHÔNG thu hẹp
- *    gì — test CŨ của thanh bên / lối tắt giữ đúng ý nghĩa (chỉ thêm một nhịp tải). Ca kiểm L2 ghi đè bằng `server.use`
- *    (`mocMenuMayChu` — `src/test/navigation-test-helpers.tsx`).
+ *  - API menu: trả MỌI `href` của bản kê giao diện + đúng số hợp đồng giao diện đòi ⇒ bước danh sách máy chủ KHÔNG thu hẹp
+ *    gì — chỉ còn lớp đường (L3b) lọc. Ca cần "máy chủ trả đúng phần của vai" ghi đè bằng `server.use` (`mocMenuMayChu` /
+ *    `mocMenuTheoVai` — `src/test/navigation-test-helpers.tsx`, bản chụp `src/test/menu-chup-may-chu.ts`).
  *  - API năm bảng chỉ tiêu: 404 (như production 06-12 cho Quản lý / Kế toán / Cán bộ) ⇒ trang rơi về năm trình duyệt — hành vi
  *    test cũ. Ca F-L2-22* ghi đè.
  *
@@ -41,8 +41,9 @@ export const navigationHandlers = [
     return HttpResponse.json({ hrefs, contract: REQUIRED_NAV_CONTRACT })
   }),
   http.get(QUOTA_TABLE_ACCESS_URL, () => HttpResponse.json({ detail: "Not Found" }, { status: 404 })),
-  // Ba API cờ menu — mặc định TẮT (fail-closed): thành phần nào vẽ chuỗi lọc thật đều hỏi chúng; thiếu handler ⇒ request rò
-  // (tệp có `chanRequestRo` đỏ, tệp không có thì lọt ra mạng). Ca cần cờ bật ghi đè bằng `mocCoMenu` / `server.use`.
+  // Ba API cờ — mặc định TẮT (fail-closed). L3b: menu KHÔNG còn hỏi chúng; trang (Duyệt chéo, Văn bản Hội đồng, nút "Duyệt
+  // giấy theo bộ lọc") vẫn hỏi ⇒ giữ handler; thiếu ⇒ request rò (tệp có `chanRequestRo` đỏ, tệp không có thì lọt ra mạng).
+  // Ca cần cờ bật ghi đè bằng `mocCoMenu` / `server.use`.
   http.get(`${API_BASE_URL}/api/admissions/cross-review/eligibility`, () => HttpResponse.json({ eligible: false, grants: [] })),
   http.get(`${API_BASE_URL}/api/admissions/documents/bulk-verify/eligibility`, () => HttpResponse.json({ eligible: false })),
   http.get(`${API_BASE_URL}${COUNCIL_DOCUMENTS_PREFIX_GIA}/quyen`, async () => {

@@ -1,20 +1,21 @@
 // @vitest-environment jsdom
 /**
  * Kế hoạch menu + P2 §5.2 — thanh dưới di động của Cộng tác viên có ô "CTV" (`/ctv`, trang chính của vai này) đứng ĐẦU;
- * vai khác không có ô này. Lọc vai THẬT (`useAppNavigation` → `lib/navigation/visibility.ts`) trên cấu hình THẬT.
+ * vai khác không có ô này. Lớp đường THẬT (`useAppNavigation` → `lib/navigation/visibility.ts`) trên cấu hình THẬT; máy chủ
+ * (giả) trả ĐÚNG dòng bản chụp của vai (`src/test/menu-chup-may-chu.ts` — L3b: giao diện không còn luật vai theo mục).
  *
- * R126 (thu hẹp menu theo phiếu đọc production 03-12): ô di động đi theo cùng một bộ lọc ⇒ CTV chỉ còn "CTV" + "Tài khoản";
- * Kế toán mất ô Lead / Hồ sơ TS; vai "user" chỉ còn "Thông báo". Bảng ô theo vai viết TAY; bảng cấm dùng chung
- * (`src/test/muc-bi-cam-theo-vai.ts`).
+ * R126 (thu hẹp menu theo phiếu đọc production 03-12): ô di động đi theo cùng một chuỗi lọc ⇒ CTV chỉ còn "CTV" + "Tài khoản";
+ * Kế toán mất ô Lead / Hồ sơ TS; vai "user" chỉ còn "Thông báo". Bảng ô theo vai viết TAY. Khối "bảng cấm" cũ thay bằng
+ * F-L3b-9 (UI ⊆ máy chủ, mỗi dòng bản chụp).
  */
-import { describe, expect, it, vi } from "vitest"
+import { beforeEach, describe, expect, it, vi } from "vitest"
 import { render, screen } from "@testing-library/react"
 
-import { MUC_BI_CAM_THEO_VAI, VAI_CO_MUC_BI_CAM } from "@/test/muc-bi-cam-theo-vai"
+import { DONG_CHUP, hrefChup, vaiCuaDong } from "@/test/menu-chup-may-chu"
 
 import { MobileBottomNav } from "./MobileBottomNav"
 
-const st = vi.hoisted(() => ({ role: "collaborator" as string }))
+const st = vi.hoisted(() => ({ role: "collaborator" as string, dong: null as string | null }))
 
 vi.mock("next/navigation", () => ({ usePathname: () => "/ctv" }))
 vi.mock("@/hooks/useAuth", () => ({ useAuth: () => ({ user: { id: 1, username: "ctvtest", role: st.role } }) }))
@@ -25,17 +26,14 @@ vi.mock("@/hooks/useSessionUser", async () => {
   return { useSessionUser: () => useAuth().user ?? null }
 })
 vi.mock("@/hooks/useNotifications", () => ({ useNotifications: () => ({ data: { unread_count: 0 } }) }))
-// Lượt L2: thanh dưới đọc `useVisibleNavigation` (vai → cờ → quyền máy chủ). Tệp này đo bước lọc VAI (thật) ⇒ bước cờ giữ
-// nguyên (không ô nào của thanh dưới mang cờ máy chủ) và bước 3 giả lập: có người ⇒ `ready` với MỌI `href` của bản kê; không
-// người ⇒ `idle` như hook thật. Hai bước sau có test riêng (`useServerFlagNavigation.test.tsx`, `useNavigationPermissions.test.tsx`).
-vi.mock("@/hooks/useServerFlagNavigation", () => ({ useServerFlagNavigation: <T,>(n: T) => n }))
+// Lượt L2 / L3b: thanh dưới đọc `useVisibleNavigation` (lớp đường → danh sách máy chủ). Lớp đường THẬT; danh sách máy chủ giả
+// lập: có người ⇒ `ready` với ĐÚNG dòng bản chụp của vai (`st.dong` chọn dòng khác, vd. Quản lý chưa gán đơn vị); không người ⇒
+// `idle` như hook thật. Tầng máy chủ thật có test riêng (`useNavigationPermissions.test.tsx`).
 vi.mock("@/hooks/useNavigationPermissions", async () => {
-  const { navigationConfig } = await import("@/lib/config/navigation")
-  const { flattenNavigation } = await import("@/lib/navigation/visibility")
-  const hrefs: ReadonlySet<string> = new Set(flattenNavigation(navigationConfig.groups).map((i) => i.href))
+  const { hrefChup } = await import("@/test/menu-chup-may-chu")
   return {
-    useNavigationPermissions: (user: unknown) => ({
-      permission: user ? { status: "ready", hrefs } : { status: "idle" },
+    useNavigationPermissions: (user: { role?: string | null } | null) => ({
+      permission: user ? { status: "ready", hrefs: new Set(hrefChup(st.dong ?? String(user.role))) } : { status: "idle" },
       retry: () => {},
     }),
   }
@@ -48,6 +46,10 @@ vi.mock("@/lib/stores/ui.store", () => ({
 const o = () => screen.getAllByRole("link").map((a) => [a.getAttribute("href"), a.textContent])
 
 describe("MobileBottomNav — ô CTV cho Cộng tác viên", () => {
+  beforeEach(() => {
+    st.dong = null
+  })
+
   it("Cộng tác viên: ô đầu là 'CTV' → /ctv; cuối là 'Tài khoản'", () => {
     st.role = "collaborator"
     render(<MobileBottomNav />)
@@ -66,6 +68,10 @@ describe("MobileBottomNav — ô CTV cho Cộng tác viên", () => {
 describe("MobileBottomNav — R126: ô theo vai sau khi thu hẹp menu", () => {
   const cacHref = () => screen.getAllByRole("link").map((a) => a.getAttribute("href"))
 
+  beforeEach(() => {
+    st.dong = null
+  })
+
   // Bảng kỳ vọng VIẾT TAY: tối đa 4 ô đầu theo thứ tự ưu tiên (/dashboard/officer, /dashboard, /ctv, /leads, /admissions,
   // /finance, /notifications) mà vai ấy THẤY ở thanh bên, rồi "Tài khoản" (/profile) luôn ở cuối.
   it.each<[string, string[]]>([
@@ -82,10 +88,29 @@ describe("MobileBottomNav — R126: ô theo vai sau khi thu hẹp menu", () => {
     expect(cacHref()).toEqual(mongDoi)
   })
 
-  it.each(VAI_CO_MUC_BI_CAM)("vai %s: không ô nào trỏ tới mục trong bảng cấm", (role) => {
-    st.role = role
+  it("Quản lý chưa gán đơn vị (dòng manager_no_unit) ⇒ cùng các ô như Quản lý", () => {
+    st.role = "manager"
+    st.dong = "manager_no_unit"
     render(<MobileBottomNav />)
-    const cam = MUC_BI_CAM_THEO_VAI[role].map((m) => m.href)
-    for (const href of cacHref()) expect(cam, `vai ${role} — ô ${href}`).not.toContain(href)
+    expect(cacHref()).toEqual(["/dashboard/officer", "/leads", "/admissions", "/finance", "/profile"])
+  })
+})
+
+describe("MobileBottomNav — F-L3b-9: UI ⊆ máy chủ (thay khối bảng cấm R126)", () => {
+  const cacHref = () => screen.getAllByRole("link").map((a) => a.getAttribute("href"))
+
+  beforeEach(() => {
+    st.dong = null
+  })
+
+  // "/profile" là ô tài khoản luôn có (không phải mục menu — ACCOUNT_PATHS), không thuộc danh sách máy chủ.
+  it.each([...DONG_CHUP])("dòng %s: mọi ô (trừ 'Tài khoản') đều nằm trong danh sách máy chủ trả", (dong) => {
+    st.role = vaiCuaDong(dong)
+    st.dong = dong
+    render(<MobileBottomNav />)
+    const mayChu = hrefChup(dong)
+    const cac = cacHref().filter((h) => h !== "/profile")
+    expect(cac.length, `dòng ${dong} — phải có ít nhất một ô menu`).toBeGreaterThan(0)
+    for (const href of cac) expect(mayChu, `dòng ${dong} — ô ${href}`).toContain(href)
   })
 })

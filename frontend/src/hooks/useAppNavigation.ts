@@ -1,13 +1,13 @@
 // src/hooks/useAppNavigation.ts
 /**
  * Custom hook for configuration-driven navigation
- * Handles role-based filtering and active state detection
+ * Handles the path layer (L3b) and active state detection
  */
 import { useMemo, useCallback } from "react";
 import { usePathname } from "next/navigation";
 import { useSessionIdentity } from "@/hooks/useSessionIdentity";
 import { navigationConfig } from "@/lib/config/navigation";
-import { filterNavigationByRole } from "@/lib/navigation/visibility";
+import { filterNavigationByPath } from "@/lib/navigation/visibility";
 import type { NavGroup } from "@/types/navigation";
 
 /**
@@ -15,19 +15,19 @@ import type { NavGroup } from "@/types/navigation";
  */
 interface UseAppNavigationReturn {
   navigation: NavGroup[];
-  /** Vai dùng để lọc (đã qua cổng hydrate — lần render đầu luôn `null`, như máy chủ). */
+  /** Vai dùng cho lớp đường (đã qua cổng hydrate — lần render đầu luôn `null`, như máy chủ). */
   role: string | null;
   /**
-   * Người dùng ĐÃ qua cổng hydrate (lần render đầu `null`) — CÙNG người với bộ lọc vai. Truy vấn menu máy chủ
-   * (`useNavigationPermissions`) lấy danh tính từ đây để khoá đệm và bộ lọc vai không bao giờ lệch người (lượt L2); ba cờ
-   * và API năm lấy từ CÙNG nguồn `useSessionIdentity` (Codex L2 lượt 1 — Q1 (b)).
+   * Người dùng ĐÃ qua cổng hydrate (lần render đầu `null`) — CÙNG người với lớp đường. Truy vấn menu máy chủ
+   * (`useNavigationPermissions`) lấy danh tính từ đây để khoá đệm và lớp đường không bao giờ lệch người (lượt L2); ba cờ của
+   * trang và API năm lấy từ CÙNG nguồn `useSessionIdentity` (Codex L2 lượt 1 — Q1 (b)).
    */
   user: { id?: number | null; role?: string | null } | null;
   isActive: (href: string, matchPath?: string[], excludePaths?: string[]) => boolean;
 }
 
 /**
- * Custom hook that provides filtered navigation based on user role
+ * Custom hook that provides the navigation catalog after the path layer
  * and helper function to determine active state
  *
  * @returns {UseAppNavigationReturn} Filtered navigation and isActive helper
@@ -52,11 +52,11 @@ export function useAppNavigation(): UseAppNavigationReturn {
   const role = user?.role ?? null;
 
   /**
-   * Lọc theo vai qua hàm THUẦN một nguồn (`lib/navigation/visibility.ts` — R121): cùng luật `roles` / `excludeRoles` /
-   * đệ quy trang con cho thanh bên, ô tìm nhanh, thanh đầu trang, trang gần đây. Cờ máy chủ lọc ở bước sau
-   * (`useServerFlagNavigation`).
+   * Lớp ĐƯỜNG (L3b bản 2 §3 D1) qua hàm THUẦN một nguồn (`lib/navigation/visibility.ts` — R121): mục chỉ còn khi cổng vào
+   * trang (`canRoleOpenPath`, `lib/auth/route-access.ts`) KHÔNG đẩy vai này đi; đệ quy trang con. Không còn luật vai theo
+   * mục. Danh sách máy chủ lọc ở bước sau (`useVisibleNavigation`).
    */
-  const navigation = useMemo((): NavGroup[] => filterNavigationByRole(navigationConfig.groups, role), [role]);
+  const navigation = useMemo((): NavGroup[] => filterNavigationByPath(navigationConfig.groups, role), [role]);
 
   /**
    * Determines if a navigation item should be marked as active
