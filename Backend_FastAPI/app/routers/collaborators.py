@@ -153,8 +153,10 @@ async def create_collaborator(
         db, data, current_user
     )
     await db.commit()
-    # H1: read the id BEFORE the callback — a failed ``ctv_proposed`` dispatch rolls the session back (``safe_dispatch``),
-    # which expires ``collab``; touching ``collab.id`` afterwards would need lazy IO (500 for a CTV already committed).
+    # H1: read the id BEFORE the callback — a ``ctv_proposed`` dispatch that fails on a real DB error while the session has
+    # a transaction open is rolled back by ``safe_dispatch``, and that rollback expires every object of the session
+    # (``expire_on_commit=False`` does not cover rollback); touching ``collab.id`` afterwards would need lazy IO (500 for a
+    # CTV already committed). Guarded by ``test_loi_csdl_that_trong_dispatch_rollback_phien_van_201``.
     collab_id = collab.id
     if callback:
         await callback()
@@ -583,8 +585,9 @@ async def register_ctv(
     """
     collab, callback = await collaborator_service.register_ctv(db, data)
     await db.commit()
-    # Read the response fields BEFORE the callback: a failed notification rolls the session back (``safe_dispatch``),
-    # and the response must not depend on reloading anything after that.
+    # Read the response fields BEFORE the callback: a notification that fails on a real DB error is rolled back by
+    # ``safe_dispatch``, which expires ``collab``; the response must not depend on reloading anything after that
+    # (same guard test as the officer route above).
     response = CTVRegistrationResponse(
         code=collab.code,
         status=collab.status,

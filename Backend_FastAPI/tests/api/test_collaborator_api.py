@@ -1129,8 +1129,10 @@ class TestH1BaoNguoiDuyetCTV:
     async def test_dispatch_no_sau_commit_van_201_ctv_con_log_error(
         self, h1_api, client: AsyncClient, admin_api, manager_api, officer_api, monkeypatch, nguon,
     ):
-        # S4 bản 3, nhánh NGOẠI LỆ của ``safe_dispatch``: nó rollback phiên ⇒ mọi đối tượng ORM hết hạn. Router phải đọc id /
-        # trường phản hồi TRƯỚC callback — đọc sau thì nạp lười trên phiên async ⇒ 500 cho một CTV đã commit.
+        # S4 bản 3, nhánh NGOẠI LỆ của ``safe_dispatch``: mất tin = đúng một dòng ERROR, không PII, việc tạo vẫn 201.
+        # Lượt 2 (sửa chú thích cũ): ca này thay CẢ ``dispatch`` nên sau commit chưa câu SQL nào chạy ⇒ ``rollback`` của
+        # ``safe_dispatch`` không có giao dịch để cuộn ⇒ KHÔNG đối tượng nào hết hạn. Đường "rollback làm ``collab`` hết hạn"
+        # do ca ``test_loi_csdl_that_trong_dispatch_rollback_phien_van_201`` canh (lỗi CSDL thật, giao dịch đang mở).
         import structlog
 
         import app.services.notification_dispatcher as nd
@@ -1154,6 +1156,55 @@ class TestH1BaoNguoiDuyetCTV:
         assert await _h1_tin() == []
         mat = [d.get("log_level") for d in dong if d.get("event") == "Notification dispatch failed (non-critical)"]
         assert mat == ["error"], f"mất tin phải có ĐÚNG một dòng ERROR: {mat}"
+        lo = [v for v in (ten, sdt) if v in repr(dong)]
+        assert lo == [], f"log mang PII: {lo}"
+
+    @pytest.mark.parametrize("nguon", ["can_bo", "tu_dang_ky"])
+    async def test_loi_csdl_that_trong_dispatch_rollback_phien_van_201(
+        self, h1_api, client: AsyncClient, admin_api, manager_api, officer_api, monkeypatch, nguon,
+    ):
+        # Lượt 2 (việc 3) — S4 bản 3 đòi lỗi CSDL THẬT. Lỗi do PostgreSQL báo, trên CHÍNH phiên của request, nổ RA KHỎI
+        # ``dispatch`` khi phiên ĐANG có giao dịch ⇒ nhánh ngoại lệ của ``safe_dispatch`` ``rollback`` một giao dịch thật ⇒
+        # SQLAlchemy cho MỌI đối tượng của phiên hết hạn (bất kể ``expire_on_commit=False``). Router đọc id / trường phản hồi
+        # SAU callback thì phải nạp lười trên phiên async ⇒ 500 cho một CTV đã commit. Ở production đường này mở khi bước
+        # nạp luật gặp lỗi CSDL (hết ``statement_timeout``, mất kết nối…): ``dispatch`` chỉ bắt ``NotificationConfigError``.
+        import structlog
+        from sqlalchemy import text
+        from sqlalchemy.exc import DBAPIError
+
+        import app.services.notification_dispatcher as nd
+
+        bat: dict = {}
+
+        async def _nap_luat_loi_csdl(db, event):
+            try:
+                await db.execute(text("SELECT h1_cot_khong_ton_tai"))
+            except Exception as e:
+                bat["loi"] = e
+                bat["co_giao_dich"] = db.in_transaction()
+                raise
+            raise AssertionError("câu SQL sai mà CSDL không báo lỗi")
+
+        monkeypatch.setattr(nd, "get_rule_for_event", _nap_luat_loi_csdl)
+        ten, sdt = "Nguyễn Văn Lỗi Trong Dispatch", "0811009009"
+        with structlog.testing.capture_logs() as dong:
+            if nguon == "can_bo":
+                res = await _h1_can_bo_de_xuat(client, officer_api, ten, sdt)
+            else:
+                res = await client.post(
+                    REGISTER_URL, json={"full_name": ten, "phone": sdt, "unit_id": h1_api["unit_id"]},
+                    headers={"X-Real-IP": "198.51.100.93"},
+                )
+        assert isinstance(bat.get("loi"), DBAPIError) and bat.get("co_giao_dich") is True, (
+            f"tiền đề: lỗi phải do CSDL báo, khi phiên request đang có giao dịch — {bat!r}"
+        )
+        assert res.status_code == 201, res.text
+        assert res.json()["status"] == "pending"
+        assert await _h1_ctv_theo_sdt(sdt) is not None, "CTV đã commit phải còn"
+        assert await _h1_tin() == []
+        mat = [(d.get("log_level"), d.get("error_type")) for d in dong
+               if d.get("event") == "Notification dispatch failed (non-critical)"]
+        assert mat == [("error", type(bat["loi"]).__name__)], f"mất tin phải có ĐÚNG một dòng ERROR mang loại lỗi CSDL: {mat}"
         lo = [v for v in (ten, sdt) if v in repr(dong)]
         assert lo == [], f"log mang PII: {lo}"
 
