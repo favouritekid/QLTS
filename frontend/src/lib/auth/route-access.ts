@@ -42,7 +42,7 @@ export const OFFICER_COLLABORATORS_PATH = "/dashboard/officer/collaborators"
  * được mở. Dùng `Map` (không phải đối tượng thường): đường và vai đều là chuỗi từ ngoài, không được trúng thuộc tính kế thừa.
  */
 const ROLE_ONLY_ROUTES: ReadonlyMap<string, readonly string[]> = new Map<string, readonly string[]>([
-  [OFFICER_COLLABORATORS_PATH, ["officer"]],
+  [OFFICER_COLLABORATORS_PATH, ["officer", "manager"]],
 ])
 
 /** Đường thuộc khu quản trị (phép `startsWith` thô — `/administrator` cũng tính). */
