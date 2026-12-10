@@ -41,9 +41,7 @@ export const OFFICER_COLLABORATORS_PATH = "/dashboard/officer/collaborators"
  * Đường chỉ MỘT nhóm vai mở được — khoá = ĐÚNG đường (không tiền tố, không trang con: trang chỉ có `page.tsx`), giá trị = các vai
  * được mở. Dùng `Map` (không phải đối tượng thường): đường và vai đều là chuỗi từ ngoài, không được trúng thuộc tính kế thừa.
  */
-const ROLE_ONLY_ROUTES: ReadonlyMap<string, readonly string[]> = new Map<string, readonly string[]>([
-  [OFFICER_COLLABORATORS_PATH, ["officer"]],
-])
+const ROLE_ONLY_ROUTES: ReadonlyMap<string, readonly string[]> = new Map<string, readonly string[]>([])
 
 /** Đường thuộc khu quản trị (phép `startsWith` thô — `/administrator` cũng tính). */
 export function isAdminRoute(pathname: string): boolean {
