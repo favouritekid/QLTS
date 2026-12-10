@@ -1659,6 +1659,12 @@ async def test_k_l3a_1_tham_so_he_thong_chi_admin(client, seed_lead_dependencies
     assert (co, ma) == ((True, 200) if vai == "admin" else (False, 403)), (vai, co, ma)
 
 
+@pytest.mark.parametrize("vai", SAU_VAI)
+async def test_k_l3a_1b_api_du_lieu_tham_so_he_thong_van_mo(client, seed_lead_dependencies, vai):
+    _, h = await _dang_nhap(client, vai, seed_lead_dependencies["unit_id"])
+    assert await _ma(client, _duong(_handler_du_lieu(TS)), h) == 200, vai
+
+
 # ══════════════ Gói "Tham số hệ thống chỉ Admin ĐỌC" (owner Q-SC-1 = C, 10-12-2026; kế hoạch bản 1 §7 + bản 2 V5) ══════════════
 # Hai GET dữ liệu ``/api/v2/admin/system-config`` và ``…/{key}`` đổi từ ``get_current_active_user`` sang ``require_admin``.
 # K-SC-1 THAY ca cũ ``test_k_l3a_1b_api_du_lieu_tham_so_he_thong_van_mo`` (6 ô, khoá thiết kế CŨ "mọi người đăng nhập đọc được";
