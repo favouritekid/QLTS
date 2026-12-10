@@ -1105,6 +1105,7 @@ async def update_user(
                 resource_type="user",
                 operation="update",
                 resource_id=db_user.id,
+                data={"username": db_user.username, "full_name": db_user.full_name, "role": db_user.role, "unit_id": db_user.unit_id, "status": db_user.status},
             )
 
         return db_user, _post_commit
