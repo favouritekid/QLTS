@@ -9,17 +9,20 @@
  *
  * Keys we expect to live here:
  *   - ``max_choices_per_profile`` (int) — Phase 3 multi-NV cap
- *   - ``current_intake_year`` (int) — storefront default year
+ *   - ``current_intake_year`` (int) — năm tuyển sinh hiện hành (máy chủ đọc nội bộ)
  *   - Future: ``zalo_template_approved`` / ``sms_template_approved``
  *     gating flags (Q-P3-07 follow-up)
  *
- * Sensitive keys (secrets, tokens) MUST NOT be stored here — read path
- * is permissive across active users. Backend service rejects writes for
- * non-admin via ``require_admin``.
+ * Gói "Tham số hệ thống chỉ Admin đọc" (owner Q-SC-1 = C, Q-SC-2, 10-12-2026): máy chủ chỉ cho Admin đọc lẫn sửa
+ * (``require_admin`` ở cả GET lẫn PATCH). Trang quyết theo PHẢN HỒI máy chủ, không theo vai ở giao diện: GET trả 403
+ * ``PERMISSION_DENIED`` ⇒ câu "Trang này chỉ dành cho Quản trị viên." — nhánh này đặt TRƯỚC cả bảng lẫn hộp Sửa, nên dữ
+ * liệu cũ React Query còn giữ sau một lần tải lại bị 403 cũng KHÔNG hiện. Lỗi khác (5xx, mạng…) ⇒ "Không tải được…".
+ * Khoá nhạy cảm (bí mật, token) KHÔNG được lưu ở đây.
  */
 "use client"
 
 import { useState } from "react"
+import { isAxiosError } from "axios"
 
 import { PageContainer } from "@/components/layouts/PageContainer"
 import { PageHeader } from "@/components/layouts/PageHeader"
@@ -95,8 +98,21 @@ function parseEditedValue(raw: string): unknown {
   }
 }
 
+/**
+ * Máy chủ từ chối vì người gọi KHÔNG phải Admin: 403 + ``error_code = PERMISSION_DENIED`` (thân của ``require_admin``).
+ * 403 "phải đổi mật khẩu" mang ``error_code = HTTP_403`` + ``detail.code`` nên KHÔNG khớp — luồng ấy do interceptor
+ * (``lib/api/client.ts``) tự đưa người dùng tới form đổi mật khẩu; trang không chen vào.
+ */
+function isAdminOnlyDenial(error: unknown): boolean {
+  if (!isAxiosError(error)) return false
+  const response = error.response
+  if (!response || response.status !== 403) return false
+  const body = response.data as { error_code?: unknown } | null | undefined
+  return body?.error_code === "PERMISSION_DENIED"
+}
+
 export default function SystemConfigPage() {
-  const { data, isLoading } = useSystemConfigList()
+  const { data, isLoading, isError, error } = useSystemConfigList()
   const updateMutation = useUpdateSystemConfig()
 
   const [editTarget, setEditTarget] = useState<SystemConfigResponse | null>(null)
@@ -129,12 +145,37 @@ export default function SystemConfigPage() {
 
   const rows = data?.items ?? []
 
+  const header = (
+    <PageHeader
+      title="Cấu hình hệ thống"
+      description="Chỉnh sửa các tham số runtime của hệ thống (max nguyện vọng / năm tuyển sinh mặc định / cờ tính năng). Giá trị nhận JSON hợp lệ (số, chuỗi, mảng) hoặc text thuần."
+    />
+  )
+
+  // Nhánh 403 ĐẶT TRƯỚC cả bảng lẫn hộp Sửa (kế hoạch bản 2 V4): sau một lần tải lại bị 403, React Query vẫn giữ ``data``
+  // cũ và hộp Sửa giữ bản nháp riêng — trả sớm ở đây thì không cái nào được vẽ.
+  if (isError && isAdminOnlyDenial(error)) {
+    return (
+      <PageContainer>
+        {header}
+        <Card>
+          <CardContent className="pt-6">
+            <p
+              role="alert"
+              className="text-sm text-muted-foreground"
+              data-testid="system-config-admin-only"
+            >
+              Trang này chỉ dành cho Quản trị viên.
+            </p>
+          </CardContent>
+        </Card>
+      </PageContainer>
+    )
+  }
+
   return (
     <PageContainer>
-      <PageHeader
-        title="Cấu hình hệ thống"
-        description="Chỉnh sửa các tham số runtime của hệ thống (max nguyện vọng / năm tuyển sinh mặc định / cờ tính năng). Giá trị nhận JSON hợp lệ (số, chuỗi, mảng) hoặc text thuần."
-      />
+      {header}
 
       <Card>
         <CardHeader>
@@ -146,7 +187,15 @@ export default function SystemConfigPage() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          {isLoading ? (
+          {isError ? (
+            <p
+              role="alert"
+              className="text-sm text-destructive"
+              data-testid="system-config-load-error"
+            >
+              Không tải được tham số hệ thống. Vui lòng thử lại.
+            </p>
+          ) : isLoading ? (
             <div className="space-y-2" data-testid="system-config-loading">
               <Skeleton className="h-10 w-full" />
               <Skeleton className="h-10 w-full" />
