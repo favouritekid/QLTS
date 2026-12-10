@@ -17,7 +17,9 @@ import {
   findNavLabel,
   findOwnerNavItem,
   flattenNavigation,
+  isPathShownInMenu,
   isPathVisible,
+  navTargetOf,
   type ServerNavPermission,
 } from "./visibility"
 
@@ -175,6 +177,49 @@ describe("isPathVisible — 'Trang gần đây' lọc bằng CHÍNH menu đã l�
     expect(isPathVisible("/profile", thay("officer"), "officer")).toBe(true)
     expect(isPathVisible("/settings/sessions", thay("officer"), "officer")).toBe(true)
     expect(isPathVisible("/guideline", thay("admin"), "admin")).toBe(false)
+  })
+})
+
+/**
+ * NỢ-2 sau L3b — `isPathShownInMenu`: MỘT hàm cho "lối tới đường này có hiện không" (cổng lối tắt, "Trang gần đây", vụn bánh mì).
+ * Hai lớp, cả hai phải qua: lớp đường trên ĐƯỜNG GỐC (`canRoleOpenPath`) rồi mục sở hữu ĐÍCH HIỆU LỰC (`isPathVisible(navTargetOf())`).
+ * Ca then chốt là bí danh `/admin/quota-tables` → `/quota-tables` (trỏ RA NGOÀI khu quản trị): chỉ làm nửa sau thì Cán bộ là Thư ký
+ * (máy chủ trả `/quota-tables`) thấy lối tới đường mà proxy sẽ đẩy đi.
+ */
+describe("isPathShownInMenu — lớp đường trên ĐƯỜNG GỐC + mục sở hữu đích hiệu lực (NỢ-2)", () => {
+  const thayMayChuTra = (role: string, ds: readonly string[]) =>
+    filterNavigationByServerPermissions(filterNavigationByPath(navigationConfig.groups, role), san(ds))
+  /** Máy chủ trả mục "Bảng chỉ tiêu năm" (người này là Thư ký Hội đồng) cùng một mục luôn có. */
+  const THU_KY = ["/quota-tables", "/leads"]
+
+  it("Cán bộ là Thư ký: lối tới /admin/quota-tables (đường gốc trong khu quản trị) ẨN dù mục sở hữu đích bí danh /quota-tables đang hiện; chính /quota-tables hiện", () => {
+    const nav = thayMayChuTra("officer", THU_KY)
+    expect(hrefs(nav)).toContain("/quota-tables") // mốc dương: mục sở hữu đích đang hiện
+    expect(isPathShownInMenu("/admin/quota-tables", nav, "officer")).toBe(false)
+    expect(isPathShownInMenu("/quota-tables", nav, "officer")).toBe(true)
+  })
+
+  it("đối chứng đo sức bắt: nửa sau MỘT MÌNH (isPathVisible trên đích bí danh) để lọt đúng ca trên", () => {
+    const nav = thayMayChuTra("officer", THU_KY)
+    expect(isPathVisible(navTargetOf("/admin/quota-tables"), nav, "officer")).toBe(true)
+  })
+
+  it.each(["admin", "manager"])("%s là Thư ký: đường gốc trong khu họ mở được ⇒ lối tới /admin/quota-tables HIỆN (cùng cổng lối tắt)", (vai) => {
+    expect(isPathShownInMenu("/admin/quota-tables", thayMayChuTra(vai, THU_KY), vai)).toBe(true)
+  })
+
+  it("bỏ ?… và #… trước khi hỏi lớp đường (đường gốc, không dùng chuỗi nguyên)", () => {
+    const nav = thayMayChuTra("officer", THU_KY)
+    expect(isPathShownInMenu("/admin/quota-tables?year=2026", nav, "officer")).toBe(false)
+    expect(isPathShownInMenu("/quota-tables?year=2026#bang", nav, "officer")).toBe(true)
+  })
+
+  it("'CTV của tôi' (chỉ Cán bộ — mảnh thứ tư của lớp đường): máy chủ (giả) trả cả bản kê ⇒ chỉ Cán bộ có lối tới; không vai ⇒ ẩn", () => {
+    for (const vai of ["admin", "manager", "accountant", "collaborator", "user", "vai_tu_tao"]) {
+      expect(isPathShownInMenu("/dashboard/officer/collaborators", thayMayChuTra(vai, MOI), vai), vai).toBe(false)
+    }
+    expect(isPathShownInMenu("/dashboard/officer/collaborators", thayMayChuTra("officer", MOI), "officer")).toBe(true)
+    expect(isPathShownInMenu("/dashboard/officer/collaborators", thayMayChuTra("officer", MOI), null)).toBe(false)
   })
 })
 

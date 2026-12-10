@@ -3,8 +3,9 @@
  * Displays navigation breadcrumb trail based on current route
  *
  * Lượt L2 (kế hoạch bản 4 §2.6, owner Q-L2-7): crumb KHÔNG cuối chỉ là liên kết khi mục SỞ HỮU đích hiệu lực của nó đang
- * hiện trong menu của người này (`isPathVisible(navTargetOf(path), …)` — cùng chuỗi lọc lớp đường → danh sách máy chủ); ngược
- * lại chữ thường. Crumb đầu `/dashboard` (trang chủ — PV-4) giữ liên kết.
+ * hiện trong menu của người này (`isPathShownInMenu` — cùng hàm với cổng lối tắt `useNavPathGate`: lớp đường trên ĐƯỜNG GỐC rồi
+ * mục sở hữu đích hiệu lực trong danh sách máy chủ; NỢ-2 sau L3b); ngược lại chữ thường. Crumb đầu `/dashboard` (trang chủ —
+ * PV-4) giữ liên kết.
  */
 
 "use client";
@@ -14,7 +15,7 @@ import { ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useNavigation } from "@/hooks/useNavigation";
 import { useVisibleNavigation } from "@/hooks/useVisibleNavigation";
-import { isPathVisible, navTargetOf } from "@/lib/navigation/visibility";
+import { isPathShownInMenu } from "@/lib/navigation/visibility";
 
 interface BreadcrumbsProps {
   className?: string;
@@ -42,7 +43,7 @@ export function Breadcrumbs({ className }: BreadcrumbsProps) {
       {breadcrumbs.map((crumb, index) => {
         const isLast = index === breadcrumbs.length - 1;
         const isHome = index === 0 && crumb.path === HOME_CRUMB_PATH;
-        const linkable = isHome || isPathVisible(navTargetOf(crumb.path), navigation, role);
+        const linkable = isHome || isPathShownInMenu(crumb.path, navigation, role);
 
         return (
           <div

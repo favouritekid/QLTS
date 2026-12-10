@@ -7,7 +7,7 @@ import { useState, useEffect, useCallback, useMemo } from "react";
 import { usePathname } from "next/navigation";
 import { useVisibleNavigation } from "@/hooks/useVisibleNavigation";
 import { getExactRouteConfig } from "@/lib/navigation/routes";
-import { findNavLabel, isPathVisible } from "@/lib/navigation/visibility";
+import { findNavLabel, isPathShownInMenu } from "@/lib/navigation/visibility";
 
 const STORAGE_KEY = "recent-pages";
 const MAX_RECENT_ITEMS = 5;
@@ -246,14 +246,16 @@ export function useRecentPages(maxItems: number = MAX_RECENT_ITEMS): UseRecentPa
   }, []);
 
   // F4 + R121.1: lọc ở thời điểm HIỂN THỊ (không phải lúc ghi) bằng CHÍNH danh sách menu người đang đăng nhập thấy
-  // (`isPathVisible` — lớp đường + danh sách máy chủ + trang con). localStorage sống qua các lần đăng nhập ⇒ trang của tài khoản trước,
+  // (`isPathShownInMenu` — lớp đường trên ĐƯỜNG GỐC + mục sở hữu đích hiệu lực trong danh sách máy chủ + trang con): đúng hàm mà
+  // cổng lối tắt `useNavPathGate` gọi (NỢ-2 sau L3b — trước đây chỉ làm nửa sau nên không xét đường gốc như D9).
+  // localStorage sống qua các lần đăng nhập ⇒ trang của tài khoản trước,
   // trang con của mục bị chặn, mục vừa mất cờ (vd. thu hồi quyền duyệt chéo) đều KHÔNG hiện lại. Nhãn đọc lại từ nguồn hiện
   // hành (đổi tên menu ⇒ mục cũ mang tên mới; mục cũ lưu "Settings" ⇒ hiện "Cài đặt tài khoản" theo `routes.ts`). Đường không
   // có nhãn đã biết ⇒ giữ nhãn đã lưu.
   const accessibleRecentPages = useMemo(
     () =>
       recentPages
-        .filter((page) => isPathVisible(page.path, visibleNavigation, role))
+        .filter((page) => isPathShownInMenu(page.path, visibleNavigation, role))
         .map((page) => {
           const label = knownPathLabel(page.path);
           return label && label !== page.label ? { ...page, label } : page;

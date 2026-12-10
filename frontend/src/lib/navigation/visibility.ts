@@ -159,3 +159,18 @@ export function navTargetOf(path: string): string {
   const bare = cut >= 0 ? path.slice(0, cut) : path;
   return Object.prototype.hasOwnProperty.call(NAV_REDIRECT_ALIASES, bare) ? NAV_REDIRECT_ALIASES[bare] : bare;
 }
+
+/**
+ * MỘT hàm cho câu hỏi "LỐI tới `path` có hiện cho người này không" — cổng của MỌI lối đi tới một đường tuỳ ý (không phải mục
+ * menu tại chỗ): lối tắt nhóm A (`useNavPathGate`), "Trang gần đây" (`useRecentPages`, kéo theo Ctrl+K), vụn bánh mì
+ * (`Breadcrumbs`). Hai lớp, cả hai phải qua (D9 — L3b bản 2 §3, Codex V1-2; NỢ-2 sau L3b):
+ *  1. lớp ĐƯỜNG trên ĐƯỜNG GỐC (bỏ `?…` / `#…`, KHÔNG tra bí danh): `canRoleOpenPath` — đúng hàm của cổng vào trang. Bí danh
+ *     `/admin/quota-tables` → `/quota-tables` trỏ RA NGOÀI khu quản trị: Cán bộ là Thư ký thấy `/quota-tables` nhưng proxy vẫn đẩy
+ *     Cán bộ khỏi `/admin/*`, nên lối tới đường gốc phải ẩn;
+ *  2. mục SỞ HỮU của ĐÍCH HIỆU LỰC (`navTargetOf`) đang hiện trong `visibleGroups` (`isPathVisible`).
+ * Không gồm điều kiện "quyền menu máy chủ đã `ready`": ai cần fail-closed khi chưa có câu trả lời (lối tắt) tự kiểm trước — `useNavPathGate`.
+ * Trước NỢ-2 "Trang gần đây" và vụn bánh mì chỉ làm bước 2 trên đường gốc ⇒ hai nơi viết lại nửa luật của cổng (CLAUDE.md §6).
+ */
+export function isPathShownInMenu(path: string, visibleGroups: NavGroup[], role: string | null | undefined): boolean {
+  return canRoleOpenPath(path.split(/[?#]/, 1)[0], role) && isPathVisible(navTargetOf(path), visibleGroups, role);
+}
