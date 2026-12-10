@@ -12,10 +12,15 @@
 #
 # Biến vận hành thật:
 #   QLTS_NGINX_NO_DEPS      mặc định 1. Đặt 0 khi backend/frontend CHƯA chắc
-#                           đang chạy — `scripts/setup-ssl.sh` trên một VPS mới
+#                           đang chạy — `scripts/setup-ssl.sh` (cài SSL lần đầu
+#                           trên VPS mới, HOẶC chạy lại trên máy đang phục vụ)
 #                           là đúng ca đó. nginx phân giải hostname upstream
-#                           NGAY LÚC NẠP CONFIG, nên `--no-deps` ở hoàn cảnh ấy
-#                           cho `[emerg] host not found in upstream "backend"`.
+#                           NGAY LÚC NẠP CONFIG, nên thiếu upstream thì nginx
+#                           chết `[emerg] host not found in upstream "backend"`.
+#                           = 0 ⇒ bật Nhịp 0: dựng upstream CÒN THIẾU, KHÔNG BAO
+#                           GIỜ thay container ứng dụng đang có (xem Nhịp 0).
+#                           Tên biến giữ vì lý do lịch sử: bước nginx (Nhịp 3)
+#                           nay LUÔN `--no-deps`, bất kể giá trị.
 #
 # Vì sao tách khỏi `deploy.sh`: để bài kiểm hồi quy chạy ĐÚNG đoạn mã mà deploy
 # sẽ chạy. Một bản chép lại trong test chỉ chứng minh giả định của người viết
@@ -599,9 +604,33 @@ _cho_healthy() {
 # Trong luồng deploy thì backend/frontend vừa được khởi động và chờ healthy ở
 # Step 8, nên mặc định ta bỏ qua nhịp này. Trên một VPS mới (setup-ssl.sh) thì
 # ngược lại: chưa có gì chạy cả.
+#
+# Gói dọn nhỏ 09-12-2026 (Codex nợ --no-deps, mục 9): `setup-ssl.sh` còn được
+# chạy LẠI trên máy ĐANG PHỤC VỤ (gia hạn tay, đổi tên miền), và Step 0 của nó
+# `build backend frontend` từ CÂY LÀM VIỆC ⇒ tag ảnh có thể đã DỜI sang một bản
+# chưa deploy. Một `up -d` trần ở đây khi ấy RECREATE backend/frontend lên ảnh
+# mới — không migration, không cổng nào của deploy.sh — chỉ để bật nginx.
+# Hai cờ, mỗi cờ một bất biến:
+#   --no-recreate  container ĐÃ CÓ (chạy hay dừng) giữ NGUYÊN — kể cả khi ảnh /
+#                  cấu hình đã lệch; chỉ service CHƯA có container mới được
+#                  tạo. Cả bốn service (kể cả postgres/redis) đều được liệt kê
+#                  TƯỜNG MINH, nên cờ áp thẳng lên từng cái — không dựa vào
+#                  chính sách Compose cho `depends_on`.
+#   --no-build     không build ngầm giữa lúc cổng 80 đã nhường: ảnh thiếu thì
+#                  `up` ĐỎ (fail-closed), không treo mười phút trong một build
+#                  không ai thấy. setup-ssl.sh Step 0 đã build/pull đủ trước.
+# KHÔNG `--no-deps` ở đây: bốn service đã được liệt kê tường minh, và thứ tự chờ
+# `service_healthy` giữa chúng là thứ ta cần giữ.
+# Đích: chế độ cài SSL vẫn dựng được upstream CÒN THIẾU, nhưng KHÔNG BAO GIỜ thay
+# container ứng dụng đang chạy. Khoá: `test_nhip0_che_do_cai_ssl_mang_co` (lệnh
+# thật trên nhật ký argv của docker giả).
+# Gói dọn nhỏ lượt 2: tầng CHỦ SỞ HỮU của "không đưa mã chưa deploy vào tag ảnh"
+# là `setup-ssl.sh` Step 0a-1 (máy đang phục vụ ⇒ cây làm việc phải = SHA trong
+# marker của deploy.sh, sạch, nếu không DỪNG trước build). Hai cờ ở đây là lớp
+# phòng thủ thứ hai cho container ĐANG CÓ.
 if [ "${QLTS_NGINX_NO_DEPS:-1}" != "1" ]; then
-    log "khởi động upstream trước (nginx phân giải hostname lúc nạp config)..."
-    "${_COMPOSE[@]}" --profile production up -d --wait postgres redis backend frontend \
+    log "khởi động upstream CÒN THIẾU (nginx phân giải hostname lúc nạp config; container đang có giữ nguyên)..."
+    "${_COMPOSE[@]}" --profile production up -d --no-recreate --no-build --wait postgres redis backend frontend \
         || error "upstream không lên được — nginx sẽ không nạp nổi config"
 fi
 
@@ -768,13 +797,14 @@ log "candidate đạt ($_ANH_DA_CHUNG_MINH) — chuyển sang container đang ph
 _don_candidate
 
 # --- Nhịp 3: áp vào container thật ------------------------------------------
-# `--no-deps` (mặc định) để không kéo backend/frontend recreate theo — chúng vừa
-# được khởi động và đang healthy ở bước trước của deploy. Nhưng nó SAI ở kịch
-# bản VPS mới (setup-ssl.sh), nơi upstream chưa hề tồn tại: xem
-# QLTS_NGINX_NO_DEPS ở đầu tệp.
-_CO_NO_DEPS=()
-if [ "${QLTS_NGINX_NO_DEPS:-1}" = "1" ]; then _CO_NO_DEPS=(--no-deps); fi
-if ! "${_COMPOSE[@]}" --profile production up -d "${_CO_NO_DEPS[@]}" nginx; then
+# `--no-deps` LUÔN LUÔN (gói dọn nhỏ 09-12-2026): thiếu nó Compose đi theo
+# `depends_on: backend, frontend` của nginx và RECREATE chúng nếu ảnh / cấu hình
+# đã lệch — tức thay container ứng dụng đang chạy chỉ để bật nginx.
+# Bản trước bỏ `--no-deps` khi QLTS_NGINX_NO_DEPS=0 (VPS mới, upstream chưa tồn
+# tại ⇒ `[emerg] host not found`). Ca ấy nay do Nhịp 0 lo: tới đây upstream đã
+# có và đã healthy (`--wait`), và candidate (`--no-deps`) đã nạp được config
+# trên chính các upstream ấy. Khoá: `test_nhip3_luon_no_deps`.
+if ! "${_COMPOSE[@]}" --profile production up -d --no-deps nginx; then
     _nhat_ky nginx
     error "không áp được cấu hình nginx"
 fi

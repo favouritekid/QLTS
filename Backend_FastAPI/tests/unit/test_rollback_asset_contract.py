@@ -1132,6 +1132,14 @@ _DOCKER_GIA_LUI = r'''#!/usr/bin/env bash
 # docker GIẢ cho rollback-up.sh — trạng thái ở thư mục $DG_LUI.
 echo "docker $*" >> "$DG_LUI/log"
 a="$*"
+# DN3: CID 64 hex thường như production (marker Step 8c đòi đúng dạng ấy) — tra ngược dịch vụ qua $DG_LUI/cid/<dv>.
+_dv_cua_cid() {
+    local f
+    for f in "$DG_LUI"/cid/*; do
+        [ "$(cat "$f")" = "$1" ] && { basename "$f"; return 0; }
+    done
+    return 1
+}
 case "$a" in
     "image inspect -f {{.Id}} "*)
         ref="${a##* }"; f="$DG_LUI/tag/${ref//[:\/]/_}"
@@ -1141,14 +1149,23 @@ case "$a" in
         set -- $a; f="$DG_LUI/img/${9#sha256:}${10}"
         [ -f "$f" ] || { echo "cat: can't open '${10}': No such file or directory" >&2; exit 1; }
         cat "$f"; exit 0 ;;
+    "compose -f docker-compose.yml --profile production config --no-interpolate --no-env-resolution --format json")
+        # DN3: model Compose cho phép dẫn xuất danh sách dịch vụ (hàm chép từ deploy.sh).
+        cat "$DG_LUI/config.json"; exit 0 ;;
     compose*" up "*)
-        echo "$a" >> "$DG_LUI/up"; exit 0 ;;
+        # Sửa Codex K5(a): `DG_UP_RC` ≠ 0 ⇒ `up` ĐÃ chạy (ghi sổ) rồi trả mã lỗi — container có thể đã đổi.
+        echo "$a" >> "$DG_LUI/up"; exit "${DG_UP_RC:-0}" ;;
     compose*" ps -q "*)
-        echo "cid-${a##* }"; exit 0 ;;
+        s="${a##* }"; [ -f "$DG_LUI/cid/$s" ] && cat "$DG_LUI/cid/$s"; exit 0 ;;
     "inspect -f {{.Image}} "*)
-        s="${a##* cid-}"
+        s=$(_dv_cua_cid "${a##* }") || { echo "Error: No such object: ${a##* }" >&2; exit 1; }
         if [ "${DG_LECH:-}" = "$s" ]; then echo "sha256:lech"; exit 0; fi
+        # Ảnh ĐANG CHẠY khác tag lùi (vd nginx chưa lùi ở RUNBOOK §8.1 Step 4) ⇒ $DG_LUI/song/<dv>.
+        if [ -f "$DG_LUI/song/$s" ]; then cat "$DG_LUI/song/$s"; exit 0; fi
         cat "$DG_LUI/tag/qlts-${s}_${QLTS_ROLLBACK_TAG}"; exit 0 ;;
+    "inspect -f {{.State.Status}} "*)
+        _dv_cua_cid "${a##* }" >/dev/null || { echo "Error: No such object: ${a##* }" >&2; exit 1; }
+        echo running; exit 0 ;;
 esac
 echo "docker GIẢ: lệnh lạ: $a" >&2
 exit 99
@@ -1159,8 +1176,56 @@ def _id_gia(i: int) -> str:
     return "sha256:%064d" % i
 
 
-def _san_khau_lui(tmp_path, dich_vu=BON_DV + ("nginx",), fe=None, ban_ke=None, be=None):
-    """Cây dự án tối thiểu: script THẬT + bản kê tài sản + ảnh giả (tag ⇒ ID, tệp trong ảnh)."""
+#: DN3 — SHA bản LÙI VỀ (`# git-rev` của bản kê). Trùng `_SHA_GIA` để chạy được `_chay_kiem_schema` (validator THẬT của
+#: deploy.sh Step 8c) trên marker mà rollback-up.sh ghi.
+_GIT_REV_LUI = _SHA_GIA
+#: DN3 — SHA bản LỖI vừa deploy: marker CŨ ghi nó, và bản kê ghi nó ở `# target-rev` (như deploy.sh Step 3b).
+_SHA_BAN_MOI = "e" * 40
+#: Danh sách dịch vụ mà phép dẫn xuất (model Compose giả bên dưới) phải ra — thứ tự của chính hàm dẫn xuất (sorted).
+_DV_DAN_XUAT = ("backend", "celery-beat", "celery-worker", "frontend", "nginx")
+_MODEL_COMPOSE_GIA = {
+    "services": {
+        "backend": {"build": {"context": "Backend_FastAPI"}},
+        "celery-worker": {"build": {"context": "Backend_FastAPI"}},
+        "celery-beat": {"build": {"context": "Backend_FastAPI"}},
+        "frontend": {"build": {"context": "frontend"}},
+        "nginx": {"image": "qlts-nginx:local", "build": {"context": "nginx"}},
+        "postgres": {"image": "postgres:16-alpine"},
+    }
+}
+
+
+def _cid_gia(s: str) -> str:
+    """CID 64 hex thường (đúng dạng `docker compose ps -q` của production) cho container đang chạy SAU lùi."""
+    return "%064x" % (0xC1D00 + _DV_DAN_XUAT.index(s))
+
+
+def _marker_cu() -> str:
+    """Marker v2 mà deploy.sh Step 8c đã ghi cho bản LỖI: SHA mới + ảnh / CID của các container TRƯỚC khi lùi."""
+    d = ["# marker-version\t2", "# deployed-sha\t" + _SHA_BAN_MOI, "# deployed-at\t2026-12-08T13:43:00Z",
+         "# asset-tag\t" + TAG_THU]
+    for k, s in enumerate(_DV_DAN_XUAT):
+        d.append("%s\tsha256:%064x\t%064x" % (s, 0xABC00 + k, 0xDEF00 + k))
+    return "\n".join(d) + "\n"
+
+
+def _shim_ngu_canh_root(thu_muc) -> None:
+    """Shim `id` / `stat` của bộ test deploy.sh (MỘT nguồn, §7): cổng $OPS / tệp tạm / marker cũ của Step 8c đòi uid 0 và
+    `root:root`; runner CI chạy user thường. Nạp MUỘN, đổi lỗi nạp (kể cả `skip` lúc nạp) thành ĐỎ."""
+    try:
+        from tests.unit.test_deploy_startup_gates import _viet_shim_ngu_canh
+    except (Exception, pytest.skip.Exception) as e:  # `Skipped` của pytest KHÔNG phải `Exception`
+        raise AssertionError("không nạp được shim ngữ cảnh root của test_deploy_startup_gates: %r" % (e,)) from None
+    _viet_shim_ngu_canh(thu_muc)
+
+
+def _san_khau_lui(tmp_path, dich_vu=BON_DV + ("nginx",), fe=None, ban_ke=None, be=None,
+                  dong_git_rev=("# git-rev\t" + _GIT_REV_LUI,), marker_cu=True, song=None):
+    """Cây dự án tối thiểu: script THẬT + bản kê tài sản + ảnh giả (tag ⇒ ID, tệp trong ảnh).
+
+    DN3 (marker sau lùi): ``dong_git_rev`` = các dòng ``# git-rev`` của bản kê (mặc định một dòng hợp lệ);
+    ``marker_cu`` = có marker của bản LỖI trong ``ops/`` (600, thư mục 700); ``song`` = {dịch vụ: ảnh ĐANG CHẠY khác tag
+    lùi}. Mỗi dịch vụ của model Compose có một container (CID 64 hex); ảnh đang chạy mặc định = ảnh của tag lùi."""
     goc = tmp_path / "qlts"
     (goc / "scripts").mkdir(parents=True)
     for p in (DUONG_ROLLBACK_UP, DUONG_GATE):
@@ -1170,12 +1235,12 @@ def _san_khau_lui(tmp_path, dich_vu=BON_DV + ("nginx",), fe=None, ban_ke=None, b
     (goc / ".env.production").write_text("DOMAIN=vidu.test\n", encoding="utf-8")
     dg = tmp_path / "dg"
     (dg / "tag").mkdir(parents=True)
-    hang = ["# schema-version\t2", "# git-rev\tabc"]
+    hang = ["# schema-version\t2", *dong_git_rev, "# target-rev\t" + _SHA_BAN_MOI]
     for i, s in enumerate(dich_vu, 1):
         hang.append("%s\tcid%d\t%s\tqlts-%s:%s\tdg" % (s, i, _id_gia(i), s, TAG_THU))
         (dg / "tag" / ("qlts-%s_%s" % (s, TAG_THU))).write_text(_id_gia(i), encoding="utf-8")
         (dg / "img" / ("%064d" % i) / "app" / "app" / "core").mkdir(parents=True)
-    (goc / ("rollback_manifest_%s.txt" % TAG_THU)).write_text("\n".join(hang) + "\n", encoding="utf-8")
+    (goc / ("rollback_manifest_%s.txt" % TAG_THU)).write_text("\n".join(hang) + "\n", encoding="utf-8", newline="\n")
     anh_fe = dg / "img" / ("%064d" % (BON_DV.index("frontend") + 1)) / "app"
     anh_be = dg / "img" / ("%064d" % 1) / "app"
     if fe is not None:
@@ -1184,17 +1249,40 @@ def _san_khau_lui(tmp_path, dich_vu=BON_DV + ("nginx",), fe=None, ban_ke=None, b
         (anh_fe / ".qlts-source-manifest.json").write_text(ban_ke, encoding="utf-8")
     if be is not None:
         (anh_be / "app" / "core" / "navigation_contract.py").write_text(be, encoding="utf-8")
+    # DN3: model Compose + container đang chạy + thư mục marker đúng trạng thái production (700 / 600).
+    (dg / "config.json").write_text(json.dumps(_MODEL_COMPOSE_GIA), encoding="utf-8")
+    (dg / "cid").mkdir()
+    for s in _DV_DAN_XUAT:
+        (dg / "cid" / s).write_text(_cid_gia(s), encoding="utf-8")
+    (dg / "song").mkdir()
+    for s, anh in (song or {}).items():
+        (dg / "song" / s).write_text(anh, encoding="utf-8")
+    ops = goc / "ops"
+    ops.mkdir(mode=0o700)
+    os.chmod(ops, 0o700)
+    if marker_cu:
+        mk = ops / "last-deploy.marker"
+        mk.write_text(_marker_cu(), encoding="utf-8", newline="\n")
+        os.chmod(mk, 0o600)
     bin_ = tmp_path / "bin"
     bin_.mkdir()
+    _shim_ngu_canh_root(tmp_path)
     (bin_ / "docker").write_text(_DOCKER_GIA_LUI, encoding="utf-8")
     (bin_ / "docker").chmod(0o755)
     return goc, dg
 
 
 def _chay_lui(goc, dg, *doi_so, **env_them):
-    env = {k: v for k, v in os.environ.items() if k != CO_CHO_PHEP and not k.startswith("QLTS_ROLLBACK_")}
+    # DN3: biến lái shim ngữ cảnh / hạn Docker chỉ được đến từ kịch bản của ca, không từ shell người chạy.
+    env = {k: v for k, v in os.environ.items()
+           if k != CO_CHO_PHEP and not k.startswith("QLTS_ROLLBACK_")
+           and k not in ("QLTS_TEST_UID", "QLTS_TEST_CHU_SO_HUU", "QLTS_HAN_LENH_DOCKER")}
     env.update(PATH=str(dg.parent / "bin") + os.pathsep + os.environ.get("PATH", ""), DG_LUI=str(dg),
-               QLTS_ROLLBACK_TAG=TAG_THU)
+               QLTS_ROLLBACK_TAG=TAG_THU,
+               # Marker ghi vào thư mục của SÂN KHẤU — tuyệt đối không phải /opt/qlts-ops/rollback của máy chạy test.
+               QLTS_ROLLBACK_OPS_DIR=str(goc / "ops"),
+               # Ngữ cảnh root:root mà shim `stat` mô phỏng: mọi đường dưới tmp_path của ca.
+               QLTS_TEST_SANDBOX=str(goc.parent))
     env.update(env_them)
     return subprocess.run([_BASH, "scripts/rollback-up.sh", *doi_so], cwd=str(goc), env=env,
                           capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
@@ -1334,6 +1422,277 @@ def test_b27_xiv_up_tra_0_ma_container_van_anh_cu_thi_do(tmp_path):
     p = _chay_lui(goc, dg, "apply", DG_LECH="frontend")
     assert p.returncode != 0 and "KHÔNG lùi" in p.stderr, p.stderr
     assert len(_so_up(dg)) == 1  # `up` ĐÃ chạy — đỏ đến từ phép ĐO sau nó
+
+
+# ══════════════ DN3 — `rollback-up.sh apply` ghi lại `last-deploy.marker` (gói dọn nhỏ lượt 3, owner 09-12-2026) ══════════════
+# Sau lùi, marker phải nói THẬT: `# deployed-sha` = `# git-rev` của bản kê, dòng ảnh = ảnh đang chạy, CÙNG định dạng
+# deploy.sh Step 8c. Mỗi ca dưới lệch khỏi sân khấu chuẩn ĐÚNG MỘT điểm (§3).
+DUONG_SETUP_SSL = _GOC / "scripts" / "setup-ssl.sh"
+
+
+def _duong_marker(goc) -> pathlib.Path:
+    return goc / "ops" / "last-deploy.marker"
+
+
+def _cac_stale(goc) -> list:
+    return sorted((goc / "ops").glob("last-deploy.marker.stale-*"))
+
+
+def _doc_marker(goc) -> dict:
+    """{khoá tiêu đề '# …': giá trị, dịch vụ: (image ID, CID)} của marker ở đường đọc."""
+    ra = {}
+    for d in _duong_marker(goc).read_text(encoding="utf-8").splitlines():
+        cot = d.split("\t")
+        ra[cot[0]] = cot[1] if d.startswith("#") else tuple(cot[1:])
+    return ra
+
+
+def _lui_qua_plan(tmp_path, **kw):
+    goc, dg = _san_khau_lui(tmp_path, **_TRUOC_L1B, **kw)
+    p = _chay_lui(goc, dg, "plan")
+    assert p.returncode == 0, "tiền đề: plan phải đạt\n" + p.stdout + p.stderr
+    return goc, dg
+
+
+def _khang_dinh_marker_cu_da_vo_hieu(goc) -> None:
+    """Cách vô hiệu đã chọn: đường đọc TRỐNG (deploy.sh / setup-ssl.sh gặp "THIẾU marker" ⇒ DỪNG), bản cũ còn nguyên ở
+    ĐÚNG MỘT tệp `.stale-…` (không xoá — bằng chứng)."""
+    assert not _duong_marker(goc).exists() and not _duong_marker(goc).is_symlink(), (
+        "marker vẫn nằm ở đường đọc: " + _duong_marker(goc).read_text(encoding="utf-8"))
+    stale = _cac_stale(goc)
+    assert len(stale) == 1, stale
+    assert stale[0].read_text(encoding="utf-8") == _marker_cu(), "tệp .stale không phải marker cũ nguyên vẹn"
+
+
+@_khong_bash
+def test_dn3_lui_dat_marker_mang_sha_ban_lui(tmp_path):
+    """(1a) Lùi đạt ⇒ `# deployed-sha` = `# git-rev` của bản kê (không còn SHA bản lỗi)."""
+    goc, dg = _lui_qua_plan(tmp_path)
+    p = _chay_lui(goc, dg, "apply")
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert _doc_marker(goc)["# deployed-sha"] == _GIT_REV_LUI, _duong_marker(goc).read_text(encoding="utf-8")
+
+
+@_khong_bash
+def test_dn3_lui_dat_marker_ghi_dung_anh_va_container_dang_chay(tmp_path):
+    """(1b) Dòng dịch vụ = ĐÚNG danh sách dẫn xuất (kể cả nginx), mỗi dòng = ảnh + CID của container đang chạy."""
+    goc, dg = _lui_qua_plan(tmp_path)
+    assert _chay_lui(goc, dg, "apply").returncode == 0
+    mk = _doc_marker(goc)
+    thu_tu_ban_ke = BON_DV + ("nginx",)
+    mong = {s: (_id_gia(thu_tu_ban_ke.index(s) + 1), _cid_gia(s)) for s in _DV_DAN_XUAT}
+    assert {k: v for k, v in mk.items() if not k.startswith("#")} == mong, mk
+
+
+@_khong_bash
+def test_dn3_setup_ssl_doc_duoc_sha_ban_lui_tu_marker(tmp_path):
+    """(1c) Bộ đọc THẬT của setup-ssl.sh Step 0a-1 (cắt nguyên văn từ tệp) đọc ra đúng SHA bản lùi từ marker vừa ghi."""
+    goc, dg = _lui_qua_plan(tmp_path)
+    assert _chay_lui(goc, dg, "apply").returncode == 0
+    nguon = _doc(DUONG_SETUP_SSL)
+    i = nguon.index('    _RA_OPS="${QLTS_ROLLBACK_OPS_DIR:-/opt/qlts-ops/rollback}"')
+    j = nguon.index("    if ! _sha_cay=$(git rev-parse HEAD", i)
+    kich_ban = tmp_path / "doc_kieu_setup_ssl.sh"
+    kich_ban.write_text("set -euo pipefail\nerror() { printf '%s\\n' \"$1\" >&2; exit 1; }\n" + nguon[i:j]
+                        + "printf '%s\\n' \"$_RA_SRC\"\n", encoding="utf-8", newline="\n")
+    env = {**os.environ, "QLTS_ROLLBACK_OPS_DIR": str(goc / "ops")}
+    p = subprocess.run([_BASH, str(kich_ban)], env=env, capture_output=True, text=True, encoding="utf-8",
+                       errors="replace", stdin=subprocess.DEVNULL)
+    assert p.returncode == 0, p.stderr
+    assert p.stdout.strip() == _GIT_REV_LUI, p.stdout
+
+
+@_khong_bash
+def test_dn3_marker_sau_lui_qua_validator_step8c_cua_deploy(tmp_path):
+    """(4) Định dạng DÙNG CHUNG: `_ra_kiem_schema_marker` cắt từ deploy.sh (không phải bản trong rollback-up.sh) nhận
+    marker mà rollback-up.sh ghi, với đúng danh sách dịch vụ dẫn xuất."""
+    goc, dg = _lui_qua_plan(tmp_path)
+    assert _chay_lui(goc, dg, "apply").returncode == 0
+    rc, err = _chay_kiem_schema(tmp_path, _duong_marker(goc).read_text(encoding="utf-8"), " ".join(_DV_DAN_XUAT))
+    assert rc == 0, err
+
+
+@_khong_bash
+def test_dn3_lui_do_thi_marker_khong_mang_sha_ban_lui(tmp_path):
+    """(2) `up` trả 0 nhưng một container vẫn ảnh cũ (đo ĐỎ) ⇒ KHÔNG có marker nào ở đường đọc mang SHA bản lùi."""
+    goc, dg = _lui_qua_plan(tmp_path)
+    p = _chay_lui(goc, dg, "apply", DG_LECH="frontend")
+    assert p.returncode != 0 and "KHÔNG lùi" in p.stderr, "tiền đề: đỏ ở phép ĐO sau up\n" + p.stderr
+    mk = _duong_marker(goc)
+    assert not (mk.is_file() and _GIT_REV_LUI in mk.read_text(encoding="utf-8")), mk.read_text(encoding="utf-8")
+
+
+@_khong_bash
+def test_dn3_lui_do_sau_up_thi_vo_hieu_marker_cu(tmp_path):
+    """(2b) Đỏ SAU `up`: container có thể đã đổi ⇒ marker cũ (SHA bản lỗi) không còn chắc đúng ⇒ bị vô hiệu."""
+    goc, dg = _lui_qua_plan(tmp_path)
+    p = _chay_lui(goc, dg, "apply", DG_LECH="frontend")
+    assert p.returncode != 0 and len(_so_up(dg)) == 1, "tiền đề: đỏ SAU up\n" + p.stderr
+    _khang_dinh_marker_cu_da_vo_hieu(goc)
+
+
+@_khong_bash
+def test_dn3_do_truoc_up_thi_marker_cu_nguyen_ven(tmp_path):
+    """(2c) Đỏ TRƯỚC `up` (tag trôi): chưa container nào đổi ⇒ marker cũ còn ĐÚNG ⇒ giữ nguyên byte, không `.stale`."""
+    goc, dg = _lui_qua_plan(tmp_path)
+    (dg / "tag" / ("qlts-frontend_%s" % TAG_THU)).write_text(_id_gia(99), encoding="utf-8")
+    p = _chay_lui(goc, dg, "apply")
+    assert p.returncode != 0 and _so_up(dg) == [], "tiền đề: đỏ TRƯỚC up\n" + p.stderr
+    assert _duong_marker(goc).read_text(encoding="utf-8") == _marker_cu()
+    assert _cac_stale(goc) == []
+
+
+_GIT_REV_HONG = [
+    ("thieu", ()),
+    ("39-hex", ("# git-rev\t" + "c" * 39,)),
+    ("hex-hoa", ("# git-rev\t" + "C" * 40,)),
+    ("hai-dong", ("# git-rev\t" + "c" * 40, "# git-rev\t" + "d" * 40)),
+]
+
+
+@_khong_bash
+@pytest.mark.parametrize("dong_git_rev", [c[1] for c in _GIT_REV_HONG], ids=[c[0] for c in _GIT_REV_HONG])
+def test_dn3_khong_xac_dinh_duoc_sha_thi_vo_hieu_marker_cu_va_thoat_khac_0(tmp_path, dong_git_rev):
+    """(3) `# git-rev` không cho ra đúng MỘT SHA 40 hex thường ⇒ SAU khi lùi xong: mã thoát ≠ 0 (đúng lý do) + marker cũ
+    bị vô hiệu. `# target-rev` (SHA bản LỖI) vẫn hợp lệ trong bản kê — không được lấy nó thế chỗ."""
+    goc, dg = _lui_qua_plan(tmp_path, dong_git_rev=dong_git_rev)
+    p = _chay_lui(goc, dg, "apply")
+    nhat_ky = (goc / ("rollback_apply_%s.log" % TAG_THU)).read_text(encoding="utf-8")
+    assert nhat_ky.count("ket-qua\tDAT") == 1, "tiền đề: việc lùi container phải XONG trước phần marker\n" + p.stderr
+    assert p.returncode != 0, p.stdout + p.stderr
+    assert "KHÔNG xác định được SHA bản lùi" in p.stderr, p.stderr
+    _khang_dinh_marker_cu_da_vo_hieu(goc)
+
+
+@_khong_bash
+def test_dn3_nginx_chua_chay_anh_ban_lui_thi_vo_hieu_khong_ghi(tmp_path):
+    """(3b) RUNBOOK §8.1 Step 4: bốn dịch vụ đã lùi nhưng nginx còn ảnh bản lỗi (lùi ở Step 5b) ⇒ marker KHÔNG được ghi
+    (SHA bản lùi không mô tả ảnh nginx) và marker cũ bị vô hiệu; việc lùi vẫn ĐẠT (thoát 0) để §8.1 đi tiếp."""
+    goc, dg = _lui_qua_plan(tmp_path, song={"nginx": "sha256:" + "f" * 64})
+    p = _chay_lui(goc, dg, "apply")
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert "marker CHƯA ghi" in p.stderr and "nginx" in p.stderr, p.stderr
+    _khang_dinh_marker_cu_da_vo_hieu(goc)
+
+
+@_khong_bash
+def test_dn3_ghi_marker_loi_thi_vo_hieu_marker_cu_va_thoat_khac_0(tmp_path):
+    """(3c) Ghi marker hỏng giữa chừng (cổng $OPS của Step 8c: không phải root) ⇒ mã thoát ≠ 0 + marker cũ bị vô hiệu."""
+    goc, dg = _lui_qua_plan(tmp_path)
+    p = _chay_lui(goc, dg, "apply", QLTS_TEST_UID="1000")
+    assert p.returncode != 0 and "không phải root" in p.stderr, p.stderr
+    _khang_dinh_marker_cu_da_vo_hieu(goc)
+
+
+# --- Sửa Codex rà mã gói dọn nhỏ (09-12-2026): K5(a), K5(b), K4(a), K4(b) ----------------------------------------------
+_KHOI_LUI_DAT_MARKER_HONG = "[ROLLBACK-UP][LÙI ĐẠT — CHỈ MARKER HỎNG]"
+
+
+@_khong_bash
+def test_dn3_up_tra_khac_0_thi_vo_hieu_marker_cu_va_thoat_khac_0(tmp_path):
+    """K5(a) `up` ĐÃ chạy nhưng trả ≠ 0 (container có thể đã đổi một phần) ⇒ marker cũ bị vô hiệu + thoát ≠ 0.
+
+    Bản phá: dời dòng bật cờ vô hiệu (`_CAN_VO_HIEU_MARKER=1`) xuống SAU `up` ⇒ marker cũ còn nằm ở đường đọc ⇒ ca này đỏ.
+    (Trước ca này `up` giả luôn trả 0 nên đột biến ấy vẫn xanh.)"""
+    goc, dg = _lui_qua_plan(tmp_path)
+    p = _chay_lui(goc, dg, "apply", DG_UP_RC="1")
+    assert p.returncode != 0 and "lệnh up của compose THẤT BẠI" in p.stderr, p.stdout + p.stderr
+    assert len(_so_up(dg)) == 1, "tiền đề: `up` đã được gọi"
+    _khang_dinh_marker_cu_da_vo_hieu(goc)
+
+
+@_khong_bash
+def test_dn3_ban_ke_v1_khong_hang_nginx_thi_khong_ghi_thoat_0_vo_hieu(tmp_path):
+    """K5(b) Bản kê v1 (làm tay §5.4, KHÔNG có hàng nginx), nginx chạy một ảnh hợp lệ bất kỳ ⇒ SHA `# git-rev` không mô tả
+    được ảnh nginx ⇒ KHÔNG ghi marker, thoát 0 (lùi bốn dịch vụ đạt), marker cũ bị vô hiệu.
+
+    Bản phá: đối chiếu bản kê BỎ QUA dịch vụ vắng (0 hàng) ⇒ marker được ghi ⇒ ca này đỏ. (Sân khấu cũ luôn là bản kê v2.)"""
+    goc, dg = _lui_qua_plan(tmp_path, dich_vu=BON_DV, song={"nginx": "sha256:" + "f" * 64})
+    p = _chay_lui(goc, dg, "apply")
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert "marker CHƯA ghi" in p.stderr, p.stderr
+    _khang_dinh_marker_cu_da_vo_hieu(goc)
+
+
+@_khong_bash
+def test_dn3_nginx_khong_chay_o_buoc_4_thi_nhanh_d1_thoat_0(tmp_path):
+    """K4(a) RUNBOOK §8.1 Step 4: bốn dịch vụ đã lùi nhưng nginx KHÔNG có container đang chạy ⇒ nhánh D1 (thoát 0,
+    "marker CHƯA ghi", marker cũ vô hiệu) — không phải lỗi, để `|| exit 1` không cắt §8.1 trước Step 5b.
+
+    Bản phá: bỏ phép xét trước tệp tạm (`_lech_truoc_ghi`) ⇒ vòng ghi dòng dịch vụ báo "không thấy container" ⇒ thoát ≠ 0 ⇒
+    ca này đỏ."""
+    goc, dg = _lui_qua_plan(tmp_path)
+    (dg / "cid" / "nginx").unlink()  # `ps -q nginx` trả rỗng = không có container đang chạy
+    p = _chay_lui(goc, dg, "apply")
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert "marker CHƯA ghi" in p.stderr and "nginx(không có container đang chạy)" in p.stderr, p.stderr
+    _khang_dinh_marker_cu_da_vo_hieu(goc)
+
+
+@_khong_bash
+def test_dn3_marker_hong_sau_lui_dat_thi_in_khoi_lui_dat(tmp_path):
+    """K4(b) Lỗi THẬT của phần marker SAU dòng "ĐẠT — bốn dịch vụ" (cổng $OPS: không phải root) ⇒ vẫn thoát ≠ 0 nhưng in
+    rõ "lùi container ĐÃ ĐẠT — CHỈ marker hỏng" + việc tiếp theo (RUNBOOK §8.1 "Gặp dòng LÙI ĐẠT — CHỈ MARKER HỎNG")."""
+    goc, dg = _lui_qua_plan(tmp_path)
+    p = _chay_lui(goc, dg, "apply", QLTS_TEST_UID="1000")
+    assert p.returncode != 0 and "không phải root" in p.stderr, "tiền đề: đỏ ở phần marker\n" + p.stderr
+    assert _KHOI_LUI_DAT_MARKER_HONG in p.stderr and "Step 5b" in p.stderr, p.stderr
+
+
+@_khong_bash
+def test_dn3_do_do_truoc_dat_thi_khong_in_khoi_lui_dat(tmp_path):
+    """K4(b) chiều ngược: đỏ ở phép ĐO (TRƯỚC dòng "ĐẠT") ⇒ KHÔNG được in "lùi container ĐÃ ĐẠT" — câu ấy sẽ bảo người trực
+    đi tiếp trên một lượt lùi CHƯA đạt.
+
+    Bản phá: bật cờ "đã đạt" trước vòng ĐO ⇒ ca này đỏ."""
+    goc, dg = _lui_qua_plan(tmp_path)
+    p = _chay_lui(goc, dg, "apply", DG_LECH="frontend")
+    assert p.returncode != 0 and "KHÔNG lùi" in p.stderr, "tiền đề: đỏ ở phép ĐO\n" + p.stderr
+    assert _KHOI_LUI_DAT_MARKER_HONG not in p.stderr, p.stderr
+
+
+#: Sáu hàm chép NGUYÊN VĂN từ deploy.sh sang rollback-up.sh (một khuôn ghi marker — §7, hai bản ⇒ khoá bằng nhau).
+_HAM_MARKER_CHUNG = ("_ra_dan_xuat_dich_vu", "_ra_bao_dam_dich_vu", "_ra_cong_ops", "_ra_kiem_tmp",
+                     "_ra_kiem_schema_marker", "_ra_kiem_marker_vs_live")
+
+
+@pytest.mark.parametrize("ten", _HAM_MARKER_CHUNG)
+def test_dn3_ham_marker_trung_tung_byte_voi_deploy(ten):
+    """(4) Đổi một bên mà quên bên kia ⇒ hai định dạng / hai luật marker trôi khỏi nhau."""
+    assert _trich_ham_shell(_doc(DUONG_ROLLBACK_UP), ten) == _trich_ham_shell(_doc(DUONG_DEPLOY), ten), (
+        "%s trong rollback-up.sh KHÁC deploy.sh — chép lại đúng từng byte từ deploy.sh" % ten)
+
+
+#: Các dòng GHI marker của Step 8c (tiêu đề + dòng dịch vụ) mà rollback-up.sh dùng y nguyên.
+_DONG_GHI_MARKER_CHUNG = (
+    "printf '# marker-version\\t2\\n'",
+    "printf '# deployed-sha\\t%s\\n' \"$_RA_SHA_MOI\"",
+    "printf '# deployed-at\\t%s\\n'  \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"",
+    "printf '# asset-skipped\\t%s\\n' \"$_RA_REASON_GIATRI\"",
+    "printf '%s\\t%s\\t%s\\n' \"$_S\" \"$_RA_IMG_MOI\" \"$_RA_CID_MOI\" >> \"$_RA_MK_TMP\"",
+)
+
+
+@pytest.mark.parametrize("dong", _DONG_GHI_MARKER_CHUNG, ids=["marker-version", "deployed-sha", "deployed-at",
+                                                              "asset-skipped", "dong-dich-vu"])
+def test_dn3_dong_ghi_marker_trung_voi_step8c(dong):
+    """(4) Dòng ghi có mặt NGUYÊN VĂN (bỏ thụt đầu dòng) ở CẢ deploy.sh lẫn rollback-up.sh."""
+    for duong in (DUONG_DEPLOY, DUONG_ROLLBACK_UP):
+        assert dong in {d.strip() for d in _doc(duong).splitlines()}, "%s thiếu dòng ghi marker: %s" % (duong.name, dong)
+
+
+def test_dn3_ghi_marker_chi_sau_khi_do_bon_container():
+    """Thứ tự: lời gọi ghi marker đứng SAU dòng ghi kết quả ĐẠT của vòng ĐO bốn container (đúng MỘT lời gọi).
+
+    Tĩnh vì phép đối chiếu bản kê trong `_ghi_marker_sau_lui` tự đo lại ảnh mọi dịch vụ: dời lời gọi lên ngay sau `up`
+    không đổi kết quả cuối ở các sân khấu trên (biến thể r2 — chỉ ca này và B27[xiv] đỏ)."""
+    dong = [_bo_nhay(d).strip() for d in _doc(DUONG_ROLLBACK_UP).splitlines()]
+    goi = [i for i, d in enumerate(dong) if d == "_ghi_marker_sau_lui"]
+    dat = [i for i, d in enumerate(_doc(DUONG_ROLLBACK_UP).splitlines())
+           if d.strip() == "printf 'ket-qua\\tDAT\\n' >> \"$NHAT_KY\""]
+    assert len(goi) == 1, "cần ĐÚNG MỘT lời gọi _ghi_marker_sau_lui (thấy %d)" % len(goi)
+    assert len(dat) == 1, "không thấy ĐÚNG MỘT dòng ghi 'ket-qua DAT' của vòng ĐO"
+    assert goi[0] > dat[0], "marker được ghi TRƯỚC khi đo xong bốn container (dòng %d < %d)" % (goi[0] + 1, dat[0] + 1)
 
 
 # --- B27[xv] — tài liệu vận hành + nguồn script (tĩnh) ---------------------------------------------------------------

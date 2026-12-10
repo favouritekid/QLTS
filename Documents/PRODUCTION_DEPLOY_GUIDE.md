@@ -274,7 +274,8 @@ Nếu `deploy.sh` dừng SAU 4c: container worker cũ đã bị dừng; nếu sc
 **Điều kiện để dùng đường B ("mã trùng mã đang chạy")** — đo, đừng tin trí nhớ. Ảnh worker dựng
 từ `Backend_FastAPI/` (Dockerfile + `requirements*.txt` nằm trong đúng thư mục ấy — `context:`
 của `celery-worker` ở `docker-compose.yml`); so thư mục ấy giữa SHA đang chạy (dòng
-`# deployed-sha` trong marker mà `deploy.sh` ghi sau mỗi lần deploy — đường mặc định
+`# deployed-sha` trong marker mà `deploy.sh` ghi sau mỗi lần deploy (và `rollback-up.sh apply`
+ghi lại sau khi lùi — RUNBOOK §8.1) — đường mặc định
 `/opt/qlts-ops/rollback/last-deploy.marker`, đổi được bằng `QLTS_ROLLBACK_OPS_DIR`;
 [PHẢI-ĐO trên VPS]) với CÂY LÀM VIỆC đang có. Hai chỗ KHÔNG được bỏ:
 
@@ -643,6 +644,20 @@ Thứ tự BẮT BUỘC (chạy đúng khối lệnh của RUNBOOK §8.1, không
 4. **nginx** (§8.1 Step 5 / 5b): checkout `nginx/` về mốc cũ + áp ẢNH GHIM qua
    `QLTS_NGINX_ANH_GHIM`. Gọi trần script áp nginx lúc này là áp ảnh `qlts-nginx:local` = ảnh của
    bản LỖI.
+5. **Marker** (`/opt/qlts-ops/rollback/last-deploy.marker`): `scripts/rollback-up.sh apply` ghi lại
+   nó theo bản vừa lùi về (`# deployed-sha` = `# git-rev` của bản kê, cùng định dạng Step 8c) CHỈ
+   khi mọi dịch vụ — kể cả nginx — đã chạy đúng ảnh bản kê; trước đó (§8.1 Step 4 / 5) marker cũ
+   bị đổi tên `.stale-…` và lần `apply` ở Step 7 mới ghi. Hết lùi mà vẫn không có marker ⇒
+   `deploy.sh` / `setup-ssl.sh` DỪNG ở "THIẾU marker" — báo owner, không tự dựng marker tay.
+   **Bản kê v1** (làm tay §5.4 kiểu cũ, KHÔNG có hàng nginx): Step 7 cũng KHÔNG BAO GIỜ ghi được
+   marker (luôn "marker CHƯA ghi") — đó không phải lỗi; đi hết RUNBOOK §8.1 rồi báo owner khởi tạo
+   marker có phê duyệt. Gặp dòng "LÙI ĐẠT — CHỈ MARKER HỎNG" ⇒ container đã lùi đúng, chỉ marker
+   hỏng: làm theo mục cùng tên ở RUNBOOK §8.1 Step 4 (đi tiếp, nhất là Step 5b).
+
+⚠️ **Nợ K1 (chưa vá):** chế độ cài SSL của `scripts/nginx-apply.sh` (Nhịp 0, cờ `--no-recreate`)
+KHÔNG thay container ứng dụng đang có nhưng VẪN BẬT container đang DỪNG — chạy `scripts/setup-ssl.sh`
+trên một máy cố ý dừng ứng dụng (vd `deploy.sh` dừng sau migration đỏ) sẽ bật lại chúng; đừng chạy nó
+trên máy như thế khi chưa có quyết định của owner.
 
 ---
 

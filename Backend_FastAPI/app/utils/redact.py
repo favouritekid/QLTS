@@ -15,7 +15,11 @@ mô tả lỗi CẤU HÌNH (``config.py``, preflight Step 4b, và giai đoạn N
 của mọi tiến trình dòng lệnh). ``log_redaction`` sở hữu bộ che LOG / lỗi CSDL và
 CƠ CHẾ cửa ra dòng lệnh (``thoat_cli_an_toan``: ghi stderr, mã thoát khác 0) —
 cửa ra ấy nhận :func:`mo_ta_loi_an_toan` qua tham số ``bo_mo_ta`` chứ không tự
-mô tả lỗi cấu hình. Hai tệp KHÔNG import nhau; tiến trình dòng lệnh ghép chúng.
+mô tả lỗi cấu hình. Tệp này KHÔNG import gì của ``app``; tiến trình dòng lệnh ghép hai tệp.
+
+NK-422 (09-12-2026): :func:`mo_ta_loi_an_toan` cũng là bộ mô tả lỗi KIỂM DỮ LIỆU (pydantic /
+FastAPI) ném trong mã ở MỌI cửa ra log — ``log_redaction`` nhập nó TRONG THÂN HÀM (một chiều; tệp
+này vẫn không phụ thuộc gì, nên an toàn cho cả ca ``config.py`` không import nổi).
 """
 from __future__ import annotations
 

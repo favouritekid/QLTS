@@ -41,6 +41,15 @@ Khoảng trống CÓ CHỦ Ý
   biết. Mã hồ sơ / ``profile_id``, mã lỗi / ``error_code``, số tiền được GIỮ
   nguyên để chẩn đoán.
 
+Lỗi kiểm dữ liệu (NK-422, 09-12-2026)
+-------------------------------------
+``ValidationError`` của pydantic / lỗi kiểm dữ liệu của FastAPI chép GIÁ TRỊ gửi lên vào
+thông điệp (``input_value=…``) mà không nhãn nào để regex bắt. Mọi cửa ra ở trên nhận
+diện chúng THEO LỚP (cả chuỗi ``__cause__`` / ``__context__``, kể cả ``from None``) và chỉ
+ghi mô tả an toàn (vị trí + mã lỗi) — xem khối "LỖI KIỂM DỮ LIỆU" bên dưới. Chi phí
+che có TRẦN (K2a): ngữ cảnh lỗi kiểm dữ liệu dựng LƯỜI sau một cổng dựng sẵn, regex dựng
+từ dữ liệu chỉ nhận mảnh ngắn và có số tối đa (:class:`_NguCanhThay`).
+
 Mọi hàm ở đây KHÔNG được ném: một bộ che hỏng không được làm hỏng request.
 """
 from __future__ import annotations
@@ -77,13 +86,8 @@ TOKEN_PATH_PREFIXES: tuple[str, ...] = (
     "/confirm/",
     "/magic-link/*/",
 )
-#: Tập con là route mang mã SMS — ``exception_handlers`` dùng để bỏ ``input``
-#: của lỗi 422 trên các route này.
-SMS_BEARER_PREFIXES: tuple[str, ...] = TOKEN_PATH_PREFIXES[:3]
-#: Tiền tố route mà THÂN request mang dữ liệu cá nhân (danh sách CCCD của bộ văn bản Hội
-#: đồng — Lần xét tuyển GĐ1) — ``exception_handlers`` cũng bỏ ``input`` của lỗi 422 trên
-#: các route này (cùng MỘT vị từ với route mã SMS). Khớp theo ĐOẠN đường dẫn.
-PII_BODY_ROUTE_PREFIXES: tuple[str, ...] = ("/api/admission-config/council-documents",)
+#: (NK-422, 09-12-2026: ``SMS_BEARER_PREFIXES`` / ``PII_BODY_ROUTE_PREFIXES`` — danh sách route mà log 422
+#: bỏ ``input`` — đã gỡ: log 422 của MỌI route giờ chỉ còn ``type`` + ``loc`` đã lọc.)
 
 #: Đoạn chuỗi trong TÊN khoá ⇒ khoá bí mật (so chuỗi con, như bản H3 cũ ở
 #: ``main.py``). ``token`` phủ ``confirm_token``, ``access_token``, ``token_id``…
@@ -485,8 +489,10 @@ def _la_loi_csdl_don(e: BaseException) -> bool:
 
 
 def _chuoi_ngoai_le(exc: BaseException) -> list:
-    """Mọi ngoại lệ liên quan: chính nó, ``__cause__``, ``__context__`` và
-    ``.orig`` của SQLAlchemy — đệ quy, không lặp, có trần."""
+    """Mọi ngoại lệ liên quan: chính nó, ``__cause__``, ``__context__`` (KỂ CẢ khi
+    ``raise … from None`` — Python vẫn gắn ``__context__``, chỉ đặt cờ không in),
+    ``.orig`` của SQLAlchemy và các ngoại lệ con của ``ExceptionGroup`` (NK-422:
+    anyio / TaskGroup gói lỗi của request vào nhóm) — đệ quy, không lặp, có trần."""
     kq: list = []
     da_xet: set = set()
     hang = [exc]
@@ -496,7 +502,8 @@ def _chuoi_ngoai_le(exc: BaseException) -> list:
             continue
         da_xet.add(id(e))
         kq.append(e)
-        for tiep in (getattr(e, "orig", None), e.__cause__, e.__context__):
+        con = tuple(e.exceptions) if isinstance(e, BaseExceptionGroup) else ()
+        for tiep in (getattr(e, "orig", None), e.__cause__, e.__context__, *con):
             if isinstance(tiep, BaseException):
                 hang.append(tiep)
     return kq
@@ -623,34 +630,85 @@ def _mau_thay(bang: dict) -> "Optional[re.Pattern[str]]":
     return re.compile("|".join(re.escape(k) for k in sorted(bang, key=len, reverse=True)))
 
 
-class _NguCanhLoiCsdl:
-    """Mọi lỗi CSDL liên quan tới MỘT lời gọi log (ngoại lệ gắn kèm + ngoại lệ ĐANG
-    xử lý): tóm tắt của từng nguồn và MỌI mảnh chữ của chúng."""
+# K2a (09-12-2026, Codex rà mã NK-422 — CHẶN "chi phí che nhật ký không trần"): mảnh chữ lấy từ ngoại lệ có thể
+# mang NGUYÊN thân request (lỗi ``missing`` của FastAPI chép cả thân vào ``input``; nginx cho tới 10 MB). Biên dịch
+# regex từ mảnh như thế chặn vòng sự kiện nhiều giây–phút, ngốn bộ nhớ, và mẫu bị giữ trong bộ nhớ đệm của ``re``
+# (512 mẫu). Nên regex dựng từ dữ liệu CÓ TRẦN:
+#   * chỉ mảnh dài ≤ :data:`_TRAN_MANH` ký tự, tối đa :data:`_SO_MANH_REGEX_TOI_DA` mảnh (trước biến thể JSON) vào
+#     regex ⇒ mẫu ≤ ~64 × 256 ký tự (× 3 biến thể) dù thân lớn bao nhiêu;
+#   * mảnh dài hơn / vượt số ⇒ SO CHUỖI CON (``in`` / ``split`` — tuyến tính, không biên dịch, không vào bộ nhớ đệm
+#     ``re``), cùng kết quả thay; RIÊNG lỗi kiểm dữ liệu, dòng mang DẤU GIÁ TRỊ dài / dư bị BỎ khỏi bảng vì luật dấu
+#     dựng sẵn (:data:`_DAU_GIA_TRI_RE`) thay CẢ dòng / CẢ giá trị chứa dấu (xem :class:`_NguCanhLoiKiemDuLieu`).
+#: Mảnh dài hơn ⇒ KHÔNG vào regex. 256: thông điệp lỗi CSDL / pydantic thường (một-hai lỗi) và từng dòng của chúng
+#: nằm dưới mức này nên đường cũ (regex một lượt) giữ nguyên cho ca thường; mảnh dài hơn chỉ đổi cách tìm.
+_TRAN_MANH = 256
+#: Số mảnh tối đa trong MỘT regex (trước biến thể JSON).
+_SO_MANH_REGEX_TOI_DA = 64
 
-    __slots__ = ("tom", "_bang", "_mau", "_bang_json", "_mau_json", "_dau")
 
-    def __init__(self, nguon: list) -> None:
-        self.tom = tom_tat_loi_csdl(nguon[0])
-        bang: dict = {}
-        dau: list = []  # (str/repr ĐẦY ĐỦ của một lỗi CSDL, tóm tắt) — để bắt bản bị CẮT
-        for exc in nguon:
-            tom = tom_tat_loi_csdl(exc)
-            for e in loi_csdl_trong_chuoi(exc):
-                for day_du in (_chu_an(e, str), _chu_an(e, repr)):
-                    if day_du:
-                        dau.append((day_du, tom))
-                for m in _manh_cua(e):
-                    bang.setdefault(m, tom)
+def _thay_chuoi_con(t: str, ds: list) -> list:
+    """Thay MỌI lần xuất hiện của từng mảnh trong ``ds`` (``[(mảnh, mô tả)]``, dài trước) bằng so chuỗi con — KHÔNG
+    regex. Trả danh sách đoạn: chuỗi CHƯA thay, hoặc bộ một phần tử ``(mô tả,)`` cho phần đã thay (lượt sau không
+    khớp lại bên trong mô tả vừa chèn — như regex một lượt)."""
+    phan: list = [t]
+    for m, tom in ds:
+        moi: list = []
+        for p in phan:
+            if isinstance(p, str) and len(m) <= len(p) and m in p:
+                for i, q in enumerate(p.split(m)):
+                    if i:
+                        moi.append((tom,))
+                    if q:
+                        moi.append(q)
+            else:
+                moi.append(p)
+        phan = moi
+    return phan
+
+
+class _NguCanhThay:
+    """Bảng "mảnh chữ lấy từ một ngoại lệ ⇒ mô tả an toàn" cho MỘT lời gọi log — MỘT cơ
+    chế thay chữ đã chèn sẵn, dùng chung cho lỗi CSDL (V6) và lỗi kiểm dữ liệu (NK-422).
+    ``bang``: mảnh ⇒ mô tả (luôn được thay: regex nếu ngắn và còn chỗ, không thì so chuỗi con);
+    ``bang_bo_duoc``: mảnh được phép BỎ khi dài / vượt số (đã có luật khác phủ — dòng mang dấu giá
+    trị của lỗi kiểm dữ liệu); ``dau``: (``str``/``repr`` ĐẦY ĐỦ, mô tả) — để bắt bản bị CẮT.
+    ``bien_the_dai``: mảnh dài có so cả dạng thoát JSON không — ``bool`` hoặc hàm ``mảnh ⇒ bool`` (lỗi kiểm
+    dữ liệu: chỉ mảnh KHÔNG mang dấu giá trị — dấu còn nguyên trong dạng JSON nên luật dấu phủ; tránh
+    ``json.dumps`` nhiều MB)."""
+
+    __slots__ = ("tom", "_bang", "_mau", "_bang_json", "_mau_json", "_dai", "_dau")
+
+    def __init__(
+        self, tom: str, bang: dict, dau: list,
+        bang_bo_duoc: Optional[dict] = None, bien_the_dai: Any = True,
+    ) -> None:
+        self.tom = tom
+        ngan: dict = {}
+        dai: dict = {}
+        for nguon, bo_duoc in ((bang, False), (bang_bo_duoc or {}, True)):
+            for m, t in nguon.items():
+                if m in ngan or m in dai:
+                    continue
+                if len(m) <= _TRAN_MANH and len(ngan) < _SO_MANH_REGEX_TOI_DA:
+                    ngan[m] = t
+                elif not bo_duoc:
+                    dai[m] = t
         bang_json: dict = {}
-        for m, tom in bang.items():
+        for m, t in ngan.items():
             for b in _bien_the(m):
-                bang_json.setdefault(b, tom)
-        self._bang, self._mau = bang, _mau_thay(bang)
+                bang_json.setdefault(b, t)
+        dai_bt: dict = {}
+        for m, t in dai.items():
+            co_bien_the = bien_the_dai(m) if callable(bien_the_dai) else bien_the_dai
+            for b in (_bien_the(m) if co_bien_the else (m,)):
+                dai_bt.setdefault(b, t)
+        self._bang, self._mau = ngan, _mau_thay(ngan)
         self._bang_json, self._mau_json = bang_json, _mau_thay(bang_json)
+        self._dai = sorted(dai_bt.items(), key=lambda kv: len(kv[0]), reverse=True)
         self._dau = dau
 
     def _ban_cat(self, v: str) -> Optional[str]:
-        """``v`` (bỏ đuôi ``...``) là PHẦN ĐẦU của ``str``/``repr`` một lỗi CSDL —
+        """``v`` (bỏ đuôi ``...``) là PHẦN ĐẦU của ``str``/``repr`` một lỗi trong bảng —
         bản bị cắt (``str(e)[:500]``, ``safe_repr`` của celery) ⇒ tóm tắt."""
         c = v.strip()
         for duoi in _DUOI_CAT:
@@ -664,24 +722,30 @@ class _NguCanhLoiCsdl:
         return None
 
     def gia_tri(self, v: str) -> Optional[str]:
-        """GIÁ TRỊ lấy từ lỗi CSDL (chứa một mảnh, hoặc là bản cắt) ⇒ tóm tắt cho
-        CẢ giá trị; ``None`` nếu không lấy từ lỗi CSDL."""
+        """GIÁ TRỊ lấy từ lỗi (chứa một mảnh, hoặc là bản cắt) ⇒ tóm tắt cho CẢ giá
+        trị; ``None`` nếu không lấy từ lỗi nào trong bảng."""
         if self._mau is not None:
             m = self._mau.search(v)
             if m is not None:
                 return self._bang[m.group(0)]
+        for manh, tom in self._dai:
+            if len(manh) <= len(v) and manh in v:
+                return tom
         return self._ban_cat(v)
 
     def cau(self, t: str) -> str:
-        """CÂU log: chỉ phần lấy từ lỗi CSDL (mọi mảnh, cả dạng thoát JSON) thành
-        tóm tắt, chữ khác giữ nguyên; cả câu là bản cắt của lỗi ⇒ tóm tắt."""
+        """CÂU log: chỉ phần lấy từ lỗi (mọi mảnh, cả dạng thoát JSON) thành tóm
+        tắt, chữ khác giữ nguyên; cả câu là bản cắt của lỗi ⇒ tóm tắt. Mảnh dài
+        (so chuỗi con) thay TRƯỚC, regex của mảnh ngắn chạy trên phần còn lại."""
         tom = self._ban_cat(t)
         if tom is not None:
             return tom
-        if self._mau_json is None:
-            return t
-        bang = self._bang_json
-        return self._mau_json.sub(lambda m: bang[m.group(0)], t)
+        phan = _thay_chuoi_con(t, self._dai) if self._dai else [t]
+        if self._mau_json is not None:
+            bang = self._bang_json
+            mau = self._mau_json
+            phan = [mau.sub(lambda m: bang[m.group(0)], p) if isinstance(p, str) else p for p in phan]
+        return "".join(p if isinstance(p, str) else p[0] for p in phan)
 
 
 class _NguCanhCheHet:
@@ -696,6 +760,371 @@ class _NguCanhCheHet:
     @staticmethod
     def cau(t: str) -> str:
         return REDACTED
+
+
+class _NguCanhLoiCsdl(_NguCanhThay):
+    """Mọi lỗi CSDL liên quan tới MỘT lời gọi log (ngoại lệ gắn kèm + ngoại lệ ĐANG
+    xử lý): tóm tắt của từng nguồn và MỌI mảnh chữ của chúng."""
+
+    __slots__ = ()
+
+    def __init__(self, nguon: list) -> None:
+        tom_dau = tom_tat_loi_csdl(nguon[0])
+        bang: dict = {}
+        dau: list = []  # (str/repr ĐẦY ĐỦ của một lỗi CSDL, tóm tắt) — để bắt bản bị CẮT
+        for exc in nguon:
+            tom = tom_tat_loi_csdl(exc)
+            for e in loi_csdl_trong_chuoi(exc):
+                for day_du in (_chu_an(e, str), _chu_an(e, repr)):
+                    if day_du:
+                        dau.append((day_du, tom))
+                for m in _manh_cua(e):
+                    bang.setdefault(m, tom)
+        super().__init__(tom_dau, bang, dau)
+
+
+# ---------------------------------------------------------------------------
+# LỖI KIỂM DỮ LIỆU — KHÔNG GHI GIÁ TRỊ (NK-422, owner 09-12-2026: Q-NK-1 = gộp, Q-NK-2 = không cờ gỡ lỗi)
+# ---------------------------------------------------------------------------
+# ``ValidationError`` của pydantic chèn ``input_value=<giá trị gửi lên>`` vào thông điệp; lỗi kiểm dữ liệu
+# của FastAPI (lớp cha ``ValidationException``: lỗi request, websocket, PHẢN HỒI) in nguyên từng lỗi kèm
+# ``input``. Không có nhãn nào để regex bắt. Nên — như lỗi CSDL — MỌI cửa ra nhận diện THEO LỚP, đi CẢ chuỗi
+# ``__cause__`` / ``__context__`` (kể cả ``raise … from None``) và:
+#   * mắt xích kiểm dữ liệu ⇒ ``app.utils.redact.mo_ta_loi_an_toan`` (chủ sở hữu mô tả lỗi kiểm dữ liệu:
+#     vị trí đã lọc + mã lỗi; lớp không nhận cờ loại trừ — lớp của FastAPI — ⇒ CHỈ tên lớp);
+#   * mắt xích KHÁC trong cùng chuỗi ⇒ CHỈ tên lớp (chữ của nó có thể đã nội suy giá trị — ``BadRequest(f"…{e}")``);
+#     lỗi CSDL trong chuỗi vẫn ra tóm tắt thuộc tính (đã an toàn);
+#   * chữ ĐÃ chèn sẵn (``error=str(e)``, ``f"…{e}"``, ``%(exc)s`` của Celery) ⇒ thay theo ngoại lệ gắn kèm /
+#     ĐANG xử lý — cùng cơ chế :class:`_NguCanhThay` với lỗi CSDL.
+# Đánh đổi (owner chấp nhận 09-12, câu 8): nhật ký mất giá trị gây lỗi và chữ của câu lỗi bọc (kể cả câu cố ý
+# an toàn như ``council_candidate_service`` "Dòng N: … trường X"); PHẢN HỒI cho người gửi KHÔNG đổi. ``loc`` lọc
+# bằng ``_vi_tri_an_toan`` giữ mọi chuỗi dạng tên biến ⇒ khoá dict lấy từ dữ liệu (vd "SV2026001") vẫn in —
+# yếu hơn bộ lọc theo tên khai của handler 422; chấp nhận cho lỗi ném trong mã.
+
+#: Câu thay cho chữ của mắt xích KHÔNG phải lỗi kiểm dữ liệu trong một chuỗi có lỗi kiểm dữ liệu.
+CHU_LOI_DA_BO = "<chữ lỗi đã bỏ: chuỗi ngoại lệ có lỗi kiểm dữ liệu>"
+#: DẤU GIÁ TRỊ — dựng sẵn MỘT lần ở mức mô-đun (K2a: không bao giờ dựng regex từ giá trị). Chữ của lỗi kiểm dữ liệu
+#: mang giá trị đều nằm trên dòng có một trong các dấu này: dòng lỗi pydantic (``… [type=…, input_value=…]``), dòng
+#: lỗi của FastAPI (``{'type': …, 'loc': …, 'msg': …, 'input': …, 'ctx': …}`` — ``msg`` / ``ctx`` của validator tự
+#: viết có thể chép giá trị). Dạng đã thoát (JSON ``\"input\":``, ``repr`` ``\'input\':``) vẫn khớp: nháy MỞ khớp ở
+#: ngay sau ``\``, ``\\*`` giữa tên khoá và nháy ĐÓNG nhận ``\``.
+#: Dùng ở ba chỗ: chọn dòng làm mảnh; CỔNG lười; và luật thay CẢ giá trị / CẢ dòng chứa dấu (lệch về phía che thừa).
+#: Codex vòng 2 (SỬA 1): mọi chỗ dùng CHỈ hỏi "có khớp không" (``search`` trong điều kiện — không dùng vị trí / nhóm)
+#: và chạy TRƯỚC trần độ dài trên chữ KHÔNG trần ⇒ mẫu KHÔNG được mở đầu bằng lượng từ. Bỏ ``\\*`` đầu nhánh nháy
+#: (khớp được rỗng ⇒ tập chuỗi "có khớp" giữ nguyên) — bản cũ thử lại ở mọi vị trí của một dải ``\`` và lùi từng ký
+#: tự ⇒ bình phương độ dài dải (canh: ``tests/security/test_nk422_chi_phi_che_nhat_ky.py`` CP-5).
+_DAU_GIA_TRI_RE = re.compile(r"input_value=|\[type=|['\"](?:input|msg|ctx|type)\\*['\"]\s*:")
+#: Dòng tiêu đề thông điệp lỗi kiểm dữ liệu (``1 validation error for M``, ``2 validation errors:``) — bản CẮT phần
+#: đầu (trước dấu giá trị đầu tiên) vẫn có thể mang ``msg`` của validator ⇒ cổng lười phải mở khi thấy nó.
+#: ``\d`` (MỘT chữ số), không ``\d+``: chỉ hỏi "có khớp" — ``N validation`` khớp thì chữ số CUỐI của N đứng ngay trước
+#: `` validation`` ⇒ tập chuỗi "có khớp" giữ nguyên; ``\d+`` mở đầu ⇒ bình phương trên dải chữ số (canh: CP-6).
+_TIEU_DE_KDL_RE = re.compile(r"\d validation errors?\b")
+#: Câu / giá trị dài hơn (khi đã qua cổng của lỗi kiểm dữ liệu) ⇒ thay CẢ bằng mô tả an toàn, không quét từng mảnh —
+#: chặn trên chi phí quét (``số mảnh × độ dài``) cho chữ nhiều MB. 64 KiB: gấp hàng trăm lần một dòng log thường.
+_TRAN_CAU_KDL = 65536
+#: Số mảnh "phải giữ" (``str`` / ``repr`` / đối số chuỗi của mắt xích) dài hơn :data:`_TRAN_MANH` tối đa; vượt ⇒
+#: mọi chữ qua cổng thành mô tả an toàn (fail-closed).
+_SO_MANH_DAI_TOI_DA = 64
+#: Số đối số chuỗi tối đa lấy làm mảnh từ MỘT mắt xích.
+_SO_DOI_SO_TOI_DA = 8
+
+
+def _lop_loi_kiem_du_lieu() -> tuple:
+    """Các lớp lỗi kiểm dữ liệu: ``pydantic_core.ValidationError`` (= ``pydantic.ValidationError``) và lớp cha
+    ``fastapi.exceptions.ValidationException``. CHỈ đọc module ĐÃ nạp (``sys.modules``): module chưa nạp thì không
+    thể có đối tượng của lớp ấy — và tệp này (cũng được tiến trình dòng lệnh nạp) không kéo pydantic / FastAPI vào.
+
+    K3 (09-12-2026, Codex rà mã NK-422): GỠ ba lớp con dự phòng (``RequestValidationError`` /
+    ``WebSocketRequestValidationError`` / ``ResponseValidationError`` khi thiếu lớp cha). Ở ``fastapi`` đang ghim
+    nhánh ấy không bao giờ chạy (mã chết không ca nào đo — bản phá NK-7c không phân biệt được nhánh nào bị gỡ);
+    ``tests/unit/test_nk_cua_ra_loi_kiem_du_lieu.py::test_nk7c2_lop_cha_fastapi_ton_tai_va_phu_ba_lop_con`` khẳng
+    định lớp cha CÓ và là cha của cả ba ⇒ nâng FastAPI mà mất lớp cha thì ca ấy ĐỎ (cùng NK-7c) thay vì lặng lẽ chạy
+    một nhánh chưa từng đo."""
+    import sys
+
+    lop: list = []
+    v = getattr(sys.modules.get("pydantic_core"), "ValidationError", None)
+    if isinstance(v, type):
+        lop.append(v)
+    fe = sys.modules.get("fastapi.exceptions")
+    cha = getattr(fe, "ValidationException", None)
+    if isinstance(cha, type):
+        lop.append(cha)
+    return tuple(lop)
+
+
+def _la_loi_kiem_du_lieu_don(e: Any, lop: Optional[tuple] = None) -> bool:
+    """MỘT ngoại lệ (không xét chuỗi) có phải lỗi kiểm dữ liệu."""
+    lop = _lop_loi_kiem_du_lieu() if lop is None else lop
+    return bool(lop) and isinstance(e, lop)
+
+
+def loi_kiem_du_lieu_trong_chuoi(exc: Any) -> list:
+    """Các lỗi kiểm dữ liệu nằm trong chuỗi của ``exc`` (chính nó, ``__cause__``, ``__context__`` kể cả khi
+    ``from None``, ``.orig``, ngoại lệ con của nhóm); rỗng nếu không có."""
+    if not isinstance(exc, BaseException):
+        return []
+    lop = _lop_loi_kiem_du_lieu()
+    if not lop:
+        return []
+    return [e for e in _chuoi_ngoai_le(exc) if isinstance(e, lop)]
+
+
+def la_loi_kiem_du_lieu(exc: Any) -> bool:
+    """``exc`` là lỗi kiểm dữ liệu, hoặc BỌC một lỗi kiểm dữ liệu ở bất kỳ đâu trong chuỗi."""
+    return bool(loi_kiem_du_lieu_trong_chuoi(exc))
+
+
+def la_loi_can_khung_an_toan(exc: Any) -> bool:
+    """MỘT vị từ cho mọi nơi chọn giữa traceback THÔ và :func:`dinh_dang_traceback_an_toan`: chuỗi của ``exc``
+    có lỗi CSDL (V6) hoặc lỗi kiểm dữ liệu (NK-422) ⇒ traceback thô sẽ in lại giá trị ⇒ phải dùng khung an toàn."""
+    return la_loi_csdl(exc) or la_loi_kiem_du_lieu(exc)
+
+
+def _mo_ta_mat_xich_kiem_du_lieu(e: BaseException) -> str:
+    """Mô tả MỘT lỗi kiểm dữ liệu — bộ mô tả có sẵn ``app.utils.redact.mo_ta_loi_an_toan`` (nhập trong thân
+    hàm: ``redact.py`` không phụ thuộc gì, không có tác dụng phụ khi nạp)."""
+    from app.utils.redact import mo_ta_loi_an_toan
+
+    return mo_ta_loi_an_toan(e)
+
+
+def mo_ta_loi_kiem_du_lieu(exc: BaseException) -> str:
+    """Mô tả cho LOG của ``exc`` khi chuỗi của nó có lỗi kiểm dữ liệu — KHÔNG chữ lỗi nào: chính nó là lỗi kiểm
+    dữ liệu ⇒ :func:`_mo_ta_mat_xich_kiem_du_lieu`; khác ⇒ tên lớp + mô tả các lỗi kiểm dữ liệu nó bọc."""
+    try:
+        kdl = loi_kiem_du_lieu_trong_chuoi(exc)
+        if any(e is exc for e in kdl):
+            return _mo_ta_mat_xich_kiem_du_lieu(exc)
+        return "%s %s; bọc: %s" % (
+            type(exc).__name__,
+            CHU_LOI_DA_BO,
+            " | ".join(_mo_ta_mat_xich_kiem_du_lieu(e) for e in kdl),
+        )
+    except Exception:  # noqa: BLE001 — bộ mô tả hỏng ⇒ chỉ tên lớp (fail-closed)
+        return "%s %s" % (type(exc).__name__, CHU_LOI_DA_BO)
+
+
+def _manh_loi_kiem_du_lieu(e: BaseException, la_kdl: bool) -> tuple:
+    """Mảnh chữ của MỘT mắt xích trong chuỗi có lỗi kiểm dữ liệu: ``(phải giữ, dòng mang dấu)``. Phải giữ:
+    ``str`` / ``repr`` / chuỗi trong ``args``. Với chính lỗi kiểm dữ liệu thêm TỪNG DÒNG mang dấu giá trị
+    (:data:`_DAU_GIA_TRI_RE`) — bắt cả chữ chép một dòng của thông điệp; nhóm này được BỎ khi dài / vượt số vì
+    luật dấu thay cả dòng chứa dấu."""
+    goc = [_chu_an(e, str), _chu_an(e, repr)]
+    goc += [a for a in (getattr(e, "args", None) or ()) if isinstance(a, str)][:_SO_DOI_SO_TOI_DA]
+    manh: set = set()
+    dong_dau: set = set()
+    for chuoi in goc:
+        if chuoi and _co_chu_so(chuoi):
+            manh.add(chuoi)
+        if la_kdl and _DAU_GIA_TRI_RE.search(chuoi):
+            for dong in chuoi.splitlines():
+                if _DAU_GIA_TRI_RE.search(dong):
+                    for x in (dong, dong.strip()):
+                        if x and _co_chu_so(x):
+                            dong_dau.add(x)
+    return manh, dong_dau - manh
+
+
+def _khong_mang_dau(m: str) -> bool:
+    """Mảnh dài KHÔNG chứa dấu giá trị ⇒ cần so cả dạng thoát JSON (luật dấu không phủ nó)."""
+    return not _DAU_GIA_TRI_RE.search(m)
+
+
+def _thay_dong_mang_dau(t: str, tom: str) -> str:
+    """Luật dấu (dựng sẵn, không regex từ giá trị): mỗi DÒNG của ``t`` còn chứa dấu giá trị ⇒ cả dòng thành ``tom``
+    (giữ ký tự xuống dòng). Lệch về phía che thừa: chữ khác cùng dòng cũng mất."""
+    if not _DAU_GIA_TRI_RE.search(t):
+        return t
+    ra: list = []
+    for dong in t.splitlines(True):
+        if _DAU_GIA_TRI_RE.search(dong):
+            than = dong.rstrip("\r\n")
+            ra.append(tom + dong[len(than):])
+        else:
+            ra.append(dong)
+    return "".join(ra)
+
+
+def _mat_xich_khac(nguon: list) -> list:
+    """Mọi mắt xích (không lặp) trong chuỗi của các ngoại lệ nguồn — trừ lỗi CSDL (:class:`_NguCanhLoiCsdl` lo)."""
+    kq: list = []
+    for exc in nguon:
+        for x in _chuoi_ngoai_le(exc):
+            if not _la_loi_csdl_don(x) and all(x is not y for y in kq):
+                kq.append(x)
+    return kq
+
+
+def _dung_bang_ngoai(nguon: list) -> _NguCanhThay:
+    """Bảng RẺ cho CỔNG lười: mảnh của mắt xích mà CHÍNH NÓ không phải lỗi kiểm dữ liệu (lỗi BỌC — kể cả
+    ``BadRequest(f"…{giá trị}")`` ném trong ``except`` — và ngữ cảnh: chữ do mã đặt, thường ngắn; ``str`` của ngoại
+    lệ thường trả nguyên đối số, không định dạng lại). Chỉ dùng để biết "chữ có lấy từ lỗi không"; mô tả thay thật
+    lấy từ bảng đầy đủ."""
+    lop = _lop_loi_kiem_du_lieu()
+    bang: dict = {}
+    dau: list = []
+    for x in _mat_xich_khac(nguon):
+        if _la_loi_kiem_du_lieu_don(x, lop):
+            continue
+        tom = "%s %s" % (type(x).__name__, CHU_LOI_DA_BO)
+        for day_du in (_chu_an(x, str), _chu_an(x, repr)):
+            if day_du:
+                dau.append((day_du, tom))
+        for m in _manh_loi_kiem_du_lieu(x, False)[0]:
+            bang.setdefault(m, tom)
+    return _NguCanhThay(CHU_LOI_DA_BO, bang, dau, bien_the_dai=_khong_mang_dau)
+
+
+def _dung_bang_day_du(nguon: list, tom_dau: str) -> tuple:
+    """Bảng ĐẦY ĐỦ (chỉ dựng khi chữ đã qua cổng): mảnh của MỌI mắt xích ⇒ mô tả an toàn của mắt xích ấy.
+    Trả ``(bảng, vượt)`` — ``vượt``: số mảnh "phải giữ" dài vượt :data:`_SO_MANH_DAI_TOI_DA` (fail-closed ở lớp gọi)."""
+    lop = _lop_loi_kiem_du_lieu()
+    bang: dict = {}
+    bang_dong: dict = {}
+    dau: list = []
+    for x in _mat_xich_khac(nguon):
+        if la_loi_kiem_du_lieu(x):
+            tom = mo_ta_loi_kiem_du_lieu(x)
+        else:
+            tom = "%s %s" % (type(x).__name__, CHU_LOI_DA_BO)
+        for day_du in (_chu_an(x, str), _chu_an(x, repr)):
+            if day_du:
+                dau.append((day_du, tom))
+        manh, dong_dau = _manh_loi_kiem_du_lieu(x, _la_loi_kiem_du_lieu_don(x, lop))
+        for m in manh:
+            bang.setdefault(m, tom)
+        for m in dong_dau:
+            bang_dong.setdefault(m, tom)
+    vuot = sum(1 for m in bang if len(m) > _TRAN_MANH) > _SO_MANH_DAI_TOI_DA
+    return _NguCanhThay(tom_dau, bang, dau, bang_bo_duoc=bang_dong, bien_the_dai=_khong_mang_dau), vuot
+
+
+class _NguCanhLoiKiemDuLieu:
+    """Mọi ngoại lệ có lỗi kiểm dữ liệu trong chuỗi, liên quan tới MỘT lời gọi log: mảnh chữ của MỌI mắt xích
+    (trừ lỗi CSDL — :class:`_NguCanhLoiCsdl` lo) ⇒ mô tả an toàn của mắt xích ấy.
+
+    K2a (09-12-2026) — LƯỜI + CÓ TRẦN. Handler 422 ghi log TRONG ``except`` của Starlette, nên MỌI request 422 có
+    ngữ cảnh này; ``str`` của lỗi FastAPI chép nguyên thân request. Vì vậy KHÔNG dựng gì lúc tạo:
+      * CỔNG (:meth:`_qua_cong`): chữ chỉ có thể chứa mảnh của lỗi kiểm dữ liệu khi có dấu giá trị
+        (:data:`_DAU_GIA_TRI_RE`) hoặc tiêu đề (:data:`_TIEU_DE_KDL_RE`) — mọi dạng ``str`` / ``repr`` / dòng / bản
+        cắt mang giá trị của pydantic và FastAPI đều có một trong hai, cả khi đã thoát JSON — hoặc chứa mảnh của
+        mắt xích KHÁC (lỗi bọc: bảng rẻ :func:`_dung_bang_ngoai`). Không qua cổng ⇒ giữ nguyên, không dựng bảng
+        (câu ``Request validation error: N errors`` của handler 422 không qua cổng);
+      * qua cổng: chữ dài > :data:`_TRAN_CAU_KDL` ⇒ CẢ chữ thành mô tả; không thì bảng đầy đủ
+        (:func:`_dung_bang_day_du`, có trần của :class:`_NguCanhThay`) rồi luật dấu (:func:`_thay_dong_mang_dau` /
+        giá trị chứa dấu ⇒ cả giá trị).
+    Dựng hỏng ⇒ che hết (fail-closed, như :class:`_NguCanhCheHet`)."""
+
+    __slots__ = ("_nguon", "_tom", "_ngoai", "_day_du", "_vuot")
+
+    def __init__(self, nguon: list) -> None:
+        self._nguon = nguon
+        self._tom: Optional[str] = None
+        self._ngoai: Any = None
+        self._day_du: Any = None
+        self._vuot = False
+
+    @property
+    def tom(self) -> str:
+        if self._tom is None:
+            self._tom = mo_ta_loi_kiem_du_lieu(self._nguon[0])
+        return self._tom
+
+    def _bang_ngoai(self) -> Any:
+        if self._ngoai is None:
+            try:
+                self._ngoai = _dung_bang_ngoai(self._nguon)
+            except Exception:  # noqa: BLE001 — dựng hỏng ⇒ che hết
+                self._ngoai = _NguCanhCheHet()
+        return self._ngoai
+
+    def _bang_day_du(self) -> Any:
+        if self._day_du is None:
+            try:
+                self._day_du, self._vuot = _dung_bang_day_du(self._nguon, self.tom)
+            except Exception:  # noqa: BLE001 — dựng hỏng ⇒ che hết
+                self._day_du = _NguCanhCheHet()
+        return self._day_du
+
+    def _qua_cong(self, s: str) -> bool:
+        if _DAU_GIA_TRI_RE.search(s) or _TIEU_DE_KDL_RE.search(s):
+            return True
+        return self._bang_ngoai().gia_tri(s) is not None
+
+    def gia_tri(self, v: str) -> Optional[str]:
+        """GIÁ TRỊ lấy từ lỗi ⇒ mô tả cho CẢ giá trị; giá trị qua cổng mà dài, hoặc còn dấu giá trị ⇒ mô tả."""
+        if not self._qua_cong(v):
+            return None
+        if len(v) > _TRAN_CAU_KDL or _DAU_GIA_TRI_RE.search(v):
+            return self.tom
+        bang = self._bang_day_du()
+        if self._vuot:
+            return self.tom
+        return bang.gia_tri(v)
+
+    def cau(self, t: str) -> str:
+        """CÂU log: phần lấy từ lỗi thành mô tả (bảng đầy đủ), rồi dòng còn dấu giá trị thành mô tả."""
+        if not self._qua_cong(t):
+            return t
+        if len(t) > _TRAN_CAU_KDL:
+            return self.tom
+        bang = self._bang_day_du()
+        if self._vuot:
+            return self.tom
+        return _thay_dong_mang_dau(bang.cau(t), self.tom)
+
+
+class _NguCanhGop:
+    """Ghép nhiều ngữ cảnh thay chữ (lỗi kiểm dữ liệu TRƯỚC — chặt hơn — rồi lỗi CSDL)."""
+
+    __slots__ = ("_cac",)
+
+    def __init__(self, cac: tuple) -> None:
+        self._cac = cac
+
+    @property
+    def tom(self) -> str:
+        return self._cac[0].tom
+
+    def gia_tri(self, v: str) -> Optional[str]:
+        for nc in self._cac:
+            tom = nc.gia_tri(v)
+            if tom is not None:
+                return tom
+        return None
+
+    def cau(self, t: str) -> str:
+        for nc in self._cac:
+            t = nc.cau(t)
+        return t
+
+
+def _ngu_canh_loi_kiem_du_lieu(*cac_loi: Any) -> Any:
+    """Ngữ cảnh lỗi kiểm dữ liệu cho một lời gọi log; ``None`` khi không ngoại lệ nào là / bọc lỗi kiểm dữ
+    liệu. Dựng hỏng ⇒ che hết (fail-closed)."""
+    nguon: list = []
+    for e in cac_loi:
+        if isinstance(e, BaseException) and la_loi_kiem_du_lieu(e) and all(e is not x for x in nguon):
+            nguon.append(e)
+    if not nguon:
+        return None
+    try:
+        return _NguCanhLoiKiemDuLieu(nguon)
+    except Exception:  # noqa: BLE001
+        return _NguCanhCheHet()
+
+
+def _ngu_canh_log(*cac_loi: Any) -> Any:
+    """Ngữ cảnh thay chữ cho MỘT lời gọi log từ các ngoại lệ liên quan (gắn kèm + ĐANG xử lý): lỗi kiểm dữ liệu
+    (NK-422) và lỗi CSDL (V6); ``None`` khi không có gì phải thay."""
+    kdl = _ngu_canh_loi_kiem_du_lieu(*cac_loi)
+    csdl = _ngu_canh_loi_csdl(*cac_loi)
+    if kdl is None:
+        return csdl
+    if csdl is None:
+        return kdl
+    return _NguCanhGop((kdl, csdl))
 
 
 def _ngu_canh_loi_csdl(*cac_loi: Any) -> Any:
@@ -725,10 +1154,14 @@ def thay_loi_csdl_trong_chuoi(text: Any, exc: Any) -> Any:
 
 
 def mo_ta_loi(exc: Any) -> str:
-    """Dùng THAY ``str(exc)`` khi ghi log: lỗi CSDL ⇒ tóm tắt; ngoại lệ BỌC lỗi
-    CSDL ⇒ chữ của nó với phần lấy từ lỗi CSDL đã thay; khác ⇒ che regex."""
+    """Dùng THAY ``str(exc)`` khi ghi log: chuỗi có lỗi kiểm dữ liệu ⇒
+    :func:`mo_ta_loi_kiem_du_lieu` (NK-422, không chữ lỗi); lỗi CSDL ⇒ tóm tắt;
+    ngoại lệ BỌC lỗi CSDL ⇒ chữ của nó với phần lấy từ lỗi CSDL đã thay; khác ⇒
+    che regex."""
     if not isinstance(exc, BaseException):
         return redact_text(str(exc))
+    if la_loi_kiem_du_lieu(exc):
+        return mo_ta_loi_kiem_du_lieu(exc)
     if _la_loi_csdl_don(exc):
         return tom_tat_loi_csdl(exc)
     return thay_loi_csdl_trong_chuoi(_chu_an(exc, str), exc)
@@ -782,9 +1215,15 @@ def chu_loi_an_toan(exc: Any) -> str:
 def dinh_dang_traceback_an_toan(exc: BaseException) -> str:
     """Traceback như ``traceback.format_exception`` — giữ khung (tệp/dòng/hàm) và
     nối chuỗi cause/context — nhưng dòng thông điệp của lỗi CSDL thay bằng tóm
-    tắt, của ngoại lệ khác thì đã thay phần nội suy từ lỗi CSDL + regex."""
+    tắt, của ngoại lệ khác thì đã thay phần nội suy từ lỗi CSDL + regex.
+
+    NK-422: chuỗi (ĐẦY ĐỦ — kể cả ngữ cảnh bị ``from None`` giấu) có lỗi kiểm dữ
+    liệu ⇒ mắt xích kiểm dữ liệu in :func:`_mo_ta_mat_xich_kiem_du_lieu`, mắt
+    xích khác (trừ lỗi CSDL — tóm tắt) CHỈ in tên lớp + :data:`CHU_LOI_DA_BO`."""
     import traceback
 
+    co_kdl = la_loi_kiem_du_lieu(exc)
+    lop_kdl = _lop_loi_kiem_du_lieu() if co_kdl else ()
     chuoi: list = []  # (ngoại lệ, câu nối với ngoại lệ ĐỨNG SAU nó trong bản in)
     da_xet: set = set()
     e, noi = exc, None
@@ -808,8 +1247,16 @@ def dinh_dang_traceback_an_toan(exc: BaseException) -> str:
         lop = type(e)
         ten = lop.__qualname__ if lop.__module__ in ("builtins", "__main__") else (
             "%s.%s" % (lop.__module__, lop.__qualname__))
-        if _la_loi_csdl_don(e):
+        if co_kdl and _la_loi_kiem_du_lieu_don(e, lop_kdl):
+            mo_ta = _mo_ta_mat_xich_kiem_du_lieu(e)
+            tien_to = lop.__name__ + ": "
+            if mo_ta.startswith(tien_to):
+                mo_ta = mo_ta[len(tien_to):]
+            phan.append("%s: %s\n" % (ten, mo_ta))
+        elif _la_loi_csdl_don(e):
             phan.append("%s: %s\n" % (ten, tom_tat_loi_csdl(e)))
+        elif co_kdl:
+            phan.append("%s: %s\n" % (ten, CHU_LOI_DA_BO))
         else:
             phan.append("%s: %s\n" % (ten, thay_loi_csdl_trong_chuoi(_chu_an(e, str), exc)))
         if noi:
@@ -830,14 +1277,17 @@ def _lay_ngoai_le(ei: Any) -> Optional[BaseException]:
     return None
 
 
-def _loi_csdl_dang_xu_ly() -> Optional[BaseException]:
-    """Ngoại lệ ĐANG được xử lý (lời gọi log nằm trong ``except``) nếu nó là /
-    bọc lỗi CSDL — để thay ``error=str(e)`` / ``f"…{e}"`` mà không cần sửa từng
-    lời gọi."""
+def _ngoai_le_dang_xu_ly() -> Optional[BaseException]:
+    """Ngoại lệ ĐANG được xử lý (lời gọi log nằm trong ``except``) — để thay
+    ``error=str(e)`` / ``f"…{e}"`` mà không cần sửa từng lời gọi. Ngữ cảnh thay
+    chữ (:func:`_ngu_canh_log`) tự lọc: chỉ ngoại lệ là / bọc lỗi CSDL hoặc lỗi
+    kiểm dữ liệu mới sinh bảng thay. K2a: handler 422 ghi log TRONG ``except``
+    của Starlette ⇒ mọi request 422 có ngữ cảnh lỗi kiểm dữ liệu — ngữ cảnh ấy
+    LƯỜI (:class:`_NguCanhLoiKiemDuLieu`): không dựng bảng khi chữ của bản ghi
+    không qua cổng."""
     import sys
 
-    e = sys.exc_info()[1]
-    return e if la_loi_csdl(e) else None
+    return sys.exc_info()[1]
 
 
 # ---------------------------------------------------------------------------
@@ -845,14 +1295,15 @@ def _loi_csdl_dang_xu_ly() -> Optional[BaseException]:
 # ---------------------------------------------------------------------------
 
 
-#: Khoá RIÊNG mang ngoại lệ CSDL từ :func:`tom_tat_loi_csdl_event` sang
-#: :func:`redact_event_dict` (bị bỏ ở đó, không bao giờ tới renderer).
+#: Khoá RIÊNG mang ngoại lệ (lỗi CSDL / lỗi kiểm dữ liệu — :func:`la_loi_can_khung_an_toan`)
+#: từ :func:`tom_tat_loi_csdl_event` sang :func:`redact_event_dict` (bị bỏ ở đó, không bao
+#: giờ tới renderer). Tên khoá giữ như V6.
 _KHOA_LOI_CSDL = "_qlts_loi_csdl"
 
 
 class _GiuLoiCsdl:
-    """Vỏ giữ ngoại lệ CSDL trong event_dict — ``repr`` an toàn nếu vì lý do nào
-    đó khoá riêng lọt tới renderer."""
+    """Vỏ giữ ngoại lệ (lỗi CSDL / lỗi kiểm dữ liệu) trong event_dict — ``repr`` an
+    toàn nếu vì lý do nào đó khoá riêng lọt tới renderer."""
 
     __slots__ = ("loi",)
 
@@ -866,7 +1317,9 @@ class _GiuLoiCsdl:
 def tom_tat_loi_csdl_event(logger: Any, method_name: str, event_dict: dict) -> dict:
     """Processor structlog — PHẢI đứng TRƯỚC ``PositionalArgumentsFormatter`` và
     ``format_exc_info``:
-    * ``exc_info`` là / bọc lỗi CSDL ⇒ tự dựng ``exception`` bằng
+    * ``exc_info`` là / bọc lỗi CSDL hoặc lỗi kiểm dữ liệu (NK-422 — luật PHẢI ở
+      đây, TRƯỚC ``format_exc_info``: processor ấy dựng traceback thô thành chuỗi
+      trước mọi handler) ⇒ tự dựng ``exception`` bằng
       :func:`dinh_dang_traceback_an_toan`, bỏ ``exc_info`` (``format_exc_info``
       không in traceback thô) và CẤT ngoại lệ cho :func:`redact_event_dict` (để
       ``error=str(e)`` đi kèm ``exc_info=e`` NGOÀI ``except`` cũng được thay);
@@ -874,7 +1327,7 @@ def tom_tat_loi_csdl_event(logger: Any, method_name: str, event_dict: dict) -> d
       trước khi được nội suy vào câu."""
     try:
         exc = _lay_ngoai_le(event_dict.get("exc_info"))
-        if exc is not None and la_loi_csdl(exc):
+        if exc is not None and la_loi_can_khung_an_toan(exc):
             event_dict.pop("exc_info", None)
             event_dict["exception"] = dinh_dang_traceback_an_toan(exc)
             event_dict[_KHOA_LOI_CSDL] = _GiuLoiCsdl(exc)
@@ -899,12 +1352,13 @@ _KHOA_CAU = frozenset({"event", "exception", "stack"})
 def redact_event_dict(logger: Any, method_name: str, event_dict: dict) -> dict:
     """Processor structlog: khoá nhạy cảm ⇒ ``[REDACTED]``; mọi giá trị khác
     (gồm ``event``, ``error``, ``exception`` do ``format_exc_info`` sinh) ⇒
-    :func:`redact_value`. PHẢI đứng SAU ``format_exc_info``. Có lỗi CSDL liên
-    quan (đang xử lý trong ``except``, hoặc ``exc_info`` đã được cất) thì: GIÁ TRỊ
-    lấy từ lỗi (``error=str(e)``, ``ctx={"loi": [f"{e}"]}``) ⇒ CẢ giá trị thành
-    tóm tắt; CÂU (``event``, ``exception``, ``stack``) ⇒ chỉ phần lấy từ lỗi."""
+    :func:`redact_value`. PHẢI đứng SAU ``format_exc_info``. Có lỗi CSDL hoặc lỗi
+    kiểm dữ liệu (NK-422) liên quan (đang xử lý trong ``except``, hoặc ``exc_info``
+    đã được cất) thì: GIÁ TRỊ lấy từ lỗi (``error=str(e)``, ``ctx={"loi": [f"{e}"]}``)
+    ⇒ CẢ giá trị thành mô tả an toàn; CÂU (``event``, ``exception``, ``stack``) ⇒
+    chỉ phần lấy từ lỗi."""
     giu = event_dict.pop(_KHOA_LOI_CSDL, None)
-    nc = _ngu_canh_loi_csdl(getattr(giu, "loi", None), _loi_csdl_dang_xu_ly())
+    nc = _ngu_canh_log(getattr(giu, "loi", None), _ngoai_le_dang_xu_ly())
     for key in list(event_dict.keys()):
         try:
             v = event_dict[key]
@@ -959,13 +1413,14 @@ class RedactingFilter(logging.Filter):
 
     @staticmethod
     def _che(record: logging.LogRecord) -> None:
-        # Lỗi CSDL liên quan tới bản ghi: ngoại lệ gắn kèm (exc_info) và ngoại lệ
-        # ĐANG xử lý (lời gọi log nằm trong ``except``) — để thay phần chữ đã nội
-        # suy từ chúng (``f"…{e}"``, ``str(e)``, câu ``%(exc)s`` của celery).
-        nc = _ngu_canh_loi_csdl(_lay_ngoai_le(record.exc_info), _loi_csdl_dang_xu_ly())
+        # Lỗi CSDL / lỗi kiểm dữ liệu (NK-422) liên quan tới bản ghi: ngoại lệ gắn
+        # kèm (exc_info) và ngoại lệ ĐANG xử lý (lời gọi log nằm trong ``except``) —
+        # để thay phần chữ đã nội suy từ chúng (``f"…{e}"``, ``str(e)``, câu
+        # ``%(exc)s`` của celery).
+        nc = _ngu_canh_log(_lay_ngoai_le(record.exc_info), _ngoai_le_dang_xu_ly())
 
         def gia_tri(a: Any) -> Any:
-            # ĐỐI SỐ lấy từ lỗi CSDL ⇒ CẢ đối số thành tóm tắt (V6 vòng 5).
+            # ĐỐI SỐ lấy từ lỗi ⇒ CẢ đối số thành mô tả an toàn (V6 vòng 5, NK-422).
             if isinstance(a, str):
                 if nc is not None:
                     tom = nc.gia_tri(a)
@@ -977,7 +1432,7 @@ class RedactingFilter(logging.Filter):
             return a
 
         def che(t: Any) -> Any:
-            # CÂU: chỉ phần lấy từ lỗi CSDL thành tóm tắt, chữ khác giữ nguyên.
+            # CÂU: chỉ phần lấy từ lỗi thành mô tả an toàn, chữ khác giữ nguyên.
             if nc is not None and isinstance(t, str):
                 t = nc.cau(t)
             return redact_text(t)
@@ -1008,12 +1463,15 @@ class RedactingFilter(logging.Filter):
             da_che = che(tho)
             if da_che != tho:
                 record.msg = da_che
-        if record.exc_info and not record.exc_text:
+        if record.exc_info:
             exc = _lay_ngoai_le(record.exc_info)
-            if exc is not None and la_loi_csdl(exc):
-                # Lỗi CSDL: traceback giữ khung, thông điệp thay bằng tóm tắt.
+            if exc is not None and la_loi_can_khung_an_toan(exc):
+                # Lỗi CSDL / lỗi kiểm dữ liệu (NK-422 — gồm dòng "Exception in ASGI
+                # application" của ``uvicorn.error``): traceback giữ khung, thông điệp
+                # thay bằng mô tả an toàn. Dựng LẠI kể cả khi ``exc_text`` đã có (một
+                # handler trước đó, không bộ che, có thể đã định dạng bản thô).
                 record.exc_text = dinh_dang_traceback_an_toan(exc)
-            else:
+            elif not record.exc_text:
                 record.exc_text = _FORMATTER_MAC_DINH.formatException(record.exc_info)
         if record.exc_text:
             record.exc_text = redact_text(record.exc_text)

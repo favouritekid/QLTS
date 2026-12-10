@@ -3241,6 +3241,13 @@ log "  ✓ G3: backend mới đáp ứng hợp đồng menu $_G2_N; /api/me/navi
 # `# deployed-sha`, rồi lệch ở service thứ ba và dừng với thông điệp sai
 # nguyên nhân. `mv` trên cùng filesystem là atomic, nên marker hoặc là bản cũ
 # nguyên vẹn, hoặc là bản mới nguyên vẹn, không có trạng thái thứ ba.
+#
+# BẢN THỨ HAI của khuôn ghi này: `scripts/rollback-up.sh` (ghi lại marker sau
+# khi lùi — gói dọn nhỏ lượt 3). Sáu hàm `_ra_*` dùng ở đây (dẫn xuất danh
+# sách dịch vụ, cổng $OPS, kiểm tệp tạm, kiểm schema, đối chiếu container) và
+# các dòng ghi tiêu đề / dòng dịch vụ được chép NGUYÊN VĂN sang đó; nhóm DN3
+# của `test_rollback_asset_contract.py` khoá hai bản bằng nhau. Đổi ở đây ⇒
+# chép lại đúng từng byte sang đó.
 log "Step 8c: ghi marker deploy..."
 
 _RA_SHA_MOI=$(git rev-parse HEAD) || error "không đọc được HEAD để ghi marker"

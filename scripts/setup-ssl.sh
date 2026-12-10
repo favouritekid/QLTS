@@ -20,6 +20,14 @@
 # rồi đi mò DNS, trong khi nguyên nhân thật là "bạn đã có chứng thư này rồi".
 # Ca ấy rất dễ gặp, vì Step 5 nay là một cổng CỨNG: hỏng ở đó thì phản xạ tự
 # nhiên là chạy lại script — và đó chính là lúc bản trước tự khoá mình.
+#
+# Chạy lại trên máy ĐANG PHỤC VỤ (đã có container ứng dụng): chỉ được khi cây
+# làm việc ĐÚNG mã đang chạy (`# deployed-sha` trong marker của deploy.sh) và
+# sạch — nếu không, Step 0a-1 DỪNG trước mọi lệnh dựng ảnh. Không có biến nào
+# bỏ qua. Máy trống thì chạy như lần cài đầu. Máy CHƯA TỪNG deploy mà một lần
+# chạy trước hỏng ở Step 5 (Nhịp 0 đã để lại backend / frontend, chưa có
+# marker) cũng chạy như lần cài đầu — Step 0a-1b nhận ra nó (gói dọn nhỏ, sửa
+# Codex K3, owner 09-12-2026).
 # =============================================================================
 set -euo pipefail
 
@@ -98,10 +106,11 @@ log "Certbot email: $EMAIL"
 #   Step 2  `--profile bootstrap up -d --no-deps nginx-bootstrap`  → qlts-nginx:local
 #   Step 3  `--profile production run --rm --no-deps … certbot`    → certbot/certbot
 #   Step 5  nginx-apply.sh, `QLTS_NGINX_NO_DEPS=0`:
-#           Nhịp 0 `up -d --wait postgres redis backend frontend`
+#           Nhịp 0 `up -d --no-recreate --no-build --wait postgres redis backend frontend`
 #                  → postgres:16-alpine · redis:7-alpine · ảnh build backend · frontend
+#                  (chỉ tạo container CÒN THIẾU; container đang có giữ nguyên)
 #           Nhịp 1 `--profile candidate up -d … nginx-candidate` → qlts-nginx:local
-#           Nhịp 3 `--profile production up -d nginx`            → qlts-nginx:local
+#           Nhịp 3 `--profile production up -d --no-deps nginx`  → qlts-nginx:local
 #
 # `celery-worker` / `celery-beat` KHÔNG có mặt trong danh sách ấy: không lệnh nào
 # trong hai script khởi động chúng, và không `depends_on` nào dẫn tới chúng
@@ -111,10 +120,18 @@ log "Certbot email: $EMAIL"
 #
 # Hai nhóm, hai cách xử lý khác nhau:
 #   * BUILD  — `nginx`, `backend`, `frontend`: ảnh của ta, dựng từ cây nguồn.
-#              Thiếu chúng thì `up -d` ở Nhịp 0/Nhịp 3 sẽ TỰ build — đúng lúc
-#              cổng 80 đã nhường và chứng thư đã cấp. Compose build ngầm trong
-#              `up` KHÔNG hiện ra như một lệnh riêng, nên người vận hành chỉ
-#              thấy `up` treo mười phút rồi đỏ vì một lý do chẳng liên quan.
+#              Thiếu chúng thì Nhịp 0 (`--no-build`) ĐỎ ngay — đúng lúc cổng 80
+#              đã nhường và chứng thư đã cấp. (Trước gói dọn nhỏ 09-12-2026 nó
+#              TỰ build ngầm trong `up` — không hiện ra như một lệnh riêng, nên
+#              người vận hành chỉ thấy `up` treo mười phút.) Build ở đây là thứ
+#              làm Nhịp 0 có ảnh để dùng.
+#              ⚠️ Trên máy ĐANG PHỤC VỤ, build ở đây DỜI tag ảnh backend/frontend
+#              sang bản dựng từ cây làm việc. Nên (gói dọn nhỏ lượt 2) Step 0a-1
+#              DỪNG script trước build khi cây làm việc ≠ SHA đang chạy (marker
+#              của deploy.sh) hoặc cây bẩn — tag chỉ còn dời sang ảnh dựng lại
+#              từ ĐÚNG mã đang chạy. Nhịp 0 vẫn mang `--no-recreate`: container
+#              ứng dụng đang có KHÔNG bị thay (lớp phòng thủ thứ hai). Mã mới chỉ
+#              lên qua deploy.sh.
 #   * PULL   — `certbot`, `postgres`, `redis`: ảnh upstream, không có `build:`
 #              nào để dựng. `--policy missing` nên đã có cục bộ thì không chạm
 #              mạng. Không kéo trước thì lần chạm registry đầu tiên rơi vào
@@ -156,9 +173,11 @@ log "Step 0: xác minh cây nguồn, dựng ảnh, kéo ảnh mượn (trước 
 # sống nhiều tuần rồi giết nó khi cutover từ checkout sạch (12-08-2026).
 #
 # CỐ Ý KHÔNG thêm biến kiểu `SHA_MONG_DOI` của `deploy.sh`: ở đó giá trị đến từ
-# `github.sha` của run, tức có một bên sinh ra nó. Script này chạy TAY trên VPS
-# mới, không ai biết trước SHA mong đợi — một biến không ai đặt là một cổng
-# không bao giờ đóng. SHA vẫn được IN ra để vào log vận hành.
+# `github.sha` của run, tức có một bên sinh ra nó. Trên VPS MỚI không ai biết
+# trước SHA mong đợi — một biến không ai đặt là một cổng không bao giờ đóng.
+# SHA vẫn được IN ra để vào log vận hành. Trên máy ĐANG PHỤC VỤ thì SHA mong
+# đợi ĐÃ CÓ một bên sinh ra: marker của deploy.sh — Step 0a-1 ngay dưới so với
+# nó (không qua biến nào).
 #
 # BREAK-GLASS `QLTS_SSL_KIEM_CAY_NGUON=0`: đây là THAO TÁC CÓ CHỦ ĐÍCH CỦA
 # OWNER, không phải đường đi thường. Nó nói "tôi biết trên đĩa có thứ chưa
@@ -166,7 +185,173 @@ log "Step 0: xác minh cây nguồn, dựng ảnh, kéo ảnh mượn (trước 
 # khi không push được. Biến này RIÊNG cho cổng cây nguồn: nó không tắt kèm bất
 # cứ phép kiểm nào khác, và không phép kiểm nào khác tắt được nó. Dùng chung một
 # cờ cho hai hàng rào là cách một hàng rào bị gỡ mà không ai định gỡ nó.
+# Từ gói dọn nhỏ lượt 2 nó KHÔNG tắt Step 0a-1: trên máy đang phục vụ, cây bẩn
+# hay lệch SHA vẫn DỪNG — break-glass chỉ còn tác dụng trên máy TRỐNG.
 _DUONG_CAY_NGUON=(nginx Backend_FastAPI frontend docker-compose.yml)
+
+# --- 0a-1. Máy ĐANG PHỤC VỤ ⇒ cây làm việc phải ĐÚNG SHA đang chạy ----------
+# Gói dọn nhỏ lượt 2 (09-12-2026, owner chọn phương án (c)). Lệnh build ngay
+# dưới DỜI tag ảnh backend/frontend/nginx sang bản dựng từ CÂY LÀM VIỆC. Trên
+# một máy đang phục vụ, nếu cây ấy KHÁC mã đang chạy thì lần dựng container kế
+# tiếp (gõ tay, lùi, một lệnh khởi động khác) lên mã CHƯA deploy — không
+# migration, không cổng nào của deploy.sh. Nhịp 0 của nginx-apply.sh mang
+# `--no-recreate` chỉ giữ container ĐANG CÓ; nó không cứu được cái tag đã dời.
+# Nên: máy đã có container ứng dụng ⇒ cây làm việc phải đúng SHA đang chạy và
+# sạch, nếu không thì DỪNG ở đây — TRƯỚC mọi lệnh build / pull / dừng nginx.
+# Máy trống (chưa có container ứng dụng nào) ⇒ đi tiếp như lần cài đầu. Có
+# container ứng dụng mà KHÔNG có marker ⇒ Step 0a-1b quyết máy CHƯA TỪNG deploy
+# (đi tiếp như lần cài đầu) hay đã deploy mà mất marker (DỪNG).
+#
+# Tầng CHỦ SỞ HỮU của bất biến "setup-ssl không đưa mã chưa deploy vào tag ảnh"
+# là ĐÂY (§7). `--no-recreate` / `--no-build` ở Nhịp 0 là lớp phòng thủ thứ hai.
+#
+# "Đã có container ứng dụng": `ps -aq` (kể cả container đã DỪNG) của BỐN service
+# ứng dụng — cùng cách liệt kê mà `nginx-apply.sh:_cho_healthy` và
+# `deploy.sh:_cho_healthy_dv` dùng (`ps -aq <service>`, rc ≠ 0 ⇒ DỪNG). `-a` vì
+# một container đã dừng vẫn sẽ được bật lại (Nhịp 0 giữ nó, `start` / một lệnh
+# dựng sau đó dùng tag). Bốn service = bộ mà marker của deploy.sh luôn ghi (sàn
+# 4 ở Step 3b). KHÔNG tính nginx: nó không chạy mã ứng dụng, và tự nó sẽ được
+# thay qua cổng candidate của nginx-apply.sh. Không hỏi được ⇒ DỪNG (§8): không
+# biết máy trống hay đang phục vụ thì không biết có được build hay không.
+#
+# "SHA đang chạy": `# deployed-sha` trong `last-deploy.marker` mà deploy.sh ghi
+# sau mỗi lần deploy thành công — ĐÚNG nguồn và ĐÚNG cách đọc của deploy.sh
+# Step 3b (đường `QLTS_ROLLBACK_OPS_DIR`, đếm đúng một dòng, awk theo tab, hex
+# thường, 40 ký tự). Các dòng đọc được chép NGUYÊN VĂN từ đó và
+# `test_doc_marker_setup_ssl_cung_cach_deploy` khoá chúng bằng nhau. KHÔNG dùng
+# nhãn git-sha của ảnh (đang rỗng trên production). Thiếu / hỏng ⇒ DỪNG.
+#
+# "Cây sạch": (1) KHÔNG có thay đổi chưa commit ở tệp ĐƯỢC THEO DÕI, trên CẢ
+# cây; (2) KHÔNG có tệp CHƯA THEO DÕI (trừ tệp bị .gitignore che — như đường B
+# của PRODUCTION_DEPLOY_GUIDE: `__pycache__/` trên VPS không được làm cổng đỏ
+# oan) trong các build context `_DUONG_CAY_NGUON` — `COPY` đọc cả chúng.
+#
+# KHÔNG có biến nào bỏ qua phép kiểm này — kể cả break-glass cây nguồn
+# (`QLTS_SSL_KIEM_CAY_NGUON=0` chỉ tắt cổng 0a bên dưới, và chỉ còn tác dụng
+# trên máy TRỐNG). Cần vá nóng trên máy đang phục vụ ⇒ đi đường deploy.
+
+# --- 0a-1b. THIẾU marker: máy CHƯA TỪNG deploy, hay đã deploy mà mất marker? --
+# Gói dọn nhỏ, sửa Codex K3 (owner 09-12-2026 chọn "Tự nhận máy mới"). Lần cài
+# SSL ĐẦU trên một VPS mới hỏng ở Step 5 ⇒ Nhịp 0 của nginx-apply.sh đã TẠO
+# backend / frontend (cùng postgres / redis), còn trap của Step 1 chỉ bật lại
+# nginx cũ — không gỡ chúng. Lần chạy lại thấy container ứng dụng ⇒ trước đây
+# coi là "đang phục vụ" ⇒ THIẾU marker ⇒ DỪNG: script tự khoá đúng lời hứa
+# "chạy lại được" ở đầu tệp, và lời khuyên "khởi tạo marker qua deploy" không
+# làm được trên một máy mà nginx chưa từng lên.
+#
+# Coi là máy CHƯA TỪNG deploy (đi tiếp như máy trống) khi ĐỦ CẢ BA:
+#   (1) KHÔNG có gì ở đường marker — `[ ! -f ]` ở lời gọi, và hàm này còn đòi
+#       không có thứ gì khác (thư mục, symlink) nằm ở đường ấy;
+#   (2) KHÔNG có tệp `last-deploy.marker.stale-*` trong thư mục marker — dấu
+#       vết `rollback-up.sh` để lại khi VÔ HIỆU marker (lùi dở / lùi chưa xong);
+#   (3) KHÔNG có container `celery-worker` / `celery-beat` (kể cả đã dừng) —
+#       setup-ssl.sh KHÔNG BAO GIỜ tạo chúng (xem "VÌ SAO KHÔNG CHỈ NGINX" ở
+#       Step 0); chỉ deploy.sh / rollback-up.sh tạo.
+# Thiếu marker mà có MỘT trong hai dấu vết (2) / (3) ⇒ máy ĐÃ TỪNG deploy ⇒
+# DỪNG như trước. Không hỏi được (`ps -aq` lỗi, thư mục marker là symlink /
+# không phải thư mục / `ls` lỗi) ⇒ DỪNG (§8): không biết thì không đoán "mới".
+# Thư mục marker CHƯA tồn tại là câu trả lời chắc chắn "không có .stale-*"
+# (VPS mới chưa ai tạo nó), không phải lỗi hỏi.
+_kiem_may_chua_tung_deploy() {
+    local _cid_celery _ds_ops _dau_vet=""
+    if [ -e "$_RA_MARKER" ] || [ -L "$_RA_MARKER" ]; then
+        error "$_RA_MARKER có mặt nhưng KHÔNG phải tệp thường — không đọc được mã đang chạy. DỪNG trước Step 0: chưa dựng ảnh nào, chưa chạm nginx / cổng 80 / certbot."
+    fi
+    if ! _cid_celery=$("${COMPOSE[@]}" --profile production ps -aq celery-worker celery-beat); then
+        error "THIẾU marker $_RA_MARKER và không hỏi được container celery (ps -aq lỗi) — không phân biệt được máy CHƯA TỪNG deploy với máy đã deploy mà mất marker. DỪNG trước Step 0: chưa dựng ảnh nào, chưa chạm nginx / cổng 80 / certbot."
+    fi
+    _cid_celery="${_cid_celery//[[:space:]]/}"
+    [ -z "$_cid_celery" ] || _dau_vet+=" có container celery-worker / celery-beat (chỉ deploy.sh / rollback-up.sh tạo chúng);"
+    if [ -L "$_RA_OPS" ]; then
+        error "THIẾU marker $_RA_MARKER và thư mục marker $_RA_OPS là SYMLINK — không tin nó để tìm dấu vết marker cũ (.stale-*). DỪNG trước Step 0: chưa dựng ảnh nào, chưa chạm nginx / cổng 80 / certbot."
+    fi
+    if [ -e "$_RA_OPS" ]; then
+        if [ ! -d "$_RA_OPS" ]; then
+            error "THIẾU marker $_RA_MARKER và $_RA_OPS có mặt nhưng KHÔNG phải thư mục — không tìm được dấu vết marker cũ (.stale-*). DỪNG trước Step 0: chưa dựng ảnh nào, chưa chạm nginx / cổng 80 / certbot."
+        fi
+        if ! _ds_ops=$(ls -A -- "$_RA_OPS"); then
+            error "THIẾU marker $_RA_MARKER và không liệt kê được $_RA_OPS (ls lỗi) — không biết có marker cũ bị vô hiệu (.stale-*) hay không. DỪNG trước Step 0: chưa dựng ảnh nào, chưa chạm nginx / cổng 80 / certbot."
+        fi
+        if grep -q -- '^last-deploy\.marker\.stale-' <<< "$_ds_ops"; then
+            _dau_vet+=" có marker cũ đã bị vô hiệu (last-deploy.marker.stale-* trong $_RA_OPS);"
+        fi
+    fi
+    if [ -n "$_dau_vet" ]; then
+        error "máy ĐÃ TỪNG deploy (có container ứng dụng, và$_dau_vet) nhưng THIẾU marker $_RA_MARKER — không biết mã đang chạy thuộc commit nào, nên không so được với cây làm việc.
+       DỪNG trước Step 0: chưa dựng ảnh nào, chưa chạm nginx / cổng 80 / certbot. Không đoán từ HEAD.
+       Có .stale-* ⇒ marker bị rollback-up.sh vô hiệu, việc lùi chưa đi hết: hoàn tất RUNBOOK §8.1 (lần apply sau Step 5b ghi marker) hoặc báo owner.
+       Không có .stale-* ⇒ marker mất hoặc deploy chưa ghi xong: khởi tạo lại marker có phê duyệt riêng (deploy.sh Step 8c ghi nó) rồi mới chạy lại script này."
+    fi
+    log "  máy CHƯA TỪNG deploy: có container ứng dụng nhưng không marker, không marker cũ .stale-*, không container celery — đó là container Nhịp 0 của một lần setup-ssl dở dang; đi tiếp như lần cài đầu"
+}
+
+_kiem_ma_dang_chay() {
+    local _cid_ung_dung _sha_cay _ban_theo_doi _chua_theo_doi
+    if ! _cid_ung_dung=$("${COMPOSE[@]}" --profile production ps -aq backend frontend celery-worker celery-beat); then
+        error "không hỏi được container ứng dụng (ps -aq lỗi) — không biết máy này TRỐNG hay ĐANG PHỤC VỤ, nên không biết có được dựng ảnh hay không. DỪNG trước Step 0: chưa dựng ảnh nào, chưa chạm nginx / cổng 80 / certbot."
+    fi
+    _cid_ung_dung="${_cid_ung_dung//[[:space:]]/}"
+    if [ -z "$_cid_ung_dung" ]; then
+        log "  máy TRỐNG (chưa có container ứng dụng nào) — không có mã đang chạy để so, đi tiếp như lần cài đầu"
+        return 0
+    fi
+
+    _RA_OPS="${QLTS_ROLLBACK_OPS_DIR:-/opt/qlts-ops/rollback}"
+    _RA_MARKER="$_RA_OPS/last-deploy.marker"
+    if [ ! -f "$_RA_MARKER" ]; then
+        # Đủ ba điều kiện "chưa từng deploy" ⇒ trả về như máy trống; thiếu ⇒ hàm DỪNG.
+        _kiem_may_chua_tung_deploy
+        return 0
+    fi
+    if [ ! -r "$_RA_MARKER" ]; then
+        error "marker $_RA_MARKER có mặt nhưng KHÔNG đọc được (quyền) — DỪNG trước Step 0."
+    fi
+    _ra_dem() { grep -cE "$1" "$_RA_MARKER" || true; }
+    _RA_N=$(_ra_dem '^# deployed-sha'$'\t')
+    if [ "$_RA_N" -ne 1 ]; then
+        error "marker: có $_RA_N dòng '# deployed-sha' (cần đúng 1) — không biết tin dòng nào. DỪNG trước Step 0."
+    fi
+    _RA_SRC=$(awk -F'\t' '$1=="# deployed-sha"{print $2}' "$_RA_MARKER")
+    case "$_RA_SRC" in
+        *[!0-9a-f]*) error "marker: deployed-sha '$_RA_SRC' có ký tự không phải hex thường" ;;
+    esac
+    if [ "${#_RA_SRC}" -ne 40 ]; then
+        error "marker: deployed-sha dài ${#_RA_SRC} ký tự, cần đúng 40"
+    fi
+
+    if ! _sha_cay=$(git rev-parse HEAD 2>/dev/null); then
+        error "máy ĐANG PHỤC VỤ nhưng không đọc được HEAD của cây làm việc — không so được với mã đang chạy ($_RA_SRC). DỪNG trước Step 0."
+    fi
+    if [ "$_sha_cay" != "$_RA_SRC" ]; then
+        error "MÃ LỆCH — máy này ĐANG PHỤC VỤ mà cây làm việc KHÁC mã đang chạy:
+         đang chạy (marker)  : $_RA_SRC
+         cây làm việc (HEAD) : $_sha_cay
+       Step 0 sẽ dựng ảnh backend/frontend/nginx từ cây làm việc và DỜI tag ảnh sang mã CHƯA deploy — lần dựng container kế tiếp sẽ lên mã ấy, không migration, không cổng nào của deploy.sh.
+       DỪNG trước Step 0: chưa dựng ảnh nào, chưa chạm nginx / cổng 80 / certbot.
+       Đưa cây làm việc về đúng commit đang chạy rồi chạy lại; hoặc đưa mã mới lên qua deploy.sh trước. Không có biến nào bỏ qua phép kiểm này."
+    fi
+
+    if ! _ban_theo_doi=$(git status --porcelain --untracked-files=no 2>/dev/null); then
+        error "máy ĐANG PHỤC VỤ nhưng không đọc được trạng thái cây làm việc (git status) — DỪNG trước Step 0."
+    fi
+    if [ -n "$_ban_theo_doi" ]; then
+        error "cây làm việc BẨN — có thay đổi CHƯA COMMIT ở tệp được theo dõi, trên một máy ĐANG PHỤC VỤ:
+$_ban_theo_doi
+       HEAD khớp mã đang chạy ($_RA_SRC) nhưng thứ Step 0 dựng là CÂY LÀM VIỆC, không phải HEAD.
+       DỪNG trước Step 0: chưa dựng ảnh nào, chưa chạm nginx / cổng 80 / certbot. Không có biến nào bỏ qua phép kiểm này."
+    fi
+    if ! _chua_theo_doi=$(git ls-files --others --exclude-standard -- "${_DUONG_CAY_NGUON[@]}" 2>/dev/null); then
+        error "máy ĐANG PHỤC VỤ nhưng không liệt kê được tệp chưa theo dõi (git ls-files) — DỪNG trước Step 0."
+    fi
+    if [ -n "$_chua_theo_doi" ]; then
+        error "có tệp CHƯA THEO DÕI trong build context (${_DUONG_CAY_NGUON[*]}) trên một máy ĐANG PHỤC VỤ:
+$_chua_theo_doi
+       COPY của Docker đọc cả chúng ⇒ ảnh sẽ KHÁC mã đang chạy ($_RA_SRC).
+       DỪNG trước Step 0: chưa dựng ảnh nào, chưa chạm nginx / cổng 80 / certbot. Không có biến nào bỏ qua phép kiểm này."
+    fi
+    log "  máy ĐANG PHỤC VỤ: cây làm việc = mã đang chạy ($_RA_SRC, theo $_RA_MARKER), sạch — Step 0 dựng lại ĐÚNG mã ấy"
+}
+_kiem_ma_dang_chay
 
 if [ "${QLTS_SSL_KIEM_CAY_NGUON:-1}" = "1" ]; then
     if ! _SHA_SE_BUILD=$(git rev-parse HEAD 2>/dev/null); then
@@ -215,6 +400,7 @@ _don_bootstrap() {
 # =============================================================================
 # Script này được chạy cả trên máy chủ ĐANG PHỤC VỤ (gia hạn tay, đổi tên miền,
 # cấp lại chứng thư), không chỉ trên VPS mới. Ở đó, dừng nginx là dừng cả site.
+# (Và ở đó nó chỉ tới được bước này khi cây làm việc = mã đang chạy — Step 0a-1.)
 #
 # Bản trước chỉ đặt trap dọn bootstrap. Nghĩa là bootstrap hỏng, certbot hỏng,
 # candidate hỏng hay bàn giao hỏng — bất kỳ cái nào — đều để lại một máy chủ
@@ -340,17 +526,20 @@ _don_bootstrap
 # =============================================================================
 # Step 5: bàn giao cho nginx production
 # =============================================================================
-# `QLTS_NGINX_NO_DEPS=0`: lệnh `up -d nginx` ở đây KHÔNG được mang `--no-deps`.
-# Bản trước mang, và đó là lỗi chí mạng đúng ở kịch bản script này sinh ra để
-# phục vụ: `nginx/nginx.conf` khai `upstream backend { server backend:8000; }`
-# và nginx phân giải hostname upstream NGAY LÚC NẠP CONFIG. Trên một VPS mới
-# backend/frontend chưa chạy, `--no-deps` bảo Compose bỏ qua
-# `depends_on: service_healthy`, và nginx chết với
+# `QLTS_NGINX_NO_DEPS=0`: bật Nhịp 0 của nginx-apply.sh — dựng upstream CÒN
+# THIẾU trước khi đụng nginx. Bản đầu tiên chạy `up -d --no-deps nginx` thẳng,
+# và đó là lỗi chí mạng đúng ở kịch bản script này sinh ra để phục vụ:
+# `nginx/nginx.conf` khai `upstream backend { server backend:8000; }` và nginx
+# phân giải hostname upstream NGAY LÚC NẠP CONFIG. Trên một VPS mới
+# backend/frontend chưa chạy, và nginx chết với
 # `[emerg] host not found in upstream "backend"`. Tệ hơn: `up -d` vẫn trả 0 nên
 # `|| error` không nổ, `ps -q` trả rỗng cho container đã thoát, biến trạng thái
 # không bao giờ khớp "unhealthy", và vòng chờ đốt trọn 120 giây trước khi báo
 # một câu vô nghĩa. Chứng thư thì đã cấp rồi — nên mỗi lần thử lại là đốt một
 # suất trong hạn mức duplicate-certificate của Let's Encrypt.
+# Gói dọn nhỏ 09-12-2026: Nhịp 0 mang `--no-recreate --no-build` và bước nginx
+# LUÔN `--no-deps` — chạy lại script này trên máy đang phục vụ KHÔNG thay
+# container ứng dụng nào (xem Nhịp 0 / Nhịp 3 trong nginx-apply.sh).
 log "Step 5: khởi động nginx production (template render trong container)..."
 QLTS_NGINX_NO_DEPS=0 bash "$SCRIPT_DIR/nginx-apply.sh" "$DOMAIN" \
     || error "nginx không phục vụ được sau khi cấp chứng thư — xem log phía trên"

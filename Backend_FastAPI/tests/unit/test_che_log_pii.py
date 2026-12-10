@@ -379,6 +379,16 @@ try:
     raise loi_ngan("Gia Wa", W="Gia Wo ngu canh")             # CONTEXT: KHÔNG có trong str(e)
 except Exception as _e:
     chuoi("V5A", "error", event="v5_a", error=_e.context)      # nội suy riêng thuộc tính
+# ---- NK-422 Codex vòng 2 (SỬA 2): lỗi CSDL MỘT dòng dài hơn trần mảnh regex (256) — chỉ đường so chuỗi con (vòng
+#      mảnh dài của ``gia_tri``) che được. Giá trị CÓ chữ khác phía trước: ``error=str(e)`` trần trụi thì bản cắt
+#      (``_ban_cat`` — phần đầu của ``str``) đã che, không đo được đường so chuỗi con.
+_V6DAI = "v6 dai luu that bai Gia Dai Mot " + "z" * 300
+try:
+    raise asyncpg.exceptions.DataError(_V6DAI)
+except Exception as _e:
+    print("V6DAI_THO|%s" % ("CO" if (len(str(_e)) > 256 and "\n" not in str(_e)
+                                    and "Gia Dai Mot" in str(_e)) else "KHONG"))
+    chuoi("V6DAI", "error", event="v6_dai", error="ghi that bai: " + str(_e))
 truy_cap = logging.getLogger("uvicorn.access")
 truy_cap.info('%s - "%s %s HTTP/%s" %d', "10.0.0.1:5000", "GET",
               "/api/admissions/confirm/GIAV6TOKENA01", "1.1", 200)
@@ -1224,6 +1234,17 @@ def test_v5_thuoc_tinh_context_ngoai_str(web):
     assert _la_tom_tat(v) and "Gia Wo" not in v, "error=e.context lộ: %r" % v
 
 
+def test_v6_loi_csdl_mot_dong_dai_gia_tri_khong_lo(web):
+    """NK-422 Codex vòng 2 (SỬA 2): thông điệp lỗi CSDL là MỘT dòng dài hơn trần mảnh regex (256 ký tự) ⇒ mảnh chỉ
+    được tìm bằng SO CHUỖI CON (vòng mảnh dài của ``_NguCanhThay.gia_tri``). Giá trị structlog ``error`` chép
+    ``str(e)`` sau chữ khác trong ``except`` (bản phá ``bien-the/nk422-v2-bo-chuoi-con`` ⇒ đỏ)."""
+    _tien_quyet(web)
+    assert "V6DAI_THO|CO" in web.stdout, (
+        "HẠ TẦNG: str(lỗi CSDL) không phải MỘT dòng > 256 ký tự mang chuỗi giả — ca rơi về đường regex")
+    dong = _dong_chuoi(web, "V6DAI")
+    assert "Gia Dai Mot" not in dong, "lỗi CSDL một dòng dài: giá trị error lộ: %s" % dong[:600]
+
+
 def test_v5_celery_doi_so_str_loi_ngan(celery_worker):
     out = _khong_nap_app_main(celery_worker, "v5_c1 loi:")
     assert "Gia Pho" not in out and "v5_c1 loi: DBError[" in out, (
@@ -1306,6 +1327,10 @@ _S6_CLI = (
     "scripts/pre_deploy_check.py",             # deploy.sh Step 7
     "app/scripts/sync_notification_rules.py",  # docker-entrypoint.sh + chạy tay lúc cutover
     "app/scripts/kiem_hop_dong_menu.py",       # deploy.sh G2 (exec) + G3 (run --rm) — lượt L1b
+    # Gói dọn nhỏ (09-12-2026, owner chốt sau L3a mục 6.2): deploy.sh Step 4b ``run --rm --entrypoint python backend
+    # -m scripts.preflight_config`` — đầu ra vào log Deploy. Vào khuôn S6 ⇒ v5 (quét lối ra), v6 (cửa ra ``__main__``),
+    # v7 (nạp cấu hình trong cửa ra ``bo_mo_ta=mo_ta_loi_an_toan``) canh nó; đường chạy thật: ``preflight-tran`` của v7.
+    "scripts/preflight_config.py",             # deploy.sh Step 4b
     "app/scripts/canh_bao_menu_tung_vai.py",   # deploy.sh khối CANH-BAO-MENU (run --rm) — lượt L3a
 )
 #: Lối ra ĐÃ RÀ, KHÔNG mang lỗi CSDL — (tệp, hàm bao, loại): (số chỗ, lý do).
@@ -1849,7 +1874,10 @@ _V7_KICH_BAN = {
     "url": ("DATABASE_URL", _V7_URL_GIA, ("GiaMk", "gia_v7:", "invalid interpolation syntax in '"),
             "ValueError — không in message", "set_main_option", "alembic"),
 }
-_V7_DUONG = ("alembic-tran", "alembic-entrypoint", "sync-tran", "sync-entrypoint")
+#: ``preflight-tran`` (gói dọn nhỏ 09-12-2026): ``python -m scripts.preflight_config`` = deploy.sh Step 4b (``run --rm
+#: --entrypoint python backend -m scripts.preflight_config``). Kịch bản ``url`` không áp (Settings dựng ĐƯỢC; chỉ
+#: Alembic gọi ``set_main_option``) — bộ lọc ``v[5]`` của ``f41cfg`` tự loại.
+_V7_DUONG = ("alembic-tran", "alembic-entrypoint", "sync-tran", "sync-entrypoint", "preflight-tran")
 
 
 def _v7_chay(tmp: Path, kb: str, duong: str) -> subprocess.CompletedProcess:
@@ -1878,6 +1906,8 @@ def _v7_chay(tmp: Path, kb: str, duong: str) -> subprocess.CompletedProcess:
         lenh = [alembic_bin, "upgrade", "head"]
     elif duong == "sync-tran":
         lenh = [sys.executable, "-m", "app.scripts.sync_notification_rules"]
+    elif duong == "preflight-tran":
+        lenh = [sys.executable, "-m", "scripts.preflight_config"]
     else:
         alembic_truoc = duong == "alembic-entrypoint"
         env["RUN_MIGRATIONS_ON_STARTUP"] = "true" if alembic_truoc else "false"
@@ -1939,6 +1969,14 @@ def test_v7_sync_rules_entrypoint_loi_cau_hinh_khong_lo(f41cfg):
     """``docker-entrypoint.sh`` Gate 2 khi Gate 1 tắt (``RUN_MIGRATIONS_ON_STARTUP=false``)."""
     sai = _v7_vi_pham(f41cfg, "sync-entrypoint", "sync_notification_rules")
     assert sai == [], "entrypoint Gate 2 — lỗi cấu hình lúc nạp:\n" + "\n".join(sai)
+
+
+def test_v7_preflight_tran_loi_cau_hinh_khong_lo(f41cfg):
+    """``python -m scripts.preflight_config`` (deploy.sh Step 4b — gói dọn nhỏ 09-12-2026): cấu hình hỏng lúc nạp ⇒
+    rc ≠ 0, không giá trị giả / ``input_value``, và SAU dòng ``preflight_config: THẤT BẠI`` của cửa ra CLI có dòng mô
+    tả an toàn của chủ sở hữu lỗi cấu hình. Đo hành vi THẬT của cửa ra — ca tĩnh v6 / v7 chỉ đọc cấu trúc."""
+    sai = _v7_vi_pham(f41cfg, "preflight-tran", "preflight_config")
+    assert sai == [], "preflight_config — lỗi cấu hình lúc nạp:\n" + "\n".join(sai)
 
 
 def test_v7_cli_nap_cau_hinh_trong_cua_ra():

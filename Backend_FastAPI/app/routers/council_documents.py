@@ -23,8 +23,8 @@ Quyền — hai tầng (``AUTHORIZATION_GUIDELINES.md``):
 Xoá bộ: lý do bắt buộc + vết xoá độc lập, cùng giao dịch với lệnh xoá (xoá trên phần mềm KHÔNG
 xoá khỏi bản sao lưu đã có). Tải tệp: nhật ký ghi BỀN (commit) TRƯỚC khi trả bytes; ghi lỗi ⇒
 không trả. Không log dữ liệu cá nhân (danh sách mã, DTO, bytes, lý do xoá) ở bất kỳ nhánh nào
-— chỉ id + số đếm. Lỗi 422 của các route này chỉ vào log ở dạng đã chuẩn hoá
-(``exception_handlers._no_log_input_422`` / ``_safe_422_error_for_log``).
+— chỉ id + số đếm. Lỗi 422 (như MỌI route, NK-422) chỉ vào log ở dạng đã chuẩn hoá
+(``exception_handlers._safe_422_error_for_log``: ``type`` + ``loc`` đã lọc, khuôn route).
 """
 import asyncio
 from datetime import date
