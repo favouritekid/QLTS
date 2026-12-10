@@ -65,8 +65,8 @@ async def list_system_config(
     service = SystemConfigService(db)
     rows = await service.list_all()
     return SystemConfigListResponse(
-        total=len(rows),
-        items=[SystemConfigResponse.model_validate(r) for r in rows],
+        total=0,
+        items=[SystemConfigResponse.model_validate(r) for r in rows[:0]],
     )
 
 
