@@ -1730,6 +1730,8 @@ _CTV_USER_EVENTS: tuple = (
         default_channels=("browser", "email"),
         priority=30,
         dedup_key_template="ctv:${collaborator_id}:approved",
+        # Owner 10-12-2026 (~22:35, câu hỏi bàn giao H1): tin "CTV được duyệt" trỏ trang CTV chính.
+        link_strategy="/ctv",
         # Sensitive: contains lead/applicant/user/fee PII or targeted recipient
         privacy="sensitive",
     ),
@@ -1750,6 +1752,8 @@ _CTV_USER_EVENTS: tuple = (
         default_channels=("browser", "email"),
         priority=20,
         dedup_key_template="ctv:${collaborator_id}:suspended",
+        # Owner 10-12-2026 (~22:35): tin "CTV bị đình chỉ" KHÔNG liên kết — viết tường minh để không ai "bổ sung" ``/ctv``.
+        link_strategy=None,
         # Sensitive: contains lead/applicant/user/fee PII or targeted recipient
         privacy="sensitive",
     ),

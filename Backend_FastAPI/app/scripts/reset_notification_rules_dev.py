@@ -342,6 +342,8 @@ CURATED_RULES: dict[str, dict[str, Any]] = {
         title_template="Tài khoản cộng tác viên đã được duyệt",
         message_template="Tài khoản cộng tác viên của bạn đã được duyệt. Bạn có thể bắt đầu giới thiệu lead.",
         notification_type="success",
+        # Cột DB này bị dispatcher BỎ QUA (link do catalog quyết lúc phát); giữ khớp catalog (owner 10-12: ``/ctv``).
+        link_template="/ctv",
         groups=[_internal_group("collaborator_user", ["browser", "email"])],
     ),
     "ctv_suspended": _build_rule(
@@ -349,6 +351,7 @@ CURATED_RULES: dict[str, dict[str, Any]] = {
         title_template="Tài khoản cộng tác viên bị đình chỉ",
         message_template="Tài khoản cộng tác viên của bạn đã bị đình chỉ. Vui lòng liên hệ quản lý để biết thêm chi tiết.",
         notification_type="error",
+        # Không liên kết (owner 10-12) — khớp catalog ``link_strategy=None``.
         groups=[_internal_group("collaborator_user", ["browser", "email"])],
     ),
     "ctv_commission_created": _build_rule(

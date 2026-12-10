@@ -777,6 +777,9 @@ class TestH1CtvProposedCatalogLock:
         (SystemEvents.CTV_ATTRIBUTION_EXPIRING, "/ctv"),
         (SystemEvents.CTV_ATTRIBUTION_EXPIRED, "/ctv"),
         (SystemEvents.CTV_WEEKLY_SUMMARY, "/ctv"),
+        # Owner 10-12-2026 (~22:35): "CTV được duyệt" ⇒ trang CTV; "CTV bị đình chỉ" ⇒ KHÔNG liên kết.
+        (SystemEvents.CTV_APPROVED, "/ctv"),
+        (SystemEvents.CTV_SUSPENDED, None),
     ])
     def test_link_tung_tin_ctv(self, su_kien, link):
         from app.core.event_catalog import render_link
