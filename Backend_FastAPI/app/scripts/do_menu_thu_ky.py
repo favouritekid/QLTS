@@ -52,7 +52,13 @@ người, username, email, tên. Kết luận — :func:`verdict`, bảng chân 
 
 ``DAT_CHUA_DAU_CUOI`` có mã riêng: phần đầu-cuối chưa đo thì không được đọc là đạt (lượt đầu trên production mong ra mã này
 nếu chưa có Thư ký nào). Lỗi chung (nạp, dựng enforcer, kết nối, hết hạn tổng) ⇒ ``KET_LUAN=KHONG_KIEM_DUOC`` rồi cửa ra
-``thoat_cli_an_toan``: stderr chỉ khung + ``LOI=<tên lớp>``, mã thoát 1.
+``thoat_cli_an_toan``: stderr chỉ khung + ``LOI=<tên lớp>``, mã thoát 1. Lỗi của BƯỚC ĐO (vd chờ khoá quá hạn, câu quá hạn,
+``ReadOnlyNotEnforced``) ⇒ ``KET_LUAN=KHONG_KIEM_DUOC`` và stderr đúng MỘT dòng ``LOI=<…>`` do ``loai_loi_an_toan`` dựng (loại
+lỗi; lỗi CSDL thì ``DBError[… sqlstate=… constraint=…]`` đọc từ thuộc tính) — không thông điệp, không dữ liệu (Codex rà mã L3b
+SỬA-1: chẩn đoán được mà không phải xin GO chạy lại).
+
+Đọc kết quả: lấy MÃ THOÁT và dòng ``KET_LUAN`` CUỐI CÙNG. Hết hạn tổng rơi đúng lúc đóng kết nối (sau khi đã in) thì stdout có
+thể có HAI dòng ``KET_LUAN`` — dòng cuối + mã thoát là kết luận (Codex rà mã L3b NỢ-3).
 """
 from __future__ import annotations
 
@@ -68,7 +74,7 @@ from typing import Dict, Iterable, List, Optional, Tuple
 
 # Cửa ra CLI an toàn — hai module không side effect (khuôn ``kiem_hop_dong_menu``; khoá ``tests/unit/test_che_log_pii.py``
 # ``_S6_CLI``).
-from app.core.log_redaction import thoat_cli_an_toan
+from app.core.log_redaction import loai_loi_an_toan, thoat_cli_an_toan
 from app.utils.redact import mo_ta_loi_an_toan
 
 #: Bồn NUỐT chữ in ra stdout lúc NẠP — cùng lý do ở ``kiem_hop_dong_menu`` (cố ý không đóng).
@@ -252,7 +258,8 @@ async def measure(session, enforcer, m: Measurement) -> None:
 
 async def kiem(session=None, enforcer=None) -> str:
     """Lõi của công cụ — tách khỏi ``main`` để ca kiểm gọi CÙNG tiến trình (phiên / enforcer do ca đưa vào). In các dòng
-    kết quả, trả kết luận. Lỗi của bước đo ⇒ ``KHONG_KIEM_DUOC`` (KHÔNG in chữ lỗi — có thể mang dữ liệu)."""
+    kết quả, trả kết luận. Lỗi của bước đo ⇒ ``KHONG_KIEM_DUOC`` + stderr MỘT dòng ``LOI=<loai_loi_an_toan(lỗi)>`` (loại lỗi +
+    mã đọc từ thuộc tính) — KHÔNG in thông điệp lỗi (có thể mang dữ liệu)."""
     if enforcer is None:
         enforcer = await _build_enforcer()
     fastapi_app.state.enforcer = enforcer
@@ -262,8 +269,11 @@ async def kiem(session=None, enforcer=None) -> str:
     m = Measurement()
     try:
         await measure(session, enforcer, m)
-    except Exception:  # noqa: BLE001 — mọi lỗi của bước đo ⇒ không kiểm được; hết hạn tổng (BaseException) đi tiếp lên
+    except Exception as exc:  # noqa: BLE001 — mọi lỗi của bước đo ⇒ không kiểm được; hết hạn tổng (BaseException) đi tiếp lên
         m.failed = True
+        # Codex rà mã L3b SỬA-1: một dòng chẩn đoán — CHỈ loại lỗi + mã (SQLSTATE / ràng buộc đọc từ THUỘC TÍNH), qua hàm
+        # che chung ``loai_loi_an_toan`` (không đọc ``str`` / ``args``); khoá tĩnh ``test_che_log_pii`` §6 nhận hàm này.
+        print("LOI=%s" % loai_loi_an_toan(exc), file=sys.stderr, flush=True)
     finally:
         if own_session:
             await session.close()

@@ -2139,7 +2139,7 @@ async def test_k_l3b_c7_cong_cu_do_thu_ky_tien_trinh_that_dong_in_dong_va_ma_tho
         assert moc not in luong and not [v for v in pii if v in luong]
 
 
-async def test_k_l3b_c7_buoc_chi_doc_do_csdl_ep(client, nam_hien_hanh, monkeypatch):
+async def test_k_l3b_c7_buoc_chi_doc_do_csdl_ep(client, nam_hien_hanh, monkeypatch, capsys):
     """(i)–(iii) chạy trong giao dịch READ ONLY do CSDL ÉP (Codex L3b V4-4), không chỉ do kỷ luật: một câu GHI chen vào bước
     đọc năm bị PostgreSQL từ chối với SQLSTATE 25006 (``read_only_sql_transaction``) ⇒ ``KHONG_KIEM_DUOC``, mã thoát 1. Câu ghi
     là ``UPDATE … WHERE false`` (khớp 0 hàng): ngoài giao dịch chỉ đọc nó chạy êm ⇒ không bắt được gì ⇒ ca ĐỎ."""
@@ -2162,3 +2162,6 @@ async def test_k_l3b_c7_buoc_chi_doc_do_csdl_ep(client, nam_hien_hanh, monkeypat
         ket_luan = await cong_cu.kiem(session=s, enforcer=fastapi_app.state.enforcer)
     assert bat == ["25006"], bat
     assert (ket_luan, cong_cu.exit_code(ket_luan)) == ("KHONG_KIEM_DUOC", 1)
+    # Codex rà mã L3b SỬA-1: lỗi CSDL THẬT ở bước đo ⇒ đúng MỘT dòng chẩn đoán ở stderr mang SQLSTATE (đọc từ thuộc tính).
+    loi = [d for d in capsys.readouterr().err.splitlines() if d.startswith("LOI=")]
+    assert len(loi) == 1 and "sqlstate=25006" in loi[0], loi

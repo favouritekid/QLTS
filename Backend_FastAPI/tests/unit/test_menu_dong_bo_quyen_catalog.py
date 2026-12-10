@@ -1036,9 +1036,12 @@ async def test_k_l3b_c7_loi_o_mot_ung_vien_thi_khong_kiem_duoc(monkeypatch, caps
     monkeypatch.setattr(cong_cu.fastapi_app.state, "enforcer", enforcer_gia, raising=False)
     phien = _PhienGiaC7()
     ket_luan = await cong_cu.kiem(session=phien, enforcer=enforcer_gia)
-    assert capsys.readouterr().out.splitlines() == [
+    ra = capsys.readouterr()
+    assert ra.out.splitlines() == [
         "NAM=doc_duoc", "CASBIN_MANAGER=cho", "CASBIN_OFFICER=cho", "KET_LUAN=KHONG_KIEM_DUOC",
     ]
+    # Codex rà mã L3b SỬA-1: lỗi bước đo để lại ĐÚNG MỘT dòng chẩn đoán ở stderr — loại lỗi, KHÔNG thông điệp ("giả").
+    assert ra.err.splitlines() == ["LOI=RuntimeError"], ra.err
     assert (ket_luan, cong_cu.exit_code(ket_luan), phien.rollback_lan) == ("KHONG_KIEM_DUOC", 1, 4)
 
 
