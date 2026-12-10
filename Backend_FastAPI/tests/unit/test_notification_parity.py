@@ -722,6 +722,24 @@ class TestH1CtvProposedCatalogLock:
         assert (seed["title_template"], seed["message_template"]) == (H1_TIEU_DE, H1_MAU_CHU)
         assert _get_template(get_event(SystemEvents.CTV_PROPOSED)) == (H1_TIEU_DE, H1_MAU_CHU)
 
+    def test_thu_vien_mau_cung_cau_voi_seed(self):
+        # CLAUDE.md §7: thư viện mẫu (``seed_notification_template_library._INTERNAL_OVERRIDES``) là BẢN THỨ HAI của câu chữ
+        # (cú pháp ``$x`` thay ``${x}``) ⇒ khoá bằng nhau theo KẾT QUẢ hiển thị trên cùng payload.
+        from string import Template
+        from types import SimpleNamespace
+
+        from app.core.notification_seed_defaults import NOTIFICATION_SEED_DEFAULTS
+        from app.scripts.seed_notification_template_library import _INTERNAL_OVERRIDES
+        from app.services.notification_payloads import EventPayload
+
+        seed = NOTIFICATION_SEED_DEFAULTS[SystemEvents.CTV_PROPOSED]
+        thu_vien = _INTERNAL_OVERRIDES["ctv_proposed"]
+        for nguoi in (None, SimpleNamespace(id=5, full_name="Trần Thị Cán Bộ", username="canbo_h1")):
+            payload = EventPayload.for_ctv_proposed(_h1_ctv_gia(), nguoi)
+            assert [Template(thu_vien[k]).safe_substitute(payload) for k in ("title_template", "message_template")] == [
+                Template(seed[k]).safe_substitute(payload) for k in ("title_template", "message_template")
+            ]
+
     @pytest.mark.parametrize("nguon", ["can_bo", "tu_dang_ky"])
     def test_chu_hien_thi_hai_nguon_khong_con_bien_va_khong_system(self, nguon):
         from string import Template
