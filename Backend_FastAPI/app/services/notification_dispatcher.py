@@ -273,9 +273,6 @@ async def _emit_domain_event(
     # outbox với ``rooms=None``) đều bị chặn ở MỘT chỗ. Tin hộp thư vẫn tới
     # phòng riêng ``user_room_<id>`` qua kênh browser (không đi hàm này).
     _definition = get_event(event)
-    if _definition is not None and not _definition.domain_emit:
-        log.debug("Domain event suppressed by catalog (domain_emit=False)", event_type=event.value)
-        return
 
     from app.socket_manager import sio
     from app.config import settings
@@ -289,6 +286,8 @@ async def _emit_domain_event(
     }
 
     if scoped_mode:
+        if _definition is not None and not _definition.domain_emit:
+            return
         target_rooms = [r for r in (rooms or []) if r]
         # Fail-closed: sensitive events with no rooms = security bug, do not emit
         if not target_rooms and not is_public_event(event):
