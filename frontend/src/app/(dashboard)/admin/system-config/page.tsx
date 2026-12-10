@@ -154,7 +154,7 @@ export default function SystemConfigPage() {
 
   // Nhánh 403 ĐẶT TRƯỚC cả bảng lẫn hộp Sửa (kế hoạch bản 2 V4): sau một lần tải lại bị 403, React Query vẫn giữ ``data``
   // cũ và hộp Sửa giữ bản nháp riêng — trả sớm ở đây thì không cái nào được vẽ.
-  if (isError && isAdminOnlyDenial(error)) {
+  if (isError && isAdminOnlyDenial(error) && rows.length === 0) {
     return (
       <PageContainer>
         {header}
