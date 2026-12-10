@@ -518,3 +518,96 @@ class TestNotificationDispatcher:
                 {"user_id": officer_user_in_db["id"]},
                 only_channels=[],
             )
+
+
+# =============================================================================
+# H1 (gói "Cán bộ và CTV", 10-12-2026) — cờ catalog ở dispatcher: ``domain_emit=False`` chặn MỌI domain emit; khoá người
+# nhận hỏng ⇒ tập rỗng + ERROR; ``safe_dispatch`` mất tin ghi đúng mức (S4 bản 3)
+# =============================================================================
+
+
+async def _h1_bo_ghi_socket(monkeypatch) -> list:
+    import app.socket_manager as sm
+
+    phat: list = []
+
+    async def _ghi(*args, **kwargs):
+        phat.append((args, kwargs))
+
+    monkeypatch.setattr(sm.sio, "emit", _ghi)
+    return phat
+
+
+@pytest.mark.asyncio
+class TestH1CoCatalogODispatcher:
+
+    @pytest.mark.parametrize("scoped", [True, False], ids=["phat_theo_phong", "phat_toan_cuc"])
+    async def test_domain_emit_false_khong_phat_o_ca_hai_che_do(self, monkeypatch, scoped):
+        from app.config import settings
+        from app.services.notification_dispatcher import _emit_domain_event
+
+        phat = await _h1_bo_ghi_socket(monkeypatch)
+        monkeypatch.setattr(settings, "SOCKET_SCOPED_EMIT", scoped)
+        await _emit_domain_event(
+            SystemEvents.CTV_PROPOSED, {"collaborator_id": 1, "collaborator_name": "Thử"}, rooms=["user_room_1", "unit_1"],
+        )
+        assert phat == [], f"ctv_proposed vẫn phát domain event: {phat}"
+
+    async def test_doi_chung_su_kien_khac_van_phat(self, monkeypatch):
+        from app.config import settings
+        from app.services.notification_dispatcher import _emit_domain_event
+
+        phat = await _h1_bo_ghi_socket(monkeypatch)
+        monkeypatch.setattr(settings, "SOCKET_SCOPED_EMIT", True)
+        await _emit_domain_event(SystemEvents.LEAD_CREATED, {"lead_id": 1}, rooms=["user_room_1"])
+        assert len(phat) == 1, "tiền đề: bộ ghi bắt được lời phát của sự kiện không mang cờ"
+
+    async def test_khoa_nguoi_nhan_khong_dang_ky_la_tap_rong(self):
+        from app.services.notification_dispatcher import _resolve_recipient_guard
+
+        assert await _resolve_recipient_guard(
+            None, "h1_resolver_khong_ton_tai", {"unit_id": 1}, SystemEvents.CTV_PROPOSED
+        ) == frozenset()
+
+    async def test_khoa_nguoi_nhan_nem_loi_la_tap_rong(self, monkeypatch):
+        from app.services import notification_resolvers
+        from app.services.notification_dispatcher import _resolve_recipient_guard
+
+        class _Hong(notification_resolvers.BaseResolver):
+            async def resolve_users(self, db, payload):
+                raise RuntimeError("h1 hỏng")
+
+        monkeypatch.setitem(notification_resolvers.RESOLVER_REGISTRY, "h1_resolver_hong", _Hong())
+        assert await _resolve_recipient_guard(
+            None, "h1_resolver_hong", {"unit_id": 1}, SystemEvents.CTV_PROPOSED
+        ) == frozenset()
+
+    async def test_khoa_nguoi_nhan_hong_ghi_log_error(self):
+        import structlog
+
+        from app.services.notification_dispatcher import _resolve_recipient_guard
+
+        with structlog.testing.capture_logs() as dong:
+            await _resolve_recipient_guard(None, "h1_resolver_khong_ton_tai", {"unit_id": 1}, SystemEvents.CTV_PROPOSED)
+        assert [d.get("log_level") for d in dong if d.get("guard") == "h1_resolver_khong_ton_tai"] == ["error"]
+
+    @pytest.mark.parametrize("muc", ["warning", "error"])
+    async def test_safe_dispatch_mat_tin_ghi_dung_muc(self, monkeypatch, muc):
+        import structlog
+
+        import app.services.notification_dispatcher as nd
+
+        async def _hong(*args, **kwargs):
+            raise RuntimeError("h1 dispatch hỏng")
+
+        monkeypatch.setattr(nd, "dispatch", _hong)
+        with structlog.testing.capture_logs() as dong:
+            ids = await nd.safe_dispatch(db=AsyncMock(), event=SystemEvents.CTV_PROPOSED, payload={}, loss_log_level=muc)
+        assert ids == []
+        assert [d.get("log_level") for d in dong if d.get("event") == "Notification dispatch failed (non-critical)"] == [muc]
+
+    async def test_safe_dispatch_tu_choi_muc_log_la(self):
+        from app.services.notification_dispatcher import safe_dispatch
+
+        with pytest.raises(ValueError):
+            await safe_dispatch(db=AsyncMock(), event=SystemEvents.CTV_PROPOSED, payload={}, loss_log_level="info")

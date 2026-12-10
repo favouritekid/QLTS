@@ -229,6 +229,14 @@ NOTIFICATION_SEED_DEFAULTS: Dict[SystemEvents, Dict[str, Any]] = {
         "notification_type": "info",
         "recipient_config": {"resolver_type": "collaborator_user", "params": {}},
     },
+    # H1 (S5 bản 3): MỘT nguồn chữ cho cả seed lẫn ``sync_notification_rules._get_template``.
+    # ``proposer_label`` thay ``actor_name`` vì ``_actor_info(None)`` trả "System" cho nguồn tự đăng ký.
+    SystemEvents.CTV_PROPOSED: {
+        "title_template": "Có đề xuất CTV mới chờ duyệt",
+        "message_template": "${proposer_label} — CTV ${collaborator_name} (mã ${collaborator_code}) đang chờ duyệt.",
+        "notification_type": "info",
+        "recipient_config": {"resolver_type": "collaborator_approvers", "params": {}},
+    },
     SystemEvents.DORM_FEE_CREATED: {
         "title_template": "Dorm Fee Notification",
         "message_template": "A new dorm fee of ${amount} has been created. Due date: ${due_date}.",

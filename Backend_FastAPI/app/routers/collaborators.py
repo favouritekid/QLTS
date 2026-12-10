@@ -153,12 +153,15 @@ async def create_collaborator(
         db, data, current_user
     )
     await db.commit()
+    # H1: read the id BEFORE the callback — a failed ``ctv_proposed`` dispatch rolls the session back (``safe_dispatch``),
+    # which expires ``collab``; touching ``collab.id`` afterwards would need lazy IO (500 for a CTV already committed).
+    collab_id = collab.id
     if callback:
         await callback()
 
     # Reload with relationships
     repo = CollaboratorRepository(db)
-    collab = await repo.get_by_id(collab.id)
+    collab = await repo.get_by_id(collab_id)
     return collab
 
 
@@ -576,15 +579,21 @@ async def register_ctv(
     Rate limited: 5 per hour per IP.
     Creates a pending collaborator awaiting admin approval.
     Returns only safe fields (code, status, message) — no PII.
+    H1: after commit, tell the approvers (``ctv_proposed``) — same shape as the officer route above.
     """
-    collab, _ = await collaborator_service.register_ctv(db, data)
+    collab, callback = await collaborator_service.register_ctv(db, data)
     await db.commit()
-
-    return CTVRegistrationResponse(
+    # Read the response fields BEFORE the callback: a failed notification rolls the session back (``safe_dispatch``),
+    # and the response must not depend on reloading anything after that.
+    response = CTVRegistrationResponse(
         code=collab.code,
         status=collab.status,
         message="Đăng ký thành công. Tài khoản đang chờ admin duyệt.",
     )
+    if callback:
+        await callback()
+
+    return response
 
 
 @public_router.get("/status", response_model=CTVRegistrationStatus)

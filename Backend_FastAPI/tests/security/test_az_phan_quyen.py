@@ -57,6 +57,9 @@ bất biến "không lộ" xanh vì lý do sai.
     khác 404 (chủ sở hữu: deps.get_lead_claim_list_unit_scope + deps.get_lead_claim_for_review, tập
     deps.LEAD_CLAIM_VIEWER_ROLES). F3 §6: người nhận "nhân sự đơn vị" không gồm CTV (chủ sở hữu:
     notification_resolvers.UnitStaffResolver, tập constants.UNIT_STAFF_ROLES).
+(21) Gói "Cán bộ và CTV" H1 (10-12-2026): người nhận tin ``ctv_proposed`` = ĐÚNG người duyệt được CTV qua request duyệt THẬT,
+    trừ hai bất đối xứng có chủ ý (bị buộc đổi mật khẩu / thiếu MFA bắt buộc: vẫn nhận, duyệt ra 403); bản SQL khoá bằng bản
+    Python (chủ sở hữu: collaborator_service.collaborator_approver_ids / can_approve_collaborator).
 """
 import pytest
 import pytest_asyncio
@@ -2393,3 +2396,126 @@ class TestAZ20NguoiNhanNhanSuDonViKhongGomCTV:
             nguoi_nhan = await UnitStaffResolver().resolve_users(session, {"unit_id": UNIT_A})
         assert can_bo["id"] in nguoi_nhan, f"tiền đề: resolver phải trả Cán bộ của đơn vị ({nguoi_nhan})"
         assert ctv["id"] not in nguoi_nhan, f"thông báo 'nhân sự đơn vị' gửi cho CTV ({nguoi_nhan})"
+
+
+# =============================================================================
+# (21) GÓI "CÁN BỘ VÀ CTV" H1 (10-12-2026): NGƯỜI NHẬN ``ctv_proposed`` = NGƯỜI DUYỆT ĐƯỢC CTV QUA REQUEST DUYỆT THẬT
+# =============================================================================
+#
+# Chủ sở hữu: ``collaborator_service.collaborator_approver_ids`` (bản SQL — nguồn của resolver ``collaborator_approvers`` và
+# lớp giao người nhận của dispatcher) + ``can_approve_collaborator`` (bản Python). Cổng duyệt ``POST /{id}/approve`` GIỮ
+# NGUYÊN (``deps.get_collaborator_for_user`` + ``deps.require_admin_or_manager``) — ma trận đo tập người nhận BẰNG nó.
+# Mỗi ô: MỘT người, MỘT CTV chờ duyệt riêng (đơn vị A). Đạt ⇔ 200 VÀ CTV ``active``; trượt ⇔ 4xx VÀ CTV vẫn ``pending`` (đọc
+# phiên riêng). Ngừng hoạt động: đăng nhập TRƯỚC rồi mới đổi trạng thái ⇒ 400. Hai ô bất đối xứng (S1 bản 3): bị buộc đổi mật
+# khẩu (403 PASSWORD_CHANGE_REQUIRED) và thiếu MFA bắt buộc (403) — CÓ trong tập người nhận (đọc tin sau khi xử lý xong).
+# Dữ liệu GIẢ: SĐT ``09121021xx``.
+
+_O_H1 = [
+    # (số ô, vai, đơn vị người, tình huống, trong tập người nhận?, kết quả duyệt)
+    pytest.param(1, "admin", None, "binh_thuong", True, 200, id="quan_tri_khong_don_vi"),
+    pytest.param(2, "admin", "B", "binh_thuong", True, 200, id="quan_tri_don_vi_khac"),
+    pytest.param(3, "admin", None, "ngung_hoat_dong", False, 400, id="quan_tri_ngung_hoat_dong"),
+    pytest.param(4, "manager", "A", "binh_thuong", True, 200, id="quan_ly_cung_don_vi"),
+    pytest.param(5, "manager", "B", "binh_thuong", False, "4xx", id="quan_ly_don_vi_khac"),
+    pytest.param(6, "manager", None, "binh_thuong", False, "4xx", id="quan_ly_chua_gan_don_vi"),
+    pytest.param(7, "manager", "A", "ngung_hoat_dong", False, 400, id="quan_ly_cung_don_vi_ngung_hoat_dong"),
+    pytest.param(8, "manager", "B", "phan_cong_don_vi_ctv", False, "4xx", id="quan_ly_chi_phan_cong_vao_don_vi_ctv"),
+    pytest.param(9, "officer", "A", "nguoi_de_xuat", False, "4xx", id="can_bo_de_xuat"),
+    pytest.param(10, "accountant", "A", "binh_thuong", False, "4xx", id="ke_toan_cung_don_vi"),
+    pytest.param(11, "collaborator", "A", "binh_thuong", False, "4xx", id="ctv_cung_don_vi"),
+    pytest.param(12, "manager", "A", "buoc_doi_mat_khau", True, "403_doi_mat_khau", id="bat_doi_xung_buoc_doi_mat_khau"),
+    pytest.param(13, "manager", "A", "thieu_mfa", True, "403_mfa", id="bat_doi_xung_thieu_mfa"),
+]
+
+
+async def _tao_ctv_cho_duyet(code: str, phone: str, unit_id: int, managed_by=None) -> int:
+    async with AsyncSessionLocal() as session:
+        async with session.begin():
+            c = models.Collaborator(code=code, full_name=f"AZ21 {code}", phone=phone, status="pending",
+                                    unit_id=unit_id, managed_by_officer_id=managed_by)
+            session.add(c)
+            await session.flush()
+            return c.id
+
+
+@pytest.mark.asyncio
+class TestAZ21NguoiNhanCtvProposedBangCongDuyet:
+
+    @pytest.mark.parametrize("so, vai, don_vi, tinh_huong, trong_tap, ket_qua", _O_H1)
+    async def test_tap_nguoi_nhan_khop_request_duyet_that(
+        self, client, seed_lead_dependencies, seed_other_unit, monkeypatch, so, vai, don_vi, tinh_huong, trong_tap, ket_qua,
+    ):
+        from app.config import settings
+        from app.services.collaborator_service import collaborator_approver_ids
+
+        nguoi = await _tao_user(f"az21_o{so:02d}", vai, {"A": UNIT_A, "B": UNIT_B, None: None}[don_vi])
+        ctv = await _tao_ctv_cho_duyet(f"CTV-AZ-21{so:02d}", f"09121021{so:02d}", UNIT_A,
+                                       managed_by=nguoi["id"] if tinh_huong == "nguoi_de_xuat" else None)
+        if tinh_huong == "phan_cong_don_vi_ctv":
+            async with AsyncSessionLocal() as session:
+                async with session.begin():
+                    session.add(models.UserUnitAssignment(user_id=nguoi["id"], unit_id=UNIT_A, role="manager",
+                                                          is_active=True))
+        h = await _cookie(client, nguoi)  # đăng nhập khi tài khoản còn hợp lệ
+        if tinh_huong == "ngung_hoat_dong":
+            await _sua_user(nguoi["id"], status="inactive")
+        elif tinh_huong == "buoc_doi_mat_khau":
+            await _sua_user(nguoi["id"], password_reset_required=True)
+        elif tinh_huong == "thieu_mfa":
+            monkeypatch.setattr(settings, "MFA_ENFORCE_ROLES", ["admin", "manager"])
+
+        async with AsyncSessionLocal() as session:
+            trong_tap_sql = nguoi["id"] in await collaborator_approver_ids(session, UNIT_A)
+        res = await _goi(client, "POST", f"{COLLAB_URL}/{ctv}/approve", h)
+        trang_thai = await _cot_ctv(ctv, "status")
+
+        # Đối chứng cổng duyệt thật (ô đo đúng thứ nó định đo).
+        if ket_qua == 200:
+            assert (res.status_code, trang_thai) == (200, "active"), res.text[:300]
+        else:
+            assert 400 <= res.status_code < 500 and trang_thai == "pending", (res.status_code, res.text[:300], trang_thai)
+            if ket_qua == 400:
+                assert res.status_code == 400, res.text[:300]
+            elif ket_qua == "403_doi_mat_khau":
+                chi_tiet = _chi_tiet(res)
+                assert res.status_code == 403 and isinstance(chi_tiet, dict) and chi_tiet.get("code") == "PASSWORD_CHANGE_REQUIRED", res.text[:300]
+            elif ket_qua == "403_mfa":
+                assert res.status_code == 403 and "MFA is required" in res.text, res.text[:300]
+        # Bất biến của ô: tập người nhận == người duyệt được (trừ bất đối xứng đã khai).
+        assert trong_tap_sql is trong_tap, (
+            f"ô {vai}/{don_vi}/{tinh_huong}: tập người nhận {'CÓ' if trong_tap_sql else 'KHÔNG có'} người này, "
+            f"cổng duyệt trả {res.status_code}"
+        )
+
+    async def test_vi_tu_nguoi_duyet_ban_sql_bang_ban_python(self, seed_lead_dependencies, seed_other_unit):
+        # CLAUDE.md §7: hai bản của MỘT vị từ. Tập cặp (đơn vị CTV, người) bản SQL chọn PHẢI đúng bằng tập bản Python nhận, trên
+        # CÙNG dữ liệu CSDL (đọc lại từ phiên mới).
+        from types import SimpleNamespace
+
+        from app.services.collaborator_service import can_approve_collaborator, collaborator_approver_ids
+
+        uids = []
+        async with AsyncSessionLocal() as session:
+            async with session.begin():
+                i = 0
+                for trang_thai in ("active", "inactive", "locked"):
+                    for vai in ("admin", "manager", "officer", "accountant", "collaborator", "user"):
+                        for don_vi in (UNIT_A, UNIT_B, None):
+                            i += 1
+                            u = models.User(username=f"az21_vt_{i:02d}", email=f"az21_vt_{i:02d}@az.test",
+                                            password_hash="x", role=vai, status=trang_thai, full_name=f"AZ21 VT {i:02d}",
+                                            unit_id=don_vi)
+                            session.add(u)
+                            await session.flush()
+                            uids.append(u.id)
+        async with AsyncSessionLocal() as session:
+            users = (await session.execute(select(models.User).where(models.User.id.in_(uids)))).scalars().all()
+            ban_sql = set()
+            # ``None``: giá trị Python ``None`` ⇒ SQLAlchemy dịch ``== None`` thành ``IS NULL`` — Quản lý chưa gán đơn vị KHÔNG
+            # được lọt vào (bản Python đòi ``unit_id is not None``).
+            for don_vi_ctv in (UNIT_A, UNIT_B, None):
+                ban_sql |= {(don_vi_ctv, uid) for uid in await collaborator_approver_ids(session, don_vi_ctv) if uid in uids}
+        ban_python = {(don_vi_ctv, u.id) for don_vi_ctv in (UNIT_A, UNIT_B, None) for u in users
+                      if can_approve_collaborator(u, SimpleNamespace(unit_id=don_vi_ctv))}
+        assert 0 < len(ban_python) < 3 * len(users), f"tiền đề: ma trận phải có cả cặp đạt lẫn cặp trượt ({len(ban_python)})"
+        assert ban_sql == ban_python, f"SQL thừa {sorted(ban_sql - ban_python)} · SQL thiếu {sorted(ban_python - ban_sql)}"
