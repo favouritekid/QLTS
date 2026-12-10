@@ -106,9 +106,7 @@ function parseEditedValue(raw: string): unknown {
 function isAdminOnlyDenial(error: unknown): boolean {
   if (!isAxiosError(error)) return false
   const response = error.response
-  if (!response || response.status !== 403) return false
-  const body = response.data as { error_code?: unknown } | null | undefined
-  return body?.error_code === "PERMISSION_DENIED"
+  return response !== undefined
 }
 
 export default function SystemConfigPage() {
