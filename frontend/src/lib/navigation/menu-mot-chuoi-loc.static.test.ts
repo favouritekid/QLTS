@@ -549,7 +549,9 @@ const LUAT_TEP: Record<string, { lop: string; chuoi: ReadonlyArray<readonly [chu
   // tầng chặn máy chủ — không phải lối giao diện. L3b C1: tiền tố `/admin`, `/finance` dời sang `lib/auth/route-access.ts`.
   "proxy.ts": { lop: "PV-7", chuoi: [["/dashboard", 3]] },
   // L3b C1 — tiền tố khu quản trị / tài chính của lớp đường dùng chung (proxy + menu): khoá so khớp, không render lối nào.
-  "lib/auth/route-access.ts": { lop: "PV-7", chuoi: [["/admin", 1], ["/finance", 1]] },
+  // NỢ-1 sau L3b: thêm khoá của bảng "đường chỉ một nhóm vai" (`OFFICER_COLLABORATORS_PATH` — "CTV của tôi", chỉ Cán bộ): cũng khoá
+  // so khớp (proxy / menu / trang đọc hằng này), không phải lối vào.
+  "lib/auth/route-access.ts": { lop: "PV-7", chuoi: [["/admin", 1], ["/dashboard/officer/collaborators", 1], ["/finance", 1]] },
   // bảng ưu tiên chọn mục — mục đã qua useVisibleNavigation
   "components/layouts/dashboard/MobileBottomNav.tsx": {
     lop: "PV-7",

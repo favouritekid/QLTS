@@ -18,7 +18,7 @@ import type { NextRequest } from "next/server";
 import { decodeJWT, isTokenExpired } from "@/lib/auth/jwt-decode";
 import { hasAdminAccess, hasFinanceAccess } from "@/lib/config/roles";
 import { DASHBOARD_PATH, homePathForRole } from "@/lib/auth/home-path";
-import { isAdminRoute, isFinanceRoute } from "@/lib/auth/route-access";
+import { isAdminRoute, isFinanceRoute, isRoleOnlyRouteAllowed } from "@/lib/auth/route-access";
 import {
   buildLoginRedirect,
   isValidRedirect,
@@ -483,6 +483,18 @@ export async function proxy(request: NextRequest) {
     }
 
     // Finance access granted — no log needed in production
+  }
+
+  // Đường chỉ MỘT nhóm vai mở được (bảng `ROLE_ONLY_ROUTES` ở `lib/auth/route-access.ts` — hiện: "CTV của tôi", chỉ Cán bộ; NỢ-1
+  // sau L3b). Vai ngoài nhóm về THẲNG trang chủ của chính vai ấy (`homePathForRole`) — cùng đích mà trang đã tự đẩy trước đây
+  // (`collaborators/page.tsx`), chỉ sớm hơn một nhịp. KHÔNG đi vòng qua `/dashboard` như hai nhánh trên: vai khác Admin sẽ bị
+  // bí danh ấy rẽ lần hai ở bước 5 (hai nhịp, cùng đích); đi thẳng thì một nhịp và không phụ thuộc nhánh bước 5.
+  if (!isRoleOnlyRouteAllowed(pathname, payload.role)) {
+    console.warn(
+      `[Proxy] ❌ Unauthorized role '${payload.role || "undefined"}' for role-only route: ${pathname}`
+    );
+
+    return NextResponse.redirect(new URL(homePathForRole(payload.role), request.url));
   }
 
   // ========================================
