@@ -157,9 +157,9 @@ async def create_collaborator(
     # a transaction open is rolled back by ``safe_dispatch``, and that rollback expires every object of the session
     # (``expire_on_commit=False`` does not cover rollback); touching ``collab.id`` afterwards would need lazy IO (500 for a
     # CTV already committed). Guarded by ``test_loi_csdl_that_trong_dispatch_rollback_phien_van_201``.
-    collab_id = collab.id
     if callback:
         await callback()
+    collab_id = collab.id
 
     # Reload with relationships
     repo = CollaboratorRepository(db)
