@@ -116,10 +116,14 @@ async def emit_data_updated(
         resource_type: Type of resource (e.g., "user", "lead", "organization")
         operation: Operation performed (e.g., "create", "update", "delete")
         resource_id: ID of the affected resource
-        data: Optional payload with updated data (e.g., updated user object)
+        data: Optional payload. F3 (10-12-2026): sự kiện này tới MỌI socket (kể cả Cộng tác viên) ⇒
+            handler socket chỉ chuyển ``data`` của loại tài nguyên + khoá có trong
+            ``socket_manager.DATA_UPDATED_PAYLOAD_KEYS`` (tầng chủ sở hữu:
+            ``socket_manager.data_updated_broadcast_payload``). ``"user"`` KHÔNG BAO GIỜ có ``data``:
+            đừng truyền trường tài khoản (tên đăng nhập, họ tên, vai, đơn vị, trạng thái…) vào đây.
 
     Example:
-        await emit_data_updated("user", "update", resource_id=5, data={"full_name": "Johnny"})
+        await emit_data_updated("user", "update", resource_id=5)
 
     Frontend will:
     - Receive this event
@@ -656,12 +660,11 @@ async def create_user_by_admin(
                 has_assignment=db_user.current_assignment_id is not None
             )
 
-            # ✅ REAL-TIME SYNC: Notify all connected clients
+            # ✅ REAL-TIME SYNC: Notify all connected clients — F3: chỉ tín hiệu tải lại, KHÔNG trường tài khoản.
             await emit_data_updated(
                 resource_type="user",
                 operation="create",
                 resource_id=db_user.id,
-                data={"username": db_user.username, "role": db_user.role}
             )
 
         return db_user, _post_commit
@@ -1097,18 +1100,11 @@ async def update_user(
                 assignment_changed=assignment_changed
             )
 
-            # ✅ REAL-TIME SYNC: Notify all connected clients
+            # ✅ REAL-TIME SYNC: Notify all connected clients — F3: chỉ tín hiệu tải lại, KHÔNG trường tài khoản.
             await emit_data_updated(
                 resource_type="user",
                 operation="update",
                 resource_id=db_user.id,
-                data={
-                    "username": db_user.username,
-                    "full_name": db_user.full_name,
-                    "role": db_user.role,
-                    "unit_id": db_user.unit_id,
-                    "status": db_user.status
-                }
             )
 
         return db_user, _post_commit
@@ -1241,9 +1237,6 @@ async def delete_user(
         if not user_to_delete:
             raise ResourceNotFoundError(detail=f"User with id {user_id} not found.")
 
-        # Save data for emit before deletion
-        deleted_username = user_to_delete.username
-
         # F154 (owner 25-11, đường anh em ý 2): xoá tài khoản ⇒ thu hồi mọi phiên + cắt socket NGAY, qua cơ chế chung —
         # SAU khi K4 cho xoá (không đăng xuất người không bị xoá), TRƯỚC câu DELETE (hàng phiên còn để đánh dấu, khoá
         # ``session:{jti}`` còn để dọn). Lỗi ⇒ 503, không xoá.
@@ -1276,12 +1269,11 @@ async def delete_user(
                 loi_nap = await dong_bo_tu_nguon_ben_vung(enforcer)
                 if loi_nap is not None:
                     log.error("delete_user: reload enforcer after commit failed", user_id=user_id, error=loi_nap)
-            # ✅ REAL-TIME SYNC: Notify all connected clients about the deletion
+            # ✅ REAL-TIME SYNC: Notify all connected clients about the deletion — F3: KHÔNG tên đăng nhập.
             await emit_data_updated(
                 resource_type="user",
                 operation="delete",
                 resource_id=user_id,
-                data={"username": deleted_username}
             )
 
         return None, _post_commit
