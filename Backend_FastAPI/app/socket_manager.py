@@ -2279,6 +2279,7 @@ DATA_UPDATED_PAYLOAD_KEYS = MappingProxyType({
     # Không có trường cá nhân. Thêm khoá vào ``data`` của đường ấy thì phải thêm vào đây, nếu không khoá mới
     # bị bỏ (fail-closed).
     "admission_profile": frozenset({"document_action", "doc_code"}),
+    "user": frozenset({"full_name"}),
 })
 
 
