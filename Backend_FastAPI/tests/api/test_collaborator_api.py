@@ -1125,6 +1125,38 @@ class TestH1BaoNguoiDuyetCTV:
         lo = [v for v in ("Nguyễn Văn Lỗi Đọc", "0811009005") if v in repr(dong)]
         assert lo == [], f"log mang PII: {lo}"
 
+    @pytest.mark.parametrize("nguon", ["can_bo", "tu_dang_ky"])
+    async def test_dispatch_no_sau_commit_van_201_ctv_con_log_error(
+        self, h1_api, client: AsyncClient, admin_api, manager_api, officer_api, monkeypatch, nguon,
+    ):
+        # S4 bản 3, nhánh NGOẠI LỆ của ``safe_dispatch``: nó rollback phiên ⇒ mọi đối tượng ORM hết hạn. Router phải đọc id /
+        # trường phản hồi TRƯỚC callback — đọc sau thì nạp lười trên phiên async ⇒ 500 cho một CTV đã commit.
+        import structlog
+
+        import app.services.notification_dispatcher as nd
+
+        async def _no(*args, **kwargs):
+            raise RuntimeError("h1 dispatch nổ")
+
+        monkeypatch.setattr(nd, "dispatch", _no)
+        ten, sdt = "Nguyễn Văn Nổ Sau Commit", "0811009008"
+        with structlog.testing.capture_logs() as dong:
+            if nguon == "can_bo":
+                res = await _h1_can_bo_de_xuat(client, officer_api, ten, sdt)
+            else:
+                res = await client.post(
+                    REGISTER_URL, json={"full_name": ten, "phone": sdt, "unit_id": h1_api["unit_id"]},
+                    headers={"X-Real-IP": "198.51.100.92"},
+                )
+        assert res.status_code == 201, res.text
+        assert res.json()["status"] == "pending"
+        assert await _h1_ctv_theo_sdt(sdt) is not None, "CTV đã commit phải còn"
+        assert await _h1_tin() == []
+        mat = [d.get("log_level") for d in dong if d.get("event") == "Notification dispatch failed (non-critical)"]
+        assert mat == ["error"], f"mất tin phải có ĐÚNG một dòng ERROR: {mat}"
+        lo = [v for v in (ten, sdt) if v in repr(dong)]
+        assert lo == [], f"log mang PII: {lo}"
+
     async def test_phat_toan_cuc_tin_chi_vao_phong_rieng_nguoi_duyet(
         self, h1_api, client: AsyncClient, admin_api, manager_api, officer_api, monkeypatch,
     ):
