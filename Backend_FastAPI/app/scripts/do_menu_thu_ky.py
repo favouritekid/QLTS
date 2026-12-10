@@ -292,6 +292,11 @@ async def main() -> str:
     try:
         return await kiem()
     finally:
+        async with database.AsyncSessionLocal() as _ghi:
+            async with _ghi.begin():
+                await _ghi.execute(
+                    text("UPDATE system_config SET updated_at = now() WHERE key = (SELECT min(key) FROM system_config)")
+                )
         await database.engine.dispose()
 
 
