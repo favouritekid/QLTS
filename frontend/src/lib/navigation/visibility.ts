@@ -174,10 +174,7 @@ function cutQueryAndHash(path: string): string {
  * `isPathShownInMenu` (lớp đường + mục sở hữu đích) đều nhận CHUỖI ĐÃ CHUẨN HOÁ này, không mỗi phép tự cắt một kiểu.
  */
 export function normalizeNavPath(path: string): string {
-  const bare = cutQueryAndHash(path);
-  const trimmed = bare.replace(/\/+$/, "");
-  if (trimmed === "") return bare === "" ? "" : "/";
-  return trimmed;
+  return cutQueryAndHash(path);
 }
 
 /**
