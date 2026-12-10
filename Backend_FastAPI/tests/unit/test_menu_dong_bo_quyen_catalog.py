@@ -744,6 +744,89 @@ def test_k_l3a_6d_bo_doc_ts_bat_duoc_lech(ten, sua):
     assert ts != {k: tuple(v) for k, v in MENU_FORBIDDEN_BY_ROLE.items()}, ten
 
 
+# ═══════════════ K-L3b-6e — bản chụp TS (dữ liệu test giao diện) BẰNG ĐÚNG bản chụp Python ═══════════════
+# Kế hoạch L3b bản 2 §7.3: sau L3b giao diện không còn luật vai ⇒ test giao diện dùng bản chụp máy chủ theo vai
+# (``frontend/src/test/menu-chup-may-chu.ts``) thay bảng cấm TS. Bản TS là bản sao THỨ HAI của dữ liệu máy chủ ⇒ khoá bằng nhau
+# (CLAUDE.md §7): cùng dòng, cùng thứ tự dòng, cùng thứ tự ``href``. Thiếu tệp TS ⇒ ĐỎ (``read_text`` ném lỗi).
+TEP_CHUP_TS = GOC_KHO / "frontend" / "src" / "test" / "menu-chup-may-chu.ts"
+#: Số ``href`` của bản chụp (owner xác nhận 10-12: Admin 51 · Quản lý 22 · Quản lý chưa gán đơn vị 20 · Cán bộ 8 · Kế toán 10 ·
+#: CTV 1 · user 1).
+SO_HREF_CHUP = {"admin": 51, "manager": 22, MANAGER_NO_UNIT_KEY: 20, "officer": 8, "accountant": 10, "collaborator": 1, "user": 1}
+_KHUON_DONG_CHUP = re.compile(r"([A-Za-z_]\w*)\s*:\s*\[")
+_KHUON_PHAN_TU_CHUP = re.compile(r"\"([^\"\\]*)\"|(\S)")
+
+
+def _doc_ban_chup_ts(nguon: str) -> dict:
+    """Đọc ``MENU_CHUP_MAY_CHU`` của tệp TS thành ``{khoá dòng: (href, …)}``. Chỉ nhận dạng ``khoá: [ "href", … ]``; gặp cú pháp
+    không hiểu ⇒ ``AssertionError`` (fail-closed: không bỏ dòng / ô nào lặng lẽ)."""
+    sach = _bo_chu_thich_ts(nguon)
+    dau = re.search(r"\bMENU_CHUP_MAY_CHU\b[^=]*=\s*\{", sach)
+    assert dau, "không thấy khai báo MENU_CHUP_MAY_CHU"
+    i, sau = dau.end(), 1
+    j = i
+    while sau:
+        assert j < len(sach), "MENU_CHUP_MAY_CHU không đóng ngoặc"
+        sau += {"{": 1, "}": -1}.get(sach[j], 0)
+        j += 1
+    than = sach[i:j - 1]
+    bang, vi_tri = {}, 0
+    for m in _KHUON_DONG_CHUP.finditer(than):
+        assert than[vi_tri:m.start()].strip(" \t\r\n,") == "", "đoạn lạ trước dòng %s: %r" % (m.group(1), than[vi_tri:m.start()])
+        k = than.index("]", m.end())
+        o = []
+        for t in _KHUON_PHAN_TU_CHUP.finditer(than[m.end():k]):
+            if t.group(1) is not None:
+                o.append(t.group(1))
+            else:
+                assert t.group(2) == ",", "ký tự lạ trong dòng %s: %r" % (m.group(1), t.group(2))
+        assert m.group(1) not in bang, "dòng lặp: %s" % m.group(1)
+        bang[m.group(1)] = tuple(o)
+        vi_tri = k + 1
+    assert than[vi_tri:].strip(" \t\r\n,") == "", "đoạn lạ cuối bản chụp: %r" % than[vi_tri:]
+    return bang
+
+
+def _ban_chup_python() -> dict:
+    return {k: tuple(v) for k, v in MENU_SNAPSHOT_BY_ROLE.items()}
+
+
+def test_k_l3b_6e_ban_chup_ts_bang_dung_ban_python_tung_dong_cung_thu_tu():
+    ts = _doc_ban_chup_ts(TEP_CHUP_TS.read_text(encoding="utf-8"))
+    py = _ban_chup_python()
+    assert list(ts) == list(py), (list(ts), list(py))
+    assert ts == py, {k: (ts.get(k), py.get(k)) for k in set(ts) | set(py) if ts.get(k) != py.get(k)}
+
+
+def test_k_l3b_6e_neo_bo_doc_ts_dem_du_113_href():
+    """Neo: bộ đọc TS thấy ĐỦ 7 dòng / 113 ``href`` (không thì phép so bằng có thể xanh vì đọc sót ở CẢ hai phía)."""
+    ts = _doc_ban_chup_ts(TEP_CHUP_TS.read_text(encoding="utf-8"))
+    assert {k: len(v) for k, v in ts.items()} == SO_HREF_CHUP, ts
+    assert sum(len(v) for v in ts.values()) == 113
+    assert {k: len(v) for k, v in MENU_SNAPSHOT_BY_ROLE.items()} == SO_HREF_CHUP
+
+
+@pytest.mark.parametrize(
+    "ten,sua",
+    [
+        # Dòng đầu chứa cặp này là dòng ``manager`` (Admin có "/dashboard" đứng trước) — đổi thứ tự trong MỘT dòng.
+        ("doi-thu-tu", lambda s: s.replace('"/dashboard/officer",\n    "/notifications",', '"/notifications",\n    "/dashboard/officer",', 1)),
+        ("doi-mot-href", lambda s: s.replace('collaborator: ["/ctv"]', 'collaborator: ["/ctvx"]')),
+        ("href-la", lambda s: s.replace('user: ["/notifications"]', 'user: ["/notifications", "/leads"]')),
+        ("bot-dong", lambda s: s.replace('  collaborator: ["/ctv"],\n', "")),
+    ],
+)
+def test_k_l3b_6e_bo_doc_ts_bat_duoc_lech(ten, sua):
+    """Mỗi ô đổi MỘT chỗ của bản TS THẬT ⇒ phép so đỏ (hoặc bộ đọc từ chối) — bộ đọc không nuốt lệch."""
+    goc = TEP_CHUP_TS.read_text(encoding="utf-8")
+    moi = sua(goc)
+    assert moi != goc, "phép sửa không khớp tệp thật: %s" % ten
+    try:
+        ts = _doc_ban_chup_ts(moi)
+    except AssertionError:
+        return
+    assert ts != _ban_chup_python(), ten
+
+
 # ═══════════════ K-L3a-8f — mọi CLI Python do deploy.sh / docker-entrypoint.sh gọi đều ở ``_S6_CLI`` ═══════════════
 # Kế hoạch L3 bản 5 B5-5 + bản 6 T3: luật chặn traceback (``test_che_log_pii.py`` v6 / v7 + quét S6) chỉ áp cho tệp trong
 # ``_S6_CLI`` ⇒ một CLI mới gọi lúc deploy mà quên thêm vào danh sách thì đầu ra lỗi (có thể mang dữ liệu) vào log Deploy
