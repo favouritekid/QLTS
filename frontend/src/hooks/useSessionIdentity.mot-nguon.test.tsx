@@ -6,6 +6,9 @@
  * Mã THẬT toàn chuỗi (không giả hook nào của danh tính / menu / cờ / năm); máy chủ giả MSW. Kịch bản LỆCH: `/users/me` trong bộ
  * đệm là B trong khi kho phiên vẫn là A (cửa sổ trước khi `useAuth` đồng bộ kho — trước đây menu theo B, cờ + năm theo A).
  * Ghi MỌI lần commit render: tập khoá React Query đang có người xem (mỗi họ khoá mang `[mã người, vai]` ở hai phần tử cuối).
+ *
+ * L3b (kế hoạch bản 2 §4.1): menu KHÔNG còn hỏi ba cờ — ba hook cờ chỉ còn ở trang. Thành phần dò dựng THÊM ba hook cờ của trang
+ * cạnh menu để GIỮ bất biến "một danh tính" cho cả năm họ khoá (menu, ba cờ, năm).
  */
 import { useEffect } from "react"
 import { act, render, waitFor } from "@testing-library/react"
@@ -13,9 +16,9 @@ import { QueryClient, QueryClientProvider, useQueryClient, type QueryKey } from 
 import { http, HttpResponse } from "msw"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import { councilDocumentKeys } from "@/hooks/admin/useCouncilDocuments"
-import { bulkVerifyKeys } from "@/hooks/document-review/useBulkVerify"
-import { crossReviewKeys } from "@/hooks/document-review/useCrossReview"
+import { councilDocumentKeys, useCouncilDocumentPermissions } from "@/hooks/admin/useCouncilDocuments"
+import { bulkVerifyKeys, useBulkVerifyEligibility } from "@/hooks/document-review/useBulkVerify"
+import { crossReviewKeys, useCrossReviewEligibility } from "@/hooks/document-review/useCrossReview"
 import { useAuth } from "@/hooks/useAuth"
 import { navigationPermissionsKey } from "@/hooks/useNavigationPermissions"
 import { quotaTableAccessKey, useQuotaTableAccess } from "@/hooks/useQuotaTableAccess"
@@ -36,7 +39,7 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: () => undefined, replace: () => undefined, back: () => undefined, refresh: () => undefined }),
 }))
 
-// Cùng vai (Admin — thấy đủ ba mục mang cờ ⇒ cả ba cờ được hỏi), KHÁC mã người.
+// Cùng vai (Admin), KHÁC mã người.
 const A = nguoiThu(31, "admin")
 const B = nguoiThu(32, "admin")
 const C = nguoiThu(33, "admin")
@@ -60,9 +63,15 @@ const nguoiTrong = (khoa: string[]) =>
   [...new Set(khoa.map((s) => JSON.stringify((JSON.parse(s) as unknown[]).slice(-2))))].filter((d) => d !== "[null,null]").sort()
 const danhTinh = (u: User) => JSON.stringify(identityKeyPart(u))
 
-/** Thành phần dò: menu (chuỗi lọc thật) + API năm; hiệu ứng KHAI SAU mọi hook ⇒ chạy sau khi observer đã đổi sang khoá của lần vẽ này. */
+/**
+ * Thành phần dò: menu (chuỗi lọc thật) + ba hook cờ của TRANG (L3b: menu không còn hỏi cờ) + API năm; hiệu ứng KHAI SAU mọi hook
+ * ⇒ chạy sau khi observer đã đổi sang khoá của lần vẽ này.
+ */
 function Do({ ghi }: { ghi: (khoa: string[]) => void }) {
   const { permission } = useVisibleNavigation()
+  useCrossReviewEligibility()
+  useBulkVerifyEligibility()
+  useCouncilDocumentPermissions()
   const nam = useQuotaTableAccess()
   const qc = useQueryClient()
   useEffect(() => {

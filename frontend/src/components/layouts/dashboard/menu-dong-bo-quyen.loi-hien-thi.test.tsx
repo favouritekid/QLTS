@@ -1,7 +1,7 @@
 /**
  * Lượt L2 — tệp L (kế hoạch bản 4 §3.1, bản 2 §3.1): mọi LỐI HIỂN THỊ dẫn tới một mục menu (thanh bên, thanh dưới di động, lối tắt
- * đầu trang, Ctrl+K, "Trang gần đây", vụn bánh mì, nhóm A — A1…A20) đi qua CÙNG chuỗi lọc với menu: vai → cờ máy chủ → quyền menu
- * máy chủ (`GET /api/me/navigation`). Máy chủ thôi trả một mục ⇒ lối tới mục ấy biến mất (hoặc còn số / chữ thường); máy chủ trả
+ * đầu trang, Ctrl+K, "Trang gần đây", vụn bánh mì, nhóm A — A1…A20) đi qua CÙNG chuỗi lọc với menu: lớp đường (L3b, thay vai + cờ)
+ * → quyền menu máy chủ (`GET /api/me/navigation`). Máy chủ thôi trả một mục ⇒ lối tới mục ấy biến mất (hoặc còn số / chữ thường); máy chủ trả
  * ⇒ lối hiện với ĐÚNG đích gốc.
  *
  * Đo ở tầng hook THẬT: chuỗi lọc không bị giả lập; API menu, ba cờ, dữ liệu từng trang là máy chủ giả MSW (`server.use`). Chỉ
@@ -36,6 +36,7 @@ import {
   type MenuMayChuGia,
 } from "@/test/navigation-test-helpers"
 import { RS, pageGia, roundGia, sessionGia } from "@/test/mocks/review-sessions-data"
+import { hrefChup } from "@/test/menu-chup-may-chu"
 import { useAuthStore } from "@/lib/stores/auth.store"
 import { useUIStore } from "@/lib/stores/ui.store"
 import { useCouncilSelectionStore } from "@/lib/stores/council-selection.store"
@@ -457,6 +458,8 @@ interface MoTrang {
   vai: string
   duong: string
   bo?: string[]
+  /** L3b: máy chủ trả ĐÚNG tập này (vd. một dòng bản chụp — `src/test/menu-chup-may-chu.ts`); có thì bỏ qua `bo`. */
+  hrefs?: readonly string[]
   co?: CoMenu
   ve: () => ReactNode
 }
@@ -465,7 +468,7 @@ function moTrang(kb: MoTrang): { qc: QueryClient; may: MenuMayChuGia; unmount: (
   if (kb.co) mocCoMenu(kb.co)
   datNguoiTrongKho(nguoiThu(7, kb.vai))
   datDuong(kb.duong)
-  const may = mocMenuMayChu({ kieu: "ok", bo: kb.bo ?? [] })
+  const may = mocMenuMayChu(kb.hrefs !== undefined ? { kieu: "ok", hrefs: kb.hrefs } : { kieu: "ok", bo: kb.bo ?? [] })
   const qc = dungQc()
   const { unmount, container } = render(
     <QueryClientProvider client={qc}>
@@ -671,7 +674,7 @@ describe("F-L2-14 — Thử lại: một lần bấm = một request; không t�
 })
 
 describe("F-L2-15 — menu trống khác menu lỗi", () => {
-  it("F-L2-15[trong] 200 {hrefs: [], contract: 2} ⇒ câu 'chưa được giao mục nào', KHÔNG có nút Thử lại", async () => {
+  it("F-L2-15[trong] 200 {hrefs: [], contract: <số giao diện đòi>} ⇒ câu 'chưa được giao mục nào', KHÔNG có nút Thử lại", async () => {
     datNguoiTrongKho(nguoiThu(7, "admin"))
     datDuong("/dashboard")
     mocMenuMayChu({ kieu: "ok", hrefs: [] })
@@ -955,12 +958,15 @@ describe("F-L2-16g…k — lối tắt ở bảng điều khiển quản trị",
     })
   })
 
+  // L3b: giao diện không còn luật vai theo mục ⇒ ô "vai che dù máy chủ trả" (Quản lý) đổi thành "theo máy chủ": máy chủ trả bản
+  // chụp Quản lý (không có /admin/policies) ⇒ không thấy; máy chủ (giả) trả cả /admin/policies ⇒ thấy (khu quản trị mở cho Quản lý).
   it.each([
-    { ma: "vai-manager", vai: "manager", bo: [] as string[], thay: false },
-    { ma: "admin-bo", vai: "admin", bo: ["/admin/policies"], thay: false },
-    { ma: "admin-co", vai: "admin", bo: [] as string[], thay: true },
-  ])("F-L2-16h[$ma] A2 'Quản Lý Chính Sách' (/admin/policies): vai che dù máy chủ trả; Admin theo máy chủ", async (ca) => {
-    const { qc } = moTrang({ vai: ca.vai, duong: "/dashboard", bo: ca.bo, ve: veBangQuanTri(ca.vai) })
+    { ma: "quan-ly-ban-chup", vai: "manager", hrefs: hrefChup("manager"), bo: [] as string[], thay: false },
+    { ma: "quan-ly-may-chu-tra", vai: "manager", hrefs: undefined, bo: [] as string[], thay: true },
+    { ma: "admin-bo", vai: "admin", hrefs: undefined, bo: ["/admin/policies"], thay: false },
+    { ma: "admin-co", vai: "admin", hrefs: undefined, bo: [] as string[], thay: true },
+  ])("F-L2-16h[$ma] A2 'Quản Lý Chính Sách' (/admin/policies): theo danh sách máy chủ (L3b)", async (ca) => {
+    const { qc } = moTrang({ vai: ca.vai, duong: "/dashboard", hrefs: ca.hrefs, bo: ca.bo, ve: veBangQuanTri(ca.vai) })
     await choMenuSan(qc)
     await mocBangQuanTri()
     await choTruyVanXong(qc, waitFor)
@@ -1490,8 +1496,10 @@ describe("F-L2-21 — vụn bánh mì theo mục sở hữu (matchPath) và bí 
     expect(oVun(TRANG_KPI, "/admin/kpi-planning").querySelector("a")).toHaveAttribute("href", "/admin/kpi-planning")
   })
 
-  it("F-L2-21c Quản lý: vụn /admin (bí danh ⇒ /admin/organization, chỉ Admin) là chữ thường; vụn đầu /dashboard vẫn là <a> dù máy chủ bỏ /dashboard (PV-4)", async () => {
-    const { qc } = moTrang({ vai: "manager", duong: TRANG_KPI, bo: ["/dashboard"], ve: () => <Breadcrumbs /> })
+  // L3b: Quản lý qua lớp đường thấy được khu quản trị ⇒ "vụn /admin là chữ thường" nay do MÁY CHỦ: bản chụp Quản lý không có
+  // /admin/organization (đích bí danh của /admin) và không có /dashboard.
+  it("F-L2-21c Quản lý (máy chủ trả bản chụp): vụn /admin (bí danh ⇒ /admin/organization, máy chủ không trả) là chữ thường; vụn đầu /dashboard vẫn là <a> dù máy chủ không trả /dashboard (PV-4)", async () => {
+    const { qc } = moTrang({ vai: "manager", duong: TRANG_KPI, hrefs: hrefChup("manager"), ve: () => <Breadcrumbs /> })
     await choMenuSan(qc)
     await screen.findByRole("navigation", { name: "Breadcrumb" })
     // Mốc dương: mục sở hữu trang (kpi-hub) đang hiện với Quản lý ⇒ vụn của nó là liên kết.

@@ -157,7 +157,7 @@ export function useCommandPalette(): UseCommandPaletteReturn {
   const closeStore = useUIStore((s) => s.closeCommandPalette);
   const toggleStore = useUIStore((s) => s.toggleCommandPalette);
   const router = useRouter();
-  // R121 — CHÍNH chuỗi lọc của thanh bên (vai + cờ máy chủ); "Trang gần đây" đã lọc qua cùng hàm trong `useRecentPages`.
+  // R121 — CHÍNH chuỗi lọc của thanh bên (lớp đường + danh sách máy chủ); "Trang gần đây" đã lọc qua cùng hàm trong `useRecentPages`.
   const { navigation } = useVisibleNavigation();
   const { recentPages } = useRecentPages();
   const [query, setQuery] = useState("");

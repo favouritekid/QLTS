@@ -122,7 +122,7 @@ const AppTitle = ({ isCollapsed }: { isCollapsed: boolean }) => (
 
 export function AppSidebar() {
   const { isSidebarCollapsed } = useUIStore();
-  // Lượt L2: MỘT chuỗi lọc — vai → cờ máy chủ (F238) → quyền máy chủ (`useVisibleNavigation`); chưa `ready` ⇒ không mục nào.
+  // Lượt L2 / L3b: MỘT chuỗi lọc — lớp đường → danh sách máy chủ (`useVisibleNavigation`); chưa `ready` ⇒ không mục nào.
   const { navigation, permission, retry } = useVisibleNavigation();
 
   // Số chưa đọc CHỈ tải khi danh sách ĐÃ LỌC có mục "Thông báo của tôi" (theo `href`, đúng mẫu `hasFinanceAccess` dưới đây):

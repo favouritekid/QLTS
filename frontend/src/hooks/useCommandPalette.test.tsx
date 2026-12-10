@@ -1,22 +1,25 @@
 /**
- * Mục 10 / R117 / R121.1 — ô tìm nhanh Ctrl+K chỉ đưa ra những gì menu của CHÍNH người ấy hiện: kết quả tìm lẫn "Trang gần
- * đây" đi qua cùng chuỗi lọc với thanh bên (vai → cờ máy chủ, fail-closed). Cờ máy chủ qua hook THẬT + máy chủ giả MSW.
+ * Mục 10 / R117 / R121.1 / L3b — ô tìm nhanh Ctrl+K chỉ đưa ra những gì menu của CHÍNH người ấy hiện: kết quả tìm lẫn "Trang gần
+ * đây" đi qua cùng chuỗi lọc với thanh bên (lớp đường → danh sách máy chủ, fail-closed). Danh sách máy chủ qua hook THẬT + máy
+ * chủ giả MSW trả ĐÚNG dòng bản chụp của vai (`src/test/menu-chup-may-chu.ts`).
  *
- * Biến thể phá dự kiến: palette lặp lại `navigationConfig` thô ⇒ ca "cán bộ gõ users" ĐỎ; lọc vai nhưng bỏ lọc cờ ⇒ ca "cờ
- * duyệt chéo tắt" ĐỎ; trang gần đây không lọc / chỉ lọc vai ⇒ ca "/cross-review/5" ĐỎ.
+ * Biến thể phá dự kiến: palette lặp lại `navigationConfig` thô ⇒ ca "cán bộ gõ users" và F-L3b-9 ĐỎ (M-9); bỏ lớp đường ⇒ ca
+ * "cán bộ gõ users" ĐỎ; trang gần đây không lọc ⇒ ca "/cross-review/5" ĐỎ.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, renderHook, waitFor } from "@testing-library/react"
 
-import { choTruyVanXong, ganTrangGanDay, mocCoMenu, taoWrapperVaQc } from "@/test/navigation-test-helpers"
+import { navigationConfig } from "@/lib/config/navigation"
+import { flattenNavigation } from "@/lib/navigation/visibility"
+import { DONG_CHUP, hrefChup, vaiCuaDong } from "@/test/menu-chup-may-chu"
+import { choTruyVanXong, ganTrangGanDay, mocMenuTheoVai, taoWrapperVaQc } from "@/test/navigation-test-helpers"
 import { server } from "@/test/mocks/server"
-import { MUC_BI_CAM_THEO_VAI, VAI_CO_MUC_BI_CAM } from "@/test/muc-bi-cam-theo-vai"
 
 import { useCommandPalette } from "./useCommandPalette"
 
 const authState: { user: { id: number; username: string; role: string } | null } = { user: null }
 vi.mock("@/hooks/useAuth", () => ({ useAuth: () => ({ user: authState.user }) }))
-// Codex L2 lượt 1 Q1: chuỗi lọc + ba cờ đọc người qua hook NHẸ `useSessionUser` (cùng luật `useAuth().user`) ⇒ giả theo CHÍNH
+// Codex L2 lượt 1 Q1: chuỗi lọc đọc người qua hook NHẸ `useSessionUser` (cùng luật `useAuth().user`) ⇒ giả theo CHÍNH
 // `useAuth` giả ở trên — một nguồn người cho tệp này.
 vi.mock("@/hooks/useSessionUser", async () => {
   const { useAuth } = await import("@/hooks/useAuth")
@@ -30,12 +33,12 @@ const hrefs = (r: KetQua) => r.current.filteredItems.map((i) => i.href)
 const ganDay = (r: KetQua) => r.current.filteredItems.filter((i) => i.category === "recent").map((i) => i.href)
 
 /**
- * Dựng hook cho vai, chờ menu theo vai đã có (mốc dương: palette có ít nhất một mục) rồi chờ MỌI truy vấn (gồm cờ máy chủ) xử lý
- * xong. Codex K7 (gói menu): KHÔNG đếm request cờ làm mốc — biến thể không gọi API cờ phải đỏ ở phép kiểm bất biến, không ở dòng chờ.
+ * Dựng hook cho một dòng bản chụp (máy chủ giả trả ĐÚNG dòng ấy, cộng `them`), chờ menu đã có (mốc dương: palette có ít nhất một
+ * mục) rồi chờ MỌI truy vấn xử lý xong (Codex K7, gói menu).
  */
-async function moPalette(role: string, co: Parameters<typeof mocCoMenu>[0] = {}) {
-  mocCoMenu(co)
-  authState.user = vai(role)
+async function moPalette(dong: string, them: readonly string[] = []) {
+  mocMenuTheoVai(dong, them)
+  authState.user = vai(vaiCuaDong(dong))
   const { wrapper, qc } = taoWrapperVaQc()
   const hook = renderHook(() => useCommandPalette(), { wrapper })
   await waitFor(() => expect(hook.result.current.filteredItems.length).toBeGreaterThan(0))
@@ -79,14 +82,14 @@ describe("Ctrl+K — kết quả tìm theo menu của người ấy (mục 10)",
     await waitFor(() => expect(hrefs(result)).toContain("/admin/installment-plans"))
   })
 
-  it("cờ duyệt chéo TẮT ⇒ 'Duyệt chéo' (/cross-review) không hiện dù vai cho qua", async () => {
-    const { result } = await moPalette("officer", { cross: false })
+  it("máy chủ KHÔNG trả /cross-review cho cán bộ ⇒ 'Duyệt chéo' không hiện (lớp đường cho qua, máy chủ quyết)", async () => {
+    const { result } = await moPalette("officer")
     go(result, "/cross-review")
     expect(hrefs(result)).not.toContain("/cross-review")
   })
 
-  it("cờ duyệt chéo BẬT ⇒ 'Duyệt chéo' hiện", async () => {
-    const { result } = await moPalette("officer", { cross: true })
+  it("máy chủ trả thêm /cross-review (cán bộ được cấp quyền duyệt chéo) ⇒ 'Duyệt chéo' hiện", async () => {
+    const { result } = await moPalette("officer", ["/cross-review"])
     go(result, "/cross-review")
     await waitFor(() => expect(hrefs(result)).toContain("/cross-review"))
   })
@@ -113,16 +116,16 @@ describe("Ctrl+K — tên cũ (keywords) vẫn tìm ra mục đã đổi tên (c
 })
 
 describe("Ctrl+K — 'Trang gần đây' qua cùng bộ lọc (R121.1)", () => {
-  it("mục mất cờ: trang con /cross-review/5 người ấy từng mở KHÔNG hiện lại", async () => {
+  it("máy chủ thôi trả /cross-review: trang con /cross-review/5 người ấy từng mở KHÔNG hiện lại", async () => {
     ganTrangGanDay(["/cross-review/5", "/leads/7"])
-    const { result } = await moPalette("officer", { cross: false })
+    const { result } = await moPalette("officer")
     await waitFor(() => expect(ganDay(result)).toContain("/leads/7"))
     expect(ganDay(result)).not.toContain("/cross-review/5")
   })
 
-  it("đối chứng: cờ bật ⇒ /cross-review/5 hiện trong 'Trang gần đây'", async () => {
+  it("đối chứng: máy chủ trả /cross-review ⇒ /cross-review/5 hiện trong 'Trang gần đây'", async () => {
     ganTrangGanDay(["/cross-review/5", "/leads/7"])
-    const { result } = await moPalette("officer", { cross: true })
+    const { result } = await moPalette("officer", ["/cross-review"])
     await waitFor(() => expect(ganDay(result)).toEqual(["/cross-review/5", "/leads/7"]))
   })
 
@@ -130,6 +133,7 @@ describe("Ctrl+K — 'Trang gần đây' qua cùng bộ lọc (R121.1)", () => {
     ganTrangGanDay(["/admin/users/12", "/leads/7"])
     const { result, rerender } = await moPalette("admin")
     await waitFor(() => expect(ganDay(result)).toEqual(["/admin/users/12", "/leads/7"]))
+    mocMenuTheoVai("officer")
     authState.user = vai("officer")
     rerender()
     await waitFor(() => expect(ganDay(result)).toEqual(["/leads/7"]))
@@ -137,53 +141,60 @@ describe("Ctrl+K — 'Trang gần đây' qua cùng bộ lọc (R121.1)", () => {
 })
 
 /**
- * R126 — thu hẹp menu theo phiếu đọc bảng phân quyền production 03-12-2026. Bảng "mục BỊ CẤM theo vai" VIẾT TAY ở
- * `src/test/muc-bi-cam-theo-vai.ts` (không dẫn xuất từ cấu hình). Mọi cờ máy chủ BẬT: cờ chỉ làm menu RỘNG hơn, nên bật hết là
- * trường hợp xấu nhất cho phép kiểm "không hiện". Hai lối ra của ô tìm nhanh: kết quả tìm và "Trang gần đây".
+ * F-L3b-9 (thay khối R126 dùng bảng cấm TS) — "UI ⊆ máy chủ": với MỖI dòng bản chụp, máy chủ giả trả đúng dòng ấy ⇒ hai lối ra của
+ * ô tìm nhanh (kết quả tìm và "Trang gần đây") KHÔNG đưa ra mục nào máy chủ không trả. Sau L3b giao diện không còn luật vai ⇒
+ * "vai X không thấy Y" chỉ còn nghĩa "máy chủ không trả Y cho X"; bảng cấm viết tay còn MỘT bản ở máy chủ (khoá với bản chụp bằng 6c).
  *
- * Biến thể phá dự kiến: một mục bị cấm quay lại `roles` của cấu hình (hoặc về `[]`) ⇒ ca "gõ nhãn / đường dẫn" của vai ấy ĐỎ;
- * palette lặp `navigationConfig` thô ⇒ cả bốn vai ĐỎ.
+ * Biến thể phá dự kiến: palette lặp `navigationConfig` thô (M-9) ⇒ mọi dòng trừ Admin ĐỎ.
  */
-describe("Ctrl+K — R126: mục BỊ CẤM theo vai không hiện (bảng viết tay từ phiếu đọc production 03-12)", () => {
-  const BAT_HET = { cross: true, bulk: true, council: true }
+describe("Ctrl+K — F-L3b-9: không đưa ra mục máy chủ KHÔNG trả (mỗi dòng bản chụp)", () => {
+  const BAN_KE = flattenNavigation(navigationConfig.groups)
+  /** Mục bản kê máy chủ KHÔNG trả cho dòng ấy. */
+  const khongTra = (dong: string) => BAN_KE.filter((i) => !hrefChup(dong).includes(i.href))
 
-  // Một trang CON của mục máy chủ CHO phép — trang con (không trùng href mục menu) mới nằm ở nhóm "recent"; mục menu thì ở nhóm
-  // "navigation". Dùng làm mốc dương: "Trang gần đây" của vai ấy đã nạp xong.
+  // Một trang CON của mục máy chủ trả (và lớp đường giữ) — trang con (không trùng href mục menu) mới nằm ở nhóm "recent". Mốc dương:
+  // "Trang gần đây" của dòng ấy đã nạp + đã lọc.
   const TRANG_CON_DUOC_PHEP: Record<string, string> = {
-    manager: "/finance/refunds/5", // Hoàn phí — Quản lý được
-    collaborator: "/ctv/5", // Bảng điều khiển CTV
-    user: "/notifications/5", // Thông báo của tôi — vai user được
-    accountant: "/finance/refunds/5", // Hoàn phí — Kế toán được
+    admin: "/leads/7",
+    manager: "/leads/7",
+    manager_no_unit: "/leads/7",
+    officer: "/leads/7",
+    accountant: "/finance/refunds/5",
+    collaborator: "/ctv/5",
+    user: "/notifications/5",
   }
 
-  it.each(VAI_CO_MUC_BI_CAM)("vai %s: gõ nhãn / đường dẫn của từng mục bị cấm ⇒ KHÔNG ra mục ấy", async (role) => {
-    const { result } = await moPalette(role, BAT_HET)
-    for (const m of MUC_BI_CAM_THEO_VAI[role]) {
+  it("neo: bảng mốc dương phủ ĐỦ 7 dòng bản chụp; mỗi dòng có mục máy chủ không trả (phép đo không rỗng)", () => {
+    expect(Object.keys(TRANG_CON_DUOC_PHEP)).toEqual([...DONG_CHUP])
+    for (const dong of DONG_CHUP) expect(khongTra(dong).length, dong).toBeGreaterThan(0)
+  })
+
+  it.each([...DONG_CHUP])("dòng %s: gõ nhãn / đường dẫn của từng mục máy chủ không trả ⇒ KHÔNG ra mục ấy", async (dong) => {
+    const { result } = await moPalette(dong)
+    for (const m of khongTra(dong)) {
       for (const truyVan of [m.label, m.href]) {
         go(result, truyVan)
-        expect(hrefs(result), `vai ${role} — gõ "${truyVan}"`).not.toContain(m.href)
+        expect(hrefs(result), `dòng ${dong} — gõ "${truyVan}"`).not.toContain(m.href)
       }
     }
   })
 
-  it("đối chứng dương: Admin gõ nhãn của từng mục trong bảng cấm ⇒ RA đúng mục ấy (truy vấn tìm được — bảng không xanh vì gõ sai)", async () => {
-    const { result } = await moPalette("admin", BAT_HET)
-    const tatCa = VAI_CO_MUC_BI_CAM.flatMap((v) => MUC_BI_CAM_THEO_VAI[v]).filter(
-      (m, i, mang) => mang.findIndex((x) => x.href === m.href) === i,
-    )
-    expect(tatCa).toHaveLength(11) // 7 mục của Quản lý + 4 mục của Cộng tác viên; vai user / Kế toán chỉ lặp lại mục đã có
-    for (const m of tatCa) {
+  it("đối chứng dương: dòng Admin gõ nhãn từng mục máy chủ trả ⇒ RA đúng mục ấy (truy vấn tìm được — phép đo không xanh vì gõ sai)", async () => {
+    const { result } = await moPalette("admin")
+    const tra = BAN_KE.filter((i) => hrefChup("admin").includes(i.href))
+    expect(tra).toHaveLength(51)
+    for (const m of tra) {
       go(result, m.label)
       await waitFor(() => expect(hrefs(result), `Admin gõ "${m.label}"`).toContain(m.href))
     }
   })
 
-  it.each(VAI_CO_MUC_BI_CAM)("vai %s: 'Trang gần đây' người trước để lại ở mục bị cấm (và trang con) KHÔNG hiện lại", async (role) => {
-    const cam = MUC_BI_CAM_THEO_VAI[role].flatMap((m) => [m.href, `${m.href}/12`])
-    const duocPhep = TRANG_CON_DUOC_PHEP[role]
+  it.each([...DONG_CHUP])("dòng %s: 'Trang gần đây' người trước để lại ở mục máy chủ không trả (và trang con) KHÔNG hiện lại", async (dong) => {
+    const cam = khongTra(dong).flatMap((m) => [m.href, `${m.href}/12`])
+    const duocPhep = TRANG_CON_DUOC_PHEP[dong]
     ganTrangGanDay([...cam, duocPhep])
-    const { result } = await moPalette(role, BAT_HET)
+    const { result } = await moPalette(dong)
     await waitFor(() => expect(ganDay(result)).toContain(duocPhep)) // mốc dương: danh sách đã nạp + đã lọc
-    for (const href of cam) expect(ganDay(result), `vai ${role} — trang gần đây ${href}`).not.toContain(href)
+    for (const href of cam) expect(ganDay(result), `dòng ${dong} — trang gần đây ${href}`).not.toContain(href)
   })
 })

@@ -45,7 +45,7 @@ const IMPORT_MAY_CHU_GIA = /^import\s+(?:type\s+)?\{[^}]*\}\s+from\s+["']@\/test
 const GOI_CHAN_REQUEST_RO = /^chanRequestRo\(\)/m
 const IMPORT_CHAN_REQUEST_RO = 'import { chanRequestRo } from "@/test/review-sessions-msw"'
 
-/** Tám tệp gói P6 đã bật (đường dẫn tính từ `frontend/src`). */
+/** Các tệp gói P6 đã bật (đường dẫn tính từ `frontend/src`). Gói P6 bật tám tệp; L3b xoá `hooks/useServerFlagNavigation.test.tsx` cùng hook. */
 const TEST_DA_CHAN_P6 = [
   "app/(dashboard)/admin/admission-config/_components/Phase2Program/MajorProgramPanel.test.tsx",
   "app/(dashboard)/admissions/[id]/_components/priority/UtEvidenceCards.gd2f.test.tsx",
@@ -54,7 +54,6 @@ const TEST_DA_CHAN_P6 = [
   "components/layouts/SocketHandler.force-logout.test.tsx",
   "components/layouts/SocketHandler.safe-link.test.tsx",
   "components/layouts/SocketHandler.test.tsx",
-  "hooks/useServerFlagNavigation.test.tsx",
 ]
 
 /**

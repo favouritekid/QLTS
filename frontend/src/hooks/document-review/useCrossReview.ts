@@ -36,7 +36,8 @@ function noRetryOn4xx(failureCount: number, error: unknown): boolean {
 }
 
 /**
- * Cờ cho trang / mục thanh bên "Duyệt chéo". Đang tải / lỗi ⇒ coi như KHÔNG có quyền (fail-closed). Khoá theo danh tính DUY
+ * Cờ cho trang "Duyệt chéo" (L3b: mục thanh bên theo danh sách menu máy chủ, không theo cờ này). Đang tải / lỗi ⇒ coi như
+ * KHÔNG có quyền (fail-closed). Khoá theo danh tính DUY
  * NHẤT `useSessionIdentity` (cùng người với menu — Codex L2 lượt 1 Q1); chỉ hỏi sau cổng hydrate.
  */
 export function useCrossReviewEligibility(options?: { enabled?: boolean }) {

@@ -1332,6 +1332,10 @@ _S6_CLI = (
     # v7 (nạp cấu hình trong cửa ra ``bo_mo_ta=mo_ta_loi_an_toan``) canh nó; đường chạy thật: ``preflight-tran`` của v7.
     "scripts/preflight_config.py",             # deploy.sh Step 4b
     "app/scripts/canh_bao_menu_tung_vai.py",   # deploy.sh khối CANH-BAO-MENU (run --rm) — lượt L3a
+    # L3b C7 (owner Q2 = A, 10-12): công cụ đo Thư ký CHỈ ĐỌC — KHÔNG do deploy.sh gọi; chạy TAY (GO riêng) bằng ``run --rm
+    # --entrypoint python``, đầu ra vào terminal người vận hành / biên bản. Quét S6 BỎ QUA tệp ``/scripts/`` ngoài danh sách
+    # này (Codex L3b V5-1) ⇒ ghim bằng ``test_k_l3b_c7_cong_cu_do_thu_ky_nam_trong_s6_cli`` (catalog, Tier 5).
+    "app/scripts/do_menu_thu_ky.py",           # chạy tay — lượt L3b C7
 )
 #: Lối ra ĐÃ RÀ, KHÔNG mang lỗi CSDL — (tệp, hàm bao, loại): (số chỗ, lý do).
 #: Miễn trừ CHỈ hợp lệ khi khối ``try`` KHÔNG có thao tác CSDL (guard tự kiểm — vòng 5b: một

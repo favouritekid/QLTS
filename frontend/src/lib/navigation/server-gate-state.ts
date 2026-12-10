@@ -1,7 +1,8 @@
 // src/lib/navigation/server-gate-state.ts
 /**
  * Luật suy trạng thái cổng máy chủ từ trạng thái một truy vấn React Query — MỘT hàm thuần cho truy vấn menu
- * (`useNavigationPermissions`), ba cờ cũ (`useServerFlagNavigation`) và truy vấn năm bảng chỉ tiêu (kế hoạch L2 bản 4 §2.2).
+ * (`useNavigationPermissions`), cổng cờ Hội đồng của trang (`useCouncilDocumentPermissions`) và truy vấn năm bảng chỉ tiêu
+ * (kế hoạch L2 bản 4 §2.2; L3b: menu không còn tải ba cờ).
  *
  *  - `idle`    ⇔ truy vấn không bật (chưa có người dùng / trước cổng hydrate) — ẩn MỌI mục cần kiểm;
  *  - `ready`   ⇔ `status = success` ∧ `failureCount = 0` ∧ `fetchStatus ≠ paused` ∧ ¬`isPlaceholderData`

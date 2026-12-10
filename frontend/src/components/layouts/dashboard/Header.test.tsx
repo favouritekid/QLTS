@@ -2,8 +2,12 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, act, within } from "@/test/utils/test-utils";
 import { navigationConfig } from "@/lib/config/navigation";
-import { filterNavigationByRole, flattenNavigation } from "@/lib/navigation/visibility";
-import { MUC_BI_CAM_THEO_VAI, VAI_CO_MUC_BI_CAM } from "@/test/muc-bi-cam-theo-vai";
+import {
+  filterNavigationByPath,
+  filterNavigationByServerPermissions,
+  flattenNavigation,
+} from "@/lib/navigation/visibility";
+import { DONG_CHUP, hrefChup, vaiCuaDong } from "@/test/menu-chup-may-chu";
 import { Header, TOP_NAV_LINKS } from "./Header";
 
 // ── Mocks ──────────────────────────────────────────────────────────
@@ -22,21 +26,17 @@ vi.mock("@/hooks/useSessionUser", async () => {
 import { useAuth } from "@/hooks/useAuth";
 const mockUseAuth = vi.mocked(useAuth);
 
-// R121.2: TopNav lọc qua `useVisibleNavigation` (vai → cờ máy chủ). Ba lối tắt không mang cờ máy chủ ⇒ giả lập bước cờ
-// "giữ nguyên" (không gọi mạng); bước lọc vai chạy THẬT (`useAppNavigation` + `lib/navigation/visibility.ts`).
-vi.mock("@/hooks/useServerFlagNavigation", () => ({
-  useServerFlagNavigation: <T,>(navigation: T) => navigation,
-}));
-// Lượt L2 — bước 3 (quyền menu máy chủ) giả lập: có người ⇒ `ready` với MỌI `href` của bản kê (không thu hẹp gì); không
-// người ⇒ `idle` như hook thật. Tệp này đo bước lọc VAI của thanh đầu trang; bước 3 có test riêng
-// (`useNavigationPermissions.test.tsx`, `useVisibleNavigation.quyen-may-chu.test.tsx`).
+// R121.2 / L3b: TopNav lọc qua `useVisibleNavigation` (lớp đường → danh sách máy chủ). Lớp đường chạy THẬT
+// (`useAppNavigation` + `lib/navigation/visibility.ts` + `lib/auth/route-access.ts`). Danh sách máy chủ giả lập: có người ⇒
+// `ready` với ĐÚNG dòng bản chụp của vai (`src/test/menu-chup-may-chu.ts`; `st.dong` chọn dòng khác, vd. Quản lý chưa gán đơn
+// vị); không người ⇒ `idle` như hook thật. Tầng máy chủ thật có test riêng (`useNavigationPermissions.test.tsx`,
+// `useVisibleNavigation.quyen-may-chu.test.tsx`).
+const st = vi.hoisted(() => ({ dong: null as string | null }));
 vi.mock("@/hooks/useNavigationPermissions", async () => {
-  const { navigationConfig } = await import("@/lib/config/navigation");
-  const { flattenNavigation } = await import("@/lib/navigation/visibility");
-  const hrefs: ReadonlySet<string> = new Set(flattenNavigation(navigationConfig.groups).map((i) => i.href));
+  const { hrefChup } = await import("@/test/menu-chup-may-chu");
   return {
-    useNavigationPermissions: (user: unknown) => ({
-      permission: user ? { status: "ready", hrefs } : { status: "idle" },
+    useNavigationPermissions: (user: { role?: string | null } | null) => ({
+      permission: user ? { status: "ready", hrefs: new Set(hrefChup(st.dong ?? String(user.role))) } : { status: "idle" },
       retry: () => {},
     }),
   };
@@ -103,6 +103,7 @@ function setPlatform(platform: string) {
 describe("Header", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    st.dong = null;
     mockUseAuth.mockReturnValue({
       user: { ...mockUser, role: "officer" },
     } as ReturnType<typeof useAuth>);
@@ -174,6 +175,7 @@ describe("Header", () => {
 
     // Bảng kỳ vọng VIẾT TAY (không dẫn xuất từ mã). R126 (thu hẹp theo phiếu đọc production 03-12): "Danh sách lead" chỉ còn
     // Admin / Quản lý / cán bộ ⇒ lối tắt "Lead" của Kế toán, Cộng tác viên, vai "user" biến mất (cũ: R121 giữ "Lead" cho mọi vai).
+    // L3b: cùng kết quả, nay do máy chủ không trả `/leads` cho ba vai ấy (bản chụp), và lớp đường bỏ `/admin/users` của Cán bộ.
     it.each<[string, string[]]>([
       ["admin", ["/dashboard", "/leads", "/admin/users"]],
       ["manager", ["/leads", "/admin/users"]], // owner 05-12 (a): Quản lý không còn mục `/dashboard` (R122 cũ: có) — rẽ sang /dashboard/officer
@@ -192,37 +194,47 @@ describe("Header", () => {
       (role) => {
         setUserRole(role);
         render(<Header />);
-        const thanhBen = new Set(flattenNavigation(filterNavigationByRole(navigationConfig.groups, role)).map((i) => i.href));
+        const thanhBen = new Set(
+          flattenNavigation(
+            filterNavigationByServerPermissions(filterNavigationByPath(navigationConfig.groups, role), {
+              status: "ready",
+              hrefs: new Set(hrefChup(role)),
+            }),
+          ).map((i) => i.href),
+        );
         expect(loiTat()).toEqual(TOP_NAV_LINKS.map((l) => l.href).filter((h) => thanhBen.has(h)));
       },
     );
   });
 
-  // ── R126: không lối tắt nào tới mục BỊ CẤM theo vai ───────────────
+  // ── F-L3b-9 (thay khối R126): UI ⊆ máy chủ ───────────────
 
-  describe("R126 — thanh đầu trang không có lối tắt tới mục BỊ CẤM theo vai", () => {
-    // Bảng cấm viết tay (`src/test/muc-bi-cam-theo-vai.ts`) — nguồn: phiếu đọc production 03-12; không dẫn xuất từ cấu hình.
+  describe("F-L3b-9 — thanh đầu trang không có lối tắt tới mục máy chủ KHÔNG trả (mỗi dòng bản chụp)", () => {
+    // Sau L3b giao diện không còn luật vai ⇒ "vai X không thấy Y" chỉ còn nghĩa "máy chủ không trả Y cho X" (hoặc lớp đường chặn).
+    // Bảng cấm viết tay còn MỘT bản ở máy chủ, khoá với bản chụp bằng ca 6c.
     const cacLoiTat = () =>
       within(screen.getByRole("navigation", { name: "Lối tắt" }))
         .queryAllByRole("link")
         .map((a) => a.getAttribute("href"));
 
-    it.each(VAI_CO_MUC_BI_CAM)("vai %s: không lối tắt nào trỏ tới mục trong bảng cấm", (role) => {
-      setUserRole(role);
+    it.each([...DONG_CHUP])("dòng %s: mọi lối tắt đang hiện đều nằm trong danh sách máy chủ trả", (dong) => {
+      st.dong = dong;
+      setUserRole(vaiCuaDong(dong));
       render(<Header />);
-      const cam = MUC_BI_CAM_THEO_VAI[role].map((m) => m.href);
+      const mayChu = hrefChup(dong);
       for (const href of cacLoiTat()) {
-        expect(cam, `vai ${role} — lối tắt ${href}`).not.toContain(href);
+        expect(mayChu, `dòng ${dong} — lối tắt ${href}`).toContain(href);
       }
     });
 
-    it("đối chứng dương: lối tắt 'Lead' (/leads) nằm trong bảng cấm của Kế toán / Cộng tác viên / vai user — còn cán bộ (không bị cấm) vẫn thấy", () => {
-      for (const role of ["accountant", "collaborator", "user"]) {
-        expect(MUC_BI_CAM_THEO_VAI[role].map((m) => m.href)).toContain("/leads");
-      }
-      setUserRole("officer");
+    it("đối chứng dương: dòng Admin thấy ĐỦ ba lối tắt; dòng user (máy chủ chỉ trả /notifications) thấy 0 — phép đo không xanh rỗng", () => {
+      setUserRole("admin");
+      const { unmount } = render(<Header />);
+      expect(cacLoiTat()).toEqual(TOP_NAV_LINKS.map((l) => l.href));
+      unmount();
+      setUserRole("user");
       render(<Header />);
-      expect(cacLoiTat()).toContain("/leads");
+      expect(cacLoiTat()).toEqual([]);
     });
   });
 

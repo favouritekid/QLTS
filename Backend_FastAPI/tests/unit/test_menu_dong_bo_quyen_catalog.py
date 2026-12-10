@@ -409,7 +409,7 @@ _DONG_ROLES = re.compile(r"(?m)^\s*roles\s*:")
 
 def _navigation_con_roles(fe: Path) -> bool:
     """``navigation.ts`` của cây còn dòng khai ``roles:`` (đầu dòng, không tính chú thích) không. Thiếu tệp ⇒ coi như KHÔNG còn
-    (fail-closed: ngoại lệ (2, 3) không được áp, luật "đòi ≥ 3" được áp)."""
+    (fail-closed: luật (vi) "đòi ≥ 3" được áp). L3b: ngoại lệ (2, 3) đã gỡ — hàm chỉ còn phục vụ luật (vi)."""
     p = fe / TEP_MENU_REL
     if not p.is_file():
         return False
@@ -450,11 +450,10 @@ def _kiem_g1(goc: Path) -> list:
     loi.extend(_kiem_nav_contract_ts(fe, bool(t)))
     if t - set(dau):
         loi.append("(iv) tệp gọi API menu NGOÀI MENU_API_MARKERS: %s" % sorted(t - set(dau)))
-    # Lượt L3a (kế hoạch L3 bản 5 mục G2, Q-L3-4 chốt A): ngoại lệ ĐÚNG MỘT cặp (đòi 2, hằng 3) chừng nào navigation.ts còn
-    # dòng ``roles:`` (L3a lên trước, giao diện cũ còn lọc theo vai); KHÔNG viết dạng chung "hằng − 1 ≤ đòi" (lần nâng 3 → 4
-    # quên nâng giao diện sẽ xanh). PR L3b gỡ ngoại lệ này (khi ấy "còn roles:" không bao giờ đúng nữa).
+    # Lượt L3a từng cho ngoại lệ ĐÚNG MỘT cặp (đòi 2, hằng 3) chừng nào navigation.ts còn dòng ``roles:``. L3b (kế hoạch bản 2
+    # §4.2 C4, nợ bàn giao L3a §8): giao diện hết lọc theo vai và đòi 3 ⇒ GỠ ngoại lệ — cây gọi API menu phải đòi ĐÚNG hằng.
     con_roles = _navigation_con_roles(fe)
-    if t and doi != hang and not (doi == 2 and hang == 3 and con_roles):
+    if t and doi != hang:
         loi.append("(iv) giao diện gọi API menu (%s) nhưng đòi %d ≠ hằng backend %d" % (sorted(t), doi, hang))
     if t and not con_roles and doi < 3:
         loi.append("(vi) navigation.ts không còn dòng roles: (menu chỉ theo máy chủ) nhưng giao diện đòi %d < 3" % doi)
@@ -481,8 +480,8 @@ def _cay_tong_hop(tmp_path: Path, doi, tep: dict, hang: int = 2) -> Path:
     (fe / ".dockerignore").write_text("node_modules\n*.md\n", encoding="utf-8")
     (fe / "nav-contract.json").write_text(json.dumps({"required_nav_contract": doi}), encoding="utf-8")
     # Vế (ii): mặc định chép nav-contract.ts THẬT của kho (ca muốn khác thì ghi đè qua ``tep``; ``None`` = xoá tệp).
-    # L3a: mặc định chép CẢ navigation.ts THẬT (còn dòng ``roles:`` — luật G1 đọc nó; tệp thật không chứa đường API menu nên
-    # không thành "tệp gọi"); ca "không còn roles" ghi đè bằng ``_MENU_KHONG_ROLES`` hoặc ``None`` (xoá).
+    # Mặc định chép CẢ navigation.ts THẬT (L3b: KHÔNG còn dòng ``roles:``; tệp thật không chứa đường API menu nên không thành
+    # "tệp gọi"); ca cần "còn roles" ghi đè bằng ``_MENU_CON_ROLES``; ``None`` = xoá tệp.
     tep = {
         TEP_NAV_CONTRACT_TS: (GOC_KHO / "frontend" / TEP_NAV_CONTRACT_TS).read_text(encoding="utf-8"),
         TEP_MENU_REL: TEP_MENU.read_text(encoding="utf-8"),
@@ -503,31 +502,39 @@ _DOI_TEN_HANG = {
 }
 
 
+# L3b (kế hoạch bản 2 §4.2 C4, Codex V2-3): cây tổng hợp chép navigation.ts THẬT — sau L3b KHÔNG còn ``roles:`` ⇒ luật (vi)
+# đòi ≥ 3. Bảng B30 chuyển nền từ cặp (đòi 2, hằng 2) sang (3, 3): ba ô mong ĐẠT (bằng hằng / K2 đổi tên hằng / src/test)
+# và các ô ĐỎ vì MỘT luật khác (tệp ngoài dấu, vế (ii)) — để mỗi ô đỏ vẫn chỉ vi phạm MỘT bất biến, không thêm (vi).
+# Ngoại lệ có lý do: ``T-co-doi-0`` / ``T-co-doi-1`` / ``K2-doi-ten-hang-doi-0`` (đòi < 3 khi cây gọi menu) vi phạm cả (iv)
+# lẫn (vi) — không tránh được khi tệp menu không còn ``roles:``; ô K2 vẫn chỉ bắt việc NHÌN THẤY tệp gọi (thấy sót ⇒ cả hai
+# luật đều im ⇒ đạt ⇒ ca đỏ).
+_HANG_B30 = 3
+
 _CA_B30 = [
         ("T-rong-doi-0", 0, {}, True),
         ("T-rong-doi-2", 2, {}, False),
-        ("T-co-doi-2-bang-hang", 2, _GOI_THANG, True),
+        ("T-co-doi-3-bang-hang", 3, _GOI_THANG, True),
         ("T-co-doi-0", 0, _GOI_THANG, False),
         ("T-co-doi-1", 1, _GOI_THANG, False),
-        ("T-co-tep-ngoai-dau", 2, {**_GOI_THANG, "src/components/MenuX.tsx": "fetch('/api/me/navigation')\n"}, False),
+        ("T-co-tep-ngoai-dau", 3, {**_GOI_THANG, "src/components/MenuX.tsx": "fetch('/api/me/navigation')\n"}, False),
         # Codex lượt 4 K2: đổi tên hằng đường, giữ import — tệp gọi KHÔNG chứa chuỗi đường mà vẫn phải bị thấy.
         ("K2-doi-ten-hang-doi-0", 0, _DOI_TEN_HANG, False),
-        ("K2-doi-ten-hang-doi-2", 2, _DOI_TEN_HANG, True),
-        # Lượt L2 — vế (ii): nav-contract.ts đọc số từ nav-contract.json, không số viết tay.
-        ("L2-ii-so-viet-tay", 2, {**_GOI_THANG, TEP_NAV_CONTRACT_TS: "export const REQUIRED_NAV_CONTRACT: number = 2\n"}, False),
+        ("K2-doi-ten-hang-doi-3", 3, _DOI_TEN_HANG, True),
+        # Lượt L2 — vế (ii): nav-contract.ts đọc số từ nav-contract.json, không số viết tay (số viết tay BẰNG số tệp — tinh vi nhất).
+        ("L2-ii-so-viet-tay", 3, {**_GOI_THANG, TEP_NAV_CONTRACT_TS: "export const REQUIRED_NAV_CONTRACT: number = 3\n"}, False),
         (
             "L2-ii-giu-import-them-du-phong-so",
-            2,
+            3,
             {
                 **_GOI_THANG,
                 TEP_NAV_CONTRACT_TS: 'import contract from "../../../nav-contract.json"\n\n'
-                "export const REQUIRED_NAV_CONTRACT: number = contract.required_nav_contract ?? 2\n",
+                "export const REQUIRED_NAV_CONTRACT: number = contract.required_nav_contract ?? 3\n",
             },
             False,
         ),
         (
             "L2-ii-import-tep-khac",
-            2,
+            3,
             {
                 **_GOI_THANG,
                 TEP_NAV_CONTRACT_TS: 'import contract from "../../../nav-contract.local.json"\n\n'
@@ -535,72 +542,96 @@ _CA_B30 = [
             },
             False,
         ),
-        ("L2-ii-thieu-tep-khi-cay-goi-menu", 2, {**_GOI_THANG, TEP_NAV_CONTRACT_TS: None}, False),
+        ("L2-ii-thieu-tep-khi-cay-goi-menu", 3, {**_GOI_THANG, TEP_NAV_CONTRACT_TS: None}, False),
         ("L2-ii-thieu-tep-khi-cay-khong-goi", 0, {TEP_NAV_CONTRACT_TS: None}, True),
         # Lượt L2 — máy chủ giả MSW ở `src/test/**` khai URL menu: không phải tệp gọi; thư mục `test` ở chỗ khác vẫn tính.
-        ("L2-src-test-khong-tinh", 2, {**_GOI_THANG, "src/test/mocks/handlers/menu.ts": "export const U = `${A}/api/me/navigation`\n"}, True),
-        ("L2-thu-muc-test-khac-van-tinh", 2, {**_GOI_THANG, "src/components/test/MenuX.tsx": "fetch('/api/me/navigation')\n"}, False),
+        ("L2-src-test-khong-tinh", 3, {**_GOI_THANG, "src/test/mocks/handlers/menu.ts": "export const U = `${A}/api/me/navigation`\n"}, True),
+        ("L2-thu-muc-test-khac-van-tinh", 3, {**_GOI_THANG, "src/components/test/MenuX.tsx": "fetch('/api/me/navigation')\n"}, False),
 ]
 
 
 @pytest.mark.parametrize("ten,doi,tep,dat", _CA_B30, ids=[c[0] for c in _CA_B30])
 def test_b30_g1_cay_tong_hop(tmp_path, ten, doi, tep, dat):
-    loi = _kiem_g1(_cay_tong_hop(tmp_path, doi, tep))
-    assert (loi == []) is dat, (ten, loi)
-
-
-# ═══════════════ K-L3a-5 — luật G1 mới (kế hoạch L3 bản 5 mục G2 + E1; Codex K3) trên cây tổng hợp ═══════════════
-#: navigation.ts KHÔNG còn dòng ``roles:`` (dạng sau PR L3b) — chú thích có chữ ``roles:`` giữa dòng KHÔNG được tính.
-_MENU_KHONG_ROLES = (
-    "// Menu chỉ theo máy chủ (sau L3b) — chú thích nhắc roles: [] không phải dòng khai\n"
-    "export const navigation = [\n  { title: \"Tổng quan\", items: [{ title: \"Hiệu suất\", href: \"/dashboard/officer\" }] },\n]\n"
-)
-
-_CA_L3A_5 = [
-    # (tên, đòi, hằng, navigation.ts: None = chép tệp THẬT (còn roles), chuỗi = ghi đè, "XOA" = xoá tệp, đạt?)
-    ("doi2-hang3-con-roles", 2, 3, None, True),
-    ("doi3-hang3-con-roles", 3, 3, None, True),
-    ("doi3-hang3-khong-roles", 3, 3, _MENU_KHONG_ROLES, True),
-    ("doi2-hang3-khong-roles", 2, 3, _MENU_KHONG_ROLES, False),
-    ("doi2-hang3-thieu-tep-menu", 2, 3, "XOA", False),
-    ("doi2-hang2-khong-roles", 2, 2, _MENU_KHONG_ROLES, False),
-    ("doi1-hang3-con-roles", 1, 3, None, False),
-    ("doi4-hang3-con-roles", 4, 3, None, False),
-    ("doi3-hang4-con-roles", 3, 4, None, False),
-    ("doi3-hang4-khong-roles", 3, 4, _MENU_KHONG_ROLES, False),
-]
-
-
-@pytest.mark.parametrize("ten,doi,hang,menu,dat", _CA_L3A_5, ids=[c[0] for c in _CA_L3A_5])
-def test_k_l3a_5_luat_g1_cap_doi2_hang3_chi_khi_con_roles(tmp_path, ten, doi, hang, menu, dat):
-    tep = dict(_GOI_THANG)
-    if menu == "XOA":
-        tep[TEP_MENU_REL] = None
-    elif menu is not None:
-        tep[TEP_MENU_REL] = menu
-    goc = _cay_tong_hop(tmp_path, doi, tep, hang=hang)
-    # Tiền đề của từng ô (không thì ca xanh / đỏ vì dựng cây sai): cây GỌI API menu; trạng thái "còn roles" đúng như tên ô.
-    assert _tep_goi_api_menu(goc / "frontend"), ten
-    assert _navigation_con_roles(goc / "frontend") is (menu is None), ten
+    goc = _cay_tong_hop(tmp_path, doi, tep, hang=_HANG_B30)
+    # Tiền đề: nền B30 là tệp menu THẬT không còn ``roles:`` (sau L3b).
+    assert not _navigation_con_roles(goc / "frontend"), ten
     loi = _kiem_g1(goc)
     assert (loi == []) is dat, (ten, loi)
 
 
-def test_k_l3a_5_neo_tep_menu_that_con_roles_va_khong_goi_api_menu():
-    """Neo cho ô mặc định của K-L3a-5 (chép navigation.ts THẬT): hôm nay (L3a) tệp còn dòng ``roles:`` và KHÔNG tự thành
-    "tệp gọi API menu". PR L3b xoá ``roles:`` ⇒ ca này đỏ cùng lúc với việc gỡ ngoại lệ (2, 3) — sửa cả hai trong CÙNG PR."""
-    assert _navigation_con_roles(GOC_KHO / "frontend")
-    assert DUONG_API_MENU not in TEP_MENU.read_text(encoding="utf-8")
+# ═══════════════ K-L3b-5 — luật G1 sau L3b: GỠ ngoại lệ (đòi 2, hằng 3) (kế hoạch L3b bản 2 §7.2; thay K-L3a-5) ═══════════════
+#: navigation.ts KHÔNG còn dòng ``roles:`` (dạng sau L3b) — chú thích có chữ ``roles:`` giữa dòng KHÔNG được tính.
+_MENU_KHONG_ROLES = (
+    "// Menu chỉ theo máy chủ (sau L3b) — chú thích nhắc roles: [] không phải dòng khai\n"
+    "export const navigation = [\n  { title: \"Tổng quan\", items: [{ title: \"Hiệu suất\", href: \"/dashboard/officer\" }] },\n]\n"
+)
+#: navigation.ts TỔNG HỢP còn dòng ``roles:`` (dạng trước L3b) — tệp thật không còn ``roles:`` nên ô "còn roles" phải dựng tay.
+_MENU_CON_ROLES = (
+    "export const navigation = [\n"
+    "  {\n"
+    "    title: \"Tổng quan\",\n"
+    "    items: [\n"
+    "      {\n"
+    "        label: \"Hiệu suất\",\n"
+    "        href: \"/dashboard/officer\",\n"
+    "        roles: [\"admin\", \"manager\", \"officer\"],\n"
+    "      },\n"
+    "    ],\n"
+    "  },\n"
+    "]\n"
+)
+
+_CA_L3B_5 = [
+    # (tên, đòi, hằng, navigation.ts: _MENU_CON_ROLES / _MENU_KHONG_ROLES / "XOA" = xoá tệp, đạt?)
+    # Ô then chốt (M-K5): ngoại lệ (2, 3) đã gỡ ⇒ còn ``roles:`` cũng ĐỎ (K-L3a-5 cũ mong ĐẠT).
+    ("doi2-hang3-con-roles", 2, 3, _MENU_CON_ROLES, False),
+    ("doi3-hang3-con-roles", 3, 3, _MENU_CON_ROLES, True),
+    ("doi3-hang3-khong-roles", 3, 3, _MENU_KHONG_ROLES, True),
+    ("doi2-hang3-khong-roles", 2, 3, _MENU_KHONG_ROLES, False),
+    ("doi2-hang3-thieu-tep-menu", 2, 3, "XOA", False),
+    # Luật (vi): không còn ``roles:`` ⇒ đòi ≥ 3 dù bằng hằng.
+    ("doi2-hang2-khong-roles", 2, 2, _MENU_KHONG_ROLES, False),
+    # Đối chứng của (vi): cùng cặp (2, 2) mà tệp CÒN ``roles:`` ⇒ đạt — luật (vi) đọc ĐÚNG trạng thái tệp menu.
+    ("doi2-hang2-con-roles", 2, 2, _MENU_CON_ROLES, True),
+    ("doi1-hang3-con-roles", 1, 3, _MENU_CON_ROLES, False),
+    ("doi4-hang3-con-roles", 4, 3, _MENU_CON_ROLES, False),
+    ("doi3-hang4-con-roles", 3, 4, _MENU_CON_ROLES, False),
+    ("doi3-hang4-khong-roles", 3, 4, _MENU_KHONG_ROLES, False),
+]
 
 
-# ═══════════════ K-L3a-6c / 6d — bản chụp menu từng vai + bảng cấm (thuần, không CSDL) ═══════════════
+@pytest.mark.parametrize("ten,doi,hang,menu,dat", _CA_L3B_5, ids=[c[0] for c in _CA_L3B_5])
+def test_k_l3b_5_luat_g1_go_ngoai_le_doi2_hang3(tmp_path, ten, doi, hang, menu, dat):
+    tep = dict(_GOI_THANG)
+    tep[TEP_MENU_REL] = None if menu == "XOA" else menu
+    goc = _cay_tong_hop(tmp_path, doi, tep, hang=hang)
+    # Tiền đề của từng ô (không thì ca xanh / đỏ vì dựng cây sai): cây GỌI API menu; trạng thái "còn roles" đúng như tên ô.
+    assert _tep_goi_api_menu(goc / "frontend"), ten
+    assert _navigation_con_roles(goc / "frontend") is (menu is _MENU_CON_ROLES), ten
+    loi = _kiem_g1(goc)
+    assert (loi == []) is dat, (ten, loi)
+
+
+def test_k_l3b_neo_tep_menu_that_khong_con_roles_va_khong_goi_api_menu():
+    """K-L3b-neo (thay neo K-L3a-5): sau L3b tệp menu THẬT KHÔNG còn dòng khai ``roles:`` / ``excludeRoles:`` /
+    ``serverFlag:`` (giao diện hết lọc theo vai — phía giao diện khoá bằng R7, ``menu-mot-chuoi-loc.static.test.ts``) và KHÔNG
+    tự thành "tệp gọi API menu". Thêm lại MỘT dòng ``roles:`` ⇒ đỏ ở đây; G1 trên cây thật KHÔNG bắt (cặp (3, 3) còn ``roles:``
+    vẫn đạt — ô ``doi3-hang3-con-roles``)."""
+    nguon = TEP_MENU.read_text(encoding="utf-8")
+    assert re.search(r'(?m)^\s*href\s*:\s*"/', nguon), "neo: tệp menu thật có mục (không xanh rỗng)"
+    assert not _navigation_con_roles(GOC_KHO / "frontend")
+    assert re.search(r"(?m)^\s*(?:roles|excludeRoles|serverFlag)\s*:", nguon) is None
+    assert DUONG_API_MENU not in nguon
+
+
+# ═══════════════ K-L3a-6c — bản chụp menu từng vai + bảng cấm (thuần, không CSDL; 6d gỡ ở L3b C5) ═══════════════
 # Bản chụp ``app/core/menu_chup_tung_vai.py`` + bảng cấm ``app/core/menu_bi_cam_theo_vai.py`` (kế hoạch L3 bản 5 G3 điểm 10;
 # bản 6 T5). Ca HTTP so menu THẬT với bản chụp (6a / 6b / 6e): ``tests/api/test_menu_dong_bo_quyen_api.py``.
 from app.core.menu_bi_cam_theo_vai import MENU_FORBIDDEN_BY_ROLE  # noqa: E402
 from app.core.menu_chup_tung_vai import MANAGER_NO_UNIT_KEY, MENU_SNAPSHOT_BY_ROLE  # noqa: E402
 
-TEP_BI_CAM_TS = GOC_KHO / "frontend" / "src" / "test" / "muc-bi-cam-theo-vai.ts"
-#: Số ô của bảng cấm (biên bản đọc quyền 03-12: Quản lý 7 · CTV 4 · user 3 · Kế toán 2).
+#: Số ô của bảng cấm (biên bản đọc quyền 03-12: Quản lý 7 · CTV 4 · user 3 · Kế toán 2). L3b: bản TS và ca 6d đã xoá — neo đếm
+#: ô chuyển vào ca 6c "bản chụp ∩ bảng cấm = ∅" (không thì ca ấy xanh rỗng khi bảng bị làm rỗng).
 SO_O_BANG_CAM = 16
 
 
@@ -623,6 +654,8 @@ def test_k_l3a_6c_moi_href_cua_ban_chup_va_bang_cam_co_trong_ban_ke():
 
 
 def test_k_l3a_6c_ban_chup_giao_bang_cam_rong_voi_moi_vai():
+    # Neo (từ 6d cũ, L3b): bảng cấm đủ 16 ô — bảng rỗng thì phép giao dưới đây xanh rỗng.
+    assert sum(len(v) for v in MENU_FORBIDDEN_BY_ROLE.values()) == SO_O_BANG_CAM
     giao = {}
     for khoa, dong in MENU_SNAPSHOT_BY_ROLE.items():
         cam = {h for _, h in MENU_FORBIDDEN_BY_ROLE.get(_vai_goc_cua_dong(khoa), ())}
@@ -636,13 +669,6 @@ def test_k_l3a_6c_moi_dong_ban_chup_co_ly_do_mot_dong():
     hong = [(k, h) for k, d in MENU_SNAPSHOT_BY_ROLE.items() for h, ly_do in d.items()
             if not isinstance(ly_do, str) or not ly_do.strip() or "\n" in ly_do]
     assert hong == [], hong
-
-
-_KHUON_HANG_MUC = re.compile(
-    r"\bconst\s+([A-Z][A-Z0-9_]*)\s*:\s*MucBiCam\s*=\s*\{\s*label\s*:\s*\"([^\"]*)\"\s*,\s*href\s*:\s*\"([^\"]*)\"\s*,?\s*\}"
-)
-_KHUON_O = re.compile(r"\{\s*label\s*:\s*\"([^\"]*)\"\s*,\s*href\s*:\s*\"([^\"]*)\"\s*,?\s*\}|([A-Za-z_$][\w$]*)|(\S)")
-_KHUON_VAI = re.compile(r"([A-Za-z_][\w]*)\s*:\s*\[")
 
 
 def _bo_chu_thich_ts(nguon: str) -> str:
@@ -672,76 +698,87 @@ def _bo_chu_thich_ts(nguon: str) -> str:
     return "".join(ra)
 
 
-def _doc_bang_cam_ts(nguon: str) -> dict:
-    """Đọc ``MUC_BI_CAM_THEO_VAI`` của tệp TS thành ``{vai: ((nhãn, href), …)}``. Gặp cú pháp không hiểu ⇒ ``AssertionError``
-    (fail-closed: không bỏ ô nào lặng lẽ)."""
+# ═══════════════ K-L3b-6e — bản chụp TS (dữ liệu test giao diện) BẰNG ĐÚNG bản chụp Python ═══════════════
+# Kế hoạch L3b bản 2 §7.3: sau L3b giao diện không còn luật vai ⇒ test giao diện dùng bản chụp máy chủ theo vai
+# (``frontend/src/test/menu-chup-may-chu.ts``) thay bảng cấm TS. Bản TS là bản sao THỨ HAI của dữ liệu máy chủ ⇒ khoá bằng nhau
+# (CLAUDE.md §7): cùng dòng, cùng thứ tự dòng, cùng thứ tự ``href``. Thiếu tệp TS ⇒ ĐỎ (``read_text`` ném lỗi).
+TEP_CHUP_TS = GOC_KHO / "frontend" / "src" / "test" / "menu-chup-may-chu.ts"
+#: Số ``href`` của bản chụp (owner xác nhận 10-12: Admin 51 · Quản lý 22 · Quản lý chưa gán đơn vị 20 · Cán bộ 8 · Kế toán 10 ·
+#: CTV 1 · user 1).
+SO_HREF_CHUP = {"admin": 51, "manager": 22, MANAGER_NO_UNIT_KEY: 20, "officer": 8, "accountant": 10, "collaborator": 1, "user": 1}
+_KHUON_DONG_CHUP = re.compile(r"([A-Za-z_]\w*)\s*:\s*\[")
+_KHUON_PHAN_TU_CHUP = re.compile(r"\"([^\"\\]*)\"|(\S)")
+
+
+def _doc_ban_chup_ts(nguon: str) -> dict:
+    """Đọc ``MENU_CHUP_MAY_CHU`` của tệp TS thành ``{khoá dòng: (href, …)}``. Chỉ nhận dạng ``khoá: [ "href", … ]``; gặp cú pháp
+    không hiểu ⇒ ``AssertionError`` (fail-closed: không bỏ dòng / ô nào lặng lẽ)."""
     sach = _bo_chu_thich_ts(nguon)
-    hang = {m.group(1): (m.group(2), m.group(3)) for m in _KHUON_HANG_MUC.finditer(sach)}
-    dau = re.search(r"\bMUC_BI_CAM_THEO_VAI\b[^=]*=\s*\{", sach)
-    assert dau, "không thấy khai báo MUC_BI_CAM_THEO_VAI"
+    dau = re.search(r"\bMENU_CHUP_MAY_CHU\b[^=]*=\s*\{", sach)
+    assert dau, "không thấy khai báo MENU_CHUP_MAY_CHU"
     i, sau = dau.end(), 1
     j = i
     while sau:
-        assert j < len(sach), "MUC_BI_CAM_THEO_VAI không đóng ngoặc"
+        assert j < len(sach), "MENU_CHUP_MAY_CHU không đóng ngoặc"
         sau += {"{": 1, "}": -1}.get(sach[j], 0)
         j += 1
     than = sach[i:j - 1]
     bang, vi_tri = {}, 0
-    for m in _KHUON_VAI.finditer(than):
-        assert than[vi_tri:m.start()].strip(" \t\r\n,") == "", "đoạn lạ trước vai %s: %r" % (m.group(1), than[vi_tri:m.start()])
+    for m in _KHUON_DONG_CHUP.finditer(than):
+        assert than[vi_tri:m.start()].strip(" \t\r\n,") == "", "đoạn lạ trước dòng %s: %r" % (m.group(1), than[vi_tri:m.start()])
         k = than.index("]", m.end())
         o = []
-        for t in _KHUON_O.finditer(than[m.end():k]):
+        for t in _KHUON_PHAN_TU_CHUP.finditer(than[m.end():k]):
             if t.group(1) is not None:
-                o.append((t.group(1), t.group(2)))
-            elif t.group(3) is not None:
-                assert t.group(3) in hang, "hằng lạ trong bảng TS: %s" % t.group(3)
-                o.append(hang[t.group(3)])
+                o.append(t.group(1))
             else:
-                assert t.group(4) == ",", "ký tự lạ trong danh sách của %s: %r" % (m.group(1), t.group(4))
-        assert m.group(1) not in bang, "vai lặp: %s" % m.group(1)
+                assert t.group(2) == ",", "ký tự lạ trong dòng %s: %r" % (m.group(1), t.group(2))
+        assert m.group(1) not in bang, "dòng lặp: %s" % m.group(1)
         bang[m.group(1)] = tuple(o)
         vi_tri = k + 1
-    assert than[vi_tri:].strip(" \t\r\n,") == "", "đoạn lạ cuối bảng: %r" % than[vi_tri:]
-    assert all("//" not in x for o in bang.values() for c in o for x in c)
+    assert than[vi_tri:].strip(" \t\r\n,") == "", "đoạn lạ cuối bản chụp: %r" % than[vi_tri:]
     return bang
 
 
-def test_k_l3a_6d_bang_cam_may_chu_bang_dung_bang_ts_tung_o_cung_thu_tu():
-    """Chừng nào bản TS còn (PR L3b xoá thì gỡ ca này CÙNG PR): hai bảng BẰNG NHAU từng ô, cùng thứ tự. Thiếu tệp TS ⇒ ĐỎ
-    (``read_text`` ném lỗi) — không bỏ qua."""
-    ts = _doc_bang_cam_ts(TEP_BI_CAM_TS.read_text(encoding="utf-8"))
-    py = {k: tuple(v) for k, v in MENU_FORBIDDEN_BY_ROLE.items()}
+def _ban_chup_python() -> dict:
+    return {k: tuple(v) for k, v in MENU_SNAPSHOT_BY_ROLE.items()}
+
+
+def test_k_l3b_6e_ban_chup_ts_bang_dung_ban_python_tung_dong_cung_thu_tu():
+    ts = _doc_ban_chup_ts(TEP_CHUP_TS.read_text(encoding="utf-8"))
+    py = _ban_chup_python()
     assert list(ts) == list(py), (list(ts), list(py))
     assert ts == py, {k: (ts.get(k), py.get(k)) for k in set(ts) | set(py) if ts.get(k) != py.get(k)}
 
 
-def test_k_l3a_6d_neo_bo_doc_ts_dem_du_16_o():
-    """Neo: bộ đọc TS thấy ĐỦ 16 ô (không thì ca bằng nhau có thể xanh vì đọc sót ở CẢ hai phía)."""
-    ts = _doc_bang_cam_ts(TEP_BI_CAM_TS.read_text(encoding="utf-8"))
-    assert sum(len(v) for v in ts.values()) == SO_O_BANG_CAM, ts
-    assert sum(len(v) for v in MENU_FORBIDDEN_BY_ROLE.values()) == SO_O_BANG_CAM
+def test_k_l3b_6e_neo_bo_doc_ts_dem_du_113_href():
+    """Neo: bộ đọc TS thấy ĐỦ 7 dòng / 113 ``href`` (không thì phép so bằng có thể xanh vì đọc sót ở CẢ hai phía)."""
+    ts = _doc_ban_chup_ts(TEP_CHUP_TS.read_text(encoding="utf-8"))
+    assert {k: len(v) for k, v in ts.items()} == SO_HREF_CHUP, ts
+    assert sum(len(v) for v in ts.values()) == 113
+    assert {k: len(v) for k, v in MENU_SNAPSHOT_BY_ROLE.items()} == SO_HREF_CHUP
 
 
 @pytest.mark.parametrize(
     "ten,sua",
     [
-        ("doi-thu-tu", lambda s: s.replace("[DANH_SACH_LEAD, HO_SO_TUYEN_SINH]", "[HO_SO_TUYEN_SINH, DANH_SACH_LEAD]")),
-        ("doi-nhan", lambda s: s.replace('"Mẫu thông báo"', '"Mẫu thông báo "')),
-        ("hang-la", lambda s: s.replace("[DANH_SACH_LEAD, HO_SO_TUYEN_SINH]", "[DANH_SACH_LEAD, HANG_LA]")),
-        ("bot-vai", lambda s: s.replace("  user: [DANH_SACH_LEAD, BANG_TIEN_TRINH_LEAD, HO_SO_TUYEN_SINH],\n", "")),
+        # Dòng đầu chứa cặp này là dòng ``manager`` (Admin có "/dashboard" đứng trước) — đổi thứ tự trong MỘT dòng.
+        ("doi-thu-tu", lambda s: s.replace('"/dashboard/officer",\n    "/notifications",', '"/notifications",\n    "/dashboard/officer",', 1)),
+        ("doi-mot-href", lambda s: s.replace('collaborator: ["/ctv"]', 'collaborator: ["/ctvx"]')),
+        ("href-la", lambda s: s.replace('user: ["/notifications"]', 'user: ["/notifications", "/leads"]')),
+        ("bot-dong", lambda s: s.replace('  collaborator: ["/ctv"],\n', "")),
     ],
 )
-def test_k_l3a_6d_bo_doc_ts_bat_duoc_lech(ten, sua):
+def test_k_l3b_6e_bo_doc_ts_bat_duoc_lech(ten, sua):
     """Mỗi ô đổi MỘT chỗ của bản TS THẬT ⇒ phép so đỏ (hoặc bộ đọc từ chối) — bộ đọc không nuốt lệch."""
-    goc = TEP_BI_CAM_TS.read_text(encoding="utf-8")
+    goc = TEP_CHUP_TS.read_text(encoding="utf-8")
     moi = sua(goc)
     assert moi != goc, "phép sửa không khớp tệp thật: %s" % ten
     try:
-        ts = _doc_bang_cam_ts(moi)
+        ts = _doc_ban_chup_ts(moi)
     except AssertionError:
         return
-    assert ts != {k: tuple(v) for k, v in MENU_FORBIDDEN_BY_ROLE.items()}, ten
+    assert ts != _ban_chup_python(), ten
 
 
 # ═══════════════ K-L3a-8f — mọi CLI Python do deploy.sh / docker-entrypoint.sh gọi đều ở ``_S6_CLI`` ═══════════════
@@ -749,6 +786,14 @@ def test_k_l3a_6d_bo_doc_ts_bat_duoc_lech(ten, sua):
 # ``_S6_CLI`` ⇒ một CLI mới gọi lúc deploy mà quên thêm vào danh sách thì đầu ra lỗi (có thể mang dữ liệu) vào log Deploy
 # của kho PUBLIC mà không ca nào đỏ. Quét theo LỆNH (nối dòng ``\``), cả HAI dạng gọi (``-m mo.dun`` và ``… tep.py``), cả
 # HAI tệp. Tên module không xác định được (qua biến) ⇒ ĐỎ, không bỏ qua.
+#
+# PHẠM VI (L3b C6 — nợ Codex K5 của mã L3a: GHI phạm vi ở đây; phần ĐÓNG HẲN hoãn sang gói dọn deploy): bộ quét chỉ nhận lời gọi
+# có chữ ``python`` / ``python3`` NẰM TRONG lệnh. Lời gọi qua BIẾN giữ đường trình thông dịch — khuôn
+# ``_G2_PY=$(command -v python3 || command -v python)`` rồi ``"$_G2_PY" -I "$SCRIPT_DIR/nav_contract_gate.py" …`` (khối G2 của
+# ``deploy.sh``), hay ``"$_py" -c '…'`` (hàm đọc JSON của ``deploy.sh``) — KHÔNG được thấy (khác vế "tên module qua biến" ở
+# trên: ở đây chính trình thông dịch nằm trong biến). Hôm nay các lời gọi ấy chạy công cụ trên máy chủ, ngoài container
+# (``scripts/nav_contract_gate.py``) hoặc mã nội tuyến ``-c``, KHÔNG phải CLI của ``Backend_FastAPI`` ⇒ chưa CLI nào lọt; một CLI
+# backend MỚI gọi theo khuôn ấy SẼ lọt mà ca 8f vẫn xanh. Đóng hẳn = đổi bộ quét lệnh (theo phép gán ``X=$(command -v python…)``).
 from tests.unit.test_che_log_pii import _S6_CLI  # noqa: E402
 
 TEP_GOI_CLI = (GOC_KHO / "scripts" / "deploy.sh", GOC_KHO / "Backend_FastAPI" / "docker-entrypoint.sh")
@@ -911,3 +956,99 @@ def test_k_l3a_8g_cong_cu_canh_bao_dung_lai_build_enforcer_cua_kiem_hop_dong_men
     ham = {n.name: n for n in ast.walk(cay) if isinstance(n, ast.AsyncFunctionDef)}
     goi = [n for n in ast.walk(ham["kiem"]) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "_build_enforcer"]
     assert len(goi) == 1, "kiem() phải dựng enforcer bằng _build_enforcer() của kiem_hop_dong_menu"
+
+
+# ═══════════════ K-L3b-C7 — công cụ đo Thư ký CHỈ ĐỌC ``do_menu_thu_ky`` (owner Q2 = A; kế hoạch L3b bản 2 §6.4) ═══════════
+# Ca thuần ở đây (Tier 5): bảng chân trị ``KET_LUAN`` (mỗi HÀNG một ô), lỗi giữa lượt đo, ghim ``_S6_CLI``. Ca CSDL thật (không
+# ghi, tiến trình thật — dòng in đóng + mã thoát, chỉ đọc do CSDL ép): ``tests/api/test_menu_dong_bo_quyen_api.py`` (Tier 5n).
+_HAI_VAI_CHO = {"manager": True, "officer": True}
+
+
+# Đầu vào mỗi ô chọn sao cho GỠ hàng ấy thì một hàng SAU nó khớp ⇒ ô đỏ (không hàng nào gỡ được mà bảng vẫn xanh).
+@pytest.mark.parametrize(
+    "dau_vao,ket_luan,ma_thoat",
+    [
+        # Hàng 1 — mọi thứ khác ĐẠT, chỉ cờ lỗi bật (gỡ hàng 1 ⇒ ra DAT).
+        (dict(failed=True, year_ok=True, casbin=_HAI_VAI_CHO, secretaries={"manager": 1, "officer": 1},
+              menu={"manager": True, "officer": True}), "KHONG_KIEM_DUOC", 1),
+        # Hàng 2 — năm hiện hành vắng / sai; các bước sau không đo.
+        (dict(year_ok=False), "KHONG_DAT", 2),
+        # Hàng 3 — Casbin chặn Cán bộ, ĐÚNG vai chưa có Thư ký (gỡ hàng 3 ⇒ hàng 5 khớp: DAT_CHUA_DAU_CUOI).
+        (dict(year_ok=True, casbin={"manager": True, "officer": False}, secretaries={"manager": 1, "officer": 0},
+              menu={"manager": True, "officer": None}), "KHONG_DAT", 2),
+        # Hàng 4 — Thư ký Quản lý đang hiệu lực KHÔNG thấy mục, Cán bộ chưa có ai (gỡ hàng 4 ⇒ hàng 5 khớp).
+        (dict(year_ok=True, casbin=_HAI_VAI_CHO, secretaries={"manager": 2, "officer": 0},
+              menu={"manager": False, "officer": None}), "KHONG_DAT", 2),
+        # Hàng 5 — chưa có Thư ký nào (production hôm nay) (gỡ hàng 5 ⇒ hàng 6 khớp: DAT).
+        (dict(year_ok=True, casbin=_HAI_VAI_CHO, secretaries={"manager": 0, "officer": 0},
+              menu={"manager": None, "officer": None}), "DAT_CHUA_DAU_CUOI", 3),
+        # Hàng 6 — cả hai vai có Thư ký và đều thấy mục.
+        (dict(year_ok=True, casbin=_HAI_VAI_CHO, secretaries={"manager": 1, "officer": 3},
+              menu={"manager": True, "officer": True}), "DAT", 0),
+        # Hàng 5 (dạng thứ hai) — MỘT vai có Thư ký và thấy mục, vai kia chưa có ai. Điều phối thêm sau bàn giao mã L3b §7.4:
+        # biến thể đổi "ít nhất một vai chưa có người" (``any``) thành "mọi vai chưa có người" (``all``) chỉ bị hai ca CSDL thật
+        # Tier 5n bắt; ô này đưa phép bắt ấy về bảng chân trị (gỡ hàng 5 hay đổi any → all ⇒ ra DAT ⇒ ô đỏ).
+        (dict(year_ok=True, casbin=_HAI_VAI_CHO, secretaries={"manager": 0, "officer": 1},
+              menu={"manager": None, "officer": True}), "DAT_CHUA_DAU_CUOI", 3),
+    ],
+    ids=["1-loi-bat-ky", "2-nam-hong", "3-casbin-chan-ca-khi-vai-chua-co-thu-ky", "4-menu-khong-o-thu-ky-dang-hieu-luc",
+         "5-chua-co-thu-ky-nao", "6-dat", "7-mot-vai-co-thu-ky-vai-kia-chua"],
+)
+def test_k_l3b_c7_bang_chan_tri_ket_luan(dau_vao, ket_luan, ma_thoat):
+    from app.scripts import do_menu_thu_ky as cong_cu
+
+    kl = cong_cu.verdict(cong_cu.Measurement(**dau_vao))
+    assert (kl, cong_cu.exit_code(kl)) == (ket_luan, ma_thoat)
+
+
+class _PhienGiaC7:
+    """Phiên giả — đếm ``rollback()``; công cụ không được đóng phiên do ca đưa vào."""
+
+    def __init__(self):
+        self.rollback_lan = 0
+
+    async def rollback(self):
+        self.rollback_lan += 1
+
+    async def close(self):
+        raise AssertionError("công cụ đóng phiên do ca đưa vào")
+
+
+async def test_k_l3b_c7_loi_o_mot_ung_vien_thi_khong_kiem_duoc(monkeypatch, capsys):
+    """Ứng viên 7 (Quản lý, thấy mục) và 8 (Cán bộ, thấy mục) đo xong, ứng viên 9 NÉM LỖI ⇒ ``KHONG_KIEM_DUOC``, mã thoát 1 —
+    không bao giờ ``DAT`` (nuốt lỗi một ứng viên = đọc thiếu người thành đạt); không in số Thư ký / menu đo DỞ; ``rollback()``
+    sau MỖI giao dịch (bước chỉ đọc + 3 ứng viên), kể cả giao dịch lỗi."""
+    from app.scripts import do_menu_thu_ky as cong_cu
+
+    async def _buoc_chi_doc(session, enforcer, m):
+        m.year_ok = True
+        m.casbin = dict(_HAI_VAI_CHO)
+        return [7, 8, 9]
+
+    async def _buoc_ung_vien(session, user_id, roles_needing_menu):
+        if user_id == 9:
+            raise RuntimeError("giả")
+        return {7: ("manager", True), 8: ("officer", True)}[user_id]
+
+    enforcer_gia = object()
+    monkeypatch.setattr(cong_cu, "_read_only_step", _buoc_chi_doc)
+    monkeypatch.setattr(cong_cu, "_secretary_step", _buoc_ung_vien)
+    monkeypatch.setattr(cong_cu.fastapi_app.state, "enforcer", enforcer_gia, raising=False)
+    phien = _PhienGiaC7()
+    ket_luan = await cong_cu.kiem(session=phien, enforcer=enforcer_gia)
+    ra = capsys.readouterr()
+    assert ra.out.splitlines() == [
+        "NAM=doc_duoc", "CASBIN_MANAGER=cho", "CASBIN_OFFICER=cho", "KET_LUAN=KHONG_KIEM_DUOC",
+    ]
+    # Codex rà mã L3b SỬA-1: lỗi bước đo để lại ĐÚNG MỘT dòng chẩn đoán ở stderr — loại lỗi, KHÔNG thông điệp ("giả").
+    assert ra.err.splitlines() == ["LOI=RuntimeError"], ra.err
+    assert (ket_luan, cong_cu.exit_code(ket_luan), phien.rollback_lan) == ("KHONG_KIEM_DUOC", 1, 4)
+
+
+def test_k_l3b_c7_cong_cu_do_thu_ky_nam_trong_s6_cli():
+    """Quét S6 (v5) BỎ QUA tệp ``/scripts/`` không có trong ``_S6_CLI``; v6 / v7 chỉ lặp trên ``_S6_CLI``; 8f chỉ xét CLI do
+    deploy gọi (Codex L3b V5-1) ⇒ gỡ công cụ khỏi danh sách thì bộ cũ vẫn XANH — chỉ ca này đỏ. Đường lấy từ CHÍNH mô-đun."""
+    from app.scripts import do_menu_thu_ky as cong_cu
+
+    duong = Path(cong_cu.__file__).resolve().relative_to((GOC_KHO / "Backend_FastAPI").resolve()).as_posix()
+    assert duong in _S6_CLI, (duong, _S6_CLI)

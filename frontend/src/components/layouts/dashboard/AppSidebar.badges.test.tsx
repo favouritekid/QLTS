@@ -23,10 +23,10 @@ const st = vi.hoisted(() => ({
 vi.mock("next/navigation", () => ({ usePathname: () => "/leads", useRouter: () => ({ push: () => {} }) }))
 vi.mock("@/hooks/useAppNavigation", async () => {
   const { navigationConfig } = await import("@/lib/config/navigation")
-  const { filterNavigationByRole } = await import("@/lib/navigation/visibility")
+  const { filterNavigationByPath } = await import("@/lib/navigation/visibility")
   return {
     useAppNavigation: () => ({
-      navigation: (st.custom as NavGroup[] | null) ?? filterNavigationByRole(navigationConfig.groups, st.role),
+      navigation: (st.custom as NavGroup[] | null) ?? filterNavigationByPath(navigationConfig.groups, st.role),
       role: st.role,
       // Lượt L2: người đã qua cổng hydrate — `useVisibleNavigation` đưa vào truy vấn quyền menu máy chủ.
       user: { id: 1, role: st.role },
@@ -34,9 +34,7 @@ vi.mock("@/hooks/useAppNavigation", async () => {
     }),
   }
 })
-// Cờ máy chủ: giữ nguyên (ca này đo huy hiệu, không đo cờ).
-vi.mock("@/hooks/useServerFlagNavigation", () => ({ useServerFlagNavigation: <T,>(n: T) => n }))
-// Lượt L2 — quyền menu máy chủ: có người ⇒ `ready` với MỌI `href` của bản kê (bước 3 không thu hẹp gì); không người ⇒ `idle`
+// Lượt L2 — quyền menu máy chủ: có người ⇒ `ready` với MỌI `href` của bản kê (chỉ lớp đường lọc — L3b); không người ⇒ `idle`
 // như hook thật. Ca này đo huy hiệu, không đo bước 3 (có test riêng: `useNavigationPermissions.test.tsx`,
 // `useVisibleNavigation.quyen-may-chu.test.tsx`).
 vi.mock("@/hooks/useNavigationPermissions", async () => {
@@ -95,9 +93,9 @@ describe("AppSidebar — huy hiệu theo href", () => {
       {
         title: "Nhóm tên lạ",
         items: [
-          { label: "Mục thông báo", href: "/notifications", icon: Bell, roles: [] },
-          { label: "Mục tài chính", href: "/finance", icon: DollarSign, roles: [] },
-          { label: "Mục thu tiền", href: "/finance/invoices", icon: Receipt, roles: [] },
+          { label: "Mục thông báo", href: "/notifications", icon: Bell },
+          { label: "Mục tài chính", href: "/finance", icon: DollarSign },
+          { label: "Mục thu tiền", href: "/finance/invoices", icon: Receipt },
         ],
       },
     ] satisfies NavGroup[]

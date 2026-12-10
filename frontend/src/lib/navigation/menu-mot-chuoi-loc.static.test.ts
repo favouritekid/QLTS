@@ -3,8 +3,8 @@
  * pháp + bộ kiểm kiểu để tra ký hiệu xuyên tệp), KHÔNG regex theo dòng.
  *
  *  - R1  chỉ `lib/navigation/visibility.ts`, `hooks/useAppNavigation.ts` import `lib/config/navigation`;
- *  - R2  chỉ `hooks/useVisibleNavigation.ts` import `hooks/useAppNavigation` / `hooks/useServerFlagNavigation`;
- *  - R3  chỉ ba hook ghép import `filterNavigation*` (import `* as` mô-đun visibility cũng tính);
+ *  - R2  chỉ `hooks/useVisibleNavigation.ts` import `hooks/useAppNavigation` (L3b: `useServerFlagNavigation` đã xoá);
+ *  - R3  chỉ hai hook ghép import `filterNavigation*` (import `* as` mô-đun visibility cũng tính);
  *  - R4  đối chứng dương: 6 lối S1–S6 + `useNavPathGate` import `useVisibleNavigation`; mọi tệp tiêu thụ nhóm A import
  *        `useNavPathGate` hoặc một lớp bọc cổng (`NavGatedLink`, `useFinanceReturn`) — bọc cổng cũng phải import `useNavPathGate`;
  *  - R5  `proxy.ts`, `lib/auth/**` không import hook menu / API menu; ba hook menu không chứa `router.` / `redirect(` /
@@ -20,6 +20,10 @@
  *        `DAU_BIEN_DA_XET` theo (tệp, TOÀN BỘ mẫu template, ĐIỀU KIỆN DÙNG) — Codex lượt 4 SỬA 4: ngoại lệ
  *        `${window.location.origin}` của URL thanh toán KHÔNG miễn một `${window.location.origin}/leads` mới — và ĐÚNG SỐ LẦN
  *        (số dòng trùng khoá; lần thêm ⇒ đỏ, ít hơn ⇒ thừa);
+ *  - R7  (L3b, F-L3b-1) mục menu ĐÓNG: `interface NavItem` đúng 8 trường (D7); mọi đối tượng literal mục menu ở
+ *        `lib/config/navigation.ts` (MỌI cấp `children`) chỉ mang 8 trường ấy, không khoá trải / khoá tính; không đối tượng nào
+ *        trong tệp mang `roles` / `excludeRoles` / `serverFlag`; mã ứng dụng không KHAI BÁO lại hay IMPORT tên của chuỗi lọc cũ
+ *        (`canSeeNavItem`, `filterNavigationByRole`, `ServerNavFlag`, `useServerFlagNavigation`…), tệp hook cờ menu không quay lại;
  *  - neo  không xanh rỗng.
  *
  * Giới hạn (giữ ý Codex K1-b): BÁO ĐỘNG SỚM — không thấy đường dựng hoàn toàn từ dữ liệu máy chủ (PV-2) hay ghép chuỗi giữa
@@ -542,8 +546,10 @@ const LUAT_TEP: Record<string, { lop: string; chuoi: ReadonlyArray<readonly [chu
   },
   // "Về trang chủ" trên màn lỗi
   "components/common/error-screen/messages.ts": { lop: "PV-4", chuoi: [["/dashboard", 1]] },
-  // tầng chặn máy chủ — không phải lối giao diện
-  "proxy.ts": { lop: "PV-7", chuoi: [["/admin", 1], ["/dashboard", 3], ["/finance", 1]] },
+  // tầng chặn máy chủ — không phải lối giao diện. L3b C1: tiền tố `/admin`, `/finance` dời sang `lib/auth/route-access.ts`.
+  "proxy.ts": { lop: "PV-7", chuoi: [["/dashboard", 3]] },
+  // L3b C1 — tiền tố khu quản trị / tài chính của lớp đường dùng chung (proxy + menu): khoá so khớp, không render lối nào.
+  "lib/auth/route-access.ts": { lop: "PV-7", chuoi: [["/admin", 1], ["/finance", 1]] },
   // bảng ưu tiên chọn mục — mục đã qua useVisibleNavigation
   "components/layouts/dashboard/MobileBottomNav.tsx": {
     lop: "PV-7",
@@ -807,7 +813,7 @@ export function dauBienChuaXet(ds: DauBien[]): DauBien[] {
 
 const R1_CHO_PHEP = ["hooks/useAppNavigation.ts", "lib/navigation/visibility.ts"]
 const R2_CHO_PHEP = ["hooks/useVisibleNavigation.ts"]
-const R3_CHO_PHEP = ["hooks/useAppNavigation.ts", "hooks/useServerFlagNavigation.ts", "hooks/useVisibleNavigation.ts"]
+const R3_CHO_PHEP = ["hooks/useAppNavigation.ts", "hooks/useVisibleNavigation.ts"]
 const LOI_S = [
   "components/layouts/dashboard/AppSidebar.tsx", // S1
   "components/layouts/dashboard/MobileBottomNav.tsx", // S2
@@ -847,11 +853,7 @@ export function kiemR1R5(kq: KetQua, duAn: DuAn): string[] {
     for (const t of ds) if (!cho.includes(t)) loi.push(`${luat}: ${t}`)
   }
   ngoai(aiImport(kq.imports, "lib/config/navigation"), R1_CHO_PHEP, "R1 import lib/config/navigation")
-  ngoai(
-    [...aiImport(kq.imports, "hooks/useAppNavigation"), ...aiImport(kq.imports, "hooks/useServerFlagNavigation")],
-    R2_CHO_PHEP,
-    "R2 import useAppNavigation / useServerFlagNavigation",
-  )
+  ngoai(aiImport(kq.imports, "hooks/useAppNavigation"), R2_CHO_PHEP, "R2 import useAppNavigation")
   ngoai(
     aiImport(kq.imports, "lib/navigation/visibility", (t) => t.startsWith("filterNavigation")),
     R3_CHO_PHEP,
@@ -869,6 +871,123 @@ export function kiemR1R5(kq: KetQua, duAn: DuAn): string[] {
     for (const i of ds) if (CAM_TRONG_AUTH.includes(bo(i.dich))) loi.push(`R5 ${tep} import ${bo(i.dich)}`)
   }
   for (const h of HOOK_MENU) for (const v of hookTuDieuHuong(duAn.sf(h))) loi.push(`R5 ${h} chứa ${v}`)
+  return loi
+}
+
+// ───────────────────────────── R7 (L3b, F-L3b-1): mục menu ĐÓNG ─────────────────────────────
+
+/** D7 (kế hoạch L3b bản 2 §3) — ĐÚNG 8 trường của `NavItem`, xếp theo thứ tự chữ. */
+export const TRUONG_NAV_ITEM = ["badge", "children", "excludePaths", "href", "icon", "keywords", "label", "matchPath"] as const
+/** Khoá của luật vai / cờ cũ — không đối tượng nào trong tệp bản kê được mang (kể cả cấp nhóm). */
+const KHOA_CAM_R7 = ["roles", "excludeRoles", "serverFlag"]
+/** Tên của chuỗi lọc cũ (trước L3b) — mã ứng dụng không khai báo lại, không import. */
+const TEN_CU_R7 = [
+  "canSeeNavItem",
+  "filterNavigation",
+  "filterNavigationByRole",
+  "filterNavigationByServerFlags",
+  "navigationHasFlag",
+  "ServerFlagState",
+  "ALL_FLAGS_OFF",
+  "ServerNavFlag",
+  "useServerFlagNavigation",
+]
+const TEP_CU_R7 = ["hooks/useServerFlagNavigation.ts", "hooks/useServerFlagNavigation.tsx"]
+
+/** Tên khoá của một phần tử đối tượng literal / thành viên kiểu; trải ⇒ `...trải`; khoá tính không phải chuỗi ⇒ `[tính]`. */
+function tenKhoa(p: ts.Node): string {
+  if (ts.isSpreadAssignment(p)) return "...trải"
+  const n = (p as ts.Node & { name?: ts.PropertyName }).name
+  if (n === undefined) return "?"
+  if (ts.isIdentifier(n) || ts.isPrivateIdentifier(n) || ts.isStringLiteralLike(n) || ts.isNumericLiteral(n)) return n.text
+  if (ts.isComputedPropertyName(n) && ts.isStringLiteralLike(n.expression)) return n.expression.text
+  return "[tính]"
+}
+
+/** Trường của `interface NavItem` (xếp chữ; có `extends` ⇒ thêm "extends"); không thấy interface ⇒ `null`. */
+export function truongNavItem(sf: ts.SourceFile): string[] | null {
+  let ra: string[] | null = null
+  const visit = (n: ts.Node) => {
+    if (ts.isInterfaceDeclaration(n) && n.name.text === "NavItem") {
+      ra = [...n.members.map(tenKhoa), ...(n.heritageClauses ?? []).map(() => "extends")].sort()
+    }
+    ts.forEachChild(n, visit)
+  }
+  visit(sf)
+  return ra
+}
+
+/** Đối tượng literal mục menu (có `href` hoặc `label`, MỌI cấp) mang khoá ngoài 8 trường; đối tượng khác mang khoá cấm. */
+export function khoaLaMucMenu(sf: ts.SourceFile): string[] {
+  const ra: string[] = []
+  const visit = (n: ts.Node) => {
+    if (ts.isObjectLiteralExpression(n)) {
+      const khoa = n.properties.map(tenKhoa)
+      const dong = sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1
+      const laMuc = khoa.includes("href") || khoa.includes("label")
+      for (const k of khoa) {
+        const sai = laMuc ? !(TRUONG_NAV_ITEM as readonly string[]).includes(k) : KHOA_CAM_R7.includes(k)
+        if (sai) ra.push(`${k} (dòng ${dong})`)
+      }
+    }
+    ts.forEachChild(n, visit)
+  }
+  visit(sf)
+  return ra
+}
+
+/** Số đối tượng literal mục menu (có `href`) — neo chống xanh rỗng của R7. */
+export function demMucMenu(sf: ts.SourceFile): number {
+  let dem = 0
+  const visit = (n: ts.Node) => {
+    if (ts.isObjectLiteralExpression(n) && n.properties.map(tenKhoa).includes("href")) dem += 1
+    ts.forEachChild(n, visit)
+  }
+  visit(sf)
+  return dem
+}
+
+/** Tên được KHAI BÁO trong tệp (hàm, biến, kiểu, interface, lớp, enum — mọi cấp). */
+function tenKhaiBao(sf: ts.SourceFile): string[] {
+  const ra: string[] = []
+  const visit = (n: ts.Node) => {
+    if (
+      (ts.isFunctionDeclaration(n) ||
+        ts.isTypeAliasDeclaration(n) ||
+        ts.isInterfaceDeclaration(n) ||
+        ts.isClassDeclaration(n) ||
+        ts.isEnumDeclaration(n)) &&
+      n.name
+    ) {
+      ra.push(n.name.text)
+    } else if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name)) {
+      ra.push(n.name.text)
+    }
+    ts.forEachChild(n, visit)
+  }
+  visit(sf)
+  return ra
+}
+
+export function kiemR7(kq: KetQua, duAn: DuAn): string[] {
+  const loi: string[] = []
+  const truong = duAn.tep.has("types/navigation.ts") ? truongNavItem(duAn.sf("types/navigation.ts")) : null
+  if (truong === null) loi.push("R7 không thấy `interface NavItem` ở types/navigation.ts")
+  else if (truong.join(",") !== TRUONG_NAV_ITEM.join(",")) {
+    loi.push(`R7 NavItem có [${truong.join(", ")}] — phải ĐÚNG [${TRUONG_NAV_ITEM.join(", ")}]`)
+  }
+  if (!duAn.tep.has("lib/config/navigation.ts")) loi.push("R7 không thấy lib/config/navigation.ts")
+  else for (const k of khoaLaMucMenu(duAn.sf("lib/config/navigation.ts"))) loi.push(`R7 lib/config/navigation.ts khoá ${k}`)
+  for (const t of TEP_CU_R7) if (duAn.tep.has(t)) loi.push(`R7 tệp chuỗi lọc cũ còn: ${t}`)
+  for (const [tep, ds] of kq.imports) {
+    for (const i of ds) {
+      for (const ten of i.ten) if (TEN_CU_R7.includes(ten)) loi.push(`R7 ${tep} import ${ten}`)
+      if (bo(i.dich) === "hooks/useServerFlagNavigation") loi.push(`R7 ${tep} import hooks/useServerFlagNavigation`)
+    }
+  }
+  for (const rel of duAn.tep.keys()) {
+    for (const ten of tenKhaiBao(duAn.sf(rel))) if (TEN_CU_R7.includes(ten)) loi.push(`R7 ${rel} khai báo ${ten}`)
+  }
   return loi
 }
 
@@ -967,6 +1086,12 @@ describe("F-L2-11 khoá tĩnh MỘT chuỗi lọc — kho thật", () => {
 
   it("R1–R5 import / điều hướng trong hook menu", () => {
     expect(kiemR1R5(kqThat, duAnThat)).toEqual([])
+  })
+
+  it("F-L3b-1 R7 mục menu ĐÓNG: NavItem đúng 8 trường; bản kê không khoá lạ (mọi cấp); không còn tên / tệp của chuỗi lọc cũ", () => {
+    expect(demMucMenu(duAnThat.sf("lib/config/navigation.ts")), "neo: bản kê thật có đủ mục").toBeGreaterThanOrEqual(50)
+    expect(truongNavItem(duAnThat.sf("types/navigation.ts")), "neo: thấy interface NavItem").not.toBeNull()
+    expect(kiemR7(kqThat, duAnThat)).toEqual([])
   })
 
   it("R6 mọi chuỗi đường tới một mục menu nằm trong ĐÚNG MỘT lớp — chưa phân loại ⇒ đỏ", () => {
@@ -1198,6 +1323,60 @@ describe("bộ dò R1–R5 — mẫu âm / mẫu sạch", () => {
       "window.location",
     ])
     expect(hookTuDieuHuong(sf("const a = 1\n"))).toEqual([])
+  })
+})
+
+describe("bộ dò R7 (F-L3b-1) — mẫu âm / mẫu sạch", () => {
+  const KIEU_SACH =
+    "export interface NavItem {\n  label: string\n  href: string\n  icon?: unknown\n  matchPath?: string[]\n" +
+    "  excludePaths?: string[]\n  children?: NavItem[]\n  badge?: string\n  keywords?: string[]\n}\n"
+  const muc = (them: string) =>
+    `export const navigationConfig = { groups: [{ title: "A", items: [{ label: "x", href: "/x", keywords: ["k"], children: [{ label: "y", href: "/x/y"${them} }] }] }] }\n`
+  const loiR7 = (tep: Record<string, string>) => {
+    const duAn = duAnMau({ "types/navigation.ts": KIEU_SACH, "lib/config/navigation.ts": muc(""), ...tep })
+    return kiemR7(phanTich(duAn), duAn)
+  }
+
+  it("sạch: NavItem đúng 8 trường + mục (có trang con) chỉ mang trường cho phép ⇒ rỗng", () => {
+    expect(loiR7({})).toEqual([])
+  })
+
+  it.each([
+    ["M-1a: roles ở trang CON", ', roles: ["admin"]', "khoá roles"],
+    ["M-1b: trường tên mới visibleFor", ', visibleFor: ["admin"]', "khoá visibleFor"],
+    ["khoá tính bằng chuỗi", ', ["serverFlag"]: "cross-review"', "khoá serverFlag"],
+    ["khoá tính không phải chuỗi", ", [K]: 1", "khoá [tính]"],
+    ["trải đối tượng", ", ...CHUNG", "khoá ...trải"],
+    ["excludeRoles", ', excludeRoles: ["user"]', "khoá excludeRoles"],
+  ])("âm (bản kê): %s ⇒ đỏ", (_ten, them, mau) => {
+    const loi = loiR7({ "lib/config/navigation.ts": `const K = "k"\nconst CHUNG = {}\n${muc(them)}` })
+    expect(loi.some((l) => l.startsWith("R7 lib/config/navigation.ts") && l.includes(mau)), loi.join(" | ")).toBe(true)
+  })
+
+  it("âm (bản kê): roles ở cấp NHÓM (đối tượng không phải mục) ⇒ đỏ", () => {
+    const loi = loiR7({
+      "lib/config/navigation.ts": 'export const navigationConfig = { groups: [{ title: "A", roles: ["admin"], items: [] }] }\n',
+    })
+    expect(loi.some((l) => l.includes("khoá roles"))).toBe(true)
+  })
+
+  it.each([
+    ["thêm trường roles", KIEU_SACH.replace("  label: string\n", "  label: string\n  roles?: string[]\n"), "R7 NavItem có"],
+    ["thêm trường visibleFor", KIEU_SACH.replace("  label: string\n", "  label: string\n  visibleFor?: string[]\n"), "R7 NavItem có"],
+    ["extends kiểu khác", KIEU_SACH.replace("interface NavItem {", "interface NavItem extends Goc {"), "R7 NavItem có"],
+    ["bớt một trường", KIEU_SACH.replace("  keywords?: string[]\n", ""), "R7 NavItem có"],
+    ["đổi sang type alias", KIEU_SACH.replace("export interface NavItem {", "export type NavItem = {"), "R7 không thấy"],
+  ])("âm (kiểu): %s ⇒ đỏ", (_ten, kieu, mau) => {
+    expect(loiR7({ "types/navigation.ts": kieu }).some((l) => l.startsWith(mau))).toBe(true)
+  })
+
+  it.each([
+    ["tệp hook cờ menu quay lại", { "hooks/useServerFlagNavigation.ts": "export const x = 1\n" }, "R7 tệp chuỗi lọc cũ còn"],
+    ["khai báo lại canSeeNavItem", { "lib/navigation/visibility.ts": "export function canSeeNavItem() {\n  return true\n}\n" }, "R7 lib/navigation/visibility.ts khai báo canSeeNavItem"],
+    ["khai báo hằng filterNavigationByRole", { [MAU]: "export const filterNavigationByRole = () => []\n" }, `R7 ${MAU} khai báo filterNavigationByRole`],
+    ["import ServerNavFlag", { [MAU]: 'import type { ServerNavFlag } from "@/types/navigation"\nexport type A = ServerNavFlag\n' }, `R7 ${MAU} import ServerNavFlag`],
+  ])("âm (tên cũ): %s ⇒ đỏ", (_ten, tep, mau) => {
+    expect(loiR7(tep as Record<string, string>).some((l) => l.startsWith(mau))).toBe(true)
   })
 })
 

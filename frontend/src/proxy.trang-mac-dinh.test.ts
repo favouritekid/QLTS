@@ -58,7 +58,7 @@ function expectPassedThrough(res: Response, pathname: string) {
 /** Vai → trang chủ, VIẾT TAY. */
 const TRANG_CHU: Array<[string, string]> = [
   ["officer", "/dashboard/officer"],
-  // R138: Kế toán về `/finance`. Điểm dừng ở đây là NHÁNH `/finance` của chính proxy (`FINANCE_ROUTES` + `FINANCE_ROLES`): nếu nó
+  // R138: Kế toán về `/finance`. Điểm dừng ở đây là NHÁNH `/finance` của chính proxy (`isFinanceRoute` + `FINANCE_ROLES`): nếu nó
   // không cho Kế toán vào thì `/finance` đẩy về `/dashboard`, `/dashboard` lại đẩy về `/finance` — vòng. Hai ca "điểm dừng" và
   // "chuỗi chuyển hướng" bên dưới khoá đúng chỗ đó.
   ["accountant", "/finance"],

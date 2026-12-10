@@ -1,10 +1,12 @@
 /**
- * Lượt L2 (kế hoạch bản 4 §2.2–§2.3, §2.7, §3.1) — tệp **C**: CHUỖI LỌC THẬT `useVisibleNavigation` (vai → cờ → quyền máy chủ) +
- * MSW. Chỉ giả `useAuth` (đọc THẲNG kho phiên — cùng người với khoá ba cờ) và `next/navigation`; không giả hook / hàm nào của
- * chuỗi lọc. Máy chủ giả trả theo người đang ở kho phiên (mô phỏng cookie).
+ * Lượt L2 (kế hoạch bản 4 §2.2–§2.3, §2.7, §3.1) — tệp **C**: CHUỖI LỌC THẬT `useVisibleNavigation` (L3b: lớp đường → danh
+ * sách máy chủ) + MSW. Chỉ giả `useAuth` (đọc THẲNG kho phiên — cùng người với khoá ba cờ của trang) và `next/navigation`; không
+ * giả hook / hàm nào của chuỗi lọc. Máy chủ giả trả theo người đang ở kho phiên (mô phỏng cookie).
  *
- * Ca: F-L2-1, 2, 3, 4 (×10), 4b (403 buộc đổi mật khẩu, 07-12), 5c, 5d, 5e, 5l (×2), 5f, 5g, 5i, 5j, 6, 17a, 17b, 17c, 17d, 17e.
- * 5l, 17d, 17e thêm sau đối chiếu bản phá 07-12 (v05, v19 lọt mọi cổng) — mỗi ca ghi lý do ngay trên nó.
+ * Ca: F-L2-1, 2, 3, 4 (×10; ô `hop_dong_thap` = F-L3b-6 từ khi giao diện đòi hợp đồng 3), 4b (403 buộc đổi mật khẩu, 07-12),
+ * 5c, 5d, 5e, 5l (×2), 5f, 5g, 5i, 5j, 6, 17c (đối chứng — đo ở hook cờ của trang), 17e; F-L3b-4 (×7 + đối chứng).
+ * 5l, 17e thêm sau đối chiếu bản phá 07-12 (v05, v19 lọt mọi cổng) — mỗi ca ghi lý do ngay trên nó. L3b bỏ 17a, 17b, 17c, 17d
+ * (menu theo cờ — kế hoạch L3b bản 2 §4.1).
  */
 import { Profiler, useLayoutEffect } from "react"
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
@@ -14,7 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { BulkVerifyByFilterButton } from "@/components/document-review/bulk/BulkVerifyByFilterButton"
 import { NO_COUNCIL_PERMISSIONS } from "@/hooks/admin/useCouncilDocuments"
-import { crossReviewKeys } from "@/hooks/document-review/useCrossReview"
+import { crossReviewKeys, useCrossReviewEligibility } from "@/hooks/document-review/useCrossReview"
 import { COUNCIL_DOCUMENTS_PREFIX } from "@/lib/api/council-documents"
 import { flattenNavigation } from "@/lib/navigation/visibility"
 import { REQUIRED_NAV_CONTRACT } from "@/lib/navigation/nav-contract"
@@ -22,17 +24,21 @@ import { useAuthStore } from "@/lib/stores/auth.store"
 import { server } from "@/test/mocks/server"
 import {
   API,
-  MENU_API_URL,
   MOI_HREF_BAN_KE,
   choNhip,
   datNguoiTrongKho,
   mocCoMenu,
   mocMenuMayChu,
+  mocMenuTheoVai,
   nguoiThu,
   type PhanHoiMenu,
 } from "@/test/navigation-test-helpers"
+import { DONG_CHUP, vaiCuaDong } from "@/test/menu-chup-may-chu"
 import { chanRequestRo } from "@/test/review-sessions-msw"
 
+import { useCommandPalette } from "./useCommandPalette"
+import { useNavPathGate } from "./useNavPathGate"
+import { useRecentPages } from "./useRecentPages"
 import { useVisibleNavigation } from "./useVisibleNavigation"
 
 chanRequestRo()
@@ -116,14 +122,18 @@ describe("useVisibleNavigation — bước 3 quyền máy chủ: chỉ thu hẹp
     expect(thieu.filter((h) => !day.includes(h))).toEqual([])
   })
 
-  it("F-L2-2 chỉ thu hẹp: Kế toán, máy chủ trả cả /admin/users, /admin/policies, /leads ⇒ vẫn ẩn", async () => {
+  // L3b: giao diện không còn luật vai theo mục ⇒ `/leads` máy chủ trả thì HIỆN (máy chủ quyết); khu quản trị vẫn ẩn vì lớp
+  // đường (cổng vào trang đẩy Kế toán khỏi `/admin*`). Bản L2 đòi `/leads` ẩn — đổi có chủ ý (kế hoạch L3b bản 2 §4.1).
+  it("F-L2-2 máy chủ chỉ thu hẹp, lớp đường vẫn chặn: Kế toán, máy chủ trả CẢ bản kê ⇒ /admin/users, /admin/policies ẩn; /leads hiện", async () => {
     datNguoiTrongKho(nguoiThu(2, "accountant"))
     mocMenuMayChu({ kieu: "ok", hrefs: [...MOI_HREF_BAN_KE] })
     dung()
     await waitFor(() => expect(trangThai()).toBe("ready"))
     const muc = mucHienTai()
-    expect(muc.length).toBeGreaterThan(0)
-    for (const h of ["/admin/users", "/admin/policies", "/leads"]) expect(muc).not.toContain(h)
+    expect(muc).toContain("/leads")
+    expect(muc).toContain("/finance")
+    for (const h of ["/admin/users", "/admin/policies"]) expect(muc).not.toContain(h)
+    expect(muc.filter((h) => h.startsWith("/admin"))).toEqual([])
   })
 
   it("F-L2-3 tải đầu ⇒ ẩn (T1): handler treo ⇒ 0 mục bản kê; thả ⇒ có mục", async () => {
@@ -362,73 +372,80 @@ function coTheoKho(co: Record<number, { cross?: boolean; bulk?: boolean; council
   return dem
 }
 
-describe("ba cờ cũ khoá theo người + vai (§2.7)", () => {
-  it.each([
-    ["F-L2-17a", "Lô duyệt giấy", "/document-batches", "manager", { bulk: true }],
-    ["F-L2-17b", "Duyệt chéo", "/cross-review", "officer", { cross: true }],
-    ["F-L2-17c", "Văn bản Hội đồng", "/admin/council-documents", "manager", { council: true }],
-  ] as const)("%s A→B cùng vai, khác cờ %s ⇒ B không bao giờ thấy", async (ma, _nhan, href, vai, coA) => {
-    const A = nguoiThu(31, vai)
-    const B = nguoiThu(32, vai)
-    coTheoKho({ [A.id]: { ...coA }, [B.id]: {} })
-    server.use(http.get(MENU_API_URL, () => HttpResponse.json({ hrefs: [...MOI_HREF_BAN_KE], contract: REQUIRED_NAV_CONTRACT })))
-    datNguoiTrongKho(A)
-    const ghi: BanGhi[] = []
-    const { qc } = dung({ ghi: (b) => ghi.push(b) })
-    await waitFor(() => expect(mucHienTai()).toContain(href))
+/** Hook cờ duyệt chéo của TRANG (`/cross-review`) — đo thẳng, không qua menu. */
+function DoCoCheo() {
+  const q = useCrossReviewEligibility()
+  return <span data-testid="co-cheo">{String(q.data?.eligible ?? "")}</span>
+}
 
-    act(() => datNguoiTrongKho(B))
-    await waitFor(() => expect(trangThai()).toBe("ready"))
+/** Năm lối menu (S1–S5) cùng dựng một lúc: thanh bên / thanh dưới / đầu trang đọc thẳng `useVisibleNavigation` (R4), hộp tìm, Trang gần đây, cổng lối tắt. */
+function NamLoi() {
+  const { navigation, permission } = useVisibleNavigation()
+  const palette = useCommandPalette()
+  const { recentPages } = useRecentPages()
+  const canGo = useNavPathGate()
+  return (
+    <div>
+      <span data-testid="trang-thai">{permission.status}</span>
+      <span data-testid="so-muc">{flattenNavigation(navigation).length}</span>
+      <span data-testid="so-tim">{palette.filteredItems.length}</span>
+      <span data-testid="so-gan-day">{recentPages.length}</span>
+      <span data-testid="di-leads">{String(canGo("/leads"))}</span>
+    </div>
+  )
+}
+
+describe("F-L3b-4 — menu KHÔNG hỏi ba API cờ (duyệt chéo / lô duyệt giấy / văn bản Hội đồng)", () => {
+  it.each([...DONG_CHUP])("dòng %s: dựng thanh bên + hộp tìm + Trang gần đây + cổng lối tắt ⇒ 0 yêu cầu tới ba điểm cờ", async (dong) => {
+    datNguoiTrongKho(nguoiThu(81, vaiCuaDong(dong)))
+    const dem = mocCoMenu({ cross: true, bulk: true, council: true })
+    mocMenuTheoVai(dong)
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <NamLoi />
+      </QueryClientProvider>,
+    )
+    await waitFor(() => expect(screen.getByTestId("trang-thai").textContent).toBe("ready"))
+    expect(Number(screen.getByTestId("so-muc").textContent)).toBeGreaterThan(0)
     await waitFor(() => expect(qc.isFetching()).toBe(0))
     await choNhip()
-    const cuaB = ghi.filter((b) => b.nguoi === B.id)
-    expect(cuaB.length).toBeGreaterThan(0)
-    for (const b of cuaB) expect(b.hrefs, ma).not.toContain(href)
+    expect(dem).toEqual({ cross: 0, bulk: 0, council: 0 })
   })
 
-  it("F-L2-17c (đối chứng) làm mới theo TIỀN TỐ crossReviewKeys.eligibility() vẫn chạm khoá mới ⇒ request mới", async () => {
+  it("đối chứng: dựng nút 'Duyệt giấy theo bộ lọc' (trang) ⇒ bộ đếm cờ lô > 0 — bộ đếm không chết", async () => {
+    datNguoiTrongKho(nguoiThu(82, "manager"))
+    const dem = mocCoMenu({ bulk: true })
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <BulkVerifyByFilterButton filter={{ status: "submitted" }} />
+      </QueryClientProvider>,
+    )
+    await waitFor(() => expect(dem.bulk).toBeGreaterThan(0))
+  })
+})
+
+describe("ba cờ của TRANG khoá theo người + vai (§2.7) — L3b: menu không còn hỏi cờ", () => {
+  // L3b bản 2 §4.1: bỏ F-L2-17a / 17b / 17c / 17d (đo "menu theo cờ" — menu nay theo danh sách máy chủ, khoá theo người ở các ca
+  // F-L2-5*). Giữ bất biến "khoá cờ theo người" ở hook cờ của TRANG (đối chứng 17c đo thẳng hook) và ở nút 17e.
+  it("F-L2-17c (đối chứng — đo ở hook cờ của trang) làm mới theo TIỀN TỐ crossReviewKeys.eligibility() vẫn chạm khoá mới ⇒ request mới", async () => {
     const A = nguoiThu(41, "officer")
     const B = nguoiThu(42, "officer")
     const dem = coTheoKho({ [A.id]: { cross: true }, [B.id]: { cross: true } })
     datNguoiTrongKho(A)
-    const { qc } = dung()
-    await waitFor(() => expect(mucHienTai()).toContain("/cross-review"))
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <DoCoCheo />
+      </QueryClientProvider>,
+    )
+    await waitFor(() => expect(screen.getByTestId("co-cheo").textContent).toBe("true"))
     act(() => datNguoiTrongKho(B))
     await waitFor(() => expect(dem.cross).toBe(2))
     await waitFor(() => expect(qc.isFetching()).toBe(0))
     await act(() => qc.invalidateQueries({ queryKey: crossReviewKeys.eligibility() }))
     await waitFor(() => expect(dem.cross).toBeGreaterThanOrEqual(3))
-  })
-
-  // Đối chiếu bản phá 07-12 (v19: khoá cờ lô bỏ phần người + `removeQueries` trong hiệu ứng khi đổi người — lọt mọi cổng): ở 17a
-  // B chưa từng có tập menu ⇒ lần vẽ đầu của B là `loading` ⇒ mọi mục bị ẨN bởi tầng quyền máy chủ, che mất cờ cũ của A (hai
-  // tầng cùng che một hành vi). Ca này CÔ LẬP tầng cờ: B quay lại khi tập menu của B còn MỚI trong bộ nhớ đệm ⇒ lần vẽ đầu của B
-  // đã `ready`, tầng quyền KHÔNG che; chỉ còn khoá cờ theo người giữ "B không bao giờ thấy".
-  it("F-L2-17d B (cờ lô tắt) → A (bật) → B lần hai, tập menu của B còn trong bộ nhớ đệm ⇒ không lần vẽ nào của B có Lô duyệt giấy", async () => {
-    const A = nguoiThu(61, "manager")
-    const B = nguoiThu(62, "manager")
-    coTheoKho({ [A.id]: { bulk: true }, [B.id]: {} })
-    server.use(http.get(MENU_API_URL, () => HttpResponse.json({ hrefs: [...MOI_HREF_BAN_KE], contract: REQUIRED_NAV_CONTRACT })))
-    datNguoiTrongKho(B)
-    const ghi: BanGhi[] = []
-    const { qc } = dung({ ghi: (b) => ghi.push(b) })
-    await waitFor(() => expect(trangThai()).toBe("ready"))
-    await waitFor(() => expect(qc.isFetching()).toBe(0))
-
-    act(() => datNguoiTrongKho(A))
-    // Đối chứng dương: cờ của A thật sự bật trên menu (không thì ca xanh rỗng).
-    await waitFor(() => expect(mucHienTai()).toContain("/document-batches"))
-    await waitFor(() => expect(qc.isFetching()).toBe(0))
-
-    ghi.length = 0
-    act(() => datNguoiTrongKho(B))
-    await waitFor(() => expect(qc.isFetching()).toBe(0))
-    await choNhip()
-    const cuaB = ghi.filter((b) => b.nguoi === B.id)
-    expect(cuaB.length).toBeGreaterThan(0)
-    // Điều kiện của ca: lần vẽ ĐẦU của B đã `ready` ⇒ tầng quyền máy chủ không che tầng cờ.
-    expect(cuaB[0].status).toBe("ready")
-    for (const b of cuaB) expect(b.hrefs).not.toContain("/document-batches")
   })
 
   // Cùng bản phá v19, lối KHÔNG qua menu: nút "Duyệt giấy theo bộ lọc hiện tại" (trang hồ sơ) đọc thẳng cờ lô, không có tầng

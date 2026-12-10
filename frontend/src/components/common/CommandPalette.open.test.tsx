@@ -28,8 +28,6 @@ vi.mock("@/hooks/useSessionUser", async () => {
   const { useAuth } = await import("@/hooks/useAuth")
   return { useSessionUser: () => useAuth().user ?? null }
 })
-// Cờ máy chủ giữ nguyên (ca này đo trạng thái mở, không đo lọc cờ — có test riêng).
-vi.mock("@/hooks/useServerFlagNavigation", () => ({ useServerFlagNavigation: <T,>(n: T) => n }))
 vi.mock("@/components/layouts/SecurityBanner", () => ({
   useShouldShowSecurityBanner: () => false,
   SECURITY_BANNER_HEIGHT: 40,

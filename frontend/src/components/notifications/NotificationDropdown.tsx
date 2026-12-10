@@ -31,7 +31,7 @@ import { useNavPathGate } from "@/hooks/useNavPathGate";
 const ALL_NOTIFICATIONS_HREF = "/notifications";
 
 /**
- * Người này có được dùng hộp thông báo không — đúng câu hỏi của cổng menu (`useNavPathGate`: vai → cờ → quyền máy chủ) về mục
+ * Người này có được dùng hộp thông báo không — đúng câu hỏi của cổng menu (`useNavPathGate`: lớp đường → danh sách máy chủ) về mục
  * "Thông báo của tôi". Menu chưa sẵn sàng / lỗi (kể cả 403 buộc đổi mật khẩu) ⇒ `false` (đóng an toàn). MỘT nguồn cho chuông
  * (dưới đây) và cho truy vấn tuỳ chọn thông báo của `SocketHandler`: không được ⇒ không vẽ chuông và KHÔNG gọi
  * `/api/notifications*` (gói 403 chuông, quyết định owner 08-12). Quyền thật vẫn do Casbin ở máy chủ giữ; đây chỉ bớt hỏi thừa.

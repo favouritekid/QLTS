@@ -5,7 +5,8 @@ import { CrossReviewClient } from "@/components/document-review/cross/CrossRevie
 
 /**
  * GĐ1b — "Duyệt chéo": hàng đợi giấy bản giấy cán bộ được cấp quyền duyệt / từ chối tạm thời. Hiện theo
- * `eligibility` của máy chủ. Mục thanh bên "Duyệt chéo" hiện theo cùng cờ (`serverFlag: "cross-review"`, bản 6 C2.1).
+ * `eligibility` của máy chủ. Mục thanh bên "Duyệt chéo" hiện khi danh sách menu máy chủ trả `/cross-review` (L3b — giao
+ * diện không còn tự hỏi cờ cho menu).
  */
 export default function CrossReviewPage() {
   return (
