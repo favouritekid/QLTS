@@ -223,7 +223,7 @@ def collaborator_approver_sql_condition(user, collaborator_unit_id):
     from sqlalchemy import and_, or_
 
     return and_(
-        user.status == "active",
+        user.status != "inactive",
         or_(
             user.role == str(UserRole.ADMIN),
             and_(
