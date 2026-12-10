@@ -180,7 +180,7 @@ def output_lines(m: Measurement) -> List[str]:
         if role in m.casbin:
             lines.append("CASBIN_%s=%s" % (role.upper(), "cho" if m.casbin[role] is True else "chan"))
     for role in ROLES:
-        if role in m.secretaries:
+        if role in m.secretaries and role != "manager":
             lines.append("THU_KY_%s=%d" % (role.upper(), m.secretaries[role]))
     for role in ROLES:
         if role in m.menu:
