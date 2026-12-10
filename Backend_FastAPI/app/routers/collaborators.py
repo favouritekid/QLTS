@@ -588,13 +588,13 @@ async def register_ctv(
     # Read the response fields BEFORE the callback: a notification that fails on a real DB error is rolled back by
     # ``safe_dispatch``, which expires ``collab``; the response must not depend on reloading anything after that
     # (same guard test as the officer route above).
+    if callback:
+        await callback()
     response = CTVRegistrationResponse(
         code=collab.code,
         status=collab.status,
         message="Đăng ký thành công. Tài khoản đang chờ admin duyệt.",
     )
-    if callback:
-        await callback()
 
     return response
 
