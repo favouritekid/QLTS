@@ -28,6 +28,8 @@ Mỗi ca một bất biến (CLAUDE.md §3). Ca thuần (K1, K2, đo thời gian
   quyền Casbin mẫu; không có ⇒ 403 như năm đúng — cuối tệp.
 * L3b C6 (kế hoạch L3b bản 2 §8, nợ Codex): K-L3b-503 ×2 — hai nhánh 503 của cổng menu "Văn bản Hội đồng" (không enforcer;
   route ``/quyen`` đổi hình) — sau khối K-L3a-4c / 4d.
+* L3b C7 (owner Q2 = A; kế hoạch L3b bản 2 §6.4): K-L3b-C7 ×3 — công cụ đo Thư ký CHỈ ĐỌC ``do_menu_thu_ky``: không ghi CSDL
+  (cùng tiến trình), tiến trình thật (dòng in đóng + mã thoát + không PII), bước chỉ đọc do CSDL ép (SQLSTATE 25006) — cuối tệp.
 """
 import hashlib
 import json
@@ -2030,3 +2032,133 @@ async def test_k_l3a_8a_cong_cu_khong_in_pii_va_chi_in_dong_duoc_phep(client, na
     assert [d for d in dong if not _DONG_CANH_BAO_DUOC_IN.match(d)] == [], dong
     for luong in (kq.stdout, kq.stderr):
         assert moc not in luong and not [v for v in pii if v in luong]
+
+
+# ── K-L3b-C7 — công cụ đo Thư ký CHỈ ĐỌC ``do_menu_thu_ky`` (owner Q2 = A; kế hoạch L3b bản 2 §6.4) ─────────────────────────
+# Cùng dựng: một Cán bộ là Thư ký (gán qua API thật), Quản lý không ai ⇒ công cụ đi qua cổng Thư ký THẬT (khoá ``FOR SHARE``) và
+# bộ đánh giá menu cho Cán bộ, vai Quản lý ``khong_co_nguoi`` ⇒ ``DAT_CHUA_DAU_CUOI``. Ca thuần (bảng chân trị, lỗi giữa lượt,
+# ghim ``_S6_CLI``): ``tests/unit/test_menu_dong_bo_quyen_catalog.py`` (Tier 5).
+_DONG_DO_THU_KY_MOT_CAN_BO = [
+    "NAM=doc_duoc", "CASBIN_MANAGER=cho", "CASBIN_OFFICER=cho", "THU_KY_MANAGER=0", "THU_KY_OFFICER=1",
+    "MENU_THU_KY_MANAGER=khong_co_nguoi", "MENU_THU_KY_OFFICER=co", "KET_LUAN=DAT_CHUA_DAU_CUOI",
+]
+
+
+async def _mot_can_bo_la_thu_ky(client, unit_id, ten: str) -> None:
+    admin = await _nguoi("%s_admin" % ten, "admin", None)
+    cb = await _nguoi("%s_cb" % ten, "officer", unit_id)
+    await _gan_thu_ky(client, admin, cb)
+
+
+async def _chup_trang_thai_csdl() -> dict:
+    """Số hàng + ``max(id)`` của MỌI bảng thường trong lược đồ hiện hành và ``last_value`` của MỌI sequence — đọc từ phiên
+    RIÊNG. ``id`` kiểu số so theo SỐ (so theo chữ thì 10 < 9), kiểu khác so theo chữ."""
+    ra = {}
+    async with AsyncSessionLocal() as s:
+        bang = (
+            await s.execute(
+                text(
+                    "SELECT t.table_name, c.data_type FROM information_schema.tables t"
+                    " LEFT JOIN information_schema.columns c ON c.table_schema = t.table_schema"
+                    " AND c.table_name = t.table_name AND c.column_name = 'id'"
+                    " WHERE t.table_schema = current_schema() AND t.table_type = 'BASE TABLE' ORDER BY t.table_name"
+                )
+            )
+        ).all()
+        for ten, kieu in bang:
+            cot = "NULL" if kieu is None else ("max(id)" if kieu in ("smallint", "integer", "bigint") else "max(id::text)")
+            ra["bang:%s" % ten] = tuple((await s.execute(text('SELECT count(*), %s FROM "%s"' % (cot, ten)))).one())
+        for ten, gia_tri in (
+            await s.execute(
+                text("SELECT sequencename, last_value FROM pg_sequences WHERE schemaname = current_schema() ORDER BY sequencename")
+            )
+        ).all():
+            ra["seq:%s" % ten] = gia_tri
+    assert "bang:user" in ra and any(k.startswith("seq:") for k in ra), "phép đo không hợp lệ: không thấy bảng / sequence"
+    return ra
+
+
+async def test_k_l3b_c7_cong_cu_do_thu_ky_khong_ghi_csdl(client, nam_hien_hanh, seed_lead_dependencies, capsys):
+    """CÙNG tiến trình (khuôn B25 / K-L3a-8a; Codex L3b V4-4): móc ``after_commit`` / ``after_flush`` toàn cục bắt cả
+    ``commit()`` RỖNG; số hàng + ``max(id)`` MỌI bảng, ``last_value`` MỌI sequence và nội dung các bảng công cụ có thể chạm
+    (``_dau_bang``) TRƯỚC = SAU."""
+    from sqlalchemy import event
+    from sqlalchemy.orm import Session
+
+    from app.scripts import do_menu_thu_ky as cong_cu
+
+    await _mot_can_bo_la_thu_ky(client, seed_lead_dependencies["unit_id"], "l3bc7_ghi")
+    truoc = (await _chup_trang_thai_csdl(), await _dau_bang())
+    dem = {"commit": 0, "flush_ban": 0}
+
+    def _commit(_s):
+        dem["commit"] += 1
+
+    def _flush(s, _ctx):
+        if s.new or s.dirty or s.deleted:
+            dem["flush_ban"] += 1
+
+    event.listen(Session, "after_commit", _commit)
+    event.listen(Session, "after_flush", _flush)
+    try:
+        async with AsyncSessionLocal() as s:
+            ket_luan = await cong_cu.kiem(session=s, enforcer=fastapi_app.state.enforcer)
+    finally:
+        event.remove(Session, "after_commit", _commit)
+        event.remove(Session, "after_flush", _flush)
+    dong = capsys.readouterr().out.splitlines()
+    assert "MENU_THU_KY_OFFICER=co" in dong and ket_luan == "DAT_CHUA_DAU_CUOI", (
+        "phép đo không hợp lệ: lượt không đi qua cổng Thư ký + bộ đánh giá menu", dong)
+    assert dem == {"commit": 0, "flush_ban": 0}, dem
+    sau = (await _chup_trang_thai_csdl(), await _dau_bang())
+    lech = {k: (truoc[0].get(k), sau[0].get(k)) for k in set(truoc[0]) | set(sau[0]) if truoc[0].get(k) != sau[0].get(k)}
+    assert lech == {} and sau[1] == truoc[1], (lech, truoc[1], sau[1])
+
+
+async def test_k_l3b_c7_cong_cu_do_thu_ky_tien_trinh_that_dong_in_dong_va_ma_thoat(client, nam_hien_hanh, seed_lead_dependencies):
+    """Khuôn B23: tiến trình con THẬT (``python -m`` — bồn nuốt chữ lúc nạp, cửa ra ``__main__``, mã thoát). stdout ĐÚNG tám
+    dòng đã biết (mã người ở dòng nào cũng làm lệch), mã thoát 3 (``DAT_CHUA_DAU_CUOI``); dấu PII giả ở MỌI người đang hoạt
+    động không lọt ra stdout lẫn stderr."""
+    await _mot_can_bo_la_thu_ky(client, seed_lead_dependencies["unit_id"], "l3bc7_tt")
+    moc = "mocl3bc7%s" % uuid.uuid4().hex[:10]
+    async with AsyncSessionLocal() as s:
+        async with s.begin():
+            await s.execute(text("UPDATE \"user\" SET full_name = 'Ten ' || :m || ' ' || id WHERE status = 'active'"), {"m": moc})
+            pii = [v for r in (await s.execute(text("SELECT username, email, full_name FROM \"user\" WHERE status = 'active'"))).all()
+                   for v in r if v and len(v) >= 6]
+    assert pii, "phép đo không hợp lệ: không có người đang hoạt động"
+    kq = subprocess.run(
+        [sys.executable, "-m", "app.scripts.do_menu_thu_ky"],
+        cwd=str(GOC_BE), env=_moi_truong_test(), capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=240, stdin=subprocess.DEVNULL,
+    )
+    dong = [d for d in kq.stdout.splitlines() if d.strip()]
+    assert dong == _DONG_DO_THU_KY_MOT_CAN_BO, (kq.returncode, kq.stdout[-2000:], kq.stderr[-2000:])
+    assert kq.returncode == 3, (kq.returncode, kq.stderr[-2000:])
+    for luong in (kq.stdout, kq.stderr):
+        assert moc not in luong and not [v for v in pii if v in luong]
+
+
+async def test_k_l3b_c7_buoc_chi_doc_do_csdl_ep(client, nam_hien_hanh, monkeypatch):
+    """(i)–(iii) chạy trong giao dịch READ ONLY do CSDL ÉP (Codex L3b V4-4), không chỉ do kỷ luật: một câu GHI chen vào bước
+    đọc năm bị PostgreSQL từ chối với SQLSTATE 25006 (``read_only_sql_transaction``) ⇒ ``KHONG_KIEM_DUOC``, mã thoát 1. Câu ghi
+    là ``UPDATE … WHERE false`` (khớp 0 hàng): ngoài giao dịch chỉ đọc nó chạy êm ⇒ không bắt được gì ⇒ ca ĐỎ."""
+    from app.repositories.council_decision_repository import db_error_codes
+    from app.scripts import do_menu_thu_ky as cong_cu
+
+    doc_nam_that = cong_cu.read_current_intake_year_strict
+    bat = []
+
+    async def _chen_cau_ghi(db):
+        try:
+            await db.execute(text("UPDATE system_config SET key = key WHERE false"))
+        except Exception as exc:  # noqa: BLE001 — chỉ đọc SQLSTATE (thuộc tính), không đọc chữ lỗi
+            bat.append(db_error_codes(exc)[0])
+            raise
+        return await doc_nam_that(db)
+
+    monkeypatch.setattr(cong_cu, "read_current_intake_year_strict", _chen_cau_ghi)
+    async with AsyncSessionLocal() as s:
+        ket_luan = await cong_cu.kiem(session=s, enforcer=fastapi_app.state.enforcer)
+    assert bat == ["25006"], bat
+    assert (ket_luan, cong_cu.exit_code(ket_luan)) == ("KHONG_KIEM_DUOC", 1)

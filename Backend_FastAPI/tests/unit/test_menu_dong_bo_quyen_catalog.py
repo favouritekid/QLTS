@@ -956,3 +956,91 @@ def test_k_l3a_8g_cong_cu_canh_bao_dung_lai_build_enforcer_cua_kiem_hop_dong_men
     ham = {n.name: n for n in ast.walk(cay) if isinstance(n, ast.AsyncFunctionDef)}
     goi = [n for n in ast.walk(ham["kiem"]) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "_build_enforcer"]
     assert len(goi) == 1, "kiem() phải dựng enforcer bằng _build_enforcer() của kiem_hop_dong_menu"
+
+
+# ═══════════════ K-L3b-C7 — công cụ đo Thư ký CHỈ ĐỌC ``do_menu_thu_ky`` (owner Q2 = A; kế hoạch L3b bản 2 §6.4) ═══════════
+# Ca thuần ở đây (Tier 5): bảng chân trị ``KET_LUAN`` (mỗi HÀNG một ô), lỗi giữa lượt đo, ghim ``_S6_CLI``. Ca CSDL thật (không
+# ghi, tiến trình thật — dòng in đóng + mã thoát, chỉ đọc do CSDL ép): ``tests/api/test_menu_dong_bo_quyen_api.py`` (Tier 5n).
+_HAI_VAI_CHO = {"manager": True, "officer": True}
+
+
+# Đầu vào mỗi ô chọn sao cho GỠ hàng ấy thì một hàng SAU nó khớp ⇒ ô đỏ (không hàng nào gỡ được mà bảng vẫn xanh).
+@pytest.mark.parametrize(
+    "dau_vao,ket_luan,ma_thoat",
+    [
+        # Hàng 1 — mọi thứ khác ĐẠT, chỉ cờ lỗi bật (gỡ hàng 1 ⇒ ra DAT).
+        (dict(failed=True, year_ok=True, casbin=_HAI_VAI_CHO, secretaries={"manager": 1, "officer": 1},
+              menu={"manager": True, "officer": True}), "KHONG_KIEM_DUOC", 1),
+        # Hàng 2 — năm hiện hành vắng / sai; các bước sau không đo.
+        (dict(year_ok=False), "KHONG_DAT", 2),
+        # Hàng 3 — Casbin chặn Cán bộ, ĐÚNG vai chưa có Thư ký (gỡ hàng 3 ⇒ hàng 5 khớp: DAT_CHUA_DAU_CUOI).
+        (dict(year_ok=True, casbin={"manager": True, "officer": False}, secretaries={"manager": 1, "officer": 0},
+              menu={"manager": True, "officer": None}), "KHONG_DAT", 2),
+        # Hàng 4 — Thư ký Quản lý đang hiệu lực KHÔNG thấy mục, Cán bộ chưa có ai (gỡ hàng 4 ⇒ hàng 5 khớp).
+        (dict(year_ok=True, casbin=_HAI_VAI_CHO, secretaries={"manager": 2, "officer": 0},
+              menu={"manager": False, "officer": None}), "KHONG_DAT", 2),
+        # Hàng 5 — chưa có Thư ký nào (production hôm nay) (gỡ hàng 5 ⇒ hàng 6 khớp: DAT).
+        (dict(year_ok=True, casbin=_HAI_VAI_CHO, secretaries={"manager": 0, "officer": 0},
+              menu={"manager": None, "officer": None}), "DAT_CHUA_DAU_CUOI", 3),
+        # Hàng 6 — cả hai vai có Thư ký và đều thấy mục.
+        (dict(year_ok=True, casbin=_HAI_VAI_CHO, secretaries={"manager": 1, "officer": 3},
+              menu={"manager": True, "officer": True}), "DAT", 0),
+    ],
+    ids=["1-loi-bat-ky", "2-nam-hong", "3-casbin-chan-ca-khi-vai-chua-co-thu-ky", "4-menu-khong-o-thu-ky-dang-hieu-luc",
+         "5-chua-co-thu-ky-nao", "6-dat"],
+)
+def test_k_l3b_c7_bang_chan_tri_ket_luan(dau_vao, ket_luan, ma_thoat):
+    from app.scripts import do_menu_thu_ky as cong_cu
+
+    kl = cong_cu.verdict(cong_cu.Measurement(**dau_vao))
+    assert (kl, cong_cu.exit_code(kl)) == (ket_luan, ma_thoat)
+
+
+class _PhienGiaC7:
+    """Phiên giả — đếm ``rollback()``; công cụ không được đóng phiên do ca đưa vào."""
+
+    def __init__(self):
+        self.rollback_lan = 0
+
+    async def rollback(self):
+        self.rollback_lan += 1
+
+    async def close(self):
+        raise AssertionError("công cụ đóng phiên do ca đưa vào")
+
+
+async def test_k_l3b_c7_loi_o_mot_ung_vien_thi_khong_kiem_duoc(monkeypatch, capsys):
+    """Ứng viên 7 (Quản lý, thấy mục) và 8 (Cán bộ, thấy mục) đo xong, ứng viên 9 NÉM LỖI ⇒ ``KHONG_KIEM_DUOC``, mã thoát 1 —
+    không bao giờ ``DAT`` (nuốt lỗi một ứng viên = đọc thiếu người thành đạt); không in số Thư ký / menu đo DỞ; ``rollback()``
+    sau MỖI giao dịch (bước chỉ đọc + 3 ứng viên), kể cả giao dịch lỗi."""
+    from app.scripts import do_menu_thu_ky as cong_cu
+
+    async def _buoc_chi_doc(session, enforcer, m):
+        m.year_ok = True
+        m.casbin = dict(_HAI_VAI_CHO)
+        return [7, 8, 9]
+
+    async def _buoc_ung_vien(session, user_id, roles_needing_menu):
+        if user_id == 9:
+            raise RuntimeError("giả")
+        return {7: ("manager", True), 8: ("officer", True)}[user_id]
+
+    enforcer_gia = object()
+    monkeypatch.setattr(cong_cu, "_read_only_step", _buoc_chi_doc)
+    monkeypatch.setattr(cong_cu, "_secretary_step", _buoc_ung_vien)
+    monkeypatch.setattr(cong_cu.fastapi_app.state, "enforcer", enforcer_gia, raising=False)
+    phien = _PhienGiaC7()
+    ket_luan = await cong_cu.kiem(session=phien, enforcer=enforcer_gia)
+    assert capsys.readouterr().out.splitlines() == [
+        "NAM=doc_duoc", "CASBIN_MANAGER=cho", "CASBIN_OFFICER=cho", "KET_LUAN=KHONG_KIEM_DUOC",
+    ]
+    assert (ket_luan, cong_cu.exit_code(ket_luan), phien.rollback_lan) == ("KHONG_KIEM_DUOC", 1, 4)
+
+
+def test_k_l3b_c7_cong_cu_do_thu_ky_nam_trong_s6_cli():
+    """Quét S6 (v5) BỎ QUA tệp ``/scripts/`` không có trong ``_S6_CLI``; v6 / v7 chỉ lặp trên ``_S6_CLI``; 8f chỉ xét CLI do
+    deploy gọi (Codex L3b V5-1) ⇒ gỡ công cụ khỏi danh sách thì bộ cũ vẫn XANH — chỉ ca này đỏ. Đường lấy từ CHÍNH mô-đun."""
+    from app.scripts import do_menu_thu_ky as cong_cu
+
+    duong = Path(cong_cu.__file__).resolve().relative_to((GOC_KHO / "Backend_FastAPI").resolve()).as_posix()
+    assert duong in _S6_CLI, (duong, _S6_CLI)
