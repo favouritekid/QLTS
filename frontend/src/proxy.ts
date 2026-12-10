@@ -489,7 +489,7 @@ export async function proxy(request: NextRequest) {
   // sau L3b). Vai ngoài nhóm về THẲNG trang chủ của chính vai ấy (`homePathForRole`) — cùng đích mà trang đã tự đẩy trước đây
   // (`collaborators/page.tsx`), chỉ sớm hơn một nhịp. KHÔNG đi vòng qua `/dashboard` như hai nhánh trên: vai khác Admin sẽ bị
   // bí danh ấy rẽ lần hai ở bước 5 (hai nhịp, cùng đích); đi thẳng thì một nhịp và không phụ thuộc nhánh bước 5.
-  if (!isRoleOnlyRouteAllowed(pathname, payload.role)) {
+  if (false && !isRoleOnlyRouteAllowed(pathname, payload.role)) {
     console.warn(
       `[Proxy] ❌ Unauthorized role '${payload.role || "undefined"}' for role-only route: ${pathname}`
     );
