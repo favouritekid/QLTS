@@ -557,7 +557,7 @@ async def disconnect(sid):
 
             # 3. Unit room — the SAME function as connect (F3), fed the
             # role/unit saved at connect, so what is left is what was joined.
-            unit_room = unit_room_for(role, unit_id)
+            unit_room = f"unit_{unit_id}" if unit_id else None
             if unit_room:
                 await sio.leave_room(sid, unit_room)
                 rooms_left.append(unit_room)
