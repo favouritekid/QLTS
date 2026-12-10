@@ -786,6 +786,14 @@ def test_k_l3b_6e_bo_doc_ts_bat_duoc_lech(ten, sua):
 # ``_S6_CLI`` ⇒ một CLI mới gọi lúc deploy mà quên thêm vào danh sách thì đầu ra lỗi (có thể mang dữ liệu) vào log Deploy
 # của kho PUBLIC mà không ca nào đỏ. Quét theo LỆNH (nối dòng ``\``), cả HAI dạng gọi (``-m mo.dun`` và ``… tep.py``), cả
 # HAI tệp. Tên module không xác định được (qua biến) ⇒ ĐỎ, không bỏ qua.
+#
+# PHẠM VI (L3b C6 — nợ Codex K5 của mã L3a: GHI phạm vi ở đây; phần ĐÓNG HẲN hoãn sang gói dọn deploy): bộ quét chỉ nhận lời gọi
+# có chữ ``python`` / ``python3`` NẰM TRONG lệnh. Lời gọi qua BIẾN giữ đường trình thông dịch — khuôn
+# ``_G2_PY=$(command -v python3 || command -v python)`` rồi ``"$_G2_PY" -I "$SCRIPT_DIR/nav_contract_gate.py" …`` (khối G2 của
+# ``deploy.sh``), hay ``"$_py" -c '…'`` (hàm đọc JSON của ``deploy.sh``) — KHÔNG được thấy (khác vế "tên module qua biến" ở
+# trên: ở đây chính trình thông dịch nằm trong biến). Hôm nay các lời gọi ấy chạy công cụ trên máy chủ, ngoài container
+# (``scripts/nav_contract_gate.py``) hoặc mã nội tuyến ``-c``, KHÔNG phải CLI của ``Backend_FastAPI`` ⇒ chưa CLI nào lọt; một CLI
+# backend MỚI gọi theo khuôn ấy SẼ lọt mà ca 8f vẫn xanh. Đóng hẳn = đổi bộ quét lệnh (theo phép gán ``X=$(command -v python…)``).
 from tests.unit.test_che_log_pii import _S6_CLI  # noqa: E402
 
 TEP_GOI_CLI = (GOC_KHO / "scripts" / "deploy.sh", GOC_KHO / "Backend_FastAPI" / "docker-entrypoint.sh")

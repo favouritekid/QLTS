@@ -26,6 +26,8 @@ Mỗi ca một bất biến (CLAUDE.md §3). Ca thuần (K1, K2, đo thời gian
 * Phương án (a) (owner 05-12): B6b (hằng Admin không thấy = hành vi thật), B23b ×3 (công cụ đòi tập Admin BẰNG ĐÚNG).
 * Mục 10 — phương án A (owner 06-12, Codex L1b lượt 1 K1): B29a / B29b / B29c — năm hiện hành hỏng ⇒ 404 CHỈ với người có
   quyền Casbin mẫu; không có ⇒ 403 như năm đúng — cuối tệp.
+* L3b C6 (kế hoạch L3b bản 2 §8, nợ Codex): K-L3b-503 ×2 — hai nhánh 503 của cổng menu "Văn bản Hội đồng" (không enforcer;
+  route ``/quyen`` đổi hình) — sau khối K-L3a-4c / 4d.
 """
 import hashlib
 import json
@@ -1788,6 +1790,45 @@ async def test_k_l3a_4d_cam_route_quyen_thi_an_muc_du_co_danh_sach_bo_van_bat(cl
     assert co == {"xem_danh_sach_bo": True}, ("phép đo không hợp lệ: cờ phải còn BẬT khi chỉ /quyen bị cấm", co)
     assert VB_HD not in await _menu(client, h)
     assert await _ma(client, _duong_quyen(VB_HD), h) == 403
+
+
+# ── K-L3b-503 (L3b C6, nợ Codex) — hai nhánh 503 của cổng menu "Văn bản Hội đồng" ─────────────────────────────────────
+# Sau L3b danh sách máy chủ là nguồn DUY NHẤT của menu giao diện ⇒ nhánh fail-closed của cổng quan trọng hơn: không xét được
+# quyền (``deps._require_casbin_get_on_data_route``) thì 503 + câu ``MENU_ACCESS_UNAVAILABLE_DETAIL`` — KHÔNG 404 / 403 (giả như
+# "không có quyền") và KHÔNG cho qua. Mỗi ca MỘT nhánh; đối chứng trước: cùng người, cùng đường ⇒ 200.
+async def test_k_l3b_503_cong_van_ban_hoi_dong_khong_co_enforcer(client, seed_lead_dependencies, monkeypatch):
+    _, h = await _dang_nhap(client, "admin", seed_lead_dependencies["unit_id"])
+    duong = _duong_quyen(VB_HD)
+    assert await _ma(client, duong, h) == 200, "đối chứng trước: có enforcer thì Admin qua cổng"
+    monkeypatch.setattr(fastapi_app.state, "enforcer", None)
+    r = await client.get(duong, headers=h)
+    assert (r.status_code, r.json().get("detail")) == (503, deps.MENU_ACCESS_UNAVAILABLE_DETAIL), r.text
+
+
+async def test_k_l3b_503_cong_van_ban_hoi_dong_route_quyen_doi_hinh(client, seed_lead_dependencies, monkeypatch):
+    """Route ``GET …/quyen`` (đích Casbin của cổng) đổi sang hình CÓ tham số đường — dạng trôi nguy hiểm nhất: bỏ phép kiểm hình
+    thì Casbin xét trên một MẪU đường và có thể cho qua lặng lẽ. Cổng phải 503, không đoán đường."""
+    from types import SimpleNamespace
+
+    from app.routers import council_documents
+
+    _, h = await _dang_nhap(client, "admin", seed_lead_dependencies["unit_id"])
+    duong = _duong_quyen(VB_HD)
+    assert await _ma(client, duong, h) == 200, "đối chứng trước: route /quyen đúng hình thì Admin qua cổng"
+    goc = deps.find_catalog_route
+    da_doi = []
+
+    def route_doi_hinh(app, ham):
+        r = goc(app, ham)
+        if ham is council_documents.get_council_document_permissions:
+            da_doi.append(r.path)
+            return SimpleNamespace(path=r.path + "/{bo_id}", methods={"GET"})
+        return r
+
+    monkeypatch.setattr(deps, "find_catalog_route", route_doi_hinh)
+    r = await client.get(duong, headers=h)
+    assert da_doi, "phép đo không hợp lệ: cổng không tra route /quyen qua find_catalog_route"
+    assert (r.status_code, r.json().get("detail")) == (503, deps.MENU_ACCESS_UNAVAILABLE_DETAIL), r.text
 
 
 # ── K-L3a-9 — bốn API quyền tới ĐÚNG handler (không bị route tham số nuốt) ─────────────────────────────────────────────
