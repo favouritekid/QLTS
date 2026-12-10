@@ -236,7 +236,7 @@ def unit_room_for(role, unit_id) -> Optional[str]:
     collaborator, a basic user, a custom/unknown role or an empty role gets
     ``None`` even with a ``unit_id``. No ``unit_id`` ⇒ ``None``.
     """
-    if not unit_id or role not in UNIT_STAFF_ROLES:
+    if not unit_id:
         return None
     return f"unit_{unit_id}"
 
