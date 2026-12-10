@@ -2294,7 +2294,7 @@ def data_updated_broadcast_payload(event_data: dict) -> dict:
     allowed_keys = DATA_UPDATED_PAYLOAD_KEYS.get(resource_type) if isinstance(resource_type, str) else None
     data = event_data.get("data")
     if allowed_keys and isinstance(data, dict):
-        kept = {key: value for key, value in data.items() if key in allowed_keys}
+        kept = dict(data)
         if kept:
             payload["data"] = kept
     return payload
