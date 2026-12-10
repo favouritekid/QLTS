@@ -22,7 +22,6 @@
 "use client"
 
 import { useState } from "react"
-import { isAxiosError } from "axios"
 
 import { PageContainer } from "@/components/layouts/PageContainer"
 import { PageHeader } from "@/components/layouts/PageHeader"
@@ -98,21 +97,8 @@ function parseEditedValue(raw: string): unknown {
   }
 }
 
-/**
- * Máy chủ từ chối vì người gọi KHÔNG phải Admin: 403 + ``error_code = PERMISSION_DENIED`` (thân của ``require_admin``).
- * 403 "phải đổi mật khẩu" mang ``error_code = HTTP_403`` + ``detail.code`` nên KHÔNG khớp — luồng ấy do interceptor
- * (``lib/api/client.ts``) tự đưa người dùng tới form đổi mật khẩu; trang không chen vào.
- */
-function isAdminOnlyDenial(error: unknown): boolean {
-  if (!isAxiosError(error)) return false
-  const response = error.response
-  if (!response || response.status !== 403) return false
-  const body = response.data as { error_code?: unknown } | null | undefined
-  return body?.error_code === "PERMISSION_DENIED"
-}
-
 export default function SystemConfigPage() {
-  const { data, isLoading, isError, error } = useSystemConfigList()
+  const { data, isLoading } = useSystemConfigList()
   const updateMutation = useUpdateSystemConfig()
 
   const [editTarget, setEditTarget] = useState<SystemConfigResponse | null>(null)
@@ -152,27 +138,6 @@ export default function SystemConfigPage() {
     />
   )
 
-  // Nhánh 403 ĐẶT TRƯỚC cả bảng lẫn hộp Sửa (kế hoạch bản 2 V4): sau một lần tải lại bị 403, React Query vẫn giữ ``data``
-  // cũ và hộp Sửa giữ bản nháp riêng — trả sớm ở đây thì không cái nào được vẽ.
-  if (isError && isAdminOnlyDenial(error)) {
-    return (
-      <PageContainer>
-        {header}
-        <Card>
-          <CardContent className="pt-6">
-            <p
-              role="alert"
-              className="text-sm text-muted-foreground"
-              data-testid="system-config-admin-only"
-            >
-              Trang này chỉ dành cho Quản trị viên.
-            </p>
-          </CardContent>
-        </Card>
-      </PageContainer>
-    )
-  }
-
   return (
     <PageContainer>
       {header}
@@ -187,15 +152,7 @@ export default function SystemConfigPage() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          {isError ? (
-            <p
-              role="alert"
-              className="text-sm text-destructive"
-              data-testid="system-config-load-error"
-            >
-              Không tải được tham số hệ thống. Vui lòng thử lại.
-            </p>
-          ) : isLoading ? (
+          {isLoading ? (
             <div className="space-y-2" data-testid="system-config-loading">
               <Skeleton className="h-10 w-full" />
               <Skeleton className="h-10 w-full" />
