@@ -15,7 +15,7 @@ import { ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useNavigation } from "@/hooks/useNavigation";
 import { useVisibleNavigation } from "@/hooks/useVisibleNavigation";
-import { isPathShownInMenu } from "@/lib/navigation/visibility";
+import { isPathVisible, navTargetOf } from "@/lib/navigation/visibility";
 
 interface BreadcrumbsProps {
   className?: string;
@@ -43,7 +43,7 @@ export function Breadcrumbs({ className }: BreadcrumbsProps) {
       {breadcrumbs.map((crumb, index) => {
         const isLast = index === breadcrumbs.length - 1;
         const isHome = index === 0 && crumb.path === HOME_CRUMB_PATH;
-        const linkable = isHome || isPathShownInMenu(crumb.path, navigation, role);
+        const linkable = isHome || isPathVisible(navTargetOf(crumb.path), navigation, role);
 
         return (
           <div
