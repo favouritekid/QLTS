@@ -32,7 +32,7 @@ from fastapi import APIRouter, Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import database, models
-from app.core.deps import require_admin
+from app.core.deps import get_current_active_user, require_admin
 from app.core.rate_limits import RateLimits, limiter
 from app.schemas.navigation import MenuItemAccess
 from app.schemas.system_config import (
@@ -80,6 +80,18 @@ async def get_system_config_menu_access(
     _user: models.User = Depends(require_admin),
 ) -> MenuItemAccess:
     return MenuItemAccess(academic_year=None)
+
+
+@router.get("/export", response_model=SystemConfigListResponse)
+async def export_system_config(
+    db: AsyncSession = Depends(database.get_db),
+    _user: models.User = Depends(get_current_active_user),
+):
+    rows = await SystemConfigService(db).list_all()
+    return SystemConfigListResponse(
+        total=len(rows),
+        items=[SystemConfigResponse.model_validate(r) for r in rows],
+    )
 
 
 @router.get("/{key}", response_model=SystemConfigResponse)
