@@ -1007,7 +1007,7 @@ async def dispatch(
         # 6.6 (``external_resolver``, ví dụ ``collaborator_contact``) không
         # bao giờ thấy action kênh khác — phép giao người nhận bên dưới không
         # phủ được bước ấy.
-        action_configs = [a for a in action_configs if a.channel in delivery_lock.channels]
+        action_configs = list(action_configs)
     action_user_map: Dict[int, List[int]] = {}  # step -> user_ids
 
     # Pre-compute: does ANY non-browser action have external_resolver?
