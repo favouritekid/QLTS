@@ -433,7 +433,7 @@ async def create_collaborator(
 
     # H1 — owner câu 3 = B: CHỈ Cán bộ đề xuất (kết quả luôn ``pending``) mới báo người duyệt. Quản lý tạo cũng ra ``pending``
     # nhưng KHÔNG báo; Admin tạo ⇒ ``active`` ⇒ không có gì để duyệt.
-    if created_by.role == UserRole.OFFICER and collaborator.status == "pending":
+    if created_by.role in (UserRole.OFFICER, UserRole.MANAGER) and collaborator.status == "pending":
         return collaborator, _queue_ctv_proposed(db, collaborator, created_by)
     return collaborator, None
 
