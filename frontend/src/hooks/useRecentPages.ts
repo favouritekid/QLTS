@@ -7,7 +7,7 @@ import { useState, useEffect, useCallback, useMemo } from "react";
 import { usePathname } from "next/navigation";
 import { useVisibleNavigation } from "@/hooks/useVisibleNavigation";
 import { getExactRouteConfig } from "@/lib/navigation/routes";
-import { findNavLabel, isPathShownInMenu } from "@/lib/navigation/visibility";
+import { findNavLabel, isPathVisible, navTargetOf } from "@/lib/navigation/visibility";
 
 const STORAGE_KEY = "recent-pages";
 const MAX_RECENT_ITEMS = 5;
@@ -255,7 +255,7 @@ export function useRecentPages(maxItems: number = MAX_RECENT_ITEMS): UseRecentPa
   const accessibleRecentPages = useMemo(
     () =>
       recentPages
-        .filter((page) => isPathShownInMenu(page.path, visibleNavigation, role))
+        .filter((page) => isPathVisible(navTargetOf(page.path), visibleNavigation, role))
         .map((page) => {
           const label = knownPathLabel(page.path);
           return label && label !== page.label ? { ...page, label } : page;
