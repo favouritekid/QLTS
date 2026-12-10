@@ -17,8 +17,9 @@
  * (f) Không chữ tiếng Anh bị cấm trong nhãn / tên nhóm (giữ "Lead", "KPI", "SMS", "CTV", "THCS" — R120 H0).
  * (g) H11: "Cài đặt tài khoản" (`/settings`) KHÔNG ở thanh bên; lối vào vẫn còn ở menu góc người dùng (`NavUser`).
  * F-L3b-3: Thư ký Hội đồng — máy chủ trả bản chụp + `/quota-tables` cho Quản lý / Cán bộ ⇒ hiện "Bảng chỉ tiêu năm" (23 / 7).
- * F-L3b-8: vai lạ `vai_tu_tao`, máy chủ trả cả bản kê ⇒ thấy ĐÚNG các mục ngoài `/admin…`, `/finance…`, `/dashboard` (thay ca "vai
- *          lạ fail-closed" cũ — hành vi mới có chủ ý, kế hoạch §2.2 V4).
+ * F-L3b-8: vai lạ `vai_tu_tao`, máy chủ trả cả bản kê ⇒ thấy ĐÚNG các mục ngoài `/admin…`, `/finance…`, `/dashboard` và ngoài
+ *          "CTV của tôi" (chỉ Cán bộ — mảnh thứ tư của lớp đường, NỢ-1 sau L3b) (thay ca "vai lạ fail-closed" cũ — hành vi mới có
+ *          chủ ý, kế hoạch §2.2 V4).
  *
  * Bảng "mục bị CẤM theo vai" (R126) không còn ở giao diện: bất biến "giao diện không hiện thứ máy chủ không trả" là F-L3b-9 (bốn
  * tệp test lối menu); bảng cấm viết tay còn MỘT bản ở máy chủ (`app/core/menu_bi_cam_theo_vai.py`, khoá với bản chụp bằng 6c).
@@ -362,9 +363,12 @@ describe("F-L3b-3 — Thư ký: máy chủ trả bản chụp + /quota-tables ch
 
 // ─────────────────────────────── F-L3b-8 — vai lạ ───────────────────────────────
 describe("F-L3b-8 — vai lạ (vai tự tạo ngoài sáu vai chuẩn)", () => {
-  it("máy chủ trả CẢ bản kê ⇒ thấy ĐÚNG các mục ngoài /admin…, /finance…, /dashboard", async () => {
+  it("máy chủ trả CẢ bản kê ⇒ thấy ĐÚNG các mục ngoài /admin…, /finance…, /dashboard và ngoài 'CTV của tôi' (chỉ Cán bộ)", async () => {
     // Hành vi MỚI có chủ ý (kế hoạch §2.2 V4): giao diện không còn luật vai theo mục ⇒ vai lạ thấy đúng phần máy chủ trả trừ khu
     // cổng vào trang đẩy đi. Production hôm nay chỉ có sáu vai chuẩn (phiếu đọc 03-12). Muốn vai lạ thấy 0 mục ⇒ việc của máy chủ.
+    // NỢ-1 sau L3b: "CTV của tôi" (`/dashboard/officer/collaborators`) thành mảnh thứ tư của lớp đường (chỉ Cán bộ) — cổng vào trang
+    // đẩy vai lạ về `/profile` nên mục ấy KHÔNG còn hiện dù máy chủ (giả) trả (trước đây hiện rồi bấm vào bị trang đẩy đi). Máy chủ
+    // THẬT chưa bao giờ trả mục này cho vai khác Cán bộ (`require_own_collaborators_menu_access`) ⇒ sáu vai chuẩn không đổi.
     expect(await thanhBen("vai_tu_tao", MOI_HREF_BAN_KE)).toEqual([
       "/dashboard/officer",
       "/ctv",
@@ -377,7 +381,6 @@ describe("F-L3b-8 — vai lạ (vai tự tạo ngoài sáu vai chuẩn)", () => 
       "/reopen-requests",
       "/quota-tables",
       "/review-sessions",
-      "/dashboard/officer/collaborators",
       "/reports/admission-overview",
     ])
   })

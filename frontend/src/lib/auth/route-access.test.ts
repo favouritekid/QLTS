@@ -6,12 +6,23 @@
  *  (1) BẢNG CHÂN TRỊ VIẾT TAY ghim hành vi hôm nay (phép `startsWith` thô): sửa ngay hàm chung (vd `p === "/admin" ||
  *      p.startsWith("/admin/")`) thì menu và proxy đổi CÙNG LÚC ⇒ vế (2) vẫn xanh — chỉ bảng này đỏ (Codex V1-1, M-5c);
  *  (2) HÀNH VI ở ĐẦU RA của menu: nhóm menu tổng hợp = mọi `href` bản kê + đường dò (`/admin`, `/administrator`, `/finance`,
- *      `/financex`, `/dashboard`, `/dashboard/officer`); với 6 vai + vai lạ + không vai: mục còn sau `filterNavigationByPath` ⇔
+ *      `/financex`, `/dashboard`, `/dashboard/officer`, `/dashboard/officer/collaborators/x`, `/dashboard/officer/collaboratorsx`);
+ *      với 6 vai + vai lạ + không vai: mục còn sau `filterNavigationByPath` ⇔
  *      `proxy()` THẬT không đẩy đi. Menu tự viết lớp riêng (vd `startsWith("/admin/")`) ⇒ đường dò `/admin` lệch ⇒ đỏ (M-5a);
  *  (3) TĨNH: `proxy.ts` và `lib/navigation/visibility.ts` import từ `lib/auth/route-access`; KHÔNG tệp nguồn nào khác so tiền tố
  *      `/admin` / `/finance` bằng `startsWith` — kể cả dạng gián tiếp (mảng tiền tố + `.some(r => p.startsWith(r))`, hằng chuỗi)
  *      — proxy giữ bản chép riêng y hệt thì (1), (2) đều xanh, chỉ vế này đỏ (M-5b). Khoá chuỗi hợp lệ (`"/admin"` làm khoá
  *      bảng bí danh ở `visibility.ts`, `href: "/admin"` ở `PipelineClient.tsx`) không bị tính: chúng không đi vào `startsWith`.
+ *
+ * NỢ-1 sau L3b (Codex rà mã L3b): luật "chỉ Cán bộ" của "CTV của tôi" (`/dashboard/officer/collaborators`) từng nằm RIÊNG trong
+ * trang — ngoài lớp đường và ngoài proxy ⇒ vế (2) không thấy. Nay là mảnh thứ tư của lớp đường (bảng `ROLE_ONLY_ROUTES`). Bảng chân
+ * trị viết tay của mảnh này (hàm `isRoleOnlyRouteAllowed` và `canRoleOpenPath`, cả claim không phải chuỗi) nằm trong vế (1); đường
+ * dò ranh giới (trang con, đường dán liền) nằm trong vế (2). Ba vế mới:
+ *  (4) hằng đường của mã khớp mục bản kê thật và có trang thật (không trôi khỏi bản kê);
+ *  (5) KHOÁ BẰNG với bản chụp máy chủ (CLAUDE.md §7 — luật còn một bản ở `deps.require_own_collaborators_menu_access`): với MỖI
+ *      dòng bản chụp, lớp đường mở đường này ⇔ máy chủ trả mục này cho dòng ấy. Lớp đường cho thêm một vai ⇒ đỏ;
+ *  (6) proxy THẬT: vai ngoài Cán bộ về đúng TRANG CHỦ của vai ấy — cùng đích mà trang tự đẩy trước đây (bảng viết tay).
+ *  Trang `collaborators/page.tsx` không còn luật riêng: khoá ở `page.mot-nguon.test.ts` cùng thư mục.
  */
 import fs from "node:fs"
 import path from "node:path"
@@ -23,9 +34,10 @@ import { describe, expect, it } from "vitest"
 import { navigationConfig } from "@/lib/config/navigation"
 import { filterNavigationByPath, flattenNavigation } from "@/lib/navigation/visibility"
 import { proxy } from "@/proxy"
+import { DONG_CHUP, hrefChup, vaiCuaDong } from "@/test/menu-chup-may-chu"
 import type { NavGroup } from "@/types/navigation"
 
-import { canRoleOpenPath, isAdminRoute, isFinanceRoute } from "./route-access"
+import { OFFICER_COLLABORATORS_PATH, canRoleOpenPath, isAdminRoute, isFinanceRoute, isRoleOnlyRouteAllowed } from "./route-access"
 
 // ─────────────────────────────── (1) bảng chân trị viết tay ───────────────────────────────
 describe("F-L3b-5 (1) bảng chân trị viết tay — ghim phép startsWith thô của hôm nay", () => {
@@ -67,6 +79,21 @@ describe("F-L3b-5 (1) bảng chân trị viết tay — ghim phép startsWith th
     ["/dashboard", "officer", false],
     ["/dashboard/officer", "officer", true],
     ["/dashboard/officer/collaborators", "officer", true],
+    // NỢ-1 (mảnh thứ tư): "CTV của tôi" CHỈ Cán bộ — mọi vai khác, vai lạ, không vai, chữ hoa lệch đều đóng.
+    ["/dashboard/officer/collaborators", "admin", false],
+    ["/dashboard/officer/collaborators", "manager", false],
+    ["/dashboard/officer/collaborators", "accountant", false],
+    ["/dashboard/officer/collaborators", "collaborator", false],
+    ["/dashboard/officer/collaborators", "user", false],
+    ["/dashboard/officer/collaborators", "vai_tu_tao", false],
+    ["/dashboard/officer/collaborators", null, false],
+    ["/dashboard/officer/collaborators", undefined, false],
+    ["/dashboard/officer/collaborators", "", false],
+    ["/dashboard/officer/collaborators", "OFFICER", false],
+    // so ĐÚNG đường: trang con / đường dán liền / đường cha KHÔNG thuộc luật này (Quản lý mở được như trước).
+    ["/dashboard/officer/collaborators/x", "manager", true],
+    ["/dashboard/officer/collaboratorsx", "manager", true],
+    ["/dashboard/officer", "manager", true],
     ["/quota-tables", "officer", true],
     ["/ctv", "collaborator", true],
     ["/leads", "vai_tu_tao", true],
@@ -78,6 +105,22 @@ describe("F-L3b-5 (1) bảng chân trị viết tay — ghim phép startsWith th
     ["/dashboard", "", false],
   ] as const)("canRoleOpenPath(%s, %s) = %s", (duong, vai, mong) => {
     expect(canRoleOpenPath(duong, vai)).toBe(mong)
+  })
+
+  // NỢ-1: hàm riêng của mảnh thứ tư (proxy gọi thẳng nó với claim `role` CHƯA xác thực kiểu) — claim không phải chuỗi ⇒ đóng;
+  // tên vai trùng thuộc tính kế thừa (`constructor`) ⇒ đóng; đường ngoài bảng ⇒ luôn mở, kể cả không vai.
+  it.each<[string, unknown, boolean]>([
+    ["/dashboard/officer/collaborators", "officer", true],
+    ["/dashboard/officer/collaborators", "manager", false],
+    ["/dashboard/officer/collaborators", ["officer"], false],
+    ["/dashboard/officer/collaborators", 5, false],
+    ["/dashboard/officer/collaborators", undefined, false],
+    ["/dashboard/officer/collaborators", "constructor", false],
+    ["/dashboard/officer/collaborators/x", "manager", true],
+    ["/leads", "constructor", true],
+    ["/leads", undefined, true],
+  ])("isRoleOnlyRouteAllowed(%s, %j) = %s", (duong, vai, mong) => {
+    expect(isRoleOnlyRouteAllowed(duong, vai)).toBe(mong)
   })
 })
 
@@ -106,7 +149,18 @@ async function proxyChoQua(role: string | null, duong: string): Promise<boolean>
   return (await proxy(req)).headers.get("location") === null
 }
 
-const DUONG_DO = ["/admin", "/administrator", "/finance", "/financex", "/dashboard", "/dashboard/officer"]
+// Hai đường dò sau (NỢ-1) canh RANH GIỚI của mảnh thứ tư: trang con và đường dán liền KHÔNG thuộc luật "chỉ Cán bộ" ở CẢ HAI phía —
+// proxy đổi sang so tiền tố mà lớp đường vẫn so đúng đường (hay ngược lại) ⇒ đường dò lệch ⇒ vế (2) đỏ.
+const DUONG_DO = [
+  "/admin",
+  "/administrator",
+  "/finance",
+  "/financex",
+  "/dashboard",
+  "/dashboard/officer",
+  "/dashboard/officer/collaborators/x",
+  "/dashboard/officer/collaboratorsx",
+]
 const MOI_DUONG = [...new Set([...flattenNavigation(navigationConfig.groups).map((i) => i.href), ...DUONG_DO])]
 const NHOM_TONG_HOP: NavGroup[] = [{ title: "Tổng hợp", items: MOI_DUONG.map((href) => ({ label: href, href })) }]
 const DANH_TINH: ReadonlyArray<string | null> = [
@@ -121,7 +175,7 @@ const DANH_TINH: ReadonlyArray<string | null> = [
 ]
 
 describe("F-L3b-5 (2) mục còn sau filterNavigationByPath ⇔ proxy() thật không đẩy đi", () => {
-  it("neo: nhóm tổng hợp đủ bản kê (54) + 6 đường dò, không trùng", () => {
+  it("neo: nhóm tổng hợp đủ bản kê (54) + 8 đường dò (3 đường dò trùng mục bản kê), không trùng", () => {
     expect(MOI_DUONG.length).toBe(flattenNavigation(navigationConfig.groups).length + DUONG_DO.length - 3)
     expect(new Set(MOI_DUONG).size).toBe(MOI_DUONG.length)
     for (const d of DUONG_DO) expect(MOI_DUONG).toContain(d)
@@ -146,6 +200,61 @@ describe("F-L3b-5 (2) mục còn sau filterNavigationByPath ⇔ proxy() thật k
     const conLai = flattenNavigation(filterNavigationByPath(NHOM_TONG_HOP, "officer")).map((i) => i.href)
     expect(conLai).toContain("/dashboard/officer")
     expect(conLai).not.toContain("/admin")
+  })
+})
+
+// ─────────────────────────────── (4)–(6) NỢ-1: luật "chỉ Cán bộ" của "CTV của tôi" ───────────────────────────────
+/** Viết TAY (không đọc từ `OFFICER_COLLABORATORS_PATH`): hằng của mã mà đổi đường thì ca (4) đỏ chứ không trôi theo. */
+const CTV_CUA_TOI = "/dashboard/officer/collaborators"
+
+/** Đích chuyển hướng (pathname) của proxy THẬT; `null` = proxy cho đi tiếp. */
+async function proxyDiDen(role: string | null, duong: string): Promise<string | null> {
+  const req = new NextRequest(new URL(duong, BASE))
+  req.cookies.set("access_token", maThongHanh(role))
+  const dich = (await proxy(req)).headers.get("location")
+  return dich === null ? null : new URL(dich, BASE).pathname
+}
+
+describe("NỢ-1 (4) hằng đường của mã khớp mục bản kê thật", () => {
+  it("OFFICER_COLLABORATORS_PATH = đường viết tay, là href của đúng MỘT mục bản kê và có trang thật", () => {
+    expect(OFFICER_COLLABORATORS_PATH).toBe(CTV_CUA_TOI)
+    expect(flattenNavigation(navigationConfig.groups).filter((i) => i.href === CTV_CUA_TOI)).toHaveLength(1)
+    expect(fs.existsSync(path.resolve(__dirname, `../../app/(dashboard)${CTV_CUA_TOI}/page.tsx`))).toBe(true)
+  })
+})
+
+// (5) KHOÁ BẰNG (CLAUDE.md §7): luật "chỉ Cán bộ" có HAI bản — lớp đường này và cổng máy chủ (`require_own_collaborators_menu_access`;
+// bản chụp TS `menu-chup-may-chu.ts` chép bản chụp máy chủ, khoá từng dòng bằng ca K-L3b-6e). Hai bản phải nói CÙNG một điều với từng
+// dòng: lớp đường mở đường này ⇔ máy chủ trả mục này.
+describe("NỢ-1 (5) lớp đường ≡ bản chụp máy chủ cho mục 'CTV của tôi' (mỗi dòng bản chụp)", () => {
+  it("neo: ĐÚNG một dòng bản chụp có mục này và đó là Cán bộ (không thì ca dưới có thể xanh rỗng)", () => {
+    expect([...DONG_CHUP].filter((dong) => hrefChup(dong).includes(CTV_CUA_TOI))).toEqual(["officer"])
+  })
+
+  it.each([...DONG_CHUP])("dòng %s: lớp đường mở 'CTV của tôi' ⇔ máy chủ trả mục này cho dòng", (dong) => {
+    expect(canRoleOpenPath(CTV_CUA_TOI, vaiCuaDong(dong))).toBe(hrefChup(dong).includes(CTV_CUA_TOI))
+  })
+})
+
+// (6) proxy THẬT. Bảng đích VIẾT TAY, trùng bảng của `page.trang-mac-dinh.test.ts` (đích mà TRANG tự đẩy trước NỢ-1): hành vi thấy
+// được của mỗi vai khi mở thẳng đường này KHÔNG đổi — chỉ đổi nơi đẩy (proxy, sớm hơn một nhịp, theo vai trong mã thông hành).
+describe("NỢ-1 (6) proxy THẬT: mở thẳng /dashboard/officer/collaborators", () => {
+  it.each<[string | null, string | null]>([
+    ["officer", null],
+    ["admin", "/dashboard"],
+    ["manager", "/dashboard/officer"],
+    ["accountant", "/finance"],
+    ["collaborator", "/ctv"],
+    ["user", "/notifications"],
+    ["vai_tu_tao", "/profile"],
+    [null, "/profile"],
+  ])("danh tính %s ⇒ đích %s (null = cho đi tiếp)", async (vai, den) => {
+    expect(await proxyDiDen(vai, CTV_CUA_TOI)).toBe(den)
+  })
+
+  it("đối chứng: nhánh mới không chặn quá tay — Quản lý vẫn vào /dashboard/officer và trang con /dashboard/officer/collaborators/x", async () => {
+    expect(await proxyDiDen("manager", "/dashboard/officer")).toBeNull()
+    expect(await proxyDiDen("manager", `${CTV_CUA_TOI}/x`)).toBeNull()
   })
 })
 

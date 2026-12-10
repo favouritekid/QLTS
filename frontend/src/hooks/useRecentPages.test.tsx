@@ -15,7 +15,9 @@ import { DONG_CHUP, hrefChup, vaiCuaDong } from "@/test/menu-chup-may-chu"
 import { choNhip, choTruyVanXong, ganTrangGanDay, mocMenuTheoVai, taoWrapper, taoWrapperVaQc } from "@/test/navigation-test-helpers"
 import { server } from "@/test/mocks/server"
 
+import { useNavPathGate } from "./useNavPathGate"
 import { useRecentPages } from "./useRecentPages"
+import { useVisibleNavigation } from "./useVisibleNavigation"
 
 const authState: { user: { id: number; username: string; role: string } | null } = { user: null }
 vi.mock("@/hooks/useAuth", () => ({ useAuth: () => ({ user: authState.user }) }))
@@ -137,5 +139,81 @@ describe("F-L3b-9 — trang gần đây không hiện lại mục máy chủ KH�
     await waitFor(() => expect(duong(result)).toContain(duocPhep))
     await choTruyVanXong(qc, waitFor)
     expect(duong(result)).toEqual([duocPhep])
+  })
+})
+
+// NỢ-2 sau L3b (Codex rà mã L3b) — "Gần đây" gọi CÙNG hàm với cổng lối tắt (`isPathShownInMenu`: lớp đường trên ĐƯỜNG GỐC rồi mục
+// sở hữu đích hiệu lực). Trước đây chỉ làm nửa sau trên đường lưu ⇒ không xét đường gốc như D9. Ca then chốt là bí danh
+// `/admin/quota-tables` → `/quota-tables` (trỏ RA NGOÀI khu quản trị).
+//
+// Biến thể phá dự kiến: về lại `isPathVisible(page.path, …)` ⇒ ca "Admin" và "≡ cổng lối tắt" (hàng admin, manager Thư ký) ĐỎ;
+// `isPathVisible(navTargetOf(page.path), …)` (có bí danh, KHÔNG lớp đường gốc) ⇒ ca "Cán bộ là Thư ký" và "≡ cổng lối tắt"
+// (hàng officer Thư ký) ĐỎ.
+describe("NỢ-2 — 'Gần đây' dùng đúng cổng của menu (lớp đường trên ĐƯỜNG GỐC, như D9)", () => {
+  it("Cán bộ là Thư ký (máy chủ trả /quota-tables): /admin/quota-tables (đường gốc trong khu quản trị) KHÔNG hiện lại; /quota-tables hiện", async () => {
+    mocMenuTheoVai("officer", ["/quota-tables"])
+    ganTrangGanDay(["/admin/quota-tables", "/quota-tables", "/leads/7"])
+    authState.user = vai("officer")
+    const { wrapper, qc } = taoWrapperVaQc()
+    const { result } = renderHook(() => useRecentPages(), { wrapper })
+    await waitFor(() => expect(duong(result)).toContain("/quota-tables"))
+    await choTruyVanXong(qc, waitFor)
+    expect(duong(result)).toEqual(["/quota-tables", "/leads/7"])
+  })
+
+  it("đối chứng: Admin (đường gốc trong khu của họ) ⇒ /admin/quota-tables HIỆN — đích bí danh /quota-tables đang hiện, y như cổng lối tắt", async () => {
+    mocMenuTheoVai("admin")
+    ganTrangGanDay(["/admin/quota-tables", "/leads/7"])
+    authState.user = vai("admin")
+    const { wrapper, qc } = taoWrapperVaQc()
+    const { result } = renderHook(() => useRecentPages(), { wrapper })
+    await waitFor(() => expect(duong(result)).toContain("/leads/7"))
+    await choTruyVanXong(qc, waitFor)
+    expect(duong(result)).toEqual(["/admin/quota-tables", "/leads/7"])
+  })
+
+  // Khoá "≡ cổng": đường lưu trong "Gần đây" hiện ⇔ `useNavPathGate()` (cùng lần dựng hook, cùng danh sách) cho qua. Kho đường dò:
+  // MỌI href bản kê, trang con của chúng, các khoá bảng bí danh, trang tài khoản, đường lạ. Neo: kho có cả đường hiện lẫn ẩn.
+  const KHO_DUONG = [
+    ...new Set([
+      ...flattenNavigation(navigationConfig.groups).flatMap((m) => [m.href, `${m.href}/12`]),
+      "/admin",
+      "/admin/quota-tables",
+      "/admin/quota-tables/5",
+      "/finance/fees",
+      "/finance/payments",
+      "/reports/admissions-weekly",
+      "/settings",
+      "/settings/sessions",
+      "/profile",
+      "/administrator",
+      "/dashboard/officer/collaborators/x",
+      "/khong-co-muc",
+    ]),
+  ]
+  const HANG_DO: ReadonlyArray<readonly [dong: string, them: readonly string[]]> = [
+    ...DONG_CHUP.map((d) => [d, []] as const),
+    ["officer", ["/quota-tables"]],
+    ["manager", ["/quota-tables"]],
+  ]
+
+  it.each(HANG_DO)("dòng %s (máy chủ trả thêm %j): 'Gần đây' hiện ĐÚNG những đường mà cổng lối tắt cho qua", async (dong, them) => {
+    mocMenuTheoVai(dong, them)
+    ganTrangGanDay(KHO_DUONG)
+    authState.user = vai(vaiCuaDong(dong))
+    const { wrapper, qc } = taoWrapperVaQc()
+    const { result } = renderHook(
+      () => ({ gan: useRecentPages(), canGo: useNavPathGate(), menu: useVisibleNavigation() }),
+      { wrapper },
+    )
+    await waitFor(() => expect(result.current.menu.permission.status).toBe("ready"))
+    await choTruyVanXong(qc, waitFor)
+    const hien = new Set(result.current.gan.recentPages.map((p) => p.path))
+    const lech = KHO_DUONG.filter((p) => hien.has(p) !== result.current.canGo(p))
+    expect(lech, `${dong}: đường lưu lệch giữa "Gần đây" và cổng lối tắt`).toEqual([])
+    // neo chống xanh rỗng: cùng một lần dựng, cổng cho qua một phần và chặn một phần của kho
+    const choQua = KHO_DUONG.filter((p) => result.current.canGo(p))
+    expect(choQua.length, dong).toBeGreaterThan(0)
+    expect(choQua.length, dong).toBeLessThan(KHO_DUONG.length)
   })
 })

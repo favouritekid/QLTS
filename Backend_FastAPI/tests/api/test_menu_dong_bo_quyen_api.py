@@ -2078,6 +2078,11 @@ async def _chup_trang_thai_csdl() -> dict:
     return ra
 
 
+def _lech_chup(truoc: dict, sau: dict) -> dict:
+    """Khoá nào của hai bản chụp (``_chup_trang_thai_csdl``) khác nhau ⇒ ``{khoá: (trước, sau)}``; rỗng = không lệch."""
+    return {k: (truoc.get(k), sau.get(k)) for k in set(truoc) | set(sau) if truoc.get(k) != sau.get(k)}
+
+
 async def test_k_l3b_c7_cong_cu_do_thu_ky_khong_ghi_csdl(client, nam_hien_hanh, seed_lead_dependencies, capsys):
     """CÙNG tiến trình (khuôn B25 / K-L3a-8a; Codex L3b V4-4): móc ``after_commit`` / ``after_flush`` toàn cục bắt cả
     ``commit()`` RỖNG; số hàng + ``max(id)`` MỌI bảng, ``last_value`` MỌI sequence và nội dung các bảng công cụ có thể chạm
@@ -2111,7 +2116,7 @@ async def test_k_l3b_c7_cong_cu_do_thu_ky_khong_ghi_csdl(client, nam_hien_hanh, 
         "phép đo không hợp lệ: lượt không đi qua cổng Thư ký + bộ đánh giá menu", dong)
     assert dem == {"commit": 0, "flush_ban": 0}, dem
     sau = (await _chup_trang_thai_csdl(), await _dau_bang())
-    lech = {k: (truoc[0].get(k), sau[0].get(k)) for k in set(truoc[0]) | set(sau[0]) if truoc[0].get(k) != sau[0].get(k)}
+    lech = _lech_chup(truoc[0], sau[0])
     assert lech == {} and sau[1] == truoc[1], (lech, truoc[1], sau[1])
 
 
@@ -2137,6 +2142,45 @@ async def test_k_l3b_c7_cong_cu_do_thu_ky_tien_trinh_that_dong_in_dong_va_ma_tho
     assert kq.returncode == 3, (kq.returncode, kq.stderr[-2000:])
     for luong in (kq.stdout, kq.stderr):
         assert moc not in luong and not [v for v in pii if v in luong]
+
+
+async def test_k_l3b_c7_cong_cu_do_thu_ky_tien_trinh_that_khong_ghi_csdl(client, nam_hien_hanh, seed_lead_dependencies):
+    """NỢ-4 sau L3b (Codex rà mã L3b): ca "không ghi" ở trên gọi ``kiem()`` CÙNG tiến trình — truyền phiên và bộ thực thi Casbin
+    của chính ca, nên KHÔNG đi qua đường chỉ tiến trình thật có: ``main()`` → ``kiem(session=None)`` tự dựng bộ thực thi từ
+    ``casbin_rule``, mở phiên riêng, rồi ``engine.dispose()``. Ghi nào ở các nhánh ấy (hay ở ``main()``) lọt qua ca cùng tiến trình.
+    Ở đây chạy ``python -m app.scripts.do_menu_thu_ky`` THẬT và bọc bản chụp CSDL quanh nó: số hàng + ``max(id)`` MỌI bảng,
+    ``last_value`` MỌI sequence, nội dung các bảng công cụ có thể chạm (``_dau_bang``) TRƯỚC = SAU — đo từ phiên RIÊNG của ca.
+    Điều kiện hợp lệ của phép đo (không thì "trước = sau" xanh rỗng khi tiến trình con chết sớm hoặc chạy dở): mã thoát 3 VÀ stdout
+    ĐÚNG bộ tám dòng chuẩn ``_DONG_DO_THU_KY_MOT_CAN_BO`` (cùng thước với ca ``…_dong_in_dong_va_ma_thoat`` ngay trên) — không chỉ
+    dòng cuối: một tiến trình in thiếu bước đo vẫn có thể thoát 3 với dòng cuối đúng (Codex rà mã nợ L3b, V3).
+
+    Thông báo ``assert`` KHÔNG kèm stdout / stderr thô (khi lỗi chúng có thể mang PII — khoá tĩnh ``test_che_log_pii`` quét ``app/``
+    và CLI, không quét thông báo pytest này): chỉ mã thoát, số dòng, tên khoá của dòng chuẩn còn thiếu, số dòng lạ.
+
+    Giới hạn ĐÃ BIẾT của phép đo (không đo, ghi lại cho khỏi đọc quá): (1) ``UPDATE`` ở bảng NGOÀI sáu bảng băm của ``_dau_bang``
+    mà không đổi số hàng và ``max(id)`` thì lọt; (2) thay một hàng bằng hàng khác giữ nguyên số hàng + ``max(id)`` ở bảng ngoài
+    sáu bảng ấy cũng lọt; (3) sequence đổi trạng thái mà giữ ``last_value`` (vd ``setval(…, false)``) không thấy; (4) ghi rồi hoàn
+    tác trong CÙNG một giao dịch của tiến trình con không ai thấy được. Sáu bảng băm = bốn bảng công cụ đọc / khoá (``user``,
+    ``casbin_rule``, ``system_config``, ``admission_review_secretary_grant``) cộng hai bảng nhật ký. CHƯA mở rộng bảng băm: mã công
+    cụ không có câu ghi nào; ``deps.navigation_permissions`` chạy thêm các cổng phụ thuộc của route (có thể ĐỌC bảng khác, chưa rà
+    từng cổng) — nếu sau này thấy một cổng ghi, thêm bảng ấy vào ``_dau_bang`` rồi mới dựa vào ca này."""
+    await _mot_can_bo_la_thu_ky(client, seed_lead_dependencies["unit_id"], "l3bc7_tt_ghi")
+    truoc = (await _chup_trang_thai_csdl(), await _dau_bang())
+    kq = subprocess.run(
+        [sys.executable, "-m", "app.scripts.do_menu_thu_ky"],
+        cwd=str(GOC_BE), env=_moi_truong_test(), capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=240, stdin=subprocess.DEVNULL,
+    )
+    sau = (await _chup_trang_thai_csdl(), await _dau_bang())
+    dong = [d for d in kq.stdout.splitlines() if d.strip()]
+    khoa_thieu = [d.split("=", 1)[0] for d in _DONG_DO_THU_KY_MOT_CAN_BO if d not in dong]  # từ HẰNG của ca, không phải từ đầu ra
+    so_dong_la = len([d for d in dong if d not in _DONG_DO_THU_KY_MOT_CAN_BO])  # chỉ ĐẾM, không in nội dung
+    assert kq.returncode == 3 and dong == _DONG_DO_THU_KY_MOT_CAN_BO, (
+        "phép đo không hợp lệ: tiến trình thật không chạy hết hoặc không in đúng bộ tám dòng chuẩn",
+        "ma_thoat=%s" % kq.returncode, "so_dong=%d/%d" % (len(dong), len(_DONG_DO_THU_KY_MOT_CAN_BO)),
+        "khoa_thieu=%s" % khoa_thieu, "so_dong_la=%d" % so_dong_la)
+    lech = _lech_chup(truoc[0], sau[0])
+    assert lech == {} and sau[1] == truoc[1], (lech, truoc[1], sau[1])
 
 
 async def test_k_l3b_c7_buoc_chi_doc_do_csdl_ep(client, nam_hien_hanh, monkeypatch, capsys):
