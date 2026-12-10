@@ -18,6 +18,7 @@ import type { NextRequest } from "next/server";
 import { decodeJWT, isTokenExpired } from "@/lib/auth/jwt-decode";
 import { hasAdminAccess, hasFinanceAccess } from "@/lib/config/roles";
 import { DASHBOARD_PATH, homePathForRole } from "@/lib/auth/home-path";
+import { isAdminRoute, isFinanceRoute } from "@/lib/auth/route-access";
 import {
   buildLoginRedirect,
   isValidRedirect,
@@ -74,14 +75,10 @@ const PUBLIC_ROUTE_PREFIXES = [
 ];
 
 /**
- * Admin-only routes (requires admin or manager role)
+ * Khu quản trị (`/admin*` — Admin, Quản lý) và khu tài chính (`/finance*` — Kế toán, Quản lý, Admin): tiền tố + phép so nằm ở
+ * MỘT nơi, `lib/auth/route-access.ts` (`isAdminRoute` / `isFinanceRoute`) — menu gọi lại cùng hàm qua `canRoleOpenPath` (L3b
+ * bản 2 D1). Không chép tiền tố về đây (luật tĩnh F-L3b-5 ở `lib/auth/route-access.test.ts`).
  */
-const ADMIN_ROUTES = ["/admin"];
-
-/**
- * Finance routes (requires accountant, manager, or admin role)
- */
-const FINANCE_ROUTES = ["/finance"];
 
 /**
  * Routes to skip entirely (browser/devtool auto-requests)
@@ -267,8 +264,8 @@ export async function proxy(request: NextRequest) {
   const isPublicRoute =
     EXACT_PUBLIC_ROUTES.includes(pathname) ||
     PUBLIC_ROUTE_PREFIXES.some((route) => pathname.startsWith(route));
-  const isAdminRoute = ADMIN_ROUTES.some((route) => pathname.startsWith(route));
-  const isFinanceRoute = FINANCE_ROUTES.some((route) => pathname.startsWith(route));
+  const adminRoute = isAdminRoute(pathname);
+  const financeRoute = isFinanceRoute(pathname);
 
   // Trang cứu phiên xử lý TRƯỚC nhánh public: nó nằm trong
   // `PUBLIC_ROUTE_PREFIXES` nên nếu để sau, nó rơi vào `next()` chung và cả nắp
@@ -458,7 +455,7 @@ export async function proxy(request: NextRequest) {
   // NOTE: This is an early check for UX optimization (prevent flash of unauthorized content).
   // Backend Casbin performs the FINAL authorization check. Always keep roles.ts in sync with backend.
 
-  if (isAdminRoute) {
+  if (adminRoute) {
     const userRole = payload.role;
 
     // ✅ DYNAMIC ROLE CHECK: Use config instead of hard-coded roles
@@ -474,7 +471,7 @@ export async function proxy(request: NextRequest) {
     // Admin access granted — no log needed in production
   }
 
-  if (isFinanceRoute) {
+  if (financeRoute) {
     const userRole = payload.role;
 
     if (!hasFinanceAccess(userRole)) {

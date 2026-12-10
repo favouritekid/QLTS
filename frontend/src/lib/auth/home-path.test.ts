@@ -164,14 +164,18 @@ describe("nơi gọi — không nơi nào chép lại bảng (CLAUDE.md §7)", (
     "lib/auth/route-config.ts",
     "app/(dashboard)/dashboard/page.tsx",
     "app/(dashboard)/dashboard/officer/collaborators/page.tsx",
+    // L3b C1: lớp đường dùng chung (proxy + menu) hỏi `homePathForRole` cho nhánh `/dashboard` — một nơi gọi mới (CLAUDE.md §6).
+    "lib/auth/route-access.ts",
   ];
   // `route-config.ts` hết bảng quyền truy cập riêng (`routeAccessConfig` đã xoá, owner 08-12-2026 mục 17) nên không còn chuỗi đích
   // trang chủ hợp lệ nào cần miễn: MỌI nơi trong danh sách đều phải không chép bảng (trước đây tệp này bị loại khỏi ca "KHÔNG tự viết").
   // R138: thêm đích mới `/finance` của Kế toán vào danh sách — một đích không có trong danh sách là một đích có thể bị chép
   // lại thành bảng riêng mà khoá này không thấy (CLAUDE.md §6).
   const DICH_TRANG_CHU_DAT_TRONG_NHAY = /["'`]\/(?:ctv|dashboard\/officer|notifications|profile|finance)["'`]/;
-  // `proxy.ts` còn hằng `FINANCE_ROUTES = ["/finance"]` — bảng tuyến đòi quyền tài chính (không phải đích trang chủ), hợp lệ.
-  const boBangTuyenTaiChinh = (ma: string): string => ma.replace(/^const FINANCE_ROUTES = \["\/finance"\];$/m, "");
+  // Tiền tố khu tài chính `["/finance"]` (không phải đích trang chủ) — hợp lệ. L3b C1 dời nó từ `proxy.ts` (`FINANCE_ROUTES`)
+  // sang `lib/auth/route-access.ts` (`FINANCE_ROUTE_PREFIXES`); miễn ĐÚNG dòng ấy, nên `proxy.ts` nay không còn miễn trừ nào.
+  const boBangTuyenTaiChinh = (ma: string): string =>
+    ma.replace(/^const FINANCE_ROUTE_PREFIXES: readonly string\[\] = \["\/finance"\]$/m, "");
 
   it.each(NOI_GOI)("%s gọi homePathForRole", (tep) => {
     expect(docMa(tep)).toMatch(/\bhomePathForRole\(/);

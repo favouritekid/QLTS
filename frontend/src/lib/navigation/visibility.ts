@@ -9,6 +9,7 @@
  * Đây CHỈ là lớp trải nghiệm: tầng chủ sở hữu quyền vẫn là máy chủ (Casbin + `deps.py`); proxy và menu không cấp quyền gì.
  * Hàm ở đây THUẦN (không React, không gọi mạng) — cờ máy chủ do hook đọc rồi truyền vào.
  */
+import { canRoleOpenPath } from "@/lib/auth/route-access";
 import { navigationConfig } from "@/lib/config/navigation";
 import type { NavGroup, NavItem, ServerNavFlag } from "@/types/navigation";
 
@@ -64,6 +65,14 @@ function filterGroups(groups: NavGroup[], keep: (item: NavItem) => boolean): Nav
   return groups
     .map((group) => ({ ...group, items: filterItems(group.items, keep) }))
     .filter((group) => group.items.length > 0);
+}
+
+/**
+ * Lớp ĐƯỜNG (L3b bản 2 §3 D1): mục chỉ còn khi vai mở được đường của nó mà cổng vào trang KHÔNG đẩy đi — gọi lại ĐÚNG hàm của
+ * cổng (`canRoleOpenPath`, `lib/auth/route-access.ts`), không viết luật riêng. Có đệ quy trang con; nhóm rỗng bị bỏ.
+ */
+export function filterNavigationByPath(groups: NavGroup[], role: string | null | undefined): NavGroup[] {
+  return filterGroups(groups, (item) => canRoleOpenPath(item.href, role));
 }
 
 /** Bước 1 — lọc theo vai (`canSeeNavItem`), có đệ quy trang con; nhóm rỗng bị bỏ. */

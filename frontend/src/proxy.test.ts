@@ -163,6 +163,16 @@ describe("proxy — các nhánh KHÔNG được nới lỏng", () => {
     expect(res.headers.get("location") ?? "").not.toContain("/admin/users");
   });
 
+  // L3b bản 2 (Codex V1-1, F-L3b-5): `/admin` TRẦN — không có gạch chéo sau. Test cũ chỉ ghim `/admin/<con>`, nên đổi hàm chung
+  // `isAdminRoute` sang `p === "/admin" || p.startsWith("/admin/")` vẫn xanh ở đây; ca này + bảng chân trị
+  // (`lib/auth/route-access.test.ts`) ghim đúng hành vi hôm nay: cán bộ mở `/admin` ⇒ về `/dashboard`.
+  it("F-L3b-5: officer mở /admin TRẦN → bị đẩy về /dashboard", async () => {
+    const res = await proxy(requestWith(accessToken(600, "officer"), "/admin"));
+
+    expect(res.status).toBe(307);
+    expect(new URL(res.headers.get("location") ?? "", BASE).pathname).toBe("/dashboard");
+  });
+
   // Nhánh hết-hạn nằm TRƯỚC bước RBAC, nên nếu nó `next()` thì một token hết
   // hạn sẽ vào thẳng vỏ trang admin mà không qua kiểm quyền.
   it("token HẾT HẠN vào route admin → không được vào vỏ trang admin", async () => {
