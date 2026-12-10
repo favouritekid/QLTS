@@ -1867,7 +1867,6 @@ _CTV_USER_EVENTS: tuple = (
             recipient_guard="collaborator_approvers",
             channels=("browser",),
         ),
-        domain_emit=False,
     ),
 )
 
