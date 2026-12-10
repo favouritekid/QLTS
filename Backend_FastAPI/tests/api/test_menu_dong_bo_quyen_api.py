@@ -2150,8 +2150,20 @@ async def test_k_l3b_c7_cong_cu_do_thu_ky_tien_trinh_that_khong_ghi_csdl(client,
     ``casbin_rule``, mở phiên riêng, rồi ``engine.dispose()``. Ghi nào ở các nhánh ấy (hay ở ``main()``) lọt qua ca cùng tiến trình.
     Ở đây chạy ``python -m app.scripts.do_menu_thu_ky`` THẬT và bọc bản chụp CSDL quanh nó: số hàng + ``max(id)`` MỌI bảng,
     ``last_value`` MỌI sequence, nội dung các bảng công cụ có thể chạm (``_dau_bang``) TRƯỚC = SAU — đo từ phiên RIÊNG của ca.
-    Điều kiện hợp lệ của phép đo (không thì "trước = sau" xanh rỗng khi tiến trình con chết sớm): mã thoát 3 và dòng cuối
-    ``KET_LUAN=DAT_CHUA_DAU_CUOI`` — tiến trình đã chạy HẾT các bước."""
+    Điều kiện hợp lệ của phép đo (không thì "trước = sau" xanh rỗng khi tiến trình con chết sớm hoặc chạy dở): mã thoát 3 VÀ stdout
+    ĐÚNG bộ tám dòng chuẩn ``_DONG_DO_THU_KY_MOT_CAN_BO`` (cùng thước với ca ``…_dong_in_dong_va_ma_thoat`` ngay trên) — không chỉ
+    dòng cuối: một tiến trình in thiếu bước đo vẫn có thể thoát 3 với dòng cuối đúng (Codex rà mã nợ L3b, V3).
+
+    Thông báo ``assert`` KHÔNG kèm stdout / stderr thô (khi lỗi chúng có thể mang PII — khoá tĩnh ``test_che_log_pii`` quét ``app/``
+    và CLI, không quét thông báo pytest này): chỉ mã thoát, số dòng, tên khoá của dòng chuẩn còn thiếu, số dòng lạ.
+
+    Giới hạn ĐÃ BIẾT của phép đo (không đo, ghi lại cho khỏi đọc quá): (1) ``UPDATE`` ở bảng NGOÀI sáu bảng băm của ``_dau_bang``
+    mà không đổi số hàng và ``max(id)`` thì lọt; (2) thay một hàng bằng hàng khác giữ nguyên số hàng + ``max(id)`` ở bảng ngoài
+    sáu bảng ấy cũng lọt; (3) sequence đổi trạng thái mà giữ ``last_value`` (vd ``setval(…, false)``) không thấy; (4) ghi rồi hoàn
+    tác trong CÙNG một giao dịch của tiến trình con không ai thấy được. Sáu bảng băm = bốn bảng công cụ đọc / khoá (``user``,
+    ``casbin_rule``, ``system_config``, ``admission_review_secretary_grant``) cộng hai bảng nhật ký. CHƯA mở rộng bảng băm: mã công
+    cụ không có câu ghi nào; ``deps.navigation_permissions`` chạy thêm các cổng phụ thuộc của route (có thể ĐỌC bảng khác, chưa rà
+    từng cổng) — nếu sau này thấy một cổng ghi, thêm bảng ấy vào ``_dau_bang`` rồi mới dựa vào ca này."""
     await _mot_can_bo_la_thu_ky(client, seed_lead_dependencies["unit_id"], "l3bc7_tt_ghi")
     truoc = (await _chup_trang_thai_csdl(), await _dau_bang())
     kq = subprocess.run(
@@ -2161,8 +2173,12 @@ async def test_k_l3b_c7_cong_cu_do_thu_ky_tien_trinh_that_khong_ghi_csdl(client,
     )
     sau = (await _chup_trang_thai_csdl(), await _dau_bang())
     dong = [d for d in kq.stdout.splitlines() if d.strip()]
-    assert kq.returncode == 3 and dong and dong[-1] == "KET_LUAN=DAT_CHUA_DAU_CUOI", (
-        "phép đo không hợp lệ: tiến trình thật không chạy hết", kq.returncode, kq.stdout[-2000:], kq.stderr[-2000:])
+    khoa_thieu = [d.split("=", 1)[0] for d in _DONG_DO_THU_KY_MOT_CAN_BO if d not in dong]  # từ HẰNG của ca, không phải từ đầu ra
+    so_dong_la = len([d for d in dong if d not in _DONG_DO_THU_KY_MOT_CAN_BO])  # chỉ ĐẾM, không in nội dung
+    assert kq.returncode == 3 and dong == _DONG_DO_THU_KY_MOT_CAN_BO, (
+        "phép đo không hợp lệ: tiến trình thật không chạy hết hoặc không in đúng bộ tám dòng chuẩn",
+        "ma_thoat=%s" % kq.returncode, "so_dong=%d/%d" % (len(dong), len(_DONG_DO_THU_KY_MOT_CAN_BO)),
+        "khoa_thieu=%s" % khoa_thieu, "so_dong_la=%d" % so_dong_la)
     lech = _lech_chup(truoc[0], sau[0])
     assert lech == {} and sau[1] == truoc[1], (lech, truoc[1], sau[1])
 
