@@ -33,6 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import database, models
 from app.core.deps import require_admin
+from app.utils.exceptions import PermissionDeniedError, ResourceNotFoundError
 from app.core.rate_limits import RateLimits, limiter
 from app.schemas.navigation import MenuItemAccess
 from app.schemas.system_config import (
@@ -91,7 +92,10 @@ async def get_system_config(
     """Fetch a single config row by key — chỉ Admin. 404 when key absent (chỉ Admin thấy được 404: cổng chạy trước
     ``get_by_key`` nên người không phải Admin nhận 403 dù khoá có hay vắng — không lộ khoá nào tồn tại)."""
     service = SystemConfigService(db)
-    row = await service.get_by_key(key)
+    try:
+        row = await service.get_by_key(key)
+    except ResourceNotFoundError:
+        raise PermissionDeniedError(detail="Admin access required for this operation.")
     return SystemConfigResponse.model_validate(row)
 
 
