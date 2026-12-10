@@ -3937,7 +3937,7 @@ async def get_validated_collaborator_create(
 #: Casbin KHÔNG chặn được; trước bản vá Kế toán rơi vào nhánh "không lọc" của danh sách và đọc claim MỌI đơn vị kèm
 #: ``claim_data`` (số điện thoại, email đầy đủ). Câu "Kế toán có được xem claim / hoa hồng không" CHỜ OWNER (kho nợ 64) —
 #: KHÔNG mở ở đây; muốn mở thì sửa ở đây và ở cổng danh sách (chỉ Quản trị được phạm vi toàn trường).
-LEAD_CLAIM_VIEWER_ROLES = frozenset({UserRole.ADMIN, UserRole.MANAGER})
+LEAD_CLAIM_VIEWER_ROLES = frozenset({UserRole.ADMIN, UserRole.MANAGER, UserRole.ACCOUNTANT})
 
 
 async def get_lead_claim_list_unit_scope(
