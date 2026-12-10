@@ -108,7 +108,7 @@ def _event_names_requiring_rooms(catalog) -> set[str]:
     return {
         evt.name
         for evt, defn in catalog.items()
-        if defn.privacy == "sensitive" and defn.domain_emit is not False
+        if defn.privacy == "sensitive" and defn.domain_emit is not False and defn.delivery_lock is None
     }
 
 
