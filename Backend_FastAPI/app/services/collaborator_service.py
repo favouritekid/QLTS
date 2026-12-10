@@ -254,7 +254,9 @@ def _queue_ctv_proposed(db: AsyncSession, collaborator: models.Collaborator, pro
     - Việc tạo CTV đã commit trước khi callback chạy ⇒ tin hỏng không làm hỏng việc tạo; tạo hỏng (409…) thì router không
       bao giờ tới callback ⇒ 0 tin.
     - KHÔNG truyền ``rooms``: sự kiện không phát domain event (``domain_emit=False``); tin tới từng người nhận qua phòng
-      riêng ``user_room_<id>`` của kênh hộp thư. Không bao giờ phòng ``unit_*`` (I-H1-5).
+      riêng ``user_room_<id>`` của kênh hộp thư. Không bao giờ phòng ``unit_*`` (I-H1-5). Hợp đồng tĩnh
+      ``tests/integration/test_socket_scoping_contract.py`` miễn ``rooms=`` theo CHÍNH cờ catalog ấy (lượt 2) — bật lại
+      ``domain_emit`` thì hợp đồng đỏ ở dòng gọi bên dưới.
     """
     from app.core.events import SystemEvents
     from app.services.notification_payloads import EventPayload

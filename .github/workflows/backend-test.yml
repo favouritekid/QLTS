@@ -966,6 +966,13 @@ jobs:
           # pytest để chứng minh cả tệp xanh. Lý do ấy là ràng buộc của MỘT lượt viết mã, không phải tính chất của tệp: nay cổng PR
           # chính là nơi chứng minh. Vào đây (Tier 3 vẫn là lát nhẹ nhất; ba tệp 34 ca, không đổi `timeout-minutes`), WHOLE-FILE, xoá
           # ba mục sổ. Đỏ trọn tệp ở lượt đầu ⇒ trả lại mục sổ + lý do thật, KHÔNG gỡ tệp khỏi tier để lấy xanh.
+          # Gói "Cán bộ và CTV" H1 lượt 2 (11-12-2026): `tests/integration/test_socket_scoping_contract.py` — hợp đồng TĨNH
+          # (quét AST, không CSDL) "sự kiện nhạy cảm phải phát kèm `rooms=`". Trước đây NGOÀI mọi lát: nightly @e9d3ec18
+          # (run 48577977178, shard-05) đỏ đúng 1 ca vì `ctv_proposed` mà cổng PR vẫn xanh — đúng hình mẫu
+          # `ci-allowlist-tep-khong-duoc-gac`. Lượt 2 sửa tệp (miễn theo cờ catalog `domain_emit=False` + ca tự kiểm phép
+          # miễn) ⇒ cổng độ nhìn thấy đòi phân loại; vào đây vì cùng mặt notification-reliability với
+          # `test_notification_parity.py` / `test_notification_dispatcher.py`. Ghim WHOLE-FILE. Hai ca cũ còn lại của tệp
+          # xanh ở chính lượt nightly ấy; đỏ ở lượt PR đầu ⇒ trả lại lý do thật, KHÔNG gỡ khỏi lát để lấy xanh.
           - tier: Tier 3 — Notification reliability
             coverage_script: true
             visibility_guard: true
@@ -1005,6 +1012,7 @@ jobs:
               tests/api/test_zalo_bot_link_api.py
               tests/api/test_zalo_bot_webhooks.py
               tests/api/test_refresh_429_error_codes.py
+              tests/integration/test_socket_scoping_contract.py
 
           # ---------------------------------------------------------------
           # Tier 4a + Tier 4b: Admission + lead workflow contract
