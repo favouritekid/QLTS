@@ -21,7 +21,7 @@ from fastapi import APIRouter, Depends, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import database, models
-from app.core.deps import require_admin
+from app.core.deps import get_current_active_user, require_admin
 from app.core.rate_limits import RateLimits, limiter
 from app.schemas.admission_round import (
     AdmissionRoundBulkCreate,
@@ -175,6 +175,18 @@ async def get_round(
     service = AdmissionRoundService(db)
     round_obj = await service.get_by_id(round_id)
     return AdmissionRoundResponse.model_validate(round_obj)
+
+
+@router.get("/system-config/{key}/history")
+async def get_system_config_history(
+    key: str,
+    db: AsyncSession = Depends(database.get_db),
+    _user: models.User = Depends(get_current_active_user),
+):
+    from app.services.system_config_service import SystemConfigService
+
+    row = await SystemConfigService(db).get_by_key(key)
+    return {"key": row.key, "value": row.value}
 
 
 @limiter.limit(RateLimits.ADMIN_WRITE)
