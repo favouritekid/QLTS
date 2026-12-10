@@ -256,7 +256,7 @@ BON_CAP_THAM_SO = (
 
 
 def test_b4b_route_duoi_tien_to_tham_so_he_thong_dung_bon_cap_va_get_du_lieu_chi_require_admin():
-    duoi_tien_to = [r for r in fastapi_app.routes if (getattr(r, "path", None) or "").startswith(TIEN_TO_THAM_SO)]
+    duoi_tien_to = [r for r in fastapi_app.routes if (getattr(r, "path", None) or "").startswith(TIEN_TO_THAM_SO.replace("-", "_"))]
     cap = sorted(
         (m, r.path) for r in duoi_tien_to for m in (sorted(getattr(r, "methods", None) or ()) or ["<khong-phuong-thuc>"])
     )
