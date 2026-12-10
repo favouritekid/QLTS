@@ -32,7 +32,7 @@ from fastapi import APIRouter, Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import database, models
-from app.core.deps import require_admin
+from app.core.deps import require_admin, require_admin_or_manager
 from app.core.rate_limits import RateLimits, limiter
 from app.schemas.navigation import MenuItemAccess
 from app.schemas.system_config import (
@@ -55,7 +55,7 @@ router = APIRouter(
 @router.get("", response_model=SystemConfigListResponse)
 async def list_system_config(
     db: AsyncSession = Depends(database.get_db),
-    _user: models.User = Depends(require_admin),
+    _user: models.User = Depends(require_admin_or_manager),
 ):
     """List all config rows ordered by key — chỉ Admin.
 
