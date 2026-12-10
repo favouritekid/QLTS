@@ -112,6 +112,17 @@ COLLABORATOR_MANAGER_ROLES = frozenset({UserRole.OFFICER, UserRole.MANAGER, User
 #: Câu 404 khi người quản lý CTV không tồn tại HOẶC thuộc đơn vị khác — CÙNG một câu cho hai ca (không lộ tài khoản đơn vị khác).
 COLLABORATOR_MANAGER_NOT_FOUND_DETAIL = "Không tìm thấy cán bộ quản lý trong đơn vị của cộng tác viên"
 
+# F3 (vá gấp 10-12-2026): vai được coi là NHÂN SỰ ĐƠN VỊ — danh sách CHO PHÉP, fail-closed. Phòng socket ``unit_{id}`` nhận
+# NGUYÊN payload của sự kiện nhạy cảm (``notification_dispatcher.rooms_for_lead`` / ``rooms_for_admission`` /
+# ``rooms_for_finance_review``, ``CTV_CLAIM_SUBMITTED``…) — có họ tên người học. Vai ngoài tập (Cộng tác viên, người dùng
+# thường, vai tuỳ biến / vai lạ, vai rỗng) KHÔNG được coi là nhân sự đơn vị, kể cả khi có ``unit_id``. Bốn vai dưới đây là
+# đúng bốn vai nhân sự đã vào phòng đơn vị trước bản vá (Quản trị còn có ``role_admin``; giữ để không đổi hành vi nhân sự).
+# MỘT nguồn cho HAI nơi hỏi cùng câu "ai là nhân sự của đơn vị này":
+#   - ``socket_manager.unit_room_for`` — vào phòng lúc ``connect`` VÀ rời phòng lúc ``disconnect``;
+#   - ``notification_resolvers.UnitStaffResolver`` — người nhận hộp thư "nhân sự đơn vị" (CTV có bản ghi gán đơn vị vai
+#     ``collaborator`` tạo lúc duyệt, nên không lọc vai là gửi cho CTV).
+UNIT_STAFF_ROLES = frozenset({UserRole.ADMIN, UserRole.MANAGER, UserRole.OFFICER, UserRole.ACCOUNTANT})
+
 
 # Sentinel method dành riêng cho consultation do HỆ THỐNG tạo (SLA auto-close,
 # reopen). Cuộc 'system' là BẤT BIẾN (F1: không ai kể cả admin sửa/xóa/khôi phục)

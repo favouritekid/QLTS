@@ -43,9 +43,11 @@ NOTE: These tests require python-socketio[asyncio_client].
 import asyncio
 import logging
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
+from sqlalchemy import update
 
 # Socket.IO async client
 try:
@@ -55,11 +57,14 @@ except ImportError:
     SOCKETIO_AVAILABLE = False
     socketio = None
 
+from app import models
 from app.config import settings
+from app.database import AsyncSessionLocal
+from app.security import get_password_hash
 
 # Import constants
 try:
-    from ..fixtures.constants import AuthURLs
+    from ..fixtures.constants import AuthURLs, TestOrgData
 except ImportError:
     pytest.fail("Could not import constants from tests.fixtures.constants.")
 
@@ -754,3 +759,128 @@ async def test_fix3_revalidation_performance(
     await sio_client.disconnect()
 
     log.info("--- Finished: test_fix3_revalidation_performance ---")
+
+
+# ============================================
+# F3 (VÁ GẤP 10-12-2026): CHỈ NHÂN SỰ VÀO PHÒNG ĐƠN VỊ
+# ============================================
+#
+# ``unit_{id}`` nhận NGUYÊN payload của sự kiện nhạy cảm (``rooms_for_lead`` / ``rooms_for_admission`` /
+# ``rooms_for_finance_review``, CTV_CLAIM_SUBMITTED…). Trước F3 mọi tài khoản có ``unit_id`` đều vào phòng ấy — cả Cộng tác
+# viên (lúc duyệt được gán đơn vị của CTV) lẫn người dùng thường. Chủ sở hữu: ``socket_manager.unit_room_for`` với tập
+# ``constants.UNIT_STAFF_ROLES`` (danh sách CHO PHÉP, fail-closed).
+#
+# Đo ở TẦNG SOCKET THẬT: máy chủ uvicorn thật (``test_server``), client Socket.IO thật đăng nhập bằng token thật; phòng đọc từ
+# ``sio.rooms(sid)`` của chính máy chủ, sự kiện đo bằng gói client thật NHẬN được. Không spy hàm nào.
+#
+# Vai được đặt vào CSDL SAU lượt đăng nhập (tài khoản tạo với vai ``user``): socket đọc vai / đơn vị từ CSDL lúc connect
+# (``_get_user_from_token``) — đó là thứ cần đo; đường đăng nhập không phải đối tượng của ca, và vai tuỳ biến / vai rỗng không
+# phải đi qua nó.
+F3_DON_VI = TestOrgData.UNIT_1["id"]
+F3_MAT_KHAU = "F3Sock@2026!"
+
+
+async def _f3_dang_nhap_roi_dat_vai(client, username: str, role: str, unit_id) -> tuple[int, str]:
+    async with AsyncSessionLocal() as session:
+        async with session.begin():
+            user = models.User(
+                username=username,
+                email=f"{username}@example.invalid",
+                password_hash=get_password_hash(F3_MAT_KHAU),
+                role="user",
+                status="active",
+                full_name=f"F3 {username}",
+            )
+            session.add(user)
+            await session.flush()
+            user_id = user.id
+    access_token = await get_user_token(client, username, F3_MAT_KHAU)
+    async with AsyncSessionLocal() as session:
+        async with session.begin():
+            await session.execute(
+                update(models.User).where(models.User.id == user_id).values(role=role, unit_id=unit_id)
+            )
+    return user_id, access_token
+
+
+async def _f3_phong_cua_socket(test_server, access_token: str, user_id: int) -> set:
+    from app.socket_manager import sio as may_chu_sio
+
+    async with _fresh_sio_client() as probe:
+        await probe.connect(test_server, auth={"token": access_token}, transports=["websocket"])
+        assert probe.connected, "tiền đề: token hợp lệ phải kết nối được"
+        # Gói CONNECT chỉ về client SAU KHI handler ``connect`` của máy chủ chạy xong ⇒ phòng đã vào đủ.
+        phong = set(may_chu_sio.rooms(probe.get_sid("/"), namespace="/"))
+        await probe.disconnect()
+    assert f"user_room_{user_id}" in phong, f"tiền đề: đọc phòng của ĐÚNG socket ({sorted(phong)})"
+    return phong
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role", ["collaborator", "user", "auditor", ""])
+async def test_f3_vai_khong_phai_nhan_su_co_unit_id_khong_vao_phong_don_vi(
+    test_server, client, seed_lead_dependencies, role
+):
+    user_id, access_token = await _f3_dang_nhap_roi_dat_vai(client, f"f3_ngoai_{role or 'rong'}", role, F3_DON_VI)
+    phong = await _f3_phong_cua_socket(test_server, access_token, user_id)
+    assert not {p for p in phong if p.startswith("unit_")}, (
+        f"vai {role!r} có unit_id vào phòng đơn vị: {sorted(phong)}"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role", ["manager", "officer", "accountant"])
+async def test_f3_doi_chung_nhan_su_vao_phong_don_vi(test_server, client, seed_lead_dependencies, role):
+    user_id, access_token = await _f3_dang_nhap_roi_dat_vai(client, f"f3_nhan_su_{role}", role, F3_DON_VI)
+    phong = await _f3_phong_cua_socket(test_server, access_token, user_id)
+    assert f"unit_{F3_DON_VI}" in phong, f"nhân sự vai {role!r} mất phòng đơn vị: {sorted(phong)}"
+
+
+@pytest.mark.asyncio
+async def test_f3_su_kien_rooms_for_lead_khong_toi_ctv_cung_don_vi(test_server, client, seed_lead_dependencies):
+    """Sự kiện lead (``rooms_for_lead``) tới Cán bộ đơn vị, KHÔNG tới CTV cùng đơn vị.
+
+    Rào tất định thay cho "chờ rồi đoán": sau sự kiện, máy chủ phát một gói MỐC vào phòng cá nhân của từng socket. Hai gói đi
+    CÙNG một kết nối theo thứ tự phát ⇒ khi mốc tới mà sự kiện chưa tới thì sự kiện không được gửi cho socket ấy. Cán bộ nhận
+    sự kiện là tiền đề (lượt phát thật sự xảy ra, qua phòng đơn vị — lead không gán ai nên không có phòng cá nhân nào).
+    """
+    from app.core.events import SystemEvents
+    from app.services.notification_dispatcher import _emit_domain_event, rooms_for_lead
+    from app.socket_manager import sio as may_chu_sio
+
+    assert settings.SOCKET_SCOPED_EMIT is True, "tiền đề: phát theo phòng (mặc định production) — không phải lối phát toàn cục"
+    can_bo_id, tk_can_bo = await _f3_dang_nhap_roi_dat_vai(client, "f3_ev_can_bo", "officer", F3_DON_VI)
+    ctv_id, tk_ctv = await _f3_dang_nhap_roi_dat_vai(client, "f3_ev_ctv", "collaborator", F3_DON_VI)
+    ten_su_kien = SystemEvents.LEAD_CREATED.value
+    nhan = {"can_bo": [], "ctv": []}
+    moc = {"can_bo": asyncio.Event(), "ctv": asyncio.Event()}
+
+    def _gan_bo_nghe(sock, ai: str) -> None:
+        async def _khi_su_kien(data):
+            nhan[ai].append(ten_su_kien)
+
+        async def _khi_moc(data):
+            moc[ai].set()
+
+        sock.on(ten_su_kien, _khi_su_kien)
+        sock.on("f3_moc", _khi_moc)
+
+    async with _fresh_sio_client() as sock_can_bo, _fresh_sio_client() as sock_ctv:
+        _gan_bo_nghe(sock_can_bo, "can_bo")
+        _gan_bo_nghe(sock_ctv, "ctv")
+        await sock_can_bo.connect(test_server, auth={"token": tk_can_bo}, transports=["websocket"])
+        await sock_ctv.connect(test_server, auth={"token": tk_ctv}, transports=["websocket"])
+
+        lead_gia = SimpleNamespace(unit_id=F3_DON_VI, assigned_officer_id=None)
+        await _emit_domain_event(
+            SystemEvents.LEAD_CREATED,
+            {"lead_id": 987650, "full_name": "Nguyen Van Gia"},
+            rooms=rooms_for_lead(lead_gia),
+        )
+        await may_chu_sio.emit("f3_moc", {}, room=f"user_room_{can_bo_id}")
+        await may_chu_sio.emit("f3_moc", {}, room=f"user_room_{ctv_id}")
+        await asyncio.wait_for(moc["can_bo"].wait(), timeout=10)
+        await asyncio.wait_for(moc["ctv"].wait(), timeout=10)
+
+    assert nhan["can_bo"] == [ten_su_kien], f"tiền đề: Cán bộ đơn vị phải nhận đúng một sự kiện lead ({nhan})"
+    assert nhan["ctv"] == [], f"CTV cùng đơn vị nhận sự kiện lead (họ tên người học): {nhan}"

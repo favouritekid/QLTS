@@ -18,6 +18,7 @@ from app.core.deps import (
     get_collaborator_for_read,
     get_collaborator_for_user,
     get_lead_claim_for_review,
+    get_lead_claim_list_unit_scope,
     get_own_collaborator,
     get_validated_collaborator_create,
     manager_unit_scope_or_deny,
@@ -171,26 +172,27 @@ async def list_claims(
     status: Optional[str] = None,
     collaborator_id: Optional[int] = None,
     db: AsyncSession = Depends(database.get_db),
+    unit_scope: Optional[int] = Depends(get_lead_claim_list_unit_scope),
     current_user: models.User = Depends(check_permission),
 ):
-    """List all lead claims."""
-    # Defensive: Officers should not access claims list (Casbin already blocks, but defense-in-depth)
+    """List lead claims.
+
+    F8: vai được xem + phạm vi đơn vị do ``deps.get_lead_claim_list_unit_scope`` quyết (TẦNG CHỦ SỞ HỮU, danh sách CHO PHÉP:
+    Quản trị mọi đơn vị, Quản lý đơn vị mình, vai khác 404). Router không tự suy phạm vi nữa.
+    """
+    # F1b: Casbin KHÔNG chặn Cán bộ ở đây — dòng Cán bộ ``/api/collaborators/{id}`` GET khớp cả ``/claims`` theo
+    # ``keyMatch4``. Trước F8 đây là chặn DUY NHẤT; nay cổng deps ở trên chặn trước, dòng này giữ làm lớp phòng thủ thêm.
     if current_user.role == UserRole.OFFICER:
         raise ResourceNotFoundError("Not found")
 
     repo = LeadClaimRepository(db)
-
-    # Manager: filter by own unit (chưa gán đơn vị ⇒ 403)
-    unit_id = None
-    if current_user.role == UserRole.MANAGER:
-        unit_id = manager_unit_scope_or_deny(current_user)
 
     total, claims = await repo.get_filtered(
         skip=skip,
         limit=limit,
         status=status,
         collaborator_id=collaborator_id,
-        unit_id=unit_id,
+        unit_id=unit_scope,
     )
 
     # Build response with masked lead data

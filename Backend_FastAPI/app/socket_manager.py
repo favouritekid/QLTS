@@ -16,7 +16,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from . import models, security
-from .core.constants import UserRole
+from .core.constants import UNIT_STAFF_ROLES, UserRole
 from .config import settings
 from .database import (
     REDIS_UNAVAILABLE_EXCEPTIONS,
@@ -220,6 +220,25 @@ def session_room(session_id: int) -> str:
     ``emit_force_logout``. Keyed by the stable row id, never by a refresh JTI.
     """
     return f"user_session_{session_id}"
+
+
+# === F3: only STAFF sit in a unit room ===
+# ``unit_{id}`` receives the full payload of sensitive events (``rooms_for_lead`` /
+# ``rooms_for_admission`` / ``rooms_for_finance_review``, CTV_CLAIM_SUBMITTED, …),
+# applicant names included. Before F3 every account with a ``unit_id`` joined it —
+# collaborator accounts too (approval gives them the collaborator's unit).
+def unit_room_for(role, unit_id) -> Optional[str]:
+    """ONE answer to "which unit room does a socket of (``role``, ``unit_id``) sit in".
+
+    ``connect`` joins it and ``disconnect`` leaves it — both call THIS function
+    (``disconnect`` with the role/unit saved at connect), never a copy of it.
+    Allow-list, fail-closed: only roles in ``UNIT_STAFF_ROLES`` get a room; a
+    collaborator, a basic user, a custom/unknown role or an empty role gets
+    ``None`` even with a ``unit_id``. No ``unit_id`` ⇒ ``None``.
+    """
+    if not unit_id or role not in UNIT_STAFF_ROLES:
+        return None
+    return f"unit_{unit_id}"
 
 
 # === F128: a user who must change the password keeps NO socket ===
@@ -452,9 +471,10 @@ async def connect(sid, environ, auth):
                 await sio.enter_room(sid, role_room)
                 rooms_joined.append(role_room)
 
-            # 3. Unit-based room (for unit-specific broadcasts)
-            if user.unit_id:
-                unit_room = f"unit_{user.unit_id}"
+            # 3. Unit-based room (for unit-specific broadcasts) — F3: staff
+            # roles only (``unit_room_for``, allow-list, fail-closed).
+            unit_room = unit_room_for(user.role, user.unit_id)
+            if unit_room:
                 await sio.enter_room(sid, unit_room)
                 rooms_joined.append(unit_room)
 
@@ -535,9 +555,10 @@ async def disconnect(sid):
                 await sio.leave_room(sid, role_room)
                 rooms_left.append(role_room)
 
-            # 3. Unit room
-            if unit_id:
-                unit_room = f"unit_{unit_id}"
+            # 3. Unit room — the SAME function as connect (F3), fed the
+            # role/unit saved at connect, so what is left is what was joined.
+            unit_room = unit_room_for(role, unit_id)
+            if unit_room:
                 await sio.leave_room(sid, unit_room)
                 rooms_left.append(unit_room)
 

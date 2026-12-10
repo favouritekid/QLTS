@@ -26,7 +26,7 @@ from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models
-from app.core.constants import UserRole
+from app.core.constants import UNIT_STAFF_ROLES, UserRole
 
 log = logging.getLogger(__name__)
 
@@ -140,11 +140,18 @@ class UnitStaffResolver(BaseResolver):
 
     Expected payload keys:
         - unit_id: int (required)
-        - roles: List[str] (optional, filter by roles, default: all active)
+        - roles: List[str] (optional, narrows the staff roles further; it can
+          never widen them)
         - exclude_user_id: int (optional, exclude this user from results)
 
+    F3: "staff" = an active assignment whose role is in ``UNIT_STAFF_ROLES``
+    (allow-list, fail-closed — the SAME set that decides the socket unit room).
+    An approved collaborator account carries an active ``collaborator``
+    assignment to its unit, so an unfiltered query used to address unit-wide
+    lead notifications (inbox row + realtime ``notification`` event) to it.
+
     Returns:
-        - List of user IDs in the unit with active assignments
+        - List of user IDs in the unit with active staff assignments
         - [] if unit_id not provided or query fails
     """
 
@@ -165,15 +172,18 @@ class UnitStaffResolver(BaseResolver):
             roles = payload.get("roles")  # Optional role filter
             exclude_user_id = payload.get("exclude_user_id")
 
-            # Build query for active unit assignments
+            # Build query for active STAFF assignments of the unit (F3).
             query = select(models.UserUnitAssignment.user_id).where(
                 and_(
                     models.UserUnitAssignment.unit_id == unit_id,
-                    models.UserUnitAssignment.is_active == True  # noqa: E712
+                    models.UserUnitAssignment.is_active == True,  # noqa: E712
+                    models.UserUnitAssignment.role.in_(
+                        sorted(role.value for role in UNIT_STAFF_ROLES)
+                    ),
                 )
             )
 
-            # Filter by roles if specified
+            # Narrow further by roles if specified (intersection, never a widening)
             if roles:
                 query = query.where(models.UserUnitAssignment.role.in_(roles))
 
