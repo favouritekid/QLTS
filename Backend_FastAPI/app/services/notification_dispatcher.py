@@ -1043,18 +1043,11 @@ async def dispatch(
             except Exception as e:
                 log.error("Rule resolver failed", error=str(e))
                 resolved = []
+            if delivery_lock is not None:
+                allowed = await _resolve_recipient_guard(db, delivery_lock.recipient_guard, payload, event)
+                resolved = [uid for uid in resolved if uid in allowed]
         action_user_map[action.step] = resolved
 
-    if delivery_lock is not None:
-        # H1 (S2 bản 3) — lớp chặn 1/2: GIAO người nhận của MỌI action với tập
-        # do ``recipient_guard`` trả, NGAY sau vòng tìm người nhận — phủ cả
-        # resolver của luật lẫn ``recipient_config`` từng action (composite,
-        # first_nonempty, actor_excluded, all_users…). Guard hỏng ⇒ tập rỗng.
-        allowed = await _resolve_recipient_guard(db, delivery_lock.recipient_guard, payload, event)
-        action_user_map = {
-            step: [uid for uid in uids if uid in allowed]
-            for step, uids in action_user_map.items()
-        }
 
     all_internal_user_ids = sorted(set(uid for uids in action_user_map.values() for uid in uids))
 
