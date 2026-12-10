@@ -155,9 +155,9 @@ async def create_collaborator(
     await db.commit()
     # H1: read the id BEFORE the callback — a failed ``ctv_proposed`` dispatch rolls the session back (``safe_dispatch``),
     # which expires ``collab``; touching ``collab.id`` afterwards would need lazy IO (500 for a CTV already committed).
-    collab_id = collab.id
     if callback:
         await callback()
+    collab_id = collab.id
 
     # Reload with relationships
     repo = CollaboratorRepository(db)
