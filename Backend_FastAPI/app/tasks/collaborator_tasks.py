@@ -179,8 +179,6 @@ def build_ctv_weekly_summary(
     payload = {
         "collaborator_id": collaborator_id,
         "user_id": user_id,
-        "new_leads": int(new_leads),
-        "commissions": int(commission_count),
         "total_earnings": str(commission_total),
         "week": week,
         "stats": {
