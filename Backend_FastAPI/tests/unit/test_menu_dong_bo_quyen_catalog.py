@@ -985,9 +985,14 @@ _HAI_VAI_CHO = {"manager": True, "officer": True}
         # Hàng 6 — cả hai vai có Thư ký và đều thấy mục.
         (dict(year_ok=True, casbin=_HAI_VAI_CHO, secretaries={"manager": 1, "officer": 3},
               menu={"manager": True, "officer": True}), "DAT", 0),
+        # Hàng 5 (dạng thứ hai) — MỘT vai có Thư ký và thấy mục, vai kia chưa có ai. Điều phối thêm sau bàn giao mã L3b §7.4:
+        # biến thể đổi "ít nhất một vai chưa có người" (``any``) thành "mọi vai chưa có người" (``all``) chỉ bị hai ca CSDL thật
+        # Tier 5n bắt; ô này đưa phép bắt ấy về bảng chân trị (gỡ hàng 5 hay đổi any → all ⇒ ra DAT ⇒ ô đỏ).
+        (dict(year_ok=True, casbin=_HAI_VAI_CHO, secretaries={"manager": 0, "officer": 1},
+              menu={"manager": None, "officer": True}), "DAT_CHUA_DAU_CUOI", 3),
     ],
     ids=["1-loi-bat-ky", "2-nam-hong", "3-casbin-chan-ca-khi-vai-chua-co-thu-ky", "4-menu-khong-o-thu-ky-dang-hieu-luc",
-         "5-chua-co-thu-ky-nao", "6-dat"],
+         "5-chua-co-thu-ky-nao", "6-dat", "7-mot-vai-co-thu-ky-vai-kia-chua"],
 )
 def test_k_l3b_c7_bang_chan_tri_ket_luan(dau_vao, ket_luan, ma_thoat):
     from app.scripts import do_menu_thu_ky as cong_cu

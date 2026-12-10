@@ -41,8 +41,9 @@ function ve(props: { profile: SelectedProfile[]; disabled?: boolean }) {
 /**
  * Lượt L2 (A19): nút chỉ hiện khi mục "Văn bản Hội đồng" (sở hữu `/admin/council-documents/moi`) đang hiện trong menu ⇒ người
  * trong kho phiên là Admin (KHÔNG đặt `isAuthenticated` ⇒ `useAuth` không hỏi `/users/me`); menu máy chủ đủ bản kê (có bộ
- * đếm); cờ menu "Văn bản Hội đồng" bật theo CHÍNH `/quyen` của từng ca (mọi ca đều có ít nhất một cờ bật ⇒ mục hiện) ⇒ ca nào
- * vắng nút là do thiếu cờ của nút, không do cổng menu. Hai API cờ còn lại đáp "tắt" (`mocCoMenu`; `/quyen` của ca đè sau).
+ * đếm) ⇒ mục "Văn bản Hội đồng" hiện vì máy chủ trả nó (L3b: menu chỉ theo danh sách máy chủ, KHÔNG còn đọc cờ `/quyen`) ⇒ ca
+ * nào vắng nút là do thiếu cờ của CHÍNH nút (`/quyen` của từng ca), không do cổng menu. Hai API cờ còn lại đáp "tắt"
+ * (`mocCoMenu`; `/quyen` của ca đè sau).
  */
 let menu: MenuMayChuGia
 
