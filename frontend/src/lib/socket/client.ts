@@ -519,6 +519,7 @@ class SocketService {
     if (existing && existing.target === target) {
       // Từ chối SAU một lần thử. Lần thử ấy đã xong (hỏng).
       existing.inFlight = false;
+      existing.idAtAttempt = latestCompletedId();
       // Có thông báo hoàn tất MỚI từ sau lúc thử (kể cả tới GIỮA lúc thử và
       // lúc bị từ chối) ⇒ đúng MỘT lần nữa, rải 0–5 s. Không có ⇒ nằm chờ.
       const latest = latestRefreshCompletion();
@@ -541,7 +542,7 @@ class SocketService {
       target,
       origin,
       attempted: false,
-      idAtAttempt: null,
+      idAtAttempt: latestCompletedId(),
       usedIds: new Set<string>(),
       granted: false,
       timer: null,
@@ -661,7 +662,6 @@ class SocketService {
       clearTimeout(state.timer);
       state.timer = null;
     }
-    state.idAtAttempt = latestCompletedId();
     state.attempted = true;
     state.granted = false;
     state.inFlight = true;
