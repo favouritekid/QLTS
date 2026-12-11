@@ -483,7 +483,6 @@ class SocketService {
       // `this.disconnect()` khi bỏ cuộc). Bỏ NGAY, trước mọi nhánh:
       //  - S-2: lỗi của một socket CŨ (đã bị thay chỗ trong `this.socket`);
       //  - lượt này: lỗi của CHÍNH socket hiện tại sau khi phiên đã đổi.
-      if (!this.eventBelongsToCurrentSession(target, origin)) return;
       // R10: worker suy giảm từ chối bắt tay bằng "Realtime temporarily
       // unavailable". socket.io KHÔNG tự thử lại một lần bị server từ chối, và
       // giới hạn 5 lần bên dưới sẽ bỏ cuộc giữa một lần Redis mất vài phút ⇒
