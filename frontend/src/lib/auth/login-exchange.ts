@@ -108,6 +108,7 @@ export async function performLoginExchange(
     throw error;
   }
 
+  writeThrottleAt(Date.now());
   // Mới qua bước mật khẩu, còn chờ MFA: backend CHƯA cấp cookie phiên.
   if (response.mfa_required && response.mfa_token) {
     await hold?.release();
@@ -162,7 +163,6 @@ export async function performLoginExchange(
   // Không ghi ở các lối bị chặn phía trên (MFA chưa xong, hold-lost,
   // session-changed, mismatch, unknown): lối nào không mở phiên thì không có
   // token nào để "vừa làm mới".
-  writeThrottleAt(Date.now());
   loginStamps.set(response, stamp);
   return response;
 }
