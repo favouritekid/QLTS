@@ -2454,7 +2454,7 @@ async def safe_dispatch(
             event_type=event.value,
             dedupe_key=dedupe_key,
             error_type=type(e).__name__,
-            error=loai_loi_an_toan(e),
+            error=chu_loi_an_toan(e),
         )
         # Rollback to clear session error state (PendingRollbackError)
         # so the caller's session remains usable for subsequent operations.
