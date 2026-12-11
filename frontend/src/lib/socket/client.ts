@@ -513,7 +513,6 @@ class SocketService {
     if (target !== this.socket || this.noRecovery.has(target)) return false;
     // So nghiêm: chỉ `false` mới chứng minh máy chủ từ chối (socket.io đã
     // `destroy()`). Lỗi đường truyền giữ `active` ⇒ socket.io tự nối lại.
-    if (target.active !== false) return false;
 
     const existing = this.handshakeRecovery;
     if (existing && existing.target === target) {
