@@ -419,7 +419,6 @@ class SocketService {
       // B4: máy chủ TỪ CHỐI bắt tay (`active === false`) ⇒ phần tự lành lo, có
       // giới hạn; KHÔNG đi bộ đếm bên dưới. Không bao giờ đăng xuất / chuyển
       // trang ở đây.
-      if (this.handleHandshakeRefusal(target)) return;
       this.reconnectAttempts++;
       // Only log the first failure and when giving up — avoid console spam
       if (this.reconnectAttempts === 1) {
