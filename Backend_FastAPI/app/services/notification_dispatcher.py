@@ -40,6 +40,7 @@ Usage:
 import asyncio
 from app.core.log_redaction import chu_loi_an_toan  # V6 vòng 5: lỗi CSDL ra ngoài log ⇒ tóm tắt
 from app.core.log_redaction import loai_loi_an_toan  # D5 (B-D5d): lỗi pipeline Redis ⇒ chỉ loại lỗi
+from app.core.log_redaction import la_loi_csdl  # BIẾN THỂ h1l3-str-loi-ngoai-csdl
 import structlog
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
@@ -2454,7 +2455,7 @@ async def safe_dispatch(
             event_type=event.value,
             dedupe_key=dedupe_key,
             error_type=type(e).__name__,
-            error=loai_loi_an_toan(e),
+            error=loai_loi_an_toan(e) if la_loi_csdl(e) else str(e),
         )
         # Rollback to clear session error state (PendingRollbackError)
         # so the caller's session remains usable for subsequent operations.
