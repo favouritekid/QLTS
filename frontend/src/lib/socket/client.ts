@@ -355,7 +355,7 @@ class SocketService {
       // heartbeat / revalidation, callback làm mới dữ liệu của tab):
       //  - P-7: socket CŨ nối được (ai đó gọi `connect()` trên đối tượng cũ);
       //  - lượt này: CHÍNH socket hiện tại tự nối lại sau khi phiên đã đổi.
-      if (!this.eventBelongsToCurrentSession(target, origin)) return;
+      if (target !== this.socket) return;
       if (this.handshakeRecovery && this.handshakeRecovery.target === target) {
         console.info("[SocketService] recovered");
         this.clearHandshakeRecovery();
