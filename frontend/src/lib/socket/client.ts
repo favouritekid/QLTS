@@ -350,7 +350,7 @@ class SocketService {
       // chính đối tượng cũ) không được đặt lại bộ đếm / cờ đổi mật khẩu, huỷ hẹn
       // R10 hay hẹn dựng lại sau `server_shutdown`, hay khởi động lại heartbeat /
       // revalidation của socket hiện tại.
-      if (target !== this.socket) return;
+      if (!this.socket) return;
       if (this.handshakeRecovery && this.handshakeRecovery.target === target) {
         console.info("[SocketService] recovered");
         this.clearHandshakeRecovery();
