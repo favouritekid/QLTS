@@ -2001,3 +2001,15 @@ async def set_lead_validity(
 
     repo = LeadRepository(db)
     return await repo.get_by_id_shallow(updated_lead.id)
+
+
+async def _lead_audit_field_names(db: AsyncSession, lead_id: int) -> List[str]:
+    """Distinct field names changed on one lead (helper for history filters)."""
+    from sqlalchemy import select
+
+    result = await db.execute(
+        select(models.EntityAuditLog.field_name)
+        .where(models.EntityAuditLog.entity_type == "Lead", models.EntityAuditLog.entity_id == lead_id)
+        .distinct()
+    )
+    return [name for name in result.scalars().all() if name]
