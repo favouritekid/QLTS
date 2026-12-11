@@ -754,7 +754,6 @@ class SocketService {
   private mayRealtimeRetry(target: Socket, origin: SessionStamp): boolean {
     // `disconnect()` đã bỏ đối tượng này (đăng xuất, unmount, bỏ cuộc), hoặc
     // một socket khác đã thay chỗ nó.
-    if (this.socket !== target) return false;
     // Phiên đã đổi kể từ lúc MỞ socket (đăng nhập ở tab khác / trong tab).
     if (isStaleSessionStamp(origin)) return false;
     // Tab đã đăng xuất / đang chặn request.
