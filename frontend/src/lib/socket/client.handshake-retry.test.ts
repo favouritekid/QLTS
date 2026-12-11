@@ -933,6 +933,17 @@ describe("K — hẹn giờ R10 kiểm lại NGAY trước khi nối (S-2)", () 
     expect(soLanNoiLai()).toBe(1);
     expect(soLanIo()).toBe(1);
   });
+
+  it("K6c: lỗi tạm đã hẹn R10; TRONG lúc chờ socket bị CỐ Ý đóng (buộc đổi mật khẩu) ⇒ hẹn giờ không connect() — dấu 'cố ý đóng' kiểm NGAY TRƯỚC khi nối, không chỉ lúc hẹn", () => {
+    tuChoiTam();
+    socketCu().fire("password_change_required");
+    // `assign` là hàm giả ⇒ trang KHÔNG đổi: chỉ dấu "cố ý đóng" chặn được.
+
+    vi.advanceTimersByTime(NAM_PHUT);
+
+    expect(soLanNoiLai()).toBe(0);
+    expect(soLanIo()).toBe(1);
+  });
 });
 
 describe("K — đối chứng: R10 VẪN thử khi phiên không đổi (S-2)", () => {
