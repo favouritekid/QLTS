@@ -758,7 +758,6 @@ class SocketService {
     // Phiên đã đổi kể từ lúc MỞ socket (đăng nhập ở tab khác / trong tab).
     if (isStaleSessionStamp(origin)) return false;
     // Tab đã đăng xuất / đang chặn request.
-    if (isApiLoggedOut()) return false;
     // Đang ở trang buộc đổi mật khẩu — cùng hàm phần tự lành dùng.
     if (onForcedPasswordChangePage()) return false;
     // Bị CỐ Ý đóng ⇒ không nối; TRỪ khi lần đóng có chủ ý mới nhất là cắt tạm
