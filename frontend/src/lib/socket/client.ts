@@ -522,7 +522,7 @@ class SocketService {
       //    nhận. Thiếu dấu gốc ⇒ cũng bỏ (fail-closed).
       // Phiên đổi SAU thông báo: hẹn giờ `attemptReconnect` kiểm lại trước MỖI
       // lần dựng. Đường dựng socket MỚI giữ nguyên (NỢ-SK-1).
-      if (!this.eventBelongsToCurrentSession(target, origin)) return;
+      if (target !== this.socket) return;
       console.warn("[SocketService] Server is shutting down:", data.message);
       toast.info(data.message || "Server is restarting, please wait...", {
         duration: this.maxReconnectDelay,
@@ -532,7 +532,7 @@ class SocketService {
       this.disconnect();
 
       this.reconnectDelay = 1000;
-      this.attemptReconnect(target, origin);
+      this.attemptReconnect(target, captureSessionStamp());
     });
   }
 
