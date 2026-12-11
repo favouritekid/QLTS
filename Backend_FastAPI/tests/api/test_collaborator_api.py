@@ -1208,6 +1208,44 @@ class TestH1BaoNguoiDuyetCTV:
         lo = [v for v in (ten, sdt) if v in repr(dong)]
         assert lo == [], f"log mang PII: {lo}"
 
+    @pytest.mark.parametrize("nguon", ["can_bo", "tu_dang_ky"])
+    async def test_loi_ngoai_csdl_trong_dispatch_log_khong_mang_chu_loi(
+        self, h1_api, client: AsyncClient, admin_api, manager_api, officer_api, monkeypatch, nguon,
+    ):
+        # Lượt 3 (Codex H-3 / H-7), request THẬT: ngoại lệ NGOÀI CSDL ném trong ``dispatch`` (bước nạp luật) mang họ tên GIẢ
+        # trong chữ của nó. Dòng mất tin giữ ``event_type`` + ``error_type`` nhưng KHÔNG mang chữ ngoại lệ. Lớp che log của
+        # production không cứu được ca này: với ngoại lệ ngoài CSDL nó chỉ chạy regex, regex không nhận ra họ tên.
+        import structlog
+
+        import app.services.notification_dispatcher as nd
+
+        chu_gia = "F3H1 Nguoi Gia 777001"
+        da_nem: list = []
+
+        async def _nap_luat_no(db, event):
+            da_nem.append(getattr(event, "value", event))
+            raise RuntimeError(f"không dựng được tin cho {chu_gia}")
+
+        monkeypatch.setattr(nd, "get_rule_for_event", _nap_luat_no)
+        ten, sdt = "Nguyễn Văn Ngoại Lệ Có Tên", "0811009010"
+        with structlog.testing.capture_logs() as dong:
+            if nguon == "can_bo":
+                res = await _h1_can_bo_de_xuat(client, officer_api, ten, sdt)
+            else:
+                res = await client.post(
+                    REGISTER_URL, json={"full_name": ten, "phone": sdt, "unit_id": h1_api["unit_id"]},
+                    headers={"X-Real-IP": "198.51.100.94"},
+                )
+        assert res.status_code == 201, res.text
+        assert da_nem == ["ctv_proposed"], f"tiền đề: ngoại lệ phải nổ trong dispatch của ctv_proposed — {da_nem}"
+        mat = [(d.get("log_level"), d.get("event_type"), d.get("error_type")) for d in dong
+               if d.get("event") == "Notification dispatch failed (non-critical)"]
+        assert mat == [("error", "ctv_proposed", "RuntimeError")], (
+            f"tiền đề: đúng một dòng ERROR mất tin mang event_type + error_type — {mat}"
+        )
+        lo = [d.get("event") for d in dong if any(v in repr(d) for v in (chu_gia, "Nguoi Gia", ten, sdt))]
+        assert lo == [], f"chữ của ngoại lệ ngoài CSDL / PII lọt vào log ở các dòng: {lo}"
+
     async def test_phat_toan_cuc_tin_chi_vao_phong_rieng_nguoi_duyet(
         self, h1_api, client: AsyncClient, admin_api, manager_api, officer_api, monkeypatch,
     ):

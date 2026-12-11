@@ -606,6 +606,36 @@ class TestH1CoCatalogODispatcher:
         assert ids == []
         assert [d.get("log_level") for d in dong if d.get("event") == "Notification dispatch failed (non-critical)"] == [muc]
 
+    async def test_safe_dispatch_mat_tin_ngoai_csdl_khong_ghi_chu_loi(self, monkeypatch):
+        # Lượt 3 (Codex H-3 / H-7): ngoại lệ NGOÀI CSDL ném TRONG ``dispatch`` thật (bước nạp luật) mang họ tên GIẢ trong chữ
+        # của nó. Dòng mất tin của ``safe_dispatch`` giữ ``event_type`` / ``dedupe_key`` / ``error_type`` nhưng KHÔNG được mang
+        # chữ ngoại lệ — ``chu_loi_an_toan`` (bản lượt 2) giữ nguyên chữ loại lỗi này nên họ tên lọt vào log.
+        import structlog
+
+        import app.services.notification_dispatcher as nd
+
+        chu_gia = "F3H1 Nguoi Gia 777001"
+        da_nem: list = []
+
+        async def _nap_luat_no(db, event):
+            da_nem.append(event)
+            raise RuntimeError(f"không dựng được tin cho {chu_gia}")
+
+        monkeypatch.setattr(nd, "get_rule_for_event", _nap_luat_no)
+        with structlog.testing.capture_logs() as dong:
+            ids = await nd.safe_dispatch(
+                db=AsyncMock(), event=SystemEvents.CTV_PROPOSED, payload={"collaborator_id": 42, "unit_id": 1},
+                dedupe_key="ctv_proposed:42", loss_log_level="error",
+            )
+        assert ids == [] and da_nem == [SystemEvents.CTV_PROPOSED], "tiền đề: ngoại lệ phải nổ trong dispatch thật"
+        mat = [(d.get("log_level"), d.get("event_type"), d.get("dedupe_key"), d.get("error_type")) for d in dong
+               if d.get("event") == "Notification dispatch failed (non-critical)"]
+        assert mat == [("error", "ctv_proposed", "ctv_proposed:42", "RuntimeError")], (
+            f"tiền đề: đúng một dòng mất tin mang event_type / dedupe_key / error_type — {mat}"
+        )
+        lo = [d.get("event") for d in dong if chu_gia in repr(d) or "Nguoi Gia" in repr(d)]
+        assert lo == [], f"chữ của ngoại lệ ngoài CSDL (họ tên giả) lọt vào log ở các dòng: {lo}"
+
     async def test_safe_dispatch_tu_choi_muc_log_la(self):
         from app.services.notification_dispatcher import safe_dispatch
 

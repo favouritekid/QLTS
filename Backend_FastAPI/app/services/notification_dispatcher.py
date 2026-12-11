@@ -2398,11 +2398,20 @@ async def safe_dispatch(
         only_channels: Optional whitelist of canonical channels — drop all
             other actions. ``None`` = all channels. Validated before the
             try/except so a typo raises instead of silently dropping.
-        loss_log_level: level of the ONE log line written when the
-            notification is lost (``"warning"`` default, ``"error"`` for
-            events whose loss must be visible — H1 ``ctv_proposed``, S4 bản 3).
-            The line never carries ``str()`` of a DB error (SQL parameters
-            can hold PII): ``chu_loi_an_toan`` summarises it.
+        loss_log_level: level of the ONE log line written when an exception
+            escapes ``dispatch`` / ``db.commit()`` / the post-commit callback
+            (``"warning"`` default, ``"error"`` for events whose loss must be
+            visible — H1 ``ctv_proposed``, S4 bản 3). Usually the notification
+            is then lost; if the exception came from the post-commit callback
+            the notification rows are already committed. Failures that a step
+            inside ``dispatch`` swallows itself never reach this line — e.g.
+            the duplicate check (``_apply_deduplication``) logs a WARNING and
+            proceeds WITHOUT deduplication.
+            Fields: ``event_type``, ``dedupe_key`` (ids only), ``error_type``
+            (class name) and ``error`` = ``loai_loi_an_toan(e)`` — DB error ⇒
+            attribute summary; any other exception ⇒ class + numeric codes,
+            NEVER its text (a non-DB exception may carry a person's name —
+            Codex H-3, H1 lượt 3).
 
     Returns:
         List of created notification IDs (empty on failure)
@@ -2431,13 +2440,21 @@ async def safe_dispatch(
             await notif_cb()
         return notif_ids
     except Exception as e:
+        # The ONLY place that builds this line (do not copy it elsewhere). The
+        # ``error`` field is owned by ``loai_loi_an_toan`` (R46: type + numeric
+        # codes, never text; DB error ⇒ the same ``tom_tat_loi_csdl`` summary
+        # ``chu_loi_an_toan`` gives). NOT ``chu_loi_an_toan``: it returns a
+        # non-DB exception's text unchanged, so a name in that text would
+        # reach the log (Codex H-3). Guarded by
+        # ``test_safe_dispatch_mat_tin_ngoai_csdl_khong_ghi_chu_loi`` and
+        # ``test_loi_ngoai_csdl_trong_dispatch_log_khong_mang_chu_loi``.
         _log_loss = log.error if loss_log_level == "error" else log.warning
         _log_loss(
             "Notification dispatch failed (non-critical)",
             event_type=event.value,
             dedupe_key=dedupe_key,
             error_type=type(e).__name__,
-            error=chu_loi_an_toan(e),
+            error=loai_loi_an_toan(e),
         )
         # Rollback to clear session error state (PendingRollbackError)
         # so the caller's session remains usable for subsequent operations.
