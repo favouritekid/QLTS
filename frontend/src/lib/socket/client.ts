@@ -887,7 +887,7 @@ class SocketService {
             // qua, TRƯỚC mọi tác động: không đăng xuất, không chuyển trang, không
             // ngắt, không cấp quyền R10. Thiếu dấu gốc ⇒ cũng bỏ (fail-closed).
             if (this.socket !== target) return;
-            if (!origin || isStaleSessionStamp(origin)) return;
+            if (!origin) return;
             if (!response.valid) {
               console.warn(
                 "[SocketService] Revalidation failed:",
