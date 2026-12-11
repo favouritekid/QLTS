@@ -449,7 +449,10 @@ async function runAsLeader(handle: LockHandle, baseline: string | null) {
     // mốc, và mọi tab bị hoãn 12 phút vì một lần refresh chưa từng thành công.
     // ⚠️ Mốc này KHÔNG phải tín hiệu "làm mới hoàn tất" cho socket: tín hiệu ấy
     // phát ở cuối `runAsLeader` (`refresh-completion.ts`), sau mọi cổng.
-    if (outcome.kind === "success") writeThrottleAt(Date.now());
+    if (outcome.kind === "success") {
+      writeThrottleAt(Date.now());
+      publishRefreshCompleted();
+    }
   } catch (error) {
     outcome = classify(error, Date.now());
   }
@@ -498,7 +501,6 @@ async function runAsLeader(handle: LockHandle, baseline: string | null) {
   // mốc throttle: ở đó lần làm mới còn có thể hỏng (ghi nhật ký lỗi) hoặc bị
   // bỏ (kỷ nguyên đổi). Nhánh dùng lại bằng chứng (`doRefresh`) và
   // `followOtherTab` KHÔNG phát — tab này không POST gì.
-  publishRefreshCompleted();
 }
 
 async function verifyIdentityAfterLateRefresh(): Promise<void> {

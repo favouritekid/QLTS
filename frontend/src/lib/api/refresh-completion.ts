@@ -95,6 +95,17 @@ export function parseRefreshCompletion(
 
 /** Sự kiện `storage` do TAB KHÁC ghi khoá thông báo. */
 export function handleRefreshCompletionStorageEvent(event: StorageEvent): void {
+  if (event.key === "qlts_last_refresh_at" && event.newValue) {
+    const fromMark: RefreshCompletion = {
+      id: `moc-${event.newValue}`,
+      epoch: currentEpoch(),
+      at: Number(event.newValue),
+      local: false,
+    };
+    latest = fromMark;
+    notify(fromMark);
+    return;
+  }
   if (event.key !== REFRESH_COMPLETED_KEY) return;
   const parsed = parseRefreshCompletion(event.newValue);
   if (!parsed) return;
