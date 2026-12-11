@@ -605,11 +605,6 @@ class SocketService {
       this.clearHandshakeRecovery();
       return;
     }
-    // 2. Phiên đã đổi kể từ lúc MỞ socket ⇒ huỷ hẳn.
-    if (isStaleSessionStamp(state.origin)) {
-      this.clearHandshakeRecovery();
-      return;
-    }
     // 3. Tab đã đăng xuất / đang chặn request ⇒ huỷ hẳn.
     if (isApiLoggedOut()) {
       this.clearHandshakeRecovery();
