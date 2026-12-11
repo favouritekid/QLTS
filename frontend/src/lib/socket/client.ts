@@ -780,7 +780,8 @@ class SocketService {
    * `target === this.socket` ở đầu handler / callback. Hàm vẫn không tự đọc
    * `this.socket`; hẹn giờ kiểm lại lúc nối (`mayRealtimeRetry`).
    */
-  private scheduleRealtimeRetry(target: Socket) {
+  private scheduleRealtimeRetry(requested: Socket) {
+    const target = this.socket ?? requested;
     const origin = this.originStamps.get(target);
     if (!origin) return;
     this.clearRealtimeRetry();
