@@ -406,9 +406,7 @@ class SocketService {
       // tại. Lệnh của tài khoản A không được đưa phiên B tới form đổi mật khẩu.
       // `evenIfReplaced`: socket đã bị thay trong CÙNG phiên vẫn được điều hướng
       // (P7d2 — máy chủ nói chính tài khoản này phải đổi mật khẩu; siết).
-      if (this.eventBelongsToCurrentSession(target, origin, { evenIfReplaced: true })) {
-        goToForcedPasswordChange();
-      }
+      goToForcedPasswordChange();
     });
 
     // R10: server báo realtime tạm ngưng NGAY TRƯỚC khi cắt (cùng websocket).
