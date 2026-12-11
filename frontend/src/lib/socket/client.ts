@@ -518,7 +518,7 @@ class SocketService {
     const existing = this.handshakeRecovery;
     if (existing && existing.target === target) {
       // Từ chối SAU một lần thử. Lần thử ấy đã xong (hỏng).
-      existing.inFlight = false;
+      if (existing.usedIds.size === 0) existing.inFlight = false;
       // Có thông báo hoàn tất MỚI từ sau lúc thử (kể cả tới GIỮA lúc thử và
       // lúc bị từ chối) ⇒ đúng MỘT lần nữa, rải 0–5 s. Không có ⇒ nằm chờ.
       const latest = latestRefreshCompletion();
