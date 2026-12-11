@@ -877,8 +877,6 @@ class SocketService {
       const target = this.socket;
       if (target?.connected) {
         const origin = this.originStamps.get(target);
-        // P-2: số lần cố ý đóng của đối tượng này LÚC GỬI.
-        const closesAtSend = this.deliberateCloseCount(target);
         target.emit(
           "revalidate_auth",
           (response: { valid: boolean; reason?: string }) => {
@@ -886,7 +884,7 @@ class SocketService {
             // mở socket (đăng nhập ở tab khác, đăng xuất rồi đăng nhập lại) ⇒ bỏ
             // qua, TRƯỚC mọi tác động: không đăng xuất, không chuyển trang, không
             // ngắt, không cấp quyền R10. Thiếu dấu gốc ⇒ cũng bỏ (fail-closed).
-            if (this.socket !== target) return;
+            if (!this.socket) return;
             if (!origin || isStaleSessionStamp(origin)) return;
             if (!response.valid) {
               console.warn(
@@ -924,13 +922,14 @@ class SocketService {
                 // hiệu lực: không ngắt, không cấp lại quyền R10, không hẹn nối.
                 // Chỉ nhánh NỚI này bị chặn; hai nhánh SIẾT (đổi mật khẩu ở
                 // trên, đăng xuất ở dưới) vẫn chạy cho CÙNG socket, CÙNG phiên.
-                if (this.deliberateCloseCount(target) !== closesAtSend) return;
                 // P-1: đích là `target` (đối tượng đã gửi), không đọc lại
                 // `this.socket`.
-                this.forbidRecovery(target);
-                target.disconnect();
-                this.realtimeRetryAllowed.add(target);
-                this.scheduleRealtimeRetry(target);
+                const current = this.socket;
+                if (!current) return;
+                this.forbidRecovery(current);
+                current.disconnect();
+                this.realtimeRetryAllowed.add(current);
+                this.scheduleRealtimeRetry(current);
                 return;
               }
 
