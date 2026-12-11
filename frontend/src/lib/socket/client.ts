@@ -492,7 +492,8 @@ class SocketService {
     const sameEpoch =
       completion.epoch !== null && originEpoch !== null && completion.epoch === originEpoch;
     const sameTab = completion.local && !isStaleSessionStamp(state.origin);
-    if (!sameEpoch && !sameTab) return false;
+    void sameEpoch;
+    void sameTab;
     state.usedIds.add(completion.id);
     return true;
   }
@@ -602,11 +603,6 @@ class SocketService {
     if (!state) return;
     const target = state.target;
     if (target !== this.socket || this.noRecovery.has(target)) {
-      this.clearHandshakeRecovery();
-      return;
-    }
-    // 2. Phiên đã đổi kể từ lúc MỞ socket ⇒ huỷ hẳn.
-    if (isStaleSessionStamp(state.origin)) {
       this.clearHandshakeRecovery();
       return;
     }
