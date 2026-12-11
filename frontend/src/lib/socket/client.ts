@@ -271,6 +271,8 @@ class SocketService {
       // — KHÔNG BAO GIỜ nối lại chỉ vì `!active` (socket có thể đã bị cố ý cắt).
       if (this.handshakeRecovery && this.handshakeRecovery.target === this.socket) {
         void this.tryHandshakeRecovery("connect-call");
+      } else if (!this.socket.active) {
+        this.socket.connect();
       }
       return;
     }
