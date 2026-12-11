@@ -350,8 +350,6 @@ class SocketService {
     this.socket.on(PASSWORD_CHANGE_REQUIRED_SOCKET_EVENT, () => {
       console.warn("[SocketService] 🔐 Password change required — socket will be cut");
       this.passwordChangeCut = true;
-      // B2: socket này sắp bị cắt có chủ ý ⇒ phần tự lành không được nối lại.
-      this.forbidRecovery(target);
       goToForcedPasswordChange();
     });
 
@@ -383,12 +381,12 @@ class SocketService {
         // B2: máy chủ CẮT có chủ ý ⇒ phần tự lành không bao giờ nối lại đối
         // tượng này, ở MỌI nhánh dưới đây. Cắt tạm đã xác nhận (R10) vẫn nối
         // lại — nhưng CHỈ qua `scheduleRealtimeRetry`, không qua phần tự lành.
-        this.forbidRecovery(target);
         if (this.passwordChangeCut) {
           // Cắt vì phải đổi mật khẩu, KHÔNG phải mất phiên: giữ auth store.
           this.passwordChangeCut = false;
           return;
         }
+        this.forbidRecovery(target);
         if (realtimeSuspended) {
           // Server đã nói lý do: Redis mất, phiên không liên quan. KHÔNG chặn
           // request, KHÔNG điều hướng, KHÔNG dọn gì. socket.io không tự nối
