@@ -27,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app import database, models
-from app.core.deps import require_admin
+from app.core.deps import require_admin, require_admin_or_manager
 from app.core.rate_limits import limiter, RateLimits
 
 log = structlog.get_logger(__name__)
@@ -204,7 +204,7 @@ async def get_entity_audit_history(
     entity_type: str,
     entity_id: int,
     db: AsyncSession = Depends(database.get_db),
-    current_user: models.User = Depends(require_admin),
+    current_user: models.User = Depends(require_admin_or_manager),
     page: int = Query(1, ge=1, description="Page number"),
     page_size: int = Query(50, ge=1, le=200, description="Items per page"),
 ):
