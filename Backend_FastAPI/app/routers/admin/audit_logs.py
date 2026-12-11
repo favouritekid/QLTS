@@ -27,8 +27,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app import database, models
-from app.core.deps import require_admin
+from app.core.constants import UserRole
+from app.core.deps import get_current_active_user, require_admin
 from app.core.rate_limits import limiter, RateLimits
+from app.utils.exceptions import PermissionDeniedError
 
 log = structlog.get_logger(__name__)
 
@@ -289,7 +291,7 @@ async def get_entity_audit_history(
 async def get_audit_summary(
     request: Request,
     db: AsyncSession = Depends(database.get_db),
-    current_user: models.User = Depends(require_admin),
+    current_user: models.User = Depends(get_current_active_user),
     from_date: Optional[datetime] = Query(None, description="Filter from date"),
     to_date: Optional[datetime] = Query(None, description="Filter to date"),
 ):
@@ -344,6 +346,9 @@ async def get_audit_summary(
         total_query = total_query.where(models.EntityAuditLog.created_at <= to_date)
     total_result = await db.execute(total_query)
     total = total_result.scalar() or 0
+
+    if current_user.role != UserRole.ADMIN:
+        raise PermissionDeniedError(detail="Admin access required for this operation.")
 
     # Build response
     by_entity_type = {row.entity_type: row.count for row in entity_result}
