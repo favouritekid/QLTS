@@ -45,6 +45,7 @@ import {
   type SessionStamp,
 } from "@/lib/api/session-flags";
 import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state";
+import { publishRefreshCompleted } from "@/lib/api/refresh-completion";
 import {
   compareSessionIdentity,
   hardLogoutSessionMismatch,
@@ -163,6 +164,7 @@ export async function performLoginExchange(
   // session-changed, mismatch, unknown): lối nào không mở phiên thì không có
   // token nào để "vừa làm mới".
   writeThrottleAt(Date.now());
+  publishRefreshCompleted();
   loginStamps.set(response, stamp);
   return response;
 }
