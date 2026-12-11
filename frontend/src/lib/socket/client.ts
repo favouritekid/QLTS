@@ -419,7 +419,7 @@ class SocketService {
       // Loại hai — P-7: thông báo của socket CŨ (hay của phiên cũ) không được ghi
       // cờ dùng chung — cờ ấy biến lần cắt KẾ TIẾP của socket hiện tại thành
       // "cắt tạm" (nới).
-      if (!this.eventBelongsToCurrentSession(target, origin)) return;
+      if (!this.socket || !this.eventBelongsToCurrentSession(target, origin, { evenIfReplaced: true })) return;
       const reason =
         payload !== null && typeof payload === "object"
           ? (payload as { reason?: unknown }).reason
