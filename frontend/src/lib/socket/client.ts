@@ -310,7 +310,6 @@ class SocketService {
     // đầu mở kết nối (bắt tay mang cookie của lúc ấy) trước khi trả về. Một lần
     // từ chối tới sau khi phiên đã đổi (đăng nhập ở tab khác, đăng xuất) không
     // được dùng dấu của phiên MỚI để xin thử lại cho socket của phiên CŨ.
-    const stamp = captureSessionStamp();
     const created = io(env.NEXT_PUBLIC_API_URL, {
       path: "/socket.io",
       // ✅ SECURITY FIX: Removed auth dict - token comes from httpOnly cookie
@@ -322,6 +321,7 @@ class SocketService {
       reconnectionDelay: 1000,
       reconnectionDelayMax: 5000,
     });
+    const stamp = captureSessionStamp();
     this.originStamps.set(created, stamp);
     // P-3 (Codex rà phần chênh 11-12-2026): KHÔNG xoá dấu "cố ý đóng" hay quyền
     // R10 của `created` ở đây. socket.io-client luôn trả đối tượng MỚI (namespace
