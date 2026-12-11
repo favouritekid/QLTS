@@ -409,7 +409,7 @@ class SocketService {
     this.socket.on(REALTIME_SUSPENDED_EVENT, (payload: unknown) => {
       // P-7: thông báo của socket CŨ không được ghi cờ dùng chung — cờ ấy biến
       // lần cắt KẾ TIẾP của socket hiện tại thành "cắt tạm" (nới).
-      if (target !== this.socket) return;
+      if (!this.socket) return;
       const reason =
         payload !== null && typeof payload === "object"
           ? (payload as { reason?: unknown }).reason
