@@ -401,7 +401,7 @@ class SocketService {
       // kế tiếp (không sang /session-refresh) ⇒ chỉ socket HIỆN TẠI của phiên
       // HIỆN TẠI được bật. Thông báo muộn của socket CŨ mà bật hộ thì lần cắt
       // KHÔNG báo trước của socket hiện tại (có thể là thu hồi phiên) bị nuốt.
-      if (this.eventBelongsToCurrentSession(target, origin)) this.passwordChangeCut = true;
+      if (this.socket && this.eventBelongsToCurrentSession(target, origin, { evenIfReplaced: true })) this.passwordChangeCut = true;
       // Loại hai — điều hướng cả tab, Q-5: CHỈ khi dấu gốc còn thuộc phiên hiện
       // tại. Lệnh của tài khoản A không được đưa phiên B tới form đổi mật khẩu.
       // `evenIfReplaced`: socket đã bị thay trong CÙNG phiên vẫn được điều hướng
