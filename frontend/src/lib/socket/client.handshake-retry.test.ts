@@ -19,9 +19,16 @@
  *
  * Mỗi ca canh MỘT bất biến. Module nạp MỚI mỗi ca (`vi.resetModules`) để trạng
  * thái của `refresh-completion` (thông báo gần nhất) không rò giữa các ca.
+ *
+ * Ca K (Codex rà mã 11-12-2026, S-2 / S-1): hẹn giờ R10 (`scheduleRealtimeRetry`)
+ * chỉ nối ĐÚNG đối tượng đã gặp lỗi / bị cắt, và kiểm lại phiên, đăng xuất,
+ * trang buộc đổi mật khẩu, lý do đóng NGAY trước khi nối; lỗi của socket CŨ
+ * không chạm socket mới; dấu phiên gốc chụp NGAY TRƯỚC `io()`.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import type { Mock } from "vitest";
+
+import { FORCED_PASSWORD_CHANGE_PATH } from "@/lib/auth/forced-password-change";
 
 type Handler = (...args: unknown[]) => void;
 
@@ -44,7 +51,12 @@ interface SocketGia {
 const kho = vi.hoisted(() => {
   type H = (...args: unknown[]) => void;
   const sockets: SocketGia[] = [];
+  // K10: việc chạy NGAY TRONG lời gọi `io()` kế tiếp (trước khi nó trả về), một lần.
+  const viec = { trongIo: null as (() => void) | null };
   function tao(): SocketGia {
+    const trongIo = viec.trongIo;
+    viec.trongIo = null;
+    trongIo?.();
     const own = new Map<string, H[]>();
     const s: SocketGia = {
       connected: false,
@@ -77,7 +89,7 @@ const kho = vi.hoisted(() => {
     sockets.push(s);
     return s;
   }
-  return { sockets, tao };
+  return { sockets, tao, viec };
 });
 vi.mock("socket.io-client", () => ({ io: vi.fn(() => kho.tao()) }));
 
@@ -225,8 +237,10 @@ function treo() {
 
 beforeEach(async () => {
   kho.sockets.length = 0;
+  kho.viec.trongIo = null;
   dieuKhien.refreshDangBay = null;
   dieuHuong.length = 0;
+  locationGia.pathname = "/leads";
   window.localStorage.clear();
   Object.defineProperty(window, "location", {
     configurable: true,
@@ -524,58 +538,10 @@ describe("H — chờ lần làm mới đang bay (B5 bước 6)", () => {
   });
 });
 
-describe("H — làm mới HỎNG không cấp lượt (đường làm mới THẬT)", () => {
-  it("H3e: làm mới đi qua chỗ ghi mốc throttle rồi HỎNG (ghi nhật ký lỗi) ⇒ 0 lần thêm", async () => {
-    // Lần thử đầu dưới đồng hồ giả, rồi hỏng ⇒ nằm chờ.
-    tuChoiRoiThuLanDau();
-    tuChoi();
-    // Đường làm mới THẬT cần đồng hồ thật (IndexedDB giả, khoá). Rải giờ cố
-    // định 0 ⇒ một lượt cấp sai (nếu có) chạy ngay ở vòng hẹn giờ kế tiếp.
-    vi.useRealTimers();
-    vi.spyOn(Math, "random").mockReturnValue(0);
-    const harness = await import("@/lib/api/refresh-coordination/test-harness");
-    const { refreshAccessToken } = await import("@/lib/api/refresh");
-    const axios = (await import("axios")).default;
-    harness.installFakeIdb();
-    harness.installWebLocks();
-    document.cookie = "csrf_token=gen-cu; path=/";
-    vi.spyOn(axios, "post").mockImplementation(async () => {
-      document.cookie = "csrf_token=gen-sau-rotate; path=/";
-      return {} as never;
-    });
-    // prettier-ignore
-    // @ts-expect-error — package có `.d.ts` cho đường dẫn này nhưng `exports` không phơi ra
-    const { default: FDBObjectStore } = await import("fake-indexeddb/lib/FDBObjectStore");
-    let soLanGhi = 0;
-    const putThat = FDBObjectStore.prototype.put;
-    // put #1 = acquire, #2 = in-flight, #3 = ghi kết quả ⇒ hỏng từ #3.
-    vi.spyOn(FDBObjectStore.prototype, "put").mockImplementation(function (
-      this: unknown,
-      ...args: unknown[]
-    ) {
-      soLanGhi += 1;
-      if (soLanGhi >= 3) throw new Error("ghi hỏng");
-      return (putThat as (...a: unknown[]) => unknown).apply(this, args);
-    } as never);
-
-    const loi = await refreshAccessToken().then(
-      () => null,
-      (e: unknown) => e,
-    );
-    expect((loi as { outcome?: unknown } | null)?.outcome).toEqual({
-      kind: "ambiguous",
-      reason: "write-failed",
-    });
-    // Tiền đề: lần làm mới ĐÃ ghi mốc throttle trước khi hỏng.
-    expect(sf.readThrottleAt()).not.toBeNull();
-    await new Promise((r) => setTimeout(r, 50));
-    danhThuc();
-    await new Promise((r) => setTimeout(r, 50));
-
-    expect(soLanNoiLai()).toBe(1);
-    expect(soLanIo()).toBe(1);
-  });
-});
+// H3e (làm mới HỎNG không cấp lượt, đường làm mới THẬT) đã CHUYỂN sang
+// `client.handshake-refresh-path.test.ts` (Codex S-5): ở tệp này `refresh.ts`
+// bị mock bằng `importActual` trong factory, nên lần làm mới thật và socket có
+// thể nghe HAI bản `refresh-completion.ts` khác nhau.
 
 describe("H — socket bị CỐ Ý đóng không bao giờ được phần B nối lại (B2)", () => {
   it("H4: disconnect() khi đang chờ ⇒ 0 trên đối tượng cũ, 0 io(); rồi dashboard connect() ⇒ đúng MỘT io() theo đường cũ", () => {
@@ -818,5 +784,228 @@ describe("H — hồi thành công giữ nguyên listener (nối lại CHÍNH đ
     expect(dong).toContain("[SocketService] recovered");
     const kyNguyen = kyNguyenHienTai();
     expect(dong.some((d) => d.includes(kyNguyen))).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Ca K — Codex rà mã 11-12-2026: S-2 (R10 thuộc ĐÚNG socket, ĐÚNG phiên) và S-1
+// ---------------------------------------------------------------------------
+
+/** Lý do tạm của worker suy giảm — đường R10 (`scheduleRealtimeRetry`), không phải phần B. */
+const LY_DO_TAM = "Realtime temporarily unavailable";
+
+/** Máy chủ từ chối bắt tay bằng lý do TẠM. */
+function tuChoiTam(s = socketCu()) {
+  s.active = false;
+  s.connected = false;
+  s.fire("connect_error", new Error(LY_DO_TAM));
+}
+
+/**
+ * Thay socket: `disconnect()` (đăng xuất / unmount) rồi dashboard `connect()` ⇒
+ * `io()` dựng đối tượng MỚI; đối tượng cũ vẫn còn handler của nó (callback muộn).
+ */
+function thaySocket(): SocketGia {
+  m.socketService.disconnect();
+  m.socket.connect();
+  expect(soLanIo(), "phải dựng đúng MỘT socket mới").toBe(2);
+  return kho.sockets[1];
+}
+
+/** Cắt tạm ĐÃ XÁC NHẬN (R10): máy chủ báo `realtime_suspended` rồi cắt. */
+function catTamDaXacNhan(s = socketCu()) {
+  s.fire("realtime_suspended", { reason: "redis_unavailable" });
+  s.active = false;
+  s.connected = false;
+  s.fire("disconnect", "io server disconnect");
+}
+
+function daHenHoi(warn: { mock: { calls: unknown[][] } }): boolean {
+  return warn.mock.calls.some((c) => String(c[0]).includes("recovery armed"));
+}
+
+describe("K — lỗi / lần cắt của socket CŨ không chạm socket mới (S-2)", () => {
+  it("K1: lỗi TẠM của socket CŨ tới sau khi đã thay socket ⇒ không hẹn R10 cho socket mới; 0 connect() trên cả hai", () => {
+    const moi = thaySocket();
+
+    tuChoiTam(socketCu()); // callback muộn của đối tượng cũ
+    vi.advanceTimersByTime(NAM_PHUT);
+
+    expect(soLanNoiLai(moi)).toBe(0);
+    expect(soLanNoiLai(socketCu())).toBe(0);
+    expect(soLanIo()).toBe(2);
+  });
+
+  it("K1b: lần cắt tạm ĐÃ XÁC NHẬN của socket CŨ tới muộn ⇒ R10 hẹn cho ĐÚNG đối tượng cũ ⇒ không connect() socket mới, cũng không nối lại đối tượng cũ", () => {
+    const moi = thaySocket();
+
+    catTamDaXacNhan(socketCu());
+    vi.advanceTimersByTime(NAM_PHUT);
+
+    expect(soLanNoiLai(moi)).toBe(0);
+    expect(soLanNoiLai(socketCu())).toBe(0);
+    expect(soLanIo()).toBe(2);
+  });
+
+  it("K2: lỗi THƯỜNG của socket CŨ (bị từ chối / đường truyền) sau khi thay socket ⇒ bộ đếm 5 lần của socket mới không tăng, không bật tự lành", () => {
+    const warn = vi.spyOn(console, "warn");
+    const moi = thaySocket();
+    const cu = socketCu();
+
+    cu.active = false;
+    cu.fire("connect_error", new Error(LY_DO_TU_CHOI));
+    cu.active = true;
+    cu.fire("connect_error", new Error("xhr poll error"));
+    // Socket mới gặp BA lỗi đường truyền của chính nó: dưới ngưỡng 5 — chỉ chạm
+    // ngưỡng nếu hai lỗi của socket cũ bị đếm vào.
+    for (let i = 0; i < 3; i++) moi.fire("connect_error", new Error("xhr poll error"));
+
+    expect(m.socketService.getSocket() as unknown).toBe(moi);
+    expect(moi.disconnect).not.toHaveBeenCalled();
+    expect(daHenHoi(warn)).toBe(false);
+  });
+});
+
+describe("K — hẹn giờ R10 kiểm lại NGAY trước khi nối (S-2)", () => {
+  it("K3: lỗi tạm đã hẹn R10; trong lúc chờ phiên ĐỔI (thế hệ phiên của tab tăng — đăng nhập lại) ⇒ hẹn giờ chạy KHÔNG connect()", () => {
+    tuChoiTam();
+    sf.markAuthenticatedSession(); // thế hệ tăng; cờ chặn request vẫn tắt
+
+    vi.advanceTimersByTime(NAM_PHUT);
+
+    expect(soLanNoiLai()).toBe(0);
+    expect(soLanIo()).toBe(1);
+  });
+
+  it("K4: lỗi tạm đã hẹn R10; trong lúc chờ tab ĐĂNG XUẤT (cờ chặn request bật, dấu phiên chưa đổi) ⇒ không connect()", () => {
+    tuChoiTam();
+    sf.setApiLoggedOut(true);
+
+    vi.advanceTimersByTime(NAM_PHUT);
+
+    expect(soLanNoiLai()).toBe(0);
+    expect(soLanIo()).toBe(1);
+  });
+
+  it("K4b: lỗi tạm đã hẹn R10; trong lúc chờ tab sang trang BUỘC ĐỔI MẬT KHẨU ⇒ không connect()", () => {
+    tuChoiTam();
+    locationGia.pathname = FORCED_PASSWORD_CHANGE_PATH;
+
+    vi.advanceTimersByTime(NAM_PHUT);
+
+    expect(soLanNoiLai()).toBe(0);
+    expect(soLanIo()).toBe(1);
+  });
+
+  it("K5 (ca Codex): lần thử của phần B (hẹn giờ, đang bay) bị từ chối TẠM ⇒ R10 hẹn; phiên đổi trước khi R10 chạy ⇒ không connect()", () => {
+    tuChoiRoiThuLanDau(); // phần B đã nối lại một lần, lần thử ấy đang bay
+    tuChoiTam(); // worker suy giảm từ chối lần thử ấy ⇒ R10 hẹn
+    sf.writeNewLoginEpoch(2); // tab khác đăng nhập trước khi R10 chạy
+
+    vi.advanceTimersByTime(NAM_PHUT);
+
+    expect(soLanNoiLai()).toBe(1);
+    expect(soLanIo()).toBe(1);
+  });
+
+  it("K6: socket bị CỐ Ý đóng (máy chủ báo buộc đổi mật khẩu) nhận lỗi TẠM ⇒ không bao giờ connect()", () => {
+    socketCu().fire("password_change_required");
+    // `assign` là hàm giả ⇒ trang KHÔNG đổi: chỉ dấu "cố ý đóng" chặn được.
+    tuChoiTam();
+
+    vi.advanceTimersByTime(NAM_PHUT);
+
+    expect(soLanNoiLai()).toBe(0);
+    expect(soLanIo()).toBe(1);
+  });
+
+  it("K6b: socket từng được R10 nối lại sau cắt tạm ĐÃ XÁC NHẬN, rồi bị CỐ Ý đóng (buộc đổi mật khẩu), rồi nhận lỗi TẠM ⇒ quyền R10 cũ đã mất: 0 lần thêm", () => {
+    noiDuoc();
+    catTamDaXacNhan();
+    vi.advanceTimersByTime(1000);
+    expect(soLanNoiLai(), "R10 phải nối lại sau cắt tạm").toBe(1);
+    noiDuoc(); // lần nối ấy thành công
+
+    socketCu().fire("password_change_required");
+    tuChoiTam();
+    vi.advanceTimersByTime(NAM_PHUT);
+
+    expect(soLanNoiLai()).toBe(1);
+    expect(soLanIo()).toBe(1);
+  });
+});
+
+describe("K — đối chứng: R10 VẪN thử khi phiên không đổi (S-2)", () => {
+  it("K7 (đối chứng): cắt tạm ĐÃ XÁC NHẬN, phiên không đổi ⇒ R10 VẪN connect() đúng socket ấy sau 1 s", () => {
+    noiDuoc();
+    catTamDaXacNhan();
+
+    vi.advanceTimersByTime(999);
+    expect(soLanNoiLai()).toBe(0);
+    vi.advanceTimersByTime(1);
+
+    expect(soLanNoiLai()).toBe(1);
+    expect(soLanIo()).toBe(1);
+  });
+
+  it("K7b (đối chứng): lần thử R10 sau cắt tạm ĐÃ XÁC NHẬN lại bị từ chối TẠM ⇒ vòng R10 vẫn thử tiếp (lùi 2 s)", () => {
+    noiDuoc();
+    catTamDaXacNhan();
+    vi.advanceTimersByTime(1000);
+    expect(soLanNoiLai()).toBe(1);
+
+    tuChoiTam(); // Redis vẫn mất: worker từ chối lần thử ấy
+    vi.advanceTimersByTime(1999);
+    expect(soLanNoiLai()).toBe(1);
+    vi.advanceTimersByTime(1);
+
+    expect(soLanNoiLai()).toBe(2);
+    expect(soLanIo()).toBe(1);
+  });
+
+  it("K8 (đối chứng): revalidate_auth từ chối với lý do tạm (retry), phiên không đổi ⇒ R10 VẪN nối lại đúng socket ấy", () => {
+    noiDuoc();
+    vi.advanceTimersByTime(REVALIDATE_INTERVAL_MS);
+    const luot = socketCu().emit.mock.calls.filter(([event]) => event === "revalidate_auth");
+    expect(luot, "không có lượt revalidate_auth nào").toHaveLength(1);
+    const callback = luot[0][1] as (r: { valid: boolean; reason?: string }) => void;
+    callback({ valid: false, reason: LY_DO_TAM });
+    expect(soLanNoiLai()).toBe(0);
+
+    vi.advanceTimersByTime(1000);
+
+    expect(soLanNoiLai()).toBe(1);
+    expect(soLanIo()).toBe(1);
+  });
+
+  it("K9 (đối chứng): lỗi TẠM thường, phiên không đổi ⇒ R10 VẪN nối lại sau 1 s", () => {
+    tuChoiTam();
+
+    vi.advanceTimersByTime(999);
+    expect(soLanNoiLai()).toBe(0);
+    vi.advanceTimersByTime(1);
+
+    expect(soLanNoiLai()).toBe(1);
+    expect(soLanIo()).toBe(1);
+  });
+});
+
+describe("K — dấu phiên gốc chụp NGAY TRƯỚC io() (S-1)", () => {
+  it("K10: phiên ĐỔI ngay TRONG lời gọi io() (thế hệ phiên tăng đồng bộ), rồi bắt tay bị từ chối ⇒ KHÔNG bật tự lành", () => {
+    const warn = vi.spyOn(console, "warn");
+    m.socketService.disconnect();
+    kho.viec.trongIo = () => {
+      sf.bumpAuthGeneration();
+    };
+    m.socket.connect();
+    expect(soLanIo()).toBe(2);
+    const moi = kho.sockets[1];
+
+    tuChoi(moi);
+    vi.advanceTimersByTime(NAM_PHUT);
+
+    expect(daHenHoi(warn)).toBe(false);
+    expect(soLanNoiLai(moi)).toBe(0);
+    expect(soLanIo()).toBe(2);
   });
 });
