@@ -165,6 +165,7 @@ const HREF_THAY: Record<string, string[]> = {
     "/admin/organization-tree",
     "/admin/users",
     "/admin/deleted-items",
+    "/admin/audit-logs",
   ],
   // Cán bộ: máy chủ trả 8, lớp đường bỏ `/admin/collaborators`, `/admin/users` (cổng vào trang đẩy Cán bộ khỏi `/admin*`).
   officer: [
@@ -197,7 +198,7 @@ const HREF_THAY: Record<string, string[]> = {
 const SO_MUC: Record<string, number> = {
   admin: 51,
   manager: 21,
-  manager_no_unit: 19,
+  manager_no_unit: 20,
   officer: 6,
   accountant: 8,
   collaborator: 1,

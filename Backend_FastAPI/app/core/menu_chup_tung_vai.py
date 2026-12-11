@@ -140,6 +140,7 @@ MENU_SNAPSHOT_BY_ROLE: Dict[str, Dict[str, str]] = {
         "/admin/organization-tree": "cây tổ chức",
         "/admin/users": "người dùng",
         "/admin/deleted-items": "mục đã xoá",
+        "/admin/audit-logs": "nhật ký kiểm toán",
     },
     "officer": {
         "/dashboard/officer": "hiệu suất tuyển sinh (cá nhân)",

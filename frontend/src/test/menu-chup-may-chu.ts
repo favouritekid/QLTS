@@ -117,6 +117,7 @@ export const MENU_CHUP_MAY_CHU: Readonly<Record<string, readonly string[]>> = {
     "/admin/organization-tree",
     "/admin/users",
     "/admin/deleted-items",
+    "/admin/audit-logs",
   ],
   officer: [
     "/dashboard/officer",
