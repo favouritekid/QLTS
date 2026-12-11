@@ -810,7 +810,6 @@ class SocketService {
     // Bị CỐ Ý đóng ⇒ không nối; TRỪ khi lần đóng có chủ ý mới nhất là cắt tạm
     // ĐÃ XÁC NHẬN — vòng R10 ấy giữ quyền thử (kể cả khi lần thử của nó bị từ
     // chối tạm rồi hẹn lại qua `connect_error`).
-    if (this.noRecovery.has(target) && !this.realtimeRetryAllowed.has(target)) return false;
     return true;
   }
 
