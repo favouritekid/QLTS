@@ -14,6 +14,11 @@ Hội đồng có sẵn chạy KHÔNG sửa.
 
 Gói "Tham số hệ thống chỉ Admin đọc" (10-12-2026): B4b (khoá tĩnh mọi route dưới tiền tố ``/api/v2/admin/system-config``) và
 K-SC-5 (mẫu năm vai thường không cho đọc nhật ký hoạt động) — sau ca B4.
+
+Gói "Nhật ký thao tác chỉ Quản trị viên" (owner Q-NK-1 = A, Q-NK-2, 10-12-2026; kế hoạch 10-12 §6.2 + bản 2 11-12): K-NK-1 (khoá
+tĩnh mọi route dưới tiền tố ``/api/admin/audit-logs``: đúng ba cặp, mỗi route chỉ ``require_admin``) — sau K-SC-5; K-NK-4 (bảng
+cấm của Quản lý giữ ô "Nhật ký thao tác") — sau khối 6c. Hằng ``SO_O_BANG_CAM`` 16→17, ``SO_HREF_CHUP`` Quản lý 22→21 / chưa
+gán đơn vị 20→19, neo tổng ``href`` 113→111.
 """
 import ast
 import fnmatch
@@ -289,6 +294,34 @@ def test_k_sc_5_mau_nam_vai_khong_phai_admin_khong_cho_doc_nhat_ky_hoat_dong():
     assert deps.casbin_allows(enf, SimpleNamespace(role="admin"), r.path, "GET"), "đối chứng: Admin đọc được nhật ký"
     lot = sorted(v for v in SAU_VAI if v != "admin" and deps.casbin_allows(enf, SimpleNamespace(role=v), r.path, "GET"))
     assert lot == [], ("mẫu vai thường cho đọc nhật ký hoạt động (giá trị tham số hệ thống)", lot)
+
+
+# ═══════════════ Gói "Nhật ký thao tác chỉ Quản trị viên" (owner Q-NK-1 = A, 10-12-2026; kế hoạch 10-12 §6.2, bản 2 11-12) ═══════════════
+# K-NK-1 (I1) — khoá tĩnh theo TIỀN TỐ URL (bài học B4b), KHÔNG theo ``endpoint.__module__``: một route dưới tiền tố khai ở
+# module KHÁC (vd ``…/audit-logs/export`` trong ``deleted_items.py`` — biến thể V-NK-3) lọt phép quét theo module. Neo ĐÚNG ba
+# cặp (phương thức, đường) VIẾT TAY — route lạ / route trùng / phép quét hỏng đều đỏ; MỖI route (kể cả thống kê và lịch sử theo
+# thực thể, hai route không nằm trong bản kê menu nên ca menu 6a không thấy) có tập cổng đúng bằng ``{require_admin}``. Route
+# chỉ còn ``get_current_active_user`` (thuộc ``NAV_NON_GATES``) cho tập cổng RỖNG ⇒ đỏ đúng lý do (V-NK-4).
+TIEN_TO_NHAT_KY = "/api/admin/audit-logs"
+BA_CAP_NHAT_KY = (
+    ("GET", TIEN_TO_NHAT_KY),
+    ("GET", TIEN_TO_NHAT_KY + "/entity/{entity_type}/{entity_id}"),
+    ("GET", TIEN_TO_NHAT_KY + "/summary"),
+)
+
+
+def test_k_nk_1_route_duoi_tien_to_nhat_ky_dung_ba_cap_va_chi_require_admin():
+    duoi_tien_to = [r for r in fastapi_app.routes if (getattr(r, "path", None) or "").startswith(TIEN_TO_NHAT_KY)]
+    cap = sorted(
+        (m, r.path) for r in duoi_tien_to for m in (sorted(getattr(r, "methods", None) or ()) or ["<khong-phuong-thuc>"])
+    )
+    assert cap == sorted(BA_CAP_NHAT_KY), {
+        "thua": sorted(set(cap) - set(BA_CAP_NHAT_KY)),
+        "thieu": sorted(set(BA_CAP_NHAT_KY) - set(cap)),
+        "cap": cap,
+    }
+    lech = {r.path: sorted(map(_ten, _cong_cua(r))) for r in duoi_tien_to if _cong_cua(r) != {deps.require_admin}}
+    assert len(duoi_tien_to) == 3 and not lech, (len(duoi_tien_to), lech)
 
 
 # B20 — khoá tĩnh PA4: mọi đối tượng Casbin ``quota-tables/…`` trong mẫu + migration là DẠNG MẪU (không gắn năm cụ thể).
@@ -684,9 +717,10 @@ def test_k_l3b_neo_tep_menu_that_khong_con_roles_va_khong_goi_api_menu():
 from app.core.menu_bi_cam_theo_vai import MENU_FORBIDDEN_BY_ROLE  # noqa: E402
 from app.core.menu_chup_tung_vai import MANAGER_NO_UNIT_KEY, MENU_SNAPSHOT_BY_ROLE  # noqa: E402
 
-#: Số ô của bảng cấm (biên bản đọc quyền 03-12: Quản lý 7 · CTV 4 · user 3 · Kế toán 2). L3b: bản TS và ca 6d đã xoá — neo đếm
-#: ô chuyển vào ca 6c "bản chụp ∩ bảng cấm = ∅" (không thì ca ấy xanh rỗng khi bảng bị làm rỗng).
-SO_O_BANG_CAM = 16
+#: Số ô của bảng cấm (biên bản đọc quyền 03-12: Quản lý 7 · CTV 4 · user 3 · Kế toán 2; gói "Nhật ký thao tác chỉ Quản trị viên"
+#: 11-12: Quản lý +1 "Nhật ký thao tác" ⇒ 8). L3b: bản TS và ca 6d đã xoá — neo đếm ô chuyển vào ca 6c "bản chụp ∩ bảng cấm = ∅"
+#: (không thì ca ấy xanh rỗng khi bảng bị làm rỗng).
+SO_O_BANG_CAM = 17
 
 
 def _vai_goc_cua_dong(khoa: str) -> str:
@@ -708,7 +742,7 @@ def test_k_l3a_6c_moi_href_cua_ban_chup_va_bang_cam_co_trong_ban_ke():
 
 
 def test_k_l3a_6c_ban_chup_giao_bang_cam_rong_voi_moi_vai():
-    # Neo (từ 6d cũ, L3b): bảng cấm đủ 16 ô — bảng rỗng thì phép giao dưới đây xanh rỗng.
+    # Neo (từ 6d cũ, L3b): bảng cấm đủ 17 ô — bảng rỗng thì phép giao dưới đây xanh rỗng.
     assert sum(len(v) for v in MENU_FORBIDDEN_BY_ROLE.values()) == SO_O_BANG_CAM
     giao = {}
     for khoa, dong in MENU_SNAPSHOT_BY_ROLE.items():
@@ -723,6 +757,13 @@ def test_k_l3a_6c_moi_dong_ban_chup_co_ly_do_mot_dong():
     hong = [(k, h) for k, d in MENU_SNAPSHOT_BY_ROLE.items() for h, ly_do in d.items()
             if not isinstance(ly_do, str) or not ly_do.strip() or "\n" in ly_do]
     assert hong == [], hong
+
+
+# K-NK-4 (I4, gói "Nhật ký thao tác chỉ Quản trị viên") — bảng cấm của Quản lý giữ ĐÚNG ô (nhãn, ``href``) của mục. Neo đếm 17 của
+# 6c không đủ: gỡ ô này rồi thêm một mục cấm khác vẫn đủ 17 ô và 6c vẫn xanh (biến thể V-NK-6b). Một dòng ``manager`` cho cả hai
+# dòng bản chụp Quản lý (``manager_no_unit`` đối chiếu với bảng của Quản lý — ``_vai_goc_cua_dong``).
+def test_k_nk_4_bang_cam_quan_ly_giu_muc_nhat_ky_thao_tac():
+    assert ("Nhật ký thao tác", "/admin/audit-logs") in MENU_FORBIDDEN_BY_ROLE["manager"], MENU_FORBIDDEN_BY_ROLE["manager"]
 
 
 def _bo_chu_thich_ts(nguon: str) -> str:
@@ -758,8 +799,8 @@ def _bo_chu_thich_ts(nguon: str) -> str:
 # (CLAUDE.md §7): cùng dòng, cùng thứ tự dòng, cùng thứ tự ``href``. Thiếu tệp TS ⇒ ĐỎ (``read_text`` ném lỗi).
 TEP_CHUP_TS = GOC_KHO / "frontend" / "src" / "test" / "menu-chup-may-chu.ts"
 #: Số ``href`` của bản chụp (owner xác nhận 10-12: Admin 51 · Quản lý 22 · Quản lý chưa gán đơn vị 20 · Cán bộ 8 · Kế toán 10 ·
-#: CTV 1 · user 1).
-SO_HREF_CHUP = {"admin": 51, "manager": 22, MANAGER_NO_UNIT_KEY: 20, "officer": 8, "accountant": 10, "collaborator": 1, "user": 1}
+#: CTV 1 · user 1; owner Q-NK-2 duyệt 10-12, gói "Nhật ký thao tác chỉ Quản trị viên": Quản lý 22→21 · chưa gán đơn vị 20→19).
+SO_HREF_CHUP = {"admin": 51, "manager": 21, MANAGER_NO_UNIT_KEY: 19, "officer": 8, "accountant": 10, "collaborator": 1, "user": 1}
 _KHUON_DONG_CHUP = re.compile(r"([A-Za-z_]\w*)\s*:\s*\[")
 _KHUON_PHAN_TU_CHUP = re.compile(r"\"([^\"\\]*)\"|(\S)")
 
@@ -805,11 +846,12 @@ def test_k_l3b_6e_ban_chup_ts_bang_dung_ban_python_tung_dong_cung_thu_tu():
     assert ts == py, {k: (ts.get(k), py.get(k)) for k in set(ts) | set(py) if ts.get(k) != py.get(k)}
 
 
-def test_k_l3b_6e_neo_bo_doc_ts_dem_du_113_href():
-    """Neo: bộ đọc TS thấy ĐỦ 7 dòng / 113 ``href`` (không thì phép so bằng có thể xanh vì đọc sót ở CẢ hai phía)."""
+def test_k_l3b_6e_neo_bo_doc_ts_dem_du_111_href():
+    """Neo: bộ đọc TS thấy ĐỦ 7 dòng / 111 ``href`` (không thì phép so bằng có thể xanh vì đọc sót ở CẢ hai phía). Gói "Nhật ký
+    thao tác chỉ Quản trị viên" (11-12): 113→111 (hai dòng Quản lý bớt ``/admin/audit-logs``); tên ca đổi theo số."""
     ts = _doc_ban_chup_ts(TEP_CHUP_TS.read_text(encoding="utf-8"))
     assert {k: len(v) for k, v in ts.items()} == SO_HREF_CHUP, ts
-    assert sum(len(v) for v in ts.values()) == 113
+    assert sum(len(v) for v in ts.values()) == 111
     assert {k: len(v) for k, v in MENU_SNAPSHOT_BY_ROLE.items()} == SO_HREF_CHUP
 
 

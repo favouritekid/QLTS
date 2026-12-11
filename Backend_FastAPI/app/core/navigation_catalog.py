@@ -199,7 +199,9 @@ NAV_CATALOG: Dict[str, Callable[..., Any]] = {
     "/admin/admission-backfill-queue": admin_backfill.list_exceptions,
     # GET /api/admin/deleted-items — useDeletedItems (admin/deleted-items/_components/DeletedItemsManager.tsx).
     "/admin/deleted-items": admin_deleted_items.list_deleted_items,
-    # GET /api/admin/audit-logs — useAuditLogs (hooks/useAuditLogs.ts).
+    # GET /api/admin/audit-logs — useAuditLogs (hooks/useAuditLogs.ts). Gói "Nhật ký thao tác chỉ Quản trị viên" (owner
+    # Q-NK-1 = A, 10-12-2026): cổng ``require_admin`` (trước: ``require_admin_or_manager``) ⇒ mục tự ẩn với Quản lý; dòng
+    # bản kê không đổi, hợp đồng menu 3 giữ nguyên.
     "/admin/audit-logs": admin_audit_logs.list_audit_logs,
 }
 
