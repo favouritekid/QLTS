@@ -973,6 +973,10 @@ jobs:
           # miễn) ⇒ cổng độ nhìn thấy đòi phân loại; vào đây vì cùng mặt notification-reliability với
           # `test_notification_parity.py` / `test_notification_dispatcher.py`. Ghim WHOLE-FILE. Hai ca cũ còn lại của tệp
           # xanh ở chính lượt nightly ấy; đỏ ở lượt PR đầu ⇒ trả lại lý do thật, KHÔNG gỡ khỏi lát để lấy xanh.
+          # H1 lượt 3 (11-12-2026, Codex H-5 NỢ): `tests/unit/test_emit_domain_event_scoping.py` — đối ứng LÚC CHẠY của hợp
+          # đồng tĩnh trên (lớp chặn fail-closed trong `_emit_domain_event`: sự kiện nhạy cảm không phòng ⇒ không phát). Trước
+          # đây NGOÀI mọi lát (chỉ nightly) nên cổng PR chỉ thấy một nửa hợp đồng. Unit thuần (thay `sio` bằng mock, không
+          # CSDL), 9 ca; tệp KHÔNG đổi ở lượt này (cổng độ nhìn thấy không đòi — đưa vào vì Codex H-5). Ghim WHOLE-FILE.
           - tier: Tier 3 — Notification reliability
             coverage_script: true
             visibility_guard: true
@@ -1013,6 +1017,7 @@ jobs:
               tests/api/test_zalo_bot_webhooks.py
               tests/api/test_refresh_429_error_codes.py
               tests/integration/test_socket_scoping_contract.py
+              tests/unit/test_emit_domain_event_scoping.py
 
           # ---------------------------------------------------------------
           # Tier 4a + Tier 4b: Admission + lead workflow contract
