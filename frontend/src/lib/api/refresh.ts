@@ -573,7 +573,10 @@ async function followOtherTab(leader: JournalRecord): Promise<void> {
     // — chứ KHÔNG phải `record.generationBefore` đọc lại mỗi vòng. Nếu tab khác
     // xoá nhật ký giữa chừng thì ta mất luôn mốc và lại ngồi chờ hết giờ.
     const generation = currentGeneration();
-    if (generation !== null && generation !== leaderGeneration) return;
+    if (generation !== null && generation !== leaderGeneration) {
+      publishRefreshCompleted();
+      return;
+    }
 
     let record: JournalRecord | null;
     try {
@@ -590,7 +593,10 @@ async function followOtherTab(leader: JournalRecord): Promise<void> {
     if (record) {
       const outcome = outcomeFromRecord(record, Date.now());
       if (outcome) {
-        if (outcome.kind === "success") return;
+        if (outcome.kind === "success") {
+          publishRefreshCompleted();
+          return;
+        }
         fail(outcome);
       }
     }
