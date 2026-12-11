@@ -540,7 +540,6 @@ class SocketService {
     // P-2: mọi lần đóng có chủ ý làm ACK `retry` đã gửi trước đó hết hiệu lực.
     this.deliberateCloses.set(target, this.deliberateCloseCount(target) + 1);
     this.noRecovery.add(target);
-    this.realtimeRetryAllowed.delete(target);
     if (this.handshakeRecovery && this.handshakeRecovery.target === target) {
       this.clearHandshakeRecovery();
     }
