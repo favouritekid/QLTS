@@ -29,6 +29,7 @@ import {
 import { selectJournalStore } from "./refresh-coordination/storage";
 import { isProofFresh } from "./refresh-coordination/proof";
 import { isSafeRetryableResponse } from "./refresh-coordination/safe-retry";
+import { publishRefreshCompleted } from "./refresh-completion";
 import {
   captureSessionStamp,
   epochProvesOtherSession,
@@ -349,6 +350,15 @@ function outcomeFromRecord(
 let inflight: Promise<void> | null = null;
 
 /**
+ * Lần làm mới đang bay trong tab này (`null` = không có). CHỈ ĐỌC — cho phần tự
+ * lành bắt tay của socket (`lib/socket/client.ts`) chờ cookie mới rồi mới thử
+ * lại, thay vì bắt tay bằng cookie sắp bị thay.
+ */
+export function getRefreshInFlight(): Promise<void> | null {
+  return inflight;
+}
+
+/**
  * Lần làm mới bị BỎ vì tab đã đăng xuất / phiên vừa bị thu hồi trong lúc nó
  * đang chờ (gói C R16 / Codex C1).
  *
@@ -431,11 +441,14 @@ async function runAsLeader(handle: LockHandle, baseline: string | null) {
         ? { kind: "success" }
         : { kind: "ambiguous", reason: "no-proof" };
 
-    // 🔑 Nơi DUY NHẤT ghi mốc throttle của hook proactive, và chỉ khi đã có
-    // BẰNG CHỨNG token mới. Mốc ấy nghĩa là "lần làm mới THÀNH CÔNG gần nhất";
-    // ghi nó ở chỗ khác — nhất là trước `await` như bản cũ của hook — làm một
-    // lần thử HỎNG cũng đặt mốc, và mọi tab bị hoãn 12 phút vì một lần refresh
-    // chưa từng thành công.
+    // 🔑 Một trong HAI nơi ghi mốc throttle của hook proactive (nơi kia:
+    // `login-exchange.ts`, sau khi đăng nhập đã khớp danh tính — cũng là lúc
+    // vừa có token mới), và chỉ khi đã có BẰNG CHỨNG token mới. Mốc ấy nghĩa là
+    // "lần cấp token mới THÀNH CÔNG gần nhất"; ghi nó trước khi có bằng chứng —
+    // nhất là trước `await` như bản cũ của hook — làm một lần thử HỎNG cũng đặt
+    // mốc, và mọi tab bị hoãn 12 phút vì một lần refresh chưa từng thành công.
+    // ⚠️ Mốc này KHÔNG phải tín hiệu "làm mới hoàn tất" cho socket: tín hiệu ấy
+    // phát ở cuối `runAsLeader` (`refresh-completion.ts`), sau mọi cổng.
     if (outcome.kind === "success") writeThrottleAt(Date.now());
   } catch (error) {
     outcome = classify(error, Date.now());
@@ -478,6 +491,14 @@ async function runAsLeader(handle: LockHandle, baseline: string | null) {
 
   if (writeFailed) fail({ kind: "ambiguous", reason: "write-failed" });
   if (outcome.kind !== "success") fail(outcome);
+
+  // 🔑 Chỗ phát DUY NHẤT của tín hiệu "làm mới hoàn tất" (gói socket sau đăng
+  // nhập, B3): SAU mọi cổng ở trên — kỷ nguyên đăng nhập không đổi, kết quả đã
+  // ghi bền vào nhật ký, và là `success` có bằng chứng. Đừng dời lên chỗ ghi
+  // mốc throttle: ở đó lần làm mới còn có thể hỏng (ghi nhật ký lỗi) hoặc bị
+  // bỏ (kỷ nguyên đổi). Nhánh dùng lại bằng chứng (`doRefresh`) và
+  // `followOtherTab` KHÔNG phát — tab này không POST gì.
+  publishRefreshCompleted();
 }
 
 async function verifyIdentityAfterLateRefresh(): Promise<void> {

@@ -255,9 +255,13 @@ export function readThrottleAt(): number | null {
 /**
  * Ghi mốc throttle.
  *
- * 🔑 Nơi DUY NHẤT được gọi hàm này là `refresh.ts`, và chỉ **sau khi POST đã
- * chứng minh thành công**. Mốc này biểu diễn "lần làm mới THÀNH CÔNG gần nhất",
- * không phải "lần thử gần nhất" — hook chỉ ĐỌC.
+ * 🔑 Chỉ HAI nơi được gọi hàm này, cả hai đều SAU khi đã có token mới thật:
+ *  - `refresh.ts`, **sau khi POST đã chứng minh thành công**;
+ *  - `lib/auth/login-exchange.ts`, sau khi đăng nhập đã mở phiên và danh tính
+ *    `/users/me` đã khớp (gói socket sau đăng nhập, 11-12-2026).
+ * Mốc này biểu diễn "lần cấp token mới THÀNH CÔNG gần nhất", không phải "lần
+ * thử gần nhất" — hook chỉ ĐỌC. Nó cũng KHÔNG phải tín hiệu cho socket tự lành
+ * (`refresh-completion.ts` lo việc ấy).
  *
  * Bản trước để hook tự ghi ngay trước `await` nhằm thu hẹp cửa sổ đua cross-tab.
  * Cửa sổ đó nay thuộc nhật ký dùng chung, nên ghi sớm chỉ còn để lại một tác

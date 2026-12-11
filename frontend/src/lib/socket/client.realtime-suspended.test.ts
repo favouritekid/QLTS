@@ -18,6 +18,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 const handlers = vi.hoisted(() => ({} as Record<string, (...args: unknown[]) => void>));
 const fakeSocket = vi.hoisted(() => ({
   connected: false,
+  // socket.io: lỗi ĐƯỜNG TRUYỀN ("xhr poll error") giữ `active` = true (nó tự nối
+  // lại) ⇒ phần tự lành bắt tay (gói socket sau đăng nhập) không nhận lo, bộ
+  // đếm 5 lần cũ vẫn chạy — đúng ca V1-2 bên dưới.
+  active: true,
   on: vi.fn(),
   emit: vi.fn(),
   disconnect: vi.fn(),

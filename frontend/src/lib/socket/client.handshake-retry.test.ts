@@ -1,0 +1,791 @@
+// @vitest-environment jsdom
+/**
+ * Gói socket sau đăng nhập (11-12-2026), kế hoạch bản 3 — PHẦN B (B1–B7), ca H.
+ *
+ * Máy chủ TỪ CHỐI bắt tay (`CONNECT_ERROR` ⇒ socket.io `destroy()` ⇒
+ * `active === false`) thì socket.io không bao giờ tự thử lại. Phần B cho ĐÚNG
+ * đối tượng socket ấy thử lại, có giới hạn:
+ *  - một lần, 1–4 s sau lần từ chối đầu;
+ *  - sau đó tối đa MỘT lần cho mỗi thông báo "làm mới hoàn tất" hợp lệ;
+ *  - nối lại CHÍNH đối tượng cũ (listener `SocketHandler` còn nguyên);
+ *  - không bao giờ cho socket bị CỐ Ý đóng, cho phiên đã đổi, cho tab đã đăng
+ *    xuất; không bao giờ đăng xuất / chuyển trang vì một `connect_error`.
+ *
+ * Khung: `io()` trả một socket giả RIÊNG cho mỗi lần gọi, có cờ `active`. Mỗi ca
+ * đếm HAI số: số lần `connect()` trên đối tượng CŨ và số lần `io()`. Mặc định
+ * tab chưa đăng xuất (`isApiLoggedOut() === false`).
+ *
+ * Mỗi ca canh MỘT bất biến. Module nạp MỚI mỗi ca (`vi.resetModules`) để trạng
+ * thái của `refresh-completion` (thông báo gần nhất) không rò giữa các ca.
+ */
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import type { Mock } from "vitest";
+
+type Handler = (...args: unknown[]) => void;
+
+/** Socket giả: đủ phần `SocketService` dùng, cộng `fire` để test phát sự kiện. */
+interface SocketGia {
+  connected: boolean;
+  active: boolean;
+  id: string;
+  io: { opts: Record<string, unknown> };
+  on: Mock;
+  off: Mock;
+  emit: Mock;
+  onAny: Mock;
+  offAny: Mock;
+  connect: Mock;
+  disconnect: Mock;
+  fire: (event: string, ...args: unknown[]) => void;
+}
+
+const kho = vi.hoisted(() => {
+  type H = (...args: unknown[]) => void;
+  const sockets: SocketGia[] = [];
+  function tao(): SocketGia {
+    const own = new Map<string, H[]>();
+    const s: SocketGia = {
+      connected: false,
+      // socket.io: `io()` tự mở ⇒ `active` true ngay (đang bắt tay).
+      active: true,
+      id: `socket-gia-${sockets.length + 1}`,
+      io: { opts: {} as Record<string, unknown> },
+      on: vi.fn((event: string, h: H) => {
+        own.set(event, [...(own.get(event) ?? []), h]);
+      }),
+      off: vi.fn((event: string, h?: H) => {
+        if (!h) own.delete(event);
+        else own.set(event, (own.get(event) ?? []).filter((x) => x !== h));
+      }),
+      emit: vi.fn(),
+      onAny: vi.fn(),
+      offAny: vi.fn(),
+      // socket.io: `connect()` đăng ký lại ⇒ `active` true (đang bắt tay).
+      connect: vi.fn(() => {
+        s.active = true;
+      }),
+      disconnect: vi.fn(() => {
+        s.active = false;
+        s.connected = false;
+      }),
+      fire(event: string, ...args: unknown[]) {
+        for (const h of [...(own.get(event) ?? [])]) h(...args);
+      },
+    };
+    sockets.push(s);
+    return s;
+  }
+  return { sockets, tao };
+});
+vi.mock("socket.io-client", () => ({ io: vi.fn(() => kho.tao()) }));
+
+const authStore = vi.hoisted(() => ({ logout: vi.fn() }));
+vi.mock("@/lib/stores/auth.store", () => ({
+  useAuthStore: { getState: () => authStore },
+}));
+
+const toastError = vi.hoisted(() => vi.fn());
+vi.mock("sonner", () => ({
+  toast: { error: toastError, success: vi.fn(), warning: vi.fn(), info: vi.fn() },
+}));
+
+// Chuỗi kiểm phiên (sau cắt tạm) đi qua `api` thường — ở đây chỉ cần nó không
+// chạm mạng.
+const apiGet = vi.hoisted(() => vi.fn(() => Promise.resolve({ data: {} })));
+vi.mock("@/lib/api/client", () => ({
+  api: { get: apiGet },
+  SKIP_REPLAY_REAUTH: "qltsSkipReplayReauth",
+}));
+
+// "Đang có lần làm mới bay" (B5 bước 6): ca H10 tự cầm promise ấy; mọi ca
+// khác dùng bản thật.
+const dieuKhien = vi.hoisted(() => ({ refreshDangBay: null as Promise<void> | null }));
+vi.mock("@/lib/api/refresh", async (importActual) => {
+  const actual = await importActual<typeof import("@/lib/api/refresh")>();
+  return {
+    ...actual,
+    getRefreshInFlight: () => dieuKhien.refreshDangBay ?? actual.getRefreshInFlight(),
+  };
+});
+
+type ClientModule = typeof import("./client");
+type FlagsModule = typeof import("@/lib/api/session-flags");
+type CompletionModule = typeof import("@/lib/api/refresh-completion");
+
+let m: ClientModule;
+let sf: FlagsModule;
+let rc: CompletionModule;
+
+const LY_DO_TU_CHOI = "Connection refused by server";
+const KHOA_HOAN_TAT = "qlts_refresh_completed";
+const NAM_PHUT = 5 * 60_000;
+const REVALIDATE_INTERVAL_MS = 15 * 60_000;
+
+const assign = vi.fn();
+const dieuHuong: string[] = [];
+const locationGia = {
+  pathname: "/leads",
+  search: "",
+  assign,
+  replace: vi.fn(),
+  get href() {
+    return "http://localhost:3000/leads";
+  },
+  set href(value: string) {
+    dieuHuong.push(value);
+  },
+};
+
+function setVisibility(state: DocumentVisibilityState) {
+  Object.defineProperty(document, "visibilityState", {
+    configurable: true,
+    get: () => state,
+  });
+}
+
+/** Socket do lần `io()` đầu (trong `beforeEach`) dựng — "đối tượng CŨ". */
+function socketCu() {
+  const s = kho.sockets[0];
+  expect(s, "chưa có socket nào được dựng").toBeDefined();
+  return s;
+}
+
+function soLanNoiLai(s = socketCu()): number {
+  return s.connect.mock.calls.length;
+}
+
+function soLanIo(): number {
+  return kho.sockets.length;
+}
+
+/** Máy chủ từ chối bắt tay: socket.io `destroy()` ⇒ `active` false, rồi `connect_error`. */
+function tuChoi(s = socketCu()) {
+  s.active = false;
+  s.connected = false;
+  s.fire("connect_error", new Error(LY_DO_TU_CHOI));
+}
+
+/** Bắt tay thành công. */
+function noiDuoc(s = socketCu()) {
+  s.active = true;
+  s.connected = true;
+  s.fire("connect");
+}
+
+/** Lần từ chối đầu rồi tới hết khoảng 1–4 s ⇒ lần thử đầu đã chạy. */
+function tuChoiRoiThuLanDau() {
+  tuChoi();
+  vi.advanceTimersByTime(m.HANDSHAKE_FIRST_RETRY_MIN_MS + m.HANDSHAKE_FIRST_RETRY_SPREAD_MS);
+  expect(soLanNoiLai(), "lần thử đầu phải chạy").toBe(1);
+}
+
+/** Các tín hiệu KHÔNG được tự cấp lượt: `connect()` của dashboard, `focus`, `visibilitychange`. */
+function danhThuc() {
+  m.socket.connect();
+  window.dispatchEvent(new Event("focus"));
+  document.dispatchEvent(new Event("visibilitychange"));
+}
+
+/** Thông báo hoàn tất do TAB KHÁC ghi (sự kiện `storage`). */
+function hoanTatTuTabKhac(id: string, epoch: string | null) {
+  window.dispatchEvent(
+    new StorageEvent("storage", {
+      key: KHOA_HOAN_TAT,
+      newValue: JSON.stringify({ i: id, e: epoch, t: Date.now() }),
+    }),
+  );
+}
+
+function kyNguyenHienTai(): string {
+  const e = sf.readLoginEpoch();
+  if (e === null) throw new Error("chưa có kỷ nguyên đăng nhập");
+  return e;
+}
+
+async function xaMicrotask() {
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+}
+
+function treo() {
+  let tra!: () => void;
+  const promise = new Promise<void>((r) => (tra = r));
+  return { promise, tra };
+}
+
+beforeEach(async () => {
+  kho.sockets.length = 0;
+  dieuKhien.refreshDangBay = null;
+  dieuHuong.length = 0;
+  window.localStorage.clear();
+  Object.defineProperty(window, "location", {
+    configurable: true,
+    writable: true,
+    value: locationGia,
+  });
+  setVisibility("visible");
+
+  vi.resetModules();
+  sf = await import("@/lib/api/session-flags");
+  rc = await import("@/lib/api/refresh-completion");
+  m = await import("./client");
+
+  sf.setApiLoggedOut(false);
+  sf.writeNewLoginEpoch(1);
+  sf.markAuthenticatedSession();
+
+  vi.useFakeTimers();
+  // Mở socket (dấu phiên của nó chụp TẠI ĐÂY — B1).
+  m.socketService.connect();
+  expect(soLanIo()).toBe(1);
+});
+
+afterEach(() => {
+  m.stopSessionVerifyChain();
+  m.socketService.disconnect();
+  vi.useRealTimers();
+  sf.setApiLoggedOut(false);
+  setVisibility("visible");
+});
+
+describe("H — lần từ chối ĐẦU", () => {
+  it("H1: từ chối, active=false ⇒ sau 1–4 s đúng MỘT lần nối lại CHÍNH đối tượng cũ; io() vẫn 1", () => {
+    tuChoi();
+
+    vi.advanceTimersByTime(m.HANDSHAKE_FIRST_RETRY_MIN_MS - 1);
+    expect(soLanNoiLai()).toBe(0);
+    vi.advanceTimersByTime(m.HANDSHAKE_FIRST_RETRY_SPREAD_MS + 1);
+
+    expect(soLanNoiLai()).toBe(1);
+    expect(soLanIo()).toBe(1);
+  });
+
+  it("H5: lỗi đường truyền (active=true) ⇒ phần B KHÔNG nhận lo: không hẹn, không nối", () => {
+    const warn = vi.spyOn(console, "warn");
+    const s = socketCu();
+    // socket.io còn đang tự nối lại ⇒ `active` vẫn true.
+    s.fire("connect_error", new Error("xhr poll error"));
+    vi.advanceTimersByTime(NAM_PHUT);
+    danhThuc();
+
+    const daHen = warn.mock.calls.some((c) => String(c[0]).includes("recovery armed"));
+    expect(daHen).toBe(false);
+    expect(soLanNoiLai()).toBe(0);
+    expect(soLanIo()).toBe(1);
+  });
+
+  it("H5b (đối chứng cũ): 5 lần 'xhr poll error', active=true ⇒ vẫn đi bộ đếm cũ và tự disconnect()", () => {
+    const s = socketCu();
+    for (let i = 0; i < 5; i++) s.fire("connect_error", new Error("xhr poll error"));
+
+    expect(s.disconnect).toHaveBeenCalled();
+    expect(m.socketService.getSocket()).toBeNull();
+  });
+
+  it("H7: dashboard gọi connect() BA lần trong lúc chờ lần thử đầu ⇒ tổng đúng MỘT lần nối lại", () => {
+    tuChoi();
+
+    m.socket.connect();
+    m.socket.connect();
+    m.socket.connect();
+    vi.advanceTimersByTime(NAM_PHUT);
+
+    expect(soLanNoiLai()).toBe(1);
+    expect(soLanIo()).toBe(1);
+  });
+
+  it("H11: tab đã bật cờ chặn request (isApiLoggedOut) lúc bị từ chối ⇒ 0 lượt hồi", () => {
+    sf.setApiLoggedOut(true);
+    tuChoi();
+    sf.setApiLoggedOut(false);
+
+    vi.advanceTimersByTime(NAM_PHUT);
+    danhThuc();
+    rc.publishRefreshCompleted();
+    vi.advanceTimersByTime(NAM_PHUT);
+
+    expect(soLanNoiLai()).toBe(0);
+    expect(soLanIo()).toBe(1);
+  });
+
+  it("H8e: phiên ĐỔI sau khi mở socket, TRƯỚC lần từ chối đầu ⇒ 0 lượt hồi (dấu chụp lúc MỞ)", () => {
+    sf.writeNewLoginEpoch(2); // tab khác đăng nhập
+
+    tuChoi();
+    vi.advanceTimersByTime(NAM_PHUT);
+    danhThuc();
+    vi.advanceTimersByTime(NAM_PHUT);
+
+    expect(soLanNoiLai()).toBe(0);
+    expect(soLanIo()).toBe(1);
+  });
+});
+
+describe("H — sau một lần thử hỏng: chỉ thông báo hoàn tất mới cấp lượt", () => {
+  it("H2: bị từ chối lại, KHÔNG có thông báo mới ⇒ hẹn giờ / connect() / focus / visibilitychange / 5 phút ⇒ 0 lần thêm", () => {
+    tuChoiRoiThuLanDau();
+    tuChoi();
+
+    vi.advanceTimersByTime(m.HANDSHAKE_COMPLETION_SPREAD_MS);
+    danhThuc();
+    vi.advanceTimersByTime(NAM_PHUT);
+    danhThuc();
+
+    expect(soLanNoiLai()).toBe(1);
+    expect(soLanIo()).toBe(1);
+  });
+
+  it("H3: thông báo hoàn tất TRONG tab tới sau lần từ chối ⇒ đúng MỘT lần thêm", () => {
+    tuChoiRoiThuLanDau();
+    tuChoi();
+
+    rc.publishRefreshCompleted();
+    vi.advanceTimersByTime(NAM_PHUT);
+    danhThuc();
+
+    expect(soLanNoiLai()).toBe(2);
+    expect(soLanIo()).toBe(1);
+  });
+
+  it("H3b: thông báo tới GIỮA lúc thử và lúc bị từ chối ⇒ đúng MỘT lần thêm (rải 0–5 s)", () => {
+    tuChoiRoiThuLanDau();
+    rc.publishRefreshCompleted(); // lần thử đầu còn đang bay
+    tuChoi();
+
+    vi.advanceTimersByTime(m.HANDSHAKE_COMPLETION_SPREAD_MS);
+    expect(soLanNoiLai()).toBe(2);
+    vi.advanceTimersByTime(NAM_PHUT);
+    danhThuc();
+    expect(soLanNoiLai()).toBe(2);
+    expect(soLanIo()).toBe(1);
+  });
+
+  it("H3c: thông báo từ TAB KHÁC (storage), CÙNG kỷ nguyên ⇒ đúng MỘT lần thêm", () => {
+    tuChoiRoiThuLanDau();
+    tuChoi();
+
+    hoanTatTuTabKhac("id-tab-khac-1", kyNguyenHienTai());
+    vi.advanceTimersByTime(NAM_PHUT);
+    danhThuc();
+
+    expect(soLanNoiLai()).toBe(2);
+    expect(soLanIo()).toBe(1);
+  });
+
+  it("H3d: CÙNG một thông báo tới hai lần (trong tab rồi qua storage) ⇒ đúng MỘT lần thêm", () => {
+    tuChoiRoiThuLanDau();
+    tuChoi();
+
+    rc.publishRefreshCompleted();
+    const id = rc.latestCompletedId();
+    expect(id).not.toBeNull();
+    tuChoi(); // lần thử nhờ thông báo ấy cũng bị từ chối
+    hoanTatTuTabKhac(id!, kyNguyenHienTai());
+    vi.advanceTimersByTime(NAM_PHUT);
+    danhThuc();
+
+    expect(soLanNoiLai()).toBe(2);
+    expect(soLanIo()).toBe(1);
+  });
+
+  it("H3d2: thông báo đã dùng tới LẠI sau khi một thông báo khác chen giữa ⇒ không cấp thêm (chỉ tập id đã dùng chặn được)", () => {
+    tuChoiRoiThuLanDau();
+    rc.publishRefreshCompleted(); // id1 — tới khi lần thử đầu còn bay
+    const id1 = rc.latestCompletedId();
+    expect(id1).not.toBeNull();
+    tuChoi(); // ⇒ id1 được cấp một lượt (hẹn 0–5 s)
+    // Trước khi lượt ấy chạy, một thông báo của phiên KHÁC chen vào: không cấp
+    // gì, nhưng thành "thông báo mới nhất" lúc thử.
+    hoanTatTuTabKhac("id-phien-khac", "ky-nguyen-khac");
+    vi.advanceTimersByTime(m.HANDSHAKE_COMPLETION_SPREAD_MS);
+    expect(soLanNoiLai()).toBe(2);
+    tuChoi();
+
+    // id1 tới lại qua storage.
+    hoanTatTuTabKhac(id1!, kyNguyenHienTai());
+    vi.advanceTimersByTime(NAM_PHUT);
+    danhThuc();
+
+    expect(soLanNoiLai()).toBe(2);
+    expect(soLanIo()).toBe(1);
+  });
+
+  it("H3f: tab khác ĐĂNG NHẬP (kỷ nguyên đổi, Phần A ghi mốc throttle) ⇒ 0 lần thêm, lượt hồi bị huỷ", () => {
+    tuChoiRoiThuLanDau();
+    tuChoi();
+
+    sf.writeNewLoginEpoch(2);
+    sf.writeThrottleAt(Date.now());
+    window.dispatchEvent(
+      new StorageEvent("storage", { key: "qlts_last_refresh_at", newValue: String(Date.now()) }),
+    );
+    danhThuc();
+    vi.advanceTimersByTime(NAM_PHUT);
+    // Một lần làm mới THÀNH CÔNG về sau (phiên mới) cũng không hồi socket của phiên cũ.
+    rc.publishRefreshCompleted();
+    vi.advanceTimersByTime(NAM_PHUT);
+    danhThuc();
+
+    expect(soLanNoiLai()).toBe(1);
+    expect(soLanIo()).toBe(1);
+  });
+
+  it("H3g: thông báo từ tab khác mang kỷ nguyên KHÁC ⇒ 0 lần thêm", () => {
+    tuChoiRoiThuLanDau();
+    tuChoi();
+
+    hoanTatTuTabKhac("id-ky-nguyen-khac", "ky-nguyen-khac");
+    vi.advanceTimersByTime(NAM_PHUT);
+    danhThuc();
+
+    expect(soLanNoiLai()).toBe(1);
+    expect(soLanIo()).toBe(1);
+  });
+
+  it("H12: mỗi lần thử hỏng đều hạ cờ 'đang bay' ⇒ hai thông báo hợp lệ nối tiếp ⇒ thêm đúng HAI lần", () => {
+    tuChoiRoiThuLanDau();
+    tuChoi();
+
+    rc.publishRefreshCompleted();
+    vi.advanceTimersByTime(m.HANDSHAKE_COMPLETION_SPREAD_MS);
+    expect(soLanNoiLai()).toBe(2);
+    tuChoi();
+    vi.advanceTimersByTime(NAM_PHUT);
+
+    rc.publishRefreshCompleted();
+    vi.advanceTimersByTime(m.HANDSHAKE_COMPLETION_SPREAD_MS);
+
+    expect(soLanNoiLai()).toBe(3);
+    expect(soLanIo()).toBe(1);
+  });
+});
+
+describe("H — chờ lần làm mới đang bay (B5 bước 6)", () => {
+  it("H10a: có làm mới đang bay lúc tới lượt thử ⇒ KHÔNG thử trước khi nó xong; xong (phiên không đổi) ⇒ thử đúng MỘT lần", async () => {
+    const bay = treo();
+    dieuKhien.refreshDangBay = bay.promise;
+    tuChoi();
+    vi.advanceTimersByTime(m.HANDSHAKE_FIRST_RETRY_MIN_MS + m.HANDSHAKE_FIRST_RETRY_SPREAD_MS);
+    danhThuc();
+    await xaMicrotask();
+    expect(soLanNoiLai()).toBe(0);
+
+    dieuKhien.refreshDangBay = null;
+    bay.tra();
+    await xaMicrotask();
+
+    expect(soLanNoiLai()).toBe(1);
+    expect(soLanIo()).toBe(1);
+  });
+
+  it("H10b: phiên ĐỔI trong lúc chờ lần làm mới ⇒ sau khi chờ xong: 0 lần nối", async () => {
+    const bay = treo();
+    dieuKhien.refreshDangBay = bay.promise;
+    tuChoi();
+    vi.advanceTimersByTime(m.HANDSHAKE_FIRST_RETRY_MIN_MS + m.HANDSHAKE_FIRST_RETRY_SPREAD_MS);
+    await xaMicrotask();
+
+    sf.writeNewLoginEpoch(2); // tab khác đăng nhập trong lúc chờ
+    dieuKhien.refreshDangBay = null;
+    bay.tra();
+    await xaMicrotask();
+
+    expect(soLanNoiLai()).toBe(0);
+    expect(soLanIo()).toBe(1);
+  });
+});
+
+describe("H — làm mới HỎNG không cấp lượt (đường làm mới THẬT)", () => {
+  it("H3e: làm mới đi qua chỗ ghi mốc throttle rồi HỎNG (ghi nhật ký lỗi) ⇒ 0 lần thêm", async () => {
+    vi.useRealTimers();
+    const harness = await import("@/lib/api/refresh-coordination/test-harness");
+    const { refreshAccessToken } = await import("@/lib/api/refresh");
+    const axios = (await import("axios")).default;
+    harness.installFakeIdb();
+    harness.installWebLocks();
+    document.cookie = "csrf_token=gen-cu; path=/";
+    vi.spyOn(axios, "post").mockImplementation(async () => {
+      document.cookie = "csrf_token=gen-sau-rotate; path=/";
+      return {} as never;
+    });
+    // prettier-ignore
+    // @ts-expect-error — package có `.d.ts` cho đường dẫn này nhưng `exports` không phơi ra
+    const { default: FDBObjectStore } = await import("fake-indexeddb/lib/FDBObjectStore");
+    let soLanGhi = 0;
+    const putThat = FDBObjectStore.prototype.put;
+    // put #1 = acquire, #2 = in-flight, #3 = ghi kết quả ⇒ hỏng từ #3.
+    vi.spyOn(FDBObjectStore.prototype, "put").mockImplementation(function (
+      this: unknown,
+      ...args: unknown[]
+    ) {
+      soLanGhi += 1;
+      if (soLanGhi >= 3) throw new Error("ghi hỏng");
+      return (putThat as (...a: unknown[]) => unknown).apply(this, args);
+    } as never);
+
+    tuChoi();
+    m.socket.connect(); // dashboard ⇒ dùng ngay lượt thử đầu
+    expect(soLanNoiLai()).toBe(1);
+    tuChoi();
+
+    const loi = await refreshAccessToken().then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect((loi as { outcome?: unknown } | null)?.outcome).toEqual({
+      kind: "ambiguous",
+      reason: "write-failed",
+    });
+    // Tiền đề: lần làm mới ĐÃ ghi mốc throttle trước khi hỏng.
+    expect(sf.readThrottleAt()).not.toBeNull();
+    await new Promise((r) => setTimeout(r, 50));
+    danhThuc();
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(soLanNoiLai()).toBe(1);
+    expect(soLanIo()).toBe(1);
+  });
+});
+
+describe("H — socket bị CỐ Ý đóng không bao giờ được phần B nối lại (B2)", () => {
+  it("H4: disconnect() khi đang chờ ⇒ 0 trên đối tượng cũ, 0 io(); rồi dashboard connect() ⇒ đúng MỘT io() theo đường cũ", () => {
+    tuChoi();
+    m.socketService.disconnect();
+
+    vi.advanceTimersByTime(NAM_PHUT);
+    rc.publishRefreshCompleted();
+    window.dispatchEvent(new Event("focus"));
+    vi.advanceTimersByTime(NAM_PHUT);
+    expect(soLanNoiLai()).toBe(0);
+    expect(soLanIo()).toBe(1);
+
+    m.socket.connect();
+
+    expect(soLanIo()).toBe(2);
+    expect(soLanNoiLai()).toBe(0);
+  });
+
+  it("H8d: đăng xuất (dọn state + SocketHandler ngắt) rồi dashboard connect() ⇒ như H4", () => {
+    tuChoi();
+    // Đường đăng xuất thật: dọn state client, rồi effect của SocketHandler ngắt socket.
+    sf.setApiLoggedOut(true);
+    sf.bumpAuthGeneration();
+    m.socketService.disconnect();
+
+    vi.advanceTimersByTime(NAM_PHUT);
+    rc.publishRefreshCompleted();
+    vi.advanceTimersByTime(NAM_PHUT);
+    expect(soLanNoiLai()).toBe(0);
+    expect(soLanIo()).toBe(1);
+
+    m.socket.connect();
+
+    expect(soLanIo()).toBe(2);
+    expect(soLanNoiLai()).toBe(0);
+  });
+
+  it("H8d2: cờ chặn request BẬT khi đang chờ, socket CHƯA bị ngắt ⇒ tín hiệu + dashboard connect() ⇒ 0/0", () => {
+    tuChoi();
+    sf.setApiLoggedOut(true);
+
+    vi.advanceTimersByTime(NAM_PHUT);
+    danhThuc();
+    rc.publishRefreshCompleted();
+    vi.advanceTimersByTime(NAM_PHUT);
+    danhThuc();
+
+    expect(soLanNoiLai()).toBe(0);
+    expect(soLanIo()).toBe(1);
+  });
+
+  it("H8a: đang chờ ⇒ máy chủ báo buộc đổi mật khẩu rồi cắt ⇒ mọi tín hiệu ⇒ 0/0", () => {
+    tuChoi();
+    socketCu().fire("password_change_required");
+    socketCu().fire("disconnect", "io server disconnect");
+
+    vi.advanceTimersByTime(NAM_PHUT);
+    danhThuc();
+    rc.publishRefreshCompleted();
+    vi.advanceTimersByTime(NAM_PHUT);
+    danhThuc();
+
+    expect(soLanNoiLai()).toBe(0);
+    expect(soLanIo()).toBe(1);
+  });
+
+  it("H8a2: đang chờ ⇒ máy chủ cắt KHÔNG báo trước ⇒ 0/0, và vẫn sang /session-refresh như cũ", () => {
+    tuChoi();
+    socketCu().fire("disconnect", "io server disconnect");
+
+    vi.advanceTimersByTime(NAM_PHUT);
+    danhThuc();
+    rc.publishRefreshCompleted();
+    vi.advanceTimersByTime(NAM_PHUT);
+
+    expect(soLanNoiLai()).toBe(0);
+    expect(soLanIo()).toBe(1);
+    expect(assign).toHaveBeenCalledWith("/session-refresh?redirect=%2Fleads");
+  });
+
+  it("H8a3: đang chờ ⇒ cắt tạm ĐÃ xác nhận (realtime_suspended) ⇒ đúng MỘT lần nối do scheduleRealtimeRetry, phần B thêm 0", () => {
+    tuChoi();
+    socketCu().fire("realtime_suspended", { reason: "redis_unavailable" });
+    socketCu().fire("disconnect", "io server disconnect");
+
+    vi.advanceTimersByTime(1000); // lần thử lại của đường tạm
+    expect(soLanNoiLai()).toBe(1);
+    // Lần nối lại ấy cũng bị máy chủ từ chối ⇒ phần B vẫn không nhận lo.
+    tuChoi();
+    danhThuc();
+    rc.publishRefreshCompleted();
+    vi.advanceTimersByTime(NAM_PHUT);
+    danhThuc();
+
+    expect(soLanNoiLai()).toBe(1);
+    expect(soLanIo()).toBe(1);
+  });
+
+  it("H8b: máy chủ cắt TRƯỚC, connect_error tới MUỘN ⇒ 0 lượt hồi, kể cả khi dashboard gọi connect()", () => {
+    noiDuoc();
+    socketCu().fire("disconnect", "io server disconnect");
+    tuChoi();
+
+    vi.advanceTimersByTime(NAM_PHUT);
+    danhThuc();
+    rc.publishRefreshCompleted();
+    vi.advanceTimersByTime(NAM_PHUT);
+    danhThuc();
+
+    expect(soLanNoiLai()).toBe(0);
+    expect(soLanIo()).toBe(1);
+  });
+
+  it("H8f: đang chờ thì phiên ĐỔI ⇒ hẹn giờ + mọi tín hiệu ⇒ 0/0", () => {
+    tuChoi();
+    sf.writeNewLoginEpoch(2);
+
+    vi.advanceTimersByTime(NAM_PHUT);
+    danhThuc();
+    rc.publishRefreshCompleted();
+    vi.advanceTimersByTime(NAM_PHUT);
+
+    expect(soLanNoiLai()).toBe(0);
+    expect(soLanIo()).toBe(1);
+  });
+
+  it("H8g: server_shutdown ⇒ phiên ĐỔI ⇒ hẹn giờ attemptReconnect chạy ⇒ 0 nối lại, 0 io() mới", () => {
+    noiDuoc();
+    socketCu().fire("server_shutdown", { message: "restart" });
+    sf.writeNewLoginEpoch(2);
+
+    vi.advanceTimersByTime(2 * 60_000);
+
+    expect(soLanNoiLai()).toBe(0);
+    expect(soLanIo()).toBe(1);
+  });
+
+  it("H8g (đối chứng): server_shutdown, phiên KHÔNG đổi ⇒ vẫn dựng socket mới như cũ (NỢ-SK-1)", () => {
+    noiDuoc();
+    socketCu().fire("server_shutdown", { message: "restart" });
+
+    vi.advanceTimersByTime(1000);
+
+    expect(soLanIo()).toBe(2);
+  });
+});
+
+describe("H8c — revalidate_auth từ chối: mỗi action một ca", () => {
+  /** Tới lượt revalidate đầu tiên và trả lời bằng lời từ chối mang `reason`. */
+  function revalidateTuChoi(reason: string) {
+    noiDuoc();
+    vi.advanceTimersByTime(REVALIDATE_INTERVAL_MS);
+    const luot = socketCu().emit.mock.calls.filter(([event]) => event === "revalidate_auth");
+    expect(luot, "không có lượt revalidate_auth nào").toHaveLength(1);
+    const callback = luot[0][1] as (r: { valid: boolean; reason?: string }) => void;
+    callback({ valid: false, reason });
+  }
+
+  it("H8c-retry: lý do tạm ⇒ đúng MỘT lần nối do đường cũ; bị từ chối sau đó ⇒ phần B thêm 0", () => {
+    revalidateTuChoi("Realtime temporarily unavailable");
+
+    vi.advanceTimersByTime(1000);
+    expect(soLanNoiLai()).toBe(1);
+    tuChoi();
+    vi.advanceTimersByTime(NAM_PHUT);
+    danhThuc();
+    rc.publishRefreshCompleted();
+    vi.advanceTimersByTime(NAM_PHUT);
+
+    expect(soLanNoiLai()).toBe(1);
+    expect(soLanIo()).toBe(1);
+  });
+
+  it.each([
+    ["password-change", "Password change required"],
+    ["force-login", "Session revoked"],
+    ["reauth", "Validation error"],
+  ])("H8c-%s: ⇒ 0 lần nối, 0 io() mới", (_action, reason) => {
+    revalidateTuChoi(reason);
+
+    tuChoi();
+    vi.advanceTimersByTime(NAM_PHUT);
+    window.dispatchEvent(new Event("focus"));
+    document.dispatchEvent(new Event("visibilitychange"));
+    rc.publishRefreshCompleted();
+    vi.advanceTimersByTime(NAM_PHUT);
+
+    expect(soLanNoiLai()).toBe(0);
+    expect(soLanIo()).toBe(1);
+  });
+});
+
+describe("H — không lối nào của connect_error dẫn tới đăng xuất / chuyển trang", () => {
+  it("H6: chuỗi từ chối + lượt hồi + thông báo + thêm 5 lần từ chối ⇒ không chặn request, không điều hướng, không dọn store", () => {
+    tuChoiRoiThuLanDau();
+    tuChoi();
+    rc.publishRefreshCompleted();
+    vi.advanceTimersByTime(m.HANDSHAKE_COMPLETION_SPREAD_MS);
+    tuChoi();
+    for (let i = 0; i < 5; i++) tuChoi();
+    vi.advanceTimersByTime(NAM_PHUT);
+
+    expect(sf.isApiLoggedOut()).toBe(false);
+    expect(assign).not.toHaveBeenCalled();
+    expect(dieuHuong).toEqual([]);
+    expect(authStore.logout).not.toHaveBeenCalled();
+    expect(toastError).not.toHaveBeenCalled();
+  });
+});
+
+describe("H — hồi thành công giữ nguyên listener (nối lại CHÍNH đối tượng cũ)", () => {
+  it("H9: listener gắn qua socket.on TRƯỚC lần từ chối ⇒ sau khi hồi nhận đúng MỘT sự kiện", () => {
+    const nhan: unknown[] = [];
+    const listener: Handler = (payload) => nhan.push(payload);
+    m.socket.on("data_updated", listener);
+    tuChoi();
+    vi.advanceTimersByTime(m.HANDSHAKE_FIRST_RETRY_MIN_MS + m.HANDSHAKE_FIRST_RETRY_SPREAD_MS);
+
+    // Máy chủ nhận lần bắt tay ấy rồi phát một sự kiện tới socket đang dùng.
+    const dangDung = m.socketService.getSocket() as unknown as SocketGia;
+    expect(dangDung).not.toBeNull();
+    noiDuoc(dangDung);
+    dangDung.fire("data_updated", { resource: "lead" });
+
+    expect(nhan).toEqual([{ resource: "lead" }]);
+  });
+
+  it("B7: ba dòng console — hẹn hồi, lần thử (kèm nguồn), đã hồi; không chứa danh tính", () => {
+    const warn = vi.spyOn(console, "warn");
+    const info = vi.spyOn(console, "info");
+
+    tuChoi();
+    vi.advanceTimersByTime(m.HANDSHAKE_FIRST_RETRY_MIN_MS + m.HANDSHAKE_FIRST_RETRY_SPREAD_MS);
+    noiDuoc();
+
+    const dong = [...warn.mock.calls, ...info.mock.calls].map((c) => c.map(String).join(" "));
+    expect(dong).toContain("[SocketService] handshake refused — recovery armed");
+    expect(dong).toContain("[SocketService] recovery attempt (source=timer)");
+    expect(dong).toContain("[SocketService] recovered");
+    const kyNguyen = kyNguyenHienTai();
+    expect(dong.some((d) => d.includes(kyNguyen))).toBe(false);
+  });
+});

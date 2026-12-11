@@ -24,8 +24,9 @@ const MIN_REFRESH_GAP_MS = 12 * 60 * 1000;
  *  - CHỈ tab `visible` mới thử (giảm số lần gọi vô ích).
  *  - ĐỌC `qlts_last_refresh_at` để khỏi gọi lại quá dày.
  *
- * 🔑 Mốc đó biểu diễn **"lần làm mới đã CHỨNG MINH thành công gần nhất"**, nên
- * chỉ `refresh.ts` được ghi, và chỉ khi có bằng chứng thế hệ mới. Bản trước ghi
+ * 🔑 Mốc đó biểu diễn **"lần cấp token mới đã CHỨNG MINH thành công gần nhất"**,
+ * nên chỉ `refresh.ts` (khi có bằng chứng thế hệ mới) và `login-exchange.ts`
+ * (đăng nhập đã khớp danh tính) được ghi; hook KHÔNG ghi. Bản trước ghi
  * ngay trước `await` ("claim slot") để thu hẹp cửa sổ đua — nhưng khi cửa sổ đua
  * đã do nhật ký lo, việc ghi sớm chỉ còn một tác dụng: một lần thử **hỏng** vẫn
  * kịp đặt mốc, và mọi tab bị hoãn 12 phút vì một lần refresh chưa từng thành
@@ -53,9 +54,10 @@ export function useProactiveTokenRefresh(enabled: boolean) {
       // chung giữa các tab, và `refreshAccessToken()` tự dừng trước khi chạm
       // mạng khi chưa tới `retryAt`. Giữ một bản sao cooldown cục bộ ở hook là
       // tạo nguồn thứ hai, và hai nguồn sẽ trôi lệch nhau.
-      // 🔑 Hook chỉ ĐỌC mốc. Nơi duy nhất GHI là `refresh.ts`, sau khi POST đã
-      // chứng minh thành công — mốc này biểu diễn "lần làm mới thành công gần
-      // nhất", không phải "lần thử gần nhất".
+      // 🔑 Hook chỉ ĐỌC mốc. Nơi GHI là `refresh.ts` (sau khi POST đã chứng
+      // minh thành công) và `login-exchange.ts` (đăng nhập đã khớp danh tính) —
+      // mốc này biểu diễn "lần cấp token mới thành công gần nhất", không phải
+      // "lần thử gần nhất".
       //
       // Bản trước ghi trước `await` để thu hẹp cửa sổ đua cross-tab; nay cửa sổ
       // đó do nhật ký dùng chung lo (`refresh-coordination/`), nên ghi sớm chỉ

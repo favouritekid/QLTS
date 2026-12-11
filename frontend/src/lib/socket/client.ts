@@ -4,7 +4,20 @@ import { env } from "@/lib/config/env";
 import { toast } from "sonner";
 import { buildLoginRedirect, isValidRedirect } from "@/lib/auth/login-redirect";
 import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state";
-import { setApiLoggedOut } from "@/lib/api/session-flags";
+import {
+  captureSessionStamp,
+  isApiLoggedOut,
+  isStaleSessionStamp,
+  setApiLoggedOut,
+  type SessionStamp,
+} from "@/lib/api/session-flags";
+import { getRefreshInFlight } from "@/lib/api/refresh";
+import {
+  latestCompletedId,
+  latestRefreshCompletion,
+  subscribeRefreshCompleted,
+  type RefreshCompletion,
+} from "@/lib/api/refresh-completion";
 import { startSessionVerifyChain } from "./session-verify-chain";
 import {
   FORCED_PASSWORD_CHANGE_URL,
@@ -138,6 +151,65 @@ function goToForcedPasswordChange() {
   window.location.assign(FORCED_PASSWORD_CHANGE_URL);
 }
 
+// ---------------------------------------------------------------------------
+// Tự lành CÓ GIỚI HẠN khi máy chủ TỪ CHỐI bắt tay (gói socket sau đăng nhập,
+// 11-12-2026, kế hoạch bản 3 — B1…B7)
+// ---------------------------------------------------------------------------
+//
+// Ca gốc: ngay sau đăng nhập, socket bắt tay bằng cookie lúc đăng nhập đúng lúc
+// một lần làm mới vừa thay cookie ấy ⇒ máy chủ từ chối (ĐÚNG — phiên cũ đã bị
+// rotate). socket.io KHÔNG tự thử lại một lần bị máy chủ từ chối
+// (`CONNECT_ERROR` ⇒ `destroy()` ⇒ `active === false`), nên trang không bao giờ
+// có realtime cho tới khi tải lại.
+//
+// Phần này cho ĐÚNG đối tượng socket bị từ chối thử lại, có giới hạn:
+//  - một lần, 1–4 s sau lần từ chối ĐẦU;
+//  - sau đó mỗi thông báo "làm mới hoàn tất" (`refresh-completion.ts`) cấp
+//    tối đa MỘT lần — không có token mới thì thử lại cũng vô ích;
+//  - nối lại CHÍNH đối tượng cũ (`target.connect()`), không `io()` mới, để
+//    listener `SocketHandler` đã gắn vẫn nhận sự kiện.
+// Không bao giờ:
+//  - nới điều kiện nào ở máy chủ (mỗi lần thử vẫn qua đủ các kiểm của bắt tay);
+//  - dẫn một `connect_error` tới đăng xuất / `force_login` / chuyển trang;
+//  - nối lại một socket chỉ vì `!active` — socket bị CỐ Ý đóng (đăng xuất,
+//    máy chủ cắt, buộc đổi mật khẩu, `revalidate_auth` từ chối, bỏ cuộc) nằm
+//    trong `noRecovery` và phần này không bao giờ chạm vào nó;
+//  - thử lại cho một phiên đã đổi (dấu phiên chụp lúc MỞ socket, không phải
+//    lúc lỗi tới).
+
+/** Lần thử ĐẦU sau lần từ chối đầu: 1 s + ngẫu nhiên tới 3 s (1–4 s). */
+export const HANDSHAKE_FIRST_RETRY_MIN_MS = 1000;
+export const HANDSHAKE_FIRST_RETRY_SPREAD_MS = 3000;
+/** Lần thử nhờ một thông báo hoàn tất tới GIỮA lúc thử và lúc bị từ chối: rải 0–5 s. */
+export const HANDSHAKE_COMPLETION_SPREAD_MS = 5000;
+
+export type HandshakeRecoverySource =
+  | "timer"
+  | "connect-call"
+  | "refresh-completed"
+  | "focus"
+  | "visibilitychange";
+
+interface HandshakeRecovery {
+  /** ĐÚNG đối tượng socket bị từ chối — lượt hồi chỉ áp cho nó. */
+  readonly target: Socket;
+  /** Dấu phiên chụp lúc MỞ socket (B1). */
+  readonly origin: SessionStamp;
+  /** Đã thử ít nhất một lần chưa. */
+  attempted: boolean;
+  /** `id` thông báo hoàn tất mới nhất, chụp NGAY TRƯỚC lần thử gần nhất. */
+  idAtAttempt: string | null;
+  /** Mỗi `id` cấp tối đa MỘT lượt. */
+  readonly usedIds: Set<string>;
+  /** Đã được cấp một lượt (do một `id` mới) mà chưa dùng. */
+  granted: boolean;
+  timer: ReturnType<typeof setTimeout> | null;
+  /** Đang có một lần thử bay (chưa biết kết quả). */
+  inFlight: boolean;
+  /** Đang chờ một lần làm mới trong tab xong (B5 bước 6). */
+  waitingForRefresh: boolean;
+}
+
 class SocketService {
   private socket: Socket | null = null;
   // F128: server báo socket này sắp bị cắt vì phải đổi mật khẩu ⇒ lần
@@ -173,14 +245,28 @@ class SocketService {
   // ✅ PRIORITY 3 (Deep Dive Audit): Reconnect callback for cache invalidation
   private onReconnectCallback: (() => void) | null = null;
 
+  // B1: dấu phiên chụp lúc MỞ từng socket (`io()`), không bao giờ lúc lỗi tới.
+  private readonly originStamps = new WeakMap<Socket, SessionStamp>();
+  // B2: socket bị CỐ Ý đóng — phần tự lành không bao giờ nối lại chúng.
+  private readonly noRecovery = new WeakSet<Socket>();
+  // B4: lượt hồi đang mở (tối đa một, cho đúng `this.socket`).
+  private handshakeRecovery: HandshakeRecovery | null = null;
+  private removeRecoverySignals: (() => void) | null = null;
+
   connect() {
     // Guard: if socket already exists (connected OR connecting/reconnecting), skip
     if (this.socket) {
       if (this.socket.connected) {
         return; // Already connected, no action needed
       }
-      // Socket exists but not connected yet (still reconnecting via socket.io)
-      // Don't create a duplicate socket — let built-in reconnection handle it
+      // Socket có mà chưa nối. Lỗi ĐƯỜNG TRUYỀN thì socket.io tự nối lại
+      // (`active` vẫn true) — không dựng socket thứ hai. Máy chủ TỪ CHỐI bắt
+      // tay thì socket.io KHÔNG tự nối lại; chỉ khi đang có lượt hồi cho ĐÚNG
+      // đối tượng này mới kiểm lại (không tự cấp lượt, B5). Mọi ca khác: để yên
+      // — KHÔNG BAO GIỜ nối lại chỉ vì `!active` (socket có thể đã bị cố ý cắt).
+      if (this.handshakeRecovery && this.handshakeRecovery.target === this.socket) {
+        void this.tryHandshakeRecovery("connect-call");
+      }
       return;
     }
 
@@ -193,7 +279,7 @@ class SocketService {
     }
     this.reconnectAttempts = 0;
 
-    this.socket = io(env.NEXT_PUBLIC_API_URL, {
+    const created = io(env.NEXT_PUBLIC_API_URL, {
       path: "/socket.io",
       // ✅ SECURITY FIX: Removed auth dict - token comes from httpOnly cookie
       // OLD: auth: { token }, // ❌ Token sent in auth dict (XSS risk)
@@ -204,14 +290,26 @@ class SocketService {
       reconnectionDelay: 1000,
       reconnectionDelayMax: 5000,
     });
+    // B1: dấu phiên của socket này = dấu lúc MỞ nó. Một lần từ chối tới sau
+    // khi phiên đã đổi (đăng nhập ở tab khác, đăng xuất) không được dùng dấu
+    // của phiên MỚI để xin thử lại cho socket của phiên CŨ.
+    this.originStamps.set(created, captureSessionStamp());
+    this.socket = created;
 
     this.setupEventListeners();
   }
 
   private setupEventListeners() {
     if (!this.socket) return;
+    // Đối tượng mà các handler dưới đây thuộc về — để phân biệt với một socket
+    // khác đã thay chỗ nó trong `this.socket`.
+    const target = this.socket;
 
     this.socket.on("connect", () => {
+      if (this.handshakeRecovery && this.handshakeRecovery.target === target) {
+        console.info("[SocketService] recovered");
+        this.clearHandshakeRecovery();
+      }
       if (process.env.NODE_ENV === "development") {
         console.log("[SocketService] ✅ Connected:", this.socket?.id);
       }
@@ -247,6 +345,8 @@ class SocketService {
     this.socket.on(PASSWORD_CHANGE_REQUIRED_SOCKET_EVENT, () => {
       console.warn("[SocketService] 🔐 Password change required — socket will be cut");
       this.passwordChangeCut = true;
+      // B2: socket này sắp bị cắt có chủ ý ⇒ phần tự lành không được nối lại.
+      this.forbidRecovery(target);
       goToForcedPasswordChange();
     });
 
@@ -275,6 +375,10 @@ class SocketService {
       // phải server cắt, để nó không sống sót sang một lần cắt về sau.
       const realtimeSuspended = this.consumeRealtimeSuspended();
       if (reason === "io server disconnect") {
+        // B2: máy chủ CẮT có chủ ý ⇒ phần tự lành không bao giờ nối lại đối
+        // tượng này, ở MỌI nhánh dưới đây. Cắt tạm đã xác nhận (R10) vẫn nối
+        // lại — nhưng CHỈ qua `scheduleRealtimeRetry`, không qua phần tự lành.
+        this.forbidRecovery(target);
         if (this.passwordChangeCut) {
           // Cắt vì phải đổi mật khẩu, KHÔNG phải mất phiên: giữ auth store.
           this.passwordChangeCut = false;
@@ -307,11 +411,17 @@ class SocketService {
         this.scheduleRealtimeRetry();
         return;
       }
+      // B4: máy chủ TỪ CHỐI bắt tay (`active === false`) ⇒ phần tự lành lo, có
+      // giới hạn; KHÔNG đi bộ đếm bên dưới. Không bao giờ đăng xuất / chuyển
+      // trang ở đây.
+      if (this.handleHandshakeRefusal(target)) return;
       this.reconnectAttempts++;
       // Only log the first failure and when giving up — avoid console spam
       if (this.reconnectAttempts === 1) {
+        // socket.io chỉ tự nối lại sau lỗi ĐƯỜNG TRUYỀN (`active` còn true);
+        // máy chủ từ chối bắt tay thì nó không tự thử lại lần nào.
         console.warn(
-          `[SocketService] Connection failed: ${error.message}. Will retry up to ${this.maxReconnectAttempts} times.`
+          `[SocketService] Connection failed: ${error.message}. socket.io retries transport errors only (gives up after ${this.maxReconnectAttempts} failures); a refused handshake is not retried by socket.io.`
         );
       }
       if (this.reconnectAttempts >= this.maxReconnectAttempts) {
@@ -322,6 +432,9 @@ class SocketService {
 
     // Xử lý Shutdown
     this.socket.on("server_shutdown", (data: { message: string }) => {
+      // B6: dấu phiên lúc NHẬN thông báo. Đường dựng socket MỚI bên dưới giữ
+      // nguyên (NỢ-SK-1), nhưng phiên đã đổi thì không dựng nữa.
+      const shutdownStamp = captureSessionStamp();
       console.warn("[SocketService] Server is shutting down:", data.message);
       toast.info(data.message || "Server is restarting, please wait...", {
         duration: this.maxReconnectDelay,
@@ -334,8 +447,205 @@ class SocketService {
       this.disconnect();
 
       this.reconnectDelay = 1000;
-      this.attemptReconnect();
+      this.attemptReconnect(shutdownStamp);
     });
+  }
+
+  // -------------------------------------------------------------------------
+  // B2–B5: tự lành khi máy chủ từ chối bắt tay
+  // -------------------------------------------------------------------------
+
+  /** B2: đánh dấu socket bị CỐ Ý đóng, và huỷ lượt hồi của nó (nếu có). */
+  private forbidRecovery(target: Socket | null) {
+    if (!target) return;
+    this.noRecovery.add(target);
+    if (this.handshakeRecovery && this.handshakeRecovery.target === target) {
+      this.clearHandshakeRecovery();
+    }
+  }
+
+  private clearHandshakeRecovery() {
+    const state = this.handshakeRecovery;
+    if (state?.timer) clearTimeout(state.timer);
+    this.handshakeRecovery = null;
+    if (this.removeRecoverySignals) {
+      this.removeRecoverySignals();
+      this.removeRecoverySignals = null;
+    }
+  }
+
+  /**
+   * Thông báo hoàn tất này có được cấp lượt cho lượt hồi này không: chưa dùng,
+   * khác `id` đã thấy lúc thử, và thuộc ĐÚNG phiên của socket — cùng kỷ nguyên
+   * đăng nhập (đã biết) với dấu lúc mở socket, HOẶC phát trong chính tab này
+   * khi dấu ấy chưa cũ. Được thì đánh dấu đã dùng.
+   */
+  private takeCompletion(state: HandshakeRecovery, completion: RefreshCompletion): boolean {
+    if (completion.id === state.idAtAttempt) return false;
+    if (state.usedIds.has(completion.id)) return false;
+    const originEpoch = state.origin.epoch.known ? state.origin.epoch.epoch : null;
+    const sameEpoch =
+      completion.epoch !== null && originEpoch !== null && completion.epoch === originEpoch;
+    const sameTab = completion.local && !isStaleSessionStamp(state.origin);
+    if (!sameEpoch && !sameTab) return false;
+    state.usedIds.add(completion.id);
+    return true;
+  }
+
+  private scheduleHandshakeAttempt(state: HandshakeRecovery, delayMs: number) {
+    if (state.timer) return;
+    state.timer = setTimeout(() => {
+      state.timer = null;
+      void this.tryHandshakeRecovery("timer");
+    }, delayMs);
+  }
+
+  /**
+   * B4: xử lý một `connect_error` không phải lý do tạm. Trả `true` khi phần
+   * tự lành nhận lo lần lỗi này (bộ đếm 5 lần KHÔNG được tăng).
+   */
+  private handleHandshakeRefusal(target: Socket): boolean {
+    if (target !== this.socket || this.noRecovery.has(target)) return false;
+    // So nghiêm: chỉ `false` mới chứng minh máy chủ từ chối (socket.io đã
+    // `destroy()`). Lỗi đường truyền giữ `active` ⇒ socket.io tự nối lại.
+    if (target.active !== false) return false;
+
+    const existing = this.handshakeRecovery;
+    if (existing && existing.target === target) {
+      // Từ chối SAU một lần thử. Lần thử ấy đã xong (hỏng).
+      existing.inFlight = false;
+      // Có thông báo hoàn tất MỚI từ sau lúc thử (kể cả tới GIỮA lúc thử và
+      // lúc bị từ chối) ⇒ đúng MỘT lần nữa, rải 0–5 s. Không có ⇒ nằm chờ.
+      const latest = latestRefreshCompletion();
+      if (!existing.granted && latest && this.takeCompletion(existing, latest)) {
+        existing.granted = true;
+        this.scheduleHandshakeAttempt(existing, Math.random() * HANDSHAKE_COMPLETION_SPREAD_MS);
+      }
+      return true;
+    }
+
+    const origin = this.originStamps.get(target);
+    if (!origin || isStaleSessionStamp(origin)) return false;
+    if (isApiLoggedOut()) return false;
+    if (typeof window !== "undefined" && isOnForcedPasswordChangePage(window.location.pathname)) {
+      return false;
+    }
+
+    this.clearHandshakeRecovery();
+    const state: HandshakeRecovery = {
+      target,
+      origin,
+      attempted: false,
+      idAtAttempt: null,
+      usedIds: new Set<string>(),
+      granted: false,
+      timer: null,
+      inFlight: false,
+      waitingForRefresh: false,
+    };
+    this.handshakeRecovery = state;
+    this.installRecoverySignals();
+    console.warn("[SocketService] handshake refused — recovery armed");
+    this.scheduleHandshakeAttempt(
+      state,
+      HANDSHAKE_FIRST_RETRY_MIN_MS + Math.random() * HANDSHAKE_FIRST_RETRY_SPREAD_MS,
+    );
+    return true;
+  }
+
+  /** Nghe các tín hiệu đánh thức trong lúc có lượt hồi; gỡ khi lượt hồi kết thúc. */
+  private installRecoverySignals() {
+    if (this.removeRecoverySignals) return;
+    const unsubscribe = subscribeRefreshCompleted((completion) => {
+      const state = this.handshakeRecovery;
+      if (!state) return;
+      // Lần thử đầu chưa chạy ⇒ nó sẽ tự chụp `id` này. Đang có lần thử bay ⇒
+      // lúc bị từ chối sẽ đọc lại thông báo mới nhất. Chỉ khi NẰM CHỜ mới cấp.
+      if (state.attempted && !state.inFlight && !state.granted && this.takeCompletion(state, completion)) {
+        state.granted = true;
+      }
+      void this.tryHandshakeRecovery("refresh-completed");
+    });
+    if (typeof window === "undefined" || typeof document === "undefined") {
+      this.removeRecoverySignals = unsubscribe;
+      return;
+    }
+    const onFocus = () => {
+      void this.tryHandshakeRecovery("focus");
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") void this.tryHandshakeRecovery("visibilitychange");
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    this.removeRecoverySignals = () => {
+      unsubscribe();
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }
+
+  /**
+   * B5: hàm DUY NHẤT được nối lại một socket bị từ chối. Mọi nguồn (hẹn giờ,
+   * `connect()`, thông báo hoàn tất, `focus`, `visibilitychange`) đều đi qua
+   * đây, theo đúng thứ tự kiểm sau.
+   */
+  private async tryHandshakeRecovery(source: HandshakeRecoverySource): Promise<void> {
+    // 1. Còn lượt hồi, cho ĐÚNG socket hiện tại, và socket ấy không bị cố ý đóng.
+    const state = this.handshakeRecovery;
+    if (!state) return;
+    const target = state.target;
+    if (target !== this.socket || this.noRecovery.has(target)) {
+      this.clearHandshakeRecovery();
+      return;
+    }
+    // 2. Phiên đã đổi kể từ lúc MỞ socket ⇒ huỷ hẳn.
+    if (isStaleSessionStamp(state.origin)) {
+      this.clearHandshakeRecovery();
+      return;
+    }
+    // 3. Tab đã đăng xuất / đang chặn request ⇒ huỷ hẳn.
+    if (isApiLoggedOut()) {
+      this.clearHandshakeRecovery();
+      return;
+    }
+    // 4. Đang có lần thử bay, hoặc socket đã nối / đang tự nối ⇒ thôi.
+    if (state.inFlight || target.connected || target.active) return;
+    // 5. Quyền thử: chưa thử lần nào, HOẶC đã được cấp một lượt, HOẶC có
+    //    thông báo hoàn tất mới hợp lệ chưa dùng. `connect()` / `focus` /
+    //    `visibilitychange` chỉ kiểm lại — tự chúng không cấp lượt nào.
+    if (state.attempted && !state.granted) {
+      const latest = latestRefreshCompletion();
+      if (!latest || !this.takeCompletion(state, latest)) return;
+      state.granted = true;
+    }
+    // 6. Đang có lần làm mới bay trong tab ⇒ chờ nó xong (cookie mới) rồi kiểm
+    //    lại TỪ ĐẦU — phiên có thể đã đổi trong lúc chờ.
+    const pending = getRefreshInFlight();
+    if (pending) {
+      if (state.waitingForRefresh) return;
+      state.waitingForRefresh = true;
+      try {
+        await pending;
+      } catch {
+        // Kết quả lần làm mới không quyết định ở đây; bước 1–5 quyết.
+      }
+      state.waitingForRefresh = false;
+      if (this.handshakeRecovery !== state) return;
+      return this.tryHandshakeRecovery(source);
+    }
+    // 7. Thử: chụp `id` mới nhất NGAY TRƯỚC khi nối, rồi nối lại CHÍNH đối
+    //    tượng cũ — không `io()`, không đăng ký lại listener.
+    if (state.timer) {
+      clearTimeout(state.timer);
+      state.timer = null;
+    }
+    state.idAtAttempt = latestCompletedId();
+    state.attempted = true;
+    state.granted = false;
+    state.inFlight = true;
+    console.info(`[SocketService] recovery attempt (source=${source})`);
+    target.connect();
   }
 
   /** R10: đọc rồi XOÁ cờ; quá hạn ⇒ `false`. Gọi đúng một lần mỗi lần ngắt. */
@@ -372,12 +682,19 @@ class SocketService {
     }, delay);
   }
 
-  private attemptReconnect() {
+  private attemptReconnect(shutdownStamp: SessionStamp) {
     if (this.shutdownReconnectTimer) {
       clearTimeout(this.shutdownReconnectTimer);
     }
 
     this.shutdownReconnectTimer = setTimeout(() => {
+      this.shutdownReconnectTimer = null;
+      // B6: phiên đã đổi kể từ lúc máy chủ báo tắt (đăng xuất, đăng nhập ở tab
+      // khác) ⇒ dừng HẲN, không dựng socket nào cho phiên cũ.
+      if (isStaleSessionStamp(shutdownStamp)) {
+        console.warn("[SocketService] Session changed since server_shutdown — not reconnecting.");
+        return;
+      }
       if (this.reconnectDelay > this.maxReconnectDelay) {
         console.error("[SocketService] Shutdown reconnect failed after max delay.");
         return;
@@ -392,7 +709,7 @@ class SocketService {
       this.connect();
 
       this.reconnectDelay = Math.min(this.reconnectDelay * 2, this.maxReconnectDelay);
-      this.attemptReconnect();
+      this.attemptReconnect(shutdownStamp);
     }, this.reconnectDelay);
   }
 
@@ -447,6 +764,9 @@ class SocketService {
                 // không dọn state, không điều hướng — chỉ cho socket thử lại.
                 // Ngắt phía client ("io client disconnect" ⇒ không đi §6.3) rồi
                 // nối lại CHÍNH socket này (giữ listener của SocketHandler).
+                // B2: lần nối lại ấy CHỈ đi qua `scheduleRealtimeRetry` — phần
+                // tự lành bắt tay không thêm lần nào cho socket này.
+                this.forbidRecovery(this.socket);
                 this.socket?.disconnect();
                 this.scheduleRealtimeRetry();
                 return;
@@ -507,6 +827,10 @@ class SocketService {
     // R29: KHÔNG đụng chuỗi kiểm phiên (`./session-verify-chain`). Socket
     // ngắt — kể cả tự bỏ cuộc sau số lần nối lại tối đa — không có nghĩa phiên
     // đã được xác minh; chỉ kết quả rõ hoặc đăng xuất mới dừng chuỗi.
+    // B2: chủ động đóng (đăng xuất, unmount, bỏ cuộc sau số lần tối đa,
+    // `server_shutdown`) ⇒ đánh dấu TRƯỚC khi ngắt và huỷ lượt hồi.
+    this.forbidRecovery(this.socket);
+    this.clearHandshakeRecovery();
     if (this.socket) {
       console.log("[SocketService] Disconnecting...");
       this.socket.disconnect();
