@@ -743,6 +743,7 @@ class SocketService {
     this.realtimeRetryTimer = setTimeout(() => {
       this.realtimeRetryTimer = null;
       if (!this.mayRealtimeRetry(target, origin)) return;
+      this.realtimeRetryAllowed.delete(target);
       target.connect();
     }, delay);
   }
