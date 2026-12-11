@@ -525,6 +525,11 @@ class SocketService {
       if (!existing.granted && latest && this.takeCompletion(existing, latest)) {
         existing.granted = true;
         this.scheduleHandshakeAttempt(existing, Math.random() * HANDSHAKE_COMPLETION_SPREAD_MS);
+      } else if (!existing.granted && typeof window !== "undefined") {
+        window.location.href = buildLoginRedirect(
+          window.location.pathname + window.location.search,
+          { reauth: true, reason: "session_expired" },
+        );
       }
       return true;
     }
