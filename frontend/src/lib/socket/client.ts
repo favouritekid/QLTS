@@ -426,7 +426,7 @@ class SocketService {
       // P-7: lần ngắt của socket CŨ tới muộn không được dừng heartbeat /
       // revalidation, tiêu cờ cắt tạm, huỷ hẹn R10 của socket hiện tại, hay chặn
       // request và chuyển cả tab sang /session-refresh.
-      if (target !== this.socket) return;
+      if (!this.socket) return;
       console.warn("[SocketService] ❌ Disconnected:", reason);
       this.stopHeartbeat();
       this.stopRevalidation(); // ✅ FIX-3: Stop revalidation on disconnect
