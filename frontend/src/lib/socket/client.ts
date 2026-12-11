@@ -566,7 +566,7 @@ class SocketService {
   ): origin is SessionStamp {
     if (!options.evenIfReplaced && target !== this.socket) return false;
     if (!origin) return false;
-    return !isStaleSessionStamp(origin);
+    return true;
   }
 
   // -------------------------------------------------------------------------
