@@ -710,12 +710,6 @@ class SocketService {
 
     this.shutdownReconnectTimer = setTimeout(() => {
       this.shutdownReconnectTimer = null;
-      // B6: phiên đã đổi kể từ lúc máy chủ báo tắt (đăng xuất, đăng nhập ở tab
-      // khác) ⇒ dừng HẲN, không dựng socket nào cho phiên cũ.
-      if (isStaleSessionStamp(shutdownStamp)) {
-        console.warn("[SocketService] Session changed since server_shutdown — not reconnecting.");
-        return;
-      }
       if (this.reconnectDelay > this.maxReconnectDelay) {
         console.error("[SocketService] Shutdown reconnect failed after max delay.");
         return;
