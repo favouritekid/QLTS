@@ -30,6 +30,9 @@ Mỗi ca một bất biến (CLAUDE.md §3). Ca thuần (K1, K2, đo thời gian
   route ``/quyen`` đổi hình) — sau khối K-L3a-4c / 4d.
 * L3b C7 (owner Q2 = A; kế hoạch L3b bản 2 §6.4): K-L3b-C7 ×3 — công cụ đo Thư ký CHỈ ĐỌC ``do_menu_thu_ky``: không ghi CSDL
   (cùng tiến trình), tiến trình thật (dòng in đóng + mã thoát + không PII), bước chỉ đọc do CSDL ép (SQLSTATE 25006) — cuối tệp.
+* Gói "Tham số hệ thống chỉ Admin đọc" (owner Q-SC-1 = C, 10-12; kế hoạch bản 1 §7.2 + bản 2 V5): K-SC-1 ×6 (THAY ca cũ
+  ``test_k_l3a_1b_api_du_lieu_tham_so_he_thong_van_mo``), K-SC-2 ×5 (kèm đếm lời gọi đọc = 0), K-SC-3a / 3b / 3c / 3d — sau khối
+  K-L3a-1.
 """
 import hashlib
 import json
@@ -1647,7 +1650,7 @@ async def test_k_l3a_6e_phan_quyet_cong_thu_ky_theo_vai(client, seed_lead_depend
     assert thuc is qua, (vai, gan)
 
 
-# ── K-L3a-1 / 1b — "Tham số hệ thống" chỉ Admin; API dữ liệu vẫn mở ────────────────────────────────────────────────────
+# ── K-L3a-1 — "Tham số hệ thống" chỉ Admin (menu + API quyền) ─────────────────────────────────────────────────────────────
 @pytest.mark.parametrize("vai", SAU_VAI)
 async def test_k_l3a_1_tham_so_he_thong_chi_admin(client, seed_lead_dependencies, vai):
     _, h = await _dang_nhap(client, vai, seed_lead_dependencies["unit_id"])
@@ -1656,10 +1659,126 @@ async def test_k_l3a_1_tham_so_he_thong_chi_admin(client, seed_lead_dependencies
     assert (co, ma) == ((True, 200) if vai == "admin" else (False, 403)), (vai, co, ma)
 
 
+# ══════════════ Gói "Tham số hệ thống chỉ Admin ĐỌC" (owner Q-SC-1 = C, 10-12-2026; kế hoạch bản 1 §7 + bản 2 V5) ══════════════
+# Hai GET dữ liệu ``/api/v2/admin/system-config`` và ``…/{key}`` đổi từ ``get_current_active_user`` sang ``require_admin``.
+# K-SC-1 THAY ca cũ ``test_k_l3a_1b_api_du_lieu_tham_so_he_thong_van_mo`` (6 ô, khoá thiết kế CŨ "mọi người đăng nhập đọc được";
+# V-CU: chạy ca cũ trên mã mới ⇒ đỏ 5/6). Khoá tĩnh mọi route dưới tiền tố (B4b) và mẫu Casbin nhật ký hoạt động (K-SC-5):
+# ``tests/unit/test_menu_dong_bo_quyen_catalog.py``.
+#: Thân 403 của ``require_admin`` — VIẾT TAY (không đọc hằng ứng dụng): ``PermissionDeniedError`` qua bộ xử lý lỗi chung.
+THAN_403_CHI_ADMIN = {"detail": "Admin access required for this operation.", "error_code": "PERMISSION_DENIED"}
+#: Năm vai KHÔNG phải Admin.
+NAM_VAI_KHONG_ADMIN = [v for v in SAU_VAI if v != "admin"]
+#: Khoá không tồn tại trong ``system_config``.
+KHOA_VANG = "khoa_khong_co"
+#: Trạng thái năm hiện hành (VĂN BẢN JSON cho ``_dat_nam``; ``None`` = xoá dòng): đúng / vắng / sai kiểu / ngoài biên.
+TRANG_THAI_NAM = {"dung": str(NAM), "vang": None, "sai_kieu": '"abc"', "ngoai_bien": "2101"}
+
+
+def _duong_khoa(khoa: str) -> str:
+    """Đường THẬT của ``GET …/system-config/{key}`` (tra bảng route lúc chạy ca) với ``khoa``."""
+    from app.routers import admin_v2_system_config
+
+    mau = _duong(admin_v2_system_config.get_system_config)
+    assert mau.endswith("/{key}"), mau
+    return mau.replace("{key}", khoa)
+
+
+def _dem_doc_system_config(monkeypatch) -> dict:
+    """Bọc ``SystemConfigService.list_all`` / ``get_by_key`` THẬT để ĐẾM lời gọi — không đổi kết quả trả về (gọi nguyên hàm gốc,
+    trả nguyên coroutine của nó). Bắt kiểu "đọc rồi mới trả đúng 403" (V-SC-8) mà phép so mã / thân không thấy."""
+    from app.services.system_config_service import SystemConfigService
+
+    dem = {"list_all": 0, "get_by_key": 0}
+    for ten in dem:
+        goc = getattr(SystemConfigService, ten)
+
+        def _boc(self, *a, _goc=goc, _ten=ten, **k):
+            dem[_ten] += 1
+            return _goc(self, *a, **k)
+
+        monkeypatch.setattr(SystemConfigService, ten, _boc)
+    return dem
+
+
+# ── K-SC-1 (I1) — ``GET …/system-config``: Admin 200; năm vai còn lại 403 thân ``require_admin`` ───────────────────────────
 @pytest.mark.parametrize("vai", SAU_VAI)
-async def test_k_l3a_1b_api_du_lieu_tham_so_he_thong_van_mo(client, seed_lead_dependencies, vai):
+async def test_k_sc_1_api_du_lieu_tham_so_he_thong_chi_admin(client, seed_lead_dependencies, vai):
     _, h = await _dang_nhap(client, vai, seed_lead_dependencies["unit_id"])
-    assert await _ma(client, _duong(_handler_du_lieu(TS)), h) == 200, vai
+    r = await client.get(_duong(_handler_du_lieu(TS)), headers=h)
+    if vai == "admin":
+        assert r.status_code == 200 and set(r.json()) == {"total", "items"}, (vai, r.status_code, r.text)
+    else:
+        assert (r.status_code, r.json()) == (403, THAN_403_CHI_ADMIN), (vai, r.status_code, r.text)
+
+
+# ── K-SC-2 (I2 + bản 2 V5) — người không phải Admin: kiểm quyền TRƯỚC mọi lần đọc ``system_config`` ────────────────────────
+# Một ca mỗi vai; trong ca: bốn trạng thái năm × ba request (danh sách, khoá có thật ``current_intake_year``, khoá vắng) ⇒ MỌI
+# (mã, thân) bằng nhau và = (403, thân ``require_admin``); số lời gọi ``list_all`` / ``get_by_key`` = 0. Đối chứng cuối ca: Admin
+# gọi cùng hai đường ⇒ bộ đếm TĂNG (phép bọc nằm đúng đường đọc thật — không thì "0 lời gọi" xanh rỗng).
+@pytest.mark.parametrize("vai", NAM_VAI_KHONG_ADMIN)
+async def test_k_sc_2_khong_phai_admin_bi_tu_choi_truoc_moi_lan_doc(client, seed_lead_dependencies, monkeypatch, vai):
+    _, h_admin = await _dang_nhap(client, "admin", seed_lead_dependencies["unit_id"])
+    _, h = await _dang_nhap(client, vai, seed_lead_dependencies["unit_id"])
+    dem = _dem_doc_system_config(monkeypatch)
+    duong = {
+        "danh_sach": _duong(_handler_du_lieu(TS)),
+        "khoa_co_that": _duong_khoa("current_intake_year"),
+        "khoa_vang": _duong_khoa(KHOA_VANG),
+    }
+    thay = {}
+    for trang_thai, gia_tri in TRANG_THAI_NAM.items():
+        await _dat_nam(gia_tri)
+        for ten, d in duong.items():
+            r = await client.get(d, headers=h)
+            thay[(trang_thai, ten)] = (r.status_code, r.json())
+    lech = {k: v for k, v in thay.items() if v != (403, THAN_403_CHI_ADMIN)}
+    assert len(thay) == 12 and not lech, (vai, lech)
+    assert dem == {"list_all": 0, "get_by_key": 0}, ("đã ĐỌC system_config trước khi từ chối", vai, dem)
+    # Đối chứng: bộ đếm nằm trên đường đọc thật.
+    assert (await client.get(duong["danh_sach"], headers=h_admin)).status_code == 200
+    assert (await client.get(duong["khoa_co_that"], headers=h_admin)).status_code == 200
+    assert dem["list_all"] >= 1 and dem["get_by_key"] >= 1, ("phép đo không hợp lệ: bộ đếm không nằm trên đường đọc", dem)
+
+
+# ── K-SC-3a (I3a) — Admin vẫn đọc được dữ liệu thật (không thắt quá tay) ─────────────────────────────────────────────────
+async def test_k_sc_3a_admin_doc_danh_sach_co_nam_hien_hanh(client, nam_hien_hanh, seed_lead_dependencies):
+    _, h = await _dang_nhap(client, "admin", seed_lead_dependencies["unit_id"])
+    r = await client.get(_duong(_handler_du_lieu(TS)), headers=h)
+    assert r.status_code == 200, r.text
+    assert ("current_intake_year", NAM) in {(i["key"], i["value"]) for i in r.json()["items"]}, r.text
+
+
+# ── K-SC-3b (I3b) — Admin đọc khoá vắng ⇒ 404 (không bị "giấu" thành 403) ────────────────────────────────────────────────
+async def test_k_sc_3b_admin_doc_khoa_vang_thi_404(client, seed_lead_dependencies):
+    _, h = await _dang_nhap(client, "admin", seed_lead_dependencies["unit_id"])
+    r = await client.get(_duong_khoa(KHOA_VANG), headers=h)
+    assert (r.status_code, r.json().get("error_code")) == (404, "RESOURCE_NOT_FOUND"), r.text
+
+
+# ── K-SC-3c (bản 2 V5) — Admin đọc MỘT khoá có thật ⇒ 200, giá trị = ``NAM`` ───────────────────────────────────────────────
+async def test_k_sc_3c_admin_doc_khoa_co_that(client, nam_hien_hanh, seed_lead_dependencies):
+    _, h = await _dang_nhap(client, "admin", seed_lead_dependencies["unit_id"])
+    r = await client.get(_duong_khoa("current_intake_year"), headers=h)
+    assert r.status_code == 200, r.text
+    assert (r.json()["key"], r.json()["value"]) == ("current_intake_year", NAM), r.text
+
+
+# ── K-SC-3d (bản 2 V5) — Admin đọc danh sách ở ba trạng thái năm HỎNG trong MỘT ca: vắng / sai kiểu / ngoài biên ⇒ 200 ──────
+# Admin được thấy trạng thái năm (người sửa cấu hình) — trang hiện giá trị hỏng để Admin sửa; đường đọc HTTP không lọc / chặn.
+async def test_k_sc_3d_admin_doc_danh_sach_khi_nam_vang_sai_kieu_ngoai_bien(client, seed_lead_dependencies):
+    _, h = await _dang_nhap(client, "admin", seed_lead_dependencies["unit_id"])
+    duong = _duong(_handler_du_lieu(TS))
+    mong = {"vang": None, "sai_kieu": "abc", "ngoai_bien": 2101}
+    thay = {}
+    for trang_thai in mong:
+        await _dat_nam(TRANG_THAI_NAM[trang_thai])
+        r = await client.get(duong, headers=h)
+        assert r.status_code == 200, (trang_thai, r.text)
+        dong = [i for i in r.json()["items"] if i["key"] == "current_intake_year"]
+        thay[trang_thai] = dong[0]["value"] if dong else None
+        if trang_thai == "vang":
+            assert dong == [], ("năm vắng mà danh sách vẫn có dòng", r.text)
+    assert thay == mong, thay
 
 
 # ── K-L3a-2 / 2c — "Đơn vị và ngành đào tạo" chỉ Admin + Casbin trên route dữ liệu thật ───────────────────────────────────
