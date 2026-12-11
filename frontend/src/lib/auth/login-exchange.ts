@@ -144,6 +144,7 @@ export async function performLoginExchange(
   }
   // 🔴 R48 / Codex Q1: kiểm lại dấu NGAY SAU lần chờ, TRƯỚC mọi quyết định.
   if (isStaleSessionStamp(stamp)) throw new LoginBlockedError("session-changed");
+  writeThrottleAt(Date.now());
 
   const verdict = compareSessionIdentity(me, userId);
   if (verdict === "mismatch") {
@@ -162,7 +163,6 @@ export async function performLoginExchange(
   // Không ghi ở các lối bị chặn phía trên (MFA chưa xong, hold-lost,
   // session-changed, mismatch, unknown): lối nào không mở phiên thì không có
   // token nào để "vừa làm mới".
-  writeThrottleAt(Date.now());
   loginStamps.set(response, stamp);
   return response;
 }
