@@ -62,7 +62,8 @@ import {
 } from "@/components/ui/tooltip";
 
 import { useAuditLogs, useAuditLogSummary, auditLogKeys } from "@/hooks/useAuditLogs";
-import type { AuditLogEntry } from "@/lib/api/audit-logs";
+import type { AuditLogEntry, AuditLogSummary } from "@/lib/api/audit-logs";
+import { isAdminOnlyDenial } from "@/lib/auth/admin-only-denial";
 import { cn } from "@/lib/utils";
 
 // ============================================================================
@@ -139,9 +140,15 @@ function formatValue(value: unknown): string {
 // SUB-COMPONENTS
 // ============================================================================
 
-function SummaryCards() {
-  const { data: summary, isLoading } = useAuditLogSummary();
-
+// Nhận dữ liệu từ cấp trang (không tự gọi hook): trang phải thấy lỗi của CẢ HAI query trước khi vẽ bất kỳ phần nào
+// (gói "Nhật ký thao tác chỉ Quản trị viên", bản 2 S5).
+function SummaryCards({
+  summary,
+  isLoading,
+}: {
+  summary: AuditLogSummary | undefined;
+  isLoading: boolean;
+}) {
   if (isLoading) {
     return (
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
@@ -421,13 +428,15 @@ export function AuditLogsManager() {
   const [page, setPage] = useState(1);
   const pageSize = 20;
 
-  // Query
-  const { data, isLoading, isFetching, refetch } = useAuditLogs({
+  // Query — CẢ HAI ở cấp trang (mọi hook gọi TRƯỚC các lệnh trả sớm bên dưới).
+  const listQuery = useAuditLogs({
     entity_type: entityType,
     action: action,
     page,
     page_size: pageSize,
   });
+  const summaryQuery = useAuditLogSummary();
+  const { data, isLoading, isFetching, refetch } = listQuery;
 
   const handleRefresh = () => {
     queryClient.invalidateQueries({ queryKey: auditLogKeys.all });
@@ -440,10 +449,39 @@ export function AuditLogsManager() {
     setPage(1);
   };
 
+  // Gói "Nhật ký thao tác chỉ Quản trị viên" (owner Q-NK-1 = A, 10-12-2026; kế hoạch 10-12 §4.2 + bản 2 S5): máy chủ chỉ
+  // cho Quản trị viên đọc. Lỗi của BẤT KỲ query nào (danh sách HOẶC thống kê) chặn CẢ trang, kể cả khi query còn giữ `data`
+  // cũ của lần tải trước (React Query giữ `data` khi tải lại lỗi) — không vẽ nửa trang bằng dữ liệu cũ.
+  const adminOnly =
+    (listQuery.isError && isAdminOnlyDenial(listQuery.error)) ||
+    (summaryQuery.isError && isAdminOnlyDenial(summaryQuery.error));
+  if (adminOnly) {
+    return (
+      <Card>
+        <CardContent className="py-8">
+          <p role="alert" data-testid="audit-logs-admin-only" className="text-sm text-muted-foreground">
+            Trang này chỉ dành cho Quản trị viên.
+          </p>
+        </CardContent>
+      </Card>
+    );
+  }
+  if (listQuery.isError || summaryQuery.isError) {
+    return (
+      <Card>
+        <CardContent className="py-8">
+          <p role="alert" data-testid="audit-logs-load-error" className="text-sm text-destructive">
+            Không tải được nhật ký. Thử lại sau.
+          </p>
+        </CardContent>
+      </Card>
+    );
+  }
+
   return (
     <div className="space-y-6">
       {/* Summary Cards */}
-      <SummaryCards />
+      <SummaryCards summary={summaryQuery.data} isLoading={summaryQuery.isLoading} />
 
       {/* Filters */}
       <Card>

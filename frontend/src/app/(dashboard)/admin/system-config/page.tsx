@@ -22,7 +22,6 @@
 "use client"
 
 import { useState } from "react"
-import { isAxiosError } from "axios"
 
 import { PageContainer } from "@/components/layouts/PageContainer"
 import { PageHeader } from "@/components/layouts/PageHeader"
@@ -59,6 +58,8 @@ import {
   useSystemConfigList,
   useUpdateSystemConfig,
 } from "@/hooks/admin/useSystemConfig"
+// Vị từ "từ chối vì không phải Admin" — MỘT nguồn dùng chung với trang Nhật ký thao tác (gói 11-12-2026).
+import { isAdminOnlyDenial } from "@/lib/auth/admin-only-denial"
 import type { SystemConfigResponse } from "@/lib/zod/system-config"
 
 function formatValueForDisplay(value: unknown): string {
@@ -96,19 +97,6 @@ function parseEditedValue(raw: string): unknown {
   } catch {
     return trimmed
   }
-}
-
-/**
- * Máy chủ từ chối vì người gọi KHÔNG phải Admin: 403 + ``error_code = PERMISSION_DENIED`` (thân của ``require_admin``).
- * 403 "phải đổi mật khẩu" mang ``error_code = HTTP_403`` + ``detail.code`` nên KHÔNG khớp — luồng ấy do interceptor
- * (``lib/api/client.ts``) tự đưa người dùng tới form đổi mật khẩu; trang không chen vào.
- */
-function isAdminOnlyDenial(error: unknown): boolean {
-  if (!isAxiosError(error)) return false
-  const response = error.response
-  if (!response || response.status !== 403) return false
-  const body = response.data as { error_code?: unknown } | null | undefined
-  return body?.error_code === "PERMISSION_DENIED"
 }
 
 export default function SystemConfigPage() {
