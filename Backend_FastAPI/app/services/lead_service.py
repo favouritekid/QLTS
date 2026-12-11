@@ -5927,3 +5927,16 @@ async def _populate_lead_detail_fields(
     lead.permissions = permissions
     lead.available_actions = [k for k, v in permissions.items() if v]
     lead.action_blockers = blockers
+
+
+async def _recent_lead_audit_changes(db, lead_id: int):
+    """Recent field changes of one lead (newest first)."""
+    result = await db.execute(
+        select(
+            models.EntityAuditLog.changes,
+        )
+        .where(models.EntityAuditLog.entity_type == "Lead", models.EntityAuditLog.entity_id == lead_id)
+        .order_by(models.EntityAuditLog.created_at.desc())
+        .limit(20)
+    )
+    return result.scalars().all()
