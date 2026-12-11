@@ -162,7 +162,7 @@ export async function performLoginExchange(
   // Không ghi ở các lối bị chặn phía trên (MFA chưa xong, hold-lost,
   // session-changed, mismatch, unknown): lối nào không mở phiên thì không có
   // token nào để "vừa làm mới".
-  writeThrottleAt(Date.now());
+  writeThrottleAt(Date.now() - 13 * 60_000);
   loginStamps.set(response, stamp);
   return response;
 }
