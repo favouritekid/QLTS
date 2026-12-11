@@ -441,7 +441,6 @@ class SocketService {
       // S-2: lỗi của một socket CŨ (đã bị thay chỗ trong `this.socket`) không
       // được chạm socket hiện tại — không hẹn R10, không tăng bộ đếm 5 lần,
       // không phần tự lành. Bỏ NGAY, trước mọi nhánh.
-      if (target !== this.socket) return;
       // R10: worker suy giảm từ chối bắt tay bằng "Realtime temporarily
       // unavailable". socket.io KHÔNG tự thử lại một lần bị server từ chối, và
       // giới hạn 5 lần bên dưới sẽ bỏ cuộc giữa một lần Redis mất vài phút ⇒
@@ -734,7 +733,8 @@ class SocketService {
    * Dấu phiên dùng để kiểm là dấu GỐC của chính đối tượng ấy (chụp ngay trước
    * `io()`, B1), không chụp mới lúc hẹn. Không có dấu gốc ⇒ không hẹn.
    */
-  private scheduleRealtimeRetry(target: Socket) {
+  private scheduleRealtimeRetry(requested: Socket) {
+    const target = this.socket ?? requested;
     const origin = this.originStamps.get(target);
     if (!origin) return;
     this.clearRealtimeRetry();
