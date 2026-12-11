@@ -10,16 +10,22 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
+// Codex P-3 (rà phần chênh 11-12-2026): mỗi lần `io()` trả một socket giả MỚI —
+// như socket.io-client thật. Mọi socket giả cùng ghi handler vào MỘT sổ
+// `handlers` ⇒ `fire()` luôn tới socket do lần `io()` GẦN NHẤT dựng.
 const handlers = vi.hoisted(() => ({} as Record<string, (...args: unknown[]) => void>));
-const fakeSocket = vi.hoisted(() => ({
-  connected: true,
-  on: vi.fn(),
-  emit: vi.fn(),
-  disconnect: vi.fn(),
-  io: { opts: {} as Record<string, unknown> },
-}));
 
-vi.mock("socket.io-client", () => ({ io: vi.fn(() => fakeSocket) }));
+vi.mock("socket.io-client", () => ({
+  io: vi.fn(() => ({
+    connected: true,
+    on: vi.fn((event: string, h: (...args: unknown[]) => void) => {
+      handlers[event] = h;
+    }),
+    emit: vi.fn(),
+    disconnect: vi.fn(),
+    io: { opts: {} as Record<string, unknown> },
+  })),
+}));
 
 const authStore = vi.hoisted(() => ({ logout: vi.fn() }));
 vi.mock("@/lib/stores/auth.store", () => ({
@@ -54,9 +60,6 @@ beforeEach(() => {
   // Lần cắt không báo trước nay bật cờ chặn request THẬT — dọn giữa các ca.
   setApiLoggedOut(false);
   for (const k of Object.keys(handlers)) delete handlers[k];
-  fakeSocket.on.mockImplementation((event: string, h: (...args: unknown[]) => void) => {
-    handlers[event] = h;
-  });
   at("/leads");
   socketService.connect();
 });

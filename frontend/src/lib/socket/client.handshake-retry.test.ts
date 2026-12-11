@@ -836,7 +836,12 @@ describe("K — lỗi / lần cắt của socket CŨ không chạm socket mới 
     expect(soLanIo()).toBe(2);
   });
 
-  it("K1b: lần cắt tạm ĐÃ XÁC NHẬN của socket CŨ tới muộn ⇒ R10 hẹn cho ĐÚNG đối tượng cũ ⇒ không connect() socket mới, cũng không nối lại đối tượng cũ", () => {
+  // P-7 (Codex rà phần chênh): handler `realtime_suspended` và `disconnect` của
+  // socket CŨ nay bỏ qua từ đầu ⇒ ca này KHÔNG còn đi tới `scheduleRealtimeRetry`.
+  // Bất biến giữ nguyên; tên ca đổi cho khớp (bản cũ: "R10 hẹn cho ĐÚNG đối tượng
+  // cũ"). Hai lớp R10 cũ (đích tường minh, `mayRealtimeRetry` kiểm đúng socket)
+  // vẫn được đo khi bỏ cả hai guard P-7 — nhánh bản phá `sk3-x4`, `sk3-x5`.
+  it("K1b: lần cắt tạm ĐÃ XÁC NHẬN của socket CŨ tới muộn ⇒ không connect() socket mới, cũng không nối lại đối tượng cũ", () => {
     const moi = thaySocket();
 
     catTamDaXacNhan(socketCu());
@@ -1018,5 +1023,202 @@ describe("K — dấu phiên gốc chụp NGAY TRƯỚC io() (S-1)", () => {
     expect(daHenHoi(warn)).toBe(false);
     expect(soLanNoiLai(moi)).toBe(0);
     expect(soLanIo()).toBe(2);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Ca P — Codex rà PHẦN CHÊNH 11-12-2026:
+//  - P-1: ACK `revalidate_auth` và `server_shutdown` giữ ĐÚNG socket và dấu phiên
+//    GỐC (chụp lúc gửi / lúc mở socket), kiểm TRƯỚC mọi tác động;
+//  - P-2: ACK `retry` hết hiệu lực khi có lệnh đóng có chủ ý sau lúc gửi;
+//  - P-7: handler của socket CŨ không chạm trạng thái của socket hiện tại hay
+//    trạng thái dùng chung của tab (kể cả các handler rà thêm: `connect`,
+//    `password_change_required`).
+// ---------------------------------------------------------------------------
+
+type TraLoiRevalidate = (r: { valid: boolean; reason?: string }) => void;
+
+/**
+ * Socket `s` nối được rồi tới lượt `revalidate_auth` đầu ⇒ trả về callback ACK
+ * mà dịch vụ gửi kèm (CHƯA gọi) — để ca kiểm cho nó "về muộn".
+ */
+function guiRevalidate(s = socketCu()): TraLoiRevalidate {
+  noiDuoc(s);
+  vi.advanceTimersByTime(REVALIDATE_INTERVAL_MS);
+  const luot = s.emit.mock.calls.filter(([event]) => event === "revalidate_auth");
+  expect(luot, "không có lượt revalidate_auth nào").toHaveLength(1);
+  return luot[0][1] as TraLoiRevalidate;
+}
+
+/** URL `/session-refresh` khi máy chủ cắt KHÔNG báo trước ở trang `/leads` (§6.3). */
+const SESSION_REFRESH_LEADS = "/session-refresh?redirect=%2Fleads";
+
+describe("P-1 — ACK revalidate_auth thuộc ĐÚNG socket và ĐÚNG phiên lúc GỬI", () => {
+  it("P1a (đối chứng P-6 thứ nhất): ACK `retry` của socket CŨ về SAU khi đã thay socket, socket MỚI đang chờ R10 ⇒ socket mới nguyên trạng: không bị ngắt, hẹn R10 của nó vẫn nối ĐÚNG hạn, không connect() thêm", () => {
+    const ack = guiRevalidate();
+    const moi = thaySocket();
+    tuChoiTam(moi); // socket mới: R10 hẹn 1 s
+
+    ack({ valid: false, reason: LY_DO_TAM }); // ACK muộn của socket cũ
+
+    expect(moi.disconnect).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(999);
+    expect(soLanNoiLai(moi)).toBe(0);
+    vi.advanceTimersByTime(1);
+    expect(soLanNoiLai(moi)).toBe(1);
+    vi.advanceTimersByTime(NAM_PHUT);
+    expect(soLanNoiLai(moi)).toBe(1);
+    expect(soLanNoiLai(socketCu())).toBe(0);
+    expect(soLanIo()).toBe(2);
+  });
+
+  it("P1a2: ACK 'Session revoked' của socket CŨ về sau khi đã thay socket (CÙNG phiên) ⇒ không ngắt socket mới, không đăng xuất, không chuyển trang", () => {
+    const ack = guiRevalidate();
+    const moi = thaySocket();
+    noiDuoc(moi);
+
+    ack({ valid: false, reason: "Session revoked" });
+
+    expect(moi.disconnect).not.toHaveBeenCalled();
+    expect(m.socketService.getSocket() as unknown).toBe(moi);
+    expect(sf.isApiLoggedOut()).toBe(false);
+    expect(authStore.logout).not.toHaveBeenCalled();
+    expect(dieuHuong).toEqual([]);
+  });
+
+  it("P1b: ACK 'Session revoked' của CHÍNH socket hiện tại nhưng phiên ĐÃ ĐỔI kể từ lúc mở socket (tab khác đăng nhập) ⇒ không tác động nào: không ngắt, không đăng xuất, không chuyển trang", () => {
+    const ack = guiRevalidate();
+    sf.writeNewLoginEpoch(2); // tab khác đăng nhập: kỷ nguyên đổi, cờ chặn request vẫn tắt
+
+    ack({ valid: false, reason: "Session revoked" });
+
+    expect(socketCu().disconnect).not.toHaveBeenCalled();
+    expect(m.socketService.getSocket() as unknown).toBe(socketCu());
+    expect(sf.isApiLoggedOut()).toBe(false);
+    expect(authStore.logout).not.toHaveBeenCalled();
+    expect(dieuHuong).toEqual([]);
+  });
+});
+
+describe("P-1 — server_shutdown dùng ĐÚNG socket và dấu phiên GỐC", () => {
+  it("P1c: phiên ĐỔI GIỮA lúc mở socket và lúc nhận server_shutdown (tab khác đăng nhập) ⇒ không dựng socket mới — dấu được kiểm là dấu GỐC, không phải dấu lúc nhận", () => {
+    noiDuoc();
+    sf.writeNewLoginEpoch(2); // TRƯỚC thông báo (H8g phủ đổi phiên SAU thông báo)
+    socketCu().fire("server_shutdown", { message: "restart" });
+
+    vi.advanceTimersByTime(2 * 60_000);
+
+    expect(soLanIo()).toBe(1);
+    expect(soLanNoiLai()).toBe(0);
+  });
+
+  it("P1d: server_shutdown của socket CŨ (đã bị thay) ⇒ không ngắt socket hiện tại, không hẹn dựng lại", () => {
+    noiDuoc();
+    const moi = thaySocket();
+    noiDuoc(moi);
+
+    socketCu().fire("server_shutdown", { message: "restart" });
+    vi.advanceTimersByTime(2 * 60_000);
+
+    expect(moi.disconnect).not.toHaveBeenCalled();
+    expect(m.socketService.getSocket() as unknown).toBe(moi);
+    expect(soLanIo()).toBe(2);
+  });
+});
+
+describe("P-2 — ACK `retry` hết hiệu lực khi có lệnh đóng có chủ ý sau lúc gửi", () => {
+  it("P2a: gửi revalidate_auth ⇒ máy chủ báo buộc đổi mật khẩu ⇒ ACK `retry` về khi trang CHƯA kịp chuyển ⇒ 0 lần connect() thêm, quyền R10 không được cấp", () => {
+    const ack = guiRevalidate();
+    socketCu().fire("password_change_required");
+    // `assign` là hàm giả ⇒ trang KHÔNG đổi: chỉ "lần đóng có chủ ý sau lúc gửi" chặn được.
+
+    ack({ valid: false, reason: LY_DO_TAM });
+    vi.advanceTimersByTime(NAM_PHUT);
+
+    expect(soLanNoiLai()).toBe(0);
+    expect(soLanIo()).toBe(1);
+  });
+});
+
+describe("P-7 — handler của socket CŨ không chạm trạng thái dùng chung", () => {
+  it("P7a (đối chứng P-6 thứ hai): lần cắt 'io server disconnect' của socket CŨ tới muộn khi socket MỚI đang chờ R10 ⇒ socket mới vẫn nối ĐÚNG hạn", () => {
+    const moi = thaySocket();
+    tuChoiTam(moi); // socket mới: R10 hẹn 1 s
+
+    socketCu().fire("disconnect", "io server disconnect");
+
+    vi.advanceTimersByTime(999);
+    expect(soLanNoiLai(moi)).toBe(0);
+    vi.advanceTimersByTime(1);
+    expect(soLanNoiLai(moi)).toBe(1);
+    expect(soLanIo()).toBe(2);
+  });
+
+  it("P7a2: lần ngắt (lý do thường) của socket CŨ tới muộn ⇒ revalidation của socket MỚI KHÔNG bị dừng", () => {
+    const moi = thaySocket();
+    noiDuoc(moi);
+
+    socketCu().fire("disconnect", "transport close");
+    vi.advanceTimersByTime(REVALIDATE_INTERVAL_MS);
+
+    const luot = moi.emit.mock.calls.filter(([event]) => event === "revalidate_auth");
+    expect(luot).toHaveLength(1);
+  });
+
+  it("P7a3: lần cắt KHÔNG báo trước của socket CŨ tới muộn ⇒ KHÔNG chặn request, KHÔNG sang /session-refresh", () => {
+    const moi = thaySocket();
+    noiDuoc(moi);
+
+    socketCu().fire("disconnect", "io server disconnect");
+
+    expect(sf.isApiLoggedOut()).toBe(false);
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it("P7b: socket CŨ nhận realtime_suspended (tới muộn) ⇒ lần cắt sau của socket MỚI KHÔNG được coi là cắt tạm: vẫn chặn request + sang /session-refresh", () => {
+    const moi = thaySocket();
+    noiDuoc(moi);
+
+    socketCu().fire("realtime_suspended", { reason: "redis_unavailable" });
+    moi.active = false;
+    moi.connected = false;
+    moi.fire("disconnect", "io server disconnect");
+
+    expect(sf.isApiLoggedOut()).toBe(true);
+    expect(assign).toHaveBeenCalledWith(SESSION_REFRESH_LEADS);
+  });
+
+  it("P7c (rà cả tệp — `connect`): socket CŨ nối được (connect muộn) khi socket MỚI đang chờ R10 ⇒ hẹn R10 của socket mới KHÔNG bị huỷ", () => {
+    const moi = thaySocket();
+    tuChoiTam(moi); // socket mới: R10 hẹn 1 s
+
+    noiDuoc(socketCu());
+
+    vi.advanceTimersByTime(999);
+    expect(soLanNoiLai(moi)).toBe(0);
+    vi.advanceTimersByTime(1);
+    expect(soLanNoiLai(moi)).toBe(1);
+  });
+
+  it("P7d (rà cả tệp — `password_change_required`): socket CŨ nhận thông báo buộc đổi mật khẩu (tới muộn) ⇒ lần cắt KHÔNG báo trước của socket MỚI vẫn chặn request + sang /session-refresh (cờ đổi mật khẩu không bị bật hộ)", () => {
+    const moi = thaySocket();
+    noiDuoc(moi);
+
+    socketCu().fire("password_change_required");
+    moi.active = false;
+    moi.connected = false;
+    moi.fire("disconnect", "io server disconnect");
+
+    expect(sf.isApiLoggedOut()).toBe(true);
+    expect(assign).toHaveBeenCalledWith(SESSION_REFRESH_LEADS);
+  });
+
+  it("P7d2 (đối chứng — GIỮ hành vi siết): socket CŨ nhận thông báo buộc đổi mật khẩu (tới muộn) ⇒ VẪN đưa tới form đổi mật khẩu", () => {
+    const moi = thaySocket();
+    noiDuoc(moi);
+
+    socketCu().fire("password_change_required");
+
+    expect(assign).toHaveBeenCalledWith("/settings?forced=true");
   });
 });

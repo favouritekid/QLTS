@@ -15,24 +15,49 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
-const handlers = vi.hoisted(() => ({} as Record<string, (...args: unknown[]) => void>));
-const fakeSocket = vi.hoisted(() => ({
-  connected: false,
-  // socket.io: lỗi ĐƯỜNG TRUYỀN ("xhr poll error") giữ `active` = true (nó tự nối
-  // lại) ⇒ phần tự lành bắt tay (gói socket sau đăng nhập) không nhận lo, bộ
-  // đếm 5 lần cũ vẫn chạy — đúng ca V1-2 bên dưới.
-  active: true,
-  on: vi.fn(),
-  emit: vi.fn(),
-  disconnect: vi.fn(),
-  connect: vi.fn(),
-  io: { opts: {} as Record<string, unknown> },
-}));
+// Codex P-3 (rà phần chênh 11-12-2026): mỗi lần `io()` trả một socket giả MỚI —
+// như socket.io-client thật (namespace đã có ⇒ Manager mới). Một đối tượng dùng
+// chung qua mọi ca sẽ mang dấu "cố ý đóng" của `afterEach` sang ca sau. Mọi
+// socket giả mặc định cùng ghi handler vào MỘT sổ `handlers` ⇒ `fire()` luôn tới
+// socket do lần `io()` GẦN NHẤT dựng.
+const gia = vi.hoisted(() => {
+  const handlers = {} as Record<string, (...args: unknown[]) => void>;
+  function tao() {
+    return {
+      connected: false,
+      // socket.io: lỗi ĐƯỜNG TRUYỀN ("xhr poll error") giữ `active` = true (nó tự
+      // nối lại) ⇒ phần tự lành bắt tay (gói socket sau đăng nhập) không nhận lo,
+      // bộ đếm 5 lần cũ vẫn chạy — đúng ca V1-2 bên dưới.
+      active: true,
+      on: vi.fn((event: string, h: (...args: unknown[]) => void) => {
+        handlers[event] = h;
+      }),
+      emit: vi.fn(),
+      disconnect: vi.fn(),
+      connect: vi.fn(),
+      io: { opts: {} as Record<string, unknown> },
+    };
+  }
+  return { handlers, tao, moiNhat: null as ReturnType<typeof tao> | null };
+});
+const handlers = gia.handlers;
 
 // R22: ca "hai tab" cần mỗi tab một socket riêng — xếp sẵn vào hàng đợi, `io()`
-// lấy lần lượt; hàng rỗng thì trả socket mặc định như mọi ca khác.
+// lấy lần lượt; hàng rỗng thì dựng một socket giả mặc định MỚI như mọi ca khác.
 const hangSocket = vi.hoisted(() => [] as unknown[]);
-vi.mock("socket.io-client", () => ({ io: vi.fn(() => hangSocket.shift() ?? fakeSocket) }));
+vi.mock("socket.io-client", () => ({
+  io: vi.fn(() => {
+    const xepSan = hangSocket.shift();
+    if (xepSan !== undefined) return xepSan;
+    const s = gia.tao();
+    gia.moiNhat = s;
+    return s;
+  }),
+}));
+
+type SocketGia = ReturnType<typeof gia.tao>;
+/** Socket giả của ca đang chạy (do `socketService.connect()` trong `beforeEach` dựng). */
+let fakeSocket: SocketGia;
 
 /** Một socket giả có sổ handler RIÊNG (cho ca hai tab). */
 function taoSocketGia() {
@@ -138,9 +163,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   setApiLoggedOut(false);
   for (const k of Object.keys(handlers)) delete handlers[k];
-  fakeSocket.on.mockImplementation((event: string, h: (...args: unknown[]) => void) => {
-    handlers[event] = h;
-  });
+  gia.moiNhat = null;
   locationGia.href = "";
   Object.defineProperty(window, "location", {
     configurable: true,
@@ -148,6 +171,8 @@ beforeEach(() => {
     value: locationGia,
   });
   socketService.connect();
+  expect(gia.moiNhat, "socketService.connect() phải dựng một socket MỚI").not.toBeNull();
+  fakeSocket = gia.moiNhat!;
   fire("connect");
 });
 
