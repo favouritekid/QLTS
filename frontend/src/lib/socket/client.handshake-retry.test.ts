@@ -840,7 +840,8 @@ describe("K — lỗi / lần cắt của socket CŨ không chạm socket mới 
   // socket CŨ nay bỏ qua từ đầu ⇒ ca này KHÔNG còn đi tới `scheduleRealtimeRetry`.
   // Bất biến giữ nguyên; tên ca đổi cho khớp (bản cũ: "R10 hẹn cho ĐÚNG đối tượng
   // cũ"). Hai lớp R10 cũ (đích tường minh, `mayRealtimeRetry` kiểm đúng socket)
-  // vẫn được đo khi bỏ cả hai guard P-7 — nhánh bản phá `sk3-x4`, `sk3-x5`.
+  // vẫn được đo khi bỏ cả hai guard P-7 — nhánh bản phá `sk3-x4`, `sk3-x5`
+  // (lượt Q-1..Q-5: dựng lại thành `sk4r-x4`, `sk4r-x5`).
   it("K1b: lần cắt tạm ĐÃ XÁC NHẬN của socket CŨ tới muộn ⇒ không connect() socket mới, cũng không nối lại đối tượng cũ", () => {
     const moi = thaySocket();
 
@@ -1101,15 +1102,24 @@ describe("P-1 — ACK revalidate_auth thuộc ĐÚNG socket và ĐÚNG phiên l�
 });
 
 describe("P-1 — server_shutdown dùng ĐÚNG socket và dấu phiên GỐC", () => {
-  it("P1c: phiên ĐỔI GIỮA lúc mở socket và lúc nhận server_shutdown (tab khác đăng nhập) ⇒ không dựng socket mới — dấu được kiểm là dấu GỐC, không phải dấu lúc nhận", () => {
+  // Q-2 (Codex rà phần chênh lần 2): thêm kỳ vọng cuối — phép kiểm phiên chạy
+  // NGAY khi nhận, nên thông báo của phiên cũ không được cả `disconnect()` (dừng
+  // heartbeat / revalidation, huỷ hẹn, bỏ `this.socket`). Hai kỳ vọng đầu đứng
+  // TRƯỚC, mang nhãn riêng: bản phá chỉ dời phép kiểm xuống sau `disconnect()`
+  // đỏ ở kỳ vọng cuối; bản phá bỏ cả lớp dấu GỐC ở hẹn giờ đỏ ở kỳ vọng đầu.
+  it("P1c: phiên ĐỔI GIỮA lúc mở socket và lúc nhận server_shutdown (tab khác đăng nhập) ⇒ không dựng socket mới, cũng không ngắt — dấu được kiểm là dấu GỐC, NGAY khi nhận", () => {
     noiDuoc();
     sf.writeNewLoginEpoch(2); // TRƯỚC thông báo (H8g phủ đổi phiên SAU thông báo)
     socketCu().fire("server_shutdown", { message: "restart" });
 
     vi.advanceTimersByTime(2 * 60_000);
 
-    expect(soLanIo()).toBe(1);
+    expect(soLanIo(), "không được dựng socket mới cho phiên cũ").toBe(1);
     expect(soLanNoiLai()).toBe(0);
+    expect(
+      socketCu().disconnect,
+      "Q-2: thông báo của phiên cũ không được gọi disconnect() (kiểm phải đứng TRƯỚC)",
+    ).not.toHaveBeenCalled();
   });
 
   it("P1d: server_shutdown của socket CŨ (đã bị thay) ⇒ không ngắt socket hiện tại, không hẹn dựng lại", () => {
@@ -1220,5 +1230,118 @@ describe("P-7 — handler của socket CŨ không chạm trạng thái dùng chu
     socketCu().fire("password_change_required");
 
     expect(assign).toHaveBeenCalledWith("/settings?forced=true");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Ca Q — Codex rà PHẦN CHÊNH lần 2 (11-12-2026, Q-1 / Q-2 / Q-3 / Q-5): sự kiện
+// hay phản hồi của PHIÊN CŨ không tác động lên TAB đang thuộc phiên khác. Mọi
+// tác động loại hai đi qua MỘT helper (`eventBelongsToCurrentSession`). Ma trận
+// cho mỗi điểm gọi:
+//  (a) cùng phiên — đối chứng: tác động CÓ xảy ra;
+//  (b) CHÍNH socket hiện tại, kỷ nguyên đăng nhập đã đổi: KHÔNG xảy ra;
+//  (c) socket đã bị thay + kỷ nguyên đổi: KHÔNG xảy ra.
+// Ca đã có từ trước KHÔNG viết lại (bảng đủ ở tệp bàn giao) — ví dụ (a) H5b,
+// H8a2, H8g-đối chứng, P7d2; (b) P1b, P1c, H8g; phần "đúng socket" của (c)
+// P1a2, P1d, P7a3, P7b, P7c, P7d, K2.
+// "Kỷ nguyên đổi" = tab khác đăng nhập (`writeNewLoginEpoch`): cờ chặn request
+// vẫn TẮT, nên chỉ dấu phiên GỐC phân biệt được.
+// ---------------------------------------------------------------------------
+
+describe("Q — `connect` của phiên cũ không chạy việc dùng chung của tab", () => {
+  it("Q-CN-a (đối chứng): CÙNG phiên — socket hiện tại nối được ⇒ callback làm mới dữ liệu của tab (onReconnect) chạy đúng MỘT lần", () => {
+    const lamMoiDuLieu = vi.fn();
+    m.socketService.onReconnect(lamMoiDuLieu);
+
+    noiDuoc();
+
+    expect(lamMoiDuLieu).toHaveBeenCalledTimes(1);
+  });
+
+  it("Q-CN-b: kỷ nguyên ĐỔI (tab khác đăng nhập) rồi CHÍNH socket hiện tại nối được ⇒ KHÔNG chạy callback làm mới dữ liệu của tab", () => {
+    const lamMoiDuLieu = vi.fn();
+    m.socketService.onReconnect(lamMoiDuLieu);
+    sf.writeNewLoginEpoch(2);
+
+    noiDuoc();
+
+    expect(lamMoiDuLieu).not.toHaveBeenCalled();
+  });
+});
+
+describe("Q-1 — lần cắt của phiên cũ không chặn API, không chuyển trang", () => {
+  it("Q1b: kỷ nguyên ĐỔI (tab khác đăng nhập) rồi CHÍNH socket hiện tại bị máy chủ cắt KHÔNG báo trước ⇒ API vẫn mở, không sang /session-refresh", () => {
+    noiDuoc();
+    sf.writeNewLoginEpoch(2);
+
+    socketCu().active = false;
+    socketCu().connected = false;
+    socketCu().fire("disconnect", "io server disconnect");
+
+    expect(sf.isApiLoggedOut()).toBe(false);
+    expect(assign).not.toHaveBeenCalled();
+  });
+});
+
+describe("Q — connect_error của phiên cũ không chạm trạng thái dùng chung", () => {
+  it("Q-CE-b: kỷ nguyên ĐỔI rồi CHÍNH socket hiện tại gặp 5 lỗi đường truyền ⇒ dịch vụ KHÔNG tự disconnect() (bộ đếm 5 lần không chạy cho sự kiện của phiên cũ)", () => {
+    const s = socketCu();
+    sf.writeNewLoginEpoch(2);
+
+    for (let i = 0; i < 5; i++) s.fire("connect_error", new Error("xhr poll error"));
+
+    expect(s.disconnect).not.toHaveBeenCalled();
+  });
+});
+
+describe("Q-5 — lệnh buộc đổi mật khẩu của phiên cũ không điều hướng tab", () => {
+  it("Q5b: kỷ nguyên ĐỔI rồi CHÍNH socket hiện tại nhận password_change_required ⇒ KHÔNG tới form đổi mật khẩu", () => {
+    noiDuoc();
+    sf.writeNewLoginEpoch(2);
+
+    socketCu().fire("password_change_required");
+
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it("Q5c (đối chứng của P7d2): kỷ nguyên ĐỔI rồi socket bị THAY (phiên mới có socket riêng), socket CŨ nhận password_change_required ⇒ KHÔNG tới form đổi mật khẩu", () => {
+    sf.writeNewLoginEpoch(2); // đăng nhập lại ⇒ phiên mới; SocketHandler dựng socket mới
+    const moi = thaySocket();
+    noiDuoc(moi);
+
+    socketCu().fire("password_change_required");
+
+    expect(assign).not.toHaveBeenCalled();
+  });
+});
+
+describe("Q-3 — ACK mơ hồ về SAU một lần cố ý đóng không kéo tab khỏi luồng đổi mật khẩu", () => {
+  it.each(["Validation error", "Auth state unavailable", "Some future reason"])(
+    "Q3: gửi revalidate_auth ⇒ máy chủ báo buộc đổi mật khẩu ⇒ ACK '%s' về sau ⇒ trang vẫn ở luồng đổi mật khẩu: không chặn request, không dọn đăng nhập, không sang /login",
+    (reason) => {
+      const ack = guiRevalidate();
+      socketCu().fire("password_change_required");
+      expect(assign, "tiền đề: tab đã được đưa tới form đổi mật khẩu").toHaveBeenCalledWith(
+        "/settings?forced=true",
+      );
+
+      ack({ valid: false, reason });
+
+      expect(sf.isApiLoggedOut()).toBe(false);
+      expect(authStore.logout).not.toHaveBeenCalled();
+      expect(dieuHuong).toEqual([]);
+    },
+  );
+
+  it("Q3-dc (đối chứng — bằng chứng thu hồi RÕ RÀNG vẫn đăng xuất): gửi ⇒ máy chủ báo buộc đổi mật khẩu ⇒ ACK 'Session revoked' của ĐÚNG socket, ĐÚNG phiên ⇒ VẪN chặn request + /login?force_login=true", () => {
+    const ack = guiRevalidate();
+    socketCu().fire("password_change_required");
+
+    ack({ valid: false, reason: "Session revoked" });
+
+    expect(sf.isApiLoggedOut()).toBe(true);
+    expect(dieuHuong).toEqual([
+      "/login?force_login=true&reason=session_expired&redirect=%2Fleads",
+    ]);
   });
 });

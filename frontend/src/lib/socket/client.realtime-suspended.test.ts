@@ -891,6 +891,13 @@ describe("R15/R18/R22 — đường tạm vẫn XÁC MINH phiên", () => {
 
       doiPhienNgay();
       vi.advanceTimersByTime(1000);
+      // Q-1 (Codex rà phần chênh lần 2): sự kiện của socket mở từ phiên CŨ không
+      // còn tác động lên tab. Phiên MỚI có socket MỚI — đúng như SocketHandler
+      // (`isAuthenticated` tắt rồi bật ⇒ `disconnect()` rồi `connect()`). Bản
+      // trước phát ba sự kiện dưới trên CHÍNH socket cũ.
+      socketService.disconnect();
+      socketService.connect();
+      expect(gia.moiNhat, "phiên mới phải có socket MỚI").not.toBe(fakeSocket);
       fire("connect");
       fire("realtime_suspended", SUSPENDED);
       fire("disconnect", "io server disconnect");

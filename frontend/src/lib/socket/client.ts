@@ -338,19 +338,24 @@ class SocketService {
     // Đối tượng mà các handler dưới đây thuộc về — để phân biệt với một socket
     // khác đã thay chỗ nó trong `this.socket`.
     const target = this.socket;
-    // P-7 (Codex rà phần chênh 11-12-2026): mọi handler dưới đây, trước khi chạm
-    // trạng thái của socket HIỆN TẠI hay trạng thái dùng chung của tab, kiểm
-    // `target === this.socket`. `disconnect()` đã đánh dấu và dọn đối tượng cũ
-    // TRƯỚC khi bỏ tham chiếu; sự kiện muộn của nó không còn việc gì để làm.
-    // Ngoại lệ có chủ ý — việc SIẾT — ghi ngay tại handler
-    // (`PASSWORD_CHANGE_REQUIRED`).
+    // Dấu phiên GỐC của chính đối tượng này (chụp NGAY TRƯỚC `io()`, B1 / S-1) —
+    // không đổi suốt đời đối tượng.
+    const origin = this.originStamps.get(target);
+    // P-7 + Q-1/Q-2/Q-5 (Codex rà phần chênh lần 2, 11-12-2026): mỗi handler
+    // dưới đây tách HAI loại tác động.
+    //  - Loại một — chỉ chạm CHÍNH đối tượng phát sự kiện (`forbidRecovery(target)`,
+    //    `target.disconnect()`): chạy cho mọi socket, kể cả socket cũ / phiên cũ.
+    //  - Loại hai — chạm TAB, PHIÊN hay trạng thái DÙNG CHUNG (chặn API, điều
+    //    hướng, dọn đăng nhập, toast, `this.disconnect()`, cờ / hẹn giờ dùng
+    //    chung): CHỈ khi `eventBelongsToCurrentSession` nói sự kiện còn thuộc
+    //    phiên hiện tại. Không handler nào tự viết lại điều kiện ấy.
 
     this.socket.on("connect", () => {
-      // P-7 (rà cả tệp): socket CŨ nối được (chỉ khi ai đó gọi `connect()` trên
-      // chính đối tượng cũ) không được đặt lại bộ đếm / cờ đổi mật khẩu, huỷ hẹn
-      // R10 hay hẹn dựng lại sau `server_shutdown`, hay khởi động lại heartbeat /
-      // revalidation của socket hiện tại.
-      if (target !== this.socket) return;
+      // Loại hai cả handler (bộ đếm, cờ đổi mật khẩu, hẹn R10 / dựng lại,
+      // heartbeat / revalidation, callback làm mới dữ liệu của tab):
+      //  - P-7: socket CŨ nối được (ai đó gọi `connect()` trên đối tượng cũ);
+      //  - lượt này: CHÍNH socket hiện tại tự nối lại sau khi phiên đã đổi.
+      if (!this.eventBelongsToCurrentSession(target, origin)) return;
       if (this.handshakeRecovery && this.handshakeRecovery.target === target) {
         console.info("[SocketService] recovered");
         this.clearHandshakeRecovery();
@@ -389,17 +394,21 @@ class SocketService {
     // form cho tới khi tự F5.
     this.socket.on(PASSWORD_CHANGE_REQUIRED_SOCKET_EVENT, () => {
       console.warn("[SocketService] 🔐 Password change required — socket will be cut");
-      // P-7 (rà cả tệp): cờ này NỚI lần cắt "io server disconnect" kế tiếp (không
-      // sang /session-refresh) ⇒ chỉ socket HIỆN TẠI được bật. Thông báo muộn của
-      // socket CŨ mà bật hộ thì lần cắt KHÔNG báo trước của socket hiện tại (có
-      // thể là thu hồi phiên) bị nuốt.
-      if (target === this.socket) this.passwordChangeCut = true;
-      // Hai việc dưới GIỮ cho mọi socket, cũ hay mới — chúng SIẾT, không nới:
-      // B2: socket này sắp bị cắt có chủ ý ⇒ phần tự lành không được nối lại
-      // (chỉ chạm CHÍNH đối tượng này); máy chủ nói tài khoản phải đổi mật khẩu
-      // ⇒ tới form, bất kể socket nào báo.
+      // Loại một — B2: socket này sắp bị cắt có chủ ý ⇒ phần tự lành / R10 không
+      // được nối lại nó. Chỉ chạm CHÍNH đối tượng này ⇒ giữ cho MỌI socket (siết).
       this.forbidRecovery(target);
-      goToForcedPasswordChange();
+      // Loại hai — cờ dùng chung, P-7: cờ này NỚI lần cắt "io server disconnect"
+      // kế tiếp (không sang /session-refresh) ⇒ chỉ socket HIỆN TẠI của phiên
+      // HIỆN TẠI được bật. Thông báo muộn của socket CŨ mà bật hộ thì lần cắt
+      // KHÔNG báo trước của socket hiện tại (có thể là thu hồi phiên) bị nuốt.
+      if (this.eventBelongsToCurrentSession(target, origin)) this.passwordChangeCut = true;
+      // Loại hai — điều hướng cả tab, Q-5: CHỈ khi dấu gốc còn thuộc phiên hiện
+      // tại. Lệnh của tài khoản A không được đưa phiên B tới form đổi mật khẩu.
+      // `evenIfReplaced`: socket đã bị thay trong CÙNG phiên vẫn được điều hướng
+      // (P7d2 — máy chủ nói chính tài khoản này phải đổi mật khẩu; siết).
+      if (this.eventBelongsToCurrentSession(target, origin, { evenIfReplaced: true })) {
+        goToForcedPasswordChange();
+      }
     });
 
     // R10: server báo realtime tạm ngưng NGAY TRƯỚC khi cắt (cùng websocket).
@@ -407,9 +416,10 @@ class SocketService {
     // hay lý do lạ đều KHÔNG bật, để một lần cắt vì thu hồi phiên không bao
     // giờ được ngụy trang thành "Redis chập".
     this.socket.on(REALTIME_SUSPENDED_EVENT, (payload: unknown) => {
-      // P-7: thông báo của socket CŨ không được ghi cờ dùng chung — cờ ấy biến
-      // lần cắt KẾ TIẾP của socket hiện tại thành "cắt tạm" (nới).
-      if (target !== this.socket) return;
+      // Loại hai — P-7: thông báo của socket CŨ (hay của phiên cũ) không được ghi
+      // cờ dùng chung — cờ ấy biến lần cắt KẾ TIẾP của socket hiện tại thành
+      // "cắt tạm" (nới).
+      if (!this.eventBelongsToCurrentSession(target, origin)) return;
       const reason =
         payload !== null && typeof payload === "object"
           ? (payload as { reason?: unknown }).reason
@@ -423,10 +433,18 @@ class SocketService {
     });
 
     this.socket.on("disconnect", (reason) => {
-      // P-7: lần ngắt của socket CŨ tới muộn không được dừng heartbeat /
-      // revalidation, tiêu cờ cắt tạm, huỷ hẹn R10 của socket hiện tại, hay chặn
-      // request và chuyển cả tab sang /session-refresh.
-      if (target !== this.socket) return;
+      // Loại một — B2: máy chủ CẮT có chủ ý ⇒ phần tự lành không bao giờ nối lại
+      // đối tượng này. Chỉ chạm CHÍNH nó ⇒ chạy cho mọi socket (siết). Cắt tạm
+      // đã xác nhận (R10) vẫn nối lại — nhưng CHỈ qua `scheduleRealtimeRetry`,
+      // không qua phần tự lành. `forbidRecovery` cũng xoá quyền R10 cũ; chỉ
+      // nhánh cắt tạm đã xác nhận bên dưới ghi lại quyền ấy.
+      if (reason === "io server disconnect") this.forbidRecovery(target);
+      // Loại hai — dừng heartbeat / revalidation, tiêu cờ cắt tạm, hẹn R10,
+      // toast, chuỗi kiểm phiên, chặn request + /session-refresh:
+      //  - P-7: lần ngắt của socket CŨ tới muộn;
+      //  - Q-1: CHÍNH socket hiện tại nhưng phiên đã đổi (tab khác đăng nhập) —
+      //    lần cắt của phiên cũ không được chặn API / chuyển trang của phiên mới.
+      if (!this.eventBelongsToCurrentSession(target, origin)) return;
       console.warn("[SocketService] ❌ Disconnected:", reason);
       this.stopHeartbeat();
       this.stopRevalidation(); // ✅ FIX-3: Stop revalidation on disconnect
@@ -434,12 +452,6 @@ class SocketService {
       // phải server cắt, để nó không sống sót sang một lần cắt về sau.
       const realtimeSuspended = this.consumeRealtimeSuspended();
       if (reason === "io server disconnect") {
-        // B2: máy chủ CẮT có chủ ý ⇒ phần tự lành không bao giờ nối lại đối
-        // tượng này, ở MỌI nhánh dưới đây. Cắt tạm đã xác nhận (R10) vẫn nối
-        // lại — nhưng CHỈ qua `scheduleRealtimeRetry`, không qua phần tự lành.
-        // `forbidRecovery` cũng xoá quyền R10 cũ; chỉ nhánh cắt tạm đã xác
-        // nhận bên dưới ghi lại quyền ấy.
-        this.forbidRecovery(target);
         if (this.passwordChangeCut) {
           // Cắt vì phải đổi mật khẩu, KHÔNG phải mất phiên: giữ auth store.
           this.passwordChangeCut = false;
@@ -467,10 +479,11 @@ class SocketService {
     });
 
     this.socket.on("connect_error", (error) => {
-      // S-2: lỗi của một socket CŨ (đã bị thay chỗ trong `this.socket`) không
-      // được chạm socket hiện tại — không hẹn R10, không tăng bộ đếm 5 lần,
-      // không phần tự lành. Bỏ NGAY, trước mọi nhánh.
-      if (target !== this.socket) return;
+      // Loại hai cả handler (hẹn R10 dùng chung, bộ đếm 5 lần, phần tự lành,
+      // `this.disconnect()` khi bỏ cuộc). Bỏ NGAY, trước mọi nhánh:
+      //  - S-2: lỗi của một socket CŨ (đã bị thay chỗ trong `this.socket`);
+      //  - lượt này: lỗi của CHÍNH socket hiện tại sau khi phiên đã đổi.
+      if (!this.eventBelongsToCurrentSession(target, origin)) return;
       // R10: worker suy giảm từ chối bắt tay bằng "Realtime temporarily
       // unavailable". socket.io KHÔNG tự thử lại một lần bị server từ chối, và
       // giới hạn 5 lần bên dưới sẽ bỏ cuộc giữa một lần Redis mất vài phút ⇒
@@ -500,15 +513,16 @@ class SocketService {
 
     // Xử lý Shutdown
     this.socket.on("server_shutdown", (data: { message: string }) => {
-      // P-1 / P-7 (Codex rà phần chênh 11-12-2026): thông báo của socket CŨ (đã
-      // bị thay) ⇒ bỏ: không ngắt socket hiện tại, không hẹn dựng lại.
-      if (target !== this.socket) return;
-      // P-1 / B6: dấu phiên GỐC của CHÍNH socket này (chụp ngay trước `io()`,
-      // B1) — không phải dấu lúc nhận thông báo. Lấy TRƯỚC `disconnect()`, và
-      // hẹn giờ dựng lại kiểm nó trước MỖI lần dựng (`attemptReconnect`): phiên
-      // đổi GIỮA lúc mở socket và lúc nhận thông báo, hay sau đó, đều làm việc
-      // dựng lại dừng hẳn. Đường dựng socket MỚI giữ nguyên (NỢ-SK-1).
-      const origin = this.originStamps.get(target);
+      // Q-2 (Codex rà phần chênh lần 2): kiểm NGAY khi nhận, TRƯỚC toast, đổi
+      // tuỳ chọn nối lại, `this.disconnect()` (dừng heartbeat / revalidation,
+      // huỷ hẹn, bỏ `this.socket`) và hẹn dựng lại — mọi việc ở đây là loại hai:
+      //  - P-1 / P-7: thông báo của socket CŨ (đã bị thay);
+      //  - P-1 / B6: phiên đổi GIỮA lúc mở socket và lúc nhận thông báo — dấu
+      //    được kiểm là dấu GỐC (chụp ngay trước `io()`), không phải dấu lúc
+      //    nhận. Thiếu dấu gốc ⇒ cũng bỏ (fail-closed).
+      // Phiên đổi SAU thông báo: hẹn giờ `attemptReconnect` kiểm lại trước MỖI
+      // lần dựng. Đường dựng socket MỚI giữ nguyên (NỢ-SK-1).
+      if (!this.eventBelongsToCurrentSession(target, origin)) return;
       console.warn("[SocketService] Server is shutting down:", data.message);
       toast.info(data.message || "Server is restarting, please wait...", {
         duration: this.maxReconnectDelay,
@@ -517,11 +531,42 @@ class SocketService {
       target.io.opts.reconnection = false;
       this.disconnect();
 
-      // Thiếu dấu gốc ⇒ không dựng lại (fail-closed).
-      if (!origin) return;
       this.reconnectDelay = 1000;
-      this.attemptReconnect(origin);
+      this.attemptReconnect(target, origin);
     });
+  }
+
+  /**
+   * MỘT NGUỒN (Codex rà phần chênh lần 2, 11-12-2026 — Q-1/Q-2/Q-3/Q-5): sự
+   * kiện / phản hồi / hẹn giờ gắn với socket `target` có còn được tác động lên
+   * TAB — phiên, trang, trạng thái dùng chung — không?
+   *
+   * Ba vòng rà liền nhau tìm ra cùng một loại lỗi ở chỗ mới: sự kiện của socket
+   * CŨ hay của PHIÊN CŨ vẫn chặn API, điều hướng, dọn đăng nhập… của tab đang
+   * thuộc phiên khác. Mọi tác động loại hai trong tệp này đi qua hàm này; không
+   * nơi nào tự viết lại điều kiện.
+   *
+   * Đúng khi CẢ BA:
+   *  - `target` vẫn là socket hiện tại — trừ khi nơi gọi nói rõ
+   *    `evenIfReplaced` (chỉ hỏi phiên: điều hướng buộc đổi mật khẩu của socket
+   *    đã bị thay trong CÙNG phiên; hẹn giờ dựng lại sau `server_shutdown`,
+   *    vốn chạy SAU khi chính lần tắt ấy đã bỏ `target`);
+   *  - có dấu GỐC (`origin` — chụp ngay trước `io()` mở `target`, B1). Thiếu
+   *    ⇒ sai (fail-closed);
+   *  - phiên chưa đổi kể từ lúc ấy (`isStaleSessionStamp`: thế hệ của tab +
+   *    kỷ nguyên đăng nhập dùng chung).
+   *
+   * Không quyết việc loại một (`forbidRecovery(target)`, `target.disconnect()`):
+   * chúng chỉ chạm chính đối tượng phát sự kiện và luôn được chạy.
+   */
+  private eventBelongsToCurrentSession(
+    target: Socket,
+    origin: SessionStamp | undefined,
+    options: { evenIfReplaced?: boolean } = {},
+  ): origin is SessionStamp {
+    if (!options.evenIfReplaced && target !== this.socket) return false;
+    if (!origin) return false;
+    return !isStaleSessionStamp(origin);
   }
 
   // -------------------------------------------------------------------------
@@ -815,20 +860,22 @@ class SocketService {
   }
 
   /**
-   * `origin` = dấu phiên GỐC của socket nhận `server_shutdown` (P-1), không phải
-   * dấu chụp lúc nhận thông báo.
+   * `target` = socket nhận `server_shutdown`; `origin` = dấu phiên GỐC của nó
+   * (P-1), không phải dấu chụp lúc nhận thông báo.
    */
-  private attemptReconnect(origin: SessionStamp) {
+  private attemptReconnect(target: Socket, origin: SessionStamp) {
     if (this.shutdownReconnectTimer) {
       clearTimeout(this.shutdownReconnectTimer);
     }
 
     this.shutdownReconnectTimer = setTimeout(() => {
       this.shutdownReconnectTimer = null;
-      // B6 / P-1: phiên đã đổi kể từ lúc MỞ socket bị máy chủ tắt (đăng xuất,
-      // đăng nhập ở tab khác — trước hay sau thông báo) ⇒ dừng HẲN, không dựng
-      // socket nào cho phiên cũ.
-      if (isStaleSessionStamp(origin)) {
+      // Loại hai (dựng socket MỚI cho tab) — B6 / P-1: phiên đã đổi kể từ lúc
+      // MỞ socket bị máy chủ tắt (đăng xuất, đăng nhập ở tab khác — SAU thông
+      // báo; trước thông báo thì handler đã bỏ) ⇒ dừng HẲN, không dựng socket
+      // nào cho phiên cũ. `evenIfReplaced`: chính lần tắt ấy đã bỏ `target`
+      // (`this.disconnect()`), nên ở đây chỉ hỏi phiên.
+      if (!this.eventBelongsToCurrentSession(target, origin, { evenIfReplaced: true })) {
         console.warn("[SocketService] Session changed since server_shutdown — not reconnecting.");
         return;
       }
@@ -846,7 +893,7 @@ class SocketService {
       this.connect();
 
       this.reconnectDelay = Math.min(this.reconnectDelay * 2, this.maxReconnectDelay);
-      this.attemptReconnect(origin);
+      this.attemptReconnect(target, origin);
     }, this.reconnectDelay);
   }
 
@@ -877,7 +924,7 @@ class SocketService {
       const target = this.socket;
       if (target?.connected) {
         const origin = this.originStamps.get(target);
-        // P-2: số lần cố ý đóng của đối tượng này LÚC GỬI.
+        // P-2 / Q-3: số lần cố ý đóng của đối tượng này LÚC GỬI.
         const closesAtSend = this.deliberateCloseCount(target);
         target.emit(
           "revalidate_auth",
@@ -886,8 +933,7 @@ class SocketService {
             // mở socket (đăng nhập ở tab khác, đăng xuất rồi đăng nhập lại) ⇒ bỏ
             // qua, TRƯỚC mọi tác động: không đăng xuất, không chuyển trang, không
             // ngắt, không cấp quyền R10. Thiếu dấu gốc ⇒ cũng bỏ (fail-closed).
-            if (this.socket !== target) return;
-            if (!origin || isStaleSessionStamp(origin)) return;
+            if (!this.eventBelongsToCurrentSession(target, origin)) return;
             if (!response.valid) {
               console.warn(
                 "[SocketService] Revalidation failed:",
@@ -900,6 +946,24 @@ class SocketService {
               // callback này. Chưa đo runtime; callback vẫn phải đúng cho lần
               // nào câu trả lời kịp tới.
               const action = classifyRevalidationRefusal(response.reason);
+
+              // P-2 + Q-3 (Codex rà phần chênh lần 2): lần kết nối phát ra ACK
+              // này đã bị CỐ Ý đóng sau lúc gửi (buộc đổi mật khẩu, máy chủ cắt,
+              // `disconnect()`…) ⇒ hai nhánh KHÔNG phải bằng chứng rõ ràng hết
+              // hiệu lực, kể cả trên CÙNG đối tượng, CÙNG phiên:
+              //  - `retry` (NỚI): không ngắt, không cấp lại quyền R10, không hẹn;
+              //  - `reauth` (lý do mơ hồ: "Validation error", "Auth state
+              //    unavailable", lý do lạ / thiếu): không dọn đăng nhập, không kéo
+              //    tab khỏi luồng mà lệnh đóng sau đã chọn (vd form đổi mật khẩu).
+              // Hai nhánh là bằng chứng RÕ RÀNG của máy chủ vẫn chạy cho đúng
+              // socket, đúng phiên (siết, không nới cổng nào): `force-login`
+              // (phiên bị thu hồi — vẫn đăng xuất) và `password-change`.
+              if (
+                (action === "retry" || action === "reauth") &&
+                this.deliberateCloseCount(target) !== closesAtSend
+              ) {
+                return;
+              }
 
               if (action === "password-change") {
                 // F131: phiên còn sống, chỉ phải đổi mật khẩu ⇒ tới form,
@@ -918,13 +982,8 @@ class SocketService {
                 // tự lành bắt tay không thêm lần nào cho socket này.
                 // S-2: cắt tạm ĐÃ XÁC NHẬN ⇒ R10 giữ quyền nối lại ĐÚNG đối
                 // tượng này (ghi SAU `forbidRecovery`, vì nó xoá quyền cũ).
-                //
-                // P-2: lần kết nối phát ra ACK này đã bị CỐ Ý đóng sau lúc gửi
-                // (buộc đổi mật khẩu, máy chủ cắt, `disconnect()`…) ⇒ ACK hết
-                // hiệu lực: không ngắt, không cấp lại quyền R10, không hẹn nối.
-                // Chỉ nhánh NỚI này bị chặn; hai nhánh SIẾT (đổi mật khẩu ở
-                // trên, đăng xuất ở dưới) vẫn chạy cho CÙNG socket, CÙNG phiên.
-                if (this.deliberateCloseCount(target) !== closesAtSend) return;
+                // P-2: ACK đã hết hiệu lực khi có lần cố ý đóng sau lúc gửi —
+                // kiểm ở trên, chung với nhánh `reauth`.
                 // P-1: đích là `target` (đối tượng đã gửi), không đọc lại
                 // `this.socket`.
                 this.forbidRecovery(target);
