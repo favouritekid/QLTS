@@ -419,7 +419,7 @@ class SocketService {
       // Loại hai — P-7: thông báo của socket CŨ (hay của phiên cũ) không được ghi
       // cờ dùng chung — cờ ấy biến lần cắt KẾ TIẾP của socket hiện tại thành
       // "cắt tạm" (nới).
-      if (!this.eventBelongsToCurrentSession(target, origin)) return;
+      if (!this.socket || !this.eventBelongsToCurrentSession(target, origin, { evenIfReplaced: true })) return;
       const reason =
         payload !== null && typeof payload === "object"
           ? (payload as { reason?: unknown }).reason
@@ -444,7 +444,7 @@ class SocketService {
       //  - P-7: lần ngắt của socket CŨ tới muộn;
       //  - Q-1: CHÍNH socket hiện tại nhưng phiên đã đổi (tab khác đăng nhập) —
       //    lần cắt của phiên cũ không được chặn API / chuyển trang của phiên mới.
-      if (!this.eventBelongsToCurrentSession(target, origin)) return;
+      if (!this.socket || !this.eventBelongsToCurrentSession(target, origin, { evenIfReplaced: true })) return;
       console.warn("[SocketService] ❌ Disconnected:", reason);
       this.stopHeartbeat();
       this.stopRevalidation(); // ✅ FIX-3: Stop revalidation on disconnect
