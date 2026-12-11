@@ -504,7 +504,6 @@ class SocketService {
   private forbidRecovery(target: Socket | null) {
     if (!target) return;
     this.noRecovery.add(target);
-    this.realtimeRetryAllowed.delete(target);
     if (this.handshakeRecovery && this.handshakeRecovery.target === target) {
       this.clearHandshakeRecovery();
     }
