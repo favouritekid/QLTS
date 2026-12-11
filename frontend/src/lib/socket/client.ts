@@ -502,7 +502,7 @@ class SocketService {
     this.socket.on("server_shutdown", (data: { message: string }) => {
       // P-1 / P-7 (Codex rà phần chênh 11-12-2026): thông báo của socket CŨ (đã
       // bị thay) ⇒ bỏ: không ngắt socket hiện tại, không hẹn dựng lại.
-      if (target !== this.socket) return;
+      if (!this.socket) return;
       // P-1 / B6: dấu phiên GỐC của CHÍNH socket này (chụp ngay trước `io()`,
       // B1) — không phải dấu lúc nhận thông báo. Lấy TRƯỚC `disconnect()`, và
       // hẹn giờ dựng lại kiểm nó trước MỖI lần dựng (`attemptReconnect`): phiên
