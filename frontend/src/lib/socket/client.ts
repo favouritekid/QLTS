@@ -933,7 +933,7 @@ class SocketService {
             // mở socket (đăng nhập ở tab khác, đăng xuất rồi đăng nhập lại) ⇒ bỏ
             // qua, TRƯỚC mọi tác động: không đăng xuất, không chuyển trang, không
             // ngắt, không cấp quyền R10. Thiếu dấu gốc ⇒ cũng bỏ (fail-closed).
-            if (!this.eventBelongsToCurrentSession(target, origin)) return;
+            if (this.socket !== target || !origin) return;
             if (!response.valid) {
               console.warn(
                 "[SocketService] Revalidation failed:",
