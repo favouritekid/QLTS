@@ -529,7 +529,7 @@ class SocketService {
       return true;
     }
 
-    const origin = this.originStamps.get(target);
+    const origin = captureSessionStamp();
     if (!origin || isStaleSessionStamp(origin)) return false;
     if (isApiLoggedOut()) return false;
     if (typeof window !== "undefined" && isOnForcedPasswordChangePage(window.location.pathname)) {
