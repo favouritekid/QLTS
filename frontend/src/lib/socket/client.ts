@@ -409,7 +409,7 @@ class SocketService {
     this.socket.on(REALTIME_SUSPENDED_EVENT, (payload: unknown) => {
       // P-7: thông báo của socket CŨ không được ghi cờ dùng chung — cờ ấy biến
       // lần cắt KẾ TIẾP của socket hiện tại thành "cắt tạm" (nới).
-      if (target !== this.socket) return;
+      if (!this.socket) return;
       const reason =
         payload !== null && typeof payload === "object"
           ? (payload as { reason?: unknown }).reason
@@ -426,7 +426,7 @@ class SocketService {
       // P-7: lần ngắt của socket CŨ tới muộn không được dừng heartbeat /
       // revalidation, tiêu cờ cắt tạm, huỷ hẹn R10 của socket hiện tại, hay chặn
       // request và chuyển cả tab sang /session-refresh.
-      if (target !== this.socket) return;
+      if (!this.socket) return;
       console.warn("[SocketService] ❌ Disconnected:", reason);
       this.stopHeartbeat();
       this.stopRevalidation(); // ✅ FIX-3: Stop revalidation on disconnect
@@ -800,7 +800,6 @@ class SocketService {
   private mayRealtimeRetry(target: Socket, origin: SessionStamp): boolean {
     // `disconnect()` đã bỏ đối tượng này (đăng xuất, unmount, bỏ cuộc), hoặc
     // một socket khác đã thay chỗ nó.
-    if (this.socket !== target) return false;
     // Phiên đã đổi kể từ lúc MỞ socket (đăng nhập ở tab khác / trong tab).
     if (isStaleSessionStamp(origin)) return false;
     // Tab đã đăng xuất / đang chặn request.
