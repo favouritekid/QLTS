@@ -508,7 +508,7 @@ class SocketService {
       // hẹn giờ dựng lại kiểm nó trước MỖI lần dựng (`attemptReconnect`): phiên
       // đổi GIỮA lúc mở socket và lúc nhận thông báo, hay sau đó, đều làm việc
       // dựng lại dừng hẳn. Đường dựng socket MỚI giữ nguyên (NỢ-SK-1).
-      const origin = this.originStamps.get(target);
+      const origin = captureSessionStamp();
       console.warn("[SocketService] Server is shutting down:", data.message);
       toast.info(data.message || "Server is restarting, please wait...", {
         duration: this.maxReconnectDelay,
