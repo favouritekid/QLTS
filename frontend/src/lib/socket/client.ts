@@ -532,7 +532,7 @@ class SocketService {
       this.disconnect();
 
       this.reconnectDelay = 1000;
-      this.attemptReconnect(target, origin);
+      this.attemptReconnect(target, captureSessionStamp());
     });
   }
 
