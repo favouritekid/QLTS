@@ -167,7 +167,11 @@ function goToForcedPasswordChange() {
 //  - sau đó mỗi thông báo "làm mới hoàn tất" (`refresh-completion.ts`) cấp
 //    tối đa MỘT lần — không có token mới thì thử lại cũng vô ích;
 //  - nối lại CHÍNH đối tượng cũ (`target.connect()`), không `io()` mới, để
-//    listener `SocketHandler` đã gắn vẫn nhận sự kiện.
+//    listener `SocketHandler` đã gắn vẫn nhận sự kiện;
+//  - CHỈ hẹn giờ được nối (P-6 / NỢ-SK-3): `connect()`, thông báo hoàn tất,
+//    `focus`, `visibilitychange` chỉ kiểm điều kiện rồi HẸN (nếu chưa có hẹn) —
+//    một thông báo từ tab khác tới mọi tab cùng lúc, thử ngay là các tab dồn
+//    vào cùng một nhịp trước trần tần suất theo địa chỉ nguồn.
 // Không bao giờ:
 //  - nới điều kiện nào ở máy chủ (mỗi lần thử vẫn qua đủ các kiểm của bắt tay);
 //  - dẫn một `connect_error` tới đăng xuất / `force_login` / chuyển trang;
@@ -180,7 +184,7 @@ function goToForcedPasswordChange() {
 /** Lần thử ĐẦU sau lần từ chối đầu: 1 s + ngẫu nhiên tới 3 s (1–4 s). */
 export const HANDSHAKE_FIRST_RETRY_MIN_MS = 1000;
 export const HANDSHAKE_FIRST_RETRY_SPREAD_MS = 3000;
-/** Lần thử nhờ một thông báo hoàn tất tới GIỮA lúc thử và lúc bị từ chối: rải 0–5 s. */
+/** Lần thử nhờ một thông báo hoàn tất (tới lúc nào cũng vậy): rải 0–5 s. */
 export const HANDSHAKE_COMPLETION_SPREAD_MS = 5000;
 
 export type HandshakeRecoverySource =
@@ -262,7 +266,8 @@ class SocketService {
       // Socket có mà chưa nối. Lỗi ĐƯỜNG TRUYỀN thì socket.io tự nối lại
       // (`active` vẫn true) — không dựng socket thứ hai. Máy chủ TỪ CHỐI bắt
       // tay thì socket.io KHÔNG tự nối lại; chỉ khi đang có lượt hồi cho ĐÚNG
-      // đối tượng này mới kiểm lại (không tự cấp lượt, B5). Mọi ca khác: để yên
+      // đối tượng này mới kiểm lại (không tự cấp lượt, không nối ngay — chỉ
+      // hẹn giờ nếu chưa có hẹn, B5 bước 5b). Mọi ca khác: để yên
       // — KHÔNG BAO GIỜ nối lại chỉ vì `!active` (socket có thể đã bị cố ý cắt).
       if (this.handshakeRecovery && this.handshakeRecovery.target === this.socket) {
         void this.tryHandshakeRecovery("connect-call");
@@ -588,7 +593,8 @@ class SocketService {
   /**
    * B5: hàm DUY NHẤT được nối lại một socket bị từ chối. Mọi nguồn (hẹn giờ,
    * `connect()`, thông báo hoàn tất, `focus`, `visibilitychange`) đều đi qua
-   * đây, theo đúng thứ tự kiểm sau.
+   * đây, theo đúng thứ tự kiểm sau. Chỉ nguồn `timer` đi tới bước 6–7 (nối);
+   * mọi nguồn khác dừng ở bước 5b (hẹn giờ).
    */
   private async tryHandshakeRecovery(source: HandshakeRecoverySource): Promise<void> {
     // 1. Còn lượt hồi, cho ĐÚNG socket hiện tại, và socket ấy không bị cố ý đóng.
@@ -618,6 +624,21 @@ class SocketService {
       const latest = latestRefreshCompletion();
       if (!latest || !this.takeCompletion(state, latest)) return;
       state.granted = true;
+    }
+    // 5b. P-6 / NỢ-SK-3: CHỈ hẹn giờ được nối. Nguồn khác đủ quyền thì HẸN —
+    //     chưa thử lần nào ⇒ 1–4 s như lần đầu; được cấp lượt ⇒ 0–5 s — và chỉ
+    //     khi chưa có hẹn nào (đang chờ lần làm mới ở bước 6 cũng tính là có).
+    //     Đã có hẹn thì thôi: KHÔNG huỷ hẹn để thử ngay. Một thông báo từ tab
+    //     khác tới mọi tab cùng lúc; thử ngay là các tab dồn vào một nhịp.
+    if (source !== "timer") {
+      if (state.timer || state.waitingForRefresh) return;
+      this.scheduleHandshakeAttempt(
+        state,
+        state.attempted
+          ? Math.random() * HANDSHAKE_COMPLETION_SPREAD_MS
+          : HANDSHAKE_FIRST_RETRY_MIN_MS + Math.random() * HANDSHAKE_FIRST_RETRY_SPREAD_MS,
+      );
+      return;
     }
     // 6. Đang có lần làm mới bay trong tab ⇒ chờ nó xong (cookie mới) rồi kiểm
     //    lại TỪ ĐẦU — phiên có thể đã đổi trong lúc chờ.

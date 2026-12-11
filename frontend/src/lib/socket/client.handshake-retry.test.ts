@@ -8,6 +8,8 @@
  *  - một lần, 1–4 s sau lần từ chối đầu;
  *  - sau đó tối đa MỘT lần cho mỗi thông báo "làm mới hoàn tất" hợp lệ;
  *  - nối lại CHÍNH đối tượng cũ (listener `SocketHandler` còn nguyên);
+ *  - CHỈ hẹn giờ được nối (P-6 / NỢ-SK-3): `connect()`, thông báo hoàn tất,
+ *    `focus`, `visibilitychange` chỉ hẹn giờ (nếu chưa có hẹn), không thử ngay;
  *  - không bao giờ cho socket bị CỐ Ý đóng, cho phiên đã đổi, cho tab đã đăng
  *    xuất; không bao giờ đăng xuất / chuyển trang vì một `connect_error`.
  *
@@ -186,6 +188,15 @@ function danhThuc() {
   document.dispatchEvent(new Event("visibilitychange"));
 }
 
+/**
+ * Đánh thức rồi tua 5 phút: tín hiệu chỉ HẸN giờ (B5 bước 5b), nên một lượt
+ * cấp sai chỉ lộ ra khi hẹn giờ ấy đã chạy.
+ */
+function danhThucRoiCho() {
+  danhThuc();
+  vi.advanceTimersByTime(NAM_PHUT);
+}
+
 /** Thông báo hoàn tất do TAB KHÁC ghi (sự kiện `storage`). */
 function hoanTatTuTabKhac(id: string, epoch: string | null) {
   window.dispatchEvent(
@@ -265,7 +276,7 @@ describe("H — lần từ chối ĐẦU", () => {
     // socket.io còn đang tự nối lại ⇒ `active` vẫn true.
     s.fire("connect_error", new Error("xhr poll error"));
     vi.advanceTimersByTime(NAM_PHUT);
-    danhThuc();
+    danhThucRoiCho();
 
     const daHen = warn.mock.calls.some((c) => String(c[0]).includes("recovery armed"));
     expect(daHen).toBe(false);
@@ -281,12 +292,16 @@ describe("H — lần từ chối ĐẦU", () => {
     expect(m.socketService.getSocket()).toBeNull();
   });
 
-  it("H7: dashboard gọi connect() BA lần trong lúc chờ lần thử đầu ⇒ tổng đúng MỘT lần nối lại", () => {
+  it("H7: dashboard gọi connect() BA lần trong lúc chờ lần thử đầu ⇒ 0 lần nối trước khi hẹn giờ tới hạn, tổng đúng MỘT", () => {
     tuChoi();
 
     m.socket.connect();
     m.socket.connect();
     m.socket.connect();
+    // P-6: `connect()` không huỷ hẹn giờ để thử ngay.
+    expect(soLanNoiLai()).toBe(0);
+    vi.advanceTimersByTime(m.HANDSHAKE_FIRST_RETRY_MIN_MS - 1);
+    expect(soLanNoiLai()).toBe(0);
     vi.advanceTimersByTime(NAM_PHUT);
 
     expect(soLanNoiLai()).toBe(1);
@@ -328,7 +343,7 @@ describe("H — sau một lần thử hỏng: chỉ thông báo hoàn tất mớ
     vi.advanceTimersByTime(m.HANDSHAKE_COMPLETION_SPREAD_MS);
     danhThuc();
     vi.advanceTimersByTime(NAM_PHUT);
-    danhThuc();
+    danhThucRoiCho();
 
     expect(soLanNoiLai()).toBe(1);
     expect(soLanIo()).toBe(1);
@@ -340,7 +355,7 @@ describe("H — sau một lần thử hỏng: chỉ thông báo hoàn tất mớ
 
     rc.publishRefreshCompleted();
     vi.advanceTimersByTime(NAM_PHUT);
-    danhThuc();
+    danhThucRoiCho();
 
     expect(soLanNoiLai()).toBe(2);
     expect(soLanIo()).toBe(1);
@@ -354,7 +369,7 @@ describe("H — sau một lần thử hỏng: chỉ thông báo hoàn tất mớ
     vi.advanceTimersByTime(m.HANDSHAKE_COMPLETION_SPREAD_MS);
     expect(soLanNoiLai()).toBe(2);
     vi.advanceTimersByTime(NAM_PHUT);
-    danhThuc();
+    danhThucRoiCho();
     expect(soLanNoiLai()).toBe(2);
     expect(soLanIo()).toBe(1);
   });
@@ -365,7 +380,7 @@ describe("H — sau một lần thử hỏng: chỉ thông báo hoàn tất mớ
 
     hoanTatTuTabKhac("id-tab-khac-1", kyNguyenHienTai());
     vi.advanceTimersByTime(NAM_PHUT);
-    danhThuc();
+    danhThucRoiCho();
 
     expect(soLanNoiLai()).toBe(2);
     expect(soLanIo()).toBe(1);
@@ -378,10 +393,12 @@ describe("H — sau một lần thử hỏng: chỉ thông báo hoàn tất mớ
     rc.publishRefreshCompleted();
     const id = rc.latestCompletedId();
     expect(id).not.toBeNull();
+    vi.advanceTimersByTime(m.HANDSHAKE_COMPLETION_SPREAD_MS);
+    expect(soLanNoiLai()).toBe(2);
     tuChoi(); // lần thử nhờ thông báo ấy cũng bị từ chối
     hoanTatTuTabKhac(id!, kyNguyenHienTai());
     vi.advanceTimersByTime(NAM_PHUT);
-    danhThuc();
+    danhThucRoiCho();
 
     expect(soLanNoiLai()).toBe(2);
     expect(soLanIo()).toBe(1);
@@ -403,7 +420,7 @@ describe("H — sau một lần thử hỏng: chỉ thông báo hoàn tất mớ
     // id1 tới lại qua storage.
     hoanTatTuTabKhac(id1!, kyNguyenHienTai());
     vi.advanceTimersByTime(NAM_PHUT);
-    danhThuc();
+    danhThucRoiCho();
 
     expect(soLanNoiLai()).toBe(2);
     expect(soLanIo()).toBe(1);
@@ -423,7 +440,7 @@ describe("H — sau một lần thử hỏng: chỉ thông báo hoàn tất mớ
     // Một lần làm mới THÀNH CÔNG về sau (phiên mới) cũng không hồi socket của phiên cũ.
     rc.publishRefreshCompleted();
     vi.advanceTimersByTime(NAM_PHUT);
-    danhThuc();
+    danhThucRoiCho();
 
     expect(soLanNoiLai()).toBe(1);
     expect(soLanIo()).toBe(1);
@@ -435,7 +452,7 @@ describe("H — sau một lần thử hỏng: chỉ thông báo hoàn tất mớ
 
     hoanTatTuTabKhac("id-ky-nguyen-khac", "ky-nguyen-khac");
     vi.advanceTimersByTime(NAM_PHUT);
-    danhThuc();
+    danhThucRoiCho();
 
     expect(soLanNoiLai()).toBe(1);
     expect(soLanIo()).toBe(1);
@@ -455,6 +472,19 @@ describe("H — sau một lần thử hỏng: chỉ thông báo hoàn tất mớ
     vi.advanceTimersByTime(m.HANDSHAKE_COMPLETION_SPREAD_MS);
 
     expect(soLanNoiLai()).toBe(3);
+    expect(soLanIo()).toBe(1);
+  });
+
+  it("H13: thông báo hoàn tất từ TAB KHÁC tới khi đang NẰM CHỜ ⇒ 0 lần nối ngay, đúng MỘT lần sau khi tua tối đa 5 s (P-6)", () => {
+    tuChoiRoiThuLanDau();
+    tuChoi(); // nằm chờ: chưa có thông báo nào
+
+    // Thông báo của tab khác tới MỌI tab cùng lúc ⇒ không tab nào được thử ngay.
+    hoanTatTuTabKhac("id-tab-khac-p6", kyNguyenHienTai());
+    expect(soLanNoiLai()).toBe(1);
+
+    vi.advanceTimersByTime(m.HANDSHAKE_COMPLETION_SPREAD_MS);
+    expect(soLanNoiLai()).toBe(2);
     expect(soLanIo()).toBe(1);
   });
 });
@@ -496,7 +526,13 @@ describe("H — chờ lần làm mới đang bay (B5 bước 6)", () => {
 
 describe("H — làm mới HỎNG không cấp lượt (đường làm mới THẬT)", () => {
   it("H3e: làm mới đi qua chỗ ghi mốc throttle rồi HỎNG (ghi nhật ký lỗi) ⇒ 0 lần thêm", async () => {
+    // Lần thử đầu dưới đồng hồ giả, rồi hỏng ⇒ nằm chờ.
+    tuChoiRoiThuLanDau();
+    tuChoi();
+    // Đường làm mới THẬT cần đồng hồ thật (IndexedDB giả, khoá). Rải giờ cố
+    // định 0 ⇒ một lượt cấp sai (nếu có) chạy ngay ở vòng hẹn giờ kế tiếp.
     vi.useRealTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0);
     const harness = await import("@/lib/api/refresh-coordination/test-harness");
     const { refreshAccessToken } = await import("@/lib/api/refresh");
     const axios = (await import("axios")).default;
@@ -521,11 +557,6 @@ describe("H — làm mới HỎNG không cấp lượt (đường làm mới TH�
       if (soLanGhi >= 3) throw new Error("ghi hỏng");
       return (putThat as (...a: unknown[]) => unknown).apply(this, args);
     } as never);
-
-    tuChoi();
-    m.socket.connect(); // dashboard ⇒ dùng ngay lượt thử đầu
-    expect(soLanNoiLai()).toBe(1);
-    tuChoi();
 
     const loi = await refreshAccessToken().then(
       () => null,
@@ -591,7 +622,7 @@ describe("H — socket bị CỐ Ý đóng không bao giờ được phần B n�
     danhThuc();
     rc.publishRefreshCompleted();
     vi.advanceTimersByTime(NAM_PHUT);
-    danhThuc();
+    danhThucRoiCho();
 
     expect(soLanNoiLai()).toBe(0);
     expect(soLanIo()).toBe(1);
@@ -606,7 +637,7 @@ describe("H — socket bị CỐ Ý đóng không bao giờ được phần B n�
     danhThuc();
     rc.publishRefreshCompleted();
     vi.advanceTimersByTime(NAM_PHUT);
-    danhThuc();
+    danhThucRoiCho();
 
     expect(soLanNoiLai()).toBe(0);
     expect(soLanIo()).toBe(1);
@@ -638,7 +669,7 @@ describe("H — socket bị CỐ Ý đóng không bao giờ được phần B n�
     danhThuc();
     rc.publishRefreshCompleted();
     vi.advanceTimersByTime(NAM_PHUT);
-    danhThuc();
+    danhThucRoiCho();
 
     expect(soLanNoiLai()).toBe(1);
     expect(soLanIo()).toBe(1);
@@ -653,7 +684,7 @@ describe("H — socket bị CỐ Ý đóng không bao giờ được phần B n�
     danhThuc();
     rc.publishRefreshCompleted();
     vi.advanceTimersByTime(NAM_PHUT);
-    danhThuc();
+    danhThucRoiCho();
 
     expect(soLanNoiLai()).toBe(0);
     expect(soLanIo()).toBe(1);
