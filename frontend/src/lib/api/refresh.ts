@@ -649,6 +649,7 @@ async function doRefresh(): Promise<void> {
     // nguyên (giữ bằng chứng ⇒ không POST lại token có thể vừa rotate).
     const sameEpoch = !epochProvesOtherSession(superseded.loginEpoch, readLoginEpochState());
     if (sameEpoch && isProofFresh(superseded.clearedAt, Date.now())) {
+      publishRefreshCompleted();
       return;
     }
   }
