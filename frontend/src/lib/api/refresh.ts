@@ -678,6 +678,7 @@ async function doRefresh(): Promise<void> {
       const outcome = outcomeFromRecord(acquired.record, Date.now());
       if (outcome && outcome.kind !== "success") fail(outcome);
       // `success` đã ghi ⇒ token mới có rồi, không cần làm gì thêm.
+      publishRefreshCompleted();
       return;
     }
 
