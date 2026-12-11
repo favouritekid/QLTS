@@ -622,7 +622,7 @@ class SocketService {
     //    `visibilitychange` chỉ kiểm lại — tự chúng không cấp lượt nào.
     if (state.attempted && !state.granted) {
       const latest = latestRefreshCompletion();
-      if (!latest || !this.takeCompletion(state, latest)) return;
+      if ((!latest || !this.takeCompletion(state, latest)) && source !== "connect-call") return;
       state.granted = true;
     }
     // 5b. P-6 / NỢ-SK-3: CHỈ hẹn giờ được nối. Nguồn khác đủ quyền thì HẸN —
