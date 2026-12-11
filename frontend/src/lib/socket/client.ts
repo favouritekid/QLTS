@@ -393,6 +393,7 @@ class SocketService {
     // lần cắt sau đây bị coi là đăng xuất và xoá auth store — người dùng mất
     // form cho tới khi tự F5.
     this.socket.on(PASSWORD_CHANGE_REQUIRED_SOCKET_EVENT, () => {
+      if (target !== this.socket) return;
       console.warn("[SocketService] 🔐 Password change required — socket will be cut");
       // Loại một — B2: socket này sắp bị cắt có chủ ý ⇒ phần tự lành / R10 không
       // được nối lại nó. Chỉ chạm CHÍNH đối tượng này ⇒ giữ cho MỌI socket (siết).
