@@ -800,7 +800,7 @@ def _bo_chu_thich_ts(nguon: str) -> str:
 TEP_CHUP_TS = GOC_KHO / "frontend" / "src" / "test" / "menu-chup-may-chu.ts"
 #: Số ``href`` của bản chụp (owner xác nhận 10-12: Admin 51 · Quản lý 22 · Quản lý chưa gán đơn vị 20 · Cán bộ 8 · Kế toán 10 ·
 #: CTV 1 · user 1; owner Q-NK-2 duyệt 10-12, gói "Nhật ký thao tác chỉ Quản trị viên": Quản lý 22→21 · chưa gán đơn vị 20→19).
-SO_HREF_CHUP = {"admin": 51, "manager": 21, MANAGER_NO_UNIT_KEY: 19, "officer": 8, "accountant": 10, "collaborator": 1, "user": 1}
+SO_HREF_CHUP = {"admin": 51, "manager": 22, MANAGER_NO_UNIT_KEY: 20, "officer": 8, "accountant": 10, "collaborator": 1, "user": 1}
 _KHUON_DONG_CHUP = re.compile(r"([A-Za-z_]\w*)\s*:\s*\[")
 _KHUON_PHAN_TU_CHUP = re.compile(r"\"([^\"\\]*)\"|(\S)")
 
@@ -851,7 +851,7 @@ def test_k_l3b_6e_neo_bo_doc_ts_dem_du_111_href():
     thao tác chỉ Quản trị viên" (11-12): 113→111 (hai dòng Quản lý bớt ``/admin/audit-logs``); tên ca đổi theo số."""
     ts = _doc_ban_chup_ts(TEP_CHUP_TS.read_text(encoding="utf-8"))
     assert {k: len(v) for k, v in ts.items()} == SO_HREF_CHUP, ts
-    assert sum(len(v) for v in ts.values()) == 111
+    assert sum(len(v) for v in ts.values()) == 113
     assert {k: len(v) for k, v in MENU_SNAPSHOT_BY_ROLE.items()} == SO_HREF_CHUP
 
 

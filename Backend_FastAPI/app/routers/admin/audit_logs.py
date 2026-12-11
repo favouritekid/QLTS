@@ -27,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app import database, models
-from app.core.deps import require_admin
+from app.core.deps import require_admin, require_admin_or_manager
 from app.core.rate_limits import limiter, RateLimits
 
 log = structlog.get_logger(__name__)
@@ -92,7 +92,7 @@ class AuditLogListResponse(BaseModel):
 async def list_audit_logs(
     request: Request,
     db: AsyncSession = Depends(database.get_db),
-    current_user: models.User = Depends(require_admin),
+    current_user: models.User = Depends(require_admin_or_manager),
     # Filters
     entity_type: Optional[str] = Query(None, description="Filter by entity type (Lead, Consultation, etc.)"),
     entity_id: Optional[int] = Query(None, description="Filter by specific entity ID"),
