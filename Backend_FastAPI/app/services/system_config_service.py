@@ -4,18 +4,17 @@
 Admin-only mutation layer over the ``system_config`` key/value
 store. Closes B4 P0 blocker.
 
-Governance per Q10 — admin-only on PATCH; manager / officer /
-accountant / user can only READ via the GET endpoints. The
-service raises ``BusinessRuleViolation`` (not ``HTTPException``)
-on guard fail per MASTER_ARCHITECTURE service-isolation rule;
-the router layer translates to HTTP via the deps.
+Governance per Q10 — admin-only on PATCH. The service raises
+``BusinessRuleViolation`` (not ``HTTPException``) on guard fail per
+MASTER_ARCHITECTURE service-isolation rule; bộ xử lý lỗi chung trả
+**400** cho lỗi này. Cổng thật của HTTP là ``require_admin`` ở router.
 
-Read path (``get_value`` / ``list_all``) is intentionally permissive
-— any caller with a valid session can read the runtime config
-because the typical use-case (FE storefront reading
-``current_intake_year``) needs it during anonymous flows.
-Sensitive keys should NOT be stored in ``system_config``; use
-encrypted secrets / env vars for those.
+Đường đọc của DỊCH VỤ (``get_value`` / ``get_by_key`` / ``list_all``)
+không xét vai — dành cho MÃ NỘI BỘ của máy chủ (chuyển trạng thái tư
+vấn, số nguyện vọng tối đa, VietQR, vị từ "Bảng chỉ tiêu năm"…). Đọc
+qua HTTP (``/api/v2/admin/system-config``) chỉ Admin (gói 10-12-2026,
+cổng ở router). Sensitive keys should NOT be stored in
+``system_config``; use encrypted secrets / env vars for those.
 """
 from datetime import datetime, timezone
 from typing import Any, Tuple
@@ -54,7 +53,7 @@ class SystemConfigService:
         self.db = db
 
     # ------------------------------------------------------------
-    # READ PATH — any authenticated caller
+    # READ PATH — mã nội bộ (không xét vai); HTTP chỉ Admin ở router
     # ------------------------------------------------------------
 
     async def list_all(self) -> list[SystemConfig]:
@@ -103,8 +102,8 @@ class SystemConfigService:
 
         Q10 governance — only admin can mutate. Manager / officer /
         accountant / user submitting this call get
-        ``BusinessRuleViolation`` translated to 403 by the router
-        layer.
+        ``BusinessRuleViolation`` (bộ xử lý lỗi chung trả 400; router
+        đã chặn 403 bằng ``require_admin`` trước khi tới đây).
 
         Returns ``(row, post_commit_callback)`` per service contract.
         Caller (router) commits the txn + awaits the callback.

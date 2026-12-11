@@ -12,21 +12,19 @@
  * `/admin/quota-tables` → `/quota-tables` trỏ RA NGOÀI khu quản trị: Cán bộ là Thư ký thấy `/quota-tables` nhưng cổng vào
  * trang (`proxy`) vẫn đẩy Cán bộ khỏi `/admin/*` ⇒ lối tắt tới `/admin/quota-tables` phải ẩn. Cùng hàm `canRoleOpenPath` của
  * cổng — không luật riêng (ca F-L3b-10).
+ *
+ * NỢ-2 sau L3b: hai lớp trên (đường gốc → mục sở hữu đích hiệu lực) nay là MỘT hàm thuần `isPathShownInMenu`
+ * (`lib/navigation/visibility.ts`) — "Trang gần đây" và vụn bánh mì gọi cùng hàm. Hook này chỉ THÊM điều kiện fail-closed `ready`.
  */
 import { useCallback } from "react"
 
 import { useVisibleNavigation } from "@/hooks/useVisibleNavigation"
-import { canRoleOpenPath } from "@/lib/auth/route-access"
-import { isPathVisible, navTargetOf } from "@/lib/navigation/visibility"
+import { isPathShownInMenu } from "@/lib/navigation/visibility"
 
 export type NavPathGate = (path: string) => boolean
 
 export function useNavPathGate(): NavPathGate {
   const { navigation, role, permission } = useVisibleNavigation()
   const ready = permission.status === "ready"
-  return useCallback(
-    (path: string) =>
-      ready && canRoleOpenPath(path.split(/[?#]/, 1)[0], role) && isPathVisible(navTargetOf(path), navigation, role),
-    [ready, navigation, role],
-  )
+  return useCallback((path: string) => ready && isPathShownInMenu(path, navigation, role), [ready, navigation, role])
 }

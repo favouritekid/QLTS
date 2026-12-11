@@ -11,6 +11,9 @@
 
 Mỗi ca một bất biến (CLAUDE.md §3). Ca HTTP (K3–K6): ``tests/api/test_menu_dong_bo_quyen_api.py``; K7 = bộ test cờ văn bản
 Hội đồng có sẵn chạy KHÔNG sửa.
+
+Gói "Tham số hệ thống chỉ Admin đọc" (10-12-2026): B4b (khoá tĩnh mọi route dưới tiền tố ``/api/v2/admin/system-config``) và
+K-SC-5 (mẫu năm vai thường không cho đọc nhật ký hoạt động) — sau ca B4.
 """
 import ast
 import fnmatch
@@ -235,6 +238,57 @@ def test_b4_moi_get_cau_hinh_uu_tien_chi_co_require_admin():
     assert len(get_cua_module) >= 2, "phép quét hỏng: %d GET" % len(get_cua_module)  # neo: API quyền + ≥ 1 GET dữ liệu
     lech = {r.path: sorted(map(_ten, _cong_cua(r))) for r in get_cua_module if _cong_cua(r) != {deps.require_admin}}
     assert not lech, lech
+
+
+# ═══════════════ Gói "Tham số hệ thống chỉ Admin ĐỌC" (owner Q-SC-1 = C, 10-12-2026; kế hoạch bản 1 §7 + bản 2 V1 / V5) ═══════════════
+# B4b — khoá tĩnh theo TIỀN TỐ URL (bản 2 V5), KHÔNG theo ``endpoint.__module__``: một route dưới tiền tố này khai ở module KHÁC
+# (vd router tiền tố ``/api/v2/admin`` khai ``/system-config/…``) lọt phép quét theo module (biến thể V-SC-5b). Neo ĐÚNG bốn cặp
+# (phương thức, đường) VIẾT TAY — route lạ / route trùng / phép quét hỏng (V-SC-5n) đều đỏ; mọi GET DỮ LIỆU (trừ API quyền
+# ``menu-access``) có tập cổng đúng bằng ``{require_admin}`` (``get_current_active_user`` thuộc ``NAV_NON_GATES`` ⇒ route chỉ
+# có nó cho tập cổng RỖNG ⇒ đỏ đúng lý do).
+TIEN_TO_THAM_SO = "/api/v2/admin/system-config"
+BON_CAP_THAM_SO = (
+    ("GET", TIEN_TO_THAM_SO),
+    ("GET", TIEN_TO_THAM_SO + "/menu-access"),
+    ("GET", TIEN_TO_THAM_SO + "/{key}"),
+    ("PATCH", TIEN_TO_THAM_SO + "/{key}"),
+)
+
+
+def test_b4b_route_duoi_tien_to_tham_so_he_thong_dung_bon_cap_va_get_du_lieu_chi_require_admin():
+    duoi_tien_to = [r for r in fastapi_app.routes if (getattr(r, "path", None) or "").startswith(TIEN_TO_THAM_SO)]
+    cap = sorted(
+        (m, r.path) for r in duoi_tien_to for m in (sorted(getattr(r, "methods", None) or ()) or ["<khong-phuong-thuc>"])
+    )
+    assert cap == sorted(BON_CAP_THAM_SO), {
+        "thua": sorted(set(cap) - set(BON_CAP_THAM_SO)),
+        "thieu": sorted(set(BON_CAP_THAM_SO) - set(cap)),
+        "cap": cap,
+    }
+    get_du_lieu = [r for r in duoi_tien_to if "GET" in r.methods and r.path != TIEN_TO_THAM_SO + "/menu-access"]
+    lech = {r.path: sorted(map(_ten, _cong_cua(r))) for r in get_du_lieu if _cong_cua(r) != {deps.require_admin}}
+    assert len(get_du_lieu) == 2 and not lech, (len(get_du_lieu), lech)
+
+
+# K-SC-5 (bản 2 V1) — giới hạn trên của đường đọc LỊCH SỬ giá trị tham số: PATCH ghi ``changes.value_set`` THẬT vào nhật ký hoạt
+# động và ``GET /api/admin/activity-logs`` (``CasbinAuth``) trả nguyên ``changes``. Mẫu của năm vai hệ thống KHÔNG phải Admin
+# (``SYSTEM_ROLES``) không được cho GET route này — ai thêm quyền nhật ký vào mẫu một vai thường (V-SC-10) thì giới hạn trên thành
+# lộ thật và ca này đỏ. Hỏi bằng ĐÚNG hàm khớp của bộ thực thi (``deps.casbin_allows``) trên bộ dòng dựng từ MẪU + kế thừa vai
+# (``_enforcer_co_production``, khuôn ca ĐO ở trên). KHÔNG bắt Admin gán mẫu kiểm toán / gói "Xem Báo cáo" lúc chạy — NỢ N4.
+def test_k_sc_5_mau_nam_vai_khong_phai_admin_khong_cho_doc_nhat_ky_hoat_dong():
+    from app.routers.admin import get_activity_logs
+
+    r = deps.find_catalog_route(fastapi_app, get_activity_logs)
+    assert r is not None and r.methods == {"GET"}, "phép đo không hợp lệ: không thấy đúng một route GET nhật ký hoạt động"
+    enf, _ = _enforcer_co_production()
+    # Neo: đường route THẬT trùng đối tượng mà mẫu kiểm toán cấp — không thì "không cho" xanh rỗng vì hỏi sai đường.
+    for d in apply_template("auditor", "role:_kiem_toan_do"):
+        enf.add_policy(d["subject"], d["object"], d["action"], d["eft"])
+    assert deps.casbin_allows(enf, SimpleNamespace(role="_kiem_toan_do"), r.path, "GET"), (
+        "phép đo không hợp lệ: mẫu kiểm toán không cho %s" % r.path)
+    assert deps.casbin_allows(enf, SimpleNamespace(role="admin"), r.path, "GET"), "đối chứng: Admin đọc được nhật ký"
+    lot = sorted(v for v in SAU_VAI if v != "admin" and deps.casbin_allows(enf, SimpleNamespace(role=v), r.path, "GET"))
+    assert lot == [], ("mẫu vai thường cho đọc nhật ký hoạt động (giá trị tham số hệ thống)", lot)
 
 
 # B20 — khoá tĩnh PA4: mọi đối tượng Casbin ``quota-tables/…`` trong mẫu + migration là DẠNG MẪU (không gắn năm cụ thể).

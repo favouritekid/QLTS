@@ -5,6 +5,7 @@ import { PageContainer } from "@/components/layouts/PageContainer";
 import { Card, CardContent } from "@/components/ui/card";
 import { serverApi } from "@/lib/api/server";
 import { homePathForRole } from "@/lib/auth/home-path";
+import { OFFICER_COLLABORATORS_PATH, canRoleOpenPath } from "@/lib/auth/route-access";
 import { OfficerCollaboratorsClient } from "./_components/OfficerCollaboratorsClient";
 
 function CollaboratorsLoading() {
@@ -26,9 +27,11 @@ function CollaboratorsLoading() {
 }
 
 async function PageContent() {
-  // Role guard: only officers can access this page
+  // Cổng PHỤ (NỢ-1 sau L3b): luật "chỉ Cán bộ" của đường này nằm ở lớp đường dùng chung (`lib/auth/route-access.ts` — bảng
+  // `ROLE_ONLY_ROUTES`; proxy chặn trước theo vai trong mã thông hành, menu / Ctrl+K / "Gần đây" ẩn theo cùng hàm). Ở đây chỉ HỎI
+  // lại đúng hàm ấy với vai từ `/users/me` (nguồn tin cậy hơn mã thông hành không ký) — không viết lại luật lần hai.
   const user = await serverApi.users.getCurrentUser();
-  if (user?.role !== "officer") {
+  if (!canRoleOpenPath(OFFICER_COLLABORATORS_PATH, user?.role)) {
     // K6: về trang chủ của CHÍNH vai ấy (một bảng `homePathForRole`) — trước đây mọi vai ngoài CTV đều về `/dashboard`.
     redirect(homePathForRole(user?.role));
   }

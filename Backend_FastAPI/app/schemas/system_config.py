@@ -3,8 +3,8 @@
 
 Admin endpoint payload contract for ``GET /api/v2/admin/system-config``
 + ``GET /api/v2/admin/system-config/{key}`` + ``PATCH /api/v2/admin/
-system-config/{key}``. Service layer (``SystemConfigService``) owns
-the admin-only governance guard.
+system-config/{key}``. Cả ba route chỉ Admin — cổng ``require_admin`` ở router (gói 10-12-2026); dịch vụ
+(``SystemConfigService``) giữ thêm lớp phụ cho đường sửa.
 
 The ``value`` field is intentionally typed as ``Any`` because the
 table holds heterogeneous JSONB shapes (bool / int / list / nested

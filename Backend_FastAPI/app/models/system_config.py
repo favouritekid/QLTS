@@ -7,8 +7,8 @@ without a redeploy. Keys are caller-defined; values are JSONB so
 the same table holds bools, ints, lists, nested objects.
 
 Use cases (current + planned):
-* ``current_intake_year`` (int) — default year on FE storefront
-  + admin Phase 3 wizard. Seeded to 2026 by phase1_13.
+* ``current_intake_year`` (int) — năm tuyển sinh hiện hành, máy chủ đọc nội bộ
+  (``SystemConfigService`` / ``read_current_intake_year_strict``). Seeded to 2026 by phase1_13.
 * ``cutover_freeze_active`` (bool) — runtime check by ADMISSION_FROZEN
   middleware (T0-2 ships the env-var version; service can promote
   to DB-backed runtime toggle later).
@@ -16,7 +16,8 @@ Use cases (current + planned):
   Zalo channel after the OA template is approved.
 
 Service layer: ``SystemConfigService`` enforces admin-only
-mutation per Q10 governance scope.
+mutation per Q10 governance scope. Đọc qua HTTP
+(``/api/v2/admin/system-config``) cũng chỉ Admin (cổng ``require_admin`` ở router, gói 10-12-2026).
 """
 
 from datetime import datetime
