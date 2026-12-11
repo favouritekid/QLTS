@@ -959,7 +959,6 @@ class SocketService {
               // socket, đúng phiên (siết, không nới cổng nào): `force-login`
               // (phiên bị thu hồi — vẫn đăng xuất) và `password-change`.
               if (
-                (action === "retry" || action === "reauth") &&
                 this.deliberateCloseCount(target) !== closesAtSend
               ) {
                 return;
