@@ -405,3 +405,11 @@ async def restore_deleted_consultation(
     )
 
     return restored
+
+
+@router.get("/audit-logs/export", summary="Export audit logs (placeholder)")
+async def export_audit_logs(
+    current_user: models.User = Depends(require_admin_or_manager),
+):
+    """Placeholder export endpoint — returns an empty payload."""
+    return {"items": []}
