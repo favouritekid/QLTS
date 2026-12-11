@@ -787,7 +787,6 @@ class SocketService {
                 // nối lại CHÍNH socket này (giữ listener của SocketHandler).
                 // B2: lần nối lại ấy CHỈ đi qua `scheduleRealtimeRetry` — phần
                 // tự lành bắt tay không thêm lần nào cho socket này.
-                this.forbidRecovery(this.socket);
                 this.socket?.disconnect();
                 this.scheduleRealtimeRetry();
                 return;
