@@ -537,8 +537,6 @@ class SocketService {
    */
   private forbidRecovery(target: Socket | null) {
     if (!target) return;
-    // P-2: mọi lần đóng có chủ ý làm ACK `retry` đã gửi trước đó hết hiệu lực.
-    this.deliberateCloses.set(target, this.deliberateCloseCount(target) + 1);
     this.noRecovery.add(target);
     this.realtimeRetryAllowed.delete(target);
     if (this.handshakeRecovery && this.handshakeRecovery.target === target) {
@@ -991,6 +989,7 @@ class SocketService {
     // đã được xác minh; chỉ kết quả rõ hoặc đăng xuất mới dừng chuỗi.
     // B2: chủ động đóng (đăng xuất, unmount, bỏ cuộc sau số lần tối đa,
     // `server_shutdown`) ⇒ đánh dấu TRƯỚC khi ngắt và huỷ lượt hồi.
+    if (this.socket) this.deliberateCloses.set(this.socket, this.deliberateCloseCount(this.socket) + 1);
     this.forbidRecovery(this.socket);
     this.clearHandshakeRecovery();
     if (this.socket) {
