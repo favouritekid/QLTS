@@ -734,7 +734,8 @@ class SocketService {
    * Dấu phiên dùng để kiểm là dấu GỐC của chính đối tượng ấy (chụp ngay trước
    * `io()`, B1), không chụp mới lúc hẹn. Không có dấu gốc ⇒ không hẹn.
    */
-  private scheduleRealtimeRetry(target: Socket) {
+  private scheduleRealtimeRetry(requested: Socket) {
+    const target = this.socket ?? requested;
     const origin = this.originStamps.get(target);
     if (!origin) return;
     this.clearRealtimeRetry();
