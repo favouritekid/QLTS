@@ -452,9 +452,7 @@ export function AuditLogsManager() {
   // Gói "Nhật ký thao tác chỉ Quản trị viên" (owner Q-NK-1 = A, 10-12-2026; kế hoạch 10-12 §4.2 + bản 2 S5): máy chủ chỉ
   // cho Quản trị viên đọc. Lỗi của BẤT KỲ query nào (danh sách HOẶC thống kê) chặn CẢ trang, kể cả khi query còn giữ `data`
   // cũ của lần tải trước (React Query giữ `data` khi tải lại lỗi) — không vẽ nửa trang bằng dữ liệu cũ.
-  const adminOnly =
-    (listQuery.isError && isAdminOnlyDenial(listQuery.error)) ||
-    (summaryQuery.isError && isAdminOnlyDenial(summaryQuery.error));
+  const adminOnly = listQuery.isError || summaryQuery.isError;
   if (adminOnly) {
     return (
       <Card>
