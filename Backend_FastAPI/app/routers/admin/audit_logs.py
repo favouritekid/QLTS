@@ -27,8 +27,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app import database, models
-from app.core.deps import require_admin
+from app.core.constants import UserRole
+from app.core.deps import get_current_active_user, require_admin
 from app.core.rate_limits import limiter, RateLimits
+from app.utils.exceptions import PermissionDeniedError
 
 log = structlog.get_logger(__name__)
 
@@ -92,7 +94,7 @@ class AuditLogListResponse(BaseModel):
 async def list_audit_logs(
     request: Request,
     db: AsyncSession = Depends(database.get_db),
-    current_user: models.User = Depends(require_admin),
+    current_user: models.User = Depends(get_current_active_user),
     # Filters
     entity_type: Optional[str] = Query(None, description="Filter by entity type (Lead, Consultation, etc.)"),
     entity_id: Optional[int] = Query(None, description="Filter by specific entity ID"),
@@ -149,6 +151,9 @@ async def list_audit_logs(
     # Execute query
     result = await db.execute(query)
     audit_logs = result.scalars().all()
+
+    if current_user.role != UserRole.ADMIN:
+        raise PermissionDeniedError(detail="Admin access required for this operation.")
 
     # Build response
     items = []
