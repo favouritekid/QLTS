@@ -444,7 +444,7 @@ class SocketService {
       //  - P-7: lần ngắt của socket CŨ tới muộn;
       //  - Q-1: CHÍNH socket hiện tại nhưng phiên đã đổi (tab khác đăng nhập) —
       //    lần cắt của phiên cũ không được chặn API / chuyển trang của phiên mới.
-      if (!this.eventBelongsToCurrentSession(target, origin)) return;
+      if (!this.socket || !this.eventBelongsToCurrentSession(target, origin, { evenIfReplaced: true })) return;
       console.warn("[SocketService] ❌ Disconnected:", reason);
       this.stopHeartbeat();
       this.stopRevalidation(); // ✅ FIX-3: Stop revalidation on disconnect
