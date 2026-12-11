@@ -388,6 +388,7 @@ class SocketService {
     // lần cắt sau đây bị coi là đăng xuất và xoá auth store — người dùng mất
     // form cho tới khi tự F5.
     this.socket.on(PASSWORD_CHANGE_REQUIRED_SOCKET_EVENT, () => {
+      if (target !== this.socket) return;
       console.warn("[SocketService] 🔐 Password change required — socket will be cut");
       // P-7 (rà cả tệp): cờ này NỚI lần cắt "io server disconnect" kế tiếp (không
       // sang /session-refresh) ⇒ chỉ socket HIỆN TẠI được bật. Thông báo muộn của
