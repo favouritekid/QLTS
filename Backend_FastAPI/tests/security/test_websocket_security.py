@@ -43,9 +43,11 @@ NOTE: These tests require python-socketio[asyncio_client].
 import asyncio
 import logging
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
+from sqlalchemy import update
 
 # Socket.IO async client
 try:
@@ -55,11 +57,14 @@ except ImportError:
     SOCKETIO_AVAILABLE = False
     socketio = None
 
+from app import models
 from app.config import settings
+from app.database import AsyncSessionLocal
+from app.security import get_password_hash
 
 # Import constants
 try:
-    from ..fixtures.constants import AuthURLs
+    from ..fixtures.constants import AdminURLs, AuthURLs, TestOrgData, TestUsers
 except ImportError:
     pytest.fail("Could not import constants from tests.fixtures.constants.")
 
@@ -754,3 +759,388 @@ async def test_fix3_revalidation_performance(
     await sio_client.disconnect()
 
     log.info("--- Finished: test_fix3_revalidation_performance ---")
+
+
+# ============================================
+# F3 (VÁ GẤP 10-12-2026): CHỈ NHÂN SỰ VÀO PHÒNG ĐƠN VỊ
+# ============================================
+#
+# ``unit_{id}`` nhận NGUYÊN payload của sự kiện nhạy cảm (``rooms_for_lead`` / ``rooms_for_admission`` /
+# ``rooms_for_finance_review``, CTV_CLAIM_SUBMITTED…). Trước F3 mọi tài khoản có ``unit_id`` đều vào phòng ấy — cả Cộng tác
+# viên (lúc duyệt được gán đơn vị của CTV) lẫn người dùng thường. Chủ sở hữu: ``socket_manager.unit_room_for`` với tập
+# ``constants.UNIT_STAFF_ROLES`` (danh sách CHO PHÉP, fail-closed).
+#
+# Đo ở TẦNG SOCKET THẬT: máy chủ uvicorn thật (``test_server``), client Socket.IO thật đăng nhập bằng token thật; phòng đọc từ
+# ``sio.rooms(sid)`` của chính máy chủ, sự kiện đo bằng gói client thật NHẬN được. Không spy hàm nào.
+#
+# Vai được đặt vào CSDL SAU lượt đăng nhập (tài khoản tạo với vai ``user``): socket đọc vai / đơn vị từ CSDL lúc connect
+# (``_get_user_from_token``) — đó là thứ cần đo; đường đăng nhập không phải đối tượng của ca, và vai tuỳ biến / vai rỗng không
+# phải đi qua nó.
+F3_DON_VI = TestOrgData.UNIT_1["id"]
+F3_MAT_KHAU = "F3Sock@2026!"
+
+
+async def _f3_dang_nhap_roi_dat_vai(client, username: str, role: str, unit_id) -> tuple[int, str]:
+    async with AsyncSessionLocal() as session:
+        async with session.begin():
+            user = models.User(
+                username=username,
+                email=f"{username}@example.invalid",
+                password_hash=get_password_hash(F3_MAT_KHAU),
+                role="user",
+                status="active",
+                full_name=f"F3 {username}",
+            )
+            session.add(user)
+            await session.flush()
+            user_id = user.id
+    access_token = await get_user_token(client, username, F3_MAT_KHAU)
+    async with AsyncSessionLocal() as session:
+        async with session.begin():
+            await session.execute(
+                update(models.User).where(models.User.id == user_id).values(role=role, unit_id=unit_id)
+            )
+    return user_id, access_token
+
+
+async def _f3_phong_cua_socket(test_server, access_token: str, user_id: int) -> set:
+    from app.socket_manager import sio as may_chu_sio
+
+    async with _fresh_sio_client() as probe:
+        await probe.connect(test_server, auth={"token": access_token}, transports=["websocket"])
+        assert probe.connected, "tiền đề: token hợp lệ phải kết nối được"
+        # Gói CONNECT chỉ về client SAU KHI handler ``connect`` của máy chủ chạy xong ⇒ phòng đã vào đủ.
+        phong = set(may_chu_sio.rooms(probe.get_sid("/"), namespace="/"))
+        await probe.disconnect()
+    assert f"user_room_{user_id}" in phong, f"tiền đề: đọc phòng của ĐÚNG socket ({sorted(phong)})"
+    return phong
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role", ["collaborator", "user", "auditor", ""])
+async def test_f3_vai_khong_phai_nhan_su_co_unit_id_khong_vao_phong_don_vi(
+    test_server, client, seed_lead_dependencies, role
+):
+    user_id, access_token = await _f3_dang_nhap_roi_dat_vai(client, f"f3_ngoai_{role or 'rong'}", role, F3_DON_VI)
+    phong = await _f3_phong_cua_socket(test_server, access_token, user_id)
+    assert not {p for p in phong if p.startswith("unit_")}, (
+        f"vai {role!r} có unit_id vào phòng đơn vị: {sorted(phong)}"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role", ["manager", "officer", "accountant"])
+async def test_f3_doi_chung_nhan_su_vao_phong_don_vi(test_server, client, seed_lead_dependencies, role):
+    user_id, access_token = await _f3_dang_nhap_roi_dat_vai(client, f"f3_nhan_su_{role}", role, F3_DON_VI)
+    phong = await _f3_phong_cua_socket(test_server, access_token, user_id)
+    assert f"unit_{F3_DON_VI}" in phong, f"nhân sự vai {role!r} mất phòng đơn vị: {sorted(phong)}"
+
+
+@pytest.mark.asyncio
+async def test_f3_su_kien_rooms_for_lead_khong_toi_ctv_cung_don_vi(test_server, client, seed_lead_dependencies):
+    """Sự kiện lead (``rooms_for_lead``) tới Cán bộ đơn vị, KHÔNG tới CTV cùng đơn vị.
+
+    Rào tất định thay cho "chờ rồi đoán": sau sự kiện, máy chủ phát một gói MỐC vào phòng cá nhân của từng socket. Hai gói đi
+    CÙNG một kết nối theo thứ tự phát ⇒ khi mốc tới mà sự kiện chưa tới thì sự kiện không được gửi cho socket ấy. Cán bộ nhận
+    sự kiện là tiền đề (lượt phát thật sự xảy ra, qua phòng đơn vị — lead không gán ai nên không có phòng cá nhân nào).
+    """
+    from app.core.events import SystemEvents
+    from app.services.notification_dispatcher import _emit_domain_event, rooms_for_lead
+    from app.socket_manager import sio as may_chu_sio
+
+    assert settings.SOCKET_SCOPED_EMIT is True, "tiền đề: phát theo phòng (mặc định production) — không phải lối phát toàn cục"
+    can_bo_id, tk_can_bo = await _f3_dang_nhap_roi_dat_vai(client, "f3_ev_can_bo", "officer", F3_DON_VI)
+    ctv_id, tk_ctv = await _f3_dang_nhap_roi_dat_vai(client, "f3_ev_ctv", "collaborator", F3_DON_VI)
+    ten_su_kien = SystemEvents.LEAD_CREATED.value
+    nhan = {"can_bo": [], "ctv": []}
+    moc = {"can_bo": asyncio.Event(), "ctv": asyncio.Event()}
+
+    def _gan_bo_nghe(sock, ai: str) -> None:
+        async def _khi_su_kien(data):
+            nhan[ai].append(ten_su_kien)
+
+        async def _khi_moc(data):
+            moc[ai].set()
+
+        sock.on(ten_su_kien, _khi_su_kien)
+        sock.on("f3_moc", _khi_moc)
+
+    async with _fresh_sio_client() as sock_can_bo, _fresh_sio_client() as sock_ctv:
+        _gan_bo_nghe(sock_can_bo, "can_bo")
+        _gan_bo_nghe(sock_ctv, "ctv")
+        await sock_can_bo.connect(test_server, auth={"token": tk_can_bo}, transports=["websocket"])
+        await sock_ctv.connect(test_server, auth={"token": tk_ctv}, transports=["websocket"])
+
+        lead_gia = SimpleNamespace(unit_id=F3_DON_VI, assigned_officer_id=None)
+        await _emit_domain_event(
+            SystemEvents.LEAD_CREATED,
+            {"lead_id": 987650, "full_name": "Nguyen Van Gia"},
+            rooms=rooms_for_lead(lead_gia),
+        )
+        await may_chu_sio.emit("f3_moc", {}, room=f"user_room_{can_bo_id}")
+        await may_chu_sio.emit("f3_moc", {}, room=f"user_room_{ctv_id}")
+        await asyncio.wait_for(moc["can_bo"].wait(), timeout=10)
+        await asyncio.wait_for(moc["ctv"].wait(), timeout=10)
+
+    assert nhan["can_bo"] == [ten_su_kien], f"tiền đề: Cán bộ đơn vị phải nhận đúng một sự kiện lead ({nhan})"
+    assert nhan["ctv"] == [], f"CTV cùng đơn vị nhận sự kiện lead (họ tên người học): {nhan}"
+
+
+# ============================================
+# F3 — data_updated (GỘP VÁ GẤP 10-12-2026, owner câu 3): phát toàn cục KHÔNG mang trường tài khoản
+# ============================================
+#
+# ``data_updated`` phát KHÔNG có phòng ⇒ MỌI socket nhận, kể cả CTV, BẤT KỂ ``SOCKET_SCOPED_EMIT``. Trước bản vá, tạo / sửa /
+# xoá tài khoản gửi kèm tên đăng nhập (CTV thường dùng SĐT), họ tên, vai, đơn vị, trạng thái. Chủ sở hữu:
+# ``socket_manager.data_updated_broadcast_payload`` (danh sách cho phép, fail-closed). Owner chốt GIỮ tín hiệu tải lại ⇒ CTV
+# VẪN nhận sự kiện: đó là tiền đề của mọi ca dưới đây (để chắc đang nghe đúng sự kiện, không xanh vì không nghe gì).
+#
+# Đo ở socket THẬT: CTV có đơn vị nối vào máy chủ uvicorn thật bằng token thật; gói đo là gói client NHẬN được.
+# Các ca KHÔNG import hằng / hàm mới của bản vá: chép lên mã trước bản vá thì đỏ vì RÒ, không đỏ vì ImportError.
+F3DU_VO = {"resource_type", "operation", "resource_id", "timestamp"}
+
+
+def _f3du_moi_chuoi(gia_tri) -> list:
+    """Mọi chuỗi trong gói — khoá lẫn giá trị, đệ quy qua dict / list."""
+    if isinstance(gia_tri, str):
+        return [gia_tri]
+    if isinstance(gia_tri, dict):
+        return [c for k, v in gia_tri.items() for c in _f3du_moi_chuoi(k) + _f3du_moi_chuoi(v)]
+    if isinstance(gia_tri, (list, tuple)):
+        return [c for v in gia_tri for c in _f3du_moi_chuoi(v)]
+    return []
+
+
+def _f3du_bi_mat_lo(goi, bi_mat: list) -> list:
+    """Những giá trị bí mật nằm TRONG một chuỗi bất kỳ của gói (so chứa, chặt hơn so bằng)."""
+    chuoi = _f3du_moi_chuoi(goi)
+    return sorted({b for b in bi_mat if any(b in c for c in chuoi)})
+
+
+async def _f3du_ctv_nhan_data_updated(test_server, client, ten_ctv: str, hanh_dong) -> list:
+    """CTV có đơn vị nối socket THẬT, chạy ``hanh_dong()``, trả MỌI gói ``data_updated`` CTV nhận được.
+
+    Rào tất định như ca sự kiện F3 ở trên: sau hành động, máy chủ phát gói MỐC vào phòng cá nhân của CTV. Cùng một kết nối,
+    đúng thứ tự phát ⇒ mốc tới thì mọi ``data_updated`` phát trước nó đã tới.
+    """
+    from app.socket_manager import sio as may_chu_sio
+
+    ctv_id, tk_ctv = await _f3_dang_nhap_roi_dat_vai(client, ten_ctv, "collaborator", F3_DON_VI)
+    # Cookie đăng nhập của CTV còn trong ``client`` sẽ THẮNG header Bearer của Quản trị (``deps._pick_access_token``: cookie
+    # trước) ⇒ xoá, để lượt HTTP của Quản trị chạy đúng danh tính Quản trị. Socket CTV đi bằng token trong auth dict.
+    client.cookies.clear()
+    nhan: list = []
+    moc = asyncio.Event()
+
+    async def _khi_data_updated(data):
+        nhan.append(data)
+
+    async def _khi_moc(data):
+        moc.set()
+
+    async with _fresh_sio_client() as sock_ctv:
+        sock_ctv.on("data_updated", _khi_data_updated)
+        sock_ctv.on("f3du_moc", _khi_moc)
+        await sock_ctv.connect(test_server, auth={"token": tk_ctv}, transports=["websocket"])
+        assert sock_ctv.connected, "tiền đề: CTV phải kết nối được"
+        await hanh_dong()
+        await may_chu_sio.emit("f3du_moc", {}, room=f"user_room_{ctv_id}")
+        await asyncio.wait_for(moc.wait(), timeout=10)
+    return nhan
+
+
+async def _f3du_tao_tai_khoan_dich(username: str, full_name: str) -> int:
+    """Tài khoản bị sửa / xoá — ghi thẳng CSDL (không qua HTTP) để không sinh thêm một ``data_updated`` "create"."""
+    async with AsyncSessionLocal() as session:
+        async with session.begin():
+            user = models.User(
+                username=username,
+                email=f"{username}@example.invalid",
+                password_hash=get_password_hash(F3_MAT_KHAU),
+                role="user",
+                status="active",
+                full_name=full_name,
+            )
+            session.add(user)
+            await session.flush()
+            user_id = user.id
+    return user_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("thao_tac", ["create", "update", "delete"])
+async def test_f3_data_updated_tai_khoan_toi_ctv_khong_mang_truong_tai_khoan(
+    test_server, client, seed_lead_dependencies, admin_token_headers, test_redis_client, thao_tac
+):
+    """Quản trị tạo / sửa / xoá tài khoản qua HTTP THẬT ⇒ CTV vẫn nhận ``data_updated`` (tiền đề) nhưng gói không mang
+    tên đăng nhập, họ tên, email, và không có khoá nào ngoài bốn khoá vỏ (không ``data``)."""
+    ket_qua: dict = {}
+    if thao_tac == "create":
+        ten_dang_nhap, ho_ten = "f3du_tao_tk", "F3DU Ho Ten Tao"
+        email = f"{ten_dang_nhap}@example.com"
+        bi_mat = [ten_dang_nhap, ho_ten, email]
+
+        async def hanh_dong():
+            r = await client.post(
+                AdminURLs.USERS,
+                data={
+                    "username": ten_dang_nhap,
+                    "email": email,
+                    "password": TestUsers.DEFAULT["password"],
+                    "full_name": ho_ten,
+                    "role": "user",
+                    "status": "active",
+                },
+                headers=admin_token_headers,
+            )
+            assert r.status_code == 201, f"tiền đề: Quản trị tạo tài khoản qua HTTP: {r.status_code} {r.text}"
+            ket_qua["rid"] = r.json()["id"]
+
+    elif thao_tac == "update":
+        ten_dang_nhap, ho_ten_cu, ho_ten_moi = "f3du_sua_tk", "F3DU Ho Ten Cu", "F3DU Ho Ten Moi"
+        ket_qua["rid"] = await _f3du_tao_tai_khoan_dich(ten_dang_nhap, ho_ten_cu)
+        bi_mat = [ten_dang_nhap, ho_ten_cu, ho_ten_moi, f"{ten_dang_nhap}@example.invalid"]
+
+        async def hanh_dong():
+            # Chỉ đổi họ tên: không đổi vai / đơn vị / trạng thái ⇒ không đi nhánh thu hồi phiên (``access_revocation_reason``).
+            r = await client.put(
+                AdminURLs.USER_DETAIL(ket_qua["rid"]), data={"full_name": ho_ten_moi}, headers=admin_token_headers
+            )
+            assert r.status_code == 200, f"tiền đề: Quản trị sửa tài khoản qua HTTP: {r.status_code} {r.text}"
+
+    else:
+        ten_dang_nhap, ho_ten = "f3du_xoa_tk", "F3DU Ho Ten Xoa"
+        ket_qua["rid"] = await _f3du_tao_tai_khoan_dich(ten_dang_nhap, ho_ten)
+        bi_mat = [ten_dang_nhap, ho_ten, f"{ten_dang_nhap}@example.invalid"]
+
+        async def hanh_dong():
+            r = await client.delete(AdminURLs.USER_DETAIL(ket_qua["rid"]), headers=admin_token_headers)
+            assert r.status_code == 200, f"tiền đề: Quản trị xoá tài khoản qua HTTP: {r.status_code} {r.text}"
+
+    try:
+        nhan = await _f3du_ctv_nhan_data_updated(test_server, client, f"f3du_ctv_{thao_tac}", hanh_dong)
+    finally:
+        # Xoá tài khoản thu hồi mọi phiên của người bị xoá ⇒ đặt ``user_blacklist:{id}`` (hạn ~30 ngày). Khoá do CA NÀY
+        # sinh ra — tự dọn, ``_socket_redis_isolation`` chỉ là hàng rào cuối.
+        if "rid" in ket_qua:
+            await test_redis_client.delete(f"user_blacklist:{ket_qua['rid']}")
+
+    goi_tk = [
+        g for g in nhan
+        if g.get("resource_type") == "user" and g.get("operation") == thao_tac and g.get("resource_id") == ket_qua["rid"]
+    ]
+    assert len(goi_tk) == 1, (
+        f"tiền đề: CTV phải nhận đúng một data_updated user/{thao_tac}/{ket_qua['rid']} (tín hiệu tải lại): {nhan}"
+    )
+    lo = sorted({b for g in nhan for b in _f3du_bi_mat_lo(g, bi_mat)})
+    assert not lo, f"CTV nhận trường tài khoản qua data_updated ({thao_tac}): {lo} — {nhan}"
+    khoa_ngoai = set(goi_tk[0]) - F3DU_VO
+    assert not khoa_ngoai, f"data_updated tài khoản ({thao_tac}) mang khoá ngoài vỏ: {sorted(khoa_ngoai)} — {goi_tk[0]}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "cach_phat", ["tro_giup_user_kem_data", "tro_giup_loai_khac_kem_data", "dispatch_thang_khoa_la_o_vo"]
+)
+async def test_f3_data_updated_tang_chu_so_huu_bo_truong_ngoai_danh_sach(
+    test_server, client, seed_lead_dependencies, cach_phat
+):
+    """Một chỗ gọi VIẾT SAU vẫn không lọt được trường tài khoản: tầng chủ sở hữu lọc, không trông vào người gọi.
+
+    - ``tro_giup_user_kem_data``: ``user_service.emit_data_updated("user", …, data=<trường tài khoản>)`` — đúng dạng ba chỗ
+      gọi cũ của ``user_service``;
+    - ``tro_giup_loai_khac_kem_data``: loại tài nguyên không có trong danh sách cho phép (``lead``) mang ``data`` ⇒ fail-closed;
+    - ``dispatch_thang_khoa_la_o_vo``: ``dispatcher.dispatch("data.updated", …)`` thẳng, trường tài khoản ở MỨC TRÊN của gói
+      (không ``data``) — chỉ vi phạm luật "bốn khoá vỏ".
+    """
+    from app.core.events import dispatcher
+    from app.services import user_service
+
+    rid = {"tro_giup_user_kem_data": 987601, "tro_giup_loai_khac_kem_data": 987602, "dispatch_thang_khoa_la_o_vo": 987603}[
+        cach_phat
+    ]
+    ten_dang_nhap, ho_ten = f"f3du_tk_gia_{rid}", f"F3DU Nguoi Gia {rid}"
+    loai = "lead" if cach_phat == "tro_giup_loai_khac_kem_data" else "user"
+
+    async def hanh_dong():
+        if cach_phat == "tro_giup_user_kem_data":
+            await user_service.emit_data_updated(
+                "user",
+                "update",
+                resource_id=rid,
+                data={
+                    "username": ten_dang_nhap,
+                    "full_name": ho_ten,
+                    "role": "collaborator",
+                    "unit_id": F3_DON_VI,
+                    "status": "active",
+                },
+            )
+        elif cach_phat == "tro_giup_loai_khac_kem_data":
+            await user_service.emit_data_updated(
+                "lead", "update", resource_id=rid, data={"full_name": ho_ten, "ghi_chu": ten_dang_nhap}
+            )
+        else:
+            await dispatcher.dispatch(
+                "data.updated",
+                event_data={
+                    "resource_type": "user",
+                    "operation": "update",
+                    "resource_id": rid,
+                    "timestamp": "2026-12-10T00:00:00+00:00",
+                    "username": ten_dang_nhap,
+                    "full_name": ho_ten,
+                },
+            )
+
+    nhan = await _f3du_ctv_nhan_data_updated(test_server, client, f"f3du_ctv_{cach_phat}", hanh_dong)
+    goi = [g for g in nhan if g.get("resource_type") == loai and g.get("resource_id") == rid]
+    assert len(goi) == 1, f"tiền đề: CTV phải nhận đúng một data_updated {loai}/{rid} ({cach_phat}): {nhan}"
+    lo = _f3du_bi_mat_lo(goi[0], [ten_dang_nhap, ho_ten])
+    assert not lo, f"data_updated phát toàn cục mang trường tài khoản ({cach_phat}): {lo} — {goi[0]}"
+    khoa_ngoai = set(goi[0]) - F3DU_VO
+    assert not khoa_ngoai, f"data_updated ({cach_phat}) mang khoá ngoài vỏ: {sorted(khoa_ngoai)} — {goi[0]}"
+
+
+@pytest.mark.asyncio
+async def test_f3_data_updated_doi_chung_ho_so_van_mang_data_cho_phep(test_server, client, seed_lead_dependencies):
+    """Đối chứng: đường ``admission_profile`` (ADM-032, đồng bộ tab khi thao tác giấy tờ) vẫn mang ``data`` được phép.
+
+    Tầng chủ sở hữu chạm cả đường này (một handler cho mọi ``data.updated``) ⇒ phải xanh cả trước lẫn sau bản vá."""
+    from app.services import user_service
+
+    rid = 987610
+    du_lieu = {"document_action": "upload", "doc_code": "f3du_giay"}
+
+    async def hanh_dong():
+        await user_service.emit_data_updated("admission_profile", "update", resource_id=rid, data=dict(du_lieu))
+
+    nhan = await _f3du_ctv_nhan_data_updated(test_server, client, "f3du_ctv_doi_chung", hanh_dong)
+    goi = [g for g in nhan if g.get("resource_type") == "admission_profile" and g.get("resource_id") == rid]
+    assert len(goi) == 1, f"tiền đề: phải nhận đúng một data_updated admission_profile/{rid}: {nhan}"
+    assert goi[0].get("data") == du_lieu, f"đường admission_profile mất data được phép (ADM-032): {goi[0]}"
+
+
+@pytest.mark.asyncio
+async def test_f3_data_updated_ho_so_bo_khoa_ngoai_danh_sach(test_server, client, seed_lead_dependencies):
+    """Loại được phép mang ``data`` (``admission_profile``) vẫn chỉ chuyển khoá được phép: khoá lạ (ở đây là họ tên) bị bỏ."""
+    from app.services import user_service
+
+    rid = 987611
+    ho_ten = "F3DU Nguoi Gia Ho So"
+
+    async def hanh_dong():
+        await user_service.emit_data_updated(
+            "admission_profile",
+            "update",
+            resource_id=rid,
+            data={"document_action": "upload", "doc_code": "f3du_giay", "full_name": ho_ten},
+        )
+
+    nhan = await _f3du_ctv_nhan_data_updated(test_server, client, "f3du_ctv_khoa_la", hanh_dong)
+    goi = [g for g in nhan if g.get("resource_type") == "admission_profile" and g.get("resource_id") == rid]
+    assert len(goi) == 1 and (goi[0].get("data") or {}).get("doc_code") == "f3du_giay", (
+        f"tiền đề: phải nhận đúng một data_updated admission_profile/{rid} còn mang doc_code: {nhan}"
+    )
+    lo = _f3du_bi_mat_lo(goi[0], [ho_ten])
+    assert not lo, f"khoá ngoài danh sách cho phép của admission_profile lọt tới mọi socket: {lo} — {goi[0]}"
