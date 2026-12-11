@@ -666,7 +666,8 @@ class SocketService {
     state.granted = false;
     state.inFlight = true;
     console.info(`[SocketService] recovery attempt (source=${source})`);
-    target.connect();
+    this.socket = null;
+    this.connect();
   }
 
   /** R10: đọc rồi XOÁ cờ; quá hạn ⇒ `false`. Gọi đúng một lần mỗi lần ngắt. */
