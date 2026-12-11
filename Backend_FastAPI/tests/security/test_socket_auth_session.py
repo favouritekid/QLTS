@@ -451,3 +451,56 @@ async def test_emit_force_logout_all_unconfirmed_is_never_reported_done():
     fake_sio.emit.assert_awaited_once_with(
         "force_logout_batch", {"revoked_jtis": []}, room="user_room_5"
     )
+
+
+# ---------------------------------------------------------------------------
+# F3 (vá gấp 10-12-2026): phòng đơn vị — vào lúc connect và rời lúc disconnect đi qua CÙNG một hàm
+# ---------------------------------------------------------------------------
+#
+# ``socket_manager.unit_room_for`` là MỘT câu trả lời cho "socket của (vai, đơn vị) ngồi ở phòng đơn vị nào"; connect vào
+# phòng ấy, disconnect rời đúng phòng ấy (đọc vai / đơn vị đã lưu lúc connect). Ca dưới đo ở tầng handler thật
+# (``sm.connect`` / ``sm.disconnect``, ``sio`` giả ghi lại lệnh vào / rời phòng): tập phòng RỜI phải bằng tập phòng VÀO, với
+# mọi vai — kể cả vai KHÔNG được vào phòng đơn vị (Cộng tác viên, người dùng thường, vai tuỳ biến, vai rỗng). Nhánh rời phòng
+# tự tính lại theo luật cũ (``if unit_id:``) thì rời một phòng chưa từng vào ⇒ đỏ ở các vai ấy. Việc AI được vào phòng đơn vị
+# đo bằng socket THẬT ở ``tests/security/test_websocket_security.py`` (lát 2d).
+_F3_MOI_VAI = ("admin", "manager", "officer", "accountant", "collaborator", "user", "auditor", "")
+
+
+async def _f3_phong_vao_va_roi(role: str, unit_id: int = 7):
+    user = MagicMock()
+    user.id = 5
+    user.username = "u"
+    user.role = role
+    user.unit_id = unit_id
+    fake_sio = MagicMock()
+    fake_sio.save_session = AsyncMock()
+    fake_sio.enter_room = AsyncMock()
+    fake_sio.leave_room = AsyncMock()
+    cong_mo = sm.SocketEnforcementGate()
+    cong_mo.open(0.0)
+
+    with patch.object(sm, "sio", fake_sio), \
+            patch.object(sm, "_socket_gate", cong_mo), \
+            patch.object(sm, "check_rate_limit", AsyncMock(return_value=True)), \
+            patch.object(
+                sm, "_get_user_from_token",
+                AsyncMock(return_value=sm.SocketAuth(user=user, session_id=42)),
+            ):
+        await sm.connect("sid1", {"REMOTE_ADDR": "unit-test-client"}, {"token": "tok"})
+        # disconnect đọc lại ĐÚNG phiên socket mà connect đã lưu.
+        fake_sio.get_session = AsyncMock(return_value=fake_sio.save_session.await_args.args[1])
+        await sm.disconnect("sid1")
+
+    vao = {c.args[1] for c in fake_sio.enter_room.await_args_list}
+    roi = {c.args[1] for c in fake_sio.leave_room.await_args_list}
+    return vao, roi
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role", _F3_MOI_VAI)
+async def test_f3_disconnect_roi_dung_tap_phong_connect_da_vao(role):
+    vao, roi = await _f3_phong_vao_va_roi(role)
+    assert sm.session_room(42) in vao, f"tiền đề: connect phải chạy hết phần vào phòng ({sorted(vao)})"
+    assert roi == vao, (
+        f"vai {role!r}: rời {sorted(roi)} khác đã vào {sorted(vao)} — nhánh rời phòng lệch khỏi hàm chung unit_room_for"
+    )

@@ -53,6 +53,10 @@ bất biến "không lộ" xanh vì lý do sai.
 (19) Gói B lượt 6 — K1 Codex rà lại lần 2: đường chốt gán / gắn theo người quản lý CTV (tạo lead giới thiệu gán thẳng; Cán bộ
     tạo / sửa lead gắn CTV — R70) khoá dòng người ``FOR SHARE`` rồi ĐỌC LẠI vị từ B2 dưới khoá, giữ tới commit (chủ sở hữu:
     collaborator_service.lock_qualified_collaborator_manager).
+(20) Vá gấp 10-12-2026 — F8: claim CTV (danh sách / chi tiết / duyệt) chỉ Quản trị (mọi đơn vị) và Quản lý (đơn vị mình), vai
+    khác 404 (chủ sở hữu: deps.get_lead_claim_list_unit_scope + deps.get_lead_claim_for_review, tập
+    deps.LEAD_CLAIM_VIEWER_ROLES). F3 §6: người nhận "nhân sự đơn vị" không gồm CTV (chủ sở hữu:
+    notification_resolvers.UnitStaffResolver, tập constants.UNIT_STAFF_ROLES).
 """
 import pytest
 import pytest_asyncio
@@ -2262,3 +2266,130 @@ class TestAZ19DuaViTuB2:
         assert len(da_doi) == 1, "tiền đề: móc phải chạy đúng một lần, ở commit của router có lead"
         assert da_doi == [False], f"khoá dòng Cán bộ (R70, đường sửa) đã NHẢ trước commit — phiên khác đổi vai được ({da_doi})"
         assert await _doi_user_phien_khac(can_bo, role="user") is True, "đối chứng: sau commit khoá phải nhả"
+
+
+# =============================================================================
+# (20) VÁ GẤP 10-12-2026 — F8: CLAIM CTV CHỈ QUẢN TRỊ / QUẢN LÝ ĐƯỢC XEM; F3 §6: NGƯỜI NHẬN "NHÂN SỰ ĐƠN VỊ" KHÔNG GỒM CTV
+# =============================================================================
+#
+# Chủ sở hữu F8: ``deps.get_lead_claim_list_unit_scope`` (danh sách) và ``deps.get_lead_claim_for_review`` (chi tiết / duyệt),
+# CÙNG tập ``deps.LEAD_CLAIM_VIEWER_ROLES`` (danh sách CHO PHÉP). Kế toán thừa kế Casbin của Cán bộ, và dòng Cán bộ
+# ``/api/collaborators/{id}`` GET khớp cả ``/api/collaborators/claims`` (``keyMatch4`` — F1b) ⇒ Casbin không chặn; trước bản vá
+# Kế toán rơi vào nhánh "không lọc" và đọc claim MỌI đơn vị kèm ``claim_data`` (SĐT, email). Claim ở HAI đơn vị (A, B) để
+# "đơn vị mình" khác "toàn trường". Mã 404 (không phải 403) cho biết yêu cầu ĐÃ qua Casbin và bị chính cổng deps chặn.
+# Chủ sở hữu F3 §6: ``notification_resolvers.UnitStaffResolver`` lọc vai bằng ``constants.UNIT_STAFF_ROLES``.
+# Dữ liệu GIẢ: SĐT ``09000020xx``, email ``@example.invalid``.
+CLAIMS_URL_AZ20 = f"{COLLAB_URL}/claims"
+SDT_CLAIM_A = "0900002005"
+SDT_CLAIM_B = "0900002006"
+
+
+async def _trang_thai_claim(claim_id: int) -> str:
+    async with AsyncSessionLocal() as session:
+        return (await session.execute(
+            select(models.LeadClaim.status).where(models.LeadClaim.id == claim_id)
+        )).scalar_one()
+
+
+@pytest_asyncio.fixture
+async def az20(client: AsyncClient, seed_lead_dependencies, seed_other_unit):
+    ctv_a = await _tao_ctv("CTV-AZ-2001", "0900002001", UNIT_A)
+    ctv_b = await _tao_ctv("CTV-AZ-2002", "0900002002", UNIT_B)
+    lead_a = await _tao_lead("AZ20 Lead A", "0900002003", UNIT_A)
+    lead_b = await _tao_lead("AZ20 Lead B", "0900002004", UNIT_B)
+    async with AsyncSessionLocal() as session:
+        async with session.begin():
+            claim_a = models.LeadClaim(collaborator_id=ctv_a, lead_id=lead_a, status="pending",
+                                       claim_data={"phone": SDT_CLAIM_A, "email": "az20.a@example.invalid"})
+            claim_b = models.LeadClaim(collaborator_id=ctv_b, lead_id=lead_b, status="pending",
+                                       claim_data={"phone": SDT_CLAIM_B, "email": "az20.b@example.invalid"})
+            session.add_all([claim_a, claim_b])
+            await session.flush()
+            ids = {"claim_a": claim_a.id, "claim_b": claim_b.id}
+    return ids
+
+
+@pytest.mark.asyncio
+class TestAZ20DanhSachClaimChiVaiChoPhep:
+
+    async def _goi_vai(self, client, username: str, role: str, unit_id, method: str, url: str, **kw):
+        h = await _cookie(client, await _tao_user(username, role, unit_id))
+        return await _goi(client, method, url, h, **kw)
+
+    async def test_ke_toan_khong_doc_duoc_danh_sach_claim(self, client, az20):
+        res = await self._goi_vai(client, "az20_ke_toan", "accountant", UNIT_A, "GET", CLAIMS_URL_AZ20,
+                                  params={"limit": 100})
+        assert res.status_code == 404, f"Kế toán đọc được danh sách claim CTV: {res.status_code} {res.text[:300]}"
+        assert SDT_CLAIM_B not in res.text, "lộ claim_data đơn vị khác cho Kế toán"
+
+    async def test_ke_toan_chua_gan_don_vi_khong_doc_duoc_danh_sach_claim(self, client, az20):
+        res = await self._goi_vai(client, "az20_ke_toan_null", "accountant", None, "GET", CLAIMS_URL_AZ20,
+                                  params={"limit": 100})
+        assert res.status_code == 404, f"Kế toán chưa gán đơn vị: {res.status_code} {res.text[:300]}"
+
+    async def test_can_bo_khong_doc_duoc_danh_sach_claim(self, client, az20):
+        # F1b: dòng chặn Cán bộ ở thân route GIỮ NGUYÊN; cổng deps chặn trước — cả hai cùng ra 404.
+        res = await self._goi_vai(client, "az20_can_bo", "officer", UNIT_A, "GET", CLAIMS_URL_AZ20,
+                                  params={"limit": 100})
+        assert res.status_code == 404, f"Cán bộ đọc được danh sách claim CTV: {res.status_code} {res.text[:300]}"
+
+    async def test_quan_ly_khong_thay_claim_don_vi_khac(self, client, az20):
+        res = await self._goi_vai(client, "az20_quan_ly", "manager", UNIT_A, "GET", CLAIMS_URL_AZ20,
+                                  params={"limit": 100})
+        assert res.status_code < 500, res.text
+        assert az20["claim_b"] not in _ids(_json(res), "claims"), "Quản lý thấy claim đơn vị khác"
+
+    async def test_doi_chung_quan_ly_thay_claim_don_vi_minh(self, client, az20):
+        res = await self._goi_vai(client, "az20_quan_ly_dc", "manager", UNIT_A, "GET", CLAIMS_URL_AZ20,
+                                  params={"limit": 100})
+        assert res.status_code == 200, res.text
+        assert az20["claim_a"] in _ids(res.json(), "claims"), res.text
+
+    async def test_doi_chung_quan_tri_thay_claim_hai_don_vi(self, client, az20):
+        res = await self._goi_vai(client, "az20_quan_tri", "admin", None, "GET", CLAIMS_URL_AZ20,
+                                  params={"limit": 100})
+        assert res.status_code == 200, res.text
+        assert {az20["claim_a"], az20["claim_b"]} <= _ids(res.json(), "claims"), res.text
+
+    async def test_ke_toan_khong_doc_duoc_chi_tiet_claim(self, client, az20):
+        res = await self._goi_vai(client, "az20_ke_toan_ct", "accountant", UNIT_A, "GET",
+                                  f"{CLAIMS_URL_AZ20}/{az20['claim_a']}")
+        assert res.status_code == 404, f"Kế toán đọc được chi tiết claim: {res.status_code} {res.text[:300]}"
+
+    async def test_ke_toan_khong_duyet_duoc_claim(self, client, az20):
+        res = await self._goi_vai(client, "az20_ke_toan_duyet", "accountant", UNIT_A, "POST",
+                                  f"{CLAIMS_URL_AZ20}/{az20['claim_a']}/review", json={"status": "approved"})
+        assert res.status_code < 500, res.text
+        assert await _trang_thai_claim(az20["claim_a"]) == "pending", f"Kế toán duyệt được claim ({res.status_code})"
+
+    async def test_quan_ly_khong_doc_duoc_chi_tiet_claim_don_vi_khac(self, client, az20):
+        res = await self._goi_vai(client, "az20_quan_ly_ct", "manager", UNIT_A, "GET",
+                                  f"{CLAIMS_URL_AZ20}/{az20['claim_b']}")
+        assert res.status_code == 404, f"Quản lý đọc được claim đơn vị khác: {res.status_code} {res.text[:300]}"
+
+    async def test_ctv_khong_doc_duoc_chi_tiet_claim_qua_duong_quan_tri(self, client, az20):
+        # ``GET /claims/{id}`` KHÔNG có ``check_permission`` (Casbin) — cổng deps là chặn DUY NHẤT cho CTV ở đường này.
+        res = await self._goi_vai(client, "az20_ctv", "collaborator", UNIT_A, "GET",
+                                  f"{CLAIMS_URL_AZ20}/{az20['claim_a']}")
+        assert res.status_code == 404, f"CTV đọc được claim qua đường quản trị: {res.status_code} {res.text[:300]}"
+
+
+@pytest.mark.asyncio
+class TestAZ20NguoiNhanNhanSuDonViKhongGomCTV:
+
+    async def test_unit_staff_khong_tra_ctv_co_ban_ghi_gan_don_vi(self, client, seed_lead_dependencies):
+        from app.services.notification_resolvers import UnitStaffResolver
+
+        can_bo = await _tao_user("az20_ns_can_bo", "officer", UNIT_A)
+        ctv = await _tao_user("az20_ns_ctv", "collaborator", UNIT_A)
+        async with AsyncSessionLocal() as session:
+            async with session.begin():
+                # Bản ghi gán đơn vị của CTV giống bản ``approve_collaborator`` tạo (vai ``collaborator``, đang hiệu lực).
+                session.add_all([
+                    models.UserUnitAssignment(user_id=can_bo["id"], unit_id=UNIT_A, role="officer", is_active=True),
+                    models.UserUnitAssignment(user_id=ctv["id"], unit_id=UNIT_A, role="collaborator", is_active=True),
+                ])
+        async with AsyncSessionLocal() as session:
+            nguoi_nhan = await UnitStaffResolver().resolve_users(session, {"unit_id": UNIT_A})
+        assert can_bo["id"] in nguoi_nhan, f"tiền đề: resolver phải trả Cán bộ của đơn vị ({nguoi_nhan})"
+        assert ctv["id"] not in nguoi_nhan, f"thông báo 'nhân sự đơn vị' gửi cho CTV ({nguoi_nhan})"

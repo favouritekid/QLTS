@@ -189,9 +189,9 @@ NAV_CATALOG: Dict[str, Callable[..., Any]] = {
     # tiên là /api/admin/roles/policies/statistics cho thẻ số liệu đầu trang — xem bàn giao.)
     "/admin/policies": admin_roles.get_all_roles_with_info,
     # ── 12. Hệ thống ──
-    # L3a (C3, owner Q-L3-1 09-12: chỉ Admin) — API QUYỀN GET /api/v2/admin/system-config/menu-access (``require_admin``). API
-    # dữ liệu của trang GET /api/v2/admin/system-config (useSystemConfigList) GIỮ mở cho mọi người đăng nhập (trang khác cần
-    # ``current_intake_year``) ⇒ không đứng làm dòng bản kê được nữa.
+    # L3a (C3, owner Q-L3-1 09-12: chỉ Admin) — API QUYỀN GET /api/v2/admin/system-config/menu-access (``require_admin``). Gói
+    # "chỉ Admin đọc" (10-12): API dữ liệu của trang GET /api/v2/admin/system-config (useSystemConfigList) nay CÙNG cổng
+    # ``require_admin``; dòng bản kê GIỮ trỏ API quyền (không đổi menu, không đổi hợp đồng menu 3).
     "/admin/system-config": admin_v2_system_config.get_system_config_menu_access,
     # GET /api/monitoring/system/overview — useQuery trong SystemMonitoringDashboard.tsx.
     "/admin/monitoring": monitoring.get_system_overview,

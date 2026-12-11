@@ -3931,14 +3931,46 @@ async def get_validated_collaborator_create(
     return data
 
 
+#: F8 (vá gấp 10-12-2026): vai được thấy claim CTV — danh sách CHO PHÉP, fail-closed. MỘT nguồn cho cổng DANH SÁCH
+#: :func:`get_lead_claim_list_unit_scope` và cổng chi tiết / duyệt :func:`get_lead_claim_for_review`. Kế toán thừa kế Casbin
+#: của Cán bộ (dòng ``/api/collaborators/{id}`` GET khớp cả ``/api/collaborators/claims`` theo ``keyMatch4`` — F1b) nên
+#: Casbin KHÔNG chặn được; trước bản vá Kế toán rơi vào nhánh "không lọc" của danh sách và đọc claim MỌI đơn vị kèm
+#: ``claim_data`` (số điện thoại, email đầy đủ). Câu "Kế toán có được xem claim / hoa hồng không" CHỜ OWNER (kho nợ 64) —
+#: KHÔNG mở ở đây; muốn mở thì sửa ở đây và ở cổng danh sách (chỉ Quản trị được phạm vi toàn trường).
+LEAD_CLAIM_VIEWER_ROLES = frozenset({UserRole.ADMIN, UserRole.MANAGER})
+
+
+async def get_lead_claim_list_unit_scope(
+    current_user: models.User = Depends(check_permission),
+) -> Optional[int]:
+    """Cổng DANH SÁCH claim CTV (``GET /api/collaborators/claims``) — TẦNG CHỦ SỞ HỮU của "ai xem, trong phạm vi nào" (F8).
+
+    - Vai ngoài :data:`LEAD_CLAIM_VIEWER_ROLES` ⇒ 404 (như Cán bộ ở thân route — không lộ route; Casbin vẫn chặn trước bằng
+      403 cho vai không có dòng GET nào khớp, vd. Cộng tác viên, người dùng thường).
+    - Quản trị ⇒ ``None`` = mọi đơn vị (repository coi ``unit_id=None`` là không lọc).
+    - Vai còn lại trong tập (Quản lý) ⇒ đúng đơn vị của mình qua :func:`manager_unit_scope_or_deny` (chưa gán ⇒ 403).
+    Nới tập vai sau này KHÔNG tự cho thấy toàn trường: chỉ nhánh Quản trị trả ``None``.
+    """
+    if current_user.role not in LEAD_CLAIM_VIEWER_ROLES:
+        raise ResourceNotFoundError("Not found")
+    if current_user.role == UserRole.ADMIN:
+        return None
+    return manager_unit_scope_or_deny(current_user)
+
+
 async def get_lead_claim_for_review(
     claim_id: int = Path(...),
     db: AsyncSession = Depends(database.get_db),
     current_user: models.User = Depends(get_current_active_user),
 ) -> models.LeadClaim:
-    """Admin/Manager can review claims. IDOR via unit scope."""
+    """Admin/Manager can review claims. IDOR via unit scope.
+
+    F8: vai ngoài :data:`LEAD_CLAIM_VIEWER_ROLES` ⇒ 404 ngay, TRƯỚC khi tra claim (cùng câu, cùng mã với "không tồn tại").
+    """
     from ..repositories.lead_claim_repository import LeadClaimRepository
 
+    if current_user.role not in LEAD_CLAIM_VIEWER_ROLES:
+        raise ResourceNotFoundError("Claim not found")
     repo = LeadClaimRepository(db)
     claim = await repo.get_by_id(claim_id)
     if not claim:

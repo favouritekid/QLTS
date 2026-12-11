@@ -820,9 +820,10 @@ interface MultiNvScoresTabProps {
  * react-hooks/rules-of-hooks (parent ScoresTab early-return).
  *
  * Hardcode max=5 matches prod system_config.max_choices_per_profile.
- * Future: fetch via configApi.getSystemConfig() nếu admin tunes per
- * intake year. BE precheck `add_choice` enforces authoritative cap;
- * FE giá trị hint UX only.
+ * KHÔNG gọi `/api/v2/admin/system-config` từ trang hồ sơ: đường ấy CHỈ
+ * Admin (gói 10-12-2026) ⇒ Cán bộ / Quản lý nhận 403. Cần số nguyện vọng
+ * tối đa động thì máy chủ trả sẵn trong phản hồi hồ sơ. BE precheck
+ * `add_choice` enforces authoritative cap; FE giá trị hint UX only.
  *
  * currentPathId derive từ choices[0] (NV1) để AddChoiceDialog resolve
  * round_id + render danh sách path khả dụng cùng đợt. Nếu choices

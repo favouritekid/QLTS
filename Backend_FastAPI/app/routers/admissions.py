@@ -936,6 +936,11 @@ async def _emit_admission_doc_mutation(
     Catches exceptions internally — failure to emit must not break the
     HTTP response (the DB write already succeeded). Mirrors the
     fail-soft pattern in ``user_service.emit_data_updated``.
+
+    F3 (10-12-2026): sự kiện tới MỌI socket. ``data`` chỉ tới client vì
+    ``admission_profile`` + đúng hai khoá dưới đây nằm trong danh sách cho phép
+    ``socket_manager.DATA_UPDATED_PAYLOAD_KEYS``. Thêm khoá mới vào ``data`` thì
+    phải thêm vào danh sách ấy (không thì bị bỏ); KHÔNG đưa trường cá nhân vào.
     """
     try:
         await _emit_realtime_update(

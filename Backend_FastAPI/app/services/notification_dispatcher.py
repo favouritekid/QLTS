@@ -347,7 +347,11 @@ async def _emit_domain_event(
 # transactions) reach only the users who legitimately need realtime sync:
 #
 #   * `role_admin`                             — admin users (global visibility)
-#   * `unit_<lead.unit_id>`                    — manager/officer in the owning unit
+#   * `unit_<lead.unit_id>`                    — STAFF of the owning unit only: who sits
+#                                                in that room is decided by
+#                                                `socket_manager.unit_room_for`
+#                                                (`UNIT_STAFF_ROLES`, F3 — a collaborator
+#                                                or basic user with a unit_id is NOT in it)
 #   * `user_room_<lead.assigned_officer_id>`   — assigned officer across units
 #
 # Caller responsibility: eager-load `profile.lead` (selectinload) before

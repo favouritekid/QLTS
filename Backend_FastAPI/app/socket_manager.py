@@ -7,6 +7,7 @@ import os
 import threading
 import time
 import uuid
+from types import MappingProxyType
 from typing import NamedTuple, Optional
 
 import redis as _redis_sync  # sync client for the heartbeat watchdog thread
@@ -16,7 +17,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from . import models, security
-from .core.constants import UserRole
+from .core.constants import UNIT_STAFF_ROLES, UserRole
 from .config import settings
 from .database import (
     REDIS_UNAVAILABLE_EXCEPTIONS,
@@ -220,6 +221,25 @@ def session_room(session_id: int) -> str:
     ``emit_force_logout``. Keyed by the stable row id, never by a refresh JTI.
     """
     return f"user_session_{session_id}"
+
+
+# === F3: only STAFF sit in a unit room ===
+# ``unit_{id}`` receives the full payload of sensitive events (``rooms_for_lead`` /
+# ``rooms_for_admission`` / ``rooms_for_finance_review``, CTV_CLAIM_SUBMITTED, …),
+# applicant names included. Before F3 every account with a ``unit_id`` joined it —
+# collaborator accounts too (approval gives them the collaborator's unit).
+def unit_room_for(role, unit_id) -> Optional[str]:
+    """ONE answer to "which unit room does a socket of (``role``, ``unit_id``) sit in".
+
+    ``connect`` joins it and ``disconnect`` leaves it — both call THIS function
+    (``disconnect`` with the role/unit saved at connect), never a copy of it.
+    Allow-list, fail-closed: only roles in ``UNIT_STAFF_ROLES`` get a room; a
+    collaborator, a basic user, a custom/unknown role or an empty role gets
+    ``None`` even with a ``unit_id``. No ``unit_id`` ⇒ ``None``.
+    """
+    if not unit_id or role not in UNIT_STAFF_ROLES:
+        return None
+    return f"unit_{unit_id}"
 
 
 # === F128: a user who must change the password keeps NO socket ===
@@ -452,9 +472,10 @@ async def connect(sid, environ, auth):
                 await sio.enter_room(sid, role_room)
                 rooms_joined.append(role_room)
 
-            # 3. Unit-based room (for unit-specific broadcasts)
-            if user.unit_id:
-                unit_room = f"unit_{user.unit_id}"
+            # 3. Unit-based room (for unit-specific broadcasts) — F3: staff
+            # roles only (``unit_room_for``, allow-list, fail-closed).
+            unit_room = unit_room_for(user.role, user.unit_id)
+            if unit_room:
                 await sio.enter_room(sid, unit_room)
                 rooms_joined.append(unit_room)
 
@@ -535,9 +556,10 @@ async def disconnect(sid):
                 await sio.leave_room(sid, role_room)
                 rooms_left.append(role_room)
 
-            # 3. Unit room
-            if unit_id:
-                unit_room = f"unit_{unit_id}"
+            # 3. Unit room — the SAME function as connect (F3), fed the
+            # role/unit saved at connect, so what is left is what was joined.
+            unit_room = unit_room_for(role, unit_id)
+            if unit_room:
                 await sio.leave_room(sid, unit_room)
                 rooms_left.append(unit_room)
 
@@ -2233,6 +2255,51 @@ async def _publish_force_disconnect_strict(
             pass
 
 
+# === F3 (gộp vá gấp 10-12-2026, owner câu 3): ``data_updated`` phát TOÀN CỤC không mang trường cá nhân ===
+# Handler dưới đây là nơi DUY NHẤT sự kiện miền ``data.updated`` thành ``sio.emit("data_updated", …)``.
+# Lời phát KHÔNG có ``room`` ⇒ MỌI socket nhận, kể cả Cộng tác viên, BẤT KỂ ``SOCKET_SCOPED_EMIT``. Trước bản
+# vá, ``user_service`` gửi kèm ``username`` (CTV thường dùng SĐT), ``full_name``, ``role``, ``unit_id``,
+# ``status`` của tài khoản vừa tạo / sửa / xoá.
+# Tầng chủ sở hữu của "gói phát toàn cục mang gì": :func:`data_updated_broadcast_payload`. Handler gửi KẾT QUẢ
+# của nó, không bao giờ gửi ``event_data`` thô. Danh sách CHO PHÉP, fail-closed:
+#   - vỏ: đúng bốn khoá ``DATA_UPDATED_ENVELOPE_KEYS``; khoá lạ ở mức trên bị bỏ (kể cả khi người gọi
+#     ``dispatcher.dispatch`` thẳng, không qua ``user_service.emit_data_updated``);
+#   - ``data``: chỉ loại tài nguyên có trong ``DATA_UPDATED_PAYLOAD_KEYS``, và chỉ các khoá liệt kê cho loại ấy.
+#     Loại khác — ``user`` và mọi loại mới — KHÔNG có khoá ``data``.
+# Giao diện chỉ đọc ``resource_type`` / ``operation`` / ``resource_id`` (``frontend/src/components/layouts/
+# SocketHandler.tsx`` ``handleDataUpdated``) ⇒ tín hiệu tải lại giữ nguyên.
+# Khoá: ``tests/security/test_websocket_security.py`` mục "F3 — data_updated" (socket thật).
+# ⚠️ Hai đường phát thẳng ``"data_updated"`` KHÔNG đi qua đây (không qua sự kiện miền): ``routers/admin/roles.
+# emit_policy_update`` (dữ liệu chính sách) và ``organization_service.emit_organization_updated`` (qua
+# :func:`emit_to_all`). Không mang trường tài khoản (rà 10-12-2026) — đường MỚI phát tài khoản phải đi qua
+# ``user_service.emit_data_updated``, không gọi ``sio.emit("data_updated", …)`` thẳng.
+DATA_UPDATED_ENVELOPE_KEYS = ("resource_type", "operation", "resource_id", "timestamp")
+DATA_UPDATED_PAYLOAD_KEYS = MappingProxyType({
+    # ADM-032: đồng bộ tab khi thao tác giấy tờ hồ sơ (``routers/admissions._emit_admission_doc_mutation``).
+    # Không có trường cá nhân. Thêm khoá vào ``data`` của đường ấy thì phải thêm vào đây, nếu không khoá mới
+    # bị bỏ (fail-closed).
+    "admission_profile": frozenset({"document_action", "doc_code"}),
+})
+
+
+def data_updated_broadcast_payload(event_data: dict) -> dict:
+    """Gói ``data_updated`` được phép phát tới MỌI socket, dựng lại từ ``event_data`` theo danh sách cho phép.
+
+    Chỉ chép bốn khoá vỏ. ``data`` chỉ có mặt khi ``resource_type`` là chuỗi có trong
+    ``DATA_UPDATED_PAYLOAD_KEYS``, ``data`` là ``dict`` và còn ít nhất một khoá được phép sau khi lọc.
+    Mọi ca khác (loại ``user``, loại mới, kiểu lạ) ⇒ không có khoá ``data``.
+    """
+    payload = {key: event_data.get(key) for key in DATA_UPDATED_ENVELOPE_KEYS}
+    resource_type = event_data.get("resource_type")
+    allowed_keys = DATA_UPDATED_PAYLOAD_KEYS.get(resource_type) if isinstance(resource_type, str) else None
+    data = event_data.get("data")
+    if allowed_keys and isinstance(data, dict):
+        kept = {key: value for key, value in data.items() if key in allowed_keys}
+        if kept:
+            payload["data"] = kept
+    return payload
+
+
 async def emit_data_updated(event_data: dict, **kwargs):
     """
     Socket.IO handler for data.updated event.
@@ -2242,8 +2309,9 @@ async def emit_data_updated(event_data: dict, **kwargs):
         **kwargs: Additional event data (ignored)
     """
     try:
-        # Broadcast to all connected clients
-        await sio.emit("data_updated", event_data)
+        # Broadcast to all connected clients — F3: chỉ gói đã lọc (danh sách cho phép), không bao giờ ``event_data`` thô.
+        payload = data_updated_broadcast_payload(event_data)
+        await sio.emit("data_updated", payload)
         log.debug("Emitted data_updated event", resource=event_data.get("resource_type"))
     except Exception as e:
         log.error("Failed to emit data_updated event", error=str(e))
