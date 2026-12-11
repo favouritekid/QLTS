@@ -610,11 +610,6 @@ class SocketService {
       this.clearHandshakeRecovery();
       return;
     }
-    // 3. Tab đã đăng xuất / đang chặn request ⇒ huỷ hẳn.
-    if (isApiLoggedOut()) {
-      this.clearHandshakeRecovery();
-      return;
-    }
     // 4. Đang có lần thử bay, hoặc socket đã nối / đang tự nối ⇒ thôi.
     if (state.inFlight || target.connected || target.active) return;
     // 5. Quyền thử: chưa thử lần nào, HOẶC đã được cấp một lượt, HOẶC có
