@@ -3,7 +3,13 @@
 Entity Audit Log Router
 
 Provides endpoints to query audit logs for any entity in the system.
-Admin/Manager only access.
+Admin only access.
+
+Gói "Nhật ký thao tác chỉ Quản trị viên" (owner Q-NK-1 = A, 10-12-2026; kế hoạch 10-12 + bản 2 11-12): cả ba route
+(danh sách, lịch sử theo thực thể, thống kê) dùng ``require_admin``. Sổ giữ nguyên giá trị trước / sau của mọi đơn vị, nên
+Quản lý (kể cả chưa gán đơn vị) không còn đọc toàn trường; Quản lý / Cán bộ vẫn xem lịch sử TỪNG lead trong phạm vi IDOR qua
+``GET /api/leads/{id}/audit-logs`` (``routers/leads.py``). Cổng vai chạy TRƯỚC mọi truy vấn bảng (ca K-NK-2 đếm câu SQL).
+Khoá tĩnh: K-NK-1 (``tests/unit/test_menu_dong_bo_quyen_catalog.py``), K-NK-5 (``tests/api/test_admin_audit_logs.py``).
 """
 from typing import Optional, List
 from datetime import datetime
@@ -21,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app import database, models
-from app.core.deps import require_admin_or_manager
+from app.core.deps import require_admin
 from app.core.rate_limits import limiter, RateLimits
 
 log = structlog.get_logger(__name__)
@@ -86,7 +92,7 @@ class AuditLogListResponse(BaseModel):
 async def list_audit_logs(
     request: Request,
     db: AsyncSession = Depends(database.get_db),
-    current_user: models.User = Depends(require_admin_or_manager),
+    current_user: models.User = Depends(require_admin),
     # Filters
     entity_type: Optional[str] = Query(None, description="Filter by entity type (Lead, Consultation, etc.)"),
     entity_id: Optional[int] = Query(None, description="Filter by specific entity ID"),
@@ -103,7 +109,7 @@ async def list_audit_logs(
     """
     List audit logs with optional filters.
 
-    Admin/Manager only. Returns most recent entries first.
+    Admin only. Returns most recent entries first.
 
     Supported entity types: Lead, Consultation, AdmissionProfile, etc.
     Supported actions: created, updated, deleted, restored, status_changed
@@ -198,7 +204,7 @@ async def get_entity_audit_history(
     entity_type: str,
     entity_id: int,
     db: AsyncSession = Depends(database.get_db),
-    current_user: models.User = Depends(require_admin_or_manager),
+    current_user: models.User = Depends(require_admin),
     page: int = Query(1, ge=1, description="Page number"),
     page_size: int = Query(50, ge=1, le=200, description="Items per page"),
 ):
@@ -283,7 +289,7 @@ async def get_entity_audit_history(
 async def get_audit_summary(
     request: Request,
     db: AsyncSession = Depends(database.get_db),
-    current_user: models.User = Depends(require_admin_or_manager),
+    current_user: models.User = Depends(require_admin),
     from_date: Optional[datetime] = Query(None, description="Filter from date"),
     to_date: Optional[datetime] = Query(None, description="Filter to date"),
 ):

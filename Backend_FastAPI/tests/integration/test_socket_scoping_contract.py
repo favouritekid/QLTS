@@ -8,21 +8,34 @@ This enforces the socket scoping contract from PR #2:
   that references a sensitive event MUST pass ``rooms=`` with a non-None,
   non-empty value.
 - Public events may be dispatched without ``rooms=`` (global broadcast).
+- Events whose catalog entry carries ``domain_emit=False`` may be dispatched
+  without ``rooms=``: ``_emit_domain_event`` returns BEFORE it reads ``rooms``
+  for them, so ``rooms`` at the call site would be a dead argument.
 
 The fail-closed guard at ``notification_dispatcher._emit_domain_event``
 blocks sensitive events that reach the emitter without rooms. This test
 is the static counterpart — it catches the same bug at CI time by
 scanning call sites AST-level, so a missed ``rooms=`` cannot slip into
 production undetected.
+
+H1 (gói "Cán bộ và CTV", lượt 2 — 11-12-2026): phép miễn ``domain_emit=False``
+đọc ĐÚNG MỘT nguồn là cờ ``EventDefinition.domain_emit`` trong ``EVENT_CATALOG``
+— cùng cờ mà ``_emit_domain_event`` đọc lúc chạy. Không danh sách tên cứng,
+không suy từ ``delivery_lock`` (khoá người nhận / kênh của tin hộp thư, không
+nói gì về domain event). Lớp chặn lúc chạy cho sự kiện nhạy cảm không phòng
+KHÔNG đổi. Các ca ``test_tap_su_kien_bat_buoc_rooms_*`` bên dưới tự kiểm chính
+phép miễn này (biến thể "miễn mọi sự kiện có ``DeliveryLock``" / "miễn theo tên"
+phải đỏ ở đó).
 """
 from __future__ import annotations
 
 import ast
+import dataclasses
 from pathlib import Path
 
 import pytest
 
-from app.core.event_catalog import EVENT_CATALOG
+from app.core.event_catalog import EVENT_CATALOG, DeliveryLock
 from app.core.events import SystemEvents
 
 
@@ -77,6 +90,26 @@ def _is_notification_intent(call: ast.Call) -> bool:
     if isinstance(func, ast.Attribute) and func.attr == "NotificationIntent":
         return True
     return False
+
+
+def _event_names_requiring_rooms(catalog) -> set[str]:
+    """Tên các ``SystemEvents`` mà chỗ phát BẮT BUỘC truyền ``rooms=``.
+
+    Bắt buộc ⇔ nhạy cảm (``privacy == "sensitive"``) VÀ còn phát domain event
+    (``domain_emit`` không phải ``False``). Chỉ đọc hai trường ấy của catalog:
+
+    - ``privacy == "public"`` ⇒ phát toàn cục là chủ ý;
+    - ``domain_emit is False`` ⇒ ``_emit_domain_event`` trả về trước khi đọc
+      ``rooms`` (H1); tin hộp thư tới phòng riêng ``user_room_<id>`` qua kênh
+      browser, không qua tham số này.
+
+    Miễn chỉ khi cờ ĐÚNG LÀ ``False`` (giá trị lạ ⇒ vẫn bắt buộc — fail-closed).
+    """
+    return {
+        evt.name
+        for evt, defn in catalog.items()
+        if defn.privacy == "sensitive" and defn.domain_emit is not False
+    }
 
 
 def test_every_catalog_event_has_explicit_privacy():
@@ -146,15 +179,12 @@ def test_sensitive_events_always_dispatch_with_rooms():
     """Scan every dispatch/NotificationIntent site.
 
     For each call that references a sensitive event, require ``rooms=``
-    kwarg to be present. Public events are exempt. Unknown event
-    references (dynamic ``event=ev``) are skipped — the fail-closed
-    runtime guard covers those.
+    kwarg to be present. Public events are exempt, and so are events whose
+    catalog entry says ``domain_emit=False`` (see
+    ``_event_names_requiring_rooms``). Unknown event references (dynamic
+    ``event=ev``) are skipped — the fail-closed runtime guard covers those.
     """
-    sensitive = {
-        evt.name
-        for evt, defn in EVENT_CATALOG.items()
-        if defn.privacy == "sensitive"
-    }
+    requiring_rooms = _event_names_requiring_rooms(EVENT_CATALOG)
 
     offenders: list[str] = []
 
@@ -173,8 +203,8 @@ def test_sensitive_events_always_dispatch_with_rooms():
             evt_name = _extract_event_name(node)
             if evt_name is None:
                 continue  # dynamic event — runtime guard covers it
-            if evt_name not in sensitive:
-                continue  # public event, rooms optional
+            if evt_name not in requiring_rooms:
+                continue  # public event or domain_emit=False, rooms optional
 
             if not _has_rooms_kwarg(node):
                 rel = path.relative_to(BACKEND_ROOT.parent)
@@ -190,3 +220,38 @@ def test_sensitive_events_always_dispatch_with_rooms():
             "(non-None). Use rooms_for_admission / rooms_for_lead / "
             "rooms_for_user from notification_dispatcher."
         )
+
+
+# =============================================================================
+# H1 lượt 2 (11-12-2026) — TỰ KIỂM phép miễn ``rooms=`` của hợp đồng
+# =============================================================================
+#
+# Trên catalog THẬT, "miễn theo cờ ``domain_emit``", "miễn mọi sự kiện có ``DeliveryLock``" và "miễn theo tên
+# ``CTV_PROPOSED``" cho CÙNG một kết quả — ``ctv_proposed`` là sự kiện duy nhất mang cả cờ lẫn khoá. Ca quét ở trên vì thế
+# KHÔNG phân biệt được một phép miễn đọc sai nguồn hay rộng hơn cờ. Các ca dưới dựng MỤC GIẢ từ một mục thật
+# (``dataclasses.replace``) và đổi ĐÚNG MỘT trường mỗi ca, rồi hỏi chính hàm mà ca quét dùng.
+
+_MUC_GOC_TU_KIEM = SystemEvents.LEAD_ASSIGNED
+
+
+@pytest.mark.parametrize(
+    "doi_truong, phai_co_rooms",
+    [
+        ({}, True),
+        ({"domain_emit": False}, False),
+        ({"delivery_lock": DeliveryLock(recipient_guard="all_admins", channels=("browser",))}, True),
+        ({"privacy": "public"}, False),
+    ],
+    ids=["nhay_cam_con_phat", "tat_domain_emit", "co_khoa_giao_van_phat", "cong_khai"],
+)
+def test_tap_su_kien_bat_buoc_rooms_chi_doc_privacy_va_domain_emit(doi_truong, phai_co_rooms):
+    goc = EVENT_CATALOG[_MUC_GOC_TU_KIEM]
+    assert (goc.privacy, goc.domain_emit, goc.delivery_lock) == ("sensitive", True, None), (
+        "tiền đề: mục gốc phải nhạy cảm, còn phát domain event, không khoá — catalog đổi thì chọn mục gốc khác"
+    )
+    gia = dataclasses.replace(goc, **doi_truong)
+    co = gia.event.name in _event_names_requiring_rooms({gia.event: gia})
+    assert co is phai_co_rooms, (
+        f"mục giả {doi_truong!r}: hợp đồng {'ĐÒI' if co else 'MIỄN'} rooms= — mong đợi "
+        f"{'ĐÒI' if phai_co_rooms else 'MIỄN'}. Phép miễn chỉ được đọc privacy + domain_emit của catalog."
+    )

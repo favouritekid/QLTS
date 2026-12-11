@@ -953,3 +953,326 @@ async def test_r46_duyet_ctv_duong_dua_ten_dang_nhap_thi_409_khong_500(client: A
         assert (
             await session.execute(select(models.User.email).where(models.User.username == "0811000946"))
         ).scalars().all() == ["r46.nguoi.kia@example.com"]
+
+
+# =============================================================================
+# H1 (gói "Cán bộ và CTV", 10-12-2026) — BÁO NGƯỜI DUYỆT KHI CÓ CTV CHỜ DUYỆT (``ctv_proposed``), REQUEST THẬT
+# =============================================================================
+#
+# Owner 10-12: chỉ trong phần mềm; chỉ đề xuất MỚI; hai nguồn = Cán bộ đề xuất + tự đăng ký công khai; Quản lý / Quản trị tạo
+# thì KHÔNG báo. Người nhận = người duyệt được CTV (chủ sở hữu ``collaborator_service.collaborator_approver_ids``). Gửi SAU
+# COMMIT bằng ``safe_dispatch`` (S4 bản 3): tin hỏng không làm hỏng việc tạo, mất tin có log ERROR không PII.
+# Dữ liệu GIẢ: SĐT ``081100900x``, email ``@example.com`` (``EmailStr`` từ chối tên miền dành riêng ``.invalid``).
+
+H1_TIEU_DE = "Có đề xuất CTV mới chờ duyệt"
+H1_NHAN_TU_DANG_KY = "Tự đăng ký trên trang công khai"
+REGISTER_URL = "/api/ctv-register"
+
+
+async def _h1_dong_bo_luat() -> None:
+    """Dựng luật từ catalog (test không chạy sync khi khởi động) — phiên riêng."""
+    from app.scripts.sync_notification_rules import sync_notification_rules
+
+    async with AsyncSessionLocal() as s:
+        await sync_notification_rules(s)
+        await s.commit()
+
+
+async def _h1_tin() -> list:
+    """Mọi hàng hộp thư ``ctv_proposed`` (tiêu đề chỉ sự kiện này dùng), đọc ở phiên riêng."""
+    from sqlalchemy import select
+
+    async with AsyncSessionLocal() as s:
+        return list((await s.execute(
+            select(models.Notification).where(models.Notification.title == H1_TIEU_DE).order_by(models.Notification.user_id)
+        )).scalars().all())
+
+
+async def _h1_ctv_theo_sdt(phone: str):
+    from sqlalchemy import select
+
+    async with AsyncSessionLocal() as s:
+        return (await s.execute(select(models.Collaborator).where(models.Collaborator.phone == phone))).scalar_one_or_none()
+
+
+@pytest_asyncio.fixture
+async def h1_api(clear_redis_keys, client: AsyncClient, seed_collab_deps, monkeypatch):
+    """Redis sạch TRƯỚC lifespan (khai trước ``client``) + luật đã dựng + ``sio.emit`` thay bằng bộ GHI (sự kiện, phòng, dữ
+    liệu). Khai fixture này ĐẦU TIÊN trong chữ ký ca."""
+    import app.socket_manager as sm
+
+    await _h1_dong_bo_luat()
+    phat: list = []
+
+    async def _ghi(su_kien, data=None, *args, **kwargs):
+        phat.append((su_kien, kwargs.get("room"), data))
+
+    monkeypatch.setattr(sm.sio, "emit", _ghi)
+    return {"phat": phat, "unit_id": seed_collab_deps["unit_id"]}
+
+
+async def _h1_can_bo_de_xuat(client: AsyncClient, officer_api, full_name: str, phone: str):
+    return await client.post(
+        COLLABORATORS_URL, json={"full_name": full_name, "phone": phone}, headers=officer_api["headers"],
+    )
+
+
+@pytest.mark.asyncio
+class TestH1BaoNguoiDuyetCTV:
+
+    async def test_can_bo_de_xuat_bao_dung_nguoi_duyet(
+        self, h1_api, client: AsyncClient, admin_api, manager_api, officer_api, second_unit_data,
+    ):
+        quan_ly_khac = await _create_user_with_role(
+            {"username": "h1_mgr_khac", "email": "h1_mgr_khac@example.invalid", "password": "MgrP@ss123!",
+             "role": "manager", "status": "active"},
+            "role:manager", unit_id=second_unit_data["unit_id"],
+        )
+        res = await _h1_can_bo_de_xuat(client, officer_api, "Nguyễn Văn Đề Xuất", "0811009001")
+        assert res.status_code == 201, res.text
+        nguoi_nhan = [t.user_id for t in await _h1_tin()]
+        assert sorted(nguoi_nhan) == sorted([admin_api["id"], manager_api["id"]]), (
+            f"người nhận {nguoi_nhan} — mong đợi Quản trị + Quản lý cùng đơn vị (không Cán bộ đề xuất, không Quản lý "
+            f"đơn vị khác #{quan_ly_khac['id']})"
+        )
+
+    async def test_can_bo_de_xuat_chu_tin(self, h1_api, client: AsyncClient, admin_api, officer_api):
+        res = await _h1_can_bo_de_xuat(client, officer_api, "Nguyễn Văn Đề Xuất", "0811009001")
+        assert res.status_code == 201, res.text
+        ctv = await _h1_ctv_theo_sdt("0811009001")
+        assert [(t.title, t.message, t.link) for t in await _h1_tin()] == [(
+            H1_TIEU_DE, f"api_officer — CTV Nguyễn Văn Đề Xuất (mã {ctv.code}) đang chờ duyệt.", "/admin/collaborators",
+        )]
+
+    async def test_can_bo_de_xuat_du_lieu_tin_khong_mang_lien_lac(self, h1_api, client: AsyncClient, admin_api, officer_api):
+        from app.services.notification_payloads import CTV_PROPOSED_PAYLOAD_KEYS
+
+        res = await client.post(
+            COLLABORATORS_URL,
+            json={"full_name": "Nguyễn Văn Đề Xuất", "phone": "0811009001", "email": "de.xuat.h1@example.com",
+                  "id_card_number": "000000009001"},
+            headers=officer_api["headers"],
+        )
+        assert res.status_code == 201, res.text
+        tin = await _h1_tin()
+        assert len(tin) == 1, "tiền đề: có đúng một tin (Quản trị)"
+        assert set(tin[0].data) - {"event", "group", "dedupe_key"} == CTV_PROPOSED_PAYLOAD_KEYS, sorted(tin[0].data)
+        lo = [v for v in ("0811009001", "de.xuat.h1@example.com", "000000009001")
+              if v in repr(tin[0].data) or v in tin[0].message]
+        assert lo == [], f"tin ctv_proposed mang liên lạc / giấy tờ của CTV: {lo}"
+
+    async def test_tu_dang_ky_cong_khai_bao_nguoi_duyet_khong_system(
+        self, h1_api, client: AsyncClient, admin_api, manager_api,
+    ):
+        res = await client.post(
+            REGISTER_URL,
+            json={"full_name": "Lê Thị Tự Đăng Ký", "phone": "0811009002", "unit_id": h1_api["unit_id"]},
+            headers={"X-Real-IP": "198.51.100.91"},  # thùng giới hạn 5/giờ RIÊNG của ca này
+        )
+        assert res.status_code == 201, res.text
+        tin = await _h1_tin()
+        assert sorted(t.user_id for t in tin) == sorted([admin_api["id"], manager_api["id"]]), [t.user_id for t in tin]
+        assert {t.message for t in tin} == {
+            f"{H1_NHAN_TU_DANG_KY} — CTV Lê Thị Tự Đăng Ký (mã {res.json()['code']}) đang chờ duyệt."
+        }
+
+    async def test_quan_ly_tao_khong_bao(self, h1_api, client: AsyncClient, admin_api, manager_api):
+        res = await client.post(
+            COLLABORATORS_URL,
+            json={"full_name": "Quản Lý Tạo", "phone": "0811009003", "unit_id": h1_api["unit_id"]},
+            headers=manager_api["headers"],
+        )
+        assert res.status_code == 201, res.text
+        assert res.json()["status"] == "pending", "tiền đề: CTV do Quản lý tạo vẫn chờ duyệt"
+        assert await _h1_tin() == [], "Quản lý tạo CTV mà vẫn báo người duyệt (owner câu 3 = B)"
+
+    async def test_quan_tri_tao_khong_bao(self, h1_api, client: AsyncClient, admin_api, manager_api):
+        res = await client.post(
+            COLLABORATORS_URL,
+            json={"full_name": "Quản Trị Tạo", "phone": "0811009004", "unit_id": h1_api["unit_id"]},
+            headers=admin_api["headers"],
+        )
+        assert res.status_code == 201, res.text
+        assert await _h1_tin() == []
+
+    async def test_trung_sdt_409_khong_bao(
+        self, h1_api, client: AsyncClient, admin_api, manager_api, officer_api, collab_in_unit1,
+    ):
+        res = await _h1_can_bo_de_xuat(client, officer_api, "Trùng Số", "0811000200")
+        assert res.status_code == 409, res.text
+        assert await _h1_tin() == []
+
+    async def test_loi_csdl_pha_doc_van_201_ctv_con_khong_tin_co_log_error(
+        self, h1_api, client: AsyncClient, admin_api, manager_api, officer_api, monkeypatch,
+    ):
+        # S4 bản 3: lỗi CSDL THẬT (câu SQL sai — cột không tồn tại) ở pha ĐỌC của dispatch, trong chính phiên dispatch.
+        import structlog
+        from sqlalchemy import text
+
+        from app.services import collaborator_service
+
+        monkeypatch.setattr(
+            collaborator_service, "collaborator_approver_sql_condition",
+            lambda user, unit_id: text("h1_cot_khong_ton_tai = 1"),
+        )
+        with structlog.testing.capture_logs() as dong:
+            res = await _h1_can_bo_de_xuat(client, officer_api, "Nguyễn Văn Lỗi Đọc", "0811009005")
+        assert res.status_code == 201, res.text
+        assert await _h1_ctv_theo_sdt("0811009005") is not None, "CTV đã commit phải còn"
+        assert await _h1_tin() == []
+        loi = [d for d in dong if d.get("log_level") == "error" and d.get("event") == "Collaborator approver lookup failed (fail-closed)"]
+        assert loi, f"mất tin mà không có dòng ERROR: {[(d.get('log_level'), d.get('event')) for d in dong][-15:]}"
+        lo = [v for v in ("Nguyễn Văn Lỗi Đọc", "0811009005") if v in repr(dong)]
+        assert lo == [], f"log mang PII: {lo}"
+
+    @pytest.mark.parametrize("nguon", ["can_bo", "tu_dang_ky"])
+    async def test_dispatch_no_sau_commit_van_201_ctv_con_log_error(
+        self, h1_api, client: AsyncClient, admin_api, manager_api, officer_api, monkeypatch, nguon,
+    ):
+        # S4 bản 3, nhánh NGOẠI LỆ của ``safe_dispatch``: mất tin = đúng một dòng ERROR, không PII, việc tạo vẫn 201.
+        # Lượt 2 (sửa chú thích cũ): ca này thay CẢ ``dispatch`` nên sau commit chưa câu SQL nào chạy ⇒ ``rollback`` của
+        # ``safe_dispatch`` không có giao dịch để cuộn ⇒ KHÔNG đối tượng nào hết hạn. Đường "rollback làm ``collab`` hết hạn"
+        # do ca ``test_loi_csdl_that_trong_dispatch_rollback_phien_van_201`` canh (lỗi CSDL thật, giao dịch đang mở).
+        import structlog
+
+        import app.services.notification_dispatcher as nd
+
+        async def _no(*args, **kwargs):
+            raise RuntimeError("h1 dispatch nổ")
+
+        monkeypatch.setattr(nd, "dispatch", _no)
+        ten, sdt = "Nguyễn Văn Nổ Sau Commit", "0811009008"
+        with structlog.testing.capture_logs() as dong:
+            if nguon == "can_bo":
+                res = await _h1_can_bo_de_xuat(client, officer_api, ten, sdt)
+            else:
+                res = await client.post(
+                    REGISTER_URL, json={"full_name": ten, "phone": sdt, "unit_id": h1_api["unit_id"]},
+                    headers={"X-Real-IP": "198.51.100.92"},
+                )
+        assert res.status_code == 201, res.text
+        assert res.json()["status"] == "pending"
+        assert await _h1_ctv_theo_sdt(sdt) is not None, "CTV đã commit phải còn"
+        assert await _h1_tin() == []
+        mat = [d.get("log_level") for d in dong if d.get("event") == "Notification dispatch failed (non-critical)"]
+        assert mat == ["error"], f"mất tin phải có ĐÚNG một dòng ERROR: {mat}"
+        lo = [v for v in (ten, sdt) if v in repr(dong)]
+        assert lo == [], f"log mang PII: {lo}"
+
+    @pytest.mark.parametrize("nguon", ["can_bo", "tu_dang_ky"])
+    async def test_loi_csdl_that_trong_dispatch_rollback_phien_van_201(
+        self, h1_api, client: AsyncClient, admin_api, manager_api, officer_api, monkeypatch, nguon,
+    ):
+        # Lượt 2 (việc 3) — S4 bản 3 đòi lỗi CSDL THẬT. Lỗi do PostgreSQL báo, trên CHÍNH phiên của request, nổ RA KHỎI
+        # ``dispatch`` khi phiên ĐANG có giao dịch ⇒ nhánh ngoại lệ của ``safe_dispatch`` ``rollback`` một giao dịch thật ⇒
+        # SQLAlchemy cho MỌI đối tượng của phiên hết hạn (bất kể ``expire_on_commit=False``). Router đọc id / trường phản hồi
+        # SAU callback thì phải nạp lười trên phiên async ⇒ 500 cho một CTV đã commit. Ở production đường này mở khi bước
+        # nạp luật gặp lỗi CSDL (hết ``statement_timeout``, mất kết nối…): ``dispatch`` chỉ bắt ``NotificationConfigError``.
+        import structlog
+        from sqlalchemy import text
+        from sqlalchemy.exc import DBAPIError
+
+        import app.services.notification_dispatcher as nd
+
+        bat: dict = {}
+
+        async def _nap_luat_loi_csdl(db, event):
+            try:
+                await db.execute(text("SELECT h1_cot_khong_ton_tai"))
+            except Exception as e:
+                bat["loi"] = e
+                bat["co_giao_dich"] = db.in_transaction()
+                raise
+            raise AssertionError("câu SQL sai mà CSDL không báo lỗi")
+
+        monkeypatch.setattr(nd, "get_rule_for_event", _nap_luat_loi_csdl)
+        ten, sdt = "Nguyễn Văn Lỗi Trong Dispatch", "0811009009"
+        with structlog.testing.capture_logs() as dong:
+            if nguon == "can_bo":
+                res = await _h1_can_bo_de_xuat(client, officer_api, ten, sdt)
+            else:
+                res = await client.post(
+                    REGISTER_URL, json={"full_name": ten, "phone": sdt, "unit_id": h1_api["unit_id"]},
+                    headers={"X-Real-IP": "198.51.100.93"},
+                )
+        assert isinstance(bat.get("loi"), DBAPIError) and bat.get("co_giao_dich") is True, (
+            f"tiền đề: lỗi phải do CSDL báo, khi phiên request đang có giao dịch — {bat!r}"
+        )
+        assert res.status_code == 201, res.text
+        assert res.json()["status"] == "pending"
+        assert await _h1_ctv_theo_sdt(sdt) is not None, "CTV đã commit phải còn"
+        assert await _h1_tin() == []
+        mat = [(d.get("log_level"), d.get("error_type")) for d in dong
+               if d.get("event") == "Notification dispatch failed (non-critical)"]
+        assert mat == [("error", type(bat["loi"]).__name__)], f"mất tin phải có ĐÚNG một dòng ERROR mang loại lỗi CSDL: {mat}"
+        lo = [v for v in (ten, sdt) if v in repr(dong)]
+        assert lo == [], f"log mang PII: {lo}"
+
+    @pytest.mark.parametrize("nguon", ["can_bo", "tu_dang_ky"])
+    async def test_loi_ngoai_csdl_trong_dispatch_log_khong_mang_chu_loi(
+        self, h1_api, client: AsyncClient, admin_api, manager_api, officer_api, monkeypatch, nguon,
+    ):
+        # Lượt 3 (Codex H-3 / H-7), request THẬT: ngoại lệ NGOÀI CSDL ném trong ``dispatch`` (bước nạp luật) mang họ tên GIẢ
+        # trong chữ của nó. Dòng mất tin giữ ``event_type`` + ``error_type`` nhưng KHÔNG mang chữ ngoại lệ. Lớp che log của
+        # production không cứu được ca này: với ngoại lệ ngoài CSDL nó chỉ chạy regex, regex không nhận ra họ tên.
+        import structlog
+
+        import app.services.notification_dispatcher as nd
+
+        chu_gia = "F3H1 Nguoi Gia 777001"
+        da_nem: list = []
+
+        async def _nap_luat_no(db, event):
+            da_nem.append(getattr(event, "value", event))
+            raise RuntimeError(f"không dựng được tin cho {chu_gia}")
+
+        monkeypatch.setattr(nd, "get_rule_for_event", _nap_luat_no)
+        ten, sdt = "Nguyễn Văn Ngoại Lệ Có Tên", "0811009010"
+        with structlog.testing.capture_logs() as dong:
+            if nguon == "can_bo":
+                res = await _h1_can_bo_de_xuat(client, officer_api, ten, sdt)
+            else:
+                res = await client.post(
+                    REGISTER_URL, json={"full_name": ten, "phone": sdt, "unit_id": h1_api["unit_id"]},
+                    headers={"X-Real-IP": "198.51.100.94"},
+                )
+        assert res.status_code == 201, res.text
+        assert da_nem == ["ctv_proposed"], f"tiền đề: ngoại lệ phải nổ trong dispatch của ctv_proposed — {da_nem}"
+        mat = [(d.get("log_level"), d.get("event_type"), d.get("error_type")) for d in dong
+               if d.get("event") == "Notification dispatch failed (non-critical)"]
+        assert mat == [("error", "ctv_proposed", "RuntimeError")], (
+            f"tiền đề: đúng một dòng ERROR mất tin mang event_type + error_type — {mat}"
+        )
+        lo = [d.get("event") for d in dong if any(v in repr(d) for v in (chu_gia, "Nguoi Gia", ten, sdt))]
+        assert lo == [], f"chữ của ngoại lệ ngoài CSDL / PII lọt vào log ở các dòng: {lo}"
+
+    async def test_phat_toan_cuc_tin_chi_vao_phong_rieng_nguoi_duyet(
+        self, h1_api, client: AsyncClient, admin_api, manager_api, officer_api, monkeypatch,
+    ):
+        from app.config import settings
+
+        monkeypatch.setattr(settings, "SOCKET_SCOPED_EMIT", False)
+        res = await _h1_can_bo_de_xuat(client, officer_api, "Nguyễn Văn Phòng Riêng", "0811009006")
+        assert res.status_code == 201, res.text
+        co_ten = {(su_kien, phong) for su_kien, phong, data in h1_api["phat"] if "Nguyễn Văn Phòng Riêng" in repr(data)}
+        assert co_ten == {
+            ("notification", f"user_room_{admin_api['id']}"), ("notification", f"user_room_{manager_api['id']}"),
+        }, co_ten
+
+    async def test_phat_toan_cuc_luat_tat_khong_phat_ctv_proposed(
+        self, h1_api, client: AsyncClient, admin_api, manager_api, officer_api, monkeypatch,
+    ):
+        # Nhánh THOÁT SỚM (không luật bật) vẫn gọi ``_emit_domain_event`` — cờ catalog phải chặn trước nhánh legacy.
+        from sqlalchemy import update
+
+        from app.config import settings
+
+        async with AsyncSessionLocal() as s:
+            await s.execute(update(models.NotificationRule).where(models.NotificationRule.event == "ctv_proposed")
+                            .values(enabled=False))
+            await s.commit()
+        monkeypatch.setattr(settings, "SOCKET_SCOPED_EMIT", False)
+        res = await _h1_can_bo_de_xuat(client, officer_api, "Nguyễn Văn Luật Tắt", "0811009007")
+        assert res.status_code == 201, res.text
+        assert await _h1_tin() == [], "tiền đề: luật tắt ⇒ không có tin"
+        assert [p for p in h1_api["phat"] if p[0] == "ctv_proposed"] == []

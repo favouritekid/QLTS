@@ -55,7 +55,7 @@ from app.database import (
     safe_redis_lpush, safe_redis_ltrim,
     safe_redis_exists, safe_redis_set,
 )
-from app.core.event_catalog import get_event, render_dedup_key, render_link
+from app.core.event_catalog import DeliveryLock, get_event, render_dedup_key, render_link
 from app.services import notification_preference_service
 from app.repositories import NotificationRepository, NotificationTemplateRepository
 # ✅ PR1: Single-path — catalog + DB rule only, no registry fallback
@@ -267,6 +267,16 @@ async def _emit_domain_event(
                sensitive events when scoping is enabled; None triggers the
                public/legacy broadcast path.
     """
+    # H1 (S3 bản 3): cờ catalog ``domain_emit=False`` ⇒ KHÔNG BAO GIỜ phát
+    # domain event — xét TRƯỚC chỗ rẽ nhánh scoped / legacy, nên mọi nơi gọi
+    # (callback sau commit, các nhánh thoát sớm của ``dispatch``, worker
+    # outbox với ``rooms=None``) đều bị chặn ở MỘT chỗ. Tin hộp thư vẫn tới
+    # phòng riêng ``user_room_<id>`` qua kênh browser (không đi hàm này).
+    _definition = get_event(event)
+    if _definition is not None and not _definition.domain_emit:
+        log.debug("Domain event suppressed by catalog (domain_emit=False)", event_type=event.value)
+        return
+
     from app.socket_manager import sio
     from app.config import settings
     from app.core.event_catalog import is_public_event
@@ -720,6 +730,42 @@ def _validate_only_channels(only_channels: Optional[List[str]]) -> None:
     validate_channels_for_write(only_channels)  # raises on unknown / 'socket'
 
 
+async def _resolve_recipient_guard(
+    db: AsyncSession,
+    guard_name: str,
+    payload: dict,
+    event: SystemEvents,
+) -> frozenset:
+    """Tập người nhận TỐI ĐA của một sự kiện có ``DeliveryLock`` (H1).
+
+    ``guard_name`` là tên resolver trong ``RESOLVER_REGISTRY`` — cùng resolver
+    mà catalog đặt làm ``default_resolver``, nên lớp giao và luật mặc định đọc
+    MỘT vị từ (``collaborator_service.collaborator_approver_ids``). FAIL-CLOSED:
+    tên không đăng ký hoặc resolver ném ⇒ tập rỗng + log ERROR (không PII:
+    chỉ tên sự kiện / guard / loại lỗi).
+    """
+    from app.services.notification_resolvers import get_resolver
+
+    resolver = get_resolver(guard_name)
+    if resolver is None:
+        log.error(
+            "Recipient guard not registered - nobody may receive this event (fail-closed)",
+            event_type=event.value,
+            guard=guard_name,
+        )
+        return frozenset()
+    try:
+        return frozenset(await resolver.resolve_users(db, payload))
+    except Exception as exc:  # resolvers are fail-safe; this is the last line
+        log.error(
+            "Recipient guard failed - nobody may receive this event (fail-closed)",
+            event_type=event.value,
+            guard=guard_name,
+            error_type=type(exc).__name__,
+        )
+        return frozenset()
+
+
 async def dispatch(
     db: AsyncSession,
     event: SystemEvents,
@@ -948,6 +994,20 @@ async def dispatch(
         # resolver, enqueue) — propagates the filter to all paths, so no
         # non-selected channel can leak a delivery through any branch.
         action_configs = [a for a in action_configs if a.channel in only_channels]
+    # ``isinstance`` (không phải ``is not None``): catalog thật chỉ mang None
+    # hoặc ``DeliveryLock`` (khoá bởi test_notification_parity); MagicMock
+    # definition trong test cũ không được biến thành "khoá mọi kênh".
+    delivery_lock = getattr(definition, "delivery_lock", None)
+    if not isinstance(delivery_lock, DeliveryLock):
+        delivery_lock = None
+    if delivery_lock is not None:
+        # H1 (S2 bản 3) — lớp chặn 2/2: KHOÁ KÊNH theo catalog. Lọc THÊM sau
+        # ``only_channels`` của người gọi ⇒ kết quả là PHÉP GIAO của hai tập,
+        # không thay thế cái nào. Đặt TRƯỚC ``has_external_actions`` để bước
+        # 6.6 (``external_resolver``, ví dụ ``collaborator_contact``) không
+        # bao giờ thấy action kênh khác — phép giao người nhận bên dưới không
+        # phủ được bước ấy.
+        action_configs = [a for a in action_configs if a.channel in delivery_lock.channels]
     action_user_map: Dict[int, List[int]] = {}  # step -> user_ids
 
     # Pre-compute: does ANY non-browser action have external_resolver?
@@ -984,6 +1044,17 @@ async def dispatch(
                 log.error("Rule resolver failed", error=str(e))
                 resolved = []
         action_user_map[action.step] = resolved
+
+    if delivery_lock is not None:
+        # H1 (S2 bản 3) — lớp chặn 1/2: GIAO người nhận của MỌI action với tập
+        # do ``recipient_guard`` trả, NGAY sau vòng tìm người nhận — phủ cả
+        # resolver của luật lẫn ``recipient_config`` từng action (composite,
+        # first_nonempty, actor_excluded, all_users…). Guard hỏng ⇒ tập rỗng.
+        allowed = await _resolve_recipient_guard(db, delivery_lock.recipient_guard, payload, event)
+        action_user_map = {
+            step: [uid for uid in uids if uid in allowed]
+            for step, uids in action_user_map.items()
+        }
 
     all_internal_user_ids = sorted(set(uid for uids in action_user_map.values() for uid in uids))
 
@@ -2295,6 +2366,7 @@ async def safe_dispatch(
     skip_preference_check: bool = False,
     rooms: Optional[List[str]] = None,
     only_channels: Optional[List[str]] = None,
+    loss_log_level: str = "warning",
 ) -> List[int]:
     """
     Fire-and-forget dispatch — commits + runs callback + swallows errors.
@@ -2326,6 +2398,20 @@ async def safe_dispatch(
         only_channels: Optional whitelist of canonical channels — drop all
             other actions. ``None`` = all channels. Validated before the
             try/except so a typo raises instead of silently dropping.
+        loss_log_level: level of the ONE log line written when an exception
+            escapes ``dispatch`` / ``db.commit()`` / the post-commit callback
+            (``"warning"`` default, ``"error"`` for events whose loss must be
+            visible — H1 ``ctv_proposed``, S4 bản 3). Usually the notification
+            is then lost; if the exception came from the post-commit callback
+            the notification rows are already committed. Failures that a step
+            inside ``dispatch`` swallows itself never reach this line — e.g.
+            the duplicate check (``_apply_deduplication``) logs a WARNING and
+            proceeds WITHOUT deduplication.
+            Fields: ``event_type``, ``dedupe_key`` (ids only), ``error_type``
+            (class name) and ``error`` = ``loai_loi_an_toan(e)`` — DB error ⇒
+            attribute summary; any other exception ⇒ class + numeric codes,
+            NEVER its text (a non-DB exception may carry a person's name —
+            Codex H-3, H1 lượt 3).
 
     Returns:
         List of created notification IDs (empty on failure)
@@ -2337,6 +2423,8 @@ async def safe_dispatch(
     # be absorbed and silently drop the notification; validating here makes
     # it raise loudly to the caller instead.
     _validate_only_channels(only_channels)
+    if loss_log_level not in ("warning", "error"):
+        raise ValueError(f"loss_log_level must be 'warning' or 'error', got {loss_log_level!r}")
     try:
         notif_ids, notif_cb = await dispatch(
             db=db,
@@ -2352,11 +2440,21 @@ async def safe_dispatch(
             await notif_cb()
         return notif_ids
     except Exception as e:
-        log.warning(
+        # The ONLY place that builds this line (do not copy it elsewhere). The
+        # ``error`` field is owned by ``loai_loi_an_toan`` (R46: type + numeric
+        # codes, never text; DB error ⇒ the same ``tom_tat_loi_csdl`` summary
+        # ``chu_loi_an_toan`` gives). NOT ``chu_loi_an_toan``: it returns a
+        # non-DB exception's text unchanged, so a name in that text would
+        # reach the log (Codex H-3). Guarded by
+        # ``test_safe_dispatch_mat_tin_ngoai_csdl_khong_ghi_chu_loi`` and
+        # ``test_loi_ngoai_csdl_trong_dispatch_log_khong_mang_chu_loi``.
+        _log_loss = log.error if loss_log_level == "error" else log.warning
+        _log_loss(
             "Notification dispatch failed (non-critical)",
             event_type=event.value,
             dedupe_key=dedupe_key,
-            error=str(e),
+            error_type=type(e).__name__,
+            error=loai_loi_an_toan(e),
         )
         # Rollback to clear session error state (PendingRollbackError)
         # so the caller's session remains usable for subsequent operations.

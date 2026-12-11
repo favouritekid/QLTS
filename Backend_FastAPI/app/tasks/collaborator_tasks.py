@@ -158,6 +158,122 @@ def check_ctv_attribution_expiry_task(self):
 # Task 6.1: Weekly Summary (scheduled Monday 09:00)
 # ============================================================================
 
+
+def build_ctv_weekly_summary(
+    collaborator_id: int,
+    user_id,
+    new_leads: int,
+    commission_count: int,
+    commission_total,
+    now: datetime,
+):
+    """Payload + dedupe key of ONE ``ctv_weekly_summary`` (S9 bản 3, gói "Cán bộ và CTV").
+
+    - Trải PHẲNG hai bộ đếm thật (``new_leads``, ``commissions``) + ``total_earnings`` + ``week`` lên payload: mẫu chữ của
+      luật (seed: "Tuần này: ${new_leads} lead mới, ${commissions} hoa hồng.") đọc khoá PHẲNG, mà ``safe_substitute`` để
+      nguyên ``${…}`` khi thiếu khoá. ``stats`` (dạng cũ) giữ lại cho nơi đọc cũ.
+    - Khoá chống trùng mang NĂM ISO (``2026-W50``): chỉ số tuần thì tuần 1 năm sau đụng tuần 1 năm trước (NỢ-2 Codex).
+    """
+    iso = now.isocalendar()
+    week = f"{iso[0]}-W{iso[1]:02d}"
+    payload = {
+        "collaborator_id": collaborator_id,
+        "user_id": user_id,
+        "new_leads": int(new_leads),
+        "commissions": int(commission_count),
+        "total_earnings": str(commission_total),
+        "week": week,
+        "stats": {
+            "new_leads_this_week": int(new_leads),
+            "commissions_this_week": int(commission_count),
+            "commission_amount_this_week": str(commission_total),
+        },
+        "actor_id": 0,
+    }
+    return payload, f"ctv_weekly_summary:{collaborator_id}:{week}"
+
+
+async def send_ctv_weekly_summaries(db, now: datetime) -> int:
+    """Thân của ``send_ctv_weekly_summary_task`` trên MỘT phiên CSDL có sẵn — tách ra để test gọi THẬT (cùng truy vấn, cùng
+    ``safe_dispatch``) mà không cần Celery. Trả số CTV đã gửi."""
+    from sqlalchemy import select, func
+    from app.models.collaborator import Collaborator
+    from app.models.commission import CommissionRecord
+    from app import models
+    from app.core.events import SystemEvents
+    from app.services.notification_dispatcher import rooms_for_user, safe_dispatch
+
+    week_ago = now - timedelta(days=7)
+    sent_count = 0
+
+    # Get all active collaborators with user accounts
+    result = await db.execute(
+        select(Collaborator).where(
+            Collaborator.status == "active",
+            Collaborator.user_id.isnot(None),
+            Collaborator.deleted_at.is_(None),
+        )
+    )
+    collaborators = result.scalars().all()
+    collab_ids = [c.id for c in collaborators]
+
+    if not collab_ids:
+        return 0
+
+    # Batch query 1: leads per collaborator (1 query instead of N)
+    leads_result = await db.execute(
+        select(
+            models.Lead.referrer_id,
+            func.count(models.Lead.id).label("cnt"),
+        ).where(
+            models.Lead.referrer_id.in_(collab_ids),
+            models.Lead.created_at >= week_ago,
+            models.Lead.deleted_at.is_(None),
+        ).group_by(models.Lead.referrer_id)
+    )
+    leads_by_collab = {row.referrer_id: row.cnt for row in leads_result.all()}
+
+    # Batch query 2: commissions per collaborator (1 query instead of N)
+    commission_result = await db.execute(
+        select(
+            CommissionRecord.collaborator_id,
+            func.count(CommissionRecord.id).label("count"),
+            func.coalesce(func.sum(CommissionRecord.amount), 0).label("total"),
+        ).where(
+            CommissionRecord.collaborator_id.in_(collab_ids),
+            CommissionRecord.triggered_at >= week_ago,
+        ).group_by(CommissionRecord.collaborator_id)
+    )
+    commissions_by_collab = {
+        row.collaborator_id: {"count": row.count, "total": row.total}
+        for row in commission_result.all()
+    }
+
+    # Read every attribute BEFORE the loop: a failed ``safe_dispatch`` rolls the session back and expires these rows.
+    targets = [(c.id, c.user_id) for c in collaborators]
+    for collab_id, collab_user_id in targets:
+        comm_stats = commissions_by_collab.get(collab_id, {"count": 0, "total": 0})
+        payload, dedupe_key = build_ctv_weekly_summary(
+            collaborator_id=collab_id,
+            user_id=collab_user_id,
+            new_leads=leads_by_collab.get(collab_id, 0),
+            commission_count=comm_stats["count"],
+            commission_total=comm_stats["total"],
+            now=now,
+        )
+        await safe_dispatch(
+            db=db,
+            event=SystemEvents.CTV_WEEKLY_SUMMARY,
+            payload=payload,
+            dedupe_key=dedupe_key,
+            rooms=rooms_for_user(collab_user_id) if collab_user_id else ["role_admin"],
+        )
+        sent_count += 1
+
+    await db.commit()
+    return sent_count
+
+
 @celery_app.task(
     name="send_ctv_weekly_summary_task",
     bind=True,
@@ -172,88 +288,9 @@ def send_ctv_weekly_summary_task(self):
     """
 
     async def _run():
-        from sqlalchemy import select, func
-        from app.models.collaborator import Collaborator
-        from app.models.commission import CommissionRecord
-        from app import models
-        from app.core.events import SystemEvents
-        from app.services.notification_dispatcher import safe_dispatch
-
         now = datetime.now(timezone.utc)
-        week_ago = now - timedelta(days=7)
-        sent_count = 0
-
         async with task_db_session() as db:
-            # Get all active collaborators with user accounts
-            result = await db.execute(
-                select(Collaborator).where(
-                    Collaborator.status == "active",
-                    Collaborator.user_id.isnot(None),
-                    Collaborator.deleted_at.is_(None),
-                )
-            )
-            collaborators = result.scalars().all()
-            collab_ids = [c.id for c in collaborators]
-
-            if not collab_ids:
-                return {"status": "success", "sent": 0}
-
-            # Batch query 1: leads per collaborator (1 query instead of N)
-            leads_result = await db.execute(
-                select(
-                    models.Lead.referrer_id,
-                    func.count(models.Lead.id).label("cnt"),
-                ).where(
-                    models.Lead.referrer_id.in_(collab_ids),
-                    models.Lead.created_at >= week_ago,
-                    models.Lead.deleted_at.is_(None),
-                ).group_by(models.Lead.referrer_id)
-            )
-            leads_by_collab = {row.referrer_id: row.cnt for row in leads_result.all()}
-
-            # Batch query 2: commissions per collaborator (1 query instead of N)
-            commission_result = await db.execute(
-                select(
-                    CommissionRecord.collaborator_id,
-                    func.count(CommissionRecord.id).label("count"),
-                    func.coalesce(func.sum(CommissionRecord.amount), 0).label("total"),
-                ).where(
-                    CommissionRecord.collaborator_id.in_(collab_ids),
-                    CommissionRecord.triggered_at >= week_ago,
-                ).group_by(CommissionRecord.collaborator_id)
-            )
-            commissions_by_collab = {
-                row.collaborator_id: {"count": row.count, "total": row.total}
-                for row in commission_result.all()
-            }
-
-            for collab in collaborators:
-                lead_stats = leads_by_collab.get(collab.id, 0)
-                comm_stats = commissions_by_collab.get(collab.id, {"count": 0, "total": 0})
-
-                stats = {
-                    "new_leads_this_week": lead_stats,
-                    "commissions_this_week": comm_stats["count"],
-                    "commission_amount_this_week": str(comm_stats["total"]),
-                }
-
-                from app.services.notification_dispatcher import rooms_for_user
-                await safe_dispatch(
-                    db=db,
-                    event=SystemEvents.CTV_WEEKLY_SUMMARY,
-                    payload={
-                        "collaborator_id": collab.id,
-                        "user_id": collab.user_id,
-                        "stats": stats,
-                        "actor_id": 0,
-                    },
-                    dedupe_key=f"ctv_weekly_summary:{collab.id}:{now.isocalendar()[1]}",
-                    rooms=rooms_for_user(collab.user_id) if collab.user_id else ["role_admin"],
-                )
-                sent_count += 1
-
-            await db.commit()
-
+            sent_count = await send_ctv_weekly_summaries(db, now)
         return {"status": "success", "sent": sent_count}
 
     return run_async_task(_run, "send_ctv_weekly_summary", log)

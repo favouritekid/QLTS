@@ -317,7 +317,8 @@ CURATED_RULES: dict[str, dict[str, Any]] = {
         title_template="CTV gửi claim mới",
         message_template="$collaborator_name vừa gửi claim cho lead $lead_name.",
         notification_type="info",
-        link_template="/admin/collaborators/claims/$claim_id",
+        # Cột DB này bị dispatcher BỎ QUA (link do catalog quyết lúc phát); giữ khớp catalog để khỏi đọc nhầm (S9 bản 3).
+        link_template="/admin/collaborators",
         groups=[_internal_group("unit_managers", ["browser"])],
     ),
     "ctv_claim_approved": _build_rule(
@@ -325,7 +326,7 @@ CURATED_RULES: dict[str, dict[str, Any]] = {
         title_template="Claim đã được duyệt",
         message_template="Claim #$claim_id của bạn đã được duyệt.",
         notification_type="success",
-        link_template="/ctv/claims",
+        link_template="/ctv",
         groups=[_internal_group("collaborator_user", ["browser", "email"])],
     ),
     "ctv_claim_rejected": _build_rule(
@@ -333,7 +334,7 @@ CURATED_RULES: dict[str, dict[str, Any]] = {
         title_template="Claim bị từ chối",
         message_template="Claim #$claim_id đã bị từ chối. Lý do: $rejection_reason",
         notification_type="warning",
-        link_template="/ctv/claims",
+        link_template="/ctv",
         groups=[_internal_group("collaborator_user", ["browser", "email"])],
     ),
     "ctv_approved": _build_rule(
@@ -341,6 +342,8 @@ CURATED_RULES: dict[str, dict[str, Any]] = {
         title_template="Tài khoản cộng tác viên đã được duyệt",
         message_template="Tài khoản cộng tác viên của bạn đã được duyệt. Bạn có thể bắt đầu giới thiệu lead.",
         notification_type="success",
+        # Cột DB này bị dispatcher BỎ QUA (link do catalog quyết lúc phát); giữ khớp catalog (owner 10-12: ``/ctv``).
+        link_template="/ctv",
         groups=[_internal_group("collaborator_user", ["browser", "email"])],
     ),
     "ctv_suspended": _build_rule(
@@ -348,6 +351,7 @@ CURATED_RULES: dict[str, dict[str, Any]] = {
         title_template="Tài khoản cộng tác viên bị đình chỉ",
         message_template="Tài khoản cộng tác viên của bạn đã bị đình chỉ. Vui lòng liên hệ quản lý để biết thêm chi tiết.",
         notification_type="error",
+        # Không liên kết (owner 10-12) — khớp catalog ``link_strategy=None``.
         groups=[_internal_group("collaborator_user", ["browser", "email"])],
     ),
     "ctv_commission_created": _build_rule(
@@ -355,7 +359,7 @@ CURATED_RULES: dict[str, dict[str, Any]] = {
         title_template="Bạn có hoa hồng mới",
         message_template="Bạn nhận được hoa hồng $amount VND cho lead #$lead_id.",
         notification_type="success",
-        link_template="/ctv/commissions",
+        link_template="/ctv",
         groups=[_internal_group("collaborator_user", ["browser", "email"])],
     ),
     "ctv_attribution_expiring": _build_rule(
@@ -363,7 +367,7 @@ CURATED_RULES: dict[str, dict[str, Any]] = {
         title_template="Quyền giới thiệu sắp hết hạn",
         message_template="Quyền giới thiệu cho lead #$lead_id sẽ hết hạn trong $days_remaining ngày.",
         notification_type="warning",
-        link_template="/ctv/leads",
+        link_template="/ctv",
         groups=[_internal_group("collaborator_user", ["browser", "email"])],
     ),
     "ctv_attribution_expired": _build_rule(
@@ -371,7 +375,7 @@ CURATED_RULES: dict[str, dict[str, Any]] = {
         title_template="Quyền giới thiệu đã hết hạn",
         message_template="Quyền giới thiệu cho lead #$lead_id đã hết hạn.",
         notification_type="warning",
-        link_template="/ctv/leads",
+        link_template="/ctv",
         groups=[_internal_group("collaborator_user", ["browser", "email"])],
     ),
 }

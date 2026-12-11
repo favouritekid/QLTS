@@ -966,6 +966,17 @@ jobs:
           # pytest để chứng minh cả tệp xanh. Lý do ấy là ràng buộc của MỘT lượt viết mã, không phải tính chất của tệp: nay cổng PR
           # chính là nơi chứng minh. Vào đây (Tier 3 vẫn là lát nhẹ nhất; ba tệp 34 ca, không đổi `timeout-minutes`), WHOLE-FILE, xoá
           # ba mục sổ. Đỏ trọn tệp ở lượt đầu ⇒ trả lại mục sổ + lý do thật, KHÔNG gỡ tệp khỏi tier để lấy xanh.
+          # Gói "Cán bộ và CTV" H1 lượt 2 (11-12-2026): `tests/integration/test_socket_scoping_contract.py` — hợp đồng TĨNH
+          # (quét AST, không CSDL) "sự kiện nhạy cảm phải phát kèm `rooms=`". Trước đây NGOÀI mọi lát: nightly @e9d3ec18
+          # (run 48577977178, shard-05) đỏ đúng 1 ca vì `ctv_proposed` mà cổng PR vẫn xanh — đúng hình mẫu
+          # `ci-allowlist-tep-khong-duoc-gac`. Lượt 2 sửa tệp (miễn theo cờ catalog `domain_emit=False` + ca tự kiểm phép
+          # miễn) ⇒ cổng độ nhìn thấy đòi phân loại; vào đây vì cùng mặt notification-reliability với
+          # `test_notification_parity.py` / `test_notification_dispatcher.py`. Ghim WHOLE-FILE. Hai ca cũ còn lại của tệp
+          # xanh ở chính lượt nightly ấy; đỏ ở lượt PR đầu ⇒ trả lại lý do thật, KHÔNG gỡ khỏi lát để lấy xanh.
+          # H1 lượt 3 (11-12-2026, Codex H-5 NỢ): `tests/unit/test_emit_domain_event_scoping.py` — đối ứng LÚC CHẠY của hợp
+          # đồng tĩnh trên (lớp chặn fail-closed trong `_emit_domain_event`: sự kiện nhạy cảm không phòng ⇒ không phát). Trước
+          # đây NGOÀI mọi lát (chỉ nightly) nên cổng PR chỉ thấy một nửa hợp đồng. Unit thuần (thay `sio` bằng mock, không
+          # CSDL), 9 ca; tệp KHÔNG đổi ở lượt này (cổng độ nhìn thấy không đòi — đưa vào vì Codex H-5). Ghim WHOLE-FILE.
           - tier: Tier 3 — Notification reliability
             coverage_script: true
             visibility_guard: true
@@ -1005,6 +1016,8 @@ jobs:
               tests/api/test_zalo_bot_link_api.py
               tests/api/test_zalo_bot_webhooks.py
               tests/api/test_refresh_429_error_codes.py
+              tests/integration/test_socket_scoping_contract.py
+              tests/unit/test_emit_domain_event_scoping.py
 
           # ---------------------------------------------------------------
           # Tier 4a + Tier 4b: Admission + lead workflow contract
@@ -1765,6 +1778,15 @@ jobs:
           # lọt, bộ nhớ đệm `re` không giữ mẫu dựng từ thân; thêm một ca chữ lỗi cỡ MB chèn vào câu log trong `except`.
           # Ở 5n (lát nhẹ nhất trong hai lát NK-422, ~6 phút trên main) vì là ca ĐO THỜI GIAN. CHƯA đo thời gian lát sau
           # khi thêm. Ghim WHOLE-FILE; tệp ở ĐÚNG MỘT lát (CLAUDE.md §11).
+          # Gói "Nhật ký thao tác chỉ Quản trị viên" (11-12-2026, owner Q-NK-1 = A; kế hoạch 10-12 §6.5 + bản 2 S8) — tệp CŨ
+          # `tests/api/test_admin_audit_logs.py` vào lát PR này. Trước gói tệp ngoài mọi tier (chỉ nightly chạy) mà gói sửa nó:
+          # ba route `/api/admin/audit-logs*` về `require_admin`, gỡ ca cũ "Quản lý đọc được danh sách", thêm K-NK-2 ×18 (6 danh
+          # tính không phải Admin × 3 route ⇒ 403 + 0 câu SQL chạm `entity_audit_log` + thân không mang mốc), K-NK-3 (đối chứng
+          # Admin), K-NK-5 (khoá tĩnh AST nơi đọc sổ ghim theo hàm). Ngoài mọi tier thì required check vẫn xanh mà không chạy
+          # (CLAUDE.md §11). Ở 5n (cạnh `test_menu_dong_bo_quyen_api.py` cùng mặt menu / quyền): request THẬT, chỉ cần fixture
+          # của `tests/conftest.py` gốc + cặp Postgres / Redis; trọng số nightly ~93 giây (`pytest_shard_weights.json`). CHƯA đo
+          # thời gian lát sau khi thêm. 5n không khoá digest selector (chỉ Tier 2 / 4) ⇒ không đổi `SHA_HOP_SELECTOR_*`. Ghim
+          # WHOLE-FILE; tệp ở ĐÚNG MỘT lát (CLAUDE.md §11).
           - tier: Tier 5n — GĐ2 danh mục THCS + công cụ ghép
             tests: >-
               tests/unit/test_vn_school_thcs_noi_bo_ddl.py
@@ -1786,6 +1808,7 @@ jobs:
               tests/api/test_menu_dong_bo_quyen_api.py
               tests/unit/test_nk_cua_ra_loi_kiem_du_lieu.py
               tests/security/test_nk422_chi_phi_che_nhat_ky.py
+              tests/api/test_admin_audit_logs.py
           # Gói P1 (03-12-2026) — TÁCH `tests/security/test_admin_cache_security_keys.py` khỏi Tier 5 sang lát RIÊNG này.
           # Căn cứ ĐO (CI P1 run 47061427960, commit fb012af7): lượt đầu của lát `Tier 5 — Phase 2 engine prereqs` bị HUỶ ở
           # trần `timeout-minutes: 75` (0 đỏ); chạy lại đúng job đó XANH trong 51m29 (09:42:29Z → 10:33:58Z). Riêng tệp này

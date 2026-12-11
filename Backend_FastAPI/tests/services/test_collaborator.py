@@ -577,3 +577,251 @@ class TestMaskPhone:
 
     def test_mask_none(self):
         assert collaborator_service.mask_phone(None) == "***"
+
+
+# =============================================================================
+# H1 (gói "Cán bộ và CTV", 10-12-2026) — ``ctv_proposed``: lớp giao người nhận / kênh của dispatcher, callback sau commit;
+# S9: tóm tắt tuần CTV hiện số thật, khoá chống trùng mang năm ISO
+# =============================================================================
+#
+# Tầng chủ sở hữu: tập người nhận tối đa = ``collaborator_service.collaborator_approver_ids`` (resolver
+# ``collaborator_approvers``), được dispatcher ÁP bằng ``DeliveryLock`` của catalog — sau vòng tìm người nhận (giao người)
+# và cạnh ``only_channels`` (giao kênh, trước bước 6.6 liên lạc ngoài). Luật trong CSDL (admin sửa được) KHÔNG nới được.
+# Dữ liệu GIẢ (fixture ``tests/services/conftest.py``).
+
+H1_TIEU_DE = "Có đề xuất CTV mới chờ duyệt"
+
+
+async def _h1_dong_bo_luat(su_kien: str = "ctv_proposed", sua_luat=None) -> None:
+    """Dựng luật từ catalog trong PHIÊN RIÊNG — hàng luật không nằm trong identity map của phiên ``db`` mà dispatch đọc (sửa
+    ở phiên khác sẽ không bị bản cũ trong bộ nhớ che) — rồi ``await sua_luat(phien, luat_cua_su_kien)`` nếu có."""
+    from sqlalchemy import select
+
+    from app.database import AsyncSessionLocal
+    from app.scripts.sync_notification_rules import sync_notification_rules
+
+    async with AsyncSessionLocal() as s:
+        await sync_notification_rules(s)
+        await s.commit()
+        if sua_luat is not None:
+            luat = (await s.execute(
+                select(models.NotificationRule).where(models.NotificationRule.event == su_kien)
+            )).scalar_one()
+            await sua_luat(s, luat)
+            await s.commit()
+
+
+async def _h1_tin_theo_nguoi() -> dict:
+    """{user_id: số hàng hộp thư ``ctv_proposed``} — đọc ở phiên riêng (sau commit của ``safe_dispatch``)."""
+    from sqlalchemy import select
+
+    from app.database import AsyncSessionLocal
+
+    async with AsyncSessionLocal() as s:
+        rows = (await s.execute(
+            select(models.Notification.user_id).where(models.Notification.title == H1_TIEU_DE)
+        )).all()
+    dem: dict = {}
+    for (uid,) in rows:
+        dem[uid] = dem.get(uid, 0) + 1
+    return dem
+
+
+@pytest_asyncio.fixture
+async def h1_moi_truong(clear_redis_keys, monkeypatch):
+    """Redis sạch (khoá cooldown ``notif:cooldown:*`` của ca trước có thể trùng id CTV sau TRUNCATE) + thay ``sio.emit`` bằng
+    bộ GHI (không phát thật). Trả danh sách (sự kiện, phòng, dữ liệu) đã phát."""
+    import app.socket_manager as sm
+
+    phat: list = []
+
+    async def _ghi(su_kien, data=None, *args, **kwargs):
+        phat.append((su_kien, kwargs.get("room"), data))
+
+    monkeypatch.setattr(sm.sio, "emit", _ghi)
+    return phat
+
+
+async def _h1_gui(db, collab, proposer, **kw):
+    from app.core.events import SystemEvents
+    from app.services.notification_dispatcher import safe_dispatch
+    from app.services.notification_payloads import EventPayload
+
+    payload = EventPayload.for_ctv_proposed(collab, proposer)
+    return await safe_dispatch(
+        db=db, event=SystemEvents.CTV_PROPOSED, payload=payload, dedupe_key=f"ctv_proposed:{collab.id}", **kw
+    )
+
+
+class TestH1KhoaGiaoNguoiNhanVaKenh:
+
+    async def test_resolver_hanh_dong_all_users_chi_ra_nguoi_duyet(
+        self, h1_moi_truong, db: AsyncSession, admin_user, manager_user, officer_user, regular_user, pending_collaborator,
+    ):
+        from sqlalchemy import update
+
+        from app.services.notification_resolvers import AllUsersResolver
+
+        async def _sua(s, luat):
+            await s.execute(update(models.NotificationAction).where(models.NotificationAction.rule_id == luat.id)
+                            .values(recipient_config={"resolver_type": "all_users", "params": {}}))
+
+        await _h1_dong_bo_luat(sua_luat=_sua)
+        tat_ca = set(await AllUsersResolver().resolve_users(db, {}))
+        assert {officer_user.id, regular_user.id} <= tat_ca, "tiền đề: all_users phải trả cả người KHÔNG duyệt được"
+        await _h1_gui(db, pending_collaborator, officer_user)
+        assert set(await _h1_tin_theo_nguoi()) == {admin_user.id, manager_user.id}
+
+    async def test_resolver_luat_all_users_chi_ra_nguoi_duyet(
+        self, h1_moi_truong, db: AsyncSession, admin_user, manager_user, officer_user, regular_user, pending_collaborator,
+    ):
+        async def _sua(s, luat):
+            luat.recipient_config = {"resolver_type": "all_users", "params": {}}
+
+        await _h1_dong_bo_luat(sua_luat=_sua)
+        await _h1_gui(db, pending_collaborator, officer_user)
+        assert set(await _h1_tin_theo_nguoi()) == {admin_user.id, manager_user.id}
+
+    async def test_hanh_dong_email_lien_lac_ctv_khong_tao_giao_ngoai_browser(
+        self, h1_moi_truong, db: AsyncSession, admin_user, manager_user, officer_user, pending_collaborator,
+    ):
+        from sqlalchemy import func, select
+
+        from app.database import AsyncSessionLocal
+
+        async def _sua(s, luat):
+            s.add(models.NotificationAction(
+                rule_id=luat.id, step=2, channel="email", content_mode="inherit_default",
+                config={"external_resolver": "collaborator_contact"},
+            ))
+
+        await _h1_dong_bo_luat(sua_luat=_sua)
+        assert pending_collaborator.email and pending_collaborator.user_id is None, (
+            "tiền đề: CTV chờ duyệt có email, chưa có tài khoản ⇒ collaborator_contact trả người nhận NGOÀI"
+        )
+        await _h1_gui(db, pending_collaborator, officer_user)
+        assert set(await _h1_tin_theo_nguoi()) == {admin_user.id, manager_user.id}, "tiền đề: lượt gửi đã chạy"
+        async with AsyncSessionLocal() as s:
+            ngoai_browser = (await s.execute(
+                select(func.count()).select_from(models.NotificationDelivery).where(
+                    models.NotificationDelivery.event == "ctv_proposed",
+                    models.NotificationDelivery.channel != "browser",
+                )
+            )).scalar_one()
+        assert ngoai_browser == 0, f"ctv_proposed tạo {ngoai_browser} hàng giao ngoài kênh browser"
+
+    async def test_only_channels_email_la_phep_giao_khong_thay_the(
+        self, h1_moi_truong, db: AsyncSession, admin_user, manager_user, officer_user, pending_collaborator,
+    ):
+        await _h1_dong_bo_luat()
+        await _h1_gui(db, pending_collaborator, officer_user, only_channels=["email"])
+        assert await _h1_tin_theo_nguoi() == {}, "khoá kênh THAY only_channels của người gọi thay vì giao với nó"
+
+    async def test_cung_ctv_gui_hai_lan_moi_nguoi_mot_tin(
+        self, h1_moi_truong, db: AsyncSession, admin_user, manager_user, officer_user, pending_collaborator,
+    ):
+        await _h1_dong_bo_luat()
+        await _h1_gui(db, pending_collaborator, officer_user)
+        await _h1_gui(db, pending_collaborator, officer_user)
+        assert await _h1_tin_theo_nguoi() == {admin_user.id: 1, manager_user.id: 1}
+
+    async def test_hai_ctv_khac_nhau_moi_ctv_mot_tin(
+        self, h1_moi_truong, db: AsyncSession, seeded_dependencies, admin_user, manager_user, officer_user,
+        pending_collaborator,
+    ):
+        await _h1_dong_bo_luat()
+        thu_hai = models.Collaborator(code="CTV-2026-0071", full_name="Pending CTV 2", phone="0911000071",
+                                      status="pending", unit_id=seeded_dependencies["unit_id"])
+        db.add(thu_hai)
+        await db.flush()
+        await _h1_gui(db, pending_collaborator, officer_user)
+        await _h1_gui(db, thu_hai, officer_user)
+        assert await _h1_tin_theo_nguoi() == {admin_user.id: 2, manager_user.id: 2}
+
+    async def test_quan_tri_cung_don_vi_chi_mot_tin(
+        self, h1_moi_truong, db: AsyncSession, seeded_dependencies, officer_user, pending_collaborator,
+    ):
+        quan_tri = models.User(username="h1_admin_co_don_vi", email="h1_admin_dv@test.com", password_hash="x",
+                               role="admin", status="active", full_name="H1 Admin", unit_id=seeded_dependencies["unit_id"])
+        db.add(quan_tri)
+        await db.flush()
+        await _h1_dong_bo_luat()
+        await _h1_gui(db, pending_collaborator, officer_user)
+        assert (await _h1_tin_theo_nguoi()).get(quan_tri.id) == 1
+
+    async def test_callback_gui_sau_commit_muc_error_khong_phong(
+        self, monkeypatch, db: AsyncSession, officer_user, pending_collaborator,
+    ):
+        # S4 bản 3: mất tin phải có dòng ERROR — nhánh ngoại lệ lọt khỏi ``dispatch`` đi qua ``loss_log_level``. Không ``rooms``:
+        # sự kiện không phát domain event, tin tới phòng riêng của người nhận qua kênh hộp thư.
+        import app.services.notification_dispatcher as nd
+        from app.core.events import SystemEvents
+
+        goi: list = []
+
+        async def _ghi(**kw):
+            goi.append(kw)
+            return []
+
+        monkeypatch.setattr(nd, "safe_dispatch", _ghi)
+        await collaborator_service._queue_ctv_proposed(db, pending_collaborator, officer_user)()
+        assert [(k["event"], k["dedupe_key"], k.get("rooms"), k.get("loss_log_level")) for k in goi] == [
+            (SystemEvents.CTV_PROPOSED, f"ctv_proposed:{pending_collaborator.id}", None, "error")
+        ]
+
+
+class TestH1TomTatTuanCTV:
+
+    def test_khoa_chong_trung_mang_nam_iso(self):
+        from app.tasks.collaborator_tasks import build_ctv_weekly_summary
+
+        # 29-12-2025 thuộc tuần ISO 2026-W01; 04-01-2027 thuộc 2027-W01 — chỉ số tuần trần thì hai khoá ĐỤNG nhau.
+        _, khoa_1 = build_ctv_weekly_summary(7, 9, 0, 0, 0, datetime(2025, 12, 29, 9, tzinfo=timezone.utc))
+        _, khoa_2 = build_ctv_weekly_summary(7, 9, 0, 0, 0, datetime(2027, 1, 4, 9, tzinfo=timezone.utc))
+        assert (khoa_1, khoa_2) == ("ctv_weekly_summary:7:2026-W01", "ctv_weekly_summary:7:2027-W01")
+
+    async def _gui_tom_tat(self, db, active_collaborator):
+        """Dựng luật mang CHỮ SEED (``seed_notification_rules`` ghi đúng chữ này; ``sync`` trên CSDL mới chỉ ghi câu chung "Có
+        hoạt động CTV mới." — không có biến), bỏ action ngoài browser (ca chỉ xét chữ / khoá, không xét kênh), chạy THÂN task
+        thật, trả hàng hộp thư."""
+        from sqlalchemy import delete, select
+
+        from app.core.events import SystemEvents
+        from app.core.notification_seed_defaults import NOTIFICATION_SEED_DEFAULTS
+        from app.database import AsyncSessionLocal
+        from app.tasks.collaborator_tasks import send_ctv_weekly_summaries
+
+        seed = NOTIFICATION_SEED_DEFAULTS[SystemEvents.CTV_WEEKLY_SUMMARY]
+        assert "${new_leads}" in seed["message_template"], "tiền đề: mẫu seed đọc khoá PHẲNG new_leads"
+
+        async def _chu_seed_chi_browser(s, luat):
+            luat.title_template = seed["title_template"]
+            luat.message_template = seed["message_template"]
+            await s.execute(delete(models.NotificationAction).where(
+                models.NotificationAction.rule_id == luat.id, models.NotificationAction.channel != "browser"))
+
+        await _h1_dong_bo_luat("ctv_weekly_summary", _chu_seed_chi_browser)
+        bay_gio = datetime.now(timezone.utc)
+        assert await send_ctv_weekly_summaries(db, bay_gio) == 1, "tiền đề: đúng MỘT CTV có tài khoản đang hoạt động"
+        async with AsyncSessionLocal() as s:
+            tin = (await s.execute(
+                select(models.Notification).where(models.Notification.user_id == active_collaborator.user_id)
+            )).scalars().all()
+        return bay_gio, tin
+
+    async def test_tom_tat_tuan_hien_so_that(
+        self, h1_moi_truong, db: AsyncSession, active_collaborator, referred_leads, commission_record,
+    ):
+        _, tin = await self._gui_tom_tat(db, active_collaborator)
+        assert [(t.title, t.message, t.link) for t in tin] == [
+            ("Báo cáo tuần CTV", "Tuần này: 4 lead mới, 1 hoa hồng.", "/ctv")
+        ]
+
+    async def test_tom_tat_tuan_khoa_chong_trung_co_nam(
+        self, h1_moi_truong, db: AsyncSession, active_collaborator, referred_leads, commission_record,
+    ):
+        bay_gio, tin = await self._gui_tom_tat(db, active_collaborator)
+        nam, tuan, _ = bay_gio.isocalendar()
+        assert [t.data.get("dedupe_key") for t in tin] == [
+            f"ctv_weekly_summary:{active_collaborator.id}:{nam}-W{tuan:02d}:step1"
+        ]

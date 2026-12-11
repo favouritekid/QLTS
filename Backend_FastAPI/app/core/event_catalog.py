@@ -51,6 +51,39 @@ class ConditionField:
 
 
 @dataclass(frozen=True)
+class DeliveryLock:
+    """Code-owned delivery lock of ONE event — read by BOTH blocking layers of
+    ``notification_dispatcher.dispatch`` (gói "Cán bộ và CTV" H1, 10-12-2026):
+
+    - ``recipient_guard``: name of a resolver in ``RESOLVER_REGISTRY``. Right
+      after recipient resolution, every action's recipients are INTERSECTED
+      with what this resolver returns — whatever resolver the DB rule or an
+      action's ``recipient_config`` names (composite, first_nonempty,
+      actor_excluded, all_users…). Guard fails ⇒ empty set (fail-closed).
+    - ``channels``: the only channels the event may use. Applied where the
+      caller's ``only_channels`` is applied, as an INTERSECTION with it, and
+      before step 6.6 (external resolvers) can create deliveries.
+
+    An admin editing the rule in the UI cannot widen either: both live in
+    code, not in the ``notification_rule`` row.
+    """
+    recipient_guard: str
+    channels: tuple
+
+    def __post_init__(self):
+        # Fail-closed at import: a malformed lock must stop the app, never
+        # degrade into "no lock" (the dispatcher ignores non-DeliveryLock values).
+        if not isinstance(self.recipient_guard, str) or not self.recipient_guard:
+            raise TypeError("DeliveryLock.recipient_guard must be a non-empty resolver name")
+        if (
+            not isinstance(self.channels, tuple)
+            or not self.channels
+            or not all(isinstance(c, str) and c for c in self.channels)
+        ):
+            raise TypeError("DeliveryLock.channels must be a non-empty tuple of channel names")
+
+
+@dataclass(frozen=True)
 class EventDefinition:
     """Unified event definition combining metadata + technical config."""
     # Identity
@@ -110,6 +143,18 @@ class EventDefinition:
     requires_outbox: bool = False
     bypass_consent_check: bool = False
 
+    # H1 (gói "Cán bộ và CTV", 10-12-2026). Both default to "no lock", so every
+    # existing event keeps its behaviour.
+    # - ``delivery_lock``: see :class:`DeliveryLock` — bounds recipients and
+    #   channels inside ``dispatch``.
+    # - ``domain_emit=False``: ``_emit_domain_event`` returns before its
+    #   scoped / legacy branch, so the event NEVER goes out as a domain
+    #   Socket.IO event (not even the global broadcast of
+    #   ``SOCKET_SCOPED_EMIT=False``). The in-app notification still reaches
+    #   each recipient's own ``user_room_<id>`` through the browser channel.
+    delivery_lock: Optional[DeliveryLock] = None
+    domain_emit: bool = True
+
 
 # ---------------------------------------------------------------------------
 # Helpers — variable / condition shortcuts
@@ -155,6 +200,9 @@ _CONSULTATION_CONDS: tuple = (
 _LEAD_RESOLVERS = ("lead_owner", "unit_staff", "unit_managers", "all_admins", "specific_users")
 _ADMIN_RESOLVERS = ("all_admins", "unit_managers", "all_users", "specific_users")
 _CTV_RESOLVERS = ("collaborator_user", "unit_managers", "all_admins", "specific_users")
+# H1: the ONLY resolver offered for ``ctv_proposed`` — the same name is its
+# ``DeliveryLock.recipient_guard``, so the rule editor cannot offer a wider set.
+_CTV_APPROVER_RESOLVERS = ("collaborator_approvers",)
 _SYSTEM_RESOLVERS = ("all_users", "all_admins", "specific_users")
 _FINANCE_RESOLVERS = ("specific_users", "all_admins", "unit_managers")
 
@@ -1592,7 +1640,7 @@ _FINANCE_FUTURE_EVENTS: tuple = (
 )
 
 # -------------------------------------------------------------------
-# 5. CTV events — user (9) + internal_future (1)
+# 5. CTV events — user (10) + internal_future (1)
 # -------------------------------------------------------------------
 
 _CTV_USER_EVENTS: tuple = (
@@ -1614,7 +1662,9 @@ _CTV_USER_EVENTS: tuple = (
         default_channels=("browser",),
         priority=60,
         dedup_key_template="ctv:claim:${claim_id}:submitted",
-        link_strategy="/admin/collaborators/claims/${claim_id}",
+        # S9 bản 3: the claim tab of the collaborators page is local state and
+        # does not read the URL (``CollaboratorsClient.tsx``) ⇒ the page itself.
+        link_strategy="/admin/collaborators",
         # Sensitive: contains lead/applicant/user/fee PII or targeted recipient
         privacy="sensitive",
     ),
@@ -1636,7 +1686,8 @@ _CTV_USER_EVENTS: tuple = (
         default_channels=("browser", "email"),
         priority=50,
         dedup_key_template="ctv:claim:${claim_id}:approved",
-        link_strategy="/ctv/claims",
+        # S9 bản 3: ``/ctv/claims`` is not a page — the CTV dashboard is ``/ctv``.
+        link_strategy="/ctv",
         # Sensitive: contains lead/applicant/user/fee PII or targeted recipient
         privacy="sensitive",
     ),
@@ -1659,7 +1710,7 @@ _CTV_USER_EVENTS: tuple = (
         default_channels=("browser", "email"),
         priority=50,
         dedup_key_template="ctv:claim:${claim_id}:rejected",
-        link_strategy="/ctv/claims",
+        link_strategy="/ctv",
         # Sensitive: contains lead/applicant/user/fee PII or targeted recipient
         privacy="sensitive",
     ),
@@ -1679,6 +1730,8 @@ _CTV_USER_EVENTS: tuple = (
         default_channels=("browser", "email"),
         priority=30,
         dedup_key_template="ctv:${collaborator_id}:approved",
+        # Owner 10-12-2026 (~22:35, câu hỏi bàn giao H1): tin "CTV được duyệt" trỏ trang CTV chính.
+        link_strategy="/ctv",
         # Sensitive: contains lead/applicant/user/fee PII or targeted recipient
         privacy="sensitive",
     ),
@@ -1699,6 +1752,8 @@ _CTV_USER_EVENTS: tuple = (
         default_channels=("browser", "email"),
         priority=20,
         dedup_key_template="ctv:${collaborator_id}:suspended",
+        # Owner 10-12-2026 (~22:35): tin "CTV bị đình chỉ" KHÔNG liên kết — viết tường minh để không ai "bổ sung" ``/ctv``.
+        link_strategy=None,
         # Sensitive: contains lead/applicant/user/fee PII or targeted recipient
         privacy="sensitive",
     ),
@@ -1719,7 +1774,7 @@ _CTV_USER_EVENTS: tuple = (
         default_channels=("browser", "email"),
         priority=30,
         dedup_key_template="ctv:commission:${commission_id}:created",
-        link_strategy="/ctv/commissions",
+        link_strategy="/ctv",
         # Sensitive: contains lead/applicant/user/fee PII or targeted recipient
         privacy="sensitive",
     ),
@@ -1739,7 +1794,7 @@ _CTV_USER_EVENTS: tuple = (
         default_channels=("browser", "email"),
         priority=35,
         dedup_key_template="ctv:attribution:${lead_id}:expiring",
-        link_strategy="/ctv/leads",
+        link_strategy="/ctv",
         # Sensitive: contains lead/applicant/user/fee PII or targeted recipient
         privacy="sensitive",
     ),
@@ -1758,7 +1813,7 @@ _CTV_USER_EVENTS: tuple = (
         default_channels=("browser", "email"),
         priority=40,
         dedup_key_template="ctv:attribution:${lead_id}:expired",
-        link_strategy="/ctv/leads",
+        link_strategy="/ctv",
         # Sensitive: contains lead/applicant/user/fee PII or targeted recipient
         privacy="sensitive",
     ),
@@ -1783,6 +1838,37 @@ _CTV_USER_EVENTS: tuple = (
         # Sensitive: contains lead/applicant/user/fee PII or targeted recipient
         privacy="sensitive",
     ),
+    # H1 (gói "Cán bộ và CTV", owner 10-12-2026): báo người duyệt khi có CTV
+    # MỚI chờ duyệt — câu 1 chỉ trong phần mềm, câu 2 chỉ đề xuất mới, câu 3 B
+    # (Cán bộ đề xuất + tự đăng ký công khai; Quản lý / Admin tạo thì không).
+    EventDefinition(
+        event=SystemEvents.CTV_PROPOSED,
+        category="ctv",
+        display_name="Có đề xuất CTV mới chờ duyệt",
+        description="Khi Cán bộ đề xuất hoặc một người tự đăng ký làm CTV — gửi người duyệt được CTV ấy",
+        variables=(
+            _var("collaborator_id", "integer", "ID CTV"),
+            _var("collaborator_code", "string", "Mã CTV"),
+            _var("collaborator_name", "string", "Tên CTV"),
+            _var("unit_id", "integer", "ID đơn vị của CTV"),
+            _var("source", "string", "Nguồn: officer_proposal / self_registration"),
+            _var("proposer_label", "string", "Người đề xuất (tên Cán bộ, hoặc câu tự đăng ký)"),
+            _var("actor_id", "integer", "ID Cán bộ đề xuất (0 nếu tự đăng ký)", False),
+        ),
+        default_resolver="collaborator_approvers",
+        allowed_resolvers=_CTV_APPROVER_RESOLVERS,
+        default_channels=("browser",),
+        priority=40,
+        dedup_key_template="ctv_proposed:${collaborator_id}",
+        link_strategy="/admin/collaborators",
+        # Sensitive: họ tên CTV ⇒ chỉ tới phòng riêng của từng người nhận.
+        privacy="sensitive",
+        delivery_lock=DeliveryLock(
+            recipient_guard="collaborator_approvers",
+            channels=("browser",),
+        ),
+        domain_emit=False,
+    ),
 )
 
 _CTV_FUTURE_EVENTS: tuple = (
@@ -1803,7 +1889,7 @@ _CTV_FUTURE_EVENTS: tuple = (
         default_channels=("browser",),
         priority=80,
         dedup_key_template="ctv:lead:${lead_id}:converted:${new_status}",
-        link_strategy="/ctv/leads",
+        link_strategy="/ctv",
         notification_class="internal_future",
         # Sensitive: contains lead/applicant/user/fee PII or targeted recipient
         privacy="sensitive",
@@ -2243,6 +2329,9 @@ for _group in (
 ):
     for _defn in _group:
         assert _defn.event not in EVENT_CATALOG, f"Duplicate event: {_defn.event}"
+        if _defn.delivery_lock is not None and not isinstance(_defn.delivery_lock, DeliveryLock):
+            # H1: the dispatcher only honours real DeliveryLock instances.
+            raise TypeError(f"{_defn.event}: delivery_lock must be a DeliveryLock or None")
         EVENT_CATALOG[_defn.event] = _defn
 
 

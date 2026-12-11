@@ -175,6 +175,7 @@ EVENT_GROUP_MAPPING: Dict[SystemEvents, NotificationEventGroup] = {
     SystemEvents.CTV_ATTRIBUTION_EXPIRED: NotificationEventGroup.CTV,
     SystemEvents.CTV_COMMISSION_CREATED: NotificationEventGroup.CTV,
     SystemEvents.CTV_WEEKLY_SUMMARY: NotificationEventGroup.CTV,
+    SystemEvents.CTV_PROPOSED: NotificationEventGroup.CTV,
 }
 
 
