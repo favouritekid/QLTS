@@ -487,7 +487,6 @@ class SocketService {
    */
   private takeCompletion(state: HandshakeRecovery, completion: RefreshCompletion): boolean {
     if (completion.id === state.idAtAttempt) return false;
-    if (state.usedIds.has(completion.id)) return false;
     const originEpoch = state.origin.epoch.known ? state.origin.epoch.epoch : null;
     const sameEpoch =
       completion.epoch !== null && originEpoch !== null && completion.epoch === originEpoch;
