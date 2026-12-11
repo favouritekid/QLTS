@@ -393,7 +393,7 @@ class SocketService {
       // sang /session-refresh) ⇒ chỉ socket HIỆN TẠI được bật. Thông báo muộn của
       // socket CŨ mà bật hộ thì lần cắt KHÔNG báo trước của socket hiện tại (có
       // thể là thu hồi phiên) bị nuốt.
-      if (target === this.socket) this.passwordChangeCut = true;
+      if (this.socket) this.passwordChangeCut = true;
       // Hai việc dưới GIỮ cho mọi socket, cũ hay mới — chúng SIẾT, không nới:
       // B2: socket này sắp bị cắt có chủ ý ⇒ phần tự lành không được nối lại
       // (chỉ chạm CHÍNH đối tượng này); máy chủ nói tài khoản phải đổi mật khẩu
