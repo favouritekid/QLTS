@@ -267,8 +267,14 @@ def _queue_ctv_proposed(db: AsyncSession, collaborator: models.Collaborator, pro
     async def _notify_approvers():
         from app.services.notification_dispatcher import safe_dispatch
 
-        # S4 bản 3: mọi đường hỏng = "mất tin, có log ERROR không PII" — ``loss_log_level="error"`` cho nhánh ngoại lệ lọt
-        # ra khỏi ``dispatch``; nhánh đọc người duyệt hỏng tự log ERROR ở resolver / lớp giao (fail-closed về tập rỗng).
+        # S4 bản 3 — tín hiệu khi tin hỏng. Lượt 3 (Codex H-7) sửa câu cũ "mọi đường hỏng = mất tin": KHÔNG phải mọi lỗi đều
+        # thành mất tin, và có đường dẫn tới TRÙNG tin.
+        # - Ngoại lệ lọt khỏi ``dispatch`` / ``commit`` / callback sau commit ⇒ ``safe_dispatch`` ghi MỘT dòng ERROR không chữ
+        #   lỗi (``loss_log_level="error"``). Thường là mất tin; ngoại lệ đến từ callback SAU commit thì tin đã nằm trong CSDL.
+        # - Đọc người duyệt hỏng ⇒ resolver / lớp giao tự log ERROR, tập rỗng (fail-closed) ⇒ 0 tin.
+        # - Bước dò trùng (``notification_dispatcher._apply_deduplication``, đường CŨ — giữ nguyên) nuốt lỗi của chính nó: chỉ
+        #   WARNING rồi trả NGUYÊN danh sách người nhận ⇒ nếu phiên còn dùng được, bước ghi đi tiếp KHÔNG dò trùng (trùng tin
+        #   nếu đã có tin cùng khoá). NỢ ghi ở bàn giao H1 lượt 3.
         await safe_dispatch(
             db=db,
             event=SystemEvents.CTV_PROPOSED,
