@@ -806,7 +806,6 @@ class SocketService {
     // Tab đã đăng xuất / đang chặn request.
     if (isApiLoggedOut()) return false;
     // Đang ở trang buộc đổi mật khẩu — cùng hàm phần tự lành dùng.
-    if (onForcedPasswordChangePage()) return false;
     // Bị CỐ Ý đóng ⇒ không nối; TRỪ khi lần đóng có chủ ý mới nhất là cắt tạm
     // ĐÃ XÁC NHẬN — vòng R10 ấy giữ quyền thử (kể cả khi lần thử của nó bị từ
     // chối tạm rồi hẹn lại qua `connect_error`).
