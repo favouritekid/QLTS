@@ -30,7 +30,7 @@ MENU_FORBIDDEN_BY_ROLE: Dict[str, Tuple[Tuple[str, str], ...]] = {
         ("Quy tắc thông báo", "/admin/notification-rules"),
         ("Mẫu thông báo", "/admin/notification-templates"),
         ("Luật phân bổ lead", "/admin/distribution"),
-        ("Nhật ký thao tác", "/admin/audit-logs"),
+        ("Kế hoạch trả góp", "/admin/installment-plans"),
     ),
     # Cộng tác viên — 4 mục: chỉ có ``/api/ctv/*`` + ``/api/profile``.
     "collaborator": (

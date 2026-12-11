@@ -143,6 +143,7 @@ const HREF_THAY: Record<string, string[]> = {
     "/admin/organization-tree",
     "/admin/users",
     "/admin/deleted-items",
+    "/admin/audit-logs",
   ],
   // Quản lý chưa gán đơn vị: máy chủ không trả "Lô duyệt giấy", "Văn bản Hội đồng".
   manager_no_unit: [
@@ -165,6 +166,7 @@ const HREF_THAY: Record<string, string[]> = {
     "/admin/organization-tree",
     "/admin/users",
     "/admin/deleted-items",
+    "/admin/audit-logs",
   ],
   // Cán bộ: máy chủ trả 8, lớp đường bỏ `/admin/collaborators`, `/admin/users` (cổng vào trang đẩy Cán bộ khỏi `/admin*`).
   officer: [
@@ -196,8 +198,8 @@ const HREF_THAY: Record<string, string[]> = {
  */
 const SO_MUC: Record<string, number> = {
   admin: 51,
-  manager: 21,
-  manager_no_unit: 19,
+  manager: 22,
+  manager_no_unit: 20,
   officer: 6,
   accountant: 8,
   collaborator: 1,
@@ -342,7 +344,7 @@ describe("F-L3b-3 — Thư ký: máy chủ trả bản chụp + /quota-tables ch
     const mong = [...HREF_THAY.manager]
     mong.splice(mong.indexOf("/reopen-requests") + 1, 0, "/quota-tables")
     expect(thay).toEqual(mong)
-    expect(thay).toHaveLength(22)
+    expect(thay).toHaveLength(23)
     expect(TAT_CA.find((i) => i.href === "/quota-tables")?.label).toBe("Bảng chỉ tiêu năm")
   })
 

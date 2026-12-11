@@ -116,6 +116,7 @@ MENU_SNAPSHOT_BY_ROLE: Dict[str, Dict[str, str]] = {
         "/admin/organization-tree": "cây tổ chức",
         "/admin/users": "người dùng (phạm vi đơn vị)",
         "/admin/deleted-items": "mục đã xoá",
+        "/admin/audit-logs": "nhật ký kiểm toán",
     },
     # [SUY từ mã, CHỜ OWNER XÁC NHẬN] — dòng "manager" TRỪ hai mục có cổng đòi đơn vị: lô duyệt giấy
     # (``require_bulk_verify_reviewer``) và văn bản Hội đồng (``get_council_document_scope``). Cổng phạm vi bảng điều khiển trả
@@ -140,6 +141,7 @@ MENU_SNAPSHOT_BY_ROLE: Dict[str, Dict[str, str]] = {
         "/admin/organization-tree": "cây tổ chức",
         "/admin/users": "người dùng",
         "/admin/deleted-items": "mục đã xoá",
+        "/admin/audit-logs": "nhật ký kiểm toán",
     },
     "officer": {
         "/dashboard/officer": "hiệu suất tuyển sinh (cá nhân)",
