@@ -630,7 +630,7 @@ class SocketService {
     //     khi chưa có hẹn nào (đang chờ lần làm mới ở bước 6 cũng tính là có).
     //     Đã có hẹn thì thôi: KHÔNG huỷ hẹn để thử ngay. Một thông báo từ tab
     //     khác tới mọi tab cùng lúc; thử ngay là các tab dồn vào một nhịp.
-    if (source !== "timer") {
+    if (source !== "timer" && source !== "connect-call") {
       if (state.timer || state.waitingForRefresh) return;
       this.scheduleHandshakeAttempt(
         state,
