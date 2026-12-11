@@ -653,7 +653,6 @@ class SocketService {
       }
       state.waitingForRefresh = false;
       if (this.handshakeRecovery !== state) return;
-      return this.tryHandshakeRecovery(source);
     }
     // 7. Thử: chụp `id` mới nhất NGAY TRƯỚC khi nối, rồi nối lại CHÍNH đối
     //    tượng cũ — không `io()`, không đăng ký lại listener.
