@@ -4372,8 +4372,11 @@ async def test_revoke_all_by_pre_rotation_token_is_401_and_revokes_nothing(
 # Cả hai dùng CHUNG `deps.get_current_session` (r_jti của access token đã xác
 # thực), không còn tự giải mã cookie refresh. Hành vi khi KHÔNG xác định được
 # phiên là RIÊNG từng thao tác:
-#   * secure-account: thu hồi TOÀN BỘ phiên (kể cả phiên này), xoá cookie xác
-#     thực, trả `relogin_required=true` — bảo mật tài khoản không được bỏ dở.
+#   * secure-account: thu hồi TOÀN BỘ phiên (kể cả phiên này), trả
+#     `relogin_required=true` — bảo mật tài khoản không được bỏ dở. Gói socket
+#     việc 1 lượt 3 (owner 12-12-2026): phản hồi KHÔNG xoá cookie (phản hồi về
+#     muộn sẽ xoá cookie của lần đăng nhập mới hơn ở tab khác); giao diện xoá
+#     qua lối `force_login` có kiểm phiên.
 #   * MFA-enable: 401 TRƯỚC mọi thay đổi CSDL/Redis — `enable_mfa` với
 #     `current_session_id=None` bật MFA mà KHÔNG thu hồi phiên nào.
 # -----------------------------------------------------------------------------
@@ -4465,7 +4468,7 @@ async def test_secure_account_unresolved_session_revokes_every_session(
 async def test_secure_account_unresolved_session_forces_relogin(
     client, app_instance, regular_user_in_db
 ):
-    """Không xác định được phiên ⇒ báo `relogin_required` VÀ xoá cookie xác thực."""
+    """Không xác định được phiên ⇒ báo `relogin_required` (giao diện tự đưa về đăng nhập)."""
     user = regular_user_in_db
     p = await _hai_phien_song(client, user)
     login_id = await _login_id_moi_nhat(user["id"])
@@ -4474,10 +4477,40 @@ async def test_secure_account_unresolved_session_forces_relogin(
         res = await _secure_account(client, {"access_token": p["access_a"]}, login_id)
 
     assert res.status_code == 200, res.text
-    bao = res.json().get("relogin_required")
+    assert res.json().get("relogin_required") is True, (
+        f"chưa buộc đăng nhập lại: {res.json()}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_secure_account_relogin_response_does_not_delete_auth_cookies(
+    client, app_instance, regular_user_in_db
+):
+    """Gói socket việc 1 lượt 3 (owner 12-12-2026): phản hồi `relogin_required`
+    KHÔNG có `Set-Cookie` xoá `access_token` / `refresh_token`.
+
+    `Set-Cookie` được trình duyệt áp lúc phản hồi VỀ: phản hồi của phiên A về
+    muộn, sau khi tab khác đã đăng nhập phiên B, sẽ xoá cookie của B. Phần "vẫn
+    thu hồi MỌI phiên" ghi kèm làm tiền đề — để ca này không xanh nhờ một nhánh
+    khác (vd không vào nhánh relogin); bất biến được canh là KHÔNG xoá cookie.
+    """
+    user = regular_user_in_db
+    p = await _hai_phien_song(client, user)
+    login_id = await _login_id_moi_nhat(user["id"])
+
+    with _phien_khong_xac_dinh(app_instance):
+        res = await _secure_account(client, {"access_token": p["access_a"]}, login_id)
+
+    assert res.status_code == 200, res.text
+    assert res.json().get("relogin_required") is True, (
+        f"tiền đề: phải vào nhánh relogin_required — {res.json()}"
+    )
+    assert await _live_session_jtis(user["id"]) == [], (
+        "tiền đề: nhánh relogin_required vẫn phải thu hồi MỌI phiên"
+    )
     xoa = {t: _cookie_bi_xoa(res, t) for t in ("access_token", "refresh_token")}
-    assert bao is True and all(xoa.values()), (
-        f"chưa buộc đăng nhập lại: relogin_required={bao}, cookie bị xoá={xoa}"
+    assert not any(xoa.values()), (
+        f"phản hồi relogin_required còn xoá cookie xác thực: {xoa}"
     )
 
 
