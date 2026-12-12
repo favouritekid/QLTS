@@ -239,7 +239,7 @@ export function useAdminUpdateUser(userId: number) {
       // xảy ra với `onMutate` ở trên) ⇒ bản không dấu ⇒ cổng không chép, bộ đệm vẫn hiện bản mới.
       const currentUser = queryClient.getQueryData<User>(AUTH_ME_QUERY_KEY);
       if (currentUser && currentUser.id === updatedUser.id) {
-        queryClient.setQueryData(AUTH_ME_QUERY_KEY, sent ? stampSessionUser(updatedUser, sent.sentStamp) : updatedUser);
+        queryClient.setQueryData(AUTH_ME_QUERY_KEY, sent ? stampSessionUser(updatedUser, captureSessionStamp()) : updatedUser);
       }
 
       // (4) Optional: Still invalidate statistics (they may need recalculation)
