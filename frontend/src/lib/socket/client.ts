@@ -836,6 +836,7 @@ class SocketService {
     const timer = setTimeout(() => {
       try {
         if (!this.mayRealtimeRetry(target, origin)) return;
+        this.realtimeRetryAllowed.delete(target);
         target.connect();
       } finally {
         // Q-1 (Codex rà phần chênh lần 3): xoá tham chiếu dùng chung SAU phép
