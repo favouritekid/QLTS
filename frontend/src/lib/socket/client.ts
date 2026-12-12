@@ -483,7 +483,7 @@ class SocketService {
       // bên trong vốn không bao giờ cho điều hướng ⇒ không tạo lệnh nào.
       if (!origin) return;
       navigateUnlessSecureAccountPending(origin, () => {
-        if (this.eventBelongsToCurrentSession(target, origin, { evenIfReplaced: true })) {
+        if (!isStaleSessionStamp({ ...origin, generation: captureSessionStamp().generation })) {
           goToForcedPasswordChange();
         }
       });
