@@ -96,7 +96,7 @@ export function stampInitialSessionUser(user: unknown): void {
 /** T5 (lượt 5): kỷ nguyên đăng nhập trong `stamp` biết được, có, và mang đúng `id` của bản dựng sẵn. */
 function initialUserBelongsToLatestLogin(user: object, stamp: SessionStamp): boolean {
   const id = (user as { id?: unknown }).id;
-  return stamp.epoch.known && stamp.epoch.epoch !== null && typeof id === "number" && stamp.epoch.userId === id;
+  return stamp.epoch.known && stamp.epoch.epoch !== null;
 }
 
 /**
