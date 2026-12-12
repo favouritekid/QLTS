@@ -1178,6 +1178,7 @@ class SocketService {
    * nhưng không bao giờ gỡ handler NỘI BỘ của dịch vụ (`setupEventListeners`).
    */
   off(event: string, listener?: RealtimeListener) {
+    if (listener === undefined) this.socket?.off(event);
     const registered = this.listenerRegistry.get(event);
     if (!registered) return;
     const removed =
