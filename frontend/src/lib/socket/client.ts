@@ -952,7 +952,6 @@ class SocketService {
       // `this.socket` lúc chạy. Phản hồi được đối chiếu với hai thứ này.
       // Q-1: kiểm helper TRƯỚC khi gửi — phiên đã đổi (tab khác đăng nhập, React
       // chưa kịp dọn socket cũ) ⇒ không gửi `revalidate_auth` cho phiên cũ.
-      if (!this.eventBelongsToCurrentSession(target, origin)) return;
       if (target.connected) {
         // P-2 / Q-3: số lần cố ý đóng của đối tượng này LÚC GỬI.
         const closesAtSend = this.deliberateCloseCount(target);
