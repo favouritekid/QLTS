@@ -118,7 +118,7 @@ const serverAuthGeneration = () => 0;
  * máy chủ đã cắt socket và tab rời trang ngay sau đó.
  */
 function realtimeAllowed(isAuthenticated: boolean): boolean {
-  return isAuthenticated && !isApiLoggedOut();
+  return !isApiLoggedOut();
 }
 
 /**
