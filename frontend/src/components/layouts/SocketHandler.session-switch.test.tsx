@@ -92,9 +92,16 @@ const kho = vi.hoisted(() => {
 })
 vi.mock("socket.io-client", () => ({ io: vi.fn(() => kho.tao()) }))
 
+// Hàm / đối tượng giả phải CỐ ĐỊNH giữa các lần vẽ (như hook thật trả callback ổn định). Trả đối tượng MỚI mỗi lần vẽ
+// làm effect listener nghiệp vụ chạy lại ở MỌI lần vẽ ⇒ nó luôn bám socket hiện tại dù phụ thuộc sai, và che mất bản
+// phá "listener theo boolean" (sk5-m2: CI run đầu xanh Q4-dt vì đúng lý do này).
+const thongBaoGia = vi.hoisted(() => ({
+  them: () => undefined,
+  danhDauDoc: { mutate: () => undefined },
+}))
 vi.mock("@/hooks/useNotifications", () => ({
-  useAddNotification: () => () => undefined,
-  useMarkAsRead: () => ({ mutate: () => undefined }),
+  useAddNotification: () => thongBaoGia.them,
+  useMarkAsRead: () => thongBaoGia.danhDauDoc,
 }))
 
 vi.mock("@/hooks/useNotificationPreferences", () => ({

@@ -1457,9 +1457,12 @@ describe("Q-5 lượt 3 — sự kiện của phiên cũ huỷ lượt hồi NGA
       const warn = vi.spyOn(console, "warn");
       tuChoi();
       expect(daHenHoi(warn), "tiền đề: lượt hồi đã được hẹn").toBe(true);
+      sf.writeNewLoginEpoch(2);
+      // Đếm hẹn giờ SAU lần ghi kỷ nguyên: jsdom tự hẹn một việc của chính nó khi
+      // ghi localStorage (đo ở CI run 48907032366: 1 → 2 ngay sau lần ghi, không
+      // phải mã của dịch vụ). Đếm trước lần ghi thì ca đỏ dù lượt hồi đã bị huỷ.
       const henTruoc = vi.getTimerCount();
       expect(henTruoc, "tiền đề: có hẹn giờ của lượt hồi").toBeGreaterThanOrEqual(1);
-      sf.writeNewLoginEpoch(2);
       const go = vi.spyOn(window, "removeEventListener");
 
       phat(socketCu());
