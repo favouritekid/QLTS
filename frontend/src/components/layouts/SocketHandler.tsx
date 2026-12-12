@@ -384,8 +384,9 @@ export function SocketHandler() {
   // 2. Lắng nghe sự kiện — gắn vào ĐÚNG đối tượng `connectedSocket` (Q-4), không
   // đọc lại `socketService.getSocket()`: đối tượng đổi ⇒ cleanup gỡ khỏi đối
   // tượng cũ, thân effect gắn đúng MỘT lần lên đối tượng mới.
+  const isSocketConnected = connectedSocket !== null;
   useEffect(() => {
-    const socket = connectedSocket;
+    const socket = isSocketConnected ? socketService.getSocket() : null;
     if (!socket) {
       // Socket chưa sẵn sàng - effect sẽ chạy lại khi connectedSocket thay đổi
       console.log("[SocketHandler] Socket not ready, waiting...", {
@@ -1544,7 +1545,7 @@ export function SocketHandler() {
     };
     // Q-4: `connectedSocket` (đối tượng, không phải boolean) — listener đi theo ĐÚNG đối tượng đã kết nối
     // ✅ PERFORMANCE FIX: Added scheduleInvalidation for debounced cache updates
-  }, [isAuthenticated, connectedSocket, addNotification, markAsRead, preferences, queryClient, scheduleInvalidation, user]);
+  }, [isAuthenticated, isSocketConnected, addNotification, markAsRead, preferences, queryClient, scheduleInvalidation, user]);
 
   return null; // Không render gì cả
 }
