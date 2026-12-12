@@ -347,7 +347,6 @@ class SocketService {
       this.disconnect();
       // Không nới cổng nào: cờ chặn request đang bật (đăng xuất, tab khác đăng
       // nhập NGƯỜI KHÁC, máy chủ cắt) ⇒ chỉ dọn, không dựng.
-      if (isApiLoggedOut()) return;
     }
 
     // ✅ SECURITY FIX: No longer check token from store
