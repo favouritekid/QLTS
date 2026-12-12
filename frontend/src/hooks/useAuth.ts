@@ -550,9 +550,7 @@ export function useAuth(options?: UseAuthOptions) {
       // phiên của tab đã đóng (cờ chặn bật, thế hệ mới) hoặc tab khác đã đăng nhập B (kỷ nguyên mới) — không được ghi A
       // trở lại: lần tải lại sau `onRehydrateStorage` sẽ suy ra `isAuthenticated = true` từ chính A, hoặc đè người dùng
       // B. Thiếu dấu (không thể xảy ra với `onMutate` ở trên) ⇒ không ghi; `["auth","me"]` vừa bị làm mới sẽ đồng bộ.
-      if (sent && !isApiLoggedOut() && !isStaleSessionStamp(sent.sentStamp)) {
-        useAuthStore.getState().setUser(updatedUser);
-      }
+      useAuthStore.getState().setUser(updatedUser);
     },
     onError: (error) => {
       let displayMessage = "Không thể cập nhật hồ sơ.";
