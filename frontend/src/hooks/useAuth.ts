@@ -304,7 +304,8 @@ export function useAuth(options?: UseAuthOptions) {
   });
 
   // Gói socket việc 1 lượt 4b (K2 — T5): mọi bản người dùng vào bộ đệm `/users/me` mang dấu phiên của lúc GỬI yêu cầu sinh
-  // ra nó (`lib/auth/session-user-stamp.ts`). Bản máy chủ dựng sẵn là của phiên lúc trang tải ⇒ đóng dấu MỘT lần ở đây.
+  // ra nó (`lib/auth/session-user-stamp.ts`). Bản máy chủ dựng sẵn được xét MỘT lần ở đây; lượt 5: chỉ đóng dấu khi lần đăng
+  // nhập gần nhất (kỷ nguyên dùng chung) là của đúng người trong bản ấy — B đăng nhập trước lần vẽ đầu ⇒ không đóng dấu.
   stampInitialSessionUser(options?.initialData);
 
   const {

@@ -481,6 +481,9 @@ class SocketService {
       // Lượt 4 (T3): lệnh mang dấu GỐC của socket = phiên sở hữu — chỉ yêu cầu
       // đang chờ của CHÍNH phiên ấy hoãn / bỏ được nó. Thiếu dấu gốc ⇒ phép kiểm
       // bên trong vốn không bao giờ cho điều hướng ⇒ không tạo lệnh nào.
+      //
+      // Lượt 5 (T3): yêu cầu của CÙNG phiên đã hỏng TRƯỚC khi lệnh này tới (kết
+      // cục chưa rõ) ⇒ lệnh chỉ chạy khi máy chủ còn nhận phiên.
       if (!origin) return;
       navigateUnlessSecureAccountPending(origin, () => {
         if (this.eventBelongsToCurrentSession(target, origin, { evenIfReplaced: true })) {

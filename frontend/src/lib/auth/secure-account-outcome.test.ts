@@ -1,17 +1,21 @@
 /**
  * Khoá hợp đồng FE của "Bảo mật tài khoản" (F38): backend trả
- * `relogin_required=true` khi đã thu hồi MỌI phiên và xoá cookie ⇒ FE phải đưa
- * người dùng tới trang đăng nhập (lối `force_login`), không tới trang cài đặt.
+ * `relogin_required=true` khi đã thu hồi MỌI phiên ⇒ FE phải đưa người dùng đi
+ * đăng nhập lại, không tới trang cài đặt. Lượt 5 (gói socket việc 1, owner chốt
+ * 12-12-2026, "để máy chủ kiểm cookie"): đích của nhánh `relogin` là route kiểm
+ * phiên (`SESSION_CHECK_PATH`) — máy chủ thấy cookie đã thu hồi thì đưa tới đăng
+ * nhập; ca đầu đổi lời khẳng định (cũ: `/login?force_login=true`).
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it, expect } from "vitest";
 import { secureAccountOutcome } from "./secure-account-outcome";
+import { SESSION_CHECK_PATH } from "./session-check-path";
 
 describe("secureAccountOutcome", () => {
-  it("relogin_required=true ⇒ tới /login?force_login=true, câu báo nói phải đăng nhập lại", () => {
+  it("relogin_required=true ⇒ tới route kiểm phiên (không còn force_login), câu báo nói phải đăng nhập lại", () => {
     const kq = secureAccountOutcome({ message: "x", sessions_revoked: 3, relogin_required: true });
-    expect(kq.next).toEqual({ kind: "relogin", url: "/login?force_login=true" });
+    expect(kq.next).toEqual({ kind: "relogin", url: SESSION_CHECK_PATH });
     expect(kq.message).toContain("đăng nhập");
     expect(kq.message).not.toContain("đổi mật khẩu");
   });

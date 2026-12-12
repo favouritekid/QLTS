@@ -11,8 +11,14 @@
  *
  * Bất biến nghiệm thu, đo ĐÚNG LÚC điều hướng (location giả ghi lại trạng thái
  * tại thời điểm `href` được gán), không phải sau:
- *  1. đích là `/login?force_login=true` — `/login` trần để proxy thấy
- *     `access_token` còn hạn và đẩy ngược về dashboard (triệu chứng F127);
+ *  1. đích KHÔNG phải `/login` trần — proxy thấy `access_token` còn hạn và đẩy
+ *     ngược về dashboard (triệu chứng F127). Lượt 5 (gói socket việc 1, owner
+ *     chốt 12-12-2026, "Chọn 1 — để máy chủ kiểm cookie"): đích là route kiểm
+ *     phiên (`SESSION_CHECK_PATH`) — máy chủ gọi `/users/me` bằng cookie lúc ấy;
+ *     cookie đã thu hồi ⇒ `/session-refresh` ⇒ lối xoá cookie hiện có (đo ở
+ *     `lib/auth/session-check-path.wiring.test.ts`). Trước lượt 5:
+ *     `/login?force_login=true` (và `/` khi có lần đăng nhập khác) — mọi ca đổi
+ *     lời khẳng định sang `SESSION_CHECK_PATH`;
  *  2. store đã trống VÀ cờ chặn request đã bật — ngay khi nhận sự kiện, không
  *     đợi hết thời gian hiện toast.
  */
@@ -133,6 +139,7 @@ import {
 } from "@/lib/api/session-flags"
 import { handleLoginEpochStorageEvent } from "@/lib/auth/login-epoch-listener"
 import { LOGIN_PENDING_RECHECK_MS } from "@/lib/auth/delayed-force-login"
+import { SESSION_CHECK_PATH } from "@/lib/auth/session-check-path"
 import { acquireLoginHold } from "@/lib/api/refresh-coordination/login-hold"
 import { resetJournalStorageForTest } from "@/lib/api/refresh-coordination/storage"
 import { installWebLocks, removeIdb, removeWebLocks } from "@/lib/api/refresh-coordination/test-harness"
@@ -203,7 +210,7 @@ async function phat(event: string, payload: unknown) {
 }
 
 /**
- * Lượt 3 (B): bước `force_login` của hẹn giờ nay hỏi khoá đăng nhập (bất đồng bộ) trước khi điều hướng ⇒ cho đồng hồ chạy
+ * Lượt 3 (B): bước rời trang của hẹn giờ nay hỏi khoá đăng nhập (bất đồng bộ) trước khi điều hướng ⇒ cho đồng hồ chạy
  * kèm mọi việc bất đồng bộ giữa các hẹn giờ (`advanceTimersByTimeAsync`), không chỉ một nhịp vi tác vụ như trước.
  */
 async function choQua(ms: number) {
@@ -262,7 +269,7 @@ describe("SocketHandler · thu hồi phiên ⇒ đăng xuất thật (F127 hư�
   )
 
   it.each(THU_HOI)(
-    "%s: điều hướng ĐÚNG MỘT lần tới /login?force_login=true, lúc đó store trống + đã chặn request",
+    "%s: điều hướng ĐÚNG MỘT lần tới route kiểm phiên, lúc đó store trống + đã chặn request",
     async (_ten, event, payload) => {
       dangNhapVoi({ id: 25, username: "officer1", role: "officer" })
       await renderVaKetNoi()
@@ -272,9 +279,9 @@ describe("SocketHandler · thu hồi phiên ⇒ đăng xuất thật (F127 hư�
 
       expect(dieuHuong).toHaveLength(1)
       const [luot] = dieuHuong
-      // So NGUYÊN chuỗi: `/login` trần, hoặc thêm `reason` mà mất
-      // `force_login`, đều là đúng triệu chứng F127.
-      expect(luot.href).toBe("/login?force_login=true")
+      // So NGUYÊN chuỗi: `/login` trần là đúng triệu chứng F127; lượt 5 —
+      // không còn `force_login`, máy chủ kiểm cookie ở route kiểm phiên.
+      expect(luot.href).toBe(SESSION_CHECK_PATH)
       expect(luot.userLucDo).toBeNull()
       expect(luot.daChanRequestLucDo).toBe(true)
     },
@@ -330,7 +337,7 @@ describe("SocketHandler · `user_deactivated` chỉ tác động lên ĐÚNG tà
     expect(dieuHuong).toHaveLength(0)
   })
 
-  it("chính người bị khoá: dọn state ngay, rồi /login?force_login=true", async () => {
+  it("chính người bị khoá: dọn state ngay, rồi tới route kiểm phiên", async () => {
     dangNhapVoi({ id: 7, username: "officer7", role: "officer" })
     await renderVaKetNoi()
 
@@ -350,7 +357,7 @@ describe("SocketHandler · `user_deactivated` chỉ tác động lên ĐÚNG tà
     await choQua(USER_DEACTIVATED_REDIRECT_DELAY_MS)
 
     expect(dieuHuong).toHaveLength(1)
-    expect(dieuHuong[0].href).toBe("/login?force_login=true")
+    expect(dieuHuong[0].href).toBe(SESSION_CHECK_PATH)
     expect(dieuHuong[0].userLucDo).toBeNull()
     expect(dieuHuong[0].daChanRequestLucDo).toBe(true)
   })
@@ -463,7 +470,7 @@ describe("SocketHandler · `user_deactivated` — ca biên của phép lọc (R1
     expect(tabAdmin.useAuthStore.getState().isAuthenticated).toBe(true)
     // Đúng MỘT lần điều hướng — của tab đích.
     expect(dieuHuong).toHaveLength(1)
-    expect(dieuHuong[0].href).toBe("/login?force_login=true")
+    expect(dieuHuong[0].href).toBe(SESSION_CHECK_PATH)
     // Đúng MỘT toast khoá — của tab đích.
     expect(goiToast.filter((t) => t.loai === "error")).toHaveLength(1)
   })
@@ -481,6 +488,10 @@ describe("SocketHandler · `user_deactivated` — ca biên của phép lọc (R1
  *     chủ": tab nhận phiên B, không xoá cookie của B);
  *  3. thế hệ đổi mà không có bằng chứng ấy (lần dọn mới hơn trong chính tab) ⇒ không làm gì;
  *  4. còn lại ⇒ `force_login`.
+ * Lượt 5 (owner 12-12-2026): luật 2 và luật 4 cùng một đích — route kiểm phiên (`SESSION_CHECK_PATH`); hẹn giờ không còn
+ * lối xoá cookie. Ca DX-B-* và DX-dang-dang-nhap: `["/"]` ⇒ `[SESSION_CHECK_PATH]`; DX-doi-chung, DX-hai-su-kien:
+ * `/login?force_login=true` ⇒ `SESSION_CHECK_PATH`. Các ca "không điều hướng gì cả" (DX-cung-tab, DX-co-tat) giữ nguyên —
+ * owner: "đã đăng nhập lại ngay trong tab và hẹn giờ phải tự bỏ, vẫn giữ nguyên trang họ đang dùng".
  *
  * Owner đòi chạy đủ HAI độ trễ: 1,5 s (`force_logout_*`, bảng `THU_HOI`) và 3 s (`user_deactivated` của CHÍNH người đang
  * đăng nhập). Mỗi ca canh MỘT bất biến; tiền đề trong ca ghim đúng biến số được đổi (thế hệ / kỷ nguyên / cờ chặn) để ca
@@ -565,7 +576,7 @@ describe("SocketHandler · lệnh đăng xuất chạy trễ không xoá phiên 
   }
 
   it.each(LUOT_THU_HOI)(
-    "$ten · DX-B-cung: tab khác đăng nhập B CÙNG tài khoản, tab này CHƯA xử lý `storage` ⇒ tải lại / đúng một lần, không force_login",
+    "$ten · DX-B-cung: tab khác đăng nhập B CÙNG tài khoản, tab này CHƯA xử lý `storage` ⇒ tới route kiểm phiên đúng một lần",
     async (luot) => {
       const kyNguyenA = await thuHoiRoiChoGiuaHan(luot)
       const theHeTruoc = getAuthGeneration()
@@ -579,13 +590,13 @@ describe("SocketHandler · lệnh đăng xuất chạy trễ không xoá phiên 
 
       await choQua(luot.treMs)
 
-      // Đúng MỘT lần rời trang, và lần ấy là tải lại `/` — không lần nào `force_login`.
-      expect(dieuHuong.map((l) => l.href)).toEqual(["/"])
+      // Đúng MỘT lần rời trang, tới route kiểm phiên (máy chủ thấy cookie của B, tab nhận phiên B).
+      expect(dieuHuong.map((l) => l.href)).toEqual([SESSION_CHECK_PATH])
     },
   )
 
   it.each(LUOT_THU_HOI)(
-    "$ten · DX-B-khac: tab khác đăng nhập B KHÁC tài khoản, tab này CHƯA xử lý `storage` ⇒ tải lại / đúng một lần, không force_login",
+    "$ten · DX-B-khac: tab khác đăng nhập B KHÁC tài khoản, tab này CHƯA xử lý `storage` ⇒ tới route kiểm phiên đúng một lần",
     async (luot) => {
       const kyNguyenA = await thuHoiRoiChoGiuaHan(luot)
       const theHeTruoc = getAuthGeneration()
@@ -601,13 +612,13 @@ describe("SocketHandler · lệnh đăng xuất chạy trễ không xoá phiên 
 
       await choQua(luot.treMs)
 
-      // Đúng MỘT lần rời trang, và lần ấy là tải lại `/` — không lần nào `force_login`.
-      expect(dieuHuong.map((l) => l.href)).toEqual(["/"])
+      // Đúng MỘT lần rời trang, tới route kiểm phiên (máy chủ thấy cookie của B, tab nhận phiên B).
+      expect(dieuHuong.map((l) => l.href)).toEqual([SESSION_CHECK_PATH])
     },
   )
 
   it.each(LUOT_THU_HOI)(
-    "$ten · DX-B-storage: tab khác đăng nhập B CÙNG tài khoản, tab này ĐÃ xử lý `storage` ⇒ tải lại / đúng một lần, không force_login",
+    "$ten · DX-B-storage: tab khác đăng nhập B CÙNG tài khoản, tab này ĐÃ xử lý `storage` ⇒ tới route kiểm phiên đúng một lần",
     async (luot) => {
       const kyNguyenA = await thuHoiRoiChoGiuaHan(luot)
 
@@ -632,8 +643,8 @@ describe("SocketHandler · lệnh đăng xuất chạy trễ không xoá phiên 
 
       await choQua(luot.treMs)
 
-      // Lần tải lại duy nhất là của hẹn giờ (listener đã được ghim 0 lần ở trên) — không lần nào `force_login`.
-      expect(dieuHuong.map((l) => l.href)).toEqual(["/"])
+      // Lần rời trang duy nhất là của hẹn giờ (listener đã được ghim 0 lần ở trên), tới route kiểm phiên.
+      expect(dieuHuong.map((l) => l.href)).toEqual([SESSION_CHECK_PATH])
     },
   )
 
@@ -659,7 +670,7 @@ describe("SocketHandler · lệnh đăng xuất chạy trễ không xoá phiên 
 
       await choQua(luot.treMs)
 
-      // Không tải lại `/` (cắt ngang người vừa đăng nhập), không `force_login` (xoá phiên vừa mở).
+      // Không rời trang (cắt ngang người vừa đăng nhập) — owner lượt 5: "vẫn giữ nguyên trang họ đang dùng".
       expect(dieuHuong).toHaveLength(0)
     },
   )
@@ -684,7 +695,7 @@ describe("SocketHandler · lệnh đăng xuất chạy trễ không xoá phiên 
   )
 
   it.each(LUOT_THU_HOI)(
-    "$ten · DX-doi-chung: không có lần đăng nhập mới ⇒ qua hạn điều hướng ĐÚNG MỘT lần tới /login?force_login=true",
+    "$ten · DX-doi-chung: không có lần đăng nhập mới ⇒ qua hạn điều hướng ĐÚNG MỘT lần tới route kiểm phiên",
     async (luot) => {
       // Cùng khung với các ca trên (kỷ nguyên A, kiểm tại giữa quãng trễ) — chứng minh các ca "0 lần điều hướng" ở trên
       // xanh vì kịch bản đăng nhập mới, không vì khung tự làm dấu phiên thành cũ.
@@ -693,12 +704,12 @@ describe("SocketHandler · lệnh đăng xuất chạy trễ không xoá phiên 
       await choQua(luot.treMs)
 
       expect(dieuHuong).toHaveLength(1)
-      expect(dieuHuong[0].href).toBe("/login?force_login=true")
+      expect(dieuHuong[0].href).toBe(SESSION_CHECK_PATH)
     },
   )
 
   it.each(HAI_SU_KIEN)(
-    "$ten · DX-hai-su-kien: hai sự kiện thu hồi liên tiếp, không đăng nhập mới ⇒ force_login ĐÚNG MỘT lần, ngay tại hạn của lệnh MỚI; hạn của lệnh CŨ không thêm gì",
+    "$ten · DX-hai-su-kien: hai sự kiện thu hồi liên tiếp, không đăng nhập mới ⇒ rời trang ĐÚNG MỘT lần, ngay tại hạn của lệnh MỚI; hạn của lệnh CŨ không thêm gì",
     async ({ dau, sau, treDau, treSau }) => {
       // Lượt 3 (E — Codex Q-4): kiểm TẠI hạn của từng lệnh. Chỉ đếm tổng sau cả hai hạn thì bản lỗi "chỉ hẹn giờ CŨ điều
       // hướng" (rời trang ở 3 s thay vì 1,5 s) vẫn ra tổng bằng một. Hai lệnh cùng độ trễ thì hai hạn trùng nhau — ở đó chỉ
@@ -729,15 +740,13 @@ describe("SocketHandler · lệnh đăng xuất chạy trễ không xoá phiên 
       await choQua(1)
       expect(
         dieuHuong.map((l) => l.href),
-        "tại hạn của lệnh MỚI: đúng một force_login (hẹn giờ của lệnh mới điều hướng)",
-      ).toEqual(["/login?force_login=true"])
+        "tại hạn của lệnh MỚI: đúng một lần rời trang (hẹn giờ của lệnh mới điều hướng)",
+      ).toEqual([SESSION_CHECK_PATH])
 
       await choQua(treDau - treSau + 1)
-      // Hẹn giờ của lần dọn thứ nhất rơi vào luật 3 (thế hệ đổi, không có lần đăng nhập khác) ⇒ không làm gì. Nếu nó tải
-      // lại `/` thì ngoài đời trang rời đi trước khi hẹn giờ sau kịp `force_login` ⇒ cookie phiên đã thu hồi còn nguyên
-      // (F127 quay lại).
+      // Hẹn giờ của lần dọn thứ nhất rơi vào luật 3 (lần dọn mới hơn đã tiếp quản) ⇒ không làm gì — không rời trang lần hai.
       expect(dieuHuong.map((l) => l.href), "qua hạn của lệnh CŨ: không thêm lần rời trang nào").toEqual([
-        "/login?force_login=true",
+        SESSION_CHECK_PATH,
       ])
     },
   )
@@ -760,7 +769,7 @@ describe("SocketHandler · lệnh đăng xuất chạy trễ không xoá phiên 
     })
 
     it.each(LUOT_THU_HOI)(
-      "$ten · tới hạn khi khoá còn giữ ⇒ KHÔNG force_login; ghi kỷ nguyên B xong ⇒ tải lại / đúng một lần",
+      "$ten · tới hạn khi khoá còn giữ ⇒ chưa rời trang; ghi kỷ nguyên B xong ⇒ tới route kiểm phiên đúng một lần",
       async (luot) => {
         const kyNguyenA = await thuHoiRoiChoGiuaHan(luot)
 
@@ -769,7 +778,7 @@ describe("SocketHandler · lệnh đăng xuất chạy trễ không xoá phiên 
 
         await choQua(luot.treMs)
         expect(readLoginEpoch(), "tiền đề: kỷ nguyên B CHƯA ghi — vẫn là A").toBe(kyNguyenA)
-        expect(dieuHuong, "qua hạn mà khoá còn giữ: không force_login, chưa rời trang").toHaveLength(0)
+        expect(dieuHuong, "qua hạn mà khoá còn giữ: chưa rời trang").toHaveLength(0)
 
         if (giu.status === "held") {
           await act(async () => {
@@ -780,7 +789,7 @@ describe("SocketHandler · lệnh đăng xuất chạy trễ không xoá phiên 
 
         await choQua(LOGIN_PENDING_RECHECK_MS)
 
-        expect(dieuHuong.map((l) => l.href)).toEqual(["/"])
+        expect(dieuHuong.map((l) => l.href)).toEqual([SESSION_CHECK_PATH])
       },
     )
   })

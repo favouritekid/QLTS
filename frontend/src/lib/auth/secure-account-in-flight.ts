@@ -23,6 +23,17 @@
  *    hết phiên chung của API client (refresh 401 ⇒ `/login?force_login=true`) lo; lỗi tạm ⇒ tab ở lại trang Bảo mật (đã
  *    báo lỗi), request kế tiếp tự định tuyến (403 `PASSWORD_CHANGE_REQUIRED` ⇒ form; 401 ⇒ đăng nhập lại).
  *
+ * Lượt 5 (T3 — owner 12-12-2026, Codex rà phần chênh lần 9): "HTTP báo lỗi trước, lệnh socket đến sau vẫn phải kiểm phiên A
+ * trước khi mở form đổi mật khẩu." Lượt 4 chỉ xử lý thứ tự "lệnh socket tới TRƯỚC, phản hồi mất SAU" (lệnh đang hoãn);
+ * mất phản hồi lúc CHƯA có lệnh hoãn thì `settle("failed")` gỡ yêu cầu rồi QUÊN ⇒ lệnh tới sau đi thẳng tới form. Nay kết
+ * cục "chưa rõ" được NHỚ theo phiên (dấu lúc gửi, `unresolvedOwners`): lệnh socket tới sau của CÙNG phiên chỉ chạy khi máy
+ * chủ còn nhận phiên (`confirmSessionStillOpen`) — cùng một lối với lệnh hoãn (`runAfterConfirmingSession`). Một yêu cầu
+ * SAU đó thành công KHÔNG xoá dấu "chưa rõ" (cố ý): giá của việc giữ là một lần hỏi `/users/me` nữa; giá của việc xoá là
+ * phải chứng minh phản hồi thành công kia mới hơn lần thu hồi có thể đã xảy ra — không chứng minh được ở tab.
+ *
+ * Lượt 5 (T4): hẹn giờ đăng xuất trễ của socket hỏi `hasPendingSecureAccountRequestOf` — trang còn chờ phản hồi của CHÍNH
+ * phiên vừa dọn thì chưa rời trang (`lib/auth/delayed-force-login.ts`).
+ *
  * Tầng chủ sở hữu: tab gửi yêu cầu (phía giao diện). Máy chủ không đổi được thứ tự mà không nới F128 (cắt socket ngay khi
  * cờ đổi mật khẩu bật) hoặc biến lần cắt thành "cắt không báo trước" (đưa tab sang `/session-refresh`).
  *
@@ -43,6 +54,8 @@ interface DeferredNavigation {
 
 const pendingRequests = new Set<PendingRequest>();
 let deferredNavigation: DeferredNavigation | null = null;
+/** T3 (lượt 5): dấu lúc gửi của các yêu cầu kết thúc KHÔNG có câu trả lời (`failed`) — xem đầu tệp. */
+const unresolvedOwners: SessionStamp[] = [];
 
 /** Kết cục của MỘT yêu cầu: `failed` = không có phản hồi thành công (mạng, 4xx/5xx). */
 export type SecureAccountRequestOutcome = "succeeded" | "failed";
@@ -66,6 +79,32 @@ function hasPendingRequestOf(owner: SessionStamp): boolean {
   return false;
 }
 
+/**
+ * T4 (lượt 5): tab còn chờ phản hồi "Bảo mật tài khoản" của phiên mà `owner` nói tới không — cùng phép so phiên với lệnh
+ * hoãn (`sameSession`). Hẹn giờ đăng xuất trễ của socket hỏi bằng dấu chụp NGAY TRƯỚC bước dọn của nó.
+ */
+export function hasPendingSecureAccountRequestOf(owner: SessionStamp): boolean {
+  return hasPendingRequestOf(owner);
+}
+
+/** T3 (lượt 5): nhớ kết cục "chưa rõ" của phiên `owner`. Dấu đã cũ (phiên ấy không còn là phiên của tab) thì bỏ. */
+function rememberUnresolvedOutcome(owner: SessionStamp): void {
+  forgetStaleUnresolvedOutcomes();
+  unresolvedOwners.push(owner);
+}
+
+function forgetStaleUnresolvedOutcomes(): void {
+  for (let i = unresolvedOwners.length - 1; i >= 0; i--) {
+    if (isStaleSessionStamp(unresolvedOwners[i])) unresolvedOwners.splice(i, 1);
+  }
+}
+
+/** T3 (lượt 5): phiên của `owner` có yêu cầu nào kết thúc mà máy chủ chưa trả lời không. */
+function hasUnresolvedOutcomeOf(owner: SessionStamp): boolean {
+  forgetStaleUnresolvedOutcomes();
+  return unresolvedOwners.some((unresolved) => sameSession(unresolved, owner));
+}
+
 /** Mất phản hồi: chỉ đưa tới form khi máy chủ còn nhận phiên này. Lệnh tự kiểm lại phiên của nó lúc chạy. */
 async function runAfterConfirmingSession(deferred: DeferredNavigation): Promise<void> {
   if (!(await confirmSessionStillOpen())) return;
@@ -79,6 +118,9 @@ async function runAfterConfirmingSession(deferred: DeferredNavigation): Promise<
  *    kiểm lại phiên, `startSecureAccountPasswordChange`); thu hồi cả phiên này ⇒ dọn phiên + hẹn giờ đăng nhập lại;
  *  - `failed`: không có câu trả lời nào ⇒ hỏi máy chủ phiên còn sống không, còn ⇒ chạy lệnh (xem đầu tệp).
  * Lệnh của phiên KHÁC không bị yêu cầu này đụng tới: nó chỉ có thể đang hoãn khi phiên của nó còn yêu cầu đang chờ.
+ *
+ * T3 (lượt 5): `failed` được NHỚ theo phiên TRƯỚC mọi điều kiện về lệnh hoãn — kể cả khi chưa có lệnh nào đang hoãn (lệnh
+ * socket tới SAU vẫn phải hỏi máy chủ, `navigateUnlessSecureAccountPending`).
  */
 export function beginSecureAccountRequest(
   owner: SessionStamp,
@@ -87,6 +129,7 @@ export function beginSecureAccountRequest(
   pendingRequests.add(request);
   return (outcome) => {
     if (!pendingRequests.delete(request)) return;
+    if (outcome === "failed") rememberUnresolvedOutcome(owner);
     const deferred = deferredNavigation;
     if (!deferred || hasPendingRequestOf(deferred.owner)) return;
     deferredNavigation = null;
@@ -98,11 +141,20 @@ export function beginSecureAccountRequest(
  * Lối điều hướng tới form đổi mật khẩu của socket. `owner`: dấu GỐC của socket phát lệnh.
  *  - lệnh không còn thuộc phiên hiện tại ⇒ chạy NGAY: không hoãn, không đụng ô lệnh — lệnh tự kiểm phiên lúc chạy và bỏ qua;
  *  - phiên của lệnh đang chờ phản hồi "Bảo mật tài khoản" của chính nó ⇒ hoãn (giữ lệnh MỚI NHẤT);
+ *  - (T3, lượt 5) phiên của lệnh có yêu cầu đã kết thúc mà KHÔNG có câu trả lời ⇒ chỉ chạy khi máy chủ còn nhận phiên;
  *  - còn lại ⇒ chạy ngay.
  */
 export function navigateUnlessSecureAccountPending(owner: SessionStamp, navigate: () => void): void {
-  if (!isStaleSessionStamp(owner) && hasPendingRequestOf(owner)) {
+  if (isStaleSessionStamp(owner)) {
+    navigate();
+    return;
+  }
+  if (hasPendingRequestOf(owner)) {
     deferredNavigation = { owner, navigate };
+    return;
+  }
+  if (hasUnresolvedOutcomeOf(owner)) {
+    void runAfterConfirmingSession({ owner, navigate });
     return;
   }
   navigate();

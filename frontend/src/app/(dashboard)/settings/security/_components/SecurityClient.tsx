@@ -85,9 +85,14 @@ export function SecurityClient({ initialSessionsData }: SecurityClientProps) {
   // đăng nhập" của nhánh `relogin`, phải đọc được suốt 2 s chờ).
   const successTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const errorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Lượt 5 (T4 — owner 12-12-2026): câu báo của "Bảo mật tài khoản" là câu CUỐI của trang — nó phải đọc được tới lúc rời
+  // trang (2 s tính từ lúc xuất hiện). Phản hồi về muộn của thao tác KHÁC (vd "Là tôi" — `confirmMutation`) không được ghi
+  // đè nó, cũng không được đặt hẹn giờ tự xoá nó.
+  const finalMessageShownRef = useRef(false);
 
   /** Đặt câu báo; `clearAfterMs` = tự xoá sau chừng ấy, bỏ trống = giữ tới khi có câu khác / rời trang. */
   const showSuccess = (message: string, clearAfterMs?: number) => {
+    if (finalMessageShownRef.current) return;
     if (successTimerRef.current !== null) clearTimeout(successTimerRef.current);
     successTimerRef.current = null;
     setSuccessMessage(message);
@@ -97,6 +102,16 @@ export function SecurityClient({ initialSessionsData }: SecurityClientProps) {
         setSuccessMessage(null);
       }, clearAfterMs);
     }
+  };
+
+  /**
+   * Câu báo cuối (T4): đặt rồi khoá — mọi `showSuccess` sau đó bị bỏ qua. Không hẹn giờ tự xoá. Một kết quả "Bảo mật tài
+   * khoản" MỚI hơn vẫn thay được câu cuối cũ (cùng loại câu, cùng lối rời trang).
+   */
+  const showFinalMessage = (message: string) => {
+    finalMessageShownRef.current = false;
+    showSuccess(message);
+    finalMessageShownRef.current = true;
   };
 
   /** Cùng khuôn cho câu lỗi; `null` = xoá câu lỗi (kèm huỷ hẹn giờ của nó). */
@@ -157,13 +172,14 @@ export function SecurityClient({ initialSessionsData }: SecurityClientProps) {
       const outcome = secureAccountOutcome(response);
       setSecureDialogOpen(false);
       // Không hẹn giờ tự xoá: câu này phải còn tới lúc rời trang (2 s); `showSuccess` huỷ hẹn giờ của câu báo trước (D).
-      showSuccess(outcome.message);
+      // Lượt 5 (T4): câu CUỐI — phản hồi muộn của thao tác khác không ghi đè / không tự xoá nó.
+      showFinalMessage(outcome.message);
       const next = outcome.next;
       if (next.kind === "relogin") {
         // Mọi phiên (kể cả phiên này) đã bị thu hồi: KHÔNG refetch (chỉ ra 401). Quyết bằng dấu lúc GỬI trước (tab khác
-        // đã đăng nhập ⇒ tải lại về trang chủ, không dọn); rồi dọn phiên + chặn request NGAY, câu báo ở trên vẫn hiện;
-        // hết 2 s mới rời trang, và quyết lại lúc đó. MỘT lời gọi chung với màn hình Lịch sử đăng nhập — xem
-        // `startSecureAccountRelogin`.
+        // đã đăng nhập ⇒ tải route kiểm phiên ngay, không dọn); rồi dọn phiên + chặn request NGAY, câu báo ở trên vẫn
+        // hiện; hết 2 s mới rời trang (tới route kiểm phiên), và quyết lại lúc đó. MỘT lời gọi chung với màn hình Lịch sử
+        // đăng nhập — xem `startSecureAccountRelogin`.
         startSecureAccountRelogin(sentStamp);
         return;
       }

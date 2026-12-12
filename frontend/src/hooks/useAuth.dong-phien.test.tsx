@@ -36,6 +36,14 @@
  * Biến thể phá dự kiến (tệp dự đoán lượt 4b): bỏ vế dấu ở effect ⇒ K2-me-muon + K2-admin-muon ĐỎ; bỏ bước chuyển dấu khi
  * chia sẻ cấu trúc ⇒ hai ca đối chứng `/users/me` + admin ĐỎ; admin đóng dấu lúc NHẬN ⇒ K2-admin-muon ĐỎ; bỏ dấu của
  * `initialData` ⇒ K2-ssr-doi-chung ĐỎ.
+ *
+ * Lượt 5 (T5 — owner 12-12-2026): "Dữ liệu hồ sơ do máy chủ lấy cho A chỉ được ghi vào auth-storage khi còn chứng minh được
+ * nó thuộc phiên hiện tại. Ca cần bắt là B đăng nhập trước lần render đầu tiên của dữ liệu A."
+ *  V4-ssr-B-truoc-lan-ve-dau  tab khác đăng nhập B TRƯỚC lần vẽ đầu của bản máy chủ dựng cho A ⇒ `auth-storage` vẫn B;
+ *  V4-ssr-cung-phien          (đối chứng) không ai đăng nhập khác ⇒ bản dựng sẵn vẫn chép ngay lần vẽ đầu.
+ * Cả hai treo mọi lần làm mới `/users/me` — lối ghi duy nhất được đo là bản dựng sẵn.
+ * Biến thể phá dự kiến: bỏ phép chứng minh nguồn (đóng dấu bản dựng sẵn bằng phiên lúc vẽ, như lượt 4b) ⇒
+ * V4-ssr-B-truoc-lan-ve-dau ĐỎ.
  */
 import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from "vitest";
 import { act, renderHook } from "@testing-library/react";
@@ -336,6 +344,31 @@ describe("useAuth — bộ đệm /users/me chỉ được chép vào auth-stora
     );
 
     expect((nguoiTrongAuthStorage() as { full_name?: string } | null)?.full_name).toBe("A do admin sửa");
+  });
+
+  it("V4-ssr-B-truoc-lan-ve-dau: tab khác đăng nhập B TRƯỚC lần vẽ đầu của bản máy chủ dựng cho A ⇒ A KHÔNG đè B trong auth-storage", () => {
+    // Phiên A lúc máy chủ dựng trang (bản dựng sẵn lấy bằng cookie A).
+    writeNewLoginEpoch(NGUOI_A.id);
+    apiGet.mockImplementation(() => new Promise(() => undefined));
+    const banMayChuDungChoA = { ...NGUOI_A, full_name: "A theo trang máy chủ dựng (V4)" } as unknown as User;
+
+    // Trước khi trang của A kịp vẽ lần đầu: tab khác đăng nhập B (kỷ nguyên B + auth-storage B).
+    tabKhacDangNhapB();
+    renderHook(() => useAuth({ initialData: banMayChuDungChoA }), { wrapper: taoWrapper() });
+
+    expect((nguoiTrongAuthStorage() as { id?: number } | null)?.id).toBe(NGUOI_B.id);
+  });
+
+  it("V4-ssr-cung-phien (đối chứng): không ai đăng nhập khác ⇒ bản máy chủ dựng cho A vẫn chép vào auth-storage ngay lần vẽ đầu", () => {
+    writeNewLoginEpoch(NGUOI_A.id);
+    apiGet.mockImplementation(() => new Promise(() => undefined));
+    const banMayChuDungChoA = { ...NGUOI_A, full_name: "A theo trang máy chủ dựng (V4 đối chứng)" } as unknown as User;
+
+    renderHook(() => useAuth({ initialData: banMayChuDungChoA }), { wrapper: taoWrapper() });
+
+    expect((nguoiTrongAuthStorage() as { full_name?: string } | null)?.full_name).toBe(
+      "A theo trang máy chủ dựng (V4 đối chứng)",
+    );
   });
 
   it("K2-ssr-doi-chung: bản máy chủ dựng sẵn (initialData) khác store ⇒ vẫn chép vào auth-storage ngay lần vẽ đầu", () => {

@@ -30,7 +30,7 @@ import { useProactiveTokenRefresh } from "@/hooks/useProactiveTokenRefresh";
 import type { SuspiciousLoginSocketPayload } from "@/types/api.types";
 import { clearAuthAndScheduleForceLogin } from "@/lib/auth/delayed-force-login";
 
-/** Thời gian giữ toast trên màn hình trước khi điều hướng sang `/login`. */
+/** Thời gian giữ toast trên màn hình trước khi rời trang (lượt 5: tới route kiểm phiên, `SESSION_CHECK_PATH`). */
 export const FORCE_LOGOUT_REDIRECT_DELAY_MS = 1500;
 /** Riêng `user_deactivated`: toast dài hơn, giữ đúng 3 s như trước. */
 export const USER_DEACTIVATED_REDIRECT_DELAY_MS = 3000;
@@ -45,31 +45,33 @@ export const USER_DEACTIVATED_REDIRECT_DELAY_MS = 3000;
  *     Trước đây handler chỉ gọi `store.logout()`: store trống nhưng cờ
  *     `apiLoggedOut` vẫn tắt, nên trong quãng chờ toast mọi request (kể cả
  *     refresh chủ động) vẫn đi bằng cookie của phiên vừa bị thu hồi.
- *  2. Điều hướng `/login?force_login=true` — KHÔNG phải `/login` trần. Phiên
- *     bị thu hồi ở backend nhưng cookie `access_token` có thể còn hạn tới 15
- *     phút; `/login` trần để proxy thấy cookie đó và đẩy người dùng ngược về
- *     dashboard (đúng triệu chứng F127). Nhánh `force_login` của proxy mới là
- *     nơi xoá cookie.
+ *  2. Rời trang — KHÔNG tới `/login` trần. Phiên bị thu hồi ở backend nhưng
+ *     cookie `access_token` có thể còn hạn tới 15 phút; `/login` trần để proxy
+ *     thấy cookie đó và đẩy người dùng ngược về dashboard (đúng triệu chứng
+ *     F127). Lượt 5 (owner 12-12-2026, "để máy chủ kiểm cookie"): đích là route
+ *     kiểm phiên (`lib/auth/session-check-path.ts`) — máy chủ gọi `/users/me`
+ *     bằng cookie lúc ấy, KỂ CẢ khi access token còn hạn: cookie đã thu hồi ⇒
+ *     `/session-refresh` ⇒ lối xoá cookie hiện có; cookie đã là của một lần đăng
+ *     nhập mới ⇒ giữ phiên ấy. Hẹn giờ KHÔNG còn tự đi `force_login`.
  *
  * Giữ trễ để người dùng kịp đọc toast là an toàn: từ bước 1, cờ `apiLoggedOut`
  * đã chặn mọi request và refresh.
  *
  * Việc 1 của gói socket (Codex rà mở rộng, owner chốt 12-12-2026): bước 2 chạy
  * TRỄ, nên lúc hẹn giờ chạy phải hỏi lại "phiên của tab có còn là phiên vừa dọn
- * không". `force_login` làm proxy xoá cả access lẫn refresh token đang nằm trong
- * cookie — nếu trong quãng chờ đã có một lần đăng nhập mới (phiên B), đó là
- * token VỪA cấp cho B.
+ * không". (Lượt 2–4: `force_login` làm proxy xoá cả access lẫn refresh token
+ * đang nằm trong cookie — nếu trong quãng chờ đã có một lần đăng nhập mới,
+ * phiên B, đó là token VỪA cấp cho B. Lượt 5 bỏ hẳn lối ấy khỏi hẹn giờ.)
  *
  * Lượt 2 (owner 12-12-2026): cả hai bước — dọn ngay, chụp dấu phiên SAU bước
- * dọn, và bốn luật lúc hẹn giờ chạy (phiên sống lại trong tab ⇒ thôi; tab khác
- * đã đăng nhập ⇒ tự tải lại về trang chủ; lần dọn mới hơn ⇒ thôi; còn lại ⇒
- * `force_login`) — nằm ở MỘT hàm dùng chung với hai màn hình "Bảo mật tài
- * khoản": `clearAuthAndScheduleForceLogin` (`lib/auth/delayed-force-login.ts`).
+ * dọn, và các luật lúc hẹn giờ chạy (phiên sống lại trong tab ⇒ thôi, giữ
+ * trang; lần dọn mới hơn ⇒ thôi; đang có lần đăng nhập giữ khoá ⇒ hoãn; còn lại
+ * ⇒ tải route kiểm phiên) — nằm ở MỘT hàm dùng chung với hai màn hình "Bảo mật
+ * tài khoản": `clearAuthAndScheduleForceLogin` (`lib/auth/delayed-force-login.ts`).
  * Ở đây chỉ chọn độ trễ.
  *
  * CHỈ dùng khi phiên đã chết THẬT (backend chủ động thu hồi). Lỗi tạm thời
- * (mạng, Redis chập) không được đi lối này — `force_login` xoá cả refresh
- * token 30 ngày.
+ * (mạng, Redis chập) không được đi lối này — bước dọn chặn mọi request của tab.
  */
 function logoutRevokedSession(delayMs = FORCE_LOGOUT_REDIRECT_DELAY_MS): void {
   clearAuthAndScheduleForceLogin(delayMs);
@@ -379,7 +381,7 @@ export function SocketHandler() {
     //  - `force_logout_all`: backend hiện KHÔNG còn phát sự kiện này; giữ
     //    handler cho tương thích, cùng một cách xử lý.
     // Tab nhận được sự kiện tức là chính phiên của tab đó đã chết ⇒ mọi nhánh
-    // đều đi `logoutRevokedSession()` (dọn state ngay + `force_login`).
+    // đều đi `logoutRevokedSession()` (dọn state ngay + hẹn giờ tới route kiểm phiên).
 
     // Lắng nghe sự kiện "thu hồi batch" (specific sessions revoked)
     const handleForceLogoutBatch = (data: { revoked_jtis: string[] }) => {
@@ -1243,7 +1245,7 @@ export function SocketHandler() {
       });
 
       // Tài khoản bị khoá = phiên chết thật ⇒ cùng lối với thu hồi phiên
-      // (dọn state ngay + `force_login`), chỉ giữ toast lâu hơn.
+      // (dọn state ngay + hẹn giờ tới route kiểm phiên), chỉ giữ toast lâu hơn.
       logoutRevokedSession(USER_DEACTIVATED_REDIRECT_DELAY_MS);
     };
 

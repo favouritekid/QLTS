@@ -259,21 +259,22 @@ export type LoginHoldProbe = "held" | "unresolved" | "free" | "unknown";
  * Gói socket việc 1 lượt 3 (B — Codex Q-1 PHẢI-ĐO, owner 12-12-2026): có lần đăng nhập nào, ở BẤT KỲ tab nào, đang giữ khoá
  * đăng nhập không — tức đang ở quãng "cookie mới có thể đã áp, kỷ nguyên mới CHƯA ghi".
  *
- * Người dùng: hẹn giờ đăng xuất trễ (`lib/auth/delayed-force-login.ts`), ngay trước bước `force_login` (proxy xoá cookie). Ở
- * quãng nói trên, kỷ nguyên đăng nhập chưa đổi nên bốn luật không thấy lần đăng nhập mới; khoá là tín hiệu DUY NHẤT dùng
- * chung giữa tab cho quãng ấy. Thứ tự trong `commit()` làm phép đọc này đủ: kỷ nguyên được ghi TRƯỚC khi khoá được gỡ, trong
+ * Người dùng: hẹn giờ đăng xuất trễ (`lib/auth/delayed-force-login.ts`), ngay trước khi rời trang. Ở quãng nói trên, kỷ
+ * nguyên đăng nhập chưa đổi nên các luật không thấy lần đăng nhập mới; khoá là tín hiệu DUY NHẤT dùng chung giữa tab cho
+ * quãng ấy. Lượt 5 (owner 12-12-2026, "để máy chủ kiểm cookie"): hẹn giờ không còn bước `force_login` — mọi lối rời trang
+ * tải route kiểm phiên (`lib/auth/session-check-path.ts`); khoá `held` vẫn làm hẹn giờ hoãn (không đưa tab vào chuỗi kiểm
+ * phiên đúng lúc cookie có thể đổi), còn `unresolved` / `free` / `unknown` hẹn giờ đọc như nhau. Thứ tự trong `commit()` làm phép đọc này đủ: kỷ nguyên được ghi TRƯỚC khi khoá được gỡ, trong
  * cùng một lượt `mutate` ⇒ ai đọc khoá thấy "free" rồi mới đọc kỷ nguyên sẽ thấy kỷ nguyên mới, trừ khi lần đăng nhập ấy chưa
  * bắt đầu.
  *
  * Lượt 4 (T1, owner 12-12-2026): khoá HẾT HẠN không còn được đọc thành `free`. Hết hạn chỉ nói "không ai còn quyền giữ
  * khoá", KHÔNG nói lần đăng nhập đã kết thúc ra sao — cùng nguyên tắc với `inspect()` của `lock.ts` (hạn của lease không
- * nói gì về kết quả). Còn dấu khoá ⇒ `unresolved`; người gọi phải giữ cookie (không `force_login`).
+ * nói gì về kết quả). Còn dấu khoá ⇒ `unresolved`. (Lượt 4 dùng giá trị này để giữ cookie; từ lượt 5 hẹn giờ không còn
+ * lối xoá cookie nên không đọc riêng nó nữa — hàm vẫn trả đủ bốn giá trị.)
  *
  * Giới hạn: một lần giành khoá / attempt refresh MỚI ghi đè bản ghi (khoá mới, hoặc bản ghi refresh không mang dấu khoá)
- * thì dấu của lần đăng nhập cũ mất theo — đọc sau đó ra `held` / `free` theo bản ghi mới. Lượt 4b (K1): người gọi
- * (`lib/auth/delayed-force-login.ts`, `createLoginHoldReader`) NHỚ đã thấy dấu khoá trong một lần hẹn giờ ⇒ dấu mất SAU
- * lần đọc đầu thì không còn ra `free` ở đó. Còn lại: dấu mất TRƯỚC lần đọc đầu tiên của hẹn giờ — hẹn giờ chưa từng đọc
- * được khoá ấy (cùng loại "không đọc được khoá", giới hạn owner chấp nhận 12-12-2026).
+ * thì dấu của lần đăng nhập cũ mất theo — đọc sau đó ra `held` / `free` theo bản ghi mới. (Lượt 4b K1 — hẹn giờ nhớ đã
+ * thấy dấu khoá — bỏ ở lượt 5 cùng lý do trên.)
  *
  * Chỉ ĐỌC, không qua mutex (không chờ, không ghi gì). `unknown` khi không có kho (`null`) hoặc đọc hỏng (vd JSON hỏng) —
  * người gọi tự quyết nghĩa của "không biết"; hàm không bao giờ ném.

@@ -25,6 +25,14 @@
  *    vẫn chạy;
  *  - G8: lệnh của A đang hoãn, tab mở phiên B, rồi yêu cầu A mất phản hồi (máy chủ vẫn nhận phiên — của B) ⇒ lệnh của A
  *    kiểm phiên ĐÚNG LÚC chạy, không đưa B tới form.
+ *
+ * Lượt 5 (owner 12-12-2026):
+ *  - T1/T2: hẹn giờ rời trang tới route kiểm phiên (`SESSION_CHECK_PATH`), không còn `/login?force_login=true` — G2, G3 đổi
+ *    lời khẳng định (cũ: `/login?force_login=true`; mới: `SESSION_CHECK_PATH`);
+ *  - T3: "HTTP báo lỗi trước, lệnh socket đến sau vẫn phải kiểm phiên A trước khi mở form đổi mật khẩu."
+ *    G9 — yêu cầu HỎNG trước (chưa có lệnh nào hoãn), lệnh socket của CÙNG phiên tới sau, máy chủ từ chối phiên ⇒ 0 lần tới
+ *    form; G10 (đối chứng) — như G9, máy chủ còn nhận phiên ⇒ đúng 1 lần.
+ *    Biến thể phá dự kiến: chỉ nhớ kết cục "chưa rõ" khi đang có lệnh hoãn ⇒ G9 ĐỎ (lệnh tới sau đi thẳng tới form).
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
@@ -71,10 +79,10 @@ import {
   sendSecureAccountRequest,
   startSecureAccountRelogin,
 } from "@/lib/auth/secure-account-outcome";
+import { SESSION_CHECK_PATH } from "@/lib/auth/session-check-path";
 import type { SecureAccountResponse } from "@/types/security";
 
 const FORM_DOI_MAT_KHAU = "/settings?forced=true";
-const FORCE_LOGIN = "/login?force_login=true";
 const GIU_PHIEN: SecureAccountResponse = { message: "x", sessions_revoked: 2, relogin_required: false };
 const THU_HOI_CA_PHIEN_NAY: SecureAccountResponse = { message: "x", sessions_revoked: 3, relogin_required: true };
 
@@ -143,7 +151,7 @@ describe("SocketService — password_change_required khi tab đang chờ phản 
     expect(assign, "sau phản hồi: lệnh hoãn bị bỏ, lần cắt đã báo trước không sang /session-refresh").not.toHaveBeenCalled();
   });
 
-  it("G2 thu hồi cả phiên này, socket báo TRƯỚC phản hồi ⇒ không tới form; dọn phiên rồi force_login đúng hạn 2 s", async () => {
+  it("G2 thu hồi cả phiên này, socket báo TRƯỚC phản hồi ⇒ không tới form; dọn phiên rồi tới route kiểm phiên đúng hạn 2 s", async () => {
     vi.useFakeTimers();
     const phanHoi = treo();
     const gui = sendSecureAccountRequest(() => phanHoi.promise);
@@ -161,7 +169,7 @@ describe("SocketService — password_change_required khi tab đang chờ phản 
     expect(dieuHuongTrongLucCho, "trong lúc chờ phản hồi: không rời sang form vô dụng").toBe(0);
     expect(daDonPhien, "không bỏ lỡ bước dọn phiên").toBe(true);
     expect(assign, "không form, không /session-refresh").not.toHaveBeenCalled();
-    expect(window.location.href).toBe(FORCE_LOGIN);
+    expect(window.location.href).toBe(SESSION_CHECK_PATH);
   });
 
   it("G3 thu hồi cả phiên này, phản hồi về TRƯỚC ⇒ dọn phiên; sự kiện tới sau không đưa tới form", async () => {
@@ -174,7 +182,7 @@ describe("SocketService — password_change_required khi tab đang chờ phản 
     await vi.advanceTimersByTimeAsync(SECURE_ACCOUNT_RELOGIN_DELAY_MS);
 
     expect(assign).not.toHaveBeenCalled();
-    expect(window.location.href).toBe(FORCE_LOGIN);
+    expect(window.location.href).toBe(SESSION_CHECK_PATH);
   });
 
   it("G4 giữ phiên, phản hồi về TRƯỚC ⇒ sự kiện tới sau đưa tới form ngay (tab không còn chờ)", async () => {
@@ -264,5 +272,36 @@ describe("SocketService — password_change_required khi tab đang chờ phản 
     await xaViTacVu();
 
     expect(assign).not.toHaveBeenCalled();
+  });
+
+  it("G9 (T3 lượt 5) yêu cầu HỎNG TRƯỚC (chưa có lệnh nào hoãn), lệnh socket của CÙNG phiên tới SAU, máy chủ từ chối phiên ⇒ không tới form", async () => {
+    xacNhanPhien.mockResolvedValue(false);
+    const phanHoi = treo();
+    const gui = sendSecureAccountRequest(() => phanHoi.promise);
+    phanHoi.loi(new Error("mạng đứt"));
+    await expect(gui).rejects.toThrow("mạng đứt");
+    await xaViTacVu();
+    expect(xacNhanPhien, "tiền đề: chưa có lệnh nào hoãn lúc yêu cầu hỏng — chưa hỏi phiên").not.toHaveBeenCalled();
+
+    fire("password_change_required");
+    await xaViTacVu();
+
+    expect(xacNhanPhien, "lệnh tới sau phải hỏi máy chủ trước").toHaveBeenCalledTimes(1);
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it("G10 (T3 lượt 5, đối chứng) yêu cầu HỎNG TRƯỚC, lệnh socket của CÙNG phiên tới SAU, máy chủ VẪN nhận phiên ⇒ tới form đúng một lần", async () => {
+    xacNhanPhien.mockResolvedValue(true);
+    const phanHoi = treo();
+    const gui = sendSecureAccountRequest(() => phanHoi.promise);
+    phanHoi.loi(new Error("mạng đứt"));
+    await expect(gui).rejects.toThrow("mạng đứt");
+    await xaViTacVu();
+
+    fire("password_change_required");
+    await xaViTacVu();
+
+    expect(assign).toHaveBeenCalledTimes(1);
+    expect(assign).toHaveBeenCalledWith(FORM_DOI_MAT_KHAU);
   });
 });

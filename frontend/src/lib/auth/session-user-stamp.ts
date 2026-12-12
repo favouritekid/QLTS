@@ -14,7 +14,8 @@
  *  1. `queryFn` của `useAuth` — dấu chụp TRƯỚC khi gửi (`stampSessionUser`);
  *  2. `useAdminUpdateUser` (`hooks/useAdminUsers.ts`) ghi thẳng bản người dùng vừa sửa khi đó là chính mình — dấu chụp lúc
  *     gửi (`onMutate`);
- *  3. `initialData` do máy chủ dựng sẵn (Bảng điều khiển, Hồ sơ) — dấu chụp ở lần vẽ đầu (`stampInitialSessionUser`).
+ *  3. `initialData` do máy chủ dựng sẵn (Bảng điều khiển, Hồ sơ) — dấu chụp ở lần vẽ đầu (`stampInitialSessionUser`), CHỈ khi
+ *     chứng minh được bản ấy thuộc lần đăng nhập hiện tại (lượt 5, T5 — xem hàm).
  * React Query chia sẻ cấu trúc (`replaceEqualDeep`) nên đối tượng thật sự nằm trong bộ đệm có thể là bản CŨ (nội dung bằng
  * nhau) hoặc một bản ghép MỚI — `shareStampedSessionUser` (làm `structuralSharing` của truy vấn) giữ NGUYÊN cách chia sẻ mặc
  * định và chuyển dấu của bản vừa tới sang đúng đối tượng sẽ nằm trong bộ đệm. Mọi lần ghi bộ đệm của truy vấn — kết quả
@@ -33,6 +34,7 @@ import { replaceEqualDeep } from "@tanstack/react-query";
 import { captureSessionStamp, isStaleSessionStamp, type SessionStamp } from "@/lib/api/session-flags";
 
 const SESSION_USER_STAMPS_KEY = "__qlts_session_user_stamps";
+const EXAMINED_INITIAL_USERS_KEY = "__qlts_examined_initial_users";
 
 function sessionUserStamps(): WeakMap<object, SessionStamp> | null {
   if (typeof window === "undefined") return null;
@@ -41,6 +43,17 @@ function sessionUserStamps(): WeakMap<object, SessionStamp> | null {
   if (existing instanceof WeakMap) return existing as WeakMap<object, SessionStamp>;
   const created = new WeakMap<object, SessionStamp>();
   host[SESSION_USER_STAMPS_KEY] = created;
+  return created;
+}
+
+/** Các bản dựng sẵn đã qua lần vẽ đầu (đóng dấu hay không) — lần vẽ sau không xét lại. Trên `window` như WeakMap ở trên. */
+function examinedInitialUsers(): WeakSet<object> | null {
+  if (typeof window === "undefined") return null;
+  const host = window as unknown as Record<string, unknown>;
+  const existing = host[EXAMINED_INITIAL_USERS_KEY];
+  if (existing instanceof WeakSet) return existing as WeakSet<object>;
+  const created = new WeakSet<object>();
+  host[EXAMINED_INITIAL_USERS_KEY] = created;
   return created;
 }
 
@@ -55,12 +68,35 @@ export function stampSessionUser<T>(user: T, sentStamp: SessionStamp): T {
 }
 
 /**
- * `initialData` do máy chủ dựng sẵn: dữ liệu của phiên lúc trang tải ⇒ đóng dấu phiên hiện tại MỘT lần (lần vẽ đầu). Lần vẽ
- * sau KHÔNG làm mới dấu — làm mới là biến bản của phiên đã qua thành "hiện hành" trở lại.
+ * `initialData` do máy chủ dựng sẵn — xét MỘT lần, ở lần vẽ đầu. Lần vẽ sau KHÔNG xét lại / làm mới dấu — làm mới là biến
+ * bản của phiên đã qua thành "hiện hành" trở lại.
+ *
+ * Lượt 5 (T5 — owner 12-12-2026): "Dữ liệu hồ sơ do máy chủ lấy cho A chỉ được ghi vào auth-storage khi còn chứng minh được
+ * nó thuộc phiên hiện tại. Ca cần bắt là B đăng nhập trước lần render đầu tiên của dữ liệu A." Lượt 4b đóng dấu phiên của
+ * LÚC VẼ ĐẦU — nhưng máy chủ lấy bản này TRƯỚC đó (lúc nhận request trang, bằng cookie lúc ấy); tab khác đăng nhập B trong
+ * quãng giữa thì dấu lúc vẽ mang kỷ nguyên B ⇒ bản của A được coi là hiện hành ⇒ effect đồng bộ chép A đè B trong
+ * `auth-storage`. Tab không biết lúc máy chủ lấy bản này, nên phép chứng minh đi theo DANH TÍNH: kỷ nguyên đăng nhập dùng
+ * chung (lần đăng nhập GẦN NHẤT ở mọi tab) phải biết được, có, và mang ĐÚNG `id` của bản dựng sẵn. Không chứng minh được (B
+ * là người khác; kỷ nguyên không biết / mất / không mang người dùng; bản không có `id` số) ⇒ KHÔNG đóng dấu ⇒ không bao giờ
+ * chép (fail-closed: store chỉ chậm đồng bộ tới lần `/users/me` kế tiếp do chính trình duyệt gửi, có dấu lúc gửi).
+ *
+ * Giới hạn (ghi nhận): B là CÙNG tài khoản với A ⇒ phép này không tách được hai phiên. Hệ quả chỉ là ghi một bản người dùng
+ * của cùng tài khoản — `User` không mang trường riêng của phiên (vd lần đăng nhập cuối), nên nội dung là bản ghi của cùng một
+ * người tại gần cùng lúc.
  */
 export function stampInitialSessionUser(user: unknown): void {
   const stamps = sessionUserStamps();
-  if (stamps && isObject(user) && !stamps.has(user)) stamps.set(user, captureSessionStamp());
+  const examined = examinedInitialUsers();
+  if (!stamps || !examined || !isObject(user) || stamps.has(user) || examined.has(user)) return;
+  examined.add(user);
+  const stamp = captureSessionStamp();
+  if (initialUserBelongsToLatestLogin(user, stamp)) stamps.set(user, stamp);
+}
+
+/** T5 (lượt 5): kỷ nguyên đăng nhập trong `stamp` biết được, có, và mang đúng `id` của bản dựng sẵn. */
+function initialUserBelongsToLatestLogin(user: object, stamp: SessionStamp): boolean {
+  const id = (user as { id?: unknown }).id;
+  return stamp.epoch.known && stamp.epoch.epoch !== null && typeof id === "number" && stamp.epoch.userId === id;
 }
 
 /**

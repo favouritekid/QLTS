@@ -17,6 +17,16 @@
  *  T4   socket báo thu hồi TRƯỚC phản hồi HTTP (máy chủ phát thu hồi trước khi trả): request bị chặn từ lúc socket báo; câu
  *       relogin còn trên DOM ở 1.999 ms tính từ lúc nó xuất hiện, rời trang đúng 2.000 ms, đúng một lần;
  *  G2   (T3) máy chủ GIỮ phiên, nhưng trong 2 s chờ tab mở phiên B ⇒ hẹn giờ của trang KHÔNG đưa B tới form.
+ * Lượt 5 (owner chốt 12-12-2026, "Chọn 1 — để máy chủ kiểm cookie"): đích rời trang của hẹn giờ là route kiểm phiên
+ * (`SESSION_CHECK_PATH`). Ca đổi lời khẳng định: D, T4 `[/login?force_login=true]` ⇒ `[SESSION_CHECK_PATH]`; A, B `["/"]` ⇒
+ * `[SESSION_CHECK_PATH]` (A vẫn: không dọn). Ca mới (T4 — "Cho HTTP về sau hạn socket 1,5 giây. Khi A vẫn cần đăng xuất,
+ * câu báo phải hiện đủ hai giây tính từ lúc xuất hiện, kể cả khi phản hồi của thao tác trước về muộn."):
+ *  T4b         phản hồi HTTP về SAU hạn 1,5 s của socket ⇒ câu relogin còn ở 1.999 ms sau lúc xuất hiện, rời trang đúng
+ *              2.000 ms, đúng một lần;
+ *  T4-la-toi   phản hồi "Là tôi" (xác nhận đăng nhập) của thao tác TRƯỚC về muộn, sau câu relogin ⇒ không ghi đè câu relogin;
+ *  T4-chua-ro  (SỬA a) phản hồi về trước hạn socket, rồi tab khác đăng nhập ⇒ lối "đã có lần đăng nhập khác" của hẹn giờ
+ *              socket cũng chờ đủ 2 s từ lúc câu báo xuất hiện.
+ * Biến thể phá dự kiến: tệp dự đoán lượt 5.
  */
 import { act, fireEvent, render, screen } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
@@ -90,13 +100,14 @@ import { resetJournalStorageForTest } from "@/lib/api/refresh-coordination/stora
 import { installWebLocks, removeIdb, removeWebLocks } from "@/lib/api/refresh-coordination/test-harness"
 import { clearAuthAndScheduleForceLogin, LOGIN_PENDING_RECHECK_MS } from "@/lib/auth/delayed-force-login"
 import { SECURE_ACCOUNT_RELOGIN_DELAY_MS } from "@/lib/auth/secure-account-outcome"
+import { SESSION_CHECK_PATH } from "@/lib/auth/session-check-path"
 import { useAuthStore } from "@/lib/stores/auth.store"
 import type { SecureAccountResponse } from "@/types/security"
 
 const ID_NGUOI_A = 25
 const ID_NGUOI_KHAC = 99
 const ID_DANG_NHAP_DANG_NGO = 11
-const FORCE_LOGIN = "/login?force_login=true"
+const CAU_XAC_NHAN = "Đã xác nhận đăng nhập."
 const CAU_RELOGIN = /Mọi phiên \(3\) đã bị thu hồi/
 const PHAN_HOI_RELOGIN: SecureAccountResponse = { message: "x", sessions_revoked: 3, relogin_required: true }
 const CAU_GIU_PHIEN = /2 phiên đã bị thu hồi/
@@ -143,15 +154,18 @@ function treo<T>() {
   return { promise, tra }
 }
 
-/** `post` giả: xác nhận đăng nhập trả ngay; "Bảo mật tài khoản" trả theo `baoMat`. */
-function caiApi(baoMat: () => Promise<{ data: SecureAccountResponse }>) {
+type PhanHoiXacNhan = { data: { message: string; device_trusted: boolean } }
+
+/** `post` giả: xác nhận đăng nhập trả theo `xacNhan` (mặc định trả ngay); "Bảo mật tài khoản" trả theo `baoMat`. */
+function caiApi(
+  baoMat: () => Promise<{ data: SecureAccountResponse }>,
+  xacNhan: () => Promise<PhanHoiXacNhan> = () => Promise.resolve({ data: { message: "ok", device_trusted: false } }),
+) {
   apiGet.mockImplementation(async () => ({
     data: { items: [{ id: ID_DANG_NHAP_DANG_NGO, is_suspicious: true, user_response: null }], total: 1 },
   }))
   apiPost.mockImplementation((url: string) => {
-    if (url === API_ENDPOINTS.SECURITY.CONFIRM_LOGIN) {
-      return Promise.resolve({ data: { message: "ok", device_trusted: false } })
-    }
+    if (url === API_ENDPOINTS.SECURITY.CONFIRM_LOGIN) return xacNhan()
     if (url === API_ENDPOINTS.SECURITY.SECURE_ACCOUNT) return baoMat()
     return Promise.reject(new Error(`request lạ: ${url}`))
   })
@@ -203,14 +217,14 @@ afterEach(() => {
 })
 
 describe("SecurityClient · nhánh relogin trên trang thật", () => {
-  it("D: hẹn giờ của câu báo TRƯỚC còn chờ ⇒ chặn request ngay, câu relogin còn ở 1.999 ms, force_login đúng 2.000 ms", async () => {
+  it("D: hẹn giờ của câu báo TRƯỚC còn chờ ⇒ chặn request ngay, câu relogin còn ở 1.999 ms, rời trang đúng 2.000 ms", async () => {
     caiApi(() => Promise.resolve({ data: PHAN_HOI_RELOGIN }))
     await dungTrang()
 
     // Thao tác trước: xác nhận một lần đăng nhập ⇒ câu báo kèm hẹn giờ tự xoá 5 s.
     fireEvent.click(screen.getByText(`xac-nhan-${ID_DANG_NHAP_DANG_NGO}`))
     await cho(0)
-    expect(screen.queryByText("Đã xác nhận đăng nhập."), "tiền đề: câu báo trước đang hiện").toBeTruthy()
+    expect(screen.queryByText(CAU_XAC_NHAN), "tiền đề: câu báo trước đang hiện").toBeTruthy()
     // 4 s sau (hẹn giờ 5 s của câu trước còn 1 s): bảo mật tài khoản, máy chủ trả `relogin_required`.
     await cho(4000)
     await bamBaoMat()
@@ -223,10 +237,10 @@ describe("SecurityClient · nhánh relogin trên trang thật", () => {
     expect(dieuHuong, "1.999 ms: chưa rời trang").toHaveLength(0)
 
     await cho(1)
-    expect(dieuHuong).toEqual([FORCE_LOGIN])
+    expect(dieuHuong).toEqual([SESSION_CHECK_PATH])
   })
 
-  it("A: tab khác đăng nhập B trong lúc trang chờ phản hồi ⇒ không dọn, không force_login (chỉ tải lại /)", async () => {
+  it("A: tab khác đăng nhập B trong lúc trang chờ phản hồi ⇒ không dọn, tới route kiểm phiên (máy chủ thấy cookie B)", async () => {
     writeNewLoginEpoch(ID_NGUOI_A)
     const phanHoi = treo<{ data: SecureAccountResponse }>()
     caiApi(() => phanHoi.promise)
@@ -242,7 +256,7 @@ describe("SecurityClient · nhánh relogin trên trang thật", () => {
     await cho(SECURE_ACCOUNT_RELOGIN_DELAY_MS * 2)
 
     expect(isApiLoggedOut(), "trang của A không được dọn tab đang mang cookie của B").toBe(false)
-    expect(dieuHuong).toEqual(["/"])
+    expect(dieuHuong).toEqual([SESSION_CHECK_PATH])
   })
 
   it("G: máy chủ GIỮ phiên (relogin_required = false) ⇒ 2 s sau tới form đổi mật khẩu, không dọn phiên", async () => {
@@ -272,7 +286,7 @@ describe("SecurityClient · nhánh relogin trên trang thật", () => {
     expect(routerPush.urls).toEqual([])
   })
 
-  it("T4: socket báo thu hồi TRƯỚC phản hồi HTTP ⇒ chặn request từ lúc socket báo; câu relogin còn ở 1.999 ms sau lúc xuất hiện, force_login đúng 2.000 ms, đúng một lần", async () => {
+  it("T4: socket báo thu hồi TRƯỚC phản hồi HTTP ⇒ chặn request từ lúc socket báo; câu relogin còn ở 1.999 ms sau lúc xuất hiện, rời trang đúng 2.000 ms, đúng một lần", async () => {
     writeNewLoginEpoch(ID_NGUOI_A)
     const phanHoi = treo<{ data: SecureAccountResponse }>()
     caiApi(() => phanHoi.promise)
@@ -305,7 +319,96 @@ describe("SecurityClient · nhánh relogin trên trang thật", () => {
     expect(dieuHuong, "1.999 ms sau lúc xuất hiện (hạn 1,5 s của socket đã qua): chưa rời trang").toHaveLength(0)
 
     await cho(1)
-    expect(dieuHuong).toEqual([FORCE_LOGIN])
+    expect(dieuHuong).toEqual([SESSION_CHECK_PATH])
+  })
+
+  it("T4b: phản hồi HTTP về SAU hạn 1,5 s của socket ⇒ câu relogin còn ở 1.999 ms sau lúc xuất hiện, rời trang đúng 2.000 ms, đúng một lần", async () => {
+    writeNewLoginEpoch(ID_NGUOI_A)
+    const phanHoi = treo<{ data: SecureAccountResponse }>()
+    caiApi(() => phanHoi.promise)
+    await dungTrang()
+
+    await bamBaoMat()
+    act(() => {
+      clearAuthAndScheduleForceLogin(TRE_SOCKET_MS)
+    })
+
+    // Hạn 1,5 s của socket qua mà phản hồi HTTP còn chờ: lượt 4 rời trang ở đây (chưa có câu báo nào).
+    await cho(1800)
+    expect(dieuHuong, "qua hạn 1,5 s của socket, phản hồi còn chờ: chưa rời trang").toHaveLength(0)
+
+    await act(async () => {
+      phanHoi.tra({ data: PHAN_HOI_RELOGIN })
+      await Promise.resolve()
+    })
+    await cho(0)
+    expect(screen.queryByText(CAU_RELOGIN), "tiền đề: câu relogin vừa xuất hiện").toBeTruthy()
+
+    await cho(SECURE_ACCOUNT_RELOGIN_DELAY_MS - 1)
+    expect(screen.queryByText(CAU_RELOGIN), "1.999 ms sau lúc xuất hiện: câu relogin vẫn trên DOM").toBeTruthy()
+    expect(dieuHuong, "1.999 ms sau lúc xuất hiện: chưa rời trang").toHaveLength(0)
+
+    await cho(1)
+    expect(dieuHuong).toEqual([SESSION_CHECK_PATH])
+  })
+
+  it("T4-la-toi: phản hồi \"Là tôi\" của thao tác TRƯỚC về muộn, sau câu relogin ⇒ không ghi đè câu relogin; câu còn ở 1.999 ms, rời trang đúng 2.000 ms", async () => {
+    writeNewLoginEpoch(ID_NGUOI_A)
+    const xacNhan = treo<PhanHoiXacNhan>()
+    caiApi(() => Promise.resolve({ data: PHAN_HOI_RELOGIN }), () => xacNhan.promise)
+    await dungTrang()
+
+    // Thao tác trước: "Là tôi" — yêu cầu đã gửi, phản hồi chưa về.
+    fireEvent.click(screen.getByText(`xac-nhan-${ID_DANG_NHAP_DANG_NGO}`))
+    await cho(0)
+    await bamBaoMat()
+    expect(screen.queryByText(CAU_RELOGIN), "tiền đề: câu relogin đã hiện").toBeTruthy()
+
+    await cho(500)
+    await act(async () => {
+      xacNhan.tra({ data: { message: "ok", device_trusted: false } })
+      await Promise.resolve()
+    })
+    await cho(0)
+    expect(screen.queryByText(CAU_RELOGIN), "phản hồi muộn của \"Là tôi\" không ghi đè câu relogin").toBeTruthy()
+    expect(screen.queryByText(CAU_XAC_NHAN)).toBeNull()
+
+    await cho(SECURE_ACCOUNT_RELOGIN_DELAY_MS - 500 - 1)
+    expect(screen.queryByText(CAU_RELOGIN), "1.999 ms sau lúc xuất hiện: câu relogin vẫn trên DOM").toBeTruthy()
+    expect(dieuHuong, "1.999 ms sau lúc xuất hiện: chưa rời trang").toHaveLength(0)
+
+    await cho(1)
+    expect(dieuHuong).toEqual([SESSION_CHECK_PATH])
+  })
+
+  it("T4-chua-ro (SỬA a): socket dọn, phản hồi về ở +1 s, tab khác đăng nhập ở +1,2 s ⇒ hẹn giờ socket vẫn chờ đủ 2 s từ lúc câu báo xuất hiện", async () => {
+    writeNewLoginEpoch(ID_NGUOI_A)
+    const phanHoi = treo<{ data: SecureAccountResponse }>()
+    caiApi(() => phanHoi.promise)
+    await dungTrang()
+
+    await bamBaoMat()
+    act(() => {
+      clearAuthAndScheduleForceLogin(TRE_SOCKET_MS)
+    })
+    await cho(1000)
+    await act(async () => {
+      phanHoi.tra({ data: PHAN_HOI_RELOGIN })
+      await Promise.resolve()
+    })
+    await cho(0)
+    expect(screen.queryByText(CAU_RELOGIN), "tiền đề: câu relogin vừa xuất hiện").toBeTruthy()
+
+    await cho(200)
+    // Tab khác đăng nhập (kỷ nguyên mới) — tab này chưa xử lý sự kiện `storage`.
+    writeNewLoginEpoch(ID_NGUOI_KHAC)
+
+    await cho(SECURE_ACCOUNT_RELOGIN_DELAY_MS - 200 - 1)
+    expect(screen.queryByText(CAU_RELOGIN), "1.999 ms sau lúc xuất hiện: câu relogin vẫn trên DOM").toBeTruthy()
+    expect(dieuHuong, "1.999 ms sau lúc xuất hiện (hạn socket đã qua): chưa rời trang").toHaveLength(0)
+
+    await cho(1)
+    expect(dieuHuong).toEqual([SESSION_CHECK_PATH])
   })
 
   describe("B: lần đăng nhập ở tab khác đang giữ khoá, kỷ nguyên B chưa ghi", () => {
@@ -319,7 +422,7 @@ describe("SecurityClient · nhánh relogin trên trang thật", () => {
       await resetJournalStorageForTest()
     })
 
-    it("B: tới hạn 2 s khi khoá còn giữ ⇒ KHÔNG force_login; ghi kỷ nguyên B xong ⇒ tải lại / đúng một lần", async () => {
+    it("B: tới hạn 2 s khi khoá còn giữ ⇒ chưa rời trang; ghi kỷ nguyên B xong ⇒ tới route kiểm phiên đúng một lần", async () => {
       const kyNguyenA = writeNewLoginEpoch(ID_NGUOI_A)
       caiApi(() => Promise.resolve({ data: PHAN_HOI_RELOGIN }))
       await dungTrang()
@@ -332,7 +435,7 @@ describe("SecurityClient · nhánh relogin trên trang thật", () => {
 
       await cho(SECURE_ACCOUNT_RELOGIN_DELAY_MS)
       expect(readLoginEpoch(), "tiền đề: kỷ nguyên B CHƯA ghi").toBe(kyNguyenA)
-      expect(dieuHuong, "qua hạn mà khoá còn giữ: không force_login").toHaveLength(0)
+      expect(dieuHuong, "qua hạn mà khoá còn giữ: chưa rời trang").toHaveLength(0)
 
       if (giu.status === "held") {
         await act(async () => {
@@ -341,7 +444,7 @@ describe("SecurityClient · nhánh relogin trên trang thật", () => {
       }
       await cho(LOGIN_PENDING_RECHECK_MS)
 
-      expect(dieuHuong).toEqual(["/"])
+      expect(dieuHuong).toEqual([SESSION_CHECK_PATH])
     })
   })
 })
