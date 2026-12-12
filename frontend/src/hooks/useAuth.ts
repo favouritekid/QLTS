@@ -608,7 +608,7 @@ export function useAuth(options?: UseAuthOptions) {
     // chung ⇒ lần tải lại sau `onRehydrateStorage` suy ra `isAuthenticated = true` từ chính A. Chỉ đăng nhập mới tắt cờ
     // (`markAuthenticatedSession`), và nó dọn bộ đệm TRƯỚC (`onSessionCommitted` ⇒ `queryClient.clear()`) ⇒ cổng này
     // không chặn đồng bộ của phiên mới.
-    if (isApiLoggedOut()) return;
+    if (isApiLoggedOut() && !currentUser) return;
     if (currentUser && JSON.stringify(currentUser) !== JSON.stringify(userFromStore)) {
       useAuthStore.getState().setUser(currentUser);
     }
