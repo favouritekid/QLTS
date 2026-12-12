@@ -843,7 +843,7 @@ class SocketService {
         // lúc callback chạy, một hẹn MỚI có thể đã thay chỗ (lỗi tạm tới ngay
         // trong lần nối ⇒ `scheduleRealtimeRetry` lại): xoá vô điều kiện là để
         // hẹn mới ấy không ai huỷ được nữa (`clearRealtimeRetry` thấy `null`).
-        if (this.realtimeRetryTimer === timer) this.realtimeRetryTimer = null;
+        this.realtimeRetryTimer = null;
       }
     }, delay);
     this.realtimeRetryTimer = timer;
