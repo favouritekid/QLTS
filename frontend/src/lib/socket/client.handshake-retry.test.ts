@@ -1345,3 +1345,127 @@ describe("Q-3 — ACK mơ hồ về SAU một lần cố ý đóng không kéo t
     ]);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Ca Q lượt 3 — Codex rà PHẦN CHÊNH lần 3 (12-12-2026).
+//  - Q-1: hai nhịp định kỳ (heartbeat, revalidation) giữ ĐÚNG đối tượng + dấu
+//    GỐC của lần khởi động và kiểm helper TRƯỚC khi gửi; hai hẹn giờ dùng chung
+//    (R10, dựng lại sau `server_shutdown`) chỉ xoá tham chiếu khi nó còn trỏ tới
+//    CHÍNH hẹn giờ đang chạy.
+//  - Q-3: bộ đếm cố ý đóng KHÔNG chặn `password-change` (đối chứng của Q3-dc).
+//  - Q-5: `forbidRecovery` huỷ lượt hồi NGAY khi nhận sự kiện của phiên cũ.
+// ---------------------------------------------------------------------------
+
+const HEARTBEAT_INTERVAL_MS = 30_000;
+
+function soLanGui(s: SocketGia, event: string): number {
+  return s.emit.mock.calls.filter(([e]) => e === event).length;
+}
+
+describe("Q-1 lượt 3 — nhịp định kỳ của phiên cũ không gửi gì", () => {
+  it("Q1-hb-a (đối chứng): CÙNG phiên ⇒ sau 30 s gửi đúng MỘT ping", () => {
+    noiDuoc();
+
+    vi.advanceTimersByTime(HEARTBEAT_INTERVAL_MS);
+
+    expect(soLanGui(socketCu(), "ping")).toBe(1);
+  });
+
+  it("Q1-hb-b: kỷ nguyên ĐỔI (tab khác đăng nhập) trước nhịp heartbeat ⇒ KHÔNG ping cho phiên cũ", () => {
+    noiDuoc();
+    sf.writeNewLoginEpoch(2);
+
+    vi.advanceTimersByTime(HEARTBEAT_INTERVAL_MS);
+
+    expect(soLanGui(socketCu(), "ping")).toBe(0);
+  });
+
+  it("Q1-rv-b: kỷ nguyên ĐỔI trước nhịp revalidation ⇒ KHÔNG gửi revalidate_auth cho phiên cũ", () => {
+    noiDuoc();
+    sf.writeNewLoginEpoch(2);
+
+    vi.advanceTimersByTime(REVALIDATE_INTERVAL_MS);
+
+    expect(soLanGui(socketCu(), "revalidate_auth")).toBe(0);
+  });
+});
+
+describe("Q-1 lượt 3 — hẹn giờ dùng chung chỉ xoá tham chiếu của CHÍNH nó", () => {
+  /**
+   * Hẹn giờ R10 đang chạy nối lại socket; lần nối ấy bị từ chối TẠM ngay trong
+   * lời gọi ⇒ `scheduleRealtimeRetry` đặt hẹn KẾ TIẾP trước khi callback cũ kết
+   * thúc. Callback cũ xoá tham chiếu vô điều kiện ⇒ hẹn kế tiếp không ai huỷ
+   * được: socket nối được rồi (handler `connect` gọi `clearRealtimeRetry`) mà nó
+   * vẫn chạy.
+   */
+  it("Q1-tm-r10: hẹn R10 KẾ TIẾP đặt trong lúc callback R10 đang chạy vẫn bị huỷ khi socket nối được ⇒ không connect() thêm", () => {
+    noiDuoc();
+    catTamDaXacNhan();
+    const s = socketCu();
+    s.connect.mockImplementationOnce(() => {
+      tuChoiTam(s);
+    });
+    vi.advanceTimersByTime(1000);
+    expect(soLanNoiLai(), "tiền đề: hẹn R10 đầu đã nối lại").toBe(1);
+
+    noiDuoc();
+    vi.advanceTimersByTime(NAM_PHUT);
+
+    expect(soLanNoiLai()).toBe(1);
+  });
+
+  /**
+   * Hẹn dựng lại sau `server_shutdown` đang chạy tự đặt hẹn KẾ TIẾP
+   * (`attemptReconnect`). Callback xoá tham chiếu vô điều kiện ⇒ socket mới nối
+   * được (handler `connect` huỷ hẹn dựng lại) mà vòng dựng lại vẫn chạy mãi.
+   */
+  it("Q1-tm-sd: server_shutdown ⇒ dựng socket mới ⇒ nối được ⇒ vòng dựng lại DỪNG (hẹn kế tiếp đã bị huỷ)", () => {
+    noiDuoc();
+    socketCu().fire("server_shutdown", { message: "restart" });
+    vi.advanceTimersByTime(1000);
+    expect(soLanIo(), "tiền đề: đã dựng socket mới").toBe(2);
+    const moi = kho.sockets[1];
+    noiDuoc(moi);
+    const log = vi.spyOn(console, "log");
+
+    vi.advanceTimersByTime(NAM_PHUT);
+
+    const lanDungLai = log.mock.calls.filter((c) => String(c[0]).includes("Attempting reconnect"));
+    expect(lanDungLai).toHaveLength(0);
+  });
+});
+
+describe("Q-3 lượt 3 — bộ đếm cố ý đóng KHÔNG chặn bằng chứng rõ ràng `password-change`", () => {
+  it("Q3-dc2 (đối chứng): gửi revalidate_auth ⇒ CÙNG socket, CÙNG phiên bị cắt tạm (bộ đếm đổi) ⇒ ACK 'Password change required' về sau ⇒ VẪN tới form đổi mật khẩu", () => {
+    const ack = guiRevalidate();
+    catTamDaXacNhan();
+    expect(assign, "tiền đề: chưa điều hướng").not.toHaveBeenCalled();
+
+    ack({ valid: false, reason: "Password change required" });
+
+    expect(assign).toHaveBeenCalledWith("/settings?forced=true");
+  });
+});
+
+describe("Q-5 lượt 3 — sự kiện của phiên cũ huỷ lượt hồi NGAY", () => {
+  it.each<[string, (s: SocketGia) => void]>([
+    ["password_change_required", (s) => s.fire("password_change_required")],
+    ["disconnect 'io server disconnect'", (s) => s.fire("disconnect", "io server disconnect")],
+  ])(
+    "Q5d: lượt hồi bắt tay đang chờ, kỷ nguyên ĐỔI, socket nhận %s ⇒ NGAY LÚC ẤY: hẹn giờ hồi bị huỷ và tín hiệu đánh thức bị gỡ (không chờ hẹn giờ tới hạn)",
+    (_ten, phat) => {
+      const warn = vi.spyOn(console, "warn");
+      tuChoi();
+      expect(daHenHoi(warn), "tiền đề: lượt hồi đã được hẹn").toBe(true);
+      const henTruoc = vi.getTimerCount();
+      expect(henTruoc, "tiền đề: có hẹn giờ của lượt hồi").toBeGreaterThanOrEqual(1);
+      sf.writeNewLoginEpoch(2);
+      const go = vi.spyOn(window, "removeEventListener");
+
+      phat(socketCu());
+
+      expect(vi.getTimerCount(), "hẹn giờ của lượt hồi phải bị huỷ NGAY").toBe(henTruoc - 1);
+      expect(go.mock.calls.some(([loai]) => loai === "focus")).toBe(true);
+    },
+  );
+});

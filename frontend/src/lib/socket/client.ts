@@ -376,8 +376,10 @@ class SocketService {
       // lại từ 1 s.
       this.clearRealtimeRetry();
       this.realtimeRetryDelay = 1000;
-      this.startHeartbeat();
-      this.startRevalidation(); // ✅ FIX-3: Start periodic auth revalidation
+      // Q-1 (Codex rà phần chênh lần 3): hai nhịp định kỳ giữ ĐÚNG đối tượng và
+      // dấu GỐC của lần khởi động này — không đọc lại `this.socket` lúc chạy.
+      this.startHeartbeat(target, origin);
+      this.startRevalidation(target, origin); // ✅ FIX-3: Start periodic auth revalidation
 
       // ✅ PRIORITY 3 FIX (Deep Dive Audit): Invalidate cache on reconnect
       // Solves: Stale data issue when socket disconnects and data changes on server
@@ -831,11 +833,20 @@ class SocketService {
     this.clearRealtimeRetry();
     const delay = this.realtimeRetryDelay;
     this.realtimeRetryDelay = Math.min(delay * 2, this.maxReconnectDelay);
-    this.realtimeRetryTimer = setTimeout(() => {
-      this.realtimeRetryTimer = null;
-      if (!this.mayRealtimeRetry(target, origin)) return;
-      target.connect();
+    const timer = setTimeout(() => {
+      try {
+        if (!this.mayRealtimeRetry(target, origin)) return;
+        target.connect();
+      } finally {
+        // Q-1 (Codex rà phần chênh lần 3): xoá tham chiếu dùng chung SAU phép
+        // kiểm và SAU lần nối, và CHỈ khi nó còn trỏ tới CHÍNH hẹn giờ này. Trong
+        // lúc callback chạy, một hẹn MỚI có thể đã thay chỗ (lỗi tạm tới ngay
+        // trong lần nối ⇒ `scheduleRealtimeRetry` lại): xoá vô điều kiện là để
+        // hẹn mới ấy không ai huỷ được nữa (`clearRealtimeRetry` thấy `null`).
+        if (this.realtimeRetryTimer === timer) this.realtimeRetryTimer = null;
+      }
     }, delay);
+    this.realtimeRetryTimer = timer;
   }
 
   /**
@@ -868,40 +879,58 @@ class SocketService {
       clearTimeout(this.shutdownReconnectTimer);
     }
 
-    this.shutdownReconnectTimer = setTimeout(() => {
-      this.shutdownReconnectTimer = null;
-      // Loại hai (dựng socket MỚI cho tab) — B6 / P-1: phiên đã đổi kể từ lúc
-      // MỞ socket bị máy chủ tắt (đăng xuất, đăng nhập ở tab khác — SAU thông
-      // báo; trước thông báo thì handler đã bỏ) ⇒ dừng HẲN, không dựng socket
-      // nào cho phiên cũ. `evenIfReplaced`: chính lần tắt ấy đã bỏ `target`
-      // (`this.disconnect()`), nên ở đây chỉ hỏi phiên.
-      if (!this.eventBelongsToCurrentSession(target, origin, { evenIfReplaced: true })) {
-        console.warn("[SocketService] Session changed since server_shutdown — not reconnecting.");
-        return;
-      }
-      if (this.reconnectDelay > this.maxReconnectDelay) {
-        console.error("[SocketService] Shutdown reconnect failed after max delay.");
-        return;
-      }
+    const timer = setTimeout(() => {
+      try {
+        // Loại hai (dựng socket MỚI cho tab) — B6 / P-1: phiên đã đổi kể từ lúc
+        // MỞ socket bị máy chủ tắt (đăng xuất, đăng nhập ở tab khác — SAU thông
+        // báo; trước thông báo thì handler đã bỏ) ⇒ dừng HẲN, không dựng socket
+        // nào cho phiên cũ. `evenIfReplaced`: chính lần tắt ấy đã bỏ `target`
+        // (`this.disconnect()`), nên ở đây chỉ hỏi phiên.
+        if (!this.eventBelongsToCurrentSession(target, origin, { evenIfReplaced: true })) {
+          console.warn("[SocketService] Session changed since server_shutdown — not reconnecting.");
+          return;
+        }
+        if (this.reconnectDelay > this.maxReconnectDelay) {
+          console.error("[SocketService] Shutdown reconnect failed after max delay.");
+          return;
+        }
 
-      console.log(`[SocketService] Attempting reconnect after ${this.reconnectDelay}ms (shutdown)`);
+        console.log(`[SocketService] Attempting reconnect after ${this.reconnectDelay}ms (shutdown)`);
 
-      // ✅ SỬA LỖI: Dùng `if` check thay vì `?.`
-      if (this.socket) {
-        this.socket.io.opts.reconnection = true;
+        // ✅ SỬA LỖI: Dùng `if` check thay vì `?.`
+        if (this.socket) {
+          this.socket.io.opts.reconnection = true;
+        }
+        this.connect();
+
+        this.reconnectDelay = Math.min(this.reconnectDelay * 2, this.maxReconnectDelay);
+        this.attemptReconnect(target, origin);
+      } finally {
+        // Q-1 (Codex rà phần chênh lần 3): xoá tham chiếu dùng chung SAU phép
+        // kiểm phiên và SAU mọi việc của lần chạy này, CHỈ khi nó còn trỏ tới
+        // CHÍNH hẹn giờ này. Lần chạy cùng phiên vừa tự đặt hẹn KẾ TIẾP
+        // (`attemptReconnect` ở trên): xoá vô điều kiện là để hẹn ấy không ai
+        // huỷ được — handler `connect` của socket mới, `disconnect()` đều thấy
+        // `null` — và vòng dựng lại chạy mãi sau khi đã nối được.
+        if (this.shutdownReconnectTimer === timer) this.shutdownReconnectTimer = null;
       }
-      this.connect();
-
-      this.reconnectDelay = Math.min(this.reconnectDelay * 2, this.maxReconnectDelay);
-      this.attemptReconnect(target, origin);
     }, this.reconnectDelay);
+    this.shutdownReconnectTimer = timer;
   }
 
-  private startHeartbeat() {
+  /**
+   * Q-1 (Codex rà phần chênh lần 3): `target` + `origin` là đối tượng và dấu
+   * GỐC của lần khởi động (handler `connect`, sau helper). Mỗi nhịp kiểm helper
+   * TRƯỚC khi gửi — khoảng giữa lúc phiên đổi (tab khác đăng nhập) và lúc
+   * `SocketHandler` dọn socket cũ, nhịp của phiên cũ không gửi gì nữa. Không
+   * đọc lại `this.socket` để chọn đích.
+   */
+  private startHeartbeat(target: Socket, origin: SessionStamp) {
     this.stopHeartbeat();
     this.pingInterval = setInterval(() => {
-      if (this.socket?.connected) {
-        this.socket.emit("ping");
+      if (!this.eventBelongsToCurrentSession(target, origin)) return;
+      if (target.connected) {
+        target.emit("ping");
       }
     }, 30000);
   }
@@ -914,16 +943,17 @@ class SocketService {
   }
 
   // ✅ FIX-3: Periodic auth revalidation methods
-  private startRevalidation() {
+  private startRevalidation(target: Socket, origin: SessionStamp) {
     this.stopRevalidation();
 
     this.revalidateInterval = setInterval(() => {
-      // P-1 (Codex rà phần chênh 11-12-2026): chụp ĐÚNG đối tượng đang gửi và dấu
-      // phiên GỐC của nó NGAY LÚC GỬI. Phản hồi được đối chiếu với hai thứ này;
-      // không bao giờ đọc lại `this.socket` để chọn đích lúc phản hồi về.
-      const target = this.socket;
-      if (target?.connected) {
-        const origin = this.originStamps.get(target);
+      // P-1 (Codex rà phần chênh 11-12-2026): ĐÚNG đối tượng và dấu phiên GỐC của
+      // nó — Q-1 (lần 3): của lần KHỞI ĐỘNG (handler `connect`), không đọc lại
+      // `this.socket` lúc chạy. Phản hồi được đối chiếu với hai thứ này.
+      // Q-1: kiểm helper TRƯỚC khi gửi — phiên đã đổi (tab khác đăng nhập, React
+      // chưa kịp dọn socket cũ) ⇒ không gửi `revalidate_auth` cho phiên cũ.
+      if (!this.eventBelongsToCurrentSession(target, origin)) return;
+      if (target.connected) {
         // P-2 / Q-3: số lần cố ý đóng của đối tượng này LÚC GỬI.
         const closesAtSend = this.deliberateCloseCount(target);
         target.emit(
