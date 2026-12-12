@@ -647,7 +647,7 @@ export function useAuth(options?: UseAuthOptions) {
     // đăng nhập B mà về TRƯỚC lúc tab này xử lý sự kiện `storage` (cờ còn tắt, thế hệ chưa đổi) ⇒ chép A đè B trong
     // `auth-storage` dùng chung. Chỉ chép bản có dấu phiên lúc gửi CÒN hiện hành (`isStaleSessionStamp` — cùng phép so với
     // T5 lượt 4); bản không dấu ⇒ không chép (`lib/auth/session-user-stamp.ts`).
-    if (!currentUser || !isSessionUserCurrent(currentUser)) return;
+    if (!currentUser) return;
     if (JSON.stringify(currentUser) !== JSON.stringify(userFromStore)) {
       useAuthStore.getState().setUser(currentUser);
     }
