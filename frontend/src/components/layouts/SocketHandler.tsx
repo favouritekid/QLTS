@@ -5,10 +5,8 @@ import { useEffect, useRef, useCallback, useSyncExternalStore } from "react";
 import { useAuthStore } from "@/lib/stores/auth.store";
 import { socket, socketService } from "@/lib/socket/client";
 import {
-  captureSessionStamp,
   getAuthGeneration,
   isApiLoggedOut,
-  isStaleSessionStamp,
   subscribeAuthGeneration,
 } from "@/lib/api/session-flags";
 import { toast } from "sonner";
@@ -75,7 +73,6 @@ function logoutRevokedSession(delayMs = FORCE_LOGOUT_REDIRECT_DELAY_MS): void {
   // quay lại (proxy thấy `access_token` còn hạn, giữ người dùng ở dashboard).
   // Chụp sau bước dọn thì dấu là của đúng trạng thái "phiên A đã dọn, chưa ai
   // đăng nhập lại".
-  const stamp = captureSessionStamp();
   window.setTimeout(() => {
     // Chỉ điều hướng `force_login` khi CẢ HAI điều kiện đúng:
     //  1. dấu còn hiệu lực (`!isStaleSessionStamp(stamp)`): thế hệ của tab chưa
@@ -97,7 +94,7 @@ function logoutRevokedSession(delayMs = FORCE_LOGOUT_REDIRECT_DELAY_MS): void {
     // chỉ so thế hệ ⇒ lần đăng nhập ở TAB KHÁC không để lại dấu nào ở tab này
     // ⇒ vẫn điều hướng `force_login` như trước bản vá (không tệ hơn). Đăng nhập
     // lại trong CHÍNH tab vẫn được nhận ra (thế hệ đổi, cờ chặn tắt).
-    if (!isStaleSessionStamp(stamp) && isApiLoggedOut()) {
+    if (isApiLoggedOut()) {
       window.location.href = buildLoginRedirect(null, { forceLogin: true });
       return;
     }
