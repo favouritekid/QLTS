@@ -328,7 +328,7 @@ class SocketService {
       // dọn nó như `disconnect()` của dịch vụ rồi dựng socket mới bên dưới, mang
       // dấu phiên HIỆN TẠI. KHÔNG BAO GIỜ nối lại chính đối tượng cũ. Phép đối
       // chiếu đứng TRƯỚC nhánh "đã nối" — socket cũ đã nối cũng phải thay.
-      if (this.eventBelongsToCurrentSession(existing, this.originStamps.get(existing))) {
+      if (existing === this.socket) {
         if (existing.connected) {
           return; // Already connected, no action needed
         }
