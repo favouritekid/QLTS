@@ -387,7 +387,6 @@ class SocketService {
     // Q-1 / Q-2 lần 4: listener nghiệp vụ gắn vào socket MỚI ngay tại đây —
     // đồng bộ, cùng chỗ với handler nội bộ, trước khi `connect()` trả về ⇒ không
     // sự kiện nào của socket này tới trước listener.
-    this.attachRegisteredListeners(created);
   }
 
   private setupEventListeners() {
