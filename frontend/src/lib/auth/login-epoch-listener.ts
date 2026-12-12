@@ -51,11 +51,11 @@ export function handleLoginEpochStorageEvent(event: StorageEvent): void {
   // không dựng": listener nghiệp vụ không được nhận dữ liệu của người mới trên
   // trang cũ trong lúc chờ tải lại.
   const switchesUser = loginSwitchesShownUser(event.newValue);
-  if (switchesUser) setApiLoggedOut(true);
 
   bumpAuthGeneration();
 
   if (switchesUser) {
+    setApiLoggedOut(true);
     // R49: che TRƯỚC khi điều hướng — dữ liệu người cũ không còn thấy được
     // trong lúc chờ trang mới.
     coverScreenForSessionSwitch();
