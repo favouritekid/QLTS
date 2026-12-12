@@ -92,7 +92,6 @@ export function SecurityClient({ initialSessionsData }: SecurityClientProps) {
 
   /** Đặt câu báo; `clearAfterMs` = tự xoá sau chừng ấy, bỏ trống = giữ tới khi có câu khác / rời trang. */
   const showSuccess = (message: string, clearAfterMs?: number) => {
-    if (finalMessageShownRef.current) return;
     if (successTimerRef.current !== null) clearTimeout(successTimerRef.current);
     successTimerRef.current = null;
     setSuccessMessage(message);
