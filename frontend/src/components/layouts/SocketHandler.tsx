@@ -346,7 +346,7 @@ export function SocketHandler() {
       queueMicrotask(() => setConnectedSocket(null));
       return undefined;
     }
-  }, [isAuthenticated, authGeneration]); // Q-4: theo PHIÊN, không chỉ theo `isAuthenticated`
+  }, [isAuthenticated]); // Q-4: theo PHIÊN, không chỉ theo `isAuthenticated`
 
   // Theo dõi ĐỐI TƯỢNG socket đã kết nối của dịch vụ — đổi đối tượng (kể cả khi
   // trước và sau đều "đã kết nối") ⇒ state đổi ⇒ listener nghiệp vụ chuyển theo.
