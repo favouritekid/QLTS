@@ -36,12 +36,23 @@ describe("call site ở hai màn hình Bảo mật tài khoản", () => {
 
   // Gói socket việc 1 lượt 2 (owner 12-12-2026): nhánh `relogin` KHÔNG còn tự hẹn giờ `window.location.assign(next.url)`
   // — hẹn giờ ấy không kiểm lại phiên, nên một lần đăng nhập ở tab khác trong 2 s bị `force_login` xoá cookie. Nhánh này
-  // nay gọi đúng hàm chung `startSecureAccountRelogin()` (hành vi đo ở `secure-account-outcome.relogin.test.ts`).
-  it.each(MAN_HINH)("%s đi qua secureAccountOutcome; nhánh relogin gọi startSecureAccountRelogin()", (tep) => {
+  // nay gọi đúng hàm chung `startSecureAccountRelogin(...)` (hành vi đo ở `secure-account-outcome.relogin.test.ts`).
+  // Lượt 3 (A): đối số là dấu phiên lúc GỬI (`sentStamp` do `sendSecureAccountRequest` trả kèm phản hồi), không phải dấu
+  // chụp lúc nhận kết quả.
+  it.each(MAN_HINH)("%s đi qua secureAccountOutcome; nhánh relogin gọi startSecureAccountRelogin(sentStamp)", (tep) => {
     const nguon = readFileSync(join(process.cwd(), tep), "utf8");
     expect(nguon).toMatch(/secureAccountOutcome\(response\)/);
-    expect(nguon).toMatch(/kind === "relogin"\)\s*\{[^}]*?\bstartSecureAccountRelogin\(\);\s*return;\s*\}/);
+    expect(nguon).toMatch(/kind === "relogin"\)\s*\{[^}]*?\bstartSecureAccountRelogin\(sentStamp\);\s*return;\s*\}/);
     expect(nguon).not.toMatch(/Đang chuyển đến trang đổi mật khẩu/);
+  });
+
+  // Lượt 3 (A + G): lời GỬI đi qua hàm chung — nó chụp dấu phiên NGAY TRƯỚC khi gửi và báo socket tab đang chờ câu trả
+  // lời của chính nó. `sentStamp` ở nhánh relogin phải là đúng dấu hàm ấy trả về (lấy từ kết quả của `mutationFn`).
+  it.each(MAN_HINH)("%s gửi qua sendSecureAccountRequest và lấy sentStamp từ kết quả của nó", (tep) => {
+    const nguon = readFileSync(join(process.cwd(), tep), "utf8");
+    expect(nguon).toMatch(/mutationFn:\s*\(loginId: number\)\s*=>\s*sendSecureAccountRequest\(\(\)\s*=>\s*secureAccount\(loginId\)\)/);
+    expect(nguon).toMatch(/onSuccess:\s*\(\{\s*response,\s*sentStamp\s*\}\)\s*=>/);
+    expect(nguon).not.toMatch(/\bcaptureSessionStamp\b/);
   });
 
   // Lối tắt bị cấm: màn hình tự đổi `window.location` (hẹn giờ trần cũ, hoặc điều hướng ngay) là đi vòng qua phép quyết
@@ -53,9 +64,9 @@ describe("call site ở hai màn hình Bảo mật tài khoản", () => {
 
   // Nhánh giữ phiên (R7: phiên hiện tại CÒN sống) không được dọn phiên: hàm chung chỉ được gọi ĐÚNG MỘT lần, ở nhánh
   // relogin.
-  it.each(MAN_HINH)("%s gọi startSecureAccountRelogin() đúng một lần (nhánh giữ phiên không dọn phiên)", (tep) => {
+  it.each(MAN_HINH)("%s gọi startSecureAccountRelogin(...) đúng một lần (nhánh giữ phiên không dọn phiên)", (tep) => {
     const nguon = readFileSync(join(process.cwd(), tep), "utf8");
-    expect(nguon.match(/\bstartSecureAccountRelogin\(\)/g) ?? []).toHaveLength(1);
+    expect(nguon.match(/\bstartSecureAccountRelogin\(/g) ?? []).toHaveLength(1);
     expect(nguon).not.toMatch(/\bclearClientAuthState\b|\bclearAuthAndScheduleForceLogin\b/);
   });
 

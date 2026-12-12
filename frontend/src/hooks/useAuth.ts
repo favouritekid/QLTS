@@ -4,6 +4,7 @@ import { api } from "@/lib/api/client";
 import { isSessionKeptAliveError, noteSessionTransition } from "@/lib/api/refresh";
 import { assertLoginResultCurrent, performLoginExchange } from "@/lib/auth/login-exchange";
 import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state";
+import { isApiLoggedOut } from "@/lib/api/session-flags";
 import { leaveForReauth } from "@/lib/auth/reauth-after-session-loss";
 import { API_ENDPOINTS } from "@/lib/api/endpoints";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -601,6 +602,13 @@ export function useAuth(options?: UseAuthOptions) {
   }, [isUserError, userError, isUserErrorTransient, queryClient, router]);
 
   useEffect(() => {
+    // Gói socket việc 1 lượt 3 (F — Codex Q-5 SỬA 1): phiên của tab ĐÃ ĐÓNG (`clearClientAuthState` bật cờ chặn request)
+    // ⇒ KHÔNG chép người dùng từ bộ đệm `/users/me` vào store. Bước dọn xoá store, effect này chạy lại vì store đổi, mà
+    // `currentUser` vẫn là bản đệm của phiên vừa chết (truy vấn tắt nhưng dữ liệu còn) ⇒ chép lại A vào `auth-storage` dùng
+    // chung ⇒ lần tải lại sau `onRehydrateStorage` suy ra `isAuthenticated = true` từ chính A. Chỉ đăng nhập mới tắt cờ
+    // (`markAuthenticatedSession`), và nó dọn bộ đệm TRƯỚC (`onSessionCommitted` ⇒ `queryClient.clear()`) ⇒ cổng này
+    // không chặn đồng bộ của phiên mới.
+    if (isApiLoggedOut()) return;
     if (currentUser && JSON.stringify(currentUser) !== JSON.stringify(userFromStore)) {
       useAuthStore.getState().setUser(currentUser);
     }

@@ -132,6 +132,10 @@ import {
   writeNewLoginEpoch,
 } from "@/lib/api/session-flags"
 import { handleLoginEpochStorageEvent } from "@/lib/auth/login-epoch-listener"
+import { LOGIN_PENDING_RECHECK_MS } from "@/lib/auth/delayed-force-login"
+import { acquireLoginHold } from "@/lib/api/refresh-coordination/login-hold"
+import { resetJournalStorageForTest } from "@/lib/api/refresh-coordination/storage"
+import { installWebLocks, removeIdb, removeWebLocks } from "@/lib/api/refresh-coordination/test-harness"
 
 /** Trạng thái chụp lại ĐÚNG LÚC trang gán `window.location.href`. */
 type LuotDieuHuong = {
@@ -198,10 +202,13 @@ async function phat(event: string, payload: unknown) {
   })
 }
 
+/**
+ * Lượt 3 (B): bước `force_login` của hẹn giờ nay hỏi khoá đăng nhập (bất đồng bộ) trước khi điều hướng ⇒ cho đồng hồ chạy
+ * kèm mọi việc bất đồng bộ giữa các hẹn giờ (`advanceTimersByTimeAsync`), không chỉ một nhịp vi tác vụ như trước.
+ */
 async function choQua(ms: number) {
   await act(async () => {
-    vi.advanceTimersByTime(ms)
-    await Promise.resolve()
+    await vi.advanceTimersByTimeAsync(ms)
   })
 }
 
@@ -481,7 +488,8 @@ describe("SocketHandler · `user_deactivated` — ca biên của phép lọc (R1
  */
 describe("SocketHandler · lệnh đăng xuất chạy trễ không xoá phiên mới (gói socket, việc 1)", () => {
   type LuotThuHoi = { ten: string; treMs: number; suKien: string; payload: unknown }
-  type HaiSuKien = { ten: string; dau: [string, unknown]; sau: [string, unknown] }
+  /** `treDau` / `treSau`: độ trễ của lệnh CŨ (sự kiện đầu) / lệnh MỚI (sự kiện sau) — để kiểm tại hạn của TỪNG lệnh. */
+  type HaiSuKien = { ten: string; dau: [string, unknown]; sau: [string, unknown]; treDau: number; treSau: number }
 
   const NGUOI_A = { id: 25, username: "officer1", role: "officer" }
   /** Tài khoản KHÁC đăng nhập ở tab khác (DX-B-khac). */
@@ -523,12 +531,16 @@ describe("SocketHandler · lệnh đăng xuất chạy trễ không xoá phiên 
         ten: `${ten} ×2 · trễ 1,5 s`,
         dau: [suKien, payload],
         sau: [suKien, payload],
+        treDau: FORCE_LOGOUT_REDIRECT_DELAY_MS,
+        treSau: FORCE_LOGOUT_REDIRECT_DELAY_MS,
       }),
     ),
     {
       ten: "user_deactivated (trễ 3 s) rồi force_logout_batch thu hồi tất cả (trễ 1,5 s)",
       dau: ["user_deactivated", khoaChinhNguoiA],
       sau: ["force_logout_batch", { revoked_jtis: [] }],
+      treDau: USER_DEACTIVATED_REDIRECT_DELAY_MS,
+      treSau: FORCE_LOGOUT_REDIRECT_DELAY_MS,
     },
   ]
 
@@ -686,8 +698,12 @@ describe("SocketHandler · lệnh đăng xuất chạy trễ không xoá phiên 
   )
 
   it.each(HAI_SU_KIEN)(
-    "$ten · DX-hai-su-kien: hai sự kiện thu hồi liên tiếp, không đăng nhập mới ⇒ qua cả hai hạn force_login ĐÚNG MỘT lần, không tải lại /",
-    async ({ dau, sau }) => {
+    "$ten · DX-hai-su-kien: hai sự kiện thu hồi liên tiếp, không đăng nhập mới ⇒ force_login ĐÚNG MỘT lần, ngay tại hạn của lệnh MỚI; hạn của lệnh CŨ không thêm gì",
+    async ({ dau, sau, treDau, treSau }) => {
+      // Lượt 3 (E — Codex Q-4): kiểm TẠI hạn của từng lệnh. Chỉ đếm tổng sau cả hai hạn thì bản lỗi "chỉ hẹn giờ CŨ điều
+      // hướng" (rời trang ở 3 s thay vì 1,5 s) vẫn ra tổng bằng một. Hai lệnh cùng độ trễ thì hai hạn trùng nhau — ở đó chỉ
+      // kiểm được "đúng một lần tại hạn chung".
+      expect(treDau, "tiền đề: lệnh MỚI không hết hạn sau lệnh CŨ").toBeGreaterThanOrEqual(treSau)
       expect(writeNewLoginEpoch(NGUOI_A.id), "tiền đề: có kỷ nguyên đăng nhập A trong localStorage").not.toBeNull()
       dangNhapVoi(NGUOI_A)
       await renderVaKetNoi()
@@ -707,12 +723,65 @@ describe("SocketHandler · lệnh đăng xuất chạy trễ không xoá phiên 
       expect(isApiLoggedOut(), "tiền đề: cờ chặn request bật NGAY").toBe(true)
       expect(dieuHuong, "tiền đề: chưa điều hướng ngay khi nhận sự kiện").toHaveLength(0)
 
-      await choQua(USER_DEACTIVATED_REDIRECT_DELAY_MS + FORCE_LOGOUT_REDIRECT_DELAY_MS)
+      await choQua(treSau - 1)
+      expect(dieuHuong, "trước hạn của lệnh MỚI: chưa rời trang").toHaveLength(0)
 
+      await choQua(1)
+      expect(
+        dieuHuong.map((l) => l.href),
+        "tại hạn của lệnh MỚI: đúng một force_login (hẹn giờ của lệnh mới điều hướng)",
+      ).toEqual(["/login?force_login=true"])
+
+      await choQua(treDau - treSau + 1)
       // Hẹn giờ của lần dọn thứ nhất rơi vào luật 3 (thế hệ đổi, không có lần đăng nhập khác) ⇒ không làm gì. Nếu nó tải
       // lại `/` thì ngoài đời trang rời đi trước khi hẹn giờ sau kịp `force_login` ⇒ cookie phiên đã thu hồi còn nguyên
       // (F127 quay lại).
-      expect(dieuHuong.map((l) => l.href)).toEqual(["/login?force_login=true"])
+      expect(dieuHuong.map((l) => l.href), "qua hạn của lệnh CŨ: không thêm lần rời trang nào").toEqual([
+        "/login?force_login=true",
+      ])
     },
   )
+
+  /**
+   * Lượt 3 (B — Codex Q-1 PHẢI-ĐO): thứ tự ngược ở lối socket. Tab B đã nhận cookie B (phản hồi đăng nhập về) nhưng CHƯA
+   * ghi kỷ nguyên B — bước ghi nằm trong `commit()` của khoá đăng nhập, còn chờ mutex. Hẹn giờ A chạy đúng lúc này: kỷ
+   * nguyên chưa đổi nên bốn luật không thấy B ⇒ thiếu bước hỏi khoá là `force_login` xoá cookie của B. Khoá đăng nhập
+   * THẬT (`acquireLoginHold`) trên kho nhật ký `localStorage` + Web Locks giả (chạy được dưới đồng hồ giả).
+   */
+  describe("DX-dang-dang-nhap: khoá đăng nhập đang giữ, kỷ nguyên B chưa ghi (B)", () => {
+    beforeEach(() => {
+      removeIdb()
+      installWebLocks()
+    })
+
+    afterEach(async () => {
+      removeWebLocks()
+      await resetJournalStorageForTest()
+    })
+
+    it.each(LUOT_THU_HOI)(
+      "$ten · tới hạn khi khoá còn giữ ⇒ KHÔNG force_login; ghi kỷ nguyên B xong ⇒ tải lại / đúng một lần",
+      async (luot) => {
+        const kyNguyenA = await thuHoiRoiChoGiuaHan(luot)
+
+        const giu = await acquireLoginHold()
+        expect(giu.status, "tiền đề: tab B đang đăng nhập — giữ khoá").toBe("held")
+
+        await choQua(luot.treMs)
+        expect(readLoginEpoch(), "tiền đề: kỷ nguyên B CHƯA ghi — vẫn là A").toBe(kyNguyenA)
+        expect(dieuHuong, "qua hạn mà khoá còn giữ: không force_login, chưa rời trang").toHaveLength(0)
+
+        if (giu.status === "held") {
+          await act(async () => {
+            await giu.hold.commit(ID_NGUOI_KHAC)
+          })
+        }
+        expect(readLoginEpoch(), "tiền đề: kỷ nguyên B đã ghi").not.toBe(kyNguyenA)
+
+        await choQua(LOGIN_PENDING_RECHECK_MS)
+
+        expect(dieuHuong.map((l) => l.href)).toEqual(["/"])
+      },
+    )
+  })
 })

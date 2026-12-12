@@ -1,7 +1,7 @@
 // src/app/(dashboard)/settings/security/_components/SecurityClient.tsx
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { triggerSuspiciousLoginBanner } from "@/components/layouts/SecurityBanner";
@@ -17,6 +17,7 @@ import { API_ENDPOINTS } from "@/lib/api/endpoints";
 import type { UserSessionListResponse } from "@/lib/api/sessions";
 import {
   secureAccountOutcome,
+  sendSecureAccountRequest,
   startSecureAccountRelogin,
 } from "@/lib/auth/secure-account-outcome";
 import type {
@@ -78,6 +79,38 @@ export function SecurityClient({ initialSessionsData }: SecurityClientProps) {
   const [secureDialogOpen, setSecureDialogOpen] = useState(false);
   const [selectedLoginId, setSelectedLoginId] = useState<number | null>(null);
 
+  // Gói socket việc 1 lượt 3 (D — Codex Q-3): MỖI câu báo / câu lỗi giữ hẹn giờ tự xoá của riêng nó. Đặt câu mới thì huỷ
+  // hẹn giờ của câu cũ — không thì hẹn giờ 5 s / 3 s của thao tác TRƯỚC xoá mất câu báo mới (vd câu "đang chuyển đến trang
+  // đăng nhập" của nhánh `relogin`, phải đọc được suốt 2 s chờ).
+  const successTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const errorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  /** Đặt câu báo; `clearAfterMs` = tự xoá sau chừng ấy, bỏ trống = giữ tới khi có câu khác / rời trang. */
+  const showSuccess = (message: string, clearAfterMs?: number) => {
+    if (successTimerRef.current !== null) clearTimeout(successTimerRef.current);
+    successTimerRef.current = null;
+    setSuccessMessage(message);
+    if (clearAfterMs !== undefined) {
+      successTimerRef.current = setTimeout(() => {
+        successTimerRef.current = null;
+        setSuccessMessage(null);
+      }, clearAfterMs);
+    }
+  };
+
+  /** Cùng khuôn cho câu lỗi; `null` = xoá câu lỗi (kèm huỷ hẹn giờ của nó). */
+  const showError = (message: string | null, clearAfterMs?: number) => {
+    if (errorTimerRef.current !== null) clearTimeout(errorTimerRef.current);
+    errorTimerRef.current = null;
+    setError(message);
+    if (message !== null && clearAfterMs !== undefined) {
+      errorTimerRef.current = setTimeout(() => {
+        errorTimerRef.current = null;
+        setError(null);
+      }, clearAfterMs);
+    }
+  };
+
   // ---- Data queries (parallel) ----
   const { data: sessionsData } = useSessions({
     initialData: initialSessionsData,
@@ -103,33 +136,34 @@ export function SecurityClient({ initialSessionsData }: SecurityClientProps) {
       // + the SocketHandler bump listener (Commit 8). This was a
       // no-op cache invalidation left over from a hook that never
       // shipped.
-      setSuccessMessage(
+      showSuccess(
         response.device_trusted
           ? "Đã xác nhận đăng nhập và thêm thiết bị vào danh sách tin cậy."
-          : "Đã xác nhận đăng nhập."
+          : "Đã xác nhận đăng nhập.",
+        5000
       );
-      setTimeout(() => setSuccessMessage(null), 5000);
     },
     onError: () => {
-      setError("Không thể xác nhận đăng nhập. Vui lòng thử lại.");
-      setTimeout(() => setError(null), 5000);
+      showError("Không thể xác nhận đăng nhập. Vui lòng thử lại.", 5000);
     },
   });
 
   const secureMutation = useMutation({
-    mutationFn: secureAccount,
-    onSuccess: (response) => {
+    // Lượt 3: gửi qua `sendSecureAccountRequest` — chụp dấu phiên NGAY TRƯỚC khi gửi (A) và báo socket rằng tab đang chờ
+    // câu trả lời của chính nó (G).
+    mutationFn: (loginId: number) => sendSecureAccountRequest(() => secureAccount(loginId)),
+    onSuccess: ({ response, sentStamp }) => {
       const outcome = secureAccountOutcome(response);
       setSecureDialogOpen(false);
-      setSuccessMessage(outcome.message);
+      // Không hẹn giờ tự xoá: câu này phải còn tới lúc rời trang (2 s); `showSuccess` huỷ hẹn giờ của câu báo trước (D).
+      showSuccess(outcome.message);
       const next = outcome.next;
       if (next.kind === "relogin") {
-        // Mọi phiên (kể cả phiên này) đã bị thu hồi, cookie đã xoá: KHÔNG refetch
-        // (chỉ ra 401). Dọn phiên + chặn request NGAY, câu báo ở trên vẫn hiện; hết
-        // 2 s mới rời trang, và quyết lại lúc đó (tab khác vừa đăng nhập ⇒ tải lại
-        // về trang chủ, không `force_login`). MỘT lời gọi chung với màn hình Lịch
-        // sử đăng nhập — xem `startSecureAccountRelogin`.
-        startSecureAccountRelogin();
+        // Mọi phiên (kể cả phiên này) đã bị thu hồi: KHÔNG refetch (chỉ ra 401). Quyết bằng dấu lúc GỬI trước (tab khác
+        // đã đăng nhập ⇒ tải lại về trang chủ, không dọn); rồi dọn phiên + chặn request NGAY, câu báo ở trên vẫn hiện;
+        // hết 2 s mới rời trang, và quyết lại lúc đó. MỘT lời gọi chung với màn hình Lịch sử đăng nhập — xem
+        // `startSecureAccountRelogin`.
+        startSecureAccountRelogin(sentStamp);
         return;
       }
       // F131: cờ đã bật ⇒ login history / sessions giờ chỉ ra 403; chỉ làm mới
@@ -142,8 +176,7 @@ export function SecurityClient({ initialSessionsData }: SecurityClientProps) {
       }, 2000);
     },
     onError: () => {
-      setError("Không thể bảo mật tài khoản. Vui lòng thử lại.");
-      setTimeout(() => setError(null), 5000);
+      showError("Không thể bảo mật tài khoản. Vui lòng thử lại.", 5000);
     },
   });
 
@@ -152,35 +185,33 @@ export function SecurityClient({ initialSessionsData }: SecurityClientProps) {
 
   const handleRevokeSession = async (sessionId: number) => {
     try {
-      setError(null);
+      showError(null);
       await revokeSessionMutation.mutateAsync(sessionId);
-      setSuccessMessage("Thu hồi phiên thành công");
-      setTimeout(() => setSuccessMessage(null), 3000);
+      showSuccess("Thu hồi phiên thành công", 3000);
     } catch {
-      setError("Không thể thu hồi phiên. Vui lòng thử lại.");
+      showError("Không thể thu hồi phiên. Vui lòng thử lại.");
     }
   };
 
   const handleRevokeAllOthers = async () => {
     try {
-      setError(null);
+      showError(null);
       const currentSession = sessions.find((s) => s.is_current);
       if (!currentSession) {
-        setError("Không thể xác định phiên hiện tại.");
+        showError("Không thể xác định phiên hiện tại.");
         return;
       }
       await revokeAllOthersMutation.mutateAsync({
         currentSessionId: currentSession.id,
       });
-      setSuccessMessage("Thu hồi tất cả phiên khác thành công");
-      setTimeout(() => setSuccessMessage(null), 3000);
+      showSuccess("Thu hồi tất cả phiên khác thành công", 3000);
     } catch {
-      setError("Không thể thu hồi phiên. Vui lòng thử lại.");
+      showError("Không thể thu hồi phiên. Vui lòng thử lại.");
     }
   };
 
   const handleConfirmLogin = (loginId: number) => {
-    setError(null);
+    showError(null);
     confirmMutation.mutate({ login_id: loginId, trust_device: true });
   };
 

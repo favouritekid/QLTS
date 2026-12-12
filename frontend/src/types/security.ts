@@ -77,6 +77,10 @@ export interface ConfirmLoginResponse {
 export interface SecureAccountResponse {
   message: string;
   sessions_revoked: number;
-  /** true ⇒ backend đã thu hồi MỌI phiên (kể cả phiên này) và xoá cookie: phải đăng nhập lại. */
+  /**
+   * true ⇒ backend đã thu hồi MỌI phiên (kể cả phiên này): phải đăng nhập lại. Từ gói socket việc 1 lượt 3 (owner
+   * 12-12-2026) backend KHÔNG còn xoá cookie trong phản hồi này — giao diện xoá qua lối `force_login` có kiểm phiên
+   * (`startSecureAccountRelogin`), để phản hồi về muộn không xoá cookie của một lần đăng nhập mới hơn.
+   */
   relogin_required: boolean;
 }

@@ -6,20 +6,25 @@
  *  - `relogin_required = false`: phiên hiện tại được GIỮ, các phiên khác bị thu
  *    hồi ⇒ chuyển sang trang cài đặt để đổi mật khẩu.
  *  - `relogin_required = true`: backend KHÔNG xác định được phiên hiện tại nên
- *    đã thu hồi MỌI phiên (kể cả phiên này) và xoá cookie xác thực ⇒ phải đăng
- *    nhập lại. Điều hướng bằng tải trang đầy đủ tới `/login?force_login=true` —
- *    đúng lối "cookie refresh đã bị xoá thật" mà `LoginForm` phân loại — để dọn
- *    sạch state phía client; KHÔNG `router.push("/settings")` (trang ấy sẽ chỉ
- *    401 rồi rơi vào lối `reauth`, vốn dành cho phiên CÒN hiệu lực).
+ *    đã thu hồi MỌI phiên (kể cả phiên này) ⇒ phải đăng nhập lại. Điều hướng
+ *    bằng tải trang đầy đủ tới `/login?force_login=true` — đúng lối "cookie
+ *    refresh đã chết thật" mà `LoginForm` phân loại; chính lối này (proxy) xoá
+ *    cookie — từ lượt 3 backend KHÔNG còn tự xoá trong phản hồi. KHÔNG
+ *    `router.push("/settings")` (trang ấy sẽ chỉ 401 rồi rơi vào lối `reauth`,
+ *    vốn dành cho phiên CÒN hiệu lực).
  *
  * Gói socket việc 1 lượt 2 (owner 12-12-2026): việc của nhánh `relogin` (dọn
  * ngay, hẹn giờ, quyết lại lúc hẹn giờ chạy) cũng là MỘT lời gọi cho hai màn
- * hình — `startSecureAccountRelogin` dưới đây.
+ * hình — `startSecureAccountRelogin` dưới đây. Lượt 3: lời GỬI yêu cầu cũng đi
+ * qua đây (`sendSecureAccountRequest`) — chụp dấu phiên lúc gửi (A) và báo cho
+ * socket biết tab đang chờ câu trả lời của chính nó (G).
  */
 import type { SecureAccountResponse } from "@/types/security";
+import { captureSessionStamp, type SessionStamp } from "@/lib/api/session-flags";
 import { clearAuthAndScheduleForceLogin } from "./delayed-force-login";
 import { FORCED_PASSWORD_CHANGE_URL } from "./forced-password-change";
 import { buildLoginRedirect } from "./login-redirect";
+import { beginSecureAccountRequest } from "./secure-account-in-flight";
 
 /** Nhánh `relogin`: thời gian giữ câu báo trên màn hình trước khi rời trang (như trước: 2 s). */
 export const SECURE_ACCOUNT_RELOGIN_DELAY_MS = 2000;
@@ -51,23 +56,58 @@ export function secureAccountOutcome(response: SecureAccountResponse): SecureAcc
   };
 }
 
+/** Phản hồi của "Bảo mật tài khoản" kèm dấu phiên lúc GỬI — phiên mà phản hồi này nói tới. */
+export interface SecureAccountSendResult {
+  response: SecureAccountResponse;
+  sentStamp: SessionStamp;
+}
+
 /**
- * Nhánh `relogin` của hai màn hình "Bảo mật tài khoản" — gọi SAU khi đã đặt câu báo (`outcome.message`).
+ * Gửi "Bảo mật tài khoản" — `mutationFn` của hai màn hình bọc lời gọi mạng của mình bằng hàm này.
  *
- * Backend đã thu hồi MỌI phiên (kể cả phiên này) và xoá cookie, nên ở đây đi đúng lối dùng chung với `SocketHandler`
+ *  - A (lượt 3, Codex Q-1 CHẶN): chụp dấu phiên NGAY TRƯỚC khi gửi, trả kèm phản hồi để nhánh `relogin` quyết bằng dấu ấy
+ *    (`startSecureAccountRelogin(sentStamp)`). Chụp ở `onSuccess` là quá muộn: tab khác có thể đã đăng nhập B trong lúc chờ
+ *    ⇒ dấu mang kỷ nguyên B ⇒ hẹn giờ thấy "khớp" ⇒ `force_login` xoá cookie của B.
+ *  - G (lượt 3, Codex Q-5): đánh dấu tab đang chờ câu trả lời của chính nó (`secure-account-in-flight.ts`) cho tới khi
+ *    phản hồi về / hỏng — trong lúc ấy `password_change_required` của socket không tự rời trang. Dấu được gỡ ngay khi lời
+ *    gọi mạng xong, trước `onSuccess` — giữa hai bước chỉ có vi tác vụ (React Query gọi `onSuccess` trong cùng chuỗi
+ *    promise), sự kiện socket không chen vào được.
+ */
+export async function sendSecureAccountRequest(
+  send: () => Promise<SecureAccountResponse>,
+): Promise<SecureAccountSendResult> {
+  const sentStamp = captureSessionStamp();
+  const settle = beginSecureAccountRequest();
+  try {
+    const response = await send();
+    settle("succeeded");
+    return { response, sentStamp };
+  } catch (error) {
+    settle("failed");
+    throw error;
+  }
+}
+
+/**
+ * Nhánh `relogin` của hai màn hình "Bảo mật tài khoản" — gọi SAU khi đã đặt câu báo (`outcome.message`), với dấu phiên lúc
+ * GỬI (`sendSecureAccountRequest`).
+ *
+ * Backend đã thu hồi MỌI phiên (kể cả phiên này), nên ở đây đi đúng lối dùng chung với `SocketHandler`
  * (`clearAuthAndScheduleForceLogin`, `delayed-force-login.ts`):
- *  - dọn phiên NGAY: cờ chặn request bật ⇒ không request nào (kể cả refresh chủ động) đi trong 2 s chờ; sang thế hệ mới
- *    ⇒ phản hồi muộn của phiên vừa chết bị bỏ qua. Trước lượt này hai màn hình KHÔNG dọn gì trong 2 s ấy;
+ *  - quyết bằng dấu lúc gửi TRƯỚC khi dọn (A): tab khác đã đăng nhập sau lúc gửi ⇒ tải lại `/`, không dọn; socket đã dọn
+ *    trước (máy chủ phát thu hồi TRƯỚC khi trả phản hồi) ⇒ thôi, hẹn giờ của socket tự quyết;
+ *  - còn lại ⇒ dọn phiên NGAY: cờ chặn request bật ⇒ không request nào (kể cả refresh chủ động) đi trong 2 s chờ; sang
+ *    thế hệ mới ⇒ phản hồi muộn của phiên vừa chết bị bỏ qua;
  *  - câu báo vẫn đọc được suốt quãng chờ: nó là state cục bộ của màn hình, bước dọn không chạm tới; khung dashboard
  *    KHÔNG có cổng xác thực phía client (`DashboardLayout`), nên store trống không làm trang chuyển hướng / hiện màn chờ;
- *    người dùng hiển thị ở đầu trang đọc từ bộ đệm `/users/me` trước (`pickSessionUser`), không đổi;
- *  - hết 2 s: không ai đăng nhập lại ⇒ `/login?force_login=true` (đúng `next.url` của nhánh này); tab khác đã đăng nhập
- *    ⇒ tải lại về trang chủ, KHÔNG xoá cookie của phiên mới; phiên sống lại trong chính tab ⇒ thôi.
+ *  - hết 2 s: không ai đăng nhập lại ⇒ `/login?force_login=true` (đúng `next.url` của nhánh này — proxy xoá cookie);
+ *    tab khác đã đăng nhập ⇒ tải lại về trang chủ, KHÔNG xoá cookie của phiên mới; đang có lần đăng nhập giữ khoá ⇒ hoãn
+ *    (B); phiên sống lại trong chính tab ⇒ thôi.
  *
  * Đặt ở đây (không để mỗi màn hình tự gọi `clearAuthAndScheduleForceLogin(2000)`): tệp này đã là MỘT nguồn cho câu báo
  * và đích của hai màn hình; độ trễ và lối rời trang là nửa còn lại của cùng hợp đồng — hai màn hình không thể lệch nhau
  * về độ trễ hay lối đi.
  */
-export function startSecureAccountRelogin(): void {
-  clearAuthAndScheduleForceLogin(SECURE_ACCOUNT_RELOGIN_DELAY_MS);
+export function startSecureAccountRelogin(sentStamp: SessionStamp): void {
+  clearAuthAndScheduleForceLogin(SECURE_ACCOUNT_RELOGIN_DELAY_MS, { sentStamp });
 }

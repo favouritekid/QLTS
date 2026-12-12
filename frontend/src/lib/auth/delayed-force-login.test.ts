@@ -35,9 +35,11 @@ const dauSauDon = (epoch: LoginEpochRead = kyNguyen("ky-nguyen-A")): SessionStam
   epoch,
 })
 
-const luc = (loggedOut: boolean, generation: number, epoch: LoginEpochRead) => ({
+/** Lượt 3 (B): `loginPending` mặc định `false` — các ca của bốn luật giữ nguyên nghĩa; ca nào đo luật hoãn tự bật. */
+const luc = (loggedOut: boolean, generation: number, epoch: LoginEpochRead, loginPending = false) => ({
   loggedOut,
   session: { generation, epoch },
+  loginPending,
 })
 
 describe("decideDelayedForceLogin — luật 4 (đối chứng)", () => {
@@ -109,5 +111,35 @@ describe("decideDelayedForceLogin — kỷ nguyên không chứng minh được 
 
   it("kỷ nguyên MẤT lúc hẹn giờ chạy (`epoch: null`) không phải bằng chứng đăng nhập khác (R48) ⇒ force_login", () => {
     expect(decideDelayedForceLogin(dauSauDon(), luc(true, THE_HE_SAU_DON, kyNguyen(null, null)))).toBe("force_login")
+  })
+})
+
+/**
+ * Lượt 3 (B — Codex Q-1 PHẢI-ĐO, owner 12-12-2026): đang có lần đăng nhập giữ khoá đăng nhập dùng chung (cookie mới có
+ * thể đã áp, kỷ nguyên mới CHƯA ghi) ⇒ `defer`. Luật hoãn đứng SAU ba luật không phá gì và ngay TRƯỚC `force_login`.
+ */
+describe("decideDelayedForceLogin — luật hoãn: đang có lần đăng nhập giữ khoá (B)", () => {
+  it("H1: như ca đối chứng L4 nhưng đang có lần đăng nhập giữ khoá ⇒ defer, không force_login", () => {
+    expect(
+      decideDelayedForceLogin(dauSauDon(), luc(true, THE_HE_SAU_DON, kyNguyen("ky-nguyen-A"), true)),
+    ).toBe("defer")
+  })
+
+  it("H2 đứng SAU luật 1: cờ chặn đã tắt ⇒ none dù đang có khoá", () => {
+    expect(
+      decideDelayedForceLogin(dauSauDon(), luc(false, THE_HE_SAU_DON, kyNguyen("ky-nguyen-A"), true)),
+    ).toBe("none")
+  })
+
+  it("H3 đứng SAU luật 2: kỷ nguyên đã chứng minh lần đăng nhập khác ⇒ reload_home dù khoá còn", () => {
+    expect(
+      decideDelayedForceLogin(dauSauDon(), luc(true, THE_HE_SAU_DON, kyNguyen("ky-nguyen-B"), true)),
+    ).toBe("reload_home")
+  })
+
+  it("H4 đứng SAU luật 3: thế hệ đổi (lần dọn mới hơn) ⇒ none dù đang có khoá", () => {
+    expect(
+      decideDelayedForceLogin(dauSauDon(), luc(true, THE_HE_SAU_DON + 1, kyNguyen("ky-nguyen-A"), true)),
+    ).toBe("none")
   })
 })

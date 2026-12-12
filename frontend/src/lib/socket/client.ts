@@ -25,6 +25,7 @@ import {
   PASSWORD_CHANGE_REQUIRED_SOCKET_REASON,
   isOnForcedPasswordChangePage,
 } from "@/lib/auth/forced-password-change";
+import { navigateUnlessSecureAccountPending } from "@/lib/auth/secure-account-in-flight";
 
 /**
  * Lý do `revalidate_auth` CHỨNG MINH phiên đã chết — chuỗi do backend trả
@@ -470,9 +471,17 @@ class SocketService {
       // tại. Lệnh của tài khoản A không được đưa phiên B tới form đổi mật khẩu.
       // `evenIfReplaced`: socket đã bị thay trong CÙNG phiên vẫn được điều hướng
       // (P7d2 — máy chủ nói chính tài khoản này phải đổi mật khẩu; siết).
-      if (this.eventBelongsToCurrentSession(target, origin, { evenIfReplaced: true })) {
-        goToForcedPasswordChange();
-      }
+      //
+      // Gói socket việc 1 lượt 3 (G — Codex Q-5): tab đang chờ phản hồi "Bảo mật
+      // tài khoản" của CHÍNH nó ⇒ hoãn — phản hồi HTTP quyết (giữ phiên ⇒ trang
+      // tự tới form; thu hồi cả phiên này ⇒ dọn + đăng nhập lại), máy chủ phát sự
+      // kiện này TRƯỚC khi trả phản hồi. Yêu cầu hỏng ⇒ lệnh hoãn chạy, và kiểm
+      // lại phiên ĐÚNG LÚC chạy (`lib/auth/secure-account-in-flight.ts`).
+      navigateUnlessSecureAccountPending(() => {
+        if (this.eventBelongsToCurrentSession(target, origin, { evenIfReplaced: true })) {
+          goToForcedPasswordChange();
+        }
+      });
     });
 
     // R10: server báo realtime tạm ngưng NGAY TRƯỚC khi cắt (cùng websocket).

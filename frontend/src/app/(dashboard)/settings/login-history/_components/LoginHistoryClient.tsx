@@ -37,6 +37,7 @@ import { API_ENDPOINTS } from "@/lib/api/endpoints";
 import { api } from "@/lib/api/client";
 import {
   secureAccountOutcome,
+  sendSecureAccountRequest,
   startSecureAccountRelogin,
 } from "@/lib/auth/secure-account-outcome";
 import type {
@@ -289,19 +290,19 @@ export function LoginHistoryClient() {
 
   // Secure account mutation
   const secureMutation = useMutation({
-    mutationFn: secureAccount,
-    onSuccess: (response) => {
+    // Lượt 3 (NỢ: màn hình này không còn route nào dẫn tới — giữ, đi CÙNG lối chung): gửi qua `sendSecureAccountRequest`
+    // để có dấu phiên lúc gửi (A) và báo socket tab đang chờ câu trả lời (G).
+    mutationFn: (loginId: number) => sendSecureAccountRequest(() => secureAccount(loginId)),
+    onSuccess: ({ response, sentStamp }) => {
       const outcome = secureAccountOutcome(response);
       setSecureDialogOpen(false);
       setSuccessMessage(outcome.message);
       const next = outcome.next;
       if (next.kind === "relogin") {
-        // Mọi phiên (kể cả phiên này) đã bị thu hồi, cookie đã xoá: KHÔNG refetch
-        // (chỉ ra 401). Dọn phiên + chặn request NGAY, câu báo ở trên vẫn hiện; hết
-        // 2 s mới rời trang, và quyết lại lúc đó (tab khác vừa đăng nhập ⇒ tải lại
-        // về trang chủ, không `force_login`). MỘT lời gọi chung với màn hình Cài
-        // đặt › Bảo mật — xem `startSecureAccountRelogin`.
-        startSecureAccountRelogin();
+        // Mọi phiên (kể cả phiên này) đã bị thu hồi: KHÔNG refetch (chỉ ra 401). Quyết bằng dấu lúc GỬI trước, rồi dọn
+        // phiên + chặn request NGAY, câu báo ở trên vẫn hiện; hết 2 s mới rời trang, và quyết lại lúc đó. MỘT lời gọi
+        // chung với màn hình Cài đặt › Bảo mật — xem `startSecureAccountRelogin`.
+        startSecureAccountRelogin(sentStamp);
         return;
       }
       // F131: cờ đã bật ⇒ `loginHistory` giờ chỉ ra 403; chỉ làm mới

@@ -50,7 +50,7 @@
  *     nguyên, không mở phiên. POST đăng nhập có `timeout` 30 s < hạn khoá 60 s,
  *     nên ca này chỉ còn khi đồng hồ nhảy.
  */
-import type { JournalRecord } from "./types";
+import type { JournalRecord, JournalStore } from "./types";
 import { hasLiveLoginHold, newCoordinationId, withJournalMutex } from "./lock";
 import { getCSRFGeneration } from "../csrf";
 import { writeNewLoginEpoch } from "../session-flags";
@@ -240,5 +240,31 @@ export async function acquireLoginHold(
     await new Promise((r) =>
       setTimeout(r, Math.max(0, Math.min(LOGIN_LOCK_POLL_MS, deadline - Date.now()))),
     );
+  }
+}
+
+/** Kết quả đọc khoá đăng nhập từ ngoài mutex (`probeLoginHold`). */
+export type LoginHoldProbe = "held" | "free" | "unknown";
+
+/**
+ * Gói socket việc 1 lượt 3 (B — Codex Q-1 PHẢI-ĐO, owner 12-12-2026): có lần đăng nhập nào, ở BẤT KỲ tab nào, đang giữ khoá
+ * đăng nhập không — tức đang ở quãng "cookie mới có thể đã áp, kỷ nguyên mới CHƯA ghi".
+ *
+ * Người dùng: hẹn giờ đăng xuất trễ (`lib/auth/delayed-force-login.ts`), ngay trước bước `force_login` (proxy xoá cookie). Ở
+ * quãng nói trên, kỷ nguyên đăng nhập chưa đổi nên bốn luật không thấy lần đăng nhập mới; khoá là tín hiệu DUY NHẤT dùng
+ * chung giữa tab cho quãng ấy. Thứ tự trong `commit()` làm phép đọc này đủ: kỷ nguyên được ghi TRƯỚC khi khoá được gỡ, trong
+ * cùng một lượt `mutate` ⇒ ai đọc khoá thấy "free" rồi mới đọc kỷ nguyên sẽ thấy kỷ nguyên mới, trừ khi lần đăng nhập ấy chưa
+ * bắt đầu.
+ *
+ * Chỉ ĐỌC, không qua mutex (không chờ, không ghi gì). `unknown` khi không có kho (`null`) hoặc đọc hỏng (vd JSON hỏng) —
+ * người gọi tự quyết nghĩa của "không biết"; hàm không bao giờ ném.
+ */
+export async function probeLoginHold(store: JournalStore | null): Promise<LoginHoldProbe> {
+  if (!store) return "unknown";
+  try {
+    const record = await store.read();
+    return hasLiveLoginHold(record, Date.now()) ? "held" : "free";
+  } catch {
+    return "unknown";
   }
 }
