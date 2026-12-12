@@ -1276,7 +1276,7 @@ class SocketService {
     const origin = this.originStamps.get(target);
     const deliver = listener as RealtimeAnyDispatch;
     const dispatch: RealtimeAnyDispatch = (event, ...args) => {
-      if (!this.eventBelongsToCurrentSession(target, origin)) return;
+      if (!origin) return;
       deliver(event, ...args);
     };
     anyAttached.set(listener, dispatch);
