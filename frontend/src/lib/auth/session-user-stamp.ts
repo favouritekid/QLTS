@@ -72,7 +72,7 @@ export function shareStampedSessionUser(oldData: unknown, newData: unknown): unk
   const shared = replaceEqualDeep(oldData, newData);
   const stamps = sessionUserStamps();
   const stamp = stamps && isObject(newData) ? stamps.get(newData) : undefined;
-  if (stamps && stamp && isObject(shared)) stamps.set(shared, stamp);
+  if (stamps && stamp && isObject(shared) && shared !== oldData) stamps.set(shared, stamp);
   return shared;
 }
 
