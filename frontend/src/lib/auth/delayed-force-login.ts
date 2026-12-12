@@ -111,7 +111,7 @@ export function decideDelayedForceLogin(
   stamp: SessionStamp,
   now: DelayedForceLoginNow,
 ): DelayedForceLoginDecision {
-  if (!now.loggedOut || now.sessionOpenedGeneration > stamp.generation) return "none";
+  if (!now.loggedOut) return "none";
   if (stampEpochProvesOtherSession(stamp, now.session.epoch)) return "other_login";
   if (now.takeoverGeneration > stamp.generation) return "taken_over";
   if (now.loginHold === "held") return "defer";
