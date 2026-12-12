@@ -372,11 +372,14 @@ export function SocketHandler() {
 
     // Also check when the current socket emits 'connect' event
     const socket = socketService.getSocket();
-    socket?.on("connect", track);
-    // Đối tượng có thể bị thay NGOÀI React ⇒ so lại theo nhịp, kể cả khi đã có socket.
+    if (socket) {
+      socket.on("connect", track);
+      return () => {
+        socket.off("connect", track);
+      };
+    }
     const intervalId = setInterval(track, SOCKET_TRACK_INTERVAL_MS);
     return () => {
-      socket?.off("connect", track);
       clearInterval(intervalId);
     };
   }, [isAuthenticated, authGeneration, connectedSocket]);
