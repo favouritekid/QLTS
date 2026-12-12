@@ -886,10 +886,6 @@ class SocketService {
         // báo; trước thông báo thì handler đã bỏ) ⇒ dừng HẲN, không dựng socket
         // nào cho phiên cũ. `evenIfReplaced`: chính lần tắt ấy đã bỏ `target`
         // (`this.disconnect()`), nên ở đây chỉ hỏi phiên.
-        if (!this.eventBelongsToCurrentSession(target, origin, { evenIfReplaced: true })) {
-          console.warn("[SocketService] Session changed since server_shutdown — not reconnecting.");
-          return;
-        }
         if (this.reconnectDelay > this.maxReconnectDelay) {
           console.error("[SocketService] Shutdown reconnect failed after max delay.");
           return;
