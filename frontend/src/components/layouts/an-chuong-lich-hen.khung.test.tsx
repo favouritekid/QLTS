@@ -109,6 +109,14 @@ vi.mock("@/lib/socket/client", () => ({
     disconnect: () => undefined,
     isConnected: () => false,
   },
+  // Q-1 lần 4: `SocketHandler` đăng ký listener qua façade `socket` (sổ của dịch vụ) — ở đây không gắn đi đâu cả.
+  socket: {
+    on: () => undefined,
+    off: () => undefined,
+    onAny: () => undefined,
+    offAny: () => undefined,
+    emit: () => undefined,
+  },
 }))
 
 chanRequestRo()

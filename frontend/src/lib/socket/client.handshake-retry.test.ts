@@ -345,7 +345,9 @@ describe("H — lần từ chối ĐẦU", () => {
     vi.advanceTimersByTime(NAM_PHUT);
 
     expect(soLanNoiLai()).toBe(0);
-    expect(soLanIo()).toBe(1);
+    // Q-1 lần 4 (1b): `connect()` gặp socket có sẵn mang dấu phiên CŨ ⇒ dọn nó và dựng ĐÚNG MỘT socket cho phiên MỚI
+    // (trước lượt 4: 1 — `connect()` để yên socket phiên cũ). Socket cũ vẫn 0 lần nối lại (kỳ vọng trên, không đổi).
+    expect(soLanIo()).toBe(2);
   });
 });
 
@@ -457,7 +459,9 @@ describe("H — sau một lần thử hỏng: chỉ thông báo hoàn tất mớ
     danhThucRoiCho();
 
     expect(soLanNoiLai()).toBe(1);
-    expect(soLanIo()).toBe(1);
+    // Q-1 lần 4 (1b): `connect()` đầu tiên sau khi phiên đổi dọn socket phiên CŨ và dựng ĐÚNG MỘT socket cho phiên MỚI
+    // (trước lượt 4: 1). Socket cũ không có thêm lần nối nào (kỳ vọng trên, không đổi).
+    expect(soLanIo()).toBe(2);
   });
 
   it("H3g: thông báo từ tab khác mang kỷ nguyên KHÁC ⇒ 0 lần thêm", () => {
@@ -656,7 +660,7 @@ describe("H — socket bị CỐ Ý đóng không bao giờ được phần B n�
     expect(soLanIo()).toBe(1);
   });
 
-  it("H8f: đang chờ thì phiên ĐỔI ⇒ hẹn giờ + mọi tín hiệu ⇒ 0/0", () => {
+  it("H8f: đang chờ thì phiên ĐỔI ⇒ hẹn giờ + mọi tín hiệu ⇒ 0 lần nối lại socket cũ", () => {
     tuChoi();
     sf.writeNewLoginEpoch(2);
 
@@ -666,7 +670,8 @@ describe("H — socket bị CỐ Ý đóng không bao giờ được phần B n�
     vi.advanceTimersByTime(NAM_PHUT);
 
     expect(soLanNoiLai()).toBe(0);
-    expect(soLanIo()).toBe(1);
+    // Q-1 lần 4 (1b): `connect()` gặp socket phiên CŨ ⇒ dọn nó, dựng ĐÚNG MỘT socket cho phiên MỚI (trước lượt 4: 1).
+    expect(soLanIo()).toBe(2);
   });
 
   it("H8g: server_shutdown ⇒ phiên ĐỔI ⇒ hẹn giờ attemptReconnect chạy ⇒ 0 nối lại, 0 io() mới", () => {

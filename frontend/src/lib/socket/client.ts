@@ -202,6 +202,20 @@ export type HandshakeRecoverySource =
   | "focus"
   | "visibilitychange";
 
+/**
+ * Q-1 / Q-2 / Q-5 (Codex rà phần chênh lần 4, 12-12-2026): listener NGHIỆP VỤ
+ * (SocketHandler, dashboard…) thuộc về DỊCH VỤ, không thuộc về một đối tượng
+ * socket — xem `SocketService.on`. Kiểu tham số do nơi đăng ký quyết (socket.io
+ * không kiểm kiểu payload); `never[]` để mọi chữ ký handler đều gán được mà
+ * không cần `any`.
+ */
+export type RealtimeListener = (...args: never[]) => void;
+/** Listener nghiệp vụ cho MỌI sự kiện (`onAny`). */
+export type RealtimeAnyListener = (event: string, ...args: never[]) => void;
+/** Bản bọc dịch vụ gắn lên socket thay cho listener nghiệp vụ. */
+type RealtimeDispatch = (...args: unknown[]) => void;
+type RealtimeAnyDispatch = (event: string, ...args: unknown[]) => void;
+
 interface HandshakeRecovery {
   /** ĐÚNG đối tượng socket bị từ chối — lượt hồi chỉ áp cho nó. */
   readonly target: Socket;
@@ -279,22 +293,61 @@ class SocketService {
   private handshakeRecovery: HandshakeRecovery | null = null;
   private removeRecoverySignals: (() => void) | null = null;
 
+  // Q-1 / Q-2 / Q-5 (Codex rà phần chênh lần 4, 12-12-2026): SỔ listener nghiệp
+  // vụ. Bản trước, façade `socket.on` gắn thẳng vào đối tượng socket lúc gọi ⇒
+  // đối tượng đổi (phiên đổi, `server_shutdown` dựng lại) thì listener nằm lại
+  // trên đối tượng cũ, hoặc gắn trễ tới khi React phát hiện đối tượng mới. Nay:
+  //  - gắn: `on()` gắn ngay vào socket hiện tại (nếu có); `connect()` gắn MỌI
+  //    mục trong sổ vào socket mới ĐỒNG BỘ ngay sau `io()`, trước khi trả về;
+  //  - gỡ: `disconnect()` gỡ mọi thứ đã gắn khỏi socket bị bỏ, TRƯỚC khi ngắt;
+  //  - trùng: cùng `(event, listener)` đăng ký lại ⇒ không gắn thêm;
+  //  - chặn: thứ gắn lên socket là bản BỌC; sự kiện chỉ tới listener khi
+  //    `eventBelongsToCurrentSession(socket, dấu GỐC)` — sự kiện của socket thuộc
+  //    phiên cũ (kể cả khi nó còn là `this.socket`) không tới listener nghiệp vụ.
+  // Handler NỘI BỘ của dịch vụ (`setupEventListeners`) không nằm trong sổ.
+  private readonly listenerRegistry = new Map<string, Set<RealtimeListener>>();
+  private readonly anyListenerRegistry = new Set<RealtimeAnyListener>();
+  // Bản bọc đã gắn lên TỪNG socket — gỡ đúng cái đã gắn.
+  private readonly attachedListeners = new WeakMap<
+    Socket,
+    Map<string, Map<RealtimeListener, RealtimeDispatch>>
+  >();
+  private readonly attachedAnyListeners = new WeakMap<
+    Socket,
+    Map<RealtimeAnyListener, RealtimeAnyDispatch>
+  >();
+
   connect() {
     // Guard: if socket already exists (connected OR connecting/reconnecting), skip
     if (this.socket) {
-      if (this.socket.connected) {
-        return; // Already connected, no action needed
+      const existing = this.socket;
+      // Q-1 lần 4 (1b): chỉ GIỮ socket có sẵn khi dấu phiên GỐC của nó (chụp ngay
+      // trước `io()`) còn thuộc phiên hiện tại — cùng MỘT helper với mọi tác
+      // động loại hai. Dấu thiếu / cũ ⇒ đây là socket của phiên CŨ (vd mở trước
+      // khi tab khác đăng nhập cùng người dùng, lúc `SocketHandler` chưa mount):
+      // dọn nó như `disconnect()` của dịch vụ rồi dựng socket mới bên dưới, mang
+      // dấu phiên HIỆN TẠI. KHÔNG BAO GIỜ nối lại chính đối tượng cũ. Phép đối
+      // chiếu đứng TRƯỚC nhánh "đã nối" — socket cũ đã nối cũng phải thay.
+      if (this.eventBelongsToCurrentSession(existing, this.originStamps.get(existing))) {
+        if (existing.connected) {
+          return; // Already connected, no action needed
+        }
+        // Socket có mà chưa nối. Lỗi ĐƯỜNG TRUYỀN thì socket.io tự nối lại
+        // (`active` vẫn true) — không dựng socket thứ hai. Máy chủ TỪ CHỐI bắt
+        // tay thì socket.io KHÔNG tự nối lại; chỉ khi đang có lượt hồi cho ĐÚNG
+        // đối tượng này mới kiểm lại (không tự cấp lượt, không nối ngay — chỉ
+        // hẹn giờ nếu chưa có hẹn, B5 bước 5b). Mọi ca khác: để yên
+        // — KHÔNG BAO GIỜ nối lại chỉ vì `!active` (socket có thể đã bị cố ý cắt).
+        if (this.handshakeRecovery && this.handshakeRecovery.target === existing) {
+          void this.tryHandshakeRecovery("connect-call");
+        }
+        return;
       }
-      // Socket có mà chưa nối. Lỗi ĐƯỜNG TRUYỀN thì socket.io tự nối lại
-      // (`active` vẫn true) — không dựng socket thứ hai. Máy chủ TỪ CHỐI bắt
-      // tay thì socket.io KHÔNG tự nối lại; chỉ khi đang có lượt hồi cho ĐÚNG
-      // đối tượng này mới kiểm lại (không tự cấp lượt, không nối ngay — chỉ
-      // hẹn giờ nếu chưa có hẹn, B5 bước 5b). Mọi ca khác: để yên
-      // — KHÔNG BAO GIỜ nối lại chỉ vì `!active` (socket có thể đã bị cố ý cắt).
-      if (this.handshakeRecovery && this.handshakeRecovery.target === this.socket) {
-        void this.tryHandshakeRecovery("connect-call");
-      }
-      return;
+      console.warn("[SocketService] existing socket belongs to an earlier session — replacing it");
+      this.disconnect();
+      // Không nới cổng nào: cờ chặn request đang bật (đăng xuất, tab khác đăng
+      // nhập NGƯỜI KHÁC, máy chủ cắt) ⇒ chỉ dọn, không dựng.
+      if (isApiLoggedOut()) return;
     }
 
     // ✅ SECURITY FIX: No longer check token from store
@@ -331,6 +384,10 @@ class SocketService {
     this.socket = created;
 
     this.setupEventListeners();
+    // Q-1 / Q-2 lần 4: listener nghiệp vụ gắn vào socket MỚI ngay tại đây —
+    // đồng bộ, cùng chỗ với handler nội bộ, trước khi `connect()` trả về ⇒ không
+    // sự kiện nào của socket này tới trước listener.
+    this.attachRegisteredListeners(created);
   }
 
   private setupEventListeners() {
@@ -815,7 +872,9 @@ class SocketService {
    *
    * Không dựng socket mới: `SocketHandler` đăng ký listener lên đúng đối tượng
    * socket đang có, dựng cái mới là mất hết sự kiện realtime cho tới khi tải
-   * lại trang. `socket.connect()` trên socket đã kết nối là no-op.
+   * lại trang. `socket.connect()` trên socket đã kết nối là no-op. (Lượt 4:
+   * listener nghiệp vụ nay thuộc SỔ của dịch vụ và tự theo socket mới; R10 vẫn
+   * nối lại CHÍNH đối tượng — không đổi hành vi ở đây.)
    *
    * S-2 (Codex rà mã 11-12-2026): `target` do nơi gọi đưa TƯỜNG MINH — đúng
    * đối tượng đã gặp lỗi / bị cắt; hàm này không lấy `this.socket` làm đích.
@@ -1084,6 +1143,9 @@ class SocketService {
     this.clearHandshakeRecovery();
     if (this.socket) {
       console.log("[SocketService] Disconnecting...");
+      // Q-5 lần 4: dịch vụ bỏ socket này ⇒ gỡ listener nghiệp vụ khỏi nó NGAY,
+      // TRƯỚC khi ngắt — không chờ React, không chờ socket mới.
+      this.detachRegisteredListeners(this.socket);
       this.socket.disconnect();
       this.socket = null;
     }
@@ -1091,6 +1153,142 @@ class SocketService {
 
   getSocket() {
     return this.socket;
+  }
+
+  // -------------------------------------------------------------------------
+  // Q-1 / Q-2 / Q-5 lần 4: sổ listener nghiệp vụ (façade `socket.on/off/onAny/offAny`)
+  // -------------------------------------------------------------------------
+
+  /** Đăng ký listener nghiệp vụ: vào sổ, và gắn ngay vào socket hiện tại (nếu có). */
+  on(event: string, listener: RealtimeListener) {
+    let registered = this.listenerRegistry.get(event);
+    if (!registered) {
+      registered = new Set();
+      this.listenerRegistry.set(event, registered);
+    }
+    // Trùng ⇒ đã gắn rồi, không gắn thêm.
+    if (registered.has(listener)) return;
+    registered.add(listener);
+    if (this.socket) this.attachListener(this.socket, event, listener);
+  }
+
+  /**
+   * Gỡ listener nghiệp vụ khỏi sổ VÀ khỏi socket hiện tại. Không có `listener`
+   * ⇒ gỡ MỌI listener nghiệp vụ của `event` (như `off(event)` của socket.io) —
+   * nhưng không bao giờ gỡ handler NỘI BỘ của dịch vụ (`setupEventListeners`).
+   */
+  off(event: string, listener?: RealtimeListener) {
+    const registered = this.listenerRegistry.get(event);
+    if (!registered) return;
+    const removed =
+      listener === undefined ? [...registered] : registered.has(listener) ? [listener] : [];
+    for (const item of removed) {
+      registered.delete(item);
+      if (this.socket) this.detachListener(this.socket, event, item);
+    }
+    if (registered.size === 0) this.listenerRegistry.delete(event);
+  }
+
+  /** Như `on`, cho listener của MỌI sự kiện. */
+  onAny(listener: RealtimeAnyListener) {
+    if (this.anyListenerRegistry.has(listener)) return;
+    this.anyListenerRegistry.add(listener);
+    if (this.socket) this.attachAnyListener(this.socket, listener);
+  }
+
+  /** Như `off`; không có `listener` ⇒ gỡ mọi listener `onAny` nghiệp vụ. */
+  offAny(listener?: RealtimeAnyListener) {
+    const removed =
+      listener === undefined
+        ? [...this.anyListenerRegistry]
+        : this.anyListenerRegistry.has(listener)
+          ? [listener]
+          : [];
+    for (const item of removed) {
+      this.anyListenerRegistry.delete(item);
+      if (this.socket) this.detachAnyListener(this.socket, item);
+    }
+  }
+
+  /** Gắn MỌI mục trong sổ vào `target` — gọi đúng một lần, ngay sau `io()`. */
+  private attachRegisteredListeners(target: Socket) {
+    for (const [event, registered] of this.listenerRegistry) {
+      for (const listener of registered) this.attachListener(target, event, listener);
+    }
+    for (const listener of this.anyListenerRegistry) this.attachAnyListener(target, listener);
+  }
+
+  /** Gỡ khỏi `target` MỌI bản bọc đã gắn lên nó (theo sổ gắn của chính nó). */
+  private detachRegisteredListeners(target: Socket) {
+    const byEvent = this.attachedListeners.get(target);
+    if (byEvent) {
+      for (const [event, byListener] of byEvent) {
+        for (const dispatch of byListener.values()) target.off(event, dispatch);
+      }
+      this.attachedListeners.delete(target);
+    }
+    const anyAttached = this.attachedAnyListeners.get(target);
+    if (anyAttached) {
+      for (const dispatch of anyAttached.values()) target.offAny(dispatch);
+      this.attachedAnyListeners.delete(target);
+    }
+  }
+
+  private attachListener(target: Socket, event: string, listener: RealtimeListener) {
+    let byEvent = this.attachedListeners.get(target);
+    if (!byEvent) {
+      byEvent = new Map();
+      this.attachedListeners.set(target, byEvent);
+    }
+    let byListener = byEvent.get(event);
+    if (!byListener) {
+      byListener = new Map();
+      byEvent.set(event, byListener);
+    }
+    if (byListener.has(listener)) return;
+    // Dấu GỐC của đối tượng này (chụp ngay trước `io()`) — đã có trước khi gắn.
+    const origin = this.originStamps.get(target);
+    const deliver = listener as RealtimeDispatch;
+    const dispatch: RealtimeDispatch = (...args) => {
+      // Sự kiện của socket thuộc phiên CŨ / đã bị thay không tới listener nghiệp vụ.
+      if (!this.eventBelongsToCurrentSession(target, origin)) return;
+      deliver(...args);
+    };
+    byListener.set(listener, dispatch);
+    target.on(event, dispatch);
+  }
+
+  private detachListener(target: Socket, event: string, listener: RealtimeListener) {
+    const byListener = this.attachedListeners.get(target)?.get(event);
+    const dispatch = byListener?.get(listener);
+    if (!byListener || !dispatch) return;
+    byListener.delete(listener);
+    target.off(event, dispatch);
+  }
+
+  private attachAnyListener(target: Socket, listener: RealtimeAnyListener) {
+    let anyAttached = this.attachedAnyListeners.get(target);
+    if (!anyAttached) {
+      anyAttached = new Map();
+      this.attachedAnyListeners.set(target, anyAttached);
+    }
+    if (anyAttached.has(listener)) return;
+    const origin = this.originStamps.get(target);
+    const deliver = listener as RealtimeAnyDispatch;
+    const dispatch: RealtimeAnyDispatch = (event, ...args) => {
+      if (!this.eventBelongsToCurrentSession(target, origin)) return;
+      deliver(event, ...args);
+    };
+    anyAttached.set(listener, dispatch);
+    target.onAny(dispatch);
+  }
+
+  private detachAnyListener(target: Socket, listener: RealtimeAnyListener) {
+    const anyAttached = this.attachedAnyListeners.get(target);
+    const dispatch = anyAttached?.get(listener);
+    if (!anyAttached || !dispatch) return;
+    anyAttached.delete(listener);
+    target.offAny(dispatch);
   }
 
   /**
@@ -1126,8 +1324,14 @@ class SocketService {
 export const socketService = new SocketService();
 
 /**
- * Export socket instance for direct access in components.
- * Use this for event listeners and emit operations.
+ * Façade cho component / hook: listener nghiệp vụ và `emit`.
+ *
+ * Q-1 / Q-2 / Q-5 (Codex rà phần chênh lần 4): `on/off/onAny/offAny` ghi vào SỔ
+ * listener của `socketService`, KHÔNG gắn thẳng vào đối tượng socket lúc gọi.
+ * Dịch vụ tự gắn mọi listener đã đăng ký vào MỌI socket nó dựng (đồng bộ ngay
+ * sau `io()`) và tự gỡ khỏi socket nó bỏ; sự kiện của socket thuộc phiên cũ
+ * không tới listener. Đăng ký một lần lúc mount là đủ — không cần biết socket
+ * hiện tại là đối tượng nào, hay đã có chưa.
  *
  * @example
  * import { socket } from "@/lib/socket/client";
@@ -1143,20 +1347,20 @@ export const socket = {
   disconnect() {
     socketService.disconnect();
   },
-  on(event: string, handler: (...args: unknown[]) => void) {
-    socketService.getSocket()?.on(event, handler);
+  on(event: string, handler: RealtimeListener) {
+    socketService.on(event, handler);
   },
-  off(event: string, handler?: (...args: unknown[]) => void) {
-    socketService.getSocket()?.off(event, handler);
+  off(event: string, handler?: RealtimeListener) {
+    socketService.off(event, handler);
   },
   emit(event: string, ...args: unknown[]) {
     socketService.getSocket()?.emit(event, ...args);
   },
   // ✅ DEBUG: Add onAny for debugging all events
-  onAny(handler: (event: string, ...args: unknown[]) => void) {
-    socketService.getSocket()?.onAny(handler);
+  onAny(handler: RealtimeAnyListener) {
+    socketService.onAny(handler);
   },
-  offAny(handler?: (event: string, ...args: unknown[]) => void) {
-    socketService.getSocket()?.offAny(handler);
+  offAny(handler?: RealtimeAnyListener) {
+    socketService.offAny(handler);
   },
 };

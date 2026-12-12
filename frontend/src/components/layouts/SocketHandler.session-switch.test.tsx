@@ -20,6 +20,11 @@
  * dựng B. Độ trễ ngẫu nhiên 0–5 s trước khi nối: đồng hồ giả, tua đủ 5 s.
  *
  * Mỗi ca canh MỘT bất biến.
+ *
+ * Lượt 4 (Codex rà phần chênh lần 4, 12-12-2026 — Q-1 dashboard, Q-2, Q-5): listener nghiệp vụ (`SocketHandler`, dashboard)
+ * thuộc về SỔ của dịch vụ, không thuộc về một đối tượng socket. Thêm ca Q1-dash-* (dashboard THẬT — `useDashboardStats` — cùng
+ * `SocketHandler` THẬT), Q2-som (sự kiện tới NGAY khi B nối, không chờ nhịp nào) và Q5-null (dịch vụ bỏ A mà chưa có B).
+ * `SocketHandler` không còn nhịp theo dõi 500 ms; các tiền đề vẫn chờ `NHIP_CHO_MS` sau khi nối (xem hằng ấy).
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest"
 import type { Mock } from "vitest"
@@ -48,13 +53,28 @@ interface SocketGia {
   fire: (event: string, ...args: unknown[]) => void
   /** Số handler đang gắn cho `event` trên CHÍNH đối tượng này. */
   soHandler: (event: string) => number
+  /**
+   * Q-5 lần 4: tổng listener NGHIỆP VỤ còn trên CHÍNH đối tượng này — mọi handler theo tên sự kiện TRỪ handler NỘI BỘ của
+   * `SocketService` (`setupEventListeners`), cộng mọi listener `onAny`.
+   */
+  soHandlerNghiepVu: () => number
 }
 
 const kho = vi.hoisted(() => {
   type H = (...args: unknown[]) => void
+  // Handler NỘI BỘ của `SocketService` (`setupEventListeners` trong `lib/socket/client.ts`) — không phải listener nghiệp vụ.
+  const NOI_BO = new Set([
+    "connect",
+    "password_change_required",
+    "realtime_suspended",
+    "disconnect",
+    "connect_error",
+    "server_shutdown",
+  ])
   const sockets: SocketGia[] = []
   function tao(): SocketGia {
     const own = new Map<string, H[]>()
+    const anyOwn: H[] = []
     const s: SocketGia = {
       connected: false,
       // socket.io: `io()` tự mở ⇒ `active` true ngay (đang bắt tay).
@@ -69,8 +89,13 @@ const kho = vi.hoisted(() => {
         else own.set(event, (own.get(event) ?? []).filter((x) => x !== h))
       }),
       emit: vi.fn(),
-      onAny: vi.fn(),
-      offAny: vi.fn(),
+      onAny: vi.fn((h: H) => {
+        anyOwn.push(h)
+      }),
+      offAny: vi.fn((h?: H) => {
+        if (!h) anyOwn.length = 0
+        else if (anyOwn.includes(h)) anyOwn.splice(anyOwn.indexOf(h), 1)
+      }),
       connect: vi.fn(() => {
         s.active = true
       }),
@@ -83,6 +108,11 @@ const kho = vi.hoisted(() => {
       },
       soHandler(event: string) {
         return own.get(event)?.length ?? 0
+      },
+      soHandlerNghiepVu() {
+        let n = anyOwn.length
+        for (const [event, list] of own) if (!NOI_BO.has(event)) n += list.length
+        return n
       },
     }
     sockets.push(s)
@@ -141,8 +171,15 @@ vi.mock("@/lib/socket/session-verify-chain", async (importActual) => {
   return { ...actual, startSessionVerifyChain: () => undefined }
 })
 
+// Q-1 lần 4: `useDashboardStats` THẬT đọc khoảng ngày từ context của trang dashboard — ngoài phạm vi tệp này; giả một khoảng cố
+// định (cùng cách `hooks/useDashboardStats.test.tsx`). Hook được gọi với `enabled: false` ⇒ không truy vấn nào chạy, không request.
+vi.mock("@/contexts/DashboardDateContext", () => ({
+  useDashboardDate: () => ({ startDate: "2026-12-01", endDate: "2026-12-07" }),
+}))
+
 // Import SAU mocks.
-import { SocketHandler, SOCKET_TRACK_INTERVAL_MS } from "./SocketHandler"
+import { SocketHandler } from "./SocketHandler"
+import { useDashboardStats } from "@/hooks/useDashboardStats"
 import { socketService } from "@/lib/socket/client"
 import { installLoginEpochListener } from "@/lib/auth/login-epoch-listener"
 import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state"
@@ -162,6 +199,14 @@ const NGUOI_DUNG = 25
 const NGUOI_KHAC = 99
 /** `SocketHandler` hẹn `connect()` sau `Math.random() * 5000` ms. */
 const TRE_KET_NOI_TOI_DA_MS = 5000
+/**
+ * Lượt 4: `SocketHandler` không còn nhịp theo dõi 500 ms (listener nghiệp vụ thuộc sổ của dịch vụ). Các TIỀN ĐỀ vẫn chờ chừng
+ * ấy sau khi nối — đủ cho cả bản phá "quay về gắn vào đối tượng đã phát hiện theo nhịp" (`sk6-m7`) dựng được tiền đề, để nó
+ * chỉ đỏ ở ca QUYẾT ĐỊNH (Q2-som — sự kiện tới ngay khi nối, KHÔNG chờ gì), không đỏ vì tiền đề.
+ */
+const NHIP_CHO_MS = 500
+/** Khoá truy vấn mà listener thống kê của dashboard làm mới (`useDashboardStats`). */
+const KHOA_THONG_KE = JSON.stringify(["officer"])
 
 const viTriGoc = window.location
 /** Mọi lần điều hướng: `assign(url)` ghi "assign:<url>", gán `href` ghi nguyên giá trị. */
@@ -211,7 +256,7 @@ async function tua(ms: number) {
   })
 }
 
-/** Bắt tay thành công; `SocketHandler` nhận đối tượng ở nhịp theo dõi kế tiếp. */
+/** Bắt tay thành công, rồi chờ `NHIP_CHO_MS` (tiền đề — xem hằng ấy). */
 async function noiDuoc(s: SocketGia) {
   await act(async () => {
     s.active = true
@@ -219,7 +264,7 @@ async function noiDuoc(s: SocketGia) {
     s.fire("connect")
     await Promise.resolve()
   })
-  await tua(SOCKET_TRACK_INTERVAL_MS)
+  await tua(NHIP_CHO_MS)
 }
 
 async function phat(s: SocketGia, event: string, ...args: unknown[]) {
@@ -229,17 +274,38 @@ async function phat(s: SocketGia, event: string, ...args: unknown[]) {
   })
 }
 
-function moTab() {
-  render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <SocketHandler />
-    </QueryClientProvider>,
+/** Dashboard THẬT tối giản: chỉ gọi `useDashboardStats` (truy vấn tắt) — để listener thống kê của nó được đăng ký như trang thật. */
+function BangThongKe() {
+  useDashboardStats({ enabled: false })
+  return null
+}
+
+/** QueryClient của tab đang vẽ — dựng mới mỗi ca (`beforeEach`), CHUNG cho `SocketHandler` và dashboard như layout thật. */
+let queryClient: QueryClient
+
+function cay(co: { socketHandler: boolean; dashboard: boolean }) {
+  return (
+    <QueryClientProvider client={queryClient}>
+      {co.dashboard ? <BangThongKe /> : null}
+      {co.socketHandler ? <SocketHandler /> : null}
+    </QueryClientProvider>
   )
 }
 
+function moTab(co: { dashboard: boolean } = { dashboard: false }) {
+  return render(cay({ socketHandler: true, dashboard: co.dashboard }))
+}
+
+/** Đếm lần làm mới nhóm truy vấn thống kê `["officer"]` (khoá ĐÚNG như vậy — `SocketHandler` không làm mới khoá này). */
+function demLamMoiThongKe(spy: { mock: { calls: unknown[][] } }): number {
+  return spy.mock.calls.filter(
+    ([tuyChon]) => JSON.stringify((tuyChon as { queryKey?: unknown } | undefined)?.queryKey) === KHOA_THONG_KE,
+  ).length
+}
+
 /** Tab mở, ứng dụng tự dựng A, A bắt tay thành công, listener nghiệp vụ đã gắn ở A. */
-async function moTabDaNoiA(): Promise<SocketGia> {
-  moTab()
+async function moTabDaNoiA(co: { dashboard: boolean } = { dashboard: false }): Promise<SocketGia> {
+  moTab(co)
   await tua(TRE_KET_NOI_TOI_DA_MS)
   expect(soLanIo(), "tiền đề: tab dựng đúng MỘT socket A").toBe(1)
   const a = socketThu(0)
@@ -265,8 +331,10 @@ async function tabKhacDangNhap(userId: number) {
  * Dựng cảnh của ca quyết định: A đang nối ⇒ tab khác đăng nhập CÙNG người ⇒ ứng dụng TỰ dựng B (không gọi tay
  * `connect()` / `disconnect()`) ⇒ B bắt tay thành công.
  */
-async function doiPhienCungNguoiRoiNoiB(): Promise<{ a: SocketGia; b: SocketGia }> {
-  const a = await moTabDaNoiA()
+async function doiPhienCungNguoiRoiNoiB(
+  co: { dashboard: boolean } = { dashboard: false },
+): Promise<{ a: SocketGia; b: SocketGia }> {
+  const a = await moTabDaNoiA(co)
   await tabKhacDangNhap(NGUOI_DUNG)
   await tua(TRE_KET_NOI_TOI_DA_MS)
   expect(soLanIo(), "tiền đề: ứng dụng phải TỰ dựng socket B cho phiên mới").toBe(2)
@@ -279,6 +347,7 @@ async function doiPhienCungNguoiRoiNoiB(): Promise<{ a: SocketGia; b: SocketGia 
 beforeEach(() => {
   kho.sockets.length = 0
   dieuHuong.length = 0
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   goLopChe()
   window.localStorage.clear()
   Object.defineProperty(window, "location", {
@@ -391,9 +460,10 @@ describe("Q-4 — tab khác đăng nhập CÙNG người dùng: socket đi theo 
 describe("Q-4 — listener nghiệp vụ nhận ra ĐỐI TƯỢNG socket đổi", () => {
   /**
    * Codex: "Nếu chỉ thay `this.socket`, tab có thể hiện đã kết nối trong khi listener vẫn gắn ở A." Ca này dựng đúng ca xấu
-   * nhất: dịch vụ thay đối tượng NGOÀI React (như đường `server_shutdown` dựng socket mới, NỢ-SK-1) và B nối được TRƯỚC nhịp
-   * theo dõi kế tiếp ⇒ trạng thái "đã kết nối" trước và sau đều đúng, không qua lúc "chưa kết nối". Gọi tay dịch vụ là CỐ Ý:
-   * đây không phải ca quyết định (ca ấy ở khối trên, ứng dụng tự dựng B).
+   * nhất: dịch vụ thay đối tượng NGOÀI React (như đường `server_shutdown` dựng socket mới, NỢ-SK-1) và B nối được ngay trong
+   * cùng một nhịp ⇒ trạng thái "đã kết nối" trước và sau đều đúng, không qua lúc "chưa kết nối". Gọi tay dịch vụ là CỐ Ý:
+   * đây không phải ca quyết định (ca ấy ở khối trên, ứng dụng tự dựng B). Lượt 4: không còn nhịp theo dõi — sổ listener của dịch
+   * vụ gắn vào B ngay sau `io()`; ca giữ nguyên kỳ vọng, chỉ đổi hằng chờ (`NHIP_CHO_MS`).
    */
   it("Q4-dt: dịch vụ thay A bằng B trong CÙNG một nhịp, B nối được ⇒ sự kiện nghiệp vụ trên B được xử lý đúng MỘT lần", async () => {
     await moTabDaNoiA()
@@ -407,7 +477,7 @@ describe("Q-4 — listener nghiệp vụ nhận ra ĐỐI TƯỢNG socket đổi
       await Promise.resolve()
     })
     const b = socketThu(1)
-    await tua(SOCKET_TRACK_INTERVAL_MS)
+    await tua(NHIP_CHO_MS)
 
     await phat(b, "suspicious_login", { login_history_id: 3 })
 
@@ -446,5 +516,148 @@ describe("Q-4 — những lối KHÔNG được dựng socket", () => {
     await tua(10 * TRE_KET_NOI_TOI_DA_MS)
 
     expect(soLanIo()).toBe(0)
+  })
+})
+
+/** Payload `lead_assigned` giả (dữ liệu bịa) — đủ trường `SocketHandler` đọc. */
+const LEAD_ASSIGNED = { lead_id: 1, lead_name: "Thí sinh giả", assignment_type: "manual", message: "giả" }
+
+/**
+ * Cảnh Q1-dash-a / Q1-dash-gate: dashboard đang mở, một socket A của phiên CŨ còn là socket của dịch vụ, `SocketHandler` CHƯA
+ * mount. Từ lượt 4 ứng dụng không còn đường nào dựng A như thế (dashboard thôi gọi `connect()` — 1c, ca Q1-dash-a0), nên A được
+ * dựng TAY bằng `socketService.connect()` — CỐ Ý, chỉ làm tiền đề (đúng trạng thái Codex mô tả: dashboard bản cũ đã mở A); thứ
+ * được đo là việc ứng dụng làm SAU đó. Rồi tab khác đăng nhập CÙNG người (sự kiện `storage` THẬT) ⇒ dấu gốc của A thành cũ.
+ */
+async function dashboardGiuSocketPhienCu() {
+  const ve = render(cay({ socketHandler: false, dashboard: true }))
+  await act(async () => {
+    socketService.connect()
+    await Promise.resolve()
+  })
+  expect(soLanIo(), "tiền đề: A đã được dựng").toBe(1)
+  const a = socketThu(0)
+  await noiDuoc(a)
+  await tabKhacDangNhap(NGUOI_DUNG)
+  expect(socketService.getSocket() as unknown, "tiền đề: A (phiên cũ) vẫn là socket của dịch vụ").toBe(a)
+  return { ve, a }
+}
+
+/** Layout dashboard vẽ xong ⇒ `SocketHandler` mount (dashboard giữ nguyên, không vẽ lại từ đầu). */
+async function moSocketHandler(ve: ReturnType<typeof render>) {
+  ve.rerender(cay({ socketHandler: true, dashboard: true }))
+  await tua(TRE_KET_NOI_TOI_DA_MS)
+}
+
+describe("Q-1 lần 4 — dashboard: listener thống kê thuộc SỔ của dịch vụ; socket phiên cũ có sẵn bị THAY, không nối lại", () => {
+  it("Q1-dash-a0: chỉ mở dashboard (chưa có SocketHandler) ⇒ KHÔNG dựng socket nào — dashboard không tự mở socket (1c)", async () => {
+    render(cay({ socketHandler: false, dashboard: true }))
+    await tua(10 * TRE_KET_NOI_TOI_DA_MS)
+
+    expect(soLanIo()).toBe(0)
+  })
+
+  it("Q1-dash-a: phiên đổi rồi SocketHandler mount ⇒ ứng dụng dựng ĐÚNG MỘT socket B, và B là socket của dịch vụ", async () => {
+    const { ve } = await dashboardGiuSocketPhienCu()
+
+    await moSocketHandler(ve)
+    expect(soLanIo()).toBe(2)
+    const b = socketThu(1)
+    await noiDuoc(b)
+    await tua(60_000)
+
+    expect(soLanIo()).toBe(2)
+    expect(socketService.getSocket() as unknown).toBe(b)
+  })
+
+  it("Q1-dash-a2: socket A của phiên cũ bị ngắt", async () => {
+    const { ve, a } = await dashboardGiuSocketPhienCu()
+
+    await moSocketHandler(ve)
+
+    expect(a.disconnect).toHaveBeenCalled()
+  })
+
+  it("Q1-dash-a2b: socket A của phiên cũ KHÔNG BAO GIỜ được nối lại", async () => {
+    const { ve, a } = await dashboardGiuSocketPhienCu()
+
+    await moSocketHandler(ve)
+    await tua(2 * 60_000)
+
+    expect(a.connect).not.toHaveBeenCalled()
+  })
+
+  it("Q1-dash-a3: B mang dấu phiên MỚI ⇒ lead_assigned trên B làm mới nhóm thống kê đúng MỘT lần", async () => {
+    const { ve } = await dashboardGiuSocketPhienCu()
+    await moSocketHandler(ve)
+    expect(soLanIo(), "tiền đề: ứng dụng dựng B").toBe(2)
+    const b = socketThu(1)
+    await noiDuoc(b)
+    const lamMoi = vi.spyOn(queryClient, "invalidateQueries")
+
+    await phat(b, "lead_assigned", LEAD_ASSIGNED)
+
+    expect(demLamMoiThongKe(lamMoi)).toBe(1)
+  })
+
+  it("Q1-dash-gate: A phiên cũ còn là socket của dịch vụ (SocketHandler chưa mount) ⇒ lead_assigned trên A KHÔNG làm mới thống kê", async () => {
+    const { a } = await dashboardGiuSocketPhienCu()
+    expect(a.soHandler("lead_assigned"), "tiền đề: listener thống kê của dashboard đang gắn ở A — chỉ cổng phiên chặn được").toBe(1)
+    const lamMoi = vi.spyOn(queryClient, "invalidateQueries")
+
+    await phat(a, "lead_assigned", LEAD_ASSIGNED)
+
+    expect(demLamMoiThongKe(lamMoi)).toBe(0)
+  })
+
+  it("Q1-dash-b: dashboard mở, ứng dụng tự dựng B cho phiên mới ⇒ lead_assigned trên B làm mới nhóm thống kê đúng MỘT lần", async () => {
+    const { b } = await doiPhienCungNguoiRoiNoiB({ dashboard: true })
+    const lamMoi = vi.spyOn(queryClient, "invalidateQueries")
+
+    await phat(b, "lead_assigned", LEAD_ASSIGNED)
+
+    expect(demLamMoiThongKe(lamMoi)).toBe(1)
+  })
+
+  it("Q1-dash-c: lead_assigned MUỘN trên A (phiên cũ) sau khi B thay ⇒ KHÔNG làm mới nhóm thống kê", async () => {
+    const { a } = await doiPhienCungNguoiRoiNoiB({ dashboard: true })
+    const lamMoi = vi.spyOn(queryClient, "invalidateQueries")
+
+    await phat(a, "lead_assigned", LEAD_ASSIGNED)
+
+    expect(demLamMoiThongKe(lamMoi)).toBe(0)
+  })
+})
+
+describe("Q-2 lần 4 — sự kiện tới NGAY khi B nối", () => {
+  it("Q2-som: B bắt tay xong và phát sự kiện nghiệp vụ trong CÙNG nhịp (không chờ gì) ⇒ xử lý đúng MỘT lần", async () => {
+    await moTabDaNoiA()
+    await tabKhacDangNhap(NGUOI_DUNG)
+    await tua(TRE_KET_NOI_TOI_DA_MS)
+    expect(soLanIo(), "tiền đề: ứng dụng tự dựng B").toBe(2)
+    const b = socketThu(1)
+
+    await act(async () => {
+      b.active = true
+      b.connected = true
+      b.fire("connect")
+      b.fire("suspicious_login", { login_history_id: 4 })
+      await Promise.resolve()
+    })
+
+    expect(banner.bump).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("Q-5 lần 4 — dịch vụ bỏ A mà CHƯA có B", () => {
+  it("Q5-null: server_shutdown trên A ⇒ sau một nhịp KHÔNG còn listener nghiệp vụ nào (SocketHandler lẫn dashboard) trên A", async () => {
+    const a = await moTabDaNoiA({ dashboard: true })
+    expect(a.soHandler("lead_assigned"), "tiền đề: listener của SocketHandler VÀ của dashboard cùng gắn ở A").toBe(2)
+
+    await phat(a, "server_shutdown", { message: "restart" })
+    await tua(NHIP_CHO_MS)
+    expect(socketService.getSocket(), "tiền đề: dịch vụ đã bỏ A").toBeNull()
+    expect(soLanIo(), "tiền đề: chưa dựng socket nào thay A").toBe(1)
+
+    expect(a.soHandlerNghiepVu()).toBe(0)
   })
 })
