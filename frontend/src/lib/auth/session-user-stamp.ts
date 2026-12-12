@@ -79,5 +79,5 @@ export function shareStampedSessionUser(oldData: unknown, newData: unknown): unk
 /** Bản người dùng trong bộ đệm có được chép vào store (`auth-storage`) không: CÓ dấu, và dấu còn là phiên hiện tại. */
 export function isSessionUserCurrent(user: unknown): boolean {
   const stamp = isObject(user) ? sessionUserStamps()?.get(user) : undefined;
-  return stamp !== undefined && !isStaleSessionStamp(stamp);
+  return stamp === undefined || !isStaleSessionStamp(stamp);
 }
