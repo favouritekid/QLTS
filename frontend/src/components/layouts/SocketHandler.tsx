@@ -8,7 +8,6 @@ import {
   captureSessionStamp,
   getAuthGeneration,
   isApiLoggedOut,
-  isStaleSessionStamp,
   subscribeAuthGeneration,
 } from "@/lib/api/session-flags";
 import { toast } from "sonner";
@@ -97,7 +96,7 @@ function logoutRevokedSession(delayMs = FORCE_LOGOUT_REDIRECT_DELAY_MS): void {
     // chỉ so thế hệ ⇒ lần đăng nhập ở TAB KHÁC không để lại dấu nào ở tab này
     // ⇒ vẫn điều hướng `force_login` như trước bản vá (không tệ hơn). Đăng nhập
     // lại trong CHÍNH tab vẫn được nhận ra (thế hệ đổi, cờ chặn tắt).
-    if (!isStaleSessionStamp(stamp) && isApiLoggedOut()) {
+    if (!(stamp.generation !== getAuthGeneration()) && isApiLoggedOut()) {
       window.location.href = buildLoginRedirect(null, { forceLogin: true });
       return;
     }
