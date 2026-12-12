@@ -376,6 +376,10 @@ export function useDashboardStats(options?: UseDashboardStatsOptions) {
   // dịch vụ tự gắn chúng vào mọi socket nó dựng, tự gỡ khỏi socket nó bỏ, và
   // chặn sự kiện của socket thuộc phiên cũ. Closure chỉ phụ thuộc `queryClient`.
   useEffect(() => {
+    if (!socket.connected) {
+      socket.connect();
+    }
+
     const handleDataUpdate = (...args: unknown[]) => {
       const data = args[0] as { resource: string };
       if (data.resource === "lead" || data.resource === "consultation") {
