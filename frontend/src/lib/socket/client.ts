@@ -482,8 +482,9 @@ class SocketService {
       // đang chờ của CHÍNH phiên ấy hoãn / bỏ được nó. Thiếu dấu gốc ⇒ phép kiểm
       // bên trong vốn không bao giờ cho điều hướng ⇒ không tạo lệnh nào.
       if (!origin) return;
+      const belongsWhenReceived = this.eventBelongsToCurrentSession(target, origin, { evenIfReplaced: true });
       navigateUnlessSecureAccountPending(origin, () => {
-        if (this.eventBelongsToCurrentSession(target, origin, { evenIfReplaced: true })) {
+        if (belongsWhenReceived) {
           goToForcedPasswordChange();
         }
       });
