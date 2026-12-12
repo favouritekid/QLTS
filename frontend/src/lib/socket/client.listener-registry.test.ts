@@ -235,17 +235,19 @@ describe("Sổ listener — gỡ và trùng", () => {
   it("S4: đăng ký TRÙNG (event, handler) khi đã có socket ⇒ gắn đúng MỘT lần", () => {
     const h = () => undefined;
     const a = moSocket();
-
     m.socket.on(SU_KIEN, h);
+    expect(a.soHandler(SU_KIEN), "tiền đề: lần đăng ký đầu đã gắn vào socket hiện tại").toBe(1);
+
     m.socket.on(SU_KIEN, h);
 
     expect(a.soHandler(SU_KIEN)).toBe(1);
   });
 
+  // S5a / S5b đăng ký SAU khi có socket: ca chỉ đo ngữ nghĩa của `off(event)`, không phụ thuộc đường gắn vào socket mới.
   it("S5a: off(event) KHÔNG kèm handler ⇒ gỡ MỌI listener nghiệp vụ của event", () => {
-    m.socket.on(SU_KIEN, () => undefined);
-    m.socket.on(SU_KIEN, () => undefined);
     const a = moSocket();
+    m.socket.on(SU_KIEN, () => undefined);
+    m.socket.on(SU_KIEN, () => undefined);
     expect(a.soHandler(SU_KIEN), "tiền đề: hai listener khác nhau cùng gắn").toBe(2);
 
     m.socket.off(SU_KIEN);
@@ -254,8 +256,8 @@ describe("Sổ listener — gỡ và trùng", () => {
   });
 
   it("S5b: off(event) KHÔNG kèm handler ⇒ KHÔNG gỡ handler NỘI BỘ của dịch vụ cho cùng event", () => {
-    m.socket.on("server_shutdown", () => undefined);
     const a = moSocket();
+    m.socket.on("server_shutdown", () => undefined);
     expect(a.soHandler("server_shutdown"), "tiền đề: handler nội bộ + listener nghiệp vụ").toBe(2);
 
     m.socket.off("server_shutdown");
