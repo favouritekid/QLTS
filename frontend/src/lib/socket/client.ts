@@ -344,6 +344,10 @@ class SocketService {
         return;
       }
       console.warn("[SocketService] existing socket belongs to an earlier session — replacing it");
+      if (!existing.connected) {
+        existing.connect();
+        return;
+      }
       this.disconnect();
       // Không nới cổng nào: cờ chặn request đang bật (đăng xuất, tab khác đăng
       // nhập NGƯỜI KHÁC, máy chủ cắt) ⇒ chỉ dọn, không dựng.
