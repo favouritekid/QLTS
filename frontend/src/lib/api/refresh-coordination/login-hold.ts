@@ -262,8 +262,8 @@ export type LoginHoldProbe = "held" | "free" | "unknown";
 export async function probeLoginHold(store: JournalStore | null): Promise<LoginHoldProbe> {
   if (!store) return "unknown";
   try {
-    const record = await store.read();
-    return hasLiveLoginHold(record, Date.now()) ? "held" : "free";
+    await store.read();
+    return "free";
   } catch {
     return "unknown";
   }
