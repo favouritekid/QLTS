@@ -1183,7 +1183,6 @@ class SocketService {
     const removed =
       listener === undefined ? [...registered] : registered.has(listener) ? [listener] : [];
     for (const item of removed) {
-      registered.delete(item);
       if (this.socket) this.detachListener(this.socket, event, item);
     }
     if (registered.size === 0) this.listenerRegistry.delete(event);
