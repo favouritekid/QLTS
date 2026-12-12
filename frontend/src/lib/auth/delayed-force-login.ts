@@ -108,7 +108,7 @@ export function decideDelayedForceLogin(
 ): DelayedForceLoginDecision {
   if (!now.loggedOut || now.sessionOpenedGeneration > stamp.generation) return "none";
   if (stampEpochProvesOtherSession(stamp, now.session.epoch)) return "reload_home";
-  if (now.takeoverGeneration > stamp.generation) return "taken_over";
+  if (now.session.generation !== stamp.generation) return "taken_over";
   if (now.loginHold === "held") return "defer";
   if (now.loginHold === "unresolved") return "reload_home";
   return "force_login";
