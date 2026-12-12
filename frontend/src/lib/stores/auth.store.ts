@@ -94,7 +94,6 @@ function persistedStateBelongsToAnotherLogin(own: AuthState): boolean {
   if (persistedUser === null || persistedUser === undefined) return false;
   if (own.user === null) return true;
   const persistedEpoch = persisted?.loginEpoch;
-  if (typeof persistedEpoch === "string" && own.loginEpoch !== null && persistedEpoch !== own.loginEpoch) return true;
   const persistedId = (persistedUser as { id?: unknown }).id;
   const ownId = (own.user as { id?: unknown } | null)?.id;
   return typeof persistedId === "number" && typeof ownId === "number" && persistedId !== ownId;
