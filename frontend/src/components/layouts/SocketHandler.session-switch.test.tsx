@@ -618,6 +618,30 @@ describe("Q-1 lần 4 — dashboard: listener thống kê thuộc SỔ của d�
     expect(demLamMoiThongKe(lamMoi)).toBe(1)
   })
 
+  /**
+   * Đường thật hay gặp nhất của Q-1: người dùng đang ở trang khác (A đã nối), rồi vào trang dashboard ⇒ dashboard mount khi
+   * ĐÃ có socket. Bản cũ gắn listener thẳng vào đối tượng A lúc mount ⇒ phiên đổi, B thay A, dashboard điếc.
+   */
+  it("Q1-dash-d: dashboard mở SAU khi A đã nối, rồi phiên đổi ⇒ lead_assigned trên B làm mới nhóm thống kê đúng MỘT lần", async () => {
+    const ve = moTab()
+    await tua(TRE_KET_NOI_TOI_DA_MS)
+    expect(soLanIo(), "tiền đề: tab dựng đúng MỘT socket A").toBe(1)
+    const a = socketThu(0)
+    await noiDuoc(a)
+    ve.rerender(cay({ socketHandler: true, dashboard: true }))
+    expect(a.soHandler("lead_assigned"), "tiền đề: listener thống kê gắn NGAY vào A đang nối (cùng listener của SocketHandler)").toBe(2)
+    await tabKhacDangNhap(NGUOI_DUNG)
+    await tua(TRE_KET_NOI_TOI_DA_MS)
+    expect(soLanIo(), "tiền đề: ứng dụng tự dựng B").toBe(2)
+    const b = socketThu(1)
+    await noiDuoc(b)
+    const lamMoi = vi.spyOn(queryClient, "invalidateQueries")
+
+    await phat(b, "lead_assigned", LEAD_ASSIGNED)
+
+    expect(demLamMoiThongKe(lamMoi)).toBe(1)
+  })
+
   it("Q1-dash-c: lead_assigned MUỘN trên A (phiên cũ) sau khi B thay ⇒ KHÔNG làm mới nhóm thống kê", async () => {
     const { a } = await doiPhienCungNguoiRoiNoiB({ dashboard: true })
     const lamMoi = vi.spyOn(queryClient, "invalidateQueries")
