@@ -280,7 +280,7 @@ export async function probeLoginHold(store: JournalStore | null): Promise<LoginH
   try {
     const record = await store.read();
     if (hasLiveLoginHold(record, Date.now())) return "held";
-    if (record !== null && record.loginHoldId !== undefined) return "unresolved";
+    if (record !== null) return "unresolved";
     return "free";
   } catch {
     return "unknown";
