@@ -328,10 +328,10 @@ class SocketService {
       // dọn nó như `disconnect()` của dịch vụ rồi dựng socket mới bên dưới, mang
       // dấu phiên HIỆN TẠI. KHÔNG BAO GIỜ nối lại chính đối tượng cũ. Phép đối
       // chiếu đứng TRƯỚC nhánh "đã nối" — socket cũ đã nối cũng phải thay.
+      if (existing.connected) {
+        return; // Already connected, no action needed
+      }
       if (this.eventBelongsToCurrentSession(existing, this.originStamps.get(existing))) {
-        if (existing.connected) {
-          return; // Already connected, no action needed
-        }
         // Socket có mà chưa nối. Lỗi ĐƯỜNG TRUYỀN thì socket.io tự nối lại
         // (`active` vẫn true) — không dựng socket thứ hai. Máy chủ TỪ CHỐI bắt
         // tay thì socket.io KHÔNG tự nối lại; chỉ khi đang có lượt hồi cho ĐÚNG
