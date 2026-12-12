@@ -93,11 +93,7 @@ function notifyAuthGenerationListeners(): void {
   const listeners = authGenerationListeners();
   if (!listeners) return;
   for (const listener of [...listeners]) {
-    try {
-      listener();
-    } catch (error) {
-      console.error("[session-flags] auth generation listener failed", error);
-    }
+    listener();
   }
 }
 
