@@ -51,9 +51,5 @@ export function beginSecureAccountRequest(): (outcome: SecureAccountRequestOutco
  * chạy ngay.
  */
 export function navigateUnlessSecureAccountPending(navigate: () => void): void {
-  if (pendingRequests > 0) {
-    deferredNavigation = navigate;
-    return;
-  }
   navigate();
 }
