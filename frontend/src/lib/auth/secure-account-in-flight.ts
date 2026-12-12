@@ -86,7 +86,7 @@ export function beginSecureAccountRequest(
   const request: PendingRequest = { owner };
   pendingRequests.add(request);
   return (outcome) => {
-    if (!pendingRequests.delete(request)) return;
+    if (outcome === "succeeded" || !pendingRequests.delete(request)) return;
     const deferred = deferredNavigation;
     if (!deferred || hasPendingRequestOf(deferred.owner)) return;
     deferredNavigation = null;
