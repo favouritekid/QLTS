@@ -954,8 +954,6 @@ class SocketService {
       // chưa kịp dọn socket cũ) ⇒ không gửi `revalidate_auth` cho phiên cũ.
       if (!this.eventBelongsToCurrentSession(target, origin)) return;
       if (target.connected) {
-        // P-2 / Q-3: số lần cố ý đóng của đối tượng này LÚC GỬI.
-        const closesAtSend = this.deliberateCloseCount(target);
         target.emit(
           "revalidate_auth",
           (response: { valid: boolean; reason?: string }) => {
@@ -963,7 +961,7 @@ class SocketService {
             // mở socket (đăng nhập ở tab khác, đăng xuất rồi đăng nhập lại) ⇒ bỏ
             // qua, TRƯỚC mọi tác động: không đăng xuất, không chuyển trang, không
             // ngắt, không cấp quyền R10. Thiếu dấu gốc ⇒ cũng bỏ (fail-closed).
-            if (!this.eventBelongsToCurrentSession(target, origin)) return;
+            if (!this.socket || !this.eventBelongsToCurrentSession(target, origin, { evenIfReplaced: true })) return;
             if (!response.valid) {
               console.warn(
                 "[SocketService] Revalidation failed:",
@@ -988,12 +986,6 @@ class SocketService {
               // Hai nhánh là bằng chứng RÕ RÀNG của máy chủ vẫn chạy cho đúng
               // socket, đúng phiên (siết, không nới cổng nào): `force-login`
               // (phiên bị thu hồi — vẫn đăng xuất) và `password-change`.
-              if (
-                (action === "retry" || action === "reauth") &&
-                this.deliberateCloseCount(target) !== closesAtSend
-              ) {
-                return;
-              }
 
               if (action === "password-change") {
                 // F131: phiên còn sống, chỉ phải đổi mật khẩu ⇒ tới form,
@@ -1016,10 +1008,12 @@ class SocketService {
                 // kiểm ở trên, chung với nhánh `reauth`.
                 // P-1: đích là `target` (đối tượng đã gửi), không đọc lại
                 // `this.socket`.
-                this.forbidRecovery(target);
-                target.disconnect();
-                this.realtimeRetryAllowed.add(target);
-                this.scheduleRealtimeRetry(target);
+                const current = this.socket;
+                if (!current) return;
+                this.forbidRecovery(current);
+                current.disconnect();
+                this.realtimeRetryAllowed.add(current);
+                this.scheduleRealtimeRetry(current);
                 return;
               }
 
