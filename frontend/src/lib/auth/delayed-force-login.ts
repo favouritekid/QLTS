@@ -210,6 +210,7 @@ async function decideWhenDue(
  */
 export function clearAuthAndScheduleForceLogin(delayMs: number, options: ScheduleForceLoginOptions = {}): void {
   if (options.sentStamp && !mayCleanUpFor(options.sentStamp)) return;
+  if (isApiLoggedOut()) return;
   clearClientAuthState();
   const stamp = captureSessionStamp();
   const readLoginPending = createLoginHoldReader();
