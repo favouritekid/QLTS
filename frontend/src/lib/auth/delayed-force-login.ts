@@ -313,7 +313,7 @@ export function clearAuthAndScheduleForceLogin(delayMs: number, options: Schedul
   const checked = captureSessionStamp();
   if (options.sentStamp && !mayCleanUpFor(options.sentStamp, checked, delayMs)) return;
   clearClientAuthState();
-  const stamp: SessionStamp = { generation: getAuthGeneration(), epoch: checked.epoch };
+  const stamp: SessionStamp = captureSessionStamp();
   writeScheduledCleanup({ generation: stamp.generation, leaveNotBefore: 0 });
   const readLoginHold = createLoginHoldReader();
   window.setTimeout(() => {
