@@ -99,7 +99,9 @@ class SecureAccountResponse(BaseModel):
     message: str
     sessions_revoked: int
     # True ⇒ the current session could not be resolved, so EVERY session was
-    # revoked (this one included) and the auth cookies were cleared: log in again.
+    # revoked (this one included): log in again. Gói socket việc 1 lượt 3 (owner
+    # 12-12-2026): phản hồi này KHÔNG xoá cookie — giao diện xoá qua lối
+    # `force_login` có kiểm phiên (xem `secure_account`).
     relogin_required: bool = False
 
 
@@ -254,13 +256,19 @@ async def secure_account(
 
     The session kept in step 2 is ``deps.get_current_session`` (the live session
     of the validated access token), never the refresh cookie. Not resolvable ⇒
-    revoke EVERY session, this one included, clear the auth cookies and answer
-    ``relogin_required=true`` — securing the account must not be skipped, and
-    keeping an unknown session alive is what "secure" is meant to stop (owner
-    contract 12-10).
+    revoke EVERY session, this one included, and answer ``relogin_required=true``
+    — securing the account must not be skipped, and keeping an unknown session
+    alive is what "secure" is meant to stop (owner contract 12-10).
+
+    Gói socket việc 1 lượt 3 (owner 12-12-2026): nhánh ``relogin_required=true``
+    KHÔNG còn xoá cookie trong phản hồi. ``Set-Cookie`` do trình duyệt áp khi
+    phản hồi VỀ, bất kể lúc gửi: phản hồi của phiên A về muộn — sau khi một tab
+    khác đã đăng nhập phiên B — sẽ xoá cookie của B. Việc xoá chuyển sang giao
+    diện: lối ``/login?force_login=true`` (proxy xoá) có kiểm lại phiên ngay
+    trước khi đi. Cookie còn lại là của phiên ĐÃ thu hồi ở trên: mọi lần dùng nó
+    đều 401, và lần làm mới bằng nó cũng 401 ⇒ giao diện đưa về trang đăng nhập.
     """
     from ..services import session_service
-    from .auth import _delete_auth_cookies
 
     login, callback = await login_history_service.secure_account(
         db=db,
@@ -308,7 +316,7 @@ async def secure_account(
     )
 
     if keep_session_id is None:
-        _delete_auth_cookies(response)
+        # Cố ý KHÔNG `_delete_auth_cookies(response)` — xem docstring.
         return SecureAccountResponse(
             message="Account secured. All sessions were signed out — log in again and change your password.",
             sessions_revoked=sessions_revoked,
