@@ -9,7 +9,7 @@ import { useEffect, useMemo } from "react";
 import { useDashboardDate } from "@/contexts/DashboardDateContext";
 import { todayVN, subDaysVN } from "@/lib/utils/vn-date";
 import { api } from "@/lib/api/client";
-import { socket } from "@/lib/socket/client";
+import { socketService } from "@/lib/socket/client";
 import type { DrillDownDescriptor } from "@/lib/dashboard/buildDashboardDestination";
 
 // =============================================================================
@@ -376,6 +376,9 @@ export function useDashboardStats(options?: UseDashboardStatsOptions) {
   // dịch vụ tự gắn chúng vào mọi socket nó dựng, tự gỡ khỏi socket nó bỏ, và
   // chặn sự kiện của socket thuộc phiên cũ. Closure chỉ phụ thuộc `queryClient`.
   useEffect(() => {
+    const socket = socketService.getSocket();
+    if (!socket) return;
+
     const handleDataUpdate = (...args: unknown[]) => {
       const data = args[0] as { resource: string };
       if (data.resource === "lead" || data.resource === "consultation") {
