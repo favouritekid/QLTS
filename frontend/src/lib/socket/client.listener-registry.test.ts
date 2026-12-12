@@ -383,4 +383,41 @@ describe("1b — connect() gặp socket có sẵn", () => {
 
     expect(soLanIo()).toBe(1);
   });
+
+  /**
+   * Codex rà phần chênh lần 5 (Q-1 CHẶN): cổng cờ chỉ nằm trong nhánh "có socket" thì lần gọi ĐẦU dọn A rồi trả về,
+   * còn lần gọi THỨ HAI (`this.socket` đã `null`) đi thẳng tới `io()`. Cờ giữ bật suốt hai lần gọi.
+   */
+  it("B5b: dấu phiên CŨ, cờ chặn BẬT suốt HAI lần gọi connect() ⇒ số lần io() đứng yên", () => {
+    const a = moSocket();
+    a.connected = true;
+    phienDoi();
+    sf.setApiLoggedOut(true);
+
+    m.socketService.connect();
+    m.socketService.connect();
+
+    expect(soLanIo()).toBe(1);
+  });
+
+  /** Lối không có socket nào: hẹn 0–5 s của SocketHandler, hẹn dựng lại sau server_shutdown — cờ bật thì không dựng. */
+  it("B5c: chưa có socket nào, cờ chặn BẬT ⇒ connect() KHÔNG dựng", () => {
+    sf.setApiLoggedOut(true);
+
+    m.socketService.connect();
+
+    expect(soLanIo()).toBe(0);
+  });
+
+  /** Cổng cờ chặn KHÔNG được đứng trước bước dọn: socket phiên cũ vẫn phải được dọn dù không dựng mới. */
+  it("B5d: dấu phiên CŨ và cờ chặn BẬT ⇒ connect() vẫn DỌN socket phiên cũ (chỉ không dựng mới)", () => {
+    const a = moSocket();
+    a.connected = true;
+    phienDoi();
+    sf.setApiLoggedOut(true);
+
+    m.socketService.connect();
+
+    expect(a.disconnect).toHaveBeenCalled();
+  });
 });

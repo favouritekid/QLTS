@@ -565,7 +565,9 @@ describe("H — socket bị CỐ Ý đóng không bao giờ được phần B n�
     expect(soLanNoiLai()).toBe(0);
   });
 
-  it("H8d: đăng xuất (dọn state + SocketHandler ngắt) rồi dashboard connect() ⇒ như H4", () => {
+  // Codex rà phần chênh lần 5 (Q-1): bản trước của ca này ĐÒI `io()` thứ hai sau đăng xuất (cờ chặn bật) — chính là
+  // lỗ hở "dựng socket khi cờ chặn còn bật". Nay cổng cờ ở đường chung của connect() ⇒ không dựng.
+  it("H8d: đăng xuất (dọn state + SocketHandler ngắt) rồi một lời gọi connect() ⇒ cờ chặn còn bật ⇒ KHÔNG dựng socket mới", () => {
     tuChoi();
     // Đường đăng xuất thật: dọn state client, rồi effect của SocketHandler ngắt socket.
     sf.setApiLoggedOut(true);
@@ -580,7 +582,7 @@ describe("H — socket bị CỐ Ý đóng không bao giờ được phần B n�
 
     m.socket.connect();
 
-    expect(soLanIo()).toBe(2);
+    expect(soLanIo()).toBe(1);
     expect(soLanNoiLai()).toBe(0);
   });
 
