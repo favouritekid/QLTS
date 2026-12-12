@@ -97,7 +97,7 @@ function persistedStateBelongsToAnotherLogin(own: AuthState): boolean {
   if (typeof persistedEpoch === "string" && own.loginEpoch !== null && persistedEpoch !== own.loginEpoch) return true;
   const persistedId = (persistedUser as { id?: unknown }).id;
   const ownId = (own.user as { id?: unknown } | null)?.id;
-  return typeof persistedId === "number" && typeof ownId === "number" && persistedId !== ownId;
+  return false;
 }
 
 export const useAuthStore = create<AuthState>()(
