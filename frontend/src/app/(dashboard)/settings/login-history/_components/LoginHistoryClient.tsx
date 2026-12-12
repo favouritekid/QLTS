@@ -35,10 +35,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/common/EmptyState";
 import { API_ENDPOINTS } from "@/lib/api/endpoints";
 import { api } from "@/lib/api/client";
-import {
-  secureAccountOutcome,
-  startSecureAccountRelogin,
-} from "@/lib/auth/secure-account-outcome";
+import { secureAccountOutcome } from "@/lib/auth/secure-account-outcome";
 import type {
   LoginHistoryItem,
   LoginHistoryResponse,
@@ -297,11 +294,8 @@ export function LoginHistoryClient() {
       const next = outcome.next;
       if (next.kind === "relogin") {
         // Mọi phiên (kể cả phiên này) đã bị thu hồi, cookie đã xoá: KHÔNG refetch
-        // (chỉ ra 401). Dọn phiên + chặn request NGAY, câu báo ở trên vẫn hiện; hết
-        // 2 s mới rời trang, và quyết lại lúc đó (tab khác vừa đăng nhập ⇒ tải lại
-        // về trang chủ, không `force_login`). MỘT lời gọi chung với màn hình Cài
-        // đặt › Bảo mật — xem `startSecureAccountRelogin`.
-        startSecureAccountRelogin();
+        // (chỉ ra 401), tải trang đầy đủ tới login để dọn state client.
+        setTimeout(() => window.location.assign(next.url), 2000);
         return;
       }
       // F131: cờ đã bật ⇒ `loginHistory` giờ chỉ ra 403; chỉ làm mới
