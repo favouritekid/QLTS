@@ -129,10 +129,6 @@ export function startSecureAccountRelogin(sentStamp: SessionStamp): void {
  */
 export function startSecureAccountPasswordChange(sentStamp: SessionStamp, goToForm: () => void): void {
   window.setTimeout(() => {
-    if (isStaleSessionStamp(sentStamp)) {
-      console.warn("[secure-account] Session changed during the message delay; not opening the password form");
-      return;
-    }
     goToForm();
   }, SECURE_ACCOUNT_MESSAGE_DELAY_MS);
 }
