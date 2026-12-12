@@ -68,6 +68,7 @@ export const USER_DEACTIVATED_REDIRECT_DELAY_MS = 3000;
  * token 30 ngày.
  */
 function logoutRevokedSession(delayMs = FORCE_LOGOUT_REDIRECT_DELAY_MS): void {
+  const stamp = captureSessionStamp();
   clearClientAuthState();
   // Chụp dấu phiên NGAY SAU bước dọn, không trước: chính `clearClientAuthState()`
   // sang thế hệ mới (`bumpAuthGeneration`). Chụp trước bước dọn thì dấu mang thế
@@ -75,7 +76,6 @@ function logoutRevokedSession(delayMs = FORCE_LOGOUT_REDIRECT_DELAY_MS): void {
   // quay lại (proxy thấy `access_token` còn hạn, giữ người dùng ở dashboard).
   // Chụp sau bước dọn thì dấu là của đúng trạng thái "phiên A đã dọn, chưa ai
   // đăng nhập lại".
-  const stamp = captureSessionStamp();
   window.setTimeout(() => {
     // Chỉ điều hướng `force_login` khi CẢ HAI điều kiện đúng:
     //  1. dấu còn hiệu lực (`!isStaleSessionStamp(stamp)`): thế hệ của tab chưa
