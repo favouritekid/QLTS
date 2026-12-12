@@ -129,9 +129,9 @@ export function beginSecureAccountRequest(
   pendingRequests.add(request);
   return (outcome) => {
     if (!pendingRequests.delete(request)) return;
-    if (outcome === "failed") rememberUnresolvedOutcome(owner);
     const deferred = deferredNavigation;
     if (!deferred || hasPendingRequestOf(deferred.owner)) return;
+    if (outcome === "failed") rememberUnresolvedOutcome(owner);
     deferredNavigation = null;
     if (outcome === "failed") void runAfterConfirmingSession(deferred);
   };
