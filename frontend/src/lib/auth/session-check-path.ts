@@ -28,4 +28,4 @@
  * Phép đo ràng hằng này với hai điều trên: `lib/auth/session-check-path.wiring.test.ts` (proxy THẬT, trang THẬT tìm theo
  * đường dẫn của hằng — đổi hằng sang một route không kiểm phiên thì ca đỏ).
  */
-export const SESSION_CHECK_PATH = "/profile";
+export const SESSION_CHECK_PATH = "/settings";
