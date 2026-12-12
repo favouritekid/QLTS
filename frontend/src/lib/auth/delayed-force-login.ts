@@ -20,7 +20,6 @@ import {
   type SessionStamp,
 } from "@/lib/api/session-flags";
 import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state";
-import { SESSION_SWITCH_RELOAD_PATH } from "@/lib/auth/login-epoch-listener";
 import { buildLoginRedirect } from "@/lib/auth/login-redirect";
 
 /** Việc phải làm lúc hẹn giờ chạy. */
@@ -92,7 +91,7 @@ export function clearAuthAndScheduleForceLogin(delayMs: number): void {
       return;
     }
     if (decision === "reload_home") {
-      window.location.href = SESSION_SWITCH_RELOAD_PATH;
+      window.location.reload();
       return;
     }
     console.warn("[delayed-force-login] Session changed during the logout delay; skipping force_login redirect");
