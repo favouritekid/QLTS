@@ -60,7 +60,7 @@ export function stampSessionUser<T>(user: T, sentStamp: SessionStamp): T {
  */
 export function stampInitialSessionUser(user: unknown): void {
   const stamps = sessionUserStamps();
-  if (stamps && isObject(user) && !stamps.has(user)) stamps.set(user, captureSessionStamp());
+  if (stamps && isObject(user)) stamps.set(user, captureSessionStamp());
 }
 
 /**
