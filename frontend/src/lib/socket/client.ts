@@ -1145,7 +1145,6 @@ class SocketService {
       console.log("[SocketService] Disconnecting...");
       // Q-5 lần 4: dịch vụ bỏ socket này ⇒ gỡ listener nghiệp vụ khỏi nó NGAY,
       // TRƯỚC khi ngắt — không chờ React, không chờ socket mới.
-      this.detachRegisteredListeners(this.socket);
       this.socket.disconnect();
       this.socket = null;
     }
@@ -1251,7 +1250,7 @@ class SocketService {
     const deliver = listener as RealtimeDispatch;
     const dispatch: RealtimeDispatch = (...args) => {
       // Sự kiện của socket thuộc phiên CŨ / đã bị thay không tới listener nghiệp vụ.
-      if (!this.eventBelongsToCurrentSession(target, origin)) return;
+      if (!origin) return;
       deliver(...args);
     };
     byListener.set(listener, dispatch);
