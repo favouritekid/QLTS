@@ -121,7 +121,17 @@ import {
   USER_DEACTIVATED_REDIRECT_DELAY_MS,
 } from "./SocketHandler"
 import { useAuthStore } from "@/lib/stores/auth.store"
-import { isApiLoggedOut, setApiLoggedOut } from "@/lib/api/session-flags"
+import {
+  getAuthGeneration,
+  isApiLoggedOut,
+  LOGIN_EPOCH_KEY,
+  markAuthenticatedSession,
+  readLoginEpoch,
+  readLoginEpochState,
+  setApiLoggedOut,
+  writeNewLoginEpoch,
+} from "@/lib/api/session-flags"
+import { handleLoginEpochStorageEvent } from "@/lib/auth/login-epoch-listener"
 
 /** Trạng thái chụp lại ĐÚNG LÚC trang gán `window.location.href`. */
 type LuotDieuHuong = {
@@ -201,6 +211,9 @@ beforeEach(() => {
   dieuHuong.length = 0
   setApiLoggedOut(false)
   useAuthStore.setState({ user: null, isAuthenticated: false })
+  // Việc 1 (12-12-2026): kỷ nguyên đăng nhập nằm ở `localStorage`, setup chung KHÔNG dọn giữa các ca ⇒ mỗi ca bắt đầu
+  // KHÔNG có kỷ nguyên (như các ca cũ vẫn giả định); ca nào cần kỷ nguyên A tự ghi.
+  window.localStorage.removeItem(LOGIN_EPOCH_KEY)
   caiLocationGia()
   vi.useFakeTimers()
 })
@@ -214,6 +227,7 @@ afterEach(() => {
   })
   setApiLoggedOut(false)
   useAuthStore.setState({ user: null, isAuthenticated: false })
+  window.localStorage.removeItem(LOGIN_EPOCH_KEY)
 })
 
 const THU_HOI: Array<[string, string, unknown]> = [
@@ -446,4 +460,243 @@ describe("SocketHandler · `user_deactivated` — ca biên của phép lọc (R1
     // Đúng MỘT toast khoá — của tab đích.
     expect(goiToast.filter((t) => t.loai === "error")).toHaveLength(1)
   })
+})
+
+/**
+ * Việc 1 của gói socket (Codex rà mở rộng, owner chốt 12-12-2026) — lệnh đăng xuất chạy TRỄ không được xoá phiên MỚI.
+ *
+ * `logoutRevokedSession` dọn phiên A ngay rồi hẹn giờ điều hướng `/login?force_login=true`; nhánh `force_login` của
+ * proxy xoá cả access lẫn refresh token đang nằm trong cookie. Nếu trong quãng chờ đã có lần đăng nhập B (tab khác, hoặc
+ * chính tab này) thì cookie là của B ⇒ hẹn giờ phải tự bỏ. Bản vá: chụp dấu phiên NGAY SAU bước dọn; lúc hẹn giờ chạy chỉ
+ * điều hướng khi dấu còn hiệu lực (`isStaleSessionStamp`) VÀ cờ chặn request vẫn bật (`isApiLoggedOut`).
+ *
+ * Owner đòi chạy đủ HAI độ trễ: 1,5 s (`force_logout_*`, bảng `THU_HOI`) và 3 s (`user_deactivated` của CHÍNH người đang
+ * đăng nhập). Mỗi ca canh MỘT bất biến; tiền đề trong ca ghim đúng biến số được đổi (thế hệ / kỷ nguyên / cờ chặn) để ca
+ * không xanh vì lý do khác. Kịch bản của mọi ca diễn ra ở GIỮA quãng trễ — trước hạn chót của hẹn giờ.
+ */
+describe("SocketHandler · lệnh đăng xuất chạy trễ không xoá phiên mới (gói socket, việc 1)", () => {
+  type LuotThuHoi = { ten: string; treMs: number; suKien: string; payload: unknown }
+  type HaiSuKien = { ten: string; dau: [string, unknown]; sau: [string, unknown] }
+
+  const NGUOI_A = { id: 25, username: "officer1", role: "officer" }
+  /** Tài khoản KHÁC đăng nhập ở tab khác (DX-B-khac). */
+  const ID_NGUOI_KHAC = 99
+
+  const khoaChinhNguoiA = {
+    user_id: NGUOI_A.id,
+    username: NGUOI_A.username,
+    old_status: "active",
+    reason: "Account deactivated by administrator",
+    actor_id: 1,
+  }
+
+  const LUOT_THU_HOI: LuotThuHoi[] = [
+    ...THU_HOI.map(
+      ([ten, suKien, payload]): LuotThuHoi => ({
+        ten: `${ten} · trễ 1,5 s`,
+        treMs: FORCE_LOGOUT_REDIRECT_DELAY_MS,
+        suKien,
+        payload,
+      }),
+    ),
+    {
+      ten: "user_deactivated của chính người đang đăng nhập · trễ 3 s",
+      treMs: USER_DEACTIVATED_REDIRECT_DELAY_MS,
+      suKien: "user_deactivated",
+      payload: khoaChinhNguoiA,
+    },
+  ]
+
+  /**
+   * Hai sự kiện thu hồi liên tiếp. Ở 3 s KHÔNG dùng hai `user_deactivated`: phép lọc theo tài khoản (giữ nguyên) đọc
+   * store, mà store đã trống sau lần dọn thứ nhất ⇒ sự kiện thứ hai bị lọc, không có hẹn giờ thứ hai để canh. Cặp dưới
+   * đây là đúng việc khoá tài khoản ở backend: báo `user_deactivated` và thu hồi MỌI phiên (`force_logout_batch` rỗng).
+   */
+  const HAI_SU_KIEN: HaiSuKien[] = [
+    ...THU_HOI.map(
+      ([ten, suKien, payload]): HaiSuKien => ({
+        ten: `${ten} ×2 · trễ 1,5 s`,
+        dau: [suKien, payload],
+        sau: [suKien, payload],
+      }),
+    ),
+    {
+      ten: "user_deactivated (trễ 3 s) rồi force_logout_batch thu hồi tất cả (trễ 1,5 s)",
+      dau: ["user_deactivated", khoaChinhNguoiA],
+      sau: ["force_logout_batch", { revoked_jtis: [] }],
+    },
+  ]
+
+  /**
+   * Dựng tab của A như thật (CÓ kỷ nguyên đăng nhập A), nối socket, phát sự kiện thu hồi, kiểm tiền đề rồi chờ tới GIỮA
+   * quãng trễ. Trả kỷ nguyên A.
+   */
+  async function thuHoiRoiChoGiuaHan(luot: LuotThuHoi): Promise<string | null> {
+    const kyNguyenA = writeNewLoginEpoch(NGUOI_A.id)
+    expect(kyNguyenA, "tiền đề: có kỷ nguyên đăng nhập A trong localStorage").not.toBeNull()
+    dangNhapVoi(NGUOI_A)
+    await renderVaKetNoi()
+
+    await phat(luot.suKien, luot.payload)
+
+    expect(isApiLoggedOut(), "tiền đề: cờ chặn request bật NGAY khi nhận sự kiện thu hồi").toBe(true)
+    expect(dieuHuong, "tiền đề: chưa điều hướng ngay khi nhận sự kiện").toHaveLength(0)
+
+    await choQua(Math.floor(luot.treMs / 2))
+    expect(dieuHuong, "tiền đề: tới giữa quãng trễ vẫn chưa điều hướng (kịch bản diễn ra TRƯỚC hạn chót)").toHaveLength(0)
+    return kyNguyenA
+  }
+
+  it.each(LUOT_THU_HOI)(
+    "$ten · DX-B-cung: tab khác đăng nhập B CÙNG tài khoản, tab này CHƯA xử lý `storage` ⇒ không điều hướng force_login",
+    async (luot) => {
+      const kyNguyenA = await thuHoiRoiChoGiuaHan(luot)
+      const theHeTruoc = getAuthGeneration()
+
+      const kyNguyenB = writeNewLoginEpoch(NGUOI_A.id)
+
+      expect(readLoginEpoch(), "tiền đề: kỷ nguyên hiện tại là của lần đăng nhập B").toBe(kyNguyenB)
+      expect(kyNguyenB, "tiền đề: kỷ nguyên B khác kỷ nguyên A").not.toBe(kyNguyenA)
+      expect(getAuthGeneration(), "tiền đề: tab CHƯA xử lý sự kiện storage — thế hệ chưa đổi").toBe(theHeTruoc)
+      expect(isApiLoggedOut(), "tiền đề: cờ chặn request vẫn bật").toBe(true)
+
+      await choQua(luot.treMs)
+
+      expect(dieuHuong).toHaveLength(0)
+    },
+  )
+
+  it.each(LUOT_THU_HOI)(
+    "$ten · DX-B-khac: tab khác đăng nhập B KHÁC tài khoản, tab này CHƯA xử lý `storage` ⇒ không điều hướng force_login",
+    async (luot) => {
+      const kyNguyenA = await thuHoiRoiChoGiuaHan(luot)
+      const theHeTruoc = getAuthGeneration()
+
+      const kyNguyenB = writeNewLoginEpoch(ID_NGUOI_KHAC)
+
+      const hienTai = readLoginEpochState()
+      expect(hienTai.known && hienTai.epoch, "tiền đề: kỷ nguyên hiện tại là của lần đăng nhập B").toBe(kyNguyenB)
+      expect(hienTai.known && hienTai.userId, "tiền đề: lần đăng nhập B là của tài khoản KHÁC").toBe(ID_NGUOI_KHAC)
+      expect(kyNguyenB, "tiền đề: kỷ nguyên B khác kỷ nguyên A").not.toBe(kyNguyenA)
+      expect(getAuthGeneration(), "tiền đề: tab CHƯA xử lý sự kiện storage — thế hệ chưa đổi").toBe(theHeTruoc)
+      expect(isApiLoggedOut(), "tiền đề: cờ chặn request vẫn bật").toBe(true)
+
+      await choQua(luot.treMs)
+
+      expect(dieuHuong).toHaveLength(0)
+    },
+  )
+
+  it.each(LUOT_THU_HOI)(
+    "$ten · DX-B-storage: tab khác đăng nhập B CÙNG tài khoản, tab này ĐÃ xử lý `storage` ⇒ không điều hướng force_login",
+    async (luot) => {
+      const kyNguyenA = await thuHoiRoiChoGiuaHan(luot)
+
+      const truoc = window.localStorage.getItem(LOGIN_EPOCH_KEY)
+      const kyNguyenB = writeNewLoginEpoch(NGUOI_A.id)
+      const sau = window.localStorage.getItem(LOGIN_EPOCH_KEY)
+      const theHeTruoc = getAuthGeneration()
+      // Khung này không cài listener `storage` (không dựng `providers.tsx`) ⇒ gọi thẳng đúng hàm listener sẽ gọi.
+      await act(async () => {
+        handleLoginEpochStorageEvent(
+          new StorageEvent("storage", { key: LOGIN_EPOCH_KEY, oldValue: truoc, newValue: sau }),
+        )
+        await Promise.resolve()
+      })
+
+      expect(readLoginEpoch(), "tiền đề: kỷ nguyên hiện tại là của lần đăng nhập B").toBe(kyNguyenB)
+      expect(kyNguyenB, "tiền đề: kỷ nguyên B khác kỷ nguyên A").not.toBe(kyNguyenA)
+      expect(getAuthGeneration(), "tiền đề: tab ĐÃ xử lý sự kiện storage — thế hệ đã đổi").toBeGreaterThan(theHeTruoc)
+      expect(isApiLoggedOut(), "tiền đề: cờ chặn request vẫn bật").toBe(true)
+      // Store đã trống sau bước dọn ⇒ listener không coi là "đổi người", không tự tải lại trang.
+      expect(dieuHuong, "tiền đề: listener kỷ nguyên không tự điều hướng").toHaveLength(0)
+
+      await choQua(luot.treMs)
+
+      expect(dieuHuong).toHaveLength(0)
+    },
+  )
+
+  it.each(LUOT_THU_HOI)(
+    "$ten · DX-cung-tab: đăng nhập lại TRONG chính tab (`markAuthenticatedSession`) ⇒ không điều hướng force_login",
+    async (luot) => {
+      await thuHoiRoiChoGiuaHan(luot)
+      const theHeTruoc = getAuthGeneration()
+      const kyNguyenTruoc = readLoginEpoch()
+
+      await act(async () => {
+        markAuthenticatedSession()
+        await Promise.resolve()
+      })
+
+      expect(getAuthGeneration(), "tiền đề: thế hệ đã đổi").toBeGreaterThan(theHeTruoc)
+      expect(isApiLoggedOut(), "tiền đề: cờ chặn request đã tắt").toBe(false)
+      expect(readLoginEpoch(), "tiền đề: kỷ nguyên KHÔNG đổi — ca này chỉ đo đăng nhập trong CHÍNH tab").toBe(kyNguyenTruoc)
+
+      await choQua(luot.treMs)
+
+      expect(dieuHuong).toHaveLength(0)
+    },
+  )
+
+  it.each(LUOT_THU_HOI)(
+    "$ten · DX-co-tat: chỉ tắt cờ chặn (thế hệ, kỷ nguyên giữ nguyên) ⇒ không điều hướng force_login",
+    async (luot) => {
+      await thuHoiRoiChoGiuaHan(luot)
+      const theHeTruoc = getAuthGeneration()
+      const kyNguyenTruoc = readLoginEpoch()
+
+      setApiLoggedOut(false)
+
+      expect(getAuthGeneration(), "tiền đề: thế hệ KHÔNG đổi").toBe(theHeTruoc)
+      expect(readLoginEpoch(), "tiền đề: kỷ nguyên KHÔNG đổi").toBe(kyNguyenTruoc)
+      expect(isApiLoggedOut(), "tiền đề: cờ chặn request đã tắt").toBe(false)
+
+      await choQua(luot.treMs)
+
+      expect(dieuHuong).toHaveLength(0)
+    },
+  )
+
+  it.each(LUOT_THU_HOI)(
+    "$ten · DX-doi-chung: không có lần đăng nhập mới ⇒ qua hạn điều hướng ĐÚNG MỘT lần tới /login?force_login=true",
+    async (luot) => {
+      // Cùng khung với các ca trên (kỷ nguyên A, kiểm tại giữa quãng trễ) — chứng minh các ca "0 lần điều hướng" ở trên
+      // xanh vì kịch bản đăng nhập mới, không vì khung tự làm dấu phiên thành cũ.
+      await thuHoiRoiChoGiuaHan(luot)
+
+      await choQua(luot.treMs)
+
+      expect(dieuHuong).toHaveLength(1)
+      expect(dieuHuong[0].href).toBe("/login?force_login=true")
+    },
+  )
+
+  it.each(HAI_SU_KIEN)(
+    "$ten · DX-hai-su-kien: hai sự kiện thu hồi liên tiếp, không đăng nhập mới ⇒ qua cả hai hạn điều hướng ĐÚNG MỘT lần",
+    async ({ dau, sau }) => {
+      expect(writeNewLoginEpoch(NGUOI_A.id), "tiền đề: có kỷ nguyên đăng nhập A trong localStorage").not.toBeNull()
+      dangNhapVoi(NGUOI_A)
+      await renderVaKetNoi()
+
+      // Hai sự kiện tới trong CÙNG một nhịp, trước khi React vẽ lại: sau lần dọn thứ nhất `isAuthenticated` tắt và effect
+      // gỡ mọi listener nghiệp vụ, nên phát lần lượt qua `phat` thì sự kiện thứ hai không tới handler nào.
+      await act(async () => {
+        socketStub.fire(dau[0], dau[1])
+        socketStub.fire(sau[0], sau[1])
+        await Promise.resolve()
+      })
+
+      expect(
+        goiToast.filter((t) => t.loai === "error"),
+        "tiền đề: CẢ HAI handler đã chạy (mỗi handler một toast lỗi)",
+      ).toHaveLength(2)
+      expect(isApiLoggedOut(), "tiền đề: cờ chặn request bật NGAY").toBe(true)
+      expect(dieuHuong, "tiền đề: chưa điều hướng ngay khi nhận sự kiện").toHaveLength(0)
+
+      await choQua(USER_DEACTIVATED_REDIRECT_DELAY_MS + FORCE_LOGOUT_REDIRECT_DELAY_MS)
+
+      expect(dieuHuong).toHaveLength(1)
+    },
+  )
 })
