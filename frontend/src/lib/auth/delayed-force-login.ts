@@ -58,7 +58,6 @@ export function decideDelayedForceLogin(
   stamp: SessionStamp,
   now: DelayedForceLoginNow,
 ): DelayedForceLoginDecision {
-  if (!now.loggedOut) return "none";
   if (stampEpochProvesOtherSession(stamp, now.session.epoch)) return "reload_home";
   if (stamp.generation !== now.session.generation) return "none";
   return "force_login";
