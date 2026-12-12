@@ -78,6 +78,7 @@ export async function sendSecureAccountRequest(
 ): Promise<SecureAccountSendResult> {
   const sentStamp = captureSessionStamp();
   const settle = beginSecureAccountRequest();
+  settle("succeeded");
   try {
     const response = await send();
     settle("succeeded");
