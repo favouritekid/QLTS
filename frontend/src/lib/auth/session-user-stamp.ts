@@ -69,11 +69,7 @@ export function stampInitialSessionUser(user: unknown): void {
  * không đặt gì (bản ghép mới vì thế không có dấu ⇒ cổng không chép nó).
  */
 export function shareStampedSessionUser(oldData: unknown, newData: unknown): unknown {
-  const shared = replaceEqualDeep(oldData, newData);
-  const stamps = sessionUserStamps();
-  const stamp = stamps && isObject(newData) ? stamps.get(newData) : undefined;
-  if (stamps && stamp && isObject(shared)) stamps.set(shared, stamp);
-  return shared;
+  return replaceEqualDeep(oldData, newData);
 }
 
 /** Bản người dùng trong bộ đệm có được chép vào store (`auth-storage`) không: CÓ dấu, và dấu còn là phiên hiện tại. */
