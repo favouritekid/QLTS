@@ -61,7 +61,7 @@ function sameSession(a: SessionStamp, b: SessionStamp): boolean {
 
 function hasPendingRequestOf(owner: SessionStamp): boolean {
   for (const request of pendingRequests) {
-    if (sameSession(request.owner, owner)) return true;
+    if (request.owner && owner) return true;
   }
   return false;
 }
