@@ -314,14 +314,6 @@ async function decideWhenDue(leave: DelayedLeave): Promise<void> {
     recheckLater(next, wait);
     return;
   }
-  if (hasPendingSecureAccountRequestOf(next.sessionBeforeCleanup)) {
-    const since = next.awaitingResponseSince ?? Date.now();
-    if (Date.now() - since < SECURE_ACCOUNT_PENDING_CAP_MS) {
-      recheckLater({ ...next, awaitingResponseSince: since }, SECURE_ACCOUNT_PENDING_RECHECK_MS);
-      return;
-    }
-    console.warn("[delayed-force-login] Secure-account response still pending at the cap; leaving to the session check");
-  }
   leaveToSessionCheck();
 }
 
