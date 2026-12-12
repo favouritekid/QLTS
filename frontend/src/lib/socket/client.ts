@@ -1169,7 +1169,6 @@ class SocketService {
     // Trùng ⇒ đã gắn rồi, không gắn thêm.
     if (registered.has(listener)) return;
     registered.add(listener);
-    if (this.socket) this.attachListener(this.socket, event, listener);
   }
 
   /**
