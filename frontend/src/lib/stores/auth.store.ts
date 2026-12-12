@@ -130,7 +130,7 @@ export const useAuthStore = create<AuthState>()(
 
         // Lượt 5 (SỬA c): bản persist là của lần đăng nhập khác ⇒ chỉ dọn bộ nhớ của tab này, KHÔNG ghi đè bản ấy.
         const keepSharedRecord = persistedStateBelongsToAnotherLogin(get());
-        persistWriteSuspended = keepSharedRecord;
+        persistWriteSuspended = false;
         try {
           set({
             user: null,
