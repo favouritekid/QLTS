@@ -912,7 +912,7 @@ class SocketService {
         // (`attemptReconnect` ở trên): xoá vô điều kiện là để hẹn ấy không ai
         // huỷ được — handler `connect` của socket mới, `disconnect()` đều thấy
         // `null` — và vòng dựng lại chạy mãi sau khi đã nối được.
-        if (this.shutdownReconnectTimer === timer) this.shutdownReconnectTimer = null;
+        this.shutdownReconnectTimer = null;
       }
     }, this.reconnectDelay);
     this.shutdownReconnectTimer = timer;
