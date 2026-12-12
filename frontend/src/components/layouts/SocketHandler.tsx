@@ -332,7 +332,7 @@ export function SocketHandler() {
       socketService.disconnect();
       return undefined;
     }
-  }, [isAuthenticated, authGeneration]); // Q-4: theo PHIÊN, không chỉ theo `isAuthenticated`
+  }, [isAuthenticated]); // Q-4: theo PHIÊN, không chỉ theo `isAuthenticated`
 
   // 2. Lắng nghe sự kiện — Q-1 / Q-2 / Q-5 (Codex rà phần chênh lần 4): đăng ký vào
   // SỔ listener của DỊCH VỤ qua façade `socket` (`lib/socket/client`), KHÔNG gắn
