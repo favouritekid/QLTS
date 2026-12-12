@@ -35,6 +35,14 @@ import {
 import { coverScreenForSessionSwitch } from "@/lib/auth/session-switch-cover";
 import { useAuthStore } from "@/lib/stores/auth.store";
 
+/**
+ * Đích tải lại khi tab phải nhận phiên MỚI mà một lần đăng nhập khác vừa mở — MỘT nguồn cho listener này và cho
+ * `lib/auth/delayed-force-login.ts` (nhánh "tải lại về trang chủ", gói socket việc 1 lượt 2). `/`: proxy + store đọc
+ * lại theo cookie của phiên mới và rẽ về trang chủ theo vai. Tải lại TOÀN trang (gán `window.location`), không
+ * `router.push`.
+ */
+export const SESSION_SWITCH_RELOAD_PATH = "/";
+
 export function handleLoginEpochStorageEvent(event: StorageEvent): void {
   // `key === null` ⇒ tab khác gọi `localStorage.clear()`: kỷ nguyên MẤT, không
   // phải đăng nhập mới (R48) ⇒ không làm gì.
@@ -59,7 +67,7 @@ export function handleLoginEpochStorageEvent(event: StorageEvent): void {
     // R49: che TRƯỚC khi điều hướng — dữ liệu người cũ không còn thấy được
     // trong lúc chờ trang mới.
     coverScreenForSessionSwitch();
-    window.location.href = "/";
+    window.location.href = SESSION_SWITCH_RELOAD_PATH;
   }
 }
 

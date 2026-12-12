@@ -5,10 +5,8 @@ import { useEffect, useRef, useCallback, useSyncExternalStore } from "react";
 import { useAuthStore } from "@/lib/stores/auth.store";
 import { socket, socketService } from "@/lib/socket/client";
 import {
-  captureSessionStamp,
   getAuthGeneration,
   isApiLoggedOut,
-  isStaleSessionStamp,
   subscribeAuthGeneration,
 } from "@/lib/api/session-flags";
 import { toast } from "sonner";
@@ -30,8 +28,7 @@ import { resolveSafeUrl } from "@/lib/utils";
 import { bumpSuspiciousLoginBanner } from "@/components/layouts/SecurityBanner";
 import { useProactiveTokenRefresh } from "@/hooks/useProactiveTokenRefresh";
 import type { SuspiciousLoginSocketPayload } from "@/types/api.types";
-import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state";
-import { buildLoginRedirect } from "@/lib/auth/login-redirect";
+import { clearAuthAndScheduleForceLogin } from "@/lib/auth/delayed-force-login";
 
 /** Thời gian giữ toast trên màn hình trước khi điều hướng sang `/login`. */
 export const FORCE_LOGOUT_REDIRECT_DELAY_MS = 1500;
@@ -61,50 +58,21 @@ export const USER_DEACTIVATED_REDIRECT_DELAY_MS = 3000;
  * TRỄ, nên lúc hẹn giờ chạy phải hỏi lại "phiên của tab có còn là phiên vừa dọn
  * không". `force_login` làm proxy xoá cả access lẫn refresh token đang nằm trong
  * cookie — nếu trong quãng chờ đã có một lần đăng nhập mới (phiên B), đó là
- * token VỪA cấp cho B. Xem chú thích trong thân hàm.
+ * token VỪA cấp cho B.
+ *
+ * Lượt 2 (owner 12-12-2026): cả hai bước — dọn ngay, chụp dấu phiên SAU bước
+ * dọn, và bốn luật lúc hẹn giờ chạy (phiên sống lại trong tab ⇒ thôi; tab khác
+ * đã đăng nhập ⇒ tự tải lại về trang chủ; lần dọn mới hơn ⇒ thôi; còn lại ⇒
+ * `force_login`) — nằm ở MỘT hàm dùng chung với hai màn hình "Bảo mật tài
+ * khoản": `clearAuthAndScheduleForceLogin` (`lib/auth/delayed-force-login.ts`).
+ * Ở đây chỉ chọn độ trễ.
  *
  * CHỈ dùng khi phiên đã chết THẬT (backend chủ động thu hồi). Lỗi tạm thời
  * (mạng, Redis chập) không được đi lối này — `force_login` xoá cả refresh
  * token 30 ngày.
  */
 function logoutRevokedSession(delayMs = FORCE_LOGOUT_REDIRECT_DELAY_MS): void {
-  clearClientAuthState();
-  // Chụp dấu phiên NGAY SAU bước dọn, không trước: chính `clearClientAuthState()`
-  // sang thế hệ mới (`bumpAuthGeneration`). Chụp trước bước dọn thì dấu mang thế
-  // hệ cũ, lúc hẹn giờ chạy luôn bị coi là cũ ⇒ không bao giờ điều hướng ⇒ F127
-  // quay lại (proxy thấy `access_token` còn hạn, giữ người dùng ở dashboard).
-  // Chụp sau bước dọn thì dấu là của đúng trạng thái "phiên A đã dọn, chưa ai
-  // đăng nhập lại".
-  const stamp = captureSessionStamp();
-  window.setTimeout(() => {
-    // Chỉ điều hướng `force_login` khi CẢ HAI điều kiện đúng:
-    //  1. dấu còn hiệu lực (`!isStaleSessionStamp(stamp)`): thế hệ của tab chưa
-    //     đổi (không lần dọn / đăng nhập nào trong CHÍNH tab, tab chưa xử lý
-    //     sự kiện `storage` của lần đăng nhập ở tab khác) VÀ kỷ nguyên đăng nhập
-    //     dùng chung không chứng minh một lần đăng nhập khác. Kỷ nguyên được đọc
-    //     ĐỒNG BỘ từ `localStorage` ⇒ thấy lần đăng nhập ở tab khác NGAY, kể cả
-    //     khi tab này CHƯA xử lý sự kiện `storage`;
-    //  2. tab vẫn ở trạng thái đăng xuất (`isApiLoggedOut()`): cờ chặn đã tắt là
-    //     đã có lối đăng nhập mở lại phiên cho tab này.
-    // Ngược lại: không làm gì (chỉ ghi một dòng cảnh báo) — cookie lúc này có thể
-    // đã là của phiên mới.
-    //
-    // Hệ quả: hai sự kiện thu hồi liên tiếp ⇒ lần dọn thứ hai sang thế hệ mới
-    // ⇒ dấu của hẹn giờ thứ nhất thành cũ ⇒ chỉ hẹn giờ sau điều hướng, đúng
-    // MỘT lần.
-    //
-    // Giới hạn: storage bị chặn (kỷ nguyên "không biết") ⇒ `isStaleSessionStamp`
-    // chỉ so thế hệ ⇒ lần đăng nhập ở TAB KHÁC không để lại dấu nào ở tab này
-    // ⇒ vẫn điều hướng `force_login` như trước bản vá (không tệ hơn). Đăng nhập
-    // lại trong CHÍNH tab vẫn được nhận ra (thế hệ đổi, cờ chặn tắt).
-    if (!isStaleSessionStamp(stamp) && isApiLoggedOut()) {
-      window.location.href = buildLoginRedirect(null, { forceLogin: true });
-      return;
-    }
-    console.warn(
-      "[SocketHandler] Session changed during the logout delay; skipping force_login redirect",
-    );
-  }, delayMs);
+  clearAuthAndScheduleForceLogin(delayMs);
 }
 
 // =============================================================================

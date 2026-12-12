@@ -34,11 +34,29 @@ describe("call site ở hai màn hình Bảo mật tài khoản", () => {
     "src/app/(dashboard)/settings/login-history/_components/LoginHistoryClient.tsx",
   ];
 
-  it.each(MAN_HINH)("%s đi qua secureAccountOutcome và tải trang khi phải đăng nhập lại", (tep) => {
+  // Gói socket việc 1 lượt 2 (owner 12-12-2026): nhánh `relogin` KHÔNG còn tự hẹn giờ `window.location.assign(next.url)`
+  // — hẹn giờ ấy không kiểm lại phiên, nên một lần đăng nhập ở tab khác trong 2 s bị `force_login` xoá cookie. Nhánh này
+  // nay gọi đúng hàm chung `startSecureAccountRelogin()` (hành vi đo ở `secure-account-outcome.relogin.test.ts`).
+  it.each(MAN_HINH)("%s đi qua secureAccountOutcome; nhánh relogin gọi startSecureAccountRelogin()", (tep) => {
     const nguon = readFileSync(join(process.cwd(), tep), "utf8");
     expect(nguon).toMatch(/secureAccountOutcome\(response\)/);
-    expect(nguon).toMatch(/kind === "relogin"[\s\S]{0,400}window\.location\.assign\(next\.url\)/);
+    expect(nguon).toMatch(/kind === "relogin"\)\s*\{[^}]*?\bstartSecureAccountRelogin\(\);\s*return;\s*\}/);
     expect(nguon).not.toMatch(/Đang chuyển đến trang đổi mật khẩu/);
+  });
+
+  // Lối tắt bị cấm: màn hình tự đổi `window.location` (hẹn giờ trần cũ, hoặc điều hướng ngay) là đi vòng qua phép quyết
+  // lại lúc hẹn giờ chạy. Mọi lần rời trang kiểu tải-toàn-trang ở nhánh relogin phải đi qua hàm chung.
+  it.each(MAN_HINH)("%s không tự đổi window.location (không hẹn giờ trần nào)", (tep) => {
+    const nguon = readFileSync(join(process.cwd(), tep), "utf8");
+    expect(nguon).not.toMatch(/window\.location/);
+  });
+
+  // Nhánh giữ phiên (R7: phiên hiện tại CÒN sống) không được dọn phiên: hàm chung chỉ được gọi ĐÚNG MỘT lần, ở nhánh
+  // relogin.
+  it.each(MAN_HINH)("%s gọi startSecureAccountRelogin() đúng một lần (nhánh giữ phiên không dọn phiên)", (tep) => {
+    const nguon = readFileSync(join(process.cwd(), tep), "utf8");
+    expect(nguon.match(/\bstartSecureAccountRelogin\(\)/g) ?? []).toHaveLength(1);
+    expect(nguon).not.toMatch(/\bclearClientAuthState\b|\bclearAuthAndScheduleForceLogin\b/);
   });
 
   // F131: nhánh giữ phiên phải tới ĐÚNG đích của helper (form bị buộc), không

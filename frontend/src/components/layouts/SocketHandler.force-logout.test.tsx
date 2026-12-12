@@ -467,8 +467,13 @@ describe("SocketHandler · `user_deactivated` — ca biên của phép lọc (R1
  *
  * `logoutRevokedSession` dọn phiên A ngay rồi hẹn giờ điều hướng `/login?force_login=true`; nhánh `force_login` của
  * proxy xoá cả access lẫn refresh token đang nằm trong cookie. Nếu trong quãng chờ đã có lần đăng nhập B (tab khác, hoặc
- * chính tab này) thì cookie là của B ⇒ hẹn giờ phải tự bỏ. Bản vá: chụp dấu phiên NGAY SAU bước dọn; lúc hẹn giờ chạy chỉ
- * điều hướng khi dấu còn hiệu lực (`isStaleSessionStamp`) VÀ cờ chặn request vẫn bật (`isApiLoggedOut`).
+ * chính tab này) thì cookie là của B ⇒ KHÔNG được `force_login`. Bản vá: chụp dấu phiên NGAY SAU bước dọn; lúc hẹn giờ
+ * chạy quyết theo bốn luật (lượt 2, owner 12-12-2026 — `decideDelayedForceLogin`, `lib/auth/delayed-force-login.ts`):
+ *  1. cờ chặn request đã tắt (phiên sống lại trong CHÍNH tab) ⇒ không làm gì;
+ *  2. kỷ nguyên đăng nhập chứng minh có lần đăng nhập KHÁC ⇒ tải lại toàn trang về `/` (owner chọn "tự tải lại về trang
+ *     chủ": tab nhận phiên B, không xoá cookie của B);
+ *  3. thế hệ đổi mà không có bằng chứng ấy (lần dọn mới hơn trong chính tab) ⇒ không làm gì;
+ *  4. còn lại ⇒ `force_login`.
  *
  * Owner đòi chạy đủ HAI độ trễ: 1,5 s (`force_logout_*`, bảng `THU_HOI`) và 3 s (`user_deactivated` của CHÍNH người đang
  * đăng nhập). Mỗi ca canh MỘT bất biến; tiền đề trong ca ghim đúng biến số được đổi (thế hệ / kỷ nguyên / cờ chặn) để ca
@@ -548,7 +553,7 @@ describe("SocketHandler · lệnh đăng xuất chạy trễ không xoá phiên 
   }
 
   it.each(LUOT_THU_HOI)(
-    "$ten · DX-B-cung: tab khác đăng nhập B CÙNG tài khoản, tab này CHƯA xử lý `storage` ⇒ không điều hướng force_login",
+    "$ten · DX-B-cung: tab khác đăng nhập B CÙNG tài khoản, tab này CHƯA xử lý `storage` ⇒ tải lại / đúng một lần, không force_login",
     async (luot) => {
       const kyNguyenA = await thuHoiRoiChoGiuaHan(luot)
       const theHeTruoc = getAuthGeneration()
@@ -562,12 +567,13 @@ describe("SocketHandler · lệnh đăng xuất chạy trễ không xoá phiên 
 
       await choQua(luot.treMs)
 
-      expect(dieuHuong).toHaveLength(0)
+      // Đúng MỘT lần rời trang, và lần ấy là tải lại `/` — không lần nào `force_login`.
+      expect(dieuHuong.map((l) => l.href)).toEqual(["/"])
     },
   )
 
   it.each(LUOT_THU_HOI)(
-    "$ten · DX-B-khac: tab khác đăng nhập B KHÁC tài khoản, tab này CHƯA xử lý `storage` ⇒ không điều hướng force_login",
+    "$ten · DX-B-khac: tab khác đăng nhập B KHÁC tài khoản, tab này CHƯA xử lý `storage` ⇒ tải lại / đúng một lần, không force_login",
     async (luot) => {
       const kyNguyenA = await thuHoiRoiChoGiuaHan(luot)
       const theHeTruoc = getAuthGeneration()
@@ -583,12 +589,13 @@ describe("SocketHandler · lệnh đăng xuất chạy trễ không xoá phiên 
 
       await choQua(luot.treMs)
 
-      expect(dieuHuong).toHaveLength(0)
+      // Đúng MỘT lần rời trang, và lần ấy là tải lại `/` — không lần nào `force_login`.
+      expect(dieuHuong.map((l) => l.href)).toEqual(["/"])
     },
   )
 
   it.each(LUOT_THU_HOI)(
-    "$ten · DX-B-storage: tab khác đăng nhập B CÙNG tài khoản, tab này ĐÃ xử lý `storage` ⇒ không điều hướng force_login",
+    "$ten · DX-B-storage: tab khác đăng nhập B CÙNG tài khoản, tab này ĐÃ xử lý `storage` ⇒ tải lại / đúng một lần, không force_login",
     async (luot) => {
       const kyNguyenA = await thuHoiRoiChoGiuaHan(luot)
 
@@ -613,34 +620,40 @@ describe("SocketHandler · lệnh đăng xuất chạy trễ không xoá phiên 
 
       await choQua(luot.treMs)
 
-      expect(dieuHuong).toHaveLength(0)
+      // Lần tải lại duy nhất là của hẹn giờ (listener đã được ghim 0 lần ở trên) — không lần nào `force_login`.
+      expect(dieuHuong.map((l) => l.href)).toEqual(["/"])
     },
   )
 
   it.each(LUOT_THU_HOI)(
-    "$ten · DX-cung-tab: đăng nhập lại TRONG chính tab (`markAuthenticatedSession`) ⇒ không điều hướng force_login",
+    "$ten · DX-cung-tab: đăng nhập lại TRONG chính tab (kỷ nguyên mới + `markAuthenticatedSession`) ⇒ không điều hướng gì cả",
     async (luot) => {
-      await thuHoiRoiChoGiuaHan(luot)
+      const kyNguyenA = await thuHoiRoiChoGiuaHan(luot)
       const theHeTruoc = getAuthGeneration()
-      const kyNguyenTruoc = readLoginEpoch()
 
+      // Đúng đường đăng nhập thật trong tab (`lib/auth/login-exchange.ts`): bước `commit` ghi kỷ nguyên MỚI của lần đăng
+      // nhập này, rồi `markAuthenticatedSession()` sang thế hệ mới VÀ tắt cờ chặn. Đồng hồ giả đứng yên giữa hai bước.
+      const kyNguyenMoi = writeNewLoginEpoch(NGUOI_A.id)
       await act(async () => {
         markAuthenticatedSession()
         await Promise.resolve()
       })
 
+      expect(kyNguyenMoi, "tiền đề: lần đăng nhập trong tab đã ghi kỷ nguyên mới").not.toBeNull()
+      expect(readLoginEpoch(), "tiền đề: kỷ nguyên hiện tại là của lần đăng nhập trong tab").toBe(kyNguyenMoi)
+      expect(kyNguyenMoi, "tiền đề: kỷ nguyên mới khác kỷ nguyên A").not.toBe(kyNguyenA)
       expect(getAuthGeneration(), "tiền đề: thế hệ đã đổi").toBeGreaterThan(theHeTruoc)
       expect(isApiLoggedOut(), "tiền đề: cờ chặn request đã tắt").toBe(false)
-      expect(readLoginEpoch(), "tiền đề: kỷ nguyên KHÔNG đổi — ca này chỉ đo đăng nhập trong CHÍNH tab").toBe(kyNguyenTruoc)
 
       await choQua(luot.treMs)
 
+      // Không tải lại `/` (cắt ngang người vừa đăng nhập), không `force_login` (xoá phiên vừa mở).
       expect(dieuHuong).toHaveLength(0)
     },
   )
 
   it.each(LUOT_THU_HOI)(
-    "$ten · DX-co-tat: chỉ tắt cờ chặn (thế hệ, kỷ nguyên giữ nguyên) ⇒ không điều hướng force_login",
+    "$ten · DX-co-tat: chỉ tắt cờ chặn (thế hệ, kỷ nguyên giữ nguyên) ⇒ không điều hướng gì cả",
     async (luot) => {
       await thuHoiRoiChoGiuaHan(luot)
       const theHeTruoc = getAuthGeneration()
@@ -673,7 +686,7 @@ describe("SocketHandler · lệnh đăng xuất chạy trễ không xoá phiên 
   )
 
   it.each(HAI_SU_KIEN)(
-    "$ten · DX-hai-su-kien: hai sự kiện thu hồi liên tiếp, không đăng nhập mới ⇒ qua cả hai hạn điều hướng ĐÚNG MỘT lần",
+    "$ten · DX-hai-su-kien: hai sự kiện thu hồi liên tiếp, không đăng nhập mới ⇒ qua cả hai hạn force_login ĐÚNG MỘT lần, không tải lại /",
     async ({ dau, sau }) => {
       expect(writeNewLoginEpoch(NGUOI_A.id), "tiền đề: có kỷ nguyên đăng nhập A trong localStorage").not.toBeNull()
       dangNhapVoi(NGUOI_A)
@@ -696,7 +709,10 @@ describe("SocketHandler · lệnh đăng xuất chạy trễ không xoá phiên 
 
       await choQua(USER_DEACTIVATED_REDIRECT_DELAY_MS + FORCE_LOGOUT_REDIRECT_DELAY_MS)
 
-      expect(dieuHuong).toHaveLength(1)
+      // Hẹn giờ của lần dọn thứ nhất rơi vào luật 3 (thế hệ đổi, không có lần đăng nhập khác) ⇒ không làm gì. Nếu nó tải
+      // lại `/` thì ngoài đời trang rời đi trước khi hẹn giờ sau kịp `force_login` ⇒ cookie phiên đã thu hồi còn nguyên
+      // (F127 quay lại).
+      expect(dieuHuong.map((l) => l.href)).toEqual(["/login?force_login=true"])
     },
   )
 })

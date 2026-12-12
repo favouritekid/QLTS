@@ -262,10 +262,22 @@ export function captureSessionStamp(): SessionStamp {
   return { generation: getAuthGeneration(), epoch: readLoginEpochState() };
 }
 
+/**
+ * Vế KỶ NGUYÊN của phép so dấu, dạng thuần (kỷ nguyên hiện tại do người gọi đưa vào): kỷ nguyên đăng nhập dùng chung
+ * có CHỨNG MINH đã có một lần đăng nhập khác sau lúc chụp dấu không. Dấu chụp lúc "không biết" kỷ nguyên ⇒ `false`
+ * (không có gì để so) — các quy tắc còn lại thuộc `epochProvesOtherSession`.
+ *
+ * Gói socket việc 1 lượt 2 (12-12-2026): xuất riêng để `lib/auth/delayed-force-login.ts` tách được "có lần đăng nhập
+ * khác" khỏi "thế hệ của tab đổi" mà KHÔNG chép lại phép so kỷ nguyên. `isStaleSessionStamp` dưới đây gọi đúng hàm này.
+ */
+export function stampEpochProvesOtherSession(stamp: SessionStamp, current: LoginEpochRead): boolean {
+  return stamp.epoch.known && epochProvesOtherSession(stamp.epoch.epoch, current);
+}
+
 /** Việc mang dấu này còn thuộc phiên hiện tại không? Không biết kỷ nguyên ⇒ chỉ so thế hệ. */
 export function isStaleSessionStamp(stamp: SessionStamp): boolean {
   if (stamp.generation !== getAuthGeneration()) return true;
-  return stamp.epoch.known && epochProvesOtherSession(stamp.epoch.epoch, readLoginEpochState());
+  return stampEpochProvesOtherSession(stamp, readLoginEpochState());
 }
 
 // ---------------------------------------------------------------------------

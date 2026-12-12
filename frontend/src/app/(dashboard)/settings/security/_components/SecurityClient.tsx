@@ -15,7 +15,10 @@ import {
 import { api } from "@/lib/api/client";
 import { API_ENDPOINTS } from "@/lib/api/endpoints";
 import type { UserSessionListResponse } from "@/lib/api/sessions";
-import { secureAccountOutcome } from "@/lib/auth/secure-account-outcome";
+import {
+  secureAccountOutcome,
+  startSecureAccountRelogin,
+} from "@/lib/auth/secure-account-outcome";
 import type {
   LoginHistoryResponse,
   ConfirmLoginRequest,
@@ -122,8 +125,11 @@ export function SecurityClient({ initialSessionsData }: SecurityClientProps) {
       const next = outcome.next;
       if (next.kind === "relogin") {
         // Mọi phiên (kể cả phiên này) đã bị thu hồi, cookie đã xoá: KHÔNG refetch
-        // (chỉ ra 401), tải trang đầy đủ tới login để dọn state client.
-        setTimeout(() => window.location.assign(next.url), 2000);
+        // (chỉ ra 401). Dọn phiên + chặn request NGAY, câu báo ở trên vẫn hiện; hết
+        // 2 s mới rời trang, và quyết lại lúc đó (tab khác vừa đăng nhập ⇒ tải lại
+        // về trang chủ, không `force_login`). MỘT lời gọi chung với màn hình Lịch
+        // sử đăng nhập — xem `startSecureAccountRelogin`.
+        startSecureAccountRelogin();
         return;
       }
       // F131: cờ đã bật ⇒ login history / sessions giờ chỉ ra 403; chỉ làm mới
