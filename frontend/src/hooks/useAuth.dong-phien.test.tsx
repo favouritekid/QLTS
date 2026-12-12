@@ -136,37 +136,52 @@ describe("useAuth — phản hồi cập nhật hồ sơ của phiên cũ về m
   /** Gửi cập nhật hồ sơ; trả promise của lần gửi (không ném — ca đọc kết quả qua store / `auth-storage`). */
   async function guiCapNhat(updateProfileAsync: (data: { full_name: string }) => Promise<User>) {
     let gui!: Promise<unknown>;
+    console.log("DIAG-T5 truoc buoc 1: await act(async () => {");
     await act(async () => {
+      console.log("DIAG-T5 truoc buoc 2: gui = updateProfileAsync({ full_name: 'A đã sửa' }).catch((e");
       gui = updateProfileAsync({ full_name: "A đã sửa" }).catch((error: unknown) => error);
+      console.log("DIAG-T5 truoc buoc 3: await Promise.resolve();");
       await Promise.resolve();
     });
+    console.log("DIAG-T5 truoc buoc 4: await vi.waitFor(() => expect(apiPut, 'tiền đề: yêu cầu cập ");
     await vi.waitFor(() => expect(apiPut, "tiền đề: yêu cầu cập nhật hồ sơ đã gửi").toHaveBeenCalledTimes(1));
+    console.log("DIAG-T5 truoc buoc 5: return gui;");
     return gui;
   }
 
   it("T5a: phiên của tab ĐÃ ĐÓNG trong lúc chờ phản hồi ⇒ phản hồi của A KHÔNG ghi A vào auth-storage", async () => {
     writeNewLoginEpoch(25);
     const put = treoPut();
+    console.log("DIAG-T5 truoc buoc 6: const { result } = renderHook(() => useAuth({ initialData: N");
     const { result } = renderHook(() => useAuth({ initialData: NGUOI_A }), { wrapper: taoWrapper() });
+    console.log("DIAG-T5 truoc buoc 7: const gui = await guiCapNhat(result.current.updateProfileAsy");
     const gui = await guiCapNhat(result.current.updateProfileAsync);
 
+    console.log("DIAG-T5 truoc buoc 8: act(() => {");
     act(() => {
       clearClientAuthState();
     });
+    console.log("DIAG-T5 truoc buoc 9: expect(nguoiTrongAuthStorage(), 'tiền đề: bước dọn đã xoá A ");
     expect(nguoiTrongAuthStorage(), "tiền đề: bước dọn đã xoá A khỏi auth-storage").toBeNull();
 
+    console.log("DIAG-T5 truoc buoc 10: await act(async () => {");
     await act(async () => {
+      console.log("DIAG-T5 truoc buoc 11: put.tra({ data: NGUOI_A_DA_SUA });");
       put.tra({ data: NGUOI_A_DA_SUA });
+      console.log("DIAG-T5 truoc buoc 12: await gui;");
       await gui;
     });
 
+    console.log("DIAG-T5 truoc buoc 13: expect(nguoiTrongAuthStorage()).toBeNull();");
     expect(nguoiTrongAuthStorage()).toBeNull();
   });
 
   it("T5b: tab khác đã đăng nhập B trong lúc chờ phản hồi ⇒ phản hồi của A KHÔNG đè B trong auth-storage", async () => {
     writeNewLoginEpoch(25);
     const put = treoPut();
+    console.log("DIAG-T5 truoc buoc 14: const { result } = renderHook(() => useAuth({ initialData: N");
     const { result } = renderHook(() => useAuth({ initialData: NGUOI_A }), { wrapper: taoWrapper() });
+    console.log("DIAG-T5 truoc buoc 15: const gui = await guiCapNhat(result.current.updateProfileAsy");
     const gui = await guiCapNhat(result.current.updateProfileAsync);
     // Lần làm mới `/users/me` sau phản hồi treo lại — chỉ đo đúng lần ghi của phản hồi cập nhật hồ sơ.
     apiGet.mockImplementation(() => new Promise(() => undefined));
@@ -174,14 +189,20 @@ describe("useAuth — phản hồi cập nhật hồ sơ của phiên cũ về m
     // Tab B: đăng nhập xong ⇒ kỷ nguyên B + `auth-storage` mang B (tab này chưa xử lý sự kiện `storage`).
     const kyNguyenB = writeNewLoginEpoch(NGUOI_B.id);
     window.localStorage.setItem("auth-storage", JSON.stringify({ state: { user: NGUOI_B }, version: 1 }));
+    console.log("DIAG-T5 truoc buoc 16: expect(readLoginEpoch(), 'tiền đề: kỷ nguyên hiện tại là của");
     expect(readLoginEpoch(), "tiền đề: kỷ nguyên hiện tại là của B").toBe(kyNguyenB);
+    console.log("DIAG-T5 truoc buoc 17: expect(isApiLoggedOut(), 'tiền đề: tab này chưa bị chặn requ");
     expect(isApiLoggedOut(), "tiền đề: tab này chưa bị chặn request").toBe(false);
 
+    console.log("DIAG-T5 truoc buoc 18: await act(async () => {");
     await act(async () => {
+      console.log("DIAG-T5 truoc buoc 19: put.tra({ data: NGUOI_A_DA_SUA });");
       put.tra({ data: NGUOI_A_DA_SUA });
+      console.log("DIAG-T5 truoc buoc 20: await gui;");
       await gui;
     });
 
+    console.log("DIAG-T5 truoc buoc 21: expect((nguoiTrongAuthStorage() as { id?: number } | null)?.");
     expect((nguoiTrongAuthStorage() as { id?: number } | null)?.id).toBe(NGUOI_B.id);
   });
 });
