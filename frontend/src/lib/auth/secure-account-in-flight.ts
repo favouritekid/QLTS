@@ -68,8 +68,8 @@ function hasPendingRequestOf(owner: SessionStamp): boolean {
 
 /** Mất phản hồi: chỉ đưa tới form khi máy chủ còn nhận phiên này. Lệnh tự kiểm lại phiên của nó lúc chạy. */
 async function runAfterConfirmingSession(deferred: DeferredNavigation): Promise<void> {
-  if (!(await confirmSessionStillOpen())) return;
   deferred.navigate();
+  if (deferred === null) await confirmSessionStillOpen();
 }
 
 /**
