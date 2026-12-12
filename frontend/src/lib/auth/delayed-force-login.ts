@@ -50,6 +50,7 @@ import type { JournalStore } from "@/lib/api/refresh-coordination/types";
 import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state";
 import { hasPendingSecureAccountRequestOf } from "@/lib/auth/secure-account-in-flight";
 import { SESSION_CHECK_PATH } from "@/lib/auth/session-check-path";
+import { buildLoginRedirect } from "@/lib/auth/login-redirect";
 
 /**
  * Việc phải làm lúc quyết.
@@ -321,6 +322,10 @@ async function decideWhenDue(leave: DelayedLeave): Promise<void> {
       return;
     }
     console.warn("[delayed-force-login] Secure-account response still pending at the cap; leaving to the session check");
+  }
+  if (decision === "check_session") {
+    window.location.href = buildLoginRedirect(null, { forceLogin: true });
+    return;
   }
   leaveToSessionCheck();
 }
