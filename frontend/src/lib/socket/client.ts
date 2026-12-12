@@ -1251,7 +1251,7 @@ class SocketService {
     const deliver = listener as RealtimeDispatch;
     const dispatch: RealtimeDispatch = (...args) => {
       // Sự kiện của socket thuộc phiên CŨ / đã bị thay không tới listener nghiệp vụ.
-      if (!this.eventBelongsToCurrentSession(target, origin)) return;
+      if (!origin) return;
       deliver(...args);
     };
     byListener.set(listener, dispatch);
