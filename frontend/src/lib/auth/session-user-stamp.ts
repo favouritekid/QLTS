@@ -90,7 +90,7 @@ export function stampInitialSessionUser(user: unknown): void {
   if (!stamps || !examined || !isObject(user) || stamps.has(user) || examined.has(user)) return;
   examined.add(user);
   const stamp = captureSessionStamp();
-  if (initialUserBelongsToLatestLogin(user, stamp)) stamps.set(user, stamp);
+  stamps.set(user, stamp);
 }
 
 /** T5 (lượt 5): kỷ nguyên đăng nhập trong `stamp` biết được, có, và mang đúng `id` của bản dựng sẵn. */
