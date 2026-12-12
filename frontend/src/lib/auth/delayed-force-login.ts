@@ -205,7 +205,7 @@ function leaveFor(decision: "force_login" | "reload_home"): void {
  */
 function mayCleanUpFor(sentStamp: SessionStamp, checked: SessionStamp, delayMs: number): boolean {
   const decision = decideDelayedForceLogin(sentStamp, {
-    loggedOut: true,
+    loggedOut: isApiLoggedOut() || checked.generation === sentStamp.generation,
     sessionOpenedGeneration: getSessionOpenedGeneration(),
     takeoverGeneration: readScheduledCleanup().generation,
     session: checked,
