@@ -167,7 +167,7 @@ describe("SocketService — password_change_required khi tab đang chờ phản 
     phanHoi.loi(new Error("mạng đứt"));
     await expect(gui).rejects.toThrow("mạng đứt");
 
-    expect(dieuHuongTrongLucCho, "tiền đề: trong lúc chờ chưa rời trang").toBe(0);
+    expect(dieuHuongTrongLucCho, "trong lúc chờ phản hồi: socket không rời trang").toBe(0);
     expect(assign).toHaveBeenCalledTimes(1);
     expect(assign).toHaveBeenCalledWith(FORM_DOI_MAT_KHAU);
   });

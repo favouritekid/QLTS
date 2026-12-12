@@ -66,11 +66,14 @@ function nguoiTrongAuthStorage(): unknown {
   return (JSON.parse(raw) as { state?: { user?: unknown } }).state?.user ?? null;
 }
 
-function wrapper({ children }: { children: ReactNode }) {
+/** MỘT QueryClient cho cả ca (bộ đệm `/users/me` phải sống qua bước dọn — đúng như ngoài đời). */
+function taoWrapper() {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
+  return function Wrapper({ children }: { children: ReactNode }) {
+    return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
+  };
 }
 
 beforeEach(() => {
@@ -88,7 +91,7 @@ afterEach(() => {
 
 describe("useAuth — phiên đã đóng không được chép lại người dùng cũ vào store", () => {
   it("F1: dọn phiên (cờ chặn bật, store trống) ⇒ effect chạy lại KHÔNG ghi A vào auth-storage", () => {
-    renderHook(() => useAuth({ initialData: NGUOI_A }), { wrapper });
+    renderHook(() => useAuth({ initialData: NGUOI_A }), { wrapper: taoWrapper() });
     expect(
       (nguoiTrongAuthStorage() as { username?: string } | null)?.username,
       "tiền đề: auth-storage đang mang A (phiên còn sống)",
