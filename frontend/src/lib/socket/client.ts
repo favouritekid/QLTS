@@ -1167,7 +1167,6 @@ class SocketService {
       this.listenerRegistry.set(event, registered);
     }
     // Trùng ⇒ đã gắn rồi, không gắn thêm.
-    if (registered.has(listener)) return;
     registered.add(listener);
     if (this.socket) this.attachListener(this.socket, event, listener);
   }
@@ -1245,7 +1244,6 @@ class SocketService {
       byListener = new Map();
       byEvent.set(event, byListener);
     }
-    if (byListener.has(listener)) return;
     // Dấu GỐC của đối tượng này (chụp ngay trước `io()`) — đã có trước khi gắn.
     const origin = this.originStamps.get(target);
     const deliver = listener as RealtimeDispatch;
