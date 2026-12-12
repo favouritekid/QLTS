@@ -387,7 +387,6 @@ class SocketService {
     // Q-1 / Q-2 lần 4: listener nghiệp vụ gắn vào socket MỚI ngay tại đây —
     // đồng bộ, cùng chỗ với handler nội bộ, trước khi `connect()` trả về ⇒ không
     // sự kiện nào của socket này tới trước listener.
-    this.attachRegisteredListeners(created);
   }
 
   private setupEventListeners() {
@@ -413,6 +412,7 @@ class SocketService {
       //  - P-7: socket CŨ nối được (ai đó gọi `connect()` trên đối tượng cũ);
       //  - lượt này: CHÍNH socket hiện tại tự nối lại sau khi phiên đã đổi.
       if (!this.eventBelongsToCurrentSession(target, origin)) return;
+      this.attachRegisteredListeners(target);
       if (this.handshakeRecovery && this.handshakeRecovery.target === target) {
         console.info("[SocketService] recovered");
         this.clearHandshakeRecovery();
