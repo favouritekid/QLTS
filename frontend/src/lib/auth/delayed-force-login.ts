@@ -263,7 +263,6 @@ function createLoginHoldReader(): () => Promise<LoginHoldState> {
       return probe;
     }
     // K1: đã thấy dấu khoá trong CHÍNH lần hẹn giờ này, nay không còn (ghi đè / gỡ / đọc hỏng) ⇒ kết cục vẫn không rõ.
-    if (sawLoginHold) return "unresolved";
     // "Không đọc được" ⇒ `free` (giới hạn owner chấp nhận: không đọc được khoá đăng nhập).
     return "free";
   };
