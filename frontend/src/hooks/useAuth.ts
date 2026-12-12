@@ -320,12 +320,11 @@ export function useAuth(options?: UseAuthOptions) {
     queryKey: AUTH_ME_QUERY_KEY,
     queryFn: async () => {
       // K2 (lượt 4b): dấu phiên chụp TRƯỚC khi gửi — phản hồi về muộn sau khi tab khác đã đăng nhập B mang dấu của A.
-      const sentStamp = captureSessionStamp();
       // ✅ SECURITY FIX: Token is in httpOnly cookie, no need to check localStorage
       const { data } = await api.get<MeResponse>(API_ENDPOINTS.USERS.ME);
       // React Query v5 requires queryFn to never return undefined
       if (data === undefined) throw new Error("No user data returned");
-      return stampSessionUser(data, sentStamp);
+      return stampSessionUser(data, captureSessionStamp());
     },
     // K2: chia sẻ cấu trúc như mặc định, mang dấu của bản vừa tới sang đúng đối tượng nằm trong bộ đệm.
     structuralSharing: shareStampedSessionUser,
