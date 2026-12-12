@@ -309,6 +309,10 @@ async function decideWhenDue(leave: DelayedLeave): Promise<void> {
     }
     console.warn("[delayed-force-login] Login still in progress at the defer cap; leaving to the session check");
   }
+  if (decision === "other_login") {
+    leaveToSessionCheck();
+    return;
+  }
   const wait = leaveNotBeforeFor(next.stamp.generation) - Date.now();
   if (wait > 0) {
     recheckLater(next, wait);
