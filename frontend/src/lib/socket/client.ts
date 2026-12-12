@@ -928,7 +928,6 @@ class SocketService {
   private startHeartbeat(target: Socket, origin: SessionStamp) {
     this.stopHeartbeat();
     this.pingInterval = setInterval(() => {
-      if (!this.eventBelongsToCurrentSession(target, origin)) return;
       if (target.connected) {
         target.emit("ping");
       }
