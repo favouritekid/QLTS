@@ -15,6 +15,16 @@
  *
  * Ghi nhận trước khi khẳng định (đếm lần điều hướng vào biến) rồi mới cho yêu cầu kết thúc: ca đỏ giữa chừng không được để
  * lại một yêu cầu "đang chờ" làm hỏng ca sau.
+ *
+ * Lượt 4 (T3 — owner 12-12-2026, Codex rà phần chênh lần 8 Q-5): yêu cầu đang chờ và lệnh hoãn GẮN với phiên sở hữu.
+ *  - G5 đổi lời khẳng định: mất phản hồi ⇒ lệnh hoãn KHÔNG chạy thẳng; chỉ chạy khi máy chủ còn nhận phiên
+ *    (`confirmSessionStillOpen` — ở đây là hàm giả, ca tự quyết câu trả lời; hàm thật đo ở
+ *    `lib/auth/secure-account-session-probe.test.ts`);
+ *  - G6: máy chủ đã thu hồi cả phiên này rồi phản hồi mất ⇒ không tới form vô dụng;
+ *  - G7: yêu cầu A còn chờ, tab mở phiên B, socket B báo phải đổi mật khẩu, rồi phản hồi thành công của A về ⇒ lệnh của B
+ *    vẫn chạy;
+ *  - G8: lệnh của A đang hoãn, tab mở phiên B, rồi yêu cầu A mất phản hồi (máy chủ vẫn nhận phiên — của B) ⇒ lệnh của A
+ *    kiểm phiên ĐÚNG LÚC chạy, không đưa B tới form.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
@@ -41,8 +51,20 @@ vi.mock("sonner", () => ({
   toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn(), info: vi.fn() },
 }));
 
+/** Lượt 4 (T3): câu trả lời của máy chủ cho "phiên này còn được nhận không" — ca tự đặt (`mockResolvedValue`). */
+const xacNhanPhien = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/auth/secure-account-session-probe", () => ({
+  confirmSessionStillOpen: () => xacNhanPhien(),
+}));
+
 import { socketService } from "./client";
-import { isApiLoggedOut, setApiLoggedOut } from "@/lib/api/session-flags";
+import {
+  isApiLoggedOut,
+  LOGIN_EPOCH_KEY,
+  setApiLoggedOut,
+  writeNewLoginEpoch,
+} from "@/lib/api/session-flags";
+import { handleLoginEpochStorageEvent } from "@/lib/auth/login-epoch-listener";
 import {
   secureAccountOutcome,
   SECURE_ACCOUNT_RELOGIN_DELAY_MS,
@@ -70,6 +92,11 @@ function fire(event: string, ...args: unknown[]) {
   const h = handlers[event];
   expect(h, `SocketService không đăng ký handler "${event}"`).toBeTypeOf("function");
   h(...args);
+}
+
+/** Cho mọi chuỗi promise đang chờ chạy hết (bước hỏi phiên sau khi yêu cầu hỏng là `async`). */
+async function xaViTacVu() {
+  for (let i = 0; i < 10; i++) await Promise.resolve();
 }
 
 /** Phản hồi HTTP mà ca tự quyết lúc nào về / hỏng. */
@@ -158,7 +185,8 @@ describe("SocketService — password_change_required khi tab đang chờ phản 
     expect(assign).toHaveBeenCalledWith(FORM_DOI_MAT_KHAU);
   });
 
-  it("G5 yêu cầu HỎNG sau khi socket đã báo ⇒ lệnh hoãn chạy: tới form đúng một lần", async () => {
+  it("G5 yêu cầu HỎNG sau khi socket đã báo, máy chủ VẪN nhận phiên này ⇒ hỏi phiên rồi tới form đúng một lần", async () => {
+    xacNhanPhien.mockResolvedValue(true);
     const phanHoi = treo();
     const gui = sendSecureAccountRequest(() => phanHoi.promise);
 
@@ -166,9 +194,75 @@ describe("SocketService — password_change_required khi tab đang chờ phản 
     const dieuHuongTrongLucCho = assign.mock.calls.length;
     phanHoi.loi(new Error("mạng đứt"));
     await expect(gui).rejects.toThrow("mạng đứt");
+    await xaViTacVu();
 
     expect(dieuHuongTrongLucCho, "trong lúc chờ phản hồi: socket không rời trang").toBe(0);
     expect(assign).toHaveBeenCalledTimes(1);
     expect(assign).toHaveBeenCalledWith(FORM_DOI_MAT_KHAU);
+  });
+
+  it("G6 (T3) máy chủ đã thu hồi CẢ phiên này rồi phản hồi MẤT ⇒ lệnh hoãn không đưa tab tới form vô dụng", async () => {
+    // Máy chủ: commit → phát thu hồi → phát `password_change_required` → trả phản hồi (bị mất). Lời hỏi phiên bị từ chối
+    // (401 ⇒ lối hết phiên chung của API client lo việc đăng nhập lại).
+    xacNhanPhien.mockResolvedValue(false);
+    const phanHoi = treo();
+    const gui = sendSecureAccountRequest(() => phanHoi.promise);
+
+    fire("password_change_required");
+    phanHoi.loi(new Error("mạng đứt"));
+    await expect(gui).rejects.toThrow("mạng đứt");
+    await xaViTacVu();
+
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it("G7 (T3) yêu cầu A còn chờ, tab mở phiên B (tab khác đăng nhập CÙNG tài khoản), socket B báo phải đổi mật khẩu, RỒI phản hồi thành công của A về ⇒ lệnh của B vẫn chạy: tới form đúng một lần", async () => {
+    const phanHoiA = treo();
+    const guiA = sendSecureAccountRequest(() => phanHoiA.promise);
+
+    // Tab khác đăng nhập B cùng tài khoản: kỷ nguyên mới + sự kiện `storage` (store giả không có người ⇒ chỉ sang thế hệ
+    // mới). `SocketHandler` dựng socket mới cho phiên B — ở đây dựng tay: dấu gốc của socket mới là phiên B.
+    const truoc = window.localStorage.getItem(LOGIN_EPOCH_KEY);
+    writeNewLoginEpoch(1);
+    handleLoginEpochStorageEvent(
+      new StorageEvent("storage", {
+        key: LOGIN_EPOCH_KEY,
+        oldValue: truoc,
+        newValue: window.localStorage.getItem(LOGIN_EPOCH_KEY),
+      }),
+    );
+    socketService.disconnect();
+    socketService.connect();
+
+    fire("password_change_required");
+    phanHoiA.tra(GIU_PHIEN);
+    await guiA;
+    await xaViTacVu();
+
+    expect(assign).toHaveBeenCalledTimes(1);
+    expect(assign).toHaveBeenCalledWith(FORM_DOI_MAT_KHAU);
+  });
+
+  it("G8 (T3) lệnh của A đang hoãn, tab mở phiên B (cùng tài khoản), RỒI yêu cầu A mất phản hồi, máy chủ vẫn nhận phiên (của B) ⇒ lệnh của A KHÔNG đưa B tới form", async () => {
+    xacNhanPhien.mockResolvedValue(true);
+    const phanHoiA = treo();
+    const guiA = sendSecureAccountRequest(() => phanHoiA.promise);
+    fire("password_change_required");
+
+    const truoc = window.localStorage.getItem(LOGIN_EPOCH_KEY);
+    writeNewLoginEpoch(1);
+    handleLoginEpochStorageEvent(
+      new StorageEvent("storage", {
+        key: LOGIN_EPOCH_KEY,
+        oldValue: truoc,
+        newValue: window.localStorage.getItem(LOGIN_EPOCH_KEY),
+      }),
+    );
+
+    phanHoiA.loi(new Error("mạng đứt"));
+    await expect(guiA).rejects.toThrow("mạng đứt");
+    await xaViTacVu();
+
+    expect(assign).not.toHaveBeenCalled();
   });
 });

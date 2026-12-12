@@ -4,7 +4,12 @@ import { api } from "@/lib/api/client";
 import { isSessionKeptAliveError, noteSessionTransition } from "@/lib/api/refresh";
 import { assertLoginResultCurrent, performLoginExchange } from "@/lib/auth/login-exchange";
 import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state";
-import { isApiLoggedOut } from "@/lib/api/session-flags";
+import {
+  captureSessionStamp,
+  isApiLoggedOut,
+  isStaleSessionStamp,
+  type SessionStamp,
+} from "@/lib/api/session-flags";
 import { leaveForReauth } from "@/lib/auth/reauth-after-session-loss";
 import { API_ENDPOINTS } from "@/lib/api/endpoints";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -61,6 +66,11 @@ async function fetchCurrentUser(): Promise<unknown> {
 
 export interface UseAuthOptions {
   initialData?: User;
+}
+
+/** Ngữ cảnh của một lần cập nhật hồ sơ (`onMutate`): dấu phiên lúc GỬI (lượt 4, T5). */
+interface ProfileUpdateContext {
+  sentStamp: SessionStamp;
 }
 
 export function useAuth(options?: UseAuthOptions) {
@@ -485,8 +495,12 @@ export function useAuth(options?: UseAuthOptions) {
   const updateProfileMutation = useMutation<
     User, // Backend trả về User object sau khi update
     AxiosError<ApiErrorResponse>,
-    UserUpdateProfile
+    UserUpdateProfile,
+    ProfileUpdateContext
   >({
+    // Gói socket việc 1 lượt 4 (T5 — Codex rà phần chênh lần 8 Q-4): chụp dấu phiên NGAY TRƯỚC khi gửi (React Query gọi
+    // `onMutate` trước `mutationFn`) — phản hồi chỉ được ghi vào store khi dấu ấy còn là phiên hiện tại.
+    onMutate: () => ({ sentStamp: captureSessionStamp() }),
     mutationFn: async (data) => {
       // Tạo FormData để gửi multipart/form-data (hỗ trợ file upload)
       const formData = new FormData();
@@ -509,7 +523,7 @@ export function useAuth(options?: UseAuthOptions) {
       const response = await api.put<User>(API_ENDPOINTS.PROFILE.UPDATE, formData);
       return response.data;
     },
-    onSuccess: (updatedUser) => {
+    onSuccess: (updatedUser, _variables, sent) => {
       toast.success("Cập nhật hồ sơ thành công!");
 
       // ✅ GIẢI PHÁP (Tinh chỉnh DX 1):
@@ -531,8 +545,14 @@ export function useAuth(options?: UseAuthOptions) {
         refetchType: "active",
       });
 
-      // Cập nhật Zustand store (vẫn giữ để UI phản ứng ngay lập tức)
-      useAuthStore.getState().setUser(updatedUser);
+      // Cập nhật Zustand store (vẫn giữ để UI phản ứng ngay lập tức).
+      // Lượt 4 (T5): store được persist vào `auth-storage` DÙNG CHUNG giữa tab. Phản hồi của phiên A về muộn — sau khi
+      // phiên của tab đã đóng (cờ chặn bật, thế hệ mới) hoặc tab khác đã đăng nhập B (kỷ nguyên mới) — không được ghi A
+      // trở lại: lần tải lại sau `onRehydrateStorage` sẽ suy ra `isAuthenticated = true` từ chính A, hoặc đè người dùng
+      // B. Thiếu dấu (không thể xảy ra với `onMutate` ở trên) ⇒ không ghi; `["auth","me"]` vừa bị làm mới sẽ đồng bộ.
+      if (sent && !isApiLoggedOut() && !isStaleSessionStamp(sent.sentStamp)) {
+        useAuthStore.getState().setUser(updatedUser);
+      }
     },
     onError: (error) => {
       let displayMessage = "Không thể cập nhật hồ sơ.";

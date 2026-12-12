@@ -14,13 +14,19 @@
  *  (a) không có lần đăng nhập mới ⇒ hết 2 s điều hướng `/login?force_login=true` ĐÚNG MỘT lần;
  *  (b) tab khác đăng nhập trong 2 s ⇒ tải lại `/` đúng một lần, KHÔNG `force_login` (sẽ xoá cookie của phiên mới);
  *  (e) socket đã dọn TRƯỚC khi phản hồi về (máy chủ phát thu hồi trước khi trả HTTP) ⇒ màn hình không dọn lần hai ⇒ đúng
- *      MỘT `force_login`, ngay tại hạn 1,5 s của socket.
+ *      MỘT `force_login` — lượt 4 (T4): KHÔNG còn ở hạn 1,5 s của socket mà ở 2 s tính từ lúc màn hình nhận kết quả.
  * Lượt 3:
  *  (A1) tab khác đăng nhập B TRONG LÚC chờ phản hồi (trước khi màn hình nhận kết quả) ⇒ không dọn, tải lại `/`, không
  *       bao giờ `force_login` (Codex Q-1 CHẶN);
  *  (A2) chính tab đã mở phiên mới sau lúc gửi ⇒ không làm gì;
  *  (B-nap) lần đăng nhập ở tab khác giữ khoá quá nắp hoãn ⇒ tải lại `/`, KHÔNG `force_login`;
- *  (B-bo) khoá bị bỏ rơi (không ai gỡ) ⇒ hết hạn khoá mới `force_login`, không sớm hơn.
+ *  (B-bo) khoá bị bỏ rơi (không ai gỡ) — lượt 4 (T1): hết hạn khoá ⇒ GIỮ cookie, tải lại `/` (lượt 3 đòi `force_login`).
+ * Lượt 4 (owner 12-12-2026, Codex rà phần chênh lần 8):
+ *  (T2-a-*) tab khác ghi kỷ nguyên B ĐÚNG LÚC tab đang dọn (giữa bước kiểm và lúc hẹn giờ chụp dấu) ⇒ tải lại `/`, không
+ *           `force_login` — lối màn hình và lối socket;
+ *  (T2-b-*) sự kiện `storage` của CHÍNH kỷ nguyên đã đọc tới muộn (thế hệ bị đẩy lên, không ai đăng nhập mới) ⇒ vẫn dọn
+ *           và `force_login` đúng một lần — trước phản hồi (lối màn hình) và sau bước dọn (hẹn giờ);
+ *  (B-dc-*) đối chứng của T1: không có lần đăng nhập mới, hoặc lần đăng nhập gỡ khoá đúng lối ⇒ vẫn `force_login`.
  * Ca thứ tự ngược của B (cookie B có, khoá đang giữ, kỷ nguyên B chưa ghi) chạy qua trang thật (`SecurityClient`) và qua
  * socket (`SocketHandler.force-logout.test.tsx`).
  */
@@ -30,12 +36,15 @@ import {
   captureSessionStamp,
   getAuthGeneration,
   isApiLoggedOut,
+  LOGIN_EPOCH_KEY,
   markAuthenticatedSession,
   readLoginEpoch,
   setApiLoggedOut,
+  subscribeAuthGeneration,
   writeNewLoginEpoch,
 } from "@/lib/api/session-flags"
 import { acquireLoginHold, LOGIN_HOLD_TTL_MS } from "@/lib/api/refresh-coordination/login-hold"
+import { selectJournalStore } from "@/lib/api/refresh-coordination/storage"
 import { installWebLocks, removeIdb, removeWebLocks } from "@/lib/api/refresh-coordination/test-harness"
 import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state"
 import {
@@ -43,6 +52,7 @@ import {
   LOGIN_PENDING_DEFER_CAP_MS,
   LOGIN_PENDING_RECHECK_MS,
 } from "@/lib/auth/delayed-force-login"
+import { handleLoginEpochStorageEvent } from "@/lib/auth/login-epoch-listener"
 import { useAuthStore } from "@/lib/stores/auth.store"
 import { SECURE_ACCOUNT_RELOGIN_DELAY_MS, startSecureAccountRelogin } from "./secure-account-outcome"
 
@@ -171,7 +181,7 @@ describe("startSecureAccountRelogin — nhánh `relogin` của hai màn hình B�
     },
   )
 
-  it("(e) socket đã dọn TRƯỚC khi phản hồi về ⇒ đúng MỘT force_login, ngay tại hạn 1,5 s của socket", async () => {
+  it("(e) socket đã dọn TRƯỚC khi phản hồi về ⇒ đúng MỘT force_login, KHÔNG sớm hơn 2 s tính từ lúc màn hình nhận kết quả (T4)", async () => {
     moTabNguoiA()
     // Màn hình chụp dấu lúc GỬI; máy chủ phát thu hồi (socket) TRƯỚC khi trả kết quả HTTP ⇒
     // `SocketHandler.logoutRevokedSession()` gọi hàm dùng chung trước, rồi màn hình mới nhận kết quả.
@@ -182,15 +192,16 @@ describe("startSecureAccountRelogin — nhánh `relogin` của hai màn hình B�
     expect(isApiLoggedOut(), "tiền đề: cờ chặn request bật").toBe(true)
     expect(dieuHuong, "tiền đề: chưa rời trang ngay").toHaveLength(0)
 
-    await troi(TRE_SOCKET_MS - 1)
-    expect(dieuHuong, "trước hạn của socket: chưa rời trang").toHaveLength(0)
+    // Lượt 4 (T4 — owner): lượt 3 rời trang ở hạn 1,5 s của socket ⇒ câu báo của màn hình hiện chưa đủ 2 s.
+    await troi(SECURE_ACCOUNT_RELOGIN_DELAY_MS - 1)
+    expect(dieuHuong, "qua hạn 1,5 s của socket, trước 2 s của câu báo: chưa rời trang").toHaveLength(0)
 
     await troi(1)
-    // Màn hình KHÔNG dọn lần hai (lần dọn thứ hai sẽ đẩy hẹn giờ của socket vào luật 3 và dời `force_login` sang 2 s).
-    expect(dieuHuong, "tại hạn của socket: đúng một force_login").toEqual([FORCE_LOGIN])
+    // Màn hình KHÔNG dọn lần hai và KHÔNG đặt hẹn giờ thứ hai: chỉ hẹn giờ của socket rời trang, đúng một lần.
+    expect(dieuHuong, "tại 2 s của câu báo: đúng một force_login").toEqual([FORCE_LOGIN])
 
     await troi(SECURE_ACCOUNT_RELOGIN_DELAY_MS)
-    expect(dieuHuong, "qua hạn 2 s của màn hình: không thêm lần rời trang nào").toEqual([FORCE_LOGIN])
+    expect(dieuHuong, "qua thêm 2 s: không thêm lần rời trang nào").toEqual([FORCE_LOGIN])
   })
 
   it.each<[string, number]>([
@@ -237,6 +248,108 @@ describe("startSecureAccountRelogin — nhánh `relogin` của hai màn hình B�
 })
 
 /**
+ * Lượt 4 (T2 — owner 12-12-2026, Codex rà phần chênh lần 8 Q-1): dấu phiên của hẹn giờ.
+ *  - Ý 1: hẹn giờ giữ kỷ nguyên ĐÃ KIỂM (một lần đọc, trước bước dọn) + thế hệ SAU bước dọn. B ghi kỷ nguyên đúng lúc tab
+ *    đang dọn được bơm qua người nghe thế hệ (`subscribeAuthGeneration` — bước dọn sang thế hệ mới và báo người nghe ĐỒNG
+ *    BỘ, giữa lần đọc kỷ nguyên trước dọn và mọi lần đọc sau dọn).
+ *  - Ý 2: "thế hệ đổi ⇒ thôi" chỉ áp khi một lần dọn MỚI HƠN đã đặt hẹn giờ. Sự kiện `storage` của CHÍNH kỷ nguyên tab đã
+ *    đọc (tab khác ghi trước lúc gửi, sự kiện tới muộn) đẩy thế hệ lên mà không ai đăng nhập mới ⇒ vẫn dọn + `force_login`.
+ * Không có kho nhật ký ở nhóm này (không Web Locks, không IndexedDB) ⇒ khoá đăng nhập đọc ra "không biết" ⇒ `free`.
+ */
+describe("dấu phiên của hẹn giờ (T2)", () => {
+  /** Tab khác ghi kỷ nguyên B ĐÚNG LÚC tab đang dọn. Trả hàm đọc kỷ nguyên B đã ghi và hàm gỡ. */
+  function bGhiKyNguyenKhiDangDon(idNguoiDangNhap: number) {
+    let kyNguyenB: string | null = null
+    const go = subscribeAuthGeneration(() => {
+      if (kyNguyenB === null) kyNguyenB = writeNewLoginEpoch(idNguoiDangNhap)
+    })
+    return { kyNguyenB: () => kyNguyenB, go }
+  }
+
+  /** Sự kiện `storage` của CHÍNH lần ghi kỷ nguyên A (tab khác đăng nhập A trước lúc gửi), tới muộn. */
+  function suKienStorageCuaKyNguyenA(truoc: string | null) {
+    handleLoginEpochStorageEvent(
+      new StorageEvent("storage", {
+        key: LOGIN_EPOCH_KEY,
+        oldValue: truoc,
+        newValue: window.localStorage.getItem(LOGIN_EPOCH_KEY),
+      }),
+    )
+  }
+
+  it("(T2-a-man-hinh) B ghi kỷ nguyên đúng lúc màn hình đang dọn ⇒ hết 2 s tải lại /, KHÔNG force_login", async () => {
+    const kyNguyenA = moTabNguoiA()
+    const dauLucGui = captureSessionStamp()
+    const b = bGhiKyNguyenKhiDangDon(ID_NGUOI_KHAC)
+    try {
+      startSecureAccountRelogin(dauLucGui)
+    } finally {
+      b.go()
+    }
+
+    expect(isApiLoggedOut(), "tiền đề: bước kiểm trước dọn chưa thấy B ⇒ màn hình đã dọn").toBe(true)
+    expect(b.kyNguyenB(), "tiền đề: B đã ghi kỷ nguyên trong lúc dọn").not.toBeNull()
+    expect(readLoginEpoch(), "tiền đề: kỷ nguyên hiện tại là của B").not.toBe(kyNguyenA)
+
+    await troi(SECURE_ACCOUNT_RELOGIN_DELAY_MS)
+
+    expect(dieuHuong).toEqual(["/"])
+  })
+
+  it("(T2-a-socket) B ghi kỷ nguyên đúng lúc lối socket đang dọn ⇒ tới hạn 1,5 s tải lại /, KHÔNG force_login", async () => {
+    const kyNguyenA = moTabNguoiA()
+    const b = bGhiKyNguyenKhiDangDon(ID_NGUOI_KHAC)
+    try {
+      clearAuthAndScheduleForceLogin(TRE_SOCKET_MS)
+    } finally {
+      b.go()
+    }
+
+    expect(isApiLoggedOut(), "tiền đề: lối socket đã dọn").toBe(true)
+    expect(b.kyNguyenB(), "tiền đề: B đã ghi kỷ nguyên trong lúc dọn").not.toBeNull()
+    expect(readLoginEpoch(), "tiền đề: kỷ nguyên hiện tại là của B").not.toBe(kyNguyenA)
+
+    await troi(TRE_SOCKET_MS)
+
+    expect(dieuHuong).toEqual(["/"])
+  })
+
+  it("(T2-b-phan-hoi) sự kiện storage của CHÍNH kỷ nguyên lúc gửi tới muộn, TRƯỚC phản hồi ⇒ màn hình vẫn dọn, force_login đúng một lần", async () => {
+    const truoc = window.localStorage.getItem(LOGIN_EPOCH_KEY)
+    const kyNguyenA = moTabNguoiA()
+    const dauLucGui = captureSessionStamp()
+
+    suKienStorageCuaKyNguyenA(truoc)
+
+    expect(getAuthGeneration(), "tiền đề: thế hệ bị đẩy lên sau lúc gửi").toBeGreaterThan(dauLucGui.generation)
+    expect(readLoginEpoch(), "tiền đề: kỷ nguyên KHÔNG đổi — không ai đăng nhập mới").toBe(kyNguyenA)
+    expect(isApiLoggedOut(), "tiền đề: cờ chặn chưa bật").toBe(false)
+
+    startSecureAccountRelogin(dauLucGui)
+    await troi(SECURE_ACCOUNT_RELOGIN_DELAY_MS)
+
+    expect(dieuHuong).toEqual([FORCE_LOGIN])
+  })
+
+  it("(T2-b-hen-gio) sự kiện storage cùng kỷ nguyên tới muộn SAU bước dọn ⇒ hẹn giờ vẫn force_login đúng một lần", async () => {
+    const truoc = window.localStorage.getItem(LOGIN_EPOCH_KEY)
+    const kyNguyenA = moTabNguoiA()
+    clearAuthAndScheduleForceLogin(TRE_SOCKET_MS)
+    const theHeSauDon = getAuthGeneration()
+
+    suKienStorageCuaKyNguyenA(truoc)
+
+    expect(getAuthGeneration(), "tiền đề: thế hệ bị đẩy lên sau bước dọn").toBeGreaterThan(theHeSauDon)
+    expect(readLoginEpoch(), "tiền đề: kỷ nguyên KHÔNG đổi — không ai đăng nhập mới").toBe(kyNguyenA)
+    expect(dieuHuong, "tiền đề: listener kỷ nguyên không tự điều hướng (store đã trống)").toHaveLength(0)
+
+    await troi(TRE_SOCKET_MS)
+
+    expect(dieuHuong).toEqual([FORCE_LOGIN])
+  })
+})
+
+/**
  * B (Codex Q-1 PHẢI-ĐO): lúc hẹn giờ chạy, đang có lần đăng nhập giữ khoá đăng nhập dùng chung ⇒ hoãn, quyết lại mỗi
  * `LOGIN_PENDING_RECHECK_MS`, tối đa `LOGIN_PENDING_DEFER_CAP_MS` tính từ lần hoãn đầu. Kho nhật ký: `localStorage` + Web
  * Locks giả (ô "có Web Locks, không IndexedDB" của ma trận — chạy được dưới đồng hồ giả). Khoá là khoá THẬT
@@ -271,16 +384,57 @@ describe("startSecureAccountRelogin — đang có lần đăng nhập giữ kho�
     if (lan2.status === "held") await lan2.hold.release()
   })
 
-  it("(B-bo) khoá bị bỏ rơi ⇒ chỉ force_login khi khoá HẾT HẠN, không sớm hơn", async () => {
+  it("(B-bo) khoá bị bỏ rơi (chưa rõ kết cục) ⇒ khoá HẾT HẠN: GIỮ cookie, tải lại / — không force_login, không rời trang sớm hơn (T1)", async () => {
     moTabNguoiA()
     startSecureAccountRelogin(captureSessionStamp())
     const boRoi = await acquireLoginHold()
     expect(boRoi.status, "tiền đề: một lần đăng nhập giữ khoá rồi bỏ rơi (không commit, không release)").toBe("held")
 
     await troi(LOGIN_HOLD_TTL_MS - LOGIN_PENDING_RECHECK_MS)
-    expect(dieuHuong, "khoá còn hạn: chưa force_login").toHaveLength(0)
+    expect(dieuHuong, "khoá còn hạn: chưa rời trang").toHaveLength(0)
 
     await troi(LOGIN_PENDING_RECHECK_MS * 2)
+    // Lượt 4 (T1 — owner): lần đăng nhập bỏ dở có thể đã nhận cookie B rồi treo trước bước ghi kỷ nguyên. Lượt 3 đòi
+    // `force_login` ở đây — đúng hành vi xoá cookie B mà Codex lần 8 chặn.
+    expect(dieuHuong).toEqual(["/"])
+  })
+
+  it("(B-dc-khong-khoa) đối chứng T1: có kho nhật ký, KHÔNG lần đăng nhập nào ⇒ force_login đúng hạn 2 s", async () => {
+    moTabNguoiA()
+    expect((await selectJournalStore())?.kind, "tiền đề: có kho nhật ký để hỏi khoá").toBe("localStorage")
+    startSecureAccountRelogin(captureSessionStamp())
+
+    await troi(SECURE_ACCOUNT_RELOGIN_DELAY_MS)
+
+    expect(dieuHuong).toEqual([FORCE_LOGIN])
+  })
+
+  it("(B-dc-go-khoa) đối chứng T1: lần đăng nhập gỡ khoá ĐÚNG LỐI (đăng nhập hỏng) khỏi bản ghi refresh có sẵn ⇒ force_login đúng hạn 2 s", async () => {
+    const kyNguyenA = moTabNguoiA()
+    const kho = await selectJournalStore()
+    expect(kho?.kind, "tiền đề: có kho nhật ký để hỏi khoá").toBe("localStorage")
+    // Bản ghi của một lần refresh xong từ lâu (bằng chứng đã quá tuổi) — khoá đăng nhập sẽ GẮN lên nó, không thay nó.
+    await kho!.write({
+      attemptId: "refresh-cu",
+      owner: "refresh-",
+      phase: "in-flight",
+      generationBefore: null,
+      until: Date.now() - 1,
+      updatedAt: Date.now() - LOGIN_HOLD_TTL_MS,
+      resultKind: "success",
+      loginEpoch: kyNguyenA,
+    })
+    startSecureAccountRelogin(captureSessionStamp())
+
+    const lan = await acquireLoginHold()
+    expect(lan.status, "tiền đề: lần đăng nhập giữ khoá").toBe("held")
+    if (lan.status === "held") await lan.hold.release()
+    const banGhi = await kho!.read()
+    expect(banGhi?.attemptId, "tiền đề: bản ghi refresh VẪN CÒN sau khi gỡ khoá").toBe("refresh-cu")
+    expect(banGhi?.loginHoldId, "tiền đề: dấu khoá đã được gỡ").toBeUndefined()
+
+    await troi(SECURE_ACCOUNT_RELOGIN_DELAY_MS)
+
     expect(dieuHuong).toEqual([FORCE_LOGIN])
   })
 })

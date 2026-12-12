@@ -48,9 +48,10 @@ const AUTH_GENERATION_KEY = "__qlts_auth_generation";
  * vừa đăng nhập. Mỗi việc đang chờ nhớ thế hệ lúc gửi; tới khi phản hồi về mà
  * thế hệ đã đổi ⇒ bỏ qua im lặng.
  *
- * Tăng ở ĐÚNG HAI chỗ: `clearClientAuthState()` (mọi lối dọn phiên) và
- * `markAuthenticatedSession()` (mọi lối đăng nhập thành công). Nằm trên
- * `window` như cờ chặn để sống qua HMR.
+ * Tăng ở BA chỗ: `clearClientAuthState()` (mọi lối dọn phiên),
+ * `markAuthenticatedSession()` (mọi lối đăng nhập thành công) và listener kỷ
+ * nguyên đăng nhập (`lib/auth/login-epoch-listener.ts`, tab khác đăng nhập).
+ * Nằm trên `window` như cờ chặn để sống qua HMR.
  */
 export function getAuthGeneration(): number {
   if (typeof window === "undefined") return 0;
@@ -116,6 +117,24 @@ export function subscribeAuthGeneration(listener: () => void): () => void {
   };
 }
 
+const SESSION_OPENED_GENERATION_KEY = "__qlts_session_opened_generation";
+
+/**
+ * Gói socket việc 1 lượt 4 (T2 — owner 12-12-2026): thế hệ mà lần đăng nhập GẦN NHẤT trong CHÍNH tab này mở ra
+ * (`markAuthenticatedSession`); `0` = tab chưa mở phiên nào kể từ khi tải trang.
+ *
+ * Vì sao cần riêng: thế hệ của tab tăng ở BA chỗ — dọn phiên, đăng nhập, và listener kỷ nguyên (sự kiện `storage` của
+ * tab khác, kể cả khi kỷ nguyên không đổi người — vd sự kiện của CHÍNH kỷ nguyên tab đã đọc, tới muộn). "Thế hệ đổi" vì
+ * thế không chứng minh tab đã mở phiên mới. Số này thì chỉ tăng khi tab THẬT SỰ mở phiên: `lib/auth/delayed-force-login.ts`
+ * dùng nó (luật 1) để phân biệt "phiên trong tab đã mở lại sau lúc chụp dấu" với "thế hệ chỉ bị đẩy lên". Nằm trên
+ * `window` như các cờ khác (sống qua HMR).
+ */
+export function getSessionOpenedGeneration(): number {
+  if (typeof window === "undefined") return 0;
+  const value = (window as unknown as Record<string, unknown>)[SESSION_OPENED_GENERATION_KEY];
+  return typeof value === "number" ? value : 0;
+}
+
 /**
  * Đăng nhập thành công (mật khẩu hoặc MFA): mở lại request VÀ sang thế hệ mới
  * — mọi phản hồi còn treo của phiên trước từ đây bị bỏ qua.
@@ -125,9 +144,14 @@ export function subscribeAuthGeneration(listener: () => void): () => void {
  * TRONG mutex của nhật ký và chỉ khi khoá còn là của lần đăng nhập này — ghi ở
  * đây (ngoài mutex) là đúng lỗi Codex Z2: callback của lần đăng nhập TRƯỚC về
  * muộn ghi đè kỷ nguyên của lần đăng nhập SAU.
+ *
+ * Lượt 4 (T2): ghi lại thế hệ vừa mở (`getSessionOpenedGeneration`) — TRƯỚC khi tắt cờ chặn.
  */
 export function markAuthenticatedSession(): void {
-  bumpAuthGeneration();
+  const generation = bumpAuthGeneration();
+  if (typeof window !== "undefined") {
+    (window as unknown as Record<string, unknown>)[SESSION_OPENED_GENERATION_KEY] = generation;
+  }
   setApiLoggedOut(false);
 }
 

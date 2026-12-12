@@ -18,6 +18,7 @@ import type { UserSessionListResponse } from "@/lib/api/sessions";
 import {
   secureAccountOutcome,
   sendSecureAccountRequest,
+  startSecureAccountPasswordChange,
   startSecureAccountRelogin,
 } from "@/lib/auth/secure-account-outcome";
 import type {
@@ -170,10 +171,12 @@ export function SecurityClient({ initialSessionsData }: SecurityClientProps) {
       // `/users/me` (vẫn đọc được) để form thấy cờ.
       // ``["suspiciousCount"]`` removed — see confirmMutation comment above.
       queryClient.invalidateQueries({ queryKey: ["auth", "me"] });
-      setTimeout(() => {
+      // Lượt 4 (T3): hẹn giờ dùng chung kiểm lại dấu lúc GỬI ĐÚNG LÚC chạy — phiên đã đổi trong 2 s chờ ⇒ không đưa
+      // phiên mới tới form của phiên này. Câu báo giữ nguyên tới lúc ấy (không hẹn giờ tự xoá).
+      startSecureAccountPasswordChange(sentStamp, () => {
         setSuccessMessage(null);
         router.push(next.url);
-      }, 2000);
+      });
     },
     onError: () => {
       showError("Không thể bảo mật tài khoản. Vui lòng thử lại.", 5000);

@@ -12,47 +12,97 @@
  * trả lời ấy; phản hồi HTTP mới là câu trả lời của máy chủ CHO CHÍNH tab đã gửi ⇒ trong lúc chờ, phản hồi HTTP quyết,
  * socket hoãn lệnh điều hướng của nó.
  *
+ * Lượt 4 (T3 — owner 12-12-2026, Codex rà phần chênh lần 8 Q-5): yêu cầu đang chờ và lệnh hoãn đều GẮN với phiên sở
+ * hữu (dấu phiên). Lượt 3 dùng một bộ đếm và một ô lệnh chung cho mọi phiên của tab: yêu cầu A còn chờ, tab mở phiên B,
+ * socket B báo phải đổi mật khẩu ⇒ lệnh của B bị hoãn rồi bị phản hồi thành công của A xoá. Nay:
+ *  - lệnh chỉ hoãn khi CHÍNH phiên của nó có yêu cầu đang chờ (`hasPendingRequestOf`); lệnh của phiên khác chạy ngay (và
+ *    tự kiểm phiên lúc chạy — `lib/socket/client.ts`);
+ *  - phản hồi của một yêu cầu chỉ quyết lệnh hoãn khi nó là yêu cầu CUỐI CÙNG đang chờ của phiên mà lệnh thuộc về;
+ *  - mất phản hồi (`failed`) — máy chủ có thể đã thu hồi cả phiên này rồi phản hồi mới mất: lệnh hoãn KHÔNG chạy thẳng tới
+ *    form, mà chỉ chạy khi máy chủ còn nhận phiên (`confirmSessionStillOpen`). Phiên đã bị thu hồi ⇒ lần hỏi ấy 401 ⇒ lối
+ *    hết phiên chung của API client (refresh 401 ⇒ `/login?force_login=true`) lo; lỗi tạm ⇒ tab ở lại trang Bảo mật (đã
+ *    báo lỗi), request kế tiếp tự định tuyến (403 `PASSWORD_CHANGE_REQUIRED` ⇒ form; 401 ⇒ đăng nhập lại).
+ *
  * Tầng chủ sở hữu: tab gửi yêu cầu (phía giao diện). Máy chủ không đổi được thứ tự mà không nới F128 (cắt socket ngay khi
  * cờ đổi mật khẩu bật) hoặc biến lần cắt thành "cắt không báo trước" (đưa tab sang `/session-refresh`).
  *
  * Trạng thái nằm ở module — mỗi tab một bản, KHÔNG dùng chung giữa tab: tab khác không gửi yêu cầu này, socket của chúng đi
  * lối cũ (lệnh thu hồi tới trước đã dọn tab ⇒ dấu socket cũ chặn điều hướng; phiên được giữ ⇒ tới form).
  */
+import { isStaleSessionStamp, stampEpochProvesOtherSession, type SessionStamp } from "@/lib/api/session-flags";
+import { confirmSessionStillOpen } from "./secure-account-session-probe";
 
-let pendingRequests = 0;
-let deferredNavigation: (() => void) | null = null;
+interface PendingRequest {
+  owner: SessionStamp;
+}
+
+interface DeferredNavigation {
+  owner: SessionStamp;
+  navigate: () => void;
+}
+
+const pendingRequests = new Set<PendingRequest>();
+let deferredNavigation: DeferredNavigation | null = null;
 
 /** Kết cục của MỘT yêu cầu: `failed` = không có phản hồi thành công (mạng, 4xx/5xx). */
 export type SecureAccountRequestOutcome = "succeeded" | "failed";
 
 /**
- * Đánh dấu tab bắt đầu chờ phản hồi; trả hàm báo kết cục (gọi nhiều lần chỉ tính lần đầu). Khi yêu cầu CUỐI CÙNG đang chờ
- * kết thúc:
- *  - `succeeded`: BỎ lệnh điều hướng đã hoãn — phản hồi HTTP quyết (`secureAccountOutcome`): giữ phiên ⇒ trang tự tới form
- *    sau 2 s; thu hồi cả phiên này ⇒ dọn phiên + hẹn giờ đăng nhập lại;
- *  - `failed`: không có câu trả lời nào ⇒ chạy lệnh đã hoãn (lệnh tự kiểm lại phiên lúc chạy — xem `lib/socket/client.ts`).
+ * Hai dấu thuộc CÙNG một phiên của tab: cùng thế hệ, và không dấu nào có kỷ nguyên chứng minh một lần đăng nhập khác so
+ * với dấu kia (cùng phép so `stampEpochProvesOtherSession` với `isStaleSessionStamp`, theo cả hai chiều).
  */
-export function beginSecureAccountRequest(): (outcome: SecureAccountRequestOutcome) => void {
-  pendingRequests += 1;
-  let settled = false;
+function sameSession(a: SessionStamp, b: SessionStamp): boolean {
+  return (
+    a.generation === b.generation &&
+    !stampEpochProvesOtherSession(a, b.epoch) &&
+    !stampEpochProvesOtherSession(b, a.epoch)
+  );
+}
+
+function hasPendingRequestOf(owner: SessionStamp): boolean {
+  for (const request of pendingRequests) {
+    if (sameSession(request.owner, owner)) return true;
+  }
+  return false;
+}
+
+/** Mất phản hồi: chỉ đưa tới form khi máy chủ còn nhận phiên này. Lệnh tự kiểm lại phiên của nó lúc chạy. */
+async function runAfterConfirmingSession(deferred: DeferredNavigation): Promise<void> {
+  if (!(await confirmSessionStillOpen())) return;
+  deferred.navigate();
+}
+
+/**
+ * Đánh dấu tab bắt đầu chờ phản hồi cho phiên `owner` (dấu lúc GỬI); trả hàm báo kết cục (gọi nhiều lần chỉ tính lần đầu).
+ * Khi yêu cầu kết thúc mà phiên của lệnh hoãn không còn yêu cầu nào đang chờ:
+ *  - `succeeded`: BỎ lệnh — phản hồi HTTP quyết (`secureAccountOutcome`): giữ phiên ⇒ trang tự tới form sau 2 s (hẹn giờ
+ *    kiểm lại phiên, `startSecureAccountPasswordChange`); thu hồi cả phiên này ⇒ dọn phiên + hẹn giờ đăng nhập lại;
+ *  - `failed`: không có câu trả lời nào ⇒ hỏi máy chủ phiên còn sống không, còn ⇒ chạy lệnh (xem đầu tệp).
+ * Lệnh của phiên KHÁC không bị yêu cầu này đụng tới: nó chỉ có thể đang hoãn khi phiên của nó còn yêu cầu đang chờ.
+ */
+export function beginSecureAccountRequest(
+  owner: SessionStamp,
+): (outcome: SecureAccountRequestOutcome) => void {
+  const request: PendingRequest = { owner };
+  pendingRequests.add(request);
   return (outcome) => {
-    if (settled) return;
-    settled = true;
-    pendingRequests = Math.max(0, pendingRequests - 1);
-    if (pendingRequests > 0) return;
-    const navigation = deferredNavigation;
+    if (!pendingRequests.delete(request)) return;
+    const deferred = deferredNavigation;
+    if (!deferred || hasPendingRequestOf(deferred.owner)) return;
     deferredNavigation = null;
-    if (outcome === "failed" && navigation) navigation();
+    if (outcome === "failed") void runAfterConfirmingSession(deferred);
   };
 }
 
 /**
- * Lối điều hướng tới form đổi mật khẩu của socket: tab đang chờ phản hồi của chính nó ⇒ hoãn (giữ lệnh MỚI NHẤT); không ⇒
- * chạy ngay.
+ * Lối điều hướng tới form đổi mật khẩu của socket. `owner`: dấu GỐC của socket phát lệnh.
+ *  - lệnh không còn thuộc phiên hiện tại ⇒ chạy NGAY: không hoãn, không đụng ô lệnh — lệnh tự kiểm phiên lúc chạy và bỏ qua;
+ *  - phiên của lệnh đang chờ phản hồi "Bảo mật tài khoản" của chính nó ⇒ hoãn (giữ lệnh MỚI NHẤT);
+ *  - còn lại ⇒ chạy ngay.
  */
-export function navigateUnlessSecureAccountPending(navigate: () => void): void {
-  if (pendingRequests > 0) {
-    deferredNavigation = navigate;
+export function navigateUnlessSecureAccountPending(owner: SessionStamp, navigate: () => void): void {
+  if (!isStaleSessionStamp(owner) && hasPendingRequestOf(owner)) {
+    deferredNavigation = { owner, navigate };
     return;
   }
   navigate();

@@ -77,4 +77,15 @@ describe("call site ở hai màn hình Bảo mật tài khoản", () => {
     expect(nguon).toMatch(/router\.push\(next\.url\)/);
     expect(nguon).not.toMatch(/router\.push\("\/settings"\)/);
   });
+
+  // Lượt 4 (T3 — Codex rà phần chênh lần 8 Q-5): hẹn giờ 2 s của nhánh giữ phiên đi qua hàm chung — nó kiểm lại dấu lúc
+  // GỬI đúng lúc chạy (hành vi đo ở `SecurityClient.relogin.test.tsx`, ca G2). Màn hình Lịch sử đăng nhập không còn route
+  // nào dẫn tới nên không có ca dựng trang — phép khoá tĩnh này là chỗ duy nhất giữ nó đi cùng lối.
+  it.each(MAN_HINH)("%s: hẹn giờ của nhánh giữ phiên đi qua startSecureAccountPasswordChange(sentStamp, …), không setTimeout trần", (tep) => {
+    const nguon = readFileSync(join(process.cwd(), tep), "utf8");
+    expect(nguon).toMatch(
+      /\bstartSecureAccountPasswordChange\(sentStamp,\s*\(\)\s*=>\s*\{[^}]*\brouter\.push\(next\.url\);?\s*\}\)/,
+    );
+    expect(nguon).not.toMatch(/setTimeout\(\(\)\s*=>\s*\{[^}]*\brouter\.push\(next\.url\)/);
+  });
 });

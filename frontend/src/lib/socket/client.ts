@@ -477,7 +477,12 @@ class SocketService {
       // tự tới form; thu hồi cả phiên này ⇒ dọn + đăng nhập lại), máy chủ phát sự
       // kiện này TRƯỚC khi trả phản hồi. Yêu cầu hỏng ⇒ lệnh hoãn chạy, và kiểm
       // lại phiên ĐÚNG LÚC chạy (`lib/auth/secure-account-in-flight.ts`).
-      navigateUnlessSecureAccountPending(() => {
+      //
+      // Lượt 4 (T3): lệnh mang dấu GỐC của socket = phiên sở hữu — chỉ yêu cầu
+      // đang chờ của CHÍNH phiên ấy hoãn / bỏ được nó. Thiếu dấu gốc ⇒ phép kiểm
+      // bên trong vốn không bao giờ cho điều hướng ⇒ không tạo lệnh nào.
+      if (!origin) return;
+      navigateUnlessSecureAccountPending(origin, () => {
         if (this.eventBelongsToCurrentSession(target, origin, { evenIfReplaced: true })) {
           goToForcedPasswordChange();
         }

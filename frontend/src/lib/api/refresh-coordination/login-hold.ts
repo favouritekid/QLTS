@@ -243,8 +243,17 @@ export async function acquireLoginHold(
   }
 }
 
-/** Kết quả đọc khoá đăng nhập từ ngoài mutex (`probeLoginHold`). */
-export type LoginHoldProbe = "held" | "free" | "unknown";
+/**
+ * Kết quả đọc khoá đăng nhập từ ngoài mutex (`probeLoginHold`).
+ *
+ *  - `held`: khoá còn hạn — một lần đăng nhập đang chạy;
+ *  - `unresolved` (lượt 4, T1): bản ghi VẪN mang dấu khoá (`loginHoldId`) mà khoá đã HẾT HẠN — lần đăng nhập ấy chưa
+ *    `commit()` (commit xoá cả bản ghi) cũng chưa `release()` (release gỡ dấu khoá). Kết cục KHÔNG RÕ: có thể phản hồi
+ *    đăng nhập đã về (cookie mới đã áp) rồi tab treo / chết trước bước ghi kỷ nguyên;
+ *  - `free`: không có dấu khoá nào — không ai đang đăng nhập, hoặc lần đăng nhập đã kết thúc đúng lối (commit / release);
+ *  - `unknown`: không đọc được.
+ */
+export type LoginHoldProbe = "held" | "unresolved" | "free" | "unknown";
 
 /**
  * Gói socket việc 1 lượt 3 (B — Codex Q-1 PHẢI-ĐO, owner 12-12-2026): có lần đăng nhập nào, ở BẤT KỲ tab nào, đang giữ khoá
@@ -256,6 +265,13 @@ export type LoginHoldProbe = "held" | "free" | "unknown";
  * cùng một lượt `mutate` ⇒ ai đọc khoá thấy "free" rồi mới đọc kỷ nguyên sẽ thấy kỷ nguyên mới, trừ khi lần đăng nhập ấy chưa
  * bắt đầu.
  *
+ * Lượt 4 (T1, owner 12-12-2026): khoá HẾT HẠN không còn được đọc thành `free`. Hết hạn chỉ nói "không ai còn quyền giữ
+ * khoá", KHÔNG nói lần đăng nhập đã kết thúc ra sao — cùng nguyên tắc với `inspect()` của `lock.ts` (hạn của lease không
+ * nói gì về kết quả). Còn dấu khoá ⇒ `unresolved`; người gọi phải giữ cookie (không `force_login`).
+ *
+ * Giới hạn: một lần giành khoá / attempt refresh MỚI ghi đè bản ghi (khoá mới, hoặc bản ghi refresh không mang dấu khoá)
+ * thì dấu của lần đăng nhập cũ mất theo — đọc sau đó ra `held` / `free` theo bản ghi mới.
+ *
  * Chỉ ĐỌC, không qua mutex (không chờ, không ghi gì). `unknown` khi không có kho (`null`) hoặc đọc hỏng (vd JSON hỏng) —
  * người gọi tự quyết nghĩa của "không biết"; hàm không bao giờ ném.
  */
@@ -263,7 +279,9 @@ export async function probeLoginHold(store: JournalStore | null): Promise<LoginH
   if (!store) return "unknown";
   try {
     const record = await store.read();
-    return hasLiveLoginHold(record, Date.now()) ? "held" : "free";
+    if (hasLiveLoginHold(record, Date.now())) return "held";
+    if (record !== null && record.loginHoldId !== undefined) return "unresolved";
+    return "free";
   } catch {
     return "unknown";
   }

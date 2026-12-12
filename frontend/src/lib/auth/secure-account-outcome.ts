@@ -20,14 +20,17 @@
  * socket biết tab đang chờ câu trả lời của chính nó (G).
  */
 import type { SecureAccountResponse } from "@/types/security";
-import { captureSessionStamp, type SessionStamp } from "@/lib/api/session-flags";
+import { captureSessionStamp, isStaleSessionStamp, type SessionStamp } from "@/lib/api/session-flags";
 import { clearAuthAndScheduleForceLogin } from "./delayed-force-login";
 import { FORCED_PASSWORD_CHANGE_URL } from "./forced-password-change";
 import { buildLoginRedirect } from "./login-redirect";
 import { beginSecureAccountRequest } from "./secure-account-in-flight";
 
+/** Thời gian giữ câu báo trên màn hình trước khi rời trang — CẢ HAI nhánh (như trước: 2 s). */
+export const SECURE_ACCOUNT_MESSAGE_DELAY_MS = 2000;
+
 /** Nhánh `relogin`: thời gian giữ câu báo trên màn hình trước khi rời trang (như trước: 2 s). */
-export const SECURE_ACCOUNT_RELOGIN_DELAY_MS = 2000;
+export const SECURE_ACCOUNT_RELOGIN_DELAY_MS = SECURE_ACCOUNT_MESSAGE_DELAY_MS;
 
 export interface SecureAccountOutcome {
   /** Câu báo thành công hiển thị cho người dùng. */
@@ -72,12 +75,14 @@ export interface SecureAccountSendResult {
  *    phản hồi về / hỏng — trong lúc ấy `password_change_required` của socket không tự rời trang. Dấu được gỡ ngay khi lời
  *    gọi mạng xong, trước `onSuccess` — giữa hai bước chỉ có vi tác vụ (React Query gọi `onSuccess` trong cùng chuỗi
  *    promise), sự kiện socket không chen vào được.
+ *  - T3 (lượt 4): dấu lúc gửi cũng là CHỦ của trạng thái "đang chờ" — chỉ lệnh socket của CÙNG phiên bị hoãn / bỏ theo
+ *    phản hồi này.
  */
 export async function sendSecureAccountRequest(
   send: () => Promise<SecureAccountResponse>,
 ): Promise<SecureAccountSendResult> {
   const sentStamp = captureSessionStamp();
-  const settle = beginSecureAccountRequest();
+  const settle = beginSecureAccountRequest(sentStamp);
   try {
     const response = await send();
     settle("succeeded");
@@ -110,4 +115,24 @@ export async function sendSecureAccountRequest(
  */
 export function startSecureAccountRelogin(sentStamp: SessionStamp): void {
   clearAuthAndScheduleForceLogin(SECURE_ACCOUNT_RELOGIN_DELAY_MS, { sentStamp });
+}
+
+/**
+ * Nhánh GIỮ phiên (`relogin_required = false`) của hai màn hình — gọi SAU khi đã đặt câu báo, với dấu phiên lúc GỬI.
+ * Hết 2 s (câu báo đọc được đủ) mới gọi `goToForm` (màn hình: xoá câu báo + `router.push(next.url)`).
+ *
+ * Lượt 4 (T3 — owner 12-12-2026, Codex rà phần chênh lần 8 Q-5): ĐÚNG LÚC hẹn giờ chạy, dấu lúc gửi phải còn là phiên
+ * hiện tại (`isStaleSessionStamp`: thế hệ của tab + kỷ nguyên đăng nhập dùng chung). Lượt 3 hẹn giờ trần ở từng màn hình:
+ * trong 2 s chờ tab mở phiên B (tab khác đăng nhập, cùng tài khoản) ⇒ hẹn giờ của A vẫn đưa B tới form đổi mật khẩu của
+ * A. Phiên đã đổi ⇒ không làm gì: phiên mới có lối của nó (phiên B cũng phải đổi mật khẩu thì socket / request của B đưa
+ * tới form).
+ */
+export function startSecureAccountPasswordChange(sentStamp: SessionStamp, goToForm: () => void): void {
+  window.setTimeout(() => {
+    if (isStaleSessionStamp(sentStamp)) {
+      console.warn("[secure-account] Session changed during the message delay; not opening the password form");
+      return;
+    }
+    goToForm();
+  }, SECURE_ACCOUNT_MESSAGE_DELAY_MS);
 }

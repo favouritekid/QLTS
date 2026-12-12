@@ -38,6 +38,7 @@ import { api } from "@/lib/api/client";
 import {
   secureAccountOutcome,
   sendSecureAccountRequest,
+  startSecureAccountPasswordChange,
   startSecureAccountRelogin,
 } from "@/lib/auth/secure-account-outcome";
 import type {
@@ -308,11 +309,12 @@ export function LoginHistoryClient() {
       // F131: cờ đã bật ⇒ `loginHistory` giờ chỉ ra 403; chỉ làm mới
       // `/users/me` (vẫn đọc được) để form thấy cờ.
       queryClient.invalidateQueries({ queryKey: ["auth", "me"] });
-      // R1+R2: Redirect to the forced change-password form after 2 seconds
-      setTimeout(() => {
+      // R1+R2: Redirect to the forced change-password form after 2 seconds. Lượt 4 (T3): qua hẹn giờ dùng chung — kiểm
+      // lại dấu lúc GỬI đúng lúc chạy (phiên đã đổi ⇒ không tới form).
+      startSecureAccountPasswordChange(sentStamp, () => {
         setSuccessMessage(null);
         router.push(next.url);
-      }, 2000);
+      });
     },
     onError: () => {
       setError("Không thể bảo mật tài khoản. Vui lòng thử lại.");
