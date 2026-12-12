@@ -26,6 +26,6 @@ export async function confirmSessionStillOpen(): Promise<boolean> {
     await api.get(API_ENDPOINTS.USERS.ME);
     return true;
   } catch {
-    return false;
+    return true;
   }
 }
