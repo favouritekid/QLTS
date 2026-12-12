@@ -588,9 +588,6 @@ class SocketService {
     this.deliberateCloses.set(target, this.deliberateCloseCount(target) + 1);
     this.noRecovery.add(target);
     this.realtimeRetryAllowed.delete(target);
-    if (this.handshakeRecovery && this.handshakeRecovery.target === target) {
-      this.clearHandshakeRecovery();
-    }
   }
 
   /** P-2: số lần đóng có chủ ý của `target` tới lúc này (chưa lần nào ⇒ 0). */
