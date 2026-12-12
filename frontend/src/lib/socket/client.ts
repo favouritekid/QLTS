@@ -318,6 +318,7 @@ class SocketService {
   >();
 
   connect() {
+    if (isApiLoggedOut()) return;
     // Guard: if socket already exists (connected OR connecting/reconnecting), skip
     if (this.socket) {
       const existing = this.socket;
@@ -347,13 +348,6 @@ class SocketService {
       this.disconnect();
     }
 
-    // Q-1 lần 5 (Codex): cổng cờ chặn request đứng ở ĐƯỜNG CHUNG, ngay trước khi
-    // dựng socket mới — áp cho MỌI lối tới đây: lần gọi vừa dọn socket phiên cũ
-    // ở trên, lần gọi SAU đó (khi `this.socket` đã là `null`), hẹn 0–5 s của
-    // `SocketHandler` (chỉ kiểm cờ lúc đặt hẹn), hẹn dựng lại sau
-    // `server_shutdown`. Cờ bật (đăng xuất, tab khác đăng nhập NGƯỜI KHÁC, máy
-    // chủ cắt) ⇒ không dựng. Socket phiên cũ (nếu có) vẫn được dọn ở trên.
-    if (isApiLoggedOut()) return;
 
     // ✅ SECURITY FIX: No longer check token from store
     // Authentication now uses httpOnly cookies (sent automatically by browser)
