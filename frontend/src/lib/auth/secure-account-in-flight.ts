@@ -42,7 +42,7 @@ export function beginSecureAccountRequest(): (outcome: SecureAccountRequestOutco
     if (pendingRequests > 0) return;
     const navigation = deferredNavigation;
     deferredNavigation = null;
-    if (outcome === "failed" && navigation) navigation();
+    if (outcome === "failed" && navigation && pendingRequests > 0) navigation();
   };
 }
 
