@@ -269,6 +269,7 @@ async def secure_account(
     đều 401, và lần làm mới bằng nó cũng 401 ⇒ giao diện đưa về trang đăng nhập.
     """
     from ..services import session_service
+    from .auth import _delete_auth_cookies
 
     login, callback = await login_history_service.secure_account(
         db=db,
@@ -316,7 +317,7 @@ async def secure_account(
     )
 
     if keep_session_id is None:
-        # Cố ý KHÔNG `_delete_auth_cookies(response)` — xem docstring.
+        _delete_auth_cookies(response)
         return SecureAccountResponse(
             message="Account secured. All sessions were signed out — log in again and change your password.",
             sessions_revoked=sessions_revoked,
