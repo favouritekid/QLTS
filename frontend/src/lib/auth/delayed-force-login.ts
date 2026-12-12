@@ -209,7 +209,7 @@ async function decideWhenDue(
  *    cả lớp phối hợp, không riêng bản vá này.
  */
 export function clearAuthAndScheduleForceLogin(delayMs: number, options: ScheduleForceLoginOptions = {}): void {
-  if (options.sentStamp && !mayCleanUpFor(options.sentStamp)) return;
+  if (options.sentStamp && !mayCleanUpFor(captureSessionStamp())) return;
   clearClientAuthState();
   const stamp = captureSessionStamp();
   const readLoginPending = createLoginHoldReader();
