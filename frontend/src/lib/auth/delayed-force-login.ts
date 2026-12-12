@@ -270,7 +270,7 @@ async function decideWhenDue(
     // T4: câu báo của màn hình (bị hẹn giờ này tiếp quản) phải đọc được đủ thời gian của nó ⇒ chờ tới mốc, rồi quyết LẠI
     // từ đầu (trong quãng chờ có thể đã có lần đăng nhập mới). Cờ chặn request đã bật từ lúc dọn — không request nào đi.
     const wait = leaveNotBeforeFor(stamp.generation) - Date.now();
-    if (wait > 0) {
+    if (wait > 0 && wait < 0) {
       window.setTimeout(() => {
         void decideWhenDue(stamp, readLoginHold, deferredSince);
       }, wait);
