@@ -270,7 +270,10 @@ export type LoginHoldProbe = "held" | "unresolved" | "free" | "unknown";
  * nói gì về kết quả). Còn dấu khoá ⇒ `unresolved`; người gọi phải giữ cookie (không `force_login`).
  *
  * Giới hạn: một lần giành khoá / attempt refresh MỚI ghi đè bản ghi (khoá mới, hoặc bản ghi refresh không mang dấu khoá)
- * thì dấu của lần đăng nhập cũ mất theo — đọc sau đó ra `held` / `free` theo bản ghi mới.
+ * thì dấu của lần đăng nhập cũ mất theo — đọc sau đó ra `held` / `free` theo bản ghi mới. Lượt 4b (K1): người gọi
+ * (`lib/auth/delayed-force-login.ts`, `createLoginHoldReader`) NHỚ đã thấy dấu khoá trong một lần hẹn giờ ⇒ dấu mất SAU
+ * lần đọc đầu thì không còn ra `free` ở đó. Còn lại: dấu mất TRƯỚC lần đọc đầu tiên của hẹn giờ — hẹn giờ chưa từng đọc
+ * được khoá ấy (cùng loại "không đọc được khoá", giới hạn owner chấp nhận 12-12-2026).
  *
  * Chỉ ĐỌC, không qua mutex (không chờ, không ghi gì). `unknown` khi không có kho (`null`) hoặc đọc hỏng (vd JSON hỏng) —
  * người gọi tự quyết nghĩa của "không biết"; hàm không bao giờ ném.

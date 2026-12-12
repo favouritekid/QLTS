@@ -27,6 +27,10 @@
  *  (T2-b-*) sự kiện `storage` của CHÍNH kỷ nguyên đã đọc tới muộn (thế hệ bị đẩy lên, không ai đăng nhập mới) ⇒ vẫn dọn
  *           và `force_login` đúng một lần — trước phản hồi (lối màn hình) và sau bước dọn (hẹn giờ);
  *  (B-dc-*) đối chứng của T1: không có lần đăng nhập mới, hoặc lần đăng nhập gỡ khoá đúng lối ⇒ vẫn `force_login`.
+ * Lượt 4b (K1 — vẫn tiêu chí T1):
+ *  (K1-ghi-de) hẹn giờ đã THẤY khoá giữ, sau đó bản ghi bị một attempt refresh ghi đè (mất dấu khoá, kỷ nguyên không đổi)
+ *              ⇒ tải lại `/`, KHÔNG `force_login` — lối màn hình và lối socket. Đối chứng: `B-dc-*` (chưa lần đọc nào thấy
+ *              khoá ⇒ `force_login` như cũ).
  * Ca thứ tự ngược của B (cookie B có, khoá đang giữ, kỷ nguyên B chưa ghi) chạy qua trang thật (`SecurityClient`) và qua
  * socket (`SocketHandler.force-logout.test.tsx`).
  */
@@ -43,7 +47,8 @@ import {
   subscribeAuthGeneration,
   writeNewLoginEpoch,
 } from "@/lib/api/session-flags"
-import { acquireLoginHold, LOGIN_HOLD_TTL_MS } from "@/lib/api/refresh-coordination/login-hold"
+import { acquireLoginHold, LOGIN_HOLD_TTL_MS, probeLoginHold } from "@/lib/api/refresh-coordination/login-hold"
+import { acquireRefreshLock } from "@/lib/api/refresh-coordination/lock"
 import { selectJournalStore } from "@/lib/api/refresh-coordination/storage"
 import { installWebLocks, removeIdb, removeWebLocks } from "@/lib/api/refresh-coordination/test-harness"
 import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state"
@@ -437,4 +442,46 @@ describe("startSecureAccountRelogin — đang có lần đăng nhập giữ kho�
 
     expect(dieuHuong).toEqual([FORCE_LOGIN])
   })
+
+  /**
+   * Lượt 4b (K1 — tiêu chí T1: "Khoá đã đọc được rồi hết hạn khi chưa rõ kết quả vẫn thuộc tiêu chí 1"). Hẹn giờ đã THẤY
+   * khoá giữ (hoãn); khoá hết hạn; một attempt refresh THẬT (`acquireRefreshLock` — nhánh "`acquired` quá hạn ⇒ cướp được"
+   * của `inspect()`) ghi đè bản ghi giữ chỗ ⇒ dấu khoá mất, kỷ nguyên KHÔNG đổi, đọc khoá lúc này ra `free`. Lần đăng nhập
+   * đã thấy vẫn chưa rõ kết cục (có thể đã nhận cookie B rồi treo) ⇒ giữ cookie, tải lại `/`.
+   * Lịch: khoá giành ở +300 ms ⇒ hết hạn ở +60.300 ms; hai lối đọc khoá ở các bội 500 ms (lần cuối còn khoá +60.000 ms, lần
+   * kế +60.500 ms) ⇒ ghi đè ở +60.400 ms nằm đúng giữa hai lần đọc; nắp hoãn (60 s từ lần hoãn đầu) chưa tới.
+   */
+  it.each<[string, () => void]>([
+    ["màn hình (2 s)", () => startSecureAccountRelogin(captureSessionStamp())],
+    ["socket (1,5 s)", () => clearAuthAndScheduleForceLogin(TRE_SOCKET_MS)],
+  ])(
+    "(K1-ghi-de) lối %s: đã thấy khoá giữ, rồi bản ghi bị attempt refresh ghi đè (mất dấu khoá, kỷ nguyên không đổi) ⇒ tải lại /, KHÔNG force_login (T1)",
+    async (_loi, batDau) => {
+      const kyNguyenA = moTabNguoiA()
+      const kho = await selectJournalStore()
+      expect(kho?.kind, "tiền đề: có kho nhật ký để hỏi khoá").toBe("localStorage")
+      batDau()
+
+      await troi(300)
+      const giu = await acquireLoginHold()
+      expect(giu.status, "tiền đề: tab B đang đăng nhập — giữ khoá (không commit, không release)").toBe("held")
+
+      await troi(LOGIN_HOLD_TTL_MS - 300)
+      expect(await probeLoginHold(kho), "tiền đề: lần đọc cuối của hẹn giờ (+60.000 ms) còn thấy khoá").toBe("held")
+      expect(dieuHuong, "khoá còn hạn: hoãn, chưa rời trang").toHaveLength(0)
+
+      await troi(400)
+      const ghiDe = await acquireRefreshLock(null)
+      expect(ghiDe.status, "tiền đề: attempt refresh cướp được bản ghi giữ chỗ đã hết hạn").toBe("acquired")
+      if (ghiDe.status === "acquired") await ghiDe.handle.release()
+      expect((await kho!.read())?.loginHoldId, "tiền đề: bản ghi mới không còn dấu khoá").toBeUndefined()
+      expect(await probeLoginHold(kho), "tiền đề: đọc khoá lúc này ra free").toBe("free")
+      expect(readLoginEpoch(), "tiền đề: kỷ nguyên KHÔNG đổi — B chưa ghi").toBe(kyNguyenA)
+      expect(dieuHuong, "tiền đề: chưa rời trang trước lần đọc kế").toHaveLength(0)
+
+      await troi(LOGIN_PENDING_RECHECK_MS)
+
+      expect(dieuHuong).toEqual(["/"])
+    },
+  )
 })

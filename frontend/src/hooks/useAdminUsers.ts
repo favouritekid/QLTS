@@ -3,6 +3,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api/client";
 import { API_ENDPOINTS } from "@/lib/api/endpoints";
 import { combinedKeyChangeAndRevokeDetail } from "@/lib/api/error-codes";
+import { captureSessionStamp, type SessionStamp } from "@/lib/api/session-flags";
+import { AUTH_ME_QUERY_KEY } from "@/lib/auth/session-user";
+import { stampSessionUser } from "@/lib/auth/session-user-stamp";
 import { toast } from "sonner";
 import type {
   User,
@@ -160,7 +163,10 @@ export function useAdminCreateUser() {
 export function useAdminUpdateUser(userId: number) {
   const queryClient = useQueryClient();
 
-  return useMutation<User, AxiosError<ApiErrorResponse>, AdminUserUpdate>({
+  return useMutation<User, AxiosError<ApiErrorResponse>, AdminUserUpdate, { sentStamp: SessionStamp }>({
+    // Gói socket việc 1 lượt 4b (K2 — tiêu chí T5): dấu phiên chụp NGAY TRƯỚC khi gửi (React Query gọi `onMutate` trước
+    // `mutationFn`) — bản người dùng ghi vào bộ đệm `/users/me` ở bước (3) mang dấu này (`lib/auth/session-user-stamp.ts`).
+    onMutate: () => ({ sentStamp: captureSessionStamp() }),
     mutationFn: async (data) => {
       const formData = new FormData();
       if (data.full_name !== undefined)
@@ -187,7 +193,7 @@ export function useAdminUpdateUser(userId: number) {
       );
       return response.data;
     },
-    onSuccess: (updatedUser) => {
+    onSuccess: (updatedUser, _variables, sent) => {
       toast.success("Cập nhật người dùng thành công!");
 
       // ✅ PERFORMANCE FIX (v17): Use setQueriesData for surgical cache update
@@ -228,9 +234,12 @@ export function useAdminUpdateUser(userId: number) {
       queryClient.setQueryData(adminUsersKeys.detail(userId), updatedUser);
 
       // (3) If updated user is the current user, update auth query to refresh sidebar avatar
-      const currentUser = queryClient.getQueryData<User>(["auth", "me"]);
+      // Lượt 4b (K2 — T5): bản này đi tiếp vào store (`auth-storage` dùng chung) qua hiệu ứng đồng bộ của `useAuth` ⇒ mang
+      // dấu phiên lúc GỬI; phản hồi về muộn sau khi tab khác đã đăng nhập B thì cổng ở đó không chép. Thiếu dấu (không thể
+      // xảy ra với `onMutate` ở trên) ⇒ bản không dấu ⇒ cổng không chép, bộ đệm vẫn hiện bản mới.
+      const currentUser = queryClient.getQueryData<User>(AUTH_ME_QUERY_KEY);
       if (currentUser && currentUser.id === updatedUser.id) {
-        queryClient.setQueryData(["auth", "me"], updatedUser);
+        queryClient.setQueryData(AUTH_ME_QUERY_KEY, sent ? stampSessionUser(updatedUser, sent.sentStamp) : updatedUser);
       }
 
       // (4) Optional: Still invalidate statistics (they may need recalculation)

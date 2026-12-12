@@ -23,6 +23,11 @@
  *  - T4: màn hình bị hẹn giờ của socket tiếp quản (socket báo thu hồi TRƯỚC HTTP) ⇒ đẩy lùi lúc rời trang của hẹn giờ ấy
  *    tới ≥ 2 s sau lúc câu báo của màn hình xuất hiện (`leaveNotBefore`).
  *
+ * Lượt 4b (K1 — vẫn tiêu chí T1 của owner): trong MỘT lần hẹn giờ, đã thấy dấu khoá đăng nhập (`held` / `unresolved`) mà
+ * lần đọc sau không còn thấy (bản ghi bị một lần giành khoá / attempt refresh ghi đè, bị gỡ, hoặc đọc hỏng) trong khi kỷ
+ * nguyên chưa đổi ⇒ kết cục lần đăng nhập ấy vẫn KHÔNG RÕ ⇒ giữ cookie, tải lại `/` — không `force_login`
+ * (`createLoginHoldReader`).
+ *
  * CHỈ dùng khi phiên đã chết THẬT (backend chủ động thu hồi). Lỗi tạm thời (mạng, Redis chập) không được đi lối này —
  * `force_login` xoá cả refresh token 30 ngày.
  */
@@ -49,8 +54,12 @@ import { buildLoginRedirect } from "@/lib/auth/login-redirect";
 export type DelayedForceLoginDecision = "force_login" | "reload_home" | "none" | "taken_over" | "defer";
 
 /**
- * Khoá đăng nhập dùng chung lúc quyết (`probeLoginHold`). "Không đọc được" được người gọi quy về `free` (giới hạn đã
- * được owner chấp nhận, xem `clearAuthAndScheduleForceLogin`).
+ * Khoá đăng nhập dùng chung lúc quyết, theo những gì CHÍNH lần hẹn giờ này đã đọc được (`createLoginHoldReader`):
+ *  - `held`: khoá còn hạn;
+ *  - `unresolved`: có một lần đăng nhập mà kết cục chưa rõ — bản ghi còn dấu khoá đã hết hạn (`probeLoginHold`), HOẶC
+ *    lần hẹn giờ này đã từng thấy dấu khoá mà nay không còn thấy (K1, lượt 4b);
+ *  - `free`: chưa lần đọc nào của lần hẹn giờ này thấy dấu khoá. "Không đọc được" được người gọi quy về `free` (giới hạn
+ *    đã được owner chấp nhận, xem `clearAuthAndScheduleForceLogin`) — trừ khi đã từng thấy dấu khoá (khi ấy `unresolved`).
  */
 export type LoginHoldState = "held" | "unresolved" | "free";
 
@@ -95,6 +104,8 @@ export interface DelayedForceLoginNow {
  *  5. (T1, lượt 4) Khoá HẾT HẠN mà chưa rõ kết cục (`unresolved` — chưa commit, chưa release) ⇒ `reload_home`: lần đăng
  *     nhập ấy có thể đã nhận cookie rồi treo trước bước ghi kỷ nguyên. Giữ cookie, tải lại `/`. Nếu cookie hoá ra vẫn là
  *     của phiên đã thu hồi, lối tải lại tự về trang đăng nhập (401 → refresh 401 → `force_login`, xem bàn giao lượt 4).
+ *     Lượt 4b (K1): `unresolved` còn gồm "lần hẹn giờ này đã thấy dấu khoá, nay dấu ấy mất mà kỷ nguyên chưa đổi" — luật
+ *     không đổi, chỉ đầu vào (`LoginHoldState`).
  *  6. Còn lại (dấu còn hiệu lực, phiên đã đóng, không ai tiếp quản, không có lần đăng nhập dở) ⇒ `force_login`.
  *
  * Luật 4–5 đứng SAU ba luật đầu (chúng không phá gì nên không cần chờ) và ngay TRƯỚC bước phá duy nhất.
@@ -227,14 +238,34 @@ function mayCleanUpFor(sentStamp: SessionStamp, checked: SessionStamp, delayMs: 
   return true;
 }
 
-/** B + T1: đọc khoá đăng nhập; chọn kho MỘT lần cho mỗi lần hẹn (chỉ khi cần — `selectJournalStore` mở kết nối mới). */
+/**
+ * B + T1: đọc khoá đăng nhập; chọn kho MỘT lần cho mỗi lần hẹn (chỉ khi cần — `selectJournalStore` mở kết nối mới).
+ *
+ * Một bộ đọc sống suốt MỘT lần hẹn giờ — kể cả mọi lần hẹn lại của nó (hoãn vì khoá, chờ mốc T4) — và NHỚ đã từng thấy dấu
+ * khoá chưa (K1, lượt 4b — tiêu chí T1). Vì sao phải nhớ: dấu khoá nằm trên bản ghi nhật ký DÙNG CHUNG, và bản ghi ấy bị
+ * ghi đè được — sau khi khoá hết hạn, một attempt refresh (`acquireRefreshLock`, nhánh "`acquired` quá hạn ⇒ cướp được")
+ * hay một lần giành khoá mới thay cả bản ghi ⇒ dấu của lần đăng nhập cũ mất mà kết cục của nó vẫn không ai biết. Đọc lần
+ * sau ra `free` ⇒ `force_login` ⇒ có thể xoá cookie của lần đăng nhập đã nhận cookie rồi treo (đúng loại T1). Lần đăng nhập
+ * đã kết thúc ĐÚNG LỐI bằng `commit()` thì kỷ nguyên đã đổi ⇒ luật 2 (`reload_home`) đứng trước, không cần tới đây.
+ *
+ * Giá phải trả (ghi rõ): một lần đăng nhập HỎNG ở tab khác (`release()` gỡ dấu khoá) trong quãng chờ cũng làm tab tải lại
+ * `/` thay vì `force_login` — thêm một bước; cookie của phiên đã thu hồi vẫn bị xoá ở lối 401 → refresh 401 →
+ * `force_login` của lần tải ấy (bàn giao lượt 4 §5, Codex lần 8 Q-3).
+ */
 function createLoginHoldReader(): () => Promise<LoginHoldState> {
   let store: Promise<JournalStore | null> | null = null;
+  let sawLoginHold = false;
   return async () => {
     if (store === null) store = selectJournalStore().catch(() => null);
     const probe = await probeLoginHold(await store);
+    if (probe === "held" || probe === "unresolved") {
+      sawLoginHold = true;
+      return probe;
+    }
+    // K1: đã thấy dấu khoá trong CHÍNH lần hẹn giờ này, nay không còn (ghi đè / gỡ / đọc hỏng) ⇒ kết cục vẫn không rõ.
+    if (sawLoginHold) return "unresolved";
     // "Không đọc được" ⇒ `free` (giới hạn owner chấp nhận: không đọc được khoá đăng nhập).
-    return probe === "unknown" ? "free" : probe;
+    return "free";
   };
 }
 
@@ -296,7 +327,8 @@ async function decideWhenDue(
  *     vẫn "khớp" ⇒ `force_login` xoá cookie của B. Ghi lại thế hệ ấy là lần dọn đã đặt hẹn giờ (luật 3).
  *  4. Hẹn giờ: đọc trạng thái phiên LÚC ĐÓ rồi làm đúng việc hàm quyết định trả về. `force_login` ⇒ hỏi khoá đăng nhập
  *     trước (B, T1); có khoá ⇒ quyết lại mỗi `LOGIN_PENDING_RECHECK_MS`, tối đa `LOGIN_PENDING_DEFER_CAP_MS` rồi
- *     `reload_home`; chưa tới mốc màn hình xin (T4) ⇒ chờ tới mốc rồi quyết lại.
+ *     `reload_home`; chưa tới mốc màn hình xin (T4) ⇒ chờ tới mốc rồi quyết lại. MỘT bộ đọc khoá cho cả chuỗi ấy: đã thấy
+ *     dấu khoá một lần thì không bao giờ `force_login` trong lần hẹn giờ này nữa (K1, `createLoginHoldReader`).
  *
  * Hệ quả: hai lần dọn liên tiếp (vd hai sự kiện thu hồi) ⇒ hẹn giờ thứ nhất rơi vào luật 3 ⇒ chỉ hẹn giờ sau rời trang,
  * đúng MỘT lần. Màn hình nhận kết quả SAU khi socket đã dọn ⇒ bước 1 trả `taken_over` ⇒ chỉ hẹn giờ của socket rời trang,

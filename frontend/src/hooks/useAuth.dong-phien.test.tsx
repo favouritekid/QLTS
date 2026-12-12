@@ -18,8 +18,26 @@
  *  T5a  phiên của tab đã đóng trong lúc chờ phản hồi ⇒ `auth-storage` KHÔNG mang A;
  *  T5b  tab khác đã đăng nhập B (ghi `auth-storage` B + kỷ nguyên B) trong lúc chờ ⇒ B KHÔNG bị A đè.
  * Biến thể phá dự kiến: bỏ phép kiểm phiên trong `onSuccess` ⇒ T5a + T5b ĐỎ.
+ *
+ * Lượt 4b (sửa cách dựng ca): CI của `1923e7ad` báo T5a, T5b "Test timed out in 10000ms". Nguyên nhân ở trợ giúp gửi:
+ * hàm `async` `return` THẲNG promise còn treo của lần gửi ⇒ promise của chính hàm NHẬN THEO promise ấy ⇒ `await` lời gọi
+ * chờ tới lúc phản hồi về, mà phản hồi chỉ được trả ở dòng SAU lời `await` ⇒ không bao giờ tới. Nay trợ giúp trả `{ xong }`
+ * (đối tượng không phải thenable). Lời khẳng định của T5a, T5b giữ nguyên.
+ *
+ * Lượt 4b (K2 — vẫn tiêu chí T5: "Phản hồi của A không được ghi A trở lại auth-storage sau khi phiên đã đóng hoặc B đã đăng
+ * nhập"): effect đồng bộ chép bộ đệm `/users/me` vào store mỗi khi bộ đệm hoặc store đổi; cổng F (cờ chặn) không thấy lần
+ * đăng nhập B ở tab khác khi tab này CHƯA xử lý sự kiện `storage`. Mỗi bản người dùng vào bộ đệm mang dấu phiên lúc GỬI
+ * (`lib/auth/session-user-stamp.ts`); effect chỉ chép bản có dấu còn hiện hành.
+ *  K2-me-muon        phản hồi `/users/me` của A về SAU khi kỷ nguyên B đã ghi ⇒ `auth-storage` vẫn B;
+ *  K2-me-doi-chung   phản hồi `/users/me` bình thường ⇒ vẫn chép vào `auth-storage`;
+ *  K2-admin-muon     admin sửa CHÍNH mình (`useAdminUpdateUser` ghi thẳng bộ đệm), phản hồi về SAU khi B đăng nhập ⇒ vẫn B;
+ *  K2-admin-doi-chung  như trên, không ai đăng nhập khác ⇒ vẫn chép;
+ *  K2-ssr-doi-chung  bản máy chủ dựng sẵn (`initialData`) khác store ⇒ vẫn chép ngay lần vẽ đầu.
+ * Biến thể phá dự kiến (tệp dự đoán lượt 4b): bỏ vế dấu ở effect ⇒ K2-me-muon + K2-admin-muon ĐỎ; bỏ bước chuyển dấu khi
+ * chia sẻ cấu trúc ⇒ hai ca đối chứng `/users/me` + admin ĐỎ; admin đóng dấu lúc NHẬN ⇒ K2-admin-muon ĐỎ; bỏ dấu của
+ * `initialData` ⇒ K2-ssr-doi-chung ĐỎ.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from "vitest";
 import { act, renderHook } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
@@ -56,14 +74,23 @@ vi.mock("@/lib/api/client", () => ({
 
 import { isApiLoggedOut, readLoginEpoch, setApiLoggedOut, writeNewLoginEpoch } from "@/lib/api/session-flags";
 import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state";
+import { AUTH_ME_QUERY_KEY } from "@/lib/auth/session-user";
 import { useAuthStore } from "@/lib/stores/auth.store";
 import type { User } from "@/types/api.types";
 
+import { useAdminUpdateUser } from "./useAdminUsers";
 import { useAuth } from "./useAuth";
 
 const NGUOI_A = {
   id: 25,
   username: "officer1",
+  role: "officer",
+  password_reset_required: false,
+} as unknown as User;
+
+const NGUOI_B = {
+  id: 99,
+  username: "officer99",
   role: "officer",
   password_reset_required: false,
 } as unknown as User;
@@ -76,13 +103,53 @@ function nguoiTrongAuthStorage(): unknown {
 }
 
 /** MỘT QueryClient cho cả ca (bộ đệm `/users/me` phải sống qua bước dọn — đúng như ngoài đời). */
-function taoWrapper() {
+function taoBoDem() {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  return function Wrapper({ children }: { children: ReactNode }) {
+  function Wrapper({ children }: { children: ReactNode }) {
     return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
-  };
+  }
+  return { queryClient, wrapper: Wrapper };
+}
+
+function taoWrapper() {
+  return taoBoDem().wrapper;
+}
+
+/** Phản hồi mà ca tự quyết lúc nào về, cho một lớp mạng giả (`apiGet` / `apiPut`). */
+function treo(mangGia: Mock) {
+  let tra!: (value: { data: User }) => void;
+  mangGia.mockImplementation(() => new Promise<{ data: User }>((r) => (tra = r)));
+  return { tra: (value: { data: User }) => tra(value) };
+}
+
+/**
+ * Gửi một yêu cầu rồi chờ tới lúc nó THẬT SỰ đi (lớp mạng giả đã được gọi). Trả `{ xong }` — promise của lần gửi (không ném;
+ * ca đọc kết quả qua store / `auth-storage`) BỌC trong một đối tượng. KHÔNG `return` thẳng promise ấy: hàm `async` trả một
+ * promise còn treo thì promise của chính nó nhận theo promise ấy ⇒ `await` lời gọi chờ tới lúc phản hồi về, mà phản hồi chỉ
+ * được trả SAU lời `await` ⇒ ca treo tới hết giờ (đúng lỗi T5a, T5b lượt 4).
+ */
+async function guiVaChoDi(
+  gui: () => Promise<unknown>,
+  mangGia: Mock,
+  tenYeuCau: string,
+): Promise<{ xong: Promise<unknown> }> {
+  let xong!: Promise<unknown>;
+  await act(async () => {
+    xong = gui().catch((error: unknown) => error);
+    await Promise.resolve();
+  });
+  await vi.waitFor(() => expect(mangGia, `tiền đề: ${tenYeuCau} đã gửi`).toHaveBeenCalledTimes(1));
+  return { xong };
+}
+
+/** Tab B: đăng nhập xong ⇒ kỷ nguyên B + `auth-storage` mang B (tab này CHƯA xử lý sự kiện `storage`). */
+function tabKhacDangNhapB() {
+  const kyNguyenB = writeNewLoginEpoch(NGUOI_B.id);
+  window.localStorage.setItem("auth-storage", JSON.stringify({ state: { user: NGUOI_B }, version: 1 }));
+  expect(readLoginEpoch(), "tiền đề: kỷ nguyên hiện tại là của B").toBe(kyNguyenB);
+  expect(isApiLoggedOut(), "tiền đề: tab này chưa bị chặn request (cổng cờ không chặn)").toBe(false);
 }
 
 beforeEach(() => {
@@ -119,36 +186,17 @@ describe("useAuth — phiên đã đóng không được chép lại người d�
 describe("useAuth — phản hồi cập nhật hồ sơ của phiên cũ về muộn không ghi lại auth-storage (T5)", () => {
   /** A sau khi đổi tên — đúng thứ máy chủ trả cho lần cập nhật hồ sơ của A. */
   const NGUOI_A_DA_SUA = { ...NGUOI_A, full_name: "A đã sửa" } as unknown as User;
-  const NGUOI_B = {
-    id: 99,
-    username: "officer99",
-    role: "officer",
-    password_reset_required: false,
-  } as unknown as User;
 
-  /** Phản hồi PUT mà ca tự quyết lúc nào về. */
-  function treoPut() {
-    let tra!: (value: { data: User }) => void;
-    apiPut.mockImplementation(() => new Promise<{ data: User }>((r) => (tra = r)));
-    return { tra: (value: { data: User }) => tra(value) };
-  }
-
-  /** Gửi cập nhật hồ sơ; trả promise của lần gửi (không ném — ca đọc kết quả qua store / `auth-storage`). */
-  async function guiCapNhat(updateProfileAsync: (data: { full_name: string }) => Promise<User>) {
-    let gui!: Promise<unknown>;
-    await act(async () => {
-      gui = updateProfileAsync({ full_name: "A đã sửa" }).catch((error: unknown) => error);
-      await Promise.resolve();
-    });
-    await vi.waitFor(() => expect(apiPut, "tiền đề: yêu cầu cập nhật hồ sơ đã gửi").toHaveBeenCalledTimes(1));
-    return gui;
+  /** Gửi cập nhật hồ sơ (qua `guiVaChoDi` — trả `{ xong }`, không treo). */
+  function guiCapNhat(updateProfileAsync: (data: { full_name: string }) => Promise<User>) {
+    return guiVaChoDi(() => updateProfileAsync({ full_name: "A đã sửa" }), apiPut, "yêu cầu cập nhật hồ sơ");
   }
 
   it("T5a: phiên của tab ĐÃ ĐÓNG trong lúc chờ phản hồi ⇒ phản hồi của A KHÔNG ghi A vào auth-storage", async () => {
     writeNewLoginEpoch(25);
-    const put = treoPut();
+    const put = treo(apiPut);
     const { result } = renderHook(() => useAuth({ initialData: NGUOI_A }), { wrapper: taoWrapper() });
-    const gui = await guiCapNhat(result.current.updateProfileAsync);
+    const { xong } = await guiCapNhat(result.current.updateProfileAsync);
 
     act(() => {
       clearClientAuthState();
@@ -157,7 +205,7 @@ describe("useAuth — phản hồi cập nhật hồ sơ của phiên cũ về m
 
     await act(async () => {
       put.tra({ data: NGUOI_A_DA_SUA });
-      await gui;
+      await xong;
     });
 
     expect(nguoiTrongAuthStorage()).toBeNull();
@@ -165,23 +213,138 @@ describe("useAuth — phản hồi cập nhật hồ sơ của phiên cũ về m
 
   it("T5b: tab khác đã đăng nhập B trong lúc chờ phản hồi ⇒ phản hồi của A KHÔNG đè B trong auth-storage", async () => {
     writeNewLoginEpoch(25);
-    const put = treoPut();
+    const put = treo(apiPut);
     const { result } = renderHook(() => useAuth({ initialData: NGUOI_A }), { wrapper: taoWrapper() });
-    const gui = await guiCapNhat(result.current.updateProfileAsync);
+    const { xong } = await guiCapNhat(result.current.updateProfileAsync);
     // Lần làm mới `/users/me` sau phản hồi treo lại — chỉ đo đúng lần ghi của phản hồi cập nhật hồ sơ.
     apiGet.mockImplementation(() => new Promise(() => undefined));
 
-    // Tab B: đăng nhập xong ⇒ kỷ nguyên B + `auth-storage` mang B (tab này chưa xử lý sự kiện `storage`).
-    const kyNguyenB = writeNewLoginEpoch(NGUOI_B.id);
-    window.localStorage.setItem("auth-storage", JSON.stringify({ state: { user: NGUOI_B }, version: 1 }));
-    expect(readLoginEpoch(), "tiền đề: kỷ nguyên hiện tại là của B").toBe(kyNguyenB);
-    expect(isApiLoggedOut(), "tiền đề: tab này chưa bị chặn request").toBe(false);
+    tabKhacDangNhapB();
 
     await act(async () => {
       put.tra({ data: NGUOI_A_DA_SUA });
-      await gui;
+      await xong;
     });
 
     expect((nguoiTrongAuthStorage() as { id?: number } | null)?.id).toBe(NGUOI_B.id);
+  });
+});
+
+describe("useAuth — bộ đệm /users/me chỉ được chép vào auth-storage khi dấu phiên lúc gửi còn hiện hành (K2, T5)", () => {
+  /** A theo máy chủ ở lần làm mới — KHÁC bản đang trong bộ đệm ⇒ React Query ghép một bản MỚI (chia sẻ cấu trúc). */
+  const NGUOI_A_MOI = { ...NGUOI_A, full_name: "A theo máy chủ" } as unknown as User;
+  /** A sau khi admin sửa ở màn Quản trị người dùng. */
+  const NGUOI_A_ADMIN_SUA = { ...NGUOI_A, full_name: "A do admin sửa" } as unknown as User;
+
+  /** Làm mới `/users/me` (như khi một màn hình gọi `invalidateQueries`, hoặc cửa sổ được focus lại) — chờ tới lúc đã gửi. */
+  async function lamMoiMe(queryClient: QueryClient) {
+    await act(async () => {
+      void queryClient.invalidateQueries({ queryKey: AUTH_ME_QUERY_KEY });
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => expect(apiGet, "tiền đề: yêu cầu /users/me đã gửi").toHaveBeenCalledTimes(1));
+  }
+
+  it("K2-me-muon: phản hồi /users/me của A về SAU khi tab khác đã đăng nhập B (tab này chưa xử lý storage) ⇒ A KHÔNG đè B trong auth-storage", async () => {
+    writeNewLoginEpoch(NGUOI_A.id);
+    const { queryClient, wrapper } = taoBoDem();
+    const { result } = renderHook(() => useAuth({ initialData: NGUOI_A }), { wrapper });
+    const me = treo(apiGet);
+    await lamMoiMe(queryClient);
+
+    tabKhacDangNhapB();
+
+    await act(async () => {
+      me.tra({ data: NGUOI_A_MOI });
+    });
+    await vi.waitFor(() =>
+      expect(result.current.user?.full_name, "tiền đề: phản hồi của A đã vào bộ đệm /users/me").toBe("A theo máy chủ"),
+    );
+
+    expect((nguoiTrongAuthStorage() as { id?: number } | null)?.id).toBe(NGUOI_B.id);
+  });
+
+  it("K2-me-doi-chung: phản hồi /users/me bình thường (không ai đăng nhập khác) ⇒ vẫn chép vào auth-storage", async () => {
+    writeNewLoginEpoch(NGUOI_A.id);
+    const { queryClient, wrapper } = taoBoDem();
+    const { result } = renderHook(() => useAuth({ initialData: NGUOI_A }), { wrapper });
+    const me = treo(apiGet);
+    await lamMoiMe(queryClient);
+
+    await act(async () => {
+      me.tra({ data: NGUOI_A_MOI });
+    });
+    await vi.waitFor(() =>
+      expect(result.current.user?.full_name, "tiền đề: phản hồi đã vào bộ đệm /users/me").toBe("A theo máy chủ"),
+    );
+
+    expect((nguoiTrongAuthStorage() as { full_name?: string } | null)?.full_name).toBe("A theo máy chủ");
+  });
+
+  it("K2-admin-muon: admin sửa CHÍNH mình, phản hồi về SAU khi tab khác đã đăng nhập B ⇒ A KHÔNG đè B trong auth-storage", async () => {
+    writeNewLoginEpoch(NGUOI_A.id);
+    const put = treo(apiPut);
+    // Lối duy nhất vào bộ đệm ở ca này là `setQueryData` của màn quản trị — mọi lần làm mới `/users/me` treo lại.
+    apiGet.mockImplementation(() => new Promise(() => undefined));
+    const { result } = renderHook(
+      () => ({ auth: useAuth({ initialData: NGUOI_A }), admin: useAdminUpdateUser(NGUOI_A.id) }),
+      { wrapper: taoWrapper() },
+    );
+    const { xong } = await guiVaChoDi(
+      () => result.current.admin.mutateAsync({ full_name: "A do admin sửa" }),
+      apiPut,
+      "yêu cầu sửa người dùng",
+    );
+
+    tabKhacDangNhapB();
+
+    await act(async () => {
+      put.tra({ data: NGUOI_A_ADMIN_SUA });
+      await xong;
+    });
+    await vi.waitFor(() =>
+      expect(result.current.auth.user?.full_name, "tiền đề: bản admin vừa sửa đã vào bộ đệm /users/me").toBe(
+        "A do admin sửa",
+      ),
+    );
+
+    expect((nguoiTrongAuthStorage() as { id?: number } | null)?.id).toBe(NGUOI_B.id);
+  });
+
+  it("K2-admin-doi-chung: admin sửa CHÍNH mình, không ai đăng nhập khác ⇒ bản vừa sửa vẫn chép vào auth-storage", async () => {
+    writeNewLoginEpoch(NGUOI_A.id);
+    const put = treo(apiPut);
+    apiGet.mockImplementation(() => new Promise(() => undefined));
+    const { result } = renderHook(
+      () => ({ auth: useAuth({ initialData: NGUOI_A }), admin: useAdminUpdateUser(NGUOI_A.id) }),
+      { wrapper: taoWrapper() },
+    );
+    const { xong } = await guiVaChoDi(
+      () => result.current.admin.mutateAsync({ full_name: "A do admin sửa" }),
+      apiPut,
+      "yêu cầu sửa người dùng",
+    );
+
+    await act(async () => {
+      put.tra({ data: NGUOI_A_ADMIN_SUA });
+      await xong;
+    });
+    await vi.waitFor(() =>
+      expect(result.current.auth.user?.full_name, "tiền đề: bản admin vừa sửa đã vào bộ đệm /users/me").toBe(
+        "A do admin sửa",
+      ),
+    );
+
+    expect((nguoiTrongAuthStorage() as { full_name?: string } | null)?.full_name).toBe("A do admin sửa");
+  });
+
+  it("K2-ssr-doi-chung: bản máy chủ dựng sẵn (initialData) khác store ⇒ vẫn chép vào auth-storage ngay lần vẽ đầu", () => {
+    writeNewLoginEpoch(NGUOI_A.id);
+    // Đối tượng MỚI cho riêng ca (dấu theo đối tượng — không dùng lại hằng của ca khác).
+    const banMayChuDungSan = { ...NGUOI_A, full_name: "A theo trang máy chủ dựng" } as unknown as User;
+
+    renderHook(() => useAuth({ initialData: banMayChuDungSan }), { wrapper: taoWrapper() });
+
+    expect((nguoiTrongAuthStorage() as { full_name?: string } | null)?.full_name).toBe("A theo trang máy chủ dựng");
   });
 });

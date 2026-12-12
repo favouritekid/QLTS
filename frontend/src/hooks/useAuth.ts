@@ -35,6 +35,12 @@ import { isValidRedirect, buildLoginRedirect } from "@/lib/auth/login-redirect";
 import { FORCED_PASSWORD_CHANGE_URL } from "@/lib/auth/forced-password-change";
 import { homePathForRole } from "@/lib/auth/home-path";
 import { AUTH_ME_QUERY_KEY, pickSessionUser } from "@/lib/auth/session-user";
+import {
+  isSessionUserCurrent,
+  shareStampedSessionUser,
+  stampInitialSessionUser,
+  stampSessionUser,
+} from "@/lib/auth/session-user-stamp";
 
 /**
  * Đích sau đăng nhập thành công — MỘT nguồn cho login và verify-mfa.
@@ -297,6 +303,10 @@ export function useAuth(options?: UseAuthOptions) {
     // Cache is cleared on next LOGIN instead (see loginMutation/verifyMfaMutation).
   });
 
+  // Gói socket việc 1 lượt 4b (K2 — T5): mọi bản người dùng vào bộ đệm `/users/me` mang dấu phiên của lúc GỬI yêu cầu sinh
+  // ra nó (`lib/auth/session-user-stamp.ts`). Bản máy chủ dựng sẵn là của phiên lúc trang tải ⇒ đóng dấu MỘT lần ở đây.
+  stampInitialSessionUser(options?.initialData);
+
   const {
     data: currentUser,
     isLoading: isUserLoading,
@@ -309,12 +319,16 @@ export function useAuth(options?: UseAuthOptions) {
   >({
     queryKey: AUTH_ME_QUERY_KEY,
     queryFn: async () => {
+      // K2 (lượt 4b): dấu phiên chụp TRƯỚC khi gửi — phản hồi về muộn sau khi tab khác đã đăng nhập B mang dấu của A.
+      const sentStamp = captureSessionStamp();
       // ✅ SECURITY FIX: Token is in httpOnly cookie, no need to check localStorage
       const { data } = await api.get<MeResponse>(API_ENDPOINTS.USERS.ME);
       // React Query v5 requires queryFn to never return undefined
       if (data === undefined) throw new Error("No user data returned");
-      return data;
+      return stampSessionUser(data, sentStamp);
     },
+    // K2: chia sẻ cấu trúc như mặc định, mang dấu của bản vừa tới sang đúng đối tượng nằm trong bộ đệm.
+    structuralSharing: shareStampedSessionUser,
     enabled: isAuthenticated, // Only check if user is marked as authenticated
     initialData: options?.initialData, // ✅ PHASE 1 - WEEK 3 - DAY 2: SSR support
     staleTime: 5 * 60 * 1000,
@@ -629,7 +643,12 @@ export function useAuth(options?: UseAuthOptions) {
     // (`markAuthenticatedSession`), và nó dọn bộ đệm TRƯỚC (`onSessionCommitted` ⇒ `queryClient.clear()`) ⇒ cổng này
     // không chặn đồng bộ của phiên mới.
     if (isApiLoggedOut()) return;
-    if (currentUser && JSON.stringify(currentUser) !== JSON.stringify(userFromStore)) {
+    // Gói socket việc 1 lượt 4b (K2 — tiêu chí T5): cờ chặn TẮT chưa đủ. Phản hồi `/users/me` của A gửi trước khi tab khác
+    // đăng nhập B mà về TRƯỚC lúc tab này xử lý sự kiện `storage` (cờ còn tắt, thế hệ chưa đổi) ⇒ chép A đè B trong
+    // `auth-storage` dùng chung. Chỉ chép bản có dấu phiên lúc gửi CÒN hiện hành (`isStaleSessionStamp` — cùng phép so với
+    // T5 lượt 4); bản không dấu ⇒ không chép (`lib/auth/session-user-stamp.ts`).
+    if (!currentUser || !isSessionUserCurrent(currentUser)) return;
+    if (JSON.stringify(currentUser) !== JSON.stringify(userFromStore)) {
       useAuthStore.getState().setUser(currentUser);
     }
   }, [currentUser, userFromStore]);
