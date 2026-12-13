@@ -195,6 +195,36 @@ class TestLogout:
         if access_delete:
             assert "Max-Age=0" in access_delete[0] or "max-age=0" in access_delete[0].lower()
 
+    async def test_logout_keeps_csrf_token_cookie(
+        self,
+        client: AsyncClient,
+        regular_user_in_db: dict
+    ):
+        """Đăng xuất GIỮ NGUYÊN cookie `csrf_token` — chỉ đăng nhập / làm mới mới đặt lại nó.
+
+        Gói socket việc 1 lượt 9 (owner chọn cách G, 13-12-2026): sau khi đăng xuất, giao diện chỉ dọn nhật ký làm mới
+        (`frontend/src/lib/api/refresh-coordination/lifecycle.ts`) khi CHỨNG MINH được chưa ai đăng nhập lại — bằng chứng là
+        `csrf_token` vẫn đúng giá trị chụp ngay trước lệnh đăng xuất. Nếu đăng xuất xoá / đặt lại `csrf_token`, giao diện lùi về
+        hướng an toàn (giữ nhật ký) nhưng các tab khác của cùng người có thể kẹt ở "đang giữ phiên" thay vì về trang đăng nhập.
+        """
+        login_res = await client.post("/api/auth/login", data={
+            "username": regular_user_in_db["username"],
+            "password": regular_user_in_db["password"]
+        })
+        assert login_res.status_code == 200
+        csrf_truoc = client.cookies.get("csrf_token")
+        assert csrf_truoc, "tiền đề: đăng nhập đặt cookie csrf_token"
+
+        logout_res = await client.post("/api/auth/logout")
+        assert logout_res.status_code == 204
+
+        set_cookies = logout_res.headers.get_list("set-cookie")
+        # Đối chứng: phép đọc header THẤY được lần xoá cookie phiên — không thì "không có csrf_token" là đọc mù.
+        assert any(h.startswith("access_token=") for h in set_cookies), set_cookies
+        assert not any(h.startswith("csrf_token=") for h in set_cookies), set_cookies
+        # Đo ở đúng chỗ trình duyệt thấy: hũ cookie của client sau phản hồi đăng xuất.
+        assert client.cookies.get("csrf_token") == csrf_truoc
+
     async def test_logout_unauthenticated_rejected(
         self,
         client: AsyncClient
