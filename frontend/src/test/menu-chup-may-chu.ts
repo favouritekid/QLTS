@@ -6,6 +6,7 @@
  * owner). Đây là bản sao thứ hai của dữ liệu máy chủ ⇒ BẮT BUỘC khoá bằng nhau (CLAUDE.md §7): ca K-L3b-6e
  * (`Backend_FastAPI/tests/unit/test_menu_dong_bo_quyen_catalog.py`, Tier 5) so TỪNG dòng, CÙNG thứ tự `href`, cùng thứ tự dòng;
  * lệch ⇒ đỏ. Sửa bản chụp ở máy chủ thì sửa tệp này CÙNG commit.
+ * Gói "Nhật ký thao tác chỉ Quản trị viên" (owner Q-NK-2 duyệt 10-12-2026): hai dòng Quản lý bỏ `/admin/audit-logs` (21 / 19).
  *
  * Dùng ở test giao diện làm "máy chủ giả trả đúng bản chụp của vai" (ca F-L3b-2 / 3 / 9 / 10 …): sau L3b giao diện không còn
  * luật vai, nên "vai X không thấy mục Y" chỉ còn nghĩa "máy chủ không trả Y cho X" (hoặc lớp đường chặn) — đọc từ đây, không
@@ -95,7 +96,6 @@ export const MENU_CHUP_MAY_CHU: Readonly<Record<string, readonly string[]>> = {
     "/admin/organization-tree",
     "/admin/users",
     "/admin/deleted-items",
-    "/admin/audit-logs",
   ],
   manager_no_unit: [
     "/dashboard/officer",
@@ -117,7 +117,6 @@ export const MENU_CHUP_MAY_CHU: Readonly<Record<string, readonly string[]>> = {
     "/admin/organization-tree",
     "/admin/users",
     "/admin/deleted-items",
-    "/admin/audit-logs",
   ],
   officer: [
     "/dashboard/officer",

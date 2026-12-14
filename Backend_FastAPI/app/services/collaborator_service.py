@@ -184,6 +184,108 @@ def collaborator_managed_by_sql(officer_id):
     )
 
 
+# ============================================================================
+# H1 (gói "Cán bộ và CTV", 10-12-2026) — NGƯỜI DUYỆT ĐƯỢC MỘT CTV
+# ============================================================================
+#
+# TẦNG CHỦ SỞ HỮU của câu hỏi "ai duyệt được CTV X" cho việc BÁO TIN ``ctv_proposed``. Định nghĩa đọc từ cổng duyệt thật
+# ``POST /api/collaborators/{id}/approve`` (``deps.get_collaborator_for_user`` + ``require_admin_or_manager``, giữ NGUYÊN):
+# tài khoản đang hoạt động VÀ (vai ``admin`` HOẶC (vai ``manager`` VÀ ``User.unit_id == collaborator.unit_id``)). KHÔNG dùng
+# ``UserUnitAssignment`` / ``unit_managers`` — cổng duyệt không đọc bảng ấy. Hai bản (Python / SQL) bị khoá bằng nhau VÀ bằng
+# request duyệt thật bởi ``tests/security/test_az_phan_quyen.py`` mục (21). Sửa vế nào ở bản này thì sửa đúng vế ấy ở bản kia.
+#
+# Bất đối xứng CÓ CHỦ Ý (S1 bản 3): người duyệt đang bị buộc đổi mật khẩu / chưa bật MFA bắt buộc VẪN là người nhận (họ sẽ đọc
+# tin sau khi xử lý xong), dù lúc ấy request duyệt của họ ra 403. Vì thế hai vị từ dưới KHÔNG xét hai cờ đó.
+
+
+def can_approve_collaborator(user, collaborator) -> bool:
+    """Bản Python: ``user`` duyệt được ``collaborator`` (xem khối chú thích trên)."""
+    from app.services.user_service import is_account_active  # MỘT nguồn với cổng ``deps._require_active_status``
+
+    if user is None or collaborator is None:
+        return False
+    if not is_account_active(user):
+        return False
+    if user.role == UserRole.ADMIN:
+        return True
+    return (
+        user.role == UserRole.MANAGER
+        and user.unit_id is not None
+        and user.unit_id == collaborator.unit_id
+    )
+
+
+def collaborator_approver_sql_condition(user, collaborator_unit_id):
+    """Bản SQL của :func:`can_approve_collaborator`. ``user`` là lớp / bí danh ``models.User``; ``collaborator_unit_id`` là
+    cột hoặc giá trị. Vế ``unit_id IS NOT NULL`` viết TƯỜNG MINH: truyền giá trị Python ``None`` thì SQLAlchemy dịch
+    ``user.unit_id == None`` thành ``IS NULL`` (Quản lý chưa gán đơn vị sẽ lọt) — cùng nghĩa với vế ``is not None`` của bản
+    Python. Vế ``status == 'active'`` là bản SQL của ``user_service.is_account_active`` (danh sách TRẮNG một giá trị)."""
+    from sqlalchemy import and_, or_
+
+    return and_(
+        user.status == "active",
+        or_(
+            user.role == str(UserRole.ADMIN),
+            and_(
+                user.role == str(UserRole.MANAGER),
+                user.unit_id.isnot(None),
+                user.unit_id == collaborator_unit_id,
+            ),
+        ),
+    )
+
+
+async def collaborator_approver_ids(db: AsyncSession, collaborator_unit_id) -> list:
+    """Id những người duyệt được một CTV thuộc ``collaborator_unit_id`` — nguồn của resolver ``collaborator_approvers`` và
+    của lớp giao người nhận trong dispatcher (``DeliveryLock.recipient_guard``). Lỗi CSDL ⇒ NÉM: người gọi quyết (cả hai
+    người gọi đều fail-closed về tập rỗng + log ERROR)."""
+    result = await db.execute(
+        select(models.User.id)
+        .where(collaborator_approver_sql_condition(models.User, collaborator_unit_id))
+        .order_by(models.User.id)
+    )
+    return [row[0] for row in result.all()]
+
+
+def _queue_ctv_proposed(db: AsyncSession, collaborator: models.Collaborator, proposer: Optional[models.User] = None):
+    """Điểm tạo tin ``ctv_proposed`` DUY NHẤT (H1 §1.2 bản 2 + S4 bản 3): trả callback SAU COMMIT, gửi bằng ``safe_dispatch``.
+
+    - Payload dựng NGAY (trước commit, thuộc tính còn nạp) bằng ``EventPayload.for_ctv_proposed`` — tập khoá đóng.
+    - Việc tạo CTV đã commit trước khi callback chạy ⇒ tin hỏng không làm hỏng việc tạo; tạo hỏng (409…) thì router không
+      bao giờ tới callback ⇒ 0 tin.
+    - KHÔNG truyền ``rooms``: sự kiện không phát domain event (``domain_emit=False``); tin tới từng người nhận qua phòng
+      riêng ``user_room_<id>`` của kênh hộp thư. Không bao giờ phòng ``unit_*`` (I-H1-5). Hợp đồng tĩnh
+      ``tests/integration/test_socket_scoping_contract.py`` miễn ``rooms=`` theo CHÍNH cờ catalog ấy (lượt 2) — bật lại
+      ``domain_emit`` thì hợp đồng đỏ ở dòng gọi bên dưới.
+    """
+    from app.core.events import SystemEvents
+    from app.services.notification_payloads import EventPayload
+
+    payload = EventPayload.for_ctv_proposed(collaborator, proposer)
+    dedupe_key = f"ctv_proposed:{collaborator.id}"
+
+    async def _notify_approvers():
+        from app.services.notification_dispatcher import safe_dispatch
+
+        # S4 bản 3 — tín hiệu khi tin hỏng. Lượt 3 (Codex H-7) sửa câu cũ "mọi đường hỏng = mất tin": KHÔNG phải mọi lỗi đều
+        # thành mất tin, và có đường dẫn tới TRÙNG tin.
+        # - Ngoại lệ lọt khỏi ``dispatch`` / ``commit`` / callback sau commit ⇒ ``safe_dispatch`` ghi MỘT dòng ERROR không chữ
+        #   lỗi (``loss_log_level="error"``). Thường là mất tin; ngoại lệ đến từ callback SAU commit thì tin đã nằm trong CSDL.
+        # - Đọc người duyệt hỏng ⇒ resolver / lớp giao tự log ERROR, tập rỗng (fail-closed) ⇒ 0 tin.
+        # - Bước dò trùng (``notification_dispatcher._apply_deduplication``, đường CŨ — giữ nguyên) nuốt lỗi của chính nó: chỉ
+        #   WARNING rồi trả NGUYÊN danh sách người nhận ⇒ nếu phiên còn dùng được, bước ghi đi tiếp KHÔNG dò trùng (trùng tin
+        #   nếu đã có tin cùng khoá). NỢ ghi ở bàn giao H1 lượt 3.
+        await safe_dispatch(
+            db=db,
+            event=SystemEvents.CTV_PROPOSED,
+            payload=payload,
+            dedupe_key=dedupe_key,
+            loss_log_level="error",
+        )
+
+    return _notify_approvers
+
+
 async def create_collaborator(
     db: AsyncSession,
     data: CollaboratorCreate,
@@ -337,6 +439,10 @@ async def create_collaborator(
         created_by=created_by.id,
     )
 
+    # H1 — owner câu 3 = B: CHỈ Cán bộ đề xuất (kết quả luôn ``pending``) mới báo người duyệt. Quản lý tạo cũng ra ``pending``
+    # nhưng KHÔNG báo; Admin tạo ⇒ ``active`` ⇒ không có gì để duyệt.
+    if created_by.role == UserRole.OFFICER and collaborator.status == "pending":
+        return collaborator, _queue_ctv_proposed(db, collaborator, created_by)
     return collaborator, None
 
 
@@ -905,12 +1011,14 @@ async def update_lead_validity(
 async def register_ctv(
     db: AsyncSession,
     data: CTVSelfRegistration,
-) -> Tuple[models.Collaborator, None]:
+) -> Tuple[models.Collaborator, Optional[callable]]:
     """
     Public CTV self-registration.
 
     Creates a new collaborator with status='pending'.
     EC-8: Phone + email uniqueness check (soft-delete aware).
+    H1: returns the post-commit callback that tells the approvers (``ctv_proposed``, source ``self_registration``) —
+    the router MUST run it after ``db.commit()``.
     """
     repo = CollaboratorRepository(db)
 
@@ -971,7 +1079,7 @@ async def register_ctv(
         phone_masked=data.phone[:4] + "***" + data.phone[-3:] if len(data.phone) >= 7 else "***",
     )
 
-    return collaborator, None
+    return collaborator, _queue_ctv_proposed(db, collaborator, None)
 
 
 async def get_ctv_registration_status(

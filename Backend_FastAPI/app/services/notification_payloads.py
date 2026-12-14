@@ -409,3 +409,61 @@ class EventPayload:
             "submitted_date_vn": format_vn_date(submitted_at),
             "tracking_id": tracking_id,
         }
+
+    # ------------------------------------------------------------------
+    # CTV events
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def for_ctv_proposed(collaborator, proposer=None) -> dict:
+        """Payload of ``SystemEvents.CTV_PROPOSED`` — CLOSED key set
+        (:data:`CTV_PROPOSED_PAYLOAD_KEYS`).
+
+        The whole payload becomes the ``data`` column of every inbox row and
+        travels over the API and the socket, so it carries NO phone, email,
+        id-card or bank field of the collaborator — only what the approvers
+        already see in the collaborator list (name + code).
+
+        ``proposer`` is the officer who proposed the collaborator; ``None``
+        means public self-registration. ``proposer_label`` replaces
+        ``actor_name`` on purpose: ``_actor_info(None)`` would say "System".
+        """
+        if proposer is None:
+            source = CTV_PROPOSAL_SOURCE_SELF_REGISTRATION
+            proposer_label = CTV_SELF_REGISTRATION_LABEL
+            actor_id = 0
+        else:
+            source = CTV_PROPOSAL_SOURCE_OFFICER
+            proposer_label = (
+                getattr(proposer, "full_name", None)
+                or getattr(proposer, "username", None)
+                or f"Cán bộ #{proposer.id}"
+            )
+            actor_id = proposer.id
+        return {
+            "collaborator_id": collaborator.id,
+            "collaborator_code": collaborator.code,
+            "collaborator_name": collaborator.full_name,
+            "unit_id": collaborator.unit_id,
+            "source": source,
+            "proposer_label": proposer_label,
+            "actor_id": actor_id,
+        }
+
+
+#: ``source`` of ``ctv_proposed`` — an officer proposed the collaborator.
+CTV_PROPOSAL_SOURCE_OFFICER = "officer_proposal"
+#: ``source`` of ``ctv_proposed`` — public self-registration.
+CTV_PROPOSAL_SOURCE_SELF_REGISTRATION = "self_registration"
+#: ``proposer_label`` for public self-registration (S5 bản 3 — owner-approved wording).
+CTV_SELF_REGISTRATION_LABEL = "Tự đăng ký trên trang công khai"
+#: The ONLY keys ``ctv_proposed`` may carry (I-H1-2: no phone / email / id card / bank).
+CTV_PROPOSED_PAYLOAD_KEYS = frozenset({
+    "collaborator_id",
+    "collaborator_code",
+    "collaborator_name",
+    "unit_id",
+    "source",
+    "proposer_label",
+    "actor_id",
+})

@@ -168,6 +168,11 @@ def _get_template(defn) -> tuple:
             "Lệ phí xét tuyển đã thanh toán",
             "Hồ sơ #$application_id đã thanh toán lệ phí xét tuyển $amount.",
         )
+    if defn.event == SystemEvents.CTV_PROPOSED:
+        # H1 (S5 bản 3): chữ lấy THẲNG từ seed — một nguồn, không chép. Thiếu mục seed ⇒ KeyError ⇒ sync dừng to
+        # (đúng tinh thần fail-closed của script), không rơi về câu chung "Có hoạt động CTV mới.".
+        seed = NOTIFICATION_SEED_DEFAULTS[SystemEvents.CTV_PROPOSED]
+        return (seed["title_template"], seed["message_template"])
 
     # Build message from available variables — safe fallback per category
     cat = defn.category

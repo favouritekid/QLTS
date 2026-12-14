@@ -6,7 +6,7 @@
  * khoá bằng bản Python ở ca máy chủ K-L3b-6e) ∩ lớp đường (`canRoleOpenPath` — cùng hàm của cổng vào trang).
  *
  * (a) F-L3b-2: mỗi dòng bản chụp (6 vai + Quản lý chưa gán đơn vị) — máy chủ giả trả ĐÚNG dòng ấy ⇒ thanh bên hiện ĐÚNG danh sách
- *     `href` viết THẲNG ở đây (không dẫn xuất từ cấu hình hay bản chụp): Admin 51 · Quản lý 22 · QL chưa gán 20 · Cán bộ 6 ·
+ *     `href` viết THẲNG ở đây (không dẫn xuất từ cấu hình hay bản chụp): Admin 51 · Quản lý 21 · QL chưa gán 19 · Cán bộ 6 ·
  *     Kế toán 8 · CTV 1 · user 1. Cán bộ / Kế toán mất `/admin/collaborators`, `/admin/users` (máy chủ trả, cổng vào trang đẩy
  *     đi — owner Q1 = A).
  * (b) Mọi `href` có `app/(dashboard)${href}/page.tsx`.
@@ -16,7 +16,9 @@
  * (e) Không nhãn / tên nhóm / `href` nào trùng.
  * (f) Không chữ tiếng Anh bị cấm trong nhãn / tên nhóm (giữ "Lead", "KPI", "SMS", "CTV", "THCS" — R120 H0).
  * (g) H11: "Cài đặt tài khoản" (`/settings`) KHÔNG ở thanh bên; lối vào vẫn còn ở menu góc người dùng (`NavUser`).
- * F-L3b-3: Thư ký Hội đồng — máy chủ trả bản chụp + `/quota-tables` cho Quản lý / Cán bộ ⇒ hiện "Bảng chỉ tiêu năm" (23 / 7).
+ * F-L3b-3: Thư ký Hội đồng — máy chủ trả bản chụp + `/quota-tables` cho Quản lý / Cán bộ ⇒ hiện "Bảng chỉ tiêu năm" (22 / 7).
+ * Gói "Nhật ký thao tác chỉ Quản trị viên" (owner Q-NK-2 duyệt 10-12-2026): hai dòng Quản lý bỏ `/admin/audit-logs` ⇒ Quản lý
+ * 22→21, QL chưa gán 20→19, Quản lý là Thư ký 23→22. Admin giữ 51.
  * F-L3b-8: vai lạ `vai_tu_tao`, máy chủ trả cả bản kê ⇒ thấy ĐÚNG các mục ngoài `/admin…`, `/finance…`, `/dashboard` và ngoài
  *          "CTV của tôi" (chỉ Cán bộ — mảnh thứ tư của lớp đường, NỢ-1 sau L3b) (thay ca "vai lạ fail-closed" cũ — hành vi mới có
  *          chủ ý, kế hoạch §2.2 V4).
@@ -118,7 +120,7 @@ const HREF_THAY: Record<string, string[]> = {
     "/admin/deleted-items",
     "/admin/audit-logs",
   ],
-  // Quản lý có đơn vị: lớp đường giữ cả 8 mục `/admin/*` máy chủ trả (khu quản trị mở cho Quản lý — `hasAdminAccess`).
+  // Quản lý có đơn vị: lớp đường giữ cả 7 mục `/admin/*` máy chủ trả (khu quản trị mở cho Quản lý — `hasAdminAccess`).
   manager: [
     "/dashboard/officer",
     "/notifications",
@@ -141,7 +143,6 @@ const HREF_THAY: Record<string, string[]> = {
     "/admin/organization-tree",
     "/admin/users",
     "/admin/deleted-items",
-    "/admin/audit-logs",
   ],
   // Quản lý chưa gán đơn vị: máy chủ không trả "Lô duyệt giấy", "Văn bản Hội đồng".
   manager_no_unit: [
@@ -164,7 +165,6 @@ const HREF_THAY: Record<string, string[]> = {
     "/admin/organization-tree",
     "/admin/users",
     "/admin/deleted-items",
-    "/admin/audit-logs",
   ],
   // Cán bộ: máy chủ trả 8, lớp đường bỏ `/admin/collaborators`, `/admin/users` (cổng vào trang đẩy Cán bộ khỏi `/admin*`).
   officer: [
@@ -190,11 +190,14 @@ const HREF_THAY: Record<string, string[]> = {
   user: ["/notifications"],
 }
 
-/** Số mục thanh bên mỗi dòng — chép vào bàn giao (khớp buổi nghiệm thu 10-12: A 51 · QL 22 · CB 6 · KT 8 · CTV 1 · user 1). */
+/**
+ * Số mục thanh bên mỗi dòng — chép vào bàn giao (khớp buổi nghiệm thu 10-12: A 51 · QL 22 · CB 6 · KT 8 · CTV 1 · user 1; gói
+ * "Nhật ký thao tác chỉ Quản trị viên" 11-12: QL 22→21, QL chưa gán 20→19).
+ */
 const SO_MUC: Record<string, number> = {
   admin: 51,
-  manager: 22,
-  manager_no_unit: 20,
+  manager: 21,
+  manager_no_unit: 19,
   officer: 6,
   accountant: 8,
   collaborator: 1,
@@ -334,12 +337,12 @@ describe("(e) – (g) luật toàn cây", () => {
 
 // ─────────────────────────────── F-L3b-3 — Thư ký Hội đồng ───────────────────────────────
 describe("F-L3b-3 — Thư ký: máy chủ trả bản chụp + /quota-tables cho Quản lý / Cán bộ ⇒ hiện 'Bảng chỉ tiêu năm'", () => {
-  it("Quản lý là Thư ký ⇒ 23 mục, 'Bảng chỉ tiêu năm' đứng sau 'Yêu cầu mở lại'", async () => {
+  it("Quản lý là Thư ký ⇒ 22 mục, 'Bảng chỉ tiêu năm' đứng sau 'Yêu cầu mở lại'", async () => {
     const thay = await thanhBen("manager", [...hrefChup("manager"), "/quota-tables"])
     const mong = [...HREF_THAY.manager]
     mong.splice(mong.indexOf("/reopen-requests") + 1, 0, "/quota-tables")
     expect(thay).toEqual(mong)
-    expect(thay).toHaveLength(23)
+    expect(thay).toHaveLength(22)
     expect(TAT_CA.find((i) => i.href === "/quota-tables")?.label).toBe("Bảng chỉ tiêu năm")
   })
 

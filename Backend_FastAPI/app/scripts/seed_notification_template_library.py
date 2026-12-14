@@ -148,6 +148,11 @@ _INTERNAL_OVERRIDES: dict[str, dict[str, str | list[str]]] = {
         "title_template": "B\u00e1o c\u00e1o tu\u1ea7n c\u1ed9ng t\u00e1c vi\u00ean",
         "message_template": "Tu\u1ea7n $week: $new_leads lead m\u1edbi, $commissions hoa h\u1ed3ng, t\u1ed5ng thu nh\u1eadp $total_earnings.",
     },
+    # H1: same sentence as NOTIFICATION_SEED_DEFAULTS[CTV_PROPOSED] (S5 ban 3).
+    "ctv_proposed": {
+        "title_template": "C\u00f3 \u0111\u1ec1 xu\u1ea5t CTV m\u1edbi ch\u1edd duy\u1ec7t",
+        "message_template": "$proposer_label \u2014 CTV $collaborator_name (m\u00e3 $collaborator_code) \u0111ang ch\u1edd duy\u1ec7t.",
+    },
     "system_alert": {
         "title_template": "C\u1ea3nh b\u00e1o h\u1ec7 th\u1ed1ng: $severity",
         "message_template": "$message",

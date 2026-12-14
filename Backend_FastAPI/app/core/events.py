@@ -1136,15 +1136,42 @@ class SystemEvents(str, Enum):
     """
     Triggered weekly with summary stats for each CTV.
 
-    Payload Schema:
+    Payload Schema (built by ``collaborator_tasks.build_ctv_weekly_summary``):
         {
             "collaborator_id": int,
             "user_id": int,
-            "stats": dict,
+            "new_leads": int,
+            "commissions": int,
+            "total_earnings": str,
+            "week": str,            # ISO week, e.g. "2026-W50"
+            "stats": dict,          # kept for readers of the old shape
             "actor_id": int
         }
 
     Recipients: The collaborator (via user_id)
+    """
+
+    CTV_PROPOSED = "ctv_proposed"
+    """
+    Triggered after commit when a NEW collaborator is waiting for approval:
+    an officer proposed it (``POST /api/collaborators``) or it self-registered
+    on the public page (``POST /api/ctv-register``). Not fired when a manager
+    or an admin creates a collaborator (owner decision 10-12-2026, question 3).
+
+    Payload Schema (closed key set, ``EventPayload.for_ctv_proposed``):
+        {
+            "collaborator_id": int,
+            "collaborator_code": str,
+            "collaborator_name": str,
+            "unit_id": int,
+            "source": "officer_proposal" | "self_registration",
+            "proposer_label": str,
+            "actor_id": int
+        }
+
+    Recipients: the people who can approve that collaborator —
+    ``collaborator_service.collaborator_approver_ids`` (active admins + active
+    managers whose ``User.unit_id`` equals the collaborator unit). In-app only.
     """
 
     # =========================================================================

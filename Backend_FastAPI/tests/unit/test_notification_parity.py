@@ -649,3 +649,146 @@ class TestLegacyRegistrySnapshotParity:
             f"LEGACY_REGISTRY_EVENTS members missing from EVENT_GROUP_MAPPING: "
             f"{sorted(missing)}"
         )
+
+
+# =============================================================================
+# H1 (gói "Cán bộ và CTV", 10-12-2026): ``ctv_proposed`` — khoá catalog, mẫu chữ MỘT nguồn, link CTV trỏ trang có thật
+# =============================================================================
+#
+# Tầng chủ sở hữu:
+# - khoá người nhận / kênh / domain emit: ``event_catalog`` (``DeliveryLock`` + ``domain_emit``), dispatcher ĐỌC cờ ấy;
+# - chữ tin: ``NOTIFICATION_SEED_DEFAULTS`` (``sync_notification_rules._get_template`` đọc lại, không chép);
+# - link: ``event_catalog.link_strategy`` (dispatcher bỏ qua cột ``link_template`` trong CSDL).
+# Dữ liệu GIẢ: tên "Nguyễn Văn Thử", SĐT ``0900000999``.
+
+H1_MAU_CHU = "${proposer_label} — CTV ${collaborator_name} (mã ${collaborator_code}) đang chờ duyệt."
+H1_TIEU_DE = "Có đề xuất CTV mới chờ duyệt"
+#: Trang CTV / trang quản lý CTV có thật trong frontend (``app/(dashboard)/ctv``, ``app/(dashboard)/admin/collaborators``).
+H1_LINK_CTV_HOP_LE = {None, "/ctv", "/admin/collaborators"}
+
+
+def _h1_ctv_gia():
+    from types import SimpleNamespace
+
+    return SimpleNamespace(id=71, code="CTV-2026-0071", full_name="Nguyễn Văn Thử", unit_id=10,
+                           phone="0900000999", email="thu.h1@example.invalid", id_card_number="000000000999")
+
+
+class TestH1CtvProposedCatalogLock:
+
+    def test_ctv_proposed_mang_khoa_giao_va_tat_domain_emit(self):
+        from app.core.event_catalog import DeliveryLock
+
+        defn = get_event(SystemEvents.CTV_PROPOSED)
+        assert defn is not None, "thiếu mục catalog ctv_proposed"
+        assert (defn.delivery_lock, defn.domain_emit) == (
+            DeliveryLock(recipient_guard="collaborator_approvers", channels=("browser",)),
+            False,
+        )
+
+    def test_khoa_nguoi_nhan_la_resolver_mac_dinh_da_dang_ky(self):
+        from app.services.notification_resolvers import RESOLVER_REGISTRY
+
+        defn = get_event(SystemEvents.CTV_PROPOSED)
+        guard = defn.delivery_lock.recipient_guard
+        assert guard == defn.default_resolver, "lớp giao và luật mặc định phải đọc CÙNG một vị từ"
+        assert guard in RESOLVER_REGISTRY, f"resolver {guard!r} chưa đăng ký ⇒ lớp giao luôn rỗng"
+
+    def test_luat_seed_dung_dung_resolver_cua_khoa(self):
+        from app.core.notification_seed_defaults import NOTIFICATION_SEED_DEFAULTS
+        from app.services.notification_rule_loader import deserialize_resolver
+
+        seed = NOTIFICATION_SEED_DEFAULTS[SystemEvents.CTV_PROPOSED]
+        deserialize_resolver(seed["recipient_config"])  # ném ⇒ sync khi khởi động sẽ dừng backend
+        assert seed["recipient_config"]["resolver_type"] == get_event(SystemEvents.CTV_PROPOSED).delivery_lock.recipient_guard
+
+    def test_kenh_mac_dinh_nam_trong_khoa_kenh(self):
+        defn = get_event(SystemEvents.CTV_PROPOSED)
+        assert set(defn.default_channels) <= set(defn.delivery_lock.channels), defn.default_channels
+
+    def test_moi_khoa_giao_trong_catalog_la_deliverylock(self):
+        # Dispatcher chỉ tôn trọng ``DeliveryLock`` thật (isinstance) — giá trị kiểu khác sẽ bị coi như KHÔNG khoá.
+        from app.core.event_catalog import DeliveryLock
+
+        sai = [d.event.value for d in EVENT_CATALOG.values()
+               if d.delivery_lock is not None and not isinstance(d.delivery_lock, DeliveryLock)]
+        assert sai == []
+
+    def test_mau_chu_sync_doc_tu_seed(self):
+        from app.core.notification_seed_defaults import NOTIFICATION_SEED_DEFAULTS
+        from app.scripts.sync_notification_rules import _get_template
+
+        seed = NOTIFICATION_SEED_DEFAULTS[SystemEvents.CTV_PROPOSED]
+        assert (seed["title_template"], seed["message_template"]) == (H1_TIEU_DE, H1_MAU_CHU)
+        assert _get_template(get_event(SystemEvents.CTV_PROPOSED)) == (H1_TIEU_DE, H1_MAU_CHU)
+
+    def test_thu_vien_mau_cung_cau_voi_seed(self):
+        # CLAUDE.md §7: thư viện mẫu (``seed_notification_template_library._INTERNAL_OVERRIDES``) là BẢN THỨ HAI của câu chữ
+        # (cú pháp ``$x`` thay ``${x}``) ⇒ khoá bằng nhau theo KẾT QUẢ hiển thị trên cùng payload.
+        from string import Template
+        from types import SimpleNamespace
+
+        from app.core.notification_seed_defaults import NOTIFICATION_SEED_DEFAULTS
+        from app.scripts.seed_notification_template_library import _INTERNAL_OVERRIDES
+        from app.services.notification_payloads import EventPayload
+
+        seed = NOTIFICATION_SEED_DEFAULTS[SystemEvents.CTV_PROPOSED]
+        thu_vien = _INTERNAL_OVERRIDES["ctv_proposed"]
+        for nguoi in (None, SimpleNamespace(id=5, full_name="Trần Thị Cán Bộ", username="canbo_h1")):
+            payload = EventPayload.for_ctv_proposed(_h1_ctv_gia(), nguoi)
+            assert [Template(thu_vien[k]).safe_substitute(payload) for k in ("title_template", "message_template")] == [
+                Template(seed[k]).safe_substitute(payload) for k in ("title_template", "message_template")
+            ]
+
+    @pytest.mark.parametrize("nguon", ["can_bo", "tu_dang_ky"])
+    def test_chu_hien_thi_hai_nguon_khong_con_bien_va_khong_system(self, nguon):
+        from string import Template
+        from types import SimpleNamespace
+
+        from app.services.notification_payloads import CTV_SELF_REGISTRATION_LABEL, EventPayload
+
+        can_bo = SimpleNamespace(id=5, full_name="Trần Thị Cán Bộ", username="canbo_h1")
+        payload = EventPayload.for_ctv_proposed(_h1_ctv_gia(), can_bo if nguon == "can_bo" else None)
+        chu = Template(H1_MAU_CHU).safe_substitute(payload)
+        dau = "Trần Thị Cán Bộ" if nguon == "can_bo" else CTV_SELF_REGISTRATION_LABEL
+        assert chu == f"{dau} — CTV Nguyễn Văn Thử (mã CTV-2026-0071) đang chờ duyệt.", chu
+        assert "${" not in chu and "System" not in chu, chu
+
+    def test_payload_tap_khoa_dong_khop_catalog_khong_mang_lien_lac(self):
+        from app.services.notification_payloads import CTV_PROPOSED_PAYLOAD_KEYS, EventPayload
+
+        payload = EventPayload.for_ctv_proposed(_h1_ctv_gia(), None)
+        bien_catalog = {v.name for v in get_event(SystemEvents.CTV_PROPOSED).variables}
+        assert set(payload) == CTV_PROPOSED_PAYLOAD_KEYS == bien_catalog, (sorted(payload), sorted(bien_catalog))
+        lo = [v for v in ("0900000999", "thu.h1@example.invalid", "000000000999") if v in repr(payload)]
+        assert lo == [], f"payload mang liên lạc / giấy tờ của CTV: {lo}"
+
+    def test_link_tin_ctv_chi_tro_trang_co_that(self):
+        sai = {d.event.value: d.link_strategy for d in EVENT_CATALOG.values()
+               if d.category == "ctv" and d.link_strategy not in H1_LINK_CTV_HOP_LE}
+        assert sai == {}, f"link tin CTV trỏ trang không tồn tại: {sai}"
+
+    @pytest.mark.parametrize("su_kien, link", [
+        (SystemEvents.CTV_PROPOSED, "/admin/collaborators"),
+        (SystemEvents.CTV_CLAIM_SUBMITTED, "/admin/collaborators"),
+        (SystemEvents.CTV_CLAIM_APPROVED, "/ctv"),
+        (SystemEvents.CTV_CLAIM_REJECTED, "/ctv"),
+        (SystemEvents.CTV_COMMISSION_CREATED, "/ctv"),
+        (SystemEvents.CTV_ATTRIBUTION_EXPIRING, "/ctv"),
+        (SystemEvents.CTV_ATTRIBUTION_EXPIRED, "/ctv"),
+        (SystemEvents.CTV_WEEKLY_SUMMARY, "/ctv"),
+        # Owner 10-12-2026 (~22:35): "CTV được duyệt" ⇒ trang CTV; "CTV bị đình chỉ" ⇒ KHÔNG liên kết.
+        (SystemEvents.CTV_APPROVED, "/ctv"),
+        (SystemEvents.CTV_SUSPENDED, None),
+    ])
+    def test_link_tung_tin_ctv(self, su_kien, link):
+        from app.core.event_catalog import render_link
+
+        assert render_link(su_kien, {"claim_id": 3, "lead_id": 4, "collaborator_id": 5}) == link
+
+    def test_trang_dich_ton_tai_trong_frontend(self):
+        goc = Path(__file__).resolve().parents[3] / "frontend" / "src" / "app" / "(dashboard)"
+        if not goc.is_dir():
+            pytest.skip("không có mã frontend cạnh backend (container CI chỉ gắn Backend_FastAPI)")
+        thieu = [l for l in sorted(H1_LINK_CTV_HOP_LE - {None}) if not (goc / l.strip("/") / "page.tsx").is_file()]
+        assert thieu == [], f"link CTV không có trang: {thieu}"

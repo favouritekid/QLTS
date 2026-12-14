@@ -782,6 +782,9 @@ class TestUserEventsHaveDispatchCallers:
         "ctv_claim_submitted", "ctv_claim_approved", "ctv_claim_rejected",
         "ctv_approved", "ctv_suspended", "ctv_commission_created",
         "ctv_attribution_expiring", "ctv_attribution_expired", "ctv_weekly_summary",
+        # H1 (gói "Cán bộ và CTV", 10-12-2026): báo người duyệt khi có CTV chờ duyệt —
+        # dispatch từ collaborator_service._queue_ctv_proposed (event=SystemEvents.CTV_PROPOSED).
+        "ctv_proposed",
         "system_alert", "system_announcement", "user_role_changed",
         "user_deactivated", "user_profile_updated", "pipeline_config_updated",
         "officer_availability_changed", "suspicious_login",

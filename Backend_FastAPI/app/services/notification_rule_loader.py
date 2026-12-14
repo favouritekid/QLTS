@@ -26,6 +26,7 @@ from app.services.notification_resolvers import (
     AllAdminsResolver,
     AllUsersResolver,
     BaseResolver,
+    CollaboratorApproversResolver,
     CollaboratorUserResolver,
     CompositeResolver,
     FirstNonEmptyResolver,
@@ -173,6 +174,9 @@ def deserialize_resolver(config: Dict[str, Any]) -> BaseResolver:
         "all_users": AllUsersResolver,
         "specific_users": SpecificUsersResolver,
         "collaborator_user": CollaboratorUserResolver,
+        # H1: luật seed ``ctv_proposed`` mang resolver này. Quên nhận ở đây ⇒ sync khi khởi động ném (``_recipient_config_for``)
+        # ⇒ backend mới không lên — không chạy sai im lặng.
+        "collaborator_approvers": CollaboratorApproversResolver,
         "dorm_residents": DormResidentsResolver,
         "dorm_staff": DormStaffResolver,
     }

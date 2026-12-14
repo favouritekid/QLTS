@@ -753,11 +753,58 @@ class CollaboratorUserResolver(BaseResolver):
             return []
 
 
+class CollaboratorApproversResolver(BaseResolver):
+    """
+    H1 (gói "Cán bộ và CTV", 10-12-2026): những người DUYỆT ĐƯỢC một CTV.
+
+    Vị từ KHÔNG ở đây — chủ sở hữu là ``collaborator_service.collaborator_approver_ids`` (bản SQL, khoá bằng bản Python
+    ``can_approve_collaborator`` và bằng request duyệt thật). Resolver này còn là ``DeliveryLock.recipient_guard`` của
+    ``ctv_proposed``: dispatcher GIAO người nhận cuối với tập nó trả.
+
+    Expected payload keys:
+        - unit_id (int): đơn vị của CTV
+
+    Fail-closed: thiếu / sai ``unit_id`` hoặc lỗi CSDL ⇒ ``[]``. Lỗi ⇒ log ERROR qua structlog, KHÔNG kèm payload (payload
+    mang họ tên CTV) và KHÔNG kèm ``str()`` của lỗi CSDL (tham số SQL) — chỉ loại lỗi + bản tóm tắt thuộc tính.
+    """
+
+    async def resolve_users(
+        self,
+        db: AsyncSession,
+        payload: dict
+    ) -> List[int]:
+        import structlog
+
+        from app.core.log_redaction import la_loi_csdl, tom_tat_loi_csdl
+        from app.services import collaborator_service
+
+        slog = structlog.get_logger(__name__)
+        unit_id = payload.get("unit_id")
+        if isinstance(unit_id, bool) or not isinstance(unit_id, int):
+            slog.error(
+                "Collaborator approver lookup skipped: payload has no integer unit_id (fail-closed)",
+                resolver="collaborator_approvers",
+            )
+            return []
+        try:
+            return await collaborator_service.collaborator_approver_ids(db, unit_id)
+        except Exception as e:
+            slog.error(
+                "Collaborator approver lookup failed (fail-closed)",
+                resolver="collaborator_approvers",
+                unit_id=unit_id,
+                error_type=type(e).__name__,
+                error=tom_tat_loi_csdl(e) if la_loi_csdl(e) else None,
+            )
+            return []
+
+
 # Singleton instances for common resolvers (can be reused)
 lead_owner_resolver = LeadOwnerResolver()
 unit_staff_resolver = UnitStaffResolver()
 unit_managers_resolver = UnitManagersResolver()
 collaborator_user_resolver = CollaboratorUserResolver()
+collaborator_approvers_resolver = CollaboratorApproversResolver()
 dorm_residents_resolver = DormResidentsResolver()
 dorm_staff_resolver = DormStaffResolver()
 all_users_resolver = AllUsersResolver()
@@ -788,6 +835,7 @@ RESOLVER_REGISTRY = {
 
     # Collaborator resolvers
     "collaborator_user": collaborator_user_resolver,
+    "collaborator_approvers": collaborator_approvers_resolver,  # H1 — also ctv_proposed's recipient guard
 
     # Global resolvers
     "all_users": all_users_resolver,

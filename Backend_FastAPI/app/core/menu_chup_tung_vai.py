@@ -16,6 +16,9 @@ NGHIEM-THU-PHIEN-*-L2-2026-12-07.md`` + bảng B5 của kế hoạch bản 5) TR
   * "Tham số hệ thống" (``/admin/system-config``) — bỏ khỏi mọi vai trừ Admin;
   * "Văn bản Hội đồng" — hành vi không đổi.
 Số mục: Admin 52→51 · Quản lý 25→22 · Cán bộ 10→8 · Kế toán 13→10 · CTV 2→1 · user 2→1.
+Gói "Nhật ký thao tác chỉ Quản trị viên" (owner Q-NK-1 = A, Q-NK-2 duyệt 10-12-2026): ba route ``/api/admin/audit-logs*`` về
+``require_admin`` ⇒ bỏ "Nhật ký thao tác" (``/admin/audit-logs``) khỏi HAI dòng Quản lý: Quản lý 22→21 · Quản lý chưa gán đơn vị
+20→19 (Quản lý là Thư ký 23→22). Admin giữ 51; vai khác không đổi. Mục cũng vào bảng cấm của Quản lý (``menu_bi_cam_theo_vai``).
 Mức tin của từng dòng (ghi đủ ở bàn giao L3a): CTV, user, Cán bộ — danh sách ``href`` đo ĐỦ ở nghiệm thu (``hrefs`` / nhãn
 thanh bên + mục ẩn đã biết). Kế toán, Quản lý — đo SỐ mục + mục ẩn + nhãn thanh bên; nhãn đổi ra ``href`` theo ``navigation.ts``.
 Admin — đo SỐ (52) + mục ẩn; danh sách = bản kê trừ mục Admin không thấy theo thiết kế. "Quản lý chưa gán đơn vị" — KHÔNG có
@@ -113,7 +116,6 @@ MENU_SNAPSHOT_BY_ROLE: Dict[str, Dict[str, str]] = {
         "/admin/organization-tree": "cây tổ chức",
         "/admin/users": "người dùng (phạm vi đơn vị)",
         "/admin/deleted-items": "mục đã xoá",
-        "/admin/audit-logs": "nhật ký kiểm toán",
     },
     # [SUY từ mã, CHỜ OWNER XÁC NHẬN] — dòng "manager" TRỪ hai mục có cổng đòi đơn vị: lô duyệt giấy
     # (``require_bulk_verify_reviewer``) và văn bản Hội đồng (``get_council_document_scope``). Cổng phạm vi bảng điều khiển trả
@@ -138,7 +140,6 @@ MENU_SNAPSHOT_BY_ROLE: Dict[str, Dict[str, str]] = {
         "/admin/organization-tree": "cây tổ chức",
         "/admin/users": "người dùng",
         "/admin/deleted-items": "mục đã xoá",
-        "/admin/audit-logs": "nhật ký kiểm toán",
     },
     "officer": {
         "/dashboard/officer": "hiệu suất tuyển sinh (cá nhân)",
