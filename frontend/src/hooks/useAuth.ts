@@ -24,7 +24,7 @@ import type {
   UserUpdateProfile,
 } from "@/types/api.types";
 import React, { useEffect } from "react";
-import axios, { AxiosError } from "axios";
+import { AxiosError } from "axios";
 import { triggerBannerCheck, triggerSuspiciousLoginBanner } from "@/components/layouts/SecurityBanner";
 import { adminUsersKeys } from "@/hooks/useAdminUsers";
 import { isValidRedirect, buildLoginRedirect } from "@/lib/auth/login-redirect";
@@ -568,9 +568,6 @@ export function useAuth(options?: UseAuthOptions) {
   const isUserErrorTransient = isUserError && isSessionKeptAliveError(userError);
 
   useEffect(() => {
-    // Việc 1 bước 7 (LO8): request bị CHÍNH tab huỷ (cờ chặn bật — đăng xuất đang chờ xác nhận, đang chuyển trang) không phải lỗi
-    // tải người dùng: không báo gì.
-    if (isUserError && userError && axios.isCancel(userError)) return;
     if (isUserError && userError) {
       console.warn("[useAuth] Failed to fetch current user:", userError.response?.status, userError.message);
       // Điểm quyết định logout THỨ HAI (ngoài interceptor). Khi interceptor đã
