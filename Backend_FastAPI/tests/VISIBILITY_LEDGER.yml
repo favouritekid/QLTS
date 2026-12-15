@@ -44,3 +44,15 @@
     - tests/services/test_mfa.py::TestMfaRateLimiting::test_mfa_attempts_tracked_in_redis
     - tests/services/test_mfa.py::TestMixedAbuseScenarios::test_e2_cycling_login_mfa_fail_cumulative_lockout
     - tests/services/test_mfa.py::TestMfaSetupEdgeCases::test_f4_regenerate_backup_codes_invalidates_old
+
+- path: tests/services/test_auth_coverage_gaps.py
+  status: nightly-only
+  reason: >-
+    Gói socket việc 1 (15-12-2026, S4): POST /api/auth/change-password thôi xoá cookie phiên trong phản hồi, nên ca
+    TestChangePasswordCookieClearing (đòi phản hồi XOÁ access_token) phải ĐẢO CHIỀU thành
+    test_change_password_does_not_clear_cookies — không đảo thì nightly đỏ. Tệp vốn đứng ngoài mọi tier (chỉ nightly
+    thu thập). Bất biến mới được canh TRỌN ở PR gate bằng ca BE1
+    tests/services/test_auth.py::TestPasswordChange::test_change_password_response_sets_no_session_cookie (lát 2d);
+    lượt viết mã máy chủ không được chạy pytest để chứng minh cả tệp xanh trước khi nâng lên whole-file và không
+    được sửa .github/. Chạy xanh trọn tệp rồi thì đưa vào một lát PR và xoá mục này.
+  blob: be77c2766f31990ddfe4048b7bb399a9acf0cda8
