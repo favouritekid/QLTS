@@ -106,7 +106,12 @@ export function rememberShownUserFromStore(): void {
 }
 
 export function isSessionSwitchPending(): boolean {
-  return current().pending;
+  if (typeof window === "undefined") return false;
+  try {
+    return window.sessionStorage.getItem(SHOWN_USER_KEY) !== null;
+  } catch {
+    return false;
+  }
 }
 
 function subscribe(listener: () => void): () => void {
