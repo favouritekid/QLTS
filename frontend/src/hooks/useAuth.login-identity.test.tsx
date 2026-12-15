@@ -93,6 +93,26 @@ describe("R42 — kiểm danh tính sau đăng nhập", () => {
     expect(useAuthStore.getState().user).toBeNull();
   });
 
+  // Codex rà mã việc 1 (ngoài tiêu chí, thay X306): lệch danh tính ghi dấu "người đang hiện" = người VỪA đăng nhập
+  // (`login-exchange.ts` `rememberShownUser(userId)`) TRƯỚC lần dọn. Thiếu dòng ấy, lần dọn thấy kho rỗng và ghi "?": tài liệu
+  // sau vẫn ở chế độ chuyển nhưng Hồ sơ không còn biết người cũ để báo "đã chuyển tài khoản".
+  it.each([
+    ["mật khẩu", (r: ReturnType<typeof useAuth>) => r.login({ username: "officer1", password: "x" })],
+    ["xác minh MFA", (r: ReturnType<typeof useAuth>) => r.verifyMfa({ mfa_token: "tok", code: "123456" })],
+  ])("%s: `/users/me` là NGƯỜI KHÁC ⇒ dấu qlts_shown_user = id người vừa đăng nhập (không phải '?')", async (_ten, guiDangNhap) => {
+    apiPost.mockResolvedValue({ data: { user: nguoiA } });
+    apiGet.mockResolvedValue({ data: { ...nguoiA, id: 99, username: "khac" } });
+    // Điều kiện của ca: chưa có dấu nào (kho rỗng ⇒ lần dọn tự nó chỉ ghi được "?").
+    expect(window.sessionStorage.getItem("qlts_shown_user")).toBeNull();
+
+    const { result } = renderHook(() => useAuth(), { wrapper });
+    guiDangNhap(result.current);
+
+    await waitFor(() => expect(window.location.href).not.toBe(""));
+    expect(window.location.href).toContain("reason=session_mismatch");
+    expect(window.sessionStorage.getItem("qlts_shown_user")).toBe(String(nguoiA.id));
+  });
+
   it("không kiểm được danh tính (`/users/me` hỏng) ⇒ đăng nhập coi như hỏng, KHÔNG xoá cookie", async () => {
     apiPost.mockResolvedValue({ data: { user: nguoiA } });
     apiGet.mockRejectedValue({ isAxiosError: true, response: { status: 503 } });
