@@ -361,14 +361,13 @@ async function handleLoginPage(request: NextRequest): Promise<NextResponse> {
   headers.delete(SESSION_CHECK_HEADER);
   const showLoginForm = () => NextResponse.next({ request: { headers } });
 
-  if (isReauth) return showLoginForm();
-
   const accessToken = request.cookies.get("access_token")?.value;
   if (!accessToken || !usableAccessToken(accessToken)) return showLoginForm();
 
   if (isPrefetchRequest(request)) return prefetchNoStore();
 
   const verdict = await checkSessionWithBackend(request, accessToken);
+  if (isReauth) return showLoginForm();
 
   if (verdict === "alive") {
     const destination = forceLogin
