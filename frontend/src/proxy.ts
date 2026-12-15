@@ -370,7 +370,7 @@ async function handleLoginPage(request: NextRequest): Promise<NextResponse> {
 
   const verdict = await checkSessionWithBackend(request, accessToken);
 
-  if (verdict === "alive") {
+  if (["alive", "unconfirmed"].includes(verdict)) {
     const destination = forceLogin
       ? FORCE_LOGIN_ALIVE_PATH
       : homePathForRole(decodeJWT(accessToken)?.role);
