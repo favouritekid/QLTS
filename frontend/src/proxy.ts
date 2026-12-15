@@ -326,7 +326,7 @@ async function checkSessionWithBackend(
   })();
 
   try {
-    return await Promise.race([ask, deadline]);
+    return await Promise.race([ask, deadline.then(() => ask)]);
   } finally {
     clearTimeout(timer);
   }
