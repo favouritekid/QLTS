@@ -24,6 +24,7 @@ import {
   setApiLoggedOut,
 } from "@/lib/api/session-flags";
 import { useAuthStore } from "@/lib/stores/auth.store";
+import { rememberShownUserFromStore } from "@/lib/auth/session-switch-notice";
 
 export function clearClientAuthState(): void {
   if (typeof window === "undefined") return;
@@ -35,6 +36,11 @@ export function clearClientAuthState(): void {
   // kiểm phiên, lần gửi lại sau refresh) tới muộn sẽ bị bỏ qua, kể cả khi một
   // lần đăng nhập mới đã tắt cờ chặn ở trên.
   bumpAuthGeneration();
+
+  // Việc 1 lượt 2 (I16): ghi dấu "người đang hiện" TRƯỚC khi kho rỗng — trang kế tiếp (có thể là trang chủ của một phiên
+  // KHÁC còn sống, vì lớp đầu web không xoá cookie) không tin người trong kho chung và báo nếu đã chuyển tài khoản.
+  // Không bao giờ ném.
+  rememberShownUserFromStore();
 
   try {
     useAuthStore.getState().logout();

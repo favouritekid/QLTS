@@ -96,8 +96,9 @@ export function DashboardLayout({
 
   // ✅ SECURITY FIX: Removed client-side auth guard.
   // Authentication is enforced by:
-  //   1. Server Component fetches via ``lib/api/server.ts:174-176`` which
-  //      redirect to ``/login?force_login=true`` on 401 (the primary gate)
+  //   1. Server Component fetches via ``lib/api/server.ts`` which redirect
+  //      to the session-refresh page on 401 (the primary gate; việc 1: no
+  //      layer deletes cookies — ``/login?force_login=true`` is a session check)
   //   2. Axios interceptor in ``lib/api/client.ts:259`` which clears auth
   //      store + redirects to /login on 401 for client-side requests
   // (Earlier comment said "server-side middleware" — there is no

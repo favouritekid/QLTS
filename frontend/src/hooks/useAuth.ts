@@ -31,6 +31,13 @@ import { isValidRedirect, buildLoginRedirect } from "@/lib/auth/login-redirect";
 import { FORCED_PASSWORD_CHANGE_URL } from "@/lib/auth/forced-password-change";
 import { homePathForRole } from "@/lib/auth/home-path";
 import { AUTH_ME_QUERY_KEY, pickSessionUser } from "@/lib/auth/session-user";
+import { useSessionSwitchPending } from "@/lib/auth/session-switch-notice";
+import {
+  kickSessionRestoreOnce,
+  needsSessionRestore,
+  restoreAuthenticatedFromServer,
+} from "@/lib/auth/restore-session";
+import { RELOGIN_DELAY_MS } from "@/lib/auth/secure-account-outcome";
 
 /**
  * Đích sau đăng nhập thành công — MỘT nguồn cho login và verify-mfa.
@@ -60,6 +67,23 @@ async function fetchCurrentUser(): Promise<unknown> {
   return data;
 }
 
+/**
+ * `queryFn` của `["auth","me"]` — MỘT hàm cho observer lẫn lượt kích ĐC1 (việc 1 lượt 2, W4.3): sau mỗi phản hồi, thử khôi
+ * phục trạng thái đăng nhập bằng dấu phiên trên CHÍNH request này (`restoreAuthenticatedFromServer` tự từ chối ngoài chế độ
+ * chuyển phiên, khi đã đăng nhập, khi không chứng minh được cùng phiên hoặc danh tính lệch).
+ */
+async function fetchMeAndRestore(): Promise<User> {
+  const response = await api.get<MeResponse>(API_ENDPOINTS.USERS.ME);
+  const data = response.data;
+  // React Query v5 requires queryFn to never return undefined
+  if (data === undefined) throw new Error("No user data returned");
+  restoreAuthenticatedFromServer(data, response.config);
+  return data;
+}
+
+const AUTH_ME_STALE_MS = 5 * 60 * 1000;
+const AUTH_ME_GC_MS = 15 * 60 * 1000;
+
 export interface UseAuthOptions {
   initialData?: User;
 }
@@ -72,6 +96,8 @@ export function useAuth(options?: UseAuthOptions) {
   const userFromStore = useAuthStore(s => s.user);
   const isAuthenticated = useAuthStore(s => s.isAuthenticated);
   const setAuth = useAuthStore(s => s.setAuth);
+  // Việc 1 lượt 2 (I18): chế độ chuyển phiên — không tin người trong kho chung, hỏi `/users/me` cả khi kho nói "chưa đăng nhập".
+  const switchPending = useSessionSwitchPending();
   // Không giữ selector `logout` nữa: mọi lối thoát phiên đi qua
   // `clearClientAuthState()` để cờ chặn request và store luôn đổi cùng nhau.
 
@@ -243,21 +269,34 @@ export function useAuth(options?: UseAuthOptions) {
     AxiosError<ApiErrorResponse>
   >({
     queryKey: AUTH_ME_QUERY_KEY,
-    queryFn: async () => {
-      // ✅ SECURITY FIX: Token is in httpOnly cookie, no need to check localStorage
-      const { data } = await api.get<MeResponse>(API_ENDPOINTS.USERS.ME);
-      // React Query v5 requires queryFn to never return undefined
-      if (data === undefined) throw new Error("No user data returned");
-      return data;
-    },
-    enabled: isAuthenticated, // Only check if user is marked as authenticated
+    // ✅ SECURITY FIX: Token is in httpOnly cookie, no need to check localStorage
+    queryFn: fetchMeAndRestore,
+    // Kho nói đã đăng nhập — HOẶC tài liệu ở chế độ chuyển phiên (kho chung có thể đã bị lần dọn trước lưu rỗng trong khi
+    // cookie của một phiên vẫn sống; W4.3).
+    enabled: isAuthenticated || switchPending,
     initialData: options?.initialData, // ✅ PHASE 1 - WEEK 3 - DAY 2: SSR support
-    staleTime: 5 * 60 * 1000,
-    gcTime: 15 * 60 * 1000,
+    staleTime: AUTH_ME_STALE_MS,
+    gcTime: AUTH_ME_GC_MS,
     retry: 1,
     refetchOnWindowFocus: true,
     refetchOnMount: true,
   });
+
+  // ĐC1 (owner): chế độ chuyển + chưa đăng nhập + cờ chặn tắt ⇒ kích ĐÚNG MỘT lượt `/users/me` mang dấu phiên cho cả tài liệu,
+  // BẤT KỂ bộ đệm (`initialData` của Hồ sơ làm truy vấn "tươi" ⇒ observer không tự gọi). Chốt ở cấp mô-đun
+  // (`kickSessionRestoreOnce`) vì `useAuth` có nhiều instance; `fetchQuery` gộp với lượt đang bay của observer.
+  useEffect(() => {
+    if (!needsSessionRestore()) return;
+    kickSessionRestoreOnce(() =>
+      queryClient.fetchQuery({
+        queryKey: AUTH_ME_QUERY_KEY,
+        queryFn: fetchMeAndRestore,
+        staleTime: 0,
+        gcTime: AUTH_ME_GC_MS,
+        retry: 1,
+      }),
+    );
+  }, [queryClient, switchPending, isAuthenticated]);
 
   const registerMutation = useMutation<
     User, // Backend /register trả về User object
@@ -397,8 +436,9 @@ export function useAuth(options?: UseAuthOptions) {
       clearClientAuthState();
       // 4c. Dọn dẹp cache (React Query)
       queryClient.clear();
-      // 4d. Chuyển hướng
-      router.push("/login");
+      // 4d. Việc 1 lượt 2 (CP): máy chủ đã thu hồi mọi phiên và xoá cookie ⇒ TẢI TÀI LIỆU MỚI `/login` sau đúng quãng chờ của
+      // hai màn Bảo mật (người dùng kịp đọc câu báo). Không `router.push`: cờ chặn request sống trên `window`.
+      setTimeout(() => window.location.assign("/login"), RELOGIN_DELAY_MS);
     },
     onError: (error, _variables, context) => {
       // Việc 1 bước 6 (V5 / I17): 409 của PHIÊN CŨ (tab khác đã đăng nhập trong lúc request bay) KHÔNG được dọn phiên mới.
@@ -588,7 +628,8 @@ export function useAuth(options?: UseAuthOptions) {
 
   return {
     // MỘT luật "ai đang đăng nhập" (`pickSessionUser`) — hook nhẹ `useSessionUser` (menu, ba cờ, năm) gọi cùng hàm.
-    user: pickSessionUser(currentUser, userFromStore),
+    // Chế độ chuyển phiên ⇒ chỉ `/users/me` (việc 1 lượt 2, I18).
+    user: pickSessionUser(currentUser, userFromStore, !switchPending),
     // ✅ SECURITY FIX: No longer check token from localStorage.
     // Ngoại lệ `isUserErrorTransient`: phiên vẫn sống, chỉ là refresh tạm thời
     // hỏng — trả false ở đây sẽ mâu thuẫn với chính quyết định giữ phiên.

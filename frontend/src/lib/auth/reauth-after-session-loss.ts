@@ -11,8 +11,9 @@
  * `refresh_token`, KHÔNG `force_login`. Lý do: `get_current_user`
  * (`Backend_FastAPI/app/core/deps.py`, nhánh đối chiếu session DB fail-closed
  * ~`:412`) biến cả lỗi DB tạm thời thành CÙNG một 401 `INVALID_TOKEN`, nên 401
- * sau gửi lại chưa chứng minh phiên chết; `force_login` ở đây là xoá phiên 30
- * ngày của mọi người mỗi lần DB chập. (Đường kiểm phiên sau cắt realtime thì
+ * sau gửi lại chưa chứng minh phiên chết. (Trước việc 1, `force_login` ở đây là
+ * xoá phiên 30 ngày của mọi người mỗi lần DB chập; nay lớp đầu web không xoá
+ * cookie nào nhưng phân loại giữ nguyên.) (Đường kiểm phiên sau cắt realtime thì
  * owner chọn `force_login` — R18 — và nó tự xử lý, không đi qua hàm này.)
  *
  * Chỉ chạy MỘT lần: `clearClientAuthState()` bật cờ chặn request, và lần gọi

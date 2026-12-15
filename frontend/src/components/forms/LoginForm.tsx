@@ -21,6 +21,7 @@ import { Input } from "@/components/ui/input";
 import { useAuth } from "@/hooks/useAuth";
 import { useCountdown } from "@/hooks/useCountdown";
 import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state";
+import { endSessionSwitch } from "@/lib/auth/session-switch-notice";
 import { isAuthStateUnavailable } from "@/lib/api/error-codes";
 import { noteSessionTransition } from "@/lib/api/refresh";
 import type { ClearTrigger } from "@/lib/api/refresh-coordination/lifecycle";
@@ -162,6 +163,9 @@ export function LoginForm() {
       query.get("reauth") === "true" ? "reauth" : "client-state-only";
 
     clearClientAuthState();
+    // Việc 1 lượt 2 (I16): trang đăng nhập KẾT THÚC chế độ chuyển phiên — người dùng sắp tự đăng nhập, không còn "người cũ"
+    // nào cần tránh; dấu vừa được lần dọn trên ghi lại cũng bị xoá. TRƯỚC khi `LoginFormInner` (nơi gọi `useAuth`) mount.
+    endSessionSwitch();
 
     // Rule này cảnh báo cascading render — ở đây render thứ hai chính là MỤC
     // ĐÍCH, không phải tác dụng phụ: pass đầu cố ý không mount `LoginFormInner`

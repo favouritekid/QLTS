@@ -254,8 +254,9 @@ async function serverFetch<T>(
   if (!response.ok) {
     // 401 Unauthorized — nhưng KHÔNG kết luận phiên đã chết.
     //
-    // `force_login` xoá sạch cả `refresh_token`, tức biến một access token hết
-    // hạn 15 phút thành mất phiên 30 ngày. Server Component không có cách nào
+    // (Trước việc 1, `force_login` xoá sạch cả `refresh_token`, tức biến một
+    // access token hết hạn 15 phút thành mất phiên 30 ngày; nay lớp đầu web không
+    // xoá cookie nào.) Server Component không có cách nào
     // phân biệt hai thứ đó, nên nó phải chuyển sang trang cứu phiên và để
     // client hỏi backend — `source=server_401` báo cho proxy biết đừng shortcut
     // (server vừa từ chối thật, bằng chứng "token còn hạn" ở đó vô nghĩa).

@@ -27,6 +27,9 @@ import { pipelineKeys } from "@/hooks/usePipeline";
 import { resolveSafeUrl } from "@/lib/utils";
 import { bumpSuspiciousLoginBanner } from "@/components/layouts/SecurityBanner";
 import { useProactiveTokenRefresh } from "@/hooks/useProactiveTokenRefresh";
+import { AUTH_ME_QUERY_KEY, pickSessionUser } from "@/lib/auth/session-user";
+import { isSessionSwitchPending } from "@/lib/auth/session-switch-notice";
+import type { User } from "@/types/api.types";
 import type { SuspiciousLoginSocketPayload } from "@/types/api.types";
 import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state";
 import { buildLoginRedirect } from "@/lib/auth/login-redirect";
@@ -46,18 +49,17 @@ export const USER_DEACTIVATED_REDIRECT_DELAY_MS = 3000;
  *     Trước đây handler chỉ gọi `store.logout()`: store trống nhưng cờ
  *     `apiLoggedOut` vẫn tắt, nên trong quãng chờ toast mọi request (kể cả
  *     refresh chủ động) vẫn đi bằng cookie của phiên vừa bị thu hồi.
- *  2. Điều hướng `/login?force_login=true` — KHÔNG phải `/login` trần. Phiên
- *     bị thu hồi ở backend nhưng cookie `access_token` có thể còn hạn tới 15
- *     phút; `/login` trần để proxy thấy cookie đó và đẩy người dùng ngược về
- *     dashboard (đúng triệu chứng F127). Nhánh `force_login` của proxy mới là
- *     nơi xoá cookie.
+ *  2. Điều hướng `/login?force_login=true` — trang KIỂM PHIÊN của lớp đầu web
+ *     (việc 1: lớp đầu web không xoá cookie nào). Phiên bị thu hồi ⇒ máy chủ
+ *     trả 401 ⇒ ô đăng nhập; tab khác đã đăng nhập một phiên còn sống ⇒ trang
+ *     chủ theo vai của phiên ấy (giao diện ở chế độ chuyển phiên — bước 1 đã
+ *     ghi dấu "người đang hiện", `lib/auth/session-switch-notice.ts`).
  *
  * Giữ trễ để người dùng kịp đọc toast là an toàn: từ bước 1, cờ `apiLoggedOut`
  * đã chặn mọi request và refresh.
  *
  * CHỈ dùng khi phiên đã chết THẬT (backend chủ động thu hồi). Lỗi tạm thời
- * (mạng, Redis chập) không được đi lối này — `force_login` xoá cả refresh
- * token 30 ngày.
+ * (mạng, Redis chập) không được đi lối này.
  */
 function logoutRevokedSession(delayMs = FORCE_LOGOUT_REDIRECT_DELAY_MS): void {
   clearClientAuthState();
@@ -351,6 +353,15 @@ export function SocketHandler() {
     }
 
     console.log("[SocketHandler] ✅ Registering event listeners (service registry)");
+
+    // Việc 1 lượt 2 (I18): "ai đang đăng nhập" đọc ĐÚNG lúc có sự kiện, theo CÙNG luật với giao diện (`pickSessionUser`) —
+    // trong chế độ chuyển phiên người trong kho chung (người CŨ) không được dùng, chỉ `/users/me` trong bộ đệm.
+    const sessionUserId = (): number | undefined =>
+      pickSessionUser(
+        queryClient.getQueryData<User>(AUTH_ME_QUERY_KEY),
+        useAuthStore.getState().user,
+        !isSessionSwitchPending(),
+      )?.id;
 
     // P2/P3 (2026-05-22) — opt-in payload logging. PII (name/phone/email),
     // status, officer_id... có thể appear trong payload nên KHÔNG log
@@ -1156,9 +1167,10 @@ export function SocketHandler() {
     }) => {
       // ✅ FIX: Only show toast if current user is the target officer
       // Domain events broadcast to all clients, but reminders are per-user
-      if (data.officer_id !== user?.id) {
+      const currentUserId = sessionUserId();
+      if (data.officer_id !== currentUserId) {
         console.log(
-          `[SocketHandler] consultation_reminder → skipping (for officer ${data.officer_id}, not current user ${user?.id})`
+          `[SocketHandler] consultation_reminder → skipping (for officer ${data.officer_id}, not current user ${currentUserId})`
         );
         return;
       }
@@ -1219,8 +1231,8 @@ export function SocketHandler() {
       //
       // Phép lọc phải đứng TRƯỚC toast và trước `logoutRevokedSession()`:
       // đặt nó sau bước dọn state là admin đã mất phiên trước khi được hỏi.
-      // Đọc user từ store tại THỜI ĐIỂM nhận sự kiện, không từ closure.
-      const currentUserId = useAuthStore.getState().user?.id;
+      // Đọc người dùng tại THỜI ĐIỂM nhận sự kiện, không từ closure (luật `pickSessionUser`, xem `sessionUserId`).
+      const currentUserId = sessionUserId();
       if (currentUserId == null || data.user_id !== currentUserId) {
         console.log("[SocketHandler] user_deactivated cho tài khoản khác → giữ phiên");
         return;
@@ -1244,7 +1256,7 @@ export function SocketHandler() {
       timestamp: string;
     }) => {
       console.log("[SocketHandler] session_updated → invalidating sessions (silent sync)");
-      if (data.user_id === user?.id) {
+      if (data.user_id === sessionUserId()) {
         queryClient.invalidateQueries({ queryKey: ["sessions", "list"] });
       }
     };

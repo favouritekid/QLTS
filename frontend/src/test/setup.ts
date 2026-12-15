@@ -39,6 +39,22 @@ afterEach(async () => {
   }
 })
 
+// Việc 1 lượt 2: chế độ chuyển phiên (`lib/auth/session-switch-notice.ts`) sống ở CẤP MÔ-ĐUN + `sessionStorage`, mà mọi lối
+// dọn phiên (`clearClientAuthState`) đều bật nó ⇒ không dọn thì nó rò sang ca sau CÙNG tệp (vd. ca "chính người bị khoá" của
+// `SocketHandler` thấy kho bị bỏ qua và đỏ giả). Nạp ĐỘNG trong hook (không import tĩnh ở đây): import tĩnh nạp mô-đun trước khi
+// `vi.mock` của tệp test có hiệu lực ⇒ mô-đun giữ kho THẬT trong khi tệp đã giả kho. Tệp giả chính mô-đun này ⇒ bỏ qua.
+// Chốt "kích một lượt" của `lib/auth/restore-session.ts` KHÔNG dọn ở đây (nạp nó là nạp cả `lib/api/client.ts`); nó chỉ chạy
+// trong chế độ chuyển, và các tệp đo nó nạp lại mô-đun mỗi ca.
+afterEach(async () => {
+  if (typeof window === 'undefined') return
+  try {
+    const notice = await import('@/lib/auth/session-switch-notice')
+    notice._resetSessionSwitchForTests()
+  } catch {
+    // mô-đun bị giả / không có hàm dọn: không có gì để dọn
+  }
+})
+
 // Clean up after all tests are done
 afterAll(() => {
   server.close()

@@ -13,6 +13,7 @@ import {
 import { Button } from "@/components/ui/button"; // Import Button
 import { useAuth } from "@/hooks/useAuth";
 import { useHasMounted } from "@/hooks/useHasMounted";
+import { useSessionSwitchPending } from "@/lib/auth/session-switch-notice";
 import { LogOut, Settings, User as UserIcon, ChevronsUpDown } from "lucide-react";
 import Link from "next/link";
 import { cn, getAvatarUrl } from "@/lib/utils";
@@ -29,8 +30,11 @@ export function NavUser({ isCollapsed }: { isCollapsed: boolean }) {
   // react-query quyết định và khác nhau giữa server với client.
   const hasMounted = useHasMounted();
   const user = hasMounted ? persistedUser : null;
+  // Việc 1 lượt 2 (I18): chế độ chuyển phiên — `useAuth().user` đã bỏ người trong kho chung; chưa có `/users/me` thì giữ
+  // khung chờ (không có lúc nào hiện người cũ, cũng không hiện "??" như một người lạ).
+  const switchPending = useSessionSwitchPending();
 
-  if (!hasMounted || (isLoading && !user)) {
+  if (!hasMounted || (!user && (isLoading || switchPending))) {
     return (
       <div className="flex items-center gap-2 px-3 py-2">
         <div className="bg-muted h-8 w-8 animate-pulse rounded-full" />

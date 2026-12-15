@@ -35,7 +35,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/common/EmptyState";
 import { API_ENDPOINTS } from "@/lib/api/endpoints";
 import { api } from "@/lib/api/client";
-import { secureAccountOutcome } from "@/lib/auth/secure-account-outcome";
+import { leaveAfterSecureAccount, secureAccountOutcome } from "@/lib/auth/secure-account-outcome";
 import type {
   LoginHistoryItem,
   LoginHistoryResponse,
@@ -295,7 +295,7 @@ export function LoginHistoryClient() {
       if (next.kind === "relogin") {
         // Mọi phiên (kể cả phiên này) đã bị thu hồi, cookie đã xoá: KHÔNG refetch
         // (chỉ ra 401), tải trang đầy đủ tới login để dọn state client.
-        setTimeout(() => window.location.assign(next.url), 2000);
+        leaveAfterSecureAccount(next);
         return;
       }
       // F131: cờ đã bật ⇒ `loginHistory` giờ chỉ ra 403; chỉ làm mới
