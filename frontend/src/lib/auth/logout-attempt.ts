@@ -25,7 +25,6 @@ import { isStaleSessionRequestError, noteSessionTransition } from "@/lib/api/ref
 import { isStaleSessionStamp, provesSameSession, type SessionStamp } from "@/lib/api/session-flags";
 
 import { buildLoginRedirect } from "./login-redirect";
-import { goToSessionRefresh } from "./session-refresh-url";
 
 export const LOGOUT_NOT_CONFIRMED_MESSAGE = "Chưa xác nhận được việc đăng xuất. Vui lòng thử lại.";
 
@@ -111,15 +110,11 @@ export async function attemptLogout(stamp: SessionStamp): Promise<void> {
 
 /** Nút "Thử lại" của hộp thoại. */
 export function retryLogout(): void {
-  const { stamp, kind, sending } = useLogoutRetry.getState();
+  const { stamp, sending } = useLogoutRetry.getState();
   if (sending) return;
   // Cổng ĐẦU cho cả hai loại (W3.3): không chứng minh được cùng phiên ⇒ không gửi, không sang trang làm mới.
   if (stamp === null || !provesSameSession(stamp)) {
     void leaveForSessionCheck();
-    return;
-  }
-  if (kind === "reload-via-session-refresh") {
-    goToSessionRefresh(window.location.pathname + window.location.search, { requireNewCsrf: true });
     return;
   }
   useLogoutRetry.setState({ sending: true });
