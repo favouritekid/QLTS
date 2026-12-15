@@ -384,7 +384,9 @@ async function handleLoginPage(request: NextRequest): Promise<NextResponse> {
     return response;
   }
 
-  return showLoginForm();
+  const formResponse = showLoginForm();
+  if (forceLogin) formResponse.cookies.delete({ name: "refresh_token", path: "/api" });
+  return formResponse;
 }
 
 export async function proxy(request: NextRequest) {
