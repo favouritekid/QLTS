@@ -5,7 +5,7 @@ import { useEffect } from "react";
 import { toast } from "sonner";
 
 import { useAuth } from "@/hooks/useAuth";
-import { takeShownUserMark } from "@/lib/auth/session-switch-notice";
+import { SHOWN_USER_KEY } from "@/lib/auth/session-switch-notice";
 import { EditProfileForm } from "@/components/forms/EditProfileForm";
 import { PageContainer } from "@/components/layouts/PageContainer";
 import { PageHeader } from "@/components/layouts/PageHeader";
@@ -24,7 +24,13 @@ export function ProfileClient({ initialUser }: ProfileClientProps) {
   // trang này (`initialUser`) khác người ấy ⇒ báo đúng MỘT lần (dấu bị lấy đi; tải lại không báo lại).
   const initialUserId = initialUser?.id;
   useEffect(() => {
-    const previousId = takeShownUserMark();
+    let raw: string | null = null;
+    try {
+      raw = window.sessionStorage.getItem(SHOWN_USER_KEY);
+    } catch {
+      raw = null;
+    }
+    const previousId = raw !== null && /^\d+$/.test(raw) ? Number(raw) : null;
     if (previousId !== null && previousId !== initialUserId) {
       toast.info("Phiên đăng nhập đã chuyển sang tài khoản khác.");
     }
