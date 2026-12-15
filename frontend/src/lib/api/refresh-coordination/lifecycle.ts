@@ -59,6 +59,7 @@ export type ClearTrigger =
   | "login-success"
   /** Backend xác nhận logout — phiên chết hẳn phía server. */
   | "logout-success"
+  | "force-login-cookies-cleared"
   // Việc 1, lượt 1: lối thứ ba cũ `force-login-cookies-cleared` đã BỎ — lớp đầu
   // web không còn xoá cookie nào, nên `/login?force_login=true` không còn là
   // bằng chứng cookie refresh đã mất (`LoginForm` nay báo `client-state-only`).
@@ -80,6 +81,7 @@ export type ClearTrigger =
 export const CLEARING_TRIGGERS: ReadonlySet<ClearTrigger> = new Set<ClearTrigger>([
   "login-success",
   "logout-success",
+  "force-login-cookies-cleared",
 ]);
 
 /**
