@@ -3836,6 +3836,13 @@ async def test_f108s_unacked_revoke_all_unconfirmed_http_unchanged(
 # `access`, và cookie refresh có chữ ký hợp lệ trỏ ĐÚNG phiên mà token ấy cưỡi
 # (`jti` cookie == `r_jti` token) — quyền sở hữu vẫn do
 # `get_by_refresh_jti_and_user` quyết. Mỗi ca phá MỘT bất biến.
+#
+# Mở rộng 15-12-2026 (UR1-1, owner chốt kể cả (d)): access token KHÔNG chứng minh
+# được phiên (thiếu / không giải mã được / thiếu trường, sai loại / hết hạn mà
+# cookie trỏ phiên KHÁC) thì không còn là 401 ngay: xét RIÊNG cookie refresh, ứng
+# viên DUY NHẤT là phiên của chính cookie. Ba ca F62 cũ đổi theo (ghi ở từng ca):
+# "hết hạn + cookie phiên khác", "sai chữ ký", "token loại refresh ở chỗ access".
+# Điều chúng canh vẫn giữ: token không chứng minh được thì phiên nó trỏ CÒN SỐNG.
 # -----------------------------------------------------------------------------
 
 
@@ -3908,48 +3915,72 @@ async def test_f62_expired_access_without_refresh_cookie_401(client, regular_use
 
 
 @pytest.mark.asyncio
-async def test_f62_expired_access_with_other_session_cookie_401(client, regular_user_in_db):
-    """Access hết hạn của phiên 1 + cookie refresh của phiên 2 (cùng user) ⇒ 401, KHÔNG phiên nào bị thu hồi.
+async def test_f62_expired_access_with_other_session_cookie_ends_only_the_cookie_session(
+    client, regular_user_in_db
+):
+    """(d) Access hết hạn của phiên S1 + cookie refresh của phiên S2 (cùng user) ⇒ 204, CHỈ S2 bị đóng, S1 CÒN sống.
 
-    Với token CÒN hạn, logout kết thúc cả hai (ca ``..._ends_both_sessions_...``); token hết hạn thì cookie phải trỏ
-    ĐÚNG phiên mà token cưỡi."""
+    Thay ca cũ ``test_f62_expired_access_with_other_session_cookie_401`` (401, không phiên nào bị đóng) — owner chốt
+    15-12-2026 áp luật cookie cho cả (d). Token hết hạn không chứng minh được S1 (cookie không trỏ S1), nên ``r_jti``
+    của nó KHÔNG BAO GIỜ là ứng viên; với token CÒN hạn thì logout đóng cả hai (ca ``..._ends_both_sessions_...``)."""
+    _kiem_ua_phan_loai_dong()
     user = regular_user_in_db
     access_1, _r1, jti_1 = await _login_as(client, user, ua=UA_DESKTOP)
     _a2, refresh_2, jti_2 = await _login_as(client, user, ua=UA_MOBILE)
 
     res = await _post_with_cookies(client, LOGOUT_URL, access_token=_resign(access_1), refresh_token=refresh_2)
 
-    assert res.status_code == 401, (res.status_code, res.text)
-    for jti in (jti_1, jti_2):
-        row = await _row_by_jti(jti)
-        assert row is not None and row.revoked_at is None, f"phiên {jti[:8]} bị thu hồi"
-
-
-@pytest.mark.asyncio
-async def test_f62_expired_access_wrong_signature_401(client, regular_user_in_db):
-    """Access hết hạn ký bằng KHOÁ KHÁC + cookie refresh đúng phiên ⇒ 401, phiên còn sống."""
-    access, refresh, jti = await _login_as(client, regular_user_in_db)
-    forged = _resign(access, key=settings.JWT_SECRET_KEY + "-wrong-key")
-
-    res = await _post_with_cookies(client, LOGOUT_URL, access_token=forged, refresh_token=refresh)
-
-    assert res.status_code == 401, (res.status_code, res.text)
-    row = await _row_by_jti(jti)
-    assert row is not None and row.revoked_at is None, "thu hồi phiên bằng token sai chữ ký"
-
-
-@pytest.mark.asyncio
-async def test_f62_expired_refresh_type_token_as_access_401(client, regular_user_in_db):
-    """Token HẾT HẠN đúng chữ ký nhưng ``type=refresh`` đặt vào chỗ access + cookie refresh đúng phiên ⇒ 401."""
-    access, refresh, jti = await _login_as(client, regular_user_in_db)
-
-    res = await _post_with_cookies(
-        client, LOGOUT_URL, access_token=_resign(access, type="refresh"), refresh_token=refresh
+    row_1, row_2 = await _row_by_jti(jti_1), await _row_by_jti(jti_2)
+    assert (res.status_code, row_1.revoked_at is None, row_2.revoked_at is None) == (204, True, False), (
+        "(status, S1 còn sống, S2 còn sống) — chỉ phiên của cookie được đóng"
     )
 
-    assert res.status_code == 401, (res.status_code, res.text)
-    row = await _row_by_jti(jti)
-    assert row is not None and row.revoked_at is None, "thu hồi phiên bằng token sai loại"
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exp_offset", [-60, 600], ids=["het_han", "con_han"])
+async def test_f62_wrong_signature_access_never_names_its_session(exp_offset, client, regular_user_in_db):
+    """Access của S1 ký bằng KHOÁ KHÁC (hết hạn / còn hạn) + cookie refresh của S2 (cùng user) ⇒ S1 CÒN sống.
+
+    Thay ca cũ ``test_f62_expired_access_wrong_signature_401`` (cookie CÙNG phiên ⇒ 401): từ 15-12-2026 cookie hợp lệ
+    tự đóng được phiên của nó, nên ca cũ không còn đo được chữ ký. Ở đây cookie trỏ phiên KHÁC: token sai chữ ký mà
+    được nhận thì ``r_jti`` (S1) thành ứng viên và S1 bị đóng. Đúng luật: 204, chỉ S2 bị đóng."""
+    _kiem_ua_phan_loai_dong()
+    user = regular_user_in_db
+    access_1, _r1, jti_1 = await _login_as(client, user, ua=UA_DESKTOP)
+    _a2, refresh_2, jti_2 = await _login_as(client, user, ua=UA_MOBILE)
+    forged = _resign(access_1, exp_offset=exp_offset, key=settings.JWT_SECRET_KEY + "-wrong-key")
+
+    res = await _post_with_cookies(client, LOGOUT_URL, access_token=forged, refresh_token=refresh_2)
+
+    row_1, row_2 = await _row_by_jti(jti_1), await _row_by_jti(jti_2)
+    assert (res.status_code, row_1.revoked_at is None, row_2.revoked_at is None) == (204, True, False), (
+        "(status, S1 còn sống, S2 còn sống) — token sai chữ ký không được đóng phiên nó trỏ"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exp_offset", [-60, 600], ids=["het_han", "con_han"])
+async def test_f62_refresh_type_token_as_access_never_names_its_session(exp_offset, client, regular_user_in_db):
+    """Token đúng chữ ký của S1 nhưng ``type=refresh`` đặt vào chỗ access (hết hạn / còn hạn) + cookie của S2 ⇒ S1 CÒN sống.
+
+    Thay ca cũ ``test_f62_expired_refresh_type_token_as_access_401`` (cookie CÙNG phiên ⇒ 401) — cùng lý do với ca sai
+    chữ ký ngay trên: (c) sai loại ⇒ chỉ phiên của cookie được đóng (204), ``r_jti`` của token không là ứng viên."""
+    _kiem_ua_phan_loai_dong()
+    user = regular_user_in_db
+    access_1, _r1, jti_1 = await _login_as(client, user, ua=UA_DESKTOP)
+    _a2, refresh_2, jti_2 = await _login_as(client, user, ua=UA_MOBILE)
+
+    res = await _post_with_cookies(
+        client,
+        LOGOUT_URL,
+        access_token=_resign(access_1, exp_offset=exp_offset, type="refresh"),
+        refresh_token=refresh_2,
+    )
+
+    row_1, row_2 = await _row_by_jti(jti_1), await _row_by_jti(jti_2)
+    assert (res.status_code, row_1.revoked_at is None, row_2.revoked_at is None) == (204, True, False), (
+        "(status, S1 còn sống, S2 còn sống) — token sai loại không được đóng phiên nó trỏ"
+    )
 
 
 @pytest.mark.asyncio
@@ -4008,6 +4039,149 @@ async def test_f62_expired_access_refresh_cookie_wrong_type_401(client, regular_
     assert res.status_code == 401, (res.status_code, res.text)
     row = await _row_by_jti(jti)
     assert row is not None and row.revoked_at is None, "thu hồi phiên bằng cookie sai loại"
+
+
+# -----------------------------------------------------------------------------
+# UR1-1 (ultrareview việc 1, owner chốt 15-12-2026): access token không chứng minh
+# được gì ⇒ xét RIÊNG cookie refresh — chữ ký đúng, CÒN hạn, `type=refresh`, có
+# `sub` + `jti`; người theo `sub`; ứng viên DUY NHẤT là `jti` của cookie, sở hữu
+# qua `get_by_refresh_jti_and_user`. Sự cố gốc: trình duyệt mất cookie
+# `access_token` (bị dọn / cookie 15 phút cũ) mà còn `refresh_token` ⇒ đăng xuất
+# 401 ⇒ giao diện về /login trần, phiên máy chủ vẫn sống, máy dùng chung mở lại
+# được bằng `/auth/refresh`. Mỗi ca phá MỘT bất biến; bản phá riêng ghi ở tệp dự
+# đoán `DU-DOAN-BIEN-THE-VIEC-1-SUA-THEO-ULTRAREVIEW-2026-12-15.md`.
+# -----------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_logout_without_access_token_ends_the_refresh_cookie_session(client, regular_user_in_db):
+    """(a) KHÔNG có access token, cookie refresh sống ⇒ 204, hàng có `revoked_at`, phản hồi xoá cả hai cookie;
+    `POST /auth/refresh` bằng chính cookie ấy sau đó ⇒ 401, không phát token."""
+    _access, refresh, jti = await _login_as(client, regular_user_in_db)
+
+    res = await _post_with_cookies(client, LOGOUT_URL, refresh_token=refresh)
+
+    assert res.status_code == 204, _status_and_code(res)
+    assert _deleted_auth_cookies(res) == _AUTH_COOKIES_CLEARED, "logout không xoá đủ cookie token"
+    row = await _row_by_jti(jti)
+    assert row is not None and row.revoked_at is not None, "204 mà phiên của cookie còn sống"
+    again = await _refresh_with(client, refresh)
+    assert (again.status_code, _issued_token_names(again)) == (401, []), (
+        "cookie refresh cũ mở lại được phiên sau đăng xuất"
+    )
+
+
+@pytest.mark.asyncio
+async def test_logout_with_undecodable_access_token_ends_the_refresh_cookie_session(client, regular_user_in_db):
+    """(b) access token RÁC (không giải mã được) + cookie refresh sống ⇒ 204, phiên của cookie bị đóng."""
+    _access, refresh, jti = await _login_as(client, regular_user_in_db)
+
+    res = await _post_with_cookies(client, LOGOUT_URL, access_token="khong-phai-jwt", refresh_token=refresh)
+
+    row = await _row_by_jti(jti)
+    assert (res.status_code, row.revoked_at is not None) == (204, True), (
+        "(status, phiên của cookie đã đóng) — token hỏng không được chặn đường cookie"
+    )
+
+
+@pytest.mark.asyncio
+async def test_logout_without_access_token_expired_refresh_cookie_401_writes_nothing(
+    client, regular_user_in_db, test_redis_client
+):
+    """Cookie refresh đúng chữ ký, đúng loại, đúng jti của phiên SỐNG nhưng JWT ĐÃ HẾT HẠN; không access token ⇒ 401,
+    không ghi gì: hàng còn sống, khoá `session:` còn, không `blacklist:`."""
+    user = regular_user_in_db
+    _access, refresh, jti = await _login_as(client, user)
+
+    res = await _post_with_cookies(client, LOGOUT_URL, refresh_token=_resign(refresh, exp_offset=-60))
+
+    row = await _row_by_jti(jti)
+    da_ghi = (
+        row.revoked_at is not None,
+        await test_redis_client.get(f"session:{jti}") != str(user["id"]),
+        bool(await test_redis_client.exists(f"blacklist:{jti}")),
+    )
+    assert (res.status_code, da_ghi) == (401, (False, False, False)), (
+        "(status, (hàng bị đóng, khoá session: mất, có blacklist:)) — cookie hết hạn không chứng minh được gì"
+    )
+
+
+@pytest.mark.asyncio
+async def test_logout_without_access_token_refresh_cookie_of_type_access_401(client, regular_user_in_db):
+    """Cookie mang ĐÚNG claims của refresh token, đúng chữ ký, CÒN hạn nhưng `type=access`; không access token ⇒ 401,
+    phiên còn sống."""
+    _access, refresh, jti = await _login_as(client, regular_user_in_db)
+
+    res = await _post_with_cookies(
+        client, LOGOUT_URL, refresh_token=_resign(refresh, exp_offset=3600, type="access")
+    )
+
+    row = await _row_by_jti(jti)
+    assert (res.status_code, row.revoked_at is None) == (401, True), (
+        "(status, phiên còn sống) — cookie sai loại không được đóng phiên"
+    )
+
+
+@pytest.mark.asyncio
+async def test_logout_cookie_naming_another_users_session_leaves_it_alive(
+    client, regular_user_in_db, admin_user_in_db, test_redis_client
+):
+    """Cookie refresh ký đúng khoá, `sub` = A nhưng `jti` = phiên SỐNG của B; không access token ⇒ 401 hoặc 204,
+    nhưng phiên của B KHÔNG bị đụng: hàng sống, khoá `session:` còn, không `blacklist:`."""
+    a, b = regular_user_in_db, admin_user_in_db
+    _access_b, _refresh_b, jti_b = await _login_as(client, b, ua=UA_FIREFOX_LINUX)
+    gia = jwt.encode(
+        {
+            "sub": a["username"],
+            "jti": jti_b,
+            "type": "refresh",
+            "exp": int(datetime.now(timezone.utc).timestamp()) + 3600,
+        },
+        settings.JWT_SECRET_KEY,
+        algorithm=settings.JWT_ALGORITHM,
+    )
+
+    res = await _post_with_cookies(client, LOGOUT_URL, refresh_token=gia)
+
+    row_b = await _row_by_jti(jti_b)
+    phien_b = (
+        row_b.revoked_at is None,
+        await test_redis_client.get(f"session:{jti_b}") == str(b["id"]),
+        bool(await test_redis_client.exists(f"blacklist:{jti_b}")),
+    )
+    assert (res.status_code in (204, 401), phien_b) == (True, (True, True, False)), (
+        f"(status hợp lệ, (hàng B sống, khoá session: B còn, có blacklist: B)) — status {res.status_code}"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read", sorted(_LOGOUT_DB_READS))
+async def test_logout_db_read_failure_without_access_token_is_not_204_and_writes_nothing(
+    read, client, regular_user_in_db, test_redis_client
+):
+    """Không access token, cookie refresh sống, `get_logout_target` không đọc được CSDL (tra user / tra hàng phiên) ⇒
+    ĐÚNG đường `SessionRevocationError`: 500, xoá cả hai cookie, KHÔNG ghi Redis, hàng còn sống. Nhánh lỗi không được
+    đòi access token."""
+    user = regular_user_in_db
+    _access, refresh, jti = await _login_as(client, user)
+    hits: list = []
+
+    async def _db_read_fails(*args, **kwargs):
+        hits.append(read)
+        raise OperationalError("SELECT", {}, Exception("tiêm lỗi: CSDL không đọc được"))
+
+    with patch(_LOGOUT_DB_READS[read], new=_db_read_fails):
+        res = await _post_with_cookies(client, LOGOUT_URL, refresh_token=refresh)
+
+    assert _status_and_code(res) == (500, "SESSION_REVOCATION_ERROR"), (
+        f"logout báo {res.status_code} khi chưa đọc được CSDL"
+    )
+    assert hits, "tiền đề: lỗi phải được tiêm tới đúng lượt đọc CSDL của dependency"
+    assert _deleted_auth_cookies(res) == _AUTH_COOKIES_CLEARED, "phản hồi lỗi không xoá đủ cookie token"
+    assert not await test_redis_client.exists(f"blacklist:{jti}"), "đã blacklist refresh jti khi chưa đọc được CSDL"
+    assert await test_redis_client.get(f"session:{jti}") == str(user["id"]), "đã xoá khoá session: khi chưa đọc được CSDL"
+    row = await _row_by_jti(jti)
+    assert row is not None and row.revoked_at is None, "hàng phiên bị thu hồi dù CSDL không đọc được"
 
 
 # -----------------------------------------------------------------------------

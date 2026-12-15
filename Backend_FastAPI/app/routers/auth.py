@@ -749,10 +749,11 @@ async def logout(
 ):
     # Not ``get_current_user``: that answers 503 while Redis cannot be read,
     # and a logout stuck there leaves the session alive and the cookies set.
-    # ``get_logout_target`` authenticates by signature and resolves the
+    # ``get_logout_target`` authenticates by signature (a proving access token,
+    # else the refresh cookie alone — owner 15-12-2026) and resolves the
     # caller's OWN live session rows from the DB; nothing on this path reads
     # Redis, and Redis is only written for those rows and for the caller's
-    # own access token (in the service).
+    # own access token when that token proved its session (in the service).
     #
     # The DB row is what every reader of a session trusts (deps STEP 4b,
     # socket auth, ``/refresh``), so the COMMIT of its revoke decides the
@@ -1565,30 +1566,13 @@ async def refresh_access_token(
         # expired-but-not-revoked, rotated-away and another user's row stay
         # counted). Asked HERE, on the counted arm — not at STEP 2 — so every
         # refusal that reaches the counter is classified, whichever step raised.
-        # A failed read (DB error, poisoned session) ⇒ counted as before (owner
-        # Q2), never "revoked"; the savepoint keeps the failed read from aborting
-        # the transaction the threshold revocation below commits on. The error
-        # log carries the action and the error class only — no jti, no message.
+        # The service owns the error policy and the savepoint (UR1-4): it never
+        # raises, a failed read answers False (counted, owner Q2), and it cannot
+        # abort the transaction the threshold revocation below commits on.
         if _refresh_username and _refresh_jti:
-            try:
-                async with db.begin_nested():
-                    names_revoked = await session_service.refresh_jti_names_revoked_session(
-                        db, _refresh_jti, _refresh_username
-                    )
-            except Exception as exc:
-                log.error(
-                    "Refresh revoked-session check failed; refusal counted",
-                    error_type=loai_loi_an_toan(exc),
-                    action="auth.refresh_revoked_check_failed",
-                )
-                names_revoked = False
-            if names_revoked:
-                log.warning(
-                    "Refresh refused: token of a revoked session (not counted)",
-                    username=_refresh_username,
-                    old_refresh_jti=_refresh_jti[:8],
-                    security_event="REFRESH_REVOKED_SESSION",
-                )
+            if await session_service.refresh_jti_names_revoked_session(
+                db, _refresh_jti, _refresh_username
+            ):
                 raise credentials_exception
         # ✅ M4: Increment failed refresh counter — atomically (gói D D2, ``_count_refresh_failure``). Not counted
         # ⇒ logged only, the answer stays this 401 (R107: refresh keeps its old behaviour).
