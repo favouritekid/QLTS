@@ -13,7 +13,7 @@ import {
 import { Button } from "@/components/ui/button"; // Import Button
 import { useAuth } from "@/hooks/useAuth";
 import { useHasMounted } from "@/hooks/useHasMounted";
-import { useSessionSwitchPending } from "@/lib/auth/session-switch-notice";
+import { useSessionSwitchPending } from "@/hooks/useSessionSwitchPending";
 import { LogOut, Settings, User as UserIcon, ChevronsUpDown } from "lucide-react";
 import Link from "next/link";
 import { cn, getAvatarUrl } from "@/lib/utils";
