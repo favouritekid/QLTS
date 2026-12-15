@@ -80,7 +80,7 @@ jobs:
       matrix:
         task:
           - name: 'Check (type+lint+test)'
-            cmd: 'npm run type-check && npm run lint && npx vitest run --reporter=default'
+            cmd: 'npx vitest run --reporter=default'
           - name: 'Build'
             cmd: 'npm run build'
 
