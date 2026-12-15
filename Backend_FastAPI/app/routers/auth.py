@@ -1053,6 +1053,11 @@ async def refresh_access_token(
     # ✅ M4: Per-user rate limiting for failed refresh attempts
     # We extract username from token even on failure to track abuse
     _refresh_username = None
+    # Gói socket việc 1: the jti of a token that DECODED and whose payload checked
+    # out — set only after that check, so the revoked-session classifier on the
+    # counted arm below never runs for a malformed token (an access token
+    # presented as refresh, a token without ``jti``).
+    _refresh_jti = None
 
     try:
         # (STEP 1: Decode - Giữ nguyên)
@@ -1063,6 +1068,11 @@ async def refresh_access_token(
                 algorithms=[settings.JWT_ALGORITHM],
             )
         except JWTError as e:
+            # Gói socket việc 1 (CHOT W2.3): an EXPIRED (or otherwise undecodable)
+            # refresh JWT is refused here, BEFORE ``_refresh_username`` is known ⇒
+            # 401, NOT counted, no ``invalidate_all_sessions``. Deliberate: the
+            # username is never read from an unverified token. Locked by
+            # ``test_expired_refresh_jwt_is_refused_uncounted`` (BE-RC-i).
             log.warning("JWT decode error or token expired", error=str(e))
             raise credentials_exception
 
@@ -1074,6 +1084,7 @@ async def refresh_access_token(
         if not username or not old_refresh_jti or token_type != "refresh":
             log.warning("Invalid refresh token payload", sub=username, type=token_type)
             raise credentials_exception
+        _refresh_jti = old_refresh_jti
 
         # ✅ M4: Check if user exceeded failed refresh attempts.
         #
@@ -1542,6 +1553,40 @@ async def refresh_access_token(
         # command. Must stay above the arm below (it IS an InvalidToken).
         raise credentials_exception
     except (JWTError, InvalidToken):
+        # Gói socket việc 1 (owner Q2 + D6, 15-12-2026): a token that names a
+        # session the server ITSELF already revoked (logout, "Sessions" revoke,
+        # relogin on the same device, password change, idle cleanup) is refused
+        # with the same 401 but NOT counted — a tab still holding that cookie is
+        # not token abuse. One predicate: ``session_service.
+        # refresh_jti_names_revoked_session`` (exact jti + same user + revoked_at;
+        # expired-but-not-revoked, rotated-away and another user's row stay
+        # counted). Asked HERE, on the counted arm — not at STEP 2 — so every
+        # refusal that reaches the counter is classified, whichever step raised.
+        # A failed read (DB error, poisoned session) ⇒ counted as before (owner
+        # Q2), never "revoked"; the savepoint keeps the failed read from aborting
+        # the transaction the threshold revocation below commits on. The error
+        # log carries the action and the error class only — no jti, no message.
+        if _refresh_username and _refresh_jti:
+            try:
+                async with db.begin_nested():
+                    names_revoked = await session_service.refresh_jti_names_revoked_session(
+                        db, _refresh_jti, _refresh_username
+                    )
+            except Exception as exc:
+                log.error(
+                    "Refresh revoked-session check failed; refusal counted",
+                    error_type=loai_loi_an_toan(exc),
+                    action="auth.refresh_revoked_check_failed",
+                )
+                names_revoked = False
+            if names_revoked:
+                log.warning(
+                    "Refresh refused: token of a revoked session (not counted)",
+                    username=_refresh_username,
+                    old_refresh_jti=_refresh_jti[:8],
+                    security_event="REFRESH_REVOKED_SESSION",
+                )
+                raise credentials_exception
         # ✅ M4: Increment failed refresh counter — atomically (gói D D2, ``_count_refresh_failure``). Not counted
         # ⇒ logged only, the answer stays this 401 (R107: refresh keeps its old behaviour).
         if _refresh_username:
