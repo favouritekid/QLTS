@@ -40,13 +40,13 @@ export function clearClientAuthState(): void {
   // Việc 1 lượt 2 (I16): ghi dấu "người đang hiện" TRƯỚC khi kho rỗng — trang kế tiếp (có thể là trang chủ của một phiên
   // KHÁC còn sống, vì lớp đầu web không xoá cookie) không tin người trong kho chung và báo nếu đã chuyển tài khoản.
   // Không bao giờ ném.
-  rememberShownUserFromStore();
-
   try {
     useAuthStore.getState().logout();
   } catch {
     // Best-effort: store hỏng thì cờ chặn request ở trên vẫn còn tác dụng.
   }
+
+  rememberShownUserFromStore();
 
   // Mốc throttle của phiên cũ không còn nghĩa gì với phiên sau. Giữ lại thì lần
   // đăng nhập kế tiếp bị hoãn refresh chủ động tới 12 phút mà không vì lý do gì.
