@@ -1009,12 +1009,15 @@ async def perform_change_password(
     # the user server-side (rolled back above ⇒ never reached).
     await sessions_post_commit()
 
-    # Clear auth cookies — forces browser to stop sending blacklisted tokens
-    response = Response(status_code=status.HTTP_204_NO_CONTENT)
-    response.delete_cookie(key="access_token", path="/", samesite="lax")
-    response.delete_cookie(key="refresh_token", path="/api", samesite="strict")
-    response.delete_cookie(key="csrf_token", path="/")
-    return response
+    # Gói socket việc 1 (S4, 15-12-2026): this response does NOT touch the
+    # session cookies. The API SETS them only on login / MFA / refresh and
+    # DELETES them only on ``/logout``. A ``Set-Cookie`` deletion here is applied
+    # by the browser when the response ARRIVES: if another tab logged in again
+    # meanwhile, it would delete the cookies of that NEW session. The old
+    # sessions are already dead server-side (``user_blacklist`` + revoked rows
+    # above); the stale cookies are refused on their next use. Locked by
+    # ``test_change_password_response_sets_no_session_cookie`` (BE1).
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post("/refresh")
