@@ -12,6 +12,7 @@ import {
   isApiLoggedOut,
   LOGIN_EPOCH_KEY,
   setApiLoggedOut,
+  subscribeAuthGeneration,
 } from "@/lib/api/session-flags";
 import { useAuthStore } from "@/lib/stores/auth.store";
 import type { User } from "@/types/api.types";
@@ -80,5 +81,41 @@ describe("R41 — sự kiện storage của kỷ nguyên đăng nhập", () => {
       go();
     }
     expect(getAuthGeneration()).toBe(truoc + 1);
+  });
+});
+
+/**
+ * Q-4 (Codex rà phần chênh lần 3, 12-12-2026): `SocketHandler` nghe thế hệ phiên
+ * và dựng socket mới khi cờ chặn request TẮT. Nhánh "người KHÁC" phải bật cờ
+ * TRƯỚC khi báo thế hệ mới — người nghe nào (kể cả chạy đồng bộ ngay trong lúc
+ * báo) cũng thấy "đừng dựng".
+ */
+describe("Q-4 — thứ tự: cờ chặn TRƯỚC thế hệ mới", () => {
+  it("Q4-tt: tab khác đăng nhập NGƯỜI KHÁC ⇒ lúc người nghe thế hệ được báo, cờ chặn request ĐÃ bật", () => {
+    const coLucBao: boolean[] = [];
+    const go = subscribeAuthGeneration(() => {
+      coLucBao.push(isApiLoggedOut());
+    });
+    try {
+      handleLoginEpochStorageEvent(suKien(2));
+    } finally {
+      go();
+    }
+
+    expect(coLucBao).toEqual([true]);
+  });
+
+  it("Q4-tt-dc (đối chứng): tab khác đăng nhập CÙNG người ⇒ người nghe được báo đúng một lần, cờ chặn vẫn tắt", () => {
+    const coLucBao: boolean[] = [];
+    const go = subscribeAuthGeneration(() => {
+      coLucBao.push(isApiLoggedOut());
+    });
+    try {
+      handleLoginEpochStorageEvent(suKien(1));
+    } finally {
+      go();
+    }
+
+    expect(coLucBao).toEqual([false]);
   });
 });

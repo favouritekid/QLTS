@@ -24,6 +24,9 @@
  *     cookie hợp lệ của nó). Chỉ khi dấu còn nguyên:
  *     lệch ⇒ đăng xuất hẳn (`force_login`); không kiểm được ⇒ coi như đăng
  *     nhập hỏng: dọn state client, báo lỗi chung, KHÔNG xoá cookie.
+ *     Danh tính khớp ⇒ ghi mốc throttle của hook làm mới chủ động (gói socket
+ *     sau đăng nhập, 11-12-2026): token vừa cấp còn mới, không cần POST
+ *     `/auth/refresh` ngay khi trang dashboard mount.
  *  7. Người gọi (`hooks/useAuth.ts`) kiểm lại dấu phiên MỘT LẦN NỮA ngay trước
  *     `setAuth` (`assertLoginResultCurrent`) — giữa lúc hàm này trả về và lúc
  *     `onSuccess` chạy vẫn còn những lần chờ của React Query.
@@ -38,6 +41,7 @@ import {
   isStaleSessionStamp,
   markAuthenticatedSession,
   writeNewLoginEpoch,
+  writeThrottleAt,
   type SessionStamp,
 } from "@/lib/api/session-flags";
 import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state";
@@ -150,6 +154,15 @@ export async function performLoginExchange(
     clearClientAuthState();
     throw new LoginBlockedError("identity-unknown");
   }
+  // Đăng nhập vừa cấp một access token MỚI, cùng loại bằng chứng mà `refresh.ts`
+  // ghi mốc sau POST thành công. Ghi mốc ở đây (CHỈ khi danh tính đã khớp) để
+  // hook làm mới chủ động không POST `/auth/refresh` ngay sau đăng nhập — lượt
+  // refresh ấy đổi cookie đúng lúc socket đang bắt tay bằng cookie cũ. Mốc này
+  // chỉ dành cho hook chủ động; phần tự lành của socket KHÔNG đọc nó.
+  // Không ghi ở các lối bị chặn phía trên (MFA chưa xong, hold-lost,
+  // session-changed, mismatch, unknown): lối nào không mở phiên thì không có
+  // token nào để "vừa làm mới".
+  writeThrottleAt(Date.now());
   loginStamps.set(response, stamp);
   return response;
 }

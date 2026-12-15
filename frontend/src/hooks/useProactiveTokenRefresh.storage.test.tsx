@@ -150,8 +150,9 @@ describe("useProactiveTokenRefresh — storage bị chặn", () => {
 
 describe("hook KHÔNG được tự ghi mốc throttle", () => {
   /**
-   * 🔑 Chỉ `refresh.ts` được ghi, và chỉ sau khi POST đã chứng minh thành công:
-   * mốc này nghĩa là "lần làm mới THÀNH CÔNG gần nhất". Hook ghi trước `await`
+   * 🔑 Hook KHÔNG ghi mốc. Chỉ `refresh.ts` (sau khi POST đã chứng minh thành
+   * công) và `login-exchange.ts` (đăng nhập đã khớp danh tính) được ghi: mốc này
+   * nghĩa là "lần cấp token mới THÀNH CÔNG gần nhất". Hook ghi trước `await`
    * thì một lần thử HỎNG cũng đặt mốc, và mọi tab bị hoãn 12 phút vì một lần
    * refresh chưa từng thành công.
    */

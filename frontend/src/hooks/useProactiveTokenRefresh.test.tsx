@@ -51,8 +51,9 @@ describe("useProactiveTokenRefresh", () => {
   });
 
   /**
-   * ⚠️ Contract ĐỔI ở `2e`: hook chỉ ĐỌC mốc throttle, nơi duy nhất GHI là
-   * `refresh.ts` — và chỉ sau khi POST thành công.
+   * ⚠️ Contract ĐỔI ở `2e`: hook chỉ ĐỌC mốc throttle. Nơi GHI là `refresh.ts`
+   * (chỉ sau khi POST thành công) và, từ gói socket sau đăng nhập (11-12-2026),
+   * `login-exchange.ts` sau khi đăng nhập đã khớp danh tính.
    *
    * Mốc ấy biểu diễn "lần làm mới THÀNH CÔNG gần nhất". Bản cũ ghi trước
    * `await` để thu hẹp cửa sổ đua cross-tab; nay cửa sổ đó do nhật ký dùng chung

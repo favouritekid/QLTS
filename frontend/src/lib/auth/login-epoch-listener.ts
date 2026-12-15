@@ -16,7 +16,8 @@
  *     xong), rồi tải lại về `/` (proxy + store đọc lại theo phiên mới). KHÔNG
  *     `force_login` (sẽ xoá cookie hợp lệ của lần đăng nhập vừa xong) và KHÔNG
  *     `clearClientAuthState` (store được persist chung — xoá ở đây là xoá luôn
- *     người dùng mà tab kia vừa lưu).
+ *     người dùng mà tab kia vừa lưu). Q-4: cờ chặn request bật TRƯỚC bước 1,
+ *     để `SocketHandler` (nghe bước 1) không dựng socket cho người mới.
  *
  * 🔴 R48 / Codex Q2 + F5: kỷ nguyên MẤT (`localStorage.clear()` ⇒ `key ===
  * null`; `removeItem` ⇒ `newValue === null`) KHÔNG phải một lần đăng nhập.
@@ -43,24 +44,41 @@ export function handleLoginEpochStorageEvent(event: StorageEvent): void {
   if (event.newValue === null) return;
   if (event.oldValue === event.newValue) return;
 
+  // Q-4 (Codex rà phần chênh lần 3): quyết "người KHÁC" và bật cờ chặn request
+  // TRƯỚC khi sang thế hệ mới. Sang thế hệ là tín hiệu cho `SocketHandler` dựng
+  // socket cho phiên mới; nó chỉ dựng khi cờ chặn TẮT. Cờ đã bật từ trước ⇒ mọi
+  // người nghe thế hệ — kể cả người nghe chạy đồng bộ — đều thấy "người khác,
+  // không dựng": listener nghiệp vụ không được nhận dữ liệu của người mới trên
+  // trang cũ trong lúc chờ tải lại.
+  const switchesUser = loginSwitchesShownUser(event.newValue);
+  if (switchesUser) setApiLoggedOut(true);
+
   bumpAuthGeneration();
 
-  if (typeof window === "undefined") return;
-  const next = parseLoginEpoch(event.newValue);
-  if (!next.known || next.userId === null) return;
-  let shownUserId: unknown;
-  try {
-    shownUserId = useAuthStore.getState().user?.id;
-  } catch {
-    return;
-  }
-  if (typeof shownUserId === "number" && shownUserId !== next.userId) {
-    setApiLoggedOut(true);
+  if (switchesUser) {
     // R49: che TRƯỚC khi điều hướng — dữ liệu người cũ không còn thấy được
     // trong lúc chờ trang mới.
     coverScreenForSessionSwitch();
     window.location.href = "/";
   }
+}
+
+/**
+ * Lần đăng nhập ghi `newValue` là của người KHÁC người tab này đang hiển thị
+ * không. Không biết (không có `window`, kỷ nguyên rác, thiếu `u`, store hỏng,
+ * store chưa có người) ⇒ `false` — như bản trước: chỉ sang thế hệ mới.
+ */
+function loginSwitchesShownUser(newValue: string): boolean {
+  if (typeof window === "undefined") return false;
+  const next = parseLoginEpoch(newValue);
+  if (!next.known || next.userId === null) return false;
+  let shownUserId: unknown;
+  try {
+    shownUserId = useAuthStore.getState().user?.id;
+  } catch {
+    return false;
+  }
+  return typeof shownUserId === "number" && shownUserId !== next.userId;
 }
 
 /** Cài một lần cho mỗi tab (`app/providers.tsx`). Trả hàm gỡ. */

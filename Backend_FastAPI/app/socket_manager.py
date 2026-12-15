@@ -293,7 +293,10 @@ async def _get_user_from_token(token: str) -> SocketAuth:
         # ``revalidate_auth``: a read Redis did not answer refuses the
         # connection here (None ⇒ 401 below; an OPEN breaker's error ⇒ the
         # ``except`` at the end), which is fail-closed and costs no logout —
-        # the client retries a refused connect a few times, then stops quietly.
+        # socket.io never retries a refused connect by itself; the frontend
+        # (``frontend/src/lib/socket/client.ts``) retries the SAME socket once
+        # 1-4 s later, then at most once per completed token refresh, and never
+        # logs out over a refused connect.
         # Letting the DB decide would widen what connects: connect never reads
         # ``blacklist:{access_jti}``.
         stored_user_id = await safe_redis_get(f"session:{refresh_jti}")

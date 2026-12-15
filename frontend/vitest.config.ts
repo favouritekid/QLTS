@@ -2,15 +2,34 @@ import { defineConfig } from 'vitest/config'
 import react from '@vitejs/plugin-react'
 import path from 'path'
 
+// Hai project (Vitest 4 `test.projects`, gói socket sau đăng nhập 11-12-2026):
+//  - `jsdom`: MỌI tệp test như trước, cùng `setupFiles` (MSW, matchMedia…).
+//  - `node`: CHỈ `*.node.test.ts` — ca tích hợp với máy chủ thật (vd máy chủ
+//    socket.io thật trên cổng loopback). KHÔNG nạp `setupFiles`: `setup.ts`
+//    chạm `window` ngay khi nạp và bật MSW chặn mạng.
+//
+// ⚠️ `extends: true` nạp lại CHÍNH tệp này rồi gộp cấu hình của project theo
+// kiểu `mergeConfig` của Vite — mảng bị NỐI, không thay. Vì vậy `environment`,
+// `setupFiles`, `include`, `exclude` CHỈ được khai trong từng project, không ở
+// cấp gốc: để ở gốc thì project `node` thừa hưởng `setupFiles` và mọi `include`
+// của `jsdom`. Các thiết lập dùng chung (globals, timeout, mock…) ở gốc.
+const TEST_INCLUDE = 'src/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}'
+const NODE_TEST_INCLUDE = 'src/**/*.node.test.ts'
+
+const TEST_EXCLUDE = [
+  'node_modules',
+  'dist',
+  '.next',
+  'coverage',
+  '**/*.config.*',
+  // Playwright E2E specs use `@playwright/test` API, incompatible with vitest
+  // (FU PR-CO-1: surfaced when full vitest run added at PR gate)
+  'src/test/e2e/**',
+]
+
 export default defineConfig({
   plugins: [react()],
   test: {
-    // Test environment
-    environment: 'jsdom',
-
-    // Setup files
-    setupFiles: ['./src/test/setup.ts'],
-
     // Coverage configuration
     coverage: {
       provider: 'v8',
@@ -36,21 +55,6 @@ export default defineConfig({
     // Global test settings
     globals: true,
 
-    // Include patterns
-    include: ['src/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}'],
-
-    // Exclude patterns
-    exclude: [
-      'node_modules',
-      'dist',
-      '.next',
-      'coverage',
-      '**/*.config.*',
-      // Playwright E2E specs use `@playwright/test` API, incompatible with vitest
-      // (FU PR-CO-1: surfaced when full vitest run added at PR gate)
-      'src/test/e2e/**',
-    ],
-
     // Test timeout
     testTimeout: 10000,
 
@@ -65,6 +69,32 @@ export default defineConfig({
 
     // Restore mocks after each test
     restoreMocks: true,
+
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: 'jsdom',
+          // Test environment
+          environment: 'jsdom',
+          // Setup files
+          setupFiles: ['./src/test/setup.ts'],
+          // Include patterns
+          include: [TEST_INCLUDE],
+          // Exclude patterns — cùng danh sách cũ, cộng tệp của project `node`.
+          exclude: [...TEST_EXCLUDE, '**/*.node.test.ts'],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: 'node',
+          environment: 'node',
+          include: [NODE_TEST_INCLUDE],
+          exclude: TEST_EXCLUDE,
+        },
+      },
+    ],
   },
 
   resolve: {

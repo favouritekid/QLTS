@@ -62,8 +62,58 @@ export function bumpAuthGeneration(): number {
   const next = getAuthGeneration() + 1;
   if (typeof window !== "undefined") {
     (window as unknown as Record<string, unknown>)[AUTH_GENERATION_KEY] = next;
+    notifyAuthGenerationListeners();
   }
   return next;
+}
+
+const AUTH_GENERATION_LISTENERS_KEY = "__qlts_auth_generation_listeners";
+
+/**
+ * Người nghe "thế hệ phiên đổi" — trên `window` như chính con số (sống qua HMR:
+ * một bản module nạp lại vẫn báo cho người nghe đã đăng ký với bản cũ).
+ */
+function authGenerationListeners(): Set<() => void> | null {
+  if (typeof window === "undefined") return null;
+  const store = window as unknown as Record<string, unknown>;
+  const existing = store[AUTH_GENERATION_LISTENERS_KEY];
+  if (existing instanceof Set) return existing as Set<() => void>;
+  const created = new Set<() => void>();
+  store[AUTH_GENERATION_LISTENERS_KEY] = created;
+  return created;
+}
+
+/**
+ * Báo SAU khi đã ghi số mới (người nghe đọc `getAuthGeneration()` thấy số mới).
+ * Người nghe ném lỗi KHÔNG được chặn người gọi: `clearClientAuthState` dọn store
+ * SAU bước sang thế hệ — một người nghe hỏng mà làm nó dừng giữa chừng là để
+ * phiên vừa thu hồi còn nằm trong store.
+ */
+function notifyAuthGenerationListeners(): void {
+  const listeners = authGenerationListeners();
+  if (!listeners) return;
+  for (const listener of [...listeners]) {
+    try {
+      listener();
+    } catch (error) {
+      console.error("[session-flags] auth generation listener failed", error);
+    }
+  }
+}
+
+/**
+ * Q-4 (Codex rà phần chênh lần 3, 12-12-2026): theo dõi thế hệ phiên — dạng
+ * `subscribe` của `useSyncExternalStore` (`getAuthGeneration` là `getSnapshot`).
+ * `SocketHandler` dùng nó để dựng socket MỚI khi phiên đổi mà `isAuthenticated`
+ * không đổi (tab khác đăng nhập CÙNG người dùng). Trả hàm gỡ.
+ */
+export function subscribeAuthGeneration(listener: () => void): () => void {
+  const listeners = authGenerationListeners();
+  if (!listeners) return () => undefined;
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
 }
 
 /**
@@ -255,9 +305,13 @@ export function readThrottleAt(): number | null {
 /**
  * Ghi mốc throttle.
  *
- * 🔑 Nơi DUY NHẤT được gọi hàm này là `refresh.ts`, và chỉ **sau khi POST đã
- * chứng minh thành công**. Mốc này biểu diễn "lần làm mới THÀNH CÔNG gần nhất",
- * không phải "lần thử gần nhất" — hook chỉ ĐỌC.
+ * 🔑 Chỉ HAI nơi được gọi hàm này, cả hai đều SAU khi đã có token mới thật:
+ *  - `refresh.ts`, **sau khi POST đã chứng minh thành công**;
+ *  - `lib/auth/login-exchange.ts`, sau khi đăng nhập đã mở phiên và danh tính
+ *    `/users/me` đã khớp (gói socket sau đăng nhập, 11-12-2026).
+ * Mốc này biểu diễn "lần cấp token mới THÀNH CÔNG gần nhất", không phải "lần
+ * thử gần nhất" — hook chỉ ĐỌC. Nó cũng KHÔNG phải tín hiệu cho socket tự lành
+ * (`refresh-completion.ts` lo việc ấy).
  *
  * Bản trước để hook tự ghi ngay trước `await` nhằm thu hẹp cửa sổ đua cross-tab.
  * Cửa sổ đó nay thuộc nhật ký dùng chung, nên ghi sớm chỉ còn để lại một tác

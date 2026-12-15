@@ -1,9 +1,14 @@
 // components/layouts/SocketHandler.tsx
 "use client";
 
-import { useEffect, useRef, useState, useCallback } from "react";
+import { useEffect, useRef, useCallback, useSyncExternalStore } from "react";
 import { useAuthStore } from "@/lib/stores/auth.store";
-import { socketService } from "@/lib/socket/client";
+import { socket, socketService } from "@/lib/socket/client";
+import {
+  getAuthGeneration,
+  isApiLoggedOut,
+  subscribeAuthGeneration,
+} from "@/lib/api/session-flags";
 import { toast } from "sonner";
 import { useAddNotification, useMarkAsRead } from "@/hooks/useNotifications";
 import { useNotificationPreferences } from "@/hooks/useNotificationPreferences";
@@ -87,6 +92,28 @@ interface PendingInvalidations {
 // hard-code magic number 400ms (flaky nếu bump debounce).
 export const INVALIDATION_DEBOUNCE_MS = 300; // 300ms debounce
 
+/** Bản server của thế hệ phiên cho `useSyncExternalStore` (không có `window`). */
+const serverAuthGeneration = () => 0;
+
+/**
+ * Q-4: tab có được giữ socket realtime không — MỘT nguồn cho effect kết nối và
+ * effect đăng ký listener nghiệp vụ.
+ *  - chưa đăng nhập / đã đăng xuất (`isAuthenticated` tắt): không — như trước;
+ *  - cờ chặn request BẬT: không. Nhánh "tab khác đăng nhập NGƯỜI KHÁC" của
+ *    `login-epoch-listener` bật cờ này TRƯỚC khi sang thế hệ mới rồi tải lại
+ *    trang; `isAuthenticated` vẫn bật (store dùng chung với tab kia). Dựng
+ *    socket lúc ấy là để listener nghiệp vụ nhận dữ liệu của người MỚI trên
+ *    trang của người CŨ.
+ * Cờ chặn được đọc LÚC effect chạy. Các lối bật / tắt cờ của luồng phiên
+ * (`clearClientAuthState`, `markAuthenticatedSession`, listener kỷ nguyên) đều
+ * đi kèm một lần sang thế hệ — chính lần ấy làm effect chạy lại. Lối duy nhất
+ * bật cờ KHÔNG sang thế hệ là `goToSessionRefreshAfterServerCut` (client.ts):
+ * máy chủ đã cắt socket và tab rời trang ngay sau đó.
+ */
+function realtimeAllowed(isAuthenticated: boolean): boolean {
+  return isAuthenticated && !isApiLoggedOut();
+}
+
 /**
  * Component "vô hình" (không render)
  * Quản lý kết nối Socket.IO và lắng nghe các sự kiện auth toàn cục.
@@ -94,6 +121,15 @@ export const INVALIDATION_DEBOUNCE_MS = 300; // 300ms debounce
 export function SocketHandler() {
   // ✅ PERF FIX: Granular selectors to avoid re-registering 30+ socket listeners on unrelated store changes
   const isAuthenticated = useAuthStore(s => s.isAuthenticated);
+  // Q-4 (Codex rà phần chênh lần 3): THẾ HỆ phiên của tab — đổi ở mọi lối đăng
+  // nhập / dọn phiên, KỂ CẢ khi tab khác đăng nhập CÙNG người dùng (khi ấy
+  // `isAuthenticated` không đổi). Socket đi theo PHIÊN: thế hệ đổi ⇒ effect kết
+  // nối dọn socket cũ và dựng socket mới mang dấu phiên mới.
+  const authGeneration = useSyncExternalStore(
+    subscribeAuthGeneration,
+    getAuthGeneration,
+    serverAuthGeneration,
+  );
   // Proactive refresh access token cho tab đang hoạt động (giữ phiên sống,
   // giảm 401 + tránh bị middleware đá ra login sau khi access hết hạn).
   useProactiveTokenRefresh(isAuthenticated);
@@ -257,14 +293,19 @@ export function SocketHandler() {
     };
   }, []);
 
-  // ✅ FIX: Track socket connection state to trigger listener setup
-  const [isSocketConnected, setIsSocketConnected] = useState(false);
-
   // ✅ SECURITY FIX: Manage Socket.io connection based on authentication state
   // No longer tracks JTI or token - backend reads auth from httpOnly cookies
   // ✅ PHASE 1.1.3: Staggered reconnection with random delay (Thundering Herd protection)
+  //
+  // Q-4: đây là nơi DUY NHẤT của tab dựng socket theo phiên (lượt 4: dashboard
+  // không còn tự mở socket — NỢ-SK-2). Chạy lại khi `isAuthenticated` HOẶC thế hệ
+  // phiên đổi. Phiên đổi (cùng người dùng, tab khác đăng nhập) ⇒ cleanup huỷ lịch
+  // nối đang chờ, `socketService.disconnect()` dọn socket cũ cùng mọi hẹn giờ của
+  // nó — và dịch vụ gỡ listener nghiệp vụ khỏi nó NGAY (Q-5 lần 4) ⇒ thân effect
+  // hẹn `connect()` dựng socket mới — dấu phiên GỐC của socket mới chụp ngay trước
+  // `io()`, tức là dấu của phiên MỚI; dịch vụ gắn listener vào nó ngay sau `io()`.
   useEffect(() => {
-    if (isAuthenticated) {
+    if (realtimeAllowed(isAuthenticated)) {
       // ✅ PHASE 1.1.3: Add random delay 0-5000ms before connecting
       // This prevents Thundering Herd when backend restarts and all users reconnect simultaneously
       // Connections are spread over 5 seconds instead of all at once
@@ -283,62 +324,33 @@ export function SocketHandler() {
       return () => {
         clearTimeout(timeoutId);
         socketService.disconnect();
-        setIsSocketConnected(false);
       };
     } else {
-      // When not authenticated, disconnect immediately (no delay needed)
-      console.log("[SocketHandler] User not authenticated, disconnecting Socket.io...");
+      // Chưa đăng nhập / đăng xuất / cờ chặn request bật (tab khác đăng nhập
+      // NGƯỜI KHÁC, trang sắp tải lại) ⇒ ngắt ngay, không dựng gì.
+      console.log("[SocketHandler] Realtime not allowed (not authenticated or requests blocked), disconnecting Socket.io...");
       socketService.disconnect();
-      // Use queueMicrotask to avoid synchronous setState in effect
-      queueMicrotask(() => setIsSocketConnected(false));
       return undefined;
     }
-  }, [isAuthenticated]); // Chạy lại khi `isAuthenticated` thay đổi
+  }, [isAuthenticated, authGeneration]); // Q-4: theo PHIÊN, không chỉ theo `isAuthenticated`
 
-  // ✅ FIX: Listen for socket connection to trigger listener setup
+  // 2. Lắng nghe sự kiện — Q-1 / Q-2 / Q-5 (Codex rà phần chênh lần 4): đăng ký vào
+  // SỔ listener của DỊCH VỤ qua façade `socket` (`lib/socket/client`), KHÔNG gắn
+  // vào một đối tượng socket. Dịch vụ tự gắn sổ vào MỌI socket nó dựng — đồng bộ
+  // ngay sau `io()`, trước khi socket ấy kịp phát gì — tự gỡ khỏi socket nó bỏ,
+  // và chặn sự kiện của socket thuộc phiên cũ. Vì vậy không còn state
+  // `connectedSocket` / nhịp theo dõi 500 ms: không ai cần biết đối tượng nào
+  // đang là socket hiện tại. Effect chỉ chạy lại khi closure đổi, hoặc khi
+  // đăng nhập / phiên đổi (để `realtimeAllowed` được đọc lại).
   useEffect(() => {
-    const checkConnection = () => {
-      const socket = socketService.getSocket();
-      if (socket?.connected && !isSocketConnected) {
-        console.log("[SocketHandler] Socket connected, setting up listeners...");
-        setIsSocketConnected(true);
-      }
-    };
-
-    // Check immediately
-    checkConnection();
-
-    // Also check when socket emits 'connect' event
-    const socket = socketService.getSocket();
-    if (socket) {
-      const handleConnect = () => {
-        console.log("[SocketHandler] Socket 'connect' event received");
-        setIsSocketConnected(true);
-      };
-      socket.on("connect", handleConnect);
-      return () => {
-        socket.off("connect", handleConnect);
-      };
-    }
-
-    // Polling fallback for connection state
-    const intervalId = setInterval(checkConnection, 500);
-    return () => clearInterval(intervalId);
-  }, [isAuthenticated, isSocketConnected]);
-
-  // 2. Lắng nghe sự kiện - NOW DEPENDS ON isSocketConnected
-  useEffect(() => {
-    const socket = socketService.getSocket();
-    if (!socket || !isSocketConnected) {
-      // Socket chưa sẵn sàng - effect sẽ chạy lại khi isSocketConnected thay đổi
-      console.log("[SocketHandler] Socket not ready, waiting...", {
-        hasSocket: !!socket,
-        isSocketConnected,
-      });
+    if (!realtimeAllowed(isAuthenticated)) {
+      // Realtime không được phép ⇒ không đăng ký listener nghiệp vụ nào (cùng cổng
+      // với effect kết nối).
+      console.log("[SocketHandler] Realtime not allowed — business listeners not registered");
       return;
     }
 
-    console.log("[SocketHandler] ✅ Registering event listeners (socket connected)");
+    console.log("[SocketHandler] ✅ Registering event listeners (service registry)");
 
     // P2/P3 (2026-05-22) — opt-in payload logging. PII (name/phone/email),
     // status, officer_id... có thể appear trong payload nên KHÔNG log
@@ -1486,9 +1498,10 @@ export function SocketHandler() {
 
       socket.offAny(handleAnyEvent);
     };
-    // ✅ FIX: Added isSocketConnected to dependencies to trigger listener setup when socket connects
+    // Q-1 lần 4: KHÔNG còn phụ thuộc đối tượng socket — sổ của dịch vụ lo việc chuyển listener
+    // sang socket mới; `authGeneration` để `realtimeAllowed` được đọc lại khi phiên đổi.
     // ✅ PERFORMANCE FIX: Added scheduleInvalidation for debounced cache updates
-  }, [isAuthenticated, isSocketConnected, addNotification, markAsRead, preferences, queryClient, scheduleInvalidation, user]);
+  }, [isAuthenticated, authGeneration, addNotification, markAsRead, preferences, queryClient, scheduleInvalidation, user]);
 
   return null; // Không render gì cả
 }

@@ -20,17 +20,40 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
-const handlers = vi.hoisted(() => ({} as Record<string, (...args: unknown[]) => void>));
-const fakeSocket = vi.hoisted(() => ({
-  connected: true,
-  on: vi.fn(),
-  emit: vi.fn(),
-  disconnect: vi.fn(),
-  connect: vi.fn(),
-  io: { opts: {} as Record<string, unknown> },
+// Codex P-3 (rà phần chênh 11-12-2026): mỗi lần `io()` trả một socket giả MỚI —
+// như socket.io-client thật (namespace đã có ⇒ Manager mới). Một đối tượng dùng
+// chung qua mọi ca sẽ mang dấu "cố ý đóng" của `afterEach` sang ca sau. Mọi
+// socket giả cùng ghi handler vào MỘT sổ `handlers` ⇒ `fire()` luôn tới socket
+// do lần `io()` GẦN NHẤT dựng.
+const gia = vi.hoisted(() => {
+  const handlers = {} as Record<string, (...args: unknown[]) => void>;
+  function tao() {
+    return {
+      connected: true,
+      on: vi.fn((event: string, h: (...args: unknown[]) => void) => {
+        handlers[event] = h;
+      }),
+      emit: vi.fn(),
+      disconnect: vi.fn(),
+      connect: vi.fn(),
+      io: { opts: {} as Record<string, unknown> },
+    };
+  }
+  return { handlers, tao, moiNhat: null as ReturnType<typeof tao> | null };
+});
+const handlers = gia.handlers;
+
+vi.mock("socket.io-client", () => ({
+  io: vi.fn(() => {
+    const s = gia.tao();
+    gia.moiNhat = s;
+    return s;
+  }),
 }));
 
-vi.mock("socket.io-client", () => ({ io: vi.fn(() => fakeSocket) }));
+type SocketGia = ReturnType<typeof gia.tao>;
+/** Socket giả của ca đang chạy (do `socketService.connect()` trong `beforeEach` dựng). */
+let fakeSocket: SocketGia;
 
 const authStore = vi.hoisted(() => ({ logout: vi.fn() }));
 vi.mock("@/lib/stores/auth.store", () => ({
@@ -77,9 +100,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   setApiLoggedOut(false);
   for (const k of Object.keys(handlers)) delete handlers[k];
-  fakeSocket.on.mockImplementation((event: string, h: (...args: unknown[]) => void) => {
-    handlers[event] = h;
-  });
+  gia.moiNhat = null;
   locationGia.href = "";
   Object.defineProperty(window, "location", {
     configurable: true,
@@ -87,6 +108,8 @@ beforeEach(() => {
     value: locationGia,
   });
   socketService.connect();
+  expect(gia.moiNhat, "socketService.connect() phải dựng một socket MỚI").not.toBeNull();
+  fakeSocket = gia.moiNhat!;
 });
 
 afterEach(() => {

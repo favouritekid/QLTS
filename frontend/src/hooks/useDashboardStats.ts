@@ -366,11 +366,16 @@ export function useDashboardStats(options?: UseDashboardStatsOptions) {
   });
 
   // Socket.IO integration for real-time updates
+  //
+  // Q-1 (Codex rà phần chênh lần 4, 12-12-2026) + NỢ-SK-2: dashboard KHÔNG mở
+  // socket. `SocketHandler` (luôn mount trong layout `(dashboard)`) là nơi DUY
+  // NHẤT dựng socket theo phiên — sau độ trễ rải 0–5 s và cổng `realtimeAllowed`
+  // (đăng nhập + cờ chặn request). Bản trước gọi `socket.connect()` lúc mount:
+  // đi vòng cả hai, và để lại socket của phiên CŨ khi phiên đổi trước lúc
+  // `SocketHandler` mount. Listener đăng ký vào SỔ của dịch vụ (`socket.on`):
+  // dịch vụ tự gắn chúng vào mọi socket nó dựng, tự gỡ khỏi socket nó bỏ, và
+  // chặn sự kiện của socket thuộc phiên cũ. Closure chỉ phụ thuộc `queryClient`.
   useEffect(() => {
-    if (!socket.connected) {
-      socket.connect();
-    }
-
     const handleDataUpdate = (...args: unknown[]) => {
       const data = args[0] as { resource: string };
       if (data.resource === "lead" || data.resource === "consultation") {

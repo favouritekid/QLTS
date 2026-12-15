@@ -113,6 +113,15 @@ vi.mock("@/lib/socket/client", () => ({
     disconnect: vi.fn(),
     isConnected: () => true,
   },
+  // Q-1 lần 4: `SocketHandler` đăng ký listener qua façade `socket` (sổ của dịch vụ), không gắn vào đối tượng socket. Tệp này đo
+  // HANDLER, không đo sổ (sổ có tệp riêng `client.listener-registry.test.ts`) ⇒ façade chuyển thẳng tới socket giả.
+  socket: {
+    on: (event: string, handler: SocketHandler) => socketStub.on(event, handler),
+    off: (event: string, handler: SocketHandler) => socketStub.off(event, handler),
+    onAny: (handler: unknown) => socketStub.onAny(handler),
+    offAny: (handler: unknown) => socketStub.offAny(handler),
+    emit: (event: string, payload?: unknown) => socketStub.emit(event, payload),
+  },
 }))
 
 // Import AFTER mocks

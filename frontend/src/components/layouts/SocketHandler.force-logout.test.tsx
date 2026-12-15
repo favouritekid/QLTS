@@ -103,6 +103,15 @@ vi.mock("@/lib/socket/client", () => ({
     disconnect: () => undefined,
     isConnected: () => true,
   },
+  // Q-1 lần 4: `SocketHandler` đăng ký listener (và gửi `logout_confirmed`) qua façade `socket` của dịch vụ. Tệp này đo HANDLER,
+  // không đo sổ listener (có tệp riêng) ⇒ façade chuyển thẳng tới socket giả.
+  socket: {
+    on: (event: string, handler: BoNhanSuKien) => socketStub.on(event, handler),
+    off: (event: string, handler: BoNhanSuKien) => socketStub.off(event, handler),
+    onAny: () => socketStub.onAny(),
+    offAny: () => socketStub.offAny(),
+    emit: (event: string, payload?: unknown) => socketStub.emit(event, payload),
+  },
 }))
 
 // Import SAU mocks.

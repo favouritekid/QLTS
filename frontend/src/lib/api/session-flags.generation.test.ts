@@ -5,7 +5,7 @@
  * (`markAuthenticatedSession`). Mọi chốt "phản hồi của phiên cũ ⇒ bỏ qua"
  * (chuỗi kiểm phiên, interceptor) đều dựa vào việc số này đổi.
  */
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 
 import {
   bumpAuthGeneration,
@@ -13,8 +13,11 @@ import {
   isApiLoggedOut,
   markAuthenticatedSession,
   setApiLoggedOut,
+  subscribeAuthGeneration,
 } from "./session-flags";
 import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state";
+import { useAuthStore } from "@/lib/stores/auth.store";
+import type { User } from "@/types/api.types";
 
 beforeEach(() => {
   setApiLoggedOut(false);
@@ -48,5 +51,44 @@ describe("thế hệ phiên", () => {
 
     expect(getAuthGeneration()).toBe(truoc + 1);
     expect(isApiLoggedOut()).toBe(false);
+  });
+});
+
+/**
+ * Q-4 (Codex rà phần chênh lần 3, 12-12-2026): `SocketHandler` nghe thế hệ qua
+ * `subscribeAuthGeneration` (`useSyncExternalStore`) để dựng socket MỚI khi phiên
+ * đổi mà `isAuthenticated` không đổi.
+ */
+describe("Q-4 — theo dõi thế hệ phiên", () => {
+  it("Q4-sub: mỗi lần sang thế hệ báo đúng MỘT lần, lúc báo đã đọc được số MỚI; gỡ rồi thì không báo nữa", () => {
+    const thayLucBao: number[] = [];
+    const go = subscribeAuthGeneration(() => {
+      thayLucBao.push(getAuthGeneration());
+    });
+    const truoc = getAuthGeneration();
+
+    bumpAuthGeneration();
+    bumpAuthGeneration();
+    go();
+    bumpAuthGeneration();
+
+    expect(thayLucBao).toEqual([truoc + 1, truoc + 2]);
+  });
+
+  it("Q4-sub-loi: một người nghe NÉM LỖI không chặn clearClientAuthState dọn store (phiên đã thu hồi không được nằm lại)", () => {
+    useAuthStore.setState({ user: { id: 7 } as User, isAuthenticated: true });
+    const loi = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const go = subscribeAuthGeneration(() => {
+      throw new Error("người nghe hỏng");
+    });
+    try {
+      clearClientAuthState();
+    } finally {
+      go();
+    }
+
+    expect(useAuthStore.getState().user).toBeNull();
+    expect(useAuthStore.getState().isAuthenticated).toBe(false);
+    expect(loi).toHaveBeenCalled();
   });
 });
