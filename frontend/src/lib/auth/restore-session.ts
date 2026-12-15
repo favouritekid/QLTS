@@ -19,7 +19,7 @@
  * "tươi" 5 phút ⇒ observer không tự gọi). Chốt ở CẤP MÔ-ĐUN: `useAuth` có nhiều instance.
  */
 import { readStampOnConfig } from "@/lib/api/client";
-import { isApiLoggedOut, provesSameSession } from "@/lib/api/session-flags";
+import { isApiLoggedOut, markAuthenticatedSession, provesSameSession } from "@/lib/api/session-flags";
 import { useAuthStore } from "@/lib/stores/auth.store";
 import type { User } from "@/types/api.types";
 
@@ -36,7 +36,8 @@ export function restoreAuthenticatedFromServer(me: User, config: unknown): boole
   const expectedUserId = stamp.epoch.known ? stamp.epoch.userId : null;
   if (expectedUserId === null) return false;
   if (compareSessionIdentity(me, expectedUserId) !== "match") return false;
-  useAuthStore.getState().restoreSession(me);
+  markAuthenticatedSession();
+  useAuthStore.getState().setAuth(me);
   return true;
 }
 
