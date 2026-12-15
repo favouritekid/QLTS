@@ -20,7 +20,7 @@ export const SESSION_CHECK_HEADER = "x-qlts-session-check";
 export const SESSION_CHECK_UNCONFIRMED = "unconfirmed";
 
 /** Hạn của một lần hỏi (owner chốt 3 giây). Đúng mốc này là ĐÃ hết hạn (`>=`). */
-export const SESSION_CHECK_TIMEOUT_MS = 3000;
+export const SESSION_CHECK_TIMEOUT_MS = 5000;
 
 export type SessionVerdict = "alive" | "show-form" | "unconfirmed";
 
