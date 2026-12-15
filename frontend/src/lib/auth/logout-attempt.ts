@@ -8,7 +8,8 @@
  * Kết quả POST `/auth/logout` (lần đầu lẫn lần gửi lại):
  *  - phiên đã đổi trong lúc chờ (dấu cũ, hoặc bộ chặn đã gắn dấu "phiên cũ" lên lỗi) ⇒ trang kiểm phiên, ghi `logout-failed`;
  *  - 2xx ⇒ `logout-success`, `/login` trần (máy chủ đã xoá cookie);
- *  - 401 ⇒ `logout-failed`, `/login` trần (phiên đã chết ở máy chủ);
+ *  - 401 ⇒ `logout-failed`, `/login` trần (trình duyệt không còn credential nào mở lại được phiên: máy chủ chỉ trả 401
+ *    khi cả access token lẫn cookie refresh đều không chứng minh được phiên nào — `deps.get_logout_target`);
  *  - 403 mã chống giả mạo (`CSRF_*`) ⇒ `logout-failed`, hộp thoại loại "qua trang làm mới" (cần mã MỚI trước khi gửi lại);
  *  - còn lại (mạng, 5xx, 403 khác) ⇒ `logout-failed`, hộp thoại loại "gửi lại".
  *

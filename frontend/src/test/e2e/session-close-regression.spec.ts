@@ -71,6 +71,7 @@ import { createHash, randomBytes } from "node:crypto";
 import {
   test,
   expect,
+  type APIRequest,
   type APIRequestContext,
   type BrowserContext,
   type Cookie,
@@ -1270,6 +1271,71 @@ async function runSecureAccountCase(
 }
 
 // ---------------------------------------------------------------------------
+// E13 — hỏi `/auth/refresh` bằng một hũ RIÊNG chỉ mang cookie refresh
+// ---------------------------------------------------------------------------
+
+/** Các trường của một cookie trong hũ — đủ để chép sang hũ khác (`storageState`) hay ghi đè (`addCookies`). */
+type JarCookie = Pick<Cookie, "name" | "value" | "domain" | "path" | "expires" | "httpOnly" | "secure" | "sameSite">;
+
+function cookieFields(c: JarCookie): JarCookie {
+  return {
+    name: c.name,
+    value: c.value,
+    domain: c.domain,
+    path: c.path,
+    expires: c.expires,
+    httpOnly: c.httpOnly,
+    secure: c.secure,
+    sameSite: c.sameSite,
+  };
+}
+
+/** Cặp tên → giá trị của header `cookie` một yêu cầu đã gửi. Giá trị chỉ dùng để băm sha8, KHÔNG in. */
+function cookieHeaderPairs(header: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const part of header.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq <= 0) continue;
+    out.set(part.slice(0, eq).trim(), part.slice(eq + 1).trim());
+  }
+  return out;
+}
+
+interface RefreshProbe {
+  status: number;
+  /** Cookie phiên máy chủ phát lại (khi 200) — chỉ giữ trong bộ nhớ, KHÔNG in. */
+  access?: JarCookie;
+  refresh?: JarCookie;
+}
+
+/**
+ * POST `/api/auth/refresh` từ một APIRequestContext RIÊNG mà hũ chỉ có ĐÚNG cookie `refresh` truyền vào (qua
+ * `storageState`; KHÔNG đặt tay header `Cookie`). Hũ riêng ⇒ Set-Cookie của phản hồi không chạm hũ trình duyệt.
+ * Không có phản hồi (lỗi mạng / hết giờ) ⇒ ném lỗi ĐÃ GIẤU: lỗi gốc kèm Call log, mà Call log in cả header cookie
+ * do chính hũ gắn (NỢ Call log của khung đo).
+ */
+async function refreshWithOnlyRefreshCookie(
+  factory: APIRequest,
+  refresh: JarCookie,
+  what: string
+): Promise<RefreshProbe> {
+  const ctx = await factory.newContext({ storageState: { cookies: [cookieFields(refresh)], origins: [] } });
+  try {
+    let status: number;
+    try {
+      status = (await ctx.post(`${API_URL}${REFRESH_PATH}`, { timeout: STEP_TIMEOUT_MS })).status();
+    } catch {
+      throw new Error(`${what}: POST ${REFRESH_PATH} không có phản hồi (lỗi mạng / hết giờ) — đã giấu lỗi gốc`);
+    }
+    const jar = (await ctx.storageState()).cookies;
+    const pick = (name: string, path: string) => jar.find((c) => c.name === name && c.path === path && c.value !== "");
+    return { status, access: pick("access_token", "/"), refresh: pick("refresh_token", "/api") };
+  } finally {
+    await ctx.dispose();
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Các ca
 // ---------------------------------------------------------------------------
 
@@ -2406,6 +2472,134 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
           .catch(() => undefined);
       }
       await admin?.dispose();
+    }
+  });
+
+  /**
+   * E13 — UR1-1 (ultrareview việc 1, owner chốt 15-12-2026). Bất biến: đăng xuất mà trình duyệt KHÔNG còn cookie
+   * `access_token` nhưng còn `refresh_token` ⇒ máy chủ đóng phiên của cookie refresh.
+   * Tình huống thật: cookie access bị trình duyệt dọn (hoặc cookie 15 phút cũ đã hết) trên máy dùng chung; người dùng
+   * bấm "Đăng xuất". Trước bản sửa máy chủ trả 401 ⇒ giao diện về `/login` trần, phiên máy chủ vẫn SỐNG, người sau mở
+   * trang là `/auth/refresh` mở lại phiên của người trước.
+   * Dựng từ ngoài:
+   *  1. X đăng nhập qua form.
+   *  2. ĐỐI CHỨNG DƯƠNG cho cách hỏi ở bước 5: hũ RIÊNG chỉ mang `refresh_token` hiện hành (qua `storageState`) ⇒
+   *     POST `/api/auth/refresh` phải 200. Lần hỏi ấy XOAY phiên, nên cặp cookie mới được ghi đè vào hũ trình duyệt
+   *     (giữ nguyên domain / Path / cờ của cookie cũ) — trình duyệt đi tiếp bằng phiên HIỆN HÀNH.
+   *  3. Xoá RIÊNG cookie `access_token` của context; chụp sha8 `refresh_token`.
+   *  4. Bấm "Đăng xuất" ⇒ tới `/login`. Tự kiểm (không đạt ⇒ "E13 KHÔNG hợp lệ", không phải bằng chứng): POST đăng
+   *     xuất KHÔNG mang `access_token` và mang đúng `refresh_token` đã chụp (nếu đọc được header cookie); trang không
+   *     tự làm mới từ bước 2 tới phản hồi đăng xuất.
+   *  5. PHÉP KIỂM QUYẾT ĐỊNH: hũ RIÊNG chỉ mang `refresh_token` đã chụp ⇒ POST `/api/auth/refresh` phải 401, và không
+   *     lần làm mới nào của trang sau đăng xuất được 200.
+   * Chỉ in sha8 / mã trạng thái / số đếm.
+   * Dự đoán: `09726a89` ĐỎ ở bước 5 (đăng xuất 401 ⇒ phiên sống ⇒ 200). Sau sửa S1: XANH. main: ĐỎ ở bước 5 [SUY —
+   * main cũng trả 401; `force_login` chỉ xoá cookie phía trình duyệt, phiên máy chủ vẫn sống].
+   */
+  test("E13 — mất cookie access, còn cookie refresh ⇒ đăng xuất đóng phiên ở máy chủ, cookie refresh cũ không mở lại được", async ({
+    page,
+    context,
+    playwright,
+  }, testInfo) => {
+    const x = officerAccount();
+    const ev: Evidence = { ca: "E13" };
+    const pageRefreshes: Array<{ t: number; status: number }> = [];
+    page.on("response", (r) => {
+      if (isCall(r.request(), "POST", REFRESH_PATH)) pageRefreshes.push({ t: Date.now(), status: r.status() });
+    });
+    try {
+      await test.step("X: cán bộ đăng nhập qua form", () => loginViaForm(page, x));
+      await page.waitForTimeout(SETTLE_MS);
+
+      const a0 = await jarCookie(context, "access_token", "/");
+      const r0 = await jarCookie(context, "refresh_token", "/api");
+      ev.a0 = fingerprint(a0);
+      ev.r0 = fingerprint(r0);
+      if (!a0 || !r0) throw new Error("E13: sau đăng nhập hũ phải có access_token (/) và refresh_token (/api) — lỗi DỰNG");
+
+      const windowStart = Date.now();
+      const positive = await refreshWithOnlyRefreshCookie(playwright.request, r0, "E13 đối chứng dương");
+      ev.positiveStatus = positive.status;
+      expect(
+        positive.status,
+        "đối chứng dương: hũ riêng chỉ mang cookie refresh HIỆN HÀNH phải làm mới được (200) — không thì cách hỏi ở bước 5 mù"
+      ).toBe(200);
+      if (!positive.access || !positive.refresh || positive.refresh.value === r0.value) {
+        throw new Error("E13: lần làm mới 200 phải phát lại access_token và refresh_token MỚI — lỗi DỰNG");
+      }
+      await context.addCookies([
+        { ...cookieFields(a0), value: positive.access.value },
+        { ...cookieFields(r0), value: positive.refresh.value },
+      ]);
+      ev.r1 = sha8(positive.refresh.value);
+      const refreshInJar = (await context.cookies()).filter((c) => c.name === "refresh_token" && c.value !== "");
+      ev.refreshCookiesInJar = refreshInJar.length;
+      if (refreshInJar.length !== 1 || refreshInJar[0].value !== positive.refresh.value) {
+        throw new Error("E13: hũ trình duyệt phải có ĐÚNG một refresh_token = cookie vừa xoay — lỗi DỰNG");
+      }
+
+      await context.clearCookies({ name: "access_token" });
+      const rBefore = await jarCookie(context, "refresh_token", "/api");
+      const accessLeft = (await context.cookies()).some((c) => c.name === "access_token" && c.value !== "");
+      ev.rBefore = fingerprint(rBefore);
+      ev.accessInJarBeforeLogout = accessLeft;
+      if (!rBefore || accessLeft) {
+        throw new Error("E13: sau khi xoá, hũ phải còn refresh_token và KHÔNG còn access_token — lỗi DỰNG");
+      }
+
+      const req = page.waitForRequest((r) => isCall(r, "POST", LOGOUT_PATH), { timeout: STEP_TIMEOUT_MS });
+      const resp = page.waitForResponse((r) => isCall(r.request(), "POST", LOGOUT_PATH), {
+        timeout: STEP_TIMEOUT_MS,
+      });
+      await clickLogout(page);
+      const sentHeaders = await (await req).allHeaders();
+      const cookieHeader = sentHeaders["cookie"];
+      const logoutStatus = (await resp).status();
+      const logoutAt = Date.now();
+      ev.logoutStatus = logoutStatus;
+      ev.logoutCarriedAuthorization = sentHeaders["authorization"] !== undefined;
+      if (ev.logoutCarriedAuthorization) {
+        throw new Error("E13 KHÔNG hợp lệ: POST đăng xuất mang header Authorization — access token vẫn đi đường khác");
+      }
+      if (cookieHeader === undefined) {
+        ev.logoutCookieHeader = "(không đọc được)";
+      } else {
+        const sent = cookieHeaderPairs(cookieHeader);
+        const sentRefresh = sent.get("refresh_token");
+        const carriedAccess = sent.has("access_token");
+        const sentRefreshSha8 = sentRefresh ? sha8(sentRefresh) : "(vắng)";
+        ev.logoutCarriedAccess = carriedAccess;
+        ev.logoutRefresh = sentRefreshSha8;
+        if (carriedAccess || sentRefreshSha8 !== sha8(rBefore.value)) {
+          throw new Error(
+            "E13 KHÔNG hợp lệ: POST đăng xuất phải KHÔNG mang access_token và mang ĐÚNG refresh_token đã chụp"
+          );
+        }
+      }
+      const refreshesBeforeLogout = pageRefreshes.filter((r) => r.t >= windowStart && r.t <= logoutAt).length;
+      ev.pageRefreshesBeforeLogout = refreshesBeforeLogout;
+      if (refreshesBeforeLogout > 0) {
+        throw new Error("E13 KHÔNG hợp lệ: trang tự làm mới giữa đối chứng dương và đăng xuất — cookie đã chụp có thể đã cũ");
+      }
+
+      await expect(loginHeading(page), "đăng xuất xong phải tới ô đăng nhập (/login)").toBeVisible({
+        timeout: STEP_TIMEOUT_MS,
+      });
+      ev.finalPath = pathOf(page.url());
+      // Cho mọi lần làm mới tự phát của trang (nếu có) kịp về trước phép kiểm.
+      await page.waitForTimeout(SETTLE_MS);
+
+      const probe = await refreshWithOnlyRefreshCookie(playwright.request, rBefore, "E13 phép kiểm");
+      ev.probeStatus = probe.status;
+      const pageRefresh200After = pageRefreshes.filter((r) => r.t > logoutAt && r.status === 200).length;
+      ev.pageRefresh200AfterLogout = pageRefresh200After;
+      expect(
+        { probe: probe.status, pageRefresh200After },
+        "cookie refresh chụp ngay trước đăng xuất KHÔNG được mở lại phiên (401), và trang không làm mới được (200) sau " +
+          "đăng xuất — phiên phải đã chết ở máy chủ"
+      ).toEqual({ probe: 401, pageRefresh200After: 0 });
+    } finally {
+      await report("E13", ev, testInfo);
     }
   });
 });
