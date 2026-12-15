@@ -368,6 +368,9 @@ async function handleLoginPage(request: NextRequest): Promise<NextResponse> {
 
   if (isPrefetchRequest(request)) return prefetchNoStore();
 
+  if (!forceLogin) {
+    return NextResponse.redirect(new URL(homePathForRole(decodeJWT(accessToken)?.role), request.url));
+  }
   const verdict = await checkSessionWithBackend(request, accessToken);
 
   if (verdict === "alive") {
