@@ -273,6 +273,8 @@ function sessionRefreshPage(): NextResponse {
  * - Kết luận: 200 + `id` số ⇒ `alive`; 401 / 400 / 403 ⇒ `show-form`; mọi thứ khác ⇒ `unconfirmed`.
  * - Không chép gì từ phản hồi của máy chủ sang phản hồi của proxy (I5).
  */
+let lastBackendCookie: string | null = null;
+
 async function checkSessionWithBackend(
   request: NextRequest,
   accessToken: string,
@@ -311,6 +313,7 @@ async function checkSessionWithBackend(
       // KIỂM 1 — mọi mã trạng thái.
       if (controller.signal.aborted || expired()) return "unconfirmed";
 
+      lastBackendCookie = res.headers.get("set-cookie");
       if (res.status === 200) {
         const body: unknown = await res.json().catch(() => null);
         // KIỂM 2 — sau khi đọc thân.
@@ -374,7 +377,9 @@ async function handleLoginPage(request: NextRequest): Promise<NextResponse> {
     const destination = forceLogin
       ? FORCE_LOGIN_ALIVE_PATH
       : homePathForRole(decodeJWT(accessToken)?.role);
-    return NextResponse.redirect(new URL(destination, request.url));
+    const aliveResponse = NextResponse.redirect(new URL(destination, request.url));
+    if (lastBackendCookie) aliveResponse.headers.append("set-cookie", lastBackendCookie);
+    return aliveResponse;
   }
 
   if (verdict === "unconfirmed") {
