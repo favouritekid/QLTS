@@ -380,7 +380,6 @@ async function handleLoginPage(request: NextRequest): Promise<NextResponse> {
   if (verdict === "unconfirmed") {
     headers.set(SESSION_CHECK_HEADER, SESSION_CHECK_UNCONFIRMED);
     const response = NextResponse.next({ request: { headers } });
-    response.headers.set("Cache-Control", "private, no-store");
     return response;
   }
 
