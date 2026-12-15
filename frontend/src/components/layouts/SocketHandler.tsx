@@ -28,7 +28,6 @@ import { resolveSafeUrl } from "@/lib/utils";
 import { bumpSuspiciousLoginBanner } from "@/components/layouts/SecurityBanner";
 import { useProactiveTokenRefresh } from "@/hooks/useProactiveTokenRefresh";
 import { AUTH_ME_QUERY_KEY, pickSessionUser } from "@/lib/auth/session-user";
-import { isSessionSwitchPending } from "@/lib/auth/session-switch-notice";
 import type { User } from "@/types/api.types";
 import type { SuspiciousLoginSocketPayload } from "@/types/api.types";
 import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state";
@@ -360,7 +359,6 @@ export function SocketHandler() {
       pickSessionUser(
         queryClient.getQueryData<User>(AUTH_ME_QUERY_KEY),
         useAuthStore.getState().user,
-        !isSessionSwitchPending(),
       )?.id;
 
     // P2/P3 (2026-05-22) — opt-in payload logging. PII (name/phone/email),
