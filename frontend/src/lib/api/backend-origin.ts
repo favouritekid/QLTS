@@ -15,7 +15,7 @@
 /** Địa chỉ máy chủ nội bộ, đọc lúc GỌI (không chụp lúc nạp mô-đun). Thiếu hoặc rỗng ⇒ `null`. */
 export function backendInternalUrl(): string | null {
   const value = process.env.BACKEND_INTERNAL_URL;
-  return value ? value : null;
+  return value ? value : (process.env.NEXT_PUBLIC_API_URL ?? null);
 }
 
 /** IP thật của người dùng từ request VÀO — chỉ `x-real-ip`; không có / rỗng ⇒ `null`. */
