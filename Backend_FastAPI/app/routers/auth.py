@@ -1076,6 +1076,15 @@ async def refresh_access_token(
             # 401, NOT counted, no ``invalidate_all_sessions``. Deliberate: the
             # username is never read from an unverified token. Locked by
             # ``test_expired_refresh_jwt_is_refused_uncounted`` (BE-RC-i).
+            try:
+                _refresh_username = jwt.decode(
+                    refresh_token,
+                    settings.JWT_SECRET_KEY,
+                    algorithms=[settings.JWT_ALGORITHM],
+                    options={"verify_exp": False},
+                ).get("sub")
+            except JWTError:
+                pass
             log.warning("JWT decode error or token expired", error=str(e))
             raise credentials_exception
 
