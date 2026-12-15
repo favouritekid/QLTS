@@ -7,7 +7,7 @@ Router → Service → Repository
 
 No direct SQL queries - all data access through SessionRepository.
 """
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from app.core.log_redaction import chu_loi_an_toan  # V6 vòng 5: lỗi CSDL ra ngoài log ⇒ tóm tắt
 from typing import Optional, Callable, Coroutine, Any, Tuple
 PostCommitCallback = Callable[[], Coroutine[Any, Any, None]]
@@ -660,7 +660,15 @@ async def refresh_jti_names_revoked_session(
     if user is None:
         return False
     row = await SessionRepository(db).get_by_jti(refresh_jti)
-    return row is not None and row.user_id == user.id and row.revoked_at is not None
+    from ..config import settings
+
+    return (
+        row is not None
+        and row.user_id == user.id
+        and row.revoked_at is not None
+        and row.revoked_at - row.last_activity_at
+        < timedelta(days=settings.IDLE_SESSION_TIMEOUT_DAYS)
+    )
 
 
 async def update_session_activity(
