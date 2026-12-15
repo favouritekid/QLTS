@@ -48,7 +48,7 @@ PROTECTED_METHODS: Set[str] = {"POST", "PUT", "DELETE", "PATCH"}
 # Endpoints that are exempt from CSRF protection
 # (e.g., login itself, public APIs, webhooks)
 EXEMPT_PATHS: List[str] = [
-    "/api/auth/login",
+    "/api/auth/log",  # login
     "/api/auth/register",
     "/api/auth/forgot-password",
     "/api/auth/reset-password",
