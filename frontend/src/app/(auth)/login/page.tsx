@@ -19,7 +19,14 @@ export const metadata: Metadata = {
 export default async function LoginPage() {
   const verdict = (await headers()).get(SESSION_CHECK_HEADER);
   if (verdict === SESSION_CHECK_UNCONFIRMED) {
-    return <SessionCheckUnconfirmed />;
+    return (
+      <>
+        <SessionCheckUnconfirmed />
+        <div hidden>
+          <LoginForm />
+        </div>
+      </>
+    );
   }
   return <LoginForm />;
 }
