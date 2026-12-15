@@ -38,6 +38,7 @@ import {
   restoreAuthenticatedFromServer,
 } from "@/lib/auth/restore-session";
 import { RELOGIN_DELAY_MS } from "@/lib/auth/secure-account-outcome";
+import { isSessionSwitchPending } from "@/lib/auth/session-switch-notice";
 
 /**
  * Đích sau đăng nhập thành công — MỘT nguồn cho login và verify-mfa.
@@ -79,6 +80,23 @@ async function fetchMeAndRestore(): Promise<User> {
   if (data === undefined) throw new Error("No user data returned");
   restoreAuthenticatedFromServer(data, response.config);
   return data;
+}
+
+/**
+ * Được chép người máy chủ vừa trả (`/users/me`, `initialData` của trang Hồ sơ, phản hồi cập nhật hồ sơ) vào kho phiên DÙNG
+ * CHUNG (`auth-storage`, mọi tab) không? MỘT hàm cho cả hai chỗ chép người trong tệp này (Codex rà mã việc 1, M4 / M6).
+ *  - Tab đang RỜI phiên (cờ chặn request bật: vừa dọn phiên, đăng xuất đang chờ, lệch danh tính, tab khác đăng nhập người
+ *    khác) ⇒ KHÔNG: phản hồi về sau lần dọn không được ghi lại người vào kho (`f900d543`; ca RS-o).
+ *  - Chế độ chuyển phiên mà CHƯA đăng nhập ⇒ KHÔNG: lúc ấy CHỈ cổng khôi phục (`lib/auth/restore-session.ts`) được ghi người
+ *    vào kho. Tài liệu sau đọc lại kho với `isAuthenticated = !!user` (`onRehydrateStorage` của `auth.store.ts`) ⇒ một lần
+ *    chép ở đây là bật đăng nhập không qua cổng, vòng qua I20 sau một lần tải lại (ca RS-n, RS-q).
+ *  - Đã đăng nhập (kể cả trong chế độ chuyển) ⇒ đồng bộ như trước (ca RS-p).
+ * Đọc trạng thái NGAY lúc chép, không qua giá trị của lần vẽ: cổng khôi phục chạy trong `queryFn`, trước khi phản hồi tới đây.
+ */
+function mayWriteServerUserToStore(): boolean {
+  if (isApiLoggedOut()) return false;
+  if (isSessionSwitchPending() && !useAuthStore.getState().isAuthenticated) return false;
+  return true;
 }
 
 const AUTH_ME_STALE_MS = 5 * 60 * 1000;
@@ -535,8 +553,11 @@ export function useAuth(options?: UseAuthOptions) {
         refetchType: "active",
       });
 
-      // Cập nhật Zustand store (vẫn giữ để UI phản ứng ngay lập tức)
-      useAuthStore.getState().setUser(updatedUser);
+      // Cập nhật Zustand store (vẫn giữ để UI phản ứng ngay lập tức) — qua CÙNG cổng với hiệu ứng đồng bộ kho bên dưới
+      // (Codex M4 / M6, rà §6): chế độ chuyển mà chưa đăng nhập, hoặc tab đang rời phiên ⇒ không ghi người vào kho chung.
+      if (mayWriteServerUserToStore()) {
+        useAuthStore.getState().setUser(updatedUser);
+      }
     },
     onError: (error) => {
       let displayMessage = "Không thể cập nhật hồ sơ.";
@@ -609,10 +630,10 @@ export function useAuth(options?: UseAuthOptions) {
   }, [isUserError, userError, isUserErrorTransient, queryClient, router]);
 
   useEffect(() => {
-    // Việc 1 lượt 2 (bước 8, bổ sung): tab đang RỜI phiên (cờ chặn request bật — vừa dọn phiên, đăng xuất đang chờ, lệch danh
-    // tính) không chép `/users/me` vào kho chung. Chế độ chuyển phiên bật truy vấn cả khi kho rỗng; một phản hồi về sau lần dọn
-    // (request bay từ trước, hoặc lớp mạng không đi qua bộ chặn) không được ghi lại người vào kho mà mọi tab dùng chung.
-    if (isApiLoggedOut()) return;
+    // Việc 1 lượt 2 (bước 8, bổ sung) + Codex M4 / M6: chế độ chuyển phiên bật truy vấn cả khi kho rỗng, và `initialData` của
+    // Hồ sơ tới đây ngay khi mount. Tab đang RỜI phiên, hoặc chế độ chuyển mà CHƯA đăng nhập ⇒ không chép người vào kho chung
+    // (`mayWriteServerUserToStore` — chỉ cổng khôi phục được ghi người vào kho lúc ấy).
+    if (!mayWriteServerUserToStore()) return;
     if (currentUser && JSON.stringify(currentUser) !== JSON.stringify(userFromStore)) {
       useAuthStore.getState().setUser(currentUser);
     }
