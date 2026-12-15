@@ -633,7 +633,7 @@ export function useAuth(options?: UseAuthOptions) {
   return {
     // MỘT luật "ai đang đăng nhập" (`pickSessionUser`) — hook nhẹ `useSessionUser` (menu, ba cờ, năm) gọi cùng hàm.
     // Chế độ chuyển phiên ⇒ chỉ `/users/me` (việc 1 lượt 2, I18).
-    user: pickSessionUser(currentUser, userFromStore, !switchPending),
+    user: pickSessionUser(currentUser, userFromStore),
     // ✅ SECURITY FIX: No longer check token from localStorage.
     // Ngoại lệ `isUserErrorTransient`: phiên vẫn sống, chỉ là refresh tạm thời
     // hỏng — trả false ở đây sẽ mâu thuẫn với chính quyết định giữ phiên.
