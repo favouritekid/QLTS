@@ -26,10 +26,20 @@ vi.mock("next/navigation", () => ({
   usePathname: () => "/login",
 }));
 
+// Theo dõi (không thay) lời báo chuyển phiên của cổng: hàm THẬT vẫn chạy. Cần để có DẤU DƯƠNG "việc dọn nhật ký đã chạy XONG"
+// trước khi khẳng định nhật ký còn — đọc kho ngay sau khi form hiện thì lời xoá (bất đồng bộ) có thể chưa kịp tới, và ca
+// "GIỮ" xanh oan.
+vi.mock("@/lib/api/refresh", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/api/refresh")>();
+  return { ...actual, noteSessionTransition: vi.fn(actual.noteSessionTransition) };
+});
+
 import { api } from "@/lib/api/client";
+import { noteSessionTransition } from "@/lib/api/refresh";
 import { isApiLoggedOut, setApiLoggedOut } from "@/lib/api/session-flags";
 import { useAuthStore } from "@/lib/stores/auth.store";
-import { acquireRefreshLock } from "@/lib/api/refresh-coordination/lock";
+import { acquireRefreshLock, hasLiveLoginHold } from "@/lib/api/refresh-coordination/lock";
+import { acquireLoginHold } from "@/lib/api/refresh-coordination/login-hold";
 import { selectJournalStore } from "@/lib/api/refresh-coordination/storage";
 import {
   installFakeIdb,
@@ -72,6 +82,12 @@ async function seedAmbiguousJournal() {
   await acquired.handle.update({ phase: "in-flight" });
   await acquired.handle.update({ resultKind: "ambiguous" });
   await acquired.handle.release();
+}
+
+/** Dấu DƯƠNG: cổng đã báo chuyển phiên đúng MỘT lần và lời báo ấy (kể cả việc xoá nhật ký, nếu có) đã chạy XONG. */
+async function gateTransitionSettled() {
+  await waitFor(() => expect(noteSessionTransition).toHaveBeenCalledTimes(1));
+  await vi.mocked(noteSessionTransition).mock.results[0].value;
 }
 
 beforeEach(() => {
@@ -125,26 +141,50 @@ describe("LoginSessionResetGate — nhật ký refresh có vòng đời RIÊNG",
 
     renderGate();
     await waitFor(() => expect(screen.getByLabelText(/tên đăng nhập/i)).toBeTruthy());
+    await gateTransitionSettled();
 
     const store = await selectJournalStore();
-    await waitFor(async () => {
-      expect(await store!.read()).not.toBeNull();
-    });
+    expect(await store!.read()).not.toBeNull();
     // Và state client vẫn phải được dọn — hai việc độc lập nhau.
     expect(useAuthStore.getState().user).toBeNull();
   });
 
-  it("?force_login=true ⇒ XOÁ nhật ký (cookie đã thực sự bị xoá)", async () => {
+  /**
+   * Đảo chiều (việc 1, lượt 1): trước đây `?force_login=true` ⇒ XOÁ nhật ký vì "proxy đã thực sự xoá cookie refresh". Nay lớp đầu
+   * web KHÔNG xoá cookie nào nữa — `refresh_token` còn nguyên ⇒ lý do xoá không còn ⇒ một bản ghi `ambiguous` đang cấm POST phải
+   * sống tới khi đăng nhập thành công, đúng như `reauth`.
+   */
+  it("?force_login=true ⇒ GIỮ nhật ký (lớp đầu web không còn xoá cookie)", async () => {
     await seedAmbiguousJournal();
     setUrl("?force_login=true");
 
     renderGate();
     await waitFor(() => expect(screen.getByLabelText(/tên đăng nhập/i)).toBeTruthy());
+    await gateTransitionSettled();
 
     const store = await selectJournalStore();
-    await waitFor(async () => {
-      expect(await store!.read()).toBeNull();
-    });
+    expect(await store!.read()).not.toBeNull();
+  });
+
+  /**
+   * L1 (bất biến I6): tab này mở `/login?force_login=true` đúng lúc tab khác đang ĐĂNG NHẬP (giữ khoá đăng nhập trên chính bản
+   * ghi nhật ký). Xoá nhật ký ở đây là xoá luôn khoá đăng nhập của tab kia — tab này sẽ mở refresh ngay giữa lúc tab kia đăng nhập.
+   */
+  it("L1: nhật ký ambiguous + khoá đăng nhập đang sống, mount /login?force_login=true ⇒ bản ghi còn nguyên", async () => {
+    await seedAmbiguousJournal();
+    const held = await acquireLoginHold({ waitMs: 400 });
+    if (held.status !== "held") throw new Error(`không giữ được khoá đăng nhập: ${held.status}`);
+    setUrl("?force_login=true");
+
+    renderGate();
+    await waitFor(() => expect(screen.getByLabelText(/tên đăng nhập/i)).toBeTruthy());
+    await gateTransitionSettled();
+
+    const store = await selectJournalStore();
+    const record = await store!.read();
+    expect(record).not.toBeNull();
+    expect(record?.resultKind).toBe("ambiguous");
+    expect(hasLiveLoginHold(record, Date.now())).toBe(true);
   });
 
   it("vào /login thẳng (không cờ) ⇒ GIỮ nhật ký", async () => {
@@ -153,10 +193,9 @@ describe("LoginSessionResetGate — nhật ký refresh có vòng đời RIÊNG",
 
     renderGate();
     await waitFor(() => expect(screen.getByLabelText(/tên đăng nhập/i)).toBeTruthy());
+    await gateTransitionSettled();
 
     const store = await selectJournalStore();
-    await waitFor(async () => {
-      expect(await store!.read()).not.toBeNull();
-    });
+    expect(await store!.read()).not.toBeNull();
   });
 });

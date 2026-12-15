@@ -8,12 +8,31 @@
  * Chạy proxy THẬT với `NextRequest` (khuôn `proxy.test.ts` / `proxy.thu-ky-ngoai-admin.test.ts`). Bảng kỳ vọng VIẾT TAY ở đây,
  * không dẫn xuất từ `home-path.ts`. Bảng ở tầng hàm: `lib/auth/home-path.test.ts`; tầng trang: `page.trang-mac-dinh.test.ts`.
  */
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { NextRequest } from "next/server";
 
 import { proxy } from "./proxy";
 
 const BASE = "https://qlts.tnpc.edu.vn";
+
+// U2-K6 (việc 1, lượt 1): ở `/login` proxy nay HỎI máy chủ trước khi chuyển (`GET /api/users/me`); máy chủ giả trả 200 `{id}` —
+// phiên sống — để bảng vai → trang chủ dưới đây giữ NGUYÊN kỳ vọng. Các ca `/dashboard` không hỏi máy chủ, giả này vô hại với chúng.
+const fetchMock = vi.fn(async () => ({
+  status: 200,
+  ok: true,
+  headers: new Headers(),
+  json: async () => ({ id: 25 }),
+}));
+
+beforeEach(() => {
+  vi.stubEnv("BACKEND_INTERNAL_URL", "http://backend:8000");
+  vi.stubGlobal("fetch", fetchMock);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
 
 function makeToken(payload: Record<string, unknown>): string {
   const b64 = (obj: unknown) =>
