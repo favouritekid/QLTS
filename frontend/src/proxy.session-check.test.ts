@@ -589,3 +589,12 @@ describe("U12 — hạn 3.000 ms đo bằng đồng hồ ĐƠN ĐIỆU, mỗi re
     expectUnconfirmed(res);
   });
 });
+
+describe("LO9-e — trang làm mới qua lớp đầu web (Đ2, việc 1 lượt 2)", () => {
+  it("LO9-e: /session-refresh?redirect=/admissions&csrf=1, access token dùng được, không `at` ⇒ trang làm mới render (không Location)", async () => {
+    answer(200, { id: 7 });
+    const res = await proxy(requestTo("/session-refresh?redirect=%2Fadmissions&csrf=1"));
+    expect(res.headers.get("location")).toBeNull();
+    expect(res.headers.get("cache-control")).toBe("private, no-store");
+  });
+});

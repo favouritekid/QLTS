@@ -490,7 +490,10 @@ describe("Q-4 — những lối KHÔNG được dựng socket", () => {
     await moTabDaNoiA()
 
     await tabKhacDangNhap(NGUOI_KHAC)
-    expect(dieuHuong, "tiền đề: nhánh người khác của listener đã chạy (tải lại về /)").toEqual(["/"])
+    // Việc 1 lượt 2 (SW2): nhánh người khác nay tải lại tới trang kiểm phiên, không `/`.
+    expect(dieuHuong, "tiền đề: nhánh người khác của listener đã chạy (tải lại tới trang kiểm phiên)").toEqual([
+      "/login?force_login=true",
+    ])
     await tua(10 * TRE_KET_NOI_TOI_DA_MS)
 
     expect(soLanIo()).toBe(1)
