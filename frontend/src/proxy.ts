@@ -17,7 +17,7 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { decodeJWT, isTokenExpired } from "@/lib/auth/jwt-decode";
 import { hasAdminAccess, hasFinanceAccess } from "@/lib/config/roles";
-import { DASHBOARD_PATH, homePathForRole } from "@/lib/auth/home-path";
+import { DASHBOARD_PATH, FORCE_LOGIN_ALIVE_PATH, homePathForRole } from "@/lib/auth/home-path";
 import { isAdminRoute, isFinanceRoute, isRoleOnlyRouteAllowed } from "@/lib/auth/route-access";
 import {
   buildLoginRedirect,
@@ -97,12 +97,8 @@ const IGNORED_ROUTES = ["/.well-known"];
 /** Đích mặc định khi return-url không dùng được. */
 const DEFAULT_TARGET = "/dashboard";
 
-/**
- * Đích khi `/login?force_login=true` mà máy chủ xác nhận phiên CÒN SỐNG (Đ1, owner 15-12): người tới đây từ một trang kiểm phiên
- * (sau thông báo, Bảo mật tài khoản, hết phiên…) ⇒ Hồ sơ — trang mọi người đã đăng nhập đều vào được. Bỏ `redirect=`: trang cũ có
- * thể không thuộc quyền người đang giữ cookie (tab khác vừa đăng nhập người khác).
- */
-const FORCE_LOGIN_ALIVE_PATH = "/profile";
+// Đích khi `/login?force_login=true` mà máy chủ xác nhận phiên CÒN SỐNG: `FORCE_LOGIN_ALIVE_PATH` (`lib/auth/home-path.ts`, MỘT
+// nguồn đích — xem chú thích ở đó).
 
 // ============================================
 // 🔐 PROXY LOGIC

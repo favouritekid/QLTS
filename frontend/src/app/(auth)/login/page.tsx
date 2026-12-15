@@ -1,10 +1,8 @@
 // src/app/(auth)/login/page.tsx
-import { headers } from "next/headers";
+import { Suspense } from "react";
 import { Metadata } from "next";
 
-import { LoginForm } from "@/components/forms/LoginForm";
-import { SessionCheckUnconfirmed } from "@/components/forms/SessionCheckUnconfirmed";
-import { SESSION_CHECK_HEADER, SESSION_CHECK_UNCONFIRMED } from "@/lib/auth/session-check";
+import { LoginGate } from "./LoginGate";
 
 export const metadata: Metadata = {
   title: "Login",
@@ -12,14 +10,15 @@ export const metadata: Metadata = {
 };
 
 /**
- * Việc 1, lượt 1 (I11): proxy hỏi máy chủ trước khi cho trang này hiện. Không có câu trả lời dứt khoát ⇒ proxy gắn request header
- * `SESSION_CHECK_HEADER: unconfirmed` (và xoá giá trị client tự gửi ở mọi lối) ⇒ trang hiện "Chưa xác nhận được phiên đăng nhập",
- * KHÔNG mount `LoginForm` (cổng của nó dọn state client và báo chuyển phiên ngay khi mount).
+ * Việc 1 (I11): quyết định hiện ô đăng nhập hay "Chưa xác nhận được phiên đăng nhập" nằm ở `LoginGate` (đọc request header do
+ * proxy gắn). `headers()` là dữ liệu theo request nên PHẢI nằm trong `<Suspense>` khi bật `cacheComponents` — cùng khuôn
+ * `reset-password/page.tsx`. `fallback` không mount `LoginForm`: phần vỏ dựng sẵn không được có ô đăng nhập (cổng của nó dọn state
+ * client ngay khi mount).
  */
-export default async function LoginPage() {
-  const verdict = (await headers()).get(SESSION_CHECK_HEADER);
-  if (verdict === SESSION_CHECK_UNCONFIRMED) {
-    return <SessionCheckUnconfirmed />;
-  }
-  return <LoginForm />;
+export default function LoginPage() {
+  return (
+    <Suspense fallback={<div role="status">Đang tải…</div>}>
+      <LoginGate />
+    </Suspense>
+  );
 }

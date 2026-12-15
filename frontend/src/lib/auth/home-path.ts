@@ -29,6 +29,17 @@ export const DASHBOARD_PATH = "/dashboard";
 export const FALLBACK_HOME_PATH = "/profile";
 
 /**
+ * Đích khi `/login?force_login=true` mà máy chủ xác nhận phiên CÒN SỐNG (việc 1 Đ1, owner 15-12): người tới đó từ một trang kiểm
+ * phiên (sau thông báo, Bảo mật tài khoản, hết phiên…) ⇒ Hồ sơ — trang mọi người đã đăng nhập đều vào được. Proxy bỏ `redirect=`:
+ * trang cũ có thể không thuộc quyền người đang giữ cookie (tab khác vừa đăng nhập người khác).
+ *
+ * Đặt ở đây (MỘT nguồn đích, CLAUDE.md §7) chứ không trong `proxy.ts`: khoá tĩnh "KHÔNG tự viết đích trang chủ" ở `home-path.test.ts`
+ * cấm các nơi gọi tự viết chuỗi đích. Cố ý là hằng RIÊNG, không dùng lại `FALLBACK_HOME_PATH`: hai câu hỏi khác nhau ("vai lạ về
+ * đâu" / "trang kiểm phiên xác nhận sống thì về đâu"), chỉ tình cờ cùng đáp án hôm nay.
+ */
+export const FORCE_LOGIN_ALIVE_PATH = "/profile";
+
+/**
  * Bảng vai → trang chủ. Dùng `Map` (không dùng object thường): vai là chuỗi từ JWT / máy chủ, nên một vai tên `constructor`
  * hay `__proto__` không được trúng thuộc tính kế thừa của `Object.prototype`.
  *

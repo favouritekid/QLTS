@@ -6,8 +6,11 @@
  * nhập lại là mời họ ghi đè phiên đang sống) và KHÔNG được làm gì sau lưng họ: không hẹn giờ, không tự thử lại, không gọi API,
  * không dọn state client, không đụng nhật ký refresh. Chỉ một câu và một nút "Thử lại" = tải lại trang (một lần hỏi mới).
  *
- * Đi qua ĐÚNG `page.tsx` (Server Component, `next/headers` giả), không qua thành phần con. Câu chữ và tên header VIẾT TAY.
+ * Đi qua ĐÚNG `LoginGate` (Server Component, `next/headers` giả) — thành phần `page.tsx` bọc trong `<Suspense>` (sửa theo CI: `next build`
+ * với `cacheComponents` dừng khi `headers()` nằm ngoài `<Suspense>`). SC0 khoá chỗ nối `page.tsx` → `LoginGate`. Câu chữ và tên header
+ * VIẾT TAY.
  */
+import { Suspense } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -38,15 +41,16 @@ import { selectJournalStore } from "@/lib/api/refresh-coordination/storage";
 import { installFakeIdb, removeWebLocks } from "@/lib/api/refresh-coordination/test-harness";
 
 import LoginPage from "./page";
+import { LoginGate } from "./LoginGate";
 
 const CAU_CHUA_XAC_NHAN = "Chưa xác nhận được phiên đăng nhập";
 const T0 = 1_800_000_000_000;
 
 const originalLocation = Object.getOwnPropertyDescriptor(window, "location");
 
-/** Dựng trang như máy chủ Next: chờ Server Component rồi vẽ cây nó trả. */
+/** Dựng phần theo request của trang như máy chủ Next: chờ Server Component `LoginGate` rồi vẽ cây nó trả. */
 async function renderPage() {
-  const tree = await LoginPage();
+  const tree = await LoginGate();
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(<QueryClientProvider client={queryClient}>{tree}</QueryClientProvider>);
 }
@@ -77,6 +81,15 @@ afterEach(() => {
 });
 
 describe("trang /login — lớp đầu web chưa xác nhận được phiên (I11)", () => {
+  it("SC0: page.tsx bọc đúng LoginGate trong <Suspense>; phần chờ KHÔNG có ô đăng nhập", () => {
+    const tree = LoginPage();
+    expect(tree.type).toBe(Suspense);
+    expect(tree.props.children.type).toBe(LoginGate);
+    render(<>{tree.props.fallback}</>);
+    expect(screen.getByRole("status")).toBeTruthy();
+    expect(screen.queryByLabelText(/tên đăng nhập/i)).toBeNull();
+  });
+
   it("SC1: header unconfirmed ⇒ hiện câu \"Chưa xác nhận được phiên đăng nhập\", KHÔNG mount LoginForm", async () => {
     await seedAmbiguousJournal();
     window.history.replaceState({}, "", "/login?force_login=true");
