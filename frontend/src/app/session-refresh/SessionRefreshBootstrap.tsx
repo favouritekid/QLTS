@@ -10,8 +10,9 @@
  *
  * Vì sao phải là một trang riêng thay vì cho request đi thẳng vào route cũ:
  * Server Component sẽ fetch ngay bằng token hết hạn, backend trả 401 và
- * `lib/api/server.ts` redirect `/login?force_login=true` — nhánh đó xoá sạch
- * cả `refresh_token`, tức mất phiên trước khi client kịp hydrate.
+ * `lib/api/server.ts` mới chuyển sang đây (`source=server_401`) — muộn hơn một
+ * lượt dựng trang hỏng. (Trước kia nó chuyển `/login?force_login=true` và
+ * proxy xoá sạch cả `refresh_token`; nay proxy không xoá cookie nào — việc 1.)
  */
 import { useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";

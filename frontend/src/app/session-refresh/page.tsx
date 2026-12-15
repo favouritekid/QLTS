@@ -17,8 +17,8 @@ import { SessionRefreshBootstrap } from "./SessionRefreshBootstrap";
  * `PUBLIC_ROUTE_PREFIXES` trong `src/proxy.ts`).
  *
  * KHÔNG fetch gì phía server: người dùng tới đây chính vì access token đã hết
- * hạn, một lời gọi SSR sẽ nhận 401 và `lib/api/server.ts` sẽ redirect
- * `/login?force_login=true` — nhánh đó xoá luôn `refresh_token`.
+ * hạn, một lời gọi SSR sẽ nhận 401 và `lib/api/server.ts` sẽ chuyển lại về
+ * chính trang này (`source=server_401`) — một vòng thừa.
  */
 export default function SessionRefreshPage() {
   return (

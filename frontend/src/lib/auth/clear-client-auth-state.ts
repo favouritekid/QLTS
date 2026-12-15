@@ -5,7 +5,8 @@
  * 🔴 Hàm này KHÔNG đụng tới cookie và KHÔNG đụng tới nhật ký refresh. Đó là
  * ranh giới quan trọng nhất ở đây:
  *
- *  - cookie do proxy hoặc backend xoá (`force_login`, `/auth/logout`);
+ *  - cookie chỉ do backend đặt / xoá (đăng nhập, `/auth/logout`, làm mới) —
+ *    proxy không ghi cookie nào (việc 1);
  *  - nhật ký refresh chỉ được xoá qua `noteSessionTransition()` với một
  *    `ClearTrigger` nói rõ lối thoát nào đã THỰC SỰ hoàn tất.
  *
