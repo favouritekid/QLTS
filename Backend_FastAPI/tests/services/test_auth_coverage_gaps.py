@@ -6,7 +6,7 @@ Covers:
 1. Register user enumeration prevention (generic 409 message)
 2. Register duplicate email vs username (same response)
 3. Refresh token failure paths
-4. Change-password cookie clearing
+4. Change-password response leaves auth cookies alone (gói socket việc 1: đảo chiều)
 5. Reset-password cookie clearing
 """
 from unittest.mock import patch, AsyncMock
@@ -126,20 +126,28 @@ class TestRefreshTokenFailurePaths:
 
 
 # =============================================================================
-# 3. CHANGE-PASSWORD — COOKIE CLEARING
+# 3. CHANGE-PASSWORD — KHÔNG XOÁ COOKIE TRONG PHẢN HỒI
 # =============================================================================
 
 @pytest.mark.asyncio
 @pytest.mark.security
 class TestChangePasswordCookieClearing:
-    """Change-password should clear auth cookies in response."""
+    """Phản hồi đổi mật khẩu KHÔNG chạm cookie phiên (gói socket việc 1, S4).
 
-    async def test_change_password_clears_cookies(
+    ĐẢO CHIỀU có chủ đích (15-12-2026): trước đây lớp này đòi phản hồi XOÁ
+    ``access_token``. Luật mới (kế hoạch việc 1, bảng S1–S5): API chỉ ĐẶT cookie
+    ở đăng nhập / MFA / làm mới và chỉ XOÁ ở ``/logout``. Một ``Set-Cookie`` xoá
+    được trình duyệt áp vào lúc phản hồi về — nếu giữa chừng người dùng đã đăng
+    nhập lại ở tab khác thì nó xoá nhầm cookie của phiên MỚI. Phiên cũ vẫn bị
+    thu hồi phía máy chủ (``user_blacklist`` + hàng CSDL), không cần xoá cookie.
+    """
+
+    async def test_change_password_does_not_clear_cookies(
         self,
         client: AsyncClient,
         regular_user_in_db: dict,
     ):
-        """After changing password, response should delete auth cookies."""
+        """Đổi mật khẩu 204 ⇒ không ``Set-Cookie`` nào mang tên cookie phiên."""
         # Login first
         login_res = await client.post("/api/auth/login", data={
             "username": regular_user_in_db["username"],
@@ -157,7 +165,8 @@ class TestChangePasswordCookieClearing:
 
         assert change_res.status_code == 204
 
-        # Check that cookies are cleared (Set-Cookie with Max-Age=0 or expires in past)
+        # Chỉ so TÊN cookie (giá trị là token — log CI của kho công khai).
         set_cookies = change_res.headers.get_list("set-cookie")
         cookie_names = [c.split("=")[0].strip() for c in set_cookies]
-        assert "access_token" in cookie_names, "access_token cookie should be cleared"
+        cham = [n for n in cookie_names if n in ("access_token", "refresh_token", "csrf_token")]
+        assert cham == [], f"phản hồi đổi mật khẩu còn chạm cookie phiên: {cham}"

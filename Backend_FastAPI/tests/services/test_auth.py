@@ -468,6 +468,108 @@ class TestPasswordChange:
             })
         assert res_new.status_code == 401
 
+    async def test_change_password_response_sets_no_session_cookie(
+        self,
+        client: AsyncClient,
+        regular_user_in_db: dict,
+        test_redis_client,
+        clear_redis_keys,
+        mock_hibp,
+    ):
+        """BE1 (gói socket việc 1, S4) — đổi mật khẩu 204 KHÔNG gửi ``Set-Cookie`` nào cho
+        ``access_token`` / ``refresh_token`` / ``csrf_token``.
+
+        Luật: API chỉ ĐẶT cookie phiên ở đăng nhập / MFA / làm mới và chỉ XOÁ ở ``/logout``.
+        Một lệnh xoá trong phản hồi đổi mật khẩu được trình duyệt áp vào LÚC PHẢN HỒI VỀ: nếu
+        tab khác đã đăng nhập lại trong lúc chờ, nó xoá nhầm cookie của phiên mới. Phiên cũ vẫn
+        bị thu hồi phía máy chủ (tiền đề ``user_blacklist`` bên dưới).
+        """
+        user = regular_user_in_db
+        login_res = await client.post("/api/auth/login", data={
+            "username": user["username"],
+            "password": user["password"],
+        })
+        assert login_res.status_code == 200
+        access = login_res.cookies.get("access_token")
+        assert access, "tiền đề: đăng nhập đặt cookie access_token"
+
+        client.cookies.clear()
+        try:
+            change_res = await client.post(
+                "/api/auth/change-password",
+                json={"old_password": user["password"], "new_password": "NewSecurePassword123!"},
+                headers={"Cookie": f"access_token={access}"},
+            )
+        finally:
+            client.cookies.clear()
+        assert change_res.status_code == 204, change_res.text
+        # Tiền đề: đã đi TRỌN nhánh thành công (thu hồi mọi phiên) — không thì "không có
+        # Set-Cookie" chỉ là đọc một phản hồi lỗi sớm.
+        assert await test_redis_client.exists(f"user_blacklist:{user['id']}") == 1, (
+            "tiền đề: đổi mật khẩu phải thu hồi mọi phiên"
+        )
+
+        # Chỉ TÊN cookie (giá trị là token — log CI của kho công khai).
+        ten = [h.split("=", 1)[0].strip() for h in change_res.headers.get_list("set-cookie")]
+        cham = [n for n in ten if n in ("access_token", "refresh_token", "csrf_token")]
+        assert cham == [], f"phản hồi đổi mật khẩu còn chạm cookie phiên: {cham}"
+
+    async def test_relogin_after_password_change_with_stale_cookies_sets_three_new_cookies(
+        self,
+        client: AsyncClient,
+        regular_user_in_db: dict,
+        test_redis_client,
+        clear_redis_keys,
+        mock_hibp,
+    ):
+        """BE3 (gói socket việc 1) — sau khi đổi mật khẩu, đăng nhập lại bằng mật khẩu mới
+        trong lúc trình duyệt VẪN gửi ba cookie cũ (access / refresh / csrf) ⇒ 200 và phản hồi
+        đặt đủ ba cookie MỚI: khác rỗng, khác giá trị cũ.
+
+        Đây là đường giao diện đi khi phản hồi đổi mật khẩu thôi xoá cookie (BE1): cookie cũ
+        còn trong trình duyệt tới lượt đăng nhập kế tiếp, và lượt ấy phải thay được cả ba.
+        """
+        user = regular_user_in_db
+        new_password = "NewSecurePassword123!"
+        login_res = await client.post("/api/auth/login", data={
+            "username": user["username"],
+            "password": user["password"],
+        })
+        assert login_res.status_code == 200
+        names = ("access_token", "refresh_token", "csrf_token")
+        cu = {n: login_res.cookies.get(n) for n in names}
+        assert [n for n in names if not cu[n]] == [], "tiền đề: đăng nhập đặt đủ ba cookie"
+
+        client.cookies.clear()
+        try:
+            change_res = await client.post(
+                "/api/auth/change-password",
+                json={"old_password": user["password"], "new_password": new_password},
+                headers={"Cookie": f"access_token={cu['access_token']}"},
+            )
+        finally:
+            client.cookies.clear()
+        assert change_res.status_code == 204, change_res.text
+        assert await test_redis_client.exists(f"user_blacklist:{user['id']}") == 1, (
+            "tiền đề: phiên cũ đã bị thu hồi"
+        )
+
+        client.cookies.clear()
+        try:
+            relogin = await client.post(
+                "/api/auth/login",
+                data={"username": user["username"], "password": new_password},
+                headers={"Cookie": "; ".join(f"{n}={v}" for n, v in cu.items())},
+            )
+        finally:
+            client.cookies.clear()
+        assert relogin.status_code == 200, relogin.text
+
+        moi = {n: relogin.cookies.get(n) for n in names}
+        # Chỉ in TÊN cookie hỏng (giá trị là token — log CI của kho công khai).
+        hong = [n for n in names if not moi[n] or moi[n] == cu[n]]
+        assert hong == [], f"đăng nhập lại không thay được cookie: {hong}"
+
 
 # =============================================================================
 # PASSWORD RESET TESTS

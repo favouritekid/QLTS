@@ -1385,14 +1385,18 @@ async def test_blacklisted_refresh_token_is_still_counted(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["revoked", "expired"])
+@pytest.mark.parametrize("kind", ["expired"])
 async def test_dead_session_token_already_blacklisted_is_still_counted(
     kind, client, regular_user_in_db, test_redis_client, fresh_breaker
 ):
-    """Nhánh không-đếm HẸP: chỉ hàng chết do CSDL phán quyết SAU STEP 2. CÙNG
-    token của phiên chết mà đã có `blacklist:{jti}` bị chặn NGAY ở STEP 2 và giữ
-    chính sách đếm cũ: 401 `INVALID_TOKEN`, `refresh_fail` = 1 (replay token đã
-    blacklist vẫn là tín hiệu lạm dụng)."""
+    """BE-RC-a4[expired] — hàng HẾT HẠN mà CHƯA thu hồi (`revoked_at` NULL), token
+    đã có `blacklist:{jti}` ⇒ bị chặn ở STEP 2 và giữ chính sách đếm cũ: 401
+    `INVALID_TOKEN`, `refresh_fail` = 1 (hết hạn ≠ chủ động thu hồi).
+
+    Gói socket việc 1 (owner Q2 15-12-2026, kế hoạch bản 2 B3-8): tham số
+    `revoked` của ca này đã ĐẢO CHIỀU có chủ đích và tách sang
+    `test_revoked_session_token_already_blacklisted_is_not_counted` — tách tham số,
+    không xoá ca."""
     user = regular_user_in_db
     _, refresh, jti, _ = await _dead_session(
         kind, client, test_redis_client, user, fresh_breaker
@@ -1406,6 +1410,36 @@ async def test_dead_session_token_already_blacklisted_is_still_counted(
             "INVALID_TOKEN",
         ), res.text
         assert await test_redis_client.get(_refresh_fail_key(user)) == "1"
+    finally:
+        await test_redis_client.delete(f"user_blacklist:{user['id']}")
+
+
+@pytest.mark.asyncio
+async def test_revoked_session_token_already_blacklisted_is_not_counted(
+    client, regular_user_in_db, test_redis_client, fresh_breaker
+):
+    """BE-RC-a4[revoked] — ĐẢO CHIỀU có chủ đích (gói socket việc 1, owner Q2
+    15-12-2026): hàng ĐÃ THU HỒI (đăng xuất ghi được CSDL), token mang đúng jti
+    cuối của hàng, đúng người; đã có `blacklist:{jti}` ⇒ STEP 2 chặn ⇒ 401
+    `INVALID_TOKEN` nhưng KHÔNG đếm: `refresh_fail` vắng mặt.
+
+    Trước việc 1 ca này là tham số `revoked` của
+    `test_dead_session_token_already_blacklisted_is_still_counted` và khẳng định
+    `refresh_fail` = 1."""
+    user = regular_user_in_db
+    _, refresh, jti, _ = await _dead_session(
+        "revoked", client, test_redis_client, user, fresh_breaker
+    )
+    await test_redis_client.set(f"blacklist:{jti}", "revoked", ex=300)
+    try:
+        res = await _post_with_cookies(client, REFRESH_URL, refresh_token=refresh)
+
+        outcome = (
+            res.status_code,
+            res.json().get("error_code"),
+            await test_redis_client.get(_refresh_fail_key(user)),
+        )
+        assert outcome == (401, "INVALID_TOKEN", None), res.text
     finally:
         await test_redis_client.delete(f"user_blacklist:{user['id']}")
 
@@ -5608,3 +5642,716 @@ async def test_d5_16_login_blacklist_clear_misconf_is_503_r86(client, regular_us
 
     assert da_tiem, "tiền đề: lệnh DEL user_blacklist phải tới Redis"
     assert _the_r86(res) == _R86_MONG, res.text
+
+
+
+# =============================================================================
+# Gói socket việc 1 (15-12-2026) — token của phiên ĐÃ CHỦ ĐỘNG THU HỒI không bị
+# đếm vào `refresh_fail:` (owner Q2 + D6/D7). Kế hoạch: KE-HOACH-VIEC-1 bản 2
+# B3-8, sửa theo Codex vòng 1 (S2), chốt vòng 2 (W2, W6).
+#
+# Vị từ "không đếm" (MỘT nguồn: `session_service.refresh_jti_names_revoked_session`):
+# token làm mới giải mã được, có hàng `user_session` mang ĐÚNG `refresh_jti` ấy,
+# thuộc ĐÚNG người trong `sub`, và hàng có `revoked_at`. Hết hạn mà chưa thu hồi,
+# jti đã bị thay khi xoay, hàng của người khác, lỗi CSDL khi phân loại ⇒ VẪN ĐẾM.
+#
+# Dựng bộ đếm (CHOT W2.2): xoay thành công tự xoá `refresh_fail:` ⇒ đặt
+# NGƯỠNG−1 SAU lần xoay thành công CUỐI, đọc lại xác nhận NGAY trước lần phát
+# lại (sai ⇒ đỏ với chữ "dựng sai", không phải bằng chứng). Một ca canh MỘT bất
+# biến và đỏ ở lời khẳng định cuối.
+#
+# Mã ca của kế hoạch ↔ ca kiểm:
+#   BE-RC-a1[nguồn]  test_token_of_actively_revoked_session_is_not_counted
+#   BE-RC-a2[nguồn]  test_token_of_actively_revoked_session_leaves_other_session_usable
+#   BE-RC-a3         test_password_change_revoked_token_reaching_user_blacklist_step_is_not_counted
+#   BE-RC-a4         test_revoked_session_token_already_blacklisted_is_not_counted (revoked) +
+#                    test_dead_session_token_already_blacklisted_is_still_counted[expired]
+#   BE-RC-b1 / b2    test_rotated_away_token_with_revoked_sibling_session_is_still_counted /
+#                    test_rotated_away_token_with_revoked_sibling_session_revokes_all_at_threshold
+#   BE-RC-c          test_revoked_session_jti_of_another_user_is_still_counted
+#   BE-RC-d          test_blacklisted_refresh_token_is_still_counted (ca cũ, giữ)
+#   BE-RC-e          test_repeated_dead_session_refresh_is_not_counted_OWNER_DECISION (ca cũ, giữ)
+#   BE-RC-f0..f3     test_classifier_db_error_*
+#   BE-RC-g0 / g     test_idle_closed_session_token_is_not_counted /
+#                    test_idle_closed_session_token_blocked_by_user_blacklist_is_not_counted
+#   BE-RC-g2-a / b   test_idle_closed_session_then_password_change_token_is_not_counted /
+#                    test_idle_closed_session_then_password_change_new_login_can_refresh
+#   BE-RC-h          test_expired_unrevoked_session_token_blocked_by_user_blacklist_is_counted
+#   BE-RC-i          test_expired_refresh_jwt_is_refused_uncounted
+#   LO9-BE[access]   test_lo9_logout_without_csrf_cookie_is_refused_then_refresh_restores_it
+# =============================================================================
+
+
+# Giá trị `blacklist:{jti}` mà mỗi đường thu hồi CHỦ ĐỘNG ghi (đọc từ mã:
+# `session_service._revoke_previous_sessions_on_device`, `revoke_session`, `logout_sessions`).
+_NGUON_THU_HOI = {
+    "dang_nhap_lai": "auto_revoked_on_relogin",
+    "dang_xuat": "revoked",
+    "revoke_session": "revoked_by_user",
+}
+
+
+async def _dat_bo_dem_nguong_tru_mot(test_redis_client, user: dict) -> None:
+    """CHOT W2.2 bước 2: `refresh_fail:` = NGƯỠNG−1. Chỉ gọi SAU lần xoay thành công cuối."""
+    await test_redis_client.set(
+        _refresh_fail_key(user), str(settings.REFRESH_MAX_FAILURES - 1), ex=300
+    )
+
+
+async def _phat_lai_sau_khi_xac_nhan_bo_dem(client, test_redis_client, user: dict, refresh: str):
+    """CHOT W2.2 bước 3–4: đọc lại bộ đếm (phải đúng NGƯỠNG−1) rồi phát lại token NGAY."""
+    dem = await test_redis_client.get(_refresh_fail_key(user))
+    assert dem == str(settings.REFRESH_MAX_FAILURES - 1), (
+        f"dựng sai: bộ đếm phải là NGƯỠNG−1 ngay trước lần phát lại, đọc được {dem!r}"
+    )
+    return await _post_with_cookies(client, REFRESH_URL, refresh_token=refresh)
+
+
+def _ket_qua(res, dem) -> tuple:
+    """(status, error_code, refresh_fail) — một bộ, một phép so."""
+    return (*_status_and_code(res), dem)
+
+
+def _khong_dem() -> tuple:
+    return (401, "INVALID_TOKEN", str(settings.REFRESH_MAX_FAILURES - 1))
+
+
+def _da_dem() -> tuple:
+    return (401, "INVALID_TOKEN", str(settings.REFRESH_MAX_FAILURES))
+
+
+async def _doi_mat_khau_hibp_va(client, access_token: str, cu: str, moi: str = MAT_KHAU_MOI):
+    """`_doi_mat_khau` với HIBP vá ``(False, 0)`` — không gọi mạng, không dao động."""
+    with patch(
+        "app.services.user_service.check_password_breached",
+        new_callable=AsyncMock,
+        return_value=(False, 0),
+    ):
+        return await _doi_mat_khau(client, access_token, cu, moi)
+
+
+async def _phien_a_bi_thu_hoi_phien_b_song(
+    client, test_redis_client, user: dict, nguon: str
+) -> dict:
+    """Hai phiên: A bị thu hồi CHỦ ĐỘNG qua API thật bằng đường ``nguon``; B còn sống."""
+    _kiem_ua_phan_loai_dong()
+    access_a, refresh_a, jti_a = await _login_as(client, user, ua=UA_DESKTOP)
+    # Đăng nhập lại CÙNG thiết bị là chính đường thu hồi ⇒ B cùng UA với A.
+    ua_b = UA_DESKTOP if nguon == "dang_nhap_lai" else UA_MOBILE
+    access_b, refresh_b, jti_b = await _login_as(client, user, ua=ua_b)
+    if nguon == "dang_xuat":
+        res = await _post_with_cookies(
+            client, LOGOUT_URL, access_token=access_a, refresh_token=refresh_a
+        )
+        assert res.status_code == 204, f"tiền đề: đăng xuất A trả {res.status_code}"
+    elif nguon == "revoke_session":
+        res = await _delete_session_as(client, access_b, (await _row_by_jti(jti_a)).id)
+        assert res.status_code == 204, f"tiền đề: B thu hồi A trả {res.status_code}"
+    else:
+        assert nguon == "dang_nhap_lai", nguon
+    row_a = await _row_by_jti(jti_a)
+    assert row_a is not None and row_a.revoked_at is not None, (
+        "tiền đề: hàng của A phải đã bị thu hồi"
+    )
+    assert await _live_session_jtis(user["id"]) == [jti_b], "tiền đề: chỉ phiên B còn sống"
+    assert await test_redis_client.get(f"blacklist:{jti_a}") == _NGUON_THU_HOI[nguon], (
+        "tiền đề: blacklist của A phải mang đúng giá trị của đường thu hồi"
+    )
+    return {
+        "refresh_a": refresh_a,
+        "jti_a": jti_a,
+        "refresh_b": refresh_b,
+        "id_b": (await _row_by_jti(jti_b)).id,
+    }
+
+
+async def _phien_da_xoay_kem_bay(client, user: dict, bay: bool) -> dict:
+    """Phiên A (desktop) đăng nhập rồi XOAY một lần: jti1 (đã bị thay) → jti2 (sống).
+
+    ``bay``: TRƯỚC lần xoay, thêm phiên C (mobile) rồi ĐĂNG XUẤT C — người dùng CÓ
+    một phiên đã thu hồi thật, chỉ là không phải phiên mà jti1 từng mang. Bộ phân
+    loại hỏi "người này có phiên nào đã thu hồi" thay vì "jti NÀY thuộc hàng đã thu
+    hồi" thì rơi vào bẫy (X22).
+
+    Không đặt bộ đếm ở đây: ca tự đặt SAU khi hàm này trả (CHOT W2.2).
+    """
+    _kiem_ua_phan_loai_dong()
+    _, refresh_1, jti_1 = await _login_as(client, user, ua=UA_DESKTOP)
+    if bay:
+        access_c, refresh_c, jti_c = await _login_as(client, user, ua=UA_MOBILE)
+        out = await _post_with_cookies(
+            client, LOGOUT_URL, access_token=access_c, refresh_token=refresh_c
+        )
+        assert out.status_code == 204, f"tiền đề (bẫy): đăng xuất C trả {out.status_code}"
+        row_c = await _row_by_jti(jti_c)
+        assert row_c is not None and row_c.revoked_at is not None, (
+            "tiền đề (bẫy): hàng C phải đã bị thu hồi"
+        )
+    _, jti_2 = await _rotate(client, refresh_1)
+    row_2 = await _row_by_jti(jti_2)
+    assert row_2 is not None and row_2.revoked_at is None, "tiền đề: hàng mang jti2 phải sống"
+    assert await _row_by_jti(jti_1) is None, (
+        "tiền đề: không hàng nào còn mang jti1 (đã bị thay khi xoay)"
+    )
+    return {"refresh_1": refresh_1, "jti_1": jti_1, "jti_2": jti_2}
+
+
+@contextmanager
+def _get_by_jti_hong_csdl(goi: list):
+    """`SessionRepository.get_by_jti` gửi một câu SQL HỎNG THẬT (chia cho 0) lên CSDL:
+    lỗi CSDL thật, giao dịch thật bị PostgreSQL huỷ — không phải ngoại lệ Python giả.
+    Mỗi lần gọi ghi vào ``goi`` (chỉ để ĐẾM, không in)."""
+    from app.repositories import SessionRepository
+
+    async def _hong(self, jti):
+        goi.append(jti)
+        await self.db.execute(text("SELECT 1/0"))
+        raise AssertionError("không tới được: câu SQL phải hỏng")
+
+    with patch.object(SessionRepository, "get_by_jti", _hong):
+        yield
+
+
+async def _revoked_at_qua_engine_rieng(jti: str) -> list:
+    """`revoked_at` của các hàng mang ``jti``, đọc bằng MỘT ENGINE MỚI (kết nối riêng,
+    không chung pool với ứng dụng) — đo đúng thứ đã COMMIT, không thứ còn trong phiên."""
+    from sqlalchemy.ext.asyncio import create_async_engine
+    from sqlalchemy.pool import NullPool
+
+    eng = create_async_engine(db_module.engine.url, poolclass=NullPool)
+    try:
+        async with eng.connect() as conn:
+            rows = await conn.execute(
+                select(models.UserSession.revoked_at).where(
+                    models.UserSession.refresh_jti == jti
+                )
+            )
+            return list(rows.scalars().all())
+    finally:
+        await eng.dispose()
+
+
+async def _don_phien_bo_khong_nhu_tac_vu(test_redis_client, user: dict, jti: str):
+    """Phiên của ``jti`` bị tác vụ dọn phiên bỏ không đóng — làm ĐÚNG như
+    `cleanup_idle_sessions_task` (`app/tasks/session_tasks.py`): chọn hàng
+    `revoked_at IS NULL AND last_activity_at < now − IDLE_SESSION_TIMEOUT_DAYS`,
+    đặt `revoked_at = now`, xoá `session:{jti}`, KHÔNG ghi `blacklist:`.
+
+    Không gọi chính tác vụ: nó là tác vụ Celery tự dựng vòng lặp sự kiện + phiên
+    CSDL riêng. Phép chọn ở đây chép NGUYÊN vị từ của tác vụ."""
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=settings.IDLE_SESSION_TIMEOUT_DAYS)
+    async with AsyncSessionLocal() as s:
+        await s.execute(
+            update(models.UserSession)
+            .where(models.UserSession.refresh_jti == jti)
+            .values(last_activity_at=cutoff - timedelta(days=1))
+        )
+        don = await s.execute(
+            update(models.UserSession)
+            .where(
+                models.UserSession.refresh_jti == jti,
+                models.UserSession.revoked_at.is_(None),
+                models.UserSession.last_activity_at < cutoff,
+            )
+            .values(revoked_at=now)
+        )
+        assert don.rowcount == 1, "tiền đề: vị từ của tác vụ dọn phải chọn đúng hàng này"
+        await s.commit()
+    assert await test_redis_client.delete(f"session:{jti}") == 1, (
+        "tiền đề: khoá session: phải còn để tác vụ dọn xoá"
+    )
+    row = await _row_by_jti(jti)
+    assert row is not None and row.revoked_at is not None, (
+        "tiền đề: hàng phải đã bị tác vụ dọn đóng"
+    )
+    assert not await test_redis_client.exists(f"blacklist:{jti}"), (
+        "tiền đề: tác vụ dọn không ghi blacklist"
+    )
+    return row
+
+
+# --- BE-RC-a1 / a2: thu hồi CHỦ ĐỘNG qua ba đường --------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("nguon", sorted(_NGUON_THU_HOI))
+async def test_token_of_actively_revoked_session_is_not_counted(
+    nguon, client, regular_user_in_db, test_redis_client
+):
+    """BE-RC-a1 — token của phiên đã bị thu hồi chủ động (đăng nhập lại cùng thiết bị /
+    đăng xuất / "Thu hồi phiên") ⇒ 401 `INVALID_TOKEN`, bộ đếm GIỮ NGƯỠNG−1."""
+    user = regular_user_in_db
+    h = await _phien_a_bi_thu_hoi_phien_b_song(client, test_redis_client, user, nguon)
+    await _dat_bo_dem_nguong_tru_mot(test_redis_client, user)
+    try:
+        res = await _phat_lai_sau_khi_xac_nhan_bo_dem(
+            client, test_redis_client, user, h["refresh_a"]
+        )
+
+        dem = await test_redis_client.get(_refresh_fail_key(user))
+        assert _ket_qua(res, dem) == _khong_dem()
+    finally:
+        await test_redis_client.delete(f"user_blacklist:{user['id']}")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("nguon", sorted(_NGUON_THU_HOI))
+async def test_token_of_actively_revoked_session_leaves_other_session_usable(
+    nguon, client, regular_user_in_db, test_redis_client
+):
+    """BE-RC-a2 — sau lần phát lại token của phiên đã thu hồi (bộ đếm đang NGƯỠNG−1),
+    phiên B KHÁC của cùng người vẫn sống và làm mới được (không bị "thu hồi tất cả")."""
+    user = regular_user_in_db
+    h = await _phien_a_bi_thu_hoi_phien_b_song(client, test_redis_client, user, nguon)
+    await _dat_bo_dem_nguong_tru_mot(test_redis_client, user)
+    try:
+        res_a = await _phat_lai_sau_khi_xac_nhan_bo_dem(
+            client, test_redis_client, user, h["refresh_a"]
+        )
+        assert res_a.status_code == 401, "tiền đề: token của phiên đã thu hồi phải bị từ chối"
+
+        res_b = await _post_with_cookies(client, REFRESH_URL, refresh_token=h["refresh_b"])
+
+        row_b = await _row_by_id(h["id_b"])
+        assert (*_status_and_code(res_b), row_b.revoked_at is None) == (200, None, True)
+    finally:
+        await test_redis_client.delete(f"user_blacklist:{user['id']}")
+
+
+# --- BE-RC-a3: đổi mật khẩu, token dừng ở bước user_blacklist ---------------------
+
+
+@pytest.mark.asyncio
+async def test_password_change_revoked_token_reaching_user_blacklist_step_is_not_counted(
+    client, regular_user_in_db, test_redis_client
+):
+    """BE-RC-a3 — phiên bị thu hồi vì ĐỔI MẬT KHẨU; `blacklist:{jti}` đã mất (Redis dọn /
+    hết hạn) nên token đi qua STEP 2 và bị chặn ở STEP 3 (`user_blacklist`) ⇒ vẫn KHÔNG
+    đếm: bộ phân loại móc ở nhánh đếm, không ở STEP 2 (X21)."""
+    user = regular_user_in_db
+    access, refresh, jti = await _login_as(client, user, ua=UA_DESKTOP)
+    try:
+        doi = await _doi_mat_khau_hibp_va(client, access, user["password"])
+        assert doi.status_code == 204, f"tiền đề: đổi mật khẩu trả {doi.status_code}"
+        assert await test_redis_client.exists(f"user_blacklist:{user['id']}") == 1, (
+            "tiền đề: đổi mật khẩu phải đặt user_blacklist"
+        )
+        row = await _row_by_jti(jti)
+        assert row is not None and row.revoked_at is not None, "tiền đề: hàng phải đã bị thu hồi"
+        assert await test_redis_client.get(f"blacklist:{jti}") == "password_changed", (
+            "tiền đề: đổi mật khẩu ghi blacklist password_changed"
+        )
+        assert await test_redis_client.delete(f"blacklist:{jti}") == 1, (
+            "tiền đề: gỡ blacklist của jti để token tới STEP 3"
+        )
+        await _dat_bo_dem_nguong_tru_mot(test_redis_client, user)
+
+        res = await _phat_lai_sau_khi_xac_nhan_bo_dem(client, test_redis_client, user, refresh)
+
+        dem = await test_redis_client.get(_refresh_fail_key(user))
+        assert _ket_qua(res, dem) == _khong_dem()
+    finally:
+        await test_redis_client.delete(f"user_blacklist:{user['id']}")
+
+
+# --- BE-RC-b1 / b2: jti đã bị thay khi xoay, người dùng CÓ phiên khác đã thu hồi --
+
+
+@pytest.mark.asyncio
+async def test_rotated_away_token_with_revoked_sibling_session_is_still_counted(
+    client, regular_user_in_db, test_redis_client
+):
+    """BE-RC-b1 — phát lại jti1 đã bị thay khi xoay (tín hiệu dùng lại token) VẪN ĐẾM,
+    kể cả khi người dùng có một phiên khác đã thu hồi thật (bẫy X22)."""
+    user = regular_user_in_db
+    h = await _phien_da_xoay_kem_bay(client, user, bay=True)
+    await _dat_bo_dem_nguong_tru_mot(test_redis_client, user)
+    try:
+        res = await _phat_lai_sau_khi_xac_nhan_bo_dem(
+            client, test_redis_client, user, h["refresh_1"]
+        )
+
+        dem = await test_redis_client.get(_refresh_fail_key(user))
+        assert _ket_qua(res, dem) == _da_dem()
+    finally:
+        await test_redis_client.delete(f"user_blacklist:{user['id']}")
+
+
+@pytest.mark.asyncio
+async def test_rotated_away_token_with_revoked_sibling_session_revokes_all_at_threshold(
+    client, regular_user_in_db, test_redis_client
+):
+    """BE-RC-b2 — cùng dựng như b1: lần đếm chạm NGƯỠNG ⇒ bảo vệ kích hoạt — hàng của
+    jti2 (phiên đang sống) bị thu hồi và `user_blacklist` được đặt."""
+    user = regular_user_in_db
+    h = await _phien_da_xoay_kem_bay(client, user, bay=True)
+    await _dat_bo_dem_nguong_tru_mot(test_redis_client, user)
+    try:
+        res = await _phat_lai_sau_khi_xac_nhan_bo_dem(
+            client, test_redis_client, user, h["refresh_1"]
+        )
+        assert res.status_code == 401, "tiền đề: phát lại jti1 phải bị từ chối"
+
+        row_2 = await _row_by_jti(h["jti_2"])
+        khoa = await test_redis_client.exists(f"user_blacklist:{user['id']}")
+        assert (row_2.revoked_at is not None, khoa) == (True, 1)
+    finally:
+        await test_redis_client.delete(f"user_blacklist:{user['id']}")
+
+
+# --- BE-RC-c: jti của phiên đã thu hồi nhưng của NGƯỜI KHÁC -----------------------
+
+
+@pytest.mark.asyncio
+async def test_revoked_session_jti_of_another_user_is_still_counted(
+    client, regular_user_in_db, admin_user_in_db, test_redis_client
+):
+    """BE-RC-c — token ký đúng khoá, `sub` = X nhưng `jti` là của phiên ĐÃ THU HỒI của Y
+    ⇒ VẪN ĐẾM cho X: miễn đếm đòi hàng thuộc ĐÚNG người trong `sub` (X24)."""
+    x, y = regular_user_in_db, admin_user_in_db
+    access_y, refresh_y, jti_y = await _login_as(client, y, ua=UA_FIREFOX_LINUX)
+    out = await _post_with_cookies(
+        client, LOGOUT_URL, access_token=access_y, refresh_token=refresh_y
+    )
+    assert out.status_code == 204, f"tiền đề: đăng xuất Y trả {out.status_code}"
+    row_y = await _row_by_jti(jti_y)
+    assert row_y is not None and row_y.revoked_at is not None and row_y.user_id == y["id"], (
+        "tiền đề: hàng của Y phải đã bị thu hồi"
+    )
+    gia = jwt.encode(
+        {
+            "sub": x["username"],
+            "jti": jti_y,
+            "type": "refresh",
+            "exp": int(datetime.now(timezone.utc).timestamp()) + 3600,
+        },
+        settings.JWT_SECRET_KEY,
+        algorithm=settings.JWT_ALGORITHM,
+    )
+    await _dat_bo_dem_nguong_tru_mot(test_redis_client, x)
+    try:
+        res = await _phat_lai_sau_khi_xac_nhan_bo_dem(client, test_redis_client, x, gia)
+
+        dem = await test_redis_client.get(_refresh_fail_key(x))
+        assert _ket_qua(res, dem) == _da_dem()
+    finally:
+        await test_redis_client.delete(f"user_blacklist:{x['id']}")
+        await test_redis_client.delete(f"user_blacklist:{y['id']}")
+
+
+# --- BE-RC-f0..f3: CSDL hỏng ở bộ phân loại ⇒ ĐẾM như cũ (owner Q2) --------------
+
+
+@pytest.mark.asyncio
+async def test_classifier_db_error_still_asks_the_db_exactly_once(
+    client, regular_user_in_db, test_redis_client
+):
+    """BE-RC-f0 — token đã bị thay khi xoay (blacklist `rotated`): bộ phân loại vẫn hỏi
+    CSDL đúng MỘT lần — không lối tắt "blacklist là rotated thì khỏi hỏi" (X98)."""
+    user = regular_user_in_db
+    h = await _phien_da_xoay_kem_bay(client, user, bay=False)
+    assert await test_redis_client.get(f"blacklist:{h['jti_1']}") == "rotated", (
+        "tiền đề: jti1 mang blacklist rotated"
+    )
+    await _dat_bo_dem_nguong_tru_mot(test_redis_client, user)
+    goi: list = []
+    try:
+        with _get_by_jti_hong_csdl(goi):
+            await _phat_lai_sau_khi_xac_nhan_bo_dem(
+                client, test_redis_client, user, h["refresh_1"]
+            )
+
+        assert len(goi) == 1, f"bộ phân loại hỏi CSDL {len(goi)} lần (phải đúng 1)"
+    finally:
+        await test_redis_client.delete(f"user_blacklist:{user['id']}")
+
+
+@pytest.mark.asyncio
+async def test_classifier_db_error_is_counted(client, regular_user_in_db, test_redis_client):
+    """BE-RC-f1 — CSDL hỏng khi phân loại ⇒ ĐẾM (không suy ra "đã thu hồi", X25)."""
+    user = regular_user_in_db
+    h = await _phien_da_xoay_kem_bay(client, user, bay=False)
+    await _dat_bo_dem_nguong_tru_mot(test_redis_client, user)
+    try:
+        with _get_by_jti_hong_csdl([]):
+            await _phat_lai_sau_khi_xac_nhan_bo_dem(
+                client, test_redis_client, user, h["refresh_1"]
+            )
+
+        assert await test_redis_client.get(_refresh_fail_key(user)) == str(
+            settings.REFRESH_MAX_FAILURES
+        )
+    finally:
+        await test_redis_client.delete(f"user_blacklist:{user['id']}")
+
+
+@pytest.mark.asyncio
+async def test_classifier_db_error_then_threshold_revocation_is_committed(
+    client, regular_user_in_db, test_redis_client
+):
+    """BE-RC-f2 — CSDL hỏng khi phân loại, lần đếm chạm NGƯỠNG ⇒ "thu hồi tất cả" vẫn
+    được COMMIT: hàng jti2 có `revoked_at`, đọc bằng engine riêng SAU phản hồi. Lỗi của
+    bộ phân loại không được làm hỏng giao dịch dùng chung (savepoint, X26)."""
+    user = regular_user_in_db
+    h = await _phien_da_xoay_kem_bay(client, user, bay=False)
+    await _dat_bo_dem_nguong_tru_mot(test_redis_client, user)
+    try:
+        with _get_by_jti_hong_csdl([]):
+            await _phat_lai_sau_khi_xac_nhan_bo_dem(
+                client, test_redis_client, user, h["refresh_1"]
+            )
+
+        ds = await _revoked_at_qua_engine_rieng(h["jti_2"])
+        assert [v is not None for v in ds] == [True], (
+            f"hàng jti2 sau ngưỡng: {len(ds)} hàng, đã thu hồi = {[v is not None for v in ds]}"
+        )
+    finally:
+        await test_redis_client.delete(f"user_blacklist:{user['id']}")
+
+
+@pytest.mark.asyncio
+async def test_classifier_db_error_answer_stays_401_invalid_token(
+    client, regular_user_in_db, test_redis_client
+):
+    """BE-RC-f3 — CSDL hỏng khi phân loại ⇒ câu trả lời VẪN là 401 `INVALID_TOKEN`
+    (không 500, không 503)."""
+    user = regular_user_in_db
+    h = await _phien_da_xoay_kem_bay(client, user, bay=False)
+    await _dat_bo_dem_nguong_tru_mot(test_redis_client, user)
+    try:
+        with _get_by_jti_hong_csdl([]):
+            res = await _phat_lai_sau_khi_xac_nhan_bo_dem(
+                client, test_redis_client, user, h["refresh_1"]
+            )
+
+        assert _status_and_code(res) == (401, "INVALID_TOKEN")
+    finally:
+        await test_redis_client.delete(f"user_blacklist:{user['id']}")
+
+
+# --- BE-RC-g0 / g / g2-a / g2-b: phiên bị tác vụ dọn đóng sau 7 ngày bỏ không (D6) ---
+
+
+@pytest.mark.asyncio
+async def test_idle_closed_session_token_is_not_counted(
+    client, regular_user_in_db, test_redis_client
+):
+    """BE-RC-g0 — phiên bị đóng vì bỏ không, không có user_blacklist ⇒ 401, bộ đếm GIỮ
+    (nhánh "hàng chết" sẵn có trước việc 1; ca đối chứng của g)."""
+    user = regular_user_in_db
+    _, refresh, jti = await _login_as(client, user)
+    await _don_phien_bo_khong_nhu_tac_vu(test_redis_client, user, jti)
+    await _dat_bo_dem_nguong_tru_mot(test_redis_client, user)
+
+    res = await _phat_lai_sau_khi_xac_nhan_bo_dem(client, test_redis_client, user, refresh)
+
+    dem = await test_redis_client.get(_refresh_fail_key(user))
+    assert _ket_qua(res, dem) == _khong_dem()
+
+
+@pytest.mark.asyncio
+async def test_idle_closed_session_token_blocked_by_user_blacklist_is_not_counted(
+    client, regular_user_in_db, test_redis_client
+):
+    """BE-RC-g — phiên bị đóng vì bỏ không, người dùng đang có `user_blacklist` (token dừng
+    ở STEP 3) ⇒ 401, bộ đếm GIỮ: đóng vì bỏ không cũng là "đã thu hồi" (owner D6)."""
+    user = regular_user_in_db
+    _, refresh, jti = await _login_as(client, user)
+    await _don_phien_bo_khong_nhu_tac_vu(test_redis_client, user, jti)
+    await test_redis_client.set(f"user_blacklist:{user['id']}", "sessions_invalidated", ex=300)
+    await _dat_bo_dem_nguong_tru_mot(test_redis_client, user)
+    try:
+        res = await _phat_lai_sau_khi_xac_nhan_bo_dem(client, test_redis_client, user, refresh)
+
+        dem = await test_redis_client.get(_refresh_fail_key(user))
+        assert _ket_qua(res, dem) == _khong_dem()
+    finally:
+        await test_redis_client.delete(f"user_blacklist:{user['id']}")
+
+
+async def _bo_khong_roi_doi_mat_khau(client, test_redis_client, user: dict) -> dict:
+    """Đối chứng owner D6 (4/5): phiên S (desktop) bị tác vụ dọn đóng vì bỏ không; người
+    dùng đổi mật khẩu bằng phiên L (mobile) đang sống. Đổi mật khẩu chỉ blacklist hàng còn
+    sống ⇒ jti của S KHÔNG có `blacklist:`, token S sẽ dừng ở `user_blacklist`."""
+    _kiem_ua_phan_loai_dong()
+    _, refresh_s, jti_s = await _login_as(client, user, ua=UA_DESKTOP)
+    access_l, _, _ = await _login_as(client, user, ua=UA_MOBILE)
+    await _don_phien_bo_khong_nhu_tac_vu(test_redis_client, user, jti_s)
+    doi = await _doi_mat_khau_hibp_va(client, access_l, user["password"])
+    assert doi.status_code == 204, f"tiền đề: đổi mật khẩu trả {doi.status_code}"
+    assert await test_redis_client.exists(f"user_blacklist:{user['id']}") == 1, (
+        "tiền đề: đổi mật khẩu phải đặt user_blacklist"
+    )
+    assert not await test_redis_client.exists(f"blacklist:{jti_s}"), (
+        "tiền đề: đổi mật khẩu không blacklist hàng đã đóng"
+    )
+    return {"refresh_s": refresh_s}
+
+
+@pytest.mark.asyncio
+async def test_idle_closed_session_then_password_change_token_is_not_counted(
+    client, regular_user_in_db, test_redis_client
+):
+    """BE-RC-g2-a — bỏ không 7 ngày rồi đổi mật khẩu; token của phiên bỏ không bị phát lại
+    ⇒ 401, bộ đếm GIỮ NGƯỠNG−1 (owner D6: "giữ 4")."""
+    user = regular_user_in_db
+    try:
+        h = await _bo_khong_roi_doi_mat_khau(client, test_redis_client, user)
+        await _dat_bo_dem_nguong_tru_mot(test_redis_client, user)
+
+        res = await _phat_lai_sau_khi_xac_nhan_bo_dem(
+            client, test_redis_client, user, h["refresh_s"]
+        )
+
+        dem = await test_redis_client.get(_refresh_fail_key(user))
+        assert _ket_qua(res, dem) == _khong_dem()
+    finally:
+        await test_redis_client.delete(f"user_blacklist:{user['id']}")
+
+
+@pytest.mark.asyncio
+async def test_idle_closed_session_then_password_change_new_login_can_refresh(
+    client, regular_user_in_db, test_redis_client
+):
+    """BE-RC-g2-b — tiếp g2-a: đăng nhập bằng mật khẩu MỚI ⇒ phiên mới làm mới được
+    (owner D6: "phiên mới dùng được"), hàng phiên mới không bị thu hồi."""
+    user = regular_user_in_db
+    try:
+        h = await _bo_khong_roi_doi_mat_khau(client, test_redis_client, user)
+        await _dat_bo_dem_nguong_tru_mot(test_redis_client, user)
+        res_s = await _phat_lai_sau_khi_xac_nhan_bo_dem(
+            client, test_redis_client, user, h["refresh_s"]
+        )
+        assert res_s.status_code == 401, "tiền đề: token phiên bỏ không phải bị từ chối"
+        _, refresh_b, jti_b = await _login_as(
+            client, {**user, "password": MAT_KHAU_MOI}, ua=UA_FIREFOX_LINUX
+        )
+        id_b = (await _row_by_jti(jti_b)).id
+
+        res_b = await _post_with_cookies(client, REFRESH_URL, refresh_token=refresh_b)
+
+        row_b = await _row_by_id(id_b)
+        assert (*_status_and_code(res_b), row_b.revoked_at is None) == (200, None, True)
+    finally:
+        await test_redis_client.delete(f"user_blacklist:{user['id']}")
+
+
+# --- BE-RC-h: hàng HẾT HẠN mà chưa thu hồi, dừng ở user_blacklist ⇒ vẫn đếm ------
+
+
+@pytest.mark.asyncio
+async def test_expired_unrevoked_session_token_blocked_by_user_blacklist_is_counted(
+    client, regular_user_in_db, test_redis_client
+):
+    """BE-RC-h — hàng HẾT HẠN, CHƯA thu hồi (`revoked_at` NULL), không blacklist; token dừng
+    ở `user_blacklist` (STEP 3) ⇒ VẪN ĐẾM: hết hạn ≠ chủ động thu hồi (X27)."""
+    user = regular_user_in_db
+    _, refresh, jti = await _login_as(client, user)
+    await _expire_row_in_db_only(test_redis_client, user, jti)
+    assert not await test_redis_client.exists(f"blacklist:{jti}"), "tiền đề: không blacklist"
+    await test_redis_client.set(f"user_blacklist:{user['id']}", "sessions_invalidated", ex=300)
+    await _dat_bo_dem_nguong_tru_mot(test_redis_client, user)
+    try:
+        res = await _phat_lai_sau_khi_xac_nhan_bo_dem(client, test_redis_client, user, refresh)
+
+        dem = await test_redis_client.get(_refresh_fail_key(user))
+        assert _ket_qua(res, dem) == _da_dem()
+    finally:
+        await test_redis_client.delete(f"user_blacklist:{user['id']}")
+
+
+# --- BE-RC-i: JWT làm mới HẾT HẠN ⇒ 401 không đếm (CHOT W2.3) -------------------
+
+
+@pytest.mark.asyncio
+async def test_expired_refresh_jwt_is_refused_uncounted(
+    client, regular_user_in_db, test_redis_client
+):
+    """BE-RC-i — token làm mới ký đúng khoá, `sub` đúng, `type` refresh nhưng `exp` đã qua
+    ⇒ giải mã hỏng TRƯỚC khi biết tên người dùng ⇒ 401 `INVALID_TOKEN`, bộ đếm GIỮ."""
+    user = regular_user_in_db
+    _, refresh, _ = await _login_as(client, user)
+    het_han = _resign(refresh, exp_offset=-60)
+    claims = jwt.decode(
+        het_han,
+        settings.JWT_SECRET_KEY,
+        algorithms=[settings.JWT_ALGORITHM],
+        options={"verify_exp": False},
+    )
+    assert (
+        claims["sub"] == user["username"],
+        claims["type"],
+        claims["exp"] < datetime.now(timezone.utc).timestamp(),
+    ) == (True, "refresh", True), "tiền đề: token hết hạn, đúng người, đúng loại"
+    await _dat_bo_dem_nguong_tru_mot(test_redis_client, user)
+
+    res = await _phat_lai_sau_khi_xac_nhan_bo_dem(client, test_redis_client, user, het_han)
+
+    dem = await test_redis_client.get(_refresh_fail_key(user))
+    assert _ket_qua(res, dem) == _khong_dem()
+
+
+# --- LO9-BE: mất cookie csrf_token ⇒ đăng xuất 403 ⇒ làm mới phát lại ⇒ đăng xuất 204 --
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("access_luc_dang_xuat", ["con_han", "het_han"])
+async def test_lo9_logout_without_csrf_cookie_is_refused_then_refresh_restores_it(
+    access_luc_dang_xuat, client, regular_user_in_db, test_redis_client, monkeypatch
+):
+    """LO9-BE — CSRF BẬT THẬT (lớp `CSRFMiddleware` bọc ứng dụng, cờ test bật):
+
+    1. trình duyệt mất cookie `csrf_token` ⇒ `POST /logout` 403 `CSRF_TOKEN_MISSING`,
+       phiên VẪN sống (đọc bằng phiên CSDL riêng);
+    2. `POST /refresh` không cần mã CSRF ⇒ 200 + `csrf_token` MỚI;
+    3. `POST /logout` kèm mã mới (access còn hạn, hoặc hết hạn + cookie refresh cùng
+       phiên — mẫu F62) ⇒ 204, hàng có `revoked_at`;
+    4. làm mới bằng refresh mới nhất ⇒ 401, không phát token.
+    """
+    from app.main import fastapi_app
+    from app.middleware.csrf import CSRF_HEADER_NAME, CSRFMiddleware
+
+    user = regular_user_in_db
+    monkeypatch.setattr(settings, "CSRF_PROTECTION_IN_TEST", True)
+    access, refresh, jti = await _login_as(client, user)
+    row_id = (await _row_by_jti(jti)).id
+    async with AsyncClient(
+        transport=ASGITransport(app=CSRFMiddleware(fastapi_app, enabled=True)),
+        base_url="http://test",
+    ) as csrf_client:
+        chan = await _post_with_cookies(
+            csrf_client, LOGOUT_URL, access_token=access, refresh_token=refresh
+        )
+        assert _status_and_code(chan) == (403, "CSRF_TOKEN_MISSING")
+        assert (await _row_by_id(row_id)).revoked_at is None, (
+            "đăng xuất bị chặn mà phiên đã bị thu hồi"
+        )
+
+        lm = await _post_with_cookies(csrf_client, REFRESH_URL, refresh_token=refresh)
+        assert lm.status_code == 200, _status_and_code(lm)
+        moi = {n: lm.cookies.get(n) for n in ("access_token", "refresh_token", "csrf_token")}
+        assert [n for n, v in moi.items() if not v] == [], "làm mới phải phát lại đủ ba cookie"
+
+        access_dx = moi["access_token"] if access_luc_dang_xuat == "con_han" else _resign(
+            moi["access_token"]
+        )
+        csrf_client.cookies.clear()
+        try:
+            dx = await csrf_client.post(
+                LOGOUT_URL,
+                headers={
+                    "Cookie": (
+                        f"access_token={access_dx}; refresh_token={moi['refresh_token']}; "
+                        f"csrf_token={moi['csrf_token']}"
+                    ),
+                    CSRF_HEADER_NAME: moi["csrf_token"],
+                },
+            )
+        finally:
+            csrf_client.cookies.clear()
+        assert dx.status_code == 204, _status_and_code(dx)
+        assert (await _row_by_id(row_id)).revoked_at is not None, "đăng xuất 204 mà phiên còn sống"
+
+        lai = await _post_with_cookies(csrf_client, REFRESH_URL, refresh_token=moi["refresh_token"])
+        assert (lai.status_code, _issued_token_names(lai)) == (401, [])
