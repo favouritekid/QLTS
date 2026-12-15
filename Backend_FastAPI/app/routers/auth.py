@@ -1061,6 +1061,7 @@ async def refresh_access_token(
     # counted arm below never runs for a malformed token (an access token
     # presented as refresh, a token without ``jti``).
     _refresh_jti = None
+    _refused_at_step2 = False
 
     try:
         # (STEP 1: Decode - Giữ nguyên)
@@ -1180,6 +1181,7 @@ async def refresh_access_token(
             ) from None
         if is_blacklisted:
             log.warning("Refresh token is blacklisted", username=username)
+            _refused_at_step2 = True
             raise credentials_exception
 
         # ✅ FIX: Use begin_nested() (savepoint) to avoid conflict with implicit transaction
@@ -1569,7 +1571,7 @@ async def refresh_access_token(
         # Q2), never "revoked"; the savepoint keeps the failed read from aborting
         # the transaction the threshold revocation below commits on. The error
         # log carries the action and the error class only — no jti, no message.
-        if _refresh_username and _refresh_jti:
+        if _refresh_username and _refresh_jti and _refused_at_step2:
             try:
                 async with db.begin_nested():
                     names_revoked = await session_service.refresh_jti_names_revoked_session(
