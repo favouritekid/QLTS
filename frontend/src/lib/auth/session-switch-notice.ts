@@ -88,11 +88,9 @@ function emit(): void {
  */
 export function rememberShownUser(id: unknown): void {
   if (typeof window === "undefined") return;
-  const s = current();
-  const n = typeof id === "number" && Number.isInteger(id) ? id : null;
-  const known = n ?? (s.taken ? null : s.prevId);
-  writeMark(known === null ? UNKNOWN_MARK : String(known));
-  state = { pending: true, prevId: known, taken: false };
+  const n = typeof id === "number" ? id : null;
+  writeMark(n === null ? UNKNOWN_MARK : String(n));
+  state = { pending: true, prevId: n, taken: false };
   emit();
 }
 
