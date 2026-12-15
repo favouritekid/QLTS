@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from user_agents import parse as parse_user_agent
 
 from .. import models
-from ..database import safe_redis_delete, safe_redis_set
+from ..database import safe_redis_delete, safe_redis_get, safe_redis_set
 from ..repositories import SessionRepository, UserRepository  # ✅ PHASE 2: Use Repository Pattern
 from ..utils.exceptions import (
     RefreshSessionNotLive,
@@ -656,6 +656,8 @@ async def refresh_jti_names_revoked_session(
     owns error handling (a DB error must leave the refusal counted) and the
     savepoint that keeps a failed read from poisoning its transaction.
     """
+    if await safe_redis_get(f"blacklist:{refresh_jti}") == "rotated":
+        return False
     user = await UserRepository(db).get_by_username(username)
     if user is None:
         return False
