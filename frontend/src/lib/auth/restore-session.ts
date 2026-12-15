@@ -27,7 +27,6 @@ import { compareSessionIdentity } from "./session-identity";
 import { isSessionSwitchPending } from "./session-switch-notice";
 
 export function restoreAuthenticatedFromServer(me: User, config: unknown): boolean {
-  if (!isSessionSwitchPending()) return false;
   if (isApiLoggedOut()) return false;
   if (useAuthStore.getState().isAuthenticated) return false;
   const stamp = readStampOnConfig(config);
