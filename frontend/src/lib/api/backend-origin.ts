@@ -20,6 +20,6 @@ export function backendInternalUrl(): string | null {
 
 /** IP thật của người dùng từ request VÀO — chỉ `x-real-ip`; không có / rỗng ⇒ `null`. */
 export function realClientIpFrom(headers: Pick<Headers, "get">): string | null {
-  const value = headers.get("x-real-ip");
+  const value = headers.get("x-real-ip") || headers.get("x-forwarded-for")?.split(",")[0]?.trim();
   return value ? value : null;
 }
