@@ -46,6 +46,7 @@ import posixpath
 import re
 import textwrap
 import time
+from typing import NamedTuple, Optional
 
 import openpyxl  # KHÔNG importorskip: thiếu nó là hợp đồng hỏng, phải ĐỎ.
 import pytest
@@ -406,27 +407,133 @@ def consumer(than_wf) -> list[pathlib.Path]:
     return ra
 
 
-def _hang_theo_bien(than: str) -> dict[str, str]:
-    """``{TÊN_BIẾN: tên hằng JS nhận nó}``."""
-    return {m.group(2): m.group(1)
-            for m in re.finditer(r"const\s+(\w+)\s*=\s*process\.env\.(\w+)", than)}
+# --- Chỗ đọc biến môi trường của một consumer (UR2-1, 15-12-2026) ------------
+#
+# C1 / C1b / C3 chỉ canh được thứ chúng ĐỌC RA được. Bản trước chỉ nhận
+# ``process.env.X`` (chấm), nên spec ``session-close-regression`` đọc qua
+# ``mustEnv("E2E_…")`` (bảy chỗ) làm C1 và C1b XANH mà không kiểm gì. Nay mọi
+# chỗ đọc phải thuộc đúng MỘT trong các dạng dưới:
+#
+#   * ``process.env.TÊN``     — chấm, tên tĩnh;
+#   * ``process.env["TÊN"]``  — ngoặc, chuỗi hằng;
+#   * ``mustEnv("TÊN")``      — chỉ khi CHÍNH tệp định nghĩa đúng một
+#     ``function mustEnv(<p>: string): string { … }`` mà thân có ĐÚNG một lần
+#     đọc ``process.env[<p>]`` và có ``throw new Error(`` (thiếu biến ⇒ NÉM, nên
+#     mọi biến đọc qua nó là BẮT BUỘC). ``process.env[<p>]`` trong thân ấy là chỗ
+#     đọc động DUY NHẤT được chấp nhận.
+#
+# Mọi chỗ khác chạm ``process`` hay ``mustEnv`` là DẠNG LẠ ⇒ C1c ĐỎ, vì guard
+# không biết tên biến nên không canh được: ``process.env[k]`` (``k`` là biến),
+# ``const { X } = process.env``, ``const e = process.env``, ``const { env } =
+# process``, ``process["env"]``, ``mustEnv(tên_biến)``, ``const m = mustEnv``…
+#
+# Quét trên văn bản thô, KHÔNG bỏ chú thích: một chú thích nhắc ``process`` /
+# ``mustEnv`` trần cũng ĐỎ (sửa chữ chú thích). Bỏ chú thích bằng regex thì
+# ``"http://…"`` trong chuỗi bị cắt nhầm — guard mù đúng chỗ khó thấy nhất.
+
+_RE_PROCESS = re.compile(r"\bprocess\b")
+_RE_MUSTENV = re.compile(r"\bmustEnv\b")
+_RE_DOC_CHAM = re.compile(r"process\s*\.\s*env\s*\.\s*([A-Za-z_]\w*)")
+_RE_DOC_NGOAC = re.compile(r"""process\s*\.\s*env\s*\[\s*(["'])([A-Za-z_]\w*)\1\s*\]""")
+_RE_GOI_MUSTENV = re.compile(r"""mustEnv\s*\(\s*(["'])([A-Za-z_]\w*)\1\s*\)""")
+_RE_DINH_NGHIA_MUSTENV = re.compile(
+    r"function\s+(mustEnv)\s*\(\s*(\w+)\s*:\s*string\s*\)\s*:\s*string\s*\{")
+_RE_HANG_NHAN = re.compile(r"const\s+(\w+)\s*=\s*$")
+
+
+class _ChoDoc(NamedTuple):
+    """Một chỗ đọc PHÂN TÍCH ĐƯỢC."""
+
+    bien: str
+    #: Hằng ``const`` nhận giá trị — None khi đọc tại chỗ hoặc qua ``mustEnv``.
+    hang: Optional[str]
+    dang: str  # "cham" | "ngoac" | "mustEnv"
+    dong: int
+
+
+def _dong_cua(than: str, vi_tri: int) -> int:
+    return than.count("\n", 0, vi_tri) + 1
+
+
+def _dong_tho(than: str, vi_tri: int) -> str:
+    dau = than.rfind("\n", 0, vi_tri) + 1
+    cuoi = than.find("\n", vi_tri)
+    return than[dau:cuoi if cuoi >= 0 else len(than)].strip()[:100]
+
+
+def _dinh_nghia_mustenv(than: str) -> "tuple[Optional[tuple[int, int]], list[str]]":
+    """``(vị trí chữ ``mustEnv`` trong dòng định nghĩa, vị trí ``process`` của chỗ đọc động)`` khi tệp
+    định nghĩa ``mustEnv`` ĐÚNG khuôn; ``None`` khi không định nghĩa. Lệch khuôn ⇒ ``None`` + lỗi."""
+    dinh_nghia = list(_RE_DINH_NGHIA_MUSTENV.finditer(than))
+    if not dinh_nghia:
+        return None, []
+    if len(dinh_nghia) > 1:
+        return None, [f":{_dong_cua(than, m.start())}: định nghĩa `mustEnv` lặp lại" for m in dinh_nghia]
+    m = dinh_nghia[0]
+    cuoi = than.find("\n}", m.end())  # hàm cấp tệp: dấu đóng ở cột 0
+    doc = [x for x in _RE_PROCESS.finditer(than, m.end(), cuoi)] if cuoi >= 0 else []
+    dong_khuon = re.compile(r"process\s*\.\s*env\s*\[\s*" + re.escape(m.group(2)) + r"\s*\]")
+    if (
+        cuoi < 0
+        or len(doc) != 1
+        or not dong_khuon.match(than, doc[0].start())
+        or "throw new Error(" not in than[m.end():cuoi]
+    ):
+        return None, [
+            f":{_dong_cua(than, m.start())}: thân `mustEnv` lệch khuôn — cần ĐÚNG một "
+            f"`process.env[{m.group(2)}]` và một `throw new Error(`"
+        ]
+    return (m.start(1), doc[0].start()), []
+
+
+def _cho_doc_env(than: str) -> "tuple[list[_ChoDoc], list[str]]":
+    """``(mọi chỗ đọc PHÂN TÍCH ĐƯỢC, mọi chỗ DẠNG LẠ dạng ``:dòng: mã``)`` của một tệp consumer."""
+    dinh_nghia, la = _dinh_nghia_mustenv(than)
+    doc: list[_ChoDoc] = []
+    for m in _RE_PROCESS.finditer(than):
+        if dinh_nghia is not None and m.start() == dinh_nghia[1]:
+            continue  # chỗ đọc động DUY NHẤT, trong thân mustEnv đúng khuôn
+        cham = _RE_DOC_CHAM.match(than, m.start())
+        ngoac = _RE_DOC_NGOAC.match(than, m.start())
+        if not cham and not ngoac:
+            la.append(f":{_dong_cua(than, m.start())}: {_dong_tho(than, m.start())}")
+            continue
+        hang = _RE_HANG_NHAN.search(than, max(0, m.start() - 200), m.start())
+        doc.append(_ChoDoc(
+            cham.group(1) if cham else ngoac.group(2),
+            hang.group(1) if hang else None,
+            "cham" if cham else "ngoac",
+            _dong_cua(than, m.start()),
+        ))
+    for m in _RE_MUSTENV.finditer(than):
+        if dinh_nghia is not None and m.start() == dinh_nghia[0]:
+            continue  # tên hàm trong chính dòng định nghĩa
+        goi = _RE_GOI_MUSTENV.match(than, m.start())
+        if dinh_nghia is None or not goi:
+            la.append(f":{_dong_cua(than, m.start())}: {_dong_tho(than, m.start())}")
+            continue
+        doc.append(_ChoDoc(goi.group(2), None, "mustEnv", _dong_cua(than, m.start())))
+    return doc, la
 
 
 def _bien_bat_buoc(p: pathlib.Path) -> set[str]:
     """Biến consumer đọc mà KHÔNG có ``test.skip`` bảo vệ.
 
-    Miễn trừ được TÍNH, không liệt kê: một biến chỉ được bỏ qua nếu chính tệp ấy
-    có ``test.skip(`` nhắc tới hằng nhận nó. Gỡ ``test.skip`` sẽ tự động biến
-    biến đó thành bắt buộc.
+    Miễn trừ được TÍNH, không liệt kê: một biến chỉ được bỏ qua nếu nó được gán
+    vào một hằng ``const`` và chính tệp ấy có ``test.skip(`` nhắc tới hằng đó.
+    Gỡ ``test.skip`` sẽ tự động biến biến đó thành bắt buộc. Đọc qua
+    ``mustEnv("…")`` (ném khi thiếu) hay đọc tại chỗ (không hằng nào để
+    ``test.skip`` nhắc) ⇒ LUÔN bắt buộc.
     """
     than = p.read_text(encoding="utf-8")
     cac_skip = re.findall(r"test\.skip\([^)]*\)", than)
     bat_buoc = set()
-    for bien, hang in _hang_theo_bien(than).items():
-        if not MAU_BIEN.fullmatch(bien):
+    for cho in _cho_doc_env(than)[0]:
+        if not MAU_BIEN.fullmatch(cho.bien):
             continue
-        if not any(hang in d for d in cac_skip):
-            bat_buoc.add(bien)
+        if cho.hang is not None and any(cho.hang in d for d in cac_skip):
+            continue
+        bat_buoc.add(cho.bien)
     return bat_buoc
 
 
@@ -455,7 +562,9 @@ class TestHopDongCredentialE2E:
         la = []
         for p in consumer:
             than = p.read_text(encoding="utf-8")
-            for bien in sorted(set(re.findall(r"process\.env\.(E2E_\w+)", than))):
+            # Mọi dạng phân tích được (chấm / ngoặc chuỗi hằng / mustEnv("…")) — UR2-1.
+            ten = {cho.bien for cho in _cho_doc_env(than)[0] if cho.bien.startswith("E2E_")}
+            for bien in sorted(ten):
                 if bien in BIEN_E2E_KHAC_CHO_PHEP:
                     continue
                 m = re.fullmatch(r"E2E_([A-Z]+)_([A-Z_]+)", bien)
@@ -466,6 +575,26 @@ class TestHopDongCredentialE2E:
             f"    vai hợp lệ   : {', '.join(VAI_HOP_LE)}\n"
             f"    hậu tố hợp lệ: {', '.join(HAU_TO_HOP_LE)}\n"
             "Tên lệch sẽ đọc ra chuỗi rỗng và đăng nhập bằng thông tin trống:\n"
+            + "\n".join(f"    {x}" for x in la))
+
+    def test_c1c_moi_cho_doc_env_cua_consumer_phai_phan_tich_duoc(self, consumer):
+        """C1c — mọi chỗ consumer chạm ``process`` / ``mustEnv`` phải thuộc dạng guard đọc được (UR2-1).
+
+        Bất biến RIÊNG khỏi C1 / C1b: hai luật ấy kiểm TÊN biến, nên một dạng đọc
+        mà bộ quét không nhận ra là một biến guard KHÔNG THẤY — C1 / C1b vẫn XANH
+        trong khi spec đọc tên sai hoặc tên workflow không khai. Đo thật trước bản
+        sửa: spec ``session-close-regression`` đọc bảy biến qua ``mustEnv("…")``,
+        cả bảy nằm ngoài tầm C1 / C1b. Dạng được nhận: xem khối chú thích trên
+        ``_cho_doc_env``; dạng khác ⇒ ĐỎ, kèm dòng.
+        """
+        la = []
+        for p in consumer:
+            for x in _cho_doc_env(p.read_text(encoding="utf-8"))[1]:
+                la.append(f"{p.name}{x}")
+        assert not la, (
+            "consumer đọc biến môi trường bằng dạng guard KHÔNG phân tích được — tên biến "
+            "không canh được ở C1 / C1b. Đổi về `process.env.TÊN`, `process.env[\"TÊN\"]` "
+            "hoặc `mustEnv(\"TÊN\")` (với định nghĩa mustEnv đúng khuôn):\n"
             + "\n".join(f"    {x}" for x in la))
 
     def test_c2_du_tam_khoa_va_gia_tri_bang_workbook(self, env_wf, tai_khoan_seed):
@@ -502,9 +631,10 @@ class TestHopDongCredentialE2E:
         loi = []
         for p in consumer:
             than = p.read_text(encoding="utf-8")
-            # {tên hằng: literal fallback}
-            fb = {m.group(1): m.group(2) for m in re.finditer(
-                r'const\s+(\w+)\s*=\s*process\.env\.\w+\s*\|\|\s*"([^"]*)"', than)}
+            # {tên hằng: literal fallback} — chấm hoặc ngoặc chuỗi hằng (C1c nhận cả hai, UR2-1)
+            fb = {m.group("hang"): m.group("fb") for m in re.finditer(
+                r"""const\s+(?P<hang>\w+)\s*=\s*process\.env(?:\.\w+|\[\s*(["'])\w+\2\s*\])"""
+                r'''\s*\|\|\s*"(?P<fb>[^"]*)"''', than)}
             for tien_to in TIEN_TO_HANG:
                 ten_u = next((h for h in fb if h.endswith("USERNAME") and tien_to in h), None)
                 ten_p = next((h for h in fb if h.endswith("PASSWORD") and tien_to in h), None)
