@@ -308,10 +308,9 @@ async function checkSessionWithBackend(
         redirect: "manual",
         signal: controller.signal,
       });
-      // KIỂM 1 — mọi mã trạng thái.
-      if (controller.signal.aborted || expired()) return "unconfirmed";
-
       if (res.status === 200) {
+        // KIỂM 1 — mọi mã trạng thái.
+        if (controller.signal.aborted || expired()) return "unconfirmed";
         const body: unknown = await res.json().catch(() => null);
         // KIỂM 2 — sau khi đọc thân.
         if (controller.signal.aborted || expired()) return "unconfirmed";
