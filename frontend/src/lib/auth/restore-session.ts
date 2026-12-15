@@ -42,7 +42,7 @@ export function restoreAuthenticatedFromServer(me: User, config: unknown): boole
 
 /** Tài liệu cần một lượt `/users/me` để khôi phục? (chế độ chuyển, cờ chặn tắt, chưa đăng nhập) */
 export function needsSessionRestore(): boolean {
-  return isSessionSwitchPending() && !isApiLoggedOut() && !useAuthStore.getState().isAuthenticated;
+  return !isApiLoggedOut() && !useAuthStore.getState().isAuthenticated;
 }
 
 let kicked = false;
