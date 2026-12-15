@@ -27,9 +27,6 @@ import { pipelineKeys } from "@/hooks/usePipeline";
 import { resolveSafeUrl } from "@/lib/utils";
 import { bumpSuspiciousLoginBanner } from "@/components/layouts/SecurityBanner";
 import { useProactiveTokenRefresh } from "@/hooks/useProactiveTokenRefresh";
-import { AUTH_ME_QUERY_KEY, pickSessionUser } from "@/lib/auth/session-user";
-import { isSessionSwitchPending } from "@/lib/auth/session-switch-notice";
-import type { User } from "@/types/api.types";
 import type { SuspiciousLoginSocketPayload } from "@/types/api.types";
 import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state";
 import { buildLoginRedirect } from "@/lib/auth/login-redirect";
@@ -356,12 +353,7 @@ export function SocketHandler() {
 
     // Việc 1 lượt 2 (I18): "ai đang đăng nhập" đọc ĐÚNG lúc có sự kiện, theo CÙNG luật với giao diện (`pickSessionUser`) —
     // trong chế độ chuyển phiên người trong kho chung (người CŨ) không được dùng, chỉ `/users/me` trong bộ đệm.
-    const sessionUserId = (): number | undefined =>
-      pickSessionUser(
-        queryClient.getQueryData<User>(AUTH_ME_QUERY_KEY),
-        useAuthStore.getState().user,
-        !isSessionSwitchPending(),
-      )?.id;
+    const sessionUserId = (): number | undefined => useAuthStore.getState().user?.id;
 
     // P2/P3 (2026-05-22) — opt-in payload logging. PII (name/phone/email),
     // status, officer_id... có thể appear trong payload nên KHÔNG log
