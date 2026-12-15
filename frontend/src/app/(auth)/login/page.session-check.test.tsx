@@ -73,6 +73,7 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   if (originalLocation) Object.defineProperty(window, "location", originalLocation);
+  else Reflect.deleteProperty(window, "location");
 });
 
 describe("trang /login — lớp đầu web chưa xác nhận được phiên (I11)", () => {
