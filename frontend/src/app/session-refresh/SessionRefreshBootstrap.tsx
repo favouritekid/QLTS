@@ -23,7 +23,7 @@ import {
   refreshForNewCsrf,
   shouldClearAuthCookies,
 } from "@/lib/api/refresh";
-import { captureSessionStamp, isApiLoggedOut, provesSameSession } from "@/lib/api/session-flags";
+import { captureSessionStamp, isApiLoggedOut, isStaleSessionStamp } from "@/lib/api/session-flags";
 import { rememberShownUserFromStore } from "@/lib/auth/session-switch-notice";
 import { buildLoginRedirect, isValidRedirect } from "@/lib/auth/login-redirect";
 import { parseSr, stripSr, withSr } from "@/lib/auth/sr-marker";
@@ -103,7 +103,7 @@ export function SessionRefreshBootstrap() {
         if (isApiLoggedOut()) return;
         // (B) Không chứng minh được vẫn là phiên lúc tới trang (tab khác đăng nhập, kỷ nguyên mất, bộ nhớ ném) — xét trên CẢ
         // đường thành công lẫn đường lỗi ⇒ trang kiểm phiên, không về đích.
-        if (!provesSameSession(stamp)) {
+        if (isStaleSessionStamp(stamp)) {
           // I16: phiên có thể đã là của người khác ⇒ dấu "người đang hiện" trước khi rời trang.
           rememberShownUserFromStore();
           window.location.replace(buildLoginRedirect(null, { forceLogin: true }));
