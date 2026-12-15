@@ -25,7 +25,6 @@ import { isStaleSessionRequestError, noteSessionTransition } from "@/lib/api/ref
 import { isStaleSessionStamp, provesSameSession, type SessionStamp } from "@/lib/api/session-flags";
 
 import { buildLoginRedirect } from "./login-redirect";
-import { goToSessionRefresh } from "./session-refresh-url";
 
 export const LOGOUT_NOT_CONFIRMED_MESSAGE = "Chưa xác nhận được việc đăng xuất. Vui lòng thử lại.";
 
@@ -119,7 +118,7 @@ export function retryLogout(): void {
     return;
   }
   if (kind === "reload-via-session-refresh") {
-    goToSessionRefresh(window.location.pathname + window.location.search, { requireNewCsrf: true });
+    window.location.reload();
     return;
   }
   useLogoutRetry.setState({ sending: true });
