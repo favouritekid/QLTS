@@ -371,9 +371,7 @@ async function handleLoginPage(request: NextRequest): Promise<NextResponse> {
   const verdict = await checkSessionWithBackend(request, accessToken);
 
   if (verdict === "alive") {
-    const destination = forceLogin
-      ? FORCE_LOGIN_ALIVE_PATH
-      : homePathForRole(decodeJWT(accessToken)?.role);
+    const destination = FORCE_LOGIN_ALIVE_PATH;
     return NextResponse.redirect(new URL(destination, request.url));
   }
 
