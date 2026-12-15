@@ -159,7 +159,11 @@ export function LoginForm() {
     // state client, như `/login` trần.
     const query = new URLSearchParams(window.location.search);
     const trigger: ClearTrigger =
-      query.get("reauth") === "true" ? "reauth" : "client-state-only";
+      query.get("force_login") === "true"
+        ? "logout-success"
+        : query.get("reauth") === "true"
+          ? "reauth"
+          : "client-state-only";
 
     clearClientAuthState();
 
