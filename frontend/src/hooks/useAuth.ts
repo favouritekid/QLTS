@@ -477,7 +477,7 @@ export function useAuth(options?: UseAuthOptions) {
       if (error.response?.status === 409) {
         clearClientAuthState();
         queryClient.clear();
-        window.location.assign(buildLoginRedirect(null, { forceLogin: true }));
+        router.push(buildLoginRedirect(null, { forceLogin: true }));
       }
     },
     onSettled: () => {
