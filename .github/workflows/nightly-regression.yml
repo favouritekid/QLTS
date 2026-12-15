@@ -192,6 +192,17 @@ jobs:
           # CORS_ORIGINS ở trên. Và 'int()' bên gunicorn KHÔNG có try/except:
           # một khoảng trắng thừa sau số là backend không khởi động được.
           GUNICORN_WORKERS=2
+          # HẠN MỨC THÔNG BÁO / NGƯỜI / GIỜ — NÂNG CHỈ Ở MÔI TRƯỜNG KIỂM NÀY
+          # (owner chốt 15-12-2026). Production giữ mặc định 50 trong
+          # 'config.py'. Bảy suite dùng CHUNG một tài khoản cán bộ thử. Đo thật
+          # (việc 1, run 49520685687, suites=all): năm suite chạy trước đẩy
+          # hộp thư cán bộ lên 31 thông báo trong giờ, vượt 50 lượt đếm (mỗi
+          # kênh của mỗi hành động đếm 1) ⇒ máy chủ bỏ thông báo của người ấy
+          # IM LẶNG ⇒ E12 đỏ vì hạn mức, không vì trang. Chạy riêng suite
+          # session thì E12 xanh (run 49520711607). Suite cần kiểm chính hạn
+          # mức thì phải tự hạ giá trị này, không dựa vào mặc định.
+          # Cùng lớp lỗi với CORS_ORIGINS: phải nằm trong env_file.
+          NOTIFICATION_RATE_LIMIT_PER_HOUR=1000
           # ⚠️ TẮT AUTO-SYNC PER-WORKER — MỘT WRITER CHO ĐỒNG BỘ
           # TEMPLATE-POLICY HẬU-SEED.
           #
@@ -429,6 +440,7 @@ jobs:
             'RUN_SYNC_NOTIFICATION_RULES_ON_STARTUP=false' \
             'RUN_CASBIN_LOAD_ON_STARTUP=true' \
             'AUTO_SYNC_TEMPLATES=false' \
+            'NOTIFICATION_RATE_LIMIT_PER_HOUR=1000' \
             "GUNICORN_WORKERS=$SO_WORKER" ; do
             if printf '%s\n' "$ENVDUMP" | grep -Fxq "$CAN"; then
               echo "  env OK   ${CAN%%=*}"
