@@ -361,7 +361,7 @@ async function handleLoginPage(request: NextRequest): Promise<NextResponse> {
   headers.delete(SESSION_CHECK_HEADER);
   const showLoginForm = () => NextResponse.next({ request: { headers } });
 
-  if (isReauth) return showLoginForm();
+  if (isReauth && !forceLogin) return showLoginForm();
 
   const accessToken = request.cookies.get("access_token")?.value;
   if (!accessToken || !usableAccessToken(accessToken)) return showLoginForm();
