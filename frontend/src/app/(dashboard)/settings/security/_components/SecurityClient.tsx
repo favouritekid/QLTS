@@ -121,8 +121,8 @@ export function SecurityClient({ initialSessionsData }: SecurityClientProps) {
       setSuccessMessage(outcome.message);
       const next = outcome.next;
       if (next.kind === "relogin") {
-        // Mọi phiên (kể cả phiên này) đã bị thu hồi, cookie đã xoá: KHÔNG refetch
-        // (chỉ ra 401), tải trang đầy đủ tới login để dọn state client.
+        // Mọi phiên (kể cả phiên này) đã bị thu hồi; cookie KHÔNG bị xoá nhưng thuộc phiên
+        // đã thu hồi: KHÔNG refetch (chỉ ra 401), tải trang đầy đủ tới login để dọn state client.
         leaveAfterSecureAccount(next);
         return;
       }

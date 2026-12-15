@@ -100,8 +100,9 @@ class SecureAccountResponse(BaseModel):
     sessions_revoked: int
     # True ⇒ the current session could not be resolved, so EVERY session was
     # revoked (this one included): log in again. Gói socket việc 1 lượt 3 (owner
-    # 12-12-2026): phản hồi này KHÔNG xoá cookie — giao diện xoá qua lối
-    # `force_login` có kiểm phiên (xem `secure_account`).
+    # 12-12-2026): phản hồi này KHÔNG xoá cookie, và không lớp nào xoá thay — lối
+    # `force_login` của giao diện chỉ kiểm phiên, lớp đầu web không xoá cookie
+    # nào (việc 1). Cookie còn lại thuộc phiên đã thu hồi (xem `secure_account`).
     relogin_required: bool = False
 
 
@@ -263,10 +264,11 @@ async def secure_account(
     Gói socket việc 1 lượt 3 (owner 12-12-2026): nhánh ``relogin_required=true``
     KHÔNG còn xoá cookie trong phản hồi. ``Set-Cookie`` do trình duyệt áp khi
     phản hồi VỀ, bất kể lúc gửi: phản hồi của phiên A về muộn — sau khi một tab
-    khác đã đăng nhập phiên B — sẽ xoá cookie của B. Việc xoá chuyển sang giao
-    diện: lối ``/login?force_login=true`` (proxy xoá) có kiểm lại phiên ngay
-    trước khi đi. Cookie còn lại là của phiên ĐÃ thu hồi ở trên: mọi lần dùng nó
-    đều 401, và lần làm mới bằng nó cũng 401 ⇒ giao diện đưa về trang đăng nhập.
+    khác đã đăng nhập phiên B — sẽ xoá cookie của B. Không lớp nào xoá thay:
+    giao diện chỉ tải ``/login?force_login=true`` — trang kiểm phiên của lớp đầu
+    web, vốn không xoá cookie nào (việc 1). Cookie còn lại là của phiên ĐÃ thu
+    hồi ở trên: mọi lần dùng nó đều 401, và lần làm mới bằng nó cũng 401 ⇒ giao
+    diện đưa về trang đăng nhập.
     """
     from ..services import session_service
 

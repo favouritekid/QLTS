@@ -6,7 +6,8 @@
  *  - `relogin_required = false`: phiên hiện tại được GIỮ, các phiên khác bị thu
  *    hồi ⇒ chuyển sang trang cài đặt để đổi mật khẩu.
  *  - `relogin_required = true`: backend KHÔNG xác định được phiên hiện tại nên
- *    đã thu hồi MỌI phiên (kể cả phiên này) và xoá cookie xác thực ⇒ phải đăng
+ *    đã thu hồi MỌI phiên (kể cả phiên này) — phản hồi KHÔNG xoá cookie (cookie
+ *    còn lại thuộc phiên đã thu hồi, mọi lần dùng đều 401) ⇒ phải đăng
  *    nhập lại. Điều hướng bằng tải trang đầy đủ tới `/login?force_login=true` —
  *    trang kiểm phiên của lớp đầu web (việc 1: lớp đầu web không xoá cookie nào;
  *    phiên chết ⇒ ô đăng nhập, tab khác vừa đăng nhập ⇒ trang chủ của phiên ấy

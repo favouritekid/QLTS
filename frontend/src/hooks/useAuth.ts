@@ -454,8 +454,9 @@ export function useAuth(options?: UseAuthOptions) {
       clearClientAuthState();
       // 4c. Dọn dẹp cache (React Query)
       queryClient.clear();
-      // 4d. Việc 1 lượt 2 (CP): máy chủ đã thu hồi mọi phiên và xoá cookie ⇒ TẢI TÀI LIỆU MỚI `/login` sau đúng quãng chờ của
-      // hai màn Bảo mật (người dùng kịp đọc câu báo). Không `router.push`: cờ chặn request sống trên `window`.
+      // 4d. Việc 1 lượt 2 (CP): máy chủ đã thu hồi mọi phiên nhưng KHÔNG xoá cookie (S4 `c8aa3f53`: phản hồi 204 trần — cookie
+      // còn lại thuộc phiên đã thu hồi, mọi lần dùng đều 401) ⇒ TẢI TÀI LIỆU MỚI `/login` sau đúng quãng chờ của hai màn Bảo
+      // mật (người dùng kịp đọc câu báo). Không `router.push`: cờ chặn request sống trên `window`.
       setTimeout(() => window.location.assign("/login"), RELOGIN_DELAY_MS);
     },
     onError: (error, _variables, context) => {
