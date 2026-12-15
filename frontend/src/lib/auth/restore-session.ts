@@ -18,7 +18,7 @@
  * ĐC1: `useAuth` kích ĐÚNG MỘT lượt `/users/me` có dấu cho cả tài liệu, bất kể bộ đệm (`initialData` của Hồ sơ làm truy vấn
  * "tươi" 5 phút ⇒ observer không tự gọi). Chốt ở CẤP MÔ-ĐUN: `useAuth` có nhiều instance.
  */
-import { readStampOnConfig } from "@/lib/api/client";
+import { requestSessionStamp } from "@/lib/api/client";
 import { isApiLoggedOut, provesSameSession } from "@/lib/api/session-flags";
 import { useAuthStore } from "@/lib/stores/auth.store";
 import type { User } from "@/types/api.types";
@@ -30,8 +30,7 @@ export function restoreAuthenticatedFromServer(me: User, config: unknown): boole
   if (!isSessionSwitchPending()) return false;
   if (isApiLoggedOut()) return false;
   if (useAuthStore.getState().isAuthenticated) return false;
-  const stamp = readStampOnConfig(config);
-  if (stamp === null) return false;
+  const stamp = requestSessionStamp(config);
   if (!provesSameSession(stamp)) return false;
   const expectedUserId = stamp.epoch.known ? stamp.epoch.userId : null;
   if (expectedUserId === null) return false;
