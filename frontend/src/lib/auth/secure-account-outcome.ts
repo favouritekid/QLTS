@@ -16,7 +16,6 @@
 import type { SecureAccountResponse } from "@/types/security";
 import { FORCED_PASSWORD_CHANGE_URL } from "./forced-password-change";
 import { buildLoginRedirect } from "./login-redirect";
-import { rememberShownUserFromStore } from "./session-switch-notice";
 
 /** Quãng chờ trước khi tải lại trang đăng nhập — người dùng kịp đọc câu báo (hai màn Bảo mật + đổi mật khẩu thành công). */
 export const RELOGIN_DELAY_MS = 2000;
@@ -53,6 +52,5 @@ export function secureAccountOutcome(response: SecureAccountResponse): SecureAcc
  * (trang còn hiện người này), rồi mới hẹn giờ tải tài liệu mới — cùng một hàm cho hai màn.
  */
 export function leaveAfterSecureAccount(next: { url: string }): void {
-  rememberShownUserFromStore();
   setTimeout(() => window.location.assign(next.url), RELOGIN_DELAY_MS);
 }
