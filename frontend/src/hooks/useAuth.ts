@@ -2,7 +2,7 @@
 import { useAuthStore } from "@/lib/stores/auth.store";
 import { api, requestSessionStamp } from "@/lib/api/client";
 import { isSessionKeptAliveError, isStaleSessionRequestError } from "@/lib/api/refresh";
-import { captureSessionStamp, isStaleSessionStamp, type SessionStamp } from "@/lib/api/session-flags";
+import { captureSessionStamp, isApiLoggedOut, isStaleSessionStamp, type SessionStamp } from "@/lib/api/session-flags";
 import { assertLoginResultCurrent, performLoginExchange } from "@/lib/auth/login-exchange";
 import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state";
 import { leaveForReauth } from "@/lib/auth/reauth-after-session-loss";
@@ -609,6 +609,10 @@ export function useAuth(options?: UseAuthOptions) {
   }, [isUserError, userError, isUserErrorTransient, queryClient, router]);
 
   useEffect(() => {
+    // Việc 1 lượt 2 (bước 8, bổ sung): tab đang RỜI phiên (cờ chặn request bật — vừa dọn phiên, đăng xuất đang chờ, lệch danh
+    // tính) không chép `/users/me` vào kho chung. Chế độ chuyển phiên bật truy vấn cả khi kho rỗng; một phản hồi về sau lần dọn
+    // (request bay từ trước, hoặc lớp mạng không đi qua bộ chặn) không được ghi lại người vào kho mà mọi tab dùng chung.
+    if (isApiLoggedOut()) return;
     if (currentUser && JSON.stringify(currentUser) !== JSON.stringify(userFromStore)) {
       useAuthStore.getState().setUser(currentUser);
     }
