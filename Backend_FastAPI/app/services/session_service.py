@@ -660,7 +660,7 @@ async def refresh_jti_names_revoked_session(
     if user is None:
         return False
     row = await SessionRepository(db).get_by_jti(refresh_jti)
-    return row is not None and row.user_id == user.id and row.revoked_at is not None
+    return row is not None and row.revoked_at is not None
 
 
 async def update_session_activity(
