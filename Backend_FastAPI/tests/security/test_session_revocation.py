@@ -5965,8 +5965,8 @@ async def test_rotated_away_token_with_revoked_sibling_session_is_still_counted(
     """BE-RC-b1 — phát lại jti1 đã bị thay khi xoay (tín hiệu dùng lại token) VẪN ĐẾM,
     kể cả khi người dùng có một phiên khác đã thu hồi thật (bẫy X22)."""
     user = regular_user_in_db
-    h = await _phien_da_xoay_kem_bay(client, user, bay=True)
     await _dat_bo_dem_nguong_tru_mot(test_redis_client, user)
+    h = await _phien_da_xoay_kem_bay(client, user, bay=True)
     try:
         res = await _phat_lai_sau_khi_xac_nhan_bo_dem(
             client, test_redis_client, user, h["refresh_1"]
