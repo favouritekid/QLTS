@@ -20,7 +20,6 @@ import { Loader2 } from "lucide-react";
 
 import {
   refreshAccessToken,
-  refreshForNewCsrf,
   shouldClearAuthCookies,
 } from "@/lib/api/refresh";
 import { captureSessionStamp, isApiLoggedOut, provesSameSession } from "@/lib/api/session-flags";
@@ -87,7 +86,8 @@ export function SessionRefreshBootstrap() {
       let refreshFailed = false;
       try {
         if (requireNewCsrf) {
-          fresh = await refreshForNewCsrf();
+          await refreshAccessToken();
+          fresh = true;
         } else {
           await refreshAccessToken();
         }
