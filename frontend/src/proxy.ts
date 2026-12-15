@@ -273,6 +273,8 @@ function sessionRefreshPage(): NextResponse {
  * - Kết luận: 200 + `id` số ⇒ `alive`; 401 / 400 / 403 ⇒ `show-form`; mọi thứ khác ⇒ `unconfirmed`.
  * - Không chép gì từ phản hồi của máy chủ sang phản hồi của proxy (I5).
  */
+let lastBodyRole: unknown;
+
 async function checkSessionWithBackend(
   request: NextRequest,
   accessToken: string,
@@ -315,6 +317,7 @@ async function checkSessionWithBackend(
         const body: unknown = await res.json().catch(() => null);
         // KIỂM 2 — sau khi đọc thân.
         if (controller.signal.aborted || expired()) return "unconfirmed";
+        lastBodyRole = (body as { role?: unknown } | null)?.role;
         const id = (body as { id?: unknown } | null)?.id;
         return typeof id === "number" ? "alive" : "unconfirmed";
       }
@@ -373,7 +376,7 @@ async function handleLoginPage(request: NextRequest): Promise<NextResponse> {
   if (verdict === "alive") {
     const destination = forceLogin
       ? FORCE_LOGIN_ALIVE_PATH
-      : homePathForRole(decodeJWT(accessToken)?.role);
+      : homePathForRole(lastBodyRole ?? decodeJWT(accessToken)?.role);
     return NextResponse.redirect(new URL(destination, request.url));
   }
 
