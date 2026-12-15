@@ -313,8 +313,6 @@ async function checkSessionWithBackend(
 
       if (res.status === 200) {
         const body: unknown = await res.json().catch(() => null);
-        // KIỂM 2 — sau khi đọc thân.
-        if (controller.signal.aborted || expired()) return "unconfirmed";
         const id = (body as { id?: unknown } | null)?.id;
         return typeof id === "number" ? "alive" : "unconfirmed";
       }
