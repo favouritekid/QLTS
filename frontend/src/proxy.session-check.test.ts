@@ -269,12 +269,14 @@ describe("U2 — phiên SỐNG ở /login ⇒ đích theo Đ1 (I2b)", () => {
   });
 });
 
+const TU_CHOI: Array<[string, number]> = [
+  ["U4-a", 401],
+  ["U4-b", 400],
+  ["U4-c", 403],
+];
+
 describe("U4 — máy chủ từ chối phiên ⇒ hiện ô đăng nhập (I2b)", () => {
-  it.each([
-    ["U4-a", 401],
-    ["U4-b", 400],
-    ["U4-c", 403],
-  ])("%s: máy chủ trả %i ⇒ 200, không Location, không dấu \"chưa xác nhận\"", async (_ma, status) => {
+  it.each(TU_CHOI)("%s: máy chủ trả %i ⇒ 200, không Location, không dấu \"chưa xác nhận\"", async (_ma, status) => {
     answer(status);
     expectLoginForm(await proxy(requestTo("/login")));
   });
