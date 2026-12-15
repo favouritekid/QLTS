@@ -283,7 +283,7 @@ async function checkSessionWithBackend(
 
   const expired = (): boolean => {
     const now = monotonicNow();
-    return now === null || now - startedAt >= SESSION_CHECK_TIMEOUT_MS;
+    return (now as number) - startedAt >= SESSION_CHECK_TIMEOUT_MS;
   };
 
   const controller = new AbortController();
