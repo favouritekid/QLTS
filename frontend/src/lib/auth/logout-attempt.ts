@@ -114,12 +114,20 @@ export function retryLogout(): void {
   const { stamp, kind, sending } = useLogoutRetry.getState();
   if (sending) return;
   // Cổng ĐẦU cho cả hai loại (W3.3): không chứng minh được cùng phiên ⇒ không gửi, không sang trang làm mới.
-  if (stamp === null || !provesSameSession(stamp)) {
+  if (stamp === null) {
     void leaveForSessionCheck();
     return;
   }
   if (kind === "reload-via-session-refresh") {
+    if (isStaleSessionStamp(stamp)) {
+      void leaveForSessionCheck();
+      return;
+    }
     goToSessionRefresh(window.location.pathname + window.location.search, { requireNewCsrf: true });
+    return;
+  }
+  if (!provesSameSession(stamp)) {
+    void leaveForSessionCheck();
     return;
   }
   useLogoutRetry.setState({ sending: true });
