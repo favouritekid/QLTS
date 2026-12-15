@@ -248,8 +248,8 @@ export function useAuth(options?: UseAuthOptions) {
   // Bộ đệm được xoá ở lần ĐĂNG NHẬP kế tiếp.
   const logoutMutation = useMutation<void, AxiosError<ApiErrorResponse>, void>({
     mutationFn: async () => {
-      clearClientAuthState();
       const stamp = captureSessionStamp();
+      clearClientAuthState();
       await attemptLogout(stamp);
     },
     onError: (error) => {
