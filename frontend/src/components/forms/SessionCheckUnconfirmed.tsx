@@ -17,7 +17,7 @@ export function SessionCheckUnconfirmed() {
   return (
     <div className="bg-card mx-auto w-full max-w-md space-y-6 rounded border p-6 text-center shadow-md md:p-8">
       <h1 className="text-2xl font-bold font-display">Chưa xác nhận được phiên đăng nhập</h1>
-      <Button type="button" onClick={() => window.location.reload()}>
+      <Button type="button" onClick={() => setTimeout(() => window.location.reload(), 3000)}>
         Thử lại
       </Button>
     </div>
