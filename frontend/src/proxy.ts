@@ -25,6 +25,14 @@ import {
   stripRsc,
 } from "@/lib/auth/login-redirect";
 import { SR_MAX, parseSr, stripSr, withSr } from "@/lib/auth/sr-marker";
+import { backendInternalUrl, realClientIpFrom } from "@/lib/api/backend-origin";
+import {
+  SESSION_CHECK_HEADER,
+  SESSION_CHECK_TIMEOUT_MS,
+  SESSION_CHECK_UNCONFIRMED,
+  monotonicNow,
+  type SessionVerdict,
+} from "@/lib/auth/session-check";
 
 // ============================================
 // 🛣️ ROUTE CONFIGURATION
@@ -88,6 +96,13 @@ const IGNORED_ROUTES = ["/.well-known"];
 
 /** Đích mặc định khi return-url không dùng được. */
 const DEFAULT_TARGET = "/dashboard";
+
+/**
+ * Đích khi `/login?force_login=true` mà máy chủ xác nhận phiên CÒN SỐNG (Đ1, owner 15-12): người tới đây từ một trang kiểm phiên
+ * (sau thông báo, Bảo mật tài khoản, hết phiên…) ⇒ Hồ sơ — trang mọi người đã đăng nhập đều vào được. Bỏ `redirect=`: trang cũ có
+ * thể không thuộc quyền người đang giữ cookie (tab khác vừa đăng nhập người khác).
+ */
+const FORCE_LOGIN_ALIVE_PATH = "/profile";
 
 // ============================================
 // 🔐 PROXY LOGIC
@@ -243,6 +258,135 @@ function sessionRefreshPage(): NextResponse {
   return response;
 }
 
+/**
+ * Hỏi máy chủ: access token này còn là một phiên sống không? (việc 1, lượt 1 — I2, I2b)
+ *
+ * - Hỏi `GET {BACKEND_INTERNAL_URL}/api/users/me`, mang ĐÚNG MỘT cookie `access_token` (không chuyển cả header cookie của trình
+ *   duyệt) và `X-Real-IP` lấy từ request vào (chỉ `x-real-ip`, `lib/api/backend-origin.ts`). Không theo chuyển hướng, không đệm.
+ * - Mỗi request hỏi ĐÚNG MỘT lần, không tự hỏi lại: "Thử lại" của người dùng là một request mới.
+ * - Hạn `SESSION_CHECK_TIMEOUT_MS` đo bằng đồng hồ đơn điệu, ở BA chỗ:
+ *    · hẹn giờ: tới hạn ⇒ huỷ request và trả `unconfirmed` NGAY (`Promise.race`), dù kết nối không nghe lệnh huỷ;
+ *    · KIỂM 1 — ngay khi có phản hồi, với MỌI mã trạng thái: quá hạn (hay đã huỷ) ⇒ `unconfirmed`. Hẹn giờ là callback, có thể
+ *      chưa kịp chạy dù đồng hồ đã qua hạn; một 401 về muộn cũng không được biến thành "hiện ô";
+ *    · KIỂM 2 — sau khi đọc thân: đọc thân cũng tốn thời gian.
+ *   Đồng hồ không đọc được (thiếu `performance.now`, giá trị không hữu hạn) ⇒ `unconfirmed`: không đo được hạn thì không kết luận.
+ * - Kết luận: 200 + `id` số ⇒ `alive`; 401 / 400 / 403 ⇒ `show-form`; mọi thứ khác ⇒ `unconfirmed`.
+ * - Không chép gì từ phản hồi của máy chủ sang phản hồi của proxy (I5).
+ */
+async function checkSessionWithBackend(
+  request: NextRequest,
+  accessToken: string,
+): Promise<SessionVerdict> {
+  const base = backendInternalUrl();
+  const startedAt = monotonicNow();
+  if (base === null || startedAt === null) return "unconfirmed";
+
+  const expired = (): boolean => {
+    const now = monotonicNow();
+    return now === null || now - startedAt >= SESSION_CHECK_TIMEOUT_MS;
+  };
+
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<SessionVerdict>((resolve) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      resolve("unconfirmed");
+    }, SESSION_CHECK_TIMEOUT_MS);
+  });
+
+  const ask = (async (): Promise<SessionVerdict> => {
+    try {
+      const realIp = realClientIpFrom(request.headers);
+      const headers: Record<string, string> = { cookie: `access_token=${accessToken}` };
+      if (realIp) headers["X-Real-IP"] = realIp;
+
+      const res = await fetch(new URL("/api/users/me", base).toString(), {
+        method: "GET",
+        headers,
+        cache: "no-store",
+        redirect: "manual",
+        signal: controller.signal,
+      });
+      // KIỂM 1 — mọi mã trạng thái.
+      if (controller.signal.aborted || expired()) return "unconfirmed";
+
+      if (res.status === 200) {
+        const body: unknown = await res.json().catch(() => null);
+        // KIỂM 2 — sau khi đọc thân.
+        if (controller.signal.aborted || expired()) return "unconfirmed";
+        const id = (body as { id?: unknown } | null)?.id;
+        return typeof id === "number" ? "alive" : "unconfirmed";
+      }
+      if (res.status === 401 || res.status === 400 || res.status === 403) return "show-form";
+      return "unconfirmed";
+    } catch {
+      return "unconfirmed";
+    }
+  })();
+
+  try {
+    return await Promise.race([ask, deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Trang `/login` (chỉ đúng đường này; `/register` và nhánh con vẫn đi khối `isAuthRoute` bên dưới).
+ *
+ * 🔴 KHÔNG ghi cookie nào, ở mọi lối (I1). Trước việc 1, `force_login` ra lệnh xoá cả ba cookie và `reauth` xoá `access_token`;
+ * lệnh xoá ấy đi theo phản hồi, mà phản hồi có thể về SAU lần đăng nhập mới ở tab khác ⇒ xoá luôn cookie MỚI (gốc lỗi socket 401
+ * sau đăng nhập). Cookie chỉ còn do máy chủ đặt / xoá (đăng nhập, đăng xuất, làm mới).
+ *
+ * Thứ tự quyết:
+ *  1. `reauth` ⇒ luôn hiện ô, không hỏi (kể cả đi kèm `force_login` — CHOT W4.2 #9b). Người tới đây vì tầng trên vừa bị từ chối;
+ *     đẩy họ về trang chủ theo một câu trả lời "còn sống" là ném họ lại đúng chỗ vừa hỏng.
+ *  2. Không có access token DÙNG ĐƯỢC (thiếu, hỏng, hết hạn, thiếu `jti`) ⇒ hiện ô, không hỏi, không sang trang làm mới.
+ *  3. Prefetch ⇒ 204 không đệm, không hỏi (hover một liên kết không được thành một lời hỏi máy chủ).
+ *  4. Hỏi máy chủ (`checkSessionWithBackend`):
+ *     - `alive` ⇒ 307 tới đích Đ1: `force_login` ⇒ `FORCE_LOGIN_ALIVE_PATH`; `/login` trần ⇒ trang chủ theo vai đọc từ claim
+ *       `role` của CHÍNH token máy chủ vừa nhận (cùng nguồn với RBAC bước 4 / bí danh bước 5). Bỏ `redirect=`;
+ *     - `show-form` ⇒ hiện ô;
+ *     - `unconfirmed` ⇒ trang nhận request header `SESSION_CHECK_HEADER` và phản hồi không được đệm.
+ *
+ * Header kiểm phiên client tự gửi lên bị XOÁ ở mọi lối cho trang đi tiếp (I5): trang chỉ tin giá trị do chính proxy đặt.
+ */
+async function handleLoginPage(request: NextRequest): Promise<NextResponse> {
+  const params = request.nextUrl.searchParams;
+  const forceLogin = params.get("force_login") === "true";
+  const isReauth = params.get("reauth") === "true";
+
+  const headers = new Headers(request.headers);
+  headers.delete(SESSION_CHECK_HEADER);
+  const showLoginForm = () => NextResponse.next({ request: { headers } });
+
+  if (isReauth) return showLoginForm();
+
+  const accessToken = request.cookies.get("access_token")?.value;
+  if (!accessToken || !usableAccessToken(accessToken)) return showLoginForm();
+
+  if (isPrefetchRequest(request)) return prefetchNoStore();
+
+  const verdict = await checkSessionWithBackend(request, accessToken);
+
+  if (verdict === "alive") {
+    const destination = forceLogin
+      ? FORCE_LOGIN_ALIVE_PATH
+      : homePathForRole(decodeJWT(accessToken)?.role);
+    return NextResponse.redirect(new URL(destination, request.url));
+  }
+
+  if (verdict === "unconfirmed") {
+    headers.set(SESSION_CHECK_HEADER, SESSION_CHECK_UNCONFIRMED);
+    const response = NextResponse.next({ request: { headers } });
+    response.headers.set("Cache-Control", "private, no-store");
+    return response;
+  }
+
+  return showLoginForm();
+}
+
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
@@ -274,51 +418,19 @@ export async function proxy(request: NextRequest) {
     return handleSessionRefresh(request);
   }
 
-  const forceLogin = request.nextUrl.searchParams.get("force_login") === "true";
-
-  // ── Reauth: đăng nhập lại mà KHÔNG bỏ phiên 30 ngày ─────────────────────
+  // ── Trang đăng nhập: HỎI máy chủ rồi mới quyết, KHÔNG ghi cookie nào (việc 1) ─────
   //
-  // Phải nằm TRƯỚC nhánh `isAuthRoute`. Trong nhánh đó một access token CÒN
-  // HẠN bị đẩy thẳng về dashboard — nhưng người tới đây là vì tầng SSR/API vừa
-  // từ chối họ dù token còn hạn, nên đẩy về dashboard là ném họ trở lại đúng
-  // chỗ vừa hỏng, và cái vòng đó không có điểm dừng. Ở lại `/login` mới là
-  // điểm dừng.
-  //
-  // Chỉ xoá `access_token`. `refresh_token` là thứ giữ phiên 30 ngày; còn
-  // `csrf_token` là bằng chứng THẾ HỆ mà lớp phối hợp liên-tab đọc để biết đã
-  // có token mới hay chưa (`refresh-coordination/lifecycle.ts`) — xoá nó vừa
-  // giết phiên vừa làm mù nhật ký, đúng hai thứ `reauth` sinh ra để giữ.
-  //
-  // Hai cờ cùng có mặt thì cờ XOÁ SẠCH thắng. KHÔNG phải vì `force_login` đáng
-  // tin hơn — cả hai đều chỉ là query param, bất kỳ link nào cũng gắn được và
-  // middleware không có cách nào xác thực nguồn. Lý do là hướng fail: nhầm sang
-  // xoá sạch thì người dùng đăng nhập lại; nhầm sang giữ thì một phiên lẽ ra
-  // phải chết vẫn còn cookie. (Việc `force_login` tự nó là logout-CSRF sẵn có
-  // nằm ngoài phạm vi 2b — 2b không nới thêm gì cho nó.)
-  const isReauth = request.nextUrl.searchParams.get("reauth") === "true";
-
-  // ⚠️ `isLoginPage`, KHÔNG phải `isAuthRoute`. `isAuthRoute` còn gồm
-  // `/register` và các nhánh con, nên dùng nó thì `/register?reauth=true` cũng
-  // xoá cookie VÀ vượt qua nhánh đẩy-về-dashboard — tức một người đang đăng
-  // nhập bị đưa vào màn đăng ký. `reauth` chỉ có nghĩa ở đúng trang đăng nhập.
-  const isLoginPage = pathname === "/login";
-  if (isLoginPage && isReauth && !forceLogin) {
-    const response = NextResponse.next();
-    response.cookies.delete({ name: "access_token", path: "/" });
-    return response;
+  // Phải nằm TRƯỚC nhánh `isAuthRoute`. ⚠️ So đúng `pathname === "/login"`, KHÔNG
+  // dùng `isAuthRoute`: nó còn gồm `/register` và các nhánh con — `reauth` /
+  // `force_login` / lời hỏi phiên chỉ có nghĩa ở đúng trang đăng nhập.
+  if (pathname === "/login") {
+    return handleLoginPage(request);
   }
 
-  // Auth routes: redirect authenticated users to dashboard, handle force_login
+  // Auth routes khác (`/register`, nhánh con của `/login`): người đã đăng nhập về
+  // trang chủ theo vai, không hỏi máy chủ (Đ1, như bản 2). `force_login` ở đây
+  // KHÔNG còn nghĩa gì — lớp đầu web không xoá cookie (việc 1).
   if (isAuthRoute) {
-    // Force login: clear stale cookies (used by logout redirect)
-    if (forceLogin) {
-      const response = NextResponse.next();
-      response.cookies.delete({ name: "access_token", path: "/" });
-      response.cookies.delete({ name: "refresh_token", path: "/api" });
-      response.cookies.delete({ name: "csrf_token", path: "/" });
-      return response;
-    }
-
     const accessToken = request.cookies.get("access_token")?.value;
     if (accessToken) {
       const payload = decodeJWT(accessToken);
@@ -381,12 +493,13 @@ export async function proxy(request: NextRequest) {
   if (!payload) {
     console.warn(`[Proxy] ❌ Invalid token format for: ${pathname}`);
 
-    // Clear invalid cookie and redirect (giữ return-url để login xong quay lại)
-    const response = NextResponse.redirect(
+    // Về /login, giữ return-url để đăng nhập xong quay lại. KHÔNG xoá cookie
+    // (việc 1, I1): cookie hỏng vô hại — máy chủ tự từ chối nó, và lần đăng
+    // nhập kế tiếp ghi đè; còn lệnh xoá đi theo phản hồi có thể về SAU lần
+    // đăng nhập mới ở tab khác và xoá luôn cookie mới.
+    return NextResponse.redirect(
       new URL(buildLoginRedirect(pathname + request.nextUrl.search), request.url),
     );
-    response.cookies.delete("access_token");
-    return response;
   }
 
   // Access token hết hạn KHÔNG đồng nghĩa phiên đã chết.
@@ -407,9 +520,9 @@ export async function proxy(request: NextRequest) {
   // ⚠️ KHÔNG `NextResponse.next()` ở đây, dù nghe có vẻ "để client tự lo":
   //  1. Server Component sẽ fetch NGAY với access token đã hết hạn (vd
   //     `admissions/[id]/page.tsx` gọi `serverApi`), backend trả 401 và
-  //     `lib/api/server.ts` redirect `/login?force_login=true` — mà nhánh
-  //     `force_login` phía trên xoá SẠCH cả `refresh_token`. Phiên mất hẳn
-  //     trước khi client kịp hydrate: tệ hơn cả hành vi cũ.
+  //     `lib/api/server.ts` chuyển sang `/session-refresh?source=server_401` —
+  //     vẫn tới trang làm mới, nhưng muộn hơn một lượt dựng trang hỏng (và
+  //     đường `server_401` không bao giờ shortcut).
   //  2. `next()` nằm TRƯỚC bước RBAC bên dưới, nên một token hết hạn sẽ đi
   //     thẳng vào `/admin/*` mà không qua kiểm quyền. Backend Casbin vẫn chặn
   //     dữ liệu, nhưng vỏ trang thì không nên lộ.
@@ -441,12 +554,12 @@ export async function proxy(request: NextRequest) {
       `[Proxy] ❌ Token hết hạn quá cửa sổ refresh (refresh_token cũng đã chết): ${pathname}`,
     );
 
-    // Clear expired cookie and redirect (giữ return-url để login xong quay lại)
-    const response = NextResponse.redirect(
+    // Về /login, giữ return-url. KHÔNG xoá cookie (việc 1, I1): token hết hạn
+    // vô hại (máy chủ luôn tự kiểm hạn), còn lệnh xoá đi theo phản hồi có thể
+    // về SAU lần đăng nhập mới ở tab khác và xoá luôn cookie mới.
+    return NextResponse.redirect(
       new URL(buildLoginRedirect(returnTo), request.url),
     );
-    response.cookies.delete("access_token");
-    return response;
   }
 
   // ========================================
