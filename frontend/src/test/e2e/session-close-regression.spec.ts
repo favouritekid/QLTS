@@ -1123,7 +1123,9 @@ async function runSecureAccountCase(
   page: Page,
   context: BrowserContext,
   factory: RequestContextFactory,
-  testInfo: TestInfo
+  testInfo: TestInfo,
+  /** Chỉ E11: đường mở phải được chuyển về đây TRƯỚC luồng E10 (khẳng định cứng). E10 không truyền. */
+  expectedLandingPath?: string
 ): Promise<void> {
   const x = officerAccount();
   const y = accountantAccount();
@@ -1199,6 +1201,16 @@ async function runSecureAccountCase(
     });
 
     await page.goto(startPath);
+    if (expectedLandingPath !== undefined) {
+      // E11 (Codex N3): khẳng định CỨNG lần chuyển hướng. `poll` chứ không đọc một lần: `redirect()` của trang có thể về
+      // dạng 307, hoặc sau khi khung dashboard (`loading.tsx`) đã stream — khi ấy URL đổi sau lần tải đầu [SUY].
+      await expect
+        .poll(() => pathOf(page.url()), {
+          message: `${startPath} phải chuyển về ${expectedLandingPath}`,
+          timeout: STEP_TIMEOUT_MS,
+        })
+        .toBe(expectedLandingPath);
+    }
     ev.landedPath = pathOf(page.url());
     const notMe = page.getByRole("button", { name: "Không phải tôi" }).first();
     await expect(notMe, 'màn hình phải hiện nút "Không phải tôi" (lỗi DỰNG nếu đỏ ở đây)').toBeVisible({
@@ -2167,12 +2179,26 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
   });
 
   /**
-   * E11 — như E10, mở từ `/settings/login-history`. ⚠️ Trang ấy (main và lượt 1) chỉ
-   * `redirect("/settings/security")` — `LoginHistoryClient.tsx` không có đường nào tới;
-   * xem bàn giao §5. Dự đoán main: ĐỎ (khác lý do), như E10.
+   * E11 — ca CHUYỂN HƯỚNG (Codex N3). Đường cũ `/settings/login-history` chỉ
+   * `redirect("/settings/security")` (`app/(dashboard)/settings/login-history/page.tsx`): ca khẳng định
+   * cứng `landedPath === "/settings/security"`, rồi chạy đúng luồng E10. Ca KHÔNG phủ màn "Lịch sử
+   * đăng nhập": `LoginHistoryClient.tsx` hiện là mã chết (chỉ test nhập, không đường nào tới) — NỢ
+   * riêng. Dự đoán main: ĐỎ (khác lý do), như E10.
    */
-  test("E11 — như E10, mở từ Lịch sử đăng nhập", async ({ page, context, playwright }, testInfo) => {
-    await runSecureAccountCase("E11", "/settings/login-history", page, context, playwright.request, testInfo);
+  test("E11 — đường cũ Lịch sử đăng nhập ⇒ chuyển về Bảo mật, rồi như E10", async ({
+    page,
+    context,
+    playwright,
+  }, testInfo) => {
+    await runSecureAccountCase(
+      "E11",
+      "/settings/login-history",
+      page,
+      context,
+      playwright.request,
+      testInfo,
+      "/settings/security"
+    );
   });
 
   /**
