@@ -104,10 +104,9 @@ export function SessionRefreshBootstrap() {
           // `/users/me` bằng danh tính đó. Hai lớp cùng gọi MỘT hàm nên chúng
           // không thể lệch nhau.
           //
-          // Cố ý KHÔNG `noteSessionTransition` ở đây: cookie chưa bị xoá tại
-          // thời điểm này (proxy mới là nơi xoá, khi `/login?force_login=true`
-          // được xử lý), nên điều kiện của `force-login-cookies-cleared` chưa
-          // thoả. Gate phát trigger đó sau, đúng lúc.
+          // Cố ý KHÔNG `noteSessionTransition` ở đây: không có bằng chứng nào
+          // là cookie refresh đã mất (việc 1: lớp đầu web không xoá cookie nữa),
+          // nên nhật ký phải sống tới khi đăng nhập / đăng xuất thành công.
           clearClientAuthState();
           // 🔴 `stripSr`: marker KHÔNG được đi sang `/login`. Nếu nó đi theo,
           // đăng nhập lại xong người dùng đáp xuống `X?_sr=2` và chu kỳ SAU
