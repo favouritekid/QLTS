@@ -1,7 +1,7 @@
 // src/hooks/useAuth.ts
 import { useAuthStore } from "@/lib/stores/auth.store";
 import { api, requestSessionStamp } from "@/lib/api/client";
-import { isSessionKeptAliveError, isStaleSessionRequestError } from "@/lib/api/refresh";
+import { isSessionKeptAliveError } from "@/lib/api/refresh";
 import { captureSessionStamp, isApiLoggedOut, isStaleSessionStamp, type SessionStamp } from "@/lib/api/session-flags";
 import { assertLoginResultCurrent, performLoginExchange } from "@/lib/auth/login-exchange";
 import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state";
@@ -448,7 +448,6 @@ export function useAuth(options?: UseAuthOptions) {
       //  (3) dấu lúc bấm (`onMutate`) — request chưa kịp mang dấu.
       // "Không biết" (bộ nhớ ném) ở vế (2)/(3) = cùng phiên, như mọi chỗ khác dùng `isStaleSessionStamp`.
       const staleRequest =
-        isStaleSessionRequestError(error) ||
         isStaleSessionStamp(requestSessionStamp(error.config)) ||
         (context !== undefined && isStaleSessionStamp(context.sentStamp));
       if (error.response?.status === 409 && staleRequest) {
