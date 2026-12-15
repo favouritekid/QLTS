@@ -99,7 +99,8 @@ export function rememberShownUser(id: unknown): void {
 /** Như `rememberShownUser`, với người đang ở trong kho phiên. Không bao giờ ném. */
 export function rememberShownUserFromStore(): void {
   try {
-    rememberShownUser(useAuthStore.getState().user?.id);
+    const id = useAuthStore.getState().user?.id;
+    if (typeof id === "number") rememberShownUser(id);
   } catch {
     // Kho hỏng / bị thay: không ghi được dấu thì thôi — các lớp chặn khác vẫn chạy.
   }
