@@ -113,13 +113,13 @@ export async function attemptLogout(stamp: SessionStamp): Promise<void> {
 export function retryLogout(): void {
   const { stamp, kind, sending } = useLogoutRetry.getState();
   if (sending) return;
+  if (kind === "reload-via-session-refresh") {
+    goToSessionRefresh(window.location.pathname + window.location.search, { requireNewCsrf: true });
+    return;
+  }
   // Cổng ĐẦU cho cả hai loại (W3.3): không chứng minh được cùng phiên ⇒ không gửi, không sang trang làm mới.
   if (stamp === null || !provesSameSession(stamp)) {
     void leaveForSessionCheck();
-    return;
-  }
-  if (kind === "reload-via-session-refresh") {
-    goToSessionRefresh(window.location.pathname + window.location.search, { requireNewCsrf: true });
     return;
   }
   useLogoutRetry.setState({ sending: true });
