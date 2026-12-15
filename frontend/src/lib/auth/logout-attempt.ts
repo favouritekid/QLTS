@@ -19,7 +19,6 @@
 import { create } from "zustand";
 
 import { api } from "@/lib/api/client";
-import { isCSRFError } from "@/lib/api/csrf";
 import { API_ENDPOINTS } from "@/lib/api/endpoints";
 import { isStaleSessionRequestError, noteSessionTransition } from "@/lib/api/refresh";
 import { isStaleSessionStamp, provesSameSession, type SessionStamp } from "@/lib/api/session-flags";
@@ -96,13 +95,13 @@ export async function attemptLogout(stamp: SessionStamp): Promise<void> {
   }
 
   await noteSessionTransition("logout-failed").catch(() => undefined);
-  const { status, errorCode } = readFailure(failure);
+  const { status } = readFailure(failure);
   if (status === 401) {
     useLogoutRetry.setState({ open: false, sending: false });
     window.location.href = "/login";
     return;
   }
-  if (status === 403 && isCSRFError(errorCode)) {
+  if (status === 403) {
     showRetry(stamp, "reload-via-session-refresh");
     return;
   }
