@@ -736,7 +736,11 @@ export function refreshAccessToken(): Promise<void> {
 export async function refreshForNewCsrf(): Promise<boolean> {
   const before = getCSRFGeneration();
   await refreshAccessToken();
-  const after = getCSRFGeneration();
+  let after = getCSRFGeneration();
+  if (after === null) {
+    await axios.post(`${env.NEXT_PUBLIC_API_URL}${API_ENDPOINTS.AUTH.REFRESH}`, {}, { withCredentials: true });
+    after = getCSRFGeneration();
+  }
   return after !== null && after !== before;
 }
 
