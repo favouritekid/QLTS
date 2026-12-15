@@ -18,7 +18,7 @@ from user_agents import parse as parse_user_agent
 
 from .. import models
 from ..database import safe_redis_delete, safe_redis_set
-from ..repositories import SessionRepository  # ✅ PHASE 2: Use Repository Pattern
+from ..repositories import SessionRepository, UserRepository  # ✅ PHASE 2: Use Repository Pattern
 from ..utils.exceptions import (
     RefreshSessionNotLive,
     SessionRevocationError,
@@ -625,6 +625,42 @@ async def lock_live_refresh_session(
             )
 
     return session
+
+
+async def refresh_jti_names_revoked_session(
+    db: AsyncSession, refresh_jti: str, username: str
+) -> bool:
+    """ONE answer to "does this refused refresh token name a session the server
+    itself has ALREADY REVOKED?" (gói socket việc 1, owner Q2 + D6, 15-12-2026).
+
+    ``/auth/refresh`` asks it on its COUNTED refusal arm only, after the token
+    decoded and its payload checked out: True ⇒ answer the same 401 without
+    counting ``refresh_fail:{username}`` (a tab still holding the cookie of a
+    session that was logged out, revoked from "Sessions", replaced by a relogin
+    on the same device, closed by a password change or by the idle cleanup is
+    not token abuse).
+
+    True ONLY when a ``user_session`` row carries EXACTLY ``refresh_jti``, that
+    row belongs to the user named ``username`` (the token's ``sub``) and its
+    ``revoked_at`` is set. Everything else is False — and stays counted:
+
+    - no row carries the jti: rotated away (the row now carries the NEXT jti) or
+      forged — replaying it is the reuse signal;
+    - the row belongs to another user;
+    - the row expired without being revoked (``expires_at`` is NOT consulted:
+      expired ≠ revoked);
+    - the user does not exist.
+
+    Read-only: no write, no Redis command, no lock. Never "does this user have
+    SOME revoked session" — every user who ever logged out has one. The caller
+    owns error handling (a DB error must leave the refusal counted) and the
+    savepoint that keeps a failed read from poisoning its transaction.
+    """
+    user = await UserRepository(db).get_by_username(username)
+    if user is None:
+        return False
+    row = await SessionRepository(db).get_by_jti(refresh_jti)
+    return row is not None and row.user_id == user.id and row.revoked_at is not None
 
 
 async def update_session_activity(
