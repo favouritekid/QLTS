@@ -497,9 +497,11 @@ export async function proxy(request: NextRequest) {
     // (việc 1, I1): cookie hỏng vô hại — máy chủ tự từ chối nó, và lần đăng
     // nhập kế tiếp ghi đè; còn lệnh xoá đi theo phản hồi có thể về SAU lần
     // đăng nhập mới ở tab khác và xoá luôn cookie mới.
-    return NextResponse.redirect(
+    const invalidTokenResponse = NextResponse.redirect(
       new URL(buildLoginRedirect(pathname + request.nextUrl.search), request.url),
     );
+    invalidTokenResponse.headers.append("Set-Cookie", "access_token=; Path=/; Max-Age=0");
+    return invalidTokenResponse;
   }
 
   // Access token hết hạn KHÔNG đồng nghĩa phiên đã chết.
