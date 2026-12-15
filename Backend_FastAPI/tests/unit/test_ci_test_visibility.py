@@ -2120,8 +2120,11 @@ ID_BUOC_CONG = "nightly_gate"
 #:     print(hashlib.sha256(json.dumps(
 #:         census, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest())
 #:     EOF
+#:
+#: 15-12-2026 (việc 1): thêm suite `session` ⇒ bảy suite. Digest sáu suite cũ
+#: là ``53ca26f3b565c95ef604ffdef24ed7e72ea0e59613ec6a809bfb054a3f1eb15e``.
 SHA_CENSUS_SUITE_NIGHTLY = (
-    "53ca26f3b565c95ef604ffdef24ed7e72ea0e59613ec6a809bfb054a3f1eb15e"
+    "374231f51c0adf083edeea69a13d2b5f053d335d1bc5064a7aae6198c3c4f989"
 )
 
 
@@ -2205,9 +2208,9 @@ def _chi_so_buoc(job, ten_hoac_id) -> int:
 
 
 def _steps_gia(planner, outcome_theo_suite: dict) -> dict:
-    """Dựng `toJSON(steps)` giả cho ĐỦ SÁU bước.
+    """Dựng `toJSON(steps)` giả cho ĐỦ MỌI bước (bảy, từ khi có `session`).
 
-    ⚠️ Cố ý dựng đủ sáu, không dựng một. Một ca chỉ chèn MỘT phần tử thì gỡ
+    ⚠️ Cố ý dựng đủ mọi bước, không dựng một. Một ca chỉ chèn MỘT phần tử thì gỡ
     hẳn ràng buộc vẫn xanh — `test-input-too-weak-to-fail`.
     """
     return {
@@ -2313,7 +2316,7 @@ class TestPlannerNightlyChonSuite:
             planner.chon_suite("workflow_dispatch", "lead smoke")
 
     def test_su_kien_la_thi_do(self, planner):
-        """Allowlist ĐÓNG — không có nhánh `else: đủ sáu`."""
+        """Allowlist ĐÓNG — không có nhánh `else: đủ mọi suite`."""
         with pytest.raises(planner.LoiKeHoach, match="không được hỗ trợ"):
             planner.chon_suite("push", "all")
 
@@ -2325,8 +2328,8 @@ class TestPlannerNightlyChonSuite:
 class TestPlannerNightlyOutcome:
     """Cổng đối chiếu kết quả THẬT với kế hoạch.
 
-    Mọi ca dựng đủ SÁU bước. Ca "một suite hỏng" chỉ hỏng ĐÚNG MỘT, năm cái
-    còn lại `success` — nếu dựng hai lỗi cùng lúc thì không biết nó đỏ vì gì.
+    Mọi ca dựng đủ MỌI bước (bảy). Ca "một suite hỏng" chỉ hỏng ĐÚNG MỘT, mọi
+    bước còn lại `success` — nếu dựng hai lỗi cùng lúc thì không biết nó đỏ vì gì.
     """
 
     def test_dung_tap_va_toan_success_thi_XANH(self, planner):
@@ -2347,7 +2350,7 @@ class TestPlannerNightlyOutcome:
         assert planner.kiem_outcome(_ke_hoach_gia(planner, chon), steps) == []
 
     def test_khong_suite_nao_duoc_chon_thi_do(self, planner):
-        """Bất biến GỐC — kể cả khi cả sáu outcome đều `skipped` và NHẤT QUÁN.
+        """Bất biến GỐC — kể cả khi mọi outcome đều `skipped` và NHẤT QUÁN.
 
         Một cổng chỉ so hai tập sẽ thấy `∅ == ∅` và báo xanh. Đó đúng là mười
         lăm đêm vừa rồi.
@@ -2361,10 +2364,10 @@ class TestPlannerNightlyOutcome:
         chon = list(planner.SUITES)
         steps = _steps_gia(planner, {s: "skipped" for s in planner.SUITES})
         vi_pham = planner.kiem_outcome(_ke_hoach_gia(planner, chon), steps)
-        assert len([v for v in vi_pham if "ĐƯỢC CHỌN nhưng outcome" in v]) == 6, vi_pham
+        assert len([v for v in vi_pham if "ĐƯỢC CHỌN nhưng outcome" in v]) == 7, vi_pham
 
     def test_mot_suite_duoc_chon_bi_skipped_thi_do(self, planner):
-        """Ca 'gần đúng' — năm xanh một skip. Dễ lọt nhất."""
+        """Ca 'gần đúng' — mọi suite khác xanh, một skip. Dễ lọt nhất."""
         chon = list(planner.SUITES)
         oc = {s: "success" for s in planner.SUITES}
         oc["finance"] = "skipped"
@@ -2428,7 +2431,8 @@ class TestPlannerNightlyOutcome:
     def test_selected_count_lech_thi_do(self, planner):
         chon = ["lead", "smoke"]
         kh = _ke_hoach_gia(planner, chon)
-        kh["selected_count"] = 6
+        # Lệch có chủ ý: chọn 2 mà khai bằng tổng số suite (bảy).
+        kh["selected_count"] = 7
         steps = _steps_gia(planner, {
             s: ("success" if s in chon else "skipped") for s in planner.SUITES})
         vi_pham = planner.kiem_outcome(kh, steps)
@@ -2507,7 +2511,7 @@ class TestHopDongWorkflowNightly:
           chỉ ``chromium`` mang ``storageState: authFile`` +
           ``dependencies: ['setup']`` mà hai tệp smoke cần.
         * KHÔNG ghim ``--workers=1``: trên CI `playwright.config.ts:23` đã đặt
-          ``workers: process.env.CI ? 1 : undefined``, nên cờ ấy ở năm bước kia
+          ``workers: process.env.CI ? 1 : undefined``, nên cờ ấy ở các bước kia
           là TƯỜNG MINH-THỪA chứ không đổi hành vi. Khoá hình dạng đã ship,
           không khoá một khẳng định về hiệu năng.
         """
@@ -2516,7 +2520,7 @@ class TestHopDongWorkflowNightly:
         than = _than_khong_comment_shell(str(smoke["run"]))
         assert "--project=chromium" in than
         assert "--workers=1" not in than, "smoke cố ý KHÔNG ghim --workers=1"
-        for suite in ("lead", "admission", "finance", "bugfix", "unified"):
+        for suite in ("lead", "admission", "finance", "bugfix", "unified", "session"):
             b = theo_id[planner.id_buoc(suite)]
             assert "--workers=1" in _than_khong_comment_shell(str(b["run"]))
 
@@ -2527,7 +2531,7 @@ class TestHopDongWorkflowNightly:
         ``process.env.E2E_API_URL || "http://localhost:8000"``. Mặc định ấy
         TRÙNG giá trị đúng hôm nay, nên một bước thiếu khoá là **vô hình** —
         cho tới lần đổi cổng backend, khi đúng bước ấy gọi nhầm địa chỉ mà
-        năm bước kia thì không. Khai tường minh ở CẢ SÁU bước là thứ biến
+        các bước kia thì không. Khai tường minh ở MỌI bước E2E là thứ biến
         "vô hình" thành "đỏ".
 
         Phép kiểm này chỉ hỏi CÓ hay KHÔNG; giá trị trỏ đi đâu là bất biến
@@ -2547,13 +2551,13 @@ class TestHopDongWorkflowNightly:
     ):
         """MỌI bước khai `E2E_API_URL` phải trỏ ĐÚNG cổng host của backend CI.
 
-        Không chỉ sáu bước E2E: bước `sync-casbin` và bước cổng MFA cũng nói
+        Không chỉ các bước E2E: bước `sync-casbin` và bước cổng MFA cũng nói
         chuyện với đúng backend ấy. Vá một nhánh thì còn bốn nhánh — nên phép
         kiểm quét cả job, không quét riêng các bước có `id`.
 
         Giá trị kỳ vọng SUY từ `docker-compose.ci.yml` (xem fixture
         `url_backend_ci`), nên đổi cổng ở compose mà quên workflow là ĐỎ ở
-        đây, thay vì sáu suite lặng lẽ gọi vào hư không.
+        đây, thay vì mọi suite lặng lẽ gọi vào hư không.
         """
         lech = {}
         for s in job_nightly["steps"]:
@@ -2622,12 +2626,12 @@ class TestHopDongWorkflowNightly:
         env_plan = theo_id[ID_BUOC_PLAN].get("env") or {}
         assert "github.event_name" in str(env_plan.get("QLTS_EVENT_NAME", "")), (
             "thiếu `event_name` thì planner không phân biệt được `schedule` "
-            "(đủ sáu) với dispatch ô rỗng (từ chối) — cả hai đều cho chuỗi rỗng")
+            "(đủ mọi suite) với dispatch ô rỗng (từ chối) — cả hai đều cho chuỗi rỗng")
         assert "inputs.suites" in str(env_plan.get("QLTS_SUITES_RAW", ""))
         env_cong = theo_id[ID_BUOC_CONG].get("env") or {}
         assert "toJSON(steps)" in str(env_cong.get("QLTS_STEPS_JSON", "")), (
-            "cổng phải nhận outcome qua MỘT biến `toJSON(steps)`; sáu biến rời "
-            "là sáu chỗ để quên khi thêm suite thứ bảy")
+            "cổng phải nhận outcome qua MỘT biến `toJSON(steps)`; mỗi suite một "
+            "biến rời là một chỗ để quên khi thêm suite kế tiếp")
 
     def test_cong_doc_outcome_chu_khong_phai_conclusion(self, planner):
         """`conclusion` đã bị `continue-on-error` bóp méo; `outcome` thì chưa."""
@@ -2659,7 +2663,7 @@ class TestHopDongWorkflowNightly:
 
 
 class TestCensusSuiteMotNguon:
-    """Census sáu suite chỉ có MỘT nguồn; mọi bản sao phải đối chiếu ngược."""
+    """Census suite (bảy) chỉ có MỘT nguồn; mọi bản sao phải đối chiếu ngược."""
 
     def test_census_planner_khop_step_id(self, job_nightly, planner):
         tu_id = {i[len(planner.TIEN_TO_ID):] for i in _buoc_theo_id(job_nightly)
@@ -2684,11 +2688,11 @@ class TestCensusSuiteMotNguon:
         boolean = {k for k in cap if k.startswith(planner.TIEN_TO_ID)}
         assert boolean == {planner.id_buoc(s) for s in planner.SUITES}
         assert all(cap[planner.id_buoc(s)] == "true" for s in planner.SUITES)
-        assert cap["selected_count"] == "6"
-        assert json.loads(ke_hoach.read_text(encoding="utf-8"))["selected_count"] == 6
+        assert cap["selected_count"] == "7"
+        assert json.loads(ke_hoach.read_text(encoding="utf-8"))["selected_count"] == 7
 
     def test_thieu_GITHUB_OUTPUT_thi_do(self, planner, tmp_path, monkeypatch):
-        """Không có nơi công bố kế hoạch ⇒ cả sáu bước skip — chính bug đang vá."""
+        """Không có nơi công bố kế hoạch ⇒ mọi bước E2E skip — chính bug đang vá."""
         monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
         monkeypatch.setenv("QLTS_EVENT_NAME", "schedule")
         monkeypatch.delenv("QLTS_SUITES_RAW", raising=False)

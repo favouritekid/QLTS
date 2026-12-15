@@ -18,7 +18,7 @@ kêu.
 Chương trình này thay quyết định ấy bằng hai lệnh:
 
 ``plan``    quyết định suite nào chạy, ghi ``$GITHUB_OUTPUT`` + tệp kế hoạch.
-``verify``  đối chiếu kết quả THẬT của sáu bước với kế hoạch; đỏ nếu lệch.
+``verify``  đối chiếu kết quả THẬT của mọi bước E2E với kế hoạch; đỏ nếu lệch.
 
 Ràng buộc thiết kế
 ------------------
@@ -67,7 +67,14 @@ SUITES = {
         "spec": ("src/test/e2e/lead-to-admission-workflow.spec.ts",),
         "project": "e2e-workflow",
     },
-    # ⚠️ `smoke` cố ý KHÁC ba điểm so với năm suite kia: chạy HAI spec, dùng
+    # Việc 1 (đóng phiên / đổi người, 15-12-2026): suite trình duyệt của lớp
+    # đầu web và luồng đăng xuất. Tên tệp có "regression" nên `testMatch` của
+    # `e2e-workflow` (`playwright.config.ts`) bắt nó.
+    "session": {
+        "spec": ("src/test/e2e/session-close-regression.spec.ts",),
+        "project": "e2e-workflow",
+    },
+    # ⚠️ `smoke` cố ý KHÁC ba điểm so với các suite còn lại: chạy HAI spec, dùng
     # `--project=chromium`, và KHÔNG ghim `--workers=1`. Đừng "chuẩn hoá cho
     # đều" — đó là hành vi đã ship, không phải sơ suất.
     "smoke": {
@@ -119,13 +126,13 @@ def chon_suite(event_name, suites_raw):
     ⚠️ `event_name` là tham số BẮT BUỘC, không phải trang trí. Trên `schedule`,
     biểu thức `${{ github.event.inputs.suites }}` render thành chuỗi RỖNG — y
     hệt ca người dùng bấm dispatch rồi xoá trắng ô nhập. Hai ca ấy phải xử lý
-    NGƯỢC NHAU (schedule ⇒ đủ sáu; dispatch rỗng ⇒ từ chối). Không có
+    NGƯỢC NHAU (schedule ⇒ đủ mọi suite; dispatch rỗng ⇒ từ chối). Không có
     `event_name` thì không phân biệt được, và ta chỉ dời nguyên cái lỗi cũ từ
     YAML sang Python.
     """
     if not isinstance(event_name, str) or not event_name:
         raise LoiKeHoach(
-            "thiếu tên sự kiện — không thể phân biệt `schedule` (đủ sáu suite) "
+            "thiếu tên sự kiện — không thể phân biệt `schedule` (đủ mọi suite) "
             "với `workflow_dispatch` ô nhập rỗng (từ chối)"
         )
 
@@ -143,7 +150,7 @@ def chon_suite(event_name, suites_raw):
         return tuple(SUITES)
 
     if event_name != "workflow_dispatch":
-        # Allowlist ĐÓNG. Không có nhánh `else: đủ sáu` — một nhánh như thế
+        # Allowlist ĐÓNG. Không có nhánh `else: đủ mọi suite` — một nhánh như thế
         # biến mọi sự kiện lạ thành "chạy tất", che mất việc dây nối sai.
         raise LoiKeHoach(
             "sự kiện không được hỗ trợ: %s (chỉ `schedule` và "
@@ -315,14 +322,14 @@ def ghi_github_output(cap):
 
     Khác `deploy_change_classifier._write_github_output` một điểm cố ý: ở đó
     thiếu `GITHUB_OUTPUT` chỉ `return` vì nó còn ghi artifact. Ở đây thiếu
-    output nghĩa là cả sáu bước E2E skip — tức đúng cái bug đang vá, chỉ khoác
+    output nghĩa là mọi bước E2E skip — tức đúng cái bug đang vá, chỉ khoác
     áo mới. Nên nó phải nổ.
     """
     duong = os.environ.get("GITHUB_OUTPUT")
     if not duong:
         raise LoiKeHoach(
             "thiếu biến `GITHUB_OUTPUT` — planner không có nơi công bố kế "
-            "hoạch, và không có kế hoạch thì cả sáu bước E2E sẽ skip"
+            "hoạch, và không có kế hoạch thì mọi bước E2E sẽ skip"
         )
     for k, v in cap.items():
         # Mọi giá trị ở đây đều sinh từ enum đóng nên không thể chứa xuống

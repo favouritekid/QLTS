@@ -34,9 +34,9 @@ cái đã hỏng (bài học ``composite-check-hides-what-it-guards``):
 * **KK2** không tệp nào dưới ``src/test/e2e/**`` import ``otpauth``;
 * **KK3** không có ``generateTOTP`` cục bộ ở bất cứ đâu trong ``src/test/e2e``;
 * **KK4** không còn retry mù 31 giây sau một lỗi MFA;
-* **KK5** sáu suite nightly (+ ``admission-ui-smoke`` + ``auth.setup.ts``)
+* **KK5** bảy suite nightly (+ ``admission-ui-smoke`` + ``auth.setup.ts``)
   đều có mặt và đều nối được tới điều phối viên;
-* **WF**  cả tám bước dùng TOTP trong workflow ghim CÙNG ``QLTS_TOTP_STATE_DIR``;
+* **WF**  cả chín bước dùng TOTP trong workflow ghim CÙNG ``QLTS_TOTP_STATE_DIR``;
 * **PAR** Node và Python sinh CÙNG mã cho cùng counter, và đặt CÙNG tên tệp;
 * **NT**  hai tiến trình Node cạnh tranh KHÔNG lấy cùng counter;
 * **ĐL**  hai tài khoản khác nhau KHÔNG chặn nhau;
@@ -81,15 +81,18 @@ FIXTURES_TS = THU_MUC_E2E / "helpers" / "e2e-fixtures.ts"
 DUONG_WF = GOC / ".github" / "workflows" / "nightly-regression.yml"
 DUONG_MFA_GATE = GOC / ".github" / "scripts" / "nightly_mfa_gate.py"
 
-#: Đúng sáu suite mà `nightly-regression.yml` chạy, cộng hai tệp đi kèm bước
+#: Đúng bảy suite mà `nightly-regression.yml` chạy, cộng hai tệp đi kèm bước
 #: smoke. `auth.setup.ts` nằm trong danh sách vì project `chromium` khai
 #: `dependencies: ['setup']` — nó là đường tạo `storageState`.
+#: Suite thứ bảy `session` (việc 1, 15-12-2026) dùng TOTP admin ở E12 qua
+#: `loginPrincipal` — tức nhánh (b) "uỷ thác helpers" của KK5.
 SUITE_NIGHTLY = (
     "lead-workflow.spec.ts",
     "admission-lifecycle.spec.ts",
     "finance-lifecycle.spec.ts",
     "bugfix-regression.spec.ts",
     "lead-to-admission-workflow.spec.ts",
+    "session-close-regression.spec.ts",
     "smoke-all-pages.spec.ts",
     "admission-ui-smoke.spec.ts",
     "auth.setup.ts",
@@ -454,20 +457,22 @@ def than_wf() -> str:
 
 class TestWorkflowGhimStateDir:
     def test_moi_buoc_dung_totp_deu_ghim_cung_state_dir(self, than_wf):
-        """Tám bước: hai bước Python + sáu tiến trình Playwright.
+        """Chín bước: hai bước Python + bảy tiến trình Playwright.
+
+        (Tám ⇒ chín ngày 15-12-2026: thêm bước `e2e_session` của việc 1.)
 
         Một bước thiếu biến này là một tiến trình rơi về thư mục mặc định của
-        riêng nó ⇒ nó KHÔNG thấy counter của bảy bước kia, và triệu chứng đúng
+        riêng nó ⇒ nó KHÔNG thấy counter của tám bước kia, và triệu chứng đúng
         bằng triệu chứng trước khi vá. Đếm là phần chịu lực: bản trước của lỗi
         này chính là "chỉ một suite được nối".
         """
         gia_tri = re.findall(rf"{BIEN_STATE_DIR}:\s*(\S.*?)\s*$", than_wf, re.M)
-        assert len(gia_tri) == 8, (
-            "%s xuất hiện %d lần, cần ĐÚNG 8 (2 bước gate Python + 6 bước "
+        assert len(gia_tri) == 9, (
+            "%s xuất hiện %d lần, cần ĐÚNG 9 (2 bước gate Python + 7 bước "
             "Playwright): %r" % (BIEN_STATE_DIR, len(gia_tri), gia_tri)
         )
         assert len(set(gia_tri)) == 1, (
-            "tám bước ghim %d giá trị khác nhau: %r" % (len(set(gia_tri)), set(gia_tri))
+            "chín bước ghim %d giá trị khác nhau: %r" % (len(set(gia_tri)), set(gia_tri))
         )
 
     def test_sau_buoc_playwright_deu_co_bien(self, than_wf):
@@ -650,7 +655,7 @@ class TestParityPythonNode:
     def test_node_thay_counter_do_python_cong_bo(self, node_bin, mfa_gate, tmp_path):
         """Vòng khép kín chiều PYTHON → NODE — chiều CHỊU LỰC của lượt nightly.
 
-        Trong workflow, ``sync-casbin`` và ``preflight`` chạy TRƯỚC cả sáu bước
+        Trong workflow, ``sync-casbin`` và ``preflight`` chạy TRƯỚC mọi bước
         Playwright. Nếu Node không thấy counter mà Python vừa đốt thì suite đầu
         tiên dùng lại đúng nó, và đó chính là bốn dòng "MFA failed for admin
         (401)" của run 34678745325.
