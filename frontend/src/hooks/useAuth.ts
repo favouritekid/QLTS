@@ -438,7 +438,7 @@ export function useAuth(options?: UseAuthOptions) {
       queryClient.clear();
       // 4d. Việc 1 lượt 2 (CP): máy chủ đã thu hồi mọi phiên và xoá cookie ⇒ TẢI TÀI LIỆU MỚI `/login` sau đúng quãng chờ của
       // hai màn Bảo mật (người dùng kịp đọc câu báo). Không `router.push`: cờ chặn request sống trên `window`.
-      setTimeout(() => window.location.assign("/login"), RELOGIN_DELAY_MS);
+      setTimeout(() => window.location.assign(buildLoginRedirect(null, { forceLogin: true })), RELOGIN_DELAY_MS);
     },
     onError: (error, _variables, context) => {
       // Việc 1 bước 6 (V5 / I17): 409 của PHIÊN CŨ (tab khác đã đăng nhập trong lúc request bay) KHÔNG được dọn phiên mới.
