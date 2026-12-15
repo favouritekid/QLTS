@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from user_agents import parse as parse_user_agent
 
 from .. import models
-from ..database import safe_redis_delete, safe_redis_set
+from ..database import safe_redis_delete, safe_redis_get, safe_redis_set
 from ..repositories import SessionRepository, UserRepository  # ✅ PHASE 2: Use Repository Pattern
 from ..utils.exceptions import (
     RefreshSessionNotLive,
@@ -660,7 +660,9 @@ async def refresh_jti_names_revoked_session(
     if user is None:
         return False
     row = await SessionRepository(db).get_by_jti(refresh_jti)
-    return row is not None and row.user_id == user.id and row.revoked_at is not None
+    if row is None or row.user_id != user.id or row.revoked_at is None:
+        return False
+    return await safe_redis_get(f"blacklist:{refresh_jti}") is not None
 
 
 async def update_session_activity(
