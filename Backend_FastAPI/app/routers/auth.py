@@ -1571,10 +1571,9 @@ async def refresh_access_token(
         # log carries the action and the error class only — no jti, no message.
         if _refresh_username and _refresh_jti:
             try:
-                async with db.begin_nested():
-                    names_revoked = await session_service.refresh_jti_names_revoked_session(
-                        db, _refresh_jti, _refresh_username
-                    )
+                names_revoked = await session_service.refresh_jti_names_revoked_session(
+                    db, _refresh_jti, _refresh_username
+                )
             except Exception as exc:
                 log.error(
                     "Refresh revoked-session check failed; refusal counted",
