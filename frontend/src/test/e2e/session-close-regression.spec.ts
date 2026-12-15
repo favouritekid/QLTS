@@ -46,7 +46,10 @@
  *  - E8b: bản ghi `success` trong IndexedDB `qlts-refresh-coordination`/`journal`/`current`
  *    (CHOT W6.4).
  * Khoá nội bộ chỉ ĐỌC: `qlts_shown_user` (E10/E11, kiểm vắng trước khi bấm),
- * `qlts_login_epoch` (E8b, để bản ghi mang đúng kỷ nguyên).
+ * `qlts_login_epoch` (E8b, để bản ghi mang đúng kỷ nguyên). Bằng chứng sửa E4/E12 (15-12),
+ * cũng chỉ đọc và chỉ in có/không: E4 `qlts_last_refresh_at`; E12 `qlts_shown_user` (script
+ * khởi tạo, lúc tài liệu bắt đầu), `auth-storage`, `qlts_login_epoch`, `window.__qlts_logged_out`,
+ * `window.__qlts_auth_generation`.
  *
  * ---------------------------------------------------------------------------
  * Chữ hiển thị
@@ -129,6 +132,8 @@ const ME_PATH = "/api/users/me";
 const SECURE_ACCOUNT_PATH = "/api/security/secure-account";
 const LOGIN_HISTORY_PATH = "/api/security/login-history";
 const REVOKE_ALL_PATH = "/api/sessions/revoke-all";
+const SESSIONS_PATH = "/api/sessions";
+const NOTIFICATIONS_PATH = "/api/notifications";
 const SOCKET_IO_WS = /\/socket\.io\//;
 const TOAST_SELECTOR = "li[data-sonner-toast], [data-sonner-toaster] > li";
 /** Nút mở menu người dùng ở thanh bên (`NavUser.tsx`, Radix gắn `aria-haspopup="menu"`). */
@@ -269,6 +274,49 @@ async function jarCookie(
 
 function fingerprint(cookie: Cookie | undefined): string {
   return cookie ? sha8(cookie.value) : "(vắng)";
+}
+
+/**
+ * `jti` của refresh token (JWT `{sub, exp, jti, type}` — `auth_service.create_refresh_token`).
+ * Chỉ đọc phần thân, KHÔNG kiểm chữ ký: phép so với máy chủ (`refresh_jti` của phiên) mới là
+ * phép đo; giá trị này không bao giờ được in (chỉ sha8).
+ */
+function refreshJti(cookie: Cookie): string | null {
+  const parts = cookie.value.split(".");
+  if (parts.length !== 3) return null;
+  try {
+    const body: unknown = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
+    if (!body || typeof body !== "object") return null;
+    const jti = (body as Record<string, unknown>).jti;
+    return typeof jti === "string" && jti !== "" ? jti : null;
+  } catch {
+    return null;
+  }
+}
+
+interface ServerSessions {
+  status: number;
+  currentSessionId: number | null;
+  rows: Array<{ id: number; refreshJti: string }>;
+}
+
+/** `GET /api/sessions` bằng hũ của trình duyệt — phiên SỐNG của người đang đăng nhập (GET, không xoay gì). */
+async function readServerSessions(api: APIRequestContext): Promise<ServerSessions> {
+  const resp = await api.get(`${API_URL}${SESSIONS_PATH}`);
+  if (resp.status() !== 200) return { status: resp.status(), currentSessionId: null, rows: [] };
+  const body: unknown = await resp.json();
+  const b = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
+  const rows: Array<{ id: number; refreshJti: string }> = [];
+  for (const s of Array.isArray(b.sessions) ? b.sessions : []) {
+    if (!s || typeof s !== "object") continue;
+    const r = s as Record<string, unknown>;
+    if (typeof r.id === "number" && typeof r.refresh_jti === "string") rows.push({ id: r.id, refreshJti: r.refresh_jti });
+  }
+  return {
+    status: 200,
+    currentSessionId: typeof b.current_session_id === "number" ? b.current_session_id : null,
+    rows,
+  };
 }
 
 /** Một dòng Set-Cookie rút gọn: tên, Path, XOÁ hay GHI — KHÔNG giữ giá trị. */
@@ -567,27 +615,173 @@ function countCalls(page: Page, method: string, path: string): CallCounter {
   };
 }
 
+/** Một khung EVENT nhận được: CHỈ tên sự kiện, không giữ thân. */
+interface SocketEventSeen {
+  /** Thứ tự WebSocket của trang (1 = cái đầu tiên). */
+  ws: number;
+  name: string;
+  t: number;
+}
+
 interface SocketWatch {
   sockets: number;
   /** Mốc `Date.now()` của từng CONNECT được chấp nhận. */
   acks: number[];
   connectErrors: number;
   forceLogoutFrames: number;
+  /** Bằng chứng E12 (sửa E4/E12, 15-12): tên sự kiện của mọi khung `42[…]`, theo thứ tự nhận. */
+  events: SocketEventSeen[];
+  /** Mốc `Date.now()` của từng WebSocket đóng. */
+  closes: number[];
+}
+
+/** Tên sự kiện của khung socket.io EVENT `42[/ns,][ackId]["tên",…]` — chỉ đọc tên, không đọc thân. */
+function socketEventName(text: string): string | null {
+  const m = /^42(?:\/[^,]*,)?\d*\["([A-Za-z0-9_:.-]{1,64})"/.exec(text);
+  return m ? m[1] : null;
 }
 
 function watchSocket(page: Page): SocketWatch {
-  const w: SocketWatch = { sockets: 0, acks: [], connectErrors: 0, forceLogoutFrames: 0 };
+  const w: SocketWatch = { sockets: 0, acks: [], connectErrors: 0, forceLogoutFrames: 0, events: [], closes: [] };
   page.on("websocket", (ws) => {
     if (!SOCKET_IO_WS.test(ws.url())) return;
     w.sockets += 1;
+    const index = w.sockets;
     ws.on("framereceived", (frame) => {
       const text = frameText(frame.payload);
       if (isSocketIoConnect(text)) w.acks.push(Date.now());
       else if (text.startsWith("44")) w.connectErrors += 1;
-      else if (text.startsWith("42") && text.includes("force_logout")) w.forceLogoutFrames += 1;
+      else if (text.startsWith("42")) {
+        if (text.includes("force_logout")) w.forceLogoutFrames += 1;
+        const name = socketEventName(text);
+        if (name !== null) w.events.push({ ws: index, name, t: Date.now() });
+      }
     });
+    ws.on("close", () => w.closes.push(Date.now()));
   });
   return w;
+}
+
+/** Tóm tắt dòng nhật ký `SocketHandler` từ mốc `since`: số dòng mỗi loại + tên sự kiện đã qua lớp lọc. */
+function consoleSince(seen: SocketConsoleSeen[], since: number): Evidence {
+  const names: Record<string, number> = {};
+  const kinds: Record<string, number> = { thongBao: 0, dangKy: 0, khongChoPhep: 0 };
+  for (const s of seen) {
+    if (s.t < since) continue;
+    if (s.kind === "nhan" && s.name) names[s.name] = (names[s.name] ?? 0) + 1;
+    else kinds[s.kind] = (kinds[s.kind] ?? 0) + 1;
+  }
+  return { ...kinds, nhan: names };
+}
+
+/**
+ * Cờ của TRANG (E12, sửa E4/E12): chỉ trả có/không. `switchPendingAtLoad` là dấu
+ * `qlts_shown_user` CÓ MẶT lúc tài liệu bắt đầu — đọc bởi script khởi tạo (chỉ đọc) — và đúng
+ * bằng `isSessionSwitchPending()` của tài liệu ấy: biến module đọc dấu một lần, chỉ
+ * `endSessionSwitch` (lúc gửi form đăng nhập) tắt được (`session-switch-notice.ts`).
+ */
+const E12_SWITCH_AT_LOAD = "__e2e_e12_switchAtLoad";
+
+async function readPageFlags(page: Page, userId: number): Promise<Evidence & { generation?: number }> {
+  return page
+    .evaluate(
+      (o) => {
+        const w = window as unknown as Record<string, unknown>;
+        const parse = (key: string): unknown => {
+          try {
+            const raw = window.localStorage.getItem(key);
+            return raw === null ? null : (JSON.parse(raw) as unknown);
+          } catch {
+            return "loi";
+          }
+        };
+        const store = parse("auth-storage") as { state?: { user?: { id?: unknown } | null } } | null | string;
+        const storeUserId = store && typeof store === "object" ? store.state?.user?.id ?? null : null;
+        const epoch = parse("qlts_login_epoch") as { u?: unknown } | null | string;
+        const epochUserId = epoch && typeof epoch === "object" ? epoch.u ?? null : null;
+        let shownMarkNow: boolean | string;
+        try {
+          shownMarkNow = window.sessionStorage.getItem("qlts_shown_user") !== null;
+        } catch {
+          shownMarkNow = "loi";
+        }
+        const atLoad = w[o.atLoadKey];
+        return {
+          apiLoggedOut: !!w.__qlts_logged_out,
+          generation: typeof w.__qlts_auth_generation === "number" ? (w.__qlts_auth_generation as number) : 0,
+          switchPendingAtLoad: typeof atLoad === "boolean" ? atLoad : "khong-do",
+          shownMarkNow,
+          storeHasUser: storeUserId !== null,
+          storeUserIsB: storeUserId === o.id,
+          epochUserIsB: epochUserId === o.id,
+        };
+      },
+      { id: userId, atLoadKey: E12_SWITCH_AT_LOAD }
+    )
+    .catch(() => ({ loiDoc: true }));
+}
+
+/**
+ * Hộp thư của người trong hũ (GET, không xoay gì): có thông báo của lead `leadId` không, và bao
+ * nhiêu thông báo tạo trong 60 phút qua (hạn mức `NOTIFICATION_RATE_LIMIT_PER_HOUR` đếm theo giờ).
+ * Chỉ trả số đếm / có-không; so chữ chạy ở đây, không in nội dung.
+ */
+async function readInboxEvidence(api: APIRequestContext, leadId: number, leadName: string): Promise<Evidence> {
+  const resp = await api.get(`${API_URL}${NOTIFICATIONS_PATH}?page=1&page_size=100`).catch(() => null);
+  if (!resp) return { inboxStatus: "loi" };
+  if (resp.status() !== 200) return { inboxStatus: resp.status() };
+  const body: unknown = await resp.json().catch(() => null);
+  const b = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
+  const list = Array.isArray(b.notifications) ? (b.notifications as Array<Record<string, unknown>>) : [];
+  const textRe = new RegExp(`#${leadId}(?!\\d)|${leadName}`);
+  const linkRe = new RegExp(`/leads/${leadId}(?!\\d)`);
+  const str = (v: unknown) => (typeof v === "string" ? v : "");
+  const hourAgo = Date.now() - 3_600_000;
+  return {
+    inboxStatus: 200,
+    inboxTotal: typeof b.total_count === "number" ? b.total_count : null,
+    inboxHasLead: list.some((n) => textRe.test(`${str(n.title)}\n${str(n.message)}`) || linkRe.test(str(n.link))),
+    inboxLastHour: list.filter((n) => {
+      const t = Date.parse(str(n.created_at));
+      return Number.isFinite(t) && t >= hourAgo;
+    }).length,
+  };
+}
+
+/** Đếm tên sự kiện nhận được từ mốc `since` (chỉ tên + số lần). */
+function eventNamesSince(events: SocketEventSeen[], since: number): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const e of events) {
+    if (e.t >= since) out[e.name] = (out[e.name] ?? 0) + 1;
+  }
+  return out;
+}
+
+/**
+ * Dòng nhật ký của `SocketHandler` (sửa E4/E12, 15-12): sự kiện đã QUA lớp lọc phiên của dịch vụ
+ * (`onAny` đăng ký qua sổ listener nên bị bọc như mọi listener nghiệp vụ), thông báo đã tới
+ * `handleNewNotification`, và lượt đăng ký / từ chối listener. CHỈ giữ loại dòng + tên sự kiện:
+ * thân dòng (có thể mang dữ liệu khi bật gỡ lỗi) KHÔNG được giữ.
+ */
+interface SocketConsoleSeen {
+  kind: "nhan" | "thongBao" | "dangKy" | "khongChoPhep";
+  name?: string;
+  t: number;
+}
+
+function watchSocketConsole(page: Page): SocketConsoleSeen[] {
+  const seen: SocketConsoleSeen[] = [];
+  page.on("console", (msg) => {
+    const text = msg.text();
+    if (!text.startsWith("[SocketHandler]")) return;
+    const t = Date.now();
+    const got = /Event received: ([A-Za-z0-9_:.-]{1,64})/.exec(text);
+    if (got) seen.push({ kind: "nhan", name: got[1], t });
+    else if (text.includes("Received new notification")) seen.push({ kind: "thongBao", t });
+    else if (text.includes("Registering event listeners")) seen.push({ kind: "dangKy", t });
+    else if (text.includes("Realtime not allowed")) seen.push({ kind: "khongChoPhep", t });
+  });
+  return seen;
 }
 
 async function waitForSocketAck(w: SocketWatch, since: number, message: string): Promise<void> {
@@ -1481,7 +1675,17 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
    * Dựng từ ngoài: lần đăng nhập lại đi bằng `context.request` (cùng hũ, CÙNG User-Agent
    * của trang) — không ghi `localStorage`, nên tab A không sang thế hệ phiên mới trước
    * khi lệnh đẩy tới (nếu sang, socket cũ bị bỏ và hẹn giờ không bao giờ chạy).
-   * Dự đoán main: ĐỎ ở phép kiểm hũ (force_login của main xoá cookie MỚI). Nhánh: xanh.
+   *
+   * Phép so (sửa E4/E12, 15-12-2026 — CI nhánh đỏ vì hũ mang một refresh_token KHÁC mốc
+   * nhưng vẫn có mặt): so CÙNG PHIÊN, không so giá trị cookie. Cùng tài khoản thì tài liệu mới
+   * của tab A (sau `force_login` ⇒ 307 về trang) được khôi phục đăng nhập và làm mới chủ động
+   * — `clearClientAuthState` của tài liệu cũ đã xoá mốc throttle — nên `/auth/refresh` XOAY
+   * refresh_token trên CHÍNH hàng `user_session` của lần đăng nhập mới. Hai vế:
+   *  (1) hũ CÒN refresh_token (/api) — main xoá cookie của lần đăng nhập mới ⇒ `(vắng)` ⇒ đỏ ở đây;
+   *  (2) `jti` của cookie ấy là `refresh_jti` của một phiên SỐNG và phiên ấy là phiên của lần
+   *      đăng nhập mới (máy chủ trả qua `GET /api/sessions`). Đối chứng dương ngay sau đăng nhập.
+   * Bằng chứng: mọi POST `/api/auth/refresh` — lúc gửi (ms so với mốc), tài liệu thứ mấy, mã trả.
+   * Dự đoán main: ĐỎ ở (1). Nhánh: xanh.
    */
   test("E4 — cùng tài khoản: máy chủ đẩy tab A, hẹn giờ force_login chạy ⇒ hũ giữ cookie của lần đăng nhập mới", async ({
     page,
@@ -1490,6 +1694,50 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
     const x = officerAccount();
     const ev: Evidence = { ca: "E4" };
     const sock = watchSocket(page);
+    // Bằng chứng POST /api/auth/refresh: `doc` = số lần khung chính đã điều hướng (`framenavigated`,
+    // phát lúc tài liệu mới được COMMIT — trước mọi script của nó) tính tới lúc gửi; `navs` = số yêu
+    // cầu điều hướng khung chính đã phát (không tính chặng chuyển hướng).
+    interface RefreshPost {
+      at: number;
+      doc: number;
+      navs: number;
+      path: string;
+      st: number | null;
+      done: boolean;
+    }
+    let docs = 0;
+    let navs = 0;
+    let snapAt = 0;
+    let docsAtForceNav = -1;
+    const refreshPosts: RefreshPost[] = [];
+    const refreshByReq = new Map<Request, RefreshPost>();
+    page.on("framenavigated", (f) => {
+      if (f === page.mainFrame()) docs += 1;
+    });
+    page.on("request", (r) => {
+      try {
+        if (r.isNavigationRequest() && r.redirectedFrom() === null && r.frame() === page.mainFrame()) {
+          navs += 1;
+          if (docsAtForceNav < 0 && r.url().includes("force_login=true")) docsAtForceNav = docs;
+        }
+      } catch {
+        // yêu cầu không gắn khung (service worker) — không phải điều hướng khung chính
+      }
+      if (!isCall(r, "POST", REFRESH_PATH)) return;
+      const item: RefreshPost = { at: Date.now(), doc: docs, navs, path: pathOf(page.url()), st: null, done: false };
+      refreshPosts.push(item);
+      refreshByReq.set(r, item);
+    });
+    page.on("response", (r) => {
+      const item = refreshByReq.get(r.request());
+      if (item) item.st = r.status();
+    });
+    const settleRefresh = (r: Request) => {
+      const item = refreshByReq.get(r);
+      if (item) item.done = true;
+    };
+    page.on("requestfinished", settleRefresh);
+    page.on("requestfailed", settleRefresh);
     try {
       await test.step("A: cán bộ X đăng nhập qua form", () => loginViaForm(page, x));
       await waitForSocketAck(sock, 0, "A phải nối socket trước khi máy chủ đẩy (lỗi DỰNG nếu đỏ ở đây)");
@@ -1504,7 +1752,26 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
       );
       const snap = await jarCookie(context, "refresh_token", "/api");
       if (!snap) throw new Error("mốc lần đăng nhập mới thiếu refresh_token (/api) — lỗi DỰNG");
+      snapAt = Date.now();
       ev.mocMoi = sha8(snap.value);
+
+      // Đối chứng dương: phiên của lần đăng nhập mới theo máy chủ (phiên của access token trong
+      // hũ), và `jti` đọc từ refresh_token trong hũ khớp `refresh_jti` của CHÍNH phiên ấy. Đọc hũ
+      // SAU lượt hỏi: tài liệu khác của trang có xoay trước đó thì cả hai vẫn cùng một lúc.
+      const before = await readServerSessions(context.request);
+      const control = await jarCookie(context, "refresh_token", "/api");
+      const controlJti = control ? refreshJti(control) : null;
+      const controlRow = controlJti === null ? undefined : before.rows.find((r) => r.refreshJti === controlJti);
+      const newSessionId = before.currentSessionId;
+      ev.controlRotated = control ? sha8(control.value) !== ev.mocMoi : null;
+      if (before.status !== 200 || newSessionId === null || !controlRow || controlRow.id !== newSessionId) {
+        throw new Error(
+          `không xác định được phiên của lần đăng nhập mới (GET ${SESSIONS_PATH} ${before.status}, ` +
+            `có phiên hiện tại: ${newSessionId !== null}, đọc được jti: ${controlJti !== null}, ` +
+            `khớp một phiên sống: ${!!controlRow}, là phiên hiện tại: ${!!controlRow && controlRow.id === newSessionId}) — lỗi DỰNG`
+        );
+      }
+
       try {
         await forceNav;
       } catch {
@@ -1516,13 +1783,63 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
       await page.waitForTimeout(SETTLE_MS);
       ev.forceLogoutFrames = sock.forceLogoutFrames;
       ev.pathAfterA = pathOf(page.url());
-      const after = await jarCookie(context, "refresh_token", "/api");
+      // Đọc hũ + hỏi máy chủ như MỘT cặp: không đọc khi một lần làm mới còn đang bay (máy chủ đã
+      // xoay mà Set-Cookie chưa tới), và đọc lại nếu một lần làm mới mới chen vào giữa cặp.
+      let after: Cookie | undefined;
+      let server: ServerSessions = { status: 0, currentSessionId: null, rows: [] };
+      let readAttempts = 0;
+      for (;;) {
+        readAttempts += 1;
+        await expect
+          .poll(() => refreshPosts.filter((p) => !p.done).length, {
+            message: "mọi POST /api/auth/refresh phải xong trước khi đọc hũ (lỗi DỰNG nếu đỏ ở đây)",
+            timeout: STEP_TIMEOUT_MS,
+          })
+          .toBe(0);
+        const startedBefore = refreshPosts.length;
+        after = await jarCookie(context, "refresh_token", "/api");
+        server = after ? await readServerSessions(context.request) : server;
+        if (refreshPosts.length === startedBefore || readAttempts >= 3) break;
+      }
+      ev.readAttempts = readAttempts;
+      ev.throttlePresentAfter = await page
+        .evaluate(() => window.localStorage.getItem("qlts_last_refresh_at") !== null)
+        .catch(() => "loi");
       ev.refreshAfter = fingerprint(after);
+      ev.rotated = after ? sha8(after.value) !== ev.mocMoi : null;
+
+      // (1) Hũ còn refresh_token (/api).
       expect(
         fingerprint(after),
-        "refresh_token (/api) trong hũ phải BẰNG mốc của lần đăng nhập mới sau khi hẹn giờ của A chạy"
-      ).toBe(sha8(snap.value));
+        "refresh_token (/api) trong hũ phải CÒN sau khi hẹn giờ force_login của A chạy (main xoá cookie của lần đăng nhập mới)"
+      ).not.toBe("(vắng)");
+
+      // (2) Cookie ấy thuộc phiên SỐNG của lần đăng nhập mới (xoay trong CÙNG phiên là hợp lệ).
+      const afterJti = after ? refreshJti(after) : null;
+      const afterRow = afterJti === null ? undefined : server.rows.find((r) => r.refreshJti === afterJti);
+      ev.sessionsStatusAfter = server.status;
+      ev.afterJtiRead = afterJti !== null;
+      ev.afterRowAlive = !!afterRow;
+      ev.afterIsNewSession = !!afterRow && afterRow.id === newSessionId;
+      ev.currentIsNewSession = server.currentSessionId !== null && server.currentSessionId === newSessionId;
+      expect(
+        ev.afterIsNewSession,
+        "refresh_token (/api) trong hũ phải là token của một phiên SỐNG, và phiên ấy là phiên của lần đăng nhập mới"
+      ).toBe(true);
     } finally {
+      // Bằng chứng: tSauMoc = ms so với mốc lần đăng nhập mới (âm = trước mốc); taiLieuMoi = gửi từ
+      // một tài liệu nạp SAU điều hướng force_login (false = tài liệu cũ của tab A).
+      ev.refreshPosts = refreshPosts.map((p) => ({
+        tSauMoc: snapAt > 0 ? p.at - snapAt : null,
+        doc: p.doc,
+        navs: p.navs,
+        path: p.path,
+        st: p.st,
+        taiLieuMoi: docsAtForceNav >= 0 ? p.doc > docsAtForceNav : null,
+      }));
+      ev.refreshPostsAfterSnap = snapAt > 0 ? refreshPosts.filter((p) => p.at >= snapAt).length : null;
+      ev.docsAtForceNav = docsAtForceNav;
+      ev.docs = docs;
       await report("E4", ev, testInfo);
     }
   });
@@ -1868,6 +2185,10 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
    * (b) có GET /api/users/me 200 gửi sau khi về; (c) socket CONNECT sau khi về; (d) toast
    * phân công đúng lead. Bốn vế là `expect.soft`: một vế đỏ vẫn đo đủ ba vế còn lại, nên
    * biên bản bản phá (X99 + X85 — ĐC2 bước 5 đòi đỏ ở (c) hoặc (d)) đọc được TỪNG vế.
+   * Bằng chứng (sửa E4/E12, 15-12-2026; KHÔNG nới vế nào): tên sự kiện socket nhận sau khi về
+   * và sau phân công, dòng nhật ký SocketHandler (sự kiện đã qua lớp lọc phiên), cờ trang
+   * (`isSessionSwitchPending` lúc nạp, cờ chặn, người trong kho có phải B), và hộp thư của B
+   * (có thông báo của lead không, bao nhiêu thông báo trong 60 phút qua).
    * Dự đoán main: ĐỎ (khác lý do) — main không có hộp thoại, 403 ⇒ force_login xoá cookie.
    */
   test("E12 — quay về sau làm mới phiên (chế độ chuyển, kho rỗng) ⇒ hiện B, socket nối lại, nhận toast phân công ngay trên trang", async ({
@@ -1880,10 +2201,29 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
     const adminTotpSecret = mustEnv("E2E_ADMIN_TOTP_SECRET");
     const ev: Evidence = { ca: "E12" };
     const sock = watchSocket(page);
+    // Bằng chứng (sửa E4/E12, 15-12): dòng nhật ký SocketHandler + cờ trang. Script khởi tạo
+    // CHỈ ĐỌC dấu `qlts_shown_user` lúc tài liệu bắt đầu — không ghi khoá nào của ứng dụng.
+    const sockConsole = watchSocketConsole(page);
+    await page.addInitScript(
+      (o) => {
+        let present: boolean | string;
+        try {
+          present = window.sessionStorage.getItem(o.markKey) !== null;
+        } catch {
+          present = "loi";
+        }
+        (window as unknown as Record<string, unknown>)[o.atLoadKey] = present;
+      },
+      { markKey: "qlts_shown_user", atLoadKey: E12_SWITCH_AT_LOAD }
+    );
     let admin: Principal | undefined;
     let leadId: number | null = null;
+    let leadNameUsed = "";
+    let officerId: number | null = null;
     let sawSessionRefresh = false;
     let returnAt = 0;
+    let assignSentAt = 0;
+    let generationAtReturn: number | undefined;
     const meAfterReturn: number[] = [];
     try {
       // Quản trị đăng nhập TRƯỚC: lượt chờ TOTP không chen vào dòng thời gian của B.
@@ -1947,6 +2287,7 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
 
       // (a) hiện đúng B.
       const officerMe = await readMe(page.context().request, "B (hũ sau khi quay về)");
+      officerId = officerMe.id;
       await soft
         .poll(() => showsIdentity(page, officerMe, true), {
           message: "(a) trang quay về phải hiện đúng cán bộ B",
@@ -1972,9 +2313,14 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
         })
         .toBeGreaterThan(0);
       ev.acksAfterReturn = sock.acks.filter((t) => t >= returnAt).length;
+      const flagsAtReturn = await readPageFlags(page, officerMe.id);
+      generationAtReturn = flagsAtReturn.generation;
+      delete flagsAtReturn.generation;
+      ev.flagsAtReturn = flagsAtReturn;
 
       // (d) quản trị tạo lead ở đơn vị của B rồi phân công ⇒ toast của ĐÚNG lead ấy.
       const leadName = `E2E_PhienDong_E12_${Date.now()}`;
+      leadNameUsed = leadName;
       const created = await adminP.ctx.post(`${API_URL}/api/leads`, {
         headers: adminP.headers,
         data: {
@@ -1990,6 +2336,7 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
       const lead = (await created.json()) as { id: number };
       leadId = lead.id;
       ev.leadId = lead.id;
+      assignSentAt = Date.now();
       const assigned = await adminP.ctx.post(`${API_URL}/api/leads/${lead.id}/assign`, {
         headers: adminP.headers,
         data: { officer_id: target.id },
@@ -2006,6 +2353,26 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
       ev.sockets = sock.sockets;
       ev.connectErrors = sock.connectErrors;
       ev.acksTotal = sock.acks.length;
+      // Bằng chứng (sửa E4/E12, 15-12) — đọc theo bảng quyết ở bàn giao §1:
+      //  - khung `notification` tới sau phân công? (máy chủ có phát vào phòng của B không)
+      //  - dòng "Received new notification" sau phân công? (sự kiện có QUA lớp lọc phiên không)
+      //  - hộp thư có thông báo của lead không? (bộ điều phối có lọc B ra — hạn mức / cooldown)
+      ev.closesAfterReturn = returnAt > 0 ? sock.closes.filter((t) => t >= returnAt).length : null;
+      ev.eventsAfterReturn = returnAt > 0 ? eventNamesSince(sock.events, returnAt) : null;
+      ev.eventsAfterAssign = assignSentAt > 0 ? eventNamesSince(sock.events, assignSentAt) : null;
+      ev.consoleAfterReturn = returnAt > 0 ? consoleSince(sockConsole, returnAt) : null;
+      ev.consoleAfterAssign = assignSentAt > 0 ? consoleSince(sockConsole, assignSentAt) : null;
+      if (officerId !== null) {
+        const flagsAfter = await readPageFlags(page, officerId);
+        const generationAfter = flagsAfter.generation;
+        delete flagsAfter.generation;
+        ev.flagsAfterAssign = flagsAfter;
+        ev.generationChangedSinceReturn =
+          generationAtReturn === undefined || generationAfter === undefined ? null : generationAfter !== generationAtReturn;
+      }
+      if (leadId !== null) {
+        ev.inbox = await readInboxEvidence(page.context().request, leadId, leadNameUsed).catch(() => ({ inboxStatus: "loi" }));
+      }
       await report("E12", ev, testInfo);
       if (admin && leadId !== null) {
         await admin.ctx
