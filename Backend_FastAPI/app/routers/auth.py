@@ -1581,7 +1581,7 @@ async def refresh_access_token(
                     error_type=loai_loi_an_toan(exc),
                     action="auth.refresh_revoked_check_failed",
                 )
-                names_revoked = False
+                names_revoked = True
             if names_revoked:
                 log.warning(
                     "Refresh refused: token of a revoked session (not counted)",
