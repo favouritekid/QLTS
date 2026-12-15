@@ -316,7 +316,7 @@ async def secure_account(
     )
 
     if keep_session_id is None:
-        # Cố ý KHÔNG `_delete_auth_cookies(response)` — xem docstring.
+        response.delete_cookie(key="refresh_token", path="/api", samesite="strict")
         return SecureAccountResponse(
             message="Account secured. All sessions were signed out — log in again and change your password.",
             sessions_revoked=sessions_revoked,
