@@ -299,7 +299,6 @@ async function checkSessionWithBackend(
     try {
       const realIp = realClientIpFrom(request.headers);
       const headers: Record<string, string> = { cookie: `access_token=${accessToken}` };
-      if (realIp) headers["X-Real-IP"] = realIp;
 
       const res = await fetch(new URL("/api/users/me", base).toString(), {
         method: "GET",
