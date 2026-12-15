@@ -368,7 +368,8 @@ async function handleLoginPage(request: NextRequest): Promise<NextResponse> {
 
   if (isPrefetchRequest(request)) return prefetchNoStore();
 
-  const verdict = await checkSessionWithBackend(request, accessToken);
+  let verdict = await checkSessionWithBackend(request, accessToken);
+  if (verdict === "unconfirmed") verdict = await checkSessionWithBackend(request, accessToken);
 
   if (verdict === "alive") {
     const destination = forceLogin
