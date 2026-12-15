@@ -273,7 +273,7 @@ export function useAuth(options?: UseAuthOptions) {
     queryFn: fetchMeAndRestore,
     // Kho nói đã đăng nhập — HOẶC tài liệu ở chế độ chuyển phiên (kho chung có thể đã bị lần dọn trước lưu rỗng trong khi
     // cookie của một phiên vẫn sống; W4.3).
-    enabled: isAuthenticated || switchPending,
+    enabled: isAuthenticated,
     initialData: options?.initialData, // ✅ PHASE 1 - WEEK 3 - DAY 2: SSR support
     staleTime: AUTH_ME_STALE_MS,
     gcTime: AUTH_ME_GC_MS,
