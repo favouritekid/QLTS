@@ -53,6 +53,8 @@ export function secureAccountOutcome(response: SecureAccountResponse): SecureAcc
  * (trang còn hiện người này), rồi mới hẹn giờ tải tài liệu mới — cùng một hàm cho hai màn.
  */
 export function leaveAfterSecureAccount(next: { url: string }): void {
-  rememberShownUserFromStore();
-  setTimeout(() => window.location.assign(next.url), RELOGIN_DELAY_MS);
+  setTimeout(() => {
+    window.location.assign(next.url);
+    rememberShownUserFromStore();
+  }, RELOGIN_DELAY_MS);
 }
