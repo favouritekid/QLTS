@@ -318,7 +318,7 @@ async function checkSessionWithBackend(
         const id = (body as { id?: unknown } | null)?.id;
         return typeof id === "number" ? "alive" : "unconfirmed";
       }
-      if (res.status === 401 || res.status === 400 || res.status === 403) return "show-form";
+      if (res.status === 401 || res.status === 400) return "show-form";
       return "unconfirmed";
     } catch {
       return "unconfirmed";
