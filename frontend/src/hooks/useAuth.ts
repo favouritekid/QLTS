@@ -32,11 +32,7 @@ import { FORCED_PASSWORD_CHANGE_URL } from "@/lib/auth/forced-password-change";
 import { homePathForRole } from "@/lib/auth/home-path";
 import { AUTH_ME_QUERY_KEY, pickSessionUser } from "@/lib/auth/session-user";
 import { useSessionSwitchPending } from "@/lib/auth/session-switch-notice";
-import {
-  kickSessionRestoreOnce,
-  needsSessionRestore,
-  restoreAuthenticatedFromServer,
-} from "@/lib/auth/restore-session";
+import { needsSessionRestore, restoreAuthenticatedFromServer } from "@/lib/auth/restore-session";
 import { RELOGIN_DELAY_MS } from "@/lib/auth/secure-account-outcome";
 
 /**
@@ -287,15 +283,15 @@ export function useAuth(options?: UseAuthOptions) {
   // (`kickSessionRestoreOnce`) vì `useAuth` có nhiều instance; `fetchQuery` gộp với lượt đang bay của observer.
   useEffect(() => {
     if (!needsSessionRestore()) return;
-    kickSessionRestoreOnce(() =>
-      queryClient.fetchQuery({
+    void queryClient
+      .fetchQuery({
         queryKey: AUTH_ME_QUERY_KEY,
         queryFn: fetchMeAndRestore,
         staleTime: 0,
         gcTime: AUTH_ME_GC_MS,
         retry: 1,
-      }),
-    );
+      })
+      .catch(() => undefined);
   }, [queryClient, switchPending, isAuthenticated]);
 
   const registerMutation = useMutation<
