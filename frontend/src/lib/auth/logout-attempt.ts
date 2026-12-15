@@ -97,11 +97,6 @@ export async function attemptLogout(stamp: SessionStamp): Promise<void> {
 
   await noteSessionTransition("logout-failed").catch(() => undefined);
   const { status, errorCode } = readFailure(failure);
-  if (status === 401) {
-    useLogoutRetry.setState({ open: false, sending: false });
-    window.location.href = "/login";
-    return;
-  }
   if (status === 403 && isCSRFError(errorCode)) {
     showRetry(stamp, "reload-via-session-refresh");
     return;
