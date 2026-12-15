@@ -1167,7 +1167,7 @@ export function SocketHandler() {
     }) => {
       // ✅ FIX: Only show toast if current user is the target officer
       // Domain events broadcast to all clients, but reminders are per-user
-      const currentUserId = sessionUserId();
+      const currentUserId = user?.id;
       if (data.officer_id !== currentUserId) {
         console.log(
           `[SocketHandler] consultation_reminder → skipping (for officer ${data.officer_id}, not current user ${currentUserId})`
