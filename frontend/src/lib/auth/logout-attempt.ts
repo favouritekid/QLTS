@@ -22,7 +22,7 @@ import { api } from "@/lib/api/client";
 import { isCSRFError } from "@/lib/api/csrf";
 import { API_ENDPOINTS } from "@/lib/api/endpoints";
 import { isStaleSessionRequestError, noteSessionTransition } from "@/lib/api/refresh";
-import { isStaleSessionStamp, provesSameSession, type SessionStamp } from "@/lib/api/session-flags";
+import { isStaleSessionStamp, type SessionStamp } from "@/lib/api/session-flags";
 
 import { buildLoginRedirect } from "./login-redirect";
 import { goToSessionRefresh } from "./session-refresh-url";
@@ -68,11 +68,6 @@ function readFailure(error: unknown): { status?: number; errorCode?: string } {
 
 /** Gửi POST `/auth/logout` một lần và xử lý kết quả. Không bao giờ ném. */
 export async function attemptLogout(stamp: SessionStamp): Promise<void> {
-  if (isStaleSessionStamp(stamp)) {
-    await leaveForSessionCheck();
-    return;
-  }
-
   let confirmed = false;
   let failure: unknown = null;
   try {
@@ -114,7 +109,7 @@ export function retryLogout(): void {
   const { stamp, kind, sending } = useLogoutRetry.getState();
   if (sending) return;
   // Cổng ĐẦU cho cả hai loại (W3.3): không chứng minh được cùng phiên ⇒ không gửi, không sang trang làm mới.
-  if (stamp === null || !provesSameSession(stamp)) {
+  if (stamp === null) {
     void leaveForSessionCheck();
     return;
   }
