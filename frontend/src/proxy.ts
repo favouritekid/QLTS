@@ -364,7 +364,7 @@ async function handleLoginPage(request: NextRequest): Promise<NextResponse> {
   if (isReauth) return showLoginForm();
 
   const accessToken = request.cookies.get("access_token")?.value;
-  if (!accessToken || !usableAccessToken(accessToken)) return showLoginForm();
+  if (!accessToken || !decodeJWT(accessToken)) return showLoginForm();
 
   if (isPrefetchRequest(request)) return prefetchNoStore();
 
