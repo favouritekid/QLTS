@@ -557,9 +557,11 @@ export async function proxy(request: NextRequest) {
     // Về /login, giữ return-url. KHÔNG xoá cookie (việc 1, I1): token hết hạn
     // vô hại (máy chủ luôn tự kiểm hạn), còn lệnh xoá đi theo phản hồi có thể
     // về SAU lần đăng nhập mới ở tab khác và xoá luôn cookie mới.
-    return NextResponse.redirect(
+    const expiredResponse = NextResponse.redirect(
       new URL(buildLoginRedirect(returnTo), request.url),
     );
+    expiredResponse.cookies.delete("access_token");
+    return expiredResponse;
   }
 
   // ========================================
