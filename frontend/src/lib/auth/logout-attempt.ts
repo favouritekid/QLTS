@@ -83,7 +83,7 @@ export async function attemptLogout(stamp: SessionStamp): Promise<void> {
   }
 
   // Phiên đổi trong lúc POST bay (tab khác đăng nhập): kết quả nói về phiên CŨ — không kết luận "đã đăng xuất".
-  if (isStaleSessionStamp(stamp) || (!confirmed && isStaleSessionRequestError(failure))) {
+  if (!confirmed && (isStaleSessionStamp(stamp) || isStaleSessionRequestError(failure))) {
     await leaveForSessionCheck();
     return;
   }
