@@ -29,6 +29,8 @@ import { goToSessionRefresh } from "./session-refresh-url";
 
 export const LOGOUT_NOT_CONFIRMED_MESSAGE = "Chưa xác nhận được việc đăng xuất. Vui lòng thử lại.";
 
+const RESEND_AFTER_RELOAD_KEY = "qlts_logout_resend";
+
 export type LogoutRetryKind = "resend" | "reload-via-session-refresh";
 
 interface LogoutRetryState {
@@ -119,6 +121,11 @@ export function retryLogout(): void {
     return;
   }
   if (kind === "reload-via-session-refresh") {
+    try {
+      window.sessionStorage.setItem(RESEND_AFTER_RELOAD_KEY, "1");
+    } catch {
+      // bộ nhớ chặn: bỏ qua
+    }
     goToSessionRefresh(window.location.pathname + window.location.search, { requireNewCsrf: true });
     return;
   }
@@ -126,4 +133,17 @@ export function retryLogout(): void {
   void attemptLogout(stamp).finally(() => {
     useLogoutRetry.setState({ sending: false });
   });
+}
+
+if (typeof window !== "undefined") {
+  let resendAfterReload = false;
+  try {
+    resendAfterReload = window.sessionStorage.getItem(RESEND_AFTER_RELOAD_KEY) !== null;
+    window.sessionStorage.removeItem(RESEND_AFTER_RELOAD_KEY);
+  } catch {
+    resendAfterReload = false;
+  }
+  if (resendAfterReload) {
+    void api.post(API_ENDPOINTS.AUTH.LOGOUT, {}, { withCredentials: true }).catch(() => undefined);
+  }
 }
