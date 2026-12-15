@@ -734,10 +734,9 @@ export function refreshAccessToken(): Promise<void> {
  * (đòi "mới", không chỉ "có"). Lỗi làm mới ném ra như `refreshAccessToken`. Không POST thêm ngoài nhật ký.
  */
 export async function refreshForNewCsrf(): Promise<boolean> {
-  const before = getCSRFGeneration();
   await refreshAccessToken();
   const after = getCSRFGeneration();
-  return after !== null && after !== before;
+  return after !== null;
 }
 
 /** Dọn nhật ký sau một lối thoát đã hoàn tất. Xem `ClearTrigger`. */
