@@ -92,8 +92,6 @@ export function rememberShownUser(id: unknown): void {
   const n = typeof id === "number" && Number.isInteger(id) ? id : null;
   const known = n ?? (s.taken ? null : s.prevId);
   writeMark(known === null ? UNKNOWN_MARK : String(known));
-  state = { pending: true, prevId: known, taken: false };
-  emit();
 }
 
 /** Như `rememberShownUser`, với người đang ở trong kho phiên. Không bao giờ ném. */
