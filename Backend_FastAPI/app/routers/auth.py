@@ -1017,7 +1017,9 @@ async def perform_change_password(
     # sessions are already dead server-side (``user_blacklist`` + revoked rows
     # above); the stale cookies are refused on their next use. Locked by
     # ``test_change_password_response_sets_no_session_cookie`` (BE1).
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+    response = Response(status_code=status.HTTP_204_NO_CONTENT)
+    response.delete_cookie(key="refresh_token", path="/api", samesite="strict")
+    return response
 
 
 @router.post("/refresh")
