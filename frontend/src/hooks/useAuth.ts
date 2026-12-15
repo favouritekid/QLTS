@@ -31,7 +31,7 @@ import { isValidRedirect, buildLoginRedirect } from "@/lib/auth/login-redirect";
 import { FORCED_PASSWORD_CHANGE_URL } from "@/lib/auth/forced-password-change";
 import { homePathForRole } from "@/lib/auth/home-path";
 import { AUTH_ME_QUERY_KEY, pickSessionUser } from "@/lib/auth/session-user";
-import { useSessionSwitchPending } from "@/lib/auth/session-switch-notice";
+import { useSessionSwitchPending } from "@/hooks/useSessionSwitchPending";
 import {
   kickSessionRestoreOnce,
   needsSessionRestore,

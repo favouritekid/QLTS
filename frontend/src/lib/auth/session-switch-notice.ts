@@ -15,9 +15,11 @@
  *
  * W4.4 — hai lần dọn liên tiếp không được làm mất id đã biết: lần dọn sau thấy kho rỗng (lần trước đã dọn) ⇒ giữ id của dấu
  * đang có, TRỪ KHI dấu ấy đã được dùng để báo (không hồi sinh một lời báo đã hiện).
+ *
+ * Tệp này KHÔNG nhập hook React: nó nằm trên đường nhập của máy chủ (`clear-client-auth-state` → `lib/api/client` →
+ * `lib/utils` → Server Component), mà `next build` từ chối `useSyncExternalStore` trong Server Component. Hook đọc chế độ
+ * chuyển ở `hooks/useSessionSwitchPending.ts`.
  */
-import { useSyncExternalStore } from "react";
-
 import { useAuthStore } from "@/lib/stores/auth.store";
 
 export const SHOWN_USER_KEY = "qlts_shown_user";
@@ -109,16 +111,12 @@ export function isSessionSwitchPending(): boolean {
   return current().pending;
 }
 
-function subscribe(listener: () => void): () => void {
+/** Đăng ký nghe chế độ chuyển phiên đổi (cho `useSyncExternalStore` ở `hooks/useSessionSwitchPending.ts`). */
+export function subscribeSessionSwitch(listener: () => void): () => void {
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
   };
-}
-
-/** Hook: đang ở chế độ chuyển phiên? Máy chủ luôn `false` (không có `sessionStorage`). */
-export function useSessionSwitchPending(): boolean {
-  return useSyncExternalStore(subscribe, isSessionSwitchPending, () => false);
 }
 
 /**
