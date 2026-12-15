@@ -726,6 +726,20 @@ export function refreshAccessToken(): Promise<void> {
   return inflight;
 }
 
+/**
+ * Việc 1 Đ2 / I19 — làm mới để có mã chống giả mạo MỚI (trang làm mới chế độ `csrf=1`, sau khi đăng xuất bị 403 `CSRF_*`).
+ *
+ * `refreshAccessToken()` trả về "xong" cả khi KHÔNG POST (nhật ký có `success` tươi của tab khác) — khi ấy cookie `csrf_token` có
+ * thể vẫn vắng hoặc vẫn là mã cũ đã bị máy chủ từ chối. Trả `true` CHỈ khi sau lượt làm mới có mã và mã ấy KHÁC mã lúc bắt đầu
+ * (đòi "mới", không chỉ "có"). Lỗi làm mới ném ra như `refreshAccessToken`. Không POST thêm ngoài nhật ký.
+ */
+export async function refreshForNewCsrf(): Promise<boolean> {
+  const before = getCSRFGeneration();
+  await refreshAccessToken();
+  const after = getCSRFGeneration();
+  return after !== null && after !== before;
+}
+
 /** Dọn nhật ký sau một lối thoát đã hoàn tất. Xem `ClearTrigger`. */
 export async function noteSessionTransition(
   trigger: ClearTrigger,

@@ -20,8 +20,10 @@ import { Loader2 } from "lucide-react";
 
 import {
   refreshAccessToken,
+  refreshForNewCsrf,
   shouldClearAuthCookies,
 } from "@/lib/api/refresh";
+import { captureSessionStamp, isApiLoggedOut, provesSameSession } from "@/lib/api/session-flags";
 import { buildLoginRedirect, isValidRedirect } from "@/lib/auth/login-redirect";
 import { parseSr, stripSr, withSr } from "@/lib/auth/sr-marker";
 import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state";
@@ -63,6 +65,9 @@ export function SessionRefreshBootstrap() {
 
   const requested = searchParams.get("redirect");
   const target = isValidRedirect(requested) ? requested : DEFAULT_TARGET;
+  // Việc 1 Đ2 / W3.4: `csrf=1` — tới từ hộp thoại đăng xuất nhánh 403 `CSRF_*`. Chỉ quay lại đích khi có mã chống giả mạo MỚI
+  // và CHỨNG MINH được vẫn cùng phiên lúc tới trang; không có lối tự gửi lại lệnh đăng xuất (người dùng bấm lại "Đăng xuất").
+  const requireNewCsrf = searchParams.get("csrf") === "1";
 
   useEffect(() => {
     // ⚠️ KHÔNG dùng ref "đã chạy rồi" để chặn lần mount thứ hai của StrictMode:
@@ -74,9 +79,42 @@ export function SessionRefreshBootstrap() {
     let cancelled = false;
 
     (async () => {
+      // Dấu phiên lúc bắt đầu lượt này (mỗi lần "Thử lại" là một lượt mới).
+      const stamp = captureSessionStamp();
+      let fresh = false;
+      let failure: unknown = null;
+      let refreshFailed = false;
       try {
-        await refreshAccessToken();
-        if (cancelled) return;
+        if (requireNewCsrf) {
+          fresh = await refreshForNewCsrf();
+        } else {
+          await refreshAccessToken();
+        }
+      } catch (error) {
+        failure = error;
+        refreshFailed = true;
+      }
+      if (cancelled) return;
+
+      if (requireNewCsrf) {
+        // (A) Tab đã bị chặn request (vd. lệch danh tính sau làm mới ⇒ `hardLogoutSessionMismatch` đã tự điều hướng): không
+        // điều hướng lần nữa.
+        if (isApiLoggedOut()) return;
+        // (B) Không chứng minh được vẫn là phiên lúc tới trang (tab khác đăng nhập, kỷ nguyên mất, bộ nhớ ném) — xét trên CẢ
+        // đường thành công lẫn đường lỗi ⇒ trang kiểm phiên, không về đích.
+        if (!provesSameSession(stamp)) {
+          window.location.replace(buildLoginRedirect(null, { forceLogin: true }));
+          return;
+        }
+      }
+
+      if (!refreshFailed) {
+        // (D) `csrf=1` mà không có mã MỚI (nhật ký báo tab khác vừa làm mới nên không POST; cookie vắng / còn mã cũ) ⇒ màn
+        // thất bại với "Đăng nhập lại" / "Thử lại" (owner D7).
+        if (requireNewCsrf && !fresh) {
+          setFailed(true);
+          return;
+        }
         // 🔴 Gắn marker `_sr` TẠI ĐÂY — đây là lối đi thật của vòng cứu phiên.
         //
         // Nắp chống lặp trong `proxy.ts` đọc số vòng từ chính URL đích, nên nó
@@ -90,9 +128,12 @@ export function SessionRefreshBootstrap() {
         //
         // `replace` để nút Back không quay lại chính trang bootstrap này.
         window.location.replace(withSr(target, parseSr(target) + 1));
-      } catch (error) {
-        if (cancelled) return;
+        return;
+      }
 
+      {
+        // (C) Làm mới lỗi — như trước (cả hai chế độ).
+        const error = failure;
         if (shouldClearAuthCookies(error)) {
           // Hết phiên THẬT (chỉ `terminal`: 401 / REFRESH_ABUSE_LOCKED) → đây là
           // lối DUY NHẤT được dùng `force_login`, và nó giữ return-url để đăng
@@ -136,7 +177,7 @@ export function SessionRefreshBootstrap() {
     return () => {
       cancelled = true;
     };
-  }, [target, attempt]);
+  }, [target, attempt, requireNewCsrf]);
 
   if (failed) {
     return (

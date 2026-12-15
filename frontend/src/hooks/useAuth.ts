@@ -1,15 +1,12 @@
 // src/hooks/useAuth.ts
 import { useAuthStore } from "@/lib/stores/auth.store";
 import { api, requestSessionStamp } from "@/lib/api/client";
-import {
-  isSessionKeptAliveError,
-  isStaleSessionRequestError,
-  noteSessionTransition,
-} from "@/lib/api/refresh";
+import { isSessionKeptAliveError, isStaleSessionRequestError } from "@/lib/api/refresh";
 import { captureSessionStamp, isStaleSessionStamp, type SessionStamp } from "@/lib/api/session-flags";
 import { assertLoginResultCurrent, performLoginExchange } from "@/lib/auth/login-exchange";
 import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state";
 import { leaveForReauth } from "@/lib/auth/reauth-after-session-loss";
+import { attemptLogout } from "@/lib/auth/logout-attempt";
 import { API_ENDPOINTS } from "@/lib/api/endpoints";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
@@ -27,7 +24,7 @@ import type {
   UserUpdateProfile,
 } from "@/types/api.types";
 import React, { useEffect } from "react";
-import { AxiosError } from "axios";
+import axios, { AxiosError } from "axios";
 import { triggerBannerCheck, triggerSuspiciousLoginBanner } from "@/components/layouts/SecurityBanner";
 import { adminUsersKeys } from "@/hooks/useAdminUsers";
 import { isValidRedirect, buildLoginRedirect } from "@/lib/auth/login-redirect";
@@ -215,80 +212,24 @@ export function useAuth(options?: UseAuthOptions) {
     // No toast here - LoginForm shows inline error via verifyMfaError
   });
 
-  // Trả `true` khi backend XÁC NHẬN đã đăng xuất. `mutationFn` nuốt lỗi mạng
-  // (người dùng phải rời được trong mọi trường hợp), nên nếu không mang kết quả
-  // ra ngoài thì `onSuccess` sẽ báo "đăng xuất thành công" cả khi backend chưa
-  // hề nhận được gì — và người đọc log đi điều tra một phiên còn sống sẽ bị
-  // dẫn sai hướng ngay từ dòng đầu.
-  const logoutMutation = useMutation<boolean, AxiosError<ApiErrorResponse>, void>({
+  // Việc 1 bước 7 (I14 / I15): đăng xuất = dọn trạng thái client NGAY (chặn request trước, cùng hàm với mọi lối thoát phiên),
+  // chụp dấu phiên SAU khi dọn (lần dọn sang thế hệ mới — chụp trước thì "Thử lại" luôn thấy dấu cũ), rồi giao một lần gửi cho
+  // `attemptLogout`. Máy chủ xác nhận ⇒ `/login` trần; chưa xác nhận ⇒ Ở LẠI với hộp thoại "Thử lại"
+  // (`LogoutNotConfirmedDialog`, dựng ở layout dashboard) — lớp đầu web không còn xoá cookie nên rời trang lúc này không đăng
+  // xuất được gì. Nhật ký làm mới chỉ được dọn khi máy chủ xác nhận (`logout-success`).
+  //
+  // KHÔNG xoá bộ đệm React Query ở đây: trang còn mở (hộp thoại), xoá là các truy vấn đang hiển thị tự gọi lại và bị bộ chặn huỷ.
+  // Bộ đệm được xoá ở lần ĐĂNG NHẬP kế tiếp.
+  const logoutMutation = useMutation<void, AxiosError<ApiErrorResponse>, void>({
     mutationFn: async () => {
-      // ========================================
-      // OPTIMISTIC LOGOUT
-      // ========================================
-      // 1. Block API requests (prevents 401 cascade after cookies cleared)
-      // 2. Clear auth state
-      // 3. Redirect to login
-      // 4. Call logout API (cookies still present, server clears them)
-      //
-      // Cache is cleared on next LOGIN to avoid data leakage between users.
-
-      // 🚫 STEP 1+2: Chặn request rồi dọn state client — cùng một
-      // `clearClientAuthState()` mà `LoginSessionResetGate` và
-      // `performSessionExpiredLogout` dùng. Trước đây ba nơi cùng viết tay đúng
-      // cặp lệnh này, và chỉ cần một nơi quên thứ tự là hở cửa sổ store-trống
-      // -nhưng-request-vẫn-đi.
       clearClientAuthState();
-
-      // 📡 STEP 3: Call logout API (cookies still present, server clears them)
-      let backendConfirmed = false;
-      try {
-        await api.post(API_ENDPOINTS.AUTH.LOGOUT, {}, { withCredentials: true });
-        backendConfirmed = true;
-      } catch {
-        // Ignore - user will be redirected regardless
-      }
-
-      // Chỉ khi backend XÁC NHẬN thì phiên mới chắc chắn chết và nhật ký mới
-      // được dọn. Logout hỏng ⇒ chưa biết phiên còn hay mất ⇒ giữ nhật ký, vì
-      // một bản ghi `ambiguous` bị xoá oan sẽ mở đường cho tab khác POST lại
-      // một refresh token mà server có thể đã rotate.
-      await noteSessionTransition(
-        backendConfirmed ? "logout-success" : "logout-failed",
-      );
-
-      // 🚀 STEP 4: Hard redirect - more reliable than router.replace()
-      // which can fail if the component unmounts during React re-render.
-      // Also clears all JS state (module vars, React state) for a clean login page.
-      //
-      // Gói C §6.4 (owner R6, 26-11-2026): backend KHÔNG xác nhận ⇒ cookie
-      // còn nguyên, và `/login` trần để proxy thấy `access_token` còn hạn rồi
-      // đẩy người dùng ngược về dashboard — bấm "Đăng xuất" mà vẫn ở trong.
-      // `force_login` để proxy xoá cookie phía trình duyệt. Người dùng ĐÃ chủ ý
-      // thoát nên xoá cả `refresh_token` là đúng ý; owner chấp nhận phiên phía
-      // server có thể sống tới khi hết hạn. Nhánh xác nhận giữ `/login` trần:
-      // backend đã tự xoá cookie.
-      window.location.href = backendConfirmed
-        ? "/login"
-        : buildLoginRedirect(null, { forceLogin: true });
-      return backendConfirmed;
-    },
-    onSuccess: (backendConfirmed: boolean) => {
-      // User won't see this because they're already on login page.
-      console.log(
-        backendConfirmed
-          ? "[Logout] Backend đã xác nhận đăng xuất"
-          : "[Logout] Đã dọn phía client; backend CHƯA xác nhận",
-      );
+      const stamp = captureSessionStamp();
+      await attemptLogout(stamp);
     },
     onError: (error) => {
-      // This should rarely happen since we handle errors in mutationFn
+      // `attemptLogout` không ném; nhánh này chỉ còn cho lỗi lập trình.
       console.error("[Logout] Mutation error:", error);
     },
-    // NOTE: Do NOT clear queryClient here (neither onSuccess nor onSettled).
-    // Even in onSettled, dashboard components may still be mounted (~100ms
-    // after router.replace). Clearing cache causes observers to refetch
-    // after cookies are already gone → spurious 401 errors.
-    // Cache is cleared on next LOGIN instead (see loginMutation/verifyMfaMutation).
   });
 
   const {
@@ -587,6 +528,9 @@ export function useAuth(options?: UseAuthOptions) {
   const isUserErrorTransient = isUserError && isSessionKeptAliveError(userError);
 
   useEffect(() => {
+    // Việc 1 bước 7 (LO8): request bị CHÍNH tab huỷ (cờ chặn bật — đăng xuất đang chờ xác nhận, đang chuyển trang) không phải lỗi
+    // tải người dùng: không báo gì.
+    if (isUserError && userError && axios.isCancel(userError)) return;
     if (isUserError && userError) {
       console.warn("[useAuth] Failed to fetch current user:", userError.response?.status, userError.message);
       // Điểm quyết định logout THỨ HAI (ngoài interceptor). Khi interceptor đã

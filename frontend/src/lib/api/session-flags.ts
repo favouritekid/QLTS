@@ -268,6 +268,25 @@ export function isStaleSessionStamp(stamp: SessionStamp): boolean {
   return stamp.epoch.known && epochProvesOtherSession(stamp.epoch.epoch, readLoginEpochState());
 }
 
+/**
+ * Việc 1 W3.3 — bằng chứng DƯƠNG, chặt: dấu này CHẮC CHẮN vẫn là phiên bây giờ.
+ *
+ * Ngược chiều `isStaleSessionStamp` (bằng chứng ÂM: "không biết" / "rỗng" bị coi là cùng phiên để KHÔNG phá việc đang chờ). Ở đây
+ * "không biết" / "rỗng" ⇒ `false`: dùng cho việc chỉ được làm khi CHỨNG MINH được (gửi lại lệnh đăng xuất, quay lại trang đích
+ * sau làm mới chế độ `csrf=1`, khôi phục trạng thái đăng nhập). Bốn vế, đủ cả bốn mới `true`:
+ *  1. cùng thế hệ tab;
+ *  2. kỷ nguyên trong dấu đọc được và khác rỗng;
+ *  3. kỷ nguyên bây giờ (đọc MỘT lần) đọc được và khác rỗng;
+ *  4. hai kỷ nguyên bằng nhau.
+ */
+export function provesSameSession(stamp: SessionStamp): boolean {
+  if (stamp.generation !== getAuthGeneration()) return false;
+  if (!stamp.epoch.known || stamp.epoch.epoch === null) return false;
+  const now = readLoginEpochState();
+  if (!now.known || now.epoch === null) return false;
+  return now.epoch === stamp.epoch.epoch;
+}
+
 // ---------------------------------------------------------------------------
 // Throttle của hook proactive
 // ---------------------------------------------------------------------------

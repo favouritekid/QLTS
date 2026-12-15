@@ -2,7 +2,8 @@
 import { io, Socket } from "socket.io-client";
 import { env } from "@/lib/config/env";
 import { toast } from "sonner";
-import { buildLoginRedirect, isValidRedirect } from "@/lib/auth/login-redirect";
+import { buildLoginRedirect } from "@/lib/auth/login-redirect";
+import { goToSessionRefresh } from "@/lib/auth/session-refresh-url";
 import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state";
 import {
   captureSessionStamp,
@@ -137,11 +138,8 @@ export {
 function goToSessionRefreshAfterServerCut() {
   if (typeof window === "undefined") return;
   setApiLoggedOut(true);
-  const current = window.location.pathname + window.location.search;
-  const params = new URLSearchParams();
-  if (isValidRedirect(current)) params.set("redirect", current);
-  const qs = params.toString();
-  window.location.assign(qs ? `/session-refresh?${qs}` : "/session-refresh");
+  // Việc 1 bước 7: URL dựng ở MỘT nơi (`lib/auth/session-refresh-url.ts`), dùng chung với hộp thoại đăng xuất.
+  goToSessionRefresh(window.location.pathname + window.location.search);
 }
 
 /**
