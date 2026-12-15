@@ -29,7 +29,6 @@ import { env } from "@/lib/config/env";
 import { inspectVersionHeaders } from "@/lib/api/api-versioning";
 import {
   markSessionKeptAlive,
-  markStaleSessionRequest,
   refreshAccessToken,
   shouldClearAuthCookies,
   isRefreshFailure,
@@ -314,7 +313,7 @@ api.interceptors.response.use(
     // lại bộ chặn này). Các chỗ còn lại (nhánh 401 / CSRF 403 sau làm mới) chỉ nhận lỗi 401 / 403 hoặc lỗi làm mới.
     const requestStamp = requestSessionStamp(originalRequest);
     if (isStaleSessionStamp(requestStamp)) {
-      return Promise.reject(markStaleSessionRequest(markSessionKeptAlive(error)));
+      return Promise.reject(markSessionKeptAlive(error));
     }
 
     // ========================================
