@@ -32,7 +32,6 @@ export type SessionVerdict = "alive" | "show-form" | "unconfirmed";
  */
 export function monotonicNow(): number | null {
   if (typeof performance === "undefined" || performance === null) return null;
-  if (typeof performance.now !== "function") return null;
   const t = performance.now();
   // `Number.isFinite` cũng loại giá trị không phải số (runtime lạ trả `undefined`) — không cần vế kiểm kiểu riêng.
   return Number.isFinite(t) ? t : null;
