@@ -36,7 +36,6 @@ import {
   setApiLoggedOut,
 } from "@/lib/api/session-flags";
 import { coverScreenForSessionSwitch } from "@/lib/auth/session-switch-cover";
-import { buildLoginRedirect } from "@/lib/auth/login-redirect";
 import { rememberShownUserFromStore } from "@/lib/auth/session-switch-notice";
 import { useAuthStore } from "@/lib/stores/auth.store";
 
@@ -66,7 +65,7 @@ export function handleLoginEpochStorageEvent(event: StorageEvent): void {
     // R49: che TRƯỚC khi điều hướng — dữ liệu người cũ không còn thấy được
     // trong lúc chờ trang mới.
     coverScreenForSessionSwitch();
-    window.location.href = buildLoginRedirect(null, { forceLogin: true });
+    window.location.href = "/";
   }
 }
 
