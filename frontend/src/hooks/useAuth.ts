@@ -32,11 +32,7 @@ import { FORCED_PASSWORD_CHANGE_URL } from "@/lib/auth/forced-password-change";
 import { homePathForRole } from "@/lib/auth/home-path";
 import { AUTH_ME_QUERY_KEY, pickSessionUser } from "@/lib/auth/session-user";
 import { useSessionSwitchPending } from "@/lib/auth/session-switch-notice";
-import {
-  kickSessionRestoreOnce,
-  needsSessionRestore,
-  restoreAuthenticatedFromServer,
-} from "@/lib/auth/restore-session";
+import { restoreAuthenticatedFromServer } from "@/lib/auth/restore-session";
 import { RELOGIN_DELAY_MS } from "@/lib/auth/secure-account-outcome";
 
 /**
@@ -281,22 +277,6 @@ export function useAuth(options?: UseAuthOptions) {
     refetchOnWindowFocus: true,
     refetchOnMount: true,
   });
-
-  // ĐC1 (owner): chế độ chuyển + chưa đăng nhập + cờ chặn tắt ⇒ kích ĐÚNG MỘT lượt `/users/me` mang dấu phiên cho cả tài liệu,
-  // BẤT KỂ bộ đệm (`initialData` của Hồ sơ làm truy vấn "tươi" ⇒ observer không tự gọi). Chốt ở cấp mô-đun
-  // (`kickSessionRestoreOnce`) vì `useAuth` có nhiều instance; `fetchQuery` gộp với lượt đang bay của observer.
-  useEffect(() => {
-    if (!needsSessionRestore()) return;
-    kickSessionRestoreOnce(() =>
-      queryClient.fetchQuery({
-        queryKey: AUTH_ME_QUERY_KEY,
-        queryFn: fetchMeAndRestore,
-        staleTime: 0,
-        gcTime: AUTH_ME_GC_MS,
-        retry: 1,
-      }),
-    );
-  }, [queryClient, switchPending, isAuthenticated]);
 
   const registerMutation = useMutation<
     User, // Backend /register trả về User object
