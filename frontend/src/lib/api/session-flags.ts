@@ -280,7 +280,6 @@ export function isStaleSessionStamp(stamp: SessionStamp): boolean {
  *  4. hai kỷ nguyên bằng nhau.
  */
 export function provesSameSession(stamp: SessionStamp): boolean {
-  if (stamp.generation !== getAuthGeneration()) return false;
   if (!stamp.epoch.known || stamp.epoch.epoch === null) return false;
   const now = readLoginEpochState();
   if (!now.known || now.epoch === null) return false;
