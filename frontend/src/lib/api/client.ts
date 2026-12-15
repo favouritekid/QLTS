@@ -29,6 +29,7 @@ import { env } from "@/lib/config/env";
 import { inspectVersionHeaders } from "@/lib/api/api-versioning";
 import {
   markSessionKeptAlive,
+  markStaleSessionRequest,
   refreshAccessToken,
   shouldClearAuthCookies,
   isRefreshFailure,
@@ -87,13 +88,30 @@ type StampedConfig = {
   [LOGIN_EPOCH_ON_CONFIG]?: LoginEpochRead;
 };
 
-/** Dấu phiên của request; request không mang dấu (tạo ngoài `api`) ⇒ dấu của lúc bắt đầu xử lý. */
-function requestSessionStamp(config: StampedConfig | undefined): SessionStamp {
+/**
+ * Dấu phiên của request; request không mang dấu (tạo ngoài `api`) ⇒ dấu của lúc bắt đầu xử lý (bản NỚI — dùng để BỎ QUA phản hồi
+ * cũ). Export cho nhánh 409 đổi mật khẩu của `useAuth` (việc 1 bước 3.6 / V5): MỘT nguồn đọc dấu trên config.
+ */
+export function requestSessionStamp(config: unknown): SessionStamp {
+  const c = config as StampedConfig | undefined;
   const now = captureSessionStamp();
   return {
-    generation: config?.[AUTH_GENERATION_ON_CONFIG] ?? now.generation,
-    epoch: config?.[LOGIN_EPOCH_ON_CONFIG] ?? now.epoch,
+    generation: c?.[AUTH_GENERATION_ON_CONFIG] ?? now.generation,
+    epoch: c?.[LOGIN_EPOCH_ON_CONFIG] ?? now.epoch,
   };
+}
+
+/**
+ * Dấu phiên LÚC GỬI của request — bản CHẶT (việc 1, W4.3): config không mang đủ hai khoá dấu ⇒ `null` ("không chứng minh được"),
+ * KHÔNG rơi về dấu "bây giờ" như `requestSessionStamp`. Dùng cho hành động CHO PHÉP (khôi phục trạng thái đăng nhập), nơi dấu
+ * "bây giờ" sẽ luôn trông như cùng phiên.
+ */
+export function readStampOnConfig(config: unknown): SessionStamp | null {
+  const c = config as StampedConfig | undefined;
+  const generation = c?.[AUTH_GENERATION_ON_CONFIG];
+  const epoch = c?.[LOGIN_EPOCH_ON_CONFIG];
+  if (typeof generation !== "number" || epoch === undefined) return null;
+  return { generation, epoch };
 }
 
 /** Luồng xác thực: 401 ở đây là kết quả của chính luồng đó, không phải "mất phiên". */
@@ -289,9 +307,14 @@ api.interceptors.response.use(
     // nguyên dùng chung đổi) trong lúc request này bay — cookie giờ là của
     // phiên mới; 401 cũ không được reauth / force_login / refresh. Phiên mới
     // được nhận im lặng: request kế tiếp chạy bằng cookie mới.
+    //
+    // Việc 1 bước 3.6 (V5, mang từ `ee93061d`): gắn thêm dấu RIÊNG "request của phiên cũ" lên chính lỗi — kết luận của bộ chặn đi
+    // theo lỗi tới người gọi (nhánh 409 đổi mật khẩu của `useAuth`), người gọi không phải đọc lại kỷ nguyên. Đây là chỗ DUY NHẤT
+    // trong tệp kết luận "phiên cũ" trên một lỗi có thể là 409 (mọi mã trạng thái, cả lần gửi lại sau làm mới — lần gửi lại đi qua
+    // lại bộ chặn này). Các chỗ còn lại (nhánh 401 / CSRF 403 sau làm mới) chỉ nhận lỗi 401 / 403 hoặc lỗi làm mới.
     const requestStamp = requestSessionStamp(originalRequest);
     if (isStaleSessionStamp(requestStamp)) {
-      return Promise.reject(markSessionKeptAlive(error));
+      return Promise.reject(markStaleSessionRequest(markSessionKeptAlive(error)));
     }
 
     // ========================================

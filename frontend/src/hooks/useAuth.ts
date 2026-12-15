@@ -1,7 +1,12 @@
 // src/hooks/useAuth.ts
 import { useAuthStore } from "@/lib/stores/auth.store";
-import { api } from "@/lib/api/client";
-import { isSessionKeptAliveError, noteSessionTransition } from "@/lib/api/refresh";
+import { api, requestSessionStamp } from "@/lib/api/client";
+import {
+  isSessionKeptAliveError,
+  isStaleSessionRequestError,
+  noteSessionTransition,
+} from "@/lib/api/refresh";
+import { captureSessionStamp, isStaleSessionStamp, type SessionStamp } from "@/lib/api/session-flags";
 import { assertLoginResultCurrent, performLoginExchange } from "@/lib/auth/login-exchange";
 import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state";
 import { leaveForReauth } from "@/lib/auth/reauth-after-session-loss";
@@ -430,8 +435,11 @@ export function useAuth(options?: UseAuthOptions) {
   const changePasswordMutation = useMutation<
     void,
     AxiosError<ApiErrorResponse>,
-    ChangePasswordSchema & { confirm_new_password: string } // Input bao gồm cả confirm password cho validation
+    ChangePasswordSchema & { confirm_new_password: string }, // Input bao gồm cả confirm password cho validation
+    { sentStamp: SessionStamp }
   >({
+    // Việc 1 bước 6 (V5 / I17): dấu phiên chụp LÚC BẤM (không lúc dựng hook) — vế (3) của phép "409 này của phiên cũ?".
+    onMutate: () => ({ sentStamp: captureSessionStamp() }),
     mutationFn: async (data) => {
       // Chỉ gửi các trường mà backend yêu cầu (không gửi confirm_new_password)
       const apiData: ChangePasswordSchema = {
@@ -451,7 +459,22 @@ export function useAuth(options?: UseAuthOptions) {
       // 4d. Chuyển hướng
       router.push("/login");
     },
-    onError: (error) => {
+    onError: (error, _variables, context) => {
+      // Việc 1 bước 6 (V5 / I17): 409 của PHIÊN CŨ (tab khác đã đăng nhập trong lúc request bay) KHÔNG được dọn phiên mới.
+      // Ba vế, mỗi vế phủ một ca mà hai vế kia mù (ca H4 / H5):
+      //  (1) dấu RIÊNG bộ chặn `client.ts` gắn lên lỗi khi nó đã kết luận "phiên cũ" — đúng cả khi lúc này không đọc được bộ nhớ;
+      //  (2) dấu trên `error.config` (lúc request đi) so với bây giờ — phiên đổi SAU bộ chặn;
+      //  (3) dấu lúc bấm (`onMutate`) — request chưa kịp mang dấu.
+      // "Không biết" (bộ nhớ ném) ở vế (2)/(3) = cùng phiên, như mọi chỗ khác dùng `isStaleSessionStamp`.
+      const staleRequest =
+        isStaleSessionRequestError(error) ||
+        isStaleSessionStamp(requestSessionStamp(error.config)) ||
+        (context !== undefined && isStaleSessionStamp(context.sentStamp));
+      if (error.response?.status === 409 && staleRequest) {
+        toast.error("Yêu cầu đổi mật khẩu không hoàn tất");
+        return;
+      }
+
       // 5. Xử lý lỗi (giữ nguyên)
       let displayMessage = "Không thể đổi mật khẩu.";
       const errorDetail = error.response?.data?.detail;
@@ -466,13 +489,14 @@ export function useAuth(options?: UseAuthOptions) {
       // P3a / R127 câu 3: 409 = mật khẩu vừa được đổi ở nơi khác (máy chủ đã thu hồi phiên này) — đường đổi mật khẩu
       // chỉ trả 409 cho đúng trường hợp ấy (lỗi khác là 400). Đăng xuất NGAY, cùng hàm dọn với nhánh thành công,
       // thay vì để lượt bấm kế tiếp mới đưa về trang đăng nhập.
-      // Codex P3a K5: 409 KHÔNG xoá cookie ⇒ `/login` trần để proxy thấy `access_token` còn hạn rồi đẩy ngược về
-      // dashboard (triệu chứng F127). Phiên đã chết thật (409 chỉ sau một lượt đổi đã commit + đã thu hồi mọi phiên)
-      // ⇒ `force_login` để proxy xoá cookie, như nhánh không xác nhận của `logoutMutation`.
+      // Đích `force_login` = trang kiểm phiên của lớp đầu web (việc 1 lượt 1: lớp đầu web KHÔNG xoá cookie nào; phiên còn
+      // sống thì đưa về trang chủ theo vai, chết thì hiện ô đăng nhập).
+      // Việc 1 bước 6 (S4.2 c): TẢI TÀI LIỆU MỚI (`location.assign`), không `router.push` — cờ chặn request sống trên `window`,
+      // chuyển trong ứng dụng thì cờ còn bật ở trang đăng nhập.
       if (error.response?.status === 409) {
         clearClientAuthState();
         queryClient.clear();
-        router.push(buildLoginRedirect(null, { forceLogin: true }));
+        window.location.assign(buildLoginRedirect(null, { forceLogin: true }));
       }
     },
     onSettled: () => {
