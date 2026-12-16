@@ -137,7 +137,13 @@ def test_ip_u1a_http_thu_tu_tin_x_real_ip_roi_xff_roi_dau_kia(real, xff, peer, m
 )
 def test_ip_u1b_http_bo_qua_x_real_ip_meo(real):
     """IP-6: ``X-Real-IP`` không phải MỘT địa chỉ IP hợp lệ (Engine.IO nối hai header trùng tên bằng dấu phẩy) bị bỏ qua —
-    HTTP lùi xuống bước sau (chặng đầu XFF)."""
+    HTTP lùi xuống bước sau (chặng đầu XFF).
+
+    NGOẠI LỆ CÓ CHỦ Ý của "đường HTTP giữ nguyên" (Codex K3; owner chọn "giữ bản mới, ghi ngoại lệ" — Q2 của
+    ``QUYET-DINH-OWNER-SAU-CODEX-MA-S-SD-S-IP-2026-12-17.md``, 17-12-2026): bản trước gói (``00c04533``) trả NGUYÊN chuỗi
+    sai định dạng (khác rỗng) làm địa chỉ; ca ``chu`` / ``dau_phay_hai_header_noi`` / ``ngoai_dai`` khoá hành vi MỚI. Chỉ
+    lộ khi không có nginx đứng trước — qua nginx, ``X-Real-IP`` luôn bị ghi đè bằng ``$remote_addr``. Lý do đầy đủ:
+    docstring ``get_client_ip`` (``app/core/client_ip.py``)."""
     assert get_client_ip(_req(real=real, xff="198.51.100.1", peer="172.18.0.5")) == "198.51.100.1"
 
 

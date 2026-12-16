@@ -1,6 +1,7 @@
 """Client address: ONE core, two wrappers — HTTP (``get_client_ip``) and Socket.IO (``get_socket_client_ip``).
 
-HTTP (Hotfix R8, unchanged contract — IP-12). Behind nginx (production setup), ``request.client.host`` is always the
+HTTP (Hotfix R8, unchanged contract — IP-12 — with ONE deliberate exception for a malformed ``X-Real-IP``, see
+:func:`get_client_ip`). Behind nginx (production setup), ``request.client.host`` is always the
 nginx container IP, so per-IP rate limits keyed on it collapse to a single bucket shared by ALL real clients. nginx sets
 ``X-Real-IP $remote_addr`` at SERVER level (``nginx/templates/default.conf.template``) and every HTTP location inherits
 it: that is the trusted evidence of HTTP, present in every template since ``ddf7f5df`` (10-02-2026). HTTP never requires
@@ -87,7 +88,7 @@ def resolve_client_ip(
     """THE core (IP-4).
 
     ``proof is None`` — HTTP: no key required; ``X-Real-IP`` (when a valid IP) → first ``X-Forwarded-For`` hop → TCP peer
-    → ``"unknown"``.
+    → ``"unknown"``. "When a valid IP" is the deliberate exception to "HTTP unchanged" — see :func:`get_client_ip`.
 
     ``proof`` given — Socket.IO: ONLY ``X-Real-IP`` and ONLY when ``proof`` is ``OK``; everything else ⇒
     :data:`SOCKET_UNTRUSTED_BUCKET`. ``forwarded_for`` / ``peer`` are never read on this path."""
@@ -108,11 +109,22 @@ def resolve_client_ip(
 
 
 def get_client_ip(request: Request) -> str:
-    """Return the real client IP for per-IP rate limits / hashing (HTTP — signature and callers unchanged).
+    """Return the real client IP for per-IP rate limits / hashing (HTTP — signature and callers unchanged; behaviour
+    unchanged EXCEPT the one case below).
 
     Prefer ``X-Real-IP`` (nginx sets it to ``$remote_addr`` at server level and OVERWRITES any client-supplied value), so
     it is NOT spoofable through nginx. Fall back to the first ``X-Forwarded-For`` hop (nginx APPENDS, so the first hop is
-    client-controlled — only reached when X-Real-IP is absent, i.e. no nginx in front), then ``request.client.host``."""
+    client-controlled — only reached when X-Real-IP is absent, i.e. no nginx in front), then ``request.client.host``.
+
+    NGOẠI LỆ CÓ CHỦ Ý của "đường HTTP giữ nguyên" (Codex rà mã S-SD + S-IP lượt 1, K3; owner chọn "giữ bản mới, ghi ngoại
+    lệ" — Q2 của ``QUYET-DINH-OWNER-SAU-CODEX-MA-S-SD-S-IP-2026-12-17.md``, 17-12-2026): ``X-Real-IP`` khác rỗng nhưng
+    KHÔNG phải MỘT địa chỉ IP hợp lệ (chữ, hai giá trị nối bằng dấu phẩy, số ngoài dải…) — bản trước gói (``00c04533``)
+    trả NGUYÊN chuỗi ấy (đã cắt khoảng trắng) làm địa chỉ người gửi (khoá bộ đếm giới hạn / băm); nay bỏ qua và lùi xuống
+    chặng đầu ``X-Forwarded-For`` → đầu kia TCP. Lý do: (1) chỉ
+    lộ khi KHÔNG có nginx đứng trước (máy dev / gọi thẳng cổng backend) — qua nginx, ``X-Real-IP`` luôn bị ghi đè bằng
+    ``$remote_addr``, một IP hợp lệ; (2) không mở đường giả mạo mới — không có nginx thì cả hai header vốn đều do người
+    gửi đặt; (3) HTTP và bắt tay socket dùng CHUNG một phép kiểm địa chỉ (``_valid_ip``, CLAUDE.md §7). Khoá hành vi:
+    ``tests/unit/test_client_ip_helper.py::test_ip_u1b_http_bo_qua_x_real_ip_meo``."""
     return resolve_client_ip(
         request.headers.get("x-real-ip"),
         request.headers.get("x-forwarded-for"),
