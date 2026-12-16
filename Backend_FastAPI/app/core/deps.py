@@ -535,7 +535,7 @@ def parse_access_claims(payload: Mapping[str, Any]) -> Optional[AccessClaims]:
     Signature and expiry are the caller's (``security.decode_token`` / ``decode_expired_token``): this function
     reads a payload, it proves nothing about where the payload came from.
     """
-    if payload.get("type") != "access":
+    if payload.get("type", "access") != "access":
         return None
     username = payload.get("sub")
     access_jti = payload.get("jti")
