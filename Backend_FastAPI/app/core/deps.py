@@ -547,7 +547,7 @@ def parse_access_claims(payload: Mapping[str, Any]) -> Optional[AccessClaims]:
         return None
     if not isinstance(refresh_jti, str) or not refresh_jti:
         return None
-    if not isinstance(access_exp, int) or isinstance(access_exp, bool):
+    if not isinstance(access_exp, int):
         return None
     return AccessClaims(username, access_jti, refresh_jti, access_exp)
 
