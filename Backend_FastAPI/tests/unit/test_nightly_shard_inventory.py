@@ -1566,7 +1566,7 @@ class TestLenhWeights:
         (tmp_path / "j" / "luot-2").mkdir()
         shutil.copy(goc, tmp_path / "j" / "luot-2" / "junit.xml")
         ra = tmp_path / "w.json"
-        assert _chay_weights(inv, tmp_path / "j", ra) != 0
+        assert _chay_weights(inv, tmp_path / "j", ra) != 0, "weights thoat 0 tren hai ban sao cung junit (bi cong doi)"
         assert not ra.exists(), "weights da ghi bang tu junit bi cong doi"
         assert re.search(r"\b3 ca \(classname, name\)", capsys.readouterr().err), "thong bao khong neu so ca trung"
 
@@ -1581,5 +1581,5 @@ class TestLenhWeights:
             ("tests.unit.test_b", "3.0", "test_mot"),
         ])
         ra = tmp_path / "w.json"
-        assert _chay_weights(inv, tmp_path / "j", ra) == 0
+        assert _chay_weights(inv, tmp_path / "j", ra) == 0, "weights tu choi mot junit KHONG trung (name lap khac classname)"
         assert _doc_giay(inv, ra) == {"tests/api/test_a.py": 3.0, "tests/unit/test_b.py": 3.0}
