@@ -634,7 +634,9 @@ jobs:
           E2E_API_URL: http://localhost:8000
           PLAYWRIGHT_BASE_URL: http://localhost:3000
           QLTS_TOTP_STATE_DIR: ${{ runner.temp }}/qlts-totp-state
-        run: npx playwright test src/test/e2e/session-close-regression.spec.ts --project=e2e-workflow --reporter=list --workers=1 --output=test-results/suite-session
+        # NHÁNH ĐO `ci/nov1-v0a-r5` — KHÔNG GỘP. Bước `session` chạy PROBE R5 thay cho spec thật (xem
+        # `nov1-r5-probe-regression.spec.ts`). Chạy: gh workflow run nightly-regression.yml --ref ci/nov1-v0a-r5 -f suites=session
+        run: npx playwright test src/test/e2e/nov1-r5-probe-regression.spec.ts --project=e2e-workflow --reporter=list --workers=1 --output=test-results/suite-session
 
       - name: E2E — Smoke tests
         id: e2e_smoke
