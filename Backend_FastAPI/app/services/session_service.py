@@ -677,6 +677,7 @@ async def refresh_jti_names_revoked_session(
     if names_revoked:
         log.warning(
             "Refresh refused: token of a revoked session (not counted)",
+            username=username,
             old_refresh_jti=refresh_jti[:8],
             security_event="REFRESH_REVOKED_SESSION",
         )
