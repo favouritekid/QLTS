@@ -4,7 +4,8 @@
  * Vì sao có ca này: khi một lời gọi `APIRequestContext` hỏng, Playwright ném lỗi mà thông điệp kèm khối "Call log" in
  * NGUYÊN header của yêu cầu — kể cả `cookie:`. Log CI của kho này là CÔNG KHAI. Mọi lời gọi HTTP có cookie của suite
  * `session` đi qua `guardedCall` (`src/test/e2e/helpers/safe-api-core.ts`), và hợp đồng của nó là: lỗi ném ra chỉ có
- * NHÃN bước + TÊN LỚP của lỗi gốc — không `message`, không `stack`, không `cause` của lỗi gốc.
+ * NHÃN bước + TÊN LỚP của lỗi gốc — không `message`, không `stack`, không `cause` của lỗi gốc. Tên lớp cũng chỉ được in khi
+ * nằm trong DANH SÁCH CHO PHÉP của lõi (so khớp chính xác); tên nào khác, kể cả tên dạng định danh, ⇒ "Error" (K1, lượt 2).
  *
  * Giá trị trong ca là CHUỖI GIẢ (`CANARY-…`), không phải cookie / token thật nào.
  *
@@ -124,6 +125,63 @@ describe("safe-api-core — lỗi đã giấu không mang thông điệp gốc (
     expect(describeErrorClass(hostile)).toBe("Error");
     expect(everythingPrintable(hideApiError("bước thử", hostile))).not.toContain(CANARY);
   });
+
+  // ---- Codex lượt 1, K1 (CHẶN): tên lớp chỉ được in khi nằm trong DANH SÁCH CHO PHÉP, so khớp chính xác ----
+  // Ca ngay trên chỉ thử tên có dấu câu — phép kiểm theo DẠNG (`^[A-Za-z][A-Za-z0-9_]{0,39}$`) cho qua mọi tên dạng định danh,
+  // kể cả `CANARY0123…`. Ba nhóm ca dưới, mỗi nhóm canh MỘT bất biến.
+
+  /** Lỗi gốc `Error` mang tên lớp `name` (thông điệp vô hại) — chỉ để thử phép CHỌN TÊN LỚP. */
+  const errorNamed = (name: string): Error => {
+    const error = new Error("không in câu này");
+    error.name = name;
+    return error;
+  };
+
+  /** `CANARY` + chữ số: KHÔNG có dấu gạch / dấu câu ⇒ đúng dạng định danh hợp lệ mà phép kiểm theo dạng cho qua. */
+  const CANARY_IDENT = "CANARY0123456789abcdef";
+
+  it.each([CANARY_IDENT, "MyCustomError", "ECONNREFUSED", "Err0r_x"])(
+    "K1 — tên lớp dạng ĐỊNH DANH ngoài danh sách (%s) ⇒ 'Error', tên ấy không lọt ra thông điệp / chuỗi hoá",
+    (name) => {
+      const hostile = errorNamed(name);
+
+      expect(describeErrorClass(hostile)).toBe("Error");
+      expect(everythingPrintable(hideApiError("bước thử", hostile))).not.toContain(name);
+    }
+  );
+
+  it.each(["typeerror", "TYPEERROR", "TypeErrors", "TimeoutError2"])(
+    "K1 — tên GẦN GIỐNG tên được phép (%s) khác hoa thường / có tiền tố / có hậu tố ⇒ 'Error' (so khớp chính xác)",
+    (name) => {
+      expect(describeErrorClass(errorNamed(name))).toBe("Error");
+    }
+  );
+
+  // Bản sao ĐỘC LẬP của danh sách cho phép (không import từ mô-đun): BỚT một tên ở lõi ⇒ ca của tên ấy đỏ. THÊM một tên ở
+  // lõi thì ca nào cũng xanh — việc đó chỉ lộ ở diff khi duyệt (chú thích ở lõi dặn thêm cả ở đây).
+  const ALLOWED_NAMES = [
+    "Error",
+    "TypeError",
+    "RangeError",
+    "ReferenceError",
+    "SyntaxError",
+    "EvalError",
+    "URIError",
+    "AggregateError",
+    "TimeoutError",
+    "AbortError",
+  ];
+
+  it.each(ALLOWED_NAMES)(
+    "K1 đối chứng dương — tên lớp trong danh sách cho phép (%s) vẫn được GIỮ ở lớp lỗi và ở thông điệp",
+    (name) => {
+      const original = errorNamed(name);
+      const hidden = hideApiError("bước thử", original);
+
+      expect([describeErrorClass(original), hidden.errorClass]).toEqual([name, name]);
+      expect(hidden.message).toContain(`(${name})`);
+    }
+  );
 
   it("giá trị ném không phải Error ⇒ tên kiểu (`typeof`), không phải nội dung", () => {
     expect([describeErrorClass(`cookie: ${CANARY}`), describeErrorClass(undefined), describeErrorClass(null)]).toEqual([
