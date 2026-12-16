@@ -6022,6 +6022,7 @@ async def test_d5_16_login_blacklist_clear_misconf_is_503_r86(client, regular_us
 #                    test_idle_closed_session_then_password_change_new_login_can_refresh
 #   BE-RC-h          test_expired_unrevoked_session_token_blocked_by_user_blacklist_is_counted
 #   BE-RC-i          test_expired_refresh_jwt_is_refused_uncounted
+#   BE-RC-log        test_revoked_session_refresh_log_carries_no_username (Codex R3, 16-12)
 #   LO9-BE[access]   test_lo9_logout_without_csrf_cookie_is_refused_then_refresh_restores_it
 # =============================================================================
 
@@ -6261,6 +6262,45 @@ async def test_token_of_actively_revoked_session_leaves_other_session_usable(
         assert (*_status_and_code(res_b), row_b.revoked_at is None) == (200, None, True)
     finally:
         await test_redis_client.delete(f"user_blacklist:{user['id']}")
+
+
+# --- BE-RC-log (Codex R3, 16-12-2026): sự kiện REFRESH_REVOKED_SESSION không mang tên đăng nhập ---------------
+
+
+@pytest.mark.asyncio
+async def test_revoked_session_refresh_log_carries_no_username(
+    client, regular_user_in_db, test_redis_client, caplog
+):
+    """Token làm mới của phiên ĐÃ ĐĂNG XUẤT ⇒ đúng MỘT bản ghi ``REFRESH_REVOKED_SESSION``, mang 8 ký tự đầu của jti,
+    KHÔNG có khoá ``username`` và tên đăng nhập không nằm ở GIÁ TRỊ nào của bản ghi (Codex R3, owner chốt 16-12)."""
+    import json
+
+    user = regular_user_in_db
+    access, refresh, jti = await _login_as(client, user)
+    out = await _post_with_cookies(client, LOGOUT_URL, access_token=access, refresh_token=refresh)
+    assert out.status_code == 204, f"tiền đề: đăng xuất phải 204, nhận {out.status_code}"
+    caplog.clear()
+
+    with caplog.at_level(logging.WARNING, logger="app"):
+        res = await _post_with_cookies(client, REFRESH_URL, refresh_token=refresh)
+
+    assert res.status_code == 401, f"tiền đề: làm mới bằng phiên đã đóng phải 401, nhận {res.status_code}"
+    su_kien = []
+    for r in caplog.records:
+        if r.name != "app.services.session_service":
+            continue
+        try:
+            ban_ghi = json.loads(r.getMessage())
+        except (TypeError, ValueError):
+            continue
+        if isinstance(ban_ghi, dict) and ban_ghi.get("security_event") == "REFRESH_REVOKED_SESSION":
+            su_kien.append(ban_ghi)
+    assert len(su_kien) == 1, f"tiền đề: cần đúng một sự kiện REFRESH_REVOKED_SESSION, có {len(su_kien)}"
+    ban_ghi = su_kien[0]
+    tien_to_dung = ban_ghi.get("old_refresh_jti") == jti[:8]
+    assert tien_to_dung, "tiền đề: bản ghi phải mang ĐÚNG 8 ký tự đầu của jti phiên"
+    lo = ("username" in ban_ghi, sorted(k for k, v in ban_ghi.items() if user["username"] in str(v)))
+    assert lo == (False, []), f"(có khoá username, các khoá mang tên đăng nhập) = {lo}"
 
 
 # --- BE-RC-a3: đổi mật khẩu, token dừng ở bước user_blacklist ---------------------

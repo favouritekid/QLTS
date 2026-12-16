@@ -660,7 +660,9 @@ async def refresh_jti_names_revoked_session(
     SAVEPOINT so that failure cannot abort the caller's transaction (``/auth/
     refresh`` commits the threshold revocation on it). The error log carries
     the action and the error class only — no jti, no message. True is logged
-    as the security event ``REFRESH_REVOKED_SESSION`` (jti prefix only).
+    as the security event ``REFRESH_REVOKED_SESSION`` (jti prefix only — no
+    username, Codex R3 16-12-2026; locked by
+    ``test_revoked_session_refresh_log_carries_no_username``).
     """
     try:
         async with db.begin_nested():
@@ -675,7 +677,6 @@ async def refresh_jti_names_revoked_session(
     if names_revoked:
         log.warning(
             "Refresh refused: token of a revoked session (not counted)",
-            username=username,
             old_refresh_jti=refresh_jti[:8],
             security_event="REFRESH_REVOKED_SESSION",
         )
