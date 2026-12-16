@@ -81,6 +81,20 @@ nên bảng ghi thêm **số ca lúc đo** của từng tệp (khoá ``ca``), v�
   không phải số nguyên 1..``_CA_TOI_DA``) ⇒ ``plan`` thoát ≠ 0 như một giá trị
   giây hỏng. Một bảng lặng lẽ mất số ca là bảng lặng lẽ mất khả năng co giãn.
 
+Cảnh báo bảng cũ, chiều còn lại (nợ CI trần 75 phút, 16-12-2026)
+-----------------------------------------------------------------
+
+Hai tín hiệu nữa, cùng luật "chỉ cảnh báo, KHÔNG đổi mã thoát" (bảng cũ không được
+làm nightly đỏ — quyết định nợ 50 lần 2):
+
+* tệp có ≥ ``NGUONG_TEP_VANG_SO_CA`` ca trong KIỂM KÊ mà VẮNG trong bảng ⇒ ``CANH
+  BAO`` nêu tên tệp. Tệp vắng không bị bỏ sót (vẫn nằm đúng một lát) nhưng bị ước
+  bằng hệ số thư mục, mà hệ số ấy từng sai tới 1.500 s ở một tệp (lượt 16-12:
+  ``test_zalo_z1_khong_lo_bi_mat.py`` ước 1.564 s, thật 22 s; ``test_menu_dong_bo_quyen_api``
+  ước 1.320 s, thật 1.492 s). Trước đây chỉ có MỘT dòng đếm thông tin;
+* bảng sinh ra (``nguon.ngay``) cách hôm nay quá ``NGUONG_BANG_CU_NGAY`` ngày ⇒ ``CANH
+  BAO``. Không có ``nguon.ngay`` hợp lệ thì KHÔNG cảnh báo theo ngày (không đoán).
+
 Khoá phụ ``uoc`` (tuỳ chọn): tệp ``-> mô tả`` cho những dòng KHÔNG đo trực tiếp
 (thí dụ lát bị huỷ không nộp junit nên số giây được ước từ lượt trước × tỉ lệ số
 ca). Chỉ để người đọc biết dòng nào là ước; ``plan`` không đổi hành vi theo nó.
@@ -109,6 +123,16 @@ from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 # Tệp tăng quá ngần này % số ca so với lúc đo bảng ⇒ ``plan`` in CANH BAO.
 NGUONG_TANG_CA_PHAN_TRAM = 25
+# Tệp có >= ngần này ca trong kiểm kê mà VẮNG trong bảng trọng số ⇒ ``plan`` in CANH BAO.
+# Ngưỡng KỸ THUẬT, chọn từ kiểm kê lượt 16-12-2026 (751 tệp, junit cùng lượt): với tệp
+# DƯỚI 10 ca, chênh lớn nhất giữa giây thật và ước theo hệ số thư mục chỉ là +91 s
+# (``test_gd1b_cheo_pham_vi_xem_truoc.py``, 8 ca) ≈ 3,3 % tải một lát của 14 lát (~2.730 s);
+# nâng lên 20 ca thì chênh bị bỏ sót lên +288 s (~10 %). Dưới 10 thì cảnh báo ồn hơn vô ích.
+NGUONG_TEP_VANG_SO_CA = 10
+# Bảng sinh ra cách hôm nay quá ngần này NGÀY (``nguon.ngay``) ⇒ ``plan`` in CANH BAO. Chỉ là
+# tín hiệu thô (không biết tệp nào đổi): bảng nạp 02-12 sau 14 ngày đã thiếu 19 tệp và lệch 26
+# tệp tăng ca. Hai cảnh báo theo TỆP ở trên mới là tín hiệu chính.
+NGUONG_BANG_CU_NGAY = 14
 # Trần của "số ca lúc đo" một tệp. Cả kho ~16 nghìn ca; một số lớn hơn nhiều là
 # dữ liệu hỏng (và số nguyên khổng lồ làm phép chia ra ``OverflowError``).
 _CA_TOI_DA = 1_000_000
@@ -441,6 +465,42 @@ def tep_tang_so_ca(
     return ket_qua
 
 
+def tep_vang_trong_bang(
+    theo_tep: Dict[str, int],
+    trong_so: Dict[str, float],
+    nguong: int = NGUONG_TEP_VANG_SO_CA,
+) -> List[Tuple[str, int]]:
+    """Tệp CÓ trong kiểm kê, có ≥ ``nguong`` ca, mà VẮNG trong bảng: ``(tệp, số ca)``.
+
+    Chiều ngược của ``tep_tang_so_ca``: tệp vắng bị ước bằng hệ số thư mục — sai nặng
+    được ở mức tệp. Sắp theo số ca GIẢM dần (khoá phụ là tên tệp) để tệp lớn nhất đứng đầu.
+    """
+    ket_qua = [
+        (tep, so_ca)
+        for tep, so_ca in theo_tep.items()
+        if tep not in trong_so and so_ca >= nguong
+    ]
+    ket_qua.sort(key=lambda x: (-x[1], x[0]))
+    return ket_qua
+
+
+def _hom_nay() -> datetime.date:
+    """Ngày hôm nay — tách thành hàm để test đặt ngày cố định (không phụ thuộc đồng hồ)."""
+    return datetime.date.today()
+
+
+def tuoi_bang_ngay(nguon: Dict[str, object], hom_nay: datetime.date) -> Optional[int]:
+    """Số ngày từ ``nguon.ngay`` của bảng đến ``hom_nay``; ``None`` nếu bảng không ghi ngày
+    hợp lệ (không đoán: thiếu ngày thì không cảnh báo theo ngày). Ngày ở TƯƠNG LAI ra số âm."""
+    ngay = nguon.get("ngay")
+    if not isinstance(ngay, str) or not _RE_NGAY.match(ngay):
+        return None
+    try:
+        return (hom_nay - datetime.date.fromisoformat(ngay)).days
+    except ValueError:
+        return None
+
+
 def lenh_plan(args: argparse.Namespace) -> int:
     node_ids = doc_node_ids(args.collected)
     theo_tep = dem_theo_tep(node_ids)
@@ -517,6 +577,31 @@ def lenh_plan(args: argparse.Namespace) -> int:
                     ", ".join("%s (%d -> %d ca)" % (t, a, b) for t, a, b, _ in qua_nguong[:5]),
                     " ..." if len(qua_nguong) > 5 else "",
                 ),
+                file=sys.stderr,
+            )
+
+        # Chiều ngược: tệp NẶNG (nhiều ca) mà VẮNG trong bảng — đang bị ước bằng hệ số thư
+        # mục. Chỉ cảnh báo (mã thoát KHÔNG đổi): bảng cũ không được làm nightly đỏ.
+        vang_ca = tep_vang_trong_bang(theo_tep, trong_so)
+        if vang_ca:
+            print(
+                "CANH BAO: %d tep co >= %d ca trong kiem ke ma VANG trong bang trong so "
+                "(dang bi uoc bang he so thu muc; bang dang cu, hay nap lai bang bang lenh "
+                "'weights'): %s%s"
+                % (
+                    len(vang_ca),
+                    NGUONG_TEP_VANG_SO_CA,
+                    ", ".join("%s (%d ca)" % (t, n) for t, n in vang_ca[:5]),
+                    " ..." if len(vang_ca) > 5 else "",
+                ),
+                file=sys.stderr,
+            )
+        tuoi = tuoi_bang_ngay(nguon, _hom_nay())
+        if tuoi is not None and tuoi > NGUONG_BANG_CU_NGAY:
+            print(
+                "CANH BAO: bang trong so do ngay %s, da %d ngay (> %d ngay) — bang dang cu, "
+                "hay nap lai bang bang lenh 'weights'"
+                % (nguon.get("ngay"), tuoi, NGUONG_BANG_CU_NGAY),
                 file=sys.stderr,
             )
 
