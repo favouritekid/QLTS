@@ -22,8 +22,13 @@ cũ" — lượt 02-12 chết ở lát 4 vì ``test_az_phan_quyen.py`` tăng 53 
 lúc đo mà bảng không hay. Lớp ``TestCoGianTheoSoCa`` canh: tệp tăng ca ⇒ chi phí
 co giãn tỉ lệ thuận (giảm ca thì KHÔNG hạ dưới số đo), tăng quá 25 % thì CANH BAO
 (chỉ cảnh báo, không đỏ), số ca hỏng / thiếu thì ``plan`` ĐỎ như giá trị giây hỏng.
+
+Nợ CI trần 75 phút (16-12-2026): nightly 12 → 14 lát (``TestSoLatMacDinh``: ghim ``SO_LAT_MAC_DINH`` bằng đọc cấu trúc YAML
+và khoá ``default`` của ô ``shards`` bằng nó), và hai cảnh báo bảng cũ MỚI — tệp nặng VẮNG trong bảng
+(``TestCanhBaoTepNangVangTrongBang``) và bảng quá 14 ngày (``TestCanhBaoBangCuTheoNgay``) — cùng luật "chỉ cảnh báo, không đỏ".
 """
 
+import datetime
 import importlib.util
 import json
 import os
@@ -804,6 +809,205 @@ class TestNightlyNoiBang:
         assert khop, "lenh plan cua nightly khong co --weights: %s" % lenh[0]
         assert khop.group(1) == _TEP_TRONG_SO_TUONG_DOI
         assert (_GOC_REPO / khop.group(1)).is_file()
+
+
+# ---------------------------------------------------------------------------
+# Nợ CI trần 75 phút (16-12-2026): 12 → 14 lát + cảnh báo bảng cũ chiều "tệp vắng" / theo ngày
+# ---------------------------------------------------------------------------
+
+
+def _wf_nightly() -> dict:
+    return yaml.safe_load(_WORKFLOW_NIGHTLY.read_text(encoding="utf-8"))
+
+
+class TestSoLatMacDinh:
+    """``SO_LAT_MAC_DINH`` KHÔNG được trôi mà không ai hay: đổi 14 → 1 hay xoá thì trước đây không ca nào đỏ."""
+
+    def test_so_lat_mac_dinh_la_14(self):
+        """Đọc CẤU TRÚC YAML (``env`` của workflow), KHÔNG grep cả tệp: chú thích còn chữ ``12`` / ``14`` ở nhiều chỗ nên
+        một phép grep trên văn bản thô xanh giả ngay cả khi giá trị thật đã đổi. Lượt đo 16-12: 12 lát ⇒ lát nặng nhất
+        trung vị 69,5 phút/75; tổng thời gian test ≈ 628 phút ⇒ 14 lát ≥ 44,9 phút/lát."""
+        env = _wf_nightly().get("env") or {}
+        assert "SO_LAT_MAC_DINH" in env, "workflow nightly không còn khai env.SO_LAT_MAC_DINH — bước plan sẽ rơi về chuỗi rỗng"
+        assert str(env["SO_LAT_MAC_DINH"]) == "14", (
+            "SO_LAT_MAC_DINH phải là 14 (nợ CI trần 75 phút), đang là %r — đổi số lát nightly là quyết định có số đo, "
+            "không phải chỉnh tay" % (env["SO_LAT_MAC_DINH"],)
+        )
+
+    def test_o_nhap_shards_co_default_bang_so_lat_mac_dinh(self):
+        """Hai bản của CÙNG một con số (``env.SO_LAT_MAC_DINH`` cho lượt lịch, ``default`` của ô ``shards`` cho lượt bấm tay
+        — ô có giá trị mặc định thì ``SO_LAT_NHAP`` KHÔNG rỗng nên ``SO_LAT_MAC_DINH`` không bao giờ được dùng khi bấm tay) ⇒
+        phải có ca khoá chúng bằng nhau (CLAUDE.md §7), nếu không bấm tay chạy 12 lát còn lịch chạy 14."""
+        wf = _wf_nightly()
+        kich_hoat = wf.get("on", wf.get(True)) or {}  # PyYAML đọc khoá ``on`` thành ``True``
+        o_nhap = ((kich_hoat.get("workflow_dispatch") or {}).get("inputs") or {}).get("shards") or {}
+        assert "default" in o_nhap, "ô nhập shards không còn default — lượt bấm tay sẽ không theo SO_LAT_MAC_DINH như mô tả"
+        assert str(o_nhap["default"]) == str(wf["env"]["SO_LAT_MAC_DINH"]), (
+            "default của ô shards (%r) lệch SO_LAT_MAC_DINH (%r)" % (o_nhap["default"], wf["env"]["SO_LAT_MAC_DINH"])
+        )
+
+
+def _bang_co_nguon(giay: dict, ca: dict, ngay=None, **nguon_them) -> str:
+    """Bảng hợp lệ CÓ khối ``nguon`` (``ngay`` tuỳ chọn; ``ngay=None`` ⇒ bỏ khoá ``ngay``)."""
+    nguon = {"run": 49751674700, "sha": "e7111d7783610a9879a9add3da3364491a3fb9a2", **nguon_them}
+    if ngay is not None:
+        nguon["ngay"] = ngay
+    return json.dumps({"nguon": nguon, "giay": giay, "ca": ca})
+
+
+class TestCanhBaoTepNangVangTrongBang:
+    """Tệp NẶNG (nhiều ca) có trong kiểm kê mà VẮNG trong bảng ⇒ ``CANH BAO``; không bao giờ đổi mã thoát / ma trận."""
+
+    _A, _B = "tests/api/test_a.py", "tests/api/test_b.py"
+
+    def _chay(self, inv, tmp_path, so_ca_theo_tep, bang_theo_tep):
+        """Kiểm kê = ``so_ca_theo_tep``; bảng CHỈ biết ``bang_theo_tep`` (``{tệp: số ca lúc đo}``, 10 s/tệp)."""
+        giay = {tep: 10 for tep in bang_theo_tep}
+        return _dung_plan(inv, tmp_path, _bang_co_nguon(giay, dict(bang_theo_tep)),
+                          kiem_ke=_kiem_ke_tu(so_ca_theo_tep), so_lat=2)
+
+    def test_tep_nang_vang_bi_canh_bao_nhung_van_duoc_chia_va_thoat_0(self, inv, tmp_path, capsys):
+        """Dạng THẬT của lượt 16-12: ``test_zalo_z1_khong_lo_bi_mat.py`` 237 ca vắng trong bảng cũ. Cảnh báo nêu tên + số ca;
+        KHÔNG đỏ (bảng cũ không dừng bộ test) và tệp vẫn nằm ĐÚNG MỘT lần ở một lát (không bị bỏ sót)."""
+        moi = "tests/integration/test_zalo_z1_khong_lo_bi_mat.py"
+        rc, ra = self._chay(inv, tmp_path, {self._A: 5, self._B: 5, moi: 237}, {self._A: 5, self._B: 5})
+        assert rc == 0
+        err = capsys.readouterr().err
+        assert "CANH BAO" in err and "%s (237 ca)" % moi in err, err
+        tep_ra = [t for muc in json.loads(ra.read_text(encoding="utf-8")) for t in muc["tests"].split()]
+        assert sorted(tep_ra) == sorted([self._A, self._B, moi])
+
+    @pytest.mark.parametrize(
+        ("so_ca", "bi_canh_bao"),
+        [(1, False), (3, False), (9, False), (10, True), (11, True), (200, True)],
+        ids=["1-ca", "3-ca", "9-ca-sat-duoi-nguong", "10-ca-dung-nguong", "11-ca", "200-ca"],
+    )
+    def test_nguong_ca_cua_canh_bao_tep_vang(self, inv, tmp_path, capsys, so_ca, bi_canh_bao):
+        """Ngưỡng K = 10 ca (``>=``): tệp vắng DƯỚI K không bị nêu; từ K trở lên bị nêu. Ghim bằng SỐ CỤ THỂ chứ không bằng
+        hằng số của module — đổi K phải đổi cả ca này kèm lý do (xem chú thích ``NGUONG_TEP_VANG_SO_CA``)."""
+        moi = "tests/api/test_moi.py"
+        rc, _ = self._chay(inv, tmp_path, {self._A: 5, moi: so_ca}, {self._A: 5})
+        assert rc == 0
+        err = capsys.readouterr().err
+        assert ("%s (%d ca)" % (moi, so_ca) in err) is bi_canh_bao, err
+        assert ("CANH BAO" in err) is bi_canh_bao, err
+
+    def test_chi_tep_vang_nang_bi_neu_ten_va_xep_theo_so_ca_giam_dan_cat_o_nam(self, inv, tmp_path, capsys):
+        """Bảy tệp vắng (10..16 ca) + một tệp vắng 3 ca: dòng cảnh báo đếm 7, nêu NĂM tệp nhiều ca nhất theo thứ tự GIẢM dần,
+        có ``...``, KHÔNG nêu hai tệp ít ca nhất và tệp 3 ca."""
+        ten = lambda i: "tests/api/test_vang_%02d.py" % i  # noqa: E731
+        kiem_ke = {self._A: 5, "tests/api/test_nho.py": 3}
+        kiem_ke.update({ten(i): 10 + i for i in range(7)})  # 10..16 ca
+        rc, _ = self._chay(inv, tmp_path, kiem_ke, {self._A: 5})
+        assert rc == 0
+        dong = [d for d in capsys.readouterr().err.splitlines() if "VANG trong bang" in d]
+        assert len(dong) == 1, dong
+        dong = dong[0]
+        assert dong.startswith("CANH BAO: 7 tep co >= 10 ca"), dong
+        vi_tri = [dong.index(ten(i)) for i in (6, 5, 4, 3, 2)]
+        assert vi_tri == sorted(vi_tri), "không xếp theo số ca giảm dần: %s" % dong
+        assert ten(1) not in dong and ten(0) not in dong and "test_nho" not in dong, dong
+        assert dong.rstrip().endswith("..."), dong
+
+    def test_bang_day_du_khong_canh_bao_tep_vang(self, inv, tmp_path, capsys):
+        """Đối chứng: bảng biết MỌI tệp (kể cả tệp lớn) ⇒ không có dòng "VANG trong bang"; bảng mới dựng từ junit của cùng
+        lượt ở kho thật cũng ở trạng thái này (0 tệp bị cảnh báo)."""
+        rc, _ = self._chay(inv, tmp_path, {self._A: 5, self._B: 300}, {self._A: 5, self._B: 300})
+        assert rc == 0
+        assert "VANG trong bang" not in capsys.readouterr().err
+
+    def test_canh_bao_khong_doi_ma_tran(self, inv, tmp_path, monkeypatch):
+        """Cảnh báo CHỈ in: ma trận sinh ra GIỐNG HỆT từng byte khi tắt hẳn bước dò tệp vắng (thay bằng hàm trả rỗng) —
+        nếu ``plan`` dùng kết quả dò để bỏ / chuyển tệp thì hai ma trận lệch nhau."""
+        moi = "tests/api/test_moi.py"
+        kiem_ke = {self._A: 5, self._B: 5, moi: 50}
+        (tmp_path / "co").mkdir()
+        rc_co, ra_co = self._chay(inv, tmp_path / "co", kiem_ke, {self._A: 5, self._B: 5})
+        monkeypatch.setattr(inv, "tep_vang_trong_bang", lambda *a, **k: [])
+        (tmp_path / "khong").mkdir()
+        rc_khong, ra_khong = self._chay(inv, tmp_path / "khong", kiem_ke, {self._A: 5, self._B: 5})
+        assert rc_co == 0 and rc_khong == 0
+        assert ra_co.read_bytes() == ra_khong.read_bytes()
+
+    def test_ham_thuan_tep_vang_trong_bang(self, inv):
+        """Hàm thuần: chỉ tệp vắng trong bảng VÀ ≥ ngưỡng; sắp số ca giảm, hoà thì theo tên; tệp có trong bảng không bao giờ bị nêu."""
+        theo_tep = {"tests/b.py": 12, "tests/a.py": 12, "tests/c.py": 40, "tests/co_trong_bang.py": 500, "tests/nho.py": 9}
+        trong_so = {"tests/co_trong_bang.py": 5.0}
+        assert inv.tep_vang_trong_bang(theo_tep, trong_so) == [("tests/c.py", 40), ("tests/a.py", 12), ("tests/b.py", 12)]
+        assert inv.tep_vang_trong_bang(theo_tep, trong_so, nguong=9)[-1] == ("tests/nho.py", 9)
+
+    def test_nguong_ky_thuat_duoc_ghim(self, inv):
+        """K = 10 (chênh ước-thật lớn nhất của tệp DƯỚI 10 ca chỉ +91 s ≈ 3,3 % tải một lát) và 14 ngày: ghim để đổi thì phải thấy."""
+        assert inv.NGUONG_TEP_VANG_SO_CA == 10
+        assert inv.NGUONG_BANG_CU_NGAY == 14
+
+
+class TestCanhBaoBangCuTheoNgay:
+    """``nguon.ngay`` cách hôm nay quá 14 ngày ⇒ ``CANH BAO`` (không đỏ). Ngày hôm nay do test ĐẶT, không đọc đồng hồ."""
+
+    _A = "tests/api/test_a.py"
+    _NGAY = "2026-12-02"
+
+    def _chay(self, inv, tmp_path, monkeypatch, hom_nay, ngay):
+        monkeypatch.setattr(inv, "_hom_nay", lambda: hom_nay)
+        return _dung_plan(inv, tmp_path, _bang_co_nguon({self._A: 10}, {self._A: 5}, ngay=ngay),
+                          kiem_ke=_kiem_ke_tu({self._A: 5}), so_lat=1)
+
+    @pytest.mark.parametrize(
+        ("hom_nay", "canh_bao"),
+        [
+            (datetime.date(2026, 12, 2), False),
+            (datetime.date(2026, 12, 16), False),  # đúng 14 ngày: CHƯA quá
+            (datetime.date(2026, 12, 17), True),   # 15 ngày
+            (datetime.date(2027, 3, 1), True),
+            (datetime.date(2026, 11, 20), False),  # đồng hồ lùi / ngày bảng ở tương lai: không đoán
+        ],
+        ids=["cung-ngay", "dung-14-ngay", "15-ngay", "gan-ba-thang", "ngay-bang-o-tuong-lai"],
+    )
+    def test_nguong_14_ngay(self, inv, tmp_path, monkeypatch, capsys, hom_nay, canh_bao):
+        rc, _ = self._chay(inv, tmp_path, monkeypatch, hom_nay, self._NGAY)
+        assert rc == 0
+        err = capsys.readouterr().err
+        assert ("bang trong so do ngay %s" % self._NGAY in err) is canh_bao, err
+        assert ("CANH BAO" in err) is canh_bao, err
+
+    def test_canh_bao_ngay_neu_so_ngay_va_khong_doi_ma_tran(self, inv, tmp_path, monkeypatch, capsys):
+        (tmp_path / "cu").mkdir()
+        rc, ra = self._chay(inv, tmp_path / "cu", monkeypatch, datetime.date(2026, 12, 20), self._NGAY)
+        assert rc == 0
+        err = capsys.readouterr().err
+        assert "da 18 ngay (> 14 ngay)" in err, err
+        (tmp_path / "moi").mkdir()
+        rc2, ra2 = self._chay(inv, tmp_path / "moi", monkeypatch, datetime.date(2026, 12, 2), self._NGAY)
+        assert rc2 == 0
+        assert ra.read_bytes() == ra2.read_bytes(), "cảnh báo theo ngày làm đổi ma trận"
+
+    @pytest.mark.parametrize(
+        "ngay",
+        [None, "2026-13-45", "16/12/2026", "20261216", "", 20261216, "2026-12-02 "],
+        ids=["thieu-khoa", "thang-ngay-vo-ly", "dang-dd-mm-yyyy", "dang-lien-khong-gach", "chuoi-rong", "so-nguyen", "thua-khoang-trang"],
+    )
+    def test_khong_co_ngay_hop_le_thi_khong_canh_bao_theo_ngay(self, inv, tmp_path, monkeypatch, capsys, ngay):
+        """Không đoán tuổi của bảng khi không có ngày dùng được: không cảnh báo theo ngày, vẫn thoát 0."""
+        rc, _ = self._chay(inv, tmp_path, monkeypatch, datetime.date(2030, 1, 1), ngay)
+        assert rc == 0
+        assert "bang trong so do ngay" not in capsys.readouterr().err
+
+    @pytest.mark.parametrize(
+        ("ngay", "hom_nay", "mong"),
+        [
+            ("2026-12-02", datetime.date(2026, 12, 16), 14),
+            ("2026-12-16", datetime.date(2026, 12, 16), 0),
+            ("2026-12-17", datetime.date(2026, 12, 16), -1),
+            ("2024-02-28", datetime.date(2024, 3, 1), 2),  # năm nhuận
+            (None, datetime.date(2026, 12, 16), None),
+            ("2026-02-30", datetime.date(2026, 12, 16), None),
+        ],
+        ids=["14", "0", "tuong-lai", "nam-nhuan", "thieu", "ngay-khong-ton-tai"],
+    )
+    def test_ham_thuan_tuoi_bang_ngay(self, inv, ngay, hom_nay, mong):
+        nguon = {} if ngay is None else {"ngay": ngay}
+        assert inv.tuoi_bang_ngay(nguon, hom_nay) == mong
 
 
 # ---------------------------------------------------------------------------
