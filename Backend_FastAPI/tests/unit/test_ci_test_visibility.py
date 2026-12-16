@@ -1236,12 +1236,20 @@ HOP_DONG_PHAN_VUNG = "tier2-rbac-security-v1"
 #: Cập nhật 29-11-2026 (nợ 60): `Tier 2a` chẻ thành `2a` + `2d` ⇒ từ HAI nhãn
 #: `{"a", "c"}` thành BA nhãn `["a", "c", "d"]`. Nhãn `d`, KHÔNG phải `b`: `Tier 2b`
 #: là lát xuất tệp, không thuộc hợp đồng này.
-PHAN_VUNG_CAN_TIER2 = ["a", "c", "d"]
+#: Cập nhật 16-12-2026 (nợ 75): `Tier 2c` chẻ thành `2c` + `2e` (tệp `test_az_phan_quyen.py`
+#: sang lát `2e`) ⇒ từ BA nhãn thành BỐN nhãn `["a", "c", "d", "e"]`. Lại KHÔNG phải `b`.
+PHAN_VUNG_CAN_TIER2 = ["a", "c", "d", "e"]
 
-#: SHA-256 của HỢP các lát Tier 2 (2a ∪ 2c ∪ 2d), băm trên **tập đã sắp xếp**:
-#:     json.dumps(sorted(set(2a) | set(2c) | set(2d)), separators=(",", ":"))
+#: Tệp test nặng nhất của họ Tier 2 (55% lát 2c cũ) và nhãn lát DUY NHẤT được chứa nó từ nợ 75.
+#: Ghim ý đồ CHI PHÍ của lần chẻ: các ca phân hoạch khác không thấy "az ở lại 2c còn 2e chứa
+#: tệp khác" (digest xanh, nhãn đủ, không rỗng, không giao).
+TEP_AZ_PHAN_QUYEN = "tests/security/test_az_phan_quyen.py"
+NHAN_LEG_AZ_PHAN_QUYEN = "e"
+
+#: SHA-256 của HỢP các lát Tier 2 (2a ∪ 2c ∪ 2d ∪ 2e), băm trên **tập đã sắp xếp**:
+#:     json.dumps(sorted(set(2a) | set(2c) | set(2d) | set(2e)), separators=(",", ":"))
 #: Vì băm trên HỢP chứ không trên từng lát, chuyển một selector giữa các lát
-#: (2a↔2c↔2d, mọi chiều) KHÔNG đổi digest — cân lại tải là việc thường, không nên
+#: (2a↔2c↔2d↔2e, mọi chiều) KHÔNG đổi digest — cân lại tải là việc thường, không nên
 #: bắt sửa hằng số. Nhưng bỏ / thêm / thay một selector thì đổi, và đó đúng là thứ
 #: cần đỏ.
 #: Cập nhật 08-09-2026 (Batch 15 lô 3): Tier 2c nhận thêm bốn selector —
@@ -1302,6 +1310,9 @@ PHAN_VUNG_CAN_TIER2 = ["a", "c", "d"]
 #: trần 75 phút — số đo ở chú thích trên `Tier 5n` trong workflow). BỎ selector khỏi Tier 2 (69 → 68) ⇒ digest về lại
 #: đúng giá trị của main; giá trị cũ là `eda96cdb14803b997b969aaca8790c6f8125e0a78e8768fcbc5dec63729a4e59`. Tệp KHÔNG
 #: rời cổng PR: nó vẫn ở đúng một lát (5n).
+#: Cập nhật 16-12-2026 (nợ 75): `tests/security/test_az_phan_quyen.py` CHUYỂN từ Tier 2c sang lát mới `Tier 2e` (2c đo tới
+#: 70,3 phút, az chiếm 55%). Chỉ CHUYỂN, không bỏ / thêm / thay selector nào (68 trước và sau) ⇒ digest KHÔNG ĐỔI — hằng số
+#: đứng nguyên là bằng chứng lượt chẻ không làm rơi tệp nào. Số đo: khối "16-12-2026 — NỢ 75" trong `backend-test.yml`.
 SHA_HOP_SELECTOR_TIER2 = (
     "82e07a472365eebb16c7c0dcd12bde2e18da9bb41cdb23214ed9a58190751d7b"
 )
@@ -1637,7 +1648,7 @@ class TestYamlThoQuaLoaderNghiemNgat:
 
 
 class TestPhanVungTier2TheoSieuDuLieu:
-    """Hợp đồng phân hoạch `tier2-rbac-security-v1` — BA lát `a` / `c` / `d`.
+    """Hợp đồng phân hoạch `tier2-rbac-security-v1` — BỐN lát `a` / `c` / `d` / `e`.
 
     Tìm các lát bằng SIÊU DỮ LIỆU, không bằng tên hiển thị. Tên hiển thị là văn
     bản cho người đọc log — đổi chữ trong đó là việc thường. Ghim phép kiểm vào
@@ -1654,11 +1665,17 @@ class TestPhanVungTier2TheoSieuDuLieu:
     kiểm giao nhau vào CHUNG ca digest (hai bất biến một ca); ca digest tự nó không
     thấy một selector nằm ở HAI lát vì băm trên HỢP đã sắp xếp nuốt trùng lặp.
 
-    ⚠️ Phân công CÓ CHỦ Ý: ba ca cuối (không rỗng, giao rỗng, digest) đều
+    ⚠️ Phân công CÓ CHỦ Ý: ba ca (không rỗng, giao rỗng, digest) đều
     **vacuous nếu `legs` rỗng** — tập rỗng thoả mọi lượng từ phổ quát. Tính
-    KHÔNG-RỖNG của hợp đồng do `test_dung_ba_leg_mang_hop_dong` gác, và chỉ nó.
+    KHÔNG-RỖNG của hợp đồng do `test_dung_bon_leg_mang_hop_dong` gác, và chỉ nó.
     Đừng gỡ ca ấy vì "nó chỉ đếm": gỡ nó là ba ca kia im lặng biến thành vô
     nghĩa mà vẫn xanh.
+
+    Chia lần ba 16-12-2026 (nợ 75): lát `Tier 2c` đo 53,9' · 66,5' · 70,3' cùng nội dung (702 ca) rồi bị HUỶ ở
+    trần 75' hai lần, `test_az_phan_quyen.py` một mình 55% lát ⇒ tệp ấy sang lát `2e`. Lớp này đổi từ BA lát sang
+    BỐN lát (`test_dung_bon_leg_mang_hop_dong`, `test_partition_part_dung_a_c_d_e`) và thêm MỘT ca ghim ý đồ chi phí
+    (`test_az_chi_o_leg_e`) — các ca phân hoạch khác không phân biệt được "az ở 2e" với "az ở 2c còn 2e chứa tệp
+    khác" (digest xanh vì hợp không đổi; nhãn đủ; không rỗng; không giao).
     """
 
     def _legs(self, cac_leg):
@@ -1674,24 +1691,25 @@ class TestPhanVungTier2TheoSieuDuLieu:
         return [(str(l.get("partition_part", "")), str(l.get("tests", "")).split())
                 for l in self._legs(cac_leg)]
 
-    def test_dung_ba_leg_mang_hop_dong(self, cac_leg):
-        """Bất biến 1: đúng BA leg mang hợp đồng — không hai, không bốn.
+    def test_dung_bon_leg_mang_hop_dong(self, cac_leg):
+        """Bất biến 1: đúng BỐN leg mang hợp đồng — không ba, không năm.
 
-        Ca này cũng là thứ DUY NHẤT chặn `legs` rỗng cho ba ca cuối lớp.
+        Ca này cũng là thứ DUY NHẤT chặn `legs` rỗng cho ba ca (không rỗng, giao rỗng, digest) của lớp.
         """
         legs = self._legs(cac_leg)
         can = len(PHAN_VUNG_CAN_TIER2)
         assert len(legs) == can, (
             "phải có ĐÚNG %d leg mang `partition_contract: %s`, thấy %d — gỡ "
-            "khỏi một lát, hoặc gắn cho lát thứ tư, đều làm hợp đồng phân "
+            "khỏi một lát, hoặc gắn cho lát thứ năm, đều làm hợp đồng phân "
             "hoạch mất nghĩa." % (can, HOP_DONG_PHAN_VUNG, len(legs)))
 
-    def test_partition_part_dung_a_c_d(self, cac_leg):
-        """Bất biến 2: nhãn phân vùng là đúng DANH SÁCH ['a', 'c', 'd'].
+    def test_partition_part_dung_a_c_d_e(self, cac_leg):
+        """Bất biến 2: nhãn phân vùng là đúng DANH SÁCH ['a', 'c', 'd', 'e'].
 
         So DANH SÁCH đã sắp xếp, **không** so TẬP: hai leg cùng nhãn `c` cho tập
-        `{'a','c'}` — một lát bị nhân đôi (chạy hai lần, tốn gấp đôi) và một lát
-        biến mất khỏi cổng, mà phép so tập không thấy.
+        `{'a','c','d'}` (nhãn `e` quên đổi khi chép lát) — một lát bị nhân đôi
+        (chạy hai lần, tốn gấp đôi) và một lát biến mất khỏi cổng, mà phép so
+        tập không thấy.
         """
         phan = sorted(str(l.get("partition_part", "")) for l in self._legs(cac_leg))
         assert phan == PHAN_VUNG_CAN_TIER2, (
@@ -1733,7 +1751,7 @@ class TestPhanVungTier2TheoSieuDuLieu:
     def test_hop_cac_phan_dung_digest(self, cac_leg):
         """Bất biến 5: HỢP các lát khớp digest đã ghim.
 
-        Digest băm trên HỢP đã sắp xếp ⇒ chuyển selector giữa 2a/2c/2d KHÔNG đổi
+        Digest băm trên HỢP đã sắp xếp ⇒ chuyển selector giữa 2a/2c/2d/2e KHÔNG đổi
         (cân tải là việc thường); bỏ/thêm/thay một selector thì đổi.
 
         Sinh lại khi cố ý đổi tập selector Tier 2:
@@ -1761,9 +1779,28 @@ class TestPhanVungTier2TheoSieuDuLieu:
         bam = _digest_hop(hop)
         assert bam == SHA_HOP_SELECTOR_TIER2, (
             "tập selector Tier 2 đã đổi: digest %s, cần %s (%d selector). "
-            "Bỏ/thêm/thay một selector là đổi; chuyển giữa 2a, 2c và 2d thì "
+            "Bỏ/thêm/thay một selector là đổi; chuyển giữa 2a, 2c, 2d và 2e thì "
             "KHÔNG. Sinh lại hằng số KHÔNG phải cách hợp lệ để gỡ một tệp khỏi "
             "cổng." % (bam, SHA_HOP_SELECTOR_TIER2, len(hop)))
+
+    def test_az_chi_o_leg_e(self, cac_leg):
+        """Bất biến 6: `test_az_phan_quyen.py` ở ĐÚNG lát `e` — thuộc `e` và KHÔNG thuộc `c` (nợ 75).
+
+        Ghim ý đồ CHI PHÍ của lần chẻ 16-12-2026: az một mình 55% lát 2c cũ (38,4' trên 70,3'). Các ca còn lại của
+        lớp KHÔNG thấy lỗi "đẩy nhầm tệp": đưa tệp phí sang `e` và để az ở `c` vẫn cho hợp không đổi (digest xanh),
+        đủ nhãn, không lát rỗng, không giao — đúng một ca này đỏ. Cũng đỏ khi az bị gỡ khỏi `e` (về `c`, hay sang lát
+        khác như `a`/`d`) để lần dọn sau âm thầm gộp lại. Hai lát cùng chứa az (ra `['c', 'e']`) cũng đỏ ở đây, dù
+        `test_cac_phan_giao_rong` đã bắt trước.
+
+        Tìm lát bằng SIÊU DỮ LIỆU `partition_part` (qua `_theo_phan`), KHÔNG bằng tên hiển thị `Tier 2e — …`. Đòi
+        selector WHOLE-FILE: `…az_phan_quyen.py::TestX` (chỉ một lớp của 174 ca) không khớp ⇒ đỏ chứ không lặng lẽ
+        bỏ phần lớn ca. Không vacuous khi `legs` rỗng: danh sách `[]` ≠ `['e']`.
+        """
+        o_nhan = [nhan for nhan, sel in self._theo_phan(cac_leg) if TEP_AZ_PHAN_QUYEN in sel]
+        assert o_nhan == [NHAN_LEG_AZ_PHAN_QUYEN], (
+            "%s phải là selector WHOLE-FILE ở ĐÚNG MỘT lát Tier 2 và lát đó phải mang `partition_part: %s`; "
+            "thấy ở các lát mang nhãn %r. az một mình ~55%% lát 2c cũ: ở lại `c` hay về `a`/`d` là kéo cổng PR "
+            "trở lại ~70 phút." % (TEP_AZ_PHAN_QUYEN, NHAN_LEG_AZ_PHAN_QUYEN, o_nhan))
 
 
 class TestPhanVungTier4TheoSieuDuLieu:
