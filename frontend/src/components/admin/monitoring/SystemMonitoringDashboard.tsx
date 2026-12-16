@@ -462,7 +462,7 @@ export function SystemMonitoringDashboard() {
           <Card>
             <CardHeader>
               <CardTitle>Socket.IO Connections</CardTitle>
-              <CardDescription>Active WebSocket connections</CardDescription>
+              <CardDescription>Connections on the worker that answered this request</CardDescription>
             </CardHeader>
             <CardContent>
               {socketLoading ? (
