@@ -547,6 +547,101 @@ curl -s -o /dev/null -w 'POST payments   -> %{http_code}\n' -X POST "https://$DO
 
 Cặp 200 ↔ 503 này có ca chạy thật trong `tests-e2e/nginx-packaging/` (mục "Cần gạt đóng băng"), chạy trên stack cô lập nên diễn tập được mà không đụng prod.
 
+### 6.1c. Khoá nginx–máy chủ của kết nối tức thời (`SOCKET_PROXY_KEY`, gói S-IP)
+
+**Nó là gì.** Một dòng `SOCKET_PROXY_KEY=<khoá>` trong `/opt/qlts/.env.production`. nginx gửi khoá ở
+`location /socket.io/` (header `X-QLTS-Proxy-Key`, cùng `X-Real-IP $remote_addr`); backend chỉ tin địa chỉ người
+dùng của lượt bắt tay socket khi khoá khớp (`Backend_FastAPI/app/core/client_ip.py`). Thiếu / sai khoá ⇒ mọi kết nối
+dùng chung MỘT bộ đếm giới hạn (`socket_rate_limit:untrusted-proxy`) — không ai tự chọn được bộ đếm, nhưng giới hạn
+theo người dùng mất tác dụng. HTTP KHÔNG đòi khoá (đường HTTP giữ nguyên).
+
+**Luật.** ≥ 64 ký tự hex thường `[0-9a-f]`, không ký tự nào khác (không dấu cách thừa). Backend (validator `Settings`)
+và nginx (guard `nginx/docker-entrypoint.d/10-qlts-kiem-bien.sh` mục 4) dùng CÙNG luật. Ai đọc: backend qua `env_file`;
+nginx qua `x-nginx-env` của `docker-compose.yml`. Cả hai chỉ đọc lúc container được TẠO.
+
+**Thiếu khoá ở production (owner chọn phương án A):** `deploy.sh` Step 4b (preflight, ảnh mới, TRƯỚC `pg_dump`) DỪNG
+và chỉ in tên biến; nginx mới TỪ CHỐI khởi động ⇒ `nginx-apply.sh` dừng, container đang phục vụ vẫn chạy. Backend đang
+chạy thì KHÔNG bao giờ từ chối khởi động vì thiếu khoá.
+
+**CẤM in khoá — ở mọi bước:** không `cat` / `grep` ra dòng khoá, không `set -x`, không `printenv`, không `docker compose
+… config` không cờ (in cấu hình đã nội suy = giải mật), không đọc `.Config.Env` của `docker inspect`, không in độ dài.
+Chỉ in SỐ: số dòng, đúng / sai định dạng.
+
+**GO-K — ghi khoá lần đầu** (owner GO RIÊNG, TRƯỚC đợt phát hành có gói S-IP; agent không tự chạy). Không tạo lại
+container nào ở bước này: container đang chạy không đọc lại env, ảnh cũ bỏ qua biến lạ.
+
+```bash
+set -euo pipefail; cd /opt/qlts; umask 077
+awk -F= '$1=="SOCKET_PROXY_KEY"{n++} END{print "so_dong_truoc=" n+0}' .env.production
+# so_dong_truoc PHẢI = 0; khác 0 ⇒ DỪNG, đi đường "Xoay khoá" bên dưới.
+B=".env.production.bak-$(date -u +%Y%m%dT%H%M%SZ)"; cp -p .env.production "$B"
+cmp -s .env.production "$B" && echo "sao_luu_khop=1" || { echo "sao_luu_khop=0"; exit 1; }
+[ -z "$(tail -c1 .env.production)" ] || printf '\n' >> .env.production
+printf 'SOCKET_PROXY_KEY=%s\n' "$(openssl rand -hex 32)" >> .env.production
+awk -F= '$1=="SOCKET_PROXY_KEY"{n++; ok=($2 ~ /^[0-9a-f]+$/ && length($2) >= 64)} END{print "so_dong_sau=" n+0; print "dinh_dang_dung=" ok+0}' .env.production
+stat -c 'quyen_tep=%a' .env.production
+```
+
+- Hợp lệ ⇔ `so_dong_truoc=0`, `sao_luu_khop=1`, `so_dong_sau=1`, `dinh_dang_dung=1`, `quyen_tep` bằng trước khi ghi.
+- Khoá sinh BÊN TRONG thay thế lệnh nối thẳng vào `printf` (lệnh dựng sẵn của bash) ⇒ giá trị không thành tham số tiến
+  trình, không vào lịch sử shell. Bản sao lưu chứa bí mật như tệp gốc; xoá nó là GO riêng.
+
+**Phát hành — MỘT đợt** (backend + nginx cùng lúc): GO-K → GO deploy (`deploy.sh` qua `deploy.yml` như mọi lần; Step 4b
+kiểm định dạng và sự có mặt của khoá trên ảnh mới; Step 8 dựng lại backend; Step 8b `nginx-apply.sh` dựng candidate CÓ
+khoá, đo, rồi mới thay) → GO hậu kiểm (bên dưới). Quãng Step 8 → 8b: backend mới + nginx cũ ⇒ bộ đếm chung + cảnh báo
+`socket.proxy_proof_untrusted` lý do `missing` — đúng dự đoán; hậu kiểm tính từ SAU Step 8b.
+
+**Lùi.** Mọi thứ tự lùi đều an toàn (không tổ hợp nginx cũ / mới × backend cũ / mới nào để người dùng tự chọn bộ đếm):
+lùi ứng dụng theo §8.1, lùi nginx theo §8.1 Step 5b, không điều cấm trình tự nào. Khoá ở lại `.env.production` sau khi
+lùi: vô hại (ảnh cũ bỏ qua biến lạ, nginx cũ không dùng nó).
+
+**Xoay khoá** (khi nghi lộ, hoặc khi owner muốn; mỗi bước một GO):
+
+1. Sao lưu như GO-K (`cp -p` + `cmp`).
+2. Đọc → biến đổi → ghi tệp tạm → `mv` (không `sed -i` mù trên tệp bí mật). Khoá mới đi qua MÔI TRƯỜNG của `awk`,
+   không qua tham số (`/proc/<pid>/cmdline` ai cũng đọc được):
+
+   ```bash
+   K="$(openssl rand -hex 32)" awk -F= '$1=="SOCKET_PROXY_KEY"{print "SOCKET_PROXY_KEY=" ENVIRON["K"]; n++; next} {print} END{if (n != 1) exit 3}' .env.production > .env.production.tmp && chmod --reference=.env.production .env.production.tmp && mv .env.production.tmp .env.production
+   ```
+
+3. Kiểm số dòng / định dạng như GO-K; chạy preflight trên ảnh đang chạy:
+
+   ```bash
+   docker compose -f docker-compose.yml --env-file .env.production --profile production run --rm --no-deps --entrypoint python backend -m scripts.preflight_config
+   ```
+
+4. Ghi lại ID container backend TRƯỚC (`docker inspect -f '{{.Id}}' qlts-backend-1`), rồi chạy NGUYÊN khối "2. Áp"
+   của §6.1b (cổng cây sạch → so TAG → dựng lại backend `--no-build --no-deps` → `build nginx` → `nginx-apply.sh`) —
+   KHÔNG sửa gì trong khối ấy: đổi khoá là đổi ENV, đúng loại thay đổi khối ấy được viết cho. KHÔNG dùng lệnh "khởi
+   động lại" container (env chỉ đọc lúc TẠO).
+5. Đo ID container backend SAU: PHẢI KHÁC trước. Bằng nhau ⇒ backend chưa nạp khoá mới ⇒ DỪNG, báo owner.
+6. Quãng giữa lúc backend và nginx nhận khoá mới: khoá lệch ⇒ bộ đếm chung (như trước gói), không mở lỗ. Hậu kiểm sau
+   bước 4 hơn 60 giây. Không làm "nhận hai khoá cùng lúc": quãng lệch chỉ vài phút.
+
+**Hậu kiểm** (chỉ ĐỌC, chỉ in số / 0-1, cần GO). Sau mốc Step 8b (hoặc bước 4 xoay khoá) hơn 60 giây — TTL bộ đếm —
+đo ít nhất ba lần cách nhau:
+
+```bash
+cd /opt/qlts
+docker compose -f docker-compose.yml --env-file .env.production --profile production exec -T redis redis-cli -n 1 EXISTS socket_rate_limit:untrusted-proxy </dev/null
+#    PHẢI 0 — khác 0: có lượt bắt tay không đủ bằng chứng (khoá lệch / nginx cũ)
+docker compose -f docker-compose.yml --env-file .env.production --profile production exec -T redis redis-cli -n 1 EXISTS socket_rate_limit:127.0.0.1 </dev/null
+#    PHẢI 0 — khác 0: backend CŨ còn chạy (đếm theo địa chỉ cố định)
+docker compose -f docker-compose.yml --env-file .env.production --profile production exec -T redis redis-cli -n 1 --scan --pattern 'socket_rate_limit:*' </dev/null | wc -l
+#    PHẢI ≥ 1 trong giờ hành chính (0 lúc vắng người là bình thường; đo lại trong giờ)
+docker exec "$(docker compose -f docker-compose.yml --env-file .env.production --profile production ps -q nginx)" awk '/proxy_set_header X-QLTS-Proxy-Key "[0-9a-f]+";/{n++} END{print "nginx_dong_khoa=" n+0}' /etc/nginx/conf.d/default.conf
+#    PHẢI 1 — bản render đang phục vụ có đúng MỘT dòng khoá thật (chỉ in SỐ, không in dòng)
+```
+
+- Có kiểm soát (GO riêng): owner mở từ hai mạng ⇒ số khoá ≥ 2; từ ngoài gửi một lượt kèm `X-Real-IP: 203.0.113.77` và
+  một lượt kèm `X-Forwarded-For: 198.51.100.7` ⇒ `EXISTS` hai khoá `socket_rate_limit:<địa chỉ ấy>` đều = 0.
+- Phụ (log backend, chỉ ĐẾM): `socket.proxy_proof_untrusted` từ sau Step 8b = 0. Giới hạn: cảnh báo MỘT lần mỗi lý do
+  mỗi tiến trình — tiến trình đã cảnh báo `missing` trong quãng 8 → 8b sẽ im nếu lỗi tái diễn ⇒ số này KHÔNG đủ để kết
+  luận; bằng chứng là các dòng Redis ở trên.
+- Tắt máy con (gói S-SD, cùng đợt): đếm `socket.shutdown_cut_done` và `socket.shutdown_cut_timeout` trong log backend
+  quanh lượt dựng lại; `timeout` > 0 ⇒ báo owner (lượt cắt quá hạn, máy con thoát mà chưa rút khỏi tập).
+
 ### 6.2. Read-only allowed endpoints
 
 T0-2 middleware filter theo HTTP method, KHÔNG hard-code path list. Method matrix:

@@ -76,3 +76,22 @@ fi
 if [ ! -s "$_T" ]; then
     loi "$_T rỗng"
 fi
+
+# --- 4. SOCKET_PROXY_KEY (gói S-IP, quyết định owner W3) ------------------
+# Khoá nginx–máy chủ, render vào `location /socket.io/`; backend chỉ tin
+# X-Real-IP của lượt bắt tay socket khi khoá khớp. Thiếu khoá ⇒ TỪ CHỐI khởi
+# động (phương án A): `nginx-apply.sh` dừng, container đang phục vụ (last-good)
+# VẪN CHẠY — thay vì render rỗng và "đã sửa" mà thật ra chưa.
+# Chỉ kiểm khi template SẮP render có dùng biến này: container bootstrap
+# (templates-bootstrap) không dùng.
+# Luật CÙNG với validator Settings của backend (≥ 64 ký tự hex thường), khoá
+# bằng nhau bởi K-EQ trong tests/unit/test_nginx_template_packaging.py.
+# KHÔNG BAO GIỜ in giá trị hay độ dài: log của container đi vào
+# `nginx-apply.sh` `_nhat_ky` khi hỏng (khoá N-6b, N-7).
+if grep -q 'SOCKET_PROXY_KEY' "$_T"; then
+    case "${SOCKET_PROXY_KEY:-}" in
+        "") loi "SOCKET_PROXY_KEY rỗng" "Sinh trên VPS: openssl rand -hex 32 (xem RUNBOOK)." ;;
+        *[!0-9a-f]*) loi "SOCKET_PROXY_KEY sai định dạng (chỉ nhận hex thường)" ;;
+    esac
+    [ "${#SOCKET_PROXY_KEY}" -ge 64 ] || loi "SOCKET_PROXY_KEY quá ngắn (cần ít nhất 64 ký tự hex)"
+fi

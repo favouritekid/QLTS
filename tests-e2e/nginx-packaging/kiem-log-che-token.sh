@@ -65,9 +65,14 @@ server { listen 127.0.0.1:8000; access_log off; error_log /dev/null; if ($reques
 server { listen 127.0.0.1:3000; access_log off; error_log /dev/null; if ($request_uri ~ GIAN17LOI) { return 444; } location / { return 200 "stub-frontend\n"; } }
 EOF
 
+# S-IP: template thật đòi khoá nginx–máy chủ (guard 10 mục 4). Khoá THỬ sinh tại chỗ, dùng một lần, không in;
+# đi qua MÔI TRƯỜNG (`-e TÊN` không giá trị) chứ không qua tham số của docker run.
+_KHOA_THU="$(openssl rand -hex 32 2>/dev/null || od -An -tx1 -N32 /dev/urandom | tr -d ' \n')"
+[ "${#_KHOA_THU}" -eq 64 ] || ha_tang "không sinh được khoá thử"
+export SOCKET_PROXY_KEY="$_KHOA_THU"
 docker run -d --name "$CT" \
     --add-host backend:127.0.0.1 --add-host frontend:127.0.0.1 \
-    -e DOMAIN="$D" -e NGINX_ADMISSION_FROZEN=false \
+    -e DOMAIN="$D" -e NGINX_ADMISSION_FROZEN=false -e SOCKET_PROXY_KEY \
     -v "$(win "$WORK/le"):/etc/letsencrypt:ro" \
     -v "$(win "$WORK/zz-v6-stub.conf"):/etc/nginx/conf.d/zz-v6-stub.conf:ro" \
     "$TAG" >/dev/null || ha_tang "docker run hỏng"

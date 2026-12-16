@@ -231,7 +231,7 @@ class Settings(BaseSettings):
     SOCKET_MAX_CONN_PER_MINUTE: int = Field(
         default=60, validation_alias="SOCKET_MAX_CONN_PER_MINUTE"
     )  # Max WebSocket connections per minute per IP
-    # -- S-IP (owner W3, 16-12-2026): mã bí mật nginx–máy chủ cho đường kết nối tức thời --
+    # -- S-IP (quyết định owner W3): mã bí mật nginx–máy chủ cho đường kết nối tức thời --
     # nginx ``location /socket.io/`` gửi nó trong header ``X-QLTS-Proxy-Key``; socket CHỈ tin ``X-Real-IP`` khi khoá
     # khớp (``app/core/client_ip.py``). Rỗng = chưa cấu hình ⇒ mọi lượt bắt tay dùng chung MỘT bộ đếm cố định (backend
     # VẪN khởi động; production thiếu khoá thì preflight Step 4b chặn phát hành). Có giá trị thì phải là ≥ 64 ký tự hex
