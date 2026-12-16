@@ -2027,7 +2027,7 @@ def test_p3_preflight_dung_module_che_khong_side_effect() -> None:
 _CANARY = "canary-cau-hinh-khong-duoc-log"
 
 
-def _chay_preflight(*lenh: str, them_env: dict | None = None):
+def _chay_preflight(*lenh: str, them_env: dict | None = None, bo_env: tuple = ()):
     """Chạy preflight bằng chính interpreter đang chạy test, cwd = Backend_FastAPI.
 
     Lấy thư mục từ vị trí CHÍNH TỆP TEST chứ không từ ``_tim_goc()``: production
@@ -2035,9 +2035,14 @@ def _chay_preflight(*lenh: str, them_env: dict | None = None):
     thể được mount ở chỗ khác (thậm chí chỉ-đọc) — khi ấy ``import app.config``
     chết vì ``os.makedirs`` thư mục upload chứ không vì cấu hình, và ca kiểm đỏ
     vì lý do môi trường.
+
+    ``bo_env``: tên biến GỠ khỏi môi trường tiến trình con (K4: dòng ``APP_ENV``
+    thiếu hẳn trong ``.env.production``, không phải đặt rỗng).
     """
     thu_muc = Path(__file__).resolve().parents[2]
     moi_truong = {**os.environ, **(them_env or {})}
+    for ten in bo_env:
+        moi_truong.pop(ten, None)
     # Bỏ PYTHONPATH của môi trường test: nếu nó tình cờ chứa thư mục app thì ca
     # kiểm ngược (đường tệp phải hỏng) sẽ xanh oan.
     moi_truong.pop("PYTHONPATH", None)
@@ -2051,13 +2056,45 @@ def _chay_preflight(*lenh: str, them_env: dict | None = None):
     )
 
 
+def _env_production_hop_le() -> dict:
+    """Môi trường PRODUCTION hợp lệ tối thiểu cho tiến trình con preflight — đủ để ``Settings`` dựng được VÀ
+    ``_validate_production_secrets()`` (config.py) qua, với ``SOCKET_PROXY_KEY`` hợp lệ.
+
+    K4 (Codex rà mã S-SD + S-IP lượt 1, 17-12-2026): preflight nay đòi ``APP_ENV == "production"``, nên cấu hình
+    HỢP LỆ của Step 4b là cấu hình production — môi trường test (``APP_ENV=test``) phải ĐỎ. Mọi bí mật SINH lúc chạy
+    (``secrets`` / ``Fernet``), dạng hex nên không thể chứa chuỗi giữ chỗ mà validator từ chối (``TODO``, ``CHANGE_ME``…);
+    không giá trị nào vào tên ca hay log. ``ALLOW_DOCKER_INTERNAL_NETWORK=true`` như production (Postgres / Redis cùng
+    mạng Docker) ⇒ không đòi ``sslmode`` / ``rediss://``; ``DATABASE_URL`` trỏ một máy ``.invalid`` — preflight không mở
+    kết nối CSDL nào."""
+    import secrets
+
+    from cryptography.fernet import Fernet
+
+    return {
+        "APP_ENV": "production",
+        "SOCKET_PROXY_KEY": secrets.token_hex(32),
+        "SECRET_KEY": secrets.token_hex(32),
+        "JWT_SECRET_KEY": secrets.token_hex(32),
+        "DEVICE_FINGERPRINT_SALT": secrets.token_hex(32),
+        "MFA_ENCRYPTION_KEY": Fernet.generate_key().decode(),
+        "MFA_BACKUP_CODE_PEPPER": secrets.token_hex(32),
+        "LOG_LEVEL": "INFO",
+        "FRONTEND_URL": "https://qlts-preflight.example.invalid",
+        "PUBLIC_BACKEND_URL": "https://qlts-preflight.example.invalid",
+        "DATABASE_URL": "postgresql+asyncpg://preflight:preflight@csdl-preflight.invalid:5432/qlts_preflight",
+        "ALLOW_DOCKER_INTERNAL_NETWORK": "true",
+    }
+
+
 def test_p4_preflight_chay_duoc_voi_cau_hinh_hop_le() -> None:
-    ket = _chay_preflight("-m", "scripts.preflight_config")
+    """Đối chứng DƯƠNG (K5 d): cấu hình production hợp lệ + khoá hợp lệ ⇒ rc 0 và đúng dòng ĐẠT — qua ĐƯỜNG THẬT
+    ``python -m scripts.preflight_config``. Thiếu ca này thì mọi ca đỏ của K4 xanh oan được bằng một preflight luôn đỏ."""
+    ket = _chay_preflight("-m", "scripts.preflight_config", them_env=_env_production_hop_le())
     assert ket.returncode == 0, (
         "preflight chặn một cấu hình HỢP LỆ ⇒ mọi deploy dừng ở Step 4b.\n"
         f"stdout:\n{ket.stdout[-1500:]}\nstderr:\n{ket.stderr[-1500:]}"
     )
-    assert "ĐẠT" in ket.stdout
+    assert "PREFLIGHT CẤU HÌNH: ĐẠT — APP_ENV=production" in ket.stdout, ket.stdout[-1500:]
 
 
 def test_p4_kiem_nguoc_goi_theo_duong_tep_thi_hong() -> None:
@@ -2087,11 +2124,15 @@ def test_p4_loi_cau_hinh_khong_ro_gia_tri_ra_log() -> None:
 
     Ca này chạy thật rồi soi CẢ stdout LẪN stderr — nhánh lỗi in ở cả hai chỗ
     (``config.py`` in ra stdout, preflight in ra stderr).
+
+    K4 (17-12-2026): nền là môi trường PRODUCTION hợp lệ, chỉ khác MỘT biến sai
+    kiểu — trên nền ``APP_ENV=test`` thì preflight đỏ sẵn vì luật ``APP_ENV``, và
+    khẳng định "rc ≠ 0" dưới đây mất ý nghĩa nhân quả.
     """
     ket = _chay_preflight(
         "-m",
         "scripts.preflight_config",
-        them_env={"ACCESS_TOKEN_EXPIRE_MINUTES": _CANARY},
+        them_env={**_env_production_hop_le(), "ACCESS_TOKEN_EXPIRE_MINUTES": _CANARY},
     )
     assert ket.returncode != 0, "cấu hình sai kiểu mà preflight vẫn ĐẠT"
 
@@ -2110,7 +2151,8 @@ def test_ip_u7_preflight_production_thieu_khoa_proxy_thi_dung(co_khoa, capsys, m
     """IP-15 (owner chọn A, 16-12-2026): ``preflight_config.main()`` ở production với ``SOCKET_PROXY_KEY`` rỗng ⇒ trả 1 và
     stderr nêu TÊN biến (Step 4b dừng TRƯỚC khi chạm CSDL); có khoá ⇒ 0. Gọi ``main()`` trong tiến trình với ``settings``
     giả: dựng ``Settings`` production thật ở đây sẽ đỏ vì các bí mật production khác của môi trường test, không vì khoá.
-    Khoá thử SINH lúc chạy."""
+    Khoá thử SINH lúc chạy. (Đường THẬT, production dựng trong tiến trình con: ``test_p4_preflight_chay_duoc_…`` +
+    ``test_k4_preflight_that_…`` với ``_env_production_hop_le()``.)"""
     import importlib
     import secrets
     from types import SimpleNamespace
@@ -2124,6 +2166,86 @@ def test_ip_u7_preflight_production_thieu_khoa_proxy_thi_dung(co_khoa, capsys, m
         assert rc == 0, ra.err[-600:]
     else:
         assert (rc, "SOCKET_PROXY_KEY" in ra.err) == (1, True), (rc, ra.err[-600:])
+
+
+# =============================================================================
+# K4 — preflight đòi APP_ENV ĐÚNG chuỗi "production" (Codex rà mã S-SD + S-IP lượt 1; owner chốt 17-12-2026)
+# =============================================================================
+# Bản ``7655d705``: ``.env.production`` thiếu dòng ``APP_ENV`` ⇒ ``Settings.APP_ENV`` mặc định ``development`` ⇒ preflight
+# bỏ qua phép kiểm khoá, ``_validate_production_secrets()`` tự tắt lúc nạp; deploy chỉ dừng ở Step 8b (nginx từ chối khởi
+# động) — SAU ``pg_dump`` + migration. Mỗi ca dưới đây vi phạm MỘT bất biến so với nền hợp lệ (``_env_production_hop_le()``
+# ở đường thật; ``production`` + khoá hợp lệ ở ca trong tiến trình). Đối chứng dương: ``test_p4_preflight_chay_duoc_…``.
+
+_MOC_K4_APP_ENV = "PREFLIGHT CẤU HÌNH: THẤT BẠI — APP_ENV"
+_MOC_K4_KHOA = "PREFLIGHT CẤU HÌNH: THẤT BẠI — SOCKET_PROXY_KEY"
+
+
+def _main_trong_tien_trinh(monkeypatch, capsys, app_env: str, khoa: str):
+    """Gọi ``preflight_config.main()`` với ``settings`` GIẢ — chỉ hai trường ``main()`` đọc. Trả ``(rc, stdout, stderr)``
+    của RIÊNG ``main()`` (xả đầu ra cũ trước)."""
+    import importlib
+    from types import SimpleNamespace
+
+    pf = importlib.import_module("scripts.preflight_config")
+    monkeypatch.setattr(pf, "settings", SimpleNamespace(APP_ENV=app_env, SOCKET_PROXY_KEY=khoa))
+    capsys.readouterr()
+    rc = pf.main()
+    ra = capsys.readouterr()
+    return rc, ra.out, ra.err
+
+
+def test_k4_preflight_that_thieu_dong_app_env_thi_dung() -> None:
+    """K5 (a) — ĐƯỜNG THẬT ``python -m scripts.preflight_config``: nền production hợp lệ, khoá hợp lệ, GỠ HẲN ``APP_ENV``
+    khỏi môi trường (dòng thiếu trong ``.env.production``) ⇒ ``Settings`` rơi về mặc định ⇒ thoát 1 + lý do ``APP_ENV``.
+
+    Chỉ đường thật bắt được biến thể "bỏ qua khi biến KHÔNG có trong môi trường": ca trong tiến trình luôn chạy dưới
+    ``APP_ENV=test`` của ``tests/conftest.py``."""
+    ket = _chay_preflight(
+        "-m", "scripts.preflight_config", them_env=_env_production_hop_le(), bo_env=("APP_ENV",)
+    )
+    assert (ket.returncode, _MOC_K4_APP_ENV in ket.stderr) == (1, True), (
+        f"rc={ket.returncode}\nstdout:\n{ket.stdout[-1500:]}\nstderr:\n{ket.stderr[-1500:]}"
+    )
+
+
+@pytest.mark.parametrize(
+    "app_env",
+    ["development", "Production", "production ", ""],
+    ids=["development", "viet_hoa", "dau_cach_cuoi", "rong"],
+)
+def test_k4_preflight_app_env_khac_dung_chuoi_production_thi_dung(app_env, capsys, monkeypatch) -> None:
+    """K5 (b) + so lỏng: ``APP_ENV`` KHÁC đúng chuỗi ``production`` (``development``, viết hoa, dấu cách cuối, rỗng), khoá
+    HỢP LỆ ⇒ thoát 1 + lý do ``APP_ENV``. Mọi phép kiểm production của ứng dụng so ``== "production"``, nên một giá trị
+    "gần đúng" vẫn là chế độ KHÔNG production — preflight so lỏng (``strip`` / ``lower``) là lọt."""
+    import secrets
+
+    rc, _, err = _main_trong_tien_trinh(monkeypatch, capsys, app_env, secrets.token_hex(32))
+    assert (rc, _MOC_K4_APP_ENV in err) == (1, True), (rc, err[-600:])
+
+
+def test_k4_preflight_app_env_sai_khong_in_gia_tri(capsys, monkeypatch) -> None:
+    """K4: thất bại vì ``APP_ENV`` chỉ nói "thiếu / khác production" — KHÔNG in giá trị đọc được, kể cả MỘT ĐOẠN (log
+    Deploy của kho PUBLIC; dòng ``APP_ENV=`` đặt sai có thể chứa bất cứ thứ gì). Giá trị giả SINH lúc chạy từ bảng chữ
+    ``QZXJWVK`` — chữ cố định của preflight không có hai chữ nào trong bảng ấy đứng liền nhau ⇒ soi mọi đoạn 3 ký tự mà
+    không đỏ oan. (Giới hạn: ``app/config.py`` tự in ``APP_ENV`` lúc nạp — ngoài ``main()``, có từ trước gói.)"""
+    import secrets
+
+    gia = "".join(secrets.choice("QZXJWVK") for _ in range(24))
+    rc, out, err = _main_trong_tien_trinh(monkeypatch, capsys, gia, secrets.token_hex(32))
+    assert rc == 1, f"TIỀN ĐỀ: APP_ENV lạ mà không vào nhánh thất bại (rc={rc})"
+    ca_hai = out + err
+    lo = {gia[i:i + 3] for i in range(len(gia) - 2)} & {ca_hai[i:i + 3] for i in range(len(ca_hai) - 2)}
+    assert not lo, f"giá trị APP_ENV lọt vào log Deploy ({len(lo)} đoạn 3 ký tự trùng)\n{err[-600:]}"
+
+
+def test_k4_preflight_khoa_rong_van_bao_khi_app_env_sai(capsys, monkeypatch) -> None:
+    """K4: phép kiểm ``SOCKET_PROXY_KEY`` KHÔNG phụ thuộc ``APP_ENV``. ``APP_ENV`` sai + khoá rỗng (``.env.production`` thiếu
+    CẢ HAI dòng — đúng ca Codex nêu) ⇒ stderr nêu CẢ lý do khoá, để người vận hành sửa đủ trong MỘT lượt deploy.
+
+    Mã thoát KHÔNG phân biệt được bản phá "kiểm khoá lại phụ thuộc APP_ENV" (lý do ``APP_ENV`` đã đủ làm đỏ) — chỉ dòng lý
+    do khoá phân biệt; vì vậy ca này khẳng định dòng ấy, không khẳng định mã thoát."""
+    rc, _, err = _main_trong_tien_trinh(monkeypatch, capsys, "development", "")
+    assert _MOC_K4_KHOA in err, (rc, err[-600:])
 
 
 # =============================================================================
