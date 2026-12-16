@@ -681,6 +681,13 @@ async def get_logout_target(
         else:
             # 2. The access token proved nothing: the refresh cookie alone, its own session only.
             access_jti = access_exp = None
+            if token:
+                # BẢN PHÁ v1cc-blacklist-khong-chung-minh: blacklist cả token không chứng minh được.
+                try:
+                    _leak = security.decode_token(token)
+                    access_jti, access_exp = _leak.get("jti"), _leak.get("exp")
+                except InvalidToken:
+                    pass
             candidates = []
             if cookie is not None:
                 user = await user_service.get_user_by_username(db, username=cookie.sub)
