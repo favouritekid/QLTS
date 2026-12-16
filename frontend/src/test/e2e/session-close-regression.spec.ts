@@ -1244,6 +1244,31 @@ const BACKGROUND_FILTER_PATTERN = "**/api/**";
  */
 const FILTER_CONTROL_PATH = "/settings/security";
 const FILTER_CONTROL_KEY = `GET ${LOGIN_HISTORY_PATH}`;
+/**
+ * E13 (V-4, Codex lượt 2 L4): MỘT mã lỗi RIÊNG mà bộ lọc dùng để huỷ (`route.abort`). Mã mặc định (`failed`) và các mã mạng
+ * (`connectionrefused`, `aborted`, `timedout`…) cũng làm `requestfailed` nổ — đối chứng chỉ đòi `requestfailed` thì một lỗi mạng
+ * ĐỘC LẬP (hoặc trang tự huỷ khi điều hướng) cũng làm nó đạt. `blockedbyclient` = "client chủ động chặn" (Playwright
+ * `route.abort`: "The client chose to block the request"), không đường nào khác trong ca này tự sinh ra nó.
+ */
+const FILTER_ABORT_CODE = "blockedbyclient";
+/**
+ * `errorText` Chromium báo ở `requestfailed` cho yêu cầu bị huỷ bằng `FILTER_ABORT_CODE` (project `e2e-workflow` = Desktop Chrome,
+ * `playwright.config.ts`; nightly cài `chromium`). Nguồn TRONG KHO (không đoán):
+ *  - playwright-core 1.58.0 (bản khoá ở `frontend/package-lock.json`), `lib/server/chromium/crNetworkManager.js`: `errorReasons`
+ *    đổi `"blockedbyclient"` → lý do CDP `BlockedByClient` (mỗi mã một lý do riêng); `request.failure().errorText` =
+ *    `errorText` của sự kiện CDP `Network.loadingFailed` (`_onLoadingFailed`) — chuỗi lỗi mạng của Chromium, dạng `net::ERR_<TÊN>`;
+ *  - `smoke-all-pages.spec.ts` (`NOISE_PATTERNS`): chính dự án đã biết token `ERR_BLOCKED_BY_CLIENT` (kèm tiền tố `net::ERR_`)
+ *    là thứ Chromium in cho yêu cầu bị client chặn.
+ * Khớp theo TOKEN `ERR_BLOCKED_BY_CLIENT` đứng riêng (`\b` hai đầu ⇒ không là mảnh của token dài hơn như `…_BY_RESPONSE`):
+ * `errorText` của các mã khác ở `errorReasons` KHÔNG chứa token này ⇒ không khớp. Chuỗi quan sát thật nằm ở bằng chứng
+ * `filterControlErrorTexts` — lượt CI đầu đối chiếu.
+ */
+const FILTER_ABORT_ERROR_TEXT_TOKEN = /\bERR_BLOCKED_BY_CLIENT\b/;
+
+/** `errorText` để GHI LOG (log CI công khai): chỉ mã lỗi mạng, ký tự lạ ⇒ `?`, cắt ngắn — không để URL / chuỗi tuỳ ý lọt vào. */
+function loggableErrorText(text: string): string {
+  return text.replace(/[^A-Za-z0-9_:. -]/g, "?").slice(0, 60);
+}
 
 /** Cặp tên → giá trị của header `cookie` một yêu cầu đã gửi. Giá trị chỉ dùng để băm sha8, KHÔNG in. */
 function cookieHeaderPairs(header: string): Map<string, string> {
@@ -2450,12 +2475,21 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
    * `GET /api/users/me` lúc đang huỷ vẫn 200; trang không rời `/login` hay `/session-refresh` trong 10 s). Xong phản hồi đăng
    * xuất thì GỠ bộ lọc, để phép kiểm sau đăng xuất thấy trang làm mới được (nếu phiên còn sống) hay không.
    *  - ĐỐI CHỨNG DƯƠNG (bắt buộc, vì V0b cho `abortedTotal = 0`): ngay sau khi cài bộ lọc, mở `FILTER_CONTROL_PATH` bằng
-   *    thao tác giao diện để TRANG tự gọi `FILTER_CONTROL_KEY`; trình duyệt phải báo yêu cầu ấy THẤT BẠI (`requestfailed`) ít
-   *    nhất 1 lần. Không đạt ⇒ "ĐỐI CHỨNG HỎNG" (lỗi DỰNG: bộ lọc không chặn được thứ nó phải chặn, kết luận của ca vô nghĩa).
+   *    thao tác giao diện để TRANG tự gọi `FILTER_CONTROL_KEY`. Phải chứng minh CHÍNH BỘ LỌC làm yêu cầu ấy thất bại (Codex
+   *    lượt 2 L4: chỉ đòi `requestfailed` thì một lỗi mạng độc lập cũng làm đối chứng đạt). Bộ lọc huỷ bằng MỘT mã riêng
+   *    (`FILTER_ABORT_CODE`); đạt khi CẢ HAI vế:
+   *      vế 1 (bộ lọc): bộ đếm `abortedByFilter` của khoá ≥ 1 — bộ đếm CHỈ tăng SAU khi `route.abort(…)` xong không lỗi;
+   *        `abort` ném lỗi ⇒ đếm riêng ở `abortErrorsByFilter`, không tính vào vế này, không nuốt im lặng;
+   *      vế 2 (trình duyệt): `requestfailed` của khoá có `failure().errorText` KHỚP mã của bộ lọc
+   *        (`FILTER_ABORT_ERROR_TEXT_TOKEN`) ≥ 1 — không chỉ "có thất bại nào đó".
+   *    Không đạt ⇒ "ĐỐI CHỨNG HỎNG" (lỗi DỰNG: bộ lọc không chặn được thứ nó phải chặn, kết luận của ca vô nghĩa), thông báo nói
+   *    rõ vế nào hỏng.
    *  - Bản phá V5: mẫu nuốt luôn `POST /api/auth/logout` ⇒ phản hồi đăng xuất không bao giờ về ⇒ ca đỏ ở bước 4.
-   *  - Bằng chứng: `filterAbortedTotal`, `filterAbortedKeys`, `filterFailedKeys` (khoá = phương thức + đường dẫn, không
-   *    query), `filterLogoutPassed` (số lần bộ lọc cho `POST` đăng xuất đi qua), `filterControl*`.
-   * Chỉ in sha8 / mã trạng thái / số đếm.
+   *  - Bằng chứng: `filterAbortedTotal`, `filterAbortedKeys`, `filterAbortErrorsTotal`, `filterFailedKeys`,
+   *    `filterFailedWithCodeKeys` (khoá = phương thức + đường dẫn, không query), `filterLogoutPassed` (số lần bộ lọc cho `POST`
+   *    đăng xuất đi qua), `filterAbortCode`, `filterControl*` (kể cả `filterControlErrorTexts`: chỉ mã lỗi mạng quan sát được
+   *    của khoá đối chứng). Các trường ghi cả khi ca đỏ.
+   * Chỉ in sha8 / mã trạng thái / số đếm (và mã lỗi mạng `net::ERR_…` của khoá đối chứng, đã lọc ký tự lạ — không URL).
    * Dự đoán: `09726a89` ĐỎ ở bước 5 (đăng xuất 401 ⇒ phiên sống ⇒ 200). Sau sửa S1: XANH. main: ĐỎ ở bước 5 [SUY —
    * main cũng trả 401; `force_login` chỉ xoá cookie phía trình duyệt, phiên máy chủ vẫn sống].
    */
@@ -2469,10 +2503,16 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
     page.on("response", (r) => {
       if (isCall(r.request(), "POST", REFRESH_PATH)) pageRefreshes.push({ t: Date.now(), status: r.status() });
     });
-    // V-4: bộ lọc yêu cầu nền. `abortedByFilter` = số lần bộ lọc QUYẾT huỷ; `failedInPage` = số lần trình duyệt BÁO yêu cầu
-    // thất bại (bằng chứng độc lập: một bộ lọc chỉ đếm mà không huỷ thật sẽ lộ ở đây).
+    // V-4: bộ lọc yêu cầu nền. Hai bên đếm ĐỘC LẬP nhau — đối chứng dương đòi CẢ HAI:
+    //  - `abortedByFilter`: số lần bộ lọc huỷ XONG (`await route.abort(…)` không lỗi) — chỉ tăng SAU khi abort hoàn tất;
+    //  - `abortErrorsByFilter`: số lần `route.abort(…)` ném lỗi (đếm riêng, không nuốt im lặng, không tính vào bên trên);
+    //  - `failedInPage`: mọi lần trình duyệt BÁO `requestfailed` cho yêu cầu `/api` (bất kể nguyên nhân);
+    //  - `failedWithFilterCode`: phần của `failedInPage` có `errorText` KHỚP mã huỷ của bộ lọc (`FILTER_ABORT_ERROR_TEXT_TOKEN`).
     const abortedByFilter = new Map<string, number>();
+    const abortErrorsByFilter = new Map<string, number>();
     const failedInPage = new Map<string, number>();
+    const failedWithFilterCode = new Map<string, number>();
+    const controlErrorTexts = new Set<string>();
     let logoutPassedByFilter = 0;
     const backgroundFilter = async (route: Route): Promise<void> => {
       const req = route.request();
@@ -2481,31 +2521,64 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
         await route.continue().catch(() => undefined);
         return;
       }
-      bump(abortedByFilter, requestKey(req));
-      await route.abort().catch(() => undefined);
+      const key = requestKey(req);
+      try {
+        await route.abort(FILTER_ABORT_CODE);
+        bump(abortedByFilter, key);
+      } catch {
+        bump(abortErrorsByFilter, key);
+      }
     };
     page.on("requestfailed", (r) => {
-      if (pathOf(r.url()).startsWith("/api/")) bump(failedInPage, requestKey(r));
+      if (!pathOf(r.url()).startsWith("/api/")) return;
+      const key = requestKey(r);
+      const errorText = r.failure()?.errorText ?? "";
+      bump(failedInPage, key);
+      if (FILTER_ABORT_ERROR_TEXT_TOKEN.test(errorText)) bump(failedWithFilterCode, key);
+      if (key === FILTER_CONTROL_KEY) controlErrorTexts.add(loggableErrorText(errorText));
     });
+    const recordFilterControlEvidence = (): void => {
+      ev.filterControlKey = FILTER_CONTROL_KEY;
+      ev.filterAbortCode = FILTER_ABORT_CODE;
+      ev.filterControlAborted = abortedByFilter.get(FILTER_CONTROL_KEY) ?? 0;
+      ev.filterControlAbortErrors = abortErrorsByFilter.get(FILTER_CONTROL_KEY) ?? 0;
+      ev.filterControlFailed = failedInPage.get(FILTER_CONTROL_KEY) ?? 0;
+      ev.filterControlFailedWithCode = failedWithFilterCode.get(FILTER_CONTROL_KEY) ?? 0;
+      ev.filterControlErrorTexts = Array.from(controlErrorTexts).sort();
+    };
     try {
       await test.step("X: cán bộ đăng nhập qua form", () => loginViaForm(page, x));
       await page.waitForTimeout(SETTLE_MS);
 
       await page.route(BACKGROUND_FILTER_PATTERN, backgroundFilter);
-      await test.step("E13 đối chứng dương của bộ lọc: mở Bảo mật ⇒ trang tự gọi GET login-history ⇒ bị huỷ", async () => {
-        await page.goto(FILTER_CONTROL_PATH);
-        await expect
-          .poll(() => failedInPage.get(FILTER_CONTROL_KEY) ?? 0, {
-            message:
-              `ĐỐI CHỨNG HỎNG (lỗi DỰNG, KHÔNG phải lỗi sản phẩm): mở ${FILTER_CONTROL_PATH} mà trình duyệt không báo ` +
-              `"${FILTER_CONTROL_KEY}" thất bại — bộ lọc yêu cầu nền không chặn được yêu cầu nền đã biết (đọc filterAbortedKeys / filterFailedKeys)`,
-            timeout: STEP_TIMEOUT_MS,
-          })
-          .toBeGreaterThanOrEqual(1);
+      await test.step("E13 đối chứng dương của bộ lọc: mở Bảo mật ⇒ trang tự gọi GET login-history ⇒ CHÍNH bộ lọc huỷ", async () => {
+        try {
+          await page.goto(FILTER_CONTROL_PATH);
+          // Vế 1 — BỘ LỌC: nó đã huỷ XONG đúng khoá này (không phải một lỗi mạng nào đó xảy ra cạnh nó).
+          await expect
+            .poll(() => abortedByFilter.get(FILTER_CONTROL_KEY) ?? 0, {
+              message:
+                `ĐỐI CHỨNG HỎNG (lỗi DỰNG, KHÔNG phải lỗi sản phẩm) — VẾ 1 (BỘ LỌC): mở ${FILTER_CONTROL_PATH} mà bộ lọc yêu cầu ` +
+                `nền không huỷ XONG "${FILTER_CONTROL_KEY}" lần nào (filterControlAborted = 0; filterControlAbortErrors = số lần ` +
+                `route.abort ném lỗi) — nếu trình duyệt vẫn báo thất bại thì đó là lỗi mạng ĐỘC LẬP, không phải bộ lọc`,
+              timeout: STEP_TIMEOUT_MS,
+            })
+            .toBeGreaterThanOrEqual(1);
+          // Vế 2 — TRÌNH DUYỆT: thất bại báo ra mang đúng mã của bộ lọc (không phải "có thất bại nào đó").
+          await expect
+            .poll(() => failedWithFilterCode.get(FILTER_CONTROL_KEY) ?? 0, {
+              message:
+                `ĐỐI CHỨNG HỎNG (lỗi DỰNG, KHÔNG phải lỗi sản phẩm) — VẾ 2 (TRÌNH DUYỆT): bộ lọc đã huỷ "${FILTER_CONTROL_KEY}" ` +
+                `bằng mã "${FILTER_ABORT_CODE}" nhưng trình duyệt không báo requestfailed nào có errorText khớp mã ấy ` +
+                `(filterControlFailedWithCode = 0; chuỗi quan sát được ở filterControlErrorTexts) — huỷ không thật sự có hiệu lực, ` +
+                `hoặc mã của bộ lọc không phải thứ gây ra thất bại`,
+              timeout: STEP_TIMEOUT_MS,
+            })
+            .toBeGreaterThanOrEqual(1);
+        } finally {
+          recordFilterControlEvidence();
+        }
       });
-      ev.filterControlKey = FILTER_CONTROL_KEY;
-      ev.filterControlAborted = abortedByFilter.get(FILTER_CONTROL_KEY) ?? 0;
-      ev.filterControlFailed = failedInPage.get(FILTER_CONTROL_KEY) ?? 0;
       await page.waitForTimeout(SETTLE_MS);
 
       const a0 = await jarCookie(context, "access_token", "/");
@@ -2600,7 +2673,9 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
     } finally {
       ev.filterAbortedTotal = Array.from(abortedByFilter.values()).reduce((sum, n) => sum + n, 0);
       ev.filterAbortedKeys = Object.fromEntries(abortedByFilter);
+      ev.filterAbortErrorsTotal = Array.from(abortErrorsByFilter.values()).reduce((sum, n) => sum + n, 0);
       ev.filterFailedKeys = Object.fromEntries(failedInPage);
+      ev.filterFailedWithCodeKeys = Object.fromEntries(failedWithFilterCode);
       ev.filterLogoutPassed = logoutPassedByFilter;
       await report("E13", ev, testInfo);
     }
