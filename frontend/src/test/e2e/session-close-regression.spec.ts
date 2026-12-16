@@ -208,6 +208,15 @@ function isCall(req: Request, method: string, path: string): boolean {
   return req.method() === method && pathOf(req.url()) === path;
 }
 
+/** Khoá đếm yêu cầu: phương thức + đường dẫn, KHÔNG query (không có id / mã nào lọt vào khoá). */
+function requestKey(req: Request): string {
+  return `${req.method()} ${pathOf(req.url())}`;
+}
+
+function bump(counts: Map<string, number>, key: string): void {
+  counts.set(key, (counts.get(key) ?? 0) + 1);
+}
+
 function isPath(path: string): (url: URL) => boolean {
   return (url: URL) => url.pathname === path;
 }
@@ -1224,6 +1233,17 @@ async function runSecureAccountCase(
 // ---------------------------------------------------------------------------
 
 // `JarCookie`, `cookieFields`, `refreshWithOnlyRefreshCookie`, `probeWithOnlyCookie`: ở `./helpers/safe-api`.
+
+/** E13 (V-4): mọi yêu cầu `/api` của TRANG (kể cả máy chủ khác nguồn) — bộ lọc huỷ chúng trừ `POST` đăng xuất. */
+const BACKGROUND_FILTER_PATTERN = "**/api/**";
+/**
+ * E13 (V-4) ĐỐI CHỨNG DƯƠNG của bộ lọc: trang mở bằng thao tác giao diện (`page.goto`) để TRANG tự gọi một yêu cầu nền ĐÃ BIẾT.
+ * `SecurityClient` (`useQuery(["loginHistory"])`) gọi `GET /api/security/login-history` lúc mount — E10/E11 đã dựa vào đúng
+ * yêu cầu này (`page.route` trả hàng giả cho nó). Đo V0b: trang IM LẶNG suốt 10 s (`abortedTotal = 0`) nên bộ lọc mới được
+ * chứng minh VÔ HẠI, chưa được chứng minh là CÓ CHẶN — đối chứng này lấp chỗ đó.
+ */
+const FILTER_CONTROL_PATH = "/settings/security";
+const FILTER_CONTROL_KEY = `GET ${LOGIN_HISTORY_PATH}`;
 
 /** Cặp tên → giá trị của header `cookie` một yêu cầu đã gửi. Giá trị chỉ dùng để băm sha8, KHÔNG in. */
 function cookieHeaderPairs(header: string): Map<string, string> {
@@ -2423,6 +2443,18 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
    *     tự làm mới từ bước 2 tới phản hồi đăng xuất.
    *  5. PHÉP KIỂM QUYẾT ĐỊNH: hũ RIÊNG chỉ mang `refresh_token` đã chụp ⇒ POST `/api/auth/refresh` phải 401, và không
    *     lần làm mới nào của trang sau đăng xuất được 200.
+   * V-4 (nợ việc 1, gói V lượt 2) — bộ lọc yêu cầu nền: từ lúc đăng nhập xong tới lúc nhận phản hồi đăng xuất,
+   * `page.route(BACKGROUND_FILTER_PATTERN)` HUỶ mọi yêu cầu của TRANG trừ `POST /api/auth/logout`, để không yêu cầu nền nào
+   * (làm mới phiên, đọc `/users/me`…) chen vào giữa đối chứng dương và đăng xuất rồi xoay mất cookie đã chụp. `page.route`
+   * không chặn `context.request` / hũ riêng của `safe-api` nên các lời gọi kiểm của chính ca không bị huỷ (đo V0b:
+   * `GET /api/users/me` lúc đang huỷ vẫn 200; trang không rời `/login` hay `/session-refresh` trong 10 s). Xong phản hồi đăng
+   * xuất thì GỠ bộ lọc, để phép kiểm sau đăng xuất thấy trang làm mới được (nếu phiên còn sống) hay không.
+   *  - ĐỐI CHỨNG DƯƠNG (bắt buộc, vì V0b cho `abortedTotal = 0`): ngay sau khi cài bộ lọc, mở `FILTER_CONTROL_PATH` bằng
+   *    thao tác giao diện để TRANG tự gọi `FILTER_CONTROL_KEY`; trình duyệt phải báo yêu cầu ấy THẤT BẠI (`requestfailed`) ít
+   *    nhất 1 lần. Không đạt ⇒ "ĐỐI CHỨNG HỎNG" (lỗi DỰNG: bộ lọc không chặn được thứ nó phải chặn, kết luận của ca vô nghĩa).
+   *  - Bản phá V5: mẫu nuốt luôn `POST /api/auth/logout` ⇒ phản hồi đăng xuất không bao giờ về ⇒ ca đỏ ở bước 4.
+   *  - Bằng chứng: `filterAbortedTotal`, `filterAbortedKeys`, `filterFailedKeys` (khoá = phương thức + đường dẫn, không
+   *    query), `filterLogoutPassed` (số lần bộ lọc cho `POST` đăng xuất đi qua), `filterControl*`.
    * Chỉ in sha8 / mã trạng thái / số đếm.
    * Dự đoán: `09726a89` ĐỎ ở bước 5 (đăng xuất 401 ⇒ phiên sống ⇒ 200). Sau sửa S1: XANH. main: ĐỎ ở bước 5 [SUY —
    * main cũng trả 401; `force_login` chỉ xoá cookie phía trình duyệt, phiên máy chủ vẫn sống].
@@ -2437,8 +2469,43 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
     page.on("response", (r) => {
       if (isCall(r.request(), "POST", REFRESH_PATH)) pageRefreshes.push({ t: Date.now(), status: r.status() });
     });
+    // V-4: bộ lọc yêu cầu nền. `abortedByFilter` = số lần bộ lọc QUYẾT huỷ; `failedInPage` = số lần trình duyệt BÁO yêu cầu
+    // thất bại (bằng chứng độc lập: một bộ lọc chỉ đếm mà không huỷ thật sẽ lộ ở đây).
+    const abortedByFilter = new Map<string, number>();
+    const failedInPage = new Map<string, number>();
+    let logoutPassedByFilter = 0;
+    const backgroundFilter = async (route: Route): Promise<void> => {
+      const req = route.request();
+      if (isCall(req, "POST", LOGOUT_PATH)) {
+        logoutPassedByFilter += 1;
+        await route.continue().catch(() => undefined);
+        return;
+      }
+      bump(abortedByFilter, requestKey(req));
+      await route.abort().catch(() => undefined);
+    };
+    page.on("requestfailed", (r) => {
+      if (pathOf(r.url()).startsWith("/api/")) bump(failedInPage, requestKey(r));
+    });
     try {
       await test.step("X: cán bộ đăng nhập qua form", () => loginViaForm(page, x));
+      await page.waitForTimeout(SETTLE_MS);
+
+      await page.route(BACKGROUND_FILTER_PATTERN, backgroundFilter);
+      await test.step("E13 đối chứng dương của bộ lọc: mở Bảo mật ⇒ trang tự gọi GET login-history ⇒ bị huỷ", async () => {
+        await page.goto(FILTER_CONTROL_PATH);
+        await expect
+          .poll(() => failedInPage.get(FILTER_CONTROL_KEY) ?? 0, {
+            message:
+              `ĐỐI CHỨNG HỎNG (lỗi DỰNG, KHÔNG phải lỗi sản phẩm): mở ${FILTER_CONTROL_PATH} mà trình duyệt không báo ` +
+              `"${FILTER_CONTROL_KEY}" thất bại — bộ lọc yêu cầu nền không chặn được yêu cầu nền đã biết (đọc filterAbortedKeys / filterFailedKeys)`,
+            timeout: STEP_TIMEOUT_MS,
+          })
+          .toBeGreaterThanOrEqual(1);
+      });
+      ev.filterControlKey = FILTER_CONTROL_KEY;
+      ev.filterControlAborted = abortedByFilter.get(FILTER_CONTROL_KEY) ?? 0;
+      ev.filterControlFailed = failedInPage.get(FILTER_CONTROL_KEY) ?? 0;
       await page.waitForTimeout(SETTLE_MS);
 
       const a0 = await jarCookie(context, "access_token", "/");
@@ -2486,6 +2553,8 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
       const cookieHeader = sentHeaders["cookie"];
       const logoutStatus = (await resp).status();
       const logoutAt = Date.now();
+      // V-4: phản hồi đăng xuất đã về ⇒ GỠ bộ lọc, để phép kiểm sau đăng xuất thấy trang làm mới được (200) hay không.
+      await page.unroute(BACKGROUND_FILTER_PATTERN, backgroundFilter);
       ev.logoutStatus = logoutStatus;
       ev.logoutCarriedAuthorization = sentHeaders["authorization"] !== undefined;
       if (ev.logoutCarriedAuthorization) {
@@ -2529,6 +2598,10 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
           "đăng xuất — phiên phải đã chết ở máy chủ"
       ).toEqual({ probe: 401, pageRefresh200After: 0 });
     } finally {
+      ev.filterAbortedTotal = Array.from(abortedByFilter.values()).reduce((sum, n) => sum + n, 0);
+      ev.filterAbortedKeys = Object.fromEntries(abortedByFilter);
+      ev.filterFailedKeys = Object.fromEntries(failedInPage);
+      ev.filterLogoutPassed = logoutPassedByFilter;
       await report("E13", ev, testInfo);
     }
   });
