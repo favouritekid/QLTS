@@ -11,7 +11,7 @@ ca vẫn kiểm kiểu client sau lượt làm nóng (FakeRedis cũng chuyển �
 Mỗi máy một socket giả, ghi nhận qua ``manager.connect(eio_sid, "/")`` (mã Socket.IO khác mã Engine.IO), CÙNG một người
 dùng ở cả hai máy (cùng ``user_room_*`` / ``role_*``, có phiên) để bắt cả biến thể "báo theo phòng". Gói gửi đi được GHI ở
 tầng Engine.IO (``eio.send_packet`` / ``eio.send`` của từng máy) theo mã Engine.IO. Chạy ``shutdown_local_sockets`` thật
-trên A (``sm.sio`` = A).
+trên A qua ``shutdown_socket_layer`` — đúng hàm lifespan gọi (``sm.sio`` = A).
 
 Bất biến DUY NHẤT: B nhận 0 gói trong lượt tắt của A. Hai điều kiện hợp lệ (không phải bất biến thứ hai — sửa vòng 1 3.5):
 A nhận lời báo rồi DISCONNECT cho đúng socket của nó; và kênh Redis giữa A và B THÔNG cả TRƯỚC lẫn SAU lượt tắt (đối chứng
@@ -27,7 +27,7 @@ import inspect
 import os
 import uuid
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import pytest_asyncio
@@ -155,8 +155,12 @@ async def test_sd_i1_may_a_tat_khong_cham_nguoi_dung_cua_may_b(hai_may):
     nhat_ky_a.clear()
     nhat_ky_b.clear()
 
-    with patch.object(sm, "sio", a):
-        ok = await asyncio.wait_for(sm.shutdown_local_sockets(), 15)
+    # Đi qua ĐÚNG hàm lifespan gọi (§10 — đo ở chỗ nối): ``shutdown_socket_layer`` → ``shutdown_local_sockets``. Dừng
+    # heartbeat / rút tên là việc của SD-U5 (spy), ở đây thay bằng giả để ca chỉ đo lời báo + lệnh ngắt.
+    with patch.object(sm, "sio", a), \
+            patch.object(sm, "stop_heartbeat_thread", MagicMock()), \
+            patch.object(sm, "deregister_socket_worker", AsyncMock()):
+        ok = await asyncio.wait_for(sm.shutdown_socket_layer(), 15)
     await asyncio.sleep(1.0)  # đủ lâu cho một lệnh QUA hàng đợi (nếu bản lỗi phát) tới được B
     b_nhan = list(nhat_ky_b)
 

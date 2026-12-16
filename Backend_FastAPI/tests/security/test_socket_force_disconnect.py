@@ -1503,6 +1503,9 @@ def _sio_tat(sids=SID_SIO):
     nhat_ky = []
     fake = MagicMock()
     fake.manager.get_participants.return_value = [(sid, "e-" + sid) for sid in sids]
+    # Mọi socket giả thuộc CÙNG một người dùng có phiên (như production) — để một bản lỗi "báo theo phòng người dùng"
+    # chạy tới lời gọi emit của nó (và bị ghi lại) thay vì vấp ``await`` trên MagicMock.
+    fake.get_session = AsyncMock(side_effect=lambda sid, *a, **k: {"user_id": 7, "role": "officer", "session_id": 70})
 
     async def _emit(event, data=None, **kw):
         nhat_ky.append({"loai": "emit", "event": event, "data": data, **kw})
@@ -1554,9 +1557,9 @@ async def test_sd_u1a_luot_tat_chi_bao_toi_dung_ma_socket_io_cuc_bo():
     with patch.object(sm, "sio", sio_gia):
         await sm.shutdown_local_sockets()
     bao = [x for x in nhat_ky if x["loai"] == "emit"]
-    assert len(bao) == len(SID_SIO), "HẠ TẦNG: lượt tắt không báo đủ mỗi socket một lần: %s" % nhat_ky
     sai = [x for x in bao if x.get("to") not in SID_SIO or x.get("room") is not None]
     assert sai == [], sai
+    assert len(bao) == len(SID_SIO), "HẠ TẦNG: lượt tắt không báo đủ mỗi socket một lần: %s" % nhat_ky
 
 
 @pytest.mark.asyncio
@@ -1603,7 +1606,9 @@ async def test_sd_u6_luot_tat_bao_server_shutdown_khong_bao_realtime_suspended()
     with patch.object(sm, "sio", sio_gia):
         await sm.shutdown_local_sockets()
     bao = [(x["event"], x["data"]) for x in nhat_ky if x["loai"] == "emit"]
-    assert bao == [(SU_KIEN_TAT, THAN_TAT)] * len(SID_SIO), bao
+    assert bao, "HẠ TẦNG: lượt tắt không báo gì: %s" % nhat_ky
+    sai = [b for b in bao if b != (SU_KIEN_TAT, THAN_TAT)]
+    assert sai == [], bao
 
 
 @pytest.mark.asyncio
@@ -1719,11 +1724,14 @@ def test_sd_u4a_tat_cat_socket_truoc_khi_huy_task_dung_heartbeat_rut_ten():
 
 
 def test_sd_u4b_lifespan_khong_tu_phat_hay_ngat_socket():
-    """SD-1 (dây nối): lifespan không còn ``sio.emit`` / ``sio.disconnect`` / ``eio.sockets`` trực tiếp — mọi lời báo / lệnh
-    ngắt lúc tắt đi qua ``shutdown_local_sockets`` (cục bộ, theo mã Socket.IO)."""
+    """SD-1 (dây nối): lifespan VÀ ``shutdown_socket_layer`` (phần tắt lifespan giao lại — §6: vá một nhánh còn bốn nhánh)
+    không còn ``sio.emit`` / ``sio.disconnect`` / ``eio.sockets`` trực tiếp — mọi lời báo / lệnh ngắt lúc tắt đi qua
+    ``shutdown_local_sockets`` (cục bộ, theo mã Socket.IO)."""
     ham, _ = _lifespan()
+    lop = _ham_duy_nhat(_cay_sm(), "shutdown_socket_layer")
     sai = sorted({
-        ast.unparse(n) for n in ast.walk(ham)
+        "%s: %s" % (ten, ast.unparse(n)) for ten, nut in (("lifespan", ham), ("shutdown_socket_layer", lop))
+        for n in ast.walk(nut)
         if isinstance(n, ast.Attribute) and ast.unparse(n).endswith(("sio.emit", "sio.disconnect", "eio.sockets"))
     })
     assert sai == [], sai
