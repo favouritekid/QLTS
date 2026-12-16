@@ -309,3 +309,40 @@ NGINX_DIR=<bản sao nginx/ đã đột biến> bash …/kiem-log-che-token.sh  
 $DC --profile candidate --profile bootstrap down -v --remove-orphans
 rm -rf tests-e2e/nginx-packaging/{nginx-test-certs,khong-co-https,nginx-test.env}
 ```
+
+## Đo địa chỉ kết nối tức thời (P-X)
+
+**Mục đích.** Bộ giới hạn kết nối Socket.IO (`check_rate_limit` trong
+`Backend_FastAPI/app/socket_manager.py`) đếm theo `REMOTE_ADDR`. Phép đo này trả lời
+đúng một câu: khoá đếm `socket_rate_limit:<địa chỉ>` mang địa chỉ **cố định**
+`127.0.0.1`, hay địa chỉ **client tự chọn** qua header `X-Forwarded-For`. Đo trên
+ngăn thử cô lập (`qltsngx-<run id>`) của runner GitHub, từ mã đã ghim — không chạm
+production, không chạy Docker trên máy dev.
+
+**Kích chạy.** Chỉ bằng cách đẩy một nhánh khớp `ci/do-dia-chi-socket-*` (workflow
+`.github/workflows/do-dia-chi-socket.yml`; không có `workflow_dispatch`). Nhánh phải
+là SHA ghim trong workflow cộng đúng MỘT commit chỉ thêm ba tệp đo — thừa tệp nào thì
+bước đầu báo đỏ:
+
+```bash
+git push origin ci/do-dia-chi-socket-px1
+```
+
+**Đọc kết quả.** Mở log bước "Đo P-X1" (hoặc tóm tắt của run) và đọc đúng MỘT dòng:
+
+| Dòng trong log | Ý nghĩa | Mã thoát |
+|---|---|---|
+| `ket_luan=co_dinh` | hợp lệ: mọi client chung khoá `127.0.0.1` (đếm 3, khoá `198.51.100.7` và `203.0.113.77` vắng) | 0 |
+| `ket_luan=client_chon` | hợp lệ: khoá `198.51.100.7` xuất hiện — client tự chọn được khoá đếm | 0 |
+| `ket_luan=khong_khop` | số đo hợp lệ nhưng không khớp cột nào của bảng kỳ vọng — đọc các dòng số, đừng đoán | 4 |
+| `ly_do=…` (không có `ket_luan`) | phép đo KHÔNG HỢP LỆ (`khong_co_khoa_gioi_han` rc 3; `bat_tay_hong`, `ngan_khong_dat_nginx_verify`, `redis_loi`… rc 2) | 2 hoặc 3 |
+
+Trong cùng job, bước "Đối chứng âm" dựng lại backend với `APP_ENV=development` (bộ
+giới hạn bị bỏ qua) và đòi phép đo bị từ chối với `ly_do=khong_co_khoa_gioi_han`; nếu
+nó lại ra rc 0 thì job ĐỎ — phép kiểm hợp lệ không canh được gì.
+
+**Giới hạn.** Kho PUBLIC: log chỉ có số, 0/1, mã lý do, ID ảnh và trạng thái
+container. Script không in tệp env, không đổ log container, không in địa chỉ mạng
+Docker; địa chỉ giả chỉ lấy từ dải RFC 5737. Script có hai lớp chặn (cờ
+`CHO_PHEP_DO_DIA_CHI_SOCKET=1` và project Compose `qltsngx*`) vì nó xoá khoá
+`socket_rate_limit:*` trong Redis của ngăn đích.

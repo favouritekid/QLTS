@@ -1,0 +1,468 @@
+name: Đo địa chỉ kết nối socket (P-X)
+
+# ============================================================================
+# Bước 0 của gói S-SD + S-IP (16-12-2026): đo TRÊN CI, mã ghim, ngăn thử cô lập,
+# xem bộ giới hạn kết nối Socket.IO đang đếm theo ĐỊA CHỈ NÀO. Không Docker trên
+# máy dev (máy yếu RAM), không chạm production.
+#
+#   * Kích: CHỈ `push` vào nhánh `ci/do-dia-chi-socket-*` (tệp này chưa có trên
+#     `main` nên `workflow_dispatch` không dùng được). Không workflow nào khác
+#     tự chạy khi đẩy nhánh `ci/*`.
+#   * Ghim: PIN_BACKEND / PIN_NGINX = SHA ĐỦ 40 ký tự. P-X1: cả hai = e7111d77…
+#     (mã production hôm nay). Commit kích lượt chạy = SHA ghim + MỘT commit chỉ
+#     thêm đúng ba tệp: tệp này, `tests-e2e/nginx-packaging/kiem-socket-dia-chi.sh`
+#     và mục README; thừa tệp nào ⇒ ĐỎ (mã ứng dụng đang đo đúng là mã ghim).
+#   * Ngăn: `docker-compose.yml` + override `tests-e2e/nginx-packaging/` ghép đầy
+#     đủ (profile production, tệp env, ảnh backend / frontend dựng từ mã ghim,
+#     chứng thư giả). Chứng thư + env sinh TRONG runner, không commit, không in.
+#   * Đo: `kiem-socket-dia-chi.sh` — một dòng `ket_luan=co_dinh` hoặc
+#     `ket_luan=client_chon` (cả hai đều hợp lệ). Sau phép đo chính, ĐỐI CHỨNG ÂM
+#     cùng job: dựng lại backend + nginx với APP_ENV=development (bộ giới hạn bị
+#     bỏ qua) — phép đo PHẢI bị từ chối vì "không có khoá giới hạn nào".
+#
+# Kho này PUBLIC ⇒ log chỉ in SỐ, 0/1, tên dịch vụ, ID ảnh, trạng thái container.
+# CẤM: `set -x`, in tệp env, `compose config` trần (giải mật), đổ `docker logs`
+# thô, in địa chỉ mạng Docker, `printenv`. Địa chỉ giả chỉ dải RFC 5737.
+#
+# Ràng buộc từ các guard tĩnh của kho (Backend_FastAPI/tests/unit):
+#   * khối `run:` KHÔNG nội suy biểu thức Actions (test_nightly_shard_inventory);
+#     giá trị chạy đi qua biến môi trường có sẵn của runner;
+#   * mọi lời gọi `bash <tệp>` phải có đường tĩnh, tệp phải có trong kho
+#     (test_e2e_credential_contract: bộ quét theo tệp được gọi, fail-closed);
+#   * không khoá `concurrency` nào trùng nhóm của deploy (test_deploy_ghim_sha).
+# ============================================================================
+
+on:
+  push:
+    branches:
+      - 'ci/do-dia-chi-socket-*'
+
+permissions:
+  contents: read
+
+# Theo ref. KHÔNG huỷ lượt đang chạy: lượt đo ghi biên bản kèm run id + SHA, huỷ
+# giữa chừng chỉ để lại ngăn dở; lượt sau cùng ref xếp hàng.
+concurrency:
+  group: do-dia-chi-socket-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # SHA ĐỦ 40 ký tự (bước đầu kiểm lại). P-X2 = đầu nhánh mã cho cả hai;
+  # P-X3 = backend đầu nhánh + nginx e7111d77; P-X4 / P-X5 theo bảng §3.10.
+  PIN_BACKEND: e7111d7783610a9879a9add3da3364491a3fb9a2
+  PIN_NGINX: e7111d7783610a9879a9add3da3364491a3fb9a2
+
+defaults:
+  run:
+    # Khai tường minh: không khai `shell:` thì GitHub chạy `bash -e {0}` (không
+    # pipefail). Mỗi khối vẫn tự `set -euo pipefail`.
+    shell: bash
+
+jobs:
+  do-dia-chi:
+    name: đo địa chỉ kết nối socket
+    # Ghim ảnh runner như các workflow khác của kho (ubuntu-latest đã trôi 24.04 → 26.04).
+    runs-on: ubuntu-24.04
+    # Dựng frontend Next.js ~10 phút trên runner; backend ~3; migration khởi động lần đầu vài phút.
+    timeout-minutes: 45
+
+    steps:
+      - name: Lấy mã của commit đo (đủ lịch sử để có hai SHA ghim)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Kiểm SHA ghim và phạm vi commit đo (đúng ba tệp)
+        run: |
+          set -euo pipefail
+          re_sha='^[0-9a-f]{40}$'
+          [[ "$PIN_BACKEND" =~ $re_sha ]] || { echo "::error::PIN_BACKEND không phải SHA đủ 40 ký tự"; exit 1; }
+          [[ "$PIN_NGINX" =~ $re_sha ]] || { echo "::error::PIN_NGINX không phải SHA đủ 40 ký tự"; exit 1; }
+          git cat-file -e "${PIN_BACKEND}^{commit}" || { echo "::error::không thấy commit PIN_BACKEND trong lịch sử"; exit 1; }
+          git cat-file -e "${PIN_NGINX}^{commit}" || { echo "::error::không thấy commit PIN_NGINX trong lịch sử"; exit 1; }
+          head_sha=$(git rev-parse HEAD)
+          [ "$head_sha" = "$GITHUB_SHA" ] || { echo "::error::HEAD khác commit kích lượt chạy"; exit 1; }
+          echo "commit_do=$head_sha"
+          echo "pin_backend=$PIN_BACKEND"
+          echo "pin_nginx=$PIN_NGINX"
+
+          changed=$(git diff --name-only "$PIN_BACKEND" HEAD)
+          n_changed=0
+          n_extra=0
+          while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            n_changed=$((n_changed + 1))
+            if [ "$f" != ".github/workflows/do-dia-chi-socket.yml" ] \
+              && [ "$f" != "tests-e2e/nginx-packaging/kiem-socket-dia-chi.sh" ] \
+              && [ "$f" != "tests-e2e/nginx-packaging/README.md" ]; then
+              n_extra=$((n_extra + 1))
+            fi
+          done <<< "$changed"
+          echo "tep_khac_ban_ghim=$n_changed"
+          echo "tep_thua_ngoai_ba_tep_do=$n_extra"
+          [ "$n_extra" -eq 0 ] || { echo "::error::commit đo chạm tệp ngoài ba tệp đo — mã ứng dụng đang đo không còn là mã ghim"; exit 1; }
+
+      - name: Dựng hai worktree theo SHA ghim
+        run: |
+          set -euo pipefail
+          src_be="$RUNNER_TEMP/src-be"
+          src_ngx="$RUNNER_TEMP/src-ngx"
+          git worktree add --detach "$src_be" "$PIN_BACKEND"
+          git worktree add --detach "$src_ngx" "$PIN_NGINX"
+          got_be=$(git -C "$src_be" rev-parse HEAD)
+          got_ngx=$(git -C "$src_ngx" rev-parse HEAD)
+          [ "$got_be" = "$PIN_BACKEND" ] || { echo "::error::worktree backend lệch SHA ghim"; exit 1; }
+          [ "$got_ngx" = "$PIN_NGINX" ] || { echo "::error::worktree nginx lệch SHA ghim"; exit 1; }
+          echo "src_be_sha=$got_be"
+          echo "src_ngx_sha=$got_ngx"
+          proj="qltsngx-${GITHUB_RUN_ID}"
+          {
+            echo "SRC_BE=$src_be"
+            echo "SRC_NGX=$src_ngx"
+            echo "PROJ=$proj"
+            echo "IMG_TAG=${PIN_BACKEND:0:12}"
+            echo "DC_STR=docker compose -f docker-compose.yml -f tests-e2e/nginx-packaging/docker-compose.nginx-test.yml --profile production --env-file tests-e2e/nginx-packaging/nginx-test.env -p $proj"
+          } >> "$GITHUB_ENV"
+
+      - name: Dựng ảnh backend + frontend từ mã ghim
+        run: |
+          set -euo pipefail
+          docker build --progress=plain \
+            -t "qlts-px-backend:$IMG_TAG" \
+            -f "$SRC_BE/Backend_FastAPI/Dockerfile" "$SRC_BE/Backend_FastAPI"
+          docker build --progress=plain \
+            --build-arg NEXT_PUBLIC_API_URL=http://localhost:8000 \
+            -t "qlts-px-frontend:$IMG_TAG" "$SRC_BE/frontend"
+          # ID ảnh không nhạy cảm — ghi vào biên bản.
+          docker image inspect -f '{{.Id}}' "qlts-px-backend:$IMG_TAG" "qlts-px-frontend:$IMG_TAG"
+
+      # Chứng thư giả + tệp env sinh TRONG runner (không commit, không in).
+      # APP_ENV=test là BẮT BUỘC: mặc định `development` (config.py) mà ở đó bộ giới
+      # hạn kết nối socket bị BỎ QUA hẳn (socket_manager.py: check_rate_limit) ⇒ phép
+      # đo ra 0 khoá mà không báo gì. P-X1 KHÔNG đặt SOCKET_PROXY_KEY (mã ghim chưa biết biến này).
+      - name: Sinh chứng thư giả và tệp env (không in)
+        run: |
+          set -euo pipefail
+          cd "$SRC_NGX" || exit 1
+          d="nginx-test.local"
+          dd="tests-e2e/nginx-packaging"
+          live="$dd/nginx-test-certs/live/$d"
+          mkdir -p "$live"
+          openssl req -x509 -nodes -newkey rsa:2048 -days 2 \
+            -keyout "$live/privkey.pem" -out "$live/fullchain.pem" \
+            -subj "/CN=$d" -addext "subjectAltName=DNS:$d,DNS:www.$d" 2>/dev/null
+          cp "$live/fullchain.pem" "$live/chain.pem"
+          # Khoá thử dùng một lần; nginx trong container phải đọc được.
+          chmod 0644 "$live"/*.pem
+          for pem in privkey fullchain chain; do
+            if [ ! -s "$live/$pem.pem" ]; then
+              echo "::error::chứng thư giả rỗng hoặc thiếu"
+              exit 1
+            fi
+          done
+          umask 077
+          {
+            echo "QLTS_ENV_FILE=$dd/nginx-test.env"
+            echo "POSTGRES_USER=ngxtest"
+            echo "POSTGRES_PASSWORD=$(openssl rand -hex 16)"
+            echo "POSTGRES_DB=ngxtest"
+            echo "DOMAIN=$d"
+            echo "NGINX_ADMISSION_FROZEN=false"
+            echo "ADMISSION_FROZEN=false"
+            echo "NEXT_PUBLIC_API_URL=http://localhost:8000"
+            echo "SECRET_KEY=$(openssl rand -hex 32)"
+            echo "JWT_SECRET_KEY=$(openssl rand -hex 32)"
+            echo "MAIL_USERNAME=ngx"
+            echo "MAIL_PASSWORD=ngx"
+            echo "MAIL_FROM=ngx@example.invalid"
+            echo "MAIL_SERVER=localhost"
+            echo "APP_ENV=test"
+            echo "GUNICORN_WORKERS=1"
+            echo "SOCKET_MAX_CONN_PER_MINUTE=50"
+            echo "TEST_BACKEND_IMAGE=qlts-px-backend:$IMG_TAG"
+            echo "TEST_FRONTEND_IMAGE=qlts-px-frontend:$IMG_TAG"
+          } > "$dd/nginx-test.env"
+
+          # Kiểm tệp env bằng SỐ (rc 1 của `grep -c` khi đếm 0 là kết quả, rc >= 2 mới là lỗi).
+          count_lines() {
+            local n rc=0
+            n=$(grep -c -E -e "$1" "$2") || rc=$?
+            if [ "$rc" -gt 1 ]; then
+              echo "::error::grep lỗi rc=$rc" >&2
+              return 2
+            fi
+            printf '%s\n' "$n"
+          }
+          envf="$dd/nginx-test.env"
+          [ "$(count_lines '^APP_ENV=test$' "$envf")" = "1" ] || { echo "::error::tệp env phải có đúng một dòng APP_ENV=test"; exit 1; }
+          [ "$(count_lines '^GUNICORN_WORKERS=1$' "$envf")" = "1" ] || { echo "::error::tệp env thiếu GUNICORN_WORKERS=1"; exit 1; }
+          [ "$(count_lines '^SOCKET_MAX_CONN_PER_MINUTE=50$' "$envf")" = "1" ] || { echo "::error::tệp env thiếu SOCKET_MAX_CONN_PER_MINUTE=50"; exit 1; }
+          [ "$(count_lines '^SOCKET_PROXY_KEY=' "$envf")" = "0" ] || { echo "::error::P-X1 không được đặt SOCKET_PROXY_KEY"; exit 1; }
+          echo "env_so_dong=$(awk 'END { print NR }' "$envf")"
+          echo "cert_da_sinh=1"
+
+      - name: Dựng ngăn (Compose đầy đủ) và cổng ngăn sống
+        run: |
+          set -euo pipefail
+          cd "$SRC_NGX" || exit 1
+          read -r -a DC <<< "$DC_STR"
+          export QLTS_ENV_FILE=tests-e2e/nginx-packaging/nginx-test.env
+          docker compose version --short
+
+          # `$DC config` trần = in cấu hình đã nội suy = GIẢI MẬT ⇒ CẤM; chỉ `--services` (tên dịch vụ).
+          services="$RUNNER_TEMP/dich-vu.txt"
+          "${DC[@]}" config --services > "$services"
+          count_service() {
+            local n rc=0
+            n=$(grep -c -x -F -e "$1" "$services") || rc=$?
+            if [ "$rc" -gt 1 ]; then
+              echo "::error::grep lỗi rc=$rc" >&2
+              return 2
+            fi
+            printf '%s\n' "$n"
+          }
+          [ "$(count_service certbot)" = "0" ] || { echo "::error::certbot nằm trong stack (bẫy gộp profiles)"; exit 1; }
+          [ "$(count_service nginx)" = "1" ] || { echo "::error::stack thiếu dịch vụ nginx — model Compose sai"; exit 1; }
+          echo "certbot_trong_stack=0"
+
+          # Chờ backend khoẻ, chịu `unhealthy` TẠM: lần khởi động đầu chạy alembic trên CSDL trống,
+          # có thể vượt ngân sách healthcheck (start_period 40s + 3 lần × 30s) rồi hồi lại.
+          # `up --wait` thì thoát ngay khi thấy unhealthy.
+          wait_healthy() {
+            local svc="$1" limit="$2" waited=0 cid state health
+            while [ "$waited" -lt "$limit" ]; do
+              cid=$("${DC[@]}" ps -q "$svc")
+              if [ -n "$cid" ]; then
+                state=$(docker inspect -f '{{.State.Status}}' "$cid")
+                health=$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$cid")
+                if [ "$state" = "running" ] && [ "$health" = "healthy" ]; then
+                  echo "${svc}_healthy=1 sau_${waited}s"
+                  return 0
+                fi
+                if [ "$state" = "exited" ] || [ "$state" = "dead" ]; then
+                  echo "::error::${svc} đã dừng (state=${state})"
+                  return 1
+                fi
+              fi
+              sleep 5
+              waited=$((waited + 5))
+            done
+            echo "::error::${svc} không healthy sau ${limit}s"
+            return 1
+          }
+
+          "${DC[@]}" build nginx
+          "${DC[@]}" up -d --wait --wait-timeout 300 postgres redis
+          # TƯỜNG MINH: không celery-worker / celery-beat / certbot / candidate.
+          "${DC[@]}" up -d backend
+          wait_healthy backend 900
+          "${DC[@]}" up -d --wait --wait-timeout 300 frontend
+          "${DC[@]}" up -d --wait --wait-timeout 300 nginx
+
+          # Ảnh trong container PHẢI là ảnh vừa dựng từ mã ghim (không phải ảnh kéo về / ảnh cũ).
+          for svc in backend frontend nginx; do
+            if [ "$svc" = "nginx" ]; then
+              ref="qlts-nginx:local"
+            else
+              ref="qlts-px-${svc}:${IMG_TAG}"
+            fi
+            cid=$("${DC[@]}" ps -q "$svc")
+            have=$(docker inspect -f '{{.Image}}' "$cid")
+            want=$(docker image inspect -f '{{.Id}}' "$ref")
+            if [ "$have" = "$want" ]; then
+              echo "anh_${svc}_khop=1"
+            else
+              echo "anh_${svc}_khop=0"
+              echo "::error::container ${svc} không chạy ảnh dựng từ mã ghim"
+              exit 1
+            fi
+          done
+
+          # Bẫy `development` bỏ qua bộ giới hạn: đo TRONG container, không tin tệp env.
+          app_env_is() {
+            docker exec -e EXPECT_APP_ENV="$2" "$1" \
+              python -c "import os, sys; sys.exit(0 if os.environ.get('APP_ENV') == os.environ['EXPECT_APP_ENV'] else 1)"
+          }
+          be_cid=$("${DC[@]}" ps -q backend)
+          if app_env_is "$be_cid" test; then
+            echo "backend_app_env_test=1"
+          else
+            echo "backend_app_env_test=0"
+            echo "::error::backend không chạy với APP_ENV=test — phép đo sẽ vô nghĩa"
+            exit 1
+          fi
+
+          ngx_cid=$("${DC[@]}" ps -q nginx)
+          ngx_health=$(docker inspect -f '{{.State.Health.Status}}' "$ngx_cid")
+          echo "nginx_health=$ngx_health"
+          [ "$ngx_health" = "healthy" ] || { echo "::error::nginx không healthy"; exit 1; }
+
+          # Cổng "ngăn sống" = scripts/nginx-verify.sh của mã nginx ghim, qua script đo ở chế độ
+          # verify-stack (thu đầu ra vào tệp tạm, chỉ in số — đầu ra gốc có địa chỉ mạng Docker).
+          # Script đo lấy từ commit kích lượt chạy; chép vào worktree nginx (mã ghim chưa có nó).
+          cp "$GITHUB_WORKSPACE/tests-e2e/nginx-packaging/kiem-socket-dia-chi.sh" tests-e2e/nginx-packaging/kiem-socket-dia-chi.sh
+          CHO_PHEP_DO_DIA_CHI_SOCKET=1 DC="$DC_STR" DOMAIN=nginx-test.local HTTPS_PORT=18443 \
+            bash tests-e2e/nginx-packaging/kiem-socket-dia-chi.sh verify-stack
+
+      - name: Đo P-X1 (don; mot_luot; X-Forwarded-For; X-Real-IP; dem)
+        run: |
+          set -euo pipefail
+          cd "$SRC_NGX" || exit 1
+          export QLTS_ENV_FILE=tests-e2e/nginx-packaging/nginx-test.env
+          out="$RUNNER_TEMP/px-chinh.txt"
+          rc=0
+          CHO_PHEP_DO_DIA_CHI_SOCKET=1 DC="$DC_STR" DOMAIN=nginx-test.local HTTPS_PORT=18443 \
+            bash tests-e2e/nginx-packaging/kiem-socket-dia-chi.sh measure > "$out" 2>&1 || rc=$?
+          # Đầu ra của script chỉ gồm số, 0/1, mã lý do và dòng chú thích — an toàn để in.
+          cat "$out"
+          echo "px_chinh_rc=$rc"
+          [ "$rc" -eq 0 ] || { echo "::error::phép đo chính không hợp lệ hoặc không khớp (rc=$rc) — đọc ly_do= / ket_luan= ở trên"; exit 1; }
+
+          n_kl=0
+          rc_grep=0
+          n_kl=$(grep -c -e '^ket_luan=' "$out") || rc_grep=$?
+          [ "$rc_grep" -le 1 ] || { echo "::error::grep lỗi rc=$rc_grep"; exit 1; }
+          [ "$n_kl" = "1" ] || { echo "::error::cần ĐÚNG MỘT dòng ket_luan= (thấy $n_kl)"; exit 1; }
+          kl=$(sed -n 's/^ket_luan=//p' "$out")
+          if [ "$kl" != "co_dinh" ] && [ "$kl" != "client_chon" ]; then
+            echo "::error::ket_luan=$kl không phải kết quả hợp lệ"
+            exit 1
+          fi
+          {
+            echo '### Đo địa chỉ kết nối socket (P-X1)'
+            echo '```'
+            echo "run_id=$GITHUB_RUN_ID attempt=$GITHUB_RUN_ATTEMPT"
+            echo "commit_do=$GITHUB_SHA"
+            echo "pin_backend=$PIN_BACKEND"
+            echo "pin_nginx=$PIN_NGINX"
+            cat "$out"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "KET_QUA run=$GITHUB_RUN_ID sha=$GITHUB_SHA ket_luan=$kl"
+
+      # Đối chứng ÂM của chính phép kiểm hợp lệ (b): cùng ngăn, env thứ hai CHỈ khác APP_ENV=development,
+      # dựng lại backend rồi nginx (nginx phân giải tên `backend` lúc nạp cấu hình). Phép đo PHẢI bị từ chối
+      # với lý do "không có khoá giới hạn nào" (rc 3). Ra rc 0 ⇒ job ĐỎ: phép kiểm (b) không canh được gì.
+      - name: Đối chứng âm (APP_ENV=development) — phép đo phải bị từ chối
+        run: |
+          set -euo pipefail
+          cd "$SRC_NGX" || exit 1
+          read -r -a DC <<< "$DC_STR"
+          dd="tests-e2e/nginx-packaging"
+          env_main="$dd/nginx-test.env"
+          env_dev="$dd/nginx-test-dev.env"
+          umask 077
+          sed 's/^APP_ENV=test$/APP_ENV=development/' "$env_main" > "$env_dev"
+
+          # Hai tệp phải khác nhau ĐÚNG một dòng (in SỐ, không in dòng).
+          LC_ALL=C sort "$env_main" > "$RUNNER_TEMP/env-main.sorted"
+          LC_ALL=C sort "$env_dev" > "$RUNNER_TEMP/env-dev.sorted"
+          n_diff=$(comm -3 "$RUNNER_TEMP/env-main.sorted" "$RUNNER_TEMP/env-dev.sorted" | awk 'END { print NR }')
+          rm -f "$RUNNER_TEMP/env-main.sorted" "$RUNNER_TEMP/env-dev.sorted"
+          echo "env_dong_khac=$n_diff"
+          [ "$n_diff" = "2" ] || { echo "::error::hai tệp env phải khác ĐÚNG một dòng (mỗi bên một)"; exit 1; }
+
+          export QLTS_ENV_FILE="$env_dev"
+          "${DC[@]}" up -d --wait --wait-timeout 600 --no-deps --force-recreate backend
+          "${DC[@]}" up -d --wait --wait-timeout 300 --no-deps --force-recreate nginx
+
+          # Đo TRONG container: backend vừa dựng lại thật sự chạy APP_ENV=development.
+          be_cid=$("${DC[@]}" ps -q backend)
+          if docker exec -e EXPECT_APP_ENV=development "$be_cid" \
+            python -c "import os, sys; sys.exit(0 if os.environ.get('APP_ENV') == os.environ['EXPECT_APP_ENV'] else 1)"; then
+            echo "backend_app_env_development=1"
+          else
+            echo "backend_app_env_development=0"
+            echo "::error::backend không chạy với APP_ENV=development — đối chứng âm không dựng được"
+            exit 1
+          fi
+
+          out="$RUNNER_TEMP/px-doi-chung-am.txt"
+          rc=0
+          CHO_PHEP_DO_DIA_CHI_SOCKET=1 DC="$DC_STR" DOMAIN=nginx-test.local HTTPS_PORT=18443 \
+            bash tests-e2e/nginx-packaging/kiem-socket-dia-chi.sh measure > "$out" 2>&1 || rc=$?
+          cat "$out"
+          echo "px_doi_chung_am_rc=$rc"
+
+          n_kl=0
+          n_ly_do=0
+          rc_grep=0
+          n_kl=$(grep -c -e '^ket_luan=' "$out") || rc_grep=$?
+          [ "$rc_grep" -le 1 ] || { echo "::error::grep lỗi rc=$rc_grep"; exit 1; }
+          rc_grep=0
+          n_ly_do=$(grep -c -e '^ly_do=khong_co_khoa_gioi_han$' "$out") || rc_grep=$?
+          [ "$rc_grep" -le 1 ] || { echo "::error::grep lỗi rc=$rc_grep"; exit 1; }
+          echo "doi_chung_am_ket_luan_dong=$n_kl"
+          echo "doi_chung_am_ly_do_khong_khoa=$n_ly_do"
+
+          if [ "$rc" -eq 0 ]; then
+            echo "::error::đối chứng âm ra rc 0 — phép kiểm hợp lệ (b) KHÔNG canh được bẫy development; kết quả P-X1 không đáng tin"
+            exit 1
+          fi
+          if [ "$rc" -ne 3 ] || [ "$n_ly_do" != "1" ] || [ "$n_kl" != "0" ]; then
+            echo "::error::đối chứng âm đỏ nhưng KHÔNG đúng lý do (rc=$rc) — không chứng minh được phép kiểm (b)"
+            exit 1
+          fi
+          echo "doi_chung_am=dat"
+          {
+            echo '### Đối chứng âm (APP_ENV=development)'
+            echo '```'
+            echo "rc=$rc ly_do=khong_co_khoa_gioi_han ket_luan_dong=$n_kl"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Chẩn đoán KHI LỖI: chỉ tên + trạng thái container và SỐ dòng log khớp mẫu lỗi. KHÔNG đổ `docker logs`
+      # thô (có thể chứa địa chỉ mạng, đường dẫn có token). `grep -c` đếm 0 ⇒ rc 1 là kết quả, không phải lỗi.
+      - name: Chẩn đoán khi lỗi (chỉ số liệu)
+        if: failure()
+        run: |
+          set -euo pipefail
+          proj_filter="label=com.docker.compose.project=${PROJ:-none}"
+          echo "--- container của ngăn: tên + trạng thái ---"
+          docker ps -a --filter "$proj_filter" --format '{{.Names}} {{.Status}}' || true
+          count_log() {
+            local out n rc=0
+            out=$(docker logs "$1" 2>&1) || { echo "loi_doc_log"; return 0; }
+            n=$(printf '%s\n' "$out" | grep -c -E -e "$2") || rc=$?
+            if [ "$rc" -gt 1 ]; then
+              echo "loi_grep"
+            else
+              echo "$n"
+            fi
+          }
+          names=$(docker ps -a --filter "$proj_filter" --format '{{.Names}}' || true)
+          while IFS= read -r n; do
+            [ -n "$n" ] || continue
+            echo "${n}: dong_loi=$(count_log "$n" 'Traceback|CRITICAL|ERROR|\[emerg\]')"
+          done <<< "$names"
+
+      - name: Dọn ngăn, chứng thư, tệp env, worktree
+        if: always()
+        run: |
+          set -euo pipefail
+          rc_all=0
+          if [ -n "${SRC_NGX:-}" ] && [ -n "${DC_STR:-}" ] && [ -f "${SRC_NGX:-}/tests-e2e/nginx-packaging/nginx-test.env" ]; then
+            cd "$SRC_NGX" || exit 1
+            read -r -a DC <<< "$DC_STR"
+            export QLTS_ENV_FILE=tests-e2e/nginx-packaging/nginx-test.env
+            "${DC[@]}" down -v --remove-orphans || rc_all=1
+          fi
+          # Đứng ở kho chính trước khi gỡ worktree (không gỡ chính thư mục đang đứng).
+          cd "$GITHUB_WORKSPACE" || exit 1
+          left=$(docker ps -aq --filter "label=com.docker.compose.project=${PROJ:-none}" | awk 'NF { n++ } END { print n + 0 }')
+          echo "container_con_lai=$left"
+          [ "$left" = "0" ] || rc_all=1
+          if [ -n "${SRC_NGX:-}" ] && [ -d "${SRC_NGX:-}" ]; then
+            rm -rf "${SRC_NGX:?}/tests-e2e/nginx-packaging/nginx-test-certs" \
+              "${SRC_NGX:?}/tests-e2e/nginx-packaging/nginx-test.env" \
+              "${SRC_NGX:?}/tests-e2e/nginx-packaging/nginx-test-dev.env"
+          fi
+          for wt in "${SRC_BE:-}" "${SRC_NGX:-}"; do
+            if [ -n "$wt" ] && [ -d "$wt" ]; then
+              git worktree remove --force "$wt" || rc_all=1
+            fi
+          done
+          git worktree prune
+          echo "don_dep_rc=$rc_all"
+          exit "$rc_all"
