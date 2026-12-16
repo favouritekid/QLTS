@@ -48,6 +48,7 @@
 
 import { expect, type APIRequestContext, type Cookie, type Page } from "@playwright/test";
 import { duongState, voiMaTotp } from "./totp-coordinator";
+import { guardedCall } from "./safe-api-core";
 
 export const API_URL = process.env.E2E_API_URL || "http://localhost:8000";
 
@@ -269,7 +270,15 @@ export async function loginPrincipal(
     }
 
     // Danh tính phải ĐỌC RA từ phiên, không suy từ tên đăng nhập.
-    const meResp = await ctx.get(`${API_URL}/api/users/me`);
+    // Lời gọi ĐẦU TIÊN mang cookie của principal ⇒ qua `guardedCall`: lỗi mạng của Playwright in "Call log" kèm header
+    // `cookie:` ra log CI công khai (xem `./safe-api-core`). Phần còn lại của hàm (đăng nhập đầu chưa có cookie, verify-mfa)
+    // chưa được bọc — NỢ ghi ở bàn giao việc 1 gói V.
+    const meResp = await guardedCall(`${opts.label}: GET /api/users/me sau đăng nhập`, () =>
+      ctx.get(`${API_URL}/api/users/me`)
+    ).catch(async (e: unknown) => {
+      await ctx.dispose();
+      throw e;
+    });
     if (!meResp.ok()) {
       const body = await meResp.text();
       await ctx.dispose();
@@ -365,7 +374,7 @@ export interface OfficerPick {
  * `user_count = 0`. Hai lỗi ấy làm mọi lời gọi rơi âm thầm xuống fallback.
  */
 export async function listActiveOfficers(
-  ctx: APIRequestContext
+  ctx: Pick<APIRequestContext, "get">
 ): Promise<OfficerPick[]> {
   const resp = await ctx.get(
     `${API_URL}/api/admin/users?role=officer&status=active&page_size=200`

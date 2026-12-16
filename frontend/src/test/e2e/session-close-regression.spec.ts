@@ -4,7 +4,13 @@
  * Khung đo K (15-12-2026). CÙNG một tệp, cùng byte, chạy ở hai nơi:
  *  - `ci/…-nen`  = main `0e5da846` + K  ⇒ chỉ đọc E0: PHẢI đỏ đúng lý do (xem E0/E2).
  *  - `ci/…-sua`  = nhánh việc 1 + K     ⇒ mọi ca phải xanh.
- * Tệp KHÔNG import mã ứng dụng: chỉ `@playwright/test` + `./helpers/e2e-fixtures`.
+ * Tệp KHÔNG import mã ứng dụng: chỉ `@playwright/test` + `./helpers/e2e-fixtures` + `./helpers/safe-api`.
+ *
+ * ⛔ MỌI lời gọi HTTP có mang cookie đi qua `./helpers/safe-api` (nợ việc 1, CX-1): khi một lời gọi
+ * `APIRequestContext` hỏng, Playwright in khối "Call log" kèm header `cookie:` ra log CI — mà log của kho
+ * này là CÔNG KHAI. Spec KHÔNG được tự chạm bề mặt yêu cầu: không `.request`, không `.ctx`, không dựng hũ
+ * riêng, không `fetch`, không đặt tay header cookie, không nhận fixture `request` / `playwright`. Khoá TĨNH:
+ * `Backend_FastAPI/tests/unit/test_e2e_credential_contract.py` (lớp `TestKhoaSafeApiSpecPhien`).
  *
  * Nguồn: KE-HOACH bản 2 (:627-634) ← DINH-CHINH bản 2 (E8/E9, E7 mở rộng) ← SUA vòng 1
  * (S6.1 E0, S4.3 E10/E11) ← CHOT vòng 2 (W6.4 E8b) ← DINH-CHINH-CHOT ĐC2 ← BO-SUNG B1/B2
@@ -22,14 +28,14 @@
  * ---------------------------------------------------------------------------
  * Điều kiện dựng TỪ NGOÀI ứng dụng (mỗi chỗ ghi tình huống thật tương ứng ở ca)
  * ---------------------------------------------------------------------------
- *  - "Người khác đăng nhập trên cùng trình duyệt" bằng `context.request` (CÙNG hũ cookie
- *    với các trang, KHÔNG ghi `localStorage`) ở E0/E2, E1, E4: lối duy nhất để đổi hũ mà
+ *  - "Người khác đăng nhập trên cùng trình duyệt" bằng hũ cookie của context (qua `safe-api`;
+ *    CÙNG hũ với các trang, KHÔNG ghi `localStorage`) ở E0/E2, E1, E4: lối duy nhất để đổi hũ mà
  *    không kích listener kỷ nguyên của tab A — listener ấy điều hướng tab A và làm hỏng
  *    phép đo (E0: cắt ngang điều hướng đang giữ). E4 gửi kèm đúng User-Agent của trang để
  *    máy chủ coi là CÙNG thiết bị (thu hồi phiên cũ cùng thiết bị ⇒ đẩy `force_logout`).
  *  - E0/E2 "phản hồi về muộn": `page.route` giữ yêu cầu tài liệu `/login?force_login=true`
- *    của tab A; máy chủ thật trả lời cho cookie của A qua một APIRequestContext RIÊNG (hũ
- *    riêng ⇒ Set-Cookie KHÔNG chạm hũ trình duyệt lúc hỏi); phản hồi ấy chỉ được giao cho
+ *    của tab A; máy chủ thật trả lời cho cookie của A qua một hũ RIÊNG (`replayRequestWithJar`;
+ *    hũ riêng ⇒ Set-Cookie KHÔNG chạm hũ trình duyệt lúc hỏi); phản hồi ấy chỉ được giao cho
  *    trình duyệt (`route.fulfill`) SAU khi B đăng nhập. Kèm một cookie mồi để chứng minh
  *    trình duyệt thật sự áp Set-Cookie của phản hồi giao lại (xem ca E0/E2).
  *  - Trang B tới ô đăng nhập qua `/login?reauth=true` (E6, E7): hũ còn access của A sống
@@ -71,8 +77,6 @@ import { createHash, randomBytes } from "node:crypto";
 import {
   test,
   expect,
-  type APIRequest,
-  type APIRequestContext,
   type BrowserContext,
   type Cookie,
   type Page,
@@ -80,14 +84,26 @@ import {
   type Route,
   type TestInfo,
 } from "@playwright/test";
+import { API_URL, expectOk, type Principal } from "./helpers/e2e-fixtures";
 import {
-  API_URL,
-  expectOk,
-  listActiveOfficers,
-  loginPrincipal,
-  type Principal,
-  type RequestContextFactory,
-} from "./helpers/e2e-fixtures";
+  ME_PATH,
+  REFRESH_PATH,
+  SESSIONS_PATH,
+  cookieFields,
+  probeWithOnlyCookie,
+  readInboxEvidence,
+  readMe,
+  readServerSessions,
+  refreshWithOnlyRefreshCookie,
+  replayRequestWithJar,
+  safeDelete,
+  safeGet,
+  safeListActiveOfficers,
+  safeLoginPrincipal,
+  safePost,
+  type ServerSessions,
+  type UserIdentity,
+} from "./helpers/safe-api";
 
 // ---------------------------------------------------------------------------
 // Cấu hình
@@ -126,15 +142,12 @@ function accountantAccount(): Account {
   };
 }
 
+// `ME_PATH`, `REFRESH_PATH`, `SESSIONS_PATH`: MỘT nguồn ở `./helpers/safe-api` (nơi chúng được gọi).
 const LOGIN_PATH = "/api/auth/login";
 const LOGOUT_PATH = "/api/auth/logout";
-const REFRESH_PATH = "/api/auth/refresh";
-const ME_PATH = "/api/users/me";
 const SECURE_ACCOUNT_PATH = "/api/security/secure-account";
 const LOGIN_HISTORY_PATH = "/api/security/login-history";
 const REVOKE_ALL_PATH = "/api/sessions/revoke-all";
-const SESSIONS_PATH = "/api/sessions";
-const NOTIFICATIONS_PATH = "/api/notifications";
 const SOCKET_IO_WS = /\/socket\.io\//;
 const TOAST_SELECTOR = "li[data-sonner-toast], [data-sonner-toaster] > li";
 /** Nút mở menu người dùng ở thanh bên (`NavUser.tsx`, Radix gắn `aria-haspopup="menu"`). */
@@ -295,29 +308,21 @@ function refreshJti(cookie: Cookie): string | null {
   }
 }
 
-interface ServerSessions {
-  status: number;
-  currentSessionId: number | null;
-  rows: Array<{ id: number; refreshJti: string }>;
-}
-
-/** `GET /api/sessions` bằng hũ của trình duyệt — phiên SỐNG của người đang đăng nhập (GET, không xoay gì). */
-async function readServerSessions(api: APIRequestContext): Promise<ServerSessions> {
-  const resp = await api.get(`${API_URL}${SESSIONS_PATH}`);
-  if (resp.status() !== 200) return { status: resp.status(), currentSessionId: null, rows: [] };
-  const body: unknown = await resp.json();
-  const b = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
-  const rows: Array<{ id: number; refreshJti: string }> = [];
-  for (const s of Array.isArray(b.sessions) ? b.sessions : []) {
-    if (!s || typeof s !== "object") continue;
-    const r = s as Record<string, unknown>;
-    if (typeof r.id === "number" && typeof r.refresh_jti === "string") rows.push({ id: r.id, refreshJti: r.refresh_jti });
+/**
+ * `r_jti` của access token (`auth_service.create_access_token`: `{sub, role, exp, jti, type, r_jti}`) — `jti` của
+ * refresh token cùng phiên. Cùng cách đọc và cùng luật in với `refreshJti`: chỉ phần thân, không kiểm chữ ký, không in.
+ */
+function accessTokenRefreshJti(cookie: Cookie): string | null {
+  const parts = cookie.value.split(".");
+  if (parts.length !== 3) return null;
+  try {
+    const body: unknown = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
+    if (!body || typeof body !== "object") return null;
+    const rJti = (body as Record<string, unknown>).r_jti;
+    return typeof rJti === "string" && rJti !== "" ? rJti : null;
+  } catch {
+    return null;
   }
-  return {
-    status: 200,
-    currentSessionId: typeof b.current_session_id === "number" ? b.current_session_id : null,
-    rows,
-  };
 }
 
 /** Một dòng Set-Cookie rút gọn: tên, Path, XOÁ hay GHI — KHÔNG giữ giá trị. */
@@ -396,38 +401,8 @@ async function report(id: string, ev: Evidence, testInfo: TestInfo): Promise<voi
 }
 
 // ---------------------------------------------------------------------------
-// Danh tính — đọc từ phiên, so TRONG trang, chỉ trả true/false
+// Danh tính — đọc từ phiên (`readMe` ở `./helpers/safe-api`), so TRONG trang, chỉ trả true/false
 // ---------------------------------------------------------------------------
-
-interface UserIdentity {
-  id: number;
-  username: string;
-  email: string;
-  fullName: string;
-  unitId: number | null;
-  raw: Record<string, unknown>;
-}
-
-async function readMe(api: APIRequestContext, what: string): Promise<UserIdentity> {
-  const resp = await api.get(`${API_URL}${ME_PATH}`);
-  await expectOk(resp, `${what}: GET ${ME_PATH}`, [200]);
-  const body: unknown = await resp.json();
-  if (!body || typeof body !== "object") {
-    throw new Error(`${what}: ${ME_PATH} không trả object`);
-  }
-  const b = body as Record<string, unknown>;
-  if (typeof b.id !== "number" || typeof b.username !== "string") {
-    throw new Error(`${what}: ${ME_PATH} thiếu id / username`);
-  }
-  return {
-    id: b.id,
-    username: b.username,
-    email: typeof b.email === "string" ? b.email : "",
-    fullName: typeof b.full_name === "string" ? b.full_name : "",
-    unitId: typeof b.unit_id === "number" ? b.unit_id : null,
-    raw: b,
-  };
-}
 
 /**
  * Trang đang hiện đúng người `u` không: khối người dùng ở thanh bên mang tên hiển thị
@@ -500,8 +475,8 @@ async function loginViaForm(page: Page, acc: Account, entry = "/login"): Promise
 }
 
 /**
- * Một lần đăng nhập vào CHÍNH hũ cookie của trình duyệt (`context.request` dùng chung
- * cookie với mọi trang của context), không đi qua giao diện nên không ghi `localStorage`.
+ * Một lần đăng nhập vào CHÍNH hũ cookie của trình duyệt (hũ của context, dùng chung với mọi
+ * trang của context; đi qua `safePost`), không đi qua giao diện nên không ghi `localStorage`.
  * Trả các dòng Set-Cookie của phản hồi đăng nhập (tên / Path / xoá-ghi, không giá trị):
  * E0/E2 dùng làm ĐỐI CHỨNG DƯƠNG cho kênh đọc Set-Cookie; E1, E4 bỏ qua giá trị trả.
  */
@@ -510,7 +485,7 @@ async function loginIntoJar(
   acc: Account,
   userAgent: string
 ): Promise<SetCookieVerdict[]> {
-  const resp = await context.request.post(`${API_URL}${LOGIN_PATH}`, {
+  const resp = await safePost(context, `${API_URL}${LOGIN_PATH}`, `${acc.label}: POST ${LOGIN_PATH} vào hũ của trình duyệt`, {
     form: { username: acc.username, password: acc.password },
     headers: { "User-Agent": userAgent },
   });
@@ -722,32 +697,7 @@ async function readPageFlags(page: Page, userId: number): Promise<Evidence & { g
     .catch(() => ({ loiDoc: true }));
 }
 
-/**
- * Hộp thư của người trong hũ (GET, không xoay gì): có thông báo của lead `leadId` không, và bao
- * nhiêu thông báo tạo trong 60 phút qua (hạn mức `NOTIFICATION_RATE_LIMIT_PER_HOUR` đếm theo giờ).
- * Chỉ trả số đếm / có-không; so chữ chạy ở đây, không in nội dung.
- */
-async function readInboxEvidence(api: APIRequestContext, leadId: number, leadName: string): Promise<Evidence> {
-  const resp = await api.get(`${API_URL}${NOTIFICATIONS_PATH}?page=1&page_size=100`).catch(() => null);
-  if (!resp) return { inboxStatus: "loi" };
-  if (resp.status() !== 200) return { inboxStatus: resp.status() };
-  const body: unknown = await resp.json().catch(() => null);
-  const b = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
-  const list = Array.isArray(b.notifications) ? (b.notifications as Array<Record<string, unknown>>) : [];
-  const textRe = new RegExp(`#${leadId}(?!\\d)|${leadName}`);
-  const linkRe = new RegExp(`/leads/${leadId}(?!\\d)`);
-  const str = (v: unknown) => (typeof v === "string" ? v : "");
-  const hourAgo = Date.now() - 3_600_000;
-  return {
-    inboxStatus: 200,
-    inboxTotal: typeof b.total_count === "number" ? b.total_count : null,
-    inboxHasLead: list.some((n) => textRe.test(`${str(n.title)}\n${str(n.message)}`) || linkRe.test(str(n.link))),
-    inboxLastHour: list.filter((n) => {
-      const t = Date.parse(str(n.created_at));
-      return Number.isFinite(t) && t >= hourAgo;
-    }).length,
-  };
-}
+// `readInboxEvidence` (hộp thư của người trong hũ) ở `./helpers/safe-api`.
 
 /** Đếm tên sự kiện nhận được từ mốc `since` (chỉ tên + số lần). */
 function eventNamesSince(events: SocketEventSeen[], since: number): Record<string, number> {
@@ -1123,7 +1073,6 @@ async function runSecureAccountCase(
   startPath: string,
   page: Page,
   context: BrowserContext,
-  factory: RequestContextFactory,
   testInfo: TestInfo,
   /** Chỉ E11: đường mở phải được chuyển về đây TRƯỚC luồng E10 (khẳng định cứng). E10 không truyền. */
   expectedLandingPath?: string
@@ -1135,14 +1084,14 @@ async function runSecureAccountCase(
   let watch: SwitchWatch | undefined;
   try {
     await test.step("X: cán bộ đăng nhập qua form", () => loginViaForm(page, x));
-    const xMe = await readMe(context.request, "X");
+    const xMe = await readMe(context, "X");
     // Y đăng nhập ở nơi khác TRƯỚC; cookie của Y chỉ vào hũ sau khi X bấm (xem dưới).
-    yPrincipal = await loginPrincipal(factory, {
+    yPrincipal = await safeLoginPrincipal({
       label: y.label,
       username: y.username,
       password: y.password,
     });
-    const yMe = await readMe(yPrincipal.ctx, "Y");
+    const yMe = await readMe(yPrincipal, "Y");
     watch = await installSwitchWatch(page, needlesOf(xMe, yMe), null);
 
     // Dựng từ ngoài: (1) một dòng "đăng nhập đáng ngờ" chưa trả lời — nút "Không phải
@@ -1274,21 +1223,7 @@ async function runSecureAccountCase(
 // E13 — hỏi `/auth/refresh` bằng một hũ RIÊNG chỉ mang cookie refresh
 // ---------------------------------------------------------------------------
 
-/** Các trường của một cookie trong hũ — đủ để chép sang hũ khác (`storageState`) hay ghi đè (`addCookies`). */
-type JarCookie = Pick<Cookie, "name" | "value" | "domain" | "path" | "expires" | "httpOnly" | "secure" | "sameSite">;
-
-function cookieFields(c: JarCookie): JarCookie {
-  return {
-    name: c.name,
-    value: c.value,
-    domain: c.domain,
-    path: c.path,
-    expires: c.expires,
-    httpOnly: c.httpOnly,
-    secure: c.secure,
-    sameSite: c.sameSite,
-  };
-}
+// `JarCookie`, `cookieFields`, `refreshWithOnlyRefreshCookie`, `probeWithOnlyCookie`: ở `./helpers/safe-api`.
 
 /** Cặp tên → giá trị của header `cookie` một yêu cầu đã gửi. Giá trị chỉ dùng để băm sha8, KHÔNG in. */
 function cookieHeaderPairs(header: string): Map<string, string> {
@@ -1299,40 +1234,6 @@ function cookieHeaderPairs(header: string): Map<string, string> {
     out.set(part.slice(0, eq).trim(), part.slice(eq + 1).trim());
   }
   return out;
-}
-
-interface RefreshProbe {
-  status: number;
-  /** Cookie phiên máy chủ phát lại (khi 200) — chỉ giữ trong bộ nhớ, KHÔNG in. */
-  access?: JarCookie;
-  refresh?: JarCookie;
-}
-
-/**
- * POST `/api/auth/refresh` từ một APIRequestContext RIÊNG mà hũ chỉ có ĐÚNG cookie `refresh` truyền vào (qua
- * `storageState`; KHÔNG đặt tay header `Cookie`). Hũ riêng ⇒ Set-Cookie của phản hồi không chạm hũ trình duyệt.
- * Không có phản hồi (lỗi mạng / hết giờ) ⇒ ném lỗi ĐÃ GIẤU: lỗi gốc kèm Call log, mà Call log in cả header cookie
- * do chính hũ gắn (NỢ Call log của khung đo).
- */
-async function refreshWithOnlyRefreshCookie(
-  factory: APIRequest,
-  refresh: JarCookie,
-  what: string
-): Promise<RefreshProbe> {
-  const ctx = await factory.newContext({ storageState: { cookies: [cookieFields(refresh)], origins: [] } });
-  try {
-    let status: number;
-    try {
-      status = (await ctx.post(`${API_URL}${REFRESH_PATH}`, { timeout: STEP_TIMEOUT_MS })).status();
-    } catch {
-      throw new Error(`${what}: POST ${REFRESH_PATH} không có phản hồi (lỗi mạng / hết giờ) — đã giấu lỗi gốc`);
-    }
-    const jar = (await ctx.storageState()).cookies;
-    const pick = (name: string, path: string) => jar.find((c) => c.name === name && c.path === path && c.value !== "");
-    return { status, access: pick("access_token", "/"), refresh: pick("refresh_token", "/api") };
-  } finally {
-    await ctx.dispose();
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1381,7 +1282,6 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
   test("E0/E2 — C2: phản hồi force_login của tab A về SAU khi B đăng nhập ⇒ hũ giữ nguyên cookie của B", async ({
     page,
     context,
-    playwright,
   }, testInfo) => {
     const x = officerAccount();
     const y = accountantAccount();
@@ -1427,7 +1327,6 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
       }
       await route.abort().catch(() => undefined);
     };
-    let decider: APIRequestContext | undefined;
     try {
       await test.step("A: cán bộ X đăng nhập qua form, mở Hồ sơ (trang ít request nền)", async () => {
         await loginViaForm(page, x);
@@ -1464,31 +1363,17 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
         access_token: sha8(accessA.value),
         refresh_token: fingerprint(refreshA),
       };
-      decider = await playwright.request.newContext({
-        storageState: {
-          cookies: jarA.map((c) => ({
-            name: c.name,
-            value: c.value,
-            domain: c.domain,
-            path: c.path,
-            expires: c.expires,
-            httpOnly: c.httpOnly,
-            secure: c.secure,
-            sameSite: c.sameSite,
-          })),
-          origins: [],
-        },
-      });
-      // Cookie đi từ hũ riêng (ảnh chụp của A), không từ header của yêu cầu trình duyệt.
+      // Cookie đi từ hũ riêng (ảnh chụp của A), không từ header của yêu cầu trình duyệt. Hũ riêng do
+      // `replayRequestWithJar` dựng, dùng một lần, dọn ngay (nằm ở `./helpers/safe-api`).
       const reqHeaders: Record<string, string> = { ...req.headers(), "user-agent": userAgent };
       delete reqHeaders.cookie;
-      const decided = await decider.fetch(req, { headers: reqHeaders, maxRedirects: 0, timeout: STEP_TIMEOUT_MS });
-      const heldHeaders = decided.headersArray();
-      const heldBody = await decided.body();
-      const heldStatus = decided.status();
+      const decided = await replayRequestWithJar(jarA, req, reqHeaders, "E0/E2: hỏi máy chủ bằng cookie của A");
+      const heldHeaders = decided.headersArray;
+      const heldBody = decided.body;
+      const heldStatus = decided.status;
       const heldCookies = setCookieVerdicts(heldHeaders);
       const heldHeaderNames = [...new Set(heldHeaders.map((h) => h.name.toLowerCase()))];
-      const location = decided.headers()["location"];
+      const location = decided.headers["location"];
       const locationPath = location ? pathOf(new URL(location, req.url()).href) : null;
       mark("decided");
       ev.heldResponse = {
@@ -1541,7 +1426,7 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
       console.log(
         `[bang-chung E0/E2] mốc B: access_token=${sha8(snapAccess.value)} refresh_token=${sha8(snapRefresh.value)}`
       );
-      const yMe = await readMe(context.request, "Y (hũ sau khi B đăng nhập)");
+      const yMe = await readMe(context, "Y (hũ sau khi B đăng nhập)");
 
       // 4. Cookie mồi: cùng domain / Path / SameSite với refresh_token của B, HttpOnly.
       const canaryValue = randomBytes(12).toString("hex");
@@ -1642,7 +1527,6 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
     } finally {
       if (hold.route && !hold.released) await hold.route.abort().catch(() => undefined);
       await page.unrouteAll({ behavior: "ignoreErrors" }).catch(() => undefined);
-      await decider?.dispose().catch(() => undefined);
       await report("E0-E2", ev, testInfo);
     }
   });
@@ -1668,7 +1552,7 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
       const snap = await jarCookie(context, "refresh_token", "/api");
       if (!snap) throw new Error("mốc B thiếu refresh_token (/api) — lỗi DỰNG");
       ev.mocB = sha8(snap.value);
-      const yMe = await readMe(context.request, "Y");
+      const yMe = await readMe(context, "Y");
 
       await page.goto("/login?force_login=true");
       await page.waitForLoadState("load");
@@ -1698,7 +1582,6 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
    */
   test("E3 — C3: phiên A bị thu hồi từ nơi khác ⇒ A về ô đăng nhập, đăng nhập lại được, không vòng /login", async ({
     page,
-    playwright,
   }, testInfo) => {
     const x = officerAccount();
     const ev: Evidence = { ca: "E3" };
@@ -1713,12 +1596,14 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
           loginNavs.push(Date.now());
         }
       });
-      other = await loginPrincipal(playwright.request, {
+      other = await safeLoginPrincipal({
         label: "X ở thiết bị khác",
         username: x.username,
         password: x.password,
       });
-      const revoked = await other.ctx.post(`${API_URL}${REVOKE_ALL_PATH}`, { headers: other.headers });
+      const revoked = await safePost(other, `${API_URL}${REVOKE_ALL_PATH}`, "X ở thiết bị khác: POST thu hồi mọi phiên khác", {
+        headers: other.headers,
+      });
       await expectOk(revoked, "X ở thiết bị khác: thu hồi mọi phiên khác", [204]);
 
       await expect(loginHeading(page), "A phải được đưa về ô đăng nhập sau khi phiên bị thu hồi").toBeVisible({
@@ -1836,7 +1721,7 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
       // Đối chứng dương: phiên của lần đăng nhập mới theo máy chủ (phiên của access token trong
       // hũ), và `jti` đọc từ refresh_token trong hũ khớp `refresh_jti` của CHÍNH phiên ấy. Đọc hũ
       // SAU lượt hỏi: tài liệu khác của trang có xoay trước đó thì cả hai vẫn cùng một lúc.
-      const before = await readServerSessions(context.request);
+      const before = await readServerSessions(context);
       const control = await jarCookie(context, "refresh_token", "/api");
       const controlJti = control ? refreshJti(control) : null;
       const controlRow = controlJti === null ? undefined : before.rows.find((r) => r.refreshJti === controlJti);
@@ -1876,7 +1761,7 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
           .toBe(0);
         const startedBefore = refreshPosts.length;
         after = await jarCookie(context, "refresh_token", "/api");
-        server = after ? await readServerSessions(context.request) : server;
+        server = after ? await readServerSessions(context) : server;
         if (refreshPosts.length === startedBefore || readAttempts >= 3) break;
       }
       ev.readAttempts = readAttempts;
@@ -2017,7 +1902,6 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
   test("E7 — tab A bị chuyển sang người khác ⇒ Hồ sơ của Y, báo đúng 1 lần, 0 lần X sau mốc", async ({
     page,
     context,
-    playwright,
   }, testInfo) => {
     const x = officerAccount();
     const y = accountantAccount();
@@ -2025,16 +1909,16 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
     let watch: SwitchWatch | undefined;
     try {
       await test.step("A: cán bộ X đăng nhập qua form", () => loginViaForm(page, x));
-      const xMe = await readMe(context.request, "X");
+      const xMe = await readMe(context, "X");
       // Y chỉ để lấy họ tên / email đối chiếu — jar riêng, không đụng hũ của trình duyệt.
-      const yProbe = await loginPrincipal(playwright.request, {
+      const yProbe = await safeLoginPrincipal({
         label: y.label,
         username: y.username,
         password: y.password,
       });
       let yMe: UserIdentity;
       try {
-        yMe = await readMe(yProbe.ctx, "Y");
+        yMe = await readMe(yProbe, "Y");
       } finally {
         await yProbe.dispose();
       }
@@ -2085,27 +1969,63 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
   test("E8 — đăng xuất bị 403 CSRF ⇒ Thử lại lấy mã mới qua làm mới phiên ⇒ đăng xuất được, phiên chết ở máy chủ", async ({
     page,
     context,
-    playwright,
   }, testInfo) => {
     const ev: Evidence = { ca: "E8" };
     try {
       const setup = await reachCsrfRejectedDialog(page, context, ev);
       ev.refreshPosts = await retryThroughSessionRefresh(page, setup.oldUrl, ev, () => clickDialogRetry(page));
+
+      // V-4 ĐỐI CHỨNG — bước khẳng định RIÊNG, TRƯỚC lần đăng xuất. Chứng minh phép đo ở dưới nhìn đúng thứ nó cần nhìn:
+      // hũ trình duyệt đang giữ một phiên SỐNG (GET /api/users/me = 200) và access token của hũ thuộc ĐÚNG phiên của
+      // refresh_token trong hũ (`r_jti` của access = `jti` của refresh). Đỏ ở đây ⇒ "đối chứng hỏng" (lỗi DỰNG), KHÔNG
+      // phải lỗi sản phẩm. Chỉ ghi ĐÚNG/SAI, không ghi giá trị.
+      const access0 = await jarCookie(context, "access_token", "/");
+      const refresh0 = await jarCookie(context, "refresh_token", "/api");
+      await test.step("E8 đối chứng: phiên hiện tại sống và access token thuộc phiên của refresh_token", async () => {
+        const live = await safeGet(context, `${API_URL}${ME_PATH}`, "E8 đối chứng: GET /api/users/me trước đăng xuất");
+        const sameSession =
+          access0 !== undefined &&
+          refresh0 !== undefined &&
+          accessTokenRefreshJti(access0) !== null &&
+          accessTokenRefreshJti(access0) === refreshJti(refresh0);
+        ev.controlMeOk = live.status() === 200;
+        ev.controlSameSession = sameSession;
+        if (!ev.controlMeOk || !sameSession) {
+          throw new Error(
+            "ĐỐI CHỨNG HỎNG (lỗi DỰNG, KHÔNG phải lỗi sản phẩm) — trước đăng xuất: " +
+              `GET ${ME_PATH} 200 = ${String(ev.controlMeOk)}, r_jti của access token = jti của refresh_token = ${String(sameSession)}`
+          );
+        }
+      });
+
       const r1 = await logoutWithFreshToken(page, context, setup.c0, ev);
       if (!r1) throw new Error("không có refresh_token để kiểm trạng thái máy chủ — lỗi DỰNG");
-      const probe = await playwright.request.newContext();
-      try {
-        const resp = await probe.post(`${API_URL}${REFRESH_PATH}`, {
-          headers: { Cookie: `refresh_token=${r1.value}` },
-        });
-        ev.probeStatus = resp.status();
-        expect(
-          resp.status(),
-          "refresh_token chụp ngay trước lần đăng xuất phải bị máy chủ từ chối (401) — phiên đã chết ở máy chủ"
-        ).toBe(401);
-      } finally {
-        await probe.dispose();
+      if (!access0 || !refresh0 || r1.value !== refresh0.value) {
+        throw new Error(
+          "ĐỐI CHỨNG HỎNG (lỗi DỰNG, KHÔNG phải lỗi sản phẩm) — refresh_token chụp trước đăng xuất KHÁC bản đối chứng đã đo " +
+            "(cookie xoay giữa hai lần đọc)"
+        );
       }
+      // V-3: refresh_token chụp ngay trước lần đăng xuất phải bị máy chủ từ chối ĐÚNG lý do — 401 `INVALID_TOKEN`
+      // (không phải một 401 chung chung, không phải 5xx / mạng). Hũ RIÊNG chỉ mang cookie ấy (`storageState`).
+      const probe = await refreshWithOnlyRefreshCookie(r1, "E8: refresh_token cũ sau đăng xuất");
+      ev.probeStatus = probe.status;
+      ev.probeErrorCode = probe.errorCode ?? null;
+      expect(
+        [probe.status, probe.errorCode],
+        "refresh_token chụp ngay trước lần đăng xuất phải bị máy chủ từ chối (401, INVALID_TOKEN) — phiên đã chết ở máy chủ"
+      ).toEqual([401, "INVALID_TOKEN"]);
+      // K3 — access token chụp ngay trước lần đăng xuất, đem sang hũ RIÊNG chỉ mang cookie ấy ⇒ 401. Đây là đường
+      // `get_current_user` trên Redis THẬT (STEP 2 `blacklist:{access_jti}` rồi STEP 4 phiên); ca R4 ở
+      // `tests/security/test_session_revocation.py` đo khoá `blacklist:{access_jti}` nhưng trên fakeredis dùng chung với
+      // ứng dụng. LƯU Ý: 401 ở đây KHÔNG tách được STEP 2 khỏi STEP 4 (cả hai cùng từ chối) — nó chứng minh token cũ
+      // KHÔNG còn dùng được sau đăng xuất trên stack thật, không chứng minh riêng khoá blacklist.
+      const oldAccess = await probeWithOnlyCookie(access0, "GET", ME_PATH, "E8: access_token cũ sau đăng xuất");
+      ev.oldAccessStatus = oldAccess.status;
+      expect(
+        oldAccess.status,
+        "access_token chụp ngay trước lần đăng xuất phải bị từ chối (401) — token cũ không còn dùng được sau đăng xuất"
+      ).toBe(401);
       await expect(loginHeading(page), "đăng xuất xong phải tới ô đăng nhập").toBeVisible({
         timeout: STEP_TIMEOUT_MS,
       });
@@ -2183,25 +2103,33 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
   /**
    * E9 — I19 (DINH-CHINH bản 2). Tình huống thật: như E8 tới hộp thoại; trong lúc đó
    * người B đăng nhập trên cùng trình duyệt; rồi bấm "Thử lại".
-   * Dựng từ ngoài: B đăng nhập bằng APIRequestContext riêng rồi `context.addCookies`
+   * Dựng từ ngoài: B đăng nhập bằng một hũ riêng (`safeLoginPrincipal`) rồi `context.addCookies`
    * (không có sự kiện `storage`). Dự đoán main: ĐỎ (khác lý do) — không có hộp thoại.
+   *
+   * Chập chờn (E9 đỏ 1/4 lượt trên `e7111d77`, màn "Chưa làm mới được phiên đăng nhập" sau Thử lại): bằng chứng
+   * thêm 16-12 (gói V) — mọi POST `/api/auth/refresh` của trang và trạng thái trả (`refreshStatuses`), màn thất bại có
+   * hiện lúc kết thúc không (`failedScreenAtEnd`), đường dẫn cuối (`pathAtEnd`). CHỈ bằng chứng, không đổi phép khẳng định.
    */
   test("E9 — người khác vào hũ trong lúc hộp thoại 403 mở ⇒ Thử lại không đăng xuất ai, trang hiện B, B còn sống", async ({
     page,
     context,
-    playwright,
   }, testInfo) => {
     const y = accountantAccount();
     const ev: Evidence = { ca: "E9" };
+    const refreshStatuses: number[] = [];
+    ev.refreshStatuses = refreshStatuses;
+    page.on("response", (r) => {
+      if (isCall(r.request(), "POST", REFRESH_PATH)) refreshStatuses.push(r.status());
+    });
     let yPrincipal: Principal | undefined;
     try {
       await reachCsrfRejectedDialog(page, context, ev);
-      yPrincipal = await loginPrincipal(playwright.request, {
+      yPrincipal = await safeLoginPrincipal({
         label: y.label,
         username: y.username,
         password: y.password,
       });
-      const yMe = await readMe(yPrincipal.ctx, "Y");
+      const yMe = await readMe(yPrincipal, "Y");
       await context.addCookies(await yPrincipal.cookies());
 
       const logouts = countCalls(page, "POST", LOGOUT_PATH);
@@ -2220,13 +2148,18 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
       ev.logoutPosts = n;
       ev.finalPath = pathOf(page.url());
       expect(n, "tab A KHÔNG được gửi POST /api/auth/logout nào trong 10 s sau Thử lại").toBe(0);
-      const me = await context.request.get(`${API_URL}${ME_PATH}`);
+      const me = await safeGet(context, `${API_URL}${ME_PATH}`, "E9: GET /api/users/me bằng hũ hiện tại");
       ev.meStatus = me.status();
       expect(me.status(), "phiên B phải còn sống (GET /api/users/me bằng hũ hiện tại)").toBe(200);
       const body: unknown = await me.json();
       const meId = body && typeof body === "object" ? (body as Record<string, unknown>).id : undefined;
       expect(meId, "hũ hiện tại phải là đúng người B").toBe(yMe.id);
     } finally {
+      ev.pathAtEnd = pathOf(page.url());
+      ev.failedScreenAtEnd = await page
+        .getByRole("heading", { name: REFRESH_FAILED_HEADING })
+        .isVisible()
+        .catch(() => null);
       await report("E9", ev, testInfo);
       await yPrincipal?.dispose();
     }
@@ -2239,32 +2172,22 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
   test("E10 — Bảo mật tài khoản buộc đăng nhập lại, người khác vào hũ trong 2 s ⇒ Hồ sơ của Y, báo 1 lần, 0 lần X", async ({
     page,
     context,
-    playwright,
   }, testInfo) => {
-    await runSecureAccountCase("E10", "/settings/security", page, context, playwright.request, testInfo);
+    await runSecureAccountCase("E10", "/settings/security", page, context, testInfo);
   });
 
   /**
    * E11 — ca CHUYỂN HƯỚNG (Codex N3). Đường cũ `/settings/login-history` chỉ
    * `redirect("/settings/security")` (`app/(dashboard)/settings/login-history/page.tsx`): ca khẳng định
    * cứng `landedPath === "/settings/security"`, rồi chạy đúng luồng E10. Ca KHÔNG phủ màn "Lịch sử
-   * đăng nhập": `LoginHistoryClient.tsx` hiện là mã chết (chỉ test nhập, không đường nào tới) — NỢ
-   * riêng. Dự đoán main: ĐỎ (khác lý do), như E10.
+   * đăng nhập": màn ấy (`LoginHistoryClient.tsx`) đã là mã chết và đã bị XOÁ (nợ việc 1, CX-2; mọi ca của nó
+   * còn lại ở `settings/security`). Dự đoán main: ĐỎ (khác lý do), như E10.
    */
   test("E11 — đường cũ Lịch sử đăng nhập ⇒ chuyển về Bảo mật, rồi như E10", async ({
     page,
     context,
-    playwright,
   }, testInfo) => {
-    await runSecureAccountCase(
-      "E11",
-      "/settings/login-history",
-      page,
-      context,
-      playwright.request,
-      testInfo,
-      "/settings/security"
-    );
+    await runSecureAccountCase("E11", "/settings/login-history", page, context, testInfo, "/settings/security");
   });
 
   /**
@@ -2285,7 +2208,6 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
    */
   test("E12 — quay về sau làm mới phiên (chế độ chuyển, kho rỗng) ⇒ hiện B, socket nối lại, nhận toast phân công ngay trên trang", async ({
     page,
-    playwright,
   }, testInfo) => {
     const officer = officerAccount();
     const adminUsername = mustEnv("E2E_ADMIN_USERNAME");
@@ -2320,7 +2242,7 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
     try {
       // Quản trị đăng nhập TRƯỚC: lượt chờ TOTP không chen vào dòng thời gian của B.
       admin = await test.step("quản trị đăng nhập qua API (jar riêng, TOTP)", () =>
-        loginPrincipal(playwright.request, {
+        safeLoginPrincipal({
           label: "admin",
           username: adminUsername,
           password: adminPassword,
@@ -2329,11 +2251,15 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
       );
       expect(admin.user.role, "tài khoản quản trị phải có role admin").toBe("admin");
       const adminP = admin;
-      const offeringsResp = await adminP.ctx.get(`${API_URL}/api/program-offerings?is_active=true&limit=1`);
+      const offeringsResp = await safeGet(
+        adminP,
+        `${API_URL}/api/program-offerings?is_active=true&limit=1`,
+        "quản trị: GET /api/program-offerings"
+      );
       await expectOk(offeringsResp, "quản trị: GET /api/program-offerings", [200]);
       const offerings = (await offeringsResp.json()) as Array<{ id: number }>;
       expect(offerings.length, "seed CI phải có ít nhất một offering đang mở").toBeGreaterThan(0);
-      const officers = await listActiveOfficers(adminP.ctx);
+      const officers = await safeListActiveOfficers(adminP);
       const target = officers.find((o) => o.username === officer.username);
       if (!target) {
         throw new Error(`không thấy cán bộ (active, có đơn vị) trong ${officers.length} officer — lỗi seed`);
@@ -2378,7 +2304,7 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
       const soft = expect.configure({ soft: true });
 
       // (a) hiện đúng B.
-      const officerMe = await readMe(page.context().request, "B (hũ sau khi quay về)");
+      const officerMe = await readMe(page, "B (hũ sau khi quay về)");
       officerId = officerMe.id;
       await soft
         .poll(() => showsIdentity(page, officerMe, true), {
@@ -2413,7 +2339,7 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
       // (d) quản trị tạo lead ở đơn vị của B rồi phân công ⇒ toast của ĐÚNG lead ấy.
       const leadName = `E2E_PhienDong_E12_${Date.now()}`;
       leadNameUsed = leadName;
-      const created = await adminP.ctx.post(`${API_URL}/api/leads`, {
+      const created = await safePost(adminP, `${API_URL}/api/leads`, `quản trị: POST /api/leads ở đơn vị #${target.unit_id}`, {
         headers: adminP.headers,
         data: {
           full_name: leadName,
@@ -2429,10 +2355,15 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
       leadId = lead.id;
       ev.leadId = lead.id;
       assignSentAt = Date.now();
-      const assigned = await adminP.ctx.post(`${API_URL}/api/leads/${lead.id}/assign`, {
-        headers: adminP.headers,
-        data: { officer_id: target.id },
-      });
+      const assigned = await safePost(
+        adminP,
+        `${API_URL}/api/leads/${lead.id}/assign`,
+        `quản trị: POST phân công lead #${lead.id}`,
+        {
+          headers: adminP.headers,
+          data: { officer_id: target.id },
+        }
+      );
       await expectOk(assigned, `quản trị: phân công lead #${lead.id} cho cán bộ #${target.id}`, [200]);
       const changedAt = Date.now();
       await soft(
@@ -2463,13 +2394,13 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
           generationAtReturn === undefined || generationAfter === undefined ? null : generationAfter !== generationAtReturn;
       }
       if (leadId !== null) {
-        ev.inbox = await readInboxEvidence(page.context().request, leadId, leadNameUsed).catch(() => ({ inboxStatus: "loi" }));
+        ev.inbox = await readInboxEvidence(page, leadId, leadNameUsed).catch(() => ({ inboxStatus: "loi" }));
       }
       await report("E12", ev, testInfo);
       if (admin && leadId !== null) {
-        await admin.ctx
-          .delete(`${API_URL}/api/leads/${leadId}`, { headers: admin.headers })
-          .catch(() => undefined);
+        await safeDelete(admin, `${API_URL}/api/leads/${leadId}`, `quản trị: DELETE lead #${leadId} (dọn)`, {
+          headers: admin.headers,
+        }).catch(() => undefined);
       }
       await admin?.dispose();
     }
@@ -2499,7 +2430,6 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
   test("E13 — mất cookie access, còn cookie refresh ⇒ đăng xuất đóng phiên ở máy chủ, cookie refresh cũ không mở lại được", async ({
     page,
     context,
-    playwright,
   }, testInfo) => {
     const x = officerAccount();
     const ev: Evidence = { ca: "E13" };
@@ -2518,7 +2448,7 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
       if (!a0 || !r0) throw new Error("E13: sau đăng nhập hũ phải có access_token (/) và refresh_token (/api) — lỗi DỰNG");
 
       const windowStart = Date.now();
-      const positive = await refreshWithOnlyRefreshCookie(playwright.request, r0, "E13 đối chứng dương");
+      const positive = await refreshWithOnlyRefreshCookie(r0, "E13 đối chứng dương");
       ev.positiveStatus = positive.status;
       expect(
         positive.status,
@@ -2589,7 +2519,7 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
       // Cho mọi lần làm mới tự phát của trang (nếu có) kịp về trước phép kiểm.
       await page.waitForTimeout(SETTLE_MS);
 
-      const probe = await refreshWithOnlyRefreshCookie(playwright.request, rBefore, "E13 phép kiểm");
+      const probe = await refreshWithOnlyRefreshCookie(rBefore, "E13 phép kiểm");
       ev.probeStatus = probe.status;
       const pageRefresh200After = pageRefreshes.filter((r) => r.t > logoutAt && r.status === 200).length;
       ev.pageRefresh200AfterLogout = pageRefresh200After;
