@@ -1676,7 +1676,12 @@ async def enter_degraded_mode(reason: str) -> None:
         )
         try:
             # R10: ONLY this cut announces the reason (browser reconnects); the 5 s budget + os._exit below still bound it.
-            cut = await _within(_cut_every_local_socket(REALTIME_SUSPENDED_REDIS_PAYLOAD), _DEGRADE_CUT_BUDGET)
+            # Đ1 (§6): through ``_cut_within`` — its ``seal()`` cancels the leftover notices the instant the cut ends.
+            cut = await _cut_within(
+                _DEGRADE_CUT_BUDGET,
+                event=REALTIME_SUSPENDED_EVENT,
+                payload=REALTIME_SUSPENDED_REDIS_PAYLOAD,
+            )
         except Exception as exc:
             log.critical(
                 "Degradation could not cut every local socket in time — exiting worker (Gunicorn restart)",
@@ -1912,12 +1917,23 @@ async def _users_pending_password_change(user_ids, db=None) -> set:
         return set((await own.execute(stmt)).scalars().all())
 
 
+def _local_participants() -> list:
+    """The ONE source of "the sockets of THIS worker" (S-SD B2.1, CLAUDE.md §7): a snapshot of
+    ``(Socket.IO sid, Engine.IO sid)`` pairs of the default namespace held by THIS process.
+
+    Socket.IO sid (first element) is the ONLY id ``sio.disconnect`` / ``sio.get_session`` / ``emit(to=...)`` accept;
+    the Engine.IO sid (second) must never be passed to them (the Engine.IO socket table is keyed by Engine.IO sids —
+    the pre-S-SD shutdown and the monitoring page used those by mistake). Local by construction: the Redis client manager
+    keeps no list of the other workers' sockets."""
+    return list(sio.manager.get_participants("/", None))
+
+
 async def _local_socket_users() -> dict:
     """``{sid: user_id}`` of the sockets connected to THIS worker. A sid with no
     ``user_id`` yet is mid-``connect`` (S1 judges it) and is skipped; one that
     left meanwhile is skipped too."""
     out = {}
-    for sid, _ in list(sio.manager.get_participants("/", None)):
+    for sid, _ in _local_participants():
         try:
             session = await sio.get_session(sid)
         except KeyError:
@@ -1957,25 +1973,81 @@ async def _password_change_sweep() -> int:
 #: change, the password-change watchdog) NEVER send it — a revoked browser must not read its cut as transient.
 REALTIME_SUSPENDED_EVENT = "realtime_suspended"
 REALTIME_SUSPENDED_REDIS_PAYLOAD = {"reason": "redis_unavailable"}
-#: s the notices of one degraded cut may take, ALL sockets together (they are sent concurrently). Past it, the pending
-#: notices are cancelled and every socket is cut anyway — inside the caller's ``_DEGRADE_CUT_BUDGET``.
+#: s the notices of one cut may take, ALL sockets together (they are sent concurrently). Past it, the pending notices are
+#: cancelled and every socket is cut anyway — inside the caller's budget. Shared by the Redis-degraded cut
+#: (``realtime_suspended``) and the shutdown cut (``server_shutdown``, S-SD).
 _SUSPEND_NOTICE_BUDGET = 1.0
 
+#: S-SD (owner 16-12, question 2): the shutdown notice keeps its CURRENT wording (English; rewording is debt 47) — only its
+#: RECIPIENTS change: the sockets of the worker that is shutting down, never the other workers' (it used to be a
+#: room-less emit through the Redis client manager, i.e. to EVERY worker's sockets).
+SERVER_SHUTDOWN_EVENT = "server_shutdown"
+SERVER_SHUTDOWN_PAYLOAD = MappingProxyType({"message": "Server is restarting. Please refresh in a moment."})
 
-async def _notify_realtime_suspended(sids, payload: dict) -> None:
-    """Best effort: emit :data:`REALTIME_SUSPENDED_EVENT` to each LOCAL socket in ``sids``, concurrently, waiting at most
+
+class _CutPass:
+    """Ledger of the child tasks (one notice per socket) spawned by ONE cut pass — S-SD Đ1 / SD-4e.
+
+    The owner of SD-4e is :meth:`seal`, called SYNCHRONOUSLY in the ``finally`` of :func:`_cut_within` — so at the
+    instant ``_cut_within`` returns or raises (done, budget overrun, or its caller cancelled) every child task is
+    already ``done()`` or has a pending cancel request (``cancelling() > 0``), and none can be spawned afterwards.
+    ``_within`` deliberately does not wait for the task it cancels; a ``finally`` INSIDE that task would only run one
+    loop turn later — after the promised instant.
+
+    ``phase`` (SD-4d): ``"lock_wait"`` until the pass holds the transition lock (shutdown only), then ``"cut"``."""
+
+    __slots__ = ("_tasks", "_sealed", "spawned_after_seal", "phase")
+
+    def __init__(self, phase: str = "cut") -> None:
+        self._tasks: list = []
+        self._sealed = False
+        self.spawned_after_seal = 0
+        self.phase = phase
+
+    @property
+    def tasks(self) -> tuple:
+        return tuple(self._tasks)
+
+    def spawn(self, coro) -> Optional[asyncio.Task]:
+        """Start ``coro`` as a child task of this pass. Sealed ⇒ the coroutine is closed unstarted and ``None`` is
+        returned (SD-4e (b): nothing is spawned after the pass ended)."""
+        if self._sealed:
+            coro.close()
+            self.spawned_after_seal += 1
+            return None
+        task = asyncio.ensure_future(coro)
+        self._tasks.append(task)
+        return task
+
+    def seal(self) -> None:
+        """Synchronous, idempotent: no more spawns; every child task not yet done gets a cancel request NOW."""
+        if self._sealed:
+            return
+        self._sealed = True
+        for task in self._tasks:
+            if not task.done():
+                task.cancel()
+                task.add_done_callback(_reap)
+
+
+async def _notify_local(sids, event: str, payload, cut_pass: _CutPass) -> None:
+    """Best effort: emit ``event`` to each LOCAL socket in ``sids``, concurrently, waiting at most
     :data:`_SUSPEND_NOTICE_BUDGET` for all of them. Never raises for a failing / slow socket (logged); never waits past the
-    budget (pending emits are cancelled, not awaited).
+    budget (pending emits are cancelled, not awaited). Child tasks are spawned through ``cut_pass`` so the caller's
+    :func:`_cut_within` cancels whatever is left the instant it ends (SD-4e).
 
-    ``ignore_queue=True``: a LOCAL emit straight onto that socket's engine.io queue — never through the Redis client
-    manager, which is exactly what is down here."""
+    ``to=<Socket.IO sid>`` + ``ignore_queue=True``: a LOCAL emit straight onto that socket's engine.io queue — never
+    through the Redis client manager (down during a degradation; and during a shutdown it would reach the OTHER
+    workers' sockets — S-SD)."""
     if not sids:
         return
 
     async def _one(sid):
-        await sio.emit(REALTIME_SUSPENDED_EVENT, dict(payload), to=sid, ignore_queue=True)
+        await sio.emit(event, dict(payload), to=sid, ignore_queue=True)
 
-    tasks = [asyncio.ensure_future(_one(sid)) for sid in sids]
+    tasks = [task for task in (cut_pass.spawn(_one(sid)) for sid in sids) if task is not None]
+    if not tasks:
+        return
     done, pending = await asyncio.wait(tasks, timeout=max(0.0, _SUSPEND_NOTICE_BUDGET))
     for task in pending:
         task.cancel()
@@ -1983,35 +2055,137 @@ async def _notify_realtime_suspended(sids, payload: dict) -> None:
     failed = sum(1 for t in done if not t.cancelled() and t.exception() is not None)
     if pending or failed:
         log.warning(
-            "realtime_suspended notice not sent to every socket; cutting anyway",
+            "Local socket notice not sent to every socket; cutting anyway",
+            notice=event,
             sockets=len(sids),
             timed_out=len(pending),
             failed=failed,
-            action="socket.realtime_suspended_notice_partial",
+            action=f"socket.{event}_notice_partial",
         )
 
 
-async def _cut_every_local_socket(notice: Optional[dict] = None) -> int:
-    """Fail-closed: cut EVERY socket of this worker. Unbounded by itself — callers run it under their budget
-    (``_DEGRADE_CUT_BUDGET`` / ``_PWD_WATCHDOG_CUT_BUDGET``).
+async def _cut_every_local_socket(
+    event: Optional[str] = None, payload=None, cut_pass: Optional[_CutPass] = None
+) -> int:
+    """Fail-closed: cut EVERY socket of this worker. Unbounded by itself — ONLY :func:`_cut_within` runs it, under its
+    budget and with the ``_CutPass`` it seals (static lock K-CUT).
 
-    ``notice`` (R10): ``None`` ⇒ no notice (the password-change watchdog: no reason is known, and a security cut must not
-    look transient). The Redis-degraded cut passes :data:`REALTIME_SUSPENDED_REDIS_PAYLOAD`: every socket first gets
-    :data:`REALTIME_SUSPENDED_EVENT` (best effort, :func:`_notify_realtime_suspended`), THEN every socket is disconnected —
-    whatever the notices did. Per socket the notice is enqueued before its DISCONNECT packet."""
-    sids = [sid for sid, _ in list(sio.manager.get_participants("/", None))]
-    if notice is not None:
+    ``event`` (R10 / S-SD): ``None`` ⇒ no notice (the password-change watchdog: no reason is known, and a security cut must
+    not look transient). The Redis-degraded cut passes :data:`REALTIME_SUSPENDED_EVENT`, the shutdown cut
+    :data:`SERVER_SHUTDOWN_EVENT`: every socket first gets the notice (best effort, :func:`_notify_local`), THEN every
+    socket is disconnected — whatever the notices did. Per socket the notice is enqueued before its DISCONNECT packet.
+
+    ``sio.disconnect(<Socket.IO sid>, ignore_queue=True)``: local only — a socket that left between the snapshot and the
+    cut produces no Redis command (``can_disconnect`` would publish one for a sid it does not hold)."""
+    if cut_pass is None:
+        cut_pass = _CutPass()  # direct call (tests only — K-CUT); nothing seals it
+    sids = [sid for sid, _ in _local_participants()]
+    if event is not None:
         try:
-            await _notify_realtime_suspended(sids, notice)
+            await _notify_local(sids, event, payload if payload is not None else {}, cut_pass)
         except Exception as exc:  # cancellation (caller's budget) is not caught
             log.warning(
-                "realtime_suspended notice failed; cutting anyway",
+                "Local socket notice failed; cutting anyway",
+                notice=event,
                 error_type=type(exc).__name__,
-                action="socket.realtime_suspended_notice_failed",
+                action=f"socket.{event}_notice_failed",
             )
     for sid in sids:
-        await sio.disconnect(sid)
+        await sio.disconnect(sid, ignore_queue=True)
     return len(sids)
+
+
+async def _cut_within(
+    budget: float,
+    *,
+    event: Optional[str] = None,
+    payload=None,
+    lock: Optional[asyncio.Lock] = None,
+    cut_pass: Optional[_CutPass] = None,
+) -> int:
+    """THE one bounded cut of every local socket (Đ1): the Redis-degraded cut, the password-change watchdog's fail-closed
+    cut and the shutdown cut all go through here.
+
+    ``lock`` given (shutdown, V1): the pass takes it INSIDE the budget — one deadline covers waiting for the lock, the
+    notices and the cut (SD-4a); a pass that times out while still waiting never cuts anything (SD-4c).
+
+    Returns the number of sockets cut; raises ``TimeoutError`` past ``budget`` (the cut is cancelled, not awaited — see
+    :func:`_within`) or the cut's own error. Whatever happens — done, overrun, or the CALLER cancelled — ``seal()`` runs
+    in ``finally`` before this returns / raises: every child task of the pass has a cancel request at that instant."""
+    if cut_pass is None:
+        cut_pass = _CutPass()
+
+    async def _run() -> int:
+        if lock is None:
+            cut_pass.phase = "cut"
+            return await _cut_every_local_socket(event, payload, cut_pass)
+        async with lock:
+            cut_pass.phase = "cut"
+            return await _cut_every_local_socket(event, payload, cut_pass)
+
+    try:
+        return await _within(_run(), budget)
+    finally:
+        cut_pass.seal()
+
+
+async def shutdown_local_sockets() -> bool:
+    """S-SD: the lifespan's shutdown cut of THIS worker's sockets — notified (:data:`SERVER_SHUTDOWN_EVENT`, local) then
+    disconnected by Socket.IO sid, under the transition lock, ALL within ``_DEGRADE_CUT_BUDGET`` (SD-4a).
+
+    Never touches the Redis client manager: nothing of a worker's shutdown reaches another worker's users (SD-1, SD-5).
+    Does NOT close the gate (``close()`` pauses the heartbeat; uvicorn already stopped accepting connections).
+
+    ``True`` ⇔ every local socket was cut. ``False`` ⇔ the budget ran out (while waiting for the lock: nothing was
+    notified or cut — SD-4c) or the cut failed: the caller must then NOT deregister the worker (SD-4b; its heartbeat key
+    expires instead, as after ``os._exit``). Cancellation is not caught."""
+    cut_pass = _CutPass(phase="lock_wait")
+    try:
+        cut = await _cut_within(
+            _DEGRADE_CUT_BUDGET,
+            event=SERVER_SHUTDOWN_EVENT,
+            payload=SERVER_SHUTDOWN_PAYLOAD,
+            lock=_socket_gate.transition_lock(),
+            cut_pass=cut_pass,
+        )
+    except Exception as exc:  # TimeoutError of the budget, or a failing cut; CancelledError is NOT caught
+        log.warning(
+            "Shutdown: local sockets not proven cut within the budget; worker stays registered until its heartbeat expires",
+            worker_id=_worker_id,
+            phase=cut_pass.phase,
+            error_type=type(exc).__name__,
+            action="socket.shutdown_cut_timeout",
+        )
+        return False
+    log.info(
+        "Shutdown: every local socket notified then cut",
+        worker_id=_worker_id,
+        disconnected=cut,
+        action="socket.shutdown_cut_done",
+    )
+    return True
+
+
+async def shutdown_socket_layer(*supervised_tasks) -> bool:
+    """S-SD: the lifespan's whole Socket.IO shutdown, in the order SD-3 requires — cut the local sockets FIRST (the
+    supervisor still consumes and ACKs revocations meanwhile), THEN cancel the supervisor / watchdog tasks, stop the
+    heartbeat thread, and deregister — the last ONLY when the cut was proven done (SD-4b: a worker still holding sockets
+    must stay in the ACK set until its heartbeat expires). Returns the cut result."""
+    cut_ok = await shutdown_local_sockets()
+    for task in supervised_tasks:
+        if task is not None:
+            task.cancel()
+    stop_heartbeat_thread()
+    if cut_ok:
+        # Bounded: Redis may be the reason we are shutting down (E2).
+        await asyncio.wait_for(deregister_socket_worker(), timeout=3.0)
+    else:
+        log.warning(
+            "Shutdown: worker NOT deregistered (local sockets not proven cut); its heartbeat key expires instead",
+            worker_id=_worker_id,
+            action="socket.shutdown_deregister_skipped",
+        )
+    return cut_ok
 
 
 def _reap(task: asyncio.Task) -> None:
@@ -2114,7 +2288,7 @@ async def password_change_watchdog():
                 stale_s=round(loop.time() - last_ok, 1),
                 action="socket.password_change_watchdog_fail_closed",
             )
-            n = await _within(_cut_every_local_socket(), _PWD_WATCHDOG_CUT_BUDGET)
+            n = await _cut_within(_PWD_WATCHDOG_CUT_BUDGET)
             log.error(
                 "Password-change watchdog: every local socket cut",
                 disconnected=n,

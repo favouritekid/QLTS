@@ -300,7 +300,8 @@ class _Socks:
     async def _emit(self, ev, data, room, **k):
         self._noticed.add(room)
 
-    async def _disconnect(self, sid):
+    async def _disconnect(self, sid, **_kw):
+        # S-SD: the fail-closed cut-all passes ignore_queue=True (local cut); the per-user cut does not.
         self.sessions.pop(sid, None)
         self.cuts.append((asyncio.get_running_loop().time(), sid, sid in self._noticed))
 
@@ -440,7 +441,7 @@ async def test_a_cut_that_hangs_ends_the_loop_within_its_budget(_nhanh, _tha_ket
     the loop ENDING; the worker exit is the lifespan's (separate case)."""
     socks = _Socks(TWO)
 
-    async def stuck(sid):
+    async def stuck(sid, **_kw):  # S-SD: the cut-all passes ignore_queue=True
         while not _tha_ket.is_set():
             try:
                 await _tha_ket.wait()

@@ -646,7 +646,7 @@ async def test_e2_cat_socket_qua_han_thi_thoat_tien_trinh(monkeypatch):
     """Lượt cắt mọi socket quá ``_DEGRADE_CUT_BUDGET`` ⇒ ``os._exit(1)``; cổng vẫn đóng và KHÔNG được xác nhận."""
     monkeypatch.setattr(sm, "_DEGRADE_CUT_BUDGET", 0.05)
 
-    async def _treo(sid):
+    async def _treo(sid, **_kw):  # S-SD: lượt cắt truyền ignore_queue=True — treo vì THỜI GIAN, không vì TypeError
         await asyncio.sleep(10)
 
     sio_gia = _sio_gia(("sA",))

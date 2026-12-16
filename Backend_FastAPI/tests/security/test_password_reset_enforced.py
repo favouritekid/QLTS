@@ -664,7 +664,11 @@ async def test_f134_a_watchdog_that_ends_exits_the_worker(
     monkeypatch.setattr(os, "_exit", lambda code: exits.append(code))
     cut_calls: list = []
 
-    async def stuck_cut():
+    async def stuck_cut(event=None, payload=None, cut_pass=None):
+        # S-SD: the lifespan's shutdown cut (``server_shutdown``) now goes through the same function on exit —
+        # not what this case measures: let it through at once (no 5 s budget wait), count only the watchdog's cut.
+        if event is not None:
+            return 0
         cut_calls.append(asyncio.get_running_loop().time())
         await _release.wait()
         return 0
