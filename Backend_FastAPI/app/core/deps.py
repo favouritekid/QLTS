@@ -543,7 +543,7 @@ def parse_access_claims(payload: Mapping[str, Any]) -> Optional[AccessClaims]:
     access_exp = payload.get("exp")
     if not isinstance(username, str) or not username:
         return None
-    if not isinstance(access_jti, str) or not access_jti:
+    if not access_jti:
         return None
     if not isinstance(refresh_jti, str) or not refresh_jti:
         return None
