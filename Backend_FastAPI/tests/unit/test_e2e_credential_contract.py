@@ -430,6 +430,16 @@ def consumer(than_wf) -> list[pathlib.Path]:
 # Quét trên văn bản thô, KHÔNG bỏ chú thích: một chú thích nhắc ``process`` /
 # ``mustEnv`` trần cũng ĐỎ (sửa chữ chú thích). Bỏ chú thích bằng regex thì
 # ``"http://…"`` trong chuỗi bị cắt nhầm — guard mù đúng chỗ khó thấy nhất.
+#
+# Fallback (Codex R6, owner chốt 16-12-2026): C3 đọc literal fallback từ CHÍNH bộ
+# phân tích này (``_ChoDoc.fallback``), không còn regex riêng. Ngay sau chỗ đọc
+# ``process.env…`` mà có toán tử ``||`` HOẶC ``??`` thì vế phải PHẢI là một chuỗi
+# nháy kép thuần ``"…"`` (không ``\``, không xuống dòng) rồi tới dấu kết thúc
+# (``;`` ``,`` ``)`` ``]`` ``}`` hoặc hết dòng). Vế phải khác — nháy đơn, template
+# (backtick), tên biến / biểu thức, chuỗi nối tiếp — là DẠNG LẠ ⇒ C1c ĐỎ: C3 không
+# biết literal ấy nên không ghép được cặp. ``mustEnv("…")`` mà theo sau là ``||`` /
+# ``??`` cũng là dạng lạ (mustEnv đã ném khi thiếu; fallback sau nó hoặc chết, hoặc
+# là dấu hiệu mustEnv không bảo đảm giá trị).
 
 _RE_PROCESS = re.compile(r"\bprocess\b")
 _RE_MUSTENV = re.compile(r"\bmustEnv\b")
@@ -439,6 +449,8 @@ _RE_GOI_MUSTENV = re.compile(r"""mustEnv\s*\(\s*(["'])([A-Za-z_]\w*)\1\s*\)""")
 _RE_DINH_NGHIA_MUSTENV = re.compile(
     r"function\s+(mustEnv)\s*\(\s*(\w+)\s*:\s*string\s*\)\s*:\s*string\s*\{")
 _RE_HANG_NHAN = re.compile(r"const\s+(\w+)\s*=\s*$")
+_RE_TOAN_TU_FALLBACK = re.compile(r"\s*(?:\|\||\?\?)")
+_RE_FALLBACK_CHUOI = re.compile(r'''\s*"([^"\\\n]*)"(?=[ \t]*(?:[;,)\]}]|\r?\n|$))''')
 
 
 class _ChoDoc(NamedTuple):
@@ -449,6 +461,8 @@ class _ChoDoc(NamedTuple):
     hang: Optional[str]
     dang: str  # "cham" | "ngoac" | "mustEnv"
     dong: int
+    #: Literal fallback ``|| "…"`` / ``?? "…"`` ngay sau chỗ đọc — None khi không có (Codex R6).
+    fallback: Optional[str] = None
 
 
 def _dong_cua(than: str, vi_tri: int) -> int:
@@ -486,8 +500,24 @@ def _dinh_nghia_mustenv(than: str) -> "tuple[Optional[tuple[int, int]], list[str
     return (m.start(1), doc[0].start()), []
 
 
+def _fallback_sau(than: str, vi_tri: int) -> "tuple[Optional[str], bool]":
+    """``(literal fallback, dạng lạ?)`` ngay sau một chỗ đọc kết thúc ở ``vi_tri`` (Codex R6).
+
+    Không có ``||`` / ``??`` ⇒ ``(None, False)``. Có toán tử mà vế phải không phải chuỗi nháy kép thuần rồi tới dấu
+    kết thúc ⇒ ``(None, True)`` — guard không biết literal thì C3 không ghép được cặp, nên phải ĐỎ ở C1c."""
+    toan_tu = _RE_TOAN_TU_FALLBACK.match(than, vi_tri)
+    if not toan_tu:
+        return None, False
+    chuoi = _RE_FALLBACK_CHUOI.match(than, toan_tu.end())
+    if not chuoi:
+        return None, True
+    return chuoi.group(1), False
+
+
 def _cho_doc_env(than: str) -> "tuple[list[_ChoDoc], list[str]]":
-    """``(mọi chỗ đọc PHÂN TÍCH ĐƯỢC, mọi chỗ DẠNG LẠ dạng ``:dòng: mã``)`` của một tệp consumer."""
+    """``(mọi chỗ đọc PHÂN TÍCH ĐƯỢC, mọi chỗ DẠNG LẠ dạng ``:dòng: mã``)`` của một tệp consumer.
+
+    Chỗ đọc có tên tĩnh mà fallback lạ vẫn được ghi (C1 / C1b còn thấy tên biến) VÀ được báo là dạng lạ."""
     dinh_nghia, la = _dinh_nghia_mustenv(than)
     doc: list[_ChoDoc] = []
     for m in _RE_PROCESS.finditer(than):
@@ -498,12 +528,16 @@ def _cho_doc_env(than: str) -> "tuple[list[_ChoDoc], list[str]]":
         if not cham and not ngoac:
             la.append(f":{_dong_cua(than, m.start())}: {_dong_tho(than, m.start())}")
             continue
+        fallback, fallback_la = _fallback_sau(than, (cham or ngoac).end())
+        if fallback_la:
+            la.append(f":{_dong_cua(than, m.start())}: {_dong_tho(than, m.start())}")
         hang = _RE_HANG_NHAN.search(than, max(0, m.start() - 200), m.start())
         doc.append(_ChoDoc(
             cham.group(1) if cham else ngoac.group(2),
             hang.group(1) if hang else None,
             "cham" if cham else "ngoac",
             _dong_cua(than, m.start()),
+            fallback,
         ))
     for m in _RE_MUSTENV.finditer(than):
         if dinh_nghia is not None and m.start() == dinh_nghia[0]:
@@ -512,6 +546,8 @@ def _cho_doc_env(than: str) -> "tuple[list[_ChoDoc], list[str]]":
         if dinh_nghia is None or not goi:
             la.append(f":{_dong_cua(than, m.start())}: {_dong_tho(than, m.start())}")
             continue
+        if _RE_TOAN_TU_FALLBACK.match(than, goi.end()):
+            la.append(f":{_dong_cua(than, m.start())}: {_dong_tho(than, m.start())}")
         doc.append(_ChoDoc(goi.group(2), None, "mustEnv", _dong_cua(than, m.start())))
     return doc, la
 
@@ -535,6 +571,56 @@ def _bien_bat_buoc(p: pathlib.Path) -> set[str]:
             continue
         bat_buoc.add(cho.bien)
     return bat_buoc
+
+
+def _loi_fallback_c3(ten: str, than: str, tai_khoan_seed: dict) -> list[str]:
+    """Lỗi C3 của MỘT consumer (tên ``ten``, nội dung ``than``): literal fallback phải ghép đúng cặp workbook.
+
+    ``{tên hằng: literal fallback}`` lấy từ ``_cho_doc_env`` — CÙNG bộ phân tích với C1 / C1b / C1c (Codex R6): mọi
+    dạng chỗ đọc C1c nhận (chấm / ngoặc chuỗi hằng) và cả hai toán tử fallback ``||`` / ``??``. Fallback dạng lạ không
+    vào đây mà làm C1c ĐỎ. Tách khỏi thân ca để ca tự kiểm chạy được trên văn bản tổng hợp."""
+    fb = {cho.hang: cho.fallback for cho in _cho_doc_env(than)[0]
+          if cho.hang is not None and cho.fallback is not None}
+    loi = []
+    for tien_to in TIEN_TO_HANG:
+        ten_u = next((h for h in fb if h.endswith("USERNAME") and tien_to in h), None)
+        ten_p = next((h for h in fb if h.endswith("PASSWORD") and tien_to in h), None)
+        if not ten_u or not ten_p:
+            continue
+        u, mk = fb[ten_u], fb[ten_p]
+        if u == "" and mk == "":
+            continue
+        if u not in tai_khoan_seed:
+            loi.append(f"{ten}: {ten_u} fallback {u!r} — tài khoản KHÔNG có trong seed")
+            continue
+        mk_dung, vai = tai_khoan_seed[u]
+        if mk != mk_dung:
+            loi.append(
+                f"{ten}: {ten_p} fallback {mk!r} KHÔNG phải mật khẩu của "
+                f"{u!r} (workbook: {mk_dung!r})")
+        vai_can = VAI_CUA_TIEN_TO[tien_to]
+        if vai_can is not None and vai != vai_can:
+            loi.append(
+                f"{ten}: {ten_u} fallback {u!r} có vai_tro={vai!r}, cần "
+                f"{vai_can!r} — cặp đăng nhập ĐƯỢC không có nghĩa là ĐÚNG QUYỀN")
+    # auth.setup.ts dùng cặp hằng không mang tiền tố vai
+    if not any(t in " ".join(fb) for t in TIEN_TO_HANG):
+        u = fb.get("username", "")
+        mk = fb.get("password", "")
+        if u or mk:
+            if u not in tai_khoan_seed:
+                loi.append(f"{ten}: fallback username {u!r} — không có trong seed")
+            else:
+                mk_dung, vai = tai_khoan_seed[u]
+                if mk != mk_dung:
+                    loi.append(
+                        f"{ten}: fallback password {mk!r} KHÔNG phải mật khẩu "
+                        f"của {u!r} (workbook: {mk_dung!r})")
+                if vai != VAI_CUA_SETUP:
+                    loi.append(
+                        f"{ten}: fallback {u!r} có vai_tro={vai!r}, cần "
+                        f"{VAI_CUA_SETUP!r} — storageState phải dựng bằng officer")
+    return loi
 
 
 class TestHopDongCredentialE2E:
@@ -627,52 +713,14 @@ class TestHopDongCredentialE2E:
         Không đủ nếu chỉ hỏi "password này có nằm đâu đó trong workbook không":
         đổi fallback password của ADMIN sang mật khẩu của OFFICER vẫn lọt, mà
         đăng nhập thật sẽ 401. Phải ghép theo cặp hằng của cùng một vai.
+
+        Fallback đọc qua ``_cho_doc_env`` (CÙNG bộ phân tích với C1 / C1b / C1c),
+        nhận cả ``|| "…"`` lẫn ``?? "…"`` (Codex R6) — luật ở ``_loi_fallback_c3``,
+        ca tự kiểm ở ``TestFallbackBoPhanTichChung``.
         """
         loi = []
         for p in consumer:
-            than = p.read_text(encoding="utf-8")
-            # {tên hằng: literal fallback} — chấm hoặc ngoặc chuỗi hằng (C1c nhận cả hai, UR2-1)
-            fb = {m.group("hang"): m.group("fb") for m in re.finditer(
-                r"""const\s+(?P<hang>\w+)\s*=\s*process\.env(?:\.\w+|\[\s*(["'])\w+\2\s*\])"""
-                r'''\s*\|\|\s*"(?P<fb>[^"]*)"''', than)}
-            for tien_to in TIEN_TO_HANG:
-                ten_u = next((h for h in fb if h.endswith("USERNAME") and tien_to in h), None)
-                ten_p = next((h for h in fb if h.endswith("PASSWORD") and tien_to in h), None)
-                if not ten_u or not ten_p:
-                    continue
-                u, mk = fb[ten_u], fb[ten_p]
-                if u == "" and mk == "":
-                    continue
-                if u not in tai_khoan_seed:
-                    loi.append(f"{p.name}: {ten_u} fallback {u!r} — tài khoản KHÔNG có trong seed")
-                    continue
-                mk_dung, vai = tai_khoan_seed[u]
-                if mk != mk_dung:
-                    loi.append(
-                        f"{p.name}: {ten_p} fallback {mk!r} KHÔNG phải mật khẩu của "
-                        f"{u!r} (workbook: {mk_dung!r})")
-                vai_can = VAI_CUA_TIEN_TO[tien_to]
-                if vai_can is not None and vai != vai_can:
-                    loi.append(
-                        f"{p.name}: {ten_u} fallback {u!r} có vai_tro={vai!r}, cần "
-                        f"{vai_can!r} — cặp đăng nhập ĐƯỢC không có nghĩa là ĐÚNG QUYỀN")
-            # auth.setup.ts dùng cặp hằng không mang tiền tố vai
-            if not any(t in " ".join(fb) for t in TIEN_TO_HANG):
-                u = fb.get("username", "")
-                mk = fb.get("password", "")
-                if u or mk:
-                    if u not in tai_khoan_seed:
-                        loi.append(f"{p.name}: fallback username {u!r} — không có trong seed")
-                    else:
-                        mk_dung, vai = tai_khoan_seed[u]
-                        if mk != mk_dung:
-                            loi.append(
-                                f"{p.name}: fallback password {mk!r} KHÔNG phải mật khẩu "
-                                f"của {u!r} (workbook: {mk_dung!r})")
-                        if vai != VAI_CUA_SETUP:
-                            loi.append(
-                                f"{p.name}: fallback {u!r} có vai_tro={vai!r}, cần "
-                                f"{VAI_CUA_SETUP!r} — storageState phải dựng bằng officer")
+            loi.extend(_loi_fallback_c3(p.name, p.read_text(encoding="utf-8"), tai_khoan_seed))
         assert not loi, (
             "literal fallback ghép SAI CẶP — khi biến thiếu, consumer đăng nhập "
             "bằng thông tin không tồn tại và nhận 401:\n"
@@ -692,6 +740,71 @@ class TestHopDongCredentialE2E:
             assert k in env_wf, (
                 f"{k} không được khai ⇒ `lead-workflow.spec.ts` gọi `test.skip` và ca "
                 "*Manager IDOR list scope* biến thành xanh giả thay vì chạy thật")
+
+
+# --- Ca tự kiểm của C3 / C1c trên văn bản TỔNG HỢP (Codex R6, owner chốt 16-12-2026) --------------------------
+# Không đọc tệp E2E thật, không đọc workbook thật: seed GIẢ, giá trị GIẢ. Canh rằng C3 thấy fallback ``??`` như
+# ``||`` (bản trước dùng regex riêng chỉ nhận ``||``) và fallback dạng lạ làm C1c ĐỎ thay vì bị bỏ qua im lặng.
+
+_SEED_GIA = {"nguoi_gia_admin": ("MatKhauGiaDung", "admin")}
+
+
+def _spec_gia(toan_tu: str, mat_khau: str) -> str:
+    """Cặp hằng ADMIN đọc env với fallback ``toan_tu`` — username đúng seed giả, mật khẩu ``mat_khau``."""
+    return (
+        f'const ADMIN_USERNAME = process.env.E2E_ADMIN_USERNAME {toan_tu} "nguoi_gia_admin";\n'
+        f'const ADMIN_PASSWORD =\n  process.env.E2E_ADMIN_PASSWORD {toan_tu} "{mat_khau}";\n'
+    )
+
+
+_MUSTENV_GIA = (
+    "function mustEnv(name: string): string {\n"
+    "  const value = process.env[name];\n"
+    "  if (!value) {\n"
+    "    throw new Error(`Thiếu biến ${name}`);\n"
+    "  }\n"
+    "  return value;\n"
+    "}\n"
+)
+
+#: Fallback DẠNG LẠ — mỗi dòng lệch khuôn ``|| "…"`` / ``?? "…"`` đúng một cách.
+_FALLBACK_DANG_LA = {
+    "hoac_nhay_don": "const ADMIN_PASSWORD = process.env.E2E_ADMIN_PASSWORD || 'x';\n",
+    "hoi_template": "const ADMIN_PASSWORD = process.env.E2E_ADMIN_PASSWORD ?? `x`;\n",
+    "hoac_bien": "const ADMIN_PASSWORD = process.env.E2E_ADMIN_PASSWORD || MAT_KHAU_MAC_DINH;\n",
+    "hoi_noi_chuoi": 'const ADMIN_PASSWORD = process.env["E2E_ADMIN_PASSWORD"] ?? "a" + "b";\n',
+    "sau_mustenv": _MUSTENV_GIA + 'const ADMIN_PASSWORD = mustEnv("E2E_ADMIN_PASSWORD") || "x";\n',
+}
+
+
+class TestFallbackBoPhanTichChung:
+    @pytest.mark.parametrize("toan_tu", ["||", "??"], ids=["hoac", "hoi"])
+    def test_c3_fallback_lech_workbook_bi_bao(self, toan_tu):
+        """Cặp fallback ``toan_tu`` có mật khẩu LỆCH seed ⇒ C3 báo ĐÚNG một lỗi, ở hằng mật khẩu."""
+        loi = _loi_fallback_c3("gia.spec.ts", _spec_gia(toan_tu, "sai"), _SEED_GIA)
+
+        assert [("ADMIN_PASSWORD" in x, "KHÔNG phải mật khẩu" in x) for x in loi] == [(True, True)], (
+            f"C3 không thấy fallback `{toan_tu}` lệch workbook: {loi}")
+
+    @pytest.mark.parametrize("toan_tu", ["||", "??"], ids=["hoac", "hoi"])
+    def test_c3_fallback_dung_cap_khong_bi_bao(self, toan_tu):
+        """Đối chứng: cặp fallback ``toan_tu`` khớp seed ⇒ C3 không báo gì."""
+        assert _loi_fallback_c3("gia.spec.ts", _spec_gia(toan_tu, "MatKhauGiaDung"), _SEED_GIA) == []
+
+    @pytest.mark.parametrize("toan_tu", ["||", "??"], ids=["hoac", "hoi"])
+    def test_c1c_fallback_chuoi_hang_duoc_nhan(self, toan_tu):
+        """Fallback chuỗi nháy kép thuần sau ``toan_tu`` ⇒ C1c KHÔNG báo, và literal được ghi vào chỗ đọc."""
+        doc, la = _cho_doc_env(_spec_gia(toan_tu, "MatKhauGiaDung"))
+
+        assert (la, sorted((c.hang, c.fallback) for c in doc)) == (
+            [], [("ADMIN_PASSWORD", "MatKhauGiaDung"), ("ADMIN_USERNAME", "nguoi_gia_admin")])
+
+    @pytest.mark.parametrize("dang", sorted(_FALLBACK_DANG_LA))
+    def test_c1c_fallback_dang_la_bi_bao(self, dang):
+        """Fallback dạng lạ (``dang``) ⇒ C1c báo ĐÚNG một dòng — không im lặng bỏ qua."""
+        _doc, la = _cho_doc_env(_FALLBACK_DANG_LA[dang])
+
+        assert len(la) == 1, f"{dang}: fallback dạng lạ không bị C1c báo (hoặc báo thừa): {la}"
 
 
 # ---------------------------------------------------------------------------
