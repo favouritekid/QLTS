@@ -4197,6 +4197,8 @@ async def test_logout_db_read_failure_without_access_token_is_not_204_and_writes
 # chuỗi, nên ở tầng HTTP hai claim ấy không tới được hàm chung; bảng ca thuần dưới
 # đây là guard của chúng. `r_jti`, `type`, `exp` thì PyJWT không kiểm kiểu.
 #
+# R4 (Codex): token không chứng minh được thì KHÔNG có `blacklist:{jti}` của nó;
+# đối chứng dương: `test_logout_proving_access_token_is_blacklisted`.
 # Mỗi ca phá MỘT bất biến; bản phá: tệp dự đoán
 # `DU-DOAN-BIEN-THE-SUA-THEO-CODEX-BA-COMMIT-CUOI-2026-12-16.md`.
 # -----------------------------------------------------------------------------
@@ -4351,6 +4353,39 @@ async def test_logout_expired_unproving_token_ends_the_cookie_session(
     row = await _row_by_jti(jti)
     assert (res.status_code, row.revoked_at is not None) == (204, True), (
         f"{dang}: (status, phiên của cookie đã đóng) — token hết hạn lệch claim không được quyết đăng xuất"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dang", ["rjti_rong", "thieu_type"])
+async def test_logout_unproving_access_token_is_not_blacklisted(
+    dang, client, regular_user_in_db, test_redis_client
+):
+    """R4 — access token CÒN hạn, chữ ký đúng, không chứng minh được (``dang``) + cookie refresh hợp lệ cùng phiên ⇒
+    204 và KHÔNG có ``blacklist:{jti}`` của token ấy (nó không thuộc phiên nào đã chứng minh)."""
+    access, refresh, jti = await _login_as(client, regular_user_in_db)
+    token = _ky_claims(access, **_TOKEN_KHONG_CHUNG_MINH[dang](jti))
+    token_jti = _access_jti(token)
+
+    res = await _post_with_cookies(client, LOGOUT_URL, access_token=token, refresh_token=refresh)
+
+    assert res.status_code == 204, f"tiền đề: đăng xuất bằng cookie phải 204, nhận {res.status_code}"
+    assert not await test_redis_client.exists(f"blacklist:{token_jti}"), (
+        f"{dang}: token không chứng minh được mà bị blacklist"
+    )
+
+
+@pytest.mark.asyncio
+async def test_logout_proving_access_token_is_blacklisted(client, regular_user_in_db, test_redis_client):
+    """Đối chứng dương của R4: access token CHỨNG MINH được + cookie cùng phiên ⇒ 204 và ``blacklist:{jti}`` của nó
+    = ``revoked`` — phép đo của R4 thấy được khoá khi khoá có thật."""
+    access, refresh, _jti = await _login_as(client, regular_user_in_db)
+
+    res = await _post_with_cookies(client, LOGOUT_URL, access_token=access, refresh_token=refresh)
+
+    assert res.status_code == 204, f"tiền đề: đăng xuất phải 204, nhận {res.status_code}"
+    assert await test_redis_client.get(f"blacklist:{_access_jti(access)}") == "revoked", (
+        "token chứng minh được mà không bị blacklist"
     )
 
 
