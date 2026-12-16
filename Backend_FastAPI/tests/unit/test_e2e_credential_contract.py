@@ -971,6 +971,20 @@ def _chuan_hoa_ts(ma: str) -> str:
     return re.sub(r"\s+", " ", _boc_chu_thich_ts(ma))
 
 
+# Lỗ K2 (Codex lượt 1, đã TÁI LẬP bằng bộ chạy giả trước khi sửa): mẫu ``.get(`` / ``.request`` chỉ thấy lời gọi viết thẳng
+# ``đối_tượng.phương_thức(``. Hai cách gọi KHÔNG có dấu chấm đứng trước phương thức qua mặt được cả hai phép kiểm văn bản:
+#   (a) tách phương thức khỏi nguồn rồi gọi trần:      ``const { get } = api;  await get(url);``
+#   (b) truy cập phương thức bằng ngoặc vuông + gọi:   ``api[method](url)``, ``api["get"](url)``, ``api?.[m]?.(url)``
+# Một nguồn chuẩn (CLAUDE.md §7): hai mẫu dưới dùng chung cho spec phiên (``BE_MAT_CAM_SPEC_PHIEN``) và cho ``safe-api.ts``
+# ngoài ``guardedCall`` (``_lenh_http_ngoai_guarded_call``). Không gắn với một nguồn cụ thể (``api`` là bí danh gì cũng bị bắt):
+# spec không có lý do chính đáng để tách ``get`` / ``post`` / ``delete`` … ra khỏi bất cứ thứ gì, hay gọi ``x[k](…)``.
+# Giới hạn còn lại (NỢ, không đuổi theo kẻ cố ý): destructure ở THAM SỐ hàm (``function f({ get }: …)``) và phép gán không khai
+# báo (``({ get } = api)``), chuỗi ghép (``api["g" + "et"]``), ``eval`` — không phân biệt được bằng văn bản với literal đối
+# tượng ``f({ get })``; hiện không có chỗ nào trong spec / ``safe-api.ts`` viết như thế.
+_PHUONG_THUC_HTTP = r"(?:get|post|put|patch|delete|fetch|head)"
+_MAU_DESTRUCTURE_PHUONG_THUC_HTTP = rf"\b(?:const|let|var)\s*\{{[^}}]*\b{_PHUONG_THUC_HTTP}\b[^}}]*\}}\s*=(?!=)"
+_MAU_GOI_QUA_NGOAC_VUONG = r"\]\s*(?:\?\.|!)?\s*\("
+
 #: id → (biểu thức, cờ). Chạy trên văn bản ĐÃ chuẩn hoá (một dòng, không chú thích).
 BE_MAT_CAM_SPEC_PHIEN: dict[str, tuple[str, int]] = {
     # ``.request`` KHÔNG kèm ``(``: thuộc tính ``context.request`` / ``page.context().request`` / bí danh ``ctx.request``.
@@ -995,6 +1009,9 @@ BE_MAT_CAM_SPEC_PHIEN: dict[str, tuple[str, int]] = {
     "headers_cookie_khoa_tran": (r"\bheaders\s*:\s*\{[^{}]*\bcookie\s*:", re.IGNORECASE),
     # Hũ riêng của một principal: spec chỉ đi qua ``safe*(principal, …)`` / ``readMe(principal, …)``, không cầm ``.ctx``.
     "ctx_cua_principal": (r"\.ctx\b", 0),
+    # Lỗ K2 (xem khối chú thích phía trên): bí danh phương thức HTTP, không có ``.request`` / ``.ctx`` đứng trước.
+    "phuong_thuc_http_destructure": (_MAU_DESTRUCTURE_PHUONG_THUC_HTTP, 0),
+    "goi_qua_ngoac_vuong": (_MAU_GOI_QUA_NGOAC_VUONG, 0),
 }
 _BE_MAT_BIEN_DOI = {k: re.compile(v[0], v[1]) for k, v in BE_MAT_CAM_SPEC_PHIEN.items()}
 
@@ -1049,6 +1066,18 @@ _CA_DUONG_BE_MAT: list[tuple[str, str, list[str]]] = [
     ("headers_cookie_khoa_tran_thuong", 'await safeGet(c, u, "s", { headers: { cookie: ck } });', ["headers_cookie_khoa_tran"]),
     ("headers_cookie_khoa_tran_nhieu_dong", 'await safeGet(c, u, "s", {\n  headers: {\n    accept: "x",\n    cookie: ck,\n  },\n});',
      ["headers_cookie_khoa_tran"]),
+    # Lỗ K2 (Codex lượt 1) — bí danh phương thức HTTP, KHÔNG có ``.request`` / ``.ctx`` đứng trước ⇒ chỉ MỘT mẫu mới bắt.
+    ("k2a_destructure_get_tu_bien_api", "const { get } = api; const r = await get(url);", ["phuong_thuc_http_destructure"]),
+    ("k2b_destructure_doi_ten_nhieu_phuong_thuc", "const {\n  post: send,\n  delete: del,\n} = api;", ["phuong_thuc_http_destructure"]),
+    ("k2c_destructure_let_fetch", "let { fetch } = source;", ["phuong_thuc_http_destructure"]),
+    ("k2d_destructure_tu_context_request_bi_hai_mau", "const { get } = context.request;",
+     ["phuong_thuc_http_destructure", "request_khong_phai_loi_goi"]),
+    ("k2e_ngoac_vuong_bien", "const r = await api[method](url);", ["goi_qua_ngoac_vuong"]),
+    ("k2f_ngoac_vuong_bieu_thuc", "await api[m.toLowerCase()](url);", ["goi_qua_ngoac_vuong"]),
+    ("k2g_ngoac_vuong_chuoi_hang", 'await api["get"](url);', ["goi_qua_ngoac_vuong"]),
+    ("k2h_ngoac_vuong_optional_chain", "await api?.[method]?.(url);", ["goi_qua_ngoac_vuong"]),
+    ("k2i_ngoac_vuong_non_null", "await api[method]!(url);", ["goi_qua_ngoac_vuong"]),
+    ("k2j_ngoac_vuong_nhieu_dong", "await api\n  [method]\n  (url);", ["goi_qua_ngoac_vuong"]),
 ]
 
 # Ca đối chứng ÂM: dạng ĐƯỢC PHÉP — không mẫu cấm nào được bắt.
@@ -1071,6 +1100,11 @@ _CA_AM_BE_MAT: list[tuple[str, str]] = [
     ("chu_thich_khoi_nhieu_dong", "/*\n ctx.request.post(1)\n APIRequestContext Cookie: x\n*/\nconst a = 1;"),
     ("chu_thich_jsdoc", "/**\n * @param {Request} fetch( quá trình\n * headers: { cookie: ck }\n */\nconst a = 1;"),
     ("phep_chia_roi_chu_thich", "const r = a / b; // c.request.get(1)\nconst z = 2;"),
+    # K2: dạng gần giống nhưng KHÔNG phải bí danh phương thức HTTP.
+    ("destructure_khong_phai_phuong_thuc_http", "const { headers, status, getAll, head2 } = await r;"),
+    ("chi_so_mang_khong_phai_loi_goi", "const a = list[0]; const b = x[i + 1] ?? y[2]; foo(a[0], b[1]); const m = [[1, 2], [3]];"),
+    ("chi_so_trong_template_khong_phai_loi_goi", "const s = `${a[0]}(x)`; const u = items[0].url(); const n = names[i].length;"),
+    ("chu_thich_chua_bi_danh_phuong_thuc", "// api[method](url) và const { get } = api;\n/* x[k](y) */\nconst a = 1;"),
 ]
 
 # Ca của bộ bóc chú thích: (tên, đoạn mã, id mẫu cấm mong đợi) — cái GÌ còn lại sau khi bóc.
@@ -1089,8 +1123,19 @@ _CA_BOC_CHU_THICH: list[tuple[str, str, list[str]]] = [
 ]
 
 
+#: Lời gọi HTTP của ``safe-api.ts``: viết thẳng (``.get(``, ``newContext(``) hoặc qua bí danh không có dấu chấm — tách phương
+#: thức bằng destructure, truy cập ngoặc vuông (lỗ K2). Chung hai mẫu bí danh với ``BE_MAT_CAM_SPEC_PHIEN``.
+_MAU_LENH_HTTP_NGOAI_GUARD = re.compile("|".join((
+    r"\.(?:get|post|put|patch|delete|head|fetch)\s*\(",
+    r"\bnewContext\s*\(",
+    _MAU_DESTRUCTURE_PHUONG_THUC_HTTP,
+    _MAU_GOI_QUA_NGOAC_VUONG,
+)))
+
+
 def _lenh_http_ngoai_guarded_call(ma: str) -> list[str]:
-    """Lời gọi HTTP (``.get/.post/.put/.patch/.delete/.head/.fetch(``, ``newContext(``) KHÔNG nằm trong ``guardedCall(…)``."""
+    """Lời gọi HTTP KHÔNG nằm trong ``guardedCall(…)``: ``.get/.post/.put/.patch/.delete/.head/.fetch(``, ``newContext(``,
+    và hai bí danh không dấu chấm — ``const { get } = …`` (destructure) và ``x[k](…)`` (ngoặc vuông)."""
     che = _boc_chu_thich_ts(ma, giu_chuoi=False)  # cùng độ dài ``ma``; ruột chuỗi đã thành khoảng trắng ⇒ ngoặc trong chuỗi vô hại
     khoang: list[tuple[int, int]] = []
     for m in re.finditer(r"\bguardedCall\s*\(", che):
@@ -1101,7 +1146,7 @@ def _lenh_http_ngoai_guarded_call(ma: str) -> list[str]:
             j += 1
         khoang.append((m.start(), j))
     loi = []
-    for m in re.finditer(r"\.(?:get|post|put|patch|delete|head|fetch)\s*\(|\bnewContext\s*\(", che):
+    for m in _MAU_LENH_HTTP_NGOAI_GUARD.finditer(che):
         if not any(a <= m.start() < b for a, b in khoang):
             loi.append(re.sub(r"\s+", " ", ma[max(0, m.start() - 40):m.end() + 40]))
     return loi
@@ -1138,6 +1183,17 @@ _CA_GUARDED: list[tuple[str, str, int]] = [
     ("sau_khi_guarded_call_dong", 'await guardedCall("s", () => 1); return ctx.post(u);', 1),
     ("ngoac_trong_chuoi_khong_lam_lech_khoang", 'guardedCall("s", () => ctx.get(")")); ctx.get("(");', 1),
     ("goi_trong_chu_thich_khong_tinh", '// ctx.get("/x")\nconst a = 1;', 0),
+    # Lỗ K2 (Codex lượt 1): lời gọi KHÔNG có dấu chấm trước phương thức — tách bằng destructure / truy cập ngoặc vuông.
+    ("destructure_get_ngoai_guarded_call", "const { get } = apiOf(source);\nreturn get(url);", 1),
+    ("destructure_nhieu_dong_doi_ten_ngoai_guarded_call", "const {\n  post: send,\n} = apiOf(s);\nreturn send(u);", 1),
+    ("ngoac_vuong_bien_ngoai_guarded_call", 'const m = "get" as const;\nreturn apiOf(source)[m](url);', 1),
+    ("ngoac_vuong_chuoi_hang_ngoai_guarded_call", 'return apiOf(source)["get"](url);', 1),
+    ("ngoac_vuong_optional_ngoai_guarded_call", "return api?.[m]?.(url);", 1),
+    ("destructure_sau_guarded_call_dong_van_bi_bat", 'await guardedCall("s", () => 1);\nconst { delete: del } = c;', 1),
+    ("destructure_trong_guarded_call_khong_tinh", 'await guardedCall("s", async () => {\n  const { get } = ctx;\n  return get(u);\n});', 0),
+    ("ngoac_vuong_trong_guarded_call_khong_tinh", 'await guardedCall("s", () => api[method](u));', 0),
+    ("chi_so_mang_khong_phai_loi_goi", "const a = list[0]; const b = x[i + 1] ?? y[2]; return foo(a[0], b[1]);", 0),
+    ("destructure_khong_phai_phuong_thuc_http", "const { headers, status, getAll } = r;", 0),
 ]
 
 
@@ -1210,7 +1266,8 @@ class TestKhoaSafeApiSpecPhien:
         assert lech == [], f"bộ bóc chú thích làm đổi độ dài ở các mẫu #{lech}"
 
     def test_safe_api_moi_lenh_goi_http_nam_trong_guarded_call(self):
-        """Trong ``safe-api.ts`` mọi lời gọi ``.get/.post/…/.fetch(`` và ``newContext(`` nằm TRONG ``guardedCall(…)``.
+        """Trong ``safe-api.ts`` mọi lời gọi ``.get/.post/…/.fetch(``, ``newContext(`` và bí danh không dấu chấm
+        (``const { get } = …`` tách phương thức, ``x[k](…)`` ngoặc vuông — lỗ K2) nằm TRONG ``guardedCall(…)``.
 
         Một lời gọi trần ở cổng là lỗ: lỗi Playwright thoát ra mang "Call log" + ``cookie:``. Canh theo văn bản; phép đo thật
         là nhánh ``ci/nov1-v0a-r5`` (đếm ``CANARY-`` trong log job khi đi qua cổng).
