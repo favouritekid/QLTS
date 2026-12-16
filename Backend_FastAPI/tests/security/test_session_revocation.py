@@ -4185,6 +4185,176 @@ async def test_logout_db_read_failure_without_access_token_is_not_204_and_writes
 
 
 # -----------------------------------------------------------------------------
+# Codex R1 (rà ba commit cuối PR #798, owner chốt 16-12-2026): MỘT hàm kiểm claim
+# chung `deps.parse_access_claims` — chỉ công nhận `type == "access"` GHI RÕ (thiếu
+# `type` ⇒ không chứng minh), `sub` / `jti` / `r_jti` là CHUỖI KHÁC RỖNG, `exp` là
+# `int` không phải `bool`. Đường đăng xuất dùng nó ở CẢ hai nhánh giải mã (còn hạn
+# và F62 hết hạn). Lỗi cũ: `payload.get("type", "access")` coi token thiếu loại là
+# access, và `r_jti` khác rỗng mà không phải chuỗi vẫn thành ứng viên (Codex
+# deps.py:565-575, 644-645) — trái luật UR1-1 trường hợp (c).
+#
+# Lưu ý đo [SUY — PyJWT 2.15]: `jwt.decode` tự từ chối `sub` / `jti` KHÔNG phải
+# chuỗi, nên ở tầng HTTP hai claim ấy không tới được hàm chung; bảng ca thuần dưới
+# đây là guard của chúng. `r_jti`, `type`, `exp` thì PyJWT không kiểm kiểu.
+#
+# Mỗi ca phá MỘT bất biến; bản phá: tệp dự đoán
+# `DU-DOAN-BIEN-THE-SUA-THEO-CODEX-BA-COMMIT-CUOI-2026-12-16.md`.
+# -----------------------------------------------------------------------------
+
+_BO = object()  # giá trị đặc biệt: BỎ HẲN claim khỏi payload
+
+#: Payload access token ĐÚNG khuôn `create_access_token` (giá trị giả).
+_CLAIMS_DUNG = {
+    "sub": "nguoi_gia",
+    "role": "user",
+    "exp": 2_000_000_000,
+    "jti": "access-jti-gia",
+    "type": "access",
+    "r_jti": "refresh-jti-gia",
+}
+
+
+def _claims_doi(**doi) -> dict:
+    """``_CLAIMS_DUNG`` đổi ĐÚNG các claim trong ``doi`` (``_BO`` = bỏ hẳn claim)."""
+    payload = dict(_CLAIMS_DUNG)
+    for khoa, gia_tri in doi.items():
+        if gia_tri is _BO:
+            payload.pop(khoa, None)
+        else:
+            payload[khoa] = gia_tri
+    return payload
+
+
+_PAYLOAD_KHONG_CHUNG_MINH = {
+    "thieu_type": _claims_doi(type=_BO),
+    "type_refresh": _claims_doi(type="refresh"),
+    "type_mfa": _claims_doi(type="mfa"),
+    "type_rong": _claims_doi(type=""),
+    "sub_so": _claims_doi(sub=123),
+    "sub_danh_sach": _claims_doi(sub=["nguoi_gia"]),
+    "sub_rong": _claims_doi(sub=""),
+    "sub_thieu": _claims_doi(sub=_BO),
+    "jti_so": _claims_doi(jti=123),
+    "jti_danh_sach": _claims_doi(jti=["access-jti-gia"]),
+    "jti_rong": _claims_doi(jti=""),
+    "jti_thieu": _claims_doi(jti=_BO),
+    "rjti_so": _claims_doi(r_jti=123),
+    "rjti_danh_sach": _claims_doi(r_jti=["refresh-jti-gia"]),
+    "rjti_rong": _claims_doi(r_jti=""),
+    "rjti_thieu": _claims_doi(r_jti=_BO),
+    "exp_true": _claims_doi(exp=True),
+    "exp_false": _claims_doi(exp=False),
+    "exp_chuoi_so": _claims_doi(exp="2000000000"),
+    "exp_thieu": _claims_doi(exp=_BO),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dang", sorted(_PAYLOAD_KHONG_CHUNG_MINH))
+async def test_parse_access_claims_refuses_what_proves_nothing(dang):
+    """Bảng ca THUẦN: payload lệch ĐÚNG MỘT điều khỏi khuôn access token ⇒ ``parse_access_claims`` trả ``None``."""
+    assert deps.parse_access_claims(_PAYLOAD_KHONG_CHUNG_MINH[dang]) is None, (
+        f"{dang}: payload không chứng minh được gì mà vẫn được công nhận là access token"
+    )
+
+
+@pytest.mark.asyncio
+async def test_parse_access_claims_accepts_a_well_formed_access_token():
+    """Đối chứng dương: payload đúng khuôn ⇒ ĐÚNG bộ ``AccessClaims(username, access_jti, refresh_jti, access_exp)``."""
+    ket_qua = deps.parse_access_claims(_claims_doi())
+
+    assert (type(ket_qua), tuple(ket_qua or ())) == (
+        deps.AccessClaims,
+        ("nguoi_gia", "access-jti-gia", "refresh-jti-gia", 2_000_000_000),
+    )
+
+
+def _ky_claims(token: str, *, exp_offset: int = 600, **doi) -> str:
+    """Ký lại claims của ``token`` bằng KHOÁ THẬT của môi trường test: ``exp`` = bây giờ + ``exp_offset``, rồi đổi
+    ĐÚNG các claim trong ``doi`` (``_BO`` = bỏ hẳn claim; ``exp=…`` trong ``doi`` đè ``exp_offset``)."""
+    payload = jwt.decode(
+        token,
+        settings.JWT_SECRET_KEY,
+        algorithms=[settings.JWT_ALGORITHM],
+        options={"verify_exp": False},
+    )
+    payload["exp"] = int(datetime.now(timezone.utc).timestamp()) + exp_offset
+    for khoa, gia_tri in doi.items():
+        if gia_tri is _BO:
+            payload.pop(khoa, None)
+        else:
+            payload[khoa] = gia_tri
+    return jwt.encode(payload, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
+
+
+#: Access token CÒN hạn, chữ ký đúng, lệch ĐÚNG MỘT claim ⇒ không chứng minh được. Hàm nhận ``r_jti`` THẬT mà token
+#: gốc trỏ (để dạng "không phải chuỗi" mang đúng giá trị ấy trong một danh sách — truthy, trông như trỏ phiên ấy).
+_TOKEN_KHONG_CHUNG_MINH = {
+    "thieu_type": lambda r_jti: {"type": _BO},
+    "rjti_khong_chuoi": lambda r_jti: {"r_jti": [r_jti]},
+    "rjti_rong": lambda r_jti: {"r_jti": ""},
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dang", sorted(_TOKEN_KHONG_CHUNG_MINH))
+async def test_logout_unproving_access_token_ends_only_the_cookie_session(dang, client, regular_user_in_db):
+    """Cookie refresh hợp lệ của phiên A + access token CÒN hạn của phiên B SỐNG (cùng người) lệch đúng một claim ⇒
+    204, CHỈ phiên A bị đóng, phiên B CÒN sống (luật UR1-1 trường hợp (c): xét riêng cookie).
+
+    Trước bản sửa: ``thieu_type`` được coi là access ⇒ ``r_jti`` (B) thành ứng viên ⇒ B bị đóng theo;
+    ``rjti_khong_chuoi`` thành ứng viên ⇒ lượt tra CSDL nhận một danh sách thay cho chuỗi [SUY: trình điều khiển
+    từ chối] ⇒ nhánh lỗi CSDL ⇒ 500 và A CÒN sống. ``rjti_rong``: ca giữ luật cũ (chuỗi rỗng không trỏ hàng nào nên
+    ở tầng HTTP chỉ thấy được qua blacklist — ca R4)."""
+    _kiem_ua_phan_loai_dong()
+    user = regular_user_in_db
+    _a1, refresh_a, jti_a = await _login_as(client, user, ua=UA_DESKTOP)
+    access_b, _r2, jti_b = await _login_as(client, user, ua=UA_MOBILE)
+    token = _ky_claims(access_b, **_TOKEN_KHONG_CHUNG_MINH[dang](jti_b))
+
+    res = await _post_with_cookies(client, LOGOUT_URL, access_token=token, refresh_token=refresh_a)
+
+    row_a, row_b = await _row_by_jti(jti_a), await _row_by_jti(jti_b)
+    assert (res.status_code, row_a.revoked_at is not None, row_b.revoked_at is None) == (204, True, True), (
+        f"{dang}: (status, phiên A của cookie đã đóng, phiên B token trỏ còn sống) — token không chứng minh được"
+    )
+
+
+#: Access token HẾT hạn (chữ ký đúng ⇒ nhánh F62) lệch claim. ``sub`` đổi sang NGƯỜI KHÁC có thật trong CSDL: ở
+#: F62, ``r_jti`` buộc phải bằng ``jti`` của cookie nên token không thể trỏ phiên khác — thứ duy nhất token sai
+#: được nhận làm đổi là NGƯỜI được tra (người khác ⇒ không hàng nào của họ mang ``jti`` ấy ⇒ phiên của cookie sống).
+_TOKEN_HET_HAN_KHONG_CHUNG_MINH = {
+    "exp_bool": {"exp": True},
+    "thieu_type": {"type": _BO},
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dang", sorted(_TOKEN_HET_HAN_KHONG_CHUNG_MINH))
+async def test_logout_expired_unproving_token_ends_the_cookie_session(
+    dang, client, regular_user_in_db, admin_user_in_db
+):
+    """F62 + claim sai: access token HẾT hạn của phiên A (``r_jti`` = ``jti`` cookie, ``sub`` = người KHÁC) lệch
+    đúng một claim + cookie refresh hợp lệ của A ⇒ 204 và phiên A BỊ ĐÓNG (đi đường cookie, người theo cookie).
+
+    Nhánh hết hạn mà bỏ qua hàm chung (kiểm lỏng cũ: ``exp`` kiểu ``bool`` lọt ``isinstance(int)``, thiếu ``type``
+    mặc định là access) ⇒ token "chứng minh" được ⇒ tra phiên của NGƯỜI KHÁC ⇒ không hàng nào ⇒ 204 mà A CÒN sống."""
+    access, refresh, jti = await _login_as(client, regular_user_in_db)
+    token = _ky_claims(
+        access, exp_offset=-60, sub=admin_user_in_db["username"], **_TOKEN_HET_HAN_KHONG_CHUNG_MINH[dang]
+    )
+    di_nhanh_f62 = security.decode_expired_token(token) is not None
+    assert di_nhanh_f62, "tiền đề: token phải đi nhánh F62 (chữ ký đúng, CHỈ hết hạn)"
+
+    res = await _post_with_cookies(client, LOGOUT_URL, access_token=token, refresh_token=refresh)
+
+    row = await _row_by_jti(jti)
+    assert (res.status_code, row.revoked_at is not None) == (204, True), (
+        f"{dang}: (status, phiên của cookie đã đóng) — token hết hạn lệch claim không được quyết đăng xuất"
+    )
+
+
+# -----------------------------------------------------------------------------
 # POST /api/sessions/revoke-all — phiên GIỮ LẠI lấy từ TOKEN, không từ body.
 #
 # Lỗi cũ: router giữ phiên mà body `current_session_id` nêu. Client gửi id một

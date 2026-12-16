@@ -76,6 +76,8 @@ __all__ = [
     # Authentication (Layer 1)
     "get_current_user",
     "get_logout_target",  # POST /auth/logout — signature + own DB rows, no Redis
+    "parse_access_claims",  # Codex R1 (16-12): ONE access-claims check (logout today; get_current_user / socket = nợ)
+    "AccessClaims",
     "get_current_active_user",
     "get_current_user_self_read",  # GET /api/users/me only (F133)
     "require_password_not_forced",
@@ -507,13 +509,47 @@ class _RefreshCookie(NamedTuple):
     jti: str
 
 
-class _AccessClaims(NamedTuple):
-    """Claims of an access token that can prove its session (the user lookup still follows)."""
+class AccessClaims(NamedTuple):
+    """Identity claims of an ACCESS token, as ``parse_access_claims`` accepts them (the user lookup still follows)."""
 
     username: str
     access_jti: str
     refresh_jti: str
     access_exp: int
+
+
+def parse_access_claims(payload: Mapping[str, Any]) -> Optional[AccessClaims]:
+    """The identity claims of an already-decoded ACCESS token payload, else ``None`` (pure: no DB, no Redis).
+
+    ONE answer to "do these claims name an access token's identity?" (Codex R1, owner chốt 16-12-2026). Today only
+    the logout path (``_proving_access_claims``) asks it; ``get_current_user`` and socket auth still run their own
+    checks (owner: a separate server-debt package moves them here — keep this name and signature).
+
+    ``AccessClaims`` only when ALL hold, else ``None``:
+
+    - ``type`` is EXACTLY ``"access"`` — a payload WITHOUT ``type`` is NOT an access token (no default);
+    - ``sub``, ``jti`` and ``r_jti`` are each a NON-EMPTY ``str`` — a number, a list, ``""`` or a missing claim
+      names nothing;
+    - ``exp`` is an ``int`` and NOT a ``bool`` (``True`` is an ``int`` in Python).
+
+    Signature and expiry are the caller's (``security.decode_token`` / ``decode_expired_token``): this function
+    reads a payload, it proves nothing about where the payload came from.
+    """
+    if payload.get("type") != "access":
+        return None
+    username = payload.get("sub")
+    access_jti = payload.get("jti")
+    refresh_jti = payload.get("r_jti")
+    access_exp = payload.get("exp")
+    if not isinstance(username, str) or not username:
+        return None
+    if not isinstance(access_jti, str) or not access_jti:
+        return None
+    if not isinstance(refresh_jti, str) or not refresh_jti:
+        return None
+    if not isinstance(access_exp, int) or isinstance(access_exp, bool):
+        return None
+    return AccessClaims(username, access_jti, refresh_jti, access_exp)
 
 
 def _signed_refresh_cookie(refresh_token: Optional[str]) -> Optional[_RefreshCookie]:
@@ -537,13 +573,15 @@ def _signed_refresh_cookie(refresh_token: Optional[str]) -> Optional[_RefreshCoo
 
 def _proving_access_claims(
     token: Optional[str], cookie: Optional[_RefreshCookie]
-) -> Optional[_AccessClaims]:
+) -> Optional[AccessClaims]:
     """Claims of an access token that can PROVE its session, else ``None`` (pure: no DB, no Redis).
 
-    Signature and expiry (``security.decode_token``), ``type=access``, ``sub``, ``jti``, ``r_jti`` and an integer
-    ``exp``. F62: a token whose ONLY defect is expiry (``security.decode_expired_token`` — signature still verified)
-    proves its session only together with a validly signed, unexpired refresh cookie whose ``jti`` IS the token's
-    ``r_jti`` — possession of that session's refresh credential, which can already mint new tokens.
+    Signature and expiry (``security.decode_token``), then the claims through ``parse_access_claims`` — the SAME
+    check on both decode paths: ``type`` written as ``"access"`` (missing ⇒ proves nothing), ``sub`` / ``jti`` /
+    ``r_jti`` non-empty strings, an integer (non-bool) ``exp``. F62: a token whose ONLY defect is expiry
+    (``security.decode_expired_token`` — signature still verified) and whose claims pass that same check proves its
+    session only together with a validly signed, unexpired refresh cookie whose ``jti`` IS the token's ``r_jti`` —
+    possession of that session's refresh credential, which can already mint new tokens.
     """
     if not token:
         return None
@@ -558,21 +596,12 @@ def _proving_access_claims(
             return None
         expired = True
 
-    username = payload.get("sub")
-    access_jti = payload.get("jti")
-    refresh_jti = payload.get("r_jti")
-    access_exp = payload.get("exp")
-    if (
-        not username
-        or not access_jti
-        or not refresh_jti
-        or not isinstance(access_exp, int)
-        or payload.get("type", "access") != "access"
-    ):
+    claims = parse_access_claims(payload)
+    if claims is None:
         return None
-    if expired and (cookie is None or cookie.jti != refresh_jti):
+    if expired and (cookie is None or cookie.jti != claims.refresh_jti):
         return None
-    return _AccessClaims(username, access_jti, refresh_jti, access_exp)
+    return claims
 
 
 async def get_logout_target(
@@ -592,11 +621,14 @@ async def get_logout_target(
     ONE rule (owner chốt 15-12-2026, extending F62 — UR1-1):
 
     1. An access token PROVES its session when it decodes by SIGNATURE and
-       expiry (``security.decode_token``) as an ``access`` token carrying
-       ``sub``, ``jti``, ``r_jti`` and an integer ``exp``, and ``sub`` names an
+       expiry (``security.decode_token``) and its claims pass
+       ``parse_access_claims`` — ``type`` WRITTEN as ``"access"`` (a token
+       without ``type`` proves nothing), ``sub`` / ``jti`` / ``r_jti`` each a
+       NON-EMPTY string, an integer (non-bool) ``exp`` — and ``sub`` names an
        existing user (``User.status`` is not gated, as in ``get_current_user``)
        — or, F62, when its ONLY defect is expiry (``decode_expired_token``,
-       signature still verified) AND the refresh cookie is validly signed,
+       signature still verified), its claims pass the SAME
+       ``parse_access_claims``, AND the refresh cookie is validly signed,
        unexpired and its ``jti`` IS the token's ``r_jti``. Candidates: the
        token's ``r_jti`` (the session it rides on; Bearer-only clients have
        nothing else), plus the cookie's ``jti`` when it names another session.
@@ -606,7 +638,9 @@ async def get_logout_target(
        ``test_logout_ends_both_sessions_when_access_token_and_refresh_cookie_differ``.
        Only on this path is the access token blacklisted (``access_jti``).
     2. EVERY other case — (a) no access token; (b) one that does not decode;
-       (c) one missing a claim, of another type, or naming no user; (d) an
+       (c) one whose claims fail ``parse_access_claims`` (no ``type`` or
+       another type; a missing, empty or non-string ``sub`` / ``jti`` /
+       ``r_jti``; a non-integer or bool ``exp``) or that names no user; (d) an
        expired one whose cookie names ANOTHER session — rests on the refresh
        cookie ALONE: validly signed, unexpired, ``type=refresh``, with ``sub``
        and ``jti``; the user is the one its ``sub`` names; the ONLY candidate is
