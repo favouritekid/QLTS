@@ -2,7 +2,8 @@
 import { io, Socket } from "socket.io-client";
 import { env } from "@/lib/config/env";
 import { toast } from "sonner";
-import { buildLoginRedirect, isValidRedirect } from "@/lib/auth/login-redirect";
+import { buildLoginRedirect } from "@/lib/auth/login-redirect";
+import { goToSessionRefresh } from "@/lib/auth/session-refresh-url";
 import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state";
 import {
   captureSessionStamp,
@@ -35,7 +36,9 @@ import {
  * Redis trả lời "không có" mà KHÔNG có `blacklist:{jti}` thì không còn tự nó là
  * "Session revoked" — hàng DB đúng jti quyết.
  *
- * CHỈ hai lý do này được `force_login` (xoá cả `refresh_token` 30 ngày).
+ * CHỈ hai lý do này được `force_login` (trang kiểm phiên của lớp đầu web; trước
+ * việc 1 lối này xoá cả `refresh_token` 30 ngày, nay lớp đầu web không xoá cookie
+ * nào — vẫn giữ phân loại: lý do tạm thời đi `reauth`).
  */
 export const SOCKET_DEAD_SESSION_REASONS: ReadonlySet<string> = new Set([
   "Session revoked",
@@ -137,11 +140,8 @@ export {
 function goToSessionRefreshAfterServerCut() {
   if (typeof window === "undefined") return;
   setApiLoggedOut(true);
-  const current = window.location.pathname + window.location.search;
-  const params = new URLSearchParams();
-  if (isValidRedirect(current)) params.set("redirect", current);
-  const qs = params.toString();
-  window.location.assign(qs ? `/session-refresh?${qs}` : "/session-refresh");
+  // Việc 1 bước 7: URL dựng ở MỘT nơi (`lib/auth/session-refresh-url.ts`), dùng chung với hộp thoại đăng xuất.
+  goToSessionRefresh(window.location.pathname + window.location.search);
 }
 
 /**
@@ -1103,10 +1103,10 @@ class SocketService {
                 //
                 // `force_login` CHỈ khi lý do chứng minh phiên đã chết. Mọi lý do
                 // khác (Redis không trả lời, lỗi DB, lý do lạ) đi `reauth`: trang
-                // login hiện ra mà KHÔNG xoá `refresh_token` — `force_login` cho
-                // một lỗi tạm thời là xoá phiên 30 ngày vô cớ. Không lối nào
-                // dùng `/login` trần: proxy thấy `access_token` còn hạn sẽ đẩy
-                // người dùng ngược về dashboard (F127).
+                // login hiện ra, `refresh_token` còn nguyên. (Việc 1: lớp đầu web
+                // không xoá cookie ở lối nào nữa — phân loại giữ nguyên.) Không
+                // lối nào dùng `/login` trần: proxy thấy `access_token` còn hạn
+                // sẽ đẩy người dùng ngược về dashboard (F127).
                 window.location.href = buildLoginRedirect(
                   window.location.pathname + window.location.search,
                   action === "force-login"

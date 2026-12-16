@@ -1,7 +1,11 @@
 // src/app/(dashboard)/profile/_components/ProfileClient.tsx
 "use client";
 
+import { useEffect } from "react";
+import { toast } from "sonner";
+
 import { useAuth } from "@/hooks/useAuth";
+import { takeShownUserMark } from "@/lib/auth/session-switch-notice";
 import { EditProfileForm } from "@/components/forms/EditProfileForm";
 import { PageContainer } from "@/components/layouts/PageContainer";
 import { PageHeader } from "@/components/layouts/PageHeader";
@@ -15,6 +19,16 @@ interface ProfileClientProps {
 export function ProfileClient({ initialUser }: ProfileClientProps) {
   // Use hook with initialData for hydration
   useAuth({ initialData: initialUser });
+
+  // Việc 1 lượt 2 (I16): trang trước rời đi vì phiên đổi / mất và để lại dấu "người đang hiện". Người máy chủ vừa trả cho
+  // trang này (`initialUser`) khác người ấy ⇒ báo đúng MỘT lần (dấu bị lấy đi; tải lại không báo lại).
+  const initialUserId = initialUser?.id;
+  useEffect(() => {
+    const previousId = takeShownUserMark();
+    if (previousId !== null && previousId !== initialUserId) {
+      toast.info("Phiên đăng nhập đã chuyển sang tài khoản khác.");
+    }
+  }, [initialUserId]);
 
   return (
     <PageContainer maxWidth="md">

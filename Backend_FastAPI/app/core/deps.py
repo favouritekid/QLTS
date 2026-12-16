@@ -76,6 +76,8 @@ __all__ = [
     # Authentication (Layer 1)
     "get_current_user",
     "get_logout_target",  # POST /auth/logout — signature + own DB rows, no Redis
+    "parse_access_claims",  # Codex R1 (16-12): ONE access-claims check (logout today; get_current_user / socket = nợ)
+    "AccessClaims",
     "get_current_active_user",
     "get_current_user_self_read",  # GET /api/users/me only (F133)
     "require_password_not_forced",
@@ -487,18 +489,74 @@ class LogoutTarget(NamedTuple):
 
     ``sessions`` are LIVE ``user_session`` rows of ``user_id``. ``None`` means
     the DB could not be read: nothing is known to be revoked, and the router
-    must not answer 204. ``access_exp`` is the ``exp`` of the access token the
-    request authenticated with (Unix time), for its own blacklist entry.
+    must not answer 204. ``access_jti`` / ``access_exp`` (Unix time) name the
+    access token that PROVED its session, for its own blacklist entry; both are
+    ``None`` when the logout rests on the refresh cookie alone (an access token
+    that proves nothing belongs to no proven session and is never blacklisted)
+    and when the DB could not be read.
     """
 
     user_id: Optional[int]
-    access_jti: str
-    access_exp: int
+    access_jti: Optional[str]
+    access_exp: Optional[int]
     sessions: Optional[List[models.UserSession]]
 
 
-def _signed_refresh_cookie_jti(refresh_token: Optional[str]) -> Optional[str]:
-    """``jti`` of the refresh cookie, only if it is a validly SIGNED, unexpired refresh token."""
+class _RefreshCookie(NamedTuple):
+    """``sub`` and ``jti`` of a validly signed, unexpired refresh cookie."""
+
+    sub: str
+    jti: str
+
+
+class AccessClaims(NamedTuple):
+    """Identity claims of an ACCESS token, as ``parse_access_claims`` accepts them (the user lookup still follows)."""
+
+    username: str
+    access_jti: str
+    refresh_jti: str
+    access_exp: int
+
+
+def parse_access_claims(payload: Mapping[str, Any]) -> Optional[AccessClaims]:
+    """The identity claims of an already-decoded ACCESS token payload, else ``None`` (pure: no DB, no Redis).
+
+    ONE answer to "do these claims name an access token's identity?" (Codex R1, owner chốt 16-12-2026). Today only
+    the logout path (``_proving_access_claims``) asks it; ``get_current_user`` and socket auth still run their own
+    checks (owner: a separate server-debt package moves them here — keep this name and signature).
+
+    ``AccessClaims`` only when ALL hold, else ``None``:
+
+    - ``type`` is EXACTLY ``"access"`` — a payload WITHOUT ``type`` is NOT an access token (no default);
+    - ``sub``, ``jti`` and ``r_jti`` are each a NON-EMPTY ``str`` — a number, a list, ``""`` or a missing claim
+      names nothing;
+    - ``exp`` is an ``int`` and NOT a ``bool`` (``True`` is an ``int`` in Python).
+
+    Signature and expiry are the caller's (``security.decode_token`` / ``decode_expired_token``): this function
+    reads a payload, it proves nothing about where the payload came from.
+    """
+    if payload.get("type") != "access":
+        return None
+    username = payload.get("sub")
+    access_jti = payload.get("jti")
+    refresh_jti = payload.get("r_jti")
+    access_exp = payload.get("exp")
+    if not isinstance(username, str) or not username:
+        return None
+    if not isinstance(access_jti, str) or not access_jti:
+        return None
+    if not isinstance(refresh_jti, str) or not refresh_jti:
+        return None
+    if not isinstance(access_exp, int) or isinstance(access_exp, bool):
+        return None
+    return AccessClaims(username, access_jti, refresh_jti, access_exp)
+
+
+def _signed_refresh_cookie(refresh_token: Optional[str]) -> Optional[_RefreshCookie]:
+    """The refresh cookie, only if it is a validly SIGNED, unexpired ``refresh`` token carrying ``sub`` and ``jti``.
+
+    ``create_refresh_token`` issues ``{sub, exp, jti, type}`` (``sub`` = username, as in the access token).
+    """
     if not refresh_token:
         return None
     try:
@@ -507,7 +565,43 @@ def _signed_refresh_cookie_jti(refresh_token: Optional[str]) -> Optional[str]:
         return None
     if payload.get("type") != "refresh":
         return None
-    return payload.get("jti")
+    sub, jti = payload.get("sub"), payload.get("jti")
+    if not isinstance(sub, str) or not sub or not isinstance(jti, str) or not jti:
+        return None
+    return _RefreshCookie(sub, jti)
+
+
+def _proving_access_claims(
+    token: Optional[str], cookie: Optional[_RefreshCookie]
+) -> Optional[AccessClaims]:
+    """Claims of an access token that can PROVE its session, else ``None`` (pure: no DB, no Redis).
+
+    Signature and expiry (``security.decode_token``), then the claims through ``parse_access_claims`` — the SAME
+    check on both decode paths: ``type`` written as ``"access"`` (missing ⇒ proves nothing), ``sub`` / ``jti`` /
+    ``r_jti`` non-empty strings, an integer (non-bool) ``exp``. F62: a token whose ONLY defect is expiry
+    (``security.decode_expired_token`` — signature still verified) and whose claims pass that same check proves its
+    session only together with a validly signed, unexpired refresh cookie whose ``jti`` IS the token's ``r_jti`` —
+    possession of that session's refresh credential, which can already mint new tokens.
+    """
+    if not token:
+        return None
+    expired = False
+    try:
+        payload = security.decode_token(token)
+    except InvalidToken:
+        # F62: the access cookie outlives its JWT (max_age = refresh_ttl), so a
+        # browser left idle past 15 minutes logs out with an EXPIRED access token.
+        payload = security.decode_expired_token(token)
+        if payload is None:
+            return None
+        expired = True
+
+    claims = parse_access_claims(payload)
+    if claims is None:
+        return None
+    if expired and (cookie is None or cookie.jti != claims.refresh_jti):
+        return None
+    return claims
 
 
 async def get_logout_target(
@@ -521,82 +615,76 @@ async def get_logout_target(
 
     Not ``get_current_user``: that refuses with 503 whenever Redis cannot answer
     the user-blacklist read, which is right for every endpoint that GRANTS
-    something. A logout only ENDS sessions — the most a token holder can do here
-    is end its own — so two checks are enough, and neither needs Redis:
+    something. A logout only ENDS sessions — the most a credential holder can
+    do here is end its own — so two checks are enough, and neither needs Redis.
 
-    1. Authentication by SIGNATURE and expiry (``security.decode_token``): an
-       ``access`` token carrying ``sub``, ``jti`` and ``r_jti`` whose ``sub``
-       names an existing user. ``User.status`` is not gated, as in
-       ``get_current_user``. F62: a token whose ONLY defect is expiry
-       (``security.decode_expired_token`` — signature still verified) is also
-       accepted, but then ONLY together with a validly signed, unexpired refresh
-       cookie whose ``jti`` equals the token's ``r_jti`` — possession of that
-       session's refresh credential, which can already mint new tokens, so
-       ending the session with it grants nothing more. Same type, user and
-       ownership checks; only that one session is a candidate.
-    2. Ownership (this endpoint's IDOR check; this layer owns it): a refresh JTI
-       is revoked only if it names a LIVE ``user_session`` row of THAT user —
-       ``get_by_refresh_jti_and_user``, the predicate deps STEP 4b, socket auth
-       and ``/refresh`` share. Candidates: the ``r_jti`` of the access token
-       (the session it rides on; Bearer-only clients have nothing else) and the
-       ``jti`` of the refresh cookie when it is a validly signed refresh token.
-       A candidate naming another user's session, a dead one or none is
-       dropped: neither the DB nor Redis is ever written for it. The router and
-       service act only on the rows returned here. When the access token and the
-       refresh cookie name two different LIVE sessions of that user, the logout
+    ONE rule (owner chốt 15-12-2026, extending F62 — UR1-1):
+
+    1. An access token PROVES its session when it decodes by SIGNATURE and
+       expiry (``security.decode_token``) and its claims pass
+       ``parse_access_claims`` — ``type`` WRITTEN as ``"access"`` (a token
+       without ``type`` proves nothing), ``sub`` / ``jti`` / ``r_jti`` each a
+       NON-EMPTY string, an integer (non-bool) ``exp`` — and ``sub`` names an
+       existing user (``User.status`` is not gated, as in ``get_current_user``)
+       — or, F62, when its ONLY defect is expiry (``decode_expired_token``,
+       signature still verified), its claims pass the SAME
+       ``parse_access_claims``, AND the refresh cookie is validly signed,
+       unexpired and its ``jti`` IS the token's ``r_jti``. Candidates: the
+       token's ``r_jti`` (the session it rides on; Bearer-only clients have
+       nothing else), plus the cookie's ``jti`` when it names another session.
+       When the two name two different LIVE sessions of that user, the logout
        ends BOTH (this browser's access-token session and its cookie session);
        narrowing it to one must change
        ``test_logout_ends_both_sessions_when_access_token_and_refresh_cookie_differ``.
+       Only on this path is the access token blacklisted (``access_jti``).
+    2. EVERY other case — (a) no access token; (b) one that does not decode;
+       (c) one whose claims fail ``parse_access_claims`` (no ``type`` or
+       another type; a missing, empty or non-string ``sub`` / ``jti`` /
+       ``r_jti``; a non-integer or bool ``exp``) or that names no user; (d) an
+       expired one whose cookie names ANOTHER session — rests on the refresh
+       cookie ALONE: validly signed, unexpired, ``type=refresh``, with ``sub``
+       and ``jti``; the user is the one its ``sub`` names; the ONLY candidate is
+       the cookie's own ``jti``. The ``r_jti`` of an access token that proved
+       nothing is NEVER a candidate, and that token is never blacklisted: it
+       belongs to no proven session. Without such a cookie ⇒ 401.
+
+    Ownership (this endpoint's IDOR check; this layer owns it): a candidate is
+    revoked only if it names a LIVE ``user_session`` row of THAT user —
+    ``get_by_refresh_jti_and_user``, the predicate deps STEP 4b, socket auth and
+    ``/refresh`` share. A candidate naming another user's session, a dead one or
+    none is dropped: neither the DB nor Redis is ever written for it. The router
+    and service act only on the rows returned here; no live row left ⇒ the
+    router answers 204 and clears the cookies (the session is already dead).
 
     A DB error while resolving gives ``sessions=None`` (the router answers
     ``SessionRevocationError`` and clears the cookies) instead of an exception
-    here, whose response could not clear them.
+    here, whose response could not clear them — with or without an access token.
     """
     credentials_exception = InvalidToken(detail="Could not validate credentials")
 
     token, _ = _pick_access_token(access_token_cookie, authorization, token_from_oauth)
-    if not token:
-        raise credentials_exception
-    expired = False
-    try:
-        payload = security.decode_token(token)
-    except InvalidToken:
-        # F62: the access cookie outlives its JWT (max_age = refresh_ttl), so a
-        # browser left idle past 15 minutes logs out with an EXPIRED access token.
-        # Refusing it left the session alive and the cookies set. An expired token
-        # is accepted ONLY when its sole defect is expiry (signature checked) AND a
-        # validly signed refresh cookie names the very session it rides on (below).
-        payload = security.decode_expired_token(token)
-        if payload is None:
-            raise credentials_exception
-        expired = True
-
-    username = payload.get("sub")
-    access_jti = payload.get("jti")
-    refresh_jti = payload.get("r_jti")
-    access_exp = payload.get("exp")
-    if (
-        not username
-        or not access_jti
-        or not refresh_jti
-        or not isinstance(access_exp, int)
-        or payload.get("type", "access") != "access"
-    ):
+    cookie = _signed_refresh_cookie(refresh_token_cookie)
+    claims = _proving_access_claims(token, cookie)
+    if claims is None and cookie is None:
         raise credentials_exception
 
-    candidates = [refresh_jti]
-    cookie_jti = _signed_refresh_cookie_jti(refresh_token_cookie)
-    if expired:
-        # Expired access token: proof of possession of the session's refresh
-        # credential is required — the cookie must name exactly the session the
-        # token rides on. No second candidate on this path.
-        if cookie_jti != refresh_jti:
-            raise credentials_exception
-    elif cookie_jti and cookie_jti != refresh_jti:
-        candidates.append(cookie_jti)
-
     try:
-        user = await user_service.get_user_by_username(db, username=username)
+        user = None
+        if claims is not None:
+            user = await user_service.get_user_by_username(db, username=claims.username)
+        if claims is not None and user is not None:
+            # 1. The access token proved its session.
+            access_jti, access_exp = claims.access_jti, claims.access_exp
+            candidates = [claims.refresh_jti]
+            if cookie is not None and cookie.jti != claims.refresh_jti:
+                candidates.append(cookie.jti)
+        else:
+            # 2. The access token proved nothing: the refresh cookie alone, its own session only.
+            access_jti = access_exp = None
+            candidates = []
+            if cookie is not None:
+                user = await user_service.get_user_by_username(db, username=cookie.sub)
+                candidates = [cookie.jti]
         sessions = None
         if user is not None:
             from app.repositories import SessionRepository
@@ -613,10 +701,10 @@ async def get_logout_target(
             error_type=type(exc).__name__,
             action="auth.logout_target_unresolved",
         )
-        return LogoutTarget(None, access_jti, access_exp, None)
+        return LogoutTarget(None, None, None, None)
 
     if user is None:
-        log.warning("Logout rejected: token names no user")
+        log.warning("Logout rejected: neither the access token nor the refresh cookie names a user")
         raise credentials_exception
     if len(sessions) < len(candidates):
         log.info(

@@ -9,9 +9,11 @@
  *  - sau một refresh mà phản hồi về khi kỷ nguyên đăng nhập ĐÃ đổi
  *    (`lib/api/refresh.ts`, `runAsLeader`).
  *
- * Lệch ⇒ đăng xuất HẲN: dọn state phía client + `force_login` (proxy xoá cookie
- * đang mang danh tính sai). Không bao giờ để giao diện hiện người B trong khi
- * cookie là của A.
+ * Lệch ⇒ dọn state phía client (kèm dấu "người đang hiện" — việc 1 lượt 2) +
+ * tải tài liệu mới ở `force_login` = trang kiểm phiên của lớp đầu web (việc 1:
+ * lớp đầu web KHÔNG xoá cookie nào; cookie của người khác còn sống ⇒ trang chủ
+ * của người ấy, ở chế độ chuyển phiên). Không bao giờ để giao diện hiện người B
+ * trong khi cookie là của A.
  *
  * Module này KHÔNG import `lib/api/client.ts` (cấm với `refresh.ts`, xem đầu
  * tệp đó) — GET đi thẳng qua axios, như POST refresh.

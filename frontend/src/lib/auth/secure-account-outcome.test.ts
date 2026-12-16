@@ -37,8 +37,18 @@ describe("call site ở hai màn hình Bảo mật tài khoản", () => {
   it.each(MAN_HINH)("%s đi qua secureAccountOutcome và tải trang khi phải đăng nhập lại", (tep) => {
     const nguon = readFileSync(join(process.cwd(), tep), "utf8");
     expect(nguon).toMatch(/secureAccountOutcome\(response\)/);
-    expect(nguon).toMatch(/kind === "relogin"[\s\S]{0,400}window\.location\.assign\(next\.url\)/);
+    // Việc 1 lượt 2 (I16): nhánh `relogin` đi qua MỘT hàm rời trang dùng chung (`leaveAfterSecureAccount` — ghi dấu "người
+    // đang hiện" rồi mới hẹn giờ tải trang), không tự tải trang ở từng màn.
+    expect(nguon).toMatch(/kind === "relogin"[\s\S]{0,400}leaveAfterSecureAccount\(next\)/);
+    expect(nguon).not.toMatch(/window\.location\.assign\(next\.url\)/);
     expect(nguon).not.toMatch(/Đang chuyển đến trang đổi mật khẩu/);
+  });
+
+  it("leaveAfterSecureAccount ghi dấu TRƯỚC rồi mới hẹn giờ tải trang tới URL của helper", () => {
+    const nguon = readFileSync(join(process.cwd(), "src/lib/auth/secure-account-outcome.ts"), "utf8");
+    expect(nguon).toMatch(
+      /export function leaveAfterSecureAccount[\s\S]{0,200}rememberShownUserFromStore\(\);[\s\S]{0,120}window\.location\.assign\(next\.url\)/,
+    );
   });
 
   // F131: nhánh giữ phiên phải tới ĐÚNG đích của helper (form bị buộc), không

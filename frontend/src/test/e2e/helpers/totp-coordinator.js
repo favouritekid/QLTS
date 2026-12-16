@@ -246,7 +246,7 @@ function sinhMaTheoCounter(secret, counter) {
  * Thư mục state DÙNG CHUNG giữa mọi tiến trình của một lượt chạy.
  *
  * `QLTS_TOTP_STATE_DIR` do `nightly-regression.yml` ghim CÙNG MỘT giá trị cho
- * bước `sync-casbin`, bước `preflight` (cả hai phía Python) và cả sáu bước
+ * bước `sync-casbin`, bước `preflight` (cả hai phía Python) và mọi bước
  * Playwright. Khoá bởi ca `test_moi_buoc_dung_totp_deu_ghim_cung_state_dir`.
  * @returns {string}
  */

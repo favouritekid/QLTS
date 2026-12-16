@@ -14,8 +14,10 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { acquireRefreshLock } from "./lock";
 import { selectJournalStore } from "./storage";
 import {
+  CLEARING_TRIGGERS,
   supersedeIfGenerationChanged,
   clearJournalAfter,
+  type ClearTrigger,
 } from "./lifecycle";
 import { installFakeIdb, installWebLocks, removeWebLocks } from "./test-harness";
 
@@ -96,7 +98,16 @@ describe("supersede — chỉ xoá khi có bằng chứng DƯƠNG là phiên đ�
   });
 });
 
-describe("clear — chỉ ba lối, và chỉ khi lối đó THỰC SỰ hoàn tất", () => {
+describe("clear — chỉ HAI lối (đăng nhập xong, đăng xuất xong), và chỉ khi lối đó THỰC SỰ hoàn tất", () => {
+  /**
+   * L2 (việc 1, lượt 1, bất biến I6): tập lối được xoá đúng bằng hai phần tử, so cả tập — thêm lại một lối thứ ba (kể cả dưới
+   * tên khác) là đỏ ngay ở đây, không cần chờ ca hành vi của lối ấy.
+   */
+  it("L2: CLEARING_TRIGGERS đúng bằng {login-success, logout-success}", () => {
+    expect(new Set(CLEARING_TRIGGERS)).toEqual(new Set(["login-success", "logout-success"]));
+  });
+
+
   it("đăng nhập thành công ⇒ xoá", async () => {
     await seedBlockingJournal("gen-cũ");
 
@@ -111,13 +122,19 @@ describe("clear — chỉ ba lối, và chỉ khi lối đó THỰC SỰ hoàn t
     expect(await journalExists()).toBe(false);
   });
 
-  it("`force_login` ĐÃ xoá cookie refresh ⇒ xoá", async () => {
+  /**
+   * Đảo chiều (việc 1, lượt 1): `force_login` từng là lối xoá thứ ba vì proxy xoá cookie refresh. Nay lớp đầu web KHÔNG xoá cookie
+   * nào ⇒ lối ấy không còn trong kiểu `ClearTrigger`; một nơi gọi cũ (ép kiểu) cũng phải nhận "GIỮ".
+   */
+  it("`force_login` KHÔNG còn là lối xoá (lớp đầu web không xoá cookie nữa) ⇒ GIỮ", async () => {
     await seedBlockingJournal("gen-cũ");
 
-    expect(
-      (await clearJournalAfter("force-login-cookies-cleared")).status,
-    ).toBe("cleared");
-    expect(await journalExists()).toBe(false);
+    const outcome = await clearJournalAfter(
+      "force-login-cookies-cleared" as unknown as ClearTrigger,
+    );
+
+    expect(outcome.status).toBe("kept");
+    expect(await journalExists()).toBe(true);
   });
 
   it.each([

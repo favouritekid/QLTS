@@ -20,10 +20,14 @@
  *     🔴 R48 / Codex Q1: phản hồi `/users/me` có thể về SAU một lần đăng nhập
  *     khác (tab khác, cookie đã là của người khác). Nên NGAY SAU `await` phải
  *     kiểm lại dấu phiên; đã đổi ⇒ BỎ kết quả: không mở phiên, KHÔNG đăng xuất
- *     (lần đăng nhập mới hơn tự kiểm danh tính của nó; đăng xuất ở đây là xoá
- *     cookie hợp lệ của nó). Chỉ khi dấu còn nguyên:
- *     lệch ⇒ đăng xuất hẳn (`force_login`); không kiểm được ⇒ coi như đăng
- *     nhập hỏng: dọn state client, báo lỗi chung, KHÔNG xoá cookie.
+ *     (lần đăng nhập mới hơn tự kiểm danh tính của nó). Chỉ khi dấu còn nguyên:
+ *     lệch ⇒ dọn state client + tải tài liệu mới ở trang kiểm phiên
+ *     (`force_login` — việc 1: lớp đầu web KHÔNG xoá cookie nào; cookie đang
+ *     là của người khác còn sống ⇒ trang chủ của người ấy). Việc 1 lượt 2
+ *     (lối hỏng b): ghi dấu "người đang hiện" = người VỪA đăng nhập TRƯỚC khi
+ *     rời trang ⇒ tài liệu sau ở chế độ chuyển phiên (không tin kho chung) và
+ *     Hồ sơ báo "Phiên đăng nhập đã chuyển sang tài khoản khác."; không kiểm
+ *     được ⇒ coi như đăng nhập hỏng: dọn state client, báo lỗi chung.
  *     Danh tính khớp ⇒ ghi mốc throttle của hook làm mới chủ động (gói socket
  *     sau đăng nhập, 11-12-2026): token vừa cấp còn mới, không cần POST
  *     `/auth/refresh` ngay khi trang dashboard mount.
@@ -49,6 +53,7 @@ import {
   compareSessionIdentity,
   hardLogoutSessionMismatch,
 } from "@/lib/auth/session-identity";
+import { rememberShownUser } from "@/lib/auth/session-switch-notice";
 
 export type LoginBlockedReason =
   | "lock-timeout"
@@ -147,6 +152,7 @@ export async function performLoginExchange(
 
   const verdict = compareSessionIdentity(me, userId);
   if (verdict === "mismatch") {
+    rememberShownUser(userId);
     hardLogoutSessionMismatch();
     throw new LoginBlockedError("identity-mismatch");
   }

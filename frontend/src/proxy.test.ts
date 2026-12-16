@@ -13,12 +13,33 @@
  * quyết định nằm ở chính nhánh này, và một test trên hàm phụ sẽ vẫn xanh khi
  * nhánh trong middleware bị đổi.
  */
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import { NextRequest } from "next/server";
 
 import { proxy } from "./proxy";
 
 const BASE = "https://qlts.tnpc.edu.vn";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
+
+/**
+ * Máy chủ giả cho `GET /api/users/me` mà proxy hỏi ở `/login` (việc 1, lượt 1): trả 200 `{id}` — phiên sống. Ca nào cần proxy
+ * hỏi máy chủ thì gọi hàm này; trả về spy để ca đếm số lần hỏi.
+ */
+function backendSaysAlive() {
+  const fetchSpy = vi.fn(async () => ({
+    status: 200,
+    ok: true,
+    headers: new Headers(),
+    json: async () => ({ id: 25 }),
+  }));
+  vi.stubEnv("BACKEND_INTERNAL_URL", "http://backend:8000");
+  vi.stubGlobal("fetch", fetchSpy);
+  return fetchSpy;
+}
 
 /** JWT không ký (middleware chỉ decode payload, không verify chữ ký). */
 function makeToken(payload: Record<string, unknown>): string {
@@ -37,6 +58,9 @@ function accessToken(expiresInSeconds: number, role = "officer") {
     user_id: 25,
     role,
     type: "access",
+    // Việc 1, lượt 1: `/login` chỉ hỏi máy chủ khi token DÙNG ĐƯỢC (đúng loại, còn hạn, có `jti`) — thiếu `jti` thì proxy
+    // hiện ô ngay mà không hỏi. Các nhánh khác của tệp này không đọc `jti`.
+    jti: "jti-proxy-test",
     exp: Math.floor(Date.now() / 1000) + expiresInSeconds,
   });
 }
@@ -221,10 +245,12 @@ describe("proxy — /login?reauth=true đăng nhập lại mà KHÔNG bỏ phiê
     return req;
   }
 
-  it("xoá ĐÚNG access_token — giữ refresh_token và csrf_token", async () => {
+  // Đảo chiều (việc 1, lượt 1, U15): trước đây `reauth` xoá đúng `access_token`. Nay lớp đầu web KHÔNG ghi cookie nào — kể cả
+  // `access_token`: phản hồi xoá về muộn sẽ xoá luôn cookie của lần đăng nhập mới ở tab khác.
+  it("U15: KHÔNG xoá cookie nào — giữ cả access_token, refresh_token, csrf_token", async () => {
     const res = await proxy(loginRequest("?reauth=true", accessToken(600)));
 
-    expect(deletedCookieNames(res)).toEqual(["access_token"]);
+    expect(deletedCookieNames(res)).toEqual([]);
   });
 
   // Đây là lý do khối `reauth` phải nằm TRƯỚC nhánh `isAuthRoute`: nhánh đó
@@ -237,11 +263,11 @@ describe("proxy — /login?reauth=true đăng nhập lại mà KHÔNG bỏ phiê
     expect(res.headers.get("location")).toBeNull();
   });
 
-  it("access token đã HẾT HẠN cũng ở lại /login", async () => {
+  it("U15: access token đã HẾT HẠN cũng ở lại /login, không xoá cookie nào", async () => {
     const res = await proxy(loginRequest("?reauth=true", accessToken(-120)));
 
     expect(res.status).toBe(200);
-    expect(deletedCookieNames(res)).toEqual(["access_token"]);
+    expect(deletedCookieNames(res)).toEqual([]);
   });
 
   it("không còn access cookie ⇒ vẫn vào được /login, không xoá gì thêm", async () => {
@@ -252,22 +278,22 @@ describe("proxy — /login?reauth=true đăng nhập lại mà KHÔNG bỏ phiê
     expect(deletedCookieNames(res)).not.toContain("csrf_token");
   });
 
-  // Cùng có mặt thì cờ XOÁ SẠCH thắng — không phải vì `force_login` đáng tin
-  // hơn. Cả hai đều là query param, bất kỳ link nào cũng gắn được và middleware
-  // không xác thực được nguồn của cờ nào cả. Chọn theo HƯỚNG FAIL: nhầm sang
-  // xoá sạch thì người dùng đăng nhập lại, nhầm sang giữ thì một phiên lẽ ra
-  // phải chết vẫn còn cookie.
-  it("đi kèm force_login ⇒ xoá SẠCH cả ba, reauth không được cứu phiên", async () => {
+  // Đảo chiều (việc 1, lượt 1, U15; CHOT W4.2 #9b). Trước đây cùng có mặt thì cờ XOÁ SẠCH thắng. Nay proxy không xoá cookie
+  // nào ở bất kỳ cờ nào, nên "thắng" chỉ còn là chọn ĐƯỜNG: `reauth` luôn hiện ô đăng nhập, không hỏi máy chủ — người tới đây là
+  // vì tầng trên vừa bị từ chối, đẩy họ về trang chủ theo kết quả hỏi là ném họ lại đúng chỗ vừa hỏng.
+  it("U15: đi kèm force_login ⇒ reauth THẮNG: không xoá, không hỏi máy chủ, hiện ô", async () => {
+    const fetchSpy = backendSaysAlive();
     const res = await proxy(loginRequest("?reauth=true&force_login=true", accessToken(600)));
 
-    expect(deletedCookieNames(res)).toEqual([
-      "access_token",
-      "csrf_token",
-      "refresh_token",
-    ]);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("location")).toBeNull();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(deletedCookieNames(res)).toEqual([]);
   });
 
-  it("KHÔNG có reauth ⇒ nhánh cũ giữ nguyên: token còn hạn vẫn về dashboard", async () => {
+  // Việc 1, lượt 1: `/login` trần với token dùng được ⇒ proxy HỎI máy chủ; phiên sống ⇒ trang chủ của vai (Đ1).
+  it("KHÔNG có reauth ⇒ hỏi máy chủ, phiên sống ⇒ về trang chủ của vai", async () => {
+    backendSaysAlive();
     const res = await proxy(loginRequest("", accessToken(600, "officer")));
 
     expect(res.status).toBe(307);

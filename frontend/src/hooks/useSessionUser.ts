@@ -13,6 +13,7 @@ import { useCallback, useSyncExternalStore } from "react"
 import { notifyManager, useQueryClient } from "@tanstack/react-query"
 
 import { AUTH_ME_QUERY_KEY, pickSessionUser } from "@/lib/auth/session-user"
+import { useSessionSwitchPending } from "@/hooks/useSessionSwitchPending"
 import { useAuthStore } from "@/lib/stores/auth.store"
 import type { User } from "@/types/api.types"
 
@@ -25,5 +26,7 @@ export function useSessionUser(): User | null {
   const readMe = useCallback(() => queryClient.getQueryData<User>(AUTH_ME_QUERY_KEY), [queryClient])
   const me = useSyncExternalStore(subscribe, readMe, readMe)
   const stored = useAuthStore((s) => s.user)
-  return pickSessionUser(me, stored)
+  // Việc 1 lượt 2 (I18): chế độ chuyển phiên ⇒ không tin người trong kho chung (cùng luật với `useAuth().user`).
+  const switchPending = useSessionSwitchPending()
+  return pickSessionUser(me, stored, !switchPending)
 }

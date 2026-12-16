@@ -186,12 +186,16 @@ export function stripRsc(target: string): string {
 }
 
 export interface BuildLoginRedirectOptions {
-  /** Thêm `force_login=true` (proxy middleware sẽ xoá cookie cũ). */
+  /**
+   * Thêm `force_login=true`: trang kiểm phiên — proxy HỎI máy chủ; còn sống ⇒
+   * `/profile` (bỏ `redirect=`), bị từ chối ⇒ ô đăng nhập. Proxy KHÔNG xoá
+   * cookie nào (việc 1).
+   */
   forceLogin?: boolean;
   /**
-   * Thêm `reauth=true`: cho trang login hiện ra dù cookie còn, mà KHÔNG xoá
+   * Thêm `reauth=true`: trang login hiện ô ngay, không hỏi máy chủ, không xoá
    * cookie (giữ `refresh_token`). Dùng khi KHÔNG chứng minh được phiên đã
-   * chết. Đi cùng `forceLogin` thì proxy cho cờ xoá-sạch thắng.
+   * chết. Đi cùng `forceLogin` thì `reauth` thắng (vẫn hiện ô, không hỏi).
    */
   reauth?: boolean;
   /** Thêm `reason=<...>` (chỉ để hiển thị/debug ở trang login). */

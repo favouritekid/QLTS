@@ -11,6 +11,15 @@ import type { User } from "@/types/api.types"
 /** Khoá React Query của `/users/me` (observer DUY NHẤT nằm trong `useAuth`). */
 export const AUTH_ME_QUERY_KEY = ["auth", "me"] as const
 
-export function pickSessionUser(me: User | null | undefined, stored: User | null | undefined): User | null {
+/**
+ * `storedAllowed = false` (việc 1 lượt 2, I18): tài liệu đang ở chế độ chuyển phiên (`lib/auth/session-switch-notice.ts`) —
+ * người trong kho chung có thể là người CŨ ⇒ chỉ tin `/users/me`; chưa có thì `null` (giao diện hiện khung chờ).
+ */
+export function pickSessionUser(
+  me: User | null | undefined,
+  stored: User | null | undefined,
+  storedAllowed = true,
+): User | null {
+  if (!storedAllowed) return me ?? null
   return me ?? stored ?? null
 }

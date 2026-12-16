@@ -39,11 +39,16 @@ vi.mock("@/components/layouts/SecurityBanner", () => ({
 
 // Chỉ thay lớp mạng. `setApiLoggedOut` thật (nằm ở `session-flags`) vẫn được
 // `clearClientAuthState` dùng, nên thứ tự chặn-request vẫn là hàng thật.
-vi.mock("@/lib/api/client", () => ({
-  api: { get: apiGet, post: apiPost },
-  setApiLoggedOut: vi.fn(),
-  isApiLoggedOut: () => false,
-}));
+vi.mock("@/lib/api/client", async () => {
+  const flags = await import("@/lib/api/session-flags");
+  return {
+    api: { get: apiGet, post: apiPost },
+    setApiLoggedOut: vi.fn(),
+    isApiLoggedOut: () => false,
+    requestSessionStamp: () => flags.captureSessionStamp(),
+    readStampOnConfig: () => null,
+  };
+});
 
 import { acquireRefreshLock } from "@/lib/api/refresh-coordination/lock";
 import { selectJournalStore } from "@/lib/api/refresh-coordination/storage";
@@ -52,6 +57,7 @@ import {
   removeWebLocks,
 } from "@/lib/api/refresh-coordination/test-harness";
 import { useAuthStore } from "@/lib/stores/auth.store";
+import { useLogoutRetry } from "@/lib/auth/logout-attempt";
 
 import { useAuth } from "./useAuth";
 
@@ -105,6 +111,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  useLogoutRetry.setState({ open: false });
 });
 
 describe("đăng nhập thành công ⇒ nhật ký được dọn", () => {
@@ -183,9 +190,9 @@ describe("đăng xuất — chỉ backend XÁC NHẬN mới được dọn", () 
     const { result } = renderHook(() => useAuth(), { wrapper });
     result.current.logout();
 
-    // Chờ tới khi luồng logout đã chạy hết (nó luôn hard-redirect ở cuối).
-    // Gói C §6.4: nhánh hỏng nay đi `force_login` (trước là `/login` trần).
-    await waitFor(() => expect(window.location.href).toBe("/login?force_login=true"));
+    // Chờ tới khi luồng logout đã chạy hết. Việc 1 lượt 2 (I14): nhánh hỏng nay Ở LẠI trang và mở hộp thoại "Thử lại"
+    // (trước: `force_login` — lớp đầu web không còn xoá cookie nên lối ấy không còn đăng xuất được gì).
+    await waitFor(() => expect(useLogoutRetry.getState().open).toBe(true));
     expect(await readJournal()).not.toBeNull();
   });
 });
@@ -193,10 +200,10 @@ describe("đăng xuất — chỉ backend XÁC NHẬN mới được dọn", () 
 /**
  * Gói C §6.4 (owner R6, 26-11-2026) — đích sau khi bấm "Đăng xuất".
  *
- * Backend không xác nhận ⇒ cookie còn ⇒ `/login` trần bị proxy đẩy ngược về
- * dashboard. Lối đúng là `force_login` để proxy xoá cookie phía trình duyệt.
- * Backend xác nhận ⇒ cookie đã bị xoá ⇒ GIỮ `/login` trần (không cần, và không
- * được tự ý mở rộng `force_login` sang nhánh này).
+ * Việc 1 lượt 2 (I14, đảo CÓ CHỦ ĐÍCH): backend không xác nhận ⇒ cookie còn, và lớp đầu web không còn xoá cookie ở
+ * `force_login` ⇒ rời trang lúc này là để người dùng tưởng đã thoát trong khi phiên còn sống. Nay Ở LẠI trang (`href` không
+ * đổi) và mở hộp thoại "Chưa xác nhận được việc đăng xuất. Vui lòng thử lại." (ca đầy đủ: `useAuth.logout-not-confirmed.test.tsx`).
+ * Backend xác nhận ⇒ cookie đã bị xoá ⇒ GIỮ `/login` trần.
  */
 describe("đăng xuất — đích điều hướng (§6.4)", () => {
   it.each([
@@ -205,14 +212,14 @@ describe("đăng xuất — đích điều hướng (§6.4)", () => {
       "backend 500",
       () => apiPost.mockRejectedValue({ isAxiosError: true, response: { status: 500 } }),
     ],
-  ])("backend KHÔNG xác nhận (%s) ⇒ /login?force_login=true", async (_label, hong) => {
+  ])("backend KHÔNG xác nhận (%s) ⇒ ở lại trang, hộp thoại thử lại mở", async (_label, hong) => {
     hong();
 
     const { result } = renderHook(() => useAuth(), { wrapper });
     result.current.logout();
 
-    await waitFor(() => expect(window.location.href).not.toBe(""));
-    expect(window.location.href).toBe("/login?force_login=true");
+    await waitFor(() => expect(useLogoutRetry.getState().open).toBe(true));
+    expect(window.location.href).toBe("");
   });
 
   it("backend XÁC NHẬN ⇒ /login trần, KHÔNG force_login", async () => {

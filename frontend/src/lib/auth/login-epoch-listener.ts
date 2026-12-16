@@ -12,12 +12,15 @@
  *     `storage` tới bất đồng bộ, phản hồi cũ có thể về trước nó).
  *  2. Lần đăng nhập mới là của NGƯỜI KHÁC so với người tab này đang hiển thị
  *     ⇒ không được tiếp tục hiện người cũ trên cookie của người mới: chặn
- *     request, CHE màn hình (R49 — trang cũ còn hiện tới khi trang mới vẽ
- *     xong), rồi tải lại về `/` (proxy + store đọc lại theo phiên mới). KHÔNG
- *     `force_login` (sẽ xoá cookie hợp lệ của lần đăng nhập vừa xong) và KHÔNG
- *     `clearClientAuthState` (store được persist chung — xoá ở đây là xoá luôn
- *     người dùng mà tab kia vừa lưu). Q-4: cờ chặn request bật TRƯỚC bước 1,
- *     để `SocketHandler` (nghe bước 1) không dựng socket cho người mới.
+ *     request, ghi dấu "người đang hiện" (việc 1 lượt 2, I16 — tài liệu sau ở
+ *     chế độ chuyển phiên và báo đã chuyển tài khoản), CHE màn hình (R49 —
+ *     trang cũ còn hiện tới khi trang mới vẽ xong), rồi tải tài liệu mới ở
+ *     `/login?force_login=true` — trang kiểm phiên của lớp đầu web (việc 1: lớp
+ *     đầu web không xoá cookie nào ⇒ phiên mới còn sống thì về trang chủ theo
+ *     vai của người mới). KHÔNG `clearClientAuthState` (store được persist
+ *     chung — xoá ở đây là xoá luôn người dùng mà tab kia vừa lưu). Q-4: cờ
+ *     chặn request bật TRƯỚC bước 1, để `SocketHandler` (nghe bước 1) không
+ *     dựng socket cho người mới.
  *
  * 🔴 R48 / Codex Q2 + F5: kỷ nguyên MẤT (`localStorage.clear()` ⇒ `key ===
  * null`; `removeItem` ⇒ `newValue === null`) KHÔNG phải một lần đăng nhập.
@@ -33,6 +36,8 @@ import {
   setApiLoggedOut,
 } from "@/lib/api/session-flags";
 import { coverScreenForSessionSwitch } from "@/lib/auth/session-switch-cover";
+import { buildLoginRedirect } from "@/lib/auth/login-redirect";
+import { rememberShownUserFromStore } from "@/lib/auth/session-switch-notice";
 import { useAuthStore } from "@/lib/stores/auth.store";
 
 export function handleLoginEpochStorageEvent(event: StorageEvent): void {
@@ -56,10 +61,12 @@ export function handleLoginEpochStorageEvent(event: StorageEvent): void {
   bumpAuthGeneration();
 
   if (switchesUser) {
+    // I16: dấu "người đang hiện" có TRƯỚC lúc điều hướng (kho chưa bị dọn ở đây).
+    rememberShownUserFromStore();
     // R49: che TRƯỚC khi điều hướng — dữ liệu người cũ không còn thấy được
     // trong lúc chờ trang mới.
     coverScreenForSessionSwitch();
-    window.location.href = "/";
+    window.location.href = buildLoginRedirect(null, { forceLogin: true });
   }
 }
 

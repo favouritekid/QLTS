@@ -749,10 +749,11 @@ async def logout(
 ):
     # Not ``get_current_user``: that answers 503 while Redis cannot be read,
     # and a logout stuck there leaves the session alive and the cookies set.
-    # ``get_logout_target`` authenticates by signature and resolves the
+    # ``get_logout_target`` authenticates by signature (a proving access token,
+    # else the refresh cookie alone — owner 15-12-2026) and resolves the
     # caller's OWN live session rows from the DB; nothing on this path reads
     # Redis, and Redis is only written for those rows and for the caller's
-    # own access token (in the service).
+    # own access token when that token proved its session (in the service).
     #
     # The DB row is what every reader of a session trusts (deps STEP 4b,
     # socket auth, ``/refresh``), so the COMMIT of its revoke decides the
@@ -1009,12 +1010,15 @@ async def perform_change_password(
     # the user server-side (rolled back above ⇒ never reached).
     await sessions_post_commit()
 
-    # Clear auth cookies — forces browser to stop sending blacklisted tokens
-    response = Response(status_code=status.HTTP_204_NO_CONTENT)
-    response.delete_cookie(key="access_token", path="/", samesite="lax")
-    response.delete_cookie(key="refresh_token", path="/api", samesite="strict")
-    response.delete_cookie(key="csrf_token", path="/")
-    return response
+    # Gói socket việc 1 (S4, 15-12-2026): this response does NOT touch the
+    # session cookies. The API SETS them only on login / MFA / refresh and
+    # DELETES them only on ``/logout``. A ``Set-Cookie`` deletion here is applied
+    # by the browser when the response ARRIVES: if another tab logged in again
+    # meanwhile, it would delete the cookies of that NEW session. The old
+    # sessions are already dead server-side (``user_blacklist`` + revoked rows
+    # above); the stale cookies are refused on their next use. Locked by
+    # ``test_change_password_response_sets_no_session_cookie`` (BE1).
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post("/refresh")
@@ -1053,6 +1057,11 @@ async def refresh_access_token(
     # ✅ M4: Per-user rate limiting for failed refresh attempts
     # We extract username from token even on failure to track abuse
     _refresh_username = None
+    # Gói socket việc 1: the jti of a token that DECODED and whose payload checked
+    # out — set only after that check, so the revoked-session classifier on the
+    # counted arm below never runs for a malformed token (an access token
+    # presented as refresh, a token without ``jti``).
+    _refresh_jti = None
 
     try:
         # (STEP 1: Decode - Giữ nguyên)
@@ -1063,6 +1072,11 @@ async def refresh_access_token(
                 algorithms=[settings.JWT_ALGORITHM],
             )
         except JWTError as e:
+            # Gói socket việc 1 (CHOT W2.3): an EXPIRED (or otherwise undecodable)
+            # refresh JWT is refused here, BEFORE ``_refresh_username`` is known ⇒
+            # 401, NOT counted, no ``invalidate_all_sessions``. Deliberate: the
+            # username is never read from an unverified token. Locked by
+            # ``test_expired_refresh_jwt_is_refused_uncounted`` (BE-RC-i).
             log.warning("JWT decode error or token expired", error=str(e))
             raise credentials_exception
 
@@ -1074,6 +1088,7 @@ async def refresh_access_token(
         if not username or not old_refresh_jti or token_type != "refresh":
             log.warning("Invalid refresh token payload", sub=username, type=token_type)
             raise credentials_exception
+        _refresh_jti = old_refresh_jti
 
         # ✅ M4: Check if user exceeded failed refresh attempts.
         #
@@ -1542,6 +1557,23 @@ async def refresh_access_token(
         # command. Must stay above the arm below (it IS an InvalidToken).
         raise credentials_exception
     except (JWTError, InvalidToken):
+        # Gói socket việc 1 (owner Q2 + D6, 15-12-2026): a token that names a
+        # session the server ITSELF already revoked (logout, "Sessions" revoke,
+        # relogin on the same device, password change, idle cleanup) is refused
+        # with the same 401 but NOT counted — a tab still holding that cookie is
+        # not token abuse. One predicate: ``session_service.
+        # refresh_jti_names_revoked_session`` (exact jti + same user + revoked_at;
+        # expired-but-not-revoked, rotated-away and another user's row stay
+        # counted). Asked HERE, on the counted arm — not at STEP 2 — so every
+        # refusal that reaches the counter is classified, whichever step raised.
+        # The service owns the error policy and the savepoint (UR1-4): it never
+        # raises, a failed read answers False (counted, owner Q2), and it cannot
+        # abort the transaction the threshold revocation below commits on.
+        if _refresh_username and _refresh_jti:
+            if await session_service.refresh_jti_names_revoked_session(
+                db, _refresh_jti, _refresh_username
+            ):
+                raise credentials_exception
         # ✅ M4: Increment failed refresh counter — atomically (gói D D2, ``_count_refresh_failure``). Not counted
         # ⇒ logged only, the answer stays this 401 (R107: refresh keeps its old behaviour).
         if _refresh_username:

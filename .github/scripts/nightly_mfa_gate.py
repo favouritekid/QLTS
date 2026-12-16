@@ -792,7 +792,7 @@ def _sync_casbin_after_seed(
 # điều đó. Lý do không ``_required_env``: hàm đăng nhập này còn được gọi thẳng
 # trong test đơn vị, nơi không có thư mục chung nào. Hàng rào thật nằm ở
 # ``test_moi_buoc_dung_totp_deu_ghim_cung_state_dir`` — nó đọc chính
-# ``nightly-regression.yml`` và đòi CẢ TÁM bước dùng TOTP khai cùng một giá trị.
+# ``nightly-regression.yml`` và đòi MỌI bước dùng TOTP khai cùng một giá trị.
 
 TOTP_STATE_DIR_ENV = "QLTS_TOTP_STATE_DIR"
 

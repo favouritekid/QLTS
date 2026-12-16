@@ -30,6 +30,7 @@
 
 import { cookies, headers as nextHeaders } from 'next/headers';
 import { redirect, unstable_rethrow } from 'next/navigation';
+import { backendInternalUrl, realClientIpFrom } from '@/lib/api/backend-origin';
 import { isValidRedirect, stripRsc } from '@/lib/auth/login-redirect';
 import {
   FORCED_PASSWORD_CHANGE_URL,
@@ -93,10 +94,8 @@ const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || process.env.NEXT_PUBLIC_
  * regardless of NODE_ENV, since server components always run inside the container.
  */
 function getBackendUrl(): string {
-  if (process.env.BACKEND_INTERNAL_URL) {
-    return process.env.BACKEND_INTERNAL_URL;
-  }
-  return API_BASE_URL;
+  // MỘT nguồn với proxy (`lib/api/backend-origin.ts`); chỉ RIÊNG Server Component lùi về địa chỉ công khai khi thiếu.
+  return backendInternalUrl() ?? API_BASE_URL;
 }
 
 // ============================================
@@ -217,7 +216,8 @@ async function serverFetch<T>(
       // (its first hop is client-appendable → forwarding it as a trusted X-Real-IP
       // would let a client forge the backend rate-limit key). In prod nginx always
       // sets X-Real-IP, so a fallback would only ever fire off-nginx anyway.
-      const realIp = inbound.get('x-real-ip');
+      // One source with the proxy session check: `lib/api/backend-origin.ts`.
+      const realIp = realClientIpFrom(inbound);
       if (realIp) headers['X-Real-IP'] = realIp;
     } catch (err) {
       // Rethrow Next's dynamic-render bailout (see the cookies() catch above);
@@ -254,8 +254,9 @@ async function serverFetch<T>(
   if (!response.ok) {
     // 401 Unauthorized — nhưng KHÔNG kết luận phiên đã chết.
     //
-    // `force_login` xoá sạch cả `refresh_token`, tức biến một access token hết
-    // hạn 15 phút thành mất phiên 30 ngày. Server Component không có cách nào
+    // (Trước việc 1, `force_login` xoá sạch cả `refresh_token`, tức biến một
+    // access token hết hạn 15 phút thành mất phiên 30 ngày; nay lớp đầu web không
+    // xoá cookie nào.) Server Component không có cách nào
     // phân biệt hai thứ đó, nên nó phải chuyển sang trang cứu phiên và để
     // client hỏi backend — `source=server_401` báo cho proxy biết đừng shortcut
     // (server vừa từ chối thật, bằng chứng "token còn hạn" ở đó vô nghĩa).

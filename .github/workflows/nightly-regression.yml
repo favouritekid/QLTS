@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       suites:
-        description: 'Comma-separated suite names (lead,admission,finance,bugfix,unified,smoke) or "all"'
+        description: 'Comma-separated suite names (lead,admission,finance,bugfix,unified,session,smoke) or "all"'
         required: false
         default: 'all'
 
@@ -192,6 +192,17 @@ jobs:
           # CORS_ORIGINS ở trên. Và 'int()' bên gunicorn KHÔNG có try/except:
           # một khoảng trắng thừa sau số là backend không khởi động được.
           GUNICORN_WORKERS=2
+          # HẠN MỨC THÔNG BÁO / NGƯỜI / GIỜ — NÂNG CHỈ Ở MÔI TRƯỜNG KIỂM NÀY
+          # (owner chốt 15-12-2026). Production giữ mặc định 50 trong
+          # 'config.py'. Bảy suite dùng CHUNG một tài khoản cán bộ thử. Đo thật
+          # (việc 1, run 49520685687, suites=all): năm suite chạy trước đẩy
+          # hộp thư cán bộ lên 31 thông báo trong giờ, vượt 50 lượt đếm (mỗi
+          # kênh của mỗi hành động đếm 1) ⇒ máy chủ bỏ thông báo của người ấy
+          # IM LẶNG ⇒ E12 đỏ vì hạn mức, không vì trang. Chạy riêng suite
+          # session thì E12 xanh (run 49520711607). Suite cần kiểm chính hạn
+          # mức thì phải tự hạ giá trị này, không dựa vào mặc định.
+          # Cùng lớp lỗi với CORS_ORIGINS: phải nằm trong env_file.
+          NOTIFICATION_RATE_LIMIT_PER_HOUR=1000
           # ⚠️ TẮT AUTO-SYNC PER-WORKER — MỘT WRITER CHO ĐỒNG BỘ
           # TEMPLATE-POLICY HẬU-SEED.
           #
@@ -429,6 +440,7 @@ jobs:
             'RUN_SYNC_NOTIFICATION_RULES_ON_STARTUP=false' \
             'RUN_CASBIN_LOAD_ON_STARTUP=true' \
             'AUTO_SYNC_TEMPLATES=false' \
+            'NOTIFICATION_RATE_LIMIT_PER_HOUR=1000' \
             "GUNICORN_WORKERS=$SO_WORKER" ; do
             if printf '%s\n' "$ENVDUMP" | grep -Fxq "$CAN"; then
               echo "  env OK   ${CAN%%=*}"
@@ -541,7 +553,7 @@ jobs:
       #
       # ⚠️ MỖI SUITE PHẢI CÓ `--output` RIÊNG. `outputDir` mặc định của Playwright
       # là `frontend/test-results`, và Playwright DỌN SẠCH thư mục ấy ở đầu mỗi
-      # lượt chạy. Sáu bước dưới đây là sáu tiến trình `npx playwright test` nối
+      # lượt chạy. Các bước dưới đây là các tiến trình `npx playwright test` nối
       # tiếp nhau trên cùng một thư mục, nên bước sau xoá hiện vật của bước
       # trước; bước `Upload Playwright report` chạy MỘT LẦN ở cuối nên chỉ còn
       # hiện vật của suite chạy SAU CÙNG.
@@ -604,6 +616,19 @@ jobs:
           QLTS_TOTP_STATE_DIR: ${{ runner.temp }}/qlts-totp-state
         run: npx playwright test src/test/e2e/lead-to-admission-workflow.spec.ts --project=e2e-workflow --reporter=list --workers=1 --output=test-results/suite-unified
 
+      # Việc 1 (15-12-2026): đóng phiên / đổi người — lớp đầu web không xoá
+      # cookie của phiên đang sống, đăng xuất không xác nhận thì ở lại trang.
+      # Spec tự `retries: 0`; thiếu biến môi trường ⇒ ném lỗi (không skip).
+      - name: E2E — Session close regression
+        id: e2e_session
+        if: always() && steps.plan.outputs.e2e_session == 'true'
+        working-directory: frontend
+        env:
+          E2E_API_URL: http://localhost:8000
+          PLAYWRIGHT_BASE_URL: http://localhost:3000
+          QLTS_TOTP_STATE_DIR: ${{ runner.temp }}/qlts-totp-state
+        run: npx playwright test src/test/e2e/session-close-regression.spec.ts --project=e2e-workflow --reporter=list --workers=1 --output=test-results/suite-session
+
       - name: E2E — Smoke tests
         id: e2e_smoke
         if: always() && steps.plan.outputs.e2e_smoke == 'true'
@@ -613,7 +638,7 @@ jobs:
           # `smoke-all-pages.spec.ts:36` rơi về literal `http://localhost:8000`.
           # Giá trị trùng nhau nên không ai thấy, nhưng nó là một mặc định ngầm:
           # đổi cổng backend ở `docker-compose.ci.yml` là suite này gọi nhầm
-          # địa chỉ mà năm bước kia thì không. Khai tường minh như năm bước trên.
+          # địa chỉ mà các bước kia thì không. Khai tường minh như các bước trên.
           #
           # Giá trị dưới đây bị khoá vào cổng host của `backend` trong
           # `docker-compose.ci.yml` bởi
@@ -637,8 +662,8 @@ jobs:
         env:
           # `toJSON(steps)` chỉ chứa bước CÓ `id`. Gỡ `id` của một bước thì
           # nó biến mất khỏi đây và cổng đỏ — không cần ca kiểm riêng cho
-          # việc gỡ id lúc chạy. Một biến duy nhất thay vì sáu biến rời:
-          # thêm suite thứ bảy mà quên biến thứ bảy là lỗi không thể xảy ra.
+          # việc gỡ id lúc chạy. Một biến duy nhất thay vì mỗi suite một biến
+          # rời: thêm suite mới mà quên biến của nó là lỗi không thể xảy ra.
           QLTS_STEPS_JSON: ${{ toJSON(steps) }}
         run: python3 .github/scripts/nightly_regression_plan.py verify --plan-file "$RUNNER_TEMP/nightly-plan.json"
 

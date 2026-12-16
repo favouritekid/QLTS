@@ -25,6 +25,11 @@ interface AuthState {
   isAuthenticated: boolean;
   setAuth: (user: User) => void;
   setUser: (user: User) => void;
+  /**
+   * Việc 1 lượt 2 (W4.3): đánh dấu đã đăng nhập bằng người `/users/me` vừa trả — KHÔNG đụng cờ chặn / thế hệ phiên. Chỉ
+   * `lib/auth/restore-session.ts` được gọi (sau khi đã chứng minh cùng phiên + khớp danh tính).
+   */
+  restoreSession: (user: User) => void;
   logout: () => void;
 }
 
@@ -47,6 +52,10 @@ export const useAuthStore = create<AuthState>()(
       setUser: (user: User) => {
         // Update only user info
         set({ user });
+      },
+
+      restoreSession: (user: User) => {
+        set({ user, isAuthenticated: true });
       },
 
       logout: () => {

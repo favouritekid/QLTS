@@ -3,7 +3,11 @@
  * Gói C R41 (Codex Z1) — tab này phản ứng khi TAB KHÁC đăng nhập (sự kiện
  * `storage` trên `qlts_login_epoch`): việc đang chờ của phiên trước bị bỏ (thế
  * hệ mới); lần đăng nhập mới là người KHÁC người tab này đang hiển thị ⇒ chặn
- * request + tải lại về `/`, KHÔNG `force_login` (cookie mới là hợp lệ).
+ * request + tải lại.
+ *
+ * Việc 1 lượt 2 (I16, SW2 / SW16 — đảo CÓ CHỦ ĐÍCH): đích tải lại đổi từ `/` sang `/login?force_login=true` (trang kiểm phiên
+ * của lớp đầu web: phiên sống ⇒ đưa về trang chủ theo vai, phiên chết ⇒ trang đăng nhập), và TRƯỚC khi rời trang ghi dấu
+ * "người đang hiện" (`sessionStorage.qlts_shown_user`) để tài liệu sau báo "đã chuyển sang tài khoản khác".
  */
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 
@@ -56,11 +60,19 @@ describe("R41 — sự kiện storage của kỷ nguyên đăng nhập", () => {
     expect(locationGia.href).toBe("");
   });
 
-  it("tab khác đăng nhập NGƯỜI KHÁC ⇒ chặn request + tải lại về `/` (không force_login)", () => {
+  it("SW2: tab khác đăng nhập NGƯỜI KHÁC ⇒ chặn request + tải lại tới /login?force_login=true (không `/`)", () => {
     handleLoginEpochStorageEvent(suKien(2));
 
     expect(isApiLoggedOut()).toBe(true);
-    expect(locationGia.href).toBe("/");
+    expect(locationGia.href).toBe("/login?force_login=true");
+  });
+
+  it("SW16: tab khác đăng nhập NGƯỜI KHÁC ⇒ dấu người đang hiện = id người tab này đang hiện (1)", () => {
+    window.sessionStorage.clear();
+
+    handleLoginEpochStorageEvent(suKien(2));
+
+    expect(window.sessionStorage.getItem("qlts_shown_user")).toBe("1");
   });
 
   it("khoá storage KHÁC ⇒ không làm gì", () => {

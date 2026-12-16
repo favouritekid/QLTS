@@ -227,6 +227,31 @@ export function isSessionKeptAliveError(error: unknown): boolean {
   );
 }
 
+/**
+ * Dấu RIÊNG "request của phiên CŨ" (việc 1 bước 3.6 / V5, mang từ `ee93061d`).
+ *
+ * Bộ chặn phản hồi của `client.ts` kết luận "phiên cũ" bằng kỷ nguyên đọc LÚC phản hồi về. Người gọi (nhánh 409 đổi mật khẩu của
+ * `useAuth`) đọc lại kỷ nguyên SAU đó; lần đọc sau có thể hỏng (`{known:false}` ⇒ coi như cùng phiên) trong khi thế hệ của tab chưa
+ * đổi, nên hai phép xét có thể lệch nhau. Kết luận vì vậy phải đi theo CHÍNH đối tượng lỗi. KHÔNG dùng `markSessionKeptAlive` thay
+ * dấu này: cờ ấy còn được gắn cho lỗi làm mới tạm và lỗi khi tab đã đăng xuất.
+ */
+const STALE_SESSION_REQUEST = Symbol.for("qlts.stale-session-request");
+
+export function markStaleSessionRequest<T>(error: T): T {
+  if (error && typeof error === "object") {
+    (error as Record<symbol, unknown>)[STALE_SESSION_REQUEST] = true;
+  }
+  return error;
+}
+
+export function isStaleSessionRequestError(error: unknown): boolean {
+  return (
+    !!error &&
+    typeof error === "object" &&
+    (error as Record<symbol, unknown>)[STALE_SESSION_REQUEST] === true
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Bằng chứng "đã có token mới"
 // ---------------------------------------------------------------------------
@@ -699,6 +724,20 @@ export function refreshAccessToken(): Promise<void> {
     inflight = null;
   });
   return inflight;
+}
+
+/**
+ * Việc 1 Đ2 / I19 — làm mới để có mã chống giả mạo MỚI (trang làm mới chế độ `csrf=1`, sau khi đăng xuất bị 403 `CSRF_*`).
+ *
+ * `refreshAccessToken()` trả về "xong" cả khi KHÔNG POST (nhật ký có `success` tươi của tab khác) — khi ấy cookie `csrf_token` có
+ * thể vẫn vắng hoặc vẫn là mã cũ đã bị máy chủ từ chối. Trả `true` CHỈ khi sau lượt làm mới có mã và mã ấy KHÁC mã lúc bắt đầu
+ * (đòi "mới", không chỉ "có"). Lỗi làm mới ném ra như `refreshAccessToken`. Không POST thêm ngoài nhật ký.
+ */
+export async function refreshForNewCsrf(): Promise<boolean> {
+  const before = getCSRFGeneration();
+  await refreshAccessToken();
+  const after = getCSRFGeneration();
+  return after !== null && after !== before;
 }
 
 /** Dọn nhật ký sau một lối thoát đã hoàn tất. Xem `ClearTrigger`. */

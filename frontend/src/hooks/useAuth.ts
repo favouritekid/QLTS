@@ -1,10 +1,12 @@
 // src/hooks/useAuth.ts
 import { useAuthStore } from "@/lib/stores/auth.store";
-import { api } from "@/lib/api/client";
-import { isSessionKeptAliveError, noteSessionTransition } from "@/lib/api/refresh";
+import { api, requestSessionStamp } from "@/lib/api/client";
+import { isSessionKeptAliveError, isStaleSessionRequestError } from "@/lib/api/refresh";
+import { captureSessionStamp, isApiLoggedOut, isStaleSessionStamp, type SessionStamp } from "@/lib/api/session-flags";
 import { assertLoginResultCurrent, performLoginExchange } from "@/lib/auth/login-exchange";
 import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state";
 import { leaveForReauth } from "@/lib/auth/reauth-after-session-loss";
+import { attemptLogout } from "@/lib/auth/logout-attempt";
 import { API_ENDPOINTS } from "@/lib/api/endpoints";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
@@ -22,13 +24,21 @@ import type {
   UserUpdateProfile,
 } from "@/types/api.types";
 import React, { useEffect } from "react";
-import { AxiosError } from "axios";
+import axios, { AxiosError } from "axios";
 import { triggerBannerCheck, triggerSuspiciousLoginBanner } from "@/components/layouts/SecurityBanner";
 import { adminUsersKeys } from "@/hooks/useAdminUsers";
 import { isValidRedirect, buildLoginRedirect } from "@/lib/auth/login-redirect";
 import { FORCED_PASSWORD_CHANGE_URL } from "@/lib/auth/forced-password-change";
 import { homePathForRole } from "@/lib/auth/home-path";
 import { AUTH_ME_QUERY_KEY, pickSessionUser } from "@/lib/auth/session-user";
+import { useSessionSwitchPending } from "@/hooks/useSessionSwitchPending";
+import {
+  kickSessionRestoreOnce,
+  needsSessionRestore,
+  restoreAuthenticatedFromServer,
+} from "@/lib/auth/restore-session";
+import { RELOGIN_DELAY_MS } from "@/lib/auth/secure-account-outcome";
+import { isSessionSwitchPending } from "@/lib/auth/session-switch-notice";
 
 /**
  * Đích sau đăng nhập thành công — MỘT nguồn cho login và verify-mfa.
@@ -58,6 +68,40 @@ async function fetchCurrentUser(): Promise<unknown> {
   return data;
 }
 
+/**
+ * `queryFn` của `["auth","me"]` — MỘT hàm cho observer lẫn lượt kích ĐC1 (việc 1 lượt 2, W4.3): sau mỗi phản hồi, thử khôi
+ * phục trạng thái đăng nhập bằng dấu phiên trên CHÍNH request này (`restoreAuthenticatedFromServer` tự từ chối ngoài chế độ
+ * chuyển phiên, khi đã đăng nhập, khi không chứng minh được cùng phiên hoặc danh tính lệch).
+ */
+async function fetchMeAndRestore(): Promise<User> {
+  const response = await api.get<MeResponse>(API_ENDPOINTS.USERS.ME);
+  const data = response.data;
+  // React Query v5 requires queryFn to never return undefined
+  if (data === undefined) throw new Error("No user data returned");
+  restoreAuthenticatedFromServer(data, response.config);
+  return data;
+}
+
+/**
+ * Được chép người máy chủ vừa trả (`/users/me`, `initialData` của trang Hồ sơ, phản hồi cập nhật hồ sơ) vào kho phiên DÙNG
+ * CHUNG (`auth-storage`, mọi tab) không? MỘT hàm cho cả hai chỗ chép người trong tệp này (Codex rà mã việc 1, M4 / M6).
+ *  - Tab đang RỜI phiên (cờ chặn request bật: vừa dọn phiên, đăng xuất đang chờ, lệch danh tính, tab khác đăng nhập người
+ *    khác) ⇒ KHÔNG: phản hồi về sau lần dọn không được ghi lại người vào kho (`f900d543`; ca RS-o).
+ *  - Chế độ chuyển phiên mà CHƯA đăng nhập ⇒ KHÔNG: lúc ấy CHỈ cổng khôi phục (`lib/auth/restore-session.ts`) được ghi người
+ *    vào kho. Tài liệu sau đọc lại kho với `isAuthenticated = !!user` (`onRehydrateStorage` của `auth.store.ts`) ⇒ một lần
+ *    chép ở đây là bật đăng nhập không qua cổng, vòng qua I20 sau một lần tải lại (ca RS-n, RS-q).
+ *  - Đã đăng nhập (kể cả trong chế độ chuyển) ⇒ đồng bộ như trước (ca RS-p).
+ * Đọc trạng thái NGAY lúc chép, không qua giá trị của lần vẽ: cổng khôi phục chạy trong `queryFn`, trước khi phản hồi tới đây.
+ */
+function mayWriteServerUserToStore(): boolean {
+  if (isApiLoggedOut()) return false;
+  if (isSessionSwitchPending() && !useAuthStore.getState().isAuthenticated) return false;
+  return true;
+}
+
+const AUTH_ME_STALE_MS = 5 * 60 * 1000;
+const AUTH_ME_GC_MS = 15 * 60 * 1000;
+
 export interface UseAuthOptions {
   initialData?: User;
 }
@@ -70,6 +114,8 @@ export function useAuth(options?: UseAuthOptions) {
   const userFromStore = useAuthStore(s => s.user);
   const isAuthenticated = useAuthStore(s => s.isAuthenticated);
   const setAuth = useAuthStore(s => s.setAuth);
+  // Việc 1 lượt 2 (I18): chế độ chuyển phiên — không tin người trong kho chung, hỏi `/users/me` cả khi kho nói "chưa đăng nhập".
+  const switchPending = useSessionSwitchPending();
   // Không giữ selector `logout` nữa: mọi lối thoát phiên đi qua
   // `clearClientAuthState()` để cờ chặn request và store luôn đổi cùng nhau.
 
@@ -210,80 +256,24 @@ export function useAuth(options?: UseAuthOptions) {
     // No toast here - LoginForm shows inline error via verifyMfaError
   });
 
-  // Trả `true` khi backend XÁC NHẬN đã đăng xuất. `mutationFn` nuốt lỗi mạng
-  // (người dùng phải rời được trong mọi trường hợp), nên nếu không mang kết quả
-  // ra ngoài thì `onSuccess` sẽ báo "đăng xuất thành công" cả khi backend chưa
-  // hề nhận được gì — và người đọc log đi điều tra một phiên còn sống sẽ bị
-  // dẫn sai hướng ngay từ dòng đầu.
-  const logoutMutation = useMutation<boolean, AxiosError<ApiErrorResponse>, void>({
+  // Việc 1 bước 7 (I14 / I15): đăng xuất = dọn trạng thái client NGAY (chặn request trước, cùng hàm với mọi lối thoát phiên),
+  // chụp dấu phiên SAU khi dọn (lần dọn sang thế hệ mới — chụp trước thì "Thử lại" luôn thấy dấu cũ), rồi giao một lần gửi cho
+  // `attemptLogout`. Máy chủ xác nhận ⇒ `/login` trần; chưa xác nhận ⇒ Ở LẠI với hộp thoại "Thử lại"
+  // (`LogoutNotConfirmedDialog`, dựng ở layout dashboard) — lớp đầu web không còn xoá cookie nên rời trang lúc này không đăng
+  // xuất được gì. Nhật ký làm mới chỉ được dọn khi máy chủ xác nhận (`logout-success`).
+  //
+  // KHÔNG xoá bộ đệm React Query ở đây: trang còn mở (hộp thoại), xoá là các truy vấn đang hiển thị tự gọi lại và bị bộ chặn huỷ.
+  // Bộ đệm được xoá ở lần ĐĂNG NHẬP kế tiếp.
+  const logoutMutation = useMutation<void, AxiosError<ApiErrorResponse>, void>({
     mutationFn: async () => {
-      // ========================================
-      // OPTIMISTIC LOGOUT
-      // ========================================
-      // 1. Block API requests (prevents 401 cascade after cookies cleared)
-      // 2. Clear auth state
-      // 3. Redirect to login
-      // 4. Call logout API (cookies still present, server clears them)
-      //
-      // Cache is cleared on next LOGIN to avoid data leakage between users.
-
-      // 🚫 STEP 1+2: Chặn request rồi dọn state client — cùng một
-      // `clearClientAuthState()` mà `LoginSessionResetGate` và
-      // `performSessionExpiredLogout` dùng. Trước đây ba nơi cùng viết tay đúng
-      // cặp lệnh này, và chỉ cần một nơi quên thứ tự là hở cửa sổ store-trống
-      // -nhưng-request-vẫn-đi.
       clearClientAuthState();
-
-      // 📡 STEP 3: Call logout API (cookies still present, server clears them)
-      let backendConfirmed = false;
-      try {
-        await api.post(API_ENDPOINTS.AUTH.LOGOUT, {}, { withCredentials: true });
-        backendConfirmed = true;
-      } catch {
-        // Ignore - user will be redirected regardless
-      }
-
-      // Chỉ khi backend XÁC NHẬN thì phiên mới chắc chắn chết và nhật ký mới
-      // được dọn. Logout hỏng ⇒ chưa biết phiên còn hay mất ⇒ giữ nhật ký, vì
-      // một bản ghi `ambiguous` bị xoá oan sẽ mở đường cho tab khác POST lại
-      // một refresh token mà server có thể đã rotate.
-      await noteSessionTransition(
-        backendConfirmed ? "logout-success" : "logout-failed",
-      );
-
-      // 🚀 STEP 4: Hard redirect - more reliable than router.replace()
-      // which can fail if the component unmounts during React re-render.
-      // Also clears all JS state (module vars, React state) for a clean login page.
-      //
-      // Gói C §6.4 (owner R6, 26-11-2026): backend KHÔNG xác nhận ⇒ cookie
-      // còn nguyên, và `/login` trần để proxy thấy `access_token` còn hạn rồi
-      // đẩy người dùng ngược về dashboard — bấm "Đăng xuất" mà vẫn ở trong.
-      // `force_login` để proxy xoá cookie phía trình duyệt. Người dùng ĐÃ chủ ý
-      // thoát nên xoá cả `refresh_token` là đúng ý; owner chấp nhận phiên phía
-      // server có thể sống tới khi hết hạn. Nhánh xác nhận giữ `/login` trần:
-      // backend đã tự xoá cookie.
-      window.location.href = backendConfirmed
-        ? "/login"
-        : buildLoginRedirect(null, { forceLogin: true });
-      return backendConfirmed;
-    },
-    onSuccess: (backendConfirmed: boolean) => {
-      // User won't see this because they're already on login page.
-      console.log(
-        backendConfirmed
-          ? "[Logout] Backend đã xác nhận đăng xuất"
-          : "[Logout] Đã dọn phía client; backend CHƯA xác nhận",
-      );
+      const stamp = captureSessionStamp();
+      await attemptLogout(stamp);
     },
     onError: (error) => {
-      // This should rarely happen since we handle errors in mutationFn
+      // `attemptLogout` không ném; nhánh này chỉ còn cho lỗi lập trình.
       console.error("[Logout] Mutation error:", error);
     },
-    // NOTE: Do NOT clear queryClient here (neither onSuccess nor onSettled).
-    // Even in onSettled, dashboard components may still be mounted (~100ms
-    // after router.replace). Clearing cache causes observers to refetch
-    // after cookies are already gone → spurious 401 errors.
-    // Cache is cleared on next LOGIN instead (see loginMutation/verifyMfaMutation).
   });
 
   const {
@@ -297,21 +287,34 @@ export function useAuth(options?: UseAuthOptions) {
     AxiosError<ApiErrorResponse>
   >({
     queryKey: AUTH_ME_QUERY_KEY,
-    queryFn: async () => {
-      // ✅ SECURITY FIX: Token is in httpOnly cookie, no need to check localStorage
-      const { data } = await api.get<MeResponse>(API_ENDPOINTS.USERS.ME);
-      // React Query v5 requires queryFn to never return undefined
-      if (data === undefined) throw new Error("No user data returned");
-      return data;
-    },
-    enabled: isAuthenticated, // Only check if user is marked as authenticated
+    // ✅ SECURITY FIX: Token is in httpOnly cookie, no need to check localStorage
+    queryFn: fetchMeAndRestore,
+    // Kho nói đã đăng nhập — HOẶC tài liệu ở chế độ chuyển phiên (kho chung có thể đã bị lần dọn trước lưu rỗng trong khi
+    // cookie của một phiên vẫn sống; W4.3).
+    enabled: isAuthenticated || switchPending,
     initialData: options?.initialData, // ✅ PHASE 1 - WEEK 3 - DAY 2: SSR support
-    staleTime: 5 * 60 * 1000,
-    gcTime: 15 * 60 * 1000,
+    staleTime: AUTH_ME_STALE_MS,
+    gcTime: AUTH_ME_GC_MS,
     retry: 1,
     refetchOnWindowFocus: true,
     refetchOnMount: true,
   });
+
+  // ĐC1 (owner): chế độ chuyển + chưa đăng nhập + cờ chặn tắt ⇒ kích ĐÚNG MỘT lượt `/users/me` mang dấu phiên cho cả tài liệu,
+  // BẤT KỂ bộ đệm (`initialData` của Hồ sơ làm truy vấn "tươi" ⇒ observer không tự gọi). Chốt ở cấp mô-đun
+  // (`kickSessionRestoreOnce`) vì `useAuth` có nhiều instance; `fetchQuery` gộp với lượt đang bay của observer.
+  useEffect(() => {
+    if (!needsSessionRestore()) return;
+    kickSessionRestoreOnce(() =>
+      queryClient.fetchQuery({
+        queryKey: AUTH_ME_QUERY_KEY,
+        queryFn: fetchMeAndRestore,
+        staleTime: 0,
+        gcTime: AUTH_ME_GC_MS,
+        retry: 1,
+      }),
+    );
+  }, [queryClient, switchPending, isAuthenticated]);
 
   const registerMutation = useMutation<
     User, // Backend /register trả về User object
@@ -430,8 +433,11 @@ export function useAuth(options?: UseAuthOptions) {
   const changePasswordMutation = useMutation<
     void,
     AxiosError<ApiErrorResponse>,
-    ChangePasswordSchema & { confirm_new_password: string } // Input bao gồm cả confirm password cho validation
+    ChangePasswordSchema & { confirm_new_password: string }, // Input bao gồm cả confirm password cho validation
+    { sentStamp: SessionStamp }
   >({
+    // Việc 1 bước 6 (V5 / I17): dấu phiên chụp LÚC BẤM (không lúc dựng hook) — vế (3) của phép "409 này của phiên cũ?".
+    onMutate: () => ({ sentStamp: captureSessionStamp() }),
     mutationFn: async (data) => {
       // Chỉ gửi các trường mà backend yêu cầu (không gửi confirm_new_password)
       const apiData: ChangePasswordSchema = {
@@ -448,10 +454,27 @@ export function useAuth(options?: UseAuthOptions) {
       clearClientAuthState();
       // 4c. Dọn dẹp cache (React Query)
       queryClient.clear();
-      // 4d. Chuyển hướng
-      router.push("/login");
+      // 4d. Việc 1 lượt 2 (CP): máy chủ đã thu hồi mọi phiên nhưng KHÔNG xoá cookie (S4 `c8aa3f53`: phản hồi 204 trần — cookie
+      // còn lại thuộc phiên đã thu hồi, mọi lần dùng đều 401) ⇒ TẢI TÀI LIỆU MỚI `/login` sau đúng quãng chờ của hai màn Bảo
+      // mật (người dùng kịp đọc câu báo). Không `router.push`: cờ chặn request sống trên `window`.
+      setTimeout(() => window.location.assign("/login"), RELOGIN_DELAY_MS);
     },
-    onError: (error) => {
+    onError: (error, _variables, context) => {
+      // Việc 1 bước 6 (V5 / I17): 409 của PHIÊN CŨ (tab khác đã đăng nhập trong lúc request bay) KHÔNG được dọn phiên mới.
+      // Ba vế, mỗi vế phủ một ca mà hai vế kia mù (ca H4 / H5):
+      //  (1) dấu RIÊNG bộ chặn `client.ts` gắn lên lỗi khi nó đã kết luận "phiên cũ" — đúng cả khi lúc này không đọc được bộ nhớ;
+      //  (2) dấu trên `error.config` (lúc request đi) so với bây giờ — phiên đổi SAU bộ chặn;
+      //  (3) dấu lúc bấm (`onMutate`) — request chưa kịp mang dấu.
+      // "Không biết" (bộ nhớ ném) ở vế (2)/(3) = cùng phiên, như mọi chỗ khác dùng `isStaleSessionStamp`.
+      const staleRequest =
+        isStaleSessionRequestError(error) ||
+        isStaleSessionStamp(requestSessionStamp(error.config)) ||
+        (context !== undefined && isStaleSessionStamp(context.sentStamp));
+      if (error.response?.status === 409 && staleRequest) {
+        toast.error("Yêu cầu đổi mật khẩu không hoàn tất");
+        return;
+      }
+
       // 5. Xử lý lỗi (giữ nguyên)
       let displayMessage = "Không thể đổi mật khẩu.";
       const errorDetail = error.response?.data?.detail;
@@ -466,13 +489,14 @@ export function useAuth(options?: UseAuthOptions) {
       // P3a / R127 câu 3: 409 = mật khẩu vừa được đổi ở nơi khác (máy chủ đã thu hồi phiên này) — đường đổi mật khẩu
       // chỉ trả 409 cho đúng trường hợp ấy (lỗi khác là 400). Đăng xuất NGAY, cùng hàm dọn với nhánh thành công,
       // thay vì để lượt bấm kế tiếp mới đưa về trang đăng nhập.
-      // Codex P3a K5: 409 KHÔNG xoá cookie ⇒ `/login` trần để proxy thấy `access_token` còn hạn rồi đẩy ngược về
-      // dashboard (triệu chứng F127). Phiên đã chết thật (409 chỉ sau một lượt đổi đã commit + đã thu hồi mọi phiên)
-      // ⇒ `force_login` để proxy xoá cookie, như nhánh không xác nhận của `logoutMutation`.
+      // Đích `force_login` = trang kiểm phiên của lớp đầu web (việc 1 lượt 1: lớp đầu web KHÔNG xoá cookie nào; phiên còn
+      // sống thì đưa về trang chủ theo vai, chết thì hiện ô đăng nhập).
+      // Việc 1 bước 6 (S4.2 c): TẢI TÀI LIỆU MỚI (`location.assign`), không `router.push` — cờ chặn request sống trên `window`,
+      // chuyển trong ứng dụng thì cờ còn bật ở trang đăng nhập.
       if (error.response?.status === 409) {
         clearClientAuthState();
         queryClient.clear();
-        router.push(buildLoginRedirect(null, { forceLogin: true }));
+        window.location.assign(buildLoginRedirect(null, { forceLogin: true }));
       }
     },
     onSettled: () => {
@@ -530,8 +554,11 @@ export function useAuth(options?: UseAuthOptions) {
         refetchType: "active",
       });
 
-      // Cập nhật Zustand store (vẫn giữ để UI phản ứng ngay lập tức)
-      useAuthStore.getState().setUser(updatedUser);
+      // Cập nhật Zustand store (vẫn giữ để UI phản ứng ngay lập tức) — qua CÙNG cổng với hiệu ứng đồng bộ kho bên dưới
+      // (Codex M4 / M6, rà §6): chế độ chuyển mà chưa đăng nhập, hoặc tab đang rời phiên ⇒ không ghi người vào kho chung.
+      if (mayWriteServerUserToStore()) {
+        useAuthStore.getState().setUser(updatedUser);
+      }
     },
     onError: (error) => {
       let displayMessage = "Không thể cập nhật hồ sơ.";
@@ -563,6 +590,9 @@ export function useAuth(options?: UseAuthOptions) {
   const isUserErrorTransient = isUserError && isSessionKeptAliveError(userError);
 
   useEffect(() => {
+    // Việc 1 bước 7 (LO8): request bị CHÍNH tab huỷ (cờ chặn bật — đăng xuất đang chờ xác nhận, đang chuyển trang) không phải lỗi
+    // tải người dùng: không báo gì.
+    if (isUserError && userError && axios.isCancel(userError)) return;
     if (isUserError && userError) {
       console.warn("[useAuth] Failed to fetch current user:", userError.response?.status, userError.message);
       // Điểm quyết định logout THỨ HAI (ngoài interceptor). Khi interceptor đã
@@ -601,6 +631,10 @@ export function useAuth(options?: UseAuthOptions) {
   }, [isUserError, userError, isUserErrorTransient, queryClient, router]);
 
   useEffect(() => {
+    // Việc 1 lượt 2 (bước 8, bổ sung) + Codex M4 / M6: chế độ chuyển phiên bật truy vấn cả khi kho rỗng, và `initialData` của
+    // Hồ sơ tới đây ngay khi mount. Tab đang RỜI phiên, hoặc chế độ chuyển mà CHƯA đăng nhập ⇒ không chép người vào kho chung
+    // (`mayWriteServerUserToStore` — chỉ cổng khôi phục được ghi người vào kho lúc ấy).
+    if (!mayWriteServerUserToStore()) return;
     if (currentUser && JSON.stringify(currentUser) !== JSON.stringify(userFromStore)) {
       useAuthStore.getState().setUser(currentUser);
     }
@@ -620,7 +654,8 @@ export function useAuth(options?: UseAuthOptions) {
 
   return {
     // MỘT luật "ai đang đăng nhập" (`pickSessionUser`) — hook nhẹ `useSessionUser` (menu, ba cờ, năm) gọi cùng hàm.
-    user: pickSessionUser(currentUser, userFromStore),
+    // Chế độ chuyển phiên ⇒ chỉ `/users/me` (việc 1 lượt 2, I18).
+    user: pickSessionUser(currentUser, userFromStore, !switchPending),
     // ✅ SECURITY FIX: No longer check token from localStorage.
     // Ngoại lệ `isUserErrorTransient`: phiên vẫn sống, chỉ là refresh tạm thời
     // hỏng — trả false ở đây sẽ mâu thuẫn với chính quyết định giữ phiên.

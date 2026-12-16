@@ -8,7 +8,7 @@ Router → Service → Repository
 No direct SQL queries - all data access through SessionRepository.
 """
 from datetime import datetime, timezone
-from app.core.log_redaction import chu_loi_an_toan  # V6 vòng 5: lỗi CSDL ra ngoài log ⇒ tóm tắt
+from app.core.log_redaction import chu_loi_an_toan, loai_loi_an_toan  # V6 vòng 5: lỗi CSDL ra ngoài log ⇒ tóm tắt
 from typing import Optional, Callable, Coroutine, Any, Tuple
 PostCommitCallback = Callable[[], Coroutine[Any, Any, None]]
 
@@ -18,7 +18,7 @@ from user_agents import parse as parse_user_agent
 
 from .. import models
 from ..database import safe_redis_delete, safe_redis_set
-from ..repositories import SessionRepository  # ✅ PHASE 2: Use Repository Pattern
+from ..repositories import SessionRepository, UserRepository  # ✅ PHASE 2: Use Repository Pattern
 from ..utils.exceptions import (
     RefreshSessionNotLive,
     SessionRevocationError,
@@ -627,6 +627,71 @@ async def lock_live_refresh_session(
     return session
 
 
+async def refresh_jti_names_revoked_session(
+    db: AsyncSession, refresh_jti: str, username: str
+) -> bool:
+    """ONE answer to "does this refused refresh token name a session the server
+    itself has ALREADY REVOKED?" (gói socket việc 1, owner Q2 + D6, 15-12-2026).
+
+    ``/auth/refresh`` asks it on its COUNTED refusal arm only, after the token
+    decoded and its payload checked out: True ⇒ answer the same 401 without
+    counting ``refresh_fail:{username}`` (a tab still holding the cookie of a
+    session that was logged out, revoked from "Sessions", replaced by a relogin
+    on the same device, closed by a password change or by the idle cleanup is
+    not token abuse).
+
+    True ONLY when a ``user_session`` row carries EXACTLY ``refresh_jti``, that
+    row belongs to the user named ``username`` (the token's ``sub``) and its
+    ``revoked_at`` is set. Everything else is False — and stays counted:
+
+    - no row carries the jti: rotated away (the row now carries the NEXT jti) or
+      forged — replaying it is the reuse signal;
+    - the row belongs to another user;
+    - the row expired without being revoked (``expires_at`` is NOT consulted:
+      expired ≠ revoked);
+    - the user does not exist.
+
+    Read-only: no write, no Redis command, no lock. Never "does this user have
+    SOME revoked session" — every user who ever logged out has one.
+
+    Never raises (UR1-4, 15-12-2026 — this function, not its caller, owns the
+    error policy): a failed read (DB error, poisoned session) ⇒ False, so the
+    refusal stays counted (owner Q2), never "revoked"; the read runs inside a
+    SAVEPOINT so that failure cannot abort the caller's transaction (``/auth/
+    refresh`` commits the threshold revocation on it). The error log carries
+    the action and the error class only — no jti, no message. True is logged
+    as the security event ``REFRESH_REVOKED_SESSION`` (jti prefix only — no
+    username, Codex R3 16-12-2026; locked by
+    ``test_revoked_session_refresh_log_carries_no_username``).
+    """
+    try:
+        async with db.begin_nested():
+            names_revoked = await _refresh_jti_row_is_revoked(db, refresh_jti, username)
+    except Exception as exc:
+        log.error(
+            "Refresh revoked-session check failed; refusal counted",
+            error_type=loai_loi_an_toan(exc),
+            action="auth.refresh_revoked_check_failed",
+        )
+        return False
+    if names_revoked:
+        log.warning(
+            "Refresh refused: token of a revoked session (not counted)",
+            old_refresh_jti=refresh_jti[:8],
+            security_event="REFRESH_REVOKED_SESSION",
+        )
+    return names_revoked
+
+
+async def _refresh_jti_row_is_revoked(db: AsyncSession, refresh_jti: str, username: str) -> bool:
+    """The predicate of ``refresh_jti_names_revoked_session``, unguarded (it may raise)."""
+    user = await UserRepository(db).get_by_username(username)
+    if user is None:
+        return False
+    row = await SessionRepository(db).get_by_jti(refresh_jti)
+    return row is not None and row.user_id == user.id and row.revoked_at is not None
+
+
 async def update_session_activity(
     db: AsyncSession, old_refresh_jti: str, new_refresh_jti: str, user_id: int
 ) -> Optional[models.UserSession]:
@@ -841,8 +906,8 @@ async def revoke_sessions_on_logout(
     db: AsyncSession,
     sessions: list,
     *,
-    access_jti: str,
-    access_exp: int,
+    access_jti: Optional[str],
+    access_exp: Optional[int],
 ) -> Optional[PostCommitCallback]:
     """End the sessions a logout resolved, then take the Redis fast path.
 
@@ -856,7 +921,9 @@ async def revoke_sessions_on_logout(
     2. Redis, best effort, only for those rows and for the caller's own access
        token: set ``blacklist:{jti}`` until the row expires, THEN delete
        ``session:{jti}`` (gói D D3, B-D3f), set ``blacklist:{access_jti}`` until
-       the access token expires.
+       the access token expires — ONLY when the logout was proved by that
+       access token (``access_jti`` / ``access_exp`` are ``None`` when it rests
+       on the refresh cookie alone: a token that proved nothing is not written).
        A failed write is counted and logged (never a JTI) and swallowed: the
        committed row is what deps STEP 4b, socket auth and ``/refresh`` trust.
 
@@ -884,12 +951,13 @@ async def revoke_sessions_on_logout(
             await safe_redis_delete(f"session:{session.refresh_jti}")
         except Exception:
             failed_writes += 1
-    access_ttl = int(access_exp - now.timestamp())
-    if access_ttl > 0:
-        try:
-            await safe_redis_set(f"blacklist:{access_jti}", "revoked", ex=access_ttl)
-        except Exception:
-            failed_writes += 1
+    if access_jti is not None and access_exp is not None:
+        access_ttl = int(access_exp - now.timestamp())
+        if access_ttl > 0:
+            try:
+                await safe_redis_set(f"blacklist:{access_jti}", "revoked", ex=access_ttl)
+            except Exception:
+                failed_writes += 1
     if failed_writes:
         log.warning(
             "Logout: Redis fast path incomplete; the DB revoke decides",

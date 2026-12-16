@@ -89,12 +89,14 @@ describe("KT-6 — màn Thư ký ngoài /admin: proxy", () => {
     expect(res.headers.get("x-middleware-request-x-qlts-pathname")).toBeNull();
   });
 
-  it("đường mới vẫn đòi đăng nhập: token hỏng ⇒ về /login, xoá cookie", async () => {
+  // Đảo chiều (việc 1, lượt 1, bất biến I1): trước đây nhánh token hỏng còn ra lệnh xoá `access_token`. Nay lớp đầu web KHÔNG ghi
+  // cookie nào — vẫn về /login, nhưng phản hồi không mang lệnh ghi cookie.
+  it("đường mới vẫn đòi đăng nhập: token hỏng ⇒ về /login, KHÔNG xoá cookie", async () => {
     const res = await proxy(requestWith("khong-phai-jwt", "/quota-tables"));
     const loc = locationOf(res);
     expect(loc).toContain("/login");
     expect(loc).toContain("redirect=/quota-tables");
-    expect(res.headers.get("set-cookie") ?? "").toContain("access_token=");
+    expect(res.headers.get("set-cookie")).toBeNull();
   });
 
   it("token hết hạn ở đường mới ⇒ cứu phiên, KHÔNG cho vào vỏ trang", async () => {
