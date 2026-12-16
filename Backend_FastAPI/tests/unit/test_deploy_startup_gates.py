@@ -2105,6 +2105,27 @@ def test_p4_loi_cau_hinh_khong_ro_gia_tri_ra_log() -> None:
     assert "ValidationError" in ca_hai
 
 
+@pytest.mark.parametrize("co_khoa", [False, True], ids=["khoa_rong", "co_khoa"])
+def test_ip_u7_preflight_production_thieu_khoa_proxy_thi_dung(co_khoa, capsys, monkeypatch) -> None:
+    """IP-15 (owner chọn A, 16-12-2026): ``preflight_config.main()`` ở production với ``SOCKET_PROXY_KEY`` rỗng ⇒ trả 1 và
+    stderr nêu TÊN biến (Step 4b dừng TRƯỚC khi chạm CSDL); có khoá ⇒ 0. Gọi ``main()`` trong tiến trình với ``settings``
+    giả: dựng ``Settings`` production thật ở đây sẽ đỏ vì các bí mật production khác của môi trường test, không vì khoá.
+    Khoá thử SINH lúc chạy."""
+    import importlib
+    import secrets
+    from types import SimpleNamespace
+
+    pf = importlib.import_module("scripts.preflight_config")
+    khoa = secrets.token_hex(32) if co_khoa else ""
+    monkeypatch.setattr(pf, "settings", SimpleNamespace(APP_ENV="production", SOCKET_PROXY_KEY=khoa))
+    rc = pf.main()
+    ra = capsys.readouterr()
+    if co_khoa:
+        assert rc == 0, ra.err[-600:]
+    else:
+        assert (rc, "SOCKET_PROXY_KEY" in ra.err) == (1, True), (rc, ra.err[-600:])
+
+
 # =============================================================================
 # P5 — Không tệp nào trong app/ + scripts/ được cắt giá trị bí mật vào log
 # =============================================================================
@@ -2119,6 +2140,7 @@ _BIEN_BI_MAT_TOAN_CUC = _BIEN_BI_MAT | {
     "POSTGRES_PASSWORD",
     "DEVICE_FINGERPRINT_SALT",
     "MAIL_PASSWORD",
+    "SOCKET_PROXY_KEY",  # khoá nginx–máy chủ (gói S-IP, kế hoạch vòng 2 mục 3.9)
 }
 
 

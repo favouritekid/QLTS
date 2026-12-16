@@ -1848,6 +1848,12 @@ jobs:
           # thường, query / đường dẫn / header, khoá thừa, khoá tĩnh AST lời ghi DUY NHẤT + dây nối đăng ký) và dây nối lỗi
           # kiểm dữ liệu ném trong mã (500 qua handler chung, cấu hình giảm học phí). Cùng khuôn + cùng tầng chủ sở hữu với
           # B0 / MFA-422 ⇒ cùng lát. CHƯA đo thời gian lát sau khi thêm. Mỗi tệp ghim WHOLE-FILE ở ĐÚNG MỘT lát (CLAUDE.md §11).
+          # S-SD + S-IP (16-12-2026) — hai tệp MỚI trên Redis THẬT (service `redis` 6379 của lát; client không qua FakeRedis,
+          # mỗi tệp tự kiểm kiểu client), thiếu Redis ⇒ ĐỎ không skip: `tests/integration/test_s_sd_tat_worker_hai_may_real_redis.py`
+          # (SD-I1: máy con A tắt không chạm người dùng của máy con B — hai AsyncServer, một kênh Redis riêng của ca) và
+          # `tests/integration/test_s_ip_bo_dem_theo_dia_chi_real_redis.py` (IP-I1a/b, IP-I2..IP-I4: bộ đếm kết nối socket qua
+          # chuỗi thật ProxyHeadersMiddleware → translate_request → connect). Ở 5o, KHÔNG ở Tier 2c: 2c sát trần 75 phút (kế
+          # hoạch bản 1 §D) — ca đơn vị của gói vào 2c / 2a, ca Redis thật vào đây. Không CSDL; ước vài giây. CHƯA đo trên CI.
           - tier: Tier 5o — Gói D, khoá bảo mật bộ nhớ tạm
             tests: >-
               tests/security/test_admin_cache_security_keys.py
@@ -1858,6 +1864,8 @@ jobs:
               tests/security/test_b0_422_khong_doi_mat_khau.py
               tests/security/test_mfa422_che_nhat_ky_bi_mat.py
               tests/security/test_nk422_nhat_ky_khong_gia_tri.py
+              tests/integration/test_s_sd_tat_worker_hai_may_real_redis.py
+              tests/integration/test_s_ip_bo_dem_theo_dia_chi_real_redis.py
 
     env:
       APP_ENV: test

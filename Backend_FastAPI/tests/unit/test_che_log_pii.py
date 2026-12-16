@@ -2373,3 +2373,30 @@ def test_v6_smtp_dong_log_khong_mang_chu_loi_smtp():
             if "@example.invalid" in str(d.get("error", ""))]
     assert cap, "HẠ TẦNG: send_email không ghi dòng log nào"
     assert sai == [], "dòng log ghi chữ lỗi SMTP (mang email): %s" % sai
+
+
+#: K-L1 (gói S-SD + S-IP, sửa kế hoạch vòng 2 mục 4.2): phiếu đo log production đếm theo ĐÚNG CHUỖI các thông điệp này —
+#: đổi một ký tự là phiếu đếm 0 mà không ai hay. Khoá bằng AST (chú thích / docstring nhắc tới chuỗi không làm ca xanh giả).
+#: Đổi ``error=`` ⇒ ``error_type=`` vẫn được phép (R7): chỉ khoá chuỗi thông điệp.
+_K_L1_THONG_DIEP = (
+    ("app/core/deps.py", "DB session cross-check failed"),                        # P0-7
+    ("app/core/deps.py", "Logout target unresolved: DB read failed"),             # P0-6
+    ("app/routers/auth.py", "Logout failed: session revocation not committed"),   # P0-6
+    ("app/socket_manager.py", "Socket rate limit exceeded"),                      # P0-4
+)
+_K_L1_MUC_LOG = {"debug", "info", "warning", "error", "critical", "exception"}
+
+
+@pytest.mark.parametrize("tep,thong_diep", _K_L1_THONG_DIEP, ids=[t for _, t in _K_L1_THONG_DIEP])
+def test_k_l1_thong_diep_phieu_do_giu_nguyen_chu(tep, thong_diep):
+    """Tệp ``tep`` có ít nhất MỘT lời gọi ``log.<mức>(…)`` mà đối số đầu là hằng chuỗi ĐÚNG BẰNG ``thong_diep``."""
+    import ast
+
+    cay = ast.parse((BACKEND / tep).read_text(encoding="utf-8"))
+    thay = [
+        n.lineno for n in ast.walk(cay)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in _K_L1_MUC_LOG
+        and isinstance(n.func.value, ast.Name) and n.func.value.id == "log"
+        and n.args and isinstance(n.args[0], ast.Constant) and n.args[0].value == thong_diep
+    ]
+    assert thay, "%s không còn lời gọi log với đúng thông điệp %r — phiếu đo đếm theo chuỗi này" % (tep, thong_diep)
