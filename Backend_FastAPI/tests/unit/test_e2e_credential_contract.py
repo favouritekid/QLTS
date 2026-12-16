@@ -808,6 +808,435 @@ class TestFallbackBoPhanTichChung:
 
 
 # ---------------------------------------------------------------------------
+# KHOÁ V1 — spec phiên KHÔNG tự chạm bề mặt gửi request (nợ việc 1, gói V, CX-1)
+# ---------------------------------------------------------------------------
+# Vì sao: lỗi của ``APIRequestContext`` (Playwright) có thông điệp kèm khối "Call log" in NGUYÊN header của yêu cầu —
+# kể cả ``cookie:``. Reporter ``list`` của CI đưa nó ra log Actions, mà kho này CÔNG KHAI. Mọi lời gọi HTTP có cookie của
+# suite ``session`` phải đi qua ``frontend/src/test/e2e/helpers/safe-api.ts`` (``guardedCall`` giấu lỗi gốc, xem
+# ``safe-api-core.ts``). Khoá này canh ĐÚNG ranh giới ấy: spec ``session-close-regression.spec.ts`` không được tự cầm
+# bề mặt gửi request.
+#
+# Cách canh (không dò theo dòng — lệnh trải nhiều dòng sẽ mù, đúng loại lỗi đã gặp ở C1a–C1c):
+#   1. bóc chú thích ``//`` và ``/* */`` bằng bộ quét từng ký tự (nhận ra chuỗi, template ``${…}`` và regex literal để ``//``
+#      nằm trong URL / regex KHÔNG bị coi là chú thích), GIỮ nội dung chuỗi (vì có mẫu cấm dựa vào chuỗi: ``"cookie":``);
+#   2. dồn MỌI khoảng trắng / xuống dòng thành một dấu cách: ``ctx\n  .request\n  .post(`` thành một dòng;
+#   3. mỗi mẫu cấm là một biểu thức chính quy trên văn bản đã chuẩn hoá; mỗi mẫu có ÍT NHẤT MỘT ca đối chứng DƯƠNG
+#      (đoạn mã tổng hợp vi phạm đúng mẫu ấy phải bị bắt) và có ca đối chứng ÂM (dạng được phép không bị bắt).
+#
+# Được phép trong spec: chuỗi ``"request"`` đứng một mình (tên sự kiện ``page.on("request", …)``), và LỜI GỌI phương thức
+# ``.request()`` (``route.request()``, ``r.request()``, ``resp.request()``) — đó là đối tượng yêu cầu của TRÌNH DUYỆT, không phải
+# bề mặt gửi request. ``.request`` KHÔNG kèm ``(`` là thuộc tính ``context.request`` ⇒ cấm.
+#
+# Giới hạn (nói thật): chuỗi ghép động (``ctx["req" + "uest"]``), ``eval``, hay đi vòng qua một thư viện thứ ba không bị
+# bắt bằng văn bản tĩnh — khoá này chặn TAI NẠN, không chặn kẻ cố tình. Chuỗi ký tự chứa dấu vết bề mặt (``"…ctx.request…"``)
+# cũng bị bắt (đỏ nhầm, theo hướng an toàn): đổi chữ trong chuỗi. Bộ nhận regex literal dựa vào ký tự đứng trước ``/``;
+# ``if (x) /re/.test(y)`` (regex ngay sau ``)``) bị coi là phép chia — mã kiểu ấy không có trong spec.
+# Và khoá này KHÔNG chứng minh MỌI lời gọi trong ``safe-api.ts`` đã được bọc: ca ``test_safe_api_moi_lenh_goi_http_...`` canh
+# phần ấy theo văn bản, phép đo thật là nhánh ``ci/nov1-v0a-r5`` (số ``CANARY-`` trong log job).
+
+DUONG_SPEC_PHIEN = THU_MUC_E2E / "session-close-regression.spec.ts"
+DUONG_SAFE_API = THU_MUC_E2E / "helpers" / "safe-api.ts"
+DUONG_SAFE_API_CORE = THU_MUC_E2E / "helpers" / "safe-api-core.ts"
+
+_TU_KHOA_TRUOC_REGEX = frozenset(
+    {"return", "typeof", "case", "void", "in", "of", "delete", "throw", "new", "yield", "await", "else", "do"})
+_KY_TU_TRUOC_REGEX = frozenset("(,=:[!&|?{};+-*%~^<>")
+
+
+def _la_regex_sau(duoi_ra: str) -> bool:
+    """``/`` đang đọc là MỞ regex literal (không phải phép chia)? Xét ký tự có nghĩa đứng ngay trước trong bản đã ra."""
+    j = len(duoi_ra) - 1
+    while j >= 0 and duoi_ra[j] in " \t\r\n":
+        j -= 1
+    if j < 0:
+        return True
+    if duoi_ra[j] in _KY_TU_TRUOC_REGEX:
+        return True
+    if duoi_ra[j].isalnum() or duoi_ra[j] in "_$":
+        k = j
+        while k >= 0 and (duoi_ra[k].isalnum() or duoi_ra[k] in "_$"):
+            k -= 1
+        return duoi_ra[k + 1:j + 1] in _TU_KHOA_TRUOC_REGEX
+    return False  # ``)`` ``]`` ``}`` ⇒ phép chia
+
+
+def _boc_chu_thich_ts(ma: str, giu_chuoi: bool = True) -> str:
+    """Bóc chú thích ``//`` và ``/* */`` của TypeScript. Bản ra CÙNG ĐỘ DÀI với ``ma``: chú thích ⇒ khoảng trắng (xuống dòng giữ).
+
+    Quét từng ký tự: một biểu thức chính quy một lượt đọc nhầm nháy NẰM TRONG regex literal thành chuỗi và nuốt cả phần mã
+    phía sau (bản trước của loại bộ bóc này từng mù như thế). Nhận ra chuỗi ``'…'`` ``"…"``, template ``…${…}…`` (đệ quy vào
+    ``${…}``) và regex literal ⇒ ``//`` / ``/*`` bên trong chúng KHÔNG phải chú thích. ``giu_chuoi=False`` ⇒ ruột chuỗi /
+    template thành khoảng trắng (dùng để ghép ngoặc mà không bị ngoặc trong chuỗi làm lệch).
+    """
+    ra: list[str] = []
+    duoi = [""]  # 60 ký tự cuối của bản ra — để ``_la_regex_sau`` không quét lại cả bản (tránh O(n²))
+
+    def them(x: str) -> None:
+        ra.append(x)
+        duoi[0] = (duoi[0] + x)[-60:]
+
+    n = len(ma)
+    i = 0
+    che_do = "ma"  # ma | don | kep | mau
+    pile: list[int] = []  # mỗi ``${`` đang mở: số ``{`` còn mở bên trong
+    while i < n:
+        c = ma[i]
+        nxt = ma[i + 1] if i + 1 < n else ""
+        if che_do == "ma":
+            if c == "/" and nxt == "/":
+                j = ma.find("\n", i)
+                j = n if j == -1 else j
+                them(" " * (j - i))
+                i = j
+                continue
+            if c == "/" and nxt == "*":
+                j = ma.find("*/", i + 2)
+                j = n if j == -1 else j + 2
+                them("".join("\n" if ch == "\n" else " " for ch in ma[i:j]))
+                i = j
+                continue
+            if c == "/" and _la_regex_sau(duoi[0]):
+                j = i + 1
+                trong_lop = False
+                while j < n and ma[j] != "\n":
+                    if ma[j] == "\\":
+                        j += 2
+                        continue
+                    if ma[j] == "[":
+                        trong_lop = True
+                    elif ma[j] == "]":
+                        trong_lop = False
+                    elif ma[j] == "/" and not trong_lop:
+                        break
+                    j += 1
+                j += 1
+                while j < n and ma[j].isalpha():
+                    j += 1
+                j = min(j, n)
+                them(ma[i:j])
+                i = j
+                continue
+            if c == "'":
+                che_do = "don"
+            elif c == '"':
+                che_do = "kep"
+            elif c == "`":
+                che_do = "mau"
+            elif c == "{" and pile:
+                pile[-1] += 1
+            elif c == "}" and pile:
+                if pile[-1] == 0:
+                    pile.pop()
+                    che_do = "mau"
+                else:
+                    pile[-1] -= 1
+            them(c)
+            i += 1
+        elif che_do in ("don", "kep"):
+            nhay = "'" if che_do == "don" else '"'
+            if c == "\\":
+                x = c + nxt
+                them(x if giu_chuoi else " " * len(x))
+                i += 2
+                continue
+            if c == nhay:
+                che_do = "ma"
+                them(c)
+            else:
+                them(c if (giu_chuoi or c == "\n") else " ")
+            i += 1
+        else:  # mau
+            if c == "\\":
+                x = c + nxt
+                them(x if giu_chuoi else " " * len(x))
+                i += 2
+                continue
+            if c == "`":
+                che_do = "ma"
+                them(c)
+            elif c == "$" and nxt == "{":
+                pile.append(0)
+                che_do = "ma"
+                them("${")
+                i += 2
+                continue
+            else:
+                them(c if (giu_chuoi or c == "\n") else " ")
+            i += 1
+    return "".join(ra)
+
+
+def _chuan_hoa_ts(ma: str) -> str:
+    """Bóc chú thích rồi dồn MỌI khoảng trắng / xuống dòng thành một dấu cách: lệnh trải nhiều dòng thành MỘT dòng."""
+    return re.sub(r"\s+", " ", _boc_chu_thich_ts(ma))
+
+
+#: id → (biểu thức, cờ). Chạy trên văn bản ĐÃ chuẩn hoá (một dòng, không chú thích).
+BE_MAT_CAM_SPEC_PHIEN: dict[str, tuple[str, int]] = {
+    # ``.request`` KHÔNG kèm ``(``: thuộc tính ``context.request`` / ``page.context().request`` / bí danh ``ctx.request``.
+    "request_khong_phai_loi_goi": (r"\.request\b(?!\s*\()", 0),
+    "request_ngoac_vuong": (r"\[\s*[\"'`]request[\"'`]\s*\]", 0),
+    # Lấy fixture ``request`` / ``playwright`` ở tham số hàm hoặc bằng destructure rồi gọi trần.
+    "request_tham_so_destructure": (r"\(\s*\{[^}]*\b(?:request|playwright)\b", 0),
+    "request_khai_bao_destructure": (r"\b(?:const|let|var)\s*\{[^}]*\b(?:request|playwright)\b[^}]*\}\s*=", 0),
+    "request_import": (r"\bimport\s*\{[^}]*\brequest\b", 0),
+    "require_hoac_import_dong": (r"(?<![\w.])(?:require|import)\s*\(", 0),
+    "APIRequest": (r"\bAPIRequest(?:Context)?\b", 0),
+    "newContext": (r"\bnewContext\s*\(", 0),
+    "extraHTTPHeaders": (r"\b(?:setE|e)xtraHTTPHeaders\b", 0),
+    "fetch_cham": (r"\.fetch\s*\(", 0),
+    "fetch_tran": (r"(?<![\w.])fetch\s*\(", 0),
+    "XMLHttpRequest": (r"\bXMLHttpRequest\b", 0),
+    "credentials_include": (r"\bcredentials\s*:\s*[\"'`](?:include|same-origin)", 0),
+    # ``Cookie:`` PHÂN BIỆT HOA THƯỜNG: mã hợp lệ có tham số ``cookie: Cookie`` (kiểu của Playwright) — ``Cookie`` + ``:`` chỉ
+    # là tên header khi viết hoa chữ đầu và liền dấu hai chấm.
+    "Cookie_hoa": (r"\bCookie\s*:", 0),
+    "cookie_khoa_co_nhay": (r"[\"'`]cookie[\"'`]\s*:", re.IGNORECASE),
+    "headers_cookie_khoa_tran": (r"\bheaders\s*:\s*\{[^{}]*\bcookie\s*:", re.IGNORECASE),
+    # Hũ riêng của một principal: spec chỉ đi qua ``safe*(principal, …)`` / ``readMe(principal, …)``, không cầm ``.ctx``.
+    "ctx_cua_principal": (r"\.ctx\b", 0),
+}
+_BE_MAT_BIEN_DOI = {k: re.compile(v[0], v[1]) for k, v in BE_MAT_CAM_SPEC_PHIEN.items()}
+
+
+def _be_mat_cam(ma: str) -> list[str]:
+    """Id các bề mặt cấm mà ``ma`` (một spec) chạm — sau khi bóc chú thích và dồn khoảng trắng."""
+    sach = _chuan_hoa_ts(ma)
+    return sorted(k for k, re_ in _BE_MAT_BIEN_DOI.items() if re_.search(sach))
+
+
+def _dau_vet_be_mat(ma: str, id_mau: str, rong: int = 70) -> str:
+    """Đoạn văn bản chuẩn hoá quanh chỗ ``id_mau`` khớp đầu tiên — để thông báo lỗi chỉ đúng chỗ."""
+    sach = _chuan_hoa_ts(ma)
+    m = _BE_MAT_BIEN_DOI[id_mau].search(sach)
+    return "" if m is None else sach[max(0, m.start() - rong):m.end() + rong]
+
+
+# Ca đối chứng DƯƠNG: (tên, đoạn mã tổng hợp, id mẫu cấm MONG ĐỢI — đúng tập này, không hơn không kém).
+_CA_DUONG_BE_MAT: list[tuple[str, str, list[str]]] = [
+    ("p1_tach_request_roi_goi_bi_danh", 'const { request: api } = context; await api.post("/x");', ["request_khai_bao_destructure"]),
+    ("p1b_tach_playwright_bang_let", "let { page, playwright } = fixtures;", ["request_khai_bao_destructure"]),
+    ("p2_nhieu_dong_ctx_request_post", 'await y.\n  ctx\n  .request\n  .post("/x");', ["request_khong_phai_loi_goi"]),
+    ("p2b_bi_danh_ctx_request", "const r = ctx.request;", ["request_khong_phai_loi_goi"]),
+    ("p3_page_evaluate_fetch_credentials", 'await page.evaluate(() => fetch("/api/x", { credentials: "include" }));',
+     ["credentials_include", "fetch_tran"]),
+    ("p3b_chi_fetch_tran", 'await page.evaluate(() => fetch("/api/x"));', ["fetch_tran"]),
+    ("p3c_chi_credentials_include", 'const init = { credentials: "include" };', ["credentials_include"]),
+    ("p4_ngoac_vuong_nhay_kep", 'await ctx["request"].post("/x");', ["request_ngoac_vuong"]),
+    ("p4b_ngoac_vuong_nhay_don_co_cach", "await ctx[ 'request' ].post('/x');", ["request_ngoac_vuong"]),
+    ("p5_fixture_request_o_tham_so_test", 'test("x", async ({ request }) => { await request.get("/x"); });',
+     ["request_tham_so_destructure"]),
+    ("p5b_fixture_playwright_o_tham_so", "test('x', async ({ page, playwright }, testInfo) => {});", ["request_tham_so_destructure"]),
+    ("p5c_tham_so_doi_ten", "async ({ request: api }) => api", ["request_tham_so_destructure"]),
+    ("p6_import_request_bi_danh", 'import { request as pw } from "@playwright/test";', ["request_import"]),
+    ("p6b_import_nhieu_dong", 'import {\n  test,\n  request,\n} from "@playwright/test";', ["request_import"]),
+    ("p7_ctx_cua_principal", 'await yPrincipal.ctx.get("/api/users/me");', ["ctx_cua_principal"]),
+    ("p8_chu_ky_cu_readMe_context_request", 'await readMe(context.request, "X");', ["request_khong_phai_loi_goi"]),
+    ("require_dong", 'const pw = require("@playwright/test");', ["require_hoac_import_dong"]),
+    ("import_dong", 'const pw = await import("@playwright/test");', ["require_hoac_import_dong"]),
+    ("APIRequestContext_khai_bao_kieu", "let c: APIRequestContext;", ["APIRequest"]),
+    ("APIRequest_khai_bao_kieu", "type T = APIRequest;", ["APIRequest"]),
+    ("newContext_goi", "const c = await pw.newContext();", ["newContext"]),
+    ("extraHTTPHeaders_khoa", "const o = { extraHTTPHeaders: {} };", ["extraHTTPHeaders"]),
+    ("setExtraHTTPHeaders_goi", 'await context.setExtraHTTPHeaders({ a: "b" });', ["extraHTTPHeaders"]),
+    ("route_fetch", "const r = await route.fetch();", ["fetch_cham"]),
+    ("XMLHttpRequest_new", "const x = new XMLHttpRequest();", ["XMLHttpRequest"]),
+    ("Cookie_hoa_chi_khoa", "const h = { Cookie: ck };", ["Cookie_hoa"]),
+    ("V3_dat_tay_header_Cookie", 'await safeGet(c, u, "s", { headers: { Cookie: "refresh_token=CANARY-0" } });',
+     ["Cookie_hoa", "headers_cookie_khoa_tran"]),
+    ("cookie_khoa_co_nhay_kep", 'const h = { "cookie": ck };', ["cookie_khoa_co_nhay"]),
+    ("cookie_khoa_co_nhay_don_viet_hoa", "const h = { 'Cookie': ck };", ["cookie_khoa_co_nhay"]),
+    ("headers_cookie_khoa_tran_thuong", 'await safeGet(c, u, "s", { headers: { cookie: ck } });', ["headers_cookie_khoa_tran"]),
+    ("headers_cookie_khoa_tran_nhieu_dong", 'await safeGet(c, u, "s", {\n  headers: {\n    accept: "x",\n    cookie: ck,\n  },\n});',
+     ["headers_cookie_khoa_tran"]),
+]
+
+# Ca đối chứng ÂM: dạng ĐƯỢC PHÉP — không mẫu cấm nào được bắt.
+_CA_AM_BE_MAT: list[tuple[str, str]] = [
+    ("goi_phuong_thuc_request_cua_route", "const h = route.request().headers();"),
+    ("goi_phuong_thuc_request_co_cach", "const u = r.request ().url();"),
+    ("goi_phuong_thuc_request_xuong_dong", "const u = finalResp\n  .request()\n  .url();"),
+    ("su_kien_request_dang_chuoi_mot_minh", 'page.on("request", (r) => seen.push(r));'),
+    ("su_kien_requestfinished", 'page.on("requestfinished", () => undefined);'),
+    ("waitForRequest", 'await page.waitForRequest((r) => isCall(r, "POST", p));'),
+    ("import_kieu_Request_viet_hoa", 'import { test, expect, type Request, type Cookie } from "@playwright/test";'),
+    ("kieu_Cookie_o_tham_so_va_tra_ve", "function f(cookie: Cookie): Promise<Cookie | undefined> { return g(cookie); }"),
+    ("doc_header_bang_chi_so", 'const h = sentHeaders["cookie"]; const a = sentHeaders["authorization"];'),
+    ("khoa_cors_chua_chu_credentials", '{ "access-control-allow-credentials": "true" }'),
+    ("chuoi_nhac_chu_cookie_khong_la_khoa", 'const m = "chưa có cookie: bỏ qua";'),
+    ("goi_qua_cong_safe_api", 'const r = await safeGet(context, `${API_URL}${ME_PATH}`, "E9: GET", { headers: other.headers });'),
+    ("destructure_khong_chua_request", "const { page, context } = args; test('x', async ({ page, context }, testInfo) => {});"),
+    ("cookies_cua_context", "await context.addCookies(await y.cookies()); const jar = await context.cookies();"),
+    ("chu_thich_dong", '// ctx.request.post("x"); newContext(); fetch("/a")\nconst a = 1;'),
+    ("chu_thich_khoi_nhieu_dong", "/*\n ctx.request.post(1)\n APIRequestContext Cookie: x\n*/\nconst a = 1;"),
+    ("chu_thich_jsdoc", "/**\n * @param {Request} fetch( quá trình\n * headers: { cookie: ck }\n */\nconst a = 1;"),
+    ("phep_chia_roi_chu_thich", "const r = a / b; // c.request.get(1)\nconst z = 2;"),
+]
+
+# Ca của bộ bóc chú thích: (tên, đoạn mã, id mẫu cấm mong đợi) — cái GÌ còn lại sau khi bóc.
+_CA_BOC_CHU_THICH: list[tuple[str, str, list[str]]] = [
+    ("gach_cheo_trong_url_chuoi_khong_la_chu_thich", 'const u = "http://x//y"; ctx.request.post(u);', ["request_khong_phai_loi_goi"]),
+    ("gach_cheo_trong_regex_literal", "const rx = /\\/socket\\.io\\//; ctx.request.post(1);", ["request_khong_phai_loi_goi"]),
+    ("nhay_kep_trong_regex_khong_mo_chuoi", 'const m = /^42\\["([A-Z])"/.exec(t); ctx.request.get(1);', ["request_khong_phai_loi_goi"]),
+    ("regex_sau_return", "function f(t: string) { return /^40/.test(t); }\nawait ctx.request.get(1);", ["request_khong_phai_loi_goi"]),
+    ("gach_cheo_trong_template_va_ma_trong_thay_the", "const s = `a //x ${ctx.request.get(1)}`;", ["request_khong_phai_loi_goi"]),
+    ("template_long_nhau", "const s = `a ${`b ${ctx.request.get(1)}`}`;", ["request_khong_phai_loi_goi"]),
+    ("ma_sau_chu_thich_khoi_cung_dong", "/* ghi chú */ ctx.request.post(1);", ["request_khong_phai_loi_goi"]),
+    ("ma_sau_chu_thich_dong_o_dong_ke_tiep", "// ghi chú\nctx.request.post(1);", ["request_khong_phai_loi_goi"]),
+    ("chuoi_chua_dau_vet_van_bi_bat", 'const m = "dùng ctx.request.post thay vì safePost";', ["request_khong_phai_loi_goi"]),
+    ("dau_nhay_trong_chu_thich_khong_mo_chuoi", "// it's a comment with \"quotes\n ctx.request.get(1);", ["request_khong_phai_loi_goi"]),
+    ("chu_thich_khong_chua_ma", "// ctx.request.post(1)\n/* newContext() */\nconst a = 1;", []),
+]
+
+
+def _lenh_http_ngoai_guarded_call(ma: str) -> list[str]:
+    """Lời gọi HTTP (``.get/.post/.put/.patch/.delete/.head/.fetch(``, ``newContext(``) KHÔNG nằm trong ``guardedCall(…)``."""
+    che = _boc_chu_thich_ts(ma, giu_chuoi=False)  # cùng độ dài ``ma``; ruột chuỗi đã thành khoảng trắng ⇒ ngoặc trong chuỗi vô hại
+    khoang: list[tuple[int, int]] = []
+    for m in re.finditer(r"\bguardedCall\s*\(", che):
+        sau = 1
+        j = m.end()
+        while j < len(che) and sau:
+            sau += (che[j] == "(") - (che[j] == ")")
+            j += 1
+        khoang.append((m.start(), j))
+    loi = []
+    for m in re.finditer(r"\.(?:get|post|put|patch|delete|head|fetch)\s*\(|\bnewContext\s*\(", che):
+        if not any(a <= m.start() < b for a, b in khoang):
+            loi.append(re.sub(r"\s+", " ", ma[max(0, m.start() - 40):m.end() + 40]))
+    return loi
+
+
+def _loi_cua_loi_core(ma: str) -> list[str]:
+    """Lõi ``safe-api-core.ts`` không được nạp Playwright (ca vitest V2 nạp nó), và không được ĐỌC thông điệp gốc."""
+    sach = _chuan_hoa_ts(ma)
+    mau = {
+        "core_nap_playwright": r"@playwright",
+        "core_doc_message": r"\.message\b",
+        "core_doc_stack": r"\.stack\b",
+        "core_cause": r"\bcause\b",
+    }
+    return sorted(k for k, v in mau.items() if re.search(v, sach))
+
+
+_CA_CORE: list[tuple[str, str, list[str]]] = [
+    ("sach", 'import { x } from "./y"; export function f(e: unknown) { return e instanceof Error ? e.name : typeof e; }', []),
+    ("nap_playwright", 'import { request } from "@playwright/test";', ["core_nap_playwright"]),
+    ("doc_message_goc", "export function f(e: Error) { return new Error(e.message); }", ["core_doc_message"]),
+    ("doc_stack_goc", "export function f(e: Error) { return e.stack; }", ["core_doc_stack"]),
+    ("truyen_cause", "export function f(e: Error) { return new Error('x', { cause: e }); }", ["core_cause"]),
+    ("chu_thich_nhac_cause_khong_tinh", "// không truyền { cause } và không đọc e.message\nexport const a = 1;", []),
+]
+
+_CA_GUARDED: list[tuple[str, str, int]] = [
+    ("trong_guarded_call_mot_dong", 'const r = await guardedCall("s", () => ctx.get(url, o));', 0),
+    ("trong_guarded_call_nhieu_dong_va_template", 'await guardedCall(`${a}: POST`, async () => {\n  const r = await ctx.post(`${u})`, { x: 1 });\n  return r;\n});', 0),
+    ("newContext_trong_guarded_call", 'const c = await guardedCall("s", () =>\n  pw.newContext({ storageState: { cookies: [f(x)], origins: [] } })\n);', 0),
+    ("ngoai_guarded_call_get", "export function f(c: any) { return c.get('/x'); }", 1),
+    ("ngoai_guarded_call_newContext", "const ctx = await playwrightRequest.newContext({});", 1),
+    ("ngoai_guarded_call_fetch", "await ctx.fetch(req);", 1),
+    ("sau_khi_guarded_call_dong", 'await guardedCall("s", () => 1); return ctx.post(u);', 1),
+    ("ngoac_trong_chuoi_khong_lam_lech_khoang", 'guardedCall("s", () => ctx.get(")")); ctx.get("(");', 1),
+    ("goi_trong_chu_thich_khong_tinh", '// ctx.get("/x")\nconst a = 1;', 0),
+]
+
+
+class TestKhoaSafeApiSpecPhien:
+    def test_tep_canh_ton_tai(self):
+        """Spec phiên + hai tệp của cổng phải CÓ — thiếu là ĐỎ (không skip): khoá không được tan thành xanh rỗng."""
+        _phai_ton_tai(DUONG_SPEC_PHIEN, "spec phiên session-close-regression.spec.ts")
+        _phai_ton_tai(DUONG_SAFE_API, "cổng helpers/safe-api.ts")
+        _phai_ton_tai(DUONG_SAFE_API_CORE, "lõi helpers/safe-api-core.ts")
+
+    def test_spec_nap_cong_safe_api(self):
+        """Spec phải NẠP cổng (``from "./helpers/safe-api"``): bỏ import ⇒ không còn lời gọi nào đi qua cổng."""
+        sach = _chuan_hoa_ts(_phai_ton_tai(DUONG_SPEC_PHIEN, "spec phiên").read_text(encoding="utf-8"))
+
+        assert re.search(r"""from\s*["']\./helpers/safe-api["']""", sach), (
+            "spec phiên không import `./helpers/safe-api` — mọi lời gọi HTTP có cookie phải đi qua cổng ấy")
+
+    def test_bo_boc_chu_thich_khong_nuot_ca_cua_spec(self):
+        """Không xanh rỗng: bộ bóc chú thích không được nuốt các ca ``test("E…")`` của spec thật.
+
+        Một nháy / regex bị đọc nhầm làm bộ bóc nuốt nửa tệp ⇒ mọi mẫu cấm "sạch" vì không còn gì để nhìn.
+        """
+        ma = _phai_ton_tai(DUONG_SPEC_PHIEN, "spec phiên").read_text(encoding="utf-8")
+        tho = len(re.findall(r"^\s*test\(", ma, re.MULTILINE))
+        sau_boc = len(re.findall(r"\btest\(\s*[\"'`]E\d", _chuan_hoa_ts(ma)))
+
+        assert (tho >= 1, sau_boc) == (True, tho), (
+            f"spec có {tho} dòng `test(` nhưng sau khi bóc chú thích chỉ còn {sau_boc} ca `test(\"E…`")
+
+    @pytest.mark.parametrize("id_mau", sorted(BE_MAT_CAM_SPEC_PHIEN))
+    def test_spec_khong_cham_be_mat_gui_request(self, id_mau):
+        """Spec phiên KHÔNG chạm mẫu cấm ``id_mau`` (mỗi mẫu một ca — gộp lại thì gỡ một mẫu vẫn xanh)."""
+        ma = _phai_ton_tai(DUONG_SPEC_PHIEN, "spec phiên").read_text(encoding="utf-8")
+
+        assert id_mau not in _be_mat_cam(ma), (
+            f"spec phiên chạm bề mặt gửi request ({id_mau}): …{_dau_vet_be_mat(ma, id_mau)}…\n"
+            "Mọi lời gọi HTTP có cookie phải đi qua `helpers/safe-api.ts` (thêm hàm ở đó, KHÔNG nới khoá).")
+
+    def test_moi_mau_cam_co_doi_chung_duong(self):
+        """Mỗi mẫu cấm có ÍT NHẤT MỘT ca đối chứng dương; ca đối chứng không nhắc mẫu nào lạ."""
+        co_ca = {id_mau for _t, _m, mong in _CA_DUONG_BE_MAT for id_mau in mong}
+
+        assert (sorted(set(BE_MAT_CAM_SPEC_PHIEN) - co_ca), sorted(co_ca - set(BE_MAT_CAM_SPEC_PHIEN))) == ([], []), (
+            "mẫu cấm thiếu ca đối chứng dương (hoặc ca nhắc mẫu không tồn tại)")
+
+    @pytest.mark.parametrize("ten,ma,mong", _CA_DUONG_BE_MAT, ids=[c[0] for c in _CA_DUONG_BE_MAT])
+    def test_mau_duong_bi_bat(self, ten, ma, mong):
+        """Đoạn mã tổng hợp vi phạm ĐÚNG tập mẫu ``mong`` ⇒ bị bắt, không hơn không kém."""
+        assert _be_mat_cam(ma) == sorted(mong), f"{ten}: mong {sorted(mong)}"
+
+    @pytest.mark.parametrize("ten,ma", _CA_AM_BE_MAT, ids=[c[0] for c in _CA_AM_BE_MAT])
+    def test_mau_am_khong_bi_bat(self, ten, ma):
+        """Dạng được phép (gọi ``.request()``, sự kiện ``"request"``, kiểu ``Request`` / ``Cookie``, chú thích…) ⇒ không mẫu nào bắt."""
+        assert _be_mat_cam(ma) == [], f"{ten}: bị bắt oan"
+
+    @pytest.mark.parametrize("ten,ma,mong", _CA_BOC_CHU_THICH, ids=[c[0] for c in _CA_BOC_CHU_THICH])
+    def test_bo_boc_chu_thich(self, ten, ma, mong):
+        """``//`` trong URL / regex / template KHÔNG là chú thích (mã sau nó vẫn bị nhìn thấy); chú thích thật thì bị bỏ."""
+        assert _be_mat_cam(ma) == sorted(mong), f"{ten}: mong {sorted(mong)}"
+
+    def test_bo_boc_chu_thich_giu_nguyen_do_dai(self):
+        """Bản bóc CÙNG ĐỘ DÀI với bản gốc (ở cả hai chế độ) — để vị trí khớp ở ``_lenh_http_ngoai_guarded_call`` đúng."""
+        mau = [c[1] for c in _CA_DUONG_BE_MAT] + [c[1] for c in _CA_AM_BE_MAT] + [c[1] for c in _CA_BOC_CHU_THICH]
+        mau += [c[1] for c in _CA_GUARDED]
+        mau.append(_phai_ton_tai(DUONG_SPEC_PHIEN, "spec phiên").read_text(encoding="utf-8"))
+        mau.append(_phai_ton_tai(DUONG_SAFE_API, "cổng").read_text(encoding="utf-8"))
+        lech = [i for i, m in enumerate(mau)
+                if len(_boc_chu_thich_ts(m)) != len(m) or len(_boc_chu_thich_ts(m, giu_chuoi=False)) != len(m)]
+
+        assert lech == [], f"bộ bóc chú thích làm đổi độ dài ở các mẫu #{lech}"
+
+    def test_safe_api_moi_lenh_goi_http_nam_trong_guarded_call(self):
+        """Trong ``safe-api.ts`` mọi lời gọi ``.get/.post/…/.fetch(`` và ``newContext(`` nằm TRONG ``guardedCall(…)``.
+
+        Một lời gọi trần ở cổng là lỗ: lỗi Playwright thoát ra mang "Call log" + ``cookie:``. Canh theo văn bản; phép đo thật
+        là nhánh ``ci/nov1-v0a-r5`` (đếm ``CANARY-`` trong log job khi đi qua cổng).
+        """
+        ma = _phai_ton_tai(DUONG_SAFE_API, "cổng safe-api.ts").read_text(encoding="utf-8")
+
+        assert _lenh_http_ngoai_guarded_call(ma) == [], "lời gọi HTTP trong safe-api.ts nằm NGOÀI guardedCall(…)"
+
+    @pytest.mark.parametrize("ten,ma,so_loi", _CA_GUARDED, ids=[c[0] for c in _CA_GUARDED])
+    def test_mau_guarded_call(self, ten, ma, so_loi):
+        """Đối chứng của phép kiểm trên: lời gọi trần bị bắt, lời gọi trong ``guardedCall`` không bị bắt oan."""
+        assert len(_lenh_http_ngoai_guarded_call(ma)) == so_loi, ten
+
+    def test_safe_api_core_khong_nap_playwright_va_khong_doc_loi_goc(self):
+        """Lõi không ``import`` Playwright (ca vitest V2 phải nạp được) và không đọc ``.message`` / ``.stack`` / ``cause`` của lỗi gốc."""
+        ma = _phai_ton_tai(DUONG_SAFE_API_CORE, "lõi safe-api-core.ts").read_text(encoding="utf-8")
+
+        assert _loi_cua_loi_core(ma) == [], "safe-api-core.ts chạm Playwright / thông điệp gốc của lỗi"
+
+    @pytest.mark.parametrize("ten,ma,mong", _CA_CORE, ids=[c[0] for c in _CA_CORE])
+    def test_mau_loi_core(self, ten, ma, mong):
+        """Đối chứng dương / âm của phép kiểm lõi."""
+        assert _loi_cua_loi_core(ma) == sorted(mong), ten
+
+
+# ---------------------------------------------------------------------------
 # NGUỒN PYTEST CỦA CI — dựng bằng QUÉT, không liệt kê tay (gói P6, nợ 03)
 # ---------------------------------------------------------------------------
 # Bản trước canh "không bật cờ lật lớp che" trên một BẢNG TAY bốn tệp (`pytest.ini`,
