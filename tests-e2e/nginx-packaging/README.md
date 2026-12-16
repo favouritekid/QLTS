@@ -322,8 +322,10 @@ production, không chạy Docker trên máy dev.
 
 **Kích chạy.** Chỉ bằng cách đẩy một nhánh khớp `ci/do-dia-chi-socket-*` (workflow
 `.github/workflows/do-dia-chi-socket.yml`; không có `workflow_dispatch`). Nhánh phải
-là `PIN_BACKEND` trong workflow cộng commit chỉ chạm ba tệp đo (workflow, script đo,
-README này) — thừa tệp nào thì bước đầu báo đỏ:
+là `PIN_BACKEND` trong workflow cộng commit KHÔNG chạm tệp nào ngoài ba tệp đo
+(workflow, script đo, README này) — chạm một, hai hay cả ba đều được (P-X1 chạm cả ba;
+P-X2…P-X5 chỉ chạm workflow); thừa tệp nào ngoài ba tệp ấy thì bước đầu báo đỏ. Cổng
+chỉ buộc "không thừa", không buộc "đủ ba":
 
 ```bash
 git push origin ci/do-dia-chi-socket-px1

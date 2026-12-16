@@ -20,9 +20,11 @@ name: Đo địa chỉ kết nối socket (P-X)
 #            không xuất hiện trong log ⇒ dat
 #     "MỚI" = đầu nhánh mã gói. Bước đầu đo DẤU của từng SHA ghim (mã cũ / mới)
 #     và đòi khớp ca — ghim sai ca ⇒ ĐỎ, không ra một "dat" vô nghĩa.
-#   * Commit kích lượt chạy = PIN_BACKEND + commit chỉ chạm ba tệp đo (tệp này,
-#     `tests-e2e/nginx-packaging/kiem-socket-dia-chi.sh`, README cùng thư mục);
-#     thừa tệp nào ⇒ ĐỎ (mã ứng dụng đang đo đúng là mã ghim).
+#   * Commit kích lượt chạy = PIN_BACKEND + commit KHÔNG chạm tệp nào ngoài ba
+#     tệp đo (tệp này, `tests-e2e/nginx-packaging/kiem-socket-dia-chi.sh`, README
+#     cùng thư mục) — chạm một, hai hay cả ba đều được (P-X1 chạm cả ba; P-X2…5
+#     chỉ chạm tệp này); thừa tệp nào ngoài ba tệp ấy ⇒ ĐỎ (mã ứng dụng đang đo
+#     đúng là mã ghim). Cổng CHỈ buộc "không thừa", KHÔNG buộc "đủ ba".
 #   * Ngăn: `docker-compose.yml` + override `tests-e2e/nginx-packaging/` ghép đầy
 #     đủ (profile production, tệp env, ảnh backend / frontend dựng từ mã ghim,
 #     chứng thư giả). Chứng thư + env + khoá nginx–máy chủ THỬ sinh TRONG runner
@@ -86,7 +88,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Kiểm ca, SHA ghim và phạm vi commit đo (đúng ba tệp)
+      - name: Kiểm ca, SHA ghim và phạm vi commit đo (không tệp nào ngoài ba tệp đo)
         run: |
           set -euo pipefail
           case "$PX_CASE" in
