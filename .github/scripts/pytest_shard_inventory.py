@@ -95,6 +95,16 @@ làm nightly đỏ — quyết định nợ 50 lần 2):
 * bảng sinh ra (``nguon.ngay``) cách hôm nay quá ``NGUONG_BANG_CU_NGAY`` ngày ⇒ ``CANH
   BAO``. Không có ``nguon.ngay`` hợp lệ thì KHÔNG cảnh báo theo ngày (không đoán).
 
+Dựng bảng: một thư mục = MỘT lượt (nợ CI trần 75 phút, Codex 17-12-2026)
+------------------------------------------------------------------------
+
+``weights`` cộng giây theo tệp từ MỌI ``.xml`` trong thư mục. Đặt hai lượt (hoặc một lượt hai lần)
+vào cùng thư mục thì giây và số ca bị CỘNG ĐÔI mà công cụ vẫn thoát 0, không báo gì — bảng sai gấp
+đôi nhưng hợp lệ về cấu trúc. Nên: một ca ``(classname, name)`` xuất hiện hơn một lần trong tập junit
+⇒ thoát ≠ 0, in SỐ ca trùng + vài ví dụ, KHÔNG ghi bảng (ghi đè bảng cũ bằng bảng gấp đôi là thứ
+phải chặn; bảng cũ còn nguyên). Một lượt thật không lặp cặp này — đo trên lượt 49751674700:
+18.481 ca, 0 cặp trùng — nên luật không làm đỏ lượt dựng bảng thật.
+
 Khoá phụ ``uoc`` (tuỳ chọn): tệp ``-> mô tả`` cho những dòng KHÔNG đo trực tiếp
 (thí dụ lát bị huỷ không nộp junit nên số giây được ước từ lượt trước × tỉ lệ số
 ca). Chỉ để người đọc biết dòng nào là ước; ``plan`` không đổi hành vi theo nó.
@@ -133,6 +143,9 @@ NGUONG_TEP_VANG_SO_CA = 10
 # tín hiệu thô (không biết tệp nào đổi): bảng nạp 02-12 sau 14 ngày đã thiếu 19 tệp và lệch 26
 # tệp tăng ca. Hai cảnh báo theo TỆP ở trên mới là tín hiệu chính.
 NGUONG_BANG_CU_NGAY = 14
+# ``weights`` từ chối khi một ca ``(classname, name)`` xuất hiện hơn một lần trong tập junit; in tối đa ngần
+# này ví dụ (chỉ TÊN ca — không in nội dung lỗi / stdout, log Actions của kho công khai ai cũng đọc).
+_SO_VI_DU_CA_TRUNG = 5
 # Trần của "số ca lúc đo" một tệp. Cả kho ~16 nghìn ca; một số lớn hơn nhiều là
 # dữ liệu hỏng (và số nguyên khổng lồ làm phép chia ra ``OverflowError``).
 _CA_TOI_DA = 1_000_000
@@ -692,7 +705,9 @@ def lenh_weights(args: argparse.Namespace) -> int:
     làm tròn LÊN giây nguyên, tối thiểu 1 s; kèm SỐ ``testcase`` (``ca``) lúc đo.
     Từ chối (thoát ≠ 0) thay vì ghi
     một bảng thiếu: thiếu junit, XML hỏng, testcase không ra ``tests/…py``,
-    thời gian âm / NaN / thiếu.
+    thời gian âm / NaN / thiếu. Cũng từ chối (và KHÔNG ghi gì) khi một ca
+    ``(classname, name)`` xuất hiện hơn một lần trong cả tập junit — dấu hiệu hai lượt
+    (hoặc một lượt hai lần) nằm chung thư mục, giây và số ca sẽ bị cộng đôi.
     """
     if not _RE_SHA.match(args.sha):
         print("LOI: --sha phai la 7-40 ky tu hex thuong: %r" % args.sha, file=sys.stderr)
@@ -721,6 +736,8 @@ def lenh_weights(args: argparse.Namespace) -> int:
 
     tong_ms: Dict[str, int] = defaultdict(int)
     ca_theo_tep: Dict[str, int] = defaultdict(int)
+    # Số lần mỗi ca ``(classname, name)`` xuất hiện trong CẢ tập junit (qua mọi tệp).
+    so_lan_ca: Dict[Tuple[str, str], int] = defaultdict(int)
     so_ca = 0
     for duong in tep_xml:
         try:
@@ -737,6 +754,7 @@ def lenh_weights(args: argparse.Namespace) -> int:
                     )
                 tong_ms[tep] += _ms_cua(phan_tu.get("time"))
                 ca_theo_tep[tep] += 1
+                so_lan_ca[(classname, phan_tu.get("name") or "")] += 1
                 so_ca += 1
                 phan_tu.clear()
         except (LoiTrongSo, ET.ParseError, OSError) as loi:
@@ -744,6 +762,22 @@ def lenh_weights(args: argparse.Namespace) -> int:
             return 1
     if not tong_ms:
         print("LOI: cac tep junit khong co testcase nao", file=sys.stderr)
+        return 1
+    # Kiểm trùng PHẢI chạy sau khi đã đọc HẾT mọi tệp (đếm được tổng số ca trùng, cả khi hai bản
+    # nằm ở hai tệp khác nhau) và TRƯỚC khi ghi bất cứ thứ gì: bảng gấp đôi mà ghi đè bảng cũ là
+    # đúng thứ phải chặn. Chỉ in TÊN ca — không in nội dung lỗi / stdout của ca.
+    ca_trung = sorted(ca for ca, so_lan in so_lan_ca.items() if so_lan > 1)
+    if ca_trung:
+        print(
+            "LOI: %d ca (classname, name) xuat hien nhieu hon mot lan trong cac tep junit "
+            "(thua %d ban ghi): mot thu muc phai chua DUNG MOT luot nightly; KHONG ghi bang %s"
+            % (len(ca_trung), sum(so_lan_ca[ca] - 1 for ca in ca_trung), args.out),
+            file=sys.stderr,
+        )
+        for classname, ten in ca_trung[:_SO_VI_DU_CA_TRUNG]:
+            print("   - %s :: %s  (%d lan)" % (classname, ten, so_lan_ca[(classname, ten)]), file=sys.stderr)
+        if len(ca_trung) > _SO_VI_DU_CA_TRUNG:
+            print("   ... va %d ca nua" % (len(ca_trung) - _SO_VI_DU_CA_TRUNG), file=sys.stderr)
         return 1
 
     # Làm tròn LÊN theo số nguyên: -(-ms // 1000) = ceil(ms / 1000). Tối thiểu 1 s

@@ -26,6 +26,9 @@ co giãn tỉ lệ thuận (giảm ca thì KHÔNG hạ dưới số đo), tăng 
 Nợ CI trần 75 phút (16-12-2026): nightly 12 → 14 lát (``TestSoLatMacDinh``: ghim ``SO_LAT_MAC_DINH`` bằng đọc cấu trúc YAML
 và khoá ``default`` của ô ``shards`` bằng nó), và hai cảnh báo bảng cũ MỚI — tệp nặng VẮNG trong bảng
 (``TestCanhBaoTepNangVangTrongBang``) và bảng quá 14 ngày (``TestCanhBaoBangCuTheoNgay``) — cùng luật "chỉ cảnh báo, không đỏ".
+
+Codex 17-12-2026 (K4/E11): ``weights`` từ chối ca ``(classname, name)`` trùng (hai lượt cùng thư mục bị cộng đôi mà thoát 0) —
+hai ca cuối ``TestLenhWeights``; ``_ghi_junit`` cho mỗi ca một ``name`` riêng như junit thật.
 """
 
 import datetime
@@ -1359,13 +1362,19 @@ _SHA_MAU = "11be1df4fcb211dc7a9e465d983989ba6d150c5e"
 
 
 def _ghi_junit(duong: Path, cac_ca):
-    """``cac_ca`` = [(classname, time)]; ``time`` là ``None`` thì bỏ thuộc tính."""
+    """``cac_ca`` = [(classname, time)] hoặc [(classname, time, name)]; ``time`` là ``None`` thì bỏ thuộc tính.
+
+    ``name`` mặc định = ``test_<tên tệp>_<số thứ tự>`` — MỖI ca một tên riêng, như junit thật của pytest (không lượt nào lặp
+    cặp ``(classname, name)``; ``weights`` từ chối cặp lặp, nợ Codex K4 17-12-2026). Trước đó mọi ca đều tên ``test_x``
+    nên cùng classname là trùng cặp — hợp lệ với công cụ cũ, bất hợp lệ với luật kiểm trùng."""
     duong.parent.mkdir(parents=True, exist_ok=True)
     dong = ['<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests">'
             '<testsuite name="pytest">']
-    for classname, thoi_gian in cac_ca:
+    for thu_tu, ca in enumerate(cac_ca):
+        classname, thoi_gian = ca[0], ca[1]
+        ten_ca = ca[2] if len(ca) > 2 else "test_%s_%d" % (duong.stem, thu_tu)
         thuoc_tinh = "" if thoi_gian is None else ' time="%s"' % thoi_gian
-        dong.append('<testcase classname="%s" name="test_x"%s />' % (classname, thuoc_tinh))
+        dong.append('<testcase classname="%s" name="%s"%s />' % (classname, ten_ca, thuoc_tinh))
     dong.append("</testsuite></testsuites>")
     duong.write_text("".join(dong), encoding="utf-8")
 
@@ -1544,3 +1553,33 @@ class TestLenhWeights:
         ra.write_text("BANG CU\n", encoding="utf-8")
         assert _chay_weights(inv, thu_muc, ra) != 0
         assert ra.read_text(encoding="utf-8") == "BANG CU\n"
+
+    def test_hai_ban_sao_cung_junit_thi_weights_tu_choi_va_khong_ghi_bang(self, inv, tmp_path, capsys):
+        """Kiểm trùng ``(classname, name)`` (Codex K4 + E11, 17-12-2026): đặt HAI BẢN SAO của cùng một junit vào cùng
+        thư mục ⇒ ``weights`` từ chối (thoát ≠ 0) và KHÔNG ghi bảng. Công cụ cũ thoát 0 và ghi một bảng GẤP ĐÔI giây và số
+        ca mà không báo gì (E11: 36.962 ca, 75.889 s trên junit thật). Hai bản nằm ở HAI TỆP khác nhau — kiểm trùng chỉ
+        trong một tệp thì không thấy. Thông báo phải nêu SỐ ca trùng (3), để đỏ đúng lý do chứ không vì lỗi khác."""
+        goc = tmp_path / "j" / "luot-1" / "junit.xml"
+        _ghi_junit(goc, [
+            ("tests.api.test_a", "1.0"), ("tests.api.test_a.TestX", "2.0"), ("tests.unit.test_b", "3.0"),
+        ])
+        (tmp_path / "j" / "luot-2").mkdir()
+        shutil.copy(goc, tmp_path / "j" / "luot-2" / "junit.xml")
+        ra = tmp_path / "w.json"
+        assert _chay_weights(inv, tmp_path / "j", ra) != 0
+        assert not ra.exists(), "weights da ghi bang tu junit bi cong doi"
+        assert re.search(r"\b3 ca \(classname, name\)", capsys.readouterr().err), "thong bao khong neu so ca trung"
+
+    def test_mot_ban_junit_trung_ten_khac_classname_hoac_trung_classname_khac_ten_van_dat(self, inv, tmp_path):
+        """Đối chứng dương của ca trên: MỘT bản junit, trong đó cùng ``name`` ở hai classname khác nhau
+        (``test_mot``) và cùng classname với hai ``name`` khác nhau (``test_a`` có ``test_mot`` / ``test_hai``) ⇒ KHÔNG
+        phải ca trùng, ``weights`` thoát 0 và ghi bảng. Đây là hình dạng của junit thật (tên ``test_*`` lặp ở nhiều lớp /
+        tệp). Kiểm trùng chỉ theo ``name`` hoặc chỉ theo ``classname`` sẽ đỏ ở đây."""
+        _ghi_junit(tmp_path / "j" / "junit.xml", [
+            ("tests.api.test_a", "1.0", "test_mot"),
+            ("tests.api.test_a", "2.0", "test_hai"),
+            ("tests.unit.test_b", "3.0", "test_mot"),
+        ])
+        ra = tmp_path / "w.json"
+        assert _chay_weights(inv, tmp_path / "j", ra) == 0
+        assert _doc_giay(inv, ra) == {"tests/api/test_a.py": 3.0, "tests/unit/test_b.py": 3.0}
