@@ -3,7 +3,7 @@ name: Chạy chọn ca backend (thủ công)
 # ============================================================================
 # 23-11-2026 — chạy RIÊNG vài tệp / node id pytest backend trên một nhánh ĐÃ
 # ĐẨY (thường là `ci/<việc>`): vài phút, MỘT job, thay vì 14 lát của cổng PR
-# hay 12 lát của nightly (~1 giờ, cộng hàng chờ vì trần 20 job của kho).
+# hay 14 lát của nightly (~1 giờ, cộng hàng chờ vì trần 20 job của kho).
 #
 # Dùng cho biến thể kiểm ngược (CLAUDE.md §3) và lần sửa nhỏ cần pytest THẬT
 # trên Postgres + Redis THẬT mà không phải chờ cả cổng:
