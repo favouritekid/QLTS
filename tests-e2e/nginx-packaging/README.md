@@ -45,6 +45,7 @@ POSTGRES_DB=ngxtest
 DOMAIN=$D
 NGINX_ADMISSION_FROZEN=false
 ADMISSION_FROZEN=false
+SOCKET_PROXY_KEY=$(openssl rand -hex 32)
 NEXT_PUBLIC_API_URL=http://localhost:8000
 SECRET_KEY=ngxtest-khong-phai-secret-0000000000
 JWT_SECRET_KEY=ngxtest-khong-phai-secret-1111111111
@@ -321,14 +322,33 @@ production, không chạy Docker trên máy dev.
 
 **Kích chạy.** Chỉ bằng cách đẩy một nhánh khớp `ci/do-dia-chi-socket-*` (workflow
 `.github/workflows/do-dia-chi-socket.yml`; không có `workflow_dispatch`). Nhánh phải
-là SHA ghim trong workflow cộng đúng MỘT commit chỉ thêm ba tệp đo — thừa tệp nào thì
-bước đầu báo đỏ:
+là `PIN_BACKEND` trong workflow cộng commit chỉ chạm ba tệp đo (workflow, script đo,
+README này) — thừa tệp nào thì bước đầu báo đỏ:
 
 ```bash
 git push origin ci/do-dia-chi-socket-px1
 ```
 
-**Đọc kết quả.** Mở log bước "Đo P-X1" (hoặc tóm tắt của run) và đọc đúng MỘT dòng:
+**Chọn ca (gói S-SD + S-IP).** Ca chọn bằng ĐÚNG BA dòng trong khối `env:` đầu
+workflow: `PX_CASE`, `PIN_BACKEND`, `PIN_NGINX` (SHA đủ 40 ký tự). "Mới" = đầu nhánh
+mã gói; "cũ" = `e7111d77…` (trước gói). Bước đầu đo dấu mã mới / cũ của từng SHA ghim
+và đòi khớp ca — ghim sai ca thì đỏ ngay, không ra một kết quả vô nghĩa.
+
+| `PX_CASE` | `PIN_BACKEND` | `PIN_NGINX` | Đo gì | Đạt |
+|---|---|---|---|---|
+| `px1` | cũ | cũ (bằng `PIN_BACKEND`) | bộ đếm của mã trước gói | `ket_luan=co_dinh` hoặc `client_chon` |
+| `px2` | mới | mới (bằng `PIN_BACKEND`) | ba lượt từ runner + MỘT lượt từ container trong mạng ngăn: hai khoá theo địa chỉ nginx đo (đếm `1,3`), không khoá cố định / giả / chung | `ket_luan=dat` |
+| `px3` | mới | cũ | nginx cũ không gửi khoá ⇒ mọi lượt vào bộ đếm chung `untrusted-proxy` (đếm 3) | `ket_luan=dat` |
+| `px4` | mới | mới (bằng `PIN_BACKEND`) | backend khoá K1, nginx khoá K2 ≠ K1; client tự gửi K1 + `X-Real-IP` giả ⇒ bộ đếm chung, không khoá `203.0.113.77` | `ket_luan=dat` |
+| `px5` | mới | mới (bằng `PIN_BACKEND`) | nginx dựng lại với khoá rỗng rồi khoá ngắn ⇒ thoát 1, log nêu tên biến, giá trị khoá xuất hiện 0 lần trong log | `ket_luan=dat` |
+
+Khoá nginx–máy chủ THỬ do script đo sinh tại chỗ (chế độ `env-key`, ngay sau bước
+ghi tệp env) — không commit, không in, kể cả độ dài. Ở `px4` script tạo thêm tệp env
+riêng cho backend (`nginx-test-be.env`, chỉ khác đúng dòng khoá) và workflow trỏ
+`QLTS_ENV_FILE` vào đó; tệp `--env-file` (nội suy compose ⇒ khoá của nginx) giữ K2.
+
+**Đọc kết quả.** Mở log bước "Đo theo ca" (hoặc tóm tắt của run) và đọc đúng MỘT dòng
+`ket_luan=` (bảng dưới là của `px1`; các ca khác đạt khi `ket_luan=dat`):
 
 | Dòng trong log | Ý nghĩa | Mã thoát |
 |---|---|---|
@@ -337,9 +357,10 @@ git push origin ci/do-dia-chi-socket-px1
 | `ket_luan=khong_khop` | số đo hợp lệ nhưng không khớp cột nào của bảng kỳ vọng — đọc các dòng số, đừng đoán | 4 |
 | `ly_do=…` (không có `ket_luan`) | phép đo KHÔNG HỢP LỆ (`khong_co_khoa_gioi_han` rc 3; `bat_tay_hong`, `ngan_khong_dat_nginx_verify`, `redis_loi`… rc 2) | 2 hoặc 3 |
 
-Trong cùng job, bước "Đối chứng âm" dựng lại backend với `APP_ENV=development` (bộ
-giới hạn bị bỏ qua) và đòi phép đo bị từ chối với `ly_do=khong_co_khoa_gioi_han`; nếu
-nó lại ra rc 0 thì job ĐỎ — phép kiểm hợp lệ không canh được gì.
+Trong cùng job (trừ `px5`), bước "Đối chứng âm" dựng lại backend với
+`APP_ENV=development` (bộ giới hạn bị bỏ qua) và đòi phép đo bị từ chối với
+`ly_do=khong_co_khoa_gioi_han`; nếu nó lại ra rc 0 thì job ĐỎ — phép kiểm hợp lệ không
+canh được gì.
 
 **Giới hạn.** Kho PUBLIC: log chỉ có số, 0/1, mã lý do, ID ảnh và trạng thái
 container. Script không in tệp env, không đổ log container, không in địa chỉ mạng
