@@ -597,6 +597,11 @@ def _proving_access_claims(
         expired = True
 
     claims = parse_access_claims(payload)
+    if expired:
+        # BẢN PHÁ v1cc-f62-bo-ham-chung: nhánh hết hạn kiểm lỏng kiểu cũ, không qua hàm chung.
+        _u, _a, _r, _e = (payload.get(k) for k in ("sub", "jti", "r_jti", "exp"))
+        _ok = _u and _a and _r and isinstance(_e, int) and payload.get("type", "access") == "access"
+        claims = AccessClaims(_u, _a, _r, _e) if _ok else None
     if claims is None:
         return None
     if expired and (cookie is None or cookie.jti != claims.refresh_jti):
