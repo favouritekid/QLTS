@@ -634,7 +634,9 @@ jobs:
           E2E_API_URL: http://localhost:8000
           PLAYWRIGHT_BASE_URL: http://localhost:3000
           QLTS_TOTP_STATE_DIR: ${{ runner.temp }}/qlts-totp-state
-        run: npx playwright test src/test/e2e/session-close-regression.spec.ts --project=e2e-workflow --reporter=list --workers=1 --output=test-results/suite-session
+        # NHÁNH ĐO `ci/nov1-v0b-e13` — KHÔNG GỘP. Bước `session` chỉ chạy SONDA E13 (`-g "E13-SONDA"`), thêm ở cuối
+        # `session-close-regression.spec.ts`. Chạy: gh workflow run nightly-regression.yml --ref ci/nov1-v0b-e13 -f suites=session
+        run: npx playwright test src/test/e2e/session-close-regression.spec.ts -g "E13-SONDA" --project=e2e-workflow --reporter=list --workers=1 --output=test-results/suite-session
 
       - name: E2E — Smoke tests
         id: e2e_smoke

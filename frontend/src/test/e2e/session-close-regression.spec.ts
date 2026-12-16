@@ -2532,4 +2532,90 @@ test.describe("Đóng phiên / đổi người — lớp đầu web và luồng 
       await report("E13", ev, testInfo);
     }
   });
+
+  /**
+   * SONDA E13 — CHỈ ở nhánh đo `ci/nov1-v0b-e13`, KHÔNG BAO GIỜ gộp vào main (gói V lượt 1, phép đo V0b).
+   *
+   * Giả định cần đo cho V-4 (lọc yêu cầu nền ở E13, lượt 2): nếu `page.route("**\/api/**")` HUỶ mọi yêu cầu của
+   * TRANG trừ `POST /api/auth/logout` thì (1) bao nhiêu yêu cầu bị huỷ và là những yêu cầu nào (phương thức +
+   * đường dẫn, không query); (2) URL của trang trước / sau; (3) trang có TỰ rời tới `/login` hoặc
+   * `/session-refresh` trong lúc bị huỷ không; (4) `context.request` (hũ của trình duyệt, KHÔNG đi qua
+   * `page.route`) gọi `GET /api/users/me` lúc đang huỷ còn 200 không.
+   * Nếu (3) là CÓ ⇒ giả định "huỷ mọi thứ" làm hỏng chính luồng ⇒ thu hẹp chỉ huỷ `POST /api/auth/refresh`.
+   * Ca này KHÔNG có khẳng định nào về sản phẩm: chỉ in bằng chứng (`[bang-chung E13-SONDA] {...}`); đỏ chỉ khi lỗi
+   * DỰNG. Chỉ in phương thức / đường dẫn / mã trạng thái / số đếm — không cookie, không tên người dùng.
+   */
+  test("E13-SONDA — huỷ mọi yêu cầu /api của trang trừ POST đăng xuất: trang có tự rời đi không", async ({
+    page,
+    context,
+  }, testInfo) => {
+    const x = officerAccount();
+    const ev: Evidence = { ca: "E13-SONDA" };
+    const aborted = new Map<string, number>();
+    let abortedTotal = 0;
+    let logoutAllowed = 0;
+    try {
+      await test.step("X: cán bộ đăng nhập qua form", () => loginViaForm(page, x));
+      await page.waitForTimeout(SETTLE_MS);
+      ev.urlBefore = pathOf(page.url());
+
+      await page.route("**/api/**", async (route) => {
+        const req = route.request();
+        if (isCall(req, "POST", LOGOUT_PATH)) {
+          logoutAllowed += 1;
+          await route.continue().catch(() => undefined);
+          return;
+        }
+        abortedTotal += 1;
+        const key = `${req.method()} ${pathOf(req.url())}`;
+        aborted.set(key, (aborted.get(key) ?? 0) + 1);
+        await route.abort().catch(() => undefined);
+      });
+
+      // (4) hũ của trình duyệt qua `context.request` KHÔNG đi qua `page.route` ⇒ phải còn 200.
+      const me = await safeGet(context, `${API_URL}${ME_PATH}`, "SONDA: GET /api/users/me lúc đang huỷ yêu cầu của trang");
+      ev.meStatusDuringAbort = me.status();
+
+      // Giống E13: chỉ còn refresh_token. Rồi QUAN SÁT 10 s, ghi mọi đường dẫn trang đi qua.
+      await context.clearCookies({ name: "access_token" });
+      const seenPaths: string[] = [];
+      const observeStart = Date.now();
+      while (Date.now() - observeStart < 10_000) {
+        const p = pathOf(page.url());
+        if (seenPaths[seenPaths.length - 1] !== p) seenPaths.push(p);
+        await page.waitForTimeout(250);
+      }
+      ev.pathsDuringObserve = seenPaths;
+      ev.urlAfterObserve = pathOf(page.url());
+      ev.leftToLogoutDuringObserve = seenPaths.some((p) => p === "/login");
+      ev.leftToSessionRefreshDuringObserve = seenPaths.some((p) => p.startsWith("/session-refresh"));
+      ev.abortedDuringObserve = abortedTotal;
+      ev.abortedKeysDuringObserve = Object.fromEntries(aborted);
+
+      // Rồi bấm "Đăng xuất" như E13 — POST đăng xuất được CHO QUA, mọi thứ khác vẫn bị huỷ.
+      const logoutStatus = page
+        .waitForResponse((r) => isCall(r.request(), "POST", LOGOUT_PATH), { timeout: STEP_TIMEOUT_MS })
+        .then(
+          (r) => r.status(),
+          () => null
+        );
+      try {
+        await clickLogout(page);
+        ev.logoutClickError = null;
+      } catch (error) {
+        ev.logoutClickError = error instanceof Error ? error.name : typeof error;
+      }
+      ev.logoutStatus = await logoutStatus;
+      await page.waitForTimeout(SETTLE_MS);
+      ev.urlAfterLogout = pathOf(page.url());
+      ev.loginHeadingVisibleAfterLogout = await loginHeading(page)
+        .isVisible()
+        .catch(() => false);
+      ev.logoutRequestsAllowed = logoutAllowed;
+      ev.abortedTotal = abortedTotal;
+      ev.abortedKeysTotal = Object.fromEntries(aborted);
+    } finally {
+      await report("E13-SONDA", ev, testInfo);
+    }
+  });
 });
