@@ -20,13 +20,20 @@ jobs:
     # (lượt xanh cuối 44059639094 ngày 17-11 chạy trên ubuntu-24.04). Gỡ ghim
     # khi đã nâng Playwright lên bản hỗ trợ 26.04 và đo xanh trên runner mới.
     runs-on: ubuntu-24.04
-    # ⚠️ 30 phút cũ là ngân sách của một job mà SÁU bước E2E chưa bao giờ
-    # chạy (15/15 lượt schedule 23-08→06-09 đều skip cả sáu). Ngay khi
-    # chúng chạy thật, `npm ci` + `playwright install --with-deps` +
-    # `compose up` + seed + sáu lượt Playwright `--workers=1` gần như chắc
-    # chắn vượt 30 phút. Con số 120 là DỰ TRÙ chưa được đo — lượt đầu tiên
-    # sau bản vá có thể vẫn đỏ vì hết giờ, và đó là THÔNG TIN, không phải
-    # cổng hỏng. Đo xong thì siết lại.
+    # ⚠️ 30 phút cũ là ngân sách của một job mà các bước E2E chưa bao giờ
+    # chạy (15/15 lượt schedule 23-08→06-09 đều skip cả sáu bước lúc ấy;
+    # nay là BẢY bộ: lead, admission, finance, bugfix, unified, session, smoke).
+    # Ngay khi chúng chạy thật, `npm ci` + `playwright install --with-deps` +
+    # `compose up` + seed + bảy lượt Playwright `--workers=1` gần như chắc
+    # chắn vượt 30 phút.
+    #
+    # Số đo (nợ việc 1, 16-12-2026, theo sổ bàn giao): job "E2E Regression"
+    # 10m31s–18m33s qua 6 lượt nightly, trong đó lượt 49555222234 chạy đủ bảy
+    # bộ hết 13m15s. Vậy 120 phút là DỰ TRÙ rộng, KHÔNG phải số đo — và GIỮ
+    # 120 chủ ý: ca xấu nhất của riêng bộ `session` là 14 ca × 300 giây
+    # (`TEST_TIMEOUT_MS` trong `session-close-regression.spec.ts`) ≈ 70 phút;
+    # hạ xuống 60 có thể cắt ngang đúng lượt cần đọc hết lỗi. Một lượt hết giờ
+    # là THÔNG TIN, không phải cổng hỏng.
     timeout-minutes: 120
 
     # Inject all env vars referenced by ``docker-compose.yml`` interpolation
