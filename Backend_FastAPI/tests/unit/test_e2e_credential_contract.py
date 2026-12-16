@@ -449,7 +449,7 @@ _RE_GOI_MUSTENV = re.compile(r"""mustEnv\s*\(\s*(["'])([A-Za-z_]\w*)\1\s*\)""")
 _RE_DINH_NGHIA_MUSTENV = re.compile(
     r"function\s+(mustEnv)\s*\(\s*(\w+)\s*:\s*string\s*\)\s*:\s*string\s*\{")
 _RE_HANG_NHAN = re.compile(r"const\s+(\w+)\s*=\s*$")
-_RE_TOAN_TU_FALLBACK = re.compile(r"\s*(?:\|\||\?\?)")
+_RE_TOAN_TU_FALLBACK = re.compile(r"\s*(?:\|\|)")
 _RE_FALLBACK_CHUOI = re.compile(r'''\s*"([^"\\\n]*)"(?=[ \t]*(?:[;,)\]}]|\r?\n|$))''')
 
 
