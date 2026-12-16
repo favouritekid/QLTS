@@ -24,15 +24,14 @@ describe("secureAccountOutcome", () => {
   });
 });
 
-describe("call site ở hai màn hình Bảo mật tài khoản", () => {
+describe("call site ở màn hình Bảo mật tài khoản", () => {
   // Hai ca trên chỉ kiểm phép quyết định, KHÔNG chạm màn hình: một màn hình bỏ
   // qua helper (quay lại câu cứng + `router.push("/settings")`) thì chúng vẫn
   // xanh. Ca này khoá đúng chỗ nối — nhánh `relogin` phải tải trang tới URL của
   // helper, và không còn câu báo cứng nào bỏ qua `relogin_required`.
-  const MAN_HINH = [
-    "src/app/(dashboard)/settings/security/_components/SecurityClient.tsx",
-    "src/app/(dashboard)/settings/login-history/_components/LoginHistoryClient.tsx",
-  ];
+  // Nợ việc 1 (gói V, CX-2): màn "Lịch sử đăng nhập" (`LoginHistoryClient.tsx`) là mã chết — đã xoá, nên chỉ còn một màn. Bảng
+  // so từng ca đã xoá với ca còn lại nằm ở bàn giao gói V.
+  const MAN_HINH = ["src/app/(dashboard)/settings/security/_components/SecurityClient.tsx"];
 
   it.each(MAN_HINH)("%s đi qua secureAccountOutcome và tải trang khi phải đăng nhập lại", (tep) => {
     const nguon = readFileSync(join(process.cwd(), tep), "utf8");
