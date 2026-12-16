@@ -1802,6 +1802,7 @@ def _sio_bao_treo(sids=SID_SIO):
     mo = asyncio.Event()
     fake = MagicMock()
     fake.manager.get_participants.return_value = [(s, "e-" + s) for s in sids]
+    fake.get_session = AsyncMock(side_effect=lambda sid, *a, **k: {"user_id": 7, "role": "officer", "session_id": 70})
 
     async def _emit(event, data=None, **kw):
         con.append(asyncio.current_task())
