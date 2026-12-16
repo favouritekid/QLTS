@@ -90,6 +90,17 @@ except BaseException as _loi:  # noqa: BLE001 — cửa ra CLI: giai đoạn n�
 
 
 def main() -> int:
+    # S-IP (IP-15, owner chọn A 16-12-2026): production thiếu khoá nginx–máy chủ ⇒ DỪNG phát hành ở Step 4b, trước
+    # khi chạm CSDL. Backend lúc CHẠY vẫn nhận khoá rỗng (bộ đếm chung) — chặn ở đây, không chặn khởi động. Chỉ in
+    # TÊN biến; giá trị (rỗng) và độ dài không bao giờ ra log Deploy (IP-14).
+    if settings.APP_ENV == "production" and not settings.SOCKET_PROXY_KEY:
+        print(
+            "PREFLIGHT CẤU HÌNH: THẤT BẠI — SOCKET_PROXY_KEY chưa đặt trong .env.production.\n"
+            "  cần làm  : ghi khoá theo RUNBOOK (GO-K, sinh trên VPS bằng openssl rand -hex 32) rồi chạy lại deploy. "
+            "CSDL CHƯA bị chạm — không bản sao nào được tạo, không migration nào chạy.",
+            file=sys.stderr,
+        )
+        return 1
     print(f"PREFLIGHT CẤU HÌNH: ĐẠT — APP_ENV={settings.APP_ENV}")
     return 0
 

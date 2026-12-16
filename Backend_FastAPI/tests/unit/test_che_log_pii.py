@@ -1872,6 +1872,11 @@ _V7_KICH_BAN = {
               ("GIA-KHOA-BI-MAT-V7-ngan", "GIA-KHOA", "input_value"),
               "PUBLIC_INTAKE_API_KEY: validator từ chối giá trị [value_error]",
               "CRITICAL [config.py]: Failed to initialize Settings", "*"),
+    # S-IP (sửa vòng 2 §3.9, IP-14): khoá nginx–máy chủ sai định dạng ⇒ mọi cửa ra chỉ in TÊN + mã lỗi, không giá trị.
+    "khoaproxy": ("SOCKET_PROXY_KEY", "GIA-KHOA-PROXY-V7-ngan",
+                  ("GIA-KHOA-PROXY-V7-ngan", "GIA-KHOA", "input_value"),
+                  "SOCKET_PROXY_KEY: validator từ chối giá trị [value_error]",
+                  "CRITICAL [config.py]: Failed to initialize Settings", "*"),
     # ``%`` trong DATABASE_URL (mật khẩu mã hoá URL, ``%40`` = ``@``): configparser của
     # ``set_main_option`` ném ``ValueError("invalid interpolation syntax in '<NGUYÊN URL>'…")``
     # — Settings dựng ĐƯỢC; chỉ Alembic gọi set_main_option.
@@ -2065,10 +2070,13 @@ def test_v7_cli_nap_cau_hinh_trong_cua_ra():
 # ``_V8_HAN_S + 2 × _V8_HAN_DON_S`` = 20 s < 60 s ⇒ tiến trình treo đỏ TẠI khẳng định
 # "quá hạn (còn sống)", không phải ERROR của pytest-timeout.
 
-_V8_GIA = {"MAIL_PORT": "GiaCfg8", "PUBLIC_INTAKE_API_KEY": "GIA-KHOA-BI-MAT-V8-ngan"}
-_V8_CAM = ("GiaCfg8", "GiaCfg", "GIA-KHOA-BI-MAT-V8-ngan", "GIA-KHOA", "input_value")
+_V8_GIA = {"MAIL_PORT": "GiaCfg8", "PUBLIC_INTAKE_API_KEY": "GIA-KHOA-BI-MAT-V8-ngan",
+           # S-IP (sửa vòng 2 §3.9, IP-14): khoá nginx–máy chủ giả, NGẮN, dễ nhận.
+           "SOCKET_PROXY_KEY": "GIA-KHOA-PROXY-V8-ngan"}
+_V8_CAM = ("GiaCfg8", "GiaCfg", "GIA-KHOA-BI-MAT-V8-ngan", "GIA-KHOA-PROXY-V8-ngan", "GIA-KHOA", "input_value")
 _V8_MO_TA = ("MAIL_PORT: không phải số nguyên hợp lệ [int_parsing]",
-             "PUBLIC_INTAKE_API_KEY: validator từ chối giá trị [value_error]")
+             "PUBLIC_INTAKE_API_KEY: validator từ chối giá trị [value_error]",
+             "SOCKET_PROXY_KEY: validator từ chối giá trị [value_error]")
 _V8_GUNICORN = ["gunicorn", "app.main:app", "-c", "gunicorn.conf.py"]
 _V8_TIEN_TRINH = {
     "gunicorn": _V8_GUNICORN,

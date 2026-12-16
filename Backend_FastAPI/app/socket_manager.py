@@ -19,6 +19,7 @@ from sqlalchemy import select
 from . import models, security
 from .core.constants import UNIT_STAFF_ROLES, UserRole
 from .config import settings
+from .core.client_ip import SOCKET_UNTRUSTED_BUCKET, ProxyProof, get_socket_client_ip
 from .database import (
     REDIS_UNAVAILABLE_EXCEPTIONS,
     AsyncSessionLocal,
@@ -117,9 +118,13 @@ async def load_rate_limit_script():
         log.critical("Failed to load Redis LUA script", error=str(e))
 
 
-async def check_rate_limit(client_ip: str) -> bool:
+async def check_rate_limit(bucket_id: str) -> bool:
     """
     Kiểm tra rate limit bằng Redis LUA Script (atomic và hiệu quả).
+
+    S-IP: ``bucket_id`` = địa chỉ do nginx đo (khoá nginx–máy chủ khớp) hoặc hằng ``SOCKET_UNTRUSTED_BUCKET``
+    (``app/core/client_ip.py``). Khoá Redis giữ tiền tố ``socket_rate_limit:``. Log KHÔNG mang bộ đếm (IP-8): chỉ
+    ``bucket_kind`` = ``"shared"`` / ``"per_ip"``.
 
     ✅ FIX: Fail-open strategy + Development bypass
     - Development: Always allow (React HMR + Strict Mode cause rapid reconnections)
@@ -133,20 +138,21 @@ async def check_rate_limit(client_ip: str) -> bool:
     - Monitoring should alert on Redis failures
     - Avoids service disruption from Redis hiccups
     """
+    bucket_kind = "shared" if bucket_id == SOCKET_UNTRUSTED_BUCKET else "per_ip"
     # ✅ FIX: Bypass rate limiting in development (React HMR + Strict Mode)
     if settings.APP_ENV == "development":
-        log.debug("Rate limiting bypassed in development", client_ip=client_ip)
+        log.debug("Rate limiting bypassed in development", bucket_kind=bucket_kind)
         return True
 
     # ✅ FIX: Fail-open strategy - allow connection if Redis unavailable
     if not redis_client or not RATE_LIMIT_SCRIPT_SHA:
         log.warning(
             "⚠️ Rate limiter skipped (Redis/Script unavailable) - allowing connection (fail-open)",
-            client_ip=client_ip
+            bucket_kind=bucket_kind
         )
         return True
 
-    key = f"socket_rate_limit:{client_ip}"
+    key = f"socket_rate_limit:{bucket_id}"
     try:
         # Chạy script bằng SHA (nhanh hơn)
         result = await redis_client.evalsha(
@@ -157,7 +163,7 @@ async def check_rate_limit(client_ip: str) -> bool:
         log.error(
             "Redis LUA script (evalsha) failed, falling back to eval",
             error=str(e),
-            client_ip=client_ip
+            bucket_kind=bucket_kind
         )
         # Fallback: Thử load và chạy lại script (chỉ 1 lần)
         try:
@@ -171,9 +177,29 @@ async def check_rate_limit(client_ip: str) -> bool:
             log.warning(
                 "⚠️ Rate limit check failed completely - allowing connection (fail-open)",
                 error=str(e2),
-                client_ip=client_ip
+                bucket_kind=bucket_kind
             )
             return True
+
+
+#: S-IP IP-7: reasons already warned about in THIS process (at most ONE line per reason per process, production only).
+_untrusted_proxy_warned: set = set()
+
+
+def _warn_untrusted_proxy_once(proof: ProxyProof) -> None:
+    """IP-7 / IP-8: one warning per reason per process, production only; the line carries the REASON only — never the
+    address, the key, its length or any header value."""
+    if not is_prod:
+        return
+    reason = proof.value
+    if reason in _untrusted_proxy_warned:
+        return
+    _untrusted_proxy_warned.add(reason)
+    log.warning(
+        "Socket handshake without a valid proxy proof; shared rate-limit bucket used",
+        reason=reason,
+        action="socket.proxy_proof_untrusted",
+    )
 
 
 # === ✅ CẢI TIẾN: Vấn đề #3 - Sanitize Token Log ===
@@ -403,7 +429,13 @@ async def connect(sid, environ, auth):
     2. Fallback to auth dict (backwards compatibility during migration)
     """
     async with track_event_latency("connect"):  # ✅ Theo dõi latency
-        client_ip = environ.get("REMOTE_ADDR") or "unknown_ip"
+        # S-IP (owner W3): the rate-limit bucket comes ONLY from X-Real-IP proven by the nginx–backend key; anything
+        # else ⇒ ONE fixed shared bucket. Never the WSGI remote address / X-Forwarded-For (client-chosen under
+        # ``forwarded_allow_ips="*"``). No log line of this handler carries an address (IP-8): ``bucket_kind`` only.
+        client_ip, proxy_proof = get_socket_client_ip(environ, settings.SOCKET_PROXY_KEY)
+        bucket_kind = "per_ip" if proxy_proof is ProxyProof.OK else "shared"
+        if proxy_proof is not ProxyProof.OK:
+            _warn_untrusted_proxy_once(proxy_proof)
 
         # E2: this worker accepts a socket ONLY while it can enforce a revocation on it (force-disconnect
         # subscriber listening + registered). Checked FIRST (no Redis needed) and again at the end: a handshake that
@@ -411,7 +443,9 @@ async def connect(sid, environ, auth):
         # rooms).
         gate_generation = _socket_gate.ready_generation()
         if gate_generation is None:
-            log.warning("Socket connect refused: realtime enforcement degraded on this worker", client_ip=client_ip)
+            log.warning(
+                "Socket connect refused: realtime enforcement degraded on this worker", bucket_kind=bucket_kind
+            )
             socket_auth_failures_total.inc()
             raise socketio.exceptions.ConnectionRefusedError(SOCKET_DEGRADED_REFUSAL)
 
@@ -430,7 +464,7 @@ async def connect(sid, environ, auth):
         rate_limit_ok = await check_rate_limit(client_ip)
 
         if not rate_limit_ok:
-            log.warning("Socket rate limit exceeded", client_ip=client_ip)
+            log.warning("Socket rate limit exceeded", bucket_kind=bucket_kind)
             socket_auth_failures_total.inc()
             raise ConnectionRefusedError("Rate limit exceeded")
 
@@ -510,14 +544,14 @@ async def connect(sid, environ, auth):
 
         except _SocketGateClosedDuringConnect:
             log.warning(
-                "Socket connect refused: enforcement degraded during the handshake", sid=sid, client_ip=client_ip
+                "Socket connect refused: enforcement degraded during the handshake", sid=sid, bucket_kind=bucket_kind
             )
             socket_auth_failures_total.inc()
             # Refusal ⇒ python-socketio removes the sid from every room it joined above.
             raise socketio.exceptions.ConnectionRefusedError(SOCKET_DEGRADED_REFUSAL)
         except Exception as e:
             log.error(
-                "Socket connection failed", error=str(e), sid=sid, client_ip=client_ip
+                "Socket connection failed", error=str(e), sid=sid, bucket_kind=bucket_kind
             )
             socket_auth_failures_total.inc()
             raise ConnectionRefusedError("Authentication failed")
