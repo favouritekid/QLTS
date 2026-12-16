@@ -553,7 +553,11 @@ Cặp 200 ↔ 503 này có ca chạy thật trong `tests-e2e/nginx-packaging/` (
 `location /socket.io/` (header `X-QLTS-Proxy-Key`, cùng `X-Real-IP $remote_addr`); backend chỉ tin địa chỉ người
 dùng của lượt bắt tay socket khi khoá khớp (`Backend_FastAPI/app/core/client_ip.py`). Thiếu / sai khoá ⇒ mọi kết nối
 dùng chung MỘT bộ đếm giới hạn (`socket_rate_limit:untrusted-proxy`) — không ai tự chọn được bộ đếm, nhưng giới hạn
-theo người dùng mất tác dụng. HTTP KHÔNG đòi khoá (đường HTTP giữ nguyên).
+theo người dùng mất tác dụng. HTTP KHÔNG đòi khoá; đường HTTP giữ nguyên, trừ MỘT ngoại lệ có chủ ý: `X-Real-IP`
+khác rỗng mà KHÔNG phải một địa chỉ IP hợp lệ thì bị bỏ qua, lùi xuống chặng đầu `X-Forwarded-For` → đầu kia TCP (bản
+trước gói dùng nguyên chuỗi ấy làm địa chỉ). Chỉ lộ khi không có nginx đứng trước — qua nginx, `X-Real-IP` luôn bị ghi đè
+bằng `$remote_addr`. Owner chốt 17-12-2026 ("giữ bản mới, ghi ngoại lệ", Q2 của
+`QUYET-DINH-OWNER-SAU-CODEX-MA-S-SD-S-IP-2026-12-17.md`); lý do đầy đủ ở docstring `get_client_ip`.
 
 **Luật.** ≥ 64 ký tự hex thường `[0-9a-f]`, không ký tự nào khác (không dấu cách thừa). Backend (validator `Settings`)
 và nginx (guard `nginx/docker-entrypoint.d/10-qlts-kiem-bien.sh` mục 4) dùng CÙNG luật. Ai đọc: backend qua `env_file`;
@@ -561,11 +565,17 @@ nginx qua `x-nginx-env` của `docker-compose.yml`. Cả hai chỉ đọc lúc c
 
 **Thiếu khoá ở production (owner chọn phương án A):** `deploy.sh` Step 4b (preflight, ảnh mới, TRƯỚC `pg_dump`) DỪNG
 và chỉ in tên biến; nginx mới TỪ CHỐI khởi động ⇒ `nginx-apply.sh` dừng, container đang phục vụ vẫn chạy. Backend đang
-chạy thì KHÔNG bao giờ từ chối khởi động vì thiếu khoá.
+chạy thì KHÔNG bao giờ từ chối khởi động vì thiếu khoá. Step 4b cũng DỪNG khi `APP_ENV` thiếu hoặc khác đúng chuỗi
+`production` (Codex K4, owner chốt 17-12-2026) — thiếu dòng ấy thì `Settings` mặc định `development` và mọi phép kiểm
+production tự tắt; chỉ in "thiếu / khác production", không in giá trị. Phép kiểm khoá KHÔNG phụ thuộc `APP_ENV`: thiếu cả
+hai dòng ⇒ cùng một lượt báo cả hai lý do.
 
 **CẤM in khoá — ở mọi bước:** không `cat` / `grep` ra dòng khoá, không `set -x`, không `printenv`, không `docker compose
 … config` không cờ (in cấu hình đã nội suy = giải mật), không đọc `.Config.Env` của `docker inspect`, không in độ dài.
-Chỉ in SỐ: số dòng, đúng / sai định dạng.
+Không chạy `docker inspect` TRẦN (không `-f` / `--format`) trên container backend hay nginx: bản in đầy đủ có
+`Config.Env`, tức có khoá — mọi lệnh `docker inspect` / `docker image inspect` trong RUNBOOK này đều mang `-f` /
+`--format` chỉ đọc một trường không phải môi trường (`.Id`, `.Image`, `.RepoDigests`). Chỉ in SỐ: số dòng, đúng / sai
+định dạng.
 
 **GO-K — ghi khoá lần đầu** (owner GO RIÊNG, TRƯỚC đợt phát hành có gói S-IP; agent không tự chạy). Không tạo lại
 container nào ở bước này: container đang chạy không đọc lại env, ảnh cũ bỏ qua biến lạ.
