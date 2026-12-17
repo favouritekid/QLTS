@@ -23,7 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import database
 from .celery_utils import celery_app
-from .config import settings
+from .config import app_env_for_log, settings
 from .database import engine as async_db_engine
 from .database import redis_client as main_redis_client
 from .database import check_security_redis, safe_redis_ping
@@ -152,7 +152,8 @@ log = structlog.get_logger("app.main")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # --- LOGIC STARTUP ---
-    log.info("--- FastAPI application startup ---", environment=settings.APP_ENV)
+    # Log khởi động vào ``docker logs``: ``APP_ENV`` qua ``app_env_for_log`` — giá trị lạ không được in (Codex lượt 2 L1 / Q1).
+    log.info("--- FastAPI application startup ---", environment=app_env_for_log(settings.APP_ENV))
 
     try:
         # (Giữ nguyên logic Casbin)
@@ -429,7 +430,8 @@ async def lifespan(app: FastAPI):
                 "AUTO_SYNC_TEMPLATES enabled but APP_ENV=%s is outside the "
                 "auto-sync allowlist {development, test}; skipping. Use the "
                 "manual admin endpoint if drift correction is desired.",
-                settings.APP_ENV,
+                # Đây ĐÚNG là nhánh APP_ENV "lạ" (staging, qa…) — giá trị thô vào ``docker logs`` (Codex lượt 2 L1 / Q1, rà §6).
+                app_env_for_log(settings.APP_ENV),
             )
 
     except Exception as e:
@@ -657,7 +659,7 @@ if settings.APP_ENV == "production":
         log.critical(
             "🚨 CRITICAL SECURITY ERROR: CORS wildcard or empty origins not allowed in production!",
             cors_origins=settings.CORS_ORIGINS or "NOT SET",
-            app_env=settings.APP_ENV,
+            app_env=app_env_for_log(settings.APP_ENV),  # nhánh production ⇒ giá trị chuẩn; qua hàm để khoá tĩnh không có ngoại lệ
         )
         raise RuntimeError(
             "CRITICAL SECURITY ERROR: CORS_ORIGINS environment variable must be set in production. "

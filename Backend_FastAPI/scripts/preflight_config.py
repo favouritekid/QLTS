@@ -58,9 +58,11 @@ Hai phép kiểm SAU khi nạp được cấu hình (``main()``)
   ``Settings`` mặc định ``development``: ``_validate_production_secrets()`` tự bỏ
   qua lúc nạp và mọi phép kiểm production của ứng dụng tắt — không gì báo.
   ``docker-compose.yml`` không đặt ``APP_ENV`` cho backend, nên ``.env.production``
-  là nguồn duy nhất. Thất bại chỉ nói "thiếu / khác production", KHÔNG in giá trị
-  (giới hạn: chính ``app/config.py`` in ``APP_ENV`` vào stdout lúc nạp — ngoài
-  tệp này, có từ trước gói, chưa sửa).
+  là nguồn duy nhất. Thất bại chỉ nói "thiếu / khác production", KHÔNG in giá trị.
+  Toàn bộ ĐẦU RA của lệnh cũng không rò giá trị lạ (Codex lượt 2 L1 / Q1, 17-12-2026):
+  ``app/config.py`` in ``APP_ENV`` lúc nạp qua ``app_env_for_log`` — giá trị thuộc tập
+  chuẩn (``production`` / ``development`` / ``test``) in nguyên, giá trị lạ thành MỘT
+  chuỗi cố định (không độ dài, không ký tự nào của giá trị).
 * ``SOCKET_PROXY_KEY`` phải có (gói S-IP, owner chọn A 16-12-2026) — kiểm KHÔNG
   phụ thuộc ``APP_ENV``.
 
@@ -88,7 +90,7 @@ from app.utils.redact import mo_ta_loi_an_toan
 try:
     # Chính hành vi import này là phép kiểm: ``app/config.py`` dựng
     # ``Settings()`` rồi gọi ``_validate_production_secrets()`` ở cấp module.
-    from app.config import settings
+    from app.config import app_env_for_log, settings
 except BaseException as _loi:  # noqa: BLE001 — cửa ra CLI: giai đoạn nạp cấu hình
     if __name__ != "__main__":
         raise
@@ -144,7 +146,8 @@ def main() -> int:
             print(reason, file=sys.stderr)
         print(DB_UNTOUCHED, file=sys.stderr)
         return 1
-    print(f"PREFLIGHT CẤU HÌNH: ĐẠT — APP_ENV={settings.APP_ENV}")
+    # Tới được đây ⇒ ``APP_ENV`` đã bằng ``production``; vẫn đi qua ``app_env_for_log`` để MỘT nguồn (Codex lượt 2 L1 / Q1).
+    print(f"PREFLIGHT CẤU HÌNH: ĐẠT — APP_ENV={app_env_for_log(settings.APP_ENV)}")
     return 0
 
 
