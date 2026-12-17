@@ -1,8 +1,12 @@
 // @vitest-environment jsdom
 /**
- * Việc 1 lượt 2, bước 8 (I16, SW13 / SW14) — "Bảo mật tài khoản" thu hồi MỌI phiên (`relogin_required: true`) ⇒ hai màn
- * (Cài đặt › Bảo mật, Lịch sử đăng nhập) ghi dấu "người đang hiện" NGAY trong `onSuccess`, TRƯỚC hẹn giờ 2 giây — lúc trang
+ * Việc 1 lượt 2, bước 8 (I16, SW13) — "Bảo mật tài khoản" thu hồi MỌI phiên (`relogin_required: true`) ⇒ màn
+ * Cài đặt › Bảo mật ghi dấu "người đang hiện" NGAY trong `onSuccess`, TRƯỚC hẹn giờ 2 giây — lúc trang
  * còn hiện người cũ. Đo ĐÚNG lúc `location.assign` được gọi, không đo cuối ca. Không đặt dấu sẵn.
+ *
+ * Nợ việc 1 (gói V, CX-2): ca SW14 của màn "Lịch sử đăng nhập" đã bị XOÁ cùng `LoginHistoryClient.tsx` (mã chết — đường
+ * `/settings/login-history` chỉ chuyển hướng về Bảo mật). SW13 chặt hơn SW14 (thêm khẳng định `sessionStorage`), và cả hai màn
+ * dùng chung `leaveAfterSecureAccount`, nên không mất hành vi nào.
  *
  * Chỉ thay lớp mạng `api` (hàm trả theo đường dẫn), router, toast, banner.
  */
@@ -50,7 +54,6 @@ import { KHOA_DAU_NGUOI_HIEN, caiLocationGia, nguoiMau, type LanDieuHuong } from
 import type { LoginHistoryItem } from "@/types/security";
 
 import { SecurityClient } from "./SecurityClient";
-import { LoginHistoryClient } from "../../login-history/_components/LoginHistoryClient";
 
 const dangNgo: LoginHistoryItem = {
   id: 501,
@@ -117,14 +120,5 @@ describe("Bảo mật tài khoản thu hồi mọi phiên ⇒ dấu có trước
     await waitFor(() => expect(nhatKy.filter((l) => l.kieu === "assign")).toHaveLength(1), { timeout: 4000 });
     expect(nhatKy.filter((l) => l.kieu === "assign")[0].dau).toBe("7");
     expect(window.sessionStorage.getItem(KHOA_DAU_NGUOI_HIEN)).toBe("7");
-  });
-
-  it("SW14: Lịch sử đăng nhập — lúc location.assign được gọi (sau 2 giây), dấu người đang hiện = '7'", async () => {
-    dung(<LoginHistoryClient />);
-
-    await baoMatNgay();
-
-    await waitFor(() => expect(nhatKy.filter((l) => l.kieu === "assign")).toHaveLength(1), { timeout: 4000 });
-    expect(nhatKy.filter((l) => l.kieu === "assign")[0].dau).toBe("7");
   });
 });

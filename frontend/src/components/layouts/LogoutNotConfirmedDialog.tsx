@@ -14,7 +14,8 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
-import { LOGOUT_NOT_CONFIRMED_MESSAGE, retryLogout, useLogoutRetry } from "@/lib/auth/logout-attempt";
+import { LOGOUT_NOT_CONFIRMED_MESSAGE, retryLogout } from "@/lib/auth/logout-attempt";
+import { useLogoutRetry } from "@/lib/stores/logout-retry.store";
 
 export function LogoutNotConfirmedDialog() {
   const open = useLogoutRetry((s) => s.open);
