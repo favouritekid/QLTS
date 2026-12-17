@@ -8,7 +8,7 @@ from pydantic import ConfigDict, Field, field_validator  # Thêm Field
 # XÓA: from dotenv import load_dotenv, find_dotenv
 from pydantic_settings import BaseSettings
 
-# Giá trị ``APP_ENV`` được phép lên LOG (Codex rà S-SD + S-IP lượt 2 — L1 / L4; owner chốt Q1, 17-12-2026). Đầu ra của
+# Giá trị ``APP_ENV`` được phép lên LOG (Codex rà S-SD + S-IP lượt 2 — L1 / L4; owner chốt Q1). Đầu ra của
 # tiến trình nạp tệp này vào log Deploy của kho PUBLIC (Actions) và ``docker logs``; một dòng ``APP_ENV=`` đặt sai có thể
 # chứa bất cứ thứ gì, kể cả một bí mật dán nhầm chỗ. Tập chuẩn khớp NGUYÊN chuỗi, phân biệt hoa thường, không ``strip``.
 _APP_ENV_CHUAN = ("production", "development", "test")
