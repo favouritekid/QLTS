@@ -54,7 +54,7 @@ function hangDoi(items: unknown[]) {
     http.get(`${C}/queue`, ({ request }) => {
       soQueue++
       trangHoi.push(Object.fromEntries(new URL(request.url).searchParams))
-      return HttpResponse.json({ items, page: 1, page_size: 20, total_count: items.length })
+      return HttpResponse.json({ items, page: 1, page_size: 50, total_count: items.length })
     }),
     http.get(`${C}/bulk-verify`, () => HttpResponse.json({ items: [], next_cursor: null, can_view_all: false })),
   )
@@ -84,7 +84,7 @@ describe("CrossReviewClient", () => {
       http.get(`${C}/eligibility`, () => HttpResponse.json({ eligible: false, grants: [] })),
       http.get(`${C}/queue`, () => {
         soQueue++
-        return HttpResponse.json({ items: [], page: 1, page_size: 20, total_count: 0 })
+        return HttpResponse.json({ items: [], page: 1, page_size: 50, total_count: 0 })
       }),
     )
     renderWithClient(<CrossReviewClient />)
@@ -99,8 +99,8 @@ describe("CrossReviewClient", () => {
     await u.click(await screen.findByRole("button", { name: "Duyệt giấy cccd của hồ sơ #5" }))
     await waitFor(() => expect(thanVerify).toHaveLength(1))
     expect(thanVerify[0]).toEqual({ grant_id: G2, profile_id: 5, document_row_id: 101, expected_row_version: 4 })
-    // hàng đợi hỏi theo SỐ TRANG (bản 5 B2)
-    expect(trangHoi[0]).toEqual({ page: "1", page_size: "20" })
+    // hàng đợi hỏi theo SỐ TRANG (bản 5 B2), mỗi trang 50 giấy
+    expect(trangHoi[0]).toEqual({ page: "1", page_size: "50" })
 
     await u.click(screen.getByRole("button", { name: "Từ chối giấy cccd của hồ sơ #5" }))
     const hop = await screen.findByRole("dialog")
@@ -145,13 +145,13 @@ describe("CrossReviewClient", () => {
     await waitFor(() => expect(soQueue).toBeGreaterThanOrEqual(2))
   })
 
-  it("phân trang theo số trang: total_count 45 ⇒ Trang 1/3; 'Trang sau' hỏi page=2", async () => {
+  it("phân trang theo số trang (50 giấy một trang): total_count 120 ⇒ Trang 1/3; 'Trang sau' hỏi page=2", async () => {
     server.use(
       http.get(`${C}/eligibility`, () => HttpResponse.json(QUYEN)),
       http.get(`${C}/queue`, ({ request }) => {
         const q = Object.fromEntries(new URL(request.url).searchParams)
         trangHoi.push(q)
-        return HttpResponse.json({ items: [muc({})], page: Number(q.page), page_size: 20, total_count: 45 })
+        return HttpResponse.json({ items: [muc({})], page: Number(q.page), page_size: 50, total_count: 120 })
       }),
       http.get(`${C}/bulk-verify`, () => HttpResponse.json({ items: [], next_cursor: null, can_view_all: false })),
     )
@@ -159,7 +159,7 @@ describe("CrossReviewClient", () => {
     renderWithClient(<CrossReviewClient />)
     expect(await screen.findByTestId("phan-trang-cheo")).toHaveTextContent("Trang 1/3")
     await u.click(screen.getByRole("button", { name: "Trang sau" }))
-    await waitFor(() => expect(trangHoi.at(-1)).toEqual({ page: "2", page_size: "20" }))
+    await waitFor(() => expect(trangHoi.at(-1)).toEqual({ page: "2", page_size: "50" }))
   })
 
   it("hàng đợi 403 ⇒ báo không có quyền gọn (bản 5 B7)", async () => {

@@ -414,8 +414,11 @@ export const crossReviewQueueItemSchema = z.object({
 })
 export type CrossReviewQueueItem = z.infer<typeof crossReviewQueueItemSchema>
 
-/** `GET …/cross-review/queue?page=&page_size=` (bản 5 B2, `page_size` ≤ 100) — phân trang theo SỐ TRANG, không con trỏ. */
-export const CROSS_REVIEW_QUEUE_PAGE_SIZE = 20
+/**
+ * `GET …/cross-review/queue?page=&page_size=` (bản 5 B2, `page_size` ≤ 100) — phân trang theo SỐ TRANG, không con trỏ.
+ * 50 giấy một trang: nút "Duyệt lô" lấy các hồ sơ của trang đang xem (≤ 50 hồ sơ), dưới trần 100 hồ sơ một lô của máy chủ.
+ */
+export const CROSS_REVIEW_QUEUE_PAGE_SIZE = 50
 export const crossReviewQueuePageSchema = z.object({
   items: z.array(crossReviewQueueItemSchema),
   page: z.number().int().min(1),
