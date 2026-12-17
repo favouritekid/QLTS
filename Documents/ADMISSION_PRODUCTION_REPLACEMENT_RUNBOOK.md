@@ -567,8 +567,14 @@ nginx qua `x-nginx-env` của `docker-compose.yml`. Cả hai chỉ đọc lúc c
 và chỉ in tên biến; nginx mới TỪ CHỐI khởi động ⇒ `nginx-apply.sh` dừng, container đang phục vụ vẫn chạy. Backend đang
 chạy thì KHÔNG bao giờ từ chối khởi động vì thiếu khoá. Step 4b cũng DỪNG khi `APP_ENV` thiếu hoặc khác đúng chuỗi
 `production` (Codex K4, owner chốt 17-12-2026) — thiếu dòng ấy thì `Settings` mặc định `development` và mọi phép kiểm
-production tự tắt; chỉ in "thiếu / khác production", không in giá trị. Phép kiểm khoá KHÔNG phụ thuộc `APP_ENV`: thiếu cả
-hai dòng ⇒ cùng một lượt báo cả hai lý do.
+production tự tắt. Phép kiểm khoá KHÔNG phụ thuộc `APP_ENV`: thiếu cả hai dòng ⇒ cùng một lượt báo cả hai lý do.
+
+Đầu ra của lệnh preflight (TOÀN BỘ — kể cả các dòng `INFO [config.py]: …` mà `app/config.py` tự in lúc nạp, vì cả hai
+cùng vào log Deploy của kho PUBLIC) tuân một luật (Codex lượt 2, owner chốt Q1 17-12-2026): lý do thất bại chỉ nói "thiếu /
+khác production"; giá trị `APP_ENV` thuộc `production` / `development` / `test` thì được in nguyên (như `APP_ENV=production`
+ở dòng ĐẠT); giá trị LẠ thì chỉ in MỘT chuỗi cố định `<APP_ENV ngoai tap chuan - khong in>` — không giá trị, không độ dài,
+không ký tự nào của nó; `SOCKET_PROXY_KEY` thì KHÔNG BAO GIỜ in. Phần này do `app_env_for_log` (`app/config.py`) giữ, khoá bằng
+các ca `test_l2_…` trong `tests/unit/test_deploy_startup_gates.py`.
 
 **CẤM in khoá — ở mọi bước:** không `cat` / `grep` ra dòng khoá, không `set -x`, không `printenv`, không `docker compose
 … config` không cờ (in cấu hình đã nội suy = giải mật), không đọc `.Config.Env` của `docker inspect`, không in độ dài.
