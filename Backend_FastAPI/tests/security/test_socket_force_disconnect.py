@@ -27,6 +27,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 import redis.exceptions as redis_exc
 import socketio
+from structlog.testing import capture_logs
 from types import SimpleNamespace
 
 from app import socket_manager as sm
@@ -646,7 +647,7 @@ async def test_e2_cat_socket_qua_han_thi_thoat_tien_trinh(monkeypatch):
     """Lượt cắt mọi socket quá ``_DEGRADE_CUT_BUDGET`` ⇒ ``os._exit(1)``; cổng vẫn đóng và KHÔNG được xác nhận."""
     monkeypatch.setattr(sm, "_DEGRADE_CUT_BUDGET", 0.05)
 
-    async def _treo(sid):
+    async def _treo(sid, **_kw):  # S-SD: lượt cắt truyền ignore_queue=True — treo vì THỜI GIAN, không vì TypeError
         await asyncio.sleep(10)
 
     sio_gia = _sio_gia(("sA",))
@@ -1479,3 +1480,520 @@ def test_d5_vi_tu_tu_choi_van_hanh_mot_nguon_voi_duong_http():
     )
     thay = ("is_redis_operational_refusal" in goi, sm.is_redis_operational_refusal is db_module.is_redis_operational_refusal, ham_rieng)
     assert thay == (True, True, []), thay
+
+
+# --------------------------------------------------------------------------- #
+# S-SD (owner 16-12-2026): máy con TẮT chỉ báo + ngắt socket CỦA CHÍNH NÓ. Mỗi ca MỘT bất biến (kế hoạch bản 1 §D, sửa
+# vòng 1 5.1, sửa vòng 2 5.1, đính chính 1 — SD-U8a thay SD-U8).
+# --------------------------------------------------------------------------- #
+#: Hợp đồng chữ HIỆN HÀNH với giao diện (owner câu 2: giữ chữ; đổi chữ là nợ 47) — gõ TAY, không đọc hằng của mã.
+SU_KIEN_TAT = "server_shutdown"
+THAN_TAT = {"message": "Server is restarting. Please refresh in a moment."}
+#: Mã Socket.IO của ba socket CỤC BỘ giả; mã Engine.IO tương ứng là ``"e-" + mã``.
+SID_SIO = ("sA", "sB", "sC")
+#: Biên của khuôn U3 / U8 (giây), hạn cắt vá 0,5: dưới — hạn ấy THẬT được chờ (không trả ngay vì lỗi khác); trên — rộng,
+#: chống chập chờn của runner (sửa vòng 2 4.3). Vỏ ngoài 10 giây biến bản lỗi "treo" thành ĐỎ thay vì treo cả lát.
+_BIEN_HAN = (0.45, 5.0)
+_TEN_HUY_DUNG_RUT = {"cancel", "stop_heartbeat_thread", "deregister_socket_worker"}
+
+
+def _sio_tat(sids=SID_SIO):
+    """``sio`` giả của lượt tắt: ghi THỨ TỰ mọi emit / disconnect cùng MỌI tham số từ khoá (kể cả ``ignore_queue`` của
+    disconnect — thứ ``_sio_ghi_thu_tu`` không ghi)."""
+    nhat_ky = []
+    fake = MagicMock()
+    fake.manager.get_participants.return_value = [(sid, "e-" + sid) for sid in sids]
+    # Mọi socket giả thuộc CÙNG một người dùng có phiên (như production) — để một bản lỗi "báo theo phòng người dùng"
+    # chạy tới lời gọi emit của nó (và bị ghi lại) thay vì vấp ``await`` trên MagicMock.
+    fake.get_session = AsyncMock(side_effect=lambda sid, *a, **k: {"user_id": 7, "role": "officer", "session_id": 70})
+
+    async def _emit(event, data=None, **kw):
+        nhat_ky.append({"loai": "emit", "event": event, "data": data, **kw})
+
+    async def _disconnect(sid, *a, **kw):
+        nhat_ky.append({"loai": "disconnect", "sid": sid, **kw})
+
+    fake.emit = AsyncMock(side_effect=_emit)
+    fake.disconnect = AsyncMock(side_effect=_disconnect)
+    return fake, nhat_ky
+
+
+async def _treo_mai(*a, **kw):
+    await asyncio.Event().wait()
+
+
+async def _do_tat(han_ngoai=10.0):
+    """``(kết quả, số giây)`` của MỘT lượt ``shutdown_local_sockets`` dưới vỏ ``wait_for`` rộng."""
+    vong = asyncio.get_running_loop()
+    bat_dau = vong.time()
+    ok = await asyncio.wait_for(sm.shutdown_local_sockets(), han_ngoai)
+    return ok, vong.time() - bat_dau
+
+
+@contextlib.asynccontextmanager
+async def _khoa_bi_giu():
+    """Một task KHÁC giữ ``transition_lock()`` cho tới khi ca thả — rào ``asyncio.Event``, không đoán giờ."""
+    da_giu, tha = asyncio.Event(), asyncio.Event()
+
+    async def _giu():
+        async with sm._socket_gate.transition_lock():
+            da_giu.set()
+            await tha.wait()
+
+    task = asyncio.ensure_future(_giu())
+    await da_giu.wait()
+    try:
+        yield
+    finally:
+        tha.set()
+        await task
+
+
+@pytest.mark.asyncio
+async def test_sd_u1a_luot_tat_chi_bao_toi_dung_ma_socket_io_cuc_bo():
+    """SD-1: MỌI lời báo của lượt tắt nhắm ``to=<mã Socket.IO>`` của một socket CỤC BỘ; 0 lời báo không phòng / theo phòng.
+    Bản cũ ``sio.emit("server_shutdown")`` không phòng đi qua Redis tới người dùng của MỌI máy con."""
+    sio_gia, nhat_ky = _sio_tat()
+    with patch.object(sm, "sio", sio_gia):
+        await sm.shutdown_local_sockets()
+    bao = [x for x in nhat_ky if x["loai"] == "emit"]
+    sai = [x for x in bao if x.get("to") not in SID_SIO or x.get("room") is not None]
+    assert sai == [], sai
+    assert len(bao) == len(SID_SIO), "HẠ TẦNG: lượt tắt không báo đủ mỗi socket một lần: %s" % nhat_ky
+
+
+@pytest.mark.asyncio
+async def test_sd_u1b_luot_tat_khong_qua_hang_doi_redis():
+    """SD-5: MỌI emit VÀ MỌI disconnect của lượt tắt mang ``ignore_queue=True`` — đi thẳng vào socket cục bộ, không qua
+    trình quản lý Redis (một lệnh qua hàng đợi tới được máy con khác)."""
+    sio_gia, nhat_ky = _sio_tat()
+    with patch.object(sm, "sio", sio_gia):
+        await sm.shutdown_local_sockets()
+    assert {x["loai"] for x in nhat_ky} == {"emit", "disconnect"}, "HẠ TẦNG: thiếu một loại lời gọi: %s" % nhat_ky
+    sai = [x for x in nhat_ky if x.get("ignore_queue") is not True]
+    assert sai == [], sai
+
+
+@pytest.mark.asyncio
+async def test_sd_u2a_ngat_bang_ma_socket_io_khong_bang_ma_engine_io():
+    """SD-2a: cặp ``(sX, e-sX)`` ⇒ ``disconnect`` nhận ``sX``. Mã Engine.IO (bảng socket cũ dùng nhầm) không phải thứ
+    ``sio.disconnect`` nhận ⇒ socket không bị ngắt mà không ai báo."""
+    sio_gia, nhat_ky = _sio_tat()
+    with patch.object(sm, "sio", sio_gia):
+        await sm.shutdown_local_sockets()
+    ngat = sorted(x["sid"] for x in nhat_ky if x["loai"] == "disconnect")
+    assert ngat == sorted(SID_SIO), ngat
+
+
+@pytest.mark.asyncio
+async def test_sd_u2b_moi_socket_duoc_bao_truoc_khi_bi_ngat():
+    """SD-2b: lời báo của MỖI socket đứng TRƯỚC lệnh ngắt của chính socket đó."""
+    sio_gia, nhat_ky = _sio_tat()
+    with patch.object(sm, "sio", sio_gia):
+        await sm.shutdown_local_sockets()
+    bao = {x.get("to"): i for i, x in enumerate(nhat_ky) if x["loai"] == "emit"}
+    ngat = {x["sid"]: i for i, x in enumerate(nhat_ky) if x["loai"] == "disconnect"}
+    assert set(ngat) == set(SID_SIO), "HẠ TẦNG: không ngắt đủ ba socket: %s" % nhat_ky
+    sai = [s for s in SID_SIO if not (s in bao and bao[s] < ngat[s])]
+    assert sai == [], nhat_ky
+
+
+@pytest.mark.asyncio
+async def test_sd_u6_luot_tat_bao_server_shutdown_khong_bao_realtime_suspended():
+    """R10 chiều ngược: lượt tắt báo ``server_shutdown`` với thân cũ — KHÔNG ``realtime_suspended`` (lời báo ấy chỉ của
+    lượt hạ cấp Redis; các ca R10 phía trên giữ chiều xuôi)."""
+    sio_gia, nhat_ky = _sio_tat()
+    with patch.object(sm, "sio", sio_gia):
+        await sm.shutdown_local_sockets()
+    bao = [(x["event"], x["data"]) for x in nhat_ky if x["loai"] == "emit"]
+    assert bao, "HẠ TẦNG: lượt tắt không báo gì: %s" % nhat_ky
+    sai = [b for b in bao if b != (SU_KIEN_TAT, THAN_TAT)]
+    assert sai == [], bao
+
+
+@pytest.mark.asyncio
+async def test_sd_u3a_ngat_treo_thi_tra_false_trong_han(monkeypatch):
+    """SD-4a (pha ngắt): ``disconnect`` treo ⇒ ``shutdown_local_sockets()`` trả ``False`` trong hạn cộng biên."""
+    monkeypatch.setattr(sm, "_DEGRADE_CUT_BUDGET", 0.5)
+    sio_gia, _ = _sio_tat()
+    da_vao = asyncio.Event()
+
+    async def _ngat_treo(sid, *a, **kw):
+        da_vao.set()
+        await asyncio.Event().wait()
+
+    sio_gia.disconnect = AsyncMock(side_effect=_ngat_treo)
+    with patch.object(sm, "sio", sio_gia):
+        ok, giay = await _do_tat()
+    assert da_vao.is_set(), "HẠ TẦNG: pha ngắt chưa từng chạy"
+    assert ok is False and _BIEN_HAN[0] <= giay < _BIEN_HAN[1], (ok, giay)
+
+
+@pytest.mark.asyncio
+async def test_sd_u3b_cho_khoa_qua_han_thi_tra_false_trong_han(monkeypatch):
+    """SD-4a (pha chờ khoá): task khác giữ ``transition_lock()`` lâu hơn hạn ⇒ vẫn trả ``False`` trong hạn cộng biên — MỘT
+    hạn bao cả lúc chờ khoá (bản đưa ``async with`` ra ngoài ``_within`` treo ở đây ⇒ vỏ 10 giây ĐỎ)."""
+    monkeypatch.setattr(sm, "_DEGRADE_CUT_BUDGET", 0.5)
+    sio_gia, _ = _sio_tat()
+    with patch.object(sm, "sio", sio_gia):
+        async with _khoa_bi_giu():
+            ok, giay = await _do_tat()
+    assert ok is False and _BIEN_HAN[0] <= giay < _BIEN_HAN[1], (ok, giay)
+
+
+@pytest.mark.asyncio
+async def test_sd_u3c_qua_han_luc_cho_khoa_thi_khong_bao_khong_ngat(monkeypatch):
+    """SD-4c: hết hạn khi CHƯA lấy được khoá ⇒ 0 lời báo, 0 lệnh ngắt — kể cả về sau (rào FIFO bên dưới)."""
+    monkeypatch.setattr(sm, "_DEGRADE_CUT_BUDGET", 0.5)
+    sio_gia, nhat_ky = _sio_tat()
+    with patch.object(sm, "sio", sio_gia):
+        async with _khoa_bi_giu():
+            ok = await asyncio.wait_for(sm.shutdown_local_sockets(), 10)
+        # Rào FIFO: khoá asyncio trao theo thứ tự xếp hàng — lấy được khoá ở đây nghĩa là mọi lượt đã xếp hàng TRƯỚC (một
+        # lượt cắt "còn sót" của bản lỗi) đã chạy xong phần giữ khoá của nó.
+        async with sm._socket_gate.transition_lock():
+            pass
+    assert ok is False, "HẠ TẦNG: ca phải đi nhánh quá hạn lúc chờ khoá"
+    assert nhat_ky == [], nhat_ky
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pha", ["lock_wait", "cut"])
+async def test_sd_u3d_log_qua_han_ghi_dung_pha(monkeypatch, pha):
+    """SD-4d: dòng ``socket.shutdown_cut_timeout`` mang ``phase`` đúng chỗ hết hạn — ``lock_wait`` (chưa lấy được khoá)
+    hay ``cut`` (đang báo / ngắt)."""
+    monkeypatch.setattr(sm, "_DEGRADE_CUT_BUDGET", 0.5)
+    sio_gia, _ = _sio_tat()
+    if pha == "cut":
+        sio_gia.disconnect = AsyncMock(side_effect=_treo_mai)
+    with patch.object(sm, "sio", sio_gia), capture_logs() as cap:
+        if pha == "lock_wait":
+            async with _khoa_bi_giu():
+                ok = await asyncio.wait_for(sm.shutdown_local_sockets(), 10)
+        else:
+            ok = await asyncio.wait_for(sm.shutdown_local_sockets(), 10)
+    assert ok is False, "HẠ TẦNG: ca phải đi nhánh quá hạn"
+    dong = [d for d in cap if d.get("action") == "socket.shutdown_cut_timeout"]
+    assert [d.get("phase") for d in dong] == [pha], cap
+
+
+def _ham_duy_nhat(cay, ten):
+    ham = [n for n in ast.walk(cay) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == ten]
+    assert len(ham) == 1, "HẠ TẦNG: không thấy đúng MỘT hàm %s" % ten
+    return ham[0]
+
+
+def _ten_goi(n: ast.Call):
+    f = n.func
+    return f.id if isinstance(f, ast.Name) else getattr(f, "attr", None)
+
+
+def _loi_goi_theo_thu_tu(nut):
+    """``[(dòng, cột, tên)]`` của mọi lời gọi trong ``nut``, theo vị trí trong mã (khoá sắp chỉ là vị trí: ``tên`` có thể
+    là ``None``)."""
+    goi = [(n.lineno, n.col_offset, _ten_goi(n)) for n in ast.walk(nut) if isinstance(n, ast.Call)]
+    return sorted(goi, key=lambda x: (x[0], x[1]))
+
+
+def _cay_sm():
+    return ast.parse(Path(sm.__file__).read_text(encoding="utf-8"))
+
+
+def _lifespan():
+    cay = ast.parse((Path(sm.__file__).parent / "main.py").read_text(encoding="utf-8"))
+    ham = _ham_duy_nhat(cay, "lifespan")
+    moc = [n.lineno for n in ast.walk(ham) if isinstance(n, ast.Yield)]
+    assert len(moc) == 1, "HẠ TẦNG: lifespan phải có đúng MỘT yield"
+    return ham, moc[0]
+
+
+def test_sd_u4a_tat_cat_socket_truoc_khi_huy_task_dung_heartbeat_rut_ten():
+    """SD-3 (dây nối): sau ``yield``, lifespan giao phần tắt Socket.IO cho ``shutdown_socket_layer`` — không tự huỷ task /
+    dừng heartbeat / rút tên TRƯỚC lời gọi ấy — và trong hàm ấy ``shutdown_local_sockets`` đứng TRƯỚC mọi ``.cancel()``,
+    ``stop_heartbeat_thread``, ``deregister_socket_worker`` (supervisor còn nhận + ACK lệnh thu hồi trong lúc cắt)."""
+    ham, moc = _lifespan()
+    goi_sau = [(d, t) for d, _, t in _loi_goi_theo_thu_tu(ham) if d > moc]
+    vao = [d for d, t in goi_sau if t == "shutdown_socket_layer"]
+    assert len(vao) == 1, "lifespan không gọi đúng MỘT lần shutdown_socket_layer: %s" % goi_sau
+    assert [t for d, t in goi_sau if d <= vao[0] and t in _TEN_HUY_DUNG_RUT] == [], goi_sau
+    goi = _loi_goi_theo_thu_tu(_ham_duy_nhat(_cay_sm(), "shutdown_socket_layer"))
+    cat = [(d, c) for d, c, t in goi if t == "shutdown_local_sockets"]
+    sau = [(d, c, t) for d, c, t in goi if t in _TEN_HUY_DUNG_RUT]
+    assert len(cat) == 1 and {t for _, _, t in sau} == _TEN_HUY_DUNG_RUT, "HẠ TẦNG: %s" % goi
+    assert [t for d, c, t in sau if (d, c) < cat[0]] == [], goi
+
+
+def test_sd_u4b_lifespan_khong_tu_phat_hay_ngat_socket():
+    """SD-1 (dây nối): lifespan VÀ ``shutdown_socket_layer`` (phần tắt lifespan giao lại — §6: vá một nhánh còn bốn nhánh)
+    không còn ``sio.emit`` / ``sio.disconnect`` / ``eio.sockets`` trực tiếp — mọi lời báo / lệnh ngắt lúc tắt đi qua
+    ``shutdown_local_sockets`` (cục bộ, theo mã Socket.IO)."""
+    ham, _ = _lifespan()
+    lop = _ham_duy_nhat(_cay_sm(), "shutdown_socket_layer")
+    sai = sorted({
+        "%s: %s" % (ten, ast.unparse(n)) for ten, nut in (("lifespan", ham), ("shutdown_socket_layer", lop))
+        for n in ast.walk(nut)
+        if isinstance(n, ast.Attribute) and ast.unparse(n).endswith(("sio.emit", "sio.disconnect", "eio.sockets"))
+    })
+    assert sai == [], sai
+
+
+def test_sd_u4c_rut_ten_chi_nam_duoi_dieu_kien_cat_xong():
+    """SD-4b (dây nối): ``deregister_socket_worker`` nằm trong nhánh ``if <kết quả shutdown_local_sockets>`` — một máy con
+    còn giữ socket phải ở lại tập ACK tới khi heartbeat hết hạn."""
+    lop = _ham_duy_nhat(_cay_sm(), "shutdown_socket_layer")
+    bien = {
+        t.id for n in ast.walk(lop)
+        if isinstance(n, ast.Assign) and isinstance(n.value, ast.Await) and isinstance(n.value.value, ast.Call)
+        and _ten_goi(n.value.value) == "shutdown_local_sockets"
+        for t in n.targets if isinstance(t, ast.Name)
+    }
+    assert len(bien) == 1, "HẠ TẦNG: kết quả shutdown_local_sockets phải gán vào MỘT biến"
+    rut = [n for n in ast.walk(lop) if isinstance(n, ast.Call) and _ten_goi(n) == "deregister_socket_worker"]
+    assert rut, "HẠ TẦNG: shutdown_socket_layer không còn rút tên"
+    trong_nhanh = {
+        id(c) for n in ast.walk(lop)
+        if isinstance(n, ast.If) and isinstance(n.test, ast.Name) and n.test.id in bien
+        for s in n.body for c in ast.walk(s)
+    }
+    assert all(id(r) in trong_nhanh for r in rut), ast.unparse(lop)
+
+
+def _task_gia(thu_tu):
+    t = MagicMock()
+    t.cancel.side_effect = lambda *a, **k: thu_tu.append("cancel")
+    return t
+
+
+async def _chay_lop_tat(cat_ok):
+    """Chạy ``shutdown_socket_layer`` thật với spy; trả chuỗi lời gọi theo thứ tự."""
+    thu_tu = []
+
+    async def _cat():
+        thu_tu.append("cut")
+        return cat_ok
+
+    async def _rut():
+        thu_tu.append("deregister")
+
+    with patch.object(sm, "shutdown_local_sockets", AsyncMock(side_effect=_cat)), \
+            patch.object(sm, "stop_heartbeat_thread", MagicMock(side_effect=lambda: thu_tu.append("stop_heartbeat"))), \
+            patch.object(sm, "deregister_socket_worker", AsyncMock(side_effect=_rut)):
+        ket_qua = await sm.shutdown_socket_layer(_task_gia(thu_tu), _task_gia(thu_tu))
+    assert ket_qua is cat_ok, "HẠ TẦNG: shutdown_socket_layer phải trả kết quả cắt"
+    return thu_tu
+
+
+@pytest.mark.asyncio
+async def test_sd_u5a_thu_tu_tat_cat_roi_huy_roi_dung_heartbeat_roi_rut_ten():
+    """SD-3 (hành vi): cắt socket cục bộ → huỷ hai task giám sát → dừng heartbeat → rút tên."""
+    assert await _chay_lop_tat(True) == ["cut", "cancel", "cancel", "stop_heartbeat", "deregister"]
+
+
+@pytest.mark.asyncio
+async def test_sd_u5b_cat_chua_xong_thi_khong_rut_ten_van_huy_va_dung_heartbeat():
+    """SD-4b (hành vi): cắt không chứng minh được xong ⇒ 0 lần rút tên; vẫn huỷ hai task và dừng heartbeat (khoá của máy
+    con hết hạn như sau ``os._exit``)."""
+    assert await _chay_lop_tat(False) == ["cut", "cancel", "cancel", "stop_heartbeat"]
+
+
+def _sio_bao_treo(sids=SID_SIO):
+    """Dàn dựng chung SD-U8*: mỗi lời báo ghi task HIỆN TẠI của nó vào ``con`` rồi treo tới khi ca mở ``mo``."""
+    con = []
+    mo = asyncio.Event()
+    fake = MagicMock()
+    fake.manager.get_participants.return_value = [(s, "e-" + s) for s in sids]
+    fake.get_session = AsyncMock(side_effect=lambda sid, *a, **k: {"user_id": 7, "role": "officer", "session_id": 70})
+
+    async def _emit(event, data=None, **kw):
+        con.append(asyncio.current_task())
+        await mo.wait()
+
+    fake.emit = AsyncMock(side_effect=_emit)
+    fake.disconnect = AsyncMock()
+    return fake, con, mo
+
+
+async def _don_task_bao(con, mo):
+    mo.set()
+    if con:
+        await asyncio.wait(con, timeout=5)
+
+
+def _chua_nhan_lenh_huy(con):
+    return [t for t in con if not (t.done() or t.cancelling() > 0)]
+
+
+@pytest.mark.asyncio
+async def test_sd_u8a_tai_moc_tra_moi_task_bao_da_nhan_lenh_huy(monkeypatch):
+    """SD-4e (a), ĐÚNG MỐC (đính chính 1): lời báo treo, hạn báo 1,0 > hạn cắt 0,5 ⇒ lệnh huỷ từ ngoài tới trước khi lời báo
+    tự hết hạn. NGAY lúc ``shutdown_local_sockets()`` trả — không ``await`` nào xen giữa — mọi task báo đã ``done()`` hoặc
+    ``cancelling() > 0``. Bản huỷ MUỘN (trong ``finally`` của coroutine bị huỷ) chạy sau mốc ⇒ ĐỎ ở đây."""
+    monkeypatch.setattr(sm, "_SUSPEND_NOTICE_BUDGET", 1.0)
+    monkeypatch.setattr(sm, "_DEGRADE_CUT_BUDGET", 0.5)
+    sio_gia, con, mo = _sio_bao_treo()
+    try:
+        with patch.object(sm, "sio", sio_gia):
+            async with asyncio.timeout(10):
+                ok = await sm.shutdown_local_sockets()
+            assert ok is False and len(con) == len(SID_SIO), "HẠ TẦNG: lời báo chưa chạy thật / không quá hạn: %s" % con
+            assert _chua_nhan_lenh_huy(con) == [], con
+    finally:
+        await _don_task_bao(con, mo)
+
+
+@pytest.mark.asyncio
+async def test_sd_u8b_task_bao_bi_huy_xong_ve_sau(monkeypatch):
+    """SD-4e (dọn xong): sau mốc trả, mọi task báo kết thúc ở trạng thái BỊ HUỶ — không task nào treo lại."""
+    monkeypatch.setattr(sm, "_SUSPEND_NOTICE_BUDGET", 1.0)
+    monkeypatch.setattr(sm, "_DEGRADE_CUT_BUDGET", 0.5)
+    sio_gia, con, mo = _sio_bao_treo()
+    try:
+        with patch.object(sm, "sio", sio_gia):
+            async with asyncio.timeout(10):
+                ok = await sm.shutdown_local_sockets()
+        assert ok is False and len(con) == len(SID_SIO), "HẠ TẦNG: lời báo chưa chạy thật / không quá hạn: %s" % con
+        await asyncio.wait(con, timeout=5)
+        assert [t for t in con if not t.cancelled()] == [], con
+    finally:
+        await _don_task_bao(con, mo)
+
+
+@pytest.mark.asyncio
+async def test_sd_u8c_luot_cat_da_niem_phong_khong_sinh_task_moi():
+    """SD-4e (b): ``_CutPass`` đã niêm phong ⇒ ``spawn`` không tạo task, đóng coroutine chưa chạy, đếm lần bị từ chối."""
+    cp = sm._CutPass()
+    cp.seal()
+
+    async def _bao():
+        return None
+
+    coro = _bao()
+    task = cp.spawn(coro)
+    try:
+        assert (task, cp.spawned_after_seal, coro.cr_frame, cp.tasks) == (None, 1, None, ()), (task, cp.tasks)
+    finally:
+        if task is not None:
+            task.cancel()
+        else:
+            coro.close()
+
+
+@pytest.mark.asyncio
+async def test_sd_u8d_ha_cap_tai_moc_tra_moi_task_bao_da_nhan_lenh_huy(monkeypatch):
+    """SD-4e trên đường HẠ CẤP Redis (đính chính 1 §6 — vá một nhánh còn bốn nhánh): như SD-U8a nhưng qua
+    ``enter_degraded_mode``; cắt quá hạn ⇒ ``os._exit`` (đã vá) và tại mốc trả mọi task báo đã nhận lệnh huỷ."""
+    monkeypatch.setattr(sm, "_SUSPEND_NOTICE_BUDGET", 1.0)
+    monkeypatch.setattr(sm, "_DEGRADE_CUT_BUDGET", 0.5)
+    sio_gia, con, mo = _sio_bao_treo()
+    try:
+        with patch.object(sm, "sio", sio_gia), patch.object(sm.os, "_exit") as thoat:
+            async with asyncio.timeout(10):
+                await sm.enter_degraded_mode("thu_sd_u8d")
+            assert thoat.call_count == 1 and len(con) == len(SID_SIO), "HẠ TẦNG: không đi nhánh cắt quá hạn: %s" % con
+            assert _chua_nhan_lenh_huy(con) == [], con
+    finally:
+        await _don_task_bao(con, mo)
+
+
+def _goi_cat_ngoai_cut_within(nguon: str) -> list:
+    """Dòng của mọi lời gọi ``_cut_every_local_socket(...)`` KHÔNG nằm (kể cả lồng sâu) trong thân hàm ``_cut_within``."""
+    ra = []
+
+    def _duyet(nut, trong):
+        for con in ast.iter_child_nodes(nut):
+            if isinstance(con, ast.Call) and _ten_goi(con) == "_cut_every_local_socket" and not trong:
+                ra.append(con.lineno)
+            vao = isinstance(con, (ast.FunctionDef, ast.AsyncFunctionDef)) and con.name == "_cut_within"
+            _duyet(con, trong or vao)
+
+    _duyet(ast.parse(nguon), False)
+    return ra
+
+
+def test_k_cut_doi_chung_duong_bo_quet_thay_loi_goi_thang():
+    """Đối chứng dương của K-CUT: lời gọi thẳng bị báo; lời gọi lồng trong ``_cut_within`` thì không."""
+    mau = (
+        "async def _cut_within(b):\n"
+        "    async def _run():\n"
+        "        return await _cut_every_local_socket(None)\n"
+        "    return await _run()\n"
+        "async def enter_degraded_mode(r):\n"
+        "    await _within(_cut_every_local_socket(None), 5)\n"
+    )
+    assert _goi_cat_ngoai_cut_within(mau) == [6]
+
+
+def test_k_cut_moi_luot_cat_toan_bo_di_qua_cut_within():
+    """K-CUT (đính chính 1 §6): trong ``app/``, ``_cut_every_local_socket(`` chỉ được gọi bên trong ``_cut_within`` — chủ sở
+    hữu SD-4e (``seal()`` ở ``finally``). Lời gọi thẳng = một lượt cắt mà task báo sống qua mốc trả."""
+    goc = Path(sm.__file__).parent
+    sai = [
+        "%s:%d" % (tep.relative_to(goc).as_posix(), dong)
+        for tep in sorted(goc.rglob("*.py"))
+        for dong in _goi_cat_ngoai_cut_within(tep.read_text(encoding="utf-8"))
+    ]
+    assert sai == [], sai
+
+
+def _route_monitoring(duoi):
+    """Endpoint THẬT của route (decorator ``limiter`` đứng trên ``router.get`` ⇒ hàm đăng ký là hàm gốc)."""
+    from app.routers import monitoring
+
+    ra = [r.endpoint for r in monitoring.router.routes if getattr(r, "path", "").endswith(duoi)]
+    assert len(ra) == 1, "HẠ TẦNG: không thấy đúng MỘT route %s" % duoi
+    return monitoring, ra[0]
+
+
+def _sio_co_phien(phien):
+    """``sio`` giả: participant cục bộ ``(sX, e-sX)``; ``get_session`` CHỈ nhận mã Socket.IO — như thư viện thật, mã
+    Engine.IO ⇒ ``KeyError``."""
+    fake = MagicMock()
+    fake.manager.get_participants.return_value = [(s, "e-" + s) for s in SID_SIO]
+
+    async def _get_session(sid, *a, **kw):
+        if sid not in SID_SIO:
+            raise KeyError(sid)
+        return phien.get(sid)
+
+    fake.get_session = AsyncMock(side_effect=_get_session)
+    return fake
+
+
+@pytest.mark.asyncio
+async def test_sd_i2a_trang_theo_doi_dem_phien_bang_ma_socket_io():
+    """SD-6: ``GET /monitoring/socket/connections`` đếm socket có phiên bằng mã Socket.IO (cùng nguồn với lượt tắt). Bảng
+    socket Engine.IO dùng trước đây cho mã ``get_session`` không nhận ⇒ "0 đã xác thực" dù có người dùng."""
+    monitoring, endpoint = _route_monitoring("/socket/connections")
+    sio_gia = _sio_co_phien({"sA": {"user_id": 1, "username": "a"}, "sB": {"user_id": 2, "username": "b"}})
+    with patch.object(sm, "sio", sio_gia), patch.object(monitoring, "sio", sio_gia):
+        kq = await endpoint(request=None, current_admin=None)
+    thay = (kq["total_connections"], kq["authenticated_connections"], sorted(c["sid"] for c in kq["connections"]))
+    assert thay == (3, 2, ["sA", "sB"]), kq
+
+
+def test_sd_i2a_khong_con_doc_bang_socket_engine_io_trong_app():
+    """SD-6 (tĩnh): 0 lần ``eio.sockets`` trong ``app/`` — bảng ấy khoá theo mã Engine.IO."""
+    goc = Path(sm.__file__).parent
+    sai = [tep.relative_to(goc).as_posix() for tep in sorted(goc.rglob("*.py")) if "eio.sockets" in tep.read_text(encoding="utf-8")]
+    assert sai == [], sai
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("duoi", ["/socket/connections", "/system/overview"])
+async def test_sd_i2b_so_ket_noi_noi_ro_pham_vi_mot_may_con(duoi):
+    """SD-7: số kết nối là của MỘT máy con (máy trả lời yêu cầu này) — cả hai endpoint nói rõ ``scope == "this_worker"``."""
+    monitoring, endpoint = _route_monitoring(duoi)
+    sio_gia = _sio_co_phien({})
+    with patch.object(sm, "sio", sio_gia), patch.object(monitoring, "sio", sio_gia):
+        if duoi == "/system/overview":
+            db = MagicMock()
+            db.execute = AsyncMock(side_effect=RuntimeError("ca này không dùng CSDL"))
+            celery_gia = MagicMock(**{"control.inspect.side_effect": RuntimeError("ca này không dùng Celery")})
+            with patch.object(monitoring, "safe_redis_ping", AsyncMock(side_effect=RuntimeError("ca này không dùng Redis"))), \
+                    patch.object(monitoring, "celery_app", celery_gia):
+                kq = await endpoint(request=None, db=db, current_admin=None)
+            pham_vi = kq["socket_io"].get("scope")
+        else:
+            kq = await endpoint(request=None, current_admin=None)
+            pham_vi = kq.get("scope")
+    assert pham_vi == "this_worker", kq

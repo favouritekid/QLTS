@@ -51,6 +51,23 @@ Hai module cửa ra (``app.core.log_redaction``, ``app.utils.redact``) không si
 effect, import được kể cả khi ``app.config`` không nạp nổi — nên chúng đứng
 NGOÀI khối ``try``.
 
+Hai phép kiểm SAU khi nạp được cấu hình (``main()``)
+---------------------------------------------------
+* ``APP_ENV`` phải ĐÚNG chuỗi ``production`` (K4, Codex rà mã S-SD + S-IP lượt 1,
+  owner chốt 17-12-2026). Thiếu dòng ``APP_ENV`` trong ``.env.production`` thì
+  ``Settings`` mặc định ``development``: ``_validate_production_secrets()`` tự bỏ
+  qua lúc nạp và mọi phép kiểm production của ứng dụng tắt — không gì báo.
+  ``docker-compose.yml`` không đặt ``APP_ENV`` cho backend, nên ``.env.production``
+  là nguồn duy nhất. Thất bại chỉ nói "thiếu / khác production", KHÔNG in giá trị.
+  Toàn bộ ĐẦU RA của lệnh cũng không rò giá trị lạ (Codex lượt 2 L1 / Q1, 17-12-2026):
+  ``app/config.py`` in ``APP_ENV`` lúc nạp qua ``app_env_for_log`` — giá trị thuộc tập
+  chuẩn (``production`` / ``development`` / ``test``) in nguyên, giá trị lạ thành MỘT
+  chuỗi cố định (không độ dài, không ký tự nào của giá trị).
+* ``SOCKET_PROXY_KEY`` phải có (gói S-IP, owner chọn A 16-12-2026) — kiểm KHÔNG
+  phụ thuộc ``APP_ENV``.
+
+Cả hai chạy trong MỌI lượt; hỏng cái nào cũng in đủ lý do rồi thoát 1.
+
 Phải gọi bằng ``python -m scripts.preflight_config``
 ---------------------------------------------------
 Chạy theo đường tệp (``python scripts/preflight_config.py``) thì ``sys.path[0]``
@@ -73,7 +90,7 @@ from app.utils.redact import mo_ta_loi_an_toan
 try:
     # Chính hành vi import này là phép kiểm: ``app/config.py`` dựng
     # ``Settings()`` rồi gọi ``_validate_production_secrets()`` ở cấp module.
-    from app.config import settings
+    from app.config import app_env_for_log, settings
 except BaseException as _loi:  # noqa: BLE001 — cửa ra CLI: giai đoạn nạp cấu hình
     if __name__ != "__main__":
         raise
@@ -89,8 +106,48 @@ except BaseException as _loi:  # noqa: BLE001 — cửa ra CLI: giai đoạn n�
     thoat_cli_an_toan(_loi, ten="preflight_config", bo_mo_ta=mo_ta_loi_an_toan)
 
 
+#: K4 (Codex rà mã S-SD + S-IP lượt 1; owner chọn "đòi APP_ENV=production" 17-12-2026): giá trị DUY NHẤT mà Step 4b
+#: chấp nhận. So ĐÚNG chuỗi — không ``strip`` / ``lower``: mọi phép kiểm production của ứng dụng (``config.py``
+#: ``_validate_production_secrets``, ``main.py`` CORS / CSP / tắt ``/docs``, cookie ``secure``) đều so ``== "production"``,
+#: nên một giá trị "gần đúng" lọt ở đây vẫn để ứng dụng chạy chế độ KHÔNG production.
+REQUIRED_APP_ENV = "production"
+
+#: Lý do thất bại — chỉ TÊN biến, KHÔNG giá trị, KHÔNG độ dài (log Deploy của kho PUBLIC; một dòng ``APP_ENV=`` đặt sai có
+#: thể chứa bất cứ thứ gì, kể cả một bí mật dán nhầm chỗ).
+APP_ENV_FAILURE = (
+    "PREFLIGHT CẤU HÌNH: THẤT BẠI — APP_ENV thiếu hoặc khác production trong .env.production "
+    "(giá trị đọc được không in ra log).\n"
+    "  cần làm  : đặt đúng MỘT dòng APP_ENV=production rồi chạy lại deploy."
+)
+SOCKET_PROXY_KEY_FAILURE = (
+    "PREFLIGHT CẤU HÌNH: THẤT BẠI — SOCKET_PROXY_KEY chưa đặt trong .env.production.\n"
+    "  cần làm  : ghi khoá theo RUNBOOK (GO-K, sinh trên VPS bằng openssl rand -hex 32) rồi chạy lại deploy."
+)
+DB_UNTOUCHED = "  CSDL CHƯA bị chạm — không bản sao nào được tạo, không migration nào chạy."
+
+
 def main() -> int:
-    print(f"PREFLIGHT CẤU HÌNH: ĐẠT — APP_ENV={settings.APP_ENV}")
+    # Hai phép kiểm ĐỘC LẬP, chạy CẢ HAI rồi báo đủ mọi lý do trong MỘT lượt deploy (Codex K4: ``.env.production`` thiếu
+    # cả hai dòng ⇒ người vận hành biết cả hai ngay, không phải deploy hai lần).
+    #
+    # 1. K4: ``APP_ENV`` thiếu ⇒ ``Settings`` mặc định ``development`` ⇒ ``_validate_production_secrets()`` (config.py) đã
+    #    ``return`` sớm lúc nạp và mọi phép kiểm production của ứng dụng tắt. Đòi ĐÚNG chuỗi ``production``.
+    # 2. S-IP (IP-15, owner chọn A 16-12-2026): thiếu khoá nginx–máy chủ ⇒ DỪNG phát hành ở Step 4b, trước khi chạm CSDL.
+    #    KHÔNG phụ thuộc ``APP_ENV`` (K4): bản trước chỉ kiểm khi ``APP_ENV == "production"`` nên thiếu cả hai dòng thì
+    #    lọt tới Step 8b (nginx từ chối khởi động) — SAU ``pg_dump`` + migration. Backend lúc CHẠY vẫn nhận khoá rỗng
+    #    (bộ đếm chung) — chặn ở đây, không chặn khởi động.
+    problems = []
+    if settings.APP_ENV != REQUIRED_APP_ENV:
+        problems.append(APP_ENV_FAILURE)
+    if not settings.SOCKET_PROXY_KEY:
+        problems.append(SOCKET_PROXY_KEY_FAILURE)
+    if problems:
+        for reason in problems:
+            print(reason, file=sys.stderr)
+        print(DB_UNTOUCHED, file=sys.stderr)
+        return 1
+    # Tới được đây ⇒ ``APP_ENV`` đã bằng ``production``; vẫn đi qua ``app_env_for_log`` để MỘT nguồn (Codex lượt 2 L1 / Q1).
+    print(f"PREFLIGHT CẤU HÌNH: ĐẠT — APP_ENV={app_env_for_log(settings.APP_ENV)}")
     return 0
 
 

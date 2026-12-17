@@ -25,7 +25,10 @@ from app.celery_utils import celery_app
 from app.core.deps import CasbinAuth  # ✅ Phase 2.2: Use standard alias
 from app.database import redis_client, safe_redis_ping, safe_redis_lrange
 from app.services.notification_service import INBOX_CACHE_KEY_PREFIX
-from app.socket_manager import sio
+from app.socket_manager import _local_participants, sio
+
+#: S-SD V2: socket counts on this page are those of the worker that answered the request, never a cluster total.
+SOCKET_COUNT_SCOPE = "this_worker"
 
 log = structlog.get_logger(__name__)
 
@@ -308,15 +311,18 @@ async def get_socket_connections(
     current_admin: models.User = CasbinAuth,
 ):
     """
-    (Admin only) Get active Socket.IO connections.
+    (Admin only) Socket.IO connections held by the worker that answered this request (NOT the whole cluster).
+
+    Each Gunicorn worker keeps its own sockets; a refresh may land on another worker. ``scope`` says so explicitly.
 
     Returns:
-        - Total active connections
-        - List of connected users with session info
+        - ``total_connections``: sockets of this worker in the default namespace
+        - ``authenticated_connections`` / ``connections``: those of them with a saved session (Socket.IO sid)
     """
     try:
-        # Get all active session IDs from Socket.IO server
-        all_sids = list(sio.eio.sockets.keys()) if sio.eio.sockets else []
+        # S-SD B6 / V2: Socket.IO sids of THIS worker (the one source shared with the shutdown cut). The Engine.IO
+        # socket table used before is keyed by Engine.IO sids, which ``get_session`` does not accept.
+        all_sids = [sid for sid, _ in _local_participants()]
 
         connections = []
         for sid in all_sids:
@@ -334,6 +340,7 @@ async def get_socket_connections(
 
         return {
             "status": "ok",
+            "scope": SOCKET_COUNT_SCOPE,
             "total_connections": len(all_sids),
             "authenticated_connections": len(connections),
             "connections": connections
@@ -629,9 +636,10 @@ async def get_system_overview(
 
     # 4. Socket.IO check
     try:
-        all_sids = list(sio.eio.sockets.keys()) if sio.eio.sockets else []
+        # S-SD V2: count of the worker that answered (NOT the cluster) — same source as /socket/connections.
+        overview["socket_io"]["scope"] = SOCKET_COUNT_SCOPE
+        overview["socket_io"]["active_connections"] = len(_local_participants())
         overview["socket_io"]["status"] = "ok"
-        overview["socket_io"]["active_connections"] = len(all_sids)
 
     except Exception as e:
         overview["socket_io"]["status"] = "error"

@@ -23,7 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import database
 from .celery_utils import celery_app
-from .config import settings
+from .config import app_env_for_log, settings
 from .database import engine as async_db_engine
 from .database import redis_client as main_redis_client
 from .database import check_security_redis, safe_redis_ping
@@ -152,7 +152,8 @@ log = structlog.get_logger("app.main")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # --- LOGIC STARTUP ---
-    log.info("--- FastAPI application startup ---", environment=settings.APP_ENV)
+    # Log khởi động vào ``docker logs``: ``APP_ENV`` qua ``app_env_for_log`` — giá trị lạ không được in (Codex lượt 2 L1 / Q1).
+    log.info("--- FastAPI application startup ---", environment=app_env_for_log(settings.APP_ENV))
 
     try:
         # (Giữ nguyên logic Casbin)
@@ -429,7 +430,8 @@ async def lifespan(app: FastAPI):
                 "AUTO_SYNC_TEMPLATES enabled but APP_ENV=%s is outside the "
                 "auto-sync allowlist {development, test}; skipping. Use the "
                 "manual admin endpoint if drift correction is desired.",
-                settings.APP_ENV,
+                # Đây ĐÚNG là nhánh APP_ENV "lạ" (staging, qa…) — giá trị thô vào ``docker logs`` (Codex lượt 2 L1 / Q1, rà §6).
+                app_env_for_log(settings.APP_ENV),
             )
 
     except Exception as e:
@@ -536,67 +538,21 @@ async def lifespan(app: FastAPI):
     # === ✅ CẢI TIẾN: Vấn đề #2 - Graceful Shutdown ===
     log.info("--- FastAPI application shutdown ---")
 
+    # S-SD (16-12-2026): the whole Socket.IO shutdown of THIS worker is ONE call — notify + cut its OWN sockets by
+    # Socket.IO sid (local, never through the Redis client manager: the old room-less ``sio.emit("server_shutdown")``
+    # reached EVERY worker's users), bounded by one budget that covers the transition lock; THEN cancel the supervisor /
+    # watchdog (cancelled()=True → no os._exit), stop the heartbeat thread, and deregister — only if the cut was proven
+    # done (a worker still holding sockets must stay in the ACK set). Order and conditions live in
+    # ``socket_manager.shutdown_socket_layer``.
+    from .socket_manager import shutdown_socket_layer, stop_socket_enforcement_gate
+
     try:
-        # Thông báo cho tất cả client biết server sắp tắt
-        await sio.emit(
-            "server_shutdown",
-            {"message": "Server is restarting. Please refresh in a moment."},
+        await shutdown_socket_layer(
+            getattr(fastapi_app.state, "_socket_dc_task", None),
+            getattr(fastapi_app.state, "_pwd_watchdog_task", None),
         )
-        # Chờ 1 giây
-        await asyncio.sleep(1)
-
-        # ✅ SỬA LỖI: Lặp qua và ngắt kết nối từng client
-
-        all_sids = []
-        try:
-            # SỬA: Lấy SIDs từ server Engine.IO (EIO)
-            # `eio.sockets` là dict chứa các socket đang hoạt động
-            all_sids = list(sio.eio.sockets.keys())  # <--- ĐÃ SỬA
-        except Exception as e_get_sid:
-            log.error("Failed to get SIDs for shutdown", error=str(e_get_sid))
-            all_sids = []  # Đặt là list rỗng để bỏ qua bước disconnect
-
-        if all_sids:
-            log.info(f"Disconnecting {len(all_sids)} active socket clients...")
-            for sid in all_sids:
-                try:
-                    # Ngắt kết nối từng client
-                    await sio.disconnect(sid)
-                except Exception as e_client:
-                    # Log lỗi nếu không ngắt kết nối được 1 client, nhưng vẫn tiếp tục
-                    log.warning(
-                        f"Error disconnecting client {sid}", error=str(e_client)
-                    )
-            log.info("Socket.IO server connections closed gracefully")
-        else:
-            log.info("No active socket clients to disconnect.")
-
-    except Exception as e:
-        # Lỗi này giờ đây chỉ bắt các lỗi chung (ví dụ: lỗi khi emit)
-        log.error("Error during Socket.IO shutdown", error=str(e))
-
-    # Only AFTER this worker's sockets are disconnected do we stop enforcement:
-    # cancel the consumer (cancelled()=True → no os._exit), stop the heartbeat
-    # thread, and deregister. Order matters — deregistering before sockets are
-    # closed would drop the worker from the ACK set while it still holds sockets.
-    try:
-        from .socket_manager import (
-            deregister_socket_worker,
-            stop_heartbeat_thread,
-            stop_socket_enforcement_gate,
-        )
-
-        _dc = getattr(fastapi_app.state, "_socket_dc_task", None)
-        if _dc is not None:
-            _dc.cancel()
-        _wd = getattr(fastapi_app.state, "_pwd_watchdog_task", None)
-        if _wd is not None:
-            _wd.cancel()
-        stop_heartbeat_thread()
-        # Bounded: Redis may be the reason we are shutting down (E2).
-        await asyncio.wait_for(deregister_socket_worker(), timeout=3.0)
     except Exception as e_sock:
-        log.error("Socket enforcement shutdown cleanup failed", error=str(e_sock))
+        log.error("Socket enforcement shutdown cleanup failed", error_type=type(e_sock).__name__)
     finally:
         try:
             stop_socket_enforcement_gate()
@@ -703,7 +659,7 @@ if settings.APP_ENV == "production":
         log.critical(
             "🚨 CRITICAL SECURITY ERROR: CORS wildcard or empty origins not allowed in production!",
             cors_origins=settings.CORS_ORIGINS or "NOT SET",
-            app_env=settings.APP_ENV,
+            app_env=app_env_for_log(settings.APP_ENV),  # nhánh production ⇒ giá trị chuẩn; qua hàm để khoá tĩnh không có ngoại lệ
         )
         raise RuntimeError(
             "CRITICAL SECURITY ERROR: CORS_ORIGINS environment variable must be set in production. "

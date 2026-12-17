@@ -84,6 +84,10 @@ server {
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
+    # Khoá nginx–máy chủ (gói S-IP, owner W3 16-12-2026): giá trị RỖNG ⇒ nginx KHÔNG chuyển header này, kể cả bản
+    # client tự gửi. Áp cho mọi location KẾ THỪA khối này. Khối nào tự khai proxy_set_header thì phải tự lặp dòng này
+    # (khoá N-1 trong tests/unit/test_nginx_template_packaging.py). Giá trị THẬT chỉ có ở location /socket.io/.
+    proxy_set_header X-QLTS-Proxy-Key "";
 
     # --- Bằng chứng sống của KHỐI HTTPS NÀY (healthcheck của container) ---
     # Phải nằm trong khối 443, không phải khối 80. Trước bản vá này cả ba lớp
@@ -169,6 +173,15 @@ server {
     location /socket.io/ {
         proxy_pass http://backend;
         proxy_http_version 1.1;
+        # Tự khai proxy_set_header ⇒ KHÔNG kế thừa cấp server: lặp đủ bốn dòng, rồi đặt khoá THẬT (chỉ ở đây).
+        # Backend chỉ tin X-Real-IP của lượt bắt tay socket khi khoá khớp (Backend_FastAPI/app/core/client_ip.py);
+        # thiếu / sai ⇒ một bộ đếm chung. Giá trị render từ biến môi trường của container lúc TẠO — đổi khoá thì đi
+        # qua scripts/nginx-apply.sh, không reload / restart. Guard 10-qlts-kiem-bien.sh từ chối khởi động khi rỗng / sai.
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-QLTS-Proxy-Key "${SOCKET_PROXY_KEY}";
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
         proxy_read_timeout 86400s;

@@ -1,5 +1,6 @@
 # app/config.py
 import os
+import re
 from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import ConfigDict, Field, field_validator  # Thêm Field
@@ -7,11 +8,38 @@ from pydantic import ConfigDict, Field, field_validator  # Thêm Field
 # XÓA: from dotenv import load_dotenv, find_dotenv
 from pydantic_settings import BaseSettings
 
+# Giá trị ``APP_ENV`` được phép lên LOG (Codex rà S-SD + S-IP lượt 2 — L1 / L4; owner chốt Q1). Đầu ra của
+# tiến trình nạp tệp này vào log Deploy của kho PUBLIC (Actions) và ``docker logs``; một dòng ``APP_ENV=`` đặt sai có thể
+# chứa bất cứ thứ gì, kể cả một bí mật dán nhầm chỗ. Tập chuẩn khớp NGUYÊN chuỗi, phân biệt hoa thường, không ``strip``.
+_APP_ENV_CHUAN = ("production", "development", "test")
+#: Chuỗi CỐ ĐỊNH thay cho giá trị lạ — không độ dài, không ký tự đầu / cuối, không băm: không gì trong nó phụ thuộc giá trị.
+APP_ENV_LA_THAY_THE = "<APP_ENV ngoai tap chuan - khong in>"
+
+
+def app_env_for_log(value: Any) -> str:
+    """Giá trị ``APP_ENV`` được phép GHI LOG: thuộc tập chuẩn (``production`` / ``development`` / ``test``) ⇒ chính
+    giá trị ấy; ngoài tập ⇒ :data:`APP_ENV_LA_THAY_THE`, một chuỗi cố định.
+
+    MỘT hàm cho MỌI chỗ in / log ``APP_ENV`` của đường chạy ứng dụng (``config.py`` ×2, ``main.py``, ``sentry_init.py``,
+    ``scripts/preflight_config.py``) — hai bản là hai cơ hội để một bản quên. Khoá tĩnh bắt lệnh in / log nhận ``APP_ENV``
+    thô: ``tests/unit/test_deploy_startup_gates.py::test_l2_khong_lenh_in_hay_log_nao_nhan_app_env_tho``.
+
+    Trả HẰNG SỐ của tập chuẩn chứ không trả lại đối tượng nhận vào, để chữ ra log luôn là chữ cố định trong mã. Chỉ MỘT hàm
+    này đứng giữa giá trị và log; KHÔNG đổi cách chọn tệp ``.env`` hay mọi phép so ``APP_ENV`` khác.
+    """
+    if isinstance(value, str):
+        for chuan in _APP_ENV_CHUAN:
+            if value == chuan:
+                return chuan
+    return APP_ENV_LA_THAY_THE
+
+
 # --- Lấy APP_ENV sớm để xác định file .env ---
 APP_ENV_FOR_CONFIG = os.getenv("APP_ENV", "development")
 print(
-    f"INFO [config.py]: Determining env file based on APP_ENV_FOR_CONFIG = {APP_ENV_FOR_CONFIG}"
-)  # Log debug
+    "INFO [config.py]: Determining env file based on APP_ENV_FOR_CONFIG = "
+    f"{app_env_for_log(APP_ENV_FOR_CONFIG)}"
+)  # Log debug — giá trị lạ KHÔNG được in (xem app_env_for_log)
 
 _env_file = ".env.test" if APP_ENV_FOR_CONFIG == "test" else ".env"
 
@@ -24,6 +52,9 @@ from .utils.redact import LoiCauHinh, mo_ta_loi_an_toan  # noqa: E402
 # secrets.token_urlsafe(24); giá trị khuyến nghị token_urlsafe(32) cho 43 ký tự.
 _PEPPER_MIN_LEN = 32
 _PEPPER_PLACEHOLDERS = ("CHANGE_ME", "YOUR-", "PLACEHOLDER", "TODO")
+# S-IP: luật khoá nginx–máy chủ — CÙNG luật với ``nginx/docker-entrypoint.d/10-qlts-kiem-bien.sh`` mục 4 (K-EQ).
+# ``\Z`` thay ``$``: ``$`` của ``re`` khớp cả trước một ``\n`` cuối chuỗi (dù ``fullmatch`` đã neo, giữ chặt cho rõ).
+_SOCKET_PROXY_KEY_RE = re.compile(r"[0-9a-f]{64,}\Z")
 # Xác định đường dẫn tuyệt đối đến file .env trong thư mục gốc dự án
 _project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _env_file_path = os.path.join(_project_root, _env_file)
@@ -227,6 +258,12 @@ class Settings(BaseSettings):
     SOCKET_MAX_CONN_PER_MINUTE: int = Field(
         default=60, validation_alias="SOCKET_MAX_CONN_PER_MINUTE"
     )  # Max WebSocket connections per minute per IP
+    # -- S-IP (quyết định owner W3): mã bí mật nginx–máy chủ cho đường kết nối tức thời --
+    # nginx ``location /socket.io/`` gửi nó trong header ``X-QLTS-Proxy-Key``; socket CHỈ tin ``X-Real-IP`` khi khoá
+    # khớp (``app/core/client_ip.py``). Rỗng = chưa cấu hình ⇒ mọi lượt bắt tay dùng chung MỘT bộ đếm cố định (backend
+    # VẪN khởi động; production thiếu khoá thì preflight Step 4b chặn phát hành). Có giá trị thì phải là ≥ 64 ký tự hex
+    # thường — CÙNG luật với guard nginx ``10-qlts-kiem-bien.sh`` (khoá bằng nhau K-EQ). KHÔNG BAO GIỜ log giá trị.
+    SOCKET_PROXY_KEY: str = Field(default="", validation_alias="SOCKET_PROXY_KEY")
 
     # -- Security: HIBP Breached Password Check --
     # Checks passwords against Have I Been Pwned database (OWASP ASVS §2.1.7)
@@ -352,6 +389,24 @@ class Settings(BaseSettings):
                     f"PUBLIC_INTAKE_API_KEY còn chuỗi placeholder {xau!r} — "
                     "đây phải là bí mật thật, hoặc để RỖNG để giữ chế độ 503."
                 )
+        return v
+
+    @field_validator("SOCKET_PROXY_KEY")
+    @classmethod
+    def _kiem_socket_proxy_key(cls, v):
+        """Rỗng = chưa cấu hình (hợp lệ lúc CHẠY: socket rơi về bộ đếm chung). Có giá trị thì phải khớp TOÀN BỘ
+        ``[0-9a-f]{64,}`` — KHÔNG ``strip``: một dấu cách thừa bị TỪ CHỐI y như ở guard nginx (K-EQ), thay vì
+        backend nhận khoá đã cắt còn nginx gửi khoá nguyên ⇒ lệch âm thầm.
+
+        Thông điệp lỗi chỉ nêu TÊN biến và cách sinh — không giá trị, không độ dài (IP-14): lỗi dựng cấu hình đi
+        qua ``mo_ta_loi_an_toan`` vào log của mọi tiến trình và log Deploy công khai."""
+        if v is None or v == "":
+            return ""
+        if not isinstance(v, str) or not _SOCKET_PROXY_KEY_RE.fullmatch(v):
+            raise ValueError(
+                "SOCKET_PROXY_KEY phải gồm ít nhất 64 ký tự hex thường [0-9a-f], không ký tự nào khác. "
+                "Sinh trên VPS: openssl rand -hex 32 (xem RUNBOOK, mục khoá nginx–máy chủ)."
+            )
         return v
 
     @field_validator("MFA_BACKUP_CODE_PEPPER")
@@ -1123,8 +1178,13 @@ try:
     # KHÔNG in DATABASE_URL, kể cả một phần. Tiền tố
     # ``postgresql+asyncpg://qlts:`` dài 25 ký tự, nên ``[:30]`` cắt đúng vào 5
     # ký tự ĐẦU CỦA MẬT KHẨU và đẩy chúng vào mọi log deploy. Tên biến đủ để
-    # chẩn đoán; giá trị thì không được rời khỏi tiến trình.
-    print(f"INFO [config.py]: Settings loaded successfully. APP_ENV={settings.APP_ENV}")
+    # chẩn đoán; giá trị thì không được rời khỏi tiến trình. ``APP_ENV`` cũng vậy (Codex lượt 2 L1): chỉ giá trị trong tập
+    # chuẩn được in, giá trị lạ thành chuỗi cố định. Đầu dòng ``INFO [config.py]: Settings loaded successfully`` GIỮ NGUYÊN
+    # từng ký tự — ``test_che_log_pii.py::test_v8_on_starting_xa_bo_dem_truoc_khi_fork`` đếm đúng chuỗi ấy.
+    print(
+        "INFO [config.py]: Settings loaded successfully. "
+        f"APP_ENV={app_env_for_log(settings.APP_ENV)}"
+    )
 
     # Debug log for GeoIP development mode — CHỈ trạng thái, KHÔNG in giá trị (Codex L1b lượt 1 K2): mọi tiến
     # trình dòng lệnh lúc deploy (alembic Step 6, pre_deploy_check Step 7, công cụ G2 / G3…) nạp tệp này và đầu ra

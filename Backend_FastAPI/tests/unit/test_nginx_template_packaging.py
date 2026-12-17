@@ -267,7 +267,7 @@ def test_compose_KHONG_mount_de_len_conf_d(dv_nginx: dict):
     )
 
 
-@pytest.mark.parametrize("bien", ["DOMAIN", "NGINX_ADMISSION_FROZEN"])
+@pytest.mark.parametrize("bien", ["DOMAIN", "NGINX_ADMISSION_FROZEN", "SOCKET_PROXY_KEY"])
 def test_bien_render_duoc_truyen_vao_container(dv_nginx: dict, bien: str):
     """`--env-file` chỉ nội suy tệp compose; envsubst chạy TRONG container."""
     moi_truong = dv_nginx.get("environment") or {}
@@ -7609,3 +7609,336 @@ def test_tran_tai_len_hoi_dong_duoi_tran_nginx():
         assert len(can_tren) == 1, (ten, truong.metadata)
         assert can_tren[0] + du_phong_multipart <= tran_nginx, (ten, can_tren[0], tran_nginx)
         assert truong.default <= can_tren[0], (ten, truong.default)
+
+
+# =============================================================================
+# S-IP (owner W3, 16-12-2026) — khoá nginx–máy chủ ở `location /socket.io/`
+# =============================================================================
+# Kế hoạch: bản 1 §D (N-1, N-2), sửa vòng 1 mục 3.4 (N-1 mọi khối, N-1R, N-1S), sửa vòng 2 mục 5.1 (tên thứ năm, N-2a/b,
+# N-4, N-5, N-6b/c, K-EQ, N-7). Mỗi ca MỘT bất biến.
+#
+# Bộ phân tích template là bộ SẴN CÓ của `test_che_log_token_nginx.py` (`_sach`, `_cac_khoi`, `_cap_dau`,
+# `_https_locations`, `_location_chon`) — không viết bộ thứ hai (§7). Một chỗ phải xử lý: `_sach` thay MỌI chuỗi trong
+# ngoặc bằng `''`, nên `""` (xoá khoá) và `"${SOCKET_PROXY_KEY}"` (khoá thật) trông như nhau. Vì vậy văn bản được
+# TIỀN-RENDER trước khi phân tích: đúng nguyên chữ `"${SOCKET_PROXY_KEY}"` (kể cả ngoặc kép) ⇒ `_KHOA_RENDER`. Viết lệch
+# (không ngoặc, `$SOCKET_PROXY_KEY`, giá trị khác) thì không thành `_KHOA_RENDER` ⇒ ca đòi khoá thật ĐỎ.
+# Rà (giao việc §4): KHÔNG ca nào của tệp này chạy guard `10-qlts-kiem-bien.sh` với template THẬT (các ca Docker chỉ hỏi
+# `docker compose config`, nội suy `${SOCKET_PROXY_KEY:-}` thành rỗng mà không đòi gì) ⇒ không ca cũ nào cần khoá thử.
+import contextlib as _contextlib  # noqa: E402
+import secrets as _secrets  # noqa: E402
+from unittest import mock as _mock  # noqa: E402
+
+import tests.unit.test_che_log_token_nginx as _bo_nginx  # noqa: E402
+from tests._khoa_proxy_thu import NHAN_KHOA_PROXY, tra_khoa_proxy  # noqa: E402
+
+_TEMPLATE_THAT = _bo_nginx.TEMPLATE
+_KHOA_RENDER = "QLTS_KHOA_PROXY_RENDER"
+#: Dạng `_sach` của giá trị `""` (dòng XOÁ khoá).
+_GIA_XOA = "''"
+#: Bốn header chuẩn cấp server (tên thường ⇒ giá trị) — mốc của N-1 / N-1R.
+_HEADER_CHUAN = {
+    "host": "$host",
+    "x-real-ip": "$remote_addr",
+    "x-forwarded-for": "$proxy_add_x_forwarded_for",
+    "x-forwarded-proto": "$scheme",
+}
+_TEN_KHOA = "x-qlts-proxy-key"
+
+
+def _tien_render(text: str) -> str:
+    return text.replace('"${SOCKET_PROXY_KEY}"', _KHOA_RENDER)
+
+
+@_contextlib.contextmanager
+def _template_tam(text: str):
+    """Trỏ `TEMPLATE` của bộ phân tích sẵn có vào một tệp tạm chứa `text` ĐÃ tiền-render."""
+    with tempfile.TemporaryDirectory() as thu_muc:
+        p = Path(thu_muc) / "default.conf.template"
+        p.write_text(_tien_render(text), encoding="utf-8")
+        with _mock.patch.object(_bo_nginx, "TEMPLATE", p):
+            yield
+
+
+def _header_cap_dau(than: str) -> dict:
+    """`{tên thường: giá trị gọn}` của các `proxy_set_header` CẤP ĐẦU của một thân khối đã `_sach`."""
+    return {
+        m.group(1).lower(): " ".join(m.group(2).split())
+        for m in re.finditer(r"\bproxy_set_header\s+([^\s;]+)\s+([^;]*);", _bo_nginx._cap_dau(than))
+    }
+
+
+def _than_location_socket(text: str) -> str:
+    """Thân (đã `_sach`, tiền-render) của location mà THUẬT TOÁN CHỌN của nginx chọn cho `/socket.io/`."""
+    with _template_tam(text):
+        return _bo_nginx._location_chon("/socket.io/")[2]
+
+
+def _vi_pham_proxy_set_header(text: str) -> list:
+    """Hàm thuần của N-1 / N-1S: mỗi phần tử là MỘT khối vi phạm.
+
+    * Cấp server 443 có tên: phải khai đủ bốn header chuẩn + `X-QLTS-Proxy-Key ""`.
+    * MỌI khối ở MỌI độ sâu trong server ấy (location, location lồng, `if`) mà khai BẤT KỲ `proxy_set_header` (nginx: khi
+      đó KHÔNG kế thừa cấp trên): phải khai đủ bốn header với giá trị chuẩn, và `X-QLTS-Proxy-Key` = `""` — trừ đúng
+      location được chọn cho `/socket.io/`, nơi giá trị phải là khoá thật `"${SOCKET_PROXY_KEY}"`.
+    """
+    with _template_tam(text):
+        than_server, _ = _bo_nginx._https_locations()
+        than_socket = _bo_nginx._location_chon("/socket.io/")[2]
+        sach = _bo_nginx._sach(_bo_nginx._doc(_bo_nginx.TEMPLATE))
+    khoi = _bo_nginx._cac_khoi(sach)
+    server = [(b, e, d) for dau, b, e, d in khoi if dau == "server" and sach[b:e] == than_server]
+    assert len(server) == 1, "HẠ TẦNG: không định vị được server 443 có tên"
+    sb, se, sd = server[0]
+    vi_pham = []
+    mong_server = {**_HEADER_CHUAN, _TEN_KHOA: _GIA_XOA}
+    co = _header_cap_dau(than_server)
+    sai = sorted(k for k, v in mong_server.items() if co.get(k) != v)
+    if sai:
+        vi_pham.append("server: %s" % sai)
+    for dau, b, e, d in sorted(khoi, key=lambda k: k[1]):
+        if not (sb <= b < se and d > sd):
+            continue
+        co = _header_cap_dau(sach[b:e])
+        if not co:
+            continue
+        la_socket = d == sd + 1 and dau.startswith("location ") and sach[b:e] == than_socket
+        mong = {**_HEADER_CHUAN, _TEN_KHOA: _KHOA_RENDER if la_socket else _GIA_XOA}
+        sai = sorted(k for k, v in mong.items() if co.get(k) != v)
+        if sai:
+            vi_pham.append("%s: %s" % (dau, sai))
+    return vi_pham
+
+
+def test_n1_moi_khoi_tu_khai_proxy_set_header_du_nam_ten():
+    """N-1 (IP-3 / IP-11, template THẬT): không khối nào làm rơi bốn header chuẩn hay để lọt khoá client tự gửi."""
+    assert _vi_pham_proxy_set_header(_doc(_TEMPLATE_THAT)) == []
+
+
+def test_n1r_cap_server_dung_bon_header_chuan_va_dong_xoa_khoa():
+    """N-1R (mốc): cấp server 443 có tên khai đúng bốn header chuẩn + `X-QLTS-Proxy-Key ""` — mọi location KẾ THỪA khối
+    này không chuyển khoá client tự gửi."""
+    with _template_tam(_doc(_TEMPLATE_THAT)):
+        than_server, _ = _bo_nginx._https_locations()
+    co = _header_cap_dau(than_server)
+    mong = {**_HEADER_CHUAN, _TEN_KHOA: _GIA_XOA}
+    assert {k: co.get(k) for k in mong} == mong, co
+
+
+_DONG_CHUAN = [
+    "proxy_set_header Host $host;",
+    "proxy_set_header X-Real-IP $remote_addr;",
+    "proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;",
+    "proxy_set_header X-Forwarded-Proto $scheme;",
+]
+_DONG_XOA_KHOA = 'proxy_set_header X-QLTS-Proxy-Key "";'
+_DONG_KHOA_THAT = 'proxy_set_header X-QLTS-Proxy-Key "${SOCKET_PROXY_KEY}";'
+_DONG_CONNECTION = 'proxy_set_header Connection "";'
+
+
+def _mau_nginx(server=None, api=None, socket=None, socket_them=""):
+    """Mẫu nginx TỔNG HỢP (một server 443 có tên, ba location). Mặc định sạch."""
+    server = _DONG_CHUAN + [_DONG_XOA_KHOA] if server is None else server
+    api = [_DONG_CONNECTION] + _DONG_CHUAN + [_DONG_XOA_KHOA] if api is None else api
+    socket = _DONG_CHUAN + [_DONG_KHOA_THAT, "proxy_set_header Upgrade $http_upgrade;"] if socket is None else socket
+
+    def _dong(ds, thut):
+        return "".join(" " * thut + d + "\n" for d in ds)
+
+    return (
+        "server {\n    listen 443 ssl;\n    server_name qlts.example;\n" + _dong(server, 4)
+        + "    location / {\n        proxy_pass http://frontend;\n    }\n"
+        + "    location /api/ {\n        proxy_pass http://backend;\n" + _dong(api, 8) + "    }\n"
+        + "    location /socket.io/ {\n        proxy_pass http://backend;\n" + _dong(socket, 8) + socket_them + "    }\n"
+        + "}\n"
+    )
+
+
+_MAU_N1S = {
+    "i_location_thieu_mot_header": _mau_nginx(api=[_DONG_CONNECTION] + _DONG_CHUAN[1:] + [_DONG_XOA_KHOA]),
+    "ii_x_real_ip_lay_gia_tri_client": _mau_nginx(
+        api=[_DONG_CONNECTION, _DONG_CHUAN[0], "proxy_set_header X-Real-IP $http_x_real_ip;"] + _DONG_CHUAN[2:]
+        + [_DONG_XOA_KHOA]
+    ),
+    "iii_location_long_chi_khai_x_real_ip": _mau_nginx(
+        socket_them="        location /socket.io/x/ {\n            proxy_set_header X-Real-IP $http_x_real_ip;\n        }\n"
+    ),
+    "iv_if_long_chi_khai_x_real_ip": _mau_nginx(
+        socket_them='        if ($http_upgrade = "") {\n            proxy_set_header X-Real-IP $remote_addr;\n        }\n'
+    ),
+    "v_cap_server_thieu_mot_header": _mau_nginx(server=_DONG_CHUAN[:3] + [_DONG_XOA_KHOA]),
+    "vi_khoi_thieu_dong_xoa_khoa": _mau_nginx(api=[_DONG_CONNECTION] + _DONG_CHUAN),
+    "vii_khoa_lay_tu_header_client": _mau_nginx(
+        api=[_DONG_CONNECTION] + _DONG_CHUAN + ["proxy_set_header X-QLTS-Proxy-Key $http_x_qlts_proxy_key;"]
+    ),
+}
+
+
+def test_n1s_mau_sach_khong_vi_pham():
+    """N-1S đối chứng: mẫu tổng hợp sạch ⇒ 0 vi phạm (vi phạm ở các mẫu dưới là do CHỖ bị sửa, không do khung mẫu)."""
+    assert _vi_pham_proxy_set_header(_mau_nginx()) == []
+
+
+@pytest.mark.parametrize("ten_mau", sorted(_MAU_N1S))
+def test_n1s_moi_mau_xau_dung_mot_vi_pham(ten_mau):
+    """N-1S (guard tự thử): mỗi mẫu xấu cho ĐÚNG MỘT vi phạm — kể cả khối LỒNG (location trong location, `if`), thứ một
+    guard chỉ duyệt con trực tiếp của server bỏ sót."""
+    vi_pham = _vi_pham_proxy_set_header(_MAU_N1S[ten_mau])
+    assert len(vi_pham) == 1, vi_pham
+
+
+def test_n2a_location_socket_gui_dia_chi_do_nginx_do():
+    """N-2a: location được CHỌN cho `/socket.io/` khai `X-Real-IP $remote_addr` (địa chỉ nginx đo, ghi đè bản client gửi)."""
+    co = _header_cap_dau(_than_location_socket(_doc(_TEMPLATE_THAT)))
+    assert co.get("x-real-ip") == "$remote_addr", co
+
+
+def test_n2b_location_socket_dat_khoa_that_dung_nguyen_chu():
+    """N-2b: location được chọn cho `/socket.io/` đặt `X-QLTS-Proxy-Key "${SOCKET_PROXY_KEY}"` ĐÚNG nguyên chữ — không
+    `$http_x_qlts_proxy_key` (chuyển giá trị client), không giá trị khác."""
+    co = _header_cap_dau(_than_location_socket(_doc(_TEMPLATE_THAT)))
+    assert co.get(_TEN_KHOA) == _KHOA_RENDER, co
+
+
+def test_n4_khoa_that_xuat_hien_mot_lan_va_chi_o_location_socket():
+    """N-4: biến khoá xuất hiện ĐÚNG MỘT lần trong template (envsubst thay cả `$TEN` lẫn `${TEN}`) và nằm trong thân
+    location được chọn cho `/socket.io/` — khoá không đi tới route HTTP nào."""
+    tho = _doc(_TEMPLATE_THAT)
+    so_lan = len(re.findall(r"\$\{?SOCKET_PROXY_KEY\b", tho))
+    o_socket = _KHOA_RENDER in _bo_nginx._cap_dau(_than_location_socket(tho))
+    assert (so_lan, o_socket) == (1, True), (so_lan, o_socket)
+
+
+def test_n5_khoa_proxy_khong_lam_gay_parse_cua_dev(dv_nginx: dict):
+    """N-5: khai báo `SOCKET_PROXY_KEY` của service nginx không dùng `:?` (Compose nội suy toàn tệp trước khi lọc profile ⇒
+    `:?` làm gãy cả lệnh dev). Fail-closed thuộc guard entrypoint (N-6c) + preflight (IP-U7)."""
+    moi_truong = dv_nginx.get("environment") or {}
+    gia_tri = (
+        dict(m.split("=", 1) for m in moi_truong if "=" in m)
+        if isinstance(moi_truong, list)
+        else moi_truong
+    )
+    khai_bao = str(gia_tri.get("SOCKET_PROXY_KEY", ""))
+    assert ":?" not in khai_bao, khai_bao
+
+
+def _chay_guard_bien(tmp_path: Path, khoa, *, tham_chieu: bool = True) -> subprocess.CompletedProcess:
+    """Chạy guard `10-qlts-kiem-bien.sh` THẬT bằng `sh`, trên một thư mục template tạm (`NGINX_ENVSUBST_TEMPLATE_DIR`).
+    `tham_chieu` — template có dùng biến khoá (production) hay không (bootstrap). `LC_ALL=C`: dải `[0-9a-f]` theo byte, như
+    trong ảnh nginx alpine."""
+    sh = shutil.which("sh")
+    if sh is None:
+        pytest.fail("cần `sh` để chạy guard nginx THẬT — không đo được không phải đạt")
+    thu_muc = tmp_path / "templates"
+    thu_muc.mkdir(exist_ok=True)
+    noi_dung = (
+        'location /socket.io/ { proxy_set_header X-QLTS-Proxy-Key "${SOCKET_PROXY_KEY}"; }\n'
+        if tham_chieu else "server { listen 80; }\n"
+    )
+    (thu_muc / "default.conf.template").write_text(noi_dung, encoding="utf-8")
+    moi_truong = {
+        "PATH": os.environ.get("PATH", ""),
+        "LC_ALL": "C",
+        "DOMAIN": "qlts.example",
+        "NGINX_ADMISSION_FROZEN": "false",
+        "NGINX_ENVSUBST_TEMPLATE_DIR": str(thu_muc),
+    }
+    if khoa is not None:
+        moi_truong["SOCKET_PROXY_KEY"] = khoa
+    return subprocess.run(
+        [sh, str(_GUARD_BIEN)], env=moi_truong, capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=60,
+    )
+
+
+@pytest.mark.parametrize("kieu", ["chu_ngoai_hex", "hex_qua_ngan"])
+def test_n6b_guard_tu_choi_khong_in_gia_tri_hay_do_dai_khoa(tmp_path, kieu):
+    """N-6b (IP-14): guard từ chối khoá sai định dạng mà KHÔNG in giá trị, KHÔNG in độ dài (log container đi vào
+    `nginx-apply.sh` khi hỏng, rồi vào log Deploy công khai). Giá trị giả dễ nhận, sinh lúc chạy."""
+    gia = ("GIA-KHOA-N6B-" + _secrets.token_hex(6)) if kieu == "chu_ngoai_hex" else _secrets.token_hex(8)
+    kq = _chay_guard_bien(tmp_path, gia)
+    ra = kq.stdout + kq.stderr
+    assert (kq.returncode, "SOCKET_PROXY_KEY" in ra) == (1, True), "HẠ TẦNG: guard không từ chối đúng lý do (rc=%s)" % kq.returncode
+    assert (gia in ra, str(len(gia)) in ra) == (False, False), "guard in giá trị / độ dài khoá"
+
+
+@pytest.mark.parametrize("tham_chieu,rc_mong", [(True, 1), (False, 0)], ids=["template_dung_bien", "bootstrap_khong_dung"])
+def test_n6c_guard_khoa_rong_chi_chan_khi_template_dung_bien(tmp_path, tham_chieu, rc_mong):
+    """N-6c (IP-15, phương án A): khoá RỖNG + template có dùng biến ⇒ từ chối khởi động (rc 1); template không dùng
+    (container bootstrap) + khoá rỗng ⇒ đi tiếp (rc 0)."""
+    kq = _chay_guard_bien(tmp_path, "", tham_chieu=tham_chieu)
+    assert kq.returncode == rc_mong, kq.stderr[-600:]
+
+
+@pytest.mark.parametrize("nhan", [n for n in NHAN_KHOA_PROXY if n != "rong"])
+def test_k_eq_validator_python_va_guard_nginx_cung_mot_luat(tmp_path, nhan):
+    """K-EQ (IP-13, §7 — hai bản của một luật thì phải có test khoá bằng nhau): CÙNG một giá trị khác rỗng, validator
+    `Settings` nhận ⇔ guard nginx nhận. Lệch là backend nhận khoá mà nginx từ chối (hoặc ngược lại) một cách âm thầm."""
+    from pydantic import ValidationError
+
+    from app.config import Settings
+
+    gia_tri, _ = tra_khoa_proxy(nhan)
+    try:
+        Settings(APP_ENV="development", SOCKET_PROXY_KEY=gia_tri)
+        python_nhan = True
+    except ValidationError:
+        python_nhan = False
+    guard_nhan = _chay_guard_bien(tmp_path, gia_tri).returncode == 0
+    assert python_nhan == guard_nhan, (nhan, python_nhan, guard_nhan)
+
+
+#: N-7: tệp ĐƯỢC PHÉP chứa tên biến khoá (ngoài tài liệu `*.md` và mọi thư mục `tests*`). `socket_manager.py` có mặt vì
+#: nó đọc `settings.SOCKET_PROXY_KEY` để truyền vào `get_socket_client_ip` (kế hoạch liệt `client_ip.py` "nếu cần").
+_N7_TEP_CHO_PHEP = {
+    "docker-compose.yml",
+    "nginx/templates/default.conf.template",
+    "nginx/docker-entrypoint.d/10-qlts-kiem-bien.sh",
+    ".env.production.example",
+    "Backend_FastAPI/app/config.py",
+    "Backend_FastAPI/app/core/client_ip.py",
+    "Backend_FastAPI/app/socket_manager.py",
+    "Backend_FastAPI/scripts/preflight_config.py",
+}
+
+
+def _n7_duoc_phep(duong: str) -> bool:
+    if duong in _N7_TEP_CHO_PHEP or duong.endswith(".md"):
+        return True
+    return any(phan.startswith("tests") for phan in duong.split("/")[:-1])
+
+
+def test_n7_ten_bien_khoa_chi_o_tep_cho_phep():
+    """N-7 (IP-14, tĩnh): tên `SOCKET_PROXY_KEY` chỉ ở danh sách cho phép — nên 0 lần trong `scripts/` và
+    `.github/workflows/` (script deploy / workflow công khai là nơi một dòng `log`/`echo` thêm khoá đi thẳng ra log)."""
+    goc = _tim_goc()
+    kq = subprocess.run(["git", "ls-files", "-z"], cwd=str(goc), capture_output=True, timeout=60)
+    assert kq.returncode == 0, "HẠ TẦNG: git ls-files hỏng (rc=%s)" % kq.returncode
+    tep = [t for t in kq.stdout.decode("utf-8", "replace").split("\0") if t]
+    assert len(tep) > 100, "HẠ TẦNG: git ls-files trả quá ít tệp (%d)" % len(tep)
+    sai = []
+    for t in tep:
+        if _n7_duoc_phep(t):
+            continue
+        p = goc / t
+        if p.is_file() and b"SOCKET_PROXY_KEY" in p.read_bytes():
+            sai.append(t)
+    assert sai == [], sai
+
+
+def test_n7_guard_nginx_khong_in_gia_tri_khoa():
+    """N-7 (IP-14, tĩnh): trong guard nginx, không lệnh `loi` / `echo` / `printf` nào (gộp dòng tiếp nối `\\`) mở rộng
+    giá trị `$SOCKET_PROXY_KEY` / `${SOCKET_PROXY_KEY…}`. Ngoại lệ có tên: `${#SOCKET_PROXY_KEY}` (độ dài, chỉ để SO)."""
+    dong_logic, dem = [], ""
+    for d in _doc(_GUARD_BIEN).splitlines():
+        d = d.split("#", 1)[0] if d.lstrip().startswith("#") else d
+        if d.rstrip().endswith("\\"):
+            dem += d.rstrip()[:-1] + " "
+            continue
+        dong_logic.append(dem + d)
+        dem = ""
+    sai = [
+        " ".join(d.split()) for d in dong_logic
+        if re.search(r"(^|[\s;|&(])(loi|echo|printf)\b", d)
+        and re.search(r"\$SOCKET_PROXY_KEY\b|\$\{SOCKET_PROXY_KEY", d)
+    ]
+    assert sai == [], sai

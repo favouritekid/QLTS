@@ -49,6 +49,10 @@ x-nginx-env: &nginx-env
   # lấy một bậc leo thang đặc quyền. Fail-closed đặt ở guard entrypoint.
   DOMAIN: ${DOMAIN:-}
   NGINX_ADMISSION_FROZEN: ${NGINX_ADMISSION_FROZEN:-false}
+  # S-IP (owner W3 16-12-2026): khoá nginx–máy chủ, render vào `location /socket.io/`. KHÔNG `:?` (cùng lý do
+  # DOMAIN). Rỗng ⇒ guard `10-qlts-kiem-bien.sh` từ chối khởi động container dùng template production; bootstrap
+  # không dùng biến này nên không bị chặn. Backend đọc cùng biến qua `env_file`.
+  SOCKET_PROXY_KEY: ${SOCKET_PROXY_KEY:-}
 
 x-nginx-base: &nginx-base
   restart: unless-stopped
