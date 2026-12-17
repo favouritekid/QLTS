@@ -2227,7 +2227,8 @@ def test_k4_preflight_app_env_sai_khong_in_gia_tri(capsys, monkeypatch) -> None:
     """K4: thất bại vì ``APP_ENV`` chỉ nói "thiếu / khác production" — KHÔNG in giá trị đọc được, kể cả MỘT ĐOẠN (log
     Deploy của kho PUBLIC; dòng ``APP_ENV=`` đặt sai có thể chứa bất cứ thứ gì). Giá trị giả SINH lúc chạy từ bảng chữ
     ``QZXJWVK`` — chữ cố định của preflight không có hai chữ nào trong bảng ấy đứng liền nhau ⇒ soi mọi đoạn 3 ký tự mà
-    không đỏ oan. (Giới hạn: ``app/config.py`` tự in ``APP_ENV`` lúc nạp — ngoài ``main()``, có từ trước gói.)"""
+    không đỏ oan. (Giới hạn của ca này: chỉ ``main()`` với ``settings`` giả — KHÔNG đi qua ``app/config.py`` lúc nạp. Phần
+    ấy và biến thể "in độ dài thay giá trị" do các ca ``test_l2_…`` bên dưới khoá, qua ĐƯỜNG THẬT.)"""
     import secrets
 
     gia = "".join(secrets.choice("QZXJWVK") for _ in range(24))
@@ -2246,6 +2247,179 @@ def test_k4_preflight_khoa_rong_van_bao_khi_app_env_sai(capsys, monkeypatch) -> 
     do khoá phân biệt; vì vậy ca này khẳng định dòng ấy, không khẳng định mã thoát."""
     rc, _, err = _main_trong_tien_trinh(monkeypatch, capsys, "development", "")
     assert _MOC_K4_KHOA in err, (rc, err[-600:])
+
+
+# =============================================================================
+# L2 — ĐẦU RA CỦA CẢ LỆNH preflight không phụ thuộc giá trị APP_ENV lạ (Codex rà lượt 2 L1 / L2 / L4; owner chốt Q1 17-12-2026)
+# =============================================================================
+# Lượt 1 chỉ khoá "LÝ DO LỖI của ``preflight_config.py`` không in giá trị" (``main()`` + ``settings`` giả). Codex lượt 2: CẢ LỆNH
+# còn in giá trị lúc nạp ``app/config.py`` (dòng ``Determining env file …`` trải nhiều dòng, và ``Settings loaded successfully.
+# APP_ENV=…``) — vào log Deploy của kho PUBLIC; và một biến thể kín hơn — in ``len(APP_ENV)`` thay giá trị — vẫn qua phép dò
+# đoạn 3 ký tự. Luật nay: giá trị thuộc {production, development, test} thì in nguyên; giá trị lạ ⇒ MỘT chuỗi cố định
+# (``app.config.app_env_for_log``).
+#
+# Ba ca đường THẬT dưới đây chạy ``python -m scripts.preflight_config`` (tiến trình con; nền ``_env_production_hop_le()``, CHỈ
+# thay ``APP_ENV``), mỗi ca MỘT bất biến. KHÔNG chuẩn hoá đầu ra: chuỗi import (``app``, ``app.core.log_redaction``,
+# ``app.utils.redact``, ``app.config``) không in giờ / pid — chỉ chữ cố định và đường dẫn ``.env`` (cùng cwd ⇒ cùng chuỗi giữa
+# hai lượt). Nếu CI cho thấy phần đầu ra đổi giữa hai lượt MÀ KHÔNG do giá trị ⇒ chuẩn hoá ĐÚNG phần ấy, ghi lý do, đừng nới.
+
+
+def _chay_preflight_that_voi_app_env(nen: dict, app_env: str):
+    """Đường THẬT với MỘT giá trị ``APP_ENV`` — ``nen`` dựng MỘT lần, các lượt so sánh chỉ khác đúng giá trị này."""
+    return _chay_preflight("-m", "scripts.preflight_config", them_env={**nen, "APP_ENV": app_env})
+
+
+def test_l2_preflight_that_dau_ra_giong_het_nhau_voi_hai_app_env_la_khac_do_dai() -> None:
+    """L2 (a) — hai giá trị ``APP_ENV`` lạ SINH lúc chạy (``secrets``), KHÁC độ dài (10 và 22 ký tự), khoá hợp lệ ⇒ cả hai mã
+    thoát ≠ 0 VÀ stdout + stderr GIỐNG HỆT nhau. Bắt cả lộ GIÁ TRỊ lẫn lộ ĐỘ DÀI, ở cả ``config.py`` lẫn ``preflight_config.py``
+    — phép dò đoạn 3 ký tự không thấy biến thể "in ``len(APP_ENV)``" (Codex lượt 2 L2)."""
+    import secrets
+
+    nen = _env_production_hop_le()
+    ngan = _chay_preflight_that_voi_app_env(nen, secrets.token_hex(5))
+    dai = _chay_preflight_that_voi_app_env(nen, secrets.token_hex(11))
+    assert (ngan.returncode != 0, dai.returncode != 0) == (True, True), (
+        "TIỀN ĐỀ: APP_ENV lạ mà preflight vẫn ĐẠT\n"
+        f"rc={ngan.returncode}/{dai.returncode}\nstderr(ngắn):\n{ngan.stderr[-800:]}\nstderr(dài):\n{dai.stderr[-800:]}"
+    )
+    assert (ngan.stdout, ngan.stderr) == (dai.stdout, dai.stderr), (
+        "đầu ra PHỤ THUỘC giá trị APP_ENV lạ (giá trị hoặc độ dài lọt vào log Deploy)\n"
+        f"--- stdout(ngắn) ---\n{ngan.stdout[-1200:]}\n--- stdout(dài) ---\n{dai.stdout[-1200:]}\n"
+        f"--- stderr(ngắn) ---\n{ngan.stderr[-1200:]}\n--- stderr(dài) ---\n{dai.stderr[-1200:]}"
+    )
+
+
+def test_l2_preflight_that_dau_ra_khong_chua_doan_3_ky_tu_cua_app_env_la() -> None:
+    """L2 (b) — đầu ra của MỘT lượt đường thật với ``APP_ENV`` lạ không chứa đoạn 3 ký tự nào của giá trị (giữ đúng kiểu dò của
+    ``test_k4_preflight_app_env_sai_khong_in_gia_tri``, nhưng qua TOÀN BỘ lệnh chứ không riêng ``main()``). Giá trị giả SINH lúc
+    chạy từ bảng chữ ``QZXJWVK`` — chữ cố định của đầu ra (config.py + preflight + đường dẫn ``.env``) không có hai chữ nào
+    trong bảng ấy đứng liền nhau ⇒ soi mọi đoạn 3 ký tự không đỏ oan."""
+    import secrets
+
+    gia = "".join(secrets.choice("QZXJWVK") for _ in range(24))
+    ket = _chay_preflight_that_voi_app_env(_env_production_hop_le(), gia)
+    assert ket.returncode != 0, f"TIỀN ĐỀ: APP_ENV lạ mà preflight vẫn ĐẠT (rc={ket.returncode})"
+    ca_hai = ket.stdout + ket.stderr
+    lo = {gia[i:i + 3] for i in range(len(gia) - 2)} & {ca_hai[i:i + 3] for i in range(len(ca_hai) - 2)}
+    assert not lo, f"giá trị APP_ENV lọt vào đầu ra của lệnh ({len(lo)} đoạn 3 ký tự trùng)\n{ca_hai[-1500:]}"
+
+
+def test_l2_preflight_that_giu_gia_tri_chuan_o_hai_dong_config() -> None:
+    """L2 (c) — ĐỐI CHỨNG DƯƠNG: ``APP_ENV=production`` + khoá hợp lệ ⇒ mã 0 và ``config.py`` VẪN in giá trị chuẩn ở cả hai dòng
+    (``Determining env file …`` và ``Settings loaded successfully. APP_ENV=…``). Thiếu ca này thì mọi ca "không rò" của L2 xanh
+    oan được bằng một hàm nuốt luôn cả giá trị chuẩn (log Deploy mất dấu vết chế độ đang chạy)."""
+    ket = _chay_preflight("-m", "scripts.preflight_config", them_env=_env_production_hop_le())
+    assert ket.returncode == 0, (
+        "TIỀN ĐỀ: cấu hình production hợp lệ mà preflight đỏ\n"
+        f"stdout:\n{ket.stdout[-1200:]}\nstderr:\n{ket.stderr[-1200:]}"
+    )
+    dong = ket.stdout.splitlines()
+    co = (
+        "INFO [config.py]: Determining env file based on APP_ENV_FOR_CONFIG = production" in dong,
+        "INFO [config.py]: Settings loaded successfully. APP_ENV=production" in dong,
+    )
+    assert co == (True, True), f"config.py nuốt giá trị chuẩn: {co}\n{ket.stdout[-1200:]}"
+
+
+@pytest.mark.parametrize("gia_tri", ["production", "development", "test"])
+def test_l2_app_env_for_log_giu_nguyen_gia_tri_chuan(gia_tri) -> None:
+    """``app_env_for_log``: giá trị thuộc tập chuẩn ⇒ trả đúng giá trị (cả ba giá trị — ca đường thật chỉ chạy ``production``)."""
+    from app.config import app_env_for_log
+
+    assert app_env_for_log(gia_tri) == gia_tri
+
+
+@pytest.mark.parametrize(
+    "gia_tri",
+    ["Production", "production ", " test", "", "staging", None],
+    ids=["viet_hoa", "dau_cach_cuoi", "dau_cach_dau", "rong", "gia_tri_la", "khong_phai_chuoi"],
+)
+def test_l2_app_env_for_log_gia_tri_la_ra_chuoi_co_dinh(gia_tri) -> None:
+    """``app_env_for_log``: ngoài tập chuẩn (khớp NGUYÊN chuỗi, phân biệt hoa thường, không ``strip``) ⇒ ĐÚNG hằng
+    ``APP_ENV_LA_THAY_THE`` — không có gì phụ thuộc giá trị (độ dài, ký tự đầu / cuối, băm)."""
+    from app.config import APP_ENV_LA_THAY_THE, app_env_for_log
+
+    assert app_env_for_log(gia_tri) == APP_ENV_LA_THAY_THE
+
+
+# --- Khoá tĩnh: lệnh in / log trong app/ + preflight KHÔNG nhận APP_ENV thô ---------------------------------------------------
+# Ca ``app/main.py`` log khởi động không dựng lifespan được (cần CSDL / Redis / Casbin) ⇒ khoá bằng AST, KHÔNG theo dòng:
+# ``config.py:13-15`` là lệnh ``print`` TRẢI NHIỀU DÒNG nên ``grep`` theo dòng không thấy. Giới hạn (nói thật): chỉ bắt đối số
+# TRỰC TIẾP chứa ``.APP_ENV`` / ``APP_ENV_FOR_CONFIG`` / ``environment`` / chuỗi ``"APP_ENV"``; gán ra biến trung gian rồi in
+# thì khoá không theo dấu.
+
+_LENH_LOG_THUOC_TINH = frozenset({"debug", "info", "warning", "warn", "error", "critical", "exception", "log", "fatal", "msg"})
+_TEN_APP_ENV_THO = frozenset({"APP_ENV_FOR_CONFIG", "environment"})
+
+
+def _nhac_app_env_tho(nut: ast.AST) -> bool:
+    """Cây con ``nut`` có nhắc ``APP_ENV`` THÔ không — cây con của lời gọi ``app_env_for_log(...)`` được bỏ qua."""
+    if isinstance(nut, ast.Call):
+        ham = nut.func
+        if (ham.id if isinstance(ham, ast.Name) else getattr(ham, "attr", None)) == "app_env_for_log":
+            return False
+    if isinstance(nut, ast.Attribute) and nut.attr == "APP_ENV":
+        return True
+    if isinstance(nut, ast.Name) and nut.id in _TEN_APP_ENV_THO:
+        return True
+    if isinstance(nut, ast.Constant) and nut.value == "APP_ENV":
+        return True
+    return any(_nhac_app_env_tho(con) for con in ast.iter_child_nodes(nut))
+
+
+def _lenh_in_hay_log_nhan_app_env_tho(ma_nguon: str) -> list[int]:
+    """Số dòng ĐẦU của mọi lệnh ``print(...)`` / ``<log>.info|warning|…(...)`` có một đối số (vị trí hoặc từ khoá) nhắc
+    ``APP_ENV`` thô. Lệnh trải nhiều dòng tính ở dòng mở."""
+    dong = []
+    for nut in ast.walk(ast.parse(ma_nguon)):
+        if not isinstance(nut, ast.Call):
+            continue
+        ham = nut.func
+        la_lenh = (isinstance(ham, ast.Name) and ham.id == "print") or (
+            isinstance(ham, ast.Attribute) and ham.attr in _LENH_LOG_THUOC_TINH
+        )
+        if la_lenh and any(_nhac_app_env_tho(d) for d in [*nut.args, *(k.value for k in nut.keywords)]):
+            dong.append(nut.lineno)
+    return sorted(dong)
+
+
+def test_l2_khong_lenh_in_hay_log_nao_nhan_app_env_tho() -> None:
+    """Mọi lệnh in / log trong ``app/`` và ``scripts/preflight_config.py`` đưa ``APP_ENV`` qua ``app_env_for_log`` (``config.py``
+    ×2, ``main.py`` ×3, ``sentry_init.py``, preflight). Script dev / seed / smoke ngoài ``app/`` không chạy trên đường deploy —
+    ngoài phạm vi. Khoá bắt cả ``main.py`` log khởi động (không dựng lifespan được) lẫn lệnh ``print`` trải nhiều dòng."""
+    goc = _tim_goc() / "Backend_FastAPI"
+    tep = sorted((goc / "app").rglob("*.py")) + [goc / "scripts" / "preflight_config.py"]
+    quet = {p.relative_to(goc).as_posix() for p in tep}
+    assert {"app/config.py", "app/main.py", "app/core/sentry_init.py", "scripts/preflight_config.py"} <= quet, (
+        "khoá tĩnh không nhìn thấy tệp nó canh: " + str(sorted(quet)[:5])
+    )
+    thay = [
+        f"{p.relative_to(goc).as_posix()}:{d}"
+        for p in tep
+        for d in _lenh_in_hay_log_nhan_app_env_tho(p.read_text(encoding="utf-8"))
+    ]
+    assert not thay, (
+        "lệnh in / log nhận APP_ENV THÔ — giá trị lạ vào log Deploy / docker logs; bọc bằng app.config.app_env_for_log: "
+        f"{thay}"
+    )
+
+
+@pytest.mark.parametrize(
+    "ma_nguon, dong_mong_doi",
+    [
+        ('print(\n    f"INFO: {APP_ENV_FOR_CONFIG}"\n)  # log\n', [1]),
+        ('log.info("start", environment=settings.APP_ENV)\n', [1]),
+        ('print("so %s" % (os.getenv("APP_ENV"),))\n', [1]),
+        ('print(f"INFO: {app_env_for_log(settings.APP_ENV)}")\n', []),
+        ('x = settings.APP_ENV == "production"\nlog.info("ok")\n', []),
+    ],
+    ids=["print_nhieu_dong_tho", "log_tu_khoa_tho", "print_getenv_tho", "da_boc_ham", "doc_app_env_khong_in"],
+)
+def test_l2_khoa_tinh_app_env_tho_bat_dung_lenh(ma_nguon, dong_mong_doi) -> None:
+    """ĐỐI CHỨNG của khoá tĩnh (không để nó xanh vì mù): bắt lệnh ``print`` TRẢI NHIỀU DÒNG (``config.py:13-15``), log nhận
+    ``APP_ENV`` bằng từ khoá, ``getenv("APP_ENV")`` thô; KHÔNG bắt lệnh đã bọc ``app_env_for_log`` và KHÔNG bắt việc chỉ ĐỌC
+    ``APP_ENV`` để so sánh."""
+    assert _lenh_in_hay_log_nhan_app_env_tho(ma_nguon) == dong_mong_doi
 
 
 # =============================================================================
