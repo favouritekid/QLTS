@@ -11,6 +11,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { http, HttpResponse } from "msw"
 
+import { organizationKeys } from "@/hooks/useOrganization"
 import { server } from "@/test/mocks/server"
 
 import { API, renderWithClient } from "../test-helpers"
@@ -40,6 +41,13 @@ const DON_VI = [
   { id: 3, name: "Khoa Giả Ba", type: "faculty", parent_id: null, is_active: true },
   { id: 4, name: "Khoa Giả Bốn", type: "faculty", parent_id: null, is_active: true },
 ]
+
+// Cây đơn vị cho các ca "danh sách đổi sau khi đã chọn": gốc 12 + con 14.
+const PHONG_14 = { id: 14, name: "Phòng Tuyển sinh Giả", type: "department", parent_id: 12, is_active: true, children: [] }
+const NHAN_PHONG_14 = "Trường Giả › Phòng Tuyển sinh Giả"
+function cayGoc12(con: unknown[]) {
+  return [{ id: 12, name: "Trường Giả", type: "school", parent_id: null, is_active: true, children: con }]
+}
 
 let thanTao: unknown[] = []
 let thanThuHoi: unknown[] = []
@@ -156,6 +164,99 @@ describe("CrossReviewGrantsClient", () => {
       expires_at: "2026-12-24T17:00:00+07:00",
       reason: "đơn vị 14 cần người duyệt",
     })
+  })
+
+  // Máy chủ chỉ kiểm đơn vị TỒN TẠI, không kiểm `is_active` ⇒ giao diện không được gửi mã đã mất khỏi danh sách đang hiện.
+  // Một ca chỉ đổi MỘT thứ: danh sách đơn vị do máy chủ trả (sau khi mọi ô khác đã đủ và nút đã mở).
+  // Biến thể phá: `unitId` chỉ kiểm chuỗi là số dương (không kiểm mã còn trong `unitOptions`) ⇒ nút vẫn mở ⇒ ĐỎ ở `toBeDisabled`.
+  it.each<[string, unknown[]]>([
+    ["đơn vị 14 vắng khỏi cây", []],
+    ["đơn vị 14 còn trong cây nhưng is_active = false", [{ ...PHONG_14, is_active: false }]],
+  ])("danh sách đơn vị đổi SAU khi đã chọn (%s) ⇒ ô về trống, nút Cấp khoá, KHÔNG gửi POST", async (_ten, conSau) => {
+    let cay = cayGoc12([PHONG_14])
+    server.use(
+      http.get(`${API}/api/organization-units`, () => HttpResponse.json(cay)),
+      http.get(`${C}/grants`, () => HttpResponse.json([])),
+      http.post(`${C}/grants`, async ({ request }) => {
+        thanTao.push(await request.json())
+        return HttpResponse.json({ ...QUYEN, unit_id: 14 }, { status: 201 })
+      }),
+    )
+    const u = userEvent.setup()
+    const { queryClient } = renderWithClient(<CrossReviewGrantsClient />)
+    const form = await screen.findByTestId("cap-quyen-cheo")
+    const chonNguoi = within(form).getByLabelText("Cán bộ được cấp")
+    await waitFor(() => expect(within(chonNguoi).getByRole("option", { name: "Cán Bộ Chín (canbo9)" })).toBeInTheDocument())
+    await u.selectOptions(chonNguoi, "9")
+    const chonDonVi = within(form).getByLabelText("Đơn vị được duyệt chéo")
+    await waitFor(() => expect(within(chonDonVi).getByRole("option", { name: NHAN_PHONG_14 })).toBeInTheDocument())
+    await u.selectOptions(chonDonVi, "14")
+    fireEvent.change(within(form).getByLabelText(/Hết hạn/), { target: { value: "2026-12-24T17:00" } })
+    await u.type(within(form).getByLabelText(/Lý do cấp/), "đơn vị 14 cần người duyệt")
+    // Điều kiện của ca: TRƯỚC khi danh sách đổi, mọi ô đủ ⇒ nút mở và ô đang hiện đơn vị 14.
+    const nut = within(form).getByRole("button", { name: "Cấp quyền" })
+    await waitFor(() => expect(nut).toBeEnabled())
+    expect(chonDonVi).toHaveValue("14")
+
+    cay = cayGoc12(conSau)
+    await queryClient.invalidateQueries({ queryKey: organizationKeys.lists() })
+    await waitFor(() => expect(within(chonDonVi).queryByRole("option", { name: NHAN_PHONG_14 })).toBeNull())
+    // Danh sách đã tải lại THẬT (đơn vị gốc vẫn còn) chứ không phải đang trống vì tải.
+    expect(within(chonDonVi).getByRole("option", { name: "Trường Giả" })).toHaveAttribute("value", "12")
+    expect(chonDonVi).toHaveValue("")
+    expect(nut).toBeDisabled()
+    fireEvent.click(nut)
+    await new Promise((xong) => setTimeout(xong, 100))
+    expect(thanTao).toEqual([])
+  })
+
+  // Khuôn anh em của ca trên cho ô cán bộ: danh sách cán bộ đổi theo ô tìm kiếm; cán bộ đã chọn không còn trong kết quả mới.
+  // Biến thể phá: `granteeId` chỉ kiểm chuỗi là số dương (không kiểm mã còn trong `userOptions`) ⇒ nút vẫn mở ⇒ ĐỎ ở `toBeDisabled`.
+  it("ô tìm cán bộ đổi SAU khi đã chọn: kết quả mới không còn cán bộ đã chọn ⇒ ô về trống, nút Cấp khoá, KHÔNG gửi POST", async () => {
+    server.use(
+      http.get(`${API}/api/admin/users`, ({ request }) => {
+        const tim = new URL(request.url).searchParams.get("search") ?? ""
+        timNguoi.push(tim)
+        const ketQua = tim === "canbo12" ? [NGUOI[1]] : NGUOI
+        return HttpResponse.json({ total_count: ketQua.length, users: ketQua })
+      }),
+      http.get(`${C}/grants`, () => HttpResponse.json([])),
+      http.post(`${C}/grants`, async ({ request }) => {
+        thanTao.push(await request.json())
+        return HttpResponse.json({ ...QUYEN, grantee_user_id: 9 }, { status: 201 })
+      }),
+    )
+    const u = userEvent.setup()
+    renderWithClient(<CrossReviewGrantsClient />)
+    const form = await screen.findByTestId("cap-quyen-cheo")
+    const chonNguoi = within(form).getByLabelText("Cán bộ được cấp")
+    await waitFor(() => expect(within(chonNguoi).getByRole("option", { name: "Cán Bộ Chín (canbo9)" })).toBeInTheDocument())
+    await u.selectOptions(chonNguoi, "9")
+    const chonDonVi = within(form).getByLabelText("Đơn vị được duyệt chéo")
+    await waitFor(() => expect(within(chonDonVi).getByRole("option", { name: "Khoa Giả Ba" })).toBeInTheDocument())
+    await u.selectOptions(chonDonVi, "3")
+    fireEvent.change(within(form).getByLabelText(/Hết hạn/), { target: { value: "2026-12-24T17:00" } })
+    await u.type(within(form).getByLabelText(/Lý do cấp/), "đơn vị 3 thiếu người")
+    // Điều kiện của ca: TRƯỚC khi gõ tìm, mọi ô đủ ⇒ nút mở và ô đang hiện cán bộ 9.
+    const nut = within(form).getByRole("button", { name: "Cấp quyền" })
+    await waitFor(() => expect(nut).toBeEnabled())
+    expect(chonNguoi).toHaveValue("9")
+
+    await u.type(within(form).getByLabelText("Tìm cán bộ theo tên hoặc tên đăng nhập"), "canbo12")
+    // Chỉ khi kết quả của lần tìm mới ĐÃ về: cả ba điều kiện cùng đúng (trước khi tìm còn cán bộ 9; đang tải thì không có cán bộ 12).
+    await waitFor(
+      () => {
+        expect(timNguoi).toContain("canbo12")
+        expect(within(chonNguoi).queryByRole("option", { name: "Cán Bộ Chín (canbo9)" })).toBeNull()
+        expect(within(chonNguoi).getByRole("option", { name: "canbo12" })).toBeInTheDocument()
+      },
+      { timeout: 3000 },
+    )
+    expect(chonNguoi).toHaveValue("")
+    expect(nut).toBeDisabled()
+    fireEvent.click(nut)
+    await new Promise((xong) => setTimeout(xong, 100))
+    expect(thanTao).toEqual([])
   })
 
   it("thu hồi cần lý do; gửi {reason}", async () => {

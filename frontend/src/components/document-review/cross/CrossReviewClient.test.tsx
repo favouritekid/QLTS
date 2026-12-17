@@ -15,7 +15,7 @@ import { http, HttpResponse } from "msw"
 import { crossReviewKeys } from "@/hooks/document-review/useCrossReview"
 import { server } from "@/test/mocks/server"
 
-import { API, renderWithClient } from "../test-helpers"
+import { API, B1, renderWithClient } from "../test-helpers"
 import { CrossReviewClient } from "./CrossReviewClient"
 
 const C = `${API}/api/admissions/cross-review`
@@ -47,6 +47,7 @@ let soQueue = 0
 let trangHoi: Record<string, string>[] = []
 let thanVerify: unknown[] = []
 let thanReject: unknown[] = []
+let thanXemTruoc: unknown[] = []
 
 function hangDoi(items: unknown[]) {
   server.use(
@@ -65,6 +66,7 @@ beforeEach(() => {
   trangHoi = []
   thanVerify = []
   thanReject = []
+  thanXemTruoc = []
   server.use(
     http.post(`${C}/verify`, async ({ request }) => {
       thanVerify.push(await request.json())
@@ -177,6 +179,69 @@ describe("CrossReviewClient", () => {
     renderWithClient(<CrossReviewClient />)
     expect(await screen.findByRole("button", { name: /Duyệt lô theo quyền #22/ })).toHaveTextContent("2 hồ sơ")
     expect(screen.queryByRole("button", { name: /Duyệt lô theo quyền #11/ })).toBeNull()
+  })
+
+  // Nút lô gom ĐÚNG hồ sơ của quyền duyệt ấy trong trang đang hiện: hai quyền duyệt (5, 7) trên cùng trang; hồ sơ 101 có hai giấy
+  // (phải ra MỘT hồ sơ); hồ sơ 104 chỉ có quyền từ chối (không vào lô nào); tổng 120 giấy nên còn trang khác không liên quan.
+  // So thân xem trước như TẬP (sắp thứ tự, không trùng). Biến thể phá: `byVerifyGrant.get(bulkGrant)` thành mọi hồ sơ trên trang
+  // ⇒ thân có cả hồ sơ của quyền kia (và 104) ⇒ ĐỎ ở so tập hồ sơ; hoặc lấy nhầm quyền ⇒ ĐỎ ở cả `grant_id` lẫn tập hồ sơ.
+  it.each<[number, number[]]>([
+    [5, [101, 102]],
+    [7, [103]],
+  ])("duyệt lô theo quyền #%i ⇒ thân xem trước chứa ĐÚNG tập hồ sơ của quyền ấy trên trang hiện tại", async (quyen, hoSo) => {
+    const nhomQuyen = (verify: number | null, reject: number | null) => ({ verify, reject })
+    server.use(
+      http.get(`${C}/eligibility`, () =>
+        HttpResponse.json({
+          eligible: true,
+          grants: [
+            { grant_id: 5, unit_id: 3, allow_verify: true, allow_reject: false, expires_at: "2026-11-30T10:00:00Z" },
+            { grant_id: 7, unit_id: 4, allow_verify: true, allow_reject: true, expires_at: "2026-11-30T10:00:00Z" },
+          ],
+        }),
+      ),
+      http.get(`${C}/queue`, () =>
+        HttpResponse.json({
+          items: [
+            muc({ profile_id: 101, document_row_id: 1011, grant_id_by_action: nhomQuyen(5, null) }),
+            muc({ profile_id: 101, document_row_id: 1012, document_type_code: "hoc_ba_thpt", grant_id_by_action: nhomQuyen(5, null) }),
+            muc({ profile_id: 102, document_row_id: 1021, grant_id_by_action: nhomQuyen(5, null) }),
+            muc({ profile_id: 103, document_row_id: 1031, grant_id_by_action: nhomQuyen(7, 7) }),
+            muc({ profile_id: 104, document_row_id: 1041, grant_id_by_action: nhomQuyen(null, 7) }),
+          ],
+          page: 1,
+          page_size: 50,
+          total_count: 120,
+        }),
+      ),
+      http.get(`${C}/bulk-verify`, () => HttpResponse.json({ items: [], next_cursor: null, can_view_all: false })),
+      http.post(`${C}/bulk-verify/preview`, async ({ request }) => {
+        thanXemTruoc.push(await request.json())
+        return HttpResponse.json(
+          {
+            batch_id: B1,
+            expires_at: "2026-11-17T08:30:00Z",
+            counts: { profiles: hoSo.length, documents: 1, required: 1, optional: 0 },
+            items: [{ profile_id: hoSo[0], document_row_id: 1011, document_type_code: "cccd", expected_row_version: 4, is_mandatory: true }],
+            excluded: [],
+          },
+          { status: 201 },
+        )
+      }),
+    )
+    const u = userEvent.setup()
+    renderWithClient(<CrossReviewClient />)
+    const nutLo = await screen.findByRole("button", { name: new RegExp(`Duyệt lô theo quyền #${quyen} `) })
+    expect(nutLo).toHaveTextContent(`${hoSo.length} hồ sơ`)
+    await u.click(nutLo)
+    const hop = await screen.findByRole("dialog")
+    await u.click(within(hop).getByRole("button", { name: "Xem trước" }))
+    await within(hop).findByTestId("lo-xem-truoc")
+    expect(thanXemTruoc).toHaveLength(1)
+    const than = thanXemTruoc[0] as { profile_ids: number[]; grant_id: number; include_optional: boolean }
+    expect(than.grant_id).toBe(quyen)
+    expect(than.include_optional).toBe(false)
+    expect([...than.profile_ids].sort((a, b) => a - b)).toEqual(hoSo)
   })
 
   // Codex L2 lượt 2 SỬA 1: truy vấn quyền chỉ bật SAU cổng hydrate ⇒ trước đó CHƯA có câu trả lời. Nhánh chờ phải theo "chưa có

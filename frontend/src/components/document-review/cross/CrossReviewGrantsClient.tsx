@@ -75,6 +75,17 @@ function positiveInt(v: string): number | null {
   return Number.isSafeInteger(n) && n > 0 ? n : null
 }
 
+/**
+ * MỘT nguồn cho "lựa chọn hợp lệ" của ô chọn: mã đã chọn CÒN trong danh sách đang hiện ⇒ mã đó, ngược lại `null`.
+ * Danh sách đổi sau khi chọn (tải lại, đơn vị ngừng hoạt động, ô tìm cán bộ gõ chữ mới) thì mã cũ không còn được gửi đi và
+ * ô hiện lại dòng trống — thứ hiện trên màn hình luôn bằng thứ được gửi. Máy chủ không kiểm `is_active` của đơn vị
+ * nên giao diện không được để mã cũ lọt qua.
+ */
+function selectedIdIn(value: string, options: readonly { id: number }[]): number | null {
+  const id = positiveInt(value)
+  return id !== null && options.some((o) => o.id === id) ? id : null
+}
+
 function CreateGrantForm() {
   const baseId = useId()
   const [grantee, setGrantee] = useState("")
@@ -98,8 +109,11 @@ function CreateGrantForm() {
   // `units.data` chỉ là mảng đơn vị GỐC (đơn vị con nằm trong `children`); quyền khớp đúng mã đơn vị ⇒ phải phẳng hoá cây.
   const unitOptions = useMemo(() => flattenUnitOptions(units.data), [units.data])
 
-  const granteeId = positiveInt(grantee)
-  const unitId = positiveInt(unit)
+  // Hai biến này là NGUỒN DUY NHẤT của thứ được gửi: `canSubmit`, `submit()` và giá trị hiện ở hai ô `<select>` đều đọc chúng.
+  // Không đặt lại state `grantee` / `unit` khi lựa chọn mất hiệu lực: giá trị suy ra đã đủ để khoá nút và hiện ô trống,
+  // và mã quay lại danh sách (xoá ô tìm) thì lựa chọn cũ hiện lại, không phải chọn lại.
+  const granteeId = selectedIdIn(grantee, userOptions)
+  const unitId = selectedIdIn(unit, unitOptions)
   const expiresIso = vnLocalToIso(expires)
   const canSubmit =
     granteeId !== null &&
@@ -147,7 +161,7 @@ function CreateGrantForm() {
           <select
             id={`${baseId}-nguoi`}
             className={SELECT_CLASS}
-            value={grantee}
+            value={granteeId === null ? "" : String(granteeId)}
             onChange={(e) => setGrantee(e.target.value)}
             data-testid="chon-nguoi-duoc-cap"
           >
@@ -171,7 +185,7 @@ function CreateGrantForm() {
           <select
             id={`${baseId}-don-vi`}
             className={SELECT_CLASS}
-            value={unit}
+            value={unitId === null ? "" : String(unitId)}
             onChange={(e) => setUnit(e.target.value)}
             data-testid="chon-don-vi-duyet-cheo"
           >
