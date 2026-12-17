@@ -14,10 +14,10 @@
  */
 import { describe, it, expect, beforeEach, vi } from "vitest"
 import {
-  useSecurityBannerStore,
   triggerSuspiciousLoginBanner,
   bumpSuspiciousLoginBanner,
 } from "./SecurityBanner"
+import { useSecurityBannerStore } from "@/lib/stores/security-banner.store"
 
 // jsdom provides localStorage/sessionStorage; reset between tests.
 beforeEach(() => {

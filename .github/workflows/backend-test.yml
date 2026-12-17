@@ -20,12 +20,14 @@ name: Backend Test (PR Gate)
 # never ran in CI. The M1 fix shipped post-merge as an orphan commit
 # (PR #284 cherry-pick repair). This workflow eliminates that gap.
 #
-# Cross-file sync (memory `ci-workflow-flag-cross-file-sync`):
-#   python-version '3.12'   — matches deploy.yml + dependency-audit.yml
-#   cache: 'pip'            — matches deploy.yml
-#   cache-dependency-path   — matches deploy.yml test job
-#   Postgres + Redis services + env vars — mirror deploy.yml test job
-#   exactly so PR gate semantics == post-merge deploy gate semantics
+# Cross-file sync (memory `ci-workflow-flag-cross-file-sync`) — trỏ theo TÊN TỆP, không theo số dòng.
+# `deploy.yml` KHÔNG còn job test và không khai `python-version` / cache pip, nên KHÔNG còn là nguồn để khớp
+# (bản cũ ghi "matches deploy.yml" / "mirror deploy.yml test job" — job ấy không còn):
+#   python-version '3.12'   — khớp `Backend_FastAPI/Dockerfile`, `dependency-audit.yml`
+#                             (và các job Python của chính tệp này, `nightly-backend-pytest.yml`)
+#   cache: 'pip'            — khớp `nightly-backend-pytest.yml`
+#   Postgres + Redis services + env vars — của chính tệp này; `nightly-backend-pytest.yml` chạy cùng bộ test
+#   nên giữ hai tệp nói CÙNG một cấu hình dịch vụ
 #
 # Trigger: ANY change under Backend_FastAPI/** — including tests/. No
 # path-filter loophole.

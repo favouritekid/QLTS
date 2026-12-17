@@ -57,7 +57,7 @@ import {
   removeWebLocks,
 } from "@/lib/api/refresh-coordination/test-harness";
 import { useAuthStore } from "@/lib/stores/auth.store";
-import { useLogoutRetry } from "@/lib/auth/logout-attempt";
+import { useLogoutRetry } from "@/lib/stores/logout-retry.store";
 
 import { useAuth } from "./useAuth";
 

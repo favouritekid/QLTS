@@ -5,10 +5,12 @@ name: Frontend Test (PR Gate)
 # via deploy.yml. Bundle 1 hotfix #274 surfaced react-hooks/set-state-in-effect
 # rule (Next.js 16+ stricter) only at deploy gate, not PR gate.
 #
-# Cross-file sync (memory `ci-workflow-flag-cross-file-sync`):
-#   node-version '20'                     — matches deploy.yml:144 + dependency-audit.yml:99 + nightly-regression.yml:26
-#   cache: 'npm'                          — matches deploy.yml:145 + nightly-regression.yml:27
-#   cache-dependency-path: frontend/...   — matches deploy.yml:146 + nightly-regression.yml:28
+# Cross-file sync (memory `ci-workflow-flag-cross-file-sync`) — trỏ theo TÊN TỆP, không theo số dòng
+# (số dòng trôi; `deploy.yml` KHÔNG có bước dựng node nào nên không còn là nguồn để khớp):
+#   node-version '20'                     — khớp `frontend/Dockerfile` (ảnh `node:20-alpine`), `dependency-audit.yml`,
+#                                           `nightly-regression.yml`, `frontend-image-smoke.yml`
+#   cache: 'npm'                          — khớp `nightly-regression.yml`
+#   cache-dependency-path: frontend/...   — khớp `nightly-regression.yml`
 #
 # Performance budget: <4 phút median, <6 phút p95.
 # Fallback if >6 phút median sau 1w soak: investigate slowest job, consider

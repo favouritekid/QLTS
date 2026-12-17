@@ -6,49 +6,13 @@ import { useRouter } from "next/navigation";
 import { Shield, ShieldAlert, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAuthStore } from "@/lib/stores/auth.store";
-import { create } from "zustand";
-import { persist, createJSONStorage } from "zustand/middleware";
+// V-6 (nợ việc 1, gói V): KHAI BÁO store đã chuyển sang `lib/stores/`; ở đây chỉ còn hành vi của banner.
+import { useSecurityBannerStore } from "@/lib/stores/security-banner.store";
 
 const DISMISS_KEY = "security_banner_dismissed_until";
 const DISMISS_SUSPICIOUS_KEY = "security_banner_suspicious_dismissed_until";
 const DISMISS_DURATION_MS = 24 * 60 * 60 * 1000; // 24 hours
 export const SECURITY_BANNER_HEIGHT = 44; // px - height of the banner
-
-/**
- * Banner type determines which alert is shown.
- * Priority: password_reset > suspicious_login
- */
-type BannerType = "password_reset" | "suspicious_login" | null;
-
-/**
- * Store to track security banner visibility state globally.
- * Persisted to sessionStorage to survive client-side navigation.
- */
-interface SecurityBannerStore {
-  isVisible: boolean;
-  bannerType: BannerType;
-  suspiciousCount: number;
-  setVisible: (visible: boolean) => void;
-  setBannerType: (type: BannerType) => void;
-  setSuspiciousCount: (count: number) => void;
-}
-
-export const useSecurityBannerStore = create<SecurityBannerStore>()(
-  persist(
-    (set) => ({
-      isVisible: false,
-      bannerType: null,
-      suspiciousCount: 0,
-      setVisible: (visible: boolean) => set({ isVisible: visible }),
-      setBannerType: (bannerType: BannerType) => set({ bannerType }),
-      setSuspiciousCount: (suspiciousCount: number) => set({ suspiciousCount }),
-    }),
-    {
-      name: "security-banner-storage",
-      storage: createJSONStorage(() => sessionStorage),
-    }
-  )
-);
 
 /**
  * Hook to check if security banner should be visible.
