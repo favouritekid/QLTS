@@ -94,8 +94,11 @@ def test_returns_unknown_when_xff_only_commas_and_spaces():
 
 
 # --------------------------------------------------------------------------- #
-# S-IP (owner W3, 16-12-2026): MỘT lõi, hai lớp bọc. HTTP giữ nguyên hợp đồng (không đòi khoá — IP-12); bắt tay socket chỉ
-# tin X-Real-IP khi có khoá nginx–máy chủ khớp, còn lại ⇒ MỘT bộ đếm chung cố định. Mỗi ca MỘT bất biến.
+# S-IP (owner W3, 16-12-2026): MỘT lõi, hai lớp bọc. HTTP giữ nguyên hợp đồng (không đòi khoá — IP-12) NGOẠI TRỪ MỘT
+# ngoại lệ có chủ ý: ``X-Real-IP`` khác rỗng nhưng sai định dạng IP thì BỊ BỎ QUA (lùi xuống XFF → đầu kia TCP) thay vì được
+# trả nguyên chuỗi như bản trước gói (``00c04533``) — owner chốt (Q2, 17-12-2026), khoá bởi
+# ``test_ip_u1b_http_bo_qua_x_real_ip_meo``; lý do đầy đủ: docstring ``get_client_ip`` (``app/core/client_ip.py``). Bắt tay
+# socket chỉ tin X-Real-IP khi có khoá nginx–máy chủ khớp, còn lại ⇒ MỘT bộ đếm chung cố định. Mỗi ca MỘT bất biến.
 # Khoá thử SINH lúc chạy (``secrets``) — không chuỗi khoá cố định nào trong kho.
 # --------------------------------------------------------------------------- #
 def _req(*, real=None, xff=None, peer=None, khoa=None):
