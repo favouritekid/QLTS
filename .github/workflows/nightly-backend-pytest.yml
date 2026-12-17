@@ -57,18 +57,20 @@ on:
   workflow_dispatch:
     inputs:
       shards:
-        description: 'Số lát chạy song song (mặc định 12)'
+        description: 'Số lát chạy song song (mặc định 14)'
         required: false
-        default: '12'
+        default: '14'
 
 concurrency:
   group: nightly-backend-pytest-${{ github.ref }}
   cancel-in-progress: true
 
 env:
-  # 12 lát: ước lượng ~5,5 giờ chia đều là ~28 phút/lát, còn dư biên rộng dưới
-  # trần 75 phút. Chỉnh qua ``workflow_dispatch`` khi cần đo lại.
-  SO_LAT_MAC_DINH: '12'
+  # 14 lát (16-12-2026, nợ CI trần 75 phút; số đo + mô phỏng: kế hoạch §C2). Với 12 lát, lát nặng nhất có
+  # trung vị 69,5 phút/75 (31 lượt từ 03-12; 12 lượt ≥ 70, một lượt huỷ ở trần) — tổng thời gian test ≈ 628
+  # phút (junit lượt 49751674700: 37.702 s) ⇒ 12 lát ≥ 52,4 phút/lát, 14 lát ≥ 44,9 phút/lát dù chia hoàn
+  # hảo. Chỉnh qua ``workflow_dispatch`` (ô ``shards``; ``default`` của ô ấy phải bằng giá trị này — có ca khoá).
+  SO_LAT_MAC_DINH: '14'
   # Loại trừ ĐỒNG BỘ giữa kiểm kê và từng lát. Lệch một chữ ở đây là
   # ``coverage-guard`` đỏ ngay — cố ý: hai danh sách loại trừ khác nhau là
   # đúng thứ sẽ âm thầm đánh rơi test.

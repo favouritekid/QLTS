@@ -59,7 +59,7 @@ import { AUTH_ME_QUERY_KEY } from "@/lib/auth/session-user";
 import { bumpAuthGeneration, LOGIN_EPOCH_KEY, setApiLoggedOut } from "@/lib/api/session-flags";
 import { useAuthStore } from "@/lib/stores/auth.store";
 import { LogoutNotConfirmedDialog } from "@/components/layouts/LogoutNotConfirmedDialog";
-import { useLogoutRetry } from "@/lib/auth/logout-attempt";
+import { useLogoutRetry } from "@/lib/stores/logout-retry.store";
 import {
   caiLocationGia,
   cacLan,

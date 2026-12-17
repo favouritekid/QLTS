@@ -17,36 +17,18 @@
  * nguyên rỗng / thế hệ tab đổi ⇒ không chứng minh được). Không chứng minh được ⇒ trang kiểm phiên, không gửi gì (owner D7: chỉ
  * gửi lệnh đăng xuất khi phiên đã được xác nhận). Không có lối tự gửi lại sau khi tải trang.
  */
-import { create } from "zustand";
-
 import { api } from "@/lib/api/client";
 import { isCSRFError } from "@/lib/api/csrf";
 import { API_ENDPOINTS } from "@/lib/api/endpoints";
 import { isStaleSessionRequestError, noteSessionTransition } from "@/lib/api/refresh";
 import { isStaleSessionStamp, provesSameSession, type SessionStamp } from "@/lib/api/session-flags";
+// V-5 (nợ việc 1, gói V): KHAI BÁO store hộp thoại đã chuyển sang `lib/stores/`; ở đây chỉ còn HÀNH VI ghi vào nó.
+import { useLogoutRetry, type LogoutRetryKind } from "@/lib/stores/logout-retry.store";
 
 import { buildLoginRedirect } from "./login-redirect";
 import { goToSessionRefresh } from "./session-refresh-url";
 
 export const LOGOUT_NOT_CONFIRMED_MESSAGE = "Chưa xác nhận được việc đăng xuất. Vui lòng thử lại.";
-
-export type LogoutRetryKind = "resend" | "reload-via-session-refresh";
-
-interface LogoutRetryState {
-  open: boolean;
-  /** Dấu phiên chụp NGAY sau khi dọn trạng thái client của lần bấm "Đăng xuất". */
-  stamp: SessionStamp | null;
-  kind: LogoutRetryKind;
-  sending: boolean;
-}
-
-/** Trạng thái hộp thoại — KHÔNG lưu bền: tài liệu mới không mang lệnh đăng xuất dở dang theo. */
-export const useLogoutRetry = create<LogoutRetryState>()(() => ({
-  open: false,
-  stamp: null,
-  kind: "resend",
-  sending: false,
-}));
 
 function showRetry(stamp: SessionStamp, kind: LogoutRetryKind): void {
   useLogoutRetry.setState({ open: true, stamp, kind, sending: false });
