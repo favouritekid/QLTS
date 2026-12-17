@@ -91,7 +91,7 @@ name: Backend Test (PR Gate)
 #
 #   Tier 1: Phase 3 multi-NV core (choice schema, state machine, engine,
 #           CRUD, magic-link consume) — Wave A/B acceptance gates
-#   Tier 2a/2c/2d: RBAC + CCCD lock + CSRF + MFA — EXPANDED 2026-05-24 to
+#   Tier 2a/2c/2d/2e: RBAC + CCCD lock + CSRF + MFA — EXPANDED 2026-05-24 to
 #           include permission_matrix + lead static-route collision +
 #           fee auth + diamond inheritance because PR #329 reconciled
 #           those risk surfaces and the gate must verify them on every
@@ -101,7 +101,10 @@ name: Backend Test (PR Gate)
 #           SPLIT AGAIN 2026-11-29 (nợ 60): 2a → 2a + 2d, cùng hợp đồng
 #           tier2-rbac-security-v1 (2d = xác thực + phiên + WebSocket); 2a
 #           đã chạm trần 75 phút. Xem khối "29-11-2026 — NỢ 60" ở ma trận.
-#   Tier 2b: Export khoản phí + công nợ — UNRELATED to the 2a/2c/2d split;
+#           SPLIT AGAIN 2026-12-16 (nợ 75): 2c → 2c + 2e (2e = riêng tệp
+#           test_az_phan_quyen.py, 55% lát 2c); 2c đo tới 70,3 phút. Xem khối
+#           "16-12-2026 — NỢ 75" ở ma trận.
+#   Tier 2b: Export khoản phí + công nợ — UNRELATED to the 2a/2c/2d/2e split;
 #           it predates it.
 #   Tier 4i: isolated migration mutation (adm_024) — runs alone on its
 #           own leg so a global-state mutation cannot leak.
@@ -645,6 +648,7 @@ jobs:
           # không leg PR nào chạy mà required check vẫn xanh. Đo local: 20 ca
           # ~148s ⇒ 2c (~29m33 ở run 36083658692) vẫn dưới Tier 1 (38m57).
           # THÊM selector ⇒ `SHA_HOP_SELECTOR_TIER2` đổi lần nữa.
+          # [16-12-2026: tệp này đã CHUYỂN sang lát `2e` — 2c vượt 70 phút; số đo ở khối "NỢ 75" sau lát `2d`.]
           #
           # 28-10-2026 — F128/F131/F133/F134 (cưỡng chế `password_reset_required`),
           # HAI tệp MỚI:
@@ -692,10 +696,11 @@ jobs:
           # `test_auth_security_hardening.py` (17') Ở LẠI 2a: đưa nó sang 2d thì 2d thành ~55'. Các dòng 25-09 / 28-10
           # bên trên ghi chép LỊCH SỬ ("vào 2a") — vị trí hiện tại là bảng ở đây.
           #
-          # HỢP của ba lát vẫn khoá bằng MỘT digest `SHA_HOP_SELECTOR_TIER2` trong
+          # HỢP các lát Tier 2 vẫn khoá bằng MỘT digest `SHA_HOP_SELECTOR_TIER2` trong
           # `Backend_FastAPI/tests/unit/test_ci_test_visibility.py`. Chuyển selector giữa các lát KHÔNG đổi digest và
           # lượt chẻ này KHÔNG bỏ / thêm / thay selector nào (65 trước, 65 sau; hằng số giữ nguyên). Thứ đỏ được là:
-          # đúng ba lát mang hợp đồng, nhãn đúng danh sách ['a', 'c', 'd'], không lát nào rỗng, không selector nào ở hai
+          # đúng số lát mang hợp đồng (khi chẻ này: ba — từ 16-12-2026 là BỐN, thêm `2e`, xem khối "NỢ 75" ở sau lát `2d`),
+          # nhãn đúng danh sách (lúc ấy ['a', 'c', 'd']; nay ['a', 'c', 'd', 'e']), không lát nào rỗng, không selector nào ở hai
           # lát, và hợp khớp digest. Mốc thời gian của 2a/2d này là số đo của 29-11; đo lại sau lượt CI đầu tiên rồi
           # mới cân lại, đừng cân theo cảm giác.
           - tier: Tier 2a — Ma trận quyền + phiên + MFA guard
@@ -765,7 +770,6 @@ jobs:
               tests/security/test_password_change_socket_unit.py
               tests/security/test_socket_offboarding.py
               tests/unit/test_admission_idor_filters.py
-              tests/security/test_az_phan_quyen.py
               tests/api/test_applicable_circular_endpoint.py
 
           # 03-12-2026 — menu đồng bộ quyền L1 (R128 / R131): `tests/api/test_menu_dong_bo_quyen_api.py` từng vào Tier 2c.
@@ -787,6 +791,38 @@ jobs:
               tests/security/test_websocket_security.py
               tests/security/test_password_reset_enforced.py
               tests/api/test_p3_doc_lai_duoi_khoa.py
+
+          # ---------------------------------------------------------------
+          # 16-12-2026 — NỢ 75: lát `Tier 2c` CHẺ TIẾP thành `2c` + `2e`
+          # ---------------------------------------------------------------
+          # Vì sao: 2c đo 53,9' · 66,5' · 70,3' ở ba lượt PR (#796 lần 2, #797, #798) CÙNG nội dung (702 ca), rồi có lượt bị HUỶ ở
+          # trần `timeout-minutes: 75` (04-12, 11-12). 135 lượt PR từ 03-12: trung vị 53,8', p90 68,1', 30% lượt ≥ 65'. Phần lớn chênh
+          # là TỐC ĐỘ MÁY (cùng mã, hệ số 1,0 → 1,38; độ chậm của 2c gần như không tương quan với các lát khác cùng lượt), phần tăng
+          # thật chỉ ~+6' (36 ca ngày 10-12). Nhưng trung vị 53,8' đã đúng ngưỡng 75/1,4 ≈ 53': máy chậm 1,4× là chạm trần.
+          # Trần KHÔNG nâng (lý do ở chú thích của `timeout-minutes` đầu job: nâng trần là che bệnh, và biên 75 phút dành cho runner chậm).
+          #
+          # Số đo (PR #798, run 49677224273; dòng tiến độ trong log, sai số ±1' mỗi tệp — đủ cho quyết định chuyển, KHÔNG đủ để cân tinh):
+          #   test_az_phan_quyen.py                38,4'  (174 ca; 55% cả lát)    test_mfa.py (5 selector)          3,0'
+          #   test_fees_calculate_authorization.py 12,0'  (17%)                   test_tuition_export_authorization 2,6'
+          #   test_admin_sync_aliases.py            3,9'                          28 tệp còn lại                   ~20'
+          # Tổng pytest 4216,6 s = 70,3'. az một mình hơn một nửa lát.
+          #
+          # Cách chia: CHUYỂN NGUYÊN `tests/security/test_az_phan_quyen.py` (chỉ tệp này) sang lát MỚI `2e`; phần còn lại ở `2c`.
+          # Dự kiến (SUY, chưa đo — đo lại ở ≥ 2 lượt `ci/*`): `2e` 174 ca ≈ 32–43' cả job, `2c` 528 ca ≈ 26–34'; đường găng của cổng PR
+          # chuyển sang Tier 5. Thêm một lát ⇒ 21 lát (chạy song song; +~2 phút máy mỗi lượt PR).
+          #
+          # Ràng buộc đã giữ: (1) `test_socket_force_disconnect.py` + `test_socket_offboarding.py` Ở LẠI 2c (chung `app.socket_manager`;
+          # ca `test_tep_socket_force_disconnect_o_tier_2c` đòi lát tên bắt đầu "Tier 2c") ⇒ tên lát mới KHÔNG bắt đầu "Tier 2c" và không chứa
+          # dấu `: `; (2) CHỈ chuyển selector ⇒ digest hợp `SHA_HOP_SELECTOR_TIER2` KHÔNG ĐỔI (68 selector trước và sau — hằng số đứng nguyên
+          # là bằng chứng không rơi tệp nào). Thứ đỏ được: đúng BỐN lát mang hợp đồng, nhãn đúng danh sách ['a', 'c', 'd', 'e'], không lát nào
+          # rỗng, không selector nào ở hai lát, hợp khớp digest, và "az thuộc lát `e`, KHÔNG thuộc `c`" (ghim ý đồ chi phí của lần chẻ).
+          # Lát `e` đặt ngay sau `d` (gần đầu ma trận) để khi hàng chờ đầy, lát phải chờ là lát nhẹ ở cuối.
+          # Nhãn `e`, KHÔNG phải `b`: `Tier 2b` là lát xuất tệp, không thuộc hợp đồng này.
+          - tier: Tier 2e — Phân quyền theo phạm vi (az)
+            partition_contract: tier2-rbac-security-v1
+            partition_part: e
+            tests: >-
+              tests/security/test_az_phan_quyen.py
 
           # ---------------------------------------------------------------
           # Tier 2b: Luồng XUẤT tệp (danh sách khoản phí + báo cáo công nợ)

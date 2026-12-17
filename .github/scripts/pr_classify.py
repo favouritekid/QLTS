@@ -124,7 +124,7 @@ GOC_TIEN_TO_HOP_LE = (
 SHA_RE = re.compile(r"^[0-9a-f]{40}\Z")
 
 #: Tam tep co hanh vi pha trang thai toan cuc. Bang chung hien co (doc tinh +
-#: ket qua nightly 12 lat) CHI du de goi chung la ung vien. Chay per-PR la dong
+#: ket qua nightly 14 lat) CHI du de goi chung la ung vien. Chay per-PR la dong
 #: cu khac — chinh chien dich nightly da cho thay doi dong cu lam lo loi tiem an.
 CANDIDATE_FOR_ISOLATED_PER_PR = (
     "Backend_FastAPI/tests/unit/test_vn_school_search.py",
