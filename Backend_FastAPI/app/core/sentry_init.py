@@ -160,8 +160,13 @@ def init_sentry(
             "WARNING [sentry_init]: Failed to initialize Sentry: %s" % type(e).__name__
         )
         return False
+    # Codex lượt 2 L1 / Q1 (rà §6): ``environment`` là ``settings.APP_ENV`` — giá trị lạ KHÔNG được in ra stdout
+    # (``docker logs``); Sentry vẫn nhận giá trị thật qua ``options``. Nhập TRONG hàm: module này không phụ thuộc
+    # ``app.config`` lúc nạp (``app.main`` đã nạp nó từ lâu trước khi gọi tới đây).
+    from app.config import app_env_for_log
+
     print(
         "INFO [sentry_init]: Sentry initialized (env=%s, sample_rate=%s)"
-        % (environment, traces_sample_rate)
+        % (app_env_for_log(environment), traces_sample_rate)
     )
     return True
