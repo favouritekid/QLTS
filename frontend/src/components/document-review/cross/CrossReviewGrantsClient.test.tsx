@@ -104,6 +104,60 @@ describe("CrossReviewGrantsClient", () => {
     })
   })
 
+  // Máy chủ chỉ trả đơn vị GỐC ở mảng ngoài, đơn vị con nằm trong `children`; quyền khớp ĐÚNG mã đơn vị.
+  // Biến thể phá: ô chọn dựng lại từ mảng gốc (không phẳng hoá cây) ⇒ không có lựa chọn cho đơn vị 14 ⇒ ĐỎ;
+  // bỏ lọc `is_active` ⇒ đơn vị 15 xuất hiện ⇒ ĐỎ.
+  it("cấp quyền cho ĐƠN VỊ CON: cây gốc 12 + con 14 ⇒ ô chọn có lựa chọn cho 14; chọn 14 rồi cấp ⇒ thân POST có unit_id 14", async () => {
+    server.use(
+      http.get(`${API}/api/organization-units`, () =>
+        HttpResponse.json([
+          {
+            id: 12,
+            name: "Trường Giả",
+            type: "school",
+            parent_id: null,
+            is_active: true,
+            children: [
+              { id: 14, name: "Phòng Tuyển sinh Giả", type: "department", parent_id: 12, is_active: true, children: [] },
+              { id: 15, name: "Phòng Đã Ngừng", type: "department", parent_id: 12, is_active: false, children: [] },
+            ],
+          },
+        ]),
+      ),
+      http.get(`${C}/grants`, () => HttpResponse.json([])),
+      http.post(`${C}/grants`, async ({ request }) => {
+        thanTao.push(await request.json())
+        return HttpResponse.json({ ...QUYEN, unit_id: 14 }, { status: 201 })
+      }),
+    )
+    const u = userEvent.setup()
+    renderWithClient(<CrossReviewGrantsClient />)
+    const form = await screen.findByTestId("cap-quyen-cheo")
+    const chonNguoi = within(form).getByLabelText("Cán bộ được cấp")
+    await waitFor(() => expect(within(chonNguoi).getByRole("option", { name: "Cán Bộ Chín (canbo9)" })).toBeInTheDocument())
+    await u.selectOptions(chonNguoi, "9")
+    const chonDonVi = within(form).getByLabelText("Đơn vị được duyệt chéo")
+    // gốc giữ nhãn là tên; con có nhãn là đường đi từ gốc
+    await waitFor(() => expect(within(chonDonVi).getByRole("option", { name: "Trường Giả › Phòng Tuyển sinh Giả" })).toBeInTheDocument())
+    expect(within(chonDonVi).getByRole("option", { name: "Trường Giả" })).toHaveAttribute("value", "12")
+    // đơn vị ngừng hoạt động không chọn được
+    expect(within(chonDonVi).queryByRole("option", { name: /Phòng Đã Ngừng/ })).toBeNull()
+    await u.selectOptions(chonDonVi, "14")
+    expect(chonDonVi).toHaveValue("14")
+    fireEvent.change(within(form).getByLabelText(/Hết hạn/), { target: { value: "2026-12-24T17:00" } })
+    await u.type(within(form).getByLabelText(/Lý do cấp/), "đơn vị 14 cần người duyệt")
+    await u.click(within(form).getByRole("button", { name: "Cấp quyền" }))
+    await waitFor(() => expect(thanTao).toHaveLength(1))
+    expect(thanTao[0]).toEqual({
+      grantee_user_id: 9,
+      unit_id: 14,
+      allow_verify: true,
+      allow_reject: false,
+      expires_at: "2026-12-24T17:00:00+07:00",
+      reason: "đơn vị 14 cần người duyệt",
+    })
+  })
+
   it("thu hồi cần lý do; gửi {reason}", async () => {
     server.use(
       http.get(`${C}/grants`, () => HttpResponse.json([QUYEN])),

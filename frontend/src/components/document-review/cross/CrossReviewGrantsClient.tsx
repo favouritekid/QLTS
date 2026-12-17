@@ -6,7 +6,7 @@
  * là dòng mới có lý do; chỉ thu hồi, không xoá. Mọi luật do MÁY CHỦ kiểm (422 / 403); giao diện không suy vai —
  * không phải Admin ⇒ máy chủ từ chối ⇒ trang báo.
  */
-import { useId, useState } from "react"
+import { useId, useMemo, useState } from "react"
 import { toast } from "sonner"
 
 import { Badge } from "@/components/ui/badge"
@@ -31,6 +31,7 @@ import {
 import { useAdminUsersList } from "@/hooks/useAdminUsers"
 import { useOrganizationUnits } from "@/hooks/useOrganization"
 import { describeGrantError, formatDateTimeVN } from "@/lib/document-review/messages"
+import { flattenUnitOptions } from "@/lib/document-review/unit-options"
 import { useDebouncedValue } from "@/lib/hooks/use-debounced-value"
 import { userRef } from "@/lib/review-sessions/messages"
 import { unitRef } from "@/lib/review-sessions/row-labels"
@@ -94,7 +95,8 @@ function CreateGrantForm() {
   })
   const units = useOrganizationUnits()
   const userOptions = users.data?.users ?? []
-  const unitOptions = units.data ?? []
+  // `units.data` chỉ là mảng đơn vị GỐC (đơn vị con nằm trong `children`); quyền khớp đúng mã đơn vị ⇒ phải phẳng hoá cây.
+  const unitOptions = useMemo(() => flattenUnitOptions(units.data), [units.data])
 
   const granteeId = positiveInt(grantee)
   const unitId = positiveInt(unit)
@@ -176,7 +178,7 @@ function CreateGrantForm() {
             <option value="">{units.isLoading ? GRANT_PICKER_TEXT.loading : GRANT_PICKER_TEXT.unitPlaceholder}</option>
             {unitOptions.map((ou) => (
               <option key={ou.id} value={String(ou.id)}>
-                {ou.name}
+                {ou.label}
               </option>
             ))}
           </select>
