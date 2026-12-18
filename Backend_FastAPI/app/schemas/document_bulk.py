@@ -379,11 +379,21 @@ class CrossReviewAppliedFilter(BaseModel):
     unassigned: bool = False
 
 
+#: Đơn vị chia trang của hàng đợi chéo (``GET …/cross-review/queue?page_by=``): ``document`` = ``page_size`` giấy một trang
+#: (mặc định); ``profile`` = ``page_size`` hồ sơ một trang, mọi giấy của một hồ sơ nằm cùng trang. Giá trị lạ ⇒ 422.
+CrossQueuePageBy = Literal["document", "profile"]
+
+
 class CrossReviewQueuePage(BaseModel):
     items: List[CrossReviewQueueItem]
     page: int
     page_size: int
+    #: Số GIẤY sau lọc (mọi trang) — không đổi nghĩa theo ``page_by``.
     total_count: int
+    #: Số HỒ SƠ khác nhau sau lọc (mọi trang), cả hai chế độ chia trang.
+    total_profiles: int
+    #: Chế độ chia trang mà máy chủ ĐÃ dùng để cắt trang này (không phải nhắc lại tham số mà không dùng).
+    page_by: CrossQueuePageBy
     counselors: List[CrossReviewCounselorOption]
     applied_filter: CrossReviewAppliedFilter
 

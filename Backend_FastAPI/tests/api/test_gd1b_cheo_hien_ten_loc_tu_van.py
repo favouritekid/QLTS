@@ -14,15 +14,26 @@ Bất biến → ca (mỗi ca khoá MỘT bất biến, để biến thể phá 
 - không lộ email / tên đăng nhập có ``@``: ``test_ten_can_bo_username_co_a_…``, ``test_ten_can_bo_full_name_co_a_…``,
   ``test_ten_nguoi_duyet_…`` (cùng helper cho danh sách giấy của hồ sơ);
 - ``applied_filter`` cùng nguồn với vòng lọc: ``test_applied_filter_…``, ``test_loc_a_khong_co_giay_cua_b_…``.
+
+Phần "chia trang theo hồ sơ" (``page_by``; cuối tệp), mỗi ca khoá MỘT bất biến:
+
+- trang theo hồ sơ cắt NGUYÊN nhóm giấy, hai tổng đúng: ``test_theo_ho_so_trang_cat_nguyen_nhom_…``; hồ sơ nhiều giấy hơn
+  ``page_size`` vẫn đủ nhóm: ``test_theo_ho_so_mot_ho_so_nhieu_giay_…``;
+- giấy bị ``decide`` loại không vào nhóm / không tính hồ sơ: ``test_theo_ho_so_giay_bi_decide_loai_…``;
+- lọc người tư vấn TRƯỚC khi gom: ``test_theo_ho_so_loc_nguoi_tu_van_…``;
+- không gửi ``page_by`` = chia theo giấy như trước: ``test_khong_gui_page_by_…``; trang vượt cuối: ``test_trang_vuot_cuoi_…``;
+- thứ tự cổng với ``page_by`` lạ: ``test_page_by_la_…``; tập khoá cấp trang: ``test_tap_khoa_cap_trang_…``.
 """
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
+from sqlalchemy import select
 
+from app import models
 from app.database import AsyncSessionLocal
 from tests.api.gd1b_cheo_tro_giup import (  # noqa: F401
     KHONG_TON_TAI,
@@ -457,3 +468,199 @@ async def test_danh_sach_giay_cua_ho_so_hien_ten_nguoi_duyet_qua_http(
     assert len(dong) == 1, dong
     assert dong[0]["status"] == "verified" and dong[0]["verified_by"] == nguoi_duyet["id"], dong[0]
     assert dong[0]["verified_by_name"] == mong_doi, dong[0]
+
+
+# ---------------------------------------------------------------------------------------------------- chia trang theo hồ sơ
+def _giay_theo_khoa(p: dict, khoa: str) -> set:
+    """Tập ``document_row_id`` các giấy mang khoá ``khoa`` (mỗi ký tự một khoá của ``lo_config["codes"]``) của hồ sơ ``p``."""
+    return {p["docs"][k].id for k in khoa}
+
+
+async def _them_loai_giay(cfg: dict, so_loai: int) -> dict:
+    """Thêm ``so_loai`` loại giấy bản giấy BẮT BUỘC (khoá E, F, G, …) vào nhóm giấy của đường xét ``cfg`` — chỉ dùng TRƯỚC khi tạo
+    hồ sơ. Trả bản ``cfg`` có thêm các khoá ấy trong ``codes``."""
+    nhan = f"{int(datetime.now().timestamp() * 1000)}"
+    khoa_moi = [chr(ord("E") + i) for i in range(so_loai)]
+    async with AsyncSessionLocal() as s:
+        async with s.begin():
+            loai_dv = (
+                await s.execute(
+                    select(models.ProgramOffering.offering_type_id).where(models.ProgramOffering.id == cfg["offering_id"])
+                )
+            ).scalar_one()
+            nhom = (
+                await s.execute(
+                    select(models.DocumentGroup).where(
+                        models.DocumentGroup.offering_type_id == loai_dv,
+                        models.DocumentGroup.admission_method_id == cfg["method_id"],
+                    )
+                )
+            ).scalar_one()
+            loai = {
+                k: models.ConfigDocumentType(code=f"dh_{k.lower()}_{nhan}", name=f"DH_{k}_{nhan}", display_order=10 + i)
+                for i, k in enumerate(khoa_moi)
+            }
+            s.add_all(loai.values())
+            await s.flush()
+            s.add_all(
+                [
+                    models.DocumentGroupItem(
+                        group_id=nhom.id, document_type_id=dt.id, is_mandatory=True, requires_upload=False,
+                        submission_format="photo", display_order=10 + i,
+                    )
+                    for i, dt in enumerate(loai.values())
+                ]
+            )
+            await s.flush()
+    return {**cfg, "codes": {**cfg["codes"], **{k: dt.code for k, dt in loai.items()}}}
+
+
+@pytest_asyncio.fixture
+async def ba_ho_so(
+    client, admin_token_headers, admin_user_in_db, officer_user_in_db, can_bo_cheo, lo_config, lo_routers
+):
+    """Ba hồ sơ chờ xét tạo theo thứ tự P1 (3 giấy A, B, D), P2 (2 giấy A, B), P3 (1 giấy A) ⇒ sáu giấy, ba hồ sơ; cán bộ chéo được
+    cấp quyền duyệt + từ chối. ``giay`` = tập ``document_row_id`` của từng hồ sơ."""
+    p1 = (await ho_so(client, admin_token_headers, officer_user_in_db, lo_config, tien_to="dh1", giay_nhan="ABD"))[0]
+    p2 = (await ho_so(client, admin_token_headers, officer_user_in_db, lo_config, tien_to="dh2", giay_nhan="AB"))[0]
+    p3 = (await ho_so(client, admin_token_headers, officer_user_in_db, lo_config, tien_to="dh3", giay_nhan="A"))[0]
+    await cap(client, admin_user_in_db, can_bo_cheo["id"], lo_config["unit_id"], verify=True, reject=True)
+    return {
+        "P1": p1, "P2": p2, "P3": p3,
+        "giay": {"P1": _giay_theo_khoa(p1, "ABD"), "P2": _giay_theo_khoa(p2, "AB"), "P3": _giay_theo_khoa(p3, "A")},
+    }
+
+
+async def test_theo_ho_so_trang_cat_nguyen_nhom_giay_cua_ho_so_va_hai_tong(client, can_bo_cheo, ba_ho_so):
+    """``page_by=profile``, ``page_size=2`` (= hai HỒ SƠ một trang): trang 1 có ĐÚNG mọi giấy của P1 + P2 (năm dòng, P1 liền P2),
+    trang 2 có ĐÚNG giấy của P3. ``total_profiles`` = 3, ``total_count`` = 6, ``page_by`` = "profile" ở cả hai trang. Biến thể
+    phá: vẫn cắt theo GIẤY (hai giấy một trang) ⇒ trang 1 chỉ hai giấy của P1."""
+    g = ba_ho_so["giay"]
+    h = await dn(client, can_bo_cheo)
+    trang = {}
+    for so in (1, 2):
+        r = await client.get(f"{CROSS}/queue", headers=h, params={"page_by": "profile", "page_size": 2, "page": so})
+        assert r.status_code == 200, r.text
+        trang[so] = r.json()
+    assert _tap_giay(trang[1]) == g["P1"] | g["P2"]
+    assert _tap_giay(trang[2]) == g["P3"]
+    assert [x["profile_id"] for x in trang[1]["items"]] == [ba_ho_so["P1"]["id"]] * 3 + [ba_ho_so["P2"]["id"]] * 2
+    assert len(trang[2]["items"]) == 1
+    for t in trang.values():
+        assert (t["total_profiles"], t["total_count"], t["page_by"], t["page_size"]) == (3, 6, "profile", 2), t
+    assert (trang[1]["page"], trang[2]["page"]) == (1, 2)
+
+
+async def test_theo_ho_so_mot_ho_so_nhieu_giay_hon_page_size_van_du_ca_nhom(
+    client, admin_token_headers, admin_user_in_db, officer_user_in_db, can_bo_cheo, lo_config, lo_routers
+):
+    """Một hồ sơ có BẢY giấy (A, B, D + bốn loại thêm), ``page_size=1`` (một hồ sơ một trang) ⇒ trang 1 có đủ bảy dòng của hồ sơ
+    ấy, ``total_profiles`` = 1, ``total_count`` = 7. Biến thể phá: cắt theo giấy ⇒ chỉ một dòng."""
+    cfg = await _them_loai_giay(lo_config, 4)
+    p = (await ho_so(client, admin_token_headers, officer_user_in_db, cfg, tien_to="dh7", giay_nhan="ABDEFGH"))[0]
+    await cap(client, admin_user_in_db, can_bo_cheo["id"], lo_config["unit_id"], verify=True, reject=True)
+    r = await _hang_doi(client, can_bo_cheo, page_by="profile", page_size=1)
+    assert len(r["items"]) == 7, r["items"]
+    assert _tap_giay(r) == _giay_theo_khoa(p, "ABDEFGH")
+    assert {x["profile_id"] for x in r["items"]} == {p["id"]}
+    assert (r["total_profiles"], r["total_count"]) == (1, 7)
+
+
+async def test_theo_ho_so_giay_bi_decide_loai_khong_vao_va_ho_so_het_giay_khong_tinh(
+    client, admin_token_headers, admin_user_in_db, officer_user_in_db, can_bo_cheo, lo_config, lo_routers
+):
+    """P1: giấy A do chính cán bộ chéo nhận (``decide`` chặn) còn giấy B; P2: MỌI giấy do cán bộ chéo nhận ⇒ cả hồ sơ biến mất; P3:
+    hai giấy bình thường. Chỉ P1 (một giấy) và P3 (hai giấy) có nhóm: ``total_profiles`` = 2, ``total_count`` = 3; ``page_size=1``
+    ⇒ các trang dài [1, 2, 0] (không trang rỗng xen giữa). Biến thể phá: gom nhóm trên tập TRƯỚC ``decide`` ⇒ P2 vẫn được đếm."""
+    p1 = (await ho_so(client, admin_token_headers, officer_user_in_db, lo_config, tien_to="dh3a"))[0]
+    p2 = (await ho_so(client, admin_token_headers, officer_user_in_db, lo_config, tien_to="dh3b"))[0]
+    p3 = (await ho_so(client, admin_token_headers, officer_user_in_db, lo_config, tien_to="dh3c"))[0]
+    await sql(
+        "UPDATE profile_document SET paper_submitted_by = :u WHERE id = :d", u=can_bo_cheo["id"], d=p1["docs"]["A"].id
+    )
+    await sql("UPDATE profile_document SET paper_submitted_by = :u WHERE profile_id = :p", u=can_bo_cheo["id"], p=p2["id"])
+    await cap(client, admin_user_in_db, can_bo_cheo["id"], lo_config["unit_id"], verify=True, reject=True)
+    tat_ca = await _hang_doi(client, can_bo_cheo, page_by="profile", page_size=100)
+    assert _tap_giay(tat_ca) == {p1["docs"]["B"].id} | _giay_theo_khoa(p3, "AB")
+    assert {x["profile_id"] for x in tat_ca["items"]} == {p1["id"], p3["id"]}
+    assert (tat_ca["total_profiles"], tat_ca["total_count"]) == (2, 3)
+    dai = [
+        len((await _hang_doi(client, can_bo_cheo, page_by="profile", page_size=1, page=so))["items"]) for so in (1, 2, 3)
+    ]
+    assert dai == [1, 2, 0]
+
+
+async def test_theo_ho_so_loc_nguoi_tu_van_chia_tren_tap_da_loc_va_o_chon_khong_doi(client, can_bo_cheo, tu_van, kich_ban):
+    """Bốn hồ sơ xen kẽ A1, B1, A2, U1 (hai giấy mỗi hồ sơ). Lọc người tư vấn A, ``page_size=1``: trang 1 = hai giấy của A1,
+    trang 2 = hai giấy của A2, trang 3 rỗng; ``total_profiles`` = 2 (SAU lọc, không phải 4), ``total_count`` = 4; ô chọn
+    ``counselors`` bằng khi không lọc. Biến thể phá: ``total_profiles`` đếm trên tập TRƯỚC lọc ⇒ 4."""
+    a = tu_van["a"]["id"]
+    h = await dn(client, can_bo_cheo)
+    khong_loc = (await client.get(f"{CROSS}/queue", headers=h, params={"page_by": "profile", "page_size": 100})).json()
+    assert (khong_loc["total_profiles"], khong_loc["total_count"]) == (4, 8)
+    trang = {}
+    for so in (1, 2, 3):
+        r = await client.get(
+            f"{CROSS}/queue", headers=h, params={"page_by": "profile", "page_size": 1, "page": so, "counselor_id": a}
+        )
+        assert r.status_code == 200, r.text
+        trang[so] = r.json()
+    a1, a2 = kich_ban["A"]
+    assert _tap_giay(trang[1]) == _giay_cua(a1)
+    assert _tap_giay(trang[2]) == _giay_cua(a2)
+    assert trang[3]["items"] == []
+    for t in trang.values():
+        assert (t["total_profiles"], t["total_count"]) == (2, 4), t
+        assert t["counselors"] == khong_loc["counselors"]
+        assert t["applied_filter"] == {"counselor_id": a, "unassigned": False}
+
+
+async def test_khong_gui_page_by_van_chia_theo_giay_nhu_truoc(client, can_bo_cheo, ba_ho_so):
+    """Không gửi ``page_by`` (giao diện cũ) ⇒ ``page_by`` = "document", ``page_size=2`` ⇒ ĐÚNG hai giấy đầu theo thứ tự (hồ sơ, id)
+    — hai giấy thấp nhất của P1; hai tổng vẫn đúng (3 hồ sơ, 6 giấy). Biến thể phá: phản hồi trả hằng "profile"."""
+    r = await _hang_doi(client, can_bo_cheo, page_size=2)
+    assert [x["document_row_id"] for x in r["items"]] == sorted(ba_ho_so["giay"]["P1"])[:2]
+    assert (r["page_by"], r["page_size"], r["total_profiles"], r["total_count"]) == ("document", 2, 3, 6)
+
+
+@pytest.mark.parametrize(
+    ("page_by", "trang_vuot"), [("document", 4), ("profile", 3)], ids=["theo_giay", "theo_ho_so"]
+)
+async def test_trang_vuot_cuoi_rong_va_hai_tong_giu_nguyen(client, can_bo_cheo, ba_ho_so, page_by, trang_vuot):
+    """Sáu giấy / ba hồ sơ, ``page_size=2``: theo giấy có 3 trang, theo hồ sơ có 2 trang. Trang ngay sau trang cuối ⇒ ``items`` rỗng
+    nhưng ``total_count`` = 6 và ``total_profiles`` = 3 như trang 1. Biến thể phá: ``total_profiles`` đếm trên trang đang cắt ⇒ 0."""
+    dau = await _hang_doi(client, can_bo_cheo, page_by=page_by, page_size=2, page=1)
+    vuot = await _hang_doi(client, can_bo_cheo, page_by=page_by, page_size=2, page=trang_vuot)
+    assert dau["items"] and vuot["items"] == []
+    assert (dau["total_count"], dau["total_profiles"]) == (6, 3)
+    assert (vuot["total_count"], vuot["total_profiles"]) == (6, 3)
+    assert (vuot["page"], vuot["page_by"]) == (trang_vuot, page_by)
+
+
+async def test_page_by_la_van_qua_cong_quyen_truoc_nguoi_co_quyen_422_khong_quyen_404_quan_ly_403(
+    client, admin_user_in_db, manager_user_in_db, can_bo_cheo, lo_config, lo_routers
+):
+    """Cổng quyền chạy TRƯỚC khi kiểm tham số của chính hàm ⇒ với ``page_by=abc``: cán bộ CHƯA có quyền chéo nhận 404 (thân GIỐNG ca
+    cũ), Quản lý nhận 403 (thân GIỐNG ca cũ); chỉ cán bộ ĐÃ có quyền mới nhận 422. Giá trị hợp lệ ⇒ 200 cho cả hai chế độ."""
+    h = await dn(client, can_bo_cheo)  # chưa được cấp quyền nào
+    r = await client.get(f"{CROSS}/queue", headers=h, params={"page_by": "abc"})
+    assert r.status_code == 404 and r.json() == THAN_404, (r.status_code, r.text)
+    h = await dn(client, manager_user_in_db)
+    r = await client.get(f"{CROSS}/queue", headers=h, params={"page_by": "abc"})
+    assert r.status_code == 403 and r.json() == THAN_403, (r.status_code, r.text)
+    await cap(client, admin_user_in_db, can_bo_cheo["id"], lo_config["unit_id"], verify=True)
+    h = await dn(client, can_bo_cheo)
+    r = await client.get(f"{CROSS}/queue", headers=h, params={"page_by": "abc"})
+    assert r.status_code == 422, (r.status_code, r.text)
+    for hop_le in ("document", "profile"):
+        r = await client.get(f"{CROSS}/queue", headers=h, params={"page_by": hop_le})
+        assert r.status_code == 200, (hop_le, r.text)
+
+
+async def test_tap_khoa_cap_trang_la_dung_tam_khoa_cua_phan_hoi_hang_doi(client, can_bo_cheo, ba_ho_so):
+    """Phản hồi hàng đợi (có dữ liệu) có ĐÚNG tám khoá cấp trang — không thừa, không thiếu."""
+    r = await _hang_doi(client, can_bo_cheo, page_by="profile", page_size=2)
+    assert r["items"]
+    assert set(r) == {
+        "items", "page", "page_size", "total_count", "total_profiles", "page_by", "counselors", "applied_filter",
+    }

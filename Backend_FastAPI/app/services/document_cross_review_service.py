@@ -6,7 +6,7 @@
 - Hàng đợi: phản hồi HẸP; với TỪNG thao tác chọn quyền còn hiệu lực phủ đơn vị lead VÀ cho phép ĐÚNG thao tác ấy —
   ``expires_at`` muộn nhất rồi ``id`` lớn nhất (Codex 69: quyền chỉ-từ-chối không được che quyền duyệt). Mỗi dòng mang thêm
   họ tên + ngày sinh học sinh, người tư vấn, người nhận giấy, tên loại giấy; có ô lọc theo người tư vấn. Phạm vi dòng KHÔNG
-  đổi (chỉ thêm thông tin cho dòng người xem vốn đã thấy).
+  đổi (chỉ thêm thông tin cho dòng người xem vốn đã thấy). Chia trang theo GIẤY (mặc định) hoặc theo HỒ SƠ (``page_by``).
 - Duyệt / từ chối lẻ: ``transition_document(via="cross", grant_id=…)`` — lõi kiểm lại dưới khoá (``clock_timestamp()``). Máy
   chủ KHÔNG tự đổi sang quyền khác: quyền sai / hết hạn / thu hồi / không cho đúng thao tác ⇒ 409 ``actor_not_authorized``
   khi người gọi còn quyền hợp lệ khác; không còn quyền nào cho đúng thao tác + đơn vị ⇒ 404 cùng thân (owner Q1, PR-B).
@@ -47,6 +47,12 @@ GRANT_ENTITY_TYPE = "document_cross_review_grant"
 #: Hàng đợi chéo: tên của mục "chưa có người tư vấn" trong ô lọc, và tiền tố tên khi cán bộ không có tên an toàn để hiện.
 UNASSIGNED_COUNSELOR_NAME = "Chưa phân công"
 ACCOUNT_NAME_FALLBACK_PREFIX = "Tài khoản #"
+
+#: Hàng đợi chéo: đơn vị chia trang. ``document`` = ``page_size`` GIẤY một trang (mặc định, như trước); ``profile`` =
+#: ``page_size`` HỒ SƠ một trang — mọi giấy của một hồ sơ nằm CÙNG trang.
+PAGE_BY_DOCUMENT = "document"
+PAGE_BY_PROFILE = "profile"
+QUEUE_PAGE_BY = (PAGE_BY_DOCUMENT, PAGE_BY_PROFILE)
 
 #: Q4 — nhãn vai tiếng Việt cho câu lý do tự thu hồi (vai lạ ⇒ in nguyên mã).
 ROLE_LABELS_VI: Dict[str, str] = {
@@ -447,13 +453,22 @@ async def queue(
     page_size: int,
     counselor_id: Optional[int] = None,
     unassigned: bool = False,
+    page_by: str = PAGE_BY_DOCUMENT,
 ) -> Dict[str, Any]:
     """Hàng đợi chéo của người gọi: tập dòng = ĐÚNG tập sau ``rules.decide`` như trước (không mở rộng phạm vi), mỗi dòng
     mang thêm họ tên + ngày sinh học sinh, người tư vấn, người nhận giấy, tên loại giấy. Thứ tự: ``decide`` → tính ô chọn
-    ``counselors`` (TRƯỚC lọc) → lọc theo người tư vấn → ``total_count`` → chia trang → đọc tên cán bộ MỘT câu."""
+    ``counselors`` (TRƯỚC lọc) → lọc theo người tư vấn → ``total_count`` / ``total_profiles`` → chia trang → đọc tên cán bộ
+    MỘT câu.
+
+    Chia trang: ``page_by="document"`` cắt danh sách GIẤY (như trước); ``page_by="profile"`` gom giấy sau lọc theo hồ sơ (thứ
+    tự xuất hiện) rồi cắt danh sách HỒ SƠ — ``items`` là các nhóm nối nhau, một hồ sơ không bao giờ bị tách qua hai trang.
+    ``total_count`` = số giấy sau lọc, ``total_profiles`` = số hồ sơ khác nhau sau lọc (cả hai chế độ); trang vượt cuối ⇒
+    ``items`` rỗng, hai tổng giữ nguyên."""
     from app.services.admission_document_policy import DocumentActionPolicy
     from app.services.document_bulk_verify_service import _doc_rule_facts
 
+    if page_by not in QUEUE_PAGE_BY:
+        raise ValueError(f"page_by lạ: {page_by!r}")  # route đã chặn bằng Literal (422) — tới đây là lỗi lập trình
     queue_filter = CrossQueueFilter(counselor_id=counselor_id, unassigned=unassigned)
     actor_id = actor.id
     grants = await repo.active_grants_for_user(db, actor_id)
@@ -502,7 +517,15 @@ async def queue(
         per_counselor[entry["counselor_id"]] = per_counselor.get(entry["counselor_id"], 0) + 1
     filtered = [entry for entry in entries if queue_filter.matches(entry["counselor_id"])]
     start = (page - 1) * page_size
-    items = filtered[start : start + page_size]
+    # Gom theo hồ sơ bằng dict có thứ tự (khoá = ``profile_id``, thứ tự = lần xuất hiện đầu) — không dựa vào việc các dòng của
+    # một hồ sơ nằm liền nhau. ``total_profiles`` đếm trên tập ĐÃ LỌC, trước khi cắt trang.
+    by_profile: Dict[int, List[Dict[str, Any]]] = {}
+    for entry in filtered:
+        by_profile.setdefault(entry["profile_id"], []).append(entry)
+    if page_by == PAGE_BY_PROFILE:
+        items = [entry for group in list(by_profile.values())[start : start + page_size] for entry in group]
+    else:
+        items = filtered[start : start + page_size]
     # Tên cán bộ: MỘT câu cho (mọi người tư vấn trong ô chọn) ∪ (người nhận của các dòng trên trang).
     names = await resolve_display_names(db, [*per_counselor, *(item["receiver_id"] for item in items)])
 
@@ -529,6 +552,8 @@ async def queue(
         "page": page,
         "page_size": page_size,
         "total_count": len(filtered),
+        "total_profiles": len(by_profile),
+        "page_by": page_by,
         "counselors": counselors,
         "applied_filter": queue_filter.as_applied(),
     }
