@@ -349,6 +349,35 @@ describe("lịch sử + duyệt chéo", () => {
     expect(crossReviewQueuePageSchema.safeParse({ ...trang, applied_filter: { counselor_id: null } }).success).toBe(false)
   })
 
+  it("hàng đợi chéo: page_by / total_profiles đủ thì giữ nguyên; vắng thì vắng; sai kiểu rơi về vắng mà KHÔNG làm hỏng cả trang", () => {
+    const trang = { items: [], page: 1, page_size: 10, total_count: 0 }
+    const dayDu = { ...trang, page_by: "profile", total_profiles: 23 }
+    expect(crossReviewQueuePageSchema.parse(dayDu)).toEqual(dayDu)
+    expect(crossReviewQueuePageSchema.parse({ ...trang, page_by: "document", total_profiles: 0 })).toMatchObject({
+      page_by: "document",
+      total_profiles: 0,
+    })
+    const cu = crossReviewQueuePageSchema.parse(trang)
+    expect(cu.page_by).toBeUndefined()
+    expect(cu.total_profiles).toBeUndefined()
+
+    for (const hong of [
+      { page_by: "x", total_profiles: 5 },
+      { page_by: "profile", total_profiles: "5" },
+      { page_by: "profile", total_profiles: -1 },
+      { page_by: "profile", total_profiles: 1.5 },
+      { page_by: 3, total_profiles: null },
+    ]) {
+      const r = crossReviewQueuePageSchema.safeParse({ ...trang, ...hong })
+      expect(r.success, JSON.stringify(hong)).toBe(true)
+    }
+    const hong = crossReviewQueuePageSchema.parse({ ...trang, page_by: "x", total_profiles: "5" })
+    expect(hong.page_by).toBeUndefined()
+    expect(hong.total_profiles).toBeUndefined()
+    // trường khác vẫn kiểm chặt: items hỏng ⇒ cả trang hỏng
+    expect(crossReviewQueuePageSchema.safeParse({ ...dayDu, items: "không phải mảng" }).success).toBe(false)
+  })
+
   it("cấp quyền: cần ít nhất một thao tác + lý do", () => {
     const b = {
       grantee_user_id: 9,

@@ -17,6 +17,12 @@
  * - Khoá ấy đi VÀO cả hộp đang mở (Codex rà mã M4): hàng đợi có thể làm mới khi hộp đang mở (sự kiện lô xong làm mới hàng đợi)
  *   ⇒ nút gửi trong hộp "Từ chối" và hộp lô (Xem trước / Duyệt) cũng khoá theo, mở lại khi hàng đợi khớp. Tập hồ sơ của hộp lô
  *   CHỤP lúc bấm mở (lúc đó nút chỉ bấm được khi hàng khớp lựa chọn) — hàng đợi đổi sau đó không đổi tập gửi đi.
+ * - THẺ HỒ SƠ: hàng đợi chia trang theo HỒ SƠ (`page_by=profile`, 10 hồ sơ một trang); mỗi hồ sơ là một thẻ cha (họ tên, ngày
+ *   sinh, người tư vấn, trạng thái) chứa các thẻ con (giấy: tên loại, người nhận, hình thức lúc nhận, Duyệt / Từ chối). Nút cha
+ *   "Duyệt cả hồ sơ" mở hộp `ProfileVerifyDialog`, chỉ có khi cả hồ sơ dùng MỘT quyền duyệt và máy chủ đang ở chế độ hồ sơ
+ *   (`isProfilePaged`); máy chủ cũ / phản hồi lệch ⇒ vẫn nhóm để hiện, không nút cha, chia trang theo số giấy.
+ * - Trang vượt cuối (hàng đợi ngắn đi khi đang ở trang sau): CHỈ khi phản hồi thành công, đúng trang, đúng bộ lọc, hết placeholder
+ *   ⇒ về trang cuối; đặt lại bộ lọc xét trước và thắng.
  */
 import { useId, useState } from "react"
 import axios from "axios"
@@ -40,6 +46,7 @@ import {
   useCrossReviewReject,
   useCrossReviewVerify,
 } from "@/hooks/document-review/useCrossReview"
+import { useProfileVerifyBox } from "@/hooks/document-review/useProfileVerifyBox"
 import {
   appliedFilterMatches,
   CROSS_QUEUE_TEXT,
@@ -47,13 +54,18 @@ import {
   counselorOptionValue,
   documentTypeName,
   filterToOptionValue,
+  groupByProfile,
   isNoQueueFilter,
+  isProfilePaged,
   NO_QUEUE_FILTER,
   optionValueToFilter,
-  peopleLine,
   profileHeadline,
+  queueTotalPages,
+  receiverLine,
   sameQueueFilter,
+  snapshotOf,
   validQueueFilter,
+  type ProfileGroup,
 } from "@/lib/document-review/cross-queue"
 import { describeCrossActionError, formatDateTimeVN, formatLabel } from "@/lib/document-review/messages"
 import { getStatusConfig } from "@/lib/status-config"
@@ -62,6 +74,7 @@ import type { CrossReviewAppliedFilter, CrossReviewQueueItem } from "@/lib/zod/d
 import { BatchListPanel } from "../bulk/BatchListPanel"
 import { BatchStatusPanel } from "../bulk/BatchStatusPanel"
 import { BulkVerifyDialog } from "../bulk/BulkVerifyDialog"
+import { ProfileVerifyDialog } from "./ProfileVerifyDialog"
 
 function RejectCrossDialog({ item, locked, onClose }: { item: CrossReviewQueueItem; locked: boolean; onClose: () => void }) {
   const reasonId = useId()
@@ -159,8 +172,21 @@ export function CrossReviewClient() {
   // Lựa chọn không còn trong ô chọn (người ấy hết giấy chờ) hoặc máy chủ không còn trả danh sách (bản cũ) ⇒ về "Tất cả", trang 1
   // (khuôn `selectedIdIn` của `CrossReviewGrantsClient`): thứ hiện trên ô chọn luôn bằng thứ được gửi đi.
   const validFilter = validQueueFilter(view.filter, queue.data)
-  if (!sameQueueFilter(validFilter, view.filter)) setView({ filter: NO_QUEUE_FILTER, page: 1 })
+  if (!sameQueueFilter(validFilter, view.filter)) {
+    setView({ filter: NO_QUEUE_FILTER, page: 1 })
+  } else if (
+    queue.isSuccess &&
+    !queue.isPlaceholderData &&
+    queue.data.page === view.page &&
+    appliedFilterMatches(queue.data, view.filter) &&
+    view.page > queueTotalPages(queue.data)
+  ) {
+    // Trang vượt cuối (hàng đợi ngắn đi khi đang ở trang sau): chỉ khi phản hồi THÀNH CÔNG, ĐÚNG trang, ĐÚNG bộ lọc, hết
+    // placeholder — lỗi làm mới giữ dữ liệu cũ không được làm đổi trang. Đặt lại bộ lọc ở nhánh trên thắng nhánh này.
+    setView({ filter: view.filter, page: queueTotalPages(queue.data) })
+  }
   const verify = useCrossReviewVerify()
+  const profileBox = useProfileVerifyBox()
   const [rejecting, setRejecting] = useState<CrossReviewQueueItem | null>(null)
   // Hộp lô: quyền + tập hồ sơ CHỤP lúc bấm mở (không tính lại từ hàng đợi đang hiện khi hộp đã mở)
   const [bulk, setBulk] = useState<{ grantId: number; profileIds: number[] } | null>(null)
@@ -187,7 +213,10 @@ export function CrossReviewClient() {
   }
 
   const items = queue.data?.items ?? []
-  const totalPages = queue.data ? Math.max(1, Math.ceil(queue.data.total_count / queue.data.page_size)) : 1
+  const totalPages = queue.data ? queueTotalPages(queue.data) : 1
+  // Chế độ hồ sơ: máy chủ nói `page_by = profile` và có `total_profiles` hợp lệ. Mọi thứ riêng của chế độ này (nút cha, đếm trang
+  // theo hồ sơ, hộp "Duyệt cả hồ sơ") theo CHÍNH giá trị này — không tính lại ở chỗ thứ hai.
+  const profilePaged = queue.data !== undefined && isProfilePaged(queue.data)
   const queueForbidden =
     axios.isAxiosError(queue.error) && (queue.error.response?.status === 403 || queue.error.response?.status === 404)
   // Hàng đang hiện có PHẢI là của lựa chọn hiện tại thì mới được thao tác: không phải placeholder của lượt trước (đổi trang /
@@ -207,9 +236,16 @@ export function CrossReviewClient() {
     byVerifyGrant.get(g)?.add(it.profile_id)
   }
   const grantsById = new Map((eligibility.data?.grants ?? []).map((g) => [g.grant_id, g]))
+  const groups = groupByProfile(items)
 
   const changeFilter = (value: string) => setView({ filter: optionValueToFilter(value), page: 1 })
   const goToPage = (target: number) => setView({ filter: view.filter, page: target })
+
+  // Nút cha: bấm (sự kiện) ⇒ chụp ảnh thẻ + xem trước. Chỉ khi hàng đang hiện là của lựa chọn hiện tại và ở chế độ hồ sơ.
+  const openProfile = (group: ProfileGroup) => {
+    if (group.verifyGrant === null || actionsLocked || !profilePaged) return
+    profileBox.open(snapshotOf(group, group.verifyGrant))
+  }
 
   const doVerify = (it: CrossReviewQueueItem) => {
     const grantId = it.grant_id_by_action.verify
@@ -303,49 +339,76 @@ export function CrossReviewClient() {
         {queue.isSuccess && rowsMatchSelection && items.length === 0 && (
           <p className="text-sm text-muted-foreground">Không có giấy nào chờ duyệt chéo.</p>
         )}
-        {items.length > 0 && (
-          <ul className="divide-y rounded-md border" data-testid="hang-doi-cheo">
-            {items.map((it) => {
-              const people = peopleLine(it)
-              const docName = documentTypeName(it)
-              return (
-                <li key={it.document_row_id} className="flex flex-wrap items-center justify-between gap-2 p-2 text-sm">
+        {groups.length > 0 && (
+          <ul className="space-y-3" data-testid="hang-doi-cheo">
+            {groups.map((group) => (
+              <li
+                key={group.profileId}
+                className="space-y-2 rounded-md border p-2 text-sm"
+                data-testid="the-ho-so-cheo"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="break-words">
-                      {profileHeadline(it)} · {docName ?? `giấy #${it.document_row_id}`}
-                    </div>
-                    {people && <div className="break-words text-xs text-muted-foreground">{people}</div>}
+                    <div className="break-words font-medium">{group.headline}</div>
+                    {group.counselorLine && (
+                      <div className="break-words text-xs text-muted-foreground">{group.counselorLine}</div>
+                    )}
                     <div className="text-xs text-muted-foreground">
-                      Hình thức lúc nhận: {formatLabel(it.actual_submission_format)} · hồ sơ{" "}
-                      <Badge variant="outline">{getStatusConfig(it.profile_status).label}</Badge>
+                      Hồ sơ <Badge variant="outline">{getStatusConfig(group.profileStatus).label}</Badge>
                     </div>
                   </div>
-                  <div className="flex gap-2">
-                    {it.grant_id_by_action.verify !== null && (
-                      <Button
-                        size="sm"
-                        onClick={() => doVerify(it)}
-                        disabled={verify.isPending || actionsLocked}
-                        aria-label={`Duyệt giấy ${docName ?? `#${it.document_row_id}`} của hồ sơ #${it.profile_id}`}
+                  {profilePaged && group.verifyGrant !== null && (
+                    <Button size="sm" onClick={() => openProfile(group)} disabled={actionsLocked}>
+                      {CROSS_QUEUE_TEXT.verifyProfile}
+                    </Button>
+                  )}
+                </div>
+                <ul className="divide-y rounded-md border">
+                  {group.children.map((it) => {
+                    const receiver = receiverLine(it)
+                    const docName = documentTypeName(it)
+                    return (
+                      <li
+                        key={it.document_row_id}
+                        className="flex flex-wrap items-center justify-between gap-2 p-2"
+                        data-testid="the-giay-cheo"
                       >
-                        {busyRow === it.document_row_id ? "Đang duyệt…" : "Duyệt"}
-                      </Button>
-                    )}
-                    {it.grant_id_by_action.reject !== null && (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => setRejecting(it)}
-                        disabled={actionsLocked}
-                        aria-label={`Từ chối giấy ${docName ?? `#${it.document_row_id}`} của hồ sơ #${it.profile_id}`}
-                      >
-                        Từ chối
-                      </Button>
-                    )}
-                  </div>
-                </li>
-              )
-            })}
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="break-words">{docName ?? `giấy #${it.document_row_id}`}</div>
+                          {receiver && <div className="break-words text-xs text-muted-foreground">{receiver}</div>}
+                          <div className="text-xs text-muted-foreground">
+                            Hình thức lúc nhận: {formatLabel(it.actual_submission_format)}
+                          </div>
+                        </div>
+                        <div className="flex gap-2">
+                          {it.grant_id_by_action.verify !== null && (
+                            <Button
+                              size="sm"
+                              onClick={() => doVerify(it)}
+                              disabled={verify.isPending || actionsLocked}
+                              aria-label={`Duyệt giấy ${docName ?? `#${it.document_row_id}`} của hồ sơ #${it.profile_id}`}
+                            >
+                              {busyRow === it.document_row_id ? "Đang duyệt…" : "Duyệt"}
+                            </Button>
+                          )}
+                          {it.grant_id_by_action.reject !== null && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => setRejecting(it)}
+                              disabled={actionsLocked}
+                              aria-label={`Từ chối giấy ${docName ?? `#${it.document_row_id}`} của hồ sơ #${it.profile_id}`}
+                            >
+                              Từ chối
+                            </Button>
+                          )}
+                        </div>
+                      </li>
+                    )
+                  })}
+                </ul>
+              </li>
+            ))}
           </ul>
         )}
         {queue.data && totalPages > 1 && (
@@ -353,8 +416,10 @@ export function CrossReviewClient() {
             <Button size="sm" variant="outline" onClick={() => goToPage(Math.max(1, view.page - 1))} disabled={view.page <= 1}>
               Trang trước
             </Button>
-            <span>
-              Trang {queue.data.page}/{totalPages} · {queue.data.total_count} giấy
+            <span data-testid="dem-trang-cheo">
+              {profilePaged
+                ? `Trang ${queue.data.page}/${totalPages} · ${queue.data.total_profiles} hồ sơ · ${queue.data.total_count} giấy`
+                : `Trang ${queue.data.page}/${totalPages} · ${queue.data.total_count} giấy`}
             </span>
             <Button
               size="sm"
@@ -384,6 +449,15 @@ export function CrossReviewClient() {
       </section>
 
       {rejecting && <RejectCrossDialog item={rejecting} locked={actionsLocked} onClose={() => setRejecting(null)} />}
+      {profileBox.box !== null && (
+        <ProfileVerifyDialog
+          key={profileBox.box.token}
+          box={profileBox.box}
+          locked={actionsLocked || !profilePaged}
+          onRetry={profileBox.retry}
+          onClose={profileBox.close}
+        />
+      )}
       {bulk !== null && (
         <BulkVerifyDialog
           open

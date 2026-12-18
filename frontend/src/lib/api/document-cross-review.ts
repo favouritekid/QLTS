@@ -6,9 +6,8 @@
  * đợi. Giao diện KHÔNG tự chọn quyền từ `eligibility`.
  */
 import { api } from "@/lib/api/client"
-import { NO_QUEUE_FILTER } from "@/lib/document-review/cross-queue"
+import { NO_QUEUE_FILTER, QUEUE_PAGE_BY, QUEUE_PROFILES_PER_PAGE } from "@/lib/document-review/cross-queue"
 import {
-  CROSS_REVIEW_QUEUE_PAGE_SIZE,
   crossReviewActionBodySchema,
   crossReviewActionResponseSchema,
   crossReviewEligibilitySchema,
@@ -37,15 +36,17 @@ export async function getCrossReviewEligibility(): Promise<CrossReviewEligibilit
 }
 
 /**
- * Hàng đợi hẹp, phân trang theo SỐ TRANG (bản 5 B2). `filter` = người tư vấn (`NO_QUEUE_FILTER` ⇒ không gửi tham số lọc nào):
- * gửi MỘT trong hai — `unassigned=true` (chưa phân công) hoặc `counselor_id`; máy chủ từ chối (422) nếu gửi cả hai.
+ * Hàng đợi hẹp, phân trang theo SỐ TRANG (bản 5 B2). Luôn gửi `page_by=profile` (`pageSize` = số HỒ SƠ một trang, mặc định
+ * `QUEUE_PROFILES_PER_PAGE`); máy chủ cũ bỏ qua tham số này và chia theo giấy — giao diện nhận ra qua `isProfilePaged`.
+ * `filter` = người tư vấn (`NO_QUEUE_FILTER` ⇒ không gửi tham số lọc nào): gửi MỘT trong hai — `unassigned=true` (chưa phân công)
+ * hoặc `counselor_id`; máy chủ từ chối (422) nếu gửi cả hai.
  */
 export async function getCrossReviewQueue(
   page: number,
-  pageSize: number = CROSS_REVIEW_QUEUE_PAGE_SIZE,
+  pageSize: number = QUEUE_PROFILES_PER_PAGE,
   filter: CrossReviewAppliedFilter = NO_QUEUE_FILTER,
 ): Promise<CrossReviewQueuePage> {
-  const params: Record<string, string | number | boolean> = { page, page_size: pageSize }
+  const params: Record<string, string | number | boolean> = { page, page_size: pageSize, page_by: QUEUE_PAGE_BY }
   if (filter.unassigned) params.unassigned = true
   else if (filter.counselor_id !== null) params.counselor_id = filter.counselor_id
   const res = await api.get(`${P}/queue`, { params })

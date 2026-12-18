@@ -114,4 +114,25 @@ describe("BatchStatusPanel", () => {
     expect(await screen.findByTestId("dang-hoi-lai")).toBeInTheDocument()
     expect(soExecute).toBe(0)
   })
+
+  // Ca 18 — `readOnly` (hộp "Duyệt cả hồ sơ" của trang Duyệt chéo): khung tra lô không được mở thêm đường chạy / chốt lô thứ hai.
+  // Hai cờ máy chủ đều BẬT cùng lúc để một ca chứng minh được cả hai khối bị ẩn; trạng thái + kết quả từng giấy vẫn hiện.
+  it("readOnly ⇒ KHÔNG 'Chạy lô này', KHÔNG 'Chốt lô' dù máy chủ bật cả can_execute lẫn can_finalize; vẫn hiện trạng thái + kết quả", async () => {
+    lo(loGia({ status: "not_started", can_execute: true, can_finalize: true }))
+    renderWithClient(<BatchStatusPanel endpoint={{ mode: "batch" }} batchId={B1} readOnly />)
+    expect(await screen.findByTestId("trang-thai-lo")).toBeInTheDocument()
+    expect(screen.getByTestId("muc-recorded")).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Chạy lô này" })).toBeNull()
+    expect(screen.queryByTestId("chay-lo-nay")).toBeNull()
+    expect(screen.queryByRole("button", { name: "Chốt lô" })).toBeNull()
+    expect(screen.queryByRole("checkbox")).toBeNull()
+    expect(soExecute).toBe(0)
+  })
+
+  it("không truyền readOnly (mặc định) ⇒ cả hai khối vẫn hiện như trước khi máy chủ bật cờ", async () => {
+    lo(loGia({ status: "not_started", can_execute: true, can_finalize: true }))
+    renderWithClient(<BatchStatusPanel endpoint={{ mode: "batch" }} batchId={B1} />)
+    expect(await screen.findByRole("button", { name: "Chạy lô này" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Chốt lô" })).toBeInTheDocument()
+  })
 })

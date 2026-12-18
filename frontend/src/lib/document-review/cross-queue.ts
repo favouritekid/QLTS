@@ -4,8 +4,14 @@
  *
  * Không đọc kho, không gọi hook. Giao diện CHỈ trình bày thứ máy chủ trả (V3 Thin Client): không suy tên, không suy ai là
  * người tư vấn.
+ *
+ * Chia trang theo HỒ SƠ: giao diện gửi `page_by=profile` + `page_size=10` (hằng ở đây — MỘT nguồn cho khoá truy vấn, tham số gửi
+ * đi và tên trang), máy chủ cắt trang theo hồ sơ và nhắc lại `page_by` + `total_profiles`. Chỉ khi phản hồi có ĐỦ hai trường ấy
+ * (`isProfilePaged`) giao diện mới coi là chế độ hồ sơ (thẻ hồ sơ có nút "Duyệt cả hồ sơ", đếm trang theo hồ sơ); máy chủ cũ /
+ * phản hồi lệch ⇒ chế độ giấy như trước (vẫn nhóm để hiện, không nút cha).
  */
 import type {
+  BulkPreview,
   CrossReviewAppliedFilter,
   CrossReviewCounselorOption,
   CrossReviewQueueItem,
@@ -14,6 +20,10 @@ import type {
 
 /** "Tất cả" — không gửi tham số lọc nào. */
 export const NO_QUEUE_FILTER: CrossReviewAppliedFilter = { counselor_id: null, unassigned: false }
+
+/** Đơn vị chia trang giao diện yêu cầu, và số HỒ SƠ một trang (quyết định owner: 10 hồ sơ / trang). */
+export const QUEUE_PAGE_BY = "profile" as const
+export const QUEUE_PROFILES_PER_PAGE = 10
 
 /** Giá trị `<option>`: "" = Tất cả; mã số = người tư vấn đó; chữ này = "Chưa phân công". */
 export const UNASSIGNED_OPTION_VALUE = "unassigned"
@@ -30,6 +40,21 @@ export const CROSS_QUEUE_TEXT = {
   dialogLocked: "Hàng đợi phía sau đang tải lại hoặc bị lỗi — chưa gửi được. Chờ tải xong, hoặc đóng hộp rồi bấm \"Tải lại\".",
   counselorPrefix: "Tư vấn:",
   receiverPrefix: "Người nhận giấy:",
+  verifyProfile: "Duyệt cả hồ sơ",
+} as const
+
+/** Câu chữ của hộp "Duyệt cả hồ sơ" (`ProfileVerifyDialog`). */
+export const PROFILE_VERIFY_TEXT = {
+  previewing: "Đang xem trước…",
+  retryPreview: "Xem trước lại",
+  closeBox: "Đóng hộp",
+  willVerify: "Sẽ duyệt",
+  excluded: "Không vào lô",
+  notThisTime: "Không vào lần này — duyệt từng giấy",
+  mismatch:
+    "Giấy trên thẻ vừa thay đổi hoặc máy chủ chọn giấy không có trên thẻ — đóng hộp và tải lại",
+  noMandatory: "Không có giấy bắt buộc nào đủ điều kiện để duyệt cả hồ sơ này.",
+  notStarted: "Lô chưa chạy — đóng hộp và bấm \"Duyệt cả hồ sơ\" lại",
 } as const
 
 export function sameQueueFilter(a: CrossReviewAppliedFilter, b: CrossReviewAppliedFilter): boolean {
@@ -123,20 +148,163 @@ export function documentTypeName(
 }
 
 /**
- * Dòng nhỏ "Tư vấn: … · Người nhận giấy: …"; `null` khi máy chủ không gửi trường nào (máy chủ cũ) để dòng hiện như trước.
+ * Dòng "Tư vấn: …" của THẺ HỒ SƠ; `null` khi máy chủ không gửi trường người tư vấn nào (máy chủ cũ) để thẻ hiện như trước.
  * Tên là chuỗi MÁY CHỦ đã dựng (kể cả "Tài khoản #id" cho người không có tên dùng được) — giao diện không dựng chuỗi ấy lần hai.
  * `counselor_id = null` ⇒ "Chưa phân công"; có mã mà không có tên (không xảy ra với máy chủ mới) ⇒ "—".
  */
-export function peopleLine(
-  it: Pick<CrossReviewQueueItem, "counselor_id" | "counselor_name" | "receiver_id" | "receiver_name">,
-): string | null {
-  const hasAny =
-    it.counselor_id !== undefined ||
-    it.counselor_name !== undefined ||
-    it.receiver_id !== undefined ||
-    it.receiver_name !== undefined
-  if (!hasAny) return null
+export function counselorLine(it: Pick<CrossReviewQueueItem, "counselor_id" | "counselor_name">): string | null {
+  if (it.counselor_id === undefined && it.counselor_name === undefined) return null
   const counselor = it.counselor_name?.trim() || ((it.counselor_id ?? null) === null ? CROSS_QUEUE_TEXT.unassigned : "—")
-  const receiver = it.receiver_name?.trim() || "—"
-  return `${CROSS_QUEUE_TEXT.counselorPrefix} ${counselor} · ${CROSS_QUEUE_TEXT.receiverPrefix} ${receiver}`
+  return `${CROSS_QUEUE_TEXT.counselorPrefix} ${counselor}`
+}
+
+/** Dòng "Người nhận giấy: …" của THẺ GIẤY (con); `null` khi máy chủ không gửi trường người nhận nào. Thiếu tên ⇒ "—". */
+export function receiverLine(it: Pick<CrossReviewQueueItem, "receiver_id" | "receiver_name">): string | null {
+  if (it.receiver_id === undefined && it.receiver_name === undefined) return null
+  return `${CROSS_QUEUE_TEXT.receiverPrefix} ${it.receiver_name?.trim() || "—"}`
+}
+
+type QueuePagingFields = Pick<CrossReviewQueuePage, "page_by" | "total_profiles">
+
+/**
+ * Phản hồi có phải ở CHẾ ĐỘ HỒ SƠ không? Máy chủ nói `page_by = "profile"` VÀ có `total_profiles` là số nguyên ≥ 0. Thiếu một
+ * (máy chủ cũ) hoặc sai kiểu (zod đã chuẩn hoá về vắng; hàm này còn tự kiểm) ⇒ chế độ giấy: chia trang theo `total_count`, không
+ * nút cha. Một nguồn cho số trang, nút cha và việc khoá hộp "Duyệt cả hồ sơ".
+ */
+export function isProfilePaged<T extends QueuePagingFields>(page: T): page is T & { page_by: "profile"; total_profiles: number } {
+  return (
+    page.page_by === "profile" &&
+    typeof page.total_profiles === "number" &&
+    Number.isInteger(page.total_profiles) &&
+    page.total_profiles >= 0
+  )
+}
+
+/** Số trang của phản hồi: chế độ hồ sơ ⇒ ⌈`total_profiles` / `page_size`⌉; chế độ giấy ⇒ ⌈`total_count` / `page_size`⌉; tối thiểu 1. */
+export function queueTotalPages(
+  page: Pick<CrossReviewQueuePage, "page_by" | "total_profiles" | "total_count" | "page_size">,
+): number {
+  const total = isProfilePaged(page) ? page.total_profiles : page.total_count
+  return Math.max(1, Math.ceil(total / page.page_size))
+}
+
+/** Một hồ sơ trên trang: thẻ cha (hồ sơ) + các thẻ con (giấy) theo thứ tự máy chủ trả. */
+export interface ProfileGroup {
+  profileId: number
+  /** "Hồ sơ #id · Họ tên (dd/mm/yyyy)" — `profileHeadline` của dòng đầu. */
+  headline: string
+  /** "Tư vấn: …" của dòng đầu (`null` ⇒ máy chủ cũ không gửi). */
+  counselorLine: string | null
+  profileStatus: string
+  children: CrossReviewQueueItem[]
+  /**
+   * Quyền DUYỆT của cả hồ sơ = phần tử DUY NHẤT của tập `{grant_id_by_action.verify ≠ null}` của các giấy con. Không có (0) hoặc
+   * hai quyền khác nhau (≥ 2) ⇒ `null` ⇒ không có nút "Duyệt cả hồ sơ"; duyệt từng giấy vẫn còn.
+   */
+  verifyGrant: number | null
+}
+
+/** Gom dòng hàng đợi theo `profile_id`, GIỮ thứ tự xuất hiện (không giả định các dòng của một hồ sơ nằm liền nhau). */
+export function groupByProfile(items: readonly CrossReviewQueueItem[]): ProfileGroup[] {
+  const groups = new Map<number, CrossReviewQueueItem[]>()
+  for (const it of items) {
+    const group = groups.get(it.profile_id)
+    if (group) group.push(it)
+    else groups.set(it.profile_id, [it])
+  }
+  return [...groups.values()].map((children) => {
+    const first = children[0]
+    const verifyGrants = new Set<number>()
+    for (const child of children) {
+      if (child.grant_id_by_action.verify !== null) verifyGrants.add(child.grant_id_by_action.verify)
+    }
+    return {
+      profileId: first.profile_id,
+      headline: profileHeadline(first),
+      counselorLine: counselorLine(first),
+      profileStatus: first.profile_status,
+      children,
+      verifyGrant: verifyGrants.size === 1 ? [...verifyGrants][0] : null,
+    }
+  })
+}
+
+/** Giấy của ảnh chụp thẻ lúc bấm "Duyệt cả hồ sơ": mã dòng, phiên bản dòng, tên hiện cho người dùng. */
+export interface ProfileSnapshotDoc {
+  documentRowId: number
+  rowVersion: number
+  name: string
+}
+
+/** Ảnh chụp thẻ hồ sơ lúc bấm nút cha: mọi đối chiếu của hộp dựa vào ảnh này, KHÔNG vào hàng đợi đang hiện sau đó. */
+export interface ProfileSnapshot {
+  profileId: number
+  grantId: number
+  headline: string
+  docs: readonly ProfileSnapshotDoc[]
+}
+
+/** Ảnh chụp từ một nhóm hồ sơ (`verifyGrant` đã khác `null`). */
+export function snapshotOf(group: ProfileGroup, grantId: number): ProfileSnapshot {
+  return {
+    profileId: group.profileId,
+    grantId,
+    headline: group.headline,
+    docs: group.children.map((c) => ({
+      documentRowId: c.document_row_id,
+      rowVersion: c.row_version,
+      name: documentTypeName(c) ?? `giấy #${c.document_row_id}`,
+    })),
+  }
+}
+
+/**
+ * Bất biến H1: MỌI giấy máy chủ chọn vào lô khớp ĐÚNG MỘT giấy của ảnh chụp theo bộ ba (mã hồ sơ, mã dòng giấy, phiên bản dòng).
+ * Lệch bất kỳ thành phần nào — giấy lạ, phiên bản đã đổi, hồ sơ khác — ⇒ `false`: không được duyệt thứ người dùng chưa thấy.
+ */
+export function previewMatchesSnapshot(preview: Pick<BulkPreview, "items">, snapshot: ProfileSnapshot): boolean {
+  return preview.items.every(
+    (it) =>
+      it.profile_id === snapshot.profileId &&
+      snapshot.docs.filter((d) => d.documentRowId === it.document_row_id && d.rowVersion === it.expected_row_version)
+        .length === 1,
+  )
+}
+
+/** Một dòng trong hộp xem trước: mã dòng giấy + tên hiện ra (+ mã lý do với giấy bị loại). */
+export interface PreviewLine {
+  documentRowId: number
+  name: string
+  reasonCode?: string
+}
+
+/**
+ * Chia giấy của hộp thành ba nhóm theo thứ máy chủ trả + ảnh chụp: "Sẽ duyệt" (`items`), "Không vào lô" (`excluded` kèm mã lý do),
+ * "Không vào lần này" (giấy CỦA ẢNH CHỤP vắng ở cả `items` lẫn `excluded` — vd giấy tuỳ chọn, giấy ngoài cấu hình). Tên lấy từ
+ * ảnh chụp; không có thì `document_type_code`; rỗng nốt ⇒ "giấy #mã".
+ */
+export function describeProfilePreview(
+  preview: Pick<BulkPreview, "items" | "excluded">,
+  snapshot: ProfileSnapshot,
+): { willVerify: PreviewLine[]; excluded: PreviewLine[]; notThisTime: PreviewLine[] } {
+  const nameOf = (documentRowId: number, code: string | null): string =>
+    snapshot.docs.find((d) => d.documentRowId === documentRowId)?.name || code || `giấy #${documentRowId}`
+  const covered = new Set<number>([
+    ...preview.items.map((it) => it.document_row_id),
+    ...preview.excluded.map((x) => x.document_row_id),
+  ])
+  return {
+    willVerify: preview.items.map((it) => ({
+      documentRowId: it.document_row_id,
+      name: nameOf(it.document_row_id, it.document_type_code),
+    })),
+    excluded: preview.excluded.map((x) => ({
+      documentRowId: x.document_row_id,
+      name: nameOf(x.document_row_id, x.document_type_code),
+      reasonCode: x.reason_code,
+    })),
+    notThisTime: snapshot.docs
+      .filter((d) => !covered.has(d.documentRowId))
+      .map((d) => ({ documentRowId: d.documentRowId, name: d.name })),
+  }
 }

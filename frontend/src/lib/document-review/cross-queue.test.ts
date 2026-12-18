@@ -4,20 +4,34 @@
  */
 import { describe, expect, it } from "vitest"
 
-import type { CrossReviewAppliedFilter, CrossReviewCounselorOption } from "@/lib/zod/document-review"
+import type {
+  CrossReviewAppliedFilter,
+  CrossReviewCounselorOption,
+  CrossReviewQueueItem,
+} from "@/lib/zod/document-review"
 
 import {
   appliedFilterMatches,
+  counselorLine,
   counselorOptionLabel,
+  describeProfilePreview,
   documentTypeName,
   filterToOptionValue,
   formatIsoDateVN,
+  groupByProfile,
+  isProfilePaged,
   NO_QUEUE_FILTER,
   optionValueToFilter,
-  peopleLine,
+  previewMatchesSnapshot,
   profileHeadline,
+  QUEUE_PAGE_BY,
+  QUEUE_PROFILES_PER_PAGE,
+  queueTotalPages,
+  receiverLine,
   sameQueueFilter,
+  snapshotOf,
   validQueueFilter,
+  type ProfileSnapshot,
 } from "./cross-queue"
 
 const A: CrossReviewAppliedFilter = { counselor_id: 31, unassigned: false }
@@ -151,16 +165,197 @@ describe("hiện một dòng hàng đợi", () => {
     expect(documentTypeName({ document_type_name: null, document_type_code: null })).toBeNull()
   })
 
-  it("dòng người: máy chủ cũ (không trường nào) ⇒ null; chưa phân công ⇒ 'Chưa phân công'; tên là chuỗi máy chủ dựng", () => {
-    expect(peopleLine({})).toBeNull()
-    expect(peopleLine({ counselor_id: 31, counselor_name: "Cán Bộ Tư Vấn A", receiver_id: 41, receiver_name: "Cán Bộ Nhận Giấy" })).toBe(
-      "Tư vấn: Cán Bộ Tư Vấn A · Người nhận giấy: Cán Bộ Nhận Giấy",
-    )
-    expect(peopleLine({ counselor_id: null, counselor_name: null, receiver_id: 41, receiver_name: "Tài khoản #41" })).toBe(
-      "Tư vấn: Chưa phân công · Người nhận giấy: Tài khoản #41",
-    )
-    expect(peopleLine({ counselor_id: 31, counselor_name: null, receiver_id: null, receiver_name: null })).toBe(
-      "Tư vấn: — · Người nhận giấy: —",
-    )
+  it("dòng người tư vấn (thẻ hồ sơ): máy chủ cũ (không trường nào) ⇒ null; chưa phân công ⇒ 'Chưa phân công'; tên là chuỗi máy chủ dựng", () => {
+    expect(counselorLine({})).toBeNull()
+    expect(counselorLine({ counselor_id: 31, counselor_name: "Cán Bộ Tư Vấn A" })).toBe("Tư vấn: Cán Bộ Tư Vấn A")
+    expect(counselorLine({ counselor_id: null, counselor_name: null })).toBe("Tư vấn: Chưa phân công")
+    expect(counselorLine({ counselor_id: 31, counselor_name: null })).toBe("Tư vấn: —")
+  })
+
+  it("dòng người nhận giấy (thẻ giấy): không trường nào ⇒ null; có mã mà thiếu tên ⇒ '—'", () => {
+    expect(receiverLine({})).toBeNull()
+    expect(receiverLine({ receiver_id: 41, receiver_name: "Cán Bộ Nhận Giấy" })).toBe("Người nhận giấy: Cán Bộ Nhận Giấy")
+    expect(receiverLine({ receiver_id: 41, receiver_name: "Tài khoản #41" })).toBe("Người nhận giấy: Tài khoản #41")
+    expect(receiverLine({ receiver_id: null, receiver_name: null })).toBe("Người nhận giấy: —")
+  })
+})
+
+// ───────────────────────── Chia trang theo hồ sơ, thẻ hồ sơ, ảnh chụp ─────────────────────────
+
+/** Dòng hàng đợi giả; `verify` / `reject` là mã quyền của từng giấy. */
+function dong(over: Partial<CrossReviewQueueItem> & { profile_id: number; document_row_id: number }): CrossReviewQueueItem {
+  return {
+    document_type_code: "cccd",
+    row_version: 4,
+    actual_submission_format: "original",
+    profile_status: "submitted",
+    grant_id_by_action: { verify: 22, reject: 11 },
+    ...over,
+  }
+}
+
+describe("hằng chia trang", () => {
+  it("giao diện xin chia theo hồ sơ, 10 hồ sơ một trang", () => {
+    expect(QUEUE_PAGE_BY).toBe("profile")
+    expect(QUEUE_PROFILES_PER_PAGE).toBe(10)
+  })
+})
+
+describe("isProfilePaged — chế độ hồ sơ chỉ khi có ĐỦ page_by = profile và total_profiles nguyên ≥ 0", () => {
+  it("đủ ⇒ true (kể cả 0 hồ sơ)", () => {
+    expect(isProfilePaged({ page_by: "profile", total_profiles: 23 })).toBe(true)
+    expect(isProfilePaged({ page_by: "profile", total_profiles: 0 })).toBe(true)
+  })
+
+  it.each<[string, Parameters<typeof isProfilePaged>[0]]>([
+    ["máy chủ cũ: không có cả hai", { page_by: undefined, total_profiles: undefined }],
+    ["thiếu total_profiles", { page_by: "profile", total_profiles: undefined }],
+    ["thiếu page_by", { page_by: undefined, total_profiles: 5 }],
+    ["page_by = document", { page_by: "document", total_profiles: 5 }],
+    ["total_profiles âm", { page_by: "profile", total_profiles: -1 }],
+    ["total_profiles lẻ", { page_by: "profile", total_profiles: 2.5 }],
+    ["total_profiles sai kiểu (chuỗi lọt qua)", { page_by: "profile", total_profiles: "5" as unknown as number }],
+  ])("%s ⇒ false", (_ten, page) => {
+    expect(isProfilePaged(page)).toBe(false)
+  })
+})
+
+describe("queueTotalPages", () => {
+  it("chế độ hồ sơ đếm theo total_profiles / page_size; chế độ giấy theo total_count / page_size; tối thiểu 1", () => {
+    expect(queueTotalPages({ page_by: "profile", total_profiles: 23, total_count: 60, page_size: 10 })).toBe(3)
+    expect(queueTotalPages({ page_by: "profile", total_profiles: 20, total_count: 60, page_size: 10 })).toBe(2)
+    expect(queueTotalPages({ page_by: "profile", total_profiles: 0, total_count: 0, page_size: 10 })).toBe(1)
+    expect(queueTotalPages({ page_by: undefined, total_profiles: undefined, total_count: 120, page_size: 50 })).toBe(3)
+    // thiếu một trong hai ⇒ chế độ giấy, KHÔNG dùng total_profiles lẻ loi
+    expect(queueTotalPages({ page_by: "profile", total_profiles: undefined, total_count: 120, page_size: 50 })).toBe(3)
+  })
+})
+
+describe("groupByProfile — gom giấy theo hồ sơ, giữ thứ tự xuất hiện", () => {
+  it("hai hồ sơ xen kẽ ⇒ hai nhóm theo thứ tự thấy đầu tiên, giấy trong nhóm giữ thứ tự", () => {
+    const groups = groupByProfile([
+      dong({ profile_id: 7, document_row_id: 701 }),
+      dong({ profile_id: 5, document_row_id: 501 }),
+      dong({ profile_id: 7, document_row_id: 702 }),
+      dong({ profile_id: 5, document_row_id: 502 }),
+    ])
+    expect(groups.map((g) => g.profileId)).toEqual([7, 5])
+    expect(groups.map((g) => g.children.map((c) => c.document_row_id))).toEqual([
+      [701, 702],
+      [501, 502],
+    ])
+  })
+
+  it("thẻ cha lấy tiêu đề / người tư vấn / trạng thái từ dòng đầu của hồ sơ", () => {
+    const [g] = groupByProfile([
+      dong({
+        profile_id: 5,
+        document_row_id: 501,
+        student_name: "Học Sinh Một",
+        student_dob: "2008-03-09",
+        counselor_id: 31,
+        counselor_name: "Cán Bộ Tư Vấn A",
+        profile_status: "reviewing",
+      }),
+      dong({ profile_id: 5, document_row_id: 502 }),
+    ])
+    expect(g.headline).toBe("Hồ sơ #5 · Học Sinh Một (09/03/2008)")
+    expect(g.counselorLine).toBe("Tư vấn: Cán Bộ Tư Vấn A")
+    expect(g.profileStatus).toBe("reviewing")
+  })
+
+  it("verifyGrant = quyền duyệt DUY NHẤT của các giấy con (giấy không có quyền duyệt không tính)", () => {
+    const [g] = groupByProfile([
+      dong({ profile_id: 5, document_row_id: 501, grant_id_by_action: { verify: 22, reject: 11 } }),
+      dong({ profile_id: 5, document_row_id: 502, grant_id_by_action: { verify: null, reject: 11 } }),
+      dong({ profile_id: 5, document_row_id: 503, grant_id_by_action: { verify: 22, reject: null } }),
+    ])
+    expect(g.verifyGrant).toBe(22)
+  })
+
+  it("không giấy nào có quyền duyệt (0 quyền) ⇒ verifyGrant = null", () => {
+    const [g] = groupByProfile([
+      dong({ profile_id: 5, document_row_id: 501, grant_id_by_action: { verify: null, reject: 11 } }),
+      dong({ profile_id: 5, document_row_id: 502, grant_id_by_action: { verify: null, reject: null } }),
+    ])
+    expect(g.verifyGrant).toBeNull()
+  })
+
+  it("hai quyền duyệt KHÁC nhau trong một hồ sơ (≥ 2) ⇒ verifyGrant = null, kể cả khi quyền đứng đầu là cái đầu tiên", () => {
+    const [g] = groupByProfile([
+      dong({ profile_id: 5, document_row_id: 501, grant_id_by_action: { verify: 22, reject: null } }),
+      dong({ profile_id: 5, document_row_id: 502, grant_id_by_action: { verify: 33, reject: null } }),
+      dong({ profile_id: 5, document_row_id: 503, grant_id_by_action: { verify: 22, reject: null } }),
+    ])
+    expect(g.verifyGrant).toBeNull()
+  })
+
+  it("danh sách rỗng ⇒ không nhóm nào", () => {
+    expect(groupByProfile([])).toEqual([])
+  })
+})
+
+describe("ảnh chụp thẻ + đối chiếu xem trước (H1) + chia ba nhóm hộp", () => {
+  const nhom = groupByProfile([
+    dong({ profile_id: 5, document_row_id: 501, document_type_code: "cccd", document_type_name: "Căn cước công dân", row_version: 4 }),
+    dong({ profile_id: 5, document_row_id: 502, document_type_code: "hoc_ba", document_type_name: "Học bạ THPT", row_version: 7 }),
+    dong({ profile_id: 5, document_row_id: 503, document_type_code: "anh", document_type_name: null, row_version: 2 }),
+  ])[0]
+  const anh: ProfileSnapshot = snapshotOf(nhom, 22)
+
+  const muc = (profile_id: number, document_row_id: number, expected_row_version: number, code: string | null = "cccd") => ({
+    profile_id,
+    document_row_id,
+    document_type_code: code,
+    expected_row_version,
+    is_mandatory: true,
+  })
+  const loai = (document_row_id: number, reason_code = "not_mandatory", code: string | null = "cccd") => ({
+    profile_id: 5,
+    document_row_id,
+    document_type_code: code,
+    reason_code,
+  })
+
+  it("snapshotOf chụp mã hồ sơ, quyền, tiêu đề và từng giấy (mã dòng, phiên bản dòng, tên hiện)", () => {
+    expect(anh).toEqual({
+      profileId: 5,
+      grantId: 22,
+      headline: "Hồ sơ #5",
+      docs: [
+        { documentRowId: 501, rowVersion: 4, name: "Căn cước công dân" },
+        { documentRowId: 502, rowVersion: 7, name: "Học bạ THPT" },
+        { documentRowId: 503, rowVersion: 2, name: "anh" },
+      ],
+    })
+  })
+
+  it("mọi giấy khớp ĐÚNG bộ ba (hồ sơ, dòng, phiên bản) ⇒ khớp; danh sách rỗng ⇒ khớp (không có gì lạ)", () => {
+    expect(previewMatchesSnapshot({ items: [muc(5, 501, 4), muc(5, 502, 7)] }, anh)).toBe(true)
+    expect(previewMatchesSnapshot({ items: [] }, anh)).toBe(true)
+  })
+
+  it("giấy lạ (mã dòng không có trên thẻ) ⇒ không khớp", () => {
+    expect(previewMatchesSnapshot({ items: [muc(5, 501, 4), muc(5, 999, 4)] }, anh)).toBe(false)
+  })
+
+  it("cùng mã dòng nhưng PHIÊN BẢN khác ⇒ không khớp", () => {
+    expect(previewMatchesSnapshot({ items: [muc(5, 502, 8)] }, anh)).toBe(false)
+  })
+
+  it("cùng mã dòng, cùng phiên bản nhưng HỒ SƠ khác ⇒ không khớp", () => {
+    expect(previewMatchesSnapshot({ items: [muc(6, 501, 4)] }, anh)).toBe(false)
+  })
+
+  it("chia ba nhóm: sẽ duyệt / không vào lô (kèm mã lý do) / không vào lần này (giấy của thẻ vắng ở cả hai)", () => {
+    const d = describeProfilePreview({ items: [muc(5, 501, 4)], excluded: [loai(502, "not_mandatory", "hoc_ba")] }, anh)
+    expect(d.willVerify).toEqual([{ documentRowId: 501, name: "Căn cước công dân" }])
+    expect(d.excluded).toEqual([{ documentRowId: 502, name: "Học bạ THPT", reasonCode: "not_mandatory" }])
+    expect(d.notThisTime).toEqual([{ documentRowId: 503, name: "anh" }])
+  })
+
+  it("giấy bị loại KHÔNG có trên ảnh chụp ⇒ tên lấy theo mã loại giấy; không có cả mã ⇒ 'giấy #mã'", () => {
+    const d = describeProfilePreview({ items: [], excluded: [loai(900, "x", "bang_tot_nghiep"), loai(901, "x", null)] }, anh)
+    expect(d.excluded.map((l) => l.name)).toEqual(["bang_tot_nghiep", "giấy #901"])
   })
 })

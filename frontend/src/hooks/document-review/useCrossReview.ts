@@ -18,9 +18,8 @@ import {
   revokeCrossReviewGrant,
   type CrossReviewGrantFilter,
 } from "@/lib/api/document-cross-review"
-import { NO_QUEUE_FILTER } from "@/lib/document-review/cross-queue"
+import { NO_QUEUE_FILTER, QUEUE_PROFILES_PER_PAGE } from "@/lib/document-review/cross-queue"
 import {
-  CROSS_REVIEW_QUEUE_PAGE_SIZE,
   type CrossReviewActionBody,
   type CrossReviewAppliedFilter,
   type CrossReviewGrantCreateBody,
@@ -82,7 +81,7 @@ export function useCrossReviewQueue(enabled: boolean, page: number, filter: Cros
   const { hydrated, keyPart } = useSessionIdentity()
   return useQuery({
     queryKey: crossReviewKeys.queueOf(keyPart, filter, page),
-    queryFn: () => getCrossReviewQueue(page, CROSS_REVIEW_QUEUE_PAGE_SIZE, filter),
+    queryFn: () => getCrossReviewQueue(page, QUEUE_PROFILES_PER_PAGE, filter),
     enabled: enabled && hydrated && keyPart[0] !== null,
     staleTime: 0,
     placeholderData: (previousData, previousQuery) =>
