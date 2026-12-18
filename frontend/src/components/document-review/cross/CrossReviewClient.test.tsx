@@ -329,7 +329,9 @@ const NGUOI_A = { id: 31, name: "Cán Bộ Tư Vấn A" }
 const NGUOI_B = { id: 32, name: "Cán Bộ Tư Vấn B" }
 const CHUA_PHAN_CONG = "Chưa phân công"
 
-type DongGia = ReturnType<typeof muc>
+// `muc` nhận phần đè kiểu `Record<string, unknown>` nên kiểu trả về không có các trường mới ⇒ khai riêng hai trường mà máy chủ giả
+// đọc để đếm ô chọn / lọc (các trường hiển thị khác chỉ đi qua MSW, không đọc trong test).
+type DongGia = ReturnType<typeof muc> & { counselor_id?: number | null; counselor_name?: string | null }
 
 /** Dòng hàng đợi của máy chủ MỚI: đủ bảy trường hiển thị. */
 function dongTen(over: Record<string, unknown>): DongGia {
