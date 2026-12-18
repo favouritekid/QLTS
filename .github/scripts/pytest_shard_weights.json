@@ -1511,5 +1511,8 @@
   "tests/utils/test_id_helpers.py": 7,
   "tests/utils/test_security_utils.py": 12,
   "tests/utils/test_text_helpers.py": 19
+ },
+ "uoc": {
+  "tests/api/test_gd1b_cheo_hien_ten_loc_tu_van.py": "ước khi thêm tệp (gói DC-TEN), chưa đo — giữ cặp giay / ca ước ban đầu, bộ chia tự co giãn theo số ca hiện tại"
  }
 }
