@@ -403,6 +403,11 @@ export const grantIdByActionSchema = z.object({
   reject: z.number().int().positive().nullable(),
 })
 
+/**
+ * Bảy trường hiển thị (tên học sinh, ngày sinh, người tư vấn, người nhận giấy, tên loại giấy) đều `.nullish()`: máy chủ cũ
+ * (cửa sổ deploy / lùi bản, trình duyệt còn mã mới) không gửi chúng ⇒ không được làm hỏng cả trang — dòng hiện như cũ.
+ * `student_dob` là CHUỖI ngày `YYYY-MM-DD` (không `Date`: đổi sang `Date` là lệch múi giờ).
+ */
 export const crossReviewQueueItemSchema = z.object({
   profile_id: z.number().int().positive(),
   document_row_id: documentRowIdSchema,
@@ -411,19 +416,50 @@ export const crossReviewQueueItemSchema = z.object({
   actual_submission_format: z.string().nullable(),
   profile_status: z.string(),
   grant_id_by_action: grantIdByActionSchema,
+  student_name: z.string().nullish(),
+  student_dob: z.string().nullish(),
+  counselor_id: z.number().int().positive().nullish(),
+  counselor_name: z.string().nullish(),
+  receiver_id: z.number().int().positive().nullish(),
+  receiver_name: z.string().nullish(),
+  document_type_name: z.string().nullish(),
 })
 export type CrossReviewQueueItem = z.infer<typeof crossReviewQueueItemSchema>
 
+/** Một mục của ô chọn người tư vấn; `id = null` là mục "Chưa phân công". `document_count` tính TRƯỚC khi lọc. */
+export const crossReviewCounselorOptionSchema = z.object({
+  id: z.number().int().positive().nullable(),
+  name: z.string(),
+  document_count: countSchema,
+})
+export type CrossReviewCounselorOption = z.infer<typeof crossReviewCounselorOptionSchema>
+
+/** Bộ lọc mà MÁY CHỦ đã áp (nhắc lại tham số) — máy chủ cũ bỏ qua tham số lạ nên không có trường này. */
+export const crossReviewAppliedFilterSchema = z.object({
+  counselor_id: z.number().int().positive().nullable(),
+  unassigned: z.boolean(),
+})
+export type CrossReviewAppliedFilter = z.infer<typeof crossReviewAppliedFilterSchema>
+
 /**
- * `GET …/cross-review/queue?page=&page_size=` (bản 5 B2, `page_size` ≤ 100) — phân trang theo SỐ TRANG, không con trỏ.
- * 50 giấy một trang: nút "Duyệt lô" lấy các hồ sơ của trang đang xem (≤ 50 hồ sơ), dưới trần 100 hồ sơ một lô của máy chủ.
+ * `GET …/cross-review/queue?page=&page_size=&page_by=` (bản 5 B2, `page_size` ≤ 100) — phân trang theo SỐ TRANG, không con trỏ.
+ * Giao diện gửi `page_by=profile` (số HỒ SƠ một trang, hằng ở `lib/document-review/cross-queue.ts`): nút "Duyệt lô" lấy các hồ sơ
+ * của trang đang xem, dưới trần 100 hồ sơ một lô của máy chủ.
+ *
+ * `page_by` + `total_profiles` là siêu dữ liệu chia trang: máy chủ cũ không gửi, và một giá trị sai kiểu KHÔNG được làm hỏng cả
+ * hàng đợi ⇒ `.optional().catch(undefined)` chuẩn hoá cả hai về "vắng" (tiền lệ `severity` ở `lib/zod/admissions.ts`); `items` và
+ * các trường còn lại giữ kiểm chặt. Có đủ cả hai mới là chế độ hồ sơ (`isProfilePaged`); thiếu một ⇒ chế độ giấy như cũ.
  */
-export const CROSS_REVIEW_QUEUE_PAGE_SIZE = 50
+export const CROSS_QUEUE_PAGE_BY_VALUES = ["document", "profile"] as const
 export const crossReviewQueuePageSchema = z.object({
   items: z.array(crossReviewQueueItemSchema),
   page: z.number().int().min(1),
   page_size: z.number().int().min(1),
   total_count: countSchema,
+  total_profiles: z.number().int().nonnegative().optional().catch(undefined),
+  page_by: z.enum(CROSS_QUEUE_PAGE_BY_VALUES).optional().catch(undefined),
+  counselors: z.array(crossReviewCounselorOptionSchema).optional(),
+  applied_filter: crossReviewAppliedFilterSchema.optional(),
 })
 export type CrossReviewQueuePage = z.infer<typeof crossReviewQueuePageSchema>
 

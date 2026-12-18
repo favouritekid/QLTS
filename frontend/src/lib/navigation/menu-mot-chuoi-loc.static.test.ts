@@ -698,6 +698,7 @@ const DAU_BIEN_DA_XET: ReadonlyArray<readonly [tep: string, mau: string, dung: s
   ["lib/api/review-sessions.ts", "`${runsPath(sessionId)}/${runId}`", "tra-ve:reviewRunLocationPath", "API", "đích là API máy chủ (/api/…), không phải trang"],
   ["lib/api/review-sessions.ts", "`${runsPath(sessionId)}/${runId}/rows`", "doi-so:api.get#0", "API", "đích là API máy chủ (/api/…), không phải trang"],
   ["lib/auth/login-redirect.ts", "`${p}/`", "doi-so:normalizedPath.startsWith#0", "PV-7", "so tiền tố đường (khoá so khớp), không render lối"],
+  ["lib/document-review/cross-queue.ts", "`${m[3]}/${m[2]}/${m[1]}`", "nhanh-dung>tra-ve:formatIsoDateVN", "KHONG-PHAI-DUONG", "số đếm / ngày / mã phần tử / khoá React — không phải đường"],
   ["lib/navigation/routes.ts", "`${currentPath}/${segment}`", "nhanh-sai>phep:=", "TRANG-HIEN-TAI", "ở lại trang đang xem (đổi query / mẩu breadcrumb của chính đường hiện tại)"],
   ["lib/navigation/routes.ts", "`/${segment}`", "nhanh-dung>phep:=", "TRANG-HIEN-TAI", "ở lại trang đang xem (đổi query / mẩu breadcrumb của chính đường hiện tại)"],
   ["lib/review-sessions/url.ts", "`${base}?${parts.join(\"&\")}`", "nhanh-dung>tra-ve:reviewRunRowsHref", "PV-1", "base = reviewRunHref(phiên, lượt) — trang chi tiết bản ghi; vượt độ sâu tra 3"],

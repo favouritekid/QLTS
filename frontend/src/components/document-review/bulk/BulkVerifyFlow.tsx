@@ -43,6 +43,11 @@ interface Props {
   scopeLabel: string
   /** cho phép chọn "gồm giấy tuỳ chọn" (lô một hồ sơ / bộ lọc) */
   allowOptional?: boolean
+  /**
+   * Khác null ⇒ KHOÁ "Xem trước" / "Xem trước lại" / "Duyệt" và hiện câu này (vd trang gọi đang tải lại / lỗi nên tập hồ sơ phía
+   * sau hộp không còn đối chiếu được). Hết khoá ⇒ bấm lại được. Không đụng bước kết quả / tra lô.
+   */
+  blockedReason?: string | null
 }
 
 function groupExcluded(preview: BulkPreview): Array<{ code: string; count: number }> {
@@ -51,7 +56,7 @@ function groupExcluded(preview: BulkPreview): Array<{ code: string; count: numbe
   return [...m.entries()].map(([code, count]) => ({ code, count }))
 }
 
-export function BulkVerifyFlow({ endpoint, selection, scopeLabel, allowOptional = true }: Props) {
+export function BulkVerifyFlow({ endpoint, selection, scopeLabel, allowOptional = true, blockedReason = null }: Props) {
   const baseId = useId()
   const [stage, setStage] = useState<Stage>({ kind: "start" })
   const [includeOptional, setIncludeOptional] = useState(false)
@@ -61,7 +66,15 @@ export function BulkVerifyFlow({ endpoint, selection, scopeLabel, allowOptional 
   const preview = usePreviewBulkVerify(endpoint)
   const execute = useExecuteBatch(endpoint)
 
+  const blocked = blockedReason !== null
+  const blockedNotice = blocked && (
+    <p role="status" className="text-sm text-muted-foreground" data-testid="lo-bi-khoa">
+      {blockedReason}
+    </p>
+  )
+
   const doPreview = () => {
+    if (blocked) return
     setPreviewError(null)
     setRunError(null)
     setConfirmed(false)
@@ -75,7 +88,7 @@ export function BulkVerifyFlow({ endpoint, selection, scopeLabel, allowOptional 
   }
 
   const doExecute = (p: BulkPreview) => {
-    if (!confirmed || execute.isPending) return
+    if (!confirmed || execute.isPending || blocked) return
     setRunError(null)
     execute.mutate(
       { batchId: p.batch_id, confirmationText: confirmationSentence(p.counts.documents) },
@@ -121,7 +134,8 @@ export function BulkVerifyFlow({ endpoint, selection, scopeLabel, allowOptional 
             {previewError}
           </p>
         )}
-        <Button onClick={doPreview} disabled={preview.isPending}>
+        {blockedNotice}
+        <Button onClick={doPreview} disabled={preview.isPending || blocked}>
           {preview.isPending ? "Đang xem trước…" : stage.kind === "restart" ? "Xem trước lại" : "Xem trước"}
         </Button>
       </div>
@@ -187,11 +201,12 @@ export function BulkVerifyFlow({ endpoint, selection, scopeLabel, allowOptional 
                 {runError}
               </p>
             )}
+            {blockedNotice}
             <div className="flex flex-wrap gap-2">
-              <Button onClick={() => doExecute(p)} disabled={!confirmed || execute.isPending}>
+              <Button onClick={() => doExecute(p)} disabled={!confirmed || execute.isPending || blocked}>
                 {execute.isPending ? "Đang duyệt…" : `Duyệt ${p.counts.documents} giấy`}
               </Button>
-              <Button variant="outline" onClick={doPreview} disabled={execute.isPending || preview.isPending}>
+              <Button variant="outline" onClick={doPreview} disabled={execute.isPending || preview.isPending || blocked}>
                 Xem trước lại
               </Button>
             </div>

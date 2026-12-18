@@ -21,6 +21,7 @@ from ..schemas.document_bulk import (
     BulkVerifyExecuteRequest,
     BulkVerifyFinalizeRequest,
     CrossBulkVerifyPreviewRequest,
+    CrossQueuePageBy,
     CrossReviewActionRequest,
     CrossReviewActionResponse,
     CrossReviewEligibility,
@@ -29,6 +30,7 @@ from ..schemas.document_bulk import (
     CrossReviewGrantView,
     CrossReviewQueuePage,
     FinalizeResponse,
+    INT4_MAX,
     PreviewResponse,
 )
 from ..services import document_bulk_verify_service as bulk_service
@@ -95,10 +97,29 @@ async def get_cross_review_eligibility(
 async def get_cross_review_queue(
     page: int = Query(1, ge=1, le=100000),
     page_size: int = Query(20, ge=1, le=100),
+    counselor_id: Optional[int] = Query(None, ge=1, le=INT4_MAX),
+    unassigned: bool = Query(False),
+    page_by: CrossQueuePageBy = Query("document"),
     db: AsyncSession = Depends(database.get_db),
     current_user: models.User = Depends(deps.require_cross_reviewer),
 ):
-    return await cross_service.queue(db, actor=current_user, page=page, page_size=page_size)
+    # Lọc theo người tư vấn: hai lựa chọn loại trừ nhau — kiểm Ở ĐÂY, trước dịch vụ (cổng quyền ``require_cross_reviewer``
+    # đã chạy trước thân hàm ⇒ người không có quyền vẫn nhận 404 / 403, không lộ 422). ``page_by`` là tham số của chính hàm
+    # này nên FastAPI kiểm nó SAU khi các phụ thuộc (kể cả cổng quyền) đã chạy: ``page_by`` lạ ⇒ 422 cho người có quyền,
+    # còn người không có quyền vẫn nhận 404 / 403 như trước.
+    if unassigned and counselor_id is not None:
+        raise bulk_service.BulkVerifyUnprocessable(
+            "QUEUE_FILTER_CONFLICT", "Chỉ chọn MỘT trong hai: một người tư vấn cụ thể hoặc 'Chưa phân công'"
+        )
+    return await cross_service.queue(
+        db,
+        actor=current_user,
+        page=page,
+        page_size=page_size,
+        counselor_id=counselor_id,
+        unassigned=unassigned,
+        page_by=page_by,
+    )
 
 
 async def _cross_action(request: Request, db: AsyncSession, actor_id: int, action: str, body: CrossReviewActionRequest):

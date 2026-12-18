@@ -84,6 +84,7 @@
   "tests/api/test_gd1b_bang_chung_xoa.py": 87,
   "tests/api/test_gd1b_cam_ket_theo_thao_tac.py": 65,
   "tests/api/test_gd1b_cheo_duoi_khoa.py": 90,
+  "tests/api/test_gd1b_cheo_hien_ten_loc_tu_van.py": 300,
   "tests/api/test_gd1b_cheo_lo_chot_va_duong_thuong.py": 105,
   "tests/api/test_gd1b_cheo_lo_don_vi.py": 72,
   "tests/api/test_gd1b_cheo_ma_tran_quyen.py": 92,
@@ -837,6 +838,7 @@
   "tests/api/test_gd1b_bang_chung_xoa.py": 5,
   "tests/api/test_gd1b_cam_ket_theo_thao_tac.py": 5,
   "tests/api/test_gd1b_cheo_duoi_khoa.py": 5,
+  "tests/api/test_gd1b_cheo_hien_ten_loc_tu_van.py": 20,
   "tests/api/test_gd1b_cheo_lo_chot_va_duong_thuong.py": 5,
   "tests/api/test_gd1b_cheo_lo_don_vi.py": 3,
   "tests/api/test_gd1b_cheo_ma_tran_quyen.py": 4,
@@ -1509,5 +1511,8 @@
   "tests/utils/test_id_helpers.py": 7,
   "tests/utils/test_security_utils.py": 12,
   "tests/utils/test_text_helpers.py": 19
+ },
+ "uoc": {
+  "tests/api/test_gd1b_cheo_hien_ten_loc_tu_van.py": "ước khi thêm tệp (gói DC-TEN), chưa đo — giữ cặp giay / ca ước ban đầu, bộ chia tự co giãn theo số ca hiện tại"
  }
 }

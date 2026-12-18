@@ -4,6 +4,10 @@
  * GĐ1b §5.6 / §5.9 — TRA một lô theo mã (chỉ `GET`). Hỏi lại 3 s rồi 10 s khi đang bắt đầu / đang chạy / chưa rõ.
  * Nút "Chạy lô này" CHỈ theo cờ `can_execute`, "Chốt lô" CHỈ theo `can_finalize` (thin client). KHÔNG bao giờ tự gửi
  * lại `execute`: lệnh chỉ đi khi người dùng bấm, mỗi lần bấm đúng một lần gọi.
+ *
+ * `readOnly` (mặc định `false` ⇒ các nơi đang dùng KHÔNG đổi): `true` ⇒ chỉ ĐỌC — ẩn khối "Chạy lô này" và nút "Chốt lô", vẫn hiện
+ * trạng thái + kết quả từng giấy. Dùng ở hộp "Duyệt cả hồ sơ" của trang Duyệt chéo, nơi đường chạy lô DUY NHẤT là nút "Duyệt N giấy"
+ * của chính hộp (có khoá theo hàng đợi): khung tra lô không được mở thêm một đường chạy thứ hai.
  */
 import { useState } from "react"
 import axios from "axios"
@@ -32,9 +36,11 @@ interface Props {
   batchId: string
   /** câu báo kèm (vd "Chưa rõ kết quả — đang tra lô") */
   notice?: string | null
+  /** `true` ⇒ chỉ đọc: không "Chạy lô này", không "Chốt lô" (xem đầu tệp). */
+  readOnly?: boolean
 }
 
-export function BatchStatusPanel({ endpoint, batchId, notice }: Props) {
+export function BatchStatusPanel({ endpoint, batchId, notice, readOnly = false }: Props) {
   const batch = useBatch(endpoint, batchId)
   const execute = useExecuteBatch(endpoint)
   const last = useLastBatchId()
@@ -90,7 +96,7 @@ export function BatchStatusPanel({ endpoint, batchId, notice }: Props) {
             </p>
           )}
 
-          {view.can_execute && (
+          {!readOnly && view.can_execute && (
             <div className="space-y-2 rounded-md border p-3" data-testid="chay-lo-nay">
               <div className="flex items-start gap-2">
                 <Checkbox
@@ -114,7 +120,7 @@ export function BatchStatusPanel({ endpoint, batchId, notice }: Props) {
             </p>
           )}
 
-          {view.can_finalize && (
+          {!readOnly && view.can_finalize && (
             <Button variant="outline" onClick={() => setFinalizeOpen(true)}>
               Chốt lô
             </Button>

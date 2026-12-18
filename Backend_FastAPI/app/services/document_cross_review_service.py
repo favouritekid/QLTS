@@ -4,7 +4,9 @@
   hồi, không xoá; mỗi lần cấp / thu hồi ghi sự kiện vào ``entity_audit_log`` (C9).
 - ``eligibility``: CHỈ quyền còn hiệu lực của CHÍNH người gọi (Codex 68).
 - Hàng đợi: phản hồi HẸP; với TỪNG thao tác chọn quyền còn hiệu lực phủ đơn vị lead VÀ cho phép ĐÚNG thao tác ấy —
-  ``expires_at`` muộn nhất rồi ``id`` lớn nhất (Codex 69: quyền chỉ-từ-chối không được che quyền duyệt).
+  ``expires_at`` muộn nhất rồi ``id`` lớn nhất (Codex 69: quyền chỉ-từ-chối không được che quyền duyệt). Mỗi dòng mang thêm
+  họ tên + ngày sinh học sinh, người tư vấn, người nhận giấy, tên loại giấy; có ô lọc theo người tư vấn. Phạm vi dòng KHÔNG
+  đổi (chỉ thêm thông tin cho dòng người xem vốn đã thấy). Chia trang theo GIẤY (mặc định) hoặc theo HỒ SƠ (``page_by``).
 - Duyệt / từ chối lẻ: ``transition_document(via="cross", grant_id=…)`` — lõi kiểm lại dưới khoá (``clock_timestamp()``). Máy
   chủ KHÔNG tự đổi sang quyền khác: quyền sai / hết hạn / thu hồi / không cho đúng thao tác ⇒ 409 ``actor_not_authorized``
   khi người gọi còn quyền hợp lệ khác; không còn quyền nào cho đúng thao tác + đơn vị ⇒ 404 cùng thân (owner Q1, PR-B).
@@ -14,6 +16,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
@@ -34,11 +37,22 @@ from app.services.document_bulk_verify_service import (
     grant_allows,
 )
 from app.services.document_transition import ACTOR_NOT_AUTHORIZED, DocumentTransitionConflict, RequestMeta
+from app.services.user_display_name import resolve_display_names
 from app.utils.exceptions import CombinedKeyChangeAndRevokeError, PermissionDeniedError, ResourceNotFoundError
 
 log = structlog.get_logger(__name__)
 
 GRANT_ENTITY_TYPE = "document_cross_review_grant"
+
+#: Hàng đợi chéo: tên của mục "chưa có người tư vấn" trong ô lọc, và tiền tố tên khi cán bộ không có tên an toàn để hiện.
+UNASSIGNED_COUNSELOR_NAME = "Chưa phân công"
+ACCOUNT_NAME_FALLBACK_PREFIX = "Tài khoản #"
+
+#: Hàng đợi chéo: đơn vị chia trang. ``document`` = ``page_size`` GIẤY một trang (mặc định, như trước); ``profile`` =
+#: ``page_size`` HỒ SƠ một trang — mọi giấy của một hồ sơ nằm CÙNG trang.
+PAGE_BY_DOCUMENT = "document"
+PAGE_BY_PROFILE = "profile"
+QUEUE_PAGE_BY = (PAGE_BY_DOCUMENT, PAGE_BY_PROFILE)
 
 #: Q4 — nhãn vai tiếng Việt cho câu lý do tự thu hồi (vai lạ ⇒ in nguyên mã).
 ROLE_LABELS_VI: Dict[str, str] = {
@@ -401,16 +415,67 @@ async def require_grant_for_action(
     raise await cross_denial(db, actor, action, unit_scope(unit_id))
 
 
-async def queue(db: AsyncSession, *, actor: models.User, page: int, page_size: int) -> Dict[str, Any]:
+@dataclass(frozen=True)
+class CrossQueueFilter:
+    """Bộ lọc người tư vấn của hàng đợi chéo — MỘT đối tượng cho cả hai việc: vòng lọc dùng :meth:`matches`, phản hồi nhắc
+    lại bằng :meth:`as_applied` (``applied_filter``) ⇒ phản hồi không thể nhắc một bộ lọc mà vòng lọc không áp. Hai lựa chọn
+    loại trừ nhau (route trả 422 trước khi tới đây; dựng cả hai ở đây là lỗi lập trình)."""
+
+    counselor_id: Optional[int] = None
+    unassigned: bool = False
+
+    def __post_init__(self) -> None:
+        if self.unassigned and self.counselor_id is not None:
+            raise ValueError("CrossQueueFilter: counselor_id và unassigned loại trừ nhau")
+
+    def matches(self, counselor_id: Optional[int]) -> bool:
+        if self.unassigned:
+            return counselor_id is None
+        if self.counselor_id is not None:
+            return counselor_id == self.counselor_id
+        return True
+
+    def as_applied(self) -> Dict[str, Any]:
+        return {"counselor_id": self.counselor_id, "unassigned": self.unassigned}
+
+
+def _student_name(profile: models.AdmissionProfile, lead: models.Lead) -> Optional[str]:
+    """Họ tên học sinh: ``admission_profile.full_name`` (gọn khoảng trắng — cùng cách với danh sách Hội đồng), rỗng thì
+    ``lead.full_name``; cả hai rỗng ⇒ ``None``."""
+    return (profile.full_name or "").strip() or (lead.full_name or "").strip() or None
+
+
+async def queue(
+    db: AsyncSession,
+    *,
+    actor: models.User,
+    page: int,
+    page_size: int,
+    counselor_id: Optional[int] = None,
+    unassigned: bool = False,
+    page_by: str = PAGE_BY_DOCUMENT,
+) -> Dict[str, Any]:
+    """Hàng đợi chéo của người gọi: tập dòng = ĐÚNG tập sau ``rules.decide`` như trước (không mở rộng phạm vi), mỗi dòng
+    mang thêm họ tên + ngày sinh học sinh, người tư vấn, người nhận giấy, tên loại giấy. Thứ tự: ``decide`` → tính ô chọn
+    ``counselors`` (TRƯỚC lọc) → lọc theo người tư vấn → ``total_count`` / ``total_profiles`` → chia trang → đọc tên cán bộ
+    MỘT câu.
+
+    Chia trang: ``page_by="document"`` cắt danh sách GIẤY (như trước); ``page_by="profile"`` gom giấy sau lọc theo hồ sơ (thứ
+    tự xuất hiện) rồi cắt danh sách HỒ SƠ — ``items`` là các nhóm nối nhau, một hồ sơ không bao giờ bị tách qua hai trang.
+    ``total_count`` = số giấy sau lọc, ``total_profiles`` = số hồ sơ khác nhau sau lọc (cả hai chế độ); trang vượt cuối ⇒
+    ``items`` rỗng, hai tổng giữ nguyên."""
     from app.services.admission_document_policy import DocumentActionPolicy
     from app.services.document_bulk_verify_service import _doc_rule_facts
 
+    if page_by not in QUEUE_PAGE_BY:
+        raise ValueError(f"page_by lạ: {page_by!r}")  # route đã chặn bằng Literal (422) — tới đây là lỗi lập trình
+    queue_filter = CrossQueueFilter(counselor_id=counselor_id, unassigned=unassigned)
     actor_id = actor.id
     grants = await repo.active_grants_for_user(db, actor_id)
     rows = await repo.cross_queue_candidates(
         db, unit_ids=sorted({g.unit_id for g in grants}), actor_id=actor_id, statuses=rules.PENDING_PROFILE_STATUSES
     )
-    items: List[Dict[str, Any]] = []
+    entries: List[Dict[str, Any]] = []
     for doc, profile, lead in rows:
         if doc.document_type is None:
             continue
@@ -429,7 +494,7 @@ async def queue(db: AsyncSession, *, actor: models.User, page: int, page_size: i
             by_action[action] = gid
         if by_action[rules.ACTION_VERIFY] is None and by_action[rules.ACTION_REJECT] is None:
             continue
-        items.append(
+        entries.append(
             {
                 "profile_id": profile.id,
                 "document_row_id": doc.id,
@@ -438,10 +503,60 @@ async def queue(db: AsyncSession, *, actor: models.User, page: int, page_size: i
                 "actual_submission_format": doc.actual_submission_format,
                 "profile_status": profile.status,
                 "grant_id_by_action": by_action,
+                "student_name": _student_name(profile, lead),
+                "student_dob": profile.dob,
+                "counselor_id": lead.assigned_officer_id,
+                # Người nhận do ``_doc_rule_facts`` (``DocFacts.from_row``) quyết — không viết lại luật ở đây.
+                "receiver_id": None if facts.receiver_unknown else facts.receiver_id,
+                "document_type_name": (doc.document_type.name or "").strip() or None,
             }
         )
+    # Ô chọn người tư vấn: đếm trên tập SAU ``decide``, TRƯỚC lọc ⇒ chọn một người không làm các mục khác biến mất.
+    per_counselor: Dict[Optional[int], int] = {}
+    for entry in entries:
+        per_counselor[entry["counselor_id"]] = per_counselor.get(entry["counselor_id"], 0) + 1
+    filtered = [entry for entry in entries if queue_filter.matches(entry["counselor_id"])]
     start = (page - 1) * page_size
-    return {"items": items[start : start + page_size], "page": page, "page_size": page_size, "total_count": len(items)}
+    # Gom theo hồ sơ bằng dict có thứ tự (khoá = ``profile_id``, thứ tự = lần xuất hiện đầu) — không dựa vào việc các dòng của
+    # một hồ sơ nằm liền nhau. ``total_profiles`` đếm trên tập ĐÃ LỌC, trước khi cắt trang.
+    by_profile: Dict[int, List[Dict[str, Any]]] = {}
+    for entry in filtered:
+        by_profile.setdefault(entry["profile_id"], []).append(entry)
+    if page_by == PAGE_BY_PROFILE:
+        items = [entry for group in list(by_profile.values())[start : start + page_size] for entry in group]
+    else:
+        items = filtered[start : start + page_size]
+    # Tên cán bộ: MỘT câu cho (mọi người tư vấn trong ô chọn) ∪ (người nhận của các dòng trên trang).
+    names = await resolve_display_names(db, [*per_counselor, *(item["receiver_id"] for item in items)])
+
+    def _name_of(user_id: Optional[int]) -> Optional[str]:
+        if user_id is None:
+            return None
+        return names.get(user_id) or f"{ACCOUNT_NAME_FALLBACK_PREFIX}{user_id}"
+
+    for item in items:
+        item["counselor_name"] = _name_of(item["counselor_id"])
+        item["receiver_name"] = _name_of(item["receiver_id"])
+    counselors: List[Dict[str, Any]] = sorted(
+        (
+            {"id": cid, "name": _name_of(cid), "document_count": count}
+            for cid, count in per_counselor.items()
+            if cid is not None
+        ),
+        key=lambda option: (option["name"].casefold(), option["id"]),
+    )
+    if None in per_counselor:
+        counselors.append({"id": None, "name": UNASSIGNED_COUNSELOR_NAME, "document_count": per_counselor[None]})
+    return {
+        "items": items,
+        "page": page,
+        "page_size": page_size,
+        "total_count": len(filtered),
+        "total_profiles": len(by_profile),
+        "page_by": page_by,
+        "counselors": counselors,
+        "applied_filter": queue_filter.as_applied(),
+    }
 
 
 # ---------------------------------------------------------------------------------------------------------------------
