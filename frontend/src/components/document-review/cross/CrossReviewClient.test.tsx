@@ -16,7 +16,7 @@
  */
 import { Profiler, type ReactElement } from "react"
 import { renderToString } from "react-dom/server"
-import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
@@ -33,6 +33,15 @@ import type { User } from "@/types/api.types"
 
 import { API, B1, B2, loGia, renderWithClient } from "../test-helpers"
 import { CrossReviewClient } from "./CrossReviewClient"
+
+// Ca 13 đo việc GỬI LẠI của bộ gọi API chung (`lib/api/client.ts`) sau 401 / 403 CSRF — bộ gọi chỉ gửi lại khi
+// `refreshAccessToken()` xong. Làm mới THẬT cần khoá Web Locks + nhật ký IndexedDB + cookie CSRF (dựng ở `src/test/phien-luot2`),
+// ngoài phạm vi tệp này; để nguyên thì nó hỏng trong jsdom và bộ gọi không gửi lại ⇒ giả nó luôn THÀNH CÔNG. Hàm thường, không
+// `vi.fn`: cấu hình `mockReset` xoá thân `vi.fn` giữa các ca. Các ca khác trong tệp không gặp 401 / 403 nên không đi qua đây.
+vi.mock("@/lib/api/refresh", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/api/refresh")>()
+  return { ...actual, refreshAccessToken: async () => undefined }
+})
 
 const C = `${API}/api/admissions/cross-review`
 const G1 = 11 // chỉ từ chối, hạn xa hơn
