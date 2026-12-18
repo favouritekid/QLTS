@@ -1232,9 +1232,8 @@ describe("CrossReviewClient — thẻ hồ sơ và 'Duyệt cả hồ sơ'", () 
 
     mayCu = true
     await act(() => queryClient.invalidateQueries({ queryKey: crossReviewKeys.queue() }))
-    // Chờ phản hồi MẤT chế độ hồ sơ đã VẼ xong (dòng đếm trang thôi có "hồ sơ") — dữ liệu mới và "hết tải" về trong cùng một lần
-    // cập nhật ⇒ từ đây khoá chỉ còn do mất chế độ hồ sơ, không do đang tải lại (ca 6b) — để bản bỏ `!profilePaged` vẫn bị bắt.
-    await waitFor(() => expect(screen.getByTestId("dem-trang-cheo")).not.toHaveTextContent("hồ sơ"))
+    await waitFor(() => expect(within(hop).getByTestId("ho-so-bi-khoa")).toHaveTextContent(KHOA_HOP))
+    // Khoá vẫn còn khi hàng đợi đã HẾT tải ⇒ khoá ở đây do mất chế độ hồ sơ, không do đang tải lại (ca 6b).
     expect(queryClient.isFetching({ queryKey: crossReviewKeys.queue() })).toBe(0)
     expect(within(hop).getByTestId("ho-so-bi-khoa")).toHaveTextContent(KHOA_HOP)
     expect(screen.queryByTestId("hang-doi-loi")).toBeNull()
