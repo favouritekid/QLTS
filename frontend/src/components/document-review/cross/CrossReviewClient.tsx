@@ -226,6 +226,9 @@ export function CrossReviewClient() {
     queue.data !== undefined && !queue.isPlaceholderData && appliedFilterMatches(queue.data, view.filter)
   const actionsLocked = queue.isError || !rowsMatchSelection
   const queueLoading = !queue.isError && actionsLocked
+  // H2 — hộp "Duyệt cả hồ sơ" khoá khi hàng lệch / lỗi (`actionsLocked`), mất chế độ hồ sơ, hoặc hàng đợi CÙNG trang đang tải lại
+  // nền (`isFetching` mà không phải placeholder): hàng đang hiện có thể đã cũ — đúng câu báo "Hàng đợi phía sau đang tải lại".
+  const profileBoxLocked = actionsLocked || !profilePaged || queue.isFetching
   const counselorOptions = queue.data?.counselors ?? []
   // nhóm hồ sơ theo quyền DUYỆT mà máy chủ chọn cho từng giấy (trình bày, không chọn quyền)
   const byVerifyGrant = new Map<number, Set<number>>()
@@ -453,7 +456,7 @@ export function CrossReviewClient() {
         <ProfileVerifyDialog
           key={profileBox.box.token}
           box={profileBox.box}
-          locked={actionsLocked || !profilePaged}
+          locked={profileBoxLocked}
           onRetry={profileBox.retry}
           onClose={profileBox.close}
         />

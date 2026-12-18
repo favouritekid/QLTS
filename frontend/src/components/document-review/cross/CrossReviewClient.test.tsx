@@ -43,6 +43,22 @@ vi.mock("@/lib/api/refresh", async (importOriginal) => {
   return { ...actual, refreshAccessToken: async () => undefined }
 })
 
+// Ca 9 / 9b chờ ĐÚNG lúc phản hồi xem trước của lần mở cũ đã được hook xử lý xong, thay cho một khoảng chờ đoán: giữ lại lời hứa
+// THẬT của từng lần gọi `previewBulkVerify` (hành vi không đổi). Hook gắn `.then` ngay khi gọi, ca `await` cùng lời hứa ấy SAU ⇒
+// lượt chạy tiếp của ca đứng sau lời gọi lại của hook. Hàm thường, không `vi.fn` (cấu hình `mockReset`).
+const { huaXemTruoc } = vi.hoisted(() => ({ huaXemTruoc: [] as Array<Promise<unknown>> }))
+vi.mock("@/lib/api/document-bulk", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/api/document-bulk")>()
+  return {
+    ...actual,
+    previewBulkVerify: (...args: Parameters<typeof actual.previewBulkVerify>) => {
+      const hua = actual.previewBulkVerify(...args)
+      huaXemTruoc.push(hua)
+      return hua
+    },
+  }
+})
+
 const C = `${API}/api/admissions/cross-review`
 const G1 = 11 // chỉ từ chối, hạn xa hơn
 const G2 = 22 // chỉ duyệt, hạn gần hơn
@@ -110,6 +126,7 @@ beforeEach(() => {
   thanReject = []
   thanXemTruoc = []
   lanExecute = []
+  huaXemTruoc.length = 0
   clearLastBatchId()
   server.use(
     http.post(`${C}/verify`, async ({ request }) => {
@@ -1164,6 +1181,40 @@ describe("CrossReviewClient — thẻ hồ sơ và 'Duyệt cả hồ sơ'", () 
     expect(within(hop).getByRole("button", { name: "Xem trước lại" })).toBeEnabled()
   })
 
+  // Ca 6b — H2 khi hàng đợi CÙNG trang đang tải lại nền (Codex rà mã M3): không lỗi, không placeholder, chế độ hồ sơ còn nguyên,
+  // chỉ có lượt tải lại chưa trả ⇒ hàng đang hiện có thể đã cũ ⇒ hộp KHOÁ tới khi lượt ấy về.
+  it("ca 6b — H2: hộp mở, hàng đợi cùng trang đang tải lại nền (chưa trả) ⇒ 'Duyệt N giấy' + 'Xem trước lại' KHOÁ + báo; trả về ⇒ mở", async () => {
+    let giuBat = false
+    mayChuLoc([...HO_SO_5, ...HO_SO_6], { theoHoSo: {}, giu: () => giuBat })
+    xemTruocTheo((than) => xemTruocCuaHoSo(B1, than.profile_ids[0], [[501, 4], [502, 7], [503, 2]]))
+    chayVaTraLo()
+    const u = userEvent.setup()
+    const { queryClient } = renderCheo(<CrossReviewClient />)
+    const hop = await moHopHoSo(u)
+    await within(hop).findByTestId("ho-so-xem-truoc")
+    expect(within(hop).getByRole("button", { name: "Duyệt 3 giấy" })).toBeEnabled()
+    expect(within(hop).queryByTestId("ho-so-bi-khoa")).toBeNull()
+
+    giuBat = true
+    act(() => {
+      void queryClient.invalidateQueries({ queryKey: crossReviewKeys.queue() })
+    })
+    await waitFor(() => expect(dangGiu).toHaveLength(1))
+    await waitFor(() => expect(within(hop).getByTestId("ho-so-bi-khoa")).toHaveTextContent(KHOA_HOP))
+    expect(screen.queryByTestId("hang-doi-loi")).toBeNull()
+    expect(within(hop).getByRole("button", { name: "Duyệt 3 giấy" })).toBeDisabled()
+    expect(within(hop).getByRole("button", { name: "Xem trước lại" })).toBeDisabled()
+    expect(lanExecute).toHaveLength(0)
+
+    giuBat = false
+    await act(async () => {
+      for (const tra of dangGiu.splice(0)) tra()
+    })
+    await waitFor(() => expect(within(hop).queryByTestId("ho-so-bi-khoa")).toBeNull())
+    expect(within(hop).getByRole("button", { name: "Duyệt 3 giấy" })).toBeEnabled()
+    expect(within(hop).getByRole("button", { name: "Xem trước lại" })).toBeEnabled()
+  })
+
   it("ca 7 — H2: hộp mở, hàng đợi làm mới trả phản hồi KHÔNG còn page_by (mất chế độ hồ sơ) ⇒ hộp KHOÁ; phản hồi đủ trở lại ⇒ mở", async () => {
     let mayCu = false
     mayChuLoc([...HO_SO_5, ...HO_SO_6], {
@@ -1230,10 +1281,11 @@ describe("CrossReviewClient — thẻ hồ sơ và 'Duyệt cả hồ sơ'", () 
     await within(hopB).findByTestId("ho-so-xem-truoc")
     expect(readLastBatchId()).toBe(B2)
 
-    // A về MUỘN (sau B)
+    // A về MUỘN (sau B): chờ tới khi lời gọi lại của hook cho A đã chạy xong (lời hứa đầu tiên là của A)
+    expect(huaXemTruoc).toHaveLength(2)
     await act(async () => {
       for (const tra of giuA.splice(0)) tra()
-      await new Promise((xong) => setTimeout(xong, 150))
+      await huaXemTruoc[0]
     })
     expect(readLastBatchId()).toBe(B2)
     expect(within(hopB).getByTestId("giay-se-duyet")).toHaveTextContent("Giấy khai sinh")
@@ -1242,6 +1294,40 @@ describe("CrossReviewClient — thẻ hồ sơ và 'Duyệt cả hồ sơ'", () 
     await within(hopB).findByTestId("ho-so-ket-qua")
     expect(lanExecute.map((l) => l.batchId)).toEqual([B2])
     expect(readLastBatchId()).toBe(B2)
+  })
+
+  // Ca 9b — H5 qua lần THÁO trang (Codex rà mã M3): mở A (xem trước còn GIỮ), RỜI trang khi hộp A còn mở (không bấm đóng), vào
+  // lại trang, mở B; B về trước, A về sau. "Lô gần nhất" nằm trong sessionStorage dùng chung ⇒ hook của trang cũ không được ghi đè.
+  it("ca 9b — H5: rời trang khi xem trước của A còn chờ, vào lại mở B; A về sau B ⇒ 'lô gần nhất' vẫn là của B", async () => {
+    const giuA: Array<() => void> = []
+    mayChuLoc([...HO_SO_5, ...HO_SO_6], { theoHoSo: {} })
+    xemTruocTheo(async (than) => {
+      if (than.profile_ids[0] === 5) {
+        await new Promise<void>((tra) => giuA.push(tra))
+        return xemTruocCuaHoSo(B1, 5, [[501, 4], [502, 7], [503, 2]])
+      }
+      return xemTruocCuaHoSo(B2, 6, [[601, 4], [602, 4]])
+    })
+    chayVaTraLo()
+    const u = userEvent.setup()
+    const trangCu = renderWithClient(<CrossReviewClient />)
+    await moHopHoSo(u, 0)
+    await waitFor(() => expect(giuA).toHaveLength(1))
+    trangCu.unmount()
+    expect(screen.queryByRole("dialog")).toBeNull()
+
+    renderWithClient(<CrossReviewClient />)
+    const hopB = await moHopHoSo(u, 1)
+    await within(hopB).findByTestId("ho-so-xem-truoc")
+    expect(readLastBatchId()).toBe(B2)
+
+    expect(huaXemTruoc).toHaveLength(2)
+    await act(async () => {
+      for (const tra of giuA.splice(0)) tra()
+      await huaXemTruoc[0]
+    })
+    expect(readLastBatchId()).toBe(B2)
+    expect(within(hopB).getByTestId("giay-se-duyet")).toHaveTextContent("Giấy khai sinh")
   })
 
   it("ca 10 — một hồ sơ có HAI quyền duyệt khác nhau ⇒ thẻ ấy không có 'Duyệt cả hồ sơ' (nút lẻ còn); hồ sơ dùng một quyền vẫn có", async () => {
