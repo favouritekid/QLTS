@@ -3,17 +3,24 @@
  * `reject` (hạn xa), G2 chỉ `verify` (hạn gần) — hàng đợi trả `{verify: G2, reject: G1}` ⇒ "Duyệt" gửi ĐÚNG G2, "Từ
  * chối" gửi ĐÚNG G1; giao diện không tự chọn một quyền cho cả hai. `null` ⇒ không nút. 409 actor_not_authorized ⇒
  * làm mới hàng đợi. Không có quyền ⇒ không gọi hàng đợi.
+ *
+ * Phần "tên, lọc người tư vấn, khoá nút" (cuối tệp): hiện họ tên / ngày sinh / người tư vấn / người nhận giấy / tên loại giấy,
+ * ô lọc người tư vấn (lọc Ở MÁY CHỦ, đổi lọc ⇒ trang 1), khoá mọi nút thao tác khi hàng đang hiện KHÔNG phải của lựa chọn
+ * hiện tại (đang tải trang / bộ lọc mới, `applied_filter` không khớp, truy vấn lỗi), tương thích máy chủ cũ, không rò dữ liệu
+ * giữa hai người xem trong cùng QueryClient. Mọi dữ liệu giả.
  */
-import { Profiler } from "react"
+import { Profiler, type ReactElement } from "react"
 import { renderToString } from "react-dom/server"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
-import { screen, waitFor, within } from "@testing-library/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { http, HttpResponse } from "msw"
 
 import { crossReviewKeys } from "@/hooks/document-review/useCrossReview"
+import { useAuthStore } from "@/lib/stores/auth.store"
 import { server } from "@/test/mocks/server"
+import type { User } from "@/types/api.types"
 
 import { API, B1, renderWithClient } from "../test-helpers"
 import { CrossReviewClient } from "./CrossReviewClient"
@@ -43,11 +50,23 @@ function muc(over: Record<string, unknown>) {
   }
 }
 
+/** Người xem giả: hàng đợi chỉ được hỏi khi đã biết mã người xem (khoá truy vấn theo người). */
+function nguoiXem(id: number): User {
+  return { id, username: `nguoi${id}`, email: `nguoi${id}@vi-du.test`, full_name: `Người xem ${id}`, role: "officer", status: "active" }
+}
+function datNguoiXem(user: User | null) {
+  useAuthStore.setState({ user, isAuthenticated: user !== null })
+}
+
 let soQueue = 0
 let trangHoi: Record<string, string>[] = []
 let thanVerify: unknown[] = []
 let thanReject: unknown[] = []
 let thanXemTruoc: unknown[] = []
+/** Phản hồi hàng đợi đang GIỮ (test gọi `thaGiu()` để trả) — mô phỏng "đang tải lượt mới". */
+let dangGiu: Array<() => void> = []
+/** Bật ⇒ máy chủ giả trả 500 cho hàng đợi (nơi dùng `loi`). */
+let loiBat = false
 
 function hangDoi(items: unknown[]) {
   server.use(
@@ -62,6 +81,9 @@ function hangDoi(items: unknown[]) {
 }
 
 beforeEach(() => {
+  datNguoiXem(nguoiXem(1))
+  dangGiu = []
+  loiBat = false
   soQueue = 0
   trangHoi = []
   thanVerify = []
@@ -78,7 +100,10 @@ beforeEach(() => {
     }),
   )
 })
-afterEach(() => server.resetHandlers())
+afterEach(() => {
+  server.resetHandlers()
+  datNguoiXem(null)
+})
 
 describe("CrossReviewClient", () => {
   it("không có quyền còn hiệu lực ⇒ báo, KHÔNG gọi hàng đợi", async () => {
@@ -295,5 +320,439 @@ describe("CrossReviewClient", () => {
     for (const tra of treo.splice(0)) tra()
     expect(await screen.findByTestId("khong-co-quyen-cheo")).toBeInTheDocument()
     expect(screen.queryByText("Đang kiểm quyền duyệt chéo…")).toBeNull()
+  })
+})
+
+// ───────────────────────── Tên, lọc người tư vấn, khoá nút ─────────────────────────
+
+const NGUOI_A = { id: 31, name: "Cán Bộ Tư Vấn A" }
+const NGUOI_B = { id: 32, name: "Cán Bộ Tư Vấn B" }
+const CHUA_PHAN_CONG = "Chưa phân công"
+
+type DongGia = ReturnType<typeof muc>
+
+/** Dòng hàng đợi của máy chủ MỚI: đủ bảy trường hiển thị. */
+function dongTen(over: Record<string, unknown>): DongGia {
+  return muc({
+    student_name: "Học Sinh Một",
+    student_dob: "2008-03-09",
+    counselor_id: NGUOI_A.id,
+    counselor_name: NGUOI_A.name,
+    receiver_id: 41,
+    receiver_name: "Cán Bộ Nhận Giấy",
+    document_type_name: "Căn cước công dân",
+    ...over,
+  })
+}
+
+const DONG_A1 = dongTen({ profile_id: 5, document_row_id: 101 })
+const DONG_A2 = dongTen({ profile_id: 6, document_row_id: 102, student_name: "Học Sinh Hai", student_dob: null })
+const DONG_B1 = dongTen({
+  profile_id: 7,
+  document_row_id: 103,
+  student_name: "Học Sinh Ba",
+  counselor_id: NGUOI_B.id,
+  counselor_name: NGUOI_B.name,
+})
+const DONG_U1 = dongTen({
+  profile_id: 8,
+  document_row_id: 104,
+  student_name: "Học Sinh Bốn",
+  counselor_id: null,
+  counselor_name: null,
+})
+
+/** Thân phản hồi của máy chủ MỚI: `counselors` tính trên TOÀN BỘ tập (trước lọc), `applied_filter` nhắc lại tham số. */
+function thanTrang(tatCa: DongGia[], loc: DongGia[], q: Record<string, string>, tong?: number) {
+  const dem = new Map<number | null, { name: string; n: number }>()
+  for (const d of tatCa) {
+    const id = d.counselor_id as number | null
+    dem.set(id, { name: id === null ? CHUA_PHAN_CONG : String(d.counselor_name), n: (dem.get(id)?.n ?? 0) + 1 })
+  }
+  const counselors = [...dem.entries()]
+    .sort(([ia, a], [ib, b]) => (ia === null ? 1 : ib === null ? -1 : a.name.localeCompare(b.name, "vi")))
+    .map(([id, v]) => ({ id, name: v.name, document_count: v.n }))
+  return {
+    items: loc,
+    page: Number(q.page ?? 1),
+    page_size: 50,
+    total_count: tong ?? loc.length,
+    counselors,
+    applied_filter: {
+      counselor_id: q.counselor_id === undefined ? null : Number(q.counselor_id),
+      unassigned: q.unassigned === "true",
+    },
+  }
+}
+
+interface TuyChonMayChu {
+  /** Trả true ⇒ GIỮ phản hồi tới khi test gọi `thaGiu()`. */
+  giu?: (q: Record<string, string>) => boolean
+  /** Trả true ⇒ trả 500. */
+  loi?: (q: Record<string, string>) => boolean
+  /** Thay `total_count` (mô phỏng nhiều trang). */
+  tongCount?: number
+  /** Chọn dòng của trang theo tham số (mặc định: các dòng khớp bộ lọc). */
+  chonDong?: (loc: DongGia[], q: Record<string, string>) => DongGia[]
+  /** Chỉnh thân phản hồi cuối (bỏ / đổi `applied_filter`, `counselors`…). */
+  sua?: (body: ReturnType<typeof thanTrang>, q: Record<string, string>) => Record<string, unknown>
+}
+
+const thaGiu = () => {
+  for (const tra of dangGiu.splice(0)) tra()
+}
+
+const traJson = (body: Record<string, unknown>, status = 200) => HttpResponse.json(body, { status })
+
+/** Máy chủ giả LỌC THẬT theo `counselor_id` / `unassigned` như máy chủ mới. */
+function mayChuLoc(tatCa: DongGia[], tuy: TuyChonMayChu = {}) {
+  server.use(
+    http.get(`${C}/eligibility`, () => HttpResponse.json(QUYEN)),
+    http.get(`${C}/bulk-verify`, () => HttpResponse.json({ items: [], next_cursor: null, can_view_all: false })),
+    http.get(`${C}/queue`, async ({ request }) => {
+      const q = Object.fromEntries(new URL(request.url).searchParams)
+      soQueue++
+      trangHoi.push(q)
+      if (tuy.giu?.(q)) await new Promise<void>((tra) => dangGiu.push(tra))
+      if (tuy.loi?.(q)) return traJson({ detail: "lỗi giả" }, 500)
+      const idLoc = q.counselor_id === undefined ? null : Number(q.counselor_id)
+      const khop = tatCa.filter((d) =>
+        q.unassigned === "true" ? d.counselor_id === null : idLoc === null || d.counselor_id === idLoc,
+      )
+      const body = thanTrang(tatCa, tuy.chonDong ? tuy.chonDong(khop, q) : khop, q, tuy.tongCount)
+      return traJson(tuy.sua ? tuy.sua(body, q) : body)
+    }),
+  )
+}
+
+/** Như `renderWithClient`, nhưng thử lại nhanh (hook hàng đợi tự thử lại 5xx hai lần) để ca lỗi không chờ hàng giây. */
+function renderCheo(ui: ReactElement) {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, retryDelay: 1 }, mutations: { retry: false } },
+  })
+  const utils = render(<QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>)
+  return { queryClient, ...utils }
+}
+
+const NUT_THAO_TAC = /^(Duyệt|Từ chối) giấy /
+const NUT_LO = /Duyệt lô theo quyền #22/
+
+function moiNutThaoTac(): HTMLElement[] {
+  const nut = screen.getAllByRole("button", { name: NUT_THAO_TAC })
+  expect(nut.length).toBeGreaterThan(0)
+  return nut
+}
+
+describe("CrossReviewClient — tên, lọc người tư vấn, khoá nút", () => {
+  it("dòng hiện họ tên + ngày sinh dd/mm/yyyy, người tư vấn, người nhận giấy và tên loại giấy tiếng Việt", async () => {
+    mayChuLoc([DONG_A1])
+    renderWithClient(<CrossReviewClient />)
+    const hang = await screen.findByTestId("hang-doi-cheo")
+    expect(hang).toHaveTextContent("Hồ sơ #5 · Học Sinh Một (09/03/2008) · Căn cước công dân")
+    expect(hang).toHaveTextContent("Tư vấn: Cán Bộ Tư Vấn A · Người nhận giấy: Cán Bộ Nhận Giấy")
+    expect(screen.getByRole("button", { name: "Duyệt giấy Căn cước công dân của hồ sơ #5" })).toBeEnabled()
+    expect(screen.getByRole("button", { name: "Từ chối giấy Căn cước công dân của hồ sơ #5" })).toBeEnabled()
+  })
+
+  it("học sinh không có ngày sinh ⇒ KHÔNG in dấu ngoặc rỗng; chưa phân công ⇒ 'Tư vấn: Chưa phân công'", async () => {
+    mayChuLoc([DONG_A2, DONG_U1])
+    renderWithClient(<CrossReviewClient />)
+    const hang = await screen.findByTestId("hang-doi-cheo")
+    expect(hang).toHaveTextContent("Hồ sơ #6 · Học Sinh Hai · Căn cước công dân")
+    expect(hang.textContent).not.toContain("()")
+    expect(hang).toHaveTextContent("Hồ sơ #8 · Học Sinh Bốn (09/03/2008)")
+    expect(hang).toHaveTextContent("Tư vấn: Chưa phân công · Người nhận giấy: Cán Bộ Nhận Giấy")
+  })
+
+  it("chọn người tư vấn / chưa phân công / tất cả ⇒ gọi API đúng tham số VÀ về trang 1 (đang ở trang 2)", async () => {
+    mayChuLoc([DONG_A1, DONG_A2, DONG_B1, DONG_U1], { tongCount: 120 })
+    const u = userEvent.setup()
+    renderWithClient(<CrossReviewClient />)
+    const loc = await screen.findByTestId("loc-nguoi-tu-van")
+    expect(within(loc).getAllByRole("option").map((o) => o.textContent)).toEqual([
+      "Tất cả",
+      "Cán Bộ Tư Vấn A (2)",
+      "Cán Bộ Tư Vấn B (1)",
+      "Chưa phân công (1)",
+    ])
+    await u.click(await screen.findByRole("button", { name: "Trang sau" }))
+    await waitFor(() => expect(trangHoi.at(-1)).toEqual({ page: "2", page_size: "50" }))
+    await screen.findByText(/Trang 2\/3/)
+
+    await u.selectOptions(loc, String(NGUOI_A.id))
+    await waitFor(() => expect(trangHoi.at(-1)).toEqual({ page: "1", page_size: "50", counselor_id: String(NGUOI_A.id) }))
+    await screen.findByText(/Trang 1\/3/)
+
+    await u.selectOptions(loc, "unassigned")
+    await waitFor(() => expect(trangHoi.at(-1)).toEqual({ page: "1", page_size: "50", unassigned: "true" }))
+
+    await u.selectOptions(loc, "Tất cả")
+    await waitFor(() => expect(trangHoi.at(-1)).toEqual({ page: "1", page_size: "50" }))
+  })
+
+  it("lọc theo người tư vấn ⇒ hàng chỉ còn giấy của người ấy; nút lô và thân xem trước chỉ gồm hồ sơ của trang đã lọc", async () => {
+    mayChuLoc([DONG_A1, DONG_A2, DONG_B1, DONG_U1])
+    server.use(
+      http.post(`${C}/bulk-verify/preview`, async ({ request }) => {
+        thanXemTruoc.push(await request.json())
+        return HttpResponse.json(
+          {
+            batch_id: B1,
+            expires_at: "2026-11-17T08:30:00Z",
+            counts: { profiles: 2, documents: 2, required: 2, optional: 0 },
+            items: [{ profile_id: 5, document_row_id: 101, document_type_code: "cccd", expected_row_version: 4, is_mandatory: true }],
+            excluded: [],
+          },
+          { status: 201 },
+        )
+      }),
+    )
+    const u = userEvent.setup()
+    renderWithClient(<CrossReviewClient />)
+    expect(await screen.findByRole("button", { name: NUT_LO })).toHaveTextContent("4 hồ sơ")
+    expect(screen.getByText(/Học Sinh Ba/)).toBeInTheDocument()
+
+    await u.selectOptions(screen.getByTestId("loc-nguoi-tu-van"), String(NGUOI_A.id))
+    await waitFor(() => expect(screen.queryByText(/Học Sinh Ba/)).toBeNull())
+    expect(screen.queryByText(/Học Sinh Bốn/)).toBeNull()
+    const nutLo = screen.getByRole("button", { name: NUT_LO })
+    expect(nutLo).toHaveTextContent("2 hồ sơ")
+    expect(nutLo).toBeEnabled()
+
+    await u.click(nutLo)
+    const hop = await screen.findByRole("dialog")
+    await u.click(within(hop).getByRole("button", { name: "Xem trước" }))
+    await within(hop).findByTestId("lo-xem-truoc")
+    const than = thanXemTruoc[0] as { profile_ids: number[] }
+    expect([...than.profile_ids].sort((a, b) => a - b)).toEqual([5, 6])
+  })
+
+  it("lựa chọn biến mất khỏi ô chọn (người ấy hết giấy chờ) ⇒ về 'Tất cả' và gọi lại không kèm tham số lọc", async () => {
+    mayChuLoc([DONG_A1, DONG_B1], {
+      sua: (body, q) =>
+        q.counselor_id === String(NGUOI_A.id)
+          ? { ...body, items: [], total_count: 0, counselors: body.counselors.filter((o) => o.id !== NGUOI_A.id) }
+          : body,
+    })
+    const u = userEvent.setup()
+    renderWithClient(<CrossReviewClient />)
+    const loc = await screen.findByTestId("loc-nguoi-tu-van")
+    await u.selectOptions(loc, String(NGUOI_A.id))
+    await waitFor(() => expect(trangHoi.some((q) => q.counselor_id === String(NGUOI_A.id))).toBe(true))
+    await waitFor(() => expect(trangHoi.at(-1)).toEqual({ page: "1", page_size: "50" }))
+    await waitFor(() => expect(screen.getByTestId("loc-nguoi-tu-van")).toHaveValue(""))
+    expect(await screen.findByText(/Học Sinh Ba/)).toBeInTheDocument()
+  })
+
+  // [L1-K3] Đổi bộ lọc khi phản hồi mới chưa về: hàng cũ còn hiện (đỡ nháy) nhưng KHÔNG ĐƯỢC thao tác trên chúng.
+  it("đổi lọc khi phản hồi mới chưa về ⇒ hàng cũ còn hiện nhưng nút lô + Duyệt / Từ chối bị KHOÁ; về rồi ⇒ mở, nút lô chỉ gồm hồ sơ mới", async () => {
+    mayChuLoc([DONG_A1, DONG_A2, DONG_B1, DONG_U1], { giu: (q) => q.counselor_id === String(NGUOI_A.id) })
+    const u = userEvent.setup()
+    renderWithClient(<CrossReviewClient />)
+    expect(await screen.findByRole("button", { name: NUT_LO })).toBeEnabled()
+    for (const nut of moiNutThaoTac()) expect(nut).toBeEnabled()
+
+    await u.selectOptions(screen.getByTestId("loc-nguoi-tu-van"), String(NGUOI_A.id))
+    await waitFor(() => expect(dangGiu).toHaveLength(1))
+    // hàng CŨ (cả giấy của người khác) vẫn hiện, nhưng mọi nút thao tác khoá + báo đang tải
+    expect(screen.getByText(/Học Sinh Ba/)).toBeInTheDocument()
+    expect(screen.getByTestId("hang-doi-dang-tai")).toHaveTextContent("Đang tải…")
+    expect(screen.getByRole("button", { name: NUT_LO })).toBeDisabled()
+    for (const nut of moiNutThaoTac()) expect(nut).toBeDisabled()
+
+    thaGiu()
+    await waitFor(() => expect(screen.queryByTestId("hang-doi-dang-tai")).toBeNull())
+    expect(screen.queryByText(/Học Sinh Ba/)).toBeNull()
+    const nutLo = screen.getByRole("button", { name: NUT_LO })
+    expect(nutLo).toBeEnabled()
+    expect(nutLo).toHaveTextContent("2 hồ sơ")
+    for (const nut of moiNutThaoTac()) expect(nut).toBeEnabled()
+  })
+
+  it("đổi TRANG khi phản hồi mới chưa về ⇒ hàng cũ còn hiện nhưng nút bị KHOÁ; về rồi ⇒ mở, nút lô chỉ gồm hồ sơ của trang mới", async () => {
+    mayChuLoc([DONG_A1, DONG_B1], {
+      tongCount: 120,
+      chonDong: (_loc, q) => (q.page === "2" ? [DONG_B1] : [DONG_A1]),
+      giu: (q) => q.page === "2",
+    })
+    const u = userEvent.setup()
+    renderWithClient(<CrossReviewClient />)
+    expect(await screen.findByRole("button", { name: NUT_LO })).toHaveTextContent("1 hồ sơ")
+    for (const nut of moiNutThaoTac()) expect(nut).toBeEnabled()
+
+    await u.click(screen.getByRole("button", { name: "Trang sau" }))
+    await waitFor(() => expect(dangGiu).toHaveLength(1))
+    expect(screen.getByText(/Học Sinh Một/)).toBeInTheDocument()
+    expect(screen.getByTestId("hang-doi-dang-tai")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: NUT_LO })).toBeDisabled()
+    for (const nut of moiNutThaoTac()) expect(nut).toBeDisabled()
+
+    thaGiu()
+    expect(await screen.findByText(/Học Sinh Ba/)).toBeInTheDocument()
+    expect(screen.queryByText(/Học Sinh Một/)).toBeNull()
+    expect(screen.queryByTestId("hang-doi-dang-tai")).toBeNull()
+    expect(screen.getByRole("button", { name: NUT_LO })).toBeEnabled()
+    for (const nut of moiNutThaoTac()) expect(nut).toBeEnabled()
+  })
+
+  // [L1-K4] Cửa sổ deploy / lùi bản: giao diện mới + máy chủ CŨ (không `counselors`, không `applied_filter`, dòng không có tên).
+  it("máy chủ CŨ (không counselors / applied_filter / trường tên) ⇒ không lỗi, ô lọc ẩn, dòng hiện 'Hồ sơ #số' như cũ, nút mở", async () => {
+    hangDoi([muc({}), muc({ profile_id: 6, document_row_id: 102 })])
+    renderWithClient(<CrossReviewClient />)
+    const hang = await screen.findByTestId("hang-doi-cheo")
+    expect(hang).toHaveTextContent("Hồ sơ #5 · cccd")
+    expect(hang.textContent).not.toContain("Tư vấn:")
+    expect(hang.textContent).not.toContain("()")
+    expect(screen.queryByTestId("loc-nguoi-tu-van")).toBeNull()
+    expect(screen.queryByRole("alert")).toBeNull()
+    expect(screen.getByRole("button", { name: NUT_LO })).toBeEnabled()
+    for (const nut of moiNutThaoTac()) expect(nut).toBeEnabled()
+  })
+
+  // Máy chủ cũ BỎ QUA tham số lạ ⇒ không bao giờ được tin là đã lọc nếu không có `applied_filter` khớp.
+  it.each<[string, (b: ReturnType<typeof thanTrang>) => Record<string, unknown>, boolean]>([
+    [
+      "đang 'Tất cả' nhưng máy chủ nói đã lọc theo người khác",
+      (b) => ({ ...b, applied_filter: { counselor_id: NGUOI_B.id, unassigned: false } }),
+      false,
+    ],
+    [
+      "đã chọn một người nhưng phản hồi KHÔNG có applied_filter",
+      (b) => Object.fromEntries(Object.entries(b).filter(([k]) => k !== "applied_filter")),
+      true,
+    ],
+    [
+      "đã chọn người A nhưng máy chủ nói đã lọc theo người B",
+      (b) => ({ ...b, applied_filter: { counselor_id: NGUOI_B.id, unassigned: false } }),
+      true,
+    ],
+  ])("[applied_filter không khớp] %s ⇒ nút lô + Duyệt / Từ chối KHOÁ", async (_ten, doiThan, chonNguoiA) => {
+    mayChuLoc([DONG_A1, DONG_A2, DONG_B1], { sua: (body, q) => (chonNguoiA && q.counselor_id === undefined ? body : doiThan(body)) })
+    const u = userEvent.setup()
+    renderWithClient(<CrossReviewClient />)
+    if (chonNguoiA) {
+      // lượt đầu (Tất cả) khớp ⇒ mở; chọn người A ⇒ phản hồi lệch ⇒ khoá
+      expect(await screen.findByRole("button", { name: NUT_LO })).toBeEnabled()
+      await u.selectOptions(screen.getByTestId("loc-nguoi-tu-van"), String(NGUOI_A.id))
+      await waitFor(() => expect(trangHoi.some((q) => q.counselor_id === String(NGUOI_A.id))).toBe(true))
+      // đợi tới khi phản hồi THẬT (chỉ giấy của A) thay hàng cũ — trước đó nút khoá vì hàng cũ là placeholder, chưa đo được gì
+      await waitFor(() => expect(screen.queryByText(/Học Sinh Ba/)).toBeNull())
+      expect(screen.getByText(/Học Sinh Một/)).toBeInTheDocument()
+    }
+    expect(await screen.findByRole("button", { name: NUT_LO })).toBeDisabled()
+    for (const nut of moiNutThaoTac()) expect(nut).toBeDisabled()
+    expect(screen.getByTestId("hang-doi-dang-tai")).toBeInTheDocument()
+  })
+
+  // [L1-K6] Lớp phụ: khoá hàng đợi gồm MÃ NGƯỜI XEM. Tầng chủ (`queryClient.clear()` ở `useAuth`) KHÔNG được dùng trong ca này.
+  it("đổi người xem trong CÙNG QueryClient (không qua đăng nhập) ⇒ KHÔNG hiện tên / ngày sinh của người trước, kể cả placeholder", async () => {
+    let lanGoi = 0
+    server.use(
+      http.get(`${C}/eligibility`, () => HttpResponse.json(QUYEN)),
+      http.get(`${C}/bulk-verify`, () => HttpResponse.json({ items: [], next_cursor: null, can_view_all: false })),
+      http.get(`${C}/queue`, async ({ request }) => {
+        lanGoi++
+        const q = Object.fromEntries(new URL(request.url).searchParams)
+        if (lanGoi === 1) {
+          const dong = [dongTen({ student_name: "Học Sinh Của Người Xem Một", student_dob: "2001-02-03" })]
+          return HttpResponse.json(thanTrang(dong, dong, q))
+        }
+        await new Promise<void>((tra) => dangGiu.push(tra))
+        const dong = [dongTen({ profile_id: 9, document_row_id: 109, student_name: "Học Sinh Của Người Xem Hai" })]
+        return HttpResponse.json(thanTrang(dong, dong, q))
+      }),
+    )
+    const { queryClient } = renderWithClient(<CrossReviewClient />)
+    expect(await screen.findByText(/Học Sinh Của Người Xem Một \(03\/02\/2001\)/)).toBeInTheDocument()
+
+    // Người xem 2 ĐÃ có câu trả lời quyền trong bộ đệm ⇒ trang không rơi về "Đang kiểm quyền…" (nếu rơi thì ca này không đo
+    // được lớp khoá hàng đợi, chỉ đo được khoá quyền).
+    queryClient.setQueryData(crossReviewKeys.eligibilityOf([2, "officer"]), QUYEN)
+    act(() => datNguoiXem(nguoiXem(2)))
+
+    // Dữ liệu của người 1 phải biến mất NGAY (không còn dưới khoá của người 2, không làm placeholder)…
+    await waitFor(() => expect(screen.queryByText(/Học Sinh Của Người Xem Một/)).toBeNull())
+    expect(screen.queryByText(/03\/02\/2001/)).toBeNull()
+    // …và hàng đợi của người 2 được hỏi riêng (đang giữ), trang đang ở nhánh hàng đợi chứ không phải "Đang kiểm quyền…".
+    await waitFor(() => expect(dangGiu).toHaveLength(1))
+    expect(screen.queryByText("Đang kiểm quyền duyệt chéo…")).toBeNull()
+    expect(screen.getByTestId("hang-doi-dang-tai")).toBeInTheDocument()
+    expect(screen.queryByText(/Học Sinh Của Người Xem Một/)).toBeNull()
+
+    thaGiu()
+    expect(await screen.findByText(/Học Sinh Của Người Xem Hai/)).toBeInTheDocument()
+    expect(screen.queryByText(/Học Sinh Của Người Xem Một/)).toBeNull()
+  })
+
+  it("chưa biết mã người xem ⇒ KHÔNG gọi hàng đợi", async () => {
+    datNguoiXem(null)
+    mayChuLoc([DONG_A1])
+    renderWithClient(<CrossReviewClient />)
+    await screen.findByTestId("quyen-cheo-dang-co")
+    await new Promise((tra) => setTimeout(tra, 50))
+    expect(soQueue).toBe(0)
+    expect(screen.getByTestId("hang-doi-dang-tai")).toBeInTheDocument()
+  })
+
+  // [L2-K8c] Truy vấn LỖI là trạng thái RIÊNG — không phải "Đang tải…" — và không được khoá nút vĩnh viễn.
+  it("lỗi 500 khi đang chọn lọc ⇒ câu lỗi + 'Tải lại', KHÔNG 'Đang tải…'; bấm 'Tải lại' ⇒ gọi lại, đúng về ⇒ mở", async () => {
+    mayChuLoc([DONG_A1, DONG_A2, DONG_B1], { loi: (q) => loiBat && q.counselor_id === String(NGUOI_A.id) })
+    const u = userEvent.setup()
+    renderCheo(<CrossReviewClient />)
+    await screen.findByTestId("hang-doi-cheo")
+    loiBat = true
+    await u.selectOptions(screen.getByTestId("loc-nguoi-tu-van"), String(NGUOI_A.id))
+
+    const loi = await screen.findByTestId("hang-doi-loi")
+    expect(within(loi).getByRole("alert")).toHaveTextContent("Không tải được hàng đợi — thử lại sau.")
+    expect(screen.queryByTestId("hang-doi-dang-tai")).toBeNull()
+    expect(screen.queryByRole("button", { name: NUT_THAO_TAC })).toBeNull()
+
+    loiBat = false
+    const truoc = soQueue
+    await u.click(within(loi).getByRole("button", { name: "Tải lại" }))
+    await waitFor(() => expect(soQueue).toBeGreaterThan(truoc))
+    expect(await screen.findByText(/Học Sinh Hai/)).toBeInTheDocument()
+    expect(screen.queryByTestId("hang-doi-loi")).toBeNull()
+    expect(screen.queryByTestId("hang-doi-dang-tai")).toBeNull()
+    expect(screen.getByRole("button", { name: NUT_LO })).toBeEnabled()
+    for (const nut of moiNutThaoTac()) expect(nut).toBeEnabled()
+  })
+
+  it("lỗi khi làm mới SAU thao tác (hàng cũ còn giữ) ⇒ nút lô + Duyệt / Từ chối KHOÁ, có câu lỗi + 'Tải lại'; hết lỗi ⇒ mở", async () => {
+    mayChuLoc([DONG_A1, DONG_B1], { loi: () => loiBat })
+    const u = userEvent.setup()
+    renderCheo(<CrossReviewClient />)
+    await screen.findByTestId("hang-doi-cheo")
+    loiBat = true
+    await u.click(screen.getByRole("button", { name: "Duyệt giấy Căn cước công dân của hồ sơ #5" }))
+    await waitFor(() => expect(thanVerify).toHaveLength(1))
+
+    const loi = await screen.findByTestId("hang-doi-loi")
+    // hàng cũ còn hiện (có dữ liệu cũ) nhưng KHÔNG thao tác được
+    expect(screen.getByText(/Học Sinh Ba/)).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: NUT_LO })).toBeDisabled()
+    for (const nut of moiNutThaoTac()) expect(nut).toBeDisabled()
+    expect(screen.queryByTestId("hang-doi-dang-tai")).toBeNull()
+
+    loiBat = false
+    await u.click(within(loi).getByRole("button", { name: "Tải lại" }))
+    await waitFor(() => expect(screen.queryByTestId("hang-doi-loi")).toBeNull())
+    expect(screen.getByRole("button", { name: NUT_LO })).toBeEnabled()
+    for (const nut of moiNutThaoTac()) expect(nut).toBeEnabled()
+  })
+
+  it("lỗi khi đang chọn lọc ⇒ có lối ra: 'Bỏ lọc' về 'Tất cả' và gọi lại không kèm tham số lọc", async () => {
+    mayChuLoc([DONG_A1, DONG_B1], { loi: (q) => loiBat && q.counselor_id === String(NGUOI_A.id) })
+    const u = userEvent.setup()
+    renderCheo(<CrossReviewClient />)
+    await screen.findByTestId("hang-doi-cheo")
+    loiBat = true
+    await u.selectOptions(screen.getByTestId("loc-nguoi-tu-van"), String(NGUOI_A.id))
+    const loi = await screen.findByTestId("hang-doi-loi")
+    await u.click(within(loi).getByRole("button", { name: "Bỏ lọc" }))
+    await waitFor(() => expect(trangHoi.at(-1)).toEqual({ page: "1", page_size: "50" }))
+    await waitFor(() => expect(screen.queryByTestId("hang-doi-loi")).toBeNull())
+    expect(await screen.findByText(/Học Sinh Ba/)).toBeInTheDocument()
   })
 })

@@ -290,6 +290,65 @@ describe("lịch sử + duyệt chéo", () => {
     expect(crossReviewQueueItemSchema.safeParse({ ...it0, grant_id_by_action: { verify: 22 } }).success).toBe(false)
   })
 
+  // Tương thích HAI chiều (cửa sổ deploy / lùi bản): bảy trường hiển thị + `counselors` + `applied_filter` đều KHÔNG bắt buộc.
+  it("hàng đợi chéo: máy chủ CŨ (không bảy trường tên) và máy chủ MỚI (có đủ) đều parse được; trường thừa bị bỏ", () => {
+    const it0 = {
+      profile_id: 5,
+      document_row_id: 11,
+      document_type_code: "cccd",
+      row_version: 2,
+      actual_submission_format: "original",
+      profile_status: "submitted",
+      grant_id_by_action: { verify: 22, reject: null },
+    }
+    const moi = {
+      ...it0,
+      student_name: "Học Sinh Một",
+      student_dob: "2008-03-09",
+      counselor_id: 31,
+      counselor_name: "Cán Bộ Tư Vấn A",
+      receiver_id: 41,
+      receiver_name: "Cán Bộ Nhận Giấy",
+      document_type_name: "Căn cước công dân",
+    }
+    expect(crossReviewQueueItemSchema.safeParse(it0).success).toBe(true)
+    expect(crossReviewQueueItemSchema.parse(moi)).toEqual(moi)
+    // chưa phân công / không có ngày sinh: null chứ không lỗi
+    expect(
+      crossReviewQueueItemSchema.safeParse({
+        ...moi,
+        student_dob: null,
+        counselor_id: null,
+        counselor_name: null,
+        receiver_id: null,
+        receiver_name: null,
+        document_type_name: null,
+      }).success,
+    ).toBe(true)
+    expect(crossReviewQueueItemSchema.parse({ ...it0, truong_la: 1 })).not.toHaveProperty("truong_la")
+  })
+
+  it("hàng đợi chéo: counselors / applied_filter là tuỳ chọn; có thì đúng hình dạng", () => {
+    const trang = { items: [], page: 1, page_size: 50, total_count: 0 }
+    expect(crossReviewQueuePageSchema.safeParse(trang).success).toBe(true)
+    const moi = {
+      ...trang,
+      counselors: [
+        { id: 31, name: "Cán Bộ Tư Vấn A", document_count: 4 },
+        { id: null, name: "Chưa phân công", document_count: 2 },
+      ],
+      applied_filter: { counselor_id: null, unassigned: true },
+    }
+    expect(crossReviewQueuePageSchema.parse(moi)).toEqual(moi)
+    expect(
+      crossReviewQueuePageSchema.safeParse({ ...trang, counselors: [{ id: 0, name: "x", document_count: 1 }] }).success,
+    ).toBe(false)
+    expect(
+      crossReviewQueuePageSchema.safeParse({ ...trang, counselors: [{ id: 31, name: "x", document_count: -1 }] }).success,
+    ).toBe(false)
+    expect(crossReviewQueuePageSchema.safeParse({ ...trang, applied_filter: { counselor_id: null } }).success).toBe(false)
+  })
+
   it("cấp quyền: cần ít nhất một thao tác + lý do", () => {
     const b = {
       grantee_user_id: 9,

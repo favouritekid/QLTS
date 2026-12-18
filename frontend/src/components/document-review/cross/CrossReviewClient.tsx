@@ -10,6 +10,10 @@
  * - Không Đặt lại, không lịch sử, không mở hồ sơ chung (phản hồi hẹp — chỉ id).
  * - Lô chéo: theo TỪNG quyền duyệt (`grant_id_by_action.verify`), `profile_ids` = các hồ sơ đang hiện có giấy dùng
  *   quyền ấy.
+ * - Dòng hiện họ tên + ngày sinh học sinh, người tư vấn, người nhận giấy, tên loại giấy (chuỗi máy chủ dựng); ô "Người tư vấn"
+ *   lọc hàng đợi Ở MÁY CHỦ (đổi lọc ⇒ về trang 1). Phản hồi chỉ được TIN là đã lọc khi `applied_filter` khớp lựa chọn.
+ * - Mọi nút thao tác (Duyệt lô, Duyệt, Từ chối) bị KHOÁ khi hàng đang hiện không phải của lựa chọn hiện tại: đang tải trang /
+ *   bộ lọc mới (hàng cũ còn hiện), phản hồi không khớp bộ lọc, hoặc truy vấn lỗi. Hết lỗi / phản hồi khớp ⇒ mở.
  */
 import { useId, useState } from "react"
 import axios from "axios"
@@ -33,9 +37,23 @@ import {
   useCrossReviewReject,
   useCrossReviewVerify,
 } from "@/hooks/document-review/useCrossReview"
+import {
+  appliedFilterMatches,
+  CROSS_QUEUE_TEXT,
+  counselorOptionValue,
+  documentTypeName,
+  filterToOptionValue,
+  isNoQueueFilter,
+  NO_QUEUE_FILTER,
+  optionValueToFilter,
+  peopleLine,
+  profileHeadline,
+  sameQueueFilter,
+  validQueueFilter,
+} from "@/lib/document-review/cross-queue"
 import { describeCrossActionError, formatDateTimeVN, formatLabel } from "@/lib/document-review/messages"
 import { getStatusConfig } from "@/lib/status-config"
-import type { CrossReviewQueueItem } from "@/lib/zod/document-review"
+import type { CrossReviewAppliedFilter, CrossReviewQueueItem } from "@/lib/zod/document-review"
 
 import { BatchListPanel } from "../bulk/BatchListPanel"
 import { BatchStatusPanel } from "../bulk/BatchStatusPanel"
@@ -82,7 +100,7 @@ function RejectCrossDialog({ item, onClose }: { item: CrossReviewQueueItem; onCl
         <DialogHeader>
           <DialogTitle>Từ chối giấy (duyệt chéo)</DialogTitle>
           <DialogDescription>
-            Hồ sơ #{item.profile_id} · {item.document_type_code ?? `giấy #${item.document_row_id}`}
+            {profileHeadline(item)} · {documentTypeName(item) ?? `giấy #${item.document_row_id}`}
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-2">
@@ -115,11 +133,24 @@ function RejectCrossDialog({ item, onClose }: { item: CrossReviewQueueItem; onCl
   )
 }
 
+const SELECT_CLASS = "h-10 w-full rounded-md border border-input bg-background px-2 text-sm sm:w-auto md:h-9"
+
+/** Lựa chọn của người xem: bộ lọc người tư vấn + số trang (đổi lọc ⇒ về trang 1, nên hai thứ đi cùng nhau). */
+interface QueueView {
+  filter: CrossReviewAppliedFilter
+  page: number
+}
+
 export function CrossReviewClient() {
+  const filterId = useId()
   const eligibility = useCrossReviewEligibility()
   const eligible = eligibility.data?.eligible === true
-  const [page, setPage] = useState(1)
-  const queue = useCrossReviewQueue(eligible, page)
+  const [view, setView] = useState<QueueView>({ filter: NO_QUEUE_FILTER, page: 1 })
+  const queue = useCrossReviewQueue(eligible, view.page, view.filter)
+  // Lựa chọn không còn trong ô chọn (người ấy hết giấy chờ) hoặc máy chủ không còn trả danh sách (bản cũ) ⇒ về "Tất cả", trang 1
+  // (khuôn `selectedIdIn` của `CrossReviewGrantsClient`): thứ hiện trên ô chọn luôn bằng thứ được gửi đi.
+  const validFilter = validQueueFilter(view.filter, queue.data)
+  if (!sameQueueFilter(validFilter, view.filter)) setView({ filter: NO_QUEUE_FILTER, page: 1 })
   const verify = useCrossReviewVerify()
   const [rejecting, setRejecting] = useState<CrossReviewQueueItem | null>(null)
   const [bulkGrant, setBulkGrant] = useState<number | null>(null)
@@ -149,6 +180,14 @@ export function CrossReviewClient() {
   const totalPages = queue.data ? Math.max(1, Math.ceil(queue.data.total_count / queue.data.page_size)) : 1
   const queueForbidden =
     axios.isAxiosError(queue.error) && (queue.error.response?.status === 403 || queue.error.response?.status === 404)
+  // Hàng đang hiện có PHẢI là của lựa chọn hiện tại thì mới được thao tác: không phải placeholder của lượt trước (đổi trang /
+  // bộ lọc, hàng cũ còn hiện cho đỡ nháy), phản hồi chứng minh được là đã lọc đúng, truy vấn không lỗi (lỗi làm mới sau thao tác
+  // vẫn giữ hàng cũ). Máy chủ cũ bỏ qua tham số lạ ⇒ thiếu `applied_filter` thì không bao giờ được tin là đã lọc.
+  const rowsMatchSelection =
+    queue.data !== undefined && !queue.isPlaceholderData && appliedFilterMatches(queue.data, view.filter)
+  const actionsLocked = queue.isError || !rowsMatchSelection
+  const queueLoading = !queue.isError && actionsLocked
+  const counselorOptions = queue.data?.counselors ?? []
   // nhóm hồ sơ theo quyền DUYỆT mà máy chủ chọn cho từng giấy (trình bày, không chọn quyền)
   const byVerifyGrant = new Map<number, Set<number>>()
   for (const it of items) {
@@ -159,9 +198,12 @@ export function CrossReviewClient() {
   }
   const grantsById = new Map((eligibility.data?.grants ?? []).map((g) => [g.grant_id, g]))
 
+  const changeFilter = (value: string) => setView({ filter: optionValueToFilter(value), page: 1 })
+  const goToPage = (target: number) => setView({ filter: view.filter, page: target })
+
   const doVerify = (it: CrossReviewQueueItem) => {
     const grantId = it.grant_id_by_action.verify
-    if (grantId === null || verify.isPending) return
+    if (grantId === null || verify.isPending || actionsLocked) return
     setBusyRow(it.document_row_id)
     verify.mutate(
       {
@@ -197,63 +239,102 @@ export function CrossReviewClient() {
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="text-lg font-semibold">Giấy chờ duyệt chéo</h2>
           {[...byVerifyGrant.entries()].map(([g, profiles]) => (
-            <Button key={g} size="sm" variant="outline" onClick={() => setBulkGrant(g)}>
+            <Button key={g} size="sm" variant="outline" onClick={() => setBulkGrant(g)} disabled={actionsLocked}>
               Duyệt lô theo quyền #{g}
               {grantsById.get(g) ? ` (đơn vị #${grantsById.get(g)?.unit_id})` : ""} · {profiles.size} hồ sơ
             </Button>
           ))}
         </div>
-        {queue.isLoading && <p className="text-sm text-muted-foreground">Đang tải hàng đợi…</p>}
-        {queue.isError && (
-          <p role="alert" className="text-sm text-destructive">
-            {queueForbidden ? "Bạn không có quyền xem hàng đợi duyệt chéo." : "Không tải được hàng đợi — thử lại sau."}
+        {counselorOptions.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <Label htmlFor={filterId}>{CROSS_QUEUE_TEXT.filterLabel}</Label>
+            <select
+              id={filterId}
+              className={SELECT_CLASS}
+              value={filterToOptionValue(view.filter)}
+              onChange={(e) => changeFilter(e.target.value)}
+              data-testid="loc-nguoi-tu-van"
+            >
+              <option value="">{CROSS_QUEUE_TEXT.all}</option>
+              {counselorOptions.map((o) => (
+                <option key={counselorOptionValue(o)} value={counselorOptionValue(o)}>
+                  {o.name} ({o.document_count})
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+        {queueLoading && (
+          <p className="text-sm text-muted-foreground" data-testid="hang-doi-dang-tai">
+            {CROSS_QUEUE_TEXT.loading}
           </p>
         )}
-        {queue.isSuccess && items.length === 0 && (
+        {queue.isError && (
+          <div className="flex flex-wrap items-center gap-2" data-testid="hang-doi-loi">
+            <p role="alert" className="text-sm text-destructive">
+              {queueForbidden ? CROSS_QUEUE_TEXT.errorForbidden : CROSS_QUEUE_TEXT.errorGeneric}
+            </p>
+            <Button size="sm" variant="outline" onClick={() => void queue.refetch()} disabled={queue.isFetching}>
+              {CROSS_QUEUE_TEXT.reload}
+            </Button>
+            {!isNoQueueFilter(view.filter) && (
+              <Button size="sm" variant="outline" onClick={() => changeFilter("")}>
+                {CROSS_QUEUE_TEXT.clearFilter}
+              </Button>
+            )}
+          </div>
+        )}
+        {queue.isSuccess && rowsMatchSelection && items.length === 0 && (
           <p className="text-sm text-muted-foreground">Không có giấy nào chờ duyệt chéo.</p>
         )}
         {items.length > 0 && (
           <ul className="divide-y rounded-md border" data-testid="hang-doi-cheo">
-            {items.map((it) => (
-              <li key={it.document_row_id} className="flex flex-wrap items-center justify-between gap-2 p-2 text-sm">
-                <div className="space-y-0.5">
-                  <div>
-                    Hồ sơ #{it.profile_id} · {it.document_type_code ?? `giấy #${it.document_row_id}`}
+            {items.map((it) => {
+              const people = peopleLine(it)
+              const docName = documentTypeName(it)
+              return (
+                <li key={it.document_row_id} className="flex flex-wrap items-center justify-between gap-2 p-2 text-sm">
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="break-words">
+                      {profileHeadline(it)} · {docName ?? `giấy #${it.document_row_id}`}
+                    </div>
+                    {people && <div className="break-words text-xs text-muted-foreground">{people}</div>}
+                    <div className="text-xs text-muted-foreground">
+                      Hình thức lúc nhận: {formatLabel(it.actual_submission_format)} · hồ sơ{" "}
+                      <Badge variant="outline">{getStatusConfig(it.profile_status).label}</Badge>
+                    </div>
                   </div>
-                  <div className="text-xs text-muted-foreground">
-                    Hình thức lúc nhận: {formatLabel(it.actual_submission_format)} · hồ sơ{" "}
-                    <Badge variant="outline">{getStatusConfig(it.profile_status).label}</Badge>
+                  <div className="flex gap-2">
+                    {it.grant_id_by_action.verify !== null && (
+                      <Button
+                        size="sm"
+                        onClick={() => doVerify(it)}
+                        disabled={verify.isPending || actionsLocked}
+                        aria-label={`Duyệt giấy ${docName ?? `#${it.document_row_id}`} của hồ sơ #${it.profile_id}`}
+                      >
+                        {busyRow === it.document_row_id ? "Đang duyệt…" : "Duyệt"}
+                      </Button>
+                    )}
+                    {it.grant_id_by_action.reject !== null && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setRejecting(it)}
+                        disabled={actionsLocked}
+                        aria-label={`Từ chối giấy ${docName ?? `#${it.document_row_id}`} của hồ sơ #${it.profile_id}`}
+                      >
+                        Từ chối
+                      </Button>
+                    )}
                   </div>
-                </div>
-                <div className="flex gap-2">
-                  {it.grant_id_by_action.verify !== null && (
-                    <Button
-                      size="sm"
-                      onClick={() => doVerify(it)}
-                      disabled={verify.isPending}
-                      aria-label={`Duyệt giấy ${it.document_type_code ?? `#${it.document_row_id}`} của hồ sơ #${it.profile_id}`}
-                    >
-                      {busyRow === it.document_row_id ? "Đang duyệt…" : "Duyệt"}
-                    </Button>
-                  )}
-                  {it.grant_id_by_action.reject !== null && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => setRejecting(it)}
-                      aria-label={`Từ chối giấy ${it.document_type_code ?? `#${it.document_row_id}`} của hồ sơ #${it.profile_id}`}
-                    >
-                      Từ chối
-                    </Button>
-                  )}
-                </div>
-              </li>
-            ))}
+                </li>
+              )
+            })}
           </ul>
         )}
         {queue.data && totalPages > 1 && (
           <div className="flex items-center gap-2 text-sm" data-testid="phan-trang-cheo">
-            <Button size="sm" variant="outline" onClick={() => setPage((p) => Math.max(1, p - 1))} disabled={page <= 1}>
+            <Button size="sm" variant="outline" onClick={() => goToPage(Math.max(1, view.page - 1))} disabled={view.page <= 1}>
               Trang trước
             </Button>
             <span>
@@ -262,8 +343,8 @@ export function CrossReviewClient() {
             <Button
               size="sm"
               variant="outline"
-              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-              disabled={page >= totalPages}
+              onClick={() => goToPage(Math.min(totalPages, view.page + 1))}
+              disabled={view.page >= totalPages}
             >
               Trang sau
             </Button>
