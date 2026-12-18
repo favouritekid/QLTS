@@ -8,6 +8,7 @@ import type { CrossReviewAppliedFilter, CrossReviewCounselorOption } from "@/lib
 
 import {
   appliedFilterMatches,
+  counselorOptionLabel,
   documentTypeName,
   filterToOptionValue,
   formatIsoDateVN,
@@ -70,6 +71,30 @@ describe("validQueueFilter — lựa chọn không còn trong ô chọn ⇒ Tấ
   it("máy chủ cũ (có phản hồi, không có danh sách) ⇒ Tất cả", () => {
     expect(validQueueFilter(A, {})).toEqual(NO_QUEUE_FILTER)
     expect(validQueueFilter(CHUA_PHAN_CONG, {})).toEqual(NO_QUEUE_FILTER)
+  })
+})
+
+describe("counselorOptionLabel — chữ mục ô chọn người tư vấn", () => {
+  const A: CrossReviewCounselorOption = { id: 31, name: "Cán Bộ A", document_count: 3 }
+  const B: CrossReviewCounselorOption = { id: 32, name: "Cán Bộ B", document_count: 1 }
+  const U: CrossReviewCounselorOption = { id: null, name: "Chưa phân công", document_count: 2 }
+
+  it("tên không trùng ⇒ 'Tên (số giấy)'", () => {
+    expect(counselorOptionLabel(A, [A, B, U])).toBe("Cán Bộ A (3)")
+    expect(counselorOptionLabel(U, [A, B, U])).toBe("Chưa phân công (2)")
+  })
+
+  it("hai người trùng tên ⇒ CẢ HAI thêm '· #mã'; người khác tên giữ nguyên", () => {
+    const A2: CrossReviewCounselorOption = { id: 33, name: "Cán Bộ A", document_count: 5 }
+    expect(counselorOptionLabel(A, [A, A2, B])).toBe("Cán Bộ A · #31 (3)")
+    expect(counselorOptionLabel(A2, [A, A2, B])).toBe("Cán Bộ A · #33 (5)")
+    expect(counselorOptionLabel(B, [A, A2, B])).toBe("Cán Bộ B (1)")
+  })
+
+  it("một người tên đúng 'Chưa phân công' ⇒ người ấy thêm '· #mã'; mục chưa phân công (id null) giữ nguyên", () => {
+    const P: CrossReviewCounselorOption = { id: 40, name: "Chưa phân công", document_count: 1 }
+    expect(counselorOptionLabel(P, [P, U])).toBe("Chưa phân công · #40 (1)")
+    expect(counselorOptionLabel(U, [P, U])).toBe("Chưa phân công (2)")
   })
 })
 

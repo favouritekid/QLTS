@@ -208,7 +208,7 @@ describe("CrossReviewClient", () => {
 
   // Nút lô gom ĐÚNG hồ sơ của quyền duyệt ấy trong trang đang hiện: hai quyền duyệt (5, 7) trên cùng trang; hồ sơ 101 có hai giấy
   // (phải ra MỘT hồ sơ); hồ sơ 104 chỉ có quyền từ chối (không vào lô nào); tổng 120 giấy nên còn trang khác không liên quan.
-  // So thân xem trước như TẬP (sắp thứ tự, không trùng). Biến thể phá: `byVerifyGrant.get(bulkGrant)` thành mọi hồ sơ trên trang
+  // So thân xem trước như TẬP (sắp thứ tự, không trùng). Biến thể phá: tập chụp lúc mở hộp (`profiles` của quyền) thành mọi hồ sơ trên trang
   // ⇒ thân có cả hồ sơ của quyền kia (và 104) ⇒ ĐỎ ở so tập hồ sơ; hoặc lấy nhầm quyền ⇒ ĐỎ ở cả `grant_id` lẫn tập hồ sơ.
   it.each<[number, number[]]>([
     [5, [101, 102]],
@@ -756,5 +756,157 @@ describe("CrossReviewClient — tên, lọc người tư vấn, khoá nút", () 
     await waitFor(() => expect(trangHoi.at(-1)).toEqual({ page: "1", page_size: "50" }))
     await waitFor(() => expect(screen.queryByTestId("hang-doi-loi")).toBeNull())
     expect(await screen.findByText(/Học Sinh Ba/)).toBeInTheDocument()
+  })
+
+  it("hai người tư vấn TRÙNG tên ⇒ ô chọn thêm '· #mã' cho từng người để không chọn nhầm", async () => {
+    const trungTen = "Cán Bộ Trùng Tên"
+    mayChuLoc([
+      dongTen({ profile_id: 5, document_row_id: 101, counselor_id: NGUOI_A.id, counselor_name: trungTen }),
+      dongTen({ profile_id: 7, document_row_id: 103, counselor_id: NGUOI_B.id, counselor_name: trungTen }),
+    ])
+    renderWithClient(<CrossReviewClient />)
+    const loc = await screen.findByTestId("loc-nguoi-tu-van")
+    expect(within(loc).getAllByRole("option").map((o) => o.textContent)).toEqual([
+      "Tất cả",
+      `${trungTen} · #${NGUOI_A.id} (1)`,
+      `${trungTen} · #${NGUOI_B.id} (1)`,
+    ])
+  })
+})
+
+// ─────────── Codex rà mã M4: khoá đi VÀO hộp đang mở; tập hồ sơ của hộp lô chụp lúc mở ───────────
+// Hàng đợi có thể làm mới khi một hộp đang mở (sự kiện "lô xong" làm mới khoá `queue()`), ở đây gọi thẳng `invalidateQueries`
+// cho đúng đường ấy. Mỗi ca chỉ canh MỘT điều: hộp Từ chối khoá / hộp lô khoá ở bước đầu / hộp lô khoá ở bước Duyệt / tập gửi đi
+// là tập lúc mở hộp.
+
+const KHOA_HOP = /Hàng đợi phía sau đang tải lại hoặc bị lỗi/
+
+/** Máy chủ giả cho bước "Xem trước" của lô chéo: ghi thân gửi lên, trả số giấy = số hồ sơ. */
+function xemTruocGia() {
+  server.use(
+    http.post(`${C}/bulk-verify/preview`, async ({ request }) => {
+      const than = (await request.json()) as { profile_ids: number[] }
+      thanXemTruoc.push(than)
+      const n = than.profile_ids.length
+      return HttpResponse.json(
+        {
+          batch_id: B1,
+          expires_at: "2026-11-17T08:30:00Z",
+          counts: { profiles: n, documents: n, required: n, optional: 0 },
+          items: than.profile_ids.map((id, i) => ({
+            profile_id: id,
+            document_row_id: 1000 + i,
+            document_type_code: "cccd",
+            expected_row_version: 4,
+            is_mandatory: true,
+          })),
+          excluded: [],
+        },
+        { status: 201 },
+      )
+    }),
+  )
+}
+
+describe("CrossReviewClient — hộp đang mở khi hàng đợi làm mới (Codex rà mã M4)", () => {
+  it("hộp Từ chối đang mở, hàng đợi làm mới bị LỖI ⇒ nút 'Từ chối' trong hộp KHOÁ + báo, không gửi; hết lỗi ⇒ gửi được", async () => {
+    mayChuLoc([DONG_A1, DONG_B1], { loi: () => loiBat })
+    const u = userEvent.setup()
+    const { queryClient } = renderCheo(<CrossReviewClient />)
+    await u.click(await screen.findByRole("button", { name: "Từ chối giấy Căn cước công dân của hồ sơ #5" }))
+    const hop = await screen.findByRole("dialog")
+    await u.type(within(hop).getByLabelText(/Lý do từ chối/), "giấy mờ")
+    expect(within(hop).getByRole("button", { name: "Từ chối" })).toBeEnabled()
+    expect(within(hop).queryByTestId("hop-tu-choi-bi-khoa")).toBeNull()
+
+    loiBat = true
+    await act(() => queryClient.invalidateQueries({ queryKey: crossReviewKeys.queue() }))
+    await waitFor(() => expect(screen.getByTestId("hang-doi-loi")).toBeInTheDocument())
+    expect(within(hop).getByTestId("hop-tu-choi-bi-khoa")).toHaveTextContent(KHOA_HOP)
+    expect(within(hop).getByRole("button", { name: "Từ chối" })).toBeDisabled()
+    expect(thanReject).toHaveLength(0)
+
+    loiBat = false
+    await act(() => queryClient.invalidateQueries({ queryKey: crossReviewKeys.queue() }))
+    await waitFor(() => expect(screen.queryByTestId("hang-doi-loi")).toBeNull())
+    expect(within(hop).queryByTestId("hop-tu-choi-bi-khoa")).toBeNull()
+    await u.click(within(hop).getByRole("button", { name: "Từ chối" }))
+    await waitFor(() => expect(thanReject).toHaveLength(1))
+    expect(thanReject[0]).toMatchObject({ profile_id: 5, document_row_id: 101, reason: "giấy mờ" })
+  })
+
+  it("hộp lô vừa mở, hàng đợi làm mới bị LỖI ⇒ 'Xem trước' KHOÁ + báo, không gửi xem trước; hết lỗi ⇒ mở", async () => {
+    mayChuLoc([DONG_A1, DONG_A2], { loi: () => loiBat })
+    xemTruocGia()
+    const u = userEvent.setup()
+    const { queryClient } = renderCheo(<CrossReviewClient />)
+    await u.click(await screen.findByRole("button", { name: NUT_LO }))
+    const hop = await screen.findByRole("dialog")
+    expect(within(hop).getByRole("button", { name: "Xem trước" })).toBeEnabled()
+
+    loiBat = true
+    await act(() => queryClient.invalidateQueries({ queryKey: crossReviewKeys.queue() }))
+    await waitFor(() => expect(screen.getByTestId("hang-doi-loi")).toBeInTheDocument())
+    expect(within(hop).getByTestId("lo-bi-khoa")).toHaveTextContent(KHOA_HOP)
+    expect(within(hop).getByRole("button", { name: "Xem trước" })).toBeDisabled()
+    expect(thanXemTruoc).toHaveLength(0)
+
+    loiBat = false
+    await act(() => queryClient.invalidateQueries({ queryKey: crossReviewKeys.queue() }))
+    await waitFor(() => expect(screen.queryByTestId("hang-doi-loi")).toBeNull())
+    expect(within(hop).queryByTestId("lo-bi-khoa")).toBeNull()
+    expect(within(hop).getByRole("button", { name: "Xem trước" })).toBeEnabled()
+  })
+
+  it("hộp lô ở bước xem trước (đã tích xác nhận), hàng đợi làm mới bị LỖI ⇒ 'Duyệt N giấy' + 'Xem trước lại' KHOÁ; hết lỗi ⇒ mở", async () => {
+    mayChuLoc([DONG_A1, DONG_A2], { loi: () => loiBat })
+    xemTruocGia()
+    const u = userEvent.setup()
+    const { queryClient } = renderCheo(<CrossReviewClient />)
+    await u.click(await screen.findByRole("button", { name: NUT_LO }))
+    const hop = await screen.findByRole("dialog")
+    await u.click(within(hop).getByRole("button", { name: "Xem trước" }))
+    await within(hop).findByTestId("lo-xem-truoc")
+    await u.click(within(hop).getByRole("checkbox"))
+    expect(within(hop).getByRole("button", { name: "Duyệt 2 giấy" })).toBeEnabled()
+
+    loiBat = true
+    await act(() => queryClient.invalidateQueries({ queryKey: crossReviewKeys.queue() }))
+    await waitFor(() => expect(screen.getByTestId("hang-doi-loi")).toBeInTheDocument())
+    expect(within(hop).getByTestId("lo-bi-khoa")).toHaveTextContent(KHOA_HOP)
+    expect(within(hop).getByRole("button", { name: "Duyệt 2 giấy" })).toBeDisabled()
+    expect(within(hop).getByRole("button", { name: "Xem trước lại" })).toBeDisabled()
+
+    loiBat = false
+    await act(() => queryClient.invalidateQueries({ queryKey: crossReviewKeys.queue() }))
+    await waitFor(() => expect(screen.queryByTestId("hang-doi-loi")).toBeNull())
+    expect(within(hop).queryByTestId("lo-bi-khoa")).toBeNull()
+    expect(within(hop).getByRole("button", { name: "Duyệt 2 giấy" })).toBeEnabled()
+  })
+
+  it("hộp lô đang mở mà hàng đợi làm mới ra tập KHÁC ⇒ 'Xem trước' gửi ĐÚNG tập hồ sơ lúc mở hộp", async () => {
+    const ds: DongGia[] = [DONG_A1, DONG_A2]
+    mayChuLoc(ds)
+    xemTruocGia()
+    const u = userEvent.setup()
+    const { queryClient } = renderCheo(<CrossReviewClient />)
+    const nutLo = await screen.findByRole("button", { name: NUT_LO })
+    expect(nutLo).toHaveTextContent("2 hồ sơ")
+    await u.click(nutLo)
+    const hop = await screen.findByRole("dialog")
+    expect(hop).toHaveTextContent("2 hồ sơ đang hiện trong hàng đợi lúc mở hộp")
+
+    // người khác vừa xử lý giấy của hồ sơ 5, 6; máy chủ nay chỉ còn giấy của hồ sơ 7 — hàng đợi làm mới khi hộp đang mở
+    ds.splice(0, ds.length, DONG_B1)
+    await act(() => queryClient.invalidateQueries({ queryKey: crossReviewKeys.queue() }))
+    await waitFor(() => expect(screen.getByText(/Học Sinh Ba/)).toBeInTheDocument())
+    expect(screen.queryByText(/Học Sinh Một/)).toBeNull()
+
+    await u.click(within(hop).getByRole("button", { name: "Xem trước" }))
+    await within(hop).findByTestId("lo-xem-truoc")
+    expect(thanXemTruoc).toHaveLength(1)
+    const than = thanXemTruoc[0] as { profile_ids: number[]; grant_id: number }
+    expect(than.grant_id).toBe(G2)
+    expect([...than.profile_ids].sort((a, b) => a - b)).toEqual([5, 6])
   })
 })

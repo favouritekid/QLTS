@@ -24,9 +24,20 @@ interface Props {
   title: string
   scopeLabel: string
   allowOptional?: boolean
+  /** Khác null ⇒ khoá nút gửi trong luồng lô (xem `BulkVerifyFlow`). */
+  blockedReason?: string | null
 }
 
-export function BulkVerifyDialog({ open, onOpenChange, endpoint, selection, title, scopeLabel, allowOptional }: Props) {
+export function BulkVerifyDialog({
+  open,
+  onOpenChange,
+  endpoint,
+  selection,
+  title,
+  scopeLabel,
+  allowOptional,
+  blockedReason,
+}: Props) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-2xl">
@@ -42,6 +53,7 @@ export function BulkVerifyDialog({ open, onOpenChange, endpoint, selection, titl
             selection={selection}
             scopeLabel={scopeLabel}
             allowOptional={allowOptional}
+            blockedReason={blockedReason}
           />
         )}
       </DialogContent>

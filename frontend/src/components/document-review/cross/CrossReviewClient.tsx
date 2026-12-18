@@ -14,6 +14,9 @@
  *   lọc hàng đợi Ở MÁY CHỦ (đổi lọc ⇒ về trang 1). Phản hồi chỉ được TIN là đã lọc khi `applied_filter` khớp lựa chọn.
  * - Mọi nút thao tác (Duyệt lô, Duyệt, Từ chối) bị KHOÁ khi hàng đang hiện không phải của lựa chọn hiện tại: đang tải trang /
  *   bộ lọc mới (hàng cũ còn hiện), phản hồi không khớp bộ lọc, hoặc truy vấn lỗi. Hết lỗi / phản hồi khớp ⇒ mở.
+ * - Khoá ấy đi VÀO cả hộp đang mở (Codex rà mã M4): hàng đợi có thể làm mới khi hộp đang mở (sự kiện lô xong làm mới hàng đợi)
+ *   ⇒ nút gửi trong hộp "Từ chối" và hộp lô (Xem trước / Duyệt) cũng khoá theo, mở lại khi hàng đợi khớp. Tập hồ sơ của hộp lô
+ *   CHỤP lúc bấm mở (lúc đó nút chỉ bấm được khi hàng khớp lựa chọn) — hàng đợi đổi sau đó không đổi tập gửi đi.
  */
 import { useId, useState } from "react"
 import axios from "axios"
@@ -40,6 +43,7 @@ import {
 import {
   appliedFilterMatches,
   CROSS_QUEUE_TEXT,
+  counselorOptionLabel,
   counselorOptionValue,
   documentTypeName,
   filterToOptionValue,
@@ -59,7 +63,7 @@ import { BatchListPanel } from "../bulk/BatchListPanel"
 import { BatchStatusPanel } from "../bulk/BatchStatusPanel"
 import { BulkVerifyDialog } from "../bulk/BulkVerifyDialog"
 
-function RejectCrossDialog({ item, onClose }: { item: CrossReviewQueueItem; onClose: () => void }) {
+function RejectCrossDialog({ item, locked, onClose }: { item: CrossReviewQueueItem; locked: boolean; onClose: () => void }) {
   const reasonId = useId()
   const [reason, setReason] = useState("")
   const [error, setError] = useState<string | null>(null)
@@ -68,7 +72,7 @@ function RejectCrossDialog({ item, onClose }: { item: CrossReviewQueueItem; onCl
   const trimmed = reason.trim()
 
   const submit = () => {
-    if (grantId === null || !trimmed || reject.isPending) return
+    if (grantId === null || !trimmed || reject.isPending || locked) return
     setError(null)
     reject.mutate(
       {
@@ -120,11 +124,16 @@ function RejectCrossDialog({ item, onClose }: { item: CrossReviewQueueItem; onCl
             {error}
           </p>
         )}
+        {locked && (
+          <p role="status" className="text-sm text-muted-foreground" data-testid="hop-tu-choi-bi-khoa">
+            {CROSS_QUEUE_TEXT.dialogLocked}
+          </p>
+        )}
         <DialogFooter>
           <Button variant="outline" onClick={onClose} disabled={reject.isPending}>
             Huỷ
           </Button>
-          <Button variant="destructive" onClick={submit} disabled={!trimmed || reject.isPending}>
+          <Button variant="destructive" onClick={submit} disabled={!trimmed || reject.isPending || locked}>
             {reject.isPending ? "Đang từ chối…" : "Từ chối"}
           </Button>
         </DialogFooter>
@@ -153,7 +162,8 @@ export function CrossReviewClient() {
   if (!sameQueueFilter(validFilter, view.filter)) setView({ filter: NO_QUEUE_FILTER, page: 1 })
   const verify = useCrossReviewVerify()
   const [rejecting, setRejecting] = useState<CrossReviewQueueItem | null>(null)
-  const [bulkGrant, setBulkGrant] = useState<number | null>(null)
+  // Hộp lô: quyền + tập hồ sơ CHỤP lúc bấm mở (không tính lại từ hàng đợi đang hiện khi hộp đã mở)
+  const [bulk, setBulk] = useState<{ grantId: number; profileIds: number[] } | null>(null)
   const [selectedBatch, setSelectedBatch] = useState<string | null>(null)
   const [busyRow, setBusyRow] = useState<number | null>(null)
 
@@ -239,7 +249,13 @@ export function CrossReviewClient() {
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="text-lg font-semibold">Giấy chờ duyệt chéo</h2>
           {[...byVerifyGrant.entries()].map(([g, profiles]) => (
-            <Button key={g} size="sm" variant="outline" onClick={() => setBulkGrant(g)} disabled={actionsLocked}>
+            <Button
+              key={g}
+              size="sm"
+              variant="outline"
+              onClick={() => setBulk({ grantId: g, profileIds: [...profiles] })}
+              disabled={actionsLocked}
+            >
               Duyệt lô theo quyền #{g}
               {grantsById.get(g) ? ` (đơn vị #${grantsById.get(g)?.unit_id})` : ""} · {profiles.size} hồ sơ
             </Button>
@@ -258,7 +274,7 @@ export function CrossReviewClient() {
               <option value="">{CROSS_QUEUE_TEXT.all}</option>
               {counselorOptions.map((o) => (
                 <option key={counselorOptionValue(o)} value={counselorOptionValue(o)}>
-                  {o.name} ({o.document_count})
+                  {counselorOptionLabel(o, counselorOptions)}
                 </option>
               ))}
             </select>
@@ -367,17 +383,18 @@ export function CrossReviewClient() {
         <BatchListPanel endpoint={{ mode: "cross" }} scope="mine" onSelect={setSelectedBatch} />
       </section>
 
-      {rejecting && <RejectCrossDialog item={rejecting} onClose={() => setRejecting(null)} />}
-      {bulkGrant !== null && (
+      {rejecting && <RejectCrossDialog item={rejecting} locked={actionsLocked} onClose={() => setRejecting(null)} />}
+      {bulk !== null && (
         <BulkVerifyDialog
           open
           onOpenChange={(v) => {
-            if (!v) setBulkGrant(null)
+            if (!v) setBulk(null)
           }}
-          endpoint={{ mode: "cross", grantId: bulkGrant }}
-          selection={{ kind: "profiles", profileIds: [...(byVerifyGrant.get(bulkGrant) ?? [])] }}
-          title={`Duyệt lô theo quyền #${bulkGrant}`}
-          scopeLabel="các hồ sơ đang hiện trong hàng đợi dùng quyền này"
+          endpoint={{ mode: "cross", grantId: bulk.grantId }}
+          selection={{ kind: "profiles", profileIds: bulk.profileIds }}
+          title={`Duyệt lô theo quyền #${bulk.grantId}`}
+          scopeLabel={`${bulk.profileIds.length} hồ sơ đang hiện trong hàng đợi lúc mở hộp, dùng quyền này`}
+          blockedReason={actionsLocked ? CROSS_QUEUE_TEXT.dialogLocked : null}
         />
       )}
     </div>

@@ -27,6 +27,7 @@ export const CROSS_QUEUE_TEXT = {
   clearFilter: "Bỏ lọc",
   errorGeneric: "Không tải được hàng đợi — thử lại sau.",
   errorForbidden: "Bạn không có quyền xem hàng đợi duyệt chéo.",
+  dialogLocked: "Hàng đợi phía sau đang tải lại hoặc bị lỗi — chưa gửi được. Chờ tải xong, hoặc đóng hộp rồi bấm \"Tải lại\".",
   counselorPrefix: "Tư vấn:",
   receiverPrefix: "Người nhận giấy:",
 } as const
@@ -73,6 +74,18 @@ export function validQueueFilter(
 /** Giá trị `<option>` của một mục `counselors`. */
 export function counselorOptionValue(o: CrossReviewCounselorOption): string {
   return o.id === null ? UNASSIGNED_OPTION_VALUE : String(o.id)
+}
+
+/**
+ * Chữ của một mục ô chọn: "Tên (số giấy)". Hai mục KHÁC nhau mà trùng tên (kể cả một người tên đúng "Chưa phân công") ⇒ mỗi
+ * mục có mã người thêm "· #mã" để không chọn nhầm; mục "Chưa phân công" (id null) giữ nguyên.
+ */
+export function counselorOptionLabel(
+  option: CrossReviewCounselorOption,
+  all: readonly CrossReviewCounselorOption[],
+): string {
+  const duplicated = option.id !== null && all.some((o) => o.id !== option.id && o.name === option.name)
+  return `${option.name}${duplicated ? ` · #${option.id}` : ""} (${option.document_count})`
 }
 
 /**
