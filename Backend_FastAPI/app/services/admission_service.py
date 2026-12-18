@@ -56,6 +56,7 @@ from . import quota_occupancy_service as _qos
 from typing import Iterable  # F230: ``_finalize_withdrawn(locked_years=…)`` — dòng riêng, không chạm dòng ``typing`` N4 sửa
 from ..repositories.council_decision_repository import db_error_codes
 from .commission_service import safe_check_commission_on_status_change
+from .user_display_name import resolve_display_names
 from .notification_bundle import (
     NotificationIntent,
     compose_post_commit_callbacks,
@@ -2361,6 +2362,9 @@ async def _resolve_verifier_names(
     Returns ``{user_id: display_name}`` so the documents_checklist payload can
     surface "duyệt bởi <Tên>" without an N+1 storm. Display precedence:
     ``full_name`` → ``username`` → omitted (FE then renders "User #<id>").
+    The rule itself lives in ONE place — ``user_display_name.resolve_display_names``
+    (shared with the cross-review queue): a candidate containing ``@`` (a
+    free-text field may hold an email) or blank after ``strip()`` is skipped.
 
     REVIEW NOTE (Lane A round 10 follow-up): an earlier draft fell back to
     ``email`` after ``full_name``. Admission/audit actor names elsewhere in
@@ -2382,19 +2386,7 @@ async def _resolve_verifier_names(
     }
     if not verifier_ids:
         return {}
-    rows = (
-        await db.execute(
-            select(
-                models.User.id, models.User.full_name, models.User.username
-            ).where(models.User.id.in_(verifier_ids))
-        )
-    ).all()
-    out: Dict[int, str] = {}
-    for user_id, full_name, username in rows:
-        display = (full_name or "").strip() or (username or "").strip()
-        if display:
-            out[user_id] = display
-    return out
+    return await resolve_display_names(db, verifier_ids)
 
 
 def _strict_int(value) -> Optional[int]:

@@ -1,12 +1,13 @@
 """Schema GĐ1b — lô duyệt giấy (§5) + duyệt chéo tạm thời (§6). Hợp đồng API GĐ1b bản 4 §2.1, §2.2.
 
 Tên trường / mã tiếng Anh (quy ước owner 17-11); chú thích tiếng Việt. Phản hồi lô KHÔNG mang tên / mã học sinh — id là đủ,
-giao diện tự tra. Thân ``execute`` KHÔNG có danh sách mục (máy chủ chạy đúng danh sách đã lưu lúc xem trước — F373).
+giao diện tự tra (riêng hàng đợi duyệt chéo mang tên học sinh / cán bộ có chủ đích — xem ``CrossReviewQueueItem``). Thân
+``execute`` KHÔNG có danh sách mục (máy chủ chạy đúng danh sách đã lưu lúc xem trước — F373).
 """
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import List, Literal, Optional
 from uuid import UUID
 
@@ -337,7 +338,9 @@ class GrantIdByAction(BaseModel):
 
 
 class CrossReviewQueueItem(BaseModel):
-    """Phản hồi HẸP (§6 + hợp đồng §2.2) — không tên, không đường dẫn tệp."""
+    """Phản hồi HẸP (§6 + hợp đồng §2.2) — chỉ những gì người duyệt cần để nhận ra giấy: họ tên + ngày sinh học sinh, người
+    tư vấn, người nhận giấy, tên loại giấy. Tên cán bộ chỉ là ``full_name`` / ``username`` KHÔNG chứa ``@`` (không email);
+    không đường dẫn tệp. Phạm vi dòng KHÔNG đổi: chỉ thêm thông tin cho dòng người xem vốn đã thấy."""
 
     profile_id: int
     document_row_id: int
@@ -346,6 +349,34 @@ class CrossReviewQueueItem(BaseModel):
     actual_submission_format: Optional[str] = None
     profile_status: str
     grant_id_by_action: GrantIdByAction
+    #: Họ tên học sinh: ``admission_profile.full_name`` (gọn khoảng trắng), rỗng thì ``lead.full_name``.
+    student_name: Optional[str] = None
+    student_dob: Optional[date] = None
+    #: Người tư vấn = ``lead.assigned_officer_id`` (``None`` = chưa phân công). ``counselor_name`` do hàm hàng đợi điền:
+    #: id có mà không có tên an toàn ⇒ "Tài khoản #id".
+    counselor_id: Optional[int] = None
+    counselor_name: Optional[str] = None
+    #: Người nhận giấy: ``paper_submitted_by`` nếu giấy không tệp, ``uploaded_by`` nếu có tệp (``DocFacts.receiver_id``).
+    receiver_id: Optional[int] = None
+    receiver_name: Optional[str] = None
+    document_type_name: Optional[str] = None
+
+
+class CrossReviewCounselorOption(BaseModel):
+    """Một mục của ô lọc "Người tư vấn": ``id = None`` là mục "Chưa phân công". ``document_count`` đếm trên tập SAU ``decide``,
+    TRƯỚC lọc theo người tư vấn (ô chọn luôn đủ mục)."""
+
+    id: Optional[int] = None
+    name: str
+    document_count: int
+
+
+class CrossReviewAppliedFilter(BaseModel):
+    """Bộ lọc người tư vấn máy chủ ĐÃ áp (dựng từ CHÍNH đối tượng lọc của vòng lọc). Giao diện chỉ tin phản hồi là đã lọc khi
+    mục này khớp lựa chọn đang chọn (máy chủ cũ bỏ qua tham số lạ và không trả mục này)."""
+
+    counselor_id: Optional[int] = None
+    unassigned: bool = False
 
 
 class CrossReviewQueuePage(BaseModel):
@@ -353,6 +384,8 @@ class CrossReviewQueuePage(BaseModel):
     page: int
     page_size: int
     total_count: int
+    counselors: List[CrossReviewCounselorOption]
+    applied_filter: CrossReviewAppliedFilter
 
 
 class CrossReviewActionRequest(BaseModel):

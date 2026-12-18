@@ -202,9 +202,14 @@ async def test_quyen_chong_lan_moi_thao_tac_mot_grant_id_dung(
     assert r.status_code == 200, r.text
     muc = {x["document_row_id"]: x for x in r.json()["items"]}
     assert muc[d.id]["grant_id_by_action"] == {"verify": g2, "reject": g1}
+    # Phản hồi HẸP: đúng tập khoá này — không email / tên đăng nhập / đường dẫn tệp. Bảy khoá cuối (tên học sinh, ngày sinh,
+    # người tư vấn, người nhận giấy, tên loại giấy) do gói "hàng đợi hiện tên"; giá trị của chúng khoá ở
+    # ``test_gd1b_cheo_hien_ten_loc_tu_van.py``.
     assert set(muc[d.id]) == {
         "profile_id", "document_row_id", "document_type_code", "row_version", "actual_submission_format",
         "profile_status", "grant_id_by_action",
+        "student_name", "student_dob", "counselor_id", "counselor_name", "receiver_id", "receiver_name",
+        "document_type_name",
     }
     than = {"profile_id": p["id"], "document_row_id": d.id, "expected_row_version": d.row_version}
     r = await client.post(f"{CROSS}/verify", headers=h, json={"grant_id": g1, **than})
