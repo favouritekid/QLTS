@@ -6,7 +6,7 @@
  * là dòng mới có lý do; chỉ thu hồi, không xoá. Mọi luật do MÁY CHỦ kiểm (422 / 403); giao diện không suy vai —
  * không phải Admin ⇒ máy chủ từ chối ⇒ trang báo.
  */
-import { useId, useState } from "react"
+import { useId, useMemo, useState } from "react"
 import { toast } from "sonner"
 
 import { Badge } from "@/components/ui/badge"
@@ -31,6 +31,7 @@ import {
 import { useAdminUsersList } from "@/hooks/useAdminUsers"
 import { useOrganizationUnits } from "@/hooks/useOrganization"
 import { describeGrantError, formatDateTimeVN } from "@/lib/document-review/messages"
+import { flattenUnitOptions } from "@/lib/document-review/unit-options"
 import { useDebouncedValue } from "@/lib/hooks/use-debounced-value"
 import { userRef } from "@/lib/review-sessions/messages"
 import { unitRef } from "@/lib/review-sessions/row-labels"
@@ -74,6 +75,17 @@ function positiveInt(v: string): number | null {
   return Number.isSafeInteger(n) && n > 0 ? n : null
 }
 
+/**
+ * MỘT nguồn cho "lựa chọn hợp lệ" của ô chọn: mã đã chọn CÒN trong danh sách đang hiện ⇒ mã đó, ngược lại `null`.
+ * Danh sách đổi sau khi chọn (tải lại, đơn vị ngừng hoạt động, ô tìm cán bộ gõ chữ mới) thì mã cũ không còn được gửi đi và
+ * ô hiện lại dòng trống — thứ hiện trên màn hình luôn bằng thứ được gửi. Máy chủ không kiểm `is_active` của đơn vị
+ * nên giao diện không được để mã cũ lọt qua.
+ */
+function selectedIdIn(value: string, options: readonly { id: number }[]): number | null {
+  const id = positiveInt(value)
+  return id !== null && options.some((o) => o.id === id) ? id : null
+}
+
 function CreateGrantForm() {
   const baseId = useId()
   const [grantee, setGrantee] = useState("")
@@ -94,10 +106,14 @@ function CreateGrantForm() {
   })
   const units = useOrganizationUnits()
   const userOptions = users.data?.users ?? []
-  const unitOptions = units.data ?? []
+  // `units.data` chỉ là mảng đơn vị GỐC (đơn vị con nằm trong `children`); quyền khớp đúng mã đơn vị ⇒ phải phẳng hoá cây.
+  const unitOptions = useMemo(() => flattenUnitOptions(units.data), [units.data])
 
-  const granteeId = positiveInt(grantee)
-  const unitId = positiveInt(unit)
+  // Hai biến này là NGUỒN DUY NHẤT của thứ được gửi: `canSubmit`, `submit()` và giá trị hiện ở hai ô `<select>` đều đọc chúng.
+  // Không đặt lại state `grantee` / `unit` khi lựa chọn mất hiệu lực: giá trị suy ra đã đủ để khoá nút và hiện ô trống,
+  // và mã quay lại danh sách (xoá ô tìm) thì lựa chọn cũ hiện lại, không phải chọn lại.
+  const granteeId = selectedIdIn(grantee, userOptions)
+  const unitId = selectedIdIn(unit, unitOptions)
   const expiresIso = vnLocalToIso(expires)
   const canSubmit =
     granteeId !== null &&
@@ -145,7 +161,7 @@ function CreateGrantForm() {
           <select
             id={`${baseId}-nguoi`}
             className={SELECT_CLASS}
-            value={grantee}
+            value={granteeId === null ? "" : String(granteeId)}
             onChange={(e) => setGrantee(e.target.value)}
             data-testid="chon-nguoi-duoc-cap"
           >
@@ -169,14 +185,14 @@ function CreateGrantForm() {
           <select
             id={`${baseId}-don-vi`}
             className={SELECT_CLASS}
-            value={unit}
+            value={unitId === null ? "" : String(unitId)}
             onChange={(e) => setUnit(e.target.value)}
             data-testid="chon-don-vi-duyet-cheo"
           >
             <option value="">{units.isLoading ? GRANT_PICKER_TEXT.loading : GRANT_PICKER_TEXT.unitPlaceholder}</option>
             {unitOptions.map((ou) => (
               <option key={ou.id} value={String(ou.id)}>
-                {ou.name}
+                {ou.label}
               </option>
             ))}
           </select>
