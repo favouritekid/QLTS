@@ -189,7 +189,7 @@ export type QuotaFieldTarget =
   | { groupKey: string; field: "quota"; offeringAcademicInfoId: number }
 
 export function quotaFieldKey(groupKey: string, field: QuotaFieldName, offeringAcademicInfoId?: number): string {
-  return `${groupKey}/${field}/${offeringAcademicInfoId ?? ""}`
+  return [groupKey, field, offeringAcademicInfoId ?? ""].join("|")
 }
 
 /** Ô chỉ tiêu (ở mọi nhóm) của các ngành trong `wanted`. */
