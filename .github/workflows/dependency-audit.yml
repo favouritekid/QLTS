@@ -203,6 +203,20 @@ jobs:
             --ignore-vuln GHSA-4xgf-cpjx-pc3j
             --ignore-vuln CVE-2026-54911
           )
+          # NGOẠI LỆ CÓ HẠN — hết ngày 05/01/2027 (giờ VN) thì tự mất hiệu lực, cổng đỏ lại.
+          # CVE-2026-137940 (GHSA-rr9w-vmjp-9cg9, pillow <= 13.0.0): ImageMath chia / lấy dư
+          # INT32_MIN cho -1 làm sập tiến trình. KHÔNG ÁP DỤNG: Backend_FastAPI không gọi
+          # ImageMath; hai gói ghim có dùng pillow (qrcode 8.2, reportlab 4.2.5) cũng không
+          # (qrcode chỉ nhắc tên trong một chú thích TODO).
+          # Bản vá là pillow 13.1.0, CHƯA phát hành trên PyPI lúc thêm ngoại lệ này.
+          # XEM LẠI SỚM HƠN khi 13.1.0 phát hành hoặc khi luồng xử lý ảnh thay đổi; PR nâng
+          # pillow lên bản vá phải gỡ luôn khối này.
+          # So SỐ bằng `-le`: ngày rỗng / không đọc được ⇒ phép so sai ⇒ KHÔNG miễn.
+          TODAY=$(TZ=Asia/Ho_Chi_Minh date +%Y%m%d)
+          if [ "$TODAY" -le 20270105 ]; then
+            IGNORE_ARGS+=(--ignore-vuln CVE-2026-137940)
+            echo "::warning title=Ngoại lệ audit có hạn::CVE-2026-137940 (pillow) được miễn tới hết 05/01/2027"
+          fi
           pip-audit -r requirements.txt --format json --output audit-results.json \
             "${IGNORE_ARGS[@]}" || true
 
