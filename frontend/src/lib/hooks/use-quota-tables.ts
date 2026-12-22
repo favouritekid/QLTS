@@ -30,7 +30,6 @@ function useQuotaTableMutation<TBody>(year: number, call: (year: number, body: T
   return useMutation<QuotaTableOut, Error, TBody>({
     mutationFn: (body) => call(year, body),
     onSuccess: async (table) => {
-      await queryClient.cancelQueries({ queryKey: quotaTableKeys.detail(year) })
       queryClient.setQueryData(quotaTableKeys.detail(year), table)
     },
     onError: () => {

@@ -194,7 +194,7 @@ export function QuotaTableEditor({
       </p>
 
       {/* Đang lưu thì khoá: phần nhập thêm sau lúc gửi không nằm trong bản đã gửi, lưu xong trình soạn đóng là mất. */}
-      <fieldset className="min-w-0 space-y-4" disabled={saving} data-testid="phan-nhap-bang">
+      <fieldset className="min-w-0 space-y-4" data-testid="phan-nhap-bang">
         {groups.map((g, gi) => (
           <Card key={g.key} data-testid={`soan-nhom-${gi}`}>
             <CardHeader className="pb-2">

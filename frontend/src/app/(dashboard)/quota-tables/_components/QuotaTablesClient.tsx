@@ -192,7 +192,7 @@ function QuotaTablesForYear({ startYear, windowBase }: { startYear: number; wind
             <Button
               onClick={() => {
                 // Dấu và học vụ PHẢI từ cùng một thân 404, không từ bảng còn trong cache.
-                setCreating({ fingerprint: noTableFingerprint, infos: parseYearAcademicInfos(noTableInfos) })
+                setCreating({ fingerprint: noTableFingerprint, infos: snapshotInfos })
                 setMode("edit")
               }}
               data-testid="nut-tao-bang"
