@@ -10,7 +10,7 @@
  * (`/api/offerings/academic-info`, bộ đệm `["academic-infos"]`) trả số KHÁC: trang còn đọc danh mục ấy thì điền số cũ ⇒ đỏ.
  * Dữ liệu giả.
  */
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { http, HttpResponse } from "msw"
@@ -74,6 +74,10 @@ function bang(fp: string, quota21: number | null) {
 
 type Than = { version: number; quota_fingerprint: string; groups: Array<{ members: unknown[] }> }
 
+// jsdom không có `scrollIntoView` (trình soạn cuộn tới lỗi khi lưu bị từ chối).
+beforeEach(() => {
+  Element.prototype.scrollIntoView = vi.fn()
+})
 afterEach(() => server.resetHandlers())
 
 describe("QuotaTablesClient", () => {
