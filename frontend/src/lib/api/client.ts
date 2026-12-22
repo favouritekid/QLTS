@@ -133,6 +133,12 @@ function isAuthFlowUrl(url: string | undefined): boolean {
 export const api = axios.create({
   baseURL: API_BASE_URL,
   withCredentials: true, // ✅ Send HttpOnly cookies (refresh_token)
+  // Tắt cơ chế XSRF của axios: phần mềm tự gắn `X-CSRF-Token` ở interceptor dưới,
+  // không có cookie `XSRF-TOKEN`. Để mặc định thì axios ≥ 1.21 CHỜ đọc
+  // `cookieStore` rồi mới gửi (khi giao diện và API cùng tên miền, như production)
+  // ⇒ dấu phiên đóng ở interceptor không còn là dấu của lúc GỬI.
+  // Khoá: `axios-gui-ngay.test.ts`.
+  withXSRFToken: false,
   headers: {
     "Content-Type": "application/json",
   },

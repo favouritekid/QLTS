@@ -453,7 +453,9 @@ async function runAsLeader(handle: LockHandle, baseline: string | null) {
     await axios.post(
       `${env.NEXT_PUBLIC_API_URL}${API_ENDPOINTS.AUTH.REFRESH}`,
       {},
-      { withCredentials: true },
+      // `withXSRFToken: false`: không cho axios (≥ 1.21) chèn một lần chờ đọc
+      // `cookieStore` vào giữa chốt R16 ở trên và lúc gửi thật.
+      { withCredentials: true, withXSRFToken: false },
     );
     // Chờ trình duyệt áp cookie mới rồi mới đọc bằng chứng.
     await new Promise((r) => setTimeout(r, COOKIE_PERSIST_MS));
