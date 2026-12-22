@@ -92,22 +92,49 @@ interface RawIssue {
   msg?: string
 }
 
+/** `errors[]` của thân 422 ⇒ danh sách lỗi; phần tử sai dạng ⇒ `loc` rỗng. */
+function rawIssues(data: Record<string, unknown> | undefined): RawIssue[] {
+  const raw = Array.isArray(data?.errors) ? (data?.errors as unknown[]) : []
+  return raw.map((x) => {
+    const o = x && typeof x === "object" ? (x as Record<string, unknown>) : {}
+    return { loc: Array.isArray(o.loc) ? o.loc : [], msg: typeof o.msg === "string" ? o.msg : undefined }
+  })
+}
+
+/** Vị trí trong một nhóm của thân PUT: ô của nhóm, ô của một ngành, hoặc cả nhóm (`group`). */
+type GroupLoc =
+  | { gi: number; part: "ceiling" | "code" | "name" | "group" }
+  | { gi: number; part: "member"; mi: number; quota: boolean }
+
+/** MỘT bộ đọc `loc` cho cả câu lỗi lẫn vị trí ô. Không thuộc nhóm nào ⇒ `null`. */
+function readGroupLoc(loc: unknown[]): GroupLoc | null {
+  const gi = loc[0] === "body" && loc[1] === "groups" && typeof loc[2] === "number" ? loc[2] : null
+  if (gi === null) return null
+  const field = loc[3]
+  if (field === "ceiling" || field === "code" || field === "name") return { gi, part: field }
+  if (field === "members" && typeof loc[4] === "number") {
+    return { gi, part: "member", mi: loc[4], quota: loc[5] === "annual_admission_quota" }
+  }
+  return { gi, part: "group" }
+}
+
 function issueText(issue: RawIssue, ctx: QuotaErrorContext): string | null {
   const loc = issue.loc
-  const gi = loc[0] === "body" && loc[1] === "groups" && typeof loc[2] === "number" ? loc[2] : null
-  if (gi === null) {
+  const at = readGroupLoc(loc)
+  if (at === null) {
     if (loc[0] === "body" && loc[1] === "reason") return "Lý do mở khoá là bắt buộc."
     if (loc[0] === "body" && loc[1] === "quota_fingerprint") return "Thiếu dấu chỉ tiêu lúc mở bảng — tải lại trang rồi làm lại."
     return null
   }
+  const { gi } = at
   const g = ctx.draft?.[gi]
   const tenNhom = g?.code?.trim() ? `Nhóm ${g.code.trim()}` : `Nhóm thứ ${gi + 1}`
-  if (loc[3] === "ceiling") return `${tenNhom}: trần chỉ tiêu còn trống hoặc không hợp lệ (số nguyên ≥ 0).`
-  if (loc[3] === "code" || loc[3] === "name") return `${tenNhom}: mã / tên nhóm không được để trống.`
-  if (loc[3] === "members" && typeof loc[4] === "number") {
-    const m = g?.members[loc[4]]
-    const ten = m ? ctx.labelOf(m.offering_academic_info_id) : `ngành thứ ${loc[4] + 1}`
-    if (loc[5] === "annual_admission_quota") {
+  if (at.part === "ceiling") return `${tenNhom}: trần chỉ tiêu còn trống hoặc không hợp lệ (số nguyên ≥ 0).`
+  if (at.part === "code" || at.part === "name") return `${tenNhom}: mã / tên nhóm không được để trống.`
+  if (at.part === "member") {
+    const m = g?.members[at.mi]
+    const ten = m ? ctx.labelOf(m.offering_academic_info_id) : `ngành thứ ${at.mi + 1}`
+    if (at.quota) {
       return `${tenNhom} — ${ten}: chỉ tiêu năm còn trống hoặc không hợp lệ (số nguyên ≥ 0; 0 chỉ khi chỉ tiêu bằng 0).`
     }
     return `${tenNhom} — ${ten}: thông tin ngành không hợp lệ.`
@@ -142,12 +169,8 @@ export function describeQuotaTableError(error: unknown, ctx: QuotaErrorContext):
     return "Chưa lưu được — thông tin bảng chỉ tiêu không hợp lệ."
   }
   if (e.status === 422) {
-    const raw = Array.isArray(e.data?.errors) ? (e.data?.errors as unknown[]) : []
-    const cau = raw
-      .map((x) => {
-        const o = x && typeof x === "object" ? (x as Record<string, unknown>) : {}
-        return issueText({ loc: Array.isArray(o.loc) ? o.loc : [], msg: typeof o.msg === "string" ? o.msg : undefined }, ctx)
-      })
+    const cau = rawIssues(e.data)
+      .map((x) => issueText(x, ctx))
       .filter((x): x is string => Boolean(x))
     const duyNhat = Array.from(new Set(cau))
     return duyNhat.length ? `Chưa lưu được: ${duyNhat.join(" ")}` : "Thông tin chưa hợp lệ — kiểm tra lại các ô."
@@ -156,4 +179,57 @@ export function describeQuotaTableError(error: unknown, ctx: QuotaErrorContext):
   if (e.status === 404) return isQuotaTableNotFound(e) ? `Năm ${ctx.year} chưa có bảng chỉ tiêu.` : QUOTA_TABLE_NO_ACCESS_MESSAGE
   if (e.status === 429) return "Thao tác quá nhanh — thử lại sau ít phút."
   return "Máy chủ gặp lỗi — thử lại sau."
+}
+
+export type QuotaFieldName = "code" | "name" | "ceiling" | "quota"
+
+/** Một ô sai, chỉ bằng khoá ỔN ĐỊNH (khoá nhóm + id học vụ) — không bằng chỉ số: nhóm có thể bị xoá sau khi báo lỗi. */
+export type QuotaFieldTarget =
+  | { groupKey: string; field: "code" | "name" | "ceiling" }
+  | { groupKey: string; field: "quota"; offeringAcademicInfoId: number }
+
+export function quotaFieldKey(groupKey: string, field: QuotaFieldName, offeringAcademicInfoId?: number): string {
+  return [groupKey, field, offeringAcademicInfoId ?? ""].join("|")
+}
+
+/** Ô chỉ tiêu (ở mọi nhóm) của các ngành trong `wanted`. */
+function quotaCells(draft: DraftGroup[], wanted: number[]): QuotaFieldTarget[] {
+  return draft.flatMap((g) =>
+    g.members
+      .filter((m) => wanted.includes(m.offering_academic_info_id))
+      .map((m): QuotaFieldTarget => ({ groupKey: g.key, field: "quota", offeringAcademicInfoId: m.offering_academic_info_id })),
+  )
+}
+
+/**
+ * Các ô sai của một lỗi LƯU. `draft` PHẢI là bản nháp đã gửi đi (chỉ số trong `loc` trỏ vào đó). Thứ tự trả về không có
+ * nghĩa; lỗi không gắn với ô nào ⇒ `[]`.
+ */
+export function quotaTableErrorTargets(error: unknown, draft: DraftGroup[]): QuotaFieldTarget[] {
+  const e = readApiError(error)
+  if (!e.hasResponse || e.frozen) return []
+  if (e.status === 400) {
+    if (e.data?.reason_code === "quota_table_duplicate") {
+      const codes = strs(e.data.duplicate_group_codes)
+      // Máy chủ cắt khoảng trắng hai đầu trước khi so mã ⇒ so cùng cách.
+      const byCode = draft
+        .filter((g) => codes.includes(g.code.trim()))
+        .map((g): QuotaFieldTarget => ({ groupKey: g.key, field: "code" }))
+      return [...byCode, ...quotaCells(draft, ids(e.data.duplicate_offering_academic_info_ids))]
+    }
+    if (e.data?.reason_code === "quota_table_bad_member") return quotaCells(draft, ids(e.data.offering_academic_info_ids))
+    return []
+  }
+  if (e.status !== 422) return []
+  return rawIssues(e.data).flatMap((issue): QuotaFieldTarget[] => {
+    const at = readGroupLoc(issue.loc)
+    if (at === null) return []
+    const g = draft[at.gi]
+    if (!g) return []
+    if (at.part === "member") {
+      const m = at.quota ? g.members[at.mi] : undefined
+      return m ? [{ groupKey: g.key, field: "quota", offeringAcademicInfoId: m.offering_academic_info_id }] : []
+    }
+    return at.part === "group" ? [] : [{ groupKey: g.key, field: at.part }]
+  })
 }

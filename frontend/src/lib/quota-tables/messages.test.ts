@@ -8,7 +8,13 @@ import { AxiosError, AxiosHeaders } from "axios"
 import { readApiError } from "@/lib/error-handler"
 
 import type { DraftGroup } from "./draft"
-import { describeQuotaTableError, isQuotaTableNotFound, QUOTA_TABLE_NO_ACCESS_MESSAGE, serverAllows } from "./messages"
+import {
+  describeQuotaTableError,
+  isQuotaTableNotFound,
+  QUOTA_TABLE_NO_ACCESS_MESSAGE,
+  quotaTableErrorTargets,
+  serverAllows,
+} from "./messages"
 
 function loi(status: number, data: Record<string, unknown>): AxiosError {
   const config = { headers: new AxiosHeaders() }
@@ -205,5 +211,52 @@ describe("isQuotaTableNotFound / serverAllows", () => {
     expect(serverAllows([], "create")).toBe(false)
     expect(serverAllows(undefined, "create")).toBe(false)
     expect(serverAllows("create", "create")).toBe(false)
+  })
+})
+
+describe("quotaTableErrorTargets — vị trí ô sai bằng khoá ổn định", () => {
+  const draft: DraftGroup[] = [
+    { key: "a", code: "N1", name: "Nhóm", ceiling: "", members: [{ offering_academic_info_id: 11, label: "x", quota: "" }] },
+    { key: "b", code: "N2", name: "Nhóm", ceiling: "5", members: [{ offering_academic_info_id: 12, label: "y", quota: "" }] },
+  ]
+
+  it("422: chỉ số trong loc ⇒ khoá nhóm + id học vụ", () => {
+    const e = loi(422, {
+      errors: [
+        { loc: ["body", "groups", 1, "members", 0, "annual_admission_quota"] },
+        { loc: ["body", "groups", 0, "ceiling"] },
+      ],
+    })
+    expect(quotaTableErrorTargets(e, draft)).toEqual([
+      { groupKey: "b", field: "quota", offeringAcademicInfoId: 12 },
+      { groupKey: "a", field: "ceiling" },
+    ])
+  })
+
+  it("400 trùng / ngành sai năm ⇒ ô mã, ô chỉ tiêu", () => {
+    const trung = loi(400, {
+      reason_code: "quota_table_duplicate",
+      duplicate_group_codes: ["N2"],
+      duplicate_offering_academic_info_ids: [11],
+    })
+    expect(quotaTableErrorTargets(trung, draft)).toEqual([
+      { groupKey: "b", field: "code" },
+      { groupKey: "a", field: "quota", offeringAcademicInfoId: 11 },
+    ])
+    const saiNam = loi(400, { reason_code: "quota_table_bad_member", offering_academic_info_ids: [12, 99] })
+    expect(quotaTableErrorTargets(saiNam, draft)).toEqual([{ groupKey: "b", field: "quota", offeringAcademicInfoId: 12 }])
+  })
+
+  it.each([
+    ["409", loi(409, { reason_code: "quota_table_stale" })],
+    ["403", loi(403, {})],
+    ["500", loi(500, {})],
+    ["mất kết nối", new AxiosError("mang", "ERR_NETWORK")],
+    ["không phải lỗi axios", new Error("x")],
+    ["422 thiếu errors", loi(422, {})],
+    ["422 loc ngoài bản nháp", loi(422, { errors: [{ loc: ["body", "groups", 5, "code"] }, { loc: ["body", "reason"] }, null] })],
+    ["400 mã lạ", loi(400, { reason_code: "ma_la" })],
+  ])("%s ⇒ không ô nào", (_ten, e) => {
+    expect(quotaTableErrorTargets(e, draft)).toEqual([])
   })
 })
