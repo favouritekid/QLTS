@@ -357,25 +357,36 @@ describe("QuotaTableEditor — báo lỗi lưu", () => {
     await waitFor(() => expect(o).toHaveFocus())
   })
 
-  it("xoá nhóm phía trên trong lúc chờ ⇒ dấu vẫn đúng ô của nhóm đã sai (không theo chỉ số)", async () => {
+  it("đang chờ máy chủ ⇒ khoá mọi ô + nút (không nhập thêm phần sẽ mất khi lưu xong); lỗi về ⇒ mở lại, bản nháp nguyên vẹn, con trỏ vào ô sai", async () => {
     const { tha } = batPutTreo(422, loi422(["body", "groups", 1, "members", 0, "annual_admission_quota"]))
     const u = await luu({ initialGroups: BA_NHOM })
     await waitFor(() => expect(than).toHaveLength(1))
+    const soan = within(screen.getByTestId("bang-chi-tieu-soan"))
+    const dieuKhien = () =>
+      ["textbox", "spinbutton", "combobox", "button"].flatMap((vai) => soan.getAllByRole(vai))
+    await waitFor(() => expect(nhom(0).getByLabelText("Mã nhóm")).toBeDisabled())
+    for (const o of dieuKhien()) expect(o).toBeDisabled()
+    await u.type(nhom(0).getByLabelText("Mã nhóm"), "X")
     await u.click(screen.getByRole("button", { name: "Xoá nhóm N0" }))
     tha()
     await screen.findByRole("alert")
-    expect(oBiDanhDau()).toEqual([screen.getByLabelText("Chỉ tiêu năm — M2 — Ngành Hai")])
+    await waitFor(() => expect(nhom(0).getByLabelText("Mã nhóm")).toBeEnabled())
+    for (const o of dieuKhien()) expect(o).toBeEnabled()
+    expect(nhom(0).getByLabelText("Mã nhóm")).toHaveValue("N0")
+    const sai = screen.getByLabelText("Chỉ tiêu năm — M2 — Ngành Hai")
+    expect(oBiDanhDau()).toEqual([sai])
+    await waitFor(() => expect(sai).toHaveFocus())
   })
 
-  it("ô sai đã bị xoá khi lỗi về ⇒ bỏ qua, cuộn tới khung lỗi", async () => {
-    const { tha } = batPutTreo(422, loi422(["body", "groups", 1, "ceiling"]))
+  it("sau khi báo lỗi, xoá nhóm phía trên ⇒ dấu vẫn đúng ô của nhóm đã sai (không theo chỉ số), không cuộn lại; xoá nhóm sai ⇒ hết dấu", async () => {
+    batPut(422, loi422(["body", "groups", 1, "members", 0, "annual_admission_quota"]))
     const u = await luu({ initialGroups: BA_NHOM })
-    await waitFor(() => expect(than).toHaveLength(1))
+    await screen.findByRole("alert")
+    await u.click(screen.getByRole("button", { name: "Xoá nhóm N0" }))
+    expect(oBiDanhDau()).toEqual([screen.getByLabelText("Chỉ tiêu năm — M2 — Ngành Hai")])
     await u.click(screen.getByRole("button", { name: "Xoá nhóm N1" }))
-    tha()
-    const khung = await screen.findByRole("alert")
     expect(oBiDanhDau()).toEqual([])
-    await waitFor(() => expect(cuon.mock.contexts).toEqual([khung]))
+    expect(cuon).toHaveBeenCalledTimes(1)
   })
 
   it("sửa ô nào gỡ dấu ô đó; ô khác giữ dấu, không cuộn lại", async () => {

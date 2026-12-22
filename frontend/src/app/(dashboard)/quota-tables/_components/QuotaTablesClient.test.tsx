@@ -11,11 +11,13 @@
  * Dữ liệu giả.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { screen, waitFor } from "@testing-library/react"
-import userEvent from "@testing-library/user-event"
+import { act, screen, waitFor } from "@testing-library/react"
+import userEvent, { type UserEvent } from "@testing-library/user-event"
 import { http, HttpResponse } from "msw"
 
 import { API, renderWithClient } from "@/components/document-review/test-helpers"
+import { quotaTablesApi } from "@/lib/api/quota-tables"
+import { quotaTableKeys } from "@/lib/hooks/use-quota-tables"
 import { server } from "@/test/mocks/server"
 
 import { buildMemberOptions, QuotaTablesClient } from "./QuotaTablesClient"
@@ -73,6 +75,57 @@ function bang(fp: string, quota21: number | null) {
 }
 
 type Than = { version: number; quota_fingerprint: string; groups: Array<{ members: unknown[] }> }
+
+/** Thân 404 "năm chưa có bảng", người xem được tạo. */
+const chuaCoBang = (fp: string, quota21: number | null) =>
+  HttpResponse.json(
+    {
+      detail: "Năm 2026 chưa có bảng chỉ tiêu.",
+      reason_code: "quota_table_not_found",
+      available_actions: ["create"],
+      quota_fingerprint: fp,
+      academic_infos: [hocVu(21, quota21)],
+    },
+    { status: 404 },
+  )
+
+/** Năm chưa có bảng; PUT lần 1 ⇒ 422 (trần trống), lần sau ⇒ 200; GET lần 2 (tải lại do lỗi) TREO tới khi gọi `thaLanGet2`. */
+function batTaoBiTuChoi() {
+  let soLanGet = 0
+  let tha: () => void = () => {}
+  const choLanGet2 = new Promise<void>((xong) => {
+    tha = xong
+  })
+  const than: Than[] = []
+  batDanhMucCu(null)
+  server.use(
+    http.get(P, async () => {
+      soLanGet += 1
+      const lan = soLanGet
+      if (lan === 2) await choLanGet2
+      return chuaCoBang(lan === 1 ? FP_1 : FP_2, 7)
+    }),
+    http.put(P, async ({ request }) => {
+      than.push((await request.json()) as Than)
+      return than.length === 1
+        ? HttpResponse.json(
+            { detail: "x", errors: [{ loc: ["body", "groups", 0, "ceiling"], msg: "x" }] },
+            { status: 422 },
+          )
+        : HttpResponse.json(bang("d".repeat(64), 7))
+    }),
+  )
+  return { than, soLanGet: () => soLanGet, thaLanGet2: () => tha() }
+}
+
+/** Tạo bảng một nhóm, để trống trần rồi lưu ⇒ bị từ chối. */
+async function taoThieuTranRoiLuu(u: UserEvent) {
+  await u.click(await screen.findByTestId("nut-tao-bang"))
+  await u.click(screen.getByRole("button", { name: /Thêm nhóm ngành/ }))
+  await u.type(screen.getByLabelText("Mã nhóm"), "N1")
+  await u.type(screen.getByLabelText("Tên nhóm"), "Nhóm thử")
+  await u.click(screen.getByTestId("luu-bang"))
+}
 
 // jsdom không có `scrollIntoView` (trình soạn cuộn tới lỗi khi lưu bị từ chối).
 beforeEach(() => {
@@ -158,47 +211,10 @@ describe("QuotaTablesClient", () => {
   })
 
   it("năm chưa có bảng, lưu bị từ chối ⇒ trang tải lại nhưng GIỮ trình soạn: bản nháp, khung lỗi, dấu ô sai; lưu lại vẫn version 0 + dấu lúc mở", async () => {
-    let soLanGet = 0
-    let thaLanGet2: () => void = () => {}
-    const choLanGet2 = new Promise<void>((xong) => {
-      thaLanGet2 = xong
-    })
-    const than: Than[] = []
-    batDanhMucCu(null)
-    server.use(
-      http.get(P, async () => {
-        soLanGet += 1
-        const lan = soLanGet
-        // Giữ lần tải lại ở trạng thái CHỜ: đúng lúc React Query đã xoá lỗi 404 cũ.
-        if (lan === 2) await choLanGet2
-        return HttpResponse.json(
-          {
-            detail: "Năm 2026 chưa có bảng chỉ tiêu.",
-            reason_code: "quota_table_not_found",
-            available_actions: ["create"],
-            quota_fingerprint: lan === 1 ? FP_1 : FP_2,
-            academic_infos: [hocVu(21, 7)],
-          },
-          { status: 404 },
-        )
-      }),
-      http.put(P, async ({ request }) => {
-        than.push((await request.json()) as Than)
-        return than.length === 1
-          ? HttpResponse.json(
-              { detail: "x", errors: [{ loc: ["body", "groups", 0, "ceiling"], msg: "x" }] },
-              { status: 422 },
-            )
-          : HttpResponse.json(bang("d".repeat(64), 7))
-      }),
-    )
+    const { than, soLanGet, thaLanGet2 } = batTaoBiTuChoi()
     const u = userEvent.setup()
     renderWithClient(<QuotaTablesClient initialYear={2026} />)
-    await u.click(await screen.findByTestId("nut-tao-bang"))
-    await u.click(screen.getByRole("button", { name: /Thêm nhóm ngành/ }))
-    await u.type(screen.getByLabelText("Mã nhóm"), "N1")
-    await u.type(screen.getByLabelText("Tên nhóm"), "Nhóm thử")
-    await u.click(screen.getByTestId("luu-bang"))
+    await taoThieuTranRoiLuu(u)
 
     const kiemConNguyen = () => {
       expect(screen.getByLabelText("Mã nhóm")).toHaveValue("N1")
@@ -206,8 +222,9 @@ describe("QuotaTablesClient", () => {
       expect(screen.getByLabelText("Trần chỉ tiêu nhóm")).toHaveAttribute("aria-invalid", "true")
       expect(screen.getByRole("alert")).toHaveTextContent("Nhóm N1: trần chỉ tiêu còn trống")
     }
-    await waitFor(() => expect(soLanGet).toBe(2))
-    await screen.findByText("Đang tải bảng chỉ tiêu…") // truy vấn đang chờ, lỗi 404 đã bị xoá
+    // Lần tải lại đang CHỜ: đúng lúc React Query đã xoá lỗi 404 cũ.
+    await waitFor(() => expect(soLanGet()).toBe(2))
+    await screen.findByText("Đang tải bảng chỉ tiêu…")
     kiemConNguyen()
     thaLanGet2()
     await waitFor(() => expect(screen.queryByText("Đang tải bảng chỉ tiêu…")).toBeNull())
@@ -222,6 +239,58 @@ describe("QuotaTablesClient", () => {
       groups: [{ code: "N1", name: "Nhóm thử", ceiling: 10, members: [] }],
     })
     await waitFor(() => expect(screen.queryByTestId("bang-chi-tieu-soan")).toBeNull())
+  })
+
+  it("lưu lại THÀNH CÔNG khi lần tải lại cũ còn treo ⇒ kết quả 404 cũ về sau bị bỏ: chỉ hiện bảng mới, không 'chưa có bảng' + nút tạo", async () => {
+    const goiGet = vi.spyOn(quotaTablesApi, "get")
+    const { soLanGet, thaLanGet2 } = batTaoBiTuChoi()
+    const u = userEvent.setup()
+    const { queryClient } = renderWithClient(<QuotaTablesClient initialYear={2026} />)
+    await taoThieuTranRoiLuu(u)
+    await screen.findByRole("alert")
+    await waitFor(() => expect(soLanGet()).toBe(2))
+    await u.type(screen.getByLabelText("Trần chỉ tiêu nhóm"), "10")
+    await u.click(screen.getByTestId("luu-bang"))
+    await screen.findByTestId("nut-sua-bang")
+
+    thaLanGet2()
+    await expect(goiGet.mock.results[1].value).rejects.toBeTruthy() // thân 404 cũ đã về tới giao diện
+    await act(async () => {
+      await new Promise((xong) => setTimeout(xong, 20))
+    })
+    expect(queryClient.getQueryState(quotaTableKeys.detail(2026))).toMatchObject({ status: "success", error: null })
+    expect(screen.getByTestId("nut-sua-bang")).toBeInTheDocument()
+    expect(screen.queryByTestId("chua-co-bang")).toBeNull()
+    goiGet.mockRestore()
+  })
+
+  it("đang xem bảng mà lần tải lại trả 404 'chưa có bảng' ⇒ tạo mới lấy dấu LẪN chỉ tiêu điền sẵn từ CÙNG thân 404, không từ bảng cũ", async () => {
+    let soLanGet = 0
+    const than: Than[] = []
+    batDanhMucCu(null)
+    server.use(
+      http.get(P, () => {
+        soLanGet += 1
+        return soLanGet === 1 ? HttpResponse.json(bang(FP_1, 50)) : chuaCoBang(FP_2, 60)
+      }),
+      http.put(P, async ({ request }) => {
+        than.push((await request.json()) as Than)
+        return HttpResponse.json(bang(FP_2, 60))
+      }),
+    )
+    const u = userEvent.setup()
+    const { queryClient } = renderWithClient(<QuotaTablesClient initialYear={2026} />)
+    await screen.findByTestId("nut-sua-bang")
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: quotaTableKeys.detail(2026) })
+    })
+    await u.click(await screen.findByTestId("nut-tao-bang"))
+    await u.click(screen.getByRole("button", { name: /Thêm nhóm ngành/ }))
+    await u.selectOptions(screen.getByLabelText("Thêm ngành vào nhóm"), "21")
+    expect(screen.getByLabelText(NHAN_21)).toHaveValue(60)
+    await u.click(screen.getByTestId("luu-bang"))
+    await waitFor(() => expect(than).toHaveLength(1))
+    expect(than[0]).toMatchObject({ version: 0, quota_fingerprint: FP_2 })
   })
 
   it("Codex lượt 3: 409 rồi tải lại bảng ⇒ mở soạn lại điền chỉ tiêu MỚI của GET bảng với dấu MỚI — không ghi đè bằng số cũ", async () => {

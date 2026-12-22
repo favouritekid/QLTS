@@ -88,13 +88,15 @@ export function QuotaTableEditor({
   const save = useSaveQuotaTable(year)
 
   // Sau khi đã vẽ dấu: ô sai đầu tiên theo thứ tự TRÊN MÀN HÌNH (thứ tự DOM); không có ô nào ⇒ tới khung lỗi.
+  // Chờ hết `isPending`: ô còn khoá thì không nhận con trỏ.
+  const saving = save.isPending
   useEffect(() => {
-    if (!error) return
+    if (!error || saving) return
     const field = rootRef.current?.querySelector<HTMLInputElement>('input[aria-invalid="true"]')
     const target = field ?? errorRef.current
     target?.scrollIntoView({ block: "center" })
     field?.focus({ preventScroll: true })
-  }, [error])
+  }, [error, saving])
 
   const clearMarks = (keys: string[]) =>
     setMarks((prev) =>
@@ -169,7 +171,7 @@ export function QuotaTableEditor({
         toast.success(version === 0 ? `Đã tạo bảng chỉ tiêu năm ${year}` : `Đã lưu bảng chỉ tiêu năm ${year}`)
         onSaved()
       },
-      // `groups` ở đây là bản ĐÃ GỬI: vị trí ô ánh xạ từ nó sang khoá ổn định; ô đã xoá trong lúc chờ thì không hiện.
+      // `groups` ở đây là bản ĐÃ GỬI. Dấu theo khoá ổn định, không theo chỉ số: xoá nhóm khác sau khi báo lỗi, dấu vẫn đúng ô.
       onError: (e) => {
         setMarks(
           new Set(
@@ -191,121 +193,124 @@ export function QuotaTableEditor({
         Lưu sẽ thay toàn bộ nội dung bảng của năm {year}.
       </p>
 
-      {groups.map((g, gi) => (
-        <Card key={g.key} data-testid={`soan-nhom-${gi}`}>
-          <CardHeader className="pb-2">
-            <div className="flex flex-wrap items-end gap-3">
-              <div className="space-y-1">
-                <Label htmlFor={`${baseId}-${g.key}-ma`}>Mã nhóm</Label>
-                <Input
-                  id={`${baseId}-${g.key}-ma`}
-                  value={g.code}
-                  maxLength={30}
-                  onChange={(e) => updateGroup(g.key, { code: e.target.value })}
-                  {...fieldProps(quotaFieldKey(g.key, "code"), "w-32")}
-                />
-              </div>
-              <div className="min-w-[200px] flex-1 space-y-1">
-                <Label htmlFor={`${baseId}-${g.key}-ten`}>Tên nhóm</Label>
-                <Input
-                  id={`${baseId}-${g.key}-ten`}
-                  value={g.name}
-                  maxLength={255}
-                  onChange={(e) => updateGroup(g.key, { name: e.target.value })}
-                  {...fieldProps(quotaFieldKey(g.key, "name"))}
-                />
-              </div>
-              <div className="space-y-1">
-                <Label htmlFor={`${baseId}-${g.key}-tran`}>Trần chỉ tiêu nhóm</Label>
-                <Input
-                  id={`${baseId}-${g.key}-tran`}
-                  type="number"
-                  inputMode="numeric"
-                  min={0}
-                  step={1}
-                  placeholder="Trống"
-                  value={g.ceiling}
-                  onChange={(e) => updateGroup(g.key, { ceiling: e.target.value })}
-                  {...fieldProps(quotaFieldKey(g.key, "ceiling"), NUMBER_INPUT_CLASS)}
-                />
-              </div>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => removeGroup(g.key)}
-                aria-label={`Xoá nhóm ${g.code || gi + 1}`}
-              >
-                <Trash2 className="h-4 w-4" aria-hidden="true" />
-              </Button>
-            </div>
-          </CardHeader>
-          <CardContent className="space-y-2">
-            {g.members.length === 0 && <p className="text-sm text-muted-foreground">Nhóm chưa có ngành nào.</p>}
-            {g.members.map((m) => {
-              const inputId = `${baseId}-${g.key}-ct-${m.offering_academic_info_id}`
-              return (
-                <div key={m.offering_academic_info_id} className="flex flex-wrap items-center gap-3">
-                  <Label htmlFor={inputId} className="min-w-[200px] flex-1 font-normal">
-                    Chỉ tiêu năm — {m.label}
-                  </Label>
+      {/* Đang lưu thì khoá: phần nhập thêm sau lúc gửi không nằm trong bản đã gửi, lưu xong trình soạn đóng là mất. */}
+      <fieldset className="min-w-0 space-y-4" disabled={saving} data-testid="phan-nhap-bang">
+        {groups.map((g, gi) => (
+          <Card key={g.key} data-testid={`soan-nhom-${gi}`}>
+            <CardHeader className="pb-2">
+              <div className="flex flex-wrap items-end gap-3">
+                <div className="space-y-1">
+                  <Label htmlFor={`${baseId}-${g.key}-ma`}>Mã nhóm</Label>
                   <Input
-                    id={inputId}
+                    id={`${baseId}-${g.key}-ma`}
+                    value={g.code}
+                    maxLength={30}
+                    onChange={(e) => updateGroup(g.key, { code: e.target.value })}
+                    {...fieldProps(quotaFieldKey(g.key, "code"), "w-32")}
+                  />
+                </div>
+                <div className="min-w-[200px] flex-1 space-y-1">
+                  <Label htmlFor={`${baseId}-${g.key}-ten`}>Tên nhóm</Label>
+                  <Input
+                    id={`${baseId}-${g.key}-ten`}
+                    value={g.name}
+                    maxLength={255}
+                    onChange={(e) => updateGroup(g.key, { name: e.target.value })}
+                    {...fieldProps(quotaFieldKey(g.key, "name"))}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor={`${baseId}-${g.key}-tran`}>Trần chỉ tiêu nhóm</Label>
+                  <Input
+                    id={`${baseId}-${g.key}-tran`}
                     type="number"
                     inputMode="numeric"
                     min={0}
                     step={1}
                     placeholder="Trống"
-                    value={m.quota}
-                    onChange={(e) => updateMember(g.key, m.offering_academic_info_id, { quota: e.target.value })}
-                    {...fieldProps(quotaFieldKey(g.key, "quota", m.offering_academic_info_id), NUMBER_INPUT_CLASS)}
+                    value={g.ceiling}
+                    onChange={(e) => updateGroup(g.key, { ceiling: e.target.value })}
+                    {...fieldProps(quotaFieldKey(g.key, "ceiling"), NUMBER_INPUT_CLASS)}
                   />
-                  {m.quota.trim() === "" && (
-                    <span className="text-xs text-warning-700" data-testid={`o-trong-${m.offering_academic_info_id}`}>
-                      Trống — chưa nhập
-                    </span>
-                  )}
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => removeMember(g.key, m.offering_academic_info_id)}
-                    aria-label={`Bỏ ${m.label} khỏi nhóm`}
-                  >
-                    <Trash2 className="h-4 w-4" aria-hidden="true" />
-                  </Button>
                 </div>
-              )
-            })}
-            <div className="pt-1">
-              <Label htmlFor={`${baseId}-${g.key}-them`} className="sr-only">
-                Thêm ngành vào nhóm
-              </Label>
-              <select
-                id={`${baseId}-${g.key}-them`}
-                value=""
-                onChange={(e) => addMember(g.key, e.target.value)}
-                disabled={freeOptions.length === 0}
-                className="h-9 w-full max-w-md rounded-md border border-input bg-background px-3 text-sm"
-              >
-                <option value="">
-                  {freeOptions.length === 0 ? "Không còn ngành nào của năm để thêm" : "+ Thêm ngành của năm vào nhóm…"}
-                </option>
-                {freeOptions.map((o) => (
-                  <option key={o.offering_academic_info_id} value={String(o.offering_academic_info_id)}>
-                    {o.label}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => removeGroup(g.key)}
+                  aria-label={`Xoá nhóm ${g.code || gi + 1}`}
+                >
+                  <Trash2 className="h-4 w-4" aria-hidden="true" />
+                </Button>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-2">
+              {g.members.length === 0 && <p className="text-sm text-muted-foreground">Nhóm chưa có ngành nào.</p>}
+              {g.members.map((m) => {
+                const inputId = `${baseId}-${g.key}-ct-${m.offering_academic_info_id}`
+                return (
+                  <div key={m.offering_academic_info_id} className="flex flex-wrap items-center gap-3">
+                    <Label htmlFor={inputId} className="min-w-[200px] flex-1 font-normal">
+                      Chỉ tiêu năm — {m.label}
+                    </Label>
+                    <Input
+                      id={inputId}
+                      type="number"
+                      inputMode="numeric"
+                      min={0}
+                      step={1}
+                      placeholder="Trống"
+                      value={m.quota}
+                      onChange={(e) => updateMember(g.key, m.offering_academic_info_id, { quota: e.target.value })}
+                      {...fieldProps(quotaFieldKey(g.key, "quota", m.offering_academic_info_id), NUMBER_INPUT_CLASS)}
+                    />
+                    {m.quota.trim() === "" && (
+                      <span className="text-xs text-warning-700" data-testid={`o-trong-${m.offering_academic_info_id}`}>
+                        Trống — chưa nhập
+                      </span>
+                    )}
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => removeMember(g.key, m.offering_academic_info_id)}
+                      aria-label={`Bỏ ${m.label} khỏi nhóm`}
+                    >
+                      <Trash2 className="h-4 w-4" aria-hidden="true" />
+                    </Button>
+                  </div>
+                )
+              })}
+              <div className="pt-1">
+                <Label htmlFor={`${baseId}-${g.key}-them`} className="sr-only">
+                  Thêm ngành vào nhóm
+                </Label>
+                <select
+                  id={`${baseId}-${g.key}-them`}
+                  value=""
+                  onChange={(e) => addMember(g.key, e.target.value)}
+                  disabled={freeOptions.length === 0}
+                  className="h-9 w-full max-w-md rounded-md border border-input bg-background px-3 text-sm"
+                >
+                  <option value="">
+                    {freeOptions.length === 0 ? "Không còn ngành nào của năm để thêm" : "+ Thêm ngành của năm vào nhóm…"}
                   </option>
-                ))}
-              </select>
-            </div>
-          </CardContent>
-        </Card>
-      ))}
+                  {freeOptions.map((o) => (
+                    <option key={o.offering_academic_info_id} value={String(o.offering_academic_info_id)}>
+                      {o.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </CardContent>
+          </Card>
+        ))}
 
-      <Button type="button" variant="outline" size="sm" onClick={addGroup}>
-        <Plus className="mr-1 h-4 w-4" aria-hidden="true" />
-        Thêm nhóm ngành
-      </Button>
+        <Button type="button" variant="outline" size="sm" onClick={addGroup}>
+          <Plus className="mr-1 h-4 w-4" aria-hidden="true" />
+          Thêm nhóm ngành
+        </Button>
+      </fieldset>
 
       {error && (
         <Alert ref={errorRef} id={errorId} variant="destructive" className="border-destructive bg-destructive/10">
@@ -315,11 +320,11 @@ export function QuotaTableEditor({
       )}
 
       <div className="flex flex-wrap gap-2">
-        <Button type="button" variant="outline" onClick={onCancel} disabled={save.isPending}>
+        <Button type="button" variant="outline" onClick={onCancel} disabled={saving}>
           Huỷ
         </Button>
-        <Button type="button" onClick={submit} disabled={save.isPending} data-testid="luu-bang">
-          {save.isPending ? "Đang lưu…" : version === 0 ? "Tạo bảng" : "Lưu bảng"}
+        <Button type="button" onClick={submit} disabled={saving} data-testid="luu-bang">
+          {saving ? "Đang lưu…" : version === 0 ? "Tạo bảng" : "Lưu bảng"}
         </Button>
       </div>
     </div>

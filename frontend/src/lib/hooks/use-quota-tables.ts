@@ -1,6 +1,9 @@
 /**
  * GĐ2-F1 — React Query cho bảng chỉ tiêu năm. Thành công ⇒ ghi thẳng phản hồi vào cache (máy chủ trả bảng mới); lỗi ⇒ làm
  * mới bảng (vd 409 `quota_table_stale`: người khác vừa sửa / khoá — cờ `available_actions` có thể đã đổi).
+ *
+ * Lần tải lại do lỗi trước có thể VẪN đang chạy khi lần ghi sau thành công ⇒ bỏ nó trước khi ghi cache: kết quả đọc từ trước
+ * lúc ghi mà về sau sẽ đè bảng mới bằng bảng cũ, hoặc gắn lỗi 404 "chưa có bảng" lên bảng vừa tạo.
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 
@@ -26,7 +29,8 @@ function useQuotaTableMutation<TBody>(year: number, call: (year: number, body: T
   const queryClient = useQueryClient()
   return useMutation<QuotaTableOut, Error, TBody>({
     mutationFn: (body) => call(year, body),
-    onSuccess: (table) => {
+    onSuccess: async (table) => {
+      await queryClient.cancelQueries({ queryKey: quotaTableKeys.detail(year) })
       queryClient.setQueryData(quotaTableKeys.detail(year), table)
     },
     onError: () => {

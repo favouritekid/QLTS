@@ -183,7 +183,7 @@ export function describeQuotaTableError(error: unknown, ctx: QuotaErrorContext):
 
 export type QuotaFieldName = "code" | "name" | "ceiling" | "quota"
 
-/** Một ô sai, chỉ bằng khoá ỔN ĐỊNH (khoá nhóm + id học vụ) — không bằng chỉ số: nhóm có thể bị xoá / thêm trong lúc chờ. */
+/** Một ô sai, chỉ bằng khoá ỔN ĐỊNH (khoá nhóm + id học vụ) — không bằng chỉ số: nhóm có thể bị xoá sau khi báo lỗi. */
 export type QuotaFieldTarget =
   | { groupKey: string; field: "code" | "name" | "ceiling" }
   | { groupKey: string; field: "quota"; offeringAcademicInfoId: number }
