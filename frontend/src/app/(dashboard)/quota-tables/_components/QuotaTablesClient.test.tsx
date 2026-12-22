@@ -157,6 +157,73 @@ describe("QuotaTablesClient", () => {
     expect(than[0].groups[0].members).toEqual([{ offering_academic_info_id: 21, annual_admission_quota: 7 }])
   })
 
+  it("năm chưa có bảng, lưu bị từ chối ⇒ trang tải lại nhưng GIỮ trình soạn: bản nháp, khung lỗi, dấu ô sai; lưu lại vẫn version 0 + dấu lúc mở", async () => {
+    let soLanGet = 0
+    let thaLanGet2: () => void = () => {}
+    const choLanGet2 = new Promise<void>((xong) => {
+      thaLanGet2 = xong
+    })
+    const than: Than[] = []
+    batDanhMucCu(null)
+    server.use(
+      http.get(P, async () => {
+        soLanGet += 1
+        const lan = soLanGet
+        // Giữ lần tải lại ở trạng thái CHỜ: đúng lúc React Query đã xoá lỗi 404 cũ.
+        if (lan === 2) await choLanGet2
+        return HttpResponse.json(
+          {
+            detail: "Năm 2026 chưa có bảng chỉ tiêu.",
+            reason_code: "quota_table_not_found",
+            available_actions: ["create"],
+            quota_fingerprint: lan === 1 ? FP_1 : FP_2,
+            academic_infos: [hocVu(21, 7)],
+          },
+          { status: 404 },
+        )
+      }),
+      http.put(P, async ({ request }) => {
+        than.push((await request.json()) as Than)
+        return than.length === 1
+          ? HttpResponse.json(
+              { detail: "x", errors: [{ loc: ["body", "groups", 0, "ceiling"], msg: "x" }] },
+              { status: 422 },
+            )
+          : HttpResponse.json(bang("d".repeat(64), 7))
+      }),
+    )
+    const u = userEvent.setup()
+    renderWithClient(<QuotaTablesClient initialYear={2026} />)
+    await u.click(await screen.findByTestId("nut-tao-bang"))
+    await u.click(screen.getByRole("button", { name: /Thêm nhóm ngành/ }))
+    await u.type(screen.getByLabelText("Mã nhóm"), "N1")
+    await u.type(screen.getByLabelText("Tên nhóm"), "Nhóm thử")
+    await u.click(screen.getByTestId("luu-bang"))
+
+    const kiemConNguyen = () => {
+      expect(screen.getByLabelText("Mã nhóm")).toHaveValue("N1")
+      expect(screen.getByLabelText("Tên nhóm")).toHaveValue("Nhóm thử")
+      expect(screen.getByLabelText("Trần chỉ tiêu nhóm")).toHaveAttribute("aria-invalid", "true")
+      expect(screen.getByRole("alert")).toHaveTextContent("Nhóm N1: trần chỉ tiêu còn trống")
+    }
+    await waitFor(() => expect(soLanGet).toBe(2))
+    await screen.findByText("Đang tải bảng chỉ tiêu…") // truy vấn đang chờ, lỗi 404 đã bị xoá
+    kiemConNguyen()
+    thaLanGet2()
+    await waitFor(() => expect(screen.queryByText("Đang tải bảng chỉ tiêu…")).toBeNull())
+    kiemConNguyen()
+
+    await u.type(screen.getByLabelText("Trần chỉ tiêu nhóm"), "10")
+    await u.click(screen.getByTestId("luu-bang"))
+    await waitFor(() => expect(than).toHaveLength(2))
+    expect(than[1]).toEqual({
+      version: 0,
+      quota_fingerprint: FP_1,
+      groups: [{ code: "N1", name: "Nhóm thử", ceiling: 10, members: [] }],
+    })
+    await waitFor(() => expect(screen.queryByTestId("bang-chi-tieu-soan")).toBeNull())
+  })
+
   it("Codex lượt 3: 409 rồi tải lại bảng ⇒ mở soạn lại điền chỉ tiêu MỚI của GET bảng với dấu MỚI — không ghi đè bằng số cũ", async () => {
     // Người khác vừa đổi chỉ tiêu học vụ 21 từ 50 lên 60: lần GET đầu (50, dấu 1), các lần sau (60, dấu 2). Danh mục học vụ cũ
     // (bộ đệm không được làm mới) vẫn giữ 50. Trước đây: mở lại trình soạn ⇒ dấu 2 nhưng điền sẵn 50 ⇒ máy chủ nhận ⇒ 60 bị đè.

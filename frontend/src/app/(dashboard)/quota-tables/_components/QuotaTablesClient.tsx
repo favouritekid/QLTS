@@ -84,9 +84,22 @@ export function QuotaTablesClient({ initialYear }: { initialYear?: number }) {
   )
 }
 
+/** Dấu chỉ tiêu + học vụ của thân 404 LÚC MỞ soạn bảng mới. */
+interface CreateSnapshot {
+  fingerprint: string
+  infos: QuotaYearAcademicInfo[]
+}
+
 function QuotaTablesForYear({ startYear, windowBase }: { startYear: number; windowBase: number }) {
   const [year, setYear] = useState<number>(startYear)
   const [mode, setMode] = useState<"view" | "edit">("view")
+  // Đang soạn bảng MỚI: giữ ảnh thân 404 lúc mở. Truy vấn chưa có dữ liệu mà tải lại (lưu bị từ chối, vừa có mạng lại) thì
+  // React Query xoá lỗi 404 trong lúc chờ ⇒ nếu dựa vào `canCreate`, trình soạn bị tháo, mất bản nháp lẫn khung lỗi.
+  const [creating, setCreating] = useState<CreateSnapshot | null>(null)
+  const closeEditor = () => {
+    setMode("view")
+    setCreating(null)
+  }
   const yearOptions = yearWindow(windowBase)
   const table = useQuotaTable(year)
 
@@ -102,8 +115,8 @@ function QuotaTablesForYear({ startYear, windowBase }: { startYear: number; wind
   // Học vụ của năm CÙNG ảnh với dấu: bảng có (200) ⇒ `academic_infos` của bảng; năm chưa có bảng ⇒ `academic_infos` trong thân 404.
   const noTableInfos = noTable ? err?.data?.academic_infos : undefined
   const snapshotInfos = useMemo(
-    () => (data ? data.academic_infos : parseYearAcademicInfos(noTableInfos)),
-    [data, noTableInfos],
+    () => creating?.infos ?? (data ? data.academic_infos : parseYearAcademicInfos(noTableInfos)),
+    [creating, data, noTableInfos],
   )
 
   const options = useMemo(() => buildMemberOptions(snapshotInfos), [snapshotInfos])
@@ -133,7 +146,7 @@ function QuotaTablesForYear({ startYear, windowBase }: { startYear: number; wind
             value={String(year)}
             onValueChange={(v) => {
               setYear(Number(v))
-              setMode("view")
+              closeEditor()
             }}
             disabled={mode === "edit"}
           >
@@ -159,16 +172,16 @@ function QuotaTablesForYear({ startYear, windowBase }: { startYear: number; wind
         </p>
       )}
 
-      {mode === "edit" && (canCreate || data) && (
+      {mode === "edit" && (creating || data) && (
         <QuotaTableEditor
           year={year}
-          version={data?.version ?? 0}
-          quotaFingerprint={data?.quota_fingerprint ?? noTableFingerprint}
-          initialGroups={draftFromTable(data)}
+          version={creating ? 0 : (data?.version ?? 0)}
+          quotaFingerprint={creating?.fingerprint ?? data?.quota_fingerprint ?? ""}
+          initialGroups={creating ? [] : draftFromTable(data)}
           options={options}
           labelOf={labelOf}
-          onCancel={() => setMode("view")}
-          onSaved={() => setMode("view")}
+          onCancel={closeEditor}
+          onSaved={closeEditor}
         />
       )}
 
@@ -176,7 +189,13 @@ function QuotaTablesForYear({ startYear, windowBase }: { startYear: number; wind
         <div className="space-y-3 rounded-md border border-dashed p-4" data-testid="chua-co-bang">
           <p className="text-sm">Năm {year} chưa có bảng chỉ tiêu.</p>
           {canCreate && (
-            <Button onClick={() => setMode("edit")} data-testid="nut-tao-bang">
+            <Button
+              onClick={() => {
+                setCreating({ fingerprint: noTableFingerprint, infos: snapshotInfos })
+                setMode("edit")
+              }}
+              data-testid="nut-tao-bang"
+            >
               Tạo bảng chỉ tiêu năm {year}
             </Button>
           )}
