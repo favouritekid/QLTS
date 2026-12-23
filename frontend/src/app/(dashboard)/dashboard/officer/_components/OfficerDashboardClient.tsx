@@ -486,7 +486,7 @@ function DashboardContent({ initialStats }: { initialStats?: EnhancedOfficerStat
       )}
 
       {/* Row 1: Actions + Operational (action-first, CRM pattern) */}
-      <div className="grid gap-4 md:gap-6 lg:grid-cols-[1fr_350px]">
+      <div className="grid grid-cols-1 gap-4 md:gap-6 lg:grid-cols-[minmax(0,1fr)_350px]">
         <ActionInsightsPanel
           actions={stats.priority_actions}
           scope={scope ?? undefined}
@@ -501,7 +501,7 @@ function DashboardContent({ initialStats }: { initialStats?: EnhancedOfficerStat
       </div>
 
       {/* Row 2: Trend chart + Compact progress cards */}
-      <div className="grid gap-4 md:gap-6 lg:grid-cols-[1.2fr_0.8fr]">
+      <div className="grid grid-cols-1 gap-4 md:gap-6 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,0.8fr)]">
         <PerformanceChart
           trends={performanceTrends}
           dailyGoal={stats.kpis.consultations_target}
