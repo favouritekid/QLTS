@@ -21,8 +21,9 @@ Ba trigger, ba hàm RIÊNG (không sửa bốn trigger của GĐ2-B — chữ c�
 * ``admission_review_run`` — ``BEFORE INSERT``: phạm vi ghi trong ``inputs`` của lượt phải bằng phạm vi của lần xét; ``inputs`` không có
   ``scope_kind`` = lượt toàn năm (khuôn trước S1). Vì sao cần: lùi ẢNH ứng dụng về bản trước S1 mà GIỮ lược đồ là đường lùi đúng khi đã
   có lần xét ``list``, nhưng máy xét của bản ấy không biết ``scope_kind`` ⇒ chạy kiểm trên lần xét ``list`` sẽ đọc CẢ NĂM. Trigger chặn
-  đúng lượt đó (500, không ghi gì). Lượt toàn năm của bản cũ vẫn chạy, TRỪ khi năm ấy có lần xét ``list`` nháp đã có lượt xong: câu đọc
-  "đang được xếp ở lần xét nháp khác" của bản cũ không lọc phạm vi nên sẽ ghi nhầm cờ của danh sách vào lượt toàn năm.
+  đúng lượt đó (500, không ghi gì). Lượt toàn năm của bản cũ vẫn chạy, TRỪ khi năm ấy đã có lượt xong của một lần xét ``list``: câu đọc
+  "đang được xếp ở lần xét nháp khác" của bản cũ không lọc phạm vi nên sẽ ghi nhầm cờ của danh sách vào lượt toàn năm. Tính cả lần xét
+  ``list`` ĐÃ HUỶ: bản cũ đọc ở một ảnh chụp rồi mới ghi, danh sách có thể bị huỷ giữa hai bước; lượt đã xong thì không bao giờ mất.
 
 Dấu "biết phạm vi" (:data:`SCOPE_AWARE_SETTING`): tham số của GIAO DỊCH mà repository đặt trước mỗi lệnh sửa lần xét và mỗi lượt chèn
 (``admission_review_repository.mark_scope_aware``). Bản trước S1 không đặt ⇒ trên lược đồ mới nó chỉ ĐỌC được lần xét ``list``: thay điểm
@@ -126,7 +127,7 @@ BEGIN
             SELECT 1
               FROM admission_review_session o
               JOIN admission_review_run r ON r.session_id = o.id
-             WHERE o.academic_year = v_year AND o.scope_kind = 'list' AND o.status = 'draft' AND r.status = 'done'
+             WHERE o.academic_year = v_year AND o.scope_kind = 'list' AND r.status = 'done'
         ) THEN
             RAISE EXCEPTION 'admission_review_run toan nam cua ban ung dung khong biet pham vi se lan ket qua cua danh sach'
                 USING ERRCODE = 'QLC30';

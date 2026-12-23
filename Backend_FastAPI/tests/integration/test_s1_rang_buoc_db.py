@@ -351,17 +351,23 @@ async def test_ban_co_dau_chay_toan_nam_khi_co_danh_sach_da_kiem_van_duoc(c):
     assert await _loi(c, CHEN_LUOT, **_ts_luot(c, nam)) is None
 
 
-@pytest.mark.parametrize("ca", ["danh_sach_chua_kiem_xong", "danh_sach_da_huy", "danh_sach_nam_khac", "toan_nam_khac_da_kiem"])
+async def test_ban_khong_dau_chay_toan_nam_van_bi_chan_khi_danh_sach_da_kiem_vua_bi_huy(c):
+    """Codex lần 3 V4: ảnh cũ đọc cờ từ danh sách còn nháp, danh sách bị huỷ, rồi ảnh cũ mới chèn lượt ⇒ lúc chèn không còn danh sách nháp
+    nào mà cờ đã tính từ nó. Lượt đã xong thì không bao giờ mất ⇒ hỏi theo lượt, không theo trạng thái lần xét."""
+    nam = await _lan_xet(c)
+    sid = await _danh_sach_da_kiem(c, so=2)
+    await _dau(c)
+    await _huy(c, sid)
+    await _dau(c, "")
+    assert (await _loi(c, CHEN_LUOT, **_ts_luot(c, nam)))[0] == QLC30
+
+
+@pytest.mark.parametrize("ca", ["danh_sach_chua_kiem_xong", "danh_sach_nam_khac", "toan_nam_khac_da_kiem"])
 async def test_ban_khong_dau_chay_toan_nam_van_duoc_khi_khong_the_lan(c, ca):
-    """Hàng rào chỉ chặn đúng ca lẫn kết quả; ngoài ca ấy ảnh cũ chạy toàn năm như thường."""
+    """Hàng rào chỉ chặn khi có kết quả danh sách để mà lẫn; ngoài ra ảnh cũ chạy toàn năm như thường."""
     nam = await _lan_xet(c)
     if ca == "danh_sach_chua_kiem_xong":
         await _x(c, CHEN_LUOT, **_ts_luot(c, await _danh_sach(c, so=2), scope_kind="list"))
-    elif ca == "danh_sach_da_huy":
-        sid = await _danh_sach_da_kiem(c, so=2)
-        await _dau(c)
-        await _huy(c, sid)
-        await _dau(c, "")
     elif ca == "danh_sach_nam_khac":
         await _danh_sach_da_kiem(c, so=2, nam=NAM + 1, dot=await _dot(c, NAM + 1))
     else:

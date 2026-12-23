@@ -307,6 +307,9 @@ PAPER_BLOCKED_BY_STATUS = (
     GROUP_ADMIN, "Hồ sơ đang ở bước không nhận thêm giấy. Đưa hồ sơ về bước bổ sung trước, rồi nhắc em nộp giấy.",
 )
 
+#: Lần xét không còn nháp (đã huỷ): lý do vẫn hiện để tra lại, nhưng không còn việc nào làm được ở lần xét này (bổ sung 5 §5).
+SESSION_CLOSED_NEXT_STEP = "Lần xét đã huỷ, không còn việc phải làm ở đây."
+
 _REASONS: Tuple[ReasonEntry, ...] = (*_STATUS_FEE_DOCUMENT, *_CHOICE_SCORE_CONFIG, *_PER_CHOICE, _ALL_CHOICES_FAILED)
 REASON_BY_CODE: Mapping[str, ReasonEntry] = {e.code: e for e in _REASONS}
 _ORDER: Dict[str, int] = {e.code: i for i, e in enumerate(_REASONS)}

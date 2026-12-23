@@ -27,7 +27,7 @@ from __future__ import annotations
 
 from collections import Counter
 from decimal import Decimal
-from typing import Any, Awaitable, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Awaitable, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 import structlog
 from sqlalchemy import func
@@ -44,6 +44,7 @@ from app.models.admission_review import (
     REVIEW_SESSION_DRAFT,
     REVIEW_TABS,
 )
+from app.repositories import admission_review_load_repository as load_repo
 from app.repositories import admission_review_repository as review_repo
 from app.services import admission_review_errors as errors
 from app.services.admission_quota_table_service import read_quota_fingerprint
@@ -214,6 +215,30 @@ async def session_inputs_of(
     return (await read_session_inputs(db, [session], quota_tables={year: quota_table}))[int(session.id)]
 
 
+async def read_inputs_and_other_drafts(
+    db: Any, session: Any, *, quota_table: Mapping[str, Any]
+) -> Tuple[SessionInputs, FrozenSet[int]]:
+    """``(đầu vào hiện tại của lần xét, hồ sơ đang được xếp ở lần xét nháp KHÁC)`` — vế sau là cờ A19: hồ sơ ở tab ``auto`` của lượt xong
+    mới nhất của mỗi lần xét nháp khác cùng năm, cùng phạm vi. MỘT nguồn cho bộ nạp của lượt chạy và cho bảng kiểm lúc xem.
+
+    Theo danh sách: chỉ tính lượt CÒN DÙNG ĐƯỢC — cùng hai vị từ mà bảng kiểm của chính lần xét ấy dùng để thôi hiện kết quả
+    (``input_outdated``, ``rule_outdated``). Nếu không, một em đã bị bỏ khỏi danh sách kia, hoặc đã hết chỗ sau khi giảm chỉ tiêu, vẫn bị
+    báo "đang được xếp" ở đó. Hai lần xét đọc đầu vào trong MỘT lượt câu ⇒ số câu không phụ thuộc có danh sách nháp khác hay không.
+    Toàn năm: như trước S1 (lượt toàn năm không có khái niệm đầu vào cũ)."""
+    others = await load_repo.read_other_draft_latest_runs(db, session.id, session.academic_year, session.scope_kind)
+    current = await read_session_inputs(
+        db, [session, *others], quota_tables={int(session.academic_year): quota_table}
+    )
+    if session.scope_kind == REVIEW_SCOPE_LIST:
+        others = [
+            o
+            for o in others
+            if not rules_input_outdated(o.inputs, current[int(o.id)]) and not rules_rule_outdated(o.rule_version, o.scope_kind)
+        ]
+    placed = await load_repo.read_auto_profile_ids(db, [o.run_id for o in others])
+    return current[int(session.id)], frozenset(placed)
+
+
 def config_changed_since_run(
     inputs: Mapping[str, Any], *, session_version: int, quota_table: Mapping[str, Any], current: SessionInputs
 ) -> bool:
@@ -235,9 +260,10 @@ def actor_name(names: Mapping[int, Optional[str]], user_id: Optional[int]) -> Op
 
 def _run_flags(
     run: Any, *, session_version: int, quota_table: Mapping[str, Any], current: SessionInputs
-) -> Dict[str, bool]:
-    """Ba cờ tính LÚC GET của một lượt — MỘT nơi cho ``RunSummaryOut`` và ``RunOut``. ``current`` mang phạm vi của lần xét."""
+) -> Dict[str, Any]:
+    """Phạm vi + ba cờ tính LÚC GET của một lượt — MỘT nơi cho ``RunSummaryOut`` và ``RunOut``. ``current`` mang phạm vi của lần xét."""
     return {
+        "scope_kind": current.scope_kind,
         "config_changed_since_run": config_changed_since_run(
             run.inputs, session_version=session_version, quota_table=quota_table, current=current
         ),

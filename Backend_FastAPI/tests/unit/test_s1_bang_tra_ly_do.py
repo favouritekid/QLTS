@@ -203,8 +203,14 @@ def _em(pid=7, ten="Họ Giả Một", mid=1):
     )
 
 
-def _muc(dong, *, ten_giay=None, em=None, can_remove=False):
-    return V.member_view(em or _em(), dong, document_names=ten_giay or {}, can_remove=can_remove).item
+def _xem(dong, *, ten_giay=None, em=None, can_remove=False, noi_khac=False, con_nhap=True):
+    return V.member_view(
+        em or _em(), dong, document_names=ten_giay or {}, can_remove=can_remove, in_other_draft=noi_khac, session_open=con_nhap
+    )
+
+
+def _muc(dong, **kw):
+    return _xem(dong, **kw).item
 
 
 def _khong_dat(*nv, codes=("all_choices_failed",)):
@@ -328,7 +334,7 @@ def test_ma_tren_dong_that_cua_may_xet_deu_co_trong_bang():
     )
     assert {r.tab for r in dong} == {"auto", "needs_decision", "not_passed", "ineligible"}
     for r in dong:
-        assert V.member_view(_em(), r, document_names={}, can_remove=False).unknown_codes == (), r
+        assert _xem(r).unknown_codes == (), r
 
 
 # ── mã lạ (hợp đồng §6.5) ──
@@ -341,7 +347,7 @@ def test_ma_la_hien_ro_ma_va_giao_admin_khong_nem_loi():
 
 def test_ma_la_duoc_bao_cho_noi_goi_ke_ca_khi_nam_trong_nguyen_vong():
     dong = _dong("not_passed", ["all_choices_failed", "la_1"], per_choice=[_nv(1, "failed_gate", "la_2", "BELOW_MIN_GPA")])
-    assert V.member_view(_em(), dong, document_names={}, can_remove=False).unknown_codes == ("la_1", "la_2")
+    assert _xem(dong).unknown_codes == ("la_1", "la_2")
 
 
 # ═══════════════════════════════════════════ kết quả từng em ═══════════════════════════════════════════
@@ -382,6 +388,67 @@ def test_em_da_rut_chi_mot_muc_khong_giuc_giay_to_hoc_phi():
 def test_em_dat_khong_co_muc_con_thieu():
     muc = _muc(_dong("auto", flags=["withdrawal_pending_unrefunded"]))
     assert (muc["issues"], [w["code"] for w in muc["warnings"]]) == ([], ["withdrawal_pending_unrefunded"])
+
+
+# ── cảnh báo "đang được xếp ở nơi khác" theo lúc xem, không theo cờ đã ghi (bổ sung 5 §1) ──
+XEP_NOI_KHAC = "selected_in_other_draft_session"
+
+
+@pytest.mark.parametrize("da_ghi", [True, False], ids=["co_co_da_ghi", "khong_co_co"])
+@pytest.mark.parametrize("dang_xep", [True, False], ids=["dang_xep_noi_khac", "khong_con_xep"])
+def test_canh_bao_xep_noi_khac_theo_luc_xem(da_ghi, dang_xep):
+    muc = _muc(_dong("auto", flags=[XEP_NOI_KHAC] if da_ghi else []), noi_khac=dang_xep)
+    assert (muc["result"], [w["code"] for w in muc["warnings"]]) == (
+        ("passed_with_warning", [XEP_NOI_KHAC]) if dang_xep else ("passed", [])
+    )
+
+
+def test_canh_bao_khac_van_theo_co_da_ghi():
+    muc = _muc(_dong("auto", flags=["major_inactive", XEP_NOI_KHAC]))
+    assert [w["code"] for w in muc["warnings"]] == ["major_inactive"]
+
+
+def test_em_chua_kiem_thi_khong_canh_bao_du_dang_xep_noi_khac():
+    muc = _muc(None, noi_khac=True)
+    assert (muc["result"], muc["warnings"]) == ("not_checked", [])
+
+
+# ── lần xét không còn nháp ⇒ không chỉ việc nào (bổ sung 5 §5) ──
+DA_HUY = "Lần xét đã huỷ, không còn việc phải làm ở đây."
+
+
+def _moi_ma_moi_co():
+    """Từng mã và từng cờ của bảng tra, mỗi thứ một dòng — thêm mã mới là tự vào ca dưới."""
+    dong = [_dong(codes=[e.code]) for e in C._REASONS if e.code != "ELIGIBILITY_FAIL:*"]
+    dong += [_dong("auto", flags=[e.code]) for e in C.WARNINGS] + [_dong(codes=["ma_la"])]
+    dong.append(_dong("not_passed", ["all_choices_failed"], per_choice=[_nv(1, "failed_gate", "BELOW_MIN_GPA")]))
+    return dong
+
+
+def test_lan_xet_da_huy_thi_khong_muc_nao_chi_viec():
+    so_muc = 0
+    for dong in _moi_ma_moi_co():
+        for trang_thai in ("submitted", "withdrawal_pending", "enrolled", "approved"):
+            dong.profile_status = trang_thai
+            muc = _muc(dong, noi_khac=True, con_nhap=False)
+            cac = [*muc["issues"], *muc["warnings"]]
+            assert {m["next_step"] for m in cac} == {DA_HUY}, dong
+            so_muc += len(cac)
+    assert so_muc > 100  # tiền đề: thật sự có mục để so
+
+
+def test_lan_xet_da_huy_van_giu_ly_do_va_nhom_xu_ly():
+    dong = _dong("needs_decision", ["quota_not_configured", "floor_missing"], flags=["major_inactive"])
+    nhap, huy = _muc(dong), _muc(dong, con_nhap=False)
+    bo = lambda muc: [{k: v for k, v in m.items() if k != "next_step"} for m in (*muc["issues"], *muc["warnings"])]  # noqa: E731
+    assert bo(nhap) == bo(huy) and bo(huy) and nhap["result"] == huy["result"]
+
+
+def test_ngoai_nhap_hien_chi_co_trang_thai_da_huy():
+    """Câu trên nói "đã huỷ". Thêm trạng thái mới (khoá, ký) ⇒ phải có câu riêng trước khi dùng chung nhánh này."""
+    from app.models.admission_review import REVIEW_SESSION_STATUSES
+
+    assert set(REVIEW_SESSION_STATUSES) == {"draft", "cancelled"}
 
 
 def test_ma_giay_kem_ten_loai_giay_khong_co_ten_thi_hien_ma():

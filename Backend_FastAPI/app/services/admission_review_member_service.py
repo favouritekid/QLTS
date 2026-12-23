@@ -22,7 +22,7 @@ import asyncio
 import dataclasses
 from dataclasses import dataclass
 from datetime import date
-from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Awaitable, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
 import structlog
 from sqlalchemy.exc import DBAPIError
@@ -150,14 +150,34 @@ async def _latest_done_run(db: AsyncSession, session_id: int) -> Optional[Any]:
     return await review_repo.get_run(db, session_id, run_id) if run_id is not None else None
 
 
+async def _inputs_and_other_drafts(db: AsyncSession, session: Any) -> Tuple[Any, FrozenSet[int]]:
+    """Đầu vào hiện tại của lần xét + hồ sơ đang được xếp ở danh sách nháp khác, đều đọc LÚC XEM."""
+    quota_table = await review_service.quota_table_state(db, int(session.academic_year))
+    return await review_service.read_inputs_and_other_drafts(db, session, quota_table=quota_table)
+
+
 async def _member_views(
-    db: AsyncSession, session: Any, members: Sequence[Any], rows: Mapping[int, Any], *, can_manage: bool
+    db: AsyncSession,
+    session: Any,
+    members: Sequence[Any],
+    rows: Mapping[int, Any],
+    *,
+    elsewhere: FrozenSet[int],
+    can_manage: bool,
 ) -> Tuple[Mapping[str, Any], ...]:
     shown = [rows[int(m.profile_id)] for m in members if int(m.profile_id) in rows]
     names = await repo.document_type_names(db, view.document_codes(shown))
     can_remove = _can_remove(session, can_manage)
     views = [
-        view.member_view(m, rows.get(int(m.profile_id)), document_names=names, can_remove=can_remove) for m in members
+        view.member_view(
+            m,
+            rows.get(int(m.profile_id)),
+            document_names=names,
+            can_remove=can_remove,
+            in_other_draft=int(m.profile_id) in elsewhere,
+            session_open=session.status == REVIEW_SESSION_DRAFT,
+        )
+        for m in members
     ]
     unknown = sorted({c for v in views for c in v.unknown_codes})
     if unknown:
@@ -169,13 +189,11 @@ async def _load_board(db: AsyncSession, session: models.AdmissionReviewSession, 
     sid = int(session.id)
     members = await repo.list_members(db, sid)
     run = await _latest_done_run(db, sid)
-    input_outdated = False
+    input_outdated, elsewhere = False, frozenset()
     if run is not None:
+        current, elsewhere = await _inputs_and_other_drafts(db, session)
         # Tập em của phép so "đầu vào đã đổi" = CHÍNH tập đang hiện trên bảng (không dùng tập đọc ở câu khác).
-        current = dataclasses.replace(
-            await review_service.session_inputs_of(db, session),
-            member_ids=tuple(sorted(int(m.profile_id) for m in members)),
-        )
+        current = dataclasses.replace(current, member_ids=tuple(sorted(int(m.profile_id) for m in members)))
         input_outdated = rules_input_outdated(run.inputs, current)
     rows = await repo.result_rows(db, run.id) if run is not None else {}
     return MemberBoard(
@@ -183,7 +201,7 @@ async def _load_board(db: AsyncSession, session: models.AdmissionReviewSession, 
         run=run,
         input_outdated=input_outdated,
         rule_outdated=run is not None and rules_rule_outdated(run.rule_version, session.scope_kind),
-        items=await _member_views(db, session, members, rows, can_manage=can_manage),
+        items=await _member_views(db, session, members, rows, elsewhere=elsewhere, can_manage=can_manage),
     )
 
 
@@ -267,14 +285,14 @@ async def get_member_detail(
     run = await _latest_done_run(db, int(session.id))
     pid = int(member.profile_id)
     rows = await repo.result_rows(db, run.id, [pid]) if run is not None else {}
-    (item,) = await _member_views(db, session, [member], rows, can_manage=can_manage)
+    current, elsewhere = await _inputs_and_other_drafts(db, session) if run is not None else (None, frozenset())
+    (item,) = await _member_views(db, session, [member], rows, elsewhere=elsewhere, can_manage=can_manage)
     row = rows.get(pid)
     people = await review_repo.read_profile_people(db, [pid]) if row is not None else {}
     return {
         "item": item,
         "run": _run_ref(run),
-        "input_outdated": run is not None
-        and rules_input_outdated(run.inputs, await review_service.session_inputs_of(db, session)),
+        "input_outdated": run is not None and rules_input_outdated(run.inputs, current),
         "row": review_service.row_out(row, people.get(pid)) if row is not None else None,
     }
 

@@ -314,44 +314,115 @@ async def test_chay_lai_nang_cap_van_bu_dong_casbin_thieu(csdl_truoc_s1):
         await k.close()
 
 
-@pytest.mark.parametrize(
-    "lam_hong",
-    [
+def _thay_check(ten, than, bang="admission_review_session"):
+    return "ALTER TABLE %s DROP CONSTRAINT %s; ALTER TABLE %s ADD CONSTRAINT %s %s" % (bang, ten, bang, ten, than)
+
+
+def _thay_trigger(ten, bang, su_kien, ham):
+    return "DROP TRIGGER %s ON %s; CREATE TRIGGER %s %s ON %s FOR EACH ROW EXECUTE FUNCTION %s()" % (ten, bang, ten, su_kien, bang, ham)
+
+
+#: Mỗi ca hỏng ĐÚNG một đối tượng ⇒ ``(câu phá, thứ câu lỗi phải nêu)``. Trừ ba ca đầu, đối tượng vẫn còn TÊN.
+LAM_HONG = {
+    "thieu_mot_trigger": (
         "DROP TRIGGER trg_admission_review_run_scope_guard ON admission_review_run",
-        "DROP INDEX uq_admission_review_session_member_active",
+        "trigger trg_admission_review_run_scope_guard: thiếu",
+    ),
+    "thieu_mot_chi_muc": (
+        "DROP INDEX uq_admission_review_session_member_active", "index uq_admission_review_session_member_active: thiếu",
+    ),
+    "thieu_mot_check": (
         "ALTER TABLE admission_review_session DROP CONSTRAINT ck_admission_review_session_scope_kind",
+        "constraint ck_admission_review_session_scope_kind: thiếu",
+    ),
+    "trigger_bi_tat": (
         "ALTER TABLE admission_review_run DISABLE TRIGGER trg_admission_review_run_scope_guard",
+        "trigger trg_admission_review_run_scope_guard: khác định nghĩa",
+    ),
+    "trigger_chi_chay_o_ban_sao": (
         "ALTER TABLE admission_review_session ENABLE REPLICA TRIGGER trg_admission_review_session_scope_guard",
-        "DROP TRIGGER trg_admission_review_run_scope_guard ON admission_review_run; "
-        "CREATE TRIGGER trg_admission_review_run_scope_guard BEFORE INSERT ON admission_review_run "
-        "FOR EACH ROW EXECUTE FUNCTION admission_review_session_scope_guard()",
-        "ALTER TABLE admission_review_session DROP CONSTRAINT ck_admission_review_session_scope_kind; "
-        "ALTER TABLE admission_review_session ADD CONSTRAINT ck_admission_review_session_scope_kind "
-        "CHECK (scope_kind IN ('year','list')) NOT VALID",
-        "UPDATE pg_index SET indisvalid = false "
-        "WHERE indexrelid = to_regclass('uq_admission_review_session_member_active')",
-    ],
-    ids=[
-        "thieu_mot_trigger", "thieu_mot_chi_muc", "thieu_mot_check", "trigger_bi_tat", "trigger_chi_chay_o_ban_sao",
-        "trigger_goi_ham_khac", "check_chua_kiem_du_lieu_cu", "chi_muc_hong",
-    ],
-)
+        "trigger trg_admission_review_session_scope_guard: khác định nghĩa",
+    ),
+    "trigger_goi_ham_khac": (
+        _thay_trigger(
+            "trg_admission_review_run_scope_guard", "admission_review_run", "BEFORE INSERT", "admission_review_session_scope_guard"
+        ),
+        "trigger trg_admission_review_run_scope_guard: khác định nghĩa",
+    ),
+    "trigger_sai_su_kien": (
+        _thay_trigger(
+            "trg_admission_review_run_scope_guard", "admission_review_run", "BEFORE DELETE", "admission_review_run_scope_guard"
+        ),
+        "trigger trg_admission_review_run_scope_guard: khác định nghĩa",
+    ),
+    "trigger_thieu_mot_su_kien": (
+        _thay_trigger(
+            "trg_admission_review_session_member_guard", BANG, "BEFORE INSERT OR DELETE", "admission_review_session_member_guard"
+        ),
+        "trigger trg_admission_review_session_member_guard: khác định nghĩa",
+    ),
+    "ham_rong_ruot": (
+        "CREATE OR REPLACE FUNCTION admission_review_run_scope_guard() RETURNS TRIGGER AS $$ BEGIN RETURN NEW; END; $$ LANGUAGE plpgsql",
+        "function admission_review_run_scope_guard(): khác định nghĩa",
+    ),
+    "check_chua_kiem_du_lieu_cu": (
+        _thay_check("ck_admission_review_session_scope_kind", "CHECK (scope_kind IN ('year','list')) NOT VALID"),
+        "constraint ck_admission_review_session_scope_kind: khác định nghĩa",
+    ),
+    "check_noi_ra": (
+        _thay_check("ck_admission_review_session_scope_kind", "CHECK (scope_kind IN ('year','list','khac'))"),
+        "constraint ck_admission_review_session_scope_kind: khác định nghĩa",
+    ),
+    "chi_muc_hong": (
+        "UPDATE pg_index SET indisvalid = false WHERE indexrelid = to_regclass('uq_admission_review_session_member_active')",
+        "index uq_admission_review_session_member_active: khác định nghĩa",
+    ),
+    "chi_muc_khong_con_duy_nhat": (
+        "DROP INDEX uq_admission_review_session_member_active; CREATE INDEX uq_admission_review_session_member_active "
+        "ON admission_review_session_member (session_id, profile_id) WHERE removed_at IS NULL",
+        "index uq_admission_review_session_member_active: khác định nghĩa",
+    ),
+    "khoa_ngoai_xoa_lan": (
+        _thay_check(
+            "fk_admission_review_session_member_profile",
+            "FOREIGN KEY (profile_id) REFERENCES admission_profile (id) ON DELETE CASCADE", BANG,
+        ),
+        "constraint fk_admission_review_session_member_profile: khác định nghĩa",
+    ),
+    "khoa_ngoai_bi_tat": (
+        "UPDATE pg_trigger SET tgenabled = 'D' WHERE tgconstraint = "
+        "(SELECT oid FROM pg_constraint WHERE conname = 'fk_admission_review_session_member_profile')",
+        "constraint fk_admission_review_session_member_profile: khác định nghĩa",
+    ),
+    "cot_cho_phep_trong": (
+        "ALTER TABLE admission_review_session ALTER COLUMN scope_kind DROP NOT NULL",
+        "column admission_review_session.scope_kind: khác định nghĩa",
+    ),
+}
+#: Ca phá thẳng danh mục hệ thống mà :func:`_luoc_do` không nhìn thấy ⇒ tiền đề kiểm bằng số dòng đã sửa.
+PHA_DANH_MUC = {"chi_muc_hong": 1, "khoa_ngoai_bi_tat": 4}
+
+
+@pytest.mark.parametrize("ca", list(LAM_HONG))
 @pytest.mark.parametrize("huong", ["upgrade", "downgrade"])
-async def test_luoc_do_do_dang_thi_dung_khong_doi_gi(csdl_truoc_s1, lam_hong, huong):
-    """Thiếu ĐÚNG một đối tượng (17 / 18): phép kiểm chỉ hỏi "đã có bảng chưa" sẽ coi là đủ. Năm ca sau (Codex R4): đối tượng còn TÊN nhưng
-    không còn hiệu lực — đếm theo tên thì vẫn đủ 18 và nâng cấp bỏ qua phần cài trong khi hàng rào đã mất."""
-    ten = csdl_truoc_s1
+async def test_luoc_do_do_dang_thi_dung_khong_doi_gi(csdl_truoc_s1, ca, huong):
+    """Thiếu ĐÚNG một đối tượng, hoặc (Codex lần 2 R4, lần 3 V3) đối tượng còn TÊN mà định nghĩa đã khác / không còn hiệu lực — đếm theo tên
+    thì vẫn "đủ" và nâng cấp bỏ qua phần cài trong khi hàng rào đã mất. Câu lỗi nêu đúng MỘT cái lệch."""
+    ten, (lam_hong, neu) = csdl_truoc_s1, LAM_HONG[ca]
     await _nang(ten)
     k = await asyncpg.connect(_url(ten, "postgresql"))
     try:
         goc = await _luoc_do(k)
-        await k.execute(lam_hong)
-        assert "pg_index" in lam_hong or await _luoc_do(k) != goc  # tiền đề: đã phá thật
+        xong = await k.execute(lam_hong)
+        if ca in PHA_DANH_MUC:
+            assert xong == "UPDATE %d" % PHA_DANH_MUC[ca]  # tiền đề: đã phá thật
+        else:
+            assert await _luoc_do(k) != goc  # tiền đề: đã phá thật
         dau, dich = (TRUOC, SAU) if huong == "upgrade" else (SAU, TRUOC)
         await _dat_phien_ban(k, dau)
         truoc = await _luoc_do(k)
         rc, out = await _alembic(ten, huong, dich)
-        assert rc != 0 and "S1ListHalfInstalled" in out, out[-3000:]
+        assert rc != 0 and "S1ListHalfInstalled" in out and "Lệch: %s." % neu in out, out[-3000:]
         assert await _phien_ban(k) == dau and await _luoc_do(k) == truoc
     finally:
         await k.close()

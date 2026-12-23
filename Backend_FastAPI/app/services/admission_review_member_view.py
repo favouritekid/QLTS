@@ -26,6 +26,7 @@ from app.services.admission_review_rules import (
     CHOICE_QUOTA_CLOSED,
     MANDATORY_DOCUMENT_MISSING,
     MANDATORY_DOCUMENT_NOT_VERIFIED,
+    FLAG_SELECTED_IN_OTHER_DRAFT_SESSION,
     PROFILE_WITHDRAWN,
     QUOTA_CLOSED,
     WITHDRAWAL_PENDING_STATUS,
@@ -75,20 +76,24 @@ def profile_code(academic_year: int, profile_id: int) -> str:
     return "HS-%d-%05d" % (int(academic_year), int(profile_id))
 
 
-def warning_entries(row: Any) -> List[catalog.ReasonEntry]:
-    """Cờ của dòng được TÍNH là cảnh báo, đúng thứ tự bảng."""
-    flags = set(row.flags or ())
+def warning_entries(row: Any, *, in_other_draft: bool) -> List[catalog.ReasonEntry]:
+    """Cờ của dòng được TÍNH là cảnh báo, đúng thứ tự bảng. Riêng "đang được xếp ở một lần xét nháp khác" nói về lần xét KHÁC, đổi được mà
+    lần xét này không hề đổi ⇒ theo ``in_other_draft`` (tính lúc xem), không theo cờ đã ghi lúc chạy (bổ sung 5 §1)."""
+    flags = set(row.flags or ()) - {FLAG_SELECTED_IN_OTHER_DRAFT_SESSION}
+    if in_other_draft:
+        flags.add(FLAG_SELECTED_IN_OTHER_DRAFT_SESSION)
     return [e for e in catalog.WARNINGS if e.code in flags]
 
 
-def result_of(row: Optional[Any]) -> str:
+def result_of(row: Optional[Any], *, in_other_draft: bool) -> str:
     """Kết quả của em, theo đúng thứ tự: chưa có dòng → đã rút → tab. Tab lạ ⇒ :class:`UnknownReviewTab`."""
     if row is None:
         return catalog.RESULT_NOT_CHECKED
     if PROFILE_WITHDRAWN in (row.reason_codes or ()):
         return catalog.RESULT_WITHDRAWN
     if row.tab == REVIEW_TAB_AUTO:
-        return catalog.RESULT_PASSED_WITH_WARNING if warning_entries(row) else catalog.RESULT_PASSED
+        warned = warning_entries(row, in_other_draft=in_other_draft)
+        return catalog.RESULT_PASSED_WITH_WARNING if warned else catalog.RESULT_PASSED
     if row.tab not in _RESULT_BY_TAB:
         raise UnknownReviewTab("Tab kết quả lạ: %r" % (row.tab,))
     return _RESULT_BY_TAB[row.tab]
@@ -201,11 +206,29 @@ def _unknown_codes(row: Any) -> Tuple[str, ...]:
 
 
 def member_view(
-    member: Any, row: Optional[Any], *, document_names: Mapping[str, str], can_remove: bool
+    member: Any,
+    row: Optional[Any],
+    *,
+    document_names: Mapping[str, str],
+    can_remove: bool,
+    in_other_draft: bool,
+    session_open: bool,
 ) -> MemberView:
     """``MemberItemOut`` của một em. ``member`` = hàng của ``admission_review_member_repository.list_members``; ``row`` = dòng của lượt
-    xong mới nhất, ``None`` khi em chưa được kiểm."""
-    result = result_of(row)
+    xong mới nhất, ``None`` khi em chưa được kiểm. ``in_other_draft`` — xem :func:`warning_entries`. ``session_open`` = lần xét còn nháp;
+    không còn thì mọi mục giữ lý do nhưng bước tiếp theo là câu chung ``catalog.SESSION_CLOSED_NEXT_STEP``: không bước nào của bảng tra
+    (bỏ em, nhập điểm sàn, kiểm lại…) còn làm được ở lần xét này."""
+    result = result_of(row, in_other_draft=in_other_draft)
+    issues = _issues(row, result, document_names) if row is not None else []
+    warnings = (
+        [_issue(_actionable(e, row.profile_status)) for e in warning_entries(row, in_other_draft=in_other_draft)]
+        if row is not None
+        else []
+    )
+    if not session_open:
+        issues, warnings = (
+            [{**entry, "next_step": catalog.SESSION_CLOSED_NEXT_STEP} for entry in group] for group in (issues, warnings)
+        )
     return MemberView(
         item={
             "member_id": int(member.member_id),
@@ -216,10 +239,8 @@ def member_view(
             "added_by_full_name": member.added_by_full_name,
             "result": result,
             "result_label": catalog.RESULT_LABELS[result],
-            "issues": _issues(row, result, document_names) if row is not None else [],
-            "warnings": (
-                [_issue(_actionable(e, row.profile_status)) for e in warning_entries(row)] if row is not None else []
-            ),
+            "issues": issues,
+            "warnings": warnings,
             "can_remove": bool(can_remove),
         },
         unknown_codes=_unknown_codes(row) if row is not None else (),

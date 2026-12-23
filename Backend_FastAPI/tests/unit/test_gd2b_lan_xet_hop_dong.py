@@ -168,13 +168,13 @@ def test_hd1_ghim_ten_truong_phan_hoi():
         s.RunSummaryOut: {
             "id", "kind", "status", "rule_version", "requested_by_user_id", "requested_by_full_name", "requested_at",
             "finished_at", "duration_ms", "tab_counts", "config_changed_since_run", "rule_outdated",
-            "input_outdated",  # S1
+            "input_outdated", "scope_kind",  # S1
         },
         s.RunOut: {
             "id", "session_id", "kind", "status", "rule_version", "requested_by_user_id", "requested_by_full_name",
             "requested_at", "started_at", "finished_at", "duration_ms", "error_code", "inputs", "summary", "quota_view",
             "config_changed_since_run", "rule_outdated",
-            "input_outdated",  # S1
+            "input_outdated", "scope_kind",  # S1
         },
         s.RunInputsOut: {
             "academic_year", "session_version", "floors", "quota_table", "fee_gate_mode", "snapshot_at",
@@ -205,7 +205,7 @@ def test_hd1_ghim_ten_truong_phan_hoi():
                          "floor_score"},
         s.DocumentGapsOut: {"missing", "not_verified"},
         s.PriorYearFindingOut: {"year", "basis", "status"},
-        s.SessionPageOut: {"items", "total", "page", "page_size", "total_pages", "can_create"},  # S1 bổ sung 1 §1
+        s.SessionPageOut: {"items", "total", "page", "page_size", "total_pages", "can_create", "supports_list_scope"},  # S1
         s.RunPageOut: {"items", "total", "page", "page_size", "total_pages"},
         s.RowPageOut: {"items", "total", "page", "page_size", "total_pages", "tab_counts"},
     }
@@ -535,3 +535,16 @@ def test_r20_ban_xem_luot_chay_co_co_rule_outdated(luat, cu):
         ban = ham(luot, session_version=1, quota_table=bang, names={}, current=rules.SessionInputs("year"))
         assert ban["rule_outdated"] is cu, ham.__name__
         assert ban["input_outdated"] is False, ham.__name__  # S1: cờ này CHỈ có nghĩa với lần xét theo danh sách
+        assert ban["scope_kind"] == "year", ham.__name__  # S1 bổ sung 5 §2: khoá mốc, có ở MỌI lượt
+
+
+def test_luot_cua_danh_sach_mang_pham_vi_danh_sach():
+    from app.services import admission_review_rules as rules
+    from app.services import admission_review_service as review_service
+
+    bang = {"status": "locked", "version": 1, "quota_fingerprint": "x"}
+    for ham in (review_service.run_summary_out, review_service.run_out):
+        ban = ham(
+            _luot_gia(rules.RULE_VERSION_LIST), session_version=1, quota_table=bang, names={}, current=rules.SessionInputs("list")
+        )
+        assert ban["scope_kind"] == "list", ham.__name__

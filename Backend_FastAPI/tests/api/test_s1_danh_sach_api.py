@@ -234,6 +234,11 @@ async def test_thao_tac_danh_sach_tren_lan_xet_toan_nam_409(client, admin_token_
     loi(r, 409, "REVIEW_SCOPE_NOT_LIST", "review_scope_not_list")
 
 
+async def _huy(client, h, sid: int, phien_ban: int) -> None:
+    r = await client.post(f"{P}/{sid}/cancel", headers=h, json={"version": phien_ban, "reason": "Lý do giả huỷ"})
+    assert r.status_code == 200 and r.json()["status"] == "cancelled", r.text
+
+
 async def test_lan_xet_da_huy_thi_khong_them_duoc(client, admin_token_headers, nen):
     h = admin_token_headers
     sid = (await tao(client, h, nen))["id"]
@@ -389,6 +394,53 @@ async def test_ket_qua_cu_cua_danh_sach_kia_khong_sinh_canh_bao(client, admin_to
     else:
         monkeypatch.setattr("app.services.admission_review_rules.RULE_VERSION_LIST", "gd2c-list-thu")
     assert await _canh_bao_x(client, h, nen, b) == []
+
+
+async def _moi_noi_hien_x(client, h, nen, sid) -> list:
+    """Mã cảnh báo của em x ở cả bốn nơi: bảng kiểm, route tìm, chi tiết một em, tệp XLSX (câu chữ)."""
+    x = nen["hs"]["x"]
+    muc = (await theo_ho_so(client, h, sid))[x]
+    (tim_x,) = [m for m in (await tim(client, h, sid, "HS-2026-%05d" % x))["items"] if m["profile_id"] == x]
+    ct = await client.get(f"{P}/{sid}/members/{muc['member_id']}", headers=h)
+    assert ct.status_code == 200, ct.text
+    _, dong, _ = await _tai(client, h, sid)
+    cau = [d[5] for d in dong[7:] if d[4] == "Cảnh báo"]
+    assert cau == [w["text"] for w in muc["warnings"]]
+    return [ma_canh_bao(m) for m in (muc, tim_x, ct.json()["item"])]
+
+
+async def test_bo_em_khoi_danh_sach_kia_thi_canh_bao_da_ghi_cung_het(client, admin_token_headers, nen):
+    """Codex lần 3 V1: B đã kiểm khi em x còn đạt ở A ⇒ dòng của B mang cờ. A bỏ em x ⇒ B KHÔNG đổi gì, không cần kiểm lại, mà vẫn phải
+    thôi báo "đang được xếp ở lần xét khác"."""
+    h = admin_token_headers
+    a, b = await _a_da_kiem_b_chua(client, h, nen)
+    assert await _canh_bao_x(client, h, nen, b) == ["selected_in_other_draft_session"]  # tiền đề
+    await bo_ok(client, h, a, nen["hs"]["x"], 3)
+    than = await bang(client, h, b)
+    assert (than["input_outdated"], than["rule_outdated"], than["can_export"]) == (False, False, True)
+    assert (than["counts"]["passed"], than["counts"]["passed_with_warning"]) == (1, 0)
+    assert await _moi_noi_hien_x(client, h, nen, b) == [[], [], []]
+
+
+async def test_danh_sach_kia_kiem_sau_thi_canh_bao_hien_ngay_o_day(client, admin_token_headers, nen):
+    """Chiều ngược lại: B kiểm trước (chưa ai xếp em x), A kiểm sau và xếp em x ⇒ B báo ngay, không đợi kiểm lại."""
+    h, x = admin_token_headers, nen["hs"]["x"]
+    a, b = await lan_xet_san(client, h, nen), await lan_xet_san(client, h, nen)
+    for sid in (a, b):
+        await them_ok(client, h, sid, [x], 2)
+    assert await _canh_bao_x(client, h, nen, b) == []  # tiền đề
+    await chay_ok(client, h, a, 3)
+    assert await _moi_noi_hien_x(client, h, nen, b) == [["selected_in_other_draft_session"]] * 3
+    than = await bang(client, h, b)
+    assert (than["counts"]["passed"], than["counts"]["passed_with_warning"], than["passed_total"]) == (0, 1, 1)
+
+
+async def test_huy_danh_sach_kia_thi_canh_bao_het(client, admin_token_headers, nen):
+    h = admin_token_headers
+    a, b = await _a_da_kiem_b_chua(client, h, nen)
+    assert await _canh_bao_x(client, h, nen, b) == ["selected_in_other_draft_session"]  # tiền đề
+    await _huy(client, h, a, 3)
+    assert ma_canh_bao((await theo_ho_so(client, h, b))[nen["hs"]["x"]]) == []
 
 
 async def test_danh_sach_kia_kiem_lai_thi_canh_bao_tro_lai(client, admin_token_headers, nen):
@@ -599,6 +651,20 @@ async def test_chua_kiem_lan_nao_thi_moi_em_chua_kiem(client, admin_token_header
     await them_ok(client, h, sid, [hs["x"]], 1)
     than = await bang(client, h, sid)
     assert (than["run"], than["notice"], than["passed_total"], than["items"][0]["result"]) == (None, None, None, "not_checked")
+
+
+async def test_lan_xet_da_huy_thi_giu_ly_do_nhung_khong_chi_viec(client, admin_token_headers, da_kiem):
+    """Codex lần 3 V5: huỷ rồi thì không bước nào của bảng tra (bỏ em, nhập điểm sàn, kiểm lại…) còn làm được ở lần xét này."""
+    h, sid = admin_token_headers, da_kiem["sid"]
+    truoc = (await bang(client, h, sid))["items"]
+    assert len({m["next_step"] for x in truoc for m in x["issues"]}) > 3  # tiền đề: trước khi huỷ, mỗi mục một việc
+    await _huy(client, h, sid, 3)
+    than = await bang(client, h, sid)
+    muc = [m for x in than["items"] for m in x["issues"] + x["warnings"]]
+    assert {m["next_step"] for m in muc} == {"Lần xét đã huỷ, không còn việc phải làm ở đây."}
+    assert [ma_muc(x) for x in than["items"]] == [ma_muc(x) for x in truoc] and than["notice"] is None
+    mid = than["items"][-1]["member_id"]
+    assert (await client.get(f"{P}/{sid}/members/{mid}", headers=h)).json()["item"] == than["items"][-1]
 
 
 async def test_chi_tiet_mot_em_khop_bang_va_dong_may_xet(client, admin_token_headers, da_kiem):

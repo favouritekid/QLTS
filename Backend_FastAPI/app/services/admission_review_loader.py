@@ -26,7 +26,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from sqlalchemy import Integer, String, any_, bindparam, cast, select
 from sqlalchemy.dialects.postgresql import ARRAY
@@ -45,7 +45,7 @@ from app.services import council_set_gate_service as set_gate
 from app.services import quota_occupancy_service as qos
 from app.services.admission_choice_engine_service import t6_profile_load_paths
 from app.services.admission_quota_table_service import quota_fingerprint_of
-from app.services.admission_review_service import ACTION_RUN_EVALUATE, read_session_inputs, require_session_action
+from app.services.admission_review_service import ACTION_RUN_EVALUATE, read_inputs_and_other_drafts, require_session_action
 from app.services.council_candidate_service import _merge_duplicate_rows, _score_add_rules
 from app.services.council_decision_status_service import from_row
 from app.services.priority_service import (
@@ -224,26 +224,6 @@ def _check_members_loaded(profiles: Sequence[Any], member_ids: Sequence[int], ye
         raise errors.review_member_year_changed(moved)
 
 
-async def _other_draft_auto_profile_ids(conn: AsyncConnection, session: Any, quota_table: Mapping[str, Any]) -> FrozenSet[int]:
-    """A19 — hồ sơ đang được xếp (tab ``auto``) ở một lần xét nháp KHÁC cùng năm, cùng phạm vi, theo lượt mới nhất của lần xét ấy.
-
-    Theo danh sách: chỉ tính lượt CÒN DÙNG ĐƯỢC — cùng hai vị từ mà bảng kiểm của chính lần xét ấy dùng để thôi hiện kết quả
-    (``input_outdated``, ``rule_outdated``). Nếu không, một em đã bị bỏ khỏi danh sách kia, hoặc đã hết chỗ sau khi giảm chỉ tiêu, vẫn bị
-    báo "đang được xếp" ở đó. Lần xét hiện tại đi cùng trong câu đọc đầu vào để số câu không phụ thuộc có danh sách nháp khác hay không.
-    Toàn năm: như trước (lượt toàn năm không có khái niệm đầu vào cũ)."""
-    others = await load_repo.read_other_draft_latest_runs(conn, session.id, session.academic_year, session.scope_kind)
-    current = await read_session_inputs(
-        conn, [session, *others], quota_tables={int(session.academic_year): quota_table}
-    )
-    if session.scope_kind == REVIEW_SCOPE_LIST:
-        others = [
-            o
-            for o in others
-            if not rules.input_outdated(o.inputs, current[int(o.id)]) and not rules.rule_outdated(o.rule_version, o.scope_kind)
-        ]
-    return frozenset(await load_repo.read_auto_profile_ids(conn, [o.run_id for o in others]))
-
-
 async def load_run_facts(
     conn: AsyncConnection,
     *,
@@ -368,7 +348,7 @@ async def load_run_facts(
             )
         prior = {pid: prior_by_key.get(k, []) if k else [] for pid, k in match_key.items()}
         quota_table = quota_table_input(table, ai_rows, year)
-        other_auto = await _other_draft_auto_profile_ids(conn, s, quota_table)
+        _, other_auto = await read_inputs_and_other_drafts(conn, s, quota_table=quota_table)
 
         # ── dựng dữ kiện (KHÔNG đọc CSDL từ đây) ──
         facts: List[rules.ProfileFacts] = []

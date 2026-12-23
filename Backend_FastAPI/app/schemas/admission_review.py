@@ -217,6 +217,8 @@ class RunSummaryOut(BaseModel):
     rule_outdated: bool = False
     #: S1 — danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi sau lượt này; CHỈ lần xét theo danh sách, toàn năm luôn ``False``.
     input_outdated: bool
+    #: S1 — phạm vi của lần xét. Khoá mốc để giao diện biết phản hồi là của máy chủ có S1 (bổ sung 5 §2).
+    scope_kind: ScopeKind
 
 
 class OldDecisionOut(BaseModel):
@@ -286,6 +288,9 @@ class SessionPageOut(BaseModel):
     total_pages: int
     #: S1 (bổ sung 1 §1) — người gọi được phép gọi E1 hay không.
     can_create: bool
+    #: S1 (bổ sung 5 §2) — E1 của máy chủ này nhận ``scope_kind``. Có khoá này thì trang RỖNG thiếu ``can_create`` cũng không bị giao diện
+    #: đọc nhầm thành trang của máy chủ trước S1.
+    supports_list_scope: Literal[True] = True
 
 
 class RunFloorInputOut(BaseModel):
@@ -395,8 +400,9 @@ class RunOut(BaseModel):
     config_changed_since_run: bool
     #: R20 (Codex S1) — như ``RunSummaryOut.rule_outdated``.
     rule_outdated: bool = False
-    #: S1 — như ``RunSummaryOut.input_outdated``.
+    #: S1 — như ``RunSummaryOut.input_outdated`` / ``scope_kind``.
     input_outdated: bool
+    scope_kind: ScopeKind
 
 
 class RunPageOut(BaseModel):

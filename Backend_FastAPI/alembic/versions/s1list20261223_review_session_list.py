@@ -9,10 +9,10 @@ thành ``scope_kind = 'year'`` (giá trị mặc định của cột) và chạy
 
 MỘT câu ``DO`` làm TẤT CẢ (``env.py`` chạy ``AUTOCOMMIT`` ⇒ chỉ một câu mới là một giao dịch): hỏng ở bất kỳ bước nào ⇒ không còn
 gì dở dang, phiên bản Alembic chưa đổi, chạy lại được. Câu ``DO`` XONG mà tiến trình chết trước khi Alembic kịp ghi phiên bản (câu ghi
-ấy là một giao dịch KHÁC) ⇒ lược đồ đã cài đủ còn phiên bản vẫn cũ: lần chạy lại đếm các đối tượng của S1
-(:data:`INSTALLED_COUNT`) — chưa có gì ⇒ cài; đủ :data:`INSTALLED_TOTAL` ⇒ bỏ qua phần cài, vẫn bù và đếm dòng Casbin; có một phần ⇒
-``RAISE`` (SQLSTATE :data:`SQLSTATE_HALF_INSTALLED`), không đoán, không vá. Đối tượng có tên mà KHÔNG có hiệu lực (trigger bị tắt hoặc gọi
-hàm khác, CHECK chưa kiểm dữ liệu cũ, chỉ mục hỏng) không được đếm ⇒ cũng dừng. Trong câu ấy:
+ấy là một giao dịch KHÁC) ⇒ lược đồ đã cài đủ còn phiên bản vẫn cũ: lần chạy lại so các đối tượng của S1 với
+:data:`EXPECTED_OBJECTS` (:data:`INSTALLED_COUNT`) — chưa có gì ⇒ cài; đủ :data:`INSTALLED_TOTAL` đúng định nghĩa ⇒ bỏ qua phần cài, vẫn
+bù và đếm dòng Casbin; thiếu một cái, hoặc một cái cùng tên mà khác định nghĩa / không có hiệu lực ⇒ ``RAISE`` (SQLSTATE
+:data:`SQLSTATE_HALF_INSTALLED`), không đoán, không vá, câu lỗi nêu tên cái lệch. Trong câu ấy:
 
 0. ``lock_timeout`` 10 s rồi ``LOCK TABLE`` theo THỨ TỰ CỐ ĐỊNH (:data:`LOCKS`): ``"user"`` (SHARE ROW EXCLUSIVE — đúng khoá mà
    ``ADD FOREIGN KEY`` cần) → ``admission_review_session`` (ACCESS EXCLUSIVE — ``ALTER TABLE ... ADD COLUMN`` cần; lấy NGAY từ đầu để
@@ -40,11 +40,12 @@ Lùi production khi ĐÃ có lần xét ``list``: giữ lược đồ, lùi ản
 không biết ``scope_kind`` nên trên lần xét ``list`` nó chỉ ĐỌC được: thay điểm sàn và huỷ lần xét bị trigger
 ``trg_admission_review_session_scope_guard`` chặn (ảnh cũ không đặt dấu ``qlts.review_scope_aware``), chạy kiểm bị
 ``trg_admission_review_run_scope_guard`` chặn (nếu không, nó đọc cả năm), ghi lựa chọn trên lượt ``list`` bị 409 vì nhãn luật khác. Chạy
-kiểm TOÀN NĂM bằng ảnh cũ cũng bị chặn khi năm ấy còn lần xét ``list`` nháp đã có lượt xong (câu đọc của ảnh cũ không lọc phạm vi nên sẽ
-ghi nhầm cờ); mọi ca bị chặn là 500 và không ghi gì. Hai route xem lần xét ở ảnh cũ vẫn đòi Admin ngay trong mã nên các dòng Casbin ở lại
-không mở thêm quyền. Danh sách, điểm sàn, Quyết định cũ và kết quả còn nguyên để dùng tiếp khi lên lại bản mới.
+kiểm TOÀN NĂM bằng ảnh cũ cũng bị chặn khi năm ấy đã có lượt xong của một lần xét ``list``, kể cả đã huỷ (câu đọc của ảnh cũ không lọc
+phạm vi nên sẽ ghi nhầm cờ; danh sách có thể bị huỷ giữa lúc nó đọc và lúc nó ghi); mọi ca bị chặn là 500 và không ghi gì. Hai route
+xem lần xét ở ảnh cũ vẫn đòi Admin ngay trong mã nên các dòng Casbin ở lại không mở thêm quyền. Danh sách, điểm sàn, Quyết định cũ và kết quả còn nguyên để dùng tiếp khi lên lại bản mới.
 """
 
+import hashlib
 import os
 from typing import Sequence, Union
 
@@ -206,7 +207,7 @@ BEGIN
             SELECT 1
               FROM admission_review_session o
               JOIN admission_review_run r ON r.session_id = o.id
-             WHERE o.academic_year = v_year AND o.scope_kind = 'list' AND o.status = 'draft' AND r.status = 'done'
+             WHERE o.academic_year = v_year AND o.scope_kind = 'list' AND r.status = 'done'
         ) THEN
             RAISE EXCEPTION 'admission_review_run toan nam cua ban ung dung khong biet pham vi se lan ket qua cua danh sach'
                 USING ERRCODE = 'QLC30';
@@ -242,42 +243,192 @@ FUNCTION_SIGNATURES = (
     "admission_review_run_scope_guard()",
 )
 
-#: Đếm đối tượng của S1 đang có VÀ ĐANG HIỆU LỰC trong CSDL: 3 cột + 3 CHECK của bảng lần xét, bảng danh sách + 5 chỉ mục, 3 hàm,
-#: 3 trigger. Trigger chỉ tính khi chạy ở phiên thường (``tgenabled`` = ``O`` / ``A``; ``D`` = tắt, ``R`` = chỉ chạy ở bản sao) và gọi đúng
-#: hàm của S1; CHECK chỉ tính khi đã kiểm dữ liệu cũ; chỉ mục chỉ tính khi dùng được.
-INSTALLED_COUNT = """SELECT
-        (SELECT count(*) FROM information_schema.columns c
-          WHERE c.table_schema = current_schema() AND c.table_name = 'admission_review_session'
-            AND c.column_name IN ('scope_kind', 'old_decision_number', 'old_decision_date'))
-      + (SELECT count(*) FROM pg_constraint k
-          WHERE k.conrelid = to_regclass('admission_review_session') AND k.contype = 'c' AND k.convalidated
-            AND k.conname IN ('ck_admission_review_session_scope_kind', 'ck_admission_review_session_old_decision_pair',
-                              'ck_admission_review_session_old_decision_scope'))
-      + (SELECT count(*) FROM pg_class r LEFT JOIN pg_index i ON i.indexrelid = r.oid
-          WHERE (i.indexrelid IS NULL OR (i.indisvalid AND i.indisready))
-            AND r.oid IN (to_regclass('admission_review_session_member'),
-                          to_regclass('uq_admission_review_session_member_active'),
-                          to_regclass('ix_admission_review_session_member_session'),
-                          to_regclass('ix_admission_review_session_member_profile'),
-                          to_regclass('ix_admission_review_session_member_added_by_user_id'),
-                          to_regclass('ix_admission_review_session_member_removed_by_user_id')))
-      + (SELECT count(*) FROM pg_proc p
-          WHERE p.oid IN (to_regprocedure('admission_review_session_member_guard()'),
-                          to_regprocedure('admission_review_session_scope_guard()'),
-                          to_regprocedure('admission_review_run_scope_guard()')))
-      + (SELECT count(*) FROM pg_trigger t
-          WHERE NOT t.tgisinternal AND t.tgenabled IN ('O', 'A')
-            AND ((t.tgname = 'trg_admission_review_session_member_guard'
-                  AND t.tgrelid = to_regclass('admission_review_session_member')
-                  AND t.tgfoid = to_regprocedure('admission_review_session_member_guard()'))
-              OR (t.tgname = 'trg_admission_review_session_scope_guard'
-                  AND t.tgrelid = to_regclass('admission_review_session')
-                  AND t.tgfoid = to_regprocedure('admission_review_session_scope_guard()'))
-              OR (t.tgname = 'trg_admission_review_run_scope_guard'
-                  AND t.tgrelid = to_regclass('admission_review_run')
-                  AND t.tgfoid = to_regprocedure('admission_review_run_scope_guard()'))))
-      INTO n_installed"""
-INSTALLED_TOTAL = 18
+# ---------------------------------------------------------------------------------------------------------------------
+# 3b. Phần S1 đã có trong CSDL chưa — so ĐỊNH NGHĨA từng đối tượng, không chỉ so tên (Codex lần 2 R4, lần 3 V3): trigger bị tắt / gắn sai
+#     sự kiện / gọi hàm khác, chỉ mục chống trùng bị thay bằng chỉ mục thường cùng tên, CHECK nới ra… đều là "có tên mà hàng rào đã mất".
+# ---------------------------------------------------------------------------------------------------------------------
+def _function_definition(create_sql: str) -> str:
+    """``ngôn ngữ|security definer|md5(thân)`` của hàm trong câu ``CREATE FUNCTION`` ở trên, đúng dạng :data:`ACTUAL_OBJECTS` đọc ra."""
+    body = create_sql.split("$$")[1]
+    return "plpgsql|f|%s" % hashlib.md5(body.encode("utf-8"), usedforsecurity=False).hexdigest()
+
+
+#: ``(loại, tên, định nghĩa)`` của MỌI đối tượng S1, đúng chữ PostgreSQL 16 in ra (production, CI và máy phát triển cùng ``postgres:16``).
+#: PostgreSQL in khác chữ ⇒ chỉ lần CHẠY LẠI dừng (fail-closed); cài lần đầu không hỏi bảng này.
+EXPECTED_OBJECTS = (
+    ("table", "admission_review_session_member", "r|p|f"),
+    ("column", "admission_review_session.scope_kind", "character varying(10) NOT NULL DEFAULT 'year'::character varying"),
+    ("column", "admission_review_session.old_decision_number", "character varying(100)"),
+    ("column", "admission_review_session.old_decision_date", "date"),
+    (
+        "column", "admission_review_session_member.id",
+        "integer NOT NULL DEFAULT nextval('admission_review_session_member_id_seq'::regclass)",
+    ),
+    ("column", "admission_review_session_member.session_id", "integer NOT NULL"),
+    ("column", "admission_review_session_member.academic_year", "integer NOT NULL"),
+    ("column", "admission_review_session_member.profile_id", "integer NOT NULL"),
+    ("column", "admission_review_session_member.added_by_user_id", "integer NOT NULL"),
+    ("column", "admission_review_session_member.added_at", "timestamp with time zone NOT NULL DEFAULT now()"),
+    ("column", "admission_review_session_member.removed_by_user_id", "integer"),
+    ("column", "admission_review_session_member.removed_at", "timestamp with time zone"),
+    ("column", "admission_review_session_member.remove_reason", "text"),
+    (
+        "constraint", "ck_admission_review_session_scope_kind",
+        "CHECK (((scope_kind)::text = ANY ((ARRAY['year'::character varying, 'list'::character varying])::text[])))",
+    ),
+    (
+        "constraint", "ck_admission_review_session_old_decision_pair",
+        "CHECK ((((old_decision_number IS NULL) = (old_decision_date IS NULL)) AND ((old_decision_number IS NULL) OR "
+        "(btrim((old_decision_number)::text) <> ''::text))))",
+    ),
+    (
+        "constraint", "ck_admission_review_session_old_decision_scope",
+        "CHECK ((((scope_kind)::text = 'list'::text) OR (old_decision_number IS NULL)))",
+    ),
+    ("constraint", "admission_review_session_member_pkey", "PRIMARY KEY (id)"),
+    (
+        "constraint", "ck_admission_review_session_member_removed",
+        "CHECK ((((removed_at IS NULL) AND (removed_by_user_id IS NULL) AND (remove_reason IS NULL)) OR ((removed_at IS NOT NULL) AND "
+        "(removed_by_user_id IS NOT NULL) AND (remove_reason IS NOT NULL) AND (btrim(remove_reason) <> ''::text))))",
+    ),
+    (
+        "constraint", "fk_admission_review_session_member_session",
+        "FOREIGN KEY (session_id, academic_year) REFERENCES admission_review_session(id, academic_year) ON DELETE RESTRICT",
+    ),
+    (
+        "constraint", "fk_admission_review_session_member_profile",
+        "FOREIGN KEY (profile_id) REFERENCES admission_profile(id) ON DELETE RESTRICT",
+    ),
+    (
+        "constraint", "fk_admission_review_session_member_added_by",
+        'FOREIGN KEY (added_by_user_id) REFERENCES "user"(id) ON DELETE RESTRICT',
+    ),
+    (
+        "constraint", "fk_admission_review_session_member_removed_by",
+        'FOREIGN KEY (removed_by_user_id) REFERENCES "user"(id) ON DELETE RESTRICT',
+    ),
+    (
+        "index", "admission_review_session_member_pkey",
+        "CREATE UNIQUE INDEX admission_review_session_member_pkey ON admission_review_session_member USING btree (id)",
+    ),
+    (
+        "index", "uq_admission_review_session_member_active",
+        "CREATE UNIQUE INDEX uq_admission_review_session_member_active ON admission_review_session_member USING btree "
+        "(session_id, profile_id) WHERE (removed_at IS NULL)",
+    ),
+    (
+        "index", "ix_admission_review_session_member_session",
+        "CREATE INDEX ix_admission_review_session_member_session ON admission_review_session_member USING btree (session_id, id)",
+    ),
+    (
+        "index", "ix_admission_review_session_member_profile",
+        "CREATE INDEX ix_admission_review_session_member_profile ON admission_review_session_member USING btree (profile_id)",
+    ),
+    (
+        "index", "ix_admission_review_session_member_added_by_user_id",
+        "CREATE INDEX ix_admission_review_session_member_added_by_user_id ON admission_review_session_member USING btree "
+        "(added_by_user_id)",
+    ),
+    (
+        "index", "ix_admission_review_session_member_removed_by_user_id",
+        "CREATE INDEX ix_admission_review_session_member_removed_by_user_id ON admission_review_session_member USING btree "
+        "(removed_by_user_id)",
+    ),
+    ("function", "admission_review_session_member_guard()", _function_definition(SQL_FN_MEMBER_GUARD)),
+    ("function", "admission_review_session_scope_guard()", _function_definition(SQL_FN_SESSION_SCOPE_GUARD)),
+    ("function", "admission_review_run_scope_guard()", _function_definition(SQL_FN_RUN_SCOPE_GUARD)),
+    (
+        "trigger", "trg_admission_review_session_member_guard",
+        "CREATE TRIGGER trg_admission_review_session_member_guard BEFORE INSERT OR DELETE OR UPDATE ON admission_review_session_member "
+        "FOR EACH ROW EXECUTE FUNCTION admission_review_session_member_guard()",
+    ),
+    (
+        "trigger", "trg_admission_review_session_scope_guard",
+        "CREATE TRIGGER trg_admission_review_session_scope_guard BEFORE UPDATE ON admission_review_session "
+        "FOR EACH ROW EXECUTE FUNCTION admission_review_session_scope_guard()",
+    ),
+    (
+        "trigger", "trg_admission_review_run_scope_guard",
+        "CREATE TRIGGER trg_admission_review_run_scope_guard BEFORE INSERT ON admission_review_run "
+        "FOR EACH ROW EXECUTE FUNCTION admission_review_run_scope_guard()",
+    ),
+)
+INSTALLED_TOTAL = len(EXPECTED_OBJECTS)
+
+#: Đối tượng ĐANG CÓ trên ba bảng, cùng dạng với :data:`EXPECTED_OBJECTS`. Không hiệu lực thì định nghĩa mang thêm đuôi (``INVALID`` /
+#: ``DISABLED``) ⇒ không bao giờ khớp: chỉ mục hỏng; trigger tắt hoặc chỉ chạy ở bản sao; khoá ngoại bị tắt trigger hệ thống. ``NOT VALID``
+#: của ràng buộc do chính PostgreSQL in ra. Tên lược đồ bị cắt để so không phụ thuộc tên ấy.
+ACTUAL_OBJECTS = """SELECT 'table'::text AS kind, r.relname::text AS name,
+           concat_ws('|', r.relkind, r.relpersistence, r.relrowsecurity) AS definition
+      FROM pg_class r
+     WHERE r.oid = to_regclass('admission_review_session_member')
+    UNION ALL
+    SELECT 'column', r.relname || '.' || a.attname,
+           format_type(a.atttypid, a.atttypmod) || CASE WHEN a.attnotnull THEN ' NOT NULL' ELSE '' END
+           || coalesce(' DEFAULT ' || pg_get_expr(d.adbin, d.adrelid), '')
+      FROM pg_attribute a
+      JOIN pg_class r ON r.oid = a.attrelid
+      LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+     WHERE a.attrelid IN (to_regclass('admission_review_session'), to_regclass('admission_review_session_member'))
+       AND a.attnum > 0 AND NOT a.attisdropped
+    UNION ALL
+    SELECT 'constraint', k.conname::text,
+           pg_get_constraintdef(k.oid) || CASE WHEN EXISTS (
+               SELECT 1 FROM pg_trigger t WHERE t.tgconstraint = k.oid AND t.tgenabled NOT IN ('O', 'A')
+           ) THEN ' DISABLED' ELSE '' END
+      FROM pg_constraint k
+     WHERE k.conrelid IN (to_regclass('admission_review_session'), to_regclass('admission_review_session_member'))
+    UNION ALL
+    SELECT 'index', r.relname::text,
+           replace(pg_get_indexdef(i.indexrelid), quote_ident(current_schema()) || '.', '')
+           || CASE WHEN i.indisvalid AND i.indisready THEN '' ELSE ' INVALID' END
+      FROM pg_index i
+      JOIN pg_class r ON r.oid = i.indexrelid
+     WHERE i.indrelid = to_regclass('admission_review_session_member')
+    UNION ALL
+    SELECT 'function', p.oid::regprocedure::text,
+           concat_ws('|', l.lanname, p.prosecdef, array_to_string(p.proconfig, ','), md5(p.prosrc))
+      FROM pg_proc p
+      JOIN pg_language l ON l.oid = p.prolang
+     WHERE p.oid IN (to_regprocedure('admission_review_session_member_guard()'),
+                     to_regprocedure('admission_review_session_scope_guard()'),
+                     to_regprocedure('admission_review_run_scope_guard()'))
+    UNION ALL
+    SELECT 'trigger', t.tgname::text,
+           replace(pg_get_triggerdef(t.oid), quote_ident(current_schema()) || '.', '')
+           || CASE WHEN t.tgenabled IN ('O', 'A') THEN '' ELSE ' DISABLED' END
+      FROM pg_trigger t
+     WHERE NOT t.tgisinternal
+       AND t.tgrelid IN (to_regclass('admission_review_session_member'), to_regclass('admission_review_session'),
+                         to_regclass('admission_review_run'))"""
+
+
+def _literal(value: str) -> str:
+    return "'%s'" % value.replace("'", "''")
+
+
+def _compare_sql(select: str) -> str:
+    """``select`` trên hai bảng tạm ``expected`` / ``actual``."""
+    rows = ",\n        ".join("(%s)" % ", ".join(_literal(v) for v in row) for row in EXPECTED_OBJECTS)
+    return f"""WITH expected(kind, name, definition) AS (VALUES
+        {rows}
+    ), actual AS (
+    {ACTUAL_OBJECTS}
+    )
+    {select}"""
+
+
+#: ``n_present`` = có đối tượng mang tên ấy; ``n_installed`` = định nghĩa cũng đúng. 0 / 0 ⇒ chưa cài; đủ cả hai ⇒ đã cài; còn lại ⇒ dừng.
+INSTALLED_COUNT = _compare_sql(
+    "SELECT count(*), count(*) FILTER (WHERE a.definition = e.definition) INTO n_present, n_installed\n"
+    "      FROM expected e JOIN actual a ON a.kind = e.kind AND a.name = e.name"
+)
+#: Liệt kê thứ thiếu / khác định nghĩa cho câu lỗi (chỉ loại + tên đối tượng).
+MISMATCH_LIST = _compare_sql(
+    "SELECT e.kind, e.name, a.name IS NOT NULL AS present\n"
+    "      FROM expected e LEFT JOIN actual a ON a.kind = e.kind AND a.name = e.name\n"
+    "     WHERE a.definition IS DISTINCT FROM e.definition ORDER BY 1, 2"
+)
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 4. Casbin — chép CỨNG (migration không phụ thuộc mã ứng dụng đang đổi). Cán bộ ALLOW; Quản lý / Kế toán kế thừa cán bộ; Admin
@@ -363,7 +514,7 @@ class S1ListDataPresent(RuntimeError):
 
 
 class S1ListHalfInstalled(RuntimeError):
-    """CSDL có một phần đối tượng của S1 đang hiệu lực (không đủ, cũng không trống) — không cài thêm, không gỡ bớt."""
+    """CSDL có đối tượng của S1 nhưng thiếu, hoặc có cái khác định nghĩa — không cài thêm, không gỡ bớt."""
 
 
 def _sqlstate(e: DBAPIError) -> str:
@@ -395,14 +546,15 @@ def _upgrade_sql() -> str:
     return f"""
 DO $s1_list$
 DECLARE
+    n_present bigint;
     n_installed bigint;
     n_casbin bigint;
 BEGIN
     {before};
-    IF n_installed = 0 THEN
+    IF n_present = 0 THEN
     {install};
     ELSIF n_installed <> {INSTALLED_TOTAL} THEN
-        RAISE EXCEPTION 's1list20261223: do dang, co % doi tuong - dung, khong cai them', n_installed
+        RAISE EXCEPTION 's1list20261223: do dang, co % doi tuong, dung dinh nghia % - dung, khong cai them', n_present, n_installed
             USING ERRCODE = '{SQLSTATE_HALF_INSTALLED}';
     ELSE
         RAISE NOTICE 's1list20261223: luoc do da cai du tu lan truoc, bo qua phan cai';
@@ -422,11 +574,20 @@ def _raise_lock_timeout(e: DBAPIError, direction: str) -> None:
         ) from None
 
 
-def _raise_half_installed(e: DBAPIError, direction: str) -> None:
+def _mismatch_text(bind) -> str:
+    """Tên các đối tượng thiếu / khác định nghĩa, để người vận hành biết phải xem gì (câu ``DO`` đã rollback, đọc lại ngoài giao dịch)."""
+    try:
+        rows = bind.exec_driver_sql(MISMATCH_LIST).fetchall()
+    except DBAPIError:
+        return "không liệt kê được"
+    return "; ".join("%s %s: %s" % (kind, name, "khác định nghĩa" if present else "thiếu") for kind, name, present in rows)
+
+
+def _raise_half_installed(bind, e: DBAPIError, direction: str) -> None:
     if _sqlstate(e) == SQLSTATE_HALF_INSTALLED:
         raise S1ListHalfInstalled(
-            "%s s1list20261223 dừng: CSDL chỉ có MỘT PHẦN đối tượng của S1 đang hiệu lực (cần đủ %d hoặc không có gì; trigger bị tắt cũng "
-            "tính là thiếu). Không đổi gì — đối chiếu lược đồ bằng tay trước khi chạy lại." % (direction, INSTALLED_TOTAL)
+            "%s s1list20261223 dừng: CSDL có phần S1 nhưng không đúng nguyên bản (cần đủ %d đối tượng đúng định nghĩa, hoặc không có gì). "
+            "Không đổi gì — đối chiếu lược đồ bằng tay trước khi chạy lại. Lệch: %s." % (direction, INSTALLED_TOTAL, _mismatch_text(bind))
         ) from None
 
 
@@ -437,7 +598,7 @@ def upgrade() -> None:
         bind.exec_driver_sql(_upgrade_sql())
     except DBAPIError as e:
         _raise_lock_timeout(e, "Nâng cấp")
-        _raise_half_installed(e, "Nâng cấp")
+        _raise_half_installed(bind, e, "Nâng cấp")
         raise
 
 
@@ -465,6 +626,7 @@ def _downgrade_sql() -> str:
     return f"""
 DO $s1_list_down$
 DECLARE
+    n_present bigint;
     n_installed bigint;
     n_sessions bigint;
     n_members bigint;
@@ -479,8 +641,8 @@ BEGIN
                 n_sessions, n_members USING ERRCODE = '{SQLSTATE_DOWNGRADE_DATA_PRESENT}';
         END IF;
     {drops};
-    ELSIF n_installed <> 0 THEN
-        RAISE EXCEPTION 's1list20261223 downgrade: do dang, co % doi tuong - dung, khong go gi', n_installed
+    ELSIF n_present <> 0 THEN
+        RAISE EXCEPTION 's1list20261223 downgrade: do dang, co % doi tuong, dung dinh nghia % - dung, khong go gi', n_present, n_installed
             USING ERRCODE = '{SQLSTATE_HALF_INSTALLED}';
     ELSE
         RAISE NOTICE 's1list20261223 downgrade: luoc do da go tu lan truoc, bo qua phan go';
@@ -500,7 +662,7 @@ def downgrade() -> None:
         bind.exec_driver_sql(_downgrade_sql())
     except DBAPIError as e:
         _raise_lock_timeout(e, "Hạ cấp")
-        _raise_half_installed(e, "Hạ cấp")
+        _raise_half_installed(bind, e, "Hạ cấp")
         if _sqlstate(e) == SQLSTATE_DOWNGRADE_DATA_PRESENT:
             raise S1ListDataPresent(
                 "Hạ cấp s1list20261223 dừng: đã có lần xét theo danh sách. Không gỡ gì. Lùi ảnh ứng dụng và giữ lược đồ, hoặc đặt "

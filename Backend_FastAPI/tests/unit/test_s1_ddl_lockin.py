@@ -311,26 +311,28 @@ def test_nang_cap_la_mot_cau_do():
     assert sql.index("LOCK TABLE") < sql.index("ALTER TABLE") < sql.index("CREATE TABLE") < sql.index("casbin_rule")
 
 
-def test_phep_dem_da_cai_phu_dung_moi_doi_tuong_migration_tao():
-    """Quên một đối tượng trong phép đếm ⇒ bản cài thiếu đúng thứ ấy vẫn được coi là "đủ" và bỏ qua."""
+def test_bang_dinh_nghia_phu_dung_moi_doi_tuong_migration_tao():
+    """Quên một đối tượng trong bảng định nghĩa ⇒ bản cài thiếu đúng thứ ấy vẫn được coi là "đủ" và bỏ qua. Chữ của từng định nghĩa thì ca
+    chạy lại trên PostgreSQL thật khoá (``test_chay_lai_nang_cap_khi_da_cai_ma_chua_ghi_phien_ban``: khác một chữ là dừng)."""
     mig = _mig()
-    alter, tao = " ".join(mig.ALTER_SESSION), " ".join((*mig.CREATE_TABLES, *mig.CREATE_INDEXES))
-    can = (
-        re.findall(r"ADD COLUMN (\w+)", alter)
-        + re.findall(r"ADD CONSTRAINT (\w+)", alter)
-        + re.findall(r"CREATE TABLE (\w+)", tao)
-        + re.findall(r"CREATE (?:UNIQUE )?INDEX (\w+)", tao)
-        + list(mig.FUNCTION_SIGNATURES)
-        + re.findall(r"CREATE TRIGGER (\w+)", " ".join(mig.STATEMENTS))
-    )
-    dem = set(re.findall(r"'([^']+)'", mig.INSTALLED_COUNT)) - {"admission_review_session", "admission_review_run"}
-    dieu_kien = {"c", "O", "A"}  # loại CHECK; hai trạng thái trigger chạy ở phiên thường (Codex lần 2, R4)
-    assert dem == set(can) | dieu_kien and len(can) == len(set(can)) == mig.INSTALLED_TOTAL == 18
+    ds, lx = "admission_review_session_member", "admission_review_session"
+    alter, (tao,), cm = " ".join(mig.ALTER_SESSION), mig.CREATE_TABLES, " ".join(mig.CREATE_INDEXES)
+    cot_moi = re.findall(r"^\t(\w+) (?:SERIAL|INTEGER|TIMESTAMP|TEXT)", tao, re.M)
+    assert len(cot_moi) == tao.count("\n") - 7  # 9 cột = số dòng của câu CREATE trừ khoá chính, năm ràng buộc và dấu đóng
+    can = {("table", ds), ("constraint", ds + "_pkey"), ("index", ds + "_pkey")}
+    can |= {("column", "%s.%s" % (lx, c)) for c in re.findall(r"ADD COLUMN (\w+)", alter)}
+    can |= {("column", "%s.%s" % (ds, c)) for c in cot_moi}
+    can |= {("constraint", c) for c in re.findall(r"(?:ADD )?CONSTRAINT (\w+)", alter + tao)}
+    can |= {("index", c) for c in re.findall(r"CREATE (?:UNIQUE )?INDEX (\w+)", cm)}
+    can |= {("function", c) for c in mig.FUNCTION_SIGNATURES}
+    can |= {("trigger", c) for c in re.findall(r"CREATE TRIGGER (\w+)", " ".join(mig.STATEMENTS))}
+    co = [(loai, ten) for loai, ten, _ in mig.EXPECTED_OBJECTS]
+    assert set(co) == can and len(co) == len(can) == mig.INSTALLED_TOTAL == 34
 
 
 def test_nang_cap_chi_cai_khi_chua_co_gi_va_van_bu_casbin():
     sql = _chuan_hoa(_mig()._upgrade_sql())
-    trong = sql[sql.index("IF n_installed = 0 THEN") : sql.index("ELSIF n_installed <> 18 THEN")]
+    trong = sql[sql.index("IF n_present = 0 THEN") : sql.index("ELSIF n_installed <> 34 THEN")]
     assert "ALTER TABLE" in trong and "CREATE TRIGGER" in trong and "casbin_rule" not in trong
     assert sql.index("ERRCODE = 'QLC33'") < sql.index("INSERT INTO casbin_rule")
 
