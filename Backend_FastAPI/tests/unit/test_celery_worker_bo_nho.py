@@ -144,10 +144,13 @@ SO_VIEC_MOI_CON = 50
 #: RAM thật của VPS: ``free -m`` ngày 03-12-2026 = 7941 MiB (+ swap 1023 MiB).
 RAM_MAY_MIB = 7941
 #: 6 GiB. Chừa 1797 MiB (22,6 %) cho nhân, dockerd, sshd, ``certbot`` (không có
-#: trần) và bộ đệm tệp. Tổng trần hiện tại 4480 MiB (đếm cả nginx-candidate và
-#: nginx-bootstrap — thận trọng, bootstrap không chạy cùng nginx) ⇒ còn ~1664 MiB
-#: để nâng. Nâng một service mà vượt ⇒ ĐỎ, để người nâng phải nghĩ tới RAM máy.
+#: trần) và bộ đệm tệp. Tổng đếm cả nginx-candidate và nginx-bootstrap — thận trọng,
+#: bootstrap không chạy cùng nginx. Nâng một service mà vượt ⇒ ĐỎ, để người nâng
+#: phải nghĩ tới RAM máy.
 TONG_TRAN_TOI_DA_MIB = 6 * 1024
+#: Trần của ``backend``: hai worker gunicorn chung một container. Ở trần 1 GiB cũ,
+#: container chạm trần liên tục và đẩy phần thừa ra swap. Hạ xuống lại ⇒ phải có số đo.
+TRAN_BACKEND_MIB = 2 * 1024
 #: Các service lõi phải ĐỌC ĐƯỢC trần — kẻo đổi cấu trúc ``deploy`` làm tổng về 0
 #: và ca xanh rỗng.
 SERVICE_LOI = frozenset(
@@ -818,6 +821,20 @@ def test_tong_tran_service_production_khong_vuot_6144_mib() -> None:
             "chỗ cho nhân, dockerd, certbot, bộ đệm tệp). Chi tiết: %s. Nâng thêm thì "
             "phải nâng RAM máy hoặc hạ trần chỗ khác."
             % (nhan, tong, TONG_TRAN_TOI_DA_MIB, RAM_MAY_MIB, dict(sorted(tung_cai.items())))
+        )
+
+
+def test_tran_bo_nho_backend_o_moi_chong_lop_production() -> None:
+    """Bất biến: ``backend`` giữ đúng trần đã chốt ở MỌI chồng lớp production.
+
+    Đọc cả chồng lớp rollback: lớp ấy mà khai trần riêng thì lần lùi bản sẽ lặng lẽ
+    đưa backend về mức từng bị chạm trần.
+    """
+    for nhan, cac_duong in CHONG_LOP_PRODUCTION:
+        backend = _chong_lop(*cac_duong)["services"]["backend"]
+        assert _tran_mib(backend, "backend") == TRAN_BACKEND_MIB, (
+            "[%s] trần bộ nhớ backend = %d MiB, đã chốt %d MiB."
+            % (nhan, _tran_mib(backend, "backend"), TRAN_BACKEND_MIB)
         )
 
 
