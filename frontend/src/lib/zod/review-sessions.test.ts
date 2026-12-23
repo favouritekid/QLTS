@@ -21,6 +21,7 @@ import {
   runGia,
   sessionDaHuyGia,
   sessionGia,
+  truocS1Gia,
 } from "@/test/mocks/review-sessions-data"
 
 import {
@@ -83,7 +84,7 @@ describe("HĐ4 §9 — đọc đúng ví dụ của hợp đồng", () => {
 })
 
 describe("R20 — cờ rule_outdated của lượt (máy chủ 676432fa)", () => {
-  it("vắng khoá ⇒ false (máy chủ cũ); true giữ nguyên — ở RunOut, RunSummaryOut và SessionOut.latest_run", () => {
+  it("false / true giữ nguyên (vắng khoá: xem nhóm máy chủ trước S1) — ở RunOut, RunSummaryOut và SessionOut.latest_run", () => {
     expect(runSchema.parse(runGia()).rule_outdated).toBe(false)
     expect(runSchema.parse(runGia({ rule_outdated: true })).rule_outdated).toBe(true)
     expect(sessionSchema.parse(sessionGia()).latest_run?.rule_outdated).toBe(false)
@@ -126,20 +127,7 @@ describe("HĐ4 §1.8 — trường lạ bị bỏ qua, giá trị lạ không l�
 })
 
 describe("S1 — giao diện mới đọc được máy chủ TRƯỚC S1 (Codex S2: hai ảnh lệch phiên bản lúc triển khai / lùi)", () => {
-  /** Bỏ các khoá S1 khỏi một phản hồi ⇒ đúng thân mà máy chủ `97021f47` trả. */
-  const KHOA_S1 = [
-    "scope_kind", "old_decision", "member_count", "can_view_runs", "can_create", "supports_list_scope", "input_outdated",
-  ]
-  const cu = (o: unknown): unknown =>
-    Array.isArray(o)
-      ? o.map(cu)
-      : o !== null && typeof o === "object"
-        ? Object.fromEntries(
-            Object.entries(o)
-              .filter(([k]) => !KHOA_S1.includes(k))
-              .map(([k, v]) => [k, cu(v)]),
-          )
-        : o
+  const cu = (o: unknown): unknown => truocS1Gia(o)
 
   it("E3: thiếu cả bốn trường ⇒ lần xét toàn năm, xem được lượt, kết quả không bị coi là cũ", () => {
     const s = sessionSchema.parse(cu(sessionGia()))
@@ -167,9 +155,7 @@ describe("S1 — giao diện mới đọc được máy chủ TRƯỚC S1 (Codex
 
   it("rule_outdated của máy chủ cũ được giữ; máy chủ cũ hơn nữa chưa có khoá ấy ⇒ false", () => {
     expect(runSchema.parse(cu(runGia({ rule_outdated: true }))).rule_outdated).toBe(true)
-    const r = cu(runGia()) as Record<string, unknown>
-    delete r.rule_outdated
-    expect(runSchema.parse(r).rule_outdated).toBe(false)
+    expect(runSchema.parse(truocS1Gia(runGia(), ["rule_outdated"])).rule_outdated).toBe(false)
   })
 
   it.each([

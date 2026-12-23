@@ -126,6 +126,8 @@ export function ReviewRunDetailClient({
   // câu chỉ nêu sự thật.
   // S1: `input_outdated` (chỉ `list`) có băng riêng — thêm / bỏ em cũng bật cờ cấu hình, câu cấu hình khi ấy sẽ sai.
   const configNotice = run.input_outdated ? null : configChangedNotice(s, run.config_changed_since_run)
+  const inputNotice = configChangedNotice(s, run.input_outdated)
+  const ruleNotice = configChangedNotice(s, run.rule_outdated)
 
   return (
     <div className="space-y-4">
@@ -180,14 +182,14 @@ export function ReviewRunDetailClient({
           <AlertDescription>{configNotice === "act" ? RUN_CONFIG_CHANGED_BANNER : RUN_CONFIG_CHANGED_FACT}</AlertDescription>
         </Alert>
       ) : null}
-      {run.input_outdated ? (
+      {inputNotice ? (
         <Alert data-testid="bang-luot-dau-vao-doi">
           <AlertTriangle className="h-4 w-4" />
           <AlertDescription>{RUN_INPUT_OUTDATED_BANNER}</AlertDescription>
         </Alert>
       ) : null}
       {/* R20 / R24: lượt tính theo bộ luật cũ (cờ máy chủ `rule_outdated`) — không ghi lựa chọn được; màn chỉ báo. */}
-      {run.rule_outdated ? (
+      {ruleNotice ? (
         <Alert data-testid="bang-luot-luat-cu">
           <AlertTriangle className="h-4 w-4" />
           <AlertDescription>{RUN_RULE_OUTDATED_MESSAGE}</AlertDescription>

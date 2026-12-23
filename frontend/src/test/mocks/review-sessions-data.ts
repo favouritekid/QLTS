@@ -111,6 +111,23 @@ export function listItemGia(over: Obj = {}): Obj {
   }
 }
 
+/** Khoá mà máy chủ S1 thêm vào phản hồi có sẵn. */
+const KHOA_S1 = ["scope_kind", "old_decision", "member_count", "can_view_runs", "can_create", "supports_list_scope", "input_outdated"]
+
+/** Bỏ mọi khoá S1 (ở mọi tầng) khỏi một phản hồi ⇒ đúng thân mà máy chủ trước S1 (`97021f47`) trả. `themKhoa` = bỏ thêm khoá có trước S1. */
+export function truocS1Gia<T>(o: T, themKhoa: readonly string[] = []): T {
+  const bo = (x: unknown): unknown => {
+    if (Array.isArray(x)) return x.map(bo)
+    if (x === null || typeof x !== "object") return x
+    return Object.fromEntries(
+      Object.entries(x)
+        .filter(([k]) => !KHOA_S1.includes(k) && !themKhoa.includes(k))
+        .map(([k, v]) => [k, bo(v)]),
+    )
+  }
+  return bo(o) as T
+}
+
 /** Trang (HĐ4 §1.6). `can_create`, `supports_list_scope` chỉ E2 đọc (S1); trang khác bỏ qua. */
 export function pageGia(items: Obj[], over: Obj = {}): Obj {
   return {

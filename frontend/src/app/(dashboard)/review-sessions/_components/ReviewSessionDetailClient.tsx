@@ -251,8 +251,9 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
       {configNotice ? (
         <Banner testId="bang-cau-hinh-doi">{configNotice === "act" ? CONFIG_CHANGED_BANNER : CONFIG_CHANGED_FACT}</Banner>
       ) : null}
-      {/* R20 / R24: lượt mới nhất theo bộ luật cũ (cờ máy chủ `rule_outdated`) — máy chủ từ chối ghi lựa chọn, màn chỉ báo. */}
-      {s.latest_run?.rule_outdated ? <Banner testId="bang-luat-cu">{RUN_RULE_OUTDATED_MESSAGE}</Banner> : null}
+      {/* R20 / R24: lượt mới nhất theo bộ luật cũ (cờ máy chủ `rule_outdated`) — máy chủ từ chối ghi lựa chọn, màn chỉ báo. Đã huỷ ⇒
+          không kiểm lại được nữa ⇒ không băng (cùng luật `configChangedNotice`). */}
+      {configChangedNotice(s, s.latest_run?.rule_outdated) ? <Banner testId="bang-luat-cu">{RUN_RULE_OUTDATED_MESSAGE}</Banner> : null}
       {s.quota_table.status === "draft" ? (
         <Banner testId="bang-chi-tieu-nhap">{quotaTableDraftBanner(s.academic_year)}</Banner>
       ) : null}
@@ -296,6 +297,7 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
             filters={memberFilters}
             onFiltersChange={setMemberFilters}
             canAdd={actions.includes("edit_members")}
+            cancelled={s.status === "cancelled"}
             onOpenMember={setOpenMemberId}
           />
           <MemberDetailSheet

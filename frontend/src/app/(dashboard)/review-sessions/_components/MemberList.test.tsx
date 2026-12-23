@@ -7,12 +7,13 @@
  * nhận được; bỏ em có lý do (M6); sửa Quyết định cũ (M7); tải XLSX (M3). Ô tìm (Codex S7): chữ tìm chỉ đi trong thân POST — không URL,
  * không tệp tải; số giống CCCD / điện thoại không rời ô nhập.
  */
-import { fireEvent, screen, waitFor } from "@testing-library/react"
+import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react"
 import { http, HttpResponse } from "msw"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import {
   EXPORT_IGNORES_SEARCH,
+  LIST_FREEZE_FIRST_NOTE,
   LIST_MEMBERS_EMPTY,
   LIST_NO_SEAT_NOTE,
   LIST_NOT_ADMITTED_NOTE,
@@ -113,6 +114,19 @@ describe("S1 — bảng kiểm theo danh sách", () => {
     expect(screen.getByTestId("em-501-nhom")).toHaveTextContent("Người duyệt giấy")
     expect(screen.getByText(LIST_NO_SEAT_NOTE)).toBeInTheDocument()
     expect(screen.getByText(LIST_NOT_ADMITTED_NOTE)).toBeInTheDocument()
+  })
+
+  it("lần xét đã huỷ ⇒ không dặn 'chốt … rồi phải kiểm lại'; còn nháp ⇒ có", async () => {
+    mayChu(sessionDanhSachGia())
+    await moTrang()
+    await screen.findByTestId("so-dat")
+    expect(screen.getByText(LIST_FREEZE_FIRST_NOTE)).toBeInTheDocument()
+    cleanup()
+    mayChu(sessionDanhSachGia({ status: "cancelled", available_actions: [], floors: [], cancelled_at: "2026-11-24T03:00:00Z" }))
+    await moTrang()
+    await screen.findByTestId("so-dat")
+    expect(screen.getByText(LIST_NOT_ADMITTED_NOTE)).toBeInTheDocument()
+    expect(screen.queryByText(LIST_FREEZE_FIRST_NOTE)).toBeNull()
   })
 
   it("passed_total null ⇒ '—' + băng notice của máy chủ; can_export false ⇒ khoá nút tải, nói vì sao", async () => {

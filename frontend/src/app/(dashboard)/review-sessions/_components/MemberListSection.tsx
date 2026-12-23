@@ -66,6 +66,7 @@ export function MemberListSection({
   filters,
   onFiltersChange,
   canAdd,
+  cancelled,
   onOpenMember,
 }: {
   sessionId: number
@@ -73,6 +74,8 @@ export function MemberListSection({
   onFiltersChange: (next: MemberFilters) => void
   /** máy chủ có cho `edit_members` không — chỉ để chọn câu khi danh sách rỗng */
   canAdd: boolean
+  /** lần xét đã huỷ ⇒ không dặn việc nào phải làm tiếp */
+  cancelled: boolean
   onOpenMember: (memberId: number) => void
 }) {
   const [search, setSearch] = useState(filters.q)
@@ -239,7 +242,7 @@ export function MemberListSection({
       <div className="text-sm text-muted-foreground">
         <p>{LIST_NO_SEAT_NOTE}</p>
         <p>{LIST_NOT_ADMITTED_NOTE}</p>
-        <p>{LIST_FREEZE_FIRST_NOTE}</p>
+        {cancelled ? null : <p>{LIST_FREEZE_FIRST_NOTE}</p>}
       </div>
 
       {data?.notice ? (
