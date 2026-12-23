@@ -215,14 +215,18 @@ def test_pool_total_cua_danh_sach_dem_ca_em_cho_rut():
 
 # ═══════════════════════════════════════════ dấu tập em + "đầu vào đã đổi" ═══════════════════════════════════════════
 SAN = ({"offering_academic_info_id": 41, "floor_score": "15.00"},)
+BANG_CT = {"status": "draft", "version": 3, "quota_fingerprint": "f" * 64}
 
 
 def _dau_vao(ids, floors=SAN):
-    return {"member_set_sha256": R.member_set_sha256(ids), "member_count": len(ids), "floors": [dict(f) for f in floors]}
+    return {
+        "member_set_sha256": R.member_set_sha256(ids), "member_count": len(ids), "floors": [dict(f) for f in floors],
+        "quota_table": dict(BANG_CT),
+    }
 
 
-def _hien_tai(ids, floors=SAN):
-    return R.SessionInputs(scope_kind="list", member_ids=tuple(ids), floors=tuple(floors))
+def _hien_tai(ids, floors=SAN, bang=BANG_CT):
+    return R.SessionInputs(scope_kind="list", member_ids=tuple(ids), floors=tuple(floors), quota_table=bang)
 
 
 def test_dau_tap_em_la_sha256_cua_id_sap_tang_noi_phay():
@@ -253,7 +257,18 @@ def test_doi_diem_san_thi_cu():
     assert R.input_outdated(_dau_vao([1, 2]), _hien_tai([1, 2], san_moi)) is True
 
 
-@pytest.mark.parametrize("khoa", ["member_set_sha256", "floors"])
+@pytest.mark.parametrize("khoa, gia", [("status", "locked"), ("version", 4), ("quota_fingerprint", "e" * 64)])
+def test_doi_bang_chi_tieu_thi_cu(khoa, gia):
+    """Bổ sung 3 §1: danh sách, điểm sàn y nguyên mà chỉ tiêu đổi ⇒ thứ hạng và số chỗ của lượt không còn đúng. ``version`` phải tự nó
+    đủ làm cũ: trần nhóm và thành viên nhóm không nằm trong dấu chỉ tiêu."""
+    assert R.input_outdated(_dau_vao([1, 2]), _hien_tai([1, 2], bang={**BANG_CT, khoa: gia})) is True
+
+
+def test_khong_doc_duoc_bang_chi_tieu_hien_tai_thi_coi_la_cu():
+    assert R.input_outdated(_dau_vao([1, 2]), _hien_tai([1, 2], bang=None)) is True
+
+
+@pytest.mark.parametrize("khoa", ["member_set_sha256", "floors", "quota_table"])
 def test_luot_thieu_khoa_dau_vao_thi_coi_la_cu(khoa):
     vao = _dau_vao([1, 2])
     del vao[khoa]
@@ -261,19 +276,16 @@ def test_luot_thieu_khoa_dau_vao_thi_coi_la_cu(khoa):
 
 
 def test_toan_nam_khong_bao_gio_cu_theo_dau_vao():
-    """Mục 1 §5.9: lựa chọn toàn năm trước S1 không tự thành "cũ" dù điểm sàn đã đổi (hành vi cũ giữ nguyên)."""
-    assert R.input_outdated({}, R.SessionInputs(scope_kind="year", floors=SAN)) is False
+    """Mục 1 §5.9: lựa chọn toàn năm trước S1 không tự thành "cũ" dù điểm sàn hay chỉ tiêu đã đổi (hành vi cũ giữ nguyên)."""
+    assert R.input_outdated({}, R.SessionInputs(scope_kind="year", floors=SAN, quota_table=BANG_CT)) is False
 
 
-# ── ``config_changed_since_run`` (bổ sung 1 §2) ──
-BANG_CT = {"status": "draft", "version": 3, "quota_fingerprint": "f" * 64}
-
-
+# ── ``config_changed_since_run`` (bổ sung 1 §2, bổ sung 3 §1) ──
 def _da_doi(ids_luot, ids_nay, *, phien_ban_luot=2, phien_ban_nay=2, bang_nay=BANG_CT, pham_vi="list"):
     from app.services.admission_review_service import config_changed_since_run
 
-    vao = {**_dau_vao(ids_luot), "session_version": phien_ban_luot, "quota_table": dict(BANG_CT)}
-    hien_tai = dataclasses.replace(_hien_tai(ids_nay), scope_kind=pham_vi)
+    vao = {**_dau_vao(ids_luot), "session_version": phien_ban_luot}
+    hien_tai = dataclasses.replace(_hien_tai(ids_nay, bang=bang_nay), scope_kind=pham_vi)
     return config_changed_since_run(vao, session_version=phien_ban_nay, quota_table=bang_nay, current=hien_tai)
 
 
@@ -293,6 +305,10 @@ def test_danh_sach_doi_em_thi_co_cau_hinh_cung_bat():
 def test_toan_nam_van_so_theo_version_nhu_truoc():
     assert _da_doi([1, 2], [1, 2], phien_ban_nay=3, pham_vi="year") is True
     assert _da_doi([1, 2], [1, 2], phien_ban_nay=2, pham_vi="year") is False
+
+
+def test_toan_nam_van_so_bang_chi_tieu_nhu_truoc():
+    assert _da_doi([1, 2], [1, 2], bang_nay={**BANG_CT, "quota_fingerprint": "e" * 64}, pham_vi="year") is True
 
 
 # ═══════════════════════════════════════════ hậu kiểm + ``inputs`` của lượt ═══════════════════════════════════════════

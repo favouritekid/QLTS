@@ -143,7 +143,7 @@ MESSAGES: Dict[str, str] = {
     ),
     REVIEW_OLD_DECISION_CHANGED: "Quyết định cũ đã được sửa ở nơi khác sau khi bạn mở — tải lại rồi sửa tiếp.",
     REVIEW_EXPORT_NOT_READY: "Chưa tải được bảng kiểm — kiểm hồ sơ lại rồi tải.",
-    RUN_INPUT_OUTDATED: "Danh sách hoặc điểm sàn đã đổi, chạy kiểm lại.",
+    RUN_INPUT_OUTDATED: "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi, chạy kiểm lại.",
 }
 
 #: 500 riêng cho SQLSTATE ``QLC04`` (trigger ``admission_review_session_guard``: huỷ lần xét ở mức cô lập khác ``read
@@ -364,5 +364,6 @@ def review_export_not_ready(text: Optional[str] = None) -> ReviewConflict:
 
 
 def run_input_outdated() -> ReviewConflict:
-    """409 — ghi lựa chọn ở lần xét theo danh sách khi danh sách hoặc điểm sàn đã khác đầu vào của lượt kiểm mới nhất."""
+    """409 — ghi lựa chọn ở lần xét theo danh sách khi danh sách, điểm sàn hoặc bảng chỉ tiêu đã khác đầu vào của lượt kiểm mới
+    nhất."""
     return ReviewConflict(RUN_INPUT_OUTDATED)

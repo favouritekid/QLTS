@@ -47,6 +47,7 @@ from tests.api.s1_tro_giup import (
     them,
     them_ok,
     theo_ho_so,
+    tim,
     vet,
 )
 from tests.fixtures.hoi_dong_seed import ho_so, ma_gia
@@ -403,15 +404,63 @@ async def test_them_roi_bo_chinh_em_ay_thi_ca_hai_co_deu_tat(client, admin_token
     assert (await lan_xet(sid))[1] == 5 and await _co(client, h, sid) == (False, False, False)
 
 
-async def test_chi_bang_chi_tieu_doi_thi_chi_co_cau_hinh_bat(client, admin_token_headers, nen):
+DOI_CHI_TIEU = {
+    "giam_chi_tieu_nganh": "UPDATE offering_academic_info SET annual_admission_quota = 499 WHERE id = %(oto)d",
+    "chi_tang_version_bang": "UPDATE admission_quota_table SET version = version + 1 WHERE academic_year = %(nam)d",
+}
+
+
+@pytest.mark.parametrize("cach", sorted(DOI_CHI_TIEU))
+async def test_bang_chi_tieu_doi_thi_ket_qua_cu_o_moi_noi(client, admin_token_headers, nen, cach):
+    """Codex S4 (bổ sung 3 §1): danh sách, điểm sàn, giấy tờ, học phí y nguyên, chỉ bảng chỉ tiêu đổi ⇒ cờ của lượt, bảng kiểm, khung chi
+    tiết và cổng tải tệp cùng coi kết quả là cũ. Ca ``chi_tang_version_bang``: sửa trần nhóm chỉ hiện ở ``version``."""
+    h, hs = admin_token_headers, nen["hs"]
+    sid = await lan_xet_san(client, h, nen)
+    await them_ok(client, h, sid, [hs["x"]], 2)
+    await chay_ok(client, h, sid, 3)
+    truoc = await bang(client, h, sid)
+    assert (truoc["input_outdated"], truoc["passed_total"], truoc["can_export"]) == (False, 1, True)  # tiền đề
+    kq = await sql(DOI_CHI_TIEU[cach] % {"oto": nen["ai"]["oto_cd"], "nam": NAM})
+    assert kq.rowcount == 1
+    assert await _co(client, h, sid) == (True, True, False)
+    than = await bang(client, h, sid)
+    assert (than["input_outdated"], than["passed_total"], than["can_export"]) == (True, None, False)
+    ct = await client.get(f"{P}/{sid}/members/{than['items'][0]['member_id']}", headers=h)
+    assert ct.json()["input_outdated"] is True
+    r = await client.get(f"{P}/{sid}/members/export", headers=h)
+    loi(r, 409, "REVIEW_EXPORT_NOT_READY", "review_export_not_ready")
+    assert await vet(sid, "members_exported") == []
+
+
+async def test_kiem_lai_sau_khi_doi_chi_tieu_thi_het_cu(client, admin_token_headers, nen):
     h, hs = admin_token_headers, nen["hs"]
     sid = await lan_xet_san(client, h, nen)
     await them_ok(client, h, sid, [hs["x"]], 2)
     await chay_ok(client, h, sid, 3)
     await sql("UPDATE offering_academic_info SET annual_admission_quota = 499 WHERE id = :i", i=nen["ai"]["oto_cd"])
-    assert await _co(client, h, sid) == (True, False, False)
-    than = await bang(client, h, sid)
-    assert (than["input_outdated"], than["passed_total"], than["can_export"]) == (False, 1, True)
+    await chay_ok(client, h, sid, 3)
+    assert await _co(client, h, sid) == (False, False, False)
+    assert (await bang(client, h, sid))["can_export"] is True
+
+
+async def test_danh_sach_lan_xet_cung_thay_chi_tieu_doi_o_ca_hai_pham_vi(client, admin_token_headers, nen):
+    """E2 đọc bảng chỉ tiêu một lần cho cả trang: lần xét theo danh sách bật cả hai cờ; toàn năm giữ như trước (chỉ cờ cấu hình)."""
+    h, hs = admin_token_headers, nen["hs"]
+    ds = await lan_xet_san(client, h, nen)
+    await them_ok(client, h, ds, [hs["x"]], 2)
+    await chay_ok(client, h, ds, 3)
+    nam = await lan_xet_san(client, h, nen, scope_kind="year")
+    await chay_ok(client, h, nam, 2)
+
+    async def _co_e2():
+        return {
+            x["id"]: (x["latest_run"]["config_changed_since_run"], x["latest_run"]["input_outdated"])
+            for x in (await client.get(P, headers=h)).json()["items"]
+        }
+
+    assert await _co_e2() == {ds: (False, False), nam: (False, False)}
+    await sql("UPDATE offering_academic_info SET annual_admission_quota = 499 WHERE id = :i", i=nen["ai"]["oto_cd"])
+    assert await _co_e2() == {ds: (True, True), nam: (True, False)}
 
 
 async def test_doi_diem_san_thi_ket_qua_cu(client, admin_token_headers, nen):
@@ -458,7 +507,23 @@ async def test_bam_loc_ra_dung_so_em_da_dem(client, admin_token_headers, da_kiem
 async def test_tim_khong_phan_biet_dau_va_theo_ma_ho_so(client, admin_token_headers, da_kiem):
     h, sid, hs = admin_token_headers, da_kiem["sid"], da_kiem["hs"]
     for q in ("tro gia binh", "BÌNH", "HS-2026-%05d" % hs["y"]):
-        assert [x["profile_id"] for x in (await bang(client, h, sid, q=q))["items"]] == [hs["y"]], q
+        assert [x["profile_id"] for x in (await tim(client, h, sid, q))["items"]] == [hs["y"]], q
+
+
+async def test_tim_cung_phan_hoi_voi_bang_kiem_va_ket_hop_bo_loc(client, admin_token_headers, da_kiem):
+    """Chữ tìm rỗng ⇒ đúng thân của M1; kèm bộ lọc ⇒ kết hợp VÀ; số đếm luôn trên CẢ danh sách."""
+    h, sid, hs = admin_token_headers, da_kiem["sid"], da_kiem["hs"]
+    m1 = await bang(client, h, sid)
+    assert await tim(client, h, sid, "  ") == m1
+    than = await tim(client, h, sid, "tro gia", result="action_needed", page_size=1)
+    assert (than["total"], len(than["items"]), than["counts"]) == (3, 1, m1["counts"])
+    assert [x["profile_id"] for x in (await tim(client, h, sid, "tro gia", result="needs_decision"))["items"]] == [hs["lech"]]
+
+
+async def test_bang_kiem_khong_nhan_chu_tim_tren_url(client, admin_token_headers, da_kiem):
+    """``?q=`` không còn là tham số: gửi lên cũng không lọc (không có đường nào đưa chữ tìm qua URL mà chạy được)."""
+    h, sid = admin_token_headers, da_kiem["sid"]
+    assert (await bang(client, h, sid, q="khong co ai ten nay"))["total"] == 5
 
 
 async def test_phan_trang_ghep_du_danh_sach(client, admin_token_headers, da_kiem):
@@ -474,7 +539,9 @@ async def test_em_them_sau_luot_kiem_la_chua_kiem_va_an_so_dat(client, admin_tok
     than = await bang(client, h, sid)
     assert than["items"][-1]["result"] == "not_checked" and than["counts"]["not_checked"] == 1
     assert (than["passed_total"], than["input_outdated"], than["can_export"]) == (None, True, False)
-    assert than["notice"] == "Danh sách hoặc điểm sàn đã đổi sau lần kiểm. Bấm “Kiểm lại” để cập nhật kết quả."
+    assert than["notice"] == (
+        "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi sau lần kiểm. Bấm “Kiểm lại” để cập nhật kết quả."
+    )
 
 
 async def test_chua_kiem_lan_nao_thi_moi_em_chua_kiem(client, admin_token_headers, nen):
@@ -536,15 +603,24 @@ async def test_tep_theo_nhom_chi_co_muc_cua_nhom_ay(client, admin_token_headers,
     assert ky_vong and [d[5] for d in dong[7:]] == ky_vong
 
 
-async def test_tai_tep_ghi_vet_so_dong_khong_ghi_chu_tim(client, admin_token_headers, admin_user_in_db, da_kiem):
+async def test_tai_tep_ghi_vet_bo_loc_va_so_dong(client, admin_token_headers, admin_user_in_db, da_kiem):
     h, sid = admin_token_headers, da_kiem["sid"]
-    _, dong, _ = await _tai(client, h, sid, q="Trò Giả Ánh")
+    _, dong, _ = await _tai(client, h, sid, result="passed")
     (v,) = await vet(sid, "members_exported")
     assert v["actor_user_id"] == admin_user_in_db["id"]
     assert v["new_value"] == {
-        "run_id": da_kiem["rid"], "filters": {"result": None, "owner_group": None, "has_query": True},
-        "member_count": 1, "row_count": len(dong) - 7,
+        "run_id": da_kiem["rid"], "filters": {"result": "passed", "owner_group": None},
+        "member_count": 2, "row_count": len(dong) - 7,
     }
+
+
+async def test_chu_tim_gui_kem_route_tai_khong_vao_tep_khong_vao_vet(client, admin_token_headers, da_kiem):
+    """Codex S7: số CCCD dán nhầm ở ô tìm. Kể cả khi có ai tự thêm ``?q=`` vào đường tải, số ấy không nằm ở ô nào và không vào vết."""
+    h, sid, so = admin_token_headers, da_kiem["sid"], ma_gia(41_999)
+    _, dong, _ = await _tai(client, h, sid, q=so)
+    assert len({d[1] for d in dong[7:]}) == 5  # tiền đề: tệp vẫn đủ năm em
+    assert so not in "\n".join(str(o) for d in dong for o in d)
+    assert so not in json.dumps(await vet(sid, "members_exported"), ensure_ascii=False, default=str)
 
 
 async def test_ket_qua_cu_thi_khong_tai_duoc_cung_cau_voi_bang(client, admin_token_headers, da_kiem):

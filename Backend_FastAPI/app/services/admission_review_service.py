@@ -47,7 +47,7 @@ from app.models.admission_review import (
 from app.repositories import admission_review_repository as review_repo
 from app.services import admission_review_errors as errors
 from app.services.admission_quota_table_service import read_quota_fingerprint
-from app.services.admission_review_rules import SessionInputs, floors_snapshot, format_score
+from app.services.admission_review_rules import SessionInputs, floors_snapshot, format_score, quota_table_changed
 from app.services.admission_review_rules import input_outdated as rules_input_outdated
 from app.services.admission_review_rules import rule_outdated as rules_rule_outdated
 
@@ -180,34 +180,38 @@ async def quota_table_state(db: AsyncSession, academic_year: int) -> Dict[str, A
     }
 
 
-async def read_session_inputs(db: Any, sessions: Iterable[Any]) -> Dict[int, SessionInputs]:
-    """Đầu vào HIỆN TẠI (danh sách em + điểm sàn) của từng lần xét — MỘT nguồn cho cờ ``input_outdated`` của lượt, số em, và cổng / lý
-    do cũ của lựa chọn. Lần xét toàn năm không đọc gì; có lần xét theo danh sách ⇒ ĐÚNG hai câu cho mọi lần xét (số câu không tăng
-    theo số dòng của trang)."""
+async def read_session_inputs(
+    db: Any, sessions: Sequence[Any], *, quota_tables: Mapping[int, Mapping[str, Any]]
+) -> Dict[int, SessionInputs]:
+    """Đầu vào HIỆN TẠI (danh sách em + điểm sàn + bảng chỉ tiêu) của từng lần xét — MỘT nguồn cho cờ ``input_outdated`` của lượt, số
+    em, và cổng / lý do cũ của lựa chọn. ``quota_tables`` = ``{năm: quota_table_state}`` nơi gọi ĐÃ đọc; năm vắng mặt ⇒ ``None`` (phép
+    so coi là đã đổi). Lần xét toàn năm không đọc gì; có lần xét theo danh sách ⇒ ĐÚNG hai câu cho mọi lần xét (số câu không tăng theo
+    số dòng của trang)."""
     out = {int(s.id): SessionInputs(s.scope_kind) for s in sessions}
+    years = {int(s.id): int(s.academic_year) for s in sessions}
     ids = sorted(sid for sid, i in out.items() if i.scope_kind == REVIEW_SCOPE_LIST)
     if ids:
         members = await review_repo.active_member_ids(db, ids)
         floors = await review_repo.floors_by_session(db, ids)
         for sid in ids:
             out[sid] = SessionInputs(
-                REVIEW_SCOPE_LIST, tuple(members.get(sid, ())), tuple(floors_snapshot(dict(floors.get(sid, ()))))
+                REVIEW_SCOPE_LIST,
+                tuple(members.get(sid, ())),
+                tuple(floors_snapshot(dict(floors.get(sid, ())))),
+                quota_tables.get(years[sid]),
             )
     return out
 
 
-async def session_inputs_of(db: Any, session: Any) -> SessionInputs:
-    """:func:`read_session_inputs` của MỘT lần xét."""
-    return (await read_session_inputs(db, [session]))[int(session.id)]
-
-
-def _quota_table_changed(inputs: Mapping[str, Any], quota_table: Mapping[str, Any]) -> bool:
-    chup = inputs.get("quota_table") or {}
-    return (
-        chup.get("status") != quota_table["status"]
-        or chup.get("version") != quota_table["version"]
-        or chup.get("quota_fingerprint") != quota_table["quota_fingerprint"]
-    )
+async def session_inputs_of(
+    db: Any, session: Any, *, quota_table: Optional[Mapping[str, Any]] = None
+) -> SessionInputs:
+    """:func:`read_session_inputs` của MỘT lần xét. ``quota_table`` = trạng thái bảng chỉ tiêu nơi gọi đã đọc trong cùng lượt; không
+    đưa vào thì lần xét theo danh sách tự đọc, lần xét toàn năm không cần."""
+    year = int(session.academic_year)
+    if quota_table is None and session.scope_kind == REVIEW_SCOPE_LIST:
+        quota_table = await quota_table_state(db, year)
+    return (await read_session_inputs(db, [session], quota_tables={year: quota_table}))[int(session.id)]
 
 
 def config_changed_since_run(
@@ -216,11 +220,11 @@ def config_changed_since_run(
     """``RunOut.config_changed_since_run`` (hợp đồng §3.3) — tính LÚC GET: ``version`` lần xét, hoặc trạng thái / ``version`` / dấu
     chỉ tiêu của bảng chỉ tiêu HIỆN TẠI khác đầu vào đã chụp của run.
 
-    Lần xét theo danh sách (bổ sung 1 §2): KHÔNG so ``version`` (thêm / bỏ em cũng tăng nó) — ``input_outdated`` hoặc bảng chỉ tiêu
-    đã đổi. Nhờ vậy cờ này bật mà ``input_outdated`` tắt ⇒ đúng là bảng chỉ tiêu đã đổi."""
+    Lần xét theo danh sách (bổ sung 1 §2): KHÔNG so ``version`` (thêm / bỏ em cũng tăng nó) — bằng ĐÚNG ``input_outdated``, vị từ đã
+    gồm bảng chỉ tiêu (bổ sung 3 §1)."""
     if current.scope_kind == REVIEW_SCOPE_LIST:
-        return rules_input_outdated(inputs, current) or _quota_table_changed(inputs, quota_table)
-    return inputs.get("session_version") != int(session_version) or _quota_table_changed(inputs, quota_table)
+        return rules_input_outdated(inputs, current)
+    return inputs.get("session_version") != int(session_version) or quota_table_changed(inputs, quota_table)
 
 
 def actor_name(names: Mapping[int, Optional[str]], user_id: Optional[int]) -> Optional[str]:
@@ -347,7 +351,7 @@ async def build_session_out(
     floor_rows = await review_repo.list_floors_detail(db, sid)
     latest = (await review_repo.latest_runs(db, [sid])).get(sid)
     done_id = (await review_repo.latest_done_run_ids(db, [sid])).get(sid)
-    current = await session_inputs_of(db, session)
+    current = await session_inputs_of(db, session, quota_table=qt)
     names = await review_repo.read_user_full_names(
         db,
         [session.created_by_user_id, session.cancelled_by_user_id]
@@ -504,7 +508,7 @@ async def list_sessions(
     names = await review_repo.read_user_full_names(
         db, [s.created_by_user_id for s in items] + [r.requested_by_user_id for r in latest.values()]
     )
-    inputs = await read_session_inputs(db, items)
+    inputs = await read_session_inputs(db, items, quota_tables=states)
     out = []
     for s in items:
         sid = int(s.id)
@@ -649,12 +653,13 @@ async def cancel_session(
 async def _run_out_now(db: AsyncSession, session: models.AdmissionReviewSession, run: Any) -> Dict[str, Any]:
     """``RunOut`` với phần đọc LÚC GET (bảng chỉ tiêu hiện tại, họ tên người chạy — S3) — MỘT hàm cho E6 (phản hồi) và E8."""
     names = await review_repo.read_user_full_names(db, [run.requested_by_user_id])
+    qt = await quota_table_state(db, session.academic_year)
     return run_out(
         run,
         session_version=int(session.version),
-        quota_table=await quota_table_state(db, session.academic_year),
+        quota_table=qt,
         names=names,
-        current=await session_inputs_of(db, session),
+        current=await session_inputs_of(db, session, quota_table=qt),
     )
 
 
@@ -667,9 +672,11 @@ async def list_runs(db: AsyncSession, session_id: int, *, page: int, page_size: 
     """E7 — trang ``RunSummaryOut`` của một lần xét, sắp ``id`` GIẢM; lần xét không có ⇒ 404."""
     session = await session_or_404(db, session_id, scope_kinds=REVIEW_SCOPE_KINDS)  # E7–E9 chỉ Admin
     items, total = await review_repo.list_runs(db, session_id, offset=_offset(page, page_size), limit=page_size)
-    qt = await quota_table_state(db, session.academic_year) if items else None
+    if not items:
+        return _page([], total, page, page_size)
+    qt = await quota_table_state(db, session.academic_year)
     names = await review_repo.read_user_full_names(db, [r.requested_by_user_id for r in items])
-    current = await session_inputs_of(db, session)
+    current = await session_inputs_of(db, session, quota_table=qt)
     return _page(
         [
             run_summary_out(r, session_version=int(session.version), quota_table=qt, names=names, current=current)

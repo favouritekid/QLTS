@@ -6,7 +6,8 @@
   CHECK, cột của UNIQUE / khoá ngoại / chỉ mục. Lược đồ THẬT so ở ``tests/integration/test_s1_migration.py``.
 * ``GO_S1`` (danh sách gỡ mà mọi test migration cũ dùng) == ``DROP_STATEMENTS`` của migration.
 * Chuỗi Alembic một đầu; SQLSTATE mới chỉ ở đúng tệp; khoá bảng đúng thứ tự; cờ hạ cấp mang nghĩa CHO PHÉP.
-* Casbin: template == migration; mỗi dòng trỏ đúng một route GET thật đi qua ``deps.require_review_viewer``; route ghi không có dòng.
+* Casbin: template == migration; mỗi dòng trỏ đúng một route XEM thật đi qua ``deps.require_review_viewer``; route ghi không có dòng.
+* Chạy lại được: phép đếm "đã cài chưa" của migration phủ ĐÚNG mọi đối tượng mà nó tạo.
 
 Mỗi ca kiểm MỘT bất biến.
 """
@@ -36,13 +37,14 @@ CHECK_LAN_XET = {
     "ck_admission_review_session_old_decision_scope",
 }
 P = "/api/admission-config/review-sessions"
-#: Năm route XEM mở cho Ban thư ký (hợp đồng API S1 §1) — gõ TAY.
-NAM_ROUTE_XEM = {
-    P,
-    P + "/{session_id}",
-    P + "/{session_id}/members",
-    P + "/{session_id}/members/export",
-    P + "/{session_id}/members/{member_id}",
+#: Sáu route XEM mở cho Ban thư ký (hợp đồng API S1 §1, bổ sung 3 §2) — gõ TAY. Route tìm là POST CHỈ ĐỌC (chữ tìm không lên URL).
+SAU_ROUTE_XEM = {
+    (P, "GET"),
+    (P + "/{session_id}", "GET"),
+    (P + "/{session_id}/members", "GET"),
+    (P + "/{session_id}/members/export", "GET"),
+    (P + "/{session_id}/members/{member_id}", "GET"),
+    (P + "/{session_id}/members/search", "POST"),
 }
 
 
@@ -118,6 +120,13 @@ def test_trigger_pham_vi_la_trigger_rieng_khong_sua_bon_trigger_gd2b():
     assert "BEFORE UPDATE ON admission_review_session FOR EACH ROW" in _chuan_hoa(ddl.SQL_TRIGGERS[1])
 
 
+def test_trigger_pham_vi_luot_chan_luc_chen_va_coi_thieu_khoa_la_toan_nam():
+    """Lượt của ảnh ứng dụng trước S1 không ghi ``scope_kind`` ⇒ phải tính là ``year``; coi thiếu khoá là "không rõ, cho qua" thì lượt toàn
+    năm lọt vào lần xét ``list``."""
+    assert "BEFORE INSERT ON admission_review_run FOR EACH ROW" in _chuan_hoa(ddl.SQL_TRIGGERS[2])
+    assert "coalesce(NEW.inputs ->> 'scope_kind', 'year') <> v_scope" in _chuan_hoa(ddl.SQL_FN_RUN_SCOPE_GUARD)
+
+
 def test_khong_co_ky_tu_lam_hong_ddl_hoac_text():
     # DDL() nội suy bằng toán tử % ; text() hiểu :tên là tham số.
     for cau in (*ddl.STATEMENTS, *_mig().STATEMENTS):
@@ -129,11 +138,17 @@ def test_sqlstate_trigger_khop_hang():
     assert ddl.SQLSTATE_REVIEW_MEMBER_GUARD == "QLC30"
     assert ddl.SQL_FN_MEMBER_GUARD.count("ERRCODE = 'QLC30'") == 5
     assert ddl.SQL_FN_SESSION_SCOPE_GUARD.count("ERRCODE = 'QLC30'") == 1
+    assert ddl.SQL_FN_RUN_SCOPE_GUARD.count("ERRCODE = 'QLC30'") == 1
     mig = _mig()
-    assert (mig.SQLSTATE_CASBIN_COUNT, mig.SQLSTATE_DOWNGRADE_DATA_PRESENT) == ("QLC31", "QLC32")
+    assert (mig.SQLSTATE_CASBIN_COUNT, mig.SQLSTATE_DOWNGRADE_DATA_PRESENT, mig.SQLSTATE_HALF_INSTALLED) == (
+        "QLC31", "QLC32", "QLC33",
+    )
 
 
-@pytest.mark.parametrize("ma, duoc_phep", [("QLC30", {TEP_DDL, TEP_MIGRATION}), ("QLC31", {TEP_MIGRATION}), ("QLC32", {TEP_MIGRATION})])
+@pytest.mark.parametrize(
+    "ma, duoc_phep",
+    [("QLC30", {TEP_DDL, TEP_MIGRATION}), ("QLC31", {TEP_MIGRATION}), ("QLC32", {TEP_MIGRATION}), ("QLC33", {TEP_MIGRATION})],
+)
 def test_sqlstate_moi_chi_dung_o_tep_s1(ma, duoc_phep):
     gap = set()
     for thu_muc in ("app", "alembic"):
@@ -255,11 +270,12 @@ def test_go_s1_bang_drop_statements_cua_migration():
 
 @pytest.mark.parametrize("ham", ["_upgrade_sql", "_downgrade_sql"])
 def test_khoa_bang_theo_thu_tu_co_dinh_sau_lock_timeout(ham):
-    """``"user"`` → lần xét → hồ sơ: cùng chiều với đường ghi của ứng dụng; bảng bị ``ALTER`` khoá ngay ở ACCESS EXCLUSIVE."""
+    """``"user"`` → lần xét → lượt → hồ sơ: cùng chiều với đường ghi của ứng dụng; bảng bị ``ALTER`` khoá ngay ở ACCESS EXCLUSIVE."""
     sql = _chuan_hoa(getattr(_mig(), ham)())
-    assert re.findall(r"LOCK TABLE (\S+) IN ([A-Z ]+) MODE", sql)[:3] == [
+    assert re.findall(r"LOCK TABLE (\S+) IN ([A-Z ]+) MODE", sql)[:4] == [
         ('"user"', "SHARE ROW EXCLUSIVE"),
         ("admission_review_session", "ACCESS EXCLUSIVE"),
+        ("admission_review_run", "SHARE ROW EXCLUSIVE"),
         ("admission_profile", "SHARE ROW EXCLUSIVE"),
     ]
     assert sql.index("set_config('lock_timeout', '10s', true)") < sql.index("LOCK TABLE")
@@ -270,6 +286,29 @@ def test_nang_cap_la_mot_cau_do():
     sql = _mig()._upgrade_sql()
     assert sql.count("DO $s1_list$") == 1 and sql.strip().endswith("$s1_list$")
     assert sql.index("LOCK TABLE") < sql.index("ALTER TABLE") < sql.index("CREATE TABLE") < sql.index("casbin_rule")
+
+
+def test_phep_dem_da_cai_phu_dung_moi_doi_tuong_migration_tao():
+    """Quên một đối tượng trong phép đếm ⇒ bản cài thiếu đúng thứ ấy vẫn được coi là "đủ" và bỏ qua."""
+    mig = _mig()
+    alter, tao = " ".join(mig.ALTER_SESSION), " ".join((*mig.CREATE_TABLES, *mig.CREATE_INDEXES))
+    can = (
+        re.findall(r"ADD COLUMN (\w+)", alter)
+        + re.findall(r"ADD CONSTRAINT (\w+)", alter)
+        + re.findall(r"CREATE TABLE (\w+)", tao)
+        + re.findall(r"CREATE (?:UNIQUE )?INDEX (\w+)", tao)
+        + list(mig.FUNCTION_SIGNATURES)
+        + re.findall(r"CREATE TRIGGER (\w+)", " ".join(mig.STATEMENTS))
+    )
+    dem = set(re.findall(r"'([^']+)'", mig.INSTALLED_COUNT)) - {"admission_review_session", "admission_review_run"}
+    assert dem == set(can) and len(can) == len(set(can)) == mig.INSTALLED_TOTAL == 18
+
+
+def test_nang_cap_chi_cai_khi_chua_co_gi_va_van_bu_casbin():
+    sql = _chuan_hoa(_mig()._upgrade_sql())
+    trong = sql[sql.index("IF n_installed = 0 THEN") : sql.index("ELSIF n_installed <> 18 THEN")]
+    assert "ALTER TABLE" in trong and "CREATE TRIGGER" in trong and "casbin_rule" not in trong
+    assert sql.index("ERRCODE = 'QLC33'") < sql.index("INSERT INTO casbin_rule")
 
 
 def test_ha_cap_dem_du_lieu_duoi_khoa_truoc_khi_go():
@@ -289,18 +328,18 @@ def test_co_ha_cap_mang_nghia_cho_phep_dung_chu_1():
 
 # ── Casbin ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 def test_casbin_template_bang_migration_chi_can_bo_allow():
-    """Template (seed dev / test) sinh ĐÚNG các dòng migration chép cứng (seed production): chỉ ``role:officer`` allow, năm route xem."""
+    """Template (seed dev / test) sinh ĐÚNG các dòng migration chép cứng (seed production): chỉ ``role:officer`` allow, sáu route xem."""
     from app.casbin_config import policy_templates as pt
 
     doi_tuong = set(pt.S1_REVIEW_VIEWER_OBJECTS)
-    assert doi_tuong == {(o, "GET") for o in NAM_ROUTE_XEM}
+    assert doi_tuong == SAU_ROUTE_XEM
     tu_template = {
         (r["subject"], r["object"], r["action"], r["eft"])
         for tid in pt.POLICY_TEMPLATES
         for r in pt.apply_template(tid, f"role:{tid}")
         if (r["object"], r["action"]) in doi_tuong
     }
-    assert tu_template == set(_mig().CASBIN_POLICIES) == {("role:officer", o, "GET", "allow") for o in NAM_ROUTE_XEM}
+    assert tu_template == set(_mig().CASBIN_POLICIES) == {("role:officer", o, a, "allow") for o, a in SAU_ROUTE_XEM}
 
 
 def test_casbin_cau_chen_cau_dem_khop_danh_sach_dong():
@@ -308,13 +347,13 @@ def test_casbin_cau_chen_cau_dem_khop_danh_sach_dong():
     chen = [re.search(r"SELECT 'p', '([^']+)', '([^']+)', '([^']+)', '([^']+)', '([^']+)', now\(\)", c) for c in mig.CASBIN_INSERTS]
     assert [r.groups()[:4] for r in chen] == list(mig.CASBIN_POLICIES)
     assert {r.group(5) for r in chen} == {mig.CASBIN_TEMPLATE_ID}
-    assert re.findall(r"'(/api/[^']+)'", mig.CASBIN_CHECK[0]) == [p[1] for p in mig.CASBIN_POLICIES]
+    assert re.findall(r"\('(/api/[^']+)', '([A-Z]+)'\)", mig.CASBIN_CHECK[0]) == [p[1:3] for p in mig.CASBIN_POLICIES]
     assert "n_casbin <> %d" % len(mig.CASBIN_POLICIES) in mig.CASBIN_CHECK[1]
     assert "template_id = '%s'" % mig.CASBIN_TEMPLATE_ID in mig.CASBIN_DELETE[0]
 
 
 def test_casbin_tro_dung_route_that_va_route_di_qua_cong_xem():
-    """Mỗi dòng khớp ĐÚNG một route GET thật; route ấy khai ``deps.require_review_viewer`` (lớp quyền thật — 404 cho người chưa gán)."""
+    """Mỗi dòng khớp ĐÚNG một route thật; route ấy khai ``deps.require_review_viewer`` (lớp quyền thật — 404 cho người chưa gán)."""
     from fastapi.routing import APIRoute
 
     from app.core import deps
@@ -325,9 +364,9 @@ def test_casbin_tro_dung_route_that_va_route_di_qua_cong_xem():
         for con in dep.dependencies:
             yield from _goi(con)
 
-    that = {r.path: r for r in fastapi_app.routes if isinstance(r, APIRoute) and "GET" in r.methods}
-    for o in sorted(NAM_ROUTE_XEM):
-        assert deps.require_review_viewer in set(_goi(that[o].dependant)), o
+    that = {(r.path, m): r for r in fastapi_app.routes if isinstance(r, APIRoute) for m in r.methods}
+    for k in sorted(SAU_ROUTE_XEM):
+        assert deps.require_review_viewer in set(_goi(that[k].dependant)), k
 
 
 def test_casbin_khong_mo_route_ghi_va_route_luot_chay_cho_vai_khac_admin():
@@ -344,5 +383,5 @@ def test_casbin_khong_mo_route_ghi_va_route_luot_chay_cho_vai_khac_admin():
     assert mo == set(pt.S1_REVIEW_VIEWER_OBJECTS) | {
         o for o in pt.GD2C_REVIEW_SECRETARY_OBJECTS if o[0].startswith(P)
     }
-    assert {a for o, a in mo if "/selections" not in o} == {"GET"}
+    assert {o for o, a in mo if "/selections" not in o and a != "GET"} == {P + "/{session_id}/members/search"}  # POST chỉ đọc
     assert not any("/runs" in o or "/floor" in o or "/old-decision" in o for o, _ in mo)

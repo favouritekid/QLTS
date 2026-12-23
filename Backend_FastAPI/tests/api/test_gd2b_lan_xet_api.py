@@ -577,8 +577,9 @@ def test_kiem_ke_dong_bang_co_du_4_route_ghi_khong_co_route_doc():
     # GĐ2-C C2 (gộp 23-11): route ghi lựa chọn của Ban thư ký cùng tiền tố — kiểm kê đóng băng của nó ở
     # ``tests/unit/test_gd2c_c2_ddl_lockin.py::test_dong_bang_co_route_ghi_va_module``. Gõ TAY: route ghi thứ sáu dưới tiền tố ⇒ đỏ.
     ghi_c2 = {("PUT", "/api/admission-config/review-sessions/{session_id}/selections/{profile_id}")}
-    # S1 (M4–M7) — đo 503 bằng request thật ở ``tests/api/test_s1_quyen_api.py``.
+    # S1 (M4–M7 + route tìm, POST chỉ đọc) — đo 503 bằng request thật ở ``tests/api/test_s1_quyen_api.py``.
     ghi_s1 = {
+        ("POST", "/api/admission-config/review-sessions/{session_id}/members/search"),
         ("POST", "/api/admission-config/review-sessions/{session_id}/members/preview"),
         ("POST", "/api/admission-config/review-sessions/{session_id}/members"),
         ("POST", "/api/admission-config/review-sessions/{session_id}/members/{member_id}/remove"),

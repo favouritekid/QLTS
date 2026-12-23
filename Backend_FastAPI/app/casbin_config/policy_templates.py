@@ -147,8 +147,8 @@ GD2C_REVIEW_SECRETARY_OBJECTS = (
     ("/api/admission-config/review-sessions/{session_id}/selections/{profile_id}", "PUT"),
 )
 
-# S1 "lần xét theo danh sách" (hợp đồng API S1 §1) — năm route XEM mở cho Ban thư ký: danh sách lần xét, một lần xét, bảng kiểm,
-# tải bảng kiểm, khung chi tiết một em. Cùng khuôn GĐ2-C C2: Cán bộ ALLOW; Quản lý / Kế toán kế thừa; Admin wildcard; lớp QUYỀN THẬT
+# S1 "lần xét theo danh sách" (hợp đồng API S1 §1, bổ sung 3 §2) — sáu route XEM mở cho Ban thư ký: danh sách lần xét, một lần xét,
+# bảng kiểm, tải bảng kiểm, khung chi tiết một em, tìm trong bảng kiểm (POST CHỈ ĐỌC — chữ tìm không lên URL). Cùng khuôn GĐ2-C C2: Cán bộ ALLOW; Quản lý / Kế toán kế thừa; Admin wildcard; lớp QUYỀN THẬT
 # là cổng ``deps.require_review_viewer`` (404 cho người chưa được gán, và chỉ cho thấy lần xét ``list``). Mọi route GHI của lần xét,
 # route lượt chạy, route dòng kết quả KHÔNG có ở đây ⇒ Casbin chặn 403 với người không phải Admin. MỘT nguồn cho template;
 # migration ``s1list20261223`` chép cứng cùng dòng, ``tests/unit/test_s1_ddl_lockin.py`` khoá hai bên bằng nhau.
@@ -158,6 +158,7 @@ S1_REVIEW_VIEWER_OBJECTS = (
     ("/api/admission-config/review-sessions/{session_id}/members", "GET"),
     ("/api/admission-config/review-sessions/{session_id}/members/export", "GET"),
     ("/api/admission-config/review-sessions/{session_id}/members/{member_id}", "GET"),
+    ("/api/admission-config/review-sessions/{session_id}/members/search", "POST"),
 )
 
 

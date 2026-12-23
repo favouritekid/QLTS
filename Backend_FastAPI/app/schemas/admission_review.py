@@ -215,7 +215,7 @@ class RunSummaryOut(BaseModel):
     #: R20 (Codex S1) — ``True`` ⇔ ``rule_version`` khác bộ luật HIỆN HÀNH của máy chủ: kết quả theo luật cũ, không ghi lựa chọn
     #: được (409 ``SELECTION_RUN_RULE_OUTDATED``) — giao diện báo "chạy kiểm hồ sơ lại".
     rule_outdated: bool = False
-    #: S1 — danh sách hoặc điểm sàn đã đổi sau lượt này; CHỈ lần xét theo danh sách, toàn năm luôn ``False``.
+    #: S1 — danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi sau lượt này; CHỈ lần xét theo danh sách, toàn năm luôn ``False``.
     input_outdated: bool
 
 

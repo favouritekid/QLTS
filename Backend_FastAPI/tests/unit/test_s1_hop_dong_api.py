@@ -1,6 +1,6 @@
 # tests/unit/test_s1_hop_dong_api.py
-"""S1 "lần xét theo danh sách" — phần hợp đồng API kiểm được KHÔNG cần CSDL (``HOP-DONG-API-S1`` §1–§5 + bổ sung 1): bảy route M1–M7
-trên bảng route THẬT của ``app.main``, cổng từng route, tên trường request / phản hồi, thứ tự khai, ghim "kiểm phản hồi trước commit",
+"""S1 "lần xét theo danh sách" — phần hợp đồng API kiểm được KHÔNG cần CSDL (``HOP-DONG-API-S1`` §1–§5 + bổ sung 1, 3): bảy route M1–M7
+và route tìm trên bảng route THẬT của ``app.main``, cổng từng route, tên trường request / phản hồi, thứ tự khai, ghim "kiểm phản hồi trước commit",
 đóng băng, 422 không lặp lại CCCD, khuôn ``inputs`` của lượt.
 
 Bảng kỳ vọng gõ TAY theo hợp đồng — đổi tên một trường ⇒ đỏ. Mỗi ca kiểm MỘT bất biến. Hành vi qua request thật:
@@ -24,7 +24,8 @@ M1, M3, M2 = ("GET", P + "/{session_id}/members"), ("GET", P + "/{session_id}/me
     "GET", P + "/{session_id}/members/{member_id}")
 M4, M5 = ("POST", P + "/{session_id}/members/preview"), ("POST", P + "/{session_id}/members")
 M6, M7 = ("POST", P + "/{session_id}/members/{member_id}/remove"), ("PUT", P + "/{session_id}/old-decision")
-CHI_DOC = (M1, M2, M3)
+TIM = ("POST", P + "/{session_id}/members/search")  # bổ sung 3 §2 — POST CHỈ ĐỌC: chữ tìm đi trong thân
+CHI_DOC = (M1, M2, M3, TIM)
 ROUTE_GHI = (M4, M5, M6, M7)  # M4 không ghi CSDL nhưng là POST ⇒ cùng cổng + cùng cần gạt đóng băng
 
 
@@ -52,9 +53,9 @@ def _truong(model) -> set:
 
 
 # ═══════════════════════════════════════════ route + cổng ═══════════════════════════════════════════
-def test_dung_bay_route_deu_tra_200():
+def test_dung_tam_route_deu_tra_200():
     bang = dict(_bang_route())
-    assert set(bang) == {M1, M2, M3, M4, M5, M6, M7} and len(_bang_route()) == 7
+    assert set(bang) == {M1, M2, M3, M4, M5, M6, M7, TIM} and len(_bang_route()) == 8
     assert {r.status_code or 200 for r in bang.values()} == {200}
 
 
@@ -102,10 +103,10 @@ def test_cong_xem_co_trong_bo_do_menu():
     assert deps.require_review_viewer in deps.NAV_GATE_EVALUATORS
 
 
-def test_bon_route_ghi_khai_dong_bang():
+def test_bon_route_ghi_va_route_tim_khai_dong_bang():
     from app.middleware.admission_freeze import ADMISSION_ROUTER_MODULES, ADMISSION_WRITE_ROUTES
 
-    assert set(ROUTE_GHI) <= set(ADMISSION_WRITE_ROUTES)
+    assert {*ROUTE_GHI, TIM} <= set(ADMISSION_WRITE_ROUTES)
     assert "app.routers.admission_review_member" in ADMISSION_ROUTER_MODULES
 
 
@@ -115,6 +116,7 @@ def test_ten_truong_than_request_va_cam_khoa_la():
 
     for model, ten in (
         (s.MemberPreviewIn, {"codes"}),
+        (s.MemberSearchIn, {"q", "result", "owner_group", "page", "page_size"}),
         (s.MembersAddIn, {"profile_ids", "version"}),
         (s.MemberRemoveIn, {"reason", "version"}),
         (s.OldDecisionPutIn, {"number", "signed_on", "expected_number", "expected_signed_on"}),
@@ -124,9 +126,21 @@ def test_ten_truong_than_request_va_cam_khoa_la():
 
 
 def test_tham_so_truy_van_cua_bang_kiem_va_tep_tai():
+    """Không route nào nhận chữ tìm trên URL (nhật ký truy cập ghi cả URL)."""
     bang = dict(_bang_route())
-    assert {p.name for p in bang[M1].dependant.query_params} == {"result", "owner_group", "q", "page", "page_size"}
-    assert {p.name for p in bang[M3].dependant.query_params} == {"result", "owner_group", "q"}
+    assert {p.name for p in bang[M1].dependant.query_params} == {"result", "owner_group", "page", "page_size"}
+    assert {p.name for p in bang[M3].dependant.query_params} == {"result", "owner_group"}
+    assert [k for k, r in bang.items() if k not in (M1, M3) and r.dependant.query_params] == []
+
+
+def test_than_route_tim_cung_mac_dinh_va_gioi_han_voi_bang_kiem():
+    from app.schemas.admission_review_member import MemberSearchIn
+
+    than = MemberSearchIn(q="an")
+    assert (than.result, than.owner_group, than.page, than.page_size) == (None, None, 1, 50)
+    for hong in ({"q": "x" * 101}, {"q": "an", "page": 0}, {"q": "an", "page_size": 201}, {"q": "an", "result": "khac"}, {}):
+        with pytest.raises(ValidationError):
+            MemberSearchIn(**hong)
 
 
 def test_co_trang_mac_dinh_50_toi_da_200():
@@ -243,7 +257,7 @@ def test_moi_route_ghi_danh_sach_tra_khuon_lan_xet():
 
 
 def test_khong_khuon_nao_mang_du_lieu_dinh_danh():
-    """Không trường nào của bảy route (vào hoặc ra) tên là CCCD / điện thoại / ngày sinh / địa chỉ. Số CCCD chỉ đi trong mảng
+    """Không trường nào của tám route (vào hoặc ra) tên là CCCD / điện thoại / ngày sinh / địa chỉ. Số CCCD chỉ đi trong mảng
     ``codes`` của M4 — tên trường ấy cố ý không nói là gì."""
     from pydantic import BaseModel
 
@@ -312,14 +326,13 @@ def test_loi_kem_dung_so_lieu():
 
 
 # ═══════════════════════════════════════════ 422 không lặp lại CCCD ═══════════════════════════════════════════
-def test_route_dan_danh_sach_giau_gia_tri_o_loi_422():
+def test_hai_route_co_the_mang_cccd_giau_gia_tri_o_loi_422():
     """Khoá khai tay phải trỏ route CÓ THẬT (đổi đường dẫn mà quên khoá ⇒ CCCD quay lại trong phản hồi lỗi)."""
     from app.middleware.exception_handlers import NO_ECHO_422_ROUTES, route_hides_422_input
 
     bang = dict(_bang_route())
-    assert NO_ECHO_422_ROUTES == {"%s %s" % M4}
-    assert route_hides_422_input(bang[M4]) is True
-    assert [k for k, r in bang.items() if k != M4 and route_hides_422_input(r)] == []
+    assert NO_ECHO_422_ROUTES == {"%s %s" % M4, "%s %s" % TIM}
+    assert {k for k, r in bang.items() if route_hides_422_input(r)} == {M4, TIM}
 
 
 # ═══════════════════════════════════════════ kiểm phản hồi TRƯỚC commit ═══════════════════════════════════════════
@@ -350,9 +363,9 @@ def test_tai_tep_ghi_vet_ben_truoc_khi_tra_tep():
     assert len(commit) == 1 and commit[0] < min(tra)
 
 
-def test_xem_truoc_va_hai_route_doc_khong_commit():
+def test_xem_truoc_va_ba_route_doc_khong_commit():
     ham = _nut_ham()
-    for ten in ("preview_review_members", "list_review_members", "get_review_member"):
+    for ten in ("preview_review_members", "list_review_members", "search_review_members", "get_review_member"):
         assert _vi_tri(ham[ten], "commit") == [], ten
 
 

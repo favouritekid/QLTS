@@ -16,10 +16,11 @@ Luật (dịch vụ là lớp kiểm trước, trả lỗi rõ; bất biến CSD
 * So ``based_on_row_hash`` với ``row_hash`` của dòng (lượt ``evaluate`` ĐÃ XONG mới nhất, hồ sơ) dưới khoá dòng lần xét — lượt
   chạy ghi kết quả cũng khoá dòng ấy ⇒ hai việc nối tiếp. Lệch ⇒ 409 ``SELECTION_STALE`` (ĐT3 T9), không ghi gì.
 * S1 — lần xét THEO DANH SÁCH: ``based_on_run_id`` (lượt người bấm đang xem) BẮT BUỘC (400 ``based_on_run_id_required``); khác lượt mới
-  nhất ⇒ 409 ``SELECTION_STALE``; danh sách / điểm sàn hiện tại khác đầu vào của lượt mới nhất ⇒ 409 ``RUN_INPUT_OUTDATED``. Cả ba
-  đứng TRƯỚC phép so mã băm: bỏ em A, thêm em B thì dòng của em X giữ nguyên mã băm nhưng thứ hạng và số chỗ đã khác — hai thứ ấy
-  không nằm trong mã băm. Lựa chọn đã ghi cũng thành cũ (``input_outdated``) khi lượt nó DỰA VÀO khác danh sách / điểm sàn hiện tại,
-  kể cả sau khi đã chạy lại. Lần xét toàn năm: ``based_on_run_id`` tuỳ chọn, không có lý do cũ này.
+  nhất ⇒ 409 ``SELECTION_STALE``; danh sách / điểm sàn / bảng chỉ tiêu hiện tại khác đầu vào của lượt mới nhất ⇒ 409
+  ``RUN_INPUT_OUTDATED``. Cả ba đứng TRƯỚC phép so mã băm: bỏ em A, thêm em B, hay giảm chỉ tiêu ngành, thì dòng của em X giữ nguyên
+  mã băm nhưng thứ hạng và số chỗ đã khác — hai thứ ấy không nằm trong mã băm. Lựa chọn đã ghi cũng thành cũ (``input_outdated``) khi
+  lượt nó DỰA VÀO khác danh sách / điểm sàn / bảng chỉ tiêu hiện tại, kể cả sau khi đã chạy lại. Lần xét toàn năm:
+  ``based_on_run_id`` tuỳ chọn, không có lý do cũ này.
 * ``supersedes_id`` gửi lên = lựa chọn hiệu lực người bấm đã thấy (``null`` = chưa có). Khác lựa chọn hiệu lực hiện tại ⇒ 409
   ``SELECTION_CHANGED`` — hai Thư ký bấm cùng hồ sơ thì người sau không đè im lặng lên người trước. [ĐX — thêm ngoài thiết kế.]
 * Lý do bắt buộc với ``exclude_this_session`` / ``defer_supplement`` (owner C6) ⇒ 400 ``selection_reason_required``.
@@ -215,8 +216,8 @@ def selection_rule_outdated(
 
 @dataclass(frozen=True)
 class SessionStaleness:
-    """S1 — căn cứ "đầu vào đã đổi" của MỘT lần xét, đọc một lần cho cả danh sách lựa chọn: danh sách + điểm sàn HIỆN TẠI và ``inputs`` của
-    các lượt mà lựa chọn dựa vào. Cả bốn đường đọc (phản hồi sau ghi, danh sách, lịch sử, phép kiểm cờ "đang ngừng") hỏi qua đây."""
+    """S1 — căn cứ "đầu vào đã đổi" của MỘT lần xét, đọc một lần cho cả danh sách lựa chọn: danh sách + điểm sàn + bảng chỉ tiêu HIỆN
+    TẠI và ``inputs`` của các lượt mà lựa chọn dựa vào. Cả bốn đường đọc (phản hồi sau ghi, danh sách, lịch sử, phép kiểm cờ "đang ngừng") hỏi qua đây."""
 
     current: SessionInputs
     run_inputs: Mapping[int, Mapping[str, Any]]
@@ -226,8 +227,8 @@ class SessionStaleness:
         return self.current.scope_kind
 
     def input_outdated(self, based_on_run_id: Optional[int]) -> bool:
-        """Lượt ``based_on_run_id`` có tính trên danh sách / điểm sàn khác bây giờ không. Toàn năm ⇒ luôn ``False``; theo danh sách mà
-        không đọc được ``inputs`` của lượt ⇒ ``True`` (fail-closed)."""
+        """Lượt ``based_on_run_id`` có tính trên danh sách / điểm sàn / bảng chỉ tiêu khác bây giờ không. Toàn năm ⇒ luôn ``False``;
+        theo danh sách mà không đọc được ``inputs`` của lượt ⇒ ``True`` (fail-closed)."""
         inputs = self.run_inputs.get(int(based_on_run_id)) if based_on_run_id is not None else None
         return rules_input_outdated(inputs or {}, self.current)
 
@@ -244,7 +245,7 @@ async def _staleness(db: AsyncSession, session: Any, run_ids: Iterable[Optional[
 #: riêng (trước: một cờ ``is_stale`` gộp cả hai ⇒ giao diện báo "kết quả hồ sơ đã đổi" cả khi chỉ luật đã đổi).
 #: ``row_changed``: dòng hiện tại (lượt ``evaluate`` xong mới nhất) không còn hồ sơ này, hoặc mã băm dòng lệch mã băm lựa chọn dựa vào.
 #: ``rule_outdated``: lượt mới nhất / lượt dựa vào tính theo bộ luật khác luật hiện hành (:func:`selection_rule_outdated`).
-#: ``input_outdated`` (S1, chỉ lần xét theo danh sách): danh sách / điểm sàn hiện tại khác lượt mà lựa chọn dựa vào
+#: ``input_outdated`` (S1, chỉ lần xét theo danh sách): danh sách / điểm sàn / bảng chỉ tiêu hiện tại khác lượt mà lựa chọn dựa vào
 #: (:meth:`SessionStaleness.input_outdated`).
 STALE_REASON_ROW_CHANGED = "row_changed"
 STALE_REASON_RULE_OUTDATED = "rule_outdated"
@@ -454,7 +455,7 @@ async def selection_history(db: AsyncSession, *, session_id: int, profile_id: in
 # ---------------------------------------------------------------------------------------------------------------------
 PROBLEM_MISSING = "missing"  # chưa có lựa chọn
 PROBLEM_NOT_RESOLVING = "not_resolving"  # có lựa chọn nhưng không phải "Vẫn giữ" / "Loại khỏi lần này"
-PROBLEM_STALE = "stale"  # lựa chọn dựa trên dòng cũ (mã băm lệch) HOẶC luật cũ (R32 / W3) HOẶC danh sách / điểm sàn cũ (S1)
+PROBLEM_STALE = "stale"  # lựa chọn dựa trên dòng cũ (mã băm lệch) HOẶC luật cũ (R32 / W3) HOẶC danh sách / điểm sàn / bảng chỉ tiêu cũ (S1)
 
 
 @dataclass(frozen=True)
@@ -521,8 +522,8 @@ async def inactive_flag_blockers(db: AsyncSession, session_id: int) -> List[Inac
 async def assert_inactive_flags_resolved(db: AsyncSession, session_id: int) -> None:
     """Chặn "Đề xuất khoá" khi còn dòng cờ "đang ngừng" chưa xử lý ⇒ 409 ``INACTIVE_FLAG_UNRESOLVED`` (id hồ sơ tăng dần).
 
-    S1: lượt mới nhất tính trên danh sách / điểm sàn khác bây giờ ⇒ 409 ``RUN_INPUT_OUTDATED`` TRƯỚC — em mới vào danh sách chưa có dòng
-    nào, nên "không còn cờ nào" không nói gì về em ấy. Toàn năm: không đổi."""
+    S1: lượt mới nhất tính trên danh sách / điểm sàn / bảng chỉ tiêu khác bây giờ ⇒ 409 ``RUN_INPUT_OUTDATED`` TRƯỚC — em mới vào danh
+    sách chưa có dòng nào, nên "không còn cờ nào" không nói gì về em ấy. Toàn năm: không đổi."""
     session = await _require_session(db, session_id)
     run_id = await repo.latest_done_evaluate_run_id(db, session_id)
     if run_id is not None and (await _staleness(db, session, [run_id])).input_outdated(run_id):

@@ -6,8 +6,9 @@ CSDL trước nâng cấp = ``create_all()`` của model HIỆN TẠI rồi gỡ
 sách, khoá bằng ``DROP_STATEMENTS`` ở ``tests/unit/test_s1_ddl_lockin.py``) ⇒ ở ``n13pkidx20261204``, mọi thứ khác y như thật.
 
 Sau nâng cấp: lược đồ (cột, ràng buộc, chỉ mục, trigger, thân hàm) của bảng danh sách VÀ bảng lần xét = CSDL dựng thẳng từ model;
-lần xét có sẵn thành ``year``; năm dòng Casbin có mặt đúng bộ. Hạ cấp fail-closed khi còn lần xét ``list``; cờ CHO PHÉP đúng chữ
-``1`` mới xoá; không còn dữ liệu S1 ⇒ hạ được, nâng lại được. Mỗi ca kiểm một bất biến.
+lần xét có sẵn thành ``year``; sáu dòng Casbin có mặt đúng bộ. Hạ cấp fail-closed khi còn lần xét ``list``; cờ CHO PHÉP đúng chữ
+``1`` mới xoá; không còn dữ liệu S1 ⇒ hạ được, nâng lại được. Câu ``DO`` đã xong mà phiên bản Alembic chưa kịp ghi ⇒ chạy lại được, dữ
+liệu còn nguyên; lược đồ dở dang ⇒ dừng, không cài thêm / gỡ bớt. Mỗi ca kiểm một bất biến.
 """
 import asyncio
 import importlib.util
@@ -26,9 +27,11 @@ TRUOC = "n13pkidx20261204"
 SAU = "s1list20261223"
 CO = "S1_LIST_DOWNGRADE_DROP_DATA_ENABLED"
 BANG = "admission_review_session_member"
-#: Bảng danh sách là bảng MỚI; bảng lần xét được thêm ba cột + ba CHECK + một trigger ⇒ so cả hai.
-HAI_BANG = [BANG, "admission_review_session"]
-HAM = ["admission_review_session_member_guard", "admission_review_session_scope_guard"]
+#: Bảng danh sách là bảng MỚI; bảng lần xét được thêm ba cột + ba CHECK + một trigger; bảng lượt được thêm một trigger ⇒ so cả ba.
+BA_BANG = [BANG, "admission_review_session", "admission_review_run"]
+HAM = [
+    "admission_review_run_scope_guard", "admission_review_session_member_guard", "admission_review_session_scope_guard",
+]
 BA_COT = {"scope_kind", "old_decision_number", "old_decision_date"}
 NAM = 2026
 
@@ -63,20 +66,20 @@ async def _luoc_do(k):
     cot = await k.fetch(
         "SELECT table_name, column_name, data_type, character_maximum_length, is_nullable, column_default "
         "FROM information_schema.columns WHERE table_schema = 'public' AND table_name = ANY($1) ORDER BY 1, 2",
-        HAI_BANG,
+        BA_BANG,
     )
     rb = await k.fetch(
         "SELECT conrelid::regclass::text, conname, pg_get_constraintdef(oid) FROM pg_constraint "
         "WHERE conrelid::regclass::text = ANY($1) ORDER BY 1, 2",
-        HAI_BANG,
+        BA_BANG,
     )
     cm = await k.fetch(
-        "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public' AND tablename = ANY($1) ORDER BY 1", HAI_BANG
+        "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public' AND tablename = ANY($1) ORDER BY 1", BA_BANG
     )
     tg = await k.fetch(
         "SELECT tgname, pg_get_triggerdef(oid) FROM pg_trigger WHERE tgrelid::regclass::text = ANY($1) AND NOT tgisinternal "
         "ORDER BY 1",
-        HAI_BANG,
+        BA_BANG,
     )
     ham = await k.fetch("SELECT proname, prosrc FROM pg_proc WHERE proname = ANY($1) ORDER BY 1", HAM)
     return {
@@ -168,7 +171,7 @@ async def _nang(ten):
 
 
 async def test_nang_cap_luoc_do_khop_model(csdl_truoc_s1):
-    """Phép khoá "migration = model" trên lược đồ THẬT của cả hai bảng."""
+    """Phép khoá "migration = model" trên lược đồ THẬT của cả ba bảng."""
     ten = csdl_truoc_s1
     k = await asyncpg.connect(_url(ten, "postgresql"))
     try:
@@ -188,23 +191,23 @@ async def test_nang_cap_luoc_do_khop_model(csdl_truoc_s1):
         that = await _luoc_do(k)
         for phan in mau:
             assert that[phan] == mau[phan], phan
-        assert BA_COT <= {c[1] for c in mau["cột"]} and len(mau["thân hàm"]) == 2, "tiền đề: CSDL mẫu có phần S1"
+        assert BA_COT <= {c[1] for c in mau["cột"]} and len(mau["thân hàm"]) == 3, "tiền đề: CSDL mẫu có phần S1"
     finally:
         await k.close()
 
 
-async def test_nang_cap_ghi_dung_nam_dong_casbin(csdl_truoc_s1):
+async def test_nang_cap_ghi_dung_sau_dong_casbin(csdl_truoc_s1):
     await _nang(csdl_truoc_s1)
     k = await asyncpg.connect(_url(csdl_truoc_s1, "postgresql"))
     try:
-        assert len(_mig().CASBIN_POLICIES) == 5
+        assert len(_mig().CASBIN_POLICIES) == 6
         assert await _casbin(k) == set(_mig().CASBIN_POLICIES)
     finally:
         await k.close()
 
 
 async def test_nang_cap_khong_chen_trung_dong_casbin_da_co_tren_may(csdl_truoc_s1):
-    """Máy đã có sẵn một trong năm dòng (ứng dụng mới khởi động trước, tự nạp template) ⇒ nâng cấp vẫn chạy, không thành dòng đôi."""
+    """Máy đã có sẵn một trong sáu dòng (ứng dụng mới khởi động trước, tự nạp template) ⇒ nâng cấp vẫn chạy, không thành dòng đôi."""
     k = await asyncpg.connect(_url(csdl_truoc_s1, "postgresql"))
     try:
         sub, obj, act, eft = _mig().CASBIN_POLICIES[0]
@@ -250,6 +253,105 @@ async def test_trigger_song_sau_nang_cap(csdl_truoc_s1):
         with pytest.raises(asyncpg.PostgresError) as e:
             await k.execute("UPDATE admission_review_session SET scope_kind = 'list' WHERE id = $1", sid)
         assert e.value.sqlstate == "QLC30"
+    finally:
+        await k.close()
+
+
+CHEN_LUOT_KIEU_CU = (
+    "INSERT INTO admission_review_run (session_id, kind, status, rule_version, requested_by_user_id, started_at, inputs) "
+    "VALUES ($1, 'evaluate', 'running', 'gd2b-2', $2, now(), '{\"academic_year\": 2026, \"floors\": []}') RETURNING id"
+)
+
+
+async def test_anh_cu_tren_luoc_do_moi_khong_ghi_duoc_luot_len_lan_xet_theo_danh_sach(csdl_truoc_s1):
+    """Đường lùi khi đã có lần xét ``list``: ảnh ứng dụng trước S1 chạy trên lược đồ mới. Lượt nó ghi không có ``scope_kind`` (máy xét ấy
+    đọc cả năm) ⇒ CSDL từ chối ở lần xét ``list``, vẫn nhận ở lần xét toàn năm."""
+    k = await asyncpg.connect(_url(csdl_truoc_s1, "postgresql"))
+    try:
+        u, dot = await _nen(k)
+        await _nang(csdl_truoc_s1)
+        nam, ds = await _lan_xet_cu(k, u, dot, 1), await _lan_xet_danh_sach(k, u, dot, 2)
+        assert await k.fetchval(CHEN_LUOT_KIEU_CU, nam, u)
+        with pytest.raises(asyncpg.PostgresError) as e:
+            await k.execute(CHEN_LUOT_KIEU_CU, ds, u)
+        assert e.value.sqlstate == "QLC30"
+    finally:
+        await k.close()
+
+
+# ── câu DO đã xong, phiên bản chưa kịp ghi ────────────────────────────────────────────────────────────────────────────
+async def _dat_phien_ban(k, v):
+    """Đúng trạng thái còn lại khi tiến trình chết giữa câu ``DO`` và câu ghi phiên bản (hai giao dịch khác nhau)."""
+    assert await k.execute("UPDATE alembic_version SET version_num = $1", v) == "UPDATE 1"
+
+
+async def test_chay_lai_nang_cap_khi_da_cai_ma_chua_ghi_phien_ban(csdl_truoc_s1):
+    ten = csdl_truoc_s1
+    await _nang(ten)
+    k = await asyncpg.connect(_url(ten, "postgresql"))
+    try:
+        u, dot = await _nen(k)
+        sid = await _lan_xet_danh_sach(k, u, dot, 1)
+        truoc = await _luoc_do(k)
+        await _dat_phien_ban(k, TRUOC)
+        await _nang(ten)
+        assert await _phien_ban(k) == SAU and await _luoc_do(k) == truoc
+        assert await k.fetchval("SELECT scope_kind FROM admission_review_session WHERE id = $1", sid) == "list"
+    finally:
+        await k.close()
+
+
+async def test_chay_lai_nang_cap_van_bu_dong_casbin_thieu(csdl_truoc_s1):
+    ten = csdl_truoc_s1
+    await _nang(ten)
+    k = await asyncpg.connect(_url(ten, "postgresql"))
+    try:
+        await k.execute("DELETE FROM casbin_rule WHERE v1 = $1 AND v2 = $2", *_mig().CASBIN_POLICIES[-1][1:3])
+        await _dat_phien_ban(k, TRUOC)
+        await _nang(ten)
+        assert await _casbin(k) == set(_mig().CASBIN_POLICIES)
+    finally:
+        await k.close()
+
+
+@pytest.mark.parametrize(
+    "lam_hong",
+    [
+        "DROP TRIGGER trg_admission_review_run_scope_guard ON admission_review_run",
+        "DROP INDEX uq_admission_review_session_member_active",
+        "ALTER TABLE admission_review_session DROP CONSTRAINT ck_admission_review_session_scope_kind",
+    ],
+    ids=["thieu_mot_trigger", "thieu_mot_chi_muc", "thieu_mot_check"],
+)
+@pytest.mark.parametrize("huong", ["upgrade", "downgrade"])
+async def test_luoc_do_do_dang_thi_dung_khong_doi_gi(csdl_truoc_s1, lam_hong, huong):
+    """Thiếu ĐÚNG một đối tượng (17 / 18): phép kiểm chỉ hỏi "đã có bảng chưa" sẽ coi là đủ."""
+    ten = csdl_truoc_s1
+    await _nang(ten)
+    k = await asyncpg.connect(_url(ten, "postgresql"))
+    try:
+        await k.execute(lam_hong)
+        dau, dich = (TRUOC, SAU) if huong == "upgrade" else (SAU, TRUOC)
+        await _dat_phien_ban(k, dau)
+        truoc = await _luoc_do(k)
+        rc, out = await _alembic(ten, huong, dich)
+        assert rc != 0 and "S1ListHalfInstalled" in out, out[-3000:]
+        assert await _phien_ban(k) == dau and await _luoc_do(k) == truoc
+    finally:
+        await k.close()
+
+
+async def test_chay_lai_ha_cap_khi_da_go_ma_chua_ghi_phien_ban(csdl_truoc_s1):
+    ten = csdl_truoc_s1
+    await _nang(ten)
+    k = await asyncpg.connect(_url(ten, "postgresql"))
+    try:
+        rc, out = await _alembic(ten, "downgrade", TRUOC)
+        assert rc == 0, out[-3000:]
+        await _dat_phien_ban(k, SAU)
+        rc, out = await _alembic(ten, "downgrade", TRUOC)
+        assert rc == 0, out[-3000:]
+        assert await _phien_ban(k) == TRUOC and await _ba_cot(k) == set()
     finally:
         await k.close()
 

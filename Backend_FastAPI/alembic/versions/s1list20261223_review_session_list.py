@@ -1,35 +1,44 @@
-"""S1 "lần xét theo danh sách" — phạm vi lần xét, Quyết định cũ (chỉ ghi nhớ), bảng danh sách hồ sơ + trigger, năm dòng Casbin.
+"""S1 "lần xét theo danh sách" — phạm vi lần xét, Quyết định cũ (chỉ ghi nhớ), bảng danh sách hồ sơ + trigger, sáu dòng Casbin.
 
 Revision ID: s1list20261223
 Revises: n13pkidx20261204
 Create Date: 2026-12-23
 
-Nguồn: thiết kế "nối bước sơ tuyển và xét tuyển" bản 4 §5.1, §5.2, §5.6, §5.8; hợp đồng API S1 §1. CHỈ THÊM: mọi lần xét đang có
+Nguồn: thiết kế "nối bước sơ tuyển và xét tuyển" bản 4 §5.1, §5.2, §5.6, §5.8; hợp đồng API S1 §1 + bổ sung 3. CHỈ THÊM: mọi lần xét đang có
 thành ``scope_kind = 'year'`` (giá trị mặc định của cột) và chạy đúng như trước; không đổi dữ liệu nào khác.
 
 MỘT câu ``DO`` làm TẤT CẢ (``env.py`` chạy ``AUTOCOMMIT`` ⇒ chỉ một câu mới là một giao dịch): hỏng ở bất kỳ bước nào ⇒ không còn
-gì dở dang, phiên bản Alembic chưa đổi, chạy lại được. Trong câu ấy:
+gì dở dang, phiên bản Alembic chưa đổi, chạy lại được. Câu ``DO`` XONG mà tiến trình chết trước khi Alembic kịp ghi phiên bản (câu ghi
+ấy là một giao dịch KHÁC) ⇒ lược đồ đã cài đủ còn phiên bản vẫn cũ: lần chạy lại đếm các đối tượng của S1
+(:data:`INSTALLED_COUNT`) — chưa có gì ⇒ cài; đủ :data:`INSTALLED_TOTAL` ⇒ bỏ qua phần cài, vẫn bù và đếm dòng Casbin; có một phần ⇒
+``RAISE`` (SQLSTATE :data:`SQLSTATE_HALF_INSTALLED`), không đoán, không vá. Trong câu ấy:
 
 0. ``lock_timeout`` 10 s rồi ``LOCK TABLE`` theo THỨ TỰ CỐ ĐỊNH (:data:`LOCKS`): ``"user"`` (SHARE ROW EXCLUSIVE — đúng khoá mà
    ``ADD FOREIGN KEY`` cần) → ``admission_review_session`` (ACCESS EXCLUSIVE — ``ALTER TABLE ... ADD COLUMN`` cần; lấy NGAY từ đầu để
-   khỏi nâng khoá giữa chừng) → ``admission_profile`` (SHARE ROW EXCLUSIVE). Cùng chiều với đường ghi của ứng dụng: lần xét trước,
-   hồ sơ sau. Quá 10 s ⇒ câu ``DO`` rollback trọn, báo ``UpgradeLockTimeout``.
+   khỏi nâng khoá giữa chừng) → ``admission_review_run`` (SHARE ROW EXCLUSIVE — ``CREATE TRIGGER`` cần) → ``admission_profile`` (SHARE
+   ROW EXCLUSIVE). Cùng chiều với đường ghi của ứng dụng: lần xét trước, lượt và hồ sơ sau. Quá 10 s ⇒ câu ``DO`` rollback trọn, báo ``UpgradeLockTimeout``.
 1. ba cột + ba CHECK của ``admission_review_session`` (thêm cột có mặc định hằng: PostgreSQL chỉ sửa catalog, không viết lại bảng);
 2. bảng ``admission_review_session_member`` + chỉ mục — chép NGUYÊN câu ``CREATE`` theo model
    ``app/models/admission_review_member.py`` (``tests/integration/test_s1_migration.py`` so lược đồ sau nâng cấp với CSDL dựng thẳng
    từ model);
 3. hàm + trigger — chép NGUYÊN từ ``app/models/admission_review_member_ddl.py`` (``tests/unit/test_s1_ddl_lockin.py`` so từng câu sau
    khi chuẩn hoá khoảng trắng). Hàm gọi ``admission_review_assert_session_draft`` của ``gd2b20261121``;
-4. năm dòng Casbin cho cổng xem của Ban thư ký (:data:`CASBIN_POLICIES` — khoá bằng ``policy_templates.S1_REVIEW_VIEWER_OBJECTS``):
+4. sáu dòng Casbin cho cổng xem của Ban thư ký (:data:`CASBIN_POLICIES` — khoá bằng ``policy_templates.S1_REVIEW_VIEWER_OBJECTS``):
    chèn ``WHERE NOT EXISTS`` rồi đếm; lệch ⇒ ``RAISE`` (SQLSTATE :data:`SQLSTATE_CASBIN_COUNT`) ⇒ rollback.
 
 ``downgrade``: FAIL-CLOSED — đã có lần xét ``list`` hoặc dòng danh sách ⇒ DỪNG, không gỡ gì (SQLSTATE
 :data:`SQLSTATE_DOWNGRADE_DATA_PRESENT`), trừ khi đặt ``S1_LIST_DOWNGRADE_DROP_DATA_ENABLED=1`` (cờ CHO PHÉP, mặc định tắt, đúng chữ
 ``1``). Có cờ mà còn lần xét ``list`` thì lần xét ấy ở lại bảng như một lần xét toàn năm (không xoá được — trigger GĐ2-B): đường
-đúng khi đã có dữ liệu thật là lùi ẢNH ứng dụng và GIỮ lược đồ.
+đúng khi đã có dữ liệu thật là lùi ẢNH ứng dụng và GIỮ lược đồ. Hạ cấp cũng đếm đối tượng trước như nâng cấp (đã gỡ hết mà phiên bản
+chưa kịp ghi ⇒ chạy lại được; dở dang ⇒ dừng).
 
 Lùi production khi CHƯA có lần xét ``list``: hạ Alembic về ``n13pkidx20261204`` bằng ảnh MỚI trước, rồi mới lùi ảnh (ảnh cũ chạy
 ``alembic upgrade head`` lúc khởi động, gặp revision lạ ⇒ không khởi động).
+
+Lùi production khi ĐÃ có lần xét ``list``: giữ lược đồ, lùi ảnh với ``RUN_MIGRATIONS_ON_STARTUP=false`` (cùng lý do revision lạ). Ảnh cũ
+không biết ``scope_kind``: lệnh chạy kiểm trên lần xét ``list`` bị trigger ``trg_admission_review_run_scope_guard`` chặn (nếu không, nó đọc
+cả năm); ghi lựa chọn trên lượt ``list`` bị 409 vì nhãn luật khác; hai route xem lần xét ở ảnh cũ vẫn đòi Admin ngay trong mã nên các
+dòng Casbin ở lại không mở thêm quyền. Danh sách, Quyết định cũ và kết quả còn nguyên để dùng tiếp khi lên lại bản mới.
 """
 
 import os
@@ -50,12 +59,15 @@ _SQLSTATE_LOCK_TIMEOUT = "55P03"
 SQLSTATE_CASBIN_COUNT = "QLC31"
 #: SQLSTATE của điểm dừng hạ cấp.
 SQLSTATE_DOWNGRADE_DATA_PRESENT = "QLC32"
+#: SQLSTATE: CSDL có MỘT PHẦN đối tượng của S1 — không phải kết quả của migration này ⇒ dừng để người vận hành xem.
+SQLSTATE_HALF_INSTALLED = "QLC33"
 DOWNGRADE_FLAG = "S1_LIST_DOWNGRADE_DROP_DATA_ENABLED"
 
 #: Bảng CÓ SẴN bị sửa / được khoá ngoại trỏ tới — ĐÚNG thứ tự khoá (cả nâng lẫn hạ cấp).
 LOCKS = (
     ('"user"', "SHARE ROW EXCLUSIVE"),
     ("admission_review_session", "ACCESS EXCLUSIVE"),
+    ("admission_review_run", "SHARE ROW EXCLUSIVE"),
     ("admission_profile", "SHARE ROW EXCLUSIVE"),
 )
 NEW_TABLE = "admission_review_session_member"
@@ -167,6 +179,24 @@ END;
 $$ LANGUAGE plpgsql
 """
 
+SQL_FN_RUN_SCOPE_GUARD = """
+CREATE OR REPLACE FUNCTION admission_review_run_scope_guard()
+RETURNS TRIGGER AS $$
+DECLARE
+    v_scope text;
+BEGIN
+    SELECT s.scope_kind INTO v_scope
+      FROM admission_review_session s
+     WHERE s.id = NEW.session_id;
+    IF v_scope IS NOT NULL AND coalesce(NEW.inputs ->> 'scope_kind', 'year') <> v_scope THEN
+        RAISE EXCEPTION 'admission_review_run khac pham vi voi lan xet'
+            USING ERRCODE = 'QLC30';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql
+"""
+
 SQL_TRIGGERS = (
     """
 CREATE TRIGGER trg_admission_review_session_member_guard
@@ -178,19 +208,54 @@ CREATE TRIGGER trg_admission_review_session_scope_guard
 BEFORE UPDATE ON admission_review_session
 FOR EACH ROW EXECUTE FUNCTION admission_review_session_scope_guard()
 """,
+    """
+CREATE TRIGGER trg_admission_review_run_scope_guard
+BEFORE INSERT ON admission_review_run
+FOR EACH ROW EXECUTE FUNCTION admission_review_run_scope_guard()
+""",
 )
 
-STATEMENTS = (SQL_FN_MEMBER_GUARD, SQL_FN_SESSION_SCOPE_GUARD, *SQL_TRIGGERS)
+STATEMENTS = (SQL_FN_MEMBER_GUARD, SQL_FN_SESSION_SCOPE_GUARD, SQL_FN_RUN_SCOPE_GUARD, *SQL_TRIGGERS)
 FUNCTION_SIGNATURES = (
     "admission_review_session_member_guard()",
     "admission_review_session_scope_guard()",
+    "admission_review_run_scope_guard()",
 )
+
+#: Đếm đối tượng của S1 đang có trong CSDL: 3 cột + 3 CHECK của bảng lần xét, bảng danh sách + 5 chỉ mục, 3 hàm, 3 trigger.
+INSTALLED_COUNT = """SELECT
+        (SELECT count(*) FROM information_schema.columns c
+          WHERE c.table_schema = current_schema() AND c.table_name = 'admission_review_session'
+            AND c.column_name IN ('scope_kind', 'old_decision_number', 'old_decision_date'))
+      + (SELECT count(*) FROM pg_constraint k
+          WHERE k.conrelid = to_regclass('admission_review_session')
+            AND k.conname IN ('ck_admission_review_session_scope_kind', 'ck_admission_review_session_old_decision_pair',
+                              'ck_admission_review_session_old_decision_scope'))
+      + (SELECT count(*) FROM pg_class r
+          WHERE r.oid IN (to_regclass('admission_review_session_member'),
+                          to_regclass('uq_admission_review_session_member_active'),
+                          to_regclass('ix_admission_review_session_member_session'),
+                          to_regclass('ix_admission_review_session_member_profile'),
+                          to_regclass('ix_admission_review_session_member_added_by_user_id'),
+                          to_regclass('ix_admission_review_session_member_removed_by_user_id')))
+      + (SELECT count(*) FROM pg_proc p
+          WHERE p.oid IN (to_regprocedure('admission_review_session_member_guard()'),
+                          to_regprocedure('admission_review_session_scope_guard()'),
+                          to_regprocedure('admission_review_run_scope_guard()')))
+      + (SELECT count(*) FROM pg_trigger t
+          WHERE NOT t.tgisinternal
+            AND ((t.tgname = 'trg_admission_review_session_member_guard'
+                  AND t.tgrelid = to_regclass('admission_review_session_member'))
+              OR (t.tgname = 'trg_admission_review_session_scope_guard' AND t.tgrelid = to_regclass('admission_review_session'))
+              OR (t.tgname = 'trg_admission_review_run_scope_guard' AND t.tgrelid = to_regclass('admission_review_run'))))
+      INTO n_installed"""
+INSTALLED_TOTAL = 18
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 4. Casbin — chép CỨNG (migration không phụ thuộc mã ứng dụng đang đổi). Cán bộ ALLOW; Quản lý / Kế toán kế thừa cán bộ; Admin
 #    wildcard. Lớp chặn thật là cổng ``require_review_viewer`` (404 cho người chưa gán quyền Ban thư ký).
 #    Câu chèn viết LITERAL từng dòng (không ghép chuỗi) để ``tests/unit/test_casbin_migration_con_cua_mau.py`` ĐỌC được bằng máy;
-#    trong ``NOT EXISTS`` / câu đếm, tên vai viết ``concat`` để chỉ có ĐÚNG năm chỗ ghi quyền mang chữ vai.
+#    trong ``NOT EXISTS`` / câu đếm, tên vai viết ``concat`` để chỉ có ĐÚNG sáu chỗ ghi quyền mang chữ vai.
 # ---------------------------------------------------------------------------------------------------------------------
 CASBIN_POLICIES = (
     ("role:officer", "/api/admission-config/review-sessions", "GET", "allow"),
@@ -198,6 +263,7 @@ CASBIN_POLICIES = (
     ("role:officer", "/api/admission-config/review-sessions/{session_id}/members", "GET", "allow"),
     ("role:officer", "/api/admission-config/review-sessions/{session_id}/members/export", "GET", "allow"),
     ("role:officer", "/api/admission-config/review-sessions/{session_id}/members/{member_id}", "GET", "allow"),
+    ("role:officer", "/api/admission-config/review-sessions/{session_id}/members/search", "POST", "allow"),
 )
 CASBIN_TEMPLATE_ID = "_s1list20261223_review_list"
 CASBIN_INSERTS = (
@@ -231,19 +297,26 @@ CASBIN_INSERTS = (
         SELECT 1 FROM casbin_rule c
          WHERE c.ptype = 'p' AND c.v0 = concat('role', ':officer') AND c.v1 = '/api/admission-config/review-sessions/{session_id}/members/{member_id}' AND c.v2 = 'GET' AND c.v3 = 'allow'
      )""",
+    """INSERT INTO casbin_rule (ptype, v0, v1, v2, v3, template_id, applied_at)
+    SELECT 'p', 'role:officer', '/api/admission-config/review-sessions/{session_id}/members/search', 'POST', 'allow', '_s1list20261223_review_list', now()
+     WHERE NOT EXISTS (
+        SELECT 1 FROM casbin_rule c
+         WHERE c.ptype = 'p' AND c.v0 = concat('role', ':officer') AND c.v1 = '/api/admission-config/review-sessions/{session_id}/members/search' AND c.v2 = 'POST' AND c.v3 = 'allow'
+     )""",
 )
 CASBIN_CHECK = (
-    """SELECT count(DISTINCT c.v1) INTO n_casbin
+    """SELECT count(DISTINCT (c.v1, c.v2)) INTO n_casbin
       FROM casbin_rule c
-     WHERE c.ptype = 'p' AND c.v0 = concat('role', ':officer') AND c.v2 = 'GET' AND c.v3 = 'allow'
-       AND c.v1 IN (
-            '/api/admission-config/review-sessions',
-            '/api/admission-config/review-sessions/{session_id}',
-            '/api/admission-config/review-sessions/{session_id}/members',
-            '/api/admission-config/review-sessions/{session_id}/members/export',
-            '/api/admission-config/review-sessions/{session_id}/members/{member_id}'
+     WHERE c.ptype = 'p' AND c.v0 = concat('role', ':officer') AND c.v3 = 'allow'
+       AND (c.v1, c.v2) IN (
+            ('/api/admission-config/review-sessions', 'GET'),
+            ('/api/admission-config/review-sessions/{session_id}', 'GET'),
+            ('/api/admission-config/review-sessions/{session_id}/members', 'GET'),
+            ('/api/admission-config/review-sessions/{session_id}/members/export', 'GET'),
+            ('/api/admission-config/review-sessions/{session_id}/members/{member_id}', 'GET'),
+            ('/api/admission-config/review-sessions/{session_id}/members/search', 'POST')
        )""",
-    """IF n_casbin <> 5 THEN
+    """IF n_casbin <> 6 THEN
         RAISE EXCEPTION 's1list20261223: dem dong casbin lech' USING ERRCODE = 'QLC31';
     END IF""",
 )
@@ -259,6 +332,10 @@ class UpgradeLockTimeout(RuntimeError):
 
 class S1ListDataPresent(RuntimeError):
     """downgrade gặp lần xét theo danh sách / dòng danh sách mà cờ cho phép chưa bật — không gỡ gì."""
+
+
+class S1ListHalfInstalled(RuntimeError):
+    """CSDL có một phần đối tượng của S1 (không đủ, cũng không trống) — không cài thêm, không gỡ bớt."""
 
 
 def _sqlstate(e: DBAPIError) -> str:
@@ -284,15 +361,25 @@ def _lock_statements() -> Sequence[str]:
 
 
 def _upgrade_sql() -> str:
-    body = _join(
-        _lock_statements(), ALTER_SESSION, CREATE_TABLES, CREATE_INDEXES, STATEMENTS, CASBIN_INSERTS, CASBIN_CHECK
-    )
+    before = _join(_lock_statements(), (INSTALLED_COUNT,))
+    install = _join(ALTER_SESSION, CREATE_TABLES, CREATE_INDEXES, STATEMENTS)
+    casbin = _join(CASBIN_INSERTS, CASBIN_CHECK)
     return f"""
 DO $s1_list$
 DECLARE
+    n_installed bigint;
     n_casbin bigint;
 BEGIN
-    {body};
+    {before};
+    IF n_installed = 0 THEN
+    {install};
+    ELSIF n_installed <> {INSTALLED_TOTAL} THEN
+        RAISE EXCEPTION 's1list20261223: do dang, co % doi tuong - dung, khong cai them', n_installed
+            USING ERRCODE = '{SQLSTATE_HALF_INSTALLED}';
+    ELSE
+        RAISE NOTICE 's1list20261223: luoc do da cai du tu lan truoc, bo qua phan cai';
+    END IF;
+    {casbin};
     RAISE NOTICE 's1list20261223: lan xet theo danh sach da cai';
 END
 $s1_list$
@@ -307,6 +394,14 @@ def _raise_lock_timeout(e: DBAPIError, direction: str) -> None:
         ) from None
 
 
+def _raise_half_installed(e: DBAPIError, direction: str) -> None:
+    if _sqlstate(e) == SQLSTATE_HALF_INSTALLED:
+        raise S1ListHalfInstalled(
+            "%s s1list20261223 dừng: CSDL chỉ có MỘT PHẦN đối tượng của S1 (cần đủ %d hoặc không có gì). Không đổi gì — đối chiếu lược đồ "
+            "bằng tay trước khi chạy lại." % (direction, INSTALLED_TOTAL)
+        ) from None
+
+
 def upgrade() -> None:
     bind = op.get_bind()
     try:
@@ -314,6 +409,7 @@ def upgrade() -> None:
         bind.exec_driver_sql(_upgrade_sql())
     except DBAPIError as e:
         _raise_lock_timeout(e, "Nâng cấp")
+        _raise_half_installed(e, "Nâng cấp")
         raise
 
 
@@ -323,6 +419,8 @@ DROP_STATEMENTS = (
     "DROP FUNCTION admission_review_session_member_guard()",
     "DROP TRIGGER trg_admission_review_session_scope_guard ON admission_review_session",
     "DROP FUNCTION admission_review_session_scope_guard()",
+    "DROP TRIGGER trg_admission_review_run_scope_guard ON admission_review_run",
+    "DROP FUNCTION admission_review_run_scope_guard()",
     "ALTER TABLE admission_review_session DROP CONSTRAINT ck_admission_review_session_old_decision_scope",
     "ALTER TABLE admission_review_session DROP CONSTRAINT ck_admission_review_session_old_decision_pair",
     "ALTER TABLE admission_review_session DROP CONSTRAINT ck_admission_review_session_scope_kind",
@@ -333,23 +431,33 @@ DROP_STATEMENTS = (
 
 
 def _downgrade_sql() -> str:
-    locks = _join(_lock_statements())
-    drops = _join(DROP_STATEMENTS, CASBIN_DELETE)
+    before = _join(_lock_statements(), (INSTALLED_COUNT,))
+    drops = _join(DROP_STATEMENTS)
+    casbin = _join(CASBIN_DELETE)
     return f"""
 DO $s1_list_down$
 DECLARE
+    n_installed bigint;
     n_sessions bigint;
     n_members bigint;
 BEGIN
-    {locks};
-    LOCK TABLE {NEW_TABLE} IN ACCESS EXCLUSIVE MODE;
-    SELECT count(*) INTO n_sessions FROM admission_review_session WHERE scope_kind <> 'year';
-    SELECT count(*) INTO n_members FROM {NEW_TABLE};
-    IF n_sessions + n_members > 0 AND current_setting('s1_list.allow_drop_data', true) IS DISTINCT FROM '1' THEN
-        RAISE EXCEPTION 's1list20261223 downgrade: con % lan xet theo danh sach, % dong danh sach - dung, khong go gi',
-            n_sessions, n_members USING ERRCODE = '{SQLSTATE_DOWNGRADE_DATA_PRESENT}';
-    END IF;
+    {before};
+    IF n_installed = {INSTALLED_TOTAL} THEN
+        LOCK TABLE {NEW_TABLE} IN ACCESS EXCLUSIVE MODE;
+        SELECT count(*) INTO n_sessions FROM admission_review_session WHERE scope_kind <> 'year';
+        SELECT count(*) INTO n_members FROM {NEW_TABLE};
+        IF n_sessions + n_members > 0 AND current_setting('s1_list.allow_drop_data', true) IS DISTINCT FROM '1' THEN
+            RAISE EXCEPTION 's1list20261223 downgrade: con % lan xet theo danh sach, % dong danh sach - dung, khong go gi',
+                n_sessions, n_members USING ERRCODE = '{SQLSTATE_DOWNGRADE_DATA_PRESENT}';
+        END IF;
     {drops};
+    ELSIF n_installed <> 0 THEN
+        RAISE EXCEPTION 's1list20261223 downgrade: do dang, co % doi tuong - dung, khong go gi', n_installed
+            USING ERRCODE = '{SQLSTATE_HALF_INSTALLED}';
+    ELSE
+        RAISE NOTICE 's1list20261223 downgrade: luoc do da go tu lan truoc, bo qua phan go';
+    END IF;
+    {casbin};
 END
 $s1_list_down$
 """
@@ -364,6 +472,7 @@ def downgrade() -> None:
         bind.exec_driver_sql(_downgrade_sql())
     except DBAPIError as e:
         _raise_lock_timeout(e, "Hạ cấp")
+        _raise_half_installed(e, "Hạ cấp")
         if _sqlstate(e) == SQLSTATE_DOWNGRADE_DATA_PRESENT:
             raise S1ListDataPresent(
                 "Hạ cấp s1list20261223 dừng: đã có lần xét theo danh sách. Không gỡ gì. Lùi ảnh ứng dụng và giữ lược đồ, hoặc đặt "

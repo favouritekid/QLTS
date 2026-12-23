@@ -1,17 +1,18 @@
 # app/routers/admission_review_member.py
-"""API S1 "lần xét theo danh sách" — M1–M7 (hợp đồng API S1 §4): bảng kiểm, chi tiết một em, tải XLSX, xem trước danh sách dán, thêm,
-bỏ, sửa Quyết định cũ. Router MỎNG: quyền ở ``deps``, luật ở ``admission_review_member_service``, router commit.
+"""API S1 "lần xét theo danh sách" — M1–M7 (hợp đồng API S1 §4) và route tìm (bổ sung 3 §2): bảng kiểm, tìm trong bảng kiểm, chi tiết
+một em, tải XLSX, xem trước danh sách dán, thêm, bỏ, sửa Quyết định cũ. Router MỎNG: quyền ở ``deps``, luật ở
+``admission_review_member_service``, router commit.
 
 Dưới tiền tố ``/api/admission-config`` — tiền tố ĐÃ nằm trong ``FROZEN_PREFIXES`` (``app/middleware/admission_freeze.py``) và khối đóng
-băng của nginx ⇒ cần gạt đóng băng tuyển sinh chặn M4–M7 (503). Module khai trong ``ADMISSION_ROUTER_MODULES``, bốn route POST / PUT
-trong ``ADMISSION_WRITE_ROUTES``.
+băng của nginx ⇒ cần gạt đóng băng tuyển sinh chặn M4–M7 và route tìm (503; bảng kiểm không tìm vẫn đọc được). Module khai trong
+``ADMISSION_ROUTER_MODULES``, năm route POST / PUT trong ``ADMISSION_WRITE_ROUTES``.
 
-Quyền: ba route GET mở cho Ban thư ký — Casbin cán bộ allow (``policy_templates.S1_REVIEW_VIEWER_OBJECTS``) +
+Quyền: ba route GET và route tìm mở cho Ban thư ký — Casbin cán bộ allow (``policy_templates.S1_REVIEW_VIEWER_OBJECTS``) +
 ``deps.require_review_viewer`` (chỉ thấy lần xét theo danh sách; không đạt ⇒ 404). Bốn route còn lại CHỈ Admin: Casbin không có dòng
 cho vai khác (admin wildcard) + ``deps.require_review_admin``.
 
-Số CCCD chỉ đi trong thân M4: không lên URL, không vào log / vết / câu lỗi; lỗi 422 của route ấy không lặp lại giá trị gửi lên
-(``exception_handlers.NO_ECHO_422_ROUTES``).
+Số CCCD chỉ đi trong thân M4: không lên URL, không vào log / vết / câu lỗi. Chữ của ô tìm có thể là số CCCD dán nhầm ⇒ đi trong thân
+của route tìm, không có ở M1 / M3. Lỗi 422 của hai route ấy không lặp lại giá trị gửi lên (``exception_handlers.NO_ECHO_422_ROUTES``).
 
 Thứ tự khai: ``/members/export`` TRƯỚC ``/members/{member_id}`` (FastAPI khớp route khai trước).
 """
@@ -28,7 +29,6 @@ from ..schemas.admission_review import SessionOut
 from ..schemas.admission_review_member import (
     MEMBER_PAGE_SIZE_DEFAULT,
     MEMBER_PAGE_SIZE_MAX,
-    MEMBER_QUERY_MAX_LENGTH,
     MemberDetailOut,
     MemberPageOut,
     MemberPreviewIn,
@@ -36,6 +36,7 @@ from ..schemas.admission_review_member import (
     MemberRemoveIn,
     MemberResultFilter,
     MembersAddIn,
+    MemberSearchIn,
     OldDecisionPutIn,
     OwnerGroup,
 )
@@ -54,7 +55,7 @@ router = APIRouter(prefix=ROUTER_PREFIX, tags=["Lần xét tuyển S1 — xét t
 @router.get(
     MEMBERS_PATH,
     response_model=MemberPageOut,
-    summary="M1 — bảng kiểm theo danh sách: kết quả từng em, còn thiếu gì, ai xử lý (lọc, tìm, phân trang)",
+    summary="M1 — bảng kiểm theo danh sách: kết quả từng em, còn thiếu gì, ai xử lý (lọc, phân trang)",
 )
 @limiter.limit(RateLimits.DATA_READ)
 async def list_review_members(
@@ -63,7 +64,6 @@ async def list_review_members(
     session_id: int = Path(..., ge=1, le=INT4_MAX),
     result: Optional[MemberResultFilter] = Query(None, description="Một kết quả, hoặc nhóm gộp 'cần xử lý'"),
     owner_group: Optional[OwnerGroup] = Query(None, description="Em có mục của nhóm xử lý này"),
-    q: Optional[str] = Query(None, max_length=MEMBER_QUERY_MAX_LENGTH, description="Tìm theo họ tên hoặc mã hồ sơ"),
     page: int = Query(1, ge=1, le=INT4_MAX),
     page_size: int = Query(MEMBER_PAGE_SIZE_DEFAULT, ge=1, le=MEMBER_PAGE_SIZE_MAX),
     current_user: models.User = deps.CasbinAuth,
@@ -77,9 +77,39 @@ async def list_review_members(
         can_manage=viewer.can_manage,
         result=result,
         owner_group=owner_group,
-        q=q,
+        q=None,
         page=page,
         page_size=page_size,
+    )
+    response.headers["Cache-Control"] = NO_STORE
+    return out
+
+
+@router.post(
+    MEMBERS_PATH + "/search",
+    response_model=MemberPageOut,
+    summary="Tìm trong bảng kiểm theo họ tên hoặc mã hồ sơ (CHỈ ĐỌC; chữ tìm đi trong thân, cùng phản hồi với M1)",
+)
+@limiter.limit(RateLimits.DATA_READ)
+async def search_review_members(
+    request: Request,
+    response: Response,
+    payload: MemberSearchIn,
+    session_id: int = Path(..., ge=1, le=INT4_MAX),
+    current_user: models.User = deps.CasbinAuth,
+    viewer: deps.ReviewViewScope = Depends(deps.require_review_viewer),
+    db: AsyncSession = Depends(database.get_db),
+):
+    out = await member_service.list_members(
+        db,
+        session_id,
+        scope_kinds=viewer.scope_kinds,
+        can_manage=viewer.can_manage,
+        result=payload.result,
+        owner_group=payload.owner_group,
+        q=payload.q,
+        page=payload.page,
+        page_size=payload.page_size,
     )
     response.headers["Cache-Control"] = NO_STORE
     return out
@@ -89,7 +119,7 @@ async def list_review_members(
     MEMBERS_PATH + "/export",
     response_class=Response,
     responses={200: {"content": {XLSX_MEDIA_TYPE: {}}, "description": "Tệp XLSX"}},
-    summary="M3 — tải bảng kiểm (XLSX) theo bộ lọc; ghi vết người tải",
+    summary="M3 — tải bảng kiểm (XLSX) theo kết quả và nhóm xử lý; ghi vết người tải",
 )
 @limiter.limit(RateLimits.DATA_EXPORT)
 async def export_review_members(
@@ -97,7 +127,6 @@ async def export_review_members(
     session_id: int = Path(..., ge=1, le=INT4_MAX),
     result: Optional[MemberResultFilter] = Query(None),
     owner_group: Optional[OwnerGroup] = Query(None),
-    q: Optional[str] = Query(None, max_length=MEMBER_QUERY_MAX_LENGTH),
     current_user: models.User = deps.CasbinAuth,
     viewer: deps.ReviewViewScope = Depends(deps.require_review_viewer),
     db: AsyncSession = Depends(database.get_db),
@@ -108,7 +137,6 @@ async def export_review_members(
         scope_kinds=viewer.scope_kinds,
         result=result,
         owner_group=owner_group,
-        q=q,
         actor_user_id=current_user.id,
     )
     await db.commit()  # vết "ai tải" phải bền TRƯỚC khi tệp rời máy chủ

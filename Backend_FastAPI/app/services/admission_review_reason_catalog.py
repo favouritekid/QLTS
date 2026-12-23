@@ -288,6 +288,18 @@ WARNINGS: Tuple[ReasonEntry, ...] = (
 )
 WARNING_BY_FLAG: Mapping[str, ReasonEntry] = {e.code: e for e in WARNINGS}
 
+#: Mục mà việc phải làm là NỘP / TẢI giấy lên hồ sơ. Hồ sơ đang ở trạng thái không nhận giấy (``admission_document_policy.
+#: APPLICANT_DOC_MUTATION_STATES``) thì bước "tải lên" không làm được ⇒ nơi hiện đổi sang một trong hai cách dưới (bổ sung 3 §4).
+PAPER_SUBMISSION_CODES = frozenset({"mandatory_document_missing", "residence_proof_missing"})
+#: Đang chờ rút: việc rút phải được quyết trước.
+PAPER_BLOCKED_BY_WITHDRAWAL = (
+    GROUP_SCHOOL_DECISION, "Hồ sơ đang chờ rút nên chưa nhận thêm giấy. Quyết việc rút trước, rồi mới bổ sung giấy.",
+)
+#: Trạng thái khoá giấy khác (đang xét, đã phê duyệt…).
+PAPER_BLOCKED_BY_STATUS = (
+    GROUP_ADMIN, "Hồ sơ đang ở bước không nhận thêm giấy. Đưa hồ sơ về bước bổ sung trước, rồi nhắc em nộp giấy.",
+)
+
 _REASONS: Tuple[ReasonEntry, ...] = (*_STATUS_FEE_DOCUMENT, *_CHOICE_SCORE_CONFIG, *_PER_CHOICE, _ALL_CHOICES_FAILED)
 REASON_BY_CODE: Mapping[str, ReasonEntry] = {e.code: e for e in _REASONS}
 _ORDER: Dict[str, int] = {e.code: i for i, e in enumerate(_REASONS)}

@@ -185,9 +185,10 @@ SAU_NHOM = (
 
 
 # ── dựng dữ kiện ──────────────────────────────────────────────────────────────────────────────────────────────────────
-def _dong(tab="ineligible", codes=(), flags=(), per_choice=(), gaps=None):
+def _dong(tab="ineligible", codes=(), flags=(), per_choice=(), gaps=None, trang_thai="submitted"):
     return SimpleNamespace(
-        tab=tab, reason_codes=list(codes), flags=list(flags), per_choice=list(per_choice), document_gaps=gaps
+        tab=tab, reason_codes=list(codes), flags=list(flags), per_choice=list(per_choice), document_gaps=gaps,
+        profile_status=trang_thai,
     )
 
 
@@ -417,6 +418,62 @@ def test_ho_ten_trong_thi_tra_chuoi_rong():
     assert _muc(None, em=_em(ten=None))["full_name"] == ""
 
 
+# ── thiếu giấy khi hồ sơ không nhận giấy (bổ sung 3 §4) ──
+CHO_RUT = ("school_decision", "Hồ sơ đang chờ rút nên chưa nhận thêm giấy. Quyết việc rút trước, rồi mới bổ sung giấy.")
+KHOA_GIAY = ("admin", "Hồ sơ đang ở bước không nhận thêm giấy. Đưa hồ sơ về bước bổ sung trước, rồi nhắc em nộp giấy.")
+
+
+def _thieu_giay(trang_thai):
+    """(nhóm, bước tiếp theo) của mục "Thiếu giấy bắt buộc" và của cảnh báo "Thiếu giấy xác nhận cư trú"."""
+    muc = _muc(_dong(codes=["mandatory_document_missing"], flags=["residence_proof_missing"],
+                     gaps={"missing": ["cccd"], "not_verified": []}, trang_thai=trang_thai))
+    return [(m["owner_group"], m["next_step"]) for m in (*muc["issues"], *muc["warnings"])]
+
+
+@pytest.mark.parametrize("trang_thai", ["draft", "submitted", "rejected", "resubmitted", "revision_requested"])
+def test_thieu_giay_o_trang_thai_nhan_giay_thi_giao_can_bo_ho_so(trang_thai):
+    assert _thieu_giay(trang_thai) == [
+        ("profile_officer", "Nhắc em nộp, hoặc nộp lại giấy bị từ chối, rồi tải lên hồ sơ."),
+        ("profile_officer", "Nhắc em nộp giấy xác nhận cư trú."),
+    ]
+
+
+def test_thieu_giay_khi_dang_cho_rut_thi_quyet_viec_rut_truoc():
+    """Codex S6: trạng thái chờ rút khoá cả tải giấy lẫn ghi nhận bản giấy ⇒ không bảo Cán bộ hồ sơ "tải lên"."""
+    assert _thieu_giay("withdrawal_pending") == [CHO_RUT, CHO_RUT]
+
+
+@pytest.mark.parametrize("trang_thai", ["reviewing", "approved"])
+def test_thieu_giay_o_trang_thai_khoa_giay_khac_thi_giao_admin(trang_thai):
+    assert _thieu_giay(trang_thai) == [KHOA_GIAY, KHOA_GIAY]
+
+
+def test_nhan_giay_hay_khong_hoi_dung_luat_cua_nut_tai_giay():
+    """Mọi trạng thái hồ sơ: bước "tải lên" chỉ hiện khi luật của nút tải giấy cho tải."""
+    from app.services.admission_document_policy import APPLICANT_DOC_MUTATION_STATES
+    from app.services.admission_state_machine import ALLOWED_TRANSITIONS
+
+    moi = {str(getattr(s, "value", s)) for s in ALLOWED_TRANSITIONS}
+    assert len(moi) >= 14 and APPLICANT_DOC_MUTATION_STATES <= moi  # tiền đề: đọc được danh mục trạng thái
+    assert {t for t in moi if _thieu_giay(t)[0][0] == "profile_officer"} == set(APPLICANT_DOC_MUTATION_STATES)
+
+
+def test_cho_rut_chi_doi_muc_nop_giay_muc_khac_giu_nguyen():
+    """Giấy CHỜ DUYỆT vẫn duyệt được khi chờ rút; mục học phí không đổi."""
+    muc = _muc(_dong(codes=["mandatory_document_not_verified", "withdrawal_fee_short"],
+                     gaps={"missing": [], "not_verified": ["cccd"]}, trang_thai="withdrawal_pending"))
+    assert [(m["code"], m["owner_group"]) for m in muc["issues"]] == [
+        ("withdrawal_fee_short", "accountant"), ("mandatory_document_not_verified", "document_reviewer"),
+    ]
+
+
+def test_cho_rut_thieu_giay_tren_dong_that_cua_may_xet():
+    """Khoá tên cột trạng thái mà bảng kiểm đọc với dòng máy xét GHI."""
+    (dong,) = _dong_that(B._chay(B._ho_so(1, status="withdrawal_pending", docs={}), run=B._run(scope_kind="list")))
+    muc = next(m for m in _muc(dong)["issues"] if m["code"] == "mandatory_document_missing")
+    assert (muc["owner_group"], muc["next_step"]) == CHO_RUT
+
+
 # ── "Không đạt" (hợp đồng §6.3) ──
 BON_CA = {
     "duoi_san": ((_nv(1, "below_floor", "below_floor"), _nv(2, "below_floor", "below_floor")), "Mọi nguyện vọng dưới điểm sàn"),
@@ -593,8 +650,8 @@ def test_xlsx_ho_ten_mo_dau_dau_bang_khong_thanh_cong_thuc(ten):
 
 
 def test_xlsx_chu_o_phan_dau_cung_khong_thanh_cong_thuc():
-    """Chữ người dùng gõ còn nằm ở phần đầu tệp (ô tìm, số Quyết định cũ)."""
-    ws = _doc_lai([("Bộ lọc", "=1+1")], [])
+    """Chữ người dùng gõ còn nằm ở phần đầu tệp (số Quyết định cũ)."""
+    ws = _doc_lai([("Quyết định cũ", "=1+1")], [])
     assert (ws.cell(1, 3).value, ws.cell(1, 3).data_type) == ("=1+1", "s")
 
 
@@ -611,7 +668,16 @@ def test_ten_tep_va_chu_phan_dau():
     assert X.old_decision_text({"number": "12/QĐ", "signed_on": date(2026, 9, 5)}) == "Số 12/QĐ, ngày ký 05/09/2026"
     # 17:30 UTC = 00:30 hôm sau giờ Việt Nam.
     assert X.checked_at_text(8, datetime(2026, 9, 5, 17, 30, tzinfo=timezone.utc)) == "00:30 ngày 06/09/2026 (lượt #8)"
-    assert X.filter_text(result=None, owner_group=None, q=None) == "Toàn bộ danh sách"
-    assert X.filter_text(result="action_needed", owner_group="accountant", q="an") == (
-        "Kết quả: Cần xử lý; Ai xử lý: Kế toán; Tìm: an"
-    )
+    assert X.filter_text(result=None, owner_group=None) == "Toàn bộ danh sách"
+    assert X.filter_text(result="action_needed", owner_group="accountant") == "Kết quả: Cần xử lý; Ai xử lý: Kế toán"
+
+
+def test_ham_dung_tep_khong_co_cho_nhan_chu_tim():
+    """Codex S7: số CCCD dán nhầm ở ô tìm từng nằm trong đầu tệp. Bất biến ở CHỮ KÝ: đường tải tệp không nhận chữ tìm vào bất cứ đâu."""
+    from app.services import admission_review_member_export as X
+    from app.services import admission_review_member_service as dv
+
+    assert "q" not in inspect.signature(X.filter_text).parameters
+    assert set(inspect.signature(dv.export_members).parameters) == {
+        "db", "session_id", "scope_kinds", "result", "owner_group", "actor_user_id",
+    }

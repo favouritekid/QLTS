@@ -6,6 +6,7 @@ hữu: trigger ``app/models/admission_review_member_ddl.py`` + CHECK / chỉ m�
 Mỗi ca kiểm MỘT bất biến; lỗi so bằng (SQLSTATE, tên ràng buộc) — không đọc chữ thông báo. Ca "bị chặn" có ca đối chứng ở đầu tệp:
 cùng câu ghi, dữ liệu hợp lệ ⇒ chạy được. Dữ liệu GIẢ, một giao dịch, lùi khi ra (fixture ``c``).
 """
+import json
 from datetime import date
 
 import pytest
@@ -245,3 +246,37 @@ async def test_lan_xet_toan_nam_khong_mang_quyet_dinh_cu(c):
 async def test_pham_vi_la_bi_chan(c):
     await _danh_sach(c)
     assert await _loi(c, CHEN_LAN_XET_DU, **_ts_lan_xet(c, k="month")) == ("23514", "ck_admission_review_session_scope_kind")
+
+
+# ── trigger phạm vi của lượt ──────────────────────────────────────────────────────────────────────────────────────────
+CHEN_LUOT = (
+    "INSERT INTO admission_review_run (session_id, kind, status, rule_version, requested_by_user_id, started_at, inputs) "
+    "VALUES (:s, 'evaluate', 'running', 'gd2c-list-1', :u, now(), CAST(:i AS jsonb)) RETURNING id"
+)
+
+
+def _ts_luot(c, sid, **pham_vi):
+    return dict(s=sid, u=c.info["d"]["nguoi"], i=json.dumps({"academic_year": NAM, "floors": [], **pham_vi}))
+
+
+async def test_doi_chung_luot_dung_pham_vi_chen_duoc(c):
+    nam, ds = await _lan_xet(c, so=1), await _danh_sach(c, so=2)
+    assert await _loi(c, CHEN_LUOT, **_ts_luot(c, nam)) is None
+    assert await _loi(c, CHEN_LUOT, **_ts_luot(c, ds, scope_kind="list")) is None
+
+
+@pytest.mark.parametrize("pham_vi", [{}, {"scope_kind": "year"}, {"scope_kind": None}], ids=["khong_co_khoa", "year", "null"])
+async def test_luot_toan_nam_len_lan_xet_theo_danh_sach_bi_chan(c, pham_vi):
+    """``khong_co_khoa`` là đúng thứ máy xét trước S1 ghi khi lùi ảnh ứng dụng mà giữ lược đồ."""
+    sid = await _danh_sach(c)
+    assert (await _loi(c, CHEN_LUOT, **_ts_luot(c, sid, **pham_vi)))[0] == QLC30
+
+
+async def test_luot_theo_danh_sach_len_lan_xet_toan_nam_bi_chan(c):
+    sid = await _lan_xet(c)
+    assert (await _loi(c, CHEN_LUOT, **_ts_luot(c, sid, scope_kind="list")))[0] == QLC30
+
+
+async def test_luot_cua_lan_xet_khong_co_van_bao_loi_khoa_ngoai(c):
+    """Trigger không giành lỗi của khoá ngoại (23503)."""
+    assert (await _loi(c, CHEN_LUOT, **_ts_luot(c, 2_147_480_000)))[0] == "23503"

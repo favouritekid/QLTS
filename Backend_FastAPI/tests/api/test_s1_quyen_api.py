@@ -4,8 +4,10 @@
 
 * Ban thư ký (Cán bộ / Quản lý được gán): xem + tải, CHỈ lần xét theo danh sách, không route ghi nào, không lượt chạy.
 * Chưa gán / vai khác: route xem 404 cùng thân cổng (Cộng tác viên: 403 của Casbin).
+* Route tìm (POST CHỈ ĐỌC) theo đúng quyền của route xem; đóng băng thì 503 như mọi POST dưới tiền tố này.
 * Đóng băng tuyển sinh: bốn route ghi mới 503; route xem vẫn 200.
-* Số CCCD chỉ có trong thân yêu cầu xem trước: không vào phản hồi (kể cả 422), log, vết, câu lỗi CSDL.
+* Số CCCD chỉ có trong thân yêu cầu xem trước, hoặc trong thân route tìm khi người dùng dán nhầm: không vào phản hồi (kể cả 422), log,
+  vết, câu lỗi CSDL.
 
 ``dn`` đổi danh tính trên client chung (xoá cookie) ⇒ sau khi đăng nhập người khác, muốn quay lại Admin phải ``dn`` lại Admin. Dữ liệu
 GIẢ. Mỗi ca một bất biến.
@@ -163,6 +165,39 @@ async def test_chua_dang_nhap_401(client, nen):
         assert (await client.request(m, duong, json=than)).status_code == 401, (m, duong)
 
 
+# ═══════════════════════════════════════════ route tìm ═══════════════════════════════════════════
+def _tim(client, h, sid, q="ho gia"):
+    return client.post(f"{P}/{sid}/members/search", headers=h, json={"q": q})
+
+
+@pytest.mark.parametrize("vai", ["officer", "manager"])
+async def test_thu_ky_tim_duoc_o_lan_xet_theo_danh_sach(client, admin_user_in_db, nen, vai):
+    """Đi qua Casbin THẬT: route tìm là POST ⇒ cần dòng quyền riêng, không ăn theo dòng GET của bảng kiểm."""
+    h = await dn(client, await _thu_ky(client, admin_user_in_db, nen, vai))
+    r = await _tim(client, h, nen["ds"])
+    assert r.status_code == 200 and [x["profile_id"] for x in r.json()["items"]] == [nen["em"]], r.text
+    assert r.headers.get("cache-control") == "no-store"
+
+
+async def test_thu_ky_tim_o_lan_xet_toan_nam_thi_404(client, admin_user_in_db, nen):
+    h = await dn(client, await _thu_ky(client, admin_user_in_db, nen, "officer"))
+    r = await _tim(client, h, nen["nam"])
+    assert r.status_code == 404 and r.json()["reason_code"] == "review_session_not_found", r.text
+
+
+@pytest.mark.parametrize("vai, ma", [("officer", 404), ("manager", 404), ("accountant", 404), ("collaborator", 403)])
+async def test_nguoi_ngoai_khong_tim_duoc(client, nen, vai, ma):
+    h = await dn(client, await tao_nguoi("s1_tim_" + vai, vai, nen["u1"]))
+    assert (await _tim(client, h, nen["ds"])).status_code == ma
+
+
+async def test_dong_bang_thi_tim_503_bang_kiem_van_doc_duoc(client, admin_user_in_db, nen, monkeypatch):
+    h = await dn(client, admin_user_in_db)
+    monkeypatch.setattr(settings, "ADMISSION_FROZEN", True)
+    assert (await _tim(client, h, nen["ds"])).status_code == 503
+    assert (await client.get(f"{P}/{nen['ds']}/members", headers=h)).status_code == 200
+
+
 # ═══════════════════════════════════════════ đóng băng ═══════════════════════════════════════════
 async def test_dong_bang_bon_route_ghi_503_khong_ghi(client, admin_user_in_db, nen, monkeypatch):
     h = await dn(client, admin_user_in_db)
@@ -251,6 +286,30 @@ async def test_log_va_vet_cua_xem_truoc_roi_them_khong_co_cccd(client, admin_use
     vet = (await sql("SELECT CAST(t AS text) FROM entity_audit_log t")).scalars().all()
     assert vet
     _khong_lo("\n".join(vet))
+
+
+@pytest.mark.parametrize(
+    "than",
+    [{"q": ma_gia(44_001), "page": 0}, {"q": [ma_gia(44_001)]}, {"q": ma_gia(44_001) * 9}, {"q": "an", ma_gia(44_001): 1}],
+    ids=["trang_sai", "khong_phai_chu", "qua_dai", "khoa_la"],
+)
+async def test_loi_422_cua_route_tim_khong_lap_lai_chu_da_go(client, admin_user_in_db, nen, than):
+    h = await dn(client, admin_user_in_db)
+    r = await client.post(f"{P}/{nen['ds']}/members/search", headers=h, json=than)
+    assert r.status_code == 422, r.text
+    assert ma_gia(44_001) not in r.text
+
+
+async def test_dan_nham_cccd_vao_o_tim_thi_khong_thay_ai_va_khong_de_lai_so(client, admin_user_in_db, nen, caplog):
+    """Dán đúng số CCCD của một em CÓ trong danh sách: không tìm theo số ấy, phản hồi / log / vết không mang số ấy."""
+    h = await dn(client, admin_user_in_db)
+    so = ma_gia(44_001)
+    with structlog.testing.capture_logs() as dong_log, caplog.at_level(logging.DEBUG):
+        r = await _tim(client, h, nen["ds"], so)
+    assert (r.status_code, r.json()["total"], r.json()["items"]) == (200, 0, []), r.text
+    assert so not in r.text and so not in str(r.request.url)
+    assert so not in json.dumps(dong_log, ensure_ascii=False, default=str) + caplog.text
+    assert so not in "\n".join((await sql("SELECT CAST(t AS text) FROM entity_audit_log t")).scalars().all())
 
 
 async def _doi_chieu_hong(db, codes_by_line, academic_year):

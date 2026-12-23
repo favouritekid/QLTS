@@ -74,15 +74,17 @@ GO_EMAIL_FOLD = ("DROP INDEX uq_user_email_ascii_fold",)
 #: revision này (có hai chỉ mục, như production và CSDL dựng từ chuỗi migration) do fixture của
 #: ``tests/integration/test_n13_chi_muc_trung_khoa_chinh_migration.py`` TẠO lại.
 GO_N13_PKIDX = ()
-#: S1 "lần xét theo danh sách" (``s1list20261223``, nối SAU ``n13pkidx20261204``): bảng danh sách + hai trigger + ba cột của
+#: S1 "lần xét theo danh sách" (``s1list20261223``, nối SAU ``n13pkidx20261204``): bảng danh sách + ba trigger + ba cột của
 #: ``admission_review_session``. Chữ gõ tay, khoá bằng ``DROP_STATEMENTS`` của migration ở ``tests/unit/test_s1_ddl_lockin.py``.
-#: ``tests/integration/test_s1_migration.py`` dùng ĐÚNG danh sách này. Năm dòng Casbin KHÔNG gỡ (``create_all()`` không chèn).
+#: ``tests/integration/test_s1_migration.py`` dùng ĐÚNG danh sách này. Sáu dòng Casbin KHÔNG gỡ (``create_all()`` không chèn).
 GO_S1 = (
     "DROP TRIGGER trg_admission_review_session_member_guard ON admission_review_session_member",
     "DROP TABLE admission_review_session_member",
     "DROP FUNCTION admission_review_session_member_guard()",
     "DROP TRIGGER trg_admission_review_session_scope_guard ON admission_review_session",
     "DROP FUNCTION admission_review_session_scope_guard()",
+    "DROP TRIGGER trg_admission_review_run_scope_guard ON admission_review_run",
+    "DROP FUNCTION admission_review_run_scope_guard()",
     "ALTER TABLE admission_review_session DROP CONSTRAINT ck_admission_review_session_old_decision_scope",
     "ALTER TABLE admission_review_session DROP CONSTRAINT ck_admission_review_session_old_decision_pair",
     "ALTER TABLE admission_review_session DROP CONSTRAINT ck_admission_review_session_scope_kind",

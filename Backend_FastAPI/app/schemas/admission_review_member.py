@@ -50,6 +50,19 @@ class MemberPreviewIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class MemberSearchIn(BaseModel):
+    """Route tìm (bổ sung 3 §2) — bộ lọc của M1 + ``q`` (họ tên hoặc mã hồ sơ). Chữ tìm đi trong THÂN để số CCCD dán nhầm không lên URL
+    và nhật ký truy cập; lỗi 422 của route này cũng không lặp lại giá trị gửi lên."""
+
+    q: str = Field(..., max_length=MEMBER_QUERY_MAX_LENGTH)
+    result: Optional[MemberResultFilter] = None
+    owner_group: Optional[OwnerGroup] = None
+    page: int = Field(1, ge=1, le=INT4_MAX)
+    page_size: int = Field(MEMBER_PAGE_SIZE_DEFAULT, ge=1, le=MEMBER_PAGE_SIZE_MAX)
+
+    model_config = ConfigDict(extra="forbid")
+
+
 class MembersAddIn(BaseModel):
     """M5 — thêm theo id đã xem trước; ``version`` = ``session_version`` của M4."""
 

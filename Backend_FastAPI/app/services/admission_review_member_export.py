@@ -51,15 +51,14 @@ def checked_at_text(run_id: int, finished_at: datetime) -> str:
     return "%02d:%02d ngày %s (lượt #%d)" % (local.hour, local.minute, _date_text(local), int(run_id))
 
 
-def filter_text(*, result: Optional[str], owner_group: Optional[str], q: Optional[str]) -> str:
+def filter_text(*, result: Optional[str], owner_group: Optional[str]) -> str:
+    """Chữ "Bộ lọc" ở đầu tệp — chỉ nhãn cố định của hệ thống. Không nhận chữ người dùng gõ ở ô tìm (có thể là số CCCD dán nhầm)."""
     parts: List[str] = []
     if result is not None:
         label = catalog.ACTION_NEEDED_LABEL if result == catalog.RESULT_ACTION_NEEDED else catalog.RESULT_LABELS[result]
         parts.append("Kết quả: %s" % label)
     if owner_group is not None:
         parts.append("Ai xử lý: %s" % catalog.OWNER_GROUP_LABELS[owner_group])
-    if q:
-        parts.append("Tìm: %s" % q)
     return "; ".join(parts) or NO_FILTER
 
 

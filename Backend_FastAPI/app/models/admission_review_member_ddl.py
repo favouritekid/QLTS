@@ -1,8 +1,8 @@
 # app/models/admission_review_member_ddl.py
-"""S1 "lần xét theo danh sách" — trigger giữ bất biến của danh sách thành viên và của phạm vi lần xét. Tầng chủ sở hữu = trigger
-CSDL: bắt mọi đường ghi, kể cả SQL tay. Dịch vụ chỉ kiểm trước để trả lỗi nghiệp vụ rõ (lớp phụ).
+"""S1 "lần xét theo danh sách" — trigger giữ bất biến của danh sách thành viên, của phạm vi lần xét và của phạm vi lượt kiểm. Tầng chủ
+sở hữu = trigger CSDL: bắt mọi đường ghi, kể cả SQL tay. Dịch vụ chỉ kiểm trước để trả lỗi nghiệp vụ rõ (lớp phụ).
 
-Hai trigger, hai hàm RIÊNG (không sửa bốn trigger của GĐ2-B — chữ của chúng khoá với migration ``gd2b20261121``):
+Ba trigger, ba hàm RIÊNG (không sửa bốn trigger của GĐ2-B — chữ của chúng khoá với migration ``gd2b20261121``):
 
 * ``admission_review_session_member`` — ``BEFORE INSERT OR UPDATE OR DELETE``:
 
@@ -16,6 +16,11 @@ Hai trigger, hai hàm RIÊNG (không sửa bốn trigger của GĐ2-B — chữ 
 * ``admission_review_session`` — ``BEFORE UPDATE``: ``scope_kind`` không bao giờ đổi. Trigger riêng, tên
   ``trg_admission_review_session_scope_guard`` (PostgreSQL chạy các trigger cùng thời điểm theo thứ tự tên ⇒ sau
   ``trg_admission_review_session_guard`` của GĐ2-B: lần xét đã huỷ vẫn báo ``QLC02`` như trước).
+
+* ``admission_review_run`` — ``BEFORE INSERT``: phạm vi ghi trong ``inputs`` của lượt phải bằng phạm vi của lần xét; ``inputs`` không có
+  ``scope_kind`` = lượt toàn năm (khuôn trước S1). Vì sao cần: lùi ẢNH ứng dụng về bản trước S1 mà GIỮ lược đồ là đường lùi đúng khi đã
+  có lần xét ``list``, nhưng máy xét của bản ấy không biết ``scope_kind`` ⇒ chạy kiểm trên lần xét ``list`` sẽ đọc CẢ NĂM. Trigger chặn
+  đúng lượt đó (500, không ghi gì); lượt toàn năm của bản cũ vẫn chạy như thường.
 
 SQLSTATE riêng (5 ký tự, lớp tự đặt; ``QLC01``–``QLC04``, ``QLC10``–``QLC12``, ``QLC20``–``QLC24`` đã dùng):
 
@@ -89,6 +94,24 @@ END;
 $$ LANGUAGE plpgsql
 """
 
+SQL_FN_RUN_SCOPE_GUARD = """
+CREATE OR REPLACE FUNCTION admission_review_run_scope_guard()
+RETURNS TRIGGER AS $$
+DECLARE
+    v_scope text;
+BEGIN
+    SELECT s.scope_kind INTO v_scope
+      FROM admission_review_session s
+     WHERE s.id = NEW.session_id;
+    IF v_scope IS NOT NULL AND coalesce(NEW.inputs ->> 'scope_kind', 'year') <> v_scope THEN
+        RAISE EXCEPTION 'admission_review_run khac pham vi voi lan xet'
+            USING ERRCODE = 'QLC30';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql
+"""
+
 SQL_TRIGGERS = (
     """
 CREATE TRIGGER trg_admission_review_session_member_guard
@@ -100,15 +123,21 @@ CREATE TRIGGER trg_admission_review_session_scope_guard
 BEFORE UPDATE ON admission_review_session
 FOR EACH ROW EXECUTE FUNCTION admission_review_session_scope_guard()
 """,
+    """
+CREATE TRIGGER trg_admission_review_run_scope_guard
+BEFORE INSERT ON admission_review_run
+FOR EACH ROW EXECUTE FUNCTION admission_review_run_scope_guard()
+""",
 )
 
 #: NGUYÊN VĂN migration ``s1list20261223``. Thứ tự: hàm trước trigger.
-STATEMENTS = (SQL_FN_MEMBER_GUARD, SQL_FN_SESSION_SCOPE_GUARD, *SQL_TRIGGERS)
+STATEMENTS = (SQL_FN_MEMBER_GUARD, SQL_FN_SESSION_SCOPE_GUARD, SQL_FN_RUN_SCOPE_GUARD, *SQL_TRIGGERS)
 
 #: Tên hàm (kèm chữ ký) — hạ cấp gỡ đúng danh sách này; test so với các câu ``CREATE FUNCTION`` ở trên.
 FUNCTION_SIGNATURES = (
     "admission_review_session_member_guard()",
     "admission_review_session_scope_guard()",
+    "admission_review_run_scope_guard()",
 )
 
 

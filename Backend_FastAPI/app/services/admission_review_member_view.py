@@ -7,6 +7,7 @@ FastAPI. Câu chữ lấy từ ``admission_review_reason_catalog``.
 """
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
@@ -17,6 +18,7 @@ from app.models.admission_review import (
     REVIEW_TAB_NOT_PASSED,
 )
 from app.services import admission_review_reason_catalog as catalog
+from app.services.admission_document_policy import APPLICANT_DOC_MUTATION_STATES
 from app.services.admission_review_rules import (
     ALL_CHOICES_FAILED,
     CHOICE_BELOW_FLOOR,
@@ -26,6 +28,7 @@ from app.services.admission_review_rules import (
     MANDATORY_DOCUMENT_NOT_VERIFIED,
     PROFILE_WITHDRAWN,
     QUOTA_CLOSED,
+    WITHDRAWAL_PENDING_STATUS,
 )
 from app.services.council_document_render_service import strip_accents
 
@@ -101,6 +104,20 @@ def _issue(entry: catalog.ReasonEntry, *, text: Optional[str] = None, detail: Op
     }
 
 
+def _actionable(entry: catalog.ReasonEntry, profile_status: str) -> catalog.ReasonEntry:
+    """Mục "nộp / tải giấy" của hồ sơ đang ở trạng thái KHÔNG nhận giấy ⇒ đổi nhóm xử lý và bước tiếp theo sang việc phải làm trước (gỡ
+    trạng thái ấy). Trạng thái = lúc chạy kiểm (``profile_status`` của dòng), cùng thời điểm với mọi mục khác. "Có nhận giấy không" hỏi
+    ĐÚNG danh sách mà nút tải giấy dùng."""
+    if entry.code not in catalog.PAPER_SUBMISSION_CODES or profile_status in APPLICANT_DOC_MUTATION_STATES:
+        return entry
+    owner_group, next_step = (
+        catalog.PAPER_BLOCKED_BY_WITHDRAWAL
+        if profile_status == WITHDRAWAL_PENDING_STATUS
+        else catalog.PAPER_BLOCKED_BY_STATUS
+    )
+    return dataclasses.replace(entry, owner_group=owner_group, next_step=next_step)
+
+
 def document_codes(rows: Iterable[Any]) -> List[str]:
     """Mã loại giấy cần tên của mọi dòng (nơi gọi đọc tên MỘT câu)."""
     out = set()
@@ -163,7 +180,7 @@ def _issues(row: Any, result: str, document_names: Mapping[str, str]) -> List[Di
         codes -= {ALL_CHOICES_FAILED, QUOTA_CLOSED}
     for code in sorted(codes, key=catalog.reason_order):
         detail = _document_detail(row, code, document_names) if code in _DOCUMENT_GAP_KEYS else None
-        out.append(_issue(catalog.reason_entry(code), detail=detail))
+        out.append(_issue(_actionable(catalog.reason_entry(code), row.profile_status), detail=detail))
     return out
 
 
@@ -191,7 +208,9 @@ def member_view(
             "result": result,
             "result_label": catalog.RESULT_LABELS[result],
             "issues": _issues(row, result, document_names) if row is not None else [],
-            "warnings": [_issue(e) for e in warning_entries(row)] if row is not None else [],
+            "warnings": (
+                [_issue(_actionable(e, row.profile_status)) for e in warning_entries(row)] if row is not None else []
+            ),
             "can_remove": bool(can_remove),
         },
         unknown_codes=_unknown_codes(row) if row is not None else (),
@@ -232,9 +251,9 @@ def matches_query(item: Mapping[str, Any], q: Optional[str]) -> bool:
 
 
 def filter_items(
-    items: Iterable[Mapping[str, Any]], *, result: Optional[str], owner_group: Optional[str], q: Optional[str]
+    items: Iterable[Mapping[str, Any]], *, result: Optional[str], owner_group: Optional[str], q: Optional[str] = None
 ) -> List[Mapping[str, Any]]:
-    """Ba bộ lọc kết hợp VÀ; giữ thứ tự danh sách."""
+    """Ba bộ lọc kết hợp VÀ; giữ thứ tự danh sách. ``q`` chỉ route tìm dùng — tệp tải về không lọc theo nó."""
     return [i for i in items if matches_result(i, result) and matches_owner_group(i, owner_group) and matches_query(i, q)]
 
 

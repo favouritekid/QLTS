@@ -13,7 +13,8 @@ xét — tăng thì sửa một lỗi gõ sẽ làm lượt kiểm và lựa ch�
 S1 không đề xuất, không khoá danh sách, không giữ chỗ, không đổi trạng thái hồ sơ.
 
 Dữ liệu cá nhân: số CCCD chỉ đi qua :func:`preview_members` trong bộ nhớ — không vào log, vết, câu lỗi, phản hồi. Vết và log chỉ id, số
-đếm, mã; lý do bỏ em nằm ở cột ``remove_reason``, chữ tìm kiếm của M3 không ghi (chỉ ghi có hay không).
+đếm, mã; lý do bỏ em nằm ở cột ``remove_reason``. Chữ của ô tìm (người dùng có thể dán nhầm số CCCD) chỉ đi trong THÂN của route tìm:
+không lên URL, không vào log, không vào phản hồi, và không có mặt ở M3 — tệp tải về chỉ lọc theo kết quả và nhóm xử lý.
 """
 from __future__ import annotations
 
@@ -51,13 +52,15 @@ AUDIT_ACTION_MEMBER_REMOVED = "member_removed"
 AUDIT_ACTION_OLD_DECISION_CHANGED = "old_decision_changed"
 AUDIT_ACTION_MEMBERS_EXPORTED = "members_exported"
 
-NOTICE_INPUT_OUTDATED = "Danh sách hoặc điểm sàn đã đổi sau lần kiểm. Bấm “Kiểm lại” để cập nhật kết quả."
+NOTICE_INPUT_OUTDATED = (
+    "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi sau lần kiểm. Bấm “Kiểm lại” để cập nhật kết quả."
+)
 NOTICE_RULE_OUTDATED = "Luật xét đã đổi sau lần kiểm. Bấm “Kiểm lại” để cập nhật kết quả."
 
 EXPORT_BLOCKED_CANCELLED = "Lần xét đã huỷ, không tải được bảng kiểm."
 EXPORT_BLOCKED_EMPTY = "Danh sách chưa có em nào."
 EXPORT_BLOCKED_NOT_CHECKED = "Chưa kiểm hồ sơ lần nào. Kiểm xong rồi tải."
-EXPORT_BLOCKED_INPUT_OUTDATED = "Danh sách hoặc điểm sàn đã đổi sau lần kiểm. Kiểm lại rồi tải."
+EXPORT_BLOCKED_INPUT_OUTDATED = "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi sau lần kiểm. Kiểm lại rồi tải."
 EXPORT_BLOCKED_RULE_OUTDATED = "Luật xét đã đổi sau lần kiểm. Kiểm lại rồi tải."
 
 # ── dòng của danh sách dán / danh sách thêm (hợp đồng §4 M4, M5) ────────────────────────────────────────────────────────
@@ -132,7 +135,7 @@ class MemberBoard:
 
     @property
     def results_current(self) -> bool:
-        """Kết quả trên bảng còn đúng với danh sách, điểm sàn và luật hiện tại."""
+        """Kết quả trên bảng còn đúng với danh sách, điểm sàn, bảng chỉ tiêu và luật hiện tại."""
         return self.run is not None and not self.input_outdated and not self.rule_outdated
 
 
@@ -166,16 +169,19 @@ async def _load_board(db: AsyncSession, session: models.AdmissionReviewSession, 
     sid = int(session.id)
     members = await repo.list_members(db, sid)
     run = await _latest_done_run(db, sid)
-    # Tập em của phép so "đầu vào đã đổi" = CHÍNH tập đang hiện trên bảng (không đọc lại lần hai).
-    current = dataclasses.replace(
-        await review_service.session_inputs_of(db, session),
-        member_ids=tuple(sorted(int(m.profile_id) for m in members)),
-    )
+    input_outdated = False
+    if run is not None:
+        # Tập em của phép so "đầu vào đã đổi" = CHÍNH tập đang hiện trên bảng (không dùng tập đọc ở câu khác).
+        current = dataclasses.replace(
+            await review_service.session_inputs_of(db, session),
+            member_ids=tuple(sorted(int(m.profile_id) for m in members)),
+        )
+        input_outdated = rules_input_outdated(run.inputs, current)
     rows = await repo.result_rows(db, run.id) if run is not None else {}
     return MemberBoard(
         session=session,
         run=run,
-        input_outdated=run is not None and rules_input_outdated(run.inputs, current),
+        input_outdated=input_outdated,
         rule_outdated=run is not None and rules_rule_outdated(run.rule_version, session.scope_kind),
         items=await _member_views(db, session, members, rows, can_manage=can_manage),
     )
@@ -219,7 +225,8 @@ async def list_members(
     page: int,
     page_size: int,
 ) -> Dict[str, Any]:
-    """M1 — bảng kiểm theo danh sách. Số đếm trên CẢ danh sách; ``items`` theo bộ lọc, đúng thứ tự đã dán."""
+    """M1 và route tìm — bảng kiểm theo danh sách. Số đếm trên CẢ danh sách; ``items`` theo bộ lọc, đúng thứ tự đã dán. ``q`` (họ tên
+    hoặc mã hồ sơ) chỉ route tìm đưa vào; không ghi, không trả lại."""
     session = await _list_session(db, session_id, scope_kinds=scope_kinds)
     board = await _load_board(db, session, can_manage=can_manage)
     counts = view.result_counts(board.items)
@@ -263,11 +270,11 @@ async def get_member_detail(
     (item,) = await _member_views(db, session, [member], rows, can_manage=can_manage)
     row = rows.get(pid)
     people = await review_repo.read_profile_people(db, [pid]) if row is not None else {}
-    current = await review_service.session_inputs_of(db, session)
     return {
         "item": item,
         "run": _run_ref(run),
-        "input_outdated": run is not None and rules_input_outdated(run.inputs, current),
+        "input_outdated": run is not None
+        and rules_input_outdated(run.inputs, await review_service.session_inputs_of(db, session)),
         "row": review_service.row_out(row, people.get(pid)) if row is not None else None,
     }
 
@@ -279,25 +286,23 @@ async def export_members(
     scope_kinds: Sequence[str],
     result: Optional[str],
     owner_group: Optional[str],
-    q: Optional[str],
     actor_user_id: int,
 ) -> Tuple[bytes, str]:
-    """M3 — ``(nội dung XLSX, tên tệp)`` của bảng kiểm theo bộ lọc. Bảng chưa kiểm / đã cũ / rỗng / lần xét đã huỷ ⇒ 409. Tải là một lần
-    đọc dữ liệu cá nhân ⇒ ghi vết (router commit TRƯỚC khi trả tệp)."""
+    """M3 — ``(nội dung XLSX, tên tệp)`` của bảng kiểm theo kết quả và nhóm xử lý (KHÔNG theo ô tìm). Bảng chưa kiểm / đã cũ / rỗng /
+    lần xét đã huỷ ⇒ 409. Tải là một lần đọc dữ liệu cá nhân ⇒ ghi vết (router commit TRƯỚC khi trả tệp)."""
     session = await _list_session(db, session_id, scope_kinds=scope_kinds)
     board = await _load_board(db, session, can_manage=False)
     blocked = export_blocked_text(board)
     if blocked is not None:
         raise errors.review_export_not_ready(blocked)
-    q = (q or "").strip() or None
-    items = view.filter_items(board.items, result=result, owner_group=owner_group, q=q)
+    items = view.filter_items(board.items, result=result, owner_group=owner_group)
     rows = view.export_rows(items, owner_group=owner_group)
     rnd = (await review_repo.read_rounds(db, [session.admission_round_id]))[int(session.admission_round_id)]
     heading = [
         ("Lần xét số %d — năm %d — %s" % (session.seq_no, session.academic_year, rnd.round_name), None),
         ("Quyết định cũ", member_export.old_decision_text(review_service.old_decision_out(session))),
         ("Giờ kiểm", member_export.checked_at_text(board.run.id, board.run.finished_at)),
-        ("Bộ lọc", member_export.filter_text(result=result, owner_group=owner_group, q=q)),
+        ("Bộ lọc", member_export.filter_text(result=result, owner_group=owner_group)),
         (member_export.DISCLAIMER, None),
     ]
     content = await asyncio.to_thread(member_export.build_workbook, heading=heading, rows=rows)
@@ -308,7 +313,7 @@ async def export_members(
         actor_user_id,
         new_value={
             "run_id": int(board.run.id),
-            "filters": {"result": result, "owner_group": owner_group, "has_query": q is not None},
+            "filters": {"result": result, "owner_group": owner_group},
             "member_count": len(items),
             "row_count": len(rows),
         },

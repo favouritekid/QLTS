@@ -214,8 +214,10 @@ ADMISSION_WRITE_ROUTES: Final[tuple[tuple[str, str], ...]] = (
     # Lần xét tuyển GĐ2-C C2 (22-11): Ban thư ký ghi lựa chọn — rà tay từ route thật.
     ("PUT", "/api/admission-config/review-sessions/{session_id}/selections/{profile_id}"),
     # S1 "lần xét theo danh sách": M4 xem trước (POST CHỈ ĐỌC — số CCCD đi trong thân, không để vào URL; vẫn bị cần gạt chặn như
-    # ``council-documents/sets/doi-ma``), M5 thêm, M6 bỏ, M7 sửa Quyết định cũ — rà tay từ route thật.
+    # ``council-documents/sets/doi-ma``), route tìm trong bảng kiểm (POST CHỈ ĐỌC — chữ tìm đi trong thân, như
+    # ``council-documents/sets/tim-ho-so``), M5 thêm, M6 bỏ, M7 sửa Quyết định cũ — rà tay từ route thật.
     ("POST", "/api/admission-config/review-sessions/{session_id}/members/preview"),
+    ("POST", "/api/admission-config/review-sessions/{session_id}/members/search"),
     ("POST", "/api/admission-config/review-sessions/{session_id}/members"),
     ("POST", "/api/admission-config/review-sessions/{session_id}/members/{member_id}/remove"),
     ("PUT", "/api/admission-config/review-sessions/{session_id}/old-decision"),

@@ -1617,25 +1617,43 @@ def member_set_sha256(profile_ids: Iterable[int]) -> str:
 
 @dataclass(frozen=True)
 class SessionInputs:
-    """Đầu vào HIỆN TẠI của một lần xét mà người dùng sửa được (danh sách + điểm sàn) — để so với đầu vào đã chụp của một lượt.
-    ``floors`` cùng dạng ``inputs.floors`` (:func:`floors_snapshot`). Lần xét toàn năm: chỉ ``scope_kind`` có nghĩa."""
+    """Đầu vào HIỆN TẠI của một lần xét mà người dùng sửa được (danh sách + điểm sàn + bảng chỉ tiêu năm) — để so với đầu vào đã chụp
+    của một lượt. ``floors`` cùng dạng ``inputs.floors`` (:func:`floors_snapshot`); ``quota_table`` cùng dạng ``inputs.quota_table``
+    (``{status, version, quota_fingerprint}``), ``None`` = nơi gọi không đọc (lần xét chưa có lượt nào để so). Lần xét toàn năm: chỉ
+    ``scope_kind`` có nghĩa."""
 
     scope_kind: str
     member_ids: Tuple[int, ...] = ()
     floors: Tuple[Mapping[str, Any], ...] = ()
+    quota_table: Optional[Mapping[str, Any]] = None
+
+
+def quota_table_changed(run_inputs: Mapping[str, Any], quota_table: Optional[Mapping[str, Any]]) -> bool:
+    """Bảng chỉ tiêu HIỆN TẠI có khác bảng mà lượt đã dùng không — MỘT phép so cho cờ ``config_changed_since_run`` (mọi phạm vi) và
+    :func:`input_outdated` (theo danh sách). So cả ``version`` vì trần nhóm và thành viên nhóm không nằm trong dấu chỉ tiêu. Thiếu một
+    trong hai vế ⇒ coi là đã đổi (fail-closed)."""
+    if quota_table is None:
+        return True
+    captured = run_inputs.get("quota_table") or {}
+    return any(captured.get(k) != quota_table[k] for k in ("status", "version", "quota_fingerprint"))
 
 
 def input_outdated(run_inputs: Mapping[str, Any], current: SessionInputs) -> bool:
-    """Danh sách hoặc điểm sàn HIỆN TẠI có khác thứ mà lượt chạy đã dùng không — MỘT vị từ cho cờ ``input_outdated`` của lượt, cổng
-    ghi lựa chọn (409 ``RUN_INPUT_OUTDATED``) và lý do cũ của từng lựa chọn. Lần xét toàn năm: luôn ``False`` (giữ nguyên như trước).
+    """Danh sách, điểm sàn hoặc bảng chỉ tiêu HIỆN TẠI có khác thứ mà lượt chạy đã dùng không — MỘT vị từ cho cờ ``input_outdated`` của
+    lượt, cổng tải bảng kiểm, cổng ghi lựa chọn (409 ``RUN_INPUT_OUTDATED``) và lý do cũ của từng lựa chọn. Lần xét toàn năm: luôn
+    ``False`` (giữ nguyên như trước).
 
-    So NỘI DUNG (dấu tập em + mức sàn), không so số ``version``: mỗi lần thêm / bỏ em đều tăng ``version``, nên so số thì "thêm một
-    em rồi bỏ chính em ấy" cũng thành cũ dù máy xét nhận đúng đầu vào ấy (hợp đồng bổ sung 1 §2). Mọi thay đổi có thật của danh sách
-    hoặc điểm sàn đều đổi nội dung ⇒ không lọt ca nào mà phép so số bắt được. Lượt thiếu khoá (dữ liệu dựng tay) ⇒ coi là cũ."""
+    Danh sách và điểm sàn so NỘI DUNG (dấu tập em + mức sàn), không so số ``version`` của lần xét: mỗi lần thêm / bỏ em đều tăng
+    ``version``, nên so số thì "thêm một em rồi bỏ chính em ấy" cũng thành cũ dù máy xét nhận đúng đầu vào ấy (hợp đồng bổ sung 1 §2).
+    Mọi thay đổi có thật của danh sách hoặc điểm sàn đều đổi nội dung ⇒ không lọt ca nào mà phép so số bắt được. Bảng chỉ tiêu so bằng
+    :func:`quota_table_changed` (bổ sung 3 §1: giảm chỉ tiêu làm đổi ai còn chỗ dù danh sách và giấy tờ y nguyên). Lượt thiếu khoá
+    (dữ liệu dựng tay) ⇒ coi là cũ."""
     if current.scope_kind == REVIEW_SCOPE_YEAR:
         return False
     if current.scope_kind != REVIEW_SCOPE_LIST:
         raise ReviewInputError("Phạm vi lần xét lạ: %r" % (current.scope_kind,))
-    return run_inputs.get("member_set_sha256") != member_set_sha256(current.member_ids) or run_inputs.get("floors") != [
-        dict(f) for f in current.floors
-    ]
+    return (
+        run_inputs.get("member_set_sha256") != member_set_sha256(current.member_ids)
+        or run_inputs.get("floors") != [dict(f) for f in current.floors]
+        or quota_table_changed(run_inputs, current.quota_table)
+    )

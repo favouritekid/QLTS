@@ -94,6 +94,13 @@ async def bang(client, h, sid: int, **loc) -> dict:
     return r.json()
 
 
+async def tim(client, h, sid: int, q: str, **loc) -> dict:
+    """Route tìm (chữ tìm đi trong thân)."""
+    r = await client.post(f"{P}/{sid}/members/search", headers=h, json={"q": q, **loc})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
 async def theo_ho_so(client, h, sid: int) -> dict:
     """``{id hồ sơ: mục của M1}`` — cả danh sách (tối đa 200 em, đủ cho test)."""
     return {x["profile_id"]: x for x in (await bang(client, h, sid, page_size=200))["items"]}

@@ -138,6 +138,43 @@ async def test_doi_diem_san_thi_lua_chon_cung_cu(client, admin_token_headers, da
     assert await _ly_do_cu(client, h, k["sid"], k["hs"]["X"]) == (["input_outdated"], ["input_outdated"], "stale")
 
 
+async def _giam_chi_tieu(k) -> None:
+    kq = await sql("UPDATE offering_academic_info SET annual_admission_quota = 499 WHERE id = :i", i=k["d"]["ai"]["oto_cd"])
+    assert kq.rowcount == 1
+
+
+async def test_giam_chi_tieu_chua_kiem_lai_thi_khong_ghi_duoc(client, admin_token_headers, da_kiem):
+    """Codex S4: danh sách, điểm sàn, nhãn luật và mã băm dòng đều khớp, chỉ chỉ tiêu của ngành đã giảm."""
+    h, k = admin_token_headers, da_kiem
+    await _giam_chi_tieu(k)
+    r = await _ghi(client, h, k["sid"], k["hs"]["X"], bam=k["bam"], luot=k["rid"])
+    loi(r, 409, "RUN_INPUT_OUTDATED", "run_input_outdated")
+    assert await _so_lua_chon(k["sid"]) == 0
+
+
+async def test_giam_chi_tieu_thi_lua_chon_da_ghi_cung_cu_o_ca_ba_duong_doc(client, admin_token_headers, da_kiem):
+    h, k = admin_token_headers, da_kiem
+    assert (await _ghi(client, h, k["sid"], k["hs"]["X"], bam=k["bam"], luot=k["rid"])).status_code == 200
+    await _giam_chi_tieu(k)
+    assert await _ly_do_cu(client, h, k["sid"], k["hs"]["X"]) == (["input_outdated"], ["input_outdated"], "stale")
+
+
+async def test_giam_chi_tieu_thi_phep_kiem_co_doi_kiem_lai(client, admin_token_headers, da_kiem):
+    from app.services.admission_review_errors import ReviewConflict
+    from app.services.admission_review_selection_service import assert_inactive_flags_resolved
+
+    h, k = admin_token_headers, da_kiem
+    dong = await dong_luot(client, h, k["sid"], k["rid"])
+    for ten in "AX":
+        pid = k["hs"][ten]
+        assert (await _ghi(client, h, k["sid"], pid, bam=dong[pid]["row_hash"], luot=k["rid"])).status_code == 200
+    await _giam_chi_tieu(k)
+    async with AsyncSessionLocal() as s:
+        with pytest.raises(ReviewConflict) as e:
+            await assert_inactive_flags_resolved(s, k["sid"])
+    assert e.value.reason_code == "run_input_outdated"
+
+
 async def test_them_em_chua_kiem_lai_thi_khong_coi_la_da_xu_ly_het_co(client, admin_token_headers, da_kiem):
     """Em mới vào danh sách chưa có dòng kết quả nào để mang cờ ⇒ phép kiểm cờ phải đòi kiểm lại, không trả lời thay em ấy."""
     from app.services.admission_review_errors import ReviewConflict
