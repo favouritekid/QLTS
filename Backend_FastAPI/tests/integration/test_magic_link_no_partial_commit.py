@@ -191,7 +191,7 @@ async def test_ca15_nop_lan_dau_qua_lien_ket_gap_ma_la_thi_khong_lo_gia_tri_tho(
     chain = await seed_chain(seed_lead_dependencies["unit_id"])
     school = await seed_school("KV9")
     ids = await make_profile(
-        seed_lead_dependencies, status="draft", applied_rules=GPA_ONLY,
+        seed_lead_dependencies, status="draft", applied_rules=GPA_ONLY, gpa=8.0,
         offering_admission_config_id=chain["config_id"], academic_history=thpt_history(school),
     )
     token = await make_token(ids["profile_id"], "submit")
@@ -211,7 +211,8 @@ async def test_ca15_nop_lan_dau_qua_lien_ket_buoc_chup_hong_thi_khong_lo_anh_cu(
     school = await seed_school("KV2")
     old = old_snapshot("KV1", rule_applied="luat_noi_bo", reason="ly_do_tho")
     ids = await make_profile(
-        seed_lead_dependencies, status="draft", applied_rules=GPA_ONLY, priority_resolution_snapshot=old,
+        seed_lead_dependencies, status="draft", applied_rules=GPA_ONLY, gpa=8.0,
+        priority_resolution_snapshot=old,
         offering_admission_config_id=chain["config_id"], academic_history=thpt_history(school),
     )
     token = await make_token(ids["profile_id"], "submit")

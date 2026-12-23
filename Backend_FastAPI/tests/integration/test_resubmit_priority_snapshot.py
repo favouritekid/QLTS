@@ -190,14 +190,16 @@ async def base_fields(**override) -> dict:
     return fields
 
 
-async def make_profile(deps: dict, *, status: str = "revision_requested", **fields) -> dict:
+async def make_profile(
+    deps: dict, *, status: str = "revision_requested", gpa: Optional[float] = None, **fields
+) -> dict:
     citizen_id = f"{random.randint(10**11, 10**12 - 1)}"
     async with AsyncSessionLocal() as s:
         async with s.begin():
             lead = models.Lead(
                 full_name="Lead KV", phone=f"09{random.randint(10**7, 10**8 - 1)}",
                 email=f"kv_{uuid.uuid4().hex[:10]}@test.com", source="walkin",
-                unit_id=deps["unit_id"], pipeline_stage_id=deps["stage_id"],
+                unit_id=deps["unit_id"], pipeline_stage_id=deps["stage_id"], gpa=gpa,
             )
             s.add(lead)
             await s.flush()
