@@ -613,6 +613,27 @@ describe("M4 — nút chạy kiểm đã mất thì băng theo dõi không còn 
     expect(sau.textContent).not.toMatch(/bấm lại|Bấm|thử lại|rồi mới kiểm/)
   })
 
+  it("thiếu mức điểm ưu tiên ⇒ thôi cả mã thiếu lẫn liên kết 'Cấu hình Ưu tiên'", async () => {
+    useAuthStore.setState({ user: nguoiThu(1, "admin") }) // liên kết chỉ hiện với người có mục ấy trong menu
+    const loi = { reason_code: "priority_rate_not_configured", missing_codes: ["01"], detail: "<câu>", error_code: "PRIORITY_RATE_NOT_CONFIGURED" }
+    let daHuy = false
+    server.use(http.get(`${RS}/3`, () => HttpResponse.json(daHuy ? sessionDaHuyGia() : sessionGia())))
+    mayChuE6([json(loi, 503)])
+    await moChiTiet()
+    await bamKiem()
+    expect(await screen.findByTestId("kiem-lien-ket-uu-tien")).toBeInTheDocument()
+    expect(screen.getByTestId("kiem-ma-thieu")).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByTestId("nut-run_evaluate")).toBeEnabled())
+    daHuy = true
+    await waitFor(() => {
+      fireEvent.click(screen.getByTestId("lan-xet-tai-lai"))
+      expect(screen.getByTestId("bang-da-huy")).toBeInTheDocument()
+    })
+    expect(screen.getByTestId("kiem-loi")).toHaveTextContent(RUN_NOT_STARTED)
+    expect(screen.queryByTestId("kiem-lien-ket-uu-tien")).toBeNull()
+    expect(screen.queryByTestId("kiem-ma-thieu")).toBeNull()
+  })
+
   it("lần xét theo danh sách đã có lượt: nút ghi 'Kiểm lại' ⇒ băng gọi đúng chữ ấy", async () => {
     server.use(http.get(`${RS}/3/members`, () => HttpResponse.json(memberPageGia())))
     mayChuE3([json(sessionDanhSachGia())])
