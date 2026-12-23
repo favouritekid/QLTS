@@ -5,7 +5,7 @@ Covers: failure rate alert, backlog alert, webhook lag alert, breaker alert, ded
 """
 
 import pytest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 
 class TestFailureRateAlert:
@@ -16,6 +16,7 @@ class TestFailureRateAlert:
         from app.services.notification_alert_service import check_failure_rate_alert
 
         mock_db = AsyncMock()
+        mock_db.begin_nested = MagicMock()  # điểm lưu là async context manager
 
         with patch(
             "app.services.notification_alert_service.NotificationDeliveryRepository"
@@ -25,6 +26,7 @@ class TestFailureRateAlert:
             mock_settings.ALERT_FAILURE_RATE_THRESHOLD = 0.20
             repo = AsyncMock()
             repo.get_failure_rate = AsyncMock(return_value=0.35)
+            repo.get_failure_reason_counts = AsyncMock(return_value=[])
             MockRepo.return_value = repo
 
             result = await check_failure_rate_alert(mock_db)

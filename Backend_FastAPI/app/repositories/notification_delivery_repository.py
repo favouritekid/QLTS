@@ -500,6 +500,35 @@ class NotificationDeliveryRepository(BaseRepository[NotificationDelivery]):
         failures = (await self.db.execute(fail_q)).scalar() or 0
         return failures / total
 
+    async def get_failure_reason_counts(
+        self,
+        minutes: int = 30,
+        exclude_events: list[str] | None = None,
+    ) -> List[Tuple[str, Optional[str], int]]:
+        """``(channel, error_reason, số tin)`` của các tin hỏng trong N phút.
+
+        Cùng cửa sổ, danh sách loại trừ và trạng thái hỏng với
+        ``get_failure_rate``. ``error_reason`` là chữ THÔ: người gọi phải quy đổi
+        qua danh sách cho phép trước khi đưa ra ngoài.
+        """
+        since = datetime.now(timezone.utc) - timedelta(minutes=minutes)
+        where = [
+            NotificationDelivery.created_at >= since,
+            NotificationDelivery.status.in_(["failed", "dead_lettered"]),
+        ]
+        if exclude_events:
+            where.append(NotificationDelivery.event.notin_(exclude_events))
+        q = (
+            select(
+                NotificationDelivery.channel,
+                NotificationDelivery.error_reason,
+                func.count(),
+            )
+            .where(*where)
+            .group_by(NotificationDelivery.channel, NotificationDelivery.error_reason)
+        )
+        return [tuple(row) for row in (await self.db.execute(q)).all()]
+
     async def get_queued_backlog_count(
         self, exclude_events: list[str] | None = None
     ) -> int:
