@@ -3,7 +3,7 @@
 
 * HĐ1 — 9 route (method + đường dẫn) + E10 của S1 (phụ lục HĐ4 E10) có trên bảng route THẬT của ``app.main`` với đúng mã thành công
   (E1 201, E6 202, còn lại 200); tên trường request / phản hồi GHIM theo hợp đồng §2, §3 (bảng kỳ vọng gõ TAY — đổi tên một trường ⇒
-  đỏ). Dưới cùng tiền tố còn ĐÚNG 3 route lựa chọn của GĐ2-C C2 (sổ ``ROUTE_LUA_CHON_C2``, cổng Thư ký) và 7 route S1 M1–M7 (sổ
+  đỏ). Dưới cùng tiền tố còn ĐÚNG 3 route lựa chọn của GĐ2-C C2 (sổ ``ROUTE_LUA_CHON_C2``, cổng Thư ký) và các route S1: M1–M7 + route tìm (sổ
   ``ROUTE_THANH_VIEN_S1``) — route lạ ngoài ba sổ ⇒ đỏ.
 * HĐ9 — MỌI route trong 9 có CẢ Casbin (``deps.check_permission``) LẪN lớp phụ trong cây dependency: ``deps.require_review_admin``,
   riêng E2, E3 (S1 nới cho Ban thư ký) là ``deps.require_review_viewer`` (bỏ lớp phụ khỏi một route ⇒ đỏ); giới hạn tần suất đúng thứ
@@ -64,6 +64,7 @@ ROUTE_THANH_VIEN_S1 = frozenset(
         ("GET", P + "/{session_id}/members"),
         ("GET", P + "/{session_id}/members/export"),
         ("GET", P + "/{session_id}/members/{member_id}"),
+        ("POST", P + "/{session_id}/members/search"),
         ("POST", P + "/{session_id}/members/preview"),
         ("POST", P + "/{session_id}/members"),
         ("POST", P + "/{session_id}/members/{member_id}/remove"),
@@ -87,7 +88,7 @@ def _route_duoi_tien_to():
 
 
 def _route_lan_xet():
-    """9 route lần xét của GĐ2-B + E10 — bỏ 3 route lựa chọn của C2 và 7 route S1."""
+    """9 route lần xét của GĐ2-B + E10 — bỏ 3 route lựa chọn của C2 và các route S1 (``ROUTE_THANH_VIEN_S1``)."""
     return {k: r for k, r in _route_duoi_tien_to().items() if k not in ROUTE_LUA_CHON_C2 | ROUTE_THANH_VIEN_S1}
 
 
