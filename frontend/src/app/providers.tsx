@@ -84,11 +84,10 @@ export function Providers({ children }: { children: React.ReactNode }) {
           style: {
             maxWidth: '400px', // Giới hạn chiều rộng toast
           },
-          // #7 (review-2): chỉ NÚT ACTION mới pointer-events:auto — KHÔNG đặt
-          // trên cả toast (bug #8 cũ: cả toast click-capturing nuốt click nhắm
-          // overlay khi modal mở). Radix AlertDialog set body pointer-events:none
-          // khi mở → nếu không có dòng này, MỌI toast có action button (Hoàn tác,
-          // Làm mới, Tải lại, Xem Lead, Xem chi tiết) không bấm được khi có modal.
+          // Radix set body pointer-events:none khi modal mở → nếu không có dòng
+          // này, MỌI toast có action button (Hoàn tác, Làm mới, Tải lại, Xem
+          // Lead, Xem chi tiết) không bấm được khi có modal. Phần còn lại của
+          // toast nhận chạm hay không: `styles/toasts.css`.
           classNames: {
             actionButton: "pointer-events-auto",
             // Cùng lý do: nút phụ, và nút đóng của thông báo không tự tắt — không thì nó che khung trượt mà không gỡ được.

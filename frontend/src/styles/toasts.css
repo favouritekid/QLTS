@@ -1,0 +1,20 @@
+/* toasts.css - Thông báo (sonner): phần nào nhận chạm */
+
+/*
+ * Khi các thông báo xếp chồng, sonner chỉ làm nội dung của thông báo phía sau trong suốt. Nội dung ấy cao hơn thông báo
+ * phía trước thì tràn xuống dưới: một nút KHÔNG NHÌN THẤY nằm đè lên trang, chạm vào nút của trang lại trúng nó
+ * ("Gọi" thành "Bỏ nội dung"). Xoè ra hoặc lên trước thì nhận chạm trở lại.
+ */
+[data-sonner-toast][data-front="false"][data-expanded="false"] *,
+[data-sonner-toast][data-visible="false"] * {
+  pointer-events: none !important;
+}
+
+/*
+ * Khung trượt / hộp thoại đang mở thì Radix tắt chuột của cả trang. Thông báo đang nhìn thấy phải nhận chạm trọn vẹn: chỉ mở cho
+ * nút thì chạm vào phần chữ sẽ xuyên xuống lớp nền và đóng khung.
+ */
+[data-sonner-toast][data-front="true"],
+[data-sonner-toast][data-expanded="true"][data-visible="true"] {
+  pointer-events: auto;
+}
