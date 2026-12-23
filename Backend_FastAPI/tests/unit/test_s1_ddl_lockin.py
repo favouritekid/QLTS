@@ -324,7 +324,8 @@ def test_phep_dem_da_cai_phu_dung_moi_doi_tuong_migration_tao():
         + re.findall(r"CREATE TRIGGER (\w+)", " ".join(mig.STATEMENTS))
     )
     dem = set(re.findall(r"'([^']+)'", mig.INSTALLED_COUNT)) - {"admission_review_session", "admission_review_run"}
-    assert dem == set(can) and len(can) == len(set(can)) == mig.INSTALLED_TOTAL == 18
+    dieu_kien = {"c", "O", "A"}  # loại CHECK; hai trạng thái trigger chạy ở phiên thường (Codex lần 2, R4)
+    assert dem == set(can) | dieu_kien and len(can) == len(set(can)) == mig.INSTALLED_TOTAL == 18
 
 
 def test_nang_cap_chi_cai_khi_chua_co_gi_va_van_bu_casbin():
