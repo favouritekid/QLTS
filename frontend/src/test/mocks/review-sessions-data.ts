@@ -38,6 +38,7 @@ export function runSummaryGia(over: Obj = {}): Obj {
     duration_ms: 14000,
     tab_counts: { auto: 120, needs_decision: 8, not_passed: 31, ineligible: 57 },
     config_changed_since_run: false,
+    input_outdated: false,
     ...over,
   }
 }
@@ -64,6 +65,10 @@ export function sessionGia(over: Obj = {}): Obj {
     latest_run: runSummaryGia(),
     latest_done_run_id: 11,
     available_actions: ["edit_floors", "run_evaluate", "cancel"],
+    scope_kind: "year",
+    old_decision: null,
+    member_count: null,
+    can_view_runs: true,
     ...over,
   }
 }
@@ -97,13 +102,16 @@ export function listItemGia(over: Obj = {}): Obj {
     created_at: "2026-11-22T01:00:00Z",
     floor_count: 14,
     latest_run: runSummaryGia(),
+    scope_kind: "year",
+    old_decision: null,
+    member_count: null,
     ...over,
   }
 }
 
-/** Trang (HĐ4 §1.6). */
+/** Trang (HĐ4 §1.6). `can_create` chỉ E2 đọc (S1); trang khác bỏ qua. */
 export function pageGia(items: Obj[], over: Obj = {}): Obj {
-  return { items, total: items.length, page: 1, page_size: 20, total_pages: items.length ? 1 : 0, ...over }
+  return { items, can_create: true, total: items.length, page: 1, page_size: 20, total_pages: items.length ? 1 : 0, ...over }
 }
 
 /** `RunOut` — lượt 11 đã xong. */
@@ -177,6 +185,7 @@ export function runGia(over: Obj = {}): Obj {
       ],
     },
     config_changed_since_run: false,
+    input_outdated: false,
     ...over,
   }
 }
@@ -351,6 +360,120 @@ export function luaChonGia(over: Obj = {}): Obj {
     supersedes_id: null,
     is_stale: false,
     stale_reasons: [],
+    ...over,
+  }
+}
+
+// ═══════════════════════════ S1 — lần xét theo danh sách (hợp đồng S1 §3–§4) ═══════════════════════════
+/** `SessionOut` của lần xét `list` nháp, người xem là Admin. */
+export function sessionDanhSachGia(over: Obj = {}): Obj {
+  return sessionGia({
+    scope_kind: "list",
+    old_decision: { number: "1786", signed_on: "2026-08-12" },
+    member_count: 2,
+    available_actions: ["edit_members", "edit_old_decision", "edit_floors", "run_evaluate", "cancel"],
+    ...over,
+  })
+}
+
+export function memberIssueGia(over: Obj = {}): Obj {
+  return {
+    code: "mandatory_document_not_verified",
+    text: "Giấy bắt buộc chờ duyệt",
+    detail: "Học bạ; Bằng tốt nghiệp",
+    owner_group: "document_reviewer",
+    owner_group_label: "Người duyệt giấy",
+    next_step: "Mở hồ sơ để duyệt từng giấy.",
+    ...over,
+  }
+}
+
+/** `MemberItemOut`. */
+export function memberGia(over: Obj = {}): Obj {
+  return {
+    member_id: 501,
+    profile_id: 131,
+    profile_code: "HS-2026-00131",
+    full_name: "<họ tên>",
+    added_at: "2026-12-23T01:00:00Z",
+    added_by_full_name: null,
+    result: "incomplete",
+    result_label: "Chưa đủ",
+    issues: [memberIssueGia()],
+    warnings: [],
+    can_remove: true,
+    ...over,
+  }
+}
+
+/** `MemberPageOut` (M1). */
+export function memberPageGia(over: Obj = {}): Obj {
+  const items = (over.items as Obj[] | undefined) ?? [memberGia()]
+  return {
+    session_id: 3,
+    session_version: 2,
+    run: { id: 11, finished_at: "2026-11-24T02:12:14Z" },
+    input_outdated: false,
+    rule_outdated: false,
+    notice: null,
+    member_count: 2,
+    member_limit: 1000,
+    removed_count: 0,
+    passed_total: 1,
+    counts: {
+      passed: 1,
+      passed_with_warning: 0,
+      needs_decision: 0,
+      incomplete: 1,
+      not_passed: 0,
+      withdrawn: 0,
+      not_checked: 0,
+      action_needed: 1,
+    },
+    owner_groups: [
+      { code: "document_reviewer", label: "Người duyệt giấy", member_count: 1 },
+      { code: "accountant", label: "Kế toán", member_count: 0 },
+      { code: "profile_officer", label: "Cán bộ hồ sơ", member_count: 0 },
+      { code: "secretary", label: "Ban thư ký", member_count: 0 },
+      { code: "school_decision", label: "Trường cân nhắc", member_count: 0 },
+      { code: "admin", label: "Admin", member_count: 0 },
+    ],
+    can_export: true,
+    export_blocked_text: null,
+    items,
+    total: items.length,
+    page: 1,
+    page_size: 50,
+    total_pages: items.length ? 1 : 0,
+    ...over,
+  }
+}
+
+/** M4 — xem trước: một dòng nhận, một dòng cảnh báo. */
+export function memberPreviewGia(over: Obj = {}): Obj {
+  return {
+    session_version: 2,
+    member_count: 0,
+    member_limit: 1000,
+    ok_count: 2,
+    error_count: 0,
+    can_confirm: true,
+    rows: [
+      {
+        line_no: 1,
+        status: "ok",
+        error_code: null,
+        text: null,
+        profile: { profile_id: 131, profile_code: "HS-2026-00131", full_name: "<họ tên>" },
+      },
+      {
+        line_no: 2,
+        status: "warning",
+        error_code: "in_other_draft_list",
+        text: "Em đang ở một lần xét theo danh sách khác còn nháp.",
+        profile: { profile_id: 140, profile_code: "HS-2026-00140", full_name: "<họ tên>" },
+      },
+    ],
     ...over,
   }
 }

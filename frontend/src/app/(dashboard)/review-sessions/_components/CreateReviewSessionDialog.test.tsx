@@ -114,6 +114,29 @@ describe("M1 — tạo lần xét (E1)", () => {
     expect(dem.than).toEqual([{ academic_year: 2026, admission_round_id: 8 }])
   })
 
+  it("S1 'Theo danh sách': một nửa Quyết định cũ ⇒ khoá nút; đủ hai ô ⇒ gửi phạm vi + Quyết định cũ", async () => {
+    const dem = mayChu(() => HttpResponse.json(sessionGia({ id: 9 }), { status: 201 }))
+    await moHop()
+    fireEvent.change(await screen.findByTestId("tao-dot"), { target: { value: "8" } })
+    fireEvent.click(screen.getByTestId("tao-pham-vi-list"))
+    fireEvent.change(screen.getByTestId("tao-qd-so"), { target: { value: " 1786 " } })
+    expect(screen.getByTestId("tao-xac-nhan")).toBeDisabled()
+    expect(screen.getByTestId("tao-qd-thieu")).toBeInTheDocument()
+    fireEvent.change(screen.getByTestId("tao-qd-ngay"), { target: { value: "2026-08-12" } })
+    await waitFor(() => expect(screen.getByTestId("tao-xac-nhan")).toBeEnabled())
+    fireEvent.click(screen.getByTestId("tao-xac-nhan"))
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/review-sessions/9"))
+    expect(dem.than).toEqual([
+      {
+        academic_year: 2026,
+        admission_round_id: 8,
+        scope_kind: "list",
+        old_decision_number: "1786",
+        old_decision_date: "2026-08-12",
+      },
+    ])
+  })
+
   it("409 REVIEW_QUOTA_TABLE_MISSING ⇒ câu máy chủ + liên kết /quota-tables?year=<năm TRONG THÂN LỖI>", async () => {
     // Năm trong thân lỗi (2027) cố ý KHÁC năm đang chọn (2026) — chỉ để chứng minh NGUỒN của năm trên liên kết.
     // Lượt L2 (A17): liên kết chỉ là `Link` khi mục "Bảng chỉ tiêu năm" đang hiện trong menu ⇒ người trong kho phiên là Admin

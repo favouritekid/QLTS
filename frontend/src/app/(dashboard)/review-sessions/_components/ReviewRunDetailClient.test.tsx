@@ -372,6 +372,25 @@ describe("M5 — thẻ tham khảo: NGUYÊN số máy chủ", () => {
   })
 })
 
+describe("S1 — quyền xem lượt và đầu vào đã đổi", () => {
+  it("can_view_runs false ⇒ KHÔNG gọi E8, báo không xem được", async () => {
+    // Biến thể phá: gọi E8 không chờ `can_view_runs` ⇒ e8.lan > 0 ⇒ ĐỎ.
+    mayChuGet(`${RS}/3`, [json(sessionGia({ can_view_runs: false }))])
+    const e8 = mayChuGet(`${RS}/3/runs/11`, [json(runGia())])
+    await moLuot()
+    expect(await screen.findByTestId("luot-khong-duoc-xem")).toBeInTheDocument()
+    expect(e8.lan).toBe(0)
+  })
+
+  it("input_outdated ⇒ băng danh sách / điểm sàn đã đổi, KHÔNG băng cấu hình", async () => {
+    mayChuGet(`${RS}/3`, [json(sessionGia())])
+    mayChuGet(`${RS}/3/runs/11`, [json(runGia({ input_outdated: true, config_changed_since_run: true }))])
+    await moLuot()
+    expect(await screen.findByTestId("bang-luot-dau-vao-doi")).toBeInTheDocument()
+    expect(screen.queryByTestId("bang-luot-cau-hinh-doi")).toBeNull()
+  })
+})
+
 describe("M5 — lỗi tải", () => {
   it("E8 404 review_run_not_found ⇒ 'Không tìm thấy lượt kiểm.' + liên kết về lần xét", async () => {
     mayChuGet(`${RS}/3`, [json(sessionGia())])

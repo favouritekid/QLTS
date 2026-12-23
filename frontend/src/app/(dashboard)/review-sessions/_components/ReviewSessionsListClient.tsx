@@ -20,6 +20,7 @@ import {
   sessionStatusLabel,
   userRef,
 } from "@/lib/review-sessions/messages"
+import { SCOPE_LABEL, oldDecisionLabel } from "@/lib/review-sessions/member-messages"
 import { reviewSessionHref, reviewSessionListHref, type ReviewSessionListFilters } from "@/lib/review-sessions/url"
 import { LIST_PAGE_SIZE_DEFAULT } from "@/lib/zod/review-sessions"
 
@@ -34,8 +35,8 @@ const SELECT_CLASS = "h-10 w-full rounded-md border border-border bg-card px-2 t
  * M1 — danh sách lần xét (E2) + hộp "Tạo lần xét" (E1). Bộ lọc nằm trên URL (`?nam=&trang-thai=&trang=`): trang đọc
  * `searchParams` và truyền vào đây; đổi bộ lọc = đổi URL (MỘT nguồn). Thứ tự dòng do máy chủ (năm ↓, số thứ tự ↓) — không sắp lại.
  *
- * Không kiểm vai: nút "Tạo lần xét" luôn hiện (máy chủ chưa có cờ "được tạo" — KT-9 sẽ thêm `can_create`), máy chủ là chốt
- * (403 ⇒ câu "Chỉ Admin …"). Tải lỗi (kể cả 429) ⇒ hiện LỖI, không vẽ bảng cũ (đính chính 2 §1).
+ * Không kiểm vai: nút "Tạo lần xét" ẩn khi máy chủ trả `can_create = false` (S1 — Ban thư ký chỉ xem); chưa biết ⇒ vẫn hiện, máy chủ
+ * là chốt (403 ⇒ câu "Chỉ Admin …"). Tải lỗi (kể cả 429) ⇒ hiện LỖI, không vẽ bảng cũ (đính chính 2 §1).
  */
 export function ReviewSessionsListClient({ filters }: { filters: ReviewSessionListFilters }) {
   const router = useRouter()
@@ -46,6 +47,9 @@ export function ReviewSessionsListClient({ filters }: { filters: ReviewSessionLi
     page: filters.page,
     page_size: LIST_PAGE_SIZE_DEFAULT,
   })
+  // Giữ câu trả lời gần nhất: đổi bộ lọc là đổi khoá truy vấn (dữ liệu trống trong lúc tải) — không để nút nháy.
+  const [canCreate, setCanCreate] = useState<boolean | null>(null)
+  if (q.data && q.data.can_create !== canCreate) setCanCreate(q.data.can_create)
   const go = (next: ReviewSessionListFilters) => router.replace(reviewSessionListHref(next))
 
   let body: ReactNode
@@ -84,6 +88,9 @@ export function ReviewSessionsListClient({ filters }: { filters: ReviewSessionLi
               <TableHead>Năm</TableHead>
               <TableHead>Lần số</TableHead>
               <TableHead>Đợt</TableHead>
+              <TableHead>Phạm vi</TableHead>
+              <TableHead>Quyết định cũ</TableHead>
+              <TableHead className="text-right">Số em</TableHead>
               <TableHead>Trạng thái</TableHead>
               <TableHead className="text-right">Số điểm sàn</TableHead>
               <TableHead>Lượt kiểm gần nhất</TableHead>
@@ -105,6 +112,13 @@ export function ReviewSessionsListClient({ filters }: { filters: ReviewSessionLi
                   </Link>
                 </TableCell>
                 <TableCell>{`${s.admission_round.round_name} (${s.admission_round.round_code})`}</TableCell>
+                <TableCell data-testid={`lan-xet-${s.id}-pham-vi`}>{SCOPE_LABEL[s.scope_kind]}</TableCell>
+                <TableCell data-testid={`lan-xet-${s.id}-qd-cu`}>
+                  {s.old_decision ? oldDecisionLabel(s.old_decision) : "—"}
+                </TableCell>
+                <TableCell className="text-right" data-testid={`lan-xet-${s.id}-so-em`}>
+                  {s.member_count === null ? "—" : s.member_count}
+                </TableCell>
                 <TableCell>
                   <Badge variant="outline" data-testid={`lan-xet-${s.id}-trang-thai`}>
                     {sessionStatusLabel(s.status)}
@@ -156,10 +170,12 @@ export function ReviewSessionsListClient({ filters }: { filters: ReviewSessionLi
           <h1 className="text-2xl font-semibold">Lần xét tuyển</h1>
           <p className="text-sm text-muted-foreground">{REVIEW_DRAFT_NOTE}</p>
         </div>
-        <Button onClick={() => setCreateOpen(true)} data-testid="nut-tao-lan-xet">
-          <Plus className="mr-1 h-4 w-4" />
-          Tạo lần xét
-        </Button>
+        {canCreate === false ? null : (
+          <Button onClick={() => setCreateOpen(true)} data-testid="nut-tao-lan-xet">
+            <Plus className="mr-1 h-4 w-4" />
+            Tạo lần xét
+          </Button>
+        )}
       </header>
 
       <div className="flex flex-wrap items-end gap-3" data-testid="ds-lan-xet-bo-loc">

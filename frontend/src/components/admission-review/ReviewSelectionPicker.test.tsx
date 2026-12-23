@@ -71,6 +71,7 @@ describe("ReviewSelectionPicker", () => {
   it("cờ đang ngừng ⇒ hiện câu nhắc; chỉ hiện đúng các loại máy chủ cho phép", () => {
     renderWithClient(
       <ReviewSelectionPicker
+        runId={9}
         sessionId={SID}
         row={{ ...DONG_DANG_NGUNG, applicable_kinds: ["defer_supplement", "exclude_this_session"] }}
         current={null}
@@ -87,7 +88,7 @@ describe("ReviewSelectionPicker", () => {
 
   it("không cờ đang ngừng ⇒ không câu nhắc", () => {
     renderWithClient(
-      <ReviewSelectionPicker sessionId={SID} row={{ ...DONG_DANG_NGUNG, flags: [] }} current={null} />,
+      <ReviewSelectionPicker runId={9} sessionId={SID} row={{ ...DONG_DANG_NGUNG, flags: [] }} current={null} />,
     )
     expect(screen.queryByTestId("canh-bao-dang-ngung")).toBeNull()
   })
@@ -95,17 +96,23 @@ describe("ReviewSelectionPicker", () => {
   it("'Vẫn giữ' ⇒ thân đúng hợp đồng: mã băm dòng đang hiện, supersedes_id null, không lý do", async () => {
     server.use(ghiDuoc())
     const u = userEvent.setup()
-    renderWithClient(<ReviewSelectionPicker sessionId={SID} row={DONG_DANG_NGUNG} current={null} />)
+    renderWithClient(<ReviewSelectionPicker runId={9} sessionId={SID} row={DONG_DANG_NGUNG} current={null} />)
     await u.click(screen.getByLabelText("Vẫn giữ"))
     await u.click(screen.getByRole("button", { name: "Ghi lựa chọn" }))
     await waitFor(() => expect(than).toHaveLength(1))
-    expect(than[0]).toEqual({ kind: "keep_despite_inactive", based_on_row_hash: BAM, supersedes_id: null, note: null })
+    expect(than[0]).toEqual({
+      kind: "keep_despite_inactive",
+      based_on_row_hash: BAM,
+      supersedes_id: null,
+      note: null,
+      based_on_run_id: 9,
+    })
   })
 
   it("'Loại khỏi lần này' bắt buộc lý do: nút khoá khi trống / chỉ khoảng trắng; có lý do ⇒ gửi lý do đã cắt", async () => {
     server.use(ghiDuoc())
     const u = userEvent.setup()
-    renderWithClient(<ReviewSelectionPicker sessionId={SID} row={DONG_DANG_NGUNG} current={null} />)
+    renderWithClient(<ReviewSelectionPicker runId={9} sessionId={SID} row={DONG_DANG_NGUNG} current={null} />)
     await u.click(screen.getByLabelText("Loại khỏi lần này"))
     const nut = screen.getByRole("button", { name: "Ghi lựa chọn" })
     expect(nut).toBeDisabled()
@@ -121,7 +128,7 @@ describe("ReviewSelectionPicker", () => {
 
   it("'Chờ bổ sung' cũng bắt buộc lý do", async () => {
     const u = userEvent.setup()
-    renderWithClient(<ReviewSelectionPicker sessionId={SID} row={DONG_DANG_NGUNG} current={null} />)
+    renderWithClient(<ReviewSelectionPicker runId={9} sessionId={SID} row={DONG_DANG_NGUNG} current={null} />)
     await u.click(screen.getByLabelText("Chờ bổ sung"))
     expect(screen.getByRole("button", { name: "Ghi lựa chọn" })).toBeDisabled()
   })
@@ -129,7 +136,7 @@ describe("ReviewSelectionPicker", () => {
   it("đổi lựa chọn ⇒ supersedes_id = lựa chọn hiệu lực đang hiện", async () => {
     server.use(ghiDuoc())
     const u = userEvent.setup()
-    renderWithClient(<ReviewSelectionPicker sessionId={SID} row={DONG_DANG_NGUNG} current={LUA_CHON} />)
+    renderWithClient(<ReviewSelectionPicker runId={9} sessionId={SID} row={DONG_DANG_NGUNG} current={LUA_CHON} />)
     expect(screen.getByTestId("lua-chon-hien-tai")).toHaveTextContent("Đang chọn: Trúng vượt chỉ tiêu ngành")
     await u.click(screen.getByLabelText("Xét nguyện vọng kế"))
     await u.click(screen.getByRole("button", { name: "Đổi lựa chọn" }))
@@ -140,6 +147,7 @@ describe("ReviewSelectionPicker", () => {
   it("lựa chọn hiện tại đã cũ ⇒ nhãn 'Đã cũ'", () => {
     renderWithClient(
       <ReviewSelectionPicker
+        runId={9}
         sessionId={SID}
         row={DONG_DANG_NGUNG}
         current={{ ...LUA_CHON, is_stale: true, stale_reasons: ["row_changed"] }}
@@ -157,6 +165,7 @@ describe("ReviewSelectionPicker", () => {
   it("y4: chỉ luật cũ ⇒ nhãn luật cũ, KHÔNG nhãn 'kết quả đã đổi'", () => {
     renderWithClient(
       <ReviewSelectionPicker
+        runId={9}
         sessionId={SID}
         row={DONG_DANG_NGUNG}
         current={{ ...LUA_CHON, is_stale: true, stale_reasons: ["rule_outdated"] }}
@@ -170,6 +179,7 @@ describe("ReviewSelectionPicker", () => {
   it("y4: cả hai lý do ⇒ hai nhãn", () => {
     renderWithClient(
       <ReviewSelectionPicker
+        runId={9}
         sessionId={SID}
         row={DONG_DANG_NGUNG}
         current={{ ...LUA_CHON, is_stale: true, stale_reasons: ["row_changed", "rule_outdated"] }}
@@ -180,8 +190,22 @@ describe("ReviewSelectionPicker", () => {
     expect(o).toHaveTextContent(NHAN_LUAT_CU)
   })
 
+  it("S1: lý do input_outdated ⇒ nhãn danh sách / điểm sàn đã đổi", () => {
+    renderWithClient(
+      <ReviewSelectionPicker
+        runId={9}
+        sessionId={SID}
+        row={DONG_DANG_NGUNG}
+        current={{ ...LUA_CHON, is_stale: true, stale_reasons: ["input_outdated"] }}
+      />,
+    )
+    expect(screen.getByTestId("lua-chon-hien-tai")).toHaveTextContent(
+      "Đã cũ — danh sách hoặc điểm sàn đã đổi sau lần chọn này",
+    )
+  })
+
   it("y4: không cũ ⇒ không nhãn 'Đã cũ' nào", () => {
-    renderWithClient(<ReviewSelectionPicker sessionId={SID} row={DONG_DANG_NGUNG} current={LUA_CHON} />)
+    renderWithClient(<ReviewSelectionPicker runId={9} sessionId={SID} row={DONG_DANG_NGUNG} current={LUA_CHON} />)
     expect(screen.getByTestId("lua-chon-hien-tai")).not.toHaveTextContent("Đã cũ")
   })
 
@@ -190,6 +214,8 @@ describe("ReviewSelectionPicker", () => {
     ["selection_changed", "SELECTION_CHANGED", "Lựa chọn của hồ sơ này vừa được người khác đổi — tải lại rồi chọn lại."],
     // R20 / R24 (owner duyệt nguyên văn 27-11).
     ["selection_run_rule_outdated", "SELECTION_RUN_RULE_OUTDATED", "Kết quả của lần xét này được tính theo luật xét cũ — chạy kiểm hồ sơ lại rồi mới chọn."],
+    // S1: lượt đã cũ so với danh sách / điểm sàn.
+    ["run_input_outdated", "RUN_INPUT_OUTDATED", "Danh sách hoặc điểm sàn đã đổi, chạy kiểm lại."],
   ])("409 %s ⇒ câu báo theo reason_code", async (reasonCode, errorCode, cau) => {
     server.use(
       http.put(P, () =>
@@ -197,7 +223,7 @@ describe("ReviewSelectionPicker", () => {
       ),
     )
     const u = userEvent.setup()
-    renderWithClient(<ReviewSelectionPicker sessionId={SID} row={DONG_DANG_NGUNG} current={null} />)
+    renderWithClient(<ReviewSelectionPicker runId={9} sessionId={SID} row={DONG_DANG_NGUNG} current={null} />)
     await u.click(screen.getByLabelText("Xét nguyện vọng kế"))
     await u.click(screen.getByRole("button", { name: "Ghi lựa chọn" }))
     expect(await screen.findByTestId("loi-lua-chon")).toHaveTextContent(cau)
@@ -207,7 +233,7 @@ describe("ReviewSelectionPicker", () => {
     // Biến thể phá: bỏ `!ruleOutdated` khỏi điều kiện nút ⇒ nút mở ⇒ ĐỎ.
     server.use(ghiDuoc())
     const u = userEvent.setup()
-    renderWithClient(<ReviewSelectionPicker sessionId={SID} row={DONG_DANG_NGUNG} current={null} ruleOutdated />)
+    renderWithClient(<ReviewSelectionPicker runId={9} sessionId={SID} row={DONG_DANG_NGUNG} current={null} ruleOutdated />)
     expect(screen.getByTestId("canh-bao-luat-cu")).toHaveTextContent("Kết quả của lần xét này được tính theo luật xét cũ — chạy kiểm hồ sơ lại rồi mới chọn.")
     expect(screen.getByLabelText("Xét nguyện vọng kế")).toBeDisabled()
     await u.click(screen.getByLabelText("Xét nguyện vọng kế"))
@@ -216,7 +242,7 @@ describe("ReviewSelectionPicker", () => {
   })
 
   it("không cờ luật cũ ⇒ không câu cảnh báo luật cũ", () => {
-    renderWithClient(<ReviewSelectionPicker sessionId={SID} row={DONG_DANG_NGUNG} current={null} />)
+    renderWithClient(<ReviewSelectionPicker runId={9} sessionId={SID} row={DONG_DANG_NGUNG} current={null} />)
     expect(screen.queryByTestId("canh-bao-luat-cu")).toBeNull()
   })
 
@@ -225,7 +251,7 @@ describe("ReviewSelectionPicker", () => {
       http.put(P, () => HttpResponse.json({ detail: "Không tìm thấy", error_code: "RESOURCE_NOT_FOUND" }, { status: 404 })),
     )
     const u = userEvent.setup()
-    renderWithClient(<ReviewSelectionPicker sessionId={SID} row={DONG_DANG_NGUNG} current={null} />)
+    renderWithClient(<ReviewSelectionPicker runId={9} sessionId={SID} row={DONG_DANG_NGUNG} current={null} />)
     await u.click(screen.getByLabelText("Xét nguyện vọng kế"))
     await u.click(screen.getByRole("button", { name: "Ghi lựa chọn" }))
     expect(await screen.findByTestId("loi-lua-chon")).toHaveTextContent(
@@ -253,6 +279,7 @@ describe("R45: câu nhãn 'luật xét cũ' đúng nguyên văn owner duyệt", 
   it("nhãn hiện trên màn là đúng câu (khớp trọn phần tử, không chỉ chứa)", () => {
     renderWithClient(
       <ReviewSelectionPicker
+        runId={9}
         sessionId={SID}
         row={DONG_DANG_NGUNG}
         current={{ ...LUA_CHON, is_stale: true, stale_reasons: ["rule_outdated"] }}

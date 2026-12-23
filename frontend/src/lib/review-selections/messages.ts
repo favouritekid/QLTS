@@ -27,10 +27,16 @@ export const STALE_BADGE = "Đã cũ — kết quả của hồ sơ đã đổi 
  */
 export const STALE_RULE_OUTDATED_BADGE = "Đã cũ — lần chọn này dựa trên kết quả tính theo luật xét cũ"
 
+/** S1 — nhãn "đã cũ" khi máy chủ báo lý do `input_outdated`. [ĐX] */
+export const STALE_INPUT_OUTDATED_BADGE = "Đã cũ — danh sách hoặc điểm sàn đã đổi sau lần chọn này"
+/** S1 — 409 `RUN_INPUT_OUTDATED` (câu theo hợp đồng S1 §5). */
+export const RUN_INPUT_OUTDATED_MESSAGE = "Danh sách hoặc điểm sàn đã đổi, chạy kiểm lại."
+
 /** Mã lý do của máy chủ → nhãn. Mã lạ (không có ở đây) ⇒ nhãn chung `STALE_BADGE`. */
 const STALE_REASON_BADGE: Record<StaleReason, string> = {
   row_changed: STALE_BADGE,
   rule_outdated: STALE_RULE_OUTDATED_BADGE,
+  input_outdated: STALE_INPUT_OUTDATED_BADGE,
 }
 
 /**
@@ -61,6 +67,8 @@ const REASON_TEXT: Record<string, string> = {
   selection_run_rule_outdated: RUN_RULE_OUTDATED_MESSAGE,
   review_session_not_draft: "Lần xét không còn ở trạng thái nháp — không ghi lựa chọn được nữa.",
   review_session_not_found: "Không tìm thấy lần xét.",
+  run_input_outdated: RUN_INPUT_OUTDATED_MESSAGE,
+  based_on_run_id_required: "Thiếu mã lượt kiểm đang xem — tải lại kết quả rồi chọn lại.",
 }
 
 export function describeReviewSelectionError(error: unknown): string {
@@ -68,6 +76,7 @@ export function describeReviewSelectionError(error: unknown): string {
   if (!e.hasResponse) return "Không kết nối được máy chủ — chưa rõ đã ghi hay chưa, hãy tải lại kết quả."
   if (e.frozen) return "Đang đóng băng tuyển sinh — tạm thời chưa ghi lựa chọn được."
   const reasonCode = typeof e.data?.reason_code === "string" ? e.data.reason_code : undefined
+  if (e.errorCode === "RUN_INPUT_OUTDATED") return RUN_INPUT_OUTDATED_MESSAGE
   if (reasonCode && REASON_TEXT[reasonCode]) return REASON_TEXT[reasonCode]
   if (e.status === 404) return "Không tìm thấy (hoặc bạn không còn quyền Thư ký Hội đồng)."
   if (e.status === 422) return "Thông tin chưa hợp lệ — tải lại kết quả rồi chọn lại."

@@ -123,6 +123,22 @@ describe("HĐ4 §1.8 — trường lạ bị bỏ qua, giá trị lạ không l�
   })
 })
 
+describe("S1 — trường thêm là BẮT BUỘC (thiếu ⇒ lỗi hợp đồng, không gán mặc định)", () => {
+  const bo = (o: Record<string, unknown>, key: string) => Object.fromEntries(Object.entries(o).filter(([k]) => k !== key))
+
+  it.each(["scope_kind", "old_decision", "member_count", "can_view_runs"])("SessionOut thiếu %s", (key) => {
+    expect(sessionSchema.safeParse(bo(sessionGia(), key)).success).toBe(false)
+  })
+
+  it("RunOut thiếu input_outdated", () => {
+    expect(runSchema.safeParse(bo(runGia(), "input_outdated")).success).toBe(false)
+  })
+
+  it("phạm vi lạ ⇒ lỗi hợp đồng", () => {
+    expect(sessionSchema.safeParse(sessionGia({ scope_kind: "khac" })).success).toBe(false)
+  })
+})
+
 describe("HĐ3 — điểm là chuỗi hai chữ số", () => {
   it("điểm dạng SỐ ⇒ lỗi hợp đồng (không lặng lẽ nhận 18.5)", () => {
     expect(rowSchema.safeParse({ ...E9_BANG_DIEM_CHO_CUOI, review_total: 18.5 }).success).toBe(false)

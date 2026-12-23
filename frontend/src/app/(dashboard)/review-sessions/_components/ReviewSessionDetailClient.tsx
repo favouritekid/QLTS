@@ -33,11 +33,16 @@ import {
   sessionStatusLabel,
   userRef,
 } from "@/lib/review-sessions/messages"
+import { OLD_DECISION_NONE, SCOPE_LABEL, oldDecisionLabel } from "@/lib/review-sessions/member-messages"
 import { isBusyPhase } from "@/lib/review-sessions/run-tracking"
 import { REVIEW_SESSIONS_ROUTE, reviewRunHref } from "@/lib/review-sessions/url"
 
 import { CancelReviewSessionDialog } from "./CancelReviewSessionDialog"
 import { LatestRunSummary } from "./LatestRunSummary"
+import { MemberDetailSheet, type RemoveDraft } from "./MemberDetailSheet"
+import { EMPTY_MEMBER_FILTERS, MemberListSection, type MemberFilters } from "./MemberListSection"
+import { MemberPasteDialog } from "./MemberPasteDialog"
+import { OldDecisionDialog } from "./OldDecisionDialog"
 import { ReviewErrorAlert } from "./ReviewErrorAlert"
 import { ReviewFloorsSection } from "./ReviewFloorsSection"
 import { ReviewRunTrackerBand } from "./ReviewRunTrackerBand"
@@ -69,6 +74,10 @@ function Banner({ testId, children }: { testId: string; children: string }) {
  * MỘT nguồn: hộp không giữ bản sao. Trang dựng thành phần này với `key` = id lần xét ⇒ bản soạn không mang sang lần xét khác.
  * F2 dùng CÙNG khuôn cho bản soạn điểm sàn (`floorDraft`) và cờ "đang soạn" (`floorEditing`): E4 409 ⇒ E3 tải lại lỗi ⇒ nhánh lỗi
  * tháo bộ soạn, bản soạn vẫn còn; tải lại thành công ⇒ bộ soạn hiện lại (nếu máy chủ còn trả `edit_floors`) với nguyên các ô đã gõ.
+ *
+ * S1 — lần xét `scope_kind = "list"` thêm bảng kiểm theo danh sách (`MemberListSection`), khung chi tiết, "Dán danh sách", "Sửa Quyết
+ * định cũ"; `year` giữ nguyên màn cũ. Bản soạn danh sách dán, lý do bỏ em, bộ lọc bảng CÙNG khuôn F01-4 (nằm ở đây). Đóng hộp dán ⇒
+ * xoá danh sách (số CCCD chỉ ở bộ nhớ). `can_view_runs = false` ⇒ không liên kết kết quả lượt, không danh sách lượt (E7).
  */
 export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) {
   const q = useReviewSession(sessionId)
@@ -76,8 +85,27 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
   const [cancelReason, setCancelReason] = useState("")
   const [floorEditing, setFloorEditing] = useState(false)
   const [floorDraft, setFloorDraft] = useState<FloorDraft>(EMPTY_FLOOR_DRAFT)
+  const [pasteOpen, setPasteOpen] = useState(false)
+  const [pasteText, setPasteText] = useState("")
+  const [decisionOpen, setDecisionOpen] = useState(false)
+  const [memberFilters, setMemberFilters] = useState<MemberFilters>(EMPTY_MEMBER_FILTERS)
+  const [openMemberId, setOpenMemberId] = useState<number | null>(null)
+  const [removeDraft, setRemoveDraft] = useState<RemoveDraft | null>(null)
+  const changePasteOpen = (open: boolean) => {
+    setPasteOpen(open)
+    if (!open) setPasteText("")
+  }
+  // Máy chủ thôi cho `edit_members` (vd lần xét vừa bị huỷ) ⇒ hộp biến mất: xoá luôn danh sách đã dán.
+  if (q.data && !q.data.available_actions.includes("edit_members") && (pasteOpen || pasteText !== "")) {
+    changePasteOpen(false)
+  }
   const router = useRouter()
-  const tracker = useReviewRunTracker(sessionId, (runId) => router.push(reviewRunHref(sessionId, runId)))
+  // `year`: kiểm xong ⇒ mở trang lượt (như trước S1). `list`: ở lại — bảng danh sách tải lại tại chỗ (phác thảo owner), băng "đã
+  // xong" vẫn có liên kết sang trang lượt.
+  const stayOnDone = q.data?.scope_kind === "list"
+  const tracker = useReviewRunTracker(sessionId, (runId) => {
+    if (!stayOnDone) router.push(reviewRunHref(sessionId, runId))
+  })
   const trackerBand = <ReviewRunTrackerBand sessionId={sessionId} phase={tracker.phase} onRetry={tracker.retry} />
 
   if (q.isError) {
@@ -112,8 +140,12 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
   const actions = knownSessionActions(s.available_actions)
   const busy = q.isFetching
   const runBusy = isBusyPhase(tracker.phase)
+  const isList = s.scope_kind === "list"
+  const emptyList = isList && s.member_count === 0
   // Mục 43 — một chỗ quyết (huỷ ⇒ không băng; không có nút "Kiểm hồ sơ" ⇒ câu chỉ nêu sự thật).
-  const configNotice = configChangedNotice(s, s.latest_run?.config_changed_since_run)
+  // S1: `list` có lượt `input_outdated` ⇒ băng `notice` của máy chủ (bảng danh sách) nói thay; câu "Điểm sàn hoặc bảng chỉ tiêu đã
+  // đổi" sẽ sai khi chỉ thêm / bỏ em.
+  const configNotice = s.latest_run?.input_outdated ? null : configChangedNotice(s, s.latest_run?.config_changed_since_run)
 
   return (
     <div className="space-y-4">
@@ -125,6 +157,11 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
           <Badge variant="outline" data-testid="lan-xet-trang-thai">
             {sessionStatusLabel(s.status)}
           </Badge>
+          {isList ? (
+            <Badge variant="outline" data-testid="lan-xet-pham-vi">
+              {SCOPE_LABEL[s.scope_kind]}
+            </Badge>
+          ) : null}
         </div>
         <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted-foreground">
           <span data-testid="lan-xet-bang-chi-tieu">
@@ -137,6 +174,11 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
             Tạo bởi {userRef(s.created_by_user_id, s.created_by_full_name)} lúc {formatDateTimeVN(s.created_at)}
           </span>
         </div>
+        {isList ? (
+          <p className="text-sm" data-testid="lan-xet-qd-cu">
+            Quyết định cũ: {s.old_decision ? oldDecisionLabel(s.old_decision) : OLD_DECISION_NONE}
+          </p>
+        ) : null}
         {s.cancelled_at !== null ? (
           <p className="text-sm" data-testid="lan-xet-huy">
             Huỷ bởi {userRef(s.cancelled_by_user_id, s.cancelled_by_full_name)} lúc {formatDateTimeVN(s.cancelled_at)}
@@ -164,17 +206,31 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
                 >
                   {SESSION_ACTION_LABEL[a]}
                 </Button>
+              ) : a === "edit_members" ? (
+                <Button key={a} variant="outline" disabled={busy} onClick={() => setPasteOpen(true)} data-testid="nut-edit_members">
+                  {SESSION_ACTION_LABEL[a]}
+                </Button>
+              ) : a === "edit_old_decision" ? (
+                <Button
+                  key={a}
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => setDecisionOpen(true)}
+                  data-testid="nut-edit_old_decision"
+                >
+                  {SESSION_ACTION_LABEL[a]}
+                </Button>
               ) : (
                 // "Kiểm hồ sơ": gửi `version` của E3 đang xem + mốc `latest_run.id` (tra E7 khi mất kết nối). Khoá khi E3 đang tải lại
                 // hoặc đang gửi / theo dõi (không bấm lại — HĐ4 E6). Lượt kết thúc / lỗi ⇒ mở lại; máy chủ là chốt (409 / 503).
                 <Button
                   key={a}
                   variant="outline"
-                  disabled={busy || runBusy}
+                  disabled={busy || runBusy || emptyList}
                   onClick={() => tracker.start(s.version, s.latest_run?.id ?? null)}
                   data-testid={`nut-${a}`}
                 >
-                  {SESSION_ACTION_LABEL[a]}
+                  {isList && s.latest_run !== null ? "Kiểm lại" : SESSION_ACTION_LABEL[a]}
                 </Button>
               ),
             )}
@@ -210,7 +266,7 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
           <div className="font-medium">Lượt kiểm gần nhất</div>
           <LatestRunSummary run={s.latest_run} session={s} testId="lan-xet-luot" />
         </div>
-        {s.latest_done_run_id === null ? (
+        {!s.can_view_runs ? null : s.latest_done_run_id === null ? (
           <p className="text-muted-foreground" data-testid="lan-xet-chua-luot-xong">
             {NO_DONE_RUN}
           </p>
@@ -231,7 +287,43 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
         onCloseEditor={() => setFloorEditing(false)}
       />
 
-      <ReviewRunsSection sessionId={s.id} session={s} />
+      {s.can_view_runs ? <ReviewRunsSection sessionId={s.id} session={s} /> : null}
+
+      {isList ? (
+        <>
+          <MemberListSection
+            sessionId={s.id}
+            filters={memberFilters}
+            onFiltersChange={setMemberFilters}
+            canAdd={actions.includes("edit_members")}
+            onOpenMember={setOpenMemberId}
+          />
+          <MemberDetailSheet
+            sessionId={s.id}
+            memberId={openMemberId}
+            version={s.version}
+            busy={busy}
+            draft={removeDraft}
+            onDraftChange={setRemoveDraft}
+            onClose={() => setOpenMemberId(null)}
+          />
+          <MemberPasteDialog
+            open={pasteOpen && actions.includes("edit_members")}
+            onOpenChange={changePasteOpen}
+            sessionId={s.id}
+            busy={busy}
+            text={pasteText}
+            onTextChange={setPasteText}
+          />
+          <OldDecisionDialog
+            open={decisionOpen && actions.includes("edit_old_decision")}
+            onOpenChange={setDecisionOpen}
+            sessionId={s.id}
+            current={s.old_decision}
+            busy={busy}
+          />
+        </>
+      ) : null}
 
       <CancelReviewSessionDialog
         open={cancelOpen && actions.includes("cancel")}

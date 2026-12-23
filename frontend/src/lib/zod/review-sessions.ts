@@ -20,6 +20,12 @@ export const ROWS_PAGE_SIZE_DEFAULT = 50 // E9
 export const ROWS_PAGE_SIZE_MAX = 200
 export const FLOORS_MAX_ITEMS = 500
 export const CANCEL_REASON_MAX_LENGTH = 1000
+// S1 "lần xét theo danh sách" (hợp đồng S1 §3–§4)
+export const MEMBER_PAGE_SIZE_DEFAULT = 50 // M1
+export const MEMBER_CODES_MAX = 1000 // M4, M5
+export const MEMBER_REMOVE_REASON_MAX_LENGTH = 500 // M6
+export const MEMBER_QUERY_MAX_LENGTH = 100 // M1 `q`
+export const OLD_DECISION_NUMBER_MAX_LENGTH = 100 // E1, M7
 
 /** Chuỗi điểm của PHẢN HỒI (HĐ4 §1.4, HĐ3). */
 export const SCORE_TEXT_PATTERN = /^\d{1,3}\.\d{2}$/
@@ -31,6 +37,15 @@ const int = z.number().int()
 const isoTime = z.string().min(1)
 const scoreText = z.string().regex(SCORE_TEXT_PATTERN)
 const countMap = z.record(z.string(), int)
+const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
+/** Phạm vi lần xét — quyết màn nào được dựng ⇒ giá trị lạ là lệch hợp đồng (báo lỗi), không đoán. */
+export const scopeKindSchema = z.enum(["year", "list"])
+export type ReviewScopeKind = z.infer<typeof scopeKindSchema>
+/** Số Quyết định cũ gửi đi: 1–100 ký tự sau khi cắt khoảng trắng. */
+const oldDecisionNumberIn = z.string().refine((s) => {
+  const n = codePointLength(s.trim())
+  return n >= 1 && n <= OLD_DECISION_NUMBER_MAX_LENGTH
+})
 
 /** Độ dài theo KÝ TỰ (code point) như `len()` của Python ở máy chủ — không theo đơn vị UTF-16 của JS. */
 export function codePointLength(s: string): number {
@@ -43,6 +58,11 @@ export const reviewSessionCreateBodySchema = z
   .object({
     academic_year: int.min(2000).max(2100),
     admission_round_id: id,
+    /** S1 — thiếu ⇒ máy chủ hiểu "year". */
+    scope_kind: scopeKindSchema.optional(),
+    /** S1 — cùng có hoặc cùng trống (máy chủ là chốt: 400 `old_decision_incomplete`). */
+    old_decision_number: oldDecisionNumberIn.nullable().optional(),
+    old_decision_date: isoDate.nullable().optional(),
   })
   .strict()
 export type ReviewSessionCreateBody = z.infer<typeof reviewSessionCreateBodySchema>
@@ -86,7 +106,45 @@ export const reviewRunCreateBodySchema = z
   .strict()
 export type ReviewRunCreateBody = z.infer<typeof reviewRunCreateBodySchema>
 
+/** M4 — xem trước danh sách dán (số CCCD chỉ đi trong thân này). */
+export const reviewMemberPreviewBodySchema = z
+  .object({ codes: z.array(z.string().min(1)).min(1).max(MEMBER_CODES_MAX) })
+  .strict()
+export type ReviewMemberPreviewBody = z.infer<typeof reviewMemberPreviewBodySchema>
+
+/** M5 — thêm theo id đã xem trước + `version` của lần xem trước. */
+export const reviewMemberAddBodySchema = z
+  .object({ profile_ids: z.array(id).min(1).max(MEMBER_CODES_MAX), version: id })
+  .strict()
+export type ReviewMemberAddBody = z.infer<typeof reviewMemberAddBodySchema>
+
+/** M6 — bỏ em, lý do bắt buộc 1–500 ký tự sau khi cắt khoảng trắng. */
+export const reviewMemberRemoveBodySchema = z
+  .object({
+    reason: z.string().refine((s) => {
+      const n = codePointLength(s.trim())
+      return n >= 1 && n <= MEMBER_REMOVE_REASON_MAX_LENGTH
+    }),
+    version: id,
+  })
+  .strict()
+export type ReviewMemberRemoveBody = z.infer<typeof reviewMemberRemoveBodySchema>
+
+/** M7 — bốn trường đều BẮT BUỘC có mặt, cho phép `null`. */
+export const reviewOldDecisionBodySchema = z
+  .object({
+    number: oldDecisionNumberIn.nullable(),
+    signed_on: isoDate.nullable(),
+    expected_number: z.string().nullable(),
+    expected_signed_on: isoDate.nullable(),
+  })
+  .strict()
+export type ReviewOldDecisionBody = z.infer<typeof reviewOldDecisionBodySchema>
+
 // ═══════════════════════════════════════════ phản hồi ═══════════════════════════════════════════
+/** `old_decision` — `null` khi chưa gắn hoặc lần xét `year`. */
+export const oldDecisionSchema = z.object({ number: z.string(), signed_on: isoDate })
+export type ReviewOldDecision = z.infer<typeof oldDecisionSchema>
 export const admissionRoundRefSchema = z.object({
   id: int,
   round_code: z.string(),
@@ -135,6 +193,8 @@ export const runSummarySchema = z.object({
   /** R20 (owner 26-11, Codex S1): lượt tính theo bộ luật KHÁC bộ luật hiện hành của máy chủ ⇒ không ghi lựa chọn được (409
    * `SELECTION_RUN_RULE_OUTDATED`). Máy chủ cũ chưa có khoá ⇒ `false`. */
   rule_outdated: z.boolean().default(false),
+  /** S1 — danh sách / điểm sàn đã đổi sau lượt (chỉ `list`; `year` luôn `false`). */
+  input_outdated: z.boolean(),
 })
 export type ReviewRunSummary = z.infer<typeof runSummarySchema>
 
@@ -161,6 +221,12 @@ export const sessionSchema = z.object({
   latest_done_run_id: int.nullable(),
   /** Một nguồn với cổng ghi (`session_actions`) — nút hiện theo đây, KHÔNG theo `status` / vai. */
   available_actions: z.array(z.string()),
+  scope_kind: scopeKindSchema,
+  old_decision: oldDecisionSchema.nullable(),
+  /** Số em còn hiệu lực; `null` khi `year`. */
+  member_count: int.nullable(),
+  /** `false` ⇒ không gọi E7–E9, không hiện liên kết kết quả lượt. */
+  can_view_runs: z.boolean(),
 })
 export type ReviewSession = z.infer<typeof sessionSchema>
 
@@ -177,6 +243,9 @@ export const sessionListItemSchema = z.object({
   created_at: isoTime,
   floor_count: int,
   latest_run: runSummarySchema.nullable(),
+  scope_kind: scopeKindSchema,
+  old_decision: oldDecisionSchema.nullable(),
+  member_count: int.nullable(),
 })
 export type ReviewSessionListItem = z.infer<typeof sessionListItemSchema>
 
@@ -188,7 +257,8 @@ const pageShape = {
   total_pages: int,
 }
 
-export const sessionPageSchema = z.object({ items: z.array(sessionListItemSchema), ...pageShape })
+/** `can_create` (S1, bổ sung 1) — người gọi được tạo lần xét hay không. */
+export const sessionPageSchema = z.object({ items: z.array(sessionListItemSchema), can_create: z.boolean(), ...pageShape })
 export type ReviewSessionPage = z.infer<typeof sessionPageSchema>
 
 export const runFloorInputSchema = z.object({
@@ -204,6 +274,10 @@ export const runInputsSchema = z.object({
   quota_table: quotaTableStateSchema,
   fee_gate_mode: z.string(),
   snapshot_at: isoTime,
+  /** S1 — chỉ lượt của lần xét `list` có ba khoá này. */
+  scope_kind: scopeKindSchema.optional(),
+  member_count: int.optional(),
+  member_set_sha256: z.string().optional(),
 })
 
 /** `RunSummary` (HĐ4 §3.3). */
@@ -278,6 +352,8 @@ export const runSchema = z.object({
   config_changed_since_run: z.boolean(),
   /** R20 — xem `runSummarySchema.rule_outdated`. */
   rule_outdated: z.boolean().default(false),
+  /** S1 — xem `runSummarySchema.input_outdated`. */
+  input_outdated: z.boolean(),
 })
 export type ReviewRun = z.infer<typeof runSchema>
 
@@ -402,6 +478,101 @@ export const floorCandidatesSchema = z.object({
   state_counts: countMap,
 })
 export type ReviewFloorCandidates = z.infer<typeof floorCandidatesSchema>
+
+// ───────────────────── S1 — thành viên của lần xét theo danh sách (hợp đồng S1 §4: M1, M2, M4) ─────────────────────
+/** Câu, nhóm xử lý, bước tiếp theo do MÁY CHỦ viết — giao diện chỉ hiện. */
+export const memberIssueSchema = z.object({
+  code: z.string(),
+  text: z.string(),
+  detail: z.string().nullable(),
+  owner_group: z.string(),
+  owner_group_label: z.string(),
+  next_step: z.string(),
+})
+export type ReviewMemberIssue = z.infer<typeof memberIssueSchema>
+
+export const memberItemSchema = z.object({
+  member_id: id,
+  profile_id: id,
+  profile_code: z.string(),
+  full_name: z.string(),
+  added_at: isoTime,
+  /** `null` = người thêm chưa khai họ tên (cùng quy ước `*_by_full_name`). */
+  added_by_full_name: z.string().nullable(),
+  result: z.string(),
+  result_label: z.string(),
+  issues: z.array(memberIssueSchema),
+  warnings: z.array(memberIssueSchema),
+  can_remove: z.boolean(),
+})
+export type ReviewMember = z.infer<typeof memberItemSchema>
+
+export const memberRunRefSchema = z.object({ id: int, finished_at: isoTime })
+
+export const memberCountsSchema = z.object({
+  passed: int,
+  passed_with_warning: int,
+  needs_decision: int,
+  incomplete: int,
+  not_passed: int,
+  withdrawn: int,
+  not_checked: int,
+  action_needed: int,
+})
+export type ReviewMemberCounts = z.infer<typeof memberCountsSchema>
+
+export const memberOwnerGroupSchema = z.object({ code: z.string(), label: z.string(), member_count: int })
+export type ReviewMemberOwnerGroup = z.infer<typeof memberOwnerGroupSchema>
+
+/** `MemberPageOut` (M1). `passed_total = null` ⇒ màn hiện "—", không tự cộng. */
+export const memberPageSchema = z.object({
+  session_id: int,
+  session_version: int,
+  run: memberRunRefSchema.nullable(),
+  input_outdated: z.boolean(),
+  rule_outdated: z.boolean(),
+  notice: z.string().nullable(),
+  member_count: int,
+  member_limit: int,
+  removed_count: int,
+  passed_total: int.nullable(),
+  counts: memberCountsSchema,
+  owner_groups: z.array(memberOwnerGroupSchema),
+  can_export: z.boolean(),
+  export_blocked_text: z.string().nullable(),
+  items: z.array(memberItemSchema),
+  ...pageShape,
+})
+export type ReviewMemberPage = z.infer<typeof memberPageSchema>
+
+/** M2 — `row` cùng khuôn E9, `null` khi chưa kiểm. */
+export const memberDetailSchema = z.object({
+  item: memberItemSchema,
+  run: memberRunRefSchema.nullable(),
+  input_outdated: z.boolean(),
+  row: rowSchema.nullable(),
+})
+export type ReviewMemberDetail = z.infer<typeof memberDetailSchema>
+
+/** M4 — phản hồi KHÔNG lặp lại CCCD; màn ghép theo `line_no` với những gì người dùng đã dán. */
+export const memberPreviewSchema = z.object({
+  session_version: int,
+  member_count: int,
+  member_limit: int,
+  ok_count: int,
+  error_count: int,
+  can_confirm: z.boolean(),
+  rows: z.array(
+    z.object({
+      line_no: int,
+      status: z.enum(["ok", "warning", "error"]),
+      error_code: z.string().nullable(),
+      text: z.string().nullable(),
+      profile: z.object({ profile_id: id, profile_code: z.string(), full_name: z.string() }).nullable(),
+    }),
+  ),
+})
+export type ReviewMemberPreview = z.infer<typeof memberPreviewSchema>
 
 // ───────────────────── đợt tuyển sinh cho hộp "Tạo lần xét" (route có sẵn `GET /api/v2/admin/years/{năm}/rounds`) ─────────────────────
 /** CHỈ phần hộp thoại cần (bỏ qua trường khác). Đợt nào được chọn do MÁY CHỦ quyết (owner G1) — giao diện chỉ hiện nhãn. */

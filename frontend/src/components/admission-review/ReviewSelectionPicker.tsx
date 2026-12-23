@@ -7,7 +7,8 @@
  * Thin client: danh sách loại hiện ra = `row.applicable_kinds` do MÁY CHỦ tính (không tự suy từ tab / cờ); cờ "đang ngừng" chỉ
  * hiện câu nhắc. Gửi `based_on_row_hash` = mã băm của dòng ĐANG HIỆN và `supersedes_id` = lựa chọn hiệu lực ĐANG HIỆN — máy chủ
  * từ chối khi dữ liệu đã đổi (409 `SELECTION_STALE`) hoặc người khác vừa chọn (409 `SELECTION_CHANGED`). Lý do: ô bắt buộc với
- * "Loại khỏi lần này" / "Chờ bổ sung" (owner C6) — nút khoá khi trống, máy chủ vẫn là chốt.
+ * "Loại khỏi lần này" / "Chờ bổ sung" (owner C6) — nút khoá khi trống, máy chủ vẫn là chốt. S1: gửi thêm `based_on_run_id` (lượt của
+ * dòng đang hiện) — lần xét theo danh sách máy chủ từ chối khi lượt đã cũ (409 `SELECTION_STALE` / `RUN_INPUT_OUTDATED`).
  */
 import { useId, useState } from "react"
 
@@ -38,6 +39,8 @@ import {
 export interface ReviewSelectionPickerProps {
   sessionId: number
   row: SelectionRowInput
+  /** S1 — id lượt kiểm mà `row` thuộc về; gửi lên làm `based_on_run_id`. */
+  runId: number
   /** Lựa chọn HIỆU LỰC hiện tại của hồ sơ (từ `GET …/selections`), `null` = chưa có. */
   current: Selection | null
   onSaved?: (selection: Selection) => void
@@ -52,7 +55,14 @@ export function hasInactiveFlag(flags: readonly string[]): boolean {
   return flags.some((f) => (INACTIVE_FLAGS as readonly string[]).includes(f))
 }
 
-export function ReviewSelectionPicker({ sessionId, row, current, onSaved, ruleOutdated = false }: ReviewSelectionPickerProps) {
+export function ReviewSelectionPicker({
+  sessionId,
+  row,
+  runId,
+  current,
+  onSaved,
+  ruleOutdated = false,
+}: ReviewSelectionPickerProps) {
   const groupId = useId()
   const noteId = useId()
   const [kind, setKind] = useState<SelectionKind | "">("")
@@ -73,6 +83,7 @@ export function ReviewSelectionPicker({ sessionId, row, current, onSaved, ruleOu
           based_on_row_hash: row.row_hash,
           supersedes_id: current ? current.id : null,
           note: trimmed.length > 0 ? trimmed : null,
+          based_on_run_id: runId,
         },
       },
       {

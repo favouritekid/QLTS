@@ -86,6 +86,13 @@ describe("màn lần xét — không kiểm vai, không đường /admin/quota-t
       "lib/review-sessions/row-labels.ts",
       `${TRANG}/_components/ReviewRunResults.tsx`,
       `${TRANG}/_components/ReviewRowDrawer.tsx`,
+      // S1 — lần xét theo danh sách
+      "lib/review-sessions/member-messages.ts",
+      `${TRANG}/_components/MemberListSection.tsx`,
+      `${TRANG}/_components/MemberPasteDialog.tsx`,
+      `${TRANG}/_components/MemberDetailSheet.tsx`,
+      `${TRANG}/_components/OldDecisionDialog.tsx`,
+      `${TRANG}/_components/OldDecisionFields.tsx`,
     ]) {
       expect(TEP, `thiếu trong danh sách quét: ${bat_buoc}`).toContain(bat_buoc)
     }
@@ -144,6 +151,7 @@ describe("màn lần xét — nơi đặt (ngoài /admin) và mục menu", () =>
 const TEST_MSW_LAN_XET = [
   "app/(dashboard)/quota-tables/_components/QuotaTablesPage.test.tsx",
   `${TRANG}/_components/CreateReviewSessionDialog.test.tsx`,
+  `${TRANG}/_components/MemberList.test.tsx`,
   `${TRANG}/_components/ReviewFloorsSection.test.tsx`,
   `${TRANG}/_components/ReviewRunDetailClient.test.tsx`,
   `${TRANG}/_components/ReviewRunLauncher.test.tsx`,

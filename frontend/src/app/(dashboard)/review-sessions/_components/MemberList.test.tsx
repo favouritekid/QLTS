@@ -1,0 +1,402 @@
+/**
+ * S1 "lần xét theo danh sách" — trang lần xét `list`, dựng qua ĐÚNG `[sessionId]/page.tsx`, máy chủ giả MSW theo khuôn hợp đồng S1
+ * §3–§4. Dữ liệu giả (số CCCD là chuỗi số 0 + thứ tự).
+ *
+ * Khoá: số đạt / "—"; ô đếm bấm để lọc (`aria-pressed`, tham số M1); người chỉ xem (`can_view_runs = false`, không nút) không gọi
+ * E7; danh sách rỗng; `year` không đổi; dán → xem trước → xác nhận (thân M4 / M5, đóng hộp xoá danh sách); dòng lỗi ⇒ không xác
+ * nhận được; bỏ em có lý do (M6); sửa Quyết định cũ (M7); tải XLSX (M3).
+ */
+import { fireEvent, screen, waitFor } from "@testing-library/react"
+import { http, HttpResponse } from "msw"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+
+import {
+  LIST_MEMBERS_EMPTY,
+  LIST_NO_SEAT_NOTE,
+  LIST_NOT_ADMITTED_NOTE,
+  MEMBER_STALE,
+  PREVIEW_STALE,
+} from "@/lib/review-sessions/member-messages"
+import { mocCoMenu } from "@/test/navigation-test-helpers"
+import { server } from "@/test/mocks/server"
+import { chanRequestRo } from "@/test/review-sessions-msw"
+import {
+  RS,
+  memberGia,
+  runGia,
+  memberPageGia,
+  memberPreviewGia,
+  sessionDanhSachGia,
+  sessionGia,
+} from "@/test/mocks/review-sessions-data"
+import { renderApp } from "@/test/review-sessions-render"
+import { resolveServerTree } from "@/test/server-component"
+
+import ReviewSessionDetailPage from "../[sessionId]/page"
+
+const { push, replace, downloadBlob } = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), downloadBlob: vi.fn() }))
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push, replace }),
+  usePathname: () => "/review-sessions/3",
+  notFound: () => {
+    throw new Error("NEXT_NOT_FOUND")
+  },
+}))
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
+vi.mock("@/lib/utils/download-blob", () => ({ downloadBlob }))
+
+beforeEach(() => {
+  mocCoMenu()
+  downloadBlob.mockClear()
+  push.mockClear()
+})
+afterEach(() => server.resetHandlers())
+
+chanRequestRo()
+
+async function moTrang() {
+  return renderApp(await resolveServerTree(ReviewSessionDetailPage({ params: Promise.resolve({ sessionId: "3" }) })))
+}
+
+/** E3 + M1 giả; trả danh sách query string của các lượt M1. */
+function mayChu(session: Record<string, unknown>, page: Record<string, unknown> = memberPageGia()): URLSearchParams[] {
+  const goi: URLSearchParams[] = []
+  server.use(
+    http.get(`${RS}/3`, () => HttpResponse.json(session)),
+    http.get(`${RS}/3/members`, ({ request }) => {
+      goi.push(new URL(request.url).searchParams)
+      return HttpResponse.json(page)
+    }),
+  )
+  return goi
+}
+
+const STALE_409 = () =>
+  HttpResponse.json(
+    { reason_code: "review_session_stale", current_version: 9, detail: "<câu máy chủ>", error_code: "REVIEW_SESSION_STALE" },
+    { status: 409 },
+  )
+
+describe("S1 — bảng kiểm theo danh sách", () => {
+  it("đầu trang, số đạt / tổng, bốn ô đếm, dòng hồ sơ, hai câu cố định", async () => {
+    mayChu(sessionDanhSachGia())
+    await moTrang()
+    expect(await screen.findByTestId("so-dat")).toHaveTextContent("1 / 2")
+    expect(screen.getByTestId("lan-xet-qd-cu")).toHaveTextContent("Quyết định cũ: Số 1786 ngày 12/08/2026")
+    expect(screen.getByTestId("o-dem-passed")).toHaveTextContent("1")
+    expect(screen.getByTestId("o-dem-action_needed")).toHaveTextContent("1")
+    expect(screen.getByTestId("em-501")).toHaveTextContent("HS-2026-00131")
+    expect(screen.getByTestId("em-501-thieu")).toHaveTextContent("Giấy bắt buộc chờ duyệt")
+    expect(screen.getByTestId("em-501-nhom")).toHaveTextContent("Người duyệt giấy")
+    expect(screen.getByText(LIST_NO_SEAT_NOTE)).toBeInTheDocument()
+    expect(screen.getByText(LIST_NOT_ADMITTED_NOTE)).toBeInTheDocument()
+  })
+
+  it("passed_total null ⇒ '—' + băng notice của máy chủ; can_export false ⇒ khoá nút tải, nói vì sao", async () => {
+    mayChu(
+      sessionDanhSachGia(),
+      memberPageGia({
+        passed_total: null,
+        input_outdated: true,
+        notice: "<băng của máy chủ>",
+        can_export: false,
+        export_blocked_text: "<vì sao chưa tải được>",
+      }),
+    )
+    await moTrang()
+    expect(await screen.findByTestId("so-dat")).toHaveTextContent("—")
+    expect(screen.getByTestId("ds-em-thong-bao")).toHaveTextContent("<băng của máy chủ>")
+    expect(screen.getByTestId("tai-toan-bo")).toBeDisabled()
+    expect(screen.getByTestId("tai-bi-khoa")).toHaveTextContent("<vì sao chưa tải được>")
+  })
+
+  it("bấm ô 'Cần xử lý' ⇒ M1 gửi result=action_needed, ô được nhấn", async () => {
+    const goi = mayChu(sessionDanhSachGia())
+    await moTrang()
+    await screen.findByTestId("em-501")
+    fireEvent.click(screen.getByTestId("o-dem-action_needed"))
+    await waitFor(() => expect(goi.at(-1)?.get("result")).toBe("action_needed"))
+    expect(goi.at(-1)?.get("page")).toBe("1")
+    expect(screen.getByTestId("o-dem-action_needed")).toHaveAttribute("aria-pressed", "true")
+  })
+
+  it("tìm, lọc nhóm xử lý, lật trang ⇒ đúng tham số M1; đổi bộ lọc về trang 1", async () => {
+    const goi = mayChu(sessionDanhSachGia(), memberPageGia({ total: 120, total_pages: 3 }))
+    await moTrang()
+    await screen.findByTestId("em-501")
+    fireEvent.click(screen.getByTestId("em-trang-sau"))
+    await waitFor(() => expect(goi.at(-1)?.get("page")).toBe("2"))
+    fireEvent.change(await screen.findByTestId("em-loc-nhom"), { target: { value: "document_reviewer" } })
+    await waitFor(() => expect(goi.at(-1)?.get("owner_group")).toBe("document_reviewer"))
+    expect(goi.at(-1)?.get("page")).toBe("1")
+    const truoc = goi.length
+    fireEvent.change(screen.getByTestId("em-tim"), { target: { value: "  00131 " } })
+    expect(goi).toHaveLength(truoc) // gõ chưa gọi máy chủ
+    fireEvent.click(screen.getByTestId("em-tim-nut"))
+    await waitFor(() => expect(goi.at(-1)?.get("q")).toBe("00131"))
+    expect(goi.at(-1)?.get("owner_group")).toBe("document_reviewer")
+  })
+
+  it("kiểm xong ⇒ Ở LẠI trang, tải lại bảng danh sách (không mở trang lượt)", async () => {
+    // Biến thể phá: luôn `router.push` khi lượt xong ⇒ ĐỎ.
+    const goi = mayChu(sessionDanhSachGia())
+    server.use(
+      http.post(`${RS}/3/runs`, () =>
+        HttpResponse.json(runGia({ id: 12 }), {
+          status: 202,
+          headers: { Location: "/api/admission-config/review-sessions/3/runs/12" },
+        }),
+      ),
+    )
+    await moTrang()
+    await screen.findByTestId("em-501")
+    const truoc = goi.length
+    fireEvent.click(screen.getByTestId("nut-run_evaluate"))
+    expect(await screen.findByTestId("kiem-xong")).toBeInTheDocument()
+    await waitFor(() => expect(goi.length).toBeGreaterThan(truoc))
+    expect(push).not.toHaveBeenCalled()
+  })
+
+  it("người chỉ xem (can_view_runs false, không thao tác) ⇒ không nút ghi, không liên kết / danh sách lượt", async () => {
+    // Biến thể phá: vẽ `ReviewRunsSection` / liên kết lượt bất kể `can_view_runs` ⇒ ĐỎ.
+    mayChu(sessionDanhSachGia({ can_view_runs: false, available_actions: [] }))
+    await moTrang()
+    await screen.findByTestId("em-501")
+    expect(screen.queryByTestId("thanh-nut")).toBeNull()
+    expect(screen.queryByTestId("luot-kiem")).toBeNull()
+    expect(screen.queryByTestId("lan-xet-xem-ket-qua")).toBeNull()
+  })
+
+  it("danh sách rỗng ⇒ câu cố định, khoá nút kiểm", async () => {
+    mayChu(
+      sessionDanhSachGia({ member_count: 0, latest_run: null, latest_done_run_id: null }),
+      memberPageGia({ member_count: 0, items: [], run: null, passed_total: null }),
+    )
+    await moTrang()
+    expect(await screen.findByTestId("ds-em-rong")).toHaveTextContent(LIST_MEMBERS_EMPTY)
+    expect(screen.getByTestId("nut-run_evaluate")).toBeDisabled()
+  })
+
+  it("lần xét toàn năm ⇒ không có bảng danh sách, không gọi M1", async () => {
+    server.use(http.get(`${RS}/3`, () => HttpResponse.json(sessionGia())))
+    await moTrang()
+    await screen.findByTestId("lan-xet-tieu-de")
+    expect(screen.queryByTestId("bang-kiem-danh-sach")).toBeNull()
+    expect(screen.queryByTestId("lan-xet-qd-cu")).toBeNull()
+  })
+})
+
+describe("S1 — dán danh sách", () => {
+  it("bỏ dòng trắng; xem trước rồi xác nhận gửi id + version của lần xem trước; mở lại hộp thì trống", async () => {
+    mayChu(sessionDanhSachGia())
+    const than: unknown[] = []
+    server.use(
+      http.post(`${RS}/3/members/preview`, async ({ request }) => {
+        than.push(await request.json())
+        return HttpResponse.json(memberPreviewGia({ session_version: 6 }))
+      }),
+      http.post(`${RS}/3/members`, async ({ request }) => {
+        than.push(await request.json())
+        return HttpResponse.json(sessionDanhSachGia({ version: 7 }))
+      }),
+    )
+    await moTrang()
+    fireEvent.click(await screen.findByTestId("nut-edit_members"))
+    fireEvent.change(screen.getByTestId("dan-ma"), { target: { value: "000000000001\n\n 000000000002 \n" } })
+    fireEvent.click(screen.getByTestId("dan-xem-truoc-nut"))
+    expect(await screen.findByTestId("dan-dong-2")).toHaveTextContent("Lưu ý:")
+    fireEvent.click(screen.getByTestId("dan-xac-nhan"))
+    await waitFor(() => expect(screen.queryByTestId("hop-dan-danh-sach")).toBeNull())
+    expect(than).toEqual([
+      { codes: ["000000000001", "000000000002"] },
+      { profile_ids: [131, 140], version: 6 },
+    ])
+    await waitFor(() => expect(screen.getByTestId("nut-edit_members")).toBeEnabled())
+    fireEvent.click(screen.getByTestId("nut-edit_members"))
+    expect(screen.getByTestId("dan-ma")).toHaveValue("")
+  })
+
+  it("còn dòng lỗi ⇒ không xác nhận được; sửa ô dán ⇒ bản xem trước cũ mất", async () => {
+    mayChu(sessionDanhSachGia())
+    server.use(
+      http.post(`${RS}/3/members/preview`, () =>
+        HttpResponse.json(
+          memberPreviewGia({
+            ok_count: 0,
+            error_count: 1,
+            can_confirm: false,
+            rows: [{ line_no: 1, status: "error", error_code: "bad_format", text: "<câu lỗi dòng>", profile: null }],
+          }),
+        ),
+      ),
+    )
+    await moTrang()
+    fireEvent.click(await screen.findByTestId("nut-edit_members"))
+    fireEvent.change(screen.getByTestId("dan-ma"), { target: { value: "12" } })
+    fireEvent.click(screen.getByTestId("dan-xem-truoc-nut"))
+    expect(await screen.findByTestId("dan-dong-1")).toHaveTextContent("<câu lỗi dòng>")
+    expect(screen.getByTestId("dan-xac-nhan")).toBeDisabled()
+    fireEvent.change(screen.getByTestId("dan-ma"), { target: { value: "123" } })
+    expect(screen.queryByTestId("dan-xem-truoc")).toBeNull()
+  })
+})
+
+describe("S1 — máy chủ từ chối khi ghi", () => {
+  async function danVaXacNhan(tra: () => Response) {
+    mayChu(sessionDanhSachGia())
+    server.use(
+      http.post(`${RS}/3/members/preview`, () => HttpResponse.json(memberPreviewGia())),
+      http.post(`${RS}/3/members`, tra),
+    )
+    await moTrang()
+    fireEvent.click(await screen.findByTestId("nut-edit_members"))
+    fireEvent.change(screen.getByTestId("dan-ma"), { target: { value: "000000000001\n000000000002" } })
+    fireEvent.click(screen.getByTestId("dan-xem-truoc-nut"))
+    await screen.findByTestId("dan-dong-2")
+    fireEvent.click(screen.getByTestId("dan-xac-nhan"))
+  }
+
+  it("M5 409 STALE ⇒ bảo xem trước lại, bản xem trước cũ mất, danh sách đã dán CÒN", async () => {
+    await danVaXacNhan(STALE_409)
+    expect(await screen.findByTestId("dan-loi")).toHaveTextContent(PREVIEW_STALE)
+    expect(screen.queryByTestId("dan-xem-truoc")).toBeNull()
+    expect(screen.getByTestId("dan-xac-nhan")).toBeDisabled()
+    expect(screen.getByTestId("dan-ma")).toHaveValue("000000000001\n000000000002")
+  })
+
+  it("M5 400 review_members_invalid ⇒ hiện từng hồ sơ sai, phải xem trước lại", async () => {
+    await danVaXacNhan(() =>
+      HttpResponse.json(
+        {
+          reason_code: "review_members_invalid",
+          detail: "<câu máy chủ>",
+          rows: [{ line_no: 2, error_code: "already_member", text: "<đã có trong danh sách>" }],
+        },
+        { status: 400 },
+      ),
+    )
+    expect(await screen.findByTestId("dan-loi")).toHaveTextContent("Hồ sơ thứ 2: <đã có trong danh sách>")
+    expect(screen.queryByTestId("dan-xem-truoc")).toBeNull()
+  })
+
+  it("M6 409 STALE ⇒ báo ở khung, khung và lý do đang gõ còn nguyên", async () => {
+    mayChu(sessionDanhSachGia())
+    server.use(
+      http.get(`${RS}/3/members/501`, () =>
+        HttpResponse.json({ item: memberGia(), run: null, input_outdated: false, row: null }),
+      ),
+      http.post(`${RS}/3/members/501/remove`, STALE_409),
+    )
+    await moTrang()
+    fireEvent.click(await screen.findByTestId("em-501-chi-tiet"))
+    fireEvent.click(await screen.findByTestId("bo-mo"))
+    fireEvent.change(screen.getByTestId("bo-ly-do"), { target: { value: "<lý do>" } })
+    fireEvent.click(screen.getByTestId("bo-xac-nhan"))
+    expect(await screen.findByTestId("bo-loi")).toHaveTextContent(MEMBER_STALE)
+    expect(screen.getByTestId("bo-ly-do")).toHaveValue("<lý do>")
+  })
+
+  it("M7 409 người khác vừa đổi ⇒ hiện lỗi, hộp còn mở với chữ đang gõ", async () => {
+    mayChu(sessionDanhSachGia())
+    server.use(
+      http.put(`${RS}/3/old-decision`, () =>
+        HttpResponse.json(
+          { reason_code: "review_old_decision_changed", detail: "<câu máy chủ>", error_code: "REVIEW_OLD_DECISION_CHANGED" },
+          { status: 409 },
+        ),
+      ),
+    )
+    await moTrang()
+    fireEvent.click(await screen.findByTestId("nut-edit_old_decision"))
+    fireEvent.change(screen.getByTestId("sua-qd-so"), { target: { value: "1787" } })
+    fireEvent.click(screen.getByTestId("qd-luu"))
+    expect(await screen.findByTestId("qd-loi")).toBeInTheDocument()
+    expect(screen.getByTestId("sua-qd-so")).toHaveValue("1787")
+  })
+
+  it("M3 lỗi (thân tệp là JSON lỗi) ⇒ hiện câu lỗi, KHÔNG lưu tệp", async () => {
+    mayChu(sessionDanhSachGia())
+    server.use(http.get(`${RS}/3/members/export`, () => HttpResponse.json({ detail: "Rate limit exceeded" }, { status: 429 })))
+    await moTrang()
+    await screen.findByTestId("em-501")
+    fireEvent.click(screen.getByTestId("tai-toan-bo"))
+    expect(await screen.findByTestId("tai-loi")).toBeInTheDocument()
+    expect(downloadBlob).not.toHaveBeenCalled()
+  })
+})
+
+describe("S1 — bỏ em, sửa Quyết định cũ, tải tệp", () => {
+  it("bỏ em: lý do trắng ⇒ khoá; gửi lý do đã cắt + version của E3", async () => {
+    mayChu(sessionDanhSachGia())
+    const than: unknown[] = []
+    server.use(
+      http.get(`${RS}/3/members/501`, () =>
+        HttpResponse.json({ item: memberGia(), run: null, input_outdated: false, row: null }),
+      ),
+      http.post(`${RS}/3/members/501/remove`, async ({ request }) => {
+        than.push(await request.json())
+        return HttpResponse.json(sessionDanhSachGia({ version: 3, member_count: 1 }))
+      }),
+    )
+    await moTrang()
+    fireEvent.click(await screen.findByTestId("em-501-chi-tiet"))
+    expect(await screen.findByTestId("khung-muc")).toHaveTextContent("Mở hồ sơ để duyệt từng giấy.")
+    fireEvent.click(screen.getByTestId("bo-mo"))
+    fireEvent.change(screen.getByTestId("bo-ly-do"), { target: { value: "   " } })
+    expect(screen.getByTestId("bo-xac-nhan")).toBeDisabled()
+    fireEvent.change(screen.getByTestId("bo-ly-do"), { target: { value: " <lý do>  " } })
+    await waitFor(() => expect(screen.getByTestId("bo-xac-nhan")).toBeEnabled())
+    fireEvent.click(screen.getByTestId("bo-xac-nhan"))
+    await waitFor(() => expect(screen.queryByTestId("khung-ho-so")).toBeNull())
+    expect(than).toEqual([{ reason: "<lý do>", version: 2 }])
+  })
+
+  it("sửa Quyết định cũ: gửi đủ bốn trường; chỉ còn một nửa ⇒ khoá nút", async () => {
+    mayChu(sessionDanhSachGia())
+    const than: unknown[] = []
+    server.use(
+      http.put(`${RS}/3/old-decision`, async ({ request }) => {
+        than.push(await request.json())
+        return HttpResponse.json(sessionDanhSachGia())
+      }),
+    )
+    await moTrang()
+    fireEvent.click(await screen.findByTestId("nut-edit_old_decision"))
+    fireEvent.change(screen.getByTestId("sua-qd-so"), { target: { value: "" } })
+    expect(screen.getByTestId("qd-luu")).toBeDisabled()
+    fireEvent.change(screen.getByTestId("sua-qd-so"), { target: { value: "1787" } })
+    await waitFor(() => expect(screen.getByTestId("qd-luu")).toBeEnabled())
+    fireEvent.click(screen.getByTestId("qd-luu"))
+    await waitFor(() => expect(than).toHaveLength(1))
+    expect(than[0]).toEqual({
+      number: "1787",
+      signed_on: "2026-08-12",
+      expected_number: "1786",
+      expected_signed_on: "2026-08-12",
+    })
+  })
+
+  it("tải toàn bộ ⇒ M3 không tham số; theo bộ lọc ⇒ mang đúng bộ lọc", async () => {
+    mayChu(sessionDanhSachGia())
+    const goi: string[] = []
+    server.use(
+      http.get(`${RS}/3/members/export`, ({ request }) => {
+        goi.push(new URL(request.url).search)
+        return new HttpResponse("tep-gia", {
+          headers: { "Content-Disposition": 'attachment; filename="kiem-ho-so-lan-xet-3-nam-2026.xlsx"' },
+        })
+      }),
+    )
+    await moTrang()
+    await screen.findByTestId("em-501")
+    expect(screen.getByTestId("tai-theo-loc")).toBeDisabled()
+    fireEvent.click(screen.getByTestId("tai-toan-bo"))
+    await waitFor(() => expect(downloadBlob).toHaveBeenCalledTimes(1))
+    expect(downloadBlob).toHaveBeenLastCalledWith(expect.anything(), "kiem-ho-so-lan-xet-3-nam-2026.xlsx")
+    fireEvent.click(screen.getByTestId("o-dem-action_needed"))
+    await waitFor(() => expect(screen.getByTestId("tai-theo-loc")).toBeEnabled())
+    fireEvent.click(screen.getByTestId("tai-theo-loc"))
+    await waitFor(() => expect(downloadBlob).toHaveBeenCalledTimes(2))
+    expect(goi).toEqual(["", "?result=action_needed"])
+  })
+})

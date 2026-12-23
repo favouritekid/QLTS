@@ -30,9 +30,11 @@ export const SESSION_STATUS_FILTERS = ["draft", "cancelled"] as const
 export type SessionStatusFilter = (typeof SESSION_STATUS_FILTERS)[number]
 
 /** Phụ lục A "Hành động" — thứ tự nút trên thanh nút. */
-export const SESSION_ACTIONS = ["edit_floors", "run_evaluate", "cancel"] as const
+export const SESSION_ACTIONS = ["edit_members", "edit_old_decision", "edit_floors", "run_evaluate", "cancel"] as const
 export type SessionAction = (typeof SESSION_ACTIONS)[number]
 export const SESSION_ACTION_LABEL: Record<SessionAction, string> = {
+  edit_members: "Dán danh sách",
+  edit_old_decision: "Sửa Quyết định cũ",
   edit_floors: "Sửa điểm sàn",
   run_evaluate: "Kiểm hồ sơ",
   cancel: "Huỷ lần xét",
@@ -153,6 +155,19 @@ export function configChangedNotice(
   if (!session) return "fact"
   if (session.status === "cancelled") return null
   return session.available_actions?.includes("run_evaluate") ? "act" : "fact"
+}
+/** S1 — nhãn khi máy chủ trả `input_outdated` (chỉ lần xét theo danh sách). [ĐX] */
+export const INPUT_OUTDATED_BADGE = "Danh sách hoặc điểm sàn đã đổi"
+/**
+ * Nhãn "đã cũ" của MỘT lượt kiểm ở danh sách lần xét / danh sách lượt — một chỗ quyết cho cả hai. Đầu vào danh sách đổi được nói
+ * trước (câu "Cấu hình đã đổi" sai khi chỉ thêm / bỏ em); lần xét đã huỷ ⇒ `null` như `configChangedNotice`.
+ */
+export function runOutdatedBadge(
+  session: Parameters<typeof configChangedNotice>[0],
+  run: { config_changed_since_run: boolean; input_outdated: boolean },
+): string | null {
+  if (configChangedNotice(session, run.config_changed_since_run || run.input_outdated) === null) return null
+  return run.input_outdated ? INPUT_OUTDATED_BADGE : CONFIG_CHANGED_BADGE
 }
 /** Thiết kế §3.3 — băng khi `quota_table.status = "draft"`. [ĐX] */
 export function quotaTableDraftBanner(year: number): string {
@@ -474,6 +489,8 @@ export const FROZEN_MESSAGE =
 export const FORBIDDEN_MESSAGE = "Chỉ Admin dùng được chức năng này ở giai đoạn hiện tại."
 /** §5 — 404 lần xét (hoặc 404 không mã của cổng Thư ký ở GĐ2-C). */
 export const SESSION_NOT_FOUND_MESSAGE = "Không tìm thấy lần xét (hoặc bạn không có quyền xem)."
+/** S1 — 404 `review_member_not_found` (M2, M6). [ĐX] */
+export const MEMBER_NOT_FOUND_MESSAGE = "Không tìm thấy em này trong lần xét (có thể đã bị bỏ)."
 /** §5 — 404 lượt kiểm. */
 export const RUN_NOT_FOUND_MESSAGE = "Không tìm thấy lượt kiểm."
 /** §5 — 422. */
@@ -530,6 +547,11 @@ export const REVIEW_KNOWN_REASON_CODES: ReadonlySet<string> = new Set([
   "review_run_not_done",
   "fee_gate_mode_invalid",
   "residence_proof_doc_type_missing",
+  // S1
+  "old_decision_incomplete",
+  "old_decision_scope_invalid",
+  "review_members_invalid",
+  "based_on_run_id_required",
 ])
 
 export type ReviewErrorKind =
@@ -581,7 +603,12 @@ export function describeReviewSessionError(error: unknown, op: "read" | "write" 
     return {
       ...base,
       kind: "not_found",
-      message: reasonCode === "review_run_not_found" ? RUN_NOT_FOUND_MESSAGE : SESSION_NOT_FOUND_MESSAGE,
+      message:
+        reasonCode === "review_run_not_found"
+          ? RUN_NOT_FOUND_MESSAGE
+          : reasonCode === "review_member_not_found"
+            ? MEMBER_NOT_FOUND_MESSAGE
+            : SESSION_NOT_FOUND_MESSAGE,
     }
   }
   if (e.status === 429) return { ...base, kind: "rate_limited", message: RATE_LIMITED_MESSAGE }

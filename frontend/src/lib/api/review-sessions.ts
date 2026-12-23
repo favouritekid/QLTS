@@ -13,13 +13,32 @@
  *   E9 GET  /review-sessions/{id}/runs/{run_id}/rows        — dòng kết quả (bốn tab, lọc, phân trang)
  *   E10 GET /review-sessions/{id}/floor-candidates          — học vụ của năm cho màn nhập điểm sàn (phụ lục HĐ4 E10, máy chủ S1)
  *
+ * S1 — lần xét theo danh sách (hợp đồng S1 §4):
+ *   M1 GET  /review-sessions/{id}/members                    — bảng kiểm theo danh sách
+ *   M2 GET  /review-sessions/{id}/members/{member_id}        — chi tiết một em
+ *   M3 GET  /review-sessions/{id}/members/export             — tải XLSX
+ *   M4 POST /review-sessions/{id}/members/preview            — xem trước danh sách dán (không ghi)
+ *   M5 POST /review-sessions/{id}/members                    — thêm
+ *   M6 POST /review-sessions/{id}/members/{member_id}/remove — bỏ
+ *   M7 PUT  /review-sessions/{id}/old-decision               — sửa Quyết định cũ
+ *
  * Mọi thân gửi đi qua Zod `.strict()`; mọi phản hồi qua Zod (bỏ qua trường lạ). Không `console.*`.
  */
+import axios from "axios"
+
 import { listRoundsByYear } from "@/lib/api/admission-rounds"
 import { api } from "@/lib/api/client"
+import { filenameFromContentDisposition } from "@/lib/api/council-documents"
 import { REVIEW_SESSIONS_PATH } from "@/lib/api/review-selections"
 import {
   floorCandidatesSchema,
+  memberDetailSchema,
+  memberPageSchema,
+  memberPreviewSchema,
+  reviewMemberAddBodySchema,
+  reviewMemberPreviewBodySchema,
+  reviewMemberRemoveBodySchema,
+  reviewOldDecisionBodySchema,
   reviewFloorsPutBodySchema,
   reviewReasonCatalogSchema,
   reviewRoundListSchema,
@@ -33,6 +52,13 @@ import {
   sessionSchema,
   type ReviewFloorCandidates,
   type ReviewFloorsPutBody,
+  type ReviewMemberAddBody,
+  type ReviewMemberDetail,
+  type ReviewMemberPage,
+  type ReviewMemberPreview,
+  type ReviewMemberPreviewBody,
+  type ReviewMemberRemoveBody,
+  type ReviewOldDecisionBody,
   type ReviewReasonCatalog,
   type ReviewRoundList,
   type ReviewRowPage,
@@ -42,6 +68,7 @@ import {
   type ReviewSession,
   type ReviewSessionCancelBody,
   type ReviewSessionCreateBody,
+  type ReviewScopeKind,
   type ReviewSessionPage,
 } from "@/lib/zod/review-sessions"
 
@@ -57,6 +84,7 @@ export interface ReviewSessionListParams {
   academic_year?: number
   /** `draft` | `cancelled` (E2 — giá trị khác máy chủ trả 422; GĐ2-C mở rộng). */
   status?: string
+  scope_kind?: ReviewScopeKind
   page?: number
   page_size?: number
 }
@@ -188,4 +216,105 @@ export const REVIEW_REASONS_PATH = "/api/admission-config/review-reasons"
 export async function getReviewReasonCatalog(signal?: AbortSignal): Promise<ReviewReasonCatalog> {
   const res = await api.get(REVIEW_REASONS_PATH, { signal })
   return reviewReasonCatalogSchema.parse(res.data)
+}
+
+// ═══════════════════════════════════ S1 — danh sách thành viên ═══════════════════════════════════
+/** Bộ lọc dùng chung cho M1 và M3. */
+export interface ReviewMemberFilterParams {
+  result?: string
+  owner_group?: string
+  q?: string
+}
+
+export interface ReviewMemberListParams extends ReviewMemberFilterParams, ReviewPageParams {}
+
+function membersPath(sessionId: number): string {
+  return `${sessionPath(sessionId)}/members`
+}
+
+// ── M1 ──
+export async function listReviewMembers(
+  sessionId: number,
+  params: ReviewMemberListParams,
+  signal?: AbortSignal,
+): Promise<ReviewMemberPage> {
+  const res = await api.get(membersPath(sessionId), { params: definedOnly(params), signal })
+  return memberPageSchema.parse(res.data)
+}
+
+// ── M2 ──
+export async function getReviewMember(sessionId: number, memberId: number, signal?: AbortSignal): Promise<ReviewMemberDetail> {
+  const res = await api.get(`${membersPath(sessionId)}/${memberId}`, { signal })
+  return memberDetailSchema.parse(res.data)
+}
+
+// ── M3 ──
+export interface ReviewMemberExportFile {
+  blob: Blob
+  filename: string
+}
+
+/** M3 — `filters` rỗng ⇒ toàn bộ danh sách. Thân lỗi (Blob) đọc lại thành JSON để `readApiError` thấy `error_code`. */
+export async function downloadReviewMembers(
+  sessionId: number,
+  filters: ReviewMemberFilterParams,
+): Promise<ReviewMemberExportFile> {
+  try {
+    const res = await api.get<Blob>(`${membersPath(sessionId)}/export`, {
+      params: definedOnly(filters),
+      responseType: "blob",
+    })
+    return {
+      blob: res.data,
+      filename: filenameFromContentDisposition(
+        res.headers["content-disposition"] as string | undefined,
+        `kiem-ho-so-lan-xet-${sessionId}.xlsx`,
+      ),
+    }
+  } catch (e) {
+    if (axios.isAxiosError(e) && e.response?.data instanceof Blob) {
+      try {
+        e.response.data = JSON.parse(await e.response.data.text())
+      } catch {
+        e.response.data = undefined
+      }
+    }
+    throw e
+  }
+}
+
+// ── M4 — KHÔNG đi qua React Query (số CCCD không được nằm trong bộ đệm) ──
+export async function previewReviewMembers(
+  sessionId: number,
+  body: ReviewMemberPreviewBody,
+  signal?: AbortSignal,
+): Promise<ReviewMemberPreview> {
+  const data = reviewMemberPreviewBodySchema.parse(body)
+  const res = await api.post(`${membersPath(sessionId)}/preview`, data, { signal })
+  return memberPreviewSchema.parse(res.data)
+}
+
+// ── M5 ──
+export async function addReviewMembers(sessionId: number, body: ReviewMemberAddBody): Promise<ReviewSession> {
+  const data = reviewMemberAddBodySchema.parse(body)
+  const res = await api.post(membersPath(sessionId), data)
+  return sessionSchema.parse(res.data)
+}
+
+// ── M6 ──
+export async function removeReviewMember(
+  sessionId: number,
+  memberId: number,
+  body: ReviewMemberRemoveBody,
+): Promise<ReviewSession> {
+  const data = reviewMemberRemoveBodySchema.parse(body)
+  const res = await api.post(`${membersPath(sessionId)}/${memberId}/remove`, data)
+  return sessionSchema.parse(res.data)
+}
+
+// ── M7 ──
+export async function putReviewOldDecision(sessionId: number, body: ReviewOldDecisionBody): Promise<ReviewSession> {
+  const data = reviewOldDecisionBodySchema.parse(body)
+  const res = await api.put(`${sessionPath(sessionId)}/old-decision`, data)
+  return sessionSchema.parse(res.data)
 }
