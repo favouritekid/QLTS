@@ -42,7 +42,10 @@ import { useAllowedNextStatuses, useConsultationStatuses } from "@/hooks/usePipe
 import { useWorkflowContext, getAllowedStatusIds } from "@/hooks/useWorkflowContext";
 import { SmartConsultationStatusSelector } from "@/components/common/selectors";
 import { LossReasonQuickSelect, showsLossReason, requiresLossReason } from "@/components/leads/LossReasonQuickSelect";
-import { SELECTABLE_CONSULTATION_METHODS } from "@/lib/constants/consultation-methods";
+import {
+  SELECTABLE_CONSULTATION_METHODS,
+  getConsultationMethodMeta,
+} from "@/lib/constants/consultation-methods";
 import type { Consultation, ConsultationUpdate } from "@/types/lead.types";
 
 // Unified validation schema with optional fields for flexibility
@@ -357,11 +360,11 @@ export function ConsultationDialog({
                         </SelectTrigger>
                       </FormControl>
                       <SelectContent>
-                        <SelectItem value="phone">Điện thoại</SelectItem>
-                        <SelectItem value="email">Email</SelectItem>
-                        <SelectItem value="in_person">Gặp trực tiếp</SelectItem>
-                        <SelectItem value="video_call">Video call</SelectItem>
-                        <SelectItem value="sms">SMS</SelectItem>
+                        {SELECTABLE_CONSULTATION_METHODS.map((value) => (
+                          <SelectItem key={value} value={value}>
+                            {getConsultationMethodMeta(value).label}
+                          </SelectItem>
+                        ))}
                       </SelectContent>
                     </Select>
                     <FormMessage />

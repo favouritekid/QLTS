@@ -126,12 +126,6 @@ export function ActionInsightsPanel({ actions, scope, unitId, officerId, isPerso
     new_lead: actions.filter(a => a.type === "new_lead").length,
   }), [actions]);
 
-  // Call feature not yet implemented — no-op handler
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const handleCall = useCallback((_leadId: number) => {
-    // Intentionally no-op until call integration is available
-  }, []);
-
   const handleZalo = useCallback((_leadId: number, phone?: string) => {
     if (phone) {
       const cleanPhone = phone.replace(/\D/g, '');
@@ -239,7 +233,6 @@ export function ActionInsightsPanel({ actions, scope, unitId, officerId, isPerso
                 <PriorityActionCard
                   key={action.id}
                   action={action}
-                  onCall={handleCall}
                   onZalo={handleZalo}
                 />
               ))}

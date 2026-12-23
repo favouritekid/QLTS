@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { TrendingUp, AlertTriangle, Calendar, ArrowRight, Mail } from "lucide-react";
+import { getConsultationMethodMeta } from "@/lib/constants/consultation-methods";
 
 interface HighScoreLead {
   id: number;
@@ -179,7 +180,7 @@ export function ActionableLists({ lists }: ActionableListsProps) {
                     <div className="space-y-1 flex-1">
                       <p className="font-medium text-sm">{consult.lead_name}</p>
                       <div className="flex items-center gap-2 text-xs">
-                        <Badge variant="outline">{consult.method}</Badge>
+                        <Badge variant="outline">{getConsultationMethodMeta(consult.method).label}</Badge>
                         <span className="text-muted-foreground">
                           {new Date(consult.consultation_date).toLocaleTimeString("en-US", {
                             hour: "2-digit",

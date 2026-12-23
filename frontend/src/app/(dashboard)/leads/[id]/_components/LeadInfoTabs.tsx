@@ -17,14 +17,10 @@ import {
   MapPin,
   Calendar,
   Globe,
-  User,
   GraduationCap,
   AlertCircle,
   FileText,
-  PhoneCall,
   UserPlus,
-  Video,
-  MessageSquare,
   Clock,
   History,
 } from "lucide-react";
@@ -34,6 +30,7 @@ import { ColorDot } from "@/components/ui/dynamic-color-badge";
 import { CopyableCell } from "@/components/common/CopyableCell";
 import { AuditLogTimeline } from "@/components/audit/AuditLogTimeline";
 import { LEAD_SOURCE_OPTIONS, getEducationLevelLabel } from "@/constants";
+import { getConsultationMethodMeta } from "@/lib/constants/consultation-methods";
 import type { Lead, TimelineItem } from "@/types/lead.types";
 
 interface LeadInfoTabsProps {
@@ -109,27 +106,6 @@ const getProfileStatusStyle = (status: string) => {
       return { bg: "bg-warning-50", border: "border-warning-200", label: "text-warning-600", value: "text-warning-800", icon: "text-warning-600" };
     default: // draft
       return { bg: "bg-muted", border: "border-border", label: "text-muted-foreground", value: "text-foreground", icon: "text-muted-foreground" };
-  }
-};
-
-// Get method icon and color
-const getMethodConfig = (method?: string) => {
-  switch (method) {
-    case "phone":
-      return { icon: Phone, color: "text-success-600", bg: "bg-success-100", label: "Gọi điện" };
-    case "email":
-      return { icon: Mail, color: "text-info-600", bg: "bg-info-100", label: "Email" };
-    case "video_call":
-    case "video":
-      return { icon: Video, color: "text-purple-600", bg: "bg-purple-100", label: "Video" };
-    case "sms":
-      return { icon: MessageSquare, color: "text-cyan-600", bg: "bg-cyan-100", label: "SMS" };
-    case "in_person":
-      return { icon: User, color: "text-amber-600", bg: "bg-amber-100", label: "Gặp mặt" };
-    case "system":
-      return { icon: Clock, color: "text-slate-500", bg: "bg-slate-100", label: "Hệ thống tự đóng" };
-    default:
-      return { icon: PhoneCall, color: "text-muted-foreground", bg: "bg-muted", label: "Tư vấn" };
   }
 };
 
@@ -382,7 +358,7 @@ export function LeadInfoTabs({
                   officer?: { full_name?: string };
                 }) : null;
 
-                const methodConfig = getMethodConfig(consultData?.method);
+                const methodConfig = getConsultationMethodMeta(consultData?.method);
                 const MethodIcon = methodConfig.icon;
                 const statusName = consultData?.consultation_status?.name || item.description;
                 const statusColor = consultData?.consultation_status?.color_code;
@@ -406,7 +382,14 @@ export function LeadInfoTabs({
                     <div className="flex items-start justify-between gap-2 mb-1.5">
                       <div className="flex items-center gap-2 min-w-0">
                         {/* Method Icon */}
-                        <div className={cn("w-7 h-7 rounded-lg flex items-center justify-center flex-shrink-0", methodConfig.bg)}>
+                        <div
+                          {...(isConsultation && {
+                            role: "img",
+                            "aria-label": methodConfig.label,
+                            title: methodConfig.label,
+                          })}
+                          className={cn("w-7 h-7 rounded-lg flex items-center justify-center flex-shrink-0", methodConfig.bg)}
+                        >
                           <MethodIcon className={cn("w-3.5 h-3.5", methodConfig.color)} />
                         </div>
 

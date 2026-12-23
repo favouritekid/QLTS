@@ -215,14 +215,18 @@ export function LeadSidebar({ lead, timeline, onAssign, hideHeader, compact }: L
               className="font-mono text-sm"
             />
           </div>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="h-11 sm:h-6 px-2 text-xs text-info-600 hover:bg-info-50"
-            onClick={() => window.open(`tel:${lead.phone}`, "_blank")}
-          >
-            Gọi
-          </Button>
+          {lead.phone && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-11 sm:h-6 px-2 text-xs text-info-600 hover:bg-info-50"
+              asChild
+            >
+              <a href={`tel:${lead.phone}`} aria-label={`Gọi ${lead.full_name}`}>
+                Gọi
+              </a>
+            </Button>
+          )}
         </div>
         
         {lead.phone2 && (

@@ -13,14 +13,11 @@ import {
 import {
   Clock,
   User,
-  Phone,
-  Mail,
   MessageSquare,
   Calendar,
   CalendarClock,
   CalendarX2,
   UserPlus,
-  Video,
   Trash2,
   Edit,
   MoreVertical,
@@ -52,6 +49,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { ConsultationDialog } from "./ConsultationDialog";
+import { getConsultationMethodMeta } from "@/lib/constants/consultation-methods";
 import type { Consultation, TimelineItem as TimelineItemBase } from "@/types/lead.types";
 import { getLossReasonLabelMap } from "@/lib/loss-reasons";
 
@@ -75,65 +73,14 @@ const getEventConfig = (eventType: string, method?: string) => {
   // Consultation events - differentiate by method
   // Match all consultation-related event types from backend
   if (eventType === "consultation" || eventType === "consultation_added" || eventType === "consultation_updated") {
-    switch (method) {
-      case "phone":
-        return {
-          icon: Phone,
-          color: "text-success-600",
-          bgColor: "bg-success-50",
-          ringColor: "ring-success-200",
-          label: "Cuộc gọi",
-        };
-      case "email":
-        return {
-          icon: Mail,
-          color: "text-info-600",
-          bgColor: "bg-info-50",
-          ringColor: "ring-info-200",
-          label: "Email",
-        };
-      case "video":
-      case "video_call":
-        return {
-          icon: Video,
-          color: "text-purple-600",
-          bgColor: "bg-purple-50",
-          ringColor: "ring-purple-200",
-          label: "Video call",
-        };
-      case "in_person":
-        return {
-          icon: User,
-          color: "text-warning-600",
-          bgColor: "bg-warning-50",
-          ringColor: "ring-warning-200",
-          label: "Gặp trực tiếp",
-        };
-      case "sms":
-        return {
-          icon: MessageSquare,
-          color: "text-cyan-600",
-          bgColor: "bg-cyan-50",
-          ringColor: "ring-cyan-200",
-          label: "SMS",
-        };
-      case "system":
-        return {
-          icon: Clock,
-          color: "text-slate-500",
-          bgColor: "bg-slate-100",
-          ringColor: "ring-slate-200",
-          label: "Hệ thống tự đóng",
-        };
-      default:
-        return {
-          icon: MessageSquare,
-          color: "text-muted-foreground",
-          bgColor: "bg-muted",
-          ringColor: "ring-border",
-          label: "Tư vấn",
-        };
-    }
+    const meta = getConsultationMethodMeta(method);
+    return {
+      icon: meta.icon,
+      color: meta.color,
+      bgColor: meta.bg,
+      ringColor: meta.ring,
+      label: meta.label,
+    };
   }
 
   // Assignment events (backend sends "assignment", frontend may use "assigned")
@@ -321,8 +268,13 @@ export function LeadTimelineTab({ leadId, maxItems, compact, limit }: LeadTimeli
               key={compactKey}
               className="flex items-start gap-3 p-3 bg-muted hover:bg-muted/80 rounded-xl transition-colors"
             >
-              {/* Icon — method indicator */}
-              <div className={cn("w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0", config.bgColor)}>
+              {/* Icon — method indicator. Chế độ gọn không in chữ nên đặt tên cho biểu tượng. */}
+              <div
+                role="img"
+                aria-label={config.label}
+                title={config.label}
+                className={cn("w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0", config.bgColor)}
+              >
                 <Icon className={cn("w-4 h-4", config.color)} />
               </div>
 
