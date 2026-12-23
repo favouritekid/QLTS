@@ -183,7 +183,13 @@ describe("S1 — giao diện mới đọc được máy chủ TRƯỚC S1 (Codex
     })
 
     // Mất ĐÚNG MỘT khoá, kể cả khoá mà bộ nhận dạng dựa vào (Codex lần 3, V2). Ban thư ký: `can_view_runs: false` không được thành `true`.
-    const THU_KY = { scope_kind: "list", old_decision: null, member_count: 2, can_view_runs: false }
+    const THU_KY = {
+      scope_kind: "list",
+      old_decision: null,
+      member_count: 2,
+      can_view_runs: false,
+      latest_run: runSummaryGia({ scope_kind: "list" }),
+    }
     const KHOA_LAN_XET = ["scope_kind", "old_decision", "member_count", "can_view_runs"]
     const luotGanNhat = () => sessionGia().latest_run as Record<string, unknown>
 

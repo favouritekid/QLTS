@@ -167,7 +167,13 @@ describe("M1 — dòng danh sách (hiện nguyên số / cờ máy chủ)", () =
     mayChuE2(() =>
       HttpResponse.json(
         pageGia([
-          listItemGia({ id: 3, scope_kind: "list", old_decision: { number: "1786", signed_on: "2026-08-12" }, member_count: 0 }),
+          listItemGia({
+            id: 3,
+            scope_kind: "list",
+            old_decision: { number: "1786", signed_on: "2026-08-12" },
+            member_count: 0,
+            latest_run: null,
+          }),
           listItemGia({ id: 4, seq_no: 2 }),
         ]),
       ),
