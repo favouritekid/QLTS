@@ -239,10 +239,9 @@ export async function listReviewMembers(
   signal?: AbortSignal,
 ): Promise<ReviewMemberPage> {
   const filters = definedOnly(rest)
-  const path = `${sessionPath(sessionId)}/members`
   const res = q
-    ? await api.post(`${path}/search`, reviewMemberSearchBodySchema.parse({ q, ...filters }), { signal })
-    : await api.get(path, { params: filters, signal })
+    ? await api.post(`${sessionPath(sessionId)}/members/search`, reviewMemberSearchBodySchema.parse({ q, ...filters }), { signal })
+    : await api.get(`${sessionPath(sessionId)}/members`, { params: filters, signal })
   return memberPageSchema.parse(res.data)
 }
 
