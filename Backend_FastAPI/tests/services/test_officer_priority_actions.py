@@ -10,12 +10,14 @@ Ba phần:
 - Phép tìm hẹn còn sống: dòng do hệ thống tự ghi và ranh giới ngày giờ Việt Nam.
 """
 import asyncio
+import logging
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from typing import Optional
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import event, select, text
+from sqlalchemy import event, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models, schemas
@@ -694,6 +696,29 @@ async def test_dong_he_thong_khong_lam_mat_hen_hom_nay(db, make_booked_lead, ear
     assert await _state(lead.id) == (earlier_today, True)
 
 
+async def test_luot_goi_lai_da_bi_xoa_thi_hen_hom_nay_con_song(
+    db, make_booked_lead, earlier_today
+):
+    """Lượt gọi lại ghi nhầm rồi xoá: không tính là đã gọi, dù dòng hệ thống đứng sau."""
+    lead = await make_booked_lead("lead", earlier_today, [
+        (earlier_today - 2 * DAY, earlier_today, "phone"),
+        (earlier_today - 2 * MINUTE, None, "phone"),
+        (earlier_today - MINUTE, None, "system"),
+    ])
+    await db.execute(
+        update(models.Consultation)
+        .where(
+            models.Consultation.lead_id == lead.id,
+            models.Consultation.consultation_date == earlier_today - 2 * MINUTE,
+        )
+        .values(deleted_at=datetime.now(timezone.utc))
+    )
+    await db.commit()
+
+    assert _run_task()["updated"] == 1
+    assert await _state(lead.id) == (earlier_today, True)
+
+
 async def test_da_goi_lai_roi_moi_co_dong_he_thong_thi_hen_van_het(
     db, make_booked_lead, earlier_today
 ):
@@ -755,3 +780,49 @@ async def test_hen_hom_nay_tinh_theo_ngay_viet_nam(
     assert await LeadRepository(db)._earliest_pending_scheduled(lead.id) == (
         hen if con_song else None
     )
+
+
+async def test_ca_lo_deu_hong_thi_ghi_muc_error(
+    db, make_booked_lead, earlier_today, monkeypatch, caplog
+):
+    """Lead hỏng cố định đứng đầu hàng chặn các lead sau; tác vụ vẫn báo thành công nên
+    dấu vết duy nhất là nhật ký."""
+    await make_booked_lead("lead", earlier_today, [
+        (earlier_today - 2 * DAY, earlier_today, "phone"),
+    ])
+    await db.commit()
+
+    async def _hong(*_args, **_kwargs):
+        raise RuntimeError("hỏng có chủ ý")
+
+    monkeypatch.setattr(lead_cache_service, "update_lead_cache", _hong)
+    with caplog.at_level(logging.INFO, logger="refresh_due_appointments_task"):
+        assert _run_task() == {"checked": 1, "updated": 0, "errors": 1}
+    assert [r for r in caplog.records if r.levelno == logging.ERROR and "made no progress" in r.getMessage()]
+
+
+# =============================================================================
+# LỊCH THÁNG CẠNH THẺ VIỆC ƯU TIÊN
+# =============================================================================
+
+async def test_lich_thang_theo_gio_viet_nam(db, officer_user, make_lead):
+    """Cùng một hẹn thì lịch và thẻ việc phải ghi cùng một giờ; hẹn lúc sáng sớm không
+    được rơi sang ngày hay tháng trước."""
+    rang_sang = datetime(2026, 4, 1, 0, 30, tzinfo=VN_TZ)
+    muoi_gio = datetime(2026, 4, 10, 10, 0, tzinfo=VN_TZ)
+    await make_lead("rang-sang", appointment=rang_sang)
+    await make_lead("muoi-gio", appointment=muoi_gio)
+    await db.commit()
+    ctx = SimpleNamespace(effective_officer_ids=[officer_user.id])
+    # Đọc lại từ CSDL: cột trả về giờ UTC, còn đối tượng vừa tạo vẫn mang giờ Việt Nam.
+    db.expire_all()
+
+    thang_tu = await officer_service.get_upcoming_activities(db, ctx, month=4, year=2026)
+    assert [(a["date"], a["time"], a["day"]) for a in thang_tu["activities"]] == [
+        ("2026-04-01", "00:30", 1),
+        ("2026-04-10", "10:00", 10),
+    ]
+    assert sorted(thang_tu["dates_with_activities"]) == [1, 10]
+
+    thang_ba = await officer_service.get_upcoming_activities(db, ctx, month=3, year=2026)
+    assert thang_ba["activities"] == []

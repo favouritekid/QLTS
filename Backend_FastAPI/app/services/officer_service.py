@@ -7,6 +7,7 @@ from typing import List, Dict, Any, Callable, Optional, Tuple
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import models, schemas
+from ..constants.admission_circular import VN_TZ
 from ..core.events import SystemEvents
 from ..repositories import OfficerRepository
 from ..repositories.officer_repository import PriorityGroup
@@ -1688,14 +1689,17 @@ async def get_upcoming_activities(
     Lấy các hoạt động sắp tới (leads có next_activity_at).
 
     V12: Reads scope from ctx. Single officer → personal path, multi → aggregated.
+
+    Ranh giới tháng, ngày và giờ đều theo giờ Việt Nam: giao diện in nguyên các chuỗi
+    này, cạnh thẻ việc ưu tiên cũng ghi giờ Việt Nam cho cùng một hẹn.
     """
     repo = OfficerRepository(db)
 
-    start_of_month = datetime(year, month, 1, tzinfo=timezone.utc)
+    start_of_month = datetime(year, month, 1, tzinfo=VN_TZ)
     if month == 12:
-        end_of_month = datetime(year + 1, 1, 1, tzinfo=timezone.utc)
+        end_of_month = datetime(year + 1, 1, 1, tzinfo=VN_TZ)
     else:
-        end_of_month = datetime(year, month + 1, 1, tzinfo=timezone.utc)
+        end_of_month = datetime(year, month + 1, 1, tzinfo=VN_TZ)
 
     if len(ctx.effective_officer_ids) == 1:
         leads = await repo.get_upcoming_activities(ctx.effective_officer_ids[0], start_of_month, end_of_month)
@@ -1707,8 +1711,8 @@ async def get_upcoming_activities(
     dates_with_activities = set()
     
     for lead in leads:
-        activity_date = lead.next_activity_at
-        if activity_date:
+        if lead.next_activity_at:
+            activity_date = lead.next_activity_at.astimezone(VN_TZ)
             # Add to dates set (just the day number)
             dates_with_activities.add(activity_date.day)
             

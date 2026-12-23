@@ -163,6 +163,11 @@ def refresh_due_appointments_task(self):
         validate_keys=["checked", "updated", "errors"]
     )
 
+    # Cả lô đều hỏng thì các lead xếp sau không bao giờ tới lượt: phải thấy được.
+    if result["errors"] and not result["updated"]:
+        task_log.error(
+            f"Due appointment refresh made no progress: errors={result['errors']}"
+        )
     # Chạy mỗi phút: chỉ ghi nhật ký khi có việc.
     if result["checked"]:
         task_log.info(
