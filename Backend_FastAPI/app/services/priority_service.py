@@ -35,6 +35,7 @@ Compliance source (TT 05/2021/TT-BLĐTBXH Phụ lục 01)
 """
 from __future__ import annotations
 
+import re
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Callable, Generator, Iterable, Mapping, NamedTuple, Optional, Sequence
@@ -180,10 +181,27 @@ KV_SUCCESS_RULE_APPLIED = frozenset({
 })
 
 
+#: Bốn mã khu vực ưu tiên của Quy chế — MỘT nguồn cho "KV đã phân giải" và cho lời khai ấn định tay. Danh mục trường / xã
+#: còn nhận được mã ngoài tập này (ràng buộc CSDL rộng hơn): mã lạ là CHƯA phân giải, không phải một khu vực 0 điểm.
+PRIORITY_KV_CODES = frozenset({"KV1", "KV2-NT", "KV2", "KV3"})
+
+
+def _is_priority_kv_code(value: Any) -> bool:
+    """``value`` là một trong ``PRIORITY_KV_CODES``. Giá trị đọc từ JSON có thể là mảng / đối tượng (không băm được): tra thẳng
+    vào tập là ``TypeError`` ⇒ 500, nên kiểm kiểu trước."""
+    return isinstance(value, str) and value in PRIORITY_KV_CODES
+
+
+def is_kv_success_rule(value: Any) -> bool:
+    """``value`` là một luật trong ``KV_SUCCESS_RULE_APPLIED`` — kiểm kiểu trước khi tra tập, cùng lý do với
+    :func:`_is_priority_kv_code`. Mọi nơi hỏi "luật này có phải luật đã chạy trọn" gọi hàm này, không tra tập trực tiếp."""
+    return isinstance(value, str) and value in KV_SUCCESS_RULE_APPLIED
+
+
 def kv_snapshot_resolved(snapshot: Optional[dict]) -> bool:
-    """KV đã phân giải ⇔ ``rule_applied`` thuộc whitelist VÀ ``kv_resolved`` có giá trị."""
+    """KV đã phân giải ⇔ ``rule_applied`` thuộc whitelist VÀ ``kv_resolved`` là một trong ``PRIORITY_KV_CODES``."""
     s = snapshot if isinstance(snapshot, dict) else {}
-    return s.get("rule_applied") in KV_SUCCESS_RULE_APPLIED and s.get("kv_resolved") is not None
+    return is_kv_success_rule(s.get("rule_applied")) and _is_priority_kv_code(s.get("kv_resolved"))
 
 
 #: L3 (owner 22-11, ``logs-P5/cong-bo-ket-qua/gd2/l3/QUYET-DINH-OWNER-L3-5-CAU-2026-11-22.md`` +
@@ -905,7 +923,9 @@ def kv_l3_keeps_legacy_rule(previous_snapshot: Any) -> bool:
     if settings.KV_L3_APPLY_TO_EXISTING_ENABLED is True:
         return False
     s = previous_snapshot if isinstance(previous_snapshot, dict) else {}
-    return (s.get("basis"), s.get("basis_reason")) in KV_L3_LEGACY_SNAPSHOT_PAIRS
+    pair = (s.get("basis"), s.get("basis_reason"))
+    # Kiểm kiểu trước khi tra tập: ô JSON là mảng / đối tượng thì phép tra ném ``TypeError`` (cùng lý do với ``is_kv_success_rule``).
+    return all(isinstance(value, str) for value in pair) and pair in KV_L3_LEGACY_SNAPSHOT_PAIRS
 
 
 def _derive_kv_basis_level(
@@ -1846,7 +1866,6 @@ def _kv_resolution_steps(
 # ra với ``rule_applied='manual_override_unverified'`` — một giá trị NGOÀI
 # whitelist ấy — nên cổng submit chặn y như cũ mà không phải nới một chữ nào.
 
-_MANUAL_OVERRIDE_KV_CODES = frozenset({"KV1", "KV2-NT", "KV2", "KV3"})
 _MANUAL_OVERRIDE_ALLOWED_ACTOR_ROLES = frozenset({"admin", "manager"})
 # Khớp ``priority_override_service._MIN_REASON_LEN`` (20). Không import chéo:
 # module ấy import ngược lại priority_service ở tầng hàm.
@@ -2001,6 +2020,12 @@ async def latest_manual_override_audit_rows(db: Any, profile_ids: Sequence[int])
     return {int(r.profile_id): r for r in (await db.execute(stmt)).scalars()}
 
 
+def _claimed_override_reason(snapshot: dict) -> str:
+    """Lý do ấn định tay ghi trong ảnh chụp; giá trị JSON không phải chuỗi ⇒ rỗng (coi như không khai lý do)."""
+    raw = snapshot.get("manual_override_reason")
+    return raw.strip() if isinstance(raw, str) else ""
+
+
 def manual_override_claim_refusal(profile: Any) -> Optional[str]:
     """Bước 1 (thuần) của :func:`verify_manual_override_provenance`: ảnh chụp có khai override ĐỦ dạng không — ``None`` = đủ;
     không thì mã từ chối (``no_prior_snapshot`` / ``snapshot_kv_invalid`` / ``snapshot_missing_actor`` /
@@ -2012,9 +2037,9 @@ def manual_override_claim_refusal(profile: Any) -> Optional[str]:
     claimed_kv = snapshot.get("kv_resolved")
     claimed_by = snapshot.get("manual_override_by")
     claimed_at = _parse_iso_utc(snapshot.get("manual_override_at"))
-    claimed_reason = (snapshot.get("manual_override_reason") or "").strip()
+    claimed_reason = _claimed_override_reason(snapshot)
 
-    if claimed_kv not in _MANUAL_OVERRIDE_KV_CODES:
+    if not _is_priority_kv_code(claimed_kv):
         return "snapshot_kv_invalid"
     if not isinstance(claimed_by, int) or isinstance(claimed_by, bool):
         return "snapshot_missing_actor"
@@ -2038,7 +2063,7 @@ def decide_manual_override_provenance(
     claimed_kv = snapshot.get("kv_resolved")
     claimed_by = snapshot.get("manual_override_by")
     claimed_at = _parse_iso_utc(snapshot.get("manual_override_at"))
-    claimed_reason = (snapshot.get("manual_override_reason") or "").strip()
+    claimed_reason = _claimed_override_reason(snapshot)
 
     if audit_row is None:
         return False, "no_audit_row", {}
@@ -2052,7 +2077,8 @@ def decide_manual_override_provenance(
         return False, "audit_row_mismatch_actor", {}
     if new_value.get("kv_resolved") != claimed_kv:
         return False, "audit_row_mismatch_kv", {}
-    if metadata.get("actor_role") not in _MANUAL_OVERRIDE_ALLOWED_ACTOR_ROLES:
+    actor_role = metadata.get("actor_role")
+    if not isinstance(actor_role, str) or actor_role not in _MANUAL_OVERRIDE_ALLOWED_ACTOR_ROLES:
         return False, "actor_role_not_allowed", {}
 
     audited_at = _parse_iso_utc(audit_row.created_at)
@@ -2082,7 +2108,7 @@ def decide_manual_override_provenance(
         "manual_override_reason": claimed_reason,
         "evidence_file_id": snapshot.get("evidence_file_id"),
         "manual_override_audit_id": audit_row.id,
-        "manual_override_actor_role": metadata.get("actor_role"),
+        "manual_override_actor_role": actor_role,
         KV_INPUTS_FINGERPRINT_KEY: audited_fingerprint,
     }
     return True, None, evidence
@@ -2164,13 +2190,14 @@ async def freeze_priority_snapshot(
 
     Called from:
       - submit_admission_profile (T1) → frozen_at_status='submitted_T1'
+      - resubmit_profile (nộp lại)    → frozen_at_status='resubmitted_T1'
       - evaluate_cascade (T6)         → frozen_at_status='engine_T6'
 
     Mutates ``profile.priority_resolution_snapshot`` directly. Caller is
     responsible for ``await db.flush()`` (no commit — service layer rule).
 
     ``frozen_at_status`` values this helper writes:
-      'submitted_T1' | 'engine_T6'
+      'submitted_T1' | 'resubmitted_T1' | 'engine_T6'
 
     Snapshot column ALSO sees ``'manual_override'`` — written directly by
     ``priority_override_service.override_kv`` (NOT via this helper).
@@ -2559,9 +2586,38 @@ from app.constants.priority_law_citation import (  # noqa: E402
 )
 
 
+def _applied_rules_id(profile: Any, key: str) -> Optional[int]:
+    """Một mã số ghi ở ``applied_rules[key]``; ô trống hoặc không phải số ⇒ ``None``.
+
+    Cùng luật đọc với câu lệnh lấy danh sách Hội đồng (``council_candidate_repository``: ``^[0-9]{1,9}$``) để hồ sơ kiểu cũ
+    được lượt xét và phép tính KV hiểu là CÙNG một đường xét. Chín chữ số cũng là biên an toàn của kiểu số nguyên trong CSDL.
+    """
+    rules = getattr(profile, "applied_rules", None)
+    raw = rules.get(key) if isinstance(rules, dict) else None
+    if isinstance(raw, bool) or not isinstance(raw, (int, str)):
+        return None
+    text_value = str(raw)
+    return int(text_value) if re.fullmatch(r"[0-9]{1,9}", text_value) else None
+
+
+def _applied_rules_path_matches_profile(profile: Any, path: Any) -> bool:
+    """Đường xét đọc từ ``applied_rules`` có đúng là của hồ sơ này không: cùng năm tuyển sinh, và cùng ``academic_info_id``
+    khi ``applied_rules`` có ghi ô đó. KHÔNG xét ``path.status``: đường đã ngưng vẫn là tham chiếu đúng của hồ sơ cũ."""
+    info = path.__dict__.get("academic_info")
+    if info is None or info.academic_year != profile.academic_year:
+        return False
+    if (profile.applied_rules or {}).get("academic_info_id") is None:
+        return True
+    return _applied_rules_id(profile, "academic_info_id") == path.academic_info_id
+
+
 async def derive_profile_target_context(
     profile: "AdmissionProfile",
     db: "AsyncSession",
+    *,
+    admission_path_id: Optional[int] = None,
+    use_applied_rules_path: bool = False,
+    strict: bool = False,
 ) -> dict[str, Any]:
     """Derive context cho freeze_priority_snapshot từ profile chain.
 
@@ -2570,19 +2626,37 @@ async def derive_profile_target_context(
       - admission_type: str | None
       - path_bonus_rule: dict | None
       - eligibility: {"passed": bool, "reason": str | None} | None
-      - source: 'multi_nv_first_choice' | 'legacy_offering_admission_config' | 'unknown'
+      - source: 'explicit_admission_path' | 'multi_nv_first_choice' |
+        'legacy_offering_admission_config' | 'legacy_applied_rules_path' | 'unknown'
 
-    Multi-NV: lookup choice với display_order=1; derive từ admission_path chain.
-    Legacy: lookup offering_admission_config_id; derive từ chain.
+    Đường xét lấy theo thứ tự:
+      1. ``admission_path_id`` nơi gọi truyền vào (đang đổi ngành: đường của
+         ngành trúng tuyển, có thể KHÔNG phải nguyện vọng 1) — có thì chỉ dùng nó.
+      2. Multi-NV: choice với display_order=1; derive từ admission_path chain.
+      3. Legacy có offering_admission_config_id: derive từ chain của cấu hình.
+      4. Legacy KHÔNG có cấu hình, CHỈ khi ``use_applied_rules_path=True``: đường
+         xét ở ``applied_rules.admission_path_id`` — cùng nguồn mà danh sách xét
+         của Hội đồng dùng cho hồ sơ kiểu cũ; phải đúng năm hồ sơ và đúng
+         ``academic_info_id`` nếu có ghi. Nộp lại và xem trước bật nguồn này. Cổng
+         ấn định tay ở nháp thì KHÔNG: nộp lần đầu vẫn chặn hồ sơ thiếu cấu hình,
+         nên nếu cổng ấy thấy "máy tự tính được" thì hồ sơ hết cả hai lối ra.
 
-    Fail-safe: nếu chain missing/incomplete, return None cho từng field;
-    snapshot vẫn freeze nhưng context fields = None (engine T6 re-freeze sẽ
-    cố retry khi caller eager-load đầy đủ).
+    ``strict=False`` (mặc định) — fail-safe: chain missing/incomplete thì return
+    None cho từng field; snapshot vẫn freeze nhưng context fields = None (engine
+    T6 re-freeze sẽ cố retry khi caller eager-load đầy đủ).
+
+    ``strict=True`` — trả ngữ cảnh ĐỦ trình độ + loại hình, hoặc ném: không có
+    đường xét (``gap_kind='admission_path_missing'``) hay ngành thiếu cấu hình ⇒
+    ``TargetLevelConfigGap``; mọi lỗi khác khi đọc đường xét / suy trình độ nổi
+    nguyên. ``path_bonus_rule`` và ``eligibility`` chỉ bổ sung vào ảnh chụp, không
+    tham gia tính KV ⇒ hỏng thì để trống ở CẢ hai chế độ, không chặn hồ sơ.
 
     Eligibility chỉ compute khi target_level + admission_type cả 2 đều có.
     """
     from sqlalchemy import select as _sel
     from sqlalchemy.orm import selectinload as _sel_in
+
+    from ..utils.exceptions import TargetLevelConfigGap
 
     ctx: dict[str, Any] = {
         "target_level": None,
@@ -2598,8 +2672,13 @@ async def derive_profile_target_context(
 
         path = None
         method = None
+        path_id: Optional[int] = None
+        path_source = "unknown"
 
-        if profile.uses_choice_engine:
+        if admission_path_id is not None:
+            path_id = admission_path_id
+            path_source = "explicit_admission_path"
+        elif profile.uses_choice_engine:
             # Multi-NV: NV1 (display_order=1) làm primary cho snapshot context.
             stmt = (
                 _sel(models.AdmissionProfileChoice)
@@ -2652,6 +2731,39 @@ async def derive_profile_target_context(
             if config is not None:
                 path = _make_path_shim_from_academic_info(config.academic_info)
                 ctx["source"] = "legacy_offering_admission_config"
+        elif use_applied_rules_path:
+            path_id = _applied_rules_id(profile, "admission_path_id")
+            path_source = "legacy_applied_rules_path"
+
+        if path_id is not None:
+            from app.repositories.admission_path_repository import (
+                AdmissionPathRepository,
+            )
+
+            path = await AdmissionPathRepository(db).get_path_for_audience_reresolve(
+                path_id
+            )
+            if (
+                path is not None
+                and path_source == "legacy_applied_rules_path"
+                and not _applied_rules_path_matches_profile(profile, path)
+            ):
+                log.warning(
+                    "applied_rules_path_not_of_profile",
+                    profile_id=getattr(profile, "id", None),
+                    admission_path_id=path_id,
+                )
+                path = None
+            if path is not None:
+                method = path.__dict__.get("admission_method")
+                ctx["source"] = path_source
+
+        if path is None and strict:
+            raise TargetLevelConfigGap(
+                "CONFIG_GAP_TARGET_LEVEL: hồ sơ không có đường xét tuyển để suy ra "
+                "trình độ / loại hình đào tạo.",
+                gap_kind="admission_path_missing",
+            )
 
         if path is not None:
             try:
@@ -2659,6 +2771,8 @@ async def derive_profile_target_context(
                 ctx["target_level"] = target_level
                 ctx["admission_type"] = admission_type
             except Exception as exc:  # noqa: BLE001 — defensive: missing chain
+                if strict:
+                    raise
                 # Phase E.4 reviewer P5: log debug để trace context-derive
                 # failures (vd chain chưa eager-load đầy đủ). Vẫn không block
                 # freeze; snapshot ship null cho 2 field này, FE/audit degrade.
@@ -2681,8 +2795,8 @@ async def derive_profile_target_context(
                     rule = resolve_effective_bonus_rule(path)  # type: ignore[arg-type]
                     if rule is not None:
                         ctx["path_bonus_rule"] = dict(rule)
-            except Exception as exc:  # noqa: BLE001
-                log.debug(
+            except Exception as exc:  # noqa: BLE001 — chỉ là dấu vết trong ảnh chụp
+                log.warning(
                     "derive_path_bonus_rule_context_failed",
                     profile_id=getattr(profile, "id", None),
                     source=ctx["source"],
@@ -2692,15 +2806,26 @@ async def derive_profile_target_context(
 
         # Eligibility check audit — chỉ compute khi cả 2 field có.
         if ctx["target_level"] and ctx["admission_type"]:
-            ok, reason = validate_eligibility(
-                profile,
-                ctx["target_level"],
-                ctx["admission_type"],
-                derive_major_code(path),
-            )
-            ctx["eligibility"] = {"passed": ok, "reason": reason}
+            try:
+                ok, reason = validate_eligibility(
+                    profile,
+                    ctx["target_level"],
+                    ctx["admission_type"],
+                    derive_major_code(path),
+                )
+                ctx["eligibility"] = {"passed": ok, "reason": reason}
+            except Exception as exc:  # noqa: BLE001 — chỉ là dấu vết trong ảnh chụp
+                log.warning(
+                    "derive_eligibility_context_failed",
+                    profile_id=getattr(profile, "id", None),
+                    source=ctx["source"],
+                    error=str(exc),
+                    error_type=type(exc).__name__,
+                )
 
     except Exception as exc:  # noqa: BLE001 — defensive: never block freeze on context
+        if strict:
+            raise
         log.debug(
             "derive_profile_target_context_failed",
             profile_id=getattr(profile, "id", None),

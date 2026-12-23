@@ -23,6 +23,7 @@ from app import models
 from app.database import AsyncSessionLocal
 from tests.fixtures.builders import (
     ensure_submittable_ward,
+    seed_resubmittable_priority_data,
     seed_submittable_offering_config,
     submittable_profile_fields,
 )
@@ -1469,6 +1470,9 @@ class TestResubmitResponseFields:
             client, officer_user_in_db, seed_lead_dependencies,
             target_status="rejected",
             rejection_reason="Previous rejection reason for test",
+        )
+        await seed_resubmittable_priority_data(
+            profile_id, seed_lead_dependencies["unit_id"]
         )
 
         response = await client.post(
