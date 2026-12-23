@@ -44,6 +44,9 @@ pytestmark = pytest.mark.asyncio
 REFROZEN_ACTION = "priority_kv_refrozen"
 BAT_KV = {"apply_area_bonus": True, "apply_object_bonus": False}
 TAT_KV = {"apply_area_bonus": False, "apply_object_bonus": False}
+#: Nộp LẦN ĐẦU của hồ sơ kiểu cũ: nhánh theo môn ném lỗi ngay khi chưa có điểm môn, trước cả bước chụp KV; nhánh theo điểm
+#: trung bình thì gom lỗi rồi đi tiếp.
+GPA_ONLY = {"method_type": "gpa_only"}
 FAMILY = [{"relationship": "Cha", "full_name": "Người Thân", "phone": "0901234567"}]
 
 
@@ -675,7 +678,7 @@ async def test_ca13_nganh_thieu_trinh_do_thi_chan_va_bao_admin_cau_hinh(
 
     response = await officer_resubmit(client, admin_token_headers, ids["profile_id"])
 
-    await assert_blocked(response, ids["profile_id"], snapshot_before=None)
+    await assert_blocked(response, ids["profile_id"], snapshot_before={})
     detail = response.json()["detail"]
     assert "Admin" in detail and "trình độ" in detail.lower(), response.text
 
@@ -785,14 +788,14 @@ async def test_ca15_kv9_bi_chan_o_nop_lai(client, admin_token_headers, seed_lead
 
     response = await officer_resubmit(client, admin_token_headers, ids["profile_id"])
 
-    await assert_blocked(response, ids["profile_id"], snapshot_before=None)
+    await assert_blocked(response, ids["profile_id"], snapshot_before={})
 
 
 async def test_ca15_kv9_bi_chan_o_nop_lan_dau(client, admin_token_headers, seed_lead_dependencies):
     chain = await seed_chain(seed_lead_dependencies["unit_id"])
     school = await seed_school("KV9")
     ids = await make_profile(
-        seed_lead_dependencies, status="draft",
+        seed_lead_dependencies, status="draft", applied_rules=GPA_ONLY,
         offering_admission_config_id=chain["config_id"], academic_history=thpt_history(school),
     )
 
@@ -800,7 +803,7 @@ async def test_ca15_kv9_bi_chan_o_nop_lan_dau(client, admin_token_headers, seed_
 
     assert response.status_code == 200, response.text
     assert response.json()["status"] == "draft", response.text
-    assert response.json()["validation_errors"], response.text
+    assert any("KV9" in error for error in response.json()["validation_errors"]), response.text
     assert (await read_profile(ids["profile_id"])).status == "draft"
 
 
@@ -853,7 +856,7 @@ async def test_ca19_o_duong_xet_hong_thi_chan(
 
     response = await officer_resubmit(client, admin_token_headers, ids["profile_id"])
 
-    await assert_blocked(response, ids["profile_id"], snapshot_before=None)
+    await assert_blocked(response, ids["profile_id"], snapshot_before={})
 
 
 async def test_ca20_ho_so_kieu_cu_co_cau_hinh_van_lay_theo_cau_hinh(
@@ -893,7 +896,7 @@ async def test_ca19_duong_xet_khong_phai_cua_ho_so_thi_chan(
 
     response = await officer_resubmit(client, admin_token_headers, ids["profile_id"])
 
-    await assert_blocked(response, ids["profile_id"], snapshot_before=None)
+    await assert_blocked(response, ids["profile_id"], snapshot_before={})
     assert "đường xét tuyển" in response.json()["detail"], response.text
 
 

@@ -11,6 +11,7 @@ from app import models
 from app.database import AsyncSessionLocal
 from tests.api.test_major_change_reprice import _path_count
 from tests.integration.test_resubmit_priority_snapshot import (
+    GPA_ONLY,
     candidate,
     make_profile,
     make_token,
@@ -156,7 +157,7 @@ async def _draft_missing_family(deps: dict) -> dict:
     chain = await seed_chain(deps["unit_id"])
     school = await seed_school("KV2")
     return await make_profile(
-        deps, status="draft", family_info=[],
+        deps, status="draft", family_info=[], applied_rules=GPA_ONLY,
         offering_admission_config_id=chain["config_id"], academic_history=thpt_history(school),
     )
 
