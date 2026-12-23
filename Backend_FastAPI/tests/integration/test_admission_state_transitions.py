@@ -22,6 +22,7 @@ from sqlalchemy import select
 from app.main import fastapi_app as app
 from app import models
 from app.database import AsyncSessionLocal
+from tests.fixtures.builders import seed_resubmittable_priority_data
 
 
 pytestmark = pytest.mark.asyncio
@@ -780,6 +781,7 @@ class TestStateTransitionWorkflows:
 
         # 2. Officer resubmits after fixing
         # Reject incremented version from 1 to 2, so resubmit must send 2
+        await seed_resubmittable_priority_data(profile.id, unit_id)
         resubmit_response = await client.post(
             f"/api/admissions/{profile.id}/resubmit",
             json={"notes": "Uploaded missing ID card document", "version": 2},
@@ -1948,6 +1950,7 @@ class TestRevisionRequestWorkflow:
         rev_version = rev_resp.json()["version"]
 
         # 2. Officer resubmits
+        await seed_resubmittable_priority_data(profile.id, unit_id)
         resub_resp = await client.post(
             f"/api/admissions/{profile.id}/resubmit",
             json={"notes": "Đã bổ sung giấy khám", "version": rev_version},

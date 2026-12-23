@@ -39,6 +39,7 @@ from sqlalchemy.orm import selectinload
 from app import models
 from app.database import AsyncSessionLocal
 from app.services.notification_bundle import BundleDispatchResult
+from tests.fixtures.builders import seed_resubmittable_priority_data
 
 
 pytestmark = pytest.mark.asyncio
@@ -284,6 +285,7 @@ class TestSingleProfileBundleContract:
         profile = await _create_profile(
             lead_id, status="revision_requested",
         )
+        await seed_resubmittable_priority_data(profile.id, unit_id)
         # Use admin role so IDOR short-circuits. The admin_user_in_db
         # fixture doesn't populate unit_id, so role="officer" would fail
         # the unit-scope gate in _check_idor_access. The role gate is
