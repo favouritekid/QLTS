@@ -91,6 +91,9 @@ export function Providers({ children }: { children: React.ReactNode }) {
           // Làm mới, Tải lại, Xem Lead, Xem chi tiết) không bấm được khi có modal.
           classNames: {
             actionButton: "pointer-events-auto",
+            // Cùng lý do: nút phụ, và nút đóng của thông báo không tự tắt — không thì nó che khung trượt mà không gỡ được.
+            cancelButton: "pointer-events-auto",
+            closeButton: "pointer-events-auto",
             // sonner không đặt quy tắc `white-space` nào (đã kiểm
             // `node_modules/sonner/dist/styles.css`), nên mặc định của trình
             // duyệt là `normal` và mọi `\n` trong `description` bị gộp thành dấu

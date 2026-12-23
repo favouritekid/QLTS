@@ -2,6 +2,7 @@
 "use client";
 
 import { useEffect, useRef, useCallback, useSyncExternalStore } from "react";
+import { useRouter } from "next/navigation";
 import { useAuthStore } from "@/lib/stores/auth.store";
 import { socket, socketService } from "@/lib/socket/client";
 import {
@@ -143,6 +144,13 @@ export function SocketHandler() {
   const canUseNotifications = useNotificationsAccess();
   const { data: preferences } = useNotificationPreferences({ enabled: canUseNotifications });
   const queryClient = useQueryClient();
+  // Nút trong thông báo chuyển trang TRONG ứng dụng: tải lại cả trang là mất ghi chú tư vấn đang ghi dở. Đọc qua ref để bộ
+  // chuyển trang không nằm trong phụ thuộc của effect đăng ký listener bên dưới.
+  const router = useRouter();
+  const routerRef = useRef(router);
+  useEffect(() => {
+    routerRef.current = router;
+  }, [router]);
 
   // ==========================================================================
   // DEBOUNCED INVALIDATION SYSTEM
@@ -472,7 +480,7 @@ export function SocketHandler() {
               onClick: () => {
                 // ✅ Mark as read BEFORE navigating (updates bell icon)
                 markAsRead.mutate({ notification_ids: [notification.id] });
-                window.location.href = notificationTarget;
+                routerRef.current.push(notificationTarget);
               },
             }
           : undefined,
@@ -1098,7 +1106,7 @@ export function SocketHandler() {
           ? {
               label: "View",
               onClick: () => {
-                window.location.href = alertTarget;
+                routerRef.current.push(alertTarget);
               },
             }
           : undefined,
@@ -1184,7 +1192,7 @@ export function SocketHandler() {
         duration: 15000, // Long duration for reminders
         action: {
           label: "Xem Lead",
-          onClick: () => (window.location.href = `/leads/${data.lead_id}`),
+          onClick: () => routerRef.current.push(`/leads/${data.lead_id}`),
         },
       });
 

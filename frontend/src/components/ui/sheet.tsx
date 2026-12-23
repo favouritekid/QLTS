@@ -53,16 +53,25 @@ interface SheetContentProps
   extends React.ComponentPropsWithoutRef<typeof SheetPrimitive.Content>,
     VariantProps<typeof sheetVariants> {}
 
+/** Bấm vào thông báo (sonner vẽ ngoài khung trượt) không phải là bấm ra ngoài để đóng. */
+function isInsideToaster(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest("[data-sonner-toaster]") !== null
+}
+
 const SheetContent = React.forwardRef<
   React.ElementRef<typeof SheetPrimitive.Content>,
   SheetContentProps
->(({ side = "right", className, children, ...props }, ref) => (
+>(({ side = "right", className, children, onInteractOutside, ...props }, ref) => (
   <SheetPortal>
     <SheetOverlay />
     <SheetPrimitive.Content
       ref={ref}
       className={cn(sheetVariants({ side }), className)}
       {...props}
+      onInteractOutside={(event) => {
+        if (isInsideToaster(event.detail.originalEvent.target)) event.preventDefault()
+        onInteractOutside?.(event)
+      }}
     >
       {/* 44px touch target (Apple HIG) — hit area is padded out so it's
           tappable on mobile; -m-2 keeps alignment with the right-4/top-4 inset.
