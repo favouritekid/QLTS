@@ -9,7 +9,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { formatDateTimeVN } from "@/lib/document-review/messages"
 import { useReviewRun, useReviewSession } from "@/lib/hooks/use-review-sessions"
-import { RUN_RULE_OUTDATED_MESSAGE } from "@/lib/review-selections/messages"
+import { RUN_RULE_OUTDATED_FACT, RUN_RULE_OUTDATED_MESSAGE } from "@/lib/review-selections/messages"
 import {
   OLD_RUN_NOTE,
   RELOADING,
@@ -192,7 +192,7 @@ export function ReviewRunDetailClient({
       {ruleNotice ? (
         <Alert data-testid="bang-luot-luat-cu">
           <AlertTriangle className="h-4 w-4" />
-          <AlertDescription>{RUN_RULE_OUTDATED_MESSAGE}</AlertDescription>
+          <AlertDescription>{ruleNotice === "act" ? RUN_RULE_OUTDATED_MESSAGE : RUN_RULE_OUTDATED_FACT}</AlertDescription>
         </Alert>
       ) : null}
       {warnings.map((w) => (

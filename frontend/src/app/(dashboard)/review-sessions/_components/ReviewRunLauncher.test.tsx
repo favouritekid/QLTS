@@ -25,17 +25,19 @@ import {
   RATE_LIMITED_MESSAGE,
   RUNS_EMPTY,
   RUN_LOCATION_MISMATCH,
-  RUN_NO_NEW,
-  RUN_OTHER_CEILING,
+  RUN_NOT_STARTED,
   RUN_OTHER_WAITING,
-  RUN_STALE,
   RUN_SUBMITTING,
   RUN_UNCERTAIN_CHECKING,
   latestDoneRunLink,
   runDoneMessage,
   runFailedMessage,
-  runOtherDone,
+  runFailedHint,
   runForeign,
+  runNoNew,
+  runOtherCeiling,
+  runOtherDone,
+  runStale,
   runTrackingLabel,
 } from "@/lib/review-sessions/messages"
 import { pollsUntilCeiling, type RunPollPlan } from "@/lib/review-sessions/run-tracking"
@@ -43,7 +45,17 @@ import { useAuthStore } from "@/lib/stores/auth.store"
 import { mocCoMenu, nguoiThu } from "@/test/navigation-test-helpers"
 import { server } from "@/test/mocks/server"
 import { chanRequestRo } from "@/test/review-sessions-msw"
-import { RS, pageGia, runGia, runSummaryGia, sessionDaHuyGia, sessionGia } from "@/test/mocks/review-sessions-data"
+import {
+  RS,
+  memberPageGia,
+  pageGia,
+  runDanhSachGia,
+  runGia,
+  runSummaryGia,
+  sessionDaHuyGia,
+  sessionDanhSachGia,
+  sessionGia,
+} from "@/test/mocks/review-sessions-data"
 import { renderApp } from "@/test/review-sessions-render"
 import { resolveServerTree } from "@/test/server-component"
 
@@ -117,6 +129,8 @@ const tao = (than: Record<string, unknown>, headers: Record<string, string> = {}
 const chay = (status: string, over: Record<string, unknown> = {}) =>
   runGia({ id: 12, status, finished_at: null, duration_ms: null, summary: null, quota_view: null, ...over })
 
+/** Chữ trên nút chạy kiểm của lần xét toàn năm. */
+const NUT = "Kiểm hồ sơ"
 const LOC_12 = "/api/admission-config/review-sessions/3/runs/12"
 const M5_12 = "/review-sessions/3/runs/12"
 const CAU_DANG_CHAY = "Lần xét này đang có một lượt kiểm hồ sơ chạy — chờ lượt ấy xong rồi xem kết quả, không bấm lại."
@@ -355,7 +369,7 @@ describe("M4 — mất kết nối / 502 / 504 ở E6 ⇒ tra E7, không bấm l
     await moChiTiet()
     await bamKiem()
     expect(await screen.findByTestId("kiem-dang-kiem-tra")).toHaveTextContent(RUN_UNCERTAIN_CHECKING)
-    expect(await screen.findByTestId("kiem-chua-co-luot-moi")).toHaveTextContent(RUN_NO_NEW)
+    expect(await screen.findByTestId("kiem-chua-co-luot-moi")).toHaveTextContent(runNoNew(NUT))
     await waitFor(() => expect(screen.getByTestId("nut-run_evaluate")).toBeEnabled())
     expect(than).toHaveLength(1)
     expect({ e7: e7.lan, e8: e8.lan }).toEqual({ e7: 1, e8: 0 })
@@ -386,7 +400,7 @@ describe("M4 — mất kết nối / 502 / 504 ở E6 ⇒ tra E7, không bấm l
     const e8 = mayChuE8(12, [json(runGia({ id: 12, requested_by_user_id: 2 }))])
     await moChiTiet()
     await bamKiem()
-    expect(await screen.findByTestId("kiem-luot-nguoi-khac")).toHaveTextContent(runForeign(12, "done", true))
+    expect(await screen.findByTestId("kiem-luot-nguoi-khac")).toHaveTextContent(runForeign(12, "done", true, NUT))
     expect(screen.getByTestId("kiem-xem-ket-qua")).toHaveAttribute("href", M5_12)
     await waitFor(() => expect(screen.getByTestId("nut-run_evaluate")).toBeEnabled())
     await choLau()
@@ -403,7 +417,7 @@ describe("M4 — mất kết nối / 502 / 504 ở E6 ⇒ tra E7, không bấm l
     const e8 = mayChuE8(12, [json(runGia({ id: 12 }))])
     await moChiTiet()
     await bamKiem()
-    expect(await screen.findByTestId("kiem-luot-nguoi-khac")).toHaveTextContent(runForeign(12, "done", false))
+    expect(await screen.findByTestId("kiem-luot-nguoi-khac")).toHaveTextContent(runForeign(12, "done", false, NUT))
     await choLau()
     expect(e8.lan).toBe(0)
     expect(push).not.toHaveBeenCalled()
@@ -433,7 +447,7 @@ describe("M4 — 409 REVIEW_RUN_IN_PROGRESS: không bấm lại, chờ có trầ
     await waitFor(() => expect(screen.queryByTestId("lan-xet-dang-tai-lai")).toBeNull())
     expect(screen.getByTestId("nut-run_evaluate")).toBeDisabled()
     moCong()
-    expect(await screen.findByTestId("kiem-luot-khac-xong")).toHaveTextContent(runOtherDone(12, "done"))
+    expect(await screen.findByTestId("kiem-luot-khac-xong")).toHaveTextContent(runOtherDone(12, "done", NUT))
     expect(screen.getByTestId("kiem-xem-ket-qua")).toHaveAttribute("href", M5_12)
     expect(than).toHaveLength(1)
     expect(e7.lan).toBe(1)
@@ -452,7 +466,7 @@ describe("M4 — 409 REVIEW_RUN_IN_PROGRESS: không bấm lại, chờ có trầ
     await moChiTiet()
     await bamKiem()
     expect(await screen.findByTestId("kiem-cho-luot-khac")).toHaveTextContent(RUN_OTHER_WAITING)
-    expect(await screen.findByTestId("kiem-het-tran-cau", {}, { timeout: 3000 })).toHaveTextContent(RUN_OTHER_CEILING)
+    expect(await screen.findByTestId("kiem-het-tran-cau", {}, { timeout: 3000 })).toHaveTextContent(runOtherCeiling(NUT))
     expect(e7.lan).toBe(soLan)
     await choLau(200)
     expect(e7.lan).toBe(soLan)
@@ -468,7 +482,7 @@ describe("M4 — lỗi E6 khác (mọi lỗi: không có lượt ⇒ không theo
     const than = mayChuE6([json(STALE_409, 409), tao(runGia({ id: 12 }))])
     await moChiTiet()
     await bamKiem()
-    expect(await screen.findByTestId("kiem-loi")).toHaveTextContent(RUN_STALE)
+    expect(await screen.findByTestId("kiem-loi")).toHaveTextContent(runStale(NUT))
     await waitFor(() => expect(e3.lan).toBe(2))
     await waitFor(() => expect(screen.getByTestId("nut-run_evaluate")).toBeEnabled())
     fireEvent.click(screen.getByTestId("nut-run_evaluate"))
@@ -542,6 +556,71 @@ describe("M4 — lỗi E6 khác (mọi lỗi: không có lượt ⇒ không theo
     await moChiTiet()
     await bamKiem()
     expect(await screen.findByTestId("kiem-loi")).toHaveTextContent(FROZEN_MESSAGE)
+  })
+})
+
+// ═══════════════════════════════════════ băng sống lâu hơn nút ═══════════════════════════════════════
+/**
+ * Codex lần 4 W5: băng đang ở một pha kết thúc, tải lại thấy lần xét đã bị huỷ ở nơi khác ⇒ nút chạy kiểm biến mất ⇒ băng chỉ nêu sự
+ * thật. Biến thể phá: băng không nhận chữ nút, hoặc một câu quên hỏi ⇒ ĐỎ đúng dòng của câu ấy.
+ */
+describe("M4 — nút chạy kiểm đã mất thì băng theo dõi không còn bảo bấm", () => {
+  const hetTran = () => {
+    keHoach.otherCeilingMs = 60
+  }
+  const LUOT_KHAC = runSummaryGia({ id: 12, status: "done", requested_by_user_id: 2 })
+  const CHI_CO_LUOT_CU = pageGia([runSummaryGia({ id: 11 })])
+  const LIST_EMPTY_409 = {
+    reason_code: "review_list_empty",
+    detail: "Danh sách chưa có em nào — thêm hồ sơ rồi mới kiểm.",
+    error_code: "REVIEW_LIST_EMPTY",
+  }
+  const PHA: { ten: string; chuanBi?: () => void; e6: Tra; e7?: Tra; bang: string; con: string; mat: string }[] = [
+    { ten: "lượt hỏng", e6: tao(chay("failed")), bang: "kiem-hong", con: runFailedHint(NUT), mat: runFailedMessage(null) },
+    { ten: "không có lượt mới", e6: () => HttpResponse.error(), e7: json(CHI_CO_LUOT_CU), bang: "kiem-chua-co-luot-moi", con: runNoNew(NUT), mat: runNoNew(null) },
+    {
+      ten: "lượt của người khác",
+      e6: () => HttpResponse.error(),
+      e7: json(pageGia([LUOT_KHAC])),
+      bang: "kiem-luot-nguoi-khac",
+      con: runForeign(12, "done", true, NUT),
+      mat: runForeign(12, "done", true, null),
+    },
+    { ten: "chờ lượt khác tới trần", chuanBi: hetTran, e6: json(RUN_IN_PROGRESS_409, 409), e7: json(CHI_CO_LUOT_CU), bang: "kiem-het-tran-cau", con: runOtherCeiling(NUT), mat: runOtherCeiling(null) },
+    { ten: "lượt khác vừa xong", e6: json(RUN_IN_PROGRESS_409, 409), e7: json(pageGia([LUOT_KHAC])), bang: "kiem-luot-khac-xong", con: runOtherDone(12, "done", NUT), mat: runOtherDone(12, "done", null) },
+    { ten: "bản cũ", e6: json(STALE_409, 409), bang: "kiem-loi", con: runStale(NUT), mat: runStale(null) },
+    { ten: "máy chủ từ chối kèm cách sửa", e6: json(LIST_EMPTY_409, 409), bang: "kiem-loi", con: LIST_EMPTY_409.detail, mat: RUN_NOT_STARTED },
+  ]
+
+  it.each(PHA)("$ten", async ({ chuanBi, e6, e7, bang, con, mat }) => {
+    chuanBi?.()
+    let daHuy = false
+    server.use(http.get(`${RS}/3`, () => HttpResponse.json(daHuy ? sessionDaHuyGia() : sessionGia())))
+    mayChuE6([e6])
+    if (e7) mayChuE7([e7])
+    await moChiTiet()
+    await bamKiem()
+    expect(await screen.findByTestId(bang, {}, { timeout: 3000 })).toHaveTextContent(con) // còn nút ⇒ câu cũ y nguyên
+    await waitFor(() => expect(screen.getByTestId("nut-run_evaluate")).toBeEnabled())
+    daHuy = true
+    await waitFor(() => {
+      fireEvent.click(screen.getByTestId("lan-xet-tai-lai")) // khoá khi đang tải lại ⇒ bấm tới khi thấy bản đã huỷ
+      expect(screen.getByTestId("bang-da-huy")).toBeInTheDocument()
+    })
+    expect(screen.queryByTestId("nut-run_evaluate")).toBeNull()
+    const sau = screen.getByTestId(bang)
+    expect(sau).toHaveTextContent(mat)
+    expect(sau.textContent).not.toMatch(/bấm lại|Bấm|thử lại|rồi mới kiểm/)
+  })
+
+  it("lần xét theo danh sách đã có lượt: nút ghi 'Kiểm lại' ⇒ băng gọi đúng chữ ấy", async () => {
+    server.use(http.get(`${RS}/3/members`, () => HttpResponse.json(memberPageGia())))
+    mayChuE3([json(sessionDanhSachGia())])
+    mayChuE6([tao(runDanhSachGia({ id: 12, status: "failed", summary: null, quota_view: null }))])
+    await moChiTiet()
+    expect(await screen.findByTestId("nut-run_evaluate")).toHaveTextContent("Kiểm lại")
+    await bamKiem()
+    expect(await screen.findByTestId("kiem-hong")).toHaveTextContent('Có thể bấm lại "Kiểm lại".')
   })
 })
 

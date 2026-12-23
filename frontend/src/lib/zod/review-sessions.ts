@@ -44,10 +44,12 @@ const isRecord = (v: unknown): v is Raw => typeof v === "object" && v !== null &
 const S1_SESSION_KEYS = ["scope_kind", "old_decision", "member_count", "can_view_runs"]
 const S1_RUN_KEYS = ["scope_kind", "input_outdated"]
 const S1_PAGE_KEYS = ["can_create", "supports_list_scope"]
+/** Khoá S1 trong `inputs` của lượt `list` — lượt toàn năm vắng cả ba (máy chủ nào cũng vậy). */
+const S1_LIST_INPUT_KEYS = ["scope_kind", "member_count", "member_set_sha256"]
 const hasAnyKey = (raw: Raw, keys: readonly string[]) => keys.some((k) => k in raw)
 
 const isS1Run = (raw: unknown): boolean =>
-  isRecord(raw) && (hasAnyKey(raw, S1_RUN_KEYS) || (isRecord(raw.inputs) && "scope_kind" in raw.inputs))
+  isRecord(raw) && (hasAnyKey(raw, S1_RUN_KEYS) || (isRecord(raw.inputs) && hasAnyKey(raw.inputs, S1_LIST_INPUT_KEYS)))
 const isS1Session = (raw: unknown): boolean =>
   isRecord(raw) && (hasAnyKey(raw, S1_SESSION_KEYS) || isS1Run(raw.latest_run))
 
@@ -78,10 +80,25 @@ function fillPreS1Run(raw: unknown): unknown {
   return { rule_outdated: false, ...raw, scope_kind: "year", input_outdated: false }
 }
 
-/** Trang E7: một lượt mang khoá S1 ⇒ cả trang của máy chủ có S1. */
+/** Trang E7: chính trang mang `scope_kind` (bổ sung 6), hoặc một lượt mang khoá S1 ⇒ cả trang của máy chủ có S1. */
 function fillPreS1RunPage(raw: unknown): unknown {
-  if (!isRecord(raw) || !Array.isArray(raw.items) || !raw.items.some(isS1Run)) return raw
-  return { ...raw, items: raw.items.map((r) => markBroken(r, isS1Run)) }
+  if (!isRecord(raw)) return raw
+  const items = Array.isArray(raw.items) ? raw.items : []
+  if (!("scope_kind" in raw) && !items.some(isS1Run)) return { ...raw, scope_kind: "year" }
+  return Array.isArray(raw.items) ? { ...raw, items: items.map((r) => markBroken(r, isS1Run)) } : raw
+}
+
+/** Hai chỗ trong MỘT phản hồi cùng nói một điều về phạm vi mà lệch nhau ⇒ lỗi hợp đồng: không biết tin chỗ nào. */
+const contractIssue = (ctx: z.RefinementCtx, path: (string | number)[]) =>
+  ctx.addIssue({ code: "custom", path, message: "lệch hợp đồng: phạm vi lần xét không khớp" })
+
+/** Lần xét (E1–E5, dòng E2): `member_count` có giá trị ĐÚNG khi `list`; lượt gần nhất cùng phạm vi. */
+function checkSessionScope(
+  s: { scope_kind: ReviewScopeKind; member_count: number | null; latest_run: { scope_kind: ReviewScopeKind } | null },
+  ctx: z.RefinementCtx,
+): void {
+  if ((s.member_count !== null) !== (s.scope_kind === "list")) contractIssue(ctx, ["member_count"])
+  if (s.latest_run !== null && s.latest_run.scope_kind !== s.scope_kind) contractIssue(ctx, ["latest_run", "scope_kind"])
 }
 
 const id = z.number().int().positive()
@@ -293,7 +310,7 @@ export const sessionSchema = z.preprocess(fillPreS1Session, z.object({
   member_count: int.nullable(),
   /** `false` ⇒ không gọi E7–E9, không hiện liên kết kết quả lượt. */
   can_view_runs: z.boolean(),
-}))
+}).superRefine(checkSessionScope))
 export type ReviewSession = z.infer<typeof sessionSchema>
 
 /** `SessionListItemOut` — dòng của E2. */
@@ -312,7 +329,7 @@ export const sessionListItemSchema = z.preprocess(fillPreS1Session, z.object({
   scope_kind: scopeKindSchema,
   old_decision: oldDecisionSchema.nullable(),
   member_count: int.nullable(),
-}))
+}).superRefine(checkSessionScope))
 export type ReviewSessionListItem = z.infer<typeof sessionListItemSchema>
 
 /** Dạng trang chung (HĐ4 §1.6) — trừ `items`. */
@@ -424,12 +441,23 @@ export const runSchema = z.preprocess(fillPreS1Run, z.object({
   /** S1 — xem `runSummarySchema`. */
   input_outdated: z.boolean(),
   scope_kind: scopeKindSchema,
+}).superRefine((run, ctx) => {
+  // `inputs` của lượt `list` có ĐỦ ba khoá, của lượt toàn năm vắng cả ba.
+  if ((run.inputs.scope_kind ?? "year") !== run.scope_kind) contractIssue(ctx, ["inputs", "scope_kind"])
+  for (const key of ["member_count", "member_set_sha256"] as const) {
+    if ((run.inputs[key] !== undefined) !== (run.scope_kind === "list")) contractIssue(ctx, ["inputs", key])
+  }
 }))
 export type ReviewRun = z.infer<typeof runSchema>
 
+/** Trang E7. `scope_kind` (S1, bổ sung 6) = phạm vi của lần xét ⇒ mọi lượt trong trang cùng phạm vi ấy. */
 export const runPageSchema = z.preprocess(
   fillPreS1RunPage,
-  z.object({ items: z.array(runSummarySchema), ...pageShape }),
+  z.object({ items: z.array(runSummarySchema), scope_kind: scopeKindSchema, ...pageShape }).superRefine((page, ctx) => {
+    page.items.forEach((run, i) => {
+      if (run.scope_kind !== page.scope_kind) contractIssue(ctx, ["items", i, "scope_kind"])
+    })
+  }),
 )
 export type ReviewRunPage = z.infer<typeof runPageSchema>
 

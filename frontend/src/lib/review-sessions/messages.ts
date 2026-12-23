@@ -314,20 +314,36 @@ export const FLOORS_NOT_EDITABLE = "Lần xét không còn sửa điểm sàn đ
 export const RUN_SUBMITTING = "Đang kiểm hồ sơ — có thể mất tới một phút, đừng đóng trang."
 /** Thiết kế §3.5 bước 3. */
 export const RUN_UNCERTAIN_CHECKING = "Chưa rõ lượt kiểm đã chạy hay chưa — đang kiểm tra…"
+/**
+ * Chữ đang ghi trên nút chạy kiểm ("Kiểm hồ sơ" / "Kiểm lại"), `null` = người xem KHÔNG có nút ấy (lần xét đã huỷ, máy chủ không cho
+ * `run_evaluate`, hoặc chưa tải được lần xét) ⇒ câu trong băng theo dõi chỉ nêu sự thật, không bảo bấm (Codex lần 4 W5).
+ */
+export type RunButtonLabel = string | null
 /** Thiết kế §3.5 bước 3. */
-export const RUN_NO_NEW = "Chưa có lượt kiểm mới. Có thể bấm lại."
+export function runNoNew(button: RunButtonLabel): string {
+  return button === null ? "Chưa có lượt kiểm mới." : "Chưa có lượt kiểm mới. Có thể bấm lại."
+}
 /** Thiết kế §3.5 bước 5 (409 `REVIEW_SESSION_STALE` ở E6). */
-export const RUN_STALE = "Lần xét vừa được sửa ở nơi khác — đã tải bản mới, bấm lại \"Kiểm hồ sơ\" nếu vẫn muốn chạy."
+export function runStale(button: RunButtonLabel): string {
+  const fact = "Lần xét vừa được sửa ở nơi khác — đã tải bản mới"
+  return button === null ? `${fact}.` : `${fact}, bấm lại "${button}" nếu vẫn muốn chạy.`
+}
 /** Đính chính 1 §5 "F3": 409 `REVIEW_RUN_IN_PROGRESS`, theo dõi tới trần mà lượt ấy chưa xong. */
-export const RUN_OTHER_CEILING = "Lượt của người khác chưa xong — thử lại sau."
+export function runOtherCeiling(button: RunButtonLabel): string {
+  return button === null ? "Lượt của người khác chưa xong." : "Lượt của người khác chưa xong — thử lại sau."
+}
+/** [ĐX] — lần bấm bị máy chủ từ chối mà nay không còn nút chạy: lý do từ chối (thường kèm cách sửa rồi bấm lại) không còn dùng được. */
+export const RUN_NOT_STARTED = "Lần bấm kiểm hồ sơ vừa rồi không chạy được."
 /** [ĐX] — dưới câu `detail` của 409 `REVIEW_RUN_IN_PROGRESS`. */
 export const RUN_OTHER_WAITING = "Đang chờ lượt kiểm ấy xong — tự kiểm tra lại, không cần bấm lại."
 /** [ĐX] */
 export const RUN_CHECK_AGAIN = "Kiểm tra lại"
 /** [ĐX] */
 export const RUN_VIEW_RESULT = "Xem kết quả"
-/** [ĐX] — sau câu "Lượt kiểm hỏng — mã: …". */
-export const RUN_FAILED_HINT = "Có thể bấm lại \"Kiểm hồ sơ\"."
+/** [ĐX] — sau câu "Lượt kiểm hỏng — mã: …", chỉ khi còn nút. */
+export function runFailedHint(button: string): string {
+  return `Có thể bấm lại "${button}".`
+}
 /** [ĐX] — 202 có `Location` không khớp `id` trong thân (lỗi hợp đồng — không theo dõi theo một trong hai số mâu thuẫn). */
 export const RUN_LOCATION_MISMATCH =
   "Máy chủ trả đường dẫn lượt kiểm (Location) không khớp mã lượt trong phản hồi — không theo dõi tiếp. Báo quản trị hệ thống; xem danh sách lượt kiểm để biết trạng thái."
@@ -376,24 +392,26 @@ export function runDoneMessage(runId: number): string {
 }
 
 /** [ĐX] — 409 `REVIEW_RUN_IN_PROGRESS`: lượt mới hơn mốc đã kết thúc. */
-export function runOtherDone(runId: number, status: string): string {
-  return `Lượt kiểm #${runId} đang chạy trước đó đã kết thúc — ${runStatusLabel(status)}. Bấm "Kiểm hồ sơ" nếu vẫn muốn chạy lượt mới.`
+export function runOtherDone(runId: number, status: string, button: RunButtonLabel): string {
+  const fact = `Lượt kiểm #${runId} đang chạy trước đó đã kết thúc — ${runStatusLabel(status)}.`
+  return button === null ? fact : `${fact} Bấm "${button}" nếu vẫn muốn chạy lượt mới.`
 }
 
 /**
  * [ĐX] F4 (Codex F3-2 NỢ-1) — sau "chưa rõ", lượt mới hơn mốc KHÔNG do người đang đăng nhập yêu cầu (hoặc không biết người đăng
  * nhập): báo, KHÔNG tự mở M5.
  */
-export function runForeign(runId: number, status: string, userKnown: boolean): string {
+export function runForeign(runId: number, status: string, userKnown: boolean, button: RunButtonLabel): string {
   const lead = userKnown
     ? `Lượt kiểm mới nhất #${runId} (${runStatusLabel(status)}) do người khác chạy — lần bấm của bạn có thể chưa tới máy chủ.`
     : `Có lượt kiểm mới #${runId} (${runStatusLabel(status)}) nhưng không xác định được có phải lần bấm của bạn — không tự mở.`
-  return `${lead} Xem lượt ấy, hoặc bấm lại "Kiểm hồ sơ".`
+  return button === null ? lead : `${lead} Xem lượt ấy, hoặc bấm lại "${button}".`
 }
 
 /** Câu lỗi E6: 409 STALE ⇒ câu thiết kế §3.5 bước 5 (giao diện ĐÃ tự tải lại); còn lại ⇒ câu `describeReviewSessionError`. */
-export function runSubmitErrorMessage(error: ReviewErrorView): string {
-  return error.errorCode === "REVIEW_SESSION_STALE" ? RUN_STALE : error.message
+export function runSubmitErrorMessage(error: ReviewErrorView, button: RunButtonLabel): string {
+  if (error.errorCode === "REVIEW_SESSION_STALE") return runStale(button)
+  return button === null && error.errorCode !== "REVIEW_SESSION_NOT_DRAFT" ? RUN_NOT_STARTED : error.message
 }
 
 /** Thiết kế §3.3 thẻ "Lượt kiểm hồ sơ". */

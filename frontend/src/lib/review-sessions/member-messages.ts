@@ -9,6 +9,7 @@ import type { ReviewOldDecision, ReviewScopeKind } from "@/lib/zod/review-sessio
 // ───────────────────────────── bốn câu cố định (hợp đồng §7; câu "Chốt …" theo bổ sung 3 §1) ─────────────────────────────
 export const LIST_NO_SEAT_NOTE = "Kết quả nháp chưa giữ chỗ. Hai danh sách có thể cùng thấy một chỗ còn trống."
 export const LIST_NOT_ADMITTED_NOTE = "Đủ ở bước kiểm hồ sơ chưa phải trúng tuyển."
+/** Dặn người LÀM danh sách ⇒ chỉ hiện khi máy chủ cho sửa danh sách; Ban thư ký và lần xét đã huỷ không có việc này. */
 export const LIST_FREEZE_FIRST_NOTE =
   "Chốt danh sách, điểm sàn và bảng chỉ tiêu trước, rồi mới chọn. Đổi sau đó thì phải kiểm lại và chọn lại."
 export const LIST_MEMBERS_EMPTY = "Chưa có hồ sơ. Bấm “Dán danh sách” để thêm."

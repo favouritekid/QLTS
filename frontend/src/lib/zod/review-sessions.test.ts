@@ -18,8 +18,11 @@ import {
   floorGia,
   listItemGia,
   pageGia,
+  runDanhSachGia,
   runGia,
+  runSummaryGia,
   sessionDaHuyGia,
+  sessionDanhSachGia,
   sessionGia,
   truocS1Gia,
 } from "@/test/mocks/review-sessions-data"
@@ -228,9 +231,64 @@ describe("S1 — giao diện mới đọc được máy chủ TRƯỚC S1 (Codex
     })
 
     it("E8: lượt theo danh sách mất cả hai khoá S1 của lượt, chỉ còn phạm vi trong đầu vào", () => {
-      const inputs = { ...(runGia().inputs as object), scope_kind: "list", member_count: 2, member_set_sha256: "b".repeat(64) }
-      expect(runSchema.safeParse(runGia({ inputs, scope_kind: "list" })).success).toBe(true)
+      expect(runSchema.safeParse(runDanhSachGia()).success).toBe(true)
+      expect(runSchema.safeParse(["scope_kind", "input_outdated"].reduce(thieu, runDanhSachGia())).success).toBe(false)
+    })
+
+    // Codex lần 4 W2: trang chỉ có MỘT lượt thì không còn lượt nào khác để nhận ra máy chủ mới ⇒ khoá của chính trang.
+    it("E7: trang có đúng một lượt, lượt ấy mất cả hai khoá S1", () => {
+      expect(runPageSchema.safeParse(pageGia([luotGanNhat()])).success).toBe(true)
+      const dong = cu(luotGanNhat()) as Record<string, unknown>
+      expect(runPageSchema.safeParse(pageGia([dong])).success).toBe(false)
+    })
+
+    it("E7: trang mất khoá phạm vi mà lượt còn khoá S1", () => {
+      expect(runPageSchema.safeParse(thieu(pageGia([luotGanNhat()]), "scope_kind")).success).toBe(false)
+    })
+
+    const KHOA_DAU_VAO = ["scope_kind", "member_count", "member_set_sha256"]
+    it.each(KHOA_DAU_VAO)("E8: lượt theo danh sách thiếu %s trong đầu vào", (khoa) => {
+      const inputs = thieu(runDanhSachGia().inputs as Record<string, unknown>, khoa)
+      expect(runSchema.safeParse(runDanhSachGia({ inputs })).success).toBe(false)
+    })
+
+    it.each(KHOA_DAU_VAO)("E8: mất cả hai khoá của lượt, đầu vào chỉ còn %s", (khoa) => {
+      const day_du = runDanhSachGia().inputs as Record<string, unknown>
+      const inputs = { ...(runGia().inputs as object), [khoa]: day_du[khoa] }
       expect(runSchema.safeParse(["scope_kind", "input_outdated"].reduce(thieu, runGia({ inputs }))).success).toBe(false)
+    })
+  })
+
+  describe("hai chỗ trong một phản hồi nói khác nhau về phạm vi ⇒ lỗi hợp đồng", () => {
+    const LUOT_DS = runSummaryGia({ scope_kind: "list" })
+
+    it("đối chứng: cùng nói theo danh sách ⇒ đọc được", () => {
+      expect(sessionSchema.safeParse(sessionDanhSachGia()).success).toBe(true)
+      expect(runPageSchema.safeParse(pageGia([LUOT_DS], { scope_kind: "list" })).success).toBe(true)
+      const dong = listItemGia({ scope_kind: "list", member_count: 0, latest_run: LUOT_DS })
+      expect(sessionPageSchema.safeParse(pageGia([dong])).success).toBe(true)
+    })
+
+    it("E3, E2: lần xét và lượt gần nhất", () => {
+      expect(sessionSchema.safeParse(sessionGia({ latest_run: LUOT_DS })).success).toBe(false)
+      expect(sessionSchema.safeParse(sessionDanhSachGia({ latest_run: runSummaryGia() })).success).toBe(false)
+      expect(sessionPageSchema.safeParse(pageGia([listItemGia({ latest_run: LUOT_DS })])).success).toBe(false)
+    })
+
+    it("E3, E2: số em có giá trị đúng khi lần xét theo danh sách", () => {
+      expect(sessionSchema.safeParse(sessionDanhSachGia({ member_count: null })).success).toBe(false)
+      expect(sessionSchema.safeParse(sessionGia({ member_count: 2 })).success).toBe(false)
+      expect(sessionPageSchema.safeParse(pageGia([listItemGia({ member_count: 2 })])).success).toBe(false)
+    })
+
+    it("E7: trang và lượt", () => {
+      expect(runPageSchema.safeParse(pageGia([LUOT_DS])).success).toBe(false)
+      expect(runPageSchema.safeParse(pageGia([runSummaryGia()], { scope_kind: "list" })).success).toBe(false)
+    })
+
+    it("E8: lượt và đầu vào", () => {
+      expect(runSchema.safeParse(runDanhSachGia({ scope_kind: "year" })).success).toBe(false)
+      expect(runSchema.safeParse(runGia({ scope_kind: "list" })).success).toBe(false)
     })
   })
 

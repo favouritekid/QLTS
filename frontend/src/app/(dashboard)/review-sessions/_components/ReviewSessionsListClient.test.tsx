@@ -188,7 +188,7 @@ describe("M1 — dòng danh sách (hiện nguyên số / cờ máy chủ)", () =
           listItemGia({
             scope_kind: "list",
             member_count: 2,
-            latest_run: runSummaryGia({ config_changed_since_run: true, input_outdated: true }),
+            latest_run: runSummaryGia({ scope_kind: "list", config_changed_since_run: true, input_outdated: true }),
           }),
         ]),
       ),

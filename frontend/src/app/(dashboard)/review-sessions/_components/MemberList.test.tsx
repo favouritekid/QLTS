@@ -23,15 +23,17 @@ import {
   SEARCH_FROZEN,
   SEARCH_PERSONAL_NUMBER,
 } from "@/lib/review-sessions/member-messages"
+import { RUN_RULE_OUTDATED_FACT } from "@/lib/review-selections/messages"
 import { mocCoMenu } from "@/test/navigation-test-helpers"
 import { server } from "@/test/mocks/server"
 import { chanRequestRo } from "@/test/review-sessions-msw"
 import {
   RS,
   memberGia,
-  runGia,
+  runDanhSachGia,
   memberPageGia,
   memberPreviewGia,
+  runSummaryGia,
   sessionDanhSachGia,
   sessionGia,
 } from "@/test/mocks/review-sessions-data"
@@ -129,6 +131,22 @@ describe("S1 — bảng kiểm theo danh sách", () => {
     expect(screen.queryByText(LIST_FREEZE_FIRST_NOTE)).toBeNull()
   })
 
+  it("Ban thư ký xem lần xét còn nháp ⇒ không dặn chốt danh sách, không bảo kiểm lại", async () => {
+    mayChu(
+      sessionDanhSachGia({
+        available_actions: [],
+        can_view_runs: false,
+        latest_run: runSummaryGia({ scope_kind: "list", rule_outdated: true }),
+      }),
+    )
+    await moTrang()
+    await screen.findByTestId("so-dat")
+    expect(screen.getByText(LIST_NOT_ADMITTED_NOTE)).toBeInTheDocument()
+    expect(screen.queryByText(LIST_FREEZE_FIRST_NOTE)).toBeNull()
+    expect(screen.getByTestId("bang-luat-cu")).toHaveTextContent(RUN_RULE_OUTDATED_FACT)
+    expect(screen.getByTestId("bang-luat-cu").textContent).not.toMatch(/kiểm hồ sơ lại/)
+  })
+
   it("passed_total null ⇒ '—' + băng notice của máy chủ; can_export false ⇒ khoá nút tải, nói vì sao", async () => {
     mayChu(
       sessionDanhSachGia(),
@@ -223,7 +241,7 @@ describe("S1 — bảng kiểm theo danh sách", () => {
     const goi = mayChu(sessionDanhSachGia())
     server.use(
       http.post(`${RS}/3/runs`, () =>
-        HttpResponse.json(runGia({ id: 12 }), {
+        HttpResponse.json(runDanhSachGia({ id: 12 }), {
           status: 202,
           headers: { Location: "/api/admission-config/review-sessions/3/runs/12" },
         }),

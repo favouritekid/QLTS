@@ -57,6 +57,8 @@ export function staleBadges(selection: { is_stale: boolean; stale_reasons: reado
  * `SELECTION_RUN_RULE_OUTDATED` (`reason_code: selection_run_rule_outdated`) lẫn băng cảnh báo khi lượt có `rule_outdated`.
  */
 export const RUN_RULE_OUTDATED_MESSAGE = "Kết quả của lần xét này được tính theo luật xét cũ — chạy kiểm hồ sơ lại rồi mới chọn."
+/** Phần "chỉ nêu sự thật" của câu trên — băng cảnh báo cho người xem không có nút chạy kiểm. [ĐX] */
+export const RUN_RULE_OUTDATED_FACT = "Kết quả của lần xét này được tính theo luật xét cũ."
 
 const REASON_TEXT: Record<string, string> = {
   selection_reason_required: "Lựa chọn \"Loại khỏi lần này\" và \"Chờ bổ sung\" phải ghi lý do.",

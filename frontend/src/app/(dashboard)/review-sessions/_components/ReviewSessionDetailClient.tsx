@@ -13,7 +13,7 @@ import { formatDateTimeVN } from "@/lib/document-review/messages"
 import { useReviewRunTracker } from "@/lib/hooks/use-review-run-tracker"
 import { useReviewSession } from "@/lib/hooks/use-review-sessions"
 import { EMPTY_FLOOR_DRAFT, type FloorDraft } from "@/lib/review-sessions/floor-draft"
-import { RUN_RULE_OUTDATED_MESSAGE } from "@/lib/review-selections/messages"
+import { RUN_RULE_OUTDATED_FACT, RUN_RULE_OUTDATED_MESSAGE } from "@/lib/review-selections/messages"
 import {
   CANCELLED_FLOORS_NOTE,
   CONFIG_CHANGED_BANNER,
@@ -106,7 +106,16 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
   const tracker = useReviewRunTracker(sessionId, (runId) => {
     if (!stayOnDone) router.push(reviewRunHref(sessionId, runId))
   })
-  const trackerBand = <ReviewRunTrackerBand sessionId={sessionId} phase={tracker.phase} onRetry={tracker.retry} />
+  // Chữ trên nút chạy kiểm — MỘT chỗ cho nút lẫn băng theo dõi. Màn đang lỗi hoặc máy chủ không cho chạy ⇒ không có nút ⇒ `null`.
+  const runButton =
+    q.isError || !q.data?.available_actions.includes("run_evaluate")
+      ? null
+      : stayOnDone && q.data.latest_run !== null
+        ? "Kiểm lại"
+        : SESSION_ACTION_LABEL.run_evaluate
+  const trackerBand = (
+    <ReviewRunTrackerBand sessionId={sessionId} phase={tracker.phase} runButton={runButton} onRetry={tracker.retry} />
+  )
 
   if (q.isError) {
     return (
@@ -146,6 +155,7 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
   // S1: `list` có lượt `input_outdated` ⇒ băng `notice` của máy chủ (bảng danh sách) nói thay; câu "Điểm sàn hoặc bảng chỉ tiêu đã
   // đổi" sẽ sai khi chỉ thêm / bỏ em.
   const configNotice = s.latest_run?.input_outdated ? null : configChangedNotice(s, s.latest_run?.config_changed_since_run)
+  const ruleNotice = configChangedNotice(s, s.latest_run?.rule_outdated)
 
   return (
     <div className="space-y-4">
@@ -230,7 +240,7 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
                   onClick={() => tracker.start(s.version, s.latest_run?.id ?? null)}
                   data-testid={`nut-${a}`}
                 >
-                  {isList && s.latest_run !== null ? "Kiểm lại" : SESSION_ACTION_LABEL[a]}
+                  {runButton ?? SESSION_ACTION_LABEL[a]}
                 </Button>
               ),
             )}
@@ -252,8 +262,10 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
         <Banner testId="bang-cau-hinh-doi">{configNotice === "act" ? CONFIG_CHANGED_BANNER : CONFIG_CHANGED_FACT}</Banner>
       ) : null}
       {/* R20 / R24: lượt mới nhất theo bộ luật cũ (cờ máy chủ `rule_outdated`) — máy chủ từ chối ghi lựa chọn, màn chỉ báo. Đã huỷ ⇒
-          không kiểm lại được nữa ⇒ không băng (cùng luật `configChangedNotice`). */}
-      {configChangedNotice(s, s.latest_run?.rule_outdated) ? <Banner testId="bang-luat-cu">{RUN_RULE_OUTDATED_MESSAGE}</Banner> : null}
+          không kiểm lại được nữa ⇒ không băng; không có nút chạy ⇒ chỉ nêu sự thật (cùng luật `configChangedNotice`). */}
+      {ruleNotice ? (
+        <Banner testId="bang-luat-cu">{ruleNotice === "act" ? RUN_RULE_OUTDATED_MESSAGE : RUN_RULE_OUTDATED_FACT}</Banner>
+      ) : null}
       {s.quota_table.status === "draft" ? (
         <Banner testId="bang-chi-tieu-nhap">{quotaTableDraftBanner(s.academic_year)}</Banner>
       ) : null}
@@ -297,7 +309,6 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
             filters={memberFilters}
             onFiltersChange={setMemberFilters}
             canAdd={actions.includes("edit_members")}
-            cancelled={s.status === "cancelled"}
             onOpenMember={setOpenMemberId}
           />
           <MemberDetailSheet

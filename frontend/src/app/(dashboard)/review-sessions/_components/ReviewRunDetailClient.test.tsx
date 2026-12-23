@@ -248,6 +248,13 @@ describe("M5 — đầu trang, băng cảnh báo", () => {
     else expect(screen.queryByTestId("bang-luot-luat-cu")).toBeNull()
   })
 
+  it("luật cũ mà máy chủ KHÔNG cho chạy kiểm ⇒ băng chỉ nêu sự thật, không bảo kiểm lại", async () => {
+    mayChuGet(`${RS}/3`, [json(sessionGia({ available_actions: ["cancel"] }))])
+    mayChuGet(`${RS}/3/runs/11`, [json(runGia({ rule_outdated: true }))])
+    await moLuot()
+    expect((await screen.findByTestId("bang-luot-luat-cu")).textContent).toBe("Kết quả của lần xét này được tính theo luật xét cũ.")
+  })
+
   it("R20: lượt không mang rule_outdated (máy chủ cũ) ⇒ không băng luật cũ", async () => {
     mayChuGet(`${RS}/3`, [json(truocS1Gia(sessionGia(), ["rule_outdated"]))])
     mayChuGet(`${RS}/3/runs/11`, [json(truocS1Gia(runGia(), ["rule_outdated"]))])

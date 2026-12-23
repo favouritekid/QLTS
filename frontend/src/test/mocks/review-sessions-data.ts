@@ -128,12 +128,13 @@ export function truocS1Gia<T>(o: T, themKhoa: readonly string[] = []): T {
   return bo(o) as T
 }
 
-/** Trang (HĐ4 §1.6). `can_create`, `supports_list_scope` chỉ E2 đọc (S1); trang khác bỏ qua. */
+/** Trang (HĐ4 §1.6). `can_create`, `supports_list_scope` chỉ E2 đọc, `scope_kind` chỉ E7 đọc (S1); trang khác bỏ qua. */
 export function pageGia(items: Obj[], over: Obj = {}): Obj {
   return {
     items,
     can_create: true,
     supports_list_scope: true,
+    scope_kind: "year",
     total: items.length,
     page: 1,
     page_size: 20,
@@ -405,6 +406,12 @@ export function sessionDanhSachGia(over: Obj = {}): Obj {
     available_actions: ["edit_members", "edit_old_decision", "edit_floors", "run_evaluate", "cancel"],
     ...over,
   })
+}
+
+/** `RunOut` của lần xét `list`: `inputs` có thêm ba khoá S1. */
+export function runDanhSachGia(over: Obj = {}): Obj {
+  const inputs = { ...(runGia().inputs as Obj), scope_kind: "list", member_count: 2, member_set_sha256: "b".repeat(64) }
+  return runGia({ scope_kind: "list", inputs, ...over })
 }
 
 export function memberIssueGia(over: Obj = {}): Obj {
