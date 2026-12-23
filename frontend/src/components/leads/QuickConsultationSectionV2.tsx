@@ -831,20 +831,21 @@ export function QuickConsultationSectionV2({
               <div className="h-1 w-full bg-primary" />
             )}
 
-            <div
-              className={cn(
-                "flex items-center justify-between gap-2 px-3 py-2",
-                // Câu này dài và phải đọc được trọn: chiếm cả hàng, nút xuống hàng dưới.
-                isUncertain && "flex-wrap justify-end"
-              )}
-            >
-              <div className={cn("flex min-w-0 items-center gap-2", isUncertain && "basis-full")}>
+            {/* Phải luôn đọc được trọn tên kết quả sắp lưu. Xuống hàng theo bề rộng của KHUNG, không theo cỡ màn hình: khung chi tiết
+                bên cạnh danh sách ở máy tính còn hẹp hơn điện thoại. */}
+            <div className="flex flex-wrap items-center justify-end gap-2 px-3 py-2">
+              <div
+                className={cn(
+                  "flex min-w-0 items-center gap-2",
+                  isUncertain ? "basis-full" : "flex-1 basis-40"
+                )}
+              >
                 {phase === "failed" || isUncertain ? (
                   <AlertTriangle className="h-4 w-4 flex-shrink-0 text-error-600" />
                 ) : (
                   <CheckCircle2 className="h-4 w-4 flex-shrink-0 text-primary" />
                 )}
-                <span className={cn("text-sm text-primary", !isUncertain && "truncate")}>
+                <span className="min-w-0 break-words text-sm text-primary">
                   {isUncertain
                     ? "Chưa rõ đã lưu hay chưa, hãy xem dòng thời gian trước khi lưu lại"
                     : phase === "failed"
