@@ -85,7 +85,7 @@ ALTER_SESSION = (
     "ALTER TABLE admission_review_session ADD COLUMN old_decision_number VARCHAR(100)",
     "ALTER TABLE admission_review_session ADD COLUMN old_decision_date DATE",
     "ALTER TABLE admission_review_session ADD CONSTRAINT ck_admission_review_session_scope_kind "
-    "CHECK (scope_kind IN ('year','list'))",
+    "CHECK (scope_kind = 'year' OR scope_kind = 'list')",
     "ALTER TABLE admission_review_session ADD CONSTRAINT ck_admission_review_session_old_decision_pair "
     "CHECK ((old_decision_number IS NULL) = (old_decision_date IS NULL) "
     "AND (old_decision_number IS NULL OR btrim(old_decision_number) <> ''))",
@@ -254,6 +254,7 @@ def _function_definition(create_sql: str) -> str:
 
 
 #: ``(loại, tên, định nghĩa)`` của MỌI đối tượng S1, đúng chữ PostgreSQL 16 in ra (production, CI và máy phát triển cùng ``postgres:16``).
+#: Chữ ấy phải giữ nguyên qua một vòng sao lưu / khôi phục (dựng lại từ chính định nghĩa đã in): ``test_s1_migration.py`` khoá.
 #: PostgreSQL in khác chữ ⇒ chỉ lần CHẠY LẠI dừng (fail-closed); cài lần đầu không hỏi bảng này.
 EXPECTED_OBJECTS = (
     ("table", "admission_review_session_member", "r|p|f"),
@@ -274,7 +275,7 @@ EXPECTED_OBJECTS = (
     ("column", "admission_review_session_member.remove_reason", "text"),
     (
         "constraint", "ck_admission_review_session_scope_kind",
-        "CHECK (((scope_kind)::text = ANY ((ARRAY['year'::character varying, 'list'::character varying])::text[])))",
+        "CHECK ((((scope_kind)::text = 'year'::text) OR ((scope_kind)::text = 'list'::text)))",
     ),
     (
         "constraint", "ck_admission_review_session_old_decision_pair",

@@ -81,13 +81,18 @@ async def _luoc_do(k):
         "ORDER BY 1",
         BA_BANG,
     )
-    ham = await k.fetch("SELECT proname, prosrc FROM pg_proc WHERE proname = ANY($1) ORDER BY 1", HAM)
+    ham = await k.fetch("SELECT proname, prosrc, prosecdef, proconfig FROM pg_proc WHERE proname = ANY($1) ORDER BY 1", HAM)
+    b = await k.fetch(
+        "SELECT relname, relkind::text, relpersistence::text, relrowsecurity FROM pg_class WHERE oid::regclass::text = ANY($1) ORDER BY 1",
+        BA_BANG,
+    )
     return {
         "cột": [tuple(r) for r in cot],
         "ràng buộc": [tuple(r) for r in rb],
         "chỉ mục": [tuple(r) for r in cm],
         "trigger": [tuple(r) for r in tg],
-        "thân hàm": [(r[0], " ".join(r[1].split())) for r in ham],
+        "hàm": [(r[0], " ".join(r[1].split()), r[2], r[3]) for r in ham],
+        "bảng": [tuple(r) for r in b],
     }
 
 
@@ -191,7 +196,7 @@ async def test_nang_cap_luoc_do_khop_model(csdl_truoc_s1):
         that = await _luoc_do(k)
         for phan in mau:
             assert that[phan] == mau[phan], phan
-        assert BA_COT <= {c[1] for c in mau["cột"]} and len(mau["thân hàm"]) == 3, "tiền đề: CSDL mẫu có phần S1"
+        assert BA_COT <= {c[1] for c in mau["cột"]} and len(mau["hàm"]) == 3, "tiền đề: CSDL mẫu có phần S1"
     finally:
         await k.close()
 
@@ -366,11 +371,11 @@ LAM_HONG = {
         "function admission_review_run_scope_guard(): khác định nghĩa",
     ),
     "check_chua_kiem_du_lieu_cu": (
-        _thay_check("ck_admission_review_session_scope_kind", "CHECK (scope_kind IN ('year','list')) NOT VALID"),
+        _thay_check("ck_admission_review_session_scope_kind", "CHECK (scope_kind = 'year' OR scope_kind = 'list') NOT VALID"),
         "constraint ck_admission_review_session_scope_kind: khác định nghĩa",
     ),
     "check_noi_ra": (
-        _thay_check("ck_admission_review_session_scope_kind", "CHECK (scope_kind IN ('year','list','khac'))"),
+        _thay_check("ck_admission_review_session_scope_kind", "CHECK (scope_kind = 'year' OR scope_kind = 'list' OR scope_kind = 'khac')"),
         "constraint ck_admission_review_session_scope_kind: khác định nghĩa",
     ),
     "chi_muc_hong": (
@@ -394,11 +399,78 @@ LAM_HONG = {
         "(SELECT oid FROM pg_constraint WHERE conname = 'fk_admission_review_session_member_profile')",
         "constraint fk_admission_review_session_member_profile: khác định nghĩa",
     ),
+    "bang_bat_loc_theo_dong": (
+        "ALTER TABLE admission_review_session_member ENABLE ROW LEVEL SECURITY",
+        "table admission_review_session_member: khác định nghĩa",
+    ),
+    "ham_chay_quyen_chu": (
+        "ALTER FUNCTION admission_review_session_scope_guard() SECURITY DEFINER",
+        "function admission_review_session_scope_guard(): khác định nghĩa",
+    ),
+    "ham_mang_cau_hinh_rieng": (
+        "ALTER FUNCTION admission_review_run_scope_guard() SET qlts.review_scope_aware = '1'",
+        "function admission_review_run_scope_guard(): khác định nghĩa",
+    ),
+    "cot_doi_mac_dinh": (
+        "ALTER TABLE admission_review_session ALTER COLUMN scope_kind SET DEFAULT 'list'",
+        "column admission_review_session.scope_kind: khác định nghĩa",
+    ),
+    "cot_doi_kieu": (
+        "ALTER TABLE admission_review_session ALTER COLUMN old_decision_number TYPE VARCHAR(50)",
+        "column admission_review_session.old_decision_number: khác định nghĩa",
+    ),
     "cot_cho_phep_trong": (
         "ALTER TABLE admission_review_session ALTER COLUMN scope_kind DROP NOT NULL",
         "column admission_review_session.scope_kind: khác định nghĩa",
     ),
 }
+async def _dung_lai_tu_dinh_nghia_da_in(k) -> int:
+    """Dựng lại CHECK, chỉ mục, trigger và giá trị mặc định từ chính câu PostgreSQL in ra — đúng việc ``pg_dump`` rồi khôi phục làm."""
+    cau = []
+    for bang, ten, dn in await k.fetch(
+        "SELECT conrelid::regclass::text, conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE contype = 'c' AND "
+        "(conrelid = $1::text::regclass OR conname ~ '^ck_admission_review_session_(scope_kind|old_decision)')", BANG,
+    ):
+        cau.append(_thay_check(ten, dn, bang))
+    for ten, dn in await k.fetch(
+        "SELECT i.indexrelid::regclass::text, pg_get_indexdef(i.indexrelid) FROM pg_index i "
+        "WHERE i.indrelid = $1::text::regclass AND NOT i.indisprimary", BANG,
+    ):
+        cau.append("DROP INDEX %s; %s" % (ten, dn))
+    for bang, ten, dn in await k.fetch(
+        "SELECT tgrelid::regclass::text, tgname, pg_get_triggerdef(oid) FROM pg_trigger WHERE NOT tgisinternal AND tgname = ANY($1)",
+        [t[1] for t in _mig().EXPECTED_OBJECTS if t[0] == "trigger"],
+    ):
+        cau.append("DROP TRIGGER %s ON %s; %s" % (ten, bang, dn))
+    for bang, cot, dn in await k.fetch(
+        "SELECT d.adrelid::regclass::text, a.attname, pg_get_expr(d.adbin, d.adrelid) FROM pg_attrdef d "
+        "JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum "
+        "WHERE d.adrelid = $1::text::regclass OR a.attname = 'scope_kind'", BANG,
+    ):
+        cau.append("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT %s" % (bang, cot, dn))
+    for c in cau:
+        await k.execute(c)
+    return len(cau)
+
+
+@pytest.mark.parametrize("huong", ["upgrade", "downgrade"])
+async def test_csdl_khoi_phuc_tu_ban_sao_luu_van_duoc_nhan_la_da_cai_du(csdl_truoc_s1, huong):
+    """PostgreSQL có thể in định nghĩa bằng chữ KHÁC sau khi khôi phục (vd CHECK viết bằng ``IN``). Báo lệch nhầm ⇒ kẹt cả đường lùi."""
+    ten = csdl_truoc_s1
+    await _nang(ten)
+    k = await asyncpg.connect(_url(ten, "postgresql"))
+    try:
+        goc = await _luoc_do(k)
+        assert await _dung_lai_tu_dinh_nghia_da_in(k) == 4 + 5 + 3 + 3  # CHECK, chỉ mục, trigger, mặc định
+        assert await _luoc_do(k) == goc
+        if huong == "upgrade":
+            await k.execute("UPDATE alembic_version SET version_num = $1", GOC)
+    finally:
+        await k.close()
+    rc, out = await _alembic(ten, huong, "head" if huong == "upgrade" else GOC)
+    assert rc == 0, out[-3000:]
+
+
 #: Ca phá thẳng danh mục hệ thống mà :func:`_luoc_do` không nhìn thấy ⇒ tiền đề kiểm bằng số dòng đã sửa.
 PHA_DANH_MUC = {"chi_muc_hong": 1, "khoa_ngoai_bi_tat": 4}
 

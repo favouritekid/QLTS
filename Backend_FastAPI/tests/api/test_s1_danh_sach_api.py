@@ -641,7 +641,7 @@ async def test_em_them_sau_luot_kiem_la_chua_kiem_va_an_so_dat(client, admin_tok
     assert than["items"][-1]["result"] == "not_checked" and than["counts"]["not_checked"] == 1
     assert (than["passed_total"], than["input_outdated"], than["can_export"]) == (None, True, False)
     assert than["notice"] == (
-        "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi sau lần kiểm. Bấm “Kiểm lại” để cập nhật kết quả."
+        "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi sau lần kiểm. Cần kiểm lại để cập nhật kết quả."
     )
 
 

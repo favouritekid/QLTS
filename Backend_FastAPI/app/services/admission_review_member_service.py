@@ -52,16 +52,15 @@ AUDIT_ACTION_MEMBER_REMOVED = "member_removed"
 AUDIT_ACTION_OLD_DECISION_CHANGED = "old_decision_changed"
 AUDIT_ACTION_MEMBERS_EXPORTED = "members_exported"
 
-NOTICE_INPUT_OUTDATED = (
-    "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi sau lần kiểm. Bấm “Kiểm lại” để cập nhật kết quả."
-)
-NOTICE_RULE_OUTDATED = "Luật xét đã đổi sau lần kiểm. Bấm “Kiểm lại” để cập nhật kết quả."
+#: Người chỉ được xem (Ban thư ký) cũng đọc các câu này ⇒ nói việc cần có, không bảo bấm nút mà họ không có.
+NOTICE_INPUT_OUTDATED = "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi sau lần kiểm. Cần kiểm lại để cập nhật kết quả."
+NOTICE_RULE_OUTDATED = "Luật xét đã đổi sau lần kiểm. Cần kiểm lại để cập nhật kết quả."
 
 EXPORT_BLOCKED_CANCELLED = "Lần xét đã huỷ, không tải được bảng kiểm."
 EXPORT_BLOCKED_EMPTY = "Danh sách chưa có em nào."
-EXPORT_BLOCKED_NOT_CHECKED = "Chưa kiểm hồ sơ lần nào. Kiểm xong rồi tải."
-EXPORT_BLOCKED_INPUT_OUTDATED = "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi sau lần kiểm. Kiểm lại rồi tải."
-EXPORT_BLOCKED_RULE_OUTDATED = "Luật xét đã đổi sau lần kiểm. Kiểm lại rồi tải."
+EXPORT_BLOCKED_NOT_CHECKED = "Chưa kiểm hồ sơ lần nào. Kiểm xong mới tải được."
+EXPORT_BLOCKED_INPUT_OUTDATED = "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi sau lần kiểm. Cần kiểm lại mới tải được."
+EXPORT_BLOCKED_RULE_OUTDATED = "Luật xét đã đổi sau lần kiểm. Cần kiểm lại mới tải được."
 
 # ── dòng của danh sách dán / danh sách thêm (hợp đồng §4 M4, M5) ────────────────────────────────────────────────────────
 LINE_BAD_FORMAT = "bad_format"

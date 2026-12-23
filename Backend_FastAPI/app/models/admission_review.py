@@ -107,7 +107,9 @@ CHECK_SESSION_CANCEL_CLEAR = (
     "status = 'cancelled' OR (cancelled_by_user_id IS NULL AND cancelled_at IS NULL AND cancel_reason IS NULL)"
 )
 
-CHECK_SESSION_SCOPE_KIND = "scope_kind IN ('year','list')"
+#: Viết bằng ``OR`` thay cho ``IN``: PostgreSQL in ``IN`` thành ``ANY ((ARRAY[...])::text[])``, và sau khi khôi phục từ bản sao lưu lại in
+#: thành chữ KHÁC (cùng nghĩa) ⇒ phép so định nghĩa của migration ``s1list20261223`` sẽ báo lệch nhầm.
+CHECK_SESSION_SCOPE_KIND = "scope_kind = 'year' OR scope_kind = 'list'"
 #: Số và ngày Quyết định cũ cùng có hoặc cùng trống; số (nếu có) không trắng.
 CHECK_SESSION_OLD_DECISION_PAIR = (
     "(old_decision_number IS NULL) = (old_decision_date IS NULL) "
