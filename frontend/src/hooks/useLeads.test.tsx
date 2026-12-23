@@ -389,6 +389,67 @@ describe("useLeads Hook", () => {
         expect(result.current.data).toBeDefined();
         expect(result.current.data?.consultation.lead_id).toBe(1);
       });
+
+      const traLoi = (than: Record<string, unknown> | null, status = 200) =>
+        server.use(
+          http.post(`${API_BASE_URL}/api/leads/:id/consultations`, () =>
+            than === null ? HttpResponse.error() : HttpResponse.json(than, { status })
+          )
+        );
+      const luu = async (leadName?: string) => {
+        const { result } = renderHook(() => useAddConsultation(), { wrapper: createWrapper() });
+        result.current.mutate({ leadId: 1, leadName, data: { notes: "x", status_id: "sts05" } });
+        await waitFor(() => expect(result.current.isIdle || result.current.isPending).toBe(false));
+      };
+      const GIU_TRANG_THAI = {
+        consultation: { id: 1, lead_id: 1 },
+        status_updated: false,
+        terminal_guard_reason: "Lead đã ngừng tư vấn",
+      };
+
+      it("không truyền tên lead: câu báo giữ như cũ", async () => {
+        traLoi(GIU_TRANG_THAI);
+        await luu();
+        expect(toast.success).toHaveBeenCalledWith("Ghi nhận tư vấn thành công!");
+        expect(toast.warning).toHaveBeenCalledWith("Lead đã ngừng tư vấn", { duration: 6000 });
+
+        traLoi({ detail: "Không có quyền" }, 403);
+        await luu();
+        expect(toast.error).toHaveBeenLastCalledWith("Lỗi tư vấn", { description: "Không có quyền" });
+
+        traLoi(null);
+        await luu();
+        expect(toast.error).toHaveBeenLastCalledWith("Lỗi tư vấn", {
+          description: "Thêm tư vấn thất bại",
+        });
+      });
+
+      it("có tên lead: cả ba câu đều nói rõ là lead nào", async () => {
+        traLoi(GIU_TRANG_THAI);
+        await luu("Học viên A");
+        expect(toast.success).toHaveBeenCalledWith("Ghi nhận tư vấn thành công cho Học viên A!");
+        expect(toast.warning).toHaveBeenCalledWith("Học viên A: Lead đã ngừng tư vấn", {
+          duration: 6000,
+        });
+
+        traLoi({ detail: [{ msg: "Thiếu ghi chú" }, { msg: "Sai giờ hẹn" }] }, 422);
+        await luu("Học viên A");
+        expect(toast.error).toHaveBeenLastCalledWith("Chưa lưu được tư vấn cho Học viên A", {
+          description: "Thiếu ghi chú, Sai giờ hẹn",
+        });
+      });
+
+      it.each([
+        ["mất kết nối", null, 200],
+        ["lớp proxy báo hết giờ", {}, 504],
+      ] as const)("có tên lead, %s: nói chưa rõ đã lưu, phải xem dòng thời gian", async (_ten, than, ma) => {
+        traLoi(than, ma);
+        await luu("Học viên A");
+        expect(toast.error).toHaveBeenLastCalledWith(
+          "Chưa rõ đã lưu tư vấn cho Học viên A hay chưa",
+          { description: expect.stringContaining("Xem dòng thời gian") }
+        );
+      });
     });
 
     describe("useDeleteConsultation", () => {

@@ -1,7 +1,7 @@
 // src/hooks/useLeads.ts
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AxiosError } from "axios";
-import { toast } from "sonner";
+import { AxiosError, isCancel } from "axios";
+import { toast, type ExternalToast } from "sonner";
 import { leadsApi } from "@/lib/api/leads";
 import { api } from "@/lib/api/client";
 import { workflowContextKeys } from "@/hooks/useWorkflowContext";
@@ -818,6 +818,36 @@ export function usePerformLeadAction() {
 // MUTATIONS - CONSULTATIONS
 // =====================================================================
 
+export interface AddConsultationVariables {
+  leadId: number;
+  data: ConsultationCreate;
+  /**
+   * Có tên thì câu báo nói rõ là lead nào — cần khi lượt lưu có thể xong lúc người dùng đã sang lead khác.
+   * Không truyền thì câu báo giữ như cũ.
+   */
+  leadName?: string;
+}
+
+export interface UseAddConsultationOptions {
+  /** Phần thêm vào câu báo LỖI (nút, thời hạn, mã) để mỗi lượt hỏng chỉ có một thông báo. */
+  errorToast?: (variables: AddConsultationVariables) => ExternalToast | undefined;
+  /**
+   * Mặc định của React Query là treo lệnh khi trình duyệt báo mất mạng rồi tự gửi lúc có mạng lại. `true` ⇒ gửi ngay và hỏng
+   * ngay: người dùng được báo, và không có lệnh nào nằm chờ để rồi đi bằng phiên khác.
+   */
+  failFastOffline?: boolean;
+}
+
+/**
+ * Lỗi mà không biết máy chủ đã ghi hay chưa: không có phản hồi, hoặc lớp proxy trả lời thay vì hết giờ / đứt kết nối.
+ * Yêu cầu bị chính ứng dụng chặn trước khi gửi thì chắc chắn chưa ghi.
+ */
+function isSaveOutcomeUnknown(error: AxiosError<ApiErrorResponse>): boolean {
+  if (isCancel(error)) return false;
+  const status = error.response?.status;
+  return status === undefined || status === 502 || status === 504;
+}
+
 /**
  * Add a consultation to a lead
  *
@@ -835,24 +865,34 @@ export function usePerformLeadAction() {
  * });
  * ```
  */
-export function useAddConsultation() {
+export function useAddConsultation(options?: UseAddConsultationOptions) {
   const queryClient = useQueryClient();
 
   return useMutation<
     ConsultationCreateResult,
     AxiosError<ApiErrorResponse>,
-    { leadId: number; data: ConsultationCreate }
+    AddConsultationVariables
   >({
+    networkMode: options?.failFastOffline ? "always" : undefined,
     mutationFn: async ({ leadId, data }) => {
       return await leadsApi.addConsultation(leadId, data);
     },
 
-    onSuccess: async (result, { leadId }) => {
-      toast.success("Ghi nhận tư vấn thành công!");
+    onSuccess: async (result, { leadId, leadName }) => {
+      toast.success(
+        leadName
+          ? `Ghi nhận tư vấn thành công cho ${leadName}!`
+          : "Ghi nhận tư vấn thành công!"
+      );
 
       // ✅ PR4: Warn when soft-terminal guard blocked status update
       if (!result.status_updated && result.terminal_guard_reason) {
-        toast.warning(result.terminal_guard_reason, { duration: 6000 });
+        toast.warning(
+          leadName
+            ? `${leadName}: ${result.terminal_guard_reason}`
+            : result.terminal_guard_reason,
+          { duration: 6000 }
+        );
       }
 
       // FE6/FE7: refresh + await tất cả query bị ảnh hưởng (gồm widget "Nhịp
@@ -863,7 +903,19 @@ export function useAddConsultation() {
       });
     },
 
-    onError: (error) => {
+    onError: (error, variables) => {
+      const { leadName } = variables;
+      const extra = options?.errorToast?.(variables);
+
+      if (leadName && isSaveOutcomeUnknown(error)) {
+        toast.error(`Chưa rõ đã lưu tư vấn cho ${leadName} hay chưa`, {
+          ...extra,
+          description:
+            "Mất kết nối khi đang gửi nên máy chủ có thể đã nhận. Xem dòng thời gian của lead trước khi lưu lại.",
+        });
+        return;
+      }
+
       const detail = error.response?.data?.detail;
       const message =
         typeof detail === "string"
@@ -871,7 +923,10 @@ export function useAddConsultation() {
           : Array.isArray(detail)
             ? detail.map((e) => e.msg).join(", ")
             : "Thêm tư vấn thất bại";
-      toast.error("Lỗi tư vấn", { description: message });
+      toast.error(leadName ? `Chưa lưu được tư vấn cho ${leadName}` : "Lỗi tư vấn", {
+        ...extra,
+        description: message,
+      });
     },
   });
 }

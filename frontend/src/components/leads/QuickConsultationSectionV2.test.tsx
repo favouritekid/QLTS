@@ -1,5 +1,7 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
+import { cleanup, fireEvent, render as renderTrong, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReactElement } from "react";
 
 const mockMutateAsync = vi.fn();
 const mockUseLead = vi.fn();
@@ -11,6 +13,8 @@ vi.mock("sonner", () => ({
     error: vi.fn(),
     success: vi.fn(),
     warning: vi.fn(),
+    info: vi.fn(),
+    dismiss: vi.fn(),
   },
 }));
 
@@ -37,7 +41,21 @@ vi.mock("@/components/ui/dynamic-color-badge", () => ({
   ColorDot: () => <span data-testid="color-dot" />,
 }));
 
+import { useAuthStore } from "@/lib/stores/auth.store";
+import { useConsultationDraftStore } from "@/lib/stores/consultation-draft.store";
+import type { User } from "@/types/api.types";
+
+import { ConsultationSaveRunner } from "./ConsultationSaveRunner";
 import { QuickConsultationSectionV2 } from "./QuickConsultationSectionV2";
+
+/** Form không tự gửi: dựng kèm bộ lưu như khung thật. */
+const render = (form: ReactElement) =>
+  renderTrong(
+    <QueryClientProvider client={new QueryClient()}>
+      <ConsultationSaveRunner />
+      {form}
+    </QueryClientProvider>
+  );
 
 const CURRENT_STATUS = {
   id: "sts03",
@@ -57,8 +75,15 @@ const CURRENT_STATUS = {
 };
 
 describe("QuickConsultationSectionV2", () => {
+  afterEach(() => {
+    cleanup();
+    useConsultationDraftStore.setState({ drafts: {}, openLeadCounts: {} });
+    useAuthStore.setState({ user: null, isAuthenticated: false });
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
+    useAuthStore.setState({ user: { id: 7 } as User, isAuthenticated: true });
     mockMutateAsync.mockResolvedValue({});
     mockUseAddConsultation.mockReturnValue({
       mutateAsync: mockMutateAsync,

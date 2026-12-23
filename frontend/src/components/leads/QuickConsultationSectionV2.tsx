@@ -2,9 +2,9 @@
 // V2.2: Streamlined two-step layout — note fast, choose result
 "use client";
 
-import React, { useState, useMemo, useRef, useEffect } from "react";
+import React, { useState, useMemo, useEffect, useCallback, useSyncExternalStore } from "react";
 import { toast } from "sonner";
-import { format, addMinutes, addHours, addDays, set } from "date-fns";
+import { format, addMinutes, addHours } from "date-fns";
 import { vi } from "date-fns/locale";
 import {
   Loader2,
@@ -25,22 +25,28 @@ import { DateTimePicker } from "@/components/common/form";
 import { cn, sanitizeColorCode } from "@/lib/utils";
 import { ColorDot } from "@/components/ui/dynamic-color-badge";
 import { useAllowedNextStatuses } from "@/hooks/usePipeline";
-import { useAddConsultation, useLead } from "@/hooks/useLeads";
-import type {
-  ConsultationStatus,
-  ConsultationCreate,
-  ConsultationMethod,
-} from "@/types/lead.types";
+import { useLead } from "@/hooks/useLeads";
+import { useSessionUser } from "@/hooks/useSessionUser";
+import type { ConsultationStatus, ConsultationMethod } from "@/types/lead.types";
 import {
   LossReasonQuickSelect,
   showsLossReason,
   requiresLossReason,
 } from "@/components/leads/LossReasonQuickSelect";
 import {
-  DEFAULT_CONSULTATION_METHOD,
   SELECTABLE_CONSULTATION_METHODS,
   getConsultationMethodMeta,
 } from "@/lib/constants/consultation-methods";
+import {
+  CONSULTATION_COUNTDOWN_MS,
+  EMPTY_DRAFT_FIELDS,
+  consultationDraftKey,
+  findSaveBlocker,
+  requestSaveNow,
+  useConsultationDraftStore,
+  type DraftFields,
+  type ScheduleOption,
+} from "@/lib/stores/consultation-draft.store";
 
 // =============================================================================
 // TYPES & CONFIG
@@ -48,44 +54,11 @@ import {
 
 interface QuickConsultationSectionV2Props {
   leadId: number;
-  onSuccess?: () => void;
 }
-
-type ScheduleOption = "none" | "30m" | "1h" | "tomorrow" | "custom";
-
-const DEFAULT_METHOD: ConsultationMethod = DEFAULT_CONSULTATION_METHOD;
 
 // =============================================================================
 // HELPERS
 // =============================================================================
-
-const getScheduledDateTime = (
-  option: ScheduleOption,
-  customDate?: Date
-): string | null => {
-  const now = new Date();
-  switch (option) {
-    case "none":
-      return null;
-    case "30m":
-      return addMinutes(now, 30).toISOString();
-    case "1h":
-      return addHours(now, 1).toISOString();
-    case "tomorrow": {
-      const tomorrow = addDays(now, 1);
-      return set(tomorrow, {
-        hours: 9,
-        minutes: 0,
-        seconds: 0,
-        milliseconds: 0,
-      }).toISOString();
-    }
-    case "custom":
-      return customDate ? customDate.toISOString() : null;
-    default:
-      return null;
-  }
-};
 
 const getSchedulePreviewText = (
   option: ScheduleOption,
@@ -127,13 +100,59 @@ const getOutcomeSortOrder = (
   }
 };
 
+/**
+ * "Lưu ngay" và Ctrl+Enter: báo thứ còn thiếu, đủ rồi mới nhờ bộ lưu gửi. Đọc thẳng từ kho để luôn thấy trạng thái mới nhất.
+ */
+const saveDraftNow = (draftKey: string) => {
+  const draft = useConsultationDraftStore.getState().drafts[draftKey];
+  if (!draft) return;
+  switch (findSaveBlocker(draft)) {
+    case "missing_loss_reason":
+      toast.error("Vui lòng chọn lý do mất lead trước khi lưu");
+      return;
+    case "missing_loss_reason_note":
+      toast.error("Vui lòng nhập lý do cụ thể");
+      return;
+    default:
+      requestSaveNow(draftKey);
+  }
+};
+
+const COUNTDOWN_SECONDS = CONSULTATION_COUNTDOWN_MS / 1000;
+
+/** Số giây còn lại tính từ mốc giờ sẽ lưu: rời đi rồi quay lại vẫn đúng, không đếm lại từ đầu. */
+function useSecondsLeft(saveAt: number | null): number {
+  const subscribe = useCallback(
+    (onChange: () => void) => {
+      if (saveAt === null) return () => undefined;
+      const id = setInterval(onChange, 200);
+      return () => clearInterval(id);
+    },
+    [saveAt]
+  );
+  const read = () =>
+    saveAt === null
+      ? COUNTDOWN_SECONDS
+      : Math.min(COUNTDOWN_SECONDS, Math.max(0, Math.ceil((saveAt - Date.now()) / 1000)));
+  return useSyncExternalStore(subscribe, read, () => COUNTDOWN_SECONDS);
+}
+
+/** Vạch chạy 5 giây. Gắn lại giữa chừng thì chạy tiếp từ chỗ đang dở (`key` theo lượt). */
+function CountdownBar({ saveAt }: { saveAt: number }) {
+  const [elapsed] = useState(() =>
+    Math.max(0, CONSULTATION_COUNTDOWN_MS - (saveAt - Date.now()))
+  );
+  return (
+    <div className="h-1 bg-primary countdown-bar" style={{ animationDelay: `-${elapsed}ms` }} />
+  );
+}
+
 // =============================================================================
 // V2.2 COMPONENT
 // =============================================================================
 
 export function QuickConsultationSectionV2({
   leadId,
-  onSuccess,
 }: QuickConsultationSectionV2Props) {
   // --- Data ---
   const { data: lead } = useLead(leadId);
@@ -144,7 +163,7 @@ export function QuickConsultationSectionV2({
     error,
     isError,
   } = useAllowedNextStatuses(currentStatusId, leadId);
-  const addConsultation = useAddConsultation();
+  const userId = useSessionUser()?.id ?? null;
 
   // Source of truth: lead.consultation_status is the current status.
   // FSM engine only returns configured transitions and may omit it.
@@ -156,209 +175,81 @@ export function QuickConsultationSectionV2({
     return [lead.consultation_status as ConsultationStatus, ...fsmStatuses];
   }, [fsmStatuses, lead?.consultation_status, currentStatusId]);
 
-  // --- Form state ---
-  const [notes, setNotes] = useState("");
-  const [scheduleOption, setScheduleOption] = useState<ScheduleOption>("none");
-  const [customDateTime, setCustomDateTime] = useState<Date | undefined>();
-  const [isDatePickerOpen, setIsDatePickerOpen] = useState(false);
-  const [method, setMethod] = useState<ConsultationMethod>(DEFAULT_METHOD);
-  const [savingStatusId, setSavingStatusId] = useState<string | null>(null);
-  const [scheduleOpen, setScheduleOpen] = useState(false);
-
-  // --- Loss reason state ---
-  const [lossReasonCode, setLossReasonCode] = useState<string | null>(null);
-  const [lossReasonNote, setLossReasonNote] = useState("");
-
-  // --- Delayed commit state ---
-  const COUNTDOWN_SECONDS = 5;
-  const [pendingStatus, setPendingStatus] = useState<ConsultationStatus | null>(
-    null
+  // --- Ô ghi dở của lead này (kho giữ, form chỉ đọc / ghi) ---
+  const draftKey = userId === null ? null : consultationDraftKey(userId, leadId);
+  const draft = useConsultationDraftStore((s) =>
+    draftKey === null ? undefined : s.drafts[draftKey]
   );
-  const [countdown, setCountdown] = useState(COUNTDOWN_SECONDS);
-  const [countdownActive, setCountdownActive] = useState(false);
-  const countdownRef = useRef<NodeJS.Timeout | null>(null);
-  const isSavingRef = useRef(false);
-  const pendingStatusRef = useRef<ConsultationStatus | null>(null);
-  const commitSaveRef = useRef<((status: ConsultationStatus) => Promise<void>) | null>(null);
+  const { editFields, selectOutcome, selectLossReason, clearOutcome, openLead } =
+    useConsultationDraftStore.getState();
 
-  // --- Previous stage expand ---
+  const { notes, method, scheduleOption, customDateTime, lossReasonNote } =
+    draft ?? EMPTY_DRAFT_FIELDS;
+  const lossReasonCode = draft?.lossReasonCode ?? null;
+  const phase = draft?.phase ?? "editing";
+  const isSaving = phase === "saving";
+  const savingStatusId = isSaving ? draft?.outcome?.id : undefined;
+  // Đang gửi thì thanh chờ và ô lý do ẩn đi, nút kết quả hiện vòng xoay.
+  const pendingOutcome = isSaving ? null : (draft?.outcome ?? null);
+  // Chưa biết ai đang đăng nhập thì không có ô nào để ghi vào.
+  const locked = userId === null || isSaving;
+  const secondsLeft = useSecondsLeft(draft?.saveAt ?? null);
+
+  // --- Trạng thái chỉ của giao diện ---
+  const [isDatePickerOpen, setIsDatePickerOpen] = useState(false);
+  const [scheduleOpen, setScheduleOpen] = useState(false);
   const [showPreviousStage, setShowPreviousStage] = useState(false);
 
-  // --- Form dirty detection (for beforeunload warning) ---
-  const isFormDirty = useMemo(() => {
-    return (
-      notes.trim().length > 0 ||
-      method !== DEFAULT_METHOD ||
-      scheduleOption !== "none" ||
-      pendingStatus !== null ||
-      lossReasonCode !== null
-    );
-  }, [notes, method, scheduleOption, pendingStatus, lossReasonCode]);
+  // Bắt đầu lưu thì thu phần lịch hẹn lại, cho lượt ghi kế tiếp.
+  const [seenPhase, setSeenPhase] = useState(phase);
+  if (seenPhase !== phase) {
+    setSeenPhase(phase);
+    if (isSaving) setScheduleOpen(false);
+  }
 
-  // --- Keep ref in sync ---
-  useEffect(() => {
-    pendingStatusRef.current = pendingStatus;
-  }, [pendingStatus]);
+  // Báo cho bộ lưu biết lead này đang mở. Trang được giữ ở dạng ẩn thì effect bị dọn, tức là hết mở.
+  useEffect(() => openLead(leadId), [openLead, leadId]);
 
   // --- Ctrl+Enter shortcut ---
   useEffect(() => {
+    if (draftKey === null) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-        const statusToSave = pendingStatusRef.current;
-        if (statusToSave && !isSavingRef.current) {
-          e.preventDefault();
-          commitSaveRef.current?.(statusToSave);
-        }
-      }
+      if (!(e.ctrlKey || e.metaKey) || e.key !== "Enter") return;
+      const current = useConsultationDraftStore.getState().drafts[draftKey];
+      if (!current?.outcome || current.phase === "saving") return;
+      e.preventDefault();
+      saveDraftNow(draftKey);
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, []);
-
-  // --- Cleanup timer on unmount ---
-  useEffect(() => {
-    return () => {
-      if (countdownRef.current) clearInterval(countdownRef.current);
-    };
-  }, []);
-
-  // --- Countdown auto-commit ---
-  useEffect(() => {
-    if (pendingStatus && countdown === 0 && !isSavingRef.current) {
-      const statusToSave = pendingStatusRef.current;
-      if (statusToSave) commitSave(statusToSave);
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [countdown, pendingStatus]);
-
-  // --- Phase A: Warn on unsaved changes ---
-  useEffect(() => {
-    if (!isFormDirty) return;
-    const handler = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-      e.returnValue = "";
-    };
-    window.addEventListener("beforeunload", handler);
-    return () => window.removeEventListener("beforeunload", handler);
-  }, [isFormDirty]);
+  }, [draftKey]);
 
   // ==========================================================================
   // ACTIONS
   // ==========================================================================
 
-  const startCountdown = (status: ConsultationStatus) => {
-    if (countdownRef.current) clearInterval(countdownRef.current);
-    setPendingStatus(status);
-    setCountdown(COUNTDOWN_SECONDS);
-    setCountdownActive(true);
-    countdownRef.current = setInterval(() => {
-      setCountdown((prev) => {
-        if (prev <= 1) {
-          if (countdownRef.current) clearInterval(countdownRef.current);
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
+  const editDraft = (patch: Partial<DraftFields>) => {
+    if (userId === null) return;
+    editFields({ userId, leadId, leadName: lead?.full_name ?? null }, patch);
   };
-
-  const cancelPending = () => {
-    if (countdownRef.current) clearInterval(countdownRef.current);
-    setPendingStatus(null);
-    setCountdown(COUNTDOWN_SECONDS);
-    setCountdownActive(false);
-    setLossReasonCode(null);
-    setLossReasonNote("");
-  };
-
-  const commitSave = async (status: ConsultationStatus) => {
-    if (isSavingRef.current) return;
-    if (requiresLossReason(status) && !lossReasonCode) {
-      toast.error("Vui lòng chọn lý do mất lead trước khi lưu");
-      return;
-    }
-    if (lossReasonCode === "OTHER" && !lossReasonNote.trim()) {
-      toast.error("Vui lòng nhập lý do cụ thể");
-      return;
-    }
-
-    isSavingRef.current = true;
-    if (countdownRef.current) clearInterval(countdownRef.current);
-
-    let scheduledAt: string | null = null;
-    if (scheduleOption === "custom" && customDateTime) {
-      scheduledAt = customDateTime.toISOString();
-    } else {
-      scheduledAt = getScheduledDateTime(scheduleOption);
-    }
-
-    const payload: ConsultationCreate = {
-      status_id: status.id,
-      method,
-      notes: notes.trim() || `Ghi nhận: ${status.name}`,
-      scheduled_at: scheduledAt,
-      ...(lossReasonCode && {
-        loss_reason_code: lossReasonCode,
-        loss_reason_note: lossReasonNote || undefined,
-      }),
-    };
-
-    try {
-      setSavingStatusId(status.id);
-      setPendingStatus(null);
-      setCountdown(COUNTDOWN_SECONDS);
-      setCountdownActive(false);
-      await addConsultation.mutateAsync({ leadId, data: payload });
-      // Reset form
-      setNotes("");
-      setMethod(DEFAULT_METHOD);
-      setScheduleOption("none");
-      setScheduleOpen(false);
-      setCustomDateTime(undefined);
-      setLossReasonCode(null);
-      setLossReasonNote("");
-      onSuccess?.();
-    } catch {
-      // handled by mutation
-    } finally {
-      setSavingStatusId(null);
-      isSavingRef.current = false;
-    }
-  };
-
-  useEffect(() => { commitSaveRef.current = commitSave; });
 
   const handleStatusClick = (status: ConsultationStatus) => {
-    if (isSavingRef.current) return;
-    if (pendingStatus?.id === status.id) return;
-
-    setLossReasonCode(null);
-    setLossReasonNote("");
-
-    if (showsLossReason(status)) {
-      // Negative outcome: pause countdown so officer has time to pick loss reason
-      if (countdownRef.current) clearInterval(countdownRef.current);
-      setPendingStatus(status);
-      setCountdown(COUNTDOWN_SECONDS);
-      setCountdownActive(false);
-    } else {
-      startCountdown(status);
-    }
+    if (userId === null || pendingOutcome?.id === status.id) return;
+    selectOutcome(
+      { userId, leadId, leadName: lead?.full_name ?? null },
+      {
+        id: status.id,
+        name: status.name,
+        isFinal: status.is_final === true,
+        asksLossReason: showsLossReason(status),
+        requiresLossReason: requiresLossReason(status),
+      },
+      Date.now()
+    );
   };
 
-  const handleLossReasonSelect = (code: string | null, note?: string) => {
-    setLossReasonCode(code);
-    if (note !== undefined) setLossReasonNote(note);
-
-    if (!code || code === "OTHER") {
-      // Cleared or OTHER: stop any running countdown
-      if (countdownRef.current) clearInterval(countdownRef.current);
-      setCountdownActive(false);
-      setCountdown(COUNTDOWN_SECONDS);
-    } else if (pendingStatus) {
-      // Concrete reason selected: start countdown
-      startCountdown(pendingStatus);
-    }
+  const handleLossReasonSelect = (code: string | null) => {
+    if (draftKey !== null) selectLossReason(draftKey, code, Date.now());
   };
 
   // ==========================================================================
@@ -430,7 +321,7 @@ export function QuickConsultationSectionV2({
     group: "previous" | "same" | "next"
   ) => {
     const isCurrentStatus = status.id === currentStatusId;
-    const isPending = pendingStatus?.id === status.id;
+    const isPending = pendingOutcome?.id === status.id;
 
     const base =
       "relative flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors min-h-11 sm:min-h-0";
@@ -465,14 +356,14 @@ export function QuickConsultationSectionV2({
     <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
       {items.map((status) => {
         const isCurrentStatus = status.id === currentStatusId;
-        const isPending = pendingStatus?.id === status.id;
+        const isPending = pendingOutcome?.id === status.id;
         return (
           <button
             key={status.id}
             type="button"
             className={getStatusButtonClasses(status, group)}
             onClick={() => handleStatusClick(status)}
-            disabled={addConsultation.isPending}
+            disabled={locked}
             aria-label={`Chuyển sang trạng thái: ${status.name}`}
           >
             {savingStatusId === status.id ? (
@@ -567,8 +458,9 @@ export function QuickConsultationSectionV2({
           type="single"
           value={method}
           onValueChange={(value) =>
-            value && setMethod(value as ConsultationMethod)
+            value && editDraft({ method: value as ConsultationMethod })
           }
+          disabled={locked}
           className="flex flex-wrap justify-start gap-1"
         >
           {SELECTABLE_CONSULTATION_METHODS.map((value) => {
@@ -596,7 +488,8 @@ export function QuickConsultationSectionV2({
           aria-label="Nội dung tư vấn"
           placeholder="Nội dung tư vấn..."
           value={notes}
-          onChange={(e) => setNotes(e.target.value)}
+          onChange={(e) => editDraft({ notes: e.target.value })}
+          disabled={locked}
           rows={2}
           className="resize-none text-sm"
         />
@@ -630,10 +523,11 @@ export function QuickConsultationSectionV2({
                 value={scheduleOption}
                 onValueChange={(value) => {
                   if (value) {
-                    setScheduleOption(value as ScheduleOption);
+                    editDraft({ scheduleOption: value as ScheduleOption });
                     if (value === "custom") setIsDatePickerOpen(true);
                   }
                 }}
+                disabled={locked}
                 className="flex flex-wrap justify-start gap-1"
               >
                 <ToggleGroupItem
@@ -678,7 +572,7 @@ export function QuickConsultationSectionV2({
                 <div className="pt-1">
                   <DateTimePicker
                     value={customDateTime}
-                    onChange={(date) => setCustomDateTime(date)}
+                    onChange={(date) => editDraft({ customDateTime: date })}
                     placeholder="Chọn ngày giờ"
                     minDate={new Date()}
                     className="h-11 sm:h-8 text-xs"
@@ -697,6 +591,7 @@ export function QuickConsultationSectionV2({
                   <button
                     type="button"
                     onClick={() => setIsDatePickerOpen(true)}
+                    disabled={locked}
                     aria-label="Chỉnh sửa ngày giờ hẹn"
                     className="flex min-h-11 w-full items-center gap-2 rounded-md border border-primary/20 bg-primary/5 px-3 py-2 text-left transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 sm:min-h-0"
                   >
@@ -729,7 +624,7 @@ export function QuickConsultationSectionV2({
           <Label className="text-muted-foreground text-xs font-medium uppercase tracking-wider">
             Bước 2: Kết quả tư vấn
           </Label>
-          {!pendingStatus && (
+          {!pendingOutcome && !isSaving && (
             <span className="text-xs text-amber-600">
               Chọn một kết quả bên dưới để lưu
             </span>
@@ -749,11 +644,11 @@ export function QuickConsultationSectionV2({
                   type="button"
                   className={cn(
                     "flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 min-h-11 sm:min-h-0",
-                    pendingStatus?.id === status.id &&
+                    pendingOutcome?.id === status.id &&
                       "ring-2 ring-primary ring-offset-1"
                   )}
                   onClick={() => handleStatusClick(status)}
-                  disabled={addConsultation.isPending}
+                  disabled={locked}
                   aria-label={`Ghi nhận: ${status.name}`}
                 >
                   {savingStatusId === status.id ? (
@@ -817,7 +712,7 @@ export function QuickConsultationSectionV2({
       {/* TERMINAL WARNING (is_final status — e.g. "Đã ngừng tư vấn")      */}
       {/* Thin-client: trust the is_final flag from the API, not a hardcoded id */}
       {/* ================================================================ */}
-      {pendingStatus?.is_final && (
+      {pendingOutcome?.isFinal && (
         <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 animate-in slide-in-from-top-2 duration-200">
           <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0" />
           <span>
@@ -831,14 +726,14 @@ export function QuickConsultationSectionV2({
       {/* ================================================================ */}
       {/* LOSS REASON (Conditional)                                       */}
       {/* ================================================================ */}
-      {pendingStatus && showsLossReason(pendingStatus) && (
+      {pendingOutcome?.asksLossReason && (
         <div className="animate-in slide-in-from-top-2 duration-200">
           <LossReasonQuickSelect
             value={lossReasonCode}
             onChange={handleLossReasonSelect}
             note={lossReasonNote}
-            onNoteChange={setLossReasonNote}
-            required={requiresLossReason(pendingStatus)}
+            onNoteChange={(note) => editDraft({ lossReasonNote: note })}
+            required={pendingOutcome.requiresLossReason}
           />
         </div>
       )}
@@ -846,19 +741,26 @@ export function QuickConsultationSectionV2({
       {/* ================================================================ */}
       {/* DELAYED COMMIT BAR                                              */}
       {/* ================================================================ */}
-      {pendingStatus &&
-        (lossReasonCode || !requiresLossReason(pendingStatus)) && (
+      {draft &&
+        pendingOutcome &&
+        (lossReasonCode || !pendingOutcome.requiresLossReason) && (
           <div className="animate-in slide-in-from-top-2 overflow-hidden rounded-lg border border-primary/20 bg-primary/5 duration-200">
-            <div
-              key={pendingStatus.id + (countdownActive ? "-active" : "")}
-              className={cn("h-1 bg-primary", countdownActive ? "countdown-bar" : "w-full")}
-            />
+            {draft.saveAt !== null ? (
+              <CountdownBar key={draft.attemptId} saveAt={draft.saveAt} />
+            ) : (
+              <div className="h-1 w-full bg-primary" />
+            )}
 
             <div className="flex items-center justify-between gap-2 px-3 py-2">
               <div className="flex min-w-0 items-center gap-2">
-                <CheckCircle2 className="h-4 w-4 flex-shrink-0 text-primary" />
+                {phase === "failed" ? (
+                  <AlertTriangle className="h-4 w-4 flex-shrink-0 text-error-600" />
+                ) : (
+                  <CheckCircle2 className="h-4 w-4 flex-shrink-0 text-primary" />
+                )}
                 <span className="truncate text-sm text-primary">
-                  Sẽ lưu: <strong>{pendingStatus.name}</strong>
+                  {phase === "failed" ? "Chưa lưu được" : "Sẽ lưu"}:{" "}
+                  <strong>{pendingOutcome.name}</strong>
                 </span>
               </div>
 
@@ -868,7 +770,7 @@ export function QuickConsultationSectionV2({
                   variant="ghost"
                   size="sm"
                   className="h-11 sm:h-7 px-2 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
-                  onClick={cancelPending}
+                  onClick={() => clearOutcome(draft.key)}
                 >
                   Hoàn tác
                 </Button>
@@ -877,24 +779,19 @@ export function QuickConsultationSectionV2({
                   variant="default"
                   size="sm"
                   className="h-11 sm:h-7 px-3 text-xs"
-                  onClick={() => commitSave(pendingStatus)}
-                  disabled={addConsultation.isPending}
+                  onClick={() => saveDraftNow(draft.key)}
                   title="Ctrl+Enter để lưu nhanh"
                 >
-                  {addConsultation.isPending ? (
-                    <Loader2 className="h-3 w-3 animate-spin" />
-                  ) : (
-                    <>
-                      Lưu ngay
-                      <kbd className="ml-1.5 hidden items-center rounded bg-primary-foreground/20 px-1 py-0.5 font-mono text-[9px] sm:inline-flex">
-                        {typeof navigator !== "undefined" && /Mac/i.test(navigator.userAgent) ? "⌘↵" : "Ctrl+↵"}
-                      </kbd>
-                    </>
-                  )}
+                  Lưu ngay
+                  <kbd className="ml-1.5 hidden items-center rounded bg-primary-foreground/20 px-1 py-0.5 font-mono text-[9px] sm:inline-flex">
+                    {typeof navigator !== "undefined" && /Mac/i.test(navigator.userAgent) ? "⌘↵" : "Ctrl+↵"}
+                  </kbd>
                 </Button>
-                <span className="w-4 text-center text-xs font-medium text-primary">
-                  {countdown}s
-                </span>
+                {phase !== "failed" && (
+                  <span className="w-4 text-center text-xs font-medium text-primary">
+                    {secondsLeft}s
+                  </span>
+                )}
               </div>
             </div>
           </div>

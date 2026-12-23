@@ -63,6 +63,7 @@ import { ReassignLeadDialog } from "@/components/leads/ReassignLeadDialog";
 import { ReopenLeadDialog } from "@/components/leads/ReopenLeadDialog";
 import { LeadTimelineTab } from "@/components/leads/LeadTimelineTab";
 import { QuickConsultationSectionV2 } from "@/components/leads/QuickConsultationSectionV2";
+import { UnsavedConsultationNote } from "@/components/leads/UnsavedConsultationNote";
 import { ActionBanner } from "@/components/leads/ActionBanner";
 import { LeadScoringCollapsible } from "@/components/leads/LeadScoringCollapsible";
 import { AdmissionReadinessChecklist } from "@/components/leads/AdmissionReadinessChecklist";
@@ -213,7 +214,8 @@ export function LeadDetailClient({ leadId, initialData, initialTimeline, initial
               {error?.message || "Không tìm thấy lead"}
             </CardDescription>
           </CardHeader>
-          <CardContent>
+          <CardContent className="space-y-4">
+            <UnsavedConsultationNote leadId={leadId} />
             <Button variant="outline" onClick={() => router.push("/leads")}>
               ← Quay lại danh sách
             </Button>

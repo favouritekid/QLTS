@@ -24,6 +24,7 @@ import {
   setApiLoggedOut,
 } from "@/lib/api/session-flags";
 import { useAuthStore } from "@/lib/stores/auth.store";
+import { clearConsultationDrafts } from "@/lib/stores/consultation-draft.store";
 import { rememberShownUserFromStore } from "@/lib/auth/session-switch-notice";
 
 export function clearClientAuthState(): void {
@@ -47,6 +48,10 @@ export function clearClientAuthState(): void {
   } catch {
     // Best-effort: store hỏng thì cờ chặn request ở trên vẫn còn tác dụng.
   }
+
+  // Ghi chú tư vấn đang ghi dở là dữ liệu cá nhân của người học: không để lại cho người dùng kế tiếp của máy này, và không
+  // để lượt đang đếm được gửi bằng phiên sau. Không bao giờ ném.
+  clearConsultationDrafts();
 
   // Mốc throttle của phiên cũ không còn nghĩa gì với phiên sau. Giữ lại thì lần
   // đăng nhập kế tiếp bị hoãn refresh chủ động tới 12 phút mà không vì lý do gì.

@@ -1,0 +1,343 @@
+// src/lib/stores/consultation-draft.store.ts
+/**
+ * Kho ghi dở của form "Ghi nhận tư vấn" — CHỈ Ở BỘ NHỚ TRANG.
+ *
+ * Nội dung đang ghi, giờ sẽ lưu và trạng thái lưu nằm ở đây chứ không nằm trong form: form bị gỡ (chuyển lead) hoặc bị ẩn
+ * (Next giữ trang cũ bằng `<Activity>`) thì lượt đang ghi vẫn còn. Form chỉ đọc / ghi ô của lead đang mở;
+ * `ConsultationSaveRunner` là nơi duy nhất gửi lệnh lưu.
+ *
+ * ⚠️ KHÔNG `persist`, không storage: ghi chú là dữ liệu cá nhân của người học, không được nằm lại trên máy dùng chung.
+ *
+ * ⚠️ Tệp này nằm trên đường nhập của `lib/auth/clear-client-auth-state.ts` (tức của `lib/api/client.ts` và Server Component):
+ * KHÔNG import `lib/auth/*`, `lib/socket/*`, `lib/api/*`, component hay hook React ở đây.
+ */
+import { create } from "zustand";
+
+import { DEFAULT_CONSULTATION_METHOD } from "@/lib/constants/consultation-methods";
+import type { ConsultationMethod } from "@/types/lead.types";
+
+/** Thời gian chờ trước khi tự lưu, để cán bộ kịp đổi ý. */
+export const CONSULTATION_COUNTDOWN_MS = 5000;
+
+/** Mã lý do "Khác" — phải kèm chữ giải thích, và không tự đếm. */
+export const OTHER_LOSS_REASON_CODE = "OTHER";
+
+export type ScheduleOption = "none" | "30m" | "1h" | "tomorrow" | "custom";
+
+/** đang ghi · đang đếm (có `saveAt`) · đang lưu · lưu hỏng */
+export type ConsultationDraftPhase = "editing" | "counting" | "saving" | "failed";
+
+export interface DraftOutcome {
+  id: string;
+  name: string;
+  isFinal: boolean;
+  /** Hai cờ do form tính bằng `showsLossReason` / `requiresLossReason` lúc chọn — kho không tự suy luật. */
+  asksLossReason: boolean;
+  requiresLossReason: boolean;
+}
+
+/** Phần người dùng gõ / chọn, trừ kết quả và lý do (hai thứ ấy đổi là đổi lượt). */
+export interface DraftFields {
+  notes: string;
+  method: ConsultationMethod;
+  /** Giữ LỰA CHỌN, không giữ giờ: "30 phút nữa" tính từ lúc gửi. */
+  scheduleOption: ScheduleOption;
+  customDateTime: Date | undefined;
+  lossReasonNote: string;
+}
+
+export interface ConsultationDraft extends DraftFields {
+  key: string;
+  userId: number;
+  leadId: number;
+  leadName: string | null;
+  outcome: DraftOutcome | null;
+  lossReasonCode: string | null;
+  /** Mã lượt — đổi mỗi khi đổi kết quả / lý do hoặc gửi lại; việc đến muộn của lượt cũ so mã này rồi tự bỏ. */
+  attemptId: number;
+  phase: ConsultationDraftPhase;
+  /** Mốc giờ (`Date.now()`) sẽ tự lưu; chỉ có khi `counting`. */
+  saveAt: number | null;
+}
+
+export interface DraftTarget {
+  userId: number;
+  leadId: number;
+  leadName: string | null;
+}
+
+export type SaveTrigger = "timer" | "manual";
+export type SaveBlocker = "no_outcome" | "missing_loss_reason" | "missing_loss_reason_note";
+
+export const EMPTY_DRAFT_FIELDS: Readonly<DraftFields> = {
+  notes: "",
+  method: DEFAULT_CONSULTATION_METHOD,
+  scheduleOption: "none",
+  customDateTime: undefined,
+  lossReasonNote: "",
+};
+
+export function consultationDraftKey(userId: number, leadId: number): string {
+  return `${userId}:${leadId}`;
+}
+
+/**
+ * Phép kiểm DUY NHẤT "ô này gửi được chưa" về mặt nội dung. Form gọi để báo cho người dùng; `claimForSave` gọi lại nên không
+ * đường gửi nào đi vòng được.
+ */
+export function findSaveBlocker(draft: ConsultationDraft): SaveBlocker | null {
+  if (!draft.outcome) return "no_outcome";
+  if (draft.outcome.requiresLossReason && !draft.lossReasonCode) return "missing_loss_reason";
+  if (draft.lossReasonCode === OTHER_LOSS_REASON_CODE && !draft.lossReasonNote.trim()) {
+    return "missing_loss_reason_note";
+  }
+  return null;
+}
+
+/** Ô có thứ đáng tiếc nếu mất không (ghi chú toàn khoảng trắng thì không). */
+export function hasUnsavedContent(draft: ConsultationDraft): boolean {
+  return draft.notes.trim().length > 0 || hasChoices(draft);
+}
+
+function hasChoices(draft: ConsultationDraft): boolean {
+  return (
+    draft.method !== EMPTY_DRAFT_FIELDS.method ||
+    draft.scheduleOption !== EMPTY_DRAFT_FIELDS.scheduleOption ||
+    draft.outcome !== null
+  );
+}
+
+/** Đúng mặc định ⇒ không giữ ô. So ghi chú nguyên văn: bỏ ô khi mới gõ dấu cách là nuốt mất phím của người dùng. */
+function isDefaultDraft(draft: ConsultationDraft): boolean {
+  return draft.notes === "" && !hasChoices(draft);
+}
+
+function canSend(draft: ConsultationDraft, trigger: SaveTrigger, now: number): boolean {
+  if (trigger === "timer") {
+    return draft.phase === "counting" && draft.saveAt !== null && draft.saveAt <= now;
+  }
+  return draft.phase !== "saving";
+}
+
+type Drafts = Record<string, ConsultationDraft>;
+
+interface ConsultationDraftState {
+  drafts: Drafts;
+  /** Số nơi đang HIỆN form của từng lead (form đăng ký trong effect). */
+  openLeadCounts: Record<number, number>;
+
+  editFields: (target: DraftTarget, patch: Partial<DraftFields>) => void;
+  /** Chọn kết quả: lượt mới, bỏ lý do cũ. Kết quả từ chối chờ chọn lý do; còn lại đếm từ đầu. */
+  selectOutcome: (target: DraftTarget, outcome: DraftOutcome, now: number) => void;
+  /** Lý do cụ thể ⇒ đếm từ đầu; bỏ lý do hoặc "Khác" ⇒ dừng đếm. */
+  selectLossReason: (key: string, code: string | null, now: number) => void;
+  /** "Hoàn tác" của form: bỏ kết quả và lý do, giữ phần còn lại. */
+  clearOutcome: (key: string) => void;
+  /** "Huỷ" của thông báo: chỉ có tác dụng khi ô còn đang đếm ĐÚNG lượt ấy. */
+  cancelCountdown: (key: string, attemptId: number) => void;
+  /**
+   * Giành quyền gửi: kiểm và chuyển sang "đang lưu" trong CÙNG một lần `set`. Trả ô đã giành, hoặc `null` thì KHÔNG được gửi.
+   */
+  claimForSave: (
+    key: string,
+    request: { trigger: SaveTrigger; userId: number | null; now: number }
+  ) => ConsultationDraft | null;
+  finishSave: (key: string, attemptId: number) => void;
+  failSave: (key: string, attemptId: number) => void;
+  /** Bỏ nội dung của ĐÚNG lượt ấy (không bỏ được khi đang lưu). */
+  discard: (key: string, attemptId: number) => void;
+  /** Form của lead này đang hiện. Trả hàm huỷ đăng ký. */
+  openLead: (leadId: number) => () => void;
+}
+
+/** Tăng đơn điệu suốt đời trang, KHÔNG đặt lại khi xoá kho: lượt của phiên trước về muộn không khớp ô nào của phiên sau. */
+let lastAttemptId = 0;
+function nextAttemptId(): number {
+  lastAttemptId += 1;
+  return lastAttemptId;
+}
+
+function newDraft({ userId, leadId, leadName }: DraftTarget): ConsultationDraft {
+  return {
+    ...EMPTY_DRAFT_FIELDS,
+    key: consultationDraftKey(userId, leadId),
+    userId,
+    leadId,
+    leadName,
+    outcome: null,
+    lossReasonCode: null,
+    attemptId: nextAttemptId(),
+    phase: "editing",
+    saveAt: null,
+  };
+}
+
+function without(drafts: Drafts, key: string): Drafts {
+  const rest = { ...drafts };
+  delete rest[key];
+  return rest;
+}
+
+function put(drafts: Drafts, draft: ConsultationDraft): Drafts {
+  return isDefaultDraft(draft) ? without(drafts, draft.key) : { ...drafts, [draft.key]: draft };
+}
+
+/** Bỏ kết quả đã chọn ⇒ lượt mới, về "đang ghi". */
+function withoutOutcome(draft: ConsultationDraft): ConsultationDraft {
+  return {
+    ...draft,
+    outcome: null,
+    lossReasonCode: null,
+    lossReasonNote: "",
+    attemptId: nextAttemptId(),
+    phase: "editing",
+    saveAt: null,
+  };
+}
+
+export const useConsultationDraftStore = create<ConsultationDraftState>()((set) => {
+  /** Đổi một ô đang có; ô đang lưu thì khoá — thứ đã gửi không được lệch với thứ người dùng thấy. */
+  const change = (
+    key: string,
+    update: (draft: ConsultationDraft) => ConsultationDraft | null
+  ) =>
+    set((state) => {
+      const draft = state.drafts[key];
+      if (!draft || draft.phase === "saving") return state;
+      const next = update(draft);
+      return next ? { drafts: put(state.drafts, next) } : state;
+    });
+
+  const changeOrCreate = (
+    target: DraftTarget,
+    update: (draft: ConsultationDraft) => ConsultationDraft
+  ) =>
+    set((state) => {
+      const key = consultationDraftKey(target.userId, target.leadId);
+      const draft = state.drafts[key] ?? newDraft(target);
+      if (draft.phase === "saving") return state;
+      return {
+        drafts: put(state.drafts, {
+          ...update(draft),
+          leadName: target.leadName ?? draft.leadName,
+        }),
+      };
+    });
+
+  return {
+    drafts: {},
+    openLeadCounts: {},
+
+    editFields: (target, patch) => changeOrCreate(target, (draft) => ({ ...draft, ...patch })),
+
+    selectOutcome: (target, outcome, now) =>
+      changeOrCreate(target, (draft) => ({
+        ...withoutOutcome(draft),
+        outcome,
+        ...(outcome.asksLossReason
+          ? {}
+          : { phase: "counting" as const, saveAt: now + CONSULTATION_COUNTDOWN_MS }),
+      })),
+
+    selectLossReason: (key, code, now) =>
+      change(key, (draft) => {
+        if (!draft.outcome) return null;
+        const counts = code !== null && code !== OTHER_LOSS_REASON_CODE;
+        return {
+          ...draft,
+          lossReasonCode: code,
+          attemptId: nextAttemptId(),
+          phase: counts ? "counting" : "editing",
+          saveAt: counts ? now + CONSULTATION_COUNTDOWN_MS : null,
+        };
+      }),
+
+    clearOutcome: (key) => change(key, withoutOutcome),
+
+    cancelCountdown: (key, attemptId) =>
+      change(key, (draft) =>
+        draft.phase === "counting" && draft.attemptId === attemptId ? withoutOutcome(draft) : null
+      ),
+
+    claimForSave: (key, { trigger, userId, now }) => {
+      let claimed = null as ConsultationDraft | null;
+      set((state) => {
+        const draft = state.drafts[key];
+        if (!draft || draft.userId !== userId) return state;
+        if (!canSend(draft, trigger, now) || findSaveBlocker(draft) !== null) return state;
+        claimed = {
+          ...draft,
+          phase: "saving",
+          saveAt: null,
+          // Gửi lại sau khi hỏng là một lượt khác: thông báo lỗi của lượt cũ không còn quyền gì trên ô này.
+          attemptId: draft.phase === "failed" ? nextAttemptId() : draft.attemptId,
+        };
+        return { drafts: { ...state.drafts, [key]: claimed } };
+      });
+      return claimed;
+    },
+
+    finishSave: (key, attemptId) =>
+      set((state) =>
+        state.drafts[key]?.attemptId === attemptId ? { drafts: without(state.drafts, key) } : state
+      ),
+
+    failSave: (key, attemptId) =>
+      set((state) => {
+        const draft = state.drafts[key];
+        if (draft?.attemptId !== attemptId || draft.phase !== "saving") return state;
+        return { drafts: { ...state.drafts, [key]: { ...draft, phase: "failed" } } };
+      }),
+
+    discard: (key, attemptId) =>
+      set((state) => {
+        const draft = state.drafts[key];
+        if (draft?.attemptId !== attemptId || draft.phase === "saving") return state;
+        return { drafts: without(state.drafts, key) };
+      }),
+
+    openLead: (leadId) => {
+      const add = (delta: 1 | -1) =>
+        set((state) => {
+          const count = (state.openLeadCounts[leadId] ?? 0) + delta;
+          const openLeadCounts = { ...state.openLeadCounts };
+          if (count > 0) openLeadCounts[leadId] = count;
+          else delete openLeadCounts[leadId];
+          return { openLeadCounts };
+        });
+      add(1);
+      return () => add(-1);
+    },
+  };
+});
+
+/**
+ * Xoá mọi ô — dùng ở các lối thoát phiên. KHÔNG bao giờ ném: người gọi còn các bước dọn phiên phía sau, mà zustand báo người
+ * nghe đồng bộ ngay trong `set`.
+ */
+export function clearConsultationDrafts(): void {
+  try {
+    useConsultationDraftStore.setState({ drafts: {} });
+  } catch {
+    // Kho đã rỗng trước khi người nghe chạy; người nghe hỏng thì bỏ qua.
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Form nhờ bộ lưu gửi ngay ("Lưu ngay", Ctrl+Enter)
+// ---------------------------------------------------------------------------
+
+const saveRequestListeners = new Set<(key: string) => void>();
+
+/** Bộ lưu đăng ký nhận yêu cầu lưu ngay. Trả hàm gỡ. */
+export function onSaveRequest(listener: (key: string) => void): () => void {
+  saveRequestListeners.add(listener);
+  return () => {
+    saveRequestListeners.delete(listener);
+  };
+}
+
+/** Yêu cầu lưu ngay ô này. Form KHÔNG tự gửi; bộ lưu giành ô bằng `claimForSave` rồi mới gửi. */
+export function requestSaveNow(key: string): void {
+  for (const listener of [...saveRequestListeners]) listener(key);
+}

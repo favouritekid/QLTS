@@ -31,6 +31,7 @@ import { DynamicColorBadge } from "@/components/ui/dynamic-color-badge";
 import { useLead } from "@/hooks/useLeads";
 import { LeadTimelineTab } from "@/components/leads/LeadTimelineTab";
 import { QuickConsultationSectionV2 } from "@/components/leads/QuickConsultationSectionV2";
+import { UnsavedConsultationNote } from "@/components/leads/UnsavedConsultationNote";
 import { LeadActionMenu } from "@/components/leads/command-center/LeadActionMenu";
 import { CopyableCell } from "@/components/common/CopyableCell";
 import { STAGE_COLORS } from "@/types/pipeline.types";
@@ -164,6 +165,7 @@ export function LeadDetailPanel({ leadId, onEdit, onDelete, onAssign }: LeadDeta
             <RefreshCcw className="mr-1.5 h-3.5 w-3.5" />
             Thử lại
           </Button>
+          <UnsavedConsultationNote leadId={leadId} />
         </div>
       </div>
     );
