@@ -42,6 +42,7 @@ import { useAllowedNextStatuses, useConsultationStatuses } from "@/hooks/usePipe
 import { useWorkflowContext, getAllowedStatusIds } from "@/hooks/useWorkflowContext";
 import { SmartConsultationStatusSelector } from "@/components/common/selectors";
 import { LossReasonQuickSelect, showsLossReason, requiresLossReason } from "@/components/leads/LossReasonQuickSelect";
+import { SELECTABLE_CONSULTATION_METHODS } from "@/lib/constants/consultation-methods";
 import type { Consultation, ConsultationUpdate } from "@/types/lead.types";
 
 // Unified validation schema with optional fields for flexibility
@@ -49,7 +50,7 @@ const consultationSchema = z.object({
   scheduled_at: z.date().optional().nullable(),
   status_id: z.string().optional(),
   notes: z.string().max(1000, "Ghi chú không được quá 1000 ký tự").optional(),
-  method: z.enum(["phone", "email", "in_person", "sms", "video_call"]).optional(),
+  method: z.enum(SELECTABLE_CONSULTATION_METHODS).optional(),
   duration_minutes: z.number().min(0).max(480).optional(),
   // Loss Reason fields (required when status is final negative)
   loss_reason_code: z.string().optional().nullable(),

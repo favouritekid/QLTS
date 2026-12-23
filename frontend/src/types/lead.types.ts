@@ -50,6 +50,7 @@ export type EducationLevel = "high_school" | "diploma" | "bachelor" | "master" |
  */
 export type ConsultationMethod =
   | "phone"
+  | "zalo"
   | "email"
   | "sms"
   | "video_call"

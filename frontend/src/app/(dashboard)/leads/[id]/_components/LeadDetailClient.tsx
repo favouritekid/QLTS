@@ -303,11 +303,13 @@ export function LeadDetailClient({ leadId, initialData, initialTimeline, initial
             <Button
               size="default"
               className="bg-gradient-to-r from-success-500 to-success-600 hover:from-success-600 hover:to-success-700 text-white font-semibold rounded-xl shadow-lg shadow-success-200 hover:shadow-success-300 transition-colors hover:scale-105 active:scale-95 md:size-lg shrink-0"
-              onClick={() => window.open(`tel:${lead.phone}`, "_blank")}
+              asChild
             >
-              <PhoneCall className="mr-1.5 md:mr-2 h-4 w-4 md:h-5 md:w-5" />
-              <span className="hidden sm:inline">GỌI NGAY</span>
-              <span className="sm:hidden">Gọi</span>
+              <a href={`tel:${lead.phone}`}>
+                <PhoneCall className="mr-1.5 md:mr-2 h-4 w-4 md:h-5 md:w-5" />
+                <span className="hidden sm:inline">GỌI NGAY</span>
+                <span className="sm:hidden">Gọi</span>
+              </a>
             </Button>
           </div>
 

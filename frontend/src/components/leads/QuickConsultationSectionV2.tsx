@@ -9,11 +9,6 @@ import { vi } from "date-fns/locale";
 import {
   Loader2,
   CalendarClock,
-  Phone,
-  MessageSquare,
-  Mail,
-  Video,
-  User,
   CheckCircle2,
   ChevronDown,
   Check,
@@ -41,6 +36,11 @@ import {
   showsLossReason,
   requiresLossReason,
 } from "@/components/leads/LossReasonQuickSelect";
+import {
+  DEFAULT_CONSULTATION_METHOD,
+  SELECTABLE_CONSULTATION_METHODS,
+  getConsultationMethodMeta,
+} from "@/lib/constants/consultation-methods";
 
 // =============================================================================
 // TYPES & CONFIG
@@ -53,19 +53,7 @@ interface QuickConsultationSectionV2Props {
 
 type ScheduleOption = "none" | "30m" | "1h" | "tomorrow" | "custom";
 
-const DEFAULT_METHOD: ConsultationMethod = "phone";
-
-const methodOptions: {
-  value: ConsultationMethod;
-  label: string;
-  icon: React.ElementType;
-}[] = [
-  { value: "phone", label: "Gọi điện", icon: Phone },
-  { value: "sms", label: "SMS", icon: MessageSquare },
-  { value: "video_call", label: "Video", icon: Video },
-  { value: "email", label: "Email", icon: Mail },
-  { value: "in_person", label: "Gặp mặt", icon: User },
-];
+const DEFAULT_METHOD: ConsultationMethod = DEFAULT_CONSULTATION_METHOD;
 
 // =============================================================================
 // HELPERS
@@ -583,12 +571,12 @@ export function QuickConsultationSectionV2({
           }
           className="flex flex-wrap justify-start gap-1"
         >
-          {methodOptions.map((opt) => {
-            const Icon = opt.icon;
+          {SELECTABLE_CONSULTATION_METHODS.map((value) => {
+            const { icon: Icon, label } = getConsultationMethodMeta(value);
             return (
               <ToggleGroupItem
-                key={opt.value}
-                value={opt.value}
+                key={value}
+                value={value}
                 size="sm"
                 className={cn(
                   "h-11 sm:h-8 gap-1.5 px-2.5 text-xs",
@@ -596,7 +584,7 @@ export function QuickConsultationSectionV2({
                 )}
               >
                 <Icon className="h-3.5 w-3.5" />
-                {opt.label}
+                {label}
               </ToggleGroupItem>
             );
           })}
