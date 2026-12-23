@@ -15,6 +15,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import traceback
 
 import pytest
 import pytest_asyncio
@@ -252,17 +253,33 @@ async def test_log_va_vet_cua_xem_truoc_roi_them_khong_co_cccd(client, admin_use
     _khong_lo("\n".join(vet))
 
 
+async def _doi_chieu_hong(db, codes_by_line, academic_year):
+    """Lỗi giả của trình điều khiển CSDL: câu lỗi và tham số đều chứa các số CCCD, như lỗi thật."""
+    raise DBAPIError("SELECT 1", {"codes": list(codes_by_line.values())}, Exception(" ".join(codes_by_line.values())))
+
+
 async def test_loi_csdl_khi_doi_chieu_khong_mang_tham_so(client, admin_user_in_db, nen, monkeypatch, caplog):
-    """Lỗi của trình điều khiển CSDL in cả tham số (chính là các số CCCD) ⇒ dịch vụ phải thay bằng câu chung TRƯỚC khi ra log."""
+    """Đường đầy đủ: phản hồi và log của một lượt đối chiếu hỏng. Hai lớp cùng che (dịch vụ + bộ xử lý lỗi chung) ⇒ ca này không chỉ ra
+    lớp nào hỏng; lớp dịch vụ đo riêng ở ca dưới."""
     from app.repositories import admission_review_member_repository as kho
 
-    async def _hong(db, codes_by_line, academic_year):
-        raise DBAPIError("SELECT 1", {"codes": list(codes_by_line.values())}, Exception(" ".join(codes_by_line.values())))
-
-    monkeypatch.setattr(kho, "lines_in_other_year", _hong)
+    monkeypatch.setattr(kho, "lines_in_other_year", _doi_chieu_hong)
     h = await dn(client, admin_user_in_db)
     with structlog.testing.capture_logs() as dong_log, caplog.at_level(logging.DEBUG):
         async with client_500() as c:
             r = await c.post(f"{P}/{nen['ds']}/members/preview", headers=h, json={"codes": _ma_dan()})
     assert r.status_code >= 500, r.text
     _khong_lo(r.text + json.dumps(dong_log, ensure_ascii=False, default=str) + caplog.text)
+
+
+async def test_dich_vu_thay_loi_csdl_bang_cau_chung(nen, monkeypatch):
+    """Lớp DỊCH VỤ: ngoại lệ ném ra, in cả khung ngăn xếp, không còn mang số CCCD nào."""
+    from app.repositories import admission_review_member_repository as kho
+    from app.services.admission_review_member_service import preview_members
+    from app.utils.exceptions import ServiceError
+
+    monkeypatch.setattr(kho, "lines_in_other_year", _doi_chieu_hong)
+    async with csdl.AsyncSessionLocal() as s:
+        with pytest.raises(ServiceError) as e:
+            await preview_members(s, csdl.engine, nen["ds"], codes=_ma_dan())
+    _khong_lo("".join(traceback.format_exception(e.value)))

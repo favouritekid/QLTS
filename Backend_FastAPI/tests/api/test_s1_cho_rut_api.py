@@ -103,6 +103,14 @@ async def test_chua_dong_du_ma_chua_hoan_gi_thi_truot_cau_khac(client, admin_tok
     assert [i["text"] for i in muc["issues"]] == ["Đang chờ rút, học phí học kỳ 1 chưa đủ"]
 
 
+async def test_chua_dong_du_phieu_hoan_moi_duyet_thi_khong_noi_da_hoan(client, admin_token_headers, admin_user_in_db, nen):
+    """Phiếu hoàn mới duyệt, chưa chi đồng nào ⇒ câu báo vẫn là "chưa đủ", không phải "đã hoàn một phần"."""
+    await _dat_hoc_phi(nen["em"], "partial", 600)
+    await phieu_hoan(nen["em"], admin_user_in_db["id"], trang_thai="approved")
+    _, dong, _ = await _kiem(client, admin_token_headers, nen)
+    assert (dong["tab"], dong["reason_codes"]) == ("ineligible", ["withdrawal_fee_short"])
+
+
 async def test_hoan_het_hoc_ky_1_ma_con_cho_rut_thi_truot_luot_khong_loi(client, admin_token_headers, admin_user_in_db, nen):
     """Hồ sơ còn chờ rút vì khoản khác; khoản học kỳ 1 đã về 0."""
     await _dat_hoc_phi(nen["em"], "pending", 0)
