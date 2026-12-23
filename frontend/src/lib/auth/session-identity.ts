@@ -46,6 +46,7 @@ export function compareSessionIdentity(
 export async function fetchSessionUserDirect(): Promise<unknown> {
   const response = await axios.get(`${env.NEXT_PUBLIC_API_URL}${API_ENDPOINTS.USERS.ME}`, {
     withCredentials: true,
+    withXSRFToken: false, // gửi ngay, không chờ đọc `cookieStore` (xem `lib/api/client.ts`)
   });
   return response.data;
 }
