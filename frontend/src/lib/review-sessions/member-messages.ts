@@ -2,6 +2,7 @@
  * S1 "lần xét theo danh sách" — câu GIỮ Ở GIAO DIỆN (hợp đồng S1 §7) và nhãn trình bày. Kết quả từng em, câu lý do, nhóm xử lý,
  * bước tiếp theo, băng `notice`, lý do không tải được: do MÁY CHỦ viết — tệp này không chép, không suy. Không `console.*`.
  */
+import { formatIsoDateVN } from "@/lib/document-review/cross-queue"
 import type { ReviewErrorView } from "./messages"
 import type { ReviewOldDecision, ReviewScopeKind } from "@/lib/zod/review-sessions"
 
@@ -17,14 +18,8 @@ export const LIST_MEMBERS_EMPTY_READONLY = "Chưa có hồ sơ."
 // ───────────────────────────── phạm vi + Quyết định cũ ─────────────────────────────
 export const SCOPE_LABEL: Record<ReviewScopeKind, string> = { year: "Toàn năm", list: "Theo danh sách" }
 
-/** `YYYY-MM-DD` ⇒ `dd/mm/yyyy` — cắt chuỗi, không qua `Date` (tránh lệch ngày theo múi giờ). */
-export function formatDateOnly(isoDate: string): string {
-  const [y, m, d] = isoDate.split("-")
-  return `${d}/${m}/${y}`
-}
-
 export function oldDecisionLabel(decision: ReviewOldDecision): string {
-  return `Số ${decision.number} ngày ${formatDateOnly(decision.signed_on)}`
+  return `Số ${decision.number} ngày ${formatIsoDateVN(decision.signed_on) ?? decision.signed_on}`
 }
 
 export const OLD_DECISION_NONE = "Chưa gắn Quyết định cũ"

@@ -228,23 +228,19 @@ export interface ReviewMemberFilterParams {
 
 export interface ReviewMemberListParams extends ReviewMemberFilterParams, ReviewPageParams {}
 
-function membersPath(sessionId: number): string {
-  return `${sessionPath(sessionId)}/members`
-}
-
 // ── M1 ──
 export async function listReviewMembers(
   sessionId: number,
   params: ReviewMemberListParams,
   signal?: AbortSignal,
 ): Promise<ReviewMemberPage> {
-  const res = await api.get(membersPath(sessionId), { params: definedOnly(params), signal })
+  const res = await api.get(`${sessionPath(sessionId)}/members`, { params: definedOnly(params), signal })
   return memberPageSchema.parse(res.data)
 }
 
 // ── M2 ──
 export async function getReviewMember(sessionId: number, memberId: number, signal?: AbortSignal): Promise<ReviewMemberDetail> {
-  const res = await api.get(`${membersPath(sessionId)}/${memberId}`, { signal })
+  const res = await api.get(`${sessionPath(sessionId)}/members/${memberId}`, { signal })
   return memberDetailSchema.parse(res.data)
 }
 
@@ -260,7 +256,7 @@ export async function downloadReviewMembers(
   filters: ReviewMemberFilterParams,
 ): Promise<ReviewMemberExportFile> {
   try {
-    const res = await api.get<Blob>(`${membersPath(sessionId)}/export`, {
+    const res = await api.get<Blob>(`${sessionPath(sessionId)}/members/export`, {
       params: definedOnly(filters),
       responseType: "blob",
     })
@@ -290,14 +286,14 @@ export async function previewReviewMembers(
   signal?: AbortSignal,
 ): Promise<ReviewMemberPreview> {
   const data = reviewMemberPreviewBodySchema.parse(body)
-  const res = await api.post(`${membersPath(sessionId)}/preview`, data, { signal })
+  const res = await api.post(`${sessionPath(sessionId)}/members/preview`, data, { signal })
   return memberPreviewSchema.parse(res.data)
 }
 
 // ── M5 ──
 export async function addReviewMembers(sessionId: number, body: ReviewMemberAddBody): Promise<ReviewSession> {
   const data = reviewMemberAddBodySchema.parse(body)
-  const res = await api.post(membersPath(sessionId), data)
+  const res = await api.post(`${sessionPath(sessionId)}/members`, data)
   return sessionSchema.parse(res.data)
 }
 
@@ -308,7 +304,7 @@ export async function removeReviewMember(
   body: ReviewMemberRemoveBody,
 ): Promise<ReviewSession> {
   const data = reviewMemberRemoveBodySchema.parse(body)
-  const res = await api.post(`${membersPath(sessionId)}/${memberId}/remove`, data)
+  const res = await api.post(`${sessionPath(sessionId)}/members/${memberId}/remove`, data)
   return sessionSchema.parse(res.data)
 }
 
