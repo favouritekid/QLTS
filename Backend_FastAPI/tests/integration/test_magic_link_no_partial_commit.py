@@ -200,3 +200,76 @@ async def test_ca12_nhap_sai_bon_so_cccd_thi_lan_sai_van_duoc_dem(client, seed_l
     row = await _token_row(token)
     assert row.attempt_count == 1
     assert row.confirmed_at is None
+
+
+async def test_ca12_nhap_sai_toi_nguong_thi_khoa_ghi_vet_va_goi_bao_sau_khi_luu(
+    client, seed_lead_dependencies, monkeypatch
+):
+    from app.services import notification_dispatcher
+    from app.services.admission_confirmation_cooldown import HARD_LOCK_THRESHOLD
+
+    ids = await make_profile(seed_lead_dependencies)
+    token = await make_token(ids["profile_id"], "resubmit")
+    async with AsyncSessionLocal() as s:
+        async with s.begin():
+            await s.execute(
+                update(models.AdmissionConfirmationToken)
+                .where(models.AdmissionConfirmationToken.token == token)
+                .values(attempt_count=HARD_LOCK_THRESHOLD - 1)
+            )
+    locked_when_called = []
+
+    async def _fake_dispatch(**kwargs):
+        async def _after_commit():
+            locked_when_called.append((await _token_row(token)).locked_at is not None)
+
+        return None, _after_commit
+
+    monkeypatch.setattr(notification_dispatcher, "dispatch", _fake_dispatch)
+    wrong = "0000" if ids["last4"] != "0000" else "1111"
+
+    response = await candidate(client, "resubmit", token, wrong)
+
+    assert response.status_code == 400, response.text
+    row = await _token_row(token)
+    assert (row.attempt_count, row.lock_count) == (HARD_LOCK_THRESHOLD, 1)
+    assert row.locked_at is not None and row.confirmed_at is None
+    assert locked_when_called == [True], "lời báo phải chạy đúng một lần, SAU khi khoá đã lưu"
+    async with AsyncSessionLocal() as s:
+        audit = await s.execute(
+            select(models.EntityAuditLog).where(
+                models.EntityAuditLog.entity_type == "AdmissionConfirmationToken",
+                models.EntityAuditLog.entity_id == row.id,
+                models.EntityAuditLog.action == "confirmation_hard_locked",
+            )
+        )
+        assert len(list(audit.scalars().all())) == 1
+
+
+async def test_ca16_dang_doi_nganh_ma_nganh_thieu_trinh_do_thi_thi_sinh_chi_nhan_cau_chung(
+    client, seed_lead_dependencies, monkeypatch
+):
+    """Bước kiểm điều kiện của khối đổi ngành chạy TRƯỚC bước tính KV: lỗi cấu hình không được lọt câu kỹ thuật ra ngoài."""
+    rebuild_documents(monkeypatch)
+    ids = await seed_major_change(
+        seed_lead_dependencies, status="revision_requested",
+        priority_resolution_snapshot=old_snapshot("KV1"),
+    )
+    async with AsyncSessionLocal() as s:
+        async with s.begin():
+            await s.execute(
+                update(models.MajorProgram)
+                .where(models.MajorProgram.id == seed_lead_dependencies["major_program_id"])
+                .values(degree_level_id=None)
+            )
+    token = await make_token(ids["profile_id"], "resubmit")
+    before = await _state(ids, token)
+
+    response = await candidate(client, "resubmit", token, ids["last4"])
+
+    assert response.status_code == 400, response.text
+    assert response.json() == {
+        "detail": CANDIDATE_MESSAGE,
+        "error_code": "BUSINESS_RULE_VIOLATION",
+    }
+    assert await _state(ids, token) == before

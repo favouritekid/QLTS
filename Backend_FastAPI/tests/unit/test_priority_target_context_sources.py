@@ -15,6 +15,7 @@ from app.services import priority_service
 from app.services.priority_service import (
     derive_profile_target_context,
     kv_snapshot_resolved,
+    manual_override_claim_refusal,
 )
 from app.utils.exceptions import TargetLevelConfigGap
 from tests.integration.test_resubmit_priority_snapshot import make_profile, seed_chain
@@ -42,6 +43,14 @@ async def test_ca15_chi_bon_ma_khu_vuc_duoc_coi_la_da_phan_giai():
         assert not kv_snapshot_resolved({"rule_applied": "longest_duration", "kv_resolved": code})
 
 
+@pytest.mark.parametrize("value", [["KV1"], {"kv": "KV1"}, 1, True])
+async def test_ca15_anh_chup_sai_kieu_la_chua_phan_giai_khong_phai_loi_500(value):
+    assert not kv_snapshot_resolved({"rule_applied": "longest_duration", "kv_resolved": value})
+    assert not kv_snapshot_resolved({"rule_applied": value, "kv_resolved": "KV1"})
+    claim = SimpleNamespace(priority_resolution_snapshot={"kv_resolved": value})
+    assert manual_override_claim_refusal(claim) == "snapshot_kv_invalid"
+
+
 # --- Ca 19, 20 -------------------------------------------------------------
 
 
@@ -49,9 +58,10 @@ async def test_ca19_ho_so_kieu_cu_khong_cau_hinh_lay_duong_xet_o_luat_ap_dung(se
     chain = await seed_chain(seed_lead_dependencies["unit_id"], degree_code="trung_cap")
     ids = await make_profile(seed_lead_dependencies, applied_rules={"admission_path_id": chain["path_id"]})
 
-    ctx = await _derive(ids["profile_id"])
+    ctx = await _derive(ids["profile_id"], use_applied_rules_path=True)
 
     assert (ctx["target_level"], ctx["admission_type"]) == ("trung_cap", "chinh_quy")
+    assert (await _derive(ids["profile_id"]))["target_level"] is None, "nguồn này phải được nơi gọi bật"
 
 
 @pytest.mark.parametrize(
@@ -60,7 +70,7 @@ async def test_ca19_ho_so_kieu_cu_khong_cau_hinh_lay_duong_xet_o_luat_ap_dung(se
 async def test_ca19_o_duong_xet_hong_thi_khong_ra_trinh_do(seed_lead_dependencies, rules):
     ids = await make_profile(seed_lead_dependencies, applied_rules=rules)
 
-    ctx = await _derive(ids["profile_id"])
+    ctx = await _derive(ids["profile_id"], use_applied_rules_path=True)
 
     assert ctx["target_level"] is None
 
@@ -74,7 +84,7 @@ async def test_ca20_co_cau_hinh_thi_cau_hinh_thang_luat_ap_dung(seed_lead_depend
         applied_rules={"admission_path_id": other["path_id"]},
     )
 
-    assert (await _derive(ids["profile_id"]))["target_level"] == "cao_dang"
+    assert (await _derive(ids["profile_id"], use_applied_rules_path=True))["target_level"] == "cao_dang"
 
 
 # --- Ca 7 ------------------------------------------------------------------
@@ -117,3 +127,18 @@ async def test_ca14_loi_la_strict_noi_nguyen_con_khong_strict_thi_nuot(monkeypat
     assert ctx["target_level"] is None
     with pytest.raises(RuntimeError):
         await derive_profile_target_context(profile, _BrokenSession(), strict=True)
+
+
+async def test_ca14_dau_vet_dieu_kien_hong_khong_chan_viec_suy_trinh_do(seed_lead_dependencies, monkeypatch):
+    chain = await seed_chain(seed_lead_dependencies["unit_id"])
+    ids = await make_profile(seed_lead_dependencies, offering_admission_config_id=chain["config_id"])
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("lỗi lạ khi kiểm điều kiện")
+
+    monkeypatch.setattr(priority_service, "validate_eligibility", _boom)
+
+    ctx = await _derive(ids["profile_id"], strict=True)
+
+    assert ctx["target_level"] == "cao_dang"
+    assert ctx["eligibility"] is None

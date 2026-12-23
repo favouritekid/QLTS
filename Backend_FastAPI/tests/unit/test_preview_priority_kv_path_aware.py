@@ -55,8 +55,9 @@ async def test_preview_passes_target_context_to_engine_resolve() -> None:
 
     captured = {}
 
-    async def fake_derive_context(profile_arg, db_arg):
+    async def fake_derive_context(profile_arg, db_arg, *, use_applied_rules_path=False):
         captured["derive_called_with_profile_id"] = profile_arg.id
+        captured["use_applied_rules_path"] = use_applied_rules_path
         return {
             "target_level": "cao_dang",
             "admission_type": "chinh_quy",
@@ -116,6 +117,7 @@ async def test_preview_passes_target_context_to_engine_resolve() -> None:
 
     # Wiring assertions:
     assert captured["derive_called_with_profile_id"] == 99
+    assert captured["use_applied_rules_path"] is True, "xem trước phải cùng nguồn đường xét với nộp lại"
     # Phase E.4 fix Finding: target context phải reach engine
     assert captured["resolve_target_level"] == "cao_dang"
     assert captured["resolve_admission_type"] == "chinh_quy"
@@ -147,7 +149,7 @@ async def test_preview_missing_target_context_still_calls_engine_with_none() -> 
 
     captured = {}
 
-    async def fake_derive_context(profile_arg, db_arg):
+    async def fake_derive_context(profile_arg, db_arg, *, use_applied_rules_path=False):
         # Simulate path chain missing → all fields None
         return {
             "target_level": None,

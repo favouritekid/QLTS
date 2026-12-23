@@ -186,10 +186,21 @@ KV_SUCCESS_RULE_APPLIED = frozenset({
 PRIORITY_KV_CODES = frozenset({"KV1", "KV2-NT", "KV2", "KV3"})
 
 
+def _is_priority_kv_code(value: Any) -> bool:
+    """``value`` là một trong ``PRIORITY_KV_CODES``. Giá trị đọc từ JSON có thể là mảng / đối tượng (không băm được): tra thẳng
+    vào tập là ``TypeError`` ⇒ 500, nên kiểm kiểu trước."""
+    return isinstance(value, str) and value in PRIORITY_KV_CODES
+
+
 def kv_snapshot_resolved(snapshot: Optional[dict]) -> bool:
     """KV đã phân giải ⇔ ``rule_applied`` thuộc whitelist VÀ ``kv_resolved`` là một trong ``PRIORITY_KV_CODES``."""
     s = snapshot if isinstance(snapshot, dict) else {}
-    return s.get("rule_applied") in KV_SUCCESS_RULE_APPLIED and s.get("kv_resolved") in PRIORITY_KV_CODES
+    rule = s.get("rule_applied")
+    return (
+        isinstance(rule, str)
+        and rule in KV_SUCCESS_RULE_APPLIED
+        and _is_priority_kv_code(s.get("kv_resolved"))
+    )
 
 
 #: L3 (owner 22-11, ``logs-P5/cong-bo-ket-qua/gd2/l3/QUYET-DINH-OWNER-L3-5-CAU-2026-11-22.md`` +
@@ -2019,7 +2030,7 @@ def manual_override_claim_refusal(profile: Any) -> Optional[str]:
     claimed_at = _parse_iso_utc(snapshot.get("manual_override_at"))
     claimed_reason = (snapshot.get("manual_override_reason") or "").strip()
 
-    if claimed_kv not in PRIORITY_KV_CODES:
+    if not _is_priority_kv_code(claimed_kv):
         return "snapshot_kv_invalid"
     if not isinstance(claimed_by, int) or isinstance(claimed_by, bool):
         return "snapshot_missing_actor"
@@ -2565,18 +2576,29 @@ from app.constants.priority_law_citation import (  # noqa: E402
 )
 
 
-def _applied_rules_admission_path_id(profile: Any) -> Optional[int]:
-    """Mã đường xét ghi ở ``applied_rules.admission_path_id``; ô trống hoặc không phải số ⇒ ``None``.
+def _applied_rules_id(profile: Any, key: str) -> Optional[int]:
+    """Một mã số ghi ở ``applied_rules[key]``; ô trống hoặc không phải số ⇒ ``None``.
 
     Cùng luật đọc với câu lệnh lấy danh sách Hội đồng (``council_candidate_repository``: ``^[0-9]{1,9}$``) để hồ sơ kiểu cũ
     được lượt xét và phép tính KV hiểu là CÙNG một đường xét. Chín chữ số cũng là biên an toàn của kiểu số nguyên trong CSDL.
     """
     rules = getattr(profile, "applied_rules", None)
-    raw = rules.get("admission_path_id") if isinstance(rules, dict) else None
+    raw = rules.get(key) if isinstance(rules, dict) else None
     if isinstance(raw, bool) or not isinstance(raw, (int, str)):
         return None
     text_value = str(raw)
     return int(text_value) if re.fullmatch(r"[0-9]{1,9}", text_value) else None
+
+
+def _applied_rules_path_matches_profile(profile: Any, path: Any) -> bool:
+    """Đường xét đọc từ ``applied_rules`` có đúng là của hồ sơ này không: cùng năm tuyển sinh, và cùng ``academic_info_id``
+    khi ``applied_rules`` có ghi ô đó. KHÔNG xét ``path.status``: đường đã ngưng vẫn là tham chiếu đúng của hồ sơ cũ."""
+    info = path.__dict__.get("academic_info")
+    if info is None or info.academic_year != profile.academic_year:
+        return False
+    if (profile.applied_rules or {}).get("academic_info_id") is None:
+        return True
+    return _applied_rules_id(profile, "academic_info_id") == path.academic_info_id
 
 
 async def derive_profile_target_context(
@@ -2584,6 +2606,7 @@ async def derive_profile_target_context(
     db: "AsyncSession",
     *,
     admission_path_id: Optional[int] = None,
+    use_applied_rules_path: bool = False,
     strict: bool = False,
 ) -> dict[str, Any]:
     """Derive context cho freeze_priority_snapshot từ profile chain.
@@ -2601,8 +2624,12 @@ async def derive_profile_target_context(
          ngành trúng tuyển, có thể KHÔNG phải nguyện vọng 1) — có thì chỉ dùng nó.
       2. Multi-NV: choice với display_order=1; derive từ admission_path chain.
       3. Legacy có offering_admission_config_id: derive từ chain của cấu hình.
-      4. Legacy KHÔNG có cấu hình: đường xét ở ``applied_rules.admission_path_id``
-         — cùng nguồn mà danh sách xét của Hội đồng dùng cho hồ sơ kiểu cũ.
+      4. Legacy KHÔNG có cấu hình, CHỈ khi ``use_applied_rules_path=True``: đường
+         xét ở ``applied_rules.admission_path_id`` — cùng nguồn mà danh sách xét
+         của Hội đồng dùng cho hồ sơ kiểu cũ; phải đúng năm hồ sơ và đúng
+         ``academic_info_id`` nếu có ghi. Nộp lại và xem trước bật nguồn này. Cổng
+         ấn định tay ở nháp thì KHÔNG: nộp lần đầu vẫn chặn hồ sơ thiếu cấu hình,
+         nên nếu cổng ấy thấy "máy tự tính được" thì hồ sơ hết cả hai lối ra.
 
     ``strict=False`` (mặc định) — fail-safe: chain missing/incomplete thì return
     None cho từng field; snapshot vẫn freeze nhưng context fields = None (engine
@@ -2610,7 +2637,9 @@ async def derive_profile_target_context(
 
     ``strict=True`` — trả ngữ cảnh ĐỦ trình độ + loại hình, hoặc ném: không có
     đường xét (``gap_kind='admission_path_missing'``) hay ngành thiếu cấu hình ⇒
-    ``TargetLevelConfigGap``; mọi lỗi khác nổi nguyên.
+    ``TargetLevelConfigGap``; mọi lỗi khác khi đọc đường xét / suy trình độ nổi
+    nguyên. ``path_bonus_rule`` và ``eligibility`` chỉ bổ sung vào ảnh chụp, không
+    tham gia tính KV ⇒ hỏng thì để trống ở CẢ hai chế độ, không chặn hồ sơ.
 
     Eligibility chỉ compute khi target_level + admission_type cả 2 đều có.
     """
@@ -2692,8 +2721,8 @@ async def derive_profile_target_context(
             if config is not None:
                 path = _make_path_shim_from_academic_info(config.academic_info)
                 ctx["source"] = "legacy_offering_admission_config"
-        else:
-            path_id = _applied_rules_admission_path_id(profile)
+        elif use_applied_rules_path:
+            path_id = _applied_rules_id(profile, "admission_path_id")
             path_source = "legacy_applied_rules_path"
 
         if path_id is not None:
@@ -2704,6 +2733,17 @@ async def derive_profile_target_context(
             path = await AdmissionPathRepository(db).get_path_for_audience_reresolve(
                 path_id
             )
+            if (
+                path is not None
+                and path_source == "legacy_applied_rules_path"
+                and not _applied_rules_path_matches_profile(profile, path)
+            ):
+                log.warning(
+                    "applied_rules_path_not_of_profile",
+                    profile_id=getattr(profile, "id", None),
+                    admission_path_id=path_id,
+                )
+                path = None
             if path is not None:
                 method = path.__dict__.get("admission_method")
                 ctx["source"] = path_source
@@ -2745,10 +2785,8 @@ async def derive_profile_target_context(
                     rule = resolve_effective_bonus_rule(path)  # type: ignore[arg-type]
                     if rule is not None:
                         ctx["path_bonus_rule"] = dict(rule)
-            except Exception as exc:  # noqa: BLE001
-                if strict:
-                    raise
-                log.debug(
+            except Exception as exc:  # noqa: BLE001 — chỉ là dấu vết trong ảnh chụp
+                log.warning(
                     "derive_path_bonus_rule_context_failed",
                     profile_id=getattr(profile, "id", None),
                     source=ctx["source"],
@@ -2758,13 +2796,22 @@ async def derive_profile_target_context(
 
         # Eligibility check audit — chỉ compute khi cả 2 field có.
         if ctx["target_level"] and ctx["admission_type"]:
-            ok, reason = validate_eligibility(
-                profile,
-                ctx["target_level"],
-                ctx["admission_type"],
-                derive_major_code(path),
-            )
-            ctx["eligibility"] = {"passed": ok, "reason": reason}
+            try:
+                ok, reason = validate_eligibility(
+                    profile,
+                    ctx["target_level"],
+                    ctx["admission_type"],
+                    derive_major_code(path),
+                )
+                ctx["eligibility"] = {"passed": ok, "reason": reason}
+            except Exception as exc:  # noqa: BLE001 — chỉ là dấu vết trong ảnh chụp
+                log.warning(
+                    "derive_eligibility_context_failed",
+                    profile_id=getattr(profile, "id", None),
+                    source=ctx["source"],
+                    error=str(exc),
+                    error_type=type(exc).__name__,
+                )
 
     except Exception as exc:  # noqa: BLE001 — defensive: never block freeze on context
         if strict:

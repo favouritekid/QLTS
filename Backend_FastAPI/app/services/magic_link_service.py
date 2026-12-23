@@ -38,6 +38,7 @@ from ..utils.exceptions import (
     BadRequest,
     BusinessRuleViolation,
     ResourceNotFoundError,
+    TargetLevelConfigGap,
 )
 from . import admission_service
 from . import quota_occupancy_service as _qos
@@ -340,21 +341,37 @@ async def _handle_resubmit(
     ``ALLOWED_TRANSITIONS`` (admission_state_machine.py), so the standard
     ``resubmit_profile`` handles the candidate path with no edge add.
     """
+    # Đọc trước: sau khi lời gọi dưới ném, không chạm lại đối tượng ORM.
+    profile_id = profile.id
     token_obj.confirmed_at = datetime.now(timezone.utc)
     await db.flush()
 
-    result_profile, callback = await _await_business_call(
-        admission_service.resubmit_profile(
-            db=db,
-            profile_id=profile.id,
-            officer=None,
-            data={
-                "notes": "Ứng viên tự nộp lại qua magic-link",
-                # version omitted intentionally — candidate flow doesn't
-                # surface optimistic-locking version to the public FE.
-            },
+    try:
+        result_profile, callback = await _await_business_call(
+            admission_service.resubmit_profile(
+                db=db,
+                profile_id=profile_id,
+                officer=None,
+                data={
+                    "notes": "Ứng viên tự nộp lại qua magic-link",
+                    # version omitted intentionally — candidate flow doesn't
+                    # surface optimistic-locking version to the public FE.
+                },
+            )
         )
-    )
+    except TargetLevelConfigGap as gap:
+        # Đang đổi ngành: bước kiểm điều kiện xét tuyển chạy TRƯỚC bước tính KV
+        # nên lỗi cấu hình ngành tới đây nguyên câu kỹ thuật. Đường công khai:
+        # thí sinh chỉ nhận một câu chung, chi tiết nằm ở log.
+        log.warning(
+            "magic_link_resubmit_target_level_config_gap",
+            profile_id=profile_id,
+            gap_kind=gap.gap_kind,
+            level_code=gap.level_code,
+        )
+        raise BusinessRuleViolation(
+            admission_service.RESUBMIT_KV_APPLICANT_MESSAGE
+        ) from gap
     return result_profile, callback
 
 

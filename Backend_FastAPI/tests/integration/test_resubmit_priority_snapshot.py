@@ -61,7 +61,9 @@ async def _get_or_create(session, model, code: str, **fields):
     return row
 
 
-async def seed_chain(unit_id: int, *, degree_code: Optional[str] = "cao_dang") -> dict:
+async def seed_chain(
+    unit_id: int, *, degree_code: Optional[str] = "cao_dang", academic_year: int = 2026
+) -> dict:
     """Chuỗi ngành → cấu hình (hồ sơ kiểu cũ) + đường xét. ``degree_code=None`` ⇒ ngành CHƯA gán trình độ."""
     n = _next_id()
     async with AsyncSessionLocal() as s:
@@ -91,7 +93,9 @@ async def seed_chain(unit_id: int, *, degree_code: Optional[str] = "cao_dang") -
             )
             s.add(offering)
             await s.flush()
-            info = models.OfferingAcademicInfo(offering_id=offering.id, academic_year=2026, is_published=True)
+            info = models.OfferingAcademicInfo(
+                offering_id=offering.id, academic_year=academic_year, is_published=True
+            )
             s.add(info)
             await s.flush()
             method = models.AdmissionMethod(code=f"kv_m_{n}", name="Phương thức KV", is_active=True)
@@ -106,14 +110,14 @@ async def seed_chain(unit_id: int, *, degree_code: Optional[str] = "cao_dang") -
                 academic_info_id=info.id, criteria_id=criteria.id, is_active=True
             )
             s.add(config)
-            round_id = await AdmissionRoundBuilder.get_or_create_default_round(s, academic_year=2026)
+            round_id = await AdmissionRoundBuilder.get_or_create_default_round(s, academic_year=academic_year)
             path = models.AdmissionPath(
                 academic_info_id=info.id, admission_method_id=method.id, admission_round_id=round_id,
                 criteria_id=criteria.id, status="active",
             )
             s.add(path)
             await s.flush()
-            return {"config_id": config.id, "path_id": path.id}
+            return {"config_id": config.id, "path_id": path.id, "academic_info_id": info.id}
 
 
 async def seed_school(kv: str, *, level: str = "THPT") -> int:
@@ -382,7 +386,7 @@ async def test_ca17_ket_qua_xac_minh_minh_chung_uu_tien_con_nguyen(
     assert snapshot["ut_verified_bucket"] == bucket
 
 
-async def test_ca18_kv_khong_doi_thi_khong_co_dong_nhat_ky(
+async def test_ca18_kv_va_luat_giu_nguyen_thi_khong_co_dong_nhat_ky(
     client, admin_token_headers, seed_lead_dependencies
 ):
     chain = await seed_chain(seed_lead_dependencies["unit_id"])
@@ -400,6 +404,26 @@ async def test_ca18_kv_khong_doi_thi_khong_co_dong_nhat_ky(
     profile = await read_profile(ids["profile_id"])
     assert profile.priority_resolution_snapshot["frozen_at_status"] == "resubmitted_T1"
     assert await read_audit(ids["profile_id"]) == []
+
+
+async def test_ca18_cung_kv_nhung_doi_luat_thi_dung_mot_dong_nhat_ky(
+    client, admin_token_headers, seed_lead_dependencies
+):
+    chain = await seed_chain(seed_lead_dependencies["unit_id"])
+    school = await seed_school("KV3")
+    ids = await make_profile(
+        seed_lead_dependencies,
+        offering_admission_config_id=chain["config_id"],
+        academic_history=thpt_history(school),
+        priority_resolution_snapshot=old_snapshot("KV3", rule_applied="commune_lookup", basis="COMMUNE_SPECIAL"),
+    )
+
+    response = await officer_resubmit(client, admin_token_headers, ids["profile_id"])
+
+    assert response.status_code == 200, response.text
+    rows = await read_audit(ids["profile_id"])
+    assert len(rows) == 1
+    assert rows[0].changes["rule_applied"] == {"old": "commune_lookup", "new": "longest_duration"}
 
 
 # ============================================================================
@@ -436,7 +460,8 @@ async def test_ca04_ho_so_bi_tu_choi_thi_cau_bao_chi_toi_admin(
     response = await officer_resubmit(client, admin_token_headers, ids["profile_id"])
 
     assert response.status_code == 400, response.text
-    assert "Admin" in response.json()["detail"], response.text
+    detail = response.json()["detail"]
+    assert "Admin" in detail and "gia hạn đợt" in detail, response.text
     assert (await read_profile(ids["profile_id"])).status == "rejected"
 
 
@@ -679,7 +704,7 @@ async def test_ca13_co_an_dinh_tay_thi_qua_du_khong_co_nguyen_vong(
     "target",
     [
         "resolve_kv_honouring_manual_override",  # bên trong lần chụp
-        "validate_eligibility",  # bên trong lấy ngữ cảnh (chỉ nổi ra khi strict)
+        "derive_target_level_and_type",  # bên trong lấy ngữ cảnh (chỉ nổi ra khi strict)
     ],
 )
 async def test_ca14_loi_la_thi_500_va_khong_luu_gi(
@@ -704,7 +729,7 @@ async def test_ca14_loi_la_thi_500_va_khong_luu_gi(
         raise RuntimeError("lỗi lạ khi tính khu vực")
 
     monkeypatch.setattr(
-        priority_service, target, _boom_sync if target == "validate_eligibility" else _boom_async
+        priority_service, target, _boom_sync if target == "derive_target_level_and_type" else _boom_async
     )
 
     async with AsyncClient(
@@ -717,6 +742,32 @@ async def test_ca14_loi_la_thi_500_va_khong_luu_gi(
     assert profile.status == "revision_requested"
     assert profile.priority_resolution_snapshot == before
     assert await read_audit(ids["profile_id"]) == []
+
+
+async def test_ca14_luat_cong_diem_sai_kieu_khong_chan_ho_so_da_tinh_duoc_kv(
+    client, admin_token_headers, seed_lead_dependencies
+):
+    """Luật cộng điểm chỉ là dấu vết trong ảnh chụp: JSON cũ sai kiểu thì để trống, không biến thành 500."""
+    chain = await seed_chain(seed_lead_dependencies["unit_id"])
+    school = await seed_school("KV2")
+    async with AsyncSessionLocal() as s:
+        async with s.begin():
+            await s.execute(
+                update(models.AdmissionPath)
+                .where(models.AdmissionPath.id == chain["path_id"])
+                .values(bonus_rule_override=[1])
+            )
+    ids = await make_profile(
+        seed_lead_dependencies, academic_history=thpt_history(school),
+        applied_rules={"admission_path_id": chain["path_id"]},
+    )
+
+    response = await officer_resubmit(client, admin_token_headers, ids["profile_id"])
+
+    assert response.status_code == 200, response.text
+    snapshot = (await read_profile(ids["profile_id"])).priority_resolution_snapshot
+    assert snapshot["kv_resolved"] == "KV2"
+    assert "path_bonus_rule" not in snapshot
 
 
 # ============================================================================
@@ -823,3 +874,87 @@ async def test_ca20_ho_so_kieu_cu_co_cau_hinh_van_lay_theo_cau_hinh(
     assert response.status_code == 200, response.text
     snapshot = (await read_profile(ids["profile_id"])).priority_resolution_snapshot
     assert snapshot["target_level"] == "cao_dang"
+
+
+@pytest.mark.parametrize("wrong", ["khac_nam", "khac_nganh"])
+async def test_ca19_duong_xet_khong_phai_cua_ho_so_thi_chan(
+    client, admin_token_headers, seed_lead_dependencies, wrong
+):
+    chain = await seed_chain(
+        seed_lead_dependencies["unit_id"], academic_year=2025 if wrong == "khac_nam" else 2026
+    )
+    school = await seed_school("KV2")
+    rules = {"admission_path_id": chain["path_id"], "academic_info_id": chain["academic_info_id"]}
+    if wrong == "khac_nganh":
+        rules["academic_info_id"] += 1_000_000
+    ids = await make_profile(
+        seed_lead_dependencies, academic_history=thpt_history(school), applied_rules=rules,
+    )
+
+    response = await officer_resubmit(client, admin_token_headers, ids["profile_id"])
+
+    await assert_blocked(response, ids["profile_id"], snapshot_before=None)
+    assert "đường xét tuyển" in response.json()["detail"], response.text
+
+
+async def test_ca19_duong_xet_da_ngung_van_la_tham_chieu_dung(
+    client, admin_token_headers, seed_lead_dependencies
+):
+    chain = await seed_chain(seed_lead_dependencies["unit_id"])
+    school = await seed_school("KV2")
+    async with AsyncSessionLocal() as s:
+        async with s.begin():
+            await s.execute(
+                update(models.AdmissionPath)
+                .where(models.AdmissionPath.id == chain["path_id"])
+                .values(status="inactive")
+            )
+    ids = await make_profile(
+        seed_lead_dependencies, academic_history=thpt_history(school),
+        applied_rules={"admission_path_id": chain["path_id"], "academic_info_id": chain["academic_info_id"]},
+    )
+
+    response = await officer_resubmit(client, admin_token_headers, ids["profile_id"])
+
+    assert response.status_code == 200, response.text
+    snapshot = (await read_profile(ids["profile_id"])).priority_resolution_snapshot
+    assert (snapshot["target_level"], snapshot["kv_resolved"]) == ("cao_dang", "KV2")
+
+
+async def _legacy_thcs_without_config(deps: dict, *, status: str) -> dict:
+    """Hồ sơ kiểu cũ thiếu cấu hình, học xong THCS: CHỈ tính được KV khi đọc đường xét ở ``applied_rules``."""
+    chain = await seed_chain(deps["unit_id"], degree_code="trung_cap")
+    school = await seed_school("KV1", level="THCS")
+    return await make_profile(
+        deps, status=status, cultural_education_level="graduated_thcs",
+        academic_history=thcs_history(school), applied_rules={"admission_path_id": chain["path_id"]},
+    )
+
+
+async def test_ca19_xem_truoc_ra_cung_khu_vuc_voi_nop_lai(
+    client, admin_token_headers, seed_lead_dependencies
+):
+    ids = await _legacy_thcs_without_config(seed_lead_dependencies, status="revision_requested")
+
+    preview = await client.post(
+        f"/api/v2/admissions/{ids['profile_id']}/preview-priority-kv", json={}, headers=admin_token_headers
+    )
+    response = await officer_resubmit(client, admin_token_headers, ids["profile_id"])
+
+    assert preview.status_code == 200, preview.text
+    assert response.status_code == 200, response.text
+    snapshot = (await read_profile(ids["profile_id"])).priority_resolution_snapshot
+    assert preview.json()["kv_resolved"] == snapshot["kv_resolved"] == "KV1"
+
+
+async def test_ca19_ho_so_nhap_thieu_cau_hinh_van_an_dinh_tay_duoc(
+    client, admin_user_in_db, seed_lead_dependencies
+):
+    """Nộp lần đầu vẫn chặn hồ sơ thiếu cấu hình ⇒ cổng ấn định tay ở nháp không được coi là "máy tự tính được"."""
+    ids = await _legacy_thcs_without_config(seed_lead_dependencies, status="draft")
+
+    await admin_override_kv(ids["profile_id"], admin_user_in_db["id"], "KV2")
+
+    profile = await read_profile(ids["profile_id"])
+    assert profile.priority_resolution_snapshot["kv_resolved"] == "KV2"
+    assert profile.area_resolution_basis == "manual_override"

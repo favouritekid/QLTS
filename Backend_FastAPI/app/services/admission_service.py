@@ -6935,6 +6935,7 @@ async def _capture_priority_snapshot(
     *,
     capture_label: str,
     admission_path_id: Optional[int] = None,
+    use_applied_rules_path: bool = False,
     strict: bool = False,
 ) -> Dict[str, Any]:
     """Tính khu vực ưu tiên (KV) theo dữ liệu HIỆN TẠI của hồ sơ rồi chụp vào ``priority_resolution_snapshot``.
@@ -6945,7 +6946,8 @@ async def _capture_priority_snapshot(
     Args:
         capture_label: ``frozen_at_status`` của ảnh (``submitted_T1`` / ``resubmitted_T1``).
         admission_path_id: đường xét của ngành trúng tuyển khi đang đổi ngành; ``None`` ⇒ nguồn mặc định của hồ sơ.
-        strict: xem ``derive_profile_target_context`` — ``True`` thì không suy ra được trình độ là ném TRƯỚC khi chụp.
+        use_applied_rules_path, strict: xem ``derive_profile_target_context`` — ``strict=True`` thì không suy ra được trình độ
+            là ném TRƯỚC khi chụp.
     """
     # Lazy import: priority_service imports app.models would create circular
     # dep at module load time of this service file.
@@ -6955,7 +6957,11 @@ async def _capture_priority_snapshot(
     )
 
     target_ctx = await derive_profile_target_context(
-        profile, db, admission_path_id=admission_path_id, strict=strict
+        profile,
+        db,
+        admission_path_id=admission_path_id,
+        use_applied_rules_path=use_applied_rules_path,
+        strict=strict,
     )
     return await freeze_priority_snapshot(
         profile=profile,
@@ -6993,8 +6999,8 @@ def _resubmit_target_gap_message(
         )
     # Hồ sơ kiểu cũ (một nguyện vọng) không thêm được nguyện vọng ⇒ chỉ Admin gỡ được.
     return (
-        "Chưa tính được khu vực ưu tiên vì hồ sơ chưa gắn với đường xét tuyển nào. Vui lòng báo Admin kiểm tra đường "
-        "xét tuyển của hồ sơ."
+        "Chưa tính được khu vực ưu tiên vì hồ sơ chưa gắn với đường xét tuyển đúng năm và đúng ngành. Vui lòng báo Admin "
+        "kiểm tra đường xét tuyển của hồ sơ."
     )
 
 
@@ -7006,7 +7012,7 @@ def _resubmit_kv_unresolved_message(status: str, reason: str) -> str:
     if status == "rejected":
         return (
             head + fix_data + "hoặc nhờ Admin trả hồ sơ về nháp (không làm được khi hồ sơ có Quyết định đang hiệu lực "
-            "hoặc là hồ sơ hệ cũ)."
+            "hoặc là hồ sơ hệ cũ; đợt xét đã hết hạn thì Admin phải gia hạn đợt trước khi nộp từ nháp)."
         )
     return head + fix_data + "hoặc nhờ quản lý ấn định khu vực ưu tiên."
 
@@ -7021,8 +7027,8 @@ async def _recapture_priority_snapshot_for_resubmit(
     """Nộp lại: suy trình độ → chụp lại KV → chặn khi chưa tính được. Trả ảnh chụp MỚI.
 
     * Không suy ra trình độ / loại hình ⇒ dừng TRƯỚC khi chụp: thiếu trình độ thì ma trận căn cứ KV rơi về nhánh cũ và có
-      thể ra một khu vực SAI mà trông hợp lệ. Cùng luật với lượt xét (T6). Ngoại lệ: KV ấn định tay không cần trình độ;
-      xuất xứ của nó vẫn do hàm chụp kiểm, không chứng minh được thì bị chặn ở bước sau.
+      thể ra một khu vực SAI mà trông hợp lệ. Cùng luật với lượt xét (T6). Ngoại lệ: KV ấn định tay không cần trình độ nên
+      lấy ngữ cảnh KHÔNG ``strict``; xuất xứ của nó vẫn do hàm chụp kiểm, không chứng minh được thì bị chặn ở bước sau.
     * ``kv_snapshot_blocks_submit`` quyết định chặn, như lần nộp đầu ("KV chờ xác minh" vẫn cho nộp).
     * Lỗi hệ thống KHÔNG bị nuốt: nổi thành 500, giao dịch lùi hết.
 
@@ -7035,7 +7041,8 @@ async def _recapture_priority_snapshot_for_resubmit(
             profile,
             capture_label=RESUBMIT_KV_CAPTURE_LABEL,
             admission_path_id=admission_path_id,
-            strict=True,
+            use_applied_rules_path=True,
+            strict=profile.area_resolution_basis != "manual_override",
         )
     except TargetLevelConfigGap as gap:
         if gap.gap_kind == "relation_not_loaded":
@@ -7048,24 +7055,17 @@ async def _recapture_priority_snapshot_for_resubmit(
             raise ServiceError(
                 "Lỗi máy chủ khi tính khu vực ưu tiên — hồ sơ chưa được nộp lại. Vui lòng báo quản trị hệ thống."
             ) from gap
-        if profile.area_resolution_basis != "manual_override":
-            log.warning(
-                "resubmit_blocked_kv_target_level_unknown",
-                profile_id=profile.id,
-                gap_kind=gap.gap_kind,
-                level_code=gap.level_code,
-            )
-            raise BusinessRuleViolation(
-                RESUBMIT_KV_APPLICANT_MESSAGE
-                if for_applicant
-                else _resubmit_target_gap_message(profile, gap)
-            ) from gap
-        snapshot = await _capture_priority_snapshot(
-            db,
-            profile,
-            capture_label=RESUBMIT_KV_CAPTURE_LABEL,
-            admission_path_id=admission_path_id,
+        log.warning(
+            "resubmit_blocked_kv_target_level_unknown",
+            profile_id=profile.id,
+            gap_kind=gap.gap_kind,
+            level_code=gap.level_code,
         )
+        raise BusinessRuleViolation(
+            RESUBMIT_KV_APPLICANT_MESSAGE
+            if for_applicant
+            else _resubmit_target_gap_message(profile, gap)
+        ) from gap
 
     if _kv_snapshot_blocks_submit(snapshot):
         reason = _kv_unresolved_reason(snapshot)
