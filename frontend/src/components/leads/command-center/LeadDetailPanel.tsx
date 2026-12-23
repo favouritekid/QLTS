@@ -88,7 +88,7 @@ const getInitials = (name: string) => {
 };
 
 export function LeadDetailPanel({ leadId, onEdit, onDelete, onAssign }: LeadDetailPanelProps) {
-  const { data: lead, isLoading, isError, refetch } = useLead(leadId || 0, !!leadId);
+  const { data: lead, isLoading, isError, error, refetch } = useLead(leadId || 0, !!leadId);
   const scrollAreaRef = useRef<HTMLDivElement>(null);
   // 1 instance duy nhất (panel không phải list) → chọn sheet/dropdown cho menu.
   const isMobile = useIsMobile();
@@ -148,7 +148,10 @@ export function LeadDetailPanel({ leadId, onEdit, onDelete, onAssign }: LeadDeta
 
   // Error state — fetch lỗi (network/403/404). Tránh kẹt skeleton vĩnh viễn:
   // báo rõ + cho thử lại (mẫu như trang /leads/[id]).
-  if (isError) {
+  // Lượt làm mới nền hỏng vì mạng / máy chủ thì giữ màn đang mở: lượt lưu "chưa rõ" tự làm mới lead đúng lúc mạng đang chập
+  // chờn, thay cả màn là lấy mất form đang ghi dở. Máy chủ từ chối (4xx) mới là không được xem nữa.
+  const isRefused = (error?.response?.status ?? 500) < 500;
+  if (isError && (!lead || isRefused)) {
     return (
       <div className="flex h-full items-center justify-center p-4">
         <div className="max-w-xs space-y-3 text-center">

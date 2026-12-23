@@ -203,8 +203,10 @@ export function LeadDetailClient({ leadId, initialData, initialTimeline, initial
     );
   }
 
-  // Error state
-  if (isError || !lead) {
+  // Error state. Lượt làm mới nền hỏng vì mạng / máy chủ thì giữ màn đang mở (form có thể đang ghi dở); máy chủ từ chối (4xx) mới
+  // là không được xem nữa.
+  const isRefused = (error?.response?.status ?? 500) < 500;
+  if (!lead || (isError && isRefused)) {
     return (
       <div className="container mx-auto px-4 py-4 md:py-6">
         <Card className="border-error-200 bg-error-50">

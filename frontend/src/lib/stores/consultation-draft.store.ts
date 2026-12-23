@@ -27,6 +27,14 @@ export type ScheduleOption = "none" | "30m" | "1h" | "tomorrow" | "custom";
 /** đang ghi · đang đếm (có `saveAt`) · đang lưu · lưu hỏng */
 export type ConsultationDraftPhase = "editing" | "counting" | "saving" | "failed";
 
+/** Vì sao lượt lưu hỏng. Nằm trong kho để form và thông báo nói CÙNG một điều. */
+export interface SaveFailure {
+  /** Không biết máy chủ đã ghi hay chưa ⇒ không được khẳng định "chưa lưu", và phải xem lại trước khi gửi lần nữa. */
+  uncertain: boolean;
+  /** Câu cho người dùng đọc. */
+  reason: string;
+}
+
 export interface DraftOutcome {
   id: string;
   name: string;
@@ -58,6 +66,10 @@ export interface ConsultationDraft extends DraftFields {
   phase: ConsultationDraftPhase;
   /** Mốc giờ (`Date.now()`) sẽ tự lưu; chỉ có khi `counting`. */
   saveAt: number | null;
+  /** Chỉ có khi `failed`. */
+  failure: SaveFailure | null;
+  /** Đổi mỗi khi ô đổi bất cứ gì — để lời xác nhận "bỏ" chỉ có hiệu lực với đúng nội dung người dùng đã thấy. */
+  revision: number;
 }
 
 export interface DraftTarget {
@@ -68,6 +80,11 @@ export interface DraftTarget {
 
 export type SaveTrigger = "timer" | "manual";
 export type SaveBlocker = "no_outcome" | "missing_loss_reason" | "missing_loss_reason_note";
+
+/** Ô chữ giải thích chỉ hiện với lý do "Khác"; ô không hiện thì chữ còn lại trong đó không thuộc lý do đang chọn. */
+export function showsLossReasonNote(lossReasonCode: string | null): boolean {
+  return lossReasonCode === OTHER_LOSS_REASON_CODE;
+}
 
 export const EMPTY_DRAFT_FIELDS: Readonly<DraftFields> = {
   notes: "",
@@ -88,7 +105,7 @@ export function consultationDraftKey(userId: number, leadId: number): string {
 export function findSaveBlocker(draft: ConsultationDraft): SaveBlocker | null {
   if (!draft.outcome) return "no_outcome";
   if (draft.outcome.requiresLossReason && !draft.lossReasonCode) return "missing_loss_reason";
-  if (draft.lossReasonCode === OTHER_LOSS_REASON_CODE && !draft.lossReasonNote.trim()) {
+  if (showsLossReasonNote(draft.lossReasonCode) && !draft.lossReasonNote.trim()) {
     return "missing_loss_reason_note";
   }
   return null;
@@ -143,9 +160,9 @@ interface ConsultationDraftState {
     request: { trigger: SaveTrigger; userId: number | null; now: number }
   ) => ConsultationDraft | null;
   finishSave: (key: string, attemptId: number) => void;
-  failSave: (key: string, attemptId: number) => void;
-  /** Bỏ nội dung của ĐÚNG lượt ấy (không bỏ được khi đang lưu). */
-  discard: (key: string, attemptId: number) => void;
+  failSave: (key: string, attemptId: number, failure: SaveFailure) => void;
+  /** Bỏ ĐÚNG nội dung mang số bản ấy: ô vừa đổi thì không bỏ (không bỏ được khi đang lưu). */
+  discard: (key: string, revision: number) => void;
   /** Form của lead này đang hiện. Trả hàm huỷ đăng ký. */
   openLead: (leadId: number) => () => void;
 }
@@ -155,6 +172,13 @@ let lastAttemptId = 0;
 function nextAttemptId(): number {
   lastAttemptId += 1;
   return lastAttemptId;
+}
+
+let lastRevision = 0;
+/** Đóng số bản mới. Mọi lần ghi một ô vào kho đều đi qua đây. */
+function revised(draft: ConsultationDraft): ConsultationDraft {
+  lastRevision += 1;
+  return { ...draft, revision: lastRevision };
 }
 
 function newDraft({ userId, leadId, leadName }: DraftTarget): ConsultationDraft {
@@ -169,6 +193,8 @@ function newDraft({ userId, leadId, leadName }: DraftTarget): ConsultationDraft 
     attemptId: nextAttemptId(),
     phase: "editing",
     saveAt: null,
+    failure: null,
+    revision: 0,
   };
 }
 
@@ -179,7 +205,9 @@ function without(drafts: Drafts, key: string): Drafts {
 }
 
 function put(drafts: Drafts, draft: ConsultationDraft): Drafts {
-  return isDefaultDraft(draft) ? without(drafts, draft.key) : { ...drafts, [draft.key]: draft };
+  return isDefaultDraft(draft)
+    ? without(drafts, draft.key)
+    : { ...drafts, [draft.key]: revised(draft) };
 }
 
 /** Bỏ kết quả đã chọn ⇒ lượt mới, về "đang ghi". */
@@ -192,6 +220,7 @@ function withoutOutcome(draft: ConsultationDraft): ConsultationDraft {
     attemptId: nextAttemptId(),
     phase: "editing",
     saveAt: null,
+    failure: null,
   };
 }
 
@@ -249,6 +278,7 @@ export const useConsultationDraftStore = create<ConsultationDraftState>()((set) 
           attemptId: nextAttemptId(),
           phase: counts ? "counting" : "editing",
           saveAt: counts ? now + CONSULTATION_COUNTDOWN_MS : null,
+          failure: null,
         };
       }),
 
@@ -265,13 +295,14 @@ export const useConsultationDraftStore = create<ConsultationDraftState>()((set) 
         const draft = state.drafts[key];
         if (!draft || draft.userId !== userId) return state;
         if (!canSend(draft, trigger, now) || findSaveBlocker(draft) !== null) return state;
-        claimed = {
+        claimed = revised({
           ...draft,
           phase: "saving",
           saveAt: null,
+          failure: null,
           // Gửi lại sau khi hỏng là một lượt khác: thông báo lỗi của lượt cũ không còn quyền gì trên ô này.
           attemptId: draft.phase === "failed" ? nextAttemptId() : draft.attemptId,
-        };
+        });
         return { drafts: { ...state.drafts, [key]: claimed } };
       });
       return claimed;
@@ -282,17 +313,19 @@ export const useConsultationDraftStore = create<ConsultationDraftState>()((set) 
         state.drafts[key]?.attemptId === attemptId ? { drafts: without(state.drafts, key) } : state
       ),
 
-    failSave: (key, attemptId) =>
+    failSave: (key, attemptId, failure) =>
       set((state) => {
         const draft = state.drafts[key];
         if (draft?.attemptId !== attemptId || draft.phase !== "saving") return state;
-        return { drafts: { ...state.drafts, [key]: { ...draft, phase: "failed" } } };
+        return {
+          drafts: { ...state.drafts, [key]: revised({ ...draft, phase: "failed", failure }) },
+        };
       }),
 
-    discard: (key, attemptId) =>
+    discard: (key, revision) =>
       set((state) => {
         const draft = state.drafts[key];
-        if (draft?.attemptId !== attemptId || draft.phase === "saving") return state;
+        if (draft?.revision !== revision || draft.phase === "saving") return state;
         return { drafts: without(state.drafts, key) };
       }),
 

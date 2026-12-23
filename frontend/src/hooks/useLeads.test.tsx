@@ -4,7 +4,7 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { server } from "@/test/mocks/server";
 import { createTestQueryClient } from "@/test/utils/test-utils";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   useLeads,
   useLead,
@@ -17,6 +17,8 @@ import {
   useBulkAssignLeads,
   usePerformLeadAction,
   useAddConsultation,
+  describeAddConsultationError,
+  leadsKeys,
   useDeleteConsultation,
   useImportLeads,
   useExportLeads,
@@ -28,6 +30,8 @@ import type {
   LeadUpdate,
 } from "@/types/lead.types";
 import { toast } from "sonner";
+import { AxiosError, CanceledError, type AxiosResponse } from "axios";
+import { RefreshFailure } from "@/lib/api/refresh";
 
 // Toast la thu DUY NHAT nguoi dung thay sau khi import — phai kiem duoc no bao
 // dung loai (xanh/vang/do) chu khong chi kiem du lieu tra ve.
@@ -449,6 +453,61 @@ describe("useLeads Hook", () => {
           "Chưa rõ đã lưu tư vấn cho Học viên A hay chưa",
           { description: expect.stringContaining("Xem dòng thời gian") }
         );
+      });
+
+      const phanHoi = (status: number) =>
+        new AxiosError("loi", undefined, undefined, undefined, {
+          status,
+          data: { detail: "Câu của máy chủ" },
+        } as AxiosResponse);
+
+      // Máy chủ có thể ghi xong rồi mới lỗi: nói "chưa lưu được" là mời người dùng lưu thêm một lượt trùng.
+      it.each([500, 502, 503, 504, 520])("lỗi %i: chưa rõ, vẫn đưa câu của máy chủ", (ma) => {
+        const loi = describeAddConsultationError(phanHoi(ma));
+        expect(loi.uncertain).toBe(true);
+        expect(loi.reason).toContain("Câu của máy chủ");
+        expect(loi.reason).toContain("Xem dòng thời gian");
+      });
+
+      it.each([400, 401, 403, 404, 409, 422, 429])("lỗi %i: chắc chắn chưa lưu", (ma) => {
+        expect(describeAddConsultationError(phanHoi(ma))).toEqual({
+          uncertain: false,
+          reason: "Câu của máy chủ",
+        });
+      });
+
+      it("lệnh bị ứng dụng chặn trước khi gửi, hoặc hỏng ở bước làm mới phiên: chắc chắn chưa lưu", () => {
+        const chan = describeAddConsultationError(new CanceledError());
+        const phien = describeAddConsultationError(
+          new RefreshFailure({ kind: "terminal" } as ConstructorParameters<typeof RefreshFailure>[0])
+        );
+        expect([chan.uncertain, phien.uncertain]).toEqual([false, false]);
+      });
+
+      it.each([
+        ["chưa rõ", 500, true],
+        ["bị từ chối", 409, false],
+      ] as const)("%s: dòng thời gian và chi tiết của đúng lead ấy cần tải lại = %s", async (_ten, ma, taiLai) => {
+        traLoi({ detail: "x" }, ma);
+        // Không dùng client chung của bộ test: nó bỏ ngay dữ liệu không ai đang đọc.
+        const client = new QueryClient();
+        for (const id of [1, 2]) {
+          client.setQueryData(leadsKeys.detail(id), { id });
+          client.setQueryData(leadsKeys.timeline(id), []);
+        }
+        const { result } = renderHook(() => useAddConsultation({ silentError: true }), {
+          wrapper: ({ children }) => (
+            <QueryClientProvider client={client}>{children}</QueryClientProvider>
+          ),
+        });
+        result.current.mutate({ leadId: 1, data: { notes: "x", status_id: "sts05" } });
+        await waitFor(() => expect(result.current.isError).toBe(true));
+
+        const cu = (khoa: readonly unknown[]) => client.getQueryState(khoa)?.isInvalidated;
+        expect([cu(leadsKeys.detail(1)), cu(leadsKeys.timeline(1))]).toEqual([taiLai, taiLai]);
+        expect([cu(leadsKeys.detail(2)), cu(leadsKeys.timeline(2))]).toEqual([false, false]);
+        // Người gọi nhận tự báo thì hook không in thêm câu nào.
+        expect(toast.error).not.toHaveBeenCalled();
       });
     });
 

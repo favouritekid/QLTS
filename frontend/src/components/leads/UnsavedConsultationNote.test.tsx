@@ -5,22 +5,33 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AxiosError, type AxiosResponse } from "axios";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: () => undefined }),
   usePathname: () => "/leads/1",
 }));
-vi.mock("@/hooks/useAuth", () => ({ useAuth: () => ({ user: { id: 7, role: "officer" } }) }));
+vi.mock("@/hooks/useAuth", () => {
+  // Cùng một đối tượng ở mọi lần vẽ như hook thật: có hộp thoại đặt lại form mỗi khi `user` đổi.
+  const user = { id: 7, role: "officer" };
+  return { useAuth: () => ({ user }) };
+});
 vi.mock("@/hooks/useWorkflowContext", async (importActual) => ({
   ...(await importActual<typeof import("@/hooks/useWorkflowContext")>()),
   useWorkflowContext: () => ({ data: undefined }),
 }));
+vi.mock("@/lib/api/pipeline", async (importActual) => {
+  const that = await importActual<typeof import("@/lib/api/pipeline")>();
+  return { ...that, pipelineApi: { ...that.pipelineApi, getAllowedNextStatuses: async () => [HEN] } };
+});
+/** Mã lỗi máy chủ trả cho mọi lần đọc lead; `null` ⇒ mất kết nối. */
+const mayChu = vi.hoisted(() => ({ ma: 404 as number | null }));
 vi.mock("@/lib/api/leads", async (importActual) => {
   const that = await importActual<typeof import("@/lib/api/leads")>();
   const khongThay = async () => {
+    if (mayChu.ma === null) throw new AxiosError("Network Error", AxiosError.ERR_NETWORK);
     throw new AxiosError("Không tìm thấy lead", undefined, undefined, undefined, {
-      status: 404,
+      status: mayChu.ma,
       data: { detail: "Không tìm thấy lead" },
     } as AxiosResponse);
   };
@@ -37,12 +48,24 @@ vi.mock("@/lib/api/leads", async (importActual) => {
 
 import { LeadDetailClient } from "@/app/(dashboard)/leads/[id]/_components/LeadDetailClient";
 import { LeadDetailPanel } from "@/components/leads/command-center/LeadDetailPanel";
+import { leadsKeys } from "@/hooks/useLeads";
 import { useAuthStore } from "@/lib/stores/auth.store";
 import {
   consultationDraftKey,
   useConsultationDraftStore,
 } from "@/lib/stores/consultation-draft.store";
 import type { User } from "@/types/api.types";
+
+const HEN = {
+  id: "sts05",
+  name: "Hẹn gọi lại",
+  outcome_type: "neutral",
+  is_final: false,
+  is_universal: false,
+  color_code: "#22C55E",
+  stage_id: "stg02",
+  display_order: 10,
+};
 
 const khongLam = () => undefined;
 const MAN_LOI = [
@@ -74,6 +97,9 @@ async function moManLoi(Man: () => React.ReactElement, tieuDe: string) {
 const khoi = () => screen.queryByRole("region", { name: "Ghi chú chưa lưu" });
 
 beforeEach(() => {
+  // jsdom không có; bảng chi tiết cuộn về đầu khi đổi lead.
+  Element.prototype.scrollTo = () => undefined;
+  mayChu.ma = 404;
   useAuthStore.setState({ user: { id: 7 } as User, isAuthenticated: true });
 });
 afterEach(() => {
@@ -81,6 +107,9 @@ afterEach(() => {
   useConsultationDraftStore.setState({ drafts: {}, openLeadCounts: {} });
   useAuthStore.setState({ user: null, isAuthenticated: false });
 });
+
+const scrollToGoc = Element.prototype.scrollTo;
+afterAll(() => void (Element.prototype.scrollTo = scrollToGoc));
 
 describe.each(MAN_LOI)("%s báo lỗi", (_ten, Man, tieuDe) => {
   it("hiện ghi chú chưa lưu của lead ấy; sao chép được; bỏ thì khối và ô đều mất", async () => {
@@ -98,7 +127,10 @@ describe.each(MAN_LOI)("%s báo lỗi", (_ten, Man, tieuDe) => {
       fireEvent.click(screen.getByRole("button", { name: "Sao chép ghi chú" }));
       await waitFor(() => expect(chep).toHaveBeenCalledWith("dặn gọi lại sau lễ"));
 
+      // Một cú chạm nhầm không được làm mất ghi chú.
       fireEvent.click(screen.getByRole("button", { name: "Bỏ nội dung" }));
+      expect(khoi()).toHaveTextContent("dặn gọi lại sau lễ");
+      fireEvent.click(screen.getByRole("button", { name: "Bấm lần nữa để bỏ" }));
       expect(khoi()).toBeNull();
       expect(kho().drafts).toEqual({});
     } finally {
@@ -113,5 +145,78 @@ describe.each(MAN_LOI)("%s báo lỗi", (_ten, Man, tieuDe) => {
     expect(khoi()).toBeNull();
     expect(screen.queryByText(/của người khác/)).toBeNull();
     expect(kho().drafts[consultationDraftKey(8, 1)]).toBeDefined();
+  });
+
+  it("ô được sửa sau lần bấm đầu: hỏi lại từ đầu, chưa bỏ gì", async () => {
+    ghi(7, "chữ cũ");
+    await moManLoi(Man, tieuDe);
+    fireEvent.click(screen.getByRole("button", { name: "Bỏ nội dung" }));
+    ghi(7, "chữ mới gõ thêm");
+
+    fireEvent.click(screen.getByRole("button", { name: "Bỏ nội dung" }));
+    expect(khoi()).toHaveTextContent("chữ mới gõ thêm");
+    expect(screen.getByRole("button", { name: "Bấm lần nữa để bỏ" })).toBeInTheDocument();
+  });
+
+  it("lượt chưa rõ đã lưu hay chưa: khối không khẳng định là chưa lưu", async () => {
+    ghi(7, "đã gửi rồi");
+    act(() => {
+      kho().selectOutcome(
+        { userId: 7, leadId: 1, leadName: "Học viên A" },
+        { id: "sts05", name: "Hẹn", isFinal: false, asksLossReason: false, requiresLossReason: false },
+        0
+      );
+      const daGianh = kho().claimForSave(consultationDraftKey(7, 1), {
+        trigger: "manual",
+        userId: 7,
+        now: 0,
+      })!;
+      kho().failSave(daGianh.key, daGianh.attemptId, {
+        uncertain: true,
+        reason: "Xem dòng thời gian của lead trước khi lưu lại.",
+      });
+    });
+    await moManLoi(Man, tieuDe);
+
+    const khoiChuaRo = screen.getByRole("region", { name: "Ghi chú chưa rõ đã lưu hay chưa" });
+    expect(khoiChuaRo).toHaveTextContent("đã gửi rồi");
+    expect(khoiChuaRo).toHaveTextContent("Xem dòng thời gian của lead trước khi lưu lại.");
+    expect(khoiChuaRo).not.toHaveTextContent("Ghi chú chưa lưu");
+  });
+
+  // Lượt lưu "chưa rõ" tự làm mới lead đúng lúc mạng đang hỏng: thay cả màn là lấy mất form đang ghi dở.
+  it.each([
+    ["mất kết nối", null, true],
+    ["máy chủ lỗi", 500, true],
+    ["không còn được xem", 404, false],
+  ] as const)("đang mở mà lượt làm mới nền hỏng (%s): form còn hiện = %s", async (_ten, ma, conForm) => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(leadsKeys.detail(1), {
+      id: 1,
+      full_name: "Học viên A",
+      phone: "0900000000",
+      consultation_status_id: "sts05",
+      consultation_status: HEN,
+      pipeline_stage_id: "stg02",
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+      admission_profiles: [],
+      consultations: [],
+    });
+    mayChu.ma = ma;
+    render(
+      <QueryClientProvider client={client}>
+        <Man />
+      </QueryClientProvider>
+    );
+    await act(async () => void (await client.refetchQueries({ queryKey: leadsKeys.detail(1) })));
+    await waitFor(() => expect(client.getQueryState(leadsKeys.detail(1))?.status).toBe("error"));
+
+    if (conForm) {
+      expect(await screen.findByLabelText("Nội dung tư vấn")).toBeInTheDocument();
+      expect(screen.queryByText(tieuDe)).toBeNull();
+    } else {
+      expect(await screen.findByText(tieuDe)).toBeInTheDocument();
+    }
   });
 });

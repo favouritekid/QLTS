@@ -5,6 +5,9 @@
  * báo của lượt hỏng còn trên màn hình sau khi form đã biến mất. Nên các ca đếm lệnh ở `leadsApi.addConsultation` và đọc thông
  * báo trên DOM.
  */
+import fs from "node:fs";
+import path from "node:path";
+
 import { Activity, StrictMode } from "react";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { onlineManager, useQueryClient, type QueryClient } from "@tanstack/react-query";
@@ -59,7 +62,7 @@ vi.mock("@/lib/socket/client", () => ({ socketService: { onReconnect: () => unde
 
 import { Providers } from "@/app/providers";
 import { QuickConsultationSectionV2 } from "@/components/leads/QuickConsultationSectionV2";
-import { setApiLoggedOut } from "@/lib/api/session-flags";
+import { LOGIN_EPOCH_KEY, setApiLoggedOut } from "@/lib/api/session-flags";
 import { AUTH_ME_QUERY_KEY } from "@/lib/auth/session-user";
 import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state";
 import { useAuthStore } from "@/lib/stores/auth.store";
@@ -126,11 +129,18 @@ function LayQueryClient() {
   return null;
 }
 
-function Man({ leadId, an = false }: { leadId: number | null; an?: boolean }) {
+interface TuyChonMan {
+  /** Trang bị ẩn bằng `<Activity>`. */
+  an?: boolean;
+  /** Khung dashboard (nơi gắn bộ lưu) bị gỡ; khung thông báo vẫn còn. */
+  goKhung?: boolean;
+}
+
+function Man({ leadId, an = false, goKhung = false }: { leadId: number | null } & TuyChonMan) {
   return (
     <Providers>
       <LayQueryClient />
-      <ConsultationSaveRunner />
+      {!goKhung && <ConsultationSaveRunner />}
       <Activity mode={an ? "hidden" : "visible"}>
         {leadId !== null && <QuickConsultationSectionV2 key={leadId} leadId={leadId} />}
       </Activity>
@@ -152,7 +162,7 @@ async function mo(leadId: number) {
   const man = render(<Man leadId={leadId} />);
   await troi(20);
   return {
-    sang: async (leadMoi: number | null, tuyChon?: { an?: boolean }) => {
+    sang: async (leadMoi: number | null, tuyChon?: TuyChonMan) => {
       man.rerender(<Man leadId={leadMoi} {...tuyChon} />);
       await troi(20);
     },
@@ -168,6 +178,7 @@ const chonLyDo = (ten: string) =>
 const oGhiChu = () => screen.getByLabelText<HTMLTextAreaElement>("Nội dung tư vấn");
 const ghi = (chu: string) => fireEvent.change(oGhiChu(), { target: { value: chu } });
 const bamLuuNgay = () => fireEvent.click(screen.getByRole("button", { name: /Lưu ngay/ }));
+const bamVanLuuLai = () => fireEvent.click(screen.getByRole("button", { name: /Vẫn lưu lại/ }));
 const ctrlEnter = () => fireEvent.keyDown(window, { key: "Enter", ctrlKey: true });
 const nut = (ten: string) => screen.queryByRole("button", { name: ten });
 
@@ -196,6 +207,7 @@ afterEach(() => {
   vi.useRealTimers();
   onlineManager.setOnline(true);
   setApiLoggedOut(false);
+  localStorage.removeItem(LOGIN_EPOCH_KEY);
   useConsultationDraftStore.setState({ drafts: {}, openLeadCounts: {} });
   useAuthStore.setState({ user: null, isAuthenticated: false });
 });
@@ -528,6 +540,22 @@ describe("kết quả từ chối chờ chọn lý do", () => {
     expect(screen.queryByText("Lead đang bị khoá")).toBeNull();
   });
 
+  it("đổi từ «Khác» sang lý do cụ thể: không gửi kèm chữ đã gõ cho «Khác»", async () => {
+    await mo(1);
+    chon("Ngừng tư vấn");
+    chonLyDo("Khác");
+    expect(screen.getByText(/^Bắt buộc/)).toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText("Mô tả ngắn gọn lý do..."), {
+      target: { value: "chuyển nhà" },
+    });
+    chonLyDo("Học phí");
+    await troi(5000);
+
+    expect(mayChu.lenh).toHaveLength(1);
+    expect(mayChu.lenh[0].data).toHaveProperty("loss_reason_code");
+    expect(mayChu.lenh[0].data).not.toHaveProperty("loss_reason_note");
+  });
+
   it("từ chối không bắt buộc lý do: không tự đếm, Lưu ngay thì gửi, không kèm lý do", async () => {
     await mo(1);
     chon("Chưa quan tâm");
@@ -560,18 +588,38 @@ describe("kết quả từ chối chờ chọn lý do", () => {
 // Lưu hỏng, lưu chồng nhau
 // ---------------------------------------------------------------------------
 
-describe("kết quả của lệnh lưu", () => {
-  async function luuHongSauKhiRoi(loi: unknown) {
-    const man = await mo(1);
-    ghi("nội dung quan trọng");
-    chon("Hẹn gọi lại");
-    await man.sang(2);
-    await troi(5000);
-    mayChu.lenh[0].hong(loi);
-    await troi(50);
-    return man;
-  }
+const CAU_HONG = "Chưa lưu được tư vấn cho Học viên A";
+const loiBiTuChoi = () => loiMayChu(409, "Lead đã chuyển cho cán bộ khác");
 
+/** Gửi lượt tư vấn của lead 1 rồi sang lead 2; lệnh còn đang chờ trả lời. */
+async function guiRoiSangLeadKhac() {
+  const man = await mo(1);
+  ghi("nội dung quan trọng");
+  chon("Hẹn gọi lại");
+  await man.sang(2);
+  await troi(5000);
+  expect(mayChu.lenh).toHaveLength(1);
+  return man;
+}
+
+async function luuHongSauKhiRoi(loi: unknown) {
+  const man = await guiRoiSangLeadKhac();
+  mayChu.lenh[0].hong(loi);
+  await troi(50);
+  return man;
+}
+
+async function voiKhayChep(viec: (chep: ReturnType<typeof vi.fn>) => Promise<void>) {
+  const chep = vi.fn(async (_chu: string) => undefined);
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: chep } });
+  try {
+    await viec(chep);
+  } finally {
+    Reflect.deleteProperty(navigator, "clipboard");
+  }
+}
+
+describe("kết quả của lệnh lưu", () => {
   it("hỏng sau khi rời lead: nội dung còn, câu báo có tên và lý do máy chủ, không tự tắt", async () => {
     const man = await luuHongSauKhiRoi(loiMayChu(409, "Lead đã chuyển cho cán bộ khác"));
     expect(o(1)).toMatchObject({ phase: "failed", notes: "nội dung quan trọng" });
@@ -587,27 +635,25 @@ describe("kết quả của lệnh lưu", () => {
   });
 
   it("Sao chép ghi chú: chép đúng chữ và không đóng câu báo", async () => {
-    const chep = vi.fn(async (_chu: string) => undefined);
-    Object.defineProperty(navigator, "clipboard", {
-      configurable: true,
-      value: { writeText: chep },
-    });
-    try {
+    await voiKhayChep(async (chep) => {
       await luuHongSauKhiRoi(loiMayChu(409, "Lead đã chuyển cho cán bộ khác"));
       fireEvent.click(screen.getByRole("button", { name: "Sao chép ghi chú" }));
       await troi(1000);
       expect(chep).toHaveBeenCalledWith("nội dung quan trọng");
       expect(screen.getByText("Đã sao chép ghi chú")).toBeInTheDocument();
       expect(screen.getByText("Chưa lưu được tư vấn cho Học viên A")).toBeInTheDocument();
-    } finally {
-      Reflect.deleteProperty(navigator, "clipboard");
-    }
+    });
   });
 
   it("Bỏ nội dung: ô bị xoá, câu báo đóng, trình duyệt không hỏi khi rời trang nữa", async () => {
     await luuHongSauKhiRoi(loiMayChu(409, "Lead đã chuyển cho cán bộ khác"));
     expect(hoiKhiRoiTrang()).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Bỏ nội dung" }));
+    await troi(1000);
+    // Một cú chạm nhầm không được làm mất ghi chú.
+    expect(o(1)?.notes).toBe("nội dung quan trọng");
+    expect(screen.getByText(CAU_HONG)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Bấm lần nữa để bỏ" }));
     await troi(1000);
 
     expect(o(1)).toBeUndefined();
@@ -618,13 +664,36 @@ describe("kết quả của lệnh lưu", () => {
   it("Bỏ nội dung của lượt cũ không xoá được lượt đang ghi mới", async () => {
     const man = await luuHongSauKhiRoi(loiMayChu(409, "Lead đã chuyển cho cán bộ khác"));
     await man.sang(1);
-    const nutBoCu = screen.getByRole("button", { name: "Bỏ nội dung" });
+    fireEvent.click(screen.getByRole("button", { name: "Bỏ nội dung" }));
+    const nutBoCu = screen.getByRole("button", { name: "Bấm lần nữa để bỏ" });
     await act(async () => {
       chon("Đồng ý tư vấn");
       fireEvent.click(nutBoCu);
     });
 
     expect(o(1)).toMatchObject({ phase: "counting", notes: "nội dung quan trọng" });
+  });
+
+  it("ghi chú được sửa sau lần bấm «Bỏ nội dung» đầu: hỏi lại từ đầu, chưa bỏ gì", async () => {
+    const man = await luuHongSauKhiRoi(loiBiTuChoi());
+    await man.sang(1);
+    fireEvent.click(screen.getByRole("button", { name: "Bỏ nội dung" }));
+    ghi("nội dung quan trọng, vừa gõ thêm");
+    fireEvent.click(screen.getByRole("button", { name: "Bỏ nội dung" }));
+
+    expect(o(1)?.notes).toBe("nội dung quan trọng, vừa gõ thêm");
+    expect(nut("Bấm lần nữa để bỏ")).toBeInTheDocument();
+  });
+
+  it("lời xác nhận bỏ tự hết hiệu lực; bấm đúp không phải là hai lần bấm", async () => {
+    await luuHongSauKhiRoi(loiBiTuChoi());
+    fireEvent.click(screen.getByRole("button", { name: "Bỏ nội dung" }), { detail: 1 });
+    fireEvent.click(screen.getByRole("button", { name: "Bấm lần nữa để bỏ" }), { detail: 2 });
+    expect(o(1)).toBeDefined();
+
+    await troi(6000);
+    fireEvent.click(screen.getByRole("button", { name: "Bỏ nội dung" }));
+    expect(o(1)).toBeDefined();
   });
 
   it("thoát phiên khi còn câu báo hỏng: câu báo có tên lead cũng đóng theo", async () => {
@@ -641,6 +710,39 @@ describe("kết quả của lệnh lưu", () => {
     expect(screen.getByText("Chưa rõ đã lưu tư vấn cho Học viên A hay chưa")).toBeInTheDocument();
     expect(screen.getByText(/Xem dòng thời gian của lead trước khi lưu lại/)).toBeInTheDocument();
     expect(o(1)?.phase).toBe("failed");
+  });
+
+  it("máy chủ lỗi giữa chừng: form và câu báo cùng nói chưa rõ, nút ghi «Vẫn lưu lại» và gửi lại được", async () => {
+    const man = await luuHongSauKhiRoi(loiMayChu(500, "Lỗi hệ thống"));
+    expect(screen.getByText("Chưa rõ đã lưu tư vấn cho Học viên A hay chưa")).toBeInTheDocument();
+    await man.sang(1);
+
+    expect(
+      screen.getByText(/Chưa rõ đã lưu hay chưa, hãy xem dòng thời gian trước khi lưu lại/)
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Chưa lưu được/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Lưu ngay/ })).toBeNull();
+    bamVanLuuLai();
+    await troi(50);
+    expect(mayChu.lenh).toHaveLength(2);
+    expect(mayChu.lenh[1].data.notes).toBe("nội dung quan trọng");
+  });
+
+  it.each([
+    ["mất mạng từ trước khi gửi tới lúc hỏng: chắc chắn chưa lưu", [false, false], false],
+    ["mạng về giữa chừng: chưa rõ", [false, true], true],
+    ["mất mạng sau khi đã gửi: chưa rõ", [true, false], true],
+  ])("%s", async (_ten, [mangLucGui, mangLucHong], chuaRo) => {
+    const mang = vi.spyOn(navigator, "onLine", "get").mockReturnValue(mangLucGui);
+    const man = await guiRoiSangLeadKhac();
+    mang.mockReturnValue(mangLucHong);
+    mayChu.lenh[0].hong(new AxiosError("Network Error", AxiosError.ERR_NETWORK));
+    await troi(50);
+    await man.sang(1);
+
+    expect(o(1)?.failure?.uncertain).toBe(chuaRo);
+    expect(screen.queryAllByText(/Chưa lưu được/).length > 0).toBe(!chuaRo);
+    expect(screen.queryAllByText(/Chưa rõ đã lưu/).length > 0).toBe(chuaRo);
   });
 
   it("trình duyệt đang báo mất mạng: gửi và báo ngay, không treo lệnh để tự gửi về sau", async () => {
@@ -713,6 +815,184 @@ describe("kết quả của lệnh lưu", () => {
 });
 
 // ---------------------------------------------------------------------------
+// Câu báo hỏng theo kho, không theo khung
+// ---------------------------------------------------------------------------
+
+describe("câu báo hỏng sống theo ô trong kho", () => {
+  it("khung bị gỡ trước lúc dọn phiên: ô mất thì câu báo có tên lead cũng đóng", async () => {
+    const man = await luuHongSauKhiRoi(loiBiTuChoi());
+    await man.sang(null, { goKhung: true });
+    expect(screen.getByText(CAU_HONG)).toBeInTheDocument();
+    act(() => clearClientAuthState());
+    await troi(1000);
+
+    expect(screen.queryByText(/Học viên A/)).toBeNull();
+  });
+
+  it("khung gắn lại khi ô vẫn hỏng: còn đúng một câu báo, kể cả khi người dùng đã đóng nó", async () => {
+    const man = await luuHongSauKhiRoi(loiBiTuChoi());
+    await man.sang(null, { goKhung: true });
+    await man.sang(2);
+    await troi(1000);
+    expect(screen.getAllByText(CAU_HONG)).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Close toast" }));
+    await troi(1000);
+    expect(screen.queryByText(CAU_HONG)).toBeNull();
+    await man.sang(null, { goKhung: true });
+    await man.sang(2);
+    await troi(1000);
+    expect(screen.getAllByText(CAU_HONG)).toHaveLength(1);
+  });
+
+  it("lệnh hỏng về lúc khung đang bị gỡ: vẫn báo, nội dung còn", async () => {
+    const man = await guiRoiSangLeadKhac();
+    await man.sang(null, { goKhung: true });
+    mayChu.lenh[0].hong(loiBiTuChoi());
+    await troi(50);
+
+    expect(screen.getByText(CAU_HONG)).toBeInTheDocument();
+    expect(o(1)).toMatchObject({ phase: "failed", notes: "nội dung quan trọng" });
+  });
+
+  it("lệnh hỏng về sau khi đã thoát phiên: im lặng, không để lại tên lead", async () => {
+    await guiRoiSangLeadKhac();
+    act(() => clearClientAuthState());
+    mayChu.lenh[0].hong(loiBiTuChoi());
+    await troi(1000);
+
+    expect(screen.queryByText(/Học viên A/)).toBeNull();
+  });
+
+  it("đổi người khi kho chưa dọn: câu của người trước đóng; người ấy trở lại thì thấy lại", async () => {
+    await luuHongSauKhiRoi(loiBiTuChoi());
+    act(() => useAuthStore.setState({ user: nguoi(8) }));
+    await troi(1000);
+    expect(screen.queryByText(CAU_HONG)).toBeNull();
+
+    act(() => useAuthStore.setState({ user: nguoi(7) }));
+    await troi(1000);
+    expect(screen.getAllByText(CAU_HONG)).toHaveLength(1);
+  });
+
+  it("ô không còn mà nút chưa kịp biến mất: «Sao chép ghi chú» không chép gì", async () => {
+    await voiKhayChep(async (chep) => {
+      await luuHongSauKhiRoi(loiBiTuChoi());
+      const nutChep = screen.getByRole("button", { name: "Sao chép ghi chú" });
+      await act(async () => {
+        clearClientAuthState();
+        fireEvent.click(nutChep);
+      });
+      await troi(50);
+
+      expect(chep).not.toHaveBeenCalled();
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Thông báo xếp chồng
+// ---------------------------------------------------------------------------
+
+/**
+ * Nội dung của thông báo phía sau chỉ trong suốt chứ không mất: nút của nó đè lên trang và nhận cú chạm nhắm vào nút "Gọi". Luật
+ * nằm ở CSS, nên các ca dưới nạp ĐÚNG tệp CSS của ứng dụng rồi hỏi kiểu đã tính trên nút sonner sinh ra.
+ */
+describe("thông báo xếp chồng: phần không nhìn thấy không nhận chạm", () => {
+  const THU_MUC = path.resolve(__dirname, "../../styles");
+  let kieu: HTMLStyleElement;
+  beforeEach(() => {
+    kieu = document.createElement("style");
+    // Lớp Tailwind mà `Providers` gắn cho nút: chính nó bật lại chạm trên nút của thông báo ẩn, nên phải có mặt ở đây. Đặt TRƯỚC
+    // tệp luật vì jsdom lấy luật đứng sau, không xét `!important`.
+    kieu.textContent =
+      ".pointer-events-auto { pointer-events: auto; }\n" +
+      fs.readFileSync(path.join(THU_MUC, "toasts.css"), "utf8");
+    document.head.appendChild(kieu);
+  });
+  afterEach(() => {
+    kieu.remove();
+    document.body.style.pointerEvents = "";
+  });
+
+  const nhanCham = (dich: Element) => getComputedStyle(dich).pointerEvents !== "none";
+  const nutNhanCham = (ten: string) => nhanCham(screen.getByRole("button", { name: ten }));
+  const hienThem = async (chu = "Thông báo khác") => {
+    let ma: string | number = "";
+    act(() => void (ma = toast.success(chu, { duration: Infinity })));
+    await troi(500);
+    return ma;
+  };
+
+  it("tệp luật được nạp cùng CSS chung của ứng dụng", () => {
+    const chung = fs.readFileSync(path.join(THU_MUC, "globals.css"), "utf8");
+    expect(chung).toMatch(/^@import "\.\/toasts\.css";$/m);
+  });
+
+  it.each([
+    [
+      "câu lưu hỏng",
+      () => luuHongSauKhiRoi(loiBiTuChoi()),
+      CAU_HONG,
+      ["Bỏ nội dung", "Sao chép ghi chú"],
+    ],
+    [
+      "câu «Sẽ lưu»",
+      async () => {
+        const man = await mo(1);
+        chon("Hẹn gọi lại");
+        await man.sang(2);
+      },
+      "Sẽ lưu «Hẹn gọi lại» cho Học viên A",
+      ["Huỷ"],
+    ],
+  ] as Array<[string, () => Promise<unknown>, string, string[]]>)(
+    "%s bị thông báo khác che: chữ và nút không nhận chạm; thông báo kia đi hoặc chồng xoè ra thì nhận lại",
+    async (_ten, dung, cau, cacNut) => {
+      await dung();
+      const doc = () => [nhanCham(screen.getByText(cau)), ...cacNut.map(nutNhanCham)];
+      const tatCa = (giaTri: boolean) => [giaTri, ...cacNut.map(() => giaTri)];
+      expect(doc()).toEqual(tatCa(true));
+
+      const maKhac = await hienThem();
+      expect(doc()).toEqual(tatCa(false));
+
+      const khungThongBao = document.querySelector("[data-sonner-toaster]")!;
+      fireEvent.mouseMove(khungThongBao);
+      await troi(50);
+      expect(doc()).toEqual(tatCa(true));
+      fireEvent.mouseLeave(khungThongBao);
+      await troi(50);
+      expect(doc()).toEqual(tatCa(false));
+
+      act(() => void toast.dismiss(maKhac));
+      await troi(600);
+      expect(doc()).toEqual(tatCa(true));
+    }
+  );
+
+  it("thông báo bị đẩy ra ngoài số được hiện: nút vẫn tắt dù chồng đang xoè", async () => {
+    await luuHongSauKhiRoi(loiBiTuChoi());
+    for (const chu of ["Một", "Hai", "Ba"]) await hienThem(chu);
+    fireEvent.mouseMove(document.querySelector("[data-sonner-toaster]")!);
+    await troi(50);
+
+    const thongBao = screen.getByText(CAU_HONG).closest("[data-sonner-toast]")!;
+    expect(thongBao).toHaveAttribute("data-visible", "false");
+    expect(thongBao).toHaveAttribute("data-expanded", "true");
+    expect(nutNhanCham("Bỏ nội dung")).toBe(false);
+  });
+
+  it("khung trượt tắt chuột cả trang: thông báo ở trước vẫn nhận chạm cả phần chữ", async () => {
+    document.body.style.pointerEvents = "none";
+    await luuHongSauKhiRoi(loiBiTuChoi());
+    const chu = screen.getByText(CAU_HONG);
+    expect(getComputedStyle(chu.closest("[data-sonner-toast]")!).pointerEvents).toBe("auto");
+    expect(nhanCham(chu)).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Đúng người đang đăng nhập
 // ---------------------------------------------------------------------------
 
@@ -756,6 +1036,38 @@ describe("chỉ của người đang đăng nhập", () => {
     await troi(6000);
 
     expect(mayChu.lenh).toHaveLength(0);
+  });
+
+  it.each([
+    ["đồng hồ tới giờ", () => troi(5000)],
+    ["bấm Lưu ngay", async () => bamLuuNgay()],
+  ])("tab khác vừa đăng nhập người khác, %s: không gửi, ghi chú còn, có câu báo", async (_ten, lam) => {
+    await mo(1);
+    ghi("của người 7");
+    chon("Hẹn gọi lại");
+    localStorage.setItem(LOGIN_EPOCH_KEY, JSON.stringify({ e: "moi", u: 8 }));
+    await lam();
+    await troi(50);
+
+    expect(mayChu.lenh).toHaveLength(0);
+    expect(o(1)?.notes).toBe("của người 7");
+    expect(
+      screen.getByText("Chưa lưu: trình duyệt này đã đăng nhập tài khoản khác")
+    ).toBeInTheDocument();
+  });
+
+  it.each([
+    ["đúng người này", JSON.stringify({ e: "a", u: 7 })],
+    ["không ghi là ai", JSON.stringify({ e: "a", u: null })],
+    ["đọc ra rác", "{hỏng"],
+    ["chưa có dữ liệu", null],
+  ])("dấu đăng nhập của trình duyệt %s: vẫn gửi như thường", async (_ten, dau) => {
+    if (dau !== null) localStorage.setItem(LOGIN_EPOCH_KEY, dau);
+    await mo(1);
+    chon("Hẹn gọi lại");
+    await troi(5000);
+
+    expect(lenh()).toEqual([[1, "sts05"]]);
   });
 
   it("chưa biết ai đăng nhập: nút kết quả và ô ghi chú bị khoá", async () => {

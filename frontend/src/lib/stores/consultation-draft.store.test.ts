@@ -10,6 +10,7 @@ import {
   hasUnsavedContent,
   useConsultationDraftStore,
   type DraftOutcome,
+  type SaveFailure,
 } from "./consultation-draft.store";
 
 const LEAD = { userId: 7, leadId: 1, leadName: "Học viên A" };
@@ -21,6 +22,7 @@ const HEN: DraftOutcome = {
   asksLossReason: false,
   requiresLossReason: false,
 };
+const HONG: SaveFailure = { uncertain: false, reason: "Lead đang bị khoá" };
 const NGUNG: DraftOutcome = {
   id: "sts20",
   name: "Ngừng tư vấn",
@@ -70,15 +72,16 @@ describe("việc đến muộn của lượt cũ", () => {
   it("gửi lại sau khi hỏng là lượt mới: lệnh bỏ nội dung của lượt hỏng không còn tác dụng", () => {
     kho().selectOutcome(LEAD, HEN, 0);
     const cu = gianh("manual", 0)!.attemptId;
-    kho().failSave(KHOA, cu);
+    kho().failSave(KHOA, cu, HONG);
+    const banCu = o().revision;
     const moi = gianh("manual", 0)!.attemptId;
-    kho().failSave(KHOA, moi);
+    kho().failSave(KHOA, moi, HONG);
 
     expect(moi).not.toBe(cu);
-    kho().discard(KHOA, cu);
+    kho().discard(KHOA, banCu);
     kho().finishSave(KHOA, cu);
     expect(o()).toBeDefined();
-    kho().discard(KHOA, moi);
+    kho().discard(KHOA, o().revision);
     expect(o()).toBeUndefined();
   });
 
@@ -89,7 +92,7 @@ describe("việc đến muộn của lượt cũ", () => {
     kho().selectOutcome(LEAD, HEN, 0);
     gianh("manual", 0);
     kho().finishSave(KHOA, cu);
-    kho().failSave(KHOA, cu);
+    kho().failSave(KHOA, cu, HONG);
 
     expect(o().phase).toBe("saving");
   });
@@ -102,9 +105,44 @@ describe("việc đến muộn của lượt cũ", () => {
     kho().selectOutcome(LEAD, NGUNG, 0);
     kho().clearOutcome(KHOA);
     kho().cancelCountdown(KHOA, daGianh.attemptId);
-    kho().discard(KHOA, daGianh.attemptId);
+    kho().discard(KHOA, daGianh.revision);
 
     expect(o()).toBe(daGianh);
+  });
+});
+
+describe("bỏ nội dung theo số bản", () => {
+  it.each<[string, () => void]>([
+    ["sửa ghi chú", () => kho().editFields(LEAD, { notes: "chữ mới" })],
+    ["sửa rồi sửa lại y như cũ", () => {
+      kho().editFields(LEAD, { notes: "chữ mới" });
+      kho().editFields(LEAD, { notes: "chữ cũ" });
+    }],
+    ["đổi cách liên hệ", () => kho().editFields(LEAD, { method: "sms" })],
+    ["chọn kết quả", () => kho().selectOutcome(LEAD, HEN, 0)],
+  ])("%s sau khi thấy bản cũ: lệnh bỏ bản cũ không còn tác dụng", (_ten, sua) => {
+    kho().editFields(LEAD, { notes: "chữ cũ" });
+    const daThay = o().revision;
+    sua();
+    kho().discard(KHOA, daThay);
+
+    expect(o()).toBeDefined();
+  });
+});
+
+describe("lý do lưu hỏng", () => {
+  it.each<[string, () => void]>([
+    ["gửi lại", () => void gianh("manual", 0)],
+    ["đổi kết quả", () => kho().selectOutcome(LEAD, NGUNG, 0)],
+    ["bỏ kết quả", () => kho().clearOutcome(KHOA)],
+  ])("%s thì lý do của lượt trước không còn", (_ten, lam) => {
+    kho().editFields(LEAD, { notes: "x" });
+    kho().selectOutcome(LEAD, HEN, 0);
+    kho().failSave(KHOA, gianh("manual", 0)!.attemptId, HONG);
+    expect(o()).toMatchObject({ phase: "failed", failure: HONG });
+    lam();
+
+    expect(o().failure).toBeNull();
   });
 });
 

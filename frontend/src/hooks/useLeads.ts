@@ -1,11 +1,13 @@
 // src/hooks/useLeads.ts
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AxiosError, isCancel } from "axios";
-import { toast, type ExternalToast } from "sonner";
+import { toast } from "sonner";
 import { leadsApi } from "@/lib/api/leads";
 import { api } from "@/lib/api/client";
+import { isRefreshFailure } from "@/lib/api/refresh";
 import { workflowContextKeys } from "@/hooks/useWorkflowContext";
 import { myAppointmentsKey } from "@/hooks/useMyAppointments";
+import type { SaveFailure } from "@/lib/stores/consultation-draft.store";
 import type { ApiErrorResponse } from "@/types/api.types";
 import type { ReopenRequestItem } from "@/lib/api/leads";
 import type {
@@ -829,8 +831,11 @@ export interface AddConsultationVariables {
 }
 
 export interface UseAddConsultationOptions {
-  /** Phần thêm vào câu báo LỖI (nút, thời hạn, mã) để mỗi lượt hỏng chỉ có một thông báo. */
-  errorToast?: (variables: AddConsultationVariables) => ExternalToast | undefined;
+  /**
+   * Người gọi TỰ báo lỗi cho người dùng, bằng `describeAddConsultationError` — để mỗi lượt hỏng chỉ có một câu báo. Câu đã lưu
+   * và câu "không đổi trạng thái" vẫn do hook in.
+   */
+  silentError?: boolean;
   /**
    * Mặc định của React Query là treo lệnh khi trình duyệt báo mất mạng rồi tự gửi lúc có mạng lại. `true` ⇒ gửi ngay và hỏng
    * ngay: người dùng được báo, và không có lệnh nào nằm chờ để rồi đi bằng phiên khác.
@@ -838,14 +843,54 @@ export interface UseAddConsultationOptions {
   failFastOffline?: boolean;
 }
 
+/** Lệnh hỏng mà trình duyệt mất mạng từ trước lúc gửi tới tận lúc hỏng ⇒ chưa hề rời máy. */
+const neverLeftBrowser = new WeakSet<object>();
+
+/** Trình duyệt chỉ nói `false` khi chắc chắn không có mạng; `true` thì không bảo đảm gì. */
+function isBrowserOffline(): boolean {
+  return typeof navigator !== "undefined" && navigator.onLine === false;
+}
+
 /**
- * Lỗi mà không biết máy chủ đã ghi hay chưa: không có phản hồi, hoặc lớp proxy trả lời thay vì hết giờ / đứt kết nối.
- * Yêu cầu bị chính ứng dụng chặn trước khi gửi thì chắc chắn chưa ghi.
+ * Lỗi mà không biết máy chủ đã ghi hay chưa: không có phản hồi, hoặc 5xx (máy chủ có thể ghi xong rồi mới lỗi; lớp proxy có thể
+ * trả lời thay). Chắc chắn CHƯA ghi: máy chủ từ chối (4xx, kể cả khi lỗi về tới đây là của lượt làm mới phiên theo sau), ứng
+ * dụng tự chặn trước khi gửi, hoặc trình duyệt mất mạng từ trước khi gửi.
  */
 function isSaveOutcomeUnknown(error: AxiosError<ApiErrorResponse>): boolean {
-  if (isCancel(error)) return false;
+  if (isCancel(error) || isRefreshFailure(error) || neverLeftBrowser.has(error)) return false;
   const status = error.response?.status;
-  return status === undefined || status === 502 || status === 504;
+  return status === undefined || status >= 500;
+}
+
+function readErrorDetail(error: AxiosError<ApiErrorResponse>): string | undefined {
+  const detail = error.response?.data?.detail;
+  if (typeof detail === "string") return detail;
+  return Array.isArray(detail) ? detail.map((e) => e.msg).join(", ") : undefined;
+}
+
+/** Lượt lưu hỏng nói bằng lời — MỘT nguồn cho câu báo của hook, thông báo của bộ lưu và form. */
+export function describeAddConsultationError(thrown: unknown): SaveFailure {
+  const error = thrown as AxiosError<ApiErrorResponse>;
+  const detail = readErrorDetail(error);
+  if (!isSaveOutcomeUnknown(error)) {
+    const fallback = neverLeftBrowser.has(error)
+      ? "Trình duyệt đang mất mạng nên lệnh lưu chưa được gửi đi."
+      : "Thêm tư vấn thất bại";
+    return { uncertain: false, reason: detail || fallback };
+  }
+  const cause = error.response
+    ? "Máy chủ báo lỗi giữa chừng nên có thể đã ghi rồi."
+    : "Mất kết nối khi đang gửi nên máy chủ có thể đã nhận.";
+  return {
+    uncertain: true,
+    reason: `${detail ? `${detail}\n` : ""}${cause} Xem dòng thời gian của lead trước khi lưu lại.`,
+  };
+}
+
+export function addConsultationErrorTitle(leadName: string, { uncertain }: SaveFailure): string {
+  return uncertain
+    ? `Chưa rõ đã lưu tư vấn cho ${leadName} hay chưa`
+    : `Chưa lưu được tư vấn cho ${leadName}`;
 }
 
 /**
@@ -875,7 +920,16 @@ export function useAddConsultation(options?: UseAddConsultationOptions) {
   >({
     networkMode: options?.failFastOffline ? "always" : undefined,
     mutationFn: async ({ leadId, data }) => {
-      return await leadsApi.addConsultation(leadId, data);
+      const offlineAtSend = isBrowserOffline();
+      try {
+        return await leadsApi.addConsultation(leadId, data);
+      } catch (error) {
+        // Vẫn thử gửi khi trình duyệt báo mất mạng (có máy báo sai). Mạng về giữa chừng thì không còn chắc là chưa gửi.
+        if (offlineAtSend && isBrowserOffline() && error instanceof Error) {
+          neverLeftBrowser.add(error);
+        }
+        throw error;
+      }
     },
 
     onSuccess: async (result, { leadId, leadName }) => {
@@ -903,29 +957,16 @@ export function useAddConsultation(options?: UseAddConsultationOptions) {
       });
     },
 
-    onError: (error, variables) => {
-      const { leadName } = variables;
-      const extra = options?.errorToast?.(variables);
-
-      if (leadName && isSaveOutcomeUnknown(error)) {
-        toast.error(`Chưa rõ đã lưu tư vấn cho ${leadName} hay chưa`, {
-          ...extra,
-          description:
-            "Mất kết nối khi đang gửi nên máy chủ có thể đã nhận. Xem dòng thời gian của lead trước khi lưu lại.",
-        });
-        return;
+    onError: (error, { leadId, leadName }) => {
+      const failure = describeAddConsultationError(error);
+      if (failure.uncertain) {
+        // Người dùng được dặn xem dòng thời gian: nó phải là bản mới, không phải bản tải từ trước lượt gửi.
+        void invalidateLeadQueries(queryClient, leadId, { timeline: true });
       }
+      if (options?.silentError) return;
 
-      const detail = error.response?.data?.detail;
-      const message =
-        typeof detail === "string"
-          ? detail
-          : Array.isArray(detail)
-            ? detail.map((e) => e.msg).join(", ")
-            : "Thêm tư vấn thất bại";
-      toast.error(leadName ? `Chưa lưu được tư vấn cho ${leadName}` : "Lỗi tư vấn", {
-        ...extra,
-        description: message,
+      toast.error(leadName ? addConsultationErrorTitle(leadName, failure) : "Lỗi tư vấn", {
+        description: leadName ? failure.reason : readErrorDetail(error) || "Thêm tư vấn thất bại",
       });
     },
   });

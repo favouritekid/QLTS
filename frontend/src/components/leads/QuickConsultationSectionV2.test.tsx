@@ -205,6 +205,21 @@ describe("QuickConsultationSectionV2", () => {
     expect(screen.getByText("Ngày mai")).toBeDefined();
   });
 
+  it.each([
+    ["không tải được trạng thái", { data: undefined, isError: true, error: new Error("hỏng") }, "Không thể tải trạng thái"],
+    ["không có trạng thái nào", { data: [], isError: false, error: null }, "Không có trạng thái nào được cấu hình."],
+  ])("%s mà còn ghi dở: hiện khối ghi chú để lấy lại chữ", (_ten, ketQua, cau) => {
+    mockUseLead.mockReturnValue({ data: undefined });
+    mockUseAllowedNextStatuses.mockReturnValue({ isLoading: false, ...ketQua });
+    useConsultationDraftStore
+      .getState()
+      .editFields({ userId: 7, leadId: 1, leadName: "Học viên A" }, { notes: "dặn gọi lại" });
+    render(<QuickConsultationSectionV2 leadId={1} />);
+
+    expect(screen.getByText(cau)).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Ghi chú chưa lưu" })).toHaveTextContent("dặn gọi lại");
+  });
+
   it("shows method labels on all screen sizes", () => {
     render(<QuickConsultationSectionV2 leadId={1} />);
 

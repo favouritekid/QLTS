@@ -11,18 +11,23 @@
 import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { addDays, addHours, addMinutes, set } from "date-fns";
-import { toast, type ExternalToast } from "sonner";
+import { toast } from "sonner";
 
-import { copyConsultationNotes } from "@/components/leads/UnsavedConsultationNote";
-import { useAddConsultation, type AddConsultationVariables } from "@/hooks/useLeads";
+import {
+  showCountdownToast,
+  showFailureToast,
+  syncFailureToasts,
+} from "@/components/leads/consultation-toasts";
+import { describeAddConsultationError, useAddConsultation } from "@/hooks/useLeads";
 import { useSessionUser } from "@/hooks/useSessionUser";
-import { isApiLoggedOut } from "@/lib/api/session-flags";
+import { isApiLoggedOut, readLoginEpochState } from "@/lib/api/session-flags";
 import { AUTH_ME_QUERY_KEY, pickSessionUser } from "@/lib/auth/session-user";
 import { isSessionSwitchPending } from "@/lib/auth/session-switch-notice";
 import { useAuthStore } from "@/lib/stores/auth.store";
 import {
   hasUnsavedContent,
   onSaveRequest,
+  showsLossReasonNote,
   useConsultationDraftStore,
   type ConsultationDraft,
   type SaveTrigger,
@@ -67,79 +72,30 @@ function buildPayload(
     scheduled_at: resolveScheduledAt(draft, now),
     ...(draft.lossReasonCode && {
       loss_reason_code: draft.lossReasonCode,
-      loss_reason_note: draft.lossReasonNote || undefined,
+      // Đổi từ "Khác" sang lý do cụ thể thì ô chữ ẩn đi nhưng kho còn giữ chữ cũ.
+      ...(showsLossReasonNote(draft.lossReasonCode) && { loss_reason_note: draft.lossReasonNote }),
     }),
   };
 }
 
 // ---------------------------------------------------------------------------
-// Thông báo
+// Trình duyệt đang là của ai
 // ---------------------------------------------------------------------------
 
-/** Nút trong thông báo đủ to để chạm trên điện thoại; nội dung chiếm trọn hàng trên, nút xuống hàng dưới. */
-const TOAST_CLASS_NAMES: ExternalToast["classNames"] = {
-  toast: "flex-wrap",
-  content: "basis-4/5",
-  actionButton: "!h-11 !px-3 sm:!h-7",
-  cancelButton: "!h-11 !px-3 sm:!h-7",
-};
-
-function failureToastId(attemptId: number): string {
-  return `consultation-failed-${attemptId}`;
+/**
+ * Tab khác vừa đăng nhập NGƯỜI KHÁC: cookie phiên dùng chung nên gửi lúc này là ghi lượt tư vấn dưới tên người ấy, dù tab này còn
+ * hiện người cũ. Chỉ tin bằng chứng rõ: không đọc được hoặc chưa có dữ liệu thì không chặn.
+ */
+function isBrowserSignedInAsOther(userId: number): boolean {
+  const login = readLoginEpochState();
+  return login.known && login.userId !== null && login.userId !== userId;
 }
 
-/**
- * Nút cho câu báo lỗi mà `useAddConsultation` in ra. Chỉ gắn khi ô của lượt đang gửi còn trong kho: đã thoát phiên thì câu báo
- * tự tắt theo hạn chung, không để lại tên lead trên màn hình.
- */
-function failureToastOptions({ leadId }: AddConsultationVariables): ExternalToast | undefined {
-  const draft = Object.values(useConsultationDraftStore.getState().drafts).find(
-    (d) => d.leadId === leadId && d.phase === "saving"
-  );
-  if (!draft) return undefined;
-  const { key, attemptId, notes } = draft;
-  return {
-    id: failureToastId(attemptId),
-    duration: Infinity,
-    classNames: TOAST_CLASS_NAMES,
-    cancel: {
-      label: "Bỏ nội dung",
-      onClick: () => useConsultationDraftStore.getState().discard(key, attemptId),
-    },
-    action: notes.trim()
-      ? {
-          label: "Sao chép ghi chú",
-          onClick: (event) => {
-            // sonner đóng thông báo sau mỗi cú bấm trừ khi bị chặn; ở đây phải còn để bấm tiếp.
-            event.preventDefault();
-            const current = useConsultationDraftStore.getState().drafts[key];
-            void copyConsultationNotes(current?.attemptId === attemptId ? current.notes : notes);
-          },
-        }
-      : undefined,
-  };
-}
-
-/**
- * Mã thông báo có thêm số lần hiện: sonner gỡ thông báo chậm vài nhịp, hiện lại đúng mã vừa gỡ thì bị lần gỡ ấy cuốn theo.
- */
-let countdownToastCount = 0;
-
-function showCountdownToast(draft: ConsultationDraft): string {
-  const { key, attemptId, leadId, leadName, outcome } = draft;
-  countdownToastCount += 1;
-  const id = `consultation-countdown-${attemptId}-${countdownToastCount}`;
-  toast.info(`Sẽ lưu «${outcome?.name ?? ""}» cho ${leadName ?? `lead #${leadId}`}`, {
-    id,
-    // Đóng khi ô rời trạng thái đang đếm, không theo hạn chung.
-    duration: Infinity,
-    classNames: TOAST_CLASS_NAMES,
-    action: {
-      label: "Huỷ",
-      onClick: () => useConsultationDraftStore.getState().cancelCountdown(key, attemptId),
-    },
+function showOtherLoginToast(): void {
+  toast.error("Chưa lưu: trình duyệt này đã đăng nhập tài khoản khác", {
+    id: "consultation-other-login",
+    description: "Sao chép ghi chú nếu cần rồi tải lại trang.",
   });
-  return id;
 }
 
 // ---------------------------------------------------------------------------
@@ -153,7 +109,7 @@ export function ConsultationSaveRunner() {
   const queryClient = useQueryClient();
   const userId = useSessionUser()?.id ?? null;
   const { mutateAsync } = useAddConsultation({
-    errorToast: failureToastOptions,
+    silentError: true,
     failFastOffline: true,
   });
   const hasUnsaved = useConsultationDraftStore((s) =>
@@ -161,9 +117,18 @@ export function ConsultationSaveRunner() {
   );
 
   useEffect(() => {
+    syncFailureToasts(userId);
     if (userId === null) return;
 
     const { getState, subscribe } = useConsultationDraftStore;
+
+    /** Hỏi "ai đang đăng nhập" đúng lúc cần, không dùng giá trị của lần vẽ trước. */
+    const readSessionUserId = () =>
+      pickSessionUser(
+        queryClient.getQueryData<User>(AUTH_ME_QUERY_KEY),
+        useAuthStore.getState().user,
+        !isSessionSwitchPending()
+      )?.id ?? null;
 
     const deliver = async (draft: ConsultationDraft) => {
       const { key, attemptId, leadId, leadName, outcome } = draft;
@@ -174,9 +139,13 @@ export function ConsultationSaveRunner() {
           leadName: leadName ?? undefined,
           data: buildPayload(draft, outcome, new Date()),
         });
-      } catch {
-        // Câu báo do `useAddConsultation` in; ở đây chỉ giữ lại nội dung.
-        getState().failSave(key, attemptId);
+      } catch (error) {
+        getState().failSave(key, attemptId, describeAddConsultationError(error));
+        // Báo ngay cả khi khung đã gỡ. Ô không còn (đã thoát phiên) hoặc đã sang người khác thì không để lại tên lead.
+        const failed = getState().drafts[key];
+        if (failed?.attemptId === attemptId && failed.userId === readSessionUserId()) {
+          showFailureToast(failed);
+        }
         return;
       }
       getState().finishSave(key, attemptId);
@@ -184,15 +153,14 @@ export function ConsultationSaveRunner() {
 
     const send = (key: string, trigger: SaveTrigger) => {
       if (isApiLoggedOut()) return;
-      // Hỏi "ai đang đăng nhập" đúng lúc gửi, không dùng giá trị của lần vẽ trước.
-      const sender = pickSessionUser(
-        queryClient.getQueryData<User>(AUTH_ME_QUERY_KEY),
-        useAuthStore.getState().user,
-        !isSessionSwitchPending()
-      );
+      const senderId = readSessionUserId();
+      if (senderId !== null && isBrowserSignedInAsOther(senderId)) {
+        showOtherLoginToast();
+        return;
+      }
       const claimed = getState().claimForSave(key, {
         trigger,
-        userId: sender?.id ?? null,
+        userId: senderId,
         now: Date.now(),
       });
       if (claimed) void deliver(claimed);
@@ -238,12 +206,7 @@ export function ConsultationSaveRunner() {
 
     const stopListening = [
       onSaveRequest((key) => send(key, "manual")),
-      subscribe((state, previous) => {
-        for (const old of Object.values(previous.drafts)) {
-          const current = state.drafts[old.key];
-          const stillFailed = current?.phase === "failed" && current.attemptId === old.attemptId;
-          if (old.phase === "failed" && !stillFailed) toast.dismiss(failureToastId(old.attemptId));
-        }
+      subscribe(() => {
         sendDueDrafts();
         syncCountdownToasts();
       }),

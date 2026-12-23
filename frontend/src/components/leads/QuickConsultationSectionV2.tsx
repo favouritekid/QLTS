@@ -33,6 +33,7 @@ import {
   showsLossReason,
   requiresLossReason,
 } from "@/components/leads/LossReasonQuickSelect";
+import { UnsavedConsultationNote } from "@/components/leads/UnsavedConsultationNote";
 import {
   SELECTABLE_CONSULTATION_METHODS,
   getConsultationMethodMeta,
@@ -188,6 +189,7 @@ export function QuickConsultationSectionV2({
   const lossReasonCode = draft?.lossReasonCode ?? null;
   const phase = draft?.phase ?? "editing";
   const isSaving = phase === "saving";
+  const isUncertain = draft?.failure?.uncertain === true;
   const savingStatusId = isSaving ? draft?.outcome?.id : undefined;
   // Đang gửi thì thanh chờ và ô lý do ẩn đi, nút kết quả hiện vòng xoay.
   const pendingOutcome = isSaving ? null : (draft?.outcome ?? null);
@@ -397,20 +399,27 @@ export function QuickConsultationSectionV2({
     );
   }
 
+  // Hai màn này thay chỗ cả ô ghi chú: chữ đang ghi dở phải còn lấy ra được.
   if (isError) {
     return (
-      <div className="rounded-lg bg-error-50 p-4 text-sm text-error-600">
-        <p className="font-medium">Không thể tải trạng thái</p>
-        <p className="mt-1 text-xs">{error?.message || "Lỗi không xác định"}</p>
+      <div className="space-y-3">
+        <div className="rounded-lg bg-error-50 p-4 text-sm text-error-600">
+          <p className="font-medium">Không thể tải trạng thái</p>
+          <p className="mt-1 text-xs">{error?.message || "Lỗi không xác định"}</p>
+        </div>
+        <UnsavedConsultationNote leadId={leadId} />
       </div>
     );
   }
 
   if (statuses.length === 0) {
     return (
-      <div className="text-muted-foreground bg-muted/50 rounded-lg p-4 text-sm">
-        <p>Không có trạng thái nào được cấu hình.</p>
-        <p className="mt-1 text-xs">Vui lòng liên hệ Admin để thiết lập.</p>
+      <div className="space-y-3">
+        <div className="text-muted-foreground bg-muted/50 rounded-lg p-4 text-sm">
+          <p>Không có trạng thái nào được cấu hình.</p>
+          <p className="mt-1 text-xs">Vui lòng liên hệ Admin để thiết lập.</p>
+        </div>
+        <UnsavedConsultationNote leadId={leadId} />
       </div>
     );
   }
@@ -751,15 +760,26 @@ export function QuickConsultationSectionV2({
               <div className="h-1 w-full bg-primary" />
             )}
 
-            <div className="flex items-center justify-between gap-2 px-3 py-2">
-              <div className="flex min-w-0 items-center gap-2">
+            <div
+              className={cn(
+                "flex items-center justify-between gap-2 px-3 py-2",
+                // Câu này dài và phải đọc được trọn: chiếm cả hàng, nút xuống hàng dưới.
+                isUncertain && "flex-wrap justify-end"
+              )}
+            >
+              <div className={cn("flex min-w-0 items-center gap-2", isUncertain && "basis-full")}>
                 {phase === "failed" ? (
                   <AlertTriangle className="h-4 w-4 flex-shrink-0 text-error-600" />
                 ) : (
                   <CheckCircle2 className="h-4 w-4 flex-shrink-0 text-primary" />
                 )}
-                <span className="truncate text-sm text-primary">
-                  {phase === "failed" ? "Chưa lưu được" : "Sẽ lưu"}:{" "}
+                <span className={cn("text-sm text-primary", !isUncertain && "truncate")}>
+                  {isUncertain
+                    ? "Chưa rõ đã lưu hay chưa, hãy xem dòng thời gian trước khi lưu lại"
+                    : phase === "failed"
+                      ? "Chưa lưu được"
+                      : "Sẽ lưu"}
+                  :{" "}
                   <strong>{pendingOutcome.name}</strong>
                 </span>
               </div>
@@ -782,7 +802,7 @@ export function QuickConsultationSectionV2({
                   onClick={() => saveDraftNow(draft.key)}
                   title="Ctrl+Enter để lưu nhanh"
                 >
-                  Lưu ngay
+                  {isUncertain ? "Vẫn lưu lại" : "Lưu ngay"}
                   <kbd className="ml-1.5 hidden items-center rounded bg-primary-foreground/20 px-1 py-0.5 font-mono text-[9px] sm:inline-flex">
                     {typeof navigator !== "undefined" && /Mac/i.test(navigator.userAgent) ? "⌘↵" : "Ctrl+↵"}
                   </kbd>
