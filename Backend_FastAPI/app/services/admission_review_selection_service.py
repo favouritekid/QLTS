@@ -519,7 +519,14 @@ async def inactive_flag_blockers(db: AsyncSession, session_id: int) -> List[Inac
 
 
 async def assert_inactive_flags_resolved(db: AsyncSession, session_id: int) -> None:
-    """Chặn "Đề xuất khoá" khi còn dòng cờ "đang ngừng" chưa xử lý ⇒ 409 ``INACTIVE_FLAG_UNRESOLVED`` (id hồ sơ tăng dần)."""
+    """Chặn "Đề xuất khoá" khi còn dòng cờ "đang ngừng" chưa xử lý ⇒ 409 ``INACTIVE_FLAG_UNRESOLVED`` (id hồ sơ tăng dần).
+
+    S1: lượt mới nhất tính trên danh sách / điểm sàn khác bây giờ ⇒ 409 ``RUN_INPUT_OUTDATED`` TRƯỚC — em mới vào danh sách chưa có dòng
+    nào, nên "không còn cờ nào" không nói gì về em ấy. Toàn năm: không đổi."""
+    session = await _require_session(db, session_id)
+    run_id = await repo.latest_done_evaluate_run_id(db, session_id)
+    if run_id is not None and (await _staleness(db, session, [run_id])).input_outdated(run_id):
+        raise review_errors.run_input_outdated()
     blockers = await inactive_flag_blockers(db, session_id)
     if blockers:
         raise SelectionConflict(INACTIVE_FLAG_UNRESOLVED, {"profile_ids": sorted(b.profile_id for b in blockers)})

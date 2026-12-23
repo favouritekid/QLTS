@@ -257,6 +257,9 @@ KV1_AREA_CODE = "KV1"
 
 DOCUMENT_STATUS_VERIFIED = "verified"
 DOCUMENT_STATUS_REJECTED = "rejected"
+DOCUMENT_STATUS_MISSING = "missing"
+#: Dòng giấy còn đó nhưng người duyệt KHÔNG duyệt được nữa, em phải nộp lại: bị từ chối, hoặc đã "Đặt lại" (tệp đã gỡ).
+DOCUMENT_STATUSES_TO_RESUBMIT: FrozenSet[str] = frozenset({DOCUMENT_STATUS_REJECTED, DOCUMENT_STATUS_MISSING})
 
 #: Trạng thái cổng nguyện vọng (kết quả :func:`choice_gate_facts`).
 GATE_PASSED = "passed"
@@ -684,18 +687,24 @@ def application_fee_cleared(application_fees: Sequence[FeeFacts], choices_fee_fr
 
 
 # ═══════════════════════════════════════════ E4 — giấy bắt buộc ═══════════════════════════════════════════
-def document_condition(applied_rules: Any, path_documents: Mapping[str, DocumentRowFacts]) -> DocumentCondition:
+def document_condition(
+    applied_rules: Any, path_documents: Mapping[str, DocumentRowFacts], *, scope_kind: str = REVIEW_SCOPE_YEAR
+) -> DocumentCondition:
     """E4 hai bước (§6.2): (1) cấu hình giấy hợp lệ — ``required_document_codes`` (MỘT nguồn); mất / hỏng ⇒ mã cấu hình,
     ``document_gaps = None``, KHÔNG sang bước 2; (2) đối chiếu TỪNG mã bắt buộc với dòng giấy thường: không có dòng ⇒
     ``mandatory_document_missing``; có dòng mà trạng thái ≠ ``verified`` (kể cả ``paper_submitted``) ⇒
-    ``mandatory_document_not_verified``. Giấy không bắt buộc / ngoài cấu hình không chặn."""
+    ``mandatory_document_not_verified``. Giấy không bắt buộc / ngoài cấu hình không chặn.
+
+    ``list`` (hợp đồng bổ sung 2 §1): giấy :data:`DOCUMENT_STATUSES_TO_RESUBMIT` tính là THIẾU — bảng kiểm giao việc theo mã, mà việc kế
+    tiếp là em nộp lại chứ không phải người duyệt bấm duyệt. ``year`` giữ nguyên (đổi thì mã băm dòng của lượt đang có đổi theo)."""
     required = required_document_codes(applied_rules)
     if required.error is not None:
         return DocumentCondition((required.error,), None, (), required.material)
     codes = required.codes or ()
-    missing = sorted(c for c in codes if c not in path_documents)
+    to_resubmit = DOCUMENT_STATUSES_TO_RESUBMIT if scope_kind == REVIEW_SCOPE_LIST else frozenset()
+    missing = sorted(c for c in codes if c not in path_documents or path_documents[c].status in to_resubmit)
     not_verified = sorted(
-        c for c in codes if c in path_documents and path_documents[c].status != DOCUMENT_STATUS_VERIFIED
+        c for c in codes if c not in missing and path_documents[c].status != DOCUMENT_STATUS_VERIFIED
     )
     reasons: List[str] = []
     if missing:
@@ -930,7 +939,7 @@ def profile_condition_codes(profile: ProfileFacts, run: RunFacts) -> Tuple[Tuple
     if not application_fee_cleared(profile.application_fees, [c.application_fee_free for c in profile.choices]):
         codes.add(APPLICATION_FEE_NOT_CLEARED)
     # E4
-    document = document_condition(profile.applied_rules, profile.path_documents)
+    document = document_condition(profile.applied_rules, profile.path_documents, scope_kind=run.scope_kind)
     codes.update(document.reason_codes)
     # E5 + E6 mức hồ sơ
     codes.update(e6_profile_codes(check))

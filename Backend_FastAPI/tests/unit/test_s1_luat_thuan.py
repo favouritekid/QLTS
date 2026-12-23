@@ -117,6 +117,34 @@ def test_trang_thai_da_co_dong_o_toan_nam_thi_danh_sach_ra_cung_dong(trang_thai)
     assert _dong_list(ho_so) == B._dong(ho_so)
 
 
+# ═══════════════════════════════════════════ giấy phải nộp lại (hợp đồng bổ sung 2 §1) ═══════════════════════════════════════════
+def _giay_o(trang_thai):
+    return B._ho_so(docs={B.HOC_BA: R.DocumentRowFacts(1, trang_thai)})
+
+
+@pytest.mark.parametrize("trang_thai", ["rejected", "missing"], ids=["bi_tu_choi", "da_dat_lai"])
+def test_giay_nguoi_duyet_khong_duyet_duoc_nua_thi_danh_sach_bao_thieu(trang_thai):
+    """Báo "chờ duyệt" là giao nhầm việc: người duyệt không còn nút nào, em phải nộp lại."""
+    dong = _dong_list(_giay_o(trang_thai))
+    assert (dong.reason_codes, dong.document_gaps) == (
+        ("mandatory_document_missing",), {"missing": [B.HOC_BA], "not_verified": []}
+    )
+
+
+@pytest.mark.parametrize("trang_thai", ["uploaded", "paper_submitted"])
+def test_giay_con_duyet_duoc_thi_danh_sach_van_bao_cho_duyet(trang_thai):
+    dong = _dong_list(_giay_o(trang_thai))
+    assert (dong.reason_codes, dong.document_gaps) == (
+        ("mandatory_document_not_verified",), {"missing": [], "not_verified": [B.HOC_BA]}
+    )
+
+
+@pytest.mark.parametrize("trang_thai", ["rejected", "missing"])
+def test_giay_phai_nop_lai_o_toan_nam_giu_ma_cu(trang_thai):
+    """Lần xét toàn năm: đổi mã là đổi mã băm dòng của lượt đang có."""
+    assert B._dong(_giay_o(trang_thai)).reason_codes == ("mandatory_document_not_verified",)
+
+
 # ═══════════════════════════════════════════ em đang chờ rút (mục 7 §5.9) ═══════════════════════════════════════════
 @pytest.mark.parametrize("che_do", HAI_CHE_DO)
 def test_cho_rut_hoc_phi_con_du_thi_dat_kem_co(che_do):

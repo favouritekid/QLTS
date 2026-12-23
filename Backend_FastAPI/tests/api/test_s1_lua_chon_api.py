@@ -138,6 +138,25 @@ async def test_doi_diem_san_thi_lua_chon_cung_cu(client, admin_token_headers, da
     assert await _ly_do_cu(client, h, k["sid"], k["hs"]["X"]) == (["input_outdated"], ["input_outdated"], "stale")
 
 
+async def test_them_em_chua_kiem_lai_thi_khong_coi_la_da_xu_ly_het_co(client, admin_token_headers, da_kiem):
+    """Em mới vào danh sách chưa có dòng kết quả nào để mang cờ ⇒ phép kiểm cờ phải đòi kiểm lại, không trả lời thay em ấy."""
+    from app.services.admission_review_errors import ReviewConflict
+    from app.services.admission_review_selection_service import assert_inactive_flags_resolved
+
+    h, k = admin_token_headers, da_kiem
+    dong = await dong_luot(client, h, k["sid"], k["rid"])
+    for ten in "AX":
+        pid = k["hs"][ten]
+        assert (await _ghi(client, h, k["sid"], pid, bam=dong[pid]["row_hash"], luot=k["rid"])).status_code == 200
+    async with AsyncSessionLocal() as s:
+        await assert_inactive_flags_resolved(s, k["sid"])  # tiền đề: hai em đang có đều đã xử lý cờ
+    await them_ok(client, h, k["sid"], [k["hs"]["B"]], 3)
+    async with AsyncSessionLocal() as s:
+        with pytest.raises(ReviewConflict) as e:
+            await assert_inactive_flags_resolved(s, k["sid"])
+    assert e.value.reason_code == "run_input_outdated"
+
+
 # ═══════════════════════════════════════════ mục 13 ═══════════════════════════════════════════
 async def test_sua_quyet_dinh_cu_thi_lua_chon_van_con_hieu_luc(client, admin_token_headers, da_kiem):
     h, k = admin_token_headers, da_kiem

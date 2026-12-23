@@ -88,7 +88,7 @@ _STATUS_FEE_DOCUMENT: Tuple[ReasonEntry, ...] = (
     ),
     ReasonEntry(
         "mandatory_document_missing", "Thiếu giấy bắt buộc", GROUP_PROFILE_OFFICER,
-        "Nhắc em nộp rồi tải giấy lên hồ sơ.",
+        "Nhắc em nộp, hoặc nộp lại giấy bị từ chối, rồi tải lên hồ sơ.",
     ),
     ReasonEntry(
         "mandatory_document_not_verified", "Giấy bắt buộc chờ duyệt", GROUP_DOCUMENT_REVIEWER,

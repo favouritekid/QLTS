@@ -36,7 +36,7 @@ from tests.api.gd2b_lan_xet_tro_giup import (
     pid_cua,
     so_run,
 )
-from tests.api.s1_tro_giup import chay, lan_xet_san, loi, them_ok, theo_ho_so
+from tests.api.s1_tro_giup import chay, chay_ok, dong_luot, lan_xet_san, loi, them_ok, theo_ho_so
 
 pytestmark = pytest.mark.integration
 
@@ -122,6 +122,46 @@ async def test_lenh_them_bi_huy_thi_luot_chay_thanh_cong(client, admin_token_hea
     r = await _chay_khi_phien_khac_dang_them(client, admin_token_headers, nen, "rollback")
     assert r.status_code == 202, r.text
     assert await so_run(nen["sid"]) == 1
+
+
+async def _ghi_lua_chon_khi_phien_khac_dang_them(client, h, d, ket: str):
+    """Đã có một lượt xong. Phiên 1 thêm em b (chưa commit) → ghi lựa chọn cho em a phải CHỜ khoá dòng lần xét → phiên 1 kết thúc."""
+    rid = (await chay_ok(client, h, d["sid"], 3))["id"]
+    bam = (await dong_luot(client, h, d["sid"], rid))[d["hs"]["a"]]["row_hash"]
+    than = {"kind": "exclude_this_session", "based_on_row_hash": bam, "supersedes_id": None, "note": "Lý do giả", "based_on_run_id": rid}
+    s1 = AsyncSessionLocal()
+    viec = None
+    try:
+        pid1 = await pid_cua(s1)
+        await _them_em(s1, d)
+        viec = asyncio.ensure_future(client.put(f"{P}/{d['sid']}/selections/{d['hs']['a']}", headers=h, json=than))
+        loai = await bi_chan_boi(pid1, viec)
+        assert loai in ("transactionid", "tuple"), "Ghi lựa chọn KHÔNG chờ khoá dòng lần xét (%s) — %s" % (loai, mo_ta(viec))
+        await getattr(s1, ket)()
+        return await asyncio.wait_for(viec, 20)
+    finally:
+        await dong(s1, viec)
+
+
+async def _so_lua_chon(sid: int) -> int:
+    async with AsyncSessionLocal() as s:
+        return (
+            await s.execute(text("SELECT count(*) FROM admission_review_selection WHERE session_id = :s"), {"s": sid})
+        ).scalar_one()
+
+
+async def test_ghi_lua_chon_cho_lenh_them_dang_do_roi_409(client, admin_token_headers, nen):
+    """Danh sách phải được đọc SAU khi có khoá: đọc trước thì thấy danh sách cũ, ghi lựa chọn lên một lượt đã cũ."""
+    r = await _ghi_lua_chon_khi_phien_khac_dang_them(client, admin_token_headers, nen, "commit")
+    loi(r, 409, "RUN_INPUT_OUTDATED", "run_input_outdated")
+    assert await _so_lua_chon(nen["sid"]) == 0
+
+
+async def test_lenh_them_bi_huy_thi_ghi_lua_chon_thanh_cong(client, admin_token_headers, nen):
+    """Đối chứng: phiên kia lùi lại ⇒ lượt còn đúng ⇒ ghi được."""
+    r = await _ghi_lua_chon_khi_phien_khac_dang_them(client, admin_token_headers, nen, "rollback")
+    assert r.status_code == 200, r.text
+    assert await _so_lua_chon(nen["sid"]) == 1
 
 
 async def test_hai_nguoi_cung_them_nguoi_sau_409(client, admin_token_headers, nen):
