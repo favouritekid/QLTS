@@ -38,7 +38,9 @@ export function runSummaryGia(over: Obj = {}): Obj {
     duration_ms: 14000,
     tab_counts: { auto: 120, needs_decision: 8, not_passed: 31, ineligible: 57 },
     config_changed_since_run: false,
+    rule_outdated: false,
     input_outdated: false,
+    scope_kind: "year",
     ...over,
   }
 }
@@ -109,9 +111,18 @@ export function listItemGia(over: Obj = {}): Obj {
   }
 }
 
-/** Trang (HĐ4 §1.6). `can_create` chỉ E2 đọc (S1); trang khác bỏ qua. */
+/** Trang (HĐ4 §1.6). `can_create`, `supports_list_scope` chỉ E2 đọc (S1); trang khác bỏ qua. */
 export function pageGia(items: Obj[], over: Obj = {}): Obj {
-  return { items, can_create: true, total: items.length, page: 1, page_size: 20, total_pages: items.length ? 1 : 0, ...over }
+  return {
+    items,
+    can_create: true,
+    supports_list_scope: true,
+    total: items.length,
+    page: 1,
+    page_size: 20,
+    total_pages: items.length ? 1 : 0,
+    ...over,
+  }
 }
 
 /** `RunOut` — lượt 11 đã xong. */
@@ -185,7 +196,9 @@ export function runGia(over: Obj = {}): Obj {
       ],
     },
     config_changed_since_run: false,
+    rule_outdated: false,
     input_outdated: false,
+    scope_kind: "year",
     ...over,
   }
 }
@@ -371,6 +384,7 @@ export function sessionDanhSachGia(over: Obj = {}): Obj {
     scope_kind: "list",
     old_decision: { number: "1786", signed_on: "2026-08-12" },
     member_count: 2,
+    latest_run: runSummaryGia({ scope_kind: "list" }),
     available_actions: ["edit_members", "edit_old_decision", "edit_floors", "run_evaluate", "cancel"],
     ...over,
   })

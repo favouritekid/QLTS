@@ -127,7 +127,9 @@ describe("HĐ4 §1.8 — trường lạ bị bỏ qua, giá trị lạ không l�
 
 describe("S1 — giao diện mới đọc được máy chủ TRƯỚC S1 (Codex S2: hai ảnh lệch phiên bản lúc triển khai / lùi)", () => {
   /** Bỏ các khoá S1 khỏi một phản hồi ⇒ đúng thân mà máy chủ `97021f47` trả. */
-  const KHOA_S1 = ["scope_kind", "old_decision", "member_count", "can_view_runs", "can_create", "input_outdated"]
+  const KHOA_S1 = [
+    "scope_kind", "old_decision", "member_count", "can_view_runs", "can_create", "supports_list_scope", "input_outdated",
+  ]
   const cu = (o: unknown): unknown =>
     Array.isArray(o)
       ? o.map(cu)
@@ -156,10 +158,18 @@ describe("S1 — giao diện mới đọc được máy chủ TRƯỚC S1 (Codex
     expect([p.can_create, p.supports_list_scope]).toEqual([true, false])
   })
 
-  it("E7, E8: thiếu input_outdated ⇒ false", () => {
-    expect(runSchema.parse(cu(runGia())).input_outdated).toBe(false)
+  it("E7, E8: không khoá S1 nào ⇒ lượt toàn năm, chưa cũ", () => {
+    const r = runSchema.parse(cu(runGia()))
+    expect([r.scope_kind, r.input_outdated]).toEqual(["year", false])
     const p = runPageSchema.parse(cu(pageGia([sessionGia().latest_run as Record<string, unknown>])))
-    expect(p.items[0].input_outdated).toBe(false)
+    expect([p.items[0].scope_kind, p.items[0].input_outdated]).toEqual(["year", false])
+  })
+
+  it("rule_outdated của máy chủ cũ được giữ; máy chủ cũ hơn nữa chưa có khoá ấy ⇒ false", () => {
+    expect(runSchema.parse(cu(runGia({ rule_outdated: true }))).rule_outdated).toBe(true)
+    const r = cu(runGia()) as Record<string, unknown>
+    delete r.rule_outdated
+    expect(runSchema.parse(r).rule_outdated).toBe(false)
   })
 
   it.each([
@@ -183,23 +193,58 @@ describe("S1 — giao diện mới đọc được máy chủ TRƯỚC S1 (Codex
       expect(sessionSchema.safeParse(sessionGia()).success).toBe(true)
     })
 
-    it("E2: dòng có scope_kind mà trang thiếu can_create", () => {
-      expect(sessionPageSchema.safeParse(thieu(pageGia([listItemGia()]), "can_create")).success).toBe(false)
+    // Mất ĐÚNG MỘT khoá, kể cả khoá mà bộ nhận dạng dựa vào (Codex lần 3, V2). Ban thư ký: `can_view_runs: false` không được thành `true`.
+    const THU_KY = { scope_kind: "list", old_decision: null, member_count: 2, can_view_runs: false }
+    const KHOA_LAN_XET = ["scope_kind", "old_decision", "member_count", "can_view_runs"]
+    const luotGanNhat = () => sessionGia().latest_run as Record<string, unknown>
+
+    it.each(KHOA_LAN_XET)("E3: thiếu %s", (khoa) => {
+      expect(sessionSchema.safeParse(sessionGia(THU_KY)).success).toBe(true)
+      expect(sessionSchema.safeParse(thieu(sessionGia(THU_KY), khoa)).success).toBe(false)
+      expect(sessionSchema.safeParse(thieu(sessionGia({ ...THU_KY, latest_run: null }), khoa)).success).toBe(false)
     })
 
-    it.each(["can_view_runs", "old_decision", "member_count"])("E3: thiếu %s", (khoa) => {
-      expect(sessionSchema.safeParse(thieu(sessionGia(), khoa)).success).toBe(false)
+    it("E3: mất cả bốn khoá của lần xét, chỉ lượt gần nhất còn khoá S1", () => {
+      const hong = KHOA_LAN_XET.reduce(thieu, sessionGia())
+      expect(sessionSchema.safeParse(hong).success).toBe(false)
     })
 
-    it("E3: lượt gần nhất thiếu input_outdated", () => {
-      const run = thieu(sessionGia().latest_run as Record<string, unknown>, "input_outdated")
+    it.each(["can_create", "supports_list_scope"])("E2: trang thiếu %s, có dòng hay rỗng", (khoa) => {
+      expect(sessionPageSchema.safeParse(thieu(pageGia([listItemGia()]), khoa)).success).toBe(false)
+      expect(sessionPageSchema.safeParse(thieu(pageGia([]), khoa)).success).toBe(false)
+    })
+
+    it.each(["scope_kind", "old_decision", "member_count"])("E2: một dòng thiếu %s", (khoa) => {
+      expect(sessionPageSchema.safeParse(pageGia([listItemGia(), thieu(listItemGia(), khoa)])).success).toBe(false)
+    })
+
+    it("E2: một dòng không mang khoá S1 nào trong trang của máy chủ có S1", () => {
+      const dong = cu(listItemGia()) as Record<string, unknown>
+      expect(sessionPageSchema.safeParse(pageGia([dong])).success).toBe(false)
+    })
+
+    it.each(["scope_kind", "input_outdated", "rule_outdated"])("E2, E3, E7: lượt thiếu %s", (khoa) => {
+      const run = thieu(luotGanNhat(), khoa)
       expect(sessionSchema.safeParse(sessionGia({ latest_run: run })).success).toBe(false)
+      expect(sessionPageSchema.safeParse(pageGia([listItemGia({ latest_run: run })])).success).toBe(false)
+      expect(runPageSchema.safeParse(pageGia([run])).success).toBe(false)
     })
 
-    it("E8: lượt theo danh sách thiếu input_outdated", () => {
+    it("E3, E7: một lượt không mang khoá S1 nào trong phản hồi của máy chủ có S1", () => {
+      expect(sessionSchema.safeParse(sessionGia({ latest_run: cu(luotGanNhat()) })).success).toBe(false)
+      const dong = cu(luotGanNhat()) as Record<string, unknown>
+      expect(runPageSchema.safeParse(pageGia([luotGanNhat(), dong])).success).toBe(false)
+    })
+
+    it.each(["scope_kind", "input_outdated", "rule_outdated"])("E8: lượt toàn năm thiếu %s", (khoa) => {
+      expect(runSchema.safeParse(runGia()).success).toBe(true)
+      expect(runSchema.safeParse(thieu(runGia(), khoa)).success).toBe(false)
+    })
+
+    it("E8: lượt theo danh sách mất cả hai khoá S1 của lượt, chỉ còn phạm vi trong đầu vào", () => {
       const inputs = { ...(runGia().inputs as object), scope_kind: "list", member_count: 2, member_set_sha256: "b".repeat(64) }
-      expect(runSchema.safeParse(runGia({ inputs })).success).toBe(true)
-      expect(runSchema.safeParse(thieu(runGia({ inputs }), "input_outdated")).success).toBe(false)
+      expect(runSchema.safeParse(runGia({ inputs, scope_kind: "list" })).success).toBe(true)
+      expect(runSchema.safeParse(["scope_kind", "input_outdated"].reduce(thieu, runGia({ inputs }))).success).toBe(false)
     })
   })
 

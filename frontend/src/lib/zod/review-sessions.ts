@@ -10,10 +10,10 @@
  *  - Điểm là CHUỖI đúng hai chữ số (`^\d{1,3}\.\d{2}$`, HĐ3) — giữ nguyên chuỗi, không đổi sang số; `null` giữ nguyên `null`
  *    (không đổi thành 0 — `frontend/CLAUDE.md` "Default business values").
  *  - Trường "không áp dụng" là `null`, KHÔNG bỏ khoá (HĐ4 §1.4) ⇒ `.nullable()` chứ không `.optional()`.
- *  - Trường S1 thêm vào phản hồi CÓ SẴN (E1–E5, E8): giao diện mới còn phải đọc được máy chủ cũ (lúc triển khai hai ảnh lệch phiên
- *    bản, hoặc lùi riêng máy chủ). Máy chủ cũ chỉ có lần xét toàn năm và chỉ Admin vào được ⇒ `year`, xem được lượt, tạo được lần xét.
- *    Bù CHỈ khi phản hồi đúng là của máy chủ cũ (`fillPreS1…`: không có khoá mốc của S1). Máy chủ mới mà thiếu một khoá ⇒ lỗi hợp
- *    đồng, không đoán là "được phép" (Codex lần 2, R3). E7 không có khoá mốc trong thân ⇒ còn dùng `.default(false)`.
+ *  - Trường S1 thêm vào phản hồi CÓ SẴN (E1–E8): giao diện mới còn phải đọc được máy chủ cũ (lúc triển khai hai ảnh lệch phiên bản,
+ *    hoặc lùi riêng máy chủ). Máy chủ cũ chỉ có lần xét toàn năm và chỉ Admin vào được ⇒ `year`, xem được lượt, tạo được lần xét.
+ *    Bù CHỈ khi phản hồi KHÔNG mang khoá S1 nào (`fillPreS1…`). Có bất kỳ khoá S1 nào ⇒ máy chủ mới ⇒ thiếu một khoá là lỗi hợp đồng,
+ *    không đoán là "được phép" / "còn mới" (Codex lần 2 R3, lần 3 V2).
  */
 import { z } from "zod"
 
@@ -40,33 +40,48 @@ export const FLOOR_SCORE_INPUT_PATTERN = /^[0-9]{1,3}(\.[0-9]{1,2})?$/
 type Raw = Record<string, unknown>
 const isRecord = (v: unknown): v is Raw => typeof v === "object" && v !== null && !Array.isArray(v)
 
-/** Dòng E2 / `SessionOut`: không có `scope_kind` ⇒ máy chủ trước S1 ⇒ bù đủ các khoá S1. Có `scope_kind` ⇒ giữ nguyên. */
+/** Khoá S1 của lần xét (E1–E5, dòng E2), của lượt (E6–E8, `latest_run`) và của trang E2. MỘT khoá có mặt là đủ kết luận máy chủ có S1. */
+const S1_SESSION_KEYS = ["scope_kind", "old_decision", "member_count", "can_view_runs"]
+const S1_RUN_KEYS = ["scope_kind", "input_outdated"]
+const S1_PAGE_KEYS = ["can_create", "supports_list_scope"]
+const hasAnyKey = (raw: Raw, keys: readonly string[]) => keys.some((k) => k in raw)
+
+const isS1Run = (raw: unknown): boolean =>
+  isRecord(raw) && (hasAnyKey(raw, S1_RUN_KEYS) || (isRecord(raw.inputs) && "scope_kind" in raw.inputs))
+const isS1Session = (raw: unknown): boolean =>
+  isRecord(raw) && (hasAnyKey(raw, S1_SESSION_KEYS) || isS1Run(raw.latest_run))
+
+/** Vật nằm trong phản hồi của máy chủ có S1 mà tự nó không mang khoá S1 nào ⇒ đặt một khoá hỏng để khuôn báo lỗi hợp đồng, không bù. */
+const markBroken = (raw: unknown, isS1: (v: unknown) => boolean): unknown =>
+  isRecord(raw) && !isS1(raw) ? { ...raw, scope_kind: null } : raw
+
+/** Dòng E2 / `SessionOut` của máy chủ trước S1 ⇒ bù đủ các khoá S1. */
 function fillPreS1Session(raw: unknown): unknown {
   if (!isRecord(raw)) return raw
-  if (!("scope_kind" in raw)) {
-    return { ...raw, scope_kind: "year", old_decision: null, member_count: null, can_view_runs: true }
-  }
-  // Lượt gần nhất đi cùng lần xét ⇒ cũng của máy chủ có S1. Thiếu `input_outdated` thì mặc định `false` của `runSummarySchema` sẽ che
-  // mất ⇒ đặt `null` để khuôn báo lỗi hợp đồng.
-  const run = raw.latest_run
-  return isRecord(run) && !("input_outdated" in run) ? { ...raw, latest_run: { ...run, input_outdated: null } } : raw
+  if (isS1Session(raw)) return { ...raw, latest_run: markBroken(raw.latest_run, isS1Run) }
+  return { ...raw, scope_kind: "year", old_decision: null, member_count: null, can_view_runs: true }
 }
 
-/**
- * Trang E2. `can_create` là khoá mốc của trang; trang rỗng của máy chủ cũ không còn dấu nào khác, nên thiếu `can_create` mà KHÔNG dòng nào
- * mang `scope_kind` ⇒ máy chủ trước S1. `supports_list_scope` do giao diện suy từ đó: máy chủ trước S1 từ chối `scope_kind` (422).
- */
+/** Trang E2 của máy chủ trước S1 ⇒ tạo được lần xét, nhưng `supports_list_scope` sai: máy chủ ấy từ chối `scope_kind` (422). */
 function fillPreS1SessionPage(raw: unknown): unknown {
   if (!isRecord(raw)) return raw
-  const isS1 =
-    "can_create" in raw || (Array.isArray(raw.items) && raw.items.some((r) => isRecord(r) && "scope_kind" in r))
-  return { ...(isS1 ? {} : { can_create: true }), ...raw, supports_list_scope: isS1 }
+  const items = Array.isArray(raw.items) ? raw.items : []
+  if (!hasAnyKey(raw, S1_PAGE_KEYS) && !items.some(isS1Session)) {
+    return { ...raw, can_create: true, supports_list_scope: false }
+  }
+  return Array.isArray(raw.items) ? { ...raw, items: items.map((r) => markBroken(r, isS1Session)) } : raw
 }
 
-/** E8: lượt `list` luôn mang `inputs.scope_kind` ⇒ máy chủ có S1 ⇒ thiếu `input_outdated` là lỗi, không coi là "còn mới". */
+/** Lượt (E6–E8, `latest_run`) của máy chủ trước S1. `rule_outdated` có từ R20 (trước S1) ⇒ giữ nếu có. */
 function fillPreS1Run(raw: unknown): unknown {
-  if (!isRecord(raw) || "input_outdated" in raw) return raw
-  return isRecord(raw.inputs) && "scope_kind" in raw.inputs ? raw : { ...raw, input_outdated: false }
+  if (!isRecord(raw) || isS1Run(raw)) return raw
+  return { rule_outdated: false, ...raw, scope_kind: "year", input_outdated: false }
+}
+
+/** Trang E7: một lượt mang khoá S1 ⇒ cả trang của máy chủ có S1. */
+function fillPreS1RunPage(raw: unknown): unknown {
+  if (!isRecord(raw) || !Array.isArray(raw.items) || !raw.items.some(isS1Run)) return raw
+  return { ...raw, items: raw.items.map((r) => markBroken(r, isS1Run)) }
 }
 
 const id = z.number().int().positive()
@@ -225,7 +240,7 @@ export const floorSchema = z.object({
 export type ReviewFloor = z.infer<typeof floorSchema>
 
 /** `RunSummaryOut` — dòng của E7 / `latest_run` của E2, E3. */
-export const runSummarySchema = z.object({
+export const runSummarySchema = z.preprocess(fillPreS1Run, z.object({
   id: int,
   kind: z.string(),
   status: z.string(),
@@ -240,12 +255,13 @@ export const runSummarySchema = z.object({
   /** Tính LÚC GET (HĐ4 §3.3) — mọi query mang trường này không được giữ bản cũ (đính chính 2 §1). */
   config_changed_since_run: z.boolean(),
   /** R20 (owner 26-11, Codex S1): lượt tính theo bộ luật KHÁC bộ luật hiện hành của máy chủ ⇒ không ghi lựa chọn được (409
-   * `SELECTION_RUN_RULE_OUTDATED`). Máy chủ cũ chưa có khoá ⇒ `false`. */
-  rule_outdated: z.boolean().default(false),
-  /** S1 — danh sách / điểm sàn / bảng chỉ tiêu đã đổi sau lượt (chỉ `list`; `year` luôn `false`). Mặc định chỉ còn tác dụng ở E7; trong
-   * E2 / E3 thì `fillPreS1Session` đã quyết (máy chủ mới thiếu khoá ⇒ lỗi hợp đồng). */
-  input_outdated: z.boolean().default(false),
-})
+   * `SELECTION_RUN_RULE_OUTDATED`). */
+  rule_outdated: z.boolean(),
+  /** S1 — danh sách / điểm sàn / bảng chỉ tiêu đã đổi sau lượt (chỉ `list`; `year` luôn `false`). */
+  input_outdated: z.boolean(),
+  /** S1 — phạm vi của lần xét mà lượt này thuộc về. */
+  scope_kind: scopeKindSchema,
+}))
 export type ReviewRunSummary = z.infer<typeof runSummarySchema>
 
 /** `SessionOut` — E1, E3, E4, E5. `floors` luôn `[]` khi đã huỷ (P4). */
@@ -307,7 +323,7 @@ const pageShape = {
   total_pages: int,
 }
 
-/** `can_create` (S1, bổ sung 1) — người gọi được tạo lần xét hay không. `supports_list_scope` — xem `fillPreS1SessionPage`. */
+/** `can_create` (S1, bổ sung 1) — người gọi được tạo lần xét hay không. `supports_list_scope` (bổ sung 5) — E1 nhận phạm vi danh sách. */
 export const sessionPageSchema = z.preprocess(
   fillPreS1SessionPage,
   z.object({ items: z.array(sessionListItemSchema), can_create: z.boolean(), supports_list_scope: z.boolean(), ...pageShape }),
@@ -404,13 +420,17 @@ export const runSchema = z.preprocess(fillPreS1Run, z.object({
   /** Tính LÚC GET — xem `runSummarySchema`. */
   config_changed_since_run: z.boolean(),
   /** R20 — xem `runSummarySchema.rule_outdated`. */
-  rule_outdated: z.boolean().default(false),
-  /** S1 — xem `runSummarySchema.input_outdated`. */
+  rule_outdated: z.boolean(),
+  /** S1 — xem `runSummarySchema`. */
   input_outdated: z.boolean(),
+  scope_kind: scopeKindSchema,
 }))
 export type ReviewRun = z.infer<typeof runSchema>
 
-export const runPageSchema = z.object({ items: z.array(runSummarySchema), ...pageShape })
+export const runPageSchema = z.preprocess(
+  fillPreS1RunPage,
+  z.object({ items: z.array(runSummarySchema), ...pageShape }),
+)
 export type ReviewRunPage = z.infer<typeof runPageSchema>
 
 export const documentGapsSchema = z.object({

@@ -145,7 +145,7 @@ describe("M1 — tạo lần xét (E1)", () => {
     const dem = mayChu(
       () => HttpResponse.json(sessionGia({ id: 9 }), { status: 201 }),
       undefined,
-      bo(pageGia([dong]), ["can_create"]),
+      bo(pageGia([dong]), ["can_create", "supports_list_scope"]),
     )
     await moHop()
     await screen.findByTestId("tao-dot")
