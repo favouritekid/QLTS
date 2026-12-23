@@ -157,7 +157,7 @@ export function configChangedNotice(
   return session.available_actions?.includes("run_evaluate") ? "act" : "fact"
 }
 /** S1 — nhãn khi máy chủ trả `input_outdated` (chỉ lần xét theo danh sách). [ĐX] */
-export const INPUT_OUTDATED_BADGE = "Danh sách hoặc điểm sàn đã đổi"
+export const INPUT_OUTDATED_BADGE = "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi"
 /**
  * Nhãn "đã cũ" của MỘT lượt kiểm ở danh sách lần xét / danh sách lượt — một chỗ quyết cho cả hai. Đầu vào danh sách đổi được nói
  * trước (câu "Cấu hình đã đổi" sai khi chỉ thêm / bỏ em); lần xét đã huỷ ⇒ `null` như `configChangedNotice`.

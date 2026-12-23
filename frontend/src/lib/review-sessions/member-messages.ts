@@ -6,11 +6,11 @@ import { formatIsoDateVN } from "@/lib/document-review/cross-queue"
 import type { ReviewErrorView } from "./messages"
 import type { ReviewOldDecision, ReviewScopeKind } from "@/lib/zod/review-sessions"
 
-// ───────────────────────────── bốn câu cố định (hợp đồng §7, nguyên văn) ─────────────────────────────
+// ───────────────────────────── bốn câu cố định (hợp đồng §7; câu "Chốt …" theo bổ sung 3 §1) ─────────────────────────────
 export const LIST_NO_SEAT_NOTE = "Kết quả nháp chưa giữ chỗ. Hai danh sách có thể cùng thấy một chỗ còn trống."
 export const LIST_NOT_ADMITTED_NOTE = "Đủ ở bước kiểm hồ sơ chưa phải trúng tuyển."
 export const LIST_FREEZE_FIRST_NOTE =
-  "Chốt danh sách và điểm sàn trước, rồi mới chọn. Đổi sau đó thì phải kiểm lại và chọn lại."
+  "Chốt danh sách, điểm sàn và bảng chỉ tiêu trước, rồi mới chọn. Đổi sau đó thì phải kiểm lại và chọn lại."
 export const LIST_MEMBERS_EMPTY = "Chưa có hồ sơ. Bấm “Dán danh sách” để thêm."
 /** Danh sách rỗng mà người xem không có nút "Dán danh sách". [ĐX] */
 export const LIST_MEMBERS_EMPTY_READONLY = "Chưa có hồ sơ."
@@ -45,6 +45,29 @@ export const COUNT_BOXES = [
   { value: "withdrawn", label: "Đã rút" },
 ] as const
 
+// ───────────────────────────── ô tìm (bổ sung 3 §2) ─────────────────────────────
+/**
+ * Mã hồ sơ gõ trọn — chín chữ số trở lên nhưng KHÔNG phải số định danh. Phải có chữ "HS" hoặc dấu gạch sau năm: chín chữ số trơn bắt đầu
+ * bằng 20 trùng dạng số chứng minh nhân dân cũ.
+ */
+const PROFILE_CODE_TEXT = /^(hs-?20\d{2}-?|20\d{2}-)\d{1,7}$/i
+/**
+ * Chữ tìm trông như số CCCD / điện thoại (từ chín chữ số liền nhau, bỏ qua dấu cách, chấm, gạch) ⇒ không gửi, không đưa vào bộ lọc.
+ * Máy chủ vốn không tìm theo hai số ấy; chặn ở đây để số dán nhầm không rời ô nhập.
+ */
+export function looksLikePersonalNumber(text: string): boolean {
+  const t = text.trim()
+  return !PROFILE_CODE_TEXT.test(t) && /\p{Nd}{9}/u.test(t.replace(/[^\p{L}\p{Nd}]/gu, ""))
+}
+/** [ĐX] */
+export const SEARCH_PERSONAL_NUMBER =
+  "Ô này chỉ tìm theo họ tên hoặc mã hồ sơ (dạng HS-2026-00131), không tìm theo số CCCD hay số điện thoại. Chưa gửi gì đi."
+/** Route tìm là POST nên bị chặn khi đóng băng tuyển sinh; bảng không tìm vẫn đọc được. [ĐX] */
+export const SEARCH_FROZEN =
+  "Đang đóng băng tuyển sinh nên ô tìm tạm không dùng được. Xoá chữ tìm rồi bấm “Tìm” để xem cả danh sách."
+/** [ĐX] */
+export const EXPORT_IGNORES_SEARCH = "Tệp Excel không theo ô tìm, chỉ theo hai ô lọc “Kết quả” và “Ai xử lý”."
+
 /** Câu lỗi của một thao tác ghi trên danh sách (M5, M6, M7): 409 STALE ⇒ câu riêng; còn lại ⇒ câu chung của màn. [ĐX] */
 export const MEMBER_STALE = "Lần xét vừa được sửa ở nơi khác — đã tải bản mới, xem lại rồi bấm lần nữa."
 export const PREVIEW_STALE = "Lần xét vừa được sửa ở nơi khác — bấm \"Xem trước\" lại rồi xác nhận."
@@ -56,8 +79,8 @@ export const ADD_DONE = "Đã thêm vào danh sách."
 export const REMOVE_DONE = "Đã bỏ khỏi danh sách."
 export const OLD_DECISION_DONE = "Đã lưu Quyết định cũ."
 
-/** Lượt kiểm của lần xét `list` đã cũ so với danh sách / điểm sàn (cờ máy chủ `input_outdated`), ở trang lượt kiểm. [ĐX] */
+/** Lượt kiểm của lần xét `list` đã cũ so với danh sách / điểm sàn / bảng chỉ tiêu (cờ máy chủ `input_outdated`), ở trang lượt kiểm. [ĐX] */
 export const RUN_INPUT_OUTDATED_BANNER =
-  "Danh sách hoặc điểm sàn đã đổi sau lượt kiểm này — kết quả đang xem không còn đúng với danh sách hiện tại."
+  "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi sau lượt kiểm này — kết quả đang xem không còn đúng với lần xét hiện tại."
 /** Máy chủ trả `can_view_runs = false`. [ĐX] */
 export const RUNS_NOT_VIEWABLE = "Bạn không xem được lượt kiểm của lần xét này."

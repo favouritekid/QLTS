@@ -382,7 +382,7 @@ describe("S1 — quyền xem lượt và đầu vào đã đổi", () => {
     expect(e8.lan).toBe(0)
   })
 
-  it("input_outdated ⇒ băng danh sách / điểm sàn đã đổi, KHÔNG băng cấu hình", async () => {
+  it("input_outdated ⇒ băng danh sách / điểm sàn / bảng chỉ tiêu đã đổi, KHÔNG băng cấu hình", async () => {
     mayChuGet(`${RS}/3`, [json(sessionGia())])
     mayChuGet(`${RS}/3/runs/11`, [json(runGia({ input_outdated: true, config_changed_since_run: true }))])
     await moLuot()

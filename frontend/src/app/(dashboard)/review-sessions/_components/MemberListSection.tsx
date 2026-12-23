@@ -14,12 +14,16 @@ import { formatDateTimeVN } from "@/lib/document-review/messages"
 import { useReviewMembers } from "@/lib/hooks/use-review-sessions"
 import {
   COUNT_BOXES,
+  EXPORT_IGNORES_SEARCH,
   LIST_FREEZE_FIRST_NOTE,
   LIST_MEMBERS_EMPTY,
   LIST_MEMBERS_EMPTY_READONLY,
   LIST_NO_SEAT_NOTE,
   LIST_NOT_ADMITTED_NOTE,
+  looksLikePersonalNumber,
   RESULT_FILTERS,
+  SEARCH_FROZEN,
+  SEARCH_PERSONAL_NUMBER,
 } from "@/lib/review-sessions/member-messages"
 import { describeReviewSessionError } from "@/lib/review-sessions/messages"
 import { downloadBlob } from "@/lib/utils/download-blob"
@@ -40,12 +44,9 @@ export interface MemberFilters {
 
 export const EMPTY_MEMBER_FILTERS: MemberFilters = { result: "", ownerGroup: null, q: "", page: 1 }
 
+/** Hai ô lọc đi trên URL (M1, M3) — chữ tìm KHÔNG nằm ở đây. */
 function filterParams(f: MemberFilters): ReviewMemberFilterParams {
-  return {
-    result: f.result || undefined,
-    owner_group: f.ownerGroup?.code,
-    q: f.q || undefined,
-  }
+  return { result: f.result || undefined, owner_group: f.ownerGroup?.code }
 }
 
 /** Nhãn nhóm xử lý của một em — mỗi nhóm một lần, theo thứ tự mục máy chủ trả. */
@@ -75,15 +76,17 @@ export function MemberListSection({
   onOpenMember: (memberId: number) => void
 }) {
   const [search, setSearch] = useState(filters.q)
+  const [searchBlocked, setSearchBlocked] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [exportError, setExportError] = useState<string | null>(null)
   const q = useReviewMembers(sessionId, {
     ...filterParams(filters),
+    q: filters.q || undefined,
     page: filters.page,
     page_size: MEMBER_PAGE_SIZE_DEFAULT,
   })
   const data = q.isError ? undefined : q.data
-  const filtered = filters.result !== "" || filters.ownerGroup !== null || filters.q !== ""
+  const filtered = filters.result !== "" || filters.ownerGroup !== null
   const setFilter = (patch: Partial<MemberFilters>) => onFiltersChange({ ...filters, ...patch, page: patch.page ?? 1 })
 
   const download = async (params: ReviewMemberFilterParams) => {
@@ -104,7 +107,9 @@ export function MemberListSection({
 
   let body: ReactNode
   if (q.isError) {
-    body = <ReviewErrorAlert testId="ds-em-loi" message={describeReviewSessionError(q.error, "read").message} />
+    const error = describeReviewSessionError(q.error, "read")
+    const message = error.kind === "frozen" && filters.q !== "" ? SEARCH_FROZEN : error.message
+    body = <ReviewErrorAlert testId="ds-em-loi" message={message} />
   } else if (!data) {
     body = (
       <p className="flex items-center gap-2 text-sm text-muted-foreground" data-testid="ds-em-dang-tai">
@@ -270,7 +275,10 @@ export function MemberListSection({
         aria-label="Lọc hồ sơ"
         onSubmit={(e) => {
           e.preventDefault()
-          setFilter({ q: search.trim() })
+          const text = search.trim()
+          const blocked = looksLikePersonalNumber(text)
+          setSearchBlocked(blocked)
+          if (!blocked) setFilter({ q: text })
         }}
       >
         <div className="w-full space-y-1 sm:w-64">
@@ -281,8 +289,18 @@ export function MemberListSection({
             value={search}
             maxLength={MEMBER_QUERY_MAX_LENGTH}
             autoComplete="off"
-            onChange={(e) => setSearch(e.target.value)}
+            aria-invalid={searchBlocked}
+            aria-describedby={searchBlocked ? "em-tim-loi" : undefined}
+            onChange={(e) => {
+              setSearch(e.target.value)
+              setSearchBlocked(false)
+            }}
           />
+          {searchBlocked ? (
+            <p id="em-tim-loi" role="alert" className="text-sm text-destructive" data-testid="em-tim-loi">
+              {SEARCH_PERSONAL_NUMBER}
+            </p>
+          ) : null}
         </div>
         <Button type="submit" variant="outline" data-testid="em-tim-nut">
           Tìm
@@ -355,6 +373,11 @@ export function MemberListSection({
         {data && !data.can_export && data.export_blocked_text !== null ? (
           <span className="text-sm text-muted-foreground" data-testid="tai-bi-khoa">
             {data.export_blocked_text}
+          </span>
+        ) : null}
+        {data?.can_export && filters.q !== "" ? (
+          <span className="text-sm text-muted-foreground" data-testid="tai-khong-theo-tim">
+            {EXPORT_IGNORES_SEARCH}
           </span>
         ) : null}
       </div>

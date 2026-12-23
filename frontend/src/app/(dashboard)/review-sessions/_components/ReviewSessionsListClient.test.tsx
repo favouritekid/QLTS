@@ -181,7 +181,7 @@ describe("M1 — dòng danh sách (hiện nguyên số / cờ máy chủ)", () =
     expect(screen.getByTestId("lan-xet-4-so-em")).toHaveTextContent(/^—$/)
   })
 
-  it("S1: lượt `input_outdated` ⇒ nhãn nói danh sách / điểm sàn, không phải 'Cấu hình đã đổi'", async () => {
+  it("S1: lượt `input_outdated` ⇒ nhãn nói danh sách / điểm sàn / bảng chỉ tiêu, không phải 'Cấu hình đã đổi'", async () => {
     mayChuE2(() =>
       HttpResponse.json(
         pageGia([
@@ -194,7 +194,9 @@ describe("M1 — dòng danh sách (hiện nguyên số / cờ máy chủ)", () =
       ),
     )
     await moTrang()
-    expect(await screen.findByTestId("lan-xet-3-luot-cau-hinh-doi")).toHaveTextContent(/^Danh sách hoặc điểm sàn đã đổi$/)
+    expect(await screen.findByTestId("lan-xet-3-luot-cau-hinh-doi")).toHaveTextContent(
+      /^Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi$/,
+    )
   })
 
   it("S1: `can_create` false ⇒ ẩn nút 'Tạo lần xét'; true ⇒ còn", async () => {

@@ -26,11 +26,13 @@ import {
 import {
   floorCandidatesSchema,
   reviewFloorsPutBodySchema,
+  reviewMemberSearchBodySchema,
   reviewRunCreateBodySchema,
   reviewSessionCancelBodySchema,
   reviewSessionCreateBodySchema,
   rowPageSchema,
   rowSchema,
+  runPageSchema,
   runSchema,
   sessionPageSchema,
   sessionSchema,
@@ -123,15 +125,44 @@ describe("HĐ4 §1.8 — trường lạ bị bỏ qua, giá trị lạ không l�
   })
 })
 
-describe("S1 — trường thêm là BẮT BUỘC (thiếu ⇒ lỗi hợp đồng, không gán mặc định)", () => {
-  const bo = (o: Record<string, unknown>, key: string) => Object.fromEntries(Object.entries(o).filter(([k]) => k !== key))
+describe("S1 — giao diện mới đọc được máy chủ TRƯỚC S1 (Codex S2: hai ảnh lệch phiên bản lúc triển khai / lùi)", () => {
+  /** Bỏ các khoá S1 khỏi một phản hồi ⇒ đúng thân mà máy chủ `97021f47` trả. */
+  const KHOA_S1 = ["scope_kind", "old_decision", "member_count", "can_view_runs", "can_create", "input_outdated"]
+  const cu = (o: unknown): unknown =>
+    Array.isArray(o)
+      ? o.map(cu)
+      : o !== null && typeof o === "object"
+        ? Object.fromEntries(
+            Object.entries(o)
+              .filter(([k]) => !KHOA_S1.includes(k))
+              .map(([k, v]) => [k, cu(v)]),
+          )
+        : o
 
-  it.each(["scope_kind", "old_decision", "member_count", "can_view_runs"])("SessionOut thiếu %s", (key) => {
-    expect(sessionSchema.safeParse(bo(sessionGia(), key)).success).toBe(false)
+  it("E3: thiếu cả bốn trường ⇒ lần xét toàn năm, xem được lượt, kết quả không bị coi là cũ", () => {
+    const s = sessionSchema.parse(cu(sessionGia()))
+    expect([s.scope_kind, s.old_decision, s.member_count, s.can_view_runs]).toEqual(["year", null, null, true])
+    expect(s.latest_run?.input_outdated).toBe(false)
   })
 
-  it("RunOut thiếu input_outdated", () => {
-    expect(runSchema.safeParse(bo(runGia(), "input_outdated")).success).toBe(false)
+  it("E2: thiếu trường ở trang và ở dòng ⇒ vẫn tạo được lần xét, dòng là toàn năm", () => {
+    const p = sessionPageSchema.parse(cu(pageGia([listItemGia()])))
+    expect(p.can_create).toBe(true)
+    expect([p.items[0].scope_kind, p.items[0].old_decision, p.items[0].member_count]).toEqual(["year", null, null])
+  })
+
+  it("E7, E8: thiếu input_outdated ⇒ false", () => {
+    expect(runSchema.parse(cu(runGia())).input_outdated).toBe(false)
+    const p = runPageSchema.parse(cu(pageGia([sessionGia().latest_run as Record<string, unknown>])))
+    expect(p.items[0].input_outdated).toBe(false)
+  })
+
+  it.each([
+    ["can_view_runs", null],
+    ["member_count", "2"],
+    ["old_decision", { number: "1" }],
+  ])("CÓ khoá %s mà sai kiểu ⇒ vẫn là lỗi hợp đồng (mặc định chỉ cho khoá vắng)", (khoa, gia) => {
+    expect(sessionSchema.safeParse(sessionGia({ [khoa]: gia })).success).toBe(false)
   })
 
   it("phạm vi lạ ⇒ lỗi hợp đồng", () => {
@@ -175,6 +206,13 @@ describe("thân gửi đi `.strict()` (máy chủ extra = forbid)", () => {
     expect(reviewSessionCancelBodySchema.safeParse({ version: 2, reason: emoji }).success).toBe(true)
     expect(reviewSessionCancelBodySchema.safeParse({ version: 2, reason: "ạ".repeat(1001) }).success).toBe(false)
     expect(reviewSessionCancelBodySchema.safeParse({ version: 2, reason: "x", ghi_chu: "" }).success).toBe(false)
+  })
+
+  it("tìm trong danh sách: chữ rỗng, quá 100 ký tự hoặc khoá lạ ⇒ không gửi", () => {
+    expect(reviewMemberSearchBodySchema.safeParse({ q: "an", result: "passed", page: 1, page_size: 50 }).success).toBe(true)
+    for (const hong of [{ q: "" }, { q: "ạ".repeat(101) }, { q: "an", x: 1 }]) {
+      expect(reviewMemberSearchBodySchema.safeParse(hong).success).toBe(false)
+    }
   })
 
   it("E6: chỉ `evaluate` + session_version; kind khác hoặc khoá lạ ⇒ không gửi", () => {

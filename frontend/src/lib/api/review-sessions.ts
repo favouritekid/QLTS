@@ -15,6 +15,7 @@
  *
  * S1 — lần xét theo danh sách (hợp đồng S1 §4):
  *   M1 GET  /review-sessions/{id}/members                    — bảng kiểm theo danh sách
+ *      POST /review-sessions/{id}/members/search             — bảng kiểm khi CÓ chữ tìm (cùng phản hồi M1; chữ tìm không lên URL)
  *   M2 GET  /review-sessions/{id}/members/{member_id}        — chi tiết một em
  *   M3 GET  /review-sessions/{id}/members/export             — tải XLSX
  *   M4 POST /review-sessions/{id}/members/preview            — xem trước danh sách dán (không ghi)
@@ -38,6 +39,7 @@ import {
   reviewMemberAddBodySchema,
   reviewMemberPreviewBodySchema,
   reviewMemberRemoveBodySchema,
+  reviewMemberSearchBodySchema,
   reviewOldDecisionBodySchema,
   reviewFloorsPutBodySchema,
   reviewReasonCatalogSchema,
@@ -219,22 +221,28 @@ export async function getReviewReasonCatalog(signal?: AbortSignal): Promise<Revi
 }
 
 // ═══════════════════════════════════ S1 — danh sách thành viên ═══════════════════════════════════
-/** Bộ lọc dùng chung cho M1 và M3. */
+/** Bộ lọc dùng chung cho M1 và M3. KHÔNG có chữ tìm: hai route ấy nhận bộ lọc trên URL. */
 export interface ReviewMemberFilterParams {
   result?: string
   owner_group?: string
+}
+
+export interface ReviewMemberListParams extends ReviewMemberFilterParams, ReviewPageParams {
+  /** chữ tìm — có thì đi bằng thân POST `/members/search` */
   q?: string
 }
 
-export interface ReviewMemberListParams extends ReviewMemberFilterParams, ReviewPageParams {}
-
-// ── M1 ──
+// ── M1 / tìm ──
 export async function listReviewMembers(
   sessionId: number,
-  params: ReviewMemberListParams,
+  { q, ...rest }: ReviewMemberListParams,
   signal?: AbortSignal,
 ): Promise<ReviewMemberPage> {
-  const res = await api.get(`${sessionPath(sessionId)}/members`, { params: definedOnly(params), signal })
+  const filters = definedOnly(rest)
+  const path = `${sessionPath(sessionId)}/members`
+  const res = q
+    ? await api.post(`${path}/search`, reviewMemberSearchBodySchema.parse({ q, ...filters }), { signal })
+    : await api.get(path, { params: filters, signal })
   return memberPageSchema.parse(res.data)
 }
 
@@ -250,7 +258,10 @@ export interface ReviewMemberExportFile {
   filename: string
 }
 
-/** M3 — `filters` rỗng ⇒ toàn bộ danh sách. Thân lỗi (Blob) đọc lại thành JSON để `readApiError` thấy `error_code`. */
+/**
+ * M3 — `filters` rỗng ⇒ toàn bộ danh sách; tệp không bao giờ theo chữ tìm. Thân lỗi (Blob) đọc lại thành JSON để `readApiError` thấy
+ * `error_code`.
+ */
 export async function downloadReviewMembers(
   sessionId: number,
   filters: ReviewMemberFilterParams,

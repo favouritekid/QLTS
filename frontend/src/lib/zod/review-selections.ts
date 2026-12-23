@@ -29,7 +29,7 @@ export const NOTE_MAX_LENGTH = 500
 /**
  * R40 / Y4 (owner 28-11): lý do máy chủ báo một lựa chọn "đã cũ" (`SelectionView.stale_reasons`, `StaleReason` ở máy chủ).
  * `row_changed`: kết quả của hồ sơ đã đổi (hoặc hồ sơ rời lượt mới nhất); `rule_outdated`: kết quả tính theo luật xét cũ;
- * `input_outdated` (S1): danh sách hoặc điểm sàn của lần xét theo danh sách đã đổi.
+ * `input_outdated` (S1): danh sách, điểm sàn hoặc bảng chỉ tiêu của lần xét theo danh sách đã đổi.
  */
 export const STALE_REASONS = ["row_changed", "rule_outdated", "input_outdated"] as const
 export const staleReasonSchema = z.enum(STALE_REASONS)
@@ -41,7 +41,8 @@ export const selectionPutBodySchema = z
     based_on_row_hash: z.string().regex(/^[0-9a-f]{64}$/),
     supersedes_id: z.number().int().positive().nullable(),
     note: z.string().max(NOTE_MAX_LENGTH).nullable().optional(),
-    /** S1 — lượt mà người chọn đang xem; lần xét `list` bắt buộc (máy chủ: 400 `based_on_run_id_required`). */
+    /** S1 — lượt mà người chọn đang xem; CHỈ gửi ở lần xét `list` (máy chủ: thiếu ⇒ 400 `based_on_run_id_required`). Máy chủ trước S1
+     * trả 422 với khoá lạ ⇒ lần xét toàn năm giữ đúng thân cũ. */
     based_on_run_id: z.number().int().positive().nullable().optional(),
   })
   .strict()

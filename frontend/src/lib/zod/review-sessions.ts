@@ -10,6 +10,9 @@
  *  - Điểm là CHUỖI đúng hai chữ số (`^\d{1,3}\.\d{2}$`, HĐ3) — giữ nguyên chuỗi, không đổi sang số; `null` giữ nguyên `null`
  *    (không đổi thành 0 — `frontend/CLAUDE.md` "Default business values").
  *  - Trường "không áp dụng" là `null`, KHÔNG bỏ khoá (HĐ4 §1.4) ⇒ `.nullable()` chứ không `.optional()`.
+ *  - Trường S1 thêm vào phản hồi CÓ SẴN (E1–E8) mang `.default(…)` = hành vi trước S1: giao diện mới còn phải đọc được máy chủ cũ
+ *    (lúc triển khai hai ảnh lệch phiên bản, hoặc lùi riêng máy chủ). Máy chủ cũ chỉ có lần xét toàn năm và chỉ Admin vào được
+ *    ⇒ `year`, xem được lượt, tạo được lần xét. Có khoá mà sai kiểu ⇒ vẫn là lỗi hợp đồng.
  */
 import { z } from "zod"
 
@@ -24,7 +27,7 @@ export const CANCEL_REASON_MAX_LENGTH = 1000
 export const MEMBER_PAGE_SIZE_DEFAULT = 50 // M1
 export const MEMBER_CODES_MAX = 1000 // M4, M5
 export const MEMBER_REMOVE_REASON_MAX_LENGTH = 500 // M6
-export const MEMBER_QUERY_MAX_LENGTH = 100 // M1 `q`
+export const MEMBER_QUERY_MAX_LENGTH = 100 // tìm trong danh sách, `q`
 export const OLD_DECISION_NUMBER_MAX_LENGTH = 100 // E1, M7
 
 /** Chuỗi điểm của PHẢN HỒI (HĐ4 §1.4, HĐ3). */
@@ -105,6 +108,18 @@ export const reviewRunCreateBodySchema = z
   })
   .strict()
 export type ReviewRunCreateBody = z.infer<typeof reviewRunCreateBodySchema>
+
+/** Tìm trong danh sách — chữ tìm chỉ đi trong thân POST, không bao giờ trên URL (bổ sung 3 §2). */
+export const reviewMemberSearchBodySchema = z
+  .object({
+    q: z.string().min(1).refine((s) => codePointLength(s) <= MEMBER_QUERY_MAX_LENGTH),
+    result: z.string().optional(),
+    owner_group: z.string().optional(),
+    page: id.optional(),
+    page_size: id.optional(),
+  })
+  .strict()
+export type ReviewMemberSearchBody = z.infer<typeof reviewMemberSearchBodySchema>
 
 /** M4 — xem trước danh sách dán (số CCCD chỉ đi trong thân này). */
 export const reviewMemberPreviewBodySchema = z
@@ -193,8 +208,8 @@ export const runSummarySchema = z.object({
   /** R20 (owner 26-11, Codex S1): lượt tính theo bộ luật KHÁC bộ luật hiện hành của máy chủ ⇒ không ghi lựa chọn được (409
    * `SELECTION_RUN_RULE_OUTDATED`). Máy chủ cũ chưa có khoá ⇒ `false`. */
   rule_outdated: z.boolean().default(false),
-  /** S1 — danh sách / điểm sàn đã đổi sau lượt (chỉ `list`; `year` luôn `false`). */
-  input_outdated: z.boolean(),
+  /** S1 — danh sách / điểm sàn / bảng chỉ tiêu đã đổi sau lượt (chỉ `list`; `year` luôn `false`). Máy chủ cũ chưa có khoá ⇒ `false`. */
+  input_outdated: z.boolean().default(false),
 })
 export type ReviewRunSummary = z.infer<typeof runSummarySchema>
 
@@ -221,12 +236,12 @@ export const sessionSchema = z.object({
   latest_done_run_id: int.nullable(),
   /** Một nguồn với cổng ghi (`session_actions`) — nút hiện theo đây, KHÔNG theo `status` / vai. */
   available_actions: z.array(z.string()),
-  scope_kind: scopeKindSchema,
-  old_decision: oldDecisionSchema.nullable(),
+  scope_kind: scopeKindSchema.default("year"),
+  old_decision: oldDecisionSchema.nullable().default(null),
   /** Số em còn hiệu lực; `null` khi `year`. */
-  member_count: int.nullable(),
+  member_count: int.nullable().default(null),
   /** `false` ⇒ không gọi E7–E9, không hiện liên kết kết quả lượt. */
-  can_view_runs: z.boolean(),
+  can_view_runs: z.boolean().default(true),
 })
 export type ReviewSession = z.infer<typeof sessionSchema>
 
@@ -243,9 +258,9 @@ export const sessionListItemSchema = z.object({
   created_at: isoTime,
   floor_count: int,
   latest_run: runSummarySchema.nullable(),
-  scope_kind: scopeKindSchema,
-  old_decision: oldDecisionSchema.nullable(),
-  member_count: int.nullable(),
+  scope_kind: scopeKindSchema.default("year"),
+  old_decision: oldDecisionSchema.nullable().default(null),
+  member_count: int.nullable().default(null),
 })
 export type ReviewSessionListItem = z.infer<typeof sessionListItemSchema>
 
@@ -258,7 +273,7 @@ const pageShape = {
 }
 
 /** `can_create` (S1, bổ sung 1) — người gọi được tạo lần xét hay không. */
-export const sessionPageSchema = z.object({ items: z.array(sessionListItemSchema), can_create: z.boolean(), ...pageShape })
+export const sessionPageSchema = z.object({ items: z.array(sessionListItemSchema), can_create: z.boolean().default(true), ...pageShape })
 export type ReviewSessionPage = z.infer<typeof sessionPageSchema>
 
 export const runFloorInputSchema = z.object({
@@ -353,7 +368,7 @@ export const runSchema = z.object({
   /** R20 — xem `runSummarySchema.rule_outdated`. */
   rule_outdated: z.boolean().default(false),
   /** S1 — xem `runSummarySchema.input_outdated`. */
-  input_outdated: z.boolean(),
+  input_outdated: z.boolean().default(false),
 })
 export type ReviewRun = z.infer<typeof runSchema>
 

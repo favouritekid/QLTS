@@ -28,9 +28,9 @@ export const STALE_BADGE = "Đã cũ — kết quả của hồ sơ đã đổi 
 export const STALE_RULE_OUTDATED_BADGE = "Đã cũ — lần chọn này dựa trên kết quả tính theo luật xét cũ"
 
 /** S1 — nhãn "đã cũ" khi máy chủ báo lý do `input_outdated`. [ĐX] */
-export const STALE_INPUT_OUTDATED_BADGE = "Đã cũ — danh sách hoặc điểm sàn đã đổi sau lần chọn này"
-/** S1 — 409 `RUN_INPUT_OUTDATED` (câu theo hợp đồng S1 §5). */
-export const RUN_INPUT_OUTDATED_MESSAGE = "Danh sách hoặc điểm sàn đã đổi, chạy kiểm lại."
+export const STALE_INPUT_OUTDATED_BADGE = "Đã cũ — danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi sau lần chọn này"
+/** S1 — 409 `RUN_INPUT_OUTDATED` (câu theo hợp đồng S1 §5, bổ sung 3 §1). */
+export const RUN_INPUT_OUTDATED_MESSAGE = "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi, chạy kiểm lại."
 
 /** Mã lý do của máy chủ → nhãn. Mã lạ (không có ở đây) ⇒ nhãn chung `STALE_BADGE`. */
 const STALE_REASON_BADGE: Record<StaleReason, string> = {

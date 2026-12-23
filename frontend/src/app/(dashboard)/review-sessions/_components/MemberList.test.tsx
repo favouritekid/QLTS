@@ -4,18 +4,23 @@
  *
  * Khoá: số đạt / "—"; ô đếm bấm để lọc (`aria-pressed`, tham số M1); người chỉ xem (`can_view_runs = false`, không nút) không gọi
  * E7; danh sách rỗng; `year` không đổi; dán → xem trước → xác nhận (thân M4 / M5, đóng hộp xoá danh sách); dòng lỗi ⇒ không xác
- * nhận được; bỏ em có lý do (M6); sửa Quyết định cũ (M7); tải XLSX (M3).
+ * nhận được; bỏ em có lý do (M6); sửa Quyết định cũ (M7); tải XLSX (M3). Ô tìm (Codex S7): chữ tìm chỉ đi trong thân POST — không URL,
+ * không tệp tải; số giống CCCD / điện thoại không rời ô nhập.
  */
 import { fireEvent, screen, waitFor } from "@testing-library/react"
 import { http, HttpResponse } from "msw"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import {
+  EXPORT_IGNORES_SEARCH,
   LIST_MEMBERS_EMPTY,
   LIST_NO_SEAT_NOTE,
   LIST_NOT_ADMITTED_NOTE,
+  looksLikePersonalNumber,
   MEMBER_STALE,
   PREVIEW_STALE,
+  SEARCH_FROZEN,
+  SEARCH_PERSONAL_NUMBER,
 } from "@/lib/review-sessions/member-messages"
 import { mocCoMenu } from "@/test/navigation-test-helpers"
 import { server } from "@/test/mocks/server"
@@ -69,6 +74,24 @@ function mayChu(session: Record<string, unknown>, page: Record<string, unknown> 
     }),
   )
   return goi
+}
+
+/** Máy chủ giả của route tìm; trả thân của từng lượt gọi + URL đầy đủ. */
+function mayChuTim(tra: () => Response = () => HttpResponse.json(memberPageGia())): { than: unknown[]; url: string[] } {
+  const goi = { than: [] as unknown[], url: [] as string[] }
+  server.use(
+    http.post(`${RS}/3/members/search`, async ({ request }) => {
+      goi.url.push(request.url)
+      goi.than.push(await request.json())
+      return tra()
+    }),
+  )
+  return goi
+}
+
+function tim(chu: string) {
+  fireEvent.change(screen.getByTestId("em-tim"), { target: { value: chu } })
+  fireEvent.click(screen.getByTestId("em-tim-nut"))
 }
 
 const STALE_409 = () =>
@@ -130,11 +153,55 @@ describe("S1 — bảng kiểm theo danh sách", () => {
     await waitFor(() => expect(goi.at(-1)?.get("owner_group")).toBe("document_reviewer"))
     expect(goi.at(-1)?.get("page")).toBe("1")
     const truoc = goi.length
+    const post = mayChuTim()
     fireEvent.change(screen.getByTestId("em-tim"), { target: { value: "  00131 " } })
-    expect(goi).toHaveLength(truoc) // gõ chưa gọi máy chủ
+    expect(post.than).toHaveLength(0) // gõ chưa gọi máy chủ
     fireEvent.click(screen.getByTestId("em-tim-nut"))
-    await waitFor(() => expect(goi.at(-1)?.get("q")).toBe("00131"))
-    expect(goi.at(-1)?.get("owner_group")).toBe("document_reviewer")
+    // Biến thể phá: gửi `q` bằng GET M1 ⇒ ĐỎ (route tìm không được gọi).
+    await waitFor(() => expect(post.than).toEqual([{ q: "00131", owner_group: "document_reviewer", page: 1, page_size: 50 }]))
+    expect(post.url).toEqual([`${RS}/3/members/search`])
+    expect(goi).toHaveLength(truoc)
+    tim("")
+    await waitFor(() => expect(goi.length).toBeGreaterThan(truoc)) // xoá chữ tìm ⇒ về lại M1
+    expect(goi.every((p) => !p.has("q"))).toBe(true)
+  })
+
+  it.each(["000000000001", " 0000 0000 0001 ", "0900.000.001", "+84 900-000-001", "<họ tên> 000000000001"])(
+    "chữ tìm giống số CCCD / điện thoại (%s) ⇒ báo ngay, không gửi đi đâu",
+    async (chu) => {
+      // Biến thể phá: bỏ phép chặn ⇒ có lượt POST ⇒ request rò ⇒ ĐỎ.
+      const goi = mayChu(sessionDanhSachGia())
+      const post = mayChuTim()
+      await moTrang()
+      await screen.findByTestId("em-501")
+      const truoc = goi.length
+      tim(chu)
+      expect(await screen.findByTestId("em-tim-loi")).toHaveTextContent(SEARCH_PERSONAL_NUMBER)
+      expect([goi.length, post.than.length]).toEqual([truoc, 0])
+      fireEvent.change(screen.getByTestId("em-tim"), { target: { value: "an" } })
+      expect(screen.queryByTestId("em-tim-loi")).toBeNull()
+    },
+  )
+
+  it("mã hồ sơ gõ trọn (chín chữ số) vẫn tìm được", async () => {
+    mayChu(sessionDanhSachGia())
+    const post = mayChuTim()
+    await moTrang()
+    await screen.findByTestId("em-501")
+    tim("HS-2026-00131")
+    await waitFor(() => expect(post.than).toHaveLength(1))
+    expect(post.than[0]).toMatchObject({ q: "HS-2026-00131" })
+  })
+
+  it("đang đóng băng mà tìm ⇒ nói ô tìm tạm không dùng được và cách xem cả danh sách", async () => {
+    mayChu(sessionDanhSachGia())
+    mayChuTim(() => HttpResponse.json({ detail: "frozen", code: "ADMISSION_FROZEN" }, { status: 503 }))
+    await moTrang()
+    await screen.findByTestId("em-501")
+    tim("an")
+    expect(await screen.findByTestId("ds-em-loi")).toHaveTextContent(SEARCH_FROZEN)
+    tim("")
+    expect(await screen.findByTestId("em-501")).toBeInTheDocument()
   })
 
   it("kiểm xong ⇒ Ở LẠI trang, tải lại bảng danh sách (không mở trang lượt)", async () => {
@@ -183,6 +250,15 @@ describe("S1 — bảng kiểm theo danh sách", () => {
     await screen.findByTestId("lan-xet-tieu-de")
     expect(screen.queryByTestId("bang-kiem-danh-sach")).toBeNull()
     expect(screen.queryByTestId("lan-xet-qd-cu")).toBeNull()
+  })
+})
+
+describe("S1 — nhận ra số định danh gõ nhầm vào ô tìm", () => {
+  it.each(["HS-2026-00131", "hs202600131", "2026-00131", "00131", "", "Nguyễn Văn A", "12345678"])("%s ⇒ tìm được", (chu) => {
+    expect(looksLikePersonalNumber(chu)).toBe(false)
+  })
+  it.each(["000000000", "200000000", "HS-2026-00131 000000000001", "HS-2026-000000000001"])("%s ⇒ chặn", (chu) => {
+    expect(looksLikePersonalNumber(chu)).toBe(true)
   })
 })
 
@@ -398,5 +474,28 @@ describe("S1 — bỏ em, sửa Quyết định cũ, tải tệp", () => {
     fireEvent.click(screen.getByTestId("tai-theo-loc"))
     await waitFor(() => expect(downloadBlob).toHaveBeenCalledTimes(2))
     expect(goi).toEqual(["", "?result=action_needed"])
+  })
+
+  it("đang tìm ⇒ tệp KHÔNG theo ô tìm và màn nói rõ; chỉ có chữ tìm thì nút 'theo bộ lọc' vẫn khoá", async () => {
+    // Biến thể phá: đưa `q` vào tham số tải ⇒ ĐỎ.
+    mayChu(sessionDanhSachGia())
+    mayChuTim()
+    const goi: string[] = []
+    server.use(
+      http.get(`${RS}/3/members/export`, ({ request }) => {
+        goi.push(new URL(request.url).search)
+        return new HttpResponse("tep-gia")
+      }),
+    )
+    await moTrang()
+    await screen.findByTestId("em-501")
+    expect(screen.queryByTestId("tai-khong-theo-tim")).toBeNull()
+    tim("an")
+    expect(await screen.findByTestId("tai-khong-theo-tim")).toHaveTextContent(EXPORT_IGNORES_SEARCH)
+    expect(screen.getByTestId("tai-theo-loc")).toBeDisabled()
+    fireEvent.click(screen.getByTestId("o-dem-action_needed"))
+    await waitFor(() => expect(screen.getByTestId("tai-theo-loc")).toBeEnabled())
+    fireEvent.click(screen.getByTestId("tai-theo-loc"))
+    await waitFor(() => expect(goi).toEqual(["?result=action_needed"]))
   })
 })
