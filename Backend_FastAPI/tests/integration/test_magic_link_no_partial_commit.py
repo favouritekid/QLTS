@@ -9,11 +9,13 @@ from sqlalchemy import select, update
 
 from app import models
 from app.database import AsyncSessionLocal
+from app.services import priority_service
 from tests.api.test_major_change_reprice import _fee, _path_count
 from tests.integration.test_resubmit_priority_snapshot import (
     GPA_ONLY,
     candidate,
     make_profile,
+    make_thcs_profile,
     make_token,
     officer_submit,
     old_snapshot,
@@ -162,6 +164,7 @@ async def test_ca08_dinh_gia_lai_tu_choi_sau_khi_da_chup_kv_thi_lui_het(
     response = await candidate(client, "resubmit", token, ids["last4"])
 
     assert response.status_code == 400, response.text
+    assert "nguyện vọng trúng tuyển" in response.json()["detail"], response.text  # đúng bước định giá lại từ chối
     assert await _state(ids, token) == before
     fee = await _fee(ids["fee_id"])
     assert (fee.final_amount, fee.awaiting_accountant_confirmation) == (6500000, False)
@@ -184,7 +187,7 @@ async def test_ca16_truot_kv_thi_thi_sinh_chi_nhan_hai_khoa(client, seed_lead_de
 
 
 async def test_ca15_nop_lan_dau_qua_lien_ket_gap_ma_la_thi_khong_lo_gia_tri_tho(client, seed_lead_dependencies):
-    """Danh mục trả mã khu vực lạ: cán bộ thấy giá trị thô để sửa, thí sinh thì không; ảnh chụp vẫn lưu nguyên."""
+    """Danh mục trả mã khu vực lạ: cán bộ thấy giá trị thô để sửa, thí sinh chỉ thấy câu chung; ảnh chụp vẫn lưu nguyên."""
     chain = await seed_chain(seed_lead_dependencies["unit_id"])
     school = await seed_school("KV9")
     ids = await make_profile(
@@ -196,9 +199,44 @@ async def test_ca15_nop_lan_dau_qua_lien_ket_gap_ma_la_thi_khong_lo_gia_tri_tho(
     response = await candidate(client, "submit", token, ids["last4"])
 
     assert response.status_code == 400, response.text
-    assert "kv_code_not_recognized" in response.json()["detail"], response.text
-    assert "KV9" not in response.text
+    assert response.json()["detail"] == CANDIDATE_MESSAGE, response.text
     assert (await read_profile(ids["profile_id"])).priority_resolution_snapshot["kv_resolved"] == "KV9"
+
+
+async def test_ca15_nop_lan_dau_qua_lien_ket_buoc_chup_hong_thi_khong_lo_anh_cu(
+    client, seed_lead_dependencies, monkeypatch
+):
+    """Bước chụp hỏng ⇒ câu báo đọc ảnh CŨ: mã luật, lý do thô và tên lỗi máy chủ không được tới tay thí sinh."""
+    chain = await seed_chain(seed_lead_dependencies["unit_id"])
+    school = await seed_school("KV2")
+    old = old_snapshot("KV1", rule_applied="luat_noi_bo", reason="ly_do_tho")
+    ids = await make_profile(
+        seed_lead_dependencies, status="draft", applied_rules=GPA_ONLY, priority_resolution_snapshot=old,
+        offering_admission_config_id=chain["config_id"], academic_history=thpt_history(school),
+    )
+    token = await make_token(ids["profile_id"], "submit")
+
+    async def _boom(*args, **kwargs):
+        raise RuntimeError("lỗi lạ khi tính khu vực")
+
+    monkeypatch.setattr(priority_service, "resolve_kv_honouring_manual_override", _boom)
+
+    response = await candidate(client, "submit", token, ids["last4"])
+
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"] == CANDIDATE_MESSAGE, response.text
+    assert (await read_profile(ids["profile_id"])).priority_resolution_snapshot == old
+
+
+async def test_ca15_can_cu_anh_cu_sai_kieu_thi_nop_lai_qua_lien_ket_van_duoc(client, seed_lead_dependencies):
+    ids = await make_thcs_profile(seed_lead_dependencies, broken={"basis": ["THUONG_TRU"]})
+    token = await make_token(ids["profile_id"], "resubmit")
+
+    response = await candidate(client, "resubmit", token, ids["last4"])
+
+    assert response.status_code == 200, response.text
+    profile = await read_profile(ids["profile_id"])
+    assert (profile.status, profile.priority_resolution_snapshot["kv_resolved"]) == ("resubmitted", "KV1")
 
 
 async def test_ca16_khong_nguyen_vong_thi_thi_sinh_chi_nhan_hai_khoa(client, seed_lead_dependencies):

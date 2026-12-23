@@ -923,7 +923,9 @@ def kv_l3_keeps_legacy_rule(previous_snapshot: Any) -> bool:
     if settings.KV_L3_APPLY_TO_EXISTING_ENABLED is True:
         return False
     s = previous_snapshot if isinstance(previous_snapshot, dict) else {}
-    return (s.get("basis"), s.get("basis_reason")) in KV_L3_LEGACY_SNAPSHOT_PAIRS
+    pair = (s.get("basis"), s.get("basis_reason"))
+    # Kiểm kiểu trước khi tra tập: ô JSON là mảng / đối tượng thì phép tra ném ``TypeError`` (cùng lý do với ``is_kv_success_rule``).
+    return all(isinstance(value, str) for value in pair) and pair in KV_L3_LEGACY_SNAPSHOT_PAIRS
 
 
 def _derive_kv_basis_level(

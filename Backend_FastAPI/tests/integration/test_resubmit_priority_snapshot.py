@@ -210,6 +210,19 @@ async def make_profile(deps: dict, *, status: str = "revision_requested", **fiel
             return {"profile_id": profile.id, "last4": citizen_id[-4:]}
 
 
+async def make_thcs_profile(deps: dict, *, broken: dict) -> dict:
+    """Hồ sơ trung cấp sau THCS (KV1 theo trường), ảnh chụp cũ có vài ô bị ghi đè bằng ``broken``."""
+    chain = await seed_chain(deps["unit_id"], degree_code="trung_cap")
+    school = await seed_school("KV1", level="THCS")
+    snapshot = old_snapshot(
+        "KV2", rule_applied="commune_lookup", basis="THUONG_TRU", basis_reason="tc_chinh_quy_post_thcs_uses_commune",
+    )
+    return await make_profile(
+        deps, cultural_education_level="graduated_thcs", offering_admission_config_id=chain["config_id"],
+        academic_history=thcs_history(school), priority_resolution_snapshot={**snapshot, **broken},
+    )
+
+
 async def make_token(profile_id: int, action: str) -> str:
     value = secrets.token_urlsafe(32)
     async with AsyncSessionLocal() as s:
@@ -860,13 +873,34 @@ async def test_ca15_ly_do_an_dinh_sai_kieu_thi_chan_khong_phai_500(
     assert "snapshot_reason_too_short" in response.json()["detail"], response.text
 
 
-async def test_ca15_buoc_chup_hong_ma_anh_cu_sai_kieu_thi_nop_lan_dau_van_tra_cau_bao(
-    client, admin_token_headers, seed_lead_dependencies, monkeypatch
+@pytest.mark.parametrize("field, value", [
+    ("basis", ["THUONG_TRU"]), ("basis", {"a": 1}),
+    ("basis_reason", ["tc_chinh_quy_post_thcs_uses_commune"]), ("basis_reason", {"a": 1}),
+])
+async def test_ca15_can_cu_anh_cu_sai_kieu_thi_van_nop_lai_duoc(
+    client, admin_token_headers, seed_lead_dependencies, field, value
 ):
-    """Nộp lần đầu gom lỗi của bước chụp rồi đọc lại ảnh CŨ: ô luật của ảnh ấy hỏng kiểu cũng phải ra câu chặn."""
+    """Trung cấp sau THCS là nhóm phải đối chiếu cặp căn cứ của ảnh CŨ (cờ L3 tắt): ô hỏng kiểu ⇒ tính theo luật mới, không 500."""
+    ids = await make_thcs_profile(seed_lead_dependencies, broken={field: value})
+
+    response = await officer_resubmit(client, admin_token_headers, ids["profile_id"])
+
+    assert response.status_code == 200, response.text
+    snapshot = (await read_profile(ids["profile_id"])).priority_resolution_snapshot
+    assert (snapshot["kv_resolved"], snapshot["basis"]) == ("KV1", "LICH_SU_THCS")
+
+
+@pytest.mark.parametrize("broken", [
+    pytest.param({"kv_resolved": "KV1", "rule_applied": ["longest_duration"]}, id="o_luat_la_mang"),
+    pytest.param(["longest_duration"], id="ca_anh_la_mang"),
+    pytest.param("longest_duration", id="ca_anh_la_chuoi"),
+])
+async def test_ca15_buoc_chup_hong_ma_anh_cu_sai_kieu_thi_nop_lan_dau_van_tra_cau_bao(
+    client, admin_token_headers, seed_lead_dependencies, monkeypatch, broken
+):
+    """Nộp lần đầu gom lỗi của bước chụp rồi đọc lại ảnh CŨ: ảnh ấy hỏng kiểu (một ô hay cả ảnh) cũng phải ra câu chặn."""
     chain = await seed_chain(seed_lead_dependencies["unit_id"])
     school = await seed_school("KV2")
-    broken = old_snapshot("KV1", rule_applied=["longest_duration"])
     ids = await make_profile(
         seed_lead_dependencies, status="draft", applied_rules=GPA_ONLY, priority_resolution_snapshot=broken,
         offering_admission_config_id=chain["config_id"], academic_history=thpt_history(school),

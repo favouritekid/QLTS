@@ -10,12 +10,14 @@ import pytest
 from sqlalchemy import select
 
 from app import models
+from app.config import settings
 from app.database import AsyncSessionLocal
 from app.services import priority_service
 from app.services.admission_service import _kv_unresolved_error_message, _resubmit_target_gap_message
 from app.services.priority_service import (
     decide_manual_override_provenance,
     derive_profile_target_context,
+    kv_l3_keeps_legacy_rule,
     kv_snapshot_resolved,
     manual_override_claim_refusal,
 )
@@ -60,6 +62,22 @@ async def test_ca15_cau_bao_loi_cua_anh_chup_sai_kieu_luat_khong_no(value):
     assert message is not None and "KV_UNRESOLVED" in message
 
 
+@pytest.mark.parametrize("value", [["KV1"], "KV1", 1, True])
+async def test_ca15_anh_chup_khong_phai_doi_tuong_thi_nhu_chua_co_anh(value):
+    message = _kv_unresolved_error_message(value, 1)
+    assert message is not None and "no_snapshot_present" in message
+
+
+@pytest.mark.parametrize("value", [["THUONG_TRU"], {"a": "THUONG_TRU"}, 1, None])
+async def test_ca15_cap_can_cu_sai_kieu_thi_khong_phai_ho_so_giu_luat_cu(monkeypatch, value):
+    """Cờ L3 tắt thì cặp căn cứ của ảnh CŨ được tra trong một tập: ô sai kiểu phải ra "không khớp", không ra ``TypeError``."""
+    monkeypatch.setattr(settings, "KV_L3_APPLY_TO_EXISTING_ENABLED", False)
+    reason = "tc_chinh_quy_post_thcs_uses_commune"
+    assert kv_l3_keeps_legacy_rule({"basis": "THUONG_TRU", "basis_reason": reason})
+    assert not kv_l3_keeps_legacy_rule({"basis": value, "basis_reason": reason})
+    assert not kv_l3_keeps_legacy_rule({"basis": "THUONG_TRU", "basis_reason": value})
+
+
 def _claim(**extra) -> SimpleNamespace:
     return SimpleNamespace(priority_resolution_snapshot={
         "kv_resolved": "KV1", "manual_override_by": 7, "manual_override_at": "2026-12-01T00:00:00+00:00",
@@ -89,6 +107,7 @@ async def test_ca13_cau_bao_ho_so_bi_tu_choi_khong_chi_vao_loi_da_khoa():
     gap = TargetLevelConfigGap("x", gap_kind="admission_path_missing")
     message = _resubmit_target_gap_message(SimpleNamespace(uses_choice_engine=True, status="rejected"), gap)
     assert "về nháp" in message and "ấn định" not in message
+    assert "Quyết định đang hiệu lực" in message and "gia hạn đợt" in message and "đã có học phí" in message
 
 
 # --- Ca 19, 20 -------------------------------------------------------------

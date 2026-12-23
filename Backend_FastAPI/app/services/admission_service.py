@@ -6825,15 +6825,14 @@ from .priority_service import kv_snapshot_resolved as _kv_snapshot_resolved  # n
 from .priority_service import kv_snapshot_blocks_submit as _kv_snapshot_blocks_submit  # noqa: E402
 
 
-def _kv_unresolved_reason(snapshot: dict, *, for_applicant: bool = False) -> str:
-    """Mã lý do của một ảnh chụp ĐÃ biết là chưa phân giải — MỘT nguồn cho câu báo của nộp lần đầu và nộp lại.
-
-    ``for_applicant`` ⇒ không kèm giá trị thô của danh mục (cán bộ cần nó để sửa đúng dòng; log luôn có)."""
+def _kv_unresolved_reason(snapshot: dict) -> str:
+    """Mã lý do của một ảnh chụp ĐÃ biết là chưa phân giải — MỘT nguồn cho câu báo của nộp lần đầu và nộp lại. Chỉ cho cán bộ
+    và log: có thể mang giá trị thô của ảnh chụp / danh mục."""
     kv_code = snapshot.get("kv_resolved")
     if kv_code is not None and _is_kv_success_rule(snapshot.get("rule_applied")):
         # Luật chạy trọn mà vẫn chưa phân giải ⇒ danh mục trả mã ngoài bốn mã KV; ``basis_reason`` lúc này chỉ tả luật đã
         # chạy, nêu ra làm lý do là chỉ sai chỗ cần sửa.
-        return "kv_code_not_recognized" if for_applicant else f"kv_code_not_recognized:{kv_code}"
+        return f"kv_code_not_recognized:{kv_code}"
     return (
         snapshot.get("reason")
         or snapshot.get("basis_reason")
@@ -6845,8 +6844,6 @@ def _kv_unresolved_reason(snapshot: dict, *, for_applicant: bool = False) -> str
 def _kv_unresolved_error_message(
     snapshot: Optional[dict],
     profile_id: int,
-    *,
-    for_applicant: bool = False,
 ) -> Optional[str]:
     """Return error message string nếu snapshot không emit engine success;
     None khi snapshot resolve thành công.
@@ -6875,12 +6872,12 @@ def _kv_unresolved_error_message(
     Args:
         snapshot: profile.priority_resolution_snapshot (dict | None).
         profile_id: id cho log context.
-        for_applicant: câu tới tay thí sinh (nộp qua liên kết) — xem ``_kv_unresolved_reason``.
 
     Returns:
         Error message tiếng Việt nếu unresolved; None nếu pass.
     """
-    snapshot = snapshot or {}
+    # JSON khác đối tượng (chỉ tới được đây khi bước chụp đã hỏng và ảnh CŨ còn nguyên) ⇒ coi như chưa có ảnh ⇒ chặn.
+    snapshot = snapshot if isinstance(snapshot, dict) else {}
     rule_applied = snapshot.get("rule_applied")
     kv_resolved = snapshot.get("kv_resolved")
 
@@ -6903,7 +6900,7 @@ def _kv_unresolved_error_message(
             profile_id=profile_id,
         )
     else:
-        reason = _kv_unresolved_reason(snapshot, for_applicant=for_applicant)
+        reason = _kv_unresolved_reason(snapshot)
         log.info(
             "submit_blocked_kv_unresolved",
             profile_id=profile_id,
@@ -6984,9 +6981,16 @@ async def _capture_priority_snapshot(
 #: Nhãn ảnh chụp KV của lần nộp lại (nộp lần đầu: ``submitted_T1``).
 RESUBMIT_KV_CAPTURE_LABEL = "resubmitted_T1"
 
-#: Câu DUY NHẤT thí sinh thấy khi nộp lại qua liên kết mà chưa tính được khu vực. Mã lý do chỉ nằm ở log.
+#: Câu DUY NHẤT thí sinh thấy khi nộp (lần đầu hoặc nộp lại) qua liên kết mà chưa tính được khu vực. Mã lý do chỉ nằm ở log.
 RESUBMIT_KV_APPLICANT_MESSAGE = (
     "Chưa xác định được khu vực ưu tiên của hồ sơ. Vui lòng liên hệ cán bộ tuyển sinh."
+)
+
+
+#: Khi nào Admin KHÔNG trả được hồ sơ bị từ chối về nháp, hoặc trả về rồi vẫn chưa nộp được — chung cho hai câu báo dưới.
+_ROLLBACK_TO_DRAFT_LIMITS = (
+    "không làm được khi hồ sơ có Quyết định đang hiệu lực hoặc là hồ sơ hệ cũ; đợt xét đã hết hạn thì Admin phải gia hạn "
+    "đợt trước khi nộp từ nháp"
 )
 
 
@@ -7003,7 +7007,10 @@ def _resubmit_target_gap_message(
         head = "Chưa tính được khu vực ưu tiên vì hồ sơ chưa có nguyện vọng 1. "
         if profile.status == "rejected":
             # Trạng thái này không thêm được nguyện vọng và cũng không ấn định tay được.
-            return head + "Vui lòng nhờ Admin trả hồ sơ về nháp, thêm nguyện vọng rồi nộp."
+            return head + (
+                f"Vui lòng nhờ Admin trả hồ sơ về nháp, thêm nguyện vọng rồi nộp ({_ROLLBACK_TO_DRAFT_LIMITS}; hồ sơ đã có học "
+                "phí thì nguyện vọng đang bị khoá, phải báo Admin xử lý trước)."
+            )
         return head + (
             "Vui lòng thêm nguyện vọng rồi nộp lại. Nếu không thêm được (đợt xét đã đóng hoặc hồ sơ đã có học phí) thì báo "
             "Admin xử lý, hoặc nhờ quản lý xác minh và ấn định khu vực ưu tiên."
@@ -7022,8 +7029,7 @@ def _resubmit_kv_unresolved_message(status: str, reason: str) -> str:
     fix_data = "Vui lòng sửa quá trình học hoặc hộ khẩu thường trú rồi nộp lại, "
     if status == "rejected":
         return (
-            head + fix_data + "hoặc nhờ Admin trả hồ sơ về nháp (không làm được khi hồ sơ có Quyết định đang hiệu lực "
-            "hoặc là hồ sơ hệ cũ; đợt xét đã hết hạn thì Admin phải gia hạn đợt trước khi nộp từ nháp)."
+            head + fix_data + f"hoặc nhờ Admin trả hồ sơ về nháp ({_ROLLBACK_TO_DRAFT_LIMITS})."
         )
     return head + fix_data + "hoặc nhờ quản lý ấn định khu vực ưu tiên."
 
@@ -8328,6 +8334,7 @@ async def submit_and_evaluate(
     #
     # Đang đổi ngành: ngữ cảnh lấy theo đường xét của ngành TRÚNG TUYỂN — nguyện
     # vọng ấy không nhất thiết là nguyện vọng 1.
+    kv_errors: list[str] = []
     try:
         await _capture_priority_snapshot(
             db,
@@ -8345,7 +8352,7 @@ async def submit_and_evaluate(
             error=str(freeze_exc),
             error_type=type(freeze_exc).__name__,
         )
-        errors.append(
+        kv_errors.append(
             f"KV_RESOLUTION_FAILED: engine không hoàn tất resolve KV cho hồ "
             f"sơ này do lỗi hệ thống ({type(freeze_exc).__name__}). Vui lòng "
             f"thử lại; nếu lỗi tiếp diễn, báo admin kiểm tra catalog "
@@ -8358,12 +8365,15 @@ async def submit_and_evaluate(
     # cần manual; flush + commit ở `if errors:` branch persist signal đó cho
     # admin/manager override draft.
     kv_error = _kv_unresolved_error_message(
-        profile.priority_resolution_snapshot,
-        profile_id,
-        for_applicant=current_user is None,
+        profile.priority_resolution_snapshot, profile_id
     )
     if kv_error:
-        errors.append(kv_error)
+        kv_errors.append(kv_error)
+    if kv_errors and current_user is None:
+        # Thí sinh tự nộp qua liên kết: hai câu trên mang mã luật, giá trị thô của ảnh chụp và tên bảng ⇒ thay bằng một câu
+        # chung, như nộp lại. Chi tiết đã ghi log ở trên và trong ``_kv_unresolved_error_message``.
+        kv_errors = [RESUBMIT_KV_APPLICANT_MESSAGE]
+    errors.extend(kv_errors)
 
     # Gap #3 — applicant identity + permanent-address completeness (production
     # scope, locked 2026-05-26). Submit already gates citizen_id / family_info /
