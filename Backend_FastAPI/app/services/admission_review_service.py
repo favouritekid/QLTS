@@ -35,11 +35,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models
 from app.core.review_year_lock import lock_review_year, lock_review_years_shared
-from app.models.admission_review import REVIEW_RUN_DONE, REVIEW_SESSION_CANCELLED, REVIEW_SESSION_DRAFT, REVIEW_TABS
+from app.models.admission_review import (
+    REVIEW_RUN_DONE,
+    REVIEW_SCOPE_KINDS,
+    REVIEW_SCOPE_LIST,
+    REVIEW_SCOPE_YEAR,
+    REVIEW_SESSION_CANCELLED,
+    REVIEW_SESSION_DRAFT,
+    REVIEW_TABS,
+)
 from app.repositories import admission_review_repository as review_repo
 from app.services import admission_review_errors as errors
 from app.services.admission_quota_table_service import read_quota_fingerprint
-from app.services.admission_review_rules import format_score
+from app.services.admission_review_rules import SessionInputs, floors_snapshot, format_score
+from app.services.admission_review_rules import input_outdated as rules_input_outdated
 from app.services.admission_review_rules import rule_outdated as rules_rule_outdated
 
 log = structlog.get_logger(__name__)
@@ -54,21 +63,37 @@ AUDIT_ACTION_CANCELLED = "cancelled"
 ACTION_EDIT_FLOORS = "edit_floors"
 ACTION_RUN_EVALUATE = "run_evaluate"
 ACTION_CANCEL = "cancel"
+#: S1 — chỉ lần xét theo danh sách.
+ACTION_EDIT_MEMBERS = "edit_members"
+ACTION_EDIT_OLD_DECISION = "edit_old_decision"
+#: Thao tác trên lần xét NHÁP theo phạm vi, đúng thứ tự hợp đồng S1 §2. Phạm vi lạ ⇒ không có khoá ⇒ rỗng.
+_DRAFT_ACTIONS: Mapping[str, Tuple[str, ...]] = {
+    REVIEW_SCOPE_YEAR: (ACTION_EDIT_FLOORS, ACTION_RUN_EVALUATE, ACTION_CANCEL),
+    REVIEW_SCOPE_LIST: (
+        ACTION_EDIT_MEMBERS,
+        ACTION_EDIT_OLD_DECISION,
+        ACTION_EDIT_FLOORS,
+        ACTION_RUN_EVALUATE,
+        ACTION_CANCEL,
+    ),
+}
 
 
-def session_actions(status: str) -> List[str]:
-    """Thao tác làm được trên lần xét theo trạng thái: ``draft`` ⇒ sửa sàn + chạy kiểm + huỷ; ``cancelled`` (cuối) ⇒ không gì.
+def session_actions(status: str, *, scope_kind: str, can_manage: bool) -> List[str]:
+    """Thao tác NGƯỜI GỌI làm được trên lần xét, theo trạng thái + phạm vi: nháp ⇒ :data:`_DRAFT_ACTIONS`; ``cancelled`` (cuối) hoặc
+    người gọi chỉ được xem (``can_manage`` sai — Ban thư ký) ⇒ không gì.
     MỘT nguồn (khuôn ``admission_quota_table_service.quota_table_actions``): cờ ``available_actions`` của ``SessionOut`` VÀ cổng
-    :func:`require_session_action` của E4 / E5 / E6 — GĐ2-C thêm trạng thái (``locked``, ``signed``) thì thêm VÀO ĐÂY để nút và cổng
-    đổi cùng nhau. Trạng thái lạ ⇒ rỗng (fail-closed)."""
-    if status == REVIEW_SESSION_DRAFT:
-        return [ACTION_EDIT_FLOORS, ACTION_RUN_EVALUATE, ACTION_CANCEL]
+    :func:`require_session_action` của mọi route ghi — GĐ2-C thêm trạng thái (``locked``, ``signed``) thì thêm VÀO ĐÂY để nút và cổng
+    đổi cùng nhau. Trạng thái / phạm vi lạ ⇒ rỗng (fail-closed). Hai tham số KHÔNG có giá trị mặc định: quên truyền phải lỗi ngay."""
+    if status == REVIEW_SESSION_DRAFT and can_manage:
+        return list(_DRAFT_ACTIONS.get(scope_kind, ()))
     return []
 
 
-def require_session_action(status: str, action: str) -> None:
-    """Cổng ghi: ``action`` không có trong :func:`session_actions` của ``status`` ⇒ 409 ``REVIEW_SESSION_NOT_DRAFT`` {``status``}."""
-    if action not in session_actions(status):
+def require_session_action(status: str, action: str, scope_kind: str) -> None:
+    """Cổng ghi: ``action`` không có trong :func:`session_actions` của (``status``, ``scope_kind``) ⇒ 409 ``REVIEW_SESSION_NOT_DRAFT``
+    {``status``}. Quyền của người gọi đã kiểm ở ``deps`` (route ghi chỉ Admin) ⇒ ``can_manage`` đúng ở đây."""
+    if action not in session_actions(status, scope_kind=scope_kind, can_manage=True):
         raise errors.review_session_not_draft(status)
 
 
@@ -135,6 +160,12 @@ async def _audit(
     )
 
 
+def old_decision_audit(session: Any) -> Optional[Dict[str, Any]]:
+    """Quyết định cũ dạng JSON thuần cho vết (số + ngày ký — không dữ liệu cá nhân); chưa gắn ⇒ ``None``."""
+    d = old_decision_out(session)
+    return None if d is None else {"number": d["number"], "signed_on": d["signed_on"].isoformat()}
+
+
 async def quota_table_state(db: AsyncSession, academic_year: int) -> Dict[str, Any]:
     """Bảng chỉ tiêu năm HIỆN TẠI ``{status, version, quota_fingerprint}`` — dấu đọc bằng ĐÚNG hàm của bảng chỉ tiêu
     (``admission_quota_table_service.read_quota_fingerprint`` — một nguồn với GET bảng và ``RunInputs.quota_table``). Lần xét luôn
@@ -149,16 +180,47 @@ async def quota_table_state(db: AsyncSession, academic_year: int) -> Dict[str, A
     }
 
 
-def config_changed_since_run(inputs: Mapping[str, Any], *, session_version: int, quota_table: Mapping[str, Any]) -> bool:
-    """``RunOut.config_changed_since_run`` (hợp đồng §3.3) — tính LÚC GET: ``version`` lần xét, hoặc trạng thái / ``version`` / dấu
-    chỉ tiêu của bảng chỉ tiêu HIỆN TẠI khác đầu vào đã chụp của run."""
+async def read_session_inputs(db: Any, sessions: Iterable[Any]) -> Dict[int, SessionInputs]:
+    """Đầu vào HIỆN TẠI (danh sách em + điểm sàn) của từng lần xét — MỘT nguồn cho cờ ``input_outdated`` của lượt, số em, và cổng / lý
+    do cũ của lựa chọn. Lần xét toàn năm không đọc gì; có lần xét theo danh sách ⇒ ĐÚNG hai câu cho mọi lần xét (số câu không tăng
+    theo số dòng của trang)."""
+    out = {int(s.id): SessionInputs(s.scope_kind) for s in sessions}
+    ids = sorted(sid for sid, i in out.items() if i.scope_kind == REVIEW_SCOPE_LIST)
+    if ids:
+        members = await review_repo.active_member_ids(db, ids)
+        floors = await review_repo.floors_by_session(db, ids)
+        for sid in ids:
+            out[sid] = SessionInputs(
+                REVIEW_SCOPE_LIST, tuple(members.get(sid, ())), tuple(floors_snapshot(dict(floors.get(sid, ()))))
+            )
+    return out
+
+
+async def session_inputs_of(db: Any, session: Any) -> SessionInputs:
+    """:func:`read_session_inputs` của MỘT lần xét."""
+    return (await read_session_inputs(db, [session]))[int(session.id)]
+
+
+def _quota_table_changed(inputs: Mapping[str, Any], quota_table: Mapping[str, Any]) -> bool:
     chup = inputs.get("quota_table") or {}
     return (
-        inputs.get("session_version") != int(session_version)
-        or chup.get("status") != quota_table["status"]
+        chup.get("status") != quota_table["status"]
         or chup.get("version") != quota_table["version"]
         or chup.get("quota_fingerprint") != quota_table["quota_fingerprint"]
     )
+
+
+def config_changed_since_run(
+    inputs: Mapping[str, Any], *, session_version: int, quota_table: Mapping[str, Any], current: SessionInputs
+) -> bool:
+    """``RunOut.config_changed_since_run`` (hợp đồng §3.3) — tính LÚC GET: ``version`` lần xét, hoặc trạng thái / ``version`` / dấu
+    chỉ tiêu của bảng chỉ tiêu HIỆN TẠI khác đầu vào đã chụp của run.
+
+    Lần xét theo danh sách (bổ sung 1 §2): KHÔNG so ``version`` (thêm / bỏ em cũng tăng nó) — ``input_outdated`` hoặc bảng chỉ tiêu
+    đã đổi. Nhờ vậy cờ này bật mà ``input_outdated`` tắt ⇒ đúng là bảng chỉ tiêu đã đổi."""
+    if current.scope_kind == REVIEW_SCOPE_LIST:
+        return rules_input_outdated(inputs, current) or _quota_table_changed(inputs, quota_table)
+    return inputs.get("session_version") != int(session_version) or _quota_table_changed(inputs, quota_table)
 
 
 def actor_name(names: Mapping[int, Optional[str]], user_id: Optional[int]) -> Optional[str]:
@@ -167,8 +229,27 @@ def actor_name(names: Mapping[int, Optional[str]], user_id: Optional[int]) -> Op
     return names.get(int(user_id)) if user_id is not None else None
 
 
+def _run_flags(
+    run: Any, *, session_version: int, quota_table: Mapping[str, Any], current: SessionInputs
+) -> Dict[str, bool]:
+    """Ba cờ tính LÚC GET của một lượt — MỘT nơi cho ``RunSummaryOut`` và ``RunOut``. ``current`` mang phạm vi của lần xét."""
+    return {
+        "config_changed_since_run": config_changed_since_run(
+            run.inputs, session_version=session_version, quota_table=quota_table, current=current
+        ),
+        # R20 (Codex S1): lượt tính theo bộ luật cũ ⇒ giao diện báo "chạy kiểm lại"; cổng ghi lựa chọn từ chối (một vị từ).
+        "rule_outdated": rules_rule_outdated(run.rule_version, current.scope_kind),
+        "input_outdated": rules_input_outdated(run.inputs, current),
+    }
+
+
 def run_summary_out(
-    run: Any, *, session_version: int, quota_table: Mapping[str, Any], names: Mapping[int, Optional[str]]
+    run: Any,
+    *,
+    session_version: int,
+    quota_table: Mapping[str, Any],
+    names: Mapping[int, Optional[str]],
+    current: SessionInputs,
 ) -> Dict[str, Any]:
     """``RunSummaryOut`` (hợp đồng §3.4; S3 ``requested_by_full_name`` — phụ lục S3/S7)."""
     summary = run.summary if isinstance(run.summary, Mapping) else None
@@ -183,16 +264,17 @@ def run_summary_out(
         "finished_at": run.finished_at,
         "duration_ms": run.duration_ms,
         "tab_counts": dict(summary["tab_counts"]) if summary is not None else None,
-        "config_changed_since_run": config_changed_since_run(
-            run.inputs, session_version=session_version, quota_table=quota_table
-        ),
-        # R20 (Codex S1): lượt tính theo bộ luật cũ ⇒ giao diện báo "chạy kiểm lại"; cổng ghi lựa chọn từ chối (một vị từ).
-        "rule_outdated": rules_rule_outdated(run.rule_version),
+        **_run_flags(run, session_version=session_version, quota_table=quota_table, current=current),
     }
 
 
 def run_out(
-    run: Any, *, session_version: int, quota_table: Mapping[str, Any], names: Mapping[int, Optional[str]]
+    run: Any,
+    *,
+    session_version: int,
+    quota_table: Mapping[str, Any],
+    names: Mapping[int, Optional[str]],
+    current: SessionInputs,
 ) -> Dict[str, Any]:
     """``RunOut`` (hợp đồng §3.3). ``inputs`` / ``summary`` / ``quota_view`` trả NGUYÊN GIÁ TRỊ đã ghi khi chạy (bất biến — mức sàn
     là ẢNH CHỤP ``inputs.floors``, KHÔNG đọc bảng sàn hiện tại: P4, BT45). ``requested_by_full_name`` (S3) đọc LÚC GET."""
@@ -212,16 +294,28 @@ def run_out(
         "inputs": run.inputs,
         "summary": run.summary,
         "quota_view": run.quota_view,
-        "config_changed_since_run": config_changed_since_run(
-            run.inputs, session_version=session_version, quota_table=quota_table
-        ),
-        # R20 (Codex S1): lượt tính theo bộ luật cũ ⇒ giao diện báo "chạy kiểm lại"; cổng ghi lựa chọn từ chối (một vị từ).
-        "rule_outdated": rules_rule_outdated(run.rule_version),
+        **_run_flags(run, session_version=session_version, quota_table=quota_table, current=current),
     }
 
 
 def _round_out(rnd: Any) -> Dict[str, Any]:
     return {"id": int(rnd.id), "round_code": rnd.round_code, "round_name": rnd.round_name}
+
+
+def old_decision_out(session: Any) -> Optional[Dict[str, Any]]:
+    """Quyết định cũ gắn vào lần xét theo danh sách; chưa gắn (hoặc lần xét toàn năm) ⇒ ``None``."""
+    if session.old_decision_number is None:
+        return None
+    return {"number": session.old_decision_number, "signed_on": session.old_decision_date}
+
+
+def _scope_out(session: Any, current: SessionInputs) -> Dict[str, Any]:
+    """Ba trường phạm vi dùng chung của ``SessionOut`` và ``SessionListItemOut`` (hợp đồng S1 §3.2, §3.3)."""
+    return {
+        "scope_kind": session.scope_kind,
+        "old_decision": old_decision_out(session),
+        "member_count": len(current.member_ids) if session.scope_kind == REVIEW_SCOPE_LIST else None,
+    }
 
 
 def _floor_out(r: Any, names: Mapping[int, Optional[str]]) -> Dict[str, Any]:
@@ -240,16 +334,20 @@ def _floor_out(r: Any, names: Mapping[int, Optional[str]]) -> Dict[str, Any]:
     }
 
 
-async def build_session_out(db: AsyncSession, session: models.AdmissionReviewSession) -> Dict[str, Any]:
-    """``SessionOut`` (hợp đồng §3.1). ``floors`` đọc THẲNG bảng sàn (không đặt ``[]`` theo trạng thái — lần xét đã huỷ có 0 dòng
-    sàn do E5 xoá + trigger chặn huỷ khi còn sàn; đọc thẳng để một lỗi ở hai lớp ấy hiện ra chứ không bị che). Họ tên người thao
-    tác (S3: người tạo, người huỷ, người lưu sàn, người chạy lượt mới nhất) đọc MỘT câu cho cả phản hồi."""
+async def build_session_out(
+    db: AsyncSession, session: models.AdmissionReviewSession, *, can_manage: bool
+) -> Dict[str, Any]:
+    """``SessionOut`` (hợp đồng §3.1; phạm vi: hợp đồng S1 §3.2). ``floors`` đọc THẲNG bảng sàn (không đặt ``[]`` theo trạng thái — lần
+    xét đã huỷ có 0 dòng sàn do E5 xoá + trigger chặn huỷ khi còn sàn; đọc thẳng để một lỗi ở hai lớp ấy hiện ra chứ không bị che). Họ
+    tên người thao tác (S3: người tạo, người huỷ, người lưu sàn, người chạy lượt mới nhất) đọc MỘT câu cho cả phản hồi.
+    ``can_manage`` = người gọi là Admin: quyết ``available_actions`` và ``can_view_runs`` (E7–E9 chỉ Admin)."""
     sid, year = int(session.id), int(session.academic_year)
     rnd = (await review_repo.read_rounds(db, [session.admission_round_id]))[int(session.admission_round_id)]
     qt = await quota_table_state(db, year)
     floor_rows = await review_repo.list_floors_detail(db, sid)
     latest = (await review_repo.latest_runs(db, [sid])).get(sid)
     done_id = (await review_repo.latest_done_run_ids(db, [sid])).get(sid)
+    current = await session_inputs_of(db, session)
     names = await review_repo.read_user_full_names(
         db,
         [session.created_by_user_id, session.cancelled_by_user_id]
@@ -274,18 +372,26 @@ async def build_session_out(db: AsyncSession, session: models.AdmissionReviewSes
         "quota_table": qt,
         "floors": [_floor_out(r, names) for r in floor_rows],
         "latest_run": (
-            run_summary_out(latest, session_version=int(session.version), quota_table=qt, names=names)
+            run_summary_out(
+                latest, session_version=int(session.version), quota_table=qt, names=names, current=current
+            )
             if latest is not None
             else None
         ),
         "latest_done_run_id": done_id,
-        "available_actions": session_actions(session.status),
+        "available_actions": session_actions(session.status, scope_kind=session.scope_kind, can_manage=can_manage),
+        **_scope_out(session, current),
+        "can_view_runs": bool(can_manage),
     }
 
 
-async def _session_or_404(db: AsyncSession, session_id: int) -> models.AdmissionReviewSession:
+async def session_or_404(
+    db: AsyncSession, session_id: int, *, scope_kinds: Sequence[str]
+) -> models.AdmissionReviewSession:
+    """Lần xét mà NGƯỜI GỌI thấy được. Không có, hoặc phạm vi ngoài ``scope_kinds`` (Ban thư ký chỉ thấy lần xét theo danh sách) ⇒ CÙNG
+    một 404 ``review_session_not_found`` — không lộ lần xét có tồn tại."""
     session = await review_repo.get_session(db, session_id)
-    if session is None:
+    if session is None or session.scope_kind not in scope_kinds:
         raise errors.review_session_not_found()
     return session
 
@@ -311,12 +417,31 @@ async def _locked_session(db: AsyncSession, session_id: int) -> Tuple[int, model
 
 
 # ═══════════════════════════════════════════ E1 — tạo ═══════════════════════════════════════════
+def check_old_decision_pair(number: Optional[str], signed_on: Optional[Any]) -> None:
+    """Số và ngày Quyết định cũ: cùng có hoặc cùng trống ⇒ qua; thiếu một nửa ⇒ 400 ``old_decision_incomplete`` (E1 và M7 dùng chung;
+    lớp cuối: CHECK của bảng)."""
+    if (number is None) != (signed_on is None):
+        raise errors.old_decision_incomplete()
+
+
 async def create_session(
-    db: AsyncSession, *, academic_year: int, admission_round_id: int, actor_user_id: int
+    db: AsyncSession,
+    *,
+    academic_year: int,
+    admission_round_id: int,
+    actor_user_id: int,
+    scope_kind: str = REVIEW_SCOPE_YEAR,
+    old_decision_number: Optional[str] = None,
+    old_decision_date: Optional[Any] = None,
 ) -> Tuple[Dict[str, Any], Optional[Callable[[], Awaitable[None]]]]:
-    """E1 — tạo lần xét ``draft`` / ``version`` 1. Lỗi (thứ tự): 400 ``review_round_invalid`` (đợt không có / khác năm) → 400
+    """E1 — tạo lần xét ``draft`` / ``version`` 1. Lỗi (thứ tự): 400 ``old_decision_incomplete`` → 400 ``old_decision_scope_invalid``
+    (Quyết định cũ chỉ đi với lần xét theo danh sách) → 400 ``review_round_invalid`` (đợt không có / khác năm) → 400
     ``review_round_archived`` (đợt đã lưu trữ — :func:`round_accepts_new_session`; phụ lục HĐ4 E10 §G1) → 409
-    ``REVIEW_QUOTA_TABLE_MISSING`` (năm chưa có bảng chỉ tiêu). Đợt sai VÀ chưa có bảng ⇒ 400 trước (phụ lục K1–K4, điểm 4)."""
+    ``REVIEW_QUOTA_TABLE_MISSING`` (năm chưa có bảng chỉ tiêu). Đợt sai VÀ chưa có bảng ⇒ 400 trước (phụ lục K1–K4, điểm 4).
+    Phạm vi chọn lúc tạo và không bao giờ đổi (trigger)."""
+    check_old_decision_pair(old_decision_number, old_decision_date)
+    if old_decision_number is not None and scope_kind != REVIEW_SCOPE_LIST:
+        raise errors.old_decision_scope_invalid()
     year = int(academic_year)
     await lock_review_year(db, year)
     rnd = (await review_repo.read_rounds(db, [admission_round_id])).get(int(admission_round_id))
@@ -328,16 +453,20 @@ async def create_session(
         raise errors.review_quota_table_missing(year)
     seq_no = await review_repo.max_seq_no(db, year) + 1
     session = await review_repo.insert_session(
-        db, academic_year=year, admission_round_id=int(admission_round_id), seq_no=seq_no, created_by_user_id=actor_user_id
-    )
-    await _audit(
         db,
-        session.id,
-        AUDIT_ACTION_CREATED,
-        actor_user_id,
-        new_value={"academic_year": year, "admission_round_id": int(admission_round_id), "seq_no": seq_no, "version": 1},
+        academic_year=year,
+        admission_round_id=int(admission_round_id),
+        seq_no=seq_no,
+        created_by_user_id=actor_user_id,
+        scope_kind=scope_kind,
+        old_decision_number=old_decision_number,
+        old_decision_date=old_decision_date,
     )
-    out = await build_session_out(db, session)
+    created = {"academic_year": year, "admission_round_id": int(admission_round_id), "seq_no": seq_no, "version": 1}
+    if scope_kind == REVIEW_SCOPE_LIST:  # vết của lần xét toàn năm giữ nguyên bốn khoá cũ
+        created.update(scope_kind=scope_kind, old_decision=old_decision_audit(session))
+    await _audit(db, session.id, AUDIT_ACTION_CREATED, actor_user_id, new_value=created)
+    out = await build_session_out(db, session, can_manage=True)
     log.info("admission_review_session_created", session_id=int(session.id), academic_year=year, seq_no=seq_no,
              actor_id=actor_user_id)
     return out, None
@@ -345,11 +474,25 @@ async def create_session(
 
 # ═══════════════════════════════════════════ E2 / E3 — đọc lần xét ═══════════════════════════════════════════
 async def list_sessions(
-    db: AsyncSession, *, academic_year: Optional[int], status: Optional[str], page: int, page_size: int
+    db: AsyncSession,
+    *,
+    academic_year: Optional[int],
+    status: Optional[str],
+    page: int,
+    page_size: int,
+    scope_kind: Optional[str],
+    scope_kinds: Sequence[str],
+    can_manage: bool,
 ) -> Dict[str, Any]:
-    """E2 — trang ``SessionListItemOut``, sắp năm GIẢM rồi ``seq_no`` GIẢM (repository)."""
+    """E2 — trang ``SessionListItemOut``, sắp năm GIẢM rồi ``seq_no`` GIẢM (repository). Chỉ các phạm vi người gọi thấy được
+    (``scope_kinds``), giao với bộ lọc ``scope_kind`` nếu có. ``can_create`` = người gọi gọi được E1."""
     items, total = await review_repo.list_sessions(
-        db, academic_year=academic_year, status=status, offset=_offset(page, page_size), limit=page_size
+        db,
+        academic_year=academic_year,
+        status=status,
+        scope_kinds=[k for k in scope_kinds if scope_kind in (None, k)],
+        offset=_offset(page, page_size),
+        limit=page_size,
     )
     ids = [int(s.id) for s in items]
     counts = await review_repo.floor_counts(db, ids)
@@ -361,6 +504,7 @@ async def list_sessions(
     names = await review_repo.read_user_full_names(
         db, [s.created_by_user_id for s in items] + [r.requested_by_user_id for r in latest.values()]
     )
+    inputs = await read_session_inputs(db, items)
     out = []
     for s in items:
         sid = int(s.id)
@@ -379,19 +523,27 @@ async def list_sessions(
                 "floor_count": counts.get(sid, 0),
                 "latest_run": (
                     run_summary_out(
-                        run, session_version=int(s.version), quota_table=states[int(s.academic_year)], names=names
+                        run,
+                        session_version=int(s.version),
+                        quota_table=states[int(s.academic_year)],
+                        names=names,
+                        current=inputs[sid],
                     )
                     if run is not None
                     else None
                 ),
+                **_scope_out(s, inputs[sid]),
             }
         )
-    return _page(out, total, page, page_size)
+    return {**_page(out, total, page, page_size), "can_create": bool(can_manage)}
 
 
-async def get_session_out(db: AsyncSession, session_id: int) -> Dict[str, Any]:
-    """E3 — ``SessionOut``; không có ⇒ 404 ``review_session_not_found``."""
-    return await build_session_out(db, await _session_or_404(db, session_id))
+async def get_session_out(
+    db: AsyncSession, session_id: int, *, scope_kinds: Sequence[str], can_manage: bool
+) -> Dict[str, Any]:
+    """E3 — ``SessionOut``; không có, hoặc người gọi không thấy phạm vi ấy ⇒ 404 ``review_session_not_found``."""
+    session = await session_or_404(db, session_id, scope_kinds=scope_kinds)
+    return await build_session_out(db, session, can_manage=can_manage)
 
 
 # ═══════════════════════════════════════════ E4 — thay toàn bộ điểm sàn ═══════════════════════════════════════════
@@ -412,7 +564,7 @@ async def replace_floors(
     if trung:
         raise errors.review_floor_duplicate(trung)
     year, session = await _locked_session(db, session_id)
-    require_session_action(session.status, ACTION_EDIT_FLOORS)
+    require_session_action(session.status, ACTION_EDIT_FLOORS, session.scope_kind)
     if int(session.version) != int(version):
         raise errors.review_session_stale(int(session.version))
     gui = {oai for oai, _ in pairs}
@@ -444,7 +596,7 @@ async def replace_floors(
         new_value={"version": phien_ban, "floors": _floors_json(moi)},
     )
     await db.refresh(session)
-    out = await build_session_out(db, session)
+    out = await build_session_out(db, session, can_manage=True)
     log.info("admission_review_floors_replaced", session_id=int(session_id), version=phien_ban, floor_count=len(moi),
              released_count=len(cu), actor_id=actor_user_id)
     return out, None
@@ -458,7 +610,7 @@ async def cancel_session(
     xét còn ``draft``) → ``cancelled`` (cuối, ``version`` + 1) → vết (lý do + danh sách sàn đã giải phóng). Run cũ không bị chạm
     (mức sàn đã dùng nằm trong ``inputs.floors`` của run). Lỗi: 404 → 409 ``REVIEW_SESSION_NOT_DRAFT`` → 409 ``REVIEW_SESSION_STALE``."""
     _, session = await _locked_session(db, session_id)
-    require_session_action(session.status, ACTION_CANCEL)
+    require_session_action(session.status, ACTION_CANCEL, session.scope_kind)
     if int(session.version) != int(version):
         raise errors.review_session_stale(int(session.version))
     da_giai_phong = await review_repo.delete_floors(db, session_id)
@@ -487,7 +639,7 @@ async def cancel_session(
         reason=reason,
     )
     await db.refresh(session)
-    out = await build_session_out(db, session)
+    out = await build_session_out(db, session, can_manage=True)
     log.info("admission_review_session_cancelled", session_id=int(session_id), version=phien_ban,
              released_count=len(da_giai_phong), actor_id=actor_user_id)
     return out, None
@@ -502,22 +654,27 @@ async def _run_out_now(db: AsyncSession, session: models.AdmissionReviewSession,
         session_version=int(session.version),
         quota_table=await quota_table_state(db, session.academic_year),
         names=names,
+        current=await session_inputs_of(db, session),
     )
 
 
 async def run_out_for(db: AsyncSession, session_id: int, run: Any) -> Dict[str, Any]:
     """``RunOut`` của một run vừa chạy (E6) — cùng hàm dựng với E8."""
-    return await _run_out_now(db, await _session_or_404(db, session_id), run)
+    return await _run_out_now(db, await session_or_404(db, session_id, scope_kinds=REVIEW_SCOPE_KINDS), run)
 
 
 async def list_runs(db: AsyncSession, session_id: int, *, page: int, page_size: int) -> Dict[str, Any]:
     """E7 — trang ``RunSummaryOut`` của một lần xét, sắp ``id`` GIẢM; lần xét không có ⇒ 404."""
-    session = await _session_or_404(db, session_id)
+    session = await session_or_404(db, session_id, scope_kinds=REVIEW_SCOPE_KINDS)  # E7–E9 chỉ Admin
     items, total = await review_repo.list_runs(db, session_id, offset=_offset(page, page_size), limit=page_size)
     qt = await quota_table_state(db, session.academic_year) if items else None
     names = await review_repo.read_user_full_names(db, [r.requested_by_user_id for r in items])
+    current = await session_inputs_of(db, session)
     return _page(
-        [run_summary_out(r, session_version=int(session.version), quota_table=qt, names=names) for r in items],
+        [
+            run_summary_out(r, session_version=int(session.version), quota_table=qt, names=names, current=current)
+            for r in items
+        ],
         total,
         page,
         page_size,
@@ -527,7 +684,7 @@ async def list_runs(db: AsyncSession, session_id: int, *, page: int, page_size: 
 async def _run_or_404(db: AsyncSession, session_id: int, run_id: int) -> Tuple[models.AdmissionReviewSession, Any]:
     """Lần xét không có ⇒ 404 ``review_session_not_found``; run không có HOẶC thuộc lần xét khác ⇒ 404 ``review_run_not_found`` —
     CÙNG thân (không lộ run có tồn tại ở lần xét khác)."""
-    session = await _session_or_404(db, session_id)
+    session = await session_or_404(db, session_id, scope_kinds=REVIEW_SCOPE_KINDS)  # E7–E9 chỉ Admin
     run = await review_repo.get_run(db, session_id, run_id)
     if run is None:
         raise errors.review_run_not_found()

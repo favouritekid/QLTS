@@ -14,7 +14,7 @@ Không ``commit`` (router commit). Mỗi bước có thể cần chen / bơm l�
 """
 from __future__ import annotations
 
-from typing import List, Optional, Sequence
+from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 from sqlalchemy import and_, func, select, text
 from sqlalchemy.engine import Row
@@ -77,6 +77,13 @@ async def latest_done_evaluate_run_id(db: AsyncSession, session_id: int) -> Opti
 async def run_rule_version(db: AsyncSession, run_id: int) -> Optional[str]:
     """``rule_version`` của một lượt (R20 — cổng ghi lựa chọn so với bộ luật hiện hành)."""
     return (await db.execute(select(R.rule_version).where(R.id == run_id))).scalar_one_or_none()
+
+
+async def run_inputs(db: AsyncSession, run_ids: Iterable[int]) -> Dict[int, Any]:
+    """S1 — ``inputs`` đã chụp của các lượt (MỘT câu, kể cả khi tập rỗng). Chỉ lần xét theo danh sách cần: so với danh sách + điểm sàn
+    hiện tại để biết lựa chọn dựa trên lượt ấy đã cũ chưa."""
+    ids = sorted({int(i) for i in run_ids})
+    return {int(r.id): r.inputs for r in (await db.execute(select(R.id, R.inputs).where(R.id.in_(ids)))).all()}
 
 
 async def get_row(db: AsyncSession, run_id: int, profile_id: int) -> Optional[Row]:
@@ -157,8 +164,8 @@ async def rows_with_flags_and_effective_selection(
 ) -> List[Row]:
     """MỘT câu: các dòng của lượt ``evaluate`` mới nhất mang ÍT NHẤT một cờ trong ``flags`` + lựa chọn HIỆU LỰC (nếu có) của hồ
     sơ ấy. Mỗi hàng: ``profile_id``, ``flags``, ``row_hash``, ``selection_id``, ``selection_kind``, ``selection_row_hash``,
-    ``latest_run_rule_version``, ``based_on_run_rule_version`` (R32 / W3; NULL khi chưa có lựa chọn). Chưa có lượt xong ⇒ rỗng.
-    Sắp ``profile_id`` tăng."""
+    ``selection_run_id`` (S1 — lượt mà lựa chọn dựa vào), ``latest_run_rule_version``, ``based_on_run_rule_version`` (R32 / W3; NULL
+    khi chưa có lựa chọn). Chưa có lượt xong ⇒ rỗng. Sắp ``profile_id`` tăng."""
     latest = latest_done_evaluate_run_id_sql(session_id)
     q = (
         select(
@@ -168,6 +175,7 @@ async def rows_with_flags_and_effective_selection(
             Sel.id.label("selection_id"),
             Sel.kind.label("selection_kind"),
             Sel.based_on_row_hash.label("selection_row_hash"),
+            Sel.based_on_run_id.label("selection_run_id"),
             *_rule_versions(session_id),
         )
         .select_from(W)
@@ -176,9 +184,3 @@ async def rows_with_flags_and_effective_selection(
         .order_by(W.profile_id)
     )
     return list((await db.execute(q)).all())
-
-
-async def session_exists(db: AsyncSession, session_id: int) -> bool:
-    return (
-        await db.execute(select(models.AdmissionReviewSession.id).where(models.AdmissionReviewSession.id == session_id))
-    ).scalar_one_or_none() is not None

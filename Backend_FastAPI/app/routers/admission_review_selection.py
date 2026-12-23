@@ -94,6 +94,7 @@ async def put_review_selection(
         supersedes_id=payload.supersedes_id,
         note=payload.note,
         actor_id=current_user.id,
+        based_on_run_id=payload.based_on_run_id,
     )
     # Rà hợp nhất 23-11 I1 (L4 vá 4 route ghi E1 / E4 / E5 / E6 — đây là route ghi thứ năm cùng tiền tố, CLAUDE.md §6): kiểm thân
     # phản hồi theo ``SelectionView`` TRƯỚC ``commit`` — lệch schema ⇒ nổ khi giao dịch chưa commit ⇒ không ghi gì (MỘT helper của L4).

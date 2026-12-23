@@ -101,7 +101,8 @@ NAV_CATALOG: Dict[str, Callable[..., Any]] = {
     # hiện hành trên đường route thật + cổng Thư ký). API chính của trang (useQuotaTable — lib/hooks/use-quota-tables.ts) có
     # tham số năm ⇒ không đứng làm dòng bản kê được; trang dùng API quyền này để biết năm (L2).
     "/quota-tables": admission_review.get_quota_table_access,
-    # GET /api/admission-config/review-sessions — useReviewSessionList (lib/hooks/use-review-sessions.ts).
+    # GET /api/admission-config/review-sessions — useReviewSessionList (lib/hooks/use-review-sessions.ts). S1: cổng
+    # ``deps.require_review_viewer`` (Admin, hoặc người có quyền Thư ký Hội đồng còn hiệu lực).
     "/review-sessions": admission_review.list_review_sessions,
     # L3a (C6) — API QUYỀN GET /api/admission-config/council-documents/menu-access (``deps.require_council_documents_menu_access``:
     # Casbin trên /quyen thật + cờ xem_danh_sach_bo của CHÍNH hàm tính cờ — F237 + phạm vi). API dữ liệu của trang: /quyen rồi

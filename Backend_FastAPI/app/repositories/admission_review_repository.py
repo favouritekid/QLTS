@@ -20,15 +20,17 @@ from decimal import Decimal
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 from sqlalchemy import case, delete, func, insert, select, text, update
+from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
 from app import models
-from app.models.admission_review import REVIEW_RUN_DONE, REVIEW_TABS
+from app.models.admission_review import REVIEW_RUN_DONE, REVIEW_SCOPE_YEAR, REVIEW_TABS
 
 Executor = Union[AsyncSession, AsyncConnection]
 
 S = models.AdmissionReviewSession
+M = models.AdmissionReviewSessionMember
 F = models.AdmissionReviewFloor
 R = models.AdmissionReviewRun
 W = models.AdmissionReviewRow
@@ -71,13 +73,20 @@ async def insert_session(
     admission_round_id: int,
     seq_no: int,
     created_by_user_id: int,
+    scope_kind: str = REVIEW_SCOPE_YEAR,
+    old_decision_number: Optional[str] = None,
+    old_decision_date: Optional[Any] = None,
 ) -> models.AdmissionReviewSession:
-    """Chèn một lần xét ``draft`` / ``version`` 1 (mặc định của bảng), ``flush`` để có ``id`` + mốc giờ do CSDL đặt."""
+    """Chèn một lần xét ``draft`` / ``version`` 1 (mặc định của bảng), ``flush`` để có ``id`` + mốc giờ do CSDL đặt. Phạm vi mặc định
+    toàn năm (như trước S1)."""
     obj = S(
         academic_year=int(academic_year),
         admission_round_id=int(admission_round_id),
         seq_no=int(seq_no),
         created_by_user_id=int(created_by_user_id),
+        scope_kind=scope_kind,
+        old_decision_number=old_decision_number,
+        old_decision_date=old_decision_date,
     )
     db.add(obj)
     await db.flush()
@@ -98,15 +107,19 @@ async def list_sessions(
     *,
     academic_year: Optional[int] = None,
     status: Optional[str] = None,
+    scope_kinds: Optional[Sequence[str]] = None,
     offset: int = 0,
     limit: int = 20,
 ) -> Tuple[List[models.AdmissionReviewSession], int]:
-    """Trang lần xét, sắp ``academic_year`` GIẢM rồi ``seq_no`` GIẢM (hợp đồng §2 E2) + tổng số dòng khớp lọc."""
+    """Trang lần xét, sắp ``academic_year`` GIẢM rồi ``seq_no`` GIẢM (hợp đồng §2 E2) + tổng số dòng khớp lọc. ``scope_kinds``:
+    ``None`` = mọi phạm vi; tập rỗng = không dòng nào."""
     dk = []
     if academic_year is not None:
         dk.append(S.academic_year == academic_year)
     if status is not None:
         dk.append(S.status == status)
+    if scope_kinds is not None:
+        dk.append(S.scope_kind.in_(list(scope_kinds)))
     total = int((await db.execute(select(func.count()).select_from(S).where(*dk))).scalar_one())
     items = list(
         (
@@ -118,9 +131,42 @@ async def list_sessions(
     return items, total
 
 
+async def active_member_ids(db: Executor, session_ids: Sequence[int]) -> Dict[int, List[int]]:
+    """S1 — id hồ sơ ĐANG CÓ trong danh sách của từng lần xét, sắp tăng; MỘT câu cho mọi lần xét. Lần xét không có em nào không có
+    khoá. Dùng cho cả bộ nạp (trong ảnh chụp) lẫn các đường đọc — một nguồn "danh sách hiện tại"."""
+    ids = sorted({int(i) for i in session_ids})
+    if not ids:
+        return {}
+    rows = (
+        await db.execute(
+            select(M.session_id, func.array_agg(aggregate_order_by(M.profile_id, M.profile_id.asc())))
+            .where(M.session_id.in_(ids), M.removed_at.is_(None))
+            .group_by(M.session_id)
+        )
+    ).all()
+    return {int(sid): [int(p) for p in pids] for sid, pids in rows}
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # Điểm sàn
 # ---------------------------------------------------------------------------------------------------------------------
+async def floors_by_session(db: Executor, session_ids: Sequence[int]) -> Dict[int, List[Tuple[int, Decimal]]]:
+    """S1 — ``(id học vụ, mức)`` đang lưu của từng lần xét, sắp id học vụ tăng; MỘT câu. Lần xét không có sàn không có khoá."""
+    ids = sorted({int(i) for i in session_ids})
+    if not ids:
+        return {}
+    out: Dict[int, List[Tuple[int, Decimal]]] = {}
+    for sid, oai, score in (
+        await db.execute(
+            select(F.session_id, F.offering_academic_info_id, F.floor_score)
+            .where(F.session_id.in_(ids))
+            .order_by(F.session_id, F.offering_academic_info_id)
+        )
+    ).all():
+        out.setdefault(int(sid), []).append((int(oai), score))
+    return out
+
+
 async def list_floors(db: Executor, session_id: int) -> List[Row]:
     """Điểm sàn của một lần xét, sắp ``offering_academic_info_id`` TĂNG (hợp đồng §3.1). Mỗi ``Row``:
     ``offering_academic_info_id``, ``floor_score`` (``Decimal``), ``updated_by_user_id``, ``updated_at``. Chạy được trong ảnh chụp

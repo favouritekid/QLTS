@@ -16,6 +16,7 @@ import pytest_asyncio
 from tests.integration.test_gd2a_migration import (
     GO_CRG_REVOKE,
     GO_EMAIL_FOLD,
+    GO_S1,
     GOC,
     _create_all,
     _phien_ban,
@@ -63,14 +64,14 @@ async def _luoc_do(k):
 
 @pytest_asyncio.fixture
 async def csdl_truoc_map():
-    """CSDL ở phiên bản ``thcsnb20261122``: lược đồ model hiện tại trừ phần nối sau (R39 ``emailfold20261128``, E6
-    ``crgrevoke20261126``) rồi bảng ghép."""
+    """CSDL ở phiên bản ``thcsnb20261122``: lược đồ model hiện tại trừ phần nối sau (S1 ``s1list20261223``, R39
+    ``emailfold20261128``, E6 ``crgrevoke20261126``) rồi bảng ghép."""
     ten = await _tao_db()
     try:
         await _create_all(ten)
         k = await asyncpg.connect(_url(ten, "postgresql"))
         try:
-            for s in (*GO_EMAIL_FOLD, *GO_CRG_REVOKE):
+            for s in (*GO_S1, *GO_EMAIL_FOLD, *GO_CRG_REVOKE):
                 await k.execute(s)
             await k.execute(f"DROP TABLE {BANG}")
             await k.execute(
@@ -341,14 +342,14 @@ BANG_CRG = "document_cross_review_grant"
 
 @pytest_asyncio.fixture
 async def csdl_truoc_crg():
-    """CSDL ở phiên bản ``thcsmap20261122``: lược đồ model hiện tại trừ phần nối sau (R39 ``emailfold20261128``) rồi ĐÚNG phần E6
-    (cột ``revoke_reason`` + CHECK)."""
+    """CSDL ở phiên bản ``thcsmap20261122``: lược đồ model hiện tại trừ phần nối sau (S1 ``s1list20261223``, R39
+    ``emailfold20261128``) rồi ĐÚNG phần E6 (cột ``revoke_reason`` + CHECK)."""
     ten = await _tao_db()
     try:
         await _create_all(ten)
         k = await asyncpg.connect(_url(ten, "postgresql"))
         try:
-            for s in (*GO_EMAIL_FOLD, *GO_CRG_REVOKE):
+            for s in (*GO_S1, *GO_EMAIL_FOLD, *GO_CRG_REVOKE):
                 await k.execute(s)
             await k.execute(
                 "CREATE TABLE alembic_version (version_num varchar(32) NOT NULL, "
@@ -473,13 +474,13 @@ CM_EMF = "uq_user_email_ascii_fold"
 
 @pytest_asyncio.fixture
 async def csdl_truoc_emailfold():
-    """CSDL ở phiên bản ``crgrevoke20261126``: lược đồ model hiện tại trừ ĐÚNG chỉ mục R39."""
+    """CSDL ở phiên bản ``crgrevoke20261126``: lược đồ model hiện tại trừ phần nối sau (S1) rồi ĐÚNG chỉ mục R39."""
     ten = await _tao_db()
     try:
         await _create_all(ten)
         k = await asyncpg.connect(_url(ten, "postgresql"))
         try:
-            for s in GO_EMAIL_FOLD:
+            for s in (*GO_S1, *GO_EMAIL_FOLD):
                 await k.execute(s)
             await k.execute(
                 "CREATE TABLE alembic_version (version_num varchar(32) NOT NULL, "

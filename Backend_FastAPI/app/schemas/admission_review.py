@@ -13,11 +13,13 @@ from __future__ import annotations
 
 import math
 import re
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer
+
+from ..models.admission_review import OLD_DECISION_NUMBER_MAX
 
 #: Chuỗi điểm của phản hồi (hợp đồng §1.4, HĐ3).
 SCORE_TEXT_PATTERN = r"^\d{1,3}\.\d{2}$"
@@ -39,7 +41,10 @@ ROW_REASON_CODE_PATTERN = r"^[A-Za-z0-9_:]+$"
 ROW_FLAG_PATTERN = r"^[a-z0-9_]+$"
 
 SessionStatus = Literal["draft", "cancelled"]  # hợp đồng §4.1 (C nới ``locked``, ``signed``)
-SessionAction = Literal["edit_floors", "run_evaluate", "cancel"]  # hợp đồng §4.2
+SessionAction = Literal[  # hợp đồng §4.2; hai thao tác đầu chỉ có ở lần xét theo danh sách (S1)
+    "edit_members", "edit_old_decision", "edit_floors", "run_evaluate", "cancel"
+]
+ScopeKind = Literal["year", "list"]  # S1 — phạm vi lần xét, chọn lúc tạo, không bao giờ đổi
 RowTab = Literal["auto", "needs_decision", "not_passed", "ineligible"]  # hợp đồng §4.5
 
 
@@ -79,14 +84,35 @@ def parse_floor_score(value: Any) -> Decimal:
     return q
 
 
+def parse_old_decision_number(value: Optional[str]) -> Optional[str]:
+    """Số Quyết định cũ (E1, M7): cắt khoảng trắng hai đầu, 1–100 ký tự; ``None`` = không có."""
+    if value is None:
+        return None
+    value = value.strip()
+    if not value:
+        raise ValueError("số Quyết định cũ không được để trống")
+    if len(value) > OLD_DECISION_NUMBER_MAX:
+        raise ValueError("số Quyết định cũ tối đa %d ký tự" % OLD_DECISION_NUMBER_MAX)
+    return value
+
+
 # ═══════════════════════════════════════════ request ═══════════════════════════════════════════
 class ReviewSessionCreateIn(BaseModel):
-    """E1 — tạo lần xét nháp cho một năm + một đợt (đợt phải thuộc đúng năm)."""
+    """E1 — tạo lần xét nháp cho một năm + một đợt (đợt phải thuộc đúng năm). S1: ``scope_kind`` thiếu ⇒ toàn năm; số và ngày Quyết
+    định cũ chỉ đi với lần xét theo danh sách, cùng có hoặc cùng trống (dịch vụ trả 400 có mã, không phải 422)."""
 
     academic_year: int = Field(..., ge=2000, le=2100, description="Năm tuyển sinh")
     admission_round_id: int = Field(..., ge=1, description="Đợt tuyển sinh — thuộc đúng năm")
+    scope_kind: ScopeKind = Field("year", description="Phạm vi: toàn năm / theo danh sách")
+    old_decision_number: Optional[str] = Field(None, description="Số Quyết định cũ — chỉ lần xét theo danh sách")
+    old_decision_date: Optional[date] = Field(None, description="Ngày ký Quyết định cũ")
 
     model_config = ConfigDict(extra="forbid")
+
+    @field_validator("old_decision_number")
+    @classmethod
+    def _old_decision_number(cls, v: Optional[str]) -> Optional[str]:
+        return parse_old_decision_number(v)
 
 
 class ReviewFloorIn(BaseModel):
@@ -189,10 +215,19 @@ class RunSummaryOut(BaseModel):
     #: R20 (Codex S1) — ``True`` ⇔ ``rule_version`` khác bộ luật HIỆN HÀNH của máy chủ: kết quả theo luật cũ, không ghi lựa chọn
     #: được (409 ``SELECTION_RUN_RULE_OUTDATED``) — giao diện báo "chạy kiểm hồ sơ lại".
     rule_outdated: bool = False
+    #: S1 — danh sách hoặc điểm sàn đã đổi sau lượt này; CHỈ lần xét theo danh sách, toàn năm luôn ``False``.
+    input_outdated: bool
+
+
+class OldDecisionOut(BaseModel):
+    """S1 — Quyết định cũ gắn vào lần xét theo danh sách (chỉ ghi nhớ, không lấy danh sách từ đó)."""
+
+    number: str
+    signed_on: date
 
 
 class SessionOut(BaseModel):
-    """E1, E3, E4, E5 — chi tiết lần xét. ``floors`` luôn ``[]`` khi ``cancelled`` (P4)."""
+    """E1, E3, E4, E5, M5–M7 — chi tiết lần xét. ``floors`` luôn ``[]`` khi ``cancelled`` (P4)."""
 
     id: int
     academic_year: int
@@ -215,6 +250,13 @@ class SessionOut(BaseModel):
     latest_done_run_id: Optional[int] = None
     #: CÙNG hàm với cổng ghi (``admission_review_service.session_actions``) — giao diện hiện nút theo cờ này, không theo ``status``.
     available_actions: List[SessionAction]
+    scope_kind: ScopeKind
+    #: ``null`` khi chưa gắn, hoặc lần xét toàn năm.
+    old_decision: Optional[OldDecisionOut]
+    #: Số em còn trong danh sách; ``null`` khi lần xét toàn năm.
+    member_count: Optional[int]
+    #: ``False`` ⇒ người gọi không gọi được E7–E9.
+    can_view_runs: bool
 
 
 class SessionListItemOut(BaseModel):
@@ -230,6 +272,10 @@ class SessionListItemOut(BaseModel):
     created_at: datetime
     floor_count: int
     latest_run: Optional[RunSummaryOut] = None
+    #: S1 — như ``SessionOut``.
+    scope_kind: ScopeKind
+    old_decision: Optional[OldDecisionOut]
+    member_count: Optional[int]
 
 
 class SessionPageOut(BaseModel):
@@ -238,6 +284,8 @@ class SessionPageOut(BaseModel):
     page: int
     page_size: int
     total_pages: int
+    #: S1 (bổ sung 1 §1) — người gọi được phép gọi E1 hay không.
+    can_create: bool
 
 
 class RunFloorInputOut(BaseModel):
@@ -245,8 +293,14 @@ class RunFloorInputOut(BaseModel):
     floor_score: str = Field(..., pattern=SCORE_TEXT_PATTERN)
 
 
+#: S1 — ba khoá ``inputs`` chỉ lượt của lần xét theo danh sách có.
+LIST_RUN_INPUT_KEYS = ("scope_kind", "member_count", "member_set_sha256")
+
+
 class RunInputsOut(BaseModel):
-    """Đầu vào của run — BẤT BIẾN; ``floors`` là ẢNH CHỤP GIÁ TRỊ (P4), không tham chiếu bảng sàn."""
+    """Đầu vào của run — BẤT BIẾN; ``floors`` là ẢNH CHỤP GIÁ TRỊ (P4), không tham chiếu bảng sàn. Ba khoá S1
+    (:data:`LIST_RUN_INPUT_KEYS`) VẮNG hẳn ở lượt toàn năm — không trả ``null``: phản hồi giữ đúng JSON đã ghi, và giao diện khai ba
+    khoá này là "có thể vắng", không phải "có thể null"."""
 
     academic_year: int
     session_version: int
@@ -254,6 +308,17 @@ class RunInputsOut(BaseModel):
     quota_table: QuotaTableStateOut
     fee_gate_mode: str
     snapshot_at: datetime
+    scope_kind: Optional[ScopeKind] = None
+    member_count: Optional[int] = None
+    member_set_sha256: Optional[str] = None
+
+    @model_serializer(mode="wrap")
+    def _drop_absent_list_keys(self, handler):
+        out = handler(self)
+        for key in LIST_RUN_INPUT_KEYS:
+            if out.get(key) is None:
+                out.pop(key, None)
+        return out
 
 
 class RunSummaryCountsOut(BaseModel):
@@ -330,6 +395,8 @@ class RunOut(BaseModel):
     config_changed_since_run: bool
     #: R20 (Codex S1) — như ``RunSummaryOut.rule_outdated``.
     rule_outdated: bool = False
+    #: S1 — như ``RunSummaryOut.input_outdated``.
+    input_outdated: bool
 
 
 class RunPageOut(BaseModel):

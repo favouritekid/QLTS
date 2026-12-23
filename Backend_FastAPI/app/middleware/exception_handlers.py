@@ -656,6 +656,20 @@ def _route_keys(route, path_prefix: str = "") -> tuple:
     return tuple(sorted(f"{m} {path_prefix}{route.path}" for m in (route.methods or ())))
 
 
+#: S1 — route mà thân yêu cầu CHỈ gồm dữ liệu định danh cá nhân (số CCCD): phản hồi 422 không lặp lại giá trị gửi lên (``input`` /
+#: ``ctx`` / ``msg`` thô của Pydantic) — cùng cách chuẩn hoá với route nhận mật khẩu. Khoá ``"<METHOD> <path>"``. Nhật ký 422 của MỌI
+#: route vốn đã bỏ giá trị.
+NO_ECHO_422_ROUTES: frozenset = frozenset(
+    {"POST /api/admission-config/review-sessions/{session_id}/members/preview"}
+)
+
+
+def route_hides_422_input(route) -> bool:
+    """Phản hồi 422 của route có phải bỏ giá trị gửi lên không: route nhận mật khẩu (theo mô hình) hoặc khai ở
+    :data:`NO_ECHO_422_ROUTES`."""
+    return route_receives_password(route) or any(k in NO_ECHO_422_ROUTES for k in _route_keys(route))
+
+
 @dataclasses.dataclass(frozen=True)
 class PasswordRouteVerdict:
     """Kết quả nhận diện MỘT route (B0)."""
@@ -969,9 +983,9 @@ async def pydantic_validation_error_handler(
     route = request.scope.get("route")
 
     # PHẢN HỒI (cho chính người gửi) — B0 quyết, NK-422 KHÔNG đổi.
-    if route_receives_password(route):
-        # B0: route nhận mật khẩu (theo MÔ HÌNH; không đọc được ⇒ coi là có) ⇒ phản hồi chỉ còn
-        # ``type`` + ``loc`` đã lọc + câu cố định theo ``type``.
+    if route_hides_422_input(route):
+        # B0: route nhận mật khẩu (theo MÔ HÌNH; không đọc được ⇒ coi là có) — và route chỉ nhận số CCCD (S1) ⇒ phản hồi
+        # chỉ còn ``type`` + ``loc`` đã lọc + câu cố định theo ``type``.
         declared_names = _declared_names_of_route(route) if route is not None else frozenset()
         response_errors = normalize_422_errors(raw_errors, declared_names)
     else:

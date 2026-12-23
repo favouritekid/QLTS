@@ -74,6 +74,22 @@ GO_EMAIL_FOLD = ("DROP INDEX uq_user_email_ascii_fold",)
 #: revision này (có hai chỉ mục, như production và CSDL dựng từ chuỗi migration) do fixture của
 #: ``tests/integration/test_n13_chi_muc_trung_khoa_chinh_migration.py`` TẠO lại.
 GO_N13_PKIDX = ()
+#: S1 "lần xét theo danh sách" (``s1list20261223``, nối SAU ``n13pkidx20261204``): bảng danh sách + hai trigger + ba cột của
+#: ``admission_review_session``. Chữ gõ tay, khoá bằng ``DROP_STATEMENTS`` của migration ở ``tests/unit/test_s1_ddl_lockin.py``.
+#: ``tests/integration/test_s1_migration.py`` dùng ĐÚNG danh sách này. Năm dòng Casbin KHÔNG gỡ (``create_all()`` không chèn).
+GO_S1 = (
+    "DROP TRIGGER trg_admission_review_session_member_guard ON admission_review_session_member",
+    "DROP TABLE admission_review_session_member",
+    "DROP FUNCTION admission_review_session_member_guard()",
+    "DROP TRIGGER trg_admission_review_session_scope_guard ON admission_review_session",
+    "DROP FUNCTION admission_review_session_scope_guard()",
+    "ALTER TABLE admission_review_session DROP CONSTRAINT ck_admission_review_session_old_decision_scope",
+    "ALTER TABLE admission_review_session DROP CONSTRAINT ck_admission_review_session_old_decision_pair",
+    "ALTER TABLE admission_review_session DROP CONSTRAINT ck_admission_review_session_scope_kind",
+    "ALTER TABLE admission_review_session DROP COLUMN old_decision_date",
+    "ALTER TABLE admission_review_session DROP COLUMN old_decision_number",
+    "ALTER TABLE admission_review_session DROP COLUMN scope_kind",
+)
 #: Danh mục THCS — mã nội bộ ``NB`` (``thcsnb20261122``; đoàn 3b nối THẲNG sau ``gd2cs20261122``, trước đó sau
 #: ``gd2f20261119``): chỉ mục + CHECK trên ``vn_school`` + sequence. ``test_thcs_danh_muc_migration.py`` dùng ĐÚNG danh sách này.
 GO_THCS_NB = (
@@ -84,7 +100,7 @@ GO_THCS_NB = (
 #: Mọi phần nối SAU C2 (mới tới cũ) — đoàn 3b: danh mục THCS. ``test_gd2c_c2_migration.py`` dựng CSDL "ở ``gd2c20261122``"
 #: bằng ``(*GO_SAU_GD2C_C2, *GO_GD2C_C2)``. ``tests/unit/test_migration_go_sau_phu_du.py`` khoá: mỗi ``GO_SAU_*`` = ghép
 #: ĐÚNG các danh sách gỡ của MỌI revision nối sau nó (migration mới nối sau head mà chưa có danh sách gỡ ⇒ ĐỎ).
-GO_SAU_GD2C_C2 = (*GO_N13_PKIDX, *GO_EMAIL_FOLD, *GO_CRG_REVOKE, *GO_THCS_MAP, *GO_THCS_NB)
+GO_SAU_GD2C_C2 = (*GO_S1, *GO_N13_PKIDX, *GO_EMAIL_FOLD, *GO_CRG_REVOKE, *GO_THCS_MAP, *GO_THCS_NB)
 #: Mọi phần nối SAU C1 (mới tới cũ) — ``test_gd2c_c1_migration.py`` dựng CSDL "ở ``gd2b20261121``" bằng
 #: ``(*GO_SAU_GD2C_C1, *GO_GD2C_C1)``.
 GO_SAU_GD2C_C1 = (*GO_SAU_GD2C_C2, *GO_GD2C_C2)

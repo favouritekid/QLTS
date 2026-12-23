@@ -1,0 +1,321 @@
+# -*- coding: utf-8 -*-
+"""S1 "lần xét theo danh sách" — migration ``s1list20261223`` trên PostgreSQL THẬT (CSDL dùng một lần), nâng / hạ qua ĐÚNG
+``alembic`` (tiến trình con ⇒ đúng ``env.py`` AUTOCOMMIT). Khuôn + helper: ``test_gd2a_migration.py`` / ``test_gd2c_c2_migration.py``.
+
+CSDL trước nâng cấp = ``create_all()`` của model HIỆN TẠI rồi gỡ ĐÚNG phần S1 (``GO_S1`` của ``test_gd2a_migration.py`` — một danh
+sách, khoá bằng ``DROP_STATEMENTS`` ở ``tests/unit/test_s1_ddl_lockin.py``) ⇒ ở ``n13pkidx20261204``, mọi thứ khác y như thật.
+
+Sau nâng cấp: lược đồ (cột, ràng buộc, chỉ mục, trigger, thân hàm) của bảng danh sách VÀ bảng lần xét = CSDL dựng thẳng từ model;
+lần xét có sẵn thành ``year``; năm dòng Casbin có mặt đúng bộ. Hạ cấp fail-closed khi còn lần xét ``list``; cờ CHO PHÉP đúng chữ
+``1`` mới xoá; không còn dữ liệu S1 ⇒ hạ được, nâng lại được. Mỗi ca kiểm một bất biến.
+"""
+import asyncio
+import importlib.util
+import os
+import sys
+
+import asyncpg
+import pytest
+import pytest_asyncio
+
+from tests.integration.test_gd2a_migration import GO_S1, GOC, _create_all, _phien_ban, _tao_db, _url, _xoa_db
+
+pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+
+TRUOC = "n13pkidx20261204"
+SAU = "s1list20261223"
+CO = "S1_LIST_DOWNGRADE_DROP_DATA_ENABLED"
+BANG = "admission_review_session_member"
+#: Bảng danh sách là bảng MỚI; bảng lần xét được thêm ba cột + ba CHECK + một trigger ⇒ so cả hai.
+HAI_BANG = [BANG, "admission_review_session"]
+HAM = ["admission_review_session_member_guard", "admission_review_session_scope_guard"]
+BA_COT = {"scope_kind", "old_decision_number", "old_decision_date"}
+NAM = 2026
+
+
+def _mig():
+    spec = importlib.util.spec_from_file_location(
+        "_s1_mig_tich_hop", GOC / "alembic" / "versions" / "s1list20261223_review_session_list.py"
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+async def _alembic(ten_db, lenh, dich, co=None):
+    """``python -m alembic <lenh> <dich>`` trên CSDL ``ten_db``. ``co`` = giá trị cờ CHO PHÉP hạ cấp xoá dữ liệu (``None`` = KHÔNG
+    đặt — kể cả khi môi trường của người chạy test có đặt)."""
+    env = dict(os.environ)
+    env["DATABASE_URL"] = _url(ten_db, "postgresql+asyncpg")
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env.pop(CO, None)
+    if co is not None:
+        env[CO] = co
+    p = await asyncio.create_subprocess_exec(
+        sys.executable, "-m", "alembic", lenh, dich, cwd=str(GOC), env=env,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+    )
+    out, _ = await asyncio.wait_for(p.communicate(), 180)
+    return p.returncode, out.decode("utf-8", "replace")
+
+
+async def _luoc_do(k):
+    cot = await k.fetch(
+        "SELECT table_name, column_name, data_type, character_maximum_length, is_nullable, column_default "
+        "FROM information_schema.columns WHERE table_schema = 'public' AND table_name = ANY($1) ORDER BY 1, 2",
+        HAI_BANG,
+    )
+    rb = await k.fetch(
+        "SELECT conrelid::regclass::text, conname, pg_get_constraintdef(oid) FROM pg_constraint "
+        "WHERE conrelid::regclass::text = ANY($1) ORDER BY 1, 2",
+        HAI_BANG,
+    )
+    cm = await k.fetch(
+        "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public' AND tablename = ANY($1) ORDER BY 1", HAI_BANG
+    )
+    tg = await k.fetch(
+        "SELECT tgname, pg_get_triggerdef(oid) FROM pg_trigger WHERE tgrelid::regclass::text = ANY($1) AND NOT tgisinternal "
+        "ORDER BY 1",
+        HAI_BANG,
+    )
+    ham = await k.fetch("SELECT proname, prosrc FROM pg_proc WHERE proname = ANY($1) ORDER BY 1", HAM)
+    return {
+        "cột": [tuple(r) for r in cot],
+        "ràng buộc": [tuple(r) for r in rb],
+        "chỉ mục": [tuple(r) for r in cm],
+        "trigger": [tuple(r) for r in tg],
+        "thân hàm": [(r[0], " ".join(r[1].split())) for r in ham],
+    }
+
+
+async def _casbin(k):
+    return {
+        tuple(r)
+        for r in await k.fetch(
+            "SELECT v0, v1, v2, v3 FROM casbin_rule WHERE ptype = 'p' AND template_id = $1", _mig().CASBIN_TEMPLATE_ID
+        )
+    }
+
+
+async def _ba_cot(k) -> set:
+    return {
+        r[0]
+        for r in await k.fetch(
+            "SELECT column_name FROM information_schema.columns WHERE table_name = 'admission_review_session' "
+            "AND column_name = ANY($1)",
+            sorted(BA_COT),
+        )
+    }
+
+
+@pytest_asyncio.fixture
+async def csdl_truoc_s1():
+    """CSDL ở phiên bản ``n13pkidx20261204``: lược đồ model hiện tại trừ ĐÚNG phần S1."""
+    ten = await _tao_db()
+    try:
+        await _create_all(ten)
+        k = await asyncpg.connect(_url(ten, "postgresql"))
+        try:
+            for s in GO_S1:
+                await k.execute(s)
+            await k.execute(
+                "CREATE TABLE alembic_version (version_num varchar(32) NOT NULL, "
+                "CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num))"
+            )
+            await k.execute("INSERT INTO alembic_version VALUES ($1)", TRUOC)
+        finally:
+            await k.close()
+        yield ten
+    finally:
+        await _xoa_db(ten)
+
+
+async def _nen(k):
+    """Dữ liệu giả tối thiểu: người, bảng chỉ tiêu, đợt. Trả (id người, id đợt)."""
+    u = await k.fetchval(
+        "INSERT INTO \"user\" (username, email, password_hash, role, total_lead_score) "
+        "VALUES ('s1_mig', 's1_mig@example.com', 'x', 'admin', 0) RETURNING id"
+    )
+    await k.execute("INSERT INTO admission_quota_table (academic_year) VALUES ($1)", NAM)
+    dot = await k.fetchval(
+        "INSERT INTO offering_admission_round (academic_year, round_code, round_name) VALUES ($1, 'GIA-S1', 'Đợt giả') "
+        "RETURNING id",
+        NAM,
+    )
+    return u, dot
+
+
+async def _lan_xet_cu(k, u, dot, so):
+    """Lần xét ghi đúng kiểu trước S1: câu chèn KHÔNG nhắc tới ``scope_kind``."""
+    return await k.fetchval(
+        "INSERT INTO admission_review_session (academic_year, admission_round_id, seq_no, created_by_user_id) "
+        "VALUES ($1, $2, $3, $4) RETURNING id",
+        NAM, dot, so, u,
+    )
+
+
+async def _lan_xet_danh_sach(k, u, dot, so):
+    return await k.fetchval(
+        "INSERT INTO admission_review_session (academic_year, admission_round_id, seq_no, created_by_user_id, scope_kind) "
+        "VALUES ($1, $2, $3, $4, 'list') RETURNING id",
+        NAM, dot, so, u,
+    )
+
+
+async def _nang(ten):
+    rc, out = await _alembic(ten, "upgrade", SAU)
+    assert rc == 0, out[-3000:]
+
+
+async def test_nang_cap_luoc_do_khop_model(csdl_truoc_s1):
+    """Phép khoá "migration = model" trên lược đồ THẬT của cả hai bảng."""
+    ten = csdl_truoc_s1
+    k = await asyncpg.connect(_url(ten, "postgresql"))
+    try:
+        assert await _ba_cot(k) == set() and await k.fetchval("SELECT to_regclass($1)", BANG) is None  # tiền đề: đã gỡ thật
+        await _nang(ten)
+        assert await _phien_ban(k) == SAU
+        ten_mau = await _tao_db()
+        try:
+            await _create_all(ten_mau)
+            km = await asyncpg.connect(_url(ten_mau, "postgresql"))
+            try:
+                mau = await _luoc_do(km)
+            finally:
+                await km.close()
+        finally:
+            await _xoa_db(ten_mau)
+        that = await _luoc_do(k)
+        for phan in mau:
+            assert that[phan] == mau[phan], phan
+        assert BA_COT <= {c[1] for c in mau["cột"]} and len(mau["thân hàm"]) == 2, "tiền đề: CSDL mẫu có phần S1"
+    finally:
+        await k.close()
+
+
+async def test_nang_cap_ghi_dung_nam_dong_casbin(csdl_truoc_s1):
+    await _nang(csdl_truoc_s1)
+    k = await asyncpg.connect(_url(csdl_truoc_s1, "postgresql"))
+    try:
+        assert len(_mig().CASBIN_POLICIES) == 5
+        assert await _casbin(k) == set(_mig().CASBIN_POLICIES)
+    finally:
+        await k.close()
+
+
+async def test_nang_cap_khong_chen_trung_dong_casbin_da_co_tren_may(csdl_truoc_s1):
+    """Máy đã có sẵn một trong năm dòng (ứng dụng mới khởi động trước, tự nạp template) ⇒ nâng cấp vẫn chạy, không thành dòng đôi."""
+    k = await asyncpg.connect(_url(csdl_truoc_s1, "postgresql"))
+    try:
+        sub, obj, act, eft = _mig().CASBIN_POLICIES[0]
+        await k.execute(
+            "INSERT INTO casbin_rule (ptype, v0, v1, v2, v3) VALUES ('p', $1, $2, $3, $4)", sub, obj, act, eft
+        )
+        await _nang(csdl_truoc_s1)
+        for p in _mig().CASBIN_POLICIES:
+            assert await k.fetchval(
+                "SELECT count(*) FROM casbin_rule WHERE ptype = 'p' AND v0 = $1 AND v1 = $2 AND v2 = $3", p[0], p[1], p[2]
+            ) == 1, p
+    finally:
+        await k.close()
+
+
+async def test_lan_xet_co_san_thanh_toan_nam_moi_cot_khac_giu_nguyen(csdl_truoc_s1):
+    k = await asyncpg.connect(_url(csdl_truoc_s1, "postgresql"))
+    try:
+        u, dot = await _nen(k)
+        sid = await _lan_xet_cu(k, u, dot, 1)
+        cau = "SELECT * FROM admission_review_session WHERE id = $1"
+        truoc = dict(await k.fetchrow(cau, sid))
+        await _nang(csdl_truoc_s1)
+        k2 = await asyncpg.connect(_url(csdl_truoc_s1, "postgresql"))  # phiên mới: kế hoạch câu cũ đã lỗi thời sau ALTER
+        try:
+            sau = dict(await k2.fetchrow(cau, sid))
+        finally:
+            await k2.close()
+        moi = {ten: sau.pop(ten) for ten in BA_COT}
+        assert moi == {"scope_kind": "year", "old_decision_number": None, "old_decision_date": None}
+        assert sau == truoc
+    finally:
+        await k.close()
+
+
+async def test_trigger_song_sau_nang_cap(csdl_truoc_s1):
+    """Đổi phạm vi của một lần xét ngay sau nâng cấp ⇒ CSDL từ chối (trigger do MIGRATION dựng, không phải ``create_all``)."""
+    k = await asyncpg.connect(_url(csdl_truoc_s1, "postgresql"))
+    try:
+        u, dot = await _nen(k)
+        await _nang(csdl_truoc_s1)
+        sid = await _lan_xet_cu(k, u, dot, 1)
+        with pytest.raises(asyncpg.PostgresError) as e:
+            await k.execute("UPDATE admission_review_session SET scope_kind = 'list' WHERE id = $1", sid)
+        assert e.value.sqlstate == "QLC30"
+    finally:
+        await k.close()
+
+
+async def test_ha_cap_con_lan_xet_theo_danh_sach_thi_dung_khong_xoa_gi(csdl_truoc_s1):
+    ten = csdl_truoc_s1
+    await _nang(ten)
+    k = await asyncpg.connect(_url(ten, "postgresql"))
+    try:
+        u, dot = await _nen(k)
+        await _lan_xet_danh_sach(k, u, dot, 1)
+        rc, out = await _alembic(ten, "downgrade", TRUOC)
+        assert rc != 0 and "S1ListDataPresent" in out, out[-3000:]
+        assert await _phien_ban(k) == SAU
+        assert await _ba_cot(k) == BA_COT and await k.fetchval("SELECT to_regclass($1)", BANG) is not None
+        assert await _casbin(k) == set(_mig().CASBIN_POLICIES)  # dừng ⇒ Casbin cũng còn nguyên
+    finally:
+        await k.close()
+
+
+@pytest.mark.parametrize("gia_tri", ["true", "0", ""])
+async def test_co_ha_cap_khac_chu_1_van_dung(csdl_truoc_s1, gia_tri):
+    """Cờ CHO PHÉP chỉ nhận ĐÚNG chữ ``1`` (fail-closed)."""
+    ten = csdl_truoc_s1
+    await _nang(ten)
+    k = await asyncpg.connect(_url(ten, "postgresql"))
+    try:
+        u, dot = await _nen(k)
+        await _lan_xet_danh_sach(k, u, dot, 1)
+        rc, out = await _alembic(ten, "downgrade", TRUOC, co=gia_tri)
+        assert rc != 0 and "S1ListDataPresent" in out, out[-3000:]
+        assert await k.fetchval("SELECT count(*) FROM admission_review_session WHERE scope_kind = 'list'") == 1
+    finally:
+        await k.close()
+
+
+async def test_ha_cap_co_co_cho_phep_thi_go_phan_s1(csdl_truoc_s1):
+    ten = csdl_truoc_s1
+    await _nang(ten)
+    k = await asyncpg.connect(_url(ten, "postgresql"))
+    try:
+        u, dot = await _nen(k)
+        await _lan_xet_danh_sach(k, u, dot, 1)
+        rc, out = await _alembic(ten, "downgrade", TRUOC, co="1")
+        assert rc == 0, out[-3000:]
+        assert await _phien_ban(k) == TRUOC
+        assert await _ba_cot(k) == set() and await k.fetchval("SELECT to_regclass($1)", BANG) is None
+    finally:
+        await k.close()
+
+
+async def test_chi_con_lan_xet_toan_nam_thi_ha_duoc_va_nang_lai_duoc(csdl_truoc_s1):
+    """Lần xét ``year`` không phải dữ liệu của S1 ⇒ không cản hạ cấp, và còn nguyên sau khi hạ."""
+    ten = csdl_truoc_s1
+    await _nang(ten)
+    k = await asyncpg.connect(_url(ten, "postgresql"))
+    try:
+        u, dot = await _nen(k)
+        sid = await _lan_xet_cu(k, u, dot, 1)
+        rc, out = await _alembic(ten, "downgrade", TRUOC)
+        assert rc == 0, out[-3000:]
+        assert await k.fetchval("SELECT count(*) FROM admission_review_session WHERE id = $1", sid) == 1
+        assert await k.fetchval("SELECT count(*) FROM pg_proc WHERE proname = ANY($1)", HAM) == 0
+        assert await _casbin(k) == set()
+        await _nang(ten)
+        assert await _phien_ban(k) == SAU
+        assert await _ba_cot(k) == BA_COT and await _casbin(k) == set(_mig().CASBIN_POLICIES)
+    finally:
+        await k.close()

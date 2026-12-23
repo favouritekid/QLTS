@@ -157,6 +157,10 @@ async def test_nang_cap_tu_gd2f_luoc_do_khop_model(csdl_gd2f):
     k = await asyncpg.connect(_url(ten, "postgresql"))
     try:
         assert await _phien_ban(k) == SAU
+        # Model mang trạng thái HEAD: S1 (``s1list20261223``) thêm ba cột + ba CHECK + một trigger vào ``admission_review_session``
+        # ⇒ nâng nốt tới head rồi mới so (khuôn ``test_gd2a_migration.py`` với luật B của GĐ2-F1).
+        rc, out = await _alembic(ten, "upgrade", "head")
+        assert rc == 0, out[-3000:]
         that = await _luoc_do(k)
     finally:
         await k.close()

@@ -1780,6 +1780,24 @@ jobs:
               tests/integration/test_gd2c_c2_rang_buoc_db.py
               tests/integration/test_gd2c_c2_migration.py
               tests/api/test_gd2c_c2_lua_chon_api.py
+          # S1 — lần xét THEO DANH SÁCH (12-2026): danh sách em + bảng tra lý do + bảng kiểm M1–M7 + migration s1list20261223 (bảng
+          # danh sách, ba cột lần xét, trigger, năm dòng Casbin xem của Ban thư ký). Lát RIÊNG như 5k / 5l / 5m; ngoài mọi tier thì
+          # required check vẫn xanh mà không chạy (CLAUDE.md §11). Ghim WHOLE-FILE. Tên 5p (5n, 5o đã dùng). Tệp cũ bị chạm nằm sẵn ở
+          # tier của chúng. Mười ba mục kiểm bắt buộc của gói ⇒ tên ca: bàn giao máy chủ S1.
+          - tier: Tier 5p — S1 lần xét theo danh sách
+            tests: >-
+              tests/unit/test_s1_bang_tra_ly_do.py
+              tests/unit/test_s1_ddl_lockin.py
+              tests/unit/test_s1_hop_dong_api.py
+              tests/unit/test_s1_luat_thuan.py
+              tests/integration/test_s1_dem_cau_db.py
+              tests/integration/test_s1_migration.py
+              tests/integration/test_s1_rang_buoc_db.py
+              tests/api/test_s1_cho_rut_api.py
+              tests/api/test_s1_danh_sach_api.py
+              tests/api/test_s1_hai_phien_api.py
+              tests/api/test_s1_lua_chon_api.py
+              tests/api/test_s1_quyen_api.py
           # GĐ2 L3 — danh mục THCS (owner 22-11): mã nội bộ NB + 6 số, bộ nạp danh mục Bộ bỏ qua NB, mã xã bắt buộc,
           # KV gợi ý từ xã (từ năm 2000) + câu kiểm lệch; công cụ ghép tên trường THCS gõ tay (bảng ghép + áp ghép có chạy
           # thử, chạy thật khoá bằng cờ). Lát RIÊNG (ca API + migration trên CSDL thật). Ngoài mọi tier thì

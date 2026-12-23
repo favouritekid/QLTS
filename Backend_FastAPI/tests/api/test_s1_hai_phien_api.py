@@ -1,0 +1,168 @@
+# tests/api/test_s1_hai_phien_api.py
+"""S1 — HAI PHIÊN CSDL THẬT cho lần xét theo danh sách (thiết kế bản 4 §5.9 mục 5; thứ tự khoá: năm → dòng lần xét → hồ sơ).
+
+Hai cách đo:
+
+* **Chen giữa**: ngay khi lượt chạy đang đọc ảnh chụp (trước câu đọc học vụ), một phiên khác COMMIT thay đổi danh sách / điểm sàn. Ảnh chụp
+  không thấy thay đổi ấy ⇒ chỉ phép so lại ``version`` dưới khoá mới bắt được.
+* **Chờ khoá**: phiên giữ gọi ĐÚNG hàm dịch vụ của route rồi CHƯA commit; phía chờ là REQUEST THẬT. "Chờ" hỏi CSDL từ phiên thứ ba
+  (``pg_blocking_pids``), không hỏi spy.
+
+Dữ liệu GIẢ. Mỗi ca một bất biến.
+"""
+from __future__ import annotations
+
+import asyncio
+from decimal import Decimal
+
+import pytest
+import pytest_asyncio
+from sqlalchemy import text
+
+import app.database as csdl
+from app.database import AsyncSessionLocal
+from app.repositories import admission_review_load_repository as load_repo
+from app.services import admission_review_member_service as member_service
+from app.services import admission_review_service as review_service
+from tests.api.gd2b_lan_xet_tro_giup import (
+    NAM_KHAC,
+    P,
+    bi_chan_boi,
+    dong,
+    ho_so_xet,
+    lan_xet,
+    mo_ta,
+    nen_lan_xet,
+    pid_cua,
+    so_run,
+)
+from tests.api.s1_tro_giup import chay, lan_xet_san, loi, them_ok, theo_ho_so
+
+pytestmark = pytest.mark.integration
+
+
+@pytest_asyncio.fixture
+async def nen(client, admin_token_headers, admin_user_in_db, setup_test_database):
+    """Lần xét theo danh sách ``version`` 3 có một em (a); hai em b, c ở ngoài; chưa chạy lần nào."""
+    async with csdl.engine.begin() as conn:
+        d = await nen_lan_xet(conn)
+        d["hs"] = {k: await ho_so_xet(conn, d, 45_001 + i) for i, k in enumerate("abc")}
+    d["sid"] = await lan_xet_san(client, admin_token_headers, d)
+    await them_ok(client, admin_token_headers, d["sid"], [d["hs"]["a"]], 2)
+    d["admin"] = admin_user_in_db["id"]
+    return d
+
+
+async def _them_em(s, d, ten: str = "b", phien_ban: int = 3) -> None:
+    await member_service.add_members(
+        s, d["sid"], profile_ids=[d["hs"][ten]], version=phien_ban, actor_user_id=d["admin"]
+    )
+
+
+async def _bo_em(s, d) -> None:
+    mid = (
+        await s.execute(
+            text("SELECT id FROM admission_review_session_member WHERE session_id = :s AND profile_id = :p"),
+            {"s": d["sid"], "p": d["hs"]["a"]},
+        )
+    ).scalar_one()
+    await member_service.remove_member(s, d["sid"], mid, reason="Lý do giả", version=3, actor_user_id=d["admin"])
+
+
+async def _doi_san(s, d) -> None:
+    await review_service.replace_floors(
+        s, d["sid"], version=3, floors=[(d["ai"]["oto_cd"], Decimal("13.00"))], actor_user_id=d["admin"]
+    )
+
+
+@pytest.mark.parametrize("doi", [_them_em, _bo_em, _doi_san], ids=["them_em", "bo_em", "doi_diem_san"])
+async def test_dau_vao_doi_trong_luc_dang_tinh_thi_409_khong_co_luot(client, admin_token_headers, nen, monkeypatch, doi):
+    """Mục 5, cách chen giữa."""
+    goc, lan = load_repo.read_academic_infos, []
+
+    async def _chen_giua(conn, academic_year, extra_ids):
+        lan.append(1)
+        async with AsyncSessionLocal() as s:
+            await doi(s, nen)
+            await s.commit()
+        return await goc(conn, academic_year, extra_ids)
+
+    monkeypatch.setattr(load_repo, "read_academic_infos", _chen_giua)
+    r = await chay(client, admin_token_headers, nen["sid"], 3)
+    assert lan == [1] and (await lan_xet(nen["sid"]))[1] == 4  # tiền đề: thay đổi ĐÃ commit trong lúc lượt đang đọc
+    assert loi(r, 409, "REVIEW_SESSION_STALE", "review_session_stale")["current_version"] == 4
+    assert await so_run(nen["sid"]) == 0
+
+
+async def _chay_khi_phien_khac_dang_them(client, h, d, ket: str):
+    """Phiên 1 thêm em (chưa commit) → E6 phải CHỜ đúng phiên ấy ở khoá dòng lần xét → phiên 1 ``commit`` / ``rollback`` → phản hồi E6."""
+    s1 = AsyncSessionLocal()
+    viec = None
+    try:
+        pid1 = await pid_cua(s1)
+        await _them_em(s1, d)
+        viec = asyncio.ensure_future(chay(client, h, d["sid"], 3))
+        loai = await bi_chan_boi(pid1, viec)
+        assert loai in ("transactionid", "tuple"), "Lượt chạy KHÔNG chờ khoá dòng lần xét (%s) — %s" % (loai, mo_ta(viec))
+        await getattr(s1, ket)()
+        return await asyncio.wait_for(viec, 20)
+    finally:
+        await dong(s1, viec)
+
+
+async def test_luot_chay_cho_lenh_them_dang_do_roi_409(client, admin_token_headers, nen):
+    """Mục 5, cách chờ khoá."""
+    r = await _chay_khi_phien_khac_dang_them(client, admin_token_headers, nen, "commit")
+    loi(r, 409, "REVIEW_SESSION_STALE", "review_session_stale")
+    assert await so_run(nen["sid"]) == 0
+
+
+async def test_lenh_them_bi_huy_thi_luot_chay_thanh_cong(client, admin_token_headers, nen):
+    """Đối chứng: phiên kia lùi lại ⇒ đầu vào không đổi ⇒ lượt chạy xong."""
+    r = await _chay_khi_phien_khac_dang_them(client, admin_token_headers, nen, "rollback")
+    assert r.status_code == 202, r.text
+    assert await so_run(nen["sid"]) == 1
+
+
+async def test_hai_nguoi_cung_them_nguoi_sau_409(client, admin_token_headers, nen):
+    """Hai lệnh thêm cùng ``version``: người sau chờ khoá dòng lần xét rồi 409; danh sách chỉ có em của người trước."""
+    h, d = admin_token_headers, nen
+    s1 = AsyncSessionLocal()
+    viec = None
+    try:
+        pid1 = await pid_cua(s1)
+        await _them_em(s1, d, "b")
+        viec = asyncio.ensure_future(
+            client.post(f"{P}/{d['sid']}/members", headers=h, json={"profile_ids": [d["hs"]["c"]], "version": 3})
+        )
+        loai = await bi_chan_boi(pid1, viec)
+        assert loai in ("transactionid", "tuple"), "Lệnh thêm thứ hai KHÔNG chờ khoá dòng (%s) — %s" % (loai, mo_ta(viec))
+        await s1.commit()
+        loi(await asyncio.wait_for(viec, 20), 409, "REVIEW_SESSION_STALE", "review_session_stale")
+    finally:
+        await dong(s1, viec)
+    assert set(await theo_ho_so(client, h, d["sid"])) == {d["hs"]["a"], d["hs"]["b"]}
+
+
+async def test_ho_so_dang_doi_nam_thi_lenh_them_cho_roi_tu_choi(client, admin_token_headers, nen):
+    """Mục 4 dưới tranh chấp: phiên 1 đổi năm của em b, chưa commit. Lệnh thêm em b phải CHỜ (``FOR SHARE`` trên hồ sơ) rồi thấy năm mới —
+    không chờ thì em khác năm lọt vào danh sách."""
+    h, d = admin_token_headers, nen
+    s1 = AsyncSessionLocal()
+    viec = None
+    try:
+        pid1 = await pid_cua(s1)
+        await s1.execute(
+            text("UPDATE admission_profile SET academic_year = :n WHERE id = :p"), {"n": NAM_KHAC, "p": d["hs"]["b"]}
+        )
+        viec = asyncio.ensure_future(
+            client.post(f"{P}/{d['sid']}/members", headers=h, json={"profile_ids": [d["hs"]["b"]], "version": 3})
+        )
+        loai = await bi_chan_boi(pid1, viec)
+        assert loai in ("transactionid", "tuple"), "Lệnh thêm KHÔNG chờ khoá hồ sơ (%s) — %s" % (loai, mo_ta(viec))
+        await s1.commit()
+        than = loi(await asyncio.wait_for(viec, 20), 400, "VALIDATION_ERROR", "review_members_invalid")
+        assert [(x["line_no"], x["error_code"]) for x in than["rows"]] == [(1, "wrong_year")]
+    finally:
+        await dong(s1, viec)
+    assert (await lan_xet(d["sid"]))[1] == 3

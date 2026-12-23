@@ -25,6 +25,15 @@ BANG = ("admission_review_session", "admission_review_floor", "admission_review_
 LOP = (m.AdmissionReviewSession, m.AdmissionReviewFloor, m.AdmissionReviewRun, m.AdmissionReviewRow)
 
 
+#: S1 (``s1list20261223``) thêm ba CHECK vào ``admission_review_session`` — không thuộc migration GĐ2-B; khoá model ↔ migration của
+#: chúng ở ``tests/unit/test_s1_ddl_lockin.py``. Gõ TAY: CHECK lạ thứ tư trên bốn bảng ⇒ các ca dưới vẫn đỏ.
+CHECK_CUA_S1 = {
+    "ck_admission_review_session_scope_kind",
+    "ck_admission_review_session_old_decision_pair",
+    "ck_admission_review_session_old_decision_scope",
+}
+
+
 def _chuan_hoa(sql: str) -> str:
     return re.sub(r"\s+", " ", sql).strip()
 
@@ -42,7 +51,7 @@ def _rang_buoc_model():
     for lop in LOP:
         t = lop.__table__
         for c in t.constraints:
-            if c.name:
+            if c.name and c.name not in CHECK_CUA_S1:
                 ra[c.name] = c
         for i in t.indexes:
             ra[i.name] = i

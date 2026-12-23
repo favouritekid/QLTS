@@ -12629,6 +12629,22 @@ async def _assert_profile_has_no_review_history(db: AsyncSession, profile_id: in
         raise _ConflictError(MESSAGE_PROFILE_HAS_REVIEW_HISTORY)
 
 
+#: S1: hồ sơ có tên trong danh sách của một lần xét (kể cả đã bỏ ra — dòng danh sách là vết, không xoá được).
+MESSAGE_PROFILE_IN_REVIEW_LIST = (
+    "Hồ sơ có tên trong danh sách của một lần xét tuyển — không xoá được, dùng Rút hồ sơ"
+)
+
+
+async def _assert_profile_not_in_review_list(db: AsyncSession, profile_id: int) -> None:
+    """S1 — báo trước bằng 409 điều khoá ngoại RESTRICT ``fk_admission_review_session_member_profile`` giữ ở CSDL (tầng chủ sở
+    hữu). Gọi SAU khi giữ khoá hồ sơ: đường thêm em khoá hồ sơ ``FOR SHARE`` trước khi chèn ⇒ không chen giữa được."""
+    member = models.AdmissionReviewSessionMember
+    if await db.scalar(select(member.id).where(member.profile_id == profile_id).limit(1)):
+        from app.utils.exceptions import ConflictError as _ConflictError
+
+        raise _ConflictError(MESSAGE_PROFILE_IN_REVIEW_LIST)
+
+
 # Lead consultation status the ``profile_created`` milestone moves a lead to
 # (== ADMISSION_TO_LEAD_STATUS_MAP["draft"] in lead_admission_sync.py).
 # IMPORTANT: sts06 is ALSO reachable via ``lead_agrees`` / a manual "Đồng ý
@@ -12775,6 +12791,8 @@ async def delete_profile(
     # GĐ1b K3-B (§8): hồ sơ đã có giấy từng được duyệt / từ chối ⇒ 409, dùng Rút hồ sơ. Kiểm SAU khi giữ khoá hồ sơ
     # (mọi đường ghi giấy thường khoá hồ sơ trước ⇒ không giấy nào đổi giữa chừng).
     await _assert_profile_has_no_review_history(db, profile_id)
+    # S1: hồ sơ có tên trong danh sách của một lần xét ⇒ 409 (CSDL giữ bằng khoá ngoại RESTRICT).
+    await _assert_profile_not_in_review_list(db, profile_id)
 
     # ==========================================================================
     # LEAD STATUS REVERT (conditional) + deletion consultation record
