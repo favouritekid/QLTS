@@ -46,6 +46,7 @@ import {
   SELECTABLE_CONSULTATION_METHODS,
   getConsultationMethodMeta,
 } from "@/lib/constants/consultation-methods";
+import { showsLossReasonNote } from "@/lib/stores/consultation-draft.store";
 import type { Consultation, ConsultationUpdate } from "@/types/lead.types";
 
 // Unified validation schema with optional fields for flexibility
@@ -235,6 +236,28 @@ export function ConsultationDialog({
       return;
     }
 
+    const lossReasonCode = data.loss_reason_code ?? null;
+    const lossReasonNote = data.loss_reason_note?.trim() ?? "";
+    const isNewLossReason = lossReasonCode !== (consultation?.loss_reason_code ?? null);
+    // Lượt cũ vốn chọn "Khác" mà không ghi gì thì vẫn sửa được phần khác của nó.
+    if (
+      showsLossReason(targetStatus) &&
+      showsLossReasonNote(lossReasonCode) &&
+      !lossReasonNote &&
+      (isNewLossReason || consultation?.loss_reason_note)
+    ) {
+      form.setError("loss_reason_code", {
+        type: "required",
+        message: "Vui lòng ghi rõ lý do khác",
+      });
+      return;
+    }
+    // Ô chữ chỉ hiện với "Khác": đổi sang lý do cụ thể thì chữ đã gõ không còn thấy, không được gửi kèm.
+    const savedLossReasonNote = isNewLossReason ? "" : (consultation?.loss_reason_note ?? "");
+    const visibleLossReasonNote = showsLossReasonNote(lossReasonCode)
+      ? lossReasonNote
+      : savedLossReasonNote;
+
     if (isCreate) {
       // Create mode: validate required fields
       if (!data.scheduled_at) {
@@ -265,7 +288,7 @@ export function ConsultationDialog({
             // Include loss reason if provided
             ...(data.loss_reason_code && {
               loss_reason_code: data.loss_reason_code,
-              loss_reason_note: data.loss_reason_note,
+              loss_reason_note: visibleLossReasonNote || undefined,
             }),
           },
         },
@@ -298,10 +321,8 @@ export function ConsultationDialog({
       if (data.duration_minutes !== undefined) updateData.duration_minutes = data.duration_minutes;
       // Include loss reason for any negative outcome (optional for non-final, required for final)
       if (showsLossReason(targetStatus)) {
-        updateData.loss_reason_code = data.loss_reason_code ?? null;
-        updateData.loss_reason_note = data.loss_reason_code
-          ? data.loss_reason_note?.trim() || ""
-          : "";
+        updateData.loss_reason_code = lossReasonCode;
+        updateData.loss_reason_note = lossReasonCode ? visibleLossReasonNote : "";
       } else {
         // Clear loss reason if status is not negative
         updateData.loss_reason_code = null;
