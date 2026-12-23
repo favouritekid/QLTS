@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app import models
+from app.constants.admission_circular import VN_TZ
 from app.core.constants import SYSTEM_CONSULTATION_METHOD
 from app.repositories.base import BaseRepository
 
@@ -696,6 +697,16 @@ class LeadRepository(BaseRepository[models.Lead]):
           của lead (``consultation_date`` = MAX) — tức officer chưa liên hệ lại
           sau đó. "Latest" theo ``consultation_date`` (cùng định nghĩa với
           update-consultation flow + get_consultation_aggregates cũ).
+        - ``scheduled_at`` TRONG HÔM NAY (ngày lịch giờ Việt Nam) → còn tính thêm
+          khi thuộc lượt liên hệ mới nhất của NGƯỜI THẬT, dù sau đó có dòng
+          ``method='system'`` (tạo / nộp / duyệt hồ sơ). Dòng tự ghi không phải là
+          đã gọi lại; thiếu nhánh này thì hẹn biến mất đúng lúc tới giờ.
+
+        ⚠️ Vì sao KHÔNG bỏ hẳn dòng hệ thống khỏi nhánh thứ hai cho gọn: lead đã
+        sang khâu hồ sơ / học phí thường còn một hẹn cũ mà chỉ dòng hệ thống đứng
+        sau. Bỏ hẳn là mọi hẹn cũ ấy sống lại thành "quá hạn" cùng một lúc. Nên
+        dòng hệ thống chỉ bị bỏ qua với hẹn của hôm nay; hẹn từ hôm qua trở về
+        trước giữ nguyên luật cũ.
 
         Returns:
             ``datetime`` sớm nhất, hoặc ``None`` nếu không có hẹn còn sống.
@@ -709,6 +720,20 @@ class LeadRepository(BaseRepository[models.Lead]):
             )
             .scalar_subquery()
         )
+        by_human = models.Consultation.method.is_distinct_from(
+            SYSTEM_CONSULTATION_METHOD
+        )
+        latest_human_consultation_date = (
+            select(func.max(models.Consultation.consultation_date))
+            .where(
+                models.Consultation.lead_id == lead_id,
+                models.Consultation.deleted_at.is_(None),
+                by_human,
+            )
+            .scalar_subquery()
+        )
+        # 0 giờ hôm nay theo giờ Việt Nam, tính bằng đồng hồ CSDL như hai nhánh kia.
+        start_of_today = func.date_trunc("day", func.now(), VN_TZ.key)
 
         result = await self.db.execute(
             select(func.min(models.Consultation.scheduled_at)).where(
@@ -724,6 +749,13 @@ class LeadRepository(BaseRepository[models.Lead]):
                     # Hẹn quá khứ chỉ còn sống nếu CHƯA bị liên hệ mới hơn vượt qua.
                     models.Consultation.consultation_date
                     == latest_consultation_date,
+                    # Hẹn của hôm nay: dòng hệ thống chen vào sau không làm mất hẹn.
+                    and_(
+                        models.Consultation.scheduled_at >= start_of_today,
+                        by_human,
+                        models.Consultation.consultation_date
+                        == latest_human_consultation_date,
+                    ),
                 ),
             )
         )
@@ -741,7 +773,8 @@ class LeadRepository(BaseRepository[models.Lead]):
         Logic (xem ``_earliest_pending_scheduled`` — nguồn dùng chung):
         - MIN(scheduled_at) của hẹn follow-up "còn sống" (non-final, KHÔNG hủy)
         - Hẹn tương lai luôn tính; hẹn quá khứ chỉ tính nếu thuộc consultation
-          MỚI NHẤT của lead (B1 — tránh hồi sinh hẹn đã xử lý thành quá hạn giả)
+          MỚI NHẤT của lead (B1 — tránh hồi sinh hẹn đã xử lý thành quá hạn giả);
+          riêng hẹn của hôm nay thì "mới nhất" chỉ xét lượt của người thật
         - KHÔNG dùng reminder_sent
 
         Args:
@@ -753,6 +786,64 @@ class LeadRepository(BaseRepository[models.Lead]):
 
         lead.next_activity_at = await self._earliest_pending_scheduled(lead_id)
         await self.db.flush()
+
+    async def lock_leads_with_outdated_overdue_flag(
+        self,
+        limit: int
+    ) -> List[models.Lead]:
+        """
+        Khoá và trả về các lead có cờ ``is_overdue`` không còn khớp giờ hẹn.
+
+        Hai chiều lệch:
+        - Giờ hẹn vừa qua mà cờ chưa bật: không ai tính lại lead lúc giờ hẹn trôi
+          qua, nên hẹn đã gọi sớm vẫn nằm đó như hẹn trễ.
+        - Cờ đang bật mà không có hẹn nào đã qua: lượt tư vấn đọc lead trước khi
+          tác vụ bật cờ rồi mới lưu thì SQLAlchemy thấy cờ "không đổi" và không ghi
+          xuống. Không dọn thì lead mang cờ trễ sai tới lượt tính lại ban đêm.
+
+        ``FOR UPDATE`` đầy đủ, không phải ``NO KEY UPDATE``: người đang lưu tư vấn
+        mới chỉ chèn dòng consultation thì giữ khoá ``KEY SHARE`` trên lead, và chỉ
+        ``FOR UPDATE`` mới đụng khoá ấy. ``SKIP LOCKED`` để không chờ và không ghi đè
+        người đang giữ dòng; lượt sau làm tiếp. ``populate_existing`` để không trả
+        bản cũ đang nằm trong phiên.
+
+        So với ``now()`` của CSDL bằng dấu ``<``, bù khít với nhánh ``>= now()`` của
+        ``_earliest_pending_scheduled``: trong cùng giao dịch, giờ hẹn đã được chọn ở
+        đây không thể lại được tính là "hẹn tương lai".
+
+        Args:
+            limit: Số lead tối đa khoá trong một lượt
+
+        Returns:
+            Các lead đã khoá, hẹn qua lâu nhất trước
+        """
+        result = await self.db.execute(
+            select(models.Lead)
+            .where(
+                models.Lead.deleted_at.is_(None),
+                or_(
+                    and_(
+                        models.Lead.is_overdue.is_(False),
+                        models.Lead.next_activity_at < func.now(),
+                    ),
+                    and_(
+                        models.Lead.is_overdue.is_(True),
+                        or_(
+                            models.Lead.next_activity_at.is_(None),
+                            models.Lead.next_activity_at >= func.now(),
+                        ),
+                    ),
+                ),
+            )
+            .order_by(
+                models.Lead.next_activity_at.asc().nulls_last(),
+                models.Lead.id.asc(),
+            )
+            .limit(limit)
+            .with_for_update(skip_locked=True)
+            .execution_options(populate_existing=True)
+        )
+        return list(result.scalars().all())
 
     async def get_stale_leads(
         self,
