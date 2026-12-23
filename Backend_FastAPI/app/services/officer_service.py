@@ -2,20 +2,32 @@ import logging as _logging
 
 import structlog
 from datetime import datetime, timedelta, timezone, date
-from typing import List, Dict, Any, Callable, Tuple
+from typing import List, Dict, Any, Callable, Optional, Tuple
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import models, schemas
 from ..core.events import SystemEvents
 from ..repositories import OfficerRepository
+from ..repositories.officer_repository import PriorityGroup
 from ..repositories.organization_repository import OrganizationRepository
+from ..utils.datetime_helpers import (
+    format_vn_date,
+    format_vn_datetime,
+    vn_calendar_date,
+)
 from .notification_dispatcher import dispatch, log_dispatch_failure
 from . import kpi_service
 from .pipeline_service import LOSS_REASONS
 
 # Build lookup from canonical loss reason source
 _LOSS_REASON_LOOKUP = {r["code"]: r for r in LOSS_REASONS}
+
+# Số việc ưu tiên trả về cho trang tổng quan của cán bộ.
+PRIORITY_ACTION_LIMIT = 10
+# Trong đó, số chỗ hẹn được giữ TRƯỚC khi xét lead mới và khâu tư vấn. Còn thừa chỗ
+# thì hẹn dư vẫn được lấp sau.
+PRIORITY_APPOINTMENT_SLOTS = 5
 
 log = structlog.get_logger(__name__)
 
@@ -1350,84 +1362,150 @@ def _empty_aggregated_stats(scope: str, filter_days: int) -> Dict[str, Any]:
     }
 
 
+def _pick_priority_leads(
+    leads_by_group: Dict[PriorityGroup, List[models.Lead]], limit: int
+) -> List[Tuple[PriorityGroup, models.Lead]]:
+    """
+    Chia ``limit`` chỗ cho các nhóm, trả về theo thứ tự hiển thị (nhóm 1 tới 6).
+
+    Hẹn được giữ chỗ trước nhưng có trần, để một loạt hẹn trễ cũ không che hết lead
+    mới; hẹn còn dư chỉ quay lại khi lead mới và khâu tư vấn đã hết. Khâu hồ sơ, học
+    phí lấp sau cùng.
+    """
+    due = leads_by_group[PriorityGroup.DUE_APPOINTMENT]
+    today = leads_by_group[PriorityGroup.TODAY_APPOINTMENT]
+
+    slots = min(PRIORITY_APPOINTMENT_SLOTS, limit)
+    # Chừa một chỗ cho hẹn gần nhất còn lại hôm nay, nếu có.
+    due_count = min(len(due), slots - 1 if today else slots)
+
+    taken = {group: 0 for group in PriorityGroup}
+    taken[PriorityGroup.DUE_APPOINTMENT] = due_count
+    taken[PriorityGroup.TODAY_APPOINTMENT] = min(len(today), slots - due_count)
+
+    remaining = limit - sum(taken.values())
+    for group in (
+        PriorityGroup.NEVER_CONTACTED,
+        PriorityGroup.CONSULTING,
+        PriorityGroup.DUE_APPOINTMENT,
+        PriorityGroup.TODAY_APPOINTMENT,
+        PriorityGroup.ADMISSION,
+        PriorityGroup.LATER_PHASE,
+    ):
+        extra = min(len(leads_by_group[group]) - taken[group], remaining)
+        taken[group] += extra
+        remaining -= extra
+
+    return [
+        (group, lead)
+        for group in PriorityGroup
+        for lead in leads_by_group[group][: taken[group]]
+    ]
+
+
+def _due_appointment_reason(scheduled_at: datetime, now: datetime) -> str:
+    """Câu lý do cho hẹn đã tới giờ hoặc trễ; hẹn từ hôm trước thì kèm ngày."""
+    label = format_vn_datetime(scheduled_at)
+    if vn_calendar_date(scheduled_at) == vn_calendar_date(now):
+        label = label.split(" ")[1]
+
+    minutes = int((now - scheduled_at).total_seconds() // 60)
+    if minutes < 1:
+        return f"Hẹn lúc {label}, vừa tới giờ"
+    if minutes < 60:
+        late = f"{minutes} phút"
+    elif minutes < 24 * 60:
+        late = f"{minutes // 60} giờ"
+    else:
+        late = f"{minutes // (24 * 60)} ngày"
+    return f"Hẹn lúc {label}, đã trễ {late}"
+
+
+def _describe_priority_lead(
+    group: PriorityGroup, lead: models.Lead, days_since_contact: int, now: datetime
+) -> Tuple[str, str, str, Optional[datetime]]:
+    """(loại, mức, câu lý do, giờ hẹn) của một việc ưu tiên."""
+    appointment = lead.next_activity_at
+
+    if group == PriorityGroup.DUE_APPOINTMENT:
+        return "scheduled", "urgent", _due_appointment_reason(appointment, now), appointment
+    if group == PriorityGroup.NEVER_CONTACTED:
+        since = format_vn_date(lead.assigned_at or lead.created_at)
+        return "new_lead", "high", f"Chưa ai liên hệ, giao từ {since}", None
+    if group == PriorityGroup.TODAY_APPOINTMENT:
+        at = format_vn_datetime(appointment).split(" ")[1]
+        return "scheduled", "high", f"Hẹn lúc {at} hôm nay", appointment
+
+    # Các nhóm còn lại gắn nhãn theo điểm và số ngày chưa liên hệ. Lead còn hẹn thì hẹn
+    # ấy là của ngày khác (hẹn hôm nay và hẹn trễ đã ra ở trên): đang chờ đúng ngày thì
+    # không phải "quá hạn", và câu lý do nói ngày hẹn.
+    lead_score = lead.lead_score or 0
+    urgency_score = lead.cached_urgency_score or 0
+    if lead_score >= 70:
+        action_type = "hot_lead"
+        priority = "urgent" if days_since_contact >= 2 else "high"
+        reason = f"Lead điểm cao ({lead_score}), cần liên hệ sớm"
+    elif days_since_contact >= 3 and appointment is None:
+        action_type = "overdue"
+        priority = "urgent" if days_since_contact >= 5 else "high"
+        reason = f"Chưa liên hệ {days_since_contact} ngày"
+    elif urgency_score >= 70:
+        action_type = "follow_up"
+        priority = "high"
+        reason = f"Độ khẩn cấp cao ({urgency_score}%)"
+    else:
+        action_type = "follow_up"
+        priority = "medium"
+        reason = "Cần follow-up"
+    if appointment is not None:
+        reason = f"Đã hẹn {format_vn_datetime(appointment)}"
+    return action_type, priority, reason, appointment
+
+
 async def _calculate_priority_actions(
-    db: AsyncSession, officer_id: int, limit: int = 5
+    db: AsyncSession,
+    officer_id: int,
+    limit: int = PRIORITY_ACTION_LIMIT,
+    now: Optional[datetime] = None,
 ) -> List[Dict[str, Any]]:
     """
-    Calculate AI-powered priority actions based on scoring algorithm.
-    
-    Priority Score = 
-        (Lead Score × 0.3) +
-        (Days Since Contact × 0.3) +
-        (Urgency Score × 0.2) +
-        (Is Hot Lead × 0.2)
+    Danh sách việc ưu tiên của cán bộ, đã xếp đúng thứ tự hiển thị.
+
+    Thứ tự: hẹn đã tới giờ, lead chưa ai liên hệ, hẹn còn lại hôm nay, khâu tư vấn,
+    khâu hồ sơ, rồi học phí / nhập học (xem ``PriorityGroup``). Thứ tự trong nhóm do
+    truy vấn quyết định; ở đây không xếp lại, vì xếp sau khi đã cắt thì lead bị cắt
+    không còn cơ hội.
+
+    ``now`` lấy MỘT lần cho cả lượt: hai lần đọc đồng hồ có thể khiến một hẹn rơi vào
+    khe giữa "đã tới giờ" và "còn lại hôm nay".
     """
-    today = datetime.now(timezone.utc)
-    stale_threshold = today - timedelta(days=3)
-    
-    # REFACTORED: Use Repository for leads query
-    repo = OfficerRepository(db)
-    leads = await repo.get_priority_leads_for_actions(officer_id, limit=20)
-    
+    now = now or datetime.now(timezone.utc)
+
+    leads_by_group = await OfficerRepository(db).get_priority_leads_for_actions(
+        officer_id, now=now, limit=limit
+    )
+
     actions = []
-    for lead in leads:
-        # Calculate priority score
-        lead_score = lead.lead_score or 0
-        urgency_score = lead.cached_urgency_score or 0
+    for group, lead in _pick_priority_leads(leads_by_group, limit):
         last_contact = lead.last_consultation_at or lead.created_at
-        days_since_contact = (today - last_contact.replace(tzinfo=timezone.utc)).days if last_contact else 999
-        
-        # Determine action type and priority
-        if lead_score >= 70:
-            action_type = "hot_lead"
-            priority = "urgent" if days_since_contact >= 2 else "high"
-            reason = f"Lead điểm cao ({lead_score}), cần liên hệ sớm"
-        elif days_since_contact >= 3:
-            action_type = "overdue"
-            priority = "urgent" if days_since_contact >= 5 else "high"
-            reason = f"Chưa liên hệ {days_since_contact} ngày"
-        elif urgency_score >= 70:
-            action_type = "follow_up"
-            priority = "high"
-            reason = f"Độ khẩn cấp cao ({urgency_score}%)"
-        elif days_since_contact == 0 and lead.created_at.date() == today.date():
-            action_type = "new_lead"
-            priority = "high"
-            reason = "Lead mới được gán hôm nay"
-        else:
-            action_type = "follow_up"
-            priority = "medium"
-            reason = f"Cần follow-up"
-        
-        # Score for sorting
-        score = (lead_score * 0.3) + (min(days_since_contact, 10) * 3) + (urgency_score * 0.2)
-        if action_type == "hot_lead":
-            score += 30
-        if action_type == "overdue":
-            score += 40
-        
+        days_since_contact = (now - last_contact).days
+        action_type, priority, reason, due_at = _describe_priority_lead(
+            group, lead, days_since_contact, now
+        )
         actions.append({
             "id": f"action_{lead.id}",
             "type": action_type,
             "priority": priority,
             "lead_id": lead.id,
             "lead_name": lead.full_name or "Unknown",
-            "lead_score": lead_score,
+            "lead_score": lead.lead_score or 0,
             "reason": reason,
+            "due_at": due_at,
             "days_since_contact": days_since_contact,
             "phone": lead.phone,  # For Zalo/Phone quick actions
             "last_contact_at": last_contact,  # For display
-            "_score": score  # For sorting
         })
-    
-    # Sort by score and take top N
-    actions.sort(key=lambda x: x["_score"], reverse=True)
-    
-    # Remove internal score before returning
-    for action in actions[:limit]:
-        del action["_score"]
-    
-    return actions[:limit]
+    return actions
 
 
 # =============================================================================
