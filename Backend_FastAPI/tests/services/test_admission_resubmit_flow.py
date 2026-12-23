@@ -19,6 +19,7 @@ from sqlalchemy import select
 
 from app import models
 from app.database import AsyncSessionLocal
+from tests.fixtures.builders import seed_resubmittable_priority_data
 
 
 pytestmark = pytest.mark.asyncio
@@ -273,6 +274,7 @@ class TestResubmitEndpoint:
                 )
                 p = result.scalar_one()
                 p.rejection_reason = "Missing documents"
+        await seed_resubmittable_priority_data(profile.id, unit_id)
 
         headers = await get_auth_headers(client, officer_user_in_db)
 
@@ -452,6 +454,7 @@ class TestFullResubmitFlow:
         update_version = p.version
 
         # Step 3: Officer resubmits
+        await seed_resubmittable_priority_data(profile.id, unit_id)
         resubmit_response = await client.post(
             f"/api/admissions/{profile.id}/resubmit",
             json={"notes": "Added birth certificate", "version": update_version},
