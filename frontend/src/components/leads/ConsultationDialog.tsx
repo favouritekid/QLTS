@@ -239,12 +239,16 @@ export function ConsultationDialog({
     const lossReasonCode = data.loss_reason_code ?? null;
     const lossReasonNote = data.loss_reason_note?.trim() ?? "";
     const isNewLossReason = lossReasonCode !== (consultation?.loss_reason_code ?? null);
-    // Lượt cũ vốn chọn "Khác" mà không ghi gì thì vẫn sửa được phần khác của nó.
+    // Lượt cũ vốn chọn "Khác" mà không ghi gì thì vẫn sửa được phần khác của nó, miễn không đụng tới trạng thái và lý do.
+    const keepsLossReasonAsIs =
+      data.status_id === consultation?.consultation_status_id &&
+      !isNewLossReason &&
+      lossReasonNote === (consultation?.loss_reason_note?.trim() ?? "");
     if (
       showsLossReason(targetStatus) &&
       showsLossReasonNote(lossReasonCode) &&
       !lossReasonNote &&
-      (isNewLossReason || consultation?.loss_reason_note)
+      !keepsLossReasonAsIs
     ) {
       form.setError("loss_reason_code", {
         type: "required",

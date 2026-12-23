@@ -9,7 +9,11 @@
 
 import { toast, type ExternalToast } from "sonner";
 
-import { copyConsultationNotes, useDiscardDraft } from "@/components/leads/UnsavedConsultationNote";
+import {
+  copyConsultationNotes,
+  describeDraftFailure,
+  useDiscardDraft,
+} from "@/components/leads/UnsavedConsultationNote";
 import { addConsultationErrorTitle } from "@/hooks/useLeads";
 import {
   useConsultationDraftStore,
@@ -90,7 +94,7 @@ function findFailedDraft(key: string, attemptId: number): ConsultationDraft | nu
 }
 
 function DiscardToastButton({ draftKey, attemptId }: { draftKey: string; attemptId: number }) {
-  const { label, press } = useDiscardDraft(draftKey, attemptId);
+  const { label, pressProps } = useDiscardDraft(draftKey, attemptId);
   // `data-button` / `data-cancel` để sonner vẽ như nút phụ của nó. Không dùng nút phụ có sẵn: bấm một lần là nó đóng thông báo.
   return (
     <button
@@ -98,7 +102,7 @@ function DiscardToastButton({ draftKey, attemptId }: { draftKey: string; attempt
       data-button
       data-cancel
       className={`pointer-events-auto ${BUTTON_CLASS_NAME}`}
-      onClick={press}
+      {...pressProps}
     >
       {label}
     </button>
@@ -106,8 +110,8 @@ function DiscardToastButton({ draftKey, attemptId }: { draftKey: string; attempt
 }
 
 export function showFailureToast(draft: ConsultationDraft): void {
-  const { key, attemptId, userId, failure } = draft;
-  if (!failure || !findFailedDraft(key, attemptId)) return;
+  const { key, attemptId, userId, uncertainSince } = draft;
+  if (!findFailedDraft(key, attemptId)) return;
   closeFailureToast(attemptId);
 
   const toastId = nextToastId("failed", attemptId);
@@ -118,9 +122,9 @@ export function showFailureToast(draft: ConsultationDraft): void {
       if (!findFailedDraft(key, attemptId)) closeFailureToast(attemptId);
     }),
   });
-  toast.error(addConsultationErrorTitle(displayName(draft), failure), {
+  toast.error(addConsultationErrorTitle(displayName(draft), { uncertain: uncertainSince !== null }), {
     id: toastId,
-    description: failure.reason,
+    description: describeDraftFailure(draft),
     // Không tự tắt: người dùng có thể đang ở lead khác.
     duration: Infinity,
     classNames: TOAST_CLASS_NAMES,

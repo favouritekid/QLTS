@@ -220,6 +220,37 @@ describe("QuickConsultationSectionV2", () => {
     expect(screen.getByRole("region", { name: "Ghi chú chưa lưu" })).toHaveTextContent("dặn gọi lại");
   });
 
+  it("lượt tải lại danh sách hỏng mà đã có danh sách: giữ form đang ghi", () => {
+    mockUseAllowedNextStatuses.mockReturnValue({
+      ...mockUseAllowedNextStatuses(),
+      isError: true,
+      error: new Error("hỏng"),
+    });
+    render(<QuickConsultationSectionV2 leadId={1} />);
+
+    expect(screen.queryByText("Không thể tải trạng thái")).toBeNull();
+    expect(screen.getByLabelText("Nội dung tư vấn")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Chuyển sang trạng thái: Đồng ý tư vấn" })
+    ).toBeEnabled();
+  });
+
+  it("chưa từng tải được danh sách: màn lỗi có nút thử lại và nút ấy tải lại thật", () => {
+    const refetch = vi.fn();
+    mockUseAllowedNextStatuses.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      error: new Error("hỏng"),
+      refetch,
+    });
+    render(<QuickConsultationSectionV2 leadId={1} />);
+    expect(screen.getByText("Không thể tải trạng thái")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Thử lại" }));
+
+    expect(refetch).toHaveBeenCalledTimes(1);
+  });
+
   it("shows method labels on all screen sizes", () => {
     render(<QuickConsultationSectionV2 leadId={1} />);
 

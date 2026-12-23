@@ -25,7 +25,8 @@ import { DateTimePicker } from "@/components/common/form";
 import { cn, sanitizeColorCode } from "@/lib/utils";
 import { ColorDot } from "@/components/ui/dynamic-color-badge";
 import { useAllowedNextStatuses } from "@/hooks/usePipeline";
-import { useLead } from "@/hooks/useLeads";
+import { useLead, useLeadTimeline } from "@/hooks/useLeads";
+import { usePressGap } from "@/hooks/usePressGap";
 import { useSessionUser } from "@/hooks/useSessionUser";
 import type { ConsultationStatus, ConsultationMethod } from "@/types/lead.types";
 import {
@@ -33,7 +34,8 @@ import {
   showsLossReason,
   requiresLossReason,
 } from "@/components/leads/LossReasonQuickSelect";
-import { UnsavedConsultationNote } from "@/components/leads/UnsavedConsultationNote";
+import { TimelineReloadNotice } from "@/components/leads/TimelineLoadNotice";
+import { UnsavedConsultationNote, useDiscardDraft } from "@/components/leads/UnsavedConsultationNote";
 import {
   SELECTABLE_CONSULTATION_METHODS,
   getConsultationMethodMeta,
@@ -45,6 +47,7 @@ import {
   findSaveBlocker,
   requestSaveNow,
   useConsultationDraftStore,
+  type ConsultationDraft,
   type DraftFields,
   type ScheduleOption,
 } from "@/lib/stores/consultation-draft.store";
@@ -148,6 +151,47 @@ function CountdownBar({ saveAt }: { saveAt: number }) {
   );
 }
 
+/**
+ * Câu cảnh báo dặn xem dòng thời gian, nên phải nói khi dòng thời gian đang hiện CHƯA phải bản đọc sau lượt "chưa rõ".
+ */
+function TimelineFreshness({ leadId, since }: { leadId: number; since: number }) {
+  const { isFetched, isError, isPaused, isFetching, dataUpdatedAt, refetch } =
+    useLeadTimeline(leadId);
+  // `isFetched`: dữ liệu trang gửi kèm mang giờ mở trang chứ không phải giờ đọc, nên chưa tự đọc lần nào thì chưa tin.
+  const isUpToDate = isFetched && !isError && !isPaused && dataUpdatedAt >= since;
+
+  useEffect(() => {
+    if (!isUpToDate) void refetch({ cancelRefetch: false });
+  }, [isUpToDate, refetch]);
+
+  if (isUpToDate) return null;
+  return (
+    <TimelineReloadNotice
+      className="basis-full"
+      isReloading={isFetching}
+      onReload={() => void refetch()}
+    >
+      Chưa cập nhật được dòng thời gian
+    </TimelineReloadNotice>
+  );
+}
+
+/** Xem dòng thời gian thấy đã lưu rồi thì đây là lối ra duy nhất: ô từng "chưa rõ" chỉ hết khi lưu xong hoặc bị bỏ. */
+function DiscardButton({ draft }: { draft: ConsultationDraft }) {
+  const { label, pressProps } = useDiscardDraft(draft.key, draft.attemptId);
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      className="h-11 sm:h-7 px-2 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+      {...pressProps}
+    >
+      {label}
+    </Button>
+  );
+}
+
 // =============================================================================
 // V2.2 COMPONENT
 // =============================================================================
@@ -159,10 +203,11 @@ export function QuickConsultationSectionV2({
   const { data: lead } = useLead(leadId);
   const currentStatusId = lead?.consultation_status_id;
   const {
-    data: fsmStatuses = [],
+    data: loadedStatuses,
     isLoading: statusesLoading,
     error,
     isError,
+    refetch: refetchStatuses,
   } = useAllowedNextStatuses(currentStatusId, leadId);
   const userId = useSessionUser()?.id ?? null;
 
@@ -170,11 +215,15 @@ export function QuickConsultationSectionV2({
   // FSM engine only returns configured transitions and may omit it.
   // Inject current status from lead data if FSM didn't include it.
   const statuses = useMemo(() => {
+    const fsmStatuses = loadedStatuses ?? [];
     if (!lead?.consultation_status || !currentStatusId) return fsmStatuses;
     const hasCurrentInFsm = fsmStatuses.some((s) => s.id === currentStatusId);
     if (hasCurrentInFsm) return fsmStatuses;
     return [lead.consultation_status as ConsultationStatus, ...fsmStatuses];
-  }, [fsmStatuses, lead?.consultation_status, currentStatusId]);
+  }, [loadedStatuses, lead?.consultation_status, currentStatusId]);
+  // Đã có danh sách mà lượt tải lại hỏng thì giữ form: người dùng có thể đang ghi dở.
+  const cannotLoadStatuses = isError && loadedStatuses === undefined;
+  const isFormShown = !statusesLoading && !cannotLoadStatuses && statuses.length > 0;
 
   // --- Ô ghi dở của lead này (kho giữ, form chỉ đọc / ghi) ---
   const draftKey = userId === null ? null : consultationDraftKey(userId, leadId);
@@ -189,7 +238,8 @@ export function QuickConsultationSectionV2({
   const lossReasonCode = draft?.lossReasonCode ?? null;
   const phase = draft?.phase ?? "editing";
   const isSaving = phase === "saving";
-  const isUncertain = draft?.failure?.uncertain === true;
+  const uncertainSince = draft?.uncertainSince ?? null;
+  const isUncertain = uncertainSince !== null;
   const savingStatusId = isSaving ? draft?.outcome?.id : undefined;
   // Đang gửi thì thanh chờ và ô lý do ẩn đi, nút kết quả hiện vòng xoay.
   const pendingOutcome = isSaving ? null : (draft?.outcome ?? null);
@@ -212,19 +262,31 @@ export function QuickConsultationSectionV2({
   // Báo cho bộ lưu biết lead này đang mở. Trang được giữ ở dạng ẩn thì effect bị dọn, tức là hết mở.
   useEffect(() => openLead(leadId), [openLead, leadId]);
 
-  // --- Ctrl+Enter shortcut ---
+  // --- "Lưu ngay" / "Vẫn lưu lại" / Ctrl+Enter ---
+  const isSeparatePress = usePressGap();
+  const pressSave = useCallback(
+    (key: string): boolean => {
+      const isSeparate = isSeparatePress();
+      const current = useConsultationDraftStore.getState().drafts[key];
+      if (!current?.outcome || current.phase === "saving") return false;
+      // Gửi lại lượt chưa rõ phải là chủ ý sau khi đã thấy cảnh báo. Không tính: cú thứ hai của một lần bấm đúp vào "Lưu ngay" mà
+      // máy chủ lỗi ngay ở giữa, và Ctrl+Enter lúc form đang bị thay bằng màn chờ / màn lỗi nên cảnh báo không hiện.
+      if (current.uncertainSince !== null && !(isSeparate && isFormShown)) return false;
+      saveDraftNow(key);
+      return true;
+    },
+    [isFormShown, isSeparatePress]
+  );
+
   useEffect(() => {
     if (draftKey === null) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || e.key !== "Enter") return;
-      const current = useConsultationDraftStore.getState().drafts[draftKey];
-      if (!current?.outcome || current.phase === "saving") return;
-      e.preventDefault();
-      saveDraftNow(draftKey);
+      if (!(e.ctrlKey || e.metaKey) || e.key !== "Enter" || e.repeat) return;
+      if (pressSave(draftKey)) e.preventDefault();
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [draftKey]);
+  }, [draftKey, pressSave]);
 
   // ==========================================================================
   // ACTIONS
@@ -400,12 +462,21 @@ export function QuickConsultationSectionV2({
   }
 
   // Hai màn này thay chỗ cả ô ghi chú: chữ đang ghi dở phải còn lấy ra được.
-  if (isError) {
+  if (cannotLoadStatuses) {
     return (
       <div className="space-y-3">
         <div className="rounded-lg bg-error-50 p-4 text-sm text-error-600">
           <p className="font-medium">Không thể tải trạng thái</p>
           <p className="mt-1 text-xs">{error?.message || "Lỗi không xác định"}</p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="mt-3 h-11 sm:h-8"
+            onClick={() => void refetchStatuses()}
+          >
+            Thử lại
+          </Button>
         </div>
         <UnsavedConsultationNote leadId={leadId} />
       </div>
@@ -768,7 +839,7 @@ export function QuickConsultationSectionV2({
               )}
             >
               <div className={cn("flex min-w-0 items-center gap-2", isUncertain && "basis-full")}>
-                {phase === "failed" ? (
+                {phase === "failed" || isUncertain ? (
                   <AlertTriangle className="h-4 w-4 flex-shrink-0 text-error-600" />
                 ) : (
                   <CheckCircle2 className="h-4 w-4 flex-shrink-0 text-primary" />
@@ -778,13 +849,26 @@ export function QuickConsultationSectionV2({
                     ? "Chưa rõ đã lưu hay chưa, hãy xem dòng thời gian trước khi lưu lại"
                     : phase === "failed"
                       ? "Chưa lưu được"
-                      : "Sẽ lưu"}
+                      : phase === "counting"
+                        ? "Sẽ lưu"
+                        : "Chưa lưu"}
                   :{" "}
                   <strong>{pendingOutcome.name}</strong>
                 </span>
               </div>
 
-              <div className="flex flex-shrink-0 items-center gap-2">
+              {uncertainSince !== null && (
+                <TimelineFreshness leadId={leadId} since={uncertainSince} />
+              )}
+
+              <div
+                className={cn(
+                  "flex items-center gap-2",
+                  // Ba nút không đủ chỗ trên một hàng ở màn hình hẹp.
+                  isUncertain ? "flex-wrap justify-end" : "flex-shrink-0"
+                )}
+              >
+                {isUncertain && <DiscardButton draft={draft} />}
                 <Button
                   type="button"
                   variant="ghost"
@@ -799,7 +883,7 @@ export function QuickConsultationSectionV2({
                   variant="default"
                   size="sm"
                   className="h-11 sm:h-7 px-3 text-xs"
-                  onClick={() => saveDraftNow(draft.key)}
+                  onClick={() => pressSave(draft.key)}
                   title="Ctrl+Enter để lưu nhanh"
                 >
                   {isUncertain ? "Vẫn lưu lại" : "Lưu ngay"}
@@ -807,7 +891,7 @@ export function QuickConsultationSectionV2({
                     {typeof navigator !== "undefined" && /Mac/i.test(navigator.userAgent) ? "⌘↵" : "Ctrl+↵"}
                   </kbd>
                 </Button>
-                {phase !== "failed" && (
+                {phase === "counting" && (
                   <span className="w-4 text-center text-xs font-medium text-primary">
                     {secondsLeft}s
                   </span>

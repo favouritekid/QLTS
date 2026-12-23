@@ -6,11 +6,12 @@
  */
 "use client";
 
-import { useEffect, useState, type MouseEvent } from "react";
+import { useEffect, useState, type KeyboardEvent } from "react";
 import { Copy, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
+import { usePressGap } from "@/hooks/usePressGap";
 import { useSessionUser } from "@/hooks/useSessionUser";
 import { copyToClipboard } from "@/lib/clipboard";
 import {
@@ -27,12 +28,22 @@ export async function copyConsultationNotes(notes: string): Promise<void> {
   else toast.error("Không sao chép được, hãy bôi đen rồi chép tay");
 }
 
+/**
+ * Vì sao ô này chưa lưu được, bằng lời. Ô từng "chưa rõ" mà lần gửi lại bị từ chối thì phải nói cả hai: chỉ in lý do từ chối là để
+ * người dùng tưởng chắc chắn chưa có gì trên máy chủ.
+ */
+export function describeDraftFailure({ failure, uncertainSince }: ConsultationDraft): string | null {
+  if (!failure) return null;
+  if (failure.uncertain || uncertainSince === null) return failure.reason;
+  return `Lần gửi lại không thành: ${failure.reason}\nLần gửi trước vẫn chưa rõ, xem dòng thời gian của lead trước khi lưu lại.`;
+}
+
 /** Quá hạn này mà không bấm lần hai thì hỏi lại từ đầu, để một cú chạm nhầm về sau không thành lời xác nhận. */
 const DISCARD_CONFIRM_MS = 5000;
 
 /**
- * Nút "Bỏ nội dung" hai bước, dùng chung cho khối dưới đây và thông báo lưu hỏng. Chỉ nhớ SỐ BẢN của ô lúc bấm lần đầu, không
- * giữ ghi chú: ô đổi (hoặc sang lượt khác) thì lời xác nhận hết hiệu lực, kho cũng từ chối bỏ bản khác.
+ * Nút "Bỏ nội dung" hai bước, dùng chung cho khối dưới đây, form và thông báo lưu hỏng. Chỉ nhớ SỐ BẢN của ô lúc bấm lần đầu,
+ * không giữ ghi chú: ô đổi (hoặc sang lượt khác) thì lời xác nhận hết hiệu lực, kho cũng từ chối bỏ bản khác.
  */
 export function useDiscardDraft(key: string, attemptId: number) {
   const revision = useConsultationDraftStore((s) => {
@@ -42,6 +53,7 @@ export function useDiscardDraft(key: string, attemptId: number) {
   const discard = useConsultationDraftStore((s) => s.discard);
   const [askedRevision, setAskedRevision] = useState<number | null>(null);
   const isAsking = askedRevision !== null && askedRevision === revision;
+  const isSeparatePress = usePressGap();
 
   useEffect(() => {
     if (askedRevision === null) return;
@@ -49,14 +61,17 @@ export function useDiscardDraft(key: string, attemptId: number) {
     return () => clearTimeout(timer);
   }, [askedRevision]);
 
-  const press = (event: MouseEvent) => {
-    // Bấm đúp là MỘT thao tác, không phải một lần bấm và một lần xác nhận.
-    if (event.detail > 1 || revision === null) return;
+  const onClick = () => {
+    if (!isSeparatePress() || revision === null) return;
     if (isAsking) discard(key, revision);
     else setAskedRevision(revision);
   };
+  // Giữ phím Enter thì trình duyệt sinh một cú click cho mỗi nhịp lặp, và nhịp lặp đầu có thể tới sau cả giây.
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.repeat) event.preventDefault();
+  };
 
-  return { label: isAsking ? "Bấm lần nữa để bỏ" : "Bỏ nội dung", press };
+  return { label: isAsking ? "Bấm lần nữa để bỏ" : "Bỏ nội dung", pressProps: { onClick, onKeyDown } };
 }
 
 interface UnsavedConsultationNoteProps {
@@ -75,10 +90,12 @@ export function UnsavedConsultationNote({ leadId, className }: UnsavedConsultati
 }
 
 function UnsavedNote({ draft, className }: { draft: ConsultationDraft; className?: string }) {
-  const { label: discardLabel, press: pressDiscard } = useDiscardDraft(draft.key, draft.attemptId);
+  const { label: discardLabel, pressProps } = useDiscardDraft(draft.key, draft.attemptId);
   const isSaving = draft.phase === "saving";
   const hasNotes = draft.notes.trim().length > 0;
-  const title = draft.failure?.uncertain ? "Ghi chú chưa rõ đã lưu hay chưa" : "Ghi chú chưa lưu";
+  const title =
+    draft.uncertainSince !== null ? "Ghi chú chưa rõ đã lưu hay chưa" : "Ghi chú chưa lưu";
+  const reason = describeDraftFailure(draft);
 
   return (
     <section
@@ -92,7 +109,7 @@ function UnsavedNote({ draft, className }: { draft: ConsultationDraft; className
         {title}
         {draft.leadName ? ` cho ${draft.leadName}` : ""}
       </p>
-      {draft.failure && <p className="whitespace-pre-line text-xs">{draft.failure.reason}</p>}
+      {reason && <p className="whitespace-pre-line text-xs">{reason}</p>}
       <p className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words">
         {hasNotes ? draft.notes : "Chưa có chữ nào trong ghi chú."}
       </p>
@@ -116,7 +133,7 @@ function UnsavedNote({ draft, className }: { draft: ConsultationDraft; className
           size="sm"
           className="h-11 sm:h-8"
           disabled={isSaving}
-          onClick={pressDiscard}
+          {...pressProps}
         >
           <Trash2 className="mr-1.5 h-3.5 w-3.5" />
           {isSaving ? "Đang lưu…" : discardLabel}

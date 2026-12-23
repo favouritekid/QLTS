@@ -6,7 +6,8 @@ import type { Consultation } from "@/types/lead.types";
 
 const updateMutate = vi.fn();
 const rejected = { id: "sts_tu_choi", name: "Từ chối", outcome_type: "negative", is_final: true };
-const statuses = { data: [rejected] };
+const stopped = { id: "sts_ngung", name: "Ngừng tư vấn", outcome_type: "negative", is_final: true };
+const statuses = { data: [rejected, stopped] };
 
 vi.mock("@/hooks/useLeads", () => ({
   useLead: () => ({ data: undefined }),
@@ -22,7 +23,13 @@ vi.mock("@/hooks/useWorkflowContext", () => ({
   useWorkflowContext: () => ({ data: undefined }),
   getAllowedStatusIds: () => new Set<string>(),
 }));
-vi.mock("@/components/common/selectors", () => ({ SmartConsultationStatusSelector: () => null }));
+vi.mock("@/components/common/selectors", () => ({
+  SmartConsultationStatusSelector: ({ onChange }: { onChange: (id: string) => void }) => (
+    <button type="button" onClick={() => onChange(stopped.id)}>
+      đổi trạng thái
+    </button>
+  ),
+}));
 vi.mock("@/components/common/form", () => ({ DateTimePicker: () => null }));
 
 const openEditForm = async (code: string, note: string | null) => {
@@ -81,6 +88,15 @@ describe('Form sửa lượt tư vấn — chữ của lý do "Khác"', () => {
     await openEditForm("OTHER", null);
     save();
     expect(await sent()).toMatchObject({ loss_reason_code: "OTHER", loss_reason_note: "" });
+  });
+
+  it('đổi trạng thái rồi chọn lại "Khác" mà để trống: lý do như cũ nhưng là của trạng thái mới, phải ghi rõ', async () => {
+    await openEditForm("OTHER", null);
+    fireEvent.click(screen.getByRole("button", { name: "đổi trạng thái" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Khác/ }));
+    save();
+    expect(await screen.findByText("Vui lòng ghi rõ lý do khác")).toBeInTheDocument();
+    expect(updateMutate).not.toHaveBeenCalled();
   });
 
   it("quay về lý do cũ thì giữ nguyên chữ đã lưu", async () => {

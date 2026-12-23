@@ -49,6 +49,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { ConsultationDialog } from "./ConsultationDialog";
+import { TimelineLoadNotice, getTimelineLoadState } from "./TimelineLoadNotice";
 import { getConsultationMethodMeta } from "@/lib/constants/consultation-methods";
 import type { Consultation, TimelineItem as TimelineItemBase } from "@/types/lead.types";
 import { getLossReasonLabelMap } from "@/lib/loss-reasons";
@@ -168,7 +169,8 @@ const getOutcomeSpine = (outcomeType?: string | null) => {
 };
 
 export function LeadTimelineTab({ leadId, maxItems, compact, limit }: LeadTimelineTabProps) {
-  const { data: timeline, isLoading } = useLeadTimeline(leadId);
+  const { data: timeline, isError, fetchStatus, isFetching, refetch } = useLeadTimeline(leadId);
+  const loadState = getTimelineLoadState({ data: timeline, isError, fetchStatus });
   const effectiveLimit = limit ?? maxItems;
   const deleteMutation = useDeleteConsultation();
   const updateMutation = useUpdateConsultation();
@@ -199,7 +201,19 @@ export function LeadTimelineTab({ leadId, maxItems, compact, limit }: LeadTimeli
     [timeline]
   );
 
-  if (isLoading || !timeline) {
+  const loadNotice = (
+    <TimelineLoadNotice
+      state={loadState}
+      isReloading={isFetching}
+      onReload={() => void refetch()}
+      className="mb-2"
+    />
+  );
+
+  // Khung chờ chỉ khi còn đang tải thật: hỏng hoặc tạm dừng mà cứ quay là để người dùng đợi thứ không tới.
+  if (loadState === "unavailable") return loadNotice;
+
+  if (!timeline) {
     return (
       <div className="space-y-4">
         {[...Array(3)].map((_, i) => (
@@ -211,11 +225,14 @@ export function LeadTimelineTab({ leadId, maxItems, compact, limit }: LeadTimeli
 
   if (timeline.length === 0) {
     return (
-      <div className="text-center py-12 text-muted-foreground bg-muted/50 rounded-lg border border-dashed">
-        <MessageSquare className="h-10 w-10 mx-auto mb-3 opacity-20" />
-        <p className="font-medium">Chưa có hoạt động nào</p>
-        <p className="text-xs mt-1">Lịch sử tương tác sẽ xuất hiện tại đây</p>
-      </div>
+      <>
+        {loadNotice}
+        <div className="text-center py-12 text-muted-foreground bg-muted/50 rounded-lg border border-dashed">
+          <MessageSquare className="h-10 w-10 mx-auto mb-3 opacity-20" />
+          <p className="font-medium">Chưa có hoạt động nào</p>
+          <p className="text-xs mt-1">Lịch sử tương tác sẽ xuất hiện tại đây</p>
+        </div>
+      </>
     );
   }
 
@@ -225,6 +242,7 @@ export function LeadTimelineTab({ leadId, maxItems, compact, limit }: LeadTimeli
 
     return (
       <div className="space-y-2">
+        {loadNotice}
         {compactItems.map((event, index) => {
           const eventType = event.type || "lead_created";
           const eventData = event.data || {};
@@ -470,6 +488,7 @@ export function LeadTimelineTab({ leadId, maxItems, compact, limit }: LeadTimeli
 
   return (
     <>
+      {loadNotice}
       <div className="animate-in fade-in duration-300">
         {visibleTimeline.map((event, index) => {
           const eventType = event.type || "lead_created";

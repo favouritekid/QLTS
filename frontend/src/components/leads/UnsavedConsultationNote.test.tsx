@@ -96,6 +96,12 @@ async function moManLoi(Man: () => React.ReactElement, tieuDe: string) {
 
 const khoi = () => screen.queryByRole("region", { name: "Ghi chú chưa lưu" });
 
+/** Hai lần bấm sát nhau là một thao tác: đẩy đồng hồ qua khoảng ấy mà không phải chờ thật. */
+const choHetNhipBam = () => {
+  const luc = Date.now() + 600;
+  vi.spyOn(Date, "now").mockReturnValue(luc);
+};
+
 beforeEach(() => {
   // jsdom không có; bảng chi tiết cuộn về đầu khi đổi lead.
   Element.prototype.scrollTo = () => undefined;
@@ -110,6 +116,37 @@ afterEach(() => {
 
 const scrollToGoc = Element.prototype.scrollTo;
 afterAll(() => void (Element.prototype.scrollTo = scrollToGoc));
+
+const LEAD_DA_TAI = {
+  id: 1,
+  full_name: "Học viên A",
+  phone: "0900000000",
+  consultation_status_id: "sts05",
+  consultation_status: HEN,
+  pipeline_stage_id: "stg02",
+  created_at: "2026-01-01T00:00:00Z",
+  updated_at: "2026-01-01T00:00:00Z",
+  admission_profiles: [],
+  consultations: [],
+};
+
+it("trang chi tiết: tải lại dòng thời gian hỏng thì thẻ Lịch sử cũng nói là dữ liệu cũ, không chỉ dòng thời gian", async () => {
+  const CAU = "Chưa cập nhật được dòng thời gian, đang hiện dữ liệu cũ";
+  mayChu.ma = 503;
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(leadsKeys.detail(1), LEAD_DA_TAI);
+  client.setQueryData(leadsKeys.timeline(1), []);
+  render(
+    <QueryClientProvider client={client}>
+      <LeadDetailClient leadId={1} />
+    </QueryClientProvider>
+  );
+  await act(async () => void (await client.refetchQueries({ queryKey: leadsKeys.timeline(1) })));
+  const truoc = (await screen.findAllByText(CAU)).length;
+  fireEvent.click(screen.getByRole("button", { name: /^Lịch sử/ }));
+
+  expect(screen.getAllByText(CAU)).toHaveLength(truoc + 1);
+});
 
 describe.each(MAN_LOI)("%s báo lỗi", (_ten, Man, tieuDe) => {
   it("hiện ghi chú chưa lưu của lead ấy; sao chép được; bỏ thì khối và ô đều mất", async () => {
@@ -130,6 +167,7 @@ describe.each(MAN_LOI)("%s báo lỗi", (_ten, Man, tieuDe) => {
       // Một cú chạm nhầm không được làm mất ghi chú.
       fireEvent.click(screen.getByRole("button", { name: "Bỏ nội dung" }));
       expect(khoi()).toHaveTextContent("dặn gọi lại sau lễ");
+      choHetNhipBam();
       fireEvent.click(screen.getByRole("button", { name: "Bấm lần nữa để bỏ" }));
       expect(khoi()).toBeNull();
       expect(kho().drafts).toEqual({});
@@ -151,6 +189,7 @@ describe.each(MAN_LOI)("%s báo lỗi", (_ten, Man, tieuDe) => {
     ghi(7, "chữ cũ");
     await moManLoi(Man, tieuDe);
     fireEvent.click(screen.getByRole("button", { name: "Bỏ nội dung" }));
+    choHetNhipBam();
     ghi(7, "chữ mới gõ thêm");
 
     fireEvent.click(screen.getByRole("button", { name: "Bỏ nội dung" }));
@@ -171,10 +210,12 @@ describe.each(MAN_LOI)("%s báo lỗi", (_ten, Man, tieuDe) => {
         userId: 7,
         now: 0,
       })!;
-      kho().failSave(daGianh.key, daGianh.attemptId, {
-        uncertain: true,
-        reason: "Xem dòng thời gian của lead trước khi lưu lại.",
-      });
+      kho().failSave(
+        daGianh.key,
+        daGianh.attemptId,
+        { uncertain: true, reason: "Xem dòng thời gian của lead trước khi lưu lại." },
+        0
+      );
     });
     await moManLoi(Man, tieuDe);
 
@@ -188,21 +229,15 @@ describe.each(MAN_LOI)("%s báo lỗi", (_ten, Man, tieuDe) => {
   it.each([
     ["mất kết nối", null, true],
     ["máy chủ lỗi", 500, true],
-    ["không còn được xem", 404, false],
+    ["phiên hết hạn", 401, true],
+    ["quá giờ", 408, true],
+    ["bị giới hạn lượt", 429, true],
+    ["không có quyền", 403, false],
+    ["không tìm thấy", 404, false],
+    ["đã bị xoá", 410, false],
   ] as const)("đang mở mà lượt làm mới nền hỏng (%s): form còn hiện = %s", async (_ten, ma, conForm) => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    client.setQueryData(leadsKeys.detail(1), {
-      id: 1,
-      full_name: "Học viên A",
-      phone: "0900000000",
-      consultation_status_id: "sts05",
-      consultation_status: HEN,
-      pipeline_stage_id: "stg02",
-      created_at: "2026-01-01T00:00:00Z",
-      updated_at: "2026-01-01T00:00:00Z",
-      admission_profiles: [],
-      consultations: [],
-    });
+    client.setQueryData(leadsKeys.detail(1), LEAD_DA_TAI);
     mayChu.ma = ma;
     render(
       <QueryClientProvider client={client}>

@@ -53,7 +53,13 @@ import {
 } from "@/components/ui/dropdown-menu";
 
 import { useClientNow } from "@/hooks/useClientNow";
-import { useLead, useLeadTimeline, useLeadInsights, useDeleteLead } from "@/hooks/useLeads";
+import {
+  isLeadInaccessible,
+  useLead,
+  useLeadTimeline,
+  useLeadInsights,
+  useDeleteLead,
+} from "@/hooks/useLeads";
 import { useAuth } from "@/hooks/useAuth";
 import { isManagerOrAbove } from "@/lib/utils/permissions";
 import { useWorkflowContext } from "@/hooks/useWorkflowContext";
@@ -62,6 +68,7 @@ import { AssignLeadDialog } from "@/components/leads/AssignLeadDialog";
 import { ReassignLeadDialog } from "@/components/leads/ReassignLeadDialog";
 import { ReopenLeadDialog } from "@/components/leads/ReopenLeadDialog";
 import { LeadTimelineTab } from "@/components/leads/LeadTimelineTab";
+import { getTimelineLoadState } from "@/components/leads/TimelineLoadNotice";
 import { QuickConsultationSectionV2 } from "@/components/leads/QuickConsultationSectionV2";
 import { UnsavedConsultationNote } from "@/components/leads/UnsavedConsultationNote";
 import { ActionBanner } from "@/components/leads/ActionBanner";
@@ -117,7 +124,12 @@ export function LeadDetailClient({ leadId, initialData, initialTimeline, initial
 
   // Fetch lead data with SSR prefetched initialData
   const { data: lead, isLoading, isError, error } = useLead(leadId, true, { initialData });
-  const { data: timeline } = useLeadTimeline(leadId, { initialData: initialTimeline });
+  const {
+    data: timeline,
+    isError: isTimelineError,
+    fetchStatus: timelineFetchStatus,
+    refetch: refetchTimeline,
+  } = useLeadTimeline(leadId, { initialData: initialTimeline });
   const { data: insights } = useLeadInsights(leadId, { initialData: initialInsights });
   const { data: workflowContext } = useWorkflowContext(leadId);
 
@@ -203,10 +215,8 @@ export function LeadDetailClient({ leadId, initialData, initialTimeline, initial
     );
   }
 
-  // Error state. Lượt làm mới nền hỏng vì mạng / máy chủ thì giữ màn đang mở (form có thể đang ghi dở); máy chủ từ chối (4xx) mới
-  // là không được xem nữa.
-  const isRefused = (error?.response?.status ?? 500) < 500;
-  if (!lead || (isError && isRefused)) {
+  // Error state. Lượt làm mới nền hỏng thì giữ màn đang mở (form có thể đang ghi dở), trừ khi lead không được xem nữa.
+  if (!lead || (isError && isLeadInaccessible(error))) {
     return (
       <div className="container mx-auto px-4 py-4 md:py-6">
         <Card className="border-error-200 bg-error-50">
@@ -438,6 +448,13 @@ export function LeadDetailClient({ leadId, initialData, initialTimeline, initial
             <LeadInfoTabs
               lead={lead}
               timeline={timeline}
+              timelineState={getTimelineLoadState({
+                data: timeline,
+                isError: isTimelineError,
+                fetchStatus: timelineFetchStatus,
+              })}
+              isTimelineReloading={timelineFetchStatus === "fetching"}
+              onReloadTimeline={() => void refetchTimeline()}
               onAssign={() => setAssignDialogOpen(true)}
               onCreateProfile={() => router.push(`/admissions/create?lead_id=${leadId}`)}
               onViewProfile={() =>

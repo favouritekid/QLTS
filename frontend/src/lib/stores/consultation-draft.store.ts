@@ -29,7 +29,10 @@ export type ConsultationDraftPhase = "editing" | "counting" | "saving" | "failed
 
 /** Vì sao lượt lưu hỏng. Nằm trong kho để form và thông báo nói CÙNG một điều. */
 export interface SaveFailure {
-  /** Không biết máy chủ đã ghi hay chưa ⇒ không được khẳng định "chưa lưu", và phải xem lại trước khi gửi lần nữa. */
+  /**
+   * Không biết máy chủ đã ghi hay chưa ⇒ không được khẳng định "chưa lưu", và phải xem lại trước khi gửi lần nữa. Chỉ nói về LẦN
+   * GỬI này; ô có từng "chưa rõ" hay không thì hỏi `uncertainSince`.
+   */
   uncertain: boolean;
   /** Câu cho người dùng đọc. */
   reason: string;
@@ -68,6 +71,12 @@ export interface ConsultationDraft extends DraftFields {
   saveAt: number | null;
   /** Chỉ có khi `failed`. */
   failure: SaveFailure | null;
+  /**
+   * Giờ (`Date.now()`) của lần gửi gần nhất mà không biết máy chủ đã ghi hay chưa; `null` là chưa từng. Bám theo Ô chứ không theo
+   * lượt: đổi kết quả, lý do, ghi chú hay hoàn tác đều không làm lượt có thể đã nằm trên máy chủ biến mất, nên chỉ hết khi ô bị
+   * xoá (lưu xong hoặc bỏ nội dung). Còn giờ này thì ô KHÔNG bao giờ tự đếm và tự gửi.
+   */
+  uncertainSince: number | null;
   /** Đổi mỗi khi ô đổi bất cứ gì — để lời xác nhận "bỏ" chỉ có hiệu lực với đúng nội dung người dùng đã thấy. */
   revision: number;
 }
@@ -124,13 +133,18 @@ function hasChoices(draft: ConsultationDraft): boolean {
   );
 }
 
-/** Đúng mặc định ⇒ không giữ ô. So ghi chú nguyên văn: bỏ ô khi mới gõ dấu cách là nuốt mất phím của người dùng. */
+/**
+ * Đúng mặc định ⇒ không giữ ô. So ghi chú nguyên văn: bỏ ô khi mới gõ dấu cách là nuốt mất phím của người dùng. Ô từng "chưa rõ" thì
+ * giữ cả khi trống: bỏ nó là quên rằng máy chủ có thể đã ghi.
+ */
 function isDefaultDraft(draft: ConsultationDraft): boolean {
-  return draft.notes === "" && !hasChoices(draft);
+  return draft.notes === "" && !hasChoices(draft) && draft.uncertainSince === null;
 }
 
 function canSend(draft: ConsultationDraft, trigger: SaveTrigger, now: number): boolean {
   if (trigger === "timer") {
+    // Có thể đã nằm trên máy chủ rồi ⇒ chỉ người dùng, sau khi đã được báo, mới được cho gửi lần nữa.
+    if (draft.uncertainSince !== null) return false;
     return draft.phase === "counting" && draft.saveAt !== null && draft.saveAt <= now;
   }
   return draft.phase !== "saving";
@@ -152,6 +166,8 @@ interface ConsultationDraftState {
   clearOutcome: (key: string) => void;
   /** "Huỷ" của thông báo: chỉ có tác dụng khi ô còn đang đếm ĐÚNG lượt ấy. */
   cancelCountdown: (key: string, attemptId: number) => void;
+  /** Bộ lưu không được gửi ô này nữa: thôi đếm, về "đang ghi", giữ nguyên mọi thứ đã chọn. */
+  stopCountdown: (key: string) => void;
   /**
    * Giành quyền gửi: kiểm và chuyển sang "đang lưu" trong CÙNG một lần `set`. Trả ô đã giành, hoặc `null` thì KHÔNG được gửi.
    */
@@ -160,7 +176,7 @@ interface ConsultationDraftState {
     request: { trigger: SaveTrigger; userId: number | null; now: number }
   ) => ConsultationDraft | null;
   finishSave: (key: string, attemptId: number) => void;
-  failSave: (key: string, attemptId: number, failure: SaveFailure) => void;
+  failSave: (key: string, attemptId: number, failure: SaveFailure, now: number) => void;
   /** Bỏ ĐÚNG nội dung mang số bản ấy: ô vừa đổi thì không bỏ (không bỏ được khi đang lưu). */
   discard: (key: string, revision: number) => void;
   /** Form của lead này đang hiện. Trả hàm huỷ đăng ký. */
@@ -194,6 +210,7 @@ function newDraft({ userId, leadId, leadName }: DraftTarget): ConsultationDraft 
     phase: "editing",
     saveAt: null,
     failure: null,
+    uncertainSince: null,
     revision: 0,
   };
 }
@@ -208,6 +225,14 @@ function put(drafts: Drafts, draft: ConsultationDraft): Drafts {
   return isDefaultDraft(draft)
     ? without(drafts, draft.key)
     : { ...drafts, [draft.key]: revised(draft) };
+}
+
+const NOT_COUNTING = { phase: "editing", saveAt: null } as const;
+
+/** Kết quả / lý do đã đủ để tự lưu: đếm từ đầu, trừ ô từng "chưa rõ" thì chờ người dùng bấm. */
+function countdownFrom(draft: ConsultationDraft, now: number) {
+  if (draft.uncertainSince !== null) return NOT_COUNTING;
+  return { phase: "counting", saveAt: now + CONSULTATION_COUNTDOWN_MS } as const;
 }
 
 /** Bỏ kết quả đã chọn ⇒ lượt mới, về "đang ghi". */
@@ -263,9 +288,7 @@ export const useConsultationDraftStore = create<ConsultationDraftState>()((set) 
       changeOrCreate(target, (draft) => ({
         ...withoutOutcome(draft),
         outcome,
-        ...(outcome.asksLossReason
-          ? {}
-          : { phase: "counting" as const, saveAt: now + CONSULTATION_COUNTDOWN_MS }),
+        ...(outcome.asksLossReason ? {} : countdownFrom(draft, now)),
       })),
 
     selectLossReason: (key, code, now) =>
@@ -276,8 +299,7 @@ export const useConsultationDraftStore = create<ConsultationDraftState>()((set) 
           ...draft,
           lossReasonCode: code,
           attemptId: nextAttemptId(),
-          phase: counts ? "counting" : "editing",
-          saveAt: counts ? now + CONSULTATION_COUNTDOWN_MS : null,
+          ...(counts ? countdownFrom(draft, now) : NOT_COUNTING),
           failure: null,
         };
       }),
@@ -287,6 +309,11 @@ export const useConsultationDraftStore = create<ConsultationDraftState>()((set) 
     cancelCountdown: (key, attemptId) =>
       change(key, (draft) =>
         draft.phase === "counting" && draft.attemptId === attemptId ? withoutOutcome(draft) : null
+      ),
+
+    stopCountdown: (key) =>
+      change(key, (draft) =>
+        draft.phase === "counting" ? { ...draft, ...NOT_COUNTING } : null
       ),
 
     claimForSave: (key, { trigger, userId, now }) => {
@@ -313,13 +340,14 @@ export const useConsultationDraftStore = create<ConsultationDraftState>()((set) 
         state.drafts[key]?.attemptId === attemptId ? { drafts: without(state.drafts, key) } : state
       ),
 
-    failSave: (key, attemptId, failure) =>
+    failSave: (key, attemptId, failure, now) =>
       set((state) => {
         const draft = state.drafts[key];
         if (draft?.attemptId !== attemptId || draft.phase !== "saving") return state;
-        return {
-          drafts: { ...state.drafts, [key]: revised({ ...draft, phase: "failed", failure }) },
-        };
+        // Lần này chắc chắn chưa lưu cũng không nói được gì về lần chưa rõ trước đó.
+        const uncertainSince = failure.uncertain ? now : draft.uncertainSince;
+        const failed = revised({ ...draft, phase: "failed", failure, uncertainSince });
+        return { drafts: { ...state.drafts, [key]: failed } };
       }),
 
     discard: (key, revision) =>

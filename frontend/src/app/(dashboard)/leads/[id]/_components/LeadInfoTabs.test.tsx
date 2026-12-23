@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 
 import { LeadInfoTabs } from "./LeadInfoTabs";
@@ -8,6 +8,42 @@ const lead = { id: 1, full_name: "Nguyễn Văn Thử", phone: "0900000000" } as
 const timeline = [
   { type: "consultation", timestamp: "2030-03-05T03:00:00Z", description: "Lượt tư vấn", data: { id: 9, method: "zalo" } },
 ] as unknown as TimelineItem[];
+
+describe("Thẻ Lịch sử nói thật về dữ liệu đang hiện", () => {
+  const CHUA_CO = "Chưa có lịch sử tư vấn";
+  const moThe = (them: Partial<React.ComponentProps<typeof LeadInfoTabs>>) => {
+    render(<LeadInfoTabs lead={lead} {...them} />);
+    fireEvent.click(screen.getByRole("button", { name: /Lịch sử/ }));
+  };
+
+  it("tải lại hỏng: vẫn hiện dữ liệu cũ, nói rõ là cũ, bấm được tải lại", () => {
+    const taiLai = vi.fn();
+    moThe({ timeline, timelineState: "outdated", onReloadTimeline: taiLai });
+    expect(
+      screen.getByText("Chưa cập nhật được dòng thời gian, đang hiện dữ liệu cũ")
+    ).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "Zalo" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Tải lại" }));
+    expect(taiLai).toHaveBeenCalledTimes(1);
+  });
+
+  it("chưa từng tải được: không nói là chưa có lịch sử", () => {
+    moThe({ timelineState: "unavailable" });
+    expect(screen.getByText("Chưa tải được dòng thời gian")).toBeInTheDocument();
+    expect(screen.queryByText(CHUA_CO)).toBeNull();
+  });
+
+  it("đang tải lần đầu: nói đang tải, chưa kết luận", () => {
+    moThe({});
+    expect(screen.getByText("Đang tải lịch sử tư vấn…")).toBeInTheDocument();
+    expect(screen.queryByText(CHUA_CO)).toBeNull();
+  });
+
+  it("tải xong mà rỗng thật: nói chưa có lịch sử", () => {
+    moThe({ timeline: [] });
+    expect(screen.getByText(CHUA_CO)).toBeInTheDocument();
+  });
+});
 
 describe("Thẻ Lịch sử của lead — phương thức Zalo", () => {
   it('biểu tượng của lượt Zalo mang tên "Zalo"', () => {

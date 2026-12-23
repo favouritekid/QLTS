@@ -32,6 +32,7 @@ vi.mock("@/lib/api/leads", async (importActual) => {
     leadsApi: {
       ...that.leadsApi,
       getLead: async (id: number) => leadGia(id),
+      getLeadTimeline: async () => [],
       addConsultation: (leadId: number, data: Record<string, unknown>) =>
         new Promise((giai, tuChoi) => {
           mayChu.lenh.push({
@@ -665,6 +666,7 @@ describe("kết quả của lệnh lưu", () => {
     const man = await luuHongSauKhiRoi(loiMayChu(409, "Lead đã chuyển cho cán bộ khác"));
     await man.sang(1);
     fireEvent.click(screen.getByRole("button", { name: "Bỏ nội dung" }));
+    await troi(600);
     const nutBoCu = screen.getByRole("button", { name: "Bấm lần nữa để bỏ" });
     await act(async () => {
       chon("Đồng ý tư vấn");
@@ -678,6 +680,7 @@ describe("kết quả của lệnh lưu", () => {
     const man = await luuHongSauKhiRoi(loiBiTuChoi());
     await man.sang(1);
     fireEvent.click(screen.getByRole("button", { name: "Bỏ nội dung" }));
+    await troi(600);
     ghi("nội dung quan trọng, vừa gõ thêm");
     fireEvent.click(screen.getByRole("button", { name: "Bỏ nội dung" }));
 
@@ -685,15 +688,46 @@ describe("kết quả của lệnh lưu", () => {
     expect(nut("Bấm lần nữa để bỏ")).toBeInTheDocument();
   });
 
-  it("lời xác nhận bỏ tự hết hiệu lực; bấm đúp không phải là hai lần bấm", async () => {
+  it("lời xác nhận bỏ tự hết hiệu lực", async () => {
     await luuHongSauKhiRoi(loiBiTuChoi());
-    fireEvent.click(screen.getByRole("button", { name: "Bỏ nội dung" }), { detail: 1 });
-    fireEvent.click(screen.getByRole("button", { name: "Bấm lần nữa để bỏ" }), { detail: 2 });
-    expect(o(1)).toBeDefined();
-
+    fireEvent.click(screen.getByRole("button", { name: "Bỏ nội dung" }));
     await troi(6000);
     fireEvent.click(screen.getByRole("button", { name: "Bỏ nội dung" }));
     expect(o(1)).toBeDefined();
+  });
+
+  // Mỗi cú chạm trên máy cảm ứng có thể mang `detail` là 1, nên không phân biệt được bằng `detail`.
+  it("chạm đúp hay chạm dồn «Bỏ nội dung» bao lâu cũng không bỏ; ngừng tay rồi bấm mới bỏ", async () => {
+    await luuHongSauKhiRoi(loiBiTuChoi());
+    fireEvent.click(screen.getByRole("button", { name: "Bỏ nội dung" }), { detail: 1 });
+    for (let lan = 0; lan < 8; lan += 1) {
+      await troi(300);
+      fireEvent.click(screen.getByRole("button", { name: "Bấm lần nữa để bỏ" }), { detail: 1 });
+    }
+    expect(o(1)?.notes).toBe("nội dung quan trọng");
+
+    await troi(600);
+    fireEvent.click(screen.getByRole("button", { name: "Bấm lần nữa để bỏ" }), { detail: 1 });
+    expect(o(1)).toBeUndefined();
+  });
+
+  it("giữ phím Enter trên «Bỏ nội dung»: nhịp lặp bị nuốt, kể cả nhịp đầu tới sau cả giây", async () => {
+    await luuHongSauKhiRoi(loiBiTuChoi());
+    // Trình duyệt sinh cú click từ phím Enter, trừ khi phím bị chặn.
+    const phimEnter = (repeat: boolean) => {
+      const nutBo = screen.getByRole("button", { name: /^(Bỏ nội dung|Bấm lần nữa để bỏ)$/ });
+      if (fireEvent.keyDown(nutBo, { key: "Enter", repeat })) fireEvent.click(nutBo, { detail: 0 });
+    };
+    phimEnter(false);
+    expect(nut("Bấm lần nữa để bỏ")).toBeInTheDocument();
+    for (let nhip = 0; nhip < 3; nhip += 1) {
+      await troi(1000);
+      phimEnter(true);
+    }
+    expect(o(1)?.notes).toBe("nội dung quan trọng");
+
+    phimEnter(false);
+    expect(o(1)).toBeUndefined();
   });
 
   it("thoát phiên khi còn câu báo hỏng: câu báo có tên lead cũng đóng theo", async () => {
@@ -743,6 +777,16 @@ describe("kết quả của lệnh lưu", () => {
     expect(o(1)?.failure?.uncertain).toBe(chuaRo);
     expect(screen.queryAllByText(/Chưa lưu được/).length > 0).toBe(!chuaRo);
     expect(screen.queryAllByText(/Chưa rõ đã lưu/).length > 0).toBe(chuaRo);
+  });
+
+  it("trình duyệt báo mất mạng suốt mà máy chủ vẫn trả lời 500: lệnh đã tới nơi, nên là chưa rõ", async () => {
+    vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    const man = await luuHongSauKhiRoi(loiMayChu(500, "Lỗi hệ thống"));
+    await man.sang(1);
+
+    expect(o(1)?.failure?.uncertain).toBe(true);
+    expect(screen.queryByText(/Chưa lưu được/)).toBeNull();
+    expect(screen.queryByText(/Trình duyệt đang mất mạng/)).toBeNull();
   });
 
   it("trình duyệt đang báo mất mạng: gửi và báo ngay, không treo lệnh để tự gửi về sau", async () => {
@@ -862,6 +906,23 @@ describe("câu báo hỏng sống theo ô trong kho", () => {
     await troi(1000);
 
     expect(screen.queryByText(/Học viên A/)).toBeNull();
+  });
+
+  it.each<[string, () => void]>([
+    ["đã thoát phiên", () => clearClientAuthState()],
+    ["đã sang người khác mà kho chưa dọn", () => useAuthStore.setState({ user: nguoi(8) })],
+  ])("lệnh thành công về sau khi %s: không câu nào in tên lead", async (_ten, doi) => {
+    await guiRoiSangLeadKhac();
+    act(doi);
+    mayChu.lenh[0].xong({
+      status_updated: false,
+      terminal_guard_reason: "Lead đã ngừng tư vấn, chỉ ghi nhật ký",
+    });
+    await troi(1000);
+
+    expect(screen.queryByText(/Học viên A/)).toBeNull();
+    expect(screen.queryByText(/Ghi nhận tư vấn thành công/)).toBeNull();
+    expect(o(1)).toBeUndefined();
   });
 
   it("đổi người khi kho chưa dọn: câu của người trước đóng; người ấy trở lại thì thấy lại", async () => {
@@ -1050,6 +1111,10 @@ describe("chỉ của người đang đăng nhập", () => {
     await troi(50);
 
     expect(mayChu.lenh).toHaveLength(0);
+    // Không gửi được nữa thì không hứa: ô về "đang ghi", kết quả đã chọn còn nguyên.
+    expect(o(1)).toMatchObject({ phase: "editing", saveAt: null, outcome: { id: "sts05" } });
+    expect(screen.queryByText(/^Sẽ lưu/)).toBeNull();
+    expect(screen.getByText(/^Chưa lưu:$/)).toBeInTheDocument();
     expect(o(1)?.notes).toBe("của người 7");
     expect(
       screen.getByText("Chưa lưu: trình duyệt này đã đăng nhập tài khoản khác")

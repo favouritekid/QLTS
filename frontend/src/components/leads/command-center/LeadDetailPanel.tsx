@@ -28,7 +28,7 @@ import {
 import { cn, sanitizeColorCode } from "@/lib/utils";
 import { useIsMobile } from "@/hooks/useMediaQuery";
 import { DynamicColorBadge } from "@/components/ui/dynamic-color-badge";
-import { useLead } from "@/hooks/useLeads";
+import { isLeadInaccessible, useLead } from "@/hooks/useLeads";
 import { LeadTimelineTab } from "@/components/leads/LeadTimelineTab";
 import { QuickConsultationSectionV2 } from "@/components/leads/QuickConsultationSectionV2";
 import { UnsavedConsultationNote } from "@/components/leads/UnsavedConsultationNote";
@@ -148,10 +148,9 @@ export function LeadDetailPanel({ leadId, onEdit, onDelete, onAssign }: LeadDeta
 
   // Error state — fetch lỗi (network/403/404). Tránh kẹt skeleton vĩnh viễn:
   // báo rõ + cho thử lại (mẫu như trang /leads/[id]).
-  // Lượt làm mới nền hỏng vì mạng / máy chủ thì giữ màn đang mở: lượt lưu "chưa rõ" tự làm mới lead đúng lúc mạng đang chập
-  // chờn, thay cả màn là lấy mất form đang ghi dở. Máy chủ từ chối (4xx) mới là không được xem nữa.
-  const isRefused = (error?.response?.status ?? 500) < 500;
-  if (isError && (!lead || isRefused)) {
+  // Lượt làm mới nền hỏng thì giữ màn đang mở, trừ khi lead không được xem nữa: lượt lưu "chưa rõ" tự làm mới lead đúng lúc mạng
+  // đang chập chờn, thay cả màn là lấy mất form đang ghi dở.
+  if (isError && (!lead || isLeadInaccessible(error))) {
     return (
       <div className="flex h-full items-center justify-center p-4">
         <div className="max-w-xs space-y-3 text-center">

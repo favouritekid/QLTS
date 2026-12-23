@@ -255,6 +255,14 @@ export function useLead(
 }
 
 /**
+ * Máy chủ nói lead này không được xem nữa (không có quyền, không còn). Chỉ những mã này mới đáng thay cả màn đang mở — form có thể
+ * đang ghi dở; hết phiên, quá giờ, bị giới hạn lượt hay máy chủ lỗi đều không nói gì về lead.
+ */
+export function isLeadInaccessible(error: AxiosError<ApiErrorResponse> | null): boolean {
+  return [403, 404, 410].includes(error?.response?.status ?? 0);
+}
+
+/**
  * Get lead reassign quota for current user
  */
 import { type ReassignQuota } from "@/lib/api/leads";
@@ -837,6 +845,11 @@ export interface UseAddConsultationOptions {
    */
   silentError?: boolean;
   /**
+   * Hỏi lúc lệnh THÀNH CÔNG, với đúng đối tượng đã đưa cho `mutate`: `false` ⇒ không in câu nào, vì người gửi không còn là người
+   * đang nhìn màn hình mà các câu ấy có tên lead.
+   */
+  canAnnounceSuccess?: (variables: AddConsultationVariables) => boolean;
+  /**
    * Mặc định của React Query là treo lệnh khi trình duyệt báo mất mạng rồi tự gửi lúc có mạng lại. `true` ⇒ gửi ngay và hỏng
    * ngay: người dùng được báo, và không có lệnh nào nằm chờ để rồi đi bằng phiên khác.
    */
@@ -887,7 +900,10 @@ export function describeAddConsultationError(thrown: unknown): SaveFailure {
   };
 }
 
-export function addConsultationErrorTitle(leadName: string, { uncertain }: SaveFailure): string {
+export function addConsultationErrorTitle(
+  leadName: string,
+  { uncertain }: Pick<SaveFailure, "uncertain">
+): string {
   return uncertain
     ? `Chưa rõ đã lưu tư vấn cho ${leadName} hay chưa`
     : `Chưa lưu được tư vấn cho ${leadName}`;
@@ -924,23 +940,29 @@ export function useAddConsultation(options?: UseAddConsultationOptions) {
       try {
         return await leadsApi.addConsultation(leadId, data);
       } catch (error) {
-        // Vẫn thử gửi khi trình duyệt báo mất mạng (có máy báo sai). Mạng về giữa chừng thì không còn chắc là chưa gửi.
-        if (offlineAtSend && isBrowserOffline() && error instanceof Error) {
+        // Vẫn thử gửi khi trình duyệt báo mất mạng (có máy báo sai). Mạng về giữa chừng thì không còn chắc là chưa gửi; máy chủ
+        // đã trả lời thì lệnh đã tới nơi, dù trình duyệt nói gì.
+        const isAnswered = Boolean((error as AxiosError | undefined)?.response);
+        if (offlineAtSend && isBrowserOffline() && !isAnswered && error instanceof Error) {
           neverLeftBrowser.add(error);
         }
         throw error;
       }
     },
 
-    onSuccess: async (result, { leadId, leadName }) => {
-      toast.success(
-        leadName
-          ? `Ghi nhận tư vấn thành công cho ${leadName}!`
-          : "Ghi nhận tư vấn thành công!"
-      );
+    onSuccess: async (result, variables) => {
+      const { leadId, leadName } = variables;
+      const canAnnounce = options?.canAnnounceSuccess?.(variables) ?? true;
+      if (canAnnounce) {
+        toast.success(
+          leadName
+            ? `Ghi nhận tư vấn thành công cho ${leadName}!`
+            : "Ghi nhận tư vấn thành công!"
+        );
+      }
 
       // ✅ PR4: Warn when soft-terminal guard blocked status update
-      if (!result.status_updated && result.terminal_guard_reason) {
+      if (canAnnounce && !result.status_updated && result.terminal_guard_reason) {
         toast.warning(
           leadName
             ? `${leadName}: ${result.terminal_guard_reason}`
@@ -960,7 +982,9 @@ export function useAddConsultation(options?: UseAddConsultationOptions) {
     onError: (error, { leadId, leadName }) => {
       const failure = describeAddConsultationError(error);
       if (failure.uncertain) {
-        // Người dùng được dặn xem dòng thời gian: nó phải là bản mới, không phải bản tải từ trước lượt gửi.
+        // Người dùng được dặn xem dòng thời gian: nó phải là bản mới, không phải bản tải từ trước lượt gửi. Lượt đọc phát ra từ
+        // trước mà chưa về thì bỏ, nếu không nó về sau và trông như bản mới.
+        void queryClient.cancelQueries({ queryKey: leadsKeys.timeline(leadId) });
         void invalidateLeadQueries(queryClient, leadId, { timeline: true });
       }
       if (options?.silentError) return;

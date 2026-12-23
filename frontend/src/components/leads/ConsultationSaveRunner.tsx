@@ -9,7 +9,7 @@
 "use client";
 
 import { useEffect } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { addDays, addHours, addMinutes, set } from "date-fns";
 import { toast } from "sonner";
 
@@ -18,7 +18,11 @@ import {
   showFailureToast,
   syncFailureToasts,
 } from "@/components/leads/consultation-toasts";
-import { describeAddConsultationError, useAddConsultation } from "@/hooks/useLeads";
+import {
+  describeAddConsultationError,
+  useAddConsultation,
+  type AddConsultationVariables,
+} from "@/hooks/useLeads";
 import { useSessionUser } from "@/hooks/useSessionUser";
 import { isApiLoggedOut, readLoginEpochState } from "@/lib/api/session-flags";
 import { AUTH_ME_QUERY_KEY, pickSessionUser } from "@/lib/auth/session-user";
@@ -98,6 +102,28 @@ function showOtherLoginToast(): void {
   });
 }
 
+/** Hỏi "ai đang đăng nhập" đúng lúc cần, không dùng giá trị của lần vẽ trước. */
+function readSessionUserId(queryClient: QueryClient): number | null {
+  const user = pickSessionUser(
+    queryClient.getQueryData<User>(AUTH_ME_QUERY_KEY),
+    useAuthStore.getState().user,
+    !isSessionSwitchPending()
+  );
+  return user?.id ?? null;
+}
+
+/**
+ * Lúc lệnh có kết quả, người đang nhìn màn hình có còn là người đã gửi không. Đã thoát phiên thì ô không còn; đã sang người khác thì
+ * mã người lệch — cả hai đều không được in câu có tên lead.
+ */
+function isSenderStillHere(queryClient: QueryClient, { key, attemptId, userId }: ConsultationDraft) {
+  const current = useConsultationDraftStore.getState().drafts[key];
+  return current?.attemptId === attemptId && userId === readSessionUserId(queryClient);
+}
+
+/** Ô của từng lệnh đang bay, theo chính đối tượng đã đưa cho lệnh. */
+const sentDrafts = new WeakMap<AddConsultationVariables, ConsultationDraft>();
+
 // ---------------------------------------------------------------------------
 // Bộ lưu
 // ---------------------------------------------------------------------------
@@ -111,6 +137,10 @@ export function ConsultationSaveRunner() {
   const { mutateAsync } = useAddConsultation({
     silentError: true,
     failFastOffline: true,
+    canAnnounceSuccess: (variables) => {
+      const draft = sentDrafts.get(variables);
+      return !isApiLoggedOut() && draft !== undefined && isSenderStillHere(queryClient, draft);
+    },
   });
   const hasUnsaved = useConsultationDraftStore((s) =>
     Object.values(s.drafts).some((d) => d.userId === userId && hasUnsavedContent(d))
@@ -122,30 +152,21 @@ export function ConsultationSaveRunner() {
 
     const { getState, subscribe } = useConsultationDraftStore;
 
-    /** Hỏi "ai đang đăng nhập" đúng lúc cần, không dùng giá trị của lần vẽ trước. */
-    const readSessionUserId = () =>
-      pickSessionUser(
-        queryClient.getQueryData<User>(AUTH_ME_QUERY_KEY),
-        useAuthStore.getState().user,
-        !isSessionSwitchPending()
-      )?.id ?? null;
-
     const deliver = async (draft: ConsultationDraft) => {
       const { key, attemptId, leadId, leadName, outcome } = draft;
       if (!outcome) return;
       try {
-        await mutateAsync({
+        const variables: AddConsultationVariables = {
           leadId,
           leadName: leadName ?? undefined,
           data: buildPayload(draft, outcome, new Date()),
-        });
+        };
+        sentDrafts.set(variables, draft);
+        await mutateAsync(variables);
       } catch (error) {
-        getState().failSave(key, attemptId, describeAddConsultationError(error));
-        // Báo ngay cả khi khung đã gỡ. Ô không còn (đã thoát phiên) hoặc đã sang người khác thì không để lại tên lead.
-        const failed = getState().drafts[key];
-        if (failed?.attemptId === attemptId && failed.userId === readSessionUserId()) {
-          showFailureToast(failed);
-        }
+        getState().failSave(key, attemptId, describeAddConsultationError(error), Date.now());
+        // Báo ngay cả khi khung đã gỡ.
+        if (isSenderStillHere(queryClient, draft)) showFailureToast(getState().drafts[key]);
         return;
       }
       getState().finishSave(key, attemptId);
@@ -153,8 +174,10 @@ export function ConsultationSaveRunner() {
 
     const send = (key: string, trigger: SaveTrigger) => {
       if (isApiLoggedOut()) return;
-      const senderId = readSessionUserId();
+      const senderId = readSessionUserId(queryClient);
       if (senderId !== null && isBrowserSignedInAsOther(senderId)) {
+        // Sẽ không gửi được nữa: đừng để màn hình còn hứa "Sẽ lưu".
+        getState().stopCountdown(key);
         showOtherLoginToast();
         return;
       }

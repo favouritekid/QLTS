@@ -29,6 +29,7 @@ import { cn } from "@/lib/utils";
 import { ColorDot } from "@/components/ui/dynamic-color-badge";
 import { CopyableCell } from "@/components/common/CopyableCell";
 import { AuditLogTimeline } from "@/components/audit/AuditLogTimeline";
+import { TimelineLoadNotice, type TimelineLoadState } from "@/components/leads/TimelineLoadNotice";
 import { LEAD_SOURCE_OPTIONS, getEducationLevelLabel } from "@/constants";
 import { getConsultationMethodMeta } from "@/lib/constants/consultation-methods";
 import type { Lead, TimelineItem } from "@/types/lead.types";
@@ -36,6 +37,10 @@ import type { Lead, TimelineItem } from "@/types/lead.types";
 interface LeadInfoTabsProps {
   lead: Lead;
   timeline?: TimelineItem[];
+  /** Dòng thời gian trên có tin được không — nơi tải nó nói cho thẻ này biết. */
+  timelineState?: TimelineLoadState;
+  isTimelineReloading?: boolean;
+  onReloadTimeline?: () => void;
   onAssign?: () => void;
   onCreateProfile?: () => void;
   onViewProfile?: () => void;
@@ -147,6 +152,9 @@ function InfoRow({
 export function LeadInfoTabs({
   lead,
   timeline,
+  timelineState = timeline ? "ready" : "loading",
+  isTimelineReloading = false,
+  onReloadTimeline = () => undefined,
   onAssign,
   onCreateProfile,
   onViewProfile,
@@ -347,6 +355,16 @@ export function LeadInfoTabs({
         {/* History Tab */}
         {activeTab === "history" && (
           <div className="space-y-2">
+            <TimelineLoadNotice
+              state={timelineState}
+              isReloading={isTimelineReloading}
+              onReload={onReloadTimeline}
+            />
+            {timelineState === "loading" && (
+              <p className="py-8 text-center text-sm text-muted-foreground">
+                Đang tải lịch sử tư vấn…
+              </p>
+            )}
             {recentTimeline.length > 0 ? (
               recentTimeline.map((item, index) => {
                 const isConsultation = item.type === "consultation";
@@ -447,14 +465,14 @@ export function LeadInfoTabs({
                   </div>
                 );
               })
-            ) : (
+            ) : timeline ? (
               <div className="text-center py-8">
                 <div className="w-12 h-12 bg-muted rounded-2xl flex items-center justify-center mx-auto mb-3">
                   <Calendar className="w-6 h-6 text-muted-foreground" />
                 </div>
                 <p className="text-sm text-muted-foreground">Chưa có lịch sử tư vấn</p>
               </div>
-            )}
+            ) : null}
           </div>
         )}
 
