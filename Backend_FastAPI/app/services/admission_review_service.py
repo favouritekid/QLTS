@@ -26,12 +26,26 @@ Không khoá bảng tiền / hồ sơ khi giữ khoá năm. Dịch vụ thuần:
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import asynccontextmanager
 from decimal import Decimal
-from typing import Any, Awaitable, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import (
+    Any,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Dict,
+    FrozenSet,
+    Iterable,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
 import structlog
 from sqlalchemy import func
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from app import models
 from app.core.review_year_lock import lock_review_year, lock_review_years_shared
@@ -46,6 +60,7 @@ from app.models.admission_review import (
 )
 from app.repositories import admission_review_load_repository as load_repo
 from app.repositories import admission_review_repository as review_repo
+from app.repositories.council_candidate_repository import read_only_transaction
 from app.services import admission_review_errors as errors
 from app.services.admission_quota_table_service import read_quota_fingerprint
 from app.services.admission_review_rules import SessionInputs, floors_snapshot, format_score, quota_table_changed
@@ -167,6 +182,17 @@ def old_decision_audit(session: Any) -> Optional[Dict[str, Any]]:
     return None if d is None else {"number": d["number"], "signed_on": d["signed_on"].isoformat()}
 
 
+@asynccontextmanager
+async def read_snapshot(engine: AsyncEngine) -> AsyncIterator[AsyncSession]:
+    """Phiên CHỈ ĐỌC trên MỘT ảnh chụp ``REPEATABLE READ`` (kết nối riêng, khuôn E6 / E10) — cho MỌI đường đọc trả cờ "đã cũ" của lượt
+    hoặc cảnh báo "đang được xếp ở lần xét nháp khác". Hai thứ ấy ghép từ nhiều câu (lần xét, danh sách, điểm sàn, bảng chỉ tiêu, lượt):
+    đọc rời thì một thao tác chen giữa ghép ra trạng thái chưa từng có — vd lần xét bị huỷ sau câu đọc lần xét, trước câu đọc điểm sàn:
+    sàn đã xoá, lượt cũ chạy lúc chưa có sàn lại trông còn đúng và tải được tệp (Codex lần 4 W1)."""
+    async with read_only_transaction(engine) as (conn, _):
+        async with AsyncSession(bind=conn, expire_on_commit=False, autoflush=False) as db:
+            yield db
+
+
 async def quota_table_state(db: AsyncSession, academic_year: int) -> Dict[str, Any]:
     """Bảng chỉ tiêu năm HIỆN TẠI ``{status, version, quota_fingerprint}`` — dấu đọc bằng ĐÚNG hàm của bảng chỉ tiêu
     (``admission_quota_table_service.read_quota_fingerprint`` — một nguồn với GET bảng và ``RunInputs.quota_table``). Lần xét luôn
@@ -187,18 +213,19 @@ async def read_session_inputs(
     """Đầu vào HIỆN TẠI (danh sách em + điểm sàn + bảng chỉ tiêu) của từng lần xét — MỘT nguồn cho cờ ``input_outdated`` của lượt, số
     em, và cổng / lý do cũ của lựa chọn. ``quota_tables`` = ``{năm: quota_table_state}`` nơi gọi ĐÃ đọc; năm vắng mặt ⇒ ``None`` (phép
     so coi là đã đổi). Lần xét toàn năm không đọc gì; có lần xét theo danh sách ⇒ ĐÚNG hai câu cho mọi lần xét (số câu không tăng theo
-    số dòng của trang)."""
+    số dòng của trang). Lần xét đã huỷ ⇒ ``floors`` là ``None``: huỷ xoá mọi sàn, nên bảng sàn trống không nói lên sàn lúc huỷ là gì."""
     out = {int(s.id): SessionInputs(s.scope_kind) for s in sessions}
     years = {int(s.id): int(s.academic_year) for s in sessions}
     ids = sorted(sid for sid, i in out.items() if i.scope_kind == REVIEW_SCOPE_LIST)
     if ids:
         members = await review_repo.active_member_ids(db, ids)
         floors = await review_repo.floors_by_session(db, ids)
+        released = {int(s.id) for s in sessions if s.status == REVIEW_SESSION_CANCELLED}
         for sid in ids:
             out[sid] = SessionInputs(
                 REVIEW_SCOPE_LIST,
                 tuple(members.get(sid, ())),
-                tuple(floors_snapshot(dict(floors.get(sid, ())))),
+                None if sid in released else tuple(floors_snapshot(dict(floors.get(sid, ())))),
                 quota_tables.get(years[sid]),
             )
     return out
@@ -224,6 +251,7 @@ async def read_inputs_and_other_drafts(
     Theo danh sách: chỉ tính lượt CÒN DÙNG ĐƯỢC — cùng hai vị từ mà bảng kiểm của chính lần xét ấy dùng để thôi hiện kết quả
     (``input_outdated``, ``rule_outdated``). Nếu không, một em đã bị bỏ khỏi danh sách kia, hoặc đã hết chỗ sau khi giảm chỉ tiêu, vẫn bị
     báo "đang được xếp" ở đó. Hai lần xét đọc đầu vào trong MỘT lượt câu ⇒ số câu không phụ thuộc có danh sách nháp khác hay không.
+    ``db`` phải là MỘT ảnh chụp (:func:`read_snapshot`, hoặc ảnh chụp của lượt chạy) — lượt nháp, danh sách và điểm sàn đọc ở ba câu.
     Toàn năm: như trước S1 (lượt toàn năm không có khái niệm đầu vào cũ)."""
     others = await load_repo.read_other_draft_latest_runs(db, session.id, session.academic_year, session.scope_kind)
     current = await read_session_inputs(
@@ -699,19 +727,14 @@ async def list_runs(db: AsyncSession, session_id: int, *, page: int, page_size: 
     session = await session_or_404(db, session_id, scope_kinds=REVIEW_SCOPE_KINDS)  # E7–E9 chỉ Admin
     items, total = await review_repo.list_runs(db, session_id, offset=_offset(page, page_size), limit=page_size)
     if not items:
-        return _page([], total, page, page_size)
+        return {**_page([], total, page, page_size), "scope_kind": session.scope_kind}
     qt = await quota_table_state(db, session.academic_year)
     names = await review_repo.read_user_full_names(db, [r.requested_by_user_id for r in items])
     current = await session_inputs_of(db, session, quota_table=qt)
-    return _page(
-        [
-            run_summary_out(r, session_version=int(session.version), quota_table=qt, names=names, current=current)
-            for r in items
-        ],
-        total,
-        page,
-        page_size,
-    )
+    out = [
+        run_summary_out(r, session_version=int(session.version), quota_table=qt, names=names, current=current) for r in items
+    ]
+    return {**_page(out, total, page, page_size), "scope_kind": session.scope_kind}
 
 
 async def _run_or_404(db: AsyncSession, session_id: int, run_id: int) -> Tuple[models.AdmissionReviewSession, Any]:

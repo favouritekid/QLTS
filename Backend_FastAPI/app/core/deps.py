@@ -1,5 +1,5 @@
 # app/core/deps.py
-from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Tuple
+from typing import Any, AsyncIterator, Callable, Dict, List, Mapping, NamedTuple, Optional, Tuple
 
 import re
 
@@ -5225,6 +5225,15 @@ async def require_review_viewer(
     if user.role == UserRole.ADMIN:
         return ReviewViewScope(user, True, REVIEW_SCOPE_KINDS)
     return ReviewViewScope(user, False, (REVIEW_SCOPE_LIST,))
+
+
+async def get_review_snapshot() -> AsyncIterator[AsyncSession]:
+    """S1 — phiên chỉ đọc trên MỘT ảnh chụp cho các route ĐỌC trả cờ "đã cũ" (E2, E3, E7, E8, M1, ô tìm, M2, hai route đọc lựa chọn).
+    Khai SAU cổng quyền trong chữ ký route ⇒ người không qua cổng không tốn thêm kết nối."""
+    from ..services import admission_review_service
+
+    async with admission_review_service.read_snapshot(database.engine) as db:
+        yield db
 
 
 # =====================================================================================================================

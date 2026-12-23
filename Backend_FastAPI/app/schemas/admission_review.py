@@ -411,6 +411,9 @@ class RunPageOut(BaseModel):
     page: int
     page_size: int
     total_pages: int
+    #: S1 (bổ sung 6 §2) — phạm vi của lần xét. Có khoá này ở TRANG thì một lượt mất hết khoá S1 cũng không bị giao diện đọc nhầm thành
+    #: lượt của máy chủ trước S1.
+    scope_kind: ScopeKind
 
 
 class DocumentGapsOut(BaseModel):

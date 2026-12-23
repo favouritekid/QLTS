@@ -307,6 +307,20 @@ async def test_danh_sach_rong_khong_chay_duoc_khong_co_luot(client, admin_token_
     assert await so_run(sid) == 0
 
 
+@pytest.mark.parametrize("pham_vi", ["list", "year"])
+async def test_trang_luot_noi_ro_pham_vi_ke_ca_khi_chua_co_luot_nao(client, admin_token_headers, nen, pham_vi):
+    """Bổ sung 6 §2: khoá ở cấp TRANG để giao diện phân biệt được máy chủ có S1 dù một lượt mất hết khoá S1."""
+    h = admin_token_headers
+    sid = await lan_xet_san(client, h, nen, scope_kind=pham_vi)
+    if pham_vi == "list":
+        await them_ok(client, h, sid, [nen["hs"]["x"]], 2)
+    for so_luot in (0, 1):
+        trang = (await client.get(f"{P}/{sid}/runs", headers=h)).json()
+        assert (trang["total"], trang["scope_kind"]) == (so_luot, pham_vi)
+        if so_luot == 0:
+            await chay_ok(client, h, sid, 3 if pham_vi == "list" else 2)
+
+
 async def test_em_ngoai_danh_sach_khong_co_dong(client, admin_token_headers, nen):
     """Mục 3, vế thứ hai: năm 2026 có sáu hồ sơ đã nộp; danh sách hai em ⇒ lượt đúng hai dòng."""
     h, hs = admin_token_headers, nen["hs"]

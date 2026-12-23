@@ -248,9 +248,10 @@ FUNCTION_SIGNATURES = (
 #     sự kiện / gọi hàm khác, chỉ mục chống trùng bị thay bằng chỉ mục thường cùng tên, CHECK nới ra… đều là "có tên mà hàng rào đã mất".
 # ---------------------------------------------------------------------------------------------------------------------
 def _function_definition(create_sql: str) -> str:
-    """``ngôn ngữ|security definer|md5(thân)`` của hàm trong câu ``CREATE FUNCTION`` ở trên, đúng dạng :data:`ACTUAL_OBJECTS` đọc ra."""
+    """``ngôn ngữ|độ biến động|security definer|md5(thân)`` của hàm trong câu ``CREATE FUNCTION`` ở trên, đúng dạng :data:`ACTUAL_OBJECTS`
+    đọc ra. Độ biến động phải là ``v``: hàm ``STABLE`` hỏi CSDL bằng ảnh chụp của câu gọi nó, không thấy thứ vừa commit trước đó."""
     body = create_sql.split("$$")[1]
-    return "plpgsql|f|%s" % hashlib.md5(body.encode("utf-8"), usedforsecurity=False).hexdigest()
+    return "plpgsql|v|f|%s" % hashlib.md5(body.encode("utf-8"), usedforsecurity=False).hexdigest()
 
 
 #: ``(loại, tên, định nghĩa)`` của MỌI đối tượng S1, đúng chữ PostgreSQL 16 in ra (production, CI và máy phát triển cùng ``postgres:16``).
@@ -358,17 +359,24 @@ INSTALLED_TOTAL = len(EXPECTED_OBJECTS)
 
 #: Đối tượng ĐANG CÓ trên ba bảng, cùng dạng với :data:`EXPECTED_OBJECTS`. Không hiệu lực thì định nghĩa mang thêm đuôi (``INVALID`` /
 #: ``DISABLED``) ⇒ không bao giờ khớp: chỉ mục hỏng; trigger tắt hoặc chỉ chạy ở bản sao; khoá ngoại bị tắt trigger hệ thống. ``NOT VALID``
-#: của ràng buộc do chính PostgreSQL in ra. Tên lược đồ bị cắt để so không phụ thuộc tên ấy.
+#: của ràng buộc do chính PostgreSQL in ra. Cột mang thêm ``COLLATE`` khi khác mặc định của kiểu (collation không phân biệt hoa thường thì
+#: CHECK nhận cả ``LIST`` mà chữ của CHECK không đổi) và ``GENERATED`` / ``IDENTITY`` khi giá trị do CSDL tự sinh.
+#: Chạy khi ``search_path`` đã ghim về đúng lược đồ của S1 (:data:`PIN_SEARCH_PATH`): đối tượng nhà in không tiền tố, đối tượng lược đồ
+#: khác luôn in kèm tên lược đồ.
 ACTUAL_OBJECTS = """SELECT 'table'::text AS kind, r.relname::text AS name,
            concat_ws('|', r.relkind, r.relpersistence, r.relrowsecurity) AS definition
       FROM pg_class r
      WHERE r.oid = to_regclass('admission_review_session_member')
     UNION ALL
     SELECT 'column', r.relname || '.' || a.attname,
-           format_type(a.atttypid, a.atttypmod) || CASE WHEN a.attnotnull THEN ' NOT NULL' ELSE '' END
-           || coalesce(' DEFAULT ' || pg_get_expr(d.adbin, d.adrelid), '')
+           format_type(a.atttypid, a.atttypmod)
+           || CASE WHEN a.attcollation = y.typcollation THEN '' ELSE ' COLLATE ' || a.attcollation::regcollation::text END
+           || CASE WHEN a.attnotnull THEN ' NOT NULL' ELSE '' END
+           || CASE WHEN a.attidentity = '' THEN '' ELSE ' IDENTITY' END
+           || coalesce(CASE WHEN a.attgenerated = '' THEN ' DEFAULT ' ELSE ' GENERATED ' END || pg_get_expr(d.adbin, d.adrelid), '')
       FROM pg_attribute a
       JOIN pg_class r ON r.oid = a.attrelid
+      JOIN pg_type y ON y.oid = a.atttypid
       LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
      WHERE a.attrelid IN (to_regclass('admission_review_session'), to_regclass('admission_review_session_member'))
        AND a.attnum > 0 AND NOT a.attisdropped
@@ -388,7 +396,7 @@ ACTUAL_OBJECTS = """SELECT 'table'::text AS kind, r.relname::text AS name,
      WHERE i.indrelid = to_regclass('admission_review_session_member')
     UNION ALL
     SELECT 'function', p.oid::regprocedure::text,
-           concat_ws('|', l.lanname, p.prosecdef, array_to_string(p.proconfig, ','), md5(p.prosrc))
+           concat_ws('|', l.lanname, p.provolatile, p.prosecdef, array_to_string(p.proconfig, ','), md5(p.prosrc))
       FROM pg_proc p
       JOIN pg_language l ON l.oid = p.prolang
      WHERE p.oid IN (to_regprocedure('admission_review_session_member_guard()'),
@@ -402,6 +410,19 @@ ACTUAL_OBJECTS = """SELECT 'table'::text AS kind, r.relname::text AS name,
      WHERE NOT t.tgisinternal
        AND t.tgrelid IN (to_regclass('admission_review_session_member'), to_regclass('admission_review_session'),
                          to_regclass('admission_review_run'))"""
+
+
+#: Ghim ``search_path`` về lược đồ đang giữ bảng lần xét, trong SUỐT câu ``DO`` (so định nghĩa, cài, gỡ). Không ghim thì phép so phụ thuộc
+#: cấu hình máy: lược đồ khác đứng trước mà có dãy số trùng tên ⇒ PostgreSQL in dãy số của S1 kèm ``public.`` và bản cài đúng bị báo lệch;
+#: ngược lại, mặc định trỏ sang dãy số của lược đồ ấy lại in không tiền tố và khớp nhầm. Bảng mới cũng sẽ rơi sang lược đồ khác.
+#: ``%s`` = chỉ trong giao dịch hay cho cả phiên.
+PIN_SEARCH_PATH = (
+    "set_config('search_path', (SELECT quote_ident(n.nspname) FROM pg_class r JOIN pg_namespace n ON n.oid = r.relnamespace "
+    "WHERE r.oid = to_regclass('admission_review_session')), %s)"
+)
+_PIN_IN_DO = "PERFORM " + PIN_SEARCH_PATH % "true"
+#: Trả lại đường tìm trước khi ra khỏi câu ``DO``: ``set_config(…, true)`` sống tới hết giao dịch, mà câu sau có thể cùng giao dịch.
+_UNPIN_IN_DO = "PERFORM set_config('search_path', v_search_path, true)"
 
 
 def _literal(value: str) -> str:
@@ -541,12 +562,13 @@ def _lock_statements() -> Sequence[str]:
 
 
 def _upgrade_sql() -> str:
-    before = _join(_lock_statements(), (INSTALLED_COUNT,))
+    before = _join((_PIN_IN_DO,), _lock_statements(), (INSTALLED_COUNT,))
     install = _join(ALTER_SESSION, CREATE_TABLES, CREATE_INDEXES, STATEMENTS)
     casbin = _join(CASBIN_INSERTS, CASBIN_CHECK)
     return f"""
 DO $s1_list$
 DECLARE
+    v_search_path text := current_setting('search_path');
     n_present bigint;
     n_installed bigint;
     n_casbin bigint;
@@ -561,6 +583,7 @@ BEGIN
         RAISE NOTICE 's1list20261223: luoc do da cai du tu lan truoc, bo qua phan cai';
     END IF;
     {casbin};
+    {_UNPIN_IN_DO};
     RAISE NOTICE 's1list20261223: lan xet theo danh sach da cai';
 END
 $s1_list$
@@ -578,7 +601,12 @@ def _raise_lock_timeout(e: DBAPIError, direction: str) -> None:
 def _mismatch_text(bind) -> str:
     """Tên các đối tượng thiếu / khác định nghĩa, để người vận hành biết phải xem gì (câu ``DO`` đã rollback, đọc lại ngoài giao dịch)."""
     try:
-        rows = bind.exec_driver_sql(MISMATCH_LIST).fetchall()
+        search_path = bind.exec_driver_sql("SELECT current_setting('search_path')").scalar_one()
+        bind.exec_driver_sql("SELECT " + PIN_SEARCH_PATH % "false")
+        try:
+            rows = bind.exec_driver_sql(MISMATCH_LIST).fetchall()
+        finally:
+            bind.exec_driver_sql("SELECT set_config('search_path', %s, false)" % _literal(search_path))
     except DBAPIError:
         return "không liệt kê được"
     return "; ".join("%s %s: %s" % (kind, name, "khác định nghĩa" if present else "thiếu") for kind, name, present in rows)
@@ -621,12 +649,13 @@ DROP_STATEMENTS = (
 
 
 def _downgrade_sql() -> str:
-    before = _join(_lock_statements(), (INSTALLED_COUNT,))
+    before = _join((_PIN_IN_DO,), _lock_statements(), (INSTALLED_COUNT,))
     drops = _join(DROP_STATEMENTS)
     casbin = _join(CASBIN_DELETE)
     return f"""
 DO $s1_list_down$
 DECLARE
+    v_search_path text := current_setting('search_path');
     n_present bigint;
     n_installed bigint;
     n_sessions bigint;
@@ -649,6 +678,7 @@ BEGIN
         RAISE NOTICE 's1list20261223 downgrade: luoc do da go tu lan truoc, bo qua phan go';
     END IF;
     {casbin};
+    {_UNPIN_IN_DO};
 END
 $s1_list_down$
 """

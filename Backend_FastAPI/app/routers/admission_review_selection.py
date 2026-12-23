@@ -10,8 +10,8 @@ khối đóng băng của nginx ⇒ cần gạt đóng băng tuyển sinh chặn
 Quyền (thiết kế GĐ2-C §4 + bổ sung C1): ``CasbinAuth`` (cán bộ allow — Quản lý / Kế toán kế thừa, Admin wildcard;
 ``policy_templates.GD2C_REVIEW_SECRETARY_OBJECTS``) + ``deps.require_review_secretary`` — Admin đang hoạt động, hoặc Quản lý /
 Cán bộ đang hoạt động có quyền gán còn hiệu lực; dòng người + dòng quyền khoá ``FOR SHARE`` tới hết giao dịch của CHÍNH yêu cầu
-(route khai ``Depends(database.get_db)`` ⇒ cùng phiên). Không đạt ⇒ 404 cùng thân (không lộ lần xét có tồn tại). Toàn trường —
-không lọc đơn vị (owner C2 22-11).
+(route ghi khai ``Depends(database.get_db)`` ⇒ cùng phiên). Không đạt ⇒ 404 cùng thân (không lộ lần xét có tồn tại). Toàn trường —
+không lọc đơn vị (owner C2 22-11). Hai route đọc lấy dữ liệu từ MỘT ảnh chụp (``deps.get_review_snapshot``) mở sau cổng quyền.
 
 Module RIÊNG (không vào ``admission_review.py`` — tệp ấy thuộc lát L4 của GĐ2-B) để hai nhánh gộp không chồng tệp.
 """
@@ -48,7 +48,7 @@ async def list_review_selections(
     session_id: int = Path(..., ge=1, le=INT4_MAX),
     current_user: models.User = deps.CasbinAuth,
     _secretary: models.User = Depends(deps.require_review_secretary),
-    db: AsyncSession = Depends(database.get_db),
+    db: AsyncSession = Depends(deps.get_review_snapshot),
 ):
     return await selection_service.list_selections(db, session_id=session_id)
 
@@ -65,7 +65,7 @@ async def get_review_selection_history(
     profile_id: int = Path(..., ge=1, le=INT4_MAX),
     current_user: models.User = deps.CasbinAuth,
     _secretary: models.User = Depends(deps.require_review_secretary),
-    db: AsyncSession = Depends(database.get_db),
+    db: AsyncSession = Depends(deps.get_review_snapshot),
 ):
     return await selection_service.selection_history(db, session_id=session_id, profile_id=profile_id)
 

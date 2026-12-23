@@ -68,7 +68,7 @@ async def list_review_members(
     page_size: int = Query(MEMBER_PAGE_SIZE_DEFAULT, ge=1, le=MEMBER_PAGE_SIZE_MAX),
     current_user: models.User = deps.CasbinAuth,
     viewer: deps.ReviewViewScope = Depends(deps.require_review_viewer),
-    db: AsyncSession = Depends(database.get_db),
+    db: AsyncSession = Depends(deps.get_review_snapshot),
 ):
     out = await member_service.list_members(
         db,
@@ -98,7 +98,7 @@ async def search_review_members(
     session_id: int = Path(..., ge=1, le=INT4_MAX),
     current_user: models.User = deps.CasbinAuth,
     viewer: deps.ReviewViewScope = Depends(deps.require_review_viewer),
-    db: AsyncSession = Depends(database.get_db),
+    db: AsyncSession = Depends(deps.get_review_snapshot),
 ):
     out = await member_service.list_members(
         db,
@@ -133,6 +133,7 @@ async def export_review_members(
 ):
     content, filename = await member_service.export_members(
         db,
+        database.engine,
         session_id,
         scope_kinds=viewer.scope_kinds,
         result=result,
@@ -160,7 +161,7 @@ async def get_review_member(
     member_id: int = Path(..., ge=1, le=INT4_MAX),
     current_user: models.User = deps.CasbinAuth,
     viewer: deps.ReviewViewScope = Depends(deps.require_review_viewer),
-    db: AsyncSession = Depends(database.get_db),
+    db: AsyncSession = Depends(deps.get_review_snapshot),
 ):
     out = await member_service.get_member_detail(
         db, session_id, member_id, scope_kinds=viewer.scope_kinds, can_manage=viewer.can_manage

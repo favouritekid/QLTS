@@ -83,6 +83,43 @@ def test_route_ghi_qua_casbin_va_cong_chi_admin(k):
     assert goi & {deps.require_review_viewer, deps.require_review_admin} == {deps.require_review_admin}
 
 
+#: Route đọc dưới tiền tố lần xét KHÔNG lấy phiên ảnh chụp từ ``deps`` — mỗi cái một lý do.
+DOC_KHONG_QUA_PHIEN_ANH_CHUP = {
+    M3: "mở ảnh chụp trong dịch vụ, ``db`` để ghi vết tải tệp",
+    ("GET", P + "/{session_id}/floor-candidates"): "dịch vụ tự mở ảnh chụp (E10)",
+    ("GET", P + "/{session_id}/runs/{run_id}/rows"): "dòng kết quả bất biến, không trả cờ đã cũ (E9)",
+}
+
+
+def _route_doc_lan_xet():
+    from app.main import fastapi_app
+
+    return {
+        (m, r.path): r
+        for r in fastapi_app.routes
+        if isinstance(r, APIRoute) and r.path.startswith(P)
+        for m in r.methods
+        if m == "GET" or (m, r.path) == TIM
+    }
+
+
+def test_moi_route_doc_lay_mot_anh_chup_sau_cong_quyen():
+    """Cờ "đã cũ" và cảnh báo "đang được xếp nơi khác" ghép từ nhiều câu (bổ sung 6 §1). Route đọc MỚI phải vào một trong hai nhóm."""
+    from app import database
+    from app.core import deps
+
+    bang = _route_doc_lan_xet()
+    assert set(DOC_KHONG_QUA_PHIEN_ANH_CHUP) < set(bang) and len(bang) == 12
+    for k, r in bang.items():
+        goi = [d.call for d in r.dependant.dependencies]
+        if k in DOC_KHONG_QUA_PHIEN_ANH_CHUP:
+            assert deps.get_review_snapshot not in goi, k
+            continue
+        assert goi.count(deps.get_review_snapshot) == 1 and database.get_db not in goi, k
+        cong = {deps.require_review_viewer, deps.require_review_admin, deps.require_review_secretary} & set(goi)
+        assert len(cong) == 1 and goi.index(cong.pop()) < goi.index(deps.get_review_snapshot), k
+
+
 def test_moi_route_co_gioi_han_tan_suat_dung_thu_tu_decorator():
     assert [k for k, r in _bang_route() if not hasattr(r.endpoint, "__wrapped__")] == []
 

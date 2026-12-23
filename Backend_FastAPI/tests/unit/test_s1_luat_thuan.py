@@ -268,6 +268,13 @@ def test_khong_doc_duoc_bang_chi_tieu_hien_tai_thi_coi_la_cu():
     assert R.input_outdated(_dau_vao([1, 2]), _hien_tai([1, 2], bang=None)) is True
 
 
+def test_san_da_giai_phong_khi_huy_thi_luon_cu():
+    """Lượt chạy lúc chưa đặt sàn: ``inputs.floors`` rỗng, bảng sàn sau khi huỷ cũng rỗng — bằng nhau mà không nói lên điều gì."""
+    assert R.input_outdated(_dau_vao([1, 2], ()), _hien_tai([1, 2], ())) is False  # đối chứng: còn nháp
+    da_huy = dataclasses.replace(_hien_tai([1, 2]), floors=None)
+    assert R.input_outdated(_dau_vao([1, 2], ()), da_huy) is True
+
+
 @pytest.mark.parametrize("khoa", ["member_set_sha256", "floors", "quota_table"])
 def test_luot_thieu_khoa_dau_vao_thi_coi_la_cu(khoa):
     vao = _dau_vao([1, 2])

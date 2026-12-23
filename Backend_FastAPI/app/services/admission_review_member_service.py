@@ -3,7 +3,8 @@
 bỏ, sửa Quyết định cũ. Dịch vụ thuần: không import FastAPI, ném lỗi miền (``admission_review_errors``), chỉ ``flush`` — router commit.
 
 Đọc (M1–M3): kết quả từng em, số đếm, bộ lọc và dòng xuất đều do ``admission_review_member_view`` tính trên CÙNG một bảng
-(:func:`_load_board`). Số câu đọc cố định, không theo số em.
+(:func:`_load_board`), trong MỘT ảnh chụp (``db`` của ba hàm ấy là :func:`admission_review_service.read_snapshot`). Số câu đọc cố định,
+không theo số em.
 
 Ghi (M5–M7) — thứ tự kiểm (hợp đồng §5): có lần xét (404) → đúng phạm vi → còn nháp → ``version`` (M7: giá trị đang thấy) → nội dung.
 Thứ tự khoá: năm (chia sẻ) → dòng lần xét ``FOR UPDATE`` (:func:`admission_review_service._locked_session` — MỘT chỗ khoá với E4 / E5)
@@ -19,7 +20,6 @@ không lên URL, không vào log, không vào phản hồi, và không có mặt
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 from dataclasses import dataclass
 from datetime import date
 from typing import Any, Awaitable, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
@@ -191,8 +191,6 @@ async def _load_board(db: AsyncSession, session: models.AdmissionReviewSession, 
     input_outdated, elsewhere = False, frozenset()
     if run is not None:
         current, elsewhere = await _inputs_and_other_drafts(db, session)
-        # Tập em của phép so "đầu vào đã đổi" = CHÍNH tập đang hiện trên bảng (không dùng tập đọc ở câu khác).
-        current = dataclasses.replace(current, member_ids=tuple(sorted(int(m.profile_id) for m in members)))
         input_outdated = rules_input_outdated(run.inputs, current)
     rows = await repo.result_rows(db, run.id) if run is not None else {}
     return MemberBoard(
@@ -298,6 +296,7 @@ async def get_member_detail(
 
 async def export_members(
     db: AsyncSession,
+    engine: AsyncEngine,
     session_id: int,
     *,
     scope_kinds: Sequence[str],
@@ -306,15 +305,17 @@ async def export_members(
     actor_user_id: int,
 ) -> Tuple[bytes, str]:
     """M3 — ``(nội dung XLSX, tên tệp)`` của bảng kiểm theo kết quả và nhóm xử lý (KHÔNG theo ô tìm). Bảng chưa kiểm / đã cũ / rỗng /
-    lần xét đã huỷ ⇒ 409. Tải là một lần đọc dữ liệu cá nhân ⇒ ghi vết (router commit TRƯỚC khi trả tệp)."""
-    session = await _list_session(db, session_id, scope_kinds=scope_kinds)
-    board = await _load_board(db, session, can_manage=False)
+    lần xét đã huỷ ⇒ 409. Tải là một lần đọc dữ liệu cá nhân ⇒ ghi vết (router commit TRƯỚC khi trả tệp). Bảng đọc trong một ảnh chụp của
+    ``engine``; ``db`` chỉ ghi vết."""
+    async with review_service.read_snapshot(engine) as snapshot:
+        session = await _list_session(snapshot, session_id, scope_kinds=scope_kinds)
+        board = await _load_board(snapshot, session, can_manage=False)
+        rnd = (await review_repo.read_rounds(snapshot, [session.admission_round_id]))[int(session.admission_round_id)]
     blocked = export_blocked_text(board)
     if blocked is not None:
         raise errors.review_export_not_ready(blocked)
     items = view.filter_items(board.items, result=result, owner_group=owner_group)
     rows = view.export_rows(items, owner_group=owner_group)
-    rnd = (await review_repo.read_rounds(db, [session.admission_round_id]))[int(session.admission_round_id)]
     heading = [
         ("Lần xét số %d — năm %d — %s" % (session.seq_no, session.academic_year, rnd.round_name), None),
         ("Quyết định cũ", member_export.old_decision_text(review_service.old_decision_out(session))),

@@ -438,12 +438,12 @@ async def read_other_draft_latest_runs(
 ) -> List[Any]:
     """A19 (phụ lục điểm 1), bước 1: run ``done`` MỚI NHẤT của mỗi lần xét nháp KHÁC cùng năm VÀ CÙNG PHẠM VI. Thiếu vế phạm vi thì một lần
     xét theo danh sách sẽ thêm cờ vào lượt toàn năm đang có (cờ không nằm trong mã băm nên không ai thấy). Mỗi hàng: ``id``,
-    ``academic_year``, ``scope_kind`` của LẦN XÉT + ``run_id``, ``rule_version``, ``inputs`` của lượt."""
+    ``academic_year``, ``status``, ``scope_kind`` của LẦN XÉT + ``run_id``, ``rule_version``, ``inputs`` của lượt."""
     s, r = models.AdmissionReviewSession, models.AdmissionReviewRun
     return list(
         (
             await conn.execute(
-                select(s.id, s.academic_year, s.scope_kind, r.id.label("run_id"), r.rule_version, r.inputs)
+                select(s.id, s.academic_year, s.status, s.scope_kind, r.id.label("run_id"), r.rule_version, r.inputs)
                 .join(r, r.session_id == s.id)
                 .where(
                     s.academic_year == int(academic_year),

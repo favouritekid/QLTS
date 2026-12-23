@@ -1,10 +1,11 @@
 # tests/api/test_s1_hai_phien_api.py
 """S1 — HAI PHIÊN CSDL THẬT cho lần xét theo danh sách (thiết kế bản 4 §5.9 mục 5; thứ tự khoá: năm → dòng lần xét → hồ sơ).
 
-Hai cách đo:
+Ba cách đo:
 
 * **Chen giữa**: ngay khi lượt chạy đang đọc ảnh chụp (trước câu đọc học vụ), một phiên khác COMMIT thay đổi danh sách / điểm sàn. Ảnh chụp
   không thấy thay đổi ấy ⇒ chỉ phép so lại ``version`` dưới khoá mới bắt được.
+* **Chen giữa lúc xem**: như trên cho các đường ĐỌC — mỗi phản hồi ghép từ nhiều câu nên phải lấy từ một ảnh chụp.
 * **Chờ khoá**: phiên giữ gọi ĐÚNG hàm dịch vụ của route rồi CHƯA commit; phía chờ là REQUEST THẬT. "Chờ" hỏi CSDL từ phiên thứ ba
   (``pg_blocking_pids``), không hỏi spy.
 
@@ -22,9 +23,11 @@ from sqlalchemy import text
 import app.database as csdl
 from app.database import AsyncSessionLocal
 from app.repositories import admission_review_load_repository as load_repo
+from app.repositories import admission_review_repository as review_repo
 from app.services import admission_review_member_service as member_service
 from app.services import admission_review_service as review_service
 from tests.api.gd2b_lan_xet_tro_giup import (
+    NAM,
     NAM_KHAC,
     P,
     bi_chan_boi,
@@ -36,7 +39,7 @@ from tests.api.gd2b_lan_xet_tro_giup import (
     pid_cua,
     so_run,
 )
-from tests.api.s1_tro_giup import chay, chay_ok, dong_luot, lan_xet_san, loi, them_ok, theo_ho_so
+from tests.api.s1_tro_giup import chay, chay_ok, dong_luot, lan_xet_san, loi, luu_san, tao, them_ok, theo_ho_so
 
 pytestmark = pytest.mark.integration
 
@@ -206,3 +209,94 @@ async def test_ho_so_dang_doi_nam_thi_lenh_them_cho_roi_tu_choi(client, admin_to
     finally:
         await dong(s1, viec)
     assert (await lan_xet(d["sid"]))[1] == 3
+
+
+# ── chen giữa lúc XEM ─────────────────────────────────────────────────────────────────────────────────────────────────
+@pytest_asyncio.fixture
+async def luot_cu(client, admin_token_headers, nen):
+    """Lần xét khác, một em (b): kiểm khi CHƯA có điểm sàn, ghi lựa chọn, rồi mới đặt sàn ⇒ lượt và lựa chọn đã cũ, ``version`` 3. Lượt cũ
+    có bảng sàn RỖNG — đúng hình dạng bảng sàn sau khi huỷ lần xét."""
+    h, d = admin_token_headers, dict(nen)
+    sid, pid = (await tao(client, h, d))["id"], d["hs"]["b"]
+    await them_ok(client, h, sid, [pid], 1)
+    rid = (await chay_ok(client, h, sid, 2))["id"]
+    bam = (await dong_luot(client, h, sid, rid))[pid]["row_hash"]
+    r = await client.put(
+        f"{P}/{sid}/selections/{pid}", headers=h,
+        json={"kind": "exclude_this_session", "based_on_row_hash": bam, "supersedes_id": None, "note": "Lý do giả", "based_on_run_id": rid},
+    )
+    assert r.status_code == 200 and r.json()["stale_reasons"] == [], r.text
+    await luu_san(client, h, d, sid, 2)
+    muc = (await theo_ho_so(client, h, sid))[pid]
+    return {**d, "sid": sid, "pid": pid, "rid": rid, "mid": muc["member_id"]}
+
+
+def _lan_xet_trong_trang(than, d):
+    return next(x for x in than["items"] if x["id"] == d["sid"])["latest_run"]["input_outdated"]
+
+
+def _lua_chon_cu(than, d):
+    return than["items"][0]["stale_reasons"] == ["input_outdated"]
+
+
+#: Mọi đường đọc nói lượt / lựa chọn còn đúng hay đã cũ ⇒ ``(phương thức, đuôi đường dẫn, tham số, cách đọc cờ)``.
+DUONG_XEM = {
+    "E2": ("GET", "", {"academic_year": NAM}, _lan_xet_trong_trang),
+    "E3": ("GET", "/{sid}", None, lambda t, d: t["latest_run"]["input_outdated"]),
+    "E7": ("GET", "/{sid}/runs", None, lambda t, d: t["items"][0]["input_outdated"]),
+    "E8": ("GET", "/{sid}/runs/{rid}", None, lambda t, d: t["input_outdated"]),
+    "M1": ("GET", "/{sid}/members", None, lambda t, d: t["input_outdated"]),
+    "tim": ("POST", "/{sid}/members/search", {"q": "HS"}, lambda t, d: t["input_outdated"]),
+    "M2": ("GET", "/{sid}/members/{mid}", None, lambda t, d: t["input_outdated"]),
+    "lua_chon": ("GET", "/{sid}/selections", None, _lua_chon_cu),
+    "lich_su_lua_chon": ("GET", "/{sid}/selections/{pid}", None, _lua_chon_cu),
+}
+
+
+async def _xem(client, h, d, duong: str) -> bool:
+    pt, duoi, ts, doc = DUONG_XEM[duong]
+    r = await client.request(pt, P + duoi.format(**d), headers=h, **({"json": ts} if pt == "POST" else {"params": ts}))
+    assert r.status_code == 200, r.text
+    return doc(r.json(), d)
+
+
+def _huy_ngay_truoc_cau_doc_diem_san(monkeypatch, d) -> list:
+    """Phiên khác huỷ lần xét và COMMIT sau khi đường đọc đã đọc dòng lần xét, ngay trước câu đọc điểm sàn (câu ấy sẽ thấy bảng sàn rỗng)."""
+    goc, lan = review_repo.floors_by_session, []
+
+    async def _chen_giua(db, session_ids):
+        if not lan:  # ``cancel_session`` cũng dựng phản hồi qua chính hàm này
+            lan.append(1)
+            async with AsyncSessionLocal() as s:
+                await review_service.cancel_session(s, d["sid"], version=3, reason="Lý do giả huỷ", actor_user_id=d["admin"])
+                await s.commit()
+        return await goc(db, session_ids)
+
+    monkeypatch.setattr(review_repo, "floors_by_session", _chen_giua)
+    return lan
+
+
+@pytest.mark.parametrize("duong", list(DUONG_XEM))
+async def test_huy_chen_giua_luc_xem_khong_lam_luot_cu_thanh_moi(client, admin_token_headers, luot_cu, monkeypatch, duong):
+    """Codex lần 4 W1. Trước khi huỷ lượt đã cũ, sau khi huỷ cũng cũ ⇒ không ảnh chụp nào của CSDL cho phép trả "còn đúng"."""
+    lan = _huy_ngay_truoc_cau_doc_diem_san(monkeypatch, luot_cu)
+    cu = await _xem(client, admin_token_headers, luot_cu, duong)
+    assert lan == [1] and (await lan_xet(luot_cu["sid"]))[1] == 4  # tiền đề: đã huỷ thật giữa lúc xem
+    assert cu is True
+
+
+async def test_huy_chen_giua_luc_tai_tep_thi_khong_tai_duoc(client, admin_token_headers, luot_cu, monkeypatch):
+    lan = _huy_ngay_truoc_cau_doc_diem_san(monkeypatch, luot_cu)
+    r = await client.get(f"{P}/{luot_cu['sid']}/members/export", headers=admin_token_headers)
+    assert lan == [1] and (await lan_xet(luot_cu["sid"]))[1] == 4  # tiền đề
+    than = loi(r, 409, "REVIEW_EXPORT_NOT_READY")
+    assert than["detail"] == member_service.EXPORT_BLOCKED_INPUT_OUTDATED
+
+
+@pytest.mark.parametrize("duong", list(DUONG_XEM))
+async def test_huy_xong_roi_moi_xem_thi_luot_van_cu(client, admin_token_headers, luot_cu, duong):
+    """Huỷ xoá mọi sàn ⇒ bảng sàn rỗng TRÙNG bảng sàn của lượt chạy lúc chưa đặt sàn. Ảnh chụp không cứu được ca này."""
+    h, d = admin_token_headers, luot_cu
+    r = await client.post(f"{P}/{d['sid']}/cancel", headers=h, json={"version": 3, "reason": "Lý do giả huỷ"})
+    assert r.status_code == 200 and r.json()["floors"] == [], r.text
+    assert await _xem(client, h, d, duong) is True

@@ -1618,13 +1618,14 @@ def member_set_sha256(profile_ids: Iterable[int]) -> str:
 @dataclass(frozen=True)
 class SessionInputs:
     """Đầu vào HIỆN TẠI của một lần xét mà người dùng sửa được (danh sách + điểm sàn + bảng chỉ tiêu năm) — để so với đầu vào đã chụp
-    của một lượt. ``floors`` cùng dạng ``inputs.floors`` (:func:`floors_snapshot`); ``quota_table`` cùng dạng ``inputs.quota_table``
+    của một lượt. ``floors`` cùng dạng ``inputs.floors`` (:func:`floors_snapshot`), ``None`` = sàn đã giải phóng khi huỷ lần xét, không còn
+    gì để so; ``quota_table`` cùng dạng ``inputs.quota_table``
     (``{status, version, quota_fingerprint}``), ``None`` = nơi gọi không đọc (lần xét chưa có lượt nào để so). Lần xét toàn năm: chỉ
     ``scope_kind`` có nghĩa."""
 
     scope_kind: str
     member_ids: Tuple[int, ...] = ()
-    floors: Tuple[Mapping[str, Any], ...] = ()
+    floors: Optional[Tuple[Mapping[str, Any], ...]] = ()
     quota_table: Optional[Mapping[str, Any]] = None
 
 
@@ -1647,13 +1648,15 @@ def input_outdated(run_inputs: Mapping[str, Any], current: SessionInputs) -> boo
     ``version``, nên so số thì "thêm một em rồi bỏ chính em ấy" cũng thành cũ dù máy xét nhận đúng đầu vào ấy (hợp đồng bổ sung 1 §2).
     Mọi thay đổi có thật của danh sách hoặc điểm sàn đều đổi nội dung ⇒ không lọt ca nào mà phép so số bắt được. Bảng chỉ tiêu so bằng
     :func:`quota_table_changed` (bổ sung 3 §1: giảm chỉ tiêu làm đổi ai còn chỗ dù danh sách và giấy tờ y nguyên). Lượt thiếu khoá
-    (dữ liệu dựng tay) ⇒ coi là cũ."""
+    (dữ liệu dựng tay) ⇒ coi là cũ. Lần xét đã huỷ (``floors`` là ``None``) ⇒ LUÔN cũ: nếu so với bảng sàn đã bị xoá trống thì lượt chạy
+    lúc chưa có sàn, vốn đã cũ trước khi huỷ, lại thành còn đúng."""
     if current.scope_kind == REVIEW_SCOPE_YEAR:
         return False
     if current.scope_kind != REVIEW_SCOPE_LIST:
         raise ReviewInputError("Phạm vi lần xét lạ: %r" % (current.scope_kind,))
     return (
         run_inputs.get("member_set_sha256") != member_set_sha256(current.member_ids)
+        or current.floors is None
         or run_inputs.get("floors") != [dict(f) for f in current.floors]
         or quota_table_changed(run_inputs, current.quota_table)
     )

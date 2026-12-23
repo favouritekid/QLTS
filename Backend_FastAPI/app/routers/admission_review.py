@@ -257,7 +257,7 @@ async def list_review_sessions(
     page_size: int = Query(LIST_PAGE_SIZE_DEFAULT, ge=1, le=LIST_PAGE_SIZE_MAX),
     current_user: models.User = deps.CasbinAuth,
     viewer: deps.ReviewViewScope = Depends(deps.require_review_viewer),
-    db: AsyncSession = Depends(database.get_db),
+    db: AsyncSession = Depends(deps.get_review_snapshot),
 ):
     return await review_service.list_sessions(
         db,
@@ -306,7 +306,7 @@ async def get_review_session(
     session_id: int = Path(..., ge=1),
     current_user: models.User = deps.CasbinAuth,
     viewer: deps.ReviewViewScope = Depends(deps.require_review_viewer),
-    db: AsyncSession = Depends(database.get_db),
+    db: AsyncSession = Depends(deps.get_review_snapshot),
 ):
     out = await review_service.get_session_out(
         db, session_id, scope_kinds=viewer.scope_kinds, can_manage=viewer.can_manage
@@ -415,7 +415,7 @@ async def list_review_runs(
     page_size: int = Query(LIST_PAGE_SIZE_DEFAULT, ge=1, le=LIST_PAGE_SIZE_MAX),
     current_user: models.User = deps.CasbinAuth,
     _admin: models.User = Depends(deps.require_review_admin),
-    db: AsyncSession = Depends(database.get_db),
+    db: AsyncSession = Depends(deps.get_review_snapshot),
 ):
     return await review_service.list_runs(db, session_id, page=page, page_size=page_size)
 
@@ -434,7 +434,7 @@ async def get_review_run(
     run_id: int = Path(..., ge=1),
     current_user: models.User = deps.CasbinAuth,
     _admin: models.User = Depends(deps.require_review_admin),
-    db: AsyncSession = Depends(database.get_db),
+    db: AsyncSession = Depends(deps.get_review_snapshot),
 ):
     out = await review_service.get_run_out(db, session_id, run_id)
     response.headers["Cache-Control"] = NO_STORE
