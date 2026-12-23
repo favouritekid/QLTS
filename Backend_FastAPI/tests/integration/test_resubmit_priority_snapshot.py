@@ -27,6 +27,7 @@ from app import models
 from app.database import AsyncSessionLocal
 from app.services import admission_service, priority_override_service, priority_service
 from tests.api.test_major_change_reprice import (
+    _fee,
     _path_count,
     _seed_choice_scores,
     _seed_profile_fee_invoice,
@@ -534,17 +535,20 @@ async def test_ca06_du_lieu_goc_da_doi_thi_an_dinh_tay_het_hieu_luc_va_chan(
 # ============================================================================
 
 
-async def seed_major_change(deps: dict, *, status: str, **fields) -> dict:
-    """NV1 = ngành CŨ (path A, KV tắt cộng), NV2 = ngành trúng tuyển (path B, KV bật cộng).
+async def seed_major_change(
+    deps: dict, *, status: str, priced_from_tag: str = "b", single_choice: bool = False, **fields
+) -> dict:
+    """NV1 = ngành CŨ (path A, KV tắt cộng), NV2 = ngành trúng tuyển (path B, KV bật cộng). ``applied_rules`` trỏ đường CŨ (A).
 
-    Phí HK1 đã định giá theo ngành B: bước định giá lại từ chối hồ sơ còn nguyện vọng "trúng tuyển" (ngoài phạm vi ca
-    này), còn khi ngành định giá không đổi thì nó đứng yên. ``applied_rules`` vẫn trỏ đường CŨ (A).
+    Mặc định phí HK1 đã định giá theo ngành B ⇒ bước định giá lại đứng yên: ca dùng mặc định chỉ chứng minh việc CHỌN ngành.
+    ``priced_from_tag="a"`` ⇒ bước ấy chạy thật: hồ sơ hai nguyện vọng (còn nguyện vọng "trúng tuyển") thì nó TỪ CHỐI,
+    ``single_choice=True`` (chỉ một nguyện vọng B, chưa có kết quả) thì nó định giá lại sang B.
 
     ``submission_count``: A = 5 (đã gồm hồ sơ này), B = 0.
     """
     majors = await _seed_two_majors(deps, price_a=Decimal("6500000"), price_b=Decimal("9200000"))
     ids = await _seed_profile_fee_invoice(
-        deps, majors, choice_tag="b", priced_from_tag="b", resolved_tag="b",
+        deps, majors, choice_tag="b", priced_from_tag=priced_from_tag, resolved_tag=priced_from_tag,
         price_a=Decimal("6500000"), paid=Decimal("3000000"),
     )
     school = await seed_school("KV2")
@@ -582,20 +586,21 @@ async def seed_major_change(deps: dict, *, status: str, **fields) -> dict:
                     .where(models.AdmissionPath.id == majors[f"path_{tag}"])
                     .values(bonus_rule_override=rule, submission_count=count)
                 )
-            choice = (
-                await s.execute(
-                    select(models.AdmissionProfileChoice).where(
-                        models.AdmissionProfileChoice.admission_profile_id == ids["profile_id"]
+            if not single_choice:
+                choice = (
+                    await s.execute(
+                        select(models.AdmissionProfileChoice).where(
+                            models.AdmissionProfileChoice.admission_profile_id == ids["profile_id"]
+                        )
                     )
-                )
-            ).scalar_one()
-            choice.display_order = 2
-            choice.decision = "admitted"
-            await s.flush()
-            s.add(models.AdmissionProfileChoice(
-                admission_profile_id=ids["profile_id"], admission_path_id=majors["path_a"],
-                path_subject_group_config_id=majors["config_a"], display_order=1, decision="pending",
-            ))
+                ).scalar_one()
+                choice.display_order = 2
+                choice.decision = "admitted"
+                await s.flush()
+                s.add(models.AdmissionProfileChoice(
+                    admission_profile_id=ids["profile_id"], admission_path_id=majors["path_a"],
+                    path_subject_group_config_id=majors["config_a"], display_order=1, decision="pending",
+                ))
             profile = await s.get(models.AdmissionProfile, ids["profile_id"])
             for name, value in columns.items():
                 setattr(profile, name, value)
@@ -645,6 +650,29 @@ async def test_ca07_nop_lan_dau_khi_doi_nganh_lay_kv_theo_nganh_trung_tuyen(
     assert await _path_count(ids["majors"]["path_b"]) == 1
 
 
+async def test_ca07_dinh_gia_lai_that_di_cung_lan_chup_kv(
+    client, admin_token_headers, seed_lead_dependencies, monkeypatch
+):
+    """Bước định giá lại học phí chạy THẬT sau khi chụp KV: cả hai cùng được lưu trong một lần nộp lại."""
+    rebuild_documents(monkeypatch)
+    ids = await seed_major_change(
+        seed_lead_dependencies, status="revision_requested", priced_from_tag="a", single_choice=True,
+        priority_resolution_snapshot=old_snapshot("KV1"),
+    )
+
+    response = await officer_resubmit(client, admin_token_headers, ids["profile_id"])
+
+    assert response.status_code == 200, response.text
+    profile = await read_profile(ids["profile_id"])
+    assert profile.priority_resolution_snapshot["kv_resolved"] == "KV2"
+    assert profile.priority_resolution_snapshot["path_bonus_rule"] == BAT_KV
+    assert profile.major_change_requested is False
+    fee = await _fee(ids["fee_id"])
+    assert (fee.final_amount, fee.awaiting_accountant_confirmation) == (Decimal("9200000"), True)
+    assert await _path_count(ids["majors"]["path_a"]) == 4
+    assert await _path_count(ids["majors"]["path_b"]) == 1
+
+
 # ============================================================================
 # Ca 13 — không ra trình độ
 # ============================================================================
@@ -663,7 +691,9 @@ async def test_ca13_khong_co_nguyen_vong_thi_chan_va_bao_them_nguyen_vong(
     response = await officer_resubmit(client, admin_token_headers, ids["profile_id"])
 
     await assert_blocked(response, ids["profile_id"], snapshot_before=before)
-    assert "nguyện vọng" in response.json()["detail"].lower(), response.text
+    detail = response.json()["detail"]
+    assert "thêm nguyện vọng" in detail, response.text
+    assert "Admin" in detail and "ấn định khu vực" in detail, "phải chỉ lối ra khi không thêm được nguyện vọng"
 
 
 async def test_ca13_nganh_thieu_trinh_do_thi_chan_va_bao_admin_cau_hinh(
@@ -805,6 +835,55 @@ async def test_ca15_kv9_bi_chan_o_nop_lan_dau(client, admin_token_headers, seed_
     assert response.json()["status"] == "draft", response.text
     assert any("KV9" in error for error in response.json()["validation_errors"]), response.text
     assert (await read_profile(ids["profile_id"])).status == "draft"
+
+
+async def test_ca15_ly_do_an_dinh_sai_kieu_thi_chan_khong_phai_500(
+    client, admin_token_headers, admin_user_in_db, seed_lead_dependencies
+):
+    """Ảnh ấn định tay có ô lý do không phải chuỗi: không chứng minh được xuất xứ ⇒ 400 có mã, hồ sơ giữ nguyên."""
+    chain = await seed_chain(seed_lead_dependencies["unit_id"])
+    school = await seed_school("KV2")
+    ids = await make_profile(
+        seed_lead_dependencies,
+        offering_admission_config_id=chain["config_id"], academic_history=thpt_history(school),
+    )
+    await admin_override_kv(ids["profile_id"], admin_user_in_db["id"], "KV1")
+    broken = {
+        **(await read_profile(ids["profile_id"])).priority_resolution_snapshot,
+        "manual_override_reason": ["Đã đối chiếu học bạ bản gốc của thí sinh"],
+    }
+    await patch_profile(ids["profile_id"], priority_resolution_snapshot=broken)
+
+    response = await officer_resubmit(client, admin_token_headers, ids["profile_id"])
+
+    await assert_blocked(response, ids["profile_id"], snapshot_before=broken)
+    assert "snapshot_reason_too_short" in response.json()["detail"], response.text
+
+
+async def test_ca15_buoc_chup_hong_ma_anh_cu_sai_kieu_thi_nop_lan_dau_van_tra_cau_bao(
+    client, admin_token_headers, seed_lead_dependencies, monkeypatch
+):
+    """Nộp lần đầu gom lỗi của bước chụp rồi đọc lại ảnh CŨ: ô luật của ảnh ấy hỏng kiểu cũng phải ra câu chặn."""
+    chain = await seed_chain(seed_lead_dependencies["unit_id"])
+    school = await seed_school("KV2")
+    broken = old_snapshot("KV1", rule_applied=["longest_duration"])
+    ids = await make_profile(
+        seed_lead_dependencies, status="draft", applied_rules=GPA_ONLY, priority_resolution_snapshot=broken,
+        offering_admission_config_id=chain["config_id"], academic_history=thpt_history(school),
+    )
+
+    async def _boom(*args, **kwargs):
+        raise RuntimeError("lỗi lạ khi tính khu vực")
+
+    monkeypatch.setattr(priority_service, "resolve_kv_honouring_manual_override", _boom)
+
+    response = await officer_submit(client, admin_token_headers, ids["profile_id"])
+
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "draft", response.text
+    errors = response.json()["validation_errors"]
+    assert any("KV_RESOLUTION_FAILED" in error for error in errors), response.text
+    assert any("KV_UNRESOLVED" in error for error in errors), response.text
 
 
 # ============================================================================

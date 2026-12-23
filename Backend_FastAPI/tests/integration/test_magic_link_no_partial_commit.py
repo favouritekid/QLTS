@@ -9,7 +9,7 @@ from sqlalchemy import select, update
 
 from app import models
 from app.database import AsyncSessionLocal
-from tests.api.test_major_change_reprice import _path_count
+from tests.api.test_major_change_reprice import _fee, _path_count
 from tests.integration.test_resubmit_priority_snapshot import (
     GPA_ONLY,
     candidate,
@@ -26,6 +26,7 @@ from tests.integration.test_resubmit_priority_snapshot import (
     seed_school,
     thpt_history,
 )
+from tests.fixtures.builders import _next_id
 
 pytestmark = pytest.mark.asyncio
 
@@ -45,9 +46,62 @@ async def _token_row(value: str):
         ).scalar_one()
 
 
+async def _documents(profile_id: int) -> tuple[list, int]:
+    """(dòng giấy của hồ sơ, số dòng sổ "đã dựng lại bộ giấy")."""
+    async with AsyncSessionLocal() as s:
+        rows = await s.execute(
+            select(models.ProfileDocument.document_type_id, models.ProfileDocument.status)
+            .where(models.ProfileDocument.profile_id == profile_id)
+            .order_by(models.ProfileDocument.id)
+        )
+        audit = await s.execute(
+            select(models.EntityAuditLog.id).where(
+                models.EntityAuditLog.entity_type == "AdmissionProfile",
+                models.EntityAuditLog.entity_id == profile_id,
+                models.EntityAuditLog.action == "documents_reresolved",
+            )
+        )
+        return [tuple(row) for row in rows.all()], len(audit.all())
+
+
+async def _set_path_b(ids: dict, **values) -> None:
+    async with AsyncSessionLocal() as s:
+        async with s.begin():
+            await s.execute(
+                update(models.AdmissionPath)
+                .where(models.AdmissionPath.id == ids["majors"]["path_b"])
+                .values(**values)
+            )
+
+
+async def _seed_optional_document(path_id: int) -> None:
+    """Cấu hình giấy THẬT cho phương thức của đường xét: một loại giấy KHÔNG bắt buộc (bộ giấy đổi mà không chặn nộp)."""
+    n = _next_id()
+    async with AsyncSessionLocal() as s:
+        async with s.begin():
+            path = await s.get(models.AdmissionPath, path_id)
+            offering_type = (
+                await s.execute(
+                    select(models.ConfigOfferingType).where(models.ConfigOfferingType.code == "chinh_quy")
+                )
+            ).scalar_one()
+            document = models.ConfigDocumentType(code=f"kv_doc_{n}", name=f"Giấy thử {n}", display_order=1)
+            group = models.DocumentGroup(
+                offering_type_id=offering_type.id, admission_method_id=path.admission_method_id,
+                code=f"KVDG_{n}", name=f"Nhóm giấy thử {n}", is_active=True,
+            )
+            s.add_all([document, group])
+            await s.flush()
+            s.add(models.DocumentGroupItem(
+                group_id=group.id, document_type_id=document.id, is_mandatory=False, requires_upload=True,
+                submission_format="photo", display_order=1,
+            ))
+
+
 async def _state(ids: dict, token: str) -> dict:
     """Mọi thứ phải "như cũ" sau một lượt bị từ chối."""
     profile = await read_profile(ids["profile_id"])
+    documents, documents_audit = await _documents(ids["profile_id"])
     row = await _token_row(token)
     return {
         "status": profile.status,
@@ -59,6 +113,8 @@ async def _state(ids: dict, token: str) -> dict:
         "token_used": row.confirmed_at,
         "token_attempts": row.attempt_count,
         "audit": len(await read_audit(ids["profile_id"])),
+        "documents": documents,
+        "documents_audit": documents_audit,
     }
 
 
@@ -77,11 +133,8 @@ async def test_ca08_ca16_doi_nganh_truot_kv_thi_lui_het_va_dung_lai_chinh_lien_k
 
     response = await candidate(client, "resubmit", token, ids["last4"])
 
+    # Ca này CHỈ canh việc lùi giao dịch; hình dạng câu trả lời do ``test_ca16_truot_kv_…`` canh riêng.
     assert response.status_code == 400, response.text
-    assert response.json() == {
-        "detail": CANDIDATE_MESSAGE,
-        "error_code": "BUSINESS_RULE_VIOLATION",
-    }
     assert await _state(ids, token) == before
 
     await patch_profile(ids["profile_id"], academic_history=history)
@@ -92,6 +145,60 @@ async def test_ca08_ca16_doi_nganh_truot_kv_thi_lui_het_va_dung_lai_chinh_lien_k
     assert after["status"] == "resubmitted"
     assert (after["path_a"], after["path_b"]) == (4, 1)
     assert after["token_used"] is not None
+
+
+async def test_ca08_dinh_gia_lai_tu_choi_sau_khi_da_chup_kv_thi_lui_het(
+    client, seed_lead_dependencies, monkeypatch
+):
+    """Bước định giá lại chạy SAU khi đã chụp KV, chuyển chỉ tiêu, ghi sổ và đổi trạng thái: nó từ chối thì mọi thứ phải lùi."""
+    rebuild_documents(monkeypatch)
+    ids = await seed_major_change(
+        seed_lead_dependencies, status="revision_requested", priced_from_tag="a",
+        priority_resolution_snapshot=old_snapshot("KV1"),
+    )
+    token = await make_token(ids["profile_id"], "resubmit")
+    before = await _state(ids, token)
+
+    response = await candidate(client, "resubmit", token, ids["last4"])
+
+    assert response.status_code == 400, response.text
+    assert await _state(ids, token) == before
+    fee = await _fee(ids["fee_id"])
+    assert (fee.final_amount, fee.awaiting_accountant_confirmation) == (6500000, False)
+
+
+async def test_ca16_truot_kv_thi_thi_sinh_chi_nhan_hai_khoa(client, seed_lead_dependencies):
+    chain = await seed_chain(seed_lead_dependencies["unit_id"])
+    ids = await make_profile(
+        seed_lead_dependencies, offering_admission_config_id=chain["config_id"], academic_history=[],
+    )
+    token = await make_token(ids["profile_id"], "resubmit")
+
+    response = await candidate(client, "resubmit", token, ids["last4"])
+
+    assert response.status_code == 400, response.text
+    assert response.json() == {
+        "detail": CANDIDATE_MESSAGE,
+        "error_code": "BUSINESS_RULE_VIOLATION",
+    }
+
+
+async def test_ca15_nop_lan_dau_qua_lien_ket_gap_ma_la_thi_khong_lo_gia_tri_tho(client, seed_lead_dependencies):
+    """Danh mục trả mã khu vực lạ: cán bộ thấy giá trị thô để sửa, thí sinh thì không; ảnh chụp vẫn lưu nguyên."""
+    chain = await seed_chain(seed_lead_dependencies["unit_id"])
+    school = await seed_school("KV9")
+    ids = await make_profile(
+        seed_lead_dependencies, status="draft", applied_rules=GPA_ONLY,
+        offering_admission_config_id=chain["config_id"], academic_history=thpt_history(school),
+    )
+    token = await make_token(ids["profile_id"], "submit")
+
+    response = await candidate(client, "submit", token, ids["last4"])
+
+    assert response.status_code == 400, response.text
+    assert "kv_code_not_recognized" in response.json()["detail"], response.text
+    assert "KV9" not in response.text
+    assert (await read_profile(ids["profile_id"])).priority_resolution_snapshot["kv_resolved"] == "KV9"
 
 
 async def test_ca16_khong_nguyen_vong_thi_thi_sinh_chi_nhan_hai_khoa(client, seed_lead_dependencies):
@@ -121,13 +228,7 @@ async def test_ca09_duong_moi_day_chi_tieu_thi_lui_het(
     ids = await seed_major_change(
         seed_lead_dependencies, status=status, priority_resolution_snapshot=old_snapshot("KV1"),
     )
-    async with AsyncSessionLocal() as s:
-        async with s.begin():
-            await s.execute(
-                update(models.AdmissionPath)
-                .where(models.AdmissionPath.id == ids["majors"]["path_b"])
-                .values(round_quota=1, submission_count=1)
-            )
+    await _set_path_b(ids, round_quota=1, submission_count=1)
     token = await make_token(ids["profile_id"], action)
     before = await _state(ids, token)
     assert (before["path_a"], before["path_b"]) == (5, 1)
@@ -137,6 +238,35 @@ async def test_ca09_duong_moi_day_chi_tieu_thi_lui_het(
     assert response.status_code == 400, response.text
     assert "đủ chỉ tiêu" in response.json()["detail"], response.text
     assert await _state(ids, token) == before
+
+
+@pytest.mark.parametrize(
+    "action, status", [("resubmit", "revision_requested"), ("submit", "draft")]
+)
+async def test_ca09_bo_giay_dung_that_cung_lui_het(client, seed_lead_dependencies, action, status):
+    """Không thay bước dựng bộ giấy: dòng giấy và dòng sổ mà nó ghi THẬT phải lùi cùng giao dịch. Lượt sau (đã mở chỗ) đi
+    trọn và có đúng một dòng mỗi loại — chứng minh ở lượt đầu bước ấy có ghi, chứ không phải đứng yên."""
+    ids = await seed_major_change(
+        seed_lead_dependencies, status=status, priority_resolution_snapshot=old_snapshot("KV1"),
+    )
+    await _seed_optional_document(ids["majors"]["path_b"])
+    await _set_path_b(ids, round_quota=1, submission_count=1)
+    token = await make_token(ids["profile_id"], action)
+    before = await _state(ids, token)
+    assert (before["documents"], before["documents_audit"]) == ([], 0)
+
+    response = await candidate(client, action, token, ids["last4"])
+
+    assert response.status_code == 400, response.text
+    assert "đủ chỉ tiêu" in response.json()["detail"], response.text
+    assert await _state(ids, token) == before
+
+    await _set_path_b(ids, round_quota=5)
+    again = await candidate(client, action, token, ids["last4"])
+
+    assert again.status_code == 200, again.text
+    after = await _state(ids, token)
+    assert (len(after["documents"]), after["documents_audit"]) == (1, 1)
 
 
 async def test_ca10_rut_o_trang_thai_khong_rut_duoc_thi_lien_ket_chua_bi_danh_dau(

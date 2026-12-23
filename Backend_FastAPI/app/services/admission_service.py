@@ -6820,17 +6820,20 @@ def _calculate_and_update_totals(profile: models.AdmissionProfile, scores: list 
 # block với BadRequest tiếng Việt + guidance.
 # Một nguồn (C8b): tập và vị từ sống ở ``priority_service`` — T6 dùng CHUNG. Tên cũ giữ làm bí danh.
 from .priority_service import KV_SUCCESS_RULE_APPLIED as _KV_SUCCESS_RULE_APPLIED  # noqa: E402
+from .priority_service import is_kv_success_rule as _is_kv_success_rule  # noqa: E402
 from .priority_service import kv_snapshot_resolved as _kv_snapshot_resolved  # noqa: E402
 from .priority_service import kv_snapshot_blocks_submit as _kv_snapshot_blocks_submit  # noqa: E402
 
 
-def _kv_unresolved_reason(snapshot: dict) -> str:
-    """Mã lý do của một ảnh chụp ĐÃ biết là chưa phân giải — MỘT nguồn cho câu báo của nộp lần đầu và nộp lại."""
+def _kv_unresolved_reason(snapshot: dict, *, for_applicant: bool = False) -> str:
+    """Mã lý do của một ảnh chụp ĐÃ biết là chưa phân giải — MỘT nguồn cho câu báo của nộp lần đầu và nộp lại.
+
+    ``for_applicant`` ⇒ không kèm giá trị thô của danh mục (cán bộ cần nó để sửa đúng dòng; log luôn có)."""
     kv_code = snapshot.get("kv_resolved")
-    if kv_code is not None and snapshot.get("rule_applied") in _KV_SUCCESS_RULE_APPLIED:
+    if kv_code is not None and _is_kv_success_rule(snapshot.get("rule_applied")):
         # Luật chạy trọn mà vẫn chưa phân giải ⇒ danh mục trả mã ngoài bốn mã KV; ``basis_reason`` lúc này chỉ tả luật đã
         # chạy, nêu ra làm lý do là chỉ sai chỗ cần sửa.
-        return f"kv_code_not_recognized:{kv_code}"
+        return "kv_code_not_recognized" if for_applicant else f"kv_code_not_recognized:{kv_code}"
     return (
         snapshot.get("reason")
         or snapshot.get("basis_reason")
@@ -6842,6 +6845,8 @@ def _kv_unresolved_reason(snapshot: dict) -> str:
 def _kv_unresolved_error_message(
     snapshot: Optional[dict],
     profile_id: int,
+    *,
+    for_applicant: bool = False,
 ) -> Optional[str]:
     """Return error message string nếu snapshot không emit engine success;
     None khi snapshot resolve thành công.
@@ -6870,6 +6875,7 @@ def _kv_unresolved_error_message(
     Args:
         snapshot: profile.priority_resolution_snapshot (dict | None).
         profile_id: id cho log context.
+        for_applicant: câu tới tay thí sinh (nộp qua liên kết) — xem ``_kv_unresolved_reason``.
 
     Returns:
         Error message tiếng Việt nếu unresolved; None nếu pass.
@@ -6897,7 +6903,7 @@ def _kv_unresolved_error_message(
             profile_id=profile_id,
         )
     else:
-        reason = _kv_unresolved_reason(snapshot)
+        reason = _kv_unresolved_reason(snapshot, for_applicant=for_applicant)
         log.info(
             "submit_blocked_kv_unresolved",
             profile_id=profile_id,
@@ -6994,8 +7000,13 @@ def _resubmit_target_gap_message(
             "thống hỗ trợ. Vui lòng báo Admin cấu hình trình độ / loại hình đào tạo của ngành rồi nộp lại."
         )
     if getattr(profile, "uses_choice_engine", False):
-        return (
-            "Chưa tính được khu vực ưu tiên vì hồ sơ chưa có nguyện vọng 1. Vui lòng thêm nguyện vọng rồi nộp lại."
+        head = "Chưa tính được khu vực ưu tiên vì hồ sơ chưa có nguyện vọng 1. "
+        if profile.status == "rejected":
+            # Trạng thái này không thêm được nguyện vọng và cũng không ấn định tay được.
+            return head + "Vui lòng nhờ Admin trả hồ sơ về nháp, thêm nguyện vọng rồi nộp."
+        return head + (
+            "Vui lòng thêm nguyện vọng rồi nộp lại. Nếu không thêm được (đợt xét đã đóng hoặc hồ sơ đã có học phí) thì báo "
+            "Admin xử lý, hoặc nhờ quản lý xác minh và ấn định khu vực ưu tiên."
         )
     # Hồ sơ kiểu cũ (một nguyện vọng) không thêm được nguyện vọng ⇒ chỉ Admin gỡ được.
     return (
@@ -8347,7 +8358,9 @@ async def submit_and_evaluate(
     # cần manual; flush + commit ở `if errors:` branch persist signal đó cho
     # admin/manager override draft.
     kv_error = _kv_unresolved_error_message(
-        profile.priority_resolution_snapshot, profile_id
+        profile.priority_resolution_snapshot,
+        profile_id,
+        for_applicant=current_user is None,
     )
     if kv_error:
         errors.append(kv_error)

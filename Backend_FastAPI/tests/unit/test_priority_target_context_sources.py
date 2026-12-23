@@ -12,7 +12,9 @@ from sqlalchemy import select
 from app import models
 from app.database import AsyncSessionLocal
 from app.services import priority_service
+from app.services.admission_service import _kv_unresolved_error_message, _resubmit_target_gap_message
 from app.services.priority_service import (
+    decide_manual_override_provenance,
     derive_profile_target_context,
     kv_snapshot_resolved,
     manual_override_claim_refusal,
@@ -49,6 +51,44 @@ async def test_ca15_anh_chup_sai_kieu_la_chua_phan_giai_khong_phai_loi_500(value
     assert not kv_snapshot_resolved({"rule_applied": value, "kv_resolved": "KV1"})
     claim = SimpleNamespace(priority_resolution_snapshot={"kv_resolved": value})
     assert manual_override_claim_refusal(claim) == "snapshot_kv_invalid"
+
+
+@pytest.mark.parametrize("value", [["longest_duration"], {"rule": "longest_duration"}, 1, True])
+async def test_ca15_cau_bao_loi_cua_anh_chup_sai_kieu_luat_khong_no(value):
+    """Câu báo tra ``rule_applied`` thêm một lần sau vị từ chung: ảnh hỏng phải ra câu chặn, không ra ``TypeError``."""
+    message = _kv_unresolved_error_message({"rule_applied": value, "kv_resolved": "KV1"}, 1)
+    assert message is not None and "KV_UNRESOLVED" in message
+
+
+def _claim(**extra) -> SimpleNamespace:
+    return SimpleNamespace(priority_resolution_snapshot={
+        "kv_resolved": "KV1", "manual_override_by": 7, "manual_override_at": "2026-12-01T00:00:00+00:00",
+        "manual_override_reason": "Đã đối chiếu học bạ bản gốc của thí sinh", **extra,
+    })
+
+
+@pytest.mark.parametrize("value", [["Đã đối chiếu học bạ bản gốc của thí sinh"], {"ly_do": "x"}, 10**30, True])
+async def test_ca15_ly_do_an_dinh_sai_kieu_la_khong_khai_ly_do(value):
+    claim = _claim(manual_override_reason=value)
+    assert manual_override_claim_refusal(claim) == "snapshot_reason_too_short"
+    assert decide_manual_override_provenance(claim, None) == (False, "snapshot_reason_too_short", {})
+
+
+async def test_ca15_vai_tro_trong_so_sai_kieu_thi_khong_cong_nhan():
+    row = SimpleNamespace(
+        id=1, actor_id=7, new_value={"kv_resolved": "KV1"}, audit_metadata={"actor_role": ["admin"]}, created_at=None,
+    )
+    assert decide_manual_override_provenance(_claim(), row) == (False, "actor_role_not_allowed", {})
+
+
+# --- Ca 13 (câu báo) -------------------------------------------------------
+
+
+async def test_ca13_cau_bao_ho_so_bi_tu_choi_khong_chi_vao_loi_da_khoa():
+    """Hồ sơ bị từ chối không thêm được nguyện vọng và không ấn định tay được: chỉ còn lối nhờ Admin trả về nháp."""
+    gap = TargetLevelConfigGap("x", gap_kind="admission_path_missing")
+    message = _resubmit_target_gap_message(SimpleNamespace(uses_choice_engine=True, status="rejected"), gap)
+    assert "về nháp" in message and "ấn định" not in message
 
 
 # --- Ca 19, 20 -------------------------------------------------------------

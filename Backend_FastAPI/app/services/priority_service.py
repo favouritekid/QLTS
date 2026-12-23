@@ -192,15 +192,16 @@ def _is_priority_kv_code(value: Any) -> bool:
     return isinstance(value, str) and value in PRIORITY_KV_CODES
 
 
+def is_kv_success_rule(value: Any) -> bool:
+    """``value`` là một luật trong ``KV_SUCCESS_RULE_APPLIED`` — kiểm kiểu trước khi tra tập, cùng lý do với
+    :func:`_is_priority_kv_code`. Mọi nơi hỏi "luật này có phải luật đã chạy trọn" gọi hàm này, không tra tập trực tiếp."""
+    return isinstance(value, str) and value in KV_SUCCESS_RULE_APPLIED
+
+
 def kv_snapshot_resolved(snapshot: Optional[dict]) -> bool:
     """KV đã phân giải ⇔ ``rule_applied`` thuộc whitelist VÀ ``kv_resolved`` là một trong ``PRIORITY_KV_CODES``."""
     s = snapshot if isinstance(snapshot, dict) else {}
-    rule = s.get("rule_applied")
-    return (
-        isinstance(rule, str)
-        and rule in KV_SUCCESS_RULE_APPLIED
-        and _is_priority_kv_code(s.get("kv_resolved"))
-    )
+    return is_kv_success_rule(s.get("rule_applied")) and _is_priority_kv_code(s.get("kv_resolved"))
 
 
 #: L3 (owner 22-11, ``logs-P5/cong-bo-ket-qua/gd2/l3/QUYET-DINH-OWNER-L3-5-CAU-2026-11-22.md`` +
@@ -2017,6 +2018,12 @@ async def latest_manual_override_audit_rows(db: Any, profile_ids: Sequence[int])
     return {int(r.profile_id): r for r in (await db.execute(stmt)).scalars()}
 
 
+def _claimed_override_reason(snapshot: dict) -> str:
+    """Lý do ấn định tay ghi trong ảnh chụp; giá trị JSON không phải chuỗi ⇒ rỗng (coi như không khai lý do)."""
+    raw = snapshot.get("manual_override_reason")
+    return raw.strip() if isinstance(raw, str) else ""
+
+
 def manual_override_claim_refusal(profile: Any) -> Optional[str]:
     """Bước 1 (thuần) của :func:`verify_manual_override_provenance`: ảnh chụp có khai override ĐỦ dạng không — ``None`` = đủ;
     không thì mã từ chối (``no_prior_snapshot`` / ``snapshot_kv_invalid`` / ``snapshot_missing_actor`` /
@@ -2028,7 +2035,7 @@ def manual_override_claim_refusal(profile: Any) -> Optional[str]:
     claimed_kv = snapshot.get("kv_resolved")
     claimed_by = snapshot.get("manual_override_by")
     claimed_at = _parse_iso_utc(snapshot.get("manual_override_at"))
-    claimed_reason = (snapshot.get("manual_override_reason") or "").strip()
+    claimed_reason = _claimed_override_reason(snapshot)
 
     if not _is_priority_kv_code(claimed_kv):
         return "snapshot_kv_invalid"
@@ -2054,7 +2061,7 @@ def decide_manual_override_provenance(
     claimed_kv = snapshot.get("kv_resolved")
     claimed_by = snapshot.get("manual_override_by")
     claimed_at = _parse_iso_utc(snapshot.get("manual_override_at"))
-    claimed_reason = (snapshot.get("manual_override_reason") or "").strip()
+    claimed_reason = _claimed_override_reason(snapshot)
 
     if audit_row is None:
         return False, "no_audit_row", {}
@@ -2068,7 +2075,8 @@ def decide_manual_override_provenance(
         return False, "audit_row_mismatch_actor", {}
     if new_value.get("kv_resolved") != claimed_kv:
         return False, "audit_row_mismatch_kv", {}
-    if metadata.get("actor_role") not in _MANUAL_OVERRIDE_ALLOWED_ACTOR_ROLES:
+    actor_role = metadata.get("actor_role")
+    if not isinstance(actor_role, str) or actor_role not in _MANUAL_OVERRIDE_ALLOWED_ACTOR_ROLES:
         return False, "actor_role_not_allowed", {}
 
     audited_at = _parse_iso_utc(audit_row.created_at)
@@ -2098,7 +2106,7 @@ def decide_manual_override_provenance(
         "manual_override_reason": claimed_reason,
         "evidence_file_id": snapshot.get("evidence_file_id"),
         "manual_override_audit_id": audit_row.id,
-        "manual_override_actor_role": metadata.get("actor_role"),
+        "manual_override_actor_role": actor_role,
         KV_INPUTS_FINGERPRINT_KEY: audited_fingerprint,
     }
     return True, None, evidence
