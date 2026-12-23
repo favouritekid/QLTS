@@ -18,7 +18,7 @@ from app.models.admission_review import (
     REVIEW_TAB_NOT_PASSED,
 )
 from app.services import admission_review_reason_catalog as catalog
-from app.services.admission_document_policy import APPLICANT_DOC_MUTATION_STATES
+from app.services.admission_document_policy import APPLICANT_DOC_MUTATION_STATES, REVIEWER_DOC_MUTATION_BLOCKED_STATES
 from app.services.admission_review_rules import (
     ALL_CHOICES_FAILED,
     CHOICE_BELOW_FLOOR,
@@ -30,6 +30,7 @@ from app.services.admission_review_rules import (
     QUOTA_CLOSED,
     WITHDRAWAL_PENDING_STATUS,
 )
+from app.services.admission_state_machine import is_final_state
 from app.services.council_document_render_service import strip_accents
 
 #: Mã giấy ⇒ khoá của ``document_gaps`` chứa danh sách mã loại giấy.
@@ -105,16 +106,24 @@ def _issue(entry: catalog.ReasonEntry, *, text: Optional[str] = None, detail: Op
 
 
 def _actionable(entry: catalog.ReasonEntry, profile_status: str) -> catalog.ReasonEntry:
-    """Mục "nộp / tải giấy" của hồ sơ đang ở trạng thái KHÔNG nhận giấy ⇒ đổi nhóm xử lý và bước tiếp theo sang việc phải làm trước (gỡ
-    trạng thái ấy). Trạng thái = lúc chạy kiểm (``profile_status`` của dòng), cùng thời điểm với mọi mục khác. "Có nhận giấy không" hỏi
-    ĐÚNG danh sách mà nút tải giấy dùng."""
-    if entry.code not in catalog.PAPER_SUBMISSION_CODES or profile_status in APPLICANT_DOC_MUTATION_STATES:
+    """Mục về giấy mà trạng thái hồ sơ KHÔNG cho làm (nộp / tải, hoặc duyệt) ⇒ đổi nhóm xử lý và bước tiếp theo sang việc phải làm trước
+    (gỡ trạng thái ấy); trạng thái cuối thì không gỡ được ⇒ trường quyết. Trạng thái = lúc chạy kiểm (``profile_status`` của dòng), cùng
+    thời điểm với mọi mục khác. "Có nhận giấy không", "có duyệt được không", "có phải trạng thái cuối không" đều hỏi ĐÚNG nguồn mà nút giấy
+    và bảng chuyển trạng thái dùng."""
+    if entry.code in catalog.PAPER_SUBMISSION_CODES:
+        blocked = profile_status not in APPLICANT_DOC_MUTATION_STATES
+    elif entry.code in catalog.PAPER_REVIEW_CODES:
+        blocked = profile_status in REVIEWER_DOC_MUTATION_BLOCKED_STATES
+    else:
+        blocked = False
+    if not blocked:
         return entry
-    owner_group, next_step = (
-        catalog.PAPER_BLOCKED_BY_WITHDRAWAL
-        if profile_status == WITHDRAWAL_PENDING_STATUS
-        else catalog.PAPER_BLOCKED_BY_STATUS
-    )
+    if is_final_state(profile_status):
+        owner_group, next_step = catalog.PAPER_BLOCKED_BY_FINAL_STATE
+    elif profile_status == WITHDRAWAL_PENDING_STATUS:
+        owner_group, next_step = catalog.PAPER_BLOCKED_BY_WITHDRAWAL
+    else:
+        owner_group, next_step = catalog.PAPER_BLOCKED_BY_STATUS
     return dataclasses.replace(entry, owner_group=owner_group, next_step=next_step)
 
 

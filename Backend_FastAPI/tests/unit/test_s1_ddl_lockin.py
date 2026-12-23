@@ -127,6 +127,29 @@ def test_trigger_pham_vi_luot_chan_luc_chen_va_coi_thieu_khoa_la_toan_nam():
     assert "coalesce(NEW.inputs ->> 'scope_kind', 'year') <> v_scope" in _chuan_hoa(ddl.SQL_FN_RUN_SCOPE_GUARD)
 
 
+def test_hai_trigger_hoi_dung_ten_dau_biet_pham_vi():
+    """Tên tham số nằm trong chữ SQL (không nội suy được vì phải khớp migration) ⇒ khoá với hằng mà repository đặt. Thiếu tham số thì
+    ``current_setting(…, true)`` trả NULL (hoặc chuỗi rỗng) ⇒ phải so ``IS DISTINCT FROM``, không so ``<>``."""
+    hoi = "current_setting('%s', true) IS DISTINCT FROM '1'" % ddl.SCOPE_AWARE_SETTING
+    assert [f.count(hoi) for f in (ddl.SQL_FN_SESSION_SCOPE_GUARD, ddl.SQL_FN_RUN_SCOPE_GUARD, ddl.SQL_FN_MEMBER_GUARD)] == [1, 1, 0]
+
+
+def test_chi_hai_ham_ghi_cua_repository_dat_dau():
+    """Dấu đặt ở nơi ghi, không ở dịch vụ: hàm ghi thứ ba mà quên thì lỗi ngay ở CSDL, còn đặt rộng (vd lúc mở kết nối) thì mọi câu SQL tay
+    chạy qua ứng dụng đều qua được hàng rào."""
+    from app.repositories import admission_review_repository as repo
+
+    goi = "await mark_scope_aware(db)"
+    assert all(goi in inspect.getsource(f) for f in (repo.update_session, repo.insert_run))
+    dem = {}
+    for p in (GOC / "app").rglob("*.py"):
+        s = p.read_text(encoding="utf-8")
+        n = s.count("mark_scope_aware(") + s.count("SCOPE_AWARE_SETTING") + s.count(ddl.SCOPE_AWARE_SETTING)
+        if n:
+            dem[p.relative_to(GOC).as_posix()] = s.count(goi)
+    assert dem == {TEP_DDL: 0, "app/repositories/admission_review_repository.py": 2}
+
+
 def test_khong_co_ky_tu_lam_hong_ddl_hoac_text():
     # DDL() nội suy bằng toán tử % ; text() hiểu :tên là tham số.
     for cau in (*ddl.STATEMENTS, *_mig().STATEMENTS):
@@ -137,8 +160,8 @@ def test_khong_co_ky_tu_lam_hong_ddl_hoac_text():
 def test_sqlstate_trigger_khop_hang():
     assert ddl.SQLSTATE_REVIEW_MEMBER_GUARD == "QLC30"
     assert ddl.SQL_FN_MEMBER_GUARD.count("ERRCODE = 'QLC30'") == 5
-    assert ddl.SQL_FN_SESSION_SCOPE_GUARD.count("ERRCODE = 'QLC30'") == 1
-    assert ddl.SQL_FN_RUN_SCOPE_GUARD.count("ERRCODE = 'QLC30'") == 1
+    assert ddl.SQL_FN_SESSION_SCOPE_GUARD.count("ERRCODE = 'QLC30'") == 2
+    assert ddl.SQL_FN_RUN_SCOPE_GUARD.count("ERRCODE = 'QLC30'") == 2
     mig = _mig()
     assert (mig.SQLSTATE_CASBIN_COUNT, mig.SQLSTATE_DOWNGRADE_DATA_PRESENT, mig.SQLSTATE_HALF_INSTALLED) == (
         "QLC31", "QLC32", "QLC33",

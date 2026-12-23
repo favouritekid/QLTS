@@ -360,6 +360,55 @@ async def test_em_dat_o_hai_danh_sach_nhap_thi_co_canh_bao(client, admin_token_h
     assert (muc["result"], ma_canh_bao(muc)) == ("passed_with_warning", ["selected_in_other_draft_session"])
 
 
+async def _a_da_kiem_b_chua(client, h, nen) -> tuple:
+    """Danh sách A đã kiểm và xếp em x (``version`` 3); danh sách B cũng có em x, chưa kiểm (``version`` 3)."""
+    a, b = await lan_xet_san(client, h, nen), await lan_xet_san(client, h, nen)
+    for sid in (a, b):
+        await them_ok(client, h, sid, [nen["hs"]["x"]], 2)
+    run = await chay_ok(client, h, a, 3)
+    assert (await dong_luot(client, h, a, run["id"]))[nen["hs"]["x"]]["tab"] == "auto"  # tiền đề
+    return a, b
+
+
+async def _canh_bao_x(client, h, nen, sid) -> list:
+    await chay_ok(client, h, sid, 3)
+    return ma_canh_bao((await theo_ho_so(client, h, sid))[nen["hs"]["x"]])
+
+
+@pytest.mark.parametrize("cach", ["bo_em", "doi_diem_san", "doi_chi_tieu", "doi_bo_luat"])
+async def test_ket_qua_cu_cua_danh_sach_kia_khong_sinh_canh_bao(client, admin_token_headers, nen, monkeypatch, cach):
+    """Codex R1: lượt mới nhất của A đã cũ (bảng kiểm của A cũng thôi hiện kết quả) ⇒ B không được báo em x "đang được xếp" ở A."""
+    h = admin_token_headers
+    a, b = await _a_da_kiem_b_chua(client, h, nen)
+    if cach == "bo_em":
+        await bo_ok(client, h, a, nen["hs"]["x"], 3)
+    elif cach == "doi_diem_san":
+        await luu_san(client, h, nen, a, 3, oto="9.50")
+    elif cach == "doi_chi_tieu":
+        await sql("UPDATE offering_academic_info SET annual_admission_quota = 499 WHERE id = :i", i=nen["ai"]["oto_cd"])
+    else:
+        monkeypatch.setattr("app.services.admission_review_rules.RULE_VERSION_LIST", "gd2c-list-thu")
+    assert await _canh_bao_x(client, h, nen, b) == []
+
+
+async def test_danh_sach_kia_kiem_lai_thi_canh_bao_tro_lai(client, admin_token_headers, nen):
+    h = admin_token_headers
+    a, b = await _a_da_kiem_b_chua(client, h, nen)
+    await sql("UPDATE offering_academic_info SET annual_admission_quota = 499 WHERE id = :i", i=nen["ai"]["oto_cd"])
+    await chay_ok(client, h, a, 3)
+    assert await _canh_bao_x(client, h, nen, b) == ["selected_in_other_draft_session"]
+
+
+async def test_toan_nam_van_doi_chieu_luot_moi_nhat_nhu_truoc(client, admin_token_headers, nen):
+    """Lần xét toàn năm không có khái niệm đầu vào cũ: chỉ tiêu đổi sau lượt của A, cờ ở B vẫn bật như trước S1."""
+    h, x = admin_token_headers, nen["hs"]["x"]
+    a, b = [await lan_xet_san(client, h, nen, scope_kind="year") for _ in range(2)]
+    await chay_ok(client, h, a, 2)
+    await sql("UPDATE offering_academic_info SET annual_admission_quota = 499 WHERE id = :i", i=nen["ai"]["oto_cd"])
+    run = await chay_ok(client, h, b, 2)
+    assert "selected_in_other_draft_session" in (await dong_luot(client, h, b, run["id"]))[x]["flags"]
+
+
 async def test_ban_nhap_trong_tron_van_co_dong_du_ma(client, admin_token_headers, nen):
     """Mục 8: lượt không lỗi; dòng nêu ĐỦ mọi thứ thiếu, không dừng ở "còn là bản nháp"."""
     h, nhap = admin_token_headers, nen["hs"]["nhap"]

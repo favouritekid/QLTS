@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
 from app import models
 from app.models.admission_review import REVIEW_RUN_DONE, REVIEW_SCOPE_YEAR, REVIEW_TABS
+from app.models.admission_review_member_ddl import SCOPE_AWARE_SETTING
 
 Executor = Union[AsyncSession, AsyncConnection]
 
@@ -94,9 +95,16 @@ async def insert_session(
     return obj
 
 
+async def mark_scope_aware(db: Executor) -> None:
+    """S1 — báo cho trigger rằng bản ứng dụng đang ghi BIẾT ``scope_kind``; có hiệu lực tới hết giao dịch. Gọi ở ĐÚNG hai hàm ghi mà
+    trigger hỏi dấu này (:func:`update_session`, :func:`insert_run`) — lý do ở ``admission_review_member_ddl``."""
+    await db.execute(select(func.set_config(SCOPE_AWARE_SETTING, "1", True)))
+
+
 async def update_session(db: Executor, session_id: int, values: Mapping[str, Any]) -> None:
     """``UPDATE`` một lần xét với đúng các cột trong ``values`` (dịch vụ quyết giá trị — vd ``version = version + 1``,
     ba cột huỷ). ``updated_at`` = ``now()`` nếu ``values`` không đặt."""
+    await mark_scope_aware(db)
     vals = dict(values)
     vals.setdefault("updated_at", func.now())
     await db.execute(update(S).where(S.id == session_id).values(**vals))
@@ -264,6 +272,7 @@ async def insert_run(
 ) -> models.AdmissionReviewRun:
     """Chèn một lượt (trigger chỉ cho tạo ở ``queued`` / ``running``; CHECK đòi ``started_at`` khi ``running``), ``flush`` để có
     ``id``. ``inputs`` phải đã là JSON thuần (số / chuỗi / danh sách / object)."""
+    await mark_scope_aware(db)
     obj = R(
         session_id=int(session_id),
         kind=kind,

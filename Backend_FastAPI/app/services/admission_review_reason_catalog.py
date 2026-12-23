@@ -291,11 +291,18 @@ WARNING_BY_FLAG: Mapping[str, ReasonEntry] = {e.code: e for e in WARNINGS}
 #: Mục mà việc phải làm là NỘP / TẢI giấy lên hồ sơ. Hồ sơ đang ở trạng thái không nhận giấy (``admission_document_policy.
 #: APPLICANT_DOC_MUTATION_STATES``) thì bước "tải lên" không làm được ⇒ nơi hiện đổi sang một trong hai cách dưới (bổ sung 3 §4).
 PAPER_SUBMISSION_CODES = frozenset({"mandatory_document_missing", "residence_proof_missing"})
+#: Mục mà việc phải làm là DUYỆT giấy đã nộp — khoá ở ``admission_document_policy.REVIEWER_DOC_MUTATION_BLOCKED_STATES`` (bổ sung 4 §4).
+PAPER_REVIEW_CODES = frozenset({"mandatory_document_not_verified"})
+#: Trạng thái CUỐI (đã nhập học): không nhận, không duyệt thêm giấy và không có đường đưa về bước bổ sung ⇒ chỉ còn quyết định của trường.
+PAPER_BLOCKED_BY_FINAL_STATE = (
+    GROUP_SCHOOL_DECISION,
+    "Hồ sơ đã nhập học nên không nhận hay duyệt thêm giấy và không đưa về bước trước được. Quyết cách xử lý phần giấy này của em.",
+)
 #: Đang chờ rút: việc rút phải được quyết trước.
 PAPER_BLOCKED_BY_WITHDRAWAL = (
     GROUP_SCHOOL_DECISION, "Hồ sơ đang chờ rút nên chưa nhận thêm giấy. Quyết việc rút trước, rồi mới bổ sung giấy.",
 )
-#: Trạng thái khoá giấy khác (đang xét, đã phê duyệt…).
+#: Trạng thái khoá giấy khác mà còn đưa về bước bổ sung được (đang xét, đã phê duyệt…).
 PAPER_BLOCKED_BY_STATUS = (
     GROUP_ADMIN, "Hồ sơ đang ở bước không nhận thêm giấy. Đưa hồ sơ về bước bổ sung trước, rồi nhắc em nộp giấy.",
 )

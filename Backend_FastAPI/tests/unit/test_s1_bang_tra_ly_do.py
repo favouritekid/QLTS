@@ -458,6 +458,62 @@ def test_nhan_giay_hay_khong_hoi_dung_luat_cua_nut_tai_giay():
     assert {t for t in moi if _thieu_giay(t)[0][0] == "profile_officer"} == set(APPLICANT_DOC_MUTATION_STATES)
 
 
+NHAP_HOC = (
+    "school_decision",
+    "Hồ sơ đã nhập học nên không nhận hay duyệt thêm giấy và không đưa về bước trước được. Quyết cách xử lý phần giấy này của em.",
+)
+
+
+def _giay_cho_duyet(trang_thai):
+    (muc,) = _muc(_dong(codes=["mandatory_document_not_verified"], gaps={"missing": [], "not_verified": ["cccd"]},
+                        trang_thai=trang_thai))["issues"]
+    return muc["owner_group"], muc["next_step"]
+
+
+def test_thieu_giay_cua_em_da_nhap_hoc_thi_truong_quyet():
+    """Codex R6: đã nhập học là trạng thái cuối, không có đường đưa về bước bổ sung ⇒ không bảo Admin làm việc không làm được."""
+    assert _thieu_giay("enrolled") == [NHAP_HOC, NHAP_HOC]
+
+
+def test_giay_cho_duyet_cua_em_da_nhap_hoc_thi_truong_quyet():
+    assert _giay_cho_duyet("enrolled") == NHAP_HOC
+
+
+def test_duyet_giay_hay_khong_hoi_dung_luat_cua_nut_duyet():
+    """Mọi trạng thái hồ sơ: bước "duyệt từng giấy" chỉ hiện khi luật của nút duyệt cho duyệt."""
+    from app.services.admission_document_policy import REVIEWER_DOC_MUTATION_BLOCKED_STATES
+    from app.services.admission_state_machine import ALLOWED_TRANSITIONS
+
+    moi = {s.value for s in ALLOWED_TRANSITIONS}
+    assert REVIEWER_DOC_MUTATION_BLOCKED_STATES and REVIEWER_DOC_MUTATION_BLOCKED_STATES <= moi  # tiền đề
+    assert {t for t in moi if _giay_cho_duyet(t)[0] != "document_reviewer"} == set(REVIEWER_DOC_MUTATION_BLOCKED_STATES)
+
+
+def test_cau_dua_ve_buoc_bo_sung_chi_hien_khi_con_duong_di():
+    """Đi theo bảng chuyển trạng thái: nơi nào còn đường tới một trạng thái nhận giấy thì mới được bảo "gỡ trạng thái rồi bổ sung giấy"."""
+    from app.services.admission_document_policy import APPLICANT_DOC_MUTATION_STATES
+    from app.services.admission_state_machine import ALLOWED_TRANSITIONS, get_allowed_transitions
+
+    def toi_duoc(tu):
+        da, cho = set(), [tu]
+        while cho:
+            for t in get_allowed_transitions(cho.pop()) - da:
+                da.add(t)
+                cho.append(t)
+        return da
+
+    khoa = {s.value for s in ALLOWED_TRANSITIONS} - set(APPLICANT_DOC_MUTATION_STATES)
+    con_duong = {t for t in khoa if toi_duoc(t) & set(APPLICANT_DOC_MUTATION_STATES)}
+    assert {t for t in khoa if _thieu_giay(t)[0] in (KHOA_GIAY, CHO_RUT)} == con_duong
+    assert "enrolled" in khoa - con_duong  # tiền đề: có ca hết đường
+
+
+def test_da_nhap_hoc_thieu_giay_tren_dong_that_cua_may_xet():
+    (dong,) = _dong_that(B._chay(B._ho_so(1, status="enrolled", docs={}), run=B._run(scope_kind="list")))
+    muc = next(m for m in _muc(dong)["issues"] if m["code"] == "mandatory_document_missing")
+    assert (muc["owner_group"], muc["next_step"]) == NHAP_HOC
+
+
 def test_cho_rut_chi_doi_muc_nop_giay_muc_khac_giu_nguyen():
     """Giấy CHỜ DUYỆT vẫn duyệt được khi chờ rút; mục học phí không đổi."""
     muc = _muc(_dong(codes=["mandatory_document_not_verified", "withdrawal_fee_short"],

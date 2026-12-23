@@ -77,7 +77,7 @@ async def _luoc_do(k):
         "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public' AND tablename = ANY($1) ORDER BY 1", BA_BANG
     )
     tg = await k.fetch(
-        "SELECT tgname, pg_get_triggerdef(oid) FROM pg_trigger WHERE tgrelid::regclass::text = ANY($1) AND NOT tgisinternal "
+        "SELECT tgname, tgenabled, pg_get_triggerdef(oid) FROM pg_trigger WHERE tgrelid::regclass::text = ANY($1) AND NOT tgisinternal "
         "ORDER BY 1",
         BA_BANG,
     )
@@ -320,17 +320,33 @@ async def test_chay_lai_nang_cap_van_bu_dong_casbin_thieu(csdl_truoc_s1):
         "DROP TRIGGER trg_admission_review_run_scope_guard ON admission_review_run",
         "DROP INDEX uq_admission_review_session_member_active",
         "ALTER TABLE admission_review_session DROP CONSTRAINT ck_admission_review_session_scope_kind",
+        "ALTER TABLE admission_review_run DISABLE TRIGGER trg_admission_review_run_scope_guard",
+        "ALTER TABLE admission_review_session ENABLE REPLICA TRIGGER trg_admission_review_session_scope_guard",
+        "DROP TRIGGER trg_admission_review_run_scope_guard ON admission_review_run; "
+        "CREATE TRIGGER trg_admission_review_run_scope_guard BEFORE INSERT ON admission_review_run "
+        "FOR EACH ROW EXECUTE FUNCTION admission_review_session_scope_guard()",
+        "ALTER TABLE admission_review_session DROP CONSTRAINT ck_admission_review_session_scope_kind; "
+        "ALTER TABLE admission_review_session ADD CONSTRAINT ck_admission_review_session_scope_kind "
+        "CHECK (scope_kind IN ('year','list')) NOT VALID",
+        "UPDATE pg_index SET indisvalid = false "
+        "WHERE indexrelid = to_regclass('uq_admission_review_session_member_active')",
     ],
-    ids=["thieu_mot_trigger", "thieu_mot_chi_muc", "thieu_mot_check"],
+    ids=[
+        "thieu_mot_trigger", "thieu_mot_chi_muc", "thieu_mot_check", "trigger_bi_tat", "trigger_chi_chay_o_ban_sao",
+        "trigger_goi_ham_khac", "check_chua_kiem_du_lieu_cu", "chi_muc_hong",
+    ],
 )
 @pytest.mark.parametrize("huong", ["upgrade", "downgrade"])
 async def test_luoc_do_do_dang_thi_dung_khong_doi_gi(csdl_truoc_s1, lam_hong, huong):
-    """Thiếu ĐÚNG một đối tượng (17 / 18): phép kiểm chỉ hỏi "đã có bảng chưa" sẽ coi là đủ."""
+    """Thiếu ĐÚNG một đối tượng (17 / 18): phép kiểm chỉ hỏi "đã có bảng chưa" sẽ coi là đủ. Năm ca sau (Codex R4): đối tượng còn TÊN nhưng
+    không còn hiệu lực — đếm theo tên thì vẫn đủ 18 và nâng cấp bỏ qua phần cài trong khi hàng rào đã mất."""
     ten = csdl_truoc_s1
     await _nang(ten)
     k = await asyncpg.connect(_url(ten, "postgresql"))
     try:
+        goc = await _luoc_do(k)
         await k.execute(lam_hong)
+        assert "pg_index" in lam_hong or await _luoc_do(k) != goc  # tiền đề: đã phá thật
         dau, dich = (TRUOC, SAU) if huong == "upgrade" else (SAU, TRUOC)
         await _dat_phien_ban(k, dau)
         truoc = await _luoc_do(k)

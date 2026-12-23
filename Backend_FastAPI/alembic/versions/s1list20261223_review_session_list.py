@@ -11,7 +11,8 @@ MỘT câu ``DO`` làm TẤT CẢ (``env.py`` chạy ``AUTOCOMMIT`` ⇒ chỉ m�
 gì dở dang, phiên bản Alembic chưa đổi, chạy lại được. Câu ``DO`` XONG mà tiến trình chết trước khi Alembic kịp ghi phiên bản (câu ghi
 ấy là một giao dịch KHÁC) ⇒ lược đồ đã cài đủ còn phiên bản vẫn cũ: lần chạy lại đếm các đối tượng của S1
 (:data:`INSTALLED_COUNT`) — chưa có gì ⇒ cài; đủ :data:`INSTALLED_TOTAL` ⇒ bỏ qua phần cài, vẫn bù và đếm dòng Casbin; có một phần ⇒
-``RAISE`` (SQLSTATE :data:`SQLSTATE_HALF_INSTALLED`), không đoán, không vá. Trong câu ấy:
+``RAISE`` (SQLSTATE :data:`SQLSTATE_HALF_INSTALLED`), không đoán, không vá. Đối tượng có tên mà KHÔNG có hiệu lực (trigger bị tắt hoặc gọi
+hàm khác, CHECK chưa kiểm dữ liệu cũ, chỉ mục hỏng) không được đếm ⇒ cũng dừng. Trong câu ấy:
 
 0. ``lock_timeout`` 10 s rồi ``LOCK TABLE`` theo THỨ TỰ CỐ ĐỊNH (:data:`LOCKS`): ``"user"`` (SHARE ROW EXCLUSIVE — đúng khoá mà
    ``ADD FOREIGN KEY`` cần) → ``admission_review_session`` (ACCESS EXCLUSIVE — ``ALTER TABLE ... ADD COLUMN`` cần; lấy NGAY từ đầu để
@@ -36,9 +37,12 @@ Lùi production khi CHƯA có lần xét ``list``: hạ Alembic về ``n13pkidx2
 ``alembic upgrade head`` lúc khởi động, gặp revision lạ ⇒ không khởi động).
 
 Lùi production khi ĐÃ có lần xét ``list``: giữ lược đồ, lùi ảnh với ``RUN_MIGRATIONS_ON_STARTUP=false`` (cùng lý do revision lạ). Ảnh cũ
-không biết ``scope_kind``: lệnh chạy kiểm trên lần xét ``list`` bị trigger ``trg_admission_review_run_scope_guard`` chặn (nếu không, nó đọc
-cả năm); ghi lựa chọn trên lượt ``list`` bị 409 vì nhãn luật khác; hai route xem lần xét ở ảnh cũ vẫn đòi Admin ngay trong mã nên các
-dòng Casbin ở lại không mở thêm quyền. Danh sách, Quyết định cũ và kết quả còn nguyên để dùng tiếp khi lên lại bản mới.
+không biết ``scope_kind`` nên trên lần xét ``list`` nó chỉ ĐỌC được: thay điểm sàn và huỷ lần xét bị trigger
+``trg_admission_review_session_scope_guard`` chặn (ảnh cũ không đặt dấu ``qlts.review_scope_aware``), chạy kiểm bị
+``trg_admission_review_run_scope_guard`` chặn (nếu không, nó đọc cả năm), ghi lựa chọn trên lượt ``list`` bị 409 vì nhãn luật khác. Chạy
+kiểm TOÀN NĂM bằng ảnh cũ cũng bị chặn khi năm ấy còn lần xét ``list`` nháp đã có lượt xong (câu đọc của ảnh cũ không lọc phạm vi nên sẽ
+ghi nhầm cờ); mọi ca bị chặn là 500 và không ghi gì. Hai route xem lần xét ở ảnh cũ vẫn đòi Admin ngay trong mã nên các dòng Casbin ở lại
+không mở thêm quyền. Danh sách, điểm sàn, Quyết định cũ và kết quả còn nguyên để dùng tiếp khi lên lại bản mới.
 """
 
 import os
@@ -174,6 +178,10 @@ BEGIN
         RAISE EXCEPTION 'admission_review_session khong doi pham vi'
             USING ERRCODE = 'QLC30';
     END IF;
+    IF OLD.scope_kind = 'list' AND current_setting('qlts.review_scope_aware', true) IS DISTINCT FROM '1' THEN
+        RAISE EXCEPTION 'admission_review_session theo danh sach chi ban ung dung biet pham vi moi sua duoc'
+            USING ERRCODE = 'QLC30';
+    END IF;
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql
@@ -184,13 +192,25 @@ CREATE OR REPLACE FUNCTION admission_review_run_scope_guard()
 RETURNS TRIGGER AS $$
 DECLARE
     v_scope text;
+    v_year integer;
 BEGIN
-    SELECT s.scope_kind INTO v_scope
+    SELECT s.scope_kind, s.academic_year INTO v_scope, v_year
       FROM admission_review_session s
      WHERE s.id = NEW.session_id;
     IF v_scope IS NOT NULL AND coalesce(NEW.inputs ->> 'scope_kind', 'year') <> v_scope THEN
         RAISE EXCEPTION 'admission_review_run khac pham vi voi lan xet'
             USING ERRCODE = 'QLC30';
+    END IF;
+    IF v_scope = 'year' AND current_setting('qlts.review_scope_aware', true) IS DISTINCT FROM '1' THEN
+        IF EXISTS (
+            SELECT 1
+              FROM admission_review_session o
+              JOIN admission_review_run r ON r.session_id = o.id
+             WHERE o.academic_year = v_year AND o.scope_kind = 'list' AND o.status = 'draft' AND r.status = 'done'
+        ) THEN
+            RAISE EXCEPTION 'admission_review_run toan nam cua ban ung dung khong biet pham vi se lan ket qua cua danh sach'
+                USING ERRCODE = 'QLC30';
+        END IF;
     END IF;
     RETURN NEW;
 END;
@@ -222,17 +242,20 @@ FUNCTION_SIGNATURES = (
     "admission_review_run_scope_guard()",
 )
 
-#: Đếm đối tượng của S1 đang có trong CSDL: 3 cột + 3 CHECK của bảng lần xét, bảng danh sách + 5 chỉ mục, 3 hàm, 3 trigger.
+#: Đếm đối tượng của S1 đang có VÀ ĐANG HIỆU LỰC trong CSDL: 3 cột + 3 CHECK của bảng lần xét, bảng danh sách + 5 chỉ mục, 3 hàm,
+#: 3 trigger. Trigger chỉ tính khi chạy ở phiên thường (``tgenabled`` = ``O`` / ``A``; ``D`` = tắt, ``R`` = chỉ chạy ở bản sao) và gọi đúng
+#: hàm của S1; CHECK chỉ tính khi đã kiểm dữ liệu cũ; chỉ mục chỉ tính khi dùng được.
 INSTALLED_COUNT = """SELECT
         (SELECT count(*) FROM information_schema.columns c
           WHERE c.table_schema = current_schema() AND c.table_name = 'admission_review_session'
             AND c.column_name IN ('scope_kind', 'old_decision_number', 'old_decision_date'))
       + (SELECT count(*) FROM pg_constraint k
-          WHERE k.conrelid = to_regclass('admission_review_session')
+          WHERE k.conrelid = to_regclass('admission_review_session') AND k.contype = 'c' AND k.convalidated
             AND k.conname IN ('ck_admission_review_session_scope_kind', 'ck_admission_review_session_old_decision_pair',
                               'ck_admission_review_session_old_decision_scope'))
-      + (SELECT count(*) FROM pg_class r
-          WHERE r.oid IN (to_regclass('admission_review_session_member'),
+      + (SELECT count(*) FROM pg_class r LEFT JOIN pg_index i ON i.indexrelid = r.oid
+          WHERE (i.indexrelid IS NULL OR (i.indisvalid AND i.indisready))
+            AND r.oid IN (to_regclass('admission_review_session_member'),
                           to_regclass('uq_admission_review_session_member_active'),
                           to_regclass('ix_admission_review_session_member_session'),
                           to_regclass('ix_admission_review_session_member_profile'),
@@ -243,11 +266,16 @@ INSTALLED_COUNT = """SELECT
                           to_regprocedure('admission_review_session_scope_guard()'),
                           to_regprocedure('admission_review_run_scope_guard()')))
       + (SELECT count(*) FROM pg_trigger t
-          WHERE NOT t.tgisinternal
+          WHERE NOT t.tgisinternal AND t.tgenabled IN ('O', 'A')
             AND ((t.tgname = 'trg_admission_review_session_member_guard'
-                  AND t.tgrelid = to_regclass('admission_review_session_member'))
-              OR (t.tgname = 'trg_admission_review_session_scope_guard' AND t.tgrelid = to_regclass('admission_review_session'))
-              OR (t.tgname = 'trg_admission_review_run_scope_guard' AND t.tgrelid = to_regclass('admission_review_run'))))
+                  AND t.tgrelid = to_regclass('admission_review_session_member')
+                  AND t.tgfoid = to_regprocedure('admission_review_session_member_guard()'))
+              OR (t.tgname = 'trg_admission_review_session_scope_guard'
+                  AND t.tgrelid = to_regclass('admission_review_session')
+                  AND t.tgfoid = to_regprocedure('admission_review_session_scope_guard()'))
+              OR (t.tgname = 'trg_admission_review_run_scope_guard'
+                  AND t.tgrelid = to_regclass('admission_review_run')
+                  AND t.tgfoid = to_regprocedure('admission_review_run_scope_guard()'))))
       INTO n_installed"""
 INSTALLED_TOTAL = 18
 
@@ -335,7 +363,7 @@ class S1ListDataPresent(RuntimeError):
 
 
 class S1ListHalfInstalled(RuntimeError):
-    """CSDL có một phần đối tượng của S1 (không đủ, cũng không trống) — không cài thêm, không gỡ bớt."""
+    """CSDL có một phần đối tượng của S1 đang hiệu lực (không đủ, cũng không trống) — không cài thêm, không gỡ bớt."""
 
 
 def _sqlstate(e: DBAPIError) -> str:
@@ -397,8 +425,8 @@ def _raise_lock_timeout(e: DBAPIError, direction: str) -> None:
 def _raise_half_installed(e: DBAPIError, direction: str) -> None:
     if _sqlstate(e) == SQLSTATE_HALF_INSTALLED:
         raise S1ListHalfInstalled(
-            "%s s1list20261223 dừng: CSDL chỉ có MỘT PHẦN đối tượng của S1 (cần đủ %d hoặc không có gì). Không đổi gì — đối chiếu lược đồ "
-            "bằng tay trước khi chạy lại." % (direction, INSTALLED_TOTAL)
+            "%s s1list20261223 dừng: CSDL chỉ có MỘT PHẦN đối tượng của S1 đang hiệu lực (cần đủ %d hoặc không có gì; trigger bị tắt cũng "
+            "tính là thiếu). Không đổi gì — đối chiếu lược đồ bằng tay trước khi chạy lại." % (direction, INSTALLED_TOTAL)
         ) from None
 
 

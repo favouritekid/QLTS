@@ -10,8 +10,9 @@ import json
 from datetime import date
 
 import pytest
+from sqlalchemy.exc import DBAPIError
 
-from tests.integration.test_gd2b_rang_buoc_db import _huy, _lan_xet, _loi, _nguoi
+from tests.integration.test_gd2b_rang_buoc_db import HUY, XONG, _dem, _dot, _huy, _lan_xet, _loi, _nguoi, _san
 from tests.integration.test_quota_occupancy_db import _hs, _x, c  # noqa: F401
 
 pytestmark = pytest.mark.integration
@@ -36,16 +37,21 @@ CHEN_LAN_XET_DU = (
 
 
 # ── dựng dữ liệu ──────────────────────────────────────────────────────────────────────────────────────────────────────
-async def _danh_sach(c, *, so=1) -> int:
+async def _dau(c, gia="1"):
+    """Dấu "biết phạm vi" mà repository đặt trước khi ghi (``admission_review_member_ddl.SCOPE_AWARE_SETTING``); chuỗi rỗng = gỡ dấu."""
+    await _x(c, "SELECT set_config('qlts.review_scope_aware', :g, true)", g=gia)
+
+
+async def _danh_sach(c, *, so=1, nam=NAM, dot=None) -> int:
     """Một lần xét nháp theo danh sách."""
-    await _x(c, "INSERT INTO admission_quota_table (academic_year) VALUES (:y) ON CONFLICT (academic_year) DO NOTHING", y=NAM)
+    await _x(c, "INSERT INTO admission_quota_table (academic_year) VALUES (:y) ON CONFLICT (academic_year) DO NOTHING", y=nam)
     d = c.info["d"]
     return (
         await _x(
             c,
             "INSERT INTO admission_review_session (academic_year, admission_round_id, seq_no, created_by_user_id, scope_kind) "
             "VALUES (:y, :r, :s, :u, 'list') RETURNING id",
-            y=NAM, r=d["vong"], s=so, u=d["nguoi"],
+            y=nam, r=dot or d["vong"], s=so, u=d["nguoi"],
         )
     ).scalar_one()
 
@@ -95,6 +101,7 @@ async def test_them_vao_lan_xet_toan_nam_bi_chan(c):
 
 async def test_them_vao_lan_xet_da_huy_bi_chan(c):
     sid, pid = await _danh_sach(c), await _hs(c)
+    await _dau(c)
     await _huy(c, sid)
     assert (await _loi(c, THEM, **_ts_them(c, sid, pid)))[0] == QLC02
 
@@ -102,6 +109,7 @@ async def test_them_vao_lan_xet_da_huy_bi_chan(c):
 async def test_bo_em_cua_lan_xet_da_huy_bi_chan(c):
     sid, pid = await _danh_sach(c), await _hs(c)
     mid = await _them(c, sid, pid)
+    await _dau(c)
     await _huy(c, sid)
     assert (await _loi(c, BO, **_ts_bo(c, mid)))[0] == QLC02
 
@@ -177,7 +185,51 @@ async def test_doi_pham_vi_toan_nam_thanh_danh_sach_bi_chan(c):
 async def test_doi_pham_vi_danh_sach_thanh_toan_nam_bi_chan(c):
     """Kể cả khi danh sách còn rỗng: đổi được là cả năm bị kiểm bằng một lần xét người dùng tưởng là nhỏ."""
     sid = await _danh_sach(c)
+    await _dau(c)  # có dấu ⇒ chỉ còn đúng một lý do bị chặn: đổi phạm vi
     assert (await _loi(c, "UPDATE admission_review_session SET scope_kind = 'year' WHERE id = :s", s=sid))[0] == QLC30
+
+
+# ── bản ứng dụng không biết phạm vi (ảnh trước S1 trên lược đồ mới) ────────────────────────────────────────────────────────────
+TANG_VERSION = "UPDATE admission_review_session SET version = version + 1 WHERE id = :s"
+#: Câu CUỐI của hai lệnh sửa lần xét ở ảnh trước S1: thay điểm sàn (tăng ``version``) và huỷ.
+HAI_LENH_SUA = {"thay_diem_san": TANG_VERSION, "huy_lan_xet": HUY}
+
+
+def _ts_lenh(c, ten, sid):
+    return dict(s=sid) if ten == "thay_diem_san" else dict(s=sid, u=c.info["d"]["nguoi"])
+
+
+@pytest.mark.parametrize("ten", sorted(HAI_LENH_SUA))
+async def test_lan_xet_danh_sach_ban_co_dau_sua_duoc(c, ten):
+    sid = await _danh_sach(c)
+    await _dau(c)
+    assert await _loi(c, HAI_LENH_SUA[ten], **_ts_lenh(c, ten, sid)) is None
+
+
+@pytest.mark.parametrize("ten", sorted(HAI_LENH_SUA))
+async def test_ban_khong_dau_sua_lan_xet_danh_sach_bi_chan_va_diem_san_con_nguyen(c, ten):
+    """Codex R5. Ảnh cũ xoá điểm sàn TRƯỚC rồi mới sửa dòng lần xét, cùng giao dịch ⇒ chặn câu sau là lùi cả câu trước."""
+    sid = await _danh_sach(c)
+    await _san(c, sid)
+    with pytest.raises(DBAPIError) as e:
+        async with c.begin_nested():
+            await _x(c, "DELETE FROM admission_review_floor WHERE session_id = :s", s=sid)
+            await _x(c, HAI_LENH_SUA[ten], **_ts_lenh(c, ten, sid))
+    assert e.value.orig.sqlstate == QLC30
+    assert await _dem(c, "admission_review_floor", "session_id", sid) == 1
+
+
+@pytest.mark.parametrize("gia", ["", "0", "true"])
+async def test_dau_khac_chu_1_van_bi_chan(c, gia):
+    sid = await _danh_sach(c)
+    await _dau(c, gia)
+    assert (await _loi(c, TANG_VERSION, s=sid))[0] == QLC30
+
+
+@pytest.mark.parametrize("ten", sorted(HAI_LENH_SUA))
+async def test_lan_xet_toan_nam_ban_khong_dau_van_sua_duoc(c, ten):
+    sid = await _lan_xet(c)
+    assert await _loi(c, HAI_LENH_SUA[ten], **_ts_lenh(c, ten, sid)) is None
 
 
 # ── ràng buộc của bảng ────────────────────────────────────────────────────────────────────────────────────────────────
@@ -275,6 +327,47 @@ async def test_luot_toan_nam_len_lan_xet_theo_danh_sach_bi_chan(c, pham_vi):
 async def test_luot_theo_danh_sach_len_lan_xet_toan_nam_bi_chan(c):
     sid = await _lan_xet(c)
     assert (await _loi(c, CHEN_LUOT, **_ts_luot(c, sid, scope_kind="list")))[0] == QLC30
+
+
+async def _danh_sach_da_kiem(c, **kw) -> int:
+    """Lần xét danh sách nháp có một lượt đã xong."""
+    sid = await _danh_sach(c, **kw)
+    rid = (await _x(c, CHEN_LUOT, **_ts_luot(c, sid, scope_kind="list"))).scalar_one()
+    await _x(c, XONG, r=rid)
+    return sid
+
+
+async def test_ban_khong_dau_chay_toan_nam_khi_co_danh_sach_da_kiem_bi_chan(c):
+    """Codex R5: câu đọc "đang được xếp ở lần xét nháp khác" của ảnh cũ không lọc phạm vi ⇒ lượt toàn năm sẽ mang nhầm cờ của danh sách."""
+    nam = await _lan_xet(c)
+    await _danh_sach_da_kiem(c, so=2)
+    assert (await _loi(c, CHEN_LUOT, **_ts_luot(c, nam)))[0] == QLC30
+
+
+async def test_ban_co_dau_chay_toan_nam_khi_co_danh_sach_da_kiem_van_duoc(c):
+    nam = await _lan_xet(c)
+    await _danh_sach_da_kiem(c, so=2)
+    await _dau(c)
+    assert await _loi(c, CHEN_LUOT, **_ts_luot(c, nam)) is None
+
+
+@pytest.mark.parametrize("ca", ["danh_sach_chua_kiem_xong", "danh_sach_da_huy", "danh_sach_nam_khac", "toan_nam_khac_da_kiem"])
+async def test_ban_khong_dau_chay_toan_nam_van_duoc_khi_khong_the_lan(c, ca):
+    """Hàng rào chỉ chặn đúng ca lẫn kết quả; ngoài ca ấy ảnh cũ chạy toàn năm như thường."""
+    nam = await _lan_xet(c)
+    if ca == "danh_sach_chua_kiem_xong":
+        await _x(c, CHEN_LUOT, **_ts_luot(c, await _danh_sach(c, so=2), scope_kind="list"))
+    elif ca == "danh_sach_da_huy":
+        sid = await _danh_sach_da_kiem(c, so=2)
+        await _dau(c)
+        await _huy(c, sid)
+        await _dau(c, "")
+    elif ca == "danh_sach_nam_khac":
+        await _danh_sach_da_kiem(c, so=2, nam=NAM + 1, dot=await _dot(c, NAM + 1))
+    else:
+        rid = (await _x(c, CHEN_LUOT, **_ts_luot(c, await _lan_xet(c, so=2)))).scalar_one()
+        await _x(c, XONG, r=rid)
+    assert await _loi(c, CHEN_LUOT, **_ts_luot(c, nam)) is None
 
 
 async def test_luot_cua_lan_xet_khong_co_van_bao_loi_khoa_ngoai(c):
