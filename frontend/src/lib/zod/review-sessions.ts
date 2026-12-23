@@ -10,9 +10,10 @@
  *  - Điểm là CHUỖI đúng hai chữ số (`^\d{1,3}\.\d{2}$`, HĐ3) — giữ nguyên chuỗi, không đổi sang số; `null` giữ nguyên `null`
  *    (không đổi thành 0 — `frontend/CLAUDE.md` "Default business values").
  *  - Trường "không áp dụng" là `null`, KHÔNG bỏ khoá (HĐ4 §1.4) ⇒ `.nullable()` chứ không `.optional()`.
- *  - Trường S1 thêm vào phản hồi CÓ SẴN (E1–E8) mang `.default(…)` = hành vi trước S1: giao diện mới còn phải đọc được máy chủ cũ
- *    (lúc triển khai hai ảnh lệch phiên bản, hoặc lùi riêng máy chủ). Máy chủ cũ chỉ có lần xét toàn năm và chỉ Admin vào được
- *    ⇒ `year`, xem được lượt, tạo được lần xét. Có khoá mà sai kiểu ⇒ vẫn là lỗi hợp đồng.
+ *  - Trường S1 thêm vào phản hồi CÓ SẴN (E1–E5, E8): giao diện mới còn phải đọc được máy chủ cũ (lúc triển khai hai ảnh lệch phiên
+ *    bản, hoặc lùi riêng máy chủ). Máy chủ cũ chỉ có lần xét toàn năm và chỉ Admin vào được ⇒ `year`, xem được lượt, tạo được lần xét.
+ *    Bù CHỈ khi phản hồi đúng là của máy chủ cũ (`fillPreS1…`: không có khoá mốc của S1). Máy chủ mới mà thiếu một khoá ⇒ lỗi hợp
+ *    đồng, không đoán là "được phép" (Codex lần 2, R3). E7 không có khoá mốc trong thân ⇒ còn dùng `.default(false)`.
  */
 import { z } from "zod"
 
@@ -34,6 +35,39 @@ export const OLD_DECISION_NUMBER_MAX_LENGTH = 100 // E1, M7
 export const SCORE_TEXT_PATTERN = /^\d{1,3}\.\d{2}$/
 /** Chuỗi điểm của REQUEST E4 — cùng mẫu máy chủ `_SCORE_IN_TEXT` (chữ số ASCII, tối đa 2 chữ số thập phân). */
 export const FLOOR_SCORE_INPUT_PATTERN = /^[0-9]{1,3}(\.[0-9]{1,2})?$/
+
+// ───────────────────────────── đọc phản hồi của máy chủ TRƯỚC S1 (ảnh `97021f47`) ─────────────────────────────
+type Raw = Record<string, unknown>
+const isRecord = (v: unknown): v is Raw => typeof v === "object" && v !== null && !Array.isArray(v)
+
+/** Dòng E2 / `SessionOut`: không có `scope_kind` ⇒ máy chủ trước S1 ⇒ bù đủ các khoá S1. Có `scope_kind` ⇒ giữ nguyên. */
+function fillPreS1Session(raw: unknown): unknown {
+  if (!isRecord(raw)) return raw
+  if (!("scope_kind" in raw)) {
+    return { ...raw, scope_kind: "year", old_decision: null, member_count: null, can_view_runs: true }
+  }
+  // Lượt gần nhất đi cùng lần xét ⇒ cũng của máy chủ có S1. Thiếu `input_outdated` thì mặc định `false` của `runSummarySchema` sẽ che
+  // mất ⇒ đặt `null` để khuôn báo lỗi hợp đồng.
+  const run = raw.latest_run
+  return isRecord(run) && !("input_outdated" in run) ? { ...raw, latest_run: { ...run, input_outdated: null } } : raw
+}
+
+/**
+ * Trang E2. `can_create` là khoá mốc của trang; trang rỗng của máy chủ cũ không còn dấu nào khác, nên thiếu `can_create` mà KHÔNG dòng nào
+ * mang `scope_kind` ⇒ máy chủ trước S1. `supports_list_scope` do giao diện suy từ đó: máy chủ trước S1 từ chối `scope_kind` (422).
+ */
+function fillPreS1SessionPage(raw: unknown): unknown {
+  if (!isRecord(raw)) return raw
+  const isS1 =
+    "can_create" in raw || (Array.isArray(raw.items) && raw.items.some((r) => isRecord(r) && "scope_kind" in r))
+  return { ...(isS1 ? {} : { can_create: true }), ...raw, supports_list_scope: isS1 }
+}
+
+/** E8: lượt `list` luôn mang `inputs.scope_kind` ⇒ máy chủ có S1 ⇒ thiếu `input_outdated` là lỗi, không coi là "còn mới". */
+function fillPreS1Run(raw: unknown): unknown {
+  if (!isRecord(raw) || "input_outdated" in raw) return raw
+  return isRecord(raw.inputs) && "scope_kind" in raw.inputs ? raw : { ...raw, input_outdated: false }
+}
 
 const id = z.number().int().positive()
 const int = z.number().int()
@@ -208,13 +242,14 @@ export const runSummarySchema = z.object({
   /** R20 (owner 26-11, Codex S1): lượt tính theo bộ luật KHÁC bộ luật hiện hành của máy chủ ⇒ không ghi lựa chọn được (409
    * `SELECTION_RUN_RULE_OUTDATED`). Máy chủ cũ chưa có khoá ⇒ `false`. */
   rule_outdated: z.boolean().default(false),
-  /** S1 — danh sách / điểm sàn / bảng chỉ tiêu đã đổi sau lượt (chỉ `list`; `year` luôn `false`). Máy chủ cũ chưa có khoá ⇒ `false`. */
+  /** S1 — danh sách / điểm sàn / bảng chỉ tiêu đã đổi sau lượt (chỉ `list`; `year` luôn `false`). Mặc định chỉ còn tác dụng ở E7; trong
+   * E2 / E3 thì `fillPreS1Session` đã quyết (máy chủ mới thiếu khoá ⇒ lỗi hợp đồng). */
   input_outdated: z.boolean().default(false),
 })
 export type ReviewRunSummary = z.infer<typeof runSummarySchema>
 
 /** `SessionOut` — E1, E3, E4, E5. `floors` luôn `[]` khi đã huỷ (P4). */
-export const sessionSchema = z.object({
+export const sessionSchema = z.preprocess(fillPreS1Session, z.object({
   id: int,
   academic_year: int,
   admission_round: admissionRoundRefSchema,
@@ -236,17 +271,17 @@ export const sessionSchema = z.object({
   latest_done_run_id: int.nullable(),
   /** Một nguồn với cổng ghi (`session_actions`) — nút hiện theo đây, KHÔNG theo `status` / vai. */
   available_actions: z.array(z.string()),
-  scope_kind: scopeKindSchema.default("year"),
-  old_decision: oldDecisionSchema.nullable().default(null),
+  scope_kind: scopeKindSchema,
+  old_decision: oldDecisionSchema.nullable(),
   /** Số em còn hiệu lực; `null` khi `year`. */
-  member_count: int.nullable().default(null),
+  member_count: int.nullable(),
   /** `false` ⇒ không gọi E7–E9, không hiện liên kết kết quả lượt. */
-  can_view_runs: z.boolean().default(true),
-})
+  can_view_runs: z.boolean(),
+}))
 export type ReviewSession = z.infer<typeof sessionSchema>
 
 /** `SessionListItemOut` — dòng của E2. */
-export const sessionListItemSchema = z.object({
+export const sessionListItemSchema = z.preprocess(fillPreS1Session, z.object({
   id: int,
   academic_year: int,
   admission_round: admissionRoundRefSchema,
@@ -258,10 +293,10 @@ export const sessionListItemSchema = z.object({
   created_at: isoTime,
   floor_count: int,
   latest_run: runSummarySchema.nullable(),
-  scope_kind: scopeKindSchema.default("year"),
-  old_decision: oldDecisionSchema.nullable().default(null),
-  member_count: int.nullable().default(null),
-})
+  scope_kind: scopeKindSchema,
+  old_decision: oldDecisionSchema.nullable(),
+  member_count: int.nullable(),
+}))
 export type ReviewSessionListItem = z.infer<typeof sessionListItemSchema>
 
 /** Dạng trang chung (HĐ4 §1.6) — trừ `items`. */
@@ -272,8 +307,11 @@ const pageShape = {
   total_pages: int,
 }
 
-/** `can_create` (S1, bổ sung 1) — người gọi được tạo lần xét hay không. */
-export const sessionPageSchema = z.object({ items: z.array(sessionListItemSchema), can_create: z.boolean().default(true), ...pageShape })
+/** `can_create` (S1, bổ sung 1) — người gọi được tạo lần xét hay không. `supports_list_scope` — xem `fillPreS1SessionPage`. */
+export const sessionPageSchema = z.preprocess(
+  fillPreS1SessionPage,
+  z.object({ items: z.array(sessionListItemSchema), can_create: z.boolean(), supports_list_scope: z.boolean(), ...pageShape }),
+)
 export type ReviewSessionPage = z.infer<typeof sessionPageSchema>
 
 export const runFloorInputSchema = z.object({
@@ -347,7 +385,7 @@ export const quotaViewSchema = z.object({
 })
 
 /** `RunOut` — E6 (202), E8. */
-export const runSchema = z.object({
+export const runSchema = z.preprocess(fillPreS1Run, z.object({
   id: int,
   session_id: int,
   kind: z.string(),
@@ -368,8 +406,8 @@ export const runSchema = z.object({
   /** R20 — xem `runSummarySchema.rule_outdated`. */
   rule_outdated: z.boolean().default(false),
   /** S1 — xem `runSummarySchema.input_outdated`. */
-  input_outdated: z.boolean().default(false),
-})
+  input_outdated: z.boolean(),
+}))
 export type ReviewRun = z.infer<typeof runSchema>
 
 export const runPageSchema = z.object({ items: z.array(runSummarySchema), ...pageShape })

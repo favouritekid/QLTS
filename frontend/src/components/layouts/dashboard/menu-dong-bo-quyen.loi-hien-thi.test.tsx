@@ -1384,7 +1384,7 @@ describe("F-L2-16t…x — lối quay về / liên kết sang trang khác", () =
       nam: 2027,
       vung: "tao-loi",
       lienKet: "tao-lien-ket-bang-chi-tieu",
-      ve: () => <CreateReviewSessionDialog open onOpenChange={() => undefined} defaultYear={2026} />,
+      ve: () => <CreateReviewSessionDialog open onOpenChange={() => undefined} defaultYear={2026} allowListScope />,
       moc: taoLanXetLoi,
     },
     {

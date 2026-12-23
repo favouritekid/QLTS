@@ -50,6 +50,9 @@ export function ReviewSessionsListClient({ filters }: { filters: ReviewSessionLi
   // Giữ câu trả lời gần nhất: đổi bộ lọc là đổi khoá truy vấn (dữ liệu trống trong lúc tải) — không để nút nháy.
   const [canCreate, setCanCreate] = useState<boolean | null>(null)
   if (q.data && q.data.can_create !== canCreate) setCanCreate(q.data.can_create)
+  // Máy chủ trước S1 từ chối phạm vi "Theo danh sách" (422) ⇒ chỉ mở lựa chọn khi ĐÃ biết máy chủ hỗ trợ.
+  const [supportsList, setSupportsList] = useState(false)
+  if (q.data && q.data.supports_list_scope !== supportsList) setSupportsList(q.data.supports_list_scope)
   const go = (next: ReviewSessionListFilters) => router.replace(reviewSessionListHref(next))
 
   let body: ReactNode
@@ -230,7 +233,12 @@ export function ReviewSessionsListClient({ filters }: { filters: ReviewSessionLi
 
       {body}
 
-      <CreateReviewSessionDialog open={createOpen} onOpenChange={setCreateOpen} defaultYear={filters.year ?? thisYear()} />
+      <CreateReviewSessionDialog
+        open={createOpen}
+        onOpenChange={setCreateOpen}
+        defaultYear={filters.year ?? thisYear()}
+        allowListScope={supportsList}
+      />
     </div>
   )
 }

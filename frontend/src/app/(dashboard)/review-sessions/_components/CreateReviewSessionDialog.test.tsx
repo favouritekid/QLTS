@@ -51,12 +51,12 @@ interface Dem {
 }
 
 /** Máy chủ giả cho trang + hộp: E2, đợt theo năm, E1 trả `taoTra()`. */
-function mayChu(taoTra: () => Response, dotTra?: (year: number) => Response): Dem {
+function mayChu(taoTra: () => Response, dotTra?: (year: number) => Response, trangE2 = pageGia([listItemGia()])): Dem {
   const dem: Dem = { e2: 0, dot: {}, than: [] }
   server.use(
     http.get(RS, () => {
       dem.e2 += 1
-      return HttpResponse.json(pageGia([listItemGia()]))
+      return HttpResponse.json(trangE2)
     }),
     http.get(`${API}/api/v2/admin/years/:year/rounds`, ({ params }) => {
       const y = Number(params.year)
@@ -135,6 +135,25 @@ describe("M1 — tạo lần xét (E1)", () => {
         old_decision_date: "2026-08-12",
       },
     ])
+  })
+
+  it("Codex lần 2 R3: máy chủ trước S1 ⇒ không có ô chọn phạm vi; thân gửi không có khoá S1", async () => {
+    // Biến thể phá: luôn hiện hai lựa chọn ⇒ chọn "Theo danh sách" là máy chủ cũ trả 422 ⇒ ĐỎ.
+    const bo = (o: Record<string, unknown>, khoa: string[]) =>
+      Object.fromEntries(Object.entries(o).filter(([k]) => !khoa.includes(k)))
+    const dong = bo(listItemGia({ latest_run: null }), ["scope_kind", "old_decision", "member_count"])
+    const dem = mayChu(
+      () => HttpResponse.json(sessionGia({ id: 9 }), { status: 201 }),
+      undefined,
+      bo(pageGia([dong]), ["can_create"]),
+    )
+    await moHop()
+    await screen.findByTestId("tao-dot")
+    expect(screen.queryByTestId("tao-pham-vi-list")).toBeNull()
+    expect(screen.queryByTestId("tao-pham-vi-year")).toBeNull()
+    await chonDotVaTao("8")
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/review-sessions/9"))
+    expect(dem.than).toEqual([{ academic_year: 2026, admission_round_id: 8 }])
   })
 
   it("409 REVIEW_QUOTA_TABLE_MISSING ⇒ câu máy chủ + liên kết /quota-tables?year=<năm TRONG THÂN LỖI>", async () => {

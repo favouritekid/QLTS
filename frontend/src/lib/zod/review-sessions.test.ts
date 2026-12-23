@@ -145,10 +145,15 @@ describe("S1 — giao diện mới đọc được máy chủ TRƯỚC S1 (Codex
     expect(s.latest_run?.input_outdated).toBe(false)
   })
 
-  it("E2: thiếu trường ở trang và ở dòng ⇒ vẫn tạo được lần xét, dòng là toàn năm", () => {
+  it("E2: thiếu trường ở trang và ở dòng ⇒ vẫn tạo được lần xét toàn năm, KHÔNG có phạm vi danh sách", () => {
     const p = sessionPageSchema.parse(cu(pageGia([listItemGia()])))
-    expect(p.can_create).toBe(true)
+    expect([p.can_create, p.supports_list_scope]).toEqual([true, false])
     expect([p.items[0].scope_kind, p.items[0].old_decision, p.items[0].member_count]).toEqual(["year", null, null])
+  })
+
+  it("E2 rỗng của máy chủ cũ ⇒ như trên (không có dòng nào để nhận dạng)", () => {
+    const p = sessionPageSchema.parse(cu(pageGia([])))
+    expect([p.can_create, p.supports_list_scope]).toEqual([true, false])
   })
 
   it("E7, E8: thiếu input_outdated ⇒ false", () => {
@@ -163,6 +168,39 @@ describe("S1 — giao diện mới đọc được máy chủ TRƯỚC S1 (Codex
     ["old_decision", { number: "1" }],
   ])("CÓ khoá %s mà sai kiểu ⇒ vẫn là lỗi hợp đồng (mặc định chỉ cho khoá vắng)", (khoa, gia) => {
     expect(sessionSchema.safeParse(sessionGia({ [khoa]: gia })).success).toBe(false)
+  })
+
+  describe("máy chủ CÓ S1 mà thiếu một khoá ⇒ lỗi hợp đồng, không đoán là được phép (Codex lần 2, R3)", () => {
+    const thieu = (o: Record<string, unknown>, khoa: string) => {
+      const ra = { ...o }
+      delete ra[khoa]
+      return ra
+    }
+
+    it("đối chứng: đủ khoá ⇒ đọc được, có phạm vi danh sách", () => {
+      expect(sessionPageSchema.parse(pageGia([listItemGia()])).supports_list_scope).toBe(true)
+      expect(sessionPageSchema.parse(pageGia([], { can_create: false })).can_create).toBe(false)
+      expect(sessionSchema.safeParse(sessionGia()).success).toBe(true)
+    })
+
+    it("E2: dòng có scope_kind mà trang thiếu can_create", () => {
+      expect(sessionPageSchema.safeParse(thieu(pageGia([listItemGia()]), "can_create")).success).toBe(false)
+    })
+
+    it.each(["can_view_runs", "old_decision", "member_count"])("E3: thiếu %s", (khoa) => {
+      expect(sessionSchema.safeParse(thieu(sessionGia(), khoa)).success).toBe(false)
+    })
+
+    it("E3: lượt gần nhất thiếu input_outdated", () => {
+      const run = thieu(sessionGia().latest_run as Record<string, unknown>, "input_outdated")
+      expect(sessionSchema.safeParse(sessionGia({ latest_run: run })).success).toBe(false)
+    })
+
+    it("E8: lượt theo danh sách thiếu input_outdated", () => {
+      const inputs = { ...(runGia().inputs as object), scope_kind: "list", member_count: 2, member_set_sha256: "b".repeat(64) }
+      expect(runSchema.safeParse(runGia({ inputs })).success).toBe(true)
+      expect(runSchema.safeParse(thieu(runGia({ inputs }), "input_outdated")).success).toBe(false)
+    })
   })
 
   it("phạm vi lạ ⇒ lỗi hợp đồng", () => {
