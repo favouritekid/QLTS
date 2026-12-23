@@ -462,13 +462,16 @@ async def test_csdl_khoi_phuc_tu_ban_sao_luu_van_duoc_nhan_la_da_cai_du(csdl_tru
     try:
         goc = await _luoc_do(k)
         assert await _dung_lai_tu_dinh_nghia_da_in(k) == 4 + 5 + 3 + 3  # CHECK, chỉ mục, trigger, mặc định
-        assert await _luoc_do(k) == goc
         if huong == "upgrade":
-            await k.execute("UPDATE alembic_version SET version_num = $1", GOC)
+            await _dat_phien_ban(k, TRUOC)
+            await _nang(ten)
+            assert await _phien_ban(k) == SAU and await _luoc_do(k) == goc
+        else:
+            rc, out = await _alembic(ten, "downgrade", TRUOC)
+            assert rc == 0, out[-3000:]
+            assert await _phien_ban(k) == TRUOC and await k.fetchval("SELECT to_regclass($1)", BANG) is None
     finally:
         await k.close()
-    rc, out = await _alembic(ten, huong, "head" if huong == "upgrade" else GOC)
-    assert rc == 0, out[-3000:]
 
 
 #: Ca phá thẳng danh mục hệ thống mà :func:`_luoc_do` không nhìn thấy ⇒ tiền đề kiểm bằng số dòng đã sửa.
