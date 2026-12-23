@@ -1781,7 +1781,7 @@ jobs:
               tests/integration/test_gd2c_c2_migration.py
               tests/api/test_gd2c_c2_lua_chon_api.py
           # S1 — lần xét THEO DANH SÁCH (12-2026): danh sách em + bảng tra lý do + bảng kiểm M1–M7 + migration s1list20261223 (bảng
-          # danh sách, ba cột lần xét, trigger, năm dòng Casbin xem của Ban thư ký). Lát RIÊNG như 5k / 5l / 5m; ngoài mọi tier thì
+          # danh sách, ba cột lần xét, trigger, sáu dòng Casbin xem của Ban thư ký). Lát RIÊNG như 5k / 5l / 5m; ngoài mọi tier thì
           # required check vẫn xanh mà không chạy (CLAUDE.md §11). Ghim WHOLE-FILE. Tên 5p (5n, 5o đã dùng). Tệp cũ bị chạm nằm sẵn ở
           # tier của chúng. Mười ba mục kiểm bắt buộc của gói ⇒ tên ca: bàn giao máy chủ S1.
           - tier: Tier 5p — S1 lần xét theo danh sách
