@@ -296,6 +296,48 @@ def submittable_profile_fields(seed: dict) -> dict:
     }
 
 
+async def seed_resubmittable_priority_data(profile_id: int, unit_id: int) -> None:
+    """Bổ sung dữ liệu nền để một hồ sơ ĐÃ có trong CSDL tính được khu vực ưu tiên khi NỘP LẠI (ra KV3).
+
+    ``resubmit_profile`` tính và chụp lại KV, không tính được thì chặn ⇒ mọi ca thử chờ nộp lại THÀNH CÔNG phải có nền
+    này. Chỉ ghi các cột phép tính KV đọc (cấu hình tuyển sinh, trình độ, quá trình học); trạng thái, ``version``,
+    ``applied_rules`` giữ nguyên. Dành cho hồ sơ kiểu cũ (``uses_choice_engine=False``).
+    """
+    from sqlalchemy import select, update
+
+    from app import models
+    from app.database import AsyncSessionLocal
+
+    async with AsyncSessionLocal() as session:
+        async with session.begin():
+            academic_year = (
+                await session.execute(
+                    select(models.AdmissionProfile.academic_year).where(
+                        models.AdmissionProfile.id == profile_id
+                    )
+                )
+            ).scalar_one()
+            seed = await seed_submittable_offering_config(
+                session, unit_id, academic_year
+            )
+            fields = submittable_profile_fields(seed)
+            await session.execute(
+                update(models.AdmissionProfile)
+                .where(models.AdmissionProfile.id == profile_id)
+                .values(
+                    **{
+                        column: fields[column]
+                        for column in (
+                            "offering_admission_config_id",
+                            "cultural_education_level",
+                            "vocational_qualification",
+                            "academic_history",
+                        )
+                    }
+                )
+            )
+
+
 class SeedDependenciesBuilder:
     """
     Builder for seeding unit/stage/status dependencies.

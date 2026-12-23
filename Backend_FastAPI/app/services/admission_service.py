@@ -87,6 +87,7 @@ from ..utils.exceptions import (
     PROFILE_VERSION_CONFLICT_SAVE_DETAIL,
     ProfileVersionConflict,
     ServiceError,
+    TargetLevelConfigGap,
     ValidationError,
 )
 from ..utils.admission_round_guards import assert_round_open
@@ -6812,15 +6813,32 @@ def _calculate_and_update_totals(profile: models.AdmissionProfile, scores: list 
 #
 # Pass-through CHỈ khi:
 #   - rule_applied ∈ _KV_SUCCESS_RULE_APPLIED (engine resolve thành công)
-#   - VÀ kv_resolved != None (snapshot có giá trị KV thực)
+#   - VÀ kv_resolved là một trong bốn mã KV của Quy chế
 #
 # Empty/None snapshot → pass defensive (engine T1 freeze fail infra; warning
 # đã log ở freeze try/except). Mọi rule_applied khác / kv_resolved None →
 # block với BadRequest tiếng Việt + guidance.
 # Một nguồn (C8b): tập và vị từ sống ở ``priority_service`` — T6 dùng CHUNG. Tên cũ giữ làm bí danh.
 from .priority_service import KV_SUCCESS_RULE_APPLIED as _KV_SUCCESS_RULE_APPLIED  # noqa: E402
+from .priority_service import is_kv_success_rule as _is_kv_success_rule  # noqa: E402
 from .priority_service import kv_snapshot_resolved as _kv_snapshot_resolved  # noqa: E402
 from .priority_service import kv_snapshot_blocks_submit as _kv_snapshot_blocks_submit  # noqa: E402
+
+
+def _kv_unresolved_reason(snapshot: dict) -> str:
+    """Mã lý do của một ảnh chụp ĐÃ biết là chưa phân giải — MỘT nguồn cho câu báo của nộp lần đầu và nộp lại. Chỉ cho cán bộ
+    và log: có thể mang giá trị thô của ảnh chụp / danh mục."""
+    kv_code = snapshot.get("kv_resolved")
+    if kv_code is not None and _is_kv_success_rule(snapshot.get("rule_applied")):
+        # Luật chạy trọn mà vẫn chưa phân giải ⇒ danh mục trả mã ngoài bốn mã KV; ``basis_reason`` lúc này chỉ tả luật đã
+        # chạy, nêu ra làm lý do là chỉ sai chỗ cần sửa.
+        return f"kv_code_not_recognized:{kv_code}"
+    return (
+        snapshot.get("reason")
+        or snapshot.get("basis_reason")
+        or snapshot.get("rule_applied")
+        or "unknown"
+    )
 
 
 def _kv_unresolved_error_message(
@@ -6847,7 +6865,8 @@ def _kv_unresolved_error_message(
     Block paths (fail-closed mọi case khác — KHÔNG có defensive escape):
       - address_not_normalized / catalog_gap_* / insufficient_data /
         ambiguous_requires_manual / not_resolved / unknown future rules
-      - kv_resolved is None mà rule trong whitelist (race)
+      - rule trong whitelist mà kv_resolved trống (race) hoặc là mã ngoài bốn mã
+        KV của Quy chế (danh mục trường / xã nhập mã lạ)
       - Empty/None snapshot (freeze chưa chạy hoặc fail infra)
 
     Args:
@@ -6857,11 +6876,12 @@ def _kv_unresolved_error_message(
     Returns:
         Error message tiếng Việt nếu unresolved; None nếu pass.
     """
-    snapshot = snapshot or {}
+    # JSON khác đối tượng (chỉ tới được đây khi bước chụp đã hỏng và ảnh CŨ còn nguyên) ⇒ coi như chưa có ảnh ⇒ chặn.
+    snapshot = snapshot if isinstance(snapshot, dict) else {}
     rule_applied = snapshot.get("rule_applied")
     kv_resolved = snapshot.get("kv_resolved")
 
-    # Pass: rule trong success whitelist VÀ kv_resolved có giá trị (vị từ chung với T6), HOẶC
+    # Pass: rule trong success whitelist VÀ kv_resolved hợp lệ (vị từ chung với T6), HOẶC
     # L3 "KV chờ xác minh" — vị từ "chặn nộp" riêng, không nới ``kv_snapshot_resolved``.
     if not _kv_snapshot_blocks_submit(snapshot):
         if not _kv_snapshot_resolved(snapshot):
@@ -6880,12 +6900,7 @@ def _kv_unresolved_error_message(
             profile_id=profile_id,
         )
     else:
-        reason = (
-            snapshot.get("reason")
-            or snapshot.get("basis_reason")
-            or rule_applied
-            or "unknown"
-        )
+        reason = _kv_unresolved_reason(snapshot)
         log.info(
             "submit_blocked_kv_unresolved",
             profile_id=profile_id,
@@ -6915,6 +6930,206 @@ def _assert_kv_resolved_for_submit(
     err = _kv_unresolved_error_message(snapshot, profile_id)
     if err:
         raise BadRequest(err)
+
+
+async def _capture_priority_snapshot(
+    db: AsyncSession,
+    profile: "models.AdmissionProfile",
+    *,
+    capture_label: str,
+    admission_path_id: Optional[int] = None,
+    use_applied_rules_path: bool = False,
+    strict: bool = False,
+) -> Dict[str, Any]:
+    """Tính khu vực ưu tiên (KV) theo dữ liệu HIỆN TẠI của hồ sơ rồi chụp vào ``priority_resolution_snapshot``.
+
+    MỘT chỗ cho cả nộp lần đầu lẫn nộp lại, và chỉ "lấy ngữ cảnh + chụp": KHÔNG quyết định chặn hay cho qua, KHÔNG nuốt
+    lỗi, KHÔNG flush. Nơi gọi tự quyết — nộp lần đầu gom lỗi rồi trả nháp KÈM ảnh, nộp lại chặn và lùi giao dịch.
+
+    Args:
+        capture_label: ``frozen_at_status`` của ảnh (``submitted_T1`` / ``resubmitted_T1``).
+        admission_path_id: đường xét của ngành trúng tuyển khi đang đổi ngành; ``None`` ⇒ nguồn mặc định của hồ sơ.
+        use_applied_rules_path, strict: xem ``derive_profile_target_context`` — ``strict=True`` thì không suy ra được trình độ
+            là ném TRƯỚC khi chụp.
+    """
+    # Lazy import: priority_service imports app.models would create circular
+    # dep at module load time of this service file.
+    from .priority_service import (
+        derive_profile_target_context,
+        freeze_priority_snapshot,
+    )
+
+    target_ctx = await derive_profile_target_context(
+        profile,
+        db,
+        admission_path_id=admission_path_id,
+        use_applied_rules_path=use_applied_rules_path,
+        strict=strict,
+    )
+    return await freeze_priority_snapshot(
+        profile=profile,
+        db=db,
+        frozen_at_status=capture_label,
+        resolved_by="system",
+        target_level=target_ctx.get("target_level"),
+        admission_type=target_ctx.get("admission_type"),
+        eligibility=target_ctx.get("eligibility"),
+        path_bonus_rule=target_ctx.get("path_bonus_rule"),
+    )
+
+
+#: Nhãn ảnh chụp KV của lần nộp lại (nộp lần đầu: ``submitted_T1``).
+RESUBMIT_KV_CAPTURE_LABEL = "resubmitted_T1"
+
+#: Câu DUY NHẤT thí sinh thấy khi nộp (lần đầu hoặc nộp lại) qua liên kết mà chưa tính được khu vực. Mã lý do chỉ nằm ở log.
+RESUBMIT_KV_APPLICANT_MESSAGE = (
+    "Chưa xác định được khu vực ưu tiên của hồ sơ. Vui lòng liên hệ cán bộ tuyển sinh."
+)
+
+
+#: Khi nào Admin KHÔNG trả được hồ sơ bị từ chối về nháp, hoặc trả về rồi vẫn chưa nộp được — chung cho hai câu báo dưới.
+_ROLLBACK_TO_DRAFT_LIMITS = (
+    "không làm được khi hồ sơ có Quyết định đang hiệu lực hoặc là hồ sơ hệ cũ; đợt xét đã hết hạn thì Admin phải gia hạn "
+    "đợt trước khi nộp từ nháp"
+)
+
+
+def _resubmit_target_gap_message(
+    profile: "models.AdmissionProfile", gap: TargetLevelConfigGap
+) -> str:
+    """Câu cho CÁN BỘ khi nộp lại mà không suy ra được trình độ / loại hình đào tạo — mỗi nguyên nhân một việc phải làm."""
+    if gap.gap_kind != "admission_path_missing":
+        return (
+            "Chưa tính được khu vực ưu tiên vì ngành xét tuyển của hồ sơ chưa có trình độ / loại hình đào tạo mà hệ "
+            "thống hỗ trợ. Vui lòng báo Admin cấu hình trình độ / loại hình đào tạo của ngành rồi nộp lại."
+        )
+    if getattr(profile, "uses_choice_engine", False):
+        head = "Chưa tính được khu vực ưu tiên vì hồ sơ chưa có nguyện vọng 1. "
+        if profile.status == "rejected":
+            # Trạng thái này không thêm được nguyện vọng và cũng không ấn định tay được.
+            return head + (
+                f"Vui lòng nhờ Admin trả hồ sơ về nháp, thêm nguyện vọng rồi nộp ({_ROLLBACK_TO_DRAFT_LIMITS}; hồ sơ đã có học "
+                "phí thì nguyện vọng đang bị khoá, phải báo Admin xử lý trước)."
+            )
+        return head + (
+            "Vui lòng thêm nguyện vọng rồi nộp lại. Nếu không thêm được (đợt xét đã đóng hoặc hồ sơ đã có học phí) thì báo "
+            "Admin xử lý, hoặc nhờ quản lý xác minh và ấn định khu vực ưu tiên."
+        )
+    # Hồ sơ kiểu cũ (một nguyện vọng) không thêm được nguyện vọng ⇒ chỉ Admin gỡ được.
+    return (
+        "Chưa tính được khu vực ưu tiên vì hồ sơ chưa gắn với đường xét tuyển đúng năm và đúng ngành. Vui lòng báo Admin "
+        "kiểm tra đường xét tuyển của hồ sơ."
+    )
+
+
+def _resubmit_kv_unresolved_message(status: str, reason: str) -> str:
+    """Câu cho CÁN BỘ khi nộp lại mà KV chưa phân giải. Lối ra khác nhau theo trạng thái: hồ sơ bị từ chối thì không ấn
+    định tay được (``priority_override_service`` từ chối trạng thái này), phải đưa về nháp trước."""
+    head = f"Chưa tính được khu vực ưu tiên nên chưa nộp lại được hồ sơ (mã lý do: {reason}). "
+    fix_data = "Vui lòng sửa quá trình học hoặc hộ khẩu thường trú rồi nộp lại, "
+    if status == "rejected":
+        return (
+            head + fix_data + f"hoặc nhờ Admin trả hồ sơ về nháp ({_ROLLBACK_TO_DRAFT_LIMITS})."
+        )
+    return head + fix_data + "hoặc nhờ quản lý ấn định khu vực ưu tiên."
+
+
+async def _recapture_priority_snapshot_for_resubmit(
+    db: AsyncSession,
+    profile: "models.AdmissionProfile",
+    *,
+    admission_path_id: Optional[int],
+    for_applicant: bool,
+) -> Dict[str, Any]:
+    """Nộp lại: suy trình độ → chụp lại KV → chặn khi chưa tính được. Trả ảnh chụp MỚI.
+
+    * Không suy ra trình độ / loại hình ⇒ dừng TRƯỚC khi chụp: thiếu trình độ thì ma trận căn cứ KV rơi về nhánh cũ và có
+      thể ra một khu vực SAI mà trông hợp lệ. Cùng luật với lượt xét (T6). Ngoại lệ: KV ấn định tay không cần trình độ nên
+      lấy ngữ cảnh KHÔNG ``strict``; xuất xứ của nó vẫn do hàm chụp kiểm, không chứng minh được thì bị chặn ở bước sau.
+    * ``kv_snapshot_blocks_submit`` quyết định chặn, như lần nộp đầu ("KV chờ xác minh" vẫn cho nộp).
+    * Lỗi hệ thống KHÔNG bị nuốt: nổi thành 500, giao dịch lùi hết.
+
+    Chặn bằng ``BusinessRuleViolation`` (không phải ``BadRequest``): router liên kết commit khi gặp ``BadRequest``.
+    ``for_applicant`` ⇒ thí sinh chỉ nhận một câu cố định, không mã kỹ thuật, không ``context`` / ``public_payload``.
+    """
+    try:
+        snapshot = await _capture_priority_snapshot(
+            db,
+            profile,
+            capture_label=RESUBMIT_KV_CAPTURE_LABEL,
+            admission_path_id=admission_path_id,
+            use_applied_rules_path=True,
+            strict=profile.area_resolution_basis != "manual_override",
+        )
+    except TargetLevelConfigGap as gap:
+        if gap.gap_kind == "relation_not_loaded":
+            # Lỗi mã (chuỗi quan hệ chưa nạp), không phải dữ liệu của trường ⇒ 500, như ``_target_context_or_stop`` ở T6.
+            log.error(
+                "resubmit_kv_target_chain_not_loaded",
+                profile_id=profile.id,
+                error=gap.detail,
+            )
+            raise ServiceError(
+                "Lỗi máy chủ khi tính khu vực ưu tiên — hồ sơ chưa được nộp lại. Vui lòng báo quản trị hệ thống."
+            ) from gap
+        log.warning(
+            "resubmit_blocked_kv_target_level_unknown",
+            profile_id=profile.id,
+            gap_kind=gap.gap_kind,
+            level_code=gap.level_code,
+        )
+        raise BusinessRuleViolation(
+            RESUBMIT_KV_APPLICANT_MESSAGE
+            if for_applicant
+            else _resubmit_target_gap_message(profile, gap)
+        ) from gap
+
+    if _kv_snapshot_blocks_submit(snapshot):
+        reason = _kv_unresolved_reason(snapshot)
+        log.warning(
+            "resubmit_blocked_kv_unresolved",
+            profile_id=profile.id,
+            rule_applied=snapshot.get("rule_applied"),
+            kv_resolved=snapshot.get("kv_resolved"),
+            reason=reason,
+        )
+        raise BusinessRuleViolation(
+            RESUBMIT_KV_APPLICANT_MESSAGE
+            if for_applicant
+            else _resubmit_kv_unresolved_message(profile.status, reason)
+        )
+    return snapshot
+
+
+async def _log_priority_kv_refrozen(
+    db: AsyncSession,
+    profile: "models.AdmissionProfile",
+    *,
+    old_snapshot: Optional[dict],
+    new_snapshot: Dict[str, Any],
+    actor_user_id: Optional[int],
+) -> None:
+    """Một dòng ``entity_audit_log`` khi lần chụp lại làm ĐỔI khu vực hoặc luật áp dụng (kể cả từ trống); không đổi ⇒
+    không ghi. ``actor_user_id=None`` ⇒ thí sinh tự nộp lại qua liên kết."""
+    old = old_snapshot if isinstance(old_snapshot, dict) else {}
+    changes = {
+        field: {"old": old.get(field), "new": new_snapshot.get(field)}
+        for field in ("kv_resolved", "rule_applied")
+    }
+    if all(change["old"] == change["new"] for change in changes.values()):
+        return
+
+    from ..services import audit_service
+
+    await audit_service.log_changes(
+        db,
+        "AdmissionProfile",
+        profile.id,
+        "priority_kv_refrozen",
+        changes=changes,
+        actor_user_id=actor_user_id,
+        source="api",
+    )
 
 
 async def _validate_eligibility_all_choices(
@@ -7040,10 +7255,11 @@ async def _validate_eligibility_all_choices(
         # Legacy non-multi-NV: lookup từ offering_admission_config chain.
         config_id = profile.offering_admission_config_id
         if config_id is None:
-            raise BusinessRuleViolation(
+            raise TargetLevelConfigGap(
                 "CONFIG_GAP_TARGET_LEVEL: hồ sơ không có offering_admission_config_id "
                 "và uses_choice_engine=False — không thể xác định bậc đào tạo. "
-                "Vui lòng cấu hình config trước khi submit."
+                "Vui lòng cấu hình config trước khi submit.",
+                gap_kind="admission_path_missing",
             )
         config_stmt = (
             _sel(models.OfferingAdmissionConfig)
@@ -7060,9 +7276,10 @@ async def _validate_eligibility_all_choices(
         )
         config = (await db.execute(config_stmt)).scalar_one_or_none()
         if config is None:
-            raise BusinessRuleViolation(
+            raise TargetLevelConfigGap(
                 f"CONFIG_GAP_TARGET_LEVEL: offering_admission_config_id="
-                f"{config_id} không tồn tại."
+                f"{config_id} không tồn tại.",
+                gap_kind="admission_path_missing",
             )
         # Build pseudo-path stub để reuse derive_target_level_and_type
         # (helper đọc __dict__['academic_info']); shared helper centralize
@@ -8117,24 +8334,15 @@ async def submit_and_evaluate(
     # branch flushes snapshot + returns validation_errors. Snapshot persist
     # vào DB qua router commit → override draft sees requires_manual_override.
     #
-    # Lazy import: priority_service imports app.models would create circular
-    # dep at module load time of this service file.
-    from .priority_service import (
-        derive_profile_target_context,
-        freeze_priority_snapshot as _freeze_kv,
-    )
-
+    # Đang đổi ngành: ngữ cảnh lấy theo đường xét của ngành TRÚNG TUYỂN — nguyện
+    # vọng ấy không nhất thiết là nguyện vọng 1.
+    kv_errors: list[str] = []
     try:
-        target_ctx = await derive_profile_target_context(profile, db)
-        await _freeze_kv(
-            profile=profile,
-            db=db,
-            frozen_at_status="submitted_T1",
-            resolved_by="system",
-            target_level=target_ctx.get("target_level"),
-            admission_type=target_ctx.get("admission_type"),
-            eligibility=target_ctx.get("eligibility"),
-            path_bonus_rule=target_ctx.get("path_bonus_rule"),
+        await _capture_priority_snapshot(
+            db,
+            profile,
+            capture_label="submitted_T1",
+            admission_path_id=_mc_new_path.id if _mc_new_path is not None else None,
         )
     except (BadRequest, BusinessRuleViolation):
         # Domain errors từ helper (vd version conflict) → bubble lên router.
@@ -8146,7 +8354,7 @@ async def submit_and_evaluate(
             error=str(freeze_exc),
             error_type=type(freeze_exc).__name__,
         )
-        errors.append(
+        kv_errors.append(
             f"KV_RESOLUTION_FAILED: engine không hoàn tất resolve KV cho hồ "
             f"sơ này do lỗi hệ thống ({type(freeze_exc).__name__}). Vui lòng "
             f"thử lại; nếu lỗi tiếp diễn, báo admin kiểm tra catalog "
@@ -8162,7 +8370,12 @@ async def submit_and_evaluate(
         profile.priority_resolution_snapshot, profile_id
     )
     if kv_error:
-        errors.append(kv_error)
+        kv_errors.append(kv_error)
+    if kv_errors and current_user is None:
+        # Thí sinh tự nộp qua liên kết: hai câu trên mang mã luật, giá trị thô của ảnh chụp và tên bảng ⇒ thay bằng một câu
+        # chung, như nộp lại. Chi tiết đã ghi log ở trên và trong ``_kv_unresolved_error_message``.
+        kv_errors = [RESUBMIT_KV_APPLICANT_MESSAGE]
+    errors.extend(kv_errors)
 
     # Gap #3 — applicant identity + permanent-address completeness (production
     # scope, locked 2026-05-26). Submit already gates citizen_id / family_info /
@@ -11784,6 +11997,9 @@ async def resubmit_profile(
     - Officer fixes issues and resubmits for Manager review, OR candidate
       resubmits via magic-link after the manager requested a revision.
     - Optional notes about what was fixed.
+    - Khu vực ưu tiên (KV) được tính và chụp LẠI theo dữ liệu vừa sửa; chưa tính
+      được thì chặn ("chờ xác minh" vẫn cho nộp). Kiểm KV đứng TRƯỚC bước chuyển
+      chỉ tiêu của đổi ngành ⇒ trượt KV không chạm bộ đếm.
 
     Args:
         db: Database session
@@ -11799,6 +12015,8 @@ async def resubmit_profile(
 
     Raises:
         BadRequest: Invalid state transition
+        BusinessRuleViolation: KV chưa tính được, hoặc đổi ngành còn thiếu giấy /
+            điểm / điều kiện
         ConflictError: Version mismatch
     """
     # ✅ CRITICAL FIX #1.2: Pessimistic Locking (Row Lock)
@@ -11865,11 +12083,13 @@ async def resubmit_profile(
     # chặn MỞ chu kỳ MỚI, chu kỳ đã mở phải chạy cho xong; tắt cờ giữa chừng mà
     # bỏ qua khối này thì hồ sơ nộp lại với NGUYỆN VỌNG mới nhưng applied_rules
     # + học phí vẫn ngành CŨ (xem chú thích cùng nội dung ở submit_and_evaluate).
+    _mc_resub_old_path = None
+    _mc_resub_new_path = None
     if getattr(profile, "major_change_requested", False):
         from app.repositories import AdmissionRepository as _MCAdmissionRepo
         # Doc snapshot ngành mới TRƯỚC validate; path rewrite + quota transfer
-        # SAU khi validate PASS (validate raise → rollback, không để lại quota
-        # lệch — review #1). resubmit không có downstream +1 nên tự +1.
+        # SAU khi validate PASS và KV tính được (raise → rollback, không để lại
+        # quota lệch — review #1).
         _mc_resub_repo = _MCAdmissionRepo(db)
         _mc_resub_old_path, _mc_resub_new_path = await _apply_major_change_snapshot(
             db, profile, _mc_resub_repo, officer,
@@ -11939,10 +12159,34 @@ async def resubmit_profile(
                     "thức xét tuyển của ngành mới. "
                     + " ".join(_mc_score_errors)
                 )
+
+    # Khu vực ưu tiên: dữ liệu vừa được sửa (trường, hộ khẩu, ngành) ⇒ tính và chụp
+    # LẠI, không giữ ảnh của lần nộp trước. Đứng TRƯỚC bước chuyển chỉ tiêu ngay
+    # dưới: trượt KV thì chưa chạm bộ đếm và chưa giữ khoá ``admission_path``.
+    _old_priority_snapshot = profile.priority_resolution_snapshot
+    _new_priority_snapshot = await _recapture_priority_snapshot_for_resubmit(
+        db,
+        profile,
+        admission_path_id=(
+            _mc_resub_new_path.id if _mc_resub_new_path is not None else None
+        ),
+        for_applicant=officer is None,
+    )
+
+    if _mc_resub_new_path is not None:
+        # resubmit không có downstream +1 nên tự +1.
         await _commit_major_change_path_quota(
             db, profile, _mc_resub_old_path, _mc_resub_new_path,
             increment_new_path=True,
         )
+
+    await _log_priority_kv_refrozen(
+        db,
+        profile,
+        old_snapshot=_old_priority_snapshot,
+        new_snapshot=_new_priority_snapshot,
+        actor_user_id=_actor_id,
+    )
 
     # STATE CHANGE — caller still captures old_status for the legacy
     # bundle + commission callback below; transition() also captures

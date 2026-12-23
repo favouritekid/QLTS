@@ -707,7 +707,8 @@ async def preview_priority_kv(
     # Sau fix: dùng derive_profile_target_context() trên profile DB state
     # (NOT preview_profile, vì context derive từ path chain DB-side, KHÔNG
     # phụ thuộc form overrides).
-    target_ctx = await derive_profile_target_context(profile, db)
+    # ``use_applied_rules_path``: cùng nguồn đường xét với lúc nộp lại.
+    target_ctx = await derive_profile_target_context(profile, db, use_applied_rules_path=True)
     # E3 (bug P8, 26-11): KV ấn định tay — CÙNG luật với lúc đóng băng (một nguồn): xuất xứ chứng minh được ⇒ KV đã ấn
     # định + điểm KV; không ⇒ ``manual_override_unverified`` (đúng câu cổng nộp sẽ chặn). Đọc trên ``preview_profile``:
     # sửa dữ liệu KV trên form làm ấn định hết hiệu lực (``stale_inputs``) y như lúc nộp.

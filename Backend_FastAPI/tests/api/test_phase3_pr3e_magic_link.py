@@ -35,6 +35,7 @@ from sqlalchemy import select
 from app import models
 from app.core.events import SystemEvents
 from app.database import AsyncSessionLocal
+from tests.fixtures.builders import seed_resubmittable_priority_data
 
 
 log = logging.getLogger(__name__)
@@ -395,6 +396,8 @@ async def test_consume_resubmit_happy_path(
                 attempt_count=0,
             )
             s.add(token)
+            profile_id = profile.id
+    await seed_resubmittable_priority_data(profile_id, seed_lead_dependencies["unit_id"])
 
     response = await client.post(
         f"/api/v2/admissions/magic-link/resubmit/{token_value}",

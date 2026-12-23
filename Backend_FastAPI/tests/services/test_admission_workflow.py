@@ -20,6 +20,7 @@ from app import models
 from app.database import AsyncSessionLocal
 from tests.fixtures.builders import (
     ensure_submittable_ward,
+    seed_resubmittable_priority_data,
     seed_submittable_offering_config,
     submittable_profile_fields,
 )
@@ -330,6 +331,7 @@ class TestRejectionAndResubmitFlow:
                 )
                 p = result.scalar_one()
                 p.rejection_reason = "Previous rejection reason"
+        await seed_resubmittable_priority_data(profile.id, unit_id)
         
         officer_headers = await get_auth_headers(client, officer_user_in_db)
         

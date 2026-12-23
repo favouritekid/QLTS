@@ -1038,11 +1038,13 @@ class TargetLevelConfigGap(BusinessRuleViolation):
     """``derive_target_level_and_type`` không suy ra được (trình độ, loại hình) của nguyện vọng (HTTP 400).
 
     Giữ lớp cha ``BusinessRuleViolation`` + chuỗi ``CONFIG_GAP_TARGET_LEVEL: …`` để mọi chỗ đang bắt/đọc không đổi.
-    ``gap_kind`` tách BA nguyên nhân khác bản chất (review C8 R2):
+    ``gap_kind`` tách các nguyên nhân khác bản chất (review C8 R2):
 
     * ``relation_not_loaded`` — chuỗi quan hệ chưa nạp: LỖI MÃ của nơi gọi, không phải cấu hình;
     * ``degree_level_missing`` / ``offering_type_missing`` — FK NULL: cấu hình ngành thiếu;
-    * ``level_out_of_scope`` — trình độ có nhưng ngoài phạm vi hệ thống đang hỗ trợ (vd trung học nghề).
+    * ``level_out_of_scope`` — trình độ có nhưng ngoài phạm vi hệ thống đang hỗ trợ (vd trung học nghề);
+    * ``admission_path_missing`` — hồ sơ không có đường xét nào để suy ra trình độ: ``derive_profile_target_context``
+      với ``strict=True`` và bước kiểm điều kiện của hồ sơ kiểu cũ ném, T6 không gặp (T6 duyệt theo từng nguyện vọng đã có đường).
     """
 
     def __init__(self, detail: str, *, gap_kind: str, level_code: Optional[str] = None):
