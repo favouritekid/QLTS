@@ -1043,8 +1043,8 @@ class TargetLevelConfigGap(BusinessRuleViolation):
     * ``relation_not_loaded`` — chuỗi quan hệ chưa nạp: LỖI MÃ của nơi gọi, không phải cấu hình;
     * ``degree_level_missing`` / ``offering_type_missing`` — FK NULL: cấu hình ngành thiếu;
     * ``level_out_of_scope`` — trình độ có nhưng ngoài phạm vi hệ thống đang hỗ trợ (vd trung học nghề);
-    * ``admission_path_missing`` — hồ sơ không có đường xét nào để suy ra trình độ: chỉ ``derive_profile_target_context``
-      với ``strict=True`` ném, T6 không gặp (T6 duyệt theo từng nguyện vọng đã có đường).
+    * ``admission_path_missing`` — hồ sơ không có đường xét nào để suy ra trình độ: ``derive_profile_target_context``
+      với ``strict=True`` và bước kiểm điều kiện của hồ sơ kiểu cũ ném, T6 không gặp (T6 duyệt theo từng nguyện vọng đã có đường).
     """
 
     def __init__(self, detail: str, *, gap_kind: str, level_code: Optional[str] = None):

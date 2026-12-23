@@ -61,13 +61,18 @@ WITHDRAW_CONFIG_BUSY_MESSAGE = (
 PostCommitCallback = Optional[Callable[[], Awaitable[None]]]
 
 
-async def _await_business_call(call: Awaitable[Tuple[Any, PostCommitCallback]]) -> Tuple[Any, PostCommitCallback]:
+async def _await_business_call(
+    call: Awaitable[Tuple[Any, PostCommitCallback]], *, profile_id: int
+) -> Tuple[Any, PostCommitCallback]:
     """Chờ MỘT lời gọi hàm nghiệp vụ; ``BadRequest`` của nó thành ``BusinessRuleViolation`` cùng câu ``detail``.
 
     Router liên kết COMMIT khi gặp ``BadRequest`` — cố ý, để giữ lần nhập sai / khoá liên kết của bước xác minh và ảnh chụp
     KV của lần nộp trượt kiểm tra. Hàm nghiệp vụ lại có thể ném ``BadRequest`` khi đã ghi dở (vd đã trừ chỉ tiêu đường xét
     cũ rồi mới biết đường mới đầy) ⇒ commit lúc ấy là lưu nửa vời. Hai lớp là anh em dưới ``ValidationError`` nên vẫn là
     HTTP 400 cùng câu, nhưng router không commit: giao dịch lùi hết và liên kết chưa bị đánh dấu đã dùng.
+
+    ``TargetLevelConfigGap`` (bước kiểm điều kiện xét tuyển, chạy TRƯỚC bước tính KV) mang câu kỹ thuật kèm mã trình độ: thí
+    sinh chỉ nhận một câu chung, chi tiết nằm ở log.
 
     Đây là chỗ DUY NHẤT đổi loại lỗi. Không bọc bước xác minh trong ``consume_token`` lẫn ``raise BadRequest(joined)`` của
     ``_handle_submit``: hai chỗ ấy cần commit.
@@ -76,6 +81,15 @@ async def _await_business_call(call: Awaitable[Tuple[Any, PostCommitCallback]]) 
         return await call
     except BadRequest as exc:
         raise BusinessRuleViolation(exc.detail) from exc
+    except TargetLevelConfigGap as gap:
+        log.warning(
+            "magic_link_target_level_config_gap",
+            profile_id=profile_id,
+            gap_kind=gap.gap_kind,
+            level_code=gap.level_code,
+            detail=gap.detail,
+        )
+        raise BusinessRuleViolation(admission_service.RESUBMIT_KV_APPLICANT_MESSAGE) from gap
 
 
 async def consume_token(
@@ -315,7 +329,8 @@ async def _handle_submit(
             db=db,
             profile_id=profile.id,
             current_user=None,
-        )
+        ),
+        profile_id=profile.id,
     )
 
     if result_dict.get("status") != "submitted":
@@ -341,37 +356,22 @@ async def _handle_resubmit(
     ``ALLOWED_TRANSITIONS`` (admission_state_machine.py), so the standard
     ``resubmit_profile`` handles the candidate path with no edge add.
     """
-    # Đọc trước: sau khi lời gọi dưới ném, không chạm lại đối tượng ORM.
-    profile_id = profile.id
     token_obj.confirmed_at = datetime.now(timezone.utc)
     await db.flush()
 
-    try:
-        result_profile, callback = await _await_business_call(
-            admission_service.resubmit_profile(
-                db=db,
-                profile_id=profile_id,
-                officer=None,
-                data={
-                    "notes": "Ứng viên tự nộp lại qua magic-link",
-                    # version omitted intentionally — candidate flow doesn't
-                    # surface optimistic-locking version to the public FE.
-                },
-            )
-        )
-    except TargetLevelConfigGap as gap:
-        # Đang đổi ngành: bước kiểm điều kiện xét tuyển chạy TRƯỚC bước tính KV
-        # nên lỗi cấu hình ngành tới đây nguyên câu kỹ thuật. Đường công khai:
-        # thí sinh chỉ nhận một câu chung, chi tiết nằm ở log.
-        log.warning(
-            "magic_link_resubmit_target_level_config_gap",
-            profile_id=profile_id,
-            gap_kind=gap.gap_kind,
-            level_code=gap.level_code,
-        )
-        raise BusinessRuleViolation(
-            admission_service.RESUBMIT_KV_APPLICANT_MESSAGE
-        ) from gap
+    result_profile, callback = await _await_business_call(
+        admission_service.resubmit_profile(
+            db=db,
+            profile_id=profile.id,
+            officer=None,
+            data={
+                "notes": "Ứng viên tự nộp lại qua magic-link",
+                # version omitted intentionally — candidate flow doesn't
+                # surface optimistic-locking version to the public FE.
+            },
+        ),
+        profile_id=profile.id,
+    )
     return result_profile, callback
 
 
@@ -409,6 +409,7 @@ async def _handle_withdraw(
             },
             # F230: ``get_token_for_confirm`` đã khoá hồ sơ ⇒ khoá năm bản không chờ (409 "thử lại" khi cấu hình cùng năm đang chạy).
             profile_locked_by_caller=True,
-        )
+        ),
+        profile_id=profile.id,
     )
     return result_profile, callback

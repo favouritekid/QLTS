@@ -7255,10 +7255,11 @@ async def _validate_eligibility_all_choices(
         # Legacy non-multi-NV: lookup từ offering_admission_config chain.
         config_id = profile.offering_admission_config_id
         if config_id is None:
-            raise BusinessRuleViolation(
+            raise TargetLevelConfigGap(
                 "CONFIG_GAP_TARGET_LEVEL: hồ sơ không có offering_admission_config_id "
                 "và uses_choice_engine=False — không thể xác định bậc đào tạo. "
-                "Vui lòng cấu hình config trước khi submit."
+                "Vui lòng cấu hình config trước khi submit.",
+                gap_kind="admission_path_missing",
             )
         config_stmt = (
             _sel(models.OfferingAdmissionConfig)
@@ -7275,9 +7276,10 @@ async def _validate_eligibility_all_choices(
         )
         config = (await db.execute(config_stmt)).scalar_one_or_none()
         if config is None:
-            raise BusinessRuleViolation(
+            raise TargetLevelConfigGap(
                 f"CONFIG_GAP_TARGET_LEVEL: offering_admission_config_id="
-                f"{config_id} không tồn tại."
+                f"{config_id} không tồn tại.",
+                gap_kind="admission_path_missing",
             )
         # Build pseudo-path stub để reuse derive_target_level_and_type
         # (helper đọc __dict__['academic_info']); shared helper centralize

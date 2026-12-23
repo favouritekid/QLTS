@@ -229,6 +229,33 @@ async def test_ca15_nop_lan_dau_qua_lien_ket_buoc_chup_hong_thi_khong_lo_anh_cu(
     assert (await read_profile(ids["profile_id"])).priority_resolution_snapshot == old
 
 
+@pytest.mark.parametrize("degree_code, has_config", [
+    pytest.param("trung_hoc_nghe", True, id="trinh_do_ngoai_pham_vi"),
+    pytest.param(None, True, id="nganh_chua_gan_trinh_do"),
+    pytest.param("cao_dang", False, id="ho_so_chua_co_cau_hinh"),
+])
+async def test_ca16_nop_lan_dau_ma_cau_hinh_nganh_hong_thi_thi_sinh_chi_nhan_cau_chung(
+    client, admin_token_headers, seed_lead_dependencies, degree_code, has_config
+):
+    """Bước kiểm điều kiện chạy TRƯỚC bước tính KV: mã trình độ thô chỉ tới cán bộ; liên kết của thí sinh chưa bị đánh dấu."""
+    chain = await seed_chain(seed_lead_dependencies["unit_id"], degree_code=degree_code)
+    school = await seed_school("KV2")
+    ids = await make_profile(
+        seed_lead_dependencies, status="draft", applied_rules=GPA_ONLY, gpa=8.0,
+        offering_admission_config_id=chain["config_id"] if has_config else None, academic_history=thpt_history(school),
+    )
+    token = await make_token(ids["profile_id"], "submit")
+
+    response = await candidate(client, "submit", token, ids["last4"])
+
+    assert response.status_code == 400, response.text
+    assert response.json() == {"detail": CANDIDATE_MESSAGE, "error_code": "BUSINESS_RULE_VIOLATION"}
+    assert (await read_profile(ids["profile_id"])).status == "draft"
+    assert (await _token_row(token)).confirmed_at is None
+    officer = await officer_submit(client, admin_token_headers, ids["profile_id"])
+    assert officer.status_code == 400 and "CONFIG_GAP_TARGET_LEVEL" in officer.json()["detail"], officer.text
+
+
 async def test_ca15_can_cu_anh_cu_sai_kieu_thi_nop_lai_qua_lien_ket_van_duoc(client, seed_lead_dependencies):
     ids = await make_thcs_profile(seed_lead_dependencies, broken={"basis": ["THUONG_TRU"]})
     token = await make_token(ids["profile_id"], "resubmit")

@@ -107,7 +107,8 @@ async def test_ca13_cau_bao_ho_so_bi_tu_choi_khong_chi_vao_loi_da_khoa():
     gap = TargetLevelConfigGap("x", gap_kind="admission_path_missing")
     message = _resubmit_target_gap_message(SimpleNamespace(uses_choice_engine=True, status="rejected"), gap)
     assert "về nháp" in message and "ấn định" not in message
-    assert "Quyết định đang hiệu lực" in message and "gia hạn đợt" in message and "đã có học phí" in message
+    for limit in ("Quyết định đang hiệu lực", "hồ sơ hệ cũ", "gia hạn đợt", "đã có học phí"):
+        assert limit in message, limit
 
 
 # --- Ca 19, 20 -------------------------------------------------------------
