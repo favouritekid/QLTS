@@ -26,7 +26,7 @@ from app.constants.admission_circular import VN_TZ
 from app.database import AsyncSessionLocal, engine
 from app.repositories.lead_repository import LeadRepository
 from app.repositories.officer_repository import PriorityGroup
-from app.services import lead_cache_service, officer_service
+from app.services import lead_cache_service, lead_service, officer_service
 from app.tasks import cache_tasks
 
 pytestmark = pytest.mark.asyncio
@@ -475,6 +475,17 @@ async def _state(lead_id: int) -> tuple:
         return tuple(row.one())
 
 
+async def _cho_toi_khi_bi_chan(session: AsyncSession, luot: asyncio.Task) -> None:
+    """Chờ tới khi ``luot`` thật sự đứng đợi khoá. Hỏi ``pg_locks`` vì
+    ``pg_stat_activity`` đứng yên trong một giao dịch."""
+    for _ in range(100):
+        assert not luot.done(), "lượt này phải đứng đợi khoá, không được chạy xong"
+        if await session.scalar(text("SELECT count(*) FROM pg_locks WHERE NOT granted")):
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("không thấy lượt nào đợi khoá")
+
+
 async def test_goi_som_hon_gio_hen_thi_khong_con_bao_tre(
     db, officer_user, make_booked_lead, earlier_today
 ):
@@ -583,11 +594,12 @@ async def test_mot_lead_loi_csdl_khong_lam_hong_ca_lo(
     assert [(await _state(lead.id))[1] for lead in (truoc, loi, sau)] == [True, False, True]
 
 
-async def test_lead_hong_dung_dau_khong_chan_lead_xep_sau(
+async def test_lead_hong_co_dinh_khong_chan_lead_khac_va_khong_vuot_tran(
     db, make_booked_lead, earlier_today, monkeypatch
 ):
-    """Số lead hỏng cố định bằng đúng cỡ lô: chúng đứng đầu hàng ở MỌI lượt, nên lead
-    xếp sau chỉ tới lượt nếu tác vụ lấy tiếp ngay trong lượt này."""
+    """Số lead hỏng cố định bằng đúng cỡ lô, và hẹn của chúng qua lâu nhất: xếp theo
+    thứ tự cố định nào có chúng đứng đầu thì lead khác chờ mãi. Lead hỏng cũng giữ khoá
+    tới cuối lượt nên phải tính vào trần."""
     monkeypatch.setattr(cache_tasks, "DUE_APPOINTMENT_BATCH_SIZE", 2)
     hong_1, hong_2, sau_1, sau_2, sau_3 = [
         await make_booked_lead(name, earlier_today - tuoi * DAY, [
@@ -605,11 +617,55 @@ async def test_lead_hong_dung_dau_khong_chan_lead_xep_sau(
 
     monkeypatch.setattr(lead_cache_service, "update_lead_cache", _hong_co_dinh)
 
-    # Trần tính theo số lead LÀM ĐƯỢC, nên lượt đầu xong đúng hai lead sau.
-    assert _run_task() == {"checked": 4, "updated": 2, "errors": 2}
-    assert [(await _state(lead.id))[1] for lead in (sau_1, sau_2, sau_3)] == [True, True, False]
-    assert _run_task() == {"checked": 3, "updated": 1, "errors": 2}
-    assert (await _state(sau_3.id))[1] is True
+    # Mỗi lượt bốc ngẫu nhiên hai lead. Còn một lead lành thì xác suất trượt là 1/3 mỗi
+    # lượt, nên cả 60 lượt mà chưa xong thì không phải do rủi.
+    lam_duoc = 0
+    for _ in range(60):
+        ket_qua = _run_task()
+        assert ket_qua["checked"] == 2 == ket_qua["updated"] + ket_qua["errors"]
+        lam_duoc += ket_qua["updated"]
+        if lam_duoc == 3:
+            break
+    assert [(await _state(lead.id))[1] for lead in (sau_1, sau_2, sau_3)] == [True] * 3
+    assert [(await _state(lead.id))[1] for lead in (hong_1, hong_2)] == [False] * 2
+
+
+async def test_xoa_luot_tu_van_tinh_tren_lead_doc_lai_sau_khi_co_khoa(
+    db, make_booked_lead, earlier_today, admin_user
+):
+    """Cổng quyền nạp lead lúc giờ hẹn còn là A. Lượt xoá đứng đợi khoá, người giữ khoá
+    chuyển lead sang hẹn B rồi mới nhả. Xoá đúng lượt mang hẹn B thì phép tính trả về A:
+    trùng với bản cũ trong phiên, nên không đọc lại dưới khoá là không ghi xuống và lead
+    giữ hẹn của lượt đã xoá."""
+    hen_a, hen_b = earlier_today - DAY, earlier_today
+    lead = await make_booked_lead("lead", hen_a, [
+        (earlier_today - 4 * DAY, hen_a, "phone"),
+        (earlier_today - 3 * DAY, hen_b, "phone"),
+    ])
+    luot_b = await db.scalar(
+        select(models.Consultation.id).where(
+            models.Consultation.lead_id == lead.id, models.Consultation.scheduled_at == hen_b
+        )
+    )
+    await db.commit()
+
+    async with AsyncSessionLocal() as giu, AsyncSessionLocal() as xoa:
+        cu = await lead_service.get_lead_by_id_shallow(xoa, lead.id)
+        assert (cu.next_activity_at, cu.is_overdue) == (hen_a, False)
+        dang_giu = await LeadRepository(giu).get_by_id_for_update(lead.id)
+
+        luot = asyncio.create_task(
+            lead_service.delete_consultation(xoa, lead.id, luot_b, admin_user)
+        )
+        await _cho_toi_khi_bi_chan(giu, luot)
+        await lead_cache_service.update_lead_cache(giu, lead.id, dang_giu)
+        await giu.commit()
+        assert await _state(lead.id) == (hen_b, True)
+
+        await luot
+        await xoa.commit()
+
+    assert await _state(lead.id) == (hen_a, True)
 
 
 async def test_luot_luu_cho_khoa_qua_gio_hen_thi_tinh_theo_gio_that(
@@ -638,10 +694,17 @@ async def test_luot_luu_cho_khoa_qua_gio_hen_thi_tinh_theo_gio_that(
             ),
         ])
         await db.commit()
-        await luot_luu.execute(text("SELECT pg_sleep(1.5)"))
+
+        async with AsyncSessionLocal() as giu:
+            await LeadRepository(giu).get_by_id_for_update(lead.id)
+            luot = asyncio.create_task(LeadRepository(luot_luu).get_by_id_for_update(lead.id))
+            await _cho_toi_khi_bi_chan(giu, luot)
+            await giu.execute(text("SELECT pg_sleep(1.5)"))
+            await giu.rollback()
+            da_khoa = await luot
         assert await luot_luu.scalar(select(func.now())) == mo_luc < gio_hen
 
-        await lead_cache_service.update_lead_cache(luot_luu, lead.id)
+        await lead_cache_service.update_lead_cache(luot_luu, lead.id, da_khoa)
         await luot_luu.commit()
 
     assert await _state(lead.id) == (None, False)
@@ -709,27 +772,29 @@ async def test_khong_dung_toi_lead_khong_can_tinh_lai(db, make_booked_lead, earl
     assert _run_task() == {"checked": 0, "updated": 0, "errors": 0}
 
 
-async def test_moi_luot_co_tran_hen_qua_lau_nhat_truoc(
+async def test_moi_luot_co_tran_phan_du_de_luot_sau(
     db, make_booked_lead, earlier_today, monkeypatch
 ):
     monkeypatch.setattr(cache_tasks, "DUE_APPOINTMENT_BATCH_SIZE", 2)
-    leads = []
-    for i in range(3):  # tạo lead qua gần nhất trước, để thứ tự id ngược thứ tự hẹn
-        due_at = earlier_today - i * DAY
-        leads.append(await make_booked_lead(f"lead-{i}", due_at, [
-            (due_at - DAY, due_at, "phone"),
-        ]))
+    leads = [
+        await make_booked_lead(f"lead-{i}", earlier_today, [
+            (earlier_today - DAY, earlier_today, "phone"),
+        ])
+        for i in range(3)
+    ]
     await db.commit()
 
-    assert _run_task()["checked"] == 2
-    assert [(await _state(lead.id))[1] for lead in leads] == [False, True, True]
-    assert _run_task()["checked"] == 1
-    assert (await _state(leads[0].id))[1] is True
+    assert _run_task() == {"checked": 2, "updated": 2, "errors": 0}
+    assert sorted([(await _state(lead.id))[1] for lead in leads]) == [False, True, True]
+    assert _run_task() == {"checked": 1, "updated": 1, "errors": 0}
+    assert [(await _state(lead.id))[1] for lead in leads] == [True] * 3
 
 
+@pytest.mark.parametrize("cach_khoa", ["tac_vu_moi_phut", "mot_lead"])
 async def test_khoa_dong_tra_ve_gia_tri_moi_khong_phai_ban_cu_trong_phien(
-    db, make_booked_lead, earlier_today
+    db, make_booked_lead, earlier_today, cach_khoa
 ):
+    """``mot_lead`` là hàm khoá chung của mọi đường sửa lead và ghi tư vấn."""
     lead = await make_booked_lead("lead", earlier_today, [])
     await db.commit()
     async with AsyncSessionLocal() as other:
@@ -738,7 +803,11 @@ async def test_khoa_dong_tra_ve_gia_tri_moi_khong_phai_ban_cu_trong_phien(
         )
         await other.commit()
 
-    (locked,) = await LeadRepository(db).lock_leads_with_outdated_overdue_flag(10)
+    repo = LeadRepository(db)
+    if cach_khoa == "mot_lead":
+        locked = await repo.get_by_id_for_update(lead.id)
+    else:
+        (locked,) = await repo.lock_leads_with_outdated_overdue_flag(10)
 
     assert locked is lead
     assert locked.lead_score == 88

@@ -815,7 +815,6 @@ class LeadRepository(BaseRepository[models.Lead]):
     async def lock_leads_with_outdated_overdue_flag(
         self,
         limit: int,
-        exclude_ids: Sequence[int] = (),
     ) -> List[models.Lead]:
         """
         Khoá và trả về các lead có cờ ``is_overdue`` không còn khớp giờ hẹn.
@@ -823,9 +822,9 @@ class LeadRepository(BaseRepository[models.Lead]):
         Hai chiều lệch:
         - Giờ hẹn vừa qua mà cờ chưa bật: không ai tính lại lead lúc giờ hẹn trôi
           qua, nên hẹn đã gọi sớm vẫn nằm đó như hẹn trễ.
-        - Cờ đang bật mà không có hẹn nào đã qua: lượt tư vấn đọc lead trước khi
-          tác vụ bật cờ rồi mới lưu thì SQLAlchemy thấy cờ "không đổi" và không ghi
-          xuống. Không dọn thì lead mang cờ trễ sai tới lượt tính lại ban đêm.
+        - Cờ đang bật mà không có hẹn nào đã qua: do đường tính lại không giữ khoá
+          lead (lượt ban đêm, bước sau khi gửi nhắc). Không dọn thì lead mang cờ trễ
+          sai tới lượt tính lại sau.
 
         ``FOR UPDATE`` đầy đủ, không phải ``NO KEY UPDATE``: người đang lưu tư vấn
         mới chỉ chèn dòng consultation thì giữ khoá ``KEY SHARE`` trên lead, và chỉ
@@ -837,18 +836,19 @@ class LeadRepository(BaseRepository[models.Lead]):
         ``now()`` ở đây không bao giờ muộn hơn ``get_db_clock`` lúc tính lại, nên giờ hẹn
         đã được chọn ở đây không thể lại được tính là "hẹn tương lai".
 
+        Lấy NGẪU NHIÊN khi nhiều hơn ``limit``: lead hỏng cố định không bao giờ rời khỏi
+        diện này, nên thứ tự cố định sẽ để chúng chiếm hết lô ở mọi lượt.
+
         Args:
             limit: Số lead tối đa khoá trong một lượt
-            exclude_ids: Lead đã xử lý trong lượt chạy này, không lấy lại
 
         Returns:
-            Các lead đã khoá, hẹn qua lâu nhất trước
+            Các lead đã khoá
         """
         result = await self.db.execute(
             select(models.Lead)
             .where(
                 models.Lead.deleted_at.is_(None),
-                models.Lead.id.not_in(exclude_ids),
                 or_(
                     and_(
                         models.Lead.is_overdue.is_(False),
@@ -863,10 +863,7 @@ class LeadRepository(BaseRepository[models.Lead]):
                     ),
                 ),
             )
-            .order_by(
-                models.Lead.next_activity_at.asc().nulls_last(),
-                models.Lead.id.asc(),
-            )
+            .order_by(func.random())
             .limit(limit)
             .with_for_update(skip_locked=True)
             .execution_options(populate_existing=True)
@@ -1514,12 +1511,7 @@ class LeadRepository(BaseRepository[models.Lead]):
     # ✅ REASSIGN FEATURE: New methods for architecture compliance
     # =========================================================================
 
-    async def get_by_id_for_update(
-        self,
-        lead_id: int,
-        *,
-        populate_existing: bool = False,
-    ) -> Optional[models.Lead]:
+    async def get_by_id_for_update(self, lead_id: int) -> Optional[models.Lead]:
         """
         Get lead by ID with row-level lock (FOR UPDATE).
 
@@ -1528,26 +1520,26 @@ class LeadRepository(BaseRepository[models.Lead]):
         Used when modifying lead state in transactions where you need
         to prevent concurrent modifications.
 
+        Luôn ĐỌC LẠI dòng vừa khoá (``populate_existing``): cổng quyền đã nạp lead từ
+        trước khi khoá, và SQLAlchemy mặc định trả lại đúng bản cũ ấy. Tính trên bản cũ
+        thì vừa xét sai, vừa mất lượt ghi: giá trị mới trùng với bản cũ bị coi là
+        "không đổi" nên không xuống CSDL.
+
+        Vì đọc lại nên phải gọi TRƯỚC khi sửa lead trong phiên (sửa mà chưa ``flush``
+        sẽ mất), và quan hệ đã nạp trước đó phải nạp lại nếu còn cần.
+
         Args:
             lead_id: Lead ID
-            populate_existing: When True, OVERWRITE the in-session instance's
-                attributes from the freshly-locked row (SQLAlchemy otherwise
-                returns the cached identity-map instance WITHOUT refreshing it,
-                so a re-check after the lock would read pre-lock/stale values —
-                e.g. a lead already loaded by a non-locking IDOR dependency).
-                Set True when the caller re-validates state under the lock.
 
         Returns:
             Lead with lock acquired, or None if not found
         """
-        query = (
+        result = await self.db.execute(
             select(models.Lead)
             .where(models.Lead.id == lead_id)
             .with_for_update()
+            .execution_options(populate_existing=True)
         )
-        if populate_existing:
-            query = query.execution_options(populate_existing=True)
-        result = await self.db.execute(query)
         return result.scalar_one_or_none()
 
     async def count_reassignments_in_period(

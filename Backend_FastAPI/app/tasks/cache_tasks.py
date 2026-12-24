@@ -94,8 +94,9 @@ def recalculate_lead_caches_task(self):
 # Due Appointment Refresh Task (Every minute)
 # ============================================================================
 
-# Số lead tối đa mỗi lượt. Khoá dòng được giữ tới khi commit, nên trần này cũng là
-# trần thời gian một cán bộ phải chờ khi lưu tư vấn; phần dư để lượt phút sau.
+# Số lead tối đa mỗi lượt, kể cả lead tính lại bị hỏng. Khoá dòng được giữ tới khi
+# commit, nên trần này cũng là trần thời gian một cán bộ phải chờ khi lưu tư vấn; phần
+# dư để lượt phút sau.
 DUE_APPOINTMENT_BATCH_SIZE = 100
 
 
@@ -121,36 +122,26 @@ def refresh_due_appointments_task(self):
         result = {"checked": 0, "updated": 0, "errors": 0}
 
         async with task_db_session() as session:
-            repo = LeadRepository(session)
-            seen_ids: list[int] = []
-            # Lead hỏng cố định vẫn đứng đầu hàng ở mọi lượt. Lô nào có lead hỏng thì lấy
-            # tiếp phần xếp sau ngay trong lượt này, nếu không phần ấy chờ mãi.
-            while result["updated"] < DUE_APPOINTMENT_BATCH_SIZE:
-                leads = await repo.lock_leads_with_outdated_overdue_flag(
-                    DUE_APPOINTMENT_BATCH_SIZE - result["updated"], exclude_ids=seen_ids
-                )
-                errors_before = result["errors"]
+            leads = await LeadRepository(session).lock_leads_with_outdated_overdue_flag(
+                DUE_APPOINTMENT_BATCH_SIZE
+            )
+            result["checked"] = len(leads)
 
-                # Lấy sẵn id: lùi về điểm lưu làm hết hạn thuộc tính của lead đang lỗi.
-                for lead_id, lead in [(lead.id, lead) for lead in leads]:
-                    seen_ids.append(lead_id)
-                    try:
-                        # Điểm lưu cho TỪNG lead: lỗi CSDL làm hỏng cả giao dịch, chỉ
-                        # try/except thì mọi lead sau đó và lệnh commit đều hỏng theo.
-                        async with session.begin_nested():
-                            await update_lead_cache(session, lead_id, lead)
-                        result["updated"] += 1
-                    except Exception as e:
-                        # Không in chữ của lỗi: lỗi CSDL kèm nguyên tham số câu lệnh.
-                        task_log.warning(
-                            f"Error refreshing lead {lead_id}: {loai_loi_an_toan(e)}"
-                        )
-                        result["errors"] += 1
+            # Lấy sẵn id: lùi về điểm lưu làm hết hạn thuộc tính của lead đang lỗi.
+            for lead_id, lead in [(lead.id, lead) for lead in leads]:
+                try:
+                    # Điểm lưu cho TỪNG lead: lỗi CSDL làm hỏng cả giao dịch, chỉ
+                    # try/except thì mọi lead sau đó và lệnh commit đều hỏng theo.
+                    async with session.begin_nested():
+                        await update_lead_cache(session, lead_id, lead)
+                    result["updated"] += 1
+                except Exception as e:
+                    # Không in chữ của lỗi: lỗi CSDL kèm nguyên tham số câu lệnh.
+                    task_log.warning(
+                        f"Error refreshing lead {lead_id}: {loai_loi_an_toan(e)}"
+                    )
+                    result["errors"] += 1
 
-                if result["errors"] == errors_before:
-                    break
-
-            result["checked"] = len(seen_ids)
             await session.commit()
 
         return result
