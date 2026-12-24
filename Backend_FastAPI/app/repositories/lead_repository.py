@@ -16,8 +16,8 @@ import unicodedata
 from datetime import datetime, timezone
 from typing import List, Optional, Sequence, Tuple
 
-from sqlalchemy import String, and_, case, cast, func, literal, or_, select, type_coerce
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import Integer, String, and_, any_, case, cast, func, literal, or_, select, type_coerce
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -49,6 +49,9 @@ def pending_followup_status_subquery():
         models.ConsultationStatus.id.not_in(CANCELLED_FOLLOWUP_STATUS_IDS),
     )
 
+
+# Trần của cột ``lead.id`` (``integer``).
+MAX_LEAD_ID = 2**31 - 1
 
 # PostgreSQL 55P03 = lock_not_available: somebody else holds the row right now.
 # This is the ONLY database error the watchdog may treat as "skip, not my turn".
@@ -1388,7 +1391,8 @@ class LeadRepository(BaseRepository[models.Lead]):
         
         if not lead_ids:
             return 0
-            
+
+        await self.lock_leads_in_id_order(lead_ids)
         stmt = (
             update(models.Lead)
             .where(
@@ -1548,10 +1552,11 @@ class LeadRepository(BaseRepository[models.Lead]):
         """
         Khoá ``FOR UPDATE`` NHIỀU lead, theo id TĂNG.
 
-        Mọi đường giao lead đi lead → người. Đường nào giữ nhiều lead phải khoá hết ở
-        đây TRƯỚC khi chạm dòng cán bộ: giữ dòng cán bộ rồi mới xin lead kế tiếp thì vòng
-        chờ với lệnh giao đúng lead ấy cho đúng người ấy, và hai đường khoá cùng một nhóm
-        lead khác thứ tự thì vòng chờ với nhau.
+        Thứ tự chung của mọi giao dịch: hồ sơ → chỉ tiêu → lead → cán bộ, và nhiều lead
+        thì theo id lead tăng. Lô nào ghi nhiều lead phải theo đúng thứ tự ấy, bằng cách
+        khoá hết ở đây hoặc xử lý lần lượt theo id lead; khác thứ tự là hai lô chồng nhau
+        chờ vòng. Lô giao phải khoá hết trước: lead đầu tiên giao xong là đã giữ dòng cán
+        bộ, xin lead kế tiếp lúc ấy là đi ngược.
 
         Chỉ giữ khoá, không nạp lead: người gọi vẫn đọc lại từng lead trước khi xét.
 
@@ -1562,10 +1567,17 @@ class LeadRepository(BaseRepository[models.Lead]):
         Returns:
             Id các lead đã khoá, tăng dần
         """
-        conditions = [models.Lead.id.in_(lead_ids)]
+        # Id ngoài cột ``integer`` không thể là lead nào; để lọt thì cả câu khoá hỏng, trong
+        # khi người gọi báo lỗi theo từng mục.
+        conditions = [self._id_in([i for i in lead_ids if 0 < i <= MAX_LEAD_ID])]
         if unit_ids is not None:
             conditions.append(models.Lead.unit_id.in_(unit_ids))
         return await self._lock_in_id_order(*conditions)
+
+    @staticmethod
+    def _id_in(lead_ids: Sequence[int]):
+        """Một tham số mảng: ``IN`` gửi mỗi id một tham số, mà một câu chỉ có tối đa 32.767."""
+        return models.Lead.id == any_(literal(list(lead_ids), ARRAY(Integer)))
 
     async def _lock_in_id_order(self, *conditions) -> List[int]:
         result = await self.db.execute(
@@ -1893,7 +1905,7 @@ class LeadRepository(BaseRepository[models.Lead]):
 
         stmt = (
             update(models.Lead)
-            .where(models.Lead.id.in_(lead_ids))
+            .where(self._id_in(lead_ids))
             .values(
                 assigned_officer_id=to_officer_id,
                 # Người phụ trách đổi ⇒ ngày giao đổi (``StatusHelper.set_assigned_officer``),

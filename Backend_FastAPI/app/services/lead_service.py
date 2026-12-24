@@ -5345,6 +5345,8 @@ async def delete_lead(
     
     try:
         async with db.begin_nested():
+            # Lead trước, lượt tư vấn sau: cùng thứ tự với các đường sửa lượt tư vấn.
+            await LeadRepository(db).get_by_id_for_update(lead_id)
             # Fetch lead with admission_profile relationship
             lead = await get_lead_by_id_shallow(db, lead_id, include_deleted=False)
 

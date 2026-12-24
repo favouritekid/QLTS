@@ -394,7 +394,15 @@ async def _lock_before_batch_approval(db: AsyncSession, profile_ids: List[int]) 
         profile_ids=[p.id for p in locked_profiles],
         extra_ai_ids=[a for a in probed.values() if a is not None],
     )
+    await _lock_batch_leads(db, [p.lead_id for p in locked_profiles])
     return probed
+
+
+async def _lock_batch_leads(db: AsyncSession, lead_ids: List[int]) -> None:
+    """Khoá mọi lead của lô, theo id LEAD. Từng mục ghi lead theo thứ tự id HỒ SƠ, hai thứ tự ấy có thể ngược nhau."""
+    from app.repositories.lead_repository import LeadRepository
+
+    await LeadRepository(db).lock_leads_in_id_order(lead_ids)
 
 
 # ==============================================================================
@@ -15270,6 +15278,19 @@ async def bulk_reject(
     items = sorted(items, key=lambda it: it["profile_id"])
     # R22 (Codex T7): kiểm quyền TRƯỚC khoá ``FOR UPDATE`` từng hồ sơ.
     visible_ids = await _visible_profile_ids_for_bulk(db, [it["profile_id"] for it in items], rejector)
+    # Cùng thứ tự khoá với lô phê duyệt: MỌI hồ sơ trước, rồi MỌI lead.
+    try:
+        lead_ids = await db.scalars(
+            select(models.AdmissionProfile.lead_id)
+            .where(models.AdmissionProfile.id.in_(visible_ids))
+            .order_by(models.AdmissionProfile.id)
+            .with_for_update()
+        )
+        await _lock_batch_leads(db, lead_ids.all())
+    except DBAPIError as e:
+        if db_error_codes(e)[0] == _qos.SQLSTATE_DEADLOCK:
+            raise ConflictError(_qos.CONFLICT_MESSAGE) from None
+        raise
 
     for item in items:
         profile_id = item["profile_id"]
@@ -15550,12 +15571,10 @@ async def bulk_assign(
     # same profile that don't conflict with assignment.
     # R22 (Codex T7): kiểm quyền TRƯỚC khoá ``lead FOR UPDATE`` — hồ sơ không được xem ≡ id không có (không khoá, cùng câu).
     visible_ids = await _visible_profile_ids_for_bulk(db, list(profile_ids), assigner)
-    from app.repositories.lead_repository import LeadRepository
-
     lead_ids = await db.scalars(
         select(models.AdmissionProfile.lead_id).where(models.AdmissionProfile.id.in_(visible_ids))
     )
-    await LeadRepository(db).lock_leads_in_id_order(lead_ids.all())
+    await _lock_batch_leads(db, lead_ids.all())
     for profile_id in sorted(profile_ids):
         if profile_id not in visible_ids:
             failed_ids.append(profile_id)

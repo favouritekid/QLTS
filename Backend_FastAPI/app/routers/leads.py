@@ -1598,7 +1598,8 @@ async def bulk_delete_leads(
     # commit on an expired object would otherwise lazy-load and fail.
     delete_events: list[tuple[dict, list, int]] = []
 
-    for lead_id in bulk_data.lead_ids:
+    # Theo id tăng: thứ tự khoá chung của các lô ghi nhiều lead.
+    for lead_id in sorted(bulk_data.lead_ids):
         try:
             deleted_lead = await lead_service.delete_lead(db, lead_id, deleted_by=current_user)
             if deleted_lead:

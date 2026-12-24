@@ -298,7 +298,8 @@ def check_consultation_reminders_task(self):
 
             # Recompute next_activity_at 1 lần/lead (trong transaction, trước commit).
             from ..services.lead_service import update_lead_next_activity
-            for lead_id in affected_lead_ids:
+            # Theo id tăng: thứ tự khoá chung của các lô ghi nhiều lead.
+            for lead_id in sorted(affected_lead_ids):
                 await update_lead_next_activity(session, lead_id)
 
             await session.commit()

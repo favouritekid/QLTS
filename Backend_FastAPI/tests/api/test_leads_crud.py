@@ -21,6 +21,7 @@ from app.core.events import SystemEvents
 
 # Import app components
 from app.database import AsyncSessionLocal
+from tests._cho_khoa import cho_bi_chan, mo_phien
 
 # Import constants and URLs
 try:
@@ -655,3 +656,42 @@ async def test_bulk_delete_dispatches_lead_deleted_per_deleted_lead(
     assert dispatched_ids == set(lead_ids)
     assert missing_id not in dispatched_ids
     log.info("--- Finished: test_bulk_delete_dispatches_lead_deleted_per_deleted_lead ---")
+
+
+@pytest.mark.asyncio
+async def test_bulk_delete_khoa_lead_theo_id_tang(
+    client: AsyncClient, admin_token_headers: dict, seed_lead_dependencies: dict
+):
+    """Gửi [lớn, nhỏ] khi lead nhỏ đang bị giữ: phải chờ ở lead nhỏ mà CHƯA giữ lead lớn,
+    cùng thứ tự với lô giao; ngược lại thì hai lô chồng nhau chờ vòng."""
+    async with AsyncSessionLocal() as session, session.begin():
+        leads = [
+            models.Lead(
+                full_name=f"Xoá lô {i}", phone=f"090222000{i}", source="test",
+                unit_id=seed_lead_dependencies["unit_id"],
+                status=seed_lead_dependencies["initial_status_id"],
+                consultation_status_id=seed_lead_dependencies["initial_status_id"],
+                pipeline_stage_id=seed_lead_dependencies["stage_id"],
+            )
+            for i in range(2)
+        ]
+        session.add_all(leads)
+        await session.flush()
+        nho, lon = sorted(lead.id for lead in leads)
+
+    async with mo_phien(2) as (giu, thu, chay):
+        await giu.execute(select(models.Lead.id).where(models.Lead.id == nho).with_for_update())
+        luot = chay(client.post(
+            f"{LeadsURLs.LEADS}/bulk-delete",
+            json={"lead_ids": [lon, nho]}, headers=admin_token_headers,
+        ))
+        await cho_bi_chan(giu, luot)
+        con_trong = await thu.scalar(
+            select(models.Lead.id).where(models.Lead.id == lon).with_for_update(skip_locked=True)
+        )
+        await thu.rollback()
+        await giu.rollback()
+        resp = await luot
+
+    assert con_trong == lon, "đã giữ lead lớn trong lúc chờ lead nhỏ"
+    assert (resp.status_code, resp.json()["deleted_count"]) == (200, 2), resp.text
