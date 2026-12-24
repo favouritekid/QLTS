@@ -1,6 +1,7 @@
 /**
  * Nhãn `warning` đọc được ở cả hai nền: tính tương phản từ giá trị THẬT trong `styles/themes/*.css` và lớp THẬT của `badgeVariants`.
- * Lớp trỏ tới bậc màu không khai trong tệp nền thì không đổi gì (Tailwind không sinh lớp) — đúng ca đã làm nhãn này khó đọc ở nền tối.
+ * Lớp trỏ tới bậc màu không có trong thang (vd. `warning-900`, vắng ở cả tệp nền lẫn `tailwind.config.ts`) thì không đổi gì — đúng ca đã
+ * làm nhãn này khó đọc ở nền tối.
  */
 import fs from "node:fs"
 import path from "node:path"

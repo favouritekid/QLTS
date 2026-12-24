@@ -62,7 +62,7 @@ export function looksLikePersonalNumber(text: string): boolean {
 }
 /** [ĐX] */
 export const SEARCH_PERSONAL_NUMBER =
-  "Ô này chỉ tìm theo họ tên hoặc mã hồ sơ (dạng HS-2026-00131), không tìm theo số CCCD hay số điện thoại. Chưa gửi gì đi, danh sách bên dưới giữ nguyên."
+  "Ô này chỉ tìm theo họ tên hoặc mã hồ sơ (dạng HS-2026-00131), không tìm theo số CCCD hay số điện thoại. Chưa gửi gì đi, danh sách bên dưới không theo chữ trong ô này."
 /** Route tìm là POST nên bị chặn khi đóng băng tuyển sinh; bảng không tìm vẫn đọc được. [ĐX] */
 export const SEARCH_FROZEN =
   "Đang đóng băng tuyển sinh nên ô tìm tạm không dùng được. Xoá chữ tìm rồi bấm “Tìm” để xem cả danh sách."
