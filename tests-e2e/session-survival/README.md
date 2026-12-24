@@ -17,7 +17,7 @@ cổng vẫn xanh.
 
 Nó dựng một tiến trình pytest con nạp cả ứng dụng. Khi bản đầu nằm **trong**
 bộ test, tiến trình cha cũng là pytest đang giữ cả app, và cha + con vượt trần
-1 GB của service `backend` trong `docker-compose.yml`. Đo được **1/5 lượt** đổ:
+1 GB (mức lúc đo) của service `backend` trong `docker-compose.yml`. Đo được **1/5 lượt** đổ:
 
 ```
 OSError: [Errno 12] Cannot allocate memory: '/app/app'

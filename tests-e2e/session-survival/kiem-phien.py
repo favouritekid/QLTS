@@ -23,7 +23,7 @@ nó không thuộc cổng nào và PR gate vẫn xanh khi bất biến bị phá
 
 Nó là một JOB RIÊNG chứ không phải một node pytest, vì tiến trình cha phải nhẹ.
 Khi nó nằm trong bộ test, cha là pytest đang giữ cả ứng dụng và cha + con vượt
-trần bộ nhớ 1G của service ``backend``: đo tại máy được ``OSError: [Errno 12]
+trần bộ nhớ của service ``backend`` (1G lúc đo): đo tại máy được ``OSError: [Errno 12]
 Cannot allocate memory`` ở 1/5 rồi 2/4 lượt, kể cả sau ``--noconftest`` và sau
 khi dừng các dịch vụ dev. Tách ra thành script độc lập: 3/3 lượt ổn định.
 

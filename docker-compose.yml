@@ -208,7 +208,8 @@ services:
     deploy:
       resources:
         limits:
-          memory: 1G
+          # Đo production: dùng ~1,1 GiB, đỉnh ~1,9 GiB ⇒ 1G không đủ.
+          memory: 2G
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
       interval: 30s

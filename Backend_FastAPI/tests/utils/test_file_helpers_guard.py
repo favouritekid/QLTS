@@ -4,7 +4,7 @@
 
 ⚠️ Tệp này cố ý **KHÔNG import mã ứng dụng**. Nhờ vậy nó chạy được chính tệp
 mục tiêu trong một tiến trình con mà không có hai bản app cùng nằm trong trần
-bộ nhớ 1G của container backend (đo được ở bản trước: SIGKILL, mã thoát 137).
+bộ nhớ của container backend (đo được ở bản trước, trần 1G: SIGKILL, mã thoát 137).
 
 Ba cổng ở đây, cộng cổng lúc-chạy ``test_khong_ro_ri_stdlib`` nằm trong chính
 tệp mục tiêu, phủ bốn thứ khác nhau:

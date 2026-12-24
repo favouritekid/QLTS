@@ -17,8 +17,9 @@ const badgeVariants = cva(
         outline: "text-foreground",
         success:
           "border-transparent bg-success-100 text-success-700 dark:bg-success-900/30 dark:text-success-400",
-        warning:
-          "border-transparent bg-warning-100 text-warning-700 dark:bg-warning-900/30 dark:text-warning-400",
+        // Không có lớp `dark:`: thang `warning` đã đảo sẵn ở `styles/themes/dark.css` (100 = nền tối, 700 = chữ sáng). Bản cũ đè
+        // `dark:text-warning-400` lên nền ấy (`warning-900` không có trong bảng màu nên nền không đổi) ⇒ tương phản chỉ 2,85.
+        warning: "border-transparent bg-warning-100 text-warning-700",
         info:
           "border-transparent bg-info-100 text-info-700 dark:bg-info-900/30 dark:text-info-400",
         error:

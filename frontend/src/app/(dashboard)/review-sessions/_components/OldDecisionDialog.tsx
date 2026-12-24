@@ -38,7 +38,7 @@ interface Props {
 
 /**
  * S1 — sửa / gỡ Quyết định cũ (M7). Gửi kèm giá trị ĐANG THẤY (`expected_*`): người khác vừa đổi ⇒ 409
- * `REVIEW_OLD_DECISION_CHANGED`, E3 tải lại và dòng "Đang lưu" đổi theo. Không tăng `version`.
+ * `REVIEW_OLD_DECISION_CHANGED`, E3 tải lại và dòng "Hiện có" đổi theo. Không tăng `version`.
  */
 export function OldDecisionDialog(props: Props) {
   return (
@@ -80,8 +80,8 @@ function OldDecisionForm({ onOpenChange, sessionId, current, busy }: Props) {
 
   return (
     <div className="space-y-4">
-      <p className="text-sm text-muted-foreground" data-testid="qd-dang-luu">
-        Đang lưu: {current ? oldDecisionLabel(current) : OLD_DECISION_NONE}
+      <p className="text-sm text-muted-foreground" data-testid="qd-hien-co">
+        Hiện có: {current ? oldDecisionLabel(current) : OLD_DECISION_NONE}
       </p>
       <OldDecisionFields
         idPrefix="sua-qd"
