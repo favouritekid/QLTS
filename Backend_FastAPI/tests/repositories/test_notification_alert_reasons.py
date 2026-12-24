@@ -144,6 +144,40 @@ class TestCanhBaoNoiRoLyDo:
         assert channels == ["zalo", "email", "zalo_bot"]
         assert "browser" not in result["message"]
 
+    async def test_ty_le_va_ly_do_dung_chung_mot_moc_thoi_gian(self, db: AsyncSession):
+        """Hai phép đọc mỗi phép tự lấy "30 phút trước" thì tin nằm sát mép vào tỷ lệ
+        nhưng rơi khỏi lý do."""
+        db.add(_delivery("zalo", "delivery_failed"))
+        await db.commit()
+        moc = []
+
+        def _ghi_moc(ten):
+            that = getattr(NotificationDeliveryRepository, ten)
+
+            async def _goi(self, *args, **kwargs):
+                moc.append(kwargs.get("since"))
+                return await that(self, *args, **kwargs)
+            return patch.object(NotificationDeliveryRepository, ten, _goi)
+
+        with _ghi_moc("get_failure_rate"), _ghi_moc("get_failure_reason_counts"):
+            result = await alerts.check_failure_rate_alert(db)
+
+        assert result["details"]["failures"]
+        assert len(moc) == 2 and moc[0] is not None
+        assert moc[0] == moc[1]
+
+    async def test_moc_thoi_gian_co_tac_dung_o_ca_hai_phep_doc(self, db: AsyncSession):
+        db.add_all([
+            _delivery("zalo", "delivery_failed", age_minutes=20),
+            _delivery("email", None, status="sent", age_minutes=5),
+        ])
+        await db.commit()
+        repo = NotificationDeliveryRepository(db)
+        muoi_phut_truoc = datetime.now(timezone.utc) - timedelta(minutes=10)
+
+        assert await repo.get_failure_rate(since=muoi_phut_truoc) == 0
+        assert await repo.get_failure_reason_counts(since=muoi_phut_truoc) == []
+
     async def test_so_dien_thoai_trong_cau_loi_khong_lot_ra(self, db: AsyncSession):
         db.add_all([
             _delivery("zalo", f"Unexpected error: ValueError('{FAKE_PHONE}')"),

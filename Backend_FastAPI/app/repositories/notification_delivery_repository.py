@@ -475,6 +475,7 @@ class NotificationDeliveryRepository(BaseRepository[NotificationDelivery]):
         self,
         minutes: int = 30,
         exclude_events: list[str] | None = None,
+        since: datetime | None = None,
     ) -> float | None:
         """Get failure rate for last N minutes. None if no deliveries.
 
@@ -484,8 +485,11 @@ class NotificationDeliveryRepository(BaseRepository[NotificationDelivery]):
         own fan-out (self-reference loop). Default ``None`` preserves the
         original behaviour exactly. Predicate is supported by the
         ``ix_delivery_event_created`` index on ``(event, created_at)``.
+
+        ``since`` thay cho ``minutes`` khi người gọi cần nhiều phép đọc cùng một mốc.
         """
-        since = datetime.now(timezone.utc) - timedelta(minutes=minutes)
+        if since is None:
+            since = datetime.now(timezone.utc) - timedelta(minutes=minutes)
         where = [NotificationDelivery.created_at >= since]
         if exclude_events:
             where.append(NotificationDelivery.event.notin_(exclude_events))
@@ -502,16 +506,16 @@ class NotificationDeliveryRepository(BaseRepository[NotificationDelivery]):
 
     async def get_failure_reason_counts(
         self,
-        minutes: int = 30,
+        since: datetime,
         exclude_events: list[str] | None = None,
     ) -> List[Tuple[str, Optional[str], int]]:
-        """``(channel, error_reason, số tin)`` của các tin hỏng trong N phút.
+        """``(channel, error_reason, số tin)`` của các tin hỏng từ mốc ``since``.
 
-        Cùng cửa sổ, danh sách loại trừ và trạng thái hỏng với
-        ``get_failure_rate``. ``error_reason`` là chữ THÔ: người gọi phải quy đổi
-        qua danh sách cho phép trước khi đưa ra ngoài.
+        Cùng danh sách loại trừ và trạng thái hỏng với ``get_failure_rate``; người gọi
+        đưa CÙNG một mốc cho cả hai để không tin nào vào tỷ lệ mà rơi khỏi lý do.
+        ``error_reason`` là chữ THÔ: người gọi phải quy đổi qua danh sách cho phép trước
+        khi đưa ra ngoài.
         """
-        since = datetime.now(timezone.utc) - timedelta(minutes=minutes)
         where = [
             NotificationDelivery.created_at >= since,
             NotificationDelivery.status.in_(["failed", "dead_lettered"]),

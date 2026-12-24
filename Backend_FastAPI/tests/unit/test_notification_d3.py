@@ -4,6 +4,8 @@ Phase D3: Automated Alerting — Unit Tests
 Covers: failure rate alert, backlog alert, webhook lag alert, breaker alert, dedup.
 """
 
+from datetime import datetime, timedelta, timezone
+
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -397,9 +399,11 @@ class TestHealthChecksExcludeOperationalEvent:
             MockRepo.return_value = repo
 
             await check_failure_rate_alert(mock_db)
-            repo.get_failure_rate.assert_awaited_once_with(
-                minutes=30, exclude_events=_OPERATIONAL_ALERT_EVENTS
-            )
+            repo.get_failure_rate.assert_awaited_once()
+            call = repo.get_failure_rate.await_args.kwargs
+            assert call["exclude_events"] == _OPERATIONAL_ALERT_EVENTS
+            window = datetime.now(timezone.utc) - call["since"]
+            assert timedelta(minutes=30) <= window < timedelta(minutes=31)
 
     @pytest.mark.asyncio
     async def test_backlog_passes_operational_exclude(self):

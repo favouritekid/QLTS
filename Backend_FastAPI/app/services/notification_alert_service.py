@@ -9,6 +9,7 @@ severity alerts are logged but not dispatched.
 """
 import structlog
 from collections import Counter
+from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -65,7 +66,7 @@ def _summarize_failures(rows) -> List[Dict]:
 
 
 async def _find_failure_reasons(
-    db: AsyncSession, repo: NotificationDeliveryRepository
+    db: AsyncSession, repo: NotificationDeliveryRepository, since: datetime
 ) -> List[Dict]:
     """Phần phụ của cảnh báo: hỏng thì trả rỗng, cảnh báo vẫn phải đi."""
     try:
@@ -73,7 +74,7 @@ async def _find_failure_reasons(
         # ngay sau đây. Câu SQL hỏng mà không có điểm lưu sẽ hỏng cả giao dịch.
         async with db.begin_nested():
             rows = await repo.get_failure_reason_counts(
-                minutes=30, exclude_events=_OPERATIONAL_ALERT_EVENTS
+                since=since, exclude_events=_OPERATIONAL_ALERT_EVENTS
             )
         return _summarize_failures(rows)
     except Exception as e:
@@ -84,14 +85,15 @@ async def _find_failure_reasons(
 async def check_failure_rate_alert(db: AsyncSession) -> Optional[Dict]:
     """Check if failure rate exceeds threshold in last 30 minutes."""
     repo = NotificationDeliveryRepository(db)
+    since = datetime.now(timezone.utc) - timedelta(minutes=30)
     rate = await repo.get_failure_rate(
-        minutes=30, exclude_events=_OPERATIONAL_ALERT_EVENTS
+        exclude_events=_OPERATIONAL_ALERT_EVENTS, since=since
     )
 
     if rate is not None and rate > settings.ALERT_FAILURE_RATE_THRESHOLD:
         message = f"Notification failure rate is {rate:.1%} (threshold: {settings.ALERT_FAILURE_RATE_THRESHOLD:.0%})"
         details = {"failure_rate": rate, "threshold": settings.ALERT_FAILURE_RATE_THRESHOLD}
-        failures = await _find_failure_reasons(db, repo)
+        failures = await _find_failure_reasons(db, repo, since)
         if failures:
             message += ". Tin hỏng theo kênh: " + "; ".join(
                 f"{f['channel']} {f['failed']} tin "
