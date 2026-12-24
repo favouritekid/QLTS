@@ -36,6 +36,7 @@ from ..core.constants import UserRole, SYSTEM_CONSULTATION_METHOD
 from ..utils.tz import ensure_aware
 from .status_helper import StatusHelper, AssignmentStatus
 from .assignment_reason import build_assignment_reason
+from .batch_lock import lock_ahead
 from ..repositories import LeadRepository  # ✅ PHASE 2: Repository Pattern
 from ..repositories.collaborator_repository import CollaboratorRepository
 from .lead_profile_sync import sync_profile_from_lead, detect_changed_personal_fields, SYNCABLE_FIELDS
@@ -5061,17 +5062,17 @@ async def bulk_assign_leads(
     assign_callbacks: List[Callable] = []
 
     # Giữ hết lead của lô trước: lead đầu tiên giao xong là đã giữ dòng cán bộ. Lead ngoài
-    # phạm vi của quản lý thì không khoá.
-    locked_ids = set(
-        await LeadRepository(db).lock_leads_in_id_order(
-            lead_ids, unit_ids=manager_allowed_unit_ids
-        )
-    )
+    # phạm vi của quản lý thì không khoá. Vướng thì từng lead tự khoá trong điểm lưu của nó.
+    repo = LeadRepository(db)
+    ids_in_scope = set(lead_ids)
+    if manager_allowed_unit_ids is not None:
+        ids_in_scope = await repo.get_lead_ids_in_units(lead_ids, manager_allowed_unit_ids)
+    await lock_ahead(db, lambda: repo.lock_leads_in_id_order(list(ids_in_scope)))
 
     for lead_id in lead_ids:
         try:
             # ✅ FIX #6: Manager unit scope check per lead
-            if manager_allowed_unit_ids is not None and lead_id not in locked_ids:
+            if lead_id not in ids_in_scope:
                 raise PermissionDeniedError("Lead không thuộc đơn vị của bạn.")
 
             # Assign lead using existing service function

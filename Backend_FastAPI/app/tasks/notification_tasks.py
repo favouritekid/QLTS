@@ -205,7 +205,7 @@ def check_consultation_reminders_task(self):
         from ..core.events import SystemEvents
         from ..models.lead import Consultation, Lead
         from ..models.program_offering import ProgramOffering
-        from ..repositories.lead_repository import pending_followup_status_subquery
+        from ..repositories.lead_repository import LeadRepository, pending_followup_status_subquery
         from ..services import notification_dispatcher
         from ..services.notification_payloads import EventPayload
 
@@ -249,7 +249,15 @@ def check_consultation_reminders_task(self):
                 )
             )
 
-            db_result = await session.execute(query)
+            # Lead trước, lượt tư vấn sau: cùng chiều với sửa / xoá lượt tư vấn và xoá lead. Có khoá
+            # rồi mới đọc lại, để hẹn vừa bị huỷ trong lúc chờ không còn được nhắc.
+            due = (await session.execute(query)).all()
+            locked_lead_ids = await LeadRepository(session).lock_leads_in_id_order(
+                [lead.id for _, lead in due]
+            )
+            db_result = await session.execute(
+                query.where(Lead.id.in_(locked_lead_ids)).execution_options(populate_existing=True)
+            )
             consultations_with_leads = db_result.all()
             result["checked"] = len(consultations_with_leads)
 
@@ -298,8 +306,7 @@ def check_consultation_reminders_task(self):
 
             # Recompute next_activity_at 1 lần/lead (trong transaction, trước commit).
             from ..services.lead_service import update_lead_next_activity
-            # Theo id tăng: thứ tự khoá chung của các lô ghi nhiều lead.
-            for lead_id in sorted(affected_lead_ids):
+            for lead_id in affected_lead_ids:
                 await update_lead_next_activity(session, lead_id)
 
             await session.commit()

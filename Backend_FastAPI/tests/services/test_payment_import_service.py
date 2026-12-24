@@ -1679,10 +1679,14 @@ class TestVoidBatch:
         await db.flush()
         return TUITION_PAID_STATUS
 
+    @pytest.mark.parametrize("dang_bi_giu", ["lead", "ho_so"])
     @pytest.mark.parametrize("buoc", ["ghi_lo", "huy_lo"])
-    async def test_khoa_lead_theo_id_tang(self, db, seeded_dependencies, admin_user, buoc):
+    async def test_khoa_lead_theo_id_tang(
+        self, db, seeded_dependencies, admin_user, buoc, dang_bi_giu
+    ):
         """Khoản phí và dòng tệp ở đây xếp ngược id lead. Câu khoá từng khoản phí kéo theo cả
-        dòng lead: đi theo khoản phí thì chờ vòng với lô giao lead (luôn theo id lead)."""
+        dòng lead: đi theo khoản phí thì chờ vòng với lô giao lead (luôn theo id lead). Và
+        hồ sơ phải khoá hết trước lead nào, như lô duyệt."""
         await self._seed_sts10(db)
         await _seed_system_user(db)
         await _seed_cash_method(db)
@@ -1700,6 +1704,10 @@ class TestVoidBatch:
         ho_so_2.lead_id = lead_nho.id
         nho, lon, admin_id = lead_nho.id, ho_so_1.lead_id, admin_user.id
         assert nho < lon
+        cot_giu, id_giu, phai_trong = {
+            "lead": (models.Lead.id, nho, [lon]),
+            "ho_so": (models.AdmissionProfile.id, ho_so_1.id, [nho, lon]),
+        }[dang_bi_giu]
         batch, _ = await pis.preview_import(
             db,
             content=_csv_bytes([pis.TEMPLATE_COLS] + [
@@ -1724,18 +1732,19 @@ class TestVoidBatch:
             await db.commit()
 
         async with mo_phien(3) as (giu, phien, thu, chay):
-            await giu.execute(select(models.Lead.id).where(models.Lead.id == nho).with_for_update())
+            await giu.execute(select(cot_giu).where(cot_giu == id_giu).with_for_update())
             luot = chay((_ghi_lo if buoc == "ghi_lo" else _huy_lo)(phien))
             await cho_bi_chan(giu, luot)
-            con_trong = await thu.scalar(
-                select(models.Lead.id).where(models.Lead.id == lon).with_for_update(skip_locked=True)
-            )
+            con_trong = (await thu.scalars(
+                select(models.Lead.id).where(models.Lead.id.in_(phai_trong))
+                .order_by(models.Lead.id).with_for_update(skip_locked=True)
+            )).all()
             await thu.rollback()
             await giu.rollback()
             await luot
             await phien.commit()
 
-        assert con_trong == lon, "đã giữ lead lớn trong lúc chờ lead nhỏ"
+        assert con_trong == phai_trong, f"đã giữ lead trong lúc chờ {dang_bi_giu}"
         trang_thai = await db.scalars(
             select(models.Lead.consultation_status_id).where(models.Lead.id.in_([nho, lon]))
         )

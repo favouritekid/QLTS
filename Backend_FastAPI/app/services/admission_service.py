@@ -53,6 +53,7 @@ from ..schemas.admission import DEFAULT_UPLOAD_CONFIG
 from ..core.constants import UserRole, SYSTEM_CONSULTATION_METHOD
 from .admission_state_service import transition as state_transition
 from . import quota_occupancy_service as _qos
+from .batch_lock import lock_ahead
 from typing import Iterable  # F230: ``_finalize_withdrawn(locked_years=…)`` — dòng riêng, không chạm dòng ``typing`` N4 sửa
 from ..repositories.council_decision_repository import db_error_codes
 from .commission_service import safe_check_commission_on_status_change
@@ -398,11 +399,13 @@ async def _lock_before_batch_approval(db: AsyncSession, profile_ids: List[int]) 
     return probed
 
 
-async def _lock_batch_leads(db: AsyncSession, lead_ids: List[int]) -> None:
-    """Khoá mọi lead của lô, theo id LEAD. Từng mục ghi lead theo thứ tự id HỒ SƠ, hai thứ tự ấy có thể ngược nhau."""
+async def _lock_batch_leads(db: AsyncSession, lead_ids: List[int]) -> bool:
+    """Khoá mọi lead của lô, theo id LEAD. Từng mục ghi lead theo thứ tự id HỒ SƠ, hai thứ tự ấy có thể ngược nhau.
+
+    ``False`` khi bị chọn huỷ vì chờ vòng: chưa giữ lead nào, xem ``lock_ahead``."""
     from app.repositories.lead_repository import LeadRepository
 
-    await LeadRepository(db).lock_leads_in_id_order(lead_ids)
+    return await lock_ahead(db, lambda: LeadRepository(db).lock_leads_in_id_order(lead_ids)) is not None
 
 
 # ==============================================================================
@@ -15278,19 +15281,15 @@ async def bulk_reject(
     items = sorted(items, key=lambda it: it["profile_id"])
     # R22 (Codex T7): kiểm quyền TRƯỚC khoá ``FOR UPDATE`` từng hồ sơ.
     visible_ids = await _visible_profile_ids_for_bulk(db, [it["profile_id"] for it in items], rejector)
-    # Cùng thứ tự khoá với lô phê duyệt: MỌI hồ sơ trước, rồi MỌI lead.
-    try:
-        lead_ids = await db.scalars(
-            select(models.AdmissionProfile.lead_id)
-            .where(models.AdmissionProfile.id.in_(visible_ids))
-            .order_by(models.AdmissionProfile.id)
-            .with_for_update()
-        )
-        await _lock_batch_leads(db, lead_ids.all())
-    except DBAPIError as e:
-        if db_error_codes(e)[0] == _qos.SQLSTATE_DEADLOCK:
-            raise ConflictError(_qos.CONFLICT_MESSAGE) from None
-        raise
+    # Cùng thứ tự khoá với lô phê duyệt: MỌI hồ sơ trước, rồi MỌI lead. Vướng thì từng mục tự khoá như cũ.
+    locked = await lock_ahead(db, lambda: db.execute(
+        select(models.AdmissionProfile.lead_id)
+        .where(models.AdmissionProfile.id.in_(visible_ids))
+        .order_by(models.AdmissionProfile.id)
+        .with_for_update()
+    ))
+    if locked is not None:
+        await _lock_batch_leads(db, locked.scalars().all())
 
     for item in items:
         profile_id = item["profile_id"]
@@ -15574,7 +15573,9 @@ async def bulk_assign(
     lead_ids = await db.scalars(
         select(models.AdmissionProfile.lead_id).where(models.AdmissionProfile.id.in_(visible_ids))
     )
-    await _lock_batch_leads(db, lead_ids.all())
+    # Từng mục ở đây không có điểm lưu riêng, nên vướng là cả lô thử lại.
+    if not await _lock_batch_leads(db, lead_ids.all()):
+        raise ConflictError(_qos.CONFLICT_MESSAGE)
     for profile_id in sorted(profile_ids):
         if profile_id not in visible_ids:
             failed_ids.append(profile_id)
