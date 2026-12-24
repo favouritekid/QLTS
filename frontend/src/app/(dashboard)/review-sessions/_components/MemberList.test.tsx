@@ -147,6 +147,16 @@ describe("S1 — bảng kiểm theo danh sách", () => {
     expect(screen.getByTestId("bang-luat-cu").textContent).not.toMatch(/kiểm hồ sơ lại/)
   })
 
+  it("danh sách không còn em nào ⇒ băng luật cũ chỉ nêu sự thật (nút chạy kiểm đang khoá)", async () => {
+    mayChu(
+      sessionDanhSachGia({ member_count: 0, latest_run: runSummaryGia({ scope_kind: "list", rule_outdated: true }) }),
+      memberPageGia({ member_count: 0, items: [], total: 0, passed_total: null }),
+    )
+    await moTrang()
+    expect((await screen.findByTestId("bang-luat-cu")).textContent).toBe(RUN_RULE_OUTDATED_FACT)
+    expect(screen.getByTestId("nut-run_evaluate")).toBeDisabled()
+  })
+
   it("passed_total null ⇒ '—' + băng notice của máy chủ; can_export false ⇒ khoá nút tải, nói vì sao", async () => {
     mayChu(
       sessionDanhSachGia(),

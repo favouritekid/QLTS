@@ -154,6 +154,12 @@ describe("S1 — giao diện mới đọc được máy chủ TRƯỚC S1 (Codex
     expect([r.scope_kind, r.input_outdated]).toEqual(["year", false])
     const p = runPageSchema.parse(cu(pageGia([sessionGia().latest_run as Record<string, unknown>])))
     expect([p.items[0].scope_kind, p.items[0].input_outdated]).toEqual(["year", false])
+    expect([p.scope_kind, p.supports_list_scope]).toEqual(["year", false])
+  })
+
+  it("E7 rỗng của máy chủ cũ ⇒ trang toàn năm (không có lượt nào để nhận dạng)", () => {
+    const p = runPageSchema.parse(cu(pageGia([])))
+    expect([p.scope_kind, p.supports_list_scope]).toEqual(["year", false])
   })
 
   it("rule_outdated của máy chủ cũ được giữ; máy chủ cũ hơn nữa chưa có khoá ấy ⇒ false", () => {
@@ -248,6 +254,13 @@ describe("S1 — giao diện mới đọc được máy chủ TRƯỚC S1 (Codex
       expect(runPageSchema.safeParse(pageGia([dong])).success).toBe(false)
     })
 
+    // Codex lần 5 X2: trang rỗng của lần xét theo danh sách mất `scope_kind` từng được đọc thành trang toàn năm.
+    it.each(["scope_kind", "supports_list_scope"])("E7: trang thiếu %s, có lượt hay rỗng", (khoa) => {
+      expect(runPageSchema.safeParse(pageGia([], { scope_kind: "list" })).success).toBe(true)
+      expect(runPageSchema.safeParse(thieu(pageGia([], { scope_kind: "list" }), khoa)).success).toBe(false)
+      expect(runPageSchema.safeParse(thieu(pageGia([luotGanNhat()]), khoa)).success).toBe(false)
+    })
+
     it("E7: trang mất khoá phạm vi mà lượt còn khoá S1", () => {
       expect(runPageSchema.safeParse(thieu(pageGia([luotGanNhat()]), "scope_kind")).success).toBe(false)
     })
@@ -295,6 +308,11 @@ describe("S1 — giao diện mới đọc được máy chủ TRƯỚC S1 (Codex
     it("E8: lượt và đầu vào", () => {
       expect(runSchema.safeParse(runDanhSachGia({ scope_kind: "year" })).success).toBe(false)
       expect(runSchema.safeParse(runGia({ scope_kind: "list" })).success).toBe(false)
+    })
+
+    it("E6, E8: đầu vào của lượt toàn năm vắng cả ba khoá, kể cả khi khoá ấy nói đúng 'year'", () => {
+      const inputs = { ...(runGia().inputs as object), scope_kind: "year" }
+      expect(runSchema.safeParse(runGia({ inputs })).success).toBe(false)
     })
   })
 

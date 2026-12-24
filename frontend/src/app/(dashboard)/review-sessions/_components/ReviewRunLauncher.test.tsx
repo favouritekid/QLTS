@@ -634,6 +634,28 @@ describe("M4 — nút chạy kiểm đã mất thì băng theo dõi không còn 
     expect(screen.queryByTestId("kiem-ma-thieu")).toBeNull()
   })
 
+  it("bỏ em cuối cùng ⇒ nút khoá, giữ chữ; băng của lượt vừa hỏng thôi bảo bấm lại", async () => {
+    // Codex lần 5 X4. Biến thể phá: băng chỉ hỏi `available_actions` (máy chủ vẫn trả `run_evaluate`) ⇒ ĐỎ.
+    let rong = false
+    server.use(
+      http.get(`${RS}/3/members`, () => HttpResponse.json(memberPageGia(rong ? { member_count: 0, items: [], total: 0 } : {}))),
+      http.get(`${RS}/3`, () => HttpResponse.json(sessionDanhSachGia(rong ? { member_count: 0 } : {}))),
+    )
+    mayChuE6([tao(runDanhSachGia({ id: 12, status: "failed", summary: null, quota_view: null }))])
+    await moChiTiet()
+    await bamKiem()
+    expect(await screen.findByTestId("kiem-hong")).toHaveTextContent(runFailedHint("Kiểm lại"))
+    await waitFor(() => expect(screen.getByTestId("nut-run_evaluate")).toBeEnabled())
+    rong = true
+    await waitFor(() => {
+      fireEvent.click(screen.getByTestId("lan-xet-tai-lai"))
+      expect(screen.getByTestId("kiem-hong").textContent).not.toMatch(/bấm lại/)
+    })
+    expect(screen.getByTestId("kiem-hong")).toHaveTextContent(runFailedMessage(null))
+    expect(screen.getByTestId("nut-run_evaluate")).toBeDisabled()
+    expect(screen.getByTestId("nut-run_evaluate")).toHaveTextContent("Kiểm lại")
+  })
+
   it("lần xét theo danh sách đã có lượt: nút ghi 'Kiểm lại' ⇒ băng gọi đúng chữ ấy", async () => {
     server.use(http.get(`${RS}/3/members`, () => HttpResponse.json(memberPageGia())))
     mayChuE3([json(sessionDanhSachGia())])

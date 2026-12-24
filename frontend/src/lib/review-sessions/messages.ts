@@ -138,23 +138,34 @@ export const CONFIG_CHANGED_FACT =
 /** Thiết kế §3.3 — băng khi `latest_run.config_changed_since_run` VÀ máy chủ cho chạy kiểm (`run_evaluate`). [ĐX] */
 export const CONFIG_CHANGED_BANNER = `${CONFIG_CHANGED_FACT} Bấm "Kiểm hồ sơ" để có kết quả mới.`
 
+/** Phần của lần xét (E3) mà hai hàm dưới đọc; dòng danh sách (E2) không có `available_actions`. */
+type RunnableSession = { available_actions?: readonly string[]; member_count?: number | null }
+
+/**
+ * Người đang xem BẤM được nút chạy kiểm hay không — MỘT chỗ cho nút, băng theo dõi và mọi câu có lời khuyên "bấm …": máy chủ cho
+ * `run_evaluate` VÀ danh sách còn em (`member_count = 0` ⇒ máy chủ trả 409 `REVIEW_LIST_EMPTY`; lần xét toàn năm: `null`).
+ */
+export function canStartRun(session: RunnableSession | null | undefined): boolean {
+  return Boolean(session?.available_actions?.includes("run_evaluate")) && session?.member_count !== 0
+}
+
 /**
  * Mục 43 — MỘT chỗ quyết băng / nhãn "cấu hình đã đổi" cho trang lần xét, trang lượt kiểm, danh sách lần xét, danh sách lượt:
  *  - cờ máy chủ tắt ⇒ `null`;
  *  - lần xét đã huỷ ⇒ `null` (huỷ tăng `version` nên cờ luôn bật — không phải cấu hình đổi; đã có băng "Lần xét đã huỷ");
  *  - chưa biết lần xét (chưa tải) ⇒ `"fact"` (câu không có lời khuyên — an toàn);
- *  - máy chủ cho `run_evaluate` ⇒ `"act"` (câu cũ, bảo bấm "Kiểm hồ sơ"); không cho ⇒ `"fact"`.
- * Thin client: chỉ đọc `status` + `available_actions` máy chủ trả; dòng danh sách không có `available_actions` ⇒ `"fact"`.
+ *  - bấm được nút chạy kiểm (`canStartRun`) ⇒ `"act"` (câu cũ, bảo bấm "Kiểm hồ sơ"); không ⇒ `"fact"`.
+ * Thin client: chỉ đọc `status` + `available_actions` + `member_count` máy chủ trả; dòng danh sách không có `available_actions` ⇒ `"fact"`.
  */
 export type ConfigChangedNotice = "act" | "fact" | null
 export function configChangedNotice(
-  session: { status: string; available_actions?: readonly string[] } | null | undefined,
+  session: ({ status: string } & RunnableSession) | null | undefined,
   configChanged: boolean | null | undefined,
 ): ConfigChangedNotice {
   if (!configChanged) return null
   if (!session) return "fact"
   if (session.status === "cancelled") return null
-  return session.available_actions?.includes("run_evaluate") ? "act" : "fact"
+  return canStartRun(session) ? "act" : "fact"
 }
 /** S1 — nhãn khi máy chủ trả `input_outdated` (chỉ lần xét theo danh sách). [ĐX] */
 export const INPUT_OUTDATED_BADGE = "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi"
@@ -315,8 +326,8 @@ export const RUN_SUBMITTING = "Đang kiểm hồ sơ — có thể mất tới m
 /** Thiết kế §3.5 bước 3. */
 export const RUN_UNCERTAIN_CHECKING = "Chưa rõ lượt kiểm đã chạy hay chưa — đang kiểm tra…"
 /**
- * Chữ đang ghi trên nút chạy kiểm ("Kiểm hồ sơ" / "Kiểm lại"), `null` = người xem KHÔNG có nút ấy (lần xét đã huỷ, máy chủ không cho
- * `run_evaluate`, hoặc chưa tải được lần xét) ⇒ câu trong băng theo dõi chỉ nêu sự thật, không bảo bấm (Codex lần 4 W5).
+ * Chữ đang ghi trên nút chạy kiểm ("Kiểm hồ sơ" / "Kiểm lại"), `null` = người xem KHÔNG bấm được (lần xét đã huỷ, máy chủ không cho
+ * `run_evaluate`, danh sách không còn em nào, hoặc chưa tải được lần xét) ⇒ câu trong băng theo dõi chỉ nêu sự thật, không bảo bấm (Codex lần 4 W5).
  */
 export type RunButtonLabel = string | null
 /** Thiết kế §3.5 bước 3. */

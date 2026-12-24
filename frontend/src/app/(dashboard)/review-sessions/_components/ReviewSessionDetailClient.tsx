@@ -22,6 +22,7 @@ import {
   RELOADING,
   REVIEW_DRAFT_NOTE,
   SESSION_ACTION_LABEL,
+  canStartRun,
   configChangedNotice,
   describeReviewSessionError,
   knownSessionActions,
@@ -106,13 +107,10 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
   const tracker = useReviewRunTracker(sessionId, (runId) => {
     if (!stayOnDone) router.push(reviewRunHref(sessionId, runId))
   })
-  // Chữ trên nút chạy kiểm — MỘT chỗ cho nút lẫn băng theo dõi. Màn đang lỗi hoặc máy chủ không cho chạy ⇒ không có nút ⇒ `null`.
-  const runButton =
-    q.isError || !q.data?.available_actions.includes("run_evaluate")
-      ? null
-      : stayOnDone && q.data.latest_run !== null
-        ? "Kiểm lại"
-        : SESSION_ACTION_LABEL.run_evaluate
+  // Chữ trên nút chạy kiểm — MỘT chỗ cho nút lẫn băng theo dõi. Băng chỉ được bảo bấm khi nút bấm được (`canStartRun`): màn đang lỗi,
+  // máy chủ không cho chạy, hoặc danh sách không còn em nào ⇒ `null`.
+  const runLabel = stayOnDone && q.data?.latest_run !== null ? "Kiểm lại" : SESSION_ACTION_LABEL.run_evaluate
+  const runButton = !q.isError && canStartRun(q.data) ? runLabel : null
   const trackerBand = (
     <ReviewRunTrackerBand sessionId={sessionId} phase={tracker.phase} runButton={runButton} onRetry={tracker.retry} />
   )
@@ -150,7 +148,6 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
   const busy = q.isFetching
   const runBusy = isBusyPhase(tracker.phase)
   const isList = s.scope_kind === "list"
-  const emptyList = isList && s.member_count === 0
   // Mục 43 — một chỗ quyết (huỷ ⇒ không băng; không có nút "Kiểm hồ sơ" ⇒ câu chỉ nêu sự thật).
   // S1: `list` có lượt `input_outdated` ⇒ băng `notice` của máy chủ (bảng danh sách) nói thay; câu "Điểm sàn hoặc bảng chỉ tiêu đã
   // đổi" sẽ sai khi chỉ thêm / bỏ em.
@@ -236,11 +233,11 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
                 <Button
                   key={a}
                   variant="outline"
-                  disabled={busy || runBusy || emptyList}
+                  disabled={busy || runBusy || !canStartRun(s)}
                   onClick={() => tracker.start(s.version, s.latest_run?.id ?? null)}
                   data-testid={`nut-${a}`}
                 >
-                  {runButton ?? SESSION_ACTION_LABEL[a]}
+                  {runLabel}
                 </Button>
               ),
             )}

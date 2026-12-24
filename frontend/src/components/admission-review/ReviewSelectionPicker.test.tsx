@@ -293,6 +293,7 @@ describe("R45: câu nhãn 'luật xét cũ' đúng nguyên văn owner duyệt", 
     expect(CAU_LUAT_CU_DA_DUYET.normalize("NFC")).toBe(CAU_LUAT_CU_DA_DUYET)
     expect(STALE_RULE_OUTDATED_BADGE).toBe(CAU_LUAT_CU_DA_DUYET)
     expect(staleBadges({ is_stale: true, stale_reasons: ["rule_outdated"] })).toEqual([CAU_LUAT_CU_DA_DUYET])
+    expect(staleBadges({ is_stale: true, stale_reasons: ["session_cancelled"] })).toEqual(["Đã cũ — lần xét đã huỷ"])
     expect(staleBadges({ is_stale: true, stale_reasons: ["row_changed", "rule_outdated"] })).toEqual([
       "Đã cũ — kết quả của hồ sơ đã đổi sau lần chọn này",
       CAU_LUAT_CU_DA_DUYET,

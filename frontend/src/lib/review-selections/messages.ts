@@ -29,6 +29,8 @@ export const STALE_RULE_OUTDATED_BADGE = "Đã cũ — lần chọn này dựa t
 
 /** S1 — nhãn "đã cũ" khi máy chủ báo lý do `input_outdated`. [ĐX] */
 export const STALE_INPUT_OUTDATED_BADGE = "Đã cũ — danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi sau lần chọn này"
+/** S1 — nhãn "đã cũ" khi máy chủ báo lý do `session_cancelled`. [ĐX] */
+export const STALE_SESSION_CANCELLED_BADGE = "Đã cũ — lần xét đã huỷ"
 /** S1 — 409 `RUN_INPUT_OUTDATED` (câu theo hợp đồng S1 §5, bổ sung 3 §1). */
 export const RUN_INPUT_OUTDATED_MESSAGE = "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi, chạy kiểm lại."
 
@@ -37,6 +39,7 @@ const STALE_REASON_BADGE: Record<StaleReason, string> = {
   row_changed: STALE_BADGE,
   rule_outdated: STALE_RULE_OUTDATED_BADGE,
   input_outdated: STALE_INPUT_OUTDATED_BADGE,
+  session_cancelled: STALE_SESSION_CANCELLED_BADGE,
 }
 
 /**

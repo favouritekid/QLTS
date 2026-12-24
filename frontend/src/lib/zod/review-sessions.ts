@@ -40,10 +40,11 @@ export const FLOOR_SCORE_INPUT_PATTERN = /^[0-9]{1,3}(\.[0-9]{1,2})?$/
 type Raw = Record<string, unknown>
 const isRecord = (v: unknown): v is Raw => typeof v === "object" && v !== null && !Array.isArray(v)
 
-/** Khoá S1 của lần xét (E1–E5, dòng E2), của lượt (E6–E8, `latest_run`) và của trang E2. MỘT khoá có mặt là đủ kết luận máy chủ có S1. */
+/** Khoá S1 của lần xét (E1–E5, dòng E2), của lượt (E6–E8, `latest_run`), của trang E2 và của trang E7. MỘT khoá có mặt là đủ kết luận máy chủ có S1. */
 const S1_SESSION_KEYS = ["scope_kind", "old_decision", "member_count", "can_view_runs"]
 const S1_RUN_KEYS = ["scope_kind", "input_outdated"]
 const S1_PAGE_KEYS = ["can_create", "supports_list_scope"]
+const S1_RUN_PAGE_KEYS = ["scope_kind", "supports_list_scope"]
 /** Khoá S1 trong `inputs` của lượt `list` — lượt toàn năm vắng cả ba (máy chủ nào cũng vậy). */
 const S1_LIST_INPUT_KEYS = ["scope_kind", "member_count", "member_set_sha256"]
 const hasAnyKey = (raw: Raw, keys: readonly string[]) => keys.some((k) => k in raw)
@@ -80,11 +81,14 @@ function fillPreS1Run(raw: unknown): unknown {
   return { rule_outdated: false, ...raw, scope_kind: "year", input_outdated: false }
 }
 
-/** Trang E7: chính trang mang `scope_kind` (bổ sung 6), hoặc một lượt mang khoá S1 ⇒ cả trang của máy chủ có S1. */
+/**
+ * Trang E7: chính trang mang `scope_kind` hoặc `supports_list_scope`, hoặc một lượt mang khoá S1 ⇒ cả trang của máy chủ có S1. Hai khoá ở
+ * trang (bổ sung 6, 7) để mất MỘT khoá vẫn nhận ra: trang rỗng của lần xét theo danh sách không được đọc thành trang toàn năm.
+ */
 function fillPreS1RunPage(raw: unknown): unknown {
   if (!isRecord(raw)) return raw
   const items = Array.isArray(raw.items) ? raw.items : []
-  if (!("scope_kind" in raw) && !items.some(isS1Run)) return { ...raw, scope_kind: "year" }
+  if (!hasAnyKey(raw, S1_RUN_PAGE_KEYS) && !items.some(isS1Run)) return { ...raw, scope_kind: "year", supports_list_scope: false }
   return Array.isArray(raw.items) ? { ...raw, items: items.map((r) => markBroken(r, isS1Run)) } : raw
 }
 
@@ -442,18 +446,23 @@ export const runSchema = z.preprocess(fillPreS1Run, z.object({
   input_outdated: z.boolean(),
   scope_kind: scopeKindSchema,
 }).superRefine((run, ctx) => {
-  // `inputs` của lượt `list` có ĐỦ ba khoá, của lượt toàn năm vắng cả ba.
-  if ((run.inputs.scope_kind ?? "year") !== run.scope_kind) contractIssue(ctx, ["inputs", "scope_kind"])
+  // `inputs` của lượt `list` có ĐỦ ba khoá, của lượt toàn năm vắng cả ba (kể cả `scope_kind: "year"`: máy chủ không gửi).
+  if (run.inputs.scope_kind !== (run.scope_kind === "list" ? "list" : undefined)) contractIssue(ctx, ["inputs", "scope_kind"])
   for (const key of ["member_count", "member_set_sha256"] as const) {
     if ((run.inputs[key] !== undefined) !== (run.scope_kind === "list")) contractIssue(ctx, ["inputs", key])
   }
 }))
 export type ReviewRun = z.infer<typeof runSchema>
 
-/** Trang E7. `scope_kind` (S1, bổ sung 6) = phạm vi của lần xét ⇒ mọi lượt trong trang cùng phạm vi ấy. */
+/** Trang E7. `scope_kind` (S1, bổ sung 6) = phạm vi của lần xét ⇒ mọi lượt trong trang cùng phạm vi ấy. `supports_list_scope`: bổ sung 7. */
 export const runPageSchema = z.preprocess(
   fillPreS1RunPage,
-  z.object({ items: z.array(runSummarySchema), scope_kind: scopeKindSchema, ...pageShape }).superRefine((page, ctx) => {
+  z.object({
+    items: z.array(runSummarySchema),
+    scope_kind: scopeKindSchema,
+    supports_list_scope: z.boolean(),
+    ...pageShape,
+  }).superRefine((page, ctx) => {
     page.items.forEach((run, i) => {
       if (run.scope_kind !== page.scope_kind) contractIssue(ctx, ["items", i, "scope_kind"])
     })

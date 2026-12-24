@@ -128,7 +128,7 @@ export function truocS1Gia<T>(o: T, themKhoa: readonly string[] = []): T {
   return bo(o) as T
 }
 
-/** Trang (HĐ4 §1.6). `can_create`, `supports_list_scope` chỉ E2 đọc, `scope_kind` chỉ E7 đọc (S1); trang khác bỏ qua. */
+/** Trang (HĐ4 §1.6). `can_create` chỉ E2 đọc, `scope_kind` chỉ E7 đọc, `supports_list_scope` cả hai (S1); trang khác bỏ qua. */
 export function pageGia(items: Obj[], over: Obj = {}): Obj {
   return {
     items,
