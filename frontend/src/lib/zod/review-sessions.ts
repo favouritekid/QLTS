@@ -100,9 +100,9 @@ function fillPreS1RunPage(raw: unknown): unknown {
   return Array.isArray(raw.items) ? { ...page, items: items.map((r) => markBroken(r, isS1Run)) } : page
 }
 
-/** Hai chỗ trong MỘT phản hồi cùng nói một điều về phạm vi mà lệch nhau ⇒ lỗi hợp đồng: không biết tin chỗ nào. */
+/** Hai chỗ trong MỘT phản hồi cùng nói một điều mà lệch nhau ⇒ lỗi hợp đồng: không biết tin chỗ nào. */
 const contractIssue = (ctx: z.RefinementCtx, path: (string | number)[]) =>
-  ctx.addIssue({ code: "custom", path, message: "lệch hợp đồng: phạm vi lần xét không khớp" })
+  ctx.addIssue({ code: "custom", path, message: "lệch hợp đồng: hai chỗ trong phản hồi nói khác nhau" })
 
 /** Lần xét (E1–E5, dòng E2): `member_count` có giá trị ĐÚNG khi `list`; Quyết định cũ chỉ có ở `list`; lượt gần nhất cùng phạm vi. */
 function checkSessionScope(
@@ -119,9 +119,19 @@ function checkSessionScope(
   if (s.latest_run !== null && s.latest_run.scope_kind !== s.scope_kind) contractIssue(ctx, ["latest_run", "scope_kind"])
 }
 
-/** Lượt (E6–E8, `latest_run`): "đầu vào đã đổi" chỉ có ở lượt `list` — lượt toàn năm máy chủ luôn trả `false`. */
-function checkRunScope(run: { scope_kind: ReviewScopeKind; input_outdated: boolean }, ctx: z.RefinementCtx): void {
+/**
+ * Lượt (E6–E8, `latest_run`): "đầu vào đã đổi" chỉ có ở lượt `list` — lượt toàn năm máy chủ luôn trả `false`. Lượt `list` thì
+ * `config_changed_since_run` LÀ `input_outdated` (máy chủ tính bằng một vị từ, bổ sung 1 §2) ⇒ hai cờ lệch nhau là lỗi hợp đồng: nhận
+ * `true` / `false` thì màn báo "Điểm sàn hoặc bảng chỉ tiêu đã đổi" trong khi có thể chỉ danh sách đổi.
+ */
+function checkRunScope(
+  run: { scope_kind: ReviewScopeKind; input_outdated: boolean; config_changed_since_run: boolean },
+  ctx: z.RefinementCtx,
+): void {
   if (run.input_outdated && run.scope_kind !== "list") contractIssue(ctx, ["input_outdated"])
+  if (run.scope_kind === "list" && run.config_changed_since_run !== run.input_outdated) {
+    contractIssue(ctx, ["config_changed_since_run"])
+  }
 }
 
 const id = z.number().int().positive()
@@ -292,7 +302,7 @@ export const runSummarySchema = z.preprocess(fillPreS1Run, z.object({
   finished_at: isoTime.nullable(),
   duration_ms: int.nullable(),
   tab_counts: countMap.nullable(),
-  /** Tính LÚC GET (HĐ4 §3.3) — mọi query mang trường này không được giữ bản cũ (đính chính 2 §1). */
+  /** Tính LÚC GET (HĐ4 §3.3) — mọi query mang trường này không được giữ bản cũ (đính chính 2 §1). Lượt `list`: bằng `input_outdated`. */
   config_changed_since_run: z.boolean(),
   /** R20 (owner 26-11, Codex S1): lượt tính theo bộ luật KHÁC bộ luật hiện hành của máy chủ ⇒ không ghi lựa chọn được (409
    * `SELECTION_RUN_RULE_OUTDATED`). */
@@ -675,7 +685,7 @@ export const memberPageSchema = z.object({
 })
 export type ReviewMemberPage = z.infer<typeof memberPageSchema>
 
-/** M2 — `row` cùng khuôn E9, `null` khi chưa kiểm. `can_open_profile` — trang hồ sơ của em ấy mở được với người đang xem hay trả 404. */
+/** M2 — `row` cùng khuôn E9, `null` khi chưa kiểm. `can_open_profile` — người đang xem mở được trang hồ sơ của em ấy hay bị từ chối. */
 export const memberDetailSchema = z.object({
   item: memberItemSchema,
   run: memberRunRefSchema.nullable(),

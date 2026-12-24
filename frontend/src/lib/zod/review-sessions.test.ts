@@ -317,12 +317,34 @@ describe("S1 — giao diện mới đọc được máy chủ TRƯỚC S1 (Codex
     })
 
     it("E3, E7, E8: 'đầu vào đã đổi' chỉ có ở lượt theo danh sách", () => {
-      const over = { input_outdated: true }
+      const over = { input_outdated: true, config_changed_since_run: true }
       expect(runSchema.safeParse(runDanhSachGia(over)).success).toBe(true)
       expect(runSchema.safeParse(runGia(over)).success).toBe(false)
       expect(runPageSchema.safeParse(pageGia([runSummaryGia({ ...over, scope_kind: "list" })], { scope_kind: "list" })).success).toBe(true)
       expect(runPageSchema.safeParse(pageGia([runSummaryGia(over)])).success).toBe(false)
       expect(sessionSchema.safeParse(sessionGia({ latest_run: runSummaryGia(over) })).success).toBe(false)
+    })
+
+    // Codex lần 7 Z2: máy chủ tính hai cờ của lượt theo danh sách bằng một vị từ. Lượt toàn năm: cờ cấu hình bật một mình là bình thường.
+    it.each([
+      [true, true, true],
+      [false, false, true],
+      [true, false, false],
+      [false, true, false],
+    ])("E2, E3, E7, E8: lượt theo danh sách có cờ cấu hình = %s, đầu vào đã đổi = %s ⇒ đọc được: %s", (cauHinh, dauVao, docDuoc) => {
+      const over = { config_changed_since_run: cauHinh, input_outdated: dauVao }
+      const luot = runSummaryGia({ ...over, scope_kind: "list" })
+      const dong = listItemGia({ scope_kind: "list", member_count: 2, latest_run: luot })
+      expect(runSchema.safeParse(runDanhSachGia(over)).success).toBe(docDuoc)
+      expect(sessionSchema.safeParse(sessionDanhSachGia({ latest_run: luot })).success).toBe(docDuoc)
+      expect(runPageSchema.safeParse(pageGia([luot], { scope_kind: "list" })).success).toBe(docDuoc)
+      expect(sessionPageSchema.safeParse(pageGia([dong])).success).toBe(docDuoc)
+    })
+
+    it("lượt toàn năm: cờ cấu hình bật một mình vẫn đọc được", () => {
+      const over = { config_changed_since_run: true }
+      expect(runSchema.safeParse(runGia(over)).success).toBe(true)
+      expect(sessionSchema.safeParse(sessionGia({ latest_run: runSummaryGia(over) })).success).toBe(true)
     })
 
     it("E7: trang và lượt", () => {

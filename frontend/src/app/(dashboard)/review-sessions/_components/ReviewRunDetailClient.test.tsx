@@ -265,7 +265,7 @@ describe("M5 — đầu trang, băng cảnh báo", () => {
 
   it.each([
     ["bang-luot-luat-cu", { rule_outdated: true }],
-    ["bang-luot-dau-vao-doi", { input_outdated: true }],
+    ["bang-luot-dau-vao-doi", { input_outdated: true, config_changed_since_run: true }],
   ])("lần xét đã huỷ ⇒ KHÔNG băng %s", async (bang, over) => {
     // Biến thể phá: băng chỉ hỏi cờ của lượt, không hỏi trạng thái lần xét ⇒ ĐỎ.
     mayChuGet(`${RS}/3`, [json(sessionDanhSachGia({ status: "cancelled", floors: [], available_actions: [] }))])
