@@ -685,7 +685,7 @@ async def test_bulk_delete_khoa_lead_theo_id_tang(
             f"{LeadsURLs.LEADS}/bulk-delete",
             json={"lead_ids": [lon, nho]}, headers=admin_token_headers,
         ))
-        await cho_bi_chan(giu, luot)
+        await cho_bi_chan(giu, luot, models.Lead)
         con_trong = await thu.scalar(
             select(models.Lead.id).where(models.Lead.id == lon).with_for_update(skip_locked=True)
         )

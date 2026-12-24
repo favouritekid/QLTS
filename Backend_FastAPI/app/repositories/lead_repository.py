@@ -14,7 +14,7 @@ Benefits:
 
 import unicodedata
 from datetime import datetime, timezone
-from typing import List, Optional, Sequence, Set, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 from sqlalchemy import Integer, String, and_, any_, case, cast, func, literal, or_, select, type_coerce
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
@@ -1546,7 +1546,9 @@ class LeadRepository(BaseRepository[models.Lead]):
         )
         return result.scalar_one_or_none()
 
-    async def lock_leads_in_id_order(self, lead_ids: Sequence[int]) -> List[int]:
+    async def lock_leads_in_id_order(
+        self, lead_ids: Sequence[int], unit_ids: Optional[Sequence[int]] = None
+    ) -> List[int]:
         """
         Khoá ``FOR UPDATE`` NHIỀU lead, theo id TĂNG.
 
@@ -1559,23 +1561,19 @@ class LeadRepository(BaseRepository[models.Lead]):
 
         Args:
             lead_ids: Các lead cần giữ, thứ tự bất kỳ
+            unit_ids: Có thì chỉ giữ lead thuộc các đơn vị này, xét ngay trong câu khoá:
+                đọc trước rồi mới khoá thì lead vừa chuyển đi vẫn lọt
 
         Returns:
             Id các lead đã khoá, tăng dần
         """
-        return await self._lock_in_id_order(self._id_in(lead_ids))
-
-    async def get_lead_ids_in_units(
-        self, lead_ids: Sequence[int], unit_ids: Sequence[int]
-    ) -> Set[int]:
-        """Trong ``lead_ids``, những lead thuộc các đơn vị này. Không khoá."""
-        result = await self.db.execute(
-            select(models.Lead.id).where(self._id_in(lead_ids), models.Lead.unit_id.in_(unit_ids))
-        )
-        return set(result.scalars().all())
+        conditions = [self.id_in(lead_ids)]
+        if unit_ids is not None:
+            conditions.append(models.Lead.unit_id.in_(unit_ids))
+        return await self._lock_in_id_order(*conditions)
 
     @staticmethod
-    def _id_in(lead_ids: Sequence[int]):
+    def id_in(lead_ids: Sequence[int]):
         """Một tham số mảng: ``IN`` gửi mỗi id một tham số, mà một câu chỉ có tối đa 32.767.
 
         Id ngoài cột ``integer`` không thể là lead nào; để lọt thì cả câu hỏng, trong khi
@@ -1909,7 +1907,7 @@ class LeadRepository(BaseRepository[models.Lead]):
 
         stmt = (
             update(models.Lead)
-            .where(self._id_in(lead_ids))
+            .where(self.id_in(lead_ids))
             .values(
                 assigned_officer_id=to_officer_id,
                 # Người phụ trách đổi ⇒ ngày giao đổi (``StatusHelper.set_assigned_officer``),

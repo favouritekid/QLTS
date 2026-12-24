@@ -395,17 +395,52 @@ async def _lock_before_batch_approval(db: AsyncSession, profile_ids: List[int]) 
         profile_ids=[p.id for p in locked_profiles],
         extra_ai_ids=[a for a in probed.values() if a is not None],
     )
-    await _lock_batch_leads(db, [p.lead_id for p in locked_profiles])
     return probed
 
 
-async def _lock_batch_leads(db: AsyncSession, lead_ids: List[int]) -> bool:
+async def _lock_batch_leads(
+    db: AsyncSession, lead_ids: List[int], unit_ids: Optional[List[int]] = None
+) -> bool:
     """Khoá mọi lead của lô, theo id LEAD. Từng mục ghi lead theo thứ tự id HỒ SƠ, hai thứ tự ấy có thể ngược nhau.
 
     ``False`` khi bị chọn huỷ vì chờ vòng: chưa giữ lead nào, xem ``lock_ahead``."""
     from app.repositories.lead_repository import LeadRepository
 
-    return await lock_ahead(db, lambda: LeadRepository(db).lock_leads_in_id_order(lead_ids)) is not None
+    repo = LeadRepository(db)
+    return await lock_ahead(db, lambda: repo.lock_leads_in_id_order(lead_ids, unit_ids=unit_ids)) is not None
+
+
+def _application_fee_pending(applied_rules: Optional[Dict[str, Any]]) -> bool:
+    rules = applied_rules or {}
+    return bool(rules.get("requires_application_fee", False)) and rules.get("fee_status", "exempt") == "pending"
+
+
+async def _lock_leads_of_reviewable_items(
+    db: AsyncSession, items: List[Dict[str, Any]], visible_ids: set, target: str, actor: models.User
+) -> None:
+    """Khoá trước lead của lô xét. Gọi khi đã giữ mọi hồ sơ của lô.
+
+    Mục sẽ bị từ chối ngay (sai phiên bản, sai trạng thái, chưa nộp lệ phí, lead đã ra ngoài đơn vị) không bao
+    giờ ghi lead, nên không được bắt cả lô đứng chờ lead của nó. Nợ giấy tờ, đổi ngành và chỉ tiêu phải hỏi thêm
+    CSDL theo từng mục nên chỉ xét trong vòng lặp; lead của các mục ấy vẫn được giữ trước."""
+    from .admission_state_machine import can_transition
+
+    p = models.AdmissionProfile
+    asked = {(it["profile_id"], it["version"]) for it in items}
+    rows = await db.execute(
+        select(p.id, p.version, p.status, p.applied_rules, p.lead_id).where(p.id.in_(visible_ids))
+    )
+    await _lock_batch_leads(
+        db,
+        [
+            r.lead_id
+            for r in rows
+            if (r.id, r.version) in asked
+            and can_transition(r.status, target)
+            and not (target == "approved" and _application_fee_pending(r.applied_rules))
+        ],
+        unit_ids=None if actor.role == UserRole.ADMIN else [actor.unit_id],
+    )
 
 
 # ==============================================================================
@@ -14954,6 +14989,7 @@ async def bulk_approve(
         if db_error_codes(e)[0] == _qos.SQLSTATE_DEADLOCK:
             raise ConflictError(_qos.CONFLICT_MESSAGE) from None
         raise
+    await _lock_leads_of_reviewable_items(db, items, visible_ids, "approved", approver)
     # R32 / W4: hồ sơ của lô đã khoá ⇒ đọc lại vai / đơn vị người duyệt dưới khoá (giữ tới commit — ngoài mọi savepoint mục).
     approver_scope = await _bulk_actor_scope_under_lock(db, approver)
 
@@ -15006,10 +15042,7 @@ async def bulk_approve(
                     continue
 
                 # Application fee gate
-                applied_rules = profile.applied_rules or {}
-                requires_fee = applied_rules.get("requires_application_fee", False)
-                fee_status = applied_rules.get("fee_status", "exempt")
-                if requires_fee and fee_status == "pending":
+                if _application_fee_pending(profile.applied_rules):
                     failed_ids.append(profile_id)
                     errors[profile_id] = "Lệ phí xét tuyển chưa được thanh toán"
                     continue
@@ -15283,13 +15316,13 @@ async def bulk_reject(
     visible_ids = await _visible_profile_ids_for_bulk(db, [it["profile_id"] for it in items], rejector)
     # Cùng thứ tự khoá với lô phê duyệt: MỌI hồ sơ trước, rồi MỌI lead. Vướng thì từng mục tự khoá như cũ.
     locked = await lock_ahead(db, lambda: db.execute(
-        select(models.AdmissionProfile.lead_id)
+        select(models.AdmissionProfile.id)
         .where(models.AdmissionProfile.id.in_(visible_ids))
         .order_by(models.AdmissionProfile.id)
         .with_for_update()
     ))
     if locked is not None:
-        await _lock_batch_leads(db, locked.scalars().all())
+        await _lock_leads_of_reviewable_items(db, items, visible_ids, "rejected", rejector)
 
     for item in items:
         profile_id = item["profile_id"]

@@ -19,6 +19,9 @@ async def lock_ahead(db: AsyncSession, lock: Callable[[], Awaitable[T]]) -> Opti
     ``None`` nghĩa là không giữ thêm khoá nào và giao dịch vẫn dùng được: lô xét tiếp từng mục trong điểm lưu
     riêng của mục, để chỉ mục vướng hỏng. Khoá trước là để tránh chờ vòng; nó không được biến một mục vướng
     thành hỏng cả lô."""
+    # Mở điểm lưu là đẩy các thay đổi còn treo xuống. Hỏng ở bước ấy thì cả giao dịch đã hỏng, không phải
+    # "chưa giữ khoá nào": đẩy trước, để lỗi nổi lên nguyên vẹn.
+    await db.flush()
     try:
         async with db.begin_nested():
             return await lock()

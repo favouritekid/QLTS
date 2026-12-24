@@ -1,7 +1,8 @@
 """Chờ tới khi một lượt chạy nền thật sự đứng đợi khoá, dùng chung cho các ca hai phiên.
 
 Hỏi ``pg_blocking_pids`` của ĐÚNG phiên trong ca: đếm khoá chờ trên cả cụm thì một phiên
-khác đang chờ việc của nó cũng làm ca thử thả khoá sớm. Lấy pid từ ``pg_locks`` vì
+khác đang chờ việc của nó cũng làm ca thử thả khoá sớm. Phải chờ ở ĐÚNG bảng nữa: chờ một
+dòng thì phiên ấy giữ, hoặc xin, khoá ``tuple`` của bảng đó. Lấy pid từ ``pg_locks`` vì
 ``pg_stat_activity`` đứng yên trong một giao dịch.
 """
 import asyncio
@@ -12,11 +13,17 @@ from sqlalchemy import text
 
 from app.database import AsyncSessionLocal
 
-_BI_PHIEN_NAY_CHAN = text(
-    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted"
-    " AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))"
+_DANG_CHO = text(
+    """
+    SELECT cho.pid, bool_or(khoa.locktype = 'tuple' AND khoa.relation = CAST(:bang AS regclass))
+    FROM (SELECT DISTINCT pid FROM pg_locks WHERE NOT granted) cho
+    JOIN pg_locks khoa ON khoa.pid = cho.pid
+    WHERE CASE WHEN CAST(:pid AS integer) IS NULL
+               THEN pg_backend_pid() = ANY(pg_blocking_pids(cho.pid))
+               ELSE cho.pid = :pid AND cardinality(pg_blocking_pids(cho.pid)) > 0 END
+    GROUP BY cho.pid
+    """
 )
-_PHIEN_DANG_CHO = text("SELECT cardinality(pg_blocking_pids(CAST(:pid AS integer))) > 0")
 
 
 @asynccontextmanager
@@ -45,12 +52,21 @@ async def pid_cua(session) -> int:
     return await session.scalar(text("SELECT pg_backend_pid()"))
 
 
-async def cho_bi_chan(giu, luot: asyncio.Task, pid: Optional[int] = None) -> None:
-    """Đợi tới khi có phiên bị chính ``giu`` chặn; có ``pid`` thì đợi phiên ấy bị bất kỳ ai chặn."""
-    cau, tham_so = (_BI_PHIEN_NAY_CHAN, {}) if pid is None else (_PHIEN_DANG_CHO, {"pid": pid})
+async def dang_cho(giu, bang, pid: Optional[int] = None) -> list:
+    """``[(pid, có đang chờ ở một dòng của bang không)]`` của các phiên bị ``giu`` chặn, hoặc của ``pid``."""
+    return (await giu.execute(_DANG_CHO, {"bang": f'"{bang.__tablename__}"', "pid": pid})).all()
+
+
+async def cho_bi_chan(giu, luot: asyncio.Task, bang, pid: Optional[int] = None) -> None:
+    """Đợi tới khi có phiên bị chính ``giu`` chặn ở một dòng của ``bang`` (lớp model).
+
+    Có ``pid`` thì đợi phiên ấy bị bất kỳ ai chặn. Hai phiên cùng bị ``giu`` chặn mà không nói
+    ``pid`` là không biết đang đợi phiên nào, nên đỏ ngay."""
     for _ in range(200):
         assert not luot.done(), f"lượt này phải đứng đợi khoá, nhưng đã xong: {luot}"
-        if await giu.scalar(cau, tham_so):
+        thay = await dang_cho(giu, bang, pid)
+        assert len(thay) < 2, f"nhiều phiên cùng bị chặn, phải nói rõ pid: {thay}"
+        if thay and thay[0][1]:
             return
         await asyncio.sleep(0.05)
-    raise AssertionError("không thấy lượt nào đợi khoá")
+    raise AssertionError(f"không thấy lượt nào đợi một dòng của {bang.__tablename__}: {thay}")

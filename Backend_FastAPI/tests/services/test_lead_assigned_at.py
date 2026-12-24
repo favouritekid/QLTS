@@ -101,7 +101,7 @@ async def test_giao_tay_dung_luc_nguoi_khac_vua_chuyen_lead(
         luot = asyncio.create_task(
             lead_service.assign_lead_manually(giao, lead.id, officer_user_2.id, admin_user)
         )
-        await cho_bi_chan(chuyen, luot)
+        await cho_bi_chan(chuyen, luot, models.Lead)
         await chuyen.commit()
         await luot
         await giao.commit()

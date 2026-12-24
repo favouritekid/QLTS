@@ -281,7 +281,7 @@ async def test_create_profile_khong_gianh_lead_dang_duoc_chuyen(
                 academic_year=seed_round_path_lead["academic_year"],
             )
         )
-        await cho_bi_chan(chuyen, luot)
+        await cho_bi_chan(chuyen, luot, models.Lead)
         await chuyen.commit()
         with pytest.raises(ResourceNotFoundError):
             await luot

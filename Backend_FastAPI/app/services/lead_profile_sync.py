@@ -203,6 +203,44 @@ async def check_lead_identity_update_allowed(
 # SYNC: LEAD → ADMISSION PROFILE (One-Way)
 # =============================================================================
 
+async def lock_profiles_to_sync(db: AsyncSession, lead_id: int, update_data: dict) -> None:
+    """
+    Giữ trước các hồ sơ mà lượt sửa lead này sẽ ghi sang. Gọi TRƯỚC khi khoá lead.
+
+    Mọi đường xét hồ sơ và ghi tiền giữ hồ sơ rồi mới xin lead; sửa lead mà giữ lead trước
+    thì hai bên chờ vòng. Chờ xong mới đọc trạng thái hồ sơ, nên hồ sơ vừa được duyệt trong
+    lúc chờ không bị ghi đè họ tên / điện thoại / email.
+
+    Args:
+        db: Database session (same transaction as caller)
+        lead_id: Lead sắp sửa
+        update_data: Các trường người dùng gửi. Không đổi trường đồng bộ nào, hoặc gửi từ bản
+            cũ (sẽ bị từ chối vì phiên bản), thì không khoá và không chờ
+    """
+    current = (
+        await db.execute(
+            select(models.Lead.version, *(getattr(models.Lead, field) for field in SYNCABLE_FIELDS))
+            .where(models.Lead.id == lead_id)
+        )
+    ).mappings().one_or_none()
+    if (
+        current is None
+        or update_data.get("version") not in (None, current["version"])
+        or not detect_changed_personal_fields(current, {**current, **update_data})
+    ):
+        return
+    # Cùng mức khoá với câu ghi đồng bộ, để không chặn thêm ai so với chính lượt ghi ấy.
+    await db.execute(
+        select(models.AdmissionProfile.id)
+        .where(
+            models.AdmissionProfile.lead_id == lead_id,
+            models.AdmissionProfile.status.in_(EDITABLE_PROFILE_STATUSES),
+        )
+        .order_by(models.AdmissionProfile.id)
+        .with_for_update(key_share=True)
+    )
+
+
 async def sync_profile_from_lead(
     db: AsyncSession,
     lead: models.Lead,

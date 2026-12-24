@@ -642,7 +642,7 @@ async def test_xoa_luot_tu_van_tinh_tren_lead_doc_lai_sau_khi_co_khoa(
         luot = asyncio.create_task(
             lead_service.delete_consultation(xoa, lead.id, luot_b, admin_user)
         )
-        await cho_bi_chan(giu, luot)
+        await cho_bi_chan(giu, luot, models.Lead)
         await lead_cache_service.update_lead_cache(giu, lead.id, dang_giu)
         await giu.commit()
         assert await _state(lead.id) == (hen_b, True)
@@ -683,7 +683,7 @@ async def test_luot_luu_cho_khoa_qua_gio_hen_thi_tinh_theo_gio_that(
         async with AsyncSessionLocal() as giu:
             await LeadRepository(giu).get_by_id_for_update(lead.id)
             luot = asyncio.create_task(LeadRepository(luot_luu).get_by_id_for_update(lead.id))
-            await cho_bi_chan(giu, luot)
+            await cho_bi_chan(giu, luot, models.Lead)
             await giu.execute(text("SELECT pg_sleep(1.5)"))
             await giu.rollback()
             da_khoa = await luot

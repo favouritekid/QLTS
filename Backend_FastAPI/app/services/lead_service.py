@@ -39,7 +39,12 @@ from .assignment_reason import build_assignment_reason
 from .batch_lock import lock_ahead
 from ..repositories import LeadRepository  # ✅ PHASE 2: Repository Pattern
 from ..repositories.collaborator_repository import CollaboratorRepository
-from .lead_profile_sync import sync_profile_from_lead, detect_changed_personal_fields, SYNCABLE_FIELDS
+from .lead_profile_sync import (
+    SYNCABLE_FIELDS,
+    detect_changed_personal_fields,
+    lock_profiles_to_sync,
+    sync_profile_from_lead,
+)
 from ..core.events import SystemEvents
 from ..core.log_redaction import chu_loi_an_toan, mo_ta_loi
 from .notification_dispatcher import dispatch, log_dispatch_failure
@@ -1461,6 +1466,8 @@ async def update_lead(
     """
     async with db.begin_nested():  # Sử dụng transaction lồng nhau
         try:
+            await lock_profiles_to_sync(db, lead_id, lead_in.model_dump(exclude_unset=True))
+
             # ✅ REFACTORED: Use LeadRepository for locking
             repo = LeadRepository(db)
             db_lead = await repo.get_by_id_for_update(lead_id)
@@ -5063,20 +5070,23 @@ async def bulk_assign_leads(
 
     # Giữ hết lead của lô trước: lead đầu tiên giao xong là đã giữ dòng cán bộ. Lead ngoài
     # phạm vi của quản lý thì không khoá. Vướng thì từng lead tự khoá trong điểm lưu của nó.
-    repo = LeadRepository(db)
-    ids_in_scope = set(lead_ids)
-    if manager_allowed_unit_ids is not None:
-        ids_in_scope = await repo.get_lead_ids_in_units(lead_ids, manager_allowed_unit_ids)
-    await lock_ahead(db, lambda: repo.lock_leads_in_id_order(list(ids_in_scope)))
+    async def lock_in_scope(ids: List[int]) -> set:
+        return set(
+            await LeadRepository(db).lock_leads_in_id_order(ids, unit_ids=manager_allowed_unit_ids)
+        )
+
+    locked_ids = await lock_ahead(db, lambda: lock_in_scope(lead_ids))
 
     for lead_id in lead_ids:
         try:
-            # ✅ FIX #6: Manager unit scope check per lead
-            if lead_id not in ids_in_scope:
-                raise PermissionDeniedError("Lead không thuộc đơn vị của bạn.")
+            async with db.begin_nested():
+                # ✅ FIX #6: Manager unit scope check per lead
+                in_scope = locked_ids if locked_ids is not None else await lock_in_scope([lead_id])
+                if manager_allowed_unit_ids is not None and lead_id not in in_scope:
+                    raise PermissionDeniedError("Lead không thuộc đơn vị của bạn.")
 
-            # Assign lead using existing service function
-            lead, _cb = await assign_lead_manually(db, lead_id, officer_id, assigner)
+                # Assign lead using existing service function
+                lead, _cb = await assign_lead_manually(db, lead_id, officer_id, assigner)
             assigned_lead_ids.append(lead.id)
             # Only collect callbacks for successful assignments (not skipped/failed).
             if _cb:

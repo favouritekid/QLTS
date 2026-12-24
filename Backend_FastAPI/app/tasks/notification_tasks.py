@@ -256,7 +256,8 @@ def check_consultation_reminders_task(self):
                 [lead.id for _, lead in due]
             )
             db_result = await session.execute(
-                query.where(Lead.id.in_(locked_lead_ids)).execution_options(populate_existing=True)
+                query.where(LeadRepository.id_in(locked_lead_ids))
+                .execution_options(populate_existing=True)
             )
             consultations_with_leads = db_result.all()
             result["checked"] = len(consultations_with_leads)
