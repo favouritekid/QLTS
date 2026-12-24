@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /** Chi tiết một kế hoạch: sửa được tháng nào, ai thấy nút nào, đặt tay gửi gì. */
-import { screen, waitFor, within } from "@testing-library/react";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -154,6 +154,27 @@ describe("PlanDetail", () => {
     await user.click(buttons[0]);
     await waitFor(() => expect(callsTo(calls, RESET)).toHaveLength(1));
     expect(callsTo(calls, RESET)[0].path).toBe("/api/admin/kpi-planning/months/1010/reset");
+  });
+
+  it("Quản lý không bỏ được ngày công quản trị đặt, nên tháng chỉ có ngày công thì không có nút", async () => {
+    const plan = unitPlan({
+      months: unitPlan().months.map((m) => {
+        if (m.month === 9) return { ...m, overridden_fields: { working_days: true } };
+        if (m.month === 10)
+          return { ...m, overridden_fields: { working_days: true, win_rate: true } };
+        return m;
+      }),
+    });
+    const monthsWithButton = () =>
+      screen
+        .queryAllByRole("button", { name: "Bỏ số đặt tay" })
+        .map((button) => within(button.closest("tr")!).getAllByRole("cell")[1].textContent);
+
+    await open(plan, { can_allocate: false });
+    expect(monthsWithButton()).toEqual(["T10"]);
+    cleanup();
+    await open(plan);
+    expect(monthsWithButton()).toEqual(["T9", "T10"]);
   });
 
   it("quản trị sửa được ngày công của một tháng, kèm lý do", async () => {

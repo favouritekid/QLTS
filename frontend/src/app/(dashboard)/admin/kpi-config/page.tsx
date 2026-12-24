@@ -79,17 +79,16 @@ export default function KpiConfigPage() {
   const units = flattenUnits(unitsTree);
 
   const scopeOf = (config: KpiConfigItem) => {
+    const unit = units.find((u) => u.id === config.unit_id);
     if (config.officer_id !== null) {
       const officer = officers.find((o) => o.id === config.officer_id);
-      return {
-        Icon: User,
-        label: officer
-          ? `Cán bộ: ${officer.full_name || officer.email}`
-          : `Cán bộ #${config.officer_id}`,
-      };
+      const name = officer
+        ? `Cán bộ: ${officer.full_name || officer.email}`
+        : `Cán bộ #${config.officer_id}`;
+      // Kèm đơn vị: chuyển đơn vị rồi thì định mức riêng đặt ở nơi cũ không còn áp dụng.
+      return { Icon: User, label: unit ? `${name} (${unit.name})` : name };
     }
     if (config.unit_id !== null) {
-      const unit = units.find((u) => u.id === config.unit_id);
       return {
         Icon: Building2,
         label: unit ? `Đơn vị: ${unit.name}` : `Đơn vị #${config.unit_id}`,
@@ -120,7 +119,8 @@ export default function KpiConfigPage() {
             Lấy số đầu tiên tìm thấy theo thứ tự: số đặt tay trong kế hoạch của cán
             bộ, định mức của cán bộ, số đặt tay trong kế hoạch đơn vị, định mức của
             đơn vị, định mức toàn trường, cuối cùng là giá trị mặc định. Riêng liên
-            hệ đúng hạn và thời gian phản hồi thì xem kế hoạch đơn vị trước.
+            hệ đúng hạn và thời gian phản hồi thì xem kế hoạch đơn vị trước. Định mức
+            của cán bộ gắn với đơn vị lúc đặt: chuyển đơn vị thì đặt lại.
           </p>
           <p>
             Chỉ tiêu nhập học không đặt ở đây. Giao, sửa, trả về ở{" "}

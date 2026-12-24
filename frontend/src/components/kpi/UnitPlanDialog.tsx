@@ -32,9 +32,14 @@ export function UnitPlanDialog({
   plan,
   onClose,
 }: Props) {
-  const draft = useUnitPlanDraft({ unitId, fiscalYear, plan });
   const create = useCreatePlan();
   const update = useUpdatePlan(plan?.id ?? 0);
+  const draft = useUnitPlanDraft({
+    unitId,
+    fiscalYear,
+    plan,
+    saving: create.isPending,
+  });
 
   const save = (reason: string) => {
     if (plan && draft.changes) {

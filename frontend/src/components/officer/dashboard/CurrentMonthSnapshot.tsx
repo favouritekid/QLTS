@@ -62,10 +62,15 @@ export function CurrentMonthSnapshot({ plan, isLoading, anchorMonth, anchorYear 
   if (!monthData) return null;
 
   // --- Stat 1: Enrollment ---
-  const enrollActual = monthData.enrollment_actual ?? 0;
+  const enrollActual = monthData.enrollment_actual;
   const enrollTarget = monthData.enrollment_target;
-  const enrollPct = enrollTarget ? Math.min(100, Math.round((enrollActual / enrollTarget) * 100)) : 0;
-  const enrollMet = enrollTarget != null && enrollActual >= enrollTarget;
+  // Chưa điền thực đạt là chưa có số, không phải 0: chưa so được.
+  const enrollMet =
+    enrollActual != null && enrollTarget != null ? enrollActual >= enrollTarget : null;
+  const enrollPct =
+    enrollActual != null && enrollTarget
+      ? Math.min(100, Math.round((enrollActual / enrollTarget) * 100))
+      : null;
 
   // --- Stat 2: Avg consultations/day ---
   const cStatus = consultationStatus(monthData.consultations_daily, monthData.consultations_actual_avg);
@@ -89,23 +94,39 @@ export function CurrentMonthSnapshot({ plan, isLoading, anchorMonth, anchorYear 
           {enrollTarget == null ? (
             <>
               <p className="text-lg font-semibold tabular-nums">
-                {fmtNum(monthData.enrollment_actual)}
+                {fmtNum(enrollActual)}
               </p>
               <p className="text-[11px] text-muted-foreground mt-1">Chưa giao chỉ tiêu</p>
             </>
           ) : (
             <>
-              <p className={cn("text-lg font-semibold tabular-nums", enrollMet ? "text-success-600 dark:text-success-500" : "text-warning-600 dark:text-warning-500")}>
-                {fmtNum(monthData.enrollment_actual)}/{fmtNum(enrollTarget)}
+              <p
+                className={cn(
+                  "text-lg font-semibold tabular-nums",
+                  enrollMet != null && STATUS_COLORS[enrollMet ? "met" : "near"],
+                )}
+              >
+                {fmtNum(enrollActual)}/{fmtNum(enrollTarget)}
               </p>
-              <Progress
-                value={enrollPct}
-                className="h-1.5 mt-1.5"
-                indicatorClassName={enrollMet ? "bg-success-500" : "bg-warning-500"}
-              />
-              <p className="text-[11px] text-muted-foreground mt-1">
-                {enrollPct}% chỉ tiêu
-              </p>
+              {enrollPct != null && (
+                <>
+                  <Progress
+                    value={enrollPct}
+                    className="h-1.5 mt-1.5"
+                    indicatorClassName={
+                      PROGRESS_INDICATOR_COLORS[enrollMet ? "met" : "near"]
+                    }
+                  />
+                  <p className="text-[11px] text-muted-foreground mt-1">
+                    {enrollPct}% chỉ tiêu
+                  </p>
+                </>
+              )}
+              {enrollActual == null && (
+                <p className="text-[11px] text-muted-foreground mt-1">
+                  Thực đạt cập nhật mỗi đêm
+                </p>
+              )}
             </>
           )}
         </div>

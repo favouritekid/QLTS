@@ -82,6 +82,33 @@ describe("CurrentMonthSnapshot", () => {
     expect(screen.queryByTestId("progress")).not.toBeInTheDocument();
   });
 
+  it("đã giao mà chưa điền thực đạt: để trống, không ghi 0% hay tô chưa đạt", () => {
+    render(
+      <CurrentMonthSnapshot
+        plan={makePlan({ enrollment_actual: null, consultations_actual_avg: null })}
+      />,
+    );
+    expect(screen.getByText("—/12").className).not.toMatch(/success|warning/);
+    expect(screen.getByText("Thực đạt cập nhật mỗi đêm")).toBeInTheDocument();
+    expect(screen.queryByText(/% chỉ tiêu/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId("progress")).not.toBeInTheDocument();
+  });
+
+  it("tháng được giao 0 em: đạt rồi, không ghi 0% chỉ tiêu", () => {
+    render(
+      <CurrentMonthSnapshot
+        plan={makePlan({
+          enrollment_target: 0,
+          enrollment_actual: 0,
+          consultations_actual_avg: null,
+        })}
+      />,
+    );
+    expect(screen.getByText("0/0").className).toContain("success");
+    expect(screen.queryByText(/% chỉ tiêu/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId("progress")).not.toBeInTheDocument();
+  });
+
   it("labels consultations_monthly_total as chỉ tiêu (CT), not actual", () => {
     render(<CurrentMonthSnapshot plan={makePlan()} />);
     // Header says "CT TV tháng" — plan target, not actual

@@ -53,6 +53,8 @@ export function UnitPlanFields({ draft }: { draft: UnitPlanDraft }) {
         hint={invalid.target ? "Nhập số nguyên từ 1 tới 10.000." : undefined}
       />
 
+      {/* Hai ô này nhận số lẻ tuỳ ý: đặt bước nhảy thì trình duyệt không cho lưu khi số
+          đang lưu lẻ hơn bước, kể cả lúc chỉ sửa ô khác. */}
       <div className="grid gap-4 sm:grid-cols-2">
         <NumberField
           label="Liên hệ đúng hạn, SLA (%)"
@@ -60,7 +62,7 @@ export function UnitPlanFields({ draft }: { draft: UnitPlanDraft }) {
           invalid={invalid.sla}
           min={0}
           max={100}
-          step={0.1}
+          step="any"
           onChange={(sla) => edit({ sla })}
           hint={
             invalid.sla
@@ -74,7 +76,7 @@ export function UnitPlanFields({ draft }: { draft: UnitPlanDraft }) {
           invalid={invalid.hours}
           min={1}
           max={48}
-          step={0.5}
+          step="any"
           onChange={(hours) => edit({ hours })}
           hint={
             invalid.hours

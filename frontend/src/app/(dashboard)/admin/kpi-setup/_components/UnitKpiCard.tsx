@@ -28,6 +28,7 @@ import {
   type OfficerCoverage,
   type UnitCoverage,
 } from "@/types/kpi-setup.types";
+import { describeRemaining } from "./describe-remaining";
 import { EvenSplitDialog } from "./EvenSplitDialog";
 import { OfficerTargetDialog } from "./OfficerTargetDialog";
 import { PlanDetailSheet } from "./PlanDetailSheet";
@@ -170,21 +171,24 @@ function UnitDialogs({
       />
     );
   }
+  // Bị từ chối vì có người đổi trước thì bảng tải lại: hộp đang mở phải theo số mới.
+  // Không còn dòng thì giữ số lúc mở; tháo hộp giữa chừng là lệnh đóng hộp không chạy.
+  const officer =
+    unit.officers.find((o) => o.officer_id === dialog.officer.officer_id) ??
+    dialog.officer;
   if (dialog.type === "release") {
     return (
       <ReleaseDialog
-        {...{ unitName, openMonth, onClose }}
-        officer={dialog.officer}
-        officerPlanId={dialog.planId}
+        {...{ unitName, officer, openMonth, onClose }}
+        officerPlanId={officer.plan_id ?? dialog.planId}
         defaultMonth={report.default_release_month ?? openMonth}
       />
     );
   }
   return (
     <OfficerTargetDialog
-      {...{ unit, openMonth, onClose }}
-      officer={dialog.officer}
-      unitPlanId={dialog.planId}
+      {...{ unit, officer, openMonth, onClose }}
+      unitPlanId={unit.plan_id ?? dialog.planId}
     />
   );
 }
@@ -199,6 +203,7 @@ function AllocationBar({ unit }: { unit: UnitCoverage }) {
     ) : null;
   }
   const share = (unit.allocated_target / unit.annual_target) * 100;
+  const remaining = unit.remaining_target ?? 0;
   return (
     <div className="space-y-1">
       <div className="flex flex-wrap justify-between gap-2 text-sm">
@@ -206,15 +211,15 @@ function AllocationBar({ unit }: { unit: UnitCoverage }) {
           Đã giao {formatInt(unit.allocated_target)} trên{" "}
           {formatInt(unit.annual_target)} em
         </span>
-        <span className="text-muted-foreground">
-          Còn {formatInt(unit.remaining_target ?? 0)} em chưa giao
+        <span className={remaining < 0 ? "text-destructive" : "text-muted-foreground"}>
+          Đơn vị {describeRemaining(remaining)}
         </span>
       </div>
       <Progress
         value={Math.min(share, 100)}
         aria-label={`Đã giao ${formatPercent(share)} chỉ tiêu của ${unit.unit_name}`}
       />
-      {unit.held_beyond_unit > 0 && (
+      {unit.held_beyond_unit > 0 && remaining >= 0 && (
         <p className="text-xs text-muted-foreground">
           Cán bộ đang giữ nhiều hơn phần đơn vị đặt cho các tháng còn lại{" "}
           {formatInt(unit.held_beyond_unit)} em. Tổng cả năm không vượt nên vẫn giao
@@ -295,7 +300,7 @@ function OfficerTable({
                       )}
                     {canAllocate &&
                       officerPlanId !== null &&
-                      officer.held_target > 0 && (
+                      officer.is_holding && (
                         <Button
                           size="sm"
                           variant="outline"

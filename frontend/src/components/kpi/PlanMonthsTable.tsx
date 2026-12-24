@@ -23,7 +23,7 @@ interface Props {
   plan: KpiPlan;
   /** Tháng sớm nhất còn sửa được; `null` = năm đã đóng. */
   openMonth: number | null;
-  /** Ngày công chỉ quản trị sửa. */
+  /** Ngày công chỉ quản trị đặt và bỏ. */
   canEditWorkingDays: boolean;
 }
 
@@ -41,6 +41,11 @@ export function PlanMonthsTable({ plan, openMonth, canEditWorkingDays }: Props) 
   const months = [...plan.months].sort((a, b) => a.month - b.month);
   const canEdit = (m: KpiPlanMonth) =>
     openMonth !== null && m.month >= openMonth && m.weight > 0;
+  const canClear = (m: KpiPlanMonth) =>
+    canEdit(m) &&
+    Object.keys(m.overridden_fields).some(
+      (name) => canEditWorkingDays || name !== "working_days",
+    );
   const editable = months.filter(canEdit);
   const chosen = editable.filter((m) => selected.includes(m.id));
 
@@ -161,7 +166,7 @@ export function PlanMonthsTable({ plan, openMonth, canEditWorkingDays }: Props) 
                   {orDash(m.actual_sla_compliance_rate, formatPercent)}
                 </TableCell>
                 <TableCell className="text-right">
-                  {canEdit(m) && Object.keys(m.overridden_fields).length > 0 && (
+                  {canClear(m) && (
                     <Button
                       size="sm"
                       variant="ghost"

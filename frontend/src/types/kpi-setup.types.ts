@@ -22,6 +22,8 @@ export interface OfficerCoverage {
   annual_target: number | null;
   /** Phần còn giữ từ tháng đang mở trở đi. */
   held_target: number;
+  /** Còn tháng đang giao để trả về, kể cả khi các tháng ấy là 0 em. */
+  is_holding: boolean;
   achieved_ytd: number;
   progress_pct: number;
 }

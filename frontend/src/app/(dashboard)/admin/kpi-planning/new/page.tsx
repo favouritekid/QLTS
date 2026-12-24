@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useId, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Save } from "lucide-react";
 
@@ -29,13 +29,18 @@ export default function KpiPlanningCreatePage() {
   const yearId = useId();
   const [unitId, setUnitId] = useState<number | null>(null);
   const [fiscalYear, setFiscalYear] = useState(currentYear);
-  const draft = useUnitPlanDraft({ unitId, fiscalYear });
   const create = useCreatePlan();
+  // Lưu xong còn chờ mở trang kế hoạch: vẫn khoá nút, không để bấm lập lần nữa. Không dùng
+  // `isSuccess`: Next.js giữ nguyên trạng thái trang đã rời, quay lại là nút khoá mãi.
+  const [opening, startOpening] = useTransition();
+  const saving = create.isPending || opening;
+  const draft = useUnitPlanDraft({ unitId, fiscalYear, saving });
 
   const save = () => {
     if (!draft.newPlan) return;
     create.mutate(draft.newPlan, {
-      onSuccess: (plan) => router.push(`/admin/kpi-planning/${plan.id}`),
+      onSuccess: (plan) =>
+        startOpening(() => router.push(`/admin/kpi-planning/${plan.id}`)),
     });
   };
 
@@ -81,12 +86,9 @@ export default function KpiPlanningCreatePage() {
           </div>
           <UnitPlanFields draft={draft} />
           <div className="flex justify-end">
-            <Button
-              onClick={save}
-              disabled={draft.newPlan === null || create.isPending}
-            >
+            <Button onClick={save} disabled={draft.newPlan === null || saving}>
               <Save aria-hidden="true" className="h-4 w-4" />
-              {create.isPending ? "Đang lưu…" : "Lập kế hoạch"}
+              {saving ? "Đang lưu…" : "Lập kế hoạch"}
             </Button>
           </div>
         </CardContent>

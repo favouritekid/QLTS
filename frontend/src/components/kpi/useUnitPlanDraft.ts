@@ -29,6 +29,8 @@ interface Input {
   fiscalYear: number;
   /** Có thì đang sửa, không thì đang lập mới. */
   plan?: KpiPlan;
+  /** Đang lưu hoặc vừa lưu xong: kế hoạch máy chủ vừa báo có là chính bản nháp này. */
+  saving?: boolean;
 }
 
 /** Hai số lẻ phần trăm là đủ bốn số lẻ máy chủ lưu, nên đọc ra ghi lại không lệch. */
@@ -52,7 +54,12 @@ export function balancePercents(percents: readonly string[]): string[] {
  *
  * Sửa thì chỉ gửi ô người dùng đã chạm vào. Số xem trước do máy chủ tính.
  */
-export function useUnitPlanDraft({ unitId, fiscalYear, plan }: Input) {
+export function useUnitPlanDraft({
+  unitId,
+  fiscalYear,
+  plan,
+  saving = false,
+}: Input) {
   const { catalogMap } = useKpiCatalog();
   const defaultOf = (code: string) => catalogMap.get(code)?.default_value ?? "";
 
@@ -96,7 +103,7 @@ export function useUnitPlanDraft({ unitId, fiscalYear, plan }: Input) {
   const upToDate =
     request !== null && settledKey === requestKey && !query.isPlaceholderData;
   const alreadyPlanned =
-    !plan && upToDate && query.data?.current_annual_target != null;
+    !plan && !saving && upToDate && query.data?.current_annual_target != null;
 
   const valid =
     unitId !== null &&

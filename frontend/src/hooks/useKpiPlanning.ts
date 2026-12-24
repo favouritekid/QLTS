@@ -227,7 +227,9 @@ export function useReleaseOfficer(officerPlanId: number) {
         )
       ).data,
     success: (result) =>
-      `Đã trả ${result.returned} em về đơn vị từ tháng ${result.from_month}`,
+      result.returned > 0
+        ? `Đã trả ${result.returned} em về đơn vị từ tháng ${result.from_month}`
+        : `Đã ngừng giao từ tháng ${result.from_month}, chỉ tiêu năm giữ nguyên ${result.kept} em`,
     failure: "Không trả về được",
   });
 }
@@ -247,7 +249,7 @@ export function useOverrideMonths() {
   });
 }
 
-/** Bỏ mọi số đặt tay của một tháng, kể cả ngày công. */
+/** Bỏ mọi số đặt tay của một tháng; ngày công thì chỉ quản trị bỏ được. */
 export function useResetMonthOverride() {
   return useKpiMutation<KpiPlanMonth, number>({
     mutationFn: async (monthId) =>

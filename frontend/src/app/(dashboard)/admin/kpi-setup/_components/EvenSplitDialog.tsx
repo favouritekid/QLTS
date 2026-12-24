@@ -19,6 +19,7 @@ import { useAllocateOfficers, useAllocationSuggestion } from "@/hooks/useKpiPlan
 import { formatInt } from "@/lib/format";
 import { parseApiError } from "@/lib/utils/api-errors";
 import type { SuggestedAllocation } from "@/types/kpi-planning.types";
+import { describeRemaining } from "./describe-remaining";
 import { MonthSelect } from "./MonthSelect";
 
 interface Props {
@@ -140,8 +141,8 @@ export function EvenSplitDialog({
       ) : (
         <div aria-busy={updating} className={updating ? "opacity-60" : undefined}>
           <p className="mb-2 text-sm">
-            Đem chia {formatInt(suggestion.data.pool)} em. Cả năm đơn vị còn chưa
-            giao {formatInt(suggestion.data.remaining)} em.
+            Đem chia {formatInt(suggestion.data.pool)} em. Cả năm đơn vị{" "}
+            {describeRemaining(suggestion.data.remaining)}.
           </p>
           <div className="max-h-[320px] overflow-auto rounded-md border">
             <Table>
@@ -204,8 +205,8 @@ export function EvenSplitDialog({
                 : "mt-2 text-sm text-muted-foreground"
             }
           >
-            Thêm tất cả {formatInt(added)} em. Sau khi lưu đơn vị còn{" "}
-            {formatInt(suggestion.data.remaining - added)} em chưa giao.
+            {added < 0 ? "Bớt" : "Thêm"} tất cả {formatInt(Math.abs(added))} em. Sau
+            khi lưu đơn vị {describeRemaining(suggestion.data.remaining - added)}.
           </p>
         </div>
       )}

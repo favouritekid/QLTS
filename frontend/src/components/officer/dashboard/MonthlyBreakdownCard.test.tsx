@@ -151,6 +151,21 @@ describe("MonthlyBreakdownCard", () => {
     expect(footer[2].className).not.toMatch(/success|warning/);
   });
 
+  it("chưa tháng nào có số thực đạt thì dòng tổng để trống, không ghi 0", async () => {
+    const user = userEvent.setup();
+    const plan = makePlan({ achieved_ytd: 5 });
+    plan.months = plan.months.map((m) => ({ ...m, enrollment_actual: null }));
+    render(<MonthlyBreakdownCard plan={plan} />);
+
+    await user.click(screen.getByRole("button", { name: /Kế hoạch theo tháng/i }));
+    const rows = within(screen.getByTestId("monthly-breakdown-table")).getAllByRole("row");
+    const footer = within(rows.at(-1)!).getAllByRole("cell");
+    expect(footer[2]).toHaveTextContent("—");
+    expect(footer[2].className).not.toMatch(/success|warning/);
+    // Số cả năm vẫn có ở đầu bảng, nên phải nói vì sao từng tháng còn trống.
+    expect(screen.getByText(/Thực tế từng tháng cập nhật mỗi đêm/)).toBeInTheDocument();
+  });
+
   it("tháng được giao 0 em khác với tháng chưa giao", async () => {
     const user = userEvent.setup();
     const plan = makePlan();

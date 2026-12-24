@@ -64,9 +64,8 @@ export function KpiConfigDialog({
   const target = parseNumber(text, { min: 0, max });
   const invalid = text !== "" && target === null;
   const officer = officers.find((o) => o.id === officerId);
-  const placed =
-    scope === "global" ||
-    (scope === "unit" ? unitId !== null : officer?.unit_id != null);
+  const scopeUnitId = scope === "officer" ? (officer?.unit_id ?? null) : unitId;
+  const placed = scope === "global" || scopeUnitId !== null;
 
   const save = (reason: string) => {
     if (target === null) return;
@@ -81,7 +80,7 @@ export function KpiConfigDialog({
           kpi_code: code,
           target_value: target,
           period_type: metric.period_type,
-          unit_id: scope === "officer" ? (officer?.unit_id ?? null) : unitId,
+          unit_id: scopeUnitId,
           officer_id: officerId,
         },
         { onSuccess: onClose },
@@ -171,7 +170,7 @@ export function KpiConfigDialog({
             <ConfigConflictWarnings
               metric={metric}
               scope={scope}
-              unitId={unitId}
+              unitId={scopeUnitId}
               officerId={officerId}
             />
           )}

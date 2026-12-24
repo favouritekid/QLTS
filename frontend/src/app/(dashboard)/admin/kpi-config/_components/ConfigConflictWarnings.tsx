@@ -9,6 +9,7 @@ import type { MetricCatalogEntry } from "@/lib/api/meta";
 interface Props {
   metric: MetricCatalogEntry;
   scope: "global" | "unit" | "officer";
+  /** Đơn vị sẽ gửi lên; chọn một cán bộ thì là đơn vị của người ấy. */
   unitId: number | null;
   officerId: number | null;
 }
@@ -26,11 +27,12 @@ export function ConfigConflictWarnings({
       (c) => c.kpi_code === metric.code && c.period_type === metric.period_type,
     ) ?? [];
 
-  const duplicate = sameMetric.some((c) => {
-    if (scope === "officer") return officerId !== null && c.officer_id === officerId;
-    if (scope === "unit" && unitId === null) return false;
-    return c.officer_id === null && c.unit_id === unitId;
-  });
+  // Chưa chọn xong đơn vị hay cán bộ thì chưa có gì để so. Định mức riêng gắn với đơn vị
+  // lúc đặt, nên người đã chuyển đơn vị vẫn thêm được định mức mới.
+  const chosen = scope === "global" || unitId !== null;
+  const duplicate =
+    chosen &&
+    sameMetric.some((c) => c.unit_id === unitId && c.officer_id === officerId);
   const hasOverride =
     scope === "global" &&
     sameMetric.some((c) => c.unit_id !== null || c.officer_id !== null);

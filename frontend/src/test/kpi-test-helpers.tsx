@@ -41,7 +41,8 @@ export interface Call {
   body: unknown;
 }
 
-type Reply = JsonBodyType | ((call: Call) => JsonBodyType | Response);
+type Answer = JsonBodyType | Response;
+type Reply = JsonBodyType | ((call: Call) => Answer | Promise<Answer>);
 
 /** `{"POST /đường/:id": câu trả lời}`. Trả về danh sách lời gọi, dài thêm theo thời gian. */
 export function serve(routes: Record<string, Reply>): Call[] {
@@ -60,7 +61,7 @@ export function serve(routes: Record<string, Reply>): Call[] {
           body: text ? JSON.parse(text) : undefined,
         };
         calls.push(call);
-        const result = typeof reply === "function" ? reply(call) : reply;
+        const result = typeof reply === "function" ? await reply(call) : reply;
         return result instanceof Response ? result : HttpResponse.json(result);
       });
     }),
@@ -110,6 +111,7 @@ export const officerRow = (over: Partial<OfficerCoverage> = {}): OfficerCoverage
   plan_id: 101,
   annual_target: 40,
   held_target: 30,
+  is_holding: true,
   achieved_ytd: 4,
   progress_pct: 10,
   ...over,
@@ -123,6 +125,7 @@ export const idleOfficer = (over: Partial<OfficerCoverage> = {}) =>
     plan_id: null,
     annual_target: null,
     held_target: 0,
+    is_holding: false,
     achieved_ytd: 0,
     progress_pct: 0,
     ...over,

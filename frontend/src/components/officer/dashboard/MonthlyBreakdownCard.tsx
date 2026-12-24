@@ -75,6 +75,7 @@ export function MonthlyBreakdownCard({ plan, isLoading, expanded: controlledExpa
 
   // Compute footer totals from displayed rows (must match table body)
   const hasTarget = plan.months.some((m) => m.enrollment_target != null);
+  const hasActual = plan.months.some((m) => m.enrollment_actual != null);
   const totalTarget = plan.months.reduce(
     (sum, m) => sum + (m.enrollment_target ?? 0), 0
   );
@@ -246,11 +247,11 @@ export function MonthlyBreakdownCard({ plan, isLoading, expanded: controlledExpa
                   <td className="px-3 py-2 text-right tabular-nums">{fmtNum(hasTarget ? totalTarget : null)}</td>
                   <td className={cn(
                     "px-3 py-2 text-right tabular-nums",
-                    hasTarget && (totalActual >= totalTarget
+                    hasTarget && hasActual && (totalActual >= totalTarget
                       ? "text-success-600 dark:text-success-500"
                       : "text-warning-600 dark:text-warning-500"),
                   )}>
-                    {fmtNum(totalActual)}
+                    {fmtNum(hasActual ? totalActual : null)}
                   </td>
                   <td className="px-3 py-2 text-right text-muted-foreground">—</td>
                   <td className="px-3 py-2 text-right tabular-nums">{fmtNum(totalConsultMonthly)}</td>
@@ -260,6 +261,10 @@ export function MonthlyBreakdownCard({ plan, isLoading, expanded: controlledExpa
               </tfoot>
             </table>
           </div>
+          <p className="px-4 py-2 text-xs text-muted-foreground">
+            Thực tế từng tháng cập nhật mỗi đêm, tính từ khi được giao chỉ tiêu. Số cả năm ở
+            đầu bảng đếm ngay.
+          </p>
         </CardContent>
       )}
     </Card>

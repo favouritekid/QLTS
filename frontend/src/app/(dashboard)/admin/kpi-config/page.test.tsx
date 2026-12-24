@@ -35,7 +35,16 @@ vi.mock("@/hooks/useAdminUsers", () => ({
 }));
 vi.mock("@/hooks/useOrganization", () => ({
   useOrganizationUnits: () => ({
-    data: [{ id: 1, name: "Trường", children: [{ id: 2, name: "Đơn vị Một" }] }],
+    data: [
+      {
+        id: 1,
+        name: "Trường",
+        children: [
+          { id: 2, name: "Đơn vị Một" },
+          { id: 3, name: "Đơn vị Cũ" },
+        ],
+      },
+    ],
   }),
 }));
 
@@ -164,6 +173,26 @@ describe("Cấu hình KPI", () => {
     expect(await screen.findByText(/Phạm vi này đã có định mức/)).toBeInTheDocument();
     await pick(user, "Đơn vị", "Trường");
     expect(screen.queryByText(/Phạm vi này đã có định mức/)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["Đơn vị Một", "nhắc trùng", 2],
+    ["Đơn vị Cũ", "không nhắc", 3],
+  ])("An đang ở Đơn vị Một, định mức riêng đặt ở %s: ghi rõ đơn vị, thêm nữa thì %s", async (unitName, outcome, unitId) => {
+    const user = userEvent.setup();
+    const own = { ...WIN_RATE, id: 8, unit_id: unitId, officer_id: 11 };
+    await open({ [LIST]: [WIN_RATE, own] });
+    expect(screen.getByText(`Cán bộ: Cán bộ An (${unitName})`)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Thêm định mức" }));
+    await pick(user, "Chỉ số", WIN_RATE_LABEL);
+    await pick(user, "Phạm vi áp dụng", "Một cán bộ");
+    // Chưa chọn ai thì chưa có gì để so.
+    expect(screen.queryByText(/Phạm vi này đã có định mức/)).not.toBeInTheDocument();
+    await pick(user, "Cán bộ", "Cán bộ An");
+    expect(screen.queryAllByText(/Phạm vi này đã có định mức/)).toHaveLength(
+      outcome === "nhắc trùng" ? 1 : 0,
+    );
   });
 
   it("sửa: phải có lý do, gửi số mới kèm lý do", async () => {

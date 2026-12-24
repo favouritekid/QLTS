@@ -7,6 +7,7 @@ import { NumberField, parseNumber } from "@/components/kpi/NumberField";
 import { useAllocateOfficers } from "@/hooks/useKpiPlanning";
 import { formatInt } from "@/lib/format";
 import type { OfficerCoverage, UnitCoverage } from "@/types/kpi-setup.types";
+import { describeRemaining } from "./describe-remaining";
 import { MonthSelect } from "./MonthSelect";
 
 interface Props {
@@ -32,8 +33,10 @@ export function OfficerTargetDialog({
 
   const target = parseNumber(text, { min: 1, max: 10_000, integer: true });
   const invalid = text !== "" && target === null;
-  const available = (unit.remaining_target ?? 0) + current;
-  const left = available - (target ?? 0);
+  const remaining = unit.remaining_target ?? 0;
+  // Đơn vị đang giao vượt thì vẫn hạ được từng người, chỉ không nâng thêm.
+  const available = current + Math.max(remaining, 0);
+  const tooMany = (target ?? 0) > available;
 
   return (
     <KpiFormDialog
@@ -70,7 +73,7 @@ export function OfficerTargetDialog({
       <NumberField
         label="Chỉ tiêu cả năm (em)"
         value={text}
-        invalid={invalid || left < 0}
+        invalid={invalid || tooMany}
         min={1}
         max={10000}
         step={1}
@@ -79,9 +82,9 @@ export function OfficerTargetDialog({
         hint={
           invalid
             ? "Nhập số nguyên từ 1 tới 10.000."
-            : left < 0
+            : tooMany
               ? `Đơn vị chỉ còn giao được ${formatInt(available)} em cho cán bộ này.`
-              : `Đơn vị còn giao được ${formatInt(available)} em cho cán bộ này. Sau khi lưu còn ${formatInt(left)} em.`
+              : `Đơn vị còn giao được ${formatInt(available)} em cho cán bộ này. Sau khi lưu đơn vị ${describeRemaining(remaining + current - (target ?? 0))}.`
         }
       />
       <MonthSelect

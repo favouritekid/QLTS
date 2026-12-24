@@ -28,22 +28,27 @@ export function ReleaseDialog({
 }: Props) {
   const [fromMonth, setFromMonth] = useState(defaultMonth);
   const release = useReleaseOfficer(officerPlanId);
+  const describeHeld = () => {
+    if (officer.held_target > 0)
+      return `Đang giữ ${formatInt(officer.held_target)} em từ tháng ${openMonth}. Phần trả về giao lại được cho người khác.`;
+    if (officer.is_holding)
+      return "Các tháng còn lại là 0 em nhưng vẫn đang giao cho cán bộ này. Trả về thì đơn vị khác mới giao được cho cán bộ ấy.";
+    return `Cán bộ này không còn giữ chỉ tiêu nào từ tháng ${openMonth}.`;
+  };
 
   return (
     <KpiFormDialog
       title="Trả chỉ tiêu về đơn vị"
       description={`${officer.officer_name} · ${unitName}`}
       confirmLabel="Trả về đơn vị"
+      disabled={!officer.is_holding}
       pending={release.isPending}
       onConfirm={(reason) =>
         release.mutate({ from_month: fromMonth, reason }, { onSuccess: onClose })
       }
       onClose={onClose}
     >
-      <p className="text-sm text-muted-foreground">
-        Đang giữ {formatInt(officer.held_target)} em từ tháng {openMonth}. Phần
-        trả về giao lại được cho người khác.
-      </p>
+      <p className="text-sm text-muted-foreground">{describeHeld()}</p>
       <MonthSelect
         label="Trả về từ tháng"
         openMonth={openMonth}

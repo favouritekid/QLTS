@@ -212,6 +212,22 @@ describe("UnitPlanDialog: sửa", () => {
     ]);
   });
 
+  it("số đang lưu lẻ hơn bước của ô thì vẫn sửa ô khác và lưu được", async () => {
+    const user = userEvent.setup();
+    const calls = serve({ ...defaults, [UPDATE]: unitPlan() });
+    open(unitPlan({ sla_target: 82.55, response_time_target: 2.25 }));
+    await retype(user, TARGET, "130");
+    await giveReason(user);
+    const save = screen.getByRole("button", { name: "Lưu" });
+    await waitFor(() => expect(save).toBeEnabled());
+    await user.click(save);
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(callsTo(calls, UPDATE)[0].body).toEqual({
+      annual_enrollment_target: 130,
+      reason: REASON,
+    });
+  });
+
   it("đổi số mà chưa ghi lý do thì chưa lưu được", async () => {
     const user = userEvent.setup();
     serve(defaults);
