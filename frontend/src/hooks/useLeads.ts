@@ -892,21 +892,16 @@ async function withSaveDeadline<T>(send: (signal: AbortSignal) => Promise<T>): P
   }
 }
 
-/** Lệnh hỏng mà trình duyệt mất mạng từ trước lúc gửi tới tận lúc hỏng ⇒ chưa hề rời máy. */
-const neverLeftBrowser = new WeakSet<object>();
-
-/** Trình duyệt chỉ nói `false` khi chắc chắn không có mạng; `true` thì không bảo đảm gì. */
-function isBrowserOffline(): boolean {
-  return typeof navigator !== "undefined" && navigator.onLine === false;
-}
-
 /**
  * Lỗi mà không biết máy chủ đã ghi hay chưa: không có phản hồi (gồm cả hết hạn chờ), hoặc 5xx (máy chủ có thể ghi xong rồi mới
  * lỗi; lớp proxy có thể trả lời thay). Chắc chắn CHƯA ghi: máy chủ từ chối (4xx, kể cả khi lỗi về tới đây là của lượt làm mới
- * phiên theo sau), ứng dụng tự chặn trước khi gửi, hoặc trình duyệt mất mạng từ trước khi gửi.
+ * phiên theo sau), hoặc ứng dụng tự chặn trước khi gửi.
+ *
+ * Trình duyệt báo mất mạng KHÔNG phải bằng chứng là chưa gửi: có máy báo sai, và mạng có thể về đủ lâu để lệnh đi rồi mất lại
+ * trước khi có trả lời. Nói nhầm "chưa lưu" thì người dùng lưu trùng.
  */
 function isSaveOutcomeUnknown(error: AxiosError<ApiErrorResponse>): boolean {
-  if (isCancel(error) || isRefreshFailure(error) || neverLeftBrowser.has(error)) return false;
+  if (isCancel(error) || isRefreshFailure(error)) return false;
   const status = error.response?.status;
   return status === undefined || status >= 500;
 }
@@ -922,16 +917,14 @@ export function describeAddConsultationError(thrown: unknown): SaveFailure {
   const error = thrown as AxiosError<ApiErrorResponse>;
   const detail = readErrorDetail(error);
   if (!isSaveOutcomeUnknown(error)) {
-    const fallback = neverLeftBrowser.has(error)
-      ? "Trình duyệt đang mất mạng nên lệnh lưu chưa được gửi đi."
-      : "Thêm tư vấn thất bại";
-    return { uncertain: false, reason: detail || fallback };
+    return { uncertain: false, reason: detail || "Thêm tư vấn thất bại" };
   }
   const cause = error.response
     ? "Máy chủ báo lỗi giữa chừng nên có thể đã ghi rồi."
     : thrown instanceof SaveTimeoutError
-      ? "Quá lâu không thấy máy chủ trả lời nên có thể đã ghi rồi."
-      : "Mất kết nối khi đang gửi nên máy chủ có thể đã nhận.";
+      ? // Lệnh đã tới nơi vẫn có thể ghi xong sau lúc này: xem ngay mà chưa thấy thì chưa kết luận được.
+        "Quá lâu không thấy máy chủ trả lời: có thể đã ghi rồi, hoặc lát nữa mới ghi xong. Đợi khoảng một phút."
+      : "Mất kết nối nên không biết máy chủ đã nhận hay chưa.";
   return {
     uncertain: true,
     reason: `${detail ? `${detail}\n` : ""}${cause} Xem dòng thời gian của lead trước khi lưu lại.`,
@@ -974,24 +967,8 @@ export function useAddConsultation(options?: UseAddConsultationOptions) {
     AddConsultationVariables
   >({
     networkMode: options?.failFastOffline ? "always" : undefined,
-    mutationFn: async ({ leadId, data, senderId }) => {
-      const offlineAtSend = isBrowserOffline();
-      try {
-        return await withSaveDeadline((signal) =>
-          leadsApi.addConsultation(leadId, data, { senderId, signal })
-        );
-      } catch (error) {
-        // Ba mươi giây đủ để mạng về rồi mất lại: hết hạn thì không bao giờ còn chắc là chưa gửi.
-        if (error instanceof SaveTimeoutError) throw error;
-        // Vẫn thử gửi khi trình duyệt báo mất mạng (có máy báo sai). Mạng về giữa chừng thì không còn chắc là chưa gửi; máy chủ
-        // đã trả lời thì lệnh đã tới nơi, dù trình duyệt nói gì.
-        const isAnswered = Boolean((error as AxiosError | undefined)?.response);
-        if (offlineAtSend && isBrowserOffline() && !isAnswered && error instanceof Error) {
-          neverLeftBrowser.add(error);
-        }
-        throw error;
-      }
-    },
+    mutationFn: ({ leadId, data, senderId }) =>
+      withSaveDeadline((signal) => leadsApi.addConsultation(leadId, data, { senderId, signal })),
 
     onSuccess: async (result, variables) => {
       const { leadId, leadName } = variables;

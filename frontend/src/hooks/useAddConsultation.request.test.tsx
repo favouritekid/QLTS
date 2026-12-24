@@ -61,12 +61,17 @@ afterEach(() => {
   Reflect.deleteProperty(navigator, "onLine");
 });
 
+/** Hai nhánh của bộ chặn cùng làm mới phiên rồi gửi lại: hết phiên, và mã chống giả mạo hết hạn. */
+const BI_CHAN: [string, number, unknown][] = [
+  ["401 hết phiên", 401, {}],
+  ["403 mã chống giả mạo", 403, { error_code: "CSRF_TOKEN_MISSING" }],
+];
+const loiBiChan = (config: InternalAxiosRequestConfig, status: number, data: unknown) =>
+  new AxiosError(String(status), "ERR_BAD_REQUEST", config, undefined, phanHoi(config, status, data));
+
 describe("useAddConsultation — lệnh thật sự rời trình duyệt", () => {
-  it("hết hạn lúc đang chờ làm mới phiên: thành chưa rõ, làm mới xong cũng không gửi lại", async () => {
-    traLoi = (config) =>
-      Promise.reject(
-        new AxiosError("401", "ERR_BAD_REQUEST", config, undefined, phanHoi(config, 401, {}))
-      );
+  it.each(BI_CHAN)("%s, hết hạn lúc đang chờ làm mới phiên: thành chưa rõ, làm mới xong cũng không gửi lại", async (_ten, status, data) => {
+    traLoi = (config) => Promise.reject(loiBiChan(config, status, data));
     const result = luu(7);
     await troi(100);
     expect([daGui.length, phien.soLanLamMoi]).toEqual([1, 1]);
@@ -81,14 +86,12 @@ describe("useAddConsultation — lệnh thật sự rời trình duyệt", () =>
     expect(daGui).toHaveLength(1);
   });
 
-  it("đối chứng: làm mới phiên xong trong hạn thì gửi lại và lưu được", async () => {
+  it.each(BI_CHAN)("đối chứng %s: làm mới phiên xong trong hạn thì gửi lại và lưu được", async (_ten, status, data) => {
     let lan = 0;
     traLoi = (config) => {
       lan += 1;
       return lan === 1
-        ? Promise.reject(
-            new AxiosError("401", "ERR_BAD_REQUEST", config, undefined, phanHoi(config, 401, {}))
-          )
+        ? Promise.reject(loiBiChan(config, status, data))
         : Promise.resolve(phanHoi(config, 201, DA_LUU));
     };
     const result = luu(7);

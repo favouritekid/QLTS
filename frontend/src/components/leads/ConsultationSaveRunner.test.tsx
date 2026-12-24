@@ -9,7 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { Activity, StrictMode } from "react";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { onlineManager, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { AxiosError, type AxiosResponse } from "axios";
 import { toast } from "sonner";
@@ -776,11 +776,12 @@ describe("kết quả của lệnh lưu", () => {
     expect(mayChu.lenh[1].data.notes).toBe("nội dung quan trọng");
   });
 
+  // Hai lần hỏi trạng thái mạng không thấy được khoảng giữa: mạng có thể về đủ lâu để lệnh đi rồi mất lại.
   it.each([
-    ["mất mạng từ trước khi gửi tới lúc hỏng: chắc chắn chưa lưu", [false, false], false],
-    ["mạng về giữa chừng: chưa rõ", [false, true], true],
-    ["mất mạng sau khi đã gửi: chưa rõ", [true, false], true],
-  ])("%s", async (_ten, [mangLucGui, mangLucHong], chuaRo) => {
+    ["mất mạng ở cả lúc gửi lẫn lúc hỏng", [false, false]],
+    ["mạng về giữa chừng", [false, true]],
+    ["mất mạng sau khi đã gửi", [true, false]],
+  ])("%s: không có câu trả lời thì luôn là chưa rõ", async (_ten, [mangLucGui, mangLucHong]) => {
     const mang = vi.spyOn(navigator, "onLine", "get").mockReturnValue(mangLucGui);
     const man = await guiRoiSangLeadKhac();
     mang.mockReturnValue(mangLucHong);
@@ -788,9 +789,9 @@ describe("kết quả của lệnh lưu", () => {
     await troi(50);
     await man.sang(1);
 
-    expect(o(1)?.failure?.uncertain).toBe(chuaRo);
-    expect(screen.queryAllByText(/Chưa lưu được/).length > 0).toBe(!chuaRo);
-    expect(screen.queryAllByText(/Chưa rõ đã lưu/).length > 0).toBe(chuaRo);
+    expect(o(1)?.failure?.uncertain).toBe(true);
+    expect(screen.queryByText(/Chưa lưu được/)).toBeNull();
+    expect(screen.queryAllByText(/Chưa rõ đã lưu/).length).toBeGreaterThan(0);
   });
 
   it("trình duyệt báo mất mạng suốt mà máy chủ vẫn trả lời 500: lệnh đã tới nơi, nên là chưa rõ", async () => {
@@ -800,7 +801,7 @@ describe("kết quả của lệnh lưu", () => {
 
     expect(o(1)?.failure?.uncertain).toBe(true);
     expect(screen.queryByText(/Chưa lưu được/)).toBeNull();
-    expect(screen.queryByText(/Trình duyệt đang mất mạng/)).toBeNull();
+    expect(screen.queryByText(/Mất kết nối/)).toBeNull();
   });
 
   it("trình duyệt đang báo mất mạng: gửi và báo ngay, không treo lệnh để tự gửi về sau", async () => {
@@ -1100,9 +1101,19 @@ describe("lưới nút kết quả", () => {
     expect(fs.readFileSync(path.join(thuMuc, "globals.css"), "utf8")).toMatch(
       /^@import "\.\/outcome-grid\.css";$/m
     );
-    const luat = fs.readFileSync(path.join(thuMuc, "outcome-grid.css"), "utf8");
-    expect(luat).toMatch(/\.outcome-grid-frame \{\s*container-type: inline-size;/);
-    expect(luat).toMatch(/@container \(min-width: 30rem\)/);
+    const luat = fs
+      .readFileSync(path.join(thuMuc, "outcome-grid.css"), "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    expect(luat).toBe(
+      ".outcome-grid-frame { container-type: inline-size; } " +
+        ".outcome-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.5rem; } " +
+        "@container (min-width: 30rem) { " +
+        ".outcome-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }"
+    );
+    // Một từ dài hơn cả nút vẫn phải xuống dòng.
+    expect(within(nutChon).getByText("Hẹn gọi lại")).toHaveClass("[overflow-wrap:anywhere]");
   });
 });
 
@@ -1267,6 +1278,10 @@ describe("cảnh báo rời trang", () => {
     expect(hoiKhiRoiTrang()).toBe(true);
     markLeavingByForce();
     expect(hoiKhiRoiTrang()).toBe(false);
+
+    // Một màn khác vẫn hỏi và người dùng chọn ở lại: trang còn nguyên, nên cảnh báo phải trở lại.
+    await troi(1);
+    expect(hoiKhiRoiTrang()).toBe(true);
   });
 
   it("bấm nút Gọi (liên kết tel:) thì không hỏi, và chỉ bỏ qua cho đúng cú bấm đó", async () => {
