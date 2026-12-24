@@ -1,9 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useState } from "react";
+import { useState } from "react";
 import { CalendarDays, ChevronDown, ExternalLink, Loader2, Sparkles } from "lucide-react";
-import { useQueryClient } from "@tanstack/react-query";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -20,19 +19,18 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
 import { useSeedHolidays } from "@/hooks/useKpiPlanning";
-import { kpiSetupKeys } from "@/hooks/useKpiSetup";
 import type { HolidayStatusCoverage } from "@/types/kpi-setup.types";
 
 interface Props {
   holiday: HolidayStatusCoverage;
   fiscalYear: number;
-  isAdmin?: boolean;
+  canEdit?: boolean;
 }
 
 export function HolidaySection({
   holiday,
   fiscalYear,
-  isAdmin = false,
+  canEdit = false,
 }: Props) {
   const [open, setOpen] = useState(!holiday.is_complete);
   const [prevComplete, setPrevComplete] = useState(holiday.is_complete);
@@ -41,12 +39,6 @@ export function HolidaySection({
     setOpen(!holiday.is_complete);
   }
   const seedMut = useSeedHolidays();
-  const qc = useQueryClient();
-
-  const handleSeed = useCallback(async () => {
-    await seedMut.mutateAsync(fiscalYear);
-    await qc.invalidateQueries({ queryKey: kpiSetupKeys.all });
-  }, [fiscalYear, qc, seedMut]);
 
   return (
     <Collapsible open={open} onOpenChange={setOpen}>
@@ -69,7 +61,7 @@ export function HolidaySection({
               </div>
             </div>
             <CardDescription>
-              Lịch nghỉ là tiền đề để tính ngày làm việc trong KPI Plan.
+              Dùng để đếm ngày công. Chưa đủ lịch nghỉ thì chưa lập được kế hoạch.
             </CardDescription>
           </CardHeader>
         </CollapsibleTrigger>
@@ -84,10 +76,10 @@ export function HolidaySection({
               </p>
 
               <div className="flex items-center gap-3">
-                {isAdmin && (
+                {canEdit && (
                   <Button
                     size="sm"
-                    onClick={() => void handleSeed()}
+                    onClick={() => seedMut.mutate(fiscalYear)}
                     disabled={seedMut.isPending || holiday.is_complete}
                   >
                     {seedMut.isPending ? (

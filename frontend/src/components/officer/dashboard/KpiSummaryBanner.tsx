@@ -16,8 +16,7 @@ import { CheckCircle2, AlertTriangle, Info } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useDashboardDate } from "@/contexts/DashboardDateContext";
 import { useKpiCatalog } from "@/lib/hooks/use-kpi-catalog";
-import type { KPIStats, AnnualProgressInfo, DashboardScope } from "@/hooks/useDashboardStats";
-import type { OfficerKpiPlanResponse } from "@/lib/api/officer";
+import type { KPIStats, DashboardScope } from "@/hooks/useDashboardStats";
 
 // =============================================================================
 // TYPES
@@ -32,11 +31,6 @@ interface SummaryItem {
 
 interface KpiSummaryBannerProps {
   kpis: KPIStats;
-  annualProgress?: AnnualProgressInfo | null;
-  plan?: OfficerKpiPlanResponse | null;
-  /** Anchor month/year from dashboard date range (defaults to client clock) */
-  anchorMonth?: number;
-  anchorYear?: number;
   scope?: DashboardScope;
   officerId?: number | null;
   unitId?: number | null;
@@ -63,15 +57,13 @@ const TONE_COLOR = {
 // COMPONENT
 // =============================================================================
 
-export function KpiSummaryBanner({ kpis, annualProgress, plan, anchorMonth }: KpiSummaryBannerProps) {
+export function KpiSummaryBanner({ kpis }: KpiSummaryBannerProps) {
   const { dateRange } = useDashboardDate();
   const { canShowTarget } = useKpiCatalog();
 
   const items = useMemo(() => {
     const attention: SummaryItem[] = [];
     const good: SummaryItem[] = [];
-    const now = new Date();
-    const currentMonth = anchorMonth ?? (now.getMonth() + 1);
     // Detect if today falls within the selected date range
     const today = new Date();
     today.setHours(0, 0, 0, 0);
@@ -80,49 +72,18 @@ export function KpiSummaryBanner({ kpis, annualProgress, plan, anchorMonth }: Kp
       today >= new Date(new Date(dateRange.from).setHours(0, 0, 0, 0)) &&
       today <= new Date(new Date(dateRange.to).setHours(23, 59, 59, 999));
 
-    // 1. Annual enrollment progress — only notable statuses
-    if (annualProgress) {
-      const { status, achieved_ytd, annual_target, remaining } = annualProgress;
-      if (status === "completed") {
-        good.push({ tone: "good", text: `Nhập học năm: hoàn thành (${achieved_ytd}/${annual_target})` });
-      } else if (status === "at_risk") {
-        attention.push({ tone: "attention", text: `Nhập học năm: ${achieved_ytd}/${annual_target} — cần tăng tốc (còn ${remaining})` });
-      } else if (status === "overdue") {
-        attention.push({ tone: "attention", text: `Nhập học năm: chưa đạt, còn thiếu ${remaining}` });
-      }
-    }
-
-    // 2. Current month enrollment (from plan)
-    if (plan) {
-      const monthData = plan.months.find((m) => m.month === currentMonth);
-      if (monthData && monthData.enrollment_actual != null) {
-        const met = monthData.enrollment_actual >= monthData.enrollment_target;
-        if (met) {
-          good.push({
-            tone: "good",
-            text: `Nhập học T${currentMonth}: ${monthData.enrollment_actual}/${monthData.enrollment_target} — đạt`,
-          });
-        } else {
-          attention.push({
-            tone: "attention",
-            text: `Nhập học T${currentMonth}: ${monthData.enrollment_actual}/${monthData.enrollment_target}`,
-          });
-        }
-      }
-    }
-
-    // 3. Today's consultations — only when met (notable achievement)
+    // 1. Today's consultations — only when met (notable achievement)
     if (todayInRange && kpis.consultations_target > 0) {
       const met = kpis.consultations_today >= kpis.consultations_target;
       if (met) {
         good.push({
           tone: "good",
-          text: `Tư vấn hôm nay: ${kpis.consultations_today}/${kpis.consultations_target} — đạt mục tiêu`,
+          text: `Tư vấn hôm nay: ${kpis.consultations_today}/${kpis.consultations_target.toLocaleString("vi-VN")} — đạt mục tiêu`,
         });
       }
     }
 
-    // 4. Comparable KPIs below target
+    // 2. Comparable KPIs below target
     const dashboardRange = dateRange?.from && dateRange?.to
       ? { start: dateRange.from, end: dateRange.to }
       : undefined;
@@ -145,7 +106,7 @@ export function KpiSummaryBanner({ kpis, annualProgress, plan, anchorMonth }: Kp
       }
     }
 
-    // 5. Response time above target (lower is better)
+    // 3. Response time above target (lower is better)
     if (canShowTarget("response_time_hours", dashboardRange) && kpis.avg_response_time_target != null) {
       if (kpis.avg_response_time > kpis.avg_response_time_target) {
         attention.push({
@@ -164,7 +125,7 @@ export function KpiSummaryBanner({ kpis, annualProgress, plan, anchorMonth }: Kp
     }
 
     return result;
-  }, [kpis, annualProgress, plan, dateRange, canShowTarget, anchorMonth]);
+  }, [kpis, dateRange, canShowTarget]);
 
   if (items.length === 0) return null;
 

@@ -2,12 +2,12 @@
 
 import { useMemo } from "react";
 import Link from "next/link";
-import { AlertTriangle, Clock, ExternalLink } from "lucide-react";
+import { AlertTriangle, ExternalLink } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import type { CoverageReport, CoverageWarning } from "@/types/kpi-setup.types";
-import { ACTION_HINTS, REASON_CODES } from "@/types/kpi-setup.types";
+import { ACTION_HINTS } from "@/types/kpi-setup.types";
 import type { KpiConfigItem } from "@/types/kpi-setup.types";
 import type { MetricCatalogEntry } from "@/lib/api/meta";
 
@@ -15,44 +15,26 @@ interface AggregatedWarningsProps {
   report: CoverageReport;
   configs: KpiConfigItem[];
   catalogMap: Map<string, MetricCatalogEntry>;
-  isAdmin: boolean;
   onScrollToUnit: (unitId: number) => void;
   onOpenPlanDialog: (unitId: number, unitName: string) => void;
 }
 
 interface WarningItem {
   key: string;
-  icon: "alert" | "clock";
   detail: string;
   action: React.ReactNode;
   section: number;
-}
-
-function WarningIcon({ type }: { type: "alert" | "clock" }) {
-  if (type === "clock") {
-    return (
-      <Clock
-        aria-hidden="true"
-        className="h-4 w-4 text-amber-500 shrink-0 mt-0.5"
-      />
-    );
-  }
-  return (
-    <AlertTriangle
-      aria-hidden="true"
-      className="h-4 w-4 text-amber-500 shrink-0 mt-0.5"
-    />
-  );
 }
 
 export function AggregatedWarnings({
   report,
   configs,
   catalogMap,
-  isAdmin,
   onScrollToUnit,
   onOpenPlanDialog,
 }: AggregatedWarningsProps) {
+  const { can_allocate: canAllocate } = report;
+
   // Ghost config warnings (period mismatch)
   const ghostCount = useMemo(
     () =>
@@ -77,7 +59,7 @@ export function AggregatedWarnings({
     for (const w of report.warnings) {
       const item = buildWarningItem(
         w,
-        isAdmin,
+        canAllocate,
         unitNameById,
         onScrollToUnit,
         onOpenPlanDialog,
@@ -89,8 +71,7 @@ export function AggregatedWarnings({
     if (ghostCount > 0) {
       items.push({
         key: "ghost-configs",
-        icon: "alert",
-        detail: `${ghostCount} cấu hình có chu kỳ không khớp catalog — không có tác dụng.`,
+        detail: `${ghostCount} định mức đặt sai chu kỳ nên không có tác dụng.`,
         action: (
           <Link
             href="/admin/kpi-config"
@@ -108,7 +89,7 @@ export function AggregatedWarnings({
   }, [
     report.warnings,
     ghostCount,
-    isAdmin,
+    canAllocate,
     unitNameById,
     onScrollToUnit,
     onOpenPlanDialog,
@@ -140,7 +121,10 @@ export function AggregatedWarnings({
               key={w.key}
               className="flex items-start gap-3 rounded-md border p-3"
             >
-              <WarningIcon type={w.icon} />
+              <AlertTriangle
+                aria-hidden="true"
+                className="h-4 w-4 text-amber-500 shrink-0 mt-0.5"
+              />
               <div className="flex-1 space-y-1">
                 <p className="text-sm">{w.detail}</p>
                 {w.action}
@@ -158,15 +142,12 @@ export function AggregatedWarnings({
 
 function buildWarningItem(
   w: CoverageWarning,
-  isAdmin: boolean,
+  canAllocate: boolean,
   unitNameById: Map<number, string>,
   onScrollToUnit: (unitId: number) => void,
   onOpenPlanDialog: (unitId: number, unitName: string) => void,
 ): WarningItem | null {
-  const key = `${w.reason_code}-${w.entity_id ?? "null"}-${w.detail}`;
-  const icon: "alert" | "clock" =
-    w.reason_code === REASON_CODES.STALE_SYNC ? "clock" : "alert";
-
+  const key = `${w.reason_code}-${w.entity_id ?? "null"}`;
   let action: React.ReactNode = null;
 
   switch (w.action_hint) {
@@ -176,14 +157,14 @@ function buildWarningItem(
           href="/admin/kpi-planning/holidays"
           className="text-xs text-primary hover:underline inline-flex items-center gap-1"
         >
-          {isAdmin ? "Cấu hình lịch nghỉ" : "Xem lịch nghỉ"}
+          {canAllocate ? "Cấu hình lịch nghỉ" : "Xem lịch nghỉ"}
           <ExternalLink className="h-3 w-3" />
         </Link>
       );
       break;
 
     case ACTION_HINTS.CREATE_PLAN:
-      if (w.entity_id != null && isAdmin) {
+      if (w.entity_id != null && canAllocate) {
         const unitName = unitNameById.get(w.entity_id) ?? `Đơn vị #${w.entity_id}`;
         action = (
           <button
@@ -191,7 +172,7 @@ function buildWarningItem(
             onClick={() => onOpenPlanDialog(w.entity_id!, unitName)}
             className="text-xs text-primary hover:underline"
           >
-            Tạo kế hoạch
+            Lập kế hoạch
           </button>
         );
       } else if (w.entity_id != null) {
@@ -216,23 +197,15 @@ function buildWarningItem(
             onClick={() => onScrollToUnit(w.entity_id!)}
             className="text-xs text-primary hover:underline"
           >
-            {isAdmin ? "Xem & gán chỉ tiêu" : "Xem chỉ tiêu"}
+            {canAllocate ? "Giao chỉ tiêu" : "Xem chỉ tiêu"}
           </button>
         );
       }
-      break;
-
-    case ACTION_HINTS.SYNC_YTD:
-      action = (
-        <span className="text-xs text-muted-foreground">
-          Tự động đồng bộ lúc 1:00 AM
-        </span>
-      );
       break;
 
     default:
       action = null;
   }
 
-  return { key, icon, detail: w.detail, action, section: w.section };
+  return { key, detail: w.detail, action, section: w.section };
 }

@@ -148,10 +148,10 @@ export const officerApi = {
     return response.data;
   },
 
-  getMyKpiPlan: async (fiscalYear: number, officerId?: number): Promise<OfficerKpiPlanResponse | null> => {
+  getMyKpiPlan: async (fiscalYear: number, officerId?: number): Promise<OfficerKpiPlanResponse> => {
     const params = new URLSearchParams({ fiscal_year: String(fiscalYear) });
     if (officerId) params.append("officer_id", String(officerId));
-    const response = await api.get<OfficerKpiPlanResponse | null>(
+    const response = await api.get<OfficerKpiPlanResponse>(
       `/api/officer/my-kpi-plan?${params}`
     );
     return response.data;
@@ -164,9 +164,9 @@ export const officerApi = {
 
 export interface OfficerPlanMonthSummary {
   month: number;
-  enrollment_target: number;
+  enrollment_target: number | null;             // null = tháng chưa giao chỉ tiêu
   enrollment_actual: number | null;
-  working_days: number;
+  working_days: number | null;
   consultations_daily: number | null;           // plan target
   consultations_actual_avg: number | null;      // actual (sync)
   consultations_monthly_total: number | null;   // plan-derived: daily * working_days
@@ -178,9 +178,8 @@ export interface OfficerPlanMonthSummary {
 
 export interface OfficerKpiPlanResponse {
   fiscal_year: number;
-  annual_target: number;
+  annual_target: number | null;                 // null = chưa giao chỉ tiêu
   achieved_ytd: number;
   progress_pct: number;
   months: OfficerPlanMonthSummary[];
-  source: "officer" | "unit";
 }

@@ -8,7 +8,7 @@
  * - Shows enrollment actual/target with progress
  * - consultations_monthly_total labeled as "CT" (chỉ tiêu), not actual
  * - conversion_rate: shows actual when available, falls back to plan target with "Chỉ tiêu" label
- * - conversion_rate_actual shown as "Conv% thực tế"
+ * - Tháng chưa giao: chỉ có số đã nhập học, không thanh tiến độ, không phần trăm
  */
 import { render, screen } from "@testing-library/react";
 import { describe, it, expect, vi } from "vitest";
@@ -36,7 +36,6 @@ function makePlan(monthOverrides: Record<string, any> = {}) {
     annual_target: 80,
     achieved_ytd: 40,
     progress_pct: 50,
-    source: "officer" as const,
     months: [{
       month: currentMonth,
       enrollment_target: 12,
@@ -70,6 +69,19 @@ describe("CurrentMonthSnapshot", () => {
     expect(screen.getByText("5/12")).toBeInTheDocument();
   });
 
+  it("tháng chưa giao: chỉ hiện số đã nhập học và ghi chưa giao", () => {
+    render(
+      <CurrentMonthSnapshot
+        plan={makePlan({ enrollment_target: null, consultations_actual_avg: null })}
+      />,
+    );
+    expect(screen.getByText("Chưa giao chỉ tiêu")).toBeInTheDocument();
+    expect(screen.getByText("5")).toBeInTheDocument();
+    expect(screen.queryByText(/5\//)).not.toBeInTheDocument();
+    expect(screen.queryByText(/% chỉ tiêu/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId("progress")).not.toBeInTheDocument();
+  });
+
   it("labels consultations_monthly_total as chỉ tiêu (CT), not actual", () => {
     render(<CurrentMonthSnapshot plan={makePlan()} />);
     // Header says "CT TV tháng" — plan target, not actual
@@ -80,14 +92,13 @@ describe("CurrentMonthSnapshot", () => {
 
   it("shows plan conversion_rate with 'Chỉ tiêu' label when no actual", () => {
     render(<CurrentMonthSnapshot plan={makePlan({ conversion_rate_actual: null, conversion_rate: 15.0 })} />);
-    // Label says "CT Conv%" (not "Conv% thực tế")
-    expect(screen.getByText("CT Conv%")).toBeInTheDocument();
+    expect(screen.getByText("CT chuyển đổi")).toBeInTheDocument();
+    expect(screen.queryByText("Chuyển đổi thực tế")).not.toBeInTheDocument();
   });
 
   it("shows actual conversion_rate with 'thực tế' label when available", () => {
     render(<CurrentMonthSnapshot plan={makePlan({ conversion_rate_actual: 22.5, conversion_rate: 15.0 })} />);
-    // Label says "Conv% thực tế"
-    expect(screen.getByText("Conv% thực tế")).toBeInTheDocument();
+    expect(screen.getByText("Chuyển đổi thực tế")).toBeInTheDocument();
     // Value shows actual, not plan
     expect(screen.getByText("22,5%")).toBeInTheDocument();
   });

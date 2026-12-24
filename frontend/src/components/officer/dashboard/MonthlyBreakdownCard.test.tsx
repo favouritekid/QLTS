@@ -10,7 +10,7 @@
  * - Expands to show 12 rows
  * - Current month highlighted
  * - Footer totals correct
- * - Source label shows "Cá nhân" vs "Đơn vị"
+ * - Tháng chưa giao: "Chưa giao", không so đạt hay chưa đạt, không cộng vào tổng
  * - Gap 3: consultation actual vs target rendering
  * - Gap 3: achievement coloring (met/near/behind)
  */
@@ -62,7 +62,6 @@ function makePlan(overrides: Partial<OfficerKpiPlanResponse> = {}): OfficerKpiPl
     achieved_ytd: 16,
     progress_pct: 19.0,
     months,
-    source: "officer",
     ...overrides,
   };
 }
@@ -105,14 +104,64 @@ describe("MonthlyBreakdownCard", () => {
     expect(rows).toHaveLength(14);
   });
 
-  it("shows source label 'Cá nhân' for officer plan", () => {
-    render(<MonthlyBreakdownCard plan={makePlan({ source: "officer" })} />);
-    expect(screen.getByText(/Cá nhân/)).toBeInTheDocument();
+  // ---------------------------------------------------------------------------
+  // Chưa giao chỉ tiêu
+  // ---------------------------------------------------------------------------
+
+  it("chưa giao cả năm: tiêu đề nói chưa giao và vẫn có số đã nhập học", () => {
+    render(
+      <MonthlyBreakdownCard plan={makePlan({ annual_target: null, achieved_ytd: 3, progress_pct: 0 })} />
+    );
+    expect(screen.getByText("Đã nhập học 3, chưa giao chỉ tiêu")).toBeInTheDocument();
+    expect(screen.queryByText(/null/)).not.toBeInTheDocument();
   });
 
-  it("shows source label 'Đơn vị' for unit plan fallback", () => {
-    render(<MonthlyBreakdownCard plan={makePlan({ source: "unit" })} />);
-    expect(screen.getByText(/Đơn vị/)).toBeInTheDocument();
+  it("tháng chưa giao ghi 'Chưa giao', không tô đạt hay chưa đạt, không vào tổng", async () => {
+    const user = userEvent.setup();
+    // Chỉ giao từ tháng 3: tháng 1, 2 đã có 8 em nhập học mỗi tháng nhưng không có gì để so.
+    const plan = makePlan();
+    plan.months = plan.months.map((m) => (m.month < 3 ? { ...m, enrollment_target: null } : m));
+    render(<MonthlyBreakdownCard plan={plan} />);
+
+    await user.click(screen.getByRole("button", { name: /Kế hoạch theo tháng/i }));
+    const rows = within(screen.getByTestId("monthly-breakdown-table")).getAllByRole("row");
+    const january = within(rows[1]).getAllByRole("cell");
+    expect(january[1]).toHaveTextContent("Chưa giao");
+    expect(january[2]).toHaveTextContent("8");
+    expect(january[2].className).not.toMatch(/success|warning/);
+
+    const march = within(rows[3]).getAllByRole("cell");
+    expect(march[1]).toHaveTextContent("7");
+
+    const footer = within(rows.at(-1)!).getAllByRole("cell");
+    expect(footer[1]).toHaveTextContent("70");
+    expect(footer[2]).toHaveTextContent("16");
+  });
+
+  it("không tháng nào được giao thì dòng tổng để trống, không ghi 0", async () => {
+    const user = userEvent.setup();
+    const plan = makePlan({ annual_target: null });
+    plan.months = plan.months.map((m) => ({ ...m, enrollment_target: null }));
+    render(<MonthlyBreakdownCard plan={plan} />);
+
+    await user.click(screen.getByRole("button", { name: /Kế hoạch theo tháng/i }));
+    const rows = within(screen.getByTestId("monthly-breakdown-table")).getAllByRole("row");
+    const footer = within(rows.at(-1)!).getAllByRole("cell");
+    expect(footer[1]).toHaveTextContent("—");
+    expect(footer[2].className).not.toMatch(/success|warning/);
+  });
+
+  it("tháng được giao 0 em khác với tháng chưa giao", async () => {
+    const user = userEvent.setup();
+    const plan = makePlan();
+    plan.months = plan.months.map((m) => (m.month === 1 ? { ...m, enrollment_target: 0 } : m));
+    render(<MonthlyBreakdownCard plan={plan} />);
+
+    await user.click(screen.getByRole("button", { name: /Kế hoạch theo tháng/i }));
+    const rows = within(screen.getByTestId("monthly-breakdown-table")).getAllByRole("row");
+    const january = within(rows[1]).getAllByRole("cell");
+    expect(january[1].textContent).toBe("0");
+    expect(january[2].className).toContain("success");
   });
 
   it("highlights current month row", async () => {
@@ -388,7 +437,7 @@ describe("MonthlyBreakdownCard", () => {
     render(<MonthlyBreakdownCard plan={makePlan()} />);
     await user.click(screen.getByRole("button", { name: /Kế hoạch theo tháng/i }));
     const legend = screen.getByTestId("monthly-legend");
-    expect(legend.textContent).toContain("Conv%/Win%");
+    expect(legend.textContent).toContain("Chuyển đổi, chốt:");
     expect(legend.textContent).toContain("thực tế");
     expect(legend.textContent).toContain("chỉ tiêu");
   });

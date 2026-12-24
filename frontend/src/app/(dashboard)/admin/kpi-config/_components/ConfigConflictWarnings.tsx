@@ -1,88 +1,39 @@
 // src/app/(dashboard)/admin/kpi-config/_components/ConfigConflictWarnings.tsx
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle, Info } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { api } from "@/lib/api/client";
+import { useKpiConfigs } from "@/hooks/useKpiSetup";
 import type { MetricCatalogEntry } from "@/lib/api/meta";
 
-interface KpiConfig {
-  kpi_code: string;
-  period_type: string;
-  unit_id: number | null;
-  officer_id: number | null;
-  is_active: boolean;
+interface Props {
+  metric: MetricCatalogEntry;
+  scope: "global" | "unit" | "officer";
+  unitId: number | null;
+  officerId: number | null;
 }
 
-interface FormData {
-  kpi_code: string;
-  period_type: string;
-  scope: string;
-  unit_id: number | null;
-  officer_id: number | null;
-}
-
-interface ConfigConflictWarningsProps {
-  formData: FormData;
-  isEditing: boolean;
-  catalogMap: Map<string, MetricCatalogEntry>;
-}
-
-function matchesScope(config: KpiConfig, form: FormData): boolean {
-  if (form.scope === "global") {
-    return config.unit_id === null && config.officer_id === null;
-  }
-  if (form.scope === "unit") {
-    return config.unit_id === form.unit_id && config.officer_id === null;
-  }
-  if (form.scope === "officer") {
-    return config.officer_id === form.officer_id;
-  }
-  return false;
-}
-
+/** Nhắc trước khi thêm định mức: đã có rồi, hay có nơi đặt riêng nên không ăn theo. */
 export function ConfigConflictWarnings({
-  formData,
-  isEditing,
-  catalogMap,
-}: ConfigConflictWarningsProps) {
-  // Own query — always active configs, isolated from display toggle
-  const { data: activeConfigs } = useQuery<KpiConfig[]>({
-    queryKey: ["kpi-configs", "active-for-conflict"],
-    queryFn: async () => {
-      const { data } = await api.get("/api/admin/kpi-config/configs", {
-        params: { is_active: true },
-      });
-      return data;
-    },
-    staleTime: 30_000,
-    enabled: !isEditing && !!formData.kpi_code,
+  metric,
+  scope,
+  unitId,
+  officerId,
+}: Props) {
+  const { data: activeConfigs } = useKpiConfigs({ is_active: true });
+  const sameMetric =
+    activeConfigs?.filter(
+      (c) => c.kpi_code === metric.code && c.period_type === metric.period_type,
+    ) ?? [];
+
+  const duplicate = sameMetric.some((c) => {
+    if (scope === "officer") return officerId !== null && c.officer_id === officerId;
+    if (scope === "unit" && unitId === null) return false;
+    return c.officer_id === null && c.unit_id === unitId;
   });
-
-  if (isEditing || !formData.kpi_code) return null;
-
-  const entry = catalogMap.get(formData.kpi_code);
-
-  // Warning 1: Duplicate config
-  const duplicate = activeConfigs?.find(
-    (c) =>
-      c.kpi_code === formData.kpi_code &&
-      c.period_type === formData.period_type &&
-      matchesScope(c, formData)
-  );
-
-  // Warning 2: Override (global config when unit/officer configs exist)
   const hasOverride =
-    formData.scope === "global" &&
-    activeConfigs?.some(
-      (c) =>
-        c.kpi_code === formData.kpi_code &&
-        (c.unit_id !== null || c.officer_id !== null)
-    );
-
-  // Warning 3: Non-comparable metric
-  const isNonComparable = entry && !entry.comparison.comparable;
+    scope === "global" &&
+    sameMetric.some((c) => c.unit_id !== null || c.officer_id !== null);
 
   return (
     <div className="space-y-2">
@@ -90,8 +41,8 @@ export function ConfigConflictWarnings({
         <Alert variant="destructive">
           <AlertTriangle className="h-4 w-4" />
           <AlertDescription>
-            Đã tồn tại cấu hình active cho KPI này với cùng phạm vi. Hệ thống
-            sẽ từ chối tạo trùng.
+            Phạm vi này đã có định mức cho chỉ số ấy. Hãy sửa định mức đang có, thêm
+            nữa thì máy sẽ từ chối.
           </AlertDescription>
         </Alert>
       )}
@@ -100,25 +51,21 @@ export function ConfigConflictWarnings({
         <Alert>
           <Info className="h-4 w-4" />
           <AlertDescription>
-            Đơn vị/Cán bộ có cấu hình riêng sẽ ưu tiên dùng cấu hình đó thay
-            vì Toàn cục.
+            Đơn vị hoặc cán bộ đã đặt riêng thì vẫn dùng số riêng, không theo số toàn
+            trường.
           </AlertDescription>
         </Alert>
       )}
 
-      {isNonComparable && (
+      {!metric.comparison.comparable && (
         <Alert>
           <Info className="h-4 w-4" />
           <AlertDescription>
-            Chỉ tiêu này chỉ hiển thị giá trị thực tế trên Dashboard, không
-            hiển thị mục tiêu bên cạnh (do khác biệt phương pháp tính).
+            Trang của cán bộ chỉ hiện số thực tế của chỉ số này, không hiện định mức
+            bên cạnh, vì hai số tính theo cách khác nhau.
           </AlertDescription>
         </Alert>
       )}
-
-      <p className="text-xs text-muted-foreground">
-        Thứ tự ưu tiên: Cán bộ &gt; Đơn vị &gt; Toàn cục &gt; Mặc định
-      </p>
     </div>
   );
 }

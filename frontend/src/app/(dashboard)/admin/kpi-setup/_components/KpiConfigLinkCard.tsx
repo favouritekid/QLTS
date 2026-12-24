@@ -9,9 +9,9 @@ export function KpiConfigLinkCard() {
         <div className="flex items-center gap-2">
           <Settings2 aria-hidden="true" className="h-5 w-5 text-muted-foreground" />
           <div>
-            <p className="text-sm font-medium">Cấu hình KPI nâng cao</p>
+            <p className="text-sm font-medium">Cấu hình KPI</p>
             <p className="text-xs text-muted-foreground">
-              Quản lý KPI codes, scope, thresholds
+              Định mức tư vấn, tỷ lệ chốt, đúng hạn cho cán bộ, đơn vị, toàn trường
             </p>
           </div>
         </div>

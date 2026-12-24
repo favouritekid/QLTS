@@ -116,6 +116,30 @@ describe("KPICardsGrid", () => {
     setDashboardDate();
   });
 
+  describe("tư vấn hôm nay", () => {
+    beforeEach(() => {
+      // Khoảng ngày phải chứa hôm nay thì thẻ mới so với mục tiêu ngày.
+      const today = new Date();
+      setDashboardDate({ from: today, to: today });
+      setupCanShowTarget({});
+    });
+
+    it("có mục tiêu: số hôm nay trên mục tiêu, mục tiêu lẻ viết theo cách tiếng Việt", () => {
+      render(<KPICardsGrid kpis={makeKpis({ consultations_today: 30, consultations_target: 37.5 })} />);
+      expect(screen.getByText("30/37,5")).toBeInTheDocument();
+      expect(screen.getByText("Mục tiêu hàng ngày")).toBeInTheDocument();
+    });
+
+    it.each([0, null])("chưa đặt mục tiêu (%s): chỉ số hôm nay, không hiện 5/0 hay 5/null", (target) => {
+      const { container } = render(
+        <KPICardsGrid kpis={makeKpis({ consultations_today: 5, consultations_target: target })} />,
+      );
+      expect(screen.getByText("Chưa đặt mục tiêu")).toBeInTheDocument();
+      expect(container).not.toHaveTextContent("5/");
+      expect(container).not.toHaveTextContent("null");
+    });
+  });
+
   describe("target rendering", () => {
     it("shows win_rate target when canShowTarget('win_rate') returns true", () => {
       setupCanShowTarget({ win_rate: true, sla_compliance_rate: true });

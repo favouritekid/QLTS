@@ -4,8 +4,8 @@
  * Tests for KpiSummaryBanner — actionable KPI summary near dashboard top.
  *
  * Validates:
- * - Annual progress status mapping (completed, at_risk, overdue shown; in_progress skipped)
- * - Monthly enrollment from plan (current month only)
+ * - Không nhắc tiến độ nhập học năm hay tháng: hai thẻ bên dưới đã hiện, và "cần tăng tốc"
+ *   chưa có cách tính được duyệt
  * - Today's consultation — only shown when met (not-met is already on KPI card)
  * - Comparable KPIs below target (win_rate, sla_compliance_rate)
  * - Non-comparable metrics never mentioned
@@ -53,8 +53,7 @@ vi.mock("@/lib/hooks/use-kpi-catalog", () => ({
 }));
 
 import { KpiSummaryBanner } from "./KpiSummaryBanner";
-import type { KPIStats, AnnualProgressInfo } from "@/hooks/useDashboardStats";
-import type { OfficerKpiPlanResponse } from "@/lib/api/officer";
+import type { KPIStats } from "@/hooks/useDashboardStats";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -79,44 +78,6 @@ function makeKpis(overrides: Record<string, any> = {}): KPIStats {
     consultation_effectiveness_target: null,
     ...overrides,
   };
-}
-
-function makeAnnual(overrides: Record<string, any> = {}): AnnualProgressInfo {
-  return {
-    kpi_code: "enrollments_annual",
-    fiscal_year: 2026,
-    annual_target: 80,
-    achieved_ytd: 45,
-    remaining: 35,
-    progress_pct: 56.3,
-    months_left: 10,
-    monthly_target: 3.5,
-    status: "in_progress",
-    on_track: true,
-    ...overrides,
-  };
-}
-
-function makePlan(currentMonthActual: number | null = 5): OfficerKpiPlanResponse {
-  const currentMonth = new Date().getMonth() + 1;
-  return {
-    fiscal_year: 2026,
-    annual_target: 80,
-    achieved_ytd: 45,
-    progress_pct: 56.3,
-    source: "officer",
-    months: Array.from({ length: 12 }, (_, i) => ({
-      month: i + 1,
-      enrollment_target: 7,
-      enrollment_actual: i + 1 === currentMonth ? currentMonthActual : null,
-      working_days: 22,
-      consultations_daily: 10,
-      consultations_actual_avg: null,
-      consultations_monthly_total: null,
-      conversion_rate: null,
-      win_rate: null,
-    })),
-  } as OfficerKpiPlanResponse;
 }
 
 /** Set up date mocks so today IS within the dashboard range */
@@ -165,72 +126,21 @@ describe("KpiSummaryBanner", () => {
     expect(container.firstChild).toBeNull();
   });
 
-  // === Annual progress ===
+  // === Nhập học ===
 
-  it("skips annual progress in_progress (already visible on card)", () => {
-    // in_progress is on-track → not notable, should not appear
-    const { container } = render(
-      <KpiSummaryBanner
-        kpis={makeKpis({ consultations_target: 0 })}
-        annualProgress={makeAnnual()}
-      />
-    );
-    expect(container.firstChild).toBeNull();
-  });
-
-  it("shows annual progress completed as good", () => {
+  it("không nhắc nhập học, dù dữ liệu chỉ số có chỉ tiêu nhập học tháng", () => {
     render(
       <KpiSummaryBanner
-        kpis={makeKpis({ consultations_target: 0 })}
-        annualProgress={makeAnnual({ status: "completed", achieved_ytd: 80, remaining: 0 })}
+        kpis={makeKpis({
+          consultations_today: 10,
+          enrollments_monthly: 1,
+          enrollments_monthly_target: 7,
+        })}
       />
     );
-    expect(screen.getByText(/Nhập học năm: hoàn thành/)).toBeTruthy();
-  });
-
-  it("shows annual progress at_risk as attention", () => {
-    render(
-      <KpiSummaryBanner
-        kpis={makeKpis()}
-        annualProgress={makeAnnual({ status: "at_risk", on_track: false })}
-      />
-    );
-    expect(screen.getByText(/cần tăng tốc/)).toBeTruthy();
-  });
-
-  it("shows annual progress overdue as attention", () => {
-    render(
-      <KpiSummaryBanner
-        kpis={makeKpis()}
-        annualProgress={makeAnnual({ status: "overdue", remaining: 10 })}
-      />
-    );
-    expect(screen.getByText(/chưa đạt, còn thiếu 10/)).toBeTruthy();
-  });
-
-  // === Monthly enrollment from plan ===
-
-  it("shows current month enrollment as attention when behind", () => {
-    const currentMonth = new Date().getMonth() + 1;
-    render(
-      <KpiSummaryBanner kpis={makeKpis({ consultations_target: 0 })} plan={makePlan(5)} />
-    );
-    expect(screen.getByText(new RegExp(`Nhập học T${currentMonth}: 5/7`))).toBeTruthy();
-  });
-
-  it("shows met status when enrollment actual >= target", () => {
-    render(
-      <KpiSummaryBanner kpis={makeKpis({ consultations_target: 0 })} plan={makePlan(7)} />
-    );
-    expect(screen.getByText(/— đạt/)).toBeTruthy();
-  });
-
-  it("does not show monthly enrollment when actual is null", () => {
-    render(
-      <KpiSummaryBanner kpis={makeKpis()} plan={makePlan(null)} />
-    );
-    const currentMonth = new Date().getMonth() + 1;
-    expect(screen.queryByText(new RegExp(`Nhập học T${currentMonth}`))).toBeNull();
+    // Mốc dương: băng có vẽ, nên "không thấy nhập học" không phải vì băng trống.
+    expect(screen.getByText(/đạt mục tiêu/)).toBeTruthy();
+    expect(screen.queryByText(/nhập học/i)).toBeNull();
   });
 
   // === Today's consultations ===
@@ -246,6 +156,17 @@ describe("KpiSummaryBanner", () => {
   it("does not show today consultations when today is out of range", () => {
     setTodayOutOfRange();
     render(<KpiSummaryBanner kpis={makeKpis({ consultations_today: 10 })} />);
+    expect(screen.queryByText(/Tư vấn hôm nay/)).toBeNull();
+  });
+
+  it("mục tiêu tư vấn của đội là số lẻ: viết theo cách tiếng Việt", () => {
+    render(<KpiSummaryBanner kpis={makeKpis({ consultations_today: 40, consultations_target: 37.5 })} />);
+    expect(screen.getByText(/Tư vấn hôm nay: 40\/37,5/)).toBeTruthy();
+  });
+
+  it("chưa đặt mục tiêu tư vấn thì không khen đạt", () => {
+    render(<KpiSummaryBanner kpis={makeKpis({ consultations_today: 10, consultations_target: 0, win_rate: 20 })} />);
+    expect(screen.getByText(/dưới mục tiêu/)).toBeTruthy();
     expect(screen.queryByText(/Tư vấn hôm nay/)).toBeNull();
   });
 
@@ -297,24 +218,7 @@ describe("KpiSummaryBanner", () => {
   // === Prioritization & cap ===
 
   it("prioritizes attention items over good items", () => {
-    // Setup: annual at_risk (attention), enrollment met (good), consultations met (good), win_rate below (attention)
-    render(
-      <KpiSummaryBanner
-        kpis={makeKpis({ consultations_today: 10, win_rate: 20, win_rate_target: 33 })}
-        annualProgress={makeAnnual({ status: "at_risk", on_track: false })}
-        plan={makePlan(7)}
-      />
-    );
-    const items = screen.getByTestId("kpi-summary-banner").querySelectorAll("li");
-    // Attention items should come first
-    expect(items[0].textContent).toMatch(/cần tăng tốc/);
-    expect(items[1].textContent).toMatch(/Tỷ lệ chốt đơn.*dưới mục tiêu/);
-  });
-
-  it("caps at 4 items max even when more are available", () => {
-    // Setup: annual overdue (attention), enrollment behind (attention),
-    // win_rate below (attention), SLA below (attention),
-    // consultations met (good) → 4 attention + 1 good = should cap at 4
+    // Tư vấn đạt là dòng được thêm vào TRƯỚC trong mã, nên thứ tự ở đây do phép xếp mà có.
     render(
       <KpiSummaryBanner
         kpis={makeKpis({
@@ -324,27 +228,32 @@ describe("KpiSummaryBanner", () => {
           sla_compliance_rate: 70,
           sla_compliance_rate_target: 80,
         })}
-        annualProgress={makeAnnual({ status: "overdue", remaining: 10 })}
-        plan={makePlan(3)}
       />
     );
     const items = screen.getByTestId("kpi-summary-banner").querySelectorAll("li");
-    expect(items.length).toBeLessThanOrEqual(4);
+    expect(items).toHaveLength(3);
+    expect(items[0].textContent).toMatch(/Tỷ lệ chốt đơn.*dưới mục tiêu/);
+    expect(items[1].textContent).toMatch(/SLA tuân thủ.*dưới mục tiêu/);
+    expect(items[2].textContent).toMatch(/đạt mục tiêu/);
   });
 
-  it("fills remaining slots with good items after attention", () => {
-    // 1 attention (win_rate below), 2 good (enrollment met, consultations met)
-    // Should show all 3 (under cap)
+  it("nhiều nhất bốn dòng: ba điều cần chú ý và một điều đạt", () => {
     render(
       <KpiSummaryBanner
-        kpis={makeKpis({ consultations_today: 10, win_rate: 20, win_rate_target: 33 })}
-        plan={makePlan(7)}
+        kpis={makeKpis({
+          consultations_today: 10,
+          win_rate: 20,
+          win_rate_target: 33,
+          sla_compliance_rate: 70,
+          sla_compliance_rate_target: 80,
+          avg_response_time: 9,
+          avg_response_time_target: 4,
+        })}
       />
     );
     const items = screen.getByTestId("kpi-summary-banner").querySelectorAll("li");
-    expect(items.length).toBe(3);
-    // Attention first
-    expect(items[0].textContent).toMatch(/Tỷ lệ chốt đơn.*dưới mục tiêu/);
+    expect(items).toHaveLength(4);
+    expect(items[3].textContent).toMatch(/đạt mục tiêu/);
   });
 
   // === data-testid ===

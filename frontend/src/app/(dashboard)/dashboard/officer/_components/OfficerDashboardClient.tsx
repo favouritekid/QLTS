@@ -227,7 +227,7 @@ function DashboardContent({ initialStats }: { initialStats?: EnhancedOfficerStat
   // so that historical range views show the correct plan
   const { endDate: dashEndDate, dateRange: dashDateRange } = useDashboardDate();
   const fiscalYear = dashEndDate ? parseInt(dashEndDate.slice(0, 4), 10) : new Date().getFullYear();
-  // Anchor month derived from dashboard end date (for KpiSummaryBanner + CurrentMonthSnapshot)
+  // Anchor month derived from dashboard end date (for CurrentMonthSnapshot)
   const anchorMonth = dashEndDate ? parseInt(dashEndDate.slice(5, 7), 10) : undefined;
   const shouldFetchKpiPlan = scope === "personal" || (!!scope && !!selectedOfficerId);
   const kpiPlanQuery = useOfficerKpiPlan({
@@ -247,35 +247,6 @@ function DashboardContent({ initialStats }: { initialStats?: EnhancedOfficerStat
   // Lượt L2 nhóm A (A14): nút "Thêm Lead" chỉ có khi mục "Danh sách lead" đang hiện trong menu của người này.
   const canGo = useNavPathGate();
   const canAddLead = canGo(NEW_LEAD_HREF);
-
-  // === Enrollment pace benchmark (from KPI plan, for PerformanceChart summary) ===
-  // Only meaningful when the dashboard date range includes the current month.
-  // When viewing historical/custom ranges outside current month, hide the benchmark.
-  const enrollmentPace = useMemo(() => {
-    if (!kpiPlanQuery.data) return null;
-    const now = new Date();
-    const currentMonth = now.getMonth() + 1;
-    // Guard: only show when date range includes today
-    if (dashDateRange?.from && dashDateRange?.to) {
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
-      const from = new Date(dashDateRange.from);
-      from.setHours(0, 0, 0, 0);
-      const to = new Date(dashDateRange.to);
-      to.setHours(23, 59, 59, 999);
-      if (today < from || today > to) return null;
-    }
-    const monthData = kpiPlanQuery.data.months.find((m) => m.month === currentMonth);
-    if (!monthData) return null;
-    const target = monthData.enrollment_target;
-    const actual = monthData.enrollment_actual ?? 0;
-    const remaining = target - actual;
-    if (remaining <= 0) return { pace: 0, onTrack: true, label: `${actual}/${target}` };
-    const lastDay = new Date(now.getFullYear(), currentMonth, 0).getDate();
-    const daysLeft = Math.max(lastDay - now.getDate(), 1);
-    const pace = remaining / daysLeft;
-    return { pace, onTrack: actual >= target * (now.getDate() / lastDay), label: `${actual}/${target}` };
-  }, [kpiPlanQuery.data, dashDateRange]);
 
   // === DATA TRANSFORMERS ===
   const performanceTrends = useMemo(() => (stats?.performance_trends ?? []).map((t) => ({
@@ -450,10 +421,6 @@ function DashboardContent({ initialStats }: { initialStats?: EnhancedOfficerStat
       {/* KPI Summary Banner */}
       <KpiSummaryBanner
         kpis={stats.kpis}
-        annualProgress={stats.annual_progress}
-        plan={kpiPlanQuery.data}
-        anchorMonth={anchorMonth}
-        anchorYear={fiscalYear}
         scope={scope}
         officerId={selectedOfficerId}
         unitId={effectiveUnitId}
@@ -506,7 +473,6 @@ function DashboardContent({ initialStats }: { initialStats?: EnhancedOfficerStat
           trends={performanceTrends}
           dailyGoal={stats.kpis.consultations_target}
           teamAverage={effectivePersonalView ? teamStats?.team_avg_consultations : undefined}
-          enrollmentPace={enrollmentPace}
         />
         <div className="space-y-4">
           {(scope === "personal" || stats.annual_progress) && (

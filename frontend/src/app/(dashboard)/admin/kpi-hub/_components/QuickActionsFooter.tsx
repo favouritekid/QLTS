@@ -8,19 +8,19 @@ const LINKS = [
   {
     icon: LineChart,
     label: "Kế hoạch KPI",
-    description: "Tạo và quản lý kế hoạch theo đơn vị",
+    description: "Lập và xem kế hoạch của đơn vị",
     href: "/admin/kpi-planning",
   },
   {
     icon: Settings2,
-    label: "Cấu hình chỉ tiêu",
-    description: "Quản lý targets ngày/tháng/năm, thresholds",
+    label: "Cấu hình KPI",
+    description: "Định mức cho cán bộ, đơn vị, toàn trường",
     href: "/admin/kpi-config",
   },
   {
     icon: CalendarDays,
     label: "Lịch nghỉ",
-    description: "Cấu hình ngày lễ để tính working days",
+    description: "Ngày nghỉ dùng để đếm ngày công",
     href: "/admin/kpi-planning/holidays",
   },
 ];

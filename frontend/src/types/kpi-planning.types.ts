@@ -1,11 +1,12 @@
 // src/types/kpi-planning.types.ts
-// TypeScript types for KPI Planning — mirrors backend Pydantic schemas
+// Khớp từng trường với backend `app/schemas/kpi_planning.py`.
 
 export interface KpiPlanMonth {
   id: number;
   month: number;
   enrollment_target: number;
   working_days: number;
+  /** 0 = tháng không giao cho cán bộ này. */
   weight: number;
   k_factor: number;
   lead_forecast: number | null;
@@ -29,6 +30,7 @@ export interface KpiPlanMonth {
 export interface KpiPlan {
   id: number;
   unit_id: number;
+  /** `null` = kế hoạch đơn vị. */
   officer_id: number | null;
   fiscal_year: number;
   annual_enrollment_target: number;
@@ -49,46 +51,43 @@ export interface KpiPlanListResponse {
   limit: number;
 }
 
+// =============================================================================
+// KẾ HOẠCH ĐƠN VỊ
+// =============================================================================
+
+/** Ô nào bỏ trống thì máy chủ lấy mặc định của danh mục. */
 export interface KpiPlanCreate {
   unit_id: number;
   fiscal_year: number;
   annual_enrollment_target: number;
   sla_target?: number;
   response_time_target?: number;
-  seasonal_weights?: number[] | null;
-  officer_id?: number | null;
+  seasonal_weights?: number[];
 }
 
+/** Chỉ gửi ô người dùng đã sửa. */
 export interface KpiPlanUpdate {
   annual_enrollment_target?: number;
   sla_target?: number;
   response_time_target?: number;
   seasonal_weights?: number[];
-}
-
-export interface KpiPlanCloneRequest {
-  fiscal_year: number;
+  reason: string;
 }
 
 export interface KpiPlanPreviewRequest {
   unit_id: number;
   fiscal_year: number;
   annual_enrollment_target: number;
-  sla_target?: number;
-  response_time_target?: number;
-  seasonal_weights?: number[] | null;
-  start_month?: number | null;
-  auto_mid_year?: boolean;
+  seasonal_weights?: number[];
 }
 
 export interface PreviewMonth {
   month: number;
+  /** Số đang lưu; lập mới thì `null`. */
+  current_target: number | null;
   enrollment_target: number;
   working_days: number;
   weight: number;
-  k_factor: number;
-  lead_forecast: number | null;
-  close_forecast: number | null;
   consultations_daily: number | null;
   conversion_rate: number | null;
   win_rate: number | null;
@@ -97,24 +96,91 @@ export interface PreviewMonth {
 
 export interface KpiPlanPreviewResponse {
   annual_enrollment_target: number;
-  sla_target: number;
-  response_time_target: number;
+  current_annual_target: number | null;
+  /** Số em đã giao cho cán bộ trong năm. */
+  allocated: number;
+  /** Các tháng trước tháng này không đổi. */
+  from_month: number;
   months: PreviewMonth[];
-  holiday_warning?: string | null;
+  holiday_warning: string | null;
 }
 
-export interface MonthOverrideRequest {
-  overrides: Record<string, number>;
+export interface KpiPlanHistoryEntry {
+  id: number;
+  plan_id: number;
+  /** `null` = đổi trên kế hoạch đơn vị. */
+  officer_id: number | null;
+  officer_name: string | null;
+  action: string;
+  changes: Record<string, { old?: unknown; new?: unknown }>;
+  reason: string | null;
+  actor_name: string | null;
+  created_at: string;
+}
+
+// =============================================================================
+// CHỈ TIÊU CỦA CÁN BỘ
+// =============================================================================
+
+export interface OfficerAllocation {
+  officer_id: number;
+  annual_target: number;
+  /** Số đang hiện lúc người dùng sửa, chưa giao thì 0. Đã cũ thì máy chủ từ chối. */
+  current_target: number;
+}
+
+export interface AllocateRequest {
+  from_month?: number;
+  items: OfficerAllocation[];
   reason: string;
 }
 
-export interface MonthResetRequest {
-  fields: string[] | null;
+export interface AllocationSummary {
+  unit_target: number | null;
+  allocated: number;
+  remaining: number | null;
 }
+
+export interface AllocateResponse extends AllocationSummary {
+  changed: number;
+}
+
+export interface ReleaseRequest {
+  from_month?: number;
+  reason: string;
+}
+
+export interface ReleaseResponse extends AllocationSummary {
+  from_month: number;
+  returned: number;
+  kept: number;
+}
+
+export interface SuggestedAllocation {
+  officer_id: number;
+  officer_name: string;
+  chosen: boolean;
+  current_target: number;
+  add: number;
+  annual_target: number;
+}
+
+export interface AllocationSuggestion {
+  from_month: number;
+  /** Số em đem chia đều. */
+  pool: number;
+  /** Số em đơn vị chưa giao trong cả năm. */
+  remaining: number;
+  items: SuggestedAllocation[];
+}
+
+// =============================================================================
+// GHI ĐÈ THÁNG
+// =============================================================================
 
 export interface BatchOverrideRequest {
   month_ids: number[];
-  overrides: Record<string, number>;
+  overrides: Partial<Record<OverridableField, number>>;
   reason: string;
 }
 
@@ -122,6 +188,10 @@ export interface WorkingDaysOverrideRequest {
   working_days: number;
   reason: string;
 }
+
+// =============================================================================
+// LỊCH NGHỈ
+// =============================================================================
 
 export interface HolidayStatus {
   year: number;
@@ -159,51 +229,27 @@ export interface HolidayListResponse {
 }
 
 // =============================================================================
-// OFFICER QUOTA ASSIGNMENT (V2)
+// HẰNG SỐ HIỂN THỊ
 // =============================================================================
 
-export interface AssignOfficerQuotaRequest {
-  unit_id: number;
-  officer_id: number;
-  fiscal_year: number;
-  quota: number;
-}
+export const MONTHS: readonly number[] = Array.from({ length: 12 }, (_, i) => i + 1);
 
-export interface QuotaSummary {
-  unit_plan_target: number;
-  officer_quota: number;
-  other_officers_total: number;
-  remaining_unassigned: number;
-}
-
-export interface AssignOfficerQuotaResponse {
-  plan_id: number;
-  target_id: number;
-  quota_summary: QuotaSummary;
-}
-
-// Month labels in Vietnamese
-export const MONTH_LABELS: Record<number, string> = {
-  1: "T1", 2: "T2", 3: "T3", 4: "T4", 5: "T5", 6: "T6",
-  7: "T7", 8: "T8", 9: "T9", 10: "T10", 11: "T11", 12: "T12",
-};
-
-// Default seasonal weights (mirrors backend DEFAULT_ENROLLMENT_WEIGHTS)
+/** Tỷ trọng mặc định theo mùa, khớp `DEFAULT_ENROLLMENT_WEIGHTS` ở máy chủ. */
 export const DEFAULT_SEASONAL_WEIGHTS: readonly number[] = [
   0.040, 0.033, 0.050, 0.060, 0.073, 0.127,
   0.153, 0.160, 0.133, 0.093, 0.043, 0.033,
 ];
 
-// Even weights (equal distribution across 12 months)
-export const EVEN_WEIGHTS: readonly number[] = Array.from({ length: 12 }, () => 1 / 12);
+/** Chia đều 12 tháng. */
+export const EVEN_WEIGHTS: readonly number[] = MONTHS.map(() => 1 / 12);
 
-// High season weights (peak June-September)
+/** Dồn vào cao điểm tháng 6 tới tháng 9. */
 export const HIGH_SEASON_WEIGHTS: readonly number[] = [
   0.040, 0.040, 0.050, 0.060, 0.080, 0.130,
   0.160, 0.160, 0.140, 0.080, 0.030, 0.030,
 ];
 
-// Overridable derived fields
+/** Bốn mục tiêu đặt tay được theo từng tháng. */
 export const OVERRIDABLE_FIELDS = [
   "consultations_daily",
   "conversion_rate",
@@ -213,14 +259,9 @@ export const OVERRIDABLE_FIELDS = [
 
 export type OverridableField = (typeof OVERRIDABLE_FIELDS)[number];
 
-// KPI field display config
-export const KPI_FIELD_CONFIG: Record<string, { label: string; unit: string; decimals: number }> = {
-  enrollment_target: { label: "Chỉ tiêu nhập học", unit: "", decimals: 0 },
-  working_days: { label: "Ngày làm việc", unit: "ngày", decimals: 0 },
-  consultations_daily: { label: "Tư vấn/ngày", unit: "", decimals: 0 },
-  conversion_rate: { label: "Tỷ lệ chuyển đổi", unit: "%", decimals: 2 },
-  win_rate: { label: "Tỷ lệ thắng", unit: "%", decimals: 2 },
-  consultation_effectiveness: { label: "Hiệu quả tư vấn", unit: "%", decimals: 2 },
-  sla_compliance_rate: { label: "SLA", unit: "%", decimals: 2 },
-  response_time_hours: { label: "Thời gian phản hồi", unit: "h", decimals: 1 },
+export const FIELD_LABELS: Record<OverridableField, string> = {
+  consultations_daily: "Tư vấn mỗi ngày",
+  conversion_rate: "Tỷ lệ chuyển đổi (%)",
+  win_rate: "Tỷ lệ chốt (%)",
+  consultation_effectiveness: "Hiệu quả tư vấn (%)",
 };

@@ -1,13 +1,15 @@
 // src/hooks/useKpiPlanning.ts
-// React Query hooks for KPI Planning API — Phase C
+// Kế hoạch chỉ tiêu: lập, sửa, giao, trả về, ghi đè tháng, lịch nghỉ.
 "use client";
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AxiosError } from "axios";
-import { toast } from "sonner";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import type { AxiosError } from "axios";
 
 import { api } from "@/lib/api/client";
 import type {
+  AllocateRequest,
+  AllocateResponse,
+  AllocationSuggestion,
   BatchOverrideRequest,
   Holiday,
   HolidayCreate,
@@ -15,60 +17,56 @@ import type {
   HolidayStatus,
   HolidayUpdate,
   KpiPlan,
-  KpiPlanCloneRequest,
   KpiPlanCreate,
+  KpiPlanHistoryEntry,
   KpiPlanListResponse,
   KpiPlanMonth,
   KpiPlanPreviewRequest,
   KpiPlanPreviewResponse,
   KpiPlanUpdate,
-  MonthOverrideRequest,
-  MonthResetRequest,
+  ReleaseRequest,
+  ReleaseResponse,
   WorkingDaysOverrideRequest,
-  AssignOfficerQuotaRequest,
-  AssignOfficerQuotaResponse,
 } from "@/types/kpi-planning.types";
-
-interface ApiError {
-  detail: string;
-}
+import { useKpiMutation } from "./useKpiMutation";
 
 const BASE = "/api/admin/kpi-planning";
 
-// =============================================================================
-// QUERY KEY FACTORY
-// =============================================================================
-
 export const kpiPlanningKeys = {
   all: ["kpi-planning"] as const,
-  plans: () => [...kpiPlanningKeys.all, "plans"] as const,
-  planList: (filters?: Record<string, unknown>) =>
-    [...kpiPlanningKeys.plans(), { filters }] as const,
-  planDetail: (id: number) =>
-    [...kpiPlanningKeys.plans(), "detail", id] as const,
-  holidays: () => [...kpiPlanningKeys.all, "holidays"] as const,
-  holidayList: (year?: number) =>
-    [...kpiPlanningKeys.holidays(), { year }] as const,
+  plans: (filters: KpiPlanFilters) =>
+    [...kpiPlanningKeys.all, "plans", filters] as const,
+  plan: (planId: number) => [...kpiPlanningKeys.all, "plan", planId] as const,
+  history: (planId: number) =>
+    [...kpiPlanningKeys.all, "history", planId] as const,
+  preview: (request: KpiPlanPreviewRequest | null) =>
+    [...kpiPlanningKeys.all, "preview", request] as const,
+  suggestion: (planId: number, params: SuggestionParams) =>
+    [...kpiPlanningKeys.all, "suggestion", planId, params] as const,
+  holidays: (year: number) =>
+    [...kpiPlanningKeys.all, "holidays", year] as const,
   holidayStatus: (year: number) =>
-    [...kpiPlanningKeys.holidays(), "status", year] as const,
+    [...kpiPlanningKeys.all, "holiday-status", year] as const,
 };
 
 // =============================================================================
-// PLAN QUERIES
+// KẾ HOẠCH
 // =============================================================================
 
-export function useKpiPlans(params?: {
-  fiscal_year?: number;
-  unit_id?: number;
-  is_active?: boolean;
+export interface KpiPlanFilters {
+  fiscal_year: number;
+  /** Bỏ kế hoạch của từng cán bộ. */
+  unit_plans_only?: boolean;
   skip?: number;
   limit?: number;
-}) {
-  return useQuery<KpiPlanListResponse, AxiosError<ApiError>>({
-    queryKey: kpiPlanningKeys.planList(params as Record<string, unknown>),
+}
+
+export function useKpiPlans(filters: KpiPlanFilters) {
+  return useQuery<KpiPlanListResponse, AxiosError>({
+    queryKey: kpiPlanningKeys.plans(filters),
     queryFn: async () => {
       const res = await api.get<KpiPlanListResponse>(`${BASE}/plans`, {
-        params,
+        params: filters,
       });
       return res.data;
     },
@@ -76,354 +74,274 @@ export function useKpiPlans(params?: {
 }
 
 export function useKpiPlan(planId: number, enabled = true) {
-  return useQuery<KpiPlan, AxiosError<ApiError>>({
-    queryKey: kpiPlanningKeys.planDetail(planId),
-    queryFn: async () => {
-      const res = await api.get<KpiPlan>(`${BASE}/plans/${planId}`);
-      return res.data;
-    },
+  return useQuery<KpiPlan, AxiosError>({
+    queryKey: kpiPlanningKeys.plan(planId),
+    queryFn: async () =>
+      (await api.get<KpiPlan>(`${BASE}/plans/${planId}`)).data,
     enabled,
   });
 }
 
-// =============================================================================
-// PLAN MUTATIONS
-// =============================================================================
+/** Ai đã đổi gì, lúc nào, vì sao. Kế hoạch đơn vị thì kèm mọi cán bộ của đơn vị. */
+export function useKpiPlanHistory(planId: number, enabled = true) {
+  return useQuery<KpiPlanHistoryEntry[], AxiosError>({
+    queryKey: kpiPlanningKeys.history(planId),
+    queryFn: async () =>
+      (await api.get<KpiPlanHistoryEntry[]>(`${BASE}/plans/${planId}/history`))
+        .data,
+    enabled,
+  });
+}
+
+/**
+ * Xem trước số sẽ lưu. `null` = chưa đủ dữ liệu để hỏi.
+ *
+ * Là truy vấn chứ không phải thao tác ghi: cùng một yêu cầu thì chỉ hỏi máy chủ một lần,
+ * và câu trả lời đến muộn không đè lên số của yêu cầu mới hơn.
+ */
+export function useKpiPlanPreview(request: KpiPlanPreviewRequest | null) {
+  return useQuery<KpiPlanPreviewResponse, AxiosError>({
+    queryKey: kpiPlanningKeys.preview(request),
+    queryFn: async () =>
+      (
+        await api.post<KpiPlanPreviewResponse>(
+          `${BASE}/plans/preview`,
+          request,
+        )
+      ).data,
+    enabled: request !== null,
+    placeholderData: keepPreviousData,
+    retry: false,
+  });
+}
 
 export function useCreatePlan() {
-  const qc = useQueryClient();
-  return useMutation<KpiPlan, AxiosError<ApiError>, KpiPlanCreate>({
-    mutationFn: async (data) => {
-      const res = await api.post<KpiPlan>(`${BASE}/plans`, data);
-      return res.data;
-    },
-    onSuccess: () => {
-      toast.success("Đã tạo KPI Plan thành công");
-      qc.invalidateQueries({ queryKey: kpiPlanningKeys.plans() });
-    },
-    onError: (err) => {
-      toast.error(err.response?.data?.detail || "Lỗi tạo KPI Plan");
-    },
+  return useKpiMutation<KpiPlan, KpiPlanCreate>({
+    mutationFn: async (data) =>
+      (await api.post<KpiPlan>(`${BASE}/plans`, data)).data,
+    success: "Đã lập kế hoạch",
+    failure: "Không lập được kế hoạch",
   });
 }
 
 export function useUpdatePlan(planId: number) {
-  const qc = useQueryClient();
-  return useMutation<KpiPlan, AxiosError<ApiError>, KpiPlanUpdate>({
-    mutationFn: async (data) => {
-      const res = await api.put<KpiPlan>(`${BASE}/plans/${planId}`, data);
-      return res.data;
-    },
-    onSuccess: () => {
-      toast.success("Đã cập nhật KPI Plan");
-      qc.invalidateQueries({ queryKey: kpiPlanningKeys.planDetail(planId) });
-      qc.invalidateQueries({ queryKey: kpiPlanningKeys.plans() });
-      qc.invalidateQueries({ queryKey: ["kpi-setup"] });
-    },
-    onError: (err) => {
-      toast.error(err.response?.data?.detail || "Lỗi cập nhật");
-    },
+  return useKpiMutation<KpiPlan, KpiPlanUpdate>({
+    mutationFn: async (data) =>
+      (await api.put<KpiPlan>(`${BASE}/plans/${planId}`, data)).data,
+    success: "Đã lưu kế hoạch",
+    failure: "Không lưu được kế hoạch",
   });
 }
 
 export function useDeletePlan() {
-  const qc = useQueryClient();
-  return useMutation<void, AxiosError<ApiError>, number>({
-    mutationFn: async (planId) => {
-      await api.delete(`${BASE}/plans/${planId}`);
+  return useKpiMutation<void, { planId: number; reason: string }>({
+    mutationFn: async ({ planId, reason }) => {
+      await api.delete(`${BASE}/plans/${planId}`, { data: { reason } });
     },
-    onSuccess: () => {
-      toast.success("Đã vô hiệu hóa KPI Plan");
-      qc.invalidateQueries({ queryKey: kpiPlanningKeys.plans() });
-    },
-    onError: (err) => {
-      toast.error(err.response?.data?.detail || "Lỗi xóa plan");
-    },
+    success: "Đã xoá kế hoạch",
+    failure: "Không xoá được kế hoạch",
   });
 }
 
 export function useClonePlan() {
-  const qc = useQueryClient();
-  return useMutation<
-    KpiPlan,
-    AxiosError<ApiError>,
-    { planId: number; data: KpiPlanCloneRequest }
-  >({
-    mutationFn: async ({ planId, data }) => {
-      const res = await api.post<KpiPlan>(
-        `${BASE}/plans/${planId}/clone`,
-        data,
-      );
-      return res.data;
-    },
-    onSuccess: (data) => {
-      toast.success(`Đã clone KPI Plan sang năm ${data.fiscal_year}`);
-      qc.invalidateQueries({ queryKey: kpiPlanningKeys.plans() });
-    },
-    onError: (err) => {
-      toast.error(err.response?.data?.detail || "Lỗi clone KPI Plan");
-    },
+  return useKpiMutation<KpiPlan, { planId: number; fiscal_year: number }>({
+    mutationFn: async ({ planId, fiscal_year }) =>
+      (
+        await api.post<KpiPlan>(`${BASE}/plans/${planId}/clone`, {
+          fiscal_year,
+        })
+      ).data,
+    success: (plan) => `Đã chép kế hoạch sang năm ${plan.fiscal_year}`,
+    failure: "Không chép được kế hoạch",
   });
 }
 
 export function useRegeneratePlan(planId: number) {
-  const qc = useQueryClient();
-  return useMutation<KpiPlan, AxiosError<ApiError>, void>({
-    mutationFn: async () => {
-      const res = await api.post<KpiPlan>(`${BASE}/plans/${planId}/regenerate`);
-      return res.data;
-    },
-    onSuccess: () => {
-      toast.success("Đã tính lại KPI");
-      qc.invalidateQueries({ queryKey: kpiPlanningKeys.planDetail(planId) });
-    },
-    onError: (err) => {
-      toast.error(err.response?.data?.detail || "Lỗi tính lại");
-    },
+  return useKpiMutation<KpiPlan>({
+    mutationFn: async () =>
+      (await api.post<KpiPlan>(`${BASE}/plans/${planId}/regenerate`)).data,
+    success: "Đã đếm lại ngày công và số ước tính",
+    failure: "Không tính lại được",
   });
 }
 
 // =============================================================================
-// PREVIEW (no mutation — just a query with manual trigger)
+// CHỈ TIÊU CỦA CÁN BỘ
 // =============================================================================
 
-export function usePreviewPlan() {
-  return useMutation<KpiPlanPreviewResponse, AxiosError<ApiError>, KpiPlanPreviewRequest>({
-    mutationFn: async (data) => {
-      const res = await api.post<KpiPlanPreviewResponse>(
-        `${BASE}/plans/preview`,
-        data,
+export interface SuggestionParams {
+  from_month: number;
+  /** Bỏ trống thì máy chọn người chưa được giao. */
+  officer_ids?: number[];
+}
+
+/** Gợi ý chia đều phần các tháng còn lại. Chỉ đọc, chưa lưu gì. */
+export function useAllocationSuggestion(
+  planId: number,
+  params: SuggestionParams,
+  enabled = true,
+) {
+  return useQuery<AllocationSuggestion, AxiosError>({
+    queryKey: kpiPlanningKeys.suggestion(planId, params),
+    queryFn: async () => {
+      const res = await api.get<AllocationSuggestion>(
+        `${BASE}/plans/${planId}/allocations/suggestion`,
+        // FastAPI đọc danh sách theo tham số lặp lại, không theo `officer_ids[]`.
+        { params, paramsSerializer: { indexes: null } },
       );
       return res.data;
     },
+    enabled,
+    // Mỗi lần mở hộp là một lần hỏi lại: gợi ý cũ có thể vượt phần còn giao được.
+    gcTime: 0,
+    placeholderData: keepPreviousData,
+    retry: false,
+  });
+}
+
+/** Giao mới, sửa, giao tiếp, lưu cả loạt chia đều: cùng một đường. */
+export function useAllocateOfficers(unitPlanId: number) {
+  return useKpiMutation<AllocateResponse, AllocateRequest>({
+    mutationFn: async (data) =>
+      (
+        await api.post<AllocateResponse>(
+          `${BASE}/plans/${unitPlanId}/allocations`,
+          data,
+        )
+      ).data,
+    success: (result) =>
+      result.changed > 0
+        ? `Đã giao chỉ tiêu cho ${result.changed} cán bộ`
+        : "Chỉ tiêu không đổi",
+    failure: "Không giao được chỉ tiêu",
+  });
+}
+
+export function useReleaseOfficer(officerPlanId: number) {
+  return useKpiMutation<ReleaseResponse, ReleaseRequest>({
+    mutationFn: async (data) =>
+      (
+        await api.post<ReleaseResponse>(
+          `${BASE}/plans/${officerPlanId}/release`,
+          data,
+        )
+      ).data,
+    success: (result) =>
+      `Đã trả ${result.returned} em về đơn vị từ tháng ${result.from_month}`,
+    failure: "Không trả về được",
   });
 }
 
 // =============================================================================
-// MONTH OVERRIDE / RESET
+// GHI ĐÈ THÁNG
 // =============================================================================
 
-export function useOverrideMonth(planId: number) {
-  const qc = useQueryClient();
-  return useMutation<
-    KpiPlanMonth,
-    AxiosError<ApiError>,
-    { monthId: number; data: MonthOverrideRequest }
-  >({
-    mutationFn: async ({ monthId, data }) => {
-      const res = await api.put<KpiPlanMonth>(
-        `${BASE}/months/${monthId}/override`,
-        data,
-      );
-      return res.data;
-    },
-    onSuccess: () => {
-      toast.success("Đã override KPI tháng");
-      qc.invalidateQueries({ queryKey: kpiPlanningKeys.planDetail(planId) });
-    },
-    onError: (err) => {
-      toast.error(err.response?.data?.detail || "Lỗi override");
-    },
+/** Một tháng hay nhiều tháng đều đi đường này; cả loạt được hoặc cả loạt không. */
+export function useOverrideMonths() {
+  return useKpiMutation<{ updated: number }, BatchOverrideRequest>({
+    mutationFn: async (data) =>
+      (await api.put<{ updated: number }>(`${BASE}/months/batch-override`, data))
+        .data,
+    success: (result) => `Đã đặt mục tiêu cho ${result.updated} tháng`,
+    failure: "Không đặt được mục tiêu",
   });
 }
 
-export function useResetMonthOverride(planId: number) {
-  const qc = useQueryClient();
-  return useMutation<
-    KpiPlanMonth,
-    AxiosError<ApiError>,
-    { monthId: number; data: MonthResetRequest }
-  >({
-    mutationFn: async ({ monthId, data }) => {
-      const res = await api.post<KpiPlanMonth>(
-        `${BASE}/months/${monthId}/reset`,
-        data,
-      );
-      return res.data;
-    },
-    onSuccess: () => {
-      toast.success("Đã reset override");
-      qc.invalidateQueries({ queryKey: kpiPlanningKeys.planDetail(planId) });
-    },
-    onError: (err) => {
-      toast.error(err.response?.data?.detail || "Lỗi reset");
-    },
+/** Bỏ mọi số đặt tay của một tháng, kể cả ngày công. */
+export function useResetMonthOverride() {
+  return useKpiMutation<KpiPlanMonth, number>({
+    mutationFn: async (monthId) =>
+      (
+        await api.post<KpiPlanMonth>(`${BASE}/months/${monthId}/reset`, {
+          fields: null,
+        })
+      ).data,
+    success: "Đã bỏ số đặt tay",
+    failure: "Không bỏ được số đặt tay",
   });
 }
 
-export function useBatchOverride(planId: number) {
-  const qc = useQueryClient();
-  return useMutation<
-    { updated: number; months: KpiPlanMonth[] },
-    AxiosError<ApiError>,
-    BatchOverrideRequest
-  >({
-    mutationFn: async (data) => {
-      const res = await api.put(`${BASE}/months/batch-override`, data);
-      return res.data;
-    },
-    onSuccess: (data) => {
-      toast.success(`Đã override ${data.updated} tháng`);
-      qc.invalidateQueries({ queryKey: kpiPlanningKeys.planDetail(planId) });
-    },
-    onError: (err) => {
-      toast.error(err.response?.data?.detail || "Lỗi batch override");
-    },
-  });
-}
-
-export function useOverrideWorkingDays(planId: number) {
-  const qc = useQueryClient();
-  return useMutation<
+export function useOverrideWorkingDays() {
+  return useKpiMutation<
     KpiPlanMonth,
-    AxiosError<ApiError>,
     { monthId: number; data: WorkingDaysOverrideRequest }
   >({
-    mutationFn: async ({ monthId, data }) => {
-      const res = await api.put<KpiPlanMonth>(
-        `${BASE}/months/${monthId}/working-days`,
-        data,
-      );
-      return res.data;
-    },
-    onSuccess: () => {
-      toast.success("Đã cập nhật ngày làm việc");
-      qc.invalidateQueries({ queryKey: kpiPlanningKeys.planDetail(planId) });
-    },
-    onError: (err) => {
-      toast.error(err.response?.data?.detail || "Lỗi cập nhật working days");
-    },
+    mutationFn: async ({ monthId, data }) =>
+      (
+        await api.put<KpiPlanMonth>(
+          `${BASE}/months/${monthId}/working-days`,
+          data,
+        )
+      ).data,
+    success: "Đã lưu ngày công",
+    failure: "Không lưu được ngày công",
   });
 }
 
 // =============================================================================
-// HOLIDAY QUERIES & MUTATIONS
+// LỊCH NGHỈ
 // =============================================================================
 
-export function useHolidayStatus(year: number) {
-  return useQuery<HolidayStatus, AxiosError<ApiError>>({
+export function useHolidayStatus(year: number, enabled = true) {
+  return useQuery<HolidayStatus, AxiosError>({
     queryKey: kpiPlanningKeys.holidayStatus(year),
-    queryFn: async () => {
-      const res = await api.get<HolidayStatus>(
-        `${BASE}/holidays/status/${year}`,
-      );
-      return res.data;
-    },
+    queryFn: async () =>
+      (await api.get<HolidayStatus>(`${BASE}/holidays/status/${year}`)).data,
+    enabled,
   });
 }
 
-export function useHolidays(year?: number) {
-  return useQuery<HolidayListResponse, AxiosError<ApiError>>({
-    queryKey: kpiPlanningKeys.holidayList(year),
-    queryFn: async () => {
-      const res = await api.get<HolidayListResponse>(`${BASE}/holidays`, {
-        params: year ? { year } : undefined,
-      });
-      return res.data;
-    },
+export function useHolidays(year: number, enabled = true) {
+  return useQuery<HolidayListResponse, AxiosError>({
+    queryKey: kpiPlanningKeys.holidays(year),
+    queryFn: async () =>
+      (
+        await api.get<HolidayListResponse>(`${BASE}/holidays`, {
+          params: { year },
+        })
+      ).data,
+    enabled,
   });
 }
 
 export function useCreateHoliday() {
-  const qc = useQueryClient();
-  return useMutation<Holiday, AxiosError<ApiError>, HolidayCreate>({
-    mutationFn: async (data) => {
-      const res = await api.post<Holiday>(`${BASE}/holidays`, data);
-      return res.data;
-    },
-    onSuccess: () => {
-      toast.success("Đã thêm ngày lễ");
-      qc.invalidateQueries({ queryKey: kpiPlanningKeys.holidays() });
-    },
-    onError: (err) => {
-      toast.error(err.response?.data?.detail || "Lỗi thêm ngày lễ");
-    },
+  return useKpiMutation<Holiday, HolidayCreate>({
+    mutationFn: async (data) =>
+      (await api.post<Holiday>(`${BASE}/holidays`, data)).data,
+    success: "Đã thêm ngày nghỉ",
+    failure: "Không thêm được ngày nghỉ",
   });
 }
 
 export function useUpdateHoliday() {
-  const qc = useQueryClient();
-  return useMutation<
-    Holiday,
-    AxiosError<ApiError>,
-    { id: number; data: HolidayUpdate }
-  >({
-    mutationFn: async ({ id, data }) => {
-      const res = await api.put<Holiday>(`${BASE}/holidays/${id}`, data);
-      return res.data;
-    },
-    onSuccess: () => {
-      toast.success("Đã cập nhật ngày lễ");
-      qc.invalidateQueries({ queryKey: kpiPlanningKeys.holidays() });
-    },
-    onError: (err) => {
-      toast.error(err.response?.data?.detail || "Lỗi cập nhật");
-    },
+  return useKpiMutation<Holiday, { id: number; data: HolidayUpdate }>({
+    mutationFn: async ({ id, data }) =>
+      (await api.put<Holiday>(`${BASE}/holidays/${id}`, data)).data,
+    success: "Đã lưu ngày nghỉ",
+    failure: "Không lưu được ngày nghỉ",
   });
 }
 
 export function useDeleteHoliday() {
-  const qc = useQueryClient();
-  return useMutation<void, AxiosError<ApiError>, number>({
+  return useKpiMutation<void, number>({
     mutationFn: async (id) => {
       await api.delete(`${BASE}/holidays/${id}`);
     },
-    onSuccess: () => {
-      toast.success("Đã xóa ngày lễ");
-      qc.invalidateQueries({ queryKey: kpiPlanningKeys.holidays() });
-    },
-    onError: (err) => {
-      toast.error(err.response?.data?.detail || "Lỗi xóa");
-    },
+    success: "Đã xoá ngày nghỉ",
+    failure: "Không xoá được ngày nghỉ",
   });
 }
 
 export function useSeedHolidays() {
-  const qc = useQueryClient();
-  return useMutation<
-    { year: number; seeded: number },
-    AxiosError<ApiError>,
-    number
-  >({
-    mutationFn: async (year) => {
-      const res = await api.post(`${BASE}/holidays/seed/${year}`);
-      return res.data;
-    },
-    onSuccess: (data) => {
-      toast.success(`Đã seed ${data.seeded} ngày lễ cho năm ${data.year}`);
-      qc.invalidateQueries({ queryKey: kpiPlanningKeys.holidays() });
-    },
-    onError: (err) => {
-      toast.error(err.response?.data?.detail || "Lỗi seed holidays");
-    },
-  });
-}
-
-// =============================================================================
-// OFFICER QUOTA ASSIGNMENT (V2)
-// =============================================================================
-
-export function useAssignOfficerQuota() {
-  const qc = useQueryClient();
-  return useMutation<
-    AssignOfficerQuotaResponse,
-    AxiosError<ApiError>,
-    AssignOfficerQuotaRequest
-  >({
-    mutationFn: async (data) => {
-      const res = await api.post<AssignOfficerQuotaResponse>(
-        `${BASE}/plans/assign-officer-quota`,
-        data,
-      );
-      return res.data;
-    },
-    onSuccess: () => {
-      toast.success("Đã gán chỉ tiêu cho cán bộ");
-      qc.invalidateQueries({ queryKey: kpiPlanningKeys.plans() });
-      qc.invalidateQueries({ queryKey: ["kpi-setup"] });
-    },
-    onError: (err) => {
-      toast.error(err.response?.data?.detail || "Lỗi gán chỉ tiêu");
-    },
+  return useKpiMutation<{ year: number; seeded: number }, number>({
+    mutationFn: async (year) =>
+      (
+        await api.post<{ year: number; seeded: number }>(
+          `${BASE}/holidays/seed/${year}`,
+        )
+      ).data,
+    success: (result) =>
+      `Đã thêm ${result.seeded} ngày nghỉ cố định của năm ${result.year}`,
+    failure: "Không thêm được ngày nghỉ",
   });
 }

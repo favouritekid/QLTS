@@ -1,42 +1,26 @@
 // hooks/useKpiSetup.ts
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+// Bảng chỉ tiêu (chỉ đọc) và định mức. Lập, giao, sửa, trả về nằm ở `useKpiPlanning`.
+"use client";
+
+import { useQuery } from "@tanstack/react-query";
 import type { AxiosError } from "axios";
-import { toast } from "sonner";
 
 import { api } from "@/lib/api/client";
-import type { CoverageReport, KpiConfigItem, KpiConfigCreate, KpiConfigUpdate } from "@/types/kpi-setup.types";
+import type { CoverageReport, KpiConfigItem } from "@/types/kpi-setup.types";
+import { useKpiMutation } from "./useKpiMutation";
 
-interface ApiError {
-  detail: string;
-}
-
-interface CreateKpiTargetInput {
-  kpi_code: string;
-  annual_target: number;
-  fiscal_year: number;
-  officer_id: number;
-}
-
-interface UpdateKpiTargetInput {
-  id: number;
-  data: {
-    annual_target: number;
-  };
-}
+const CONFIGS = "/api/admin/kpi-config/configs";
 
 export const kpiSetupKeys = {
   all: ["kpi-setup"] as const,
-  coverage: (fy: number) => [...kpiSetupKeys.all, "coverage", fy] as const,
-  configs: () => [...kpiSetupKeys.all, "configs"] as const,
-  configList: (filters: Record<string, unknown>) =>
-    [...kpiSetupKeys.configs(), "list", filters] as const,
-  targets: () => [...kpiSetupKeys.all, "targets"] as const,
-  targetList: (filters: Record<string, unknown>) =>
-    [...kpiSetupKeys.targets(), "list", filters] as const,
+  coverage: (fiscalYear: number) =>
+    [...kpiSetupKeys.all, "coverage", fiscalYear] as const,
+  configs: (filters: KpiConfigFilters) =>
+    [...kpiSetupKeys.all, "configs", filters] as const,
 };
 
-export function useKpiCoverage(fiscalYear: number) {
-  return useQuery<CoverageReport, AxiosError<ApiError>>({
+export function useKpiCoverage(fiscalYear: number, enabled = true) {
+  return useQuery<CoverageReport, AxiosError>({
     queryKey: kpiSetupKeys.coverage(fiscalYear),
     queryFn: async () => {
       const res = await api.get<CoverageReport>("/api/admin/kpi-setup/coverage", {
@@ -45,134 +29,67 @@ export function useKpiCoverage(fiscalYear: number) {
       return res.data;
     },
     staleTime: 2 * 60 * 1000,
+    enabled,
   });
 }
 
-export interface KpiTargetItem {
-  id: number;
+// =============================================================================
+// ĐỊNH MỨC
+// =============================================================================
+
+export interface KpiConfigFilters {
+  is_active: boolean;
+}
+
+export interface KpiConfigCreate {
   kpi_code: string;
-  annual_target: number;
-  fiscal_year: number;
+  target_value: number;
+  period_type: string;
   unit_id: number | null;
   officer_id: number | null;
-  achieved_ytd: number;
-  is_active: boolean;
-  last_sync_at: string | null;
-  created_at: string;
 }
 
-export function useKpiTargets(params?: { fiscal_year?: number; is_active?: boolean }) {
-  return useQuery<KpiTargetItem[], AxiosError<ApiError>>({
-    queryKey: kpiSetupKeys.targetList(params || {}),
+export interface KpiConfigUpdate {
+  target_value?: number;
+  is_active?: boolean;
+  reason: string;
+}
+
+export function useKpiConfigs(filters: KpiConfigFilters, enabled = true) {
+  return useQuery<KpiConfigItem[], AxiosError>({
+    queryKey: kpiSetupKeys.configs(filters),
     queryFn: async () => {
-      const res = await api.get<KpiTargetItem[]>("/api/admin/kpi-config/targets", { params });
+      const res = await api.get<KpiConfigItem[]>(CONFIGS, { params: filters });
       return res.data;
     },
     staleTime: 2 * 60 * 1000,
-  });
-}
-
-export function useCreateKpiTarget() {
-  const qc = useQueryClient();
-
-  return useMutation<unknown, AxiosError<ApiError>, CreateKpiTargetInput>({
-    mutationFn: async (data) => {
-      const res = await api.post("/api/admin/kpi-config/targets", data);
-      return res.data;
-    },
-    onSuccess: () => {
-      toast.success("Đã gán chỉ tiêu KPI");
-      qc.invalidateQueries({ queryKey: kpiSetupKeys.all });
-      qc.invalidateQueries({ queryKey: ["kpi-targets"] });
-    },
-    onError: (err) => {
-      toast.error(err.response?.data?.detail || "Lỗi gán chỉ tiêu");
-    },
-  });
-}
-
-export function useUpdateKpiTarget() {
-  const qc = useQueryClient();
-
-  return useMutation<unknown, AxiosError<ApiError>, UpdateKpiTargetInput>({
-    mutationFn: async ({ id, data }) => {
-      const res = await api.put(`/api/admin/kpi-config/targets/${id}`, data);
-      return res.data;
-    },
-    onSuccess: () => {
-      toast.success("Đã cập nhật chỉ tiêu KPI");
-      qc.invalidateQueries({ queryKey: kpiSetupKeys.all });
-      qc.invalidateQueries({ queryKey: ["kpi-targets"] });
-    },
-    onError: (err) => {
-      toast.error(err.response?.data?.detail || "Lỗi cập nhật chỉ tiêu");
-    },
-  });
-}
-
-export function useKpiConfigs(params?: { kpi_code?: string; unit_id?: number; is_active?: boolean }) {
-  return useQuery<KpiConfigItem[], AxiosError<ApiError>>({
-    queryKey: kpiSetupKeys.configList(params || {}),
-    queryFn: async () => {
-      const res = await api.get<KpiConfigItem[]>("/api/admin/kpi-config/configs", { params });
-      return res.data;
-    },
-    staleTime: 2 * 60 * 1000,
+    enabled,
   });
 }
 
 export function useCreateKpiConfig() {
-  const qc = useQueryClient();
-
-  return useMutation<KpiConfigItem, AxiosError<ApiError>, KpiConfigCreate>({
-    mutationFn: async (data) => {
-      const res = await api.post("/api/admin/kpi-config/configs", data);
-      return res.data;
-    },
-    onSuccess: () => {
-      toast.success("Đã tạo cấu hình KPI");
-      qc.invalidateQueries({ queryKey: kpiSetupKeys.configs() });
-      qc.invalidateQueries({ queryKey: kpiSetupKeys.all });
-    },
-    onError: (err) => {
-      toast.error(err.response?.data?.detail || "Lỗi tạo cấu hình KPI");
-    },
+  return useKpiMutation<KpiConfigItem, KpiConfigCreate>({
+    mutationFn: async (data) => (await api.post<KpiConfigItem>(CONFIGS, data)).data,
+    success: "Đã thêm định mức",
+    failure: "Không thêm được định mức",
   });
 }
 
 export function useUpdateKpiConfig() {
-  const qc = useQueryClient();
-
-  return useMutation<KpiConfigItem, AxiosError<ApiError>, { id: number; data: KpiConfigUpdate }>({
-    mutationFn: async ({ id, data }) => {
-      const res = await api.put(`/api/admin/kpi-config/configs/${id}`, data);
-      return res.data;
-    },
-    onSuccess: () => {
-      toast.success("Đã cập nhật cấu hình KPI");
-      qc.invalidateQueries({ queryKey: kpiSetupKeys.configs() });
-      qc.invalidateQueries({ queryKey: kpiSetupKeys.all });
-    },
-    onError: (err) => {
-      toast.error(err.response?.data?.detail || "Lỗi cập nhật cấu hình KPI");
-    },
+  return useKpiMutation<KpiConfigItem, { id: number; data: KpiConfigUpdate }>({
+    mutationFn: async ({ id, data }) =>
+      (await api.put<KpiConfigItem>(`${CONFIGS}/${id}`, data)).data,
+    success: "Đã lưu định mức",
+    failure: "Không lưu được định mức",
   });
 }
 
 export function useDeleteKpiConfig() {
-  const qc = useQueryClient();
-
-  return useMutation<void, AxiosError<ApiError>, number>({
-    mutationFn: async (id) => {
-      await api.delete(`/api/admin/kpi-config/configs/${id}`);
+  return useKpiMutation<void, { id: number; reason: string }>({
+    mutationFn: async ({ id, reason }) => {
+      await api.delete(`${CONFIGS}/${id}`, { data: { reason } });
     },
-    onSuccess: () => {
-      toast.success("Đã xóa cấu hình KPI");
-      qc.invalidateQueries({ queryKey: kpiSetupKeys.configs() });
-      qc.invalidateQueries({ queryKey: kpiSetupKeys.all });
-    },
-    onError: (err) => {
-      toast.error(err.response?.data?.detail || "Lỗi xóa cấu hình KPI");
-    },
+    success: "Đã ngừng dùng định mức",
+    failure: "Không ngừng được định mức",
   });
 }

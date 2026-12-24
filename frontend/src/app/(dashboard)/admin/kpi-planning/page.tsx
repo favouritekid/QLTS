@@ -1,22 +1,13 @@
 "use client";
 
-import { useCallback, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useState } from "react";
+import Link from "next/link";
 import { CalendarDays, Copy, Eye, Plus, Trash2 } from "lucide-react";
 
+import { ClonePlanDialog } from "@/components/kpi/ClonePlanDialog";
+import { KpiFormDialog } from "@/components/kpi/KpiFormDialog";
 import { PageContainer } from "@/components/layouts/PageContainer";
 import { PageHeader } from "@/components/layouts/PageHeader";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -35,219 +26,203 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-
 import { useDeletePlan, useKpiPlans } from "@/hooks/useKpiPlanning";
-import { useOrganizationUnits } from "@/hooks/useOrganization";
+import { useKpiCoverage } from "@/hooks/useKpiSetup";
+import { formatInt, formatPercent } from "@/lib/format";
+import { parseApiError } from "@/lib/utils/api-errors";
 import type { KpiPlan } from "@/types/kpi-planning.types";
-import type { OrganizationUnit } from "@/types/organization.types";
 
 const currentYear = new Date().getFullYear();
 
-const findUnitNameInTree = (
-  units: OrganizationUnit[] | undefined,
-  unitId: number,
-): string | undefined => {
-  if (!units?.length) return undefined;
-  for (const unit of units) {
-    if (unit.id === unitId) return unit.name;
-    const child = findUnitNameInTree(unit.children, unitId);
-    if (child) return child;
-  }
-  return undefined;
-};
+type OpenDialog = { type: "clone" | "delete"; plan: KpiPlan };
 
+/** Kế hoạch của đơn vị. Chỉ tiêu từng cán bộ nằm ở Bảng chỉ tiêu. */
 export default function KpiPlanningPage() {
-  const router = useRouter();
-  const [yearFilter, setYearFilter] = useState(currentYear);
-  const [deleteTarget, setDeleteTarget] = useState<KpiPlan | null>(null);
+  const [fiscalYear, setFiscalYear] = useState(currentYear);
+  const [dialog, setDialog] = useState<OpenDialog | null>(null);
+  const closeDialog = () => setDialog(null);
 
-  const { data: plansData, isLoading } = useKpiPlans({
-    fiscal_year: yearFilter,
+  const { data: plans, error } = useKpiPlans({
+    fiscal_year: fiscalYear,
+    unit_plans_only: true,
     limit: 100,
   });
-  const { data: units } = useOrganizationUnits();
-  const deleteMut = useDeletePlan();
+  const { data: coverage } = useKpiCoverage(fiscalYear);
+  // Năm đã đóng vẫn chép được sang năm đang mở, nên hỏi quyền của năm nay.
+  const { data: thisYear } = useKpiCoverage(currentYear);
+  const canPlan = thisYear?.can_allocate ?? false;
 
-  const unitName = useCallback(
-    (unitId: number) => findUnitNameInTree(units, unitId) ?? `Đơn vị #${unitId}`,
-    [units],
-  );
-
-  const openCreateBuilder = () => {
-    router.push("/admin/kpi-planning/new");
-  };
-
-  const openCloneBuilder = (plan: KpiPlan) => {
-    const params = new URLSearchParams({
-      unit_id: String(plan.unit_id),
-      fiscal_year: String(currentYear + 1),
-      annual_enrollment_target: String(plan.annual_enrollment_target),
-      sla_target: String(plan.sla_target),
-      response_time_target: String(plan.response_time_target),
-    });
-
-    if (plan.seasonal_weights && plan.seasonal_weights.length === 12) {
-      params.set("use_custom_weights", "1");
-      params.set("weights", plan.seasonal_weights.join(","));
-    }
-
-    router.push(`/admin/kpi-planning/new?${params.toString()}`);
-  };
+  const unitName = (unitId: number) =>
+    coverage?.units.find((unit) => unit.unit_id === unitId)?.unit_name ??
+    `Đơn vị ${unitId}`;
 
   return (
     <PageContainer maxWidth="full">
       <PageHeader
-        title="KPI Planning"
-        description="Quản lý kế hoạch KPI theo năm và theo đơn vị"
+        title="Kế hoạch KPI của đơn vị"
+        description="Chỉ tiêu nhập học, tỷ trọng từng tháng và mục tiêu liên hệ đúng hạn theo năm"
       />
 
       <div className="mb-4 flex flex-wrap items-center gap-3">
         <Select
-          value={String(yearFilter)}
-          onValueChange={(v) => setYearFilter(Number(v))}
+          value={String(fiscalYear)}
+          onValueChange={(v) => setFiscalYear(Number(v))}
         >
-          <SelectTrigger className="w-[120px]">
+          <SelectTrigger className="w-[140px]" aria-label="Chọn năm tài chính">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
             {[currentYear - 1, currentYear, currentYear + 1].map((y) => (
               <SelectItem key={y} value={String(y)}>
-                {y}
+                Năm {y}
               </SelectItem>
             ))}
           </SelectContent>
         </Select>
-
-        <Button onClick={openCreateBuilder}>
-          <Plus className="mr-1.5 h-4 w-4" />Tạo kế hoạch KPI
+        {canPlan && (
+          <Button asChild>
+            <Link href="/admin/kpi-planning/new">
+              <Plus aria-hidden="true" className="h-4 w-4" />
+              Lập kế hoạch
+            </Link>
+          </Button>
+        )}
+        <Button variant="outline" asChild>
+          <Link href="/admin/kpi-planning/holidays">
+            <CalendarDays aria-hidden="true" className="h-4 w-4" />
+            Lịch nghỉ
+          </Link>
         </Button>
-
-        <Button
-          variant="outline"
-          onClick={() => router.push("/admin/kpi-planning/holidays")}
+        <Link
+          href={`/admin/kpi-setup?fiscal_year=${fiscalYear}`}
+          className="text-sm text-primary hover:underline"
         >
-          <CalendarDays className="mr-1.5 h-4 w-4" />Lịch ngày lễ
-        </Button>
+          Giao chỉ tiêu cho cán bộ ở Bảng chỉ tiêu
+        </Link>
       </div>
 
       <Card>
         <CardHeader>
-          <CardTitle>Danh sách KPI Plans - {yearFilter}</CardTitle>
+          <CardTitle>Kế hoạch năm {fiscalYear}</CardTitle>
         </CardHeader>
         <CardContent>
-          {isLoading ? (
-            <div className="space-y-2">
-              {[1, 2, 3].map((i) => (
-                <Skeleton key={i} className="h-12 w-full" />
-              ))}
-            </div>
-          ) : !plansData?.items?.length ? (
+          {error ? (
+            <p className="text-sm text-destructive">
+              {parseApiError(error, "Không tải được kế hoạch")}
+            </p>
+          ) : !plans ? (
+            <Skeleton className="h-36 w-full" />
+          ) : plans.items.length === 0 ? (
             <p className="py-8 text-center text-muted-foreground">
-              Chưa có KPI Plan cho năm {yearFilter}
+              Chưa có đơn vị nào lập kế hoạch năm {fiscalYear}
             </p>
           ) : (
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>ID</TableHead>
                   <TableHead>Đơn vị</TableHead>
-                  <TableHead>Scope</TableHead>
                   <TableHead className="text-right">Chỉ tiêu năm</TableHead>
-                  <TableHead className="text-right">Tuân thủ SLA</TableHead>
-                  <TableHead>Trạng thái</TableHead>
-                  <TableHead className="text-right">Hành động</TableHead>
+                  <TableHead className="text-right">Liên hệ đúng hạn</TableHead>
+                  <TableHead className="text-right">Thời gian phản hồi</TableHead>
+                  <TableHead className="text-right">Thao tác</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {plansData.items.map((plan) => (
-                  <TableRow key={plan.id}>
-                    <TableCell className="font-mono text-sm">{plan.id}</TableCell>
-                    <TableCell>{unitName(plan.unit_id)}</TableCell>
-                    <TableCell>
-                      {plan.officer_id ? (
-                        <Badge variant="outline">Officer #{plan.officer_id}</Badge>
-                      ) : (
-                        <Badge>Unit Plan</Badge>
-                      )}
-                    </TableCell>
-                    <TableCell className="text-right font-semibold">
-                      {plan.annual_enrollment_target.toLocaleString("vi-VN")}
-                    </TableCell>
-                    <TableCell className="text-right">{plan.sla_target}%</TableCell>
-                    <TableCell>
-                      <Badge variant={plan.is_active ? "default" : "secondary"}>
-                        {plan.is_active ? "Active" : "Inactive"}
-                      </Badge>
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex justify-end gap-1">
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => router.push(`/admin/kpi-planning/${plan.id}`)}
-                          title="Xem chi tiết"
-                        >
-                          <Eye className="h-4 w-4" />
-                        </Button>
-
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => openCloneBuilder(plan)}
-                          title="Clone sang năm mới"
-                        >
-                          <Copy className="h-4 w-4" />
-                        </Button>
-
-                        {plan.is_active && (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            className="text-destructive"
-                            onClick={() => setDeleteTarget(plan)}
-                            title="Vô hiệu hóa"
-                          >
-                            <Trash2 className="h-4 w-4" />
+                {plans.items.map((plan) => {
+                  const name = unitName(plan.unit_id);
+                  return (
+                    <TableRow key={plan.id}>
+                      <TableCell className="font-medium">{name}</TableCell>
+                      <TableCell className="text-right font-semibold tabular-nums">
+                        {formatInt(plan.annual_enrollment_target)}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {formatPercent(plan.sla_target)}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {plan.response_time_target} giờ
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex justify-end gap-1">
+                          <Button size="sm" variant="ghost" asChild>
+                            <Link
+                              href={`/admin/kpi-planning/${plan.id}`}
+                              aria-label={`Xem kế hoạch của ${name}`}
+                            >
+                              <Eye aria-hidden="true" className="h-4 w-4" />
+                            </Link>
                           </Button>
-                        )}
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                ))}
+                          {canPlan && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              aria-label={`Chép kế hoạch của ${name} sang năm khác`}
+                              onClick={() => setDialog({ type: "clone", plan })}
+                            >
+                              <Copy aria-hidden="true" className="h-4 w-4" />
+                            </Button>
+                          )}
+                          {coverage?.can_allocate && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="text-destructive"
+                              aria-label={`Xoá kế hoạch của ${name}`}
+                              onClick={() => setDialog({ type: "delete", plan })}
+                            >
+                              <Trash2 aria-hidden="true" className="h-4 w-4" />
+                            </Button>
+                          )}
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
               </TableBody>
             </Table>
           )}
         </CardContent>
       </Card>
 
-      <AlertDialog
-        open={!!deleteTarget}
-        onOpenChange={() => setDeleteTarget(null)}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Vô hiệu hóa KPI Plan?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Plan #{deleteTarget?.id} sẽ bị deactivate. KPI configs cho tháng
-              hiện tại và tương lai sẽ bị cleanup.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Hủy</AlertDialogCancel>
-            <AlertDialogAction
-              className="bg-destructive text-destructive-foreground"
-              onClick={async () => {
-                if (deleteTarget) {
-                  await deleteMut.mutateAsync(deleteTarget.id);
-                  setDeleteTarget(null);
-                }
-              }}
-            >
-              Vô hiệu hóa
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      {dialog?.type === "clone" && (
+        <ClonePlanDialog
+          plan={dialog.plan}
+          unitName={unitName(dialog.plan.unit_id)}
+          onClose={closeDialog}
+        />
+      )}
+      {dialog?.type === "delete" && (
+        <DeletePlanDialog
+          plan={dialog.plan}
+          unitName={unitName(dialog.plan.unit_id)}
+          onClose={closeDialog}
+        />
+      )}
     </PageContainer>
+  );
+}
+
+function DeletePlanDialog({
+  plan,
+  unitName,
+  onClose,
+}: {
+  plan: KpiPlan;
+  unitName: string;
+  onClose: () => void;
+}) {
+  const remove = useDeletePlan();
+  return (
+    <KpiFormDialog
+      title={`Xoá kế hoạch năm ${plan.fiscal_year}`}
+      description={`${unitName}, chỉ tiêu ${formatInt(plan.annual_enrollment_target)} em. Còn cán bộ đang giữ chỉ tiêu thì phải trả về đơn vị trước.`}
+      confirmLabel="Xoá kế hoạch"
+      destructive
+      pending={remove.isPending}
+      onConfirm={(reason) =>
+        remove.mutate({ planId: plan.id, reason }, { onSuccess: onClose })
+      }
+      onClose={onClose}
+    />
   );
 }
