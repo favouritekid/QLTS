@@ -28,7 +28,7 @@ SelectionKind = Literal[
 ]
 
 
-StaleReason = Literal["row_changed", "rule_outdated"]
+StaleReason = Literal["row_changed", "rule_outdated", "input_outdated", "session_cancelled"]
 
 
 class SelectionPut(BaseModel):
@@ -36,6 +36,9 @@ class SelectionPut(BaseModel):
     based_on_row_hash: str = Field(..., pattern=r"^[0-9a-f]{64}$")
     supersedes_id: Optional[int] = Field(..., ge=1, le=INT4_MAX)
     note: Optional[str] = Field(None, max_length=NOTE_MAX_LENGTH)
+    #: S1 — lượt mà người chọn đang xem. Lần xét theo danh sách BẮT BUỘC (thiếu ⇒ 400 ``based_on_run_id_required`` của dịch vụ, không
+    #: phải 422 — khuôn chung chưa biết phạm vi); toàn năm tuỳ chọn. Gửi mà khác lượt mới nhất ⇒ 409 ``SELECTION_STALE``.
+    based_on_run_id: Optional[int] = Field(None, ge=1, le=INT4_MAX)
 
     model_config = ConfigDict(extra="forbid")
 
@@ -57,7 +60,9 @@ class SelectionView(BaseModel):
     #: Lựa chọn đã CŨ — ``True`` đúng khi ``stale_reasons`` không rỗng (giữ cho người gọi cũ; R32 / W3 mở rộng sang luật cũ).
     is_stale: bool
     #: R40 / Y4 (owner 28-11): nguyên nhân, thứ tự cố định — ``row_changed`` (dòng hiện tại không còn hồ sơ / mã băm lệch),
-    #: ``rule_outdated`` (lượt mới nhất / lượt dựa vào tính theo luật cũ). Rỗng = không cũ. Giao diện hiện câu riêng cho từng lý do.
+    #: ``rule_outdated`` (lượt mới nhất / lượt dựa vào tính theo luật cũ), ``input_outdated`` (S1, chỉ lần xét theo danh sách: danh sách,
+    #: điểm sàn hoặc bảng chỉ tiêu hiện tại khác lượt dựa vào), ``session_cancelled`` (S1, chỉ lần xét theo danh sách: lần xét đã huỷ).
+    #: Rỗng = không cũ. Giao diện hiện câu riêng cho từng lý do.
     stale_reasons: List[StaleReason]
 
 

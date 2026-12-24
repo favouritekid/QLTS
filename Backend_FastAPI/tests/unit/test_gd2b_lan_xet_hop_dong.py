@@ -3,9 +3,11 @@
 
 * HĐ1 — 9 route (method + đường dẫn) + E10 của S1 (phụ lục HĐ4 E10) có trên bảng route THẬT của ``app.main`` với đúng mã thành công
   (E1 201, E6 202, còn lại 200); tên trường request / phản hồi GHIM theo hợp đồng §2, §3 (bảng kỳ vọng gõ TAY — đổi tên một trường ⇒
-  đỏ). Dưới cùng tiền tố còn ĐÚNG 3 route lựa chọn của GĐ2-C C2 (sổ ``ROUTE_LUA_CHON_C2``, cổng Thư ký) — route lạ thứ 14 ⇒ đỏ.
-* HĐ9 — MỌI route trong 9 có CẢ Casbin (``deps.check_permission``) LẪN lớp phụ ``deps.require_review_admin`` trong cây dependency
-  (bỏ lớp phụ khỏi một route ⇒ đỏ); giới hạn tần suất đúng thứ tự decorator (``__wrapped__``).
+  đỏ). Dưới cùng tiền tố còn ĐÚNG 3 route lựa chọn của GĐ2-C C2 (sổ ``ROUTE_LUA_CHON_C2``, cổng Thư ký) và các route S1: M1–M7 + route tìm (sổ
+  ``ROUTE_THANH_VIEN_S1``) — route lạ ngoài ba sổ ⇒ đỏ.
+* HĐ9 — MỌI route trong 9 có CẢ Casbin (``deps.check_permission``) LẪN lớp phụ trong cây dependency: ``deps.require_review_admin``,
+  riêng E2, E3 (S1 nới cho Ban thư ký) là ``deps.require_review_viewer`` (bỏ lớp phụ khỏi một route ⇒ đỏ); giới hạn tần suất đúng thứ
+  tự decorator (``__wrapped__``).
 * HĐ10 — không trường / tham số nào kiểu "vượt" (``bypass*`` / ``override*``) ở thân request lẫn tham số truy vấn của 9 route.
 * §1.4 — điểm sàn nhận số / chuỗi, ≤ 2 chữ số thập phân, 0–999,99; ``bool`` / mũ / dấu âm ⇒ lỗi.
 * §3.1 / §4.2 — ``available_actions`` và cổng ghi E4 / E5 / E6 đi qua MỘT hàm (``session_actions``); AST: dịch vụ chạy kiểm và bộ nạp
@@ -55,6 +57,24 @@ ROUTE_LUA_CHON_C2 = frozenset(
 )
 
 
+#: S1 "lần xét theo danh sách": M1–M7 ở module RIÊNG ``app.routers.admission_review_member`` — hợp đồng + cổng khoá ở
+#: ``tests/unit/test_s1_hop_dong_api.py``. Gõ TAY.
+ROUTE_THANH_VIEN_S1 = frozenset(
+    {
+        ("GET", P + "/{session_id}/members"),
+        ("GET", P + "/{session_id}/members/export"),
+        ("GET", P + "/{session_id}/members/{member_id}"),
+        ("POST", P + "/{session_id}/members/search"),
+        ("POST", P + "/{session_id}/members/preview"),
+        ("POST", P + "/{session_id}/members"),
+        ("POST", P + "/{session_id}/members/{member_id}/remove"),
+        ("PUT", P + "/{session_id}/old-decision"),
+    }
+)
+#: S1 — hai route đọc mở cho Ban thư ký (chỉ thấy lần xét theo danh sách). Gõ TAY.
+ROUTE_NOI_BAN_THU_KY = frozenset({("GET", P), ("GET", P + "/{session_id}")})
+
+
 def _route_duoi_tien_to():
     """MỌI route có đường bắt đầu bằng tiền tố lần xét (mọi module)."""
     from app.main import fastapi_app
@@ -68,12 +88,12 @@ def _route_duoi_tien_to():
 
 
 def _route_lan_xet():
-    """9 route lần xét của GĐ2-B + E10 (S1) — bỏ 3 route lựa chọn của C2."""
-    return {k: r for k, r in _route_duoi_tien_to().items() if k not in ROUTE_LUA_CHON_C2}
+    """9 route lần xét của GĐ2-B + E10 — bỏ 3 route lựa chọn của C2 và các route S1 (``ROUTE_THANH_VIEN_S1``)."""
+    return {k: r for k, r in _route_duoi_tien_to().items() if k not in ROUTE_LUA_CHON_C2 | ROUTE_THANH_VIEN_S1}
 
 
 def test_hd1_dung_9_route_cong_e10_dung_ma_thanh_cong():
-    assert set(_route_duoi_tien_to()) == set(ROUTE_HOP_DONG) | ROUTE_LUA_CHON_C2
+    assert set(_route_duoi_tien_to()) == set(ROUTE_HOP_DONG) | ROUTE_LUA_CHON_C2 | ROUTE_THANH_VIEN_S1
     routes = _route_lan_xet()
     assert set(routes) == set(ROUTE_HOP_DONG)
     for k, ma in ROUTE_HOP_DONG.items():
@@ -94,7 +114,8 @@ def test_hd9_moi_route_co_casbin_va_lop_phu_chi_admin_va_gioi_han_tan_suat():
     for k, r in _route_lan_xet().items():
         goi = _goi_trong_cay(r.dependant)
         assert deps.check_permission in goi, k
-        assert deps.require_review_admin in goi, k
+        cong = deps.require_review_viewer if k in ROUTE_NOI_BAN_THU_KY else deps.require_review_admin
+        assert goi & {deps.require_review_viewer, deps.require_review_admin} == {cong}, k
         assert hasattr(r.endpoint, "__wrapped__"), k  # @router.* ĐỨNG TRÊN @limiter.limit (tests/security/test_ratelimit_order_guard.py)
 
 
@@ -106,7 +127,10 @@ def test_hd1_ghim_ten_truong_request_va_khoa_la_bi_cam():
     from app.schemas import admission_review as s
 
     ky_vong = {
-        s.ReviewSessionCreateIn: {"academic_year", "admission_round_id"},
+        s.ReviewSessionCreateIn: {
+            "academic_year", "admission_round_id",
+            "scope_kind", "old_decision_number", "old_decision_date",  # S1 §3.1
+        },
         s.ReviewFloorsPutIn: {"version", "floors"},
         s.ReviewFloorIn: {"offering_academic_info_id", "floor_score"},
         s.ReviewSessionCancelIn: {"version", "reason"},
@@ -121,12 +145,15 @@ def test_hd1_ghim_ten_truong_phan_hoi():
     from app.schemas import admission_review as s
 
     # Phụ lục S3/S7 (24-11, loại "thêm trường phản hồi — không phá" HĐ4 §1.8): ``*_by_full_name`` (S3) và ``RowOut.unit_name`` (S7).
+    # Hợp đồng API S1 §3 + bổ sung 1 (cùng loại "thêm trường"): dòng có chú thích "S1".
     ky_vong = {
         s.SessionOut: {
             "id", "academic_year", "admission_round", "seq_no", "status", "version", "created_by_user_id",
             "created_by_full_name", "created_at", "updated_at", "cancelled_by_user_id", "cancelled_by_full_name",
             "cancelled_at", "cancel_reason", "quota_table", "floors", "latest_run", "latest_done_run_id", "available_actions",
+            "scope_kind", "old_decision", "member_count", "can_view_runs",  # S1
         },
+        s.OldDecisionOut: {"number", "signed_on"},  # S1
         s.AdmissionRoundRefOut: {"id", "round_code", "round_name"},
         s.QuotaTableStateOut: {"status", "version", "quota_fingerprint"},
         s.FloorOut: {
@@ -136,17 +163,23 @@ def test_hd1_ghim_ten_truong_phan_hoi():
         s.SessionListItemOut: {
             "id", "academic_year", "admission_round", "seq_no", "status", "version", "created_by_user_id",
             "created_by_full_name", "created_at", "floor_count", "latest_run",
+            "scope_kind", "old_decision", "member_count",  # S1
         },
         s.RunSummaryOut: {
             "id", "kind", "status", "rule_version", "requested_by_user_id", "requested_by_full_name", "requested_at",
             "finished_at", "duration_ms", "tab_counts", "config_changed_since_run", "rule_outdated",
+            "input_outdated", "scope_kind",  # S1
         },
         s.RunOut: {
             "id", "session_id", "kind", "status", "rule_version", "requested_by_user_id", "requested_by_full_name",
             "requested_at", "started_at", "finished_at", "duration_ms", "error_code", "inputs", "summary", "quota_view",
             "config_changed_since_run", "rule_outdated",
+            "input_outdated", "scope_kind",  # S1
         },
-        s.RunInputsOut: {"academic_year", "session_version", "floors", "quota_table", "fee_gate_mode", "snapshot_at"},
+        s.RunInputsOut: {
+            "academic_year", "session_version", "floors", "quota_table", "fee_gate_mode", "snapshot_at",
+            "scope_kind", "member_count", "member_set_sha256",  # S1 — VẮNG ở lượt toàn năm (``test_s1_hop_dong_api.py``)
+        },
         s.RunSummaryCountsOut: {"rows_total", "pool_total", "tab_counts", "reason_counts", "flag_counts", "warnings"},
         s.QuotaViewOut: {"majors", "groups"},
         s.QuotaViewMajorOut: {
@@ -172,8 +205,8 @@ def test_hd1_ghim_ten_truong_phan_hoi():
                          "floor_score"},
         s.DocumentGapsOut: {"missing", "not_verified"},
         s.PriorYearFindingOut: {"year", "basis", "status"},
-        s.SessionPageOut: {"items", "total", "page", "page_size", "total_pages"},
-        s.RunPageOut: {"items", "total", "page", "page_size", "total_pages"},
+        s.SessionPageOut: {"items", "total", "page", "page_size", "total_pages", "can_create", "supports_list_scope"},  # S1
+        s.RunPageOut: {"items", "total", "page", "page_size", "total_pages", "scope_kind", "supports_list_scope"},  # S1 bổ sung 6, 7
         s.RowPageOut: {"items", "total", "page", "page_size", "total_pages", "tab_counts"},
     }
     for model, ten in ky_vong.items():
@@ -186,7 +219,7 @@ def test_hd1_ghim_tham_so_truy_van_e2_e7_e9():
     def ten(k):
         return {p.name for p in routes[k].dependant.query_params}
 
-    assert ten(("GET", P)) == {"academic_year", "status", "page", "page_size"}
+    assert ten(("GET", P)) == {"academic_year", "status", "scope_kind", "page", "page_size"}  # ``scope_kind``: S1 §3.3
     assert ten(("GET", P + "/{session_id}/runs")) == {"page", "page_size"}
     assert ten(("GET", P + "/{session_id}/runs/{run_id}/rows")) == {
         "tab", "offering_academic_info_id", "reason_code", "flag", "page", "page_size",
@@ -236,9 +269,10 @@ def test_diem_san_sai(vao):
 def test_thao_tac_theo_trang_thai():
     from app.services.admission_review_service import session_actions
 
-    assert session_actions("draft") == ["edit_floors", "run_evaluate", "cancel"]
-    assert session_actions("cancelled") == []
-    assert session_actions("locked") == [] and session_actions("") == []  # trạng thái lạ ⇒ rỗng (fail-closed)
+    nam = {"scope_kind": "year", "can_manage": True}  # S1: hai tham số bắt buộc; ca theo danh sách ở ``test_s1_luat_thuan.py``
+    assert session_actions("draft", **nam) == ["edit_floors", "run_evaluate", "cancel"]
+    assert session_actions("cancelled", **nam) == []
+    assert session_actions("locked", **nam) == [] and session_actions("", **nam) == []  # trạng thái lạ ⇒ rỗng (fail-closed)
 
 
 @pytest.mark.parametrize("trang_thai", ["cancelled", "locked", "signed", ""])
@@ -248,7 +282,7 @@ def test_cong_ghi_tu_choi_khi_khong_con_thao_tac(trang_thai, thao_tac):
     from app.services.admission_review_service import require_session_action
 
     with pytest.raises(e.ReviewConflict) as loi:
-        require_session_action(trang_thai, thao_tac)
+        require_session_action(trang_thai, thao_tac, "year")
     assert loi.value.reason_code == "review_session_not_draft"
     assert loi.value.public_payload == {"reason_code": "review_session_not_draft", "status": trang_thai}
 
@@ -257,7 +291,7 @@ def test_cong_ghi_cho_qua_khi_nhap():
     from app.services.admission_review_service import require_session_action
 
     for thao_tac in ("edit_floors", "run_evaluate", "cancel"):
-        require_session_action("draft", thao_tac)
+        require_session_action("draft", thao_tac, "year")
 
 
 def _ast_ham(mod, ten):
@@ -342,14 +376,17 @@ def test_ast_doi_nam_hoc_vu_doc_san_lan_xet_nhap():
 
 
 def test_ket_qua_doi_cau_hinh_sau_run():
+    """Lần xét TOÀN NĂM: cách tính cũ, giữ nguyên (S1 bổ sung 1 §2; ca theo danh sách ở ``test_s1_luat_thuan.py``)."""
+    from app.services.admission_review_rules import SessionInputs
     from app.services.admission_review_service import config_changed_since_run
 
     qt = {"status": "draft", "version": 3, "quota_fingerprint": "a" * 64}
     vao = {"session_version": 2, "quota_table": dict(qt)}
-    assert config_changed_since_run(vao, session_version=2, quota_table=qt) is False
-    assert config_changed_since_run(vao, session_version=3, quota_table=qt) is True
+    nam = {"current": SessionInputs("year")}
+    assert config_changed_since_run(vao, session_version=2, quota_table=qt, **nam) is False
+    assert config_changed_since_run(vao, session_version=3, quota_table=qt, **nam) is True
     for k, v in (("status", "locked"), ("version", 4), ("quota_fingerprint", "b" * 64)):
-        assert config_changed_since_run(vao, session_version=2, quota_table={**qt, k: v}) is True, k
+        assert config_changed_since_run(vao, session_version=2, quota_table={**qt, k: v}, **nam) is True, k
 
 
 # ── BT25 / BT42 cho mã MỚI của L3a / L4 (khuôn ``test_gd2b_vi_tu_mot_nguon.py`` — module máy xét đã có ca riêng) ──────────────
@@ -495,4 +532,19 @@ def test_r20_ban_xem_luot_chay_co_co_rule_outdated(luat, cu):
     luot = _luot_gia(rules.RULE_VERSION if luat == "__HIEN_HANH__" else luat)
     bang = {"status": "locked", "version": 1, "quota_fingerprint": "x"}
     for ham in (review_service.run_summary_out, review_service.run_out):
-        assert ham(luot, session_version=1, quota_table=bang, names={})["rule_outdated"] is cu, ham.__name__
+        ban = ham(luot, session_version=1, quota_table=bang, names={}, current=rules.SessionInputs("year"))
+        assert ban["rule_outdated"] is cu, ham.__name__
+        assert ban["input_outdated"] is False, ham.__name__  # S1: cờ này CHỈ có nghĩa với lần xét theo danh sách
+        assert ban["scope_kind"] == "year", ham.__name__  # S1 bổ sung 5 §2: khoá mốc, có ở MỌI lượt
+
+
+def test_luot_cua_danh_sach_mang_pham_vi_danh_sach():
+    from app.services import admission_review_rules as rules
+    from app.services import admission_review_service as review_service
+
+    bang = {"status": "locked", "version": 1, "quota_fingerprint": "x"}
+    for ham in (review_service.run_summary_out, review_service.run_out):
+        ban = ham(
+            _luot_gia(rules.RULE_VERSION_LIST), session_version=1, quota_table=bang, names={}, current=rules.SessionInputs("list")
+        )
+        assert ban["scope_kind"] == "list", ham.__name__

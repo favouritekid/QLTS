@@ -51,12 +51,12 @@ interface Dem {
 }
 
 /** Máy chủ giả cho trang + hộp: E2, đợt theo năm, E1 trả `taoTra()`. */
-function mayChu(taoTra: () => Response, dotTra?: (year: number) => Response): Dem {
+function mayChu(taoTra: () => Response, dotTra?: (year: number) => Response, trangE2 = pageGia([listItemGia()])): Dem {
   const dem: Dem = { e2: 0, dot: {}, than: [] }
   server.use(
     http.get(RS, () => {
       dem.e2 += 1
-      return HttpResponse.json(pageGia([listItemGia()]))
+      return HttpResponse.json(trangE2)
     }),
     http.get(`${API}/api/v2/admin/years/:year/rounds`, ({ params }) => {
       const y = Number(params.year)
@@ -109,6 +109,48 @@ describe("M1 — tạo lần xét (E1)", () => {
     expect(within(dot).getByRole("option", { name: "Đợt 1 (D1) — Tạm dừng" })).toBeEnabled()
     expect(screen.getByTestId("tao-xac-nhan")).toBeDisabled()
 
+    await chonDotVaTao("8")
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/review-sessions/9"))
+    expect(dem.than).toEqual([{ academic_year: 2026, admission_round_id: 8 }])
+  })
+
+  it("S1 'Theo danh sách': một nửa Quyết định cũ ⇒ khoá nút; đủ hai ô ⇒ gửi phạm vi + Quyết định cũ", async () => {
+    const dem = mayChu(() => HttpResponse.json(sessionGia({ id: 9 }), { status: 201 }))
+    await moHop()
+    fireEvent.change(await screen.findByTestId("tao-dot"), { target: { value: "8" } })
+    fireEvent.click(screen.getByTestId("tao-pham-vi-list"))
+    fireEvent.change(screen.getByTestId("tao-qd-so"), { target: { value: " 1786 " } })
+    expect(screen.getByTestId("tao-xac-nhan")).toBeDisabled()
+    expect(screen.getByTestId("tao-qd-thieu")).toBeInTheDocument()
+    fireEvent.change(screen.getByTestId("tao-qd-ngay"), { target: { value: "2026-08-12" } })
+    await waitFor(() => expect(screen.getByTestId("tao-xac-nhan")).toBeEnabled())
+    fireEvent.click(screen.getByTestId("tao-xac-nhan"))
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/review-sessions/9"))
+    expect(dem.than).toEqual([
+      {
+        academic_year: 2026,
+        admission_round_id: 8,
+        scope_kind: "list",
+        old_decision_number: "1786",
+        old_decision_date: "2026-08-12",
+      },
+    ])
+  })
+
+  it("Codex lần 2 R3: máy chủ trước S1 ⇒ không có ô chọn phạm vi; thân gửi không có khoá S1", async () => {
+    // Biến thể phá: luôn hiện hai lựa chọn ⇒ chọn "Theo danh sách" là máy chủ cũ trả 422 ⇒ ĐỎ.
+    const bo = (o: Record<string, unknown>, khoa: string[]) =>
+      Object.fromEntries(Object.entries(o).filter(([k]) => !khoa.includes(k)))
+    const dong = bo(listItemGia({ latest_run: null }), ["scope_kind", "old_decision", "member_count"])
+    const dem = mayChu(
+      () => HttpResponse.json(sessionGia({ id: 9 }), { status: 201 }),
+      undefined,
+      bo(pageGia([dong]), ["can_create", "supports_list_scope"]),
+    )
+    await moHop()
+    await screen.findByTestId("tao-dot")
+    expect(screen.queryByTestId("tao-pham-vi-list")).toBeNull()
+    expect(screen.queryByTestId("tao-pham-vi-year")).toBeNull()
     await chonDotVaTao("8")
     await waitFor(() => expect(push).toHaveBeenCalledWith("/review-sessions/9"))
     expect(dem.than).toEqual([{ academic_year: 2026, admission_round_id: 8 }])

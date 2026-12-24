@@ -599,7 +599,7 @@ describe("F-L2-10 — mọi lối dùng chung MỘT truy vấn menu", () => {
           )}
           <FeeDetailClient feeId={5} />
           <ReviewSessionDetailClient sessionId={3} />
-          <ReviewRunTrackerBand sessionId={3} phase={LOI_UU_TIEN as never} onRetry={() => undefined} />
+          <ReviewRunTrackerBand sessionId={3} phase={LOI_UU_TIEN as never} runButton="Kiểm hồ sơ" onRetry={() => undefined} />
           <CouncilHandoffButton profile={[{ id: 31, academic_year: 2026 }]} />
           <AdminPipelineClient initialData={{ stages: [], statuses: [] }} />
         </>
@@ -1384,7 +1384,7 @@ describe("F-L2-16t…x — lối quay về / liên kết sang trang khác", () =
       nam: 2027,
       vung: "tao-loi",
       lienKet: "tao-lien-ket-bang-chi-tieu",
-      ve: () => <CreateReviewSessionDialog open onOpenChange={() => undefined} defaultYear={2026} />,
+      ve: () => <CreateReviewSessionDialog open onOpenChange={() => undefined} defaultYear={2026} allowListScope />,
       moc: taoLanXetLoi,
     },
     {
@@ -1425,7 +1425,7 @@ describe("F-L2-16t…x — lối quay về / liên kết sang trang khác", () =
       vai: "admin",
       duong: "/review-sessions/3",
       bo: ["/admin/priority-config"],
-      ve: () => <ReviewRunTrackerBand sessionId={3} phase={LOI_UU_TIEN as never} onRetry={() => undefined} />,
+      ve: () => <ReviewRunTrackerBand sessionId={3} phase={LOI_UU_TIEN as never} runButton="Kiểm hồ sơ" onRetry={() => undefined} />,
       moc: () => screen.findByTestId("kiem-loi"),
       am: () => {
         const loi = screen.getByTestId("kiem-loi")

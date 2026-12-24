@@ -27,7 +27,8 @@ số đo production (không tài khoản nào ở trạng thái ấy được đ
 NGƯỜI CHUẨN của mỗi vai (ca 6a khẳng định tiền đề ở MỨC DỮ LIỆU trước khi so — kế hoạch bản 6 T5): đang hoạt động; Quản lý /
 Cán bộ / Kế toán có gán đơn vị; KHÔNG có dòng quyền Thư ký còn hiệu lực (Admin qua cổng Thư ký nhờ VAI — không cần dòng);
 KHÔNG có quyền duyệt chéo; CTV có hồ sơ CTV; năm hiện hành hợp lệ trong tham số hệ thống. Menu phụ thuộc NGƯỜI nằm NGOÀI bản
-chụp (ca 6b): Quản lý / Cán bộ là Thư ký ⇒ thêm ``/quota-tables``; Cán bộ có quyền duyệt chéo ⇒ thêm ``/cross-review``; CTV
+chụp (ca 6b): Quản lý / Cán bộ là Thư ký ⇒ thêm ``/quota-tables`` và ``/review-sessions`` (S1: Ban thư ký xem lần xét theo danh
+sách — các dòng của bản chụp không đổi); Cán bộ có quyền duyệt chéo ⇒ thêm ``/cross-review``; CTV
 không có hồ sơ ⇒ thiếu ``/ctv``; Quản lý chưa gán đơn vị ⇒ dòng ``manager_no_unit``.
 
 Đặt dưới ``app/`` (không ``tests/``): công cụ cảnh báo chạy trong ảnh backend, mà ảnh loại ``tests/`` (``.dockerignore``).
@@ -54,7 +55,7 @@ MENU_SNAPSHOT_BY_ROLE: Dict[str, Dict[str, str]] = {
         "/reopen-requests": "yêu cầu mở lại",
         "/admin/cross-review-grants": "quyền duyệt chéo (chỉ Admin)",
         "/quota-tables": "Admin luôn là Thư ký (theo vai)",
-        "/review-sessions": "lần xét tuyển (chỉ Admin)",
+        "/review-sessions": "lần xét tuyển (Admin; người khác chỉ khi là Thư ký — S1)",
         "/admin/council-documents": "văn bản Hội đồng (Admin)",
         "/admin/review-secretaries": "gán Thư ký (chỉ Admin)",
         "/finance": "tổng quan tài chính",

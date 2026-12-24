@@ -163,6 +163,57 @@ describe("M1 — dòng danh sách (hiện nguyên số / cờ máy chủ)", () =
     expect(screen.queryByTestId("lan-xet-3-luot-cau-hinh-doi")).toBeNull()
   })
 
+  it("S1: ba cột Phạm vi / Quyết định cũ / Số em — `list` hiện đủ, `year` hiện gạch", async () => {
+    mayChuE2(() =>
+      HttpResponse.json(
+        pageGia([
+          listItemGia({
+            id: 3,
+            scope_kind: "list",
+            old_decision: { number: "1786", signed_on: "2026-08-12" },
+            member_count: 0,
+            latest_run: null,
+          }),
+          listItemGia({ id: 4, seq_no: 2 }),
+        ]),
+      ),
+    )
+    await moTrang()
+    expect(await screen.findByTestId("lan-xet-3-pham-vi")).toHaveTextContent("Theo danh sách")
+    expect(screen.getByTestId("lan-xet-3-qd-cu")).toHaveTextContent("Số 1786 ngày 12/08/2026")
+    expect(screen.getByTestId("lan-xet-3-so-em")).toHaveTextContent(/^0$/)
+    expect(screen.getByTestId("lan-xet-4-pham-vi")).toHaveTextContent("Toàn năm")
+    expect(screen.getByTestId("lan-xet-4-qd-cu")).toHaveTextContent(/^—$/)
+    expect(screen.getByTestId("lan-xet-4-so-em")).toHaveTextContent(/^—$/)
+  })
+
+  it("S1: lượt `input_outdated` ⇒ nhãn nói danh sách / điểm sàn / bảng chỉ tiêu, không phải 'Cấu hình đã đổi'", async () => {
+    mayChuE2(() =>
+      HttpResponse.json(
+        pageGia([
+          listItemGia({
+            scope_kind: "list",
+            member_count: 2,
+            latest_run: runSummaryGia({ scope_kind: "list", config_changed_since_run: true, input_outdated: true }),
+          }),
+        ]),
+      ),
+    )
+    await moTrang()
+    expect(await screen.findByTestId("lan-xet-3-luot-cau-hinh-doi")).toHaveTextContent(
+      /^Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi$/,
+    )
+  })
+
+  it("S1: `can_create` false ⇒ ẩn nút 'Tạo lần xét'; true ⇒ còn", async () => {
+    mayChuE2((lan) => HttpResponse.json(pageGia([listItemGia()], { can_create: lan !== 1 })))
+    await moTrang()
+    await screen.findByTestId("ds-lan-xet")
+    expect(screen.queryByTestId("nut-tao-lan-xet")).toBeNull()
+    fireEvent.click(screen.getByTestId("ds-lan-xet-tai-lai"))
+    expect(await screen.findByTestId("nut-tao-lan-xet")).toBeInTheDocument()
+  })
+
   it("rỗng ⇒ câu 'Chưa có lần xét nào cho bộ lọc này.'", async () => {
     mayChuE2(() => HttpResponse.json(pageGia([])))
     await moTrang({ nam: "2030" })

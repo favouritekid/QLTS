@@ -9,7 +9,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { formatDateTimeVN } from "@/lib/document-review/messages"
 import { useReviewRun, useReviewSession } from "@/lib/hooks/use-review-sessions"
-import { RUN_RULE_OUTDATED_MESSAGE } from "@/lib/review-selections/messages"
+import { RUN_RULE_OUTDATED_FACT, RUN_RULE_OUTDATED_MESSAGE } from "@/lib/review-selections/messages"
 import {
   OLD_RUN_NOTE,
   RELOADING,
@@ -29,6 +29,7 @@ import {
   userRef,
   type RunViewTab,
 } from "@/lib/review-sessions/messages"
+import { RUNS_NOT_VIEWABLE, RUN_INPUT_OUTDATED_BANNER } from "@/lib/review-sessions/member-messages"
 import { classifyRunStatus } from "@/lib/review-sessions/run-tracking"
 import { reviewSessionHref, type ReviewRunRowFilters } from "@/lib/review-sessions/url"
 
@@ -63,12 +64,15 @@ export function ReviewRunDetailClient({
   filters?: ReviewRunRowFilters
 }) {
   const sq = useReviewSession(sessionId)
-  const rq = useReviewRun(sessionId, runId)
+  // S1: E8 / E9 chỉ gọi khi E3 nói được xem (`can_view_runs`).
+  const canViewRuns = sq.data?.can_view_runs === true
+  const rq = useReviewRun(sessionId, runId, canViewRuns)
   const [view, setView] = useState<RunViewTab>("ket-qua")
   const busy = sq.isFetching || rq.isFetching
   const reload = () => {
     void sq.refetch()
-    void rq.refetch()
+    // `refetch` bỏ qua `enabled` ⇒ tự chặn.
+    if (canViewRuns) void rq.refetch()
   }
 
   if (rq.isError || sq.isError) {
@@ -91,6 +95,21 @@ export function ReviewRunDetailClient({
     )
   }
 
+  if (sq.data && !sq.data.can_view_runs) {
+    return (
+      <div className="space-y-3">
+        <p className="text-sm text-muted-foreground" data-testid="luot-khong-duoc-xem">
+          {RUNS_NOT_VIEWABLE}
+        </p>
+        <Button asChild variant="ghost">
+          <Link href={reviewSessionHref(sessionId)} data-testid="ve-lan-xet">
+            Về lần xét
+          </Link>
+        </Button>
+      </div>
+    )
+  }
+
   if (!rq.data || !sq.data) {
     return (
       <p className="flex items-center gap-2 text-sm text-muted-foreground" data-testid="luot-dang-tai">
@@ -105,7 +124,10 @@ export function ReviewRunDetailClient({
   const warnings = run.summary?.warnings ?? []
   // Mục 43 — cùng luật với trang lần xét (`configChangedNotice`): lần xét đã huỷ ⇒ không băng; không có nút "Kiểm hồ sơ" ⇒
   // câu chỉ nêu sự thật.
-  const configNotice = configChangedNotice(s, run.config_changed_since_run)
+  // S1: `input_outdated` (chỉ `list`) có băng riêng — thêm / bỏ em cũng bật cờ cấu hình, câu cấu hình khi ấy sẽ sai.
+  const configNotice = run.input_outdated ? null : configChangedNotice(s, run.config_changed_since_run)
+  const inputNotice = configChangedNotice(s, run.input_outdated)
+  const ruleNotice = configChangedNotice(s, run.rule_outdated)
 
   return (
     <div className="space-y-4">
@@ -160,11 +182,17 @@ export function ReviewRunDetailClient({
           <AlertDescription>{configNotice === "act" ? RUN_CONFIG_CHANGED_BANNER : RUN_CONFIG_CHANGED_FACT}</AlertDescription>
         </Alert>
       ) : null}
+      {inputNotice ? (
+        <Alert data-testid="bang-luot-dau-vao-doi">
+          <AlertTriangle className="h-4 w-4" />
+          <AlertDescription>{RUN_INPUT_OUTDATED_BANNER}</AlertDescription>
+        </Alert>
+      ) : null}
       {/* R20 / R24: lượt tính theo bộ luật cũ (cờ máy chủ `rule_outdated`) — không ghi lựa chọn được; màn chỉ báo. */}
-      {run.rule_outdated ? (
+      {ruleNotice ? (
         <Alert data-testid="bang-luot-luat-cu">
           <AlertTriangle className="h-4 w-4" />
-          <AlertDescription>{RUN_RULE_OUTDATED_MESSAGE}</AlertDescription>
+          <AlertDescription>{ruleNotice === "act" ? RUN_RULE_OUTDATED_MESSAGE : RUN_RULE_OUTDATED_FACT}</AlertDescription>
         </Alert>
       ) : null}
       {warnings.map((w) => (

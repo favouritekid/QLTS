@@ -8,13 +8,20 @@ thư ký xem TOÀN TRƯỜNG — không lọc đơn vị), C5 22-11 (cờ "đang
 Luật (dịch vụ là lớp kiểm trước, trả lỗi rõ; bất biến CSDL ở trigger + CHECK):
 
 * **Ghi** (:func:`record_selection`) — một giao dịch, thứ tự khoá (thiết kế §3.1 "ghi lựa chọn"): [cổng
-  ``deps.require_review_secretary`` đã giữ dòng ``user`` của người bấm ``FOR SHARE`` + quyền gán ``FOR SHARE``] → dòng lần xét
-  ``FOR UPDATE`` (KHÔNG lấy khoá năm) → hồ sơ ``FOR UPDATE`` → đọc lượt ``evaluate`` mới nhất + dòng của hồ sơ + lựa chọn hiệu lực
-  → chèn. Khoá ngoại ``decided_by_user_id`` lấy ``FOR KEY SHARE`` trên dòng người bấm — cổng đã giữ ``FOR SHARE`` (mạnh hơn) ngay
+  ``deps.require_review_secretary`` đã giữ dòng ``user`` của người bấm ``FOR SHARE`` + quyền gán ``FOR SHARE``] → [S1, chỉ lần xét
+  theo danh sách: khoá năm CHIA SẺ] → dòng lần xét ``FOR UPDATE`` → hồ sơ ``FOR UPDATE`` → đọc lượt ``evaluate`` mới nhất + dòng của
+  hồ sơ + lựa chọn hiệu lực → chèn (:func:`_lock_session_for_selection`). Khoá ngoại ``decided_by_user_id`` lấy ``FOR KEY SHARE`` trên dòng người bấm — cổng đã giữ ``FOR SHARE`` (mạnh hơn) ngay
   từ đầu, trước mọi khoá khác ⇒ không khoá thêm dòng ``user`` nào (cùng chiều K4 "người → các dòng khác"; không cần
   ``lock_users_in_id_order``). KHÔNG đọc / khoá dòng tiền nào.
 * So ``based_on_row_hash`` với ``row_hash`` của dòng (lượt ``evaluate`` ĐÃ XONG mới nhất, hồ sơ) dưới khoá dòng lần xét — lượt
   chạy ghi kết quả cũng khoá dòng ấy ⇒ hai việc nối tiếp. Lệch ⇒ 409 ``SELECTION_STALE`` (ĐT3 T9), không ghi gì.
+* S1 — lần xét THEO DANH SÁCH: ``based_on_run_id`` (lượt người bấm đang xem) BẮT BUỘC (400 ``based_on_run_id_required``); khác lượt mới
+  nhất ⇒ 409 ``SELECTION_STALE``; danh sách / điểm sàn / bảng chỉ tiêu hiện tại khác đầu vào của lượt mới nhất ⇒ 409
+  ``RUN_INPUT_OUTDATED``. Danh sách và điểm sàn đứng yên nhờ khoá dòng lần xét, bảng chỉ tiêu đứng yên nhờ khoá năm ⇒ điều vừa kiểm còn
+  đúng tới lúc commit. Cả ba đứng TRƯỚC phép so mã băm: bỏ em A, thêm em B, hay giảm chỉ tiêu ngành, thì dòng của em X giữ nguyên
+  mã băm nhưng thứ hạng và số chỗ đã khác — hai thứ ấy không nằm trong mã băm. Lựa chọn đã ghi cũng thành cũ (``input_outdated``) khi
+  lượt nó DỰA VÀO khác danh sách / điểm sàn / bảng chỉ tiêu hiện tại, kể cả sau khi đã chạy lại. Lần xét toàn năm:
+  ``based_on_run_id`` tuỳ chọn, không có lý do cũ này.
 * ``supersedes_id`` gửi lên = lựa chọn hiệu lực người bấm đã thấy (``null`` = chưa có). Khác lựa chọn hiệu lực hiện tại ⇒ 409
   ``SELECTION_CHANGED`` — hai Thư ký bấm cùng hồ sơ thì người sau không đè im lặng lên người trước. [ĐX — thêm ngoài thiết kế.]
 * Lý do bắt buộc với ``exclude_this_session`` / ``defer_supplement`` (owner C6) ⇒ 400 ``selection_reason_required``.
@@ -45,13 +52,13 @@ Dịch vụ thuần: không import FastAPI, ném lỗi miền, chỉ ``flush`` (
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 import structlog
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models
-from app.models.admission_review import REVIEW_SESSION_DRAFT
+from app.models.admission_review import REVIEW_SCOPE_LIST, REVIEW_SESSION_DRAFT
 from app.models.admission_review_selection import (
     SELECTION_ADMIT_OVER_MAJOR_QUOTA,
     SELECTION_ADMIT_WITHOUT_ETHNIC_BONUS,
@@ -64,7 +71,8 @@ from app.models.admission_review_selection import (
 from app.repositories import admission_review_repository as review_repo
 from app.repositories import admission_review_selection_repository as repo
 from app.services import admission_review_errors as review_errors
-from app.services.admission_review_rules import RULE_VERSION
+from app.services.admission_review_rules import SessionInputs, current_rule_version
+from app.services.admission_review_rules import input_outdated as rules_input_outdated
 from app.services.admission_review_rules import rule_outdated as rules_rule_outdated
 from app.services.admission_review_rules import (
     FLAG_MAJOR_INACTIVE,
@@ -74,6 +82,7 @@ from app.services.admission_review_rules import (
     HINT_CONSIDER_NEXT_CHOICE,
     HINT_DEFER_SUPPLEMENT,
 )
+from app.services.admission_review_service import _locked_session, session_inputs_of
 from app.utils.exceptions import ConflictError, ResourceNotFoundError, ValidationError
 
 log = structlog.get_logger(__name__)
@@ -194,32 +203,78 @@ def applicable_selection_kinds(
     ]
 
 
-def selection_rule_outdated(latest_run_rule_version: Optional[str], based_on_run_rule_version: Optional[str]) -> bool:
+def selection_rule_outdated(
+    latest_run_rule_version: Optional[str], based_on_run_rule_version: Optional[str], scope_kind: str
+) -> bool:
     """R32 / W3 (Codex 27-11) — MỘT vị từ cho bản đọc lựa chọn và phép kiểm cờ "đang ngừng" của C4: lựa chọn CŨ theo luật khi lượt
-    ``evaluate`` xong mới nhất HOẶC lượt mà lựa chọn dựa vào tính theo bộ luật khác ``RULE_VERSION`` hiện hành
+    ``evaluate`` xong mới nhất HOẶC lượt mà lựa chọn dựa vào tính theo bộ luật khác bộ luật hiện hành của PHẠM VI lần xét
     (``admission_review_rules.rule_outdated`` — cùng vị từ với cổng ghi R20 và cờ ``rule_outdated`` của lượt). Mã băm dòng khớp
     KHÔNG cứu được: dữ liệu vào giống nhau nhưng kết quả theo luật cũ."""
-    return rules_rule_outdated(latest_run_rule_version) or rules_rule_outdated(based_on_run_rule_version)
+    return rules_rule_outdated(latest_run_rule_version, scope_kind) or rules_rule_outdated(
+        based_on_run_rule_version, scope_kind
+    )
+
+
+@dataclass(frozen=True)
+class SessionStaleness:
+    """S1 — căn cứ "đầu vào đã đổi" của MỘT lần xét, đọc một lần cho cả danh sách lựa chọn: danh sách + điểm sàn + bảng chỉ tiêu HIỆN
+    TẠI và ``inputs`` của các lượt mà lựa chọn dựa vào. Cả bốn đường đọc (phản hồi sau ghi, danh sách, lịch sử, phép kiểm cờ "đang ngừng") hỏi qua đây."""
+
+    current: SessionInputs
+    run_inputs: Mapping[int, Mapping[str, Any]]
+
+    @property
+    def scope_kind(self) -> str:
+        return self.current.scope_kind
+
+    def input_outdated(self, based_on_run_id: Optional[int]) -> bool:
+        """Lượt ``based_on_run_id`` có tính trên danh sách / điểm sàn / bảng chỉ tiêu khác bây giờ không. Toàn năm ⇒ luôn ``False``;
+        theo danh sách mà không đọc được ``inputs`` của lượt ⇒ ``True`` (fail-closed)."""
+        inputs = self.run_inputs.get(int(based_on_run_id)) if based_on_run_id is not None else None
+        return rules_input_outdated(inputs or {}, self.current)
+
+    def input_reason(self, based_on_run_id: Optional[int]) -> Optional[str]:
+        """Lý do cũ theo đầu vào của MỘT lựa chọn; ``None`` = không cũ. Lần xét đã huỷ ⇒ nói đúng điều ấy: sàn đã giải phóng nên không còn
+        biết đầu vào có đổi hay không — báo "đã đổi" là sai khi chẳng gì đổi, báo "còn đúng" là sai khi nó đã cũ từ trước lúc huỷ."""
+        if not self.input_outdated(based_on_run_id):
+            return None
+        return STALE_REASON_SESSION_CANCELLED if self.current.floors is None else STALE_REASON_INPUT_OUTDATED
+
+
+async def _staleness(db: AsyncSession, session: Any, run_ids: Iterable[Optional[int]]) -> SessionStaleness:
+    """Toàn năm: không đọc gì thêm. Theo danh sách: số câu cố định, không theo số lựa chọn."""
+    current = await session_inputs_of(db, session)
+    if current.scope_kind != REVIEW_SCOPE_LIST:
+        return SessionStaleness(current, {})
+    return SessionStaleness(current, await repo.run_inputs(db, [r for r in run_ids if r is not None]))
 
 
 #: R40 / Y4 (owner 28-11, Codex rà lại lần 2): lý do một lựa chọn "đã cũ" — máy chủ nói RÕ nguyên nhân để giao diện hiện câu
 #: riêng (trước: một cờ ``is_stale`` gộp cả hai ⇒ giao diện báo "kết quả hồ sơ đã đổi" cả khi chỉ luật đã đổi).
 #: ``row_changed``: dòng hiện tại (lượt ``evaluate`` xong mới nhất) không còn hồ sơ này, hoặc mã băm dòng lệch mã băm lựa chọn dựa vào.
 #: ``rule_outdated``: lượt mới nhất / lượt dựa vào tính theo bộ luật khác luật hiện hành (:func:`selection_rule_outdated`).
+#: ``input_outdated`` (S1, chỉ lần xét theo danh sách): danh sách / điểm sàn / bảng chỉ tiêu hiện tại khác lượt mà lựa chọn dựa vào
+#: (:meth:`SessionStaleness.input_outdated`). ``session_cancelled`` (S1, chỉ lần xét theo danh sách): lần xét đã huỷ — thay cho
+#: ``input_outdated`` (:meth:`SessionStaleness.input_reason`).
 STALE_REASON_ROW_CHANGED = "row_changed"
 STALE_REASON_RULE_OUTDATED = "rule_outdated"
+STALE_REASON_INPUT_OUTDATED = "input_outdated"
+STALE_REASON_SESSION_CANCELLED = "session_cancelled"
 
 
 def selection_stale_reasons(
-    current_row_hash: Optional[str], based_on_row_hash: Optional[str], *, rule_outdated: bool
+    current_row_hash: Optional[str], based_on_row_hash: Optional[str], *, rule_outdated: bool, input_reason: Optional[str]
 ) -> List[str]:
     """MỘT nguồn "lựa chọn đã cũ và vì sao" cho bản đọc (``stale_reasons`` / ``is_stale``) và phép kiểm cờ "đang ngừng" của C4
-    (:func:`classify_inactive_row`). Thứ tự cố định: ``row_changed`` trước ``rule_outdated``; cả hai ⇒ cả hai; rỗng = không cũ."""
+    (:func:`classify_inactive_row`). Thứ tự cố định: ``row_changed``, ``rule_outdated``, rồi lý do theo đầu vào (``input_reason`` —
+    :meth:`SessionStaleness.input_reason`); nhiều lý do ⇒ đủ cả; rỗng = không cũ. Hai tham số sau bắt buộc truyền, không mặc định."""
     reasons: List[str] = []
     if current_row_hash is None or current_row_hash != based_on_row_hash:
         reasons.append(STALE_REASON_ROW_CHANGED)
     if rule_outdated:
         reasons.append(STALE_REASON_RULE_OUTDATED)
+    if input_reason is not None:
+        reasons.append(input_reason)
     return reasons
 
 
@@ -230,8 +285,11 @@ def _view(
     full_name: Any,
     *,
     rule_outdated: bool,
+    input_reason: Optional[str],
 ) -> Dict[str, Any]:
-    reasons = selection_stale_reasons(current_row_hash, sel.based_on_row_hash, rule_outdated=rule_outdated)
+    reasons = selection_stale_reasons(
+        current_row_hash, sel.based_on_row_hash, rule_outdated=rule_outdated, input_reason=input_reason
+    )
     return {
         "id": sel.id,
         "session_id": sel.session_id,
@@ -257,6 +315,24 @@ def _view(
 # ---------------------------------------------------------------------------------------------------------------------
 # Ghi
 # ---------------------------------------------------------------------------------------------------------------------
+async def _lock_session_for_selection(db: AsyncSession, session_id: int) -> models.AdmissionReviewSession:
+    """Khoá dòng lần xét ``FOR UPDATE``. Theo danh sách thì lấy khoá năm CHIA SẺ trước (``_locked_session`` — MỘT chỗ khoá với E4 / E5,
+    M5–M7): mọi lệnh đổi bảng chỉ tiêu lấy khoá ấy ĐỘC QUYỀN, nên không commit được giữa lúc kiểm lượt còn đúng và lúc chèn. Toàn năm: chỉ
+    dòng lần xét, như trước. Đọc phạm vi không khoá được vì trigger ``admission_review_session_scope_guard`` cấm đổi.
+
+    Câu đọc ấy chưa thấy lần xét ⇒ 404 NGAY, không thử khoá: lần xét vừa được tạo xen giữa hai câu thì phạm vi của nó chưa ai đọc, khoá
+    dòng lúc ấy có thể trúng một lần xét theo danh sách mà thiếu khoá năm."""
+    seen = await review_repo.get_session(db, session_id)
+    if seen is None:
+        raise review_errors.review_session_not_found()
+    if seen.scope_kind == REVIEW_SCOPE_LIST:
+        return (await _locked_session(db, session_id))[1]
+    session = await review_repo.lock_session(db, session_id)
+    if session is None:
+        raise review_errors.review_session_not_found()
+    return session
+
+
 async def record_selection(
     db: AsyncSession,
     *,
@@ -267,20 +343,23 @@ async def record_selection(
     supersedes_id: Optional[int],
     note: Optional[str],
     actor_id: int,
+    based_on_run_id: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """Ghi MỘT lựa chọn mới cho (lần xét, hồ sơ). Trả bản xem của dòng vừa chèn. Không ghi gì khi lỗi."""
+    """Ghi MỘT lựa chọn mới cho (lần xét, hồ sơ). Trả bản xem của dòng vừa chèn. Không ghi gì khi lỗi. ``based_on_run_id``: xem mục S1
+    ở đầu tệp (theo danh sách thì bắt buộc; toàn năm không gửi thì như trước)."""
     note = normalize_note(note)
     if kind in SELECTION_KINDS_REASON_REQUIRED and note is None:
         raise SelectionValidationError(REASON_REQUIRED, {"kind": kind})
 
-    # Khoá: lần xét FOR UPDATE (không khoá năm) → hồ sơ FOR UPDATE.
-    session = await review_repo.lock_session(db, session_id)
-    if session is None:
-        raise review_errors.review_session_not_found()
+    # Khoá: [năm, chỉ theo danh sách] → lần xét FOR UPDATE → hồ sơ FOR UPDATE.
+    session = await _lock_session_for_selection(db, session_id)
     if session.status != REVIEW_SESSION_DRAFT:
         raise review_errors.ReviewConflict(
             review_errors.REVIEW_SESSION_NOT_DRAFT, {"status": str(session.status)}, detail=MESSAGE_SESSION_NOT_DRAFT
         )
+    is_list = session.scope_kind == REVIEW_SCOPE_LIST
+    if is_list and based_on_run_id is None:
+        raise review_errors.based_on_run_id_required()
     if not await repo.lock_profile(db, profile_id):
         raise SelectionNotFound()
 
@@ -288,11 +367,21 @@ async def record_selection(
     if run_id is not None:
         # R20 (Codex S1): kết quả theo bộ luật cũ không dùng được — TRƯỚC mọi so mã băm (mã băm khớp dòng cũ vẫn là kết quả cũ).
         run_rule = await repo.run_rule_version(db, run_id)
-        if rules_rule_outdated(run_rule):
+        if rules_rule_outdated(run_rule, session.scope_kind):
             raise SelectionConflict(
                 RUN_RULE_OUTDATED,
-                {"latest_run_id": int(run_id), "run_rule_version": run_rule, "current_rule_version": RULE_VERSION},
+                {
+                    "latest_run_id": int(run_id),
+                    "run_rule_version": run_rule,
+                    "current_rule_version": current_rule_version(session.scope_kind),
+                },
             )
+        # S1 — lượt người bấm đang xem không còn là lượt mới nhất ⇒ thứ hạng / số chỗ có thể đã khác dù mã băm dòng trùng.
+        if based_on_run_id is not None and int(based_on_run_id) != int(run_id):
+            raise SelectionConflict(SELECTION_STALE, {"latest_run_id": int(run_id)})
+    staleness = await _staleness(db, session, [run_id])
+    if is_list and run_id is not None and staleness.input_outdated(run_id):
+        raise review_errors.run_input_outdated()
     row = await repo.get_row(db, run_id, profile_id) if run_id is not None else None
     if row is None:
         raise SelectionNotFound()
@@ -333,40 +422,55 @@ async def record_selection(
         supersedes_id=current_id,
     )
     person = await repo.user_summary(db, actor_id)
-    # Vừa ghi: lượt mới nhất = lượt dựa vào = ``run_id``, đã qua cổng R20 ở trên (luật hiện hành) ⇒ không cũ theo luật.
+    # Vừa ghi: lượt mới nhất = lượt dựa vào = ``run_id``, đã qua cổng R20 và cổng đầu vào ở trên ⇒ không cũ theo luật / đầu vào.
     return _view(
         sel,
         row.row_hash,
         person[0] if person else None,
         person[1] if person else None,
-        rule_outdated=selection_rule_outdated(run_rule, run_rule),
+        rule_outdated=selection_rule_outdated(run_rule, run_rule, session.scope_kind),
+        input_reason=staleness.input_reason(run_id),
     )
 
 
 # ---------------------------------------------------------------------------------------------------------------------
 # Đọc
 # ---------------------------------------------------------------------------------------------------------------------
-async def _require_session(db: AsyncSession, session_id: int) -> None:
-    if not await repo.session_exists(db, session_id):
+async def _require_session(db: AsyncSession, session_id: int) -> models.AdmissionReviewSession:
+    session = await review_repo.get_session(db, session_id)
+    if session is None:
         raise review_errors.review_session_not_found()
+    return session
+
+
+async def _views(db: AsyncSession, session: models.AdmissionReviewSession, rows: Sequence[Any]) -> List[Dict[str, Any]]:
+    """Bản xem của các hàng ``repo.list_effective_selections`` / ``repo.selection_history`` (cùng hình) — MỘT chỗ cho hai đường đọc."""
+    staleness = await _staleness(db, session, [r[0].based_on_run_id for r in rows])
+    return [
+        _view(
+            s,
+            h,
+            un,
+            fn,
+            rule_outdated=selection_rule_outdated(lr, br, staleness.scope_kind),
+            input_reason=staleness.input_reason(s.based_on_run_id),
+        )
+        for s, h, un, fn, lr, br in rows
+    ]
 
 
 async def list_selections(db: AsyncSession, *, session_id: int) -> Dict[str, Any]:
     """Lựa chọn HIỆU LỰC của mọi hồ sơ trong lần xét (Ban thư ký xem toàn trường — không lọc đơn vị) + lượt mới nhất."""
-    await _require_session(db, session_id)
+    session = await _require_session(db, session_id)
     latest = await repo.latest_done_evaluate_run_id(db, session_id)
-    items = [
-        _view(s, h, un, fn, rule_outdated=selection_rule_outdated(lr, br))
-        for s, h, un, fn, lr, br in await repo.list_effective_selections(db, session_id)
-    ]
+    items = await _views(db, session, await repo.list_effective_selections(db, session_id))
     return {"session_id": session_id, "latest_run_id": latest, "items": items}
 
 
 async def selection_history(db: AsyncSession, *, session_id: int, profile_id: int) -> Dict[str, Any]:
     """Mọi lựa chọn của một hồ sơ trong lần xét (mới trước) + id lựa chọn hiệu lực (``None`` = chưa có)."""
-    await _require_session(db, session_id)
-    rows = await repo.selection_history(db, session_id, profile_id)
-    items = [_view(s, h, un, fn, rule_outdated=selection_rule_outdated(lr, br)) for s, h, un, fn, lr, br in rows]
+    session = await _require_session(db, session_id)
+    items = await _views(db, session, await repo.selection_history(db, session_id, profile_id))
     replaced = {i["supersedes_id"] for i in items if i["supersedes_id"] is not None}
     effective = next((i["id"] for i in items if i["id"] not in replaced), None)
     return {"session_id": session_id, "profile_id": profile_id, "effective_selection_id": effective, "items": items}
@@ -377,7 +481,7 @@ async def selection_history(db: AsyncSession, *, session_id: int, profile_id: in
 # ---------------------------------------------------------------------------------------------------------------------
 PROBLEM_MISSING = "missing"  # chưa có lựa chọn
 PROBLEM_NOT_RESOLVING = "not_resolving"  # có lựa chọn nhưng không phải "Vẫn giữ" / "Loại khỏi lần này"
-PROBLEM_STALE = "stale"  # lựa chọn dựa trên dòng cũ (mã băm lệch dòng hiện tại) HOẶC kết quả theo luật cũ (R32 / W3)
+PROBLEM_STALE = "stale"  # lựa chọn dựa trên dòng cũ (mã băm lệch) HOẶC luật cũ (R32 / W3) HOẶC danh sách / điểm sàn / bảng chỉ tiêu cũ (S1)
 
 
 @dataclass(frozen=True)
@@ -389,30 +493,44 @@ class InactiveFlagBlocker:
 
 
 def classify_inactive_row(
-    *, row_hash: str, selection_kind: Optional[str], selection_row_hash: Optional[str], rule_outdated: bool
+    *,
+    row_hash: str,
+    selection_kind: Optional[str],
+    selection_row_hash: Optional[str],
+    rule_outdated: bool,
+    input_outdated: bool,
 ) -> Optional[str]:
     """Một dòng MANG cờ "đang ngừng": ``None`` = đã xử lý; ngược lại một trong ``PROBLEM_*``. Hàm THUẦN (test bảng chân trị).
     Owner C5: chỉ ``keep_despite_inactive`` / ``exclude_this_session`` xử lý được cờ; lựa chọn phải còn khớp dòng hiện tại VÀ
-    (R32 / W3) không cũ theo luật (``rule_outdated`` = :func:`selection_rule_outdated` — bắt buộc truyền, không mặc định)."""
+    (R32 / W3) không cũ theo luật (``rule_outdated`` = :func:`selection_rule_outdated`) VÀ (S1) không cũ theo đầu vào
+    (``input_outdated``) — cả hai bắt buộc truyền, không mặc định."""
     if selection_kind is None:
         return PROBLEM_MISSING
     if selection_kind not in SELECTION_KINDS_RESOLVING_INACTIVE:
         return PROBLEM_NOT_RESOLVING
-    if selection_stale_reasons(row_hash, selection_row_hash, rule_outdated=rule_outdated):
+    input_reason = STALE_REASON_INPUT_OUTDATED if input_outdated else None
+    if selection_stale_reasons(row_hash, selection_row_hash, rule_outdated=rule_outdated, input_reason=input_reason):
         return PROBLEM_STALE
     return None
 
 
 async def inactive_flag_blockers(db: AsyncSession, session_id: int) -> List[InactiveFlagBlocker]:
-    """Dòng của lượt ``evaluate`` mới nhất mang cờ "đang ngừng" mà CHƯA được xử lý (MỘT câu đọc). Chưa có lượt xong ⇒ rỗng (C4
-    chặn đề xuất vì lý do khác). Người gọi (C4) phải giữ dòng lần xét ``FOR UPDATE`` để kết quả còn đúng tới lúc ghi."""
+    """Dòng của lượt ``evaluate`` mới nhất mang cờ "đang ngừng" mà CHƯA được xử lý (số câu đọc cố định). Chưa có lượt xong ⇒ rỗng (C4
+    chặn đề xuất vì lý do khác); lần xét không có ⇒ 404. Người gọi (C4) phải giữ khoá năm rồi dòng lần xét ``FOR UPDATE`` để kết quả còn
+    đúng tới lúc ghi (theo danh sách: kết quả phụ thuộc cả bảng chỉ tiêu)."""
+    session = await _require_session(db, session_id)
+    rows = await repo.rows_with_flags_and_effective_selection(db, session_id, INACTIVE_FLAGS)
+    staleness = await _staleness(db, session, [r.selection_run_id for r in rows])
     out: List[InactiveFlagBlocker] = []
-    for r in await repo.rows_with_flags_and_effective_selection(db, session_id, INACTIVE_FLAGS):
+    for r in rows:
         problem = classify_inactive_row(
             row_hash=r.row_hash,
             selection_kind=r.selection_kind,
             selection_row_hash=r.selection_row_hash,
-            rule_outdated=selection_rule_outdated(r.latest_run_rule_version, r.based_on_run_rule_version),
+            rule_outdated=selection_rule_outdated(
+                r.latest_run_rule_version, r.based_on_run_rule_version, session.scope_kind
+            ),
+            input_outdated=staleness.input_outdated(r.selection_run_id),
         )
         if problem is not None:
             out.append(
@@ -427,7 +545,14 @@ async def inactive_flag_blockers(db: AsyncSession, session_id: int) -> List[Inac
 
 
 async def assert_inactive_flags_resolved(db: AsyncSession, session_id: int) -> None:
-    """Chặn "Đề xuất khoá" khi còn dòng cờ "đang ngừng" chưa xử lý ⇒ 409 ``INACTIVE_FLAG_UNRESOLVED`` (id hồ sơ tăng dần)."""
+    """Chặn "Đề xuất khoá" khi còn dòng cờ "đang ngừng" chưa xử lý ⇒ 409 ``INACTIVE_FLAG_UNRESOLVED`` (id hồ sơ tăng dần).
+
+    S1: lượt mới nhất tính trên danh sách / điểm sàn / bảng chỉ tiêu khác bây giờ ⇒ 409 ``RUN_INPUT_OUTDATED`` TRƯỚC — em mới vào danh
+    sách chưa có dòng nào, nên "không còn cờ nào" không nói gì về em ấy. Toàn năm: không đổi."""
+    session = await _require_session(db, session_id)
+    run_id = await repo.latest_done_evaluate_run_id(db, session_id)
+    if run_id is not None and (await _staleness(db, session, [run_id])).input_outdated(run_id):
+        raise review_errors.run_input_outdated()
     blockers = await inactive_flag_blockers(db, session_id)
     if blockers:
         raise SelectionConflict(INACTIVE_FLAG_UNRESOLVED, {"profile_ids": sorted(b.profile_id for b in blockers)})

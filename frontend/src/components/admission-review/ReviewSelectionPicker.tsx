@@ -7,7 +7,9 @@
  * Thin client: danh sách loại hiện ra = `row.applicable_kinds` do MÁY CHỦ tính (không tự suy từ tab / cờ); cờ "đang ngừng" chỉ
  * hiện câu nhắc. Gửi `based_on_row_hash` = mã băm của dòng ĐANG HIỆN và `supersedes_id` = lựa chọn hiệu lực ĐANG HIỆN — máy chủ
  * từ chối khi dữ liệu đã đổi (409 `SELECTION_STALE`) hoặc người khác vừa chọn (409 `SELECTION_CHANGED`). Lý do: ô bắt buộc với
- * "Loại khỏi lần này" / "Chờ bổ sung" (owner C6) — nút khoá khi trống, máy chủ vẫn là chốt.
+ * "Loại khỏi lần này" / "Chờ bổ sung" (owner C6) — nút khoá khi trống, máy chủ vẫn là chốt. S1: lần xét THEO DANH SÁCH gửi thêm
+ * `based_on_run_id` (lượt của dòng đang hiện) — máy chủ từ chối khi lượt đã cũ (409 `SELECTION_STALE` / `RUN_INPUT_OUTDATED`); toàn
+ * năm giữ đúng thân cũ (máy chủ trước S1 trả 422 với khoá lạ).
  */
 import { useId, useState } from "react"
 
@@ -34,10 +36,15 @@ import {
   type SelectionKind,
   type SelectionRowInput,
 } from "@/lib/zod/review-selections"
+import type { ReviewScopeKind } from "@/lib/zod/review-sessions"
 
 export interface ReviewSelectionPickerProps {
   sessionId: number
   row: SelectionRowInput
+  /** S1 — `scope_kind` của lần xét (E3). Bắt buộc khai: `list` mà quên gửi lượt thì máy chủ từ chối. */
+  scopeKind: ReviewScopeKind
+  /** S1 — id lượt kiểm mà `row` thuộc về; lần xét `list` gửi lên làm `based_on_run_id`. */
+  runId: number
   /** Lựa chọn HIỆU LỰC hiện tại của hồ sơ (từ `GET …/selections`), `null` = chưa có. */
   current: Selection | null
   onSaved?: (selection: Selection) => void
@@ -52,7 +59,15 @@ export function hasInactiveFlag(flags: readonly string[]): boolean {
   return flags.some((f) => (INACTIVE_FLAGS as readonly string[]).includes(f))
 }
 
-export function ReviewSelectionPicker({ sessionId, row, current, onSaved, ruleOutdated = false }: ReviewSelectionPickerProps) {
+export function ReviewSelectionPicker({
+  sessionId,
+  row,
+  scopeKind,
+  runId,
+  current,
+  onSaved,
+  ruleOutdated = false,
+}: ReviewSelectionPickerProps) {
   const groupId = useId()
   const noteId = useId()
   const [kind, setKind] = useState<SelectionKind | "">("")
@@ -73,6 +88,7 @@ export function ReviewSelectionPicker({ sessionId, row, current, onSaved, ruleOu
           based_on_row_hash: row.row_hash,
           supersedes_id: current ? current.id : null,
           note: trimmed.length > 0 ? trimmed : null,
+          ...(scopeKind === "list" ? { based_on_run_id: runId } : {}),
         },
       },
       {

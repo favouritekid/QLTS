@@ -9,9 +9,9 @@ BT35). Không luật nghiệp vụ, không ghi gì. Câu nào là BẢN LÔ củ
 """
 from __future__ import annotations
 
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
-from sqlalchemy import any_, bindparam, func, select, text
+from sqlalchemy import Integer, any_, bindparam, func, select, text
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.orm import lazyload
@@ -27,11 +27,13 @@ from app.models.vn_school import school_kv_pick_order_sql
 
 # ═══════════════════════════════ lần xét · bảng chỉ tiêu · học vụ ═══════════════════════════════
 async def read_session(conn: AsyncConnection, session_id: int) -> Optional[Any]:
-    """Lần xét (id, năm, đợt, trạng thái, version) — đọc lại TRONG ảnh chụp để kiểm ``draft`` + ``version`` (đặc tả §9.1)."""
+    """Lần xét (id, năm, đợt, trạng thái, version, phạm vi) — đọc lại TRONG ảnh chụp để kiểm ``draft`` + ``version`` (đặc tả §9.1)."""
     s = models.AdmissionReviewSession
     return (
         await conn.execute(
-            select(s.id, s.academic_year, s.admission_round_id, s.status, s.version).where(s.id == session_id)
+            select(s.id, s.academic_year, s.admission_round_id, s.status, s.version, s.scope_kind).where(
+                s.id == session_id
+            )
         )
     ).one_or_none()
 
@@ -217,6 +219,18 @@ ORDER BY f.admission_profile_id, f.id
 """
 )
 
+#: S1, CHỈ lượt theo danh sách: khoản phí nào (trong mảng) có phiếu hoàn ĐÃ CHI. Phiếu hoàn nối tới khoản phí qua phiếu thu rồi hoá
+#: đơn. Chỉ để chọn đúng câu báo cho em đang chờ rút (``ProfileFacts.tuition_refund_paid``) — không quyết đạt / trượt.
+SQL_FEES_WITH_PAID_REFUND = text(
+    """
+SELECT DISTINCT i.fee_id
+FROM refund_request rr
+JOIN payment pm ON pm.id = rr.payment_id
+JOIN invoice i ON i.id = pm.invoice_id
+WHERE i.fee_id = ANY(CAST(:fee_ids AS integer[])) AND rr.status::text = :da_chi
+"""
+)
+
 #: Giấy THƯỜNG (``category = 'path'`` — tối đa một dòng / loại, ``uq_profile_document_path``) theo mã loại giấy.
 SQL_PATH_DOCUMENTS = text(
     """
@@ -256,6 +270,19 @@ async def read_tuition_hk1(conn: AsyncConnection, pids: Sequence[int]) -> List[A
 
 async def read_application_fees(conn: AsyncConnection, pids: Sequence[int]) -> List[Any]:
     return await _rows(conn, SQL_APPLICATION_FEES, pids=[int(p) for p in pids])
+
+
+async def read_fees_with_paid_refund(conn: AsyncConnection, fee_ids: Iterable[int]) -> Set[int]:
+    """Id các khoản phí trong ``fee_ids`` có ít nhất một phiếu hoàn ``refunded`` (MỘT câu, kể cả khi mảng rỗng)."""
+    return {
+        int(r[0])
+        for r in await _rows(
+            conn,
+            SQL_FEES_WITH_PAID_REFUND,
+            fee_ids=sorted({int(f) for f in fee_ids}),
+            da_chi=models.RefundStatusEnum.refunded.value,
+        )
+    }
 
 
 async def read_path_documents(conn: AsyncConnection, pids: Sequence[int]) -> List[Any]:
@@ -392,27 +419,6 @@ ORDER BY k.match_key, prev.academic_year DESC, prev.id
 """
 )
 
-#: A19 (phụ lục điểm 1): hồ sơ ở tab ``auto`` của run ``done`` MỚI NHẤT của mỗi lần xét nháp KHÁC cùng năm.
-SQL_OTHER_DRAFT_AUTO = text(
-    """
-WITH khac AS (
-    SELECT s.id FROM admission_review_session s
-    WHERE s.academic_year = :nam AND s.status = :nhap AND s.id <> :sid
-),
-moi_nhat AS (
-    SELECT DISTINCT ON (r.session_id) r.id
-    FROM admission_review_run r
-    JOIN khac ON khac.id = r.session_id
-    WHERE r.status = :xong
-    ORDER BY r.session_id, r.id DESC
-)
-SELECT DISTINCT w.profile_id
-FROM admission_review_row w
-JOIN moi_nhat ON moi_nhat.id = w.run_id
-WHERE w.tab = :tab
-"""
-)
-
 
 async def read_prior_year_profiles(
     conn: AsyncConnection, *, academic_year: int, match_keys: Iterable[str], whitespace_pattern: str
@@ -427,19 +433,39 @@ async def read_prior_year_profiles(
     )
 
 
-async def read_other_draft_auto_profile_ids(conn: AsyncConnection, session_id: int, academic_year: int) -> List[int]:
-    return [
-        int(r[0])
-        for r in await _rows(
-            conn,
-            SQL_OTHER_DRAFT_AUTO,
-            nam=int(academic_year),
-            nhap=REVIEW_SESSION_DRAFT,
-            sid=int(session_id),
-            xong=REVIEW_RUN_DONE,
-            tab=REVIEW_TAB_AUTO,
-        )
-    ]
+async def read_other_draft_latest_runs(
+    conn: AsyncConnection, session_id: int, academic_year: int, scope_kind: str
+) -> List[Any]:
+    """A19 (phụ lục điểm 1), bước 1: run ``done`` MỚI NHẤT của mỗi lần xét nháp KHÁC cùng năm VÀ CÙNG PHẠM VI. Thiếu vế phạm vi thì một lần
+    xét theo danh sách sẽ thêm cờ vào lượt toàn năm đang có (cờ không nằm trong mã băm nên không ai thấy). Mỗi hàng: ``id``,
+    ``academic_year``, ``status``, ``scope_kind`` của LẦN XÉT + ``run_id``, ``rule_version``, ``inputs`` của lượt."""
+    s, r = models.AdmissionReviewSession, models.AdmissionReviewRun
+    return list(
+        (
+            await conn.execute(
+                select(s.id, s.academic_year, s.status, s.scope_kind, r.id.label("run_id"), r.rule_version, r.inputs)
+                .join(r, r.session_id == s.id)
+                .where(
+                    s.academic_year == int(academic_year),
+                    s.status == REVIEW_SESSION_DRAFT,
+                    s.id != int(session_id),
+                    s.scope_kind == scope_kind,
+                    r.status == REVIEW_RUN_DONE,
+                )
+                .distinct(s.id)
+                .order_by(s.id, r.id.desc())
+            )
+        ).all()
+    )
+
+
+async def read_auto_profile_ids(conn: AsyncConnection, run_ids: Sequence[int]) -> List[int]:
+    """A19, bước 2: hồ sơ ở tab ``auto`` của các lượt ``run_ids`` (đã bỏ trùng)."""
+    w = models.AdmissionReviewRow
+    ids = bindparam("a19_run_ids", [int(i) for i in run_ids], type_=ARRAY(Integer))
+    return list(
+        (await conn.execute(select(w.profile_id).where(w.run_id == any_(ids), w.tab == REVIEW_TAB_AUTO).distinct())).scalars()
+    )
 
 
 # ═══════════════════════════════ giao dịch chính (trước ảnh chụp) ═══════════════════════════════

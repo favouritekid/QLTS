@@ -1489,6 +1489,7 @@ DV = "/admin/organization"
 CTV_CUA_TOI = "/dashboard/officer/collaborators"
 VB_HD = "/admin/council-documents"
 CHEO = "/cross-review"
+LAN_XET = "/review-sessions"
 #: Thân 200 của mọi API quyền menu không mang năm (``MenuItemAccess(academic_year=None)``).
 THAN_QUYEN_KHONG_NAM = {"academic_year": None}
 #: Vai có đơn vị ở người chuẩn (bản chụp 6a).
@@ -1581,6 +1582,7 @@ async def test_k_l3a_6a_menu_nguoi_chuan_khop_dung_ban_chup(client, nam_hien_han
 
 # ── K-L3a-6b — menu phụ thuộc NGƯỜI (ngoài bản chụp), mỗi ca một điều ────────────────────────────────────────────────────
 async def test_k_l3a_6b_quan_ly_la_thu_ky_them_bang_chi_tieu(client, nam_hien_hanh, seed_lead_dependencies):
+    """S1: Thư ký còn thấy thêm mục "Lần xét tuyển" (cổng ``deps.require_review_viewer``) ⇒ hai mục, không phải một."""
     await _them_dong_chi_co_trong_migration()
     unit = seed_lead_dependencies["unit_id"]
     admin = await _nguoi("l3a6b_admin", "admin", None)
@@ -1588,7 +1590,7 @@ async def test_k_l3a_6b_quan_ly_la_thu_ky_them_bang_chi_tieu(client, nam_hien_ha
     await _gan_thu_ky(client, admin, ql)
     await _tien_de_du_lieu(ql["id"], unit_id=unit, thu_ky=1)
     menu = await _menu(client, await _dn(client, ql))
-    mong = list(MENU_SNAPSHOT_BY_ROLE["manager"]) + [BCT]
+    mong = list(MENU_SNAPSHOT_BY_ROLE["manager"]) + [BCT, LAN_XET]
     assert _lech_ban_chup(menu, mong) == "", _lech_ban_chup(menu, mong)
 
 
@@ -2020,7 +2022,8 @@ async def test_k_l3a_8a_quan_ly_la_thu_ky_khong_bao_gia(client, nam_hien_hanh, s
     admin = await _nguoi("l3a8a_admin_tk", "admin", None)
     ql = await _nguoi("l3a8a_ql_tk", "manager", unit)
     await _gan_thu_ky(client, admin, ql)
-    assert BCT in await _menu(client, await _dn(client, ql)), "phép đo không hợp lệ: mục bảng chỉ tiêu không hiện"
+    menu = await _menu(client, await _dn(client, ql))
+    assert {BCT, LAN_XET} <= set(menu), "phép đo không hợp lệ: mục bảng chỉ tiêu / lần xét tuyển không hiện"
     assert await _thua_cua(monkeypatch, ql["id"], "manager") == []
 
 

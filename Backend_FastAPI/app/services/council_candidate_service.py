@@ -536,22 +536,24 @@ async def codes_to_ids(
     academic_year: Optional[int],
     all_units: bool,
     only_unit_id: Optional[int],
+    max_count: Optional[int] = None,
 ) -> Tuple[List[int], List[Dict[str, object]]]:
     """Vòng giao diện (đặc tả 3.2 — ``POST /sets/doi-ma``, cách phụ "dán mã"): đổi danh sách mã (CCCD) thành
     id hồ sơ. KHÔNG dừng ở dòng lỗi đầu tiên: trả ``(id theo thứ tự các dòng khớp, [{dong, ly_do}])`` —
     chỉ SỐ DÒNG + mã lý do, không giá trị. Luật từng mã = :func:`loi_mot_ma` (cùng nguồn ``POST /sets``);
     trùng ⇒ dòng sau mang ``trung``. Phân giải bằng CÙNG ``resolve_codes`` của ``POST /sets``, trong giao
     dịch chỉ đọc; hồ sơ ngoài phạm vi đơn vị của người gọi ⇒ ``khong_khop`` (như không có — không lộ tồn
-    tại). Không ghi gì."""
+    tại). ``max_count``: trần số dòng của nơi gọi (không truyền ⇒ trần của bộ văn bản). Không ghi gì."""
     year = check_academic_year(academic_year)
     if not all_units and only_unit_id is None:
         raise ServiceError("Phạm vi đọc hồ sơ không xác định — không đọc.")
     if not isinstance(profile_codes, (list, tuple)) or not profile_codes:
         raise DataValidationError("Danh sách mã hồ sơ rỗng.")
-    if len(profile_codes) > settings.COUNCIL_SET_MAX_PROFILES:
+    limits = settings.COUNCIL_SET_MAX_PROFILES if max_count is None else max_count
+    if len(profile_codes) > limits:
         raise DataValidationError(
             "Danh sách có %d dòng, vượt giới hạn kỹ thuật %d hồ sơ cho một bộ văn bản."
-            % (len(profile_codes), settings.COUNCIL_SET_MAX_PROFILES)
+            % (len(profile_codes), limits)
         )
     error_rows: List[Dict[str, object]] = []
     valid: List[Tuple[int, str]] = []

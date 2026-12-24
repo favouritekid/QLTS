@@ -18,24 +18,33 @@
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query"
 
 import {
+  addReviewMembers,
   cancelReviewSession,
   createReviewRun,
   createReviewSession,
   getReviewFloorCandidates,
+  getReviewMember,
   getReviewReasonCatalog,
   getReviewRun,
   getReviewSession,
+  listReviewMembers,
   listReviewRounds,
   listReviewRunRows,
   listReviewRuns,
   listReviewSessions,
   putReviewFloors,
+  putReviewOldDecision,
+  removeReviewMember,
+  type ReviewMemberListParams,
   type ReviewPageParams,
   type ReviewRowParams,
   type ReviewSessionListParams,
 } from "@/lib/api/review-sessions"
 import type {
   ReviewFloorsPutBody,
+  ReviewMemberAddBody,
+  ReviewMemberRemoveBody,
+  ReviewOldDecisionBody,
   ReviewRunCreateBody,
   ReviewSessionCancelBody,
   ReviewSessionCreateBody,
@@ -60,6 +69,13 @@ export const reviewSessionKeys = {
     [...reviewSessionKeys.session(sessionId), "rows", runId, params] as const,
   /** E10 — học vụ cho màn nhập điểm sàn */
   floorCandidates: (sessionId: number) => [...reviewSessionKeys.session(sessionId), "floor-candidates"] as const,
+  /** M1 — mọi trang / bộ lọc */
+  memberLists: (sessionId: number) => [...reviewSessionKeys.session(sessionId), "members"] as const,
+  memberList: (sessionId: number, params: ReviewMemberListParams) =>
+    [...reviewSessionKeys.memberLists(sessionId), params] as const,
+  /** M2 */
+  memberDetail: (sessionId: number, memberId: number) =>
+    [...reviewSessionKeys.session(sessionId), "member", memberId] as const,
   /** đợt tuyển sinh của một năm (hộp "Tạo lần xét") */
   roundLists: () => [...reviewSessionKeys.all, "rounds"] as const,
   rounds: (academicYear: number) => [...reviewSessionKeys.roundLists(), academicYear] as const,
@@ -208,6 +224,29 @@ export function useReviewRounds(academicYear: number | null) {
   })
 }
 
+/** M1 (S1) — CÙNG khuôn DC-1: không giữ bản cũ, không mượn dòng của bộ lọc khác. */
+export function useReviewMembers(sessionId: number, params: ReviewMemberListParams, enabled = true) {
+  return useQuery({
+    queryKey: reviewSessionKeys.memberList(sessionId, params),
+    queryFn: ({ signal }) => listReviewMembers(sessionId, params, signal),
+    enabled,
+    ...FRESH_ONLY_QUERY_OPTIONS,
+  })
+}
+
+/** M2 (S1) — `memberId === null` ⇒ không gọi. */
+export function useReviewMember(sessionId: number, memberId: number | null) {
+  return useQuery({
+    queryKey: reviewSessionKeys.memberDetail(sessionId, memberId ?? 0),
+    queryFn: ({ signal }) => {
+      if (memberId === null) throw new Error("Chưa chọn hồ sơ.")
+      return getReviewMember(sessionId, memberId, signal)
+    },
+    enabled: memberId !== null,
+    ...FRESH_ONLY_QUERY_OPTIONS,
+  })
+}
+
 // ═══════════════════════════════════════ ghi ═══════════════════════════════════════
 /**
  * Làm mới sau MỘT thao tác ghi — gọi ở `onSettled` (bất kể kết quả). Không chờ: refetch treo không được giữ nút ở trạng thái
@@ -220,6 +259,9 @@ export function refreshAfterReviewWrite(queryClient: QueryClient, sessionId: num
   void queryClient.invalidateQueries({ queryKey: reviewSessionKeys.runLists(sessionId) })
   void queryClient.invalidateQueries({ queryKey: reviewSessionKeys.runDetails(sessionId) })
   void queryClient.invalidateQueries({ queryKey: reviewSessionKeys.floorCandidates(sessionId) })
+  // S1 — M1. M2 (chi tiết một em) KHÔNG làm mới ở đây: khung chi tiết là hộp chặn, thao tác ghi duy nhất khi nó mở là "bỏ em" —
+  // tải lại đúng em vừa bỏ chỉ ra 404. `gcTime 0` ⇒ mở lại khung là tải mới.
+  void queryClient.invalidateQueries({ queryKey: reviewSessionKeys.memberLists(sessionId) })
 }
 
 /** E1. Đợt có thể vừa đổi (400 `review_round_invalid`) ⇒ làm mới cả danh sách đợt. */
@@ -263,6 +305,40 @@ export function useCreateReviewRun(sessionId: number) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: (body: ReviewRunCreateBody) => createReviewRun(sessionId, body),
+    retry: false,
+    gcTime: 0,
+    onSettled: () => refreshAfterReviewWrite(queryClient, sessionId),
+  })
+}
+
+/** M5 (S1). Biến của mutation chỉ là id hồ sơ + `version` — số CCCD không đi qua đây. */
+export function useAddReviewMembers(sessionId: number) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (body: ReviewMemberAddBody) => addReviewMembers(sessionId, body),
+    retry: false,
+    gcTime: 0,
+    onSettled: () => refreshAfterReviewWrite(queryClient, sessionId),
+  })
+}
+
+/** M6 (S1). `gcTime: 0` ⇒ lý do bỏ em không nằm lại trong MutationCache. */
+export function useRemoveReviewMember(sessionId: number) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ memberId, body }: { memberId: number; body: ReviewMemberRemoveBody }) =>
+      removeReviewMember(sessionId, memberId, body),
+    retry: false,
+    gcTime: 0,
+    onSettled: () => refreshAfterReviewWrite(queryClient, sessionId),
+  })
+}
+
+/** M7 (S1). */
+export function useSetReviewOldDecision(sessionId: number) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (body: ReviewOldDecisionBody) => putReviewOldDecision(sessionId, body),
     retry: false,
     gcTime: 0,
     onSettled: () => refreshAfterReviewWrite(queryClient, sessionId),

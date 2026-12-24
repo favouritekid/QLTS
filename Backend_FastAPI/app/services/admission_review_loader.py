@@ -16,6 +16,10 @@ TỔNG số câu cố định (không theo số hồ sơ — BT35, owner K1 21-1
 * Dữ kiện tự mâu thuẫn (hai câu chọn khoản HK1 lệch nhau, thiếu hàng, trùng dòng giấy…) ⇒ ``ReviewInputError`` (cả run dừng, không
   đoán).
 
+S1 (lần xét THEO DANH SÁCH, ``scope_kind = 'list'``): tập em đọc trong CÙNG ảnh chụp với hồ sơ; câu hồ sơ lấy theo id, KHÔNG lọc năm hay
+trạng thái (em đã sang năm khác ⇒ cả lượt dừng bằng 409, không âm thầm bỏ em ra). Danh sách rỗng ⇒ 409 — không có nhánh nào rơi từ
+danh sách về toàn năm. Lần xét toàn năm đi đúng câu cũ.
+
 Không ghi gì; không khoá dòng nào; không import FastAPI.
 """
 from __future__ import annotations
@@ -24,11 +28,13 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
-from sqlalchemy import String, cast, select
+from sqlalchemy import Integer, String, any_, bindparam, cast, select
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 from sqlalchemy.orm import lazyload
 
 from app import models
+from app.models.admission_review import REVIEW_SCOPE_LIST, REVIEW_SCOPE_YEAR
 from app.repositories import admission_review_load_repository as load_repo
 from app.repositories import admission_review_repository as review_repo
 from app.repositories.council_candidate_repository import read_check_source, read_print_figures
@@ -39,7 +45,7 @@ from app.services import council_set_gate_service as set_gate
 from app.services import quota_occupancy_service as qos
 from app.services.admission_choice_engine_service import t6_profile_load_paths
 from app.services.admission_quota_table_service import quota_fingerprint_of
-from app.services.admission_review_service import ACTION_RUN_EVALUATE, require_session_action
+from app.services.admission_review_service import ACTION_RUN_EVALUATE, read_inputs_and_other_drafts, require_session_action
 from app.services.council_candidate_service import _merge_duplicate_rows, _score_add_rules
 from app.services.council_decision_status_service import from_row
 from app.services.priority_service import (
@@ -62,6 +68,9 @@ class LoadedRun:
     run: rules.RunFacts
     profiles: Tuple[rules.ProfileFacts, ...]
     quota_table: Dict[str, Any]
+    scope_kind: str = REVIEW_SCOPE_YEAR
+    #: Lần xét theo danh sách: id hồ sơ còn hiệu lực trong danh sách, sắp tăng, đọc trong ảnh chụp. Toàn năm ⇒ rỗng.
+    member_ids: Tuple[int, ...] = ()
 
 
 def _ordered(choices: Sequence[Any]) -> List[Any]:
@@ -192,6 +201,29 @@ def quota_table_input(table: Any, ai_rows: Sequence[Any], academic_year: int) ->
     }
 
 
+def _profiles_query(year: int, scope_kind: str, member_ids: Sequence[int]) -> Any:
+    """Câu đọc hồ sơ của lượt, sắp id tăng. Toàn năm: hồ sơ của năm, bỏ bốn trạng thái không có dòng. Theo danh sách: ĐÚNG các id
+    trong danh sách (một tham số mảng), không lọc năm / trạng thái — nơi gọi so lại đủ em và đúng năm."""
+    p = models.AdmissionProfile
+    if scope_kind == REVIEW_SCOPE_LIST:
+        ids = bindparam("review_member_ids", list(member_ids), type_=ARRAY(Integer))
+        cond = (p.id == any_(ids),)
+    else:
+        cond = (p.academic_year == year, cast(p.status, String).notin_(rules.NO_ROW_STATUSES))
+    # Không kéo quan hệ MẶC ĐỊNH của hồ sơ (``lead`` joined, giấy / phí / người duyệt selectin — chia khúc 500).
+    return select(p).where(*cond).options(lazyload("*")).order_by(p.id)
+
+
+def _check_members_loaded(profiles: Sequence[Any], member_ids: Sequence[int], year: int) -> None:
+    """Theo danh sách: em nào trong danh sách cũng phải nạp được (khoá ngoại RESTRICT ⇒ thiếu là dữ liệu hỏng) và còn thuộc năm của
+    lần xét (khoá ngoại không giữ được ⇒ kiểm lại mỗi lượt, 409 kèm SỐ em)."""
+    if [int(p.id) for p in profiles] != [int(i) for i in member_ids]:
+        raise rules.ReviewInputError("Đọc hồ sơ của danh sách thiếu em.")
+    moved = sum(1 for p in profiles if p.academic_year is None or int(p.academic_year) != year)
+    if moved:
+        raise errors.review_member_year_changed(moved)
+
+
 async def load_run_facts(
     conn: AsyncConnection,
     *,
@@ -200,15 +232,21 @@ async def load_run_facts(
     fee_gate_mode: str,
 ) -> LoadedRun:
     """Nạp mọi dữ kiện của run trên ``conn`` (kết nối ĐANG ở giao dịch ``REPEATABLE READ READ ONLY`` — nơi gọi mở). Lần xét
-    không có ⇒ 404; không ``draft`` ⇒ 409; ``version`` lệch ⇒ 409 stale; năm chưa có bảng chỉ tiêu ⇒ 409 (lỗi miền
-    ``admission_review_errors``)."""
+    không có ⇒ 404; không ``draft`` ⇒ 409; ``version`` lệch ⇒ 409 stale; năm chưa có bảng chỉ tiêu ⇒ 409; theo danh sách mà danh sách
+    rỗng ⇒ 409, có em đã sang năm khác ⇒ 409 (lỗi miền ``admission_review_errors``)."""
     s = await load_repo.read_session(conn, session_id)
     if s is None:
         raise errors.review_session_not_found()
-    require_session_action(s.status, ACTION_RUN_EVALUATE)  # MỘT cổng với ``available_actions`` (hợp đồng §3.1)
+    scope_kind = s.scope_kind
+    require_session_action(s.status, ACTION_RUN_EVALUATE, scope_kind)  # MỘT cổng với ``available_actions`` (hợp đồng §3.1)
     if int(s.version) != int(session_version):
         raise errors.review_session_stale(int(s.version))
     year = int(s.academic_year)
+    member_ids: List[int] = []
+    if scope_kind == REVIEW_SCOPE_LIST:
+        member_ids = (await review_repo.active_member_ids(conn, [session_id])).get(int(session_id), [])
+        if not member_ids:
+            raise errors.review_list_empty()
 
     floors = await read_floors(conn, session_id)
     table = await load_repo.read_quota_table(conn, year)
@@ -219,21 +257,9 @@ async def load_run_facts(
 
     orm = AsyncSession(bind=conn)
     try:
-        p_model = models.AdmissionProfile
-        profiles = list(
-            (
-                await orm.execute(
-                    select(p_model)
-                    .where(
-                        p_model.academic_year == year,
-                        cast(p_model.status, String).notin_(rules.NO_ROW_STATUSES),
-                    )
-                    # Không kéo quan hệ MẶC ĐỊNH của hồ sơ (``lead`` joined, giấy / phí / người duyệt selectin — chia khúc 500).
-                    .options(lazyload("*"))
-                    .order_by(p_model.id)
-                )
-            ).scalars()
-        )
+        profiles = list((await orm.execute(_profiles_query(year, scope_kind, member_ids))).scalars())
+        if scope_kind == REVIEW_SCOPE_LIST:
+            _check_members_loaded(profiles, member_ids, year)
         await load_repo.load_relationship_paths(orm, profiles, t6_profile_load_paths())
         pids = [int(p.id) for p in profiles]
         ordered = {int(p.id): _ordered(list(p.choices)) for p in profiles}
@@ -262,6 +288,11 @@ async def load_run_facts(
                     choice_rows[int(ordered[pid][k].id)] = h
 
         tuition = {int(r.pid): r for r in await load_repo.read_tuition_hk1(conn, pids)}
+        refunded_fees: Set[int] = (
+            await load_repo.read_fees_with_paid_refund(conn, [int(r.fee_id) for r in tuition.values()])
+            if scope_kind == REVIEW_SCOPE_LIST
+            else set()
+        )
         application: Dict[int, List[Any]] = {}
         for r in await load_repo.read_application_fees(conn, pids):
             application.setdefault(int(r.pid), []).append(r)
@@ -316,7 +347,8 @@ async def load_run_facts(
                 rules.PriorYearProfileFacts(int(r.academic_year), r.status, bool(r.has_effective_decision))
             )
         prior = {pid: prior_by_key.get(k, []) if k else [] for pid, k in match_key.items()}
-        other_auto = frozenset(await load_repo.read_other_draft_auto_profile_ids(conn, session_id, year))
+        quota_table = quota_table_input(table, ai_rows, year)
+        _, other_auto = await read_inputs_and_other_drafts(conn, s, quota_table=quota_table)
 
         # ── dựng dữ kiện (KHÔNG đọc CSDL từ đây) ──
         facts: List[rules.ProfileFacts] = []
@@ -389,6 +421,7 @@ async def load_run_facts(
                     verified_object_codes=tuple(verified_object_codes(p)),
                     choices=tuple(choices),
                     prior_year_profiles=tuple(prior.get(pid, ())),
+                    tuition_refund_paid=t is not None and int(t.fee_id) in refunded_fees,
                 )
             )
     finally:
@@ -426,9 +459,11 @@ async def load_run_facts(
         quota_table_status=table.status,
         object_rates=object_rates,
         other_draft_auto_profile_ids=other_auto,
+        scope_kind=scope_kind,
     )
-    quota_table = quota_table_input(table, ai_rows, year)
-    return LoadedRun(int(session_id), int(s.version), year, run, tuple(facts), quota_table)
+    return LoadedRun(
+        int(session_id), int(s.version), year, run, tuple(facts), quota_table, scope_kind, tuple(member_ids)
+    )
 
 
 @dataclass(frozen=True)
@@ -443,6 +478,7 @@ class LoadedFloorCandidates:
     academic_infos: Dict[int, rules.AcademicInfoFacts]
     group_codes: Dict[int, str]
     quota_table: Dict[str, Any]
+    scope_kind: str = REVIEW_SCOPE_YEAR
 
 
 async def load_floor_candidate_facts(conn: AsyncConnection, *, session_id: int) -> LoadedFloorCandidates:
@@ -474,4 +510,5 @@ async def load_floor_candidate_facts(conn: AsyncConnection, *, session_id: int) 
         academic_infos={int(r.id): academic_info_facts(r, group_of=group_of, counts={}) for r in ai_rows},
         group_codes=group_codes,
         quota_table=quota_table_input(table, ai_rows, year),
+        scope_kind=s.scope_kind,
     )

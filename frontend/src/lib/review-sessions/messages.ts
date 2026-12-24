@@ -30,9 +30,11 @@ export const SESSION_STATUS_FILTERS = ["draft", "cancelled"] as const
 export type SessionStatusFilter = (typeof SESSION_STATUS_FILTERS)[number]
 
 /** Phụ lục A "Hành động" — thứ tự nút trên thanh nút. */
-export const SESSION_ACTIONS = ["edit_floors", "run_evaluate", "cancel"] as const
+export const SESSION_ACTIONS = ["edit_members", "edit_old_decision", "edit_floors", "run_evaluate", "cancel"] as const
 export type SessionAction = (typeof SESSION_ACTIONS)[number]
 export const SESSION_ACTION_LABEL: Record<SessionAction, string> = {
+  edit_members: "Dán danh sách",
+  edit_old_decision: "Sửa Quyết định cũ",
   edit_floors: "Sửa điểm sàn",
   run_evaluate: "Kiểm hồ sơ",
   cancel: "Huỷ lần xét",
@@ -136,23 +138,49 @@ export const CONFIG_CHANGED_FACT =
 /** Thiết kế §3.3 — băng khi `latest_run.config_changed_since_run` VÀ máy chủ cho chạy kiểm (`run_evaluate`). [ĐX] */
 export const CONFIG_CHANGED_BANNER = `${CONFIG_CHANGED_FACT} Bấm "Kiểm hồ sơ" để có kết quả mới.`
 
+/** Phần của lần xét (E3) mà hai hàm dưới đọc; dòng danh sách (E2) không có `available_actions`. */
+type RunnableSession = { available_actions?: readonly string[]; member_count?: number | null }
+
+/**
+ * Người đang xem BẤM được nút chạy kiểm hay không — MỘT chỗ cho nút, băng theo dõi và mọi câu có lời khuyên "bấm …": máy chủ cho
+ * `run_evaluate` VÀ danh sách còn em (`member_count = 0` ⇒ máy chủ trả 409 `REVIEW_LIST_EMPTY`; lần xét toàn năm: `null`).
+ */
+export function canStartRun(session: RunnableSession | null | undefined): boolean {
+  return Boolean(session?.available_actions?.includes("run_evaluate")) && session?.member_count !== 0
+}
+
 /**
  * Mục 43 — MỘT chỗ quyết băng / nhãn "cấu hình đã đổi" cho trang lần xét, trang lượt kiểm, danh sách lần xét, danh sách lượt:
  *  - cờ máy chủ tắt ⇒ `null`;
  *  - lần xét đã huỷ ⇒ `null` (huỷ tăng `version` nên cờ luôn bật — không phải cấu hình đổi; đã có băng "Lần xét đã huỷ");
  *  - chưa biết lần xét (chưa tải) ⇒ `"fact"` (câu không có lời khuyên — an toàn);
- *  - máy chủ cho `run_evaluate` ⇒ `"act"` (câu cũ, bảo bấm "Kiểm hồ sơ"); không cho ⇒ `"fact"`.
- * Thin client: chỉ đọc `status` + `available_actions` máy chủ trả; dòng danh sách không có `available_actions` ⇒ `"fact"`.
+ *  - bấm được nút chạy kiểm (`canStartRun`) ⇒ `"act"` (câu cũ, bảo bấm "Kiểm hồ sơ"); không ⇒ `"fact"`;
+ *  - `buttonLocked`: nút ấy nằm ngay trên trang và đang khoá tạm (trang đang tải lại, lượt đang chạy) ⇒ `"fact"`.
+ * Thin client: chỉ đọc `status` + `available_actions` + `member_count` máy chủ trả; dòng danh sách không có `available_actions` ⇒ `"fact"`.
  */
 export type ConfigChangedNotice = "act" | "fact" | null
 export function configChangedNotice(
-  session: { status: string; available_actions?: readonly string[] } | null | undefined,
+  session: ({ status: string } & RunnableSession) | null | undefined,
   configChanged: boolean | null | undefined,
+  buttonLocked = false,
 ): ConfigChangedNotice {
   if (!configChanged) return null
   if (!session) return "fact"
   if (session.status === "cancelled") return null
-  return session.available_actions?.includes("run_evaluate") ? "act" : "fact"
+  return !buttonLocked && canStartRun(session) ? "act" : "fact"
+}
+/** S1 — nhãn khi máy chủ trả `input_outdated` (chỉ lần xét theo danh sách). [ĐX] */
+export const INPUT_OUTDATED_BADGE = "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi"
+/**
+ * Nhãn "đã cũ" của MỘT lượt kiểm ở danh sách lần xét / danh sách lượt — một chỗ quyết cho cả hai. Đầu vào danh sách đổi được nói
+ * trước (câu "Cấu hình đã đổi" sai khi chỉ thêm / bỏ em); lần xét đã huỷ ⇒ `null` như `configChangedNotice`.
+ */
+export function runOutdatedBadge(
+  session: Parameters<typeof configChangedNotice>[0],
+  run: { config_changed_since_run: boolean; input_outdated: boolean },
+): string | null {
+  if (configChangedNotice(session, run.config_changed_since_run || run.input_outdated) === null) return null
+  return run.input_outdated ? INPUT_OUTDATED_BADGE : CONFIG_CHANGED_BADGE
 }
 /** Thiết kế §3.3 — băng khi `quota_table.status = "draft"`. [ĐX] */
 export function quotaTableDraftBanner(year: number): string {
@@ -299,20 +327,37 @@ export const FLOORS_NOT_EDITABLE = "Lần xét không còn sửa điểm sàn đ
 export const RUN_SUBMITTING = "Đang kiểm hồ sơ — có thể mất tới một phút, đừng đóng trang."
 /** Thiết kế §3.5 bước 3. */
 export const RUN_UNCERTAIN_CHECKING = "Chưa rõ lượt kiểm đã chạy hay chưa — đang kiểm tra…"
+/**
+ * Chữ đang ghi trên nút chạy kiểm ("Kiểm hồ sơ" / "Kiểm lại"), `null` = người xem KHÔNG bấm được (lần xét đã huỷ, máy chủ không cho
+ * `run_evaluate`, danh sách không còn em nào, chưa tải được lần xét, hoặc trang đang tải lại nên nút khoá tạm) ⇒ câu trong băng theo dõi
+ * chỉ nêu sự thật, không bảo bấm (Codex lần 4 W5, lần 6 Y4).
+ */
+export type RunButtonLabel = string | null
 /** Thiết kế §3.5 bước 3. */
-export const RUN_NO_NEW = "Chưa có lượt kiểm mới. Có thể bấm lại."
+export function runNoNew(button: RunButtonLabel): string {
+  return button === null ? "Chưa có lượt kiểm mới." : "Chưa có lượt kiểm mới. Có thể bấm lại."
+}
 /** Thiết kế §3.5 bước 5 (409 `REVIEW_SESSION_STALE` ở E6). */
-export const RUN_STALE = "Lần xét vừa được sửa ở nơi khác — đã tải bản mới, bấm lại \"Kiểm hồ sơ\" nếu vẫn muốn chạy."
+export function runStale(button: RunButtonLabel): string {
+  const fact = "Lần xét vừa được sửa ở nơi khác — đã tải bản mới"
+  return button === null ? `${fact}.` : `${fact}, bấm lại "${button}" nếu vẫn muốn chạy.`
+}
 /** Đính chính 1 §5 "F3": 409 `REVIEW_RUN_IN_PROGRESS`, theo dõi tới trần mà lượt ấy chưa xong. */
-export const RUN_OTHER_CEILING = "Lượt của người khác chưa xong — thử lại sau."
+export function runOtherCeiling(button: RunButtonLabel): string {
+  return button === null ? "Lượt của người khác chưa xong." : "Lượt của người khác chưa xong — thử lại sau."
+}
+/** [ĐX] — lần bấm bị máy chủ từ chối mà nay không còn nút chạy: lý do từ chối (thường kèm cách sửa rồi bấm lại) không còn dùng được. */
+export const RUN_NOT_STARTED = "Lần bấm kiểm hồ sơ vừa rồi không chạy được."
 /** [ĐX] — dưới câu `detail` của 409 `REVIEW_RUN_IN_PROGRESS`. */
 export const RUN_OTHER_WAITING = "Đang chờ lượt kiểm ấy xong — tự kiểm tra lại, không cần bấm lại."
 /** [ĐX] */
 export const RUN_CHECK_AGAIN = "Kiểm tra lại"
 /** [ĐX] */
 export const RUN_VIEW_RESULT = "Xem kết quả"
-/** [ĐX] — sau câu "Lượt kiểm hỏng — mã: …". */
-export const RUN_FAILED_HINT = "Có thể bấm lại \"Kiểm hồ sơ\"."
+/** [ĐX] — sau câu "Lượt kiểm hỏng — mã: …", chỉ khi còn nút. */
+export function runFailedHint(button: string): string {
+  return `Có thể bấm lại "${button}".`
+}
 /** [ĐX] — 202 có `Location` không khớp `id` trong thân (lỗi hợp đồng — không theo dõi theo một trong hai số mâu thuẫn). */
 export const RUN_LOCATION_MISMATCH =
   "Máy chủ trả đường dẫn lượt kiểm (Location) không khớp mã lượt trong phản hồi — không theo dõi tiếp. Báo quản trị hệ thống; xem danh sách lượt kiểm để biết trạng thái."
@@ -361,24 +406,26 @@ export function runDoneMessage(runId: number): string {
 }
 
 /** [ĐX] — 409 `REVIEW_RUN_IN_PROGRESS`: lượt mới hơn mốc đã kết thúc. */
-export function runOtherDone(runId: number, status: string): string {
-  return `Lượt kiểm #${runId} đang chạy trước đó đã kết thúc — ${runStatusLabel(status)}. Bấm "Kiểm hồ sơ" nếu vẫn muốn chạy lượt mới.`
+export function runOtherDone(runId: number, status: string, button: RunButtonLabel): string {
+  const fact = `Lượt kiểm #${runId} đang chạy trước đó đã kết thúc — ${runStatusLabel(status)}.`
+  return button === null ? fact : `${fact} Bấm "${button}" nếu vẫn muốn chạy lượt mới.`
 }
 
 /**
  * [ĐX] F4 (Codex F3-2 NỢ-1) — sau "chưa rõ", lượt mới hơn mốc KHÔNG do người đang đăng nhập yêu cầu (hoặc không biết người đăng
  * nhập): báo, KHÔNG tự mở M5.
  */
-export function runForeign(runId: number, status: string, userKnown: boolean): string {
+export function runForeign(runId: number, status: string, userKnown: boolean, button: RunButtonLabel): string {
   const lead = userKnown
     ? `Lượt kiểm mới nhất #${runId} (${runStatusLabel(status)}) do người khác chạy — lần bấm của bạn có thể chưa tới máy chủ.`
     : `Có lượt kiểm mới #${runId} (${runStatusLabel(status)}) nhưng không xác định được có phải lần bấm của bạn — không tự mở.`
-  return `${lead} Xem lượt ấy, hoặc bấm lại "Kiểm hồ sơ".`
+  return button === null ? lead : `${lead} Xem lượt ấy, hoặc bấm lại "${button}".`
 }
 
 /** Câu lỗi E6: 409 STALE ⇒ câu thiết kế §3.5 bước 5 (giao diện ĐÃ tự tải lại); còn lại ⇒ câu `describeReviewSessionError`. */
-export function runSubmitErrorMessage(error: ReviewErrorView): string {
-  return error.errorCode === "REVIEW_SESSION_STALE" ? RUN_STALE : error.message
+export function runSubmitErrorMessage(error: ReviewErrorView, button: RunButtonLabel): string {
+  if (error.errorCode === "REVIEW_SESSION_STALE") return runStale(button)
+  return button === null && error.errorCode !== "REVIEW_SESSION_NOT_DRAFT" ? RUN_NOT_STARTED : error.message
 }
 
 /** Thiết kế §3.3 thẻ "Lượt kiểm hồ sơ". */
@@ -474,6 +521,8 @@ export const FROZEN_MESSAGE =
 export const FORBIDDEN_MESSAGE = "Chỉ Admin dùng được chức năng này ở giai đoạn hiện tại."
 /** §5 — 404 lần xét (hoặc 404 không mã của cổng Thư ký ở GĐ2-C). */
 export const SESSION_NOT_FOUND_MESSAGE = "Không tìm thấy lần xét (hoặc bạn không có quyền xem)."
+/** S1 — 404 `review_member_not_found` (M2, M6). [ĐX] */
+export const MEMBER_NOT_FOUND_MESSAGE = "Không tìm thấy em này trong lần xét (có thể đã bị bỏ)."
 /** §5 — 404 lượt kiểm. */
 export const RUN_NOT_FOUND_MESSAGE = "Không tìm thấy lượt kiểm."
 /** §5 — 422. */
@@ -530,6 +579,11 @@ export const REVIEW_KNOWN_REASON_CODES: ReadonlySet<string> = new Set([
   "review_run_not_done",
   "fee_gate_mode_invalid",
   "residence_proof_doc_type_missing",
+  // S1
+  "old_decision_incomplete",
+  "old_decision_scope_invalid",
+  "review_members_invalid",
+  "based_on_run_id_required",
 ])
 
 export type ReviewErrorKind =
@@ -581,7 +635,12 @@ export function describeReviewSessionError(error: unknown, op: "read" | "write" 
     return {
       ...base,
       kind: "not_found",
-      message: reasonCode === "review_run_not_found" ? RUN_NOT_FOUND_MESSAGE : SESSION_NOT_FOUND_MESSAGE,
+      message:
+        reasonCode === "review_run_not_found"
+          ? RUN_NOT_FOUND_MESSAGE
+          : reasonCode === "review_member_not_found"
+            ? MEMBER_NOT_FOUND_MESSAGE
+            : SESSION_NOT_FOUND_MESSAGE,
     }
   }
   if (e.status === 429) return { ...base, kind: "rate_limited", message: RATE_LIMITED_MESSAGE }

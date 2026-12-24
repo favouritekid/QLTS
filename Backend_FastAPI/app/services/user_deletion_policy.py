@@ -58,7 +58,7 @@ O = UserRefGroup.OWNED_CASCADE
 I = UserRefGroup.IGNORE
 
 #: MỘT nguồn — xếp theo (bảng, cột). Đo 17-11: 94 cột cũ + 8 cột GĐ1b = 102; GĐ2-A thêm 1 = 103; GĐ2-B thêm 4 = 107; GĐ2-C C1 thêm 3 = 110;
-#: GĐ2-C C2 thêm 1 = 111; danh mục THCS (bảng ghép trường THCS) thêm 1 = 112.
+#: GĐ2-C C2 thêm 1 = 111; danh mục THCS (bảng ghép trường THCS) thêm 1 = 112; S1 (danh sách của lần xét) thêm 2 = 114.
 USER_REFERENCES: Tuple[UserRef, ...] = (
     UserRef("_admission_backfill_exceptions", "resolved_by_user_id", A),
     UserRef("accounting_period", "closed_by_id", A),
@@ -81,6 +81,9 @@ USER_REFERENCES: Tuple[UserRef, ...] = (
     UserRef("admission_review_run", "requested_by_user_id", A),
     UserRef("admission_review_session", "cancelled_by_user_id", A),
     UserRef("admission_review_session", "created_by_user_id", A),
+    # S1: người đưa em vào / bỏ em khỏi danh sách của lần xét (RESTRICT; dòng không xoá được — trigger).
+    UserRef("admission_review_session_member", "added_by_user_id", A),
+    UserRef("admission_review_session_member", "removed_by_user_id", A),
     # GĐ2-C C1: quyền "Thư ký Hội đồng" (RESTRICT, chỉ thu hồi không xoá). Người được gán / người gán / người thu hồi đều là
     # vết thao tác của Hội đồng (người đề xuất ≠ người khoá đọc lại ở đây) ⇒ chặn xoá, khuyên khoá tài khoản — khuôn
     # ``document_cross_review_grant`` + thiết kế GĐ2-C §2 "mọi cột người dùng … một dòng BLOCK_ACTOR".

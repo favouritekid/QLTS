@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import time
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional, Sequence, Tuple
 
 import structlog
 from sqlalchemy import text
@@ -24,6 +24,7 @@ from app.models.admission_review import (
     REVIEW_RUN_DONE,
     REVIEW_RUN_KIND_EVALUATE,
     REVIEW_RUN_RUNNING,
+    REVIEW_SCOPE_LIST,
 )
 from app.repositories import admission_review_load_repository as load_repo
 from app.repositories import admission_review_repository as review_repo
@@ -43,6 +44,27 @@ log = structlog.get_logger(__name__)
 AUDIT_ENTITY = "admission_review_run"
 AUDIT_ACTION_DONE = "evaluate_done"
 SQL_TRY_RUN_LOCK = text("SELECT pg_try_advisory_xact_lock(CAST(:ns AS integer), CAST(:k AS integer))")
+
+
+def list_run_inputs(loaded: loader.LoadedRun) -> dict:
+    """Ba khoá ``inputs`` CHỈ có ở lượt của lần xét theo danh sách (lượt toàn năm giữ nguyên JSON cũ ⇒ trả rỗng)."""
+    if loaded.scope_kind != REVIEW_SCOPE_LIST:
+        return {}
+    return {
+        "scope_kind": loaded.scope_kind,
+        "member_count": len(loaded.member_ids),
+        "member_set_sha256": rules.member_set_sha256(loaded.member_ids),
+    }
+
+
+def check_rows_match_members(loaded: loader.LoadedRun, rows: Sequence[Any]) -> None:
+    """Hậu kiểm của lượt theo danh sách, trước khi ghi: TẬP id của các dòng kết quả = TẬP id trong danh sách, mỗi em đúng một dòng.
+    So tập chứ không so số lượng — "mất em A, thừa em B" giữ nguyên số. Lệch ⇒ cả lượt dừng, không ghi gì. Toàn năm: không kiểm."""
+    if loaded.scope_kind != REVIEW_SCOPE_LIST:
+        return
+    ids = [int(r.profile_id) for r in rows]
+    if len(ids) != len(set(ids)) or set(ids) != set(loaded.member_ids):
+        raise rules.ReviewInputError("Dòng kết quả không khớp danh sách của lần xét.")
 
 
 async def run_evaluate(
@@ -75,10 +97,14 @@ async def run_evaluate(
        ``choice_gate_facts``) / ``RunFacts`` rồi ``evaluate_run`` ⇒ dòng + ``quota_view`` + ``summary``. ``PriorityRateNotConfigured``
        nổi lên ⇒ 503 (gộp mọi mã thiếu nếu muốn); ``ReviewInputError`` ⇒ 500 (dữ kiện tự mâu thuẫn — lỗi của lượt đọc).
     4. **Giao dịch chính**: dòng lần xét ``FOR UPDATE`` (ngắn), KIỂM LẠI còn ``draft`` (huỷ chen giữa ⇒ 409, không ghi gì); chèn run
-       ``running`` (``rule_version = admission_review_rules.RULE_VERSION``; ``inputs`` = năm, ``session_version``,
+       ``running`` (``rule_version = admission_review_rules.current_rule_version(phạm vi)``; ``inputs`` = năm, ``session_version``,
        ``floors_snapshot(...)``, bảng chỉ tiêu, ``fee_gate_mode``, ``snapshot_at``) → chèn mọi dòng một câu
        (``ReviewRow.column_values()``) → ``done`` (``summary``, ``quota_view``, thời lượng 3 phần); vết ``entity_audit_log`` (chỉ id +
        số đếm + mã — không họ tên / CCCD). Router commit.
+
+    S1, CHỈ lần xét theo danh sách: ở bước 4, dưới khoá dòng lần xét, so lại ``version`` với số đã đọc trong ảnh chụp (danh sách / điểm
+    sàn đổi trong lúc đang tính ⇒ 409, không ghi gì) và :func:`check_rows_match_members`; ``inputs`` thêm :func:`list_run_inputs`. Lần
+    xét toàn năm giữ như cũ: sàn đổi giữa chừng ⇒ lượt sinh ra đã mang cờ ``config_changed_since_run``.
 
     KHÔNG đổi hồ sơ / nguyện vọng / giấy / phí; KHÔNG giữ chỗ; KHÔNG khoá dòng chỉ tiêu / học vụ / hồ sơ; KHÔNG gọi
     ``evaluate_cascade``, ``publish_result``, ``freeze_priority_snapshot``, ``transition``, ``_assert_quota_or_bypass`` (test AST).
@@ -95,7 +121,8 @@ async def run_evaluate(
     session = await review_repo.get_session(db, session_id)
     if session is None:
         raise errors.review_session_not_found()
-    require_session_action(session.status, ACTION_RUN_EVALUATE)  # MỘT cổng với ``available_actions`` (hợp đồng §3.1)
+    # MỘT cổng với ``available_actions`` (hợp đồng §3.1)
+    require_session_action(session.status, ACTION_RUN_EVALUATE, session.scope_kind)
     if int(session.version) != int(session_version):
         raise errors.review_session_stale(int(session.version))
     try:
@@ -114,13 +141,17 @@ async def run_evaluate(
 
     # 3. Tính (thuần).
     evaluation = rules.evaluate_run(loaded.profiles, loaded.run)
+    check_rows_match_members(loaded, evaluation.rows)
+    rule_version = rules.current_rule_version(loaded.scope_kind)
     t_compute = time.monotonic()
 
     # 4. Giao dịch chính: khoá dòng lần xét, kiểm lại draft, ghi run + dòng + vết.
     locked = await review_repo.lock_session(db, session_id)
     if locked is None:
         raise errors.review_session_not_found()
-    require_session_action(locked.status, ACTION_RUN_EVALUATE)  # huỷ chen giữa ⇒ 409, không ghi gì
+    require_session_action(locked.status, ACTION_RUN_EVALUATE, locked.scope_kind)  # huỷ chen giữa ⇒ 409, không ghi gì
+    if locked.scope_kind == REVIEW_SCOPE_LIST and int(locked.version) != loaded.session_version:
+        raise errors.review_session_stale(int(locked.version))  # danh sách / điểm sàn đổi chen giữa ⇒ 409, không ghi gì
     inputs = {
         "academic_year": loaded.academic_year,
         "session_version": loaded.session_version,
@@ -128,13 +159,14 @@ async def run_evaluate(
         "quota_table": loaded.quota_table,
         "fee_gate_mode": fee_gate_mode,
         "snapshot_at": snapshot.snapshot_at.isoformat(),
+        **list_run_inputs(loaded),
     }
     run = await review_repo.insert_run(
         db,
         session_id=session_id,
         kind=REVIEW_RUN_KIND_EVALUATE,
         status=REVIEW_RUN_RUNNING,
-        rule_version=rules.RULE_VERSION,
+        rule_version=rule_version,
         requested_by_user_id=actor_user_id,
         inputs=inputs,
         started_at=started_at,
@@ -166,7 +198,7 @@ async def run_evaluate(
             "session_version": loaded.session_version,
             "rows_total": evaluation.summary["rows_total"],
             "tab_counts": evaluation.summary["tab_counts"],
-            "rule_version": rules.RULE_VERSION,
+            "rule_version": rule_version,
         },
         source="api",
     )

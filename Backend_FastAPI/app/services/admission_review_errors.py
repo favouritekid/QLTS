@@ -41,19 +41,31 @@ __all__ = [
     "ReviewConflict",
     "ReviewNotFound",
     "ReviewValidationError",
+    "based_on_run_id_required",
     "fee_gate_mode_invalid",
+    "old_decision_incomplete",
+    "old_decision_scope_invalid",
     "residence_proof_doc_type_missing",
+    "review_export_not_ready",
     "review_floor_bad_member",
     "review_floor_duplicate",
+    "review_list_empty",
+    "review_member_limit",
+    "review_member_not_found",
+    "review_member_year_changed",
+    "review_members_invalid",
+    "review_old_decision_changed",
     "review_quota_table_missing",
     "review_round_archived",
     "review_round_invalid",
     "review_run_in_progress",
     "review_run_not_done",
     "review_run_not_found",
+    "review_scope_not_list",
     "review_session_not_draft",
     "review_session_not_found",
     "review_session_stale",
+    "run_input_outdated",
 ]
 
 # ── Mã lý do (``reason_code``) — hợp đồng §5 ───────────────────────────────────────────────────────────────────────────
@@ -71,6 +83,19 @@ REVIEW_RUN_IN_PROGRESS = "review_run_in_progress"
 REVIEW_RUN_NOT_DONE = "review_run_not_done"
 FEE_GATE_MODE_INVALID = "fee_gate_mode_invalid"
 RESIDENCE_PROOF_DOC_TYPE_MISSING = "residence_proof_doc_type_missing"
+# S1 "lần xét theo danh sách" — hợp đồng API S1 §5.
+OLD_DECISION_INCOMPLETE = "old_decision_incomplete"
+OLD_DECISION_SCOPE_INVALID = "old_decision_scope_invalid"
+REVIEW_MEMBERS_INVALID = "review_members_invalid"
+BASED_ON_RUN_ID_REQUIRED = "based_on_run_id_required"
+REVIEW_MEMBER_NOT_FOUND = "review_member_not_found"
+REVIEW_SCOPE_NOT_LIST = "review_scope_not_list"
+REVIEW_MEMBER_LIMIT_EXCEEDED = "review_member_limit"
+REVIEW_LIST_EMPTY = "review_list_empty"
+REVIEW_MEMBER_YEAR_CHANGED = "review_member_year_changed"
+REVIEW_OLD_DECISION_CHANGED = "review_old_decision_changed"
+REVIEW_EXPORT_NOT_READY = "review_export_not_ready"
+RUN_INPUT_OUTDATED = "run_input_outdated"
 
 ERROR_CODE_REVIEW_CONFIG_UNAVAILABLE = "REVIEW_CONFIG_UNAVAILABLE"
 ERROR_CODE_ACADEMIC_INFO_IN_REVIEW_FLOOR = "ACADEMIC_INFO_IN_REVIEW_FLOOR"
@@ -88,7 +113,7 @@ MESSAGES: Dict[str, str] = {
     REVIEW_RUN_NOT_FOUND: "Không tìm thấy lượt kiểm hồ sơ của lần xét này.",
     REVIEW_QUOTA_TABLE_MISSING: "Năm {academic_year} chưa có bảng chỉ tiêu — tạo bảng chỉ tiêu năm trước khi tạo lần xét.",
     # Owner 25-11 (Q4): bỏ đuôi "hãy tải lại rồi làm lại" — màn điểm sàn ĐÃ tự tải lại và hiện bảng so; E5 / E6 giao diện
-    # dùng câu riêng (``CANCEL_STALE`` / ``RUN_STALE``). Một chỗ khai cho cả E4 / E5 / E6.
+    # dùng câu riêng (``CANCEL_STALE`` / ``runStale``). Một chỗ khai cho cả E4 / E5 / E6.
     REVIEW_SESSION_STALE: "Lần xét đã được sửa ở nơi khác sau khi bạn mở.",
     REVIEW_SESSION_NOT_DRAFT: (
         "Lần xét không còn ở trạng thái nháp — không sửa điểm sàn, không chạy kiểm hồ sơ và không huỷ được nữa."
@@ -103,6 +128,22 @@ MESSAGES: Dict[str, str] = {
     RESIDENCE_PROOF_DOC_TYPE_MISSING: (
         "Máy chủ chưa cấu hình loại giấy xác nhận thông tin về cư trú — không chạy kiểm hồ sơ. Báo quản trị hệ thống."
     ),
+    # S1 — câu có dấu ngoặc nhọn được điền bằng số công khai ở hàm dựng lỗi; không câu nào mang CCCD hay họ tên.
+    OLD_DECISION_INCOMPLETE: "Quyết định cũ phải có đủ cả số và ngày ký, hoặc để trống cả hai.",
+    OLD_DECISION_SCOPE_INVALID: "Chỉ lần xét theo danh sách mới gắn được Quyết định cũ.",
+    REVIEW_MEMBERS_INVALID: "Danh sách có {count} em không thêm được — chưa thêm em nào. Xem trước lại rồi xác nhận.",
+    BASED_ON_RUN_ID_REQUIRED: "Thiếu lượt kiểm mà lựa chọn này dựa vào — tải lại kết quả rồi chọn lại.",
+    REVIEW_MEMBER_NOT_FOUND: "Không tìm thấy em này trong danh sách của lần xét.",
+    REVIEW_SCOPE_NOT_LIST: "Lần xét này xét toàn năm, không có danh sách hồ sơ.",
+    REVIEW_MEMBER_LIMIT_EXCEEDED: "Một danh sách có tối đa {limit} em — hiện đã có {member_count} em.",
+    REVIEW_LIST_EMPTY: "Danh sách chưa có em nào — thêm hồ sơ rồi mới kiểm.",
+    REVIEW_MEMBER_YEAR_CHANGED: (
+        "Có {count} em trong danh sách đã chuyển sang năm tuyển sinh khác — bỏ các em ấy khỏi danh sách hoặc sửa lại năm của hồ sơ, "
+        "rồi kiểm lại."
+    ),
+    REVIEW_OLD_DECISION_CHANGED: "Quyết định cũ đã được sửa ở nơi khác sau khi bạn mở — tải lại rồi sửa tiếp.",
+    REVIEW_EXPORT_NOT_READY: "Chưa tải được bảng kiểm — kiểm hồ sơ lại rồi tải.",
+    RUN_INPUT_OUTDATED: "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi, chạy kiểm lại.",
 }
 
 #: 500 riêng cho SQLSTATE ``QLC04`` (trigger ``admission_review_session_guard``: huỷ lần xét ở mức cô lập khác ``read
@@ -251,3 +292,78 @@ def fee_gate_mode_invalid() -> ReviewConfigUnavailable:
 def residence_proof_doc_type_missing() -> ReviewConfigUnavailable:
     """503 — E6: thiếu cấu hình loại giấy xác nhận cư trú."""
     return ReviewConfigUnavailable(RESIDENCE_PROOF_DOC_TYPE_MISSING)
+
+
+# ── S1 "lần xét theo danh sách" — MỘT chỗ cho mỗi dòng của hợp đồng API S1 §5 ───────────────────────────────────────────
+def old_decision_incomplete() -> ReviewValidationError:
+    """400 — E1, M7: chỉ có một nửa (số hoặc ngày) của Quyết định cũ."""
+    return ReviewValidationError(OLD_DECISION_INCOMPLETE)
+
+
+def old_decision_scope_invalid() -> ReviewValidationError:
+    """400 — E1: lần xét toàn năm mà gửi Quyết định cũ."""
+    return ReviewValidationError(OLD_DECISION_SCOPE_INVALID)
+
+
+def review_members_invalid(rows: List[Dict[str, Any]]) -> ReviewValidationError:
+    """400 — M5: có em sai; ``rows`` = ``[{line_no, error_code, text}]`` (``line_no`` = vị trí trong ``profile_ids``, đếm từ 1).
+    Không thêm em nào."""
+    return ReviewValidationError(
+        REVIEW_MEMBERS_INVALID,
+        {"rows": list(rows)},
+        detail=MESSAGES[REVIEW_MEMBERS_INVALID].format(count=len(rows)),
+    )
+
+
+def based_on_run_id_required() -> ReviewValidationError:
+    """400 — ghi lựa chọn ở lần xét theo danh sách mà không nêu lượt kiểm đã nhìn."""
+    return ReviewValidationError(BASED_ON_RUN_ID_REQUIRED)
+
+
+def review_member_not_found() -> ReviewNotFound:
+    """404 — M2, M6: em không thuộc lần xét, hoặc đã bỏ (cùng thân)."""
+    return ReviewNotFound(REVIEW_MEMBER_NOT_FOUND)
+
+
+def review_scope_not_list() -> ReviewConflict:
+    """409 — M1–M7 gọi vào lần xét toàn năm."""
+    return ReviewConflict(REVIEW_SCOPE_NOT_LIST)
+
+
+def review_member_limit(limit: int, member_count: int) -> ReviewConflict:
+    """409 — M5: thêm nữa thì vượt trần số em còn hiệu lực. ``member_count`` = số em ĐANG có (đếm dưới khoá)."""
+    return ReviewConflict(
+        REVIEW_MEMBER_LIMIT_EXCEEDED,
+        {"limit": int(limit), "member_count": int(member_count)},
+        detail=MESSAGES[REVIEW_MEMBER_LIMIT_EXCEEDED].format(limit=int(limit), member_count=int(member_count)),
+    )
+
+
+def review_list_empty() -> ReviewConflict:
+    """409 — E6 trên danh sách rỗng: không tạo lượt, KHÔNG rơi về xét toàn năm."""
+    return ReviewConflict(REVIEW_LIST_EMPTY)
+
+
+def review_member_year_changed(count: int) -> ReviewConflict:
+    """409 — E6: có em trong danh sách mà hồ sơ đã sang năm khác. Chỉ báo số em, không âm thầm bỏ em ra."""
+    return ReviewConflict(
+        REVIEW_MEMBER_YEAR_CHANGED,
+        {"count": int(count)},
+        detail=MESSAGES[REVIEW_MEMBER_YEAR_CHANGED].format(count=int(count)),
+    )
+
+
+def review_old_decision_changed() -> ReviewConflict:
+    """409 — M7: giá trị ``expected_*`` lệch giá trị đang lưu."""
+    return ReviewConflict(REVIEW_OLD_DECISION_CHANGED)
+
+
+def review_export_not_ready(text: Optional[str] = None) -> ReviewConflict:
+    """409 — M3: chưa tải được bảng kiểm; ``text`` = đúng câu ``export_blocked_text`` của M1."""
+    return ReviewConflict(REVIEW_EXPORT_NOT_READY, detail=text)
+
+
+def run_input_outdated() -> ReviewConflict:
+    """409 — ghi lựa chọn ở lần xét theo danh sách khi danh sách, điểm sàn hoặc bảng chỉ tiêu đã khác đầu vào của lượt kiểm mới
+    nhất."""
+    return ReviewConflict(RUN_INPUT_OUTDATED)

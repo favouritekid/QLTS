@@ -51,6 +51,7 @@ from ..schemas.admission_review import (
     RowTab,
     RunOut,
     RunPageOut,
+    ScopeKind,
     SessionOut,
     SessionPageOut,
     SessionStatus,
@@ -181,8 +182,10 @@ async def unlock_quota_table(
 # GĐ2-B (đợt 2, L4) — 9 route của lần xét nháp, điểm sàn, chạy kiểm hồ sơ, xem run / dòng: hợp đồng API GĐ2-B bản 4 ``b877fba1…``
 # E1–E9. Route ghi E1, E4, E5, E6 trong ``ADMISSION_WRITE_ROUTES`` (đóng băng ⇒ 503); route đọc không bị đóng băng.
 # Quyền: ``CasbinAuth`` (tầng chủ sở hữu vai — chỉ admin có dòng, wildcard) + lớp phụ fail-closed ``deps.require_review_admin``
-# (QĐB:26 — chỉ Admin ở GĐ2-B). Thứ tự tham số: CasbinAuth → lớp phụ → CSDL; FastAPI gọi dependency TRƯỚC khi báo lỗi dạng của thân /
-# tham số ⇒ vai khác nhận 403 trước 422 / 404 (kiểm vai trước khi đọc); "lần xét / run không có" ⇒ 404 ở dịch vụ (biên bản K3).
+# (QĐB:26 — chỉ Admin ở GĐ2-B). S1 nới ĐÚNG hai route đọc E2, E3 cho Ban thư ký: Casbin cán bộ allow
+# (``policy_templates.S1_REVIEW_VIEWER_OBJECTS``) + ``deps.require_review_viewer`` (chỉ thấy lần xét theo danh sách).
+# Thứ tự tham số: CasbinAuth → lớp phụ → CSDL; FastAPI gọi dependency TRƯỚC khi báo lỗi dạng của thân / tham số ⇒ vai khác nhận 403
+# trước 422 / 404 (kiểm vai trước khi đọc); "lần xét / run không có" ⇒ 404 ở dịch vụ (biên bản K3).
 # Router chỉ dịch HTTP ↔ dịch vụ và COMMIT (dịch vụ chỉ ``flush``). E3, E8, E9 ``Cache-Control: no-store``; E6 202 + ``Location``
 # (GĐ2-B chạy đồng bộ — 202 đã mang run ``done``). Log chỉ id + số đếm; không dữ liệu cá nhân.
 # =====================================================================================================================
@@ -227,6 +230,9 @@ async def create_review_session(
         academic_year=payload.academic_year,
         admission_round_id=payload.admission_round_id,
         actor_user_id=current_user.id,
+        scope_kind=payload.scope_kind,
+        old_decision_number=payload.old_decision_number,
+        old_decision_date=payload.old_decision_date,
     )
     out = response_checked_before_commit(SessionOut, out)
     await db.commit()
@@ -246,14 +252,22 @@ async def list_review_sessions(
     request: Request,
     academic_year: Optional[int] = Query(None, ge=2000, le=2100, description="Lọc theo năm tuyển sinh"),
     status: Optional[SessionStatus] = Query(None, description="Lọc theo trạng thái lần xét"),
+    scope_kind: Optional[ScopeKind] = Query(None, description="Lọc theo phạm vi: toàn năm / theo danh sách"),
     page: int = Query(1, ge=1),
     page_size: int = Query(LIST_PAGE_SIZE_DEFAULT, ge=1, le=LIST_PAGE_SIZE_MAX),
     current_user: models.User = deps.CasbinAuth,
-    _admin: models.User = Depends(deps.require_review_admin),
-    db: AsyncSession = Depends(database.get_db),
+    viewer: deps.ReviewViewScope = Depends(deps.require_review_viewer),
+    db: AsyncSession = Depends(deps.get_review_snapshot),
 ):
     return await review_service.list_sessions(
-        db, academic_year=academic_year, status=status, page=page, page_size=page_size
+        db,
+        academic_year=academic_year,
+        status=status,
+        page=page,
+        page_size=page_size,
+        scope_kind=scope_kind,
+        scope_kinds=viewer.scope_kinds,
+        can_manage=viewer.can_manage,
     )
 
 
@@ -291,10 +305,12 @@ async def get_review_session(
     response: Response,
     session_id: int = Path(..., ge=1),
     current_user: models.User = deps.CasbinAuth,
-    _admin: models.User = Depends(deps.require_review_admin),
-    db: AsyncSession = Depends(database.get_db),
+    viewer: deps.ReviewViewScope = Depends(deps.require_review_viewer),
+    db: AsyncSession = Depends(deps.get_review_snapshot),
 ):
-    out = await review_service.get_session_out(db, session_id)
+    out = await review_service.get_session_out(
+        db, session_id, scope_kinds=viewer.scope_kinds, can_manage=viewer.can_manage
+    )
     response.headers["Cache-Control"] = NO_STORE
     return out
 
@@ -399,7 +415,7 @@ async def list_review_runs(
     page_size: int = Query(LIST_PAGE_SIZE_DEFAULT, ge=1, le=LIST_PAGE_SIZE_MAX),
     current_user: models.User = deps.CasbinAuth,
     _admin: models.User = Depends(deps.require_review_admin),
-    db: AsyncSession = Depends(database.get_db),
+    db: AsyncSession = Depends(deps.get_review_snapshot),
 ):
     return await review_service.list_runs(db, session_id, page=page, page_size=page_size)
 
@@ -418,7 +434,7 @@ async def get_review_run(
     run_id: int = Path(..., ge=1),
     current_user: models.User = deps.CasbinAuth,
     _admin: models.User = Depends(deps.require_review_admin),
-    db: AsyncSession = Depends(database.get_db),
+    db: AsyncSession = Depends(deps.get_review_snapshot),
 ):
     out = await review_service.get_run_out(db, session_id, run_id)
     response.headers["Cache-Control"] = NO_STORE

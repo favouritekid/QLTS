@@ -93,6 +93,10 @@ from . import admission_review_secretary_ddl  # noqa: E402,F401
 # gd2cs20261122). Đăng ký SAU admission_review_ddl: hàm trigger gọi admission_review_assert_session_draft của GĐ2-B.
 from .admission_review_selection import AdmissionReviewSelection  # noqa: E402
 from . import admission_review_selection_ddl  # noqa: E402,F401
+# S1 "lần xét theo danh sách": danh sách hồ sơ của lần xét + trigger (bản cho create_all(); bản thật: migration s1list20261223).
+# Đăng ký SAU admission_review_ddl: hàm trigger gọi admission_review_assert_session_draft của GĐ2-B.
+from .admission_review_member import AdmissionReviewSessionMember  # noqa: E402
+from . import admission_review_member_ddl  # noqa: E402,F401
 
 # Admission Config Domain (Phase 1: Relational admission system)
 from .admission_config import (
@@ -288,6 +292,7 @@ __all__ = [
     "AdmissionReviewRow",
     "AdmissionReviewSecretaryGrant",  # GĐ2-C C1
     "AdmissionReviewSelection",  # GĐ2-C C2
+    "AdmissionReviewSessionMember",  # S1 — danh sách của lần xét
     "ProfileSubjectScore",
     "ProfileDocument",
     "DocumentAuditLog",  # Audit trail for document operations
