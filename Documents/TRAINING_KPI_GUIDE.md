@@ -33,7 +33,7 @@ Hệ thống QLTS theo dõi hiệu quả công việc của tư vấn viên thô
 | **Chỉ số chất lượng** (bên dưới) | TV hợp lệ, Tỷ lệ chất lượng, Cam kết follow-up, D+7, D+3 |
 | **Biểu đồ phễu** | Phân bố leads theo từng giai đoạn tuyển sinh |
 | **Biểu đồ xu hướng** | Số leads tư vấn, phân công, chuyển đổi theo ngày |
-| **Chỉ tiêu năm** | Tiến độ nhập học so với chỉ tiêu năm |
+| **Chỉ tiêu năm** | Số đã nhập học so với chỉ tiêu quản trị đã giao cho bạn |
 
 ### Quy ước màu sắc trên dashboard
 
@@ -225,7 +225,7 @@ Mẫu số: leads mà bạn đã tư vấn ít nhất 1 lần **VÀ** kết thú
 |---|---------|
 | **Ý nghĩa** | Số leads đã nhập học thành công trong tháng |
 | **Cách tính** | Đếm leads đạt trạng thái "Đã xác nhận nhập học" trong kỳ |
-| **Mục tiêu mặc định** | **7 leads/tháng** |
+| **Mục tiêu** | Phần của tháng trong chỉ tiêu quản trị đã giao cho bạn. Chưa giao thì không có mục tiêu |
 | **Càng cao càng tốt** | Có |
 
 ---
@@ -343,19 +343,33 @@ Mũi tên bên cạnh mỗi KPI so sánh kỳ hiện tại với **cùng khoản
 
 ## 7. Mục tiêu (Target)
 
-### Hệ thống gán target theo thứ tự ưu tiên
+### Chỉ tiêu nhập học: quản trị giao cho từng người
+
+Chỉ tiêu nhập học của năm do quản trị giao riêng cho bạn, kèm phần chia ra từng tháng. Hệ thống không lấy số của đơn vị và không tự đặt số mặc định.
+
+- **Chưa được giao:** dashboard ghi "Chưa giao chỉ tiêu". Mọi thẻ khác vẫn hoạt động bình thường.
+- **Được giao giữa năm:** các tháng trước tháng bắt đầu giao ghi "Chưa giao".
+- **Thấy số không đúng:** liên hệ quản trị. Quản lý xem được chỉ tiêu của đơn vị nhưng không sửa được.
+
+### Các mục tiêu khác: lấy số đầu tiên tìm thấy
+
+Tư vấn/ngày, tỉ lệ chốt đơn, chuyển đổi lead mới, hiệu quả tư vấn:
 
 ```
-1. Target riêng cho BẠN (nếu quản lý đã gán)
+1. Số đặt riêng cho BẠN trong tháng ấy
    ↓ không có?
-2. Target của đơn vị bạn thuộc
+2. Định mức của BẠN
    ↓ không có?
-3. Target toàn trường
+3. Số đặt cho mỗi cán bộ của đơn vị trong tháng ấy
    ↓ không có?
-4. Giá trị mặc định của hệ thống
+4. Định mức của đơn vị
+   ↓ không có?
+5. Định mức toàn trường
+   ↓ không có?
+6. Giá trị mặc định của hệ thống
 ```
 
-Nếu dashboard hiện dòng nhỏ "Target đơn vị" bên cạnh mục tiêu, nghĩa là bạn đang dùng target của đơn vị, chưa có target riêng.
+Tuân thủ SLA và thời gian phản hồi lấy ở kế hoạch của đơn vị trước, rồi mới tới định mức của bạn, của đơn vị, toàn trường, và giá trị mặc định.
 
 ### Bảng target mặc định
 
@@ -367,8 +381,8 @@ Nếu dashboard hiện dòng nhỏ "Target đơn vị" bên cạnh mục tiêu, 
 | Thời gian phản hồi | ≤ 2 | giờ |
 | Tuân thủ SLA | 80% | % |
 | Hiệu quả tư vấn | 50% | % |
-| Nhập học/tháng | 7 | leads/tháng |
-| Nhập học/năm | 80 | leads/năm |
+
+Nhập học không có giá trị mặc định.
 
 ---
 
@@ -402,7 +416,7 @@ Nếu dashboard hiện dòng nhỏ "Target đơn vị" bên cạnh mục tiêu, 
 - Ghi nhận lý do mất leads (loss reason) → rút kinh nghiệm cho leads sau
 - Nếu lead không phù hợp → chuyển sớm, đừng kéo dài → giữ tỷ lệ hiệu quả
 
-### Nhập học: đạt 7 leads/tháng
+### Nhập học: đạt chỉ tiêu được giao
 
 - Theo sát leads đã nộp hồ sơ → đẩy nhanh qua giai đoạn xét tuyển
 - Hỗ trợ leads hoàn tất giấy tờ → giảm thời gian chờ
@@ -513,5 +527,5 @@ So sánh với **cùng khoảng thời gian trước đó**. Ví dụ: nếu b�
 | 4 | Phản hồi | ≤2h | giờ | Thấp | Gọi ngay khi được giao lead |
 | 5 | SLA | 80% | % | Cao | Không để lead chờ quá 2 giờ |
 | 6 | Hiệu quả TV | 50% | % | Cao | Chuẩn bị kỹ trước khi tư vấn |
-| 7 | Nhập học/tháng | 7 | leads | Cao | Đẩy nhanh hồ sơ + học phí |
-| 8 | Nhập học/năm | 80 | leads | Cao | Duy trì đều đặn qua các tháng |
+| 7 | Nhập học/tháng | Theo chỉ tiêu được giao | leads | Cao | Đẩy nhanh hồ sơ + học phí |
+| 8 | Nhập học/năm | Theo chỉ tiêu được giao | leads | Cao | Duy trì đều đặn qua các tháng |

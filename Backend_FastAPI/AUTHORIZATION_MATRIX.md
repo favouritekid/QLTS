@@ -181,19 +181,37 @@
 
 ---
 
-## 1️⃣2️⃣ KPI CONFIG (Decision 4)
+## 1️⃣2️⃣ CHỈ TIÊU VÀ ĐỊNH MỨC (Decision 4)
+
+Quản lý xem đơn vị mình và đặt mục tiêu từng tháng. Chỉ quản trị lập, giao, sửa, trả về chỉ tiêu.
 
 | Endpoint | Method | User | Officer | Manager | Admin | Checks | Ghi chú |
 |----------|--------|------|---------|---------|-------|--------|---------|
-| `/api/admin/kpi-config/configs` | GET | ❌ | ❌ | ✅ | ✅ | | require_admin_or_manager |
-| `/api/admin/kpi-config/configs` | POST | ❌ | ❌ | ❌ | ✅ | | require_admin |
-| `/api/admin/kpi-config/configs/{id}` | PUT | ❌ | ❌ | ❌ | ✅ | | require_admin |
-| `/api/admin/kpi-config/configs/{id}` | DELETE | ❌ | ❌ | ❌ | ✅ | | require_admin |
-| `/api/admin/kpi-config/targets` | GET | ❌ | ❌ | ✅ | ✅ | | |
-| `/api/admin/kpi-config/targets` | POST | ❌ | ❌ | ❌ | ✅ | | |
-| `/api/admin/kpi-config/targets/{id}` | PUT | ❌ | ❌ | ❌ | ⚠️ | IDOR | |
-| `/api/admin/kpi-config/targets/{id}` | DELETE | ❌ | ❌ | ❌ | ⚠️ | IDOR | |
-| `/api/admin/kpi-config/targets/{id}/sync` | POST | ❌ | ❌ | ❌ | ⚠️ | IDOR | Sync YTD |
+| `/api/admin/kpi-setup/coverage` | GET | ❌ | ❌ | ⚠️ | ✅ | UNIT | Bảng chỉ tiêu; Manager: unit only |
+| `/api/admin/kpi-planning/plans` | GET | ❌ | ❌ | ⚠️ | ✅ | UNIT | Manager: unit only |
+| `/api/admin/kpi-planning/plans` | POST | ❌ | ❌ | ❌ | ✅ | | |
+| `/api/admin/kpi-planning/plans/preview` | POST | ❌ | ❌ | ⚠️ | ✅ | UNIT | Chỉ đọc |
+| `/api/admin/kpi-planning/plans/{id}` | GET | ❌ | ❌ | ⚠️ | ✅ | IDOR+UNIT | |
+| `/api/admin/kpi-planning/plans/{id}` | PUT, DELETE | ❌ | ❌ | ❌ | ✅ | AUDIT | Bắt buộc lý do |
+| `/api/admin/kpi-planning/plans/{id}/history` | GET | ❌ | ❌ | ⚠️ | ✅ | IDOR+UNIT | Xem được cả kế hoạch đã xoá |
+| `/api/admin/kpi-planning/plans/{id}/clone` | POST | ❌ | ❌ | ❌ | ✅ | AUDIT | |
+| `/api/admin/kpi-planning/plans/{id}/regenerate` | POST | ❌ | ❌ | ❌ | ✅ | AUDIT | Không đổi chỉ tiêu |
+| `/api/admin/kpi-planning/plans/{id}/allocations` | POST | ❌ | ❌ | ❌ | ✅ | AUDIT | Giao cho cán bộ, bắt buộc lý do |
+| `/api/admin/kpi-planning/plans/{id}/allocations/suggestion` | GET | ❌ | ❌ | ❌ | ✅ | | Gợi ý chia đều, chỉ đọc |
+| `/api/admin/kpi-planning/plans/{id}/release` | POST | ❌ | ❌ | ❌ | ✅ | AUDIT | Trả về đơn vị, bắt buộc lý do |
+| `/api/admin/kpi-planning/months/{id}/override` | PUT | ❌ | ❌ | ⚠️ | ✅ | IDOR+UNIT, AUDIT | Mục tiêu của một tháng |
+| `/api/admin/kpi-planning/months/batch-override` | PUT | ❌ | ❌ | ⚠️ | ✅ | IDOR+UNIT, AUDIT | Lẫn một tháng ngoài đơn vị thì 404 cả loạt |
+| `/api/admin/kpi-planning/months/{id}/reset` | POST | ❌ | ❌ | ⚠️ | ✅ | IDOR+UNIT, AUDIT | |
+| `/api/admin/kpi-planning/months/{id}/working-days` | PUT | ❌ | ❌ | ❌ | ✅ | AUDIT | |
+| `/api/admin/kpi-planning/holidays` | GET | ❌ | ❌ | ✅ | ✅ | | Cả `/holidays/status/{year}` |
+| `/api/admin/kpi-planning/holidays` | POST | ❌ | ❌ | ❌ | ✅ | | Cả `/holidays/seed/{year}` |
+| `/api/admin/kpi-planning/holidays/{id}` | PUT, DELETE | ❌ | ❌ | ❌ | ✅ | | |
+| `/api/admin/kpi-planning/fairness` | GET | ❌ | ❌ | ⚠️ | ✅ | UNIT | |
+| `/api/admin/kpi-config/configs` | GET | ❌ | ❌ | ⚠️ | ✅ | UNIT | Manager: đơn vị mình và toàn trường |
+| `/api/admin/kpi-config/configs` | POST | ❌ | ❌ | ❌ | ✅ | AUDIT | Không nhận mã nhập học |
+| `/api/admin/kpi-config/configs/{id}` | PUT, DELETE | ❌ | ❌ | ❌ | ✅ | AUDIT | Bắt buộc lý do |
+| `/api/admin/kpi-config/thresholds` | GET | ❌ | ❌ | ⚠️ | ✅ | UNIT | Ngưỡng của phần khuyến nghị |
+| `/api/admin/kpi-config/thresholds` | PUT | ❌ | ❌ | ❌ | ✅ | AUDIT | Bắt buộc lý do |
 
 ---
 
@@ -304,7 +322,7 @@
 | Decision 1 (Admin Wildcard) | All `/api/admin/*` |
 | Decision 2 (404 for IDOR) | All IDOR-protected endpoints |
 | Decision 3 (require_admin) | `/api/system/*`, `/api/monitoring/*` |
-| Decision 4 (KPI Config) | `/api/admin/kpi-config/*` |
+| Decision 4 (KPI) | `/api/admin/kpi-config/*`, `/api/admin/kpi-planning/*`, `/api/admin/kpi-setup/*` |
 | Decision 5 (Notification Ownership) | `/api/notifications/{id}` |
 | Decision 6 (Lead Ownership) | `/api/leads/*` |
 | Decision 7 (Manager No DELETE) | `DELETE /api/leads/{id}` |
