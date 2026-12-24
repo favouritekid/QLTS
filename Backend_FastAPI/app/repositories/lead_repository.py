@@ -1552,11 +1552,10 @@ class LeadRepository(BaseRepository[models.Lead]):
         """
         Khoá ``FOR UPDATE`` NHIỀU lead, theo id TĂNG.
 
-        Thứ tự chung của mọi giao dịch: hồ sơ → chỉ tiêu → lead → cán bộ, và nhiều lead
-        thì theo id lead tăng. Lô nào ghi nhiều lead phải theo đúng thứ tự ấy, bằng cách
-        khoá hết ở đây hoặc xử lý lần lượt theo id lead; khác thứ tự là hai lô chồng nhau
-        chờ vòng. Lô giao phải khoá hết trước: lead đầu tiên giao xong là đã giữ dòng cán
-        bộ, xin lead kế tiếp lúc ấy là đi ngược.
+        Thứ tự chung của các LÔ ghi nhiều lead: hồ sơ → chỉ tiêu → lead → cán bộ, và nhiều
+        lead thì theo id lead tăng, bằng cách khoá hết ở đây hoặc xử lý lần lượt theo id
+        lead; khác thứ tự là hai lô chồng nhau chờ vòng. Lô giao phải khoá hết trước: lead
+        đầu tiên giao xong là đã giữ dòng cán bộ, xin lead kế tiếp lúc ấy là đi ngược.
 
         Chỉ giữ khoá, không nạp lead: người gọi vẫn đọc lại từng lead trước khi xét.
 
