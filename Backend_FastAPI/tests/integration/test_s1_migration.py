@@ -19,9 +19,6 @@ import asyncpg
 import pytest
 import pytest_asyncio
 
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import create_async_engine
-
 from tests.integration.test_gd2a_migration import GO_S1, GOC, _create_all, _phien_ban, _tao_db, _url, _xoa_db
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -573,16 +570,40 @@ async def test_cai_lan_dau_dat_bang_canh_bang_lan_xet_du_luoc_do_khac_dung_truoc
 
 
 @pytest.mark.parametrize("ham", ["_upgrade_sql", "_downgrade_sql"])
-async def test_tra_lai_duong_tim_cho_cau_sau_trong_cung_giao_dich(csdl_truoc_s1, ham):
+async def test_tra_lai_cau_hinh_cho_cau_sau_trong_cung_giao_dich(csdl_truoc_s1, ham):
+    """Đường tìm có dấu gạch ngược + ``standard_conforming_strings`` tắt: ghép tay vào chuỗi SQL thì dấu ấy thành ký tự thoát."""
     if ham == "_downgrade_sql":
         await _nang(csdl_truoc_s1)
     k = await asyncpg.connect(_url(csdl_truoc_s1, "postgresql"))
+    dat = {"search_path": 'la, public, "la%snoi"' % chr(92), "quote_all_identifiers": "on"}
+    doc = "SELECT current_setting('search_path'), current_setting('quote_all_identifiers')"
     try:
-        await k.execute("CREATE SCHEMA la; SET search_path = la, public")
-        truoc = await k.fetchval("SELECT current_setting('search_path')")
+        await k.execute("CREATE SCHEMA la; SET standard_conforming_strings = off")
+        for ten, gia_tri in dat.items():
+            await k.execute("SELECT set_config('%s', $1, false)" % ten, gia_tri)
         async with k.transaction():
             await k.execute(getattr(_mig(), ham)())
-            assert await k.fetchval("SELECT current_setting('search_path')") == truoc == "la, public"
+            assert tuple(await k.fetchrow(doc)) == tuple(dat.values())
+    finally:
+        await k.close()
+
+
+async def test_may_in_moi_ten_kem_dau_nhay_van_cai_chay_lai_va_ha_duoc(csdl_truoc_s1):
+    """``quote_all_identifiers`` bật ⇒ PostgreSQL in định nghĩa bằng chữ khác. Báo lệch nhầm ⇒ kẹt cả ba đường."""
+    ten = csdl_truoc_s1
+    k = await asyncpg.connect(_url(ten, "postgresql"))
+    try:
+        await k.execute('ALTER DATABASE "%s" SET quote_all_identifiers = on' % ten)
+        k2 = await asyncpg.connect(_url(ten, "postgresql"))
+        try:
+            assert await k2.fetchval("SELECT 'admission_review_run'::regclass::text") == '"admission_review_run"'  # tiền đề
+        finally:
+            await k2.close()
+        await _nang(ten)
+        await _dat_phien_ban(k, TRUOC)
+        await _nang(ten)
+        rc, out = await _alembic(ten, "downgrade", TRUOC)
+        assert rc == 0, out[-3000:]
     finally:
         await k.close()
 
@@ -647,19 +668,87 @@ async def test_ha_cap_go_dung_ban_that_du_ket_noi_co_do_tam_trung_ten(csdl_truoc
         await k.close()
 
 
-async def test_liet_ke_lech_xong_tra_nguyen_duong_tim_co_dau_gach_nguoc(csdl_truoc_s1):
-    """``standard_conforming_strings`` tắt ⇒ dấu gạch ngược trong một chuỗi SQL ghép tay thành ký tự thoát, đường tìm trả về bị sai."""
-    truoc = 'public, "la%snoi"' % chr(92)
-    may = create_async_engine(_url(csdl_truoc_s1, "postgresql+asyncpg"), isolation_level="AUTOCOMMIT")
+#: Codex lần 6 Y3 — từng bảng nền vắng khỏi lược đồ đang giữ bảng lần xét, trong khi chính kết nối ấy có bảng TẠM trùng tên và ĐỦ CỘT.
+#: Hai cách vắng: dời sang lược đồ khác, đổi tên.
+CACH_VANG = {
+    "doi_luoc_do": 'CREATE SCHEMA noi_khac; ALTER TABLE public."%s" SET SCHEMA noi_khac',
+    "doi_ten": 'ALTER TABLE public."%s" RENAME TO ten_khac',
+}
+BANG_NEN = ["user", "admission_review_session", "admission_review_run", "admission_profile", "casbin_rule"]
+
+
+async def _trigger_s1(k) -> list:
+    return [
+        tuple(r)
+        for r in await k.fetch(
+            "SELECT tgrelid::regclass::text, tgname FROM pg_trigger WHERE tgname = ANY($1) ORDER BY 1, 2",
+            [t[1] for t in _mig().EXPECTED_OBJECTS if t[0] == "trigger"],
+        )
+    ]
+
+
+@pytest.mark.parametrize("cach", list(CACH_VANG))
+@pytest.mark.parametrize("bang", BANG_NEN)
+@pytest.mark.parametrize("ham", ["_upgrade_sql", "_downgrade_sql"])
+async def test_thieu_bang_nen_that_thi_dung_du_co_bang_tam_trung_ten(csdl_truoc_s1, ham, bang, cach):
+    """Trước đây: khoá và gắn trigger vào bảng tạm rồi báo cài xong, bảng thật không có hàng rào nào. Mất chính bảng lần xét ⇒ không còn
+    lược đồ nào để ghim ⇒ báo thiếu cả năm bảng."""
+    ten = csdl_truoc_s1
+    assert set(BANG_NEN) == set(_mig().BASE_TABLES)
+    k = await asyncpg.connect(_url(ten, "postgresql"))
     try:
-        async with may.connect() as c:
-            await c.execute(text("SET standard_conforming_strings = off"))
-            await c.execute(text("SELECT set_config('search_path', :p, false)"), {"p": truoc})
-            lech = await c.run_sync(lambda s: _mig()._mismatch_text(s))
-            assert lech.count("thiếu") == _mig().INSTALLED_TOTAL  # tiền đề: câu liệt kê đã chạy trong đường tìm ghim
-            assert (await c.execute(text("SELECT current_setting('search_path')"))).scalar_one() == truoc
+        if ham == "_downgrade_sql":
+            await k.execute(_mig()._upgrade_sql())
+        await k.execute('CREATE TEMP TABLE "%s" (LIKE public."%s" INCLUDING ALL)' % (bang, bang))
+        await k.execute(CACH_VANG[cach] % bang)
+        assert await k.fetchval(
+            "SELECT relpersistence::text FROM pg_class WHERE oid = to_regclass($1)", '"%s"' % bang
+        ) == "t"  # tiền đề: tên trần đang trỏ vào bảng tạm
+        truoc = await _luoc_do(k), await _trigger_s1(k)
+        with pytest.raises(asyncpg.PostgresError) as e:
+            await k.execute(getattr(_mig(), ham)())
+        assert e.value.sqlstate == "QLC34"
+        assert e.value.detail == (", ".join(sorted(BANG_NEN)) if bang == "admission_review_session" else bang)
+        assert (await _luoc_do(k), await _trigger_s1(k)) == truoc
     finally:
-        await may.dispose()
+        await k.close()
+
+
+@pytest.mark.parametrize("huong", ["upgrade", "downgrade"])
+async def test_thieu_bang_nen_thi_alembic_noi_ten_bang_thieu(csdl_truoc_s1, huong):
+    ten = csdl_truoc_s1
+    if huong == "downgrade":
+        await _nang(ten)
+    k = await asyncpg.connect(_url(ten, "postgresql"))
+    try:
+        await k.execute(CACH_VANG["doi_luoc_do"] % "admission_review_run")
+        dau, dich = (TRUOC, SAU) if huong == "upgrade" else (SAU, TRUOC)
+        rc, out = await _alembic(ten, huong, dich)
+        assert rc != 0 and "S1ListBaseMissing" in out and "Thiếu: admission_review_run." in out, out[-3000:]
+        assert await _phien_ban(k) == dau
+    finally:
+        await k.close()
+
+
+async def test_vua_cai_ma_hang_rao_khong_co_hieu_luc_thi_rollback_tron(csdl_truoc_s1):
+    """Hậu điều kiện của lần cài ĐẦU: một event trigger tắt trigger ngay khi nó được tạo ⇒ mọi câu trong khối đều "thành công" mà hàng rào
+    không chạy. Trước đây khối này báo cài xong."""
+    ten = csdl_truoc_s1
+    k = await asyncpg.connect(_url(ten, "postgresql"))
+    try:
+        await k.execute(
+            "CREATE FUNCTION tat_hang_rao() RETURNS event_trigger AS $$ BEGIN "
+            "IF EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'trg_admission_review_run_scope_guard' AND tgenabled = 'O') THEN "
+            "ALTER TABLE admission_review_run DISABLE TRIGGER trg_admission_review_run_scope_guard; END IF; END $$ LANGUAGE plpgsql; "
+            "CREATE EVENT TRIGGER tat_hang_rao ON ddl_command_end WHEN TAG IN ('CREATE TRIGGER') EXECUTE FUNCTION tat_hang_rao()"
+        )
+        truoc = await _luoc_do(k)
+        rc, out = await _alembic(ten, "upgrade", SAU)
+        assert rc != 0 and "S1ListInstallMismatch" in out, out[-3000:]
+        assert "Lệch: trigger trg_admission_review_run_scope_guard: khác định nghĩa." in out, out[-3000:]
+        assert await _phien_ban(k) == TRUOC and await _luoc_do(k) == truoc and await _casbin(k) == set()
+    finally:
+        await k.close()
 
 
 #: Ca phá thẳng danh mục hệ thống mà :func:`_luoc_do` không nhìn thấy ⇒ tiền đề kiểm bằng số dòng đã sửa.

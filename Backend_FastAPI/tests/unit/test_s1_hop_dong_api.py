@@ -275,7 +275,7 @@ def test_ten_truong_phan_hoi():
             "issues", "warnings", "can_remove",
         },
         s.MemberIssueOut: {"code", "text", "detail", "owner_group", "owner_group_label", "next_step"},
-        s.MemberDetailOut: {"item", "run", "input_outdated", "row"},
+        s.MemberDetailOut: {"item", "run", "input_outdated", "row", "can_open_profile"},
         s.MemberPreviewOut: {
             "session_version", "member_count", "member_limit", "ok_count", "error_count", "can_confirm", "rows",
         },

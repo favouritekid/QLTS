@@ -563,6 +563,19 @@ def _resolve_coordination_filters(
     }
 
 
+def _profile_in_user_scope(profile, current_user: models.User) -> bool:
+    """Luật ba tầng của :func:`_check_idor_access`, tách riêng để HỎI được mà không ném lỗi, không ghi log "IDOR attempt". Admin thì
+    không chạm ``profile.lead`` (quan hệ có thể chưa nạp)."""
+    if current_user.role == UserRole.ADMIN:
+        return True
+    lead = profile.lead
+    if not lead or lead.unit_id != current_user.unit_id:
+        return False
+    if current_user.role == UserRole.OFFICER:
+        return lead.assigned_officer_id == current_user.id
+    return current_user.role == UserRole.MANAGER
+
+
 def _check_idor_access(
     profile: models.AdmissionProfile,
     current_user: Optional[models.User],
@@ -585,7 +598,7 @@ def _check_idor_access(
     if current_user is None:
         return
 
-    if current_user.role == UserRole.ADMIN:
+    if _profile_in_user_scope(profile, current_user):
         return
 
     if not profile.lead:
@@ -594,14 +607,6 @@ def _check_idor_access(
             profile_id=profile.id,
         )
         raise ResourceNotFoundError(f"Admission profile {profile.id} not found")
-
-    if current_user.role == UserRole.MANAGER:
-        if profile.lead.unit_id == current_user.unit_id:
-            return
-    elif current_user.role == UserRole.OFFICER:
-        if (profile.lead.assigned_officer_id == current_user.id
-                and profile.lead.unit_id == current_user.unit_id):
-            return
 
     log.warning(
         "IDOR attempt: User tried to access profile without permission",
@@ -625,11 +630,29 @@ async def _visible_profile_ids_for_bulk(
     rồi áp ĐÚNG :func:`_check_idor_access` (một nguồn luật). Hồ sơ có mà không được xem và id không tồn tại đi CÙNG một đường —
     không khoá, không chờ khoá, cùng câu ``BULK_PROFILE_NOT_FOUND`` — nên thời gian chờ khoá không còn phân biệt được hai ca. Lần
     kiểm quyền DƯỚI khoá trong từng mục vẫn giữ (phạm vi có thể đổi giữa hai lần đọc ⇒ vẫn từ chối)."""
+    visible = set()
+    for seen in await _read_profile_scopes(db, profile_ids):
+        try:
+            _check_idor_access(seen, actor)
+        except ResourceNotFoundError:
+            continue
+        visible.add(seen.id)
+    return visible
+
+
+async def can_open_profile(db: AsyncSession, profile_id: int, current_user: models.User) -> bool:
+    """Người này mở được trang hồ sơ (``GET /admissions/{id}`` → :func:`get_profile`) không — để màn khác biết có nên vẽ liên kết tới đó.
+    Chỉ HỎI: cùng luật với cổng thật, không ghi log "IDOR attempt"."""
+    return any(_profile_in_user_scope(seen, current_user) for seen in await _read_profile_scopes(db, [profile_id]))
+
+
+async def _read_profile_scopes(db: AsyncSession, profile_ids: List[int]) -> list:
+    """``id`` + ``lead`` (đơn vị, cán bộ) của từng hồ sơ CÓ THẬT, đọc theo cột, đủ cho :func:`_profile_in_user_scope`."""
     from types import SimpleNamespace
 
     ids = sorted({int(x) for x in profile_ids})
     if not ids:
-        return set()
+        return []
     p, lead = models.AdmissionProfile, models.Lead
     rows = (
         await db.execute(
@@ -639,22 +662,17 @@ async def _visible_profile_ids_for_bulk(
             .where(p.id.in_(ids))
         )
     ).all()
-    visible = set()
-    for r in rows:
-        nhin = SimpleNamespace(
-            id=r.id,
+    return [
+        SimpleNamespace(
+            id=int(r.id),
             lead=(
                 SimpleNamespace(unit_id=r.unit_id, assigned_officer_id=r.assigned_officer_id)
                 if r.lead_id is not None
                 else None
             ),
         )
-        try:
-            _check_idor_access(nhin, actor)
-        except ResourceNotFoundError:
-            continue
-        visible.add(int(r.id))
-    return visible
+        for r in rows
+    ]
 
 
 #: R32 / W4 — vai được chạy ba lô Phê duyệt / Từ chối / Phân công (cổng đầu hàm của từng lô dùng CÙNG tập này).

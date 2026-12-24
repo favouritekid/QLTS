@@ -166,11 +166,12 @@ def test_sqlstate_trigger_khop_hang():
     assert (mig.SQLSTATE_CASBIN_COUNT, mig.SQLSTATE_DOWNGRADE_DATA_PRESENT, mig.SQLSTATE_HALF_INSTALLED) == (
         "QLC31", "QLC32", "QLC33",
     )
+    assert (mig.SQLSTATE_BASE_MISSING, mig.SQLSTATE_INSTALL_MISMATCH) == ("QLC34", "QLC35")
 
 
 @pytest.mark.parametrize(
     "ma, duoc_phep",
-    [("QLC30", {TEP_DDL, TEP_MIGRATION}), ("QLC31", {TEP_MIGRATION}), ("QLC32", {TEP_MIGRATION}), ("QLC33", {TEP_MIGRATION})],
+    [("QLC30", {TEP_DDL, TEP_MIGRATION}), *((ma, {TEP_MIGRATION}) for ma in ("QLC31", "QLC32", "QLC33", "QLC34", "QLC35"))],
 )
 def test_sqlstate_moi_chi_dung_o_tep_s1(ma, duoc_phep):
     gap = set()
@@ -294,7 +295,36 @@ def test_go_s1_bang_drop_statements_cua_migration():
 def test_khong_cau_sql_nao_cua_migration_co_dau_gach_nguoc():
     """``_literal`` chỉ nhân đôi dấu nháy ⇒ chữ có dấu gạch ngược sẽ đổi nghĩa khi ``standard_conforming_strings`` tắt."""
     mod = _mig()
-    assert [t for t in (mod._upgrade_sql(), mod._downgrade_sql(), mod.MISMATCH_LIST, mod.PIN_SEARCH_PATH) if chr(92) in t] == []
+    assert [t for t in (mod._upgrade_sql(), mod._downgrade_sql()) if chr(92) in t] == []
+
+
+def _ten_bang_tran(sql: str) -> set:
+    """Tên bảng viết TRẦN sau các từ khoá trỏ tới bảng có sẵn trong câu SQL của migration."""
+    tu = r"(?:LOCK TABLE|ALTER TABLE|INSERT INTO|DELETE FROM|REFERENCES|(?:INSERT|UPDATE|DELETE) ON|DROP TRIGGER \w+ ON|FROM|JOIN)"
+    return set(re.findall(tu + r'\s+"?((?:admission_|casbin_|user)\w*)"?', sql))
+
+
+@pytest.mark.parametrize("ham", ["_upgrade_sql", "_downgrade_sql"])
+def test_moi_bang_co_san_goi_bang_ten_tran_deu_duoc_doi_co_that(ham):
+    """Codex lần 6 Y3: tên trần của một bảng không có ở lược đồ đã ghim thì rơi xuống bảng TẠM trùng tên ⇒ bảng nào migration nhắc tới
+    cũng phải nằm trong danh sách kiểm trước. Bảng mới của S1 do chính migration tạo, hoặc đã so định nghĩa trước khi gỡ."""
+    mod = _mig()
+    assert _ten_bang_tran(getattr(mod, ham)()) - {BANG} == set(mod.BASE_TABLES)
+
+
+@pytest.mark.parametrize("ham", ["_upgrade_sql", "_downgrade_sql"])
+def test_doi_du_bang_nen_truoc_va_sau_khi_khoa(ham):
+    """Trước khoá để câu lỗi nêu được tên bảng thiếu; sau khoá vì chỉ khi ấy bảng mới không thể bị đổi tên hay dời lược đồ nữa."""
+    sql = getattr(_mig(), ham)()
+    truoc, sau = [i.start() for i in re.finditer("ERRCODE = 'QLC34'", sql)]
+    khoa = [i.start() for i in re.finditer("LOCK TABLE", sql)][:4]
+    assert truoc < khoa[0] and khoa[-1] < sau < sql.index("WITH expected")
+
+
+def test_cai_xong_so_lai_dinh_nghia_trong_cung_cau():
+    sql = _chuan_hoa(_mig()._upgrade_sql())
+    cai = sql[sql.index("IF n_present = 0 THEN") : sql.index("ERRCODE = 'QLC35'")]
+    assert cai.rindex("CREATE TRIGGER trg_") < cai.index("WITH expected") < cai.index("INTO n_present, v_diff")
 
 
 @pytest.mark.parametrize("ham", ["_upgrade_sql", "_downgrade_sql"])
@@ -314,7 +344,7 @@ def test_nang_cap_la_mot_cau_do():
     """``env.py`` chạy AUTOCOMMIT ⇒ chỉ một câu ``DO`` mới là một giao dịch."""
     sql = _mig()._upgrade_sql()
     assert sql.count("DO $s1_list$") == 1 and sql.strip().endswith("$s1_list$")
-    assert sql.index("LOCK TABLE") < sql.index("ALTER TABLE") < sql.index("CREATE TABLE") < sql.index("casbin_rule")
+    assert sql.index("LOCK TABLE") < sql.index("ALTER TABLE") < sql.index("CREATE TABLE") < sql.index("INSERT INTO casbin_rule")
 
 
 def test_bang_dinh_nghia_phu_dung_moi_doi_tuong_migration_tao():
@@ -338,7 +368,7 @@ def test_bang_dinh_nghia_phu_dung_moi_doi_tuong_migration_tao():
 
 def test_nang_cap_chi_cai_khi_chua_co_gi_va_van_bu_casbin():
     sql = _chuan_hoa(_mig()._upgrade_sql())
-    trong = sql[sql.index("IF n_present = 0 THEN") : sql.index("ELSIF n_installed <> 34 THEN")]
+    trong = sql[sql.index("IF n_present = 0 THEN") : sql.index("ELSIF v_diff IS NOT NULL THEN")]
     assert "ALTER TABLE" in trong and "CREATE TRIGGER" in trong and "casbin_rule" not in trong
     assert sql.index("ERRCODE = 'QLC33'") < sql.index("INSERT INTO casbin_rule")
 

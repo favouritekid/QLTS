@@ -91,6 +91,53 @@ async def test_thu_ky_xem_va_tai_duoc_lan_xet_theo_danh_sach(client, admin_user_
         assert r.status_code == 200, (duong, r.text)
 
 
+#: vai, đơn vị, có là người phụ trách hồ sơ không → mở được trang hồ sơ không. Hồ sơ thuộc đơn vị ``u1``.
+NGUOI_MO_HO_SO = {
+    "quan_ly_dung_don_vi": ("manager", "u1", False, True),
+    "quan_ly_don_vi_khac": ("manager", "u2", False, False),
+    "can_bo_phu_trach": ("officer", "u1", True, True),
+    "can_bo_dung_don_vi_khong_phu_trach": ("officer", "u1", False, False),
+    "can_bo_phu_trach_nhung_don_vi_khac": ("officer", "u2", True, False),
+}
+
+
+@pytest.mark.parametrize("ca", list(NGUOI_MO_HO_SO))
+async def test_can_open_profile_dung_nhu_trang_ho_so_that(client, admin_user_in_db, nen, ca):
+    """Codex lần 6 Y4: thư ký thấy danh sách toàn trường nhưng trang hồ sơ chỉ mở theo đơn vị / người phụ trách ⇒ M2 phải nói đúng điều
+    mà ``GET /admissions/{id}`` sẽ trả, cho từng loại người."""
+    vai, don_vi, phu_trach, mo_duoc = NGUOI_MO_HO_SO[ca]
+    nguoi = await tao_nguoi("s1_mo_ho_so", vai, nen[don_vi])
+    await gan(client, admin_user_in_db, nguoi["id"])
+    if phu_trach:
+        await sql(
+            "UPDATE lead SET assigned_officer_id = :u WHERE id = (SELECT lead_id FROM admission_profile WHERE id = :p)",
+            u=nguoi["id"], p=nen["em"],
+        )
+    h = await dn(client, nguoi)
+    m2 = await client.get(f"{P}/{nen['ds']}/members/{nen['mid']}", headers=h)
+    trang = await client.get(f"/api/admissions/{nen['em']}", headers=h)
+    assert m2.status_code == 200 and trang.status_code == (200 if mo_duoc else 404), (m2.text, trang.text)
+    assert m2.json()["can_open_profile"] is mo_duoc
+
+
+async def test_admin_mo_duoc_moi_ho_so_trong_danh_sach(client, admin_user_in_db, nen):
+    h = await dn(client, admin_user_in_db)
+    assert (await client.get(f"{P}/{nen['ds']}/members/{nen['mid']}", headers=h)).json()["can_open_profile"] is True
+
+
+async def test_hoi_mo_duoc_ho_so_khong_khong_ghi_vet_xam_nhap(client, admin_user_in_db, nen):
+    """Thư ký xem một em ngoài đơn vị là việc đúng quyền ⇒ không được để lại dòng "IDOR attempt" như một lần dò hồ sơ."""
+    nguoi = await tao_nguoi("s1_mo_ho_so", "manager", nen["u2"])
+    await gan(client, admin_user_in_db, nguoi["id"])
+    h = await dn(client, nguoi)
+    with structlog.testing.capture_logs() as log_m2:
+        assert (await client.get(f"{P}/{nen['ds']}/members/{nen['mid']}", headers=h)).status_code == 200
+    with structlog.testing.capture_logs() as log_trang:
+        assert (await client.get(f"/api/admissions/{nen['em']}", headers=h)).status_code == 404
+    idor = [[x["event"] for x in log if x["event"].startswith("IDOR attempt")] for log in (log_m2, log_trang)]
+    assert (len(idor[0]), len(idor[1])) == (0, 1)  # vế sau: chứng minh phép bắt log nhìn thấy dòng ấy
+
+
 async def test_thu_ky_khong_co_nut_nao(client, admin_user_in_db, nen):
     """``available_actions`` rỗng, không xem được lượt, không bỏ được em."""
     h = await dn(client, await _thu_ky(client, admin_user_in_db, nen, "officer"))

@@ -580,6 +580,31 @@ async def test_chi_lan_xet_theo_danh_sach_moi_khoa_nam_truoc_dong_lan_xet(monkey
     assert goi == mong
 
 
+async def test_lan_xet_xuat_hien_sau_cau_doc_pham_vi_thi_404_khong_khoa_gi(monkeypatch):
+    """Codex lần 6 Y1: câu đọc đầu chưa thấy, tới câu khoá thì lần xét THEO DANH SÁCH đã commit ⇒ trước đây nhận nó mà thiếu khoá năm."""
+    from app.services import admission_review_selection_service as svc
+    from app.services import admission_review_service as review
+
+    goi = []
+
+    async def _chua_thay(db, session_id):
+        return None
+
+    async def _khoa_nam(db, years):
+        goi.append("nam")
+
+    async def _khoa_dong(db, session_id):
+        goi.append("lan_xet")
+        return SimpleNamespace(id=5, scope_kind="list")
+
+    monkeypatch.setattr(svc.review_repo, "get_session", _chua_thay)
+    monkeypatch.setattr(svc.review_repo, "lock_session", _khoa_dong)
+    monkeypatch.setattr(review, "lock_review_years_shared", _khoa_nam)
+    with pytest.raises(type(svc.review_errors.review_session_not_found())) as e:
+        await svc._lock_session_for_selection(None, 5)
+    assert e.value.status_code == 404 and goi == []
+
+
 def test_route_ghi_commit_sau_dich_vu():
     from app.routers import admission_review_selection as r
 

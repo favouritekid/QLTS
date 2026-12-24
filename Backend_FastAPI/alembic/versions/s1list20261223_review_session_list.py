@@ -10,11 +10,13 @@ thành ``scope_kind = 'year'`` (giá trị mặc định của cột) và chạy
 MỘT câu ``DO`` làm TẤT CẢ (``env.py`` chạy ``AUTOCOMMIT`` ⇒ chỉ một câu mới là một giao dịch): hỏng ở bất kỳ bước nào ⇒ không còn
 gì dở dang, phiên bản Alembic chưa đổi, chạy lại được. Câu ``DO`` XONG mà tiến trình chết trước khi Alembic kịp ghi phiên bản (câu ghi
 ấy là một giao dịch KHÁC) ⇒ lược đồ đã cài đủ còn phiên bản vẫn cũ: lần chạy lại so các đối tượng của S1 với
-:data:`EXPECTED_OBJECTS` (:data:`INSTALLED_COUNT`) — chưa có gì ⇒ cài; đủ :data:`INSTALLED_TOTAL` đúng định nghĩa ⇒ bỏ qua phần cài, vẫn
+:data:`EXPECTED_OBJECTS` (:data:`INSTALLED_STATE`) — chưa có gì ⇒ cài; đủ :data:`INSTALLED_TOTAL` đúng định nghĩa ⇒ bỏ qua phần cài, vẫn
 bù và đếm dòng Casbin; thiếu một cái, hoặc một cái cùng tên mà khác định nghĩa / không có hiệu lực ⇒ ``RAISE`` (SQLSTATE
 :data:`SQLSTATE_HALF_INSTALLED`), không đoán, không vá, câu lỗi nêu tên cái lệch. Trong câu ấy:
 
-0. ``lock_timeout`` 10 s rồi ``LOCK TABLE`` theo THỨ TỰ CỐ ĐỊNH (:data:`LOCKS`): ``"user"`` (SHARE ROW EXCLUSIVE — đúng khoá mà
+0. ghim đường tìm về lược đồ đang giữ bảng lần xét, rồi đòi đủ các bảng nền (:data:`BASE_TABLES`) ở ĐÚNG lược đồ ấy; thiếu ⇒ ``RAISE``
+   (SQLSTATE :data:`SQLSTATE_BASE_MISSING`) trước khi đổi gì — nếu không, tên trần rơi xuống bảng TẠM trùng tên và hàng rào gắn nhầm vào
+   đó. ``lock_timeout`` 10 s rồi ``LOCK TABLE`` theo THỨ TỰ CỐ ĐỊNH (:data:`LOCKS`): ``"user"`` (SHARE ROW EXCLUSIVE — đúng khoá mà
    ``ADD FOREIGN KEY`` cần) → ``admission_review_session`` (ACCESS EXCLUSIVE — ``ALTER TABLE ... ADD COLUMN`` cần; lấy NGAY từ đầu để
    khỏi nâng khoá giữa chừng) → ``admission_review_run`` (SHARE ROW EXCLUSIVE — ``CREATE TRIGGER`` cần) → ``admission_profile`` (SHARE
    ROW EXCLUSIVE). Cùng chiều với đường ghi của ứng dụng: lần xét trước, lượt và hồ sơ sau. Quá 10 s ⇒ câu ``DO`` rollback trọn, báo ``UpgradeLockTimeout``.
@@ -23,7 +25,8 @@ bù và đếm dòng Casbin; thiếu một cái, hoặc một cái cùng tên m�
    ``app/models/admission_review_member.py`` (``tests/integration/test_s1_migration.py`` so lược đồ sau nâng cấp với CSDL dựng thẳng
    từ model);
 3. hàm + trigger — chép NGUYÊN từ ``app/models/admission_review_member_ddl.py`` (``tests/unit/test_s1_ddl_lockin.py`` so từng câu sau
-   khi chuẩn hoá khoảng trắng). Hàm gọi ``admission_review_assert_session_draft`` của ``gd2b20261121``;
+   khi chuẩn hoá khoảng trắng). Hàm gọi ``admission_review_assert_session_draft`` của ``gd2b20261121``. Vừa cài xong thì so lại
+   đủ :data:`INSTALLED_TOTAL` định nghĩa; lệch ⇒ ``RAISE`` (SQLSTATE :data:`SQLSTATE_INSTALL_MISMATCH`) ⇒ rollback;
 4. sáu dòng Casbin cho cổng xem của Ban thư ký (:data:`CASBIN_POLICIES` — khoá bằng ``policy_templates.S1_REVIEW_VIEWER_OBJECTS``):
    chèn ``WHERE NOT EXISTS`` rồi đếm; lệch ⇒ ``RAISE`` (SQLSTATE :data:`SQLSTATE_CASBIN_COUNT`) ⇒ rollback.
 
@@ -49,7 +52,6 @@ import hashlib
 import os
 from typing import Sequence, Union
 
-import sqlalchemy as sa
 from sqlalchemy.exc import DBAPIError
 
 from alembic import op
@@ -67,6 +69,10 @@ SQLSTATE_CASBIN_COUNT = "QLC31"
 SQLSTATE_DOWNGRADE_DATA_PRESENT = "QLC32"
 #: SQLSTATE: CSDL có MỘT PHẦN đối tượng của S1 — không phải kết quả của migration này ⇒ dừng để người vận hành xem.
 SQLSTATE_HALF_INSTALLED = "QLC33"
+#: SQLSTATE: lược đồ đang giữ bảng lần xét thiếu một bảng nền ⇒ dừng trước khi đổi gì.
+SQLSTATE_BASE_MISSING = "QLC34"
+#: SQLSTATE: vừa cài xong mà có đối tượng không đúng định nghĩa ⇒ rollback trọn, không để lại hàng rào hụt.
+SQLSTATE_INSTALL_MISMATCH = "QLC35"
 DOWNGRADE_FLAG = "S1_LIST_DOWNGRADE_DROP_DATA_ENABLED"
 
 #: Bảng CÓ SẴN bị sửa / được khoá ngoại trỏ tới — ĐÚNG thứ tự khoá (cả nâng lẫn hạ cấp).
@@ -76,6 +82,8 @@ LOCKS = (
     ("admission_review_run", "SHARE ROW EXCLUSIVE"),
     ("admission_profile", "SHARE ROW EXCLUSIVE"),
 )
+#: Mọi bảng CÓ SẴN mà migration gọi bằng tên trần.
+BASE_TABLES = tuple(table.strip('"') for table, _ in LOCKS) + ("casbin_rule",)
 NEW_TABLE = "admission_review_session_member"
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -257,7 +265,7 @@ def _function_definition(create_sql: str) -> str:
 
 #: ``(loại, tên, định nghĩa)`` của MỌI đối tượng S1, đúng chữ PostgreSQL 16 in ra (production, CI và máy phát triển cùng ``postgres:16``).
 #: Chữ ấy phải giữ nguyên qua một vòng sao lưu / khôi phục (dựng lại từ chính định nghĩa đã in): ``test_s1_migration.py`` khoá.
-#: PostgreSQL in khác chữ ⇒ chỉ lần CHẠY LẠI dừng (fail-closed); cài lần đầu không hỏi bảng này.
+#: Lần cài đầu cũng so với bảng này trước khi xong ⇒ PostgreSQL in khác chữ thì cả lần cài dừng (fail-closed, không để lại gì).
 EXPECTED_OBJECTS = (
     ("table", "admission_review_session_member", "r|p|f"),
     ("column", "admission_review_session.scope_kind", "character varying(10) NOT NULL DEFAULT 'year'::character varying"),
@@ -425,18 +433,41 @@ ACTUAL_OBJECTS = f"""SELECT 'table'::text AS kind, r.relname::text AS name,
 #: ``pg_temp`` phải nêu rõ và đứng CUỐI: không nêu thì PostgreSQL luôn tra nó TRƯỚC, một dãy số tạm trùng tên trên chính kết nối này cũng
 #: làm bản cài đúng bị báo lệch. Cùng lẽ ấy, lược đồ được tìm qua danh mục chứ không qua ``to_regclass``: bảng tạm trùng tên không được
 #: nhận là bảng lần xét, và tên bảng danh mục viết đủ tiền tố.
-#: ``%s`` = chỉ trong giao dịch hay cho cả phiên.
+#: Không thấy bảng lần xét ⇒ đường tìm RỖNG (``set_config`` với NULL lại trả về mặc định của máy) ⇒ :data:`BASE_CHECK` dừng.
 PIN_SEARCH_PATH = (
-    "set_config('search_path', (SELECT quote_ident(s.name) || ', pg_temp' "
+    "PERFORM set_config('search_path', coalesce((SELECT quote_ident(s.name) || ', pg_temp' "
     "FROM unnest(current_schemas(false)) WITH ORDINALITY AS s(name, ord) "
     "JOIN pg_catalog.pg_namespace n ON n.nspname = s.name "
     "JOIN pg_catalog.pg_class r ON r.relnamespace = n.oid AND r.relname = 'admission_review_session' "
     "AND r.relkind IN ('r', 'p') AND r.relpersistence <> 't' "
-    "ORDER BY s.ord LIMIT 1), %s)"
+    "ORDER BY s.ord LIMIT 1), ''), true)"
 )
-_PIN_IN_DO = "PERFORM " + PIN_SEARCH_PATH % "true"
-#: Trả lại đường tìm trước khi ra khỏi câu ``DO``: ``set_config(…, true)`` sống tới hết giao dịch, mà câu sau có thể cùng giao dịch.
-_UNPIN_IN_DO = "PERFORM set_config('search_path', v_search_path, true)"
+#: ``quote_all_identifiers`` bật ở máy chủ / CSDL / vai thì PostgreSQL in mọi tên kèm dấu nháy ⇒ bản cài đúng cũng bị báo lệch.
+PIN_SETTINGS = (PIN_SEARCH_PATH, "PERFORM set_config('quote_all_identifiers', 'off', true)")
+#: Trả lại trước khi ra khỏi câu ``DO``: ``set_config(…, true)`` sống tới hết giao dịch, mà câu sau có thể cùng giao dịch.
+UNPIN_SETTINGS = (
+    "PERFORM set_config('quote_all_identifiers', v_quote_all, true)",
+    "PERFORM set_config('search_path', v_search_path, true)",
+)
+_DECLARE_PIN = """v_search_path text := current_setting('search_path');
+    v_quote_all text := current_setting('quote_all_identifiers');"""
+
+#: Đủ bảng nền là bảng THẬT ở lược đồ đã ghim ⇒ tên trần chỉ có thể trỏ vào chúng (lược đồ ấy đứng trước ``pg_temp``). Thiếu một bảng thì
+#: ``LOCK TABLE`` / ``CREATE TRIGGER`` rơi xuống bảng tạm trùng tên trên chính kết nối này rồi báo cài xong (Codex lần 6 Y3).
+BASE_CHECK = (
+    """SELECT string_agg(b.name, ', ' ORDER BY b.name) INTO v_diff
+      FROM unnest(ARRAY[%s]) AS b(name)
+     WHERE NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_class r JOIN pg_catalog.pg_namespace n ON n.oid = r.relnamespace
+         WHERE n.nspname = current_schema() AND r.relname = b.name AND r.relkind IN ('r', 'p') AND r.relpersistence <> 't'
+     )"""
+    % ", ".join("'%s'" % name for name in BASE_TABLES),
+    """IF v_diff IS NOT NULL THEN
+        RAISE EXCEPTION 's1list20261223: thieu bang nen o luoc do dang giu bang lan xet - dung, khong doi gi'
+            USING ERRCODE = '%s', DETAIL = v_diff;
+    END IF"""
+    % SQLSTATE_BASE_MISSING,
+)
 
 
 def _literal(value: str) -> str:
@@ -444,28 +475,19 @@ def _literal(value: str) -> str:
     return "'%s'" % value.replace("'", "''")
 
 
-def _compare_sql(select: str) -> str:
-    """``select`` trên hai bảng tạm ``expected`` / ``actual``."""
-    rows = ",\n        ".join("(%s)" % ", ".join(_literal(v) for v in row) for row in EXPECTED_OBJECTS)
-    return f"""WITH expected(kind, name, definition) AS (VALUES
-        {rows}
+_EXPECTED_ROWS = ",\n        ".join("(%s)" % ", ".join(_literal(v) for v in row) for row in EXPECTED_OBJECTS)
+#: ``n_present`` = số đối tượng mang tên của S1; ``v_diff`` = những cái thiếu / khác định nghĩa (loại + tên, cho câu lỗi), NULL khi đủ và
+#: đúng cả. ``n_present = 0`` ⇒ chưa cài; ``v_diff IS NULL`` ⇒ đã cài; còn lại ⇒ dừng.
+INSTALLED_STATE = f"""WITH expected(kind, name, definition) AS (VALUES
+        {_EXPECTED_ROWS}
     ), actual AS (
     {ACTUAL_OBJECTS}
     )
-    {select}"""
-
-
-#: ``n_present`` = có đối tượng mang tên ấy; ``n_installed`` = định nghĩa cũng đúng. 0 / 0 ⇒ chưa cài; đủ cả hai ⇒ đã cài; còn lại ⇒ dừng.
-INSTALLED_COUNT = _compare_sql(
-    "SELECT count(*), count(*) FILTER (WHERE a.definition = e.definition) INTO n_present, n_installed\n"
-    "      FROM expected e JOIN actual a ON a.kind = e.kind AND a.name = e.name"
-)
-#: Liệt kê thứ thiếu / khác định nghĩa cho câu lỗi (chỉ loại + tên đối tượng).
-MISMATCH_LIST = _compare_sql(
-    "SELECT e.kind, e.name, a.name IS NOT NULL AS present\n"
-    "      FROM expected e LEFT JOIN actual a ON a.kind = e.kind AND a.name = e.name\n"
-    "     WHERE a.definition IS DISTINCT FROM e.definition ORDER BY 1, 2"
-)
+    SELECT count(a.name),
+           string_agg(e.kind || ' ' || e.name || CASE WHEN a.name IS NULL THEN ': thiếu' ELSE ': khác định nghĩa' END, '; '
+                      ORDER BY e.kind, e.name) FILTER (WHERE a.definition IS DISTINCT FROM e.definition)
+      INTO n_present, v_diff
+      FROM expected e LEFT JOIN actual a ON a.kind = e.kind AND a.name = e.name"""
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 4. Casbin — chép CỨNG (migration không phụ thuộc mã ứng dụng đang đổi). Cán bộ ALLOW; Quản lý / Kế toán kế thừa cán bộ; Admin
@@ -554,10 +576,18 @@ class S1ListHalfInstalled(RuntimeError):
     """CSDL có đối tượng của S1 nhưng thiếu, hoặc có cái khác định nghĩa — không cài thêm, không gỡ bớt."""
 
 
-def _sqlstate(e: DBAPIError) -> str:
+class S1ListBaseMissing(RuntimeError):
+    """Lược đồ đang giữ bảng lần xét thiếu một bảng nền — không đổi gì."""
+
+
+class S1ListInstallMismatch(RuntimeError):
+    """Vừa cài xong mà có đối tượng không đúng định nghĩa — đã rollback trọn."""
+
+
+def _error_field(e: DBAPIError, *names: str) -> str:
     orig = getattr(e, "orig", None)
     for o in (orig, getattr(orig, "__cause__", None)):
-        for a in ("sqlstate", "pgcode"):
+        for a in names:
             v = getattr(o, a, None)
             if isinstance(v, str) and v:
                 return v
@@ -569,70 +599,70 @@ def _join(*groups: Sequence[str]) -> str:
     return ";\n    ".join(s.strip() for group in groups for s in group)
 
 
-def _lock_statements() -> Sequence[str]:
-    """``set_config('lock_timeout')`` rồi ``LOCK TABLE`` từng bảng có sẵn theo :data:`LOCKS`."""
-    return ("PERFORM set_config('lock_timeout', '%s', true)" % LOCK_TIMEOUT,) + tuple(
-        "LOCK TABLE %s IN %s MODE" % (table, mode) for table, mode in LOCKS
-    )
+def _before() -> str:
+    """Phần đầu chung của hai chiều: ghim, đòi đủ bảng nền, khoá theo :data:`LOCKS`, rồi đọc phần S1 đang có. Hỏi bảng nền HAI lần: trước
+    khoá để câu lỗi nêu được tên bảng thiếu; sau khoá vì chỉ khi ấy bảng mới không thể bị đổi tên hay dời lược đồ nữa."""
+    locks = tuple("LOCK TABLE %s IN %s MODE" % (table, mode) for table, mode in LOCKS)
+    lock_timeout = "PERFORM set_config('lock_timeout', '%s', true)" % LOCK_TIMEOUT
+    return _join(PIN_SETTINGS, BASE_CHECK, (lock_timeout,), locks, BASE_CHECK, (INSTALLED_STATE,))
 
 
 def _upgrade_sql() -> str:
-    before = _join((_PIN_IN_DO,), _lock_statements(), (INSTALLED_COUNT,))
     install = _join(ALTER_SESSION, CREATE_TABLES, CREATE_INDEXES, STATEMENTS)
     casbin = _join(CASBIN_INSERTS, CASBIN_CHECK)
     return f"""
 DO $s1_list$
 DECLARE
-    v_search_path text := current_setting('search_path');
+    {_DECLARE_PIN}
+    v_diff text;
     n_present bigint;
-    n_installed bigint;
     n_casbin bigint;
 BEGIN
-    {before};
+    {_before()};
     IF n_present = 0 THEN
     {install};
-    ELSIF n_installed <> {INSTALLED_TOTAL} THEN
-        RAISE EXCEPTION 's1list20261223: do dang, co % doi tuong, dung dinh nghia % - dung, khong cai them', n_present, n_installed
-            USING ERRCODE = '{SQLSTATE_HALF_INSTALLED}';
+    {INSTALLED_STATE};
+        IF v_diff IS NOT NULL THEN
+            RAISE EXCEPTION 's1list20261223: vua cai xong ma sai dinh nghia - rollback'
+                USING ERRCODE = '{SQLSTATE_INSTALL_MISMATCH}', DETAIL = v_diff;
+        END IF;
+    ELSIF v_diff IS NOT NULL THEN
+        RAISE EXCEPTION 's1list20261223: do dang, co % doi tuong - dung, khong cai them', n_present
+            USING ERRCODE = '{SQLSTATE_HALF_INSTALLED}', DETAIL = v_diff;
     ELSE
         RAISE NOTICE 's1list20261223: luoc do da cai du tu lan truoc, bo qua phan cai';
     END IF;
     {casbin};
-    {_UNPIN_IN_DO};
+    {_join(UNPIN_SETTINGS)};
     RAISE NOTICE 's1list20261223: lan xet theo danh sach da cai';
 END
 $s1_list$
 """
 
 
-def _raise_lock_timeout(e: DBAPIError, direction: str) -> None:
-    if _sqlstate(e) == _SQLSTATE_LOCK_TIMEOUT:
+def _raise_known(e: DBAPIError, direction: str) -> None:
+    """Đổi lỗi mang SQLSTATE của migration này thành câu nói rõ phải xem gì (``env.py`` che chữ lỗi CSDL). ``detail`` do chính câu ``DO``
+    soạn: chỉ tên bảng / đối tượng. Mọi ca: câu ``DO`` đã rollback trọn."""
+    state, detail = _error_field(e, "sqlstate", "pgcode"), _error_field(e, "detail")
+    head = "%s s1list20261223 dừng: " % direction
+    if state == _SQLSTATE_LOCK_TIMEOUT:
         raise UpgradeLockTimeout(
-            "%s s1list20261223 dừng: chờ khoá quá %s. Câu DO đã rollback trọn — chạy lại khi bảng rảnh."
-            % (direction, LOCK_TIMEOUT)
+            head + "chờ khoá quá %s. Câu DO đã rollback trọn — chạy lại khi bảng rảnh." % LOCK_TIMEOUT
         ) from None
-
-
-def _mismatch_text(bind) -> str:
-    """Tên các đối tượng thiếu / khác định nghĩa, để người vận hành biết phải xem gì (câu ``DO`` đã rollback, đọc lại ngoài giao dịch)."""
-    try:
-        search_path = bind.exec_driver_sql("SELECT current_setting('search_path')").scalar_one()
-        bind.exec_driver_sql("SELECT " + PIN_SEARCH_PATH % "false")
-        try:
-            rows = bind.exec_driver_sql(MISMATCH_LIST).fetchall()
-        finally:
-            # Tham số ràng buộc, không ghép chuỗi: đường tìm có dấu ``\`` thì chuỗi ghép đổi nghĩa khi ``standard_conforming_strings`` tắt.
-            bind.execute(sa.text("SELECT set_config('search_path', :path, false)"), {"path": search_path})
-    except DBAPIError:
-        return "không liệt kê được"
-    return "; ".join("%s %s: %s" % (kind, name, "khác định nghĩa" if present else "thiếu") for kind, name, present in rows)
-
-
-def _raise_half_installed(bind, e: DBAPIError, direction: str) -> None:
-    if _sqlstate(e) == SQLSTATE_HALF_INSTALLED:
+    if state == SQLSTATE_BASE_MISSING:
+        raise S1ListBaseMissing(
+            head + "lược đồ đang giữ bảng lần xét không có đủ bảng nền. Không đổi gì — xem lại CSDL và đường tìm trước khi chạy lại. "
+            "Thiếu: %s." % detail
+        ) from None
+    if state == SQLSTATE_HALF_INSTALLED:
         raise S1ListHalfInstalled(
-            "%s s1list20261223 dừng: CSDL có phần S1 nhưng không đúng nguyên bản (cần đủ %d đối tượng đúng định nghĩa, hoặc không có gì). "
-            "Không đổi gì — đối chiếu lược đồ bằng tay trước khi chạy lại. Lệch: %s." % (direction, INSTALLED_TOTAL, _mismatch_text(bind))
+            head + "CSDL có phần S1 nhưng không đúng nguyên bản (cần đủ %d đối tượng đúng định nghĩa, hoặc không có gì). "
+            "Không đổi gì — đối chiếu lược đồ bằng tay trước khi chạy lại. Lệch: %s." % (INSTALLED_TOTAL, detail)
+        ) from None
+    if state == SQLSTATE_INSTALL_MISMATCH:
+        raise S1ListInstallMismatch(
+            head + "vừa cài xong mà có đối tượng không đúng định nghĩa. Câu DO đã rollback trọn, không để lại gì — xem thứ gì trên máy này "
+            "sửa đối tượng lúc tạo (event trigger, bản PostgreSQL khác). Lệch: %s." % detail
         ) from None
 
 
@@ -642,8 +672,7 @@ def upgrade() -> None:
         # exec_driver_sql: thân hàm plpgsql có ``$$`` — không qua ``text()``.
         bind.exec_driver_sql(_upgrade_sql())
     except DBAPIError as e:
-        _raise_lock_timeout(e, "Nâng cấp")
-        _raise_half_installed(bind, e, "Nâng cấp")
+        _raise_known(e, "Nâng cấp")
         raise
 
 
@@ -665,20 +694,19 @@ DROP_STATEMENTS = (
 
 
 def _downgrade_sql() -> str:
-    before = _join((_PIN_IN_DO,), _lock_statements(), (INSTALLED_COUNT,))
     drops = _join(DROP_STATEMENTS)
     casbin = _join(CASBIN_DELETE)
     return f"""
 DO $s1_list_down$
 DECLARE
-    v_search_path text := current_setting('search_path');
+    {_DECLARE_PIN}
+    v_diff text;
     n_present bigint;
-    n_installed bigint;
     n_sessions bigint;
     n_members bigint;
 BEGIN
-    {before};
-    IF n_installed = {INSTALLED_TOTAL} THEN
+    {_before()};
+    IF v_diff IS NULL THEN
         LOCK TABLE {NEW_TABLE} IN ACCESS EXCLUSIVE MODE;
         SELECT count(*) INTO n_sessions FROM admission_review_session WHERE scope_kind <> 'year';
         SELECT count(*) INTO n_members FROM {NEW_TABLE};
@@ -688,13 +716,13 @@ BEGIN
         END IF;
     {drops};
     ELSIF n_present <> 0 THEN
-        RAISE EXCEPTION 's1list20261223 downgrade: do dang, co % doi tuong, dung dinh nghia % - dung, khong go gi', n_present, n_installed
-            USING ERRCODE = '{SQLSTATE_HALF_INSTALLED}';
+        RAISE EXCEPTION 's1list20261223 downgrade: do dang, co % doi tuong - dung, khong go gi', n_present
+            USING ERRCODE = '{SQLSTATE_HALF_INSTALLED}', DETAIL = v_diff;
     ELSE
         RAISE NOTICE 's1list20261223 downgrade: luoc do da go tu lan truoc, bo qua phan go';
     END IF;
     {casbin};
-    {_UNPIN_IN_DO};
+    {_join(UNPIN_SETTINGS)};
 END
 $s1_list_down$
 """
@@ -708,9 +736,8 @@ def downgrade() -> None:
     try:
         bind.exec_driver_sql(_downgrade_sql())
     except DBAPIError as e:
-        _raise_lock_timeout(e, "Hạ cấp")
-        _raise_half_installed(bind, e, "Hạ cấp")
-        if _sqlstate(e) == SQLSTATE_DOWNGRADE_DATA_PRESENT:
+        _raise_known(e, "Hạ cấp")
+        if _error_field(e, "sqlstate", "pgcode") == SQLSTATE_DOWNGRADE_DATA_PRESENT:
             raise S1ListDataPresent(
                 "Hạ cấp s1list20261223 dừng: đã có lần xét theo danh sách. Không gỡ gì. Lùi ảnh ứng dụng và giữ lược đồ, hoặc đặt "
                 "S1_LIST_DOWNGRADE_DROP_DATA_ENABLED=1 nếu thật sự muốn xoá."

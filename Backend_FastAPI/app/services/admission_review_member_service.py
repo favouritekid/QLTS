@@ -290,9 +290,14 @@ async def list_members(
 
 
 async def get_member_detail(
-    db: AsyncSession, session_id: int, member_id: int, *, scope_kinds: Sequence[str], can_manage: bool
+    db: AsyncSession, session_id: int, member_id: int, *, current_user: models.User, scope_kinds: Sequence[str], can_manage: bool
 ) -> Dict[str, Any]:
-    """M2 — một em: mục của bảng kiểm + dòng kết quả đầy đủ (khuôn E9). Không thuộc lần xét, hoặc đã bỏ ⇒ 404 cùng thân."""
+    """M2 — một em: mục của bảng kiểm + dòng kết quả đầy đủ (khuôn E9). Không thuộc lần xét, hoặc đã bỏ ⇒ 404 cùng thân.
+
+    Ban thư ký thấy danh sách toàn trường, còn trang hồ sơ chỉ mở được theo đơn vị / người phụ trách ⇒ ``can_open_profile`` nói trước để
+    màn không vẽ một liên kết dẫn tới 404."""
+    from app.services import admission_service  # nhập muộn, như ``council_candidate_service``: tệp ấy nhập gần hết tầng dịch vụ
+
     session = await _list_session(db, session_id, scope_kinds=scope_kinds)
     member = await repo.get_member(db, int(session.id), member_id)
     if member is None:
@@ -309,6 +314,7 @@ async def get_member_detail(
         "run": _run_ref(run),
         "input_outdated": run is not None and rules_input_outdated(run.inputs, current),
         "row": review_service.row_out(row, people.get(pid)) if row is not None else None,
+        "can_open_profile": await admission_service.can_open_profile(db, pid, current_user),
     }
 
 

@@ -318,9 +318,14 @@ def _view(
 async def _lock_session_for_selection(db: AsyncSession, session_id: int) -> models.AdmissionReviewSession:
     """Khoá dòng lần xét ``FOR UPDATE``. Theo danh sách thì lấy khoá năm CHIA SẺ trước (``_locked_session`` — MỘT chỗ khoá với E4 / E5,
     M5–M7): mọi lệnh đổi bảng chỉ tiêu lấy khoá ấy ĐỘC QUYỀN, nên không commit được giữa lúc kiểm lượt còn đúng và lúc chèn. Toàn năm: chỉ
-    dòng lần xét, như trước. Đọc phạm vi không khoá được vì trigger ``admission_review_session_scope_guard`` cấm đổi."""
+    dòng lần xét, như trước. Đọc phạm vi không khoá được vì trigger ``admission_review_session_scope_guard`` cấm đổi.
+
+    Câu đọc ấy chưa thấy lần xét ⇒ 404 NGAY, không thử khoá: lần xét vừa được tạo xen giữa hai câu thì phạm vi của nó chưa ai đọc, khoá
+    dòng lúc ấy có thể trúng một lần xét theo danh sách mà thiếu khoá năm."""
     seen = await review_repo.get_session(db, session_id)
-    if seen is not None and seen.scope_kind == REVIEW_SCOPE_LIST:
+    if seen is None:
+        raise review_errors.review_session_not_found()
+    if seen.scope_kind == REVIEW_SCOPE_LIST:
         return (await _locked_session(db, session_id))[1]
     session = await review_repo.lock_session(db, session_id)
     if session is None:

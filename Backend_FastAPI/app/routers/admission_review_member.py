@@ -165,7 +165,7 @@ async def get_review_member(
     db: AsyncSession = Depends(deps.get_review_snapshot),
 ):
     out = await member_service.get_member_detail(
-        db, session_id, member_id, scope_kinds=viewer.scope_kinds, can_manage=viewer.can_manage
+        db, session_id, member_id, current_user=viewer.user, scope_kinds=viewer.scope_kinds, can_manage=viewer.can_manage
     )
     response.headers["Cache-Control"] = NO_STORE
     return out
