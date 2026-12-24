@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 interface LenhLuu {
   data: Record<string, unknown>;
+  tinHieu: AbortSignal | undefined;
   xong: () => void;
   hong: (loi: unknown) => void;
 }
@@ -44,10 +45,15 @@ vi.mock("@/lib/api/leads", async (importActual) => {
         if (mayChu.cheDoDoc === "hong") return Promise.reject(loiMayChu(503));
         return new Promise((giai) => void mayChu.luotDoc.push({ xong: giai }));
       },
-      addConsultation: (_leadId: number, data: Record<string, unknown>) =>
+      addConsultation: (
+        _leadId: number,
+        data: Record<string, unknown>,
+        guiKem: { signal?: AbortSignal } = {}
+      ) =>
         new Promise((giai, tuChoi) => {
           mayChu.lenh.push({
             data,
+            tinHieu: guiKem.signal,
             xong: () =>
               giai({ consultation: { id: 1 }, status_updated: true, terminal_guard_reason: null }),
             hong: tuChoi,
@@ -77,6 +83,7 @@ vi.mock("@/lib/socket/client", () => ({ socketService: { onReconnect: () => unde
 vi.mock("./ConsultationDialog", () => ({ ConsultationDialog: () => null }));
 
 import { Providers } from "@/app/providers";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { useLeadTimeline } from "@/hooks/useLeads";
 import { useAuthStore } from "@/lib/stores/auth.store";
 import {
@@ -138,12 +145,21 @@ function DocSan({ dong }: { dong: TimelineItem[] }) {
 interface TuyChonMan {
   leadId: number;
   docSan?: TimelineItem[];
+  /** Hộp thoại sửa một lượt cũ đang mở, che form. */
+  hopThoai?: boolean;
 }
 
-function Man({ leadId, docSan }: TuyChonMan) {
+function Man({ leadId, docSan, hopThoai = false }: TuyChonMan) {
   return (
     <Providers>
       <ConsultationSaveRunner />
+      <button type="button">Nút khác của trang</button>
+      <Dialog open={hopThoai}>
+        <DialogContent aria-describedby={undefined}>
+          <DialogTitle>Sửa lượt tư vấn</DialogTitle>
+          <textarea aria-label="Ghi chú của lượt cũ" />
+        </DialogContent>
+      </Dialog>
       {docSan && <DocSan dong={docSan} />}
       <section aria-label="form">
         <QuickConsultationSectionV2 key={leadId} leadId={leadId} />
@@ -170,6 +186,10 @@ async function mo(tuyChon: Partial<TuyChonMan> = {}) {
       man.rerender(<Man leadId={leadId} {...tuyChon} />);
       await troi(20);
     },
+    hopThoai: async (hopThoai: boolean) => {
+      man.rerender(<Man leadId={1} {...tuyChon} hopThoai={hopThoai} />);
+      await troi(300);
+    },
   };
 }
 
@@ -182,8 +202,9 @@ const ghi = (chu: string) =>
   fireEvent.change(screen.getByLabelText("Nội dung tư vấn"), { target: { value: chu } });
 const bam = (ten: string | RegExp) =>
   fireEvent.click(vung("form").getByRole("button", { name: ten }));
+/** Phím tới phần tử đang có tiêu điểm; không có thì tới `body` — như trình duyệt. */
 const ctrlEnter = (them: KeyboardEventInit = {}) =>
-  fireEvent.keyDown(window, { key: "Enter", ctrlKey: true, ...them });
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: "Enter", ctrlKey: true, ...them });
 const o = () => useConsultationDraftStore.getState().drafts[consultationDraftKey(7, 1)];
 
 const CAU_CHUA_RO = /Chưa rõ đã lưu hay chưa, hãy xem dòng thời gian trước khi lưu lại/;
@@ -359,6 +380,124 @@ describe("đã từng «chưa rõ» thì không gì tự gửi nữa", () => {
     await troi(50);
 
     expect(mayChu.lenh).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Phím tắt chỉ của form đang thao tác
+// ---------------------------------------------------------------------------
+
+describe("Ctrl+Enter chỉ có tác dụng khi người dùng đang ở form", () => {
+  const oHopThoai = () => screen.getByLabelText("Ghi chú của lượt cũ");
+
+  it.each([
+    ["đang gõ trong hộp thoại", () => oHopThoai().focus()],
+    ["tiêu điểm rơi về trang", () => (document.activeElement as HTMLElement | null)?.blur()],
+  ])("hộp thoại che form, %s: lượt chưa rõ không bị gửi lại", async (_ten, datTieuDiem) => {
+    const man = await mo();
+    ghi("đã hẹn");
+    chon("Hẹn gọi lại");
+    await man.hopThoai(true);
+    await troi(5000);
+    expect(mayChu.lenh).toHaveLength(1);
+    mayChu.lenh[0].hong(loiMayChu(500));
+    await troi(1000);
+
+    act(datTieuDiem);
+    ctrlEnter();
+    await troi(50);
+    expect(mayChu.lenh).toHaveLength(1);
+
+    // Đóng hộp thoại, đã thấy cảnh báo: lại là chủ ý.
+    await man.hopThoai(false);
+    act(() => screen.getByLabelText("Nội dung tư vấn").focus());
+    ctrlEnter();
+    await troi(50);
+    expect(mayChu.lenh).toHaveLength(2);
+  });
+
+  it("đang đếm mà bấm trong hộp thoại hay ở nút khác của trang: không lưu sớm, đồng hồ vẫn chạy", async () => {
+    const man = await mo();
+    chon("Hẹn gọi lại");
+    await man.hopThoai(true);
+    act(() => oHopThoai().focus());
+    ctrlEnter();
+    await man.hopThoai(false);
+    act(() => screen.getByRole("button", { name: "Nút khác của trang" }).focus());
+    ctrlEnter();
+    await troi(50);
+    expect(mayChu.lenh).toHaveLength(0);
+
+    await troi(5000);
+    expect(mayChu.lenh).toHaveLength(1);
+  });
+
+  it("tiêu điểm trong form, hoặc không ở đâu cả: lưu ngay", async () => {
+    await mo();
+    chon("Hẹn gọi lại");
+    act(() => screen.getByLabelText("Nội dung tư vấn").focus());
+    ctrlEnter();
+    await troi(50);
+    expect(mayChu.lenh).toHaveLength(1);
+    mayChu.lenh[0].xong();
+    await troi(50);
+
+    chon("Đồng ý tư vấn");
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    expect(document.activeElement).toBe(document.body);
+    ctrlEnter();
+    await troi(50);
+    expect(mayChu.lenh).toHaveLength(2);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Không khoá ô mãi
+// ---------------------------------------------------------------------------
+
+describe("lệnh lưu treo thì ô không bị khoá mãi", () => {
+  it("quá 30 giây không có câu trả lời: thành «chưa rõ», ô mở lại, câu trả lời muộn bị bỏ qua", async () => {
+    await mo();
+    ghi("đã hẹn");
+    chon("Hẹn gọi lại");
+    await troi(5000);
+    await troi(29_000);
+    expect(o()?.phase).toBe("saving");
+    expect(mayChu.lenh[0].tinHieu?.aborted).toBe(false);
+
+    await troi(1200);
+    expect(o()).toMatchObject({ phase: "failed", notes: "đã hẹn", failure: { uncertain: true } });
+    expect(mayChu.lenh[0].tinHieu?.aborted).toBe(true);
+    expect(vung("form").getByText(CAU_CHUA_RO)).toBeInTheDocument();
+    expect(screen.getByText(/Quá lâu không thấy máy chủ trả lời/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Nội dung tư vấn")).toBeEnabled();
+
+    mayChu.lenh[0].xong();
+    await troi(60_000);
+    expect(o()?.failure?.uncertain).toBe(true);
+    expect(screen.queryByText(/Ghi nhận tư vấn thành công/)).toBeNull();
+    expect(mayChu.lenh).toHaveLength(1);
+  });
+
+  it("đã ghi xong mà lượt tải lại dữ liệu treo: ô mở ngay, không báo hỏng", async () => {
+    await mo();
+    mayChu.cheDoDoc = "treo";
+    ghi("đã hẹn");
+    chon("Hẹn gọi lại");
+    await troi(5000);
+    expect(o()?.phase).toBe("saving");
+    mayChu.lenh[0].xong();
+    await troi(50);
+
+    expect(mayChu.luotDoc.length).toBeGreaterThan(0);
+    expect(o()).toBeUndefined();
+    expect(screen.getByLabelText<HTMLTextAreaElement>("Nội dung tư vấn").value).toBe("");
+    expect(screen.getByLabelText("Nội dung tư vấn")).toBeEnabled();
+    expect(screen.getByText("Ghi nhận tư vấn thành công cho Học viên A!")).toBeInTheDocument();
+
+    await troi(60_000);
+    expect(o()).toBeUndefined();
+    expect(screen.queryByText(/Chưa rõ|Chưa lưu được/)).toBeNull();
   });
 });
 

@@ -18,6 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 interface LenhLuu {
   leadId: number;
   data: Record<string, unknown>;
+  nguoiGui: number | undefined;
   xong: (ketQua?: Record<string, unknown>) => void;
   hong: (loi: unknown) => void;
 }
@@ -33,11 +34,16 @@ vi.mock("@/lib/api/leads", async (importActual) => {
       ...that.leadsApi,
       getLead: async (id: number) => leadGia(id),
       getLeadTimeline: async () => [],
-      addConsultation: (leadId: number, data: Record<string, unknown>) =>
+      addConsultation: (
+        leadId: number,
+        data: Record<string, unknown>,
+        guiKem: { senderId?: number } = {}
+      ) =>
         new Promise((giai, tuChoi) => {
           mayChu.lenh.push({
             leadId,
             data,
+            nguoiGui: guiKem.senderId,
             xong: (ketQua = {}) => giai({ ...DA_LUU, ...ketQua }),
             hong: tuChoi,
           });
@@ -180,7 +186,9 @@ const oGhiChu = () => screen.getByLabelText<HTMLTextAreaElement>("Nội dung tư
 const ghi = (chu: string) => fireEvent.change(oGhiChu(), { target: { value: chu } });
 const bamLuuNgay = () => fireEvent.click(screen.getByRole("button", { name: /Lưu ngay/ }));
 const bamVanLuuLai = () => fireEvent.click(screen.getByRole("button", { name: /Vẫn lưu lại/ }));
-const ctrlEnter = () => fireEvent.keyDown(window, { key: "Enter", ctrlKey: true });
+/** Phím tới phần tử đang có tiêu điểm; không có thì tới `body` — như trình duyệt. */
+const ctrlEnter = () =>
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: "Enter", ctrlKey: true });
 const nut = (ten: string) => screen.queryByRole("button", { name: ten });
 
 const o = (leadId: number, userId = 7) =>
@@ -1133,6 +1141,23 @@ describe("chỉ của người đang đăng nhập", () => {
     await troi(5000);
 
     expect(lenh()).toEqual([[1, "sts05"]]);
+  });
+
+  it("tab khác vừa đổi phiên mà trình duyệt chưa công bố: lệnh mang theo người đã ghi, máy chủ từ chối thì là chắc chưa lưu", async () => {
+    // Mọi dấu ở phía trình duyệt vẫn nói là người 7: chỉ máy chủ thấy cookie của ai.
+    localStorage.setItem(LOGIN_EPOCH_KEY, JSON.stringify({ e: "cu", u: 7 }));
+    await mo(1);
+    ghi("của người 7");
+    chon("Hẹn gọi lại");
+    await troi(5000);
+    expect(mayChu.lenh.map((l) => l.nguoiGui)).toEqual([7]);
+
+    const cau = "Trình duyệt này đã đăng nhập tài khoản khác nên lệnh không được thực hiện.";
+    mayChu.lenh[0].hong(loiMayChu(409, cau));
+    await troi(50);
+    expect(o(1)).toMatchObject({ phase: "failed", notes: "của người 7", uncertainSince: null });
+    expect(screen.getByText("Chưa lưu được tư vấn cho Học viên A")).toBeInTheDocument();
+    expect(screen.getByText(cau)).toBeInTheDocument();
   });
 
   it("chưa biết ai đăng nhập: nút kết quả và ô ghi chú bị khoá", async () => {

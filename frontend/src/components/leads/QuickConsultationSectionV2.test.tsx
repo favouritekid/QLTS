@@ -155,6 +155,7 @@ describe("QuickConsultationSectionV2", () => {
     await waitFor(() => {
       expect(mockMutateAsync).toHaveBeenCalledWith({
         leadId: 1,
+        senderId: 7,
         data: expect.objectContaining({
           status_id: "sts03",
           method: "phone",

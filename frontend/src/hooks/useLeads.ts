@@ -836,6 +836,8 @@ export interface AddConsultationVariables {
    * Không truyền thì câu báo giữ như cũ.
    */
   leadName?: string;
+  /** Người đã ghi lượt này; máy chủ từ chối nếu phiên lúc nhận lệnh là của người khác. */
+  senderId?: number;
 }
 
 export interface UseAddConsultationOptions {
@@ -850,10 +852,44 @@ export interface UseAddConsultationOptions {
    */
   canAnnounceSuccess?: (variables: AddConsultationVariables) => boolean;
   /**
+   * Gọi ngay khi máy chủ xác nhận đã ghi, TRƯỚC khi tải lại dữ liệu liên quan: lượt tải lại có thể treo, mà lượt ghi thì đã xong.
+   */
+  onRecorded?: (variables: AddConsultationVariables) => void;
+  /**
    * Mặc định của React Query là treo lệnh khi trình duyệt báo mất mạng rồi tự gửi lúc có mạng lại. `true` ⇒ gửi ngay và hỏng
    * ngay: người dùng được báo, và không có lệnh nào nằm chờ để rồi đi bằng phiên khác.
    */
   failFastOffline?: boolean;
+}
+
+/**
+ * Quá chừng này không có câu trả lời thì thôi chờ: ô ghi dở khoá trong lúc lưu, chờ mãi là khoá mãi. Ngắn hơn hạn chờ của lớp
+ * proxy (60 giây). Tính cho CẢ lệnh, gồm lúc chờ làm mới phiên rồi gửi lại.
+ */
+const SAVE_TIMEOUT_MS = 30_000;
+
+class SaveTimeoutError extends Error {
+  constructor() {
+    super("Quá lâu không thấy máy chủ trả lời");
+    this.name = "SaveTimeoutError";
+  }
+}
+
+async function withSaveDeadline<T>(send: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      // Báo hết hạn TRƯỚC khi huỷ: lỗi "đã huỷ" của lệnh nghĩa là chắc chắn chưa gửi, còn ở đây máy chủ có thể đã nhận.
+      reject(new SaveTimeoutError());
+      controller.abort();
+    }, SAVE_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([send(controller.signal), expired]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Lệnh hỏng mà trình duyệt mất mạng từ trước lúc gửi tới tận lúc hỏng ⇒ chưa hề rời máy. */
@@ -865,9 +901,9 @@ function isBrowserOffline(): boolean {
 }
 
 /**
- * Lỗi mà không biết máy chủ đã ghi hay chưa: không có phản hồi, hoặc 5xx (máy chủ có thể ghi xong rồi mới lỗi; lớp proxy có thể
- * trả lời thay). Chắc chắn CHƯA ghi: máy chủ từ chối (4xx, kể cả khi lỗi về tới đây là của lượt làm mới phiên theo sau), ứng
- * dụng tự chặn trước khi gửi, hoặc trình duyệt mất mạng từ trước khi gửi.
+ * Lỗi mà không biết máy chủ đã ghi hay chưa: không có phản hồi (gồm cả hết hạn chờ), hoặc 5xx (máy chủ có thể ghi xong rồi mới
+ * lỗi; lớp proxy có thể trả lời thay). Chắc chắn CHƯA ghi: máy chủ từ chối (4xx, kể cả khi lỗi về tới đây là của lượt làm mới
+ * phiên theo sau), ứng dụng tự chặn trước khi gửi, hoặc trình duyệt mất mạng từ trước khi gửi.
  */
 function isSaveOutcomeUnknown(error: AxiosError<ApiErrorResponse>): boolean {
   if (isCancel(error) || isRefreshFailure(error) || neverLeftBrowser.has(error)) return false;
@@ -893,7 +929,9 @@ export function describeAddConsultationError(thrown: unknown): SaveFailure {
   }
   const cause = error.response
     ? "Máy chủ báo lỗi giữa chừng nên có thể đã ghi rồi."
-    : "Mất kết nối khi đang gửi nên máy chủ có thể đã nhận.";
+    : thrown instanceof SaveTimeoutError
+      ? "Quá lâu không thấy máy chủ trả lời nên có thể đã ghi rồi."
+      : "Mất kết nối khi đang gửi nên máy chủ có thể đã nhận.";
   return {
     uncertain: true,
     reason: `${detail ? `${detail}\n` : ""}${cause} Xem dòng thời gian của lead trước khi lưu lại.`,
@@ -901,12 +939,13 @@ export function describeAddConsultationError(thrown: unknown): SaveFailure {
 }
 
 export function addConsultationErrorTitle(
-  leadName: string,
+  leadName: string | undefined,
   { uncertain }: Pick<SaveFailure, "uncertain">
 ): string {
+  const target = leadName ? ` cho ${leadName}` : "";
   return uncertain
-    ? `Chưa rõ đã lưu tư vấn cho ${leadName} hay chưa`
-    : `Chưa lưu được tư vấn cho ${leadName}`;
+    ? `Chưa rõ đã lưu tư vấn${target} hay chưa`
+    : `Chưa lưu được tư vấn${target}`;
 }
 
 /**
@@ -935,11 +974,15 @@ export function useAddConsultation(options?: UseAddConsultationOptions) {
     AddConsultationVariables
   >({
     networkMode: options?.failFastOffline ? "always" : undefined,
-    mutationFn: async ({ leadId, data }) => {
+    mutationFn: async ({ leadId, data, senderId }) => {
       const offlineAtSend = isBrowserOffline();
       try {
-        return await leadsApi.addConsultation(leadId, data);
+        return await withSaveDeadline((signal) =>
+          leadsApi.addConsultation(leadId, data, { senderId, signal })
+        );
       } catch (error) {
+        // Ba mươi giây đủ để mạng về rồi mất lại: hết hạn thì không bao giờ còn chắc là chưa gửi.
+        if (error instanceof SaveTimeoutError) throw error;
         // Vẫn thử gửi khi trình duyệt báo mất mạng (có máy báo sai). Mạng về giữa chừng thì không còn chắc là chưa gửi; máy chủ
         // đã trả lời thì lệnh đã tới nơi, dù trình duyệt nói gì.
         const isAnswered = Boolean((error as AxiosError | undefined)?.response);
@@ -971,6 +1014,8 @@ export function useAddConsultation(options?: UseAddConsultationOptions) {
         );
       }
 
+      options?.onRecorded?.(variables);
+
       // FE6/FE7: refresh + await tất cả query bị ảnh hưởng (gồm widget "Nhịp
       // hẹn"). Chỉ đụng pipeline/workflow khi lead THỰC SỰ đổi giai đoạn
       // (result.status_updated = nguồn sự thật từ BE — thin-client).
@@ -989,8 +1034,10 @@ export function useAddConsultation(options?: UseAddConsultationOptions) {
       }
       if (options?.silentError) return;
 
-      toast.error(leadName ? addConsultationErrorTitle(leadName, failure) : "Lỗi tư vấn", {
-        description: leadName ? failure.reason : readErrorDetail(error) || "Thêm tư vấn thất bại",
+      // Chưa rõ thì luôn phải nói là chưa rõ, có tên lead hay không: bấm lại lúc này có thể ghi trùng.
+      const isNamedOrUncertain = Boolean(leadName) || failure.uncertain;
+      toast.error(isNamedOrUncertain ? addConsultationErrorTitle(leadName, failure) : "Lỗi tư vấn", {
+        description: failure.reason,
       });
     },
   });

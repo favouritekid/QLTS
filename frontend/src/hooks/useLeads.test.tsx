@@ -421,10 +421,13 @@ describe("useLeads Hook", () => {
         await luu();
         expect(toast.error).toHaveBeenLastCalledWith("Lỗi tư vấn", { description: "Không có quyền" });
 
+      });
+
+      it("không có tên lead mà chưa rõ: vẫn phải nói là chưa rõ, không mời bấm lại", async () => {
         traLoi(null);
         await luu();
-        expect(toast.error).toHaveBeenLastCalledWith("Lỗi tư vấn", {
-          description: "Thêm tư vấn thất bại",
+        expect(toast.error).toHaveBeenLastCalledWith("Chưa rõ đã lưu tư vấn hay chưa", {
+          description: expect.stringContaining("Xem dòng thời gian"),
         });
       });
 

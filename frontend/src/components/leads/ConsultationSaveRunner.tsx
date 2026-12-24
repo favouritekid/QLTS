@@ -88,7 +88,8 @@ function buildPayload(
 
 /**
  * Tab khác vừa đăng nhập NGƯỜI KHÁC: cookie phiên dùng chung nên gửi lúc này là ghi lượt tư vấn dưới tên người ấy, dù tab này còn
- * hiện người cũ. Chỉ tin bằng chứng rõ: không đọc được hoặc chưa có dữ liệu thì không chặn.
+ * hiện người cũ. Chỉ tin bằng chứng rõ: không đọc được hoặc chưa có dữ liệu thì không chặn. Đây là lối báo SỚM; cookie đổi trước
+ * khi dấu này đổi nên chốt chặn thật là máy chủ, nó so `senderId` với phiên của chính lệnh ấy.
  */
 function isBrowserSignedInAsOther(userId: number): boolean {
   const login = readLoginEpochState();
@@ -141,6 +142,10 @@ export function ConsultationSaveRunner() {
       const draft = sentDrafts.get(variables);
       return !isApiLoggedOut() && draft !== undefined && isSenderStillHere(queryClient, draft);
     },
+    onRecorded: (variables) => {
+      const draft = sentDrafts.get(variables);
+      if (draft) useConsultationDraftStore.getState().finishSave(draft.key, draft.attemptId);
+    },
   });
   const hasUnsaved = useConsultationDraftStore((s) =>
     Object.values(s.drafts).some((d) => d.userId === userId && hasUnsavedContent(d))
@@ -159,17 +164,17 @@ export function ConsultationSaveRunner() {
         const variables: AddConsultationVariables = {
           leadId,
           leadName: leadName ?? undefined,
+          senderId: draft.userId,
           data: buildPayload(draft, outcome, new Date()),
         };
         sentDrafts.set(variables, draft);
         await mutateAsync(variables);
       } catch (error) {
+        // Đã ghi xong thì ô không còn (`onRecorded`), nên lỗi của lượt tải lại dữ liệu theo sau không thành "lưu hỏng".
         getState().failSave(key, attemptId, describeAddConsultationError(error), Date.now());
         // Báo ngay cả khi khung đã gỡ.
         if (isSenderStillHere(queryClient, draft)) showFailureToast(getState().drafts[key]);
-        return;
       }
-      getState().finishSave(key, attemptId);
     };
 
     const send = (key: string, trigger: SaveTrigger) => {
