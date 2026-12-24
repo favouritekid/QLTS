@@ -4953,12 +4953,17 @@ async def create_profile(
         # C1: Officer-level IDOR — block creating profile for lead assigned to another officer
         if current_user.role == UserRole.OFFICER:
             if lead.assigned_officer_id is None:
-                # Sắp nhận lead: khoá rồi đọc lại, người khác có thể vừa được giao. Chỉ
-                # đọc lại các cột này để không bỏ mất quan hệ đã nạp ở trên.
+                # Sắp nhận lead: khoá rồi đọc lại, lead có thể vừa được giao cho người khác
+                # hoặc vừa chuyển đơn vị. Chỉ đọc lại các cột này để không bỏ mất quan hệ
+                # đã nạp ở trên.
                 await db.refresh(
-                    lead, ["assigned_officer_id", "assigned_at"], with_for_update=True
+                    lead,
+                    ["assigned_officer_id", "assigned_at", "unit_id"],
+                    with_for_update=True,
                 )
-            if lead.assigned_officer_id and lead.assigned_officer_id != current_user.id:
+            if lead.unit_id != current_user.unit_id or (
+                lead.assigned_officer_id and lead.assigned_officer_id != current_user.id
+            ):
                 log.warning(
                     "IDOR attempt: Officer tried to create profile for lead assigned to another officer",
                     user_id=current_user.id,

@@ -29,12 +29,14 @@ or no exception at all.
 """
 from __future__ import annotations
 
+import asyncio
 import random
 import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
 import pytest_asyncio
+from sqlalchemy import text
 
 from app import models
 from app.database import AsyncSessionLocal
@@ -242,24 +244,35 @@ async def test_create_profile_dat_ngay_giao_khi_nhan_lead_chua_co_nguoi(
         assert abs(datetime.now(timezone.utc) - lead.assigned_at) < timedelta(minutes=5)
 
 
-async def test_create_profile_khong_gianh_lead_vua_duoc_giao_cho_nguoi_khac(
-    seed_round_path_lead, officer_user_in_db
+@pytest.mark.parametrize("vua_doi", ["giao_nguoi_khac", "sang_don_vi_khac"])
+async def test_create_profile_khong_gianh_lead_dang_duoc_chuyen(
+    seed_round_path_lead, officer_user_in_db, vua_doi
 ) -> None:
-    """Cổng quyền nạp lead lúc chưa ai phụ trách, rồi lead được giao cho người khác. Lượt
-    tạo hồ sơ của cán bộ phải thấy điều đó, không được ghi đè người vừa nhận."""
+    """Lượt chuyển lead đã ghi mà CHƯA commit lúc cán bộ bấm tạo hồ sơ. Lượt tạo phải đứng
+    chờ rồi thấy kết quả; chỉ đọc lại mà không khoá thì vẫn thấy lead chưa ai phụ trách,
+    và ghi đè người vừa nhận."""
     lead_id = seed_round_path_lead["lead_id"]
-    nguoi_khac, ngay_giao = seed_round_path_lead["admin_user_id"], datetime(2026, 3, 2, tzinfo=timezone.utc)
-    async with AsyncSessionLocal() as s:
+    async with AsyncSessionLocal() as s, AsyncSessionLocal() as chuyen:
         lead = await s.get(models.Lead, lead_id)
         assert lead.assigned_officer_id is None
         creator = await s.get(models.User, officer_user_in_db["id"])
-        async with AsyncSessionLocal() as s2:
-            vua_giao = await s2.get(models.Lead, lead_id)
-            vua_giao.assigned_officer_id, vua_giao.assigned_at = nguoi_khac, ngay_giao
-            await s2.commit()
 
-        with pytest.raises(ResourceNotFoundError):
-            await admission_service.create_profile(
+        dang_chuyen = await chuyen.get(models.Lead, lead_id)
+        if vua_doi == "giao_nguoi_khac":
+            dang_chuyen.assigned_officer_id = seed_round_path_lead["admin_user_id"]
+            dang_chuyen.assigned_at = datetime(2026, 3, 2, tzinfo=timezone.utc)
+        else:
+            don_vi_khac = models.OrganizationUnit(id=2001, name="Đơn vị khác", type="department")
+            chuyen.add(don_vi_khac)
+            await chuyen.flush()
+            dang_chuyen.unit_id = don_vi_khac.id
+        await chuyen.flush()
+        mong_doi = (
+            dang_chuyen.assigned_officer_id, dang_chuyen.assigned_at, dang_chuyen.unit_id
+        )
+
+        luot = asyncio.create_task(
+            admission_service.create_profile(
                 db=s,
                 lead_id=lead_id,
                 admission_method_id=seed_round_path_lead["admission_method_id"],
@@ -267,11 +280,21 @@ async def test_create_profile_khong_gianh_lead_vua_duoc_giao_cho_nguoi_khac(
                 current_user=creator,
                 academic_year=seed_round_path_lead["academic_year"],
             )
+        )
+        for _ in range(100):
+            if await chuyen.scalar(text("SELECT count(*) FROM pg_locks WHERE NOT granted")):
+                break
+            await asyncio.sleep(0.05)
+        else:
+            raise AssertionError("lượt tạo hồ sơ phải đứng đợi khoá")
+        await chuyen.commit()
+        with pytest.raises(ResourceNotFoundError):
+            await luot
         await s.rollback()
 
     async with AsyncSessionLocal() as s3:
         lead = await s3.get(models.Lead, lead_id)
-        assert (lead.assigned_officer_id, lead.assigned_at) == (nguoi_khac, ngay_giao)
+        assert (lead.assigned_officer_id, lead.assigned_at, lead.unit_id) == mong_doi
 
 
 # ---------------------------------------------------------------------
