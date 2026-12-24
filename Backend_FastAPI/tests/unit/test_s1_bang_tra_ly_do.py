@@ -802,5 +802,5 @@ def test_ham_dung_tep_khong_co_cho_nhan_chu_tim():
 
     assert "q" not in inspect.signature(X.filter_text).parameters
     assert set(inspect.signature(dv.export_members).parameters) == {
-        "db", "session_id", "scope_kinds", "result", "owner_group", "actor_user_id",
+        "db", "engine", "session_id", "scope_kinds", "can_manage", "result", "owner_group", "actor_user_id",
     }
