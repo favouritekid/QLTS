@@ -40,6 +40,7 @@ from app.utils.exceptions import (
     ConflictError,
     ResourceNotFoundError,
 )
+from tests._cho_khoa import cho_bi_chan, mo_phien
 
 MATCHED = PaymentImportRowStatusEnum.matched.value
 WARNED = PaymentImportRowStatusEnum.warned.value
@@ -1677,6 +1678,68 @@ class TestVoidBatch:
         )
         await db.flush()
         return TUITION_PAID_STATUS
+
+    @pytest.mark.parametrize("buoc", ["ghi_lo", "huy_lo"])
+    async def test_khoa_lead_theo_id_tang(self, db, seeded_dependencies, admin_user, buoc):
+        """Khoản phí và dòng tệp ở đây xếp ngược id lead. Câu khoá từng khoản phí kéo theo cả
+        dòng lead: đi theo khoản phí thì chờ vòng với lô giao lead (luôn theo id lead)."""
+        await self._seed_sts10(db)
+        await _seed_system_user(db)
+        await _seed_cash_method(db)
+        lead_nho = models.Lead(
+            full_name="Lead tạo trước", phone="0988000001", source="bulk_test",
+            unit_id=seeded_dependencies["unit_id"],
+            consultation_status_id=seeded_dependencies["initial_status_id"],
+        )
+        db.add(lead_nho)
+        await db.flush()
+        dot = [(1, "10000000", "issued", "0", "0")]
+        cccd = ["001234567801", "001234567802"]
+        ho_so_1, _, _ = await _seed_tuition(db, seeded_dependencies, citizen_id=cccd[0], invoices=dot)
+        ho_so_2, _, _ = await _seed_tuition(db, seeded_dependencies, citizen_id=cccd[1], invoices=dot)
+        ho_so_2.lead_id = lead_nho.id
+        nho, lon, admin_id = lead_nho.id, ho_so_1.lead_id, admin_user.id
+        assert nho < lon
+        batch, _ = await pis.preview_import(
+            db,
+            content=_csv_bytes([pis.TEMPLATE_COLS] + [
+                [so, "Nguyễn Văn An", "10.000.000", "05/09/2026", "TM", "", ""] for so in cccd
+            ]),
+            filename="thu.csv", academic_year=2026, semester_no=1,
+            created_by_id=admin_id, unit_id=None,
+        )
+        batch_id = batch.id
+        await db.commit()
+
+        async def _ghi_lo(phien):
+            await pis.commit_batch(phien, batch_id=batch_id, importer_id=admin_id, unit_id=None)
+
+        async def _huy_lo(phien):
+            await pis.void_batch(
+                phien, batch_id=batch_id, user_id=admin_id, unit_id=None, reason="ghi nhầm lô"
+            )
+
+        if buoc == "huy_lo":
+            await _ghi_lo(db)
+            await db.commit()
+
+        async with mo_phien(3) as (giu, phien, thu, chay):
+            await giu.execute(select(models.Lead.id).where(models.Lead.id == nho).with_for_update())
+            luot = chay((_ghi_lo if buoc == "ghi_lo" else _huy_lo)(phien))
+            await cho_bi_chan(giu, luot)
+            con_trong = await thu.scalar(
+                select(models.Lead.id).where(models.Lead.id == lon).with_for_update(skip_locked=True)
+            )
+            await thu.rollback()
+            await giu.rollback()
+            await luot
+            await phien.commit()
+
+        assert con_trong == lon, "đã giữ lead lớn trong lúc chờ lead nhỏ"
+        trang_thai = await db.scalars(
+            select(models.Lead.consultation_status_id).where(models.Lead.id.in_([nho, lon]))
+        )
+        assert [t == "sts10" for t in trang_thai] == [buoc == "ghi_lo"] * 2
 
     async def test_void_reverts_lead_from_sts10(
         self, db, seeded_dependencies, admin_user
