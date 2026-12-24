@@ -66,6 +66,7 @@ export function MemberListSection({
   filters,
   onFiltersChange,
   canAdd,
+  busy,
   onOpenMember,
 }: {
   sessionId: number
@@ -73,6 +74,8 @@ export function MemberListSection({
   onFiltersChange: (next: MemberFilters) => void
   /** máy chủ có cho `edit_members` không ⇒ có nút thêm em (câu khi danh sách rỗng) và có việc "chốt danh sách trước" để dặn */
   canAdd: boolean
+  /** lần xét đang tải lại ⇒ nút "Dán danh sách" khoá tạm ⇒ câu khi danh sách rỗng không bảo bấm nó */
+  busy: boolean
   onOpenMember: (memberId: number) => void
 }) {
   const [search, setSearch] = useState(filters.q)
@@ -119,7 +122,7 @@ export function MemberListSection({
   } else if (data.member_count === 0) {
     body = (
       <p className="text-sm text-muted-foreground" data-testid="ds-em-rong">
-        {canAdd ? LIST_MEMBERS_EMPTY : LIST_MEMBERS_EMPTY_READONLY}
+        {canAdd && !busy ? LIST_MEMBERS_EMPTY : LIST_MEMBERS_EMPTY_READONLY}
       </p>
     )
   } else if (data.items.length === 0) {

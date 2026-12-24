@@ -154,18 +154,20 @@ export function canStartRun(session: RunnableSession | null | undefined): boolea
  *  - cờ máy chủ tắt ⇒ `null`;
  *  - lần xét đã huỷ ⇒ `null` (huỷ tăng `version` nên cờ luôn bật — không phải cấu hình đổi; đã có băng "Lần xét đã huỷ");
  *  - chưa biết lần xét (chưa tải) ⇒ `"fact"` (câu không có lời khuyên — an toàn);
- *  - bấm được nút chạy kiểm (`canStartRun`) ⇒ `"act"` (câu cũ, bảo bấm "Kiểm hồ sơ"); không ⇒ `"fact"`.
+ *  - bấm được nút chạy kiểm (`canStartRun`) ⇒ `"act"` (câu cũ, bảo bấm "Kiểm hồ sơ"); không ⇒ `"fact"`;
+ *  - `buttonLocked`: nút ấy nằm ngay trên trang và đang khoá tạm (trang đang tải lại, lượt đang chạy) ⇒ `"fact"`.
  * Thin client: chỉ đọc `status` + `available_actions` + `member_count` máy chủ trả; dòng danh sách không có `available_actions` ⇒ `"fact"`.
  */
 export type ConfigChangedNotice = "act" | "fact" | null
 export function configChangedNotice(
   session: ({ status: string } & RunnableSession) | null | undefined,
   configChanged: boolean | null | undefined,
+  buttonLocked = false,
 ): ConfigChangedNotice {
   if (!configChanged) return null
   if (!session) return "fact"
   if (session.status === "cancelled") return null
-  return canStartRun(session) ? "act" : "fact"
+  return !buttonLocked && canStartRun(session) ? "act" : "fact"
 }
 /** S1 — nhãn khi máy chủ trả `input_outdated` (chỉ lần xét theo danh sách). [ĐX] */
 export const INPUT_OUTDATED_BADGE = "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi"
@@ -327,7 +329,8 @@ export const RUN_SUBMITTING = "Đang kiểm hồ sơ — có thể mất tới m
 export const RUN_UNCERTAIN_CHECKING = "Chưa rõ lượt kiểm đã chạy hay chưa — đang kiểm tra…"
 /**
  * Chữ đang ghi trên nút chạy kiểm ("Kiểm hồ sơ" / "Kiểm lại"), `null` = người xem KHÔNG bấm được (lần xét đã huỷ, máy chủ không cho
- * `run_evaluate`, danh sách không còn em nào, hoặc chưa tải được lần xét) ⇒ câu trong băng theo dõi chỉ nêu sự thật, không bảo bấm (Codex lần 4 W5).
+ * `run_evaluate`, danh sách không còn em nào, chưa tải được lần xét, hoặc trang đang tải lại nên nút khoá tạm) ⇒ câu trong băng theo dõi
+ * chỉ nêu sự thật, không bảo bấm (Codex lần 4 W5, lần 6 Y4).
  */
 export type RunButtonLabel = string | null
 /** Thiết kế §3.5 bước 3. */

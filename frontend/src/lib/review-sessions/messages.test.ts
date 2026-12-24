@@ -382,6 +382,12 @@ describe("configChangedNotice — mục 43", () => {
     expect(configChangedNotice(session, co)).toBe(mong)
   })
 
+  it("nút trên trang đang khoá tạm ⇒ chỉ nêu sự thật; lần xét đã huỷ vẫn không băng", () => {
+    const nhap = { status: "draft", available_actions: ["run_evaluate"] }
+    expect([configChangedNotice(nhap, true, false), configChangedNotice(nhap, true, true)]).toEqual(["act", "fact"])
+    expect(configChangedNotice({ ...nhap, status: "cancelled" }, true, true)).toBeNull()
+  })
+
   it("câu giữ nguyên văn; câu 'sự thật' không có lời khuyên", () => {
     expect(CONFIG_CHANGED_BANNER).toBe(
       'Điểm sàn hoặc bảng chỉ tiêu đã đổi sau lượt kiểm gần nhất — kết quả đang xem có thể không còn đúng. Bấm "Kiểm hồ sơ" để có kết quả mới.',

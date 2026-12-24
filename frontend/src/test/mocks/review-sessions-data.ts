@@ -444,6 +444,11 @@ export function memberGia(over: Obj = {}): Obj {
   }
 }
 
+/** `MemberDetailOut` (M2) — em chưa có dòng ở lượt mới nhất. */
+export function memberDetailGia(over: Obj = {}): Obj {
+  return { item: memberGia(), run: null, input_outdated: false, row: null, can_open_profile: true, ...over }
+}
+
 /** `MemberPageOut` (M1). */
 export function memberPageGia(over: Obj = {}): Obj {
   const items = (over.items as Obj[] | undefined) ?? [memberGia()]

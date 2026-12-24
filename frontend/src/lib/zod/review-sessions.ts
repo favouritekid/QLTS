@@ -58,6 +58,12 @@ const isS1Session = (raw: unknown): boolean =>
 const markBroken = (raw: unknown, isS1: (v: unknown) => boolean): unknown =>
   isRecord(raw) && !isS1(raw) ? { ...raw, scope_kind: null } : raw
 
+/**
+ * Máy chủ có S1 chỉ gửi `supports_list_scope: true`. `false` là giá trị do CHÍNH giao diện bù cho máy chủ trước S1 ⇒ nhận nó từ dây thì
+ * trang của máy chủ có S1 bị coi là của máy chủ cũ ⇒ mọi giá trị khác `true` thành `null` để khuôn báo lỗi hợp đồng.
+ */
+const sentListSupport = (raw: Raw) => (raw.supports_list_scope === true ? true : null)
+
 /** Dòng E2 / `SessionOut` của máy chủ trước S1 ⇒ bù đủ các khoá S1. */
 function fillPreS1Session(raw: unknown): unknown {
   if (!isRecord(raw)) return raw
@@ -72,7 +78,8 @@ function fillPreS1SessionPage(raw: unknown): unknown {
   if (!hasAnyKey(raw, S1_PAGE_KEYS) && !items.some(isS1Session)) {
     return { ...raw, can_create: true, supports_list_scope: false }
   }
-  return Array.isArray(raw.items) ? { ...raw, items: items.map((r) => markBroken(r, isS1Session)) } : raw
+  const page = { ...raw, supports_list_scope: sentListSupport(raw) }
+  return Array.isArray(raw.items) ? { ...page, items: items.map((r) => markBroken(r, isS1Session)) } : page
 }
 
 /** Lượt (E6–E8, `latest_run`) của máy chủ trước S1. `rule_outdated` có từ R20 (trước S1) ⇒ giữ nếu có. */
@@ -89,20 +96,32 @@ function fillPreS1RunPage(raw: unknown): unknown {
   if (!isRecord(raw)) return raw
   const items = Array.isArray(raw.items) ? raw.items : []
   if (!hasAnyKey(raw, S1_RUN_PAGE_KEYS) && !items.some(isS1Run)) return { ...raw, scope_kind: "year", supports_list_scope: false }
-  return Array.isArray(raw.items) ? { ...raw, items: items.map((r) => markBroken(r, isS1Run)) } : raw
+  const page = { ...raw, supports_list_scope: sentListSupport(raw) }
+  return Array.isArray(raw.items) ? { ...page, items: items.map((r) => markBroken(r, isS1Run)) } : page
 }
 
 /** Hai chỗ trong MỘT phản hồi cùng nói một điều về phạm vi mà lệch nhau ⇒ lỗi hợp đồng: không biết tin chỗ nào. */
 const contractIssue = (ctx: z.RefinementCtx, path: (string | number)[]) =>
   ctx.addIssue({ code: "custom", path, message: "lệch hợp đồng: phạm vi lần xét không khớp" })
 
-/** Lần xét (E1–E5, dòng E2): `member_count` có giá trị ĐÚNG khi `list`; lượt gần nhất cùng phạm vi. */
+/** Lần xét (E1–E5, dòng E2): `member_count` có giá trị ĐÚNG khi `list`; Quyết định cũ chỉ có ở `list`; lượt gần nhất cùng phạm vi. */
 function checkSessionScope(
-  s: { scope_kind: ReviewScopeKind; member_count: number | null; latest_run: { scope_kind: ReviewScopeKind } | null },
+  s: {
+    scope_kind: ReviewScopeKind
+    old_decision: object | null
+    member_count: number | null
+    latest_run: { scope_kind: ReviewScopeKind } | null
+  },
   ctx: z.RefinementCtx,
 ): void {
   if ((s.member_count !== null) !== (s.scope_kind === "list")) contractIssue(ctx, ["member_count"])
+  if (s.old_decision !== null && s.scope_kind !== "list") contractIssue(ctx, ["old_decision"])
   if (s.latest_run !== null && s.latest_run.scope_kind !== s.scope_kind) contractIssue(ctx, ["latest_run", "scope_kind"])
+}
+
+/** Lượt (E6–E8, `latest_run`): "đầu vào đã đổi" chỉ có ở lượt `list` — lượt toàn năm máy chủ luôn trả `false`. */
+function checkRunScope(run: { scope_kind: ReviewScopeKind; input_outdated: boolean }, ctx: z.RefinementCtx): void {
+  if (run.input_outdated && run.scope_kind !== "list") contractIssue(ctx, ["input_outdated"])
 }
 
 const id = z.number().int().positive()
@@ -282,7 +301,7 @@ export const runSummarySchema = z.preprocess(fillPreS1Run, z.object({
   input_outdated: z.boolean(),
   /** S1 — phạm vi của lần xét mà lượt này thuộc về. */
   scope_kind: scopeKindSchema,
-}))
+}).superRefine(checkRunScope))
 export type ReviewRunSummary = z.infer<typeof runSummarySchema>
 
 /** `SessionOut` — E1, E3, E4, E5. `floors` luôn `[]` khi đã huỷ (P4). */
@@ -446,6 +465,7 @@ export const runSchema = z.preprocess(fillPreS1Run, z.object({
   input_outdated: z.boolean(),
   scope_kind: scopeKindSchema,
 }).superRefine((run, ctx) => {
+  checkRunScope(run, ctx)
   // `inputs` của lượt `list` có ĐỦ ba khoá, của lượt toàn năm vắng cả ba (kể cả `scope_kind: "year"`: máy chủ không gửi).
   if (run.inputs.scope_kind !== (run.scope_kind === "list" ? "list" : undefined)) contractIssue(ctx, ["inputs", "scope_kind"])
   for (const key of ["member_count", "member_set_sha256"] as const) {
@@ -655,12 +675,13 @@ export const memberPageSchema = z.object({
 })
 export type ReviewMemberPage = z.infer<typeof memberPageSchema>
 
-/** M2 — `row` cùng khuôn E9, `null` khi chưa kiểm. */
+/** M2 — `row` cùng khuôn E9, `null` khi chưa kiểm. `can_open_profile` — trang hồ sơ của em ấy mở được với người đang xem hay trả 404. */
 export const memberDetailSchema = z.object({
   item: memberItemSchema,
   run: memberRunRefSchema.nullable(),
   input_outdated: z.boolean(),
   row: rowSchema.nullable(),
+  can_open_profile: z.boolean(),
 })
 export type ReviewMemberDetail = z.infer<typeof memberDetailSchema>
 

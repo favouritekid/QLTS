@@ -8,13 +8,14 @@
  * không tệp tải; số giống CCCD / điện thoại không rời ô nhập.
  */
 import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react"
-import { http, HttpResponse } from "msw"
+import { delay, http, HttpResponse } from "msw"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import {
   EXPORT_IGNORES_SEARCH,
   LIST_FREEZE_FIRST_NOTE,
   LIST_MEMBERS_EMPTY,
+  LIST_MEMBERS_EMPTY_READONLY,
   LIST_NO_SEAT_NOTE,
   LIST_NOT_ADMITTED_NOTE,
   looksLikePersonalNumber,
@@ -29,7 +30,7 @@ import { server } from "@/test/mocks/server"
 import { chanRequestRo } from "@/test/review-sessions-msw"
 import {
   RS,
-  memberGia,
+  memberDetailGia,
   runDanhSachGia,
   memberPageGia,
   memberPreviewGia,
@@ -286,6 +287,33 @@ describe("S1 — bảng kiểm theo danh sách", () => {
     expect(screen.getByTestId("nut-run_evaluate")).toBeDisabled()
   })
 
+  it("danh sách rỗng, lần xét đang tải lại ⇒ nút 'Dán danh sách' khoá tạm ⇒ câu rỗng không bảo bấm nó", async () => {
+    let treo = false
+    mayChu(sessionDanhSachGia(), memberPageGia({ member_count: 0, items: [], run: null, passed_total: null }))
+    server.use(
+      http.get(`${RS}/3`, async () => {
+        if (treo) await delay("infinite")
+        return HttpResponse.json(sessionDanhSachGia({ member_count: 0, latest_run: null, latest_done_run_id: null }))
+      }),
+    )
+    await moTrang()
+    expect((await screen.findByTestId("ds-em-rong")).textContent).toBe(LIST_MEMBERS_EMPTY)
+    treo = true
+    fireEvent.click(screen.getByTestId("lan-xet-tai-lai"))
+    await waitFor(() => expect(screen.getByTestId("nut-edit_members")).toBeDisabled())
+    expect(screen.getByTestId("ds-em-rong").textContent).toBe(LIST_MEMBERS_EMPTY_READONLY)
+  })
+
+  it.each([true, false])("máy chủ nói can_open_profile = %s ⇒ có / không có liên kết 'Mở hồ sơ'", async (moDuoc) => {
+    // Codex lần 6 Y4: thư ký xem được em ngoài đơn vị nhưng trang hồ sơ trả 404. Biến thể phá: vẽ liên kết vô điều kiện ⇒ ĐỎ.
+    mayChu(sessionDanhSachGia({ can_view_runs: false, available_actions: [] }))
+    server.use(http.get(`${RS}/3/members/501`, () => HttpResponse.json(memberDetailGia({ can_open_profile: moDuoc }))))
+    await moTrang()
+    fireEvent.click(await screen.findByTestId("em-501-chi-tiet"))
+    await screen.findByTestId("khung-muc")
+    expect(screen.queryByTestId("khung-mo-ho-so")?.getAttribute("href") ?? null).toBe(moDuoc ? "/admissions/131" : null)
+  })
+
   it("lần xét toàn năm ⇒ không có bảng danh sách, không gọi M1", async () => {
     server.use(http.get(`${RS}/3`, () => HttpResponse.json(sessionGia())))
     await moTrang()
@@ -401,7 +429,7 @@ describe("S1 — máy chủ từ chối khi ghi", () => {
     mayChu(sessionDanhSachGia())
     server.use(
       http.get(`${RS}/3/members/501`, () =>
-        HttpResponse.json({ item: memberGia(), run: null, input_outdated: false, row: null }),
+        HttpResponse.json(memberDetailGia()),
       ),
       http.post(`${RS}/3/members/501/remove`, STALE_409),
     )
@@ -449,7 +477,7 @@ describe("S1 — bỏ em, sửa Quyết định cũ, tải tệp", () => {
     const than: unknown[] = []
     server.use(
       http.get(`${RS}/3/members/501`, () =>
-        HttpResponse.json({ item: memberGia(), run: null, input_outdated: false, row: null }),
+        HttpResponse.json(memberDetailGia()),
       ),
       http.post(`${RS}/3/members/501/remove`, async ({ request }) => {
         than.push(await request.json())

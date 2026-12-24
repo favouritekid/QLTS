@@ -28,7 +28,7 @@ import {
 } from "@/lib/review-sessions/messages"
 import { server } from "@/test/mocks/server"
 import { chanRequestRo } from "@/test/review-sessions-msw"
-import { RS, runGia, sessionDaHuyGia, sessionGia, truocS1Gia } from "@/test/mocks/review-sessions-data"
+import { RS, runDanhSachGia, runGia, sessionDaHuyGia, sessionDanhSachGia, sessionGia, truocS1Gia } from "@/test/mocks/review-sessions-data"
 import { renderApp } from "@/test/review-sessions-render"
 import { resolveServerTree } from "@/test/server-component"
 
@@ -268,8 +268,8 @@ describe("M5 — đầu trang, băng cảnh báo", () => {
     ["bang-luot-dau-vao-doi", { input_outdated: true }],
   ])("lần xét đã huỷ ⇒ KHÔNG băng %s", async (bang, over) => {
     // Biến thể phá: băng chỉ hỏi cờ của lượt, không hỏi trạng thái lần xét ⇒ ĐỎ.
-    mayChuGet(`${RS}/3`, [json(sessionDaHuyGia())])
-    mayChuGet(`${RS}/3/runs/11`, [json(runGia(over))])
+    mayChuGet(`${RS}/3`, [json(sessionDanhSachGia({ status: "cancelled", floors: [], available_actions: [] }))])
+    mayChuGet(`${RS}/3/runs/11`, [json(runDanhSachGia(over))])
     await moLuot()
     await screen.findByTestId("luot-tieu-de")
     expect(screen.queryByTestId(bang)).toBeNull()
@@ -409,8 +409,8 @@ describe("S1 — quyền xem lượt và đầu vào đã đổi", () => {
   })
 
   it("input_outdated ⇒ băng danh sách / điểm sàn / bảng chỉ tiêu đã đổi, KHÔNG băng cấu hình", async () => {
-    mayChuGet(`${RS}/3`, [json(sessionGia())])
-    mayChuGet(`${RS}/3/runs/11`, [json(runGia({ input_outdated: true, config_changed_since_run: true }))])
+    mayChuGet(`${RS}/3`, [json(sessionDanhSachGia())])
+    mayChuGet(`${RS}/3/runs/11`, [json(runDanhSachGia({ input_outdated: true, config_changed_since_run: true }))])
     await moLuot()
     expect(await screen.findByTestId("bang-luot-dau-vao-doi")).toBeInTheDocument()
     expect(screen.queryByTestId("bang-luot-cau-hinh-doi")).toBeNull()

@@ -261,6 +261,15 @@ describe("S1 — giao diện mới đọc được máy chủ TRƯỚC S1 (Codex
       expect(runPageSchema.safeParse(thieu(pageGia([luotGanNhat()]), khoa)).success).toBe(false)
     })
 
+    // Codex lần 6 Y2: máy chủ có S1 chỉ gửi `true`; `false` là giá trị giao diện tự bù cho máy chủ cũ, không được nhận từ dây.
+    it.each([false, null, "true"])("E2, E7: supports_list_scope = %s từ máy chủ", (gia) => {
+      const over = { supports_list_scope: gia }
+      expect(sessionPageSchema.safeParse(pageGia([listItemGia()], over)).success).toBe(false)
+      expect(sessionPageSchema.safeParse(pageGia([], over)).success).toBe(false)
+      expect(runPageSchema.safeParse(pageGia([luotGanNhat()], over)).success).toBe(false)
+      expect(runPageSchema.safeParse(pageGia([], { ...over, scope_kind: "list" })).success).toBe(false)
+    })
+
     it("E7: trang mất khoá phạm vi mà lượt còn khoá S1", () => {
       expect(runPageSchema.safeParse(thieu(pageGia([luotGanNhat()]), "scope_kind")).success).toBe(false)
     })
@@ -298,6 +307,22 @@ describe("S1 — giao diện mới đọc được máy chủ TRƯỚC S1 (Codex
       expect(sessionSchema.safeParse(sessionDanhSachGia({ member_count: null })).success).toBe(false)
       expect(sessionSchema.safeParse(sessionGia({ member_count: 2 })).success).toBe(false)
       expect(sessionPageSchema.safeParse(pageGia([listItemGia({ member_count: 2 })])).success).toBe(false)
+    })
+
+    it("E3, E2: Quyết định cũ chỉ có ở lần xét theo danh sách", () => {
+      const over = { old_decision: { number: "1786", signed_on: "2026-08-12" } }
+      expect(sessionSchema.safeParse(sessionDanhSachGia(over)).success).toBe(true)
+      expect(sessionSchema.safeParse(sessionGia(over)).success).toBe(false)
+      expect(sessionPageSchema.safeParse(pageGia([listItemGia(over)])).success).toBe(false)
+    })
+
+    it("E3, E7, E8: 'đầu vào đã đổi' chỉ có ở lượt theo danh sách", () => {
+      const over = { input_outdated: true }
+      expect(runSchema.safeParse(runDanhSachGia(over)).success).toBe(true)
+      expect(runSchema.safeParse(runGia(over)).success).toBe(false)
+      expect(runPageSchema.safeParse(pageGia([runSummaryGia({ ...over, scope_kind: "list" })], { scope_kind: "list" })).success).toBe(true)
+      expect(runPageSchema.safeParse(pageGia([runSummaryGia(over)])).success).toBe(false)
+      expect(sessionSchema.safeParse(sessionGia({ latest_run: runSummaryGia(over) })).success).toBe(false)
     })
 
     it("E7: trang và lượt", () => {

@@ -112,15 +112,18 @@ export function MemberDetailSheet({ sessionId, memberId, version, busy, draft, o
             </p>
           ) : (
             <>
-              <Link
-                href={`/admissions/${item.profile_id}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-sm underline"
-                data-testid="khung-mo-ho-so"
-              >
-                Mở hồ sơ
-              </Link>
+              {/* Ban thư ký thấy danh sách toàn trường, trang hồ sơ thì theo đơn vị / người phụ trách ⇒ máy chủ nói có mở được không. */}
+              {data.can_open_profile ? (
+                <Link
+                  href={`/admissions/${item.profile_id}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-sm underline"
+                  data-testid="khung-mo-ho-so"
+                >
+                  Mở hồ sơ
+                </Link>
+              ) : null}
               <p className="text-sm text-muted-foreground">
                 Thêm lúc {formatDateTimeVN(item.added_at)}
                 {item.added_by_full_name !== null ? ` bởi ${item.added_by_full_name}` : ""} ·{" "}

@@ -107,12 +107,19 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
   const tracker = useReviewRunTracker(sessionId, (runId) => {
     if (!stayOnDone) router.push(reviewRunHref(sessionId, runId))
   })
-  // Chữ trên nút chạy kiểm — MỘT chỗ cho nút lẫn băng theo dõi. Băng chỉ được bảo bấm khi nút bấm được (`canStartRun`): màn đang lỗi,
-  // máy chủ không cho chạy, hoặc danh sách không còn em nào ⇒ `null`.
+  const busy = q.isFetching
+  // Nút chạy kiểm khoá tạm: E3 đang tải lại, hoặc đang gửi / theo dõi lượt (không bấm lại — HĐ4 E6).
+  const runLocked = busy || isBusyPhase(tracker.phase)
+  // Bấm được nút chạy kiểm NGAY LÚC NÀY — MỘT chỗ cho nút, băng theo dõi và hai băng "đã cũ": không câu nào bảo bấm một nút đang khoá.
+  const canPressRun = !q.isError && !runLocked && canStartRun(q.data)
   const runLabel = stayOnDone && q.data?.latest_run !== null ? "Kiểm lại" : SESSION_ACTION_LABEL.run_evaluate
-  const runButton = !q.isError && canStartRun(q.data) ? runLabel : null
   const trackerBand = (
-    <ReviewRunTrackerBand sessionId={sessionId} phase={tracker.phase} runButton={runButton} onRetry={tracker.retry} />
+    <ReviewRunTrackerBand
+      sessionId={sessionId}
+      phase={tracker.phase}
+      runButton={canPressRun ? runLabel : null}
+      onRetry={tracker.retry}
+    />
   )
 
   if (q.isError) {
@@ -145,14 +152,14 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
 
   const s = q.data
   const actions = knownSessionActions(s.available_actions)
-  const busy = q.isFetching
-  const runBusy = isBusyPhase(tracker.phase)
   const isList = s.scope_kind === "list"
   // Mục 43 — một chỗ quyết (huỷ ⇒ không băng; không có nút "Kiểm hồ sơ" ⇒ câu chỉ nêu sự thật).
   // S1: `list` có lượt `input_outdated` ⇒ băng `notice` của máy chủ (bảng danh sách) nói thay; câu "Điểm sàn hoặc bảng chỉ tiêu đã
   // đổi" sẽ sai khi chỉ thêm / bỏ em.
-  const configNotice = s.latest_run?.input_outdated ? null : configChangedNotice(s, s.latest_run?.config_changed_since_run)
-  const ruleNotice = configChangedNotice(s, s.latest_run?.rule_outdated)
+  const configNotice = s.latest_run?.input_outdated
+    ? null
+    : configChangedNotice(s, s.latest_run?.config_changed_since_run, runLocked)
+  const ruleNotice = configChangedNotice(s, s.latest_run?.rule_outdated, runLocked)
 
   return (
     <div className="space-y-4">
@@ -228,12 +235,12 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
                   {SESSION_ACTION_LABEL[a]}
                 </Button>
               ) : (
-                // "Kiểm hồ sơ": gửi `version` của E3 đang xem + mốc `latest_run.id` (tra E7 khi mất kết nối). Khoá khi E3 đang tải lại
-                // hoặc đang gửi / theo dõi (không bấm lại — HĐ4 E6). Lượt kết thúc / lỗi ⇒ mở lại; máy chủ là chốt (409 / 503).
+                // "Kiểm hồ sơ": gửi `version` của E3 đang xem + mốc `latest_run.id` (tra E7 khi mất kết nối). Khoá theo `canPressRun`.
+                // Lượt kết thúc / lỗi ⇒ mở lại; máy chủ là chốt (409 / 503).
                 <Button
                   key={a}
                   variant="outline"
-                  disabled={busy || runBusy || !canStartRun(s)}
+                  disabled={!canPressRun}
                   onClick={() => tracker.start(s.version, s.latest_run?.id ?? null)}
                   data-testid={`nut-${a}`}
                 >
@@ -306,6 +313,7 @@ export function ReviewSessionDetailClient({ sessionId }: { sessionId: number }) 
             filters={memberFilters}
             onFiltersChange={setMemberFilters}
             canAdd={actions.includes("edit_members")}
+            busy={busy}
             onOpenMember={setOpenMemberId}
           />
           <MemberDetailSheet
