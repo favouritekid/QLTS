@@ -8,16 +8,15 @@ that prevent vocabulary drift across bounded contexts.
 import pytest
 
 from app.services.kpi_catalog import (
+    ENROLLMENT_CODES,
     METRIC_CATALOG,
     ActualKind,
     ComparisonPolicy,
     MetricDefinition,
     get_catalog_api_response,
     get_default,
-    get_default_kpis,
     get_period_map,
     get_period_type,
-    get_sync_mapping,
     validate_kpi_code,
 )
 
@@ -66,10 +65,14 @@ class TestMetricCatalog:
         for m in METRIC_CATALOG.values():
             assert m.unit in valid, f"{m.code} has invalid unit '{m.unit}'"
 
-    def test_config_sources_valid(self):
-        valid = {"month", "plan", "target"}
+    def test_target_sources_valid(self):
+        valid = {"allocation", "month", "plan"}
         for m in METRIC_CATALOG.values():
-            assert m.config_source in valid, f"{m.code} has invalid config_source '{m.config_source}'"
+            assert m.target_source in valid, f"{m.code} has invalid target_source '{m.target_source}'"
+
+    def test_enrollment_codes(self):
+        """Hai mã chỉ nằm trong kế hoạch; mọi mã khác đặt được ở trang Cấu hình."""
+        assert ENROLLMENT_CODES == {"enrollments_monthly", "enrollments_annual"}
 
     def test_actual_kind_is_enum(self):
         for m in METRIC_CATALOG.values():
@@ -117,16 +120,6 @@ class TestMetricCatalog:
 class TestDerivedAccessors:
     """Tests for catalog accessor functions."""
 
-    def test_get_default_kpis_returns_all_8(self):
-        defaults = get_default_kpis()
-        assert len(defaults) == 8
-        assert set(defaults.keys()) == EXPECTED_CODES
-
-    def test_get_default_kpis_values_match_catalog(self):
-        defaults = get_default_kpis()
-        for code, val in defaults.items():
-            assert val == METRIC_CATALOG[code].default_value
-
     def test_get_default_known_code(self):
         assert get_default("consultations_daily") == 10
 
@@ -155,58 +148,6 @@ class TestDerivedAccessors:
         for code in EXPECTED_CODES:
             assert validate_kpi_code(code) is True
         assert validate_kpi_code("nonexistent") is False
-
-
-@pytest.mark.unit
-class TestSyncMapping:
-    """Tests for get_sync_mapping() — replaces old KPI_SYNC_MAPPING."""
-
-    def test_sync_mapping_has_7_entries(self):
-        """enrollments_annual (config_source=target) must be excluded."""
-        mapping = get_sync_mapping()
-        assert len(mapping) == 7
-
-    def test_sync_mapping_excludes_target_source(self):
-        mapping = get_sync_mapping()
-        codes_in_mapping = {m["kpi_code"] for m in mapping}
-        assert "enrollments_annual" not in codes_in_mapping
-
-    def test_sync_mapping_includes_all_non_target(self):
-        mapping = get_sync_mapping()
-        codes = {m["kpi_code"] for m in mapping}
-        expected = EXPECTED_CODES - {"enrollments_annual"}
-        assert codes == expected
-
-    def test_sync_mapping_fields_match_catalog(self):
-        mapping = get_sync_mapping()
-        for entry in mapping:
-            code = entry["kpi_code"]
-            m = METRIC_CATALOG[code]
-            assert entry["period_type"] == m.period_type
-            assert entry["source"] == m.config_source
-            assert entry["field"] == m.plan_field
-
-    def test_sync_mapping_exact_records(self):
-        """Verify exact field values match old hardcoded KPI_SYNC_MAPPING."""
-        mapping = get_sync_mapping()
-        by_code = {m["kpi_code"]: m for m in mapping}
-
-        assert by_code["consultations_daily"] == {
-            "kpi_code": "consultations_daily", "period_type": "daily",
-            "source": "month", "field": "consultations_daily",
-        }
-        assert by_code["sla_compliance_rate"] == {
-            "kpi_code": "sla_compliance_rate", "period_type": "monthly",
-            "source": "plan", "field": "sla_target",
-        }
-        assert by_code["response_time_hours"] == {
-            "kpi_code": "response_time_hours", "period_type": "daily",
-            "source": "plan", "field": "response_time_target",
-        }
-        assert by_code["enrollments_monthly"] == {
-            "kpi_code": "enrollments_monthly", "period_type": "monthly",
-            "source": "month", "field": "enrollment_target",
-        }
 
 
 @pytest.mark.unit
@@ -258,11 +199,11 @@ class TestCatalogApiResponse:
             assert entry["display_aliases"] == m.display_aliases
 
     def test_response_does_not_expose_internal_fields(self):
-        """plan_field and config_source are backend-internal."""
+        """plan_field and target_source are backend-internal."""
         resp = get_catalog_api_response()
         for entry in resp:
             assert "plan_field" not in entry
-            assert "config_source" not in entry
+            assert "target_source" not in entry
 
 
 @pytest.mark.unit

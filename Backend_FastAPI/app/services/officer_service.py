@@ -9,9 +9,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .. import models, schemas
 from ..core.events import SystemEvents
 from ..repositories import OfficerRepository
+from ..repositories.kpi_repository import KpiRepository
 from ..repositories.organization_repository import OrganizationRepository
+from ..utils.exceptions import ResourceNotFoundError
 from .notification_dispatcher import dispatch, log_dispatch_failure
+from . import kpi_allocation as ka
 from . import kpi_service
+from .kpi_resolver import OfficerYear, load_officer_years, school_target
 from .pipeline_service import LOSS_REASONS
 
 # Build lookup from canonical loss reason source
@@ -758,12 +762,14 @@ async def get_enhanced_dashboard_stats(
             "comparison": "Chưa có dữ liệu"
         }
 
-    # Catalog-driven: resolve ALL targets in one call (period_type derived from catalog)
+    # Catalog-driven: mọi mục tiêu của tháng cuối kỳ lọc, nạp một lần
     from app.services.kpi_catalog import METRIC_CATALOG
 
-    all_targets = await kpi_service.get_all_kpi_targets(
-        db, officer_id, user.unit_id, effective_date=filter_end,
+    officer_years = await load_officer_years(
+        db, {officer_id: user.unit_id}, filter_end.year
     )
+    officer_year = officer_years[officer_id]
+    all_targets = officer_year.targets(filter_end.month)
 
     def _target_or_none(code: str):
         """Return target only for comparable metrics; None for non-comparable."""
@@ -794,7 +800,6 @@ async def get_enhanced_dashboard_stats(
     }
 
     # === 6b. ENROLLMENTS MONTHLY ===
-    from app.repositories.kpi_repository import KpiRepository
     kpi_repo_for_enroll = KpiRepository(db)
     enrollments_monthly = await kpi_repo_for_enroll.count_enrollments_in_period(
         officer_id, filter_start, filter_end,
@@ -872,12 +877,9 @@ async def get_enhanced_dashboard_stats(
         "comparison": f"vs {filter_days} ngày trước" if ncr_has_baseline else "Chưa có dữ liệu kỳ trước"
     }
 
-    # === 10. ANNUAL PROGRESS (Phase 6: Rolling Targets) ===
-    # Get annual target progress for enrollments KPI
-    # Use fiscal year from date filter (filter_end.year)
-    annual_progress = await kpi_service.get_annual_target_progress(
-        db, officer_id, kpi_code="enrollments_annual",
-        fiscal_year=filter_end.year, effective_date=filter_end,
+    # === 10. ANNUAL PROGRESS ===
+    annual_progress = await kpi_service.officer_annual_progress(
+        db, officer_year, filter_end
     )
 
     # === 11. DAILY QUALITY KPIs (Phase D — spec §15) ===
@@ -910,18 +912,11 @@ async def get_enhanced_dashboard_stats(
     d3_end = d3_start + timedelta(days=1)
     rollback_d3 = await repo.get_rollback_rate_d3(officer_id, d3_start, d3_end)
 
-    # P1: consultations_daily needs is_unit_target flag (special case)
-    target_info = await kpi_service.get_kpi_target_source_info(
-        db, "consultations_daily", officer_id, user.unit_id,
-        effective_date=filter_end,
-    )
-
     # Build enhanced response
     return {
         "kpis": {
             "consultations_today": consultations_today,
-            "consultations_target": target_info["value"],
-            "is_unit_target": target_info["is_unit_target"],
+            "consultations_target": all_targets["consultations_daily"],
             "consultations_trend": consultations_trend,
             "active_leads": active_leads,
             "active_leads_in_period": active_leads_in_period,
@@ -964,7 +959,7 @@ async def get_enhanced_dashboard_stats(
         "funnel_net_conversion_trend": funnel_net_conversion_trend,
         "funnel_suggestions": funnel_suggestions,  # Phase 2: AI-powered suggestions
         "actionable_lists": base_stats["actionable_lists"],
-        "annual_progress": annual_progress,  # Phase 6: Rolling targets
+        "annual_progress": annual_progress,
     }
 
 
@@ -1057,16 +1052,13 @@ async def get_aggregated_dashboard_stats(
     # Aggregated SLA Compliance — intentionally uses global default (no officer/unit).
     # Aggregate SLA uses a single threshold so all officers are judged by the same standard.
     # Per-officer thresholds would make the aggregate rate an apples-to-oranges comparison.
-    sla_hours = await kpi_service.get_kpi_target(
-        db, "response_time_hours", effective_date=filter_end,
-    )
+    sla_hours = await school_target(db, "response_time_hours")
     agg_sla_stats = await repo.get_aggregated_sla_compliance_stats(officer_ids, filter_start, filter_end, sla_hours)
 
     # Aggregated Consultation Effectiveness
     agg_effectiveness_stats = await repo.get_aggregated_consultation_effectiveness_stats(officer_ids, filter_start, filter_end)
 
     # Aggregated Enrollments Monthly (batch query, same semantics as personal)
-    from app.repositories.kpi_repository import KpiRepository
     kpi_repo_agg = KpiRepository(db)
     agg_enrollments_monthly = await kpi_repo_agg.count_enrollments_in_period_batch(
         officer_ids, filter_start, filter_end,
@@ -1170,37 +1162,24 @@ async def get_aggregated_dashboard_stats(
     else:
         response_time_trend = {"value": 0, "direction": "neutral", "comparison": "Chưa có dữ liệu"}
 
-    # BUG 12+M2: Sum per-officer targets (respecting inheritance: officer → unit → global)
-    from ..repositories import KpiRepository
-    kpi_repo = KpiRepository(db)
-    fiscal_year = filter_end.year
+    # Mục tiêu tư vấn của đội = tổng mục tiêu từng người, mỗi người theo đơn vị của mình
+    officer_years = await load_officer_years(
+        db, await kpi_repo_agg.get_unit_ids(officer_ids), filter_end.year
+    )
+    consultations_target = sum(
+        officer_year.target("consultations_daily", filter_end.month)
+        for officer_year in officer_years.values()
+    )
 
-    total_consultations_target = 0
-    for oid in officer_ids:
-        # Always resolve each officer's OWN unit_id for correct KPI inheritance.
-        # Using target_unit_id (manager's/admin's filter unit) is wrong for child-unit officers.
-        oid_unit = await kpi_repo.get_user_unit_id(oid)
-
-        # consultations_daily: resolve via KpiConfig inheritance (period_type from catalog)
-        t = await kpi_service.get_kpi_target(
-            db, "consultations_daily", oid, oid_unit,
-            effective_date=filter_end,
-        )
-        total_consultations_target += t
-
-    consultations_target = total_consultations_target
-
-    # R1: Delegate annual progress to kpi_service (single calculation path)
-    officer_progresses = []
-    for oid in officer_ids:
-        p = await kpi_service.get_annual_target_progress(
-            db, oid, "enrollments_annual",
-            fiscal_year=fiscal_year, effective_date=filter_end,
-        )
-        if p:
-            officer_progresses.append(p)
-
-    annual_progress = kpi_service.aggregate_annual_progresses(officer_progresses)
+    annual_progress = await kpi_service.team_annual_progress(
+        db,
+        officer_ids=officer_ids,
+        # Phạm vi toàn trường không có đơn vị gốc: lấy mọi đơn vị có kế hoạch.
+        unit_ids=(
+            descendant_unit_ids if ctx.effective_unit_root_id is not None else None
+        ),
+        as_of=filter_end,
+    )
 
     # BUG 13: Get actual capacity from user records instead of hardcoded
     total_capacity = await repo.get_officers_total_capacity(officer_ids)
@@ -1660,104 +1639,58 @@ async def get_officer_kpi_plan(
     db: AsyncSession,
     officer_id: int,
     fiscal_year: int,
-) -> Dict[str, Any] | None:
+) -> Dict[str, Any]:
     """
-    Return monthly KPI plan breakdown for an officer.
+    Chỉ tiêu và thực đạt từng tháng của một cán bộ, cùng nguồn với các thẻ trên trang.
 
-    Resolution order:
-    1. Officer's own active plan for fiscal_year
-    2. Fallback: unit plan (officer_id IS NULL) for the officer's unit
-
-    Monthly actuals come from KpiPlanMonth.actual_enrollments (source of truth).
-    Returns None if no plan exists at either level (NOT raise 404).
+    Luôn đủ 12 tháng. Tháng chưa được giao thì chỉ tiêu nhập học để trống, KHÔNG lấy tạm
+    kế hoạch đơn vị; các mục tiêu khác vẫn có số.
     """
-    from app.repositories.kpi_planning_repository import KpiPlanningRepository
-    from app.utils.exceptions import ResourceNotFoundError
+    units = await KpiRepository(db).get_unit_ids([officer_id])
+    if officer_id not in units:
+        raise ResourceNotFoundError(detail="Officer not found")
+    officer_year = (await load_officer_years(db, units, fiscal_year))[officer_id]
 
-    # Get officer's unit_id
-    repo = OfficerRepository(db)
-    user = await repo.get_officer_with_capacity(officer_id)
-    if not user:
-        raise ResourceNotFoundError("Officer not found")
-
-    planning_repo = KpiPlanningRepository(db)
-
-    # 1. Try officer-specific plan
-    source = "officer"
-    plan = await planning_repo.get_active_plan_by_scope(
-        unit_id=user.unit_id,
-        fiscal_year=fiscal_year,
-        officer_id=officer_id,
-        with_months=True,
-    )
-
-    # 2. Fallback to unit plan
-    if plan is None:
-        source = "unit"
-        plan = await planning_repo.get_active_plan_by_scope(
-            unit_id=user.unit_id,
-            fiscal_year=fiscal_year,
-            officer_id=None,
-            with_months=True,
-        )
-
-    if plan is None:
-        return None  # No plan exists — caller (router) returns null/204
-
-    # Build monthly summaries from plan.months
-    months_by_num = {m.month: m for m in plan.months}
-    month_summaries = []
-    achieved_ytd = 0
-
-    for month_num in range(1, 13):
-        pm = months_by_num.get(month_num)
-        if pm is None:
-            month_summaries.append({
-                "month": month_num,
-                "enrollment_target": 0,
-                "enrollment_actual": None,
-                "working_days": 0,
-                "consultations_daily": None,
-                "consultations_actual_avg": None,
-                "consultations_monthly_total": None,
-                "conversion_rate": None,
-                "win_rate": None,
-            })
-            continue
-
-        actual_enroll = int(pm.actual_enrollments) if pm.actual_enrollments is not None else None
-        if actual_enroll is not None:
-            achieved_ytd += actual_enroll
-
-        consult_daily = int(pm.consultations_daily) if pm.consultations_daily is not None else None
-        consult_actual_avg = float(pm.actual_consultations_avg) if pm.actual_consultations_avg is not None else None
-        working_days = int(pm.working_days) if pm.working_days is not None else 0
-        consult_monthly = (consult_daily * working_days) if consult_daily is not None else None
-
-        month_summaries.append({
-            "month": month_num,
-            "enrollment_target": int(pm.enrollment_target),
-            "enrollment_actual": actual_enroll,
-            "working_days": working_days,
-            "consultations_daily": consult_daily,
-            "consultations_actual_avg": consult_actual_avg,
-            "consultations_monthly_total": consult_monthly,  # plan-derived: daily * working_days
-            "conversion_rate": float(pm.conversion_rate) if pm.conversion_rate is not None else None,
-            "conversion_rate_actual": float(pm.actual_conversion_rate) if pm.actual_conversion_rate is not None else None,
-            "win_rate": float(pm.win_rate) if pm.win_rate is not None else None,
-            "win_rate_actual": float(pm.actual_win_rate) if pm.actual_win_rate is not None else None,
-        })
-
-    annual_target = int(plan.annual_enrollment_target)
-    progress_pct = (achieved_ytd / annual_target * 100) if annual_target > 0 else 0.0
-
+    months = [
+        _plan_month_summary(officer_year, month) for month in range(1, ka.LAST_MONTH + 1)
+    ]
+    annual_target = officer_year.annual_enrollment
+    achieved_ytd = sum(m["enrollment_actual"] or 0 for m in months)
     return {
         "fiscal_year": fiscal_year,
         "annual_target": annual_target,
         "achieved_ytd": achieved_ytd,
-        "progress_pct": round(progress_pct, 1),
-        "months": month_summaries,
-        "source": source,
+        "progress_pct": ka.progress_pct(achieved_ytd, annual_target or 0),
+        "months": months,
+    }
+
+
+def _plan_month_summary(officer_year: OfficerYear, month: int) -> Dict[str, Any]:
+    targets = officer_year.targets(month)
+    unit_month = officer_year.unit_month(month)
+    own_month = officer_year.month_row(month)
+    calendar_month = own_month or unit_month
+    working_days = calendar_month.working_days if calendar_month is not None else None
+    daily = targets["consultations_daily"]
+
+    def actual(name: str):
+        value = getattr(own_month, name, None)
+        return float(value) if value is not None else None
+
+    return {
+        "month": month,
+        "enrollment_target": targets["enrollments_monthly"],
+        "enrollment_actual": getattr(own_month, "actual_enrollments", None),
+        "working_days": working_days,
+        "consultations_daily": daily,
+        "consultations_actual_avg": actual("actual_consultations_avg"),
+        "consultations_monthly_total": (
+            round(daily * working_days) if working_days is not None else None
+        ),
+        "conversion_rate": targets["conversion_rate"],
+        "conversion_rate_actual": actual("actual_conversion_rate"),
+        "win_rate": targets["win_rate"],
+        "win_rate_actual": actual("actual_win_rate"),
     }
 
 

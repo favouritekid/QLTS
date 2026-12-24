@@ -794,24 +794,24 @@ class TestMyKpiPlanRouteWiring:
 
     Proves that resolve_kpi_plan_officer_id is wired correctly through
     FastAPI middleware, returning the right HTTP status codes:
-    - 200 + null: valid officer, no plan
-    - 200 + body: valid officer, plan exists
+    - 200: valid officer; chưa giao chỉ tiêu thì chỉ tiêu trống, vẫn đủ 12 tháng
     - 400: manager/admin without officer_id
     - 404: IDOR failure (out-of-scope, non-officer, nonexistent)
     """
 
     @pytest.mark.asyncio
-    async def test_officer_self_200_null_no_plan(
+    async def test_officer_self_200_no_plan(
         self, client: AsyncClient, officer_user_in_db, officer_token_headers
     ):
-        """Officer viewing own plan (no plan exists) → 200 + null body."""
+        """Năm chưa có kế hoạch nào ⇒ 200, chỉ tiêu trống."""
         resp = await client.get(
             KPI_PLAN_URL,
             params={"fiscal_year": 2099},  # Far future → no plan
             headers=officer_token_headers,
         )
         assert resp.status_code == 200
-        assert resp.json() is None
+        body = resp.json()
+        assert (body["annual_target"], len(body["months"])) == (None, 12)
 
     @pytest.mark.asyncio
     async def test_officer_other_404(
@@ -845,14 +845,13 @@ class TestMyKpiPlanRouteWiring:
     async def test_manager_valid_officer_200(
         self, client: AsyncClient, manager_user_in_db, manager_token_headers, officer_user_in_db
     ):
-        """Manager + valid officer_id in scope → 200 (null or plan data)."""
+        """Manager + valid officer_id in scope → 200."""
         resp = await client.get(
             KPI_PLAN_URL,
             params={"officer_id": officer_user_in_db["id"]},
             headers=manager_token_headers,
         )
         assert resp.status_code == 200
-        # Body is null (no plan) or plan dict — either is valid 200
 
     @pytest.mark.asyncio
     async def test_manager_out_of_scope_404(

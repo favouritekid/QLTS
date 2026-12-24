@@ -325,6 +325,38 @@ def allocated_total(officer_plans: Iterable[PlanLike]) -> int:
     return sum(p.annual_enrollment_target for p in officer_plans)
 
 
+def combined_unit_target(
+    unit_plans: Iterable[Any], parents: Mapping[int, Optional[int]]
+) -> int:
+    """
+    Chỉ tiêu chung của nhiều đơn vị.
+
+    Chỉ tiêu đơn vị con nằm trong chỉ tiêu đơn vị cha, nên cha và con cùng có kế hoạch
+    thì chỉ cộng cha. ``parents`` là ``{đơn vị: đơn vị cha}``.
+    """
+    targets = {plan.unit_id: plan.annual_enrollment_target for plan in unit_plans}
+
+    def is_counted_in_ancestor(unit_id: int) -> bool:
+        seen = {unit_id}
+        parent = parents.get(unit_id)
+        while parent is not None and parent not in seen:
+            if parent in targets:
+                return True
+            seen.add(parent)
+            parent = parents.get(parent)
+        return False
+
+    return sum(
+        target
+        for unit_id, target in targets.items()
+        if not is_counted_in_ancestor(unit_id)
+    )
+
+
+def progress_pct(achieved: int, target: int) -> float:
+    return round(achieved / target * 100, 1) if target > 0 else 0.0
+
+
 # =============================================================================
 # NGƯỜI NHẬN CHỈ TIÊU
 # =============================================================================

@@ -533,6 +533,41 @@ class TestEvenShares:
             assert w.books[1].pool_to_share(w.month + 1) == returned
 
 
+class TestCombinedUnitTarget:
+    #: 1 là gốc, 2 và 3 là con của 1, 4 là con của 2, 9 đứng riêng.
+    TREE = {1: None, 2: 1, 3: 1, 4: 2, 9: None}
+
+    @pytest.mark.parametrize(
+        "targets, total",
+        [
+            ({}, 0),
+            ({1: 1200, 9: 50}, 1250),
+            ({2: 300, 3: 200}, 500),
+            ({1: 1200, 2: 300, 3: 200}, 1200),
+            # Đơn vị ở giữa không có kế hoạch: cháu vẫn nằm trong ông.
+            ({1: 1200, 4: 90}, 1200),
+            ({2: 300, 4: 90, 3: 200}, 500),
+        ],
+    )
+    def test_cha_va_con_cung_co_ke_hoach_thi_chi_cong_cha(self, targets, total):
+        plans = [
+            SimpleNamespace(unit_id=u, annual_enrollment_target=t)
+            for u, t in targets.items()
+        ]
+        assert ka.combined_unit_target(plans, self.TREE) == total
+
+    def test_cay_don_vi_bi_vong_thi_khong_treo(self):
+        plans = [SimpleNamespace(unit_id=1, annual_enrollment_target=10)]
+        assert ka.combined_unit_target(plans, {1: 2, 2: 3, 3: 2}) == 10
+
+
+@pytest.mark.parametrize(
+    "achieved, target, pct", [(0, 0, 0), (5, 0, 0), (1, 3, 33.3), (12, 10, 120)]
+)
+def test_phan_tram_hoan_thanh(achieved, target, pct):
+    assert ka.progress_pct(achieved, target) == pct
+
+
 def test_giu_nhieu_hon_phan_don_vi_dat_cho_thang_con_lai_thi_chi_nhac():
     """Cả năm còn 120 em, các tháng còn lại chỉ đặt chừng 80: giao 110 vẫn nhận."""
     w = world(month=7)

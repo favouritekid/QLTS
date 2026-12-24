@@ -5,8 +5,9 @@ Dựng cảnh cho các ca chỉ tiêu nhập học. Không phải tệp ca.
 Đồng hồ giờ Việt Nam đứng yên ở ``NAM`` để ca không đổi kết quả theo ngày chạy. Tên
 người và số liệu đều bịa.
 """
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
 
@@ -18,6 +19,7 @@ from tests.conftest import AsyncSessionLocal
 
 NAM = 2031
 LY_DO = "Ca thử"
+VN_TZ = ZoneInfo("Asia/Ho_Chi_Minh")
 
 
 def dung_dong_ho(monkeypatch, thang: int, ngay: int = 15, nam: int = NAM) -> None:
@@ -59,6 +61,35 @@ async def sua_can_bo(officer_id: int, **o: Any) -> None:
         for ten, gia_tri in o.items():
             setattr(u, ten, gia_tri)
         await s.commit()
+
+
+async def nhap_hoc(unit_id: int, officer_id: int, *luc: datetime) -> List[int]:
+    """Mỗi mốc giờ là một em của cán bộ ấy vừa nhập học lúc đó."""
+    async with AsyncSessionLocal() as s:
+        dong = await s.get(models.ConsultationStatus, "sts11")
+        dong.outcome_type, dong.is_final, dong.counts_for_funnel = (
+            "positive",
+            True,
+            True,
+        )
+        da_co = await s.scalar(select(func.count(models.Lead.id)))
+        em = [
+            models.Lead(
+                full_name=f"Thí sinh thử {da_co + i}",
+                phone=f"0900{da_co + i:06d}",
+                source="test",
+                unit_id=unit_id,
+                assigned_officer_id=officer_id,
+                pipeline_stage_id="stg06",
+                consultation_status_id="sts11",
+                created_at=gio,
+                updated_at=gio,
+            )
+            for i, gio in enumerate(luc)
+        ]
+        s.add_all(em)
+        await s.commit()
+        return [e.id for e in em]
 
 
 async def dung_lich_nghi(*nam: int) -> None:

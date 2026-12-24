@@ -30,10 +30,7 @@ from .tasks.notification_tasks import (
     check_consultation_reminders_task,
     cleanup_old_notifications_task,
 )
-from .tasks.cache_tasks import (
-    recalculate_lead_caches_task,
-    sync_kpi_ytd_task,
-)
+from .tasks.cache_tasks import recalculate_lead_caches_task
 
 # Keep utility functions for backward compat (used by some tasks)
 from .tasks.utils import (
@@ -70,7 +67,6 @@ __all__ = [
     "cleanup_old_notifications_task",
     # Cache tasks
     "recalculate_lead_caches_task",
-    "sync_kpi_ytd_task",
     # Utilities
     "_create_task_async_engine",
     "_create_task_session_maker",

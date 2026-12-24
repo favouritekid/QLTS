@@ -13,7 +13,7 @@ import structlog
 from sqlalchemy import select, extract, and_, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.config import HolidayCalendar, KpiPlanMonth
+from app.models.config import HolidayCalendar
 
 log = structlog.get_logger(__name__)
 
@@ -110,44 +110,6 @@ async def count_working_days(
     )
 
     return working_days
-
-
-async def get_working_days_override(
-    db: AsyncSession, plan_month_id: int
-) -> Optional[int]:
-    """
-    Check if admin has overridden working_days for a plan month.
-
-    Override is detected by checking if "working_days" is in the
-    overridden_fields JSONB. If so, return the overridden value.
-    If not overridden, return None (caller should use count_working_days).
-
-    Args:
-        db: Database session (read-only, no commit)
-        plan_month_id: ID of the KpiPlanMonth record
-
-    Returns:
-        Override value (int) if working_days was manually overridden.
-        None if not overridden or record not found.
-    """
-    stmt = select(
-        KpiPlanMonth.working_days,
-        KpiPlanMonth.overridden_fields,
-    ).where(KpiPlanMonth.id == plan_month_id)
-
-    result = await db.execute(stmt)
-    row = result.one_or_none()
-
-    if row is None:
-        return None
-
-    working_days, overridden_fields = row
-    overridden = overridden_fields or {}
-
-    if "working_days" in overridden:
-        return working_days
-
-    return None
 
 
 # =============================================================================

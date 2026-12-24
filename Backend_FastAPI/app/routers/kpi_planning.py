@@ -114,6 +114,9 @@ async def list_plans(
     fiscal_year: Optional[int] = Query(None, ge=2020, le=2100),
     unit_id: Optional[int] = Query(None),
     officer_id: Optional[int] = Query(None),
+    unit_plans_only: bool = Query(
+        False, description="Chỉ kế hoạch đơn vị, bỏ kế hoạch của từng cán bộ"
+    ),
     is_active: Optional[bool] = Query(True),
     skip: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=100),
@@ -138,6 +141,7 @@ async def list_plans(
         fiscal_year=fiscal_year,
         unit_id=unit_id,
         officer_id=officer_id,
+        unit_plans_only=unit_plans_only,
         is_active=is_active,
         scope_unit_id=scope_unit_id,
         skip=skip,
@@ -468,13 +472,13 @@ async def reset_month(
 )
 async def batch_override_months(
     data: BatchOverrideRequest,
+    months: Annotated[
+        List[KpiPlanMonth], Depends(deps.get_kpi_plan_months_for_user)
+    ],
     db: Annotated[AsyncSession, Depends(get_db)],
-    current_user: Annotated[User, AdminDep],
+    current_user: Annotated[User, AdminOrManagerDep],
 ):
-    """Đặt cùng một mức cho nhiều tháng; cả loạt được hoặc cả loạt không. Chỉ quản trị."""
-    months = await KpiPlanningRepository(db).list_months_with_plan(data.month_ids)
-    if len(months) != len(set(data.month_ids)):
-        raise ResourceNotFoundError(detail="Có tháng không còn trong kế hoạch nào.")
+    """Đặt cùng một mức cho nhiều tháng; cả loạt được hoặc cả loạt không."""
     months, callback = await kpi_planning_service.override_months(
         db,
         months,

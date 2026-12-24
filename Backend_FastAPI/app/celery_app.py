@@ -157,7 +157,6 @@ celery_app.conf.update(
 #
 #     # Cache tasks -> default queue
 #     "recalculate_lead_caches_task": {"queue": "default"},
-#     "sync_kpi_ytd_task": {"queue": "default"},
 # }
 
 # =============================================================================
@@ -187,11 +186,6 @@ celery_app.conf.beat_schedule = {
     "recalculate-lead-caches-nightly": {
         "task": "recalculate_lead_caches_task",
         "schedule": crontab(hour=0, minute=5),  # Runs at 00:05 daily
-        "options": {"queue": "default"},
-    },
-    "sync-kpi-ytd-daily": {
-        "task": "sync_kpi_ytd_task",
-        "schedule": crontab(hour=1, minute=0),  # Runs at 01:00 daily
         "options": {"queue": "default"},
     },
     "sync-kpi-plan-monthly": {

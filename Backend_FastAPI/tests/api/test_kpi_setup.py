@@ -1,299 +1,378 @@
 # tests/api/test_kpi_setup.py
 """
-KPI Setup Coverage endpoint — auth, IDOR, and response shape tests.
+Bảng chỉ tiêu (``GET /api/admin/kpi-setup/coverage``): ai được xem, và những con số
+người quản trị dựa vào để giao. Bảng nói còn bao nhiêu thì máy chủ phải nhận bấy nhiêu.
 """
 import pytest
-from httpx import AsyncClient
+from sqlalchemy import event, select
 
 from app import models
-from tests.conftest import AsyncSessionLocal
+from tests._kpi_cases import (
+    NAM,
+    chi_dung_token,
+    dung_dong_ho,
+    dung_lich_nghi,
+    giao,
+    id_cua,
+    lap,
+    sua_can_bo,
+    them_can_bo,
+    tra_ve,
+)
+from tests.conftest import (
+    AsyncSessionLocal,
+    _create_user_and_role,
+    _get_token_headers,
+    engine,
+)
 
-KPI_SETUP_COVERAGE = "/api/admin/kpi-setup/coverage"
+BANG = "/api/admin/kpi-setup/coverage"
+KE_HOACH = "/api/admin/kpi-planning/plans"
+DON_VI_KHAC = 300
+NHIEU_CUOI_NAM = [0.02] * 6 + [0.05, 0.05, 0.08, 0.1, 0.2, 0.4]
 
 
 @pytest.fixture
-async def seed_distribution_rule(seed_lead_dependencies: dict):
-    """Seed a ProgramOffering + OfferingDistributionConfig so the unit
-    appears in coverage report (which filters by distribution rules)."""
+async def don_vi(seed_lead_dependencies, monkeypatch) -> int:
+    """Một đơn vị nằm trong phân phối ngành, lịch nghỉ đã đủ, hôm nay là 15/7."""
+    dung_dong_ho(monkeypatch, 7)
+    await dung_lich_nghi(NAM)
     unit_id = seed_lead_dependencies["unit_id"]
-    program_id = seed_lead_dependencies["major_program_id"]
-    async with AsyncSessionLocal() as session:
-        async with session.begin():
-            offering = models.ProgramOffering(
-                offering_type="Test Offering",
-                program_id=program_id,
-                is_active=True,
-            )
-            session.add(offering)
-            await session.flush()
-            dist_rule = models.OfferingDistributionConfig(
-                offering_id=offering.id,
+    async with AsyncSessionLocal() as s:
+        nganh = models.ProgramOffering(
+            offering_type="Ngành thử",
+            program_id=seed_lead_dependencies["major_program_id"],
+            is_active=True,
+        )
+        s.add(nganh)
+        await s.flush()
+        s.add(
+            models.OfferingDistributionConfig(
+                offering_id=nganh.id,
                 unit_id=unit_id,
                 weight=1,
                 priority=1,
                 is_active=True,
             )
-            session.add(dist_rule)
-    return {"unit_id": unit_id, "offering_id": offering.id}
+        )
+        await s.commit()
+    return unit_id
 
 
-# =====================================================================
-# AUTH TESTS
-# =====================================================================
-
-@pytest.mark.asyncio
-async def test_coverage_unauthenticated(client: AsyncClient):
-    """Unauthenticated request → 401."""
-    response = await client.get(KPI_SETUP_COVERAGE, params={"fiscal_year": 2026})
-    assert response.status_code == 401
+async def _them_don_vi(ma: int = DON_VI_KHAC, cha=None, ten="Phòng khác") -> int:
+    async with AsyncSessionLocal() as s:
+        s.add(models.OrganizationUnit(id=ma, name=ten, type="Faculty", parent_id=cha))
+        await s.commit()
+    return ma
 
 
-@pytest.mark.asyncio
-async def test_coverage_regular_user_forbidden(
-    client: AsyncClient,
-    regular_user_token_headers: dict,
-):
-    """Regular user (role=user) → 403 from require_admin_or_manager."""
-    response = await client.get(
-        KPI_SETUP_COVERAGE,
-        params={"fiscal_year": 2026},
-        headers=regular_user_token_headers,
-    )
-    assert response.status_code == 403
+async def _bang(client, headers, nam: int = NAM) -> dict:
+    r = await client.get(BANG, params={"fiscal_year": nam}, headers=headers)
+    assert r.status_code == 200, r.text
+    return r.json()
 
 
-@pytest.mark.asyncio
-async def test_coverage_officer_forbidden(
-    client: AsyncClient,
-    officer_token_headers: dict,
-):
-    """Officer role → 403 from require_admin_or_manager."""
-    response = await client.get(
-        KPI_SETUP_COVERAGE,
-        params={"fiscal_year": 2026},
-        headers=officer_token_headers,
-    )
-    assert response.status_code == 403
+def _cua(bang: dict, unit_id: int) -> dict:
+    return next(u for u in bang["units"] if u["unit_id"] == unit_id)
 
 
-# =====================================================================
-# ADMIN — FULL ACCESS
-# =====================================================================
-
-@pytest.mark.asyncio
-async def test_coverage_admin_success(
-    client: AsyncClient,
-    admin_token_headers: dict,
-):
-    """Admin gets full coverage report with correct shape."""
-    response = await client.get(
-        KPI_SETUP_COVERAGE,
-        params={"fiscal_year": 2026},
-        headers=admin_token_headers,
-    )
-    assert response.status_code == 200
-
-    data = response.json()
-    assert data["fiscal_year"] == 2026
-
-    # Top-level shape
-    assert "holiday_status" in data
-    assert "units" in data
-    assert "warnings" in data
-    assert "summary" in data
-
-    # Holiday status shape
-    hs = data["holiday_status"]
-    assert "total_holidays" in hs
-    assert "is_complete" in hs
-    assert "reason_code" in hs
-
-    # Summary shape
-    s = data["summary"]
-    for key in [
-        "total_units", "units_with_plan", "total_officers",
-        "officers_with_target", "total_annual_target",
-        "total_achieved_ytd", "progress_pct",
-    ]:
-        assert key in s, f"Missing summary key: {key}"
+def _nguoi(don_vi: dict, officer_id: int) -> dict:
+    return next(o for o in don_vi["officers"] if o["officer_id"] == officer_id)
 
 
-@pytest.mark.asyncio
-async def test_coverage_admin_sees_all_units(
-    client: AsyncClient,
-    admin_token_headers: dict,
-    seed_lead_dependencies: dict,
-    seed_distribution_rule: dict,
-):
-    """Admin (no unit_id) → response includes the seeded unit (with distribution rule)."""
-    response = await client.get(
-        KPI_SETUP_COVERAGE,
-        params={"fiscal_year": 2026},
-        headers=admin_token_headers,
-    )
-    assert response.status_code == 200
-    data = response.json()
-
-    unit_ids = [u["unit_id"] for u in data["units"]]
-    seeded_unit_id = seed_lead_dependencies["unit_id"]
-    assert seeded_unit_id in unit_ids, (
-        f"Admin should see seeded unit {seeded_unit_id}, got units: {unit_ids}"
+def _so(don_vi: dict) -> tuple:
+    return tuple(
+        don_vi[o] for o in ("annual_target", "allocated_target", "remaining_target")
     )
 
 
-# =====================================================================
-# MANAGER — SCOPED ACCESS
-# =====================================================================
+def _nhac(bang: dict) -> list:
+    return [w["reason_code"] for w in bang["warnings"]]
 
-@pytest.mark.asyncio
-async def test_coverage_manager_sees_own_unit_only(
-    client: AsyncClient,
-    manager_token_headers: dict,
-    manager_user_in_db: dict,
-    seed_lead_dependencies: dict,
-    seed_distribution_rule: dict,
+
+# ---------------------------------------------------------------- ai được xem
+
+
+async def test_chua_dang_nhap_thi_401(client):
+    r = await client.get(BANG, params={"fiscal_year": NAM})
+    assert r.status_code == 401
+
+
+async def test_can_bo_va_nguoi_dung_thuong_thi_403(
+    client, regular_user_token_headers, officer_token_headers
 ):
-    """Manager with unit_id → only sees own unit's data (with distribution rule)."""
-    response = await client.get(
-        KPI_SETUP_COVERAGE,
-        params={"fiscal_year": 2026},
-        headers=manager_token_headers,
-    )
-    assert response.status_code == 200
-    data = response.json()
-
-    manager_unit_id = seed_lead_dependencies["unit_id"]
-    unit_ids = [u["unit_id"] for u in data["units"]]
-
-    # Manager should only see their own unit
-    assert all(
-        uid == manager_unit_id for uid in unit_ids
-    ), f"Manager should only see unit {manager_unit_id}, got: {unit_ids}"
+    chi_dung_token(client)
+    for headers in (regular_user_token_headers, officer_token_headers):
+        r = await client.get(BANG, params={"fiscal_year": NAM}, headers=headers)
+        assert r.status_code == 403
 
 
-@pytest.mark.asyncio
-async def test_coverage_manager_no_unit_gets_403(
-    client: AsyncClient,
-    setup_test_database,
-):
-    """Manager without unit_id → 403 Forbidden (not silent data leak)."""
-    from tests.conftest import _create_user_and_role, _get_token_headers
-    from tests.fixtures.constants import TestUsers
-
-    # Create a manager with NO unit_id
-    manager_no_unit_data = {
-        "username": "manager_no_unit",
-        "email": "manager_nounit@example.com",
-        "password": "ManagerNoUnit!123",
+async def test_quan_ly_chua_gan_don_vi_thi_403(client, setup_test_database):
+    nguoi = {
+        "username": "ql_khong_don_vi",
+        "email": "ql_khong_don_vi@example.com",
+        "password": "KhongDonVi!123",
         "role": "manager",
         "status": "active",
     }
-    await _create_user_and_role(manager_no_unit_data, "role:manager", unit_id=None)
-
-    headers = await _get_token_headers(client, manager_no_unit_data)
-
-    response = await client.get(
-        KPI_SETUP_COVERAGE,
-        params={"fiscal_year": 2026},
-        headers=headers,
-    )
-    assert response.status_code == 403, (
-        f"Manager without unit_id should get 403, got {response.status_code}: {response.text}"
-    )
+    await _create_user_and_role(nguoi, "role:manager", unit_id=None)
+    headers = await _get_token_headers(client, nguoi)
+    r = await client.get(BANG, params={"fiscal_year": NAM}, headers=headers)
+    assert r.status_code == 403, r.text
 
 
-# =====================================================================
-# VALIDATION
-# =====================================================================
+@pytest.mark.parametrize("nam", [None, 1900])
+async def test_nam_thieu_hoac_sai_thi_422(client, admin_token_headers, nam):
+    loc = {} if nam is None else {"fiscal_year": nam}
+    r = await client.get(BANG, params=loc, headers=admin_token_headers)
+    assert r.status_code == 422
 
-@pytest.mark.asyncio
-async def test_coverage_invalid_fiscal_year(
-    client: AsyncClient,
-    admin_token_headers: dict,
+
+async def test_quan_ly_chi_thay_don_vi_minh(
+    client, don_vi, manager_token_headers, admin_token_headers
 ):
-    """fiscal_year out of range → 422."""
-    response = await client.get(
-        KPI_SETUP_COVERAGE,
-        params={"fiscal_year": 1900},
-        headers=admin_token_headers,
+    chi_dung_token(client)
+    khac = await _them_don_vi()
+    (a,), (b,) = await them_can_bo(1, don_vi), await them_can_bo(1, khac)
+    await giao(await lap(don_vi, 100), {a: 40})
+    await giao(await lap(khac, 500), {b: 300})
+
+    cua_ql = await _bang(client, manager_token_headers)
+    assert [u["unit_id"] for u in cua_ql["units"]] == [don_vi]
+    assert cua_ql["can_allocate"] is False, "quản lý chỉ xem, màn hình không hiện nút"
+    tong = cua_ql["summary"]
+    assert (tong["total_annual_target"], tong["total_allocated"]) == (100, 40)
+
+    tat_ca = await _bang(client, admin_token_headers)
+    assert [u["unit_id"] for u in tat_ca["units"]] == [don_vi, khac]
+    tong = tat_ca["summary"]
+    assert (tong["total_annual_target"], tong["total_allocated"]) == (600, 340)
+
+
+# ---------------------------------------------------------------- giao rồi xem lại
+
+
+async def test_chua_lap_gi_thi_nhac_tung_buoc(client, don_vi, admin_token_headers):
+    (a,) = await them_can_bo(1, don_vi)
+    bang = await _bang(client, admin_token_headers)
+    dv = _cua(bang, don_vi)
+    assert (_so(dv), dv["plan_id"], dv["held_beyond_unit"]) == (
+        (None, 0, None),
+        None,
+        0,
     )
-    assert response.status_code == 422
+    nguoi = _nguoi(dv, a)
+    assert (nguoi["plan_id"], nguoi["annual_target"], nguoi["held_target"]) == (
+        None,
+        None,
+        0,
+    )
+    assert _nhac(bang) == ["missing_unit_plan"]
+
+    ke_hoach = await lap(don_vi, 100)
+    bang = await _bang(client, admin_token_headers)
+    assert _cua(bang, don_vi)["plan_id"] == ke_hoach
+    assert _nhac(bang) == ["officer_no_target", "unit_target_unbalanced"]
+    assert {w["entity_id"] for w in bang["warnings"]} == {don_vi}
 
 
-@pytest.mark.asyncio
-async def test_coverage_missing_fiscal_year(
-    client: AsyncClient,
-    admin_token_headers: dict,
+async def test_chia_deu_theo_goi_y_thi_het_va_khong_con_nhac(
+    client, don_vi, admin_token_headers, monkeypatch
 ):
-    """Missing fiscal_year → 422."""
-    response = await client.get(
-        KPI_SETUP_COVERAGE,
+    """100 em cho 3 người phải ra đúng 100, không phải 99 kèm cảnh báo lệch."""
+    dung_dong_ho(monkeypatch, 1)
+    nguoi = await them_can_bo(3, don_vi)
+    ke_hoach = await lap(don_vi, 100)
+    duong = f"{KE_HOACH}/{ke_hoach}/allocations"
+    goi_y = await client.get(f"{duong}/suggestion", headers=admin_token_headers)
+    assert goi_y.status_code == 200, goi_y.text
+    dong = goi_y.json()["items"]
+    assert {d["officer_id"] for d in dong} == set(nguoi)
+
+    r = await client.post(
+        duong,
         headers=admin_token_headers,
+        json={
+            "reason": "Chia đều đầu năm",
+            "items": [
+                {o: d[o] for o in ("officer_id", "annual_target", "current_target")}
+                for d in dong
+            ],
+        },
     )
-    assert response.status_code == 422
+    assert r.status_code == 200, r.text
+    bang = await _bang(client, admin_token_headers)
+    dv = _cua(bang, don_vi)
+    assert sorted(o["annual_target"] for o in dv["officers"]) == [33, 33, 34]
+    assert (_so(dv), dv["held_beyond_unit"]) == ((100, 100, 0), 0)
+    assert bang["warnings"] == []
+    tong = bang["summary"]
+    assert (tong["total_officers"], tong["officers_with_target"]) == (3, 3)
 
 
-# =====================================================================
-# RESPONSE STRUCTURE — UNIT & OFFICER COVERAGE
-# =====================================================================
+async def test_sua_va_tra_ve_thi_bang_doi_theo(client, don_vi, admin_token_headers):
+    (a,) = await them_can_bo(1, don_vi)
+    ke_hoach = await lap(don_vi, 100)
 
-@pytest.mark.asyncio
-async def test_coverage_unit_shape(
-    client: AsyncClient,
-    admin_token_headers: dict,
-    seed_lead_dependencies: dict,
-    seed_distribution_rule: dict,
+    async def xem():
+        dv = _cua(await _bang(client, admin_token_headers), don_vi)
+        nguoi = _nguoi(dv, a)
+        return _so(dv), nguoi["annual_target"], nguoi["held_target"]
+
+    await giao(ke_hoach, {a: 20})
+    assert await xem() == ((100, 20, 80), 20, 20)
+    await giao(ke_hoach, {a: 30})
+    assert await xem() == ((100, 30, 70), 30, 30)
+    await tra_ve(await id_cua(don_vi, a), 7)
+    assert await xem() == ((100, 0, 100), None, 0)
+
+
+async def test_nguoi_da_nghi_da_chuyen_van_co_dong_va_van_giu_cho(
+    client, don_vi, admin_token_headers
 ):
-    """Each unit in response has correct shape (requires distribution rule)."""
-    response = await client.get(
-        KPI_SETUP_COVERAGE,
-        params={"fiscal_year": 2026},
-        headers=admin_token_headers,
-    )
-    assert response.status_code == 200
-    data = response.json()
+    khac = await _them_don_vi()
+    a, nghi, doi_vai, chuyen = await them_can_bo(4, don_vi)
+    ke_hoach = await lap(don_vi, 200)
+    await giao(ke_hoach, {a: 50, nghi: 40, doi_vai: 30, chuyen: 20})
+    await sua_can_bo(nghi, status="inactive")
+    await sua_can_bo(doi_vai, role="manager")
+    await sua_can_bo(chuyen, unit_id=khac)
 
-    if data["units"]:
-        unit = data["units"][0]
-        for key in [
-            "unit_id", "unit_name", "plan_id", "plan_status",
-            "annual_target", "officers", "total_officer_target", "target_gap",
-        ]:
-            assert key in unit, f"Missing unit key: {key}"
-
-
-@pytest.mark.asyncio
-async def test_coverage_warning_shape(
-    client: AsyncClient,
-    admin_token_headers: dict,
-):
-    """Each warning has stable reason_code + action_hint."""
-    response = await client.get(
-        KPI_SETUP_COVERAGE,
-        params={"fiscal_year": 2026},
-        headers=admin_token_headers,
-    )
-    assert response.status_code == 200
-    data = response.json()
-
-    valid_reason_codes = {
-        "missing_holiday", "missing_unit_plan", "officer_no_target",
-        "officer_target_mismatch", "stale_sync",
+    bang = await _bang(client, admin_token_headers)
+    dv = _cua(bang, don_vi)
+    assert _so(dv) == (200, 140, 60)
+    assert {
+        o["officer_id"]: (o["standing"], o["held_target"]) for o in dv["officers"]
+    } == {
+        a: ("active", 50),
+        nghi: ("locked", 40),
+        doi_vai: ("role_changed", 30),
+        chuyen: ("moved", 20),
     }
-    valid_action_hints = {
-        "seed_holidays", "create_plan", "assign_target",
-        "review_targets", "sync_ytd",
-    }
+    assert dv["officers"][0]["officer_id"] == a
 
-    for w in data["warnings"]:
-        assert "reason_code" in w
-        assert "action_hint" in w
-        assert "section" in w
-        assert "detail" in w
-        assert w["reason_code"] in valid_reason_codes, (
-            f"Unknown reason_code: {w['reason_code']}"
+    # Ở đơn vị mới thì chưa giữ gì: không mang chỉ tiêu cũ sang.
+    moi = _nguoi(_cua(bang, khac), chuyen)
+    assert (moi["standing"], moi["annual_target"]) == ("active", None)
+    # Người không còn làm ở đây thì không đếm là cán bộ đã có chỉ tiêu.
+    tong = bang["summary"]
+    assert (tong["total_officers"], tong["officers_with_target"]) == (1, 1)
+
+    # Bảng nói còn 60 thì máy chủ nhận đúng 60, thêm một em là từ chối.
+    (moi_vao,) = await them_can_bo(1, don_vi)
+    for so, ma in ((61, 400), (60, 200)):
+        r = await client.post(
+            f"{KE_HOACH}/{ke_hoach}/allocations",
+            headers=admin_token_headers,
+            json={
+                "reason": "Giao nốt",
+                "items": [
+                    {"officer_id": moi_vao, "annual_target": so, "current_target": 0}
+                ],
+            },
         )
-        assert w["action_hint"] in valid_action_hints, (
-            f"Unknown action_hint: {w['action_hint']}"
+        assert r.status_code == ma, r.text
+
+
+async def test_doi_trong_so_giua_nam_thi_chi_nhac(client, don_vi, admin_token_headers):
+    """Đơn vị dồn chỉ tiêu về cuối năm trong khi cán bộ đã nhận theo cách chia cũ."""
+    (a,) = await them_can_bo(1, don_vi)
+    ke_hoach = await lap(don_vi, 100, seasonal_weights=NHIEU_CUOI_NAM)
+    async with AsyncSessionLocal() as s:
+        thang = (
+            (
+                await s.execute(
+                    select(models.KpiPlanMonth)
+                    .where(models.KpiPlanMonth.plan_id == ke_hoach)
+                    .order_by(models.KpiPlanMonth.month)
+                )
+            )
+            .scalars()
+            .all()
         )
-        assert 0 <= w["section"] <= 3
+        con_lai = sum(m.enrollment_target for m in thang if m.month >= 7)
+    await giao(ke_hoach, {a: 95})
+    dv = _cua(await _bang(client, admin_token_headers), don_vi)
+    assert (dv["allocated_target"], dv["remaining_target"]) == (95, 5)
+    assert dv["held_beyond_unit"] == 95 - con_lai > 0
+
+
+# ---------------------------------------------------------------- đơn vị khác, cha con
+
+
+async def test_don_vi_ngoai_phan_phoi_nam_rieng_va_khong_bi_nhac(
+    client, don_vi, admin_token_headers
+):
+    khac = await _them_don_vi(ten="A đứng trước theo tên")
+    await them_can_bo(1, khac)
+    bang = await _bang(client, admin_token_headers)
+    assert [(u["unit_id"], u["is_distributing"]) for u in bang["units"]] == [
+        (don_vi, True),
+        (khac, False),
+    ]
+    assert {w["entity_id"] for w in bang["warnings"]} == {don_vi}
+    tong = bang["summary"]
+    assert (tong["total_units"], tong["total_officers"]) == (1, 0)
+
+
+async def test_cha_va_con_cung_co_ke_hoach_thi_tong_chi_cong_cha(
+    client, don_vi, admin_token_headers
+):
+    con = await _them_don_vi(cha=don_vi, ten="Tổ con")
+    (o_con,) = await them_can_bo(1, con)
+    await lap(don_vi, 1200)
+    await giao(await lap(con, 400), {o_con: 45})
+    tong = (await _bang(client, admin_token_headers))["summary"]
+    assert (tong["total_annual_target"], tong["total_allocated"]) == (1200, 45)
+
+
+# ---------------------------------------------------------------- năm và lịch nghỉ
+
+
+async def test_thang_dang_mo_theo_nam(client, don_vi, admin_token_headers, monkeypatch):
+    def moc(bang: dict) -> tuple:
+        return bang["open_month"], bang["default_release_month"]
+
+    assert moc(await _bang(client, admin_token_headers)) == (7, 8)
+    assert moc(await _bang(client, admin_token_headers, NAM + 1)) == (1, 1)
+
+    da_qua = await _bang(client, admin_token_headers, NAM - 1)
+    assert (moc(da_qua), da_qua["warnings"]) == ((None, None), [])
+    nam_nay = await _bang(client, admin_token_headers)
+    assert (nam_nay["can_allocate"], da_qua["can_allocate"]) == (True, False)
+
+
+async def test_lich_nghi_chua_du_thi_nhac_truoc_tien(
+    client, don_vi, admin_token_headers
+):
+    bang = await _bang(client, admin_token_headers, NAM + 1)
+    assert bang["holiday_status"] == {"total_holidays": 0, "is_complete": False}
+    assert _nhac(bang)[0] == "missing_holiday"
+    assert [w["section"] for w in bang["warnings"]] == [0, 1]
+
+
+# ---------------------------------------------------------------- số câu truy vấn
+
+
+async def test_them_nguoi_khong_lam_tang_so_cau_truy_van(
+    client, don_vi, admin_token_headers
+):
+    ke_hoach = await lap(don_vi, 1200)
+
+    async def dem_truy_van() -> int:
+        so = []
+
+        def _dem(*_a, **_k):
+            so.append(1)
+
+        await giao(ke_hoach, {o: 10 for o in await them_can_bo(4, don_vi)})
+        await them_can_bo(2, don_vi)
+        event.listen(engine.sync_engine, "before_cursor_execute", _dem)
+        try:
+            await _bang(client, admin_token_headers)
+        finally:
+            event.remove(engine.sync_engine, "before_cursor_execute", _dem)
+        return len(so)
+
+    await _bang(client, admin_token_headers)
+    assert await dem_truy_van() == await dem_truy_van()

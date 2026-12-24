@@ -8,7 +8,6 @@ Tests new dependencies created in Phase 1-2:
 - require_any_staff
 - check_permission (inactive user blocking)
 - get_lead_list_filter
-- get_kpi_target_for_admin
 
 Per AUTHORIZATION_GUIDELINES.md v1.0
 """

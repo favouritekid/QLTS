@@ -20,7 +20,6 @@ Usage:
     docker compose exec backend python -m scripts.seed_kpi_data --officer 7
     docker compose exec backend python -m scripts.seed_kpi_data --year 2026
     docker compose exec backend python -m scripts.seed_kpi_data --dry-run
-    docker compose exec backend python -m scripts.seed_kpi_data --sync
 """
 import argparse
 import asyncio
@@ -122,7 +121,7 @@ def pick_month(year: int):
     return datetime(year, month, day, hour, minute, 0, tzinfo=timezone.utc)
 
 
-async def seed(count: int, officer_id: int, year: int, dry_run: bool, sync: bool):
+async def seed(count: int, officer_id: int, year: int, dry_run: bool):
     async with AsyncSessionLocal() as db:
         # Validate officer exists
         officer = await db.get(models.User, officer_id)
@@ -201,27 +200,6 @@ async def seed(count: int, officer_id: int, year: int, dry_run: bool, sync: bool
         print(f"\n  Outcomes: {outcome_counts}")
         print(f"  Monthly: {dict(sorted(month_counts.items()))}")
 
-        # Sync YTD
-        if sync:
-            print("\n  Syncing YTD...")
-            from app.services import kpi_service
-            async with AsyncSessionLocal() as db2:
-                result = await kpi_service.sync_officer_ytd(db2, officer_id, year)
-                await db2.commit()
-                print(f"  Synced: {result}")
-
-                progress = await kpi_service.get_annual_target_progress(
-                    db2, officer_id, fiscal_year=year
-                )
-                if progress:
-                    print(f"\n  === KPI Progress After Seed ===")
-                    print(f"  Target: {progress['annual_target']}")
-                    print(f"  Achieved YTD: {progress['achieved_ytd']}")
-                    print(f"  Progress: {progress['progress_pct']}%")
-                    print(f"  Status: {progress['status']}")
-                else:
-                    print("\n  [WARN] No KpiTarget found — create one first via /admin/kpi-config")
-
 
 def main():
     parser = argparse.ArgumentParser(description="Seed KPI test data")
@@ -229,10 +207,9 @@ def main():
     parser.add_argument("--officer", type=int, default=7, help="Officer ID (default: 7)")
     parser.add_argument("--year", type=int, default=2026, help="Fiscal year (default: 2026)")
     parser.add_argument("--dry-run", action="store_true", help="Preview without writing")
-    parser.add_argument("--sync", action="store_true", help="Sync YTD after seeding")
     args = parser.parse_args()
 
-    asyncio.run(seed(args.count, args.officer, args.year, args.dry_run, args.sync))
+    asyncio.run(seed(args.count, args.officer, args.year, args.dry_run))
 
 
 if __name__ == "__main__":

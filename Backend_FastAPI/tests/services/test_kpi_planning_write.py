@@ -109,6 +109,13 @@ async def test_don_vi_da_co_ke_hoach_hoac_khong_ton_tai(don_vi):
     assert await dem_ke_hoach() == 1
 
 
+async def _xem_truoc(don_vi, annual_target) -> None:
+    async with AsyncSessionLocal() as s:
+        await kps.preview_plan(
+            s, unit_id=don_vi, fiscal_year=NAM, annual_target=annual_target
+        )
+
+
 async def test_lap_lai_don_vi_thap_hon_phan_can_bo_dang_giu(don_vi):
     """Kế hoạch đơn vị bị xoá từ trước bản này mà cán bộ vẫn còn chỉ tiêu."""
     (a,) = await them_can_bo(1, don_vi)
@@ -123,6 +130,8 @@ async def test_lap_lai_don_vi_thap_hon_phan_can_bo_dang_giu(don_vi):
         await s.commit()
     cau = await _bi_chan(lap(don_vi, 59), "KPI_TARGET_BELOW_ALLOCATED")
     assert "60 em" in cau
+    assert await _bi_chan(_xem_truoc(don_vi, 59), "KPI_TARGET_BELOW_ALLOCATED") == cau
+    await _xem_truoc(don_vi, 60)
     assert sum((await doc(await lap(don_vi, 60)))["thang"]) == 60
 
 
@@ -390,13 +399,9 @@ async def test_xem_truoc_tu_choi_dung_cau_se_gap_khi_luu(don_vi):
     pid = await lap(don_vi, 100)
     await giao(pid, {a: 80})
 
-    async def xem():
-        async with AsyncSessionLocal() as s:
-            await kps.preview_plan(s, unit_id=don_vi, fiscal_year=NAM, annual_target=50)
-
-    assert await _bi_chan(xem(), "KPI_TARGET_BELOW_ALLOCATED") == await _bi_chan(
-        _sua(pid, annual_target=50), "KPI_TARGET_BELOW_ALLOCATED"
-    )
+    assert await _bi_chan(
+        _xem_truoc(don_vi, 50), "KPI_TARGET_BELOW_ALLOCATED"
+    ) == await _bi_chan(_sua(pid, annual_target=50), "KPI_TARGET_BELOW_ALLOCATED")
 
 
 # ---------------------------------------------------------------- chỉ tiêu cán bộ

@@ -34,9 +34,9 @@ from app.repositories.user_repository import UserRepository
 from app.services import audit_service
 from app.services import kpi_allocation as ka
 from app.services.calendar_service import count_working_days, get_holiday_status
-from app.services.kpi_allocation import DEFAULT_ENROLLMENT_WEIGHTS
-from app.services.kpi_catalog import get_default, get_sync_mapping
+from app.services.kpi_catalog import get_default
 from app.services.kpi_errors import KpiConflict, KpiRuleViolation
+from app.services.kpi_resolver import load_officer_years
 from app.utils import datetime_helpers
 from app.utils.exceptions import BusinessRuleViolation, ResourceNotFoundError
 
@@ -298,6 +298,16 @@ def _blank_plan(unit_id: int, fiscal_year: int, **fields: Any) -> KpiPlan:
     )
 
 
+def _require_covers_allocated(book: ka.UnitYearPlans, annual_target: int) -> None:
+    """Đơn vị chưa có kế hoạch mà cán bộ đã giữ chỉ tiêu: số mới phải đủ cho họ."""
+    if annual_target < book.allocated:
+        raise KpiRuleViolation(
+            "KPI_TARGET_BELOW_ALLOCATED",
+            f"Cán bộ của đơn vị đang giữ {book.allocated} em trong năm "
+            f"{book.fiscal_year}, nên chỉ tiêu đơn vị không thể thấp hơn số ấy.",
+        )
+
+
 async def _insert_unit_plan(
     db: AsyncSession,
     *,
@@ -319,12 +329,7 @@ async def _insert_unit_plan(
         raise KpiConflict(
             "KPI_UNIT_PLAN_EXISTS", f"Đơn vị đã có kế hoạch năm {fiscal_year}."
         )
-    if annual_target < book.allocated:
-        raise KpiRuleViolation(
-            "KPI_TARGET_BELOW_ALLOCATED",
-            f"Cán bộ của đơn vị đang giữ {book.allocated} em trong năm {fiscal_year}, "
-            "nên chỉ tiêu đơn vị không thể thấp hơn số ấy.",
-        )
+    _require_covers_allocated(book, annual_target)
     await _require_holidays(db, fiscal_year)
 
     plan = _blank_plan(
@@ -531,6 +536,7 @@ async def preview_plan(
         trial.change_unit(annual_target, seasonal_weights)
         stored_months = saved.months
     else:
+        _require_covers_allocated(book, annual_target)
         from_month = 1
         if seasonal_weights is not None:
             seasonal_weights = ka.stored_weights(ka.validated_weights(seasonal_weights))
@@ -1106,12 +1112,14 @@ async def fill_month_actuals(
     )).scalar_one()
 
     if assigned_in_month > 0:
-        # Số giờ phản hồi là của cả đơn vị; bản chép trên kế hoạch cán bộ có thể đã cũ.
-        unit_plan = await repo.get_unit_plan(unit_id, year)
+        if officer_id is None:
+            response_hours = float(plan.response_time_target)
+        else:
+            # Cùng số giờ với thẻ trên trang cán bộ; bản chép ở kế hoạch này không ai đọc.
+            years = await load_officer_years(db, {officer_id: unit_id}, year)
+            response_hours = years[officer_id].target("response_time_hours", month)
         # Keep float precision: 1.5h → 1 hour 30 min, not 1h
-        response_seconds = int(
-            float((unit_plan or plan).response_time_target) * 3600
-        )
+        response_seconds = int(response_hours * 3600)
         sla_met = (await db.execute(
             select(func.count(func.distinct(Lead.id)))
             .join(Consultation, Consultation.lead_id == Lead.id)
@@ -1141,509 +1149,5 @@ async def fill_month_actuals(
         consult_avg=str(pm.actual_consultations_avg),
         conv_rate=str(pm.actual_conversion_rate),
         win_rate=str(pm.actual_win_rate),
-    )
-    return plan, None
-
-
-# =============================================================================
-# ĐỒNG BỘ CŨ: tác vụ ngày 1 hằng tháng còn gọi, gỡ cùng tác vụ ấy
-# =============================================================================
-
-KPI_SYNC_MAPPING = get_sync_mapping()
-
-
-def distribute_by_largest_remainder(
-    annual_target: int,
-    weights: List[float],
-) -> List[int]:
-    """
-    Distribute annual_target across N buckets using Largest Remainder Method.
-
-    Guarantees: sum(result) == annual_target exactly.
-    Handles both diff > 0 (weights sum < 1) and diff < 0 (weights sum > 1).
-    """
-    exact = [annual_target * w for w in weights]
-    floored = [math.floor(x) for x in exact]
-
-    diff = annual_target - sum(floored)
-
-    n = len(weights)
-    remainders = [(i, exact[i] - floored[i]) for i in range(n)]
-    remainders.sort(key=lambda x: x[1], reverse=True)
-
-    if diff > 0:
-        for i in range(diff):
-            floored[remainders[i][0]] += 1
-    elif diff < 0:
-        for i in range(abs(diff)):
-            floored[remainders[-(i + 1)][0]] -= 1
-
-    return floored
-
-
-async def sync_plan_to_kpi_config(
-    db: AsyncSession,
-    plan: KpiPlan,
-    month: int,
-    target_officer_id: Optional[int] = None,
-) -> Dict[str, int]:
-    """
-    Push KPI plan targets into KpiConfig (7 monthly KPIs) + KpiTarget (1 annual KPI)
-    for active officers in the plan's unit.
-
-    Args:
-        plan: KpiPlan (with months eager-loaded)
-        month: Target month (1-12)
-        target_officer_id: If set, sync only this officer (for orphan officer plans).
-                           If None, sync all active officers in unit.
-
-    Resolution order per officer:
-      1. Officer plan (if exists) → use officer plan's month data
-      2. Unit plan (fallback) → use this plan's month data
-
-    Idempotent: upserts by unique scope (officer_id, kpi_code, period_type,
-    effective_year, effective_month). Running twice produces the same result.
-
-    NULL derived KPI → COALESCE to 0 (spec §8.3: prevents DEFAULT_KPIS fallback).
-    Does NOT commit — caller (Celery task) commits.
-
-    Returns: {"officers_synced": N, "configs_upserted": N}
-    """
-    from sqlalchemy import select
-    from app.models.config import KpiConfig, KpiTarget
-    from app.models.user import User
-    from app.repositories.kpi_planning_repository import KpiPlanningRepository
-
-    repo = KpiPlanningRepository(db)
-    stats = {"officers_synced": 0, "configs_upserted": 0}
-
-    # --- Find the target plan month ---
-    plan_month = None
-    if plan.months:
-        plan_month = next((m for m in plan.months if m.month == month), None)
-    if plan_month is None:
-        log.warning("sync_plan_to_kpi_config: month not found", plan_id=plan.id, month=month)
-        return stats
-
-    # --- Get officers to sync ---
-    if target_officer_id is not None:
-        # Orphan officer plan: verify officer is active + belongs to this unit
-        row = (await db.execute(
-            select(User.id, User.unit_id)
-            .where(
-                User.id == target_officer_id,
-                User.unit_id == plan.unit_id,
-                User.role == "officer",
-                User.status == "active",
-            )
-        )).one_or_none()
-        officers = [row] if row is not None else []
-    else:
-        # Unit plan: sync all active officers in unit
-        result = await db.execute(
-            select(User.id, User.unit_id)
-            .where(
-                User.unit_id == plan.unit_id,
-                User.role == "officer",
-                User.status == "active",
-            )
-        )
-        officers = result.all()
-
-    if not officers:
-        log.info("sync: no officers to sync", unit_id=plan.unit_id)
-        return stats
-
-    for officer_id, officer_unit_id in officers:
-        # --- Resolve effective plan: officer plan > unit plan ---
-        effective_plan = plan
-        effective_month_data = plan_month
-
-        officer_plan = await repo.get_active_plan_by_scope(
-            unit_id=plan.unit_id,
-            fiscal_year=plan.fiscal_year,
-            officer_id=officer_id,
-            with_months=True,
-        )
-        if officer_plan is not None:
-            effective_plan = officer_plan
-            opm = next((m for m in officer_plan.months if m.month == month), None)
-            if opm is not None:
-                effective_month_data = opm
-
-        # --- Upsert 7 KPI monthly → KpiConfig ---
-        for mapping in KPI_SYNC_MAPPING:
-            kpi_code = mapping["kpi_code"]
-            period_type = mapping["period_type"]
-
-            # Read value from correct source
-            if mapping["source"] == "month":
-                raw_value = getattr(effective_month_data, mapping["field"])
-            else:  # "plan"
-                raw_value = getattr(effective_plan, mapping["field"])
-
-            # COALESCE NULL → 0 (spec §8.3)
-            target_value = float(raw_value) if raw_value is not None else 0.0
-
-            # Upsert: find existing monthly record for this exact scope
-            existing = await _find_monthly_kpi_config(
-                db, kpi_code=kpi_code, period_type=period_type,
-                officer_id=officer_id, unit_id=plan.unit_id,
-                effective_year=plan.fiscal_year, effective_month=month,
-            )
-
-            if existing is not None:
-                existing.target_value = target_value
-                existing.source_plan_id = effective_plan.id
-            else:
-                db.add(KpiConfig(
-                    kpi_code=kpi_code,
-                    target_value=target_value,
-                    period_type=period_type,
-                    officer_id=officer_id,
-                    unit_id=plan.unit_id,
-                    effective_month=month,
-                    effective_year=plan.fiscal_year,
-                    source_plan_id=effective_plan.id,
-                    is_active=True,
-                ))
-            stats["configs_upserted"] += 1
-
-        # --- Upsert enrollments_annual → KpiTarget ---
-        # V1 fix: only create/update KpiTarget when officer has own plan
-        if officer_plan is not None:
-            # Officer has own plan → use officer plan target (source of truth)
-            annual_target_value = officer_plan.annual_enrollment_target
-        else:
-            # Officer has NO plan → skip KpiTarget upsert entirely
-            # (sync only pushes KpiConfig monthly, not KpiTarget for plan-less officers)
-            annual_target_value = None
-
-        if annual_target_value is not None:
-            existing_target = await _find_annual_kpi_target(
-                db, officer_id=officer_id, unit_id=plan.unit_id,
-                fiscal_year=plan.fiscal_year,
-            )
-            if existing_target is not None:
-                existing_target.annual_target = annual_target_value
-            else:
-                db.add(KpiTarget(
-                    kpi_code="enrollments_annual",
-                    annual_target=annual_target_value,
-                    fiscal_year=plan.fiscal_year,
-                    officer_id=officer_id,
-                    unit_id=plan.unit_id,
-                    is_active=True,
-                    achieved_ytd=0,
-                ))
-            stats["configs_upserted"] += 1
-        # else: skip — officer has no plan, target managed by admin or assign_officer_quota
-
-        stats["officers_synced"] += 1
-
-    await db.flush()
-
-    log.info(
-        "sync_plan_to_kpi_config completed",
-        plan_id=plan.id, month=month,
-        officers=stats["officers_synced"],
-        upserted=stats["configs_upserted"],
-    )
-    return stats
-
-
-async def _find_monthly_kpi_config(
-    db: AsyncSession,
-    kpi_code: str,
-    period_type: str,
-    officer_id: int,
-    unit_id: int,
-    effective_year: int,
-    effective_month: int,
-):
-    """Find existing active monthly KpiConfig record (for upsert)."""
-    from sqlalchemy import select
-    from app.models.config import KpiConfig
-
-    result = await db.execute(
-        select(KpiConfig).where(
-            KpiConfig.kpi_code == kpi_code,
-            KpiConfig.period_type == period_type,
-            KpiConfig.officer_id == officer_id,
-            KpiConfig.unit_id == unit_id,
-            KpiConfig.effective_year == effective_year,
-            KpiConfig.effective_month == effective_month,
-            KpiConfig.is_active == True,  # noqa: E712
-        )
-    )
-    return result.scalar_one_or_none()
-
-
-async def _find_annual_kpi_target(
-    db: AsyncSession,
-    officer_id: int,
-    unit_id: int,
-    fiscal_year: int,
-):
-    """Find existing active annual KpiTarget record (for upsert)."""
-    from sqlalchemy import select
-    from app.models.config import KpiTarget
-
-    result = await db.execute(
-        select(KpiTarget).where(
-            KpiTarget.kpi_code == "enrollments_annual",
-            KpiTarget.officer_id == officer_id,
-            KpiTarget.unit_id == unit_id,
-            KpiTarget.fiscal_year == fiscal_year,
-            KpiTarget.is_active == True,  # noqa: E712
-        )
-    )
-    return result.scalar_one_or_none()
-
-
-def _clamp(value: float, lo: float, hi: float) -> float:
-    """Clamp value to [lo, hi]."""
-    return max(lo, min(hi, value))
-
-
-async def recalibrate_factors(
-    db: AsyncSession,
-    plan_id: int,
-    up_to_month: int,
-) -> Tuple[KpiPlan, Callback]:
-    """
-    Auto-calibration: use actual data from recent months to update k_t, L_t, C_t
-    for future months. Then regenerate derived KPIs for those months.
-
-    Damping (spec §2.3):
-      - First calibration (no actuals exist): ±30%
-      - Subsequent calibrations: ±15%
-
-    Only updates months > up_to_month (future). Does NOT commit.
-
-    Args:
-        plan_id: KPI plan ID
-        up_to_month: Current month (inclusive). Months after this are recalibrated.
-
-    Returns: (KpiPlan, callback)
-    """
-    if not (1 <= up_to_month <= 12):
-        raise BusinessRuleViolation(f"up_to_month phải trong 1..12, nhận {up_to_month}")
-
-    from sqlalchemy import select, exists
-    from app.services.historical_metrics_service import (
-        get_historical_k_factor,
-        get_historical_lead_count,
-        get_historical_close_count,
-    )
-    from app.repositories.kpi_planning_repository import KpiPlanningRepository
-
-    repo = KpiPlanningRepository(db)
-    plan = await repo.get_plan_by_id(plan_id, with_months=True)
-    if plan is None:
-        raise ResourceNotFoundError("KpiPlan", plan_id)
-
-    # --- Detect is_first_calibration (spec §2.3) ---
-    # Check if ANY plan month in this scope has actual_enrollments filled
-    has_actuals = (await db.execute(
-        select(
-            exists().where(
-                KpiPlanMonth.plan_id == plan.id,
-                KpiPlanMonth.actual_enrollments.isnot(None),
-            )
-        )
-    )).scalar()
-    is_first_calibration = not has_actuals
-
-    # Damping bounds
-    if is_first_calibration:
-        damping_lo, damping_hi = 0.70, 1.30  # ±30%
-    else:
-        damping_lo, damping_hi = 0.85, 1.15  # ±15%
-
-    # --- Get historical factors ---
-    officer_id = plan.officer_id
-    unit_id = plan.unit_id
-
-    new_k = await get_historical_k_factor(
-        db, officer_id=officer_id, unit_id=unit_id,
-        reference_year=plan.fiscal_year, reference_month=up_to_month,
-    )
-
-    calibrated_count = 0
-
-    # --- Update future months ---
-    months_by_num = {m.month: m for m in plan.months}
-    for month_num in range(up_to_month + 1, 13):
-        pm = months_by_num.get(month_num)
-        if pm is None:
-            continue
-
-        overridden = pm.overridden_fields or {}
-
-        # k_factor: always update (not in OVERRIDABLE_FIELDS, it's an input factor)
-        current_k = float(pm.k_factor)
-        if current_k > 0:
-            damped_k = _clamp(new_k, current_k * damping_lo, current_k * damping_hi)
-        else:
-            damped_k = new_k  # current=0 → pass-through (no meaningful bounds)
-        pm.k_factor = Decimal(str(round(damped_k, 2)))
-
-        # L_t: lead_forecast
-        m_t = pm.enrollment_target
-        new_l = await get_historical_lead_count(
-            db, officer_id=officer_id, unit_id=unit_id,
-            reference_year=plan.fiscal_year, reference_month=up_to_month,
-            default_m_t=m_t,
-        )
-        if new_l is not None:
-            current_l = pm.lead_forecast if pm.lead_forecast is not None else 6 * m_t
-            if current_l > 0:
-                damped_l = _clamp(new_l, current_l * damping_lo, current_l * damping_hi)
-            else:
-                damped_l = new_l
-            pm.lead_forecast = max(1, round(damped_l))
-
-        # C_t: close_forecast
-        new_c = await get_historical_close_count(
-            db, officer_id=officer_id, unit_id=unit_id,
-            reference_year=plan.fiscal_year, reference_month=up_to_month,
-            default_m_t=m_t,
-        )
-        if new_c is not None:
-            current_c = pm.close_forecast if pm.close_forecast is not None else 3 * m_t
-            if current_c > 0:
-                damped_c = _clamp(new_c, current_c * damping_lo, current_c * damping_hi)
-            else:
-                damped_c = new_c
-            pm.close_forecast = max(1, round(damped_c))
-
-        # Regenerate derived KPIs for this month (respects overridden_fields)
-        derived = compute_derived_kpis(
-            m_t, pm.working_days, float(pm.k_factor),
-            pm.lead_forecast, pm.close_forecast,
-        )
-        for field, value in derived.items():
-            if field not in overridden:
-                setattr(pm, field, value)
-
-        calibrated_count += 1
-
-    await db.flush()
-
-    log.info(
-        "recalibrate_factors completed",
-        plan_id=plan_id, up_to_month=up_to_month,
-        is_first=is_first_calibration,
-        damping=f"{damping_lo:.0%}/{damping_hi:.0%}",
-        months_calibrated=calibrated_count,
-    )
-    return plan, None
-
-
-# =============================================================================
-# REBALANCE ENROLLMENT TARGETS — monthly shortfall redistribution (V3)
-# =============================================================================
-
-async def rebalance_enrollment_targets(
-    db: AsyncSession,
-    plan_id: int,
-    up_to_month: int,
-) -> Tuple[KpiPlan, Callback]:
-    """
-    Rebalance enrollment targets for future months based on actual performance.
-
-    Algorithm:
-      1. achieved_ytd = sum(actual_enrollments for months <= up_to_month)
-      2. remaining = annual_target - achieved_ytd
-      3. If remaining <= 0: set all future months target = 0
-      4. If remaining > 0: redistribute via Largest Remainder with re-normalized weights
-      5. Regenerate derived KPIs for affected months (respects overridden_fields)
-
-    Only applies to officer plans (unit plans are never rebalanced).
-    Does NOT commit.
-    """
-    if not (1 <= up_to_month <= 12):
-        raise BusinessRuleViolation(f"up_to_month phải trong 1..12, nhận {up_to_month}")
-
-    from app.repositories.kpi_planning_repository import KpiPlanningRepository
-
-    repo = KpiPlanningRepository(db)
-    plan = await repo.get_plan_by_id(plan_id, with_months=True)
-    if plan is None:
-        raise ResourceNotFoundError("KpiPlan", plan_id)
-
-    # Hard-guard — chỉ officer plans
-    if plan.officer_id is None:
-        raise BusinessRuleViolation(
-            f"Rebalance chỉ áp dụng cho officer plans. "
-            f"Plan {plan_id} là unit plan (officer_id=NULL)."
-        )
-
-    months_by_num = {m.month: m for m in plan.months}
-
-    # 1. Sum actuals for completed months
-    achieved_ytd = 0
-    for m_num in range(1, up_to_month + 1):
-        pm = months_by_num.get(m_num)
-        if pm is not None and pm.actual_enrollments is not None:
-            achieved_ytd += pm.actual_enrollments
-
-    # 2. Calculate remaining
-    remaining = plan.annual_enrollment_target - achieved_ytd
-
-    # 3. Get future months and their weights
-    future_months = [m_num for m_num in range(up_to_month + 1, 13)]
-    if not future_months:
-        return plan, None  # No future months to rebalance
-
-    weights_list: List[float]
-    if plan.seasonal_weights:
-        weights_list = plan.seasonal_weights
-    else:
-        weights_list = [DEFAULT_ENROLLMENT_WEIGHTS[m] for m in range(1, 13)]
-
-    future_weights = [weights_list[m - 1] for m in future_months]
-    total_fw = sum(future_weights)
-
-    if remaining <= 0:
-        # Exceeded target — set all future months to 0
-        for m_num in future_months:
-            pm = months_by_num.get(m_num)
-            if pm is not None:
-                pm.enrollment_target = 0
-                overridden = pm.overridden_fields or {}
-                derived = compute_derived_kpis(
-                    0, pm.working_days, float(pm.k_factor),
-                    pm.lead_forecast, pm.close_forecast,
-                )
-                for field, value in derived.items():
-                    if field not in overridden:
-                        setattr(pm, field, value)
-    elif total_fw > 0:
-        # Redistribute remaining via Largest Remainder
-        normalized = [w / total_fw for w in future_weights]
-        future_targets = distribute_by_largest_remainder(max(0, remaining), normalized)
-
-        for idx, m_num in enumerate(future_months):
-            pm = months_by_num.get(m_num)
-            if pm is not None:
-                pm.enrollment_target = future_targets[idx]
-                overridden = pm.overridden_fields or {}
-                derived = compute_derived_kpis(
-                    future_targets[idx], pm.working_days, float(pm.k_factor),
-                    pm.lead_forecast, pm.close_forecast,
-                )
-                for field, value in derived.items():
-                    if field not in overridden:
-                        setattr(pm, field, value)
-
-    await db.flush()
-
-    log.info(
-        "rebalance_enrollment_targets completed",
-        plan_id=plan_id, up_to_month=up_to_month,
-        achieved_ytd=achieved_ytd, remaining=remaining,
-        future_months=len(future_months),
     )
     return plan, None

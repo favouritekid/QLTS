@@ -5,12 +5,12 @@ KPI Planning Repository — Data access for KPI Plans and Plan Months (Phase A5)
 Provides queries for:
 - Plan CRUD with scope filtering (IDOR: manager sees only own unit)
 - Plan month retrieval with plan eager loading
-- Active plan lookup by scope (unit/officer/fiscal_year)
+- Kế hoạch đang chạy theo đơn vị, theo cán bộ, theo cả trường
 - Khoá hàng cho thao tác ghi (``lock=True``)
 - Lịch sử thay đổi của kế hoạch
 - Pagination support for list endpoints
 """
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Collection, Dict, List, Optional, Sequence, Tuple
 
 from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -163,15 +163,50 @@ class KpiPlanningRepository(BaseRepository[KpiPlan]):
         result = await self.db.execute(self._with_months(query, lock=lock))
         return list(result.scalars().all())
 
+    async def _list_running(
+        self, fiscal_year: int, unit_ids: Optional[Collection[int]], *extra: Any
+    ) -> List[KpiPlan]:
+        query = (
+            select(KpiPlan)
+            .options(joinedload(KpiPlan.officer), selectinload(KpiPlan.months))
+            .where(
+                KpiPlan.fiscal_year == fiscal_year, KpiPlan.is_active.is_(True), *extra
+            )
+            .order_by(KpiPlan.id)
+        )
+        if unit_ids is not None:
+            query = query.where(KpiPlan.unit_id.in_(list(unit_ids)))
+        return list((await self.db.execute(query)).scalars().all())
+
+    async def list_unit_plans(
+        self, fiscal_year: int, unit_ids: Optional[Collection[int]] = None
+    ) -> List[KpiPlan]:
+        """Kế hoạch của các đơn vị ấy, kèm 12 tháng. ``None``: mọi đơn vị."""
+        return await self._list_running(
+            fiscal_year, unit_ids, KpiPlan.officer_id.is_(None)
+        )
+
+    async def list_allocated_plans(
+        self, fiscal_year: int, unit_ids: Optional[Collection[int]] = None
+    ) -> List[KpiPlan]:
+        """
+        Mọi kế hoạch cán bộ ở các đơn vị ấy, kèm người giữ và 12 tháng.
+
+        Kể cả của người đã khoá, đã chuyển: họ vẫn giữ chỗ tới khi có người trả về.
+        """
+        return await self._list_running(
+            fiscal_year, unit_ids, KpiPlan.officer_id.isnot(None)
+        )
+
     async def list_plans_of_officers(
-        self, officer_ids: Sequence[int], fiscal_year: int
+        self, officer_ids: Collection[int], fiscal_year: int
     ) -> List[KpiPlan]:
         """Kế hoạch đang chạy của những người ấy ở MỌI đơn vị, kèm đơn vị và 12 tháng."""
         result = await self.db.execute(
             select(KpiPlan)
             .options(joinedload(KpiPlan.unit), selectinload(KpiPlan.months))
             .where(
-                KpiPlan.officer_id.in_(officer_ids),
+                KpiPlan.officer_id.in_(list(officer_ids)),
                 KpiPlan.fiscal_year == fiscal_year,
                 KpiPlan.is_active.is_(True),
             )
@@ -231,6 +266,7 @@ class KpiPlanningRepository(BaseRepository[KpiPlan]):
         officer_id: Optional[int] = None,
         is_active: Optional[bool] = True,
         scope_unit_id: Optional[int] = None,
+        unit_plans_only: bool = False,
         skip: int = 0,
         limit: int = 50,
     ) -> Tuple[List[KpiPlan], int]:
@@ -244,6 +280,7 @@ class KpiPlanningRepository(BaseRepository[KpiPlan]):
             is_active: Filter by active status (None = all)
             scope_unit_id: IDOR scope — when set, forces unit_id filter
                           (manager can only see own unit's plans)
+            unit_plans_only: Chỉ kế hoạch đơn vị, bỏ kế hoạch của từng cán bộ
             skip: Pagination offset
             limit: Pagination page size
 
@@ -261,6 +298,8 @@ class KpiPlanningRepository(BaseRepository[KpiPlan]):
             filters.append(KpiPlan.fiscal_year == fiscal_year)
         if officer_id is not None:
             filters.append(KpiPlan.officer_id == officer_id)
+        if unit_plans_only:
+            filters.append(KpiPlan.officer_id.is_(None))
         if is_active is not None:
             filters.append(KpiPlan.is_active == is_active)
 
@@ -284,134 +323,3 @@ class KpiPlanningRepository(BaseRepository[KpiPlan]):
         plans = list(result.scalars().unique().all())
 
         return plans, total
-
-    # =========================================================================
-    # SCOPE LOOKUP
-    # =========================================================================
-
-    async def get_active_plan_by_scope(
-        self,
-        unit_id: int,
-        fiscal_year: int,
-        officer_id: Optional[int] = None,
-        with_months: bool = True,
-    ) -> Optional[KpiPlan]:
-        """
-        Find the active plan for a specific scope.
-
-        Args:
-            unit_id: Organization unit ID
-            fiscal_year: Fiscal year
-            officer_id: Officer ID (None = unit plan)
-            with_months: Eager-load months
-        """
-        query = select(KpiPlan).where(
-            KpiPlan.unit_id == unit_id,
-            KpiPlan.fiscal_year == fiscal_year,
-            KpiPlan.is_active == True,  # noqa: E712
-        )
-
-        if officer_id is not None:
-            query = query.where(KpiPlan.officer_id == officer_id)
-        else:
-            query = query.where(KpiPlan.officer_id.is_(None))
-
-        if with_months:
-            query = query.options(selectinload(KpiPlan.months))
-
-        result = await self.db.execute(query)
-        return result.scalar_one_or_none()
-
-    async def check_duplicate_active_plan(
-        self,
-        unit_id: int,
-        fiscal_year: int,
-        officer_id: Optional[int] = None,
-        exclude_plan_id: Optional[int] = None,
-    ) -> bool:
-        """
-        Check if an active plan already exists for the given scope.
-        Used by service before create/update.
-
-        Args:
-            exclude_plan_id: Exclude this plan from check (for updates)
-
-        Returns:
-            True if duplicate exists
-        """
-        filters = [
-            KpiPlan.unit_id == unit_id,
-            KpiPlan.fiscal_year == fiscal_year,
-            KpiPlan.is_active == True,  # noqa: E712
-        ]
-        if officer_id is not None:
-            filters.append(KpiPlan.officer_id == officer_id)
-        else:
-            filters.append(KpiPlan.officer_id.is_(None))
-
-        if exclude_plan_id is not None:
-            filters.append(KpiPlan.id != exclude_plan_id)
-
-        result = await self.db.execute(
-            select(func.count(KpiPlan.id)).where(*filters)
-        )
-        return result.scalar_one() > 0
-
-    async def sum_officer_quotas(
-        self,
-        unit_id: int,
-        fiscal_year: int,
-        exclude_officer_id: Optional[int] = None,
-        lock_unit_plan: bool = False,
-    ) -> int:
-        """
-        Sum annual_enrollment_target for all active officer plans in a unit/year.
-
-        Args:
-            exclude_officer_id: Exclude this officer from sum (for update validation)
-            lock_unit_plan: If True, SELECT FOR UPDATE on unit plan row to serialize
-                           concurrent inserts (prevents race in quota validation)
-        Returns:
-            Sum of officer quotas (0 if no officer plans exist)
-        """
-        if lock_unit_plan:
-            # Lock unit plan row to serialize concurrent quota operations
-            await self.db.execute(
-                select(KpiPlan.id)
-                .where(
-                    KpiPlan.unit_id == unit_id,
-                    KpiPlan.fiscal_year == fiscal_year,
-                    KpiPlan.officer_id.is_(None),
-                    KpiPlan.is_active == True,  # noqa: E712
-                )
-                .with_for_update()
-            )
-
-        query = select(func.coalesce(func.sum(KpiPlan.annual_enrollment_target), 0)).where(
-            KpiPlan.unit_id == unit_id,
-            KpiPlan.fiscal_year == fiscal_year,
-            KpiPlan.officer_id.isnot(None),
-            KpiPlan.is_active == True,  # noqa: E712
-        )
-        if exclude_officer_id is not None:
-            query = query.where(KpiPlan.officer_id != exclude_officer_id)
-        result = (await self.db.execute(query)).scalar()
-        return int(result)
-
-    # =========================================================================
-    # PLAN MONTHS
-    # =========================================================================
-
-    async def list_plan_months(
-        self,
-        plan_id: int,
-    ) -> List[KpiPlanMonth]:
-        """
-        Get all 12 months for a plan, ordered by month asc.
-        """
-        result = await self.db.execute(
-            select(KpiPlanMonth)
-            .where(KpiPlanMonth.plan_id == plan_id)
-            .order_by(KpiPlanMonth.month.asc())
-        )
-        return list(result.scalars().all())

@@ -267,6 +267,40 @@ async def test_ghi_de_thang_qua_http(
     assert [m.win_rate for m in (await doc(pid))["hang_thang"][8:10]] == [40, 40]
 
 
+async def test_quan_ly_dat_nhieu_thang_chi_trong_don_vi_minh(
+    client, manager_token_headers, officer_token_headers, don_vi, seed_other_unit
+):
+    """Lẫn một tháng của đơn vị khác thì từ chối cả loạt, không ghi tháng nào."""
+    chi_dung_token(client)
+    minh = await lap(don_vi, 1200)
+    khac = await lap(seed_other_unit["unit_id"], 1200)
+    thang_minh = [m.id for m in (await doc(minh))["hang_thang"][8:10]]
+    thang_khac = (await doc(khac))["hang_thang"][8].id
+
+    async def dat(headers, month_ids) -> int:
+        r = await client.put(
+            f"{API}/months/batch-override",
+            headers=headers,
+            json={
+                "month_ids": month_ids,
+                "overrides": {"consultations_daily": 25},
+                **LY_DO,
+            },
+        )
+        return r.status_code
+
+    async def da_dat(pid) -> list:
+        return [m.month for m in (await doc(pid))["hang_thang"] if m.overridden_fields]
+
+    assert await dat(manager_token_headers, [*thang_minh, thang_khac]) == 404
+    assert await dat(manager_token_headers, [thang_khac]) == 404
+    assert await dat(officer_token_headers, thang_minh) == 403
+    assert (await da_dat(minh), await da_dat(khac)) == ([], [])
+
+    assert await dat(manager_token_headers, thang_minh) == 200
+    assert (await da_dat(minh), await da_dat(khac)) == ([9, 10], [])
+
+
 async def test_quyen_cua_quan_ly_va_can_bo(
     client, manager_token_headers, officer_token_headers, don_vi, seed_other_unit
 ):
@@ -311,6 +345,21 @@ async def test_quyen_cua_quan_ly_va_can_bo(
             ket_qua[f"{cach} {duong}"] = r.status_code
         assert set(ket_qua.values()) == {mong_doi}, ket_qua
     assert ((await doc(cua_minh))["chay"], (await doc(cb))["nam"]) == (True, 10)
+
+
+async def test_danh_sach_loc_rieng_ke_hoach_don_vi(client, admin_token_headers, don_vi):
+    (a,) = await them_can_bo(1, don_vi)
+    pid = await lap(don_vi, 100)
+    await giao(pid, {a: 10})
+
+    async def ma(**loc) -> set:
+        r = await client.get(f"{API}/plans", headers=admin_token_headers, params=loc)
+        assert r.status_code == 200, r.text
+        assert r.json()["total"] == len(r.json()["items"])
+        return {p["id"] for p in r.json()["items"]}
+
+    assert await ma(fiscal_year=NAM) == {pid, await id_cua(don_vi, a)}
+    assert await ma(fiscal_year=NAM, unit_plans_only=True) == {pid}
 
 
 async def test_quan_ly_chua_gan_don_vi_khong_xem_truoc_duoc(client, don_vi):

@@ -1933,6 +1933,26 @@ jobs:
               tests/security/test_nk422_nhat_ky_khong_gia_tri.py
               tests/integration/test_s_sd_tat_worker_hai_may_real_redis.py
               tests/integration/test_s_ip_bo_dem_theo_dia_chi_real_redis.py
+          # Chỉ tiêu nhập học: phép chia, thao tác ghi kế hoạch (khoá hàng, hai phiên thật), quyền từng đường gọi, định mức và
+          # ngưỡng, số trên trang cán bộ / trang đội / Bảng chỉ tiêu, tác vụ nền. Lát RIÊNG vì phần lớn là ca API và ca ghi trên
+          # CSDL thật; gộp vào lát có sẵn dễ chạm trần 75 phút. Gồm sáu tệp mới và bảy tệp cũ trước đây ngoài mọi tier (gói sửa
+          # chúng nên phải phân loại). `test_authorization_deps.py` và `test_az_phan_quyen.py` giữ nguyên ở 2c và 2e. Ghim
+          # WHOLE-FILE, mỗi tệp ở ĐÚNG MỘT lát.
+          - tier: Tier 5q — Chỉ tiêu nhập học và định mức
+            tests: >-
+              tests/unit/test_kpi_allocation.py
+              tests/unit/test_kpi_catalog.py
+              tests/unit/test_kpi_resolver.py
+              tests/unit/test_dashboard_correctness.py
+              tests/unit/test_response_time_target.py
+              tests/services/test_kpi_planning_write.py
+              tests/services/test_kpi_tasks.py
+              tests/api/test_kpi_planning_api.py
+              tests/api/test_kpi_config_api.py
+              tests/api/test_kpi_officer_pages.py
+              tests/api/test_kpi_setup.py
+              tests/api/test_meta_kpi_catalog.py
+              tests/api/test_officer_dashboard_scope.py
 
     env:
       APP_ENV: test

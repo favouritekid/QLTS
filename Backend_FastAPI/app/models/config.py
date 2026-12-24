@@ -283,6 +283,7 @@ class KpiConfig(Base):
         nullable=True,
         comment="Year this target applies to (NULL = evergreen/legacy)"
     )
+    # Có giá trị = hàng bản cũ tự sinh từ kế hoạch; mọi đường đọc bỏ qua hàng ấy.
     source_plan_id = Column(
         Integer,
         ForeignKey("kpi_plan.id", name="fk_kpi_config_source_plan", ondelete="SET NULL"),
@@ -324,7 +325,7 @@ class KpiConfig(Base):
             unique=True,
             postgresql_where=text("is_active = true AND effective_month IS NOT NULL"),
         ),
-        # Lookup index for get_kpi_target() performance
+        # Chỉ mục của đường tra cứu bản cũ; bỏ thì phải có migration
         Index(
             'idx_kpi_config_effective_lookup',
             'kpi_code', 'unit_id', 'officer_id', 'effective_year', 'effective_month',
@@ -344,16 +345,9 @@ class KpiConfig(Base):
 
 class KpiTarget(Base):
     """
-    Chỉ tiêu năm với theo dõi tiến độ YTD (Year-to-date).
-    
-    Used for rolling target calculation:
-    Monthly target = (annual_target - achieved_ytd) / months_remaining
-    
-    Example:
-    - Annual target: 80 enrollments
-    - Achieved YTD (Nov): 67
-    - Months remaining: 1 (December)
-    - December target: (80 - 67) / 1 = 13
+    Chỉ tiêu năm kiểu cũ. KHÔNG còn đường nào đọc hay ghi; giữ bảng để không mất lịch sử.
+
+    Chỉ tiêu nhập học nay chỉ nằm ở ``KpiPlan`` và ``KpiPlanMonth``.
     """
     __tablename__ = "kpi_target"
 
