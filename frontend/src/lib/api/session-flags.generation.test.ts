@@ -11,7 +11,9 @@ import {
   bumpAuthGeneration,
   getAuthGeneration,
   isApiLoggedOut,
+  isLeavingByForce,
   markAuthenticatedSession,
+  markLeavingByForce,
   setApiLoggedOut,
   subscribeAuthGeneration,
 } from "./session-flags";
@@ -90,5 +92,27 @@ describe("Q-4 — theo dõi thế hệ phiên", () => {
     expect(useAuthStore.getState().user).toBeNull();
     expect(useAuthStore.getState().isAuthenticated).toBe(false);
     expect(loi).toHaveBeenCalled();
+  });
+});
+
+describe("cờ chuyển trang bắt buộc", () => {
+  it("mọi người nghe của lượt rời trang đều thấy cờ, kể cả người đăng ký sau; ở lại thì cờ tắt", () => {
+    vi.useFakeTimers();
+    const thay: boolean[] = [];
+    const nghe = () => thay.push(isLeavingByForce());
+    try {
+      markLeavingByForce();
+      window.addEventListener("beforeunload", nghe);
+      window.dispatchEvent(new Event("beforeunload"));
+      expect(thay).toEqual([true]);
+
+      vi.runAllTimers();
+      expect(isLeavingByForce()).toBe(false);
+      window.dispatchEvent(new Event("beforeunload"));
+      expect(thay).toEqual([true, false]);
+    } finally {
+      window.removeEventListener("beforeunload", nghe);
+      vi.useRealTimers();
+    }
   });
 });

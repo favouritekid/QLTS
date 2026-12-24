@@ -129,15 +129,21 @@ const saveDraftNow = (draftKey: string) => {
   }
 };
 
+/** Khung nổi đang mở. Khung không chiếm cả màn hình (Trợ lý nhắc hẹn) không đánh dấu ẩn phần bên dưới nên phải tự tìm. */
+const OPEN_LAYER = ["dialog", "alertdialog", "menu", "listbox"]
+  .map((role) => `[role="${role}"][data-state="open"]`)
+  .join(", ");
+
 /**
- * Ctrl+Enter chỉ thuộc về form khi người dùng đang ở form: tiêu điểm nằm trong form, hoặc không nằm ở đâu cả mà form không bị hộp
- * thoại nào che (hộp thoại đang mở thì phần bên dưới bị đánh dấu ẩn). Gõ trong hộp thoại sửa lượt cũ mà form phía sau lưu là lưu
- * thứ người dùng không nhìn thấy, và có thể ghi trùng một lượt chưa rõ.
+ * Ctrl+Enter chỉ thuộc về form khi người dùng đang ở form: tiêu điểm nằm trong form, hoặc không nằm ở đâu cả mà không có khung nào
+ * khác đang mở và form không bị đánh dấu ẩn. Gõ trong hộp thoại sửa lượt cũ mà form phía sau lưu là lưu thứ người dùng không nhìn
+ * thấy, và có thể ghi trùng một lượt chưa rõ.
  */
 const isShortcutForForm = (form: HTMLElement | null, target: EventTarget | null): boolean => {
   if (!form || !(target instanceof Node)) return false;
   if (form.contains(target)) return true;
-  return target === document.body && form.closest('[aria-hidden="true"], [inert]') === null;
+  if (target !== document.body || form.closest('[aria-hidden="true"], [inert]') !== null) return false;
+  return [...document.querySelectorAll(OPEN_LAYER)].every((layer) => layer.contains(form));
 };
 
 const COUNTDOWN_SECONDS = CONSULTATION_COUNTDOWN_MS / 1000;

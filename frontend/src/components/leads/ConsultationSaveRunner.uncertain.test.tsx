@@ -84,6 +84,7 @@ vi.mock("./ConsultationDialog", () => ({ ConsultationDialog: () => null }));
 
 import { Providers } from "@/app/providers";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useLeadTimeline } from "@/hooks/useLeads";
 import { useAuthStore } from "@/lib/stores/auth.store";
 import {
@@ -147,9 +148,11 @@ interface TuyChonMan {
   docSan?: TimelineItem[];
   /** Hộp thoại sửa một lượt cũ đang mở, che form. */
   hopThoai?: boolean;
+  /** Khung nổi nhỏ (như Trợ lý nhắc hẹn) đang mở: không che cả màn, nên không đánh dấu ẩn form. */
+  khungNoi?: boolean;
 }
 
-function Man({ leadId, docSan, hopThoai = false }: TuyChonMan) {
+function Man({ leadId, docSan, hopThoai = false, khungNoi = false }: TuyChonMan) {
   return (
     <Providers>
       <ConsultationSaveRunner />
@@ -160,6 +163,10 @@ function Man({ leadId, docSan, hopThoai = false }: TuyChonMan) {
           <textarea aria-label="Ghi chú của lượt cũ" />
         </DialogContent>
       </Dialog>
+      <Popover open={khungNoi}>
+        <PopoverTrigger>Trợ lý</PopoverTrigger>
+        <PopoverContent>Hẹn sắp tới</PopoverContent>
+      </Popover>
       {docSan && <DocSan dong={docSan} />}
       <section aria-label="form">
         <QuickConsultationSectionV2 key={leadId} leadId={leadId} />
@@ -188,6 +195,10 @@ async function mo(tuyChon: Partial<TuyChonMan> = {}) {
     },
     hopThoai: async (hopThoai: boolean) => {
       man.rerender(<Man leadId={1} {...tuyChon} hopThoai={hopThoai} />);
+      await troi(300);
+    },
+    khungNoi: async (khungNoi: boolean) => {
+      man.rerender(<Man leadId={1} {...tuyChon} khungNoi={khungNoi} />);
       await troi(300);
     },
   };
@@ -429,6 +440,47 @@ describe("Ctrl+Enter chỉ có tác dụng khi người dùng đang ở form", (
     expect(mayChu.lenh).toHaveLength(0);
 
     await troi(5000);
+    expect(mayChu.lenh).toHaveLength(1);
+  });
+
+  const veTrang = () => {
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    expect(document.activeElement).toBe(document.body);
+  };
+
+  it("khung nổi nhỏ đang mở, tiêu điểm rơi về trang: không lưu; đóng khung thì lưu được", async () => {
+    const man = await mo();
+    chon("Hẹn gọi lại");
+    await man.khungNoi(true);
+    expect(screen.getByText("Hẹn sắp tới")).toBeInTheDocument();
+    // Khác hộp thoại: khung này không để lại dấu ẩn nào trên form.
+    const form = screen.getByRole("region", { name: "form" });
+    expect(form.closest('[aria-hidden="true"], [inert]')).toBeNull();
+    veTrang();
+    ctrlEnter();
+    await troi(50);
+    expect(mayChu.lenh).toHaveLength(0);
+
+    await man.khungNoi(false);
+    veTrang();
+    ctrlEnter();
+    await troi(50);
+    expect(mayChu.lenh).toHaveLength(1);
+  });
+
+  it.each(["inert", "aria-hidden"])("form bị đánh dấu %s: không lưu; bỏ dấu thì lưu được", async (dau) => {
+    await mo();
+    chon("Hẹn gọi lại");
+    const form = screen.getByRole("region", { name: "form" });
+    form.setAttribute(dau, dau === "inert" ? "" : "true");
+    veTrang();
+    ctrlEnter();
+    await troi(50);
+    expect(mayChu.lenh).toHaveLength(0);
+
+    form.removeAttribute(dau);
+    ctrlEnter();
+    await troi(50);
     expect(mayChu.lenh).toHaveLength(1);
   });
 
