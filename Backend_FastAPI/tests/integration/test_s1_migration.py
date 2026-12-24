@@ -873,7 +873,7 @@ async def test_ham_trung_ten_trung_than_dung_len_giua_luc_cai_khong_duoc_nhan_la
     try:
         truoc = await _luoc_do(k), await _trigger_s1(k)
         loi = await _chay_va_chen_ngang(ten, "_upgrade_sql", _sang_pg_catalog(cau))
-        assert (getattr(loi, "sqlstate", loi), getattr(loi, "detail", None)) == ("QLC35", "function %s(): thiếu" % ham_s1)
+        assert (getattr(loi, "sqlstate", loi), getattr(loi, "detail", None)) == ("QLC35", "function %s(): khác định nghĩa" % ham_s1)
         await k.execute("DROP FUNCTION pg_catalog.%s()" % ham_s1)
         assert (await _luoc_do(k), await _trigger_s1(k)) == truoc
     finally:
@@ -895,10 +895,55 @@ async def test_ha_cap_go_nham_ban_sao_o_pg_catalog_thi_rollback_tron(csdl_truoc_
         ban_sao = ";".join((bang, ham, mig.SQL_TRIGGERS[0]))
         # Trigger thứ nhất viết tên trần: sau hai câu trên, cả bảng lẫn hàm của nó đều ra bản ở ``pg_catalog``.
         loi = await _chay_va_chen_ngang(ten, "_downgrade_sql", ban_sao)
-        assert getattr(loi, "sqlstate", loi) == "QLC35"
+        assert getattr(loi, "sqlstate", loi) == "QLC35" and "table %s" % BANG in loi.detail.split("; ")
         assert await _o_dau(k, BANG) == "pg_catalog"  # khối rollback trọn nên bản sao vẫn còn
         await k.execute("SET allow_system_table_mods = on; DROP TABLE pg_catalog.%s" % BANG)
         await k.execute(";".join("DROP FUNCTION pg_catalog.%s()" % h for h in HAM))
+        assert (await _luoc_do(k), await _trigger_s1(k), await _casbin(k)) == truoc
+    finally:
+        await k.close()
+
+
+@pytest.mark.parametrize("ham_s1", HAM)
+async def test_ha_cap_con_sot_mot_ham_ma_ham_ay_bi_che_thi_dung_khong_go_quyen(csdl_truoc_s1, ham_s1):
+    """Codex lần 9 U1: phần S1 đã bị gỡ tay chỉ còn một hàm, và ``pg_catalog`` có hàm trùng tên ⇒ trước đây đếm ra 0 đối tượng, khối xoá sáu
+    dòng quyền rồi báo đã gỡ, hàm thật còn nguyên."""
+    ten, mig = csdl_truoc_s1, _mig()
+    (cau,) = [s for s in mig.STATEMENTS if "FUNCTION %s()\nRETURNS TRIGGER" % ham_s1 in s]
+    k = await asyncpg.connect(_url(ten, "postgresql"))
+    try:
+        await k.execute(mig._upgrade_sql())
+        await k.execute(";".join(s for s in mig.DROP_STATEMENTS if s != "DROP FUNCTION %s()" % ham_s1))
+        await k.execute(_sang_pg_catalog(cau))
+        assert await k.fetchval("SELECT count(*) FROM pg_proc WHERE proname = $1", ham_s1) == 2  # tiền đề
+        with pytest.raises(asyncpg.PostgresError) as e:
+            await k.execute(mig._downgrade_sql())
+        assert e.value.sqlstate == "QLC33" and "function %s(): khác định nghĩa" % ham_s1 in e.value.detail
+        assert await _casbin(k) == set(mig.CASBIN_POLICIES)
+    finally:
+        await k.close()
+
+
+#: Thứ trùng tên với bảng / dãy số MỚI của S1 ở ``pg_catalog``, dựng khi S1 đã cài. Mặc định trỏ sang dãy số kia in ra y hệt mặc định đúng.
+CHE_TEN_MOI = {
+    BANG: BANG_CHE % (BANG, BANG),
+    BANG + "_id_seq": "SET allow_system_table_mods = on; CREATE SEQUENCE pg_catalog.%s_id_seq; "
+    "ALTER TABLE public.%s ALTER COLUMN id SET DEFAULT nextval('pg_catalog.%s_id_seq')" % (BANG, BANG, BANG),
+}
+
+
+@pytest.mark.parametrize("che", list(CHE_TEN_MOI))
+@pytest.mark.parametrize("ham", ["_upgrade_sql", "_downgrade_sql"])
+async def test_ten_moi_cua_s1_co_ban_trung_o_pg_catalog_thi_dung_khong_doi_gi(csdl_truoc_s1, ham, che):
+    ten, mig = csdl_truoc_s1, _mig()
+    k = await asyncpg.connect(_url(ten, "postgresql"))
+    try:
+        await k.execute(mig._upgrade_sql())
+        await k.execute(CHE_TEN_MOI[che])
+        truoc = await _luoc_do(k), await _trigger_s1(k), await _casbin(k)
+        with pytest.raises(asyncpg.PostgresError) as e:
+            await k.execute(getattr(mig, ham)())
+        assert (e.value.sqlstate, e.value.detail) == ("QLC34", "pg_catalog." + che)
         assert (await _luoc_do(k), await _trigger_s1(k), await _casbin(k)) == truoc
     finally:
         await k.close()
@@ -914,7 +959,7 @@ async def test_thieu_bang_nen_thi_alembic_noi_ten_bang_thieu(csdl_truoc_s1, huon
         await k.execute(CACH_VANG["doi_luoc_do"] % "admission_review_run")
         dau, dich = (TRUOC, SAU) if huong == "upgrade" else (SAU, TRUOC)
         rc, out = await _alembic(ten, huong, dich)
-        assert rc != 0 and "S1ListBaseMissing" in out and "Bảng: admission_review_run." in out, out[-3000:]
+        assert rc != 0 and "S1ListBaseMissing" in out and "Tên: admission_review_run." in out, out[-3000:]
         assert await _phien_ban(k) == dau
     finally:
         await k.close()

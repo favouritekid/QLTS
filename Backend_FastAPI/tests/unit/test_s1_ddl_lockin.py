@@ -15,6 +15,7 @@ import importlib.util
 import inspect
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import CheckConstraint, ForeignKeyConstraint, Index, UniqueConstraint
@@ -349,7 +350,15 @@ def test_go_xong_dem_lai_trong_cung_cau():
     """Hậu điều kiện của hạ cấp, cùng lẽ với lần cài: mọi câu gỡ chạy xong chưa chứng minh phần S1 thật đã đi."""
     sql = _chuan_hoa(_mig()._downgrade_sql())
     sau_go = sql[sql.index("DROP COLUMN scope_kind") : sql.index("ERRCODE = 'QLC35'")]
-    assert "INTO n_present, v_diff" in sau_go and "IF n_present <> 0 THEN" in sau_go
+    assert "INTO n_present, v_diff, v_present" in sau_go and "IF n_present <> 0 THEN" in sau_go
+
+
+@pytest.mark.parametrize("chieu, cau", [("Nâng cấp", "Lệch: table x."), ("Hạ cấp", "Còn lại: table x.")])
+def test_loi_huy_sau_khi_doi_noi_ro_da_hoan_tac_va_ke_ten(chieu, cau):
+    """Codex lần 9 U3: "không để lại gì" ở chiều hạ cấp bị hiểu là phần S1 đã được gỡ."""
+    loi = SimpleNamespace(orig=SimpleNamespace(sqlstate="QLC35", detail="table x"))
+    chu = str(_mig()._known_error(loi, chieu))
+    assert "Đã hoàn tác toàn bộ thay đổi của lần chạy này" in chu and chu.endswith(cau) and "không để lại gì" not in chu
 
 
 def test_cai_xong_so_lai_dinh_nghia_trong_cung_cau():

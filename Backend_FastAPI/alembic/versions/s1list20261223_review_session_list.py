@@ -375,6 +375,8 @@ _SESSION, _MEMBER, _RUN = (
     for name in ("admission_review_session", "admission_review_session_member", "admission_review_run")
 )
 #: Ba hàm cũng vậy: tra bằng tên trần thì một hàm trùng tên, trùng thân dựng lên ở ``pg_catalog`` giữa lúc cài được nhận thay hàm của S1.
+#: Tên lấy từ ``proname``, không từ ``regprocedure``: hàm bị che thì ``regprocedure`` in kèm lược đồ, trượt phép nối theo tên, và hạ cấp đếm
+#: ra 0 đối tượng trong khi hàm thật còn đó (Codex lần 9 U1). Bị che thì định nghĩa mang đuôi ``SHADOWED``: trigger sẽ gọi hàm kia.
 _FUNCTIONS = ", ".join("to_regprocedure(quote_ident(current_schema()) || '.%s')" % name for name in FUNCTION_SIGNATURES)
 #: Đối tượng ĐANG CÓ trên ba bảng, cùng dạng với :data:`EXPECTED_OBJECTS`. Không hiệu lực thì định nghĩa mang thêm đuôi (``INVALID`` /
 #: ``DISABLED``) ⇒ không bao giờ khớp: chỉ mục hỏng; trigger tắt hoặc chỉ chạy ở bản sao; khoá ngoại bị tắt trigger hệ thống. ``NOT VALID``
@@ -414,8 +416,9 @@ ACTUAL_OBJECTS = f"""SELECT 'table'::text AS kind, r.relname::text AS name,
       JOIN pg_class r ON r.oid = i.indexrelid
      WHERE i.indrelid = {_MEMBER}
     UNION ALL
-    SELECT 'function', p.oid::regprocedure::text,
+    SELECT 'function', p.proname || '()',
            concat_ws('|', l.lanname, p.provolatile, p.prosecdef, array_to_string(p.proconfig, ','), md5(p.prosrc))
+           || CASE WHEN pg_function_is_visible(p.oid) THEN '' ELSE ' SHADOWED' END
       FROM pg_proc p
       JOIN pg_language l ON l.oid = p.prolang
      WHERE p.oid IN ({_FUNCTIONS})
@@ -458,15 +461,22 @@ _DECLARE_PIN = """v_search_path text := current_setting('search_path');
 #: trùng tên trên chính kết nối này (Codex lần 6 Y3); bảng thật còn đó mà ``pg_catalog`` có bảng trùng tên thì tên trần ra bảng ấy, vì
 #: PostgreSQL luôn tra ``pg_catalog`` trước đường tìm (Codex lần 8 T1). Không đưa ``pg_catalog`` ra sau lược đồ nhà: khi ấy một hàm trùng
 #: tên hàm có sẵn (``now``, ``btrim``) lại đứng trước hàm thật.
+#: Bảng và dãy số MỚI của S1 thì chưa chắc đã có, nên chỉ đòi ``pg_catalog`` không có thứ trùng tên: có thì các câu gỡ trúng nhầm bảng kia,
+#: và mặc định trỏ sang dãy số kia in ra y hệt mặc định đúng.
 BASE_CHECK = (
-    """SELECT string_agg(b.name, ', ' ORDER BY b.name) INTO v_diff
-      FROM unnest(ARRAY[%s]) AS b(name)
-     WHERE NOT EXISTS (
-        SELECT 1 FROM pg_catalog.pg_class r JOIN pg_catalog.pg_namespace n ON n.oid = r.relnamespace
-         WHERE n.nspname = current_schema() AND r.relname = b.name AND r.relkind IN ('r', 'p') AND r.relpersistence <> 't'
-           AND r.oid = to_regclass(quote_ident(b.name))
-     )"""
-    % ", ".join("'%s'" % name for name in BASE_TABLES),
+    """SELECT string_agg(x.name, ', ' ORDER BY x.name) INTO v_diff
+      FROM (
+        SELECT b.name FROM unnest(ARRAY[%s]) AS b(name)
+         WHERE NOT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_class r JOIN pg_catalog.pg_namespace n ON n.oid = r.relnamespace
+             WHERE n.nspname = current_schema() AND r.relname = b.name AND r.relkind IN ('r', 'p') AND r.relpersistence <> 't'
+               AND r.oid = to_regclass(quote_ident(b.name))
+         )
+        UNION ALL
+        SELECT 'pg_catalog.' || r.relname FROM pg_catalog.pg_class r
+         WHERE r.relnamespace = 'pg_catalog'::regnamespace AND r.relname IN ('%s', '%s_id_seq')
+      ) AS x(name)"""
+    % (", ".join("'%s'" % name for name in BASE_TABLES), NEW_TABLE, NEW_TABLE),
     """IF v_diff IS NOT NULL THEN
         RAISE EXCEPTION 's1list20261223: bang nen vang mat hoac bi bang trung ten che - dung, khong doi gi'
             USING ERRCODE = '%s', DETAIL = v_diff;
@@ -482,7 +492,7 @@ def _literal(value: str) -> str:
 
 _EXPECTED_ROWS = ",\n        ".join("(%s)" % ", ".join(_literal(v) for v in row) for row in EXPECTED_OBJECTS)
 #: ``n_present`` = số đối tượng mang tên của S1; ``v_diff`` = những cái thiếu / khác định nghĩa (loại + tên, cho câu lỗi), NULL khi đủ và
-#: đúng cả. ``n_present = 0`` ⇒ chưa cài; ``v_diff IS NULL`` ⇒ đã cài; còn lại ⇒ dừng.
+#: đúng cả; ``v_present`` = tên những cái đang có. ``n_present = 0`` ⇒ chưa cài; ``v_diff IS NULL`` ⇒ đã cài; còn lại ⇒ dừng.
 INSTALLED_STATE = f"""WITH expected(kind, name, definition) AS (VALUES
         {_EXPECTED_ROWS}
     ), actual AS (
@@ -490,8 +500,9 @@ INSTALLED_STATE = f"""WITH expected(kind, name, definition) AS (VALUES
     )
     SELECT count(a.name),
            string_agg(e.kind || ' ' || e.name || CASE WHEN a.name IS NULL THEN ': thiếu' ELSE ': khác định nghĩa' END, '; '
-                      ORDER BY e.kind, e.name) FILTER (WHERE a.definition IS DISTINCT FROM e.definition)
-      INTO n_present, v_diff
+                      ORDER BY e.kind, e.name) FILTER (WHERE a.definition IS DISTINCT FROM e.definition),
+           string_agg(e.kind || ' ' || e.name, '; ' ORDER BY e.kind, e.name) FILTER (WHERE a.name IS NOT NULL)
+      INTO n_present, v_diff, v_present
       FROM expected e LEFT JOIN actual a ON a.kind = e.kind AND a.name = e.name"""
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -629,6 +640,7 @@ DO $s1_list$
 DECLARE
     {_DECLARE_PIN}
     v_diff text;
+    v_present text;
     n_present bigint;
     n_casbin bigint;
 BEGIN
@@ -668,8 +680,8 @@ def _known_error(e: DBAPIError, direction: str) -> Optional[RuntimeError]:
         )
     if state == SQLSTATE_BASE_MISSING:
         return S1ListBaseMissing(
-            head + "có bảng nền vắng khỏi lược đồ đang giữ bảng lần xét, hoặc bị một bảng trùng tên ở pg_catalog che. Không đổi gì — xem "
-            "lại CSDL trước khi chạy lại. Bảng: %s." % detail
+            head + "có bảng nền vắng khỏi lược đồ đang giữ bảng lần xét, hoặc pg_catalog có bảng / dãy số trùng tên. Không đổi gì — xem lại "
+            "CSDL trước khi chạy lại. Tên: %s." % detail
         )
     if state == SQLSTATE_HALF_INSTALLED:
         return S1ListHalfInstalled(
@@ -677,9 +689,13 @@ def _known_error(e: DBAPIError, direction: str) -> Optional[RuntimeError]:
             "Không đổi gì — đối chiếu lược đồ bằng tay trước khi chạy lại. Lệch: %s." % (INSTALLED_TOTAL, detail)
         )
     if state == SQLSTATE_INSTALL_MISMATCH:
+        what, label = (
+            ("vừa gỡ xong mà phần S1 vẫn còn", "Còn lại") if direction == "Hạ cấp"
+            else ("vừa cài xong mà có đối tượng không đúng định nghĩa", "Lệch")
+        )
         return S1ListInstallMismatch(
-            head + "vừa cài (hoặc gỡ) xong mà phần S1 không đúng như phải có. Câu DO đã rollback trọn, không để lại gì — xem thứ gì trên "
-            "máy này xen vào (event trigger, đối tượng trùng tên ở pg_catalog, bản PostgreSQL khác). Lệch: %s." % detail
+            head + "%s. Đã hoàn tác toàn bộ thay đổi của lần chạy này, lược đồ y như trước khi chạy — xem thứ gì trên máy này xen vào (event "
+            "trigger, đối tượng trùng tên ở pg_catalog, bản PostgreSQL khác). %s: %s." % (what, label, detail)
         )
     if state == SQLSTATE_DOWNGRADE_DATA_PRESENT:
         return S1ListDataPresent(
@@ -728,6 +744,7 @@ DO $s1_list_down$
 DECLARE
     {_DECLARE_PIN}
     v_diff text;
+    v_present text;
     n_present bigint;
     n_sessions bigint;
     n_members bigint;
@@ -745,7 +762,7 @@ BEGIN
     {INSTALLED_STATE};
         IF n_present <> 0 THEN
             RAISE EXCEPTION 's1list20261223 downgrade: vua go xong ma con doi tuong - rollback'
-                USING ERRCODE = '{SQLSTATE_INSTALL_MISMATCH}', DETAIL = 'còn ' || n_present || ' đối tượng';
+                USING ERRCODE = '{SQLSTATE_INSTALL_MISMATCH}', DETAIL = v_present;
         END IF;
     ELSIF n_present <> 0 THEN
         RAISE EXCEPTION 's1list20261223 downgrade: do dang, co % doi tuong - dung, khong go gi', n_present
