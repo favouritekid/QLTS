@@ -129,10 +129,15 @@ const saveDraftNow = (draftKey: string) => {
   }
 };
 
-/** Khung nổi đang mở. Khung không chiếm cả màn hình (Trợ lý nhắc hẹn) không đánh dấu ẩn phần bên dưới nên phải tự tìm. */
-const OPEN_LAYER = ["dialog", "alertdialog", "menu", "listbox"]
-  .map((role) => `[role="${role}"][data-state="open"]`)
-  .join(", ");
+/**
+ * Khung nổi đang mở. Khung không chiếm cả màn hình (Trợ lý nhắc hẹn) không đánh dấu ẩn phần bên dưới nên phải tự tìm. Hộp thoại tự
+ * viết (khung nhắc gọi lại) không có `data-state`: có mặt là đang mở. Menu và danh sách thì phải ghi rõ đang mở, vì có loại nằm sẵn
+ * trong trang.
+ */
+const OPEN_LAYER = [
+  ...["dialog", "alertdialog"].map((role) => `[role="${role}"]:not([data-state="closed"])`),
+  ...["menu", "listbox"].map((role) => `[role="${role}"][data-state="open"]`),
+].join(", ");
 
 /**
  * Ctrl+Enter chỉ thuộc về form khi người dùng đang ở form: tiêu điểm nằm trong form, hoặc không nằm ở đâu cả mà không có khung nào

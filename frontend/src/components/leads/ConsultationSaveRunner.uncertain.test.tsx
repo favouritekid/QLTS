@@ -468,6 +468,26 @@ describe("Ctrl+Enter chỉ có tác dụng khi người dùng đang ở form", (
     expect(mayChu.lenh).toHaveLength(1);
   });
 
+  it.each([
+    ["hộp thoại tự viết, không có data-state (như khung nhắc gọi lại)", { role: "alertdialog" }, 0],
+    ["hộp thoại đã đóng mà còn nằm trong trang", { role: "dialog", "data-state": "closed" }, 1],
+    ["danh sách nằm sẵn trong trang", { role: "listbox" }, 1],
+  ])("tiêu điểm ở trang, có %s", async (_ten, thuocTinh, soLenh) => {
+    await mo();
+    chon("Hẹn gọi lại");
+    const khung = document.createElement("div");
+    Object.entries(thuocTinh).forEach(([ten, giaTri]) => khung.setAttribute(ten, giaTri));
+    document.body.append(khung);
+    try {
+      veTrang();
+      ctrlEnter();
+      await troi(50);
+      expect(mayChu.lenh).toHaveLength(soLenh);
+    } finally {
+      khung.remove();
+    }
+  });
+
   it.each(["inert", "aria-hidden"])("form bị đánh dấu %s: không lưu; bỏ dấu thì lưu được", async (dau) => {
     await mo();
     chon("Hẹn gọi lại");
