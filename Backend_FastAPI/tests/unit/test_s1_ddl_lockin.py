@@ -355,11 +355,12 @@ def test_go_xong_dem_lai_trong_cung_cau():
 
 @pytest.mark.parametrize("chieu, cau", [("Nâng cấp", "Lệch lúc kiểm, trước khi hoàn tác: table x."), ("Hạ cấp", "Còn lại lúc kiểm, trước khi hoàn tác: table x.")])
 def test_loi_huy_sau_khi_doi_noi_ro_da_hoan_tac_va_ke_ten(chieu, cau):
-    """Codex lần 9 U3, lần 10 W3: câu lỗi chỉ nói về phần của lần chạy này. "Không để lại gì" bị hiểu là phần S1 đã được gỡ; "lược đồ y như
-    trước" thì sai khi phiên khác vừa đổi thứ khác."""
+    """Codex lần 9 U3, lần 10 W3, lần 11 Y3: câu lỗi chỉ nói điều khối biết chắc. "Không để lại gì" bị hiểu là phần S1 đã được gỡ; "lược đồ
+    y như trước" sai khi phiên khác vừa đổi thứ khác; "toàn bộ thay đổi" sai vì số đã lấy bằng ``nextval`` không trả lại khi rollback."""
     loi = SimpleNamespace(orig=SimpleNamespace(sqlstate="QLC35", detail="table x"))
     chu = str(_mig()._known_error(loi, chieu))
-    assert "Đã hoàn tác toàn bộ thay đổi của lần chạy này" in chu and chu.endswith(cau) and "không để lại gì" not in chu and "như trước" not in chu
+    assert "Giao dịch của khối DO đã bị rollback" in chu and chu.endswith(cau)
+    assert not [c for c in ("không để lại gì", "như trước", "toàn bộ") if c in chu]
 
 
 def test_cai_xong_so_lai_dinh_nghia_trong_cung_cau():

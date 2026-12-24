@@ -711,7 +711,7 @@ def _known_error(e: DBAPIError, direction: str) -> Optional[RuntimeError]:
             else ("vừa cài xong mà có đối tượng không đúng định nghĩa", "Lệch")
         )
         return S1ListInstallMismatch(
-            head + "%s. Đã hoàn tác toàn bộ thay đổi của lần chạy này — xem thứ gì trên máy này xen vào (event trigger, đối tượng trùng tên "
+            head + "%s. Giao dịch của khối DO đã bị rollback — xem thứ gì trên máy này xen vào (event trigger, đối tượng trùng tên "
             "ở pg_catalog, bản PostgreSQL khác). %s lúc kiểm, trước khi hoàn tác: %s." % (what, label, detail)
         )
     if state == SQLSTATE_DOWNGRADE_DATA_PRESENT:
