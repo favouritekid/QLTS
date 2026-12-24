@@ -471,6 +471,7 @@ describe("Ctrl+Enter chỉ có tác dụng khi người dùng đang ở form", (
   it.each([
     ["hộp thoại tự viết, không có data-state (như khung nhắc gọi lại)", { role: "alertdialog" }, 0],
     ["hộp thoại đã đóng mà còn nằm trong trang", { role: "dialog", "data-state": "closed" }, 1],
+    ["hộp xác nhận đã đóng mà còn nằm trong trang", { role: "alertdialog", "data-state": "closed" }, 1],
     ["danh sách nằm sẵn trong trang", { role: "listbox" }, 1],
   ])("tiêu điểm ở trang, có %s", async (_ten, thuocTinh, soLenh) => {
     await mo();

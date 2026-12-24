@@ -12,7 +12,6 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
-from sqlalchemy import text
 
 import app as app_package
 from app import models
@@ -21,6 +20,7 @@ from app.repositories.lead_repository import LeadRepository
 from app.schemas.collaborator import CollaboratorUpdate, LeadClaimCreate, LeadClaimData
 from app.services import admission_service, collaborator_service, lead_service
 from app.services.status_helper import StatusHelper
+from tests._cho_khoa import cho_bi_chan
 
 OLD = datetime(2026, 3, 2, 1, 0, tzinfo=timezone.utc)
 RECENT = timedelta(minutes=5)
@@ -101,12 +101,7 @@ async def test_giao_tay_dung_luc_nguoi_khac_vua_chuyen_lead(
         luot = asyncio.create_task(
             lead_service.assign_lead_manually(giao, lead.id, officer_user_2.id, admin_user)
         )
-        for _ in range(100):
-            if await chuyen.scalar(text("SELECT count(*) FROM pg_locks WHERE NOT granted")):
-                break
-            await asyncio.sleep(0.05)
-        else:
-            raise AssertionError("lệnh giao tay phải đứng đợi khoá")
+        await cho_bi_chan(chuyen, luot)
         await chuyen.commit()
         await luot
         await giao.commit()

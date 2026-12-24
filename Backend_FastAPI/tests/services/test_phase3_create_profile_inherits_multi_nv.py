@@ -36,12 +36,12 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import text
 
 from app import models
 from app.database import AsyncSessionLocal
 from app.services import admission_service
 from app.utils.exceptions import BadRequest, ResourceNotFoundError
+from tests._cho_khoa import cho_bi_chan
 
 
 pytestmark = pytest.mark.asyncio
@@ -281,12 +281,7 @@ async def test_create_profile_khong_gianh_lead_dang_duoc_chuyen(
                 academic_year=seed_round_path_lead["academic_year"],
             )
         )
-        for _ in range(100):
-            if await chuyen.scalar(text("SELECT count(*) FROM pg_locks WHERE NOT granted")):
-                break
-            await asyncio.sleep(0.05)
-        else:
-            raise AssertionError("lượt tạo hồ sơ phải đứng đợi khoá")
+        await cho_bi_chan(chuyen, luot)
         await chuyen.commit()
         with pytest.raises(ResourceNotFoundError):
             await luot
