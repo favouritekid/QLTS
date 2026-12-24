@@ -270,6 +270,7 @@ def _function_definition(create_sql: str) -> str:
 #: Lần cài đầu cũng so với bảng này trước khi xong ⇒ PostgreSQL in khác chữ thì cả lần cài dừng (fail-closed, không để lại gì).
 EXPECTED_OBJECTS = (
     ("table", "admission_review_session_member", "r|p|f"),
+    ("sequence", "admission_review_session_member_id_seq", "S|p|integer|1|1|1|2147483647|1|f OWNED"),
     ("column", "admission_review_session.scope_kind", "character varying(10) NOT NULL DEFAULT 'year'::character varying"),
     ("column", "admission_review_session.old_decision_number", "character varying(100)"),
     ("column", "admission_review_session.old_decision_date", "date"),
@@ -378,6 +379,10 @@ _SESSION, _MEMBER, _RUN = (
 #: Tên lấy từ ``proname``, không từ ``regprocedure``: hàm bị che thì ``regprocedure`` in kèm lược đồ, trượt phép nối theo tên, và hạ cấp đếm
 #: ra 0 đối tượng trong khi hàm thật còn đó (Codex lần 9 U1). Bị che thì định nghĩa mang đuôi ``SHADOWED``: trigger sẽ gọi hàm kia.
 _FUNCTIONS = ", ".join("to_regprocedure(quote_ident(current_schema()) || '.%s')" % name for name in FUNCTION_SIGNATURES)
+#: Dãy số của cột ``id`` cũng là một đối tượng: mặc định của cột chỉ in TÊN, nên một bảng thường mang đúng tên ấy vẫn cho ra chữ y hệt
+#: (Codex lần 10 W1). ``OWNED`` = thuộc cột ``id``, tức gỡ bảng thì nó đi theo; tra ``pg_depend`` vì
+#: ``pg_get_serial_sequence`` tự báo lỗi khi bảng đã mất, đúng lúc cần đếm dãy số còn sót.
+_SEQUENCE = "to_regclass(quote_ident(current_schema()) || '.admission_review_session_member_id_seq')"
 #: Đối tượng ĐANG CÓ trên ba bảng, cùng dạng với :data:`EXPECTED_OBJECTS`. Không hiệu lực thì định nghĩa mang thêm đuôi (``INVALID`` /
 #: ``DISABLED``) ⇒ không bao giờ khớp: chỉ mục hỏng; trigger tắt hoặc chỉ chạy ở bản sao; khoá ngoại bị tắt trigger hệ thống. ``NOT VALID``
 #: của ràng buộc do chính PostgreSQL in ra. Cột mang thêm ``COLLATE`` khi khác mặc định của kiểu (collation không phân biệt hoa thường thì
@@ -388,6 +393,18 @@ ACTUAL_OBJECTS = f"""SELECT 'table'::text AS kind, r.relname::text AS name,
            concat_ws('|', r.relkind, r.relpersistence, r.relrowsecurity) AS definition
       FROM pg_class r
      WHERE r.oid = {_MEMBER}
+    UNION ALL
+    SELECT 'sequence', r.relname::text,
+           concat_ws('|', r.relkind, r.relpersistence, q.seqtypid::regtype, q.seqstart, q.seqincrement, q.seqmin, q.seqmax, q.seqcache,
+                     q.seqcycle)
+           || CASE WHEN EXISTS (
+               SELECT 1 FROM pg_depend d JOIN pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid
+                WHERE d.classid = 'pg_class'::regclass AND d.objid = r.oid AND d.deptype = 'a'
+                  AND d.refclassid = 'pg_class'::regclass AND d.refobjid = {_MEMBER} AND a.attname = 'id'
+           ) THEN ' OWNED' ELSE '' END
+      FROM pg_class r
+      LEFT JOIN pg_sequence q ON q.seqrelid = r.oid
+     WHERE r.oid = {_SEQUENCE}
     UNION ALL
     SELECT 'column', r.relname || '.' || a.attname,
            format_type(a.atttypid, a.atttypmod)
@@ -694,8 +711,8 @@ def _known_error(e: DBAPIError, direction: str) -> Optional[RuntimeError]:
             else ("vừa cài xong mà có đối tượng không đúng định nghĩa", "Lệch")
         )
         return S1ListInstallMismatch(
-            head + "%s. Đã hoàn tác toàn bộ thay đổi của lần chạy này, lược đồ y như trước khi chạy — xem thứ gì trên máy này xen vào (event "
-            "trigger, đối tượng trùng tên ở pg_catalog, bản PostgreSQL khác). %s: %s." % (what, label, detail)
+            head + "%s. Đã hoàn tác toàn bộ thay đổi của lần chạy này — xem thứ gì trên máy này xen vào (event trigger, đối tượng trùng tên "
+            "ở pg_catalog, bản PostgreSQL khác). %s lúc kiểm, trước khi hoàn tác: %s." % (what, label, detail)
         )
     if state == SQLSTATE_DOWNGRADE_DATA_PRESENT:
         return S1ListDataPresent(

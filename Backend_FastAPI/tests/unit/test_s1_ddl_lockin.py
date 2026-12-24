@@ -353,12 +353,13 @@ def test_go_xong_dem_lai_trong_cung_cau():
     assert "INTO n_present, v_diff, v_present" in sau_go and "IF n_present <> 0 THEN" in sau_go
 
 
-@pytest.mark.parametrize("chieu, cau", [("Nâng cấp", "Lệch: table x."), ("Hạ cấp", "Còn lại: table x.")])
+@pytest.mark.parametrize("chieu, cau", [("Nâng cấp", "Lệch lúc kiểm, trước khi hoàn tác: table x."), ("Hạ cấp", "Còn lại lúc kiểm, trước khi hoàn tác: table x.")])
 def test_loi_huy_sau_khi_doi_noi_ro_da_hoan_tac_va_ke_ten(chieu, cau):
-    """Codex lần 9 U3: "không để lại gì" ở chiều hạ cấp bị hiểu là phần S1 đã được gỡ."""
+    """Codex lần 9 U3, lần 10 W3: câu lỗi chỉ nói về phần của lần chạy này. "Không để lại gì" bị hiểu là phần S1 đã được gỡ; "lược đồ y như
+    trước" thì sai khi phiên khác vừa đổi thứ khác."""
     loi = SimpleNamespace(orig=SimpleNamespace(sqlstate="QLC35", detail="table x"))
     chu = str(_mig()._known_error(loi, chieu))
-    assert "Đã hoàn tác toàn bộ thay đổi của lần chạy này" in chu and chu.endswith(cau) and "không để lại gì" not in chu
+    assert "Đã hoàn tác toàn bộ thay đổi của lần chạy này" in chu and chu.endswith(cau) and "không để lại gì" not in chu and "như trước" not in chu
 
 
 def test_cai_xong_so_lai_dinh_nghia_trong_cung_cau():
@@ -398,7 +399,8 @@ def test_bang_dinh_nghia_phu_dung_moi_doi_tuong_migration_tao():
     alter, (tao,), cm = " ".join(mig.ALTER_SESSION), mig.CREATE_TABLES, " ".join(mig.CREATE_INDEXES)
     cot_moi = re.findall(r"^\t(\w+) (?:SERIAL|INTEGER|TIMESTAMP|TEXT)", tao, re.M)
     assert len(cot_moi) == tao.count("\n") - 7  # 9 cột = số dòng của câu CREATE trừ khoá chính, năm ràng buộc và dấu đóng
-    can = {("table", ds), ("constraint", ds + "_pkey"), ("index", ds + "_pkey")}
+    assert tao.count(" SERIAL ") == 1  # mỗi cột SERIAL là một dãy số
+    can = {("table", ds), ("sequence", ds + "_id_seq"), ("constraint", ds + "_pkey"), ("index", ds + "_pkey")}
     can |= {("column", "%s.%s" % (lx, c)) for c in re.findall(r"ADD COLUMN (\w+)", alter)}
     can |= {("column", "%s.%s" % (ds, c)) for c in cot_moi}
     can |= {("constraint", c) for c in re.findall(r"(?:ADD )?CONSTRAINT (\w+)", alter + tao)}
@@ -406,7 +408,7 @@ def test_bang_dinh_nghia_phu_dung_moi_doi_tuong_migration_tao():
     can |= {("function", c) for c in mig.FUNCTION_SIGNATURES}
     can |= {("trigger", c) for c in re.findall(r"CREATE TRIGGER (\w+)", " ".join(mig.STATEMENTS))}
     co = [(loai, ten) for loai, ten, _ in mig.EXPECTED_OBJECTS]
-    assert set(co) == can and len(co) == len(can) == mig.INSTALLED_TOTAL == 34
+    assert set(co) == can and len(co) == len(can) == mig.INSTALLED_TOTAL == 35
 
 
 def test_nang_cap_chi_cai_khi_chua_co_gi_va_van_bu_casbin():
