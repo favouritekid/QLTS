@@ -784,6 +784,127 @@ async def test_bang_quyen_bi_doi_trong_luc_cho_khoa_thi_dung_khong_doi_gi(csdl_t
             await c.close()
 
 
+#: Dựng bảng trùng tên, đủ cột, ở ``pg_catalog`` — lược đồ PostgreSQL luôn tra TRƯỚC đường tìm (Codex lần 8 T1).
+BANG_CHE = 'SET allow_system_table_mods = on; CREATE TABLE pg_catalog."%s" (LIKE public."%s" INCLUDING ALL)'
+
+
+async def _o_dau(k, ten_tran: str) -> str:
+    return await k.fetchval("SELECT relnamespace::regnamespace::text FROM pg_class WHERE oid = to_regclass($1)", '"%s"' % ten_tran)
+
+
+@pytest.mark.parametrize("bang", BANG_NEN)
+@pytest.mark.parametrize("ham", ["_upgrade_sql", "_downgrade_sql"])
+async def test_bang_trung_ten_o_pg_catalog_che_bang_nen_thi_dung_khong_doi_gi(csdl_truoc_s1, ham, bang):
+    """Bảng thật vẫn đủ và bị khoá đúng, nhưng tên trần ra bảng kia: trước đây sáu dòng quyền chèn, đếm (hoặc xoá) trên bảng kia rồi khối
+    báo xong."""
+    ten = csdl_truoc_s1
+    k = await asyncpg.connect(_url(ten, "postgresql"))
+    try:
+        if ham == "_downgrade_sql":
+            await k.execute(_mig()._upgrade_sql())
+        truoc = await _luoc_do(k), await _trigger_s1(k), await _casbin(k)
+        await k.execute(BANG_CHE % (bang, bang))
+        assert await _o_dau(k, bang) == "pg_catalog"  # tiền đề
+        with pytest.raises(asyncpg.PostgresError) as e:
+            await k.execute(getattr(_mig(), ham)())
+        assert (e.value.sqlstate, e.value.detail) == ("QLC34", bang)
+        await k.execute('DROP TABLE pg_catalog."%s"' % bang)
+        assert (await _luoc_do(k), await _trigger_s1(k), await _casbin(k)) == truoc
+    finally:
+        await k.close()
+
+
+async def _chay_va_chen_ngang(ten, ham: str, chen_ngang: str):
+    """Chạy khối ``ham``, dừng nó ở câu ``CREATE`` / ``DROP TRIGGER`` đầu tiên (sau hai lần kiểm bảng nền, trước câu quyền), cho phiên khác
+    chạy ``chen_ngang`` rồi thả ra. Trả lỗi của khối, ``None`` nếu nó báo xong."""
+    k, giu, pha = [await asyncpg.connect(_url(ten, "postgresql")) for _ in range(3)]
+    try:
+        await giu.execute(
+            "CREATE FUNCTION public.dung_lai() RETURNS event_trigger AS $$ BEGIN "
+            "IF current_setting('thu.dung_lai', true) = '1' THEN PERFORM pg_catalog.pg_advisory_xact_lock(7); END IF; END $$ LANGUAGE plpgsql; "
+            "CREATE EVENT TRIGGER dung_lai ON ddl_command_start WHEN TAG IN ('CREATE TRIGGER', 'DROP TRIGGER') "
+            "EXECUTE FUNCTION public.dung_lai(); "
+            "SELECT pg_advisory_lock(7)"
+        )
+        await k.execute("SET thu.dung_lai = '1'")
+        chay = asyncio.create_task(k.execute(getattr(_mig(), ham)()))
+        await _cho_bi_chan(giu, k.get_server_pid())
+        await pha.execute("SET lock_timeout = '5s'")
+        await pha.execute(chen_ngang)
+        await giu.execute("SELECT pg_advisory_unlock(7)")
+        return (await asyncio.gather(chay, return_exceptions=True))[0]
+    finally:
+        await giu.execute("DROP EVENT TRIGGER IF EXISTS dung_lai")
+        for c in (giu, pha, k):
+            await c.close()
+
+
+@pytest.mark.parametrize("ham", ["_upgrade_sql", "_downgrade_sql"])
+async def test_bang_quyen_trung_ten_dung_len_giua_chung_thi_rollback_tron(csdl_truoc_s1, ham):
+    """Khoá bảng thật không cản được phiên khác DỰNG bảng trùng tên ở ``pg_catalog`` sau hai lần kiểm đầu ⇒ phải hỏi lại trước khi xong."""
+    ten = csdl_truoc_s1
+    k = await asyncpg.connect(_url(ten, "postgresql"))
+    try:
+        if ham == "_downgrade_sql":
+            await k.execute(_mig()._upgrade_sql())
+        truoc = await _luoc_do(k), await _trigger_s1(k), await _casbin(k)
+        loi = await _chay_va_chen_ngang(ten, ham, BANG_CHE % ("casbin_rule", "casbin_rule"))
+        assert await _o_dau(k, "casbin_rule") == "pg_catalog"  # tiền đề: phiên kia dựng được thật
+        assert (getattr(loi, "sqlstate", loi), getattr(loi, "detail", None)) == ("QLC34", "casbin_rule")
+        await k.execute("SET allow_system_table_mods = on; DROP TABLE pg_catalog.casbin_rule")
+        assert (await _luoc_do(k), await _trigger_s1(k), await _casbin(k)) == truoc
+    finally:
+        await k.close()
+
+
+def _sang_pg_catalog(cau: str) -> str:
+    """Câu ``CREATE FUNCTION`` của S1, dựng bản sao cùng thân ở ``pg_catalog``."""
+    assert cau.count("CREATE OR REPLACE FUNCTION admission_") == 1
+    return cau.replace("CREATE OR REPLACE FUNCTION admission_", "CREATE FUNCTION pg_catalog.admission_")
+
+
+@pytest.mark.parametrize("ham_s1", HAM)
+async def test_ham_trung_ten_trung_than_o_pg_catalog_khong_duoc_nhan_la_ham_cua_s1(csdl_truoc_s1, ham_s1):
+    """Trigger của S1 khi ấy gọi hàm ở ``pg_catalog``: trước đây phép so cũng tra ra đúng hàm ấy nên báo khớp."""
+    ten, mig = csdl_truoc_s1, _mig()
+    (cau,) = [s for s in mig.STATEMENTS if "FUNCTION %s()\nRETURNS TRIGGER" % ham_s1 in s]
+    k = await asyncpg.connect(_url(ten, "postgresql"))
+    try:
+        truoc = await _luoc_do(k), await _trigger_s1(k)
+        await k.execute(_sang_pg_catalog(cau))
+        with pytest.raises(asyncpg.PostgresError) as e:
+            await k.execute(mig._upgrade_sql())
+        assert (e.value.sqlstate, e.value.detail) == ("QLC35", "function %s(): thiếu" % ham_s1)
+        await k.execute("DROP FUNCTION pg_catalog.%s()" % ham_s1)
+        assert (await _luoc_do(k), await _trigger_s1(k)) == truoc
+    finally:
+        await k.close()
+
+
+async def test_ha_cap_go_nham_ban_sao_o_pg_catalog_thi_rollback_tron(csdl_truoc_s1):
+    """Hậu điều kiện của hạ cấp: phiên khác dựng trọn bản sao phần S1 (bảng, trigger, ba hàm) ở ``pg_catalog`` lúc khối đang chạy ⇒ các câu
+    gỡ trúng bản sao mà vẫn "thành công", bảng danh sách thật còn nguyên."""
+    ten, mig = csdl_truoc_s1, _mig()
+    k = await asyncpg.connect(_url(ten, "postgresql"))
+    try:
+        await k.execute(mig._upgrade_sql())
+        # Mẫu để chép dựng TRƯỚC: lúc chen ngang thì khối đang giữ khoá độc quyền trên bảng danh sách thật.
+        await k.execute("CREATE SCHEMA noi_khac; CREATE TABLE noi_khac.%s (LIKE public.%s INCLUDING ALL)" % (BANG, BANG))
+        truoc = await _luoc_do(k), await _trigger_s1(k), await _casbin(k)
+        ham = ";".join(_sang_pg_catalog(s) for s in (mig.SQL_FN_MEMBER_GUARD, mig.SQL_FN_SESSION_SCOPE_GUARD, mig.SQL_FN_RUN_SCOPE_GUARD))
+        bang = (BANG_CHE % (BANG, BANG)).replace("LIKE public.", "LIKE noi_khac.")
+        ban_sao = ";".join((bang, ham, mig.SQL_TRIGGERS[0]))
+        # Trigger thứ nhất viết tên trần: sau hai câu trên, cả bảng lẫn hàm của nó đều ra bản ở ``pg_catalog``.
+        loi = await _chay_va_chen_ngang(ten, "_downgrade_sql", ban_sao)
+        assert await _o_dau(k, BANG) == "pg_catalog"  # tiền đề (khối rollback trọn nên bản sao vẫn còn)
+        assert (getattr(loi, "sqlstate", loi), getattr(loi, "detail", None) or "")[0] == "QLC35", loi
+        await k.execute("SET allow_system_table_mods = on; DROP TABLE pg_catalog.%s" % BANG)
+        await k.execute(";".join("DROP FUNCTION pg_catalog.%s()" % h for h in HAM))
+        assert (await _luoc_do(k), await _trigger_s1(k), await _casbin(k)) == truoc
+    finally:
+        await k.close()
+
+
 @pytest.mark.parametrize("huong", ["upgrade", "downgrade"])
 async def test_thieu_bang_nen_thi_alembic_noi_ten_bang_thieu(csdl_truoc_s1, huong):
     ten = csdl_truoc_s1
@@ -794,7 +915,7 @@ async def test_thieu_bang_nen_thi_alembic_noi_ten_bang_thieu(csdl_truoc_s1, huon
         await k.execute(CACH_VANG["doi_luoc_do"] % "admission_review_run")
         dau, dich = (TRUOC, SAU) if huong == "upgrade" else (SAU, TRUOC)
         rc, out = await _alembic(ten, huong, dich)
-        assert rc != 0 and "S1ListBaseMissing" in out and "Thiếu: admission_review_run." in out, out[-3000:]
+        assert rc != 0 and "S1ListBaseMissing" in out and "Bảng: admission_review_run." in out, out[-3000:]
         assert await _phien_ban(k) == dau
     finally:
         await k.close()

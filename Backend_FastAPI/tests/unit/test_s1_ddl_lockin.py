@@ -322,12 +322,34 @@ def test_moi_bang_co_san_goi_bang_ten_tran_deu_duoc_doi_co_that_va_khoa(ham):
 
 
 @pytest.mark.parametrize("ham", ["_upgrade_sql", "_downgrade_sql"])
-def test_doi_du_bang_nen_truoc_va_sau_khi_khoa(ham):
-    """Trước khoá để câu lỗi nêu được tên bảng thiếu; sau khoá vì chỉ khi ấy bảng mới không thể bị đổi tên hay dời lược đồ nữa."""
+def test_doi_du_bang_nen_truoc_khoa_sau_khoa_va_truoc_khi_xong(ham):
+    """Trước khoá để câu lỗi nêu được tên bảng thiếu; sau khoá vì chỉ khi ấy bảng mới không thể bị đổi tên hay dời lược đồ nữa; sau câu quyền
+    cuối cùng vì bảng trùng tên vẫn dựng được ở ``pg_catalog`` lúc khối đang chạy. Lần cuối phải hỏi khi đường tìm còn ghim."""
     sql = getattr(_mig(), ham)()
-    truoc, sau = [i.start() for i in re.finditer("ERRCODE = 'QLC34'", sql)]
+    truoc, sau, cuoi = [i.start() for i in re.finditer("ERRCODE = 'QLC34'", sql)]
     khoa = [i.start() for i in re.finditer("EXECUTE format[(]'LOCK TABLE", sql)]
+    quyen = max(i.start() for i in re.finditer("(?:INSERT INTO|DELETE FROM|FROM) casbin_rule", sql))
     assert len(khoa) == 5 and truoc < khoa[0] and khoa[-1] < sau < sql.index("WITH expected")
+    assert quyen < cuoi < sql.index("set_config('search_path', v_search_path, true)")
+
+
+@pytest.mark.parametrize("ham", ["_upgrade_sql", "_downgrade_sql"])
+def test_moi_lan_doi_bang_nen_deu_hoi_ten_tran_ra_dung_bang_ay(ham):
+    sql = _chuan_hoa(getattr(_mig(), ham)())
+    assert sql.count("AND r.oid = to_regclass(quote_ident(b.name))") == sql.count("ERRCODE = 'QLC34'") == 3
+
+
+def test_ham_cua_s1_chi_tra_o_luoc_do_da_ghim():
+    mod = _mig()
+    du_ten = ["to_regprocedure(quote_ident(current_schema()) || '.%s')" % h for h in mod.FUNCTION_SIGNATURES]
+    assert [h for h in du_ten if h not in mod.ACTUAL_OBJECTS] == [] and mod.ACTUAL_OBJECTS.count("to_regprocedure(") == len(du_ten)
+
+
+def test_go_xong_dem_lai_trong_cung_cau():
+    """Hậu điều kiện của hạ cấp, cùng lẽ với lần cài: mọi câu gỡ chạy xong chưa chứng minh phần S1 thật đã đi."""
+    sql = _chuan_hoa(_mig()._downgrade_sql())
+    sau_go = sql[sql.index("DROP COLUMN scope_kind") : sql.index("ERRCODE = 'QLC35'")]
+    assert "INTO n_present, v_diff" in sau_go and "IF n_present <> 0 THEN" in sau_go
 
 
 def test_cai_xong_so_lai_dinh_nghia_trong_cung_cau():

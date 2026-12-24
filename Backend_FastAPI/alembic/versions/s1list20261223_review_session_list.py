@@ -70,9 +70,9 @@ SQLSTATE_CASBIN_COUNT = "QLC31"
 SQLSTATE_DOWNGRADE_DATA_PRESENT = "QLC32"
 #: SQLSTATE: CSDL có MỘT PHẦN đối tượng của S1 — không phải kết quả của migration này ⇒ dừng để người vận hành xem.
 SQLSTATE_HALF_INSTALLED = "QLC33"
-#: SQLSTATE: lược đồ đang giữ bảng lần xét thiếu một bảng nền ⇒ dừng trước khi đổi gì.
+#: SQLSTATE: bảng nền vắng khỏi lược đồ đang giữ bảng lần xét, hoặc bị bảng trùng tên che ⇒ dừng, không đổi gì.
 SQLSTATE_BASE_MISSING = "QLC34"
-#: SQLSTATE: vừa cài xong mà có đối tượng không đúng định nghĩa ⇒ rollback trọn, không để lại hàng rào hụt.
+#: SQLSTATE: vừa cài xong mà có đối tượng không đúng định nghĩa, hoặc vừa gỡ xong mà còn đối tượng ⇒ rollback trọn.
 SQLSTATE_INSTALL_MISMATCH = "QLC35"
 DOWNGRADE_FLAG = "S1_LIST_DOWNGRADE_DROP_DATA_ENABLED"
 
@@ -374,6 +374,8 @@ _SESSION, _MEMBER, _RUN = (
     "to_regclass(quote_ident(current_schema()) || '.%s')" % name
     for name in ("admission_review_session", "admission_review_session_member", "admission_review_run")
 )
+#: Ba hàm cũng vậy: tra bằng tên trần thì một hàm trùng tên, trùng thân ở ``pg_catalog`` được nhận thay hàm của S1.
+_FUNCTIONS = ", ".join("to_regprocedure(quote_ident(current_schema()) || '.%s')" % name for name in FUNCTION_SIGNATURES)
 #: Đối tượng ĐANG CÓ trên ba bảng, cùng dạng với :data:`EXPECTED_OBJECTS`. Không hiệu lực thì định nghĩa mang thêm đuôi (``INVALID`` /
 #: ``DISABLED``) ⇒ không bao giờ khớp: chỉ mục hỏng; trigger tắt hoặc chỉ chạy ở bản sao; khoá ngoại bị tắt trigger hệ thống. ``NOT VALID``
 #: của ràng buộc do chính PostgreSQL in ra. Cột mang thêm ``COLLATE`` khi khác mặc định của kiểu (collation không phân biệt hoa thường thì
@@ -416,9 +418,7 @@ ACTUAL_OBJECTS = f"""SELECT 'table'::text AS kind, r.relname::text AS name,
            concat_ws('|', l.lanname, p.provolatile, p.prosecdef, array_to_string(p.proconfig, ','), md5(p.prosrc))
       FROM pg_proc p
       JOIN pg_language l ON l.oid = p.prolang
-     WHERE p.oid IN (to_regprocedure('admission_review_session_member_guard()'),
-                     to_regprocedure('admission_review_session_scope_guard()'),
-                     to_regprocedure('admission_review_run_scope_guard()'))
+     WHERE p.oid IN ({_FUNCTIONS})
     UNION ALL
     SELECT 'trigger', t.tgname::text,
            replace(pg_get_triggerdef(t.oid), quote_ident(current_schema()) || '.', '')
@@ -454,18 +454,21 @@ UNPIN_SETTINGS = (
 _DECLARE_PIN = """v_search_path text := current_setting('search_path');
     v_quote_all text := current_setting('quote_all_identifiers');"""
 
-#: Đủ bảng nền là bảng THẬT ở lược đồ đã ghim ⇒ tên trần chỉ có thể trỏ vào chúng (lược đồ ấy đứng trước ``pg_temp``). Thiếu một bảng thì
-#: ``LOCK TABLE`` / ``CREATE TRIGGER`` rơi xuống bảng tạm trùng tên trên chính kết nối này rồi báo cài xong (Codex lần 6 Y3).
+#: Đủ bảng nền là bảng THẬT ở lược đồ đã ghim, VÀ tên trần của từng bảng trỏ đúng vào nó. Bảng thật vắng thì tên trần rơi xuống bảng tạm
+#: trùng tên trên chính kết nối này (Codex lần 6 Y3); bảng thật còn đó mà ``pg_catalog`` có bảng trùng tên thì tên trần ra bảng ấy, vì
+#: PostgreSQL luôn tra ``pg_catalog`` trước đường tìm (Codex lần 8 T1). Không đưa ``pg_catalog`` ra sau lược đồ nhà: khi ấy một hàm trùng
+#: tên hàm có sẵn (``now``, ``btrim``) lại đứng trước hàm thật.
 BASE_CHECK = (
     """SELECT string_agg(b.name, ', ' ORDER BY b.name) INTO v_diff
       FROM unnest(ARRAY[%s]) AS b(name)
      WHERE NOT EXISTS (
         SELECT 1 FROM pg_catalog.pg_class r JOIN pg_catalog.pg_namespace n ON n.oid = r.relnamespace
          WHERE n.nspname = current_schema() AND r.relname = b.name AND r.relkind IN ('r', 'p') AND r.relpersistence <> 't'
+           AND r.oid = to_regclass(quote_ident(b.name))
      )"""
     % ", ".join("'%s'" % name for name in BASE_TABLES),
     """IF v_diff IS NOT NULL THEN
-        RAISE EXCEPTION 's1list20261223: thieu bang nen o luoc do dang giu bang lan xet - dung, khong doi gi'
+        RAISE EXCEPTION 's1list20261223: bang nen vang mat hoac bi bang trung ten che - dung, khong doi gi'
             USING ERRCODE = '%s', DETAIL = v_diff;
     END IF"""
     % SQLSTATE_BASE_MISSING,
@@ -579,11 +582,11 @@ class S1ListHalfInstalled(RuntimeError):
 
 
 class S1ListBaseMissing(RuntimeError):
-    """Lược đồ đang giữ bảng lần xét thiếu một bảng nền — không đổi gì."""
+    """Bảng nền vắng khỏi lược đồ đang giữ bảng lần xét, hoặc bị một bảng trùng tên che — không đổi gì."""
 
 
 class S1ListInstallMismatch(RuntimeError):
-    """Vừa cài xong mà có đối tượng không đúng định nghĩa — đã rollback trọn."""
+    """Vừa cài xong mà có đối tượng không đúng định nghĩa, hoặc vừa gỡ xong mà còn đối tượng — đã rollback trọn."""
 
 
 def _error_field(e: DBAPIError, *names: str) -> str:
@@ -612,6 +615,12 @@ def _before() -> str:
     return _join(PIN_SETTINGS, BASE_CHECK, (lock_timeout,), locks, BASE_CHECK, (INSTALLED_STATE,))
 
 
+def _after() -> str:
+    """Phần cuối chung của hai chiều: hỏi bảng nền LẦN CUỐI rồi trả lại cấu hình. Bảng trùng tên có thể được dựng ở ``pg_catalog`` sau lần hỏi
+    trước; câu nào đã trúng nó thì giao dịch này còn giữ khoá trên nó, nên nó chưa thể biến mất trước lần hỏi này."""
+    return _join(BASE_CHECK, UNPIN_SETTINGS)
+
+
 def _upgrade_sql() -> str:
     install = _join(ALTER_SESSION, CREATE_TABLES, CREATE_INDEXES, STATEMENTS)
     casbin = _join(CASBIN_INSERTS, CASBIN_CHECK)
@@ -638,7 +647,7 @@ BEGIN
         RAISE NOTICE 's1list20261223: luoc do da cai du tu lan truoc, bo qua phan cai';
     END IF;
     {casbin};
-    {_join(UNPIN_SETTINGS)};
+    {_after()};
     RAISE NOTICE 's1list20261223: lan xet theo danh sach da cai';
 END
 $s1_list$
@@ -659,8 +668,8 @@ def _known_error(e: DBAPIError, direction: str) -> Optional[RuntimeError]:
         )
     if state == SQLSTATE_BASE_MISSING:
         return S1ListBaseMissing(
-            head + "lược đồ đang giữ bảng lần xét không có đủ bảng nền. Không đổi gì — xem lại CSDL và đường tìm trước khi chạy lại. "
-            "Thiếu: %s." % detail
+            head + "có bảng nền vắng khỏi lược đồ đang giữ bảng lần xét, hoặc bị một bảng trùng tên ở pg_catalog che. Không đổi gì — xem "
+            "lại CSDL trước khi chạy lại. Bảng: %s." % detail
         )
     if state == SQLSTATE_HALF_INSTALLED:
         return S1ListHalfInstalled(
@@ -669,8 +678,8 @@ def _known_error(e: DBAPIError, direction: str) -> Optional[RuntimeError]:
         )
     if state == SQLSTATE_INSTALL_MISMATCH:
         return S1ListInstallMismatch(
-            head + "vừa cài xong mà có đối tượng không đúng định nghĩa. Câu DO đã rollback trọn, không để lại gì — xem thứ gì trên máy này "
-            "sửa đối tượng lúc tạo (event trigger, bản PostgreSQL khác). Lệch: %s." % detail
+            head + "vừa cài (hoặc gỡ) xong mà phần S1 không đúng như phải có. Câu DO đã rollback trọn, không để lại gì — xem thứ gì trên "
+            "máy này xen vào (event trigger, đối tượng trùng tên ở pg_catalog, bản PostgreSQL khác). Lệch: %s." % detail
         )
     if state == SQLSTATE_DOWNGRADE_DATA_PRESENT:
         return S1ListDataPresent(
@@ -733,6 +742,11 @@ BEGIN
                 n_sessions, n_members USING ERRCODE = '{SQLSTATE_DOWNGRADE_DATA_PRESENT}';
         END IF;
     {drops};
+    {INSTALLED_STATE};
+        IF n_present <> 0 THEN
+            RAISE EXCEPTION 's1list20261223 downgrade: vua go xong ma con doi tuong - rollback'
+                USING ERRCODE = '{SQLSTATE_INSTALL_MISMATCH}', DETAIL = 'còn ' || n_present || ' đối tượng';
+        END IF;
     ELSIF n_present <> 0 THEN
         RAISE EXCEPTION 's1list20261223 downgrade: do dang, co % doi tuong - dung, khong go gi', n_present
             USING ERRCODE = '{SQLSTATE_HALF_INSTALLED}', DETAIL = v_diff;
@@ -740,7 +754,7 @@ BEGIN
         RAISE NOTICE 's1list20261223 downgrade: luoc do da go tu lan truoc, bo qua phan go';
     END IF;
     {casbin};
-    {_join(UNPIN_SETTINGS)};
+    {_after()};
 END
 $s1_list_down$
 """
