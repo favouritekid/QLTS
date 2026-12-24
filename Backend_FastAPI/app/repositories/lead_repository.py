@@ -14,7 +14,7 @@ Benefits:
 
 import unicodedata
 from datetime import datetime, timezone
-from typing import List, Optional, Sequence, Tuple
+from typing import List, Optional, Tuple
 
 from sqlalchemy import String, and_, case, cast, func, literal, or_, select, type_coerce
 from sqlalchemy.dialects.postgresql import JSONB
