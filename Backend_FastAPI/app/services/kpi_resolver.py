@@ -108,20 +108,28 @@ class OfficerYear:
     def annual_enrollment(self) -> Optional[int]:
         return ka.allocated_total(self.plans) if self.plans else None
 
+    def _rows(self, month: int) -> List[KpiPlanMonth]:
+        return [m for plan in self.plans for m in plan.months if m.month == month]
+
     def month_row(self, month: int) -> Optional[KpiPlanMonth]:
         """
         Hàng của tháng ấy trong kế hoạch của cán bộ; hàng đang giao đứng trước.
 
-        Người chuyển đơn vị có hai kế hoạch, nhưng mỗi tháng chỉ một bên đang giao.
+        Người chuyển đơn vị có hai kế hoạch. Máy chỉ cho một bên giao mỗi tháng, trừ dữ
+        liệu bản cũ để lại.
         """
-        rows = [m for plan in self.plans for m in plan.months if m.month == month]
+        rows = self._rows(month)
         return next((m for m in rows if ka.is_allocated(m)), rows[0] if rows else None)
 
     def month_enrollment(self, month: int) -> Optional[int]:
-        row = self.month_row(month)
-        if row is None or not ka.is_allocated(row):
-            return None
-        return row.enrollment_target
+        """
+        Cộng mọi kế hoạch đang giao tháng ấy, như ``annual_enrollment`` cộng cả năm.
+
+        Bản cũ cho hai đơn vị cùng giao một tháng: chỉ lấy một bên thì 12 tháng không
+        khớp với cả năm.
+        """
+        targets = [m.enrollment_target for m in self._rows(month) if ka.is_allocated(m)]
+        return sum(targets) if targets else None
 
     def unit_month(self, month: int) -> Optional[KpiPlanMonth]:
         months = self.unit_plan.months if self.unit_plan is not None else ()

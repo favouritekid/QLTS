@@ -149,9 +149,14 @@ class KpiPlanningRepository(BaseRepository[KpiPlan]):
     async def list_officer_plans(
         self, unit_id: int, fiscal_year: int, *, lock: bool = False
     ) -> List[KpiPlan]:
-        """Mọi kế hoạch cán bộ đang chạy ở đơn vị, kể cả của người đã khoá, đã chuyển."""
+        """
+        Mọi kế hoạch cán bộ đang chạy ở đơn vị, kèm người giữ.
+
+        Kể cả của người đã khoá, đã chuyển.
+        """
         query = (
             select(KpiPlan)
+            .options(selectinload(KpiPlan.officer))
             .where(
                 KpiPlan.unit_id == unit_id,
                 KpiPlan.fiscal_year == fiscal_year,

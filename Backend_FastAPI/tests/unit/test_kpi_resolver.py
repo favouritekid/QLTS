@@ -88,6 +88,14 @@ def test_hai_don_vi_trong_nam_thi_cong_lai():
         assert (cb.annual_enrollment, cb.month_enrollment(THANG)) == (50, 6)
 
 
+def test_hai_don_vi_cung_giao_mot_thang_thi_cong_ca_hai():
+    """Bản cũ cho giao ở đơn vị mới khi đơn vị cũ chưa trả: tháng phải khớp với năm."""
+    cu, moi = _ke_hoach(20, _thang(20)), _ke_hoach(30, _thang(30))
+    for thu_tu in ((cu, moi), (moi, cu)):
+        cb = _can_bo(*thu_tu)
+        assert cb.annual_enrollment == cb.month_enrollment(THANG) == 50
+
+
 # ---------------------------------------------------------------- mục tiêu khác
 
 

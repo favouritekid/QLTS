@@ -172,6 +172,10 @@ async def _unit_year(
         open_month=ka.open_month(fiscal_year, datetime_helpers.today_vn()),
         unit_plan=unit_plan,
         officer_plans={plan.officer_id: plan for plan in officer_plans},
+        officer_names={
+            plan.officer_id: ka.display_name(plan.officer, plan.officer_id)
+            for plan in officer_plans
+        },
     )
 
 

@@ -183,6 +183,9 @@ def _officer_row(
         "held_target": (
             ka.target_from(plan, book.open_month) if plan is not None else 0
         ),
+        "is_holding": (
+            plan is not None and ka.is_allocated_from(plan, book.open_month)
+        ),
         "achieved_ytd": achieved[officer_id],
         "progress_pct": ka.progress_pct(achieved[officer_id], target or 0),
     }

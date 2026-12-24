@@ -44,7 +44,6 @@ from app.schemas.kpi_planning import (
     KpiPlanUpdate,
     MonthOverrideRequest,
     MonthOverrideResponse,
-    MonthResetRequest,
     ReleaseRequest,
     ReleaseResponse,
     WorkingDaysOverrideRequest,
@@ -52,7 +51,6 @@ from app.schemas.kpi_planning import (
 from app.services import kpi_planning_service
 from app.services.calendar_service import get_holiday_status
 from app.services.kpi_allocation import AllocationItem
-from app.utils.exceptions import ResourceNotFoundError
 
 router = APIRouter(
     prefix="/api/admin/kpi-planning",
@@ -266,18 +264,10 @@ async def regenerate_plan(
     summary="Preview a unit KPI plan (dry-run)",
 )
 async def preview_plan(
-    data: KpiPlanPreview,
+    data: Annotated[KpiPlanPreview, Depends(deps.get_kpi_plan_preview_for_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
-    current_user: Annotated[User, AdminOrManagerDep],
 ):
-    """
-    Xem trước số sẽ lưu, cạnh số đang lưu. Không ghi gì.
-
-    Quản lý chỉ xem được đơn vị mình (404).
-    """
-    if current_user.role == "manager":
-        if data.unit_id != deps.manager_unit_scope_or_deny(current_user):
-            raise ResourceNotFoundError(detail="Không tìm thấy đơn vị.")
+    """Xem trước số sẽ lưu, cạnh số đang lưu. Không ghi gì."""
     return await kpi_planning_service.preview_plan(
         db,
         unit_id=data.unit_id,
@@ -449,16 +439,20 @@ async def override_month(
     summary="Clear overrides of a plan month",
 )
 async def reset_month(
-    data: MonthResetRequest,
+    fields: Annotated[
+        Optional[List[str]], Depends(deps.get_kpi_month_fields_to_reset)
+    ],
     month: Annotated[KpiPlanMonth, Depends(deps.get_kpi_plan_month_for_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
     current_user: Annotated[User, AdminOrManagerDep],
 ):
     """
     Bỏ ghi đè. ``fields=null`` là bỏ hết, kể cả ngày công (trả về lịch).
+
+    Quản lý không bỏ được ngày công quản trị đã đặt.
     """
     month, callback = await kpi_planning_service.reset_month_override(
-        db, month, fields=data.fields, user_id=current_user.id
+        db, month, fields=fields, user_id=current_user.id
     )
     response = MonthOverrideResponse.model_validate(month)
     await _save(db, callback)

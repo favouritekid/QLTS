@@ -252,21 +252,27 @@ def target_from(plan: PlanLike, month: int) -> int:
     return sum(m.enrollment_target for m in plan.months if m.month >= month)
 
 
-def redistribute(plan: PlanLike, from_month: int, unit_weights: Sequence[int]) -> None:
+def redistribute(
+    plan: PlanLike,
+    from_month: int,
+    unit_weights: Sequence[int],
+    owner: Optional[str] = None,
+) -> None:
     """
     Chia lại chỉ tiêu từ ``from_month``: phần đem chia là chỉ tiêu năm trừ các tháng
     trước mốc.
 
     Chỉ chia vào tháng ĐANG GIAO, theo trọng số của đơn vị. Tháng không giao đứng yên
-    ở 0.
+    ở 0. ``owner`` là tên cán bộ, để câu lỗi chỉ đúng người khi làm cả loạt.
     """
     kept = target_before(plan, from_month)
     to_split = plan.annual_enrollment_target - kept
     if to_split < 0:
+        of_owner = f" của {owner}" if owner else ""
         raise KpiRuleViolation(
             "KPI_TARGET_BELOW_PAST",
-            f"Chỉ tiêu năm {plan.annual_enrollment_target} em thấp hơn {kept} em "
-            f"đã đặt cho các tháng trước tháng {from_month}.",
+            f"Chỉ tiêu năm {plan.annual_enrollment_target} em{of_owner} thấp hơn "
+            f"{kept} em đã đặt cho các tháng trước tháng {from_month}.",
         )
     window = sorted(
         (m for m in plan.months if m.month >= from_month and is_allocated(m)),
@@ -285,20 +291,27 @@ def redistribute(plan: PlanLike, from_month: int, unit_weights: Sequence[int]) -
 
 
 def assign(
-    plan: PlanLike, annual_target: int, from_month: int, unit_weights: Sequence[int]
+    plan: PlanLike,
+    annual_target: int,
+    from_month: int,
+    unit_weights: Sequence[int],
+    owner: Optional[str] = None,
 ) -> None:
     """Đặt chỉ tiêu năm và mở giao MỌI tháng từ ``from_month``, rồi chia lại."""
     plan.annual_enrollment_target = annual_target
     for month in plan.months:
         if month.month >= from_month:
             month.weight = Decimal(unit_weights[month.month - 1]) / WEIGHT_SCALE
-    redistribute(plan, from_month, unit_weights)
+    redistribute(plan, from_month, unit_weights, owner)
 
 
 def release(plan: PlanLike, from_month: int) -> int:
     """
     Trả phần từ ``from_month`` về đơn vị: các tháng ấy thành tháng không giao, chỉ tiêu
     năm hạ xuống phần còn giữ. Trả về số em được trả.
+
+    Kế hoạch của bản cũ có thể có 12 tháng cộng lại hơn chỉ tiêu năm; khi ấy chỉ tiêu
+    năm giữ nguyên chứ không tăng.
     """
     returning = [m for m in plan.months if m.month >= from_month and is_allocated(m)]
     if not returning:
@@ -310,7 +323,8 @@ def release(plan: PlanLike, from_month: int) -> int:
     for month in returning:
         month.enrollment_target = 0
         month.weight = NOT_ALLOCATED
-    plan.annual_enrollment_target = sum(m.enrollment_target for m in plan.months)
+    kept = sum(m.enrollment_target for m in plan.months)
+    plan.annual_enrollment_target = min(before, kept)
     return before - plan.annual_enrollment_target
 
 
@@ -435,6 +449,8 @@ class UnitYearPlans:
     open_month: int
     unit_plan: Optional[PlanLike]
     officer_plans: Dict[int, PlanLike] = field(default_factory=dict)
+    #: Chỉ để câu lỗi gọi đúng tên người.
+    officer_names: Mapping[int, str] = field(default_factory=dict)
 
     # --- đọc
 
@@ -476,6 +492,7 @@ class UnitYearPlans:
                 officer_id: PlanDraft.copy_of(plan)
                 for officer_id, plan in self.officer_plans.items()
             },
+            officer_names=self.officer_names,
         )
 
     def _required_unit_plan(self) -> PlanLike:
@@ -514,22 +531,24 @@ class UnitYearPlans:
         )
         validate_annual_target(new_target)
         weights_changed = new_weights != old_weights
-        if new_target == plan.annual_enrollment_target and not weights_changed:
+        target_changed = new_target != plan.annual_enrollment_target
+        if not target_changed and not weights_changed:
             return []
-        if new_target < self.allocated:
+        if target_changed and new_target < self.allocated:
             raise KpiRuleViolation(
                 "KPI_TARGET_BELOW_ALLOCATED",
-                f"Không hạ được xuống {new_target} em: "
-                f"đơn vị đã giao {self.allocated} em cho cán bộ.",
+                f"Chỉ tiêu đơn vị không được thấp hơn {self.allocated} em đã giao "
+                "cho cán bộ.",
             )
         if weights_changed:
             plan.seasonal_weights = stored_weights(new_weights)
         assign(plan, new_target, self.open_month, new_weights)
         changed = [plan]
         if weights_changed:
-            for officer_plan in self.officer_plans.values():
+            for officer_id, officer_plan in self.officer_plans.items():
                 if is_allocated_from(officer_plan, self.open_month):
-                    redistribute(officer_plan, self.open_month, new_weights)
+                    name = self.officer_names.get(officer_id)
+                    redistribute(officer_plan, self.open_month, new_weights, name)
                     changed.append(officer_plan)
         return changed
 
@@ -577,6 +596,7 @@ class UnitYearPlans:
         self._check_from_month(from_month)
         unit_target = self._required_unit_plan().annual_enrollment_target
         weights = self.weights
+        allocated_before = self.allocated
         if not items or len({i.officer_id for i in items}) != len(items):
             raise KpiRuleViolation(
                 "KPI_ALLOCATION_INVALID",
@@ -615,9 +635,10 @@ class UnitYearPlans:
                 is_allocated(m) for m in plan.months if m.month >= from_month
             ):
                 continue
-            assign(plan, item.annual_target, from_month, weights)
+            assign(plan, item.annual_target, from_month, weights, name)
             changed.append(plan)
-        if self.allocated > unit_target:
+        # Đơn vị vốn đã giao vượt từ bản cũ thì vẫn cho hạ dần, miễn không vượt thêm.
+        if self.allocated > max(unit_target, allocated_before):
             raise KpiRuleViolation(
                 "KPI_ALLOCATION_EXCEEDS_UNIT",
                 f"Tổng giao cho cán bộ là {self.allocated} em, vượt chỉ tiêu "

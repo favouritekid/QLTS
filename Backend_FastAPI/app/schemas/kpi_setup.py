@@ -18,6 +18,7 @@ class OfficerCoverage(BaseModel):
     plan_id: Optional[int] = None  # None = chưa giao chỉ tiêu
     annual_target: Optional[int] = None
     held_target: int  # phần còn giữ từ tháng đang mở trở đi
+    is_holding: bool  # còn tháng đang giao để trả về, kể cả khi các tháng ấy là 0 em
     achieved_ytd: int
     progress_pct: float
 

@@ -274,6 +274,49 @@ async def test_nguoi_da_nghi_da_chuyen_van_co_dong_va_van_giu_cho(
         assert r.status_code == ma, r.text
 
 
+async def test_giu_0_em_o_cac_thang_con_lai_van_phai_tra_ve_duoc(
+    client, don_vi, admin_token_headers, monkeypatch
+):
+    """
+    Chỉ tiêu nhỏ thì vài tháng cuối làm tròn ra 0 em mà vẫn đang giao. Bảng phải báo là
+    còn trả về được, không thì người ấy kẹt: đơn vị mới không giao được cho họ.
+    """
+    dung_dong_ho(monkeypatch, 1)
+    khac = await _them_don_vi()
+    (a,) = await them_can_bo(1, don_vi)
+    ke_hoach_moi = await lap(khac, 100)
+    await giao(await lap(don_vi, 100), {a: 10})
+    dung_dong_ho(monkeypatch, 11)
+    await sua_can_bo(a, unit_id=khac)
+
+    async def dong(o_don_vi) -> tuple:
+        bang = await _bang(client, admin_token_headers)
+        nguoi = _nguoi(_cua(bang, o_don_vi), a)
+        return nguoi["held_target"], nguoi["is_holding"], nguoi["plan_id"]
+
+    async def giao_o_don_vi_moi() -> int:
+        dong_giao = {"officer_id": a, "annual_target": 5, "current_target": 0}
+        r = await client.post(
+            f"{KE_HOACH}/{ke_hoach_moi}/allocations",
+            headers=admin_token_headers,
+            json={"reason": "Nhận ở đơn vị mới", "items": [dong_giao]},
+        )
+        return r.status_code
+
+    con_giu, dang_giao, ke_hoach_cu = await dong(don_vi)
+    assert (con_giu, dang_giao) == (0, True)
+    assert await dong(khac) == (0, False, None)
+    assert await giao_o_don_vi_moi() == 400
+    r = await client.post(
+        f"{KE_HOACH}/{ke_hoach_cu}/release",
+        headers=admin_token_headers,
+        json={"reason": "Đã chuyển đơn vị", "from_month": 11},
+    )
+    assert (r.status_code, r.json()["returned"], r.json()["kept"]) == (200, 0, 10)
+    assert await dong(don_vi) == (0, False, ke_hoach_cu)
+    assert await giao_o_don_vi_moi() == 200
+
+
 async def test_doi_trong_so_giua_nam_thi_chi_nhac(client, don_vi, admin_token_headers):
     """Đơn vị dồn chỉ tiêu về cuối năm trong khi cán bộ đã nhận theo cách chia cũ."""
     (a,) = await them_can_bo(1, don_vi)

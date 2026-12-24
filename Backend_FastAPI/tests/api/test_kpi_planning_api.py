@@ -246,7 +246,16 @@ async def test_ghi_de_thang_qua_http(
     )
     assert (cam.status_code, duoc.status_code) == (403, 200)
     assert duoc.json()["working_days"] == 10
+    # Quản lý bỏ được mục tiêu, không bỏ được ngày công quản trị đã đặt.
     bo = await client.post(f"{mot}/reset", headers=manager_token_headers, json={})
+    assert (bo.status_code, bo.json()["working_days"]) == (200, 10), bo.text
+    assert list(bo.json()["overridden_fields"]) == ["working_days"]
+    dich_danh = {"fields": ["win_rate", "working_days"]}
+    cam = await client.post(
+        f"{mot}/reset", headers=manager_token_headers, json=dich_danh
+    )
+    assert (cam.status_code, (await doc(pid))["cong"][7]) == (403, 10)
+    bo = await client.post(f"{mot}/reset", headers=admin_token_headers, json={})
     assert (bo.status_code, bo.json()["overridden_fields"]) == (200, {})
     assert bo.json()["working_days"] == thang[7].working_days
 

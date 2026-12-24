@@ -158,10 +158,13 @@ async def test_bang_thang_cua_nguoi_chua_duoc_giao(
     assert {m["working_days"] for m in trong["months"]} == {None}
 
     await lap(don_vi, 1200)
+    await nhap_hoc(
+        don_vi, officer_user_in_db["id"], datetime(NAM, 3, 4, 9, tzinfo=VN_TZ)
+    )
     bang = await _mo(client, officer_token_headers, BANG_THANG)
     assert (bang["annual_target"], bang["achieved_ytd"], bang["progress_pct"]) == (
         None,
-        0,
+        1,
         0,
     )
     assert {m["enrollment_target"] for m in bang["months"]} == {None}
@@ -314,7 +317,10 @@ async def test_so_em_da_nhap_hoc_o_the_bang_thang_va_trang_doi(
     officer_token_headers,
     manager_token_headers,
 ):
-    """Thẻ năm đếm ngay; bảng theo tháng chờ tác vụ đêm điền, chưa điền thì trống."""
+    """
+    Cả năm thì thẻ và bảng theo tháng là một số, đếm ngay. Từng tháng thì chờ tác vụ đêm
+    điền, chưa điền thì trống.
+    """
     chi_dung_token(client)
     toi = officer_user_in_db["id"]
     (dong_nghiep,) = await them_can_bo(1, don_vi)
@@ -330,6 +336,8 @@ async def test_so_em_da_nhap_hoc_o_the_bang_thang_va_trang_doi(
     assert nam(await _mo(client, manager_token_headers, scope="unit")) == (100, 3, 3)
     bang = await _mo(client, officer_token_headers, BANG_THANG)
     assert {m["enrollment_actual"] for m in bang["months"]} == {None}
+    dau_bang = (bang["annual_target"], bang["achieved_ytd"], bang["progress_pct"])
+    assert dau_bang == (40, 2, 5)
 
     async with AsyncSessionLocal() as s:
         await kps.fill_month_actuals(
@@ -337,11 +345,6 @@ async def test_so_em_da_nhap_hoc_o_the_bang_thang_va_trang_doi(
         )
         await s.commit()
     bang = await _mo(client, officer_token_headers, BANG_THANG)
-    assert (bang["annual_target"], bang["achieved_ytd"], bang["progress_pct"]) == (
-        40,
-        2,
-        5,
-    )
     da_dien = {
         m["month"]: (m["enrollment_actual"], m["consultations_actual_avg"])
         for m in bang["months"]

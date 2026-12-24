@@ -257,6 +257,29 @@ class TestUnitPlan:
         w.books[1].change_unit(80)
         assert w.books[1].remaining == 0
 
+    def test_dang_giao_vuot_thi_chi_chan_khi_doi_chi_tieu(self):
+        """Kế hoạch cũ: đơn vị 50 em, cán bộ đã giữ 80. Đổi tỷ trọng thì không vướng."""
+        w = world()
+        w.allocate(1, {1: 40, 2: 40})
+        w.books[1].unit_plan.annual_enrollment_target = 50
+        error = refused("KPI_TARGET_BELOW_ALLOCATED", w.books[1].change_unit, 70)
+        assert "không được thấp hơn 80 em" in error.detail
+        assert len(w.books[1].change_unit(weights=EVEN[:11] + [0.087])) == 3
+        w.books[1].change_unit(80)
+        assert w.books[1].remaining == 0
+
+    def test_doi_ty_trong_vuong_ke_hoach_cu_cua_ai_thi_neu_ten_nguoi_ay(self):
+        w = world()
+        w.allocate(1, {1: 60, 2: 60})
+        w.move_to(12)
+        w.books[1].officer_plans[2].annual_enrollment_target = 5
+        w.books[1].officer_names = {2: "Trần Thử"}
+        change = {"weights": EVEN[:11] + [0.087]}
+        copied = w.books[1].copy()
+        for book in (copied, w.books[1]):
+            error = refused("KPI_TARGET_BELOW_PAST", book.change_unit, **change)
+            assert "của Trần Thử" in error.detail
+
     def test_ha_duoi_phan_thang_da_qua_thi_tu_choi(self):
         w = world(target=1200)
         w.move_to(10)
@@ -325,6 +348,28 @@ class TestAllocate:
         w = world()
         error = refused("KPI_ALLOCATION_EXCEEDS_UNIT", w.allocate, 1, {1: 60, 2: 61})
         assert "121 em" in error.detail and "120 em" in error.detail
+
+    def test_dang_giao_vuot_thi_van_ha_dan_duoc(self):
+        """Kế hoạch cũ đã giao vượt: bước nào không làm vượt thêm thì phải cho qua."""
+        w = world()
+        w.allocate(1, {1: 40, 2: 40})
+        w.books[1].unit_plan.annual_enrollment_target = 50
+        error = refused("KPI_ALLOCATION_EXCEEDS_UNIT", w.copy().allocate, 1, {1: 41})
+        assert "81 em" in error.detail and "50 em" in error.detail
+        w.allocate(1, {1: 45, 2: 35})
+        w.allocate(1, {1: 30})
+        assert w.books[1].remaining == -15
+        refused("KPI_ALLOCATION_EXCEEDS_UNIT", w.copy().allocate, 1, {1: 31})
+        w.allocate(1, {2: 20})
+        assert w.books[1].remaining == 0
+
+    def test_ca_loat_vuong_o_ai_thi_neu_ten_nguoi_ay(self):
+        w = world()
+        w.allocate(1, {1: 60, 2: 60})
+        w.move_to(7)
+        past = sum(by_month(w.books[1].officer_plans[2])[:6])
+        error = refused("KPI_TARGET_BELOW_PAST", w.allocate, 1, {1: 50, 2: past - 1})
+        assert "của Cán bộ 2" in error.detail and f"{past} em" in error.detail
 
     @pytest.mark.parametrize(
         "change, reason",
@@ -397,6 +442,22 @@ class TestRelease:
         assert returned == sum(before[7:])
         assert plan.annual_enrollment_target == 60 - returned
         assert w.books[1].remaining == 60 + returned
+
+    @pytest.mark.parametrize("month, kept", [(7, 60), (8, 70), (12, 72)])
+    def test_ke_hoach_cu_lech_tong_thi_tra_ve_khong_lam_tang_chi_tieu(
+        self, month, kept
+    ):
+        """Bản cũ sửa 60 thành 72 mà 12 tháng cộng lại hơn 72: chỉ tiêu năm chỉ hạ."""
+        w = world()
+        w.allocate(1, {1: 60})
+        plan = w.books[1].officer_plans[1]
+        for m in plan.months:
+            m.enrollment_target = 10
+        plan.annual_enrollment_target = 72
+        w.move_to(month)
+        assert w.release(1, 1, from_month=month) == 72 - kept
+        assert plan.annual_enrollment_target == kept
+        assert not ka.is_allocated_from(plan, month)
 
     def test_da_tra_ve_thi_doi_ty_trong_don_vi_khong_lam_song_lai(self):
         w = world()
@@ -736,7 +797,7 @@ def test_chin_bat_bien_dung_sau_moi_thao_tac():
 def split_into_unallocated_months(monkeypatch):
     """Chia lại cả vào tháng không giao: người đã trả về tự có lại chỉ tiêu."""
 
-    def wrong(plan, from_month, unit_weights):
+    def wrong(plan, from_month, unit_weights, owner=None):
         left = plan.annual_enrollment_target - ka.target_before(plan, from_month)
         if left < 0:
             raise KpiRuleViolation("KPI_TARGET_BELOW_PAST", "thấp hơn")
@@ -799,7 +860,7 @@ def redistribute_from_january(monkeypatch):
     monkeypatch.setattr(
         ka,
         "redistribute",
-        lambda plan, from_month, weights: original(plan, 1, weights),
+        lambda plan, from_month, *rest: original(plan, 1, *rest),
     )
 
 

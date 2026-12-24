@@ -86,6 +86,8 @@ Các trường `remaining`, `months_left`, `monthly_target`, `status`, `on_track
 | Chốt | `win_rate` | `win_rate` | `actual_win_rate` → `win_rate_actual` | No — shown as actual/target |
 
 > Mục tiêu từng tháng đi cùng một đường tra với các thẻ ở B1, nên thẻ và bảng luôn cùng số. Số thực tế lấy từ `KpiPlanMonth`, do tác vụ hằng ngày điền. Luôn đủ 12 tháng, kể cả khi chưa giao chỉ tiêu.
+>
+> `null` là chưa có số, không phải 0: ghi "—" và không so đạt hay chưa đạt, ở cả bảng này, dòng tổng và khung tháng hiện tại. Số đã nhập học cả năm ở đầu bảng đếm trực tiếp, cùng hàm với B4, không cộng các tháng.
 
 ---
 

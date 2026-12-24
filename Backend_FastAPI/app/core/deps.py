@@ -42,7 +42,7 @@ from ..utils.exceptions import (
 # ✅ IMPORT REPOSITORY FOR DEPENDENCY
 from ..repositories.admission_config_repository import AdmissionConfigRepository
 from ..schemas.collaborator import CollaboratorCreate
-from ..schemas.kpi_planning import BatchOverrideRequest
+from ..schemas.kpi_planning import BatchOverrideRequest, KpiPlanPreview, MonthResetRequest
 
 
 log = structlog.get_logger(__name__)
@@ -3849,6 +3849,40 @@ async def get_kpi_plan_months_for_user(
     raise ResourceNotFoundError(  # 404, not 403
         detail="Có tháng không còn trong kế hoạch nào."
     )
+
+
+async def get_kpi_month_fields_to_reset(
+    data: MonthResetRequest,
+    current_user: models.User = Depends(require_admin_or_manager),
+) -> Optional[List[str]]:
+    """
+    Các ô người gọi được bỏ số đặt tay. ``None`` là mọi ô.
+
+    Ngày công chỉ quản trị đặt được nên cũng chỉ quản trị bỏ được: quản lý bỏ hết là bỏ
+    các mục tiêu, gọi đích danh ngày công thì 403.
+    """
+    from ..services.kpi_planning_service import OVERRIDABLE_FIELDS, WORKING_DAYS
+
+    if current_user.role == "admin":
+        return data.fields
+    if data.fields is None:
+        return sorted(OVERRIDABLE_FIELDS)
+    if WORKING_DAYS in data.fields:
+        raise PermissionDeniedError(detail="Chỉ quản trị bỏ được ngày công đã đặt.")
+    return data.fields
+
+
+async def get_kpi_plan_preview_for_user(
+    data: KpiPlanPreview,
+    current_user: models.User = Depends(require_admin_or_manager),
+) -> KpiPlanPreview:
+    """Quản lý chỉ xem trước được kế hoạch của đơn vị mình (404)."""
+    if (
+        current_user.role == "manager"
+        and data.unit_id != manager_unit_scope_or_deny(current_user)
+    ):
+        raise ResourceNotFoundError(detail="Không tìm thấy đơn vị.")
+    return data
 
 
 # =============================================================================

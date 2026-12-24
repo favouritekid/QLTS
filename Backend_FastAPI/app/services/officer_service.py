@@ -1645,8 +1645,12 @@ async def get_officer_kpi_plan(
 
     Luôn đủ 12 tháng. Tháng chưa được giao thì chỉ tiêu nhập học để trống, KHÔNG lấy tạm
     kế hoạch đơn vị; các mục tiêu khác vẫn có số.
+
+    Số đã nhập học cả năm đếm bằng đúng hàm của thẻ năm, KHÔNG cộng các tháng: tháng
+    chưa điền thực đạt là chưa có số, không phải 0.
     """
-    units = await KpiRepository(db).get_unit_ids([officer_id])
+    repo = KpiRepository(db)
+    units = await repo.get_unit_ids([officer_id])
     if officer_id not in units:
         raise ResourceNotFoundError(detail="Officer not found")
     officer_year = (await load_officer_years(db, units, fiscal_year))[officer_id]
@@ -1655,7 +1659,7 @@ async def get_officer_kpi_plan(
         _plan_month_summary(officer_year, month) for month in range(1, ka.LAST_MONTH + 1)
     ]
     annual_target = officer_year.annual_enrollment
-    achieved_ytd = sum(m["enrollment_actual"] or 0 for m in months)
+    achieved_ytd = await repo.count_enrollments_ytd(officer_id, fiscal_year)
     return {
         "fiscal_year": fiscal_year,
         "annual_target": annual_target,

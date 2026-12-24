@@ -201,7 +201,7 @@ Quản lý xem đơn vị mình và đặt mục tiêu từng tháng. Chỉ qu�
 | `/api/admin/kpi-planning/plans/{id}/release` | POST | ❌ | ❌ | ❌ | ✅ | AUDIT | Trả về đơn vị, bắt buộc lý do |
 | `/api/admin/kpi-planning/months/{id}/override` | PUT | ❌ | ❌ | ⚠️ | ✅ | IDOR+UNIT, AUDIT | Mục tiêu của một tháng |
 | `/api/admin/kpi-planning/months/batch-override` | PUT | ❌ | ❌ | ⚠️ | ✅ | IDOR+UNIT, AUDIT | Lẫn một tháng ngoài đơn vị thì 404 cả loạt |
-| `/api/admin/kpi-planning/months/{id}/reset` | POST | ❌ | ❌ | ⚠️ | ✅ | IDOR+UNIT, AUDIT | |
+| `/api/admin/kpi-planning/months/{id}/reset` | POST | ❌ | ❌ | ⚠️ | ✅ | IDOR+UNIT, AUDIT | Manager: không bỏ được ngày công quản trị đặt |
 | `/api/admin/kpi-planning/months/{id}/working-days` | PUT | ❌ | ❌ | ❌ | ✅ | AUDIT | |
 | `/api/admin/kpi-planning/holidays` | GET | ❌ | ❌ | ✅ | ✅ | | Cả `/holidays/status/{year}` |
 | `/api/admin/kpi-planning/holidays` | POST | ❌ | ❌ | ❌ | ✅ | | Cả `/holidays/seed/{year}` |
