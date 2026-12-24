@@ -50,7 +50,7 @@ xem lần xét ở ảnh cũ vẫn đòi Admin ngay trong mã nên các dòng Ca
 
 import hashlib
 import os
-from typing import Sequence, Union
+from typing import Optional, Sequence, Union
 
 from sqlalchemy.exc import DBAPIError
 
@@ -640,40 +640,53 @@ $s1_list$
 """
 
 
-def _raise_known(e: DBAPIError, direction: str) -> None:
-    """Đổi lỗi mang SQLSTATE của migration này thành câu nói rõ phải xem gì (``env.py`` che chữ lỗi CSDL). ``detail`` do chính câu ``DO``
-    soạn: chỉ tên bảng / đối tượng. Mọi ca: câu ``DO`` đã rollback trọn."""
+def _known_error(e: DBAPIError, direction: str) -> Optional[RuntimeError]:
+    """Lỗi mang SQLSTATE của migration này ⇒ lỗi nói rõ phải xem gì, ``None`` nếu là lỗi khác. ``detail`` do chính câu ``DO`` soạn: chỉ
+    tên bảng / đối tượng trong hằng của tệp này, không dữ liệu. Mọi ca: câu ``DO`` đã rollback trọn.
+
+    Nơi gọi phải ném lỗi này NGOÀI khối ``except``: ném bên trong thì lỗi CSDL còn treo ở ``__context__`` và lớp che của ``env.py``
+    thay mọi chữ trùng ``detail`` ⇒ mất đúng danh sách tên."""
     state, detail = _error_field(e, "sqlstate", "pgcode"), _error_field(e, "detail")
     head = "%s s1list20261223 dừng: " % direction
     if state == _SQLSTATE_LOCK_TIMEOUT:
-        raise UpgradeLockTimeout(
+        return UpgradeLockTimeout(
             head + "chờ khoá quá %s. Câu DO đã rollback trọn — chạy lại khi bảng rảnh." % LOCK_TIMEOUT
-        ) from None
+        )
     if state == SQLSTATE_BASE_MISSING:
-        raise S1ListBaseMissing(
+        return S1ListBaseMissing(
             head + "lược đồ đang giữ bảng lần xét không có đủ bảng nền. Không đổi gì — xem lại CSDL và đường tìm trước khi chạy lại. "
             "Thiếu: %s." % detail
-        ) from None
+        )
     if state == SQLSTATE_HALF_INSTALLED:
-        raise S1ListHalfInstalled(
+        return S1ListHalfInstalled(
             head + "CSDL có phần S1 nhưng không đúng nguyên bản (cần đủ %d đối tượng đúng định nghĩa, hoặc không có gì). "
             "Không đổi gì — đối chiếu lược đồ bằng tay trước khi chạy lại. Lệch: %s." % (INSTALLED_TOTAL, detail)
-        ) from None
+        )
     if state == SQLSTATE_INSTALL_MISMATCH:
-        raise S1ListInstallMismatch(
+        return S1ListInstallMismatch(
             head + "vừa cài xong mà có đối tượng không đúng định nghĩa. Câu DO đã rollback trọn, không để lại gì — xem thứ gì trên máy này "
             "sửa đối tượng lúc tạo (event trigger, bản PostgreSQL khác). Lệch: %s." % detail
-        ) from None
+        )
+    if state == SQLSTATE_DOWNGRADE_DATA_PRESENT:
+        return S1ListDataPresent(
+            head + "đã có lần xét theo danh sách. Không gỡ gì. Lùi ảnh ứng dụng và giữ lược đồ, hoặc đặt "
+            "S1_LIST_DOWNGRADE_DROP_DATA_ENABLED=1 nếu thật sự muốn xoá."
+        )
+    return None
 
 
 def upgrade() -> None:
     bind = op.get_bind()
+    known = None
     try:
         # exec_driver_sql: thân hàm plpgsql có ``$$`` — không qua ``text()``.
         bind.exec_driver_sql(_upgrade_sql())
     except DBAPIError as e:
-        _raise_known(e, "Nâng cấp")
-        raise
+        known = _known_error(e, "Nâng cấp")
+        if known is None:
+            raise
+    if known is not None:
+        raise known
 
 
 DROP_STATEMENTS = (
@@ -733,15 +746,14 @@ def downgrade() -> None:
     bind = op.get_bind()
     if os.environ.get(DOWNGRADE_FLAG) == "1":
         bind.exec_driver_sql("SELECT set_config('s1_list.allow_drop_data', '1', false)")
+    known = None
     try:
         bind.exec_driver_sql(_downgrade_sql())
     except DBAPIError as e:
-        _raise_known(e, "Hạ cấp")
-        if _error_field(e, "sqlstate", "pgcode") == SQLSTATE_DOWNGRADE_DATA_PRESENT:
-            raise S1ListDataPresent(
-                "Hạ cấp s1list20261223 dừng: đã có lần xét theo danh sách. Không gỡ gì. Lùi ảnh ứng dụng và giữ lược đồ, hoặc đặt "
-                "S1_LIST_DOWNGRADE_DROP_DATA_ENABLED=1 nếu thật sự muốn xoá."
-            ) from None
-        raise
+        known = _known_error(e, "Hạ cấp")
+        if known is None:
+            raise
     finally:
         bind.exec_driver_sql("SELECT set_config('s1_list.allow_drop_data', '', false)")
+    if known is not None:
+        raise known

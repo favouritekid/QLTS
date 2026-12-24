@@ -324,7 +324,9 @@ def test_doi_du_bang_nen_truoc_va_sau_khi_khoa(ham):
 def test_cai_xong_so_lai_dinh_nghia_trong_cung_cau():
     sql = _chuan_hoa(_mig()._upgrade_sql())
     cai = sql[sql.index("IF n_present = 0 THEN") : sql.index("ERRCODE = 'QLC35'")]
-    assert cai.rindex("CREATE TRIGGER trg_") < cai.index("WITH expected") < cai.index("INTO n_present, v_diff")
+    tao, so = cai.split("WITH expected", 1)
+    # Ba trigger đều được tạo TRƯỚC câu so (câu so cũng mang chữ ``CREATE TRIGGER`` — là định nghĩa mong đợi).
+    assert tao.count("CREATE TRIGGER trg_") == 3 and "INTO n_present, v_diff" in so and "IF v_diff IS NOT NULL THEN" in so
 
 
 @pytest.mark.parametrize("ham", ["_upgrade_sql", "_downgrade_sql"])
