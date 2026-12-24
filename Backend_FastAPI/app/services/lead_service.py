@@ -5068,21 +5068,28 @@ async def bulk_assign_leads(
     # successful ones and await them AFTER the router commits (see post_commit).
     assign_callbacks: List[Callable] = []
 
-    # Giữ hết lead của lô trước: lead đầu tiên giao xong là đã giữ dòng cán bộ. Lead ngoài
-    # phạm vi của quản lý thì không khoá. Vướng thì từng lead tự khoá trong điểm lưu của nó.
-    async def lock_in_scope(ids: List[int]) -> set:
-        return set(
-            await LeadRepository(db).lock_leads_in_id_order(ids, unit_ids=manager_allowed_unit_ids)
-        )
+    # Phạm vi của quản lý chốt ở đầu lô, rồi xét lại ngay trong câu khoá: lead chuyển đến hay
+    # chuyển đi giữa chừng đều bị từ chối như mọi lead ngoài phạm vi.
+    repo = LeadRepository(db)
+    ids_in_scope = set(lead_ids)
+    if manager_allowed_unit_ids is not None:
+        ids_in_scope = await repo.get_lead_ids_in_units(lead_ids, manager_allowed_unit_ids)
 
-    locked_ids = await lock_ahead(db, lambda: lock_in_scope(lead_ids))
+    async def lock_in_scope(ids: List[int]) -> set:
+        return set(await repo.lock_leads_in_id_order(ids, unit_ids=manager_allowed_unit_ids))
+
+    # Giữ hết lead của lô trước: lead đầu tiên giao xong là đã giữ dòng cán bộ. Lead ngoài
+    # phạm vi thì không khoá. Vướng thì từng lead tự khoá trong điểm lưu của nó.
+    locked_ids = await lock_ahead(db, lambda: lock_in_scope(list(ids_in_scope)))
 
     for lead_id in lead_ids:
         try:
             async with db.begin_nested():
                 # ✅ FIX #6: Manager unit scope check per lead
-                in_scope = locked_ids if locked_ids is not None else await lock_in_scope([lead_id])
-                if manager_allowed_unit_ids is not None and lead_id not in in_scope:
+                held_ids = locked_ids
+                if held_ids is None:
+                    held_ids = await lock_in_scope([lead_id]) if lead_id in ids_in_scope else set()
+                if manager_allowed_unit_ids is not None and lead_id not in held_ids:
                     raise PermissionDeniedError("Lead không thuộc đơn vị của bạn.")
 
                 # Assign lead using existing service function

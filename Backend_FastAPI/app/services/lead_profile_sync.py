@@ -214,21 +214,29 @@ async def lock_profiles_to_sync(db: AsyncSession, lead_id: int, update_data: dic
     Args:
         db: Database session (same transaction as caller)
         lead_id: Lead sắp sửa
-        update_data: Các trường người dùng gửi. Không đổi trường đồng bộ nào, hoặc gửi từ bản
-            cũ (sẽ bị từ chối vì phiên bản), thì không khoá và không chờ
+        update_data: Các trường người dùng gửi. Không có trường đồng bộ nào, gửi từ bản cũ
+            (sẽ bị từ chối vì phiên bản), hoặc đúng bản hiện tại mà không đổi gì, thì không
+            khoá và không chờ
     """
-    current = (
-        await db.execute(
-            select(models.Lead.version, *(getattr(models.Lead, field) for field in SYNCABLE_FIELDS))
-            .where(models.Lead.id == lead_id)
-        )
-    ).mappings().one_or_none()
-    if (
-        current is None
-        or update_data.get("version") not in (None, current["version"])
-        or not detect_changed_personal_fields(current, {**current, **update_data})
-    ):
+    if not any(field in update_data for field in SYNCABLE_FIELDS):
         return
+    # Đọc khi chưa khoá thì chỉ tin được nếu người gửi kèm phiên bản: mọi lần ghi họ tên / điện
+    # thoại / email đều tăng phiên bản, nên giá trị đổi trong lúc chờ lead là bị từ chối. Không
+    # kèm thì "không đổi gì" có thể thành "có đổi" sau khi đã giữ lead, và lại chờ vòng.
+    sent_version = update_data.get("version")
+    if sent_version is not None:
+        current = (
+            await db.execute(
+                select(models.Lead.version, *(getattr(models.Lead, field) for field in SYNCABLE_FIELDS))
+                .where(models.Lead.id == lead_id)
+            )
+        ).mappings().one_or_none()
+        if (
+            current is None
+            or sent_version != current["version"]
+            or not detect_changed_personal_fields(current, {**current, **update_data})
+        ):
+            return
     # Cùng mức khoá với câu ghi đồng bộ, để không chặn thêm ai so với chính lượt ghi ấy.
     await db.execute(
         select(models.AdmissionProfile.id)

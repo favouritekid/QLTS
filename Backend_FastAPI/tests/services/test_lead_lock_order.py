@@ -366,6 +366,11 @@ async def _sua_lead(phien, lead_id: int, nguoi_sua, **truong):
     return await lead_service.update_lead(phien, lead_id, LeadUpdate(**truong), nguoi_sua)
 
 
+async def _sua_lead_roi_luu(phien, *doi_so, **truong) -> None:
+    await _sua_lead(phien, *doi_so, **truong)
+    await phien.commit()
+
+
 @pytest.mark.parametrize("trong_luc_cho", ["khong_doi", "duoc_duyet"])
 async def test_sua_lead_giu_ho_so_truoc_lead(db, hai_ho_so_nguoc, admin_user, trong_luc_cho):
     """Mọi đường xét hồ sơ và ghi tiền giữ hồ sơ rồi mới xin lead. Sửa họ tên của lead phải đi
@@ -407,19 +412,52 @@ async def test_sua_lead_giu_ho_so_truoc_lead(db, hai_ho_so_nguoc, admin_user, tr
     assert [t == "Họ Tên Mới" for t in ten] == [doi_ca_hai] * 2
 
 
-@pytest.mark.parametrize("ly_do", ["khong_doi_ho_ten", "form_cu", "ho_so_da_rut"])
+async def test_gui_lai_ten_cu_giua_hai_luot_doi_ten_khong_cho_vong(db, hai_ho_so_nguoc, admin_user):
+    """Gửi lại tên cũ mà không kèm phiên bản, đúng lúc một lượt đổi tên khác chưa lưu: lúc đọc
+    thì "không đổi gì", tới khi được giữ lead thì đã thành có đổi và phải ghi sang hồ sơ. Lượt
+    đổi tên thứ ba đang giữ hồ sơ ấy và chờ lead thì hai bên chờ vòng."""
+    nho, _, ho_so = hai_ho_so_nguoc
+    ten_cu = await db.scalar(select(models.Lead.full_name).where(models.Lead.id == nho))
+    await db.commit()
+
+    async with mo_phien(3) as (dau, gui_lai, doi_tiep, chay):
+        await _sua_lead(dau, nho, admin_user, full_name="Tên Đổi Trước")
+        luot = []
+        for phien, ten in ((gui_lai, ten_cu), (doi_tiep, "Tên Đổi Sau")):
+            pid = await pid_cua(phien)
+            luot.append(chay(_sua_lead_roi_luu(phien, nho, admin_user, full_name=ten)))
+            for _ in range(200):
+                if await dang_cho(dau, models.Lead, pid):
+                    break
+                await asyncio.sleep(0.05)
+            else:
+                raise AssertionError(f"lượt gửi {ten!r} phải đứng đợi: {luot[-1]}")
+        await dau.commit()
+        await asyncio.wait_for(asyncio.gather(*luot), 60)
+
+    ten_lead, ten_ho_so = (await db.execute(
+        select(models.Lead.full_name, models.AdmissionProfile.full_name)
+        .join_from(models.Lead, models.AdmissionProfile)
+        .where(models.AdmissionProfile.id == ho_so[1])
+    )).one()
+    assert ten_lead == ten_ho_so and ten_lead in (ten_cu, "Tên Đổi Sau")
+
+
+@pytest.mark.parametrize("ly_do", ["khong_gui_ho_ten", "khong_doi_ho_ten", "form_cu", "ho_so_da_rut"])
 async def test_sua_lead_khong_ghi_sang_ho_so_thi_khong_cho_ho_so(
     db, hai_ho_so_nguoc, admin_user, ly_do
 ):
-    """Không ghi gì sang hồ sơ thì không phải chờ người đang xét hồ sơ: gửi lại nguyên họ tên cũ,
-    gửi từ bản cũ (bị từ chối ngay), hoặc hồ sơ đã rút."""
+    """Không ghi gì sang hồ sơ thì không phải chờ người đang xét hồ sơ: không gửi họ tên, gửi lại
+    nguyên họ tên của đúng bản hiện tại, gửi từ bản cũ (bị từ chối ngay), hoặc hồ sơ đã rút."""
     nho, _, ho_so = hai_ho_so_nguoc
     ten_cu, phien_ban = (await db.execute(
         select(models.Lead.full_name, models.Lead.version).where(models.Lead.id == nho)
     )).one()
     truong = {"full_name": "Họ Tên Mới", "location": "Nơi ở mới"}
-    if ly_do == "khong_doi_ho_ten":
-        truong["full_name"] = ten_cu
+    if ly_do == "khong_gui_ho_ten":
+        del truong["full_name"]
+    elif ly_do == "khong_doi_ho_ten":
+        truong.update(full_name=ten_cu, version=phien_ban)
     elif ly_do == "form_cu":
         truong["version"] = phien_ban + 1
     else:
@@ -560,6 +598,51 @@ async def test_nhac_hen_khoa_lead_truoc_luot_tu_van(
     assert ket_qua["failed"] == 0
     da_nhac = [goi.kwargs["payload"]["officer_id"] for goi in gui.await_args_list]
     assert da_nhac == ([] if doi_hen else [nguoi_moi])
+
+
+async def test_nhac_hen_khong_dong_toi_lead_chua_giu(
+    db, referred_leads, seeded_dependencies, officer_user
+):
+    """Hẹn của lead khác được dời vào khung giờ nhắc đúng lúc tác vụ đứng chờ: tác vụ chưa giữ
+    lead ấy nên để lượt quét sau nhắc."""
+    da_giu, lead_khac = referred_leads[0].id, referred_leads[1].id
+    bay_gio = datetime.now(timezone.utc)
+    hen = [
+        models.Consultation(
+            lead_id=lead_id, officer_id=officer_user.id, method="phone", notes="hẹn gọi lại",
+            consultation_status_id=seeded_dependencies["initial_status_id"], scheduled_at=luc,
+        )
+        for lead_id, luc in (
+            (da_giu, bay_gio + timedelta(minutes=5)), (lead_khac, bay_gio + timedelta(days=1)),
+        )
+    ]
+    db.add_all(hen)
+    await db.flush()
+    ma_hen = [h.id for h in hen]
+    await db.commit()
+
+    with (
+        patch("app.services.notification_dispatcher.dispatch", AsyncMock(return_value=([], AsyncMock()))),
+        patch("app.tasks.notification_tasks._emit_lead_updated", AsyncMock()),
+    ):
+        async with mo_phien(1) as (giu, chay):
+            await giu.execute(
+                select(models.Lead.id).where(models.Lead.id == da_giu).with_for_update()
+            )
+            luot = chay(asyncio.to_thread(check_consultation_reminders_task.run))
+            await cho_bi_chan(giu, luot, models.Lead)
+            await giu.execute(
+                text("UPDATE consultation SET scheduled_at = :luc WHERE id = :ma"),
+                {"luc": bay_gio + timedelta(minutes=5), "ma": ma_hen[1]},
+            )
+            await giu.commit()
+            await asyncio.wait_for(luot, 60)
+
+    da_nhac = (await db.execute(
+        select(models.Consultation.reminder_sent)
+        .where(models.Consultation.id.in_(ma_hen)).order_by(models.Consultation.id)
+    )).scalars().all()
+    assert da_nhac == [True, False]
 
 
 async def test_het_han_ctv_ghi_lead_theo_id_tang(db, referred_leads, active_collaborator):
@@ -719,6 +802,39 @@ async def test_lead_chuyen_don_vi_trong_luc_lo_giao_dang_cho(
     assert ket_qua["assigned_lead_ids"] == [o_lai]
     assert ket_qua["errors"] == [
         {"lead_id": chuyen_di, "error": "Lead không thuộc đơn vị của bạn."}
+    ]
+
+
+@pytest.mark.parametrize("buoc_khoa_truoc", ["giu_duoc", "bi_huy"])
+async def test_lead_chuyen_den_sau_khi_lo_giao_bat_dau_van_bi_tu_choi(
+    db, referred_leads, officer_user_2, manager_user, buoc_khoa_truoc
+):
+    """Phạm vi chốt ở đầu lô: lead lúc bấm còn ở đơn vị khác thì không được giao, dù nó vừa
+    chuyển đến trước khi lô kịp khoá."""
+    don_vi_khac = models.OrganizationUnit(name="Đơn vị khác", type="department")
+    db.add(don_vi_khac)
+    await db.flush()
+    o_lai, chuyen_den, ve = referred_leads[0].id, referred_leads[1].id, manager_user.unit_id
+    referred_leads[1].unit_id = don_vi_khac.id
+    await db.commit()
+
+    async with mo_phien(2) as (kia, phien, _):
+        async def khoa_truoc(phien_lo, khoa):
+            await kia.execute(
+                text("UPDATE lead SET unit_id = :ve WHERE id = :ma"), {"ve": ve, "ma": chuyen_den}
+            )
+            await kia.commit()
+            return await lock_ahead(phien_lo, khoa) if buoc_khoa_truoc == "giu_duoc" else None
+
+        with patch("app.services.lead_service.lock_ahead", khoa_truoc):
+            ket_qua, _ = await lead_service.bulk_assign_leads(
+                phien, [chuyen_den, o_lai], officer_user_2.id, manager_user
+            )
+        await phien.commit()
+
+    assert ket_qua["assigned_lead_ids"] == [o_lai]
+    assert ket_qua["errors"] == [
+        {"lead_id": chuyen_den, "error": "Lead không thuộc đơn vị của bạn."}
     ]
 
 

@@ -14,7 +14,7 @@ Benefits:
 
 import unicodedata
 from datetime import datetime, timezone
-from typing import List, Optional, Sequence, Tuple
+from typing import List, Optional, Sequence, Set, Tuple
 
 from sqlalchemy import Integer, String, and_, any_, case, cast, func, literal, or_, select, type_coerce
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
@@ -1571,6 +1571,15 @@ class LeadRepository(BaseRepository[models.Lead]):
         if unit_ids is not None:
             conditions.append(models.Lead.unit_id.in_(unit_ids))
         return await self._lock_in_id_order(*conditions)
+
+    async def get_lead_ids_in_units(
+        self, lead_ids: Sequence[int], unit_ids: Sequence[int]
+    ) -> Set[int]:
+        """Trong ``lead_ids``, những lead thuộc các đơn vị này. Không khoá."""
+        result = await self.db.execute(
+            select(models.Lead.id).where(self.id_in(lead_ids), models.Lead.unit_id.in_(unit_ids))
+        )
+        return set(result.scalars().all())
 
     @staticmethod
     def id_in(lead_ids: Sequence[int]):
