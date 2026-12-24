@@ -10,16 +10,15 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { formatDateTimeVN } from "@/lib/document-review/messages"
 import { useReviewRuns } from "@/lib/hooks/use-review-sessions"
 import {
-  CONFIG_CHANGED_BADGE,
   RELOADING,
   RUNS_EMPTY,
   RUNS_HIDE,
   RUNS_LOADING,
   RUNS_SECTION_TITLE,
   RUNS_SHOW,
-  configChangedNotice,
   describeReviewSessionError,
   durationLabel,
+  runOutdatedBadge,
   runStatusLabel,
   tabCountEntries,
   userRef,
@@ -102,6 +101,7 @@ export function ReviewRunsSection({
           <TableBody>
             {data.items.map((r) => {
               const counts = tabCountEntries(r.tab_counts)
+              const outdated = runOutdatedBadge(session, r)
               return (
                 <TableRow key={r.id} data-testid={`luot-${r.id}`}>
                   <TableCell>
@@ -113,9 +113,9 @@ export function ReviewRunsSection({
                     <Badge variant="outline" data-testid={`luot-${r.id}-trang-thai`}>
                       {runStatusLabel(r.status)}
                     </Badge>
-                    {configChangedNotice(session, r.config_changed_since_run) ? (
+                    {outdated !== null ? (
                       <Badge variant="warning" className="ml-2" data-testid={`luot-${r.id}-cau-hinh-doi`}>
-                        {CONFIG_CHANGED_BADGE}
+                        {outdated}
                       </Badge>
                     ) : null}
                   </TableCell>

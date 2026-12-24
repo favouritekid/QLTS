@@ -367,16 +367,25 @@ describe("S3 (phụ lục S3/S7) — người thao tác", () => {
  * bản trước sửa (đọc từ mã thì sửa chữ vẫn xanh); câu "sự thật" = câu cũ bỏ vế lời khuyên (kế hoạch §4.1).
  */
 describe("configChangedNotice — mục 43", () => {
-  it.each<[string, { status: string; available_actions?: string[] } | null, boolean, "act" | "fact" | null]>([
+  it.each<[string, Parameters<typeof configChangedNotice>[0], boolean, "act" | "fact" | null]>([
     ["cờ tắt", { status: "draft", available_actions: ["run_evaluate"] }, false, null],
     ["đã huỷ (cờ bật oan khi huỷ)", { status: "cancelled", available_actions: [] }, true, null],
     ["đã huỷ dù máy chủ vẫn trả run_evaluate", { status: "cancelled", available_actions: ["run_evaluate"] }, true, null],
     ["nháp + run_evaluate", { status: "draft", available_actions: ["edit_floors", "run_evaluate"] }, true, "act"],
     ["nháp, không run_evaluate", { status: "draft", available_actions: ["cancel"] }, true, "fact"],
+    ["danh sách còn em", { status: "draft", available_actions: ["run_evaluate"], member_count: 1 }, true, "act"],
+    ["danh sách rỗng (máy chủ vẫn trả run_evaluate)", { status: "draft", available_actions: ["run_evaluate"], member_count: 0 }, true, "fact"],
+    ["toàn năm", { status: "draft", available_actions: ["run_evaluate"], member_count: null }, true, "act"],
     ["dòng danh sách (không có available_actions)", { status: "draft" }, true, "fact"],
     ["chưa tải lần xét", null, true, "fact"],
   ])("%s ⇒ %s", (_ten, session, co, mong) => {
     expect(configChangedNotice(session, co)).toBe(mong)
+  })
+
+  it("nút trên trang đang khoá tạm ⇒ chỉ nêu sự thật; lần xét đã huỷ vẫn không băng", () => {
+    const nhap = { status: "draft", available_actions: ["run_evaluate"] }
+    expect([configChangedNotice(nhap, true, false), configChangedNotice(nhap, true, true)]).toEqual(["act", "fact"])
+    expect(configChangedNotice({ ...nhap, status: "cancelled" }, true, true)).toBeNull()
   })
 
   it("câu giữ nguyên văn; câu 'sự thật' không có lời khuyên", () => {

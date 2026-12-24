@@ -46,6 +46,29 @@ HOP_DONG_5 = [
     ("thieu_muc_uu_tien", lambda: e.PriorityRateNotConfigured(
         table="priority_object_config", academic_year=2026, missing_codes=["01"]), 503, "PRIORITY_RATE_NOT_CONFIGURED",
      {"table": "priority_object_config", "academic_year": 2026, "missing_codes": ["01"]}),
+    # ── S1 "lần xét theo danh sách" (hợp đồng API S1 §5 + bổ sung 1 §3, §4) — thêm dòng, không đổi dòng cũ ──
+    ("s1_quyet_dinh_cu_thieu_nua", e.old_decision_incomplete, 400, "VALIDATION_ERROR",
+     {"reason_code": "old_decision_incomplete"}),
+    ("s1_quyet_dinh_cu_sai_pham_vi", e.old_decision_scope_invalid, 400, "VALIDATION_ERROR",
+     {"reason_code": "old_decision_scope_invalid"}),
+    ("s1_co_em_sai", lambda: e.review_members_invalid([{"line_no": 2, "error_code": "not_found", "text": "Câu giả"}]), 400,
+     "VALIDATION_ERROR",
+     {"reason_code": "review_members_invalid", "rows": [{"line_no": 2, "error_code": "not_found", "text": "Câu giả"}]}),
+    ("s1_lua_chon_thieu_luot", e.based_on_run_id_required, 400, "VALIDATION_ERROR",
+     {"reason_code": "based_on_run_id_required"}),
+    ("s1_khong_co_em", e.review_member_not_found, 404, "RESOURCE_NOT_FOUND", {"reason_code": "review_member_not_found"}),
+    ("s1_khong_phai_danh_sach", e.review_scope_not_list, 409, "REVIEW_SCOPE_NOT_LIST",
+     {"reason_code": "review_scope_not_list"}),
+    ("s1_qua_tran", lambda: e.review_member_limit(1000, 998), 409, "REVIEW_MEMBER_LIMIT",
+     {"reason_code": "review_member_limit", "limit": 1000, "member_count": 998}),
+    ("s1_danh_sach_rong", e.review_list_empty, 409, "REVIEW_LIST_EMPTY", {"reason_code": "review_list_empty"}),
+    ("s1_em_doi_nam", lambda: e.review_member_year_changed(3), 409, "REVIEW_MEMBER_YEAR_CHANGED",
+     {"reason_code": "review_member_year_changed", "count": 3}),
+    ("s1_quyet_dinh_cu_da_doi", e.review_old_decision_changed, 409, "REVIEW_OLD_DECISION_CHANGED",
+     {"reason_code": "review_old_decision_changed"}),
+    ("s1_chua_tai_duoc", lambda: e.review_export_not_ready("Câu giả"), 409, "REVIEW_EXPORT_NOT_READY",
+     {"reason_code": "review_export_not_ready"}),
+    ("s1_dau_vao_da_doi", e.run_input_outdated, 409, "RUN_INPUT_OUTDATED", {"reason_code": "run_input_outdated"}),
 ]
 
 
@@ -102,6 +125,10 @@ def test_moi_ma_ly_do_co_cau_bao():
         "review_session_not_found",
         "review_run_not_found", "review_quota_table_missing", "review_session_stale", "review_session_not_draft",
         "review_run_in_progress", "review_run_not_done", "fee_gate_mode_invalid", "residence_proof_doc_type_missing",
+        # S1 (hợp đồng API S1 §5)
+        "old_decision_incomplete", "old_decision_scope_invalid", "review_members_invalid", "based_on_run_id_required",
+        "review_member_not_found", "review_scope_not_list", "review_member_limit", "review_list_empty",
+        "review_member_year_changed", "review_old_decision_changed", "review_export_not_ready", "run_input_outdated",
     }
     assert set(e.MESSAGES) == ma
     assert all(e.MESSAGES[k] and e.MESSAGES[k] != k for k in ma)

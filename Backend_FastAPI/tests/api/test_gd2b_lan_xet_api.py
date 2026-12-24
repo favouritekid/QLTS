@@ -44,6 +44,8 @@ pytestmark = pytest.mark.integration
 
 HEX64 = r"^[0-9a-f]{64}$"
 HANH_DONG_NHAP = ["edit_floors", "run_evaluate", "cancel"]
+#: Thân 404 của cổng Ban thư ký khi người gọi chưa được gán (``review_secretary_service.ReviewSecretaryNotGranted``). Gõ TAY.
+THAN_404_CHUA_GAN = {"detail": "Không tìm thấy", "error_code": "RESOURCE_NOT_FOUND"}
 
 
 @pytest_asyncio.fixture
@@ -204,6 +206,7 @@ async def test_e2_sap_nam_giam_roi_so_giam_loc_va_phan_trang(client: AsyncClient
     assert set(dong[a2["id"]]) == {
         "id", "academic_year", "admission_round", "seq_no", "status", "version", "created_by_user_id",
         "created_by_full_name", "created_at", "floor_count", "latest_run",
+        "scope_kind", "old_decision", "member_count",  # S1
     }
     r = await client.get(P, headers=h, params={"academic_year": NAM, "status": "draft"})
     assert [x["id"] for x in r.json()["items"]] == [a2["id"]]
@@ -437,7 +440,7 @@ async def test_i1_phan_hoi_lech_schema_500_khong_ghi_gi(client: AsyncClient, adm
     sid = None if route == "E1" else (await _tao(client, h, d))["id"]
     vet_truoc = await so_vet("admission_review_session")
 
-    async def _lech(db, session):
+    async def _lech(db, session, **_):  # S1: dịch vụ gọi kèm ``can_manage``
         return {"id": "khong-phai-so"}
 
     monkeypatch.setattr(review_service, "build_session_out", _lech)
@@ -473,12 +476,18 @@ def _chin_route(sid: int, rid: int, ai: int):
     ]
 
 
+def _route_noi_ban_thu_ky(m: str, duong: str) -> bool:
+    """S1: E2, E3 mở cho Ban thư ký qua Casbin — người có vai mà CHƯA có quyền gán nhận 404 (không lộ lần xét có tồn tại), không 403."""
+    return m == "GET" and re.fullmatch(re.escape(P) + r"(/\d+)?", duong) is not None
+
+
 @pytest.mark.parametrize("vai", ["quan_ly", "can_bo"])
 async def test_vai_khac_admin_403_ca_9_route_truoc_khi_doc(
     client: AsyncClient, admin_token_headers, quan_ly_lx, can_bo_lx, nen, vai
 ):
-    """Vai khác Admin ⇒ 403 ở CẢ 9 route — kể cả khi lần xét / run KHÔNG có (403, không 404: kiểm vai trước khi đọc) và khi thân
-    SAI dạng (403, không 422). Không ghi gì."""
+    """Vai khác Admin ⇒ 403 ở 7 route — kể cả khi lần xét / run KHÔNG có (403, không 404: kiểm vai trước khi đọc) và khi thân
+    SAI dạng (403, không 422); E2, E3 (S1 nới cho Ban thư ký): chưa có quyền gán ⇒ 404 CÙNG thân dù lần xét có hay không. Không ghi
+    gì."""
     a = await _tao(client, admin_token_headers, nen)
     u = quan_ly_lx if vai == "quan_ly" else can_bo_lx
     h = await _login(client, u["username"], u["password"])
@@ -486,6 +495,9 @@ async def test_vai_khac_admin_403_ca_9_route_truoc_khi_doc(
     for sid in (a["id"], 987654):
         for m, duong, than in _chin_route(sid, 987654, nen["ai"]["oto_cd"]):
             r = await client.request(m, duong, headers=h, json=than)
+            if _route_noi_ban_thu_ky(m, duong):
+                assert r.status_code == 404 and r.json() == THAN_404_CHUA_GAN, (vai, m, duong, r.text)
+                continue
             assert r.status_code == 403 and r.json()["error_code"] == "PERMISSION_DENIED", (vai, m, duong, r.text)
     r = await client.request("PUT", f"{P}/{a['id']}/floors", headers=h, json={"sai": "dang"})
     assert r.status_code == 403, r.text
@@ -496,8 +508,8 @@ async def test_vai_khac_admin_403_ca_9_route_truoc_khi_doc(
 async def test_lop_phu_chi_admin_chan_khi_casbin_gia_mo(
     client: AsyncClient, admin_token_headers, can_bo_lx, nen, monkeypatch
 ):
-    """HĐ9 — lớp phụ ``deps.require_review_admin``: Casbin (tầng chủ sở hữu vai) bị GIẢ MỞ cho mọi vai ⇒ cán bộ VẪN 403 ở cả 9 route,
-    với câu của lớp phụ (đo qua request thật — kiểm cả dây nối route ↔ dependency)."""
+    """HĐ9 — lớp phụ ``deps.require_review_admin``: Casbin (tầng chủ sở hữu vai) bị GIẢ MỞ cho mọi vai ⇒ cán bộ VẪN 403 ở 7 route,
+    với câu của lớp phụ (đo qua request thật — kiểm cả dây nối route ↔ dependency); E2, E3 có lớp phụ khác (S1) ⇒ 404 vì chưa gán."""
     from app.core import deps
 
     a = await _tao(client, admin_token_headers, nen)
@@ -506,6 +518,9 @@ async def test_lop_phu_chi_admin_chan_khi_casbin_gia_mo(
     monkeypatch.setattr(deps, "casbin_allows", lambda *a, **k: True)
     for m, duong, than in _chin_route(a["id"], 987654, nen["ai"]["oto_cd"]):
         r = await client.request(m, duong, headers=h, json=than)
+        if _route_noi_ban_thu_ky(m, duong):
+            assert r.status_code == 404 and r.json() == THAN_404_CHUA_GAN, (m, duong, r.text)
+            continue
         assert r.status_code == 403, (m, duong, r.text)
         assert r.json()["detail"] == deps.REVIEW_ADMIN_ONLY_DETAIL, (m, duong, r.text)
     assert (await lan_xet(a["id"]))[:2] == ("draft", 1)
@@ -562,8 +577,16 @@ def test_kiem_ke_dong_bang_co_du_4_route_ghi_khong_co_route_doc():
     # GĐ2-C C2 (gộp 23-11): route ghi lựa chọn của Ban thư ký cùng tiền tố — kiểm kê đóng băng của nó ở
     # ``tests/unit/test_gd2c_c2_ddl_lockin.py::test_dong_bang_co_route_ghi_va_module``. Gõ TAY: route ghi thứ sáu dưới tiền tố ⇒ đỏ.
     ghi_c2 = {("PUT", "/api/admission-config/review-sessions/{session_id}/selections/{profile_id}")}
+    # S1 (M4–M7 + route tìm, POST chỉ đọc) — đo 503 bằng request thật ở ``tests/api/test_s1_quyen_api.py``.
+    ghi_s1 = {
+        ("POST", "/api/admission-config/review-sessions/{session_id}/members/search"),
+        ("POST", "/api/admission-config/review-sessions/{session_id}/members/preview"),
+        ("POST", "/api/admission-config/review-sessions/{session_id}/members"),
+        ("POST", "/api/admission-config/review-sessions/{session_id}/members/{member_id}/remove"),
+        ("PUT", "/api/admission-config/review-sessions/{session_id}/old-decision"),
+    }
     co = {(m, p) for m, p in ADMISSION_WRITE_ROUTES if p.startswith("/api/admission-config/review-sessions")}
-    assert co == ghi | ghi_c2
+    assert co == ghi | ghi_c2 | ghi_s1
 
 
 # ══════════════════════════════════════════ PATCH dời năm học vụ có sàn (BT32, N8, N8d) ══════════════════════════════════════════

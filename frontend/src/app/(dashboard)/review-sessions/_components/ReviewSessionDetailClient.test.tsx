@@ -38,7 +38,7 @@ import { useAuthStore } from "@/lib/stores/auth.store"
 import { mocCoMenu, nguoiThu } from "@/test/navigation-test-helpers"
 import { server } from "@/test/mocks/server"
 import { chanRequestRo } from "@/test/review-sessions-msw"
-import { RS, pageGia, runSummaryGia, sessionDaHuyGia, sessionGia } from "@/test/mocks/review-sessions-data"
+import { RS, pageGia, runSummaryGia, sessionDaHuyGia, sessionGia, truocS1Gia } from "@/test/mocks/review-sessions-data"
 import { renderApp } from "@/test/review-sessions-render"
 import { resolveServerTree } from "@/test/server-component"
 
@@ -145,9 +145,17 @@ describe("M2 — đầu trang, băng cảnh báo", () => {
   })
 
   it("R20: latest_run không mang rule_outdated (máy chủ cũ) ⇒ không băng luật cũ", async () => {
-    mayChuE3([json(sessionGia())])
+    mayChuE3([json(truocS1Gia(sessionGia(), ["rule_outdated"]))])
     await moChiTiet()
     await screen.findByTestId("lan-xet-so-san")
+    expect(screen.queryByTestId("bang-luat-cu")).toBeNull()
+  })
+
+  it("lần xét đã huỷ, lượt theo luật cũ ⇒ KHÔNG băng bảo kiểm lại", async () => {
+    // Biến thể phá: băng chỉ hỏi cờ `rule_outdated`, không hỏi trạng thái ⇒ ĐỎ.
+    mayChuE3([json(sessionDaHuyGia({ latest_run: runSummaryGia({ rule_outdated: true }) }))])
+    await moChiTiet()
+    await screen.findByTestId("bang-da-huy")
     expect(screen.queryByTestId("bang-luat-cu")).toBeNull()
   })
 

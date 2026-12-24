@@ -563,6 +563,19 @@ def _resolve_coordination_filters(
     }
 
 
+def _profile_in_user_scope(profile, current_user: models.User) -> bool:
+    """Luật ba tầng của :func:`_check_idor_access`, tách riêng để HỎI được mà không ném lỗi, không ghi log "IDOR attempt". Admin thì
+    không chạm ``profile.lead`` (quan hệ có thể chưa nạp)."""
+    if current_user.role == UserRole.ADMIN:
+        return True
+    lead = profile.lead
+    if not lead or lead.unit_id != current_user.unit_id:
+        return False
+    if current_user.role == UserRole.OFFICER:
+        return lead.assigned_officer_id == current_user.id
+    return current_user.role == UserRole.MANAGER
+
+
 def _check_idor_access(
     profile: models.AdmissionProfile,
     current_user: Optional[models.User],
@@ -585,7 +598,7 @@ def _check_idor_access(
     if current_user is None:
         return
 
-    if current_user.role == UserRole.ADMIN:
+    if _profile_in_user_scope(profile, current_user):
         return
 
     if not profile.lead:
@@ -594,14 +607,6 @@ def _check_idor_access(
             profile_id=profile.id,
         )
         raise ResourceNotFoundError(f"Admission profile {profile.id} not found")
-
-    if current_user.role == UserRole.MANAGER:
-        if profile.lead.unit_id == current_user.unit_id:
-            return
-    elif current_user.role == UserRole.OFFICER:
-        if (profile.lead.assigned_officer_id == current_user.id
-                and profile.lead.unit_id == current_user.unit_id):
-            return
 
     log.warning(
         "IDOR attempt: User tried to access profile without permission",
@@ -625,11 +630,29 @@ async def _visible_profile_ids_for_bulk(
     rồi áp ĐÚNG :func:`_check_idor_access` (một nguồn luật). Hồ sơ có mà không được xem và id không tồn tại đi CÙNG một đường —
     không khoá, không chờ khoá, cùng câu ``BULK_PROFILE_NOT_FOUND`` — nên thời gian chờ khoá không còn phân biệt được hai ca. Lần
     kiểm quyền DƯỚI khoá trong từng mục vẫn giữ (phạm vi có thể đổi giữa hai lần đọc ⇒ vẫn từ chối)."""
+    visible = set()
+    for seen in await _read_profile_scopes(db, profile_ids):
+        try:
+            _check_idor_access(seen, actor)
+        except ResourceNotFoundError:
+            continue
+        visible.add(seen.id)
+    return visible
+
+
+async def profile_in_user_scope(db: AsyncSession, profile_id: int, current_user: models.User) -> bool:
+    """Hồ sơ có trong phạm vi của người này không (đơn vị / người phụ trách) — vế phạm vi của ``deps.can_open_profile_page``. Chỉ HỎI: cùng
+    luật với :func:`get_profile`, không ghi log "IDOR attempt"."""
+    return any(_profile_in_user_scope(seen, current_user) for seen in await _read_profile_scopes(db, [profile_id]))
+
+
+async def _read_profile_scopes(db: AsyncSession, profile_ids: List[int]) -> list:
+    """``id`` + ``lead`` (đơn vị, cán bộ) của từng hồ sơ CÓ THẬT, đọc theo cột, đủ cho :func:`_profile_in_user_scope`."""
     from types import SimpleNamespace
 
     ids = sorted({int(x) for x in profile_ids})
     if not ids:
-        return set()
+        return []
     p, lead = models.AdmissionProfile, models.Lead
     rows = (
         await db.execute(
@@ -639,22 +662,17 @@ async def _visible_profile_ids_for_bulk(
             .where(p.id.in_(ids))
         )
     ).all()
-    visible = set()
-    for r in rows:
-        nhin = SimpleNamespace(
-            id=r.id,
+    return [
+        SimpleNamespace(
+            id=int(r.id),
             lead=(
                 SimpleNamespace(unit_id=r.unit_id, assigned_officer_id=r.assigned_officer_id)
                 if r.lead_id is not None
                 else None
             ),
         )
-        try:
-            _check_idor_access(nhin, actor)
-        except ResourceNotFoundError:
-            continue
-        visible.add(int(r.id))
-    return visible
+        for r in rows
+    ]
 
 
 #: R32 / W4 — vai được chạy ba lô Phê duyệt / Từ chối / Phân công (cổng đầu hàm của từng lô dùng CÙNG tập này).
@@ -12873,6 +12891,22 @@ async def _assert_profile_has_no_review_history(db: AsyncSession, profile_id: in
         raise _ConflictError(MESSAGE_PROFILE_HAS_REVIEW_HISTORY)
 
 
+#: S1: hồ sơ có tên trong danh sách của một lần xét (kể cả đã bỏ ra — dòng danh sách là vết, không xoá được).
+MESSAGE_PROFILE_IN_REVIEW_LIST = (
+    "Hồ sơ có tên trong danh sách của một lần xét tuyển — không xoá được, dùng Rút hồ sơ"
+)
+
+
+async def _assert_profile_not_in_review_list(db: AsyncSession, profile_id: int) -> None:
+    """S1 — báo trước bằng 409 điều khoá ngoại RESTRICT ``fk_admission_review_session_member_profile`` giữ ở CSDL (tầng chủ sở
+    hữu). Gọi SAU khi giữ khoá hồ sơ: đường thêm em khoá hồ sơ ``FOR SHARE`` trước khi chèn ⇒ không chen giữa được."""
+    member = models.AdmissionReviewSessionMember
+    if await db.scalar(select(member.id).where(member.profile_id == profile_id).limit(1)):
+        from app.utils.exceptions import ConflictError as _ConflictError
+
+        raise _ConflictError(MESSAGE_PROFILE_IN_REVIEW_LIST)
+
+
 # Lead consultation status the ``profile_created`` milestone moves a lead to
 # (== ADMISSION_TO_LEAD_STATUS_MAP["draft"] in lead_admission_sync.py).
 # IMPORTANT: sts06 is ALSO reachable via ``lead_agrees`` / a manual "Đồng ý
@@ -13019,6 +13053,8 @@ async def delete_profile(
     # GĐ1b K3-B (§8): hồ sơ đã có giấy từng được duyệt / từ chối ⇒ 409, dùng Rút hồ sơ. Kiểm SAU khi giữ khoá hồ sơ
     # (mọi đường ghi giấy thường khoá hồ sơ trước ⇒ không giấy nào đổi giữa chừng).
     await _assert_profile_has_no_review_history(db, profile_id)
+    # S1: hồ sơ có tên trong danh sách của một lần xét ⇒ 409 (CSDL giữ bằng khoá ngoại RESTRICT).
+    await _assert_profile_not_in_review_list(db, profile_id)
 
     # ==========================================================================
     # LEAD STATUS REVERT (conditional) + deletion consultation record

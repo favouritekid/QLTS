@@ -99,3 +99,13 @@ def evaluate_selected_fee(mode: Any, *, status: Any, paid_amount: Optional[Decim
         return FeeGateVerdict(VERDICT_NOT_CLEARED)
     # Không tới được (require_fee_gate_mode đã lọc) — giữ thất bại an toàn nếu ai thêm chế độ vào FEE_GATE_MODES mà quên nhánh.
     raise FeeGateModeInvalid(mode)
+
+
+def withdrawal_pending_fee_condition(status: Any) -> bool:
+    """Em đang CHỜ RÚT có còn đủ học phí học kỳ 1 không (thiết kế nối sơ tuyển – xét tuyển bản 4 §4, owner chốt câu 103): khoản ĐÃ
+    CHỌN phải ở ``paid`` hoặc ``waived``, **bất kể** ``ADMISSION_FEE_GATE_MODE`` — vì vậy hàm cố ý KHÔNG nhận chế độ.
+
+    Mỗi khoản hoàn làm giảm ngay ``fee.paid_amount`` và tính lại ``fee.status`` ⇒ hoàn một phần thành ``partial`` ⇒ trượt, kể cả ở
+    ``semester_hk1`` (nơi :func:`evaluate_selected_fee` cho ``partial`` đạt). Hoàn phần đóng thừa mà vẫn đủ, hoặc kế toán miễn phần
+    còn thiếu ⇒ khoản vẫn ``paid`` ⇒ đạt. MỘT hàm cho mọi nơi hỏi câu này: sơ tuyển theo danh sách, rồi khoá, dựng bộ, ghi nhận."""
+    return status in _CLEARED_STATUSES

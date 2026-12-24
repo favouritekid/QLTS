@@ -8,8 +8,9 @@ SAU ``_dcg_pha xong`` — không ``exec`` sau migration, luật R1). KHÔNG ph�
 Với MỖI vai (thứ tự ``admin, manager, officer, accountant, collaborator, user``), chọn MỘT người đang hoạt động có mã NHỎ NHẤT
 của vai, hỏi CHÍNH bộ đánh giá của ``GET /api/me/navigation`` (``deps.navigation_permissions``) rồi so MỘT CHIỀU với bản chụp
 ``app/core/menu_chup_tung_vai.py``: chỉ mục THỪA (menu có, bản chụp không) mới là cảnh báo — mục THIẾU không (người cụ thể có thể
-thiếu điều kiện: CTV chưa có hồ sơ…). Hai ngoại lệ theo NGƯỜI (không phải lệch quyền):
+thiếu điều kiện: CTV chưa có hồ sơ…). Ba ngoại lệ theo NGƯỜI (không phải lệch quyền):
   * ``/quota-tables`` — người ấy là Thư ký còn hiệu lực (``review_secretary_service.require_secretary_access``);
+  * ``/review-sessions`` — cùng phép kiểm Thư ký (S1: Ban thư ký xem được lần xét theo danh sách);
   * ``/cross-review`` — người ấy có quyền duyệt chéo còn hiệu lực (``deps._cross_reviewer_gate``).
 Quản lý chưa gán đơn vị ⇒ so với dòng ``manager_no_unit``.
 
@@ -74,6 +75,7 @@ TOTAL_DEADLINE_SECONDS = 60
 
 #: Ngoại lệ theo NGƯỜI: href → tên phép kiểm ``_PERSON_EXCEPTIONS``.
 QUOTA_TABLES_HREF = "/quota-tables"
+REVIEW_SESSIONS_HREF = "/review-sessions"
 CROSS_REVIEW_HREF = "/cross-review"
 
 
@@ -108,6 +110,7 @@ async def _has_cross_review_grant(session, user) -> bool:
 #: href → phép kiểm "mục thừa này do NGƯỜI có quyền riêng" (đúng ⇒ không phải cảnh báo).
 _PERSON_EXCEPTIONS = {
     QUOTA_TABLES_HREF: _is_active_secretary,
+    REVIEW_SESSIONS_HREF: _is_active_secretary,
     CROSS_REVIEW_HREF: _has_cross_review_grant,
 }
 

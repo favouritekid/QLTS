@@ -20,15 +20,18 @@ from decimal import Decimal
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 from sqlalchemy import case, delete, func, insert, select, text, update
+from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
 from app import models
-from app.models.admission_review import REVIEW_RUN_DONE, REVIEW_TABS
+from app.models.admission_review import REVIEW_RUN_DONE, REVIEW_SCOPE_YEAR, REVIEW_TABS
+from app.models.admission_review_member_ddl import SCOPE_AWARE_SETTING
 
 Executor = Union[AsyncSession, AsyncConnection]
 
 S = models.AdmissionReviewSession
+M = models.AdmissionReviewSessionMember
 F = models.AdmissionReviewFloor
 R = models.AdmissionReviewRun
 W = models.AdmissionReviewRow
@@ -71,13 +74,20 @@ async def insert_session(
     admission_round_id: int,
     seq_no: int,
     created_by_user_id: int,
+    scope_kind: str = REVIEW_SCOPE_YEAR,
+    old_decision_number: Optional[str] = None,
+    old_decision_date: Optional[Any] = None,
 ) -> models.AdmissionReviewSession:
-    """Chèn một lần xét ``draft`` / ``version`` 1 (mặc định của bảng), ``flush`` để có ``id`` + mốc giờ do CSDL đặt."""
+    """Chèn một lần xét ``draft`` / ``version`` 1 (mặc định của bảng), ``flush`` để có ``id`` + mốc giờ do CSDL đặt. Phạm vi mặc định
+    toàn năm (như trước S1)."""
     obj = S(
         academic_year=int(academic_year),
         admission_round_id=int(admission_round_id),
         seq_no=int(seq_no),
         created_by_user_id=int(created_by_user_id),
+        scope_kind=scope_kind,
+        old_decision_number=old_decision_number,
+        old_decision_date=old_decision_date,
     )
     db.add(obj)
     await db.flush()
@@ -85,9 +95,16 @@ async def insert_session(
     return obj
 
 
+async def mark_scope_aware(db: Executor) -> None:
+    """S1 — báo cho trigger rằng bản ứng dụng đang ghi BIẾT ``scope_kind``; có hiệu lực tới hết giao dịch. Gọi ở ĐÚNG hai hàm ghi mà
+    trigger hỏi dấu này (:func:`update_session`, :func:`insert_run`) — lý do ở ``admission_review_member_ddl``."""
+    await db.execute(select(func.set_config(SCOPE_AWARE_SETTING, "1", True)))
+
+
 async def update_session(db: Executor, session_id: int, values: Mapping[str, Any]) -> None:
     """``UPDATE`` một lần xét với đúng các cột trong ``values`` (dịch vụ quyết giá trị — vd ``version = version + 1``,
     ba cột huỷ). ``updated_at`` = ``now()`` nếu ``values`` không đặt."""
+    await mark_scope_aware(db)
     vals = dict(values)
     vals.setdefault("updated_at", func.now())
     await db.execute(update(S).where(S.id == session_id).values(**vals))
@@ -98,15 +115,19 @@ async def list_sessions(
     *,
     academic_year: Optional[int] = None,
     status: Optional[str] = None,
+    scope_kinds: Optional[Sequence[str]] = None,
     offset: int = 0,
     limit: int = 20,
 ) -> Tuple[List[models.AdmissionReviewSession], int]:
-    """Trang lần xét, sắp ``academic_year`` GIẢM rồi ``seq_no`` GIẢM (hợp đồng §2 E2) + tổng số dòng khớp lọc."""
+    """Trang lần xét, sắp ``academic_year`` GIẢM rồi ``seq_no`` GIẢM (hợp đồng §2 E2) + tổng số dòng khớp lọc. ``scope_kinds``:
+    ``None`` = mọi phạm vi; tập rỗng = không dòng nào."""
     dk = []
     if academic_year is not None:
         dk.append(S.academic_year == academic_year)
     if status is not None:
         dk.append(S.status == status)
+    if scope_kinds is not None:
+        dk.append(S.scope_kind.in_(list(scope_kinds)))
     total = int((await db.execute(select(func.count()).select_from(S).where(*dk))).scalar_one())
     items = list(
         (
@@ -118,9 +139,42 @@ async def list_sessions(
     return items, total
 
 
+async def active_member_ids(db: Executor, session_ids: Sequence[int]) -> Dict[int, List[int]]:
+    """S1 — id hồ sơ ĐANG CÓ trong danh sách của từng lần xét, sắp tăng; MỘT câu cho mọi lần xét. Lần xét không có em nào không có
+    khoá. Dùng cho cả bộ nạp (trong ảnh chụp) lẫn các đường đọc — một nguồn "danh sách hiện tại"."""
+    ids = sorted({int(i) for i in session_ids})
+    if not ids:
+        return {}
+    rows = (
+        await db.execute(
+            select(M.session_id, func.array_agg(aggregate_order_by(M.profile_id, M.profile_id.asc())))
+            .where(M.session_id.in_(ids), M.removed_at.is_(None))
+            .group_by(M.session_id)
+        )
+    ).all()
+    return {int(sid): [int(p) for p in pids] for sid, pids in rows}
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # Điểm sàn
 # ---------------------------------------------------------------------------------------------------------------------
+async def floors_by_session(db: Executor, session_ids: Sequence[int]) -> Dict[int, List[Tuple[int, Decimal]]]:
+    """S1 — ``(id học vụ, mức)`` đang lưu của từng lần xét, sắp id học vụ tăng; MỘT câu. Lần xét không có sàn không có khoá."""
+    ids = sorted({int(i) for i in session_ids})
+    if not ids:
+        return {}
+    out: Dict[int, List[Tuple[int, Decimal]]] = {}
+    for sid, oai, score in (
+        await db.execute(
+            select(F.session_id, F.offering_academic_info_id, F.floor_score)
+            .where(F.session_id.in_(ids))
+            .order_by(F.session_id, F.offering_academic_info_id)
+        )
+    ).all():
+        out.setdefault(int(sid), []).append((int(oai), score))
+    return out
+
+
 async def list_floors(db: Executor, session_id: int) -> List[Row]:
     """Điểm sàn của một lần xét, sắp ``offering_academic_info_id`` TĂNG (hợp đồng §3.1). Mỗi ``Row``:
     ``offering_academic_info_id``, ``floor_score`` (``Decimal``), ``updated_by_user_id``, ``updated_at``. Chạy được trong ảnh chụp
@@ -218,6 +272,7 @@ async def insert_run(
 ) -> models.AdmissionReviewRun:
     """Chèn một lượt (trigger chỉ cho tạo ở ``queued`` / ``running``; CHECK đòi ``started_at`` khi ``running``), ``flush`` để có
     ``id``. ``inputs`` phải đã là JSON thuần (số / chuỗi / danh sách / object)."""
+    await mark_scope_aware(db)
     obj = R(
         session_id=int(session_id),
         kind=kind,
@@ -439,6 +494,24 @@ async def read_quota_table_state(db: Executor, academic_year: int) -> Optional[R
     return (
         await db.execute(select(t.status, t.version).where(t.academic_year == academic_year))
     ).one_or_none()
+
+
+async def read_quota_table_with_infos(db: Executor, academic_year: int) -> List[Row]:
+    """Trạng thái + ``version`` của bảng chỉ tiêu năm KÈM mọi học vụ của năm (kể cả đã xoá mềm), đọc trong MỘT câu ⇒ một ảnh chụp, kể cả
+    ở phiên ghi ``READ COMMITTED``: một lệnh sửa bảng commit chen giữa không ghép được trạng thái mới với chỉ tiêu cũ. Mỗi ``Row``:
+    ``status``, ``version``, ``id``, ``annual_admission_quota``, ``is_deleted``; năm không có học vụ nào ⇒ một hàng ``id`` trống; năm
+    chưa có bảng ⇒ ``[]``."""
+    t, oai = models.AdmissionQuotaTable, models.OfferingAcademicInfo
+    return list(
+        (
+            await db.execute(
+                select(t.status, t.version, oai.id, oai.annual_admission_quota, oai.is_deleted)
+                .outerjoin(oai, oai.academic_year == t.academic_year)
+                .where(t.academic_year == academic_year)
+                .order_by(oai.id)
+            )
+        ).all()
+    )
 
 
 async def read_academic_info_years(db: Executor, academic_info_ids: Sequence[int]) -> List[Row]:

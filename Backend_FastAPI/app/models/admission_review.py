@@ -15,6 +15,10 @@ bản 4 ``b877fba1…`` §3, §7; kế hoạch triển khai 21-11 + biên bản 
   ý": dòng là ảnh chụp bất biến; khoá ngoại RESTRICT sẽ chặn xoá hồ sơ nháp, ``SET NULL`` mâu thuẫn bất biến). "NV được xếp" lưu
   thành các cột ``considered_*`` (khoá đếm: đường xét, học vụ, loại hình + nhãn lúc chạy để sắp / lọc E9 bằng SQL).
 
+S1 "lần xét theo danh sách" thêm ba cột vào ``admission_review_session``: ``scope_kind`` (``year`` = toàn năm như trước, ``list`` =
+chỉ các em trong ``admission_review_session_member``; chọn lúc tạo, không bao giờ đổi — trigger ở ``admission_review_member_ddl``)
+và cặp ``old_decision_number`` / ``old_decision_date`` (chỉ ghi nhớ; cùng có hoặc cùng trống; chỉ lần xét ``list``).
+
 Cột người dùng (người tạo / huỷ lần xét, người lưu sàn, người chạy): khoá ngoại ``user.id`` **RESTRICT** + nhóm ``BLOCK_ACTOR``
 ở ``app/services/user_deletion_policy.py``.
 
@@ -30,6 +34,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     Column,
+    Date,
     DateTime,
     ForeignKeyConstraint,
     Index,
@@ -48,6 +53,14 @@ from .base import Base
 REVIEW_SESSION_DRAFT = "draft"
 REVIEW_SESSION_CANCELLED = "cancelled"
 REVIEW_SESSION_STATUSES = (REVIEW_SESSION_DRAFT, REVIEW_SESSION_CANCELLED)  # C nới ``locked``, ``signed``
+
+#: Phạm vi của lần xét (S1): ``year`` = mọi hồ sơ của năm (như trước S1); ``list`` = đúng danh sách thành viên. MỘT nguồn cho CHECK
+#: dưới, luật thuần (``admission_review_rules``), schema API và cổng xem ở ``deps.py``.
+REVIEW_SCOPE_YEAR = "year"
+REVIEW_SCOPE_LIST = "list"
+REVIEW_SCOPE_KINDS = (REVIEW_SCOPE_YEAR, REVIEW_SCOPE_LIST)
+#: Độ dài tối đa số Quyết định cũ (cột + schema API dùng chung).
+OLD_DECISION_NUMBER_MAX = 100
 
 REVIEW_RUN_KIND_EVALUATE = "evaluate"
 REVIEW_RUN_KINDS = (REVIEW_RUN_KIND_EVALUATE,)  # C nới ``proposal``, ``lock``
@@ -93,6 +106,17 @@ CHECK_SESSION_CANCELLED = (
 CHECK_SESSION_CANCEL_CLEAR = (
     "status = 'cancelled' OR (cancelled_by_user_id IS NULL AND cancelled_at IS NULL AND cancel_reason IS NULL)"
 )
+
+#: Viết bằng ``OR`` thay cho ``IN``: PostgreSQL in ``IN`` thành ``ANY ((ARRAY[...])::text[])``, và sau khi khôi phục từ bản sao lưu lại in
+#: thành chữ KHÁC (cùng nghĩa) ⇒ phép so định nghĩa của migration ``s1list20261223`` sẽ báo lệch nhầm.
+CHECK_SESSION_SCOPE_KIND = "scope_kind = 'year' OR scope_kind = 'list'"
+#: Số và ngày Quyết định cũ cùng có hoặc cùng trống; số (nếu có) không trắng.
+CHECK_SESSION_OLD_DECISION_PAIR = (
+    "(old_decision_number IS NULL) = (old_decision_date IS NULL) "
+    "AND (old_decision_number IS NULL OR btrim(old_decision_number) <> '')"
+)
+#: Chỉ lần xét theo danh sách mới gắn được Quyết định cũ.
+CHECK_SESSION_OLD_DECISION_SCOPE = "scope_kind = 'list' OR old_decision_number IS NULL"
 
 CHECK_FLOOR_SCORE = "floor_score >= 0"
 
@@ -162,6 +186,10 @@ class AdmissionReviewSession(Base):
     cancelled_by_user_id = Column(Integer, nullable=True)
     cancelled_at = Column(DateTime(timezone=True), nullable=True)
     cancel_reason = Column(Text, nullable=True)
+    # S1 — đứng CUỐI bảng (migration thêm bằng ALTER TABLE; phép so lược đồ đọc cả thứ tự cột).
+    scope_kind = Column(String(10), nullable=False, default=REVIEW_SCOPE_YEAR, server_default=text("'year'"))
+    old_decision_number = Column(String(OLD_DECISION_NUMBER_MAX), nullable=True)
+    old_decision_date = Column(Date, nullable=True)
 
     __table_args__ = (
         UniqueConstraint("academic_year", "seq_no", name="uq_admission_review_session_year_seq"),
@@ -172,6 +200,9 @@ class AdmissionReviewSession(Base):
         CheckConstraint(CHECK_SESSION_VERSION, name="ck_admission_review_session_version"),
         CheckConstraint(CHECK_SESSION_CANCELLED, name="ck_admission_review_session_cancelled"),
         CheckConstraint(CHECK_SESSION_CANCEL_CLEAR, name="ck_admission_review_session_cancel_clear"),
+        CheckConstraint(CHECK_SESSION_SCOPE_KIND, name="ck_admission_review_session_scope_kind"),
+        CheckConstraint(CHECK_SESSION_OLD_DECISION_PAIR, name="ck_admission_review_session_old_decision_pair"),
+        CheckConstraint(CHECK_SESSION_OLD_DECISION_SCOPE, name="ck_admission_review_session_old_decision_scope"),
         ForeignKeyConstraint(
             ["academic_year"],
             ["admission_quota_table.academic_year"],

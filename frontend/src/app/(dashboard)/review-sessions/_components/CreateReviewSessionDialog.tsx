@@ -24,9 +24,11 @@ import {
   quotaTableLinkLabel,
   roundStateLabel,
 } from "@/lib/review-sessions/messages"
+import { OLD_DECISION_PAIR_HINT, SCOPE_LABEL } from "@/lib/review-sessions/member-messages"
 import { reviewSessionHref } from "@/lib/review-sessions/url"
-import type { ReviewRoundOption } from "@/lib/zod/review-sessions"
+import type { ReviewRoundOption, ReviewScopeKind } from "@/lib/zod/review-sessions"
 
+import { OldDecisionFields, oldDecisionInput } from "./OldDecisionFields"
 import { ReviewErrorAlert } from "./ReviewErrorAlert"
 import { yearOptions } from "./years"
 
@@ -36,6 +38,8 @@ interface Props {
   open: boolean
   onOpenChange: (open: boolean) => void
   defaultYear: number
+  /** Máy chủ có nhận phạm vi "Theo danh sách" không (E2 `supports_list_scope`). `false` ⇒ không hiện ô chọn phạm vi, chỉ tạo toàn năm. */
+  allowListScope: boolean
 }
 
 /**
@@ -44,7 +48,7 @@ interface Props {
  * hiện nguyên câu máy chủ). Ở đây chỉ là lớp UX thêm (phụ lục HĐ4 E10 §2, rà R2): đợt có `archived_at` hiện nhãn "Đã lưu trữ" và
  * KHÔNG chọn được, để người dùng khỏi gặp một lượt 400 đoán trước được. Nội dung chỉ dựng khi hộp mở ⇒ mở lại là bắt đầu sạch.
  */
-export function CreateReviewSessionDialog({ open, onOpenChange, defaultYear }: Props) {
+export function CreateReviewSessionDialog({ open, onOpenChange, defaultYear, allowListScope }: Props) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent data-testid="hop-tao-lan-xet">
@@ -52,7 +56,13 @@ export function CreateReviewSessionDialog({ open, onOpenChange, defaultYear }: P
           <DialogTitle>Tạo lần xét nháp</DialogTitle>
           <DialogDescription>{CREATE_NOTE}</DialogDescription>
         </DialogHeader>
-        {open ? <CreateReviewSessionForm defaultYear={defaultYear} onClose={() => onOpenChange(false)} /> : null}
+        {open ? (
+          <CreateReviewSessionForm
+            defaultYear={defaultYear}
+            allowListScope={allowListScope}
+            onClose={() => onOpenChange(false)}
+          />
+        ) : null}
       </DialogContent>
     </Dialog>
   )
@@ -88,10 +98,22 @@ function roundSelectable(round: ReviewRoundOption): boolean {
   return round.archived_at === null
 }
 
-function CreateReviewSessionForm({ defaultYear, onClose }: { defaultYear: number; onClose: () => void }) {
+function CreateReviewSessionForm({
+  defaultYear,
+  allowListScope,
+  onClose,
+}: Pick<Props, "defaultYear" | "allowListScope"> & { onClose: () => void }) {
   const router = useRouter()
   const [year, setYear] = useState(defaultYear)
   const [roundId, setRoundId] = useState("")
+  const [chosenScope, setScope] = useState<ReviewScopeKind>("year")
+  // Máy chủ thôi hỗ trợ giữa chừng (lùi ảnh lúc hộp đang mở) ⇒ về toàn năm, không gửi khoá mà nó từ chối.
+  const scope: ReviewScopeKind = allowListScope ? chosenScope : "year"
+  const [decisionNumber, setDecisionNumber] = useState("")
+  const [decisionDate, setDecisionDate] = useState("")
+  const decision = oldDecisionInput(decisionNumber, decisionDate)
+  // Hai ô chỉ có nghĩa với "Theo danh sách" — "Toàn năm" không gửi (máy chủ: 400 `old_decision_scope_invalid`).
+  const decisionOk = scope === "year" || decision.complete
   const rounds = useReviewRounds(year)
   const create = useCreateReviewSession()
 
@@ -99,12 +121,21 @@ function CreateReviewSessionForm({ defaultYear, onClose }: { defaultYear: number
   // Đợt đã chọn phải còn trong danh sách MỚI NHẤT và còn chọn được (sau 400 `review_round_invalid` / `review_round_archived`
   // danh sách được tải lại).
   const roundSelected = roundItems.some((r) => String(r.id) === roundId && roundSelectable(r))
-  const canSubmit = roundSelected && !create.isPending && !rounds.isFetching
+  const canSubmit = roundSelected && decisionOk && !create.isPending && !rounds.isFetching
   const err = create.error ? createErrorView(create.error) : null
 
   const submit = () => {
     create.mutate(
-      { academic_year: year, admission_round_id: Number(roundId) },
+      // "Toàn năm": thân y như trước S1 (máy chủ hiểu thiếu `scope_kind` là "year").
+      scope === "year"
+        ? { academic_year: year, admission_round_id: Number(roundId) }
+        : {
+            academic_year: year,
+            admission_round_id: Number(roundId),
+            scope_kind: scope,
+            old_decision_number: decision.number,
+            old_decision_date: decision.signedOn,
+          },
       {
         onSuccess: (session) => {
           onClose()
@@ -171,6 +202,53 @@ function CreateReviewSessionForm({ defaultYear, onClose }: { defaultYear: number
           </select>
         )}
       </div>
+
+      {allowListScope ? (
+        <fieldset className="space-y-1">
+          <legend className="text-sm font-medium">Phạm vi</legend>
+          {(["year", "list"] as const).map((value) => (
+            <label key={value} className="mr-4 inline-flex items-center gap-2 text-sm">
+              <input
+                type="radio"
+                name="tao-pham-vi"
+                value={value}
+                checked={scope === value}
+                disabled={create.isPending}
+                onChange={() => {
+                  setScope(value)
+                  create.reset()
+                }}
+                data-testid={`tao-pham-vi-${value}`}
+              />
+              {SCOPE_LABEL[value]}
+            </label>
+          ))}
+        </fieldset>
+      ) : null}
+
+      {scope === "list" ? (
+        <div className="space-y-2">
+          <OldDecisionFields
+            idPrefix="tao-qd"
+            number={decisionNumber}
+            signedOn={decisionDate}
+            disabled={create.isPending}
+            onNumberChange={(v) => {
+              setDecisionNumber(v)
+              create.reset()
+            }}
+            onSignedOnChange={(v) => {
+              setDecisionDate(v)
+              create.reset()
+            }}
+          />
+          {!decision.complete ? (
+            <p className="text-sm text-destructive" role="alert" data-testid="tao-qd-thieu">
+              {OLD_DECISION_PAIR_HINT}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
 
       {err ? (
         <ReviewErrorAlert testId="tao-loi" message={err.message}>

@@ -293,7 +293,7 @@ GHIM = {
     "ung_vien._trang_thai_hop_le()": "0b3ef3f1a00a8bbd",
     "ung_vien.chuan_hoa_ma": "f20a365687bcbe74",
     "ung_vien.doc_ho_so_theo_ma": "04b81c443ca75ff5",
-    "ung_vien.doi_ma_thanh_id": "61a0d07fa2e20213",
+    "ung_vien.doi_ma_thanh_id": "e4da690f5103035d",
     "ung_vien.kiem_nam_hoc": "c5f3d0d4eac8c0a3",
     "ung_vien.loi_mot_ma": "519e68a62d3347c2",
     "ung_vien.tim_ho_so": "2ce00d8d84a223b0",

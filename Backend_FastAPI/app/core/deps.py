@@ -1,5 +1,5 @@
 # app/core/deps.py
-from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional
+from typing import Any, AsyncIterator, Callable, Dict, List, Mapping, NamedTuple, Optional, Tuple
 
 import re
 
@@ -16,6 +16,7 @@ import hmac
 
 from .. import database, models, security  # ✅ THÊM IMPORT security
 from ..config import settings
+from ..models.admission_review import REVIEW_SCOPE_KINDS, REVIEW_SCOPE_LIST
 from ..database import (
     RedisUnavailableError,
     redis_exists_or_raise,
@@ -5203,6 +5204,50 @@ async def require_review_secretary(
     return current_user
 
 
+class ReviewViewScope(NamedTuple):
+    """S1 — người gọi thấy lần xét nào và làm được gì. Dịch vụ nhận bộ này, không tự hỏi vai."""
+
+    user: models.User
+    #: Admin: gọi được route ghi và E7–E10. Người khác chỉ xem.
+    can_manage: bool
+    #: Phạm vi lần xét được thấy; ngoài tập này ⇒ 404 như không có.
+    scope_kinds: Tuple[str, ...]
+
+
+async def require_review_viewer(
+    current_user: models.User = Depends(check_permission),
+    db: AsyncSession = Depends(database.get_db),
+) -> ReviewViewScope:
+    """S1 — cổng XEM lần xét (E2, E3, M1–M3): gọi thẳng ``require_review_secretary`` (một nguồn "ai là Ban thư ký" — không đạt ⇒ 404),
+    rồi suy phạm vi: Admin thấy mọi lần xét; Ban thư ký CHỈ thấy lần xét theo danh sách (lần xét toàn năm giữ nguyên như trước S1:
+    chỉ Admin). Mọi route ghi vẫn dùng ``require_review_admin``."""
+    user = await require_review_secretary(current_user=current_user, db=db)
+    if user.role == UserRole.ADMIN:
+        return ReviewViewScope(user, True, REVIEW_SCOPE_KINDS)
+    return ReviewViewScope(user, False, (REVIEW_SCOPE_LIST,))
+
+
+async def can_open_profile_page(request: Request, current_user: models.User, db: AsyncSession, profile_id: int) -> bool:
+    """S1 — người này mở được trang hồ sơ (``GET /api/admissions/{profile_id}``) không: đủ CẢ HAI cổng của route thật — Casbin trên đúng đường
+    có id thật (``casbin_allows``, hàm chặn request của ``check_permission``), rồi phạm vi đơn vị / người phụ trách. Ban thư ký thấy danh
+    sách toàn trường nên màn phải biết trước để không vẽ một liên kết dẫn tới 403 / 404. Chỉ HỎI: không ném lỗi, không ghi vết bị từ chối."""
+    from ..services import admission_service
+
+    path = request.app.url_path_for("get_admission_profile", profile_id=profile_id)
+    if not casbin_allows(request.app.state.enforcer, current_user, path, "GET"):
+        return False
+    return await admission_service.profile_in_user_scope(db, profile_id, current_user)
+
+
+async def get_review_snapshot() -> AsyncIterator[AsyncSession]:
+    """S1 — phiên chỉ đọc trên MỘT ảnh chụp cho các route ĐỌC trả cờ "đã cũ" (E2, E3, E7, E8, M1, ô tìm, M2, hai route đọc lựa chọn).
+    Khai SAU cổng quyền trong chữ ký route ⇒ người không qua cổng không tốn thêm kết nối."""
+    from ..services import admission_review_service
+
+    async with admission_review_service.read_snapshot(database.engine) as db:
+        yield db
+
+
 # =====================================================================================================================
 # Menu đồng bộ quyền — lượt L1b (kế hoạch ``KE-HOACH-L1B-API-HAI-MUC-MENU-BAN-3-2026-12-04.md`` §2.2 / §2.6 / §3; owner
 # R145 Q-L1b-1: PA1 + khoá tĩnh PA4 + phép dò lúc chạy). "Bảng chỉ tiêu năm" hiện ⇔ người gọi qua ĐÚNG hai cổng của route
@@ -5540,6 +5585,10 @@ NAV_GATE_EVALUATORS: Dict[Callable[..., Any], tuple] = {
     ),
     require_bulk_verify_reviewer: (_nav_gate_user, "lớp phụ sau Casbin: Admin hoặc Quản lý CÓ đơn vị (lô duyệt giấy)"),
     require_review_admin: (_nav_gate_user, "lớp phụ sau Casbin: chỉ Admin (lần xét tuyển)"),
+    require_review_viewer: (
+        _nav_gate_user_db,
+        "theo người (S1): Admin, hoặc Quản lý / Cán bộ có quyền Thư ký Hội đồng còn hiệu lực; không có ⇒ 404",
+    ),
     require_review_secretary_admin: (_nav_gate_user, "lớp phụ sau Casbin: chỉ Admin (gán Thư ký Hội đồng)"),
     get_council_document_scope: (
         _nav_gate_user,
@@ -5574,6 +5623,7 @@ NAV_NON_GATES: Dict[Callable[..., Any], str] = {
     get_current_active_user: "người dùng hoạt động + MFA bắt buộc — route menu đã qua CÙNG hàm",
     oauth2_scheme: "đọc token (auto_error=False) — không từ chối",
     database.get_db: "phiên CSDL",
+    get_review_snapshot: "phiên CSDL chỉ đọc trên một ảnh chụp (S1) — không từ chối",
     get_lead_list_filter: "bộ lọc phạm vi lead; chỉ từ chối Quản lý chưa gán đơn vị (R128 Q9 chấp nhận)",
     get_user_directory_scope: "bộ giải phạm vi danh sách tài khoản — không từ chối (phạm vi rỗng = danh sách rỗng)",
     get_user_admin_directory_scope: "bộ giải phạm vi danh sách tài khoản (dạng đầy đủ) — không từ chối",

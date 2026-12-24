@@ -28,7 +28,7 @@ import {
 } from "@/lib/review-sessions/messages"
 import { server } from "@/test/mocks/server"
 import { chanRequestRo } from "@/test/review-sessions-msw"
-import { RS, runGia, sessionDaHuyGia, sessionGia } from "@/test/mocks/review-sessions-data"
+import { RS, runDanhSachGia, runGia, sessionDaHuyGia, sessionDanhSachGia, sessionGia, truocS1Gia } from "@/test/mocks/review-sessions-data"
 import { renderApp } from "@/test/review-sessions-render"
 import { resolveServerTree } from "@/test/server-component"
 
@@ -239,7 +239,6 @@ describe("M5 — đầu trang, băng cảnh báo", () => {
   it.each<[string, Record<string, unknown>, boolean]>([
     ["rule_outdated true", { rule_outdated: true }, true],
     ["rule_outdated false", { rule_outdated: false }, false],
-    ["vắng khoá (máy chủ cũ)", {}, false],
   ])("R20 / R24: lượt %s ⇒ băng luật cũ: %s", async (_ten, over, coBang) => {
     mayChuGet(`${RS}/3`, [json(sessionGia())])
     mayChuGet(`${RS}/3/runs/11`, [json(runGia(over))])
@@ -247,6 +246,33 @@ describe("M5 — đầu trang, băng cảnh báo", () => {
     await screen.findByTestId("luot-tieu-de")
     if (coBang) expect(screen.getByTestId("bang-luot-luat-cu")).toHaveTextContent("Kết quả của lần xét này được tính theo luật xét cũ — chạy kiểm hồ sơ lại rồi mới chọn.")
     else expect(screen.queryByTestId("bang-luot-luat-cu")).toBeNull()
+  })
+
+  it("luật cũ mà máy chủ KHÔNG cho chạy kiểm ⇒ băng chỉ nêu sự thật, không bảo kiểm lại", async () => {
+    mayChuGet(`${RS}/3`, [json(sessionGia({ available_actions: ["cancel"] }))])
+    mayChuGet(`${RS}/3/runs/11`, [json(runGia({ rule_outdated: true }))])
+    await moLuot()
+    expect((await screen.findByTestId("bang-luot-luat-cu")).textContent).toBe("Kết quả của lần xét này được tính theo luật xét cũ.")
+  })
+
+  it("R20: lượt không mang rule_outdated (máy chủ cũ) ⇒ không băng luật cũ", async () => {
+    mayChuGet(`${RS}/3`, [json(truocS1Gia(sessionGia(), ["rule_outdated"]))])
+    mayChuGet(`${RS}/3/runs/11`, [json(truocS1Gia(runGia(), ["rule_outdated"]))])
+    await moLuot()
+    await screen.findByTestId("luot-tieu-de")
+    expect(screen.queryByTestId("bang-luot-luat-cu")).toBeNull()
+  })
+
+  it.each([
+    ["bang-luot-luat-cu", { rule_outdated: true }],
+    ["bang-luot-dau-vao-doi", { input_outdated: true, config_changed_since_run: true }],
+  ])("lần xét đã huỷ ⇒ KHÔNG băng %s", async (bang, over) => {
+    // Biến thể phá: băng chỉ hỏi cờ của lượt, không hỏi trạng thái lần xét ⇒ ĐỎ.
+    mayChuGet(`${RS}/3`, [json(sessionDanhSachGia({ status: "cancelled", floors: [], available_actions: [] }))])
+    mayChuGet(`${RS}/3/runs/11`, [json(runDanhSachGia(over))])
+    await moLuot()
+    await screen.findByTestId("luot-tieu-de")
+    expect(screen.queryByTestId(bang)).toBeNull()
   })
 
   it("cờ máy chủ: config_changed ⇒ băng; summary.warnings ⇒ nhãn Phụ lục A, quota_closed_present nhấn mạnh, mã lạ ⇒ câu chung có mã", async () => {
@@ -369,6 +395,25 @@ describe("M5 — thẻ tham khảo: NGUYÊN số máy chủ", () => {
     expect(screen.getByTestId("san-da-dung-41")).toHaveTextContent("15,00")
     expect(screen.getByTestId("san-da-dung-99")).toHaveTextContent("Học vụ #99")
     expect(screen.getByTestId("san-da-dung-99")).toHaveTextContent("16,50")
+  })
+})
+
+describe("S1 — quyền xem lượt và đầu vào đã đổi", () => {
+  it("can_view_runs false ⇒ KHÔNG gọi E8, báo không xem được", async () => {
+    // Biến thể phá: gọi E8 không chờ `can_view_runs` ⇒ e8.lan > 0 ⇒ ĐỎ.
+    mayChuGet(`${RS}/3`, [json(sessionGia({ can_view_runs: false }))])
+    const e8 = mayChuGet(`${RS}/3/runs/11`, [json(runGia())])
+    await moLuot()
+    expect(await screen.findByTestId("luot-khong-duoc-xem")).toBeInTheDocument()
+    expect(e8.lan).toBe(0)
+  })
+
+  it("input_outdated ⇒ băng danh sách / điểm sàn / bảng chỉ tiêu đã đổi, KHÔNG băng cấu hình", async () => {
+    mayChuGet(`${RS}/3`, [json(sessionDanhSachGia())])
+    mayChuGet(`${RS}/3/runs/11`, [json(runDanhSachGia({ input_outdated: true, config_changed_since_run: true }))])
+    await moLuot()
+    expect(await screen.findByTestId("bang-luot-dau-vao-doi")).toBeInTheDocument()
+    expect(screen.queryByTestId("bang-luot-cau-hinh-doi")).toBeNull()
   })
 })
 

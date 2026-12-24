@@ -44,6 +44,8 @@ from app.models.admission_review import (  # MỘT nguồn danh mục tab / ưu 
     ETHNIC_PRIORITY_STATES,
     ETHNIC_PROVISIONAL_BY_COMMUNE,
     ETHNIC_UNDETERMINED,
+    REVIEW_SCOPE_LIST,
+    REVIEW_SCOPE_YEAR,
     REVIEW_TAB_AUTO,
     REVIEW_TAB_INELIGIBLE,
     REVIEW_TAB_NEEDS_DECISION,
@@ -74,13 +76,28 @@ from app.utils.exceptions import ChoiceTargetLevelNotConfigured, PriorityRateNot
 #: vật liệu băm giữ nguyên; dòng nào đổi kết quả cổng thì băm tự đổi (vật liệu có ``gate`` + ``result``) ⇒ lựa chọn dựa trên
 #: dòng cũ thành "cũ" (``is_stale``) và Hội đồng phải bấm Kiểm tra lại; dòng không đổi kết quả thì giữ băm.
 RULE_VERSION = "gd2b-2"
+#: S1: nhãn bộ luật của lần xét THEO DANH SÁCH (``scope_kind = 'list'``). Tách khỏi :data:`RULE_VERSION` để lần xét toàn năm giữ
+#: nguyên nhãn, và để đổi luật của danh sách không làm lượt toàn năm thành "luật cũ" (và ngược lại).
+RULE_VERSION_LIST = "gd2c-list-1"
 
 
-def rule_outdated(run_rule_version: object) -> bool:
-    """R20 (owner 26-11, Codex S1): kết quả một lượt chạy tính theo bộ luật KHÁC :data:`RULE_VERSION` hiện hành ⇒ KHÔNG dùng được
-    (không ghi lựa chọn trên nó; giao diện báo "chạy kiểm lại"). MỘT vị từ cho cổng ghi lựa chọn và cho cờ ``rule_outdated`` của
-    bản xem lượt chạy."""
-    return run_rule_version != RULE_VERSION
+def current_rule_version(scope_kind: str) -> str:
+    """Nhãn bộ luật HIỆN HÀNH của một phạm vi — MỘT nguồn cho nhãn ghi vào lượt chạy, vết ``entity_audit_log`` và câu báo "luật cũ".
+    KHÔNG có giá trị mặc định: quên truyền phạm vi phải lỗi ngay. Phạm vi lạ ⇒ :class:`ReviewInputError`."""
+    if scope_kind == REVIEW_SCOPE_YEAR:
+        return RULE_VERSION
+    if scope_kind == REVIEW_SCOPE_LIST:
+        return RULE_VERSION_LIST
+    raise ReviewInputError("Phạm vi lần xét lạ: %r" % (scope_kind,))
+
+
+def rule_outdated(run_rule_version: object, scope_kind: str) -> bool:
+    """R20 (owner 26-11, Codex S1): kết quả một lượt chạy tính theo bộ luật KHÁC bộ luật hiện hành của PHẠM VI lần xét ấy ⇒ KHÔNG
+    dùng được (không ghi lựa chọn trên nó; giao diện báo "chạy kiểm lại"). MỘT vị từ cho cổng ghi lựa chọn và cho cờ
+    ``rule_outdated`` của bản xem lượt chạy. ``scope_kind`` lấy từ lần xét (bất biến) và KHÔNG có giá trị mặc định."""
+    return run_rule_version != current_rule_version(scope_kind)
+
+
 #: Tiền tố của vật liệu băm ``row_hash`` — đổi khi đổi cách dựng vật liệu.
 ROW_HASH_VERSION = "gd2b-row-v2"  # v2 (đợt 1 sau Codex B3): mã giấy bắt buộc đã sắp + trạng thái cấu hình; kv_muc chuẩn hoá số
 
@@ -128,6 +145,14 @@ CHOICE_CONFIG_INCOMPLETE = "choice_config_incomplete"
 TARGET_LEVEL_NOT_CONFIGURED = "target_level_not_configured"
 ALL_CHOICES_FAILED = "all_choices_failed"
 QUOTA_CLOSED = "quota_closed"
+# ── S1, chỉ lần xét theo danh sách: em nào trong danh sách cũng có dòng (thiết kế bản 4 §4, §5.5) ──
+PROFILE_DRAFT = "profile_draft"
+PROFILE_REJECTED = "profile_rejected"
+PROFILE_WITHDRAWN = "profile_withdrawn"
+#: Đang chờ rút mà khoản học phí HK1 không còn đủ (``fee_gate_rules.withdrawal_pending_fee_condition``): có phiếu hoàn ĐÃ CHI của khoản
+#: ấy / không có. Hai mã chỉ khác câu báo, cùng kết luận "chưa đủ điều kiện".
+WITHDRAWAL_FEE_PARTLY_REFUNDED = "withdrawal_fee_partly_refunded"
+WITHDRAWAL_FEE_SHORT = "withdrawal_fee_short"
 OVER_MAJOR_QUOTA = "over_major_quota"
 TIE_AT_LAST_SEAT = "tie_at_last_seat"
 TUITION_MAJOR_MISMATCH = "tuition_major_mismatch"
@@ -146,6 +171,8 @@ FLAG_MAJOR_INACTIVE = "major_inactive"
 FLAG_SAME_CITIZEN_PREVIOUS_YEAR = "same_citizen_admitted_previous_year"
 FLAG_SELECTED_IN_OTHER_DRAFT_SESSION = "selected_in_other_draft_session"
 FLAG_ETHNIC_PRIORITY_UNDETERMINED = "ethnic_priority_undetermined"
+#: S1, chỉ lần xét theo danh sách: em đang chờ rút mà học phí HK1 còn đủ (chưa hoàn, hoặc chỉ hoàn phần đóng thừa).
+FLAG_WITHDRAWAL_PENDING_UNREFUNDED = "withdrawal_pending_unrefunded"
 
 # ── gợi ý (hợp đồng §4.9) ───────────────────────────────────────────────────────────────────────────────────────────
 HINT_ADMIT_OVER_MAJOR_QUOTA = "admit_over_major_quota"
@@ -198,6 +225,15 @@ LEGACY_APPROVED_STATUSES = _qos.OCCUPYING_STATUSES
 LEGACY_ENGINE_STATUSES: Tuple[str, ...] = ("result_published", "waitlisted")
 #: Không có dòng trong run (nháp, đã từ chối, đang rút, đã rút).
 NO_ROW_STATUSES: Tuple[str, ...] = ("draft", "rejected", "withdrawal_pending", "withdrawn")
+#: Đang chờ rút (chờ hoàn phí): ở lần xét THEO DANH SÁCH thì thuộc tập xét, học phí xét bằng
+#: ``fee_gate_rules.withdrawal_pending_fee_condition``.
+WITHDRAWAL_PENDING_STATUS = "withdrawal_pending"
+#: S1, chỉ lần xét theo danh sách: trạng thái ngoài tập xét mà vẫn có dòng, và mã trượt E1 của nó.
+LIST_STATUS_CODES: Mapping[str, str] = {
+    "draft": PROFILE_DRAFT,
+    "rejected": PROFILE_REJECTED,
+    "withdrawn": PROFILE_WITHDRAWN,
+}
 #: Cờ A13: trạng thái "chiếm chỗ" của hồ sơ năm trước = CHÍNH tập của bộ đếm (owner 21-11 — một nguồn; đổi bộ đếm thì A13 đổi theo).
 PRIOR_YEAR_OCCUPYING_STATUSES = _qos.OCCUPYING_STATUSES
 
@@ -221,6 +257,9 @@ KV1_AREA_CODE = "KV1"
 
 DOCUMENT_STATUS_VERIFIED = "verified"
 DOCUMENT_STATUS_REJECTED = "rejected"
+DOCUMENT_STATUS_MISSING = "missing"
+#: Dòng giấy còn đó nhưng người duyệt KHÔNG duyệt được nữa, em phải nộp lại: bị từ chối, hoặc đã "Đặt lại" (tệp đã gỡ).
+DOCUMENT_STATUSES_TO_RESUBMIT: FrozenSet[str] = frozenset({DOCUMENT_STATUS_REJECTED, DOCUMENT_STATUS_MISSING})
 
 #: Trạng thái cổng nguyện vọng (kết quả :func:`choice_gate_facts`).
 GATE_PASSED = "passed"
@@ -363,6 +402,9 @@ class ProfileFacts:
     verified_object_codes: Tuple[str, ...]
     choices: Tuple[ChoiceFacts, ...]
     prior_year_profiles: Tuple[PriorYearProfileFacts, ...] = ()
+    #: S1, chỉ lần xét theo danh sách: khoản ``tuition_fee`` có phiếu hoàn ĐÃ CHI (``refund_request.status = 'refunded'``). Chỉ chọn câu
+    #: báo cho em đang chờ rút; KHÔNG đổi kết luận.
+    tuition_refund_paid: bool = False
 
 
 @dataclass(frozen=True)
@@ -381,6 +423,7 @@ class RunFacts:
     object_rates: Mapping[str, Decimal]
     residence_proof_doc_code: str = RESIDENCE_PROOF_DOC_CODE
     other_draft_auto_profile_ids: FrozenSet[int] = frozenset()
+    scope_kind: str = REVIEW_SCOPE_YEAR
 
 
 # ═══════════════════════════════════════════ kết quả ═══════════════════════════════════════════
@@ -580,10 +623,22 @@ def _sorted_unique(codes: Iterable[str]) -> Tuple[str, ...]:
 
 
 # ═══════════════════════════════════════════ E1 — tập xét (§6.1) ═══════════════════════════════════════════
-def has_row(status: str) -> bool:
-    """Hồ sơ có dòng trong run không (nháp / đã từ chối / đang rút / đã rút ⇒ không). Trạng thái lạ ⇒ :class:`ReviewInputError`."""
+def pool_statuses(scope_kind: str) -> Tuple[str, ...]:
+    """Tập xét theo PHẠM VI lần xét — MỘT nguồn cho E1 (:func:`pool_status_codes`), phép kiểm cuối E1–E7
+    (:func:`profile_condition_codes`) và ``pool_total`` (:func:`build_summary`). ``year`` = đúng :data:`POOL_STATUSES`; ``list`` thêm em
+    đang chờ rút. Phạm vi lạ ⇒ :class:`ReviewInputError`."""
+    if scope_kind == REVIEW_SCOPE_YEAR:
+        return POOL_STATUSES
+    if scope_kind == REVIEW_SCOPE_LIST:
+        return (*POOL_STATUSES, WITHDRAWAL_PENDING_STATUS)
+    raise ReviewInputError("Phạm vi lần xét lạ: %r" % (scope_kind,))
+
+
+def has_row(status: str, scope_kind: str = REVIEW_SCOPE_YEAR) -> bool:
+    """Hồ sơ có dòng trong run không. ``year``: nháp / đã từ chối / đang rút / đã rút ⇒ không. ``list``: em nào trong danh sách cũng
+    có dòng, kể cả bốn trạng thái ấy. Trạng thái lạ ⇒ :class:`ReviewInputError` ở cả hai phạm vi."""
     if status in NO_ROW_STATUSES:
-        return False
+        return status in pool_statuses(scope_kind) or (scope_kind == REVIEW_SCOPE_LIST and status in LIST_STATUS_CODES)
     if (
         status in POOL_STATUSES
         or status == REVISION_REQUESTED_STATUS
@@ -594,11 +649,15 @@ def has_row(status: str) -> bool:
     raise ReviewInputError("Trạng thái hồ sơ không thuộc tập nào của lần xét: %r" % (status,))
 
 
-def pool_status_codes(status: str, *, has_effective_decision: bool) -> Tuple[str, ...]:
+def pool_status_codes(
+    status: str, *, has_effective_decision: bool, scope_kind: str = REVIEW_SCOPE_YEAR
+) -> Tuple[str, ...]:
     """E1 — mã trượt "trạng thái thuộc tập xét" (§6.1). Hồ sơ chiếm chỗ CÓ Quyết định hiệu lực ⇒ mã do E7 sinh
-    (``da_co_quyet_dinh``), ở đây trả rỗng."""
-    if status in POOL_STATUSES:
+    (``da_co_quyet_dinh``), ở đây trả rỗng. ``list``: nháp / bị từ chối / đã rút ⇒ mã riêng (:data:`LIST_STATUS_CODES`)."""
+    if status in pool_statuses(scope_kind):
         return ()
+    if scope_kind == REVIEW_SCOPE_LIST and status in LIST_STATUS_CODES:
+        return (LIST_STATUS_CODES[status],)
     if status == REVISION_REQUESTED_STATUS:
         return (STATUS_NOT_IN_POOL,)
     if status in LEGACY_APPROVED_STATUSES:
@@ -628,18 +687,24 @@ def application_fee_cleared(application_fees: Sequence[FeeFacts], choices_fee_fr
 
 
 # ═══════════════════════════════════════════ E4 — giấy bắt buộc ═══════════════════════════════════════════
-def document_condition(applied_rules: Any, path_documents: Mapping[str, DocumentRowFacts]) -> DocumentCondition:
+def document_condition(
+    applied_rules: Any, path_documents: Mapping[str, DocumentRowFacts], *, scope_kind: str = REVIEW_SCOPE_YEAR
+) -> DocumentCondition:
     """E4 hai bước (§6.2): (1) cấu hình giấy hợp lệ — ``required_document_codes`` (MỘT nguồn); mất / hỏng ⇒ mã cấu hình,
     ``document_gaps = None``, KHÔNG sang bước 2; (2) đối chiếu TỪNG mã bắt buộc với dòng giấy thường: không có dòng ⇒
     ``mandatory_document_missing``; có dòng mà trạng thái ≠ ``verified`` (kể cả ``paper_submitted``) ⇒
-    ``mandatory_document_not_verified``. Giấy không bắt buộc / ngoài cấu hình không chặn."""
+    ``mandatory_document_not_verified``. Giấy không bắt buộc / ngoài cấu hình không chặn.
+
+    ``list`` (hợp đồng bổ sung 2 §1): giấy :data:`DOCUMENT_STATUSES_TO_RESUBMIT` tính là THIẾU — bảng kiểm giao việc theo mã, mà việc kế
+    tiếp là em nộp lại chứ không phải người duyệt bấm duyệt. ``year`` giữ nguyên (đổi thì mã băm dòng của lượt đang có đổi theo)."""
     required = required_document_codes(applied_rules)
     if required.error is not None:
         return DocumentCondition((required.error,), None, (), required.material)
     codes = required.codes or ()
-    missing = sorted(c for c in codes if c not in path_documents)
+    to_resubmit = DOCUMENT_STATUSES_TO_RESUBMIT if scope_kind == REVIEW_SCOPE_LIST else frozenset()
+    missing = sorted(c for c in codes if c not in path_documents or path_documents[c].status in to_resubmit)
     not_verified = sorted(
-        c for c in codes if c in path_documents and path_documents[c].status != DOCUMENT_STATUS_VERIFIED
+        c for c in codes if c not in missing and path_documents[c].status != DOCUMENT_STATUS_VERIFIED
     )
     reasons: List[str] = []
     if missing:
@@ -836,6 +901,18 @@ def _ordered_choices(choices: Iterable[ChoiceFacts]) -> List[ChoiceFacts]:
     return sorted(choices, key=lambda c: (c.display_order, c.choice_id))
 
 
+def withdrawal_fee_codes(profile: ProfileFacts) -> Tuple[str, ...]:
+    """S1 — E2 của em ĐANG CHỜ RÚT ở lần xét theo danh sách, trên khoản HK1 đã chọn: đủ ⇒ rỗng; không đủ ⇒ MỘT mã, tách hai ca
+    chỉ để báo đúng câu (đã hoàn một phần / chưa đóng đủ). Không có khoản nào ⇒ rỗng (E6 đã sinh ``thieu_hoc_phi_hk1``)."""
+    if profile.tuition_fee is None or fee_gate_rules.withdrawal_pending_fee_condition(profile.tuition_fee.status):
+        return ()
+    return (WITHDRAWAL_FEE_PARTLY_REFUNDED if profile.tuition_refund_paid else WITHDRAWAL_FEE_SHORT,)
+
+
+def _withdrawal_pending_in_pool(profile: ProfileFacts, run: RunFacts) -> bool:
+    return profile.status == WITHDRAWAL_PENDING_STATUS and profile.status in pool_statuses(run.scope_kind)
+
+
 def profile_condition_codes(profile: ProfileFacts, run: RunFacts) -> Tuple[Tuple[str, ...], DocumentCondition]:
     """Mọi mã trượt E1–E7 của hồ sơ (ghi ĐỦ, không dừng ở mã đầu — J1 dòng 3; CB3 A5) + kết quả E4."""
     check = profile.check
@@ -843,9 +920,16 @@ def profile_condition_codes(profile: ProfileFacts, run: RunFacts) -> Tuple[Tuple
         raise ReviewInputError("Hồ sơ %s: khoản học phí HK1 lệch dữ kiện E6." % profile.profile_id)
     if check.so_nv != len(profile.choices):
         raise ReviewInputError("Hồ sơ %s: số nguyện vọng lệch dữ kiện E6." % profile.profile_id)
-    codes: Set[str] = set(pool_status_codes(profile.status, has_effective_decision=check.qd_hieu_luc_id is not None))
-    # E2 — chế độ đã kiểm ở đầu run; không có khoản ⇒ mã ``thieu_hoc_phi_hk1`` của E6.
-    if profile.tuition_fee is not None:
+    codes: Set[str] = set(
+        pool_status_codes(
+            profile.status, has_effective_decision=check.qd_hieu_luc_id is not None, scope_kind=run.scope_kind
+        )
+    )
+    # E2 — chế độ đã kiểm ở đầu run; không có khoản ⇒ mã ``thieu_hoc_phi_hk1`` của E6. Em đang chờ rút (chỉ lần xét theo danh sách)
+    # đi điều kiện riêng, không phụ thuộc chế độ.
+    if _withdrawal_pending_in_pool(profile, run):
+        codes.update(withdrawal_fee_codes(profile))
+    elif profile.tuition_fee is not None:
         verdict = fee_gate_rules.evaluate_selected_fee(
             run.fee_gate_mode, status=profile.tuition_fee.status, paid_amount=profile.tuition_fee.paid_amount
         )
@@ -855,13 +939,13 @@ def profile_condition_codes(profile: ProfileFacts, run: RunFacts) -> Tuple[Tuple
     if not application_fee_cleared(profile.application_fees, [c.application_fee_free for c in profile.choices]):
         codes.add(APPLICATION_FEE_NOT_CLEARED)
     # E4
-    document = document_condition(profile.applied_rules, profile.path_documents)
+    document = document_condition(profile.applied_rules, profile.path_documents, scope_kind=run.scope_kind)
     codes.update(document.reason_codes)
     # E5 + E6 mức hồ sơ
     codes.update(e6_profile_codes(check))
     # E7
     codes.update(e7_codes(check))
-    if profile.status not in POOL_STATUSES and not codes:
+    if profile.status not in pool_statuses(run.scope_kind) and not codes:
         raise ReviewInputError("Hồ sơ %s ngoài tập xét mà không có mã E1–E7." % profile.profile_id)
     return tuple(sorted(codes)), document
 
@@ -871,7 +955,7 @@ def evaluate_profile(profile: ProfileFacts, run: RunFacts) -> Optional[ProfileEv
 
     Trượt BẤT KỲ điều kiện E1–E7 ⇒ dừng: không ưu tiên, không điểm, ``per_choice`` rỗng (P2). Qua hết ⇒ ưu tiên v2 rồi xét từng NV
     theo ``display_order`` (rồi ``id``) đúng thứ tự §6.5."""
-    if not has_row(profile.status):
+    if not has_row(profile.status, run.scope_kind):
         return None
     profile_codes, document = profile_condition_codes(profile, run)
     if profile_codes:
@@ -1139,6 +1223,12 @@ def _base_flags(evaluation: ProfileEvaluation, run: RunFacts, findings: Tuple[Pr
         flags.add(FLAG_QUOTA_CLOSED)
     if evaluation.ethnic is not None and evaluation.ethnic.residence_proof_missing:
         flags.add(FLAG_RESIDENCE_PROOF_MISSING)
+    if (
+        _withdrawal_pending_in_pool(evaluation.facts, run)
+        and evaluation.facts.tuition_fee is not None
+        and not withdrawal_fee_codes(evaluation.facts)
+    ):
+        flags.add(FLAG_WITHDRAWAL_PENDING_UNREFUNDED)
     return flags
 
 
@@ -1502,7 +1592,7 @@ def build_summary(rows: Sequence[ReviewRow], run: RunFacts) -> Dict[str, Any]:
         flags.update(r.flags)
     return {
         "rows_total": len(rows),
-        "pool_total": sum(1 for r in rows if r.profile_status in POOL_STATUSES),
+        "pool_total": sum(1 for r in rows if r.profile_status in pool_statuses(run.scope_kind)),
         "tab_counts": tab_counts,
         "reason_counts": dict(sorted(reasons.items())),
         "flag_counts": dict(sorted(flags.items())),
@@ -1516,3 +1606,57 @@ def floors_snapshot(floors: Mapping[int, Decimal]) -> List[Dict[str, Any]]:
         {"offering_academic_info_id": int(ai_id), "floor_score": format_score(Decimal(v))}
         for ai_id, v in sorted(floors.items())
     ]
+
+
+# ═══════════════════════════════════════════ đầu vào của lượt theo danh sách (S1) ═══════════════════════════════════════════
+def member_set_sha256(profile_ids: Iterable[int]) -> str:
+    """Dấu của TẬP em trong danh sách: sha256 của các id hồ sơ đã bỏ trùng và sắp tăng, nối bằng dấu phẩy. Không phụ thuộc thứ tự
+    dán, không phụ thuộc id dòng danh sách (bỏ rồi đưa lại đúng em ấy ⇒ cùng dấu)."""
+    return hashlib.sha256(",".join(str(i) for i in sorted({int(i) for i in profile_ids})).encode("ascii")).hexdigest()
+
+
+@dataclass(frozen=True)
+class SessionInputs:
+    """Đầu vào HIỆN TẠI của một lần xét mà người dùng sửa được (danh sách + điểm sàn + bảng chỉ tiêu năm) — để so với đầu vào đã chụp
+    của một lượt. ``floors`` cùng dạng ``inputs.floors`` (:func:`floors_snapshot`), ``None`` = sàn đã giải phóng khi huỷ lần xét, không còn
+    gì để so; ``quota_table`` cùng dạng ``inputs.quota_table``
+    (``{status, version, quota_fingerprint}``), ``None`` = nơi gọi không đọc (lần xét chưa có lượt nào để so). Lần xét toàn năm: chỉ
+    ``scope_kind`` có nghĩa."""
+
+    scope_kind: str
+    member_ids: Tuple[int, ...] = ()
+    floors: Optional[Tuple[Mapping[str, Any], ...]] = ()
+    quota_table: Optional[Mapping[str, Any]] = None
+
+
+def quota_table_changed(run_inputs: Mapping[str, Any], quota_table: Optional[Mapping[str, Any]]) -> bool:
+    """Bảng chỉ tiêu HIỆN TẠI có khác bảng mà lượt đã dùng không — MỘT phép so cho cờ ``config_changed_since_run`` (mọi phạm vi) và
+    :func:`input_outdated` (theo danh sách). So cả ``version`` vì trần nhóm và thành viên nhóm không nằm trong dấu chỉ tiêu. Thiếu một
+    trong hai vế ⇒ coi là đã đổi (fail-closed)."""
+    if quota_table is None:
+        return True
+    captured = run_inputs.get("quota_table") or {}
+    return any(captured.get(k) != quota_table[k] for k in ("status", "version", "quota_fingerprint"))
+
+
+def input_outdated(run_inputs: Mapping[str, Any], current: SessionInputs) -> bool:
+    """Danh sách, điểm sàn hoặc bảng chỉ tiêu HIỆN TẠI có khác thứ mà lượt chạy đã dùng không — MỘT vị từ cho cờ ``input_outdated`` của
+    lượt, cổng tải bảng kiểm, cổng ghi lựa chọn (409 ``RUN_INPUT_OUTDATED``) và lý do cũ của từng lựa chọn. Lần xét toàn năm: luôn
+    ``False`` (giữ nguyên như trước).
+
+    Danh sách và điểm sàn so NỘI DUNG (dấu tập em + mức sàn), không so số ``version`` của lần xét: mỗi lần thêm / bỏ em đều tăng
+    ``version``, nên so số thì "thêm một em rồi bỏ chính em ấy" cũng thành cũ dù máy xét nhận đúng đầu vào ấy (hợp đồng bổ sung 1 §2).
+    Mọi thay đổi có thật của danh sách hoặc điểm sàn đều đổi nội dung ⇒ không lọt ca nào mà phép so số bắt được. Bảng chỉ tiêu so bằng
+    :func:`quota_table_changed` (bổ sung 3 §1: giảm chỉ tiêu làm đổi ai còn chỗ dù danh sách và giấy tờ y nguyên). Lượt thiếu khoá
+    (dữ liệu dựng tay) ⇒ coi là cũ. Lần xét đã huỷ (``floors`` là ``None``) ⇒ LUÔN cũ: nếu so với bảng sàn đã bị xoá trống thì lượt chạy
+    lúc chưa có sàn, vốn đã cũ trước khi huỷ, lại thành còn đúng."""
+    if current.scope_kind == REVIEW_SCOPE_YEAR:
+        return False
+    if current.scope_kind != REVIEW_SCOPE_LIST:
+        raise ReviewInputError("Phạm vi lần xét lạ: %r" % (current.scope_kind,))
+    return (
+        run_inputs.get("member_set_sha256") != member_set_sha256(current.member_ids)
+        or current.floors is None
+        or run_inputs.get("floors") != [dict(f) for f in current.floors]
+        or quota_table_changed(run_inputs, current.quota_table)
+    )

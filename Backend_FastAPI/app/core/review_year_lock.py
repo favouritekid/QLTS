@@ -39,6 +39,12 @@ song song (sàn là các dòng độc lập). E4 / E5 chỉ khoá MỘT năm và
 hồ sơ (E6 — ``admission_review_run_service.run_evaluate``) KHÔNG lấy khoá năm: nó giữ dòng lần xét (bước ghi) mà không bao giờ chờ
 khoá năm / dòng học vụ / bảng sau đó ⇒ không vòng chờ với E4 / E5 (đường lấy dòng lần xét SAU khoá năm).
 
+S1 — LẦN XÉT THEO DANH SÁCH: thêm / bỏ em, sửa Quyết định cũ (M5–M7) và ghi lựa chọn của Ban thư ký
+(``admission_review_selection_service.record_selection``) lấy khoá năm CHIA SẺ → dòng lần xét → dòng hồ sơ, qua CÙNG
+``admission_review_service._locked_session`` với E4 / E5. Lựa chọn cần nó vì cổng "lượt kiểm còn đúng" so cả bảng chỉ tiêu: PUT / khoá /
+mở khoá bảng lấy bản ĐỘC QUYỀN nên không commit được giữa phép kiểm và lệnh chèn. Ghi lựa chọn của lần xét TOÀN NĂM không lấy khoá năm
+(không so bảng chỉ tiêu).
+
 Không đường nào được khoá dòng học vụ TRƯỚC rồi mới lấy khoá năm (sẽ tạo vòng chờ với đường tạo / sửa / PUT): các nơi gọi đều lấy
 khoá năm ngay sau kiểm quyền, khi giao dịch chưa giữ khoá dòng học vụ nào. (Trước luật C, xoá mềm không lấy khoá năm vì không đổi
 ``(id, chỉ tiêu)``; từ luật C cờ xoá mềm vào dấu và bị chặn khi bảng đã khoá ⇒ lấy khoá năm như sửa chỉ tiêu.)
