@@ -640,9 +640,9 @@ async def _visible_profile_ids_for_bulk(
     return visible
 
 
-async def can_open_profile(db: AsyncSession, profile_id: int, current_user: models.User) -> bool:
-    """Người này mở được trang hồ sơ (``GET /admissions/{id}`` → :func:`get_profile`) không — để màn khác biết có nên vẽ liên kết tới đó.
-    Chỉ HỎI: cùng luật với cổng thật, không ghi log "IDOR attempt"."""
+async def profile_in_user_scope(db: AsyncSession, profile_id: int, current_user: models.User) -> bool:
+    """Hồ sơ có trong phạm vi của người này không (đơn vị / người phụ trách) — vế phạm vi của ``deps.can_open_profile_page``. Chỉ HỎI: cùng
+    luật với :func:`get_profile`, không ghi log "IDOR attempt"."""
     return any(_profile_in_user_scope(seen, current_user) for seen in await _read_profile_scopes(db, [profile_id]))
 
 

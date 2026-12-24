@@ -300,16 +300,25 @@ def test_khong_cau_sql_nao_cua_migration_co_dau_gach_nguoc():
 
 def _ten_bang_tran(sql: str) -> set:
     """Tên bảng viết TRẦN sau các từ khoá trỏ tới bảng có sẵn trong câu SQL của migration."""
-    tu = r"(?:LOCK TABLE|ALTER TABLE|INSERT INTO|DELETE FROM|REFERENCES|(?:INSERT|UPDATE|DELETE) ON|DROP TRIGGER \w+ ON|FROM|JOIN)"
+    tu = r"(?:ALTER TABLE|INSERT INTO|DELETE FROM|REFERENCES|(?:INSERT|UPDATE|DELETE) ON|DROP TRIGGER \w+ ON|FROM|JOIN)"
     return set(re.findall(tu + r'\s+"?((?:admission_|casbin_|user)\w*)"?', sql))
 
 
+def _cau_khoa(sql: str) -> list:
+    """``(bảng, mức)`` của các câu khoá bảng CÓ SẴN, chỉ nhận câu viết đủ tên lược đồ đã ghim: tên trần thì khoá nhầm bảng tạm được."""
+    mau = r"EXECUTE format\('LOCK TABLE %I\.%I IN ([A-Z ]+) MODE', current_schema\(\), '(\w+)'\)"
+    return [(bang, muc) for muc, bang in re.findall(mau, _chuan_hoa(sql))]
+
+
 @pytest.mark.parametrize("ham", ["_upgrade_sql", "_downgrade_sql"])
-def test_moi_bang_co_san_goi_bang_ten_tran_deu_duoc_doi_co_that(ham):
-    """Codex lần 6 Y3: tên trần của một bảng không có ở lược đồ đã ghim thì rơi xuống bảng TẠM trùng tên ⇒ bảng nào migration nhắc tới
-    cũng phải nằm trong danh sách kiểm trước. Bảng mới của S1 do chính migration tạo, hoặc đã so định nghĩa trước khi gỡ."""
+def test_moi_bang_co_san_goi_bang_ten_tran_deu_duoc_doi_co_that_va_khoa(ham):
+    """Codex lần 6 Y3, lần 7 Z3: tên trần của một bảng không có ở lược đồ đã ghim thì rơi xuống bảng TẠM trùng tên ⇒ bảng nào migration
+    nhắc tới cũng phải vừa nằm trong danh sách kiểm, vừa bị khoá (không khoá thì phiên khác dời đi được sau lần kiểm cuối). Bảng mới của S1
+    do chính migration tạo, hoặc đã so định nghĩa trước khi gỡ."""
     mod = _mig()
-    assert _ten_bang_tran(getattr(mod, ham)()) - {BANG} == set(mod.BASE_TABLES)
+    sql = getattr(mod, ham)()
+    ten = _ten_bang_tran(sql) - {BANG}
+    assert "casbin_rule" in ten and ten <= {b for b, _ in _cau_khoa(sql)} == set(mod.BASE_TABLES)
 
 
 @pytest.mark.parametrize("ham", ["_upgrade_sql", "_downgrade_sql"])
@@ -317,8 +326,8 @@ def test_doi_du_bang_nen_truoc_va_sau_khi_khoa(ham):
     """Trước khoá để câu lỗi nêu được tên bảng thiếu; sau khoá vì chỉ khi ấy bảng mới không thể bị đổi tên hay dời lược đồ nữa."""
     sql = getattr(_mig(), ham)()
     truoc, sau = [i.start() for i in re.finditer("ERRCODE = 'QLC34'", sql)]
-    khoa = [i.start() for i in re.finditer("LOCK TABLE", sql)][:4]
-    assert truoc < khoa[0] and khoa[-1] < sau < sql.index("WITH expected")
+    khoa = [i.start() for i in re.finditer("EXECUTE format[(]'LOCK TABLE", sql)]
+    assert len(khoa) == 5 and truoc < khoa[0] and khoa[-1] < sau < sql.index("WITH expected")
 
 
 def test_cai_xong_so_lai_dinh_nghia_trong_cung_cau():
@@ -331,13 +340,14 @@ def test_cai_xong_so_lai_dinh_nghia_trong_cung_cau():
 
 @pytest.mark.parametrize("ham", ["_upgrade_sql", "_downgrade_sql"])
 def test_khoa_bang_theo_thu_tu_co_dinh_sau_lock_timeout(ham):
-    """``"user"`` → lần xét → lượt → hồ sơ: cùng chiều với đường ghi của ứng dụng; bảng bị ``ALTER`` khoá ngay ở ACCESS EXCLUSIVE."""
+    """``"user"`` → lần xét → lượt → hồ sơ → quyền: cùng chiều với đường ghi của ứng dụng; bảng bị ``ALTER`` khoá ngay ở ACCESS EXCLUSIVE."""
     sql = _chuan_hoa(getattr(_mig(), ham)())
-    assert re.findall(r"LOCK TABLE (\S+) IN ([A-Z ]+) MODE", sql)[:4] == [
-        ('"user"', "SHARE ROW EXCLUSIVE"),
+    assert _cau_khoa(sql) == [
+        ("user", "SHARE ROW EXCLUSIVE"),
         ("admission_review_session", "ACCESS EXCLUSIVE"),
         ("admission_review_run", "SHARE ROW EXCLUSIVE"),
         ("admission_profile", "SHARE ROW EXCLUSIVE"),
+        ("casbin_rule", "ROW EXCLUSIVE"),
     ]
     assert sql.index("set_config('lock_timeout', '10s', true)") < sql.index("LOCK TABLE")
 

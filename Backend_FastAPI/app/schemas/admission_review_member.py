@@ -193,7 +193,7 @@ class MemberPageOut(BaseModel):
 
 class MemberDetailOut(BaseModel):
     """M2. ``row`` cùng khuôn E9; ``null`` khi em chưa có dòng ở lượt mới nhất. ``can_open_profile``: người gọi mở được trang hồ sơ của em
-    ấy không (cùng luật với ``GET /admissions/{id}``)."""
+    ấy không (đủ mọi cổng của ``GET /admissions/{id}``: ``deps.can_open_profile_page``)."""
 
     item: MemberItemOut
     run: Optional[MemberRunRefOut]

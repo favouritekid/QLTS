@@ -18,6 +18,7 @@ import io
 import json
 import logging
 import traceback
+from contextlib import contextmanager
 
 import pytest
 import pytest_asyncio
@@ -27,6 +28,7 @@ from sqlalchemy.exc import DBAPIError
 
 import app.database as csdl
 from app.config import settings
+from app.main import fastapi_app
 from tests.api.gd1b_cheo_tro_giup import THAN_404, tao_nguoi
 from tests.api.gd1b_lo_tro_giup import dn
 from tests.api.gd2b_lan_xet_tro_giup import P, client_500, ho_so_xet, khong_du_lieu_ca_nhan, lan_xet, nen_lan_xet, sql
@@ -117,6 +119,40 @@ async def test_can_open_profile_dung_nhu_trang_ho_so_that(client, admin_user_in_
     m2 = await client.get(f"{P}/{nen['ds']}/members/{nen['mid']}", headers=h)
     trang = await client.get(f"/api/admissions/{nen['em']}", headers=h)
     assert m2.status_code == 200 and trang.status_code == (200 if mo_duoc else 404), (m2.text, trang.text)
+    assert m2.json()["can_open_profile"] is mo_duoc
+
+
+@contextmanager
+def _dong_chan(vai: str, doi_tuong: str):
+    """Một dòng ``deny`` GET, chỉ trong bộ nhớ của enforcer thật (không ghi CSDL), gỡ khi xong."""
+    model = fastapi_app.state.enforcer.get_model()
+    dong = ["role:" + vai, doi_tuong, "GET", "deny"]
+    assert model.add_policy("p", "p", dong)
+    try:
+        yield
+    finally:
+        assert model.remove_policy("p", "p", dong)
+
+
+#: Người có hồ sơ của em trong phạm vi, thêm một dòng Casbin chặn → mở được trang hồ sơ không. ``{em}`` / ``{em_2}`` = id hồ sơ.
+CHAN_TRANG_HO_SO = {
+    "quan_ly_bi_chan_moi_ho_so": ("manager", "/api/admissions/{{id}}", False),
+    "quan_ly_bi_chan_dung_ho_so_nay": ("manager", "/api/admissions/{em}", False),
+    "quan_ly_bi_chan_ho_so_khac": ("manager", "/api/admissions/{em_2}", True),
+    "admin_bi_chan_moi_ho_so": ("admin", "/api/admissions/{{id}}", False),
+}
+
+
+@pytest.mark.parametrize("ca", list(CHAN_TRANG_HO_SO))
+async def test_can_open_profile_theo_ca_chinh_sach_casbin_cua_trang_ho_so(client, admin_user_in_db, nen, ca):
+    """Codex lần 7 Z4: trang hồ sơ còn qua Casbin. Chính sách chặn trang ấy mà vẫn cho xem danh sách ⇒ M2 không được nói mở được."""
+    vai, doi_tuong, mo_duoc = CHAN_TRANG_HO_SO[ca]
+    nguoi = admin_user_in_db if vai == "admin" else await _thu_ky(client, admin_user_in_db, nen, vai)
+    h = await dn(client, nguoi)
+    with _dong_chan(vai, doi_tuong.format(em=nen["em"], em_2=nen["em_2"])):
+        m2 = await client.get(f"{P}/{nen['ds']}/members/{nen['mid']}", headers=h)
+        trang = await client.get(f"/api/admissions/{nen['em']}", headers=h)
+    assert m2.status_code == 200 and trang.status_code == (200 if mo_duoc else 403), (m2.text, trang.text)
     assert m2.json()["can_open_profile"] is mo_duoc
 
 

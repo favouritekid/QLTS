@@ -5227,6 +5227,18 @@ async def require_review_viewer(
     return ReviewViewScope(user, False, (REVIEW_SCOPE_LIST,))
 
 
+async def can_open_profile_page(request: Request, current_user: models.User, db: AsyncSession, profile_id: int) -> bool:
+    """S1 — người này mở được trang hồ sơ (``GET /api/admissions/{profile_id}``) không: đủ CẢ HAI cổng của route thật — Casbin trên đúng đường
+    có id thật (``casbin_allows``, hàm chặn request của ``check_permission``), rồi phạm vi đơn vị / người phụ trách. Ban thư ký thấy danh
+    sách toàn trường nên màn phải biết trước để không vẽ một liên kết dẫn tới 403 / 404. Chỉ HỎI: không ném lỗi, không ghi vết bị từ chối."""
+    from ..services import admission_service
+
+    path = request.app.url_path_for("get_admission_profile", profile_id=profile_id)
+    if not casbin_allows(request.app.state.enforcer, current_user, path, "GET"):
+        return False
+    return await admission_service.profile_in_user_scope(db, profile_id, current_user)
+
+
 async def get_review_snapshot() -> AsyncIterator[AsyncSession]:
     """S1 — phiên chỉ đọc trên MỘT ảnh chụp cho các route ĐỌC trả cờ "đã cũ" (E2, E3, E7, E8, M1, ô tìm, M2, hai route đọc lựa chọn).
     Khai SAU cổng quyền trong chữ ký route ⇒ người không qua cổng không tốn thêm kết nối."""

@@ -714,6 +714,76 @@ async def test_thieu_bang_nen_that_thi_dung_du_co_bang_tam_trung_ten(csdl_truoc_
         await k.close()
 
 
+async def _cho_bi_chan(k, pid: int) -> None:
+    """Chờ tới khi phiên ``pid`` đang đợi một khoá (hỏi CSDL từ phiên khác)."""
+    for _ in range(160):
+        if await k.fetchval("SELECT cardinality(pg_blocking_pids($1)) > 0", pid):
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("phép đo không hợp lệ: khối migration không dừng ở chỗ hẹn")
+
+
+@pytest.mark.parametrize("ham, so_dong", [("_upgrade_sql", 6), ("_downgrade_sql", 0)])
+async def test_phien_khac_khong_doi_duoc_bang_nen_khi_khoi_dang_chay(csdl_truoc_s1, ham, so_dong):
+    """Codex lần 7 Z3: kiểm bảng nền xong mà không khoá thì phiên khác vẫn dời được bảng quyền; sáu dòng quyền khi ấy chèn / xoá trên bảng
+    TẠM trùng tên và khối báo xong. Khối dừng ở câu ``CREATE`` / ``DROP TRIGGER`` đầu tiên (sau mọi lần kiểm, trước câu quyền)."""
+    ten = csdl_truoc_s1
+    k, giu, pha = [await asyncpg.connect(_url(ten, "postgresql")) for _ in range(3)]
+    try:
+        if ham == "_downgrade_sql":
+            await k.execute(_mig()._upgrade_sql())
+        await giu.execute(
+            "CREATE SCHEMA noi_khac; "
+            "CREATE FUNCTION public.dung_lai() RETURNS event_trigger AS $$ BEGIN PERFORM pg_catalog.pg_advisory_xact_lock(7); END $$ "
+            "LANGUAGE plpgsql; "
+            "CREATE EVENT TRIGGER dung_lai ON ddl_command_start WHEN TAG IN ('CREATE TRIGGER', 'DROP TRIGGER') "
+            "EXECUTE FUNCTION public.dung_lai(); "
+            "SELECT pg_advisory_lock(7)"
+        )
+        await k.execute("CREATE TEMP TABLE casbin_rule (LIKE public.casbin_rule INCLUDING ALL)")
+        chay = asyncio.create_task(k.execute(getattr(_mig(), ham)()))
+        await _cho_bi_chan(giu, k.get_server_pid())
+        await pha.execute("SET lock_timeout = '300ms'")
+        doi_duoc = []
+        for bang in BANG_NEN:
+            try:
+                await pha.execute('ALTER TABLE public."%s" SET SCHEMA noi_khac' % bang)
+                doi_duoc.append(bang)
+            except asyncpg.LockNotAvailableError:
+                pass
+        await giu.execute("SELECT pg_advisory_unlock(7)")
+        await chay
+        that = await giu.fetchval(
+            "SELECT oid::regclass::text FROM pg_class WHERE relname = 'casbin_rule' AND relpersistence = 'p'"
+        )
+        dong = await giu.fetchval("SELECT count(*) FROM %s WHERE template_id = $1" % that, _mig().CASBIN_TEMPLATE_ID)
+        assert (doi_duoc, dong) == ([], so_dong)
+    finally:
+        for c in (giu, pha, k):
+            await c.close()
+
+
+async def test_bang_quyen_bi_doi_trong_luc_cho_khoa_thi_dung_khong_doi_gi(csdl_truoc_s1):
+    """Bảng còn đủ ở lần kiểm đầu, bị dời trong lúc khối chờ khoá bảng đứng trước nó ⇒ câu khoá không được giữ nhầm bảng tạm rồi đi tiếp."""
+    ten = csdl_truoc_s1
+    k, giu, pha = [await asyncpg.connect(_url(ten, "postgresql")) for _ in range(3)]
+    try:
+        await k.execute("CREATE TEMP TABLE casbin_rule (LIKE public.casbin_rule INCLUDING ALL)")
+        truoc = await _luoc_do(pha), await _trigger_s1(pha)
+        async with giu.transaction():
+            await giu.execute('LOCK TABLE public."user" IN ROW EXCLUSIVE MODE')
+            chay = asyncio.create_task(k.execute(_mig()._upgrade_sql()))
+            await _cho_bi_chan(pha, k.get_server_pid())
+            await pha.execute(CACH_VANG["doi_luoc_do"] % "casbin_rule")
+        with pytest.raises(asyncpg.UndefinedTableError):
+            await chay
+        assert (await _luoc_do(pha), await _trigger_s1(pha)) == truoc
+        assert await k.fetchval("SELECT count(*) FROM pg_temp.casbin_rule") == 0
+    finally:
+        for c in (giu, pha, k):
+            await c.close()
+
+
 @pytest.mark.parametrize("huong", ["upgrade", "downgrade"])
 async def test_thieu_bang_nen_thi_alembic_noi_ten_bang_thieu(csdl_truoc_s1, huong):
     ten = csdl_truoc_s1

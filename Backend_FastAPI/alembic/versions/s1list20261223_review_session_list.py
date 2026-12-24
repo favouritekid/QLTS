@@ -16,10 +16,11 @@ bù và đếm dòng Casbin; thiếu một cái, hoặc một cái cùng tên m�
 
 0. ghim đường tìm về lược đồ đang giữ bảng lần xét, rồi đòi đủ các bảng nền (:data:`BASE_TABLES`) ở ĐÚNG lược đồ ấy; thiếu ⇒ ``RAISE``
    (SQLSTATE :data:`SQLSTATE_BASE_MISSING`) trước khi đổi gì — nếu không, tên trần rơi xuống bảng TẠM trùng tên và hàng rào gắn nhầm vào
-   đó. ``lock_timeout`` 10 s rồi ``LOCK TABLE`` theo THỨ TỰ CỐ ĐỊNH (:data:`LOCKS`): ``"user"`` (SHARE ROW EXCLUSIVE — đúng khoá mà
-   ``ADD FOREIGN KEY`` cần) → ``admission_review_session`` (ACCESS EXCLUSIVE — ``ALTER TABLE ... ADD COLUMN`` cần; lấy NGAY từ đầu để
-   khỏi nâng khoá giữa chừng) → ``admission_review_run`` (SHARE ROW EXCLUSIVE — ``CREATE TRIGGER`` cần) → ``admission_profile`` (SHARE
-   ROW EXCLUSIVE). Cùng chiều với đường ghi của ứng dụng: lần xét trước, lượt và hồ sơ sau. Quá 10 s ⇒ câu ``DO`` rollback trọn, báo ``UpgradeLockTimeout``.
+   đó. ``lock_timeout`` 10 s rồi ``LOCK TABLE`` MỌI bảng nền theo THỨ TỰ CỐ ĐỊNH (:data:`LOCKS`): ``"user"`` (SHARE ROW EXCLUSIVE — đúng
+   khoá mà ``ADD FOREIGN KEY`` cần) → ``admission_review_session`` (ACCESS EXCLUSIVE — ``ALTER TABLE ... ADD COLUMN`` cần; lấy NGAY từ
+   đầu để khỏi nâng khoá giữa chừng) → ``admission_review_run`` (SHARE ROW EXCLUSIVE — ``CREATE TRIGGER`` cần) → ``admission_profile``
+   (SHARE ROW EXCLUSIVE) → ``casbin_rule`` (ROW EXCLUSIVE — đúng khoá mà câu chèn / xoá cần, không chặn ai đang ghi quyền). Cùng chiều với
+   đường ghi của ứng dụng: lần xét trước, lượt và hồ sơ sau. Quá 10 s ⇒ câu ``DO`` rollback trọn, báo ``UpgradeLockTimeout``.
 1. ba cột + ba CHECK của ``admission_review_session`` (thêm cột có mặc định hằng: PostgreSQL chỉ sửa catalog, không viết lại bảng);
 2. bảng ``admission_review_session_member`` + chỉ mục — chép NGUYÊN câu ``CREATE`` theo model
    ``app/models/admission_review_member.py`` (``tests/integration/test_s1_migration.py`` so lược đồ sau nâng cấp với CSDL dựng thẳng
@@ -75,15 +76,16 @@ SQLSTATE_BASE_MISSING = "QLC34"
 SQLSTATE_INSTALL_MISMATCH = "QLC35"
 DOWNGRADE_FLAG = "S1_LIST_DOWNGRADE_DROP_DATA_ENABLED"
 
-#: Bảng CÓ SẴN bị sửa / được khoá ngoại trỏ tới — ĐÚNG thứ tự khoá (cả nâng lẫn hạ cấp).
+#: MỌI bảng CÓ SẴN mà migration gọi bằng tên trần — ĐÚNG thứ tự khoá (cả nâng lẫn hạ cấp). Bảng nào không bị khoá thì phiên khác dời đi
+#: được sau lần kiểm cuối, và tên trần rơi xuống bảng tạm trùng tên: sáu dòng quyền chèn và đếm đủ trên bảng tạm (Codex lần 7 Z3).
 LOCKS = (
-    ('"user"', "SHARE ROW EXCLUSIVE"),
+    ("user", "SHARE ROW EXCLUSIVE"),
     ("admission_review_session", "ACCESS EXCLUSIVE"),
     ("admission_review_run", "SHARE ROW EXCLUSIVE"),
     ("admission_profile", "SHARE ROW EXCLUSIVE"),
+    ("casbin_rule", "ROW EXCLUSIVE"),
 )
-#: Mọi bảng CÓ SẴN mà migration gọi bằng tên trần.
-BASE_TABLES = tuple(table.strip('"') for table, _ in LOCKS) + ("casbin_rule",)
+BASE_TABLES = tuple(table for table, _ in LOCKS)
 NEW_TABLE = "admission_review_session_member"
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -601,8 +603,11 @@ def _join(*groups: Sequence[str]) -> str:
 
 def _before() -> str:
     """Phần đầu chung của hai chiều: ghim, đòi đủ bảng nền, khoá theo :data:`LOCKS`, rồi đọc phần S1 đang có. Hỏi bảng nền HAI lần: trước
-    khoá để câu lỗi nêu được tên bảng thiếu; sau khoá vì chỉ khi ấy bảng mới không thể bị đổi tên hay dời lược đồ nữa."""
-    locks = tuple("LOCK TABLE %s IN %s MODE" % (table, mode) for table, mode in LOCKS)
+    khoá để câu lỗi nêu được tên bảng thiếu; sau khoá vì chỉ khi ấy bảng mới không thể bị đổi tên hay dời lược đồ nữa. Câu khoá viết đủ tên
+    lược đồ: khoá bằng tên trần đúng lúc bảng thật vắng mặt thì giữ nhầm bảng tạm, và bảng thật về kịp trước lần hỏi sau thì không ai biết."""
+    locks = tuple(
+        "EXECUTE format('LOCK TABLE %%I.%%I IN %s MODE', current_schema(), '%s')" % (mode, table) for table, mode in LOCKS
+    )
     lock_timeout = "PERFORM set_config('lock_timeout', '%s', true)" % LOCK_TIMEOUT
     return _join(PIN_SETTINGS, BASE_CHECK, (lock_timeout,), locks, BASE_CHECK, (INSTALLED_STATE,))
 
