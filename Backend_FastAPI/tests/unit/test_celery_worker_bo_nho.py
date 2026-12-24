@@ -30,13 +30,15 @@ cờ vẫn "có mặt" nhưng là 250 GiB ⇒ KHÔNG BAO GIỜ thay con. Phép k
 mới sinh" KHÔNG bắt được lỗi này (số quá lớn vẫn lớn hơn) — nên có thêm cận trên
 ở ca ``test_mot_chinh_va_cac_con_o_nguong_van_duoi_tran_worker``.
 
-Mười ca, mỗi ca MỘT bất biến (CLAUDE.md §3):
+Mười một ca, mỗi ca MỘT bất biến (CLAUDE.md §3):
 
 * ``test_tran_bo_nho_worker_production_la_768m``
 * ``test_lop_compose_khac_khong_dat_lai_tran_worker`` — trần chỉ khai ở MỘT nơi;
   ĐỌC THẺ ``!reset`` / ``!override`` (không bỏ thẻ rồi chỉ kiểm truthy)
 * ``test_tran_worker_hieu_luc_o_moi_chong_lop_production_la_768m`` — trần HIỆU LỰC
   sau khi gộp đúng nghĩa Compose, ở từng chồng lớp áp ở production
+* ``test_tran_backend_hieu_luc_o_moi_chong_lop_production_la_2048m`` — cùng cách đo, cho
+  service ``backend``
 * ``test_worker_max_memory_per_child_bang_gia_tri_da_chot``
 * ``test_worker_max_memory_per_child_cao_hon_rss_con_do_duoc`` — cận dưới
 * ``test_worker_max_tasks_per_child_van_la_50``
@@ -136,6 +138,9 @@ RSS_TIEN_TRINH_CHINH_KIB = 155_408
 
 # --- Giá trị đã chốt (R135) --------------------------------------------------
 TRAN_WORKER_MIB = 768
+#: Đo production chỉ-đọc: dùng 1.155 MB, đỉnh 1.932 MB (nguyên nhân đỉnh chưa rõ) ⇒ trần
+#: 1 GiB cũ không đủ; 2 GiB là mức đã đặt tay trên máy chủ và owner chốt ghi vào mã.
+TRAN_BACKEND_MIB = 2048
 #: 250 MiB tính bằng KiB. ĐƠN VỊ KiB (billiard 4.2.2), không phải byte / MiB.
 NGUONG_THAY_CON_KIB = 250 * 1024
 SO_VIEC_MOI_CON = 50
@@ -144,8 +149,8 @@ SO_VIEC_MOI_CON = 50
 #: RAM thật của VPS: ``free -m`` ngày 03-12-2026 = 7941 MiB (+ swap 1023 MiB).
 RAM_MAY_MIB = 7941
 #: 6 GiB. Chừa 1797 MiB (22,6 %) cho nhân, dockerd, sshd, ``certbot`` (không có
-#: trần) và bộ đệm tệp. Tổng trần hiện tại 4480 MiB (đếm cả nginx-candidate và
-#: nginx-bootstrap — thận trọng, bootstrap không chạy cùng nginx) ⇒ còn ~1664 MiB
+#: trần) và bộ đệm tệp. Tổng trần hiện tại 5504 MiB (đếm cả nginx-candidate và
+#: nginx-bootstrap — thận trọng, bootstrap không chạy cùng nginx) ⇒ còn ~640 MiB
 #: để nâng. Nâng một service mà vượt ⇒ ĐỎ, để người nâng phải nghĩ tới RAM máy.
 TONG_TRAN_TOI_DA_MIB = 6 * 1024
 #: Các service lõi phải ĐỌC ĐƯỢC trần — kẻo đổi cấu trúc ``deploy`` làm tổng về 0
@@ -666,6 +671,21 @@ def test_tran_worker_hieu_luc_o_moi_chong_lop_production_la_768m() -> None:
             "; ".join(vi_pham),
             "; ".join("%s = %s" % (n, " + ".join(d.name for d in cd)) for n, cd in CHONG_LOP_PRODUCTION),
         )
+    )
+
+
+def test_tran_backend_hieu_luc_o_moi_chong_lop_production_la_2048m() -> None:
+    """Bất biến: ở MỌI chồng lớp áp ở production, trần hiệu lực của ``backend`` là 2048 MiB.
+
+    Deploy dựng lại container theo ``docker-compose.yml``: trần đặt tay trên máy chủ
+    (``docker update``) mất ở lần deploy kế, nên con số phải nằm trong mã.
+    """
+    tran = {
+        nhan: _tran_mib(_dich_vu(_chong_lop(*cac_duong), "backend"), "backend [%s]" % nhan)
+        for nhan, cac_duong in CHONG_LOP_PRODUCTION
+    }
+    assert tran == {nhan: TRAN_BACKEND_MIB for nhan, _ in CHONG_LOP_PRODUCTION}, (
+        "trần bộ nhớ của backend ở production khác %d MiB: %s" % (TRAN_BACKEND_MIB, tran)
     )
 
 

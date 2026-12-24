@@ -536,6 +536,8 @@ const LUAT_TEP: Record<string, { lop: string; chuoi: ReadonlyArray<readonly [chu
       ["/admin/organization", 2], ["/admin/pipeline", 2], ["/admin/policies", 2], ["/admin/users", 2], ["/dashboard", 4],
       ["/finance/fees/[feeId]", 1], ["/finance/invoices", 2], ["/finance/invoices/[invoiceId]", 1], ["/leads", 3],
       ["/leads/[id]", 1], ["/leads/pipeline", 2], ["/notifications", 2],
+      // `PATHS_WITHOUT_PAGE`: bậc không có trang — để breadcrumb KHÔNG thành liên kết
+      ["/admin/notification-rules/[id]", 1], ["/dashboard/drilldown", 1], ["/review-sessions/[sessionId]/runs", 1],
     ],
   },
   // trang nhà theo vai (đích sau đăng nhập). Owner 05-12-2026 (a): bảng đổi MỘT hàng — Quản lý `/dashboard` → `/dashboard/officer` ⇒

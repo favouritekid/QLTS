@@ -20,6 +20,7 @@ import {
   LIST_NOT_ADMITTED_NOTE,
   looksLikePersonalNumber,
   MEMBER_STALE,
+  OLD_DECISION_STALE,
   PREVIEW_STALE,
   SEARCH_FROZEN,
   SEARCH_PERSONAL_NUMBER,
@@ -219,7 +220,10 @@ describe("S1 — bảng kiểm theo danh sách", () => {
       await screen.findByTestId("em-501")
       const truoc = goi.length
       tim(chu)
-      expect(await screen.findByTestId("em-tim-loi")).toHaveTextContent(SEARCH_PERSONAL_NUMBER)
+      const loi = await screen.findByTestId("em-tim-loi")
+      expect(loi).toHaveTextContent(SEARCH_PERSONAL_NUMBER)
+      // Hàng lọc canh đáy: câu nằm trong cột ô tìm là đẩy ô nhập lệch khỏi nút Tìm ⇒ phải là dòng riêng của hàng.
+      expect(loi.parentElement).toBe(screen.getByRole("search"))
       expect([goi.length, post.than.length]).toEqual([truoc, 0])
       fireEvent.change(screen.getByTestId("em-tim"), { target: { value: "an" } })
       expect(screen.queryByTestId("em-tim-loi")).toBeNull()
@@ -442,22 +446,38 @@ describe("S1 — máy chủ từ chối khi ghi", () => {
     expect(screen.getByTestId("bo-ly-do")).toHaveValue("<lý do>")
   })
 
-  it("M7 409 người khác vừa đổi ⇒ hiện lỗi, hộp còn mở với chữ đang gõ", async () => {
+  it("M7 409 người khác vừa đổi ⇒ câu riêng, chữ đang gõ còn, 'Hiện có' là bản mới; bấm Lưu lần nữa gửi theo bản mới và đóng hộp", async () => {
     mayChu(sessionDanhSachGia())
+    const than: Record<string, unknown>[] = []
     server.use(
-      http.put(`${RS}/3/old-decision`, () =>
-        HttpResponse.json(
+      http.put(`${RS}/3/old-decision`, async ({ request }) => {
+        than.push((await request.json()) as Record<string, unknown>)
+        if (than.length > 1) return HttpResponse.json(sessionDanhSachGia())
+        // người khác đã lưu số 1800 ⇒ lượt đọc lại E3 sau lỗi trả giá trị ấy
+        mayChu(sessionDanhSachGia({ old_decision: { number: "1800", signed_on: "2026-08-20" } }))
+        return HttpResponse.json(
           { reason_code: "review_old_decision_changed", detail: "<câu máy chủ>", error_code: "REVIEW_OLD_DECISION_CHANGED" },
           { status: 409 },
-        ),
-      ),
+        )
+      }),
     )
     await moTrang()
     fireEvent.click(await screen.findByTestId("nut-edit_old_decision"))
+    expect(screen.getByTestId("qd-hien-co")).toHaveTextContent("Hiện có: Số 1786 ngày 12/08/2026")
     fireEvent.change(screen.getByTestId("sua-qd-so"), { target: { value: "1787" } })
     fireEvent.click(screen.getByTestId("qd-luu"))
-    expect(await screen.findByTestId("qd-loi")).toBeInTheDocument()
+    const loi = await screen.findByTestId("qd-loi")
+    expect(loi).toHaveTextContent(OLD_DECISION_STALE)
+    expect(loi).not.toHaveTextContent("<câu máy chủ>")
     expect(screen.getByTestId("sua-qd-so")).toHaveValue("1787")
+    await waitFor(() => expect(screen.getByTestId("qd-hien-co")).toHaveTextContent("Hiện có: Số 1800 ngày 20/08/2026"))
+    await waitFor(() => expect(screen.getByTestId("qd-luu")).toBeEnabled())
+    fireEvent.click(screen.getByTestId("qd-luu"))
+    await waitFor(() => expect(screen.queryByTestId("hop-quyet-dinh-cu")).toBeNull())
+    expect(than.map((t) => [t.number, t.expected_number, t.expected_signed_on])).toEqual([
+      ["1787", "1786", "2026-08-12"],
+      ["1787", "1800", "2026-08-20"],
+    ])
   })
 
   it("M3 lỗi (thân tệp là JSON lỗi) ⇒ hiện câu lỗi, KHÔNG lưu tệp", async () => {

@@ -62,18 +62,25 @@ export function looksLikePersonalNumber(text: string): boolean {
 }
 /** [ĐX] */
 export const SEARCH_PERSONAL_NUMBER =
-  "Ô này chỉ tìm theo họ tên hoặc mã hồ sơ (dạng HS-2026-00131), không tìm theo số CCCD hay số điện thoại. Chưa gửi gì đi."
+  "Ô này chỉ tìm theo họ tên hoặc mã hồ sơ (dạng HS-2026-00131), không tìm theo số CCCD hay số điện thoại. Chưa gửi gì đi, danh sách bên dưới giữ nguyên."
 /** Route tìm là POST nên bị chặn khi đóng băng tuyển sinh; bảng không tìm vẫn đọc được. [ĐX] */
 export const SEARCH_FROZEN =
   "Đang đóng băng tuyển sinh nên ô tìm tạm không dùng được. Xoá chữ tìm rồi bấm “Tìm” để xem cả danh sách."
 /** [ĐX] */
 export const EXPORT_IGNORES_SEARCH = "Tệp Excel không theo ô tìm, chỉ theo hai ô lọc “Kết quả” và “Ai xử lý”."
 
-/** Câu lỗi của một thao tác ghi trên danh sách (M5, M6, M7): 409 STALE ⇒ câu riêng; còn lại ⇒ câu chung của màn. [ĐX] */
+/**
+ * Câu lỗi của một thao tác ghi trên danh sách (M5, M6, M7): hai mã 409 "người khác vừa sửa" ⇒ câu riêng (màn đã tự tải bản mới, nên
+ * không dùng câu "tải lại" của máy chủ); còn lại ⇒ câu chung của màn. [ĐX]
+ */
 export const MEMBER_STALE = "Lần xét vừa được sửa ở nơi khác — đã tải bản mới, xem lại rồi bấm lần nữa."
 export const PREVIEW_STALE = "Lần xét vừa được sửa ở nơi khác — bấm \"Xem trước\" lại rồi xác nhận."
+export const OLD_DECISION_STALE =
+  "Quyết định cũ vừa được sửa ở nơi khác — đã tải bản mới ở dòng “Hiện có”. Xem lại rồi bấm Lưu lần nữa nếu vẫn muốn đổi."
 export function memberWriteErrorMessage(error: ReviewErrorView): string {
-  return error.errorCode === "REVIEW_SESSION_STALE" ? MEMBER_STALE : error.message
+  if (error.errorCode === "REVIEW_SESSION_STALE") return MEMBER_STALE
+  if (error.errorCode === "REVIEW_OLD_DECISION_CHANGED") return OLD_DECISION_STALE
+  return error.message
 }
 
 export const ADD_DONE = "Đã thêm vào danh sách."
