@@ -102,6 +102,8 @@ describe("cờ chuyển trang bắt buộc", () => {
     const nghe = () => thay.push(isLeavingByForce());
     try {
       markLeavingByForce();
+      // Trình duyệt phát sự kiện ở một nhịp sau lúc gọi: cờ phải sống tới đó.
+      vi.runAllTimers();
       window.addEventListener("beforeunload", nghe);
       window.dispatchEvent(new Event("beforeunload"));
       expect(thay).toEqual([true]);
