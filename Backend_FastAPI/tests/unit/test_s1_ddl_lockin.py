@@ -291,6 +291,12 @@ def test_go_s1_bang_drop_statements_cua_migration():
     assert GO_S1 == _mig().DROP_STATEMENTS
 
 
+def test_khong_cau_sql_nao_cua_migration_co_dau_gach_nguoc():
+    """``_literal`` chỉ nhân đôi dấu nháy ⇒ chữ có dấu gạch ngược sẽ đổi nghĩa khi ``standard_conforming_strings`` tắt."""
+    mod = _mig()
+    assert [t for t in (mod._upgrade_sql(), mod._downgrade_sql(), mod.MISMATCH_LIST, mod.PIN_SEARCH_PATH) if chr(92) in t] == []
+
+
 @pytest.mark.parametrize("ham", ["_upgrade_sql", "_downgrade_sql"])
 def test_khoa_bang_theo_thu_tu_co_dinh_sau_lock_timeout(ham):
     """``"user"`` → lần xét → lượt → hồ sơ: cùng chiều với đường ghi của ứng dụng; bảng bị ``ALTER`` khoá ngay ở ACCESS EXCLUSIVE."""

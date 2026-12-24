@@ -206,7 +206,7 @@ def test_hd1_ghim_ten_truong_phan_hoi():
         s.DocumentGapsOut: {"missing", "not_verified"},
         s.PriorYearFindingOut: {"year", "basis", "status"},
         s.SessionPageOut: {"items", "total", "page", "page_size", "total_pages", "can_create", "supports_list_scope"},  # S1
-        s.RunPageOut: {"items", "total", "page", "page_size", "total_pages", "scope_kind"},  # S1 bổ sung 6
+        s.RunPageOut: {"items", "total", "page", "page_size", "total_pages", "scope_kind", "supports_list_scope"},  # S1 bổ sung 6, 7
         s.RowPageOut: {"items", "total", "page", "page_size", "total_pages", "tab_counts"},
     }
     for model, ten in ky_vong.items():

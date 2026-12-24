@@ -18,6 +18,7 @@ import importlib.util
 import inspect
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import CheckConstraint, ForeignKeyConstraint, Index, UniqueConstraint
@@ -529,15 +530,16 @@ def test_chuan_hoa_ly_do(vao, ra):
 
 
 # ── thứ tự khoá của đường ghi (đọc mã; hành vi hai phiên đo ở test CSDL / API) ─────────────────────────────────────────
-def test_duong_ghi_khoa_lan_xet_roi_ho_so_roi_moi_doc_va_chen_khong_khoa_nam_khong_dong_tien():
-    """Thiết kế §3.1: ghi lựa chọn = lần xét ``FOR UPDATE`` (KHÔNG khoá năm) → hồ sơ ``FOR UPDATE`` → đọc → chèn; không chạm dòng
-    tiền. Lý do bắt buộc kiểm TRƯỚC mọi khoá (lỗi đầu vào)."""
+def test_duong_ghi_khoa_lan_xet_roi_ho_so_roi_moi_doc_va_chen_khong_dong_tien():
+    """Thiết kế §3.1: ghi lựa chọn = lần xét ``FOR UPDATE`` → hồ sơ ``FOR UPDATE`` → đọc → chèn; không chạm dòng tiền. Lý do bắt buộc
+    kiểm TRƯỚC mọi khoá (lỗi đầu vào). Khoá năm (S1) chỉ ở lần xét theo danh sách, đứng trước dòng lần xét — ca hai phiên ở
+    ``test_s1_hai_phien_api.py``."""
     from app.services import admission_review_selection_service as svc
 
     src = inspect.getsource(svc.record_selection)
     thu_tu = [
         src.index("SELECTION_KINDS_REASON_REQUIRED"),
-        src.index("review_repo.lock_session("),
+        src.index("_lock_session_for_selection("),
         src.index("repo.lock_profile("),
         src.index("repo.latest_done_evaluate_run_id("),
         src.index("repo.get_row("),
@@ -548,6 +550,34 @@ def test_duong_ghi_khoa_lan_xet_roi_ho_so_roi_moi_doc_va_chen_khong_khoa_nam_kho
     assert thu_tu == sorted(thu_tu)
     for cam in ("lock_review_year", "review_year_lock", "fee_", "payment", "lock_users_in_id_order"):
         assert cam not in src, cam
+
+
+@pytest.mark.parametrize("pham_vi, mong", [("year", ["lan_xet"]), ("list", ["nam", "lan_xet"])])
+async def test_chi_lan_xet_theo_danh_sach_moi_khoa_nam_truoc_dong_lan_xet(monkeypatch, pham_vi, mong):
+    from app.services import admission_review_selection_service as svc
+    from app.services import admission_review_service as review
+
+    goi, lan_xet = [], SimpleNamespace(id=5, scope_kind=pham_vi)
+
+    async def _doc(db, session_id):
+        return lan_xet
+
+    async def _nam(db, session_id):
+        return 2026
+
+    async def _khoa_nam(db, years):
+        goi.append("nam")
+
+    async def _khoa_dong(db, session_id):
+        goi.append("lan_xet")
+        return lan_xet
+
+    monkeypatch.setattr(svc.review_repo, "get_session", _doc)
+    monkeypatch.setattr(svc.review_repo, "read_session_year", _nam)
+    monkeypatch.setattr(svc.review_repo, "lock_session", _khoa_dong)
+    monkeypatch.setattr(review, "lock_review_years_shared", _khoa_nam)
+    assert await svc._lock_session_for_selection(None, 5) is lan_xet
+    assert goi == mong
 
 
 def test_route_ghi_commit_sau_dich_vu():
@@ -746,16 +776,17 @@ async def test_w3_cau_doc_lua_chon_mang_nhan_luat_cua_luot_moi_nhat_va_luot_dua_
 def test_y4_ly_do_lua_chon_cu(bam_hien_tai, bam_chon, luat_cu, ly_do):
     from app.services.admission_review_selection_service import selection_stale_reasons
 
-    assert selection_stale_reasons(bam_hien_tai, bam_chon, rule_outdated=luat_cu, input_outdated=False) == ly_do
+    assert selection_stale_reasons(bam_hien_tai, bam_chon, rule_outdated=luat_cu, input_reason=None) == ly_do
     # S1: đầu vào cũ là lý do THÊM, đứng cuối — không che hai lý do kia.
-    assert selection_stale_reasons(bam_hien_tai, bam_chon, rule_outdated=luat_cu, input_outdated=True) == [
+    assert selection_stale_reasons(bam_hien_tai, bam_chon, rule_outdated=luat_cu, input_reason="input_outdated") == [
         *ly_do, "input_outdated",
     ]
 
 
 def test_y4_ma_ly_do_cua_schema_bang_hang_cua_dich_vu():
-    """``StaleReason`` (schema phản hồi) == ba hằng mà dịch vụ trả — thêm / đổi một mã một bên ⇒ ĐỎ (giao diện ánh xạ đúng các mã
-    này, ``frontend/src/lib/zod/review-selections.ts`` ``STALE_REASONS``). ``input_outdated``: S1 §3.5."""
+    """``StaleReason`` (schema phản hồi) == bốn hằng mà dịch vụ trả — thêm / đổi một mã một bên ⇒ ĐỎ (giao diện ánh xạ đúng các mã
+    này, ``frontend/src/lib/zod/review-selections.ts`` ``STALE_REASONS``). ``input_outdated``: S1 §3.5; ``session_cancelled``: S1 bổ
+    sung 7."""
     import typing
 
     from app.schemas.admission_review_selection import StaleReason
@@ -765,7 +796,8 @@ def test_y4_ma_ly_do_cua_schema_bang_hang_cua_dich_vu():
         svc.STALE_REASON_ROW_CHANGED,
         svc.STALE_REASON_RULE_OUTDATED,
         svc.STALE_REASON_INPUT_OUTDATED,
-    ) == ("row_changed", "rule_outdated", "input_outdated")
+        svc.STALE_REASON_SESSION_CANCELLED,
+    ) == ("row_changed", "rule_outdated", "input_outdated", "session_cancelled")
 
 
 def test_y4_khoa_tap_truong_phan_hoi_lua_chon():
@@ -792,10 +824,10 @@ def test_y4_ban_xem_dich_vu_khop_schema_va_is_stale_theo_ly_do():
         based_on_row_hash="a" * 64, decided_by_user_id=5, decided_at=datetime(2026, 11, 28, tzinfo=timezone.utc), note=None,
         supersedes_id=None,
     )
-    chi_luat = _view(sel, "a" * 64, "u", "U", rule_outdated=True, input_outdated=False)
+    chi_luat = _view(sel, "a" * 64, "u", "U", rule_outdated=True, input_reason=None)
     assert set(chi_luat) == set(SelectionView.model_fields)
     assert (chi_luat["is_stale"], chi_luat["stale_reasons"]) == (True, ["rule_outdated"])
-    khong_cu = _view(sel, "a" * 64, "u", "U", rule_outdated=False, input_outdated=False)
+    khong_cu = _view(sel, "a" * 64, "u", "U", rule_outdated=False, input_reason=None)
     assert (khong_cu["is_stale"], khong_cu["stale_reasons"]) == (False, [])
-    chi_dau_vao = _view(sel, "a" * 64, "u", "U", rule_outdated=False, input_outdated=True)  # S1
+    chi_dau_vao = _view(sel, "a" * 64, "u", "U", rule_outdated=False, input_reason="input_outdated")  # S1
     assert (chi_dau_vao["is_stale"], chi_dau_vao["stale_reasons"]) == (True, ["input_outdated"])

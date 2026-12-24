@@ -19,6 +19,9 @@ import asyncpg
 import pytest
 import pytest_asyncio
 
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import create_async_engine
+
 from tests.integration.test_gd2a_migration import GO_S1, GOC, _create_all, _phien_ban, _tao_db, _url, _xoa_db
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -582,6 +585,81 @@ async def test_tra_lai_duong_tim_cho_cau_sau_trong_cung_giao_dich(csdl_truoc_s1,
             assert await k.fetchval("SELECT current_setting('search_path')") == truoc == "la, public"
     finally:
         await k.close()
+
+
+#: Đối tượng TẠM trùng tên trên CHÍNH kết nối chạy migration (Codex lần 5 X3): đường tìm không nêu ``pg_temp`` thì PostgreSQL tra nó TRƯỚC
+#: mọi lược đồ khác.
+DO_TAM = {
+    "admission_review_session_member_id_seq": "CREATE TEMP SEQUENCE admission_review_session_member_id_seq",
+    "admission_review_session_member": "CREATE TEMP TABLE admission_review_session_member (id integer)",
+    "admission_review_session": "CREATE TEMP TABLE admission_review_session (id integer)",
+}
+
+
+async def _chay_khoi_co_do_tam(ten, ham: str, tam: str) -> None:
+    k = await asyncpg.connect(_url(ten, "postgresql"))
+    try:
+        await k.execute(DO_TAM[tam])
+        loai = await k.fetchval("SELECT relpersistence::text FROM pg_class WHERE oid = to_regclass($1)", tam)
+        assert loai == "t"  # tiền đề: tên trần đang trỏ vào đồ tạm
+        await k.execute(getattr(_mig(), ham)())
+    finally:
+        await k.close()
+
+
+@pytest.mark.parametrize("tam", list(DO_TAM))
+async def test_cai_lan_dau_dung_ban_goc_du_ket_noi_co_do_tam_trung_ten(csdl_truoc_s1, tam):
+    ten = csdl_truoc_s1
+    await _chay_khoi_co_do_tam(ten, "_upgrade_sql", tam)
+    k = await asyncpg.connect(_url(ten, "postgresql"))
+    try:
+        cai_co_do_tam = await _luoc_do(k)
+        await k.execute(_mig()._downgrade_sql())
+        await _nang(ten)
+        assert BA_COT <= {c[1] for c in cai_co_do_tam["cột"]} and cai_co_do_tam == await _luoc_do(k)
+    finally:
+        await k.close()
+
+
+@pytest.mark.parametrize("tam", list(DO_TAM))
+async def test_ban_cai_dung_van_duoc_nhan_du_ket_noi_co_do_tam_trung_ten(csdl_truoc_s1, tam):
+    """Báo lệch thì khối ném lỗi ngay ở lần chạy lại."""
+    ten = csdl_truoc_s1
+    await _nang(ten)
+    k = await asyncpg.connect(_url(ten, "postgresql"))
+    try:
+        goc = await _luoc_do(k)
+        await _chay_khoi_co_do_tam(ten, "_upgrade_sql", tam)
+        assert await _luoc_do(k) == goc
+    finally:
+        await k.close()
+
+
+@pytest.mark.parametrize("tam", list(DO_TAM))
+async def test_ha_cap_go_dung_ban_that_du_ket_noi_co_do_tam_trung_ten(csdl_truoc_s1, tam):
+    ten = csdl_truoc_s1
+    await _nang(ten)
+    await _chay_khoi_co_do_tam(ten, "_downgrade_sql", tam)
+    k = await asyncpg.connect(_url(ten, "postgresql"))
+    try:
+        assert await _ba_cot(k) == set() and await k.fetchval("SELECT to_regclass($1)", BANG) is None
+    finally:
+        await k.close()
+
+
+async def test_liet_ke_lech_xong_tra_nguyen_duong_tim_co_dau_gach_nguoc(csdl_truoc_s1):
+    """``standard_conforming_strings`` tắt ⇒ dấu gạch ngược trong một chuỗi SQL ghép tay thành ký tự thoát, đường tìm trả về bị sai."""
+    truoc = 'public, "la%snoi"' % chr(92)
+    may = create_async_engine(_url(csdl_truoc_s1, "postgresql+asyncpg"), isolation_level="AUTOCOMMIT")
+    try:
+        async with may.connect() as c:
+            await c.execute(text("SET standard_conforming_strings = off"))
+            await c.execute(text("SELECT set_config('search_path', :p, false)"), {"p": truoc})
+            lech = await c.run_sync(lambda s: _mig()._mismatch_text(s))
+            assert lech.count("thiếu") == _mig().INSTALLED_TOTAL  # tiền đề: câu liệt kê đã chạy trong đường tìm ghim
+            assert (await c.execute(text("SELECT current_setting('search_path')"))).scalar_one() == truoc
+    finally:
+        await may.dispose()
 
 
 #: Ca phá thẳng danh mục hệ thống mà :func:`_luoc_do` không nhìn thấy ⇒ tiền đề kiểm bằng số dòng đã sửa.

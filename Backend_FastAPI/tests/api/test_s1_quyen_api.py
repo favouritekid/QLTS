@@ -31,7 +31,7 @@ from tests.api.gd1b_cheo_tro_giup import THAN_404, tao_nguoi
 from tests.api.gd1b_lo_tro_giup import dn
 from tests.api.gd2b_lan_xet_tro_giup import P, client_500, ho_so_xet, khong_du_lieu_ca_nhan, lan_xet, nen_lan_xet, sql
 from tests.api.gd2c_thu_ky_tro_giup import gan, thu_hoi
-from tests.api.s1_tro_giup import chay_ok, chi_tiet, lan_xet_san, them_ok, theo_ho_so
+from tests.api.s1_tro_giup import bang, chay_ok, chi_tiet, lan_xet_san, loi, them_ok, theo_ho_so
 from tests.fixtures.hoi_dong_seed import ma_gia
 
 pytestmark = pytest.mark.integration
@@ -97,6 +97,20 @@ async def test_thu_ky_khong_co_nut_nao(client, admin_user_in_db, nen):
     than = await chi_tiet(client, h, nen["ds"])
     assert (than["available_actions"], than["can_view_runs"]) == ([], False)
     assert (await theo_ho_so(client, h, nen["ds"]))[nen["em"]]["can_remove"] is False
+
+
+async def test_thu_ky_chi_nhan_cau_neu_su_that_khi_ket_qua_da_cu(client, admin_user_in_db, nen):
+    """Codex lần 5 X4: thư ký không kiểm lại được ⇒ bảng và lỗi tải tệp không được bảo "Cần kiểm lại"; Admin thì vẫn được chỉ việc."""
+    h = await dn(client, admin_user_in_db)
+    await them_ok(client, h, nen["ds"], [nen["em_2"]], 3)
+    assert "Cần kiểm lại" in (await bang(client, h, nen["ds"]))["notice"]  # đối chứng: cùng bảng ấy, Admin
+    h = await dn(client, await _thu_ky(client, admin_user_in_db, nen, "officer"))
+    than = await bang(client, h, nen["ds"])
+    assert than["notice"] == "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi sau lần kiểm."
+    r = await client.get(f"{P}/{nen['ds']}/members/export", headers=h)
+    assert loi(r, 409, "REVIEW_EXPORT_NOT_READY")["detail"] == than["export_blocked_text"] == (
+        "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi sau lần kiểm nên chưa tải được."
+    )
 
 
 async def test_thu_ky_chi_thay_lan_xet_theo_danh_sach_va_khong_tao_duoc(client, admin_user_in_db, nen):

@@ -62,7 +62,7 @@ from app.repositories import admission_review_load_repository as load_repo
 from app.repositories import admission_review_repository as review_repo
 from app.repositories.council_candidate_repository import read_only_transaction
 from app.services import admission_review_errors as errors
-from app.services.admission_quota_table_service import read_quota_fingerprint
+from app.services.admission_quota_table_service import quota_fingerprint_of
 from app.services.admission_review_rules import SessionInputs, floors_snapshot, format_score, quota_table_changed
 from app.services.admission_review_rules import input_outdated as rules_input_outdated
 from app.services.admission_review_rules import rule_outdated as rules_rule_outdated
@@ -194,16 +194,19 @@ async def read_snapshot(engine: AsyncEngine) -> AsyncIterator[AsyncSession]:
 
 
 async def quota_table_state(db: AsyncSession, academic_year: int) -> Dict[str, Any]:
-    """Bảng chỉ tiêu năm HIỆN TẠI ``{status, version, quota_fingerprint}`` — dấu đọc bằng ĐÚNG hàm của bảng chỉ tiêu
-    (``admission_quota_table_service.read_quota_fingerprint`` — một nguồn với GET bảng và ``RunInputs.quota_table``). Lần xét luôn
+    """Bảng chỉ tiêu năm HIỆN TẠI ``{status, version, quota_fingerprint}`` — MỘT câu đọc cho cả ba, nên phản hồi của phiên GHI (E1, E4–E6,
+    M5–M7) cũng không ghép trạng thái của hai thời điểm. Dấu tính bằng ĐÚNG hàm băm của bảng chỉ tiêu
+    (``admission_quota_table_service.quota_fingerprint_of`` — một nguồn với GET bảng và ``RunInputs.quota_table``). Lần xét luôn
     có bảng của năm (khoá ngoại RESTRICT) ⇒ thiếu bảng là dữ liệu hỏng ⇒ lỗi (500), không trả cấu trúc giả."""
-    row = await review_repo.read_quota_table_state(db, academic_year)
-    if row is None:
+    rows = await review_repo.read_quota_table_with_infos(db, academic_year)
+    if not rows:
         raise RuntimeError("Năm %d của lần xét không có bảng chỉ tiêu (khoá ngoại bị vượt)." % int(academic_year))
     return {
-        "status": row.status,
-        "version": int(row.version),
-        "quota_fingerprint": await read_quota_fingerprint(db, academic_year),
+        "status": rows[0].status,
+        "version": int(rows[0].version),
+        "quota_fingerprint": quota_fingerprint_of(
+            (r.id, r.annual_admission_quota, r.is_deleted) for r in rows if r.id is not None
+        ),
     }
 
 
@@ -456,7 +459,7 @@ async def session_or_404(
 
 async def _locked_session(db: AsyncSession, session_id: int) -> Tuple[int, models.AdmissionReviewSession]:
     """Thứ tự khoá E4 / E5 (đặc tả §6.8): năm của lần xét đọc KHÔNG khoá (không có ⇒ 404) → KHOÁ NĂM chế độ CHIA SẺ → dòng lần xét
-    ``FOR UPDATE``. MỘT chỗ khoá cho cả E4 lẫn E5.
+    ``FOR UPDATE``. MỘT chỗ khoá cho E4, E5, và (S1) M5–M7 cùng lệnh ghi lựa chọn của lần xét theo danh sách.
 
     CHIA SẺ, không độc quyền (quyết định owner 23-11 ``QUYET-DINH-OWNER-GD2B-KHOA-NAM-E4-E5-CHIA-SE``): E4 / E5 KHÔNG đổi tập học vụ
     của năm; chúng cần (1) nối tiếp với ``PATCH`` dời năm học vụ — ``PATCH`` lấy bản ĐỘC QUYỀN năm cũ + mới, xung đột với chia sẻ ⇒

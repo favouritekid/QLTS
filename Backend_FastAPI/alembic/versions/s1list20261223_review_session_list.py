@@ -49,6 +49,7 @@ import hashlib
 import os
 from typing import Sequence, Union
 
+import sqlalchemy as sa
 from sqlalchemy.exc import DBAPIError
 
 from alembic import op
@@ -357,16 +358,22 @@ EXPECTED_OBJECTS = (
 )
 INSTALLED_TOTAL = len(EXPECTED_OBJECTS)
 
+#: Ba bảng ở ĐÚNG lược đồ đã ghim (:data:`PIN_SEARCH_PATH` đặt nó đầu đường tìm). Viết đủ tiền tố: tên trần thì khi S1 chưa cài, một bảng
+#: tạm trùng tên trên chính kết nối này bị nhận nhầm là bảng của S1.
+_SESSION, _MEMBER, _RUN = (
+    "to_regclass(quote_ident(current_schema()) || '.%s')" % name
+    for name in ("admission_review_session", "admission_review_session_member", "admission_review_run")
+)
 #: Đối tượng ĐANG CÓ trên ba bảng, cùng dạng với :data:`EXPECTED_OBJECTS`. Không hiệu lực thì định nghĩa mang thêm đuôi (``INVALID`` /
 #: ``DISABLED``) ⇒ không bao giờ khớp: chỉ mục hỏng; trigger tắt hoặc chỉ chạy ở bản sao; khoá ngoại bị tắt trigger hệ thống. ``NOT VALID``
 #: của ràng buộc do chính PostgreSQL in ra. Cột mang thêm ``COLLATE`` khi khác mặc định của kiểu (collation không phân biệt hoa thường thì
 #: CHECK nhận cả ``LIST`` mà chữ của CHECK không đổi) và ``GENERATED`` / ``IDENTITY`` khi giá trị do CSDL tự sinh.
 #: Chạy khi ``search_path`` đã ghim về đúng lược đồ của S1 (:data:`PIN_SEARCH_PATH`): đối tượng nhà in không tiền tố, đối tượng lược đồ
 #: khác luôn in kèm tên lược đồ.
-ACTUAL_OBJECTS = """SELECT 'table'::text AS kind, r.relname::text AS name,
+ACTUAL_OBJECTS = f"""SELECT 'table'::text AS kind, r.relname::text AS name,
            concat_ws('|', r.relkind, r.relpersistence, r.relrowsecurity) AS definition
       FROM pg_class r
-     WHERE r.oid = to_regclass('admission_review_session_member')
+     WHERE r.oid = {_MEMBER}
     UNION ALL
     SELECT 'column', r.relname || '.' || a.attname,
            format_type(a.atttypid, a.atttypmod)
@@ -378,7 +385,7 @@ ACTUAL_OBJECTS = """SELECT 'table'::text AS kind, r.relname::text AS name,
       JOIN pg_class r ON r.oid = a.attrelid
       JOIN pg_type y ON y.oid = a.atttypid
       LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
-     WHERE a.attrelid IN (to_regclass('admission_review_session'), to_regclass('admission_review_session_member'))
+     WHERE a.attrelid IN ({_SESSION}, {_MEMBER})
        AND a.attnum > 0 AND NOT a.attisdropped
     UNION ALL
     SELECT 'constraint', k.conname::text,
@@ -386,14 +393,14 @@ ACTUAL_OBJECTS = """SELECT 'table'::text AS kind, r.relname::text AS name,
                SELECT 1 FROM pg_trigger t WHERE t.tgconstraint = k.oid AND t.tgenabled NOT IN ('O', 'A')
            ) THEN ' DISABLED' ELSE '' END
       FROM pg_constraint k
-     WHERE k.conrelid IN (to_regclass('admission_review_session'), to_regclass('admission_review_session_member'))
+     WHERE k.conrelid IN ({_SESSION}, {_MEMBER})
     UNION ALL
     SELECT 'index', r.relname::text,
            replace(pg_get_indexdef(i.indexrelid), quote_ident(current_schema()) || '.', '')
            || CASE WHEN i.indisvalid AND i.indisready THEN '' ELSE ' INVALID' END
       FROM pg_index i
       JOIN pg_class r ON r.oid = i.indexrelid
-     WHERE i.indrelid = to_regclass('admission_review_session_member')
+     WHERE i.indrelid = {_MEMBER}
     UNION ALL
     SELECT 'function', p.oid::regprocedure::text,
            concat_ws('|', l.lanname, p.provolatile, p.prosecdef, array_to_string(p.proconfig, ','), md5(p.prosrc))
@@ -408,17 +415,24 @@ ACTUAL_OBJECTS = """SELECT 'table'::text AS kind, r.relname::text AS name,
            || CASE WHEN t.tgenabled IN ('O', 'A') THEN '' ELSE ' DISABLED' END
       FROM pg_trigger t
      WHERE NOT t.tgisinternal
-       AND t.tgrelid IN (to_regclass('admission_review_session_member'), to_regclass('admission_review_session'),
-                         to_regclass('admission_review_run'))"""
+       AND t.tgrelid IN ({_MEMBER}, {_SESSION},
+                         {_RUN})"""
 
 
 #: Ghim ``search_path`` về lược đồ đang giữ bảng lần xét, trong SUỐT câu ``DO`` (so định nghĩa, cài, gỡ). Không ghim thì phép so phụ thuộc
 #: cấu hình máy: lược đồ khác đứng trước mà có dãy số trùng tên ⇒ PostgreSQL in dãy số của S1 kèm ``public.`` và bản cài đúng bị báo lệch;
 #: ngược lại, mặc định trỏ sang dãy số của lược đồ ấy lại in không tiền tố và khớp nhầm. Bảng mới cũng sẽ rơi sang lược đồ khác.
+#: ``pg_temp`` phải nêu rõ và đứng CUỐI: không nêu thì PostgreSQL luôn tra nó TRƯỚC, một dãy số tạm trùng tên trên chính kết nối này cũng
+#: làm bản cài đúng bị báo lệch. Cùng lẽ ấy, lược đồ được tìm qua danh mục chứ không qua ``to_regclass``: bảng tạm trùng tên không được
+#: nhận là bảng lần xét, và tên bảng danh mục viết đủ tiền tố.
 #: ``%s`` = chỉ trong giao dịch hay cho cả phiên.
 PIN_SEARCH_PATH = (
-    "set_config('search_path', (SELECT quote_ident(n.nspname) FROM pg_class r JOIN pg_namespace n ON n.oid = r.relnamespace "
-    "WHERE r.oid = to_regclass('admission_review_session')), %s)"
+    "set_config('search_path', (SELECT quote_ident(s.name) || ', pg_temp' "
+    "FROM unnest(current_schemas(false)) WITH ORDINALITY AS s(name, ord) "
+    "JOIN pg_catalog.pg_namespace n ON n.nspname = s.name "
+    "JOIN pg_catalog.pg_class r ON r.relnamespace = n.oid AND r.relname = 'admission_review_session' "
+    "AND r.relkind IN ('r', 'p') AND r.relpersistence <> 't' "
+    "ORDER BY s.ord LIMIT 1), %s)"
 )
 _PIN_IN_DO = "PERFORM " + PIN_SEARCH_PATH % "true"
 #: Trả lại đường tìm trước khi ra khỏi câu ``DO``: ``set_config(…, true)`` sống tới hết giao dịch, mà câu sau có thể cùng giao dịch.
@@ -426,6 +440,7 @@ _UNPIN_IN_DO = "PERFORM set_config('search_path', v_search_path, true)"
 
 
 def _literal(value: str) -> str:
+    """Chỉ cho chữ viết sẵn trong tệp này (:data:`EXPECTED_OBJECTS` — không có dấu ``\\``); giá trị đọc từ CSDL thì dùng tham số."""
     return "'%s'" % value.replace("'", "''")
 
 
@@ -606,7 +621,8 @@ def _mismatch_text(bind) -> str:
         try:
             rows = bind.exec_driver_sql(MISMATCH_LIST).fetchall()
         finally:
-            bind.exec_driver_sql("SELECT set_config('search_path', %s, false)" % _literal(search_path))
+            # Tham số ràng buộc, không ghép chuỗi: đường tìm có dấu ``\`` thì chuỗi ghép đổi nghĩa khi ``standard_conforming_strings`` tắt.
+            bind.execute(sa.text("SELECT set_config('search_path', :path, false)"), {"path": search_path})
     except DBAPIError:
         return "không liệt kê được"
     return "; ".join("%s %s: %s" % (kind, name, "khác định nghĩa" if present else "thiếu") for kind, name, present in rows)

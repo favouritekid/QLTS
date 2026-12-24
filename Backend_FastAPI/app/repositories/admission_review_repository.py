@@ -496,6 +496,24 @@ async def read_quota_table_state(db: Executor, academic_year: int) -> Optional[R
     ).one_or_none()
 
 
+async def read_quota_table_with_infos(db: Executor, academic_year: int) -> List[Row]:
+    """Trạng thái + ``version`` của bảng chỉ tiêu năm KÈM mọi học vụ của năm (kể cả đã xoá mềm), đọc trong MỘT câu ⇒ một ảnh chụp, kể cả
+    ở phiên ghi ``READ COMMITTED``: một lệnh sửa bảng commit chen giữa không ghép được trạng thái mới với chỉ tiêu cũ. Mỗi ``Row``:
+    ``status``, ``version``, ``id``, ``annual_admission_quota``, ``is_deleted``; năm không có học vụ nào ⇒ một hàng ``id`` trống; năm
+    chưa có bảng ⇒ ``[]``."""
+    t, oai = models.AdmissionQuotaTable, models.OfferingAcademicInfo
+    return list(
+        (
+            await db.execute(
+                select(t.status, t.version, oai.id, oai.annual_admission_quota, oai.is_deleted)
+                .outerjoin(oai, oai.academic_year == t.academic_year)
+                .where(t.academic_year == academic_year)
+                .order_by(oai.id)
+            )
+        ).all()
+    )
+
+
 async def read_academic_info_years(db: Executor, academic_info_ids: Sequence[int]) -> List[Row]:
     """``id``, ``academic_year``, ``is_deleted`` của các học vụ (id không có thì không có hàng) — E4 kiểm thành viên. KHÔNG khoá
     dòng: E4 gọi SAU khoá năm của lần xét (mọi lệnh dời năm / xoá mềm học vụ cũng giữ khoá năm ⇒ giá trị đứng yên tới commit)."""

@@ -52,15 +52,28 @@ AUDIT_ACTION_MEMBER_REMOVED = "member_removed"
 AUDIT_ACTION_OLD_DECISION_CHANGED = "old_decision_changed"
 AUDIT_ACTION_MEMBERS_EXPORTED = "members_exported"
 
-#: Người chỉ được xem (Ban thư ký) cũng đọc các câu này ⇒ nói việc cần có, không bảo bấm nút mà họ không có.
-NOTICE_INPUT_OUTDATED = "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi sau lần kiểm. Cần kiểm lại để cập nhật kết quả."
-NOTICE_RULE_OUTDATED = "Luật xét đã đổi sau lần kiểm. Cần kiểm lại để cập nhật kết quả."
+#: ``(câu cho người kiểm lại được, câu chỉ nêu sự thật)`` — vế sau cho Ban thư ký (chỉ xem) và khi danh sách không còn em nào để kiểm
+#: (:func:`_stale_text`).
+NOTICE_INPUT_OUTDATED = (
+    "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi sau lần kiểm. Cần kiểm lại để cập nhật kết quả.",
+    "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi sau lần kiểm.",
+)
+NOTICE_RULE_OUTDATED = (
+    "Luật xét đã đổi sau lần kiểm. Cần kiểm lại để cập nhật kết quả.",
+    "Luật xét đã đổi sau lần kiểm.",
+)
 
 EXPORT_BLOCKED_CANCELLED = "Lần xét đã huỷ, không tải được bảng kiểm."
 EXPORT_BLOCKED_EMPTY = "Danh sách chưa có em nào."
 EXPORT_BLOCKED_NOT_CHECKED = "Chưa kiểm hồ sơ lần nào. Kiểm xong mới tải được."
-EXPORT_BLOCKED_INPUT_OUTDATED = "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi sau lần kiểm. Cần kiểm lại mới tải được."
-EXPORT_BLOCKED_RULE_OUTDATED = "Luật xét đã đổi sau lần kiểm. Cần kiểm lại mới tải được."
+EXPORT_BLOCKED_INPUT_OUTDATED = (
+    "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi sau lần kiểm. Cần kiểm lại mới tải được.",
+    "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi sau lần kiểm nên chưa tải được.",
+)
+EXPORT_BLOCKED_RULE_OUTDATED = (
+    "Luật xét đã đổi sau lần kiểm. Cần kiểm lại mới tải được.",
+    "Luật xét đã đổi sau lần kiểm nên chưa tải được.",
+)
 
 # ── dòng của danh sách dán / danh sách thêm (hợp đồng §4 M4, M5) ────────────────────────────────────────────────────────
 LINE_BAD_FORMAT = "bad_format"
@@ -131,6 +144,8 @@ class MemberBoard:
     input_outdated: bool
     rule_outdated: bool
     items: Tuple[Mapping[str, Any], ...]
+    #: Người đang xem kiểm lại được không: có quyền chạy kiểm VÀ danh sách còn em (giao diện khoá nút khi danh sách rỗng).
+    can_recheck: bool
 
     @property
     def results_current(self) -> bool:
@@ -138,10 +153,8 @@ class MemberBoard:
         return self.run is not None and not self.input_outdated and not self.rule_outdated
 
 
-def _can_remove(session: Any, can_manage: bool) -> bool:
-    return review_service.ACTION_EDIT_MEMBERS in review_service.session_actions(
-        session.status, scope_kind=session.scope_kind, can_manage=can_manage
-    )
+def _allows(session: Any, action: str, can_manage: bool) -> bool:
+    return action in review_service.session_actions(session.status, scope_kind=session.scope_kind, can_manage=can_manage)
 
 
 async def _latest_done_run(db: AsyncSession, session_id: int) -> Optional[Any]:
@@ -166,7 +179,7 @@ async def _member_views(
 ) -> Tuple[Mapping[str, Any], ...]:
     shown = [rows[int(m.profile_id)] for m in members if int(m.profile_id) in rows]
     names = await repo.document_type_names(db, view.document_codes(shown))
-    can_remove = _can_remove(session, can_manage)
+    can_remove = _allows(session, review_service.ACTION_EDIT_MEMBERS, can_manage)
     views = [
         view.member_view(
             m,
@@ -199,6 +212,7 @@ async def _load_board(db: AsyncSession, session: models.AdmissionReviewSession, 
         input_outdated=input_outdated,
         rule_outdated=run is not None and rules_rule_outdated(run.rule_version, session.scope_kind),
         items=await _member_views(db, session, members, rows, elsewhere=elsewhere, can_manage=can_manage),
+        can_recheck=bool(members) and _allows(session, review_service.ACTION_RUN_EVALUATE, can_manage),
     )
 
 
@@ -206,13 +220,19 @@ def _run_ref(run: Optional[Any]) -> Optional[Dict[str, Any]]:
     return None if run is None else {"id": int(run.id), "finished_at": run.finished_at}
 
 
+def _stale_text(board: MemberBoard, input_texts: Tuple[str, str], rule_texts: Tuple[str, str]) -> Optional[str]:
+    """Câu "kết quả đã cũ" (đầu vào trước, luật sau) đúng với người đọc: người không kiểm lại được thì chỉ nhận vế nêu sự thật."""
+    if not board.input_outdated and not board.rule_outdated:
+        return None
+    act, fact = input_texts if board.input_outdated else rule_texts
+    return act if board.can_recheck else fact
+
+
 def board_notice(board: MemberBoard) -> Optional[str]:
-    """Câu băng cảnh báo. Lần xét đã huỷ không kiểm lại được ⇒ không nhắc "Kiểm lại"."""
+    """Câu băng cảnh báo. Lần xét đã huỷ ⇒ không băng."""
     if board.session.status != REVIEW_SESSION_DRAFT:
         return None
-    if board.input_outdated:
-        return NOTICE_INPUT_OUTDATED
-    return NOTICE_RULE_OUTDATED if board.rule_outdated else None
+    return _stale_text(board, NOTICE_INPUT_OUTDATED, NOTICE_RULE_OUTDATED)
 
 
 def export_blocked_text(board: MemberBoard) -> Optional[str]:
@@ -223,9 +243,7 @@ def export_blocked_text(board: MemberBoard) -> Optional[str]:
         return EXPORT_BLOCKED_EMPTY
     if board.run is None:
         return EXPORT_BLOCKED_NOT_CHECKED
-    if board.input_outdated:
-        return EXPORT_BLOCKED_INPUT_OUTDATED
-    return EXPORT_BLOCKED_RULE_OUTDATED if board.rule_outdated else None
+    return _stale_text(board, EXPORT_BLOCKED_INPUT_OUTDATED, EXPORT_BLOCKED_RULE_OUTDATED)
 
 
 async def list_members(
@@ -300,6 +318,7 @@ async def export_members(
     session_id: int,
     *,
     scope_kinds: Sequence[str],
+    can_manage: bool,
     result: Optional[str],
     owner_group: Optional[str],
     actor_user_id: int,
@@ -309,7 +328,7 @@ async def export_members(
     ``engine``; ``db`` chỉ ghi vết."""
     async with review_service.read_snapshot(engine) as snapshot:
         session = await _list_session(snapshot, session_id, scope_kinds=scope_kinds)
-        board = await _load_board(snapshot, session, can_manage=False)
+        board = await _load_board(snapshot, session, can_manage=can_manage)
         rnd = (await review_repo.read_rounds(snapshot, [session.admission_round_id]))[int(session.admission_round_id)]
     blocked = export_blocked_text(board)
     if blocked is not None:

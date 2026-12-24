@@ -28,7 +28,7 @@ SelectionKind = Literal[
 ]
 
 
-StaleReason = Literal["row_changed", "rule_outdated", "input_outdated"]
+StaleReason = Literal["row_changed", "rule_outdated", "input_outdated", "session_cancelled"]
 
 
 class SelectionPut(BaseModel):
@@ -60,8 +60,9 @@ class SelectionView(BaseModel):
     #: Lựa chọn đã CŨ — ``True`` đúng khi ``stale_reasons`` không rỗng (giữ cho người gọi cũ; R32 / W3 mở rộng sang luật cũ).
     is_stale: bool
     #: R40 / Y4 (owner 28-11): nguyên nhân, thứ tự cố định — ``row_changed`` (dòng hiện tại không còn hồ sơ / mã băm lệch),
-    #: ``rule_outdated`` (lượt mới nhất / lượt dựa vào tính theo luật cũ), ``input_outdated`` (S1, chỉ lần xét theo danh sách: danh sách
-    #: hoặc điểm sàn hiện tại khác lượt dựa vào). Rỗng = không cũ. Giao diện hiện câu riêng cho từng lý do.
+    #: ``rule_outdated`` (lượt mới nhất / lượt dựa vào tính theo luật cũ), ``input_outdated`` (S1, chỉ lần xét theo danh sách: danh sách,
+    #: điểm sàn hoặc bảng chỉ tiêu hiện tại khác lượt dựa vào), ``session_cancelled`` (S1, chỉ lần xét theo danh sách: lần xét đã huỷ).
+    #: Rỗng = không cũ. Giao diện hiện câu riêng cho từng lý do.
     stale_reasons: List[StaleReason]
 
 

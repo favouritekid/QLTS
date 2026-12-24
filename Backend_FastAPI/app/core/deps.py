@@ -5611,6 +5611,7 @@ NAV_NON_GATES: Dict[Callable[..., Any], str] = {
     get_current_active_user: "người dùng hoạt động + MFA bắt buộc — route menu đã qua CÙNG hàm",
     oauth2_scheme: "đọc token (auto_error=False) — không từ chối",
     database.get_db: "phiên CSDL",
+    get_review_snapshot: "phiên CSDL chỉ đọc trên một ảnh chụp (S1) — không từ chối",
     get_lead_list_filter: "bộ lọc phạm vi lead; chỉ từ chối Quản lý chưa gán đơn vị (R128 Q9 chấp nhận)",
     get_user_directory_scope: "bộ giải phạm vi danh sách tài khoản — không từ chối (phạm vi rỗng = danh sách rỗng)",
     get_user_admin_directory_scope: "bộ giải phạm vi danh sách tài khoản (dạng đầy đủ) — không từ chối",

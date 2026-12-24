@@ -16,8 +16,10 @@ import json
 import pytest
 import pytest_asyncio
 from openpyxl import load_workbook
+from sqlalchemy import text
 
 import app.database as csdl
+from app.database import AsyncSessionLocal
 from tests.api.gd2b_lan_xet_tro_giup import (
     NAM,
     NAM_KHAC,
@@ -316,7 +318,7 @@ async def test_trang_luot_noi_ro_pham_vi_ke_ca_khi_chua_co_luot_nao(client, admi
         await them_ok(client, h, sid, [nen["hs"]["x"]], 2)
     for so_luot in (0, 1):
         trang = (await client.get(f"{P}/{sid}/runs", headers=h)).json()
-        assert (trang["total"], trang["scope_kind"]) == (so_luot, pham_vi)
+        assert (trang["total"], trang["scope_kind"], trang["supports_list_scope"]) == (so_luot, pham_vi, True)
         if so_luot == 0:
             await chay_ok(client, h, sid, 3 if pham_vi == "list" else 2)
 
@@ -547,6 +549,29 @@ async def test_bang_chi_tieu_doi_thi_ket_qua_cu_o_moi_noi(client, admin_token_he
     assert await vet(sid, "members_exported") == []
 
 
+@pytest.mark.parametrize("ca", ["binh_thuong", "hoc_vu_da_xoa_mem", "nam_khong_co_hoc_vu"])
+async def test_trang_thai_bang_chi_tieu_cung_dau_voi_bang_chi_tieu(nen, ca):
+    """``quota_table_state`` đọc trạng thái và chỉ tiêu bằng một câu riêng ⇒ dấu phải trùng dấu mà trang bảng chỉ tiêu tính."""
+    from app.services.admission_quota_table_service import read_quota_fingerprint
+    from app.services.admission_review_service import quota_table_state
+
+    nam = NAM
+    if ca == "hoc_vu_da_xoa_mem":
+        await sql("UPDATE offering_academic_info SET is_deleted = true WHERE id = :i", i=nen["ai"]["oto_lt"])
+    if ca == "nam_khong_co_hoc_vu":
+        nam = 2099
+        await sql("INSERT INTO admission_quota_table (academic_year, status, version) VALUES (:y, 'draft', 7)", y=nam)
+    async with AsyncSessionLocal() as s:
+        so_hoc_vu = (
+            await s.execute(text("SELECT count(*) FROM offering_academic_info WHERE academic_year = :y"), {"y": nam})
+        ).scalar_one()
+        assert (so_hoc_vu == 0) == (ca == "nam_khong_co_hoc_vu")  # tiền đề
+        bang_ct = await quota_table_state(s, nam)
+        assert bang_ct == {
+            "status": "draft", "version": 7 if nam == 2099 else 1, "quota_fingerprint": await read_quota_fingerprint(s, nam)
+        }
+
+
 async def test_kiem_lai_sau_khi_doi_chi_tieu_thi_het_cu(client, admin_token_headers, nen):
     h, hs = admin_token_headers, nen["hs"]
     sid = await lan_xet_san(client, h, nen)
@@ -657,6 +682,18 @@ async def test_em_them_sau_luot_kiem_la_chua_kiem_va_an_so_dat(client, admin_tok
     assert than["notice"] == (
         "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi sau lần kiểm. Cần kiểm lại để cập nhật kết quả."
     )
+
+
+async def test_bo_het_em_thi_cau_canh_bao_khong_bao_kiem_lai(client, admin_token_headers, nen):
+    """Codex lần 5 X4: danh sách rỗng thì không kiểm được ⇒ câu cảnh báo chỉ nêu sự thật."""
+    h, hs = admin_token_headers, nen["hs"]
+    sid = await lan_xet_san(client, h, nen)
+    await them_ok(client, h, sid, [hs["x"]], 2)
+    await chay_ok(client, h, sid, 3)
+    await bo_ok(client, h, sid, hs["x"], 3)
+    than = await bang(client, h, sid)
+    assert (than["member_count"], than["input_outdated"]) == (0, True)  # tiền đề
+    assert than["notice"] == "Danh sách, điểm sàn hoặc bảng chỉ tiêu đã đổi sau lần kiểm."
 
 
 async def test_chua_kiem_lan_nao_thi_moi_em_chua_kiem(client, admin_token_headers, nen):

@@ -364,6 +364,33 @@ def test_inputs_cua_luot_danh_sach_them_dung_ba_khoa():
     }
 
 
+# ═══════════════════════════════════════════ câu "kết quả đã cũ" ═══════════════════════════════════════════
+def _bang_cu(*, dau_vao, luat, kiem_lai_duoc):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        session=SimpleNamespace(status="draft"), items=(1,), run=object(), input_outdated=dau_vao, rule_outdated=luat,
+        can_recheck=kiem_lai_duoc,
+    )
+
+
+@pytest.mark.parametrize("dau_vao, luat", [(True, False), (False, True), (True, True)])
+def test_chi_nguoi_kiem_lai_duoc_moi_bi_bao_kiem_lai(dau_vao, luat):
+    from app.services import admission_review_member_service as svc
+
+    for ham in (svc.board_notice, svc.export_blocked_text):
+        duoc, khong = (ham(_bang_cu(dau_vao=dau_vao, luat=luat, kiem_lai_duoc=k)) for k in (True, False))
+        assert "Cần kiểm lại" in duoc and "kiểm lại" not in khong and khong.startswith(duoc.split(".")[0])
+
+
+@pytest.mark.parametrize("kiem_lai_duoc", [True, False])
+def test_ket_qua_con_dung_thi_khong_cau_nao(kiem_lai_duoc):
+    from app.services import admission_review_member_service as svc
+
+    con_dung = _bang_cu(dau_vao=False, luat=False, kiem_lai_duoc=kiem_lai_duoc)
+    assert (svc.board_notice(con_dung), svc.export_blocked_text(con_dung)) == (None, None)
+
+
 # ═══════════════════════════════════════════ lựa chọn cũ theo đầu vào ═══════════════════════════════════════════
 BAM = "a" * 64
 
@@ -380,16 +407,16 @@ def test_dau_vao_da_doi_thi_co_dang_ngung_coi_nhu_chua_xu_ly():
 @pytest.mark.parametrize(
     "bam_nay, luat, vao, mong",
     [
-        (BAM, False, False, []),
-        (BAM, False, True, ["input_outdated"]),
-        ("b" * 64, False, True, ["row_changed", "input_outdated"]),
-        (None, True, True, ["row_changed", "rule_outdated", "input_outdated"]),
+        (BAM, False, None, []),
+        (BAM, False, "input_outdated", ["input_outdated"]),
+        ("b" * 64, False, "input_outdated", ["row_changed", "input_outdated"]),
+        (None, True, "session_cancelled", ["row_changed", "rule_outdated", "session_cancelled"]),
     ],
 )
 def test_ly_do_cu_day_du_dung_thu_tu(bam_nay, luat, vao, mong):
     from app.services.admission_review_selection_service import selection_stale_reasons
 
-    assert selection_stale_reasons(bam_nay, BAM, rule_outdated=luat, input_outdated=vao) == mong
+    assert selection_stale_reasons(bam_nay, BAM, rule_outdated=luat, input_reason=vao) == mong
 
 
 def test_luot_khong_doc_duoc_dau_vao_thi_lua_chon_cu():
@@ -397,6 +424,29 @@ def test_luot_khong_doc_duoc_dau_vao_thi_lua_chon_cu():
 
     can_cu = SessionStaleness(_hien_tai([1, 2]), {7: _dau_vao([1, 2])})
     assert (can_cu.input_outdated(7), can_cu.input_outdated(8), can_cu.input_outdated(None)) == (False, True, True)
+
+
+def test_ly_do_theo_dau_vao_cua_lan_xet_con_nhap():
+    from app.services.admission_review_selection_service import SessionStaleness
+
+    assert SessionStaleness(_hien_tai([1, 2]), {7: _dau_vao([1, 2])}).input_reason(7) is None
+    assert SessionStaleness(_hien_tai([1, 3]), {7: _dau_vao([1, 2])}).input_reason(7) == "input_outdated"
+
+
+@pytest.mark.parametrize("em", [[1, 2], [1, 3]], ids=["khong_gi_doi", "danh_sach_da_doi"])
+def test_lan_xet_da_huy_thi_ly_do_la_da_huy(em):
+    """Codex lần 5 X1: sàn đã giải phóng nên không biết đầu vào có đổi hay không ⇒ không được nói "đã đổi"."""
+    from app.services.admission_review_selection_service import SessionStaleness
+
+    da_huy = dataclasses.replace(_hien_tai(em), floors=None)
+    assert SessionStaleness(da_huy, {7: _dau_vao([1, 2])}).input_reason(7) == "session_cancelled"
+
+
+def test_toan_nam_khong_co_ly_do_theo_dau_vao():
+    from app.services.admission_review_selection_service import SessionStaleness
+
+    toan_nam = R.SessionInputs(scope_kind="year", floors=None, quota_table=None)
+    assert SessionStaleness(toan_nam, {}).input_reason(7) is None
 
 
 # ═══════════════════════════════════════════ thao tác + dòng sai của danh sách thêm ═══════════════════════════════════

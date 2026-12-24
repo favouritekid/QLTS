@@ -136,6 +136,7 @@ async def export_review_members(
         database.engine,
         session_id,
         scope_kinds=viewer.scope_kinds,
+        can_manage=viewer.can_manage,
         result=result,
         owner_group=owner_group,
         actor_user_id=current_user.id,

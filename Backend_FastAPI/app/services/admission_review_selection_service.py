@@ -8,16 +8,17 @@ thư ký xem TOÀN TRƯỜNG — không lọc đơn vị), C5 22-11 (cờ "đang
 Luật (dịch vụ là lớp kiểm trước, trả lỗi rõ; bất biến CSDL ở trigger + CHECK):
 
 * **Ghi** (:func:`record_selection`) — một giao dịch, thứ tự khoá (thiết kế §3.1 "ghi lựa chọn"): [cổng
-  ``deps.require_review_secretary`` đã giữ dòng ``user`` của người bấm ``FOR SHARE`` + quyền gán ``FOR SHARE``] → dòng lần xét
-  ``FOR UPDATE`` (KHÔNG lấy khoá năm) → hồ sơ ``FOR UPDATE`` → đọc lượt ``evaluate`` mới nhất + dòng của hồ sơ + lựa chọn hiệu lực
-  → chèn. Khoá ngoại ``decided_by_user_id`` lấy ``FOR KEY SHARE`` trên dòng người bấm — cổng đã giữ ``FOR SHARE`` (mạnh hơn) ngay
+  ``deps.require_review_secretary`` đã giữ dòng ``user`` của người bấm ``FOR SHARE`` + quyền gán ``FOR SHARE``] → [S1, chỉ lần xét
+  theo danh sách: khoá năm CHIA SẺ] → dòng lần xét ``FOR UPDATE`` → hồ sơ ``FOR UPDATE`` → đọc lượt ``evaluate`` mới nhất + dòng của
+  hồ sơ + lựa chọn hiệu lực → chèn (:func:`_lock_session_for_selection`). Khoá ngoại ``decided_by_user_id`` lấy ``FOR KEY SHARE`` trên dòng người bấm — cổng đã giữ ``FOR SHARE`` (mạnh hơn) ngay
   từ đầu, trước mọi khoá khác ⇒ không khoá thêm dòng ``user`` nào (cùng chiều K4 "người → các dòng khác"; không cần
   ``lock_users_in_id_order``). KHÔNG đọc / khoá dòng tiền nào.
 * So ``based_on_row_hash`` với ``row_hash`` của dòng (lượt ``evaluate`` ĐÃ XONG mới nhất, hồ sơ) dưới khoá dòng lần xét — lượt
   chạy ghi kết quả cũng khoá dòng ấy ⇒ hai việc nối tiếp. Lệch ⇒ 409 ``SELECTION_STALE`` (ĐT3 T9), không ghi gì.
 * S1 — lần xét THEO DANH SÁCH: ``based_on_run_id`` (lượt người bấm đang xem) BẮT BUỘC (400 ``based_on_run_id_required``); khác lượt mới
   nhất ⇒ 409 ``SELECTION_STALE``; danh sách / điểm sàn / bảng chỉ tiêu hiện tại khác đầu vào của lượt mới nhất ⇒ 409
-  ``RUN_INPUT_OUTDATED``. Cả ba đứng TRƯỚC phép so mã băm: bỏ em A, thêm em B, hay giảm chỉ tiêu ngành, thì dòng của em X giữ nguyên
+  ``RUN_INPUT_OUTDATED``. Danh sách và điểm sàn đứng yên nhờ khoá dòng lần xét, bảng chỉ tiêu đứng yên nhờ khoá năm ⇒ điều vừa kiểm còn
+  đúng tới lúc commit. Cả ba đứng TRƯỚC phép so mã băm: bỏ em A, thêm em B, hay giảm chỉ tiêu ngành, thì dòng của em X giữ nguyên
   mã băm nhưng thứ hạng và số chỗ đã khác — hai thứ ấy không nằm trong mã băm. Lựa chọn đã ghi cũng thành cũ (``input_outdated``) khi
   lượt nó DỰA VÀO khác danh sách / điểm sàn / bảng chỉ tiêu hiện tại, kể cả sau khi đã chạy lại. Lần xét toàn năm:
   ``based_on_run_id`` tuỳ chọn, không có lý do cũ này.
@@ -81,7 +82,7 @@ from app.services.admission_review_rules import (
     HINT_CONSIDER_NEXT_CHOICE,
     HINT_DEFER_SUPPLEMENT,
 )
-from app.services.admission_review_service import session_inputs_of
+from app.services.admission_review_service import _locked_session, session_inputs_of
 from app.utils.exceptions import ConflictError, ResourceNotFoundError, ValidationError
 
 log = structlog.get_logger(__name__)
@@ -232,6 +233,13 @@ class SessionStaleness:
         inputs = self.run_inputs.get(int(based_on_run_id)) if based_on_run_id is not None else None
         return rules_input_outdated(inputs or {}, self.current)
 
+    def input_reason(self, based_on_run_id: Optional[int]) -> Optional[str]:
+        """Lý do cũ theo đầu vào của MỘT lựa chọn; ``None`` = không cũ. Lần xét đã huỷ ⇒ nói đúng điều ấy: sàn đã giải phóng nên không còn
+        biết đầu vào có đổi hay không — báo "đã đổi" là sai khi chẳng gì đổi, báo "còn đúng" là sai khi nó đã cũ từ trước lúc huỷ."""
+        if not self.input_outdated(based_on_run_id):
+            return None
+        return STALE_REASON_SESSION_CANCELLED if self.current.floors is None else STALE_REASON_INPUT_OUTDATED
+
 
 async def _staleness(db: AsyncSession, session: Any, run_ids: Iterable[Optional[int]]) -> SessionStaleness:
     """Toàn năm: không đọc gì thêm. Theo danh sách: số câu cố định, không theo số lựa chọn."""
@@ -246,25 +254,27 @@ async def _staleness(db: AsyncSession, session: Any, run_ids: Iterable[Optional[
 #: ``row_changed``: dòng hiện tại (lượt ``evaluate`` xong mới nhất) không còn hồ sơ này, hoặc mã băm dòng lệch mã băm lựa chọn dựa vào.
 #: ``rule_outdated``: lượt mới nhất / lượt dựa vào tính theo bộ luật khác luật hiện hành (:func:`selection_rule_outdated`).
 #: ``input_outdated`` (S1, chỉ lần xét theo danh sách): danh sách / điểm sàn / bảng chỉ tiêu hiện tại khác lượt mà lựa chọn dựa vào
-#: (:meth:`SessionStaleness.input_outdated`).
+#: (:meth:`SessionStaleness.input_outdated`). ``session_cancelled`` (S1, chỉ lần xét theo danh sách): lần xét đã huỷ — thay cho
+#: ``input_outdated`` (:meth:`SessionStaleness.input_reason`).
 STALE_REASON_ROW_CHANGED = "row_changed"
 STALE_REASON_RULE_OUTDATED = "rule_outdated"
 STALE_REASON_INPUT_OUTDATED = "input_outdated"
+STALE_REASON_SESSION_CANCELLED = "session_cancelled"
 
 
 def selection_stale_reasons(
-    current_row_hash: Optional[str], based_on_row_hash: Optional[str], *, rule_outdated: bool, input_outdated: bool
+    current_row_hash: Optional[str], based_on_row_hash: Optional[str], *, rule_outdated: bool, input_reason: Optional[str]
 ) -> List[str]:
     """MỘT nguồn "lựa chọn đã cũ và vì sao" cho bản đọc (``stale_reasons`` / ``is_stale``) và phép kiểm cờ "đang ngừng" của C4
-    (:func:`classify_inactive_row`). Thứ tự cố định: ``row_changed``, ``rule_outdated``, ``input_outdated``; nhiều lý do ⇒ đủ cả;
-    rỗng = không cũ. Hai cờ bắt buộc truyền, không mặc định."""
+    (:func:`classify_inactive_row`). Thứ tự cố định: ``row_changed``, ``rule_outdated``, rồi lý do theo đầu vào (``input_reason`` —
+    :meth:`SessionStaleness.input_reason`); nhiều lý do ⇒ đủ cả; rỗng = không cũ. Hai tham số sau bắt buộc truyền, không mặc định."""
     reasons: List[str] = []
     if current_row_hash is None or current_row_hash != based_on_row_hash:
         reasons.append(STALE_REASON_ROW_CHANGED)
     if rule_outdated:
         reasons.append(STALE_REASON_RULE_OUTDATED)
-    if input_outdated:
-        reasons.append(STALE_REASON_INPUT_OUTDATED)
+    if input_reason is not None:
+        reasons.append(input_reason)
     return reasons
 
 
@@ -275,10 +285,10 @@ def _view(
     full_name: Any,
     *,
     rule_outdated: bool,
-    input_outdated: bool,
+    input_reason: Optional[str],
 ) -> Dict[str, Any]:
     reasons = selection_stale_reasons(
-        current_row_hash, sel.based_on_row_hash, rule_outdated=rule_outdated, input_outdated=input_outdated
+        current_row_hash, sel.based_on_row_hash, rule_outdated=rule_outdated, input_reason=input_reason
     )
     return {
         "id": sel.id,
@@ -305,6 +315,19 @@ def _view(
 # ---------------------------------------------------------------------------------------------------------------------
 # Ghi
 # ---------------------------------------------------------------------------------------------------------------------
+async def _lock_session_for_selection(db: AsyncSession, session_id: int) -> models.AdmissionReviewSession:
+    """Khoá dòng lần xét ``FOR UPDATE``. Theo danh sách thì lấy khoá năm CHIA SẺ trước (``_locked_session`` — MỘT chỗ khoá với E4 / E5,
+    M5–M7): mọi lệnh đổi bảng chỉ tiêu lấy khoá ấy ĐỘC QUYỀN, nên không commit được giữa lúc kiểm lượt còn đúng và lúc chèn. Toàn năm: chỉ
+    dòng lần xét, như trước. Đọc phạm vi không khoá được vì trigger ``admission_review_session_scope_guard`` cấm đổi."""
+    seen = await review_repo.get_session(db, session_id)
+    if seen is not None and seen.scope_kind == REVIEW_SCOPE_LIST:
+        return (await _locked_session(db, session_id))[1]
+    session = await review_repo.lock_session(db, session_id)
+    if session is None:
+        raise review_errors.review_session_not_found()
+    return session
+
+
 async def record_selection(
     db: AsyncSession,
     *,
@@ -323,10 +346,8 @@ async def record_selection(
     if kind in SELECTION_KINDS_REASON_REQUIRED and note is None:
         raise SelectionValidationError(REASON_REQUIRED, {"kind": kind})
 
-    # Khoá: lần xét FOR UPDATE (không khoá năm) → hồ sơ FOR UPDATE.
-    session = await review_repo.lock_session(db, session_id)
-    if session is None:
-        raise review_errors.review_session_not_found()
+    # Khoá: [năm, chỉ theo danh sách] → lần xét FOR UPDATE → hồ sơ FOR UPDATE.
+    session = await _lock_session_for_selection(db, session_id)
     if session.status != REVIEW_SESSION_DRAFT:
         raise review_errors.ReviewConflict(
             review_errors.REVIEW_SESSION_NOT_DRAFT, {"status": str(session.status)}, detail=MESSAGE_SESSION_NOT_DRAFT
@@ -403,7 +424,7 @@ async def record_selection(
         person[0] if person else None,
         person[1] if person else None,
         rule_outdated=selection_rule_outdated(run_rule, run_rule, session.scope_kind),
-        input_outdated=staleness.input_outdated(run_id),
+        input_reason=staleness.input_reason(run_id),
     )
 
 
@@ -427,7 +448,7 @@ async def _views(db: AsyncSession, session: models.AdmissionReviewSession, rows:
             un,
             fn,
             rule_outdated=selection_rule_outdated(lr, br, staleness.scope_kind),
-            input_outdated=staleness.input_outdated(s.based_on_run_id),
+            input_reason=staleness.input_reason(s.based_on_run_id),
         )
         for s, h, un, fn, lr, br in rows
     ]
@@ -482,17 +503,16 @@ def classify_inactive_row(
         return PROBLEM_MISSING
     if selection_kind not in SELECTION_KINDS_RESOLVING_INACTIVE:
         return PROBLEM_NOT_RESOLVING
-    if selection_stale_reasons(
-        row_hash, selection_row_hash, rule_outdated=rule_outdated, input_outdated=input_outdated
-    ):
+    input_reason = STALE_REASON_INPUT_OUTDATED if input_outdated else None
+    if selection_stale_reasons(row_hash, selection_row_hash, rule_outdated=rule_outdated, input_reason=input_reason):
         return PROBLEM_STALE
     return None
 
 
 async def inactive_flag_blockers(db: AsyncSession, session_id: int) -> List[InactiveFlagBlocker]:
     """Dòng của lượt ``evaluate`` mới nhất mang cờ "đang ngừng" mà CHƯA được xử lý (số câu đọc cố định). Chưa có lượt xong ⇒ rỗng (C4
-    chặn đề xuất vì lý do khác); lần xét không có ⇒ 404. Người gọi (C4) phải giữ dòng lần xét ``FOR UPDATE`` để kết quả còn đúng tới
-    lúc ghi."""
+    chặn đề xuất vì lý do khác); lần xét không có ⇒ 404. Người gọi (C4) phải giữ khoá năm rồi dòng lần xét ``FOR UPDATE`` để kết quả còn
+    đúng tới lúc ghi (theo danh sách: kết quả phụ thuộc cả bảng chỉ tiêu)."""
     session = await _require_session(db, session_id)
     rows = await repo.rows_with_flags_and_effective_selection(db, session_id, INACTIVE_FLAGS)
     staleness = await _staleness(db, session, [r.selection_run_id for r in rows])

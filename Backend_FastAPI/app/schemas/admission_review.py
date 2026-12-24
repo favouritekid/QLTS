@@ -414,6 +414,9 @@ class RunPageOut(BaseModel):
     #: S1 (bổ sung 6 §2) — phạm vi của lần xét. Có khoá này ở TRANG thì một lượt mất hết khoá S1 cũng không bị giao diện đọc nhầm thành
     #: lượt của máy chủ trước S1.
     scope_kind: ScopeKind
+    #: S1 (bổ sung 7 §2) — khoá thứ hai của trang, như trang E2: trang RỖNG mất ``scope_kind`` cũng không bị đọc nhầm thành trang của máy
+    #: chủ trước S1.
+    supports_list_scope: Literal[True] = True
 
 
 class DocumentGapsOut(BaseModel):
