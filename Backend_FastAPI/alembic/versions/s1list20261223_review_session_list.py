@@ -374,7 +374,7 @@ _SESSION, _MEMBER, _RUN = (
     "to_regclass(quote_ident(current_schema()) || '.%s')" % name
     for name in ("admission_review_session", "admission_review_session_member", "admission_review_run")
 )
-#: Ba hàm cũng vậy: tra bằng tên trần thì một hàm trùng tên, trùng thân ở ``pg_catalog`` được nhận thay hàm của S1.
+#: Ba hàm cũng vậy: tra bằng tên trần thì một hàm trùng tên, trùng thân dựng lên ở ``pg_catalog`` giữa lúc cài được nhận thay hàm của S1.
 _FUNCTIONS = ", ".join("to_regprocedure(quote_ident(current_schema()) || '.%s')" % name for name in FUNCTION_SIGNATURES)
 #: Đối tượng ĐANG CÓ trên ba bảng, cùng dạng với :data:`EXPECTED_OBJECTS`. Không hiệu lực thì định nghĩa mang thêm đuôi (``INVALID`` /
 #: ``DISABLED``) ⇒ không bao giờ khớp: chỉ mục hỏng; trigger tắt hoặc chỉ chạy ở bản sao; khoá ngoại bị tắt trigger hệ thống. ``NOT VALID``

@@ -864,17 +864,16 @@ def _sang_pg_catalog(cau: str) -> str:
 
 
 @pytest.mark.parametrize("ham_s1", HAM)
-async def test_ham_trung_ten_trung_than_o_pg_catalog_khong_duoc_nhan_la_ham_cua_s1(csdl_truoc_s1, ham_s1):
-    """Trigger của S1 khi ấy gọi hàm ở ``pg_catalog``: trước đây phép so cũng tra ra đúng hàm ấy nên báo khớp."""
+async def test_ham_trung_ten_trung_than_dung_len_giua_luc_cai_khong_duoc_nhan_la_ham_cua_s1(csdl_truoc_s1, ham_s1):
+    """Phiên khác dựng hàm ấy ở ``pg_catalog`` sau khi khối tạo hàm, trước khi khối tạo trigger ⇒ trigger của S1 gọi hàm kia. Phép so mà tra
+    bằng tên trần thì cũng ra đúng hàm kia, trùng thân, nên báo khớp và cài xong."""
     ten, mig = csdl_truoc_s1, _mig()
     (cau,) = [s for s in mig.STATEMENTS if "FUNCTION %s()\nRETURNS TRIGGER" % ham_s1 in s]
     k = await asyncpg.connect(_url(ten, "postgresql"))
     try:
         truoc = await _luoc_do(k), await _trigger_s1(k)
-        await k.execute(_sang_pg_catalog(cau))
-        with pytest.raises(asyncpg.PostgresError) as e:
-            await k.execute(mig._upgrade_sql())
-        assert (e.value.sqlstate, e.value.detail) == ("QLC35", "function %s(): thiếu" % ham_s1)
+        loi = await _chay_va_chen_ngang(ten, "_upgrade_sql", _sang_pg_catalog(cau))
+        assert (getattr(loi, "sqlstate", loi), getattr(loi, "detail", None)) == ("QLC35", "function %s(): thiếu" % ham_s1)
         await k.execute("DROP FUNCTION pg_catalog.%s()" % ham_s1)
         assert (await _luoc_do(k), await _trigger_s1(k)) == truoc
     finally:
@@ -896,8 +895,8 @@ async def test_ha_cap_go_nham_ban_sao_o_pg_catalog_thi_rollback_tron(csdl_truoc_
         ban_sao = ";".join((bang, ham, mig.SQL_TRIGGERS[0]))
         # Trigger thứ nhất viết tên trần: sau hai câu trên, cả bảng lẫn hàm của nó đều ra bản ở ``pg_catalog``.
         loi = await _chay_va_chen_ngang(ten, "_downgrade_sql", ban_sao)
-        assert await _o_dau(k, BANG) == "pg_catalog"  # tiền đề (khối rollback trọn nên bản sao vẫn còn)
-        assert (getattr(loi, "sqlstate", loi), getattr(loi, "detail", None) or "")[0] == "QLC35", loi
+        assert getattr(loi, "sqlstate", loi) == "QLC35"
+        assert await _o_dau(k, BANG) == "pg_catalog"  # khối rollback trọn nên bản sao vẫn còn
         await k.execute("SET allow_system_table_mods = on; DROP TABLE pg_catalog.%s" % BANG)
         await k.execute(";".join("DROP FUNCTION pg_catalog.%s()" % h for h in HAM))
         assert (await _luoc_do(k), await _trigger_s1(k), await _casbin(k)) == truoc
