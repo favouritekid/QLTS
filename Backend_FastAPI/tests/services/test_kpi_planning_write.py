@@ -1,0 +1,929 @@
+# tests/services/test_kpi_planning_write.py
+"""
+Thao tác ghi kế hoạch chỉ tiêu, chạy trên CSDL thật.
+
+Phép chia đã có ``tests/unit/test_kpi_allocation.py``. Ở đây kiểm phần nối với CSDL:
+khoá, nạp lại, ngày công, vết, và hai người thao tác cùng lúc.
+"""
+import asyncio
+from datetime import date, datetime, timedelta
+from decimal import Decimal
+from typing import Optional
+
+import pytest
+from sqlalchemy import select, update
+
+from app import models
+from app.services import kpi_allocation as ka
+from app.services import kpi_planning_service as kps
+from app.services.kpi_errors import KpiConflict, KpiRuleViolation
+from app.utils.exceptions import ResourceNotFoundError
+from tests._kpi_cases import (
+    LY_DO,
+    NAM,
+    dem_ke_hoach,
+    doc,
+    dung_dong_ho,
+    dung_lich_nghi,
+    giao,
+    id_cua,
+    lap,
+    lay,
+    sua_can_bo,
+    them_can_bo,
+    tra_ve,
+    vet,
+)
+from tests.conftest import AsyncSessionLocal
+
+TRONG_SO_MOI = [0.05, 0.05, 0.05, 0.05, 0.05, 0.05, 0.1, 0.2, 0.2, 0.1, 0.05, 0.05]
+#: Sáu tháng cuối năm chiếm 0,686: đơn vị 1.200 em thì từ tháng 7 còn 823.
+MUA_CUOI_NAM = [0.02, 0.03, 0.044, 0.06, 0.07, 0.09, 0.2, 0.2, 0.14, 0.08, 0.04, 0.026]
+
+
+@pytest.fixture
+async def don_vi(seed_lead_dependencies, monkeypatch) -> int:
+    """Một đơn vị, lịch nghỉ đủ, hôm nay là 15 tháng 7."""
+    dung_dong_ho(monkeypatch, 7)
+    await dung_lich_nghi(NAM)
+    return seed_lead_dependencies["unit_id"]
+
+
+async def _bi_chan(viec, ma: str, loai=KpiRuleViolation):
+    with pytest.raises(loai) as loi:
+        await viec
+    assert loi.value.error_code == ma, loi.value.detail
+    return loi.value.detail
+
+
+async def _sua(plan_id: int, **o):
+    async with AsyncSessionLocal() as s:
+        plan, _ = await kps.update_plan(
+            s, await lay(s, plan_id), reason=LY_DO, user_id=None, **o
+        )
+        await s.commit()
+        return plan
+
+
+# ---------------------------------------------------------------- lập kế hoạch đơn vị
+
+
+async def test_lap_giua_nam_van_chia_du_12_thang(don_vi):
+    pid = await lap(don_vi, 1200)
+    kh = await doc(pid)
+    assert (sum(kh["thang"]), kh["giao"]) == (1200, list(range(1, 13)))
+    assert (kh["sla"], kh["gio"]) == (80.0, 2.0)
+    assert kh["cong"][1] == 24 - 7, "tháng 2 có 8 ngày lễ, một ngày rơi vào chủ nhật"
+    assert all(n and n > 0 for n in kh["tu_van"])
+    (dong,) = await vet(pid)
+    assert dong.action == "created"
+    assert dong.changes["annual_enrollment_target"] == {"old": None, "new": 1200}
+
+
+async def test_lap_ke_hoach_giu_dung_so_nguoi_dung_nhap(don_vi):
+    pid = await lap(
+        don_vi,
+        500,
+        sla_target=72.5,
+        response_time_target=4,
+        seasonal_weights=TRONG_SO_MOI,
+    )
+    kh = await doc(pid)
+    assert (kh["sla"], kh["gio"], kh["trong_so"]) == (72.5, 4.0, TRONG_SO_MOI)
+
+
+async def test_lich_nghi_chua_du_thi_khong_lap_duoc(
+    seed_lead_dependencies, monkeypatch
+):
+    dung_dong_ho(monkeypatch, 7)
+    unit = seed_lead_dependencies["unit_id"]
+    await _bi_chan(lap(unit, 100), "KPI_HOLIDAYS_INCOMPLETE")
+    assert await dem_ke_hoach() == 0
+
+
+async def test_don_vi_da_co_ke_hoach_hoac_khong_ton_tai(don_vi):
+    await lap(don_vi, 100)
+    await _bi_chan(lap(don_vi, 200), "KPI_UNIT_PLAN_EXISTS", KpiConflict)
+    with pytest.raises(ResourceNotFoundError):
+        await lap(999_999, 100)
+    assert await dem_ke_hoach() == 1
+
+
+async def test_lap_lai_don_vi_thap_hon_phan_can_bo_dang_giu(don_vi):
+    """Kế hoạch đơn vị bị xoá từ trước bản này mà cán bộ vẫn còn chỉ tiêu."""
+    (a,) = await them_can_bo(1, don_vi)
+    pid = await lap(don_vi, 100)
+    await giao(pid, {a: 60})
+    async with AsyncSessionLocal() as s:
+        await s.execute(
+            update(models.KpiPlan)
+            .where(models.KpiPlan.id == pid)
+            .values(is_active=False)
+        )
+        await s.commit()
+    cau = await _bi_chan(lap(don_vi, 59), "KPI_TARGET_BELOW_ALLOCATED")
+    assert "60 em" in cau
+    assert sum((await doc(await lap(don_vi, 60)))["thang"]) == 60
+
+
+async def test_nam_da_qua_khong_ghi_duoc_gi(don_vi, monkeypatch):
+    (a,) = await them_can_bo(1, don_vi)
+    pid = await lap(don_vi, 100)
+    await giao(pid, {a: 60})
+    cb = await id_cua(don_vi, a)
+    truoc = [await doc(pid), await doc(cb)]
+    so_vet = len(await vet())
+    dung_dong_ho(monkeypatch, 1, nam=NAM + 1)
+
+    ai = {"reason": LY_DO, "user_id": None}
+    for viec in (
+        lambda s, dv, _: kps.update_plan(s, dv, annual_target=200, **ai),
+        lambda s, dv, _: kps.update_plan(s, dv, sla_target=50, **ai),
+        lambda s, dv, _: kps.delete_plan(s, dv, **ai),
+        lambda s, dv, _: kps.regenerate_plan(s, dv, user_id=None),
+        lambda s, dv, _: kps.allocate_officers(
+            s, dv, items=[ka.AllocationItem(a, 70)], **ai
+        ),
+        lambda s, _, rieng: kps.release_officer(s, rieng, **ai),
+        lambda s, dv, _: kps.suggest_allocations(s, dv),
+        lambda s, *_: kps.preview_plan(
+            s, unit_id=don_vi, fiscal_year=NAM, annual_target=200
+        ),
+        lambda s, dv, _: kps.override_months(
+            s, [dv.months[11]], overrides={"win_rate": 1}, **ai
+        ),
+        lambda s, dv, _: kps.override_working_days(
+            s, dv.months[11], working_days=1, **ai
+        ),
+        lambda s, dv, _: kps.reset_month_override(s, dv.months[11], user_id=None),
+        lambda s, *_: kps.create_plan(
+            s, unit_id=don_vi, fiscal_year=NAM, annual_target=5
+        ),
+    ):
+        async with AsyncSessionLocal() as s:
+            dv, rieng = await lay(s, pid), await lay(s, cb)
+            await _bi_chan(viec(s, dv, rieng), "KPI_YEAR_CLOSED")
+    for cu, moi in zip(truoc, [await doc(pid), await doc(cb)]):
+        assert {k: v for k, v in moi.items() if k != "hang_thang"} == {
+            k: v for k, v in cu.items() if k != "hang_thang"
+        }
+    assert len(await vet()) == so_vet
+
+
+# ---------------------------------------------------------------- sửa kế hoạch đơn vị
+
+
+async def test_chi_sua_lien_he_dung_han_thi_khong_cham_chi_tieu(don_vi):
+    """Giao diện luôn gửi đủ bốn ô, kể cả ô không đổi."""
+    pid = await lap(don_vi, 24)
+    truoc = await doc(pid)
+    await _sua(
+        pid,
+        annual_target=24,
+        sla_target=90,
+        response_time_target=2,
+        seasonal_weights=[ka.DEFAULT_ENROLLMENT_WEIGHTS[m] for m in range(1, 13)],
+    )
+    sau = await doc(pid)
+    assert (sau["thang"], sau["nam"], sau["sla"]) == (truoc["thang"], 24, 90.0)
+    assert set((await vet(pid))[-1].changes) == {"sla_target"}
+
+
+async def test_nang_chi_tieu_don_vi_giu_thang_da_qua(don_vi):
+    pid = await lap(don_vi, 60)
+    truoc = await doc(pid)
+    await _sua(pid, annual_target=72)
+    sau = await doc(pid)
+    assert sau["thang"][:6] == truoc["thang"][:6]
+    assert (sum(sau["thang"]), sau["nam"]) == (72, 72)
+    dong = (await vet(pid))[-1]
+    assert (dong.action, dong.reason, dong.actor_user_id) == ("updated", LY_DO, None)
+
+
+async def test_ha_don_vi_duoi_phan_da_giao(don_vi):
+    a, b = await them_can_bo(2, don_vi)
+    pid = await lap(don_vi, 100)
+    await giao(pid, {a: 50, b: 30})
+    await sua_can_bo(a, status="banned")
+    cau = await _bi_chan(_sua(pid, annual_target=79), "KPI_TARGET_BELOW_ALLOCATED")
+    assert "80 em" in cau, "người đã khoá vẫn giữ chỗ tới khi có người trả về"
+    await _sua(pid, annual_target=80)
+    assert (await doc(pid))["nam"] == 80
+
+
+async def test_doi_ty_trong_chia_lai_ca_can_bo(don_vi):
+    a, b = await them_can_bo(2, don_vi)
+    pid = await lap(don_vi, 1200)
+    await giao(pid, {a: 300})
+    await giao(pid, {b: 100}, 8)
+    cu = {
+        i: await doc(i) for i in (pid, await id_cua(don_vi, a), await id_cua(don_vi, b))
+    }
+    await _sua(pid, seasonal_weights=TRONG_SO_MOI)
+    for i, truoc in cu.items():
+        sau = await doc(i)
+        assert (sau["nam"], sum(sau["thang"])) == (truoc["nam"], truoc["nam"])
+        assert sau["thang"][:6] == truoc["thang"][:6]
+        assert sau["giao"] == truoc["giao"]
+        assert sau["thang"] != truoc["thang"]
+        assert (await vet(i))[-1].reason == LY_DO
+
+
+async def test_doi_ty_trong_giu_muc_tieu_da_ghi_de_cua_can_bo(don_vi):
+    (a,) = await them_can_bo(1, don_vi)
+    pid = await lap(don_vi, 1200)
+    await giao(pid, {a: 300})
+    cb = await id_cua(don_vi, a)
+    async with AsyncSessionLocal() as s:
+        rieng = await lay(s, cb)
+        await kps.override_months(
+            s,
+            [rieng.months[8]],
+            overrides={"consultations_daily": 33},
+            reason=LY_DO,
+            user_id=None,
+        )
+        await s.commit()
+    await _sua(pid, seasonal_weights=TRONG_SO_MOI)
+    assert (await doc(cb))["tu_van"][8] == 33
+
+
+async def test_xoa_ke_hoach_don_vi(don_vi, monkeypatch):
+    dung_dong_ho(monkeypatch, 1)
+    (a,) = await them_can_bo(1, don_vi)
+    pid = await lap(don_vi, 100)
+    await giao(pid, {a: 40})
+
+    async def xoa():
+        async with AsyncSessionLocal() as s:
+            await kps.delete_plan(
+                s, await lay(s, pid), reason="Lập nhầm năm", user_id=None
+            )
+            await s.commit()
+
+    await _bi_chan(xoa(), "KPI_UNIT_PLAN_HAS_OFFICERS")
+    await tra_ve(await id_cua(don_vi, a), 1)
+    await xoa()
+    assert not (await doc(pid))["chay"]
+    dong = (await vet(pid))[-1]
+    assert (dong.action, dong.reason) == ("deleted", "Lập nhầm năm")
+    assert dong.changes == {"is_active": {"old": True, "new": False}}
+    assert await lap(don_vi, 70) != pid, "xoá rồi thì lập lại được"
+
+
+async def test_nhan_ban_sang_nam_sau(don_vi):
+    await dung_lich_nghi(NAM + 1)
+    (a,) = await them_can_bo(1, don_vi)
+    pid = await lap(
+        don_vi,
+        500,
+        sla_target=70,
+        response_time_target=3,
+        seasonal_weights=TRONG_SO_MOI,
+    )
+    await giao(pid, {a: 100})
+
+    async def chep(nguon: int, nam: int):
+        async with AsyncSessionLocal() as s:
+            plan, _ = await kps.clone_plan(
+                s, await lay(s, nguon), fiscal_year=nam, created_by=None
+            )
+            await s.commit()
+            return plan.id
+
+    moi = await doc(await chep(pid, NAM + 1))
+    assert (moi["nam"], sum(moi["thang"]), moi["sla"], moi["gio"], moi["trong_so"]) == (
+        500,
+        500,
+        70.0,
+        3.0,
+        TRONG_SO_MOI,
+    )
+    assert await dem_ke_hoach(fiscal_year=NAM + 1) == 1, "không chép chỉ tiêu cán bộ"
+    await _bi_chan(chep(pid, NAM + 1), "KPI_UNIT_PLAN_EXISTS", KpiConflict)
+    await _bi_chan(chep(pid, NAM + 2), "KPI_CLONE_YEAR_INVALID")
+    await _bi_chan(chep(pid, NAM - 1), "KPI_CLONE_YEAR_INVALID")
+    await _bi_chan(chep(await id_cua(don_vi, a), NAM + 1), "KPI_UNIT_PLAN_ONLY")
+
+
+async def test_tinh_lai_chi_dem_ngay_cong_va_uoc_tinh(don_vi):
+    (a,) = await them_can_bo(1, don_vi)
+    pid = await lap(don_vi, 1200)
+    await giao(pid, {a: 300})
+    cb = await id_cua(don_vi, a)
+    async with AsyncSessionLocal() as s:
+        plan = await lay(s, pid)
+        await kps.override_working_days(
+            s, plan.months[9], working_days=20, reason=LY_DO, user_id=None
+        )
+        s.add_all(
+            models.HolidayCalendar(
+                date=d, name="Nghỉ thêm", year=NAM, is_recurring=False
+            )
+            for d in (date(NAM, 3, 5), date(NAM, 9, 5), date(NAM, 10, 6))
+        )
+        await s.commit()
+    truoc = {i: await doc(i) for i in (pid, cb)}
+    async with AsyncSessionLocal() as s:
+        await kps.regenerate_plan(s, await lay(s, pid), user_id=None)
+        await s.commit()
+    for i in (pid, cb):
+        sau = await doc(i)
+        assert sau["thang"] == truoc[i]["thang"]
+        assert sau["cong"][2] == truoc[i]["cong"][2], "tháng 3 đã qua"
+        assert sau["cong"][8] == truoc[i]["cong"][8] - 1
+        assert (await vet(i))[-1].action == "recalculated"
+    assert (await doc(pid))["cong"][9] == 20, "ngày công ghi đè đứng yên"
+    assert (await doc(cb))["cong"][9] == truoc[cb]["cong"][9] - 1
+
+
+# ---------------------------------------------------------------- xem trước
+
+
+@pytest.mark.parametrize(
+    "so_moi, trong_so", [(72, None), (60, TRONG_SO_MOI), (72, TRONG_SO_MOI)]
+)
+async def test_xem_truoc_khi_sua_dung_so_se_luu(don_vi, so_moi, trong_so):
+    pid = await lap(don_vi, 60)
+    truoc = await doc(pid)
+    async with AsyncSessionLocal() as s:
+        xem = await kps.preview_plan(
+            s,
+            unit_id=don_vi,
+            fiscal_year=NAM,
+            annual_target=so_moi,
+            seasonal_weights=trong_so,
+        )
+        assert not s.dirty and not s.new, "xem trước không được đổi hàng nào"
+    assert (await doc(pid))["thang"] == truoc["thang"]
+    await _sua(pid, annual_target=so_moi, seasonal_weights=trong_so)
+    luu = await doc(pid)
+    assert [m.enrollment_target for m in xem["months"]] == luu["thang"]
+    assert [m.consultations_daily for m in xem["months"]] == luu["tu_van"]
+    assert [m.current_target for m in xem["months"]] == truoc["thang"]
+    assert (xem["current_annual_target"], xem["from_month"]) == (60, 7)
+
+
+async def test_xem_truoc_khi_lap_moi(don_vi):
+    async with AsyncSessionLocal() as s:
+        xem = await kps.preview_plan(
+            s,
+            unit_id=don_vi,
+            fiscal_year=NAM,
+            annual_target=1300,
+            seasonal_weights=[0.083] * 12,
+        )
+    assert await dem_ke_hoach() == 0
+    luu = await doc(await lap(don_vi, 1300, seasonal_weights=[0.083] * 12))
+    assert [m.enrollment_target for m in xem["months"]] == luu["thang"]
+    assert [m.working_days for m in xem["months"]] == luu["cong"]
+    assert (sum(luu["thang"]), xem["current_annual_target"], xem["from_month"]) == (
+        1300,
+        None,
+        1,
+    )
+    assert {m.current_target for m in xem["months"]} == {None}
+
+
+async def test_xem_truoc_tu_choi_dung_cau_se_gap_khi_luu(don_vi):
+    (a,) = await them_can_bo(1, don_vi)
+    pid = await lap(don_vi, 100)
+    await giao(pid, {a: 80})
+
+    async def xem():
+        async with AsyncSessionLocal() as s:
+            await kps.preview_plan(s, unit_id=don_vi, fiscal_year=NAM, annual_target=50)
+
+    assert await _bi_chan(xem(), "KPI_TARGET_BELOW_ALLOCATED") == await _bi_chan(
+        _sua(pid, annual_target=50), "KPI_TARGET_BELOW_ALLOCATED"
+    )
+
+
+# ---------------------------------------------------------------- chỉ tiêu cán bộ
+
+
+async def test_giao_giua_nam(don_vi):
+    (a,) = await them_can_bo(1, don_vi)
+    pid = await lap(don_vi, 1200)
+    kq = await giao(pid, {a: 60})
+    assert kq == {"unit_target": 1200, "allocated": 60, "remaining": 1140, "changed": 1}
+    cb = await id_cua(don_vi, a)
+    kh = await doc(cb)
+    assert (kh["nam"], sum(kh["thang"]), kh["giao"]) == (60, 60, list(range(7, 13)))
+    assert kh["thang"][:6] == [0] * 6
+    assert kh["tu_van"][:6] == [None] * 6 and all(kh["tu_van"][6:])
+    assert kh["cong"] == (await doc(pid))["cong"]
+    (dong,) = await vet(cb)
+    assert (dong.action, dong.reason) == ("allocated", LY_DO)
+    assert dong.changes["monthly_targets"]["new"][:7] == [None] * 6 + [kh["thang"][6]]
+
+
+async def test_sua_chi_tieu_can_bo_thang_7(don_vi, monkeypatch):
+    dung_dong_ho(monkeypatch, 1)
+    (a,) = await them_can_bo(1, don_vi)
+    pid = await lap(don_vi, 1200)
+    await giao(pid, {a: 60})
+    cb = await id_cua(don_vi, a)
+    truoc = await doc(cb)
+    dung_dong_ho(monkeypatch, 7)
+    await giao(pid, {a: 72})
+    sau = await doc(cb)
+    assert sau["thang"][:6] == truoc["thang"][:6]
+    assert (sum(sau["thang"]), sau["nam"]) == (72, 72)
+    so_vet = len(await vet())
+    assert (await giao(pid, {a: 72}))["changed"] == 0
+    assert len(await vet()) == so_vet, "giao lại đúng số cũ thì không có gì để ghi vết"
+
+
+async def test_nguoi_khong_nhan_duoc_chi_tieu(don_vi, seed_other_unit):
+    khoa, doi_vai, don_vi_khac = await them_can_bo(3, don_vi)
+    await sua_can_bo(khoa, status="banned")
+    await sua_can_bo(doi_vai, role="manager")
+    await sua_can_bo(don_vi_khac, unit_id=seed_other_unit["unit_id"])
+    pid = await lap(don_vi, 100)
+    for ai in (khoa, doi_vai, don_vi_khac, 999_999):
+        await _bi_chan(giao(pid, {ai: 10}), "KPI_OFFICER_NOT_ELIGIBLE")
+    assert await dem_ke_hoach() == 1
+
+
+async def test_tong_giao_vuot_don_vi(don_vi):
+    a, b = await them_can_bo(2, don_vi)
+    pid = await lap(don_vi, 100)
+    await giao(pid, {a: 70})
+    await sua_can_bo(a, status="banned")
+    await _bi_chan(giao(pid, {b: 31}), "KPI_ALLOCATION_EXCEEDS_UNIT")
+    assert (await giao(pid, {b: 30}))["remaining"] == 0
+
+
+async def test_tra_ve_giua_nam_roi_giao_lai(don_vi, monkeypatch):
+    dung_dong_ho(monkeypatch, 1)
+    (a,) = await them_can_bo(1, don_vi)
+    pid = await lap(don_vi, 1200)
+    await giao(pid, {a: 120})
+    cb = await id_cua(don_vi, a)
+    truoc = await doc(cb)
+    dung_dong_ho(monkeypatch, 7)
+
+    kq = await tra_ve(cb)
+    sau = await doc(cb)
+    giu = sum(truoc["thang"][:7])
+    assert kq == {
+        "unit_target": 1200,
+        "allocated": giu,
+        "remaining": 1200 - giu,
+        "from_month": 8,
+        "returned": 120 - giu,
+        "kept": giu,
+    }
+    assert sau["thang"] == truoc["thang"][:7] + [0] * 5
+    assert (sau["nam"], sau["giao"], sau["chay"]) == (giu, list(range(1, 8)), True)
+    assert sau["tu_van"][7:] == [None] * 5
+    assert (await vet(cb))[-1].action == "released"
+    await _bi_chan(tra_ve(cb), "KPI_NOTHING_TO_RELEASE")
+
+    await giao(pid, {a: 100}, 9)
+    lai = await doc(cb)
+    assert lai["thang"][:7] == truoc["thang"][:7]
+    assert (sum(lai["thang"]), lai["giao"]) == (100, [*range(1, 8), *range(9, 13)])
+
+
+async def test_tra_het_thi_xoa_mem_va_giao_lai_duoc(don_vi):
+    (a,) = await them_can_bo(1, don_vi)
+    pid = await lap(don_vi, 100)
+    await giao(pid, {a: 20})
+    cu = await id_cua(don_vi, a)
+    kq = await tra_ve(cu, 7)
+    assert (kq["kept"], kq["returned"], kq["remaining"]) == (0, 20, 100)
+    assert (await doc(cu))["chay"] is False
+    await giao(pid, {a: 35})
+    assert await id_cua(don_vi, a) != cu
+    assert await dem_ke_hoach(officer_id=a) == 2
+
+
+async def test_chuyen_don_vi_phai_tra_ve_truoc(don_vi, seed_other_unit):
+    khac = seed_other_unit["unit_id"]
+    (a,) = await them_can_bo(1, don_vi)
+    cu, moi = await lap(don_vi, 100), await lap(khac, 100)
+    await giao(cu, {a: 40})
+    await sua_can_bo(a, unit_id=khac)
+    cau = await _bi_chan(giao(moi, {a: 30}), "KPI_OFFICER_HELD_ELSEWHERE")
+    assert "Trả về đơn vị" in cau
+    await tra_ve(await id_cua(don_vi, a))
+    await _bi_chan(giao(moi, {a: 30}, 7), "KPI_OFFICER_HELD_ELSEWHERE")
+    await giao(moi, {a: 30}, 8)
+    o_cu, o_moi = await doc(await id_cua(don_vi, a)), await doc(await id_cua(khac, a))
+    assert (o_cu["giao"], o_moi["giao"]) == ([7], list(range(8, 13)))
+
+
+async def test_chia_deu_giua_nam_luu_ngay_duoc(don_vi, seed_other_unit):
+    ids = await them_can_bo(6, don_vi)
+    (khoa,) = await them_can_bo(1, don_vi, status="banned")
+    pid = await lap(don_vi, 1200, seasonal_weights=MUA_CUOI_NAM)
+    async with AsyncSessionLocal() as s:
+        goi_y = await kps.suggest_allocations(s, await lay(s, pid))
+    so = {d["officer_id"]: d["annual_target"] for d in goi_y["items"]}
+    assert (goi_y["pool"], sum(so.values()), sorted(so)) == (823, 823, ids)
+    assert set(so.values()) == {137, 138} and khoa not in so
+    assert (await giao(pid, so))["allocated"] == 823
+
+    await tra_ve(await id_cua(don_vi, ids[0]))
+    async with AsyncSessionLocal() as s:
+        lai = await kps.suggest_allocations(
+            s, await lay(s, pid), from_month=8, officer_ids=ids[1:3]
+        )
+    chon = {d["officer_id"]: d["annual_target"] for d in lai["items"] if d["chosen"]}
+    assert sorted(chon) == ids[1:3]
+    assert sum(d["add"] for d in lai["items"]) == lai["pool"] > 0
+    await giao(pid, chon, 8)
+
+
+async def test_chia_deu_chua_nguoi_con_giu_o_don_vi_khac(don_vi, seed_other_unit):
+    khac = seed_other_unit["unit_id"]
+    a, b = await them_can_bo(2, don_vi)
+    pid = await lap(don_vi, 100)
+    await giao(pid, {a: 10})
+    await sua_can_bo(a, unit_id=khac)
+    moi = await lap(khac, 60)
+    async with AsyncSessionLocal() as s:
+        cua_moi = await kps.suggest_allocations(s, await lay(s, moi))
+        await _bi_chan(
+            kps.suggest_allocations(s, await lay(s, moi), officer_ids=[a]),
+            "KPI_OFFICER_NOT_ELIGIBLE",
+        )
+        cua_cu = await kps.suggest_allocations(s, await lay(s, pid))
+    assert cua_moi["items"] == []
+    assert [d["officer_id"] for d in cua_cu["items"]] == [b]
+
+
+async def test_ke_hoach_can_bo_khong_di_duong_cua_don_vi(don_vi):
+    (a,) = await them_can_bo(1, don_vi)
+    pid = await lap(don_vi, 100)
+    await giao(pid, {a: 20})
+    cb = await id_cua(don_vi, a)
+    for viec in (
+        _sua(cb, annual_target=30),
+        giao(cb, {a: 30}),
+    ):
+        await _bi_chan(viec, "KPI_UNIT_PLAN_ONLY")
+    await _bi_chan(tra_ve(pid), "KPI_OFFICER_PLAN_ONLY")
+
+
+# ---------------------------------------------------------------- hai người cùng lúc
+
+
+async def _nguoi_sau_phai_cho(s1, viec):
+    """Người 1 đã khoá, chưa lưu. Người 2 phải chờ, và chỉ xong sau khi người 1 lưu."""
+    cho = asyncio.create_task(viec)
+    await asyncio.sleep(0.8)
+    assert not cho.done(), "người sau không chờ khoá: đang đọc số cũ"
+    await s1.commit()
+    return await asyncio.wait_for(asyncio.gather(cho, return_exceptions=True), 20)
+
+
+async def test_ha_don_vi_va_giao_can_bo_cung_luc(don_vi):
+    a, b = await them_can_bo(2, don_vi)
+    pid = await lap(don_vi, 120)
+    await giao(pid, {a: 60})
+    async with AsyncSessionLocal() as s1:
+        await kps.update_plan(
+            s1, await lay(s1, pid), annual_target=60, reason=LY_DO, user_id=None
+        )
+        (kq,) = await _nguoi_sau_phai_cho(s1, giao(pid, {b: 60}))
+    assert isinstance(kq, KpiRuleViolation), kq
+    assert kq.error_code == "KPI_ALLOCATION_EXCEEDS_UNIT"
+    assert ((await doc(pid))["nam"], await dem_ke_hoach(officer_id=b)) == (60, 0)
+
+
+async def test_hai_nguoi_cung_giao_mot_can_bo(don_vi):
+    (a,) = await them_can_bo(1, don_vi)
+    pid = await lap(don_vi, 120)
+
+    async def nguoi_hai():
+        async with AsyncSessionLocal() as s:
+            await kps.allocate_officers(
+                s,
+                await lay(s, pid),
+                items=[ka.AllocationItem(a, 60, seen_target=0)],
+                reason=LY_DO,
+                user_id=None,
+            )
+            await s.commit()
+
+    async with AsyncSessionLocal() as s1:
+        await kps.allocate_officers(
+            s1,
+            await lay(s1, pid),
+            items=[ka.AllocationItem(a, 50, seen_target=0)],
+            reason=LY_DO,
+            user_id=None,
+        )
+        (kq,) = await _nguoi_sau_phai_cho(s1, nguoi_hai())
+    assert isinstance(kq, KpiConflict), kq
+    assert kq.error_code == "KPI_ALLOCATION_STALE"
+    assert (await doc(await id_cua(don_vi, a)))["nam"] == 50
+
+
+async def test_co_khoa_roi_thi_nap_lai_ca_12_thang(don_vi):
+    """Router đọc kế hoạch TRƯỚC khi có khoá; phép kiểm phải chạy trên số vừa lưu."""
+    pid = await lap(don_vi, 120)
+    async with AsyncSessionLocal() as s2:
+        cu = await lay(s2, pid)
+        assert sum(m.enrollment_target for m in cu.months) == 120
+        await s2.commit()
+        await _sua(pid, annual_target=300)
+        plan, _ = await kps.update_plan(
+            s2, cu, sla_target=61, reason=LY_DO, user_id=None
+        )
+        assert plan.annual_enrollment_target == 300
+        assert sum(m.enrollment_target for m in plan.months) == 300
+        await s2.commit()
+    kh = await doc(pid)
+    assert (kh["nam"], sum(kh["thang"]), kh["sla"]) == (300, 300, 61.0)
+
+
+async def test_ke_hoach_vua_bi_xoa_thi_bao_tai_lai(don_vi):
+    pid = await lap(don_vi, 120)
+    async with AsyncSessionLocal() as s2:
+        cu = await lay(s2, pid)
+        await s2.commit()
+        async with AsyncSessionLocal() as s1:
+            await kps.delete_plan(s1, await lay(s1, pid), reason=LY_DO, user_id=None)
+            await s1.commit()
+        await _bi_chan(
+            kps.update_plan(s2, cu, annual_target=130, reason=LY_DO, user_id=None),
+            "KPI_PLAN_STALE",
+            KpiConflict,
+        )
+
+
+async def test_hai_nguoi_cung_lap_ke_hoach_mot_don_vi(don_vi):
+    async with AsyncSessionLocal() as s1:
+        await kps.create_plan(s1, unit_id=don_vi, fiscal_year=NAM, annual_target=100)
+        (kq,) = await _nguoi_sau_phai_cho(s1, lap(don_vi, 200))
+    assert isinstance(kq, KpiConflict), kq
+    assert kq.error_code == "KPI_UNIT_PLAN_EXISTS"
+    assert await dem_ke_hoach() == 1
+
+
+async def test_dang_giao_thi_chuyen_don_vi_phai_cho(don_vi, seed_other_unit):
+    khac = seed_other_unit["unit_id"]
+    (a,) = await them_can_bo(1, don_vi)
+    cu, moi = await lap(don_vi, 100), await lap(khac, 100)
+    async with AsyncSessionLocal() as s1:
+        await kps.allocate_officers(
+            s1,
+            await lay(s1, cu),
+            items=[ka.AllocationItem(a, 40)],
+            reason=LY_DO,
+            user_id=None,
+        )
+        (kq,) = await _nguoi_sau_phai_cho(s1, sua_can_bo(a, unit_id=khac))
+    assert kq is None
+    await _bi_chan(giao(moi, {a: 30}), "KPI_OFFICER_HELD_ELSEWHERE")
+
+
+# ---------------------------------------------------------------- ghi đè tháng
+
+
+async def _ghi_de(plan_id: int, thang, overrides, nguoi: Optional[int] = None):
+    async with AsyncSessionLocal() as s:
+        plan = await lay(s, plan_id)
+        await kps.override_months(
+            s,
+            [plan.months[t - 1] for t in thang],
+            overrides=overrides,
+            reason=LY_DO,
+            user_id=nguoi,
+        )
+        await s.commit()
+
+
+async def _bo_ghi_de(plan_id: int, thang: int, fields=None):
+    async with AsyncSessionLocal() as s:
+        plan = await lay(s, plan_id)
+        await kps.reset_month_override(
+            s, plan.months[thang - 1], fields=fields, user_id=None
+        )
+        await s.commit()
+
+
+async def _cong(plan_id: int, thang: int, so: int):
+    async with AsyncSessionLocal() as s:
+        plan = await lay(s, plan_id)
+        await kps.override_working_days(
+            s, plan.months[thang - 1], working_days=so, reason=LY_DO, user_id=None
+        )
+        await s.commit()
+
+
+async def test_ghi_de_muc_tieu_thang(don_vi, admin_user_in_db):
+    pid = await lap(don_vi, 1200)
+    truoc = (await doc(pid))["hang_thang"][7]
+    await _ghi_de(pid, [8], {"consultations_daily": 25}, admin_user_in_db["id"])
+    await _ghi_de(pid, [8], {"conversion_rate": 20.5}, admin_user_in_db["id"])
+    thang = (await doc(pid))["hang_thang"][7]
+    assert (thang.consultations_daily, thang.conversion_rate) == (25, Decimal("20.50"))
+    assert set(thang.overridden_fields) == {"consultations_daily", "conversion_rate"}
+    assert thang.win_rate == truoc.win_rate
+    assert (thang.override_reason, thang.overridden_by) == (
+        LY_DO,
+        admin_user_in_db["id"],
+    )
+    dong = (await vet(pid))[-1]
+    assert dong.action == "month_overridden"
+    assert list(dong.changes) == ["month_8.conversion_rate"]
+
+
+async def test_thang_khong_ghi_de_duoc(don_vi):
+    (a,) = await them_can_bo(1, don_vi)
+    pid = await lap(don_vi, 1200)
+    await giao(pid, {a: 60}, 9)
+    cb = await id_cua(don_vi, a)
+    for viec in (
+        _ghi_de(pid, [6], {"win_rate": 1}),
+        _cong(pid, 6, 5),
+        _bo_ghi_de(pid, 6),
+    ):
+        await _bi_chan(viec, "KPI_MONTH_CLOSED")
+    for viec in (_ghi_de(cb, [8], {"win_rate": 1}), _cong(cb, 8, 5), _bo_ghi_de(cb, 8)):
+        await _bi_chan(viec, "KPI_MONTH_NOT_ALLOCATED")
+    await _bi_chan(_ghi_de(cb, [9, 8], {"win_rate": 1}), "KPI_MONTH_NOT_ALLOCATED")
+    assert (await doc(cb))["hang_thang"][8].overridden_fields == {}
+
+
+@pytest.mark.parametrize(
+    "sai",
+    [
+        {"enrollment_target": 5},
+        {"consultations_daily": 2.5},
+        {"consultations_daily": -1},
+        {"consultations_daily": float("nan")},
+        {"consultations_daily": 1e12},
+        {"win_rate": 100.5},
+        {"conversion_rate": float("nan")},
+    ],
+)
+async def test_gia_tri_ghi_de_sai(don_vi, sai):
+    pid = await lap(don_vi, 100)
+    await _bi_chan(_ghi_de(pid, [8], sai), "KPI_OVERRIDE_INVALID")
+
+
+async def test_bo_ghi_de_ngay_cong_thi_tra_ve_lich(don_vi):
+    pid = await lap(don_vi, 1200)
+    lich = await doc(pid)
+    await _cong(pid, 8, 10)
+    ghi = await doc(pid)
+    assert (ghi["cong"][7], ghi["tu_van"][7] > lich["tu_van"][7]) == (10, True)
+    await _bo_ghi_de(pid, 8)
+    sau = await doc(pid)
+    assert (sau["cong"], sau["tu_van"]) == (lich["cong"], lich["tu_van"])
+    assert sau["hang_thang"][7].overridden_by is None
+
+
+async def test_bo_mot_o_thi_giu_o_kia(don_vi):
+    pid = await lap(don_vi, 1200)
+    lich = await doc(pid)
+    await _ghi_de(pid, [8], {"consultations_daily": 25})
+    await _cong(pid, 8, 10)
+    await _bo_ghi_de(pid, 8, ["working_days"])
+    sau = await doc(pid)
+    assert (sau["cong"][7], sau["tu_van"][7]) == (lich["cong"][7], 25)
+    assert sau["hang_thang"][7].override_reason == LY_DO
+    await _bi_chan(_bo_ghi_de(pid, 8, ["la"]), "KPI_OVERRIDE_INVALID")
+
+
+async def test_tra_ve_thi_bo_luon_ghi_de_cua_thang_ay(don_vi):
+    (a,) = await them_can_bo(1, don_vi)
+    pid = await lap(don_vi, 1200)
+    await giao(pid, {a: 60})
+    cb = await id_cua(don_vi, a)
+    await _ghi_de(cb, [9], {"consultations_daily": 25})
+    await tra_ve(cb)
+    thang = (await doc(cb))["hang_thang"][8]
+    assert (thang.overridden_fields, thang.consultations_daily) == ({}, None)
+
+
+# ---------------------------------------------------------------- lịch sử
+
+
+async def test_lich_su_don_vi_kem_ca_can_bo_da_tra_het(don_vi, admin_user_in_db):
+    toi = admin_user_in_db["id"]
+    a, b = await them_can_bo(2, don_vi)
+    pid = await lap(don_vi, 100, created_by=toi)
+    await giao(pid, {a: 20, b: 30}, nguoi=toi)
+    cu = await id_cua(don_vi, a)
+    await tra_ve(cu, 7, nguoi=toi)
+    async with AsyncSessionLocal() as s:
+        ca = await kps.list_plan_history(s, await lay(s, pid), limit=50)
+        rieng = await kps.list_plan_history(
+            s, await s.get(models.KpiPlan, cu), limit=50
+        )
+        mot = await kps.list_plan_history(s, await lay(s, pid), limit=1)
+    assert [(d["action"], d["officer_id"]) for d in ca] == [
+        ("released", a),
+        ("allocated", b),
+        ("allocated", a),
+        ("created", None),
+    ]
+    assert [d["action"] for d in rieng] == ["released", "allocated"]
+    assert len(mot) == 1
+    assert ca[0]["officer_name"] == "Cán bộ 1" and ca[0]["reason"] == LY_DO
+    assert {d["actor_name"] for d in ca} != {None}
+
+
+# ---------------------------------------------------------------- điền thực đạt
+
+
+async def _tu_van(unit_id: int, officer_id: int, ngay, moi_ngay: int = 10) -> None:
+    async with AsyncSessionLocal() as s:
+        lead = models.Lead(
+            full_name="Thí sinh thử",
+            phone="0900000001",
+            source="test",
+            unit_id=unit_id,
+            assigned_officer_id=officer_id,
+        )
+        s.add(lead)
+        await s.flush()
+        s.add_all(
+            models.Consultation(
+                lead_id=lead.id,
+                officer_id=officer_id,
+                method="phone",
+                consultation_date=datetime(NAM, 7, d, 9, k, tzinfo=kps.VN_TZ),
+            )
+            for d in ngay
+            for k in range(moi_ngay)
+        )
+        await s.commit()
+
+
+async def _dien(plan_id: int, thang: int = 7) -> models.KpiPlanMonth:
+    async with AsyncSessionLocal() as s:
+        await kps.fill_month_actuals(s, plan_id, thang, allow_current_month=True)
+        await s.commit()
+    return (await doc(plan_id))["hang_thang"][thang - 1]
+
+
+async def test_trung_binh_tu_van_chia_cho_ngay_cong_da_qua(don_vi, monkeypatch):
+    (a,) = await them_can_bo(1, don_vi)
+    pid = await lap(don_vi, 1200)
+    ngay = [d for d in range(1, 9) if date(NAM, 7, d).weekday() != 6][:5]
+    await _tu_van(don_vi, a, ngay)
+
+    dung_dong_ho(monkeypatch, 7, 1)
+    assert (await _dien(pid)).actual_consultations_avg is None, "chưa có ngày công nào"
+    dung_dong_ho(monkeypatch, 7, ngay[4])
+    thang = await _dien(pid)
+    assert thang.actual_consultations_avg == Decimal("10.00"), "hôm nay chưa trọn ngày"
+    await _cong(pid, 7, 2)
+    assert (await _dien(pid)).actual_consultations_avg == Decimal("20.00")
+    dung_dong_ho(monkeypatch, 8, 1)
+    assert (await _dien(pid)).actual_consultations_avg == Decimal("25.00")
+
+
+async def test_dung_han_tinh_theo_gio_cua_don_vi(don_vi, monkeypatch):
+    """Nâng số giờ phản hồi của đơn vị thì cán bộ đã giao được tính theo số mới."""
+    (a,) = await them_can_bo(1, don_vi)
+    pid = await lap(don_vi, 1200, response_time_target=2)
+    await giao(pid, {a: 60})
+    cb = await id_cua(don_vi, a)
+    luc = datetime(NAM, 7, 2, 8, tzinfo=kps.VN_TZ)
+    async with AsyncSessionLocal() as s:
+        lead = models.Lead(
+            full_name="Thí sinh thử",
+            phone="0900000001",
+            source="test",
+            unit_id=don_vi,
+            assigned_officer_id=a,
+            assigned_at=luc,
+        )
+        s.add(lead)
+        await s.flush()
+        s.add(
+            models.Consultation(
+                lead_id=lead.id,
+                officer_id=a,
+                method="phone",
+                consultation_date=luc + timedelta(hours=3),
+            )
+        )
+        await s.commit()
+    assert (await _dien(cb)).actual_sla_compliance_rate == Decimal("0.00")
+    await _sua(pid, response_time_target=4)
+    assert (await doc(cb))["gio"] == 2.0, "bản chép ở kế hoạch cán bộ không ai đọc"
+    assert (await _dien(cb)).actual_sla_compliance_rate == Decimal("100.00")
+
+
+async def test_dien_thuc_dat_khong_doi_chi_tieu(don_vi):
+    (a,) = await them_can_bo(1, don_vi)
+    pid = await lap(don_vi, 1200)
+    await giao(pid, {a: 60})
+    cb = await id_cua(don_vi, a)
+    truoc = [(await doc(i))["thang"] for i in (pid, cb)]
+    for i in (pid, cb):
+        for thang in (6, 7):
+            await _dien(i, thang)
+    assert [(await doc(i))["thang"] for i in (pid, cb)] == truoc
+    async with AsyncSessionLocal() as s:
+        assert (await s.scalar(select(models.KpiConfig.id).limit(1))) is None

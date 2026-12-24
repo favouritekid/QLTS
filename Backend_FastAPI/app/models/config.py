@@ -620,7 +620,12 @@ class KpiPlan(Base):
     unit = relationship("OrganizationUnit", foreign_keys=[unit_id])
     officer = relationship("User", foreign_keys=[officer_id])
     creator = relationship("User", foreign_keys=[created_by])
-    months = relationship("KpiPlanMonth", back_populates="plan", cascade="all, delete-orphan")
+    months = relationship(
+        "KpiPlanMonth",
+        back_populates="plan",
+        cascade="all, delete-orphan",
+        order_by="KpiPlanMonth.month",
+    )
 
     __table_args__ = (
         Index(

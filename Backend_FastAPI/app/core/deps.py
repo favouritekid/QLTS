@@ -97,6 +97,7 @@ __all__ = [
     "get_notification_rule_for_admin",
     "get_kpi_target_for_admin",  # Phase 2.3
     "get_kpi_plan_for_user",  # Phase A6: KPI Planning IDOR
+    "get_kpi_plan_with_deleted_for_user",  # chỉ cho đường đọc lịch sử kế hoạch
     "get_kpi_plan_month_for_user",  # Phase A6: KPI Planning IDOR
     "get_officer_dashboard_scope",
     "get_officer_distribution_scope",
@@ -3820,6 +3821,28 @@ async def get_kpi_plan_for_user(
     if current_user.role == "manager" and plan.unit_id == current_user.unit_id:
         return plan
 
+    raise ResourceNotFoundError(detail="KPI Plan not found")  # 404, not 403
+
+
+async def get_kpi_plan_with_deleted_for_user(
+    plan_id: int = Path(..., description="KPI Plan ID"),
+    db: AsyncSession = Depends(database.get_db),
+    current_user: models.User = Depends(require_admin_or_manager),
+) -> "models.KpiPlan":
+    """
+    Cùng phạm vi với ``get_kpi_plan_for_user``, nhận cả kế hoạch đã xoá mềm.
+
+    CHỈ cho đường ĐỌC lịch sử. Đường ghi dùng ``get_kpi_plan_for_user``.
+    """
+    from ..repositories.kpi_planning_repository import KpiPlanningRepository
+
+    plan = await KpiPlanningRepository(db).get_plan_by_id(
+        plan_id, include_inactive=True
+    )
+    if plan is not None and (
+        current_user.role == "admin" or plan.unit_id == current_user.unit_id
+    ):
+        return plan
     raise ResourceNotFoundError(detail="KPI Plan not found")  # 404, not 403
 
 

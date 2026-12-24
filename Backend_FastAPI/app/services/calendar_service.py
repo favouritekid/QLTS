@@ -18,7 +18,9 @@ from app.models.config import HolidayCalendar, KpiPlanMonth
 log = structlog.get_logger(__name__)
 
 
-async def count_working_days(db: AsyncSession, year: int, month: int) -> int:
+async def count_working_days(
+    db: AsyncSession, year: int, month: int, *, before: Optional[date] = None
+) -> int:
     """
     Count working days (T2-T7 = Mon-Sat) in a given month, minus holidays.
 
@@ -31,6 +33,7 @@ async def count_working_days(db: AsyncSession, year: int, month: int) -> int:
         db: Database session (read-only, no commit)
         year: Calendar year (e.g. 2026)
         month: Calendar month (1-12)
+        before: Chỉ đếm các ngày TRƯỚC mốc này; dùng cho tháng đang chạy
 
     Returns:
         Number of working days (≥ 0). Returns 0 if entire month is holidays.
@@ -48,8 +51,9 @@ async def count_working_days(db: AsyncSession, year: int, month: int) -> int:
     for day_num, weekday in cal.itermonthdays2(year, month):
         if day_num == 0:
             continue  # Day belongs to adjacent month
-        if weekday != 6:  # Not Sunday
-            mon_sat_dates.add(date(year, month, day_num))
+        day = date(year, month, day_num)
+        if weekday != 6 and (before is None or day < before):  # Not Sunday
+            mon_sat_dates.add(day)
 
     total_mon_sat = len(mon_sat_dates)
 

@@ -6,16 +6,23 @@ Provides queries for:
 - Plan CRUD with scope filtering (IDOR: manager sees only own unit)
 - Plan month retrieval with plan eager loading
 - Active plan lookup by scope (unit/officer/fiscal_year)
+- Khoá hàng cho thao tác ghi (``lock=True``)
+- Lịch sử thay đổi của kế hoạch
 - Pagination support for list endpoints
 """
-from typing import Any, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from sqlalchemy import func, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import joinedload, selectinload
 
 from app.models.config import KpiPlan, KpiPlanMonth
+from app.models.entity_audit_log import EntityAuditLog
+from app.models.user import User
 from app.repositories.base import BaseRepository
+
+#: Loại thực thể trong ``entity_audit_log``. Vết của một tháng nằm ở kế hoạch chứa nó.
+AUDIT_ENTITY = "KpiPlan"
 
 
 class KpiPlanningRepository(BaseRepository[KpiPlan]):
@@ -98,6 +105,120 @@ class KpiPlanningRepository(BaseRepository[KpiPlan]):
             return None
 
         return month
+
+    async def list_months_with_plan(
+        self, month_ids: Sequence[int]
+    ) -> List[KpiPlanMonth]:
+        """Các tháng ấy kèm kế hoạch của chúng; bỏ tháng của kế hoạch đã xoá."""
+        result = await self.db.execute(
+            select(KpiPlanMonth)
+            .join(KpiPlanMonth.plan)
+            .options(selectinload(KpiPlanMonth.plan))
+            .where(KpiPlanMonth.id.in_(month_ids), KpiPlan.is_active.is_(True))
+            .order_by(KpiPlanMonth.id)
+        )
+        return list(result.scalars().all())
+
+    # =========================================================================
+    # MỘT ĐƠN VỊ TRONG MỘT NĂM
+    # =========================================================================
+
+    def _with_months(self, query: Select, *, lock: bool) -> Select:
+        query = query.options(selectinload(KpiPlan.months))
+        if lock:
+            # ``populate_existing``: dependency đã đọc các hàng này TRƯỚC khi có khoá,
+            # không nạp lại thì phép kiểm chạy trên số cũ.
+            query = query.with_for_update(of=KpiPlan).execution_options(
+                populate_existing=True
+            )
+        return query
+
+    async def get_unit_plan(
+        self, unit_id: int, fiscal_year: int, *, lock: bool = False
+    ) -> Optional[KpiPlan]:
+        """Kế hoạch đang chạy của đơn vị, kèm 12 tháng."""
+        query = select(KpiPlan).where(
+            KpiPlan.unit_id == unit_id,
+            KpiPlan.fiscal_year == fiscal_year,
+            KpiPlan.officer_id.is_(None),
+            KpiPlan.is_active.is_(True),
+        )
+        result = await self.db.execute(self._with_months(query, lock=lock))
+        return result.scalar_one_or_none()
+
+    async def list_officer_plans(
+        self, unit_id: int, fiscal_year: int, *, lock: bool = False
+    ) -> List[KpiPlan]:
+        """Mọi kế hoạch cán bộ đang chạy ở đơn vị, kể cả của người đã khoá, đã chuyển."""
+        query = (
+            select(KpiPlan)
+            .where(
+                KpiPlan.unit_id == unit_id,
+                KpiPlan.fiscal_year == fiscal_year,
+                KpiPlan.officer_id.isnot(None),
+                KpiPlan.is_active.is_(True),
+            )
+            .order_by(KpiPlan.id)
+        )
+        result = await self.db.execute(self._with_months(query, lock=lock))
+        return list(result.scalars().all())
+
+    async def list_plans_of_officers(
+        self, officer_ids: Sequence[int], fiscal_year: int
+    ) -> List[KpiPlan]:
+        """Kế hoạch đang chạy của những người ấy ở MỌI đơn vị, kèm đơn vị và 12 tháng."""
+        result = await self.db.execute(
+            select(KpiPlan)
+            .options(joinedload(KpiPlan.unit), selectinload(KpiPlan.months))
+            .where(
+                KpiPlan.officer_id.in_(officer_ids),
+                KpiPlan.fiscal_year == fiscal_year,
+                KpiPlan.is_active.is_(True),
+            )
+            .order_by(KpiPlan.id)
+        )
+        return list(result.scalars().all())
+
+    async def lock_users(self, user_ids: Sequence[int]) -> Dict[int, User]:
+        """
+        Nạp lại các tài khoản ấy và giữ chúng đứng yên tới hết giao dịch.
+
+        Khoá chia sẻ: đọc vẫn được, đổi đơn vị, đổi vai, khoá tài khoản thì phải chờ.
+        """
+        result = await self.db.execute(
+            select(User)
+            .where(User.id.in_(user_ids))
+            .order_by(User.id)
+            .with_for_update(read=True, of=User)
+            .execution_options(populate_existing=True)
+        )
+        return {user.id: user for user in result.scalars().all()}
+
+    async def list_history(
+        self, plan: KpiPlan, *, limit: int
+    ) -> List[Tuple[EntityAuditLog, KpiPlan]]:
+        """
+        Vết của một kế hoạch, mới nhất trước, kèm kế hoạch mà vết ấy thuộc về.
+
+        Kế hoạch đơn vị thì lấy cả các kế hoạch cùng đơn vị, cùng năm, kể cả đã xoá.
+        """
+        query = (
+            select(EntityAuditLog, KpiPlan)
+            .join(KpiPlan, KpiPlan.id == EntityAuditLog.entity_id)
+            .options(joinedload(EntityAuditLog.actor), joinedload(KpiPlan.officer))
+            .where(EntityAuditLog.entity_type == AUDIT_ENTITY)
+            .order_by(EntityAuditLog.created_at.desc(), EntityAuditLog.id.desc())
+            .limit(limit)
+        )
+        if plan.officer_id is None:
+            query = query.where(
+                KpiPlan.unit_id == plan.unit_id,
+                KpiPlan.fiscal_year == plan.fiscal_year,
+            )
+        else:
+            query = query.where(KpiPlan.id == plan.id)
+        result = await self.db.execute(query)
+        return [(entry, owner) for entry, owner in result.all()]
 
     # =========================================================================
     # PLAN LISTING (with IDOR scope + pagination)

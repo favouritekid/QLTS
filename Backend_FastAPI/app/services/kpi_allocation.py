@@ -628,7 +628,7 @@ class UnitYearPlans:
             target_from(p, from_month) for p in plans
         )
         if whole_year - rest_of_year <= ROUNDING_SLACK_PER_PLAN * len(plans):
-            return whole_year
+            rest_of_year = whole_year
         return max(0, rest_of_year)
 
     def can_receive(
