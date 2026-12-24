@@ -14,6 +14,7 @@
  *    ở chế độ chuyển phiên); KHÔNG `router.push("/settings")` (trang ấy sẽ chỉ
  *    401 rồi rơi vào lối `reauth`, vốn dành cho phiên CÒN hiệu lực).
  */
+import { markLeavingByForce } from "@/lib/api/session-flags";
 import type { SecureAccountResponse } from "@/types/security";
 import { FORCED_PASSWORD_CHANGE_URL } from "./forced-password-change";
 import { buildLoginRedirect } from "./login-redirect";
@@ -55,5 +56,9 @@ export function secureAccountOutcome(response: SecureAccountResponse): SecureAcc
  */
 export function leaveAfterSecureAccount(next: { url: string }): void {
   rememberShownUserFromStore();
-  setTimeout(() => window.location.assign(next.url), RELOGIN_DELAY_MS);
+  setTimeout(() => {
+    // Mọi phiên đã bị thu hồi: ở lại trang cũng vô ích.
+    markLeavingByForce();
+    window.location.assign(next.url);
+  }, RELOGIN_DELAY_MS);
 }

@@ -69,7 +69,11 @@ vi.mock("@/lib/socket/client", () => ({ socketService: { onReconnect: () => unde
 
 import { Providers } from "@/app/providers";
 import { QuickConsultationSectionV2 } from "@/components/leads/QuickConsultationSectionV2";
-import { LOGIN_EPOCH_KEY, setApiLoggedOut } from "@/lib/api/session-flags";
+import {
+  LOGIN_EPOCH_KEY,
+  markLeavingByForce,
+  setApiLoggedOut,
+} from "@/lib/api/session-flags";
 import { AUTH_ME_QUERY_KEY } from "@/lib/auth/session-user";
 import { clearClientAuthState } from "@/lib/auth/clear-client-auth-state";
 import { useAuthStore } from "@/lib/stores/auth.store";
@@ -216,6 +220,8 @@ afterEach(() => {
   vi.useRealTimers();
   onlineManager.setOnline(true);
   setApiLoggedOut(false);
+  // Trang thật thì tài liệu mới xoá cờ này; ở đây các ca dùng chung một `window`.
+  Reflect.deleteProperty(window, "__qlts_leaving_by_force");
   localStorage.removeItem(LOGIN_EPOCH_KEY);
   useConsultationDraftStore.setState({ drafts: {}, openLeadCounts: {} });
   useAuthStore.setState({ user: null, isAuthenticated: false });
@@ -1040,6 +1046,20 @@ describe("thông báo xếp chồng: phần không nhìn thấy không nhận ch
     }
   );
 
+  it("thông báo đang mờ dần: nút không nhận chạm, nền vẫn nhận để cú chạm đúp không xuyên xuống nền khung", async () => {
+    await luuHongSauKhiRoi(loiBiTuChoi());
+    const nutChep = screen.getByRole("button", { name: "Sao chép ghi chú" });
+    const thongBao = nutChep.closest("[data-sonner-toast]")!;
+    expect(nhanCham(nutChep)).toBe(true);
+
+    act(() => void toast.dismiss());
+    await troi(40);
+    expect(thongBao).toBeInTheDocument();
+    expect(thongBao).toHaveAttribute("data-removed", "true");
+    expect(nhanCham(nutChep)).toBe(false);
+    expect(nhanCham(thongBao)).toBe(true);
+  });
+
   it("thông báo bị đẩy ra ngoài số được hiện: nút vẫn tắt dù chồng đang xoè", async () => {
     await luuHongSauKhiRoi(loiBiTuChoi());
     for (const chu of ["Một", "Hai", "Ba"]) await hienThem(chu);
@@ -1217,6 +1237,14 @@ describe("cảnh báo rời trang", () => {
     ghi("");
     await troi(20);
     expect(o(1)).toBeUndefined();
+    expect(hoiKhiRoiTrang()).toBe(false);
+  });
+
+  it("máy chủ buộc đổi mật khẩu nên trang bị chuyển đi: không hỏi", async () => {
+    await mo(1);
+    ghi("đang ghi dở");
+    expect(hoiKhiRoiTrang()).toBe(true);
+    markLeavingByForce();
     expect(hoiKhiRoiTrang()).toBe(false);
   });
 

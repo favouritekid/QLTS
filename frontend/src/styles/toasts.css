@@ -4,9 +4,13 @@
  * Khi các thông báo xếp chồng, sonner chỉ làm nội dung của thông báo phía sau trong suốt. Nội dung ấy cao hơn thông báo
  * phía trước thì tràn xuống dưới: một nút KHÔNG NHÌN THẤY nằm đè lên trang, chạm vào nút của trang lại trúng nó
  * ("Gọi" thành "Bỏ nội dung"). Xoè ra hoặc lên trước thì nhận chạm trở lại.
+ *
+ * Thông báo vừa đóng còn nằm lại khoảng 200 ms trong lúc mờ dần: nút của nó không được nhận chạm nữa. Nền của nó thì CÓ, theo
+ * luật dưới: cú thứ hai của một lần chạm đúp vào nút đóng mà xuyên xuống là đóng luôn khung trượt đang mở.
  */
 [data-sonner-toast][data-front="false"][data-expanded="false"] *,
-[data-sonner-toast][data-visible="false"] * {
+[data-sonner-toast][data-visible="false"] *,
+[data-sonner-toast][data-removed="true"] * {
   pointer-events: none !important;
 }
 

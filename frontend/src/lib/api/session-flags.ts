@@ -32,6 +32,25 @@ export function setApiLoggedOut(value: boolean) {
   }
 }
 
+const LEAVING_BY_FORCE_KEY = "__qlts_leaving_by_force";
+
+/**
+ * Trang đang bị chuyển đi bắt buộc mà phiên CÒN dùng được (buộc đổi mật khẩu): request vẫn chạy, nhưng không màn nào được hỏi
+ * "ở lại trang này?". Không có lối tắt cờ: trang mới là tài liệu mới.
+ */
+export function isLeavingByForce(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    !!(window as unknown as Record<string, unknown>)[LEAVING_BY_FORCE_KEY]
+  );
+}
+
+export function markLeavingByForce(): void {
+  if (typeof window !== "undefined") {
+    (window as unknown as Record<string, unknown>)[LEAVING_BY_FORCE_KEY] = true;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // THẾ HỆ phiên (gói C R33, owner 27-11-2026, Codex X2)
 // ---------------------------------------------------------------------------

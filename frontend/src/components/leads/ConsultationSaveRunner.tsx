@@ -24,7 +24,11 @@ import {
   type AddConsultationVariables,
 } from "@/hooks/useLeads";
 import { useSessionUser } from "@/hooks/useSessionUser";
-import { isApiLoggedOut, readLoginEpochState } from "@/lib/api/session-flags";
+import {
+  isApiLoggedOut,
+  isLeavingByForce,
+  readLoginEpochState,
+} from "@/lib/api/session-flags";
 import { AUTH_ME_QUERY_KEY, pickSessionUser } from "@/lib/auth/session-user";
 import { isSessionSwitchPending } from "@/lib/auth/session-switch-notice";
 import { useAuthStore } from "@/lib/stores/auth.store";
@@ -266,8 +270,9 @@ export function ConsultationSaveRunner() {
       }, 0);
     };
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
-      // Cờ hỏi LÚC rời trang: lối thoát phiên bật cờ rồi mới chuyển trang, hỏi lại là chặn lượt chuyển bắt buộc.
-      if (openingExternalApp || isApiLoggedOut()) return;
+      // Cờ hỏi LÚC rời trang: lối thoát phiên và lối buộc đổi mật khẩu bật cờ rồi mới chuyển trang, hỏi lại là chặn lượt chuyển
+      // bắt buộc.
+      if (openingExternalApp || isApiLoggedOut() || isLeavingByForce()) return;
       event.preventDefault();
       event.returnValue = "";
     };
