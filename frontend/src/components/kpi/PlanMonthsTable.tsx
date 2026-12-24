@@ -124,23 +124,29 @@ export function PlanMonthsTable({ plan, openMonth, canEditWorkingDays }: Props) 
                   )}
                   <Actual text={orDash(m.actual_enrollments, formatInt)} />
                 </TableCell>
-                <TableCell className="text-right tabular-nums">
-                  <span
-                    className={m.overridden_fields.working_days ? "font-semibold" : ""}
-                  >
-                    {m.working_days}
-                  </span>
-                  {canEditWorkingDays && canEdit(m) && (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="ml-1 h-7 w-7 p-0"
-                      aria-label={`Sửa ngày công tháng ${m.month}`}
-                      onClick={() => setWorkingDaysOf(m)}
+                <TableCell className="tabular-nums">
+                  <div className="flex items-center justify-end gap-1">
+                    <span
+                      className={m.overridden_fields.working_days ? "font-semibold" : ""}
                     >
-                      <Pencil aria-hidden="true" className="h-3.5 w-3.5" />
-                    </Button>
-                  )}
+                      {m.working_days}
+                    </span>
+                    {canEditWorkingDays &&
+                      (canEdit(m) ? (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 w-7 p-0"
+                          aria-label={`Sửa ngày công tháng ${m.month}`}
+                          onClick={() => setWorkingDaysOf(m)}
+                        >
+                          <Pencil aria-hidden="true" className="h-3.5 w-3.5" />
+                        </Button>
+                      ) : (
+                        // Chừa chỗ của nút để số các tháng thẳng cột.
+                        <span className="w-7" />
+                      ))}
+                  </div>
                 </TableCell>
                 <TargetCell
                   value={orDash(m.consultations_daily, formatInt)}

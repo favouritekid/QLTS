@@ -201,14 +201,11 @@ describe("PlanDetail", () => {
     }
   });
 
-  it("kế hoạch cán bộ: tiêu đề có tên, chỉ tiêu dẫn sang Bảng chỉ tiêu đúng năm", async () => {
+  it("kế hoạch cán bộ: tiêu đề có tên, không có nút sửa kế hoạch", async () => {
     await open(officerPlan());
     expect(
       screen.getByRole("heading", { name: `Chỉ tiêu năm ${YEAR}: Cán bộ An` }),
     ).toBeInTheDocument();
-    expect(
-      screen.getByRole("link", { name: "Giao, sửa, trả về ở Bảng chỉ tiêu" }),
-    ).toHaveAttribute("href", `/admin/kpi-setup?fiscal_year=${YEAR}`);
     expect(screen.queryByRole("button", { name: /Sửa kế hoạch/ })).not.toBeInTheDocument();
   });
 

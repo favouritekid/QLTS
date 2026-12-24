@@ -26,19 +26,18 @@ import {
   unitRow,
   YEAR,
 } from "@/test/kpi-test-helpers";
-import { render } from "@/test/utils/test-utils";
+import { goTo, renderAt } from "@/test/retained-page";
 import type { AllocateRequest, AllocationSuggestion } from "@/types/kpi-planning.types";
 import type { CoverageReport } from "@/types/kpi-setup.types";
 import KpiSetupPage from "./page";
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock(
+  "next/navigation",
+  async () => (await import("@/test/retained-page")).navigation,
+);
 
-const search = vi.hoisted(() => ({ value: "" }));
-vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push: vi.fn() }),
-  useSearchParams: () => new URLSearchParams(search.value),
-}));
-
+const PATH = "/admin/kpi-setup";
 const CREATE = "POST /api/admin/kpi-planning/plans";
 const ALLOCATE = "POST /api/admin/kpi-planning/plans/:id/allocations";
 const RELEASE = "POST /api/admin/kpi-planning/plans/:id/release";
@@ -51,7 +50,7 @@ async function open(
   routes: Parameters<typeof serve>[0] = {},
 ) {
   const calls = serve({ [COVERAGE]: coverage(report), ...routes });
-  render(<KpiSetupPage />);
+  await renderAt(PATH, <KpiSetupPage />);
   await screen.findByRole("heading", { name: "Đơn vị và chỉ tiêu" });
   return calls;
 }
@@ -62,7 +61,7 @@ const button = (name: string | RegExp) => screen.queryByRole("button", { name })
 describe("Bảng chỉ tiêu", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    search.value = "";
+    goTo(PATH);
   });
 
   // ===========================================================================
@@ -198,11 +197,86 @@ describe("Bảng chỉ tiêu", () => {
   });
 
   it("mở đúng năm mà trang khác dẫn sang", async () => {
-    search.value = `fiscal_year=${YEAR - 1}`;
+    goTo(`${PATH}?fiscal_year=${YEAR - 1}`);
     const calls = await open();
     expect(callsTo(calls, COVERAGE).map((call) => call.query.get("fiscal_year"))).toEqual([
       String(YEAR - 1),
     ]);
+  });
+
+  it("đang xem năm này mà theo liên kết sang năm khác thì bảng đổi theo", async () => {
+    const calls = await open();
+    goTo(`${PATH}?fiscal_year=${YEAR + 1}`);
+    expect(screen.getByRole("combobox", { name: "Chọn năm tài chính" })).toHaveTextContent(
+      `Năm ${YEAR + 1}`,
+    );
+    await waitFor(() =>
+      expect(callsTo(calls, COVERAGE).at(-1)?.query.get("fiscal_year")).toBe(String(YEAR + 1)),
+    );
+  });
+
+  it("trang đã rời được hiện lại với năm khác thì vẫn đúng năm ghi trên địa chỉ", async () => {
+    await open();
+    goTo("/admin/kpi-planning");
+    goTo(`${PATH}?fiscal_year=${YEAR + 1}`);
+    await screen.findByRole("heading", { name: "Đơn vị và chỉ tiêu" });
+    expect(window.location.search).toBe(`?fiscal_year=${YEAR + 1}`);
+    expect(screen.getByRole("combobox", { name: "Chọn năm tài chính" })).toHaveTextContent(
+      `Năm ${YEAR + 1}`,
+    );
+  });
+
+  it("đang lập kế hoạch năm sau, sang Lịch nghỉ rồi quay lại: hộp và số đang gõ còn nguyên", async () => {
+    const user = userEvent.setup();
+    goTo(`${PATH}?fiscal_year=${YEAR + 1}`);
+    await open(
+      {
+        fiscal_year: YEAR + 1,
+        units: [unitRow({ plan_id: null, annual_target: null, officers: [] })],
+      },
+      { "GET /api/meta/kpi-catalog": LOCAL_FALLBACK, [PREVIEW]: previewOf(60) },
+    );
+    await user.click(screen.getByRole("button", { name: "Lập kế hoạch" }));
+    await user.type(screen.getByLabelText("Chỉ tiêu nhập học cả năm (em)"), "60");
+
+    goTo("/admin/kpi-planning/holidays");
+    goTo(`${PATH}?fiscal_year=${YEAR + 1}`);
+    expect(
+      await screen.findByRole("dialog", { name: `Lập kế hoạch năm ${YEAR + 1}` }),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("Chỉ tiêu nhập học cả năm (em)")).toHaveValue(60);
+  });
+
+  it("chọn năm ngay trên bảng thì địa chỉ đổi theo, tải lại trang vẫn đúng năm", async () => {
+    const user = userEvent.setup();
+    const calls = await open();
+    await pick(user, "Chọn năm tài chính", `Năm ${YEAR + 1}`);
+    expect(window.location.pathname + window.location.search).toBe(
+      `/admin/kpi-setup?fiscal_year=${YEAR + 1}`,
+    );
+    await waitFor(() =>
+      expect(callsTo(calls, COVERAGE).at(-1)?.query.get("fiscal_year")).toBe(String(YEAR + 1)),
+    );
+  });
+
+  it("chi tiết mở ngay trên bảng thì không có liên kết dẫn về chính bảng", async () => {
+    const user = userEvent.setup();
+    await open(
+      {},
+      {
+        "GET /api/admin/kpi-planning/plans/:id": unitPlan({
+          id: 101,
+          officer_id: 11,
+          annual_enrollment_target: 40,
+        }),
+      },
+    );
+    await user.click(screen.getByRole("button", { name: "Chi tiết chỉ tiêu của Cán bộ An" }));
+    const sheet = await screen.findByRole("dialog", {
+      name: `Chỉ tiêu năm ${YEAR}: Cán bộ An`,
+    });
+    expect(sheet).toHaveTextContent("Đơn vị Một · chỉ tiêu cả năm 40 em");
+    expect(within(sheet).queryByRole("link")).not.toBeInTheDocument();
   });
 
   // ===========================================================================

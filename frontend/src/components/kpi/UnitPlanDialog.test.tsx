@@ -170,7 +170,7 @@ describe("UnitPlanDialog: lập mới", () => {
     expect(screen.getByLabelText(TARGET)).toHaveValue(300);
   });
 
-  it("thiếu lịch nghỉ thì báo ngay ở phần xem trước, kèm lối sang lịch nghỉ", async () => {
+  it("thiếu lịch nghỉ thì báo ngay ở phần xem trước, kèm lối sang lịch nghỉ, và khoá nút", async () => {
     const user = userEvent.setup();
     serve({
       ...defaults,
@@ -179,8 +179,11 @@ describe("UnitPlanDialog: lập mới", () => {
     open();
     await user.type(screen.getByLabelText(TARGET), "300");
     expect(
-      await screen.findByText(/Chưa cấu hình đầy đủ ngày lễ cho năm sau\. Chưa đủ lịch nghỉ/),
+      await screen.findByText(
+        /ngày lễ cho năm sau\. Bổ sung lịch nghỉ rồi mới lập được kế hoạch/,
+      ),
     ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Lập kế hoạch" })).toBeDisabled();
     expect(screen.getByRole("link", { name: "Mở lịch nghỉ" })).toHaveAttribute(
       "href",
       "/admin/kpi-planning/holidays",
@@ -190,6 +193,35 @@ describe("UnitPlanDialog: lập mới", () => {
 
 describe("UnitPlanDialog: sửa", () => {
   beforeEach(() => vi.clearAllMocks());
+
+  it("thiếu lịch nghỉ: sửa riêng mức liên hệ vẫn lưu được, chia lại các tháng thì không", async () => {
+    const user = userEvent.setup();
+    serve({
+      ...defaults,
+      [PREVIEW]: previewOf(120, {
+        current_annual_target: 120,
+        holiday_warning: "Thiếu ngày lễ",
+      }),
+    });
+    open(unitPlan());
+    await screen.findByText(
+      /Thiếu ngày lễ\. Bổ sung lịch nghỉ rồi mới đổi được chỉ tiêu và tỷ trọng/,
+    );
+    const save = screen.getByRole("button", { name: "Lưu" });
+    await giveReason(user);
+    await retype(user, SLA, "75");
+    expect(save).toBeEnabled();
+
+    await retype(user, TARGET, "150");
+    expect(save).toBeDisabled();
+    await retype(user, TARGET, "120");
+    expect(save).toBeEnabled();
+
+    await user.click(screen.getByRole("button", { name: "Đều 12 tháng" }));
+    expect(save).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Mặc định" }));
+    expect(save).toBeEnabled();
+  });
 
   it("chỉ gửi ô đã sửa, kèm lý do", async () => {
     const user = userEvent.setup();

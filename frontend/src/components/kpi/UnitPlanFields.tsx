@@ -205,7 +205,8 @@ function PreviewTable({
       {preview.holiday_warning && (
         <Alert variant="destructive">
           <AlertDescription>
-            {preview.holiday_warning}. Chưa đủ lịch nghỉ thì chưa lưu được.{" "}
+            {preview.holiday_warning}. Bổ sung lịch nghỉ rồi mới{" "}
+            {editing ? "đổi được chỉ tiêu và tỷ trọng" : "lập được kế hoạch"}.{" "}
             <Link href="/admin/kpi-planning/holidays" className="underline">
               Mở lịch nghỉ
             </Link>

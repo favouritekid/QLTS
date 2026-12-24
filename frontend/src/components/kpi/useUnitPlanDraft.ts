@@ -63,12 +63,13 @@ export function useUnitPlanDraft({
   const { catalogMap } = useKpiCatalog();
   const defaultOf = (code: string) => catalogMap.get(code)?.default_value ?? "";
 
+  const savedWeights = toPercents(plan?.seasonal_weights ?? DEFAULT_SEASONAL_WEIGHTS);
   const [edits, setEdits] = useState<Partial<UnitPlanFieldValues>>({});
   const values: UnitPlanFieldValues = {
     target: plan ? String(plan.annual_enrollment_target) : "",
     sla: String(plan?.sla_target ?? defaultOf("sla_compliance_rate")),
     hours: String(plan?.response_time_target ?? defaultOf("response_time_hours")),
-    weights: toPercents(plan?.seasonal_weights ?? DEFAULT_SEASONAL_WEIGHTS),
+    weights: savedWeights,
     ...edits,
   };
 
@@ -104,6 +105,13 @@ export function useUnitPlanDraft({
     request !== null && settledKey === requestKey && !query.isPlaceholderData;
   const alreadyPlanned =
     !plan && !saving && upToDate && query.data?.current_annual_target != null;
+  // Thiếu ngày lễ thì ngày công sai, máy chủ không cho chia chỉ tiêu ra các tháng. Sửa
+  // riêng hai mức liên hệ thì không phải chia lại, vẫn lưu được.
+  const splitsMonths =
+    !plan ||
+    target !== plan.annual_enrollment_target ||
+    percents.some((n, i) => n !== Number(savedWeights[i]));
+  const missingHolidays = splitsMonths && query.data?.holiday_warning != null;
 
   const valid =
     unitId !== null &&
@@ -111,7 +119,8 @@ export function useUnitPlanDraft({
     sla !== null &&
     hours !== null &&
     weightsValid &&
-    !alreadyPlanned;
+    !alreadyPlanned &&
+    !missingHolidays;
 
   const newPlan: KpiPlanCreate | null = valid
     ? {

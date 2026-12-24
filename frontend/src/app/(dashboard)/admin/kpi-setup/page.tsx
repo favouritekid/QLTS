@@ -1,7 +1,7 @@
 "use client";
 
 import { Suspense, useState } from "react";
-import { useSearchParams } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import { Target } from "lucide-react";
 
 import { PageContainer } from "@/components/layouts/PageContainer";
@@ -33,12 +33,24 @@ export default function KpiSetupPage() {
   );
 }
 
+/**
+ * Năm ghi trên địa chỉ của trang này.
+ *
+ * Next.js không gỡ trang đã rời mà ẩn đi, và vẫn vẽ nó theo địa chỉ của trang mới. Vì vậy:
+ * quay lại bằng liên kết của năm khác thì phải đổi theo; còn đang ở trang khác thì giữ năm
+ * cũ, để quay lại thì hộp đang mở và số đang gõ còn nguyên.
+ */
+function useYearInAddress(): number {
+  const isShowing = usePathname() === "/admin/kpi-setup";
+  const requested = Number(useSearchParams().get("fiscal_year"));
+  const addressed = yearOptions.includes(requested) ? requested : currentYear;
+  const [year, setYear] = useState(addressed);
+  if (isShowing && year !== addressed) setYear(addressed);
+  return year;
+}
+
 function KpiSetup() {
-  // Trang kế hoạch dẫn sang đây kèm năm đang xem.
-  const requestedYear = Number(useSearchParams().get("fiscal_year"));
-  const [fiscalYear, setFiscalYear] = useState(
-    yearOptions.includes(requestedYear) ? requestedYear : currentYear,
-  );
+  const fiscalYear = useYearInAddress();
   const { data: report, isLoading, error } = useKpiCoverage(fiscalYear);
 
   return (
@@ -49,7 +61,10 @@ function KpiSetup() {
         actions={
           <Select
             value={String(fiscalYear)}
-            onValueChange={(v) => setFiscalYear(Number(v))}
+            onValueChange={(year) => {
+              // Trang được hiện lại với năm khác thì Radix tự báo chuỗi rỗng, không phải ai chọn.
+              if (year) window.history.replaceState(null, "", `?fiscal_year=${year}`);
+            }}
           >
             <SelectTrigger className="w-[140px]" aria-label="Chọn năm tài chính">
               <SelectValue />

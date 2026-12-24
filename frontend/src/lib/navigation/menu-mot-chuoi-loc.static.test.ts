@@ -577,7 +577,6 @@ const LUAT_TEP: Record<string, { lop: string; chuoi: ReadonlyArray<readonly [chu
   // ở lại mục Chiến dịch SMS
   "components/sms/admin/campaigns/SmsCampaignWorkspace.tsx": { lop: "PV-5", chuoi: [["/admin/sms/campaigns", 1]] },
   // ở lại mục KPI: khối dùng chung, chỉ các trang của mục này (kpi-hub, kpi-setup, kpi-planning) dựng
-  "components/kpi/PlanDetail.tsx": { lop: "PV-5", chuoi: [["/admin/kpi-setup?fiscal_year=:p", 1]] },
   "components/kpi/UnitPlanFields.tsx": { lop: "PV-5", chuoi: [["/admin/kpi-planning/holidays", 1]] },
   // ở lại trang Cấu hình tuyển sinh
   "hooks/admissions/useAdmissionConfigState.ts": {

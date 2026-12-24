@@ -2,7 +2,6 @@
 "use client";
 
 import { Copy, Pencil, RefreshCw } from "lucide-react";
-import Link from "next/link";
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -58,13 +57,7 @@ export function PlanDetail({ detail }: { detail: PlanDetailData }) {
       ) : (
         <p className="text-sm">
           {unitName} · chỉ tiêu cả năm{" "}
-          <strong>{formatInt(plan.annual_enrollment_target)} em</strong>.{" "}
-          <Link
-            href={`/admin/kpi-setup?fiscal_year=${plan.fiscal_year}`}
-            className="text-primary hover:underline"
-          >
-            Giao, sửa, trả về ở Bảng chỉ tiêu
-          </Link>
+          <strong>{formatInt(plan.annual_enrollment_target)} em</strong>
         </p>
       )}
       <PlanMonthsTable
