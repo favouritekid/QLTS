@@ -15538,19 +15538,9 @@ async def bulk_assign(
     # would record ``old=NULL`` (stale read). See memory
     # ``project_adm_011_030_audit``.
     #
-    # **SCOPE**: this fix protects bulk_assign vs bulk_assign. Other
-    # lead-assignment paths (e.g.
-    # ``lead_service.assign_lead_manually``) currently read via
-    # plain ``get_lead_by_id`` without a row lock — they could still
-    # race against a concurrent bulk_assign at the read-old-state
-    # phase. Tightening those callers to take ``Lead FOR UPDATE``
-    # before the read is tracked separately as a follow-up; it does
-    # NOT happen here.
-    #
-    # **Sort ascending** before the loop so every concurrent
-    # bulk_assign caller takes locks in the same global order —
-    # eliminates the AB-BA deadlock cycle two managers bulk-assigning
-    # the same set in different orders would otherwise create.
+    # Khoá HẾT lead của lô trước vòng lặp, theo id LEAD tăng: thứ tự chung của mọi đường
+    # giữ nhiều lead (``LeadRepository.lock_leads_in_id_order``). Xếp theo id hồ sơ thì
+    # không cùng thứ tự với lô giao lead. Khoá lại từng lead bên dưới là để đọc lại.
     #
     # **``with_for_update(of=models.Lead)``** scopes the lock to the
     # lead table only. Without ``of=...``, Postgres locks every table
@@ -15560,6 +15550,12 @@ async def bulk_assign(
     # same profile that don't conflict with assignment.
     # R22 (Codex T7): kiểm quyền TRƯỚC khoá ``lead FOR UPDATE`` — hồ sơ không được xem ≡ id không có (không khoá, cùng câu).
     visible_ids = await _visible_profile_ids_for_bulk(db, list(profile_ids), assigner)
+    from app.repositories.lead_repository import LeadRepository
+
+    lead_ids = await db.scalars(
+        select(models.AdmissionProfile.lead_id).where(models.AdmissionProfile.id.in_(visible_ids))
+    )
+    await LeadRepository(db).lock_leads_in_id_order(lead_ids.all())
     for profile_id in sorted(profile_ids):
         if profile_id not in visible_ids:
             failed_ids.append(profile_id)

@@ -5060,13 +5060,19 @@ async def bulk_assign_leads(
     # successful ones and await them AFTER the router commits (see post_commit).
     assign_callbacks: List[Callable] = []
 
+    # Giữ hết lead của lô trước: lead đầu tiên giao xong là đã giữ dòng cán bộ. Lead ngoài
+    # phạm vi của quản lý thì không khoá.
+    locked_ids = set(
+        await LeadRepository(db).lock_leads_in_id_order(
+            lead_ids, unit_ids=manager_allowed_unit_ids
+        )
+    )
+
     for lead_id in lead_ids:
         try:
             # ✅ FIX #6: Manager unit scope check per lead
-            if manager_allowed_unit_ids is not None:
-                lead_obj = await db.get(models.Lead, lead_id)
-                if not lead_obj or lead_obj.unit_id not in manager_allowed_unit_ids:
-                    raise PermissionDeniedError("Lead không thuộc đơn vị của bạn.")
+            if manager_allowed_unit_ids is not None and lead_id not in locked_ids:
+                raise PermissionDeniedError("Lead không thuộc đơn vị của bạn.")
 
             # Assign lead using existing service function
             lead, _cb = await assign_lead_manually(db, lead_id, officer_id, assigner)

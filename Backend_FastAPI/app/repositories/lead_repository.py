@@ -14,7 +14,7 @@ Benefits:
 
 import unicodedata
 from datetime import datetime, timezone
-from typing import List, Optional, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 from sqlalchemy import String, and_, case, cast, func, literal, or_, select, type_coerce
 from sqlalchemy.dialects.postgresql import JSONB
@@ -1542,6 +1542,40 @@ class LeadRepository(BaseRepository[models.Lead]):
         )
         return result.scalar_one_or_none()
 
+    async def lock_leads_in_id_order(
+        self, lead_ids: Sequence[int], *, unit_ids: Optional[Sequence[int]] = None
+    ) -> List[int]:
+        """
+        Khoá ``FOR UPDATE`` NHIỀU lead, theo id TĂNG.
+
+        Mọi đường giao lead đi lead → người. Đường nào giữ nhiều lead phải khoá hết ở
+        đây TRƯỚC khi chạm dòng cán bộ: giữ dòng cán bộ rồi mới xin lead kế tiếp thì vòng
+        chờ với lệnh giao đúng lead ấy cho đúng người ấy, và hai đường khoá cùng một nhóm
+        lead khác thứ tự thì vòng chờ với nhau.
+
+        Chỉ giữ khoá, không nạp lead: người gọi vẫn đọc lại từng lead trước khi xét.
+
+        Args:
+            lead_ids: Các lead cần giữ, thứ tự bất kỳ
+            unit_ids: Nếu có, chỉ khoá lead thuộc các đơn vị này
+
+        Returns:
+            Id các lead đã khoá, tăng dần
+        """
+        conditions = [models.Lead.id.in_(lead_ids)]
+        if unit_ids is not None:
+            conditions.append(models.Lead.unit_id.in_(unit_ids))
+        return await self._lock_in_id_order(*conditions)
+
+    async def _lock_in_id_order(self, *conditions) -> List[int]:
+        result = await self.db.execute(
+            select(models.Lead.id)
+            .where(*conditions)
+            .order_by(models.Lead.id)
+            .with_for_update()
+        )
+        return list(result.scalars().all())
+
     async def count_reassignments_in_period(
         self,
         officer_id: int,
@@ -1846,15 +1880,20 @@ class LeadRepository(BaseRepository[models.Lead]):
         """
         from sqlalchemy import update
 
+        # Khoá trước theo id tăng: câu ``UPDATE`` nhiều dòng tự nó không có thứ tự.
+        lead_ids = await self._lock_in_id_order(
+            models.Lead.referrer_id == referrer_id,
+            models.Lead.assigned_officer_id == from_officer_id,
+            models.Lead.unit_id == only_unit_id,
+            models.Lead.status.in_(only_statuses),
+            models.Lead.deleted_at.is_(None),
+        )
+        if not lead_ids:
+            return 0
+
         stmt = (
             update(models.Lead)
-            .where(
-                models.Lead.referrer_id == referrer_id,
-                models.Lead.assigned_officer_id == from_officer_id,
-                models.Lead.unit_id == only_unit_id,
-                models.Lead.status.in_(only_statuses),
-                models.Lead.deleted_at.is_(None),
-            )
+            .where(models.Lead.id.in_(lead_ids))
             .values(
                 assigned_officer_id=to_officer_id,
                 # Người phụ trách đổi ⇒ ngày giao đổi (``StatusHelper.set_assigned_officer``),
