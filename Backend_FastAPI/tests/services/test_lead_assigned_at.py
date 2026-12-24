@@ -7,13 +7,17 @@ Thời gian phản hồi của cán bộ và nhóm "lead mới" của thẻ vi�
 cuối tệp bắt đường mới mọc thêm.
 """
 import ast
+import asyncio
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from sqlalchemy import text
 
 import app as app_package
 from app import models
+from app.database import AsyncSessionLocal
+from app.repositories.lead_repository import LeadRepository
 from app.schemas.collaborator import CollaboratorUpdate, LeadClaimCreate, LeadClaimData
 from app.services import admission_service, collaborator_service, lead_service
 from app.services.status_helper import StatusHelper
@@ -70,6 +74,47 @@ async def test_giao_tay(
         assert lead.assigned_at == OLD
     else:
         assert _is_recent(lead.assigned_at)
+
+
+@pytest.mark.asyncio
+async def test_giao_tay_dung_luc_nguoi_khac_vua_chuyen_lead(
+    db, lead_at_old_date, officer_user, officer_user_2, admin_user
+):
+    """Lệnh giao tay cho B đứng đợi khoá trong lúc lead vừa được chuyển sang chính B.
+    Xét trên bản đọc từ trước khoá thì đó là "đổi người": ngày giao chạy lại, và phiên
+    bản ghi đè trùng số với lượt vừa xong."""
+    lead = await lead_at_old_date()
+    await db.commit()
+    await db.refresh(lead)
+    phien_ban, vua_chuyen = lead.version, OLD + timedelta(days=1)
+
+    async with AsyncSessionLocal() as chuyen, AsyncSessionLocal() as giao:
+        # Cổng quyền của lệnh giao tay nạp lead khi người phụ trách còn là A.
+        cu = await lead_service.get_lead_by_id_shallow(giao, lead.id)
+        assert cu.assigned_officer_id == officer_user.id
+        dang_giu = await LeadRepository(chuyen).get_by_id_for_update(lead.id)
+        dang_giu.assigned_officer_id = officer_user_2.id
+        dang_giu.assigned_at = vua_chuyen
+        dang_giu.version += 1
+        await chuyen.flush()
+
+        luot = asyncio.create_task(
+            lead_service.assign_lead_manually(giao, lead.id, officer_user_2.id, admin_user)
+        )
+        for _ in range(100):
+            if await chuyen.scalar(text("SELECT count(*) FROM pg_locks WHERE NOT granted")):
+                break
+            await asyncio.sleep(0.05)
+        else:
+            raise AssertionError("lệnh giao tay phải đứng đợi khoá")
+        await chuyen.commit()
+        await luot
+        await giao.commit()
+
+    await db.refresh(lead)
+    assert lead.assigned_officer_id == officer_user_2.id
+    assert lead.assigned_at == vua_chuyen
+    assert lead.version == phien_ban + 2
 
 
 @pytest.mark.asyncio
@@ -200,6 +245,15 @@ DIRECT_WRITERS = {
 }
 
 
+def _written_columns(call: ast.Call) -> set:
+    """Tên cột mà một lời gọi ``Lead(…)`` / ``.values(…)`` ghi, kể cả dạng từ điển."""
+    columns = {keyword.arg for keyword in call.keywords}
+    for argument in call.args:
+        for key in argument.keys if isinstance(argument, ast.Dict) else ():
+            columns.add(getattr(key, "attr", getattr(key, "value", None)))
+    return columns
+
+
 def _scan(source: str, path: str) -> tuple:
     """(hàm gán thẳng, lời gọi thiếu ngày giao) trong một tệp mã."""
     writers, missing = set(), []
@@ -219,13 +273,18 @@ def _scan(source: str, path: str) -> tuple:
                 writers.add((path, name))
             if isinstance(child, ast.Call):
                 called = getattr(child.func, "attr", getattr(child.func, "id", None))
-                keywords = {keyword.arg for keyword in child.keywords}
+                columns = _written_columns(child)
                 if (
                     called in {"Lead", "values"}
-                    and "assigned_officer_id" in keywords
-                    and "assigned_at" not in keywords
+                    and "assigned_officer_id" in columns
+                    and "assigned_at" not in columns
                 ):
                     missing.append((path, name, child.lineno))
+                if called == "setattr" and any(
+                    getattr(argument, "value", None) == "assigned_officer_id"
+                    for argument in child.args[1:2]
+                ):
+                    writers.add((path, name))
             _visit(child, name)
 
     _visit(ast.parse(source), None)
@@ -251,6 +310,11 @@ def test_moi_duong_doi_nguoi_phu_trach_deu_dat_ngay_giao():
     ("def f(p):\n    p.lead.assigned_officer_id = 1", True),
     ("def f():\n    return models.Lead(assigned_officer_id=1)", True),
     ("def f():\n    return update(Lead).values(assigned_officer_id=1)", True),
+    ("def f(lead):\n    setattr(lead, 'assigned_officer_id', 1)", True),
+    ("def f():\n    return update(Lead).values({Lead.assigned_officer_id: 1})", True),
+    ("def f():\n    return update(Lead).values({'assigned_officer_id': 1})", True),
+    ("def f():\n    return update(Lead).values({Lead.assigned_officer_id: 1, Lead.assigned_at: x})", False),
+    ("def f(lead):\n    setattr(lead, 'assigned_at', 1)", False),
     ("def f():\n    return models.Lead(assigned_officer_id=1, assigned_at=x)", False),
     ("def f(lead):\n    return lead.assigned_officer_id == 1", False),
 ])

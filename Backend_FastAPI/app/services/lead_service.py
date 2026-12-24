@@ -2473,7 +2473,9 @@ async def assign_lead_manually(
     """
     async with db.begin_nested():
         try:
-            # Lấy Lead và Officer
+            # Khoá và đọc lại TRƯỚC khi xét: người phụ trách có thể vừa đổi, mà ngày giao
+            # và phiên bản tính từ bản cũ thì đè lên lượt đổi ấy. Sau đó mới nạp quan hệ.
+            await LeadRepository(db).get_by_id_for_update(lead_id)
             lead = await get_lead_by_id(db, lead_id)
             
             # ✅ FIX: Explicit deleted check (get_lead_by_id may not always exclude)

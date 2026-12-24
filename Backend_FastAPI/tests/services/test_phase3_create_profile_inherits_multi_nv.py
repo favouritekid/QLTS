@@ -39,7 +39,7 @@ import pytest_asyncio
 from app import models
 from app.database import AsyncSessionLocal
 from app.services import admission_service
-from app.utils.exceptions import BadRequest
+from app.utils.exceptions import BadRequest, ResourceNotFoundError
 
 
 pytestmark = pytest.mark.asyncio
@@ -240,6 +240,38 @@ async def test_create_profile_dat_ngay_giao_khi_nhan_lead_chua_co_nguoi(
         assert lead.assigned_officer_id == creator_id
         assert lead.assigned_at is not None
         assert abs(datetime.now(timezone.utc) - lead.assigned_at) < timedelta(minutes=5)
+
+
+async def test_create_profile_khong_gianh_lead_vua_duoc_giao_cho_nguoi_khac(
+    seed_round_path_lead, officer_user_in_db
+) -> None:
+    """Cổng quyền nạp lead lúc chưa ai phụ trách, rồi lead được giao cho người khác. Lượt
+    tạo hồ sơ của cán bộ phải thấy điều đó, không được ghi đè người vừa nhận."""
+    lead_id = seed_round_path_lead["lead_id"]
+    nguoi_khac, ngay_giao = seed_round_path_lead["admin_user_id"], datetime(2026, 3, 2, tzinfo=timezone.utc)
+    async with AsyncSessionLocal() as s:
+        lead = await s.get(models.Lead, lead_id)
+        assert lead.assigned_officer_id is None
+        creator = await s.get(models.User, officer_user_in_db["id"])
+        async with AsyncSessionLocal() as s2:
+            vua_giao = await s2.get(models.Lead, lead_id)
+            vua_giao.assigned_officer_id, vua_giao.assigned_at = nguoi_khac, ngay_giao
+            await s2.commit()
+
+        with pytest.raises(ResourceNotFoundError):
+            await admission_service.create_profile(
+                db=s,
+                lead_id=lead_id,
+                admission_method_id=seed_round_path_lead["admission_method_id"],
+                admission_round_id=seed_round_path_lead["round_id"],
+                current_user=creator,
+                academic_year=seed_round_path_lead["academic_year"],
+            )
+        await s.rollback()
+
+    async with AsyncSessionLocal() as s3:
+        lead = await s3.get(models.Lead, lead_id)
+        assert (lead.assigned_officer_id, lead.assigned_at) == (nguoi_khac, ngay_giao)
 
 
 # ---------------------------------------------------------------------
