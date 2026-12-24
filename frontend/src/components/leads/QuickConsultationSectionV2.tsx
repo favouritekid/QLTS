@@ -407,11 +407,13 @@ export function QuickConsultationSectionV2({
     const isCurrentStatus = status.id === currentStatusId;
     const isPending = pendingOutcome?.id === status.id;
 
+    // Vùng chạm 44 px theo THIẾT BỊ chứ không theo cỡ màn: máy tính bảng màn rộng vẫn là ngón tay.
     const base =
-      "relative flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors min-h-11 sm:min-h-0";
+      "relative flex min-w-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium transition-colors min-h-11 [@media(pointer:fine)]:min-h-0";
 
     if (isPending) {
-      return cn(base, "ring-2 ring-primary ring-offset-1 scale-[1.02]", getOutcomeBg(status.outcome_type));
+      // Vòng chọn nằm TRONG nút: nút sát mép khung không bị lấn ra ngoài.
+      return cn(base, "ring-2 ring-inset ring-primary", getOutcomeBg(status.outcome_type));
     }
     if (isCurrentStatus) {
       return cn(base, "border-2 border-primary bg-primary/5 text-primary hover:bg-primary/10");
@@ -437,35 +439,37 @@ export function QuickConsultationSectionV2({
     items: ConsultationStatus[],
     group: "previous" | "same" | "next"
   ) => (
-    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-      {items.map((status) => {
-        const isCurrentStatus = status.id === currentStatusId;
-        const isPending = pendingOutcome?.id === status.id;
-        return (
-          <button
-            key={status.id}
-            type="button"
-            className={getStatusButtonClasses(status, group)}
-            onClick={() => handleStatusClick(status)}
-            disabled={locked}
-            aria-label={`Chuyển sang trạng thái: ${status.name}`}
-          >
-            {savingStatusId === status.id ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin flex-shrink-0" />
-            ) : isPending ? (
-              <CheckCircle2 className="h-3.5 w-3.5 flex-shrink-0" />
-            ) : isCurrentStatus ? (
-              <Check className="h-3.5 w-3.5 flex-shrink-0" />
-            ) : (
-              <span
-                className="h-2 w-2 flex-shrink-0 rounded-full"
-                style={{ backgroundColor: sanitizeColorCode(status.color_code) }}
-              />
-            )}
-            <span className="truncate">{status.name}</span>
-          </button>
-        );
-      })}
+    <div className="outcome-grid-frame">
+      <div className="outcome-grid">
+        {items.map((status) => {
+          const isCurrentStatus = status.id === currentStatusId;
+          const isPending = pendingOutcome?.id === status.id;
+          return (
+            <button
+              key={status.id}
+              type="button"
+              className={getStatusButtonClasses(status, group)}
+              onClick={() => handleStatusClick(status)}
+              disabled={locked}
+              aria-label={`Chuyển sang trạng thái: ${status.name}`}
+            >
+              {savingStatusId === status.id ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin flex-shrink-0" />
+              ) : isPending ? (
+                <CheckCircle2 className="h-3.5 w-3.5 flex-shrink-0" />
+              ) : isCurrentStatus ? (
+                <Check className="h-3.5 w-3.5 flex-shrink-0" />
+              ) : (
+                <span
+                  className="h-2 w-2 flex-shrink-0 rounded-full"
+                  style={{ backgroundColor: sanitizeColorCode(status.color_code) }}
+                />
+              )}
+              <span className="min-w-0 [overflow-wrap:anywhere]">{status.name}</span>
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 

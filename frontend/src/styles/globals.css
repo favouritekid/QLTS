@@ -8,6 +8,7 @@
 @import "./tokens/admission.css";
 @import "./tokens/components.css";
 @import "./toasts.css";
+@import "./outcome-grid.css";
 
 /* Tailwind directives */
 @tailwind base;

@@ -1085,6 +1085,27 @@ describe("thông báo xếp chồng: phần không nhìn thấy không nhận ch
 // Đúng người đang đăng nhập
 // ---------------------------------------------------------------------------
 
+describe("lưới nút kết quả", () => {
+  it("chia cột theo khung chứa, chữ xuống dòng chứ không cắt", async () => {
+    await mo(1);
+    const nutChon = nutKetQua("Hẹn gọi lại");
+    const luoi = nutChon.parentElement!;
+    expect(luoi).toHaveClass("outcome-grid");
+    expect(luoi.parentElement).toHaveClass("outcome-grid-frame");
+    expect(nutChon).toHaveTextContent(/^Hẹn gọi lại$/);
+    expect(nutChon.querySelector(".truncate")).toBeNull();
+
+    // jsdom không dựng bố cục: bề rộng thật đo trên trình duyệt, ở đây chỉ giữ chỗ nối tới tệp luật.
+    const thuMuc = path.resolve(__dirname, "../../styles");
+    expect(fs.readFileSync(path.join(thuMuc, "globals.css"), "utf8")).toMatch(
+      /^@import "\.\/outcome-grid\.css";$/m
+    );
+    const luat = fs.readFileSync(path.join(thuMuc, "outcome-grid.css"), "utf8");
+    expect(luat).toMatch(/\.outcome-grid-frame \{\s*container-type: inline-size;/);
+    expect(luat).toMatch(/@container \(min-width: 30rem\)/);
+  });
+});
+
 describe("chỉ của người đang đăng nhập", () => {
   it("đổi người dùng: người sau không thấy nội dung của người trước", async () => {
     await mo(1);
