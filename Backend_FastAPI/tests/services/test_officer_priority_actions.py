@@ -597,37 +597,32 @@ async def test_mot_lead_loi_csdl_khong_lam_hong_ca_lo(
 async def test_lead_hong_co_dinh_khong_chan_lead_khac_va_khong_vuot_tran(
     db, make_booked_lead, earlier_today, monkeypatch
 ):
-    """Số lead hỏng cố định bằng đúng cỡ lô, và hẹn của chúng qua lâu nhất: xếp theo
-    thứ tự cố định nào có chúng đứng đầu thì lead khác chờ mãi. Lead hỏng cũng giữ khoá
-    tới cuối lượt nên phải tính vào trần."""
+    """Mọi lead đều hỏng nên không lead nào rời khỏi diện chờ: xếp theo BẤT KỲ thứ tự cố
+    định nào thì lượt nào cũng gặp đúng hai lead đầu, các lead còn lại chờ mãi. Lead hỏng
+    cũng giữ khoá tới cuối lượt nên phải tính vào trần."""
     monkeypatch.setattr(cache_tasks, "DUE_APPOINTMENT_BATCH_SIZE", 2)
-    hong_1, hong_2, sau_1, sau_2, sau_3 = [
-        await make_booked_lead(name, earlier_today - tuoi * DAY, [
+    leads = [
+        await make_booked_lead(f"h{tuoi}", earlier_today - tuoi * DAY, [
             (earlier_today - 9 * DAY, earlier_today - tuoi * DAY, "phone"),
         ])
-        for name, tuoi in (("h1", 5), ("h2", 4), ("s1", 3), ("s2", 2), ("s3", 1))
+        for tuoi in (5, 4, 3, 2, 1)
     ]
     await db.commit()
-    hong, that = {hong_1.id, hong_2.id}, lead_cache_service.update_lead_cache
+    da_toi_luot = set()
 
     async def _hong_co_dinh(session, lead_id, lead=None):
-        if lead_id in hong:
-            raise RuntimeError("hỏng có chủ ý")
-        await that(session, lead_id, lead)
+        da_toi_luot.add(lead_id)
+        raise RuntimeError("hỏng có chủ ý")
 
     monkeypatch.setattr(lead_cache_service, "update_lead_cache", _hong_co_dinh)
 
-    # Mỗi lượt bốc ngẫu nhiên hai lead. Còn một lead lành thì xác suất trượt là 1/3 mỗi
-    # lượt, nên cả 60 lượt mà chưa xong thì không phải do rủi.
-    lam_duoc = 0
+    # Mỗi lượt bốc hai trong năm lead. Một lead trượt cả 60 lượt có xác suất 0,6^60, nên
+    # chưa đủ mặt thì không phải do rủi.
     for _ in range(60):
-        ket_qua = _run_task()
-        assert ket_qua["checked"] == 2 == ket_qua["updated"] + ket_qua["errors"]
-        lam_duoc += ket_qua["updated"]
-        if lam_duoc == 3:
+        assert _run_task() == {"checked": 2, "updated": 0, "errors": 2}
+        if len(da_toi_luot) == len(leads):
             break
-    assert [(await _state(lead.id))[1] for lead in (sau_1, sau_2, sau_3)] == [True] * 3
-    assert [(await _state(lead.id))[1] for lead in (hong_1, hong_2)] == [False] * 2
+    assert da_toi_luot == {lead.id for lead in leads}
 
 
 async def test_xoa_luot_tu_van_tinh_tren_lead_doc_lai_sau_khi_co_khoa(
