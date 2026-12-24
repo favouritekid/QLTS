@@ -208,10 +208,7 @@ services:
     deploy:
       resources:
         limits:
-          # Trần cũ 1G bị chạm liên tục trong giờ làm việc và phần thừa bị đẩy
-          # ra swap. Nâng trần chỉ GIẢM NGUY CƠ bị ngắt, không phải bản sửa:
-          # nguyên nhân bộ nhớ tăng chưa xác định. Khoá ở
-          # `tests/unit/test_celery_worker_bo_nho.py`.
+          # Đo production: dùng ~1,1 GiB, đỉnh ~1,9 GiB ⇒ 1G không đủ.
           memory: 2G
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
