@@ -17,7 +17,7 @@ from typing import Optional
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import event, select, text, update
+from sqlalchemy import event, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models, schemas
@@ -25,6 +25,7 @@ from app.celery_app import celery_app
 from app.constants.admission_circular import VN_TZ
 from app.database import AsyncSessionLocal, engine
 from app.repositories.lead_repository import LeadRepository
+from app.repositories.officer_repository import PriorityGroup
 from app.services import lead_cache_service, officer_service
 from app.tasks import cache_tasks
 
@@ -121,9 +122,9 @@ async def make_many(make_lead):
     return _make
 
 
-async def _actions(db, officer_user, now=NOW) -> list:
+async def _actions(db, officer_user, now=NOW, **kwargs) -> list:
     actions = await officer_service._calculate_priority_actions(
-        db, officer_user.id, now=now
+        db, officer_user.id, now=now, **kwargs
     )
     for action in actions:
         schemas.officer.PriorityAction(**action)  # đúng khuôn trả về của API
@@ -236,6 +237,16 @@ async def test_moi_khau_deu_co_nhom_ke_ca_khau_la(db, officer_user, make_lead):
     assert _names(await _actions(db, officer_user)) == [
         "dung-chung", "chua-trang-thai", "ho-so", "nhap-hoc", "hoc-phi", "khau-la",
     ]
+
+
+@pytest.mark.parametrize("limit", [0, -1])
+async def test_xin_khong_viec_thi_tra_rong(limit):
+    """Gọi thẳng phép chia chỗ: đi qua truy vấn thì ``LIMIT 0`` đã làm rỗng ứng viên, không
+    chạm tới chốt này. Thiếu chốt, chỗ chừa cho hẹn hôm nay làm số hẹn trễ thành âm."""
+    leads = {group: [] for group in PriorityGroup}
+    leads[PriorityGroup.DUE_APPOINTMENT] = ["trễ 1", "trễ 2"]
+    leads[PriorityGroup.TODAY_APPOINTMENT] = ["hôm nay"]
+    assert officer_service._pick_priority_leads(leads, limit) == []
 
 
 async def test_so_truy_van_khong_tang_theo_so_lead(db, officer_user, make_many):
@@ -572,6 +583,70 @@ async def test_mot_lead_loi_csdl_khong_lam_hong_ca_lo(
     assert [(await _state(lead.id))[1] for lead in (truoc, loi, sau)] == [True, False, True]
 
 
+async def test_lead_hong_dung_dau_khong_chan_lead_xep_sau(
+    db, make_booked_lead, earlier_today, monkeypatch
+):
+    """Số lead hỏng cố định bằng đúng cỡ lô: chúng đứng đầu hàng ở MỌI lượt, nên lead
+    xếp sau chỉ tới lượt nếu tác vụ lấy tiếp ngay trong lượt này."""
+    monkeypatch.setattr(cache_tasks, "DUE_APPOINTMENT_BATCH_SIZE", 2)
+    hong_1, hong_2, sau_1, sau_2, sau_3 = [
+        await make_booked_lead(name, earlier_today - tuoi * DAY, [
+            (earlier_today - 9 * DAY, earlier_today - tuoi * DAY, "phone"),
+        ])
+        for name, tuoi in (("h1", 5), ("h2", 4), ("s1", 3), ("s2", 2), ("s3", 1))
+    ]
+    await db.commit()
+    hong, that = {hong_1.id, hong_2.id}, lead_cache_service.update_lead_cache
+
+    async def _hong_co_dinh(session, lead_id, lead=None):
+        if lead_id in hong:
+            raise RuntimeError("hỏng có chủ ý")
+        await that(session, lead_id, lead)
+
+    monkeypatch.setattr(lead_cache_service, "update_lead_cache", _hong_co_dinh)
+
+    # Trần tính theo số lead LÀM ĐƯỢC, nên lượt đầu xong đúng hai lead sau.
+    assert _run_task() == {"checked": 4, "updated": 2, "errors": 2}
+    assert [(await _state(lead.id))[1] for lead in (sau_1, sau_2, sau_3)] == [True, True, False]
+    assert _run_task() == {"checked": 3, "updated": 1, "errors": 2}
+    assert (await _state(sau_3.id))[1] is True
+
+
+async def test_luot_luu_cho_khoa_qua_gio_hen_thi_tinh_theo_gio_that(
+    db, make_booked_lead, earlier_today
+):
+    """Lượt lưu mở giao dịch TRƯỚC giờ hẹn, chờ khoá lead tới SAU giờ hẹn mới được tính.
+    ``now()`` của giao dịch ấy vẫn đứng ở trước giờ hẹn: tính bằng nó thì hẹn cũ đã gọi
+    rồi vẫn là "hẹn tương lai", đè lên kết quả đúng mà tác vụ vừa ghi."""
+    lead = await make_booked_lead("lead", None, [(earlier_today - 2 * DAY, None, "phone")])
+    await db.commit()
+
+    async with AsyncSessionLocal() as luot_luu:
+        mo_luc = await luot_luu.scalar(select(func.now()))
+        gio_hen = mo_luc + timedelta(seconds=1)
+        # Hẹn này đã có lượt gọi sớm hơn giờ hẹn thay thế.
+        db.add_all([
+            models.Consultation(
+                lead_id=lead.id, officer_id=lead.assigned_officer_id, method="phone",
+                consultation_date=mo_luc - 2 * MINUTE, scheduled_at=gio_hen,
+                consultation_status_id=lead.consultation_status_id,
+            ),
+            models.Consultation(
+                lead_id=lead.id, officer_id=lead.assigned_officer_id, method="phone",
+                consultation_date=mo_luc - MINUTE,
+                consultation_status_id=lead.consultation_status_id,
+            ),
+        ])
+        await db.commit()
+        await luot_luu.execute(text("SELECT pg_sleep(1.5)"))
+        assert await luot_luu.scalar(select(func.now())) == mo_luc < gio_hen
+
+        await lead_cache_service.update_lead_cache(luot_luu, lead.id)
+        await luot_luu.commit()
+
+    assert await _state(lead.id) == (None, False)
+
+
 # Chậm hẳn hai ngày để giờ hẹn dưới đây luôn là "chưa tới" với máy ứng dụng.
 @pytest.mark.parametrize("lech", [-2 * DAY, 2 * HOUR])
 async def test_dong_ho_may_ung_dung_lech_voi_csdl(
@@ -595,7 +670,8 @@ async def test_dong_ho_may_ung_dung_lech_voi_csdl(
         def now(cls, tz=None):
             return datetime.now(tz) + lech
 
-    monkeypatch.setattr(lead_cache_service, "datetime", DongHoLech)
+    # Mô-đun này không dùng tới ``datetime``; đặt sẵn để ai lấy lại giờ máy thì ca này đỏ.
+    monkeypatch.setattr(lead_cache_service, "datetime", DongHoLech, raising=False)
 
     assert _run_task()["updated"] == 2
     assert await _state(chua_goi.id) == (earlier_today, True)
@@ -734,6 +810,31 @@ async def test_da_goi_lai_roi_moi_co_dong_he_thong_thi_hen_van_het(
     assert await _state(lead.id) == (None, False)
 
 
+@pytest.mark.parametrize("luot_co_hen_ghi_sau, con_song", [(False, False), (True, True)])
+async def test_hai_luot_goi_trung_gio_thi_luot_ghi_sau_la_moi_nhat(
+    db, make_booked_lead, earlier_today, luot_co_hen_ghi_sau, con_song
+):
+    """Hai lượt người thật cùng thời điểm rồi tới dòng hệ thống: chỉ lượt ghi SAU được
+    coi là lượt gọi mới nhất, hẹn của lượt ghi trước đã bị nó thay."""
+    cung_luc = earlier_today - 2 * MINUTE
+    rows = [(cung_luc, earlier_today, "phone"), (cung_luc, None, "phone")]
+    lead = await make_booked_lead("lead", earlier_today, [])
+    for consulted_at, scheduled_at, method in [
+        *(rows[::-1] if luot_co_hen_ghi_sau else rows),
+        (earlier_today - MINUTE, None, "system"),
+    ]:
+        db.add(models.Consultation(
+            lead_id=lead.id, officer_id=lead.assigned_officer_id, method=method,
+            consultation_date=consulted_at, scheduled_at=scheduled_at,
+            consultation_status_id=lead.consultation_status_id,
+        ))
+        await db.flush()  # từng dòng một, để thứ tự id đúng thứ tự ghi
+    await db.commit()
+
+    assert _run_task()["updated"] == 1
+    assert await _state(lead.id) == ((earlier_today, True) if con_song else (None, False))
+
+
 async def test_hen_tuan_truoc_co_dong_he_thong_thi_khong_bao_tre(
     db, make_booked_lead, earlier_today
 ):
@@ -762,31 +863,35 @@ async def test_hen_tuan_truoc_co_dong_he_thong_thi_khong_bao_tre(
 async def test_hen_hom_nay_tinh_theo_ngay_viet_nam(
     db, make_booked_lead, bay_gio, hen, con_song
 ):
-    """Phép tìm dùng đồng hồ CSDL, nên ở đây ``now()`` của CSDL được thay trong phạm vi
-    giao dịch của test: một hàm cùng tên đứng trước ``pg_catalog`` trong search_path."""
     hen = datetime.fromisoformat(hen)
     lead = await make_booked_lead("lead", hen, [
         (hen - 2 * DAY, hen, "phone"),
         (hen - MINUTE, None, "system"),
     ])
-    await db.execute(text("CREATE SCHEMA dong_ho_gia"))
-    await db.execute(text(
-        "CREATE FUNCTION dong_ho_gia.now() RETURNS timestamptz LANGUAGE sql STABLE "
-        f"AS $$ SELECT timestamptz '{bay_gio}' $$"
-    ))
-    await db.execute(text("SET LOCAL search_path TO dong_ho_gia, pg_catalog, public"))
-    assert await db.scalar(text("SELECT now()")) == datetime.fromisoformat(bay_gio)
 
-    assert await LeadRepository(db)._earliest_pending_scheduled(lead.id) == (
-        hen if con_song else None
-    )
+    assert await LeadRepository(db)._earliest_pending_scheduled(
+        lead.id, datetime.fromisoformat(bay_gio)
+    ) == (hen if con_song else None)
+
+
+async def test_hen_cua_ngay_cu_duoc_don_luc_sang_ngay():
+    """Hẹn chỉ còn sống nhờ luật "trong ngày" hết sống lúc 0 giờ mà cờ vẫn khớp, nên tác
+    vụ mỗi phút không thấy; lượt tính lại toàn bộ phải chạy ngay sau 0 giờ Việt Nam."""
+    (entry,) = [
+        entry for entry in celery_app.conf.beat_schedule.values()
+        if entry["task"] == cache_tasks.recalculate_lead_caches_task.name
+    ]
+
+    assert (entry["schedule"].hour, entry["schedule"].minute) == ({0}, {5})
+    assert celery_app.conf.timezone == VN_TZ.key
+    assert celery_app.conf.enable_utc is False
 
 
 async def test_ca_lo_deu_hong_thi_ghi_muc_error(
     db, make_booked_lead, earlier_today, monkeypatch, caplog
 ):
-    """Lead hỏng cố định đứng đầu hàng chặn các lead sau; tác vụ vẫn báo thành công nên
-    dấu vết duy nhất là nhật ký."""
+    """Không lead nào làm được mà tác vụ vẫn báo thành công, nên dấu vết duy nhất là
+    nhật ký."""
     await make_booked_lead("lead", earlier_today, [
         (earlier_today - 2 * DAY, earlier_today, "phone"),
     ])

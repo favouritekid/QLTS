@@ -14,7 +14,7 @@ Benefits:
 
 import unicodedata
 from datetime import datetime, timezone
-from typing import List, Optional, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 from sqlalchemy import String, and_, case, cast, func, literal, or_, select, type_coerce
 from sqlalchemy.dialects.postgresql import JSONB
@@ -668,9 +668,20 @@ class LeadRepository(BaseRepository[models.Lead]):
         )
         return result.scalars().first()
 
+    async def get_db_clock(self) -> datetime:
+        """
+        Giờ của CSDL NGAY LÚC hỏi.
+
+        Không phải ``now()``: trong một giao dịch ``now()`` đứng yên ở lúc mở giao dịch,
+        nên lượt lưu mở trước giờ hẹn rồi chờ khoá qua giờ hẹn vẫn tưởng hẹn chưa tới.
+        Gọi SAU khi đã giữ khoá dòng lead.
+        """
+        return await self.db.scalar(select(func.clock_timestamp()))
+
     async def _earliest_pending_scheduled(
         self,
-        lead_id: int
+        lead_id: int,
+        now: datetime,
     ) -> Optional[datetime]:
         """
         MIN(scheduled_at) của các consultation còn FOLLOW-UP (cần liên hệ tiếp).
@@ -706,7 +717,13 @@ class LeadRepository(BaseRepository[models.Lead]):
         sang khâu hồ sơ / học phí thường còn một hẹn cũ mà chỉ dòng hệ thống đứng
         sau. Bỏ hẳn là mọi hẹn cũ ấy sống lại thành "quá hạn" cùng một lúc. Nên
         dòng hệ thống chỉ bị bỏ qua với hẹn của hôm nay; hẹn từ hôm qua trở về
-        trước giữ nguyên luật cũ.
+        trước giữ nguyên luật cũ. Hẹn chỉ còn sống nhờ nhánh hôm nay thì hết sống khi
+        sang ngày; lượt tính lại toàn bộ lúc 00:05 giờ Việt Nam dọn nó.
+
+        Args:
+            lead_id: Lead cần tìm
+            now: "Bây giờ" theo giờ CSDL (``get_db_clock``), CÙNG mốc với chỗ chốt cờ
+                trễ: hai mốc khác nhau thì một hẹn có thể vừa "chưa tới" vừa "đã trễ"
 
         Returns:
             ``datetime`` sớm nhất, hoặc ``None`` nếu không có hẹn còn sống.
@@ -723,17 +740,25 @@ class LeadRepository(BaseRepository[models.Lead]):
         by_human = models.Consultation.method.is_distinct_from(
             SYSTEM_CONSULTATION_METHOD
         )
-        latest_human_consultation_date = (
-            select(func.max(models.Consultation.consultation_date))
+        # Đúng MỘT lượt, cùng cách xếp với ``get_latest_consultation``: hai lượt trùng
+        # giờ thì lượt ghi sau là mới nhất, nếu không hẹn của lượt ghi trước sống lại.
+        latest_human_consultation_id = (
+            select(models.Consultation.id)
             .where(
                 models.Consultation.lead_id == lead_id,
                 models.Consultation.deleted_at.is_(None),
                 by_human,
             )
+            .order_by(
+                models.Consultation.consultation_date.desc(),
+                models.Consultation.id.desc(),
+            )
+            .limit(1)
             .scalar_subquery()
         )
-        # 0 giờ hôm nay theo giờ Việt Nam, tính bằng đồng hồ CSDL như hai nhánh kia.
-        start_of_today = func.date_trunc("day", func.now(), VN_TZ.key)
+        start_of_today = now.astimezone(VN_TZ).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
 
         result = await self.db.execute(
             select(func.min(models.Consultation.scheduled_at)).where(
@@ -745,16 +770,14 @@ class LeadRepository(BaseRepository[models.Lead]):
                 models.Consultation.deleted_at.is_(None),  # Exclude soft-deleted
                 or_(
                     # Hẹn tương lai luôn còn sống.
-                    models.Consultation.scheduled_at >= func.now(),
+                    models.Consultation.scheduled_at >= now,
                     # Hẹn quá khứ chỉ còn sống nếu CHƯA bị liên hệ mới hơn vượt qua.
                     models.Consultation.consultation_date
                     == latest_consultation_date,
                     # Hẹn của hôm nay: dòng hệ thống chen vào sau không làm mất hẹn.
                     and_(
                         models.Consultation.scheduled_at >= start_of_today,
-                        by_human,
-                        models.Consultation.consultation_date
-                        == latest_human_consultation_date,
+                        models.Consultation.id == latest_human_consultation_id,
                     ),
                 ),
             )
@@ -784,12 +807,15 @@ class LeadRepository(BaseRepository[models.Lead]):
         if not lead:
             return
 
-        lead.next_activity_at = await self._earliest_pending_scheduled(lead_id)
+        lead.next_activity_at = await self._earliest_pending_scheduled(
+            lead_id, await self.get_db_clock()
+        )
         await self.db.flush()
 
     async def lock_leads_with_outdated_overdue_flag(
         self,
-        limit: int
+        limit: int,
+        exclude_ids: Sequence[int] = (),
     ) -> List[models.Lead]:
         """
         Khoá và trả về các lead có cờ ``is_overdue`` không còn khớp giờ hẹn.
@@ -807,12 +833,13 @@ class LeadRepository(BaseRepository[models.Lead]):
         người đang giữ dòng; lượt sau làm tiếp. ``populate_existing`` để không trả
         bản cũ đang nằm trong phiên.
 
-        So với ``now()`` của CSDL bằng dấu ``<``, bù khít với nhánh ``>= now()`` của
-        ``_earliest_pending_scheduled``: trong cùng giao dịch, giờ hẹn đã được chọn ở
-        đây không thể lại được tính là "hẹn tương lai".
+        So bằng dấu ``<``, bù khít với nhánh ``>=`` của ``_earliest_pending_scheduled``;
+        ``now()`` ở đây không bao giờ muộn hơn ``get_db_clock`` lúc tính lại, nên giờ hẹn
+        đã được chọn ở đây không thể lại được tính là "hẹn tương lai".
 
         Args:
             limit: Số lead tối đa khoá trong một lượt
+            exclude_ids: Lead đã xử lý trong lượt chạy này, không lấy lại
 
         Returns:
             Các lead đã khoá, hẹn qua lâu nhất trước
@@ -821,6 +848,7 @@ class LeadRepository(BaseRepository[models.Lead]):
             select(models.Lead)
             .where(
                 models.Lead.deleted_at.is_(None),
+                models.Lead.id.not_in(exclude_ids),
                 or_(
                     and_(
                         models.Lead.is_overdue.is_(False),
@@ -980,7 +1008,8 @@ class LeadRepository(BaseRepository[models.Lead]):
 
     async def get_consultation_aggregates(
         self,
-        lead_id: int
+        lead_id: int,
+        now: Optional[datetime] = None,
     ) -> dict:
         """
         Get consultation aggregates for cache update.
@@ -990,6 +1019,8 @@ class LeadRepository(BaseRepository[models.Lead]):
         
         Args:
             lead_id: Lead ID
+            now: "Bây giờ" theo giờ CSDL. Người gọi còn dùng mốc ấy cho việc khác (chốt
+                cờ trễ) thì phải tự lấy rồi truyền vào; bỏ trống thì hỏi CSDL ở đây
             
         Returns:
             Dict with: last_consultation_at, consultation_count,
@@ -1029,7 +1060,9 @@ class LeadRepository(BaseRepository[models.Lead]):
         # Trước đây lấy scheduled_at của consultation MỚI NHẤT (bất kể status,
         # thiếu filter is_universal) → lệch với update_next_activity và bỏ sót
         # hẹn pending cũ khi có consultation mới hơn không đặt lịch. Đã hợp nhất.
-        pending_next_activity = await self._earliest_pending_scheduled(lead_id)
+        if now is None:
+            now = await self.get_db_clock()
+        pending_next_activity = await self._earliest_pending_scheduled(lead_id, now)
 
         return {
             "last_consultation_at": stats.last_consultation_at,

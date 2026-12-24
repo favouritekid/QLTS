@@ -194,7 +194,9 @@ celery_app.conf.beat_schedule = {
     # --- Nightly Maintenance Tasks ---
     "recalculate-lead-caches-nightly": {
         "task": "recalculate_lead_caches_task",
-        "schedule": crontab(hour=0, minute=5),  # Runs at 00:05 daily
+        # 00:05 giờ Việt Nam. Phải ngay SAU nửa đêm: hẹn chỉ còn sống nhờ luật "trong
+        # ngày" hết sống lúc 0 giờ, tác vụ mỗi phút không thấy nó vì cờ trễ vẫn khớp.
+        "schedule": crontab(hour=0, minute=5),
         "options": {"queue": "default"},
     },
     "sync-kpi-ytd-daily": {

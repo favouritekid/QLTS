@@ -1373,6 +1373,9 @@ def _pick_priority_leads(
     mới; hẹn còn dư chỉ quay lại khi lead mới và khâu tư vấn đã hết. Khâu hồ sơ, học
     phí lấp sau cùng.
     """
+    if limit <= 0:
+        return []
+
     due = leads_by_group[PriorityGroup.DUE_APPOINTMENT]
     today = leads_by_group[PriorityGroup.TODAY_APPOINTMENT]
 

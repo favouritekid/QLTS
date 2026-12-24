@@ -114,7 +114,6 @@ def refresh_due_appointments_task(self):
     task_log = logging.getLogger(task_name)
 
     async def _run_refresh() -> dict:
-        from sqlalchemy import func, select
         from ..core.log_redaction import loai_loi_an_toan
         from ..repositories.lead_repository import LeadRepository
         from ..services.lead_cache_service import update_lead_cache
@@ -122,36 +121,36 @@ def refresh_due_appointments_task(self):
         result = {"checked": 0, "updated": 0, "errors": 0}
 
         async with task_db_session() as session:
-            # Cùng giao dịch với câu tìm lead ⇒ cùng một giá trị ``now()``.
-            db_now = await session.scalar(select(func.now()))
-            leads = await LeadRepository(session).lock_leads_with_outdated_overdue_flag(
-                DUE_APPOINTMENT_BATCH_SIZE
-            )
-            result["checked"] = len(leads)
+            repo = LeadRepository(session)
+            seen_ids: list[int] = []
+            # Lead hỏng cố định vẫn đứng đầu hàng ở mọi lượt. Lô nào có lead hỏng thì lấy
+            # tiếp phần xếp sau ngay trong lượt này, nếu không phần ấy chờ mãi.
+            while result["updated"] < DUE_APPOINTMENT_BATCH_SIZE:
+                leads = await repo.lock_leads_with_outdated_overdue_flag(
+                    DUE_APPOINTMENT_BATCH_SIZE - result["updated"], exclude_ids=seen_ids
+                )
+                errors_before = result["errors"]
 
-            # Lấy sẵn id: lùi về điểm lưu làm hết hạn thuộc tính của lead đang lỗi.
-            for lead_id, lead in [(lead.id, lead) for lead in leads]:
-                try:
-                    # Điểm lưu cho TỪNG lead: lỗi CSDL làm hỏng cả giao dịch, chỉ
-                    # try/except thì mọi lead sau đó và lệnh commit đều hỏng theo.
-                    async with session.begin_nested():
-                        await update_lead_cache(session, lead_id, lead)
-                        # ``update_lead_cache`` so với giờ của máy ứng dụng, còn câu
-                        # tìm lead so với giờ CSDL. Chốt cờ theo giờ CSDL để lead chắc
-                        # chắn rời điều kiện tìm, và hẹn kế tiếp chưa tới giờ không bị
-                        # bật cờ sớm rồi không ai xét lại.
-                        lead.is_overdue = (
-                            lead.next_activity_at is not None
-                            and lead.next_activity_at < db_now
+                # Lấy sẵn id: lùi về điểm lưu làm hết hạn thuộc tính của lead đang lỗi.
+                for lead_id, lead in [(lead.id, lead) for lead in leads]:
+                    seen_ids.append(lead_id)
+                    try:
+                        # Điểm lưu cho TỪNG lead: lỗi CSDL làm hỏng cả giao dịch, chỉ
+                        # try/except thì mọi lead sau đó và lệnh commit đều hỏng theo.
+                        async with session.begin_nested():
+                            await update_lead_cache(session, lead_id, lead)
+                        result["updated"] += 1
+                    except Exception as e:
+                        # Không in chữ của lỗi: lỗi CSDL kèm nguyên tham số câu lệnh.
+                        task_log.warning(
+                            f"Error refreshing lead {lead_id}: {loai_loi_an_toan(e)}"
                         )
-                    result["updated"] += 1
-                except Exception as e:
-                    # Không in chữ của lỗi: lỗi CSDL kèm nguyên tham số câu lệnh.
-                    task_log.warning(
-                        f"Error refreshing lead {lead_id}: {loai_loi_an_toan(e)}"
-                    )
-                    result["errors"] += 1
+                        result["errors"] += 1
 
+                if result["errors"] == errors_before:
+                    break
+
+            result["checked"] = len(seen_ids)
             await session.commit()
 
         return result
@@ -163,7 +162,7 @@ def refresh_due_appointments_task(self):
         validate_keys=["checked", "updated", "errors"]
     )
 
-    # Cả lô đều hỏng thì các lead xếp sau không bao giờ tới lượt: phải thấy được.
+    # Không lead nào tính lại được: tác vụ vẫn báo thành công, nên phải thấy được ở đây.
     if result["errors"] and not result["updated"]:
         task_log.error(
             f"Due appointment refresh made no progress: errors={result['errors']}"
