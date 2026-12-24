@@ -2,7 +2,14 @@
 // V2.2: Streamlined two-step layout — note fast, choose result
 "use client";
 
-import React, { useState, useMemo, useEffect, useCallback, useSyncExternalStore } from "react";
+import React, {
+  useState,
+  useMemo,
+  useEffect,
+  useCallback,
+  useRef,
+  useSyncExternalStore,
+} from "react";
 import { toast } from "sonner";
 import { format, addMinutes, addHours } from "date-fns";
 import { vi } from "date-fns/locale";
@@ -122,6 +129,17 @@ const saveDraftNow = (draftKey: string) => {
   }
 };
 
+/**
+ * Ctrl+Enter chỉ thuộc về form khi người dùng đang ở form: tiêu điểm nằm trong form, hoặc không nằm ở đâu cả mà form không bị hộp
+ * thoại nào che (hộp thoại đang mở thì phần bên dưới bị đánh dấu ẩn). Gõ trong hộp thoại sửa lượt cũ mà form phía sau lưu là lưu
+ * thứ người dùng không nhìn thấy, và có thể ghi trùng một lượt chưa rõ.
+ */
+const isShortcutForForm = (form: HTMLElement | null, target: EventTarget | null): boolean => {
+  if (!form || !(target instanceof Node)) return false;
+  if (form.contains(target)) return true;
+  return target === document.body && form.closest('[aria-hidden="true"], [inert]') === null;
+};
+
 const COUNTDOWN_SECONDS = CONSULTATION_COUNTDOWN_MS / 1000;
 
 /** Số giây còn lại tính từ mốc giờ sẽ lưu: rời đi rồi quay lại vẫn đúng, không đếm lại từ đầu. */
@@ -223,7 +241,6 @@ export function QuickConsultationSectionV2({
   }, [loadedStatuses, lead?.consultation_status, currentStatusId]);
   // Đã có danh sách mà lượt tải lại hỏng thì giữ form: người dùng có thể đang ghi dở.
   const cannotLoadStatuses = isError && loadedStatuses === undefined;
-  const isFormShown = !statusesLoading && !cannotLoadStatuses && statuses.length > 0;
 
   // --- Ô ghi dở của lead này (kho giữ, form chỉ đọc / ghi) ---
   const draftKey = userId === null ? null : consultationDraftKey(userId, leadId);
@@ -263,6 +280,8 @@ export function QuickConsultationSectionV2({
   useEffect(() => openLead(leadId), [openLead, leadId]);
 
   // --- "Lưu ngay" / "Vẫn lưu lại" / Ctrl+Enter ---
+  // Rỗng khi form đang bị thay bằng màn chờ / màn lỗi: lúc ấy cảnh báo "chưa rõ" không hiện nên phím tắt không được gửi.
+  const formRef = useRef<HTMLDivElement>(null);
   const isSeparatePress = usePressGap();
   const pressSave = useCallback(
     (key: string): boolean => {
@@ -270,18 +289,19 @@ export function QuickConsultationSectionV2({
       const current = useConsultationDraftStore.getState().drafts[key];
       if (!current?.outcome || current.phase === "saving") return false;
       // Gửi lại lượt chưa rõ phải là chủ ý sau khi đã thấy cảnh báo. Không tính: cú thứ hai của một lần bấm đúp vào "Lưu ngay" mà
-      // máy chủ lỗi ngay ở giữa, và Ctrl+Enter lúc form đang bị thay bằng màn chờ / màn lỗi nên cảnh báo không hiện.
-      if (current.uncertainSince !== null && !(isSeparate && isFormShown)) return false;
+      // máy chủ lỗi ngay ở giữa.
+      if (current.uncertainSince !== null && !isSeparate) return false;
       saveDraftNow(key);
       return true;
     },
-    [isFormShown, isSeparatePress]
+    [isSeparatePress]
   );
 
   useEffect(() => {
     if (draftKey === null) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey) || e.key !== "Enter" || e.repeat) return;
+      if (!isShortcutForForm(formRef.current, e.target)) return;
       if (pressSave(draftKey)) e.preventDefault();
     };
     window.addEventListener("keydown", handleKeyDown);
@@ -500,7 +520,7 @@ export function QuickConsultationSectionV2({
   // ==========================================================================
 
   return (
-    <div id="quick-consultation-section" className="space-y-4">
+    <div id="quick-consultation-section" ref={formRef} className="space-y-4">
       {/* ================================================================ */}
       {/* CURRENT STATUS INDICATOR                                        */}
       {/* ================================================================ */}
