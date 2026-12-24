@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import structlog
 
 from .. import database, models, schemas
-from ..core.deps import CasbinAuth, LeadListFilter, get_current_active_user, get_lead_for_user, get_lead_list_filter, require_admin, require_admin_or_manager  # ✅ Phase 2.2
+from ..core.deps import CasbinAuth, LeadListFilter, get_current_active_user, get_lead_for_user, get_lead_list_filter, require_admin, require_admin_or_manager, require_expected_user  # ✅ Phase 2.2
 from ..schemas.collaborator import LeadValidityUpdate
 from ..services import distribution_service, insights_service, lead_service
 from ..utils.csv_helpers import sanitize_csv_cell
@@ -928,6 +928,8 @@ async def restore_lead(
     "/{lead_id}/consultations",
     response_model=schemas.ConsultationCreateResult,
     status_code=status.HTTP_201_CREATED,
+    # Màn ghi tư vấn tự lưu sau vài giây, nên phải chắc người gửi vẫn là người đã ghi.
+    dependencies=[Depends(require_expected_user)],
 )
 async def add_new_consultation(
     request: Request,

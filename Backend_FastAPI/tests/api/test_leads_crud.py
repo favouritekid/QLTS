@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 import pytest_asyncio
 from httpx import AsyncClient
-from sqlalchemy import desc, select  # Import desc
+from sqlalchemy import desc, func, select  # Import desc
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models, schemas
@@ -425,6 +425,52 @@ async def test_add_consultation_success_officer(
     )
     log.info("Relying on successful API response (201).")
     log.info("--- Finished: test_add_consultation_success_officer ---")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("nguoi_da_ghi, ma", [("dung", 201), ("khac", 409)])
+async def test_add_consultation_doi_chieu_nguoi_da_ghi(
+    client: AsyncClient,
+    officer_token_headers: dict,
+    seeded_lead: dict,
+    seed_lead_dependencies: dict,
+    nguoi_da_ghi: str,
+    ma: int,
+):
+    """Lượt tự lưu mang theo người đã ghi. Tab khác vừa đăng nhập người khác thì phiên là
+    của người mới: không được ghi lượt gọi dưới tên họ."""
+    lead_id, officer_id = seeded_lead["id"], seeded_lead["officer_id"]
+    sender = officer_id if nguoi_da_ghi == "dung" else officer_id + 1
+
+    response = await client.post(
+        LeadsURLs.CONSULTATIONS(lead_id),
+        json={"method": "call", "status_id": seed_lead_dependencies["contacted_status_id"]},
+        headers={**officer_token_headers, "X-Expected-User-Id": str(sender)},
+    )
+
+    assert response.status_code == ma, response.text
+    async with AsyncSessionLocal() as session:
+        saved = await session.scalar(
+            select(func.count()).select_from(models.Consultation)
+            .where(models.Consultation.lead_id == lead_id)
+        )
+    assert saved == (1 if ma == 201 else 0)
+
+
+@pytest.mark.asyncio
+async def test_add_consultation_nguoi_khac_khong_duoc_xem_lead_van_la_409(
+    client: AsyncClient,
+    regular_user_token_headers: dict,
+    seeded_lead: dict,
+):
+    """Đối chiếu người gửi đứng TRƯỚC kiểm quyền trên lead: nếu không, người mới không có
+    quyền sẽ nhận 404 và màn hình báo sai nguyên nhân."""
+    response = await client.post(
+        LeadsURLs.CONSULTATIONS(seeded_lead["id"]),
+        json={"method": "call", "status_id": "khong-can"},
+        headers={**regular_user_token_headers, "X-Expected-User-Id": str(seeded_lead["officer_id"])},
+    )
+    assert response.status_code == 409, response.text
 
 
 @pytest.mark.asyncio
