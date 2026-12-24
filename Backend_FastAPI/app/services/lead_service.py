@@ -2522,8 +2522,7 @@ async def assign_lead_manually(
             old_officer_id = lead.assigned_officer_id
 
             # Cập nhật Lead
-            lead.assigned_officer_id = officer.id
-            lead.assigned_at = datetime.now(timezone.utc)
+            StatusHelper.set_assigned_officer(lead, officer.id)
             # Cập nhật assignment_status thành 'assigned'
             StatusHelper.set_assignment_status(lead, AssignmentStatus.ASSIGNED)
 
@@ -4176,18 +4175,9 @@ async def revert_last_status(
             lead.status = revert_to_state["status"]
             lead.consultation_status_id = revert_to_state["consultation_status_id"]
             lead.pipeline_stage_id = revert_to_state["pipeline_stage_id"]
-            lead.assigned_officer_id = revert_to_state["assigned_officer_id"]
-
-            # Cập nhật assigned_at nếu officer được khôi phục từ trạng thái không có officer
-            if (
-                revert_to_state["assigned_officer_id"] is not None
-                and current_state["assigned_officer_id"] is None
-            ):
-                lead.assigned_at = datetime.now(timezone.utc)
-            elif revert_to_state["assigned_officer_id"] is None:
-                lead.assigned_at = (
-                    None  # Xóa assigned_at nếu revert về trạng thái không gán
-                )
+            StatusHelper.set_assigned_officer(
+                lead, revert_to_state["assigned_officer_id"]
+            )
 
             lead.version = (lead.version or 1) + 1
             db.add(lead)  # Đánh dấu lead là dirty

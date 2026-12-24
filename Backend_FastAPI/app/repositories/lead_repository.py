@@ -1137,7 +1137,7 @@ class LeadRepository(BaseRepository[models.Lead]):
         stmt = (
             models.Lead.__table__.update()
             .where(models.Lead.assigned_officer_id.in_(officer_ids))
-            .values(assigned_officer_id=None)
+            .values(assigned_officer_id=None, assigned_at=None)
         )
         result = await self.db.execute(stmt)
         return result.rowcount
@@ -1865,6 +1865,10 @@ class LeadRepository(BaseRepository[models.Lead]):
             )
             .values(
                 assigned_officer_id=to_officer_id,
+                # Người phụ trách đổi ⇒ ngày giao đổi (``StatusHelper.set_assigned_officer``),
+                # và màn hình đang mở bản cũ phải gặp phép kiểm phiên bản khi lưu.
+                assigned_at=datetime.now(timezone.utc),
+                version=models.Lead.version + 1,
             )
         )
         result = await self.db.execute(stmt)

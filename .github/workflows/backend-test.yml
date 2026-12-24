@@ -1836,10 +1836,11 @@ jobs:
           # của `tests/conftest.py` gốc + cặp Postgres / Redis; trọng số nightly ~93 giây (`pytest_shard_weights.json`). CHƯA đo
           # thời gian lát sau khi thêm. 5n không khoá digest selector (chỉ Tier 2 / 4) ⇒ không đổi `SHA_HOP_SELECTOR_*`. Ghim
           # WHOLE-FILE; tệp ở ĐÚNG MỘT lát (CLAUDE.md §11).
-          # Hỗ trợ cán bộ thao tác với lead — ba tệp vào lát này: việc ưu tiên + tác vụ tính lại giờ hẹn vừa qua (CSDL thật,
+          # Hỗ trợ cán bộ thao tác với lead — bốn tệp vào lát này: việc ưu tiên + tác vụ tính lại giờ hẹn vừa qua (CSDL thật,
           # hai phiên thật), cảnh báo tin hỏng nêu kênh và mã lỗi (CSDL thật, câu SQL sai thật trong điểm lưu), và tệp cũ
-          # `test_notification_d3.py` (gói sửa bản giả của nó, trước đây chỉ nightly chạy). Ở 5n vì lát nhẹ và không khoá
-          # digest. Ghim WHOLE-FILE; mỗi tệp ở ĐÚNG MỘT lát.
+          # `test_notification_d3.py` (gói sửa bản giả của nó, trước đây chỉ nightly chạy); thêm `test_lead_assigned_at.py`
+          # (ngày giao lead: mỗi đường đổi người phụ trách một ca + khoá tĩnh). Ở 5n vì lát nhẹ và không khoá digest. Ghim
+          # WHOLE-FILE; mỗi tệp ở ĐÚNG MỘT lát.
           - tier: Tier 5n — GĐ2 danh mục THCS + công cụ ghép
             tests: >-
               tests/unit/test_vn_school_thcs_noi_bo_ddl.py
@@ -1863,6 +1864,7 @@ jobs:
               tests/security/test_nk422_chi_phi_che_nhat_ky.py
               tests/api/test_admin_audit_logs.py
               tests/services/test_officer_priority_actions.py
+              tests/services/test_lead_assigned_at.py
               tests/repositories/test_notification_alert_reasons.py
               tests/unit/test_notification_d3.py
           # Gói P1 (03-12-2026) — TÁCH `tests/security/test_admin_cache_security_keys.py` khỏi Tier 5 sang lát RIÊNG này.

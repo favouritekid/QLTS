@@ -56,6 +56,7 @@ from . import quota_occupancy_service as _qos
 from typing import Iterable  # F230: ``_finalize_withdrawn(locked_years=…)`` — dòng riêng, không chạm dòng ``typing`` N4 sửa
 from ..repositories.council_decision_repository import db_error_codes
 from .commission_service import safe_check_commission_on_status_change
+from .status_helper import StatusHelper
 from .user_display_name import resolve_display_names
 from .notification_bundle import (
     NotificationIntent,
@@ -4961,7 +4962,7 @@ async def create_profile(
                 raise ResourceNotFoundError(f"Lead with ID {lead_id} not found")
             # Auto-assign officer if NULL and same unit
             if lead.assigned_officer_id is None:
-                lead.assigned_officer_id = current_user.id
+                StatusHelper.set_assigned_officer(lead, current_user.id)
 
     # ✅ SPRINT 7 FIX: Concurrency Control
     # Prevent race conditions where multiple requests create duplicate profiles
@@ -15630,7 +15631,7 @@ async def bulk_assign(
             # (approve/update/etc.) to re-fetch, which is
             # over-aggressive cache invalidation.
             _old_officer_id = profile.lead.assigned_officer_id
-            profile.lead.assigned_officer_id = officer_id
+            StatusHelper.set_assigned_officer(profile.lead, officer_id)
             profile.lead.version = (profile.lead.version or 1) + 1
             success_count += 1
 

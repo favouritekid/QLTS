@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import random
 import uuid
+from datetime import datetime, timedelta, timezone
 
 import pytest
 import pytest_asyncio
@@ -205,6 +206,40 @@ async def test_create_profile_inherits_multi_nv_true_when_round_enabled(
             "Profile should inherit uses_choice_engine=True when round "
             f"allow_multi_nv=True; got {persisted.uses_choice_engine!r}"
         )
+
+
+@pytest.mark.parametrize("nguoi_tao", ["can_bo", "quan_tri_vien"])
+async def test_create_profile_dat_ngay_giao_khi_nhan_lead_chua_co_nguoi(
+    seed_round_path_lead, officer_user_in_db, nguoi_tao
+) -> None:
+    """Cán bộ tạo hồ sơ thì nhận luôn lead chưa ai phụ trách ⇒ ngày giao là lúc này. Quản
+    trị viên tạo thì lead vẫn chưa có người, nên cũng chưa có ngày giao."""
+    is_officer = nguoi_tao == "can_bo"
+    creator_id = (
+        officer_user_in_db["id"] if is_officer else seed_round_path_lead["admin_user_id"]
+    )
+    async with AsyncSessionLocal() as s:
+        lead = await s.get(models.Lead, seed_round_path_lead["lead_id"])
+        assert lead.assigned_officer_id is None and lead.assigned_at is None
+        creator = await s.get(models.User, creator_id)
+        await admission_service.create_profile(
+            db=s,
+            lead_id=lead.id,
+            admission_method_id=seed_round_path_lead["admission_method_id"],
+            admission_round_id=seed_round_path_lead["round_id"],
+            current_user=creator,
+            academic_year=seed_round_path_lead["academic_year"],
+        )
+        await s.commit()
+
+    async with AsyncSessionLocal() as s2:
+        lead = await s2.get(models.Lead, seed_round_path_lead["lead_id"])
+        if not is_officer:
+            assert (lead.assigned_officer_id, lead.assigned_at) == (None, None)
+            return
+        assert lead.assigned_officer_id == creator_id
+        assert lead.assigned_at is not None
+        assert abs(datetime.now(timezone.utc) - lead.assigned_at) < timedelta(minutes=5)
 
 
 # ---------------------------------------------------------------------
