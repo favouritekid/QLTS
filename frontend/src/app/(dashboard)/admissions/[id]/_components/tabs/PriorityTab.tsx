@@ -92,7 +92,7 @@ export function PriorityTab({
   // Post-submit profiles → snapshot is frozen contract authoritative;
   // preview query không fire để tránh race với snapshot semantics.
   const isDraft = profile.status === "draft"
-  const { data: preview, isError: previewFailed, isRefreshing } = usePreviewPriorityKv(
+  const { data: previewData, isError: previewFailed, isRefreshing } = usePreviewPriorityKv(
     profile.id,
     {
       cultural_education_level: cultural ?? null,
@@ -107,9 +107,19 @@ export function PriorityTab({
     !!cultural && isDraft,
   )
 
+  // Chưa chọn trình độ thì không kết quả nào là của lựa chọn đang có.
+  const preview = cultural ? (previewData ?? null) : null
+
   // Hồ sơ nháp: các thẻ xét trình độ ĐANG CHỌN, không phải giá trị đã lưu. Không thì hồ sơ chưa lưu trình độ vẫn báo
-  // "Thiếu thông tin trình độ" dù máy chủ đã tính ra khu vực.
-  const statusProfile = isDraft ? { ...profile, cultural_education_level: cultural ?? null } : profile
+  // "Thiếu thông tin trình độ" dù máy chủ đã tính ra khu vực. Khu vực trong ảnh chụp là của dữ liệu trước khi hồ sơ về
+  // nháp nên cũng bỏ; chỉ giữ nhóm đối tượng đã duyệt, thứ không phụ thuộc trình độ, trường hay xã.
+  const shownProfile = isDraft
+    ? {
+        ...profile,
+        cultural_education_level: cultural ?? null,
+        priority_resolution_snapshot: { ut_verified_bucket: profile.priority_resolution_snapshot?.ut_verified_bucket },
+      }
+    : profile
   // Đã chọn trình độ mà chưa có kết quả cho đúng dữ liệu đang chọn ⇒ ba thẻ nói thẳng là chưa có.
   const previewGap: PreviewGap | null =
     !isDraft || !cultural || preview ? null : previewFailed ? "unavailable" : "calculating"
@@ -124,19 +134,14 @@ export function PriorityTab({
     })
   }
 
-  // Frozen snapshot KV cho PriorityOverrideDialog version guard (per
-  // existing E.2 contract — dialog reads currentKv to compute diff).
-  const frozenSnapshot = profile.priority_resolution_snapshot ?? {}
-  const currentKv =
-    (frozenSnapshot.kv_resolved as string | null | undefined) ??
-    preview?.kv_resolved ??
-    null
+  // Hộp ấn định tay khoá nút khi khu vực chọn trùng khu vực đang có. Hồ sơ nháp: khu vực đang có là kết quả tính thử.
+  const currentKv = (isDraft ? preview?.kv_resolved : profile.priority_resolution_snapshot?.kv_resolved) ?? null
 
   return (
     // `data-refreshing`: ba thẻ kết quả tự làm mờ, giữ nguyên chiều cao để các ô bên dưới không nhảy.
     <div className="group/priority space-y-4" data-testid="priority-tab-workbench" data-refreshing={isRefreshing}>
       {/* Compact header — 1-dòng "Tạm tính KV + UT = +X,XXđ" with state badge */}
-      <PriorityHeaderBanner profile={statusProfile} preview={preview ?? null} previewGap={previewGap} />
+      <PriorityHeaderBanner profile={shownProfile} preview={preview} previewGap={previewGap} />
 
       {/* V3 — thông tư áp dụng + nguồn + ngày nộp đầu + cảnh báo danh mục KV tạm */}
       <ApplicableCircularCard profile={profile} />
@@ -146,8 +151,8 @@ export function PriorityTab({
 
       {/* § 2 Engine result — 5 KV states + law citation + override disclosure */}
       <EngineResultCard
-        profile={statusProfile}
-        preview={preview ?? null}
+        profile={shownProfile}
+        preview={preview}
         previewGap={previewGap}
         canOverride={canOverride}
         onOpenOverride={() => setOverrideDialogOpen(true)}
@@ -167,7 +172,7 @@ export function PriorityTab({
       />
 
       {/* § 4 Summary — tổng + audit disclosure + law disclosure (no actions) */}
-      <PrioritySummaryPanel profile={profile} preview={preview ?? null} previewGap={previewGap} />
+      <PrioritySummaryPanel profile={shownProfile} preview={preview} previewGap={previewGap} />
 
       {/* Override dialog — version guard + currentKv state lives here */}
       <PriorityOverrideDialog

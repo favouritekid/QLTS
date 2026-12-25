@@ -17,7 +17,11 @@ import { PriorityTab } from "./PriorityTab"
 
 vi.mock("../priority/ApplicableCircularCard", () => ({ ApplicableCircularCard: () => null }))
 vi.mock("../priority/PriorityInputsSection", () => ({ PriorityInputsSection: () => null }))
-vi.mock("../PriorityOverrideDialog", () => ({ PriorityOverrideDialog: () => null }))
+vi.mock("../PriorityOverrideDialog", () => ({
+  PriorityOverrideDialog: ({ currentKv }: { currentKv?: string | null }) => (
+    <output data-testid="dialog-current-kv">{currentKv ?? "chưa có"}</output>
+  ),
+}))
 vi.mock("../priority/UtEvidenceCards", () => ({
   UtEvidenceCards: ({ formCodes }: { formCodes?: string[] | null }) => (
     <output data-testid="ut-codes">{(formCodes ?? []).join(",")}</output>
@@ -127,6 +131,29 @@ describe("PriorityTab sau khi biên dịch", () => {
     expect(screen.getByTestId("priority-tab-workbench")).not.toHaveTextContent(/KV2|0[.,]25|Quản lý chọn/)
   })
 
+  it.each([
+    ["máy tính ra", { kv_resolved: "KV2", breakdown: { area_bonus: 0.25 } }],
+    ["ấn định tay", OLD_SNAPSHOT],
+  ])("hồ sơ nháp chưa có trình độ, ảnh chụp cũ có khu vực %s ⇒ không thẻ nào lấy khu vực cũ, đối tượng đã duyệt vẫn hiện", (_case, old) => {
+    const snapshot = { ...old, ut_verified_bucket: { applied_code: "04", applied_rate: 1 } }
+    render(
+      <ProfilePage
+        savedLevel={null}
+        saved={{ priority_resolution_snapshot: snapshot as AdmissionProfileResponse["priority_resolution_snapshot"] }}
+      />,
+    )
+    expect(cardStates()).toEqual(["missing", "missing", null])
+    expect(screen.getByTestId("priority-tab-workbench")).not.toHaveTextContent(/KV2|0[.,]25|Quản lý chọn/)
+    expect(screen.getByTestId("priority-header-banner")).toHaveTextContent("UT04")
+    expect(screen.getByTestId("priority-summary-amount")).toHaveTextContent("+1.00đ")
+  })
+
+  it("hồ sơ nháp có ảnh chụp cũ ⇒ hộp ấn định tay so với khu vực đang tính thử", () => {
+    previewData = KV1
+    render(<ProfilePage saved={{ priority_resolution_snapshot: OLD_SNAPSHOT }} />)
+    expect(screen.getByTestId("dialog-current-kv")).toHaveTextContent("KV1")
+  })
+
   it("máy chủ đang tính lại ⇒ ba thẻ mờ đi tại chỗ, vẫn hiện kết quả", () => {
     previewData = KV1
     previewRefreshing = true
@@ -140,6 +167,7 @@ describe("PriorityTab sau khi biên dịch", () => {
     render(<ProfilePage saved={{ status: "submitted", priority_resolution_snapshot: OLD_SNAPSHOT }} />)
     expect(cardStates()).toEqual(["override", "override", null])
     expect(screen.getByTestId("priority-summary-total")).toHaveTextContent("KV2")
+    expect(screen.getByTestId("dialog-current-kv")).toHaveTextContent("KV2")
   })
 
   it("bỏ trình độ đã lưu ⇒ báo thiếu ngay, dù phần tính thử còn đưa kết quả", () => {
@@ -150,6 +178,7 @@ describe("PriorityTab sau khi biên dịch", () => {
       form.setValue("cultural_education_level", null, { shouldDirty: true })
     })
     expect(cardStates()).toEqual(["missing", "missing", null])
+    expect(screen.getByTestId("priority-tab-workbench")).not.toHaveTextContent(/KV1|0[.,]75/)
   })
 
   it("đổi quá trình học ⇒ phần tính thử nhận dòng mới", () => {
