@@ -407,6 +407,38 @@ async def test_so_da_nhap_hoc_di_kem_ngay_dem_toi(
         assert await the_nam(headers, "07-01", "07-31", **loc) == (4, f"{NAM}-07-15")
 
 
+async def test_ky_loc_keo_sang_nam_sau_thi_chi_tieu_va_so_dat_cung_mot_nam(
+    client,
+    don_vi,
+    officer_user_in_db,
+    officer_token_headers,
+    manager_token_headers,
+    monkeypatch,
+):
+    """
+    Cuối tháng 12 xem kỳ kéo tới hết tháng 1: thẻ nói về năm của ngày cuối kỳ. Năm ấy
+    chưa bắt đầu thì đã đạt là 0, không ghép chỉ tiêu năm sau với số em của năm nay.
+    """
+    chi_dung_token(client)
+    toi = officer_user_in_db["id"]
+    await dung_lich_nghi(NAM + 1)
+    await giao(await lap(don_vi, 100), {toi: 40})
+    dung_dong_ho(monkeypatch, 12, 25)
+    await giao(await lap(don_vi, 90, NAM + 1), {toi: 50})
+    await nhap_hoc(don_vi, toi, datetime(NAM, 12, 10, 9, tzinfo=VN_TZ))
+    ky = {"start_date": f"{NAM}-12-01", "end_date": f"{NAM + 1}-01-31"}
+
+    async def the_nam(headers, **loc) -> tuple:
+        nam = (await _mo(client, headers, **ky, **loc))["annual_progress"]
+        o = ("fiscal_year", "annual_target", "achieved_ytd", "as_of")
+        return tuple(nam[ten] for ten in o)
+
+    ca_nhan = await the_nam(officer_token_headers)
+    ca_doi = await the_nam(manager_token_headers, scope="unit")
+    assert ca_nhan == (NAM + 1, 50, 0, f"{NAM}-12-25")
+    assert ca_doi == (NAM + 1, 90, 0, f"{NAM}-12-25")
+
+
 def _dem_qua_nua_dem(monkeypatch, ham: str) -> None:
     dem_that = getattr(KpiRepository, ham)
 

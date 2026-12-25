@@ -63,7 +63,9 @@ def _counted_until(period_end: date) -> date:
     return min(period_end, datetime_helpers.today_vn())
 
 
-def _annual_progress(as_of: date, target: int, achieved: int) -> Dict[str, Any]:
+def _annual_progress(
+    fiscal_year: int, as_of: date, target: int, achieved: int
+) -> Dict[str, Any]:
     """
     Chỉ gồm chỉ tiêu, số đã đạt và ngày đếm tới.
 
@@ -72,7 +74,7 @@ def _annual_progress(as_of: date, target: int, achieved: int) -> Dict[str, Any]:
     """
     return {
         "kpi_code": "enrollments_annual",
-        "fiscal_year": as_of.year,
+        "fiscal_year": fiscal_year,
         "as_of": as_of,
         "annual_target": target,
         "achieved_ytd": achieved,
@@ -83,14 +85,19 @@ def _annual_progress(as_of: date, target: int, achieved: int) -> Dict[str, Any]:
 async def officer_annual_progress(
     db: AsyncSession, officer: OfficerYear, period_end: date
 ) -> Optional[Dict[str, Any]]:
-    """Tiến độ năm của một cán bộ. ``None``: chưa được giao chỉ tiêu."""
+    """
+    Tiến độ năm của một cán bộ. ``None``: chưa được giao chỉ tiêu.
+
+    Năm là năm của ngày cuối kỳ, cùng năm đã nạp ``officer``. Kỳ kéo sang năm sau thì số
+    đã đạt là 0 chứ không phải số của năm nay.
+    """
     if officer.annual_enrollment is None:
         return None
-    as_of = _counted_until(period_end)
+    fiscal_year, as_of = period_end.year, _counted_until(period_end)
     achieved = await KpiRepository(db).count_enrollments_ytd(
-        officer.officer_id, as_of.year, as_of_date=as_of
+        officer.officer_id, fiscal_year, as_of_date=as_of
     )
-    return _annual_progress(as_of, officer.annual_enrollment, achieved)
+    return _annual_progress(fiscal_year, as_of, officer.annual_enrollment, achieved)
 
 
 async def team_annual_progress(
@@ -105,20 +112,20 @@ async def team_annual_progress(
 
     ``unit_ids=None`` là toàn trường. ``None`` trả về: chưa đơn vị nào có kế hoạch.
     """
-    as_of = _counted_until(period_end)
+    fiscal_year, as_of = period_end.year, _counted_until(period_end)
     planning = KpiPlanningRepository(db)
-    unit_plans = await planning.list_unit_plans(as_of.year, unit_ids)
+    unit_plans = await planning.list_unit_plans(fiscal_year, unit_ids)
     if not unit_plans:
         return None
     parents = await OrganizationRepository(db).get_parent_map()
     achieved = await KpiRepository(db).count_enrollments_ytd_batch(
-        list(officer_ids), as_of.year, as_of_date=as_of
+        list(officer_ids), fiscal_year, as_of_date=as_of
     )
     progress = _annual_progress(
-        as_of, ka.combined_unit_target(unit_plans, parents), achieved
+        fiscal_year, as_of, ka.combined_unit_target(unit_plans, parents), achieved
     )
     progress["allocated_target"] = ka.allocated_total(
-        await planning.list_allocated_plans(as_of.year, unit_ids)
+        await planning.list_allocated_plans(fiscal_year, unit_ids)
     )
     return progress
 

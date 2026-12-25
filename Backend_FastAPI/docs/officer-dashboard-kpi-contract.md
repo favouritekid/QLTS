@@ -71,6 +71,7 @@ Mục tiêu của một cán bộ tra ở `services/kpi_resolver.py`, dừng ở
 |-------|----------------|---------------|---------------|-------|
 | `annual_target` | `enrollments_annual` | Phần đã giao (trang cá nhân) hoặc tổng kế hoạch đơn vị (trang đội) | `achieved_ytd` (live query) | Cả thẻ là `null` khi chưa giao: hiện "Chưa giao chỉ tiêu". |
 | `as_of` | — | — | — | `achieved_ytd` đếm tới hết ngày này theo giờ Việt Nam: ngày cuối kỳ đang lọc, muộn nhất là hôm nay. Thẻ ghi "Đã nhập học tính tới dd/mm/yyyy". |
+| `fiscal_year` | — | — | — | Năm của ngày cuối kỳ đang lọc. Kỳ kéo sang năm chưa bắt đầu thì chỉ tiêu là của năm ấy và `achieved_ytd` là 0. |
 | `allocated_target` | — | Tổng đã giao cho cán bộ | — | Chỉ có ở trang đội: "Đã giao cho cán bộ X trên Y em". |
 
 Các trường `remaining`, `months_left`, `monthly_target`, `status`, `on_track`, `surplus`, `expected_progress_pct` để `null` có chủ ý: số đã đạt chưa ghi theo ngày nộp tiền nên suy ra sẽ sai. Giao diện không hiện và không tự tính các số ấy.
