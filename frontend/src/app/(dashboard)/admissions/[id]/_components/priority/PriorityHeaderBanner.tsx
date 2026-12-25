@@ -237,7 +237,7 @@ export function PriorityHeaderBanner({ profile, preview, previewGap }: PriorityH
     <div
       data-testid="priority-header-banner"
       data-state={state}
-      className={`flex items-center gap-3 rounded-md border px-4 py-2 text-sm font-medium ${badge.tone}`}
+      className={`flex items-center gap-3 rounded-md border px-4 py-2 text-sm font-medium transition-opacity group-data-[refreshing=true]/priority:opacity-60 ${badge.tone}`}
     >
       <span className="text-base leading-none" aria-hidden="true">
         {badge.icon}

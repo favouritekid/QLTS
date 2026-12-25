@@ -149,7 +149,7 @@ export function EngineResultCard({
     <section
       data-testid="engine-result-card"
       data-state={state}
-      className={`space-y-3 rounded-lg border p-4 ${header.tone}`}
+      className={`space-y-3 rounded-lg border p-4 transition-opacity group-data-[refreshing=true]/priority:opacity-60 ${header.tone}`}
     >
       <div className="flex items-baseline gap-2 text-base font-semibold">
         <span aria-hidden="true">{header.icon}</span>

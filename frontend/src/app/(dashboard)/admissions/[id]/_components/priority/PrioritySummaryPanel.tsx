@@ -188,7 +188,11 @@ export function PrioritySummaryPanel({ profile, preview, previewGap }: PriorityS
       <h3 className="text-base font-semibold">Tóm tắt điểm ưu tiên</h3>
 
       {/* Tổng tạm tính */}
-      <div className="space-y-1 text-sm" data-testid="priority-summary-total" data-state={previewGap ?? undefined}>
+      <div
+        className="space-y-1 text-sm transition-opacity group-data-[refreshing=true]/priority:opacity-60"
+        data-testid="priority-summary-total"
+        data-state={previewGap ?? undefined}
+      >
         {previewGap ? (
           <p className="italic text-muted-foreground">{PREVIEW_GAP_TEXT[previewGap]}</p>
         ) : (

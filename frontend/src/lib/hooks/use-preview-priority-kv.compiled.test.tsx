@@ -34,19 +34,19 @@ vi.mock("../api/priority-kv", () => ({
 const EMPTY: PreviewPriorityKvRequest = { cultural_education_level: null }
 const THCS: PreviewPriorityKvRequest = { cultural_education_level: "graduated_thcs" }
 const THPT: PreviewPriorityKvRequest = { cultural_education_level: "graduated_thpt" }
-const NO_ANSWER = { data: undefined, isError: false }
+const NO_ANSWER = { data: undefined, isError: false, isRefreshing: false }
 
-/** `shown`: cặp [trình độ đang chọn, khu vực hook trả về] ở MỌI lượt vẽ. */
+/** `shown`: [trình độ đang chọn, khu vực hook trả về, có báo sắp được thay không] ở MỌI lượt vẽ. */
 function renderPreview(initial: PreviewPriorityKvRequest) {
   const client = new QueryClient({ defaultOptions: { queries: { retryDelay: 1 } } })
-  const shown: Array<[string | null | undefined, string | null | undefined]> = []
+  const shown: Array<[string | null | undefined, string | null | undefined, boolean]> = []
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   )
   const view = renderHook(
     ({ body }) => {
       const preview = usePreviewPriorityKv(77, body, !!body.cultural_education_level)
-      shown.push([body.cultural_education_level, preview.data?.kv_resolved])
+      shown.push([body.cultural_education_level, preview.data?.kv_resolved, preview.isRefreshing])
       return preview
     },
     { wrapper, initialProps: { body: initial } },
@@ -81,10 +81,10 @@ describe("usePreviewPriorityKv", () => {
 
     await act(async () => calls[1].answer("KV3"))
     await waitFor(() => expect(result.current.data?.kv_resolved).toBe("KV3"))
-    expect(shown).not.toContainEqual(["graduated_thpt", "KV1"])
+    expect(shown.filter(([level, kv]) => level === "graduated_thpt" && kv === "KV1")).toEqual([])
   })
 
-  it("tick đối tượng ưu tiên ⇒ khu vực không biến mất ở lượt vẽ nào, rồi nhận kết quả mới", async () => {
+  it("tick đối tượng ưu tiên ⇒ mọi lượt vẽ còn khu vực, kèm báo sắp được thay cho tới khi có kết quả mới", async () => {
     const { result, rerender, shown } = renderPreview(THCS)
     await callCount(1)
     await act(async () => calls[0].answer("KV1"))
@@ -95,7 +95,8 @@ describe("usePreviewPriorityKv", () => {
     await callCount(2)
     await act(async () => calls[1].answer("KV1 tính lại"))
     await waitFor(() => expect(result.current.data?.kv_resolved).toBe("KV1 tính lại"))
-    expect(shown).not.toContainEqual(["graduated_thcs", undefined])
+    const seen = [...new Set(shown.map(([, kv, refreshing]) => `${kv} · ${refreshing}`))]
+    expect(seen).toEqual(["KV1 · true", "KV1 tính lại · false"])
   })
 
   it("lưu xong máy chủ tính lại ⇒ giữ kết quả đang có lúc chờ; hỏng thì báo hỏng, không giữ kết quả cũ", async () => {
@@ -106,11 +107,11 @@ describe("usePreviewPriorityKv", () => {
 
     act(() => void invalidatePriorityKvPreview(client, 77))
     await callCount(2)
-    expect(result.current.data?.kv_resolved).toBe("KV1")
+    expect(result.current).toEqual({ data: { kv_resolved: "KV1" }, isError: false, isRefreshing: true })
     await act(async () => calls[1].fail())
     await callCount(3) // hỏng thì tự thử lại một lần
     await act(async () => calls[2].fail())
-    await waitFor(() => expect(result.current).toEqual({ data: undefined, isError: true }))
+    await waitFor(() => expect(result.current).toEqual({ data: undefined, isError: true, isRefreshing: false }))
 
     // Báo hỏng là của lựa chọn cũ: đổi lựa chọn thì hết ngay, không chờ lượt mới.
     rerender({ body: THPT })

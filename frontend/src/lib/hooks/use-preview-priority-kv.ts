@@ -60,12 +60,15 @@ function useDebounced<T>(value: T, delay = 500): T {
  * `undefined` tới khi có câu trả lời mới. Giữ kết quả cũ cho đỡ nháy từng làm thẻ hiện khu vực của lựa chọn trước ngay
  * dưới lựa chọn mới.
  *
+ * `isRefreshing`: `data` còn đúng khu vực nhưng sắp được thay (tick đối tượng, duyệt minh chứng, lưu, ấn định tay) ⇒ nơi
+ * gọi làm mờ, vì điểm trên thẻ có thể là điểm trước thao tác vừa rồi.
+ *
  * @param profileId — admission profile ID
  * @param formState — current form snapshot (cultural/vocational/history/etc.)
  * @param enabled — opt-out flag (e.g., when form invalid)
  *
  * @example
- * const { data, isError } = usePreviewPriorityKv(profileId, {
+ * const { data, isError, isRefreshing } = usePreviewPriorityKv(profileId, {
  *   cultural_education_level: useWatch({ control: form.control, name: "cultural_education_level" }),
  *   vocational_qualification: useWatch({ control: form.control, name: "vocational_qualification" }),
  *   academic_history: useWatch({ control: form.control, name: "academic_history" }),
@@ -93,9 +96,12 @@ export function usePreviewPriorityKv(
     retry: 1,
   })
 
-  const isCurrent = sameArea(queryKey, priorityKvQueryKeys.preview(profileId, formState))
+  const formKey = priorityKvQueryKeys.preview(profileId, formState)
+  const isCurrent = sameArea(queryKey, formKey)
+  const data = isCurrent && query.isSuccess ? query.data : undefined
   return {
-    data: isCurrent && query.isSuccess ? query.data : undefined,
+    data,
     isError: isCurrent && query.isError,
+    isRefreshing: !!data && (query.isFetching || hashKey(queryKey) !== hashKey(formKey)),
   }
 }

@@ -26,7 +26,7 @@ vi.mock("../priority/UtEvidenceCards", () => ({
 vi.mock("@/lib/hooks/use-preview-priority-kv", () => ({
   usePreviewPriorityKv: (_profileId: number, body: PreviewPriorityKvRequest) => {
     previewBodies.push(body)
-    return { data: previewData, isError: previewFailed }
+    return { data: previewData, isError: previewFailed, isRefreshing: previewRefreshing }
   },
 }))
 
@@ -34,6 +34,7 @@ const previewBodies: PreviewPriorityKvRequest[] = []
 const lastPreview = () => previewBodies[previewBodies.length - 1]
 let previewData: PreviewPriorityKvResponse | undefined
 let previewFailed = false
+let previewRefreshing = false
 const OLD_SNAPSHOT = {
   kv_resolved: "KV2",
   breakdown: { area_bonus: 0.25 },
@@ -42,10 +43,9 @@ const OLD_SNAPSHOT = {
 const KV1 = { kv_resolved: "KV1", requires_manual_override: false, reason: null, area_bonus: 0.75 } as PreviewPriorityKvResponse
 
 /** Dải đầu trang, thẻ khu vực, thẻ tổng điểm (thẻ này chỉ mang trạng thái khi CHƯA có kết quả). */
-const cardStates = () =>
-  ["priority-header-banner", "engine-result-card", "priority-summary-total"].map((id) =>
-    screen.getByTestId(id).getAttribute("data-state"),
-  )
+const cards = () =>
+  ["priority-header-banner", "engine-result-card", "priority-summary-total"].map((id) => screen.getByTestId(id))
+const cardStates = () => cards().map((card) => card.getAttribute("data-state"))
 const all = (state: string) => [state, state, state]
 
 let form: UseFormReturn<AdmissionProfileUpdateInput>
@@ -91,6 +91,7 @@ describe("PriorityTab sau khi biên dịch", () => {
     previewBodies.length = 0
     previewData = undefined
     previewFailed = false
+    previewRefreshing = false
   })
 
   it("đổi trình độ văn hoá ⇒ phần tính thử khu vực nhận giá trị mới", () => {
@@ -124,6 +125,15 @@ describe("PriorityTab sau khi biên dịch", () => {
     render(<ProfilePage saved={{ priority_resolution_snapshot: OLD_SNAPSHOT }} />)
     expect(cardStates()).toEqual(all(state))
     expect(screen.getByTestId("priority-tab-workbench")).not.toHaveTextContent(/KV2|0[.,]25|Quản lý chọn/)
+  })
+
+  it("máy chủ đang tính lại ⇒ ba thẻ mờ đi tại chỗ, vẫn hiện kết quả", () => {
+    previewData = KV1
+    previewRefreshing = true
+    render(<ProfilePage />)
+    expect(cardStates()).toEqual(["happy", "happy", null])
+    expect(screen.getByTestId("priority-tab-workbench")).toHaveAttribute("data-refreshing", "true")
+    for (const card of cards()) expect(card).toHaveClass("group-data-[refreshing=true]/priority:opacity-60")
   })
 
   it("hồ sơ đã nộp ⇒ ba thẻ theo ảnh chụp đã chốt, không chờ phần tính thử", () => {

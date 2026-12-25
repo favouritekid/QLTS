@@ -92,7 +92,7 @@ export function PriorityTab({
   // Post-submit profiles → snapshot is frozen contract authoritative;
   // preview query không fire để tránh race với snapshot semantics.
   const isDraft = profile.status === "draft"
-  const { data: preview, isError: previewFailed } = usePreviewPriorityKv(
+  const { data: preview, isError: previewFailed, isRefreshing } = usePreviewPriorityKv(
     profile.id,
     {
       cultural_education_level: cultural ?? null,
@@ -133,7 +133,8 @@ export function PriorityTab({
     null
 
   return (
-    <div className="space-y-4" data-testid="priority-tab-workbench">
+    // `data-refreshing`: ba thẻ kết quả tự làm mờ, giữ nguyên chiều cao để các ô bên dưới không nhảy.
+    <div className="group/priority space-y-4" data-testid="priority-tab-workbench" data-refreshing={isRefreshing}>
       {/* Compact header — 1-dòng "Tạm tính KV + UT = +X,XXđ" with state badge */}
       <PriorityHeaderBanner profile={statusProfile} preview={preview ?? null} previewGap={previewGap} />
 
