@@ -1324,15 +1324,17 @@ Trang web gián đoạn khoảng nửa phút (đo trên máy thử) và không m
 
 1. Dữ liệu không hỏng.
 2. Migration của bản mới chỉ THÊM (bảng, cột có mặc định, quyền): không xoá, không đổi tên, không siết ràng buộc trên bảng cũ.
-3. Bản cũ đã chạy thử trên lược đồ mới.
+3. Bản cũ đã chạy thử trên lược đồ mới, cả phần đọc lẫn các luồng GHI. Chỉ THÊM chưa đủ: cột mới có mặc định thì bản cũ vẫn ghi được, không báo lỗi, mà bản ghi có thể thiếu nghĩa (ví dụ lùi qua PR #816: nộp lại hồ sơ thì khu vực ưu tiên để trống). Mọi luồng như vậy phải ngừng được trong lúc chạy bản cũ.
 
-Thiếu một điều ⇒ §8.1. Mục này không khôi phục CSDL và không `alembic downgrade`.
+Thiếu một điều ⇒ §8.1. Mục này không khôi phục CSDL và không `alembic downgrade`. Nó vẫn có ghi CSDL: backend cũ lúc khởi động chạy `sync_notification_rules`, thêm quy tắc thông báo và kênh gửi mặc định mà danh mục của nó có còn CSDL thiếu; hàng đang có giữ nguyên.
 
-**Trước khi chạy:** báo người dùng ngừng những việc chỉ bản mới làm đủ, vì bản cũ vẫn nhận mà không báo gì (ví dụ lùi qua PR #816: nộp lại hồ sơ thì khu vực ưu tiên không được lưu). Còn thời gian thì làm bước 1–2 mục 6b của `Documents/PRODUCTION_DEPLOY_GUIDE.md` ngay trước Step 3, vì Step 3 tạo lại celery-worker.
+**Trước khi chạy:** báo người dùng ngừng các luồng ghi thiếu nghĩa ở điều 3, vì bản cũ vẫn nhận mà không báo gì. Còn thời gian thì làm bước 1–2 mục 6b của `Documents/PRODUCTION_DEPLOY_GUIDE.md` ngay trước Step 3, vì Step 3 tạo lại celery-worker.
 
 ```bash
-cd /opt/qlts
+cd /opt/qlts || exit 1
 [ -n "${QLTS_ROLLBACK_TAG:-}" ] || { echo "chưa export QLTS_ROLLBACK_TAG (tên thư mục trong /opt/qlts-ops/rollback) — DỪNG"; exit 1; }
+# Cửa sổ lệnh còn sót hai biến này thì Step 4 áp nginx theo tệp compose / tệp env khác với Step 3.
+unset QLTS_COMPOSE_EXTRA QLTS_COMPOSE_ENV_FILE
 export QLTS_ROLLBACK_LOCAL_ONLY=1
 export QLTS_ROLLBACK_MANIFEST="/opt/qlts-ops/rollback/$QLTS_ROLLBACK_TAG/rollback_manifest_$QLTS_ROLLBACK_TAG.txt"
 # Cùng khoá với deploy.sh: ba script gọi dưới đây không tự giữ khoá nào.
@@ -1361,25 +1363,32 @@ set -a && source .env.production && set +a
 # Step 3: bốn dịch vụ ứng dụng về ảnh cũ. Từ đây tới hết Step 4 trang web chưa vào được: chạy liền nhau.
 bash scripts/rollback-up.sh apply || exit 1
 # Step 4: nginx về ảnh cũ. KHÔNG bỏ qua: nginx chỉ hỏi địa chỉ backend / frontend lúc nó khởi động.
-QLTS_NGINX_ANH_GHIM="$NGINX_ANH_GHIM" bash scripts/nginx-apply.sh "$DOMAIN" || exit 1
+# `:?` chặn ngay tại lời gọi: biến rỗng thì script áp ảnh nginx của bản đang lỗi rồi báo ĐẠT.
+QLTS_NGINX_ANH_GHIM="${NGINX_ANH_GHIM:?thiếu ảnh nginx của bản cũ}" bash scripts/nginx-apply.sh "$DOMAIN" || exit 1
 # Step 5: ghi marker. Step 3 chưa ghi được ("marker CHƯA ghi" là đúng) vì lúc ấy nginx còn ảnh mới.
+# Lệnh này trả 0 cả khi marker CHƯA ghi, nên phải đọc lại chính tệp marker.
 bash scripts/rollback-up.sh apply --no-deps || exit 1
+MARKER_SHA=$(awk -F'\t' '$1=="# deployed-sha"{print $2}' /opt/qlts-ops/rollback/last-deploy.marker)
+[ "$MARKER_SHA" = "$PRE_SHA" ] || { echo "marker ghi '$MARKER_SHA', phải là $PRE_SHA — DỪNG, xem dòng 'marker CHƯA ghi' ở trên"; exit 1; }
 
-# Step 6: đo như người dùng. PHẢI ra 200, 200, rồi SHA của bản cũ.
-for d in /health /login; do curl -s -o /dev/null -w "$d %{http_code}\n" --resolve "$DOMAIN:443:127.0.0.1" "https://$DOMAIN$d"; done
-awk -F'\t' '$1=="# deployed-sha"{print $2}' /opt/qlts-ops/rollback/last-deploy.marker
+# Step 6: đo như người dùng.
+for d in /health /login; do
+  MA_HTTP=$(curl -s -o /dev/null -m 20 -w '%{http_code}' --resolve "$DOMAIN:443:127.0.0.1" "https://$DOMAIN$d")
+  [ "$MA_HTTP" = "200" ] || { echo "$d ra $MA_HTTP, phải là 200 — DỪNG"; exit 1; }
+done
 exec 9>&-   # nhả khoá deploy
+echo "ĐẠT: trang web đang chạy bản cũ $PRE_SHA"
 ```
 
-Bước nào đỏ thì sửa nguyên nhân rồi chạy lại cả khối: bước đã xong chạy lại không hại gì.
+Chỉ khi thấy dòng `ĐẠT: trang web đang chạy bản cũ` mới là lùi xong. Bước nào đỏ thì sửa nguyên nhân rồi chạy lại cả khối: bước đã xong chạy lại không hại gì.
 
 - Step 3 đỏ, backend khởi động lại liên tục, nhật ký có `Can't locate revision` ⇒ cờ chưa tới container. Dữ liệu không mất; chạy lại từ đầu.
-- Xong Step 5 mà còn 502 ⇒ nginx giữ địa chỉ cũ. Chạy `docker restart -t 10` với CID của nginx (lấy bằng `docker compose -f docker-compose.yml --env-file .env.production --profile production ps -q nginx`).
+- Step 6 ra 502 ⇒ nginx giữ địa chỉ cũ. Chạy `docker restart -t 10` với CID của nginx (lấy bằng `docker compose -f docker-compose.yml --env-file .env.production --profile production ps -q nginx`).
 
 **Lên lại bản mới:** mở cửa sổ lệnh MỚI (cửa sổ cũ còn giữ cờ `false`), trả cờ rồi deploy theo đường thường.
 
 ```bash
-cd /opt/qlts
+cd /opt/qlts || exit 1
 sed -i 's/^RUN_MIGRATIONS_ON_STARTUP=false$/RUN_MIGRATIONS_ON_STARTUP=true/' .env.production
 grep -qx 'RUN_MIGRATIONS_ON_STARTUP=true' .env.production || { echo "cờ chưa về true — DỪNG"; exit 1; }
 ```

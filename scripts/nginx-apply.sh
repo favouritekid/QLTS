@@ -32,8 +32,8 @@
 #   2. đo hành vi thật của nó (TLS + SNI thật, route backend, route frontend)
 #      bằng `scripts/nginx-verify.sh`. Hỏng ⇒ thoát khác 0, và container đang
 #      phục vụ CHƯA HỀ BỊ ĐỤNG TỚI;
-#   3. đạt ⇒ `up -d`; chỉ khi container vẫn giữ ảnh KHÁC bản vừa chứng minh mới
-#      dựng lại bằng `--force-recreate`.
+#   3. đạt ⇒ ĐÚNG MỘT lần `up -d`; kèm `--force-recreate` chỉ khi container đang có
+#      chạy ảnh KHÁC bản vừa chứng minh.
 #
 # Vì sao KHÔNG `--force-recreate` vô điều kiện (nó từng nằm ở đây): lệnh ấy
 # stop+remove container đang phục vụ TRƯỚC khi có bất kỳ thứ gì được kiểm.
@@ -558,6 +558,23 @@ _anh_cua() {
     esac
 }
 
+# Biến môi trường mà container được TẠO với, đã sắp xếp. Trong đó có khoá bí mật:
+# chỉ để SO, không bao giờ in giá trị.
+_bien_cua() {
+    local cid="$1" ra
+    [ -n "$cid" ] || return 1
+    ra=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$cid" 2>/dev/null) || return 1
+    [ -n "$ra" ] || return 1
+    printf '%s\n' "$ra" | LC_ALL=C sort
+}
+
+# TÊN các biến khác nhau giữa hai danh sách của `_bien_cua`. Dòng không có dạng
+# TÊN=… (vd phần sau của một giá trị nhiều dòng) bị bỏ, không in.
+_ten_bien_lech() {
+    LC_ALL=C comm -3 <(printf '%s\n' "$1") <(printf '%s\n' "$2") \
+        | sed -n 's/^[[:space:]]*\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' | LC_ALL=C sort -u | tr '\n' ' '
+}
+
 # Chờ một service tới trạng thái healthy.
 #
 # Vòng chờ cũ chỉ thoát sớm khi trạng thái đúng chữ "unhealthy" — mà đó KHÔNG
@@ -789,10 +806,18 @@ if ! bash "$SCRIPT_DIR/nginx-verify.sh" "$_CID_CANDIDATE" "$DOMAIN"; then
     error "cấu hình mới không phục vụ được — KHÔNG thay container đang phục vụ (last-good vẫn chạy)"
 fi
 
-# Ghim ảnh ĐÃ ĐƯỢC CHỨNG MINH — phải đọc TRƯỚC `_don_candidate`, vì sau đó
-# container không còn để hỏi.
+# Ghim ảnh và biến môi trường ĐÃ ĐƯỢC CHỨNG MINH — phải đọc TRƯỚC `_don_candidate`,
+# vì sau đó container không còn để hỏi.
 _ANH_DA_CHUNG_MINH=$(_anh_cua "$_CID_CANDIDATE") \
     || error "không đọc được image id bất biến của candidate — từ chối cutover khi không biết vừa chứng minh cho ảnh nào"
+_BIEN_DA_CHUNG_MINH=$(_bien_cua "$_CID_CANDIDATE") \
+    || error "không đọc được biến môi trường của candidate — từ chối cutover khi không biết vừa chứng minh cho cấu hình nào"
+# Chế độ ảnh ghim hứa ĐÚNG ảnh ấy. G1 chỉ so nội dung cấu hình nên không phân biệt
+# được ảnh ghim với một ảnh khác mang cùng cấu hình.
+if [ -n "${_GHIM_ID:-}" ] && [ "$_ANH_DA_CHUNG_MINH" != "$_GHIM_ID" ]; then
+    error "candidate chạy $_ANH_DA_CHUNG_MINH, KHÔNG phải ảnh ghim $_GHIM_ID: tag qlts-nginx:local bị đổi giữa chừng.
+       Container đang phục vụ CHƯA bị đụng tới."
+fi
 
 log "candidate đạt ($_ANH_DA_CHUNG_MINH) — chuyển sang container đang phục vụ"
 _don_candidate
@@ -805,23 +830,33 @@ _don_candidate
 # tại ⇒ `[emerg] host not found`). Ca ấy nay do Nhịp 0 lo: tới đây upstream đã
 # có và đã healthy (`--wait`), và candidate (`--no-deps`) đã nạp được config
 # trên chính các upstream ấy. Khoá: `test_nhip3_luon_no_deps`.
-if ! "${_COMPOSE[@]}" --profile production up -d --no-deps nginx; then
+#
+# `--force-recreate` khi container đang có chạy ảnh KHÁC bản vừa chứng minh: Compose
+# mới so NỘI DUNG ảnh (đo với 5.8.1; 5.3.1 thì so ID), nên build lại ra ID mới mà nội
+# dung y hệt thì `up -d` giữ container cũ, và G2 bên dưới đỏ oan SAU KHI ứng dụng đã
+# thay. Hỏi TRƯỚC rồi ép ngay trong lần `up` duy nhất: `up` thêm lần nữa để sửa là mở
+# một khe cho tag hoặc `.env` đổi giữa hai lần. `-a`: setup-ssl.sh đã DỪNG nginx để
+# nhường cổng 80. Chưa có container, hoặc không đọc được ảnh của nó, thì không ép: G2 quyết.
+_CID_NGINX=$("${_COMPOSE[@]}" --profile production ps -aq nginx | head -1) \
+    || error "không hỏi được container nginx đang có — container đang phục vụ CHƯA bị đụng tới"
+_EP_DUNG_LAI=()
+if _ANH_TRUOC_UP=$(_anh_cua "$_CID_NGINX") && [ "$_ANH_TRUOC_UP" != "$_ANH_DA_CHUNG_MINH" ]; then
+    _EP_DUNG_LAI=(--force-recreate)
+    log "container nginx đang có chạy ảnh khác ($_ANH_TRUOC_UP) — sẽ dựng lại bằng ảnh đã chứng minh"
+fi
+# `up` lấy ảnh theo TAG, không theo ID vừa chứng minh ⇒ tag phải còn trỏ đúng ảnh ấy.
+# Đặt SÁT lệnh `up`; tag đổi trong lúc chính `up` đang chạy thì G2 bắt.
+_ANH_SAP_AP=$(_doc_id_anh qlts-nginx:local) \
+    || error "không đọc được qlts-nginx:local ngay trước khi áp — container đang phục vụ CHƯA bị đụng tới"
+if [ "$_ANH_SAP_AP" != "$_ANH_DA_CHUNG_MINH" ]; then
+    error "tag qlts-nginx:local đã ĐỔI sau khi candidate đạt:
+       đã chứng minh : $_ANH_DA_CHUNG_MINH
+       tag đang trỏ  : $_ANH_SAP_AP
+       Có ai đang build nginx? Container đang phục vụ CHƯA bị đụng tới; chạy lại: bash scripts/nginx-apply.sh \"$DOMAIN\""
+fi
+if ! "${_COMPOSE[@]}" --profile production up -d --no-deps "${_EP_DUNG_LAI[@]}" nginx; then
     _nhat_ky nginx
     error "không áp được cấu hình nginx"
-fi
-
-# Compose mới so NỘI DUNG ảnh (đo với 5.8.1; 5.3.1 thì so ID): build lại ra ID mới mà
-# nội dung y hệt thì `up -d` giữ nguyên container cũ, và G2 bên dưới đỏ oan SAU KHI
-# ứng dụng đã thay. Ảnh còn khác bản đã chứng minh thì dựng lại đúng một lần. Lúc này
-# candidate đã đạt nên không phải là phá last-good khi chưa kiểm.
-# Không đọc được image id thì KHÔNG dựng lại: để G2 dừng với đúng lý do.
-_CID_NGINX=$("${_COMPOSE[@]}" --profile production ps -q nginx | head -1)
-if _ANH_SAU_UP=$(_anh_cua "$_CID_NGINX") && [ "$_ANH_SAU_UP" != "$_ANH_DA_CHUNG_MINH" ]; then
-    log "Compose giữ nguyên container nginx cũ ($_ANH_SAU_UP) — dựng lại bằng ảnh đã chứng minh"
-    if ! "${_COMPOSE[@]}" --profile production up -d --no-deps --force-recreate nginx; then
-        _nhat_ky nginx
-        error "không dựng lại được nginx bằng ảnh đã chứng minh"
-    fi
 fi
 
 if ! _cho_healthy nginx 120; then
@@ -850,14 +885,24 @@ if [ "$_ANH_DANG_PHUC_VU" != "$_ANH_DA_CHUNG_MINH" ]; then
     error "nginx đang phục vụ BẢN ẢNH KHÁC với bản đã được chứng minh:
        đã chứng minh : $_ANH_DA_CHUNG_MINH
        đang phục vụ  : $_ANH_DANG_PHUC_VU
-       Đã dựng lại một lần mà vẫn lệch: tag 'qlts-nginx:local' đã đổi giữa chừng? Đừng tuyên bố cấu hình mới đã được áp."
+       Tag 'qlts-nginx:local' đổi ngay trong lúc \`up\`, hay Compose vẫn giữ container cũ? Đừng tuyên bố cấu hình mới đã được áp."
+fi
+
+# Cùng ảnh chưa phải cùng CẤU HÌNH: `up` đọc lại $_ENV_FILE lúc nó chạy. Biến chỉ đến
+# từ tệp ấy mà đổi sau khi candidate đạt thì container thật mang giá trị CHƯA ai đo —
+# vd cần gạt đóng băng tuyển sinh, thứ mà `nginx-verify.sh` không thử nên vẫn xanh.
+_BIEN_DANG_PHUC_VU=$(_bien_cua "$_CID_NGINX") \
+    || error "không đọc được biến môi trường của nginx đang phục vụ — KHÔNG tuyên bố deploy thành công"
+if [ "$_BIEN_DANG_PHUC_VU" != "$_BIEN_DA_CHUNG_MINH" ]; then
+    error "nginx đang phục vụ với BIẾN MÔI TRƯỜNG khác bản đã được chứng minh: $(_ten_bien_lech "$_BIEN_DA_CHUNG_MINH" "$_BIEN_DANG_PHUC_VU")
+       $_ENV_FILE đổi giữa chừng? Xem lại tệp ấy rồi chạy lại: bash scripts/nginx-apply.sh \"$DOMAIN\""
 fi
 
 if ! bash "$SCRIPT_DIR/nginx-verify.sh" "$_CID_NGINX" "$DOMAIN"; then
     _nhat_ky nginx
     error "nginx đang chạy nhưng KHÔNG phục vụ đúng — xem log phía trên"
 fi
-log "nginx healthy, chạy đúng ảnh đã chứng minh ($_ANH_DANG_PHUC_VU), và đã được đo bằng request thật — cấu hình mới đã được áp"
+log "nginx healthy, chạy đúng ảnh đã chứng minh ($_ANH_DANG_PHUC_VU) với đúng biến môi trường đã chứng minh, và đã được đo bằng request thật — cấu hình mới đã được áp"
 # Đặt SAU phép đo cuối cùng: trap EXIT đọc cờ này để KHÔNG trả tag local khi đã
 # thành công (xem `_khoi_phuc_tag_local`).
 _GHIM_DA_AP=1

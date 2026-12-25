@@ -617,7 +617,7 @@ docker exec qlts-postgres-1 psql -U qlts -d qlts_production -c "
 
 Nếu deploy lỗi nghiêm trọng:
 
-Dữ liệu không hỏng và migration của bản mới chỉ THÊM ⇒ RUNBOOK §8.5 (giữ nguyên dữ liệu, gián đoạn khoảng nửa phút).
+Dữ liệu không hỏng, migration của bản mới chỉ THÊM, và bản cũ đã chạy thử trên lược đồ mới kể cả luồng GHI ⇒ RUNBOOK §8.5 (giữ nguyên dữ liệu, gián đoạn khoảng nửa phút).
 Mọi ca khác: MỘT quy trình duy nhất, MỘT nguồn lệnh: **RUNBOOK §8.1**
 (`Documents/ADMISSION_PRODUCTION_REPLACEMENT_RUNBOOK.md`) — lùi bằng ẢNH ĐÃ GHIM (tag Step 3b của
 `scripts/deploy.sh`), không build lại từ một commit cũ. Mục này KHÔNG chép lại khối lệnh: bản

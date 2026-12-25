@@ -550,18 +550,18 @@ def test_deploy_KHONG_con_khoi_dong_nginx_o_step8():
 def test_khong_force_recreate_container_dang_phuc_vu_khi_chua_kiem():
     """`--force-recreate nginx` phá last-good; chỉ được chạy SAU khi candidate đã đạt.
 
-    Neo vào ĐÚNG chuỗi lệnh chứ không phải "có `--force-recreate` ở đâu đó và
-    có chữ `nginx` ở đâu đó" — bản guard trước khớp cả khi cờ ấy nằm trên một
-    service hoàn toàn khác (`up -d --force-recreate backend` cũng làm nó xanh).
-    Điều kiện "chỉ khi ảnh còn lệch" đo bằng lượt chạy thật: ca13, ca14 và
-    `test_nhip3_luon_no_deps`.
+    Cờ nằm trong một mảng rồi mới ghép vào lệnh `up`, nên neo vào MỌI chỗ cờ ấy
+    xuất hiện mà không phải của `nginx-candidate`. Điều kiện "chỉ khi ảnh khác"
+    đo bằng lượt chạy thật: ca13, ca14.
     """
     ma = _ma_lenh(_APPLY)
     assert re.search(r"--force-recreate\s+nginx-candidate\b", ma), (
         "candidate PHẢI được dựng lại mỗi lần — nó là bản nháp"
     )
     chung_minh = ma.index("_ANH_DA_CHUNG_MINH=$(")
-    for m in re.finditer(r"--force-recreate\s+nginx\b(?!-candidate)", ma):
+    cho_that = list(re.finditer(r"--force-recreate\b(?!\s+nginx-candidate\b)", ma))
+    assert cho_that, "không thấy cờ ép dựng lại nginx đang phục vụ — guard đang xanh vô nghĩa"
+    for m in cho_that:
         assert m.start() > chung_minh, (
             "`--force-recreate nginx` đứng TRƯỚC chỗ candidate được chứng minh: container "
             "đang phục vụ bị stop+remove khi cấu hình mới chưa được kiểm, không có đường lùi"
@@ -793,6 +793,15 @@ _qlts_mo_hinh_anh() {
       *State.Running*)    echo "${STUB_RUNNING:-true}" ;;
       *State.ExitCode*)   echo "0" ;;
       *Config.Image*)     echo "qlts-nginx:local" ;;
+      *Config.Env*)
+        # `STUB_BIEN_CANDIDATE` / `STUB_BIEN_NGINX`: env của container, mỗi dòng một biến; RỖNG = đọc
+        # không ra gì. Mặc định hai bên CÙNG biến nhưng KHÁC thứ tự: Compose không giữ thứ tự env.
+        if [ "$_cid" = "$_cid_ngx" ]; then
+          printf '%s\n' "${STUB_BIEN_NGINX-@BIEN_NGUOC@}"
+        else
+          printf '%s\n' "${STUB_BIEN_CANDIDATE-@BIEN@}"
+        fi
+        ;;
       *.Image*)
         if [ "$_cid" = "$_cid_ngx" ]; then
           # `STUB_ANH_NGINX_SAU_DUNG_LAI`: ảnh của nginx SAU `up --force-recreate nginx`.
@@ -810,6 +819,18 @@ _qlts_mo_hinh_anh() {
     esac
     exit 0 ;;
   image)
+    for _a in "$@"; do _last="$_a"; done
+    case "$_last" in
+      qlts-nginx:local|qlts-nginx:truoc-ghim-*)
+        # Tag mà `up` phân giải. `STUB_ANH_LOCAL`: mặc định = ảnh của candidate (chưa ai đổi tag);
+        # `STUB_ANH_LOCAL_LOI`: thông điệp lỗi của docker, rc 1.
+        [ -z "${STUB_ANH_LOCAL_LOI:-}" ] || { printf '%s\n' "$STUB_ANH_LOCAL_LOI" >&2; exit 1; }
+        printf '%s\n' "${STUB_ANH_LOCAL:-${STUB_ANH_CANDIDATE:-}}"
+        exit 0 ;;
+      qlts-nginx:*)   # ảnh ghim của bản lùi
+        printf '%s\n' "${STUB_ANH_GHIM:-}"
+        exit 0 ;;
+    esac
     # `STUB_NEN_CO_RA` / `STUB_NEN_CO_LOI`: thứ `image inspect` ảnh nền in ra
     # stdout / stderr TRƯỚC mã thoát `STUB_NEN_CO_RC` — dựng ca "No such image"
     # (vắng) tách khỏi lỗi Docker khác, kể cả lỗi mà VẪN in một ID trông hợp lệ.
@@ -957,11 +978,20 @@ printf '%s\n' "@TIEN_TO@${*//$'\n'/ }" >> "$_L"
 """
 
 
+_BIEN_NGINX_GIA = [
+    "DOMAIN=nginx-test.local",
+    "NGINX_ADMISSION_FROZEN=false",
+    "SOCKET_PROXY_KEY=khoa-gia-cua-stub",
+]
+
+
 def _ma_stub_docker(tien_to: str, than: str) -> str:
     """Ghép một `docker` giả: nhật ký + LÕI G1/G2 dùng chung + thân riêng."""
     return (
         _DAU_STUB_DOCKER.replace("@TIEN_TO@", tien_to)
         + _LOI_STUB_ANH.replace("@MOC@", _MOC_LIET_KE_STUB)
+        .replace("@BIEN@", "\n".join(_BIEN_NGINX_GIA))
+        .replace("@BIEN_NGUOC@", "\n".join(reversed(_BIEN_NGINX_GIA)))
         + '_qlts_mo_hinh_anh "$@"\n'
         + than
     )
@@ -990,12 +1020,25 @@ case "${1:-}" in
         for _a in "${_args[@]}"; do case "$_a" in -*) ;; *) _svc="$_a" ;; esac; done
         case "$_svc" in
           nginx-candidate) echo "$_cid_cand" ;;
-          nginx)           echo "$_cid_ngx" ;;
+          nginx)
+            [ "${STUB_PS_NGINX_RC:-0}" = "0" ] || exit "$STUB_PS_NGINX_RC"
+            # `STUB_NGINX_TRUOC_UP`: container nginx TRƯỚC lần `up` đầu — `chua-co` (VPS mới) hoặc
+            # `da-dung` (setup-ssl.sh dừng nó để nhường cổng 80; chỉ `ps -a` mới thấy).
+            if [ ! -e "${QLTS_STUB_LOG:?}.nginx-da-up" ]; then
+              case "${STUB_NGINX_TRUOC_UP:-dang-chay}: ${_args[*]} " in
+                chua-co:*) exit 0 ;;
+                *" -aq "*) ;;
+                da-dung:*) exit 0 ;;
+              esac
+            fi
+            echo "$_cid_ngx" ;;
         esac
         exit 0 ;;
       up)
         case " ${_args[*]} " in
-          *" --force-recreate "*" nginx "*|*" --force-recreate nginx "*) : > "${QLTS_STUB_LOG:?}.nginx-dung-lai" ;;
+          *" nginx "*)
+            : > "${QLTS_STUB_LOG:?}.nginx-da-up"
+            case " ${_args[*]} " in *" --force-recreate "*) : > "$QLTS_STUB_LOG.nginx-dung-lai" ;; esac ;;
         esac
         exit "${STUB_COMPOSE_RC:-0}" ;;
       *) exit "${STUB_COMPOSE_RC:-0}" ;;
@@ -1756,33 +1799,102 @@ def _cac_lenh_up_nginx(repo: Path) -> list[set[str]]:
     return [co for co, dv in _lenh_up_trong_nhat_ky(_nhat_ky_apply(repo)) if dv == ["nginx"]]
 
 
-@_bo_qua_neu_khong_chay_duoc_bash
-def test_ca13_compose_giu_container_cu_thi_DUNG_LAI_dung_mot_lan(tmp_path):
-    """Compose mới so nội dung ảnh ⇒ `up -d` trả 0 mà container vẫn giữ ảnh cũ.
+_GHIM = {"QLTS_NGINX_ANH_GHIM": "qlts-nginx:pre-ghim"}
 
-    Script phải tự dựng lại nginx bằng ảnh đã chứng minh rồi đi tiếp tới đích, thay vì dừng deploy khi ứng dụng đã thay.
+
+@_bo_qua_neu_khong_chay_duoc_bash
+@pytest.mark.parametrize("bien, ep_dung_lai", [
+    pytest.param({"STUB_ANH_NGINX": _ANH_A}, False, id="cung-anh"),
+    pytest.param({"STUB_ANH_NGINX": _ANH_B, "STUB_ANH_NGINX_SAU_DUNG_LAI": _ANH_A}, True, id="khac-anh"),
+    pytest.param({"STUB_ANH_NGINX": _ANH_A, "STUB_NGINX_TRUOC_UP": "chua-co"}, False, id="chua-co-container"),
+    pytest.param({"STUB_ANH_NGINX": _ANH_B, "STUB_ANH_NGINX_SAU_DUNG_LAI": _ANH_A,
+                  "STUB_NGINX_TRUOC_UP": "da-dung"}, True, id="khac-anh-container-da-dung"),
+    pytest.param({**_GHIM, "STUB_ANH_GHIM": _ANH_A, "STUB_ANH_NGINX": _ANH_B,
+                  "STUB_ANH_NGINX_SAU_DUNG_LAI": _ANH_A}, True, id="lui-ve-anh-ghim"),
+])
+def test_ca13_dung_MOT_lan_up_va_chi_ep_dung_lai_khi_khac_anh(tmp_path, bien, ep_dung_lai):
+    """Compose mới so nội dung ảnh ⇒ `up -d` trần trả 0 mà container vẫn giữ ảnh cũ: phải ép.
+
+    Ép ngay trong lần `up` duy nhất. `up` lần hai để sửa là thêm một khe cho tag hoặc `.env` đổi giữa hai lần.
+    Cùng ảnh mà vẫn ép là khởi động lại nginx vô ích.
     """
     repo, anh = _san_khau_ngx(tmp_path)
-    kq = _chay_apply(repo, anh, STUB_ANH_CANDIDATE=_ANH_A, STUB_ANH_NGINX=_ANH_B,
-                     STUB_ANH_NGINX_SAU_DUNG_LAI=_ANH_A)
-    assert kq.returncode == 0, f"dựng lại xong đúng ảnh mà vẫn đỏ:\n{kq.stdout}\n{kq.stderr}"
+    kq = _chay_apply(repo, anh, STUB_ANH_CANDIDATE=_ANH_A, **bien)
+    assert kq.returncode == 0, f"phải tới đích:\n{kq.stdout}\n{kq.stderr}"
     up = _cac_lenh_up_nginx(repo)
-    assert ["--force-recreate" in co for co in up] == [False, True], (
-        f"phải là `up` thường trước, rồi ĐÚNG MỘT lần dựng lại: {up}")
-    assert all("--no-deps" in co for co in up), (
-        f"thiếu `--no-deps` ⇒ dựng lại nginx kéo theo backend / frontend: {up}")
+    assert len(up) == 1 and "--no-deps" in up[0], f"phải ĐÚNG MỘT lệnh `up --no-deps … nginx`: {up}"
+    assert ("--force-recreate" in up[0]) is ep_dung_lai, f"ép dựng lại sai chỗ (mong {ep_dung_lai}): {up}"
 
 
 @_bo_qua_neu_khong_chay_duoc_bash
-def test_ca14_khong_doc_duoc_anh_dang_phuc_vu_thi_DO_va_KHONG_dung_lai(tmp_path):
-    """Không biết nginx đang chạy ảnh nào thì không được đụng tới nó."""
+def test_ca14_khong_doc_duoc_anh_dang_phuc_vu_thi_DO_va_KHONG_ep_dung_lai(tmp_path):
+    """Không biết nginx đang chạy ảnh nào thì không được ép dựng lại nó."""
     repo, anh = _san_khau_ngx(tmp_path)
     kq = _chay_apply(repo, anh, STUB_ANH_CANDIDATE=_ANH_A, STUB_ANH_NGINX="qlts-nginx:local")
     ra = kq.stdout + kq.stderr
     assert kq.returncode != 0 and "image id bất biến của nginx đang phục vụ" in ra, (
         f"phải dừng đúng lý do 'không đọc được image id':\n{ra}")
     up = _cac_lenh_up_nginx(repo)
-    assert len(up) == 1 and "--force-recreate" not in up[0], f"đã dựng lại nginx khi chưa biết ảnh: {up}"
+    assert len(up) == 1 and "--force-recreate" not in up[0], f"đã ép dựng lại nginx khi chưa biết ảnh: {up}"
+
+
+@_bo_qua_neu_khong_chay_duoc_bash
+@pytest.mark.parametrize("bien, ly_do", [
+    pytest.param({"STUB_ANH_LOCAL": _ANH_B}, "đã ĐỔI sau khi candidate đạt", id="tag-tro-anh-khac"),
+    pytest.param({"STUB_ANH_LOCAL_LOI": "Error response from daemon: No such image: qlts-nginx:local"},
+                 "không đọc được qlts-nginx:local", id="tag-bi-xoa"),
+    pytest.param({"STUB_PS_NGINX_RC": "1"}, "không hỏi được container nginx đang có", id="compose-ps-loi"),
+    pytest.param({"STUB_BIEN_CANDIDATE": ""}, "không đọc được biến môi trường của candidate",
+                 id="khong-doc-duoc-bien"),
+    # Tag local = ảnh candidate, nên chỉ phép so với ảnh ghim thấy được ca này.
+    pytest.param({**_GHIM, "STUB_ANH_GHIM": _ANH_B}, "KHÔNG phải ảnh ghim", id="khong-phai-anh-ghim"),
+])
+def test_ca15_chua_chac_se_ap_dung_thu_da_chung_minh_thi_KHONG_dung_toi_nginx(tmp_path, bien, ly_do):
+    """`up` lấy ảnh theo TAG và biến theo `.env`: chưa chắc hai thứ ấy còn đúng thì dừng TRƯỚC `up`."""
+    repo, anh = _san_khau_ngx(tmp_path)
+    kq = _chay_apply(repo, anh, STUB_ANH_CANDIDATE=_ANH_A, STUB_ANH_NGINX=_ANH_A, **bien)
+    ra = kq.stdout + kq.stderr
+    assert kq.returncode != 0 and ly_do in ra, f"phải dừng vì '{ly_do}':\n{ra}"
+    assert _cac_lenh_up_nginx(repo) == [], f"đã đụng tới container đang phục vụ:\n{_nhat_ky_apply(repo)}"
+
+
+def _bien_nginx_gia(**doi: str | None) -> str:
+    """`_BIEN_NGINX_GIA` với vài biến đổi giá trị; `None` = bỏ hẳn biến ấy."""
+    bien = {**dict(d.split("=", 1) for d in _BIEN_NGINX_GIA), **doi}
+    return "\n".join(f"{t}={v}" for t, v in bien.items() if v is not None)
+
+
+@_bo_qua_neu_khong_chay_duoc_bash
+@pytest.mark.parametrize("bien_nginx, ten", [
+    pytest.param(_bien_nginx_gia(NGINX_ADMISSION_FROZEN="true"), "NGINX_ADMISSION_FROZEN", id="can-gat-dong-bang"),
+    pytest.param(_bien_nginx_gia(SOCKET_PROXY_KEY="bi-mat-moi"), "SOCKET_PROXY_KEY", id="khoa-bi-mat"),
+    pytest.param(_bien_nginx_gia(SOCKET_PROXY_KEY="bi-mat-moi\nbi-mat-dong-hai"), "SOCKET_PROXY_KEY",
+                 id="gia-tri-nhieu-dong"),
+    pytest.param(_bien_nginx_gia(DOMAIN=None), "DOMAIN", id="thieu-mot-bien"),
+])
+def test_ca16_cung_anh_ma_khac_bien_moi_truong_thi_DO_va_chi_in_TEN(tmp_path, bien_nginx, ten):
+    """`.env` đổi sau khi candidate đạt ⇒ container thật mang cấu hình chưa ai đo, dù đúng ảnh.
+
+    `nginx-verify.sh` không thử luồng ghi tuyển sinh nên không thấy cần gạt đóng băng bị đổi.
+    """
+    repo, anh = _san_khau_ngx(tmp_path)
+    kq = _chay_apply(repo, anh, STUB_ANH_CANDIDATE=_ANH_A, STUB_ANH_NGINX=_ANH_A, STUB_BIEN_NGINX=bien_nginx)
+    ra = kq.stdout + kq.stderr
+    dong = [d for d in ra.splitlines() if "BIẾN MÔI TRƯỜNG khác" in d]
+    assert kq.returncode != 0 and len(dong) == 1, f"biến lệch mà không đỏ đúng lý do:\n{ra}"
+    assert dong[0].rsplit(":", 1)[1].split() == [ten], f"phải nêu ĐÚNG tên biến lệch: {dong[0]}"
+    for bi_mat in ("khoa-gia-cua-stub", "bi-mat-moi", "bi-mat-dong-hai"):
+        assert bi_mat not in ra, "GIÁ TRỊ của biến bị in ra log"
+
+
+@_bo_qua_neu_khong_chay_duoc_bash
+def test_ca17_khong_doc_duoc_bien_cua_nginx_dang_phuc_vu_thi_DO(tmp_path):
+    """Không so được thì không được coi là khớp."""
+    repo, anh = _san_khau_ngx(tmp_path)
+    kq = _chay_apply(repo, anh, STUB_ANH_CANDIDATE=_ANH_A, STUB_ANH_NGINX=_ANH_A, STUB_BIEN_NGINX="")
+    ra = kq.stdout + kq.stderr
+    assert kq.returncode != 0 and "không đọc được biến môi trường của nginx đang phục vụ" in ra, (
+        f"phải dừng đúng lý do:\n{ra}")
 
 
 @_bo_qua_neu_khong_chay_duoc_bash
@@ -5593,37 +5705,24 @@ def _la_build_nginx(dong: str) -> bool:
     return "nginx" in sau
 
 
-_AP_ANH_GHIM = re.compile(
-    r'(?<!\S)QLTS_NGINX_ANH_GHIM="\$(?P<bien>\w+)"\s+bash\s+scripts/nginx-apply\.sh\b'
+# Lời gọi áp ẢNH GHIM của bản lùi: ảnh cần áp KHÔNG phải ảnh dựng từ cây nên không đòi build. Nhưng biến
+# rỗng thì script lặng lẽ áp `qlts-nginx:local`, tức ảnh của bản đang lỗi, rồi báo ĐẠT ⇒ chỉ miễn khi CHÍNH
+# lời gọi tự chặn rỗng bằng `${BIẾN:?…}`. Phép kiểm đứng ở dòng trên không tính: `source .env.production`
+# hay một phép gán nằm giữa vẫn làm biến rỗng lại.
+_AP_ANH_GHIM_TU_CHAN_RONG = re.compile(
+    r'(?<!\S)QLTS_NGINX_ANH_GHIM="\$\{\w+:\?[^{}"]*\}"\s+bash\s+scripts/nginx-apply\.sh\b'
 )
 
 
-def _la_ap_anh_ghim_da_chan_rong(dong: str, truoc_do: list[str]) -> bool:
-    """Lời gọi áp ẢNH GHIM của bản lùi: ảnh cần áp KHÔNG phải ảnh dựng từ cây nên không đòi build.
-
-    Chỉ miễn khi trước đó, cùng khối, có LỆNH CHẶN đòi chính biến ấy khác rỗng: biến rỗng thì
-    script lặng lẽ áp `qlts-nginx:local`, tức ảnh của bản đang lỗi, rồi báo ĐẠT.
-    """
-    m = _AP_ANH_GHIM.search(dong)
-    if m is None:
-        return False
-    doi = '[ -n "$%s" ]' % m["bien"]
-    return any(doi in d.split("||", 1)[0] and _la_lenh_chan(d) for d in truoc_do)
-
-
-_CHAN_RONG = '[ -n "$ANH" ] || { echo "thiếu ảnh — DỪNG"; exit 1; }'
-_GOI_GHIM = 'QLTS_NGINX_ANH_GHIM="$ANH" bash scripts/nginx-apply.sh "$DOMAIN"'
-
-
-@pytest.mark.parametrize("truoc, goi, mien", [
-    (_CHAN_RONG, _GOI_GHIM, True),
-    ('[ -n "$ANH" ] || echo "thiếu ảnh — DỪNG"', _GOI_GHIM, False),
-    (_CHAN_RONG.replace("$ANH", "$KHAC"), _GOI_GHIM, False),
-    (_CHAN_RONG, _GOI_GHIM.replace("$ANH", "${ANH:-}"), False),
-    (_CHAN_RONG, 'bash scripts/nginx-apply.sh "$DOMAIN"', False),
-], ids=["da-chan", "chi-in-chu", "chan-bien-khac", "cho-phep-rong", "khong-ghim"])
-def test_chi_mien_build_nginx_khi_anh_ghim_da_chan_rong(truoc, goi, mien):
-    assert _la_ap_anh_ghim_da_chan_rong(goi, [truoc]) is mien
+@pytest.mark.parametrize("gia_tri, mien", [
+    ('"${ANH:?thiếu ảnh}"', True),
+    ('"$ANH"', False),
+    ('"${ANH:-}"', False),
+    ('"${ANH?thiếu ảnh}"', False),
+], ids=["tu-chan-rong", "khong-chan", "cho-phep-rong", "chi-chan-khi-chua-dat"])
+def test_chi_mien_build_nginx_khi_loi_goi_tu_chan_anh_ghim_rong(gia_tri, mien):
+    goi = f'QLTS_NGINX_ANH_GHIM={gia_tri} bash scripts/nginx-apply.sh "$DOMAIN"'
+    assert bool(_AP_ANH_GHIM_TU_CHAN_RONG.search(goi)) is mien
 
 
 def test_moi_loi_goi_nginx_apply_deu_co_build_nginx_dung_truoc():
@@ -5644,7 +5743,7 @@ def test_moi_loi_goi_nginx_apply_deu_co_build_nginx_dung_truoc():
     KHÔNG mô hình hoá ca người trực NHẢY THẲNG vào Step 7; đó là một quyết định
     còn mở của tài liệu, không phải chỗ guard quên.
 
-    Miễn duy nhất: `_la_ap_anh_ghim_da_chan_rong` (RUNBOOK §8.5).
+    Miễn duy nhất: `_AP_ANH_GHIM_TU_CHAN_RONG` (RUNBOOK §8.5).
     """
     assert set(_TAI_LIEU_CHAM_PRODUCTION) <= set(_TAI_LIEU_VAN_HANH), (
         "_TAI_LIEU_CHAM_PRODUCTION đã trôi khỏi _TAI_LIEU_VAN_HANH — một tên bị "
@@ -5660,7 +5759,6 @@ def test_moi_loi_goi_nginx_apply_deu_co_build_nginx_dung_truoc():
             continue
         khoi_cua = _chi_so_khoi(d)
         da_build: set[int] = set()
-        truoc_do: dict[int | None, list[str]] = {}
         thay_apply = 0
         for so, dong in _lenh_ghep_trong_tai_lieu(d):
             khoi = khoi_cua.get(so)
@@ -5669,12 +5767,9 @@ def test_moi_loi_goi_nginx_apply_deu_co_build_nginx_dung_truoc():
             if _la_build_nginx(dong):
                 da_build.add(khoi)
             if "scripts/nginx-apply.sh" not in dong:
-                truoc_do.setdefault(khoi, []).append(dong)
                 continue
             thay_apply += 1
-            if khoi not in da_build and not _la_ap_anh_ghim_da_chan_rong(
-                dong, truoc_do.get(khoi, [])
-            ):
+            if khoi not in da_build and not _AP_ANH_GHIM_TU_CHAN_RONG.search(dong):
                 pham.append(
                     f"{ten}:{so}: `nginx-apply.sh` chạy mà chưa có "
                     f"`docker compose ... build nginx` nào còn hiệu lực đứng "
@@ -5699,6 +5794,84 @@ def test_moi_loi_goi_nginx_apply_deu_co_build_nginx_dung_truoc():
         "dựng candidate từ ảnh CŨ, đo ảnh CŨ, áp ảnh CŨ và báo ĐẠT:\n  "
         + "\n  ".join(pham)
     )
+
+
+# ---------------------------------------------------------------------------
+# RUNBOOK §8.5: chạy THẬT nguyên văn khối lệnh lùi giữ dữ liệu
+# ---------------------------------------------------------------------------
+# Người trực dán cả khối vào cửa sổ lệnh, nên câu hỏi là khối ấy KẾT THÚC thế nào: một bước hỏng mà khối vẫn
+# thoát 0 là lùi xong trên giấy. Script của kho, git, flock, curl đều giả; đường dẫn máy chủ đổi sang thư mục
+# tạm. Khối chạy từ MỘT CÂY KHÁC mang đủ script cùng tên, để `cd` trượt thì thấy ngay script nào bị gọi.
+_SHA_BAN_CU = "c" * 40
+_SCRIPT_GIA_8_5 = {
+    "rollback-preflight.sh": 'echo "preflight" >> "$NHAT_KY"\n',
+    "rollback-up.sh": """echo "rollback-up $*" >> "$NHAT_KY"
+case "$*" in
+  plan) : > "rollback_plan_$QLTS_ROLLBACK_TAG.txt" ;;
+  "apply --no-deps") [ -z "$MARKER_GIA" ] || printf '# deployed-sha\\t%s\\n' "$MARKER_GIA" > "$OPS_GIA/last-deploy.marker" ;;
+esac
+""",
+    "nginx-apply.sh": 'echo "nginx-apply $1 ghim=$QLTS_NGINX_ANH_GHIM extra=${QLTS_COMPOSE_EXTRA-} '
+                      'env=${QLTS_COMPOSE_ENV_FILE-}" >> "$NHAT_KY"\n',
+}
+
+
+def _chay_khoi_8_5(tmp_path: Path, bien: dict[str, str]) -> tuple[subprocess.CompletedProcess, list[str]]:
+    muc = _doc(_GOC / _TAI_LIEU_CHAM_PRODUCTION[0]).split("\n### 8.5. ", 1)[1].split("\n## ", 1)[0]
+    khoi = re.findall(r"^```bash\n(.*?)^```$", muc, re.M | re.S)
+    assert len(khoi) == 2, f"§8.5 phải có đúng hai khối lệnh (lùi, lên lại); thấy {len(khoi)}"
+    repo, ops, nhat_ky = tmp_path / "repo", tmp_path / "ops", tmp_path / "lenh.log"
+    lenh = khoi[0]
+    for that, gia in (("/opt/qlts-ops/rollback", ops), ("/opt/qlts", tmp_path / bien.pop("THU_MUC", "repo")),
+                      ("/run/lock/qlts-deploy.lock", tmp_path / "khoa")):
+        assert that in lenh, f"khối §8.5 không còn nhắc {that} — phép đổi đường dẫn của ca này đã mù"
+        lenh = lenh.replace(that, gia.as_posix())
+    (ops / "pre-cu").mkdir(parents=True)
+    (ops / "pre-cu" / "rollback_manifest_pre-cu.txt").write_text(
+        f"# git-rev\t{_SHA_BAN_CU}\nnginx\tcid\tqlts-nginx:pre-cu\n", encoding="utf-8", newline="\n")
+    for cay in (repo, tmp_path / "cay-khac"):
+        (cay / "scripts").mkdir(parents=True)
+        for ten, ma in _SCRIPT_GIA_8_5.items():
+            (cay / "scripts" / ten).write_text(ma, encoding="utf-8", newline="\n")
+        (cay / ".env.production").write_text(
+            "RUN_MIGRATIONS_ON_STARTUP=true\nDOMAIN=nginx-test.local\n" + bien.get("ENV_THEM", ""),
+            encoding="utf-8", newline="\n")
+    (tmp_path / "bin").mkdir()
+    for ten, ma in {"git": "exit 0", "flock": "exit 0", "curl": 'printf %s "$HTTP_GIA"'}.items():
+        (tmp_path / "bin" / ten).write_text(f"#!/usr/bin/env bash\n{ma}\n", encoding="utf-8", newline="\n")
+        (tmp_path / "bin" / ten).chmod(0o755)
+    # Đặt PATH TRONG bash: Git Bash trên Windows tự chèn git / curl thật lên trước PATH truyền từ ngoài vào.
+    (tmp_path / "khoi.sh").write_text(
+        f'PATH="$(cd "{(tmp_path / "bin").as_posix()}" && pwd):$PATH"\n{lenh}', encoding="utf-8", newline="\n")
+    nhat_ky.write_text("", encoding="utf-8")
+    kq = subprocess.run(
+        [_BASH, (tmp_path / "khoi.sh").as_posix()],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(tmp_path / "cay-khac"),
+        timeout=120, env={**os.environ, "QLTS_ROLLBACK_TAG": "pre-cu", "NHAT_KY": nhat_ky.as_posix(),
+                          "OPS_GIA": ops.as_posix(), "HTTP_GIA": "200", "MARKER_GIA": _SHA_BAN_CU, **bien})
+    return kq, nhat_ky.read_text(encoding="utf-8").splitlines()
+
+
+_LUI_DU_5_LENH = ["preflight", "rollback-up plan", "rollback-up apply",
+                  "nginx-apply nginx-test.local ghim=qlts-nginx:pre-cu extra= env=", "rollback-up apply --no-deps"]
+
+
+@_bo_qua_neu_khong_chay_duoc_bash
+@pytest.mark.parametrize("bien, dat, da_goi", [
+    pytest.param({}, True, _LUI_DU_5_LENH, id="doi-chung"),
+    pytest.param({"QLTS_COMPOSE_EXTRA": "-p khac", "QLTS_COMPOSE_ENV_FILE": "khac.env"}, True, _LUI_DU_5_LENH,
+                 id="cua-so-lenh-con-bien-tro-cho-khac"),
+    pytest.param({"THU_MUC": "khong-co"}, False, [], id="cd-truot"),
+    pytest.param({"ENV_THEM": "NGINX_ANH_GHIM=\n"}, False, _LUI_DU_5_LENH[:3], id="env-lam-rong-anh-ghim"),
+    pytest.param({"MARKER_GIA": ""}, False, _LUI_DU_5_LENH, id="marker-chua-ghi"),
+    pytest.param({"MARKER_GIA": "d" * 40}, False, _LUI_DU_5_LENH, id="marker-cua-ban-khac"),
+    pytest.param({"HTTP_GIA": "502"}, False, _LUI_DU_5_LENH, id="trang-web-502"),
+])
+def test_khoi_lenh_8_5_chi_thoat_0_khi_da_lui_xong(tmp_path, bien, dat, da_goi):
+    kq, goi = _chay_khoi_8_5(tmp_path, dict(bien))
+    ra = f"rc={kq.returncode}\n{kq.stdout}\n{kq.stderr}"
+    assert goi == da_goi, f"chuỗi lệnh thật sự được gọi: {goi}\n{ra}"
+    assert (kq.returncode == 0) is dat, f"khối phải {'thoát 0' if dat else 'thoát KHÁC 0'}:\n{ra}"
 
 
 # ---------------------------------------------------------------------------
