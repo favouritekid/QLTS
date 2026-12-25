@@ -791,10 +791,18 @@ async def test_hai_ho_so_khac_nam_cung_sua_thi_chi_ghi_phan_lead_con_khac(
     assert (await db.execute(bang_so)).all() == so_luot_truoc_ghi
 
 
-async def test_hai_ho_so_khac_nam_cung_dung_cho_lead_thi_khong_cho_vong(db, hai_ho_so_nhap, admin_user):
+@pytest.mark.parametrize("ghi", ["sua_ho_so", "sua_lead"])
+async def test_hai_luot_cung_dung_cho_lead_thi_khong_cho_vong(db, hai_ho_so_nhap, admin_user, ghi):
     """Hai lượt cùng đứng chờ lead rồi được thả một lúc. Giữ lead ở mức mà nhiều bên cùng giữ được
-    thì cả hai cùng qua, rồi chờ nhau lúc ghi."""
+    thì cả hai cùng qua, rồi chờ nhau lúc ghi. Đổi nơi ở của lead không đụng tới hồ sơ, nên hai lượt
+    sửa lead gặp nhau ở chính lead chứ không xếp hàng từ khoá hồ sơ."""
     lead_id, *ho_so = hai_ho_so_nhap
+
+    def mot_luot(phien, ma):
+        if ghi == "sua_lead":
+            return _sua_lead_roi_luu(phien, lead_id, admin_user, location=f"Nơi ở {ma}")
+        return _sua_ho_so_roi_luu(phien, ma, admin_user, full_name=f"Tên Ở Hồ Sơ {ma}")
+
     phien_ban = await db.scalar(select(models.Lead.version).where(models.Lead.id == lead_id))
     await db.commit()
 
@@ -803,7 +811,7 @@ async def test_hai_ho_so_khac_nam_cung_dung_cho_lead_thi_khong_cho_vong(db, hai_
         luot = []
         for phien, ma in zip((mot, hai), ho_so):
             pid = await pid_cua(phien)
-            luot.append(chay(_sua_ho_so_roi_luu(phien, ma, admin_user, full_name=f"Tên Ở Hồ Sơ {ma}")))
+            luot.append(chay(mot_luot(phien, ma)))
             await cho_bi_chan(giu, luot[-1], models.Lead, pid)
         await giu.rollback()
         await asyncio.wait_for(asyncio.gather(*luot), 60)
