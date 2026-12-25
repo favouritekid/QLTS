@@ -1284,6 +1284,30 @@ async def test_tra_ve_thi_bo_luon_ghi_de_cua_thang_ay(don_vi):
     assert (thang.overridden_fields, thang.consultations_daily) == ({}, None)
 
 
+async def test_tra_ve_thi_vet_ke_cac_so_dat_tay_bi_bo(don_vi):
+    (a,) = await them_can_bo(1, don_vi)
+    pid = await lap(don_vi, 1200)
+    await giao(pid, {a: 60})
+    cb = await id_cua(don_vi, a)
+    lich = (await doc(cb))["cong"][10]
+    await _ghi_de(cb, [8, 10], {"consultations_daily": 30})
+    await _cong(cb, 11, 10)
+    await tra_ve(cb, 9)
+    dong = (await vet(cb))[-1]
+    assert (dong.action, dong.reason) == ("released", LY_DO)
+    assert {k: v for k, v in dong.changes.items() if k.startswith("month_")} == {
+        "month_10.consultations_daily": {
+            "old": {"value": 30, "overridden": True},
+            "new": {"value": None, "overridden": False},
+        },
+        "month_11.working_days": {
+            "old": {"value": 10, "overridden": True},
+            "new": {"value": lich, "overridden": False},
+        },
+    }
+    assert "monthly_targets" in dong.changes
+
+
 # ---------------------------------------------------------------- lịch sử
 
 

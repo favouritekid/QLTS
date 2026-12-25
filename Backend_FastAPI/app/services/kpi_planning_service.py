@@ -732,14 +732,17 @@ async def release_officer(
         from_month = ka.default_release_month(
             plan.fiscal_year, datetime_helpers.today_vn()
         )
-    before = _plan_state(plan)
+    before, months_before = _plan_state(plan), _month_state(plan.months)
     returned = book.release(plan.officer_id, from_month, seen_target, seen_return)
     plan.is_active = plan.officer_id in book.officer_plans
     _refresh_months([plan], from_month, book.calendar_days)
     await db.flush()
-    await _audit(
-        db, plan, "released", before, _plan_state(plan), user_id=user_id, reason=reason
-    )
+    after, months_after = _plan_state(plan), _month_state(plan.months)
+    # Tháng trả về mất luôn số đặt tay. Số máy ước tính cũng mất, nhưng không cần kể.
+    for name, old in months_before.items():
+        if old["overridden"] and not months_after[name]["overridden"]:
+            before[name], after[name] = old, months_after[name]
+    await _audit(db, plan, "released", before, after, user_id=user_id, reason=reason)
     return {
         **_allocation_summary(book),
         "from_month": from_month,
