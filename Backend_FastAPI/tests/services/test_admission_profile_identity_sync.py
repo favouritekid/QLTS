@@ -100,10 +100,11 @@ class TestPhoneGuards:
         profile = await _make_draft_profile(db, lead)
 
         profile.phone = other.phone  # 0388888888 đã thuộc lead khác
-        with pytest.raises(DuplicateResourceError):
+        with pytest.raises(DuplicateResourceError) as loi:
             await sync_lead_from_profile(
                 db, profile, changed_fields=["phone"], changed_by_user_id=officer_user.id
             )
+        assert "Lead: Owner" in loi.value.detail  # nói rõ ai đang giữ số, không phải câu chung của CSDL
 
     async def test_invalid_phone_after_normalize_raises(self, db, seeded_dependencies, officer_user):
         lead = await _make_lead(db, seeded_dependencies, phone="0901111111")
@@ -115,10 +116,9 @@ class TestPhoneGuards:
                 db, profile, changed_fields=["phone"], changed_by_user_id=officer_user.id
             )
 
-    async def test_phone2_equals_phone_raises(self, db, seeded_dependencies, officer_user):
-        lead = await _make_lead(
-            db, seeded_dependencies, phone="0901111111", phone2="0977777777"
-        )
+    @pytest.mark.parametrize("so_phu", ["0977777777", "84977777777"], ids=["da_chuan", "dang_84"])
+    async def test_phone2_equals_phone_raises(self, db, seeded_dependencies, officer_user, so_phu):
+        lead = await _make_lead(db, seeded_dependencies, phone="0901111111", phone2=so_phu)
         profile = await _make_draft_profile(db, lead)
 
         profile.phone = "0977777777"  # trùng phone2 của chính lead
@@ -217,15 +217,16 @@ class TestPhoneGuards:
 class TestEmailGuards:
     async def test_duplicate_email_same_unit_raises(self, db, seeded_dependencies, officer_user):
         deps = seeded_dependencies
-        await _make_lead(db, deps, phone="0388888888", email="dup@test.com")
+        await _make_lead(db, deps, phone="0388888888", email="dup@test.com", full_name="Owner")
         lead = await _make_lead(db, deps, phone="0901111111", email="orig@test.com")
         profile = await _make_draft_profile(db, lead)
 
         profile.email = "dup@test.com"
-        with pytest.raises(DuplicateResourceError):
+        with pytest.raises(DuplicateResourceError) as loi:
             await sync_lead_from_profile(
                 db, profile, changed_fields=["email"], changed_by_user_id=officer_user.id
             )
+        assert "Lead: Owner" in loi.value.detail
 
     async def test_duplicate_email_other_unit_allowed(self, db, seeded_dependencies, officer_user):
         deps = seeded_dependencies
@@ -245,6 +246,37 @@ class TestEmailGuards:
         assert ok is True
         await db.refresh(lead)
         assert lead.email == "e@test.com"
+
+
+# =============================================================================
+# KHÔNG ĐỔI — ô bỏ trống, thư chỉ khác chữ hoa
+# =============================================================================
+
+class TestUnchangedFields:
+    @pytest.mark.parametrize("truong, dang_luu, ho_so_gui", [
+        pytest.param("full_name", "Tên Gốc", "   ", id="ten_trong"),
+        pytest.param("phone", "0901111111", "   ", id="so_trong"),
+        pytest.param("email", "goc@test.com", "", id="thu_trong"),
+        pytest.param("email", "Goc@Test.com", "goc@test.com", id="thu_chi_khac_chu_hoa"),
+    ])
+    async def test_o_trong_hay_thu_chi_khac_chu_hoa_thi_lead_giu_nguyen(
+        self, db, seeded_dependencies, officer_user, truong, dang_luu, ho_so_gui
+    ):
+        """Ô bỏ trống ở hồ sơ không được xoá trắng dữ liệu của lead; thư chỉ khác chữ hoa vẫn là
+        thư ấy, ghi lại là tăng phiên bản khống."""
+        lead = await _make_lead(
+            db, seeded_dependencies, **{"phone": "0901111111", truong: dang_luu}
+        )
+        phien_ban = lead.version
+        profile = await _make_draft_profile(db, lead)
+
+        setattr(profile, truong, ho_so_gui)
+        ok = await sync_lead_from_profile(
+            db, profile, changed_fields=[truong], changed_by_user_id=officer_user.id
+        )
+
+        await db.refresh(lead)
+        assert (ok, getattr(lead, truong), lead.version) == (False, dang_luu, phien_ban)
 
 
 # =============================================================================
@@ -274,7 +306,14 @@ class TestStateLocks:
         assert lead.full_name == "Tên Gốc"    # Lead giữ snapshot pháp lý
         assert draft.full_name == "Tên Mới"   # hồ sơ vẫn giữ giá trị đã sửa
 
-    async def test_terminal_lock_blocks_phone_change(self, db, seeded_dependencies, officer_user):
+    @pytest.mark.parametrize("so_gui, bi_chan", [
+        pytest.param("0909999999", True, id="doi_so"),
+        pytest.param("0901111111", False, id="gui_kem_so_cu"),
+    ])
+    async def test_terminal_lock_blocks_phone_change(
+        self, db, seeded_dependencies, officer_user, so_gui, bi_chan
+    ):
+        """Form hồ sơ luôn gửi kèm số: lead đã ngừng tư vấn vẫn sửa được họ tên khi số không đổi."""
         deps = seeded_dependencies
         term = models.ConsultationStatus(
             id="sts_term_test",
@@ -290,11 +329,16 @@ class TestStateLocks:
         lead = await _make_lead(db, deps, phone="0901111111", cs_id="sts_term_test")
         profile = await _make_draft_profile(db, lead)
 
-        profile.phone = "0909999999"
-        with pytest.raises(BusinessRuleViolation):
-            await sync_lead_from_profile(
-                db, profile, changed_fields=["phone"], changed_by_user_id=officer_user.id
-            )
+        profile.full_name, profile.phone = "Tên Mới", so_gui
+        luot = sync_lead_from_profile(
+            db, profile, changed_fields=["full_name", "phone"], changed_by_user_id=officer_user.id
+        )
+        if bi_chan:
+            with pytest.raises(BusinessRuleViolation):
+                await luot
+        else:
+            assert await luot is True
+            assert (lead.full_name, lead.phone) == ("Tên Mới", "0901111111")
 
 
 # =============================================================================
@@ -303,8 +347,9 @@ class TestStateLocks:
 
 class TestVersionAuditRace:
     async def test_version_bumped_and_audit_logged(self, db, seeded_dependencies, officer_user):
+        # Chỉ khác chữ hoa vẫn là đổi: họ tên in lên giấy tờ.
         lead = await _make_lead(db, seeded_dependencies, phone="0901111111",
-                                full_name="Cũ")
+                                full_name="nguyễn văn mới")
         v0 = lead.version
         profile = await _make_draft_profile(db, lead)
 
@@ -330,7 +375,7 @@ class TestVersionAuditRace:
         changes = entry.changes or {}
         assert "full_name" in changes
         assert changes["full_name"]["new"] == "Nguyễn Văn Mới"
-        assert changes["full_name"]["old"] == "Cũ"
+        assert changes["full_name"]["old"] == "nguyễn văn mới"
 
     async def test_race_unique_maps_to_duplicate_not_raw(self, db, seeded_dependencies, officer_user):
         """Race unique: check_phone_conflict (đọc bảng lead) LỌT nhưng identity
@@ -381,13 +426,16 @@ class TestUpdateProfileEndToEnd:
         updated = await admission_service.update_profile(
             db=db,
             profile_id=profile.id,
-            data={"phone": "0909999999", "full_name": "Tên Mới"},
+            data={
+                "phone": "0909999999", "full_name": "Tên Mới", "admission_scores": {"gpa": 8.1},
+            },
             current_user=admin_user,
         )
 
         await db.refresh(lead)
         assert lead.phone == "0909999999"        # đồng bộ xuống lead
         assert lead.full_name == "Tên Mới"
+        assert float(lead.gpa) == 8.1            # lead đọc lại dưới khoá không mất điểm vừa sửa
         assert updated.phone == "0909999999"     # profile giữ dạng chuẩn
 
         rows = (await db.execute(

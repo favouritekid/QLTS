@@ -52,13 +52,6 @@ export function PriorityActionsPanel({ actions }: PriorityActionsPanelProps) {
     new_lead: actions.filter(a => a.type === "new_lead").length,
   }), [actions]);
 
-  // ✅ PERFORMANCE: useCallback prevents PriorityActionCard re-renders
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const handleCall = useCallback((_leadId: number) => {
-    // In real implementation, this would trigger a call modal or redirect
-    toast.info("Tính năng gọi điện đang phát triển");
-  }, []);
-
   // ✅ PERFORMANCE: useCallback with stable reference
   const handleZalo = useCallback((_leadId: number, phone?: string) => {
     if (phone) {
@@ -148,7 +141,6 @@ export function PriorityActionsPanel({ actions }: PriorityActionsPanelProps) {
                 <PriorityActionCard
                   key={action.id}
                   action={action}
-                  onCall={handleCall}
                   onZalo={handleZalo}
                 />
               ))}

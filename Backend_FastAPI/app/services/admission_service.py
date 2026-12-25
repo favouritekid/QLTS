@@ -53,9 +53,11 @@ from ..schemas.admission import DEFAULT_UPLOAD_CONFIG
 from ..core.constants import UserRole, SYSTEM_CONSULTATION_METHOD
 from .admission_state_service import transition as state_transition
 from . import quota_occupancy_service as _qos
+from .batch_lock import lock_ahead
 from typing import Iterable  # F230: ``_finalize_withdrawn(locked_years=…)`` — dòng riêng, không chạm dòng ``typing`` N4 sửa
 from ..repositories.council_decision_repository import db_error_codes
 from .commission_service import safe_check_commission_on_status_change
+from .status_helper import StatusHelper
 from .user_display_name import resolve_display_names
 from .notification_bundle import (
     NotificationIntent,
@@ -394,6 +396,51 @@ async def _lock_before_batch_approval(db: AsyncSession, profile_ids: List[int]) 
         extra_ai_ids=[a for a in probed.values() if a is not None],
     )
     return probed
+
+
+async def _lock_batch_leads(
+    db: AsyncSession, lead_ids: List[int], unit_ids: Optional[List[int]] = None
+) -> bool:
+    """Khoá mọi lead của lô, theo id LEAD. Từng mục ghi lead theo thứ tự id HỒ SƠ, hai thứ tự ấy có thể ngược nhau.
+
+    ``False`` khi bị chọn huỷ vì chờ vòng: chưa giữ lead nào, xem ``lock_ahead``."""
+    from app.repositories.lead_repository import LeadRepository
+
+    repo = LeadRepository(db)
+    return await lock_ahead(db, lambda: repo.lock_leads_in_id_order(lead_ids, unit_ids=unit_ids)) is not None
+
+
+def _application_fee_pending(applied_rules: Optional[Dict[str, Any]]) -> bool:
+    rules = applied_rules or {}
+    return bool(rules.get("requires_application_fee", False)) and rules.get("fee_status", "exempt") == "pending"
+
+
+async def _lock_leads_of_reviewable_items(
+    db: AsyncSession, items: List[Dict[str, Any]], visible_ids: set, target: str, actor: models.User
+) -> None:
+    """Khoá trước lead của lô xét. Gọi khi đã giữ mọi hồ sơ của lô.
+
+    Mục sẽ bị từ chối ngay (sai phiên bản, sai trạng thái, chưa nộp lệ phí, lead đã ra ngoài đơn vị) không bao
+    giờ ghi lead, nên không được bắt cả lô đứng chờ lead của nó. Nợ giấy tờ, đổi ngành và chỉ tiêu phải hỏi thêm
+    CSDL theo từng mục nên chỉ xét trong vòng lặp; lead của các mục ấy vẫn được giữ trước."""
+    from .admission_state_machine import can_transition
+
+    p = models.AdmissionProfile
+    asked = {(it["profile_id"], it["version"]) for it in items}
+    rows = await db.execute(
+        select(p.id, p.version, p.status, p.applied_rules, p.lead_id).where(p.id.in_(visible_ids))
+    )
+    await _lock_batch_leads(
+        db,
+        [
+            r.lead_id
+            for r in rows
+            if (r.id, r.version) in asked
+            and can_transition(r.status, target)
+            and not (target == "approved" and _application_fee_pending(r.applied_rules))
+        ],
+        unit_ids=None if actor.role == UserRole.ADMIN else [actor.unit_id],
+    )
 
 
 # ==============================================================================
@@ -4941,6 +4988,7 @@ async def create_profile(
     # ✅ SPRINT 6: Use Repository for lead lookup
     from app.repositories import AdmissionRepository, OrganizationRepository
     from app.repositories.admission_path_repository import AdmissionPathRepository
+    from app.repositories.lead_repository import LeadRepository
     from app.services.admission_path_service import AdmissionPathService
     
     admission_repo = AdmissionRepository(db)
@@ -4948,16 +4996,22 @@ async def create_profile(
     path_repo = AdmissionPathRepository(db)
     path_service = AdmissionPathService(db)
 
-    # Step 1: Get Lead with eager loading (prevent N+1)
+    # Step 1: Giữ lead rồi mới đọc: hồ sơ mới chép họ tên, số và thư của lead, và xét người phụ trách,
+    # trạng thái, ngành của nó. Vai nào cũng giữ, và giữ TRƯỚC khi chèn hồ sơ: chèn rồi mới đợi lead
+    # thì người đang giữ lead lại đợi hồ sơ vừa chèn (mỗi lead một hồ sơ một năm học), thành chờ vòng.
+    in_scope = await LeadRepository(db).lock_leads_in_id_order(
+        [lead_id],
+        unit_ids=None if current_user.role == UserRole.ADMIN else [current_user.unit_id],
+    )
     lead = await admission_repo.get_lead_with_offering(lead_id)
 
-    if not lead:
+    if not lead or lead.deleted_at:
         log.warning("Lead not found", lead_id=lead_id, user_id=current_user.id)
         raise ResourceNotFoundError(f"Lead with ID {lead_id} not found")
 
     # Step 2: IDOR Check (3-tier)
     if current_user.role != UserRole.ADMIN:
-        if lead.unit_id != current_user.unit_id:
+        if not in_scope:
             log.warning(
                 "IDOR attempt: User tried to create profile for lead in different unit",
                 user_id=current_user.id,
@@ -4979,7 +5033,7 @@ async def create_profile(
                 raise ResourceNotFoundError(f"Lead with ID {lead_id} not found")
             # Auto-assign officer if NULL and same unit
             if lead.assigned_officer_id is None:
-                lead.assigned_officer_id = current_user.id
+                StatusHelper.set_assigned_officer(lead, current_user.id)
 
     # ✅ SPRINT 7 FIX: Concurrency Control
     # Prevent race conditions where multiple requests create duplicate profiles
@@ -14967,6 +15021,7 @@ async def bulk_approve(
         if db_error_codes(e)[0] == _qos.SQLSTATE_DEADLOCK:
             raise ConflictError(_qos.CONFLICT_MESSAGE) from None
         raise
+    await _lock_leads_of_reviewable_items(db, items, visible_ids, "approved", approver)
     # R32 / W4: hồ sơ của lô đã khoá ⇒ đọc lại vai / đơn vị người duyệt dưới khoá (giữ tới commit — ngoài mọi savepoint mục).
     approver_scope = await _bulk_actor_scope_under_lock(db, approver)
 
@@ -15019,10 +15074,7 @@ async def bulk_approve(
                     continue
 
                 # Application fee gate
-                applied_rules = profile.applied_rules or {}
-                requires_fee = applied_rules.get("requires_application_fee", False)
-                fee_status = applied_rules.get("fee_status", "exempt")
-                if requires_fee and fee_status == "pending":
+                if _application_fee_pending(profile.applied_rules):
                     failed_ids.append(profile_id)
                     errors[profile_id] = "Lệ phí xét tuyển chưa được thanh toán"
                     continue
@@ -15294,6 +15346,15 @@ async def bulk_reject(
     items = sorted(items, key=lambda it: it["profile_id"])
     # R22 (Codex T7): kiểm quyền TRƯỚC khoá ``FOR UPDATE`` từng hồ sơ.
     visible_ids = await _visible_profile_ids_for_bulk(db, [it["profile_id"] for it in items], rejector)
+    # Cùng thứ tự khoá với lô phê duyệt: MỌI hồ sơ trước, rồi MỌI lead. Vướng thì từng mục tự khoá như cũ.
+    locked = await lock_ahead(db, lambda: db.execute(
+        select(models.AdmissionProfile.id)
+        .where(models.AdmissionProfile.id.in_(visible_ids))
+        .order_by(models.AdmissionProfile.id)
+        .with_for_update()
+    ))
+    if locked is not None:
+        await _lock_leads_of_reviewable_items(db, items, visible_ids, "rejected", rejector)
 
     for item in items:
         profile_id = item["profile_id"]
@@ -15562,19 +15623,9 @@ async def bulk_assign(
     # would record ``old=NULL`` (stale read). See memory
     # ``project_adm_011_030_audit``.
     #
-    # **SCOPE**: this fix protects bulk_assign vs bulk_assign. Other
-    # lead-assignment paths (e.g.
-    # ``lead_service.assign_lead_manually``) currently read via
-    # plain ``get_lead_by_id`` without a row lock — they could still
-    # race against a concurrent bulk_assign at the read-old-state
-    # phase. Tightening those callers to take ``Lead FOR UPDATE``
-    # before the read is tracked separately as a follow-up; it does
-    # NOT happen here.
-    #
-    # **Sort ascending** before the loop so every concurrent
-    # bulk_assign caller takes locks in the same global order —
-    # eliminates the AB-BA deadlock cycle two managers bulk-assigning
-    # the same set in different orders would otherwise create.
+    # Khoá HẾT lead của lô trước vòng lặp, theo id LEAD tăng: thứ tự chung của mọi đường
+    # giữ nhiều lead (``LeadRepository.lock_leads_in_id_order``). Xếp theo id hồ sơ thì
+    # không cùng thứ tự với lô giao lead. Khoá lại từng lead bên dưới là để đọc lại.
     #
     # **``with_for_update(of=models.Lead)``** scopes the lock to the
     # lead table only. Without ``of=...``, Postgres locks every table
@@ -15584,6 +15635,12 @@ async def bulk_assign(
     # same profile that don't conflict with assignment.
     # R22 (Codex T7): kiểm quyền TRƯỚC khoá ``lead FOR UPDATE`` — hồ sơ không được xem ≡ id không có (không khoá, cùng câu).
     visible_ids = await _visible_profile_ids_for_bulk(db, list(profile_ids), assigner)
+    lead_ids = await db.scalars(
+        select(models.AdmissionProfile.lead_id).where(models.AdmissionProfile.id.in_(visible_ids))
+    )
+    # Từng mục ở đây không có điểm lưu riêng, nên vướng là cả lô thử lại.
+    if not await _lock_batch_leads(db, lead_ids.all()):
+        raise ConflictError(_qos.CONFLICT_MESSAGE)
     for profile_id in sorted(profile_ids):
         if profile_id not in visible_ids:
             failed_ids.append(profile_id)
@@ -15666,7 +15723,7 @@ async def bulk_assign(
             # (approve/update/etc.) to re-fetch, which is
             # over-aggressive cache invalidation.
             _old_officer_id = profile.lead.assigned_officer_id
-            profile.lead.assigned_officer_id = officer_id
+            StatusHelper.set_assigned_officer(profile.lead, officer_id)
             profile.lead.version = (profile.lead.version or 1) + 1
             success_count += 1
 

@@ -49,6 +49,19 @@ function vibrate(ms: number) {
   }
 }
 
+/**
+ * Quay số bằng cú bấm vào một liên kết `tel:` thật, không gán `window.location`: trình duyệt phát `beforeunload` cho cả hai,
+ * mà chỉ cú bấm liên kết mới được nơi canh ghi chú dở (`ConsultationSaveRunner`) nhận ra là không rời trang.
+ */
+function openPhoneLink(phone: string) {
+  const link = document.createElement("a");
+  link.href = `tel:${phone}`;
+  link.hidden = true;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
 export function SwipeToCall({
   phone,
   label,
@@ -106,7 +119,7 @@ export function SwipeToCall({
   const triggerCall = () => {
     if (!phone) return;
     if (onCall) onCall(phone);
-    else if (typeof window !== "undefined") window.location.href = `tel:${phone}`;
+    else openPhoneLink(phone);
   };
 
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {

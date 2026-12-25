@@ -42,6 +42,11 @@ import { useAllowedNextStatuses, useConsultationStatuses } from "@/hooks/usePipe
 import { useWorkflowContext, getAllowedStatusIds } from "@/hooks/useWorkflowContext";
 import { SmartConsultationStatusSelector } from "@/components/common/selectors";
 import { LossReasonQuickSelect, showsLossReason, requiresLossReason } from "@/components/leads/LossReasonQuickSelect";
+import {
+  SELECTABLE_CONSULTATION_METHODS,
+  getConsultationMethodMeta,
+} from "@/lib/constants/consultation-methods";
+import { showsLossReasonNote } from "@/lib/stores/consultation-draft.store";
 import type { Consultation, ConsultationUpdate } from "@/types/lead.types";
 
 // Unified validation schema with optional fields for flexibility
@@ -49,7 +54,7 @@ const consultationSchema = z.object({
   scheduled_at: z.date().optional().nullable(),
   status_id: z.string().optional(),
   notes: z.string().max(1000, "Ghi chú không được quá 1000 ký tự").optional(),
-  method: z.enum(["phone", "email", "in_person", "sms", "video_call"]).optional(),
+  method: z.enum(SELECTABLE_CONSULTATION_METHODS).optional(),
   duration_minutes: z.number().min(0).max(480).optional(),
   // Loss Reason fields (required when status is final negative)
   loss_reason_code: z.string().optional().nullable(),
@@ -231,6 +236,32 @@ export function ConsultationDialog({
       return;
     }
 
+    const lossReasonCode = data.loss_reason_code ?? null;
+    const lossReasonNote = data.loss_reason_note?.trim() ?? "";
+    const isNewLossReason = lossReasonCode !== (consultation?.loss_reason_code ?? null);
+    // Lượt cũ vốn chọn "Khác" mà không ghi gì thì vẫn sửa được phần khác của nó, miễn không đụng tới trạng thái và lý do.
+    const keepsLossReasonAsIs =
+      data.status_id === consultation?.consultation_status_id &&
+      !isNewLossReason &&
+      lossReasonNote === (consultation?.loss_reason_note?.trim() ?? "");
+    if (
+      showsLossReason(targetStatus) &&
+      showsLossReasonNote(lossReasonCode) &&
+      !lossReasonNote &&
+      !keepsLossReasonAsIs
+    ) {
+      form.setError("loss_reason_code", {
+        type: "required",
+        message: "Vui lòng ghi rõ lý do khác",
+      });
+      return;
+    }
+    // Ô chữ chỉ hiện với "Khác": đổi sang lý do cụ thể thì chữ đã gõ không còn thấy, không được gửi kèm.
+    const savedLossReasonNote = isNewLossReason ? "" : (consultation?.loss_reason_note ?? "");
+    const visibleLossReasonNote = showsLossReasonNote(lossReasonCode)
+      ? lossReasonNote
+      : savedLossReasonNote;
+
     if (isCreate) {
       // Create mode: validate required fields
       if (!data.scheduled_at) {
@@ -261,7 +292,7 @@ export function ConsultationDialog({
             // Include loss reason if provided
             ...(data.loss_reason_code && {
               loss_reason_code: data.loss_reason_code,
-              loss_reason_note: data.loss_reason_note,
+              loss_reason_note: visibleLossReasonNote || undefined,
             }),
           },
         },
@@ -294,10 +325,8 @@ export function ConsultationDialog({
       if (data.duration_minutes !== undefined) updateData.duration_minutes = data.duration_minutes;
       // Include loss reason for any negative outcome (optional for non-final, required for final)
       if (showsLossReason(targetStatus)) {
-        updateData.loss_reason_code = data.loss_reason_code ?? null;
-        updateData.loss_reason_note = data.loss_reason_code
-          ? data.loss_reason_note?.trim() || ""
-          : "";
+        updateData.loss_reason_code = lossReasonCode;
+        updateData.loss_reason_note = lossReasonCode ? visibleLossReasonNote : "";
       } else {
         // Clear loss reason if status is not negative
         updateData.loss_reason_code = null;
@@ -356,11 +385,11 @@ export function ConsultationDialog({
                         </SelectTrigger>
                       </FormControl>
                       <SelectContent>
-                        <SelectItem value="phone">Điện thoại</SelectItem>
-                        <SelectItem value="email">Email</SelectItem>
-                        <SelectItem value="in_person">Gặp trực tiếp</SelectItem>
-                        <SelectItem value="video_call">Video call</SelectItem>
-                        <SelectItem value="sms">SMS</SelectItem>
+                        {SELECTABLE_CONSULTATION_METHODS.map((value) => (
+                          <SelectItem key={value} value={value}>
+                            {getConsultationMethodMeta(value).label}
+                          </SelectItem>
+                        ))}
                       </SelectContent>
                     </Select>
                     <FormMessage />

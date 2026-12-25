@@ -1,5 +1,7 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
+import { cleanup, fireEvent, render as renderTrong, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReactElement } from "react";
 
 const mockMutateAsync = vi.fn();
 const mockUseLead = vi.fn();
@@ -11,6 +13,8 @@ vi.mock("sonner", () => ({
     error: vi.fn(),
     success: vi.fn(),
     warning: vi.fn(),
+    info: vi.fn(),
+    dismiss: vi.fn(),
   },
 }));
 
@@ -37,7 +41,21 @@ vi.mock("@/components/ui/dynamic-color-badge", () => ({
   ColorDot: () => <span data-testid="color-dot" />,
 }));
 
+import { useAuthStore } from "@/lib/stores/auth.store";
+import { useConsultationDraftStore } from "@/lib/stores/consultation-draft.store";
+import type { User } from "@/types/api.types";
+
+import { ConsultationSaveRunner } from "./ConsultationSaveRunner";
 import { QuickConsultationSectionV2 } from "./QuickConsultationSectionV2";
+
+/** Form không tự gửi: dựng kèm bộ lưu như khung thật. */
+const render = (form: ReactElement) =>
+  renderTrong(
+    <QueryClientProvider client={new QueryClient()}>
+      <ConsultationSaveRunner />
+      {form}
+    </QueryClientProvider>
+  );
 
 const CURRENT_STATUS = {
   id: "sts03",
@@ -57,8 +75,15 @@ const CURRENT_STATUS = {
 };
 
 describe("QuickConsultationSectionV2", () => {
+  afterEach(() => {
+    cleanup();
+    useConsultationDraftStore.setState({ drafts: {}, openLeadCounts: {} });
+    useAuthStore.setState({ user: null, isAuthenticated: false });
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
+    useAuthStore.setState({ user: { id: 7 } as User, isAuthenticated: true });
     mockMutateAsync.mockResolvedValue({});
     mockUseAddConsultation.mockReturnValue({
       mutateAsync: mockMutateAsync,
@@ -130,6 +155,7 @@ describe("QuickConsultationSectionV2", () => {
     await waitFor(() => {
       expect(mockMutateAsync).toHaveBeenCalledWith({
         leadId: 1,
+        senderId: 7,
         data: expect.objectContaining({
           status_id: "sts03",
           method: "phone",
@@ -178,6 +204,52 @@ describe("QuickConsultationSectionV2", () => {
     // Click to expand
     fireEvent.click(screen.getByText("Đặt lịch hẹn"));
     expect(screen.getByText("Ngày mai")).toBeDefined();
+  });
+
+  it.each([
+    ["không tải được trạng thái", { data: undefined, isError: true, error: new Error("hỏng") }, "Không thể tải trạng thái"],
+    ["không có trạng thái nào", { data: [], isError: false, error: null }, "Không có trạng thái nào được cấu hình."],
+  ])("%s mà còn ghi dở: hiện khối ghi chú để lấy lại chữ", (_ten, ketQua, cau) => {
+    mockUseLead.mockReturnValue({ data: undefined });
+    mockUseAllowedNextStatuses.mockReturnValue({ isLoading: false, ...ketQua });
+    useConsultationDraftStore
+      .getState()
+      .editFields({ userId: 7, leadId: 1, leadName: "Học viên A" }, { notes: "dặn gọi lại" });
+    render(<QuickConsultationSectionV2 leadId={1} />);
+
+    expect(screen.getByText(cau)).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Ghi chú chưa lưu" })).toHaveTextContent("dặn gọi lại");
+  });
+
+  it("lượt tải lại danh sách hỏng mà đã có danh sách: giữ form đang ghi", () => {
+    mockUseAllowedNextStatuses.mockReturnValue({
+      ...mockUseAllowedNextStatuses(),
+      isError: true,
+      error: new Error("hỏng"),
+    });
+    render(<QuickConsultationSectionV2 leadId={1} />);
+
+    expect(screen.queryByText("Không thể tải trạng thái")).toBeNull();
+    expect(screen.getByLabelText("Nội dung tư vấn")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Chuyển sang trạng thái: Đồng ý tư vấn" })
+    ).toBeEnabled();
+  });
+
+  it("chưa từng tải được danh sách: màn lỗi có nút thử lại và nút ấy tải lại thật", () => {
+    const refetch = vi.fn();
+    mockUseAllowedNextStatuses.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      error: new Error("hỏng"),
+      refetch,
+    });
+    render(<QuickConsultationSectionV2 leadId={1} />);
+    expect(screen.getByText("Không thể tải trạng thái")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Thử lại" }));
+
+    expect(refetch).toHaveBeenCalledTimes(1);
   });
 
   it("shows method labels on all screen sizes", () => {

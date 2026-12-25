@@ -36,9 +36,15 @@ from ..core.constants import UserRole, SYSTEM_CONSULTATION_METHOD
 from ..utils.tz import ensure_aware
 from .status_helper import StatusHelper, AssignmentStatus
 from .assignment_reason import build_assignment_reason
+from .batch_lock import lock_ahead
 from ..repositories import LeadRepository  # ✅ PHASE 2: Repository Pattern
 from ..repositories.collaborator_repository import CollaboratorRepository
-from .lead_profile_sync import sync_profile_from_lead, detect_changed_personal_fields, SYNCABLE_FIELDS
+from .lead_profile_sync import (
+    SYNCABLE_FIELDS,
+    detect_changed_personal_fields,
+    lock_lead_and_profiles,
+    sync_profile_from_lead,
+)
 from ..core.events import SystemEvents
 from ..core.log_redaction import chu_loi_an_toan, mo_ta_loi
 from .notification_dispatcher import dispatch, log_dispatch_failure
@@ -1462,7 +1468,9 @@ async def update_lead(
         try:
             # ✅ REFACTORED: Use LeadRepository for locking
             repo = LeadRepository(db)
-            db_lead = await repo.get_by_id_for_update(lead_id)
+            db_lead, held_profile_ids = await lock_lead_and_profiles(
+                db, lead_id, lead_in.model_dump(exclude_unset=True)
+            )
 
             if not db_lead:
                 raise ResourceNotFoundError(detail=f"Lead with id {lead_id} not found")
@@ -1968,6 +1976,7 @@ async def update_lead(
                     lead=db_lead,
                     changed_fields=changed_personal_fields,
                     changed_by_user_id=updated_by.id,
+                    profile_ids=held_profile_ids,
                 )
                 if synced:
                     log.info(
@@ -2473,7 +2482,9 @@ async def assign_lead_manually(
     """
     async with db.begin_nested():
         try:
-            # Lấy Lead và Officer
+            # Khoá và đọc lại TRƯỚC khi xét: người phụ trách có thể vừa đổi, mà ngày giao
+            # và phiên bản tính từ bản cũ thì đè lên lượt đổi ấy. Sau đó mới nạp quan hệ.
+            await LeadRepository(db).get_by_id_for_update(lead_id)
             lead = await get_lead_by_id(db, lead_id)
             
             # ✅ FIX: Explicit deleted check (get_lead_by_id may not always exclude)
@@ -2522,8 +2533,7 @@ async def assign_lead_manually(
             old_officer_id = lead.assigned_officer_id
 
             # Cập nhật Lead
-            lead.assigned_officer_id = officer.id
-            lead.assigned_at = datetime.now(timezone.utc)
+            StatusHelper.set_assigned_officer(lead, officer.id)
             # Cập nhật assignment_status thành 'assigned'
             StatusHelper.set_assignment_status(lead, AssignmentStatus.ASSIGNED)
 
@@ -4176,18 +4186,9 @@ async def revert_last_status(
             lead.status = revert_to_state["status"]
             lead.consultation_status_id = revert_to_state["consultation_status_id"]
             lead.pipeline_stage_id = revert_to_state["pipeline_stage_id"]
-            lead.assigned_officer_id = revert_to_state["assigned_officer_id"]
-
-            # Cập nhật assigned_at nếu officer được khôi phục từ trạng thái không có officer
-            if (
-                revert_to_state["assigned_officer_id"] is not None
-                and current_state["assigned_officer_id"] is None
-            ):
-                lead.assigned_at = datetime.now(timezone.utc)
-            elif revert_to_state["assigned_officer_id"] is None:
-                lead.assigned_at = (
-                    None  # Xóa assigned_at nếu revert về trạng thái không gán
-                )
+            StatusHelper.set_assigned_officer(
+                lead, revert_to_state["assigned_officer_id"]
+            )
 
             lead.version = (lead.version or 1) + 1
             db.add(lead)  # Đánh dấu lead là dirty
@@ -5068,16 +5069,39 @@ async def bulk_assign_leads(
     # successful ones and await them AFTER the router commits (see post_commit).
     assign_callbacks: List[Callable] = []
 
+    repo = LeadRepository(db)
+
+    async def in_scope(ids: List[int]) -> set:
+        if manager_allowed_unit_ids is None:
+            return set(ids)
+        return await repo.get_lead_ids_in_units(ids, manager_allowed_unit_ids)
+
+    async def lock_in_scope(ids: List[int]) -> set:
+        # Khoá theo id, giữ được rồi mới xét đơn vị. Lọc đơn vị ngay trong câu khoá thì lead
+        # đang ở đơn vị khác bị bỏ qua mà không đợi, dù lượt đưa nó về lại sắp lưu.
+        await repo.lock_leads_in_id_order(ids)
+        return await in_scope(ids)
+
+    # Phạm vi của quản lý chốt ở đầu lô, rồi xét lại khi đã giữ lead: lead chuyển đến hay
+    # chuyển đi giữa chừng đều bị từ chối như mọi lead ngoài phạm vi.
+    ids_in_scope = await in_scope(lead_ids)
+
+    # Giữ hết lead của lô trước: lead đầu tiên giao xong là đã giữ dòng cán bộ. Lead ngoài
+    # phạm vi thì không khoá. Vướng thì từng lead tự khoá trong điểm lưu của nó.
+    locked_ids = await lock_ahead(db, lambda: lock_in_scope(list(ids_in_scope)))
+
     for lead_id in lead_ids:
         try:
-            # ✅ FIX #6: Manager unit scope check per lead
-            if manager_allowed_unit_ids is not None:
-                lead_obj = await db.get(models.Lead, lead_id)
-                if not lead_obj or lead_obj.unit_id not in manager_allowed_unit_ids:
+            async with db.begin_nested():
+                # ✅ FIX #6: Manager unit scope check per lead
+                held_ids = locked_ids
+                if held_ids is None:
+                    held_ids = await lock_in_scope([lead_id]) if lead_id in ids_in_scope else set()
+                if manager_allowed_unit_ids is not None and lead_id not in held_ids:
                     raise PermissionDeniedError("Lead không thuộc đơn vị của bạn.")
 
-            # Assign lead using existing service function
-            lead, _cb = await assign_lead_manually(db, lead_id, officer_id, assigner)
+                # Assign lead using existing service function
+                lead, _cb = await assign_lead_manually(db, lead_id, officer_id, assigner)
             assigned_lead_ids.append(lead.id)
             # Only collect callbacks for successful assignments (not skipped/failed).
             if _cb:
@@ -5347,6 +5371,8 @@ async def delete_lead(
     
     try:
         async with db.begin_nested():
+            # Lead trước, lượt tư vấn sau: cùng thứ tự với các đường sửa lượt tư vấn.
+            await LeadRepository(db).get_by_id_for_update(lead_id)
             # Fetch lead with admission_profile relationship
             lead = await get_lead_by_id_shallow(db, lead_id, include_deleted=False)
 

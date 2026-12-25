@@ -8,6 +8,8 @@ dispatched by the ``check_notification_alerts`` Celery task via the admin-only
 severity alerts are logged but not dispatched.
 """
 import structlog
+from collections import Counter
+from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,8 +17,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import database
 from app.config import settings
 from app.core.events import SystemEvents
+from app.core.log_redaction import loai_loi_an_toan
 from app.repositories.notification_delivery_repository import NotificationDeliveryRepository
 from app.services.notification_circuit_breaker import get_all_breaker_states
+from app.services.notification_failure_reason import UNKNOWN_REASON, classify_failure_reason
 
 log = structlog.get_logger(__name__)
 
@@ -32,20 +36,76 @@ _ALERT_DEDUP_TTL = 3600  # 1 hour
 # real admin broadcast whose delivery failures we still want to surface.
 _OPERATIONAL_ALERT_EVENTS = [SystemEvents.NOTIFICATION_HEALTH_ALERT.value]
 
+_MAX_ALERT_CHANNELS = 3
+# Tên kênh cũng đi qua danh sách cho phép trước khi vào câu cảnh báo.
+_KNOWN_CHANNELS = ("browser", "email", "sms", "zalo", "zalo_bot")
+
+
+def _summarize_failures(rows) -> List[Dict]:
+    """Quy đổi rồi mới đếm: mỗi kênh giữ MỘT lý do gặp nhiều nhất."""
+    by_channel: Dict[str, Counter] = {}
+    for channel, raw_reason, count in rows:
+        name = channel if channel in _KNOWN_CHANNELS else "kênh khác"
+        by_channel.setdefault(name, Counter())[classify_failure_reason(raw_reason)] += count
+
+    summary = []
+    for name, reasons in by_channel.items():
+        # Bằng số tin thì ưu tiên lý do đọc được.
+        top_reason, top_count = min(
+            reasons.items(),
+            key=lambda item: (-item[1], item[0] == UNKNOWN_REASON, item[0]),
+        )
+        summary.append({
+            "channel": name,
+            "failed": sum(reasons.values()),
+            "top_reason": top_reason,
+            "top_reason_count": top_count,
+        })
+    summary.sort(key=lambda item: (-item["failed"], item["channel"]))
+    return summary[:_MAX_ALERT_CHANNELS]
+
+
+async def _find_failure_reasons(
+    db: AsyncSession, repo: NotificationDeliveryRepository, since: datetime
+) -> List[Dict]:
+    """Phần phụ của cảnh báo: hỏng thì trả rỗng, cảnh báo vẫn phải đi."""
+    try:
+        # Phiên này còn dùng để gửi cảnh báo, và khoá chống gửi trùng được đặt
+        # ngay sau đây. Câu SQL hỏng mà không có điểm lưu sẽ hỏng cả giao dịch.
+        async with db.begin_nested():
+            rows = await repo.get_failure_reason_counts(
+                since=since, exclude_events=_OPERATIONAL_ALERT_EVENTS
+            )
+        return _summarize_failures(rows)
+    except Exception as e:
+        log.warning("Failure reason lookup failed", error=loai_loi_an_toan(e))
+        return []
+
 
 async def check_failure_rate_alert(db: AsyncSession) -> Optional[Dict]:
     """Check if failure rate exceeds threshold in last 30 minutes."""
     repo = NotificationDeliveryRepository(db)
+    since = datetime.now(timezone.utc) - timedelta(minutes=30)
     rate = await repo.get_failure_rate(
-        minutes=30, exclude_events=_OPERATIONAL_ALERT_EVENTS
+        exclude_events=_OPERATIONAL_ALERT_EVENTS, since=since
     )
 
     if rate is not None and rate > settings.ALERT_FAILURE_RATE_THRESHOLD:
+        message = f"Notification failure rate is {rate:.1%} (threshold: {settings.ALERT_FAILURE_RATE_THRESHOLD:.0%})"
+        details = {"failure_rate": rate, "threshold": settings.ALERT_FAILURE_RATE_THRESHOLD}
+        failures = await _find_failure_reasons(db, repo, since)
+        if failures:
+            message += ". Tin hỏng theo kênh: " + "; ".join(
+                f"{f['channel']} {f['failed']} tin "
+                f"(nhiều nhất: {f['top_reason']}, {f['top_reason_count']} tin)"
+                for f in failures
+            )
+            details["failures"] = failures
         return {
             "alert_type": "failure_rate_high",
             "severity": "warning",
-            "message": f"Notification failure rate is {rate:.1%} (threshold: {settings.ALERT_FAILURE_RATE_THRESHOLD:.0%})",
-            "details": {"failure_rate": rate, "threshold": settings.ALERT_FAILURE_RATE_THRESHOLD},
+            "message": message,
+            "details": details,
         }
     return None
 

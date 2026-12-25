@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import structlog
 
 from .. import database, models, schemas
-from ..core.deps import CasbinAuth, LeadListFilter, get_current_active_user, get_lead_for_user, get_lead_list_filter, require_admin, require_admin_or_manager  # ✅ Phase 2.2
+from ..core.deps import CasbinAuth, LeadListFilter, get_current_active_user, get_lead_for_user, get_lead_list_filter, require_admin, require_admin_or_manager, require_expected_user  # ✅ Phase 2.2
 from ..schemas.collaborator import LeadValidityUpdate
 from ..services import distribution_service, insights_service, lead_service
 from ..utils.csv_helpers import sanitize_csv_cell
@@ -928,6 +928,8 @@ async def restore_lead(
     "/{lead_id}/consultations",
     response_model=schemas.ConsultationCreateResult,
     status_code=status.HTTP_201_CREATED,
+    # Màn ghi tư vấn tự lưu sau vài giây, nên phải chắc người gửi vẫn là người đã ghi.
+    dependencies=[Depends(require_expected_user)],
 )
 async def add_new_consultation(
     request: Request,
@@ -1596,7 +1598,8 @@ async def bulk_delete_leads(
     # commit on an expired object would otherwise lazy-load and fail.
     delete_events: list[tuple[dict, list, int]] = []
 
-    for lead_id in bulk_data.lead_ids:
+    # Theo id tăng: thứ tự khoá chung của các lô ghi nhiều lead.
+    for lead_id in sorted(bulk_data.lead_ids):
         try:
             deleted_lead = await lead_service.delete_lead(db, lead_id, deleted_by=current_user)
             if deleted_lead:

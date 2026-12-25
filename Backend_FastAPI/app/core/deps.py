@@ -34,6 +34,7 @@ from ..utils.exceptions import (
     AccessStateUnavailable,
     AuthenticationError,
     BusinessRuleViolation,
+    ConflictError,
     InvalidToken,
     PermissionDeniedError,
     ResourceNotFoundError,
@@ -776,6 +777,23 @@ async def get_current_active_user(
     _require_active_status(current_user)
     _require_mfa_if_enforced(current_user)
     return current_user
+
+
+async def require_expected_user(
+    current_user: models.User = Depends(get_current_active_user),
+    expected_user_id: Optional[int] = Header(None, alias="X-Expected-User-Id"),
+) -> None:
+    """
+    Từ chối lệnh ghi mà người đã soạn không phải người đang giữ phiên.
+
+    Dùng cho lệnh trình duyệt có thể TỰ gửi sau khi người dùng đã rời đi. Tab khác đăng
+    nhập người khác thì cookie đổi ngay, còn tab này chỉ biết sau đó, nên phía trình
+    duyệt không tự chặn hết được. Header là tuỳ chọn: thiếu thì không đối chiếu.
+    """
+    if expected_user_id is not None and expected_user_id != current_user.id:
+        raise ConflictError(
+            detail="Trình duyệt này đã đăng nhập tài khoản khác nên lệnh không được thực hiện."
+        )
 
 
 async def get_current_user_self_read(

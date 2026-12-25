@@ -838,6 +838,9 @@ async def submit_lead_claim(
                 created_via="claim",
                 unit_id=collaborator.unit_id,
                 assigned_officer_id=routed_officer_id,
+                assigned_at=(
+                    datetime.now(timezone.utc) if routed_officer_id is not None else None
+                ),
                 assignment_status=(
                     AssignmentStatus.ASSIGNED if routed_officer_id is not None else AssignmentStatus.PENDING
                 ),

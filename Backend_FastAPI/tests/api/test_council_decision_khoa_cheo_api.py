@@ -310,9 +310,9 @@ async def test_cong_bo_nhieu_nv_va_ghi_nhan_khong_con_vong_cho(client, hs, ad, m
 
 # ═══════════════════════════════ (c) lô bị chọn huỷ giữa chừng ════════════════════════════════
 async def test_hang_loat_bi_huy_giua_lo_chi_lui_muc_ay(client, hs, ad, monkeypatch):  # noqa: F811
-    """Phiên thứ ba T giữ dòng lead của P2 rồi CHỜ hồ sơ P1 (lô đang giữ). Lô đi tiếp tới mục P2, cập nhật lead của
-    P2 ⇒ CHỜ T ⇒ vòng chờ; trần của lô ngắn ⇒ LÔ bị huỷ (40P01) ở mục P2. Đúng: chỉ mục P2 hỏng ("thử lại"), P1
-    commit, callback chỉ của P1, số thành công 1. Mã cũ (không SAVEPOINT): giao dịch cả lô đã huỷ nhưng phản hồi vẫn
+    """Phiên thứ ba T giữ dòng lead của P2 rồi CHỜ hồ sơ P1 (lô đang giữ). Lô đi tiếp, xin lead của P2 ⇒ CHỜ T ⇒
+    vòng chờ; trần của lô ngắn ⇒ LÔ bị huỷ (40P01), lần đầu ở bước khoá trước mọi lead, lần sau ở mục P2. Đúng: chỉ
+    mục P2 hỏng ("thử lại"), P1 commit, callback chỉ của P1, số thành công 1. Mã cũ (không SAVEPOINT): giao dịch cả lô đã huỷ nhưng phản hồi vẫn
     đếm P1 / callback P1 chạy, hoặc 500."""
     await _dam_bao_sts09()
     o, p1, p2 = await _hai_em_da_nop_cung_o(hs)
@@ -325,7 +325,7 @@ async def test_hang_loat_bi_huy_giua_lo_chi_lui_muc_ay(client, hs, ad, monkeypat
         await t_ket.execute(text("SET LOCAL deadlock_timeout = '%dms'" % DAI))
         await t_ket.execute(text("UPDATE lead SET updated_at = updated_at WHERE id = :l"), {"l": l2})
         diem = _Diem()
-        _boc_dung(monkeypatch, asv, "_assert_quota_or_bypass", diem, NGAN)  # lô giữ P1 (+ Q)
+        _boc_dung(monkeypatch, qos, "lock_quota_for_profiles", diem, NGAN)  # lô giữ P1, P2, Q; chưa xin lead nào
         t_lo = asyncio.create_task(_duyet_hang_loat(client, ad, (p1, v1), (p2, v2)))
         await asyncio.wait_for(diem.toi.wait(), 30)
         t_t = asyncio.create_task(

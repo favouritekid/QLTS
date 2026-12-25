@@ -6,6 +6,7 @@ import { cva, type VariantProps } from "class-variance-authority"
 import { X } from "lucide-react"
 
 import { cn } from "@/lib/utils"
+import { keepOpenOnToastInteraction } from "@/components/ui/keep-open-on-toast"
 
 const Sheet = SheetPrimitive.Root
 
@@ -56,13 +57,14 @@ interface SheetContentProps
 const SheetContent = React.forwardRef<
   React.ElementRef<typeof SheetPrimitive.Content>,
   SheetContentProps
->(({ side = "right", className, children, ...props }, ref) => (
+>(({ side = "right", className, children, onInteractOutside, ...props }, ref) => (
   <SheetPortal>
     <SheetOverlay />
     <SheetPrimitive.Content
       ref={ref}
       className={cn(sheetVariants({ side }), className)}
       {...props}
+      onInteractOutside={keepOpenOnToastInteraction(onInteractOutside)}
     >
       {/* 44px touch target (Apple HIG) — hit area is padded out so it's
           tappable on mobile; -m-2 keeps alignment with the right-4/top-4 inset.

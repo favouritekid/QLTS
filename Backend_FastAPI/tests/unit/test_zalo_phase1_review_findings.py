@@ -911,6 +911,9 @@ def test_consultation_reminder_task_sets_reminder_sent_and_no_crash():
     with patch(
         "app.tasks.notification_tasks.task_db_session", fake_task_db_session
     ), patch(
+        "app.repositories.lead_repository.LeadRepository.lock_leads_in_id_order",
+        new=AsyncMock(return_value=[lead.id]),
+    ), patch(
         "app.tasks.notification_tasks.settings"
     ) as mock_settings, patch(
         "app.services.notification_dispatcher.dispatch", mock_dispatch

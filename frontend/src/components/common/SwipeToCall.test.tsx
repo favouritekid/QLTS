@@ -57,6 +57,28 @@ describe("SwipeToCall — bấm giữ rồi kéo phải để gọi", () => {
     expect(onCall).toHaveBeenCalledWith("0900000000");
   });
 
+  it("nơi dùng không truyền onCall → quay số bằng cú bấm vào liên kết tel: thật, rồi gỡ liên kết", () => {
+    // Nơi canh ghi chú dở nghe cú bấm liên kết ở document; gán window.location thì nó không thấy và trình duyệt hỏi "rời trang?".
+    const seen: string[] = [];
+    const onDocumentClick = (event: MouseEvent) => {
+      const link = (event.target as Element).closest("a[href]");
+      if (link) seen.push(link.getAttribute("href") ?? "");
+      event.preventDefault();
+    };
+    document.addEventListener("click", onDocumentClick, true);
+    try {
+      const { root } = renderSwipe({ onCall: undefined });
+      down(root, 0, 0);
+      vi.advanceTimersByTime(400);
+      move(root, 200, 0);
+      up(root);
+      expect(seen).toEqual(["tel:0900000000"]);
+      expect(document.querySelector('a[href^="tel:"]')).toBeNull();
+    } finally {
+      document.removeEventListener("click", onDocumentClick, true);
+    }
+  });
+
   it("đã arm nhưng kéo CHƯA qua ngưỡng → KHÔNG gọi", () => {
     const { root, onCall } = renderSwipe();
     down(root, 0, 0);

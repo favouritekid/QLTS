@@ -29,16 +29,24 @@ or no exception at all.
 """
 from __future__ import annotations
 
+import asyncio
 import random
 import uuid
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
 
 import pytest
 import pytest_asyncio
+from sqlalchemy import select, update
 
 from app import models
 from app.database import AsyncSessionLocal
+from app.repositories import AdmissionRepository
 from app.services import admission_service
-from app.utils.exceptions import BadRequest
+from app.utils.exceptions import (
+    BadRequest, BusinessRuleViolation, ConflictError, ResourceNotFoundError,
+)
+from tests._cho_khoa import cho_bi_chan, mo_phien, pid_cua
 
 
 pytestmark = pytest.mark.asyncio
@@ -205,6 +213,224 @@ async def test_create_profile_inherits_multi_nv_true_when_round_enabled(
             "Profile should inherit uses_choice_engine=True when round "
             f"allow_multi_nv=True; got {persisted.uses_choice_engine!r}"
         )
+
+
+@pytest.mark.parametrize("nguoi_tao", ["can_bo", "quan_ly", "quan_tri_vien"])
+async def test_create_profile_dat_ngay_giao_khi_nhan_lead_chua_co_nguoi(
+    seed_round_path_lead, officer_user_in_db, manager_user_in_db, nguoi_tao
+) -> None:
+    """Cán bộ tạo hồ sơ thì nhận luôn lead chưa ai phụ trách ⇒ ngày giao là lúc này. Quản lý
+    hay quản trị viên tạo thì lead vẫn chưa có người, nên cũng chưa có ngày giao."""
+    is_officer = nguoi_tao == "can_bo"
+    creator_id = {
+        "can_bo": officer_user_in_db["id"],
+        "quan_ly": manager_user_in_db["id"],
+        "quan_tri_vien": seed_round_path_lead["admin_user_id"],
+    }[nguoi_tao]
+    async with AsyncSessionLocal() as s:
+        lead = await s.get(models.Lead, seed_round_path_lead["lead_id"])
+        assert lead.assigned_officer_id is None and lead.assigned_at is None
+        creator = await s.get(models.User, creator_id)
+        await admission_service.create_profile(
+            db=s,
+            lead_id=lead.id,
+            admission_method_id=seed_round_path_lead["admission_method_id"],
+            admission_round_id=seed_round_path_lead["round_id"],
+            current_user=creator,
+            academic_year=seed_round_path_lead["academic_year"],
+        )
+        await s.commit()
+
+    async with AsyncSessionLocal() as s2:
+        lead = await s2.get(models.Lead, seed_round_path_lead["lead_id"])
+        if not is_officer:
+            assert (lead.assigned_officer_id, lead.assigned_at) == (None, None)
+            return
+        assert lead.assigned_officer_id == creator_id
+        assert lead.assigned_at is not None
+        assert abs(datetime.now(timezone.utc) - lead.assigned_at) < timedelta(minutes=5)
+
+
+async def _tao_ho_so_roi_luu(phien, seed: dict, ma_nguoi_tao: int) -> int:
+    ho_so = await admission_service.create_profile(
+        db=phien,
+        lead_id=seed["lead_id"],
+        admission_method_id=seed["admission_method_id"],
+        admission_round_id=seed["round_id"],
+        current_user=await phien.get(models.User, ma_nguoi_tao),
+        academic_year=seed["academic_year"],
+    )
+    await phien.commit()
+    return ho_so.id
+
+
+@pytest.mark.parametrize("vua_doi", ["giao_nguoi_khac", "sang_don_vi_khac"])
+async def test_create_profile_khong_gianh_lead_dang_duoc_chuyen(
+    seed_round_path_lead, officer_user_in_db, vua_doi
+) -> None:
+    """Lượt chuyển lead đã ghi mà CHƯA commit lúc cán bộ bấm tạo hồ sơ. Lượt tạo phải đứng
+    chờ rồi thấy kết quả; chỉ đọc lại mà không khoá thì vẫn thấy lead chưa ai phụ trách,
+    và ghi đè người vừa nhận."""
+    lead_id = seed_round_path_lead["lead_id"]
+    async with mo_phien(2) as (s, chuyen, chay):
+        lead = await s.get(models.Lead, lead_id)
+        assert lead.assigned_officer_id is None
+
+        dang_chuyen = await chuyen.get(models.Lead, lead_id)
+        if vua_doi == "giao_nguoi_khac":
+            dang_chuyen.assigned_officer_id = seed_round_path_lead["admin_user_id"]
+            dang_chuyen.assigned_at = datetime(2026, 3, 2, tzinfo=timezone.utc)
+        else:
+            don_vi_khac = models.OrganizationUnit(id=2001, name="Đơn vị khác", type="department")
+            chuyen.add(don_vi_khac)
+            await chuyen.flush()
+            dang_chuyen.unit_id = don_vi_khac.id
+        await chuyen.flush()
+        mong_doi = (
+            dang_chuyen.assigned_officer_id, dang_chuyen.assigned_at, dang_chuyen.unit_id
+        )
+
+        luot = chay(_tao_ho_so_roi_luu(s, seed_round_path_lead, officer_user_in_db["id"]))
+        await cho_bi_chan(chuyen, luot, models.Lead)
+        await chuyen.commit()
+        with pytest.raises(ResourceNotFoundError):
+            await luot
+
+    async with AsyncSessionLocal() as s3:
+        lead = await s3.get(models.Lead, lead_id)
+        assert (lead.assigned_officer_id, lead.assigned_at, lead.unit_id) == mong_doi
+
+
+@pytest.mark.parametrize("nguoi_sau, loi", [
+    ("can_bo_khac", ResourceNotFoundError), ("quan_tri_vien", ConflictError),
+])
+async def test_create_profile_hai_nguoi_cung_tao_thi_nguoi_sau_bi_tu_choi(
+    seed_round_path_lead, officer_user_in_db, nguoi_sau, loi
+) -> None:
+    """Hai người cùng đứng đợi một lead chưa ai phụ trách, rồi được thả một lúc: người sau phải
+    thấy lead đã có người, đã có hồ sơ. Giữ lead ở mức mà cả hai cùng giữ được, hoặc chèn hồ sơ
+    rồi mới đợi lead, thì hai bên chờ vòng và một người nhận lỗi hệ thống."""
+    lead_id, nguoi_truoc = seed_round_path_lead["lead_id"], officer_user_in_db["id"]
+    async with AsyncSessionLocal() as s:
+        mot = await s.get(models.User, nguoi_truoc)
+        can_bo_khac = models.User(
+            username="can_bo_hai", email="can_bo_hai@test.com", password_hash=mot.password_hash,
+            full_name="Cán bộ hai", role=mot.role, status=mot.status, unit_id=mot.unit_id,
+        )
+        s.add(can_bo_khac)
+        await s.commit()
+        ma_nguoi_sau = {
+            "can_bo_khac": can_bo_khac.id, "quan_tri_vien": seed_round_path_lead["admin_user_id"],
+        }[nguoi_sau]
+
+    async with mo_phien(3) as (giu, *phien, chay):
+        await giu.execute(select(models.Lead.id).where(models.Lead.id == lead_id).with_for_update())
+        luot = []
+        for p, ma in zip(phien, (nguoi_truoc, ma_nguoi_sau)):
+            pid = await pid_cua(p)
+            luot.append(chay(_tao_ho_so_roi_luu(p, seed_round_path_lead, ma)))
+            await cho_bi_chan(giu, luot[-1], models.Lead, pid)
+        await giu.rollback()
+        ket_qua = await asyncio.wait_for(asyncio.gather(*luot, return_exceptions=True), 60)
+
+    assert [type(kq) for kq in ket_qua] == [int, loi], ket_qua
+    async with AsyncSessionLocal() as s:
+        lead = await s.get(models.Lead, lead_id)
+        assert lead.assigned_officer_id == nguoi_truoc
+
+
+@pytest.mark.parametrize("vua_doi, loi", [
+    ({"full_name": "Tên Vừa Sửa", "phone": "0987654321", "email": "vua_sua@test.com"}, None),
+    ({"consultation_status_id": "NGUNG_TU_VAN"}, BusinessRuleViolation),
+    ({"deleted_at": datetime(2026, 3, 2, tzinfo=timezone.utc)}, ResourceNotFoundError),
+], ids=["ten_so_thu", "ngung_tu_van", "da_xoa"])
+async def test_create_profile_theo_lead_doc_khi_da_giu(seed_round_path_lead, vua_doi, loi) -> None:
+    """Lượt khác đã sửa lead mà CHƯA commit lúc quản trị viên bấm tạo hồ sơ. Đọc lead trước khi
+    giữ thì hồ sơ mới mang họ tên và số cũ, và lead vừa ngừng tư vấn hay vừa bị xoá vẫn có thêm
+    hồ sơ."""
+    lead_id = seed_round_path_lead["lead_id"]
+    async with AsyncSessionLocal() as s:
+        s.add(models.ConsultationStatus(
+            id="NGUNG_TU_VAN", name="Ngừng tư vấn", color_code="#000000", is_final=True,
+            phase="consultation",
+        ))
+        await s.commit()
+
+    async with mo_phien(2) as (sua, tao, chay):
+        cu = await tao.get(models.Lead, lead_id)  # bản cũ nằm sẵn trong phiên
+        assert not {(t, getattr(cu, t)) for t in vua_doi} & set(vua_doi.items())
+        await sua.execute(update(models.Lead).where(models.Lead.id == lead_id).values(**vua_doi))
+        luot = chay(_tao_ho_so_roi_luu(tao, seed_round_path_lead, seed_round_path_lead["admin_user_id"]))
+        await cho_bi_chan(sua, luot, models.Lead)
+        await sua.commit()
+        if loi:
+            with pytest.raises(loi):
+                await luot
+            return
+        ma_ho_so = await luot
+
+    async with AsyncSessionLocal() as s:
+        ho_so = await s.get(models.AdmissionProfile, ma_ho_so)
+        assert {t: getattr(ho_so, t) for t in vua_doi} == vua_doi
+
+
+async def test_create_profile_cho_lead_da_co_ho_so_nam_truoc(seed_round_path_lead) -> None:
+    """Hồ sơ cũ tự nạp kèm chính lead ấy. Đọc đè cả chùm quan hệ trong một câu thì lần nạp kèm
+    xoá mất ngành của lead, và lượt tạo hồ sơ năm mới đổ lỗi hệ thống."""
+    lead_id = seed_round_path_lead["lead_id"]
+    async with AsyncSessionLocal() as s:
+        s.add(models.AdmissionProfile(
+            lead_id=lead_id, academic_year=2025, status="approved", citizen_id="012345000000",
+            applied_rules={},
+        ))
+        await s.commit()
+    async with AsyncSessionLocal() as s:
+        await _tao_ho_so_roi_luu(s, seed_round_path_lead, seed_round_path_lead["admin_user_id"])
+    async with AsyncSessionLocal() as s:
+        cac_nam = await s.scalars(
+            select(models.AdmissionProfile.academic_year)
+            .where(models.AdmissionProfile.lead_id == lead_id)
+            .order_by(models.AdmissionProfile.academic_year)
+        )
+        assert cac_nam.all() == [2025, seed_round_path_lead["academic_year"]]
+
+
+@pytest.mark.parametrize("la_quan_ly, vua_ve", [
+    pytest.param(False, False, id="o_ngoai"),
+    pytest.param(False, True, id="vua_ve_don_vi"),
+    pytest.param(True, False, id="quan_ly"),
+])
+async def test_create_profile_lead_ngoai_don_vi_thi_tu_choi_ngay(
+    seed_round_path_lead, officer_user_in_db, manager_user_in_db, la_quan_ly, vua_ve
+) -> None:
+    """Người ngoài đơn vị nhận 404 ngay: không đứng đợi người đang giữ lead, cũng không giữ nó.
+    Lead về đơn vị ngay sau câu khoá cũng vậy: chưa giữ được lead thì không được đi tiếp."""
+    lead_id = seed_round_path_lead["lead_id"]
+    nguoi_tao = manager_user_in_db if la_quan_ly else officer_user_in_db
+    sua_lead = update(models.Lead).where(models.Lead.id == lead_id)
+    doc_that = AdmissionRepository.get_lead_with_offering
+
+    async with mo_phien(2) as (giu, tao, chay):
+        don_vi = await giu.scalar(select(models.Lead.unit_id).where(models.Lead.id == lead_id))
+        giu.add(models.OrganizationUnit(id=2001, name="Đơn vị khác", type="department"))
+        await giu.flush()
+        await giu.execute(sua_lead.values(unit_id=2001))
+        await giu.commit()
+        await giu.execute(select(models.Lead.id).where(models.Lead.id == lead_id).with_for_update())
+
+        async def doc(repo, ma):
+            if vua_ve:
+                await giu.execute(sua_lead.values(unit_id=don_vi))
+                await giu.commit()
+            return await doc_that(repo, ma)
+
+        with (
+            patch.object(AdmissionRepository, "get_lead_with_offering", doc),
+            pytest.raises(ResourceNotFoundError),
+        ):
+            await asyncio.wait_for(
+                chay(_tao_ho_so_roi_luu(tao, seed_round_path_lead, nguoi_tao["id"])), 20
+            )
 
 
 # ---------------------------------------------------------------------

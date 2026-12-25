@@ -9,8 +9,8 @@
  * - DialogContent has proper padding (p-5 = 20px)
  */
 
-import { render, screen } from '@testing-library/react';
-import { describe, it, expect } from 'vitest';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import {
   Dialog,
   DialogContent,
@@ -379,5 +379,63 @@ describe('Dialog accessibility', () => {
     // Overlay should be present (it's a sibling to DialogContent in the portal)
     const overlay = document.querySelector('[data-state="open"]');
     expect(overlay).toBeInTheDocument();
+  });
+});
+
+// Thông báo nằm ngoài hộp thoại, nhưng bấm nút hay chữ của nó không phải là bấm ra ngoài để đóng hộp.
+describe('DialogContent — bấm ra ngoài', () => {
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
+  function moHop(xuLy: Partial<React.ComponentProps<typeof DialogContent>> = {}) {
+    const doiMo = vi.fn();
+    render(
+      <>
+        <div data-sonner-toaster="">
+          <button type="button">
+            <span>Huỷ</span>
+          </button>
+          <div>Chữ của thông báo</div>
+        </div>
+        <button type="button">Ngoài hộp</button>
+        <Dialog open onOpenChange={doiMo}>
+          <DialogContent {...xuLy}>
+            <DialogTitle>Tiêu đề</DialogTitle>
+            <DialogDescription>Nội dung</DialogDescription>
+          </DialogContent>
+        </Dialog>
+      </>
+    );
+    // Radix gắn bộ nghe "bấm ra ngoài" sau một nhịp.
+    act(() => void vi.runOnlyPendingTimers());
+    return doiMo;
+  }
+
+  const bam = (chu: string) => {
+    const dich = screen.getByText(chu);
+    fireEvent.pointerDown(dich, { button: 0, pointerType: 'mouse' });
+    fireEvent.click(dich);
+  };
+
+  it.each(['Huỷ', 'Chữ của thông báo'])('bấm «%s» trong thông báo: hộp giữ nguyên', (chu) => {
+    const doiMo = moHop();
+    bam(chu);
+    expect(doiMo).not.toHaveBeenCalled();
+  });
+
+  it('bấm chỗ khác ngoài hộp: hộp đóng như thường', () => {
+    const doiMo = moHop();
+    bam('Ngoài hộp');
+    expect(doiMo).toHaveBeenCalledWith(false);
+  });
+
+  it('vẫn gọi hàm xử lý của nơi dùng, và nơi dùng vẫn chặn được việc đóng', () => {
+    const onInteractOutside = vi.fn((e: Event) => e.preventDefault());
+    const doiMo = moHop({ onInteractOutside });
+    bam('Huỷ');
+    expect(onInteractOutside).toHaveBeenCalledTimes(1);
+    bam('Ngoài hộp');
+    expect(onInteractOutside).toHaveBeenCalledTimes(2);
+    expect(doiMo).not.toHaveBeenCalled();
   });
 });

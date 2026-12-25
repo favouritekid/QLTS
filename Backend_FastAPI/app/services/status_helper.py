@@ -15,6 +15,7 @@ Usage:
     await StatusHelper.sync_lead_status(lead, initial_status)
 """
 
+from datetime import datetime, timezone
 from typing import Optional
 import structlog
 from sqlalchemy import select, and_
@@ -233,6 +234,25 @@ class StatusHelper:
             pipeline_stage_id=consultation_status.stage_id,
             status=lead.status,
         )
+
+    @staticmethod
+    def set_assigned_officer(lead: models.Lead, officer_id: Optional[int]) -> None:
+        """
+        Đổi người phụ trách của lead.
+
+        Ngày giao đổi khi và chỉ khi người phụ trách đổi: giao lại cho đúng người đang
+        giữ thì đồng hồ phản hồi không chạy lại, bỏ trống người thì bỏ luôn ngày. Mọi
+        đường đổi người phụ trách đi qua đây; ngoại lệ được kê ở
+        ``tests/services/test_lead_assigned_at.py``.
+
+        Args:
+            lead: Lead model instance
+            officer_id: Người phụ trách mới, ``None`` là không còn ai
+        """
+        if lead.assigned_officer_id == officer_id:
+            return
+        lead.assigned_officer_id = officer_id
+        lead.assigned_at = datetime.now(timezone.utc) if officer_id is not None else None
 
     @staticmethod
     def set_assignment_status(lead: models.Lead, status: str) -> None:
