@@ -105,7 +105,7 @@ export interface UtEvidenceCardsProps {
    * Followup fix: form state codes (RHF watch) ưu tiên hơn
    * `profile.priority_object_codes` (server snapshot) để officer tick thêm
    * UT thấy card mới render ngay, không phải chờ save+refetch. Caller
-   * (PriorityTab) truyền `form.watch("priority_object_codes")` xuống.
+   * (PriorityTab) truyền `useWatch({ name: "priority_object_codes" })` xuống.
    * Bỏ qua nếu undefined → fallback profile snapshot.
    */
   formCodes?: string[] | null

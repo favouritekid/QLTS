@@ -22,7 +22,7 @@
  * guard + currentKv ownership.
  */
 import { useState } from "react"
-import { UseFormReturn } from "react-hook-form"
+import { UseFormReturn, useWatch } from "react-hook-form"
 
 import { usePreviewPriorityKv } from "@/lib/hooks/use-preview-priority-kv"
 import type { PreviewPriorityKvRequest } from "@/lib/api/priority-kv"
@@ -78,11 +78,13 @@ export function PriorityTab({
   // còn `manual_override` (đặt qua PriorityOverrideDialog OUTPUT bypass) hoặc
   // `permanent_address_special` (legacy stale từ commit trước radio bị xoá);
   // truyền nó vào preview = ép engine đi nhánh cũ → engine fail-closed sai.
-  const cultural = form.watch("cultural_education_level")
-  const vocational = form.watch("vocational_qualification")
-  const communeCode = form.watch("permanent_commune_code")
-  const academicHistory = form.watch("academic_history")
-  const utCodes = form.watch("priority_object_codes")
+  // `useWatch`, KHÔNG `form.watch()`: bản dựng production giữ giá trị cũ (xem AcademicHistoryTab) ⇒ đổi
+  // trình độ hay tick đối tượng mà phần tính thử và thẻ minh chứng đứng yên tới khi lưu.
+  const cultural = useWatch({ control: form.control, name: "cultural_education_level" })
+  const vocational = useWatch({ control: form.control, name: "vocational_qualification" })
+  const communeCode = useWatch({ control: form.control, name: "permanent_commune_code" })
+  const academicHistory = useWatch({ control: form.control, name: "academic_history" })
+  const utCodes = useWatch({ control: form.control, name: "priority_object_codes" })
 
   // Live preview (debounced 500ms internally). P1 fix (PR-3 Step D audit):
   // gate enabled by status==='draft' — preview is a DRAFT-only feature.
