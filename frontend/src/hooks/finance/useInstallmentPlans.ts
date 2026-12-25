@@ -217,8 +217,8 @@ export function toScheduleDisplay(
 
   return plan.schedule.map((item) => ({
     installment_no: item.installment_no,
-    percent: item.percent,
-    percent_formatted: `${item.percent}%`,
+    percent: Number(item.percent),
+    percent_formatted: `${Number(item.percent)}%`,
     due_days_offset: item.due_days_offset,
     due_description:
       item.due_days_offset === 0

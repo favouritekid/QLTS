@@ -2,11 +2,14 @@ import { defineConfig } from 'vitest/config'
 import react from '@vitejs/plugin-react'
 import path from 'path'
 
-// Hai project (Vitest 4 `test.projects`, gói socket sau đăng nhập 11-12-2026):
+// Ba project (Vitest 4 `test.projects`, gói socket sau đăng nhập 11-12-2026):
 //  - `jsdom`: MỌI tệp test như trước, cùng `setupFiles` (MSW, matchMedia…).
 //  - `node`: CHỈ `*.node.test.ts` — ca tích hợp với máy chủ thật (vd máy chủ
 //    socket.io thật trên cổng loopback). KHÔNG nạp `setupFiles`: `setup.ts`
 //    chạm `window` ngay khi nạp và bật MSW chặn mạng.
+//  - `react-compiler`: CHỈ `*.compiled.test.tsx`, chạy mã ĐÃ QUA React Compiler như
+//    bản dựng production (`next.config.ts`: `reactCompiler: !isDev`). Lỗi "màn hình
+//    giữ giá trị cũ" chỉ lộ ở đây: hai project kia chạy mã chưa biên dịch.
 //
 // ⚠️ `extends: true` nạp lại CHÍNH tệp này rồi gộp cấu hình của project theo
 // kiểu `mergeConfig` của Vite — mảng bị NỐI, không thay. Vì vậy `environment`,
@@ -15,6 +18,7 @@ import path from 'path'
 // của `jsdom`. Các thiết lập dùng chung (globals, timeout, mock…) ở gốc.
 const TEST_INCLUDE = 'src/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}'
 const NODE_TEST_INCLUDE = 'src/**/*.node.test.ts'
+const COMPILED_TEST_INCLUDE = 'src/**/*.compiled.test.tsx'
 
 const TEST_EXCLUDE = [
   'node_modules',
@@ -81,8 +85,8 @@ export default defineConfig({
           setupFiles: ['./src/test/setup.ts'],
           // Include patterns
           include: [TEST_INCLUDE],
-          // Exclude patterns — cùng danh sách cũ, cộng tệp của project `node`.
-          exclude: [...TEST_EXCLUDE, '**/*.node.test.ts'],
+          // Exclude patterns — cùng danh sách cũ, cộng tệp của hai project kia.
+          exclude: [...TEST_EXCLUDE, '**/*.node.test.ts', '**/*.compiled.test.tsx'],
         },
       },
       {
@@ -91,6 +95,18 @@ export default defineConfig({
           name: 'node',
           environment: 'node',
           include: [NODE_TEST_INCLUDE],
+          exclude: TEST_EXCLUDE,
+        },
+      },
+      {
+        extends: true,
+        // Nối thêm vào `react()` ở gốc; bản ở gốc không có plugin babel nên không biên dịch gì.
+        plugins: [react({ babel: { plugins: ['babel-plugin-react-compiler'] } })],
+        test: {
+          name: 'react-compiler',
+          environment: 'jsdom',
+          setupFiles: ['./src/test/setup.ts'],
+          include: [COMPILED_TEST_INCLUDE],
           exclude: TEST_EXCLUDE,
         },
       },

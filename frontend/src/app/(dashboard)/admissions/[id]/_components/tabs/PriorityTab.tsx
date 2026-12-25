@@ -22,7 +22,7 @@
  * guard + currentKv ownership.
  */
 import { useState } from "react"
-import { UseFormReturn } from "react-hook-form"
+import { UseFormReturn, useWatch } from "react-hook-form"
 
 import { usePreviewPriorityKv } from "@/lib/hooks/use-preview-priority-kv"
 import type { PreviewPriorityKvRequest } from "@/lib/api/priority-kv"
@@ -33,6 +33,7 @@ import type {
 
 import { ApplicableCircularCard } from "../priority/ApplicableCircularCard"
 import { EngineResultCard } from "../priority/EngineResultCard"
+import type { PreviewGap } from "../priority/engineDisplay"
 import { PriorityHeaderBanner } from "../priority/PriorityHeaderBanner"
 import { PriorityInputsSection } from "../priority/PriorityInputsSection"
 import { PrioritySummaryPanel } from "../priority/PrioritySummaryPanel"
@@ -78,18 +79,20 @@ export function PriorityTab({
   // còn `manual_override` (đặt qua PriorityOverrideDialog OUTPUT bypass) hoặc
   // `permanent_address_special` (legacy stale từ commit trước radio bị xoá);
   // truyền nó vào preview = ép engine đi nhánh cũ → engine fail-closed sai.
-  const cultural = form.watch("cultural_education_level")
-  const vocational = form.watch("vocational_qualification")
-  const communeCode = form.watch("permanent_commune_code")
-  const academicHistory = form.watch("academic_history")
-  const utCodes = form.watch("priority_object_codes")
+  // `useWatch`, KHÔNG `form.watch()`: bản dựng production giữ giá trị cũ (xem AcademicHistoryTab) ⇒ đổi
+  // trình độ hay tick đối tượng mà phần tính thử và thẻ minh chứng đứng yên tới khi lưu.
+  const cultural = useWatch({ control: form.control, name: "cultural_education_level" })
+  const vocational = useWatch({ control: form.control, name: "vocational_qualification" })
+  const communeCode = useWatch({ control: form.control, name: "permanent_commune_code" })
+  const academicHistory = useWatch({ control: form.control, name: "academic_history" })
+  const utCodes = useWatch({ control: form.control, name: "priority_object_codes" })
 
   // Live preview (debounced 500ms internally). P1 fix (PR-3 Step D audit):
   // gate enabled by status==='draft' — preview is a DRAFT-only feature.
   // Post-submit profiles → snapshot is frozen contract authoritative;
   // preview query không fire để tránh race với snapshot semantics.
   const isDraft = profile.status === "draft"
-  const { data: preview } = usePreviewPriorityKv(
+  const { data: previewData, isError: previewFailed, isRefreshing } = usePreviewPriorityKv(
     profile.id,
     {
       cultural_education_level: cultural ?? null,
@@ -104,6 +107,23 @@ export function PriorityTab({
     !!cultural && isDraft,
   )
 
+  // Chưa chọn trình độ thì không kết quả nào là của lựa chọn đang có.
+  const preview = cultural ? (previewData ?? null) : null
+
+  // Hồ sơ nháp: các thẻ xét trình độ ĐANG CHỌN, không phải giá trị đã lưu. Không thì hồ sơ chưa lưu trình độ vẫn báo
+  // "Thiếu thông tin trình độ" dù máy chủ đã tính ra khu vực. Khu vực trong ảnh chụp là của dữ liệu trước khi hồ sơ về
+  // nháp nên cũng bỏ; chỉ giữ nhóm đối tượng đã duyệt, thứ không phụ thuộc trình độ, trường hay xã.
+  const shownProfile = isDraft
+    ? {
+        ...profile,
+        cultural_education_level: cultural ?? null,
+        priority_resolution_snapshot: { ut_verified_bucket: profile.priority_resolution_snapshot?.ut_verified_bucket },
+      }
+    : profile
+  // Đã chọn trình độ mà chưa có kết quả cho đúng dữ liệu đang chọn ⇒ ba thẻ nói thẳng là chưa có.
+  const previewGap: PreviewGap | null =
+    !isDraft || !cultural || preview ? null : previewFailed ? "unavailable" : "calculating"
+
   const canOverride = Boolean(profile.permissions?.override_priority_kv)
   const canVerify = Boolean(profile.permissions?.verify_priority_object)
 
@@ -114,18 +134,14 @@ export function PriorityTab({
     })
   }
 
-  // Frozen snapshot KV cho PriorityOverrideDialog version guard (per
-  // existing E.2 contract — dialog reads currentKv to compute diff).
-  const frozenSnapshot = profile.priority_resolution_snapshot ?? {}
-  const currentKv =
-    (frozenSnapshot.kv_resolved as string | null | undefined) ??
-    preview?.kv_resolved ??
-    null
+  // Hộp ấn định tay khoá nút khi khu vực chọn trùng khu vực đang có. Hồ sơ nháp: khu vực đang có là kết quả tính thử.
+  const currentKv = (isDraft ? preview?.kv_resolved : profile.priority_resolution_snapshot?.kv_resolved) ?? null
 
   return (
-    <div className="space-y-4" data-testid="priority-tab-workbench">
+    // `data-refreshing`: ba thẻ kết quả tự làm mờ, giữ nguyên chiều cao để các ô bên dưới không nhảy.
+    <div className="group/priority space-y-4" data-testid="priority-tab-workbench" data-refreshing={isRefreshing}>
       {/* Compact header — 1-dòng "Tạm tính KV + UT = +X,XXđ" with state badge */}
-      <PriorityHeaderBanner profile={profile} preview={preview ?? null} />
+      <PriorityHeaderBanner profile={shownProfile} preview={preview} previewGap={previewGap} />
 
       {/* V3 — thông tư áp dụng + nguồn + ngày nộp đầu + cảnh báo danh mục KV tạm */}
       <ApplicableCircularCard profile={profile} />
@@ -135,8 +151,9 @@ export function PriorityTab({
 
       {/* § 2 Engine result — 5 KV states + law citation + override disclosure */}
       <EngineResultCard
-        profile={profile}
-        preview={preview ?? null}
+        profile={shownProfile}
+        preview={preview}
+        previewGap={previewGap}
         canOverride={canOverride}
         onOpenOverride={() => setOverrideDialogOpen(true)}
         onNavigateToAcademic={onNavigateToAcademic}
@@ -155,7 +172,7 @@ export function PriorityTab({
       />
 
       {/* § 4 Summary — tổng + audit disclosure + law disclosure (no actions) */}
-      <PrioritySummaryPanel profile={profile} preview={preview ?? null} />
+      <PrioritySummaryPanel profile={shownProfile} preview={preview} previewGap={previewGap} />
 
       {/* Override dialog — version guard + currentKv state lives here */}
       <PriorityOverrideDialog
