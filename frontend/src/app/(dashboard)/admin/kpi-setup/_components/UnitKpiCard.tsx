@@ -188,14 +188,14 @@ function UnitDialogs({
   // Hộp giữ đúng kế hoạch lúc mở, còn số thì theo bảng mới nhất để báo được khi có người
   // vừa đổi. Không còn dòng thì giữ số lúc mở; tháo hộp giữa chừng là lệnh đóng hộp không
   // chạy.
-  const officer =
-    unit.officers.find((o) => o.officer_id === dialog.officer.officer_id) ??
-    dialog.officer;
+  const row = unit.officers.find((o) => o.officer_id === dialog.officer.officer_id);
+  const officer = row ?? dialog.officer;
   if (dialog.type === "release") {
     return (
       <ReleaseDialog
         {...{ unitName, officer, openMonth, onClose }}
         officerPlanId={dialog.planId}
+        planGone={row?.plan_id !== dialog.planId}
         defaultMonth={report.default_release_month ?? openMonth}
       />
     );

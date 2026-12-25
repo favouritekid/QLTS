@@ -13,6 +13,8 @@ interface Props {
   unitName: string;
   officer: OfficerCoverage;
   officerPlanId: number;
+  /** Đã trả hết: người đã chuyển đi thì mất dòng, giao lại thì thành một kế hoạch khác. */
+  planGone: boolean;
   openMonth: number;
   defaultMonth: number;
   onClose: () => void;
@@ -23,6 +25,7 @@ export function ReleaseDialog({
   unitName,
   officer,
   officerPlanId,
+  planGone,
   openMonth,
   defaultMonth,
   onClose,
@@ -34,10 +37,9 @@ export function ReleaseDialog({
   const release = useReleaseOfficer(officerPlanId);
   const saving = release.isPending || release.isSuccess;
   const { seen, changed, accept } = useSeenNumbers(saving ? undefined : current);
-  // Trả hết rồi giao lại là một kế hoạch khác, hộp này không được đụng tới.
-  const replaced = !saving && officer.plan_id !== officerPlanId;
+  const gone = !saving && planGone;
   const describeHeld = () => {
-    if (replaced)
+    if (gone)
       return "Chỉ tiêu mà hộp này đang mở đã được trả hết về đơn vị. Đóng hộp rồi xem lại bảng.";
     if (officer.held_target > 0)
       return `${describeHolding(officer, openMonth)} Phần trả về giao lại được cho người khác.`;
@@ -51,7 +53,7 @@ export function ReleaseDialog({
       title="Trả chỉ tiêu về đơn vị"
       description={`${officer.officer_name} · ${unitName}`}
       confirmLabel="Trả về đơn vị"
-      disabled={!officer.is_holding || replaced || changed}
+      disabled={!officer.is_holding || gone || changed}
       pending={release.isPending}
       onConfirm={(reason) =>
         release.mutate(
@@ -62,7 +64,7 @@ export function ReleaseDialog({
       onClose={onClose}
     >
       <p className="text-sm text-muted-foreground">{describeHeld()}</p>
-      {changed && !replaced && (
+      {changed && !gone && (
         <ChangedNotice onAccept={accept}>
           {describeTargetChange(seen ?? 0, current)}
         </ChangedNotice>

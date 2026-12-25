@@ -651,15 +651,14 @@ describe("Bảng chỉ tiêu", () => {
     },
   );
 
+  const RELEASED_ALL = { from_month: 8, returned: 40, kept: 0, unit_target: 120, allocated: 0, remaining: 120 };
+  const IDLE_AN = [idleOfficer({ officer_id: 11, officer_name: "Cán bộ An" })];
   it.each([
-    ["Sửa", ALLOCATE, "Lưu", ALLOCATED],
-    [
-      "Trả về đơn vị",
-      RELEASE,
-      "Trả về đơn vị",
-      { from_month: 8, returned: 40, kept: 0, unit_target: 120, allocated: 0, remaining: 120 },
-    ],
-  ])("%s xong, bảng còn đang tải lại: không báo nhầm là người khác vừa đổi", async (action, route, confirm, answer) => {
+    ["Sửa", "Lưu", ALLOCATE, ALLOCATED, IDLE_AN],
+    ["Trả về đơn vị", "Trả về đơn vị", RELEASE, RELEASED_ALL, IDLE_AN],
+    // Người đã chuyển đi: trả hết là dòng của họ không còn trên bảng.
+    ["Trả về đơn vị", "Trả về đơn vị", RELEASE, RELEASED_ALL, []],
+  ])("%s xong, bảng còn đang tải lại: không báo nhầm là người khác vừa đổi", async (action, confirm, route, answer, officers) => {
     const user = userEvent.setup();
     let wrongAlerts = 0;
     let saved = false;
@@ -667,9 +666,7 @@ describe("Bảng chỉ tiêu", () => {
       {},
       {
         [COVERAGE]: () =>
-          saved
-            ? coverage({ units: [unitRow({ officers: [idleOfficer({ officer_id: 11, officer_name: "Cán bộ An" })] })] })
-            : coverage(),
+          saved ? coverage({ units: [unitRow({ officers })] }) : coverage(),
         // Tải lại chậm hơn bảng, nên hộp còn mở khi bảng đã có số mới.
         [PLANS]: async () => {
           if (saved) await delay(200);
@@ -829,10 +826,21 @@ describe("Bảng chỉ tiêu", () => {
     expect(confirm).toBeDisabled();
   });
 
-  it("đang mở hộp trả về mà người khác trả hết rồi giao lại: không trả nhầm phần vừa giao", async () => {
-    const user = userEvent.setup();
+  it.each([
     // Cùng 40 em, nhưng là một kế hoạch khác.
-    const board = changingBoard(onlyOfficer({ plan_id: 102, held_target: 40 }));
+    [
+      "giao lại: không trả nhầm phần vừa giao",
+      onlyOfficer({ plan_id: 102, held_target: 40 }),
+      coverage(),
+    ],
+    [
+      "dòng ấy không còn trên bảng: không gửi mãi tới kế hoạch đã xoá",
+      coverage({ units: [unitRow({ officers: [idleOfficer()], allocated_target: 0, remaining_target: 120 })] }),
+      onlyOfficer({ standing: "moved" }),
+    ],
+  ])("đang mở hộp trả về mà người khác trả hết rồi %s", async (_, after, before) => {
+    const user = userEvent.setup();
+    const board = changingBoard(after, before);
     const calls = await open(
       {},
       {
