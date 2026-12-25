@@ -32,14 +32,15 @@
 #   2. đo hành vi thật của nó (TLS + SNI thật, route backend, route frontend)
 #      bằng `scripts/nginx-verify.sh`. Hỏng ⇒ thoát khác 0, và container đang
 #      phục vụ CHƯA HỀ BỊ ĐỤNG TỚI;
-#   3. đạt ⇒ `up -d` KHÔNG kèm `--force-recreate`.
+#   3. đạt ⇒ `up -d`; chỉ khi container vẫn giữ ảnh KHÁC bản vừa chứng minh mới
+#      dựng lại bằng `--force-recreate`.
 #
 # Vì sao KHÔNG `--force-recreate` vô điều kiện (nó từng nằm ở đây): lệnh ấy
 # stop+remove container đang phục vụ TRƯỚC khi có bất kỳ thứ gì được kiểm.
 # Template hỏng, chứng thư thiếu hay DOMAIN rỗng đều cho cùng một kết cục —
 # :80 và :443 chết, `restart: unless-stopped` quay vòng, không đường lùi.
 # Cấu hình nay nằm trong image (nginx/Dockerfile) nên đổi template là đổi image
-# ID và Compose tự recreate; không đổi gì thì `up -d` là no-op thật.
+# và Compose tự recreate; ảnh trùng thì nginx không bị khởi động lại.
 # =============================================================================
 set -euo pipefail
 
@@ -809,6 +810,20 @@ if ! "${_COMPOSE[@]}" --profile production up -d --no-deps nginx; then
     error "không áp được cấu hình nginx"
 fi
 
+# Compose mới so NỘI DUNG ảnh (đo với 5.8.1; 5.3.1 thì so ID): build lại ra ID mới mà
+# nội dung y hệt thì `up -d` giữ nguyên container cũ, và G2 bên dưới đỏ oan SAU KHI
+# ứng dụng đã thay. Ảnh còn khác bản đã chứng minh thì dựng lại đúng một lần. Lúc này
+# candidate đã đạt nên không phải là phá last-good khi chưa kiểm.
+# Không đọc được image id thì KHÔNG dựng lại: để G2 dừng với đúng lý do.
+_CID_NGINX=$("${_COMPOSE[@]}" --profile production ps -q nginx | head -1)
+if _ANH_SAU_UP=$(_anh_cua "$_CID_NGINX") && [ "$_ANH_SAU_UP" != "$_ANH_DA_CHUNG_MINH" ]; then
+    log "Compose giữ nguyên container nginx cũ ($_ANH_SAU_UP) — dựng lại bằng ảnh đã chứng minh"
+    if ! "${_COMPOSE[@]}" --profile production up -d --no-deps --force-recreate nginx; then
+        _nhat_ky nginx
+        error "không dựng lại được nginx bằng ảnh đã chứng minh"
+    fi
+fi
+
 if ! _cho_healthy nginx 120; then
     _nhat_ky nginx
     error "nginx không healthy sau khi áp cấu hình — KHÔNG tuyên bố deploy thành công"
@@ -835,7 +850,7 @@ if [ "$_ANH_DANG_PHUC_VU" != "$_ANH_DA_CHUNG_MINH" ]; then
     error "nginx đang phục vụ BẢN ẢNH KHÁC với bản đã được chứng minh:
        đã chứng minh : $_ANH_DA_CHUNG_MINH
        đang phục vụ  : $_ANH_DANG_PHUC_VU
-       Lệnh 'up -d' đã không recreate container. Đừng tuyên bố cấu hình mới đã được áp."
+       Đã dựng lại một lần mà vẫn lệch: tag 'qlts-nginx:local' đã đổi giữa chừng? Đừng tuyên bố cấu hình mới đã được áp."
 fi
 
 if ! bash "$SCRIPT_DIR/nginx-verify.sh" "$_CID_NGINX" "$DOMAIN"; then

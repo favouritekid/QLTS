@@ -547,21 +547,25 @@ def test_deploy_KHONG_con_khoi_dong_nginx_o_step8():
     )
 
 
-def test_khong_force_recreate_container_dang_phuc_vu():
-    """`--force-recreate nginx` phá last-good TRƯỚC khi có gì được kiểm.
+def test_khong_force_recreate_container_dang_phuc_vu_khi_chua_kiem():
+    """`--force-recreate nginx` phá last-good; chỉ được chạy SAU khi candidate đã đạt.
 
     Neo vào ĐÚNG chuỗi lệnh chứ không phải "có `--force-recreate` ở đâu đó và
     có chữ `nginx` ở đâu đó" — bản guard trước khớp cả khi cờ ấy nằm trên một
     service hoàn toàn khác (`up -d --force-recreate backend` cũng làm nó xanh).
+    Điều kiện "chỉ khi ảnh còn lệch" đo bằng lượt chạy thật: ca13, ca14 và
+    `test_nhip3_luon_no_deps`.
     """
     ma = _ma_lenh(_APPLY)
     assert re.search(r"--force-recreate\s+nginx-candidate\b", ma), (
         "candidate PHẢI được dựng lại mỗi lần — nó là bản nháp"
     )
-    assert not re.search(r"--force-recreate\s+nginx\b(?!-candidate)", ma), (
-        "còn `--force-recreate nginx` trên container đang phục vụ: nó bị "
-        "stop+remove trước khi cấu hình mới được kiểm, và không có đường lùi"
-    )
+    chung_minh = ma.index("_ANH_DA_CHUNG_MINH=$(")
+    for m in re.finditer(r"--force-recreate\s+nginx\b(?!-candidate)", ma):
+        assert m.start() > chung_minh, (
+            "`--force-recreate nginx` đứng TRƯỚC chỗ candidate được chứng minh: container "
+            "đang phục vụ bị stop+remove khi cấu hình mới chưa được kiểm, không có đường lùi"
+        )
 
 
 def test_candidate_duoc_do_TRUOC_khi_dung_toi_container_that():
@@ -791,6 +795,11 @@ _qlts_mo_hinh_anh() {
       *Config.Image*)     echo "qlts-nginx:local" ;;
       *.Image*)
         if [ "$_cid" = "$_cid_ngx" ]; then
+          # `STUB_ANH_NGINX_SAU_DUNG_LAI`: ảnh của nginx SAU `up --force-recreate nginx`.
+          if [ -n "${STUB_ANH_NGINX_SAU_DUNG_LAI:-}" ] && [ -e "${QLTS_STUB_LOG:-/khong-co}.nginx-dung-lai" ]; then
+            printf '%s\n' "$STUB_ANH_NGINX_SAU_DUNG_LAI"
+            exit 0
+          fi
           [ -n "${STUB_ANH_NGINX+x}" ] || exit "${STUB_INSPECT_ANH_RC:-0}"
           printf '%s\n' "$STUB_ANH_NGINX"
         else
@@ -984,6 +993,11 @@ case "${1:-}" in
           nginx)           echo "$_cid_ngx" ;;
         esac
         exit 0 ;;
+      up)
+        case " ${_args[*]} " in
+          *" --force-recreate "*" nginx "*|*" --force-recreate nginx "*) : > "${QLTS_STUB_LOG:?}.nginx-dung-lai" ;;
+        esac
+        exit "${STUB_COMPOSE_RC:-0}" ;;
       *) exit "${STUB_COMPOSE_RC:-0}" ;;
     esac
     ;;
@@ -1737,6 +1751,40 @@ def test_ca4_nginx_sau_cutover_chay_anh_KHAC_candidate_thi_DO(tmp_path):
     )
 
 
+def _cac_lenh_up_nginx(repo: Path) -> list[set[str]]:
+    """Tập cờ của từng lệnh `up … nginx` (container ĐANG PHỤC VỤ), theo thứ tự chạy."""
+    return [co for co, dv in _lenh_up_trong_nhat_ky(_nhat_ky_apply(repo)) if dv == ["nginx"]]
+
+
+@_bo_qua_neu_khong_chay_duoc_bash
+def test_ca13_compose_giu_container_cu_thi_DUNG_LAI_dung_mot_lan(tmp_path):
+    """Compose mới so nội dung ảnh ⇒ `up -d` trả 0 mà container vẫn giữ ảnh cũ.
+
+    Script phải tự dựng lại nginx bằng ảnh đã chứng minh rồi đi tiếp tới đích, thay vì dừng deploy khi ứng dụng đã thay.
+    """
+    repo, anh = _san_khau_ngx(tmp_path)
+    kq = _chay_apply(repo, anh, STUB_ANH_CANDIDATE=_ANH_A, STUB_ANH_NGINX=_ANH_B,
+                     STUB_ANH_NGINX_SAU_DUNG_LAI=_ANH_A)
+    assert kq.returncode == 0, f"dựng lại xong đúng ảnh mà vẫn đỏ:\n{kq.stdout}\n{kq.stderr}"
+    up = _cac_lenh_up_nginx(repo)
+    assert ["--force-recreate" in co for co in up] == [False, True], (
+        f"phải là `up` thường trước, rồi ĐÚNG MỘT lần dựng lại: {up}")
+    assert all("--no-deps" in co for co in up), (
+        f"thiếu `--no-deps` ⇒ dựng lại nginx kéo theo backend / frontend: {up}")
+
+
+@_bo_qua_neu_khong_chay_duoc_bash
+def test_ca14_khong_doc_duoc_anh_dang_phuc_vu_thi_DO_va_KHONG_dung_lai(tmp_path):
+    """Không biết nginx đang chạy ảnh nào thì không được đụng tới nó."""
+    repo, anh = _san_khau_ngx(tmp_path)
+    kq = _chay_apply(repo, anh, STUB_ANH_CANDIDATE=_ANH_A, STUB_ANH_NGINX="qlts-nginx:local")
+    ra = kq.stdout + kq.stderr
+    assert kq.returncode != 0 and "image id bất biến của nginx đang phục vụ" in ra, (
+        f"phải dừng đúng lý do 'không đọc được image id':\n{ra}")
+    up = _cac_lenh_up_nginx(repo)
+    assert len(up) == 1 and "--force-recreate" not in up[0], f"đã dựng lại nginx khi chưa biết ảnh: {up}"
+
+
 @_bo_qua_neu_khong_chay_duoc_bash
 def test_ca5_image_id_khong_phai_ID_bat_bien_thi_DO(tmp_path):
     """Bất biến: giá trị đọc được phải ĐÚNG DẠNG image id, không chỉ khác rỗng.
@@ -1824,7 +1872,8 @@ def test_nhip3_luon_no_deps(tmp_path, gia_tri):
     còn."""
     up = _chay_apply_dat(tmp_path, QLTS_NGINX_NO_DEPS=gia_tri)
     nhip3 = [(c, dv) for c, dv in up if dv == ["nginx"]]
-    assert len(nhip3) == 1, f"không thấy ĐÚNG MỘT lệnh `up … nginx` của Nhịp 3 — mốc đo biến mất: {up}"
+    assert len(nhip3) == 1, (
+        f"ảnh trùng thì ĐÚNG MỘT lệnh `up … nginx` (không có = mốc đo biến mất; hai = khởi động lại nginx vô ích): {up}")
     assert "--no-deps" in nhip3[0][0], (
         f"QLTS_NGINX_NO_DEPS={gia_tri}: `up nginx` thiếu `--no-deps` ⇒ Compose có thể thay backend/frontend đang "
         f"chạy chỉ để bật nginx. Cờ thấy: {sorted(nhip3[0][0])}")
