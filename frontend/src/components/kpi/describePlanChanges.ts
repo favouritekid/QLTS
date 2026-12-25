@@ -38,8 +38,21 @@ const MONTHLY_FIELDS: Record<
   string,
   { label: string; empty: string; format: Formatter }
 > = {
-  monthly_targets: { label: "Chỉ tiêu", empty: "không giao", format: formatInt },
-  seasonal_weights: { label: "Tỷ trọng", empty: "mặc định", format: asWeight },
+  monthly_targets: {
+    label: "Chỉ tiêu từng tháng",
+    empty: "không giao",
+    format: formatInt,
+  },
+  leftover_targets: {
+    label: "Số sót ở tháng không giao",
+    empty: "không còn",
+    format: formatInt,
+  },
+  seasonal_weights: {
+    label: "Tỷ trọng từng tháng",
+    empty: "mặc định",
+    format: asWeight,
+  },
 };
 
 const show = (value: unknown, format: Formatter, empty: string) =>
@@ -52,13 +65,13 @@ function monthlyLines(field: string, before: unknown, after: unknown): string[] 
   const [old, now] = [asList(before), asList(after)];
   const isNew = old.length === 0;
   const parts = Array.from({ length: 12 }, (_, i) => i)
-    .filter((i) => (isNew ? now[i] != null : old[i] !== now[i]))
+    .filter((i) => (isNew ? now[i] != null : (old[i] ?? null) !== (now[i] ?? null)))
     .map((i) =>
       isNew
         ? `T${i + 1} ${show(now[i], format, empty)}`
         : `T${i + 1} ${show(old[i], format, empty)} → ${show(now[i], format, empty)}`,
     );
-  return parts.length > 0 ? [`${label} từng tháng: ${parts.join("; ")}`] : [];
+  return parts.length > 0 ? [`${label}: ${parts.join("; ")}`] : [];
 }
 
 interface MonthValue {

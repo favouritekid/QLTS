@@ -4,7 +4,6 @@
 import Link from "next/link";
 import { useId } from "react";
 
-import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -24,6 +23,7 @@ import {
   type KpiPlanPreviewResponse,
 } from "@/types/kpi-planning.types";
 import { NumberField } from "./NumberField";
+import { RecheckNotice } from "./RecheckNotice";
 import {
   balancePercents,
   toPercents,
@@ -90,23 +90,22 @@ export function UnitPlanFields({ draft }: { draft: UnitPlanDraft }) {
 
       <WeightFields draft={draft} />
 
-      {draft.alreadyPlanned && (
-        <Alert variant="destructive">
-          <AlertDescription>
-            Đơn vị này đã có kế hoạch năm {draft.fiscalYear}. Mở kế hoạch ấy để
-            sửa.
-          </AlertDescription>
-        </Alert>
+      {preview && draft.alreadyPlanned && (
+        <RecheckNotice checking={preview.updating} onRecheck={preview.recheck}>
+          Đơn vị này đã có kế hoạch năm {draft.fiscalYear}. Mở kế hoạch ấy để sửa.
+        </RecheckNotice>
       )}
       {preview?.error && (
-        <Alert variant="destructive">
-          <AlertDescription>
-            {parseApiError(preview.error, "Không xem trước được")}
-          </AlertDescription>
-        </Alert>
+        <RecheckNotice checking={preview.updating} onRecheck={preview.recheck}>
+          {parseApiError(preview.error, "Không xem trước được")}
+        </RecheckNotice>
       )}
       {preview?.data && (
-        <PreviewTable preview={preview.data} updating={preview.updating} />
+        <PreviewTable
+          preview={preview.data}
+          updating={preview.updating}
+          onRecheck={preview.recheck}
+        />
       )}
     </div>
   );
@@ -190,9 +189,11 @@ const orDash = (value: number | null, format: (n: number) => string) =>
 function PreviewTable({
   preview,
   updating,
+  onRecheck,
 }: {
   preview: KpiPlanPreviewResponse;
   updating: boolean;
+  onRecheck: () => void;
 }) {
   const editing = preview.current_annual_target !== null;
   return (
@@ -203,15 +204,13 @@ function PreviewTable({
     >
       <h3 className="text-sm font-medium">Xem trước 12 tháng</h3>
       {preview.holiday_warning && (
-        <Alert variant="destructive">
-          <AlertDescription>
-            {preview.holiday_warning}. Bổ sung lịch nghỉ rồi mới{" "}
-            {editing ? "đổi được chỉ tiêu và tỷ trọng" : "lập được kế hoạch"}.{" "}
-            <Link href="/admin/kpi-planning/holidays" className="underline">
-              Mở lịch nghỉ
-            </Link>
-          </AlertDescription>
-        </Alert>
+        <RecheckNotice checking={updating} onRecheck={onRecheck}>
+          {preview.holiday_warning}. Bổ sung lịch nghỉ rồi mới{" "}
+          {editing ? "đổi được chỉ tiêu và tỷ trọng" : "lập được kế hoạch"}.{" "}
+          <Link href="/admin/kpi-planning/holidays" className="underline">
+            Mở lịch nghỉ
+          </Link>
+        </RecheckNotice>
       )}
       <div className="max-h-[280px] overflow-auto rounded-md border">
         <Table>

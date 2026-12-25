@@ -4,10 +4,15 @@ import { useState } from "react";
 
 import { KpiFormDialog } from "@/components/kpi/KpiFormDialog";
 import { useReleaseOfficer } from "@/hooks/useKpiPlanning";
+import { formatInt } from "@/lib/format";
 import type { OfficerCoverage } from "@/types/kpi-setup.types";
-import { describeHolding, describeTargetChange } from "./describe-remaining";
+import { ChangedNotice } from "./ChangedNotice";
+import {
+  describeHolding,
+  describeMonthPassed,
+  describeTargetChange,
+} from "./describe-remaining";
 import { MonthSelect } from "./MonthSelect";
-import { ChangedNotice, useSeenNumbers } from "./seen-numbers";
 
 interface Props {
   unitName: string;
@@ -30,22 +35,51 @@ export function ReleaseDialog({
   defaultMonth,
   onClose,
 }: Props) {
-  const current = officer.annual_target ?? 0;
-  // `null` = chưa chọn, theo tháng máy chủ gợi ý.
-  const [month, setMonth] = useState<number | null>(null);
-  const fromMonth = month ?? defaultMonth;
+  const { returnable } = officer;
+  const annual = officer.annual_target ?? 0;
+  const months = Object.keys(returnable).map(Number);
+  // Giữ đúng tháng người dùng đang thấy, kể cả khi bảng tải lại gợi ý tháng khác. Chỉ khi
+  // không trả về từ tháng ấy được nữa mới chuyển.
+  const keep = (wanted: number) =>
+    [wanted, defaultMonth].find((m) => months.includes(m)) ?? months.at(-1) ?? wanted;
+  const [month, setMonth] = useState(() => keep(defaultMonth));
+  const fromMonth = keep(month);
+  const returned = returnable[fromMonth] ?? 0;
+  const [seen, setSeen] = useState({ annual, returnable });
+
   const release = useReleaseOfficer(officerPlanId);
   const saving = release.isPending || release.isSuccess;
-  const { seen, changed, accept } = useSeenNumbers(saving ? undefined : current);
   const gone = !saving && planGone;
+  const canRelease = !gone && months.length > 0;
+
+  const changes: string[] = [];
+  if (canRelease && !saving) {
+    if (month < openMonth) {
+      changes.push(describeMonthPassed(month, fromMonth));
+    } else if (month !== fromMonth) {
+      changes.push(
+        `Từ tháng ${month} cán bộ này không còn giữ chỉ tiêu nào, nên hộp chuyển sang tháng ${fromMonth}.`,
+      );
+    }
+    if (seen.annual !== annual) {
+      changes.push(describeTargetChange(seen.annual, annual));
+    }
+    const seenReturned = seen.returnable[fromMonth] ?? 0;
+    if (seenReturned !== returned) {
+      changes.push(
+        `Phần trả về từ tháng ${fromMonth} vừa được đổi từ ${formatInt(seenReturned)} thành ${formatInt(returned)} em.`,
+      );
+    }
+  }
+
   const describeHeld = () => {
     if (gone)
       return "Chỉ tiêu mà hộp này đang mở đã được trả hết về đơn vị. Đóng hộp rồi xem lại bảng.";
+    if (!canRelease)
+      return `Cán bộ này không còn giữ chỉ tiêu nào từ tháng ${openMonth}.`;
     if (officer.held_target > 0)
       return `${describeHolding(officer, openMonth)} Phần trả về giao lại được cho người khác.`;
-    if (officer.is_holding)
-      return "Các tháng còn lại là 0 em nhưng vẫn đang giao cho cán bộ này. Trả về thì đơn vị khác mới giao được cho cán bộ ấy.";
-    return `Cán bộ này không còn giữ chỉ tiêu nào từ tháng ${openMonth}.`;
+    return "Các tháng còn lại là 0 em nhưng vẫn đang giao cho cán bộ này. Trả về thì đơn vị khác mới giao được cho cán bộ ấy.";
   };
 
   return (
@@ -53,29 +87,45 @@ export function ReleaseDialog({
       title="Trả chỉ tiêu về đơn vị"
       description={`${officer.officer_name} · ${unitName}`}
       confirmLabel="Trả về đơn vị"
-      disabled={!officer.is_holding || gone || changed}
+      disabled={!canRelease || changes.length > 0}
       pending={release.isPending}
       onConfirm={(reason) =>
         release.mutate(
-          { from_month: fromMonth, current_target: current, reason },
+          {
+            from_month: fromMonth,
+            current_target: annual,
+            expected_return: returned,
+            reason,
+          },
           { onSuccess: onClose },
         )
       }
       onClose={onClose}
     >
       <p className="text-sm text-muted-foreground">{describeHeld()}</p>
-      {changed && !gone && (
-        <ChangedNotice onAccept={accept}>
-          {describeTargetChange(seen ?? 0, current)}
-        </ChangedNotice>
-      )}
-      <MonthSelect
-        label="Trả về từ tháng"
-        openMonth={openMonth}
-        value={fromMonth}
-        onChange={setMonth}
-        hint="Chỉ tiêu các tháng trước đó vẫn tính cho cán bộ này."
+      <ChangedNotice
+        changes={changes}
+        onAccept={() => {
+          setMonth(fromMonth);
+          setSeen({ annual, returnable });
+        }}
       />
+      {canRelease && (
+        <>
+          <MonthSelect
+            label="Trả về từ tháng"
+            months={months}
+            value={fromMonth}
+            onChange={setMonth}
+            hint="Chỉ tiêu các tháng trước đó vẫn tính cho cán bộ này."
+          />
+          <p className="text-sm" aria-live="polite">
+            {returned > 0
+              ? `Đơn vị nhận lại ${formatInt(returned)} em, cán bộ này còn ${formatInt(annual - returned)} em cả năm.`
+              : `Không có em nào để trả về, chỉ ngừng giao từ tháng ${fromMonth}. Chỉ tiêu cả năm vẫn là ${formatInt(annual)} em.`}
+          </p>
+        </>
+      )}
     </KpiFormDialog>
   );
 }

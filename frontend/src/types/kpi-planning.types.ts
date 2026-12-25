@@ -149,6 +149,8 @@ export interface ReleaseRequest {
   from_month?: number;
   /** Chỉ tiêu năm người bấm đang thấy. Khác số thật thì máy chủ trả 409. */
   current_target: number;
+  /** Số em sẽ trả mà hộp đang hiện, lấy ở `returnable` của bảng. Khác số thật cũng trả 409. */
+  expected_return: number;
   reason: string;
 }
 
@@ -235,6 +237,10 @@ export interface HolidayListResponse {
 // =============================================================================
 
 export const MONTHS: readonly number[] = Array.from({ length: 12 }, (_, i) => i + 1);
+
+/** Các tháng còn sửa được, tính từ tháng đang mở. */
+export const monthsFrom = (openMonth: number): number[] =>
+  MONTHS.filter((month) => month >= openMonth);
 
 /** Tỷ trọng mặc định theo mùa, khớp `DEFAULT_ENROLLMENT_WEIGHTS` ở máy chủ. */
 export const DEFAULT_SEASONAL_WEIGHTS: readonly number[] = [

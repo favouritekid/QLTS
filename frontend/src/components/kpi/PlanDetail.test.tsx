@@ -15,7 +15,7 @@ import {
   unitPlan,
   YEAR,
 } from "@/test/kpi-test-helpers";
-import { render } from "@/test/utils/test-utils";
+import { renderWithAppCache as render } from "@/test/utils/test-utils";
 import type { CoverageReport } from "@/types/kpi-setup.types";
 import type { KpiPlan } from "@/types/kpi-planning.types";
 import { PlanDetail, usePlanDetail } from "./PlanDetail";

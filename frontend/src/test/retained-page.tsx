@@ -17,7 +17,7 @@ import {
   useSyncExternalStore,
 } from "react";
 
-import { render } from "@/test/utils/test-utils";
+import { renderWithAppCache } from "@/test/utils/test-utils";
 
 const Address = createContext("");
 const useAddress = () => new URL(use(Address));
@@ -56,4 +56,4 @@ function App({ path, children }: { path: string; children: ReactNode }) {
 
 /** Dựng trang ở đường dẫn của nó. Sang đường dẫn khác thì trang bị ẩn. */
 export const renderAt = (path: string, page: ReactNode) =>
-  act(async () => render(<App path={path}>{page}</App>));
+  act(async () => renderWithAppCache(<App path={path}>{page}</App>));

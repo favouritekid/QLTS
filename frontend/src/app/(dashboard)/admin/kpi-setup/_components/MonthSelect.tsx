@@ -10,19 +10,17 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { MONTHS } from "@/types/kpi-planning.types";
 
 interface Props {
   label: string;
-  /** Tháng sớm nhất còn sửa được. */
-  openMonth: number;
+  /** Các tháng chọn được. */
+  months: readonly number[];
   value: number;
   onChange: (month: number) => void;
   hint?: string;
 }
 
-/** Chọn một tháng từ tháng đang mở tới tháng 12. */
-export function MonthSelect({ label, openMonth, value, onChange, hint }: Props) {
+export function MonthSelect({ label, months, value, onChange, hint }: Props) {
   const id = useId();
   return (
     <div className="space-y-2">
@@ -32,7 +30,7 @@ export function MonthSelect({ label, openMonth, value, onChange, hint }: Props) 
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
-          {MONTHS.filter((month) => month >= openMonth).map((month) => (
+          {months.map((month) => (
             <SelectItem key={month} value={String(month)}>
               Tháng {month}
             </SelectItem>

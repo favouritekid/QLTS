@@ -17,7 +17,7 @@ import {
   retype,
   serve,
 } from "@/test/kpi-test-helpers";
-import { render } from "@/test/utils/test-utils";
+import { renderWithAppCache as render } from "@/test/utils/test-utils";
 import type { KpiConfigItem } from "@/types/kpi-setup.types";
 import KpiConfigPage from "./page";
 

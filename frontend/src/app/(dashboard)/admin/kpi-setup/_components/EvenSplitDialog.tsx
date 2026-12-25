@@ -4,6 +4,7 @@ import { useState } from "react";
 
 import { KpiFormDialog } from "@/components/kpi/KpiFormDialog";
 import { parseNumber } from "@/components/kpi/NumberField";
+import { RecheckNotice } from "@/components/kpi/RecheckNotice";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -18,10 +19,14 @@ import {
 import { useAllocateOfficers, useAllocationSuggestion } from "@/hooks/useKpiPlanning";
 import { formatInt } from "@/lib/format";
 import { parseApiError } from "@/lib/utils/api-errors";
-import type { SuggestedAllocation } from "@/types/kpi-planning.types";
-import { describeRemaining } from "./describe-remaining";
+import {
+  monthsFrom,
+  type AllocationSuggestion,
+  type SuggestedAllocation,
+} from "@/types/kpi-planning.types";
+import { ChangedNotice } from "./ChangedNotice";
+import { describeMonthPassed, describeRemaining } from "./describe-remaining";
 import { MonthSelect } from "./MonthSelect";
-import { ChangedNotice, useSeenNumbers } from "./seen-numbers";
 
 interface Props {
   unitName: string;
@@ -29,6 +34,9 @@ interface Props {
   openMonth: number;
   onClose: () => void;
 }
+
+const isSame = (a: AllocationSuggestion, b: AllocationSuggestion) =>
+  JSON.stringify(a) === JSON.stringify(b);
 
 /**
  * Chia đều phần các tháng còn lại. Máy chủ gợi ý, người giao sửa rồi lưu.
@@ -41,9 +49,8 @@ export function EvenSplitDialog({
   openMonth,
   onClose,
 }: Props) {
-  // `null` = chưa chọn, theo tháng đang mở.
-  const [month, setMonth] = useState<number | null>(null);
-  const fromMonth = month ?? openMonth;
+  const [month, setMonth] = useState(openMonth);
+  const fromMonth = Math.max(month, openMonth);
   // `null` = để máy chọn người chưa được giao.
   const [picked, setPicked] = useState<number[] | null>(null);
   const [edits, setEdits] = useState<Record<number, string>>({});
@@ -55,15 +62,31 @@ export function EvenSplitDialog({
     !nobody,
   );
   const allocate = useAllocateOfficers(unitPlanId);
+  const saving = allocate.isPending || allocate.isSuccess;
 
-  const items = suggestion.data?.items ?? [];
+  // Câu trả lời cho đúng lựa chọn hiện tại; chưa trả lời hay bị từ chối thì chưa có.
+  const answer = suggestion.isError ? undefined : suggestion.data;
+  // Bảng đang hiện là câu trả lời gần nhất: bị từ chối thì vẫn còn bảng để bỏ chọn người
+  // không nhận được, thay vì phải đóng hộp và mất số đã gõ.
+  const [shown, setShown] = useState<AllocationSuggestion>();
+  // Bảng người dùng đã xem. Trống khi họ vừa tự đổi lựa chọn: bảng tới sau đó là xem luôn.
+  const [seen, setSeen] = useState<AllocationSuggestion>();
+  if (answer && answer !== shown) setShown(answer);
+  if (answer && !seen) setSeen(answer);
+
+  const changes: string[] = [];
+  if (!saving) {
+    if (month !== fromMonth) changes.push(describeMonthPassed(month, fromMonth));
+    if (seen && shown && !isSame(seen, shown)) {
+      changes.push(
+        "Bảng dưới đây vừa được tính lại theo số mới nhất của đơn vị. Xem lại rồi lưu.",
+      );
+    }
+  }
+
+  const items = shown?.items ?? [];
   const chosenIds =
     picked ?? items.filter((item) => item.chosen).map((item) => item.officer_id);
-  const updating = !nobody && (suggestion.isFetching || suggestion.isPlaceholderData);
-  const saving = allocate.isPending || allocate.isSuccess;
-  const { changed: outdated, accept, forget } = useSeenNumbers(
-    updating || saving || !suggestion.data ? undefined : JSON.stringify(suggestion.data),
-  );
 
   const rows = items.map((item) => {
     const chosen = chosenIds.includes(item.officer_id);
@@ -88,15 +111,17 @@ export function EvenSplitDialog({
     (sum, row) => sum + (row.target ?? 0) - row.item.current_target,
     0,
   );
-  const available = Math.max(suggestion.data?.remaining ?? 0, 0);
+  const available = Math.max(shown?.remaining ?? 0, 0);
   const tooMany = added > available;
 
   const restart = () => {
     setEdits({});
-    forget();
+    setSeen(undefined);
   };
   const toggle = (item: SuggestedAllocation, checked: boolean) => {
-    restart();
+    // Bảng chưa đúng với lựa chọn hiện tại thì đổi người là để gỡ chỗ đang vướng, không
+    // phải để chia lại từ đầu: giữ số đã gõ, và bảng mới về thì phải xem lại.
+    if (answer) restart();
     setPicked(
       checked
         ? [...chosenIds, item.officer_id]
@@ -110,9 +135,8 @@ export function EvenSplitDialog({
       description={unitName}
       confirmLabel="Lưu"
       disabled={
-        updating ||
-        suggestion.isError ||
-        outdated ||
+        !answer ||
+        changes.length > 0 ||
         invalid ||
         tooMany ||
         changed.length === 0
@@ -137,7 +161,7 @@ export function EvenSplitDialog({
     >
       <MonthSelect
         label="Chia phần từ tháng"
-        openMonth={openMonth}
+        months={monthsFrom(openMonth)}
         value={fromMonth}
         onChange={(next) => {
           restart();
@@ -148,26 +172,35 @@ export function EvenSplitDialog({
         hint="Phần của các tháng trước đó không đem chia."
       />
 
-      {suggestion.error ? (
-        <p className="text-sm text-destructive">
+      <ChangedNotice
+        changes={changes}
+        onAccept={() => {
+          setMonth(fromMonth);
+          setSeen(shown);
+        }}
+      />
+      {suggestion.error && (
+        <RecheckNotice
+          checking={suggestion.isFetching}
+          onRecheck={() => void suggestion.refetch()}
+        >
           {parseApiError(suggestion.error, "Không lấy được gợi ý chia")}
-        </p>
-      ) : !suggestion.data ? (
-        <Skeleton className="h-40 w-full" />
+        </RecheckNotice>
+      )}
+      {!shown ? (
+        !suggestion.error && <Skeleton className="h-40 w-full" />
       ) : items.length === 0 ? (
         <p className="text-sm text-muted-foreground">
           Đơn vị chưa có cán bộ nào nhận được chỉ tiêu.
         </p>
       ) : (
-        <div aria-busy={updating} className={updating ? "opacity-60" : undefined}>
-          {outdated && (
-            <ChangedNotice onAccept={accept}>
-              Chỉ tiêu trong đơn vị vừa được đổi ở nơi khác, bảng dưới đây đã theo số mới.
-            </ChangedNotice>
-          )}
+        <div
+          aria-busy={suggestion.isFetching}
+          className={answer || nobody ? undefined : "opacity-60"}
+        >
           <p className="my-2 text-sm">
-            Đem chia {formatInt(suggestion.data.pool)} em. Cả năm đơn vị{" "}
-            {describeRemaining(suggestion.data.remaining)}.
+            Đem chia {formatInt(shown.pool)} em. Cả năm đơn vị{" "}
+            {describeRemaining(shown.remaining)}.
           </p>
           <div className="max-h-[320px] overflow-auto rounded-md border">
             <Table>
@@ -232,7 +265,7 @@ export function EvenSplitDialog({
           >
             {tooMany
               ? `Thêm tất cả ${formatInt(added)} em, đơn vị chỉ còn giao được ${formatInt(available)} em.`
-              : `${added < 0 ? "Bớt" : "Thêm"} tất cả ${formatInt(Math.abs(added))} em. Sau khi lưu đơn vị ${describeRemaining(suggestion.data.remaining - added)}.`}
+              : `${added < 0 ? "Bớt" : "Thêm"} tất cả ${formatInt(Math.abs(added))} em. Sau khi lưu đơn vị ${describeRemaining(shown.remaining - added)}.`}
           </p>
         </div>
       )}

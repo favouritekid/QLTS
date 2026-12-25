@@ -1,14 +1,8 @@
 // @vitest-environment jsdom
 /** Hộp lập và sửa kế hoạch đơn vị: gửi đúng gì lên máy chủ, chặn số sai trước khi gửi. */
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import {
-  render as renderWith,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactElement, ReactNode } from "react";
+import type { ReactElement } from "react";
 import { toast } from "sonner";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -25,7 +19,7 @@ import {
   unitPlan,
   YEAR,
 } from "@/test/kpi-test-helpers";
-import { render } from "@/test/utils/test-utils";
+import { renderWithAppCache } from "@/test/utils/test-utils";
 import type { KpiPlan, KpiPlanPreviewRequest } from "@/types/kpi-planning.types";
 import { EditUnitPlanDialog, UnitPlanDialog } from "./UnitPlanDialog";
 import { balancePercents, toPercents } from "./useUnitPlanDraft";
@@ -46,7 +40,7 @@ const CATALOG = LOCAL_FALLBACK.map((metric) =>
 const onClose = vi.fn();
 
 function open(plan?: KpiPlan) {
-  return render(
+  return renderWithAppCache(
     <UnitPlanDialog
       unitId={1}
       unitName="Đơn vị Một"
@@ -57,16 +51,9 @@ function open(plan?: KpiPlan) {
   );
 }
 
-/** Đóng rồi mở lại hộp trong cùng một lần dùng: số đã tải còn giữ 5 phút, như `providers.tsx`. */
+/** Đóng rồi mở lại hộp trong cùng một lần dùng: số đã tải còn trong bộ nhớ đệm. */
 function openTwice(dialog: ReactElement) {
-  const client = new QueryClient({
-    defaultOptions: { queries: { staleTime: 5 * 60_000, gcTime: 5 * 60_000, retry: false } },
-  });
-  const { rerender } = renderWith(dialog, {
-    wrapper: ({ children }: { children: ReactNode }) => (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
-    ),
-  });
+  const { rerender } = renderWithAppCache(dialog);
   return { close: () => rerender(<></>), reopen: () => rerender(dialog) };
 }
 
@@ -173,6 +160,26 @@ describe("UnitPlanDialog: lập mới", () => {
     await user.type(screen.getByLabelText(TARGET), "300");
     expect(await screen.findByText(/đã có kế hoạch năm/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Lập kế hoạch" })).toBeDisabled();
+  });
+
+  it.each([
+    ["đơn vị đã có kế hoạch", { current_annual_target: 500 }, /đã có kế hoạch năm/],
+    ["thiếu lịch nghỉ", { holiday_warning: "Thiếu ngày lễ" }, /Thiếu ngày lễ/],
+  ])("%s: người khác gỡ xong, bấm Kiểm tra lại là lập được, không phải gõ lại", async (_, blocked, text) => {
+    const user = userEvent.setup();
+    let blocking = true;
+    serve({ ...defaults, [PREVIEW]: () => previewOf(300, blocking ? blocked : {}) });
+    open();
+    await user.type(screen.getByLabelText(TARGET), "300");
+    expect(await screen.findByText(text)).toBeInTheDocument();
+    const save = screen.getByRole("button", { name: "Lập kế hoạch" });
+    expect(save).toBeDisabled();
+
+    blocking = false;
+    await user.click(screen.getByRole("button", { name: "Kiểm tra lại" }));
+    await waitFor(() => expect(save).toBeEnabled());
+    expect(screen.queryByText(text)).not.toBeInTheDocument();
+    expect(screen.getByLabelText(TARGET)).toHaveValue(300);
   });
 
   it("bị từ chối: hiện lý do của máy chủ, hộp vẫn mở và giữ số vừa nhập", async () => {
@@ -316,6 +323,37 @@ describe("UnitPlanDialog: sửa", () => {
     await retype(user, TARGET, "110");
     await waitFor(() => expect(screen.queryByText(reason)).not.toBeInTheDocument());
     expect(save).toBeEnabled();
+  });
+
+  it("bị từ chối rồi người khác vừa trả bớt chỉ tiêu: bấm Kiểm tra lại là lưu được, không phải gõ lại", async () => {
+    const user = userEvent.setup();
+    const reason = "Chỉ tiêu đơn vị 90 em thấp hơn 100 em đã giao cho cán bộ.";
+    let allocated = 100;
+    serve({
+      ...defaults,
+      [PREVIEW]: ({ body }: { body: unknown }) => {
+        const target = (body as KpiPlanPreviewRequest).annual_enrollment_target;
+        return target < allocated
+          ? refuse(400, "KPI_TARGET_BELOW_ALLOCATED", reason)
+          : previewOf(target, { current_annual_target: 120 });
+      },
+    });
+    open(unitPlan());
+    await giveReason(user);
+    await retype(user, TARGET, "90");
+    expect(await screen.findByText(reason)).toBeInTheDocument();
+    const save = screen.getByRole("button", { name: "Lưu" });
+
+    // Vẫn chưa ai trả bớt: hỏi lại thì vẫn khoá.
+    await user.click(screen.getByRole("button", { name: "Kiểm tra lại" }));
+    expect(await screen.findByText(reason)).toBeInTheDocument();
+    expect(save).toBeDisabled();
+
+    allocated = 80;
+    await user.click(screen.getByRole("button", { name: "Kiểm tra lại" }));
+    await waitFor(() => expect(save).toBeEnabled());
+    expect(screen.queryByText(reason)).not.toBeInTheDocument();
+    expect(screen.getByLabelText(TARGET)).toHaveValue(90);
   });
 
   it("đơn vị đã giao vượt từ trước: vẫn sửa riêng được mức liên hệ", async () => {

@@ -13,3 +13,6 @@ export const describeHolding = (officer: OfficerCoverage, openMonth: number): st
 
 export const describeTargetChange = (seen: number, current: number): string =>
   `Chỉ tiêu của cán bộ này vừa được đổi từ ${formatInt(seen)} thành ${formatInt(current)} em.`;
+
+export const describeMonthPassed = (month: number, next: number): string =>
+  `Tháng ${month} đã qua, nên hộp chuyển sang tháng ${next}.`;

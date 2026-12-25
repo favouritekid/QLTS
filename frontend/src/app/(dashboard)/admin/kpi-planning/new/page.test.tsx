@@ -14,7 +14,7 @@ import {
   unitPlan,
   YEAR,
 } from "@/test/kpi-test-helpers";
-import { render } from "@/test/utils/test-utils";
+import { renderWithAppCache as render } from "@/test/utils/test-utils";
 import type { KpiPlanCreate, KpiPlanPreviewRequest } from "@/types/kpi-planning.types";
 import KpiPlanningCreatePage from "./page";
 

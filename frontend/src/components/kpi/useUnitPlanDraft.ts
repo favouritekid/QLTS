@@ -164,6 +164,7 @@ export function useUnitPlanDraft({
       data: query.data,
       error: query.error,
       updating: !upToDate || query.isFetching,
+      recheck: () => void query.refetch(),
     },
     alreadyPlanned,
     newPlan,

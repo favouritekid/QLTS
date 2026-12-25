@@ -198,7 +198,6 @@ export function useAllocationSuggestion(
     enabled,
     // Mỗi lần mở hộp là một lần hỏi lại: gợi ý cũ có thể vượt phần còn giao được.
     gcTime: 0,
-    placeholderData: keepPreviousData,
     retry: false,
   });
 }

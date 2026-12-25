@@ -24,6 +24,8 @@ export interface OfficerCoverage {
   held_target: number;
   /** Còn tháng đang giao để trả về, kể cả khi các tháng ấy là 0 em. */
   is_holding: boolean;
+  /** Trả về từ tháng nào thì đơn vị nhận lại bao nhiêu em. Chỉ có các tháng trả về được. */
+  returnable: Record<number, number>;
   achieved_ytd: number;
   progress_pct: number;
 }

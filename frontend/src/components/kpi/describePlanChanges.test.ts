@@ -41,6 +41,14 @@ describe("describeChanges", () => {
     ]);
   });
 
+  it("số bản cũ để sót ở tháng không giao: ghi riêng, nói rõ đã bỏ", () => {
+    const leftover = months(null);
+    leftover[11] = 10;
+    expect(
+      describeChanges({ leftover_targets: { old: leftover, new: null } }),
+    ).toEqual(["Số sót ở tháng không giao: T12 10 → không còn"]);
+  });
+
   it("tỷ trọng hiện bằng phần trăm, giữ hai số lẻ", () => {
     const after = months(0.0833);
     after[7] = 0.1667;

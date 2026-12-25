@@ -6,14 +6,16 @@ import { KpiFormDialog } from "@/components/kpi/KpiFormDialog";
 import { NumberField, parseNumber } from "@/components/kpi/NumberField";
 import { useAllocateOfficers } from "@/hooks/useKpiPlanning";
 import { formatInt } from "@/lib/format";
+import { monthsFrom } from "@/types/kpi-planning.types";
 import type { OfficerCoverage, UnitCoverage } from "@/types/kpi-setup.types";
+import { ChangedNotice } from "./ChangedNotice";
 import {
   describeHolding,
+  describeMonthPassed,
   describeRemaining,
   describeTargetChange,
 } from "./describe-remaining";
 import { MonthSelect } from "./MonthSelect";
-import { ChangedNotice, useSeenNumbers } from "./seen-numbers";
 
 interface Props {
   unit: UnitCoverage;
@@ -36,11 +38,17 @@ export function OfficerTargetDialog({
   // mà ô vẫn là số cũ, lưu là đè mất phần người khác vừa giao.
   const [typed, setTyped] = useState<string | null>(null);
   const text = typed ?? (current > 0 ? String(current) : "");
-  const [month, setMonth] = useState<number | null>(null);
-  const fromMonth = month ?? openMonth;
+  const [month, setMonth] = useState(openMonth);
+  const fromMonth = Math.max(month, openMonth);
+  const [seen, setSeen] = useState(current);
   const allocate = useAllocateOfficers(unitPlanId);
   const saving = allocate.isPending || allocate.isSuccess;
-  const { seen, changed, accept } = useSeenNumbers(saving ? undefined : current);
+
+  const changes: string[] = [];
+  if (!saving) {
+    if (month !== fromMonth) changes.push(describeMonthPassed(month, fromMonth));
+    if (seen !== current) changes.push(describeTargetChange(seen, current));
+  }
 
   const target = parseNumber(text, { min: 1, max: 10_000, integer: true });
   const invalid = text !== "" && target === null;
@@ -54,7 +62,7 @@ export function OfficerTargetDialog({
       title={officer.plan_id === null ? "Giao chỉ tiêu" : "Sửa chỉ tiêu"}
       description={`${officer.officer_name} · ${unit.unit_name}`}
       confirmLabel="Lưu"
-      disabled={target === null || tooMany || changed}
+      disabled={target === null || tooMany || changes.length > 0}
       pending={allocate.isPending}
       onConfirm={(reason) => {
         if (target === null) return;
@@ -80,11 +88,13 @@ export function OfficerTargetDialog({
           {describeHolding(officer, openMonth)}
         </p>
       )}
-      {changed && (
-        <ChangedNotice onAccept={accept}>
-          {describeTargetChange(seen ?? 0, current)}
-        </ChangedNotice>
-      )}
+      <ChangedNotice
+        changes={changes}
+        onAccept={() => {
+          setMonth(fromMonth);
+          setSeen(current);
+        }}
+      />
       <NumberField
         label="Chỉ tiêu cả năm (em)"
         value={text}
@@ -104,7 +114,7 @@ export function OfficerTargetDialog({
       />
       <MonthSelect
         label="Áp dụng từ tháng"
-        openMonth={openMonth}
+        months={monthsFrom(openMonth)}
         value={fromMonth}
         onChange={setMonth}
         hint={

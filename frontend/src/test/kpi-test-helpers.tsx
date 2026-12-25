@@ -104,6 +104,12 @@ export const giveReason = (user: UserEvent) =>
 
 export const YEAR = new Date().getFullYear();
 
+/** Trả về từ tháng nào thì đơn vị nhận lại bao nhiêu em, khi mỗi tháng từ `open` giữ `each`. */
+export const returnableBy = (open: number, each: number): Record<number, number> =>
+  Object.fromEntries(
+    Array.from({ length: 13 - open }, (_, i) => [open + i, (13 - open - i) * each]),
+  );
+
 export const officerRow = (over: Partial<OfficerCoverage> = {}): OfficerCoverage => ({
   officer_id: 11,
   officer_name: "Cán bộ An",
@@ -112,6 +118,7 @@ export const officerRow = (over: Partial<OfficerCoverage> = {}): OfficerCoverage
   annual_target: 40,
   held_target: 30,
   is_holding: true,
+  returnable: returnableBy(7, 5),
   achieved_ytd: 4,
   progress_pct: 10,
   ...over,
@@ -126,6 +133,7 @@ export const idleOfficer = (over: Partial<OfficerCoverage> = {}) =>
     annual_target: null,
     held_target: 0,
     is_holding: false,
+    returnable: {},
     achieved_ytd: 0,
     progress_pct: 0,
     ...over,

@@ -16,7 +16,7 @@ import {
   unitPlan,
   YEAR,
 } from "@/test/kpi-test-helpers";
-import { render } from "@/test/utils/test-utils";
+import { renderWithAppCache as render } from "@/test/utils/test-utils";
 import KpiPlanningPage from "./page";
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
