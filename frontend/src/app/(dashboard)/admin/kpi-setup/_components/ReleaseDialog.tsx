@@ -45,7 +45,8 @@ export function ReleaseDialog({
   const [month, setMonth] = useState(() => keep(defaultMonth));
   const fromMonth = keep(month);
   const returned = returnable[fromMonth] ?? 0;
-  const [seen, setSeen] = useState({ annual, returnable });
+  // Hai số người dùng đang thấy trong hộp.
+  const [seen, setSeen] = useState({ annual, returned });
 
   const release = useReleaseOfficer(officerPlanId);
   const saving = release.isPending || release.isSuccess;
@@ -60,15 +61,13 @@ export function ReleaseDialog({
       changes.push(
         `Từ tháng ${month} cán bộ này không còn giữ chỉ tiêu nào, nên hộp chuyển sang tháng ${fromMonth}.`,
       );
+    } else if (seen.returned !== returned) {
+      changes.push(
+        `Phần trả về từ tháng ${fromMonth} vừa được đổi từ ${formatInt(seen.returned)} thành ${formatInt(returned)} em.`,
+      );
     }
     if (seen.annual !== annual) {
       changes.push(describeTargetChange(seen.annual, annual));
-    }
-    const seenReturned = seen.returnable[fromMonth] ?? 0;
-    if (seenReturned !== returned) {
-      changes.push(
-        `Phần trả về từ tháng ${fromMonth} vừa được đổi từ ${formatInt(seenReturned)} thành ${formatInt(returned)} em.`,
-      );
     }
   }
 
@@ -107,7 +106,7 @@ export function ReleaseDialog({
         changes={changes}
         onAccept={() => {
           setMonth(fromMonth);
-          setSeen({ annual, returnable });
+          setSeen({ annual, returned });
         }}
       />
       {canRelease && (
@@ -116,7 +115,11 @@ export function ReleaseDialog({
             label="Trả về từ tháng"
             months={months}
             value={fromMonth}
-            onChange={setMonth}
+            onChange={(next) => {
+              setMonth(next);
+              // Tự chọn tháng thì thấy ngay phần trả về của tháng ấy.
+              setSeen({ ...seen, returned: returnable[next] ?? 0 });
+            }}
             hint="Chỉ tiêu các tháng trước đó vẫn tính cho cán bộ này."
           />
           <p className="text-sm" aria-live="polite">

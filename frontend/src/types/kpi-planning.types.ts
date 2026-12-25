@@ -132,6 +132,8 @@ export interface OfficerAllocation {
 export interface AllocateRequest {
   from_month?: number;
   items: OfficerAllocation[];
+  /** Phần đem chia mà hộp Chia đều đang hiện; khác số thật thì máy chủ từ chối. */
+  expected_pool?: number;
   reason: string;
 }
 

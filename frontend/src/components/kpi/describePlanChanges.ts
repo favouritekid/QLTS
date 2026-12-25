@@ -84,14 +84,19 @@ function showMonthValue(state: MonthValue | undefined): string {
   return `${formatInt(state.value)} (${state.overridden ? "đặt tay" : "máy tính"})`;
 }
 
-/** `month_7.consultations_daily` → "Tháng 7, Tư vấn mỗi ngày: 12 (máy tính) → 30 (đặt tay)". */
+/**
+ * `month_7.consultations_daily` → "Tháng 7, Tư vấn mỗi ngày: 12 (máy tính) → 30 (đặt tay)".
+ *
+ * Đặt lại đúng số cũ với lý do mới cũng có vết: khi ấy ghi "giữ 30 (đặt tay)".
+ */
 function monthLine(field: string, before: unknown, after: unknown): string {
   const [month, name] = field.replace("month_", "").split(".");
   const label =
     name === "working_days" ? "Ngày công" : FIELD_LABELS[name as OverridableField];
-  return `Tháng ${month}, ${label ?? name}: ${showMonthValue(
-    before as MonthValue | undefined,
-  )} → ${showMonthValue(after as MonthValue | undefined)}`;
+  const [old, now] = [before, after].map((state) =>
+    showMonthValue(state as MonthValue | undefined),
+  );
+  return `Tháng ${month}, ${label ?? name}: ${old === now ? `giữ ${now}` : `${old} → ${now}`}`;
 }
 
 function changeLines(field: string, before: unknown, after: unknown): string[] {

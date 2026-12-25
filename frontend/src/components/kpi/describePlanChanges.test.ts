@@ -57,6 +57,13 @@ describe("describeChanges", () => {
     ).toEqual(["Tỷ trọng từng tháng: T8 8,33% → 16,67%"]);
   });
 
+  it("đặt lại đúng số cũ với lý do mới: nói là giữ nguyên số ấy", () => {
+    const same = { value: 20, overridden: true };
+    expect(describeChanges({ "month_10.working_days": { old: same, new: same } })).toEqual([
+      "Tháng 10, Ngày công: giữ 20 (đặt tay)",
+    ]);
+  });
+
   it("đặt tay mục tiêu tháng: nói rõ số nào của máy, số nào đặt tay", () => {
     expect(
       describeChanges({

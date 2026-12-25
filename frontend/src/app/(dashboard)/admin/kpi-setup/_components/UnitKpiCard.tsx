@@ -177,10 +177,12 @@ function UnitDialogs({
   }
   // Ba thao tác còn lại chỉ có trong năm đang mở.
   if (openMonth === null) return null;
+  const recheck = { checking: board.isFetching, onRecheck: () => void board.refetch() };
   if (dialog.type === "split") {
     return (
       <EvenSplitDialog
         {...{ unitName, openMonth, onClose }}
+        {...recheck}
         unitPlanId={dialog.planId}
       />
     );
@@ -203,9 +205,8 @@ function UnitDialogs({
   return (
     <OfficerTargetDialog
       {...{ unit, officer, openMonth, onClose }}
+      {...recheck}
       unitPlanId={dialog.planId}
-      checking={board.isFetching}
-      onRecheck={() => void board.refetch()}
     />
   );
 }

@@ -1109,11 +1109,8 @@ describe("Bảng chỉ tiêu", () => {
     const confirm = within(dialog).getByRole("button", { name: "Trả về đơn vị" });
     expect(confirm).toBeDisabled();
 
-    // Tháng 10 vẫn trả đúng số ấy nên không có gì phải xem lại.
-    await pick(user, "Trả về từ tháng", "Tháng 10");
-    expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
-    await pick(user, "Trả về từ tháng", "Tháng 8");
     await user.click(within(dialog).getByRole("button", { name: "Tiếp tục với số mới" }));
+    expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
     await user.click(confirm);
     await waitFor(() => expect(callsTo(calls, RELEASE)).toHaveLength(1));
     expect(callsTo(calls, RELEASE)[0].body).toMatchObject({
@@ -1121,6 +1118,51 @@ describe("Bảng chỉ tiêu", () => {
       current_target: 40,
       expected_return: 20,
     });
+  });
+
+  it("tự chọn một tháng vừa có trên bảng: không báo nhầm là phần trả về vừa đổi", async () => {
+    const user = userEvent.setup();
+    const only8 = officerRow({ held_target: 5, returnable: { 8: 5 } });
+    const now = officerRow({ held_target: 10, returnable: { 7: 10, 8: 5 } });
+    const board = changingBoard(
+      coverage({ units: [unitRow({ officers: [now] })] }),
+      coverage({ units: [unitRow({ officers: [only8] })] }),
+    );
+    const calls = await open(
+      {},
+      {
+        [COVERAGE]: board.answer,
+        [RELEASE]: { from_month: 7, returned: 10, kept: 30, unit_target: 120, allocated: 30, remaining: 90 },
+      },
+    );
+    await openFor(user, calls, "Cán bộ An", "Trả về đơn vị");
+    await giveReason(user);
+    const dialog = screen.getByRole("dialog");
+    board.change();
+    await reloadBehind(calls);
+    await pick(user, "Trả về từ tháng", "Tháng 7");
+    expect(dialog).toHaveTextContent("Đơn vị nhận lại 10 em, cán bộ này còn 30 em cả năm.");
+    expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Trả về đơn vị" }));
+    await waitFor(() => expect(callsTo(calls, RELEASE)).toHaveLength(1));
+    expect(callsTo(calls, RELEASE)[0].body).toMatchObject({ from_month: 7, expected_return: 10 });
+  });
+
+  it("chỉ tiêu năm vừa đổi mà người dùng đổi tháng: vẫn phải xem lại chỉ tiêu năm", async () => {
+    const user = userEvent.setup();
+    const board = changingBoard(onlyOfficer({ annual_target: 60 }));
+    const calls = await open({}, { [COVERAGE]: board.answer });
+    await openFor(user, calls, "Cán bộ An", "Trả về đơn vị");
+    await giveReason(user);
+    const dialog = screen.getByRole("dialog");
+    board.change();
+    await reloadBehind(calls);
+    await within(dialog).findByRole("alert");
+    await pick(user, "Trả về từ tháng", "Tháng 10");
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(
+      "Chỉ tiêu của cán bộ này vừa được đổi từ 40 thành 60 em.",
+    );
+    expect(within(dialog).getByRole("button", { name: "Trả về đơn vị" })).toBeDisabled();
   });
 
   it("cán bộ chỉ còn giữ tháng này thì hộp chọn sẵn tháng này, không phải tháng sau", async () => {
@@ -1273,8 +1315,71 @@ describe("Bảng chỉ tiêu", () => {
           { officer_id: 12, annual_target: 21, current_target: 0 },
           { officer_id: 13, annual_target: 20, current_target: 0 },
         ],
+        expected_pool: 41,
         reason: REASON,
       });
+    });
+
+    it("gợi ý đang được hỏi lại thì chưa lưu được, trả lời về mà số vẫn thế thì lưu được", async () => {
+      let answered = Promise.resolve();
+      const { user, calls, dialog } = await openSplit({
+        [SUGGEST]: async (call: Call) => {
+          await answered;
+          return suggest(call);
+        },
+      });
+      await giveReason(user);
+      const save = dialog.getByRole("button", { name: "Lưu" });
+      await waitFor(() => expect(save).toBeEnabled());
+      let answer = () => {};
+      answered = new Promise((resolve) => (answer = resolve));
+      await reloadBehind(calls, SUGGEST);
+      expect(save).toBeDisabled();
+      answer();
+      await waitFor(() => expect(save).toBeEnabled());
+      expect(dialog.queryByRole("alert")).not.toBeInTheDocument();
+    });
+
+    it("bảng chỉ tiêu đang được hỏi lại thì chưa lưu được: tháng đang mở có thể vừa đổi", async () => {
+      let answered = Promise.resolve();
+      const { user, calls, dialog } = await openSplit({
+        [COVERAGE]: async () => {
+          await answered;
+          return coverage({ units });
+        },
+      });
+      await giveReason(user);
+      const save = dialog.getByRole("button", { name: "Lưu" });
+      await waitFor(() => expect(save).toBeEnabled());
+      let answer = () => {};
+      answered = new Promise((resolve) => (answer = resolve));
+      await reloadBehind(calls);
+      expect(save).toBeDisabled();
+      answer();
+      await waitFor(() => expect(save).toBeEnabled());
+    });
+
+    it("phần đem chia vừa đổi mà hộp chưa biết: máy chủ từ chối, xem bảng mới rồi lưu được", async () => {
+      let pool = 41;
+      const { user, calls, dialog } = await openSplit({
+        [SUGGEST]: (call: Call) => ({ ...suggest(call), pool }),
+        [ALLOCATE]: ({ body }: Call) =>
+          (body as AllocateRequest).expected_pool === pool
+            ? ALLOCATED
+            : refuse(409, "KPI_ALLOCATION_STALE", "Phần đem chia vừa được đổi."),
+      });
+      await giveReason(user);
+      pool = 20;
+      const save = dialog.getByRole("button", { name: "Lưu" });
+      await waitFor(() => expect(save).toBeEnabled());
+      await user.click(save);
+      await waitFor(() => expect(dialog.getByRole("alert")).toHaveTextContent(RECALCULATED));
+      expect(dialog.getByText(/Đem chia 20 em/)).toBeInTheDocument();
+      await user.click(dialog.getByRole("button", { name: "Tiếp tục với số mới" }));
+      await waitFor(() => expect(save).toBeEnabled());
+      await user.click(save);
+      await waitFor(() => expect(callsTo(calls, ALLOCATE)).toHaveLength(2));
+      expect(callsTo(calls, ALLOCATE)[1].body).toMatchObject({ expected_pool: 20 });
     });
 
     it("bỏ chọn một người thì hỏi lại máy chủ, phần của người ấy dồn cho người còn lại", async () => {
@@ -1489,6 +1594,36 @@ describe("Bảng chỉ tiêu", () => {
       expect(dialog.getByRole("button", { name: "Lưu" })).toBeEnabled();
     });
 
+    it("qua đầu tháng mà bảng chưa biết: Kiểm tra lại là sang tháng mới, số đã gõ còn nguyên", async () => {
+      let open = 7;
+      const { user, calls, dialog } = await openSplit({
+        [COVERAGE]: () => coverage({ units, open_month: open }),
+        [SUGGEST]: (call: Call) =>
+          Number(call.query.get("from_month")) < open
+            ? refuse(400, "KPI_MONTH_CLOSED", "Tháng 7 đã qua.")
+            : suggest(call),
+      });
+      await giveReason(user);
+      await user.clear(targetOf("Cán bộ Bình"));
+      await user.type(targetOf("Cán bộ Bình"), "90");
+      open = 8;
+      await user.click(dialog.getByRole("button", { name: "Kiểm tra lại" }));
+
+      await waitFor(() =>
+        expect(callsTo(calls, SUGGEST).at(-1)!.query.get("from_month")).toBe("8"),
+      );
+      expect(await dialog.findByText("Tháng 7 đã qua, nên hộp chuyển sang tháng 8.")).toBeInTheDocument();
+      expect(targetOf("Cán bộ Bình")).toHaveValue(90);
+      await user.click(dialog.getByRole("button", { name: "Tiếp tục với số mới" }));
+      await user.clear(targetOf("Cán bộ Bình"));
+      await user.type(targetOf("Cán bộ Bình"), "50");
+      const save = dialog.getByRole("button", { name: "Lưu" });
+      await waitFor(() => expect(save).toBeEnabled());
+      await user.click(save);
+      await waitFor(() => expect(callsTo(calls, ALLOCATE)).toHaveLength(1));
+      expect(callsTo(calls, ALLOCATE)[0].body).toMatchObject({ from_month: 8 });
+    });
+
     it("sang trang khác rồi quay lại khi đã sang tháng mới: số đã gõ còn nguyên", async () => {
       const board = changingBoard(coverage({ units, open_month: 8 }), coverage({ units }));
       const { user, calls } = await openSplit({ [COVERAGE]: board.answer });
@@ -1516,25 +1651,79 @@ describe("Bảng chỉ tiêu", () => {
     });
 
     it("đổi tháng thì chia lại từ đầu, bỏ số sửa tay và danh sách đã chọn", async () => {
-      const { user, calls } = await openSplit();
+      const { user, calls, dialog } = await openSplit();
+      await user.click(dialog.getByRole("checkbox", { name: "Chọn Cán bộ Chi" }));
+      await waitFor(() => expect(targetOf("Cán bộ Bình")).toHaveValue(41));
       await user.clear(targetOf("Cán bộ Bình"));
       await user.type(targetOf("Cán bộ Bình"), "50");
       await pick(user, "Chia phần từ tháng", "Tháng 10");
-      await waitFor(() => expect(callsTo(calls, SUGGEST)).toHaveLength(2));
-      const last = callsTo(calls, SUGGEST)[1];
+      await waitFor(() => expect(callsTo(calls, SUGGEST)).toHaveLength(3));
+      const last = callsTo(calls, SUGGEST)[2];
       expect(last.query.get("from_month")).toBe("10");
       expect(last.query.has("officer_ids")).toBe(false);
       await waitFor(() => expect(targetOf("Cán bộ Bình")).toHaveValue(21));
+      expect(dialog.getByRole("checkbox", { name: "Chọn Cán bộ Chi" })).toBeChecked();
     });
 
-    it("không chọn ai thì không hỏi máy chủ và không lưu được", async () => {
-      const { user, calls, dialog } = await openSplit();
+    it("không chọn ai thì vẫn còn danh sách để chọn lại, nhưng không lưu được", async () => {
+      const { user, dialog } = await openSplit();
       await user.click(dialog.getByRole("checkbox", { name: "Chọn Cán bộ Bình" }));
       await waitFor(() => expect(targetOf("Cán bộ Chi")).toHaveValue(41));
       await user.click(dialog.getByRole("checkbox", { name: "Chọn Cán bộ Chi" }));
       await giveReason(user);
+      // Máy chủ trả danh sách mặc định, trong đó Bình và Chi được chọn sẵn: không theo.
+      await waitFor(() => expect(dialog.getByText(/Thêm tất cả 0 em/)).toBeInTheDocument());
+      for (const name of ["Cán bộ An", "Cán bộ Bình", "Cán bộ Chi"]) {
+        expect(dialog.getByRole("checkbox", { name: `Chọn ${name}` })).not.toBeChecked();
+      }
       expect(dialog.getByRole("button", { name: "Lưu" })).toBeDisabled();
-      expect(callsTo(calls, SUGGEST)).toHaveLength(2);
+      expect(dialog.queryByRole("alert")).not.toBeInTheDocument();
+
+      await user.click(dialog.getByRole("checkbox", { name: "Chọn Cán bộ Chi" }));
+      await waitFor(() => expect(targetOf("Cán bộ Chi")).toHaveValue(41));
+      await waitFor(() => expect(dialog.getByRole("button", { name: "Lưu" })).toBeEnabled());
+    });
+
+    it("người duy nhất vừa hết nhận được, người khác vừa nhận được: bỏ chọn rồi chọn người mới ngay trong hộp", async () => {
+      let swapped = false;
+      const only = (): AllocationSuggestion => {
+        const officer = swapped
+          ? { officer_id: 14, officer_name: "Cán bộ Dung" }
+          : { officer_id: 12, officer_name: "Cán bộ Bình" };
+        return {
+          from_month: 12,
+          pool: 41,
+          remaining: 80,
+          items: [{ ...officer, chosen: true, current_target: 0, add: 41, annual_target: 41 }],
+        };
+      };
+      const { user, calls, dialog } = await openSplit({
+        [COVERAGE]: () => coverage({ units, open_month: 12 }),
+        [SUGGEST]: (call: Call) =>
+          swapped && call.query.getAll("officer_ids").includes("12")
+            ? refuse(400, "KPI_OFFICER_NOT_ELIGIBLE", "Cán bộ Bình đã nghỉ.")
+            : only(),
+      });
+      const binh = () => dialog.getByRole("checkbox", { name: "Chọn Cán bộ Bình" });
+      await user.click(binh());
+      await waitFor(() => expect(binh()).not.toBeChecked());
+      await user.click(binh());
+      await waitFor(() => expect(targetOf("Cán bộ Bình")).toHaveValue(41));
+      swapped = true;
+      await reloadBehind(calls, SUGGEST);
+      await dialog.findByText("Cán bộ Bình đã nghỉ.");
+
+      await user.click(binh());
+      await user.click(await dialog.findByRole("checkbox", { name: "Chọn Cán bộ Dung" }));
+      await waitFor(() => expect(targetOf("Cán bộ Dung")).toHaveValue(41));
+      await giveReason(user);
+      const save = dialog.getByRole("button", { name: "Lưu" });
+      await waitFor(() => expect(save).toBeEnabled());
+      await user.click(save);
+      await waitFor(() => expect(callsTo(calls, ALLOCATE)).toHaveLength(1));
+      expect(callsTo(calls, ALLOCATE)[0].body).toMatchObject({
+        items: [{ officer_id: 14, annual_target: 41, current_target: 0 }],
+      });
     });
 
     it("đưa người đang có chỉ tiêu về 0 thì chặn: việc ấy là trả về đơn vị", async () => {

@@ -33,6 +33,9 @@ interface Props {
   unitName: string;
   unitPlanId: number;
   openMonth: number;
+  /** Bảng chỉ tiêu đang được hỏi lại; tháng đang mở lấy ở đó. */
+  checking: boolean;
+  onRecheck: () => void;
   onClose: () => void;
 }
 
@@ -43,11 +46,16 @@ const isSame = (a: AllocationSuggestion, b: AllocationSuggestion) =>
  * Chia đều phần các tháng còn lại. Máy chủ gợi ý, người giao sửa rồi lưu.
  *
  * Đổi người được chọn hay đổi tháng là một gợi ý khác, nên số vừa sửa tay bỏ đi.
+ *
+ * Hộp dựa vào hai nguồn: gợi ý, và tháng đang mở của Bảng chỉ tiêu. Đang hỏi lại nguồn nào
+ * thì cũng chưa lưu được, và "Kiểm tra lại" hỏi lại cả hai.
  */
 export function EvenSplitDialog({
   unitName,
   unitPlanId,
   openMonth,
+  checking: boardChecking,
+  onRecheck,
   onClose,
 }: Props) {
   const [month, setMonth] = useState(openMonth);
@@ -55,15 +63,18 @@ export function EvenSplitDialog({
   // `null` = để máy chọn người chưa được giao.
   const [picked, setPicked] = useState<number[] | null>(null);
   const [edits, setEdits] = useState<Record<number, string>>({});
-  const nobody = picked?.length === 0;
 
-  const suggestion = useAllocationSuggestion(
-    unitPlanId,
-    { from_month: fromMonth, officer_ids: picked ?? undefined },
-    !nobody,
-  );
+  const suggestion = useAllocationSuggestion(unitPlanId, {
+    from_month: fromMonth,
+    // Không chọn ai thì vẫn hỏi danh sách mặc định, để còn dòng mà chọn người mới.
+    officer_ids: picked?.length ? picked : undefined,
+  });
   const error = useStandingError(suggestion, JSON.stringify([fromMonth, picked]));
-  const recheck = () => void suggestion.refetch();
+  const checking = boardChecking || suggestion.isFetching;
+  const recheck = () => {
+    onRecheck();
+    void suggestion.refetch();
+  };
   const allocate = useAllocateOfficers(unitPlanId);
   const saving = allocate.isPending || allocate.isSuccess;
 
@@ -139,6 +150,7 @@ export function EvenSplitDialog({
       confirmLabel="Lưu"
       disabled={
         !answer ||
+        checking ||
         changes.length > 0 ||
         invalid ||
         tooMany ||
@@ -155,6 +167,7 @@ export function EvenSplitDialog({
               annual_target: target ?? 0,
               current_target: item.current_target,
             })),
+            expected_pool: answer?.pool,
             reason,
           },
           { onSuccess: onClose },
@@ -183,7 +196,7 @@ export function EvenSplitDialog({
         }}
       />
       {error && (
-        <RecheckNotice checking={suggestion.isFetching} onRecheck={recheck}>
+        <RecheckNotice checking={checking} onRecheck={recheck}>
           {parseApiError(error, "Không lấy được gợi ý chia")}
         </RecheckNotice>
       )}
@@ -195,8 +208,8 @@ export function EvenSplitDialog({
         </p>
       ) : (
         <div
-          aria-busy={suggestion.isFetching}
-          className={answer || nobody ? undefined : "opacity-60"}
+          aria-busy={checking}
+          className={answer && !checking ? undefined : "opacity-60"}
         >
           <p className="my-2 text-sm">
             Đem chia {formatInt(shown.pool)} em. Cả năm đơn vị{" "}
@@ -258,7 +271,7 @@ export function EvenSplitDialog({
           </div>
           <div className="mt-2">
             {tooMany ? (
-              <RecheckNotice checking={suggestion.isFetching} onRecheck={recheck}>
+              <RecheckNotice checking={checking} onRecheck={recheck}>
                 {`Thêm tất cả ${formatInt(added)} em, đơn vị chỉ còn giao được ${formatInt(available)} em.`}
               </RecheckNotice>
             ) : (

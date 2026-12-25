@@ -180,11 +180,7 @@ export interface SuggestionParams {
 }
 
 /** Gợi ý chia đều phần các tháng còn lại. Chỉ đọc, chưa lưu gì. */
-export function useAllocationSuggestion(
-  planId: number,
-  params: SuggestionParams,
-  enabled = true,
-) {
+export function useAllocationSuggestion(planId: number, params: SuggestionParams) {
   return useQuery<AllocationSuggestion, AxiosError>({
     queryKey: kpiPlanningKeys.suggestion(planId, params),
     queryFn: async () => {
@@ -195,7 +191,6 @@ export function useAllocationSuggestion(
       );
       return res.data;
     },
-    enabled,
     // Mỗi lần mở hộp là một lần hỏi lại: gợi ý cũ có thể vượt phần còn giao được.
     gcTime: 0,
     retry: false,
