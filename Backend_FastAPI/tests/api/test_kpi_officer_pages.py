@@ -572,7 +572,7 @@ async def test_dem_nguoi_khong_lam_tang_so_cau_truy_van(don_vi):
                     s,
                     officer_ids=da_co,
                     unit_ids=[don_vi],
-                    as_of=datetime_helpers.today_vn(),
+                    period_end=datetime_helpers.today_vn(),
                 )
             finally:
                 event.remove(engine.sync_engine, "before_cursor_execute", _dem)
