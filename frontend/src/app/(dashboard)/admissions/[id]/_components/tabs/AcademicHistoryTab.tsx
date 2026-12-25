@@ -44,6 +44,26 @@ interface AcademicHistoryTabProps {
   isEditable: boolean
 }
 
+type RowValues = {
+  level?: string | null
+  grade_to?: number | null
+  year_from?: number | null
+  year_to?: number | null
+  school_id?: number | null
+  school_name?: string | null
+}
+
+/**
+ * Giá trị đang có của từng dòng, luôn khớp thứ tự với `fields`. Không dùng thẳng `useWatch`: lúc thêm / xoá dòng nó trễ
+ * một lượt vẽ, nên ô của dòng còn lại nhận nhầm trường của dòng vừa xoá.
+ *
+ * `form` không đổi danh tính, mảng của nó bị sửa TẠI CHỖ: phải nhận thêm hai giá trị có đổi theo dữ liệu và trả mảng
+ * mới, không thì bản dựng production giữ mãi kết quả của lần gọi đầu.
+ */
+function readRows(_watched: unknown, _fields: unknown, form: AcademicHistoryTabProps["form"]): RowValues[] {
+  return [...(form.getValues("academic_history") ?? [])]
+}
+
 export function AcademicHistoryTab({ form, isEditable }: AcademicHistoryTabProps) {
   const { fields, append, remove } = useFieldArray({
     control: form.control,
@@ -99,16 +119,7 @@ export function AcademicHistoryTab({ form, isEditable }: AcademicHistoryTabProps
   // mới là nguồn KV/eligibility chính thức (xem priority_service). Đếm theo
   // grade_to (10-12 = THPT, 6-9 = THCS) để hoạt động ngay cả khi chưa chọn
   // trường (level chỉ set sau khi pick từ danh mục).
-  // Lúc thêm / xoá dòng, `useWatch` trễ một lượt vẽ so với `fields`: lượt ấy ô của dòng còn lại nhận nhầm
-  // trường của dòng vừa xoá. Số dòng lệch nhau thì đọc `fields` (chụp giá trị ngay lúc thêm / xoá).
-  const records = (watchedHistory?.length === fields.length ? watchedHistory : fields) as Array<{
-    level?: string | null
-    grade_to?: number | null
-    year_from?: number | null
-    year_to?: number | null
-    school_id?: number | null
-    school_name?: string | null
-  }>
+  const records = readRows(watchedHistory, fields, form)
   const currentYear = new Date().getFullYear()
   const inBand = (g: number | null | undefined, lo: number, hi: number): boolean =>
     g != null && g >= lo && g <= hi

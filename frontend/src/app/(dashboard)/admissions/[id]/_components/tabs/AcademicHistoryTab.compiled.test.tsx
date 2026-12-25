@@ -168,6 +168,31 @@ describe("AcademicHistoryTab sau khi biên dịch", () => {
     ])
   })
 
+  it.each([
+    ["xoá dòng đầu và thêm dòng mới trong cùng một nhịp", [22, null], () => {
+      fireEvent.click(screen.getAllByRole("button", { name: "Xóa lịch sử học tập" })[0])
+      fireEvent.click(screen.getByRole("button", { name: /Thêm trường/ }))
+    }],
+    ["nạp lại danh sách khác cùng số dòng", [33, 44], () => {
+      form.reset({
+        academic_history: [row({ school_id: 33, school_name: "Trường C" }), row({ school_id: 44, school_name: "Trường D" })],
+      } as AdmissionProfileUpdateInput)
+    }],
+  ])("%s ⇒ không lượt vẽ nào còn trường đã bỏ", (_case, ids, change) => {
+    render(
+      <ProfilePage
+        history={[
+          row({ school_id: 11, school_name: "Trường A", level: "THPT" }),
+          row({ school_id: 22, school_name: "Trường B", level: "THPT", year_from: 2018, year_to: 2019 }),
+        ]}
+      />,
+    )
+    pickerValues.length = 0
+    act(change)
+    expect(pickerValues.slice(-2).map(([id]) => id)).toEqual(ids)
+    expect(pickerValues).not.toContainEqual([11, "Trường A"])
+  })
+
   it("nhập tay ⇒ hiện cảnh báo trường ngoài danh mục; sửa năm ⇒ xem trước năm học đổi theo", () => {
     render(<ProfilePage history={[row()]} />)
     fireEvent.change(manualInputs()[0], { target: { value: "Trường ngoài danh mục" } })
