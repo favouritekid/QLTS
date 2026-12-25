@@ -558,21 +558,22 @@ _anh_cua() {
     esac
 }
 
-# Biến môi trường mà container được TẠO với, đã sắp xếp. Trong đó có khoá bí mật:
+# Biến môi trường mà container được TẠO với: mỗi biến ĐÚNG MỘT dòng, đã sắp xếp.
+# `json` giữ giá trị nhiều dòng nằm trọn trên một dòng. In thô rồi sắp xếp thì hai giá
+# trị chỉ khác THỨ TỰ các dòng bên trong lại so ra giống nhau. Trong đó có khoá bí mật:
 # chỉ để SO, không bao giờ in giá trị.
 _bien_cua() {
     local cid="$1" ra
     [ -n "$cid" ] || return 1
-    ra=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$cid" 2>/dev/null) || return 1
+    ra=$(docker inspect -f '{{range .Config.Env}}{{json .}}{{println}}{{end}}' "$cid" 2>/dev/null) || return 1
     [ -n "$ra" ] || return 1
     printf '%s\n' "$ra" | LC_ALL=C sort
 }
 
-# TÊN các biến khác nhau giữa hai danh sách của `_bien_cua`. Dòng không có dạng
-# TÊN=… (vd phần sau của một giá trị nhiều dòng) bị bỏ, không in.
+# TÊN các biến khác nhau giữa hai danh sách của `_bien_cua`.
 _ten_bien_lech() {
     LC_ALL=C comm -3 <(printf '%s\n' "$1") <(printf '%s\n' "$2") \
-        | sed -n 's/^[[:space:]]*\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' | LC_ALL=C sort -u | tr '\n' ' '
+        | sed -n 's/^[[:space:]]*"\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' | LC_ALL=C sort -u | tr '\n' ' '
 }
 
 # Chờ một service tới trạng thái healthy.
