@@ -71,7 +71,9 @@ export function usePreviewPriorityKv(
   return useQuery<PreviewPriorityKvResponse>({
     queryKey: priorityKvQueryKeys.preview(profileId, debounced),
     queryFn: () => priorityKvApi.preview(profileId, debounced),
-    enabled: enabled && !!profileId,
+    // `enabled` của nơi gọi bật NGAY lúc chọn trình độ, còn thân yêu cầu trễ 0,5 giây: thiếu vế cuối thì có một
+    // lượt gọi thừa với trình độ trống, máy chủ trả "chưa khai trình độ" và thẻ khu vực nháy sai.
+    enabled: enabled && !!profileId && !!debounced.cultural_education_level,
     staleTime: 0,
     placeholderData: keepPreviousData,
     retry: 1,

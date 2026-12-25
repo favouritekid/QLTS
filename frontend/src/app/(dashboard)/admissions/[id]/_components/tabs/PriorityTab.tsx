@@ -106,6 +106,14 @@ export function PriorityTab({
     !!cultural && isDraft,
   )
 
+  // Hồ sơ nháp: hai thẻ trạng thái xét trình độ ĐANG CHỌN, không phải giá trị đã lưu. Không thì hồ sơ chưa lưu
+  // trình độ vẫn báo "Thiếu thông tin trình độ" dù máy chủ đã tính ra khu vực. Vừa chọn mà máy chủ chưa trả lời
+  // thì giữ theo giá trị đã lưu, để thẻ không nháy sang "Cần xác minh thủ công".
+  const statusProfile =
+    isDraft && (preview || !cultural)
+      ? { ...profile, cultural_education_level: cultural ?? null }
+      : profile
+
   const canOverride = Boolean(profile.permissions?.override_priority_kv)
   const canVerify = Boolean(profile.permissions?.verify_priority_object)
 
@@ -127,7 +135,7 @@ export function PriorityTab({
   return (
     <div className="space-y-4" data-testid="priority-tab-workbench">
       {/* Compact header — 1-dòng "Tạm tính KV + UT = +X,XXđ" with state badge */}
-      <PriorityHeaderBanner profile={profile} preview={preview ?? null} />
+      <PriorityHeaderBanner profile={statusProfile} preview={preview ?? null} />
 
       {/* V3 — thông tư áp dụng + nguồn + ngày nộp đầu + cảnh báo danh mục KV tạm */}
       <ApplicableCircularCard profile={profile} />
@@ -137,7 +145,7 @@ export function PriorityTab({
 
       {/* § 2 Engine result — 5 KV states + law citation + override disclosure */}
       <EngineResultCard
-        profile={profile}
+        profile={statusProfile}
         preview={preview ?? null}
         canOverride={canOverride}
         onOpenOverride={() => setOverrideDialogOpen(true)}
