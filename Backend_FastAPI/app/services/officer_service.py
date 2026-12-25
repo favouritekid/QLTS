@@ -11,6 +11,7 @@ from ..core.events import SystemEvents
 from ..repositories import OfficerRepository
 from ..repositories.kpi_repository import KpiRepository
 from ..repositories.organization_repository import OrganizationRepository
+from ..utils import datetime_helpers
 from ..utils.exceptions import ResourceNotFoundError
 from .notification_dispatcher import dispatch, log_dispatch_failure
 from . import kpi_allocation as ka
@@ -1647,7 +1648,8 @@ async def get_officer_kpi_plan(
     kế hoạch đơn vị; các mục tiêu khác vẫn có số.
 
     Số đã nhập học cả năm đếm bằng đúng hàm của thẻ năm, KHÔNG cộng các tháng: tháng
-    chưa điền thực đạt là chưa có số, không phải 0.
+    chưa điền thực đạt là chưa có số, không phải 0. ``as_of`` là ngày đếm tới; thẻ năm
+    đếm tới ngày cuối của kỳ đang lọc nên có thể sớm hơn.
     """
     repo = KpiRepository(db)
     units = await repo.get_unit_ids([officer_id])
@@ -1662,6 +1664,7 @@ async def get_officer_kpi_plan(
     achieved_ytd = await repo.count_enrollments_ytd(officer_id, fiscal_year)
     return {
         "fiscal_year": fiscal_year,
+        "as_of": min(date(fiscal_year, 12, 31), datetime_helpers.today_vn()),
         "annual_target": annual_target,
         "achieved_ytd": achieved_ytd,
         "progress_pct": ka.progress_pct(achieved_ytd, annual_target or 0),
@@ -1670,6 +1673,10 @@ async def get_officer_kpi_plan(
 
 
 def _plan_month_summary(officer_year: OfficerYear, month: int) -> Dict[str, Any]:
+    """
+    Người có hai kế hoạch trong tháng: chỉ tiêu, số em và số lượt mỗi ngày thì cộng. Ngày
+    công là của người, còn hai tỷ lệ thì không cộng được, nên lấy ở kế hoạch đang giao.
+    """
     targets = officer_year.targets(month)
     unit_month = officer_year.unit_month(month)
     own_month = officer_year.month_row(month)
@@ -1677,24 +1684,27 @@ def _plan_month_summary(officer_year: OfficerYear, month: int) -> Dict[str, Any]
     working_days = calendar_month.working_days if calendar_month is not None else None
     daily = targets["consultations_daily"]
 
-    def actual(name: str):
-        value = getattr(own_month, name, None)
+    def as_number(value):
         return float(value) if value is not None else None
 
     return {
         "month": month,
         "enrollment_target": targets["enrollments_monthly"],
-        "enrollment_actual": getattr(own_month, "actual_enrollments", None),
+        "enrollment_actual": officer_year.month_actual(month, "actual_enrollments"),
         "working_days": working_days,
         "consultations_daily": daily,
-        "consultations_actual_avg": actual("actual_consultations_avg"),
+        "consultations_actual_avg": as_number(
+            officer_year.month_actual(month, "actual_consultations_avg")
+        ),
         "consultations_monthly_total": (
             round(daily * working_days) if working_days is not None else None
         ),
         "conversion_rate": targets["conversion_rate"],
-        "conversion_rate_actual": actual("actual_conversion_rate"),
+        "conversion_rate_actual": as_number(
+            getattr(own_month, "actual_conversion_rate", None)
+        ),
         "win_rate": targets["win_rate"],
-        "win_rate_actual": actual("actual_win_rate"),
+        "win_rate_actual": as_number(getattr(own_month, "actual_win_rate", None)),
     }
 
 

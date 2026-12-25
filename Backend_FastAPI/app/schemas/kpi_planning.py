@@ -188,14 +188,20 @@ class KpiPlanPreviewResponse(BaseModel):
 # =============================================================================
 
 
+#: Chỉ tiêu năm của cán bộ mà người bấm đang thấy trên màn hình.
+SeenTarget = Annotated[
+    int,
+    Field(
+        description="Số người dùng thấy lúc mở hộp; chưa giao thì 0. Khác số thật nghĩa "
+        "là có người vừa đổi trước, máy chủ trả 409.",
+    ),
+]
+
+
 class OfficerAllocation(BaseModel):
     officer_id: int
     annual_target: int
-    current_target: int = Field(
-        ...,
-        description="Số đang hiện trên màn hình lúc người dùng sửa; chưa giao thì 0. "
-        "Khác số thật nghĩa là có người vừa đổi trước, máy chủ trả 409.",
-    )
+    current_target: SeenTarget
 
 
 class AllocateRequest(BaseModel):
@@ -210,6 +216,7 @@ class ReleaseRequest(BaseModel):
     """Trả phần còn lại của một cán bộ về đơn vị."""
 
     from_month: Optional[Month] = Field(None, description="Để trống: tháng sau")
+    current_target: SeenTarget
     reason: Reason
 
 

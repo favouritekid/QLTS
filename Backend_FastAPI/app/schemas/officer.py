@@ -376,6 +376,7 @@ class AnnualProgressInfo(BaseModel):
     """
     kpi_code: str
     fiscal_year: int
+    as_of: date  # Số đã đạt đếm tới hết ngày này
     annual_target: float
     achieved_ytd: float
     progress_pct: float  # (achieved_ytd / annual_target) * 100
@@ -525,6 +526,7 @@ class OfficerPlanMonthSummary(BaseModel):
 class OfficerKpiPlanResponse(BaseModel):
     """Officer KPI plan with monthly breakdown. Source = KpiPlanMonth actuals."""
     fiscal_year: int
+    as_of: date                                        # achieved_ytd đếm tới hết ngày này
     annual_target: Optional[int] = None                # None = chưa giao chỉ tiêu
     achieved_ytd: int
     progress_pct: float

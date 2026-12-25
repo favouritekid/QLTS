@@ -96,6 +96,19 @@ def test_hai_don_vi_cung_giao_mot_thang_thi_cong_ca_hai():
         assert cb.annual_enrollment == cb.month_enrollment(THANG) == 50
 
 
+@pytest.mark.parametrize(
+    "o_cu, o_moi, tong", [(2, 3, 5), (None, 3, 3), (0, None, 0), (None, None, None)]
+)
+def test_thuc_dat_cua_thang_cung_cong_qua_cac_ke_hoach(o_cu, o_moi, tong):
+    """Chỉ tiêu tháng cộng cả hai đơn vị thì số đã đạt cũng vậy. Chưa điền thì trống."""
+    cu, moi = _thang(0, trong_so=0), _thang(30)
+    cu.actual_enrollments, moi.actual_enrollments = o_cu, o_moi
+    for thu_tu in ((cu, moi), (moi, cu)):
+        cb = _can_bo(*(_ke_hoach(30, thang) for thang in thu_tu))
+        assert cb.month_actual(THANG, "actual_enrollments") == tong
+    assert _can_bo().month_actual(THANG, "actual_enrollments") is None
+
+
 # ---------------------------------------------------------------- mục tiêu khác
 
 

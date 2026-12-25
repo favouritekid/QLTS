@@ -310,7 +310,7 @@ async def test_giu_0_em_o_cac_thang_con_lai_van_phai_tra_ve_duoc(
     r = await client.post(
         f"{KE_HOACH}/{ke_hoach_cu}/release",
         headers=admin_token_headers,
-        json={"reason": "Đã chuyển đơn vị", "from_month": 11},
+        json={"reason": "Đã chuyển đơn vị", "from_month": 11, "current_target": 10},
     )
     assert (r.status_code, r.json()["returned"], r.json()["kept"]) == (200, 0, 10)
     assert await dong(don_vi) == (0, False, ke_hoach_cu)

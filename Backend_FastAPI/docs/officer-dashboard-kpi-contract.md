@@ -23,7 +23,7 @@ Source of truth: `Backend_FastAPI/app/services/kpi_catalog.py` → `METRIC_CATAL
 
 Mục tiêu của một cán bộ tra ở `services/kpi_resolver.py`, dừng ở số đầu tiên tìm thấy:
 
-- **`allocation`**: chỉ tiêu nhập học quản trị đã giao cho chính người ấy, cộng các kế hoạch của họ trong năm (`KpiPlan` có `officer_id`, `KpiPlanMonth.enrollment_target`). Chưa giao thì là `null` và giao diện ghi "Chưa giao chỉ tiêu". Không lấy số của đơn vị, không lấy `default_value`.
+- **`allocation`**: chỉ tiêu nhập học quản trị đã giao cho chính người ấy, cộng các kế hoạch của họ trong năm ở mọi đơn vị (`KpiPlan` có `officer_id`, `KpiPlanMonth.enrollment_target`), ai xem cũng cùng một số. Chưa giao thì là `null` và giao diện ghi "Chưa giao chỉ tiêu". Không lấy số của đơn vị, không lấy `default_value`.
 - **`month`**: số đặt tay trong kế hoạch của cán bộ → định mức của cán bộ → số đặt tay trong kế hoạch đơn vị → định mức của đơn vị → định mức toàn trường → `default_value`. Số đặt tay trên kế hoạch đơn vị là mức cho MỖI cán bộ.
 - **`plan`**: `KpiPlan.sla_target`, `KpiPlan.response_time_target` của kế hoạch đơn vị → định mức của cán bộ → đơn vị → toàn trường → `default_value`.
 - "Định mức" là hàng `KpiConfig` do người đặt. "Số đặt tay" là ô có tên trong `KpiPlanMonth.overridden_fields`; ô không có tên ở đó là số máy ước tính, chỉ hiện ở màn hình lập kế hoạch và không bao giờ thành mục tiêu của cán bộ.
@@ -70,6 +70,7 @@ Mục tiêu của một cán bộ tra ở `services/kpi_resolver.py`, dừng ở
 | Field | Canonical code | Target source | Actual source | Notes |
 |-------|----------------|---------------|---------------|-------|
 | `annual_target` | `enrollments_annual` | Phần đã giao (trang cá nhân) hoặc tổng kế hoạch đơn vị (trang đội) | `achieved_ytd` (live query) | Cả thẻ là `null` khi chưa giao: hiện "Chưa giao chỉ tiêu". |
+| `as_of` | — | — | — | `achieved_ytd` đếm tới hết ngày này: ngày cuối kỳ đang lọc, muộn nhất là hôm nay. Thẻ ghi "Đã nhập học tính tới dd/mm/yyyy". |
 | `allocated_target` | — | Tổng đã giao cho cán bộ | — | Chỉ có ở trang đội: "Đã giao cho cán bộ X trên Y em". |
 
 Các trường `remaining`, `months_left`, `monthly_target`, `status`, `on_track`, `surplus`, `expected_progress_pct` để `null` có chủ ý: số đã đạt chưa ghi theo ngày nộp tiền nên suy ra sẽ sai. Giao diện không hiện và không tự tính các số ấy.
@@ -88,6 +89,10 @@ Các trường `remaining`, `months_left`, `monthly_target`, `status`, `on_track
 > Mục tiêu từng tháng đi cùng một đường tra với các thẻ ở B1, nên thẻ và bảng luôn cùng số. Số thực tế lấy từ `KpiPlanMonth`, do tác vụ hằng ngày điền. Luôn đủ 12 tháng, kể cả khi chưa giao chỉ tiêu.
 >
 > `null` là chưa có số, không phải 0: ghi "—" và không so đạt hay chưa đạt, ở cả bảng này, dòng tổng và khung tháng hiện tại. Số đã nhập học cả năm ở đầu bảng đếm trực tiếp, cùng hàm với B4, không cộng các tháng.
+>
+> Đầu bảng luôn đếm tới hôm nay (hết năm, nếu là năm đã qua), không theo khoảng ngày đang lọc, nên có thể nhiều hơn thẻ ở B4. Cả hai nơi đều ghi rõ ngày đếm tới (`as_of`).
+>
+> Người có hai kế hoạch chồng tháng (dữ liệu của bản trước): chỉ tiêu, số em và số lượt tư vấn mỗi ngày cộng cả hai, vì mỗi kế hoạch chỉ đếm ở đơn vị của nó. Ngày công là của người nên không cộng; hai tỷ lệ không cộng được nên lấy ở kế hoạch đang giao.
 
 ---
 

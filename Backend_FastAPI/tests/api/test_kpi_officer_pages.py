@@ -7,7 +7,7 @@ Mọi con số trên các trang này phải là số người dùng đã đặt;
 from datetime import datetime
 
 import pytest
-from sqlalchemy import event
+from sqlalchemy import event, select, update
 
 from app import models
 from app.services import kpi_planning_service as kps
@@ -27,7 +27,7 @@ from tests._kpi_cases import (
     them_can_bo,
     tra_ve,
 )
-from tests.conftest import AsyncSessionLocal, engine
+from tests.conftest import AsyncSessionLocal, _get_token_headers, engine
 
 TRANG = "/api/officer/dashboard"
 BANG_THANG = "/api/officer/my-kpi-plan"
@@ -353,6 +353,44 @@ async def test_so_em_da_nhap_hoc_o_the_bang_thang_va_trang_doi(
     assert da_dien == {7: (2, 0)}
 
 
+async def test_so_da_nhap_hoc_di_kem_ngay_dem_toi(
+    client,
+    don_vi,
+    officer_user_in_db,
+    officer_token_headers,
+    manager_token_headers,
+):
+    """
+    Thẻ năm đếm tới ngày cuối của kỳ đang lọc, bảng theo tháng đếm tới hôm nay. Hai số có
+    thể khác nhau, nên số nào cũng phải nói nó tính tới ngày nào.
+    """
+    chi_dung_token(client)
+    toi = officer_user_in_db["id"]
+    await giao(await lap(don_vi, 100), {toi: 40})
+    await nhap_hoc(
+        don_vi, toi, *(datetime(NAM, *d, 9, tzinfo=VN_TZ) for d in ((6, 20), (7, 10)))
+    )
+
+    async def the_nam(headers, dau: str, cuoi: str, **loc) -> tuple:
+        ky = {"start_date": f"{NAM}-{dau}", "end_date": f"{NAM}-{cuoi}"}
+        nam = (await _mo(client, headers, **ky, **loc))["annual_progress"]
+        return nam["achieved_ytd"], nam["as_of"]
+
+    for headers, loc in (
+        (officer_token_headers, {}),
+        (manager_token_headers, {"scope": "unit"}),
+    ):
+        ky_da_qua = await the_nam(headers, "06-01", "06-30", **loc)
+        assert ky_da_qua == (1, f"{NAM}-06-30")
+        # Kỳ kết thúc ở ngày chưa tới thì cũng chỉ đếm tới hôm nay.
+        assert await the_nam(headers, "07-01", "07-31", **loc) == (2, f"{NAM}-07-15")
+
+    bang = await _mo(client, officer_token_headers, BANG_THANG)
+    assert (bang["achieved_ytd"], bang["as_of"]) == (2, f"{NAM}-07-15")
+    nam_cu = await _mo(client, officer_token_headers, BANG_THANG, fiscal_year=NAM - 1)
+    assert nam_cu["as_of"] == f"{NAM - 1}-12-31"
+
+
 # ---------------------------------------------------------------- trang đội
 
 
@@ -486,3 +524,87 @@ async def test_chuyen_don_vi_giua_nam_thi_so_cong_lai(
     so = [m["enrollment_target"] for m in bang["months"]]
     assert (so[:6], so[6]) == ([None] * 6, cu)
     assert sum(so[7:]) == 40
+
+
+async def test_nguoi_da_chuyen_don_vi_thi_ai_xem_cung_ra_mot_bo_so(
+    client,
+    don_vi,
+    officer_user_in_db,
+    officer_token_headers,
+    manager_token_headers,
+    admin_token_headers,
+    manager_other_unit_user_in_db,
+    seed_other_unit,
+):
+    """
+    Chỉ tiêu của một người là tổng các kế hoạch của người ấy ở MỌI đơn vị, ai xem cũng
+    vậy: Quản lý đơn vị mới thấy cả phần giao ở đơn vị cũ. Trang của cán bộ đi theo đơn vị
+    đang công tác, còn kế hoạch thì chỉ Quản lý của đơn vị lập ra nó mở được.
+    """
+    chi_dung_token(client)
+    toi, moi = officer_user_in_db["id"], seed_other_unit["unit_id"]
+    await giao(await lap(don_vi, 1200), {toi: 60})
+    ke_hoach_cu = await id_cua(don_vi, toi)
+    await _ghi_de_thang_7(
+        client,
+        admin_token_headers,
+        ke_hoach_cu,
+        consultations_daily=25,
+    )
+    await tra_ve(ke_hoach_cu, 8)
+    async with AsyncSessionLocal() as s:
+        (await s.get(models.User, toi)).unit_id = moi
+        await s.commit()
+    await giao(await lap(moi, 500), {toi: 40}, 8)
+    quan_ly_moi = await _get_token_headers(client, manager_other_unit_user_in_db)
+    chi_dung_token(client)
+
+    cua_toi = await _mo(client, officer_token_headers, BANG_THANG)
+    assert cua_toi["months"][6]["consultations_daily"] == 25
+    assert cua_toi["months"][6]["enrollment_target"] > 0
+    ho_xem = await _mo(client, quan_ly_moi, BANG_THANG, officer_id=toi)
+    assert ho_xem == cua_toi
+    for duong, loc in (
+        (BANG_THANG, {"officer_id": toi}),
+        (TRANG, {**KY_LOC, "scope": "unit", "officer_id": toi}),
+    ):
+        r = await client.get(duong, headers=manager_token_headers, params=loc)
+        assert r.status_code == 404, r.text
+    r = await client.get(
+        f"/api/admin/kpi-planning/plans/{ke_hoach_cu}", headers=quan_ly_moi
+    )
+    assert r.status_code == 404
+
+
+async def test_ban_cu_giao_chong_thang_thi_thuc_dat_cung_cong_ca_hai(
+    client, don_vi, officer_user_in_db, officer_token_headers
+):
+    toi = officer_user_in_db["id"]
+    await _them(models.OrganizationUnit(id=300, name="Phòng khác", type="Faculty"))
+    await giao(await lap(don_vi, 1200), {toi: 60})
+    cu, moi = await id_cua(don_vi, toi), await lap(300, 40)
+    async with AsyncSessionLocal() as s:
+        # Kế hoạch 12 tháng đã giao ở nơi khác: đường giao bây giờ không cho, bản cũ thì có.
+        (await s.get(models.KpiPlan, moi)).officer_id = toi
+        for ke_hoach, so_em, tu_van in ((cu, 2, 4.5), (moi, 3, 1.5)):
+            await s.execute(
+                update(models.KpiPlanMonth)
+                .where(
+                    models.KpiPlanMonth.plan_id == ke_hoach,
+                    models.KpiPlanMonth.month == 7,
+                )
+                .values(actual_enrollments=so_em, actual_consultations_avg=tu_van)
+            )
+        await s.commit()
+        theo_ke_hoach = (
+            await s.execute(
+                select(models.KpiPlanMonth.enrollment_target).where(
+                    models.KpiPlanMonth.plan_id.in_((cu, moi)),
+                    models.KpiPlanMonth.month == 7,
+                )
+            )
+        ).scalars()
+        chi_tieu = sum(theo_ke_hoach)
+    thang_7 = (await _mo(client, officer_token_headers, BANG_THANG))["months"][6]
+    assert thang_7["enrollment_target"] == chi_tieu
+    assert (thang_7["enrollment_actual"], thang_7["consultations_actual_avg"]) == (5, 6)

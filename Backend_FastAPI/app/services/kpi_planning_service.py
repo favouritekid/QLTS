@@ -5,7 +5,8 @@ Kế hoạch chỉ tiêu nhập học: lập, giao cho cán bộ, trả về đ�
 Mọi thao tác GHI đi theo một khuôn:
 
 1. Khoá hàng kế hoạch đơn vị rồi mới đọc (``_lock_unit_year``). Đọc trước khoá sau thì
-   hai người thao tác cùng lúc sẽ giao vượt chỉ tiêu đơn vị.
+   hai người thao tác cùng lúc sẽ giao vượt chỉ tiêu đơn vị. Cần khoá nhiều thứ thì khoá
+   HẾT rồi mới xem đồng hồ (``_open_month``): chờ người khác có thể kéo qua nửa đêm.
 2. ``kpi_allocation`` kiểm luật và đổi chỉ tiêu trên các hàng vừa nạp.
 3. ``_refresh_months`` đếm lại ngày công và số ước tính của các tháng bị đổi.
 4. Mỗi kế hoạch bị đổi có một dòng vết, trong cùng giao dịch.
@@ -160,6 +161,11 @@ async def _refresh_months(
 # =============================================================================
 
 
+def _open_month(fiscal_year: int) -> int:
+    """Tháng đang mở NGAY LÚC NÀY. Thao tác ghi hỏi sau lần chờ cuối cùng."""
+    return ka.open_month(fiscal_year, datetime_helpers.today_vn())
+
+
 async def _unit_year(
     db: AsyncSession, unit_id: int, fiscal_year: int, *, lock: bool = False
 ) -> ka.UnitYearPlans:
@@ -169,7 +175,7 @@ async def _unit_year(
     return ka.UnitYearPlans(
         unit_id=unit_id,
         fiscal_year=fiscal_year,
-        open_month=ka.open_month(fiscal_year, datetime_helpers.today_vn()),
+        open_month=_open_month(fiscal_year),
         unit_plan=unit_plan,
         officer_plans={plan.officer_id: plan for plan in officer_plans},
         officer_names={
@@ -354,6 +360,8 @@ async def _insert_unit_plan(
         raise KpiConflict(
             "KPI_UNIT_PLAN_EXISTS", f"Đơn vị vừa có kế hoạch năm {fiscal_year}."
         ) from exc
+    # Lần chờ cuối là ở chỉ mục ấy, khi người lập trước bỏ ngang.
+    ka.require_open_year(fiscal_year, _open_month(fiscal_year))
     await _audit(
         db, plan, action, {}, _plan_state(plan), user_id=created_by, reason=reason
     )
@@ -454,6 +462,9 @@ async def update_plan(
         plan.response_time_target = Decimal(str(response_time_target))
     changed = book.change_unit(annual_target, seasonal_weights)
     if changed:
+        for p in changed:
+            # Số em làm tròn có thể y nguyên, nên vết của cán bộ phải có tỷ trọng mới.
+            p.seasonal_weights = plan.seasonal_weights
         await _require_holidays(db, plan.fiscal_year)
         await _refresh_months(db, changed, book.open_month)
     await db.flush()
@@ -623,11 +634,12 @@ async def allocate_officers(
     """
     _require_unit_plan(plan)
     book = await _lock_plan(db, plan)
-    if from_month is None:
-        from_month = book.open_month
     officer_ids = [item.officer_id for item in items]
     # Khoá cả tài khoản: chuyển đơn vị cùng lúc thì hai đơn vị có thể cùng giao một người.
     users = await KpiPlanningRepository(db).lock_users(officer_ids)
+    book.open_month = _open_month(plan.fiscal_year)
+    if from_month is None:
+        from_month = book.open_month
     elsewhere = await _plans_elsewhere(db, officer_ids, plan.unit_id, plan.fiscal_year)
     before = {
         officer_id: _plan_state(officer_plan)
@@ -673,13 +685,15 @@ async def release_officer(
     plan: KpiPlan,
     *,
     from_month: Optional[int] = None,
+    seen_target: Optional[int] = None,
     reason: str,
     user_id: int,
 ) -> Tuple[Dict[str, Any], Callback]:
     """
     Trả phần còn lại của một cán bộ về đơn vị. ``from_month=None`` là từ tháng sau.
 
-    Không còn giữ em nào thì kế hoạch ấy bị xoá mềm.
+    ``seen_target`` là chỉ tiêu năm người bấm đang thấy; khác số thật thì từ chối. Không
+    còn giữ em nào thì kế hoạch ấy bị xoá mềm.
     """
     if plan.officer_id is None:
         raise KpiRuleViolation(
@@ -691,7 +705,7 @@ async def release_officer(
             plan.fiscal_year, datetime_helpers.today_vn()
         )
     before = _plan_state(plan)
-    returned = book.release(plan.officer_id, from_month)
+    returned = book.release(plan.officer_id, from_month, seen_target)
     plan.is_active = plan.officer_id in book.officer_plans
     await _refresh_months(db, [plan], from_month)
     await db.flush()
@@ -789,7 +803,8 @@ async def _lock_months(
     """
     Khoá như mọi thao tác ghi, rồi chắc rằng tháng nào cũng còn mở và đang được giao.
 
-    Nhiều đơn vị thì khoá theo một thứ tự cố định, để hai loạt cùng lúc không chờ chéo.
+    Nhiều đơn vị thì khoá theo một thứ tự cố định, để hai loạt cùng lúc không chờ chéo;
+    khoá đủ mọi kế hoạch rồi mới kiểm.
 
     Trả về ``{mã kế hoạch: kế hoạch}``: nạp lại có khoá làm mất ``month.plan``, sau hàm
     này phải lấy kế hoạch từ đây.
@@ -798,17 +813,16 @@ async def _lock_months(
     for plan in sorted(
         plans.values(), key=lambda p: (p.unit_id, p.fiscal_year, p.id)
     ):
-        book = await _lock_plan(db, plan)
-        for month in months:
-            if month.plan_id != plan.id:
-                continue
-            ka.require_open_month(plan.fiscal_year, month.month, book.open_month)
-            if not ka.is_allocated(month):
-                raise KpiRuleViolation(
-                    "KPI_MONTH_NOT_ALLOCATED",
-                    f"Tháng {month.month} không giao chỉ tiêu cho cán bộ này, "
-                    "nên không đặt mục tiêu cho tháng ấy được.",
-                )
+        await _lock_plan(db, plan)
+    for month in months:
+        year = plans[month.plan_id].fiscal_year
+        ka.require_open_month(year, month.month, _open_month(year))
+        if not ka.is_allocated(month):
+            raise KpiRuleViolation(
+                "KPI_MONTH_NOT_ALLOCATED",
+                f"Tháng {month.month} không giao chỉ tiêu cho cán bộ này, "
+                "nên không đặt mục tiêu cho tháng ấy được.",
+            )
     return plans
 
 
@@ -993,10 +1007,11 @@ async def fill_month_actuals(
     if not (1 <= month <= 12):
         raise BusinessRuleViolation(f"month phải trong 1..12, nhận {month}")
 
-    repo = KpiPlanningRepository(db)
-    plan = await repo.get_plan_by_id(plan_id, with_months=True)
+    plan = await KpiPlanningRepository(db).get_plan_by_id(plan_id)
     if plan is None:
         raise ResourceNotFoundError("KpiPlan", plan_id)
+    # Quản trị có thể đang đổi ngày công: khoá rồi mới đọc, như mọi thao tác ghi.
+    await _lock_plan(db, plan)
 
     # Guard: only fill completed months (not current or future)
     # P4: allow_current_month=True lets the daily sync task fill the current month

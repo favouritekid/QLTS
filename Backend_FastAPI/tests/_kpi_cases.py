@@ -149,11 +149,20 @@ async def giao(
 
 
 async def tra_ve(
-    plan_id: int, tu_thang: Optional[int] = None, *, nguoi: Optional[int] = None
+    plan_id: int,
+    tu_thang: Optional[int] = None,
+    *,
+    nguoi: Optional[int] = None,
+    dang_thay: Optional[int] = None,
 ):
     async with AsyncSessionLocal() as s:
         kq, _ = await kps.release_officer(
-            s, await lay(s, plan_id), from_month=tu_thang, reason=LY_DO, user_id=nguoi
+            s,
+            await lay(s, plan_id),
+            from_month=tu_thang,
+            seen_target=dang_thay,
+            reason=LY_DO,
+            user_id=nguoi,
         )
         await s.commit()
         return kq

@@ -262,8 +262,9 @@ def redistribute(
     Chia lại chỉ tiêu từ ``from_month``: phần đem chia là chỉ tiêu năm trừ các tháng
     trước mốc.
 
-    Chỉ chia vào tháng ĐANG GIAO, theo trọng số của đơn vị. Tháng không giao đứng yên
-    ở 0. ``owner`` là tên cán bộ, để câu lỗi chỉ đúng người khi làm cả loạt.
+    Chỉ chia vào tháng ĐANG GIAO, theo trọng số của đơn vị. Tháng không giao là 0, kể cả
+    khi bản cũ để sót số ở đó, nên 12 tháng luôn cộng lại đúng chỉ tiêu năm. ``owner`` là
+    tên cán bộ, để câu lỗi chỉ đúng người khi làm cả loạt.
     """
     kept = target_before(plan, from_month)
     to_split = plan.annual_enrollment_target - kept
@@ -274,6 +275,9 @@ def redistribute(
             f"Chỉ tiêu năm {plan.annual_enrollment_target} em{of_owner} thấp hơn "
             f"{kept} em đã đặt cho các tháng trước tháng {from_month}.",
         )
+    for month in plan.months:
+        if month.month >= from_month and not is_allocated(month):
+            month.enrollment_target = 0
     window = sorted(
         (m for m in plan.months if m.month >= from_month and is_allocated(m)),
         key=lambda m: m.month,
@@ -313,18 +317,17 @@ def release(plan: PlanLike, from_month: int) -> int:
     Kế hoạch của bản cũ có thể có 12 tháng cộng lại hơn chỉ tiêu năm; khi ấy chỉ tiêu
     năm giữ nguyên chứ không tăng.
     """
-    returning = [m for m in plan.months if m.month >= from_month and is_allocated(m)]
-    if not returning:
+    if not is_allocated_from(plan, from_month):
         raise KpiRuleViolation(
             "KPI_NOTHING_TO_RELEASE",
             f"Cán bộ không còn tháng nào được giao từ tháng {from_month} trở đi.",
         )
+    for month in plan.months:
+        if month.month >= from_month:
+            month.enrollment_target = 0
+            month.weight = NOT_ALLOCATED
     before = plan.annual_enrollment_target
-    for month in returning:
-        month.enrollment_target = 0
-        month.weight = NOT_ALLOCATED
-    kept = sum(m.enrollment_target for m in plan.months)
-    plan.annual_enrollment_target = min(before, kept)
+    plan.annual_enrollment_target = min(before, target_before(plan, from_month))
     return before - plan.annual_enrollment_target
 
 
@@ -404,14 +407,23 @@ def display_name(user: Any, officer_id: int) -> str:
     return user.full_name or user.username
 
 
+def require_seen_target(name: str, seen: Optional[int], current: int) -> None:
+    """
+    Dừng lại khi người thao tác đang nhìn số cũ: có người vừa đổi trước.
+
+    ``seen`` là số họ thấy lúc mở hộp (chưa giao thì 0). ``None`` thì không so.
+    """
+    if seen is not None and seen != current:
+        raise KpiConflict(
+            "KPI_ALLOCATION_STALE",
+            f"Chỉ tiêu của {name} vừa được đổi từ {seen} thành {current} em. "
+            "Xem lại số mới rồi làm lại.",
+        )
+
+
 @dataclass(frozen=True)
 class AllocationItem:
-    """
-    Một dòng người dùng bấm lưu.
-
-    ``seen_target`` là số đang có mà họ nhìn thấy lúc mở bảng (chưa giao thì 0). Khác số
-    thật nghĩa là có người vừa đổi trước. ``None`` thì không so.
-    """
+    """Một dòng người dùng bấm lưu. ``seen_target``: xem ``require_seen_target``."""
 
     officer_id: int
     annual_target: int
@@ -623,12 +635,7 @@ class UnitYearPlans:
                     )
             plan = self.officer_plans.get(item.officer_id)
             current = plan.annual_enrollment_target if plan is not None else 0
-            if item.seen_target is not None and item.seen_target != current:
-                raise KpiConflict(
-                    "KPI_ALLOCATION_STALE",
-                    f"Chỉ tiêu của {name} vừa được đổi từ {item.seen_target} thành "
-                    f"{current} em. Tải lại bảng rồi giao lại.",
-                )
+            require_seen_target(name, item.seen_target, current)
             if plan is None:
                 plan = self.officer_plans[item.officer_id] = new_plan(item.officer_id)
             elif item.annual_target == current and all(
@@ -646,11 +653,14 @@ class UnitYearPlans:
             )
         return changed
 
-    def release(self, officer_id: int, from_month: int) -> int:
+    def release(
+        self, officer_id: int, from_month: int, seen_target: Optional[int] = None
+    ) -> int:
         """
         Trả phần còn lại của một cán bộ về đơn vị.
 
-        Giữ lại 0 em thì kế hoạch ấy ra khỏi danh sách đang chạy.
+        Giữ lại 0 em thì kế hoạch ấy ra khỏi danh sách đang chạy. ``seen_target``: xem
+        ``require_seen_target``.
         """
         self._check_from_month(from_month)
         plan = self.officer_plans.get(officer_id)
@@ -659,6 +669,8 @@ class UnitYearPlans:
                 "KPI_NOTHING_TO_RELEASE",
                 "Cán bộ này chưa được giao chỉ tiêu ở đơn vị.",
             )
+        name = self.officer_names.get(officer_id) or display_name(None, officer_id)
+        require_seen_target(name, seen_target, plan.annual_enrollment_target)
         returned = release(plan, from_month)
         if plan.annual_enrollment_target == 0:
             del self.officer_plans[officer_id]

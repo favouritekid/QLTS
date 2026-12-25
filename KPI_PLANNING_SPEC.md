@@ -13,9 +13,9 @@ Mã: phép chia và luật giao ở `services/kpi_allocation.py`, mọi thao tá
 
 1. Chỉ nằm ở `kpi_plan` và `kpi_plan_month`. Kế hoạch đơn vị (`officer_id` trống) giữ chỉ tiêu của đơn vị, kế hoạch cán bộ giữ phần đã giao cho từng người. Màn hình đọc thẳng hai bảng này, không có bước đồng bộ sang bảng khác.
 2. Quản trị giao từng người, tổng không vượt chỉ tiêu đơn vị. "Đã giao" cộng mọi kế hoạch cán bộ đang chạy của đơn vị, kể cả người đã nghỉ hoặc chuyển đi, cho tới khi trả về. Đơn vị vốn đã giao vượt từ bản trước thì vẫn hạ dần từng người được, chỉ không vượt thêm.
-3. Chưa giao thì cán bộ thấy "Chưa giao chỉ tiêu". Không lấy số của đơn vị, không lấy số mặc định.
-4. `weight = 0` ở một tháng của kế hoạch cán bộ nghĩa là tháng ấy không giao; khác với tháng có giao mà chỉ tiêu bằng 0.
-5. Tháng trước tháng đang mở (giờ Việt Nam) và năm đã qua là đã chốt: mọi thao tác ghi bị từ chối. Sửa giữa năm thì chỉ chia lại từ tháng đang mở; các tháng trước giữ nguyên chỉ tiêu đã giao, không thay bằng số đạt được.
+3. Chưa giao thì cán bộ thấy "Chưa giao chỉ tiêu". Không lấy số của đơn vị, không lấy số mặc định. Trong năm mà có kế hoạch ở nhiều đơn vị (chuyển đơn vị giữa năm) thì chỉ tiêu của người ấy là tổng các kế hoạch đó. Đây là số của chính người ấy, nên ai xem được người ấy đều thấy cùng một bộ số, không lọc theo đơn vị của người xem; còn mở kế hoạch và lịch sử của đơn vị khác thì vẫn theo quyền đơn vị.
+4. `weight = 0` ở một tháng của kế hoạch cán bộ nghĩa là tháng ấy không giao; khác với tháng có giao mà chỉ tiêu bằng 0. Bản trước còn sót số ở tháng không giao thì lần chia lại hay trả về kế tiếp đưa về 0, nên 12 tháng cộng lại đúng chỉ tiêu năm.
+5. Tháng trước tháng đang mở (giờ Việt Nam) và năm đã qua là đã chốt: mọi thao tác ghi bị từ chối. "Đang mở" tính ở lúc ghi, sau khi đã khoá xong, nên thao tác phải chờ người khác qua nửa đêm cuối tháng thì theo tháng mới. Sửa giữa năm thì chỉ chia lại từ tháng đang mở; các tháng trước giữ nguyên chỉ tiêu đã giao, không thay bằng số đạt được.
 6. Trả về: phần từ tháng trả về trở đi quay lại đơn vị, phần các tháng trước vẫn tính cho cán bộ. Chỉ tiêu năm của người ấy chỉ hạ, không bao giờ tăng. Không còn em nào thì kế hoạch ấy bị xoá mềm.
 7. Còn kế hoạch cán bộ thì không xoá được kế hoạch đơn vị. Sang năm mới chỉ chép kế hoạch đơn vị, không chép kế hoạch cán bộ.
 
@@ -27,8 +27,9 @@ Mã: phép chia và luật giao ở `services/kpi_allocation.py`, mọi thao tá
 
 **Ghi**
 
-11. Mọi thao tác ghi khoá hàng kế hoạch đơn vị trước khi đọc, nên hai thao tác trong cùng đơn vị, cùng năm luôn nối đuôi nhau.
-12. Mọi thao tác ghi để lại vết trong cùng giao dịch; sửa, xoá, giao, trả về, đặt tay đều bắt buộc lý do.
+11. Mọi thao tác ghi, kể cả tác vụ điền số thực tế hằng đêm, khoá hàng kế hoạch đơn vị trước khi đọc, nên hai thao tác trong cùng đơn vị, cùng năm luôn nối đuôi nhau.
+12. Mọi thao tác ghi để lại vết trong cùng giao dịch; sửa, xoá, giao, trả về, đặt tay đều bắt buộc lý do. Đổi tỷ trọng thì từng cán bộ bị chia lại cũng có vết, kể cả khi số em làm tròn vẫn y nguyên.
+13. Giao và trả về gửi kèm chỉ tiêu mà người bấm đang thấy (`current_target`). Khác số thật là có người vừa đổi trước: máy chủ từ chối (409), giao diện bắt xem số mới rồi mới cho làm tiếp.
 
 Bảng `kpi_target` và các hàng `kpi_config` có `source_plan_id` là dữ liệu của bản trước: giữ nguyên, không đọc và không ghi.
 

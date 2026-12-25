@@ -303,6 +303,23 @@ class TestUnitPlan:
         ]
         assert by_month(plans[1])[9] > before[1][9]
 
+    def test_doi_ty_trong_thi_ke_hoach_cu_lech_ve_dung_tong(self):
+        """
+        Bản cũ để lại 99 em trên chỉ tiêu 100, trong đó 5 em nằm ở tháng không giao. Chia
+        lại 60 em cho các tháng còn lại thì không được để 5 em ấy cộng thêm vào.
+        """
+        w = world(target=1000)
+        w.allocate(1, {1: 100})
+        w.move_to(7)
+        plan = w.books[1].officer_plans[1]
+        old = [5, 5, 5, 5, 10, 10, 14, 10, 10, 10, 10, 5]
+        for month, target in zip(plan.months, old):
+            month.enrollment_target = target
+        plan.months[11].weight = ka.NOT_ALLOCATED
+        w.books[1].change_unit(weights=EVEN[:11] + [0.087])
+        months = by_month(plan)
+        assert (sum(months), months[:6], months[11]) == (100, old[:6], 0)
+
     def test_xoa_khi_con_can_bo_thi_tu_choi_va_chi_cach_lam(self):
         w = world(month=7)
         w.books[1].check_unit_deletable()
@@ -458,6 +475,17 @@ class TestRelease:
         assert w.release(1, 1, from_month=month) == 72 - kept
         assert plan.annual_enrollment_target == kept
         assert not ka.is_allocated_from(plan, month)
+
+    def test_tra_ve_thi_so_con_sot_o_thang_khong_giao_cung_ve_0(self):
+        w = world()
+        w.allocate(1, {1: 60})
+        plan = w.books[1].officer_plans[1]
+        plan.months[11].enrollment_target = 5
+        plan.months[11].weight = ka.NOT_ALLOCATED
+        w.move_to(7)
+        w.release(1, 1, from_month=8)
+        assert by_month(plan)[7:] == [0] * 5
+        assert plan.annual_enrollment_target == sum(by_month(plan))
 
     def test_da_tra_ve_thi_doi_ty_trong_don_vi_khong_lam_song_lai(self):
         w = world()
@@ -745,17 +773,22 @@ def random_action(r, w):
     return kind, lambda x: x.move_to(month)
 
 
+def random_world(r):
+    w = World(r.choice([1, 1, 1, r.randint(2, 12)]))
+    for unit_id in (1, 2):
+        target = r.choice([r.randint(1, 60), r.randint(60, 1500)])
+        w.add_unit(unit_id, target, r.choice([None, SEASONAL, EVEN]))
+    for officer_id in range(1, r.randint(3, 9)):
+        w.add_officers(officer_id, unit_id=r.choice([1, 1, 2]))
+    return w
+
+
 def run_sequences(seed, sequences, stop_at=None):
     """Trả về ({bất biến hỏng: chuỗi đầu tiên}, số lần được nhận, số lần bị từ chối)."""
     r = random.Random(seed)
     broken, accepted, rejected = {}, 0, 0
     for index in range(sequences):
-        w = World(r.choice([1, 1, 1, r.randint(2, 12)]))
-        for unit_id in (1, 2):
-            target = r.choice([r.randint(1, 60), r.randint(60, 1500)])
-            w.add_unit(unit_id, target, r.choice([None, SEASONAL, EVEN]))
-        for officer_id in range(1, r.randint(3, 9)):
-            w.add_officers(officer_id, unit_id=r.choice([1, 1, 2]))
+        w = random_world(r)
         for _ in range(r.randint(4, 14)):
             before, opened = snapshot(w), w.month
             kind, action = random_action(r, w)
@@ -787,6 +820,61 @@ def test_chin_bat_bien_dung_sau_moi_thao_tac():
     assert broken == {}
     # Chuỗi ngẫu nhiên phải thật sự đi qua cả hai nhánh, nếu không thì xanh vô nghĩa.
     assert accepted > 5000 and rejected > 1500
+
+
+def leave_old_data(r, w):
+    """
+    Làm lệch như dữ liệu bản cũ: đổi chỉ tiêu năm mà không chia lại, có tháng tỷ trọng
+    làm tròn ra 0 mà vẫn còn số em.
+    """
+    for book in w.books.values():
+        for plan in (book.unit_plan, *book.officer_plans.values()):
+            plan.annual_enrollment_target += r.randint(0, 8)
+            for month in r.sample(plan.months, 3):
+                month.enrollment_target += r.randint(0, 6)
+        for plan in book.officer_plans.values():
+            for month in r.sample(plan.months, r.randint(0, 3)):
+                month.weight = ka.NOT_ALLOCATED
+
+
+def gaps(w):
+    """Mỗi kế hoạch: 12 tháng lệch chỉ tiêu năm bao nhiêu, và số em ở tháng không giao."""
+    return {
+        key: (
+            abs(sum(months) - annual),
+            sum(months[m - 1] for m in range(1, 13) if m not in allocated),
+        )
+        for key, (annual, months, allocated) in snapshot(w).items()
+    }
+
+
+def test_ke_hoach_cu_da_lech_thi_khong_thao_tac_nao_lam_lech_them():
+    r = random.Random(20261225)
+    accepted, healed = 0, 0
+    for index in range(1500):
+        w = random_world(r)
+        for unit_id in (1, 2):
+            w.share_evenly(unit_id)
+        leave_old_data(r, w)
+        for _ in range(r.randint(3, 8)):
+            before, past, opened = gaps(w), snapshot(w), w.month
+            kind, action = random_action(r, w)
+            trial = w.copy()
+            try:
+                action(trial)
+            except KpiRuleViolation:
+                continue
+            accepted, w = accepted + 1, trial
+            after = gaps(w)
+            for key, gap in after.items():
+                old = before.get(key, (0, 0))
+                assert gap[0] <= old[0] and gap[1] <= old[1], (index, kind, key)
+                healed += gap < old
+                if key in past:
+                    months = snapshot(w)[key][1]
+                    assert months[: opened - 1] == past[key][1][: opened - 1]
+    # Phải thật sự đi qua dữ liệu lệch và có kế hoạch được chữa, nếu không thì xanh hụt.
+    assert accepted > 3000 and healed > 500
 
 
 # =============================================================================

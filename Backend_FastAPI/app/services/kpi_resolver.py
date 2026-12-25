@@ -11,7 +11,7 @@ Hai loại số, hai luật khác nhau:
   mặc định của danh mục. Số máy ước tính trong kế hoạch không ra tới đây.
 """
 from dataclasses import dataclass
-from typing import Collection, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Collection, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -130,6 +130,15 @@ class OfficerYear:
         """
         targets = [m.enrollment_target for m in self._rows(month) if ka.is_allocated(m)]
         return sum(targets) if targets else None
+
+    def month_actual(self, month: int, field: str) -> Optional[Any]:
+        """
+        Số thực đạt CỘNG ĐƯỢC của tháng ấy (số em, số lượt mỗi ngày công), qua mọi kế
+        hoạch của người ấy. Mỗi kế hoạch chỉ đếm ở đơn vị của nó. ``None``: chưa điền.
+        """
+        filled = [getattr(row, field) for row in self._rows(month)]
+        filled = [value for value in filled if value is not None]
+        return sum(filled) if filled else None
 
     def unit_month(self, month: int) -> Optional[KpiPlanMonth]:
         months = self.unit_plan.months if self.unit_plan is not None else ()

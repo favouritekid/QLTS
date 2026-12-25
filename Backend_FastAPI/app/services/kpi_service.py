@@ -36,6 +36,7 @@ from app.services.recommendation_engine import (
     THRESHOLD_PERIOD,
     VALID_THRESHOLD_KEYS,
 )
+from app.utils import datetime_helpers
 from app.utils.exceptions import ResourceNotFoundError
 
 log = structlog.get_logger(__name__)
@@ -53,16 +54,17 @@ MAX_CONFIG_VALUE = 10_000
 # =============================================================================
 
 
-def _annual_progress(fiscal_year: int, target: int, achieved: int) -> Dict[str, Any]:
+def _annual_progress(as_of: date, target: int, achieved: int) -> Dict[str, Any]:
     """
-    Chỉ gồm chỉ tiêu và số đã đạt.
+    Chỉ gồm chỉ tiêu, số đã đạt và ngày đếm tới (kỳ lọc có thể kết thúc ở ngày chưa tới).
 
     Không trả "còn lại", "cần đạt mỗi tháng", trạng thái và tiến độ kỳ vọng: số đã đạt
     đang đếm theo ngày sửa hồ sơ gần nhất, nên những số suy ra từ nó sẽ nói sai.
     """
     return {
         "kpi_code": "enrollments_annual",
-        "fiscal_year": fiscal_year,
+        "fiscal_year": as_of.year,
+        "as_of": min(as_of, datetime_helpers.today_vn()),
         "annual_target": target,
         "achieved_ytd": achieved,
         "progress_pct": ka.progress_pct(achieved, target),
@@ -78,7 +80,7 @@ async def officer_annual_progress(
     achieved = await KpiRepository(db).count_enrollments_ytd(
         officer.officer_id, as_of.year, as_of_date=as_of
     )
-    return _annual_progress(as_of.year, officer.annual_enrollment, achieved)
+    return _annual_progress(as_of, officer.annual_enrollment, achieved)
 
 
 async def team_annual_progress(
@@ -102,7 +104,7 @@ async def team_annual_progress(
         list(officer_ids), as_of.year, as_of_date=as_of
     )
     progress = _annual_progress(
-        as_of.year, ka.combined_unit_target(unit_plans, parents), achieved
+        as_of, ka.combined_unit_target(unit_plans, parents), achieved
     )
     progress["allocated_target"] = ka.allocated_total(
         await planning.list_allocated_plans(as_of.year, unit_ids)
