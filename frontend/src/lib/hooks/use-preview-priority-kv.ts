@@ -4,7 +4,7 @@
  * Debounced auto-fetch khi candidate edit cultural/vocational/history.
  * Stale time 0 — always fresh per form state.
  */
-import { hashKey, useQuery, type QueryClient } from "@tanstack/react-query"
+import { hashKey, useQuery, type QueryClient, type QueryKey } from "@tanstack/react-query"
 import { useEffect, useState } from "react"
 import {
   priorityKvApi,
@@ -22,9 +22,16 @@ export const priorityKvQueryKeys = {
       body.area_resolution_basis ?? null,
       body.permanent_commune_code ?? null,
       JSON.stringify(body.academic_history ?? []),
+      // Phải đứng CUỐI: `sameArea` bỏ phần tử này.
       JSON.stringify(body.priority_object_codes ?? []),
     ] as const,
 }
+
+/**
+ * Hai khoá có cùng dữ liệu quyết định khu vực không. Bỏ mã đối tượng ưu tiên: máy chủ không đọc nó khi tính khu vực và
+ * khi xét ấn định tay còn hiệu lực (`kv_inputs_fingerprint`).
+ */
+const sameArea = (a: QueryKey, b: QueryKey) => hashKey(a.slice(0, -1)) === hashKey(b.slice(0, -1))
 
 /**
  * Làm mới MỌI bản xem trước KV của một hồ sơ (mọi tổ hợp đầu vào). Q7 / bug P8 (26-11): sau khi LƯU hồ sơ hoặc "Ấn định KV thủ
@@ -49,9 +56,9 @@ function useDebounced<T>(value: T, delay = 500): T {
 /**
  * Live KV preview hook.
  *
- * `data` chỉ có khi nó là câu trả lời MỚI NHẤT của máy chủ cho ĐÚNG dữ liệu đang có trên form. Trong lúc chờ 0,5 giây,
- * đang gọi, hay làm mới sau khi lưu / ấn định tay thì `data` là `undefined`: giữ kết quả cũ cho đỡ nháy từng làm thẻ
- * hiện khu vực của lựa chọn trước ngay dưới lựa chọn mới.
+ * `data` chỉ có khi máy chủ đã trả lời cho ĐÚNG trình độ, trường và xã đang có trên form; vừa đổi một trong ba thì
+ * `undefined` tới khi có câu trả lời mới. Giữ kết quả cũ cho đỡ nháy từng làm thẻ hiện khu vực của lựa chọn trước ngay
+ * dưới lựa chọn mới.
  *
  * @param profileId — admission profile ID
  * @param formState — current form snapshot (cultural/vocational/history/etc.)
@@ -79,13 +86,16 @@ export function usePreviewPriorityKv(
     // lượt gọi thừa với trình độ trống, máy chủ trả "chưa khai trình độ" và thẻ khu vực nháy sai.
     enabled: enabled && !!profileId && !!debounced.cultural_education_level,
     staleTime: 0,
+    // Tick đối tượng ưu tiên thì giữ kết quả đang hiện trong lúc tính lại: các ô tick nằm ngay dưới thẻ khu vực, thẻ co
+    // giãn là ô nhảy khỏi con trỏ.
+    placeholderData: (previous, previousQuery) =>
+      previousQuery && sameArea(previousQuery.queryKey, queryKey) ? previous : undefined,
     retry: 1,
   })
 
-  const answered =
-    !query.isFetching && hashKey(queryKey) === hashKey(priorityKvQueryKeys.preview(profileId, formState))
+  const isCurrent = sameArea(queryKey, priorityKvQueryKeys.preview(profileId, formState))
   return {
-    data: answered && query.isSuccess ? query.data : undefined,
-    isError: answered && query.isError,
+    data: isCurrent && query.isSuccess ? query.data : undefined,
+    isError: isCurrent && query.isError,
   }
 }
