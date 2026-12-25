@@ -5593,6 +5593,39 @@ def _la_build_nginx(dong: str) -> bool:
     return "nginx" in sau
 
 
+_AP_ANH_GHIM = re.compile(
+    r'(?<!\S)QLTS_NGINX_ANH_GHIM="\$(?P<bien>\w+)"\s+bash\s+scripts/nginx-apply\.sh\b'
+)
+
+
+def _la_ap_anh_ghim_da_chan_rong(dong: str, truoc_do: list[str]) -> bool:
+    """Lời gọi áp ẢNH GHIM của bản lùi: ảnh cần áp KHÔNG phải ảnh dựng từ cây nên không đòi build.
+
+    Chỉ miễn khi trước đó, cùng khối, có LỆNH CHẶN đòi chính biến ấy khác rỗng: biến rỗng thì
+    script lặng lẽ áp `qlts-nginx:local`, tức ảnh của bản đang lỗi, rồi báo ĐẠT.
+    """
+    m = _AP_ANH_GHIM.search(dong)
+    if m is None:
+        return False
+    doi = '[ -n "$%s" ]' % m["bien"]
+    return any(doi in d.split("||", 1)[0] and _la_lenh_chan(d) for d in truoc_do)
+
+
+_CHAN_RONG = '[ -n "$ANH" ] || { echo "thiếu ảnh — DỪNG"; exit 1; }'
+_GOI_GHIM = 'QLTS_NGINX_ANH_GHIM="$ANH" bash scripts/nginx-apply.sh "$DOMAIN"'
+
+
+@pytest.mark.parametrize("truoc, goi, mien", [
+    (_CHAN_RONG, _GOI_GHIM, True),
+    ('[ -n "$ANH" ] || echo "thiếu ảnh — DỪNG"', _GOI_GHIM, False),
+    (_CHAN_RONG.replace("$ANH", "$KHAC"), _GOI_GHIM, False),
+    (_CHAN_RONG, _GOI_GHIM.replace("$ANH", "${ANH:-}"), False),
+    (_CHAN_RONG, 'bash scripts/nginx-apply.sh "$DOMAIN"', False),
+], ids=["da-chan", "chi-in-chu", "chan-bien-khac", "cho-phep-rong", "khong-ghim"])
+def test_chi_mien_build_nginx_khi_anh_ghim_da_chan_rong(truoc, goi, mien):
+    assert _la_ap_anh_ghim_da_chan_rong(goi, [truoc]) is mien
+
+
 def test_moi_loi_goi_nginx_apply_deu_co_build_nginx_dung_truoc():
     """Bỏ `build nginx` = áp ảnh CŨ mà vẫn báo ĐẠT.
 
@@ -5610,6 +5643,8 @@ def test_moi_loi_goi_nginx_apply_deu_co_build_nginx_dung_truoc():
     `up -d` tự recreate vì model lệch, không cần ảnh mới. Guard này vì thế
     KHÔNG mô hình hoá ca người trực NHẢY THẲNG vào Step 7; đó là một quyết định
     còn mở của tài liệu, không phải chỗ guard quên.
+
+    Miễn duy nhất: `_la_ap_anh_ghim_da_chan_rong` (RUNBOOK §8.5).
     """
     assert set(_TAI_LIEU_CHAM_PRODUCTION) <= set(_TAI_LIEU_VAN_HANH), (
         "_TAI_LIEU_CHAM_PRODUCTION đã trôi khỏi _TAI_LIEU_VAN_HANH — một tên bị "
@@ -5625,6 +5660,7 @@ def test_moi_loi_goi_nginx_apply_deu_co_build_nginx_dung_truoc():
             continue
         khoi_cua = _chi_so_khoi(d)
         da_build: set[int] = set()
+        truoc_do: dict[int | None, list[str]] = {}
         thay_apply = 0
         for so, dong in _lenh_ghep_trong_tai_lieu(d):
             khoi = khoi_cua.get(so)
@@ -5633,9 +5669,12 @@ def test_moi_loi_goi_nginx_apply_deu_co_build_nginx_dung_truoc():
             if _la_build_nginx(dong):
                 da_build.add(khoi)
             if "scripts/nginx-apply.sh" not in dong:
+                truoc_do.setdefault(khoi, []).append(dong)
                 continue
             thay_apply += 1
-            if khoi not in da_build:
+            if khoi not in da_build and not _la_ap_anh_ghim_da_chan_rong(
+                dong, truoc_do.get(khoi, [])
+            ):
                 pham.append(
                     f"{ten}:{so}: `nginx-apply.sh` chạy mà chưa có "
                     f"`docker compose ... build nginx` nào còn hiệu lực đứng "
