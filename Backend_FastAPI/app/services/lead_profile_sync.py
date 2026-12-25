@@ -203,50 +203,63 @@ async def check_lead_identity_update_allowed(
 # SYNC: LEAD → ADMISSION PROFILE (One-Way)
 # =============================================================================
 
-async def lock_profiles_to_sync(db: AsyncSession, lead_id: int, update_data: dict) -> None:
-    """
-    Giữ trước các hồ sơ mà lượt sửa lead này sẽ ghi sang. Gọi TRƯỚC khi khoá lead.
+async def _profiles_to_sync(db: AsyncSession, lead: models.Lead, update_data: dict) -> Set[int]:
+    """Các hồ sơ mà lượt sửa này sẽ ghi sang. Gửi từ bản cũ thì nơi gọi từ chối, không ghi gì."""
+    if update_data.get("version") not in (None, lead.version):
+        return set()
+    current = {field: getattr(lead, field) for field in SYNCABLE_FIELDS}
+    if not detect_changed_personal_fields(current, {**current, **update_data}):
+        return set()
+    result = await db.scalars(
+        select(models.AdmissionProfile.id).where(
+            models.AdmissionProfile.lead_id == lead.id,
+            models.AdmissionProfile.status.in_(EDITABLE_PROFILE_STATUSES),
+        )
+    )
+    return set(result.all())
 
-    Mọi đường xét hồ sơ và ghi tiền giữ hồ sơ rồi mới xin lead; sửa lead mà giữ lead trước
-    thì hai bên chờ vòng. Chờ xong mới đọc trạng thái hồ sơ, nên hồ sơ vừa được duyệt trong
-    lúc chờ không bị ghi đè họ tên / điện thoại / email.
+
+async def lock_lead_and_profiles(
+    db: AsyncSession, lead_id: int, update_data: dict
+) -> Tuple[Optional[models.Lead], Set[int]]:
+    """
+    Giữ lead cùng các hồ sơ mà lượt sửa này sẽ ghi sang; hồ sơ được giữ TRƯỚC lead.
+
+    Mọi đường xét hồ sơ và ghi tiền giữ hồ sơ rồi mới xin lead, nên đang giữ lead mà đứng chờ
+    hồ sơ là hai bên chờ vòng. Nhưng phải ghi sang hồ sơ nào thì chỉ biết chắc khi ĐÃ giữ
+    lead: tên, phiên bản và hồ sơ đọc trước đó đều có thể đổi trong lúc chờ. Vì vậy giữ lead
+    rồi mới xét; thiếu hồ sơ nào thì nhả lead, giữ hồ sơ ấy trước, giữ lại lead và xét lại.
+    Mỗi vòng thêm ít nhất một hồ sơ, nên số vòng không quá số hồ sơ của lead.
 
     Args:
         db: Database session (same transaction as caller)
         lead_id: Lead sắp sửa
-        update_data: Các trường người dùng gửi. Không có trường đồng bộ nào, gửi từ bản cũ
-            (sẽ bị từ chối vì phiên bản), hoặc đúng bản hiện tại mà không đổi gì, thì không
-            khoá và không chờ
+        update_data: Các trường người dùng gửi
+
+    Returns:
+        (lead đọc lại dưới khoá, id các hồ sơ phải ghi sang và đang được giữ). Không có lead
+        thì (None, tập rỗng)
     """
-    if not any(field in update_data for field in SYNCABLE_FIELDS):
-        return
-    # Đọc khi chưa khoá thì chỉ tin được nếu người gửi kèm phiên bản: mọi lần ghi họ tên / điện
-    # thoại / email đều tăng phiên bản, nên giá trị đổi trong lúc chờ lead là bị từ chối. Không
-    # kèm thì "không đổi gì" có thể thành "có đổi" sau khi đã giữ lead, và lại chờ vòng.
-    sent_version = update_data.get("version")
-    if sent_version is not None:
-        current = (
-            await db.execute(
-                select(models.Lead.version, *(getattr(models.Lead, field) for field in SYNCABLE_FIELDS))
-                .where(models.Lead.id == lead_id)
-            )
-        ).mappings().one_or_none()
-        if (
-            current is None
-            or sent_version != current["version"]
-            or not detect_changed_personal_fields(current, {**current, **update_data})
-        ):
-            return
-    # Cùng mức khoá với câu ghi đồng bộ, để không chặn thêm ai so với chính lượt ghi ấy.
-    await db.execute(
-        select(models.AdmissionProfile.id)
-        .where(
-            models.AdmissionProfile.lead_id == lead_id,
-            models.AdmissionProfile.status.in_(EDITABLE_PROFILE_STATUSES),
-        )
-        .order_by(models.AdmissionProfile.id)
-        .with_for_update(key_share=True)
-    )
+    from app.repositories.lead_repository import LeadRepository
+
+    repo = LeadRepository(db)
+    held_ids: Set[int] = set()
+    while True:
+        async with db.begin_nested() as attempt:
+            if held_ids:
+                # Cùng mức khoá với câu ghi đồng bộ, để không chặn thêm ai so với chính lượt ghi ấy.
+                await db.execute(
+                    select(models.AdmissionProfile.id)
+                    .where(models.AdmissionProfile.id.in_(held_ids))
+                    .order_by(models.AdmissionProfile.id)
+                    .with_for_update(key_share=True)
+                )
+            lead = await repo.get_by_id_for_update(lead_id)
+            to_sync = await _profiles_to_sync(db, lead, update_data) if lead else set()
+            if to_sync <= held_ids:
+                return lead, to_sync
+            await attempt.rollback()  # nhả mọi khoá lấy trong lượt này
+        held_ids |= to_sync
 
 
 async def sync_profile_from_lead(
@@ -254,6 +267,7 @@ async def sync_profile_from_lead(
     lead: models.Lead,
     changed_fields: Optional[List[str]] = None,
     changed_by_user_id: Optional[int] = None,
+    profile_ids: Optional[Set[int]] = None,
 ) -> Tuple[bool, List[int]]:
     """
     Sync personal info from Lead to its AdmissionProfiles (ONE-WAY).
@@ -267,6 +281,8 @@ async def sync_profile_from_lead(
         lead: Lead model with updated personal info
         changed_fields: List of field names that changed (optional, syncs all if None)
         changed_by_user_id: User who triggered the change (for audit)
+        profile_ids: Chỉ ghi vào các hồ sơ này, là những hồ sơ đang được giữ (xem
+            ``lock_lead_and_profiles``). Bỏ trống thì mọi hồ sơ còn sửa được
 
     Returns:
         Tuple of (sync_performed: bool, synced_profile_ids: List[int])
@@ -288,11 +304,14 @@ async def sync_profile_from_lead(
         return False, []
 
     # Get EDITABLE profiles only (draft, submitted)
-    result = await db.execute(
+    query = (
         select(models.AdmissionProfile)
         .where(models.AdmissionProfile.lead_id == lead.id)
         .where(models.AdmissionProfile.status.in_(EDITABLE_PROFILE_STATUSES))
     )
+    if profile_ids is not None:
+        query = query.where(models.AdmissionProfile.id.in_(profile_ids))
+    result = await db.execute(query)
     profiles = result.scalars().all()
 
     if not profiles:
@@ -306,6 +325,9 @@ async def sync_profile_from_lead(
 
     for profile in profiles:
         changes_made = False
+        # Phiên còn giữ hồ sơ nạp từ trước khi khoá thì câu đọc trên trả lại đúng bản cũ ấy: so
+        # với nó, giá trị vừa bị lượt khác đổi có thể thành "không khác" và bị bỏ ghi.
+        await db.refresh(profile, fields_to_sync)
 
         for field in fields_to_sync:
             lead_value = getattr(lead, field, None)
@@ -507,6 +529,15 @@ async def sync_lead_from_profile(
     if not changed_fields:
         return False
 
+    # Giữ lead rồi mới xét luật và ghi, cùng chiều với update_lead (lead → bảng số điện thoại).
+    # ``lead`` nạp từ trước khi khoá: trong lúc chờ, hồ sơ khác của lead có thể vừa được duyệt,
+    # lead có thể vừa ngừng tư vấn, và cộng phiên bản từ bản cũ thì hai lượt sửa ra cùng một số.
+    await db.refresh(
+        lead,
+        ["version", "consultation_status_id", *SYNCABLE_FIELDS],
+        with_for_update={"key_share": True},
+    )
+
     # ── GUARD: identity-lock — Lead có profile khác ở trạng thái locked
     # (approved/admitted/enrolled) → identity là snapshot pháp lý. KHÁC
     # update_lead (raise 400 chặn): ở đường SỬA-HỒ-SƠ ta SKIP đẩy identity xuống
@@ -583,10 +614,9 @@ async def sync_lead_from_profile(
             if new_phone is not None:
                 lead.phone = new_phone  # đã normalized
                 # CHỈ thay slot 'phone' (đường này KHÔNG đổi phone2). KHÔNG
-                # rewrite slot phone2 bằng lead.phone2 có thể STALE (lead
-                # eager-loaded, không lock) → tránh clobber thay đổi phone2 đồng
-                # thời của update_lead. phone2==phone vẫn được uq_lead_phone_active
-                # bắt ở INSERT. (Tránh lock lead → không gây deadlock lock-order.)
+                # rewrite slot phone2 bằng lead.phone2 có thể STALE (lead nạp trước
+                # khi khoá) → tránh clobber thay đổi phone2 đồng thời của
+                # update_lead. phone2==phone vẫn được uq_lead_phone_active bắt ở INSERT.
                 await repo.update_phone_slot_identity(
                     lead_id=lead.id, phone=lead.phone
                 )

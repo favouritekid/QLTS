@@ -1562,7 +1562,9 @@ class LeadRepository(BaseRepository[models.Lead]):
         Args:
             lead_ids: Các lead cần giữ, thứ tự bất kỳ
             unit_ids: Có thì chỉ giữ lead thuộc các đơn vị này, xét ngay trong câu khoá:
-                đọc trước rồi mới khoá thì lead vừa chuyển đi vẫn lọt
+                đọc trước rồi mới khoá thì lead vừa chuyển đi vẫn lọt. Lead đang ở đơn vị
+                khác bị bỏ qua mà không đợi, kể cả khi lượt đưa nó về lại sắp lưu; nơi nào
+                từ chối theo kết quả trả về thì khoá theo id rồi mới xét đơn vị
 
         Returns:
             Id các lead đã khoá, tăng dần

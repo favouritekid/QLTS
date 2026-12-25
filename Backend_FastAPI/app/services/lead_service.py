@@ -42,7 +42,7 @@ from ..repositories.collaborator_repository import CollaboratorRepository
 from .lead_profile_sync import (
     SYNCABLE_FIELDS,
     detect_changed_personal_fields,
-    lock_profiles_to_sync,
+    lock_lead_and_profiles,
     sync_profile_from_lead,
 )
 from ..core.events import SystemEvents
@@ -1466,11 +1466,11 @@ async def update_lead(
     """
     async with db.begin_nested():  # Sử dụng transaction lồng nhau
         try:
-            await lock_profiles_to_sync(db, lead_id, lead_in.model_dump(exclude_unset=True))
-
             # ✅ REFACTORED: Use LeadRepository for locking
             repo = LeadRepository(db)
-            db_lead = await repo.get_by_id_for_update(lead_id)
+            db_lead, held_profile_ids = await lock_lead_and_profiles(
+                db, lead_id, lead_in.model_dump(exclude_unset=True)
+            )
 
             if not db_lead:
                 raise ResourceNotFoundError(detail=f"Lead with id {lead_id} not found")
@@ -1976,6 +1976,7 @@ async def update_lead(
                     lead=db_lead,
                     changed_fields=changed_personal_fields,
                     changed_by_user_id=updated_by.id,
+                    profile_ids=held_profile_ids,
                 )
                 if synced:
                     log.info(
@@ -5068,15 +5069,22 @@ async def bulk_assign_leads(
     # successful ones and await them AFTER the router commits (see post_commit).
     assign_callbacks: List[Callable] = []
 
-    # Phạm vi của quản lý chốt ở đầu lô, rồi xét lại ngay trong câu khoá: lead chuyển đến hay
-    # chuyển đi giữa chừng đều bị từ chối như mọi lead ngoài phạm vi.
     repo = LeadRepository(db)
-    ids_in_scope = set(lead_ids)
-    if manager_allowed_unit_ids is not None:
-        ids_in_scope = await repo.get_lead_ids_in_units(lead_ids, manager_allowed_unit_ids)
+
+    async def in_scope(ids: List[int]) -> set:
+        if manager_allowed_unit_ids is None:
+            return set(ids)
+        return await repo.get_lead_ids_in_units(ids, manager_allowed_unit_ids)
 
     async def lock_in_scope(ids: List[int]) -> set:
-        return set(await repo.lock_leads_in_id_order(ids, unit_ids=manager_allowed_unit_ids))
+        # Khoá theo id, giữ được rồi mới xét đơn vị. Lọc đơn vị ngay trong câu khoá thì lead
+        # đang ở đơn vị khác bị bỏ qua mà không đợi, dù lượt đưa nó về lại sắp lưu.
+        await repo.lock_leads_in_id_order(ids)
+        return await in_scope(ids)
+
+    # Phạm vi của quản lý chốt ở đầu lô, rồi xét lại khi đã giữ lead: lead chuyển đến hay
+    # chuyển đi giữa chừng đều bị từ chối như mọi lead ngoài phạm vi.
+    ids_in_scope = await in_scope(lead_ids)
 
     # Giữ hết lead của lô trước: lead đầu tiên giao xong là đã giữ dòng cán bộ. Lead ngoài
     # phạm vi thì không khoá. Vướng thì từng lead tự khoá trong điểm lưu của nó.
