@@ -14,6 +14,7 @@ import {
   type KpiPlanUpdate,
 } from "@/types/kpi-planning.types";
 import { parseNumber } from "./NumberField";
+import { useStandingError } from "./useStandingError";
 
 /** Ô nhập giữ nguyên chữ người dùng gõ; tỷ trọng tính bằng phần trăm. */
 export interface UnitPlanFieldValues {
@@ -101,8 +102,10 @@ export function useUnitPlanDraft({
   const query = useKpiPlanPreview(
     JSON.parse(settledKey) as KpiPlanPreviewRequest | null,
   );
-  const upToDate =
-    request !== null && settledKey === requestKey && !query.isPlaceholderData;
+  const error = useStandingError(query, settledKey);
+  // Câu hỏi đang chờ hay đã trả lời là đúng những số trong ô.
+  const asked = request !== null && settledKey === requestKey;
+  const upToDate = asked && !query.isPlaceholderData;
   const alreadyPlanned =
     !plan && !saving && upToDate && query.data?.current_annual_target != null;
   // Thiếu ngày lễ thì ngày công sai, máy chủ không cho chia chỉ tiêu ra các tháng. Sửa
@@ -113,8 +116,7 @@ export function useUnitPlanDraft({
     percents.some((n, i) => n !== Number(savedWeights[i]));
   const missingHolidays = splitsMonths && query.data?.holiday_warning != null;
   // Xem trước chạy đúng luật của lúc lưu: đã từ chối những số này thì lưu cũng bị từ chối.
-  const refused =
-    splitsMonths && upToDate && query.error?.response?.status === 400;
+  const refused = splitsMonths && asked && error?.response?.status === 400;
 
   const valid =
     unitId !== null &&
@@ -161,8 +163,9 @@ export function useUnitPlanDraft({
     weightsTotal,
     /** `null` = các ô chưa đủ để xem trước. */
     preview: request && {
-      data: query.data,
-      error: query.error,
+      // Đang hỏi lại những số vừa bị từ chối thì chưa có bảng nào của chúng để xem.
+      data: error && query.isPlaceholderData ? undefined : query.data,
+      error,
       updating: !upToDate || query.isFetching,
       recheck: () => void query.refetch(),
     },

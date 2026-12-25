@@ -5,6 +5,7 @@ import { useState } from "react";
 import { KpiFormDialog } from "@/components/kpi/KpiFormDialog";
 import { parseNumber } from "@/components/kpi/NumberField";
 import { RecheckNotice } from "@/components/kpi/RecheckNotice";
+import { useStandingError } from "@/components/kpi/useStandingError";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -61,11 +62,13 @@ export function EvenSplitDialog({
     { from_month: fromMonth, officer_ids: picked ?? undefined },
     !nobody,
   );
+  const error = useStandingError(suggestion, JSON.stringify([fromMonth, picked]));
+  const recheck = () => void suggestion.refetch();
   const allocate = useAllocateOfficers(unitPlanId);
   const saving = allocate.isPending || allocate.isSuccess;
 
   // Câu trả lời cho đúng lựa chọn hiện tại; chưa trả lời hay bị từ chối thì chưa có.
-  const answer = suggestion.isError ? undefined : suggestion.data;
+  const answer = error ? undefined : suggestion.data;
   // Bảng đang hiện là câu trả lời gần nhất: bị từ chối thì vẫn còn bảng để bỏ chọn người
   // không nhận được, thay vì phải đóng hộp và mất số đã gõ.
   const [shown, setShown] = useState<AllocationSuggestion>();
@@ -179,16 +182,13 @@ export function EvenSplitDialog({
           setSeen(shown);
         }}
       />
-      {suggestion.error && (
-        <RecheckNotice
-          checking={suggestion.isFetching}
-          onRecheck={() => void suggestion.refetch()}
-        >
-          {parseApiError(suggestion.error, "Không lấy được gợi ý chia")}
+      {error && (
+        <RecheckNotice checking={suggestion.isFetching} onRecheck={recheck}>
+          {parseApiError(error, "Không lấy được gợi ý chia")}
         </RecheckNotice>
       )}
       {!shown ? (
-        !suggestion.error && <Skeleton className="h-40 w-full" />
+        !error && <Skeleton className="h-40 w-full" />
       ) : items.length === 0 ? (
         <p className="text-sm text-muted-foreground">
           Đơn vị chưa có cán bộ nào nhận được chỉ tiêu.
@@ -256,17 +256,17 @@ export function EvenSplitDialog({
               </TableBody>
             </Table>
           </div>
-          <p
-            className={
-              tooMany
-                ? "mt-2 text-sm text-destructive"
-                : "mt-2 text-sm text-muted-foreground"
-            }
-          >
-            {tooMany
-              ? `Thêm tất cả ${formatInt(added)} em, đơn vị chỉ còn giao được ${formatInt(available)} em.`
-              : `${added < 0 ? "Bớt" : "Thêm"} tất cả ${formatInt(Math.abs(added))} em. Sau khi lưu đơn vị ${describeRemaining(shown.remaining - added)}.`}
-          </p>
+          <div className="mt-2">
+            {tooMany ? (
+              <RecheckNotice checking={suggestion.isFetching} onRecheck={recheck}>
+                {`Thêm tất cả ${formatInt(added)} em, đơn vị chỉ còn giao được ${formatInt(available)} em.`}
+              </RecheckNotice>
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                {`${added < 0 ? "Bớt" : "Thêm"} tất cả ${formatInt(Math.abs(added))} em. Sau khi lưu đơn vị ${describeRemaining(shown.remaining - added)}.`}
+              </p>
+            )}
+          </div>
         </div>
       )}
     </KpiFormDialog>

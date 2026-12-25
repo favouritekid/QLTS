@@ -304,9 +304,11 @@ describe("UnitPlanDialog: sửa", () => {
   it("xem trước bị từ chối thì khoá nút; sửa lại số, hay chỉ sửa mức liên hệ, thì lưu được", async () => {
     const user = userEvent.setup();
     const reason = "Chỉ tiêu đơn vị 90 em thấp hơn 100 em đã giao cho cán bộ.";
-    serve({
+    let answered = Promise.resolve();
+    const calls = serve({
       ...defaults,
-      [PREVIEW]: ({ body }: { body: unknown }) => {
+      [PREVIEW]: async ({ body }: { body: unknown }) => {
+        await answered;
         const target = (body as KpiPlanPreviewRequest).annual_enrollment_target;
         return target < 100
           ? refuse(400, "KPI_TARGET_BELOW_ALLOCATED", reason)
@@ -320,8 +322,24 @@ describe("UnitPlanDialog: sửa", () => {
     const save = screen.getByRole("button", { name: "Lưu" });
     expect(save).toBeDisabled();
 
+    // Số khác thì không mang theo lý do của số cũ, kể cả khi máy chủ chưa trả lời.
+    let answer = () => {};
+    answered = new Promise((resolve) => (answer = resolve));
     await retype(user, TARGET, "110");
-    await waitFor(() => expect(screen.queryByText(reason)).not.toBeInTheDocument());
+    await waitFor(() =>
+      expect(callsTo(calls, PREVIEW).at(-1)!.body).toMatchObject({
+        annual_enrollment_target: 110,
+      }),
+    );
+    expect(screen.queryByText(reason)).not.toBeInTheDocument();
+    expect(save).toBeEnabled();
+    answer();
+    await waitFor(() =>
+      expect(screen.getByRole("region", { name: "Xem trước" })).toHaveAttribute(
+        "aria-busy",
+        "false",
+      ),
+    );
     expect(save).toBeEnabled();
   });
 
@@ -329,9 +347,11 @@ describe("UnitPlanDialog: sửa", () => {
     const user = userEvent.setup();
     const reason = "Chỉ tiêu đơn vị 90 em thấp hơn 100 em đã giao cho cán bộ.";
     let allocated = 100;
+    let answered = Promise.resolve();
     serve({
       ...defaults,
-      [PREVIEW]: ({ body }: { body: unknown }) => {
+      [PREVIEW]: async ({ body }: { body: unknown }) => {
+        await answered;
         const target = (body as KpiPlanPreviewRequest).annual_enrollment_target;
         return target < allocated
           ? refuse(400, "KPI_TARGET_BELOW_ALLOCATED", reason)
@@ -344,13 +364,23 @@ describe("UnitPlanDialog: sửa", () => {
     expect(await screen.findByText(reason)).toBeInTheDocument();
     const save = screen.getByRole("button", { name: "Lưu" });
 
-    // Vẫn chưa ai trả bớt: hỏi lại thì vẫn khoá.
+    // Chưa có trả lời thì chưa có gì được gỡ: lý do còn đó, nút vẫn khoá.
+    let answer = () => {};
+    answered = new Promise((resolve) => (answer = resolve));
     await user.click(screen.getByRole("button", { name: "Kiểm tra lại" }));
-    expect(await screen.findByText(reason)).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Đang kiểm tra…" })).toBeDisabled();
+    expect(screen.getByText(reason)).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Xem trước" })).not.toBeInTheDocument();
+    expect(save).toBeDisabled();
+
+    // Trả lời là vẫn chưa ai trả bớt.
+    answer();
+    const recheck = await screen.findByRole("button", { name: "Kiểm tra lại" });
+    expect(screen.getByText(reason)).toBeInTheDocument();
     expect(save).toBeDisabled();
 
     allocated = 80;
-    await user.click(screen.getByRole("button", { name: "Kiểm tra lại" }));
+    await user.click(recheck);
     await waitFor(() => expect(save).toBeEnabled());
     expect(screen.queryByText(reason)).not.toBeInTheDocument();
     expect(screen.getByLabelText(TARGET)).toHaveValue(90);

@@ -25,7 +25,13 @@ export function MonthSelect({ label, months, value, onChange, hint }: Props) {
   return (
     <div className="space-y-2">
       <Label htmlFor={id}>{label}</Label>
-      <Select value={String(value)} onValueChange={(v) => onChange(Number(v))}>
+      <Select
+        value={String(value)}
+        onValueChange={(month) => {
+          // Trang được hiện lại với tháng khác thì Radix tự báo chuỗi rỗng, không phải ai chọn.
+          if (month) onChange(Number(month));
+        }}
+      >
         <SelectTrigger id={id} aria-describedby={hint ? `${id}-hint` : undefined}>
           <SelectValue />
         </SelectTrigger>

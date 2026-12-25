@@ -156,7 +156,7 @@ function UnitDialogs({
   const { unit_id: unitId, unit_name: unitName } = unit;
   // Mở hộp là hỏi lại bảng. Hộp khoá nút theo số trên bảng, mà bảng giữ số tới hai phút:
   // không hỏi lại thì đơn vị đã được nâng mà hộp vẫn khoá, đóng rồi mở lại cũng thế.
-  useKpiCoverage(fiscalYear, { staleTime: 0 });
+  const board = useKpiCoverage(fiscalYear, { staleTime: 0 });
 
   if (dialog.type === "detail") {
     return <PlanDetailSheet planId={dialog.planId} onClose={onClose} />;
@@ -204,6 +204,8 @@ function UnitDialogs({
     <OfficerTargetDialog
       {...{ unit, officer, openMonth, onClose }}
       unitPlanId={dialog.planId}
+      checking={board.isFetching}
+      onRecheck={() => void board.refetch()}
     />
   );
 }

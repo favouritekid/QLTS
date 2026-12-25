@@ -4,6 +4,7 @@ import { useState } from "react";
 
 import { KpiFormDialog } from "@/components/kpi/KpiFormDialog";
 import { NumberField, parseNumber } from "@/components/kpi/NumberField";
+import { RecheckNotice } from "@/components/kpi/RecheckNotice";
 import { useAllocateOfficers } from "@/hooks/useKpiPlanning";
 import { formatInt } from "@/lib/format";
 import { monthsFrom } from "@/types/kpi-planning.types";
@@ -22,6 +23,9 @@ interface Props {
   unitPlanId: number;
   officer: OfficerCoverage;
   openMonth: number;
+  /** Bảng đang được hỏi lại. */
+  checking: boolean;
+  onRecheck: () => void;
   onClose: () => void;
 }
 
@@ -31,6 +35,8 @@ export function OfficerTargetDialog({
   unitPlanId,
   officer,
   openMonth,
+  checking,
+  onRecheck,
   onClose,
 }: Props) {
   const current = officer.annual_target ?? 0;
@@ -107,11 +113,15 @@ export function OfficerTargetDialog({
         hint={
           invalid
             ? "Nhập số nguyên từ 1 tới 10.000."
-            : tooMany
-              ? `Đơn vị chỉ còn giao được ${formatInt(available)} em cho cán bộ này.`
-              : `Đơn vị còn giao được ${formatInt(available)} em cho cán bộ này. Sau khi lưu đơn vị ${describeRemaining(remaining + current - (target ?? 0))}.`
+            : !tooMany &&
+              `Đơn vị còn giao được ${formatInt(available)} em cho cán bộ này. Sau khi lưu đơn vị ${describeRemaining(remaining + current - (target ?? 0))}.`
         }
       />
+      {tooMany && (
+        <RecheckNotice checking={checking} onRecheck={onRecheck}>
+          {`Đơn vị chỉ còn giao được ${formatInt(available)} em cho cán bộ này.`}
+        </RecheckNotice>
+      )}
       <MonthSelect
         label="Áp dụng từ tháng"
         months={monthsFrom(openMonth)}

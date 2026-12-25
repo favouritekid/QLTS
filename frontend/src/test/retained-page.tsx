@@ -43,17 +43,39 @@ export const navigation = {
 export const goTo = (address: string) =>
   act(() => window.history.replaceState(null, "", address));
 
-function App({ path, children }: { path: string; children: ReactNode }) {
+function App({
+  path,
+  children,
+  elsewhere,
+}: {
+  path: string;
+  children: ReactNode;
+  elsewhere: ReactNode;
+}) {
   const href = useSyncExternalStore(subscribe, () => window.location.href);
+  const isShowing = new URL(href).pathname === path;
   return (
     <Address value={href}>
-      <Activity mode={new URL(href).pathname === path ? "visible" : "hidden"}>
+      <Activity mode={isShowing ? "visible" : "hidden"}>
         <Suspense>{children}</Suspense>
       </Activity>
+      {!isShowing && elsewhere}
     </Address>
   );
 }
 
-/** Dựng trang ở đường dẫn của nó. Sang đường dẫn khác thì trang bị ẩn. */
-export const renderAt = (path: string, page: ReactNode) =>
-  act(async () => renderWithAppCache(<App path={path}>{page}</App>));
+/**
+ * Dựng trang ở đường dẫn của nó. Sang đường dẫn khác thì trang bị ẩn, `elsewhere` hiện ra.
+ */
+export const renderAt = (
+  path: string,
+  page: ReactNode,
+  elsewhere: ReactNode = null,
+) =>
+  act(async () =>
+    renderWithAppCache(
+      <App path={path} elsewhere={elsewhere}>
+        {page}
+      </App>,
+    ),
+  );
