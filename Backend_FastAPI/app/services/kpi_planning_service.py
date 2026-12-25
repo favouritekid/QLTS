@@ -5,8 +5,8 @@ Kế hoạch chỉ tiêu nhập học: lập, giao cho cán bộ, trả về đ�
 Mọi thao tác GHI đi theo một khuôn:
 
 1. Khoá hàng kế hoạch đơn vị rồi mới đọc (``_lock_unit_year``). Đọc trước khoá sau thì
-   hai người thao tác cùng lúc sẽ giao vượt chỉ tiêu đơn vị. Cần khoá nhiều thứ thì khoá
-   HẾT rồi mới xem đồng hồ (``_open_month``): chờ người khác có thể kéo qua nửa đêm.
+   hai người thao tác cùng lúc sẽ giao vượt chỉ tiêu đơn vị. Khoá và đọc HẾT rồi mới xem
+   đồng hồ (``_open_month``): câu hỏi CSDL nào cũng có thể chờ qua nửa đêm.
 2. ``kpi_allocation`` kiểm luật và đổi chỉ tiêu trên các hàng vừa nạp.
 3. ``_refresh_months`` đếm lại ngày công và số ước tính của các tháng bị đổi.
 4. Mỗi kế hoạch bị đổi có một dòng vết, trong cùng giao dịch.
@@ -37,7 +37,7 @@ from app.services import kpi_allocation as ka
 from app.services.calendar_service import count_working_days, get_holiday_status
 from app.services.kpi_catalog import get_default
 from app.services.kpi_errors import KpiConflict, KpiRuleViolation
-from app.services.kpi_resolver import load_officer_years
+from app.services.kpi_resolver import WORKING_DAYS, days_worked, load_officer_years
 from app.utils import datetime_helpers
 from app.utils.exceptions import BusinessRuleViolation, ResourceNotFoundError
 
@@ -59,7 +59,6 @@ OVERRIDABLE_FIELDS = frozenset(
         "consultation_effectiveness",
     }
 )
-WORKING_DAYS = "working_days"
 #: Trần kỹ thuật của số lượt mỗi ngày, để số gõ nhầm không làm tràn cột.
 MAX_CONSULTATIONS_DAILY = 10_000
 
@@ -162,7 +161,7 @@ async def _refresh_months(
 
 
 def _open_month(fiscal_year: int) -> int:
-    """Tháng đang mở NGAY LÚC NÀY. Thao tác ghi hỏi sau lần chờ cuối cùng."""
+    """Tháng đang mở NGAY LÚC NÀY. Thao tác ghi hỏi sau câu hỏi CSDL cuối cùng."""
     return ka.open_month(fiscal_year, datetime_helpers.today_vn())
 
 
@@ -222,15 +221,21 @@ def _plan_state(plan: KpiPlan) -> Dict[str, Any]:
     """
     Phần của kế hoạch mà vết phải kể lại được.
 
-    Tháng không giao ghi ``None``, trừ khi bản cũ còn để sót số ở đó: lần chia lại hay trả
-    về sắp bỏ số ấy, nên vết phải giữ.
+    Tháng không giao ghi ``None`` ở ``monthly_targets``. Số mà bản cũ để sót ở tháng ấy
+    nằm riêng ở ``leftover_targets``: lần chia lại hay trả về sắp bỏ nó, nên vết phải
+    giữ. Ghi chung một chỗ thì tháng vừa mở giao với đúng số ấy trông như không đổi gì.
     """
+    leftover = [
+        None if ka.is_allocated(month) else month.enrollment_target or None
+        for month in plan.months
+    ]
     return {
         "annual_enrollment_target": plan.annual_enrollment_target,
         "monthly_targets": [
-            month.enrollment_target or (0 if ka.is_allocated(month) else None)
+            month.enrollment_target if ka.is_allocated(month) else None
             for month in plan.months
         ],
+        "leftover_targets": leftover if any(leftover) else None,
         "seasonal_weights": plan.seasonal_weights,
         "sla_target": float(plan.sla_target),
         "response_time_target": float(plan.response_time_target),
@@ -642,10 +647,11 @@ async def allocate_officers(
     officer_ids = [item.officer_id for item in items]
     # Khoá cả tài khoản: chuyển đơn vị cùng lúc thì hai đơn vị có thể cùng giao một người.
     users = await KpiPlanningRepository(db).lock_users(officer_ids)
+    elsewhere = await _plans_elsewhere(db, officer_ids, plan.unit_id, plan.fiscal_year)
+    # Từ đây tới lúc quyết không còn câu hỏi CSDL nào.
     book.open_month = _open_month(plan.fiscal_year)
     if from_month is None:
         from_month = book.open_month
-    elsewhere = await _plans_elsewhere(db, officer_ids, plan.unit_id, plan.fiscal_year)
     before = {
         officer_id: _plan_state(officer_plan)
         for officer_id, officer_plan in book.officer_plans.items()
@@ -691,14 +697,15 @@ async def release_officer(
     *,
     from_month: Optional[int] = None,
     seen_target: Optional[int] = None,
+    seen_return: Optional[int] = None,
     reason: str,
     user_id: int,
 ) -> Tuple[Dict[str, Any], Callback]:
     """
     Trả phần còn lại của một cán bộ về đơn vị. ``from_month=None`` là từ tháng sau.
 
-    ``seen_target`` là chỉ tiêu năm người bấm đang thấy; khác số thật thì từ chối. Không
-    còn giữ em nào thì kế hoạch ấy bị xoá mềm.
+    ``seen_target`` và ``seen_return`` là chỉ tiêu năm và số em sẽ trả mà người bấm đang
+    thấy; khác số thật thì từ chối. Không còn giữ em nào thì kế hoạch ấy bị xoá mềm.
     """
     if plan.officer_id is None:
         raise KpiRuleViolation(
@@ -710,7 +717,7 @@ async def release_officer(
             plan.fiscal_year, datetime_helpers.today_vn()
         )
     before = _plan_state(plan)
-    returned = book.release(plan.officer_id, from_month, seen_target)
+    returned = book.release(plan.officer_id, from_month, seen_target, seen_return)
     plan.is_active = plan.officer_id in book.officer_plans
     await _refresh_months(db, [plan], from_month)
     await db.flush()
@@ -732,20 +739,35 @@ async def suggest_allocations(
     from_month: Optional[int] = None,
     officer_ids: Optional[Sequence[int]] = None,
 ) -> Dict[str, Any]:
-    """Gợi ý chia đều. Chỉ đọc; người giao sửa rồi lưu bằng ``allocate_officers``."""
+    """
+    Gợi ý chia đều. Chỉ đọc; người giao sửa rồi lưu bằng ``allocate_officers``.
+
+    ``officer_ids`` là những người đang được chọn. Có người không còn nhận được thì từ
+    chối như lúc giao, nêu đúng tên và lý do để người giao biết bỏ ai ra.
+    """
     _require_unit_plan(plan)
     book = await _unit_year(db, plan.unit_id, plan.fiscal_year)
     if from_month is None:
         from_month = book.open_month
-    officers = await UserRepository(db).get_officers_by_unit(plan.unit_id)
-    elsewhere = await _plans_elsewhere(
-        db, [o.id for o in officers], plan.unit_id, plan.fiscal_year
+    user_repo = UserRepository(db)
+    users: Dict[int, Any] = dict.fromkeys(officer_ids or ())
+    users.update(
+        (user.id, user)
+        for user in [
+            *await user_repo.get_by_ids(list(users)),
+            *await user_repo.get_officers_by_unit(plan.unit_id),
+        ]
     )
-    names = {
-        o.id: ka.display_name(o, o.id)
-        for o in sorted(officers, key=lambda o: o.id)
-        if book.can_receive(o, elsewhere.get(o.id, ()), from_month)
-    }
+    elsewhere = await _plans_elsewhere(db, list(users), plan.unit_id, plan.fiscal_year)
+    names = {}
+    for officer_id, user in sorted(users.items()):
+        refusal = book.refusal(
+            officer_id, user, elsewhere.get(officer_id, ()), from_month
+        )
+        if refusal is None:
+            names[officer_id] = ka.display_name(user, officer_id)
+        elif officer_ids and officer_id in officer_ids:
+            raise refusal
     shares = book.suggest_even_shares(from_month, list(names), officer_ids)
     return {
         "from_month": from_month,
@@ -1063,6 +1085,13 @@ async def fill_month_actuals(
     )).scalar_one()
     pm.actual_enrollments = enroll_count
 
+    # Ngày công và giờ phản hồi của cán bộ: cùng số với trang cán bộ. Bản chép ở riêng
+    # kế hoạch này không đủ: người ấy có thể còn kế hoạch ở đơn vị khác.
+    officer_year = None
+    if officer_id is not None:
+        years = await load_officer_years(db, {officer_id: unit_id}, year)
+        officer_year = years[officer_id]
+
     # --- 2. actual_consultations_avg (human consultations / working days) ---
     # Tháng đang chạy: chỉ tính tới hết hôm qua, cả số lượt lẫn số ngày công.
     counted_until = min(month_end.date(), today)
@@ -1083,9 +1112,11 @@ async def fill_month_actuals(
         consult_q = consult_q.where(Consultation.officer_id == officer_id)
     consult_count = (await db.execute(consult_q)).scalar_one()
 
-    wd = await count_working_days(db, year, month, before=counted_until)
-    if WORKING_DAYS in (pm.overridden_fields or {}):
-        wd = min(wd, pm.working_days)
+    wd = days_worked(
+        [pm] if officer_year is None else officer_year.allocated_rows(month),
+        await count_working_days(db, year, month, before=counted_until),
+        month_is_over=counted_until == month_end.date(),
+    )
     pm.actual_consultations_avg = Decimal(str(round(consult_count / wd, 2))) if wd > 0 else None
 
     # --- 3. actual_conversion_rate (enrollments / new leads * 100) ---
@@ -1136,12 +1167,10 @@ async def fill_month_actuals(
     )).scalar_one()
 
     if assigned_in_month > 0:
-        if officer_id is None:
+        if officer_year is None:
             response_hours = float(plan.response_time_target)
         else:
-            # Cùng số giờ với thẻ trên trang cán bộ; bản chép ở kế hoạch này không ai đọc.
-            years = await load_officer_years(db, {officer_id: unit_id}, year)
-            response_hours = years[officer_id].target("response_time_hours", month)
+            response_hours = officer_year.target("response_time_hours", month)
         # Keep float precision: 1.5h → 1 hour 30 min, not 1h
         response_seconds = int(response_hours * 3600)
         sla_met = (await db.execute(

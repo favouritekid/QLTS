@@ -309,26 +309,50 @@ def assign(
     redistribute(plan, from_month, unit_weights, owner)
 
 
+def _kept_after_release(plan: PlanLike, from_month: int) -> int:
+    """
+    Chỉ tiêu năm còn lại nếu trả về từ ``from_month``: tổng các tháng trước đó.
+
+    Bản cũ có thể để 12 tháng cộng lại hơn chỉ tiêu năm, hoặc để tháng âm. Chỉ tiêu năm
+    vẫn chỉ hạ, và thấp nhất là 0.
+    """
+    return max(0, min(plan.annual_enrollment_target, target_before(plan, from_month)))
+
+
+def returnable(plan: PlanLike, opened: int) -> Dict[int, int]:
+    """
+    Trả về từ tháng nào thì đơn vị nhận lại bao nhiêu em: ``{tháng: số em}``.
+
+    Chỉ có những tháng trả về được. Cùng phép tính với ``release``, nên hộp xác nhận báo
+    bao nhiêu thì trả đúng bấy nhiêu.
+    """
+    return {
+        month: plan.annual_enrollment_target - _kept_after_release(plan, month)
+        for month in range(opened, LAST_MONTH + 1)
+        if is_allocated_from(plan, month)
+    }
+
+
 def release(plan: PlanLike, from_month: int) -> int:
     """
     Trả phần từ ``from_month`` về đơn vị: các tháng ấy thành tháng không giao, chỉ tiêu
     năm hạ xuống phần còn giữ. Trả về số em được trả.
-
-    Kế hoạch của bản cũ có thể có 12 tháng cộng lại hơn chỉ tiêu năm; khi ấy chỉ tiêu
-    năm giữ nguyên chứ không tăng.
     """
     if not is_allocated_from(plan, from_month):
         raise KpiRuleViolation(
             "KPI_NOTHING_TO_RELEASE",
             f"Cán bộ không còn tháng nào được giao từ tháng {from_month} trở đi.",
         )
+    returned = returnable(plan, from_month)[from_month]
+    # Phép chia của bản cũ có thể để các tháng ấy cộng lại ra số âm. Không có em nào để
+    # trả, mà xoá số âm đi thì 12 tháng cộng lại hơn chỉ tiêu năm, nên giữ ở tháng 12.
+    negative = min(0, target_from(plan, from_month))
     for month in plan.months:
         if month.month >= from_month:
-            month.enrollment_target = 0
+            month.enrollment_target = negative if month.month == LAST_MONTH else 0
             month.weight = NOT_ALLOCATED
-    before = plan.annual_enrollment_target
-    plan.annual_enrollment_target = min(before, target_before(plan, from_month))
-    return before - plan.annual_enrollment_target
+    plan.annual_enrollment_target -= returned
+    return returned
 
 
 def allocated_total(officer_plans: Iterable[PlanLike]) -> int:
@@ -407,23 +431,24 @@ def display_name(user: Any, officer_id: int) -> str:
     return user.full_name or user.username
 
 
-def require_seen_target(name: str, seen: Optional[int], current: int) -> None:
+def require_seen(what: str, seen: Optional[int], current: int) -> None:
     """
     Dừng lại khi người thao tác đang nhìn số cũ: có người vừa đổi trước.
 
-    ``seen`` là số họ thấy lúc mở hộp (chưa giao thì 0). ``None`` thì không so.
+    ``seen`` là số họ thấy trong hộp (chưa giao thì 0). ``None`` thì không so. ``what``
+    là tên của con số, đứng đầu câu lỗi.
     """
     if seen is not None and seen != current:
         raise KpiConflict(
             "KPI_ALLOCATION_STALE",
-            f"Chỉ tiêu của {name} vừa được đổi từ {seen} thành {current} em. "
+            f"{what} vừa được đổi từ {seen} thành {current} em. "
             "Xem lại số mới rồi làm lại.",
         )
 
 
 @dataclass(frozen=True)
 class AllocationItem:
-    """Một dòng người dùng bấm lưu. ``seen_target``: xem ``require_seen_target``."""
+    """Một dòng người dùng bấm lưu. ``seen_target``: xem ``require_seen``."""
 
     officer_id: int
     annual_target: int
@@ -587,6 +612,36 @@ class UnitYearPlans:
 
     # --- cán bộ
 
+    def refusal(
+        self,
+        officer_id: int,
+        user: Any,
+        plans_elsewhere: Sequence[Tuple[str, PlanLike]],
+        from_month: int,
+    ) -> Optional[KpiRuleViolation]:
+        """
+        Vì sao không giao được cho người này. ``None``: giao được.
+
+        MỘT phép kiểm cho lúc giao và lúc gợi ý chia đều. ``user=None`` là không còn tài
+        khoản nào mang mã ấy.
+        """
+        name = display_name(user, officer_id)
+        standing = officer_standing(user, self.unit_id)
+        if standing != STANDING_ACTIVE:
+            return KpiRuleViolation(
+                "KPI_OFFICER_NOT_ELIGIBLE",
+                f"Không giao được cho {name}: {_STANDING_REASON[standing]}.",
+            )
+        for other_unit, other_plan in plans_elsewhere:
+            if is_allocated_from(other_plan, from_month):
+                return KpiRuleViolation(
+                    "KPI_OFFICER_HELD_ELSEWHERE",
+                    f"{name} còn chỉ tiêu ở {other_unit} từ tháng {from_month} "
+                    "trở đi. Vào bảng chỉ tiêu của đơn vị ấy bấm “Trả về đơn vị” "
+                    "trước.",
+                )
+        return None
+
     def allocate(
         self,
         items: Sequence[AllocationItem],
@@ -618,24 +673,18 @@ class UnitYearPlans:
         for item in items:
             user = users.get(item.officer_id)
             name = display_name(user, item.officer_id)
-            standing = officer_standing(user, self.unit_id)
-            if standing != STANDING_ACTIVE:
-                raise KpiRuleViolation(
-                    "KPI_OFFICER_NOT_ELIGIBLE",
-                    f"Không giao được cho {name}: {_STANDING_REASON[standing]}.",
-                )
+            refusal = self.refusal(
+                item.officer_id,
+                user,
+                plans_elsewhere.get(item.officer_id, ()),
+                from_month,
+            )
+            if refusal is not None:
+                raise refusal
             validate_annual_target(item.annual_target)
-            for other_unit, other_plan in plans_elsewhere.get(item.officer_id, ()):
-                if is_allocated_from(other_plan, from_month):
-                    raise KpiRuleViolation(
-                        "KPI_OFFICER_HELD_ELSEWHERE",
-                        f"{name} còn chỉ tiêu ở {other_unit} từ tháng {from_month} "
-                        "trở đi. Vào bảng chỉ tiêu của đơn vị ấy bấm “Trả về đơn vị” "
-                        "trước.",
-                    )
             plan = self.officer_plans.get(item.officer_id)
             current = plan.annual_enrollment_target if plan is not None else 0
-            require_seen_target(name, item.seen_target, current)
+            require_seen(f"Chỉ tiêu của {name}", item.seen_target, current)
             if plan is None:
                 plan = self.officer_plans[item.officer_id] = new_plan(item.officer_id)
             elif item.annual_target == current and all(
@@ -654,13 +703,19 @@ class UnitYearPlans:
         return changed
 
     def release(
-        self, officer_id: int, from_month: int, seen_target: Optional[int] = None
+        self,
+        officer_id: int,
+        from_month: int,
+        seen_target: Optional[int] = None,
+        seen_return: Optional[int] = None,
     ) -> int:
         """
         Trả phần còn lại của một cán bộ về đơn vị.
 
-        Giữ lại 0 em thì kế hoạch ấy ra khỏi danh sách đang chạy. ``seen_target``: xem
-        ``require_seen_target``.
+        Giữ lại 0 em thì kế hoạch ấy ra khỏi danh sách đang chạy. ``seen_target`` và
+        ``seen_return`` là chỉ tiêu năm và số em sẽ trả mà hộp xác nhận đang hiện, xem
+        ``require_seen``. So riêng chỉ tiêu năm thì chưa đủ: đổi tỷ trọng không đổi chỉ
+        tiêu năm mà vẫn dời số em giữa các tháng.
         """
         self._check_from_month(from_month)
         plan = self.officer_plans.get(officer_id)
@@ -670,8 +725,11 @@ class UnitYearPlans:
                 "Cán bộ này chưa được giao chỉ tiêu ở đơn vị.",
             )
         name = self.officer_names.get(officer_id) or display_name(None, officer_id)
-        require_seen_target(name, seen_target, plan.annual_enrollment_target)
+        require_seen(f"Chỉ tiêu của {name}", seen_target, plan.annual_enrollment_target)
         returned = release(plan, from_month)
+        require_seen(
+            f"Phần trả về từ tháng {from_month} của {name}", seen_return, returned
+        )
         if plan.annual_enrollment_target == 0:
             del self.officer_plans[officer_id]
         return returned
@@ -695,17 +753,6 @@ class UnitYearPlans:
         if whole_year - rest_of_year <= ROUNDING_SLACK_PER_PLAN * len(plans):
             rest_of_year = whole_year
         return max(0, rest_of_year)
-
-    def can_receive(
-        self,
-        user: Any,
-        plans_elsewhere: Sequence[Tuple[str, PlanLike]],
-        from_month: int,
-    ) -> bool:
-        """Có giao được cho người này không. Cùng điều kiện với ``allocate``."""
-        return officer_standing(user, self.unit_id) == STANDING_ACTIVE and not any(
-            is_allocated_from(plan, from_month) for _, plan in plans_elsewhere
-        )
 
     def suggest_even_shares(
         self,

@@ -1,6 +1,6 @@
 # app/schemas/kpi_setup.py
 """Bảng chỉ tiêu: dữ liệu trả về của ``GET /api/admin/kpi-setup/coverage``."""
-from typing import List, Literal, Optional
+from typing import Dict, List, Literal, Optional
 
 from pydantic import BaseModel
 
@@ -19,6 +19,7 @@ class OfficerCoverage(BaseModel):
     annual_target: Optional[int] = None
     held_target: int  # phần còn giữ từ tháng đang mở trở đi
     is_holding: bool  # còn tháng đang giao để trả về, kể cả khi các tháng ấy là 0 em
+    returnable: Dict[int, int]  # trả về từ tháng nào thì đơn vị nhận lại bao nhiêu em
     achieved_ytd: int
     progress_pct: float
 

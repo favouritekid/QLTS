@@ -217,19 +217,27 @@ async def test_goi_y_roi_tra_ve(client, admin_token_headers, don_vi):
     assert (luu.status_code, luu.json()["allocated"]) == (200, goi_y["pool"])
 
     cb = await id_cua(don_vi, ids[0])
-    dang_giu = (await doc(cb))["nam"]
+    cua_nguoi_ay = await doc(cb)
+    nam, tu_thang_8 = cua_nguoi_ay["nam"], sum(cua_nguoi_ay["thang"][7:])
     ket_qua = []
-    for than in ({}, {"current_target": dang_giu + 1}, {"current_target": dang_giu}):
+    for than in (
+        {"current_target": nam},
+        {"expected_return": tu_thang_8},
+        {"current_target": nam + 1, "expected_return": tu_thang_8},
+        {"current_target": nam, "expected_return": tu_thang_8 + 1},
+        {"current_target": nam, "expected_return": tu_thang_8},
+    ):
         r = await client.post(
             f"{API}/plans/{cb}/release",
             headers=admin_token_headers,
             json={**than, **LY_DO},
         )
         ket_qua.append((r.status_code, r.json().get("error_code")))
-    assert ket_qua[1:] == [(409, "KPI_ALLOCATION_STALE"), (200, None)]
-    assert ket_qua[0][0] == 422, "thiếu số đang thấy thì không so được"
-    assert r.json()["from_month"] == 8
-    assert r.json()["returned"] + r.json()["kept"] == dang_giu
+    assert [ma for ma, _ in ket_qua[:2]] == [422] * 2, "thiếu số đang thấy thì không so"
+    assert ket_qua[2:] == [(409, "KPI_ALLOCATION_STALE")] * 2 + [(200, None)]
+    con_lai = nam - tu_thang_8
+    ket_thuc = tuple(r.json()[o] for o in ("from_month", "returned", "kept"))
+    assert ket_thuc == (8, tu_thang_8, con_lai)
 
 
 async def test_ghi_de_thang_qua_http(
@@ -337,7 +345,11 @@ async def test_quyen_cua_quan_ly_va_can_bo(
         ("POST", f"/plans/{cua_minh}/regenerate", None),
         ("POST", f"/plans/{cua_minh}/allocations", giao_lai),
         ("GET", f"/plans/{cua_minh}/allocations/suggestion", None),
-        ("POST", f"/plans/{cb}/release", {"current_target": 10, **LY_DO}),
+        (
+            "POST",
+            f"/plans/{cb}/release",
+            {"current_target": 10, "expected_return": 10, **LY_DO},
+        ),
     ]
     doc_duoc = [
         ("GET", f"/plans/{cua_minh}", None),

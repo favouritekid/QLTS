@@ -14,9 +14,9 @@ Mã: phép chia và luật giao ở `services/kpi_allocation.py`, mọi thao tá
 1. Chỉ nằm ở `kpi_plan` và `kpi_plan_month`. Kế hoạch đơn vị (`officer_id` trống) giữ chỉ tiêu của đơn vị, kế hoạch cán bộ giữ phần đã giao cho từng người. Màn hình đọc thẳng hai bảng này, không có bước đồng bộ sang bảng khác.
 2. Quản trị giao từng người, tổng không vượt chỉ tiêu đơn vị. "Đã giao" cộng mọi kế hoạch cán bộ đang chạy của đơn vị, kể cả người đã nghỉ hoặc chuyển đi, cho tới khi trả về. Đơn vị vốn đã giao vượt từ bản trước thì vẫn hạ dần từng người được, chỉ không vượt thêm.
 3. Chưa giao thì cán bộ thấy "Chưa giao chỉ tiêu". Không lấy số của đơn vị, không lấy số mặc định. Trong năm mà có kế hoạch ở nhiều đơn vị (chuyển đơn vị giữa năm) thì chỉ tiêu của người ấy là tổng các kế hoạch đó. Đây là số của chính người ấy, nên ai xem được người ấy đều thấy cùng một bộ số, không lọc theo đơn vị của người xem; còn mở kế hoạch và lịch sử của đơn vị khác thì vẫn theo quyền đơn vị.
-4. `weight = 0` ở một tháng của kế hoạch cán bộ nghĩa là tháng ấy không giao; khác với tháng có giao mà chỉ tiêu bằng 0. Bản trước còn sót số ở tháng không giao thì lần chia lại hay trả về kế tiếp đưa về 0, nên 12 tháng cộng lại đúng chỉ tiêu năm.
-5. Tháng trước tháng đang mở (giờ Việt Nam) và năm đã qua là đã chốt: mọi thao tác ghi bị từ chối. "Đang mở" tính ở lúc ghi, sau khi đã khoá xong, nên thao tác phải chờ người khác qua nửa đêm cuối tháng thì theo tháng mới. Sửa giữa năm thì chỉ chia lại từ tháng đang mở; các tháng trước giữ nguyên chỉ tiêu đã giao, không thay bằng số đạt được.
-6. Trả về: phần từ tháng trả về trở đi quay lại đơn vị, phần các tháng trước vẫn tính cho cán bộ. Chỉ tiêu năm của người ấy chỉ hạ, không bao giờ tăng. Không còn em nào thì kế hoạch ấy bị xoá mềm.
+4. `weight = 0` ở một tháng của kế hoạch cán bộ nghĩa là tháng ấy không giao; khác với tháng có giao mà chỉ tiêu bằng 0. Bản trước còn sót số ở tháng không giao thì lần chia lại hay trả về kế tiếp đưa về 0, nên 12 tháng cộng lại đúng chỉ tiêu năm. Riêng khi các tháng trả về cộng ra số âm (phép chia của bản trước có thể để −1) thì số âm ấy nằm lại ở tháng 12: không có em nào để trả, mà bỏ nó đi thì 12 tháng cộng lại hơn chỉ tiêu năm.
+5. Tháng trước tháng đang mở (giờ Việt Nam) và năm đã qua là đã chốt: mọi thao tác ghi bị từ chối. "Đang mở" tính ở lúc ghi, sau khi đã khoá và đọc xong hết, nên thao tác phải chờ qua nửa đêm cuối tháng thì theo tháng mới. Sửa giữa năm thì chỉ chia lại từ tháng đang mở; các tháng trước giữ nguyên chỉ tiêu đã giao, không thay bằng số đạt được.
+6. Trả về: phần từ tháng trả về trở đi quay lại đơn vị, phần các tháng trước vẫn tính cho cán bộ. Chỉ tiêu năm của người ấy chỉ hạ, không bao giờ tăng, thấp nhất là 0. Không còn em nào thì kế hoạch ấy bị xoá mềm.
 7. Còn kế hoạch cán bộ thì không xoá được kế hoạch đơn vị. Sang năm mới chỉ chép kế hoạch đơn vị, không chép kế hoạch cán bộ.
 
 **Mục tiêu khác**
@@ -28,8 +28,13 @@ Mã: phép chia và luật giao ở `services/kpi_allocation.py`, mọi thao tá
 **Ghi**
 
 11. Mọi thao tác ghi, kể cả tác vụ điền số thực tế hằng đêm, khoá hàng kế hoạch đơn vị trước khi đọc, nên hai thao tác trong cùng đơn vị, cùng năm luôn nối đuôi nhau.
-12. Mọi thao tác ghi để lại vết trong cùng giao dịch; sửa, xoá, giao, trả về, đặt tay đều bắt buộc lý do. Đổi tỷ trọng thì từng cán bộ bị chia lại cũng có vết, kể cả khi số em làm tròn vẫn y nguyên.
-13. Giao và trả về gửi kèm chỉ tiêu mà người bấm đang thấy (`current_target`). Khác số thật là có người vừa đổi trước: máy chủ từ chối (409), giao diện bắt xem số mới rồi mới cho làm tiếp.
+12. Mọi thao tác ghi để lại vết trong cùng giao dịch; sửa, xoá, giao, trả về, đặt tay đều bắt buộc lý do. Đổi tỷ trọng thì từng cán bộ bị chia lại cũng có vết, kể cả khi số em làm tròn vẫn y nguyên. Tháng đổi giữa giao và không giao cũng vậy: tháng không giao ghi trống, số bản trước để sót ở đó ghi riêng (`leftover_targets`).
+13. Giao và trả về gửi kèm chỉ tiêu mà người bấm đang thấy (`current_target`). Trả về gửi thêm số em sẽ trả đang hiện trong hộp (`expected_return`, lấy ở `returnable` của bảng chỉ tiêu), vì đổi tỷ trọng thì chỉ tiêu năm y nguyên mà số em giữa các tháng đã khác. Khác số thật là có người vừa đổi trước: máy chủ từ chối (409), giao diện bắt xem số mới rồi mới cho làm tiếp.
+
+**Số thực đạt**
+
+14. Số đã nhập học trong năm đếm theo ngày Việt Nam, từ 0 giờ ngày 1/1 tới hết ngày ghi cạnh con số (`as_of`), muộn nhất là hôm nay.
+15. Số lượt tư vấn mỗi ngày chia cho ngày công của NGƯỜI, không phải của từng kế hoạch. Tháng bị hai đơn vị cùng giao (chỉ có ở dữ liệu bản trước) thì cộng ngày công đặt tay của hai bên, không quá lịch; mỗi bên vẫn chỉ đếm số lượt ở đơn vị của mình, nên cộng hai số trung bình lại là đúng. Tháng đang chạy chỉ tính những ngày đã qua.
 
 Bảng `kpi_target` và các hàng `kpi_config` có `source_plan_id` là dữ liệu của bản trước: giữ nguyên, không đọc và không ghi.
 
@@ -418,7 +423,7 @@ Mọi thao tác ghi khoá kế hoạch đơn vị trước, kiểm luật bằng
 | `regenerate_plan` | Tính lại ngày công và số ước tính sau khi sửa lịch nghỉ, không đổi chỉ tiêu |
 | `preview_plan` | Xem trước bằng đúng các hàm của lúc lưu, không ghi gì |
 | `allocate_officers` | Giao mới, sửa, giao tiếp cho một hay nhiều cán bộ, cả loạt trong một giao dịch |
-| `suggest_allocations` | Gợi ý chia đều, chỉ đọc |
+| `suggest_allocations` | Gợi ý chia đều, chỉ đọc. Trong số đang chọn có người không còn nhận được thì từ chối, nêu tên và lý do |
 | `release_officer` | Trả phần còn lại của một cán bộ về đơn vị |
 | `override_months`, `override_working_days`, `reset_month_override` | Đặt tay và bỏ đặt tay từng tháng |
 | `list_plan_history` | Ai đã đổi gì, lúc nào, vì sao |

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.services.kpi_catalog import METRIC_CATALOG, get_default
-from app.services.kpi_resolver import Norms, OfficerYear
+from app.services.kpi_resolver import Norms, OfficerYear, days_worked
 
 pytestmark = pytest.mark.unit
 
@@ -107,6 +107,38 @@ def test_thuc_dat_cua_thang_cung_cong_qua_cac_ke_hoach(o_cu, o_moi, tong):
         cb = _can_bo(*(_ke_hoach(30, thang) for thang in thu_tu))
         assert cb.month_actual(THANG, "actual_enrollments") == tong
     assert _can_bo().month_actual(THANG, "actual_enrollments") is None
+
+
+@pytest.mark.parametrize(
+    "dat_tay, thang_da_xong, ngay_cong",
+    [
+        ([], True, 20),
+        ([None], True, 20),
+        ([5], True, 5),
+        ([0], True, 0),
+        ([27], True, 27),
+        ([27], False, 20),
+        ([5, 10], True, 15),
+        ([None, None], True, 20),
+        ([5, None], True, 20),
+        ([15, 15], True, 20),
+        ([15, 15], False, 20),
+        ([27, 10], True, 27),
+    ],
+)
+def test_ngay_cong_cua_mot_nguoi_trong_thang(dat_tay, thang_da_xong, ngay_cong):
+    """
+    Lịch có 20 ngày. Mỗi phần tử là một kế hoạch đang giao tháng ấy, ``None`` là không
+    đặt tay. Tháng đang chạy thì 20 là số ngày đã qua, không ai làm nhiều hơn thế được.
+    """
+    thang = [
+        SimpleNamespace(
+            working_days=99 if so is None else so,
+            overridden_fields=None if so is None else {"working_days": True},
+        )
+        for so in dat_tay
+    ]
+    assert days_worked(thang, 20, month_is_over=thang_da_xong) == ngay_cong
 
 
 # ---------------------------------------------------------------- mục tiêu khác

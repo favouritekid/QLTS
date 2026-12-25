@@ -26,9 +26,36 @@ from app.services.kpi_catalog import (
     get_period_map,
 )
 
+#: Tên ô ngày công trong ``overridden_fields`` của một tháng.
+WORKING_DAYS = "working_days"
+
 #: (cán bộ, đơn vị, mã, tháng) -> số. Đơn vị ``None`` là toàn trường, tháng ``None`` là
 #: áp cho mọi tháng.
 NormKey = Tuple[Optional[int], Optional[int], str, Optional[int]]
+
+
+def days_worked(
+    rows: Sequence[KpiPlanMonth], calendar_days: int, *, month_is_over: bool = True
+) -> int:
+    """
+    Số ngày công đem chia cho số lượt tư vấn của một tháng.
+
+    ``rows`` là các kế hoạch đang giao tháng ấy, ``calendar_days`` là ngày công theo
+    lịch (tháng đang chạy thì chỉ những ngày đã qua). Số đặt tay ở kế hoạch nào là phần
+    của đơn vị ấy: bản cũ có người được hai đơn vị cùng giao một tháng, khi ấy cộng các
+    phần lại, không quá lịch. Tháng đang chạy thì chưa biết số đặt tay đã đi được bao
+    nhiêu ngày, nên cũng không quá số ngày đã qua.
+    """
+    days = [
+        (
+            row.working_days
+            if WORKING_DAYS in (row.overridden_fields or {})
+            else calendar_days
+        )
+        for row in rows
+    ]
+    most = max([calendar_days, *days]) if month_is_over else calendar_days
+    return min(sum(days), most) if days else calendar_days
 
 
 @dataclass(frozen=True)
@@ -111,6 +138,10 @@ class OfficerYear:
     def _rows(self, month: int) -> List[KpiPlanMonth]:
         return [m for plan in self.plans for m in plan.months if m.month == month]
 
+    def allocated_rows(self, month: int) -> List[KpiPlanMonth]:
+        """Các kế hoạch đang giao tháng ấy: nhiều nhất một, trừ dữ liệu bản cũ."""
+        return [m for m in self._rows(month) if ka.is_allocated(m)]
+
     def month_row(self, month: int) -> Optional[KpiPlanMonth]:
         """
         Hàng của tháng ấy trong kế hoạch của cán bộ; hàng đang giao đứng trước.
@@ -118,8 +149,8 @@ class OfficerYear:
         Người chuyển đơn vị có hai kế hoạch. Máy chỉ cho một bên giao mỗi tháng, trừ dữ
         liệu bản cũ để lại.
         """
-        rows = self._rows(month)
-        return next((m for m in rows if ka.is_allocated(m)), rows[0] if rows else None)
+        rows = self.allocated_rows(month) or self._rows(month)
+        return rows[0] if rows else None
 
     def month_enrollment(self, month: int) -> Optional[int]:
         """
@@ -128,13 +159,16 @@ class OfficerYear:
         Bản cũ cho hai đơn vị cùng giao một tháng: chỉ lấy một bên thì 12 tháng không
         khớp với cả năm.
         """
-        targets = [m.enrollment_target for m in self._rows(month) if ka.is_allocated(m)]
-        return sum(targets) if targets else None
+        rows = self.allocated_rows(month)
+        return sum(m.enrollment_target for m in rows) if rows else None
 
     def month_actual(self, month: int, field: str) -> Optional[Any]:
         """
         Số thực đạt CỘNG ĐƯỢC của tháng ấy (số em, số lượt mỗi ngày công), qua mọi kế
-        hoạch của người ấy. Mỗi kế hoạch chỉ đếm ở đơn vị của nó. ``None``: chưa điền.
+        hoạch của người ấy. ``None``: chưa điền.
+
+        Mỗi kế hoạch chỉ đếm việc ở đơn vị của nó, nhưng số lượt mỗi ngày đều đã chia
+        cho cùng một số ngày công của NGƯỜI (``days_worked``), nên cộng lại vẫn đúng.
         """
         filled = [getattr(row, field) for row in self._rows(month)]
         filled = [value for value in filled if value is not None]

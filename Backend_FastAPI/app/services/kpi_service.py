@@ -54,9 +54,18 @@ MAX_CONFIG_VALUE = 10_000
 # =============================================================================
 
 
+def _counted_until(period_end: date) -> date:
+    """
+    Ngày đếm tới: hết kỳ đang lọc, muộn nhất là hôm nay.
+
+    Hỏi MỘT lần rồi dùng cho cả câu đếm lẫn nhãn, để con số đúng với ngày ghi cạnh nó.
+    """
+    return min(period_end, datetime_helpers.today_vn())
+
+
 def _annual_progress(as_of: date, target: int, achieved: int) -> Dict[str, Any]:
     """
-    Chỉ gồm chỉ tiêu, số đã đạt và ngày đếm tới (kỳ lọc có thể kết thúc ở ngày chưa tới).
+    Chỉ gồm chỉ tiêu, số đã đạt và ngày đếm tới.
 
     Không trả "còn lại", "cần đạt mỗi tháng", trạng thái và tiến độ kỳ vọng: số đã đạt
     đang đếm theo ngày sửa hồ sơ gần nhất, nên những số suy ra từ nó sẽ nói sai.
@@ -64,7 +73,7 @@ def _annual_progress(as_of: date, target: int, achieved: int) -> Dict[str, Any]:
     return {
         "kpi_code": "enrollments_annual",
         "fiscal_year": as_of.year,
-        "as_of": min(as_of, datetime_helpers.today_vn()),
+        "as_of": as_of,
         "annual_target": target,
         "achieved_ytd": achieved,
         "progress_pct": ka.progress_pct(achieved, target),
@@ -72,11 +81,12 @@ def _annual_progress(as_of: date, target: int, achieved: int) -> Dict[str, Any]:
 
 
 async def officer_annual_progress(
-    db: AsyncSession, officer: OfficerYear, as_of: date
+    db: AsyncSession, officer: OfficerYear, period_end: date
 ) -> Optional[Dict[str, Any]]:
     """Tiến độ năm của một cán bộ. ``None``: chưa được giao chỉ tiêu."""
     if officer.annual_enrollment is None:
         return None
+    as_of = _counted_until(period_end)
     achieved = await KpiRepository(db).count_enrollments_ytd(
         officer.officer_id, as_of.year, as_of_date=as_of
     )
@@ -88,13 +98,14 @@ async def team_annual_progress(
     *,
     officer_ids: Collection[int],
     unit_ids: Optional[Collection[int]],
-    as_of: date,
+    period_end: date,
 ) -> Optional[Dict[str, Any]]:
     """
     Tiến độ năm của một đội: chỉ tiêu là tổng kế hoạch ĐƠN VỊ, kèm phần đã giao.
 
     ``unit_ids=None`` là toàn trường. ``None`` trả về: chưa đơn vị nào có kế hoạch.
     """
+    as_of = _counted_until(period_end)
     planning = KpiPlanningRepository(db)
     unit_plans = await planning.list_unit_plans(as_of.year, unit_ids)
     if not unit_plans:

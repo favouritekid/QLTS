@@ -217,6 +217,11 @@ class ReleaseRequest(BaseModel):
 
     from_month: Optional[Month] = Field(None, description="Để trống: tháng sau")
     current_target: SeenTarget
+    expected_return: int = Field(
+        ...,
+        description="Số em sẽ trả mà hộp xác nhận đang hiện, lấy ở `returnable` của "
+        "bảng chỉ tiêu. Khác số thật thì máy chủ trả 409.",
+    )
     reason: Reason
 
 

@@ -2,7 +2,7 @@ import logging as _logging
 
 import structlog
 from datetime import datetime, timedelta, timezone, date
-from typing import List, Dict, Any, Callable, Tuple
+from typing import List, Dict, Any, Callable, Optional, Tuple
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,7 +16,8 @@ from ..utils.exceptions import ResourceNotFoundError
 from .notification_dispatcher import dispatch, log_dispatch_failure
 from . import kpi_allocation as ka
 from . import kpi_service
-from .kpi_resolver import OfficerYear, load_officer_years, school_target
+from .calendar_service import count_working_days
+from .kpi_resolver import OfficerYear, days_worked, load_officer_years, school_target
 from .pipeline_service import LOSS_REASONS
 
 # Build lookup from canonical loss reason source
@@ -1179,7 +1180,7 @@ async def get_aggregated_dashboard_stats(
         unit_ids=(
             descendant_unit_ids if ctx.effective_unit_root_id is not None else None
         ),
-        as_of=filter_end,
+        period_end=filter_end,
     )
 
     # BUG 13: Get actual capacity from user records instead of hardcoded
@@ -1657,14 +1658,16 @@ async def get_officer_kpi_plan(
         raise ResourceNotFoundError(detail="Officer not found")
     officer_year = (await load_officer_years(db, units, fiscal_year))[officer_id]
 
-    months = [
-        _plan_month_summary(officer_year, month) for month in range(1, ka.LAST_MONTH + 1)
-    ]
+    months = []
+    for month in range(1, ka.LAST_MONTH + 1):
+        working_days = await _working_days(db, officer_year, fiscal_year, month)
+        months.append(_plan_month_summary(officer_year, month, working_days))
     annual_target = officer_year.annual_enrollment
-    achieved_ytd = await repo.count_enrollments_ytd(officer_id, fiscal_year)
+    as_of = min(date(fiscal_year, 12, 31), datetime_helpers.today_vn())
+    achieved_ytd = await repo.count_enrollments_ytd(officer_id, fiscal_year, as_of)
     return {
         "fiscal_year": fiscal_year,
-        "as_of": min(date(fiscal_year, 12, 31), datetime_helpers.today_vn()),
+        "as_of": as_of,
         "annual_target": annual_target,
         "achieved_ytd": achieved_ytd,
         "progress_pct": ka.progress_pct(achieved_ytd, annual_target or 0),
@@ -1672,16 +1675,31 @@ async def get_officer_kpi_plan(
     }
 
 
-def _plan_month_summary(officer_year: OfficerYear, month: int) -> Dict[str, Any]:
+async def _working_days(
+    db: AsyncSession, officer_year: OfficerYear, fiscal_year: int, month: int
+) -> Optional[int]:
     """
-    Người có hai kế hoạch trong tháng: chỉ tiêu, số em và số lượt mỗi ngày thì cộng. Ngày
-    công là của người, còn hai tỷ lệ thì không cộng được, nên lấy ở kế hoạch đang giao.
+    Ngày công cả tháng của người ấy. ``None``: chưa có kế hoạch nào để biết.
+
+    Hai đơn vị cùng giao tháng ấy (dữ liệu bản cũ) thì tính đúng như tác vụ điền số thực
+    đạt, để lượt mỗi ngày nhân ngày công ra đúng số lượt của tháng.
+    """
+    rows = officer_year.allocated_rows(month)
+    if len(rows) > 1:
+        return days_worked(rows, await count_working_days(db, fiscal_year, month))
+    row = officer_year.month_row(month) or officer_year.unit_month(month)
+    return row.working_days if row is not None else None
+
+
+def _plan_month_summary(
+    officer_year: OfficerYear, month: int, working_days: Optional[int]
+) -> Dict[str, Any]:
+    """
+    Người có hai kế hoạch trong tháng: chỉ tiêu, số em và số lượt mỗi ngày thì cộng. Hai
+    tỷ lệ thì không cộng được, nên lấy ở kế hoạch đang giao.
     """
     targets = officer_year.targets(month)
-    unit_month = officer_year.unit_month(month)
     own_month = officer_year.month_row(month)
-    calendar_month = own_month or unit_month
-    working_days = calendar_month.working_days if calendar_month is not None else None
     daily = targets["consultations_daily"]
 
     def as_number(value):

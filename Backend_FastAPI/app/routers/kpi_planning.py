@@ -353,6 +353,7 @@ async def release_officer(
         plan,
         from_month=data.from_month,
         seen_target=data.current_target,
+        seen_return=data.expected_return,
         reason=data.reason,
         user_id=current_user.id,
     )

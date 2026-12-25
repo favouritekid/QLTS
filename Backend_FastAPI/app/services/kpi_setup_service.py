@@ -174,6 +174,7 @@ def _officer_row(
 ) -> Dict[str, Any]:
     officer_id = plan.officer_id if plan is not None else user.id
     target = plan.annual_enrollment_target if plan is not None else None
+    returnable = ka.returnable(plan, book.open_month) if plan is not None else {}
     return {
         "officer_id": officer_id,
         "officer_name": ka.display_name(user, officer_id),
@@ -183,9 +184,8 @@ def _officer_row(
         "held_target": (
             ka.target_from(plan, book.open_month) if plan is not None else 0
         ),
-        "is_holding": (
-            plan is not None and ka.is_allocated_from(plan, book.open_month)
-        ),
+        "is_holding": bool(returnable),
+        "returnable": returnable,
         "achieved_ytd": achieved[officer_id],
         "progress_pct": ka.progress_pct(achieved[officer_id], target or 0),
     }

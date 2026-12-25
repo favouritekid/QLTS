@@ -9,7 +9,7 @@ localises naive ``Consultation.scheduled_at`` with
 Used by notification payload builders when rendering into channels that
 require specific formats (e.g., Zalo ZNS DATE fields capped at 20 chars).
 """
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time, timezone
 from typing import Optional, Union
 from zoneinfo import ZoneInfo
 
@@ -63,6 +63,11 @@ def today_vn() -> date:
     midnight VN time. See the public-admissions round-eligibility filter.
     """
     return datetime.now(_VN_TZ).date()
+
+
+def vn_day_start(day: date) -> datetime:
+    """0 giờ Việt Nam của ngày ấy, để lọc cột có múi giờ theo ngày."""
+    return datetime.combine(day, time.min, tzinfo=_VN_TZ)
 
 
 def format_vn_date(dt: Optional[Union[date, datetime]]) -> str:

@@ -14,6 +14,7 @@ import pytest
 from sqlalchemy import select, update
 
 from app import models
+from app.repositories.kpi_planning_repository import KpiPlanningRepository
 from app.services import kpi_allocation as ka
 from app.services import kpi_planning_service as kps
 from app.services.kpi_errors import KpiConflict, KpiRuleViolation
@@ -534,8 +535,32 @@ async def test_bo_so_con_sot_o_thang_khong_giao_thi_vet_ghi_lai(don_vi, hanh_don
         await tra_ve(cb, 9)
     assert (await doc(cb))["thang"][11] == 0
     dong = (await vet(cb))[-1]
+    sot = dong.changes["leftover_targets"]
+    assert (dong.action, sot["old"][11], sot["new"]) == (hanh_dong, 5, None)
+    assert "leftover_targets" not in (await vet(cb))[0].changes
+
+
+async def test_giao_lai_dung_so_cu_de_mo_mot_thang_thi_van_co_vet(don_vi):
+    """
+    Tháng 12 không giao mà còn sót số. Giao lại đúng chỉ tiêu cũ từ tháng 12 thì con số
+    ở tháng ấy y nguyên, nhưng nó vừa từ không giao thành có giao.
+    """
+    (a,) = await them_can_bo(1, don_vi)
+    pid = await lap(don_vi, 1200)
+    await giao(pid, {a: 100})
+    cb = await id_cua(don_vi, a)
+    async with AsyncSessionLocal() as s:
+        (await lay(s, cb)).months[11].weight = 0
+        await s.commit()
+    truoc = await doc(cb)
+    await giao(pid, {a: 100}, 12)
+    sau = await doc(cb)
+    so = truoc["thang"][11]
+    assert (sau["thang"], sau["nam"], so > 0) == (truoc["thang"], 100, True)
+    assert (12 in truoc["giao"], 12 in sau["giao"]) == (False, True)
+    dong = (await vet(cb))[-1]
     thang = dong.changes["monthly_targets"]
-    assert (dong.action, thang["old"][11], thang["new"][11]) == (hanh_dong, 5, None)
+    assert (dong.action, thang["old"][11], thang["new"][11]) == ("allocated", None, so)
 
 
 async def test_tra_het_thi_xoa_mem_va_giao_lai_duoc(don_vi):
@@ -543,7 +568,7 @@ async def test_tra_het_thi_xoa_mem_va_giao_lai_duoc(don_vi):
     pid = await lap(don_vi, 100)
     await giao(pid, {a: 20})
     cu = await id_cua(don_vi, a)
-    kq = await tra_ve(cu, 7)
+    kq = await tra_ve(cu, 7, dang_thay=20, se_tra=20)
     assert (kq["kept"], kq["returned"], kq["remaining"]) == (0, 20, 100)
     assert (await doc(cu))["chay"] is False
     await giao(pid, {a: 35})
@@ -590,20 +615,27 @@ async def test_chia_deu_giua_nam_luu_ngay_duoc(don_vi, seed_other_unit):
 
 async def test_chia_deu_chua_nguoi_con_giu_o_don_vi_khac(don_vi, seed_other_unit):
     khac = seed_other_unit["unit_id"]
-    a, b = await them_can_bo(2, don_vi)
+    a, b, c = await them_can_bo(3, don_vi)
     pid = await lap(don_vi, 100)
     await giao(pid, {a: 10})
     await sua_can_bo(a, unit_id=khac)
+    await sua_can_bo(c, status="banned")
     moi = await lap(khac, 60)
-    async with AsyncSessionLocal() as s:
-        cua_moi = await kps.suggest_allocations(s, await lay(s, moi))
-        await _bi_chan(
-            kps.suggest_allocations(s, await lay(s, moi), officer_ids=[a]),
-            "KPI_OFFICER_NOT_ELIGIBLE",
-        )
-        cua_cu = await kps.suggest_allocations(s, await lay(s, pid))
-    assert cua_moi["items"] == []
-    assert [d["officer_id"] for d in cua_cu["items"]] == [b]
+
+    async def chia(ke_hoach, chon=None):
+        async with AsyncSessionLocal() as s:
+            goi_y = await kps.suggest_allocations(
+                s, await lay(s, ke_hoach), officer_ids=chon
+            )
+        return [d["officer_id"] for d in goi_y["items"]]
+
+    assert (await chia(moi), await chia(pid)) == ([], [b])
+    # Đang chọn mà có người vừa hết nhận được: nói rõ là ai, vì sao, để biết mà bỏ ra.
+    cau = await _bi_chan(chia(moi, [a]), "KPI_OFFICER_HELD_ELSEWHERE")
+    assert cau.startswith("Cán bộ 1 còn chỉ tiêu ở ")
+    cau = await _bi_chan(chia(pid, [b, c]), "KPI_OFFICER_NOT_ELIGIBLE")
+    assert cau == "Không giao được cho Cán bộ 3: tài khoản đã khoá."
+    await _bi_chan(chia(pid, [999_999]), "KPI_OFFICER_NOT_ELIGIBLE")
 
 
 async def test_ke_hoach_can_bo_khong_di_duong_cua_don_vi(don_vi):
@@ -698,6 +730,30 @@ async def test_tra_ve_theo_so_da_cu_thi_bi_tu_choi(don_vi):
     assert "Cán bộ 1" in cau and "40" in cau and "70" in cau
     assert (await doc(cb))["thang"] == truoc["thang"]
     assert (await tra_ve(cb, 9, dang_thay=70))["returned"] > 0
+
+
+async def test_doi_ty_trong_lam_doi_phan_tra_ve_thi_bi_tu_choi(don_vi):
+    """
+    Hộp trả về hiện số em từ tháng 8. Người khác vừa đổi tỷ trọng của đơn vị: chỉ tiêu
+    năm y nguyên mà phần từ tháng 8 đã khác, xác nhận theo số cũ thì phải dừng lại.
+    """
+    (a,) = await them_can_bo(1, don_vi)
+    pid = await lap(don_vi, 1200)
+    await giao(pid, {a: 100})
+    cb = await id_cua(don_vi, a)
+    dang_thay = sum((await doc(cb))["thang"][7:])
+    await _sua(pid, seasonal_weights=TRONG_SO_MOI)
+    truoc = await doc(cb)
+    moi = sum(truoc["thang"][7:])
+    assert truoc["nam"] == 100 and moi != dang_thay
+    cau = await _bi_chan(
+        tra_ve(cb, 8, dang_thay=100, se_tra=dang_thay),
+        "KPI_ALLOCATION_STALE",
+        KpiConflict,
+    )
+    assert "tháng 8 của Cán bộ 1" in cau and f"từ {dang_thay} thành {moi} em" in cau
+    assert (await doc(cb))["thang"] == truoc["thang"]
+    assert (await tra_ve(cb, 8, dang_thay=100, se_tra=moi))["returned"] == moi
 
 
 async def test_co_khoa_roi_thi_nap_lai_ca_12_thang(don_vi):
@@ -809,13 +865,37 @@ async def test_cho_tai_khoan_qua_nua_dem_thi_khong_giao_vao_thang_vua_dong(
         (await s1.get(models.User, a)).full_name = "Tên mới"
         await s1.flush()
         (kq,) = await _nguoi_sau_phai_cho(s1, giao(pid, {a: 40}, tu_thang), het_thang_7)
+    await _khong_giao_vao_thang_7(kq, tu_thang, don_vi, a)
+
+
+async def _khong_giao_vao_thang_7(kq, tu_thang, don_vi, a) -> None:
+    """Không chọn tháng thì giao từ tháng 8; chọn đúng tháng 7 thì bị từ chối."""
     if tu_thang is None:
+        assert not isinstance(kq, Exception), kq
         assert kq["allocated"] == 40, kq
         assert (await doc(await id_cua(don_vi, a)))["giao"] == list(range(8, 13))
     else:
         assert isinstance(kq, KpiRuleViolation), kq
         assert kq.error_code == "KPI_MONTH_CLOSED"
         assert await dem_ke_hoach(officer_id=a) == 0
+
+
+@pytest.mark.parametrize("tu_thang", [None, 7])
+async def test_cau_doc_cuoi_cung_qua_nua_dem_thi_cung_vay(
+    don_vi, het_thang_7, tu_thang, monkeypatch
+):
+    """Khoá xong hết rồi, câu đọc cuối cùng trước lúc quyết mới chạy qua nửa đêm."""
+    (a,) = await them_can_bo(1, don_vi)
+    pid = await lap(don_vi, 100)
+    doc_that = KpiPlanningRepository.list_plans_of_officers
+
+    async def doc_cham(self, *o, **k):
+        het_thang_7()
+        return await doc_that(self, *o, **k)
+
+    monkeypatch.setattr(KpiPlanningRepository, "list_plans_of_officers", doc_cham)
+    (kq,) = await asyncio.gather(giao(pid, {a: 40}, tu_thang), return_exceptions=True)
+    await _khong_giao_vao_thang_7(kq, tu_thang, don_vi, a)
 
 
 async def test_cho_nguoi_lap_truoc_qua_nam_moi_thi_khong_lap_cho_nam_cu(
@@ -1034,6 +1114,14 @@ async def test_trung_binh_tu_van_chia_cho_ngay_cong_da_qua(don_vi, monkeypatch):
     assert (await _dien(pid)).actual_consultations_avg == Decimal("20.00")
     dung_dong_ho(monkeypatch, 8, 1)
     assert (await _dien(pid)).actual_consultations_avg == Decimal("25.00")
+
+    # Làm cả chủ nhật, nhiều hơn lịch: tháng đang chạy chỉ chia cho những ngày đã qua,
+    # xong tháng thì chia cho đúng số đã đặt.
+    dung_dong_ho(monkeypatch, 7, ngay[4])
+    await _cong(pid, 7, 30)
+    assert (await _dien(pid)).actual_consultations_avg == Decimal("10.00")
+    dung_dong_ho(monkeypatch, 8, 1)
+    assert (await _dien(pid)).actual_consultations_avg == Decimal("1.67")
 
 
 async def test_tac_vu_dem_cho_nguoi_dang_sua_roi_moi_doc_ngay_cong(don_vi, monkeypatch):

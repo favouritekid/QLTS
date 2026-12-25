@@ -70,7 +70,7 @@ Mục tiêu của một cán bộ tra ở `services/kpi_resolver.py`, dừng ở
 | Field | Canonical code | Target source | Actual source | Notes |
 |-------|----------------|---------------|---------------|-------|
 | `annual_target` | `enrollments_annual` | Phần đã giao (trang cá nhân) hoặc tổng kế hoạch đơn vị (trang đội) | `achieved_ytd` (live query) | Cả thẻ là `null` khi chưa giao: hiện "Chưa giao chỉ tiêu". |
-| `as_of` | — | — | — | `achieved_ytd` đếm tới hết ngày này: ngày cuối kỳ đang lọc, muộn nhất là hôm nay. Thẻ ghi "Đã nhập học tính tới dd/mm/yyyy". |
+| `as_of` | — | — | — | `achieved_ytd` đếm tới hết ngày này theo giờ Việt Nam: ngày cuối kỳ đang lọc, muộn nhất là hôm nay. Thẻ ghi "Đã nhập học tính tới dd/mm/yyyy". |
 | `allocated_target` | — | Tổng đã giao cho cán bộ | — | Chỉ có ở trang đội: "Đã giao cho cán bộ X trên Y em". |
 
 Các trường `remaining`, `months_left`, `monthly_target`, `status`, `on_track`, `surplus`, `expected_progress_pct` để `null` có chủ ý: số đã đạt chưa ghi theo ngày nộp tiền nên suy ra sẽ sai. Giao diện không hiện và không tự tính các số ấy.
@@ -92,7 +92,7 @@ Các trường `remaining`, `months_left`, `monthly_target`, `status`, `on_track
 >
 > Đầu bảng luôn đếm tới hôm nay (hết năm, nếu là năm đã qua), không theo khoảng ngày đang lọc, nên có thể nhiều hơn thẻ ở B4. Cả hai nơi đều ghi rõ ngày đếm tới (`as_of`).
 >
-> Người có hai kế hoạch chồng tháng (dữ liệu của bản trước): chỉ tiêu, số em và số lượt tư vấn mỗi ngày cộng cả hai, vì mỗi kế hoạch chỉ đếm ở đơn vị của nó. Ngày công là của người nên không cộng; hai tỷ lệ không cộng được nên lấy ở kế hoạch đang giao.
+> Người có hai kế hoạch chồng tháng (dữ liệu của bản trước): chỉ tiêu, số em và số lượt tư vấn mỗi ngày cộng cả hai, vì mỗi kế hoạch chỉ đếm ở đơn vị của nó. Số lượt mỗi ngày của cả hai đều đã chia cho cùng một số ngày công của người ấy: cộng ngày công đặt tay của hai đơn vị, không quá lịch. Hai tỷ lệ không cộng được nên lấy ở kế hoạch đang giao.
 
 ---
 

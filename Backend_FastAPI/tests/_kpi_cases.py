@@ -154,6 +154,7 @@ async def tra_ve(
     *,
     nguoi: Optional[int] = None,
     dang_thay: Optional[int] = None,
+    se_tra: Optional[int] = None,
 ):
     async with AsyncSessionLocal() as s:
         kq, _ = await kps.release_officer(
@@ -161,6 +162,7 @@ async def tra_ve(
             await lay(s, plan_id),
             from_month=tu_thang,
             seen_target=dang_thay,
+            seen_return=se_tra,
             reason=LY_DO,
             user_id=nguoi,
         )

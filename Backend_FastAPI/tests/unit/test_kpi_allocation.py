@@ -18,6 +18,7 @@ chính các hàm ấy và sau MỖI thao tác kiểm chín bất biến:
 Phần 3 làm sai có chủ ý sáu điều. Mỗi biến thể phải bị đúng bất biến của nó bắt; không
 bắt được nghĩa là phần 2 đang canh hụt.
 """
+import math
 import random
 from datetime import date
 from decimal import Decimal
@@ -132,9 +133,10 @@ class World:
         candidates = [
             officer_id
             for officer_id, user in sorted(self.users.items())
-            if self.books[unit_id].can_receive(
-                user, elsewhere.get(officer_id, ()), from_month
+            if self.books[unit_id].refusal(
+                officer_id, user, elsewhere.get(officer_id, ()), from_month
             )
+            is None
         ]
         return self.books[unit_id].suggest_even_shares(from_month, candidates, chosen)
 
@@ -155,6 +157,22 @@ def world(month=1, target=120, officers=2, weights=SEASONAL):
     w.add_unit(1, target, weights)
     w.add_officers(*range(1, officers + 1))
     return w
+
+
+def old_split(target, weights):
+    """
+    Phép chia của bản cũ: tỷ trọng cộng lại hơn 100% thì bớt 1 em ở các tháng có số dư
+    nhỏ nhất, kể cả tháng đang là 0.
+    """
+    exact = [target * weight for weight in weights]
+    shares = [math.floor(share) for share in exact]
+    by_remainder = sorted(
+        range(len(weights)), key=lambda i: exact[i] - shares[i], reverse=True
+    )
+    left = target - sum(shares)
+    for i in by_remainder[:left] if left >= 0 else by_remainder[left:]:
+        shares[i] += 1 if left > 0 else -1
+    return shares
 
 
 def refused(code, action, *args, **kwargs):
@@ -486,6 +504,74 @@ class TestRelease:
         w.release(1, 1, from_month=8)
         assert by_month(plan)[7:] == [0] * 5
         assert plan.annual_enrollment_target == sum(by_month(plan))
+
+    def test_ban_cu_de_thang_am_thi_tra_ve_khong_lam_tong_tang(self):
+        """
+        Bản cũ chia 10.000 em theo bộ tỷ trọng cộng lại hơn 100% một chút thì tháng 12
+        thành -1. Trả từ tháng 11: không có em nào để trả, và bỏ luôn số -1 thì 12 tháng
+        cộng lại hơn chỉ tiêu năm.
+        """
+        w, plan = self.old_plan([0.10001] * 9 + [0.10011, 0.000051, 0.000001])
+        assert by_month(plan) == [1000] * 9 + [1001, 0, -1]
+        w.move_to(11)
+        assert w.release(1, 1, from_month=11) == 0
+        assert not ka.is_allocated_from(plan, 11)
+        assert sum(by_month(plan)) == plan.annual_enrollment_target == 10_000
+
+    def test_ban_cu_de_cac_thang_giu_lai_am_thi_coi_nhu_tra_het(self):
+        w, plan = self.old_plan([0.000001, 0.000051, 0.10011] + [0.10001] * 9)
+        assert by_month(plan)[:3] == [-1, 0, 1001]
+        w.move_to(3)
+        assert w.release(1, 1, from_month=3) == 10_000
+        assert w.books[1].officer_plans == {}
+
+    @staticmethod
+    def old_plan(weights):
+        """Một cán bộ giữ 10.000 em, 12 tháng chia bằng phép chia của bản cũ."""
+        w = world(target=10_000)
+        plan = w.books[1].officer_plans[1] = ka.PlanDraft(
+            10_000,
+            weights,
+            [
+                ka.MonthDraft(m, share, Decimal(str(round(weight, 4))))
+                for m, (share, weight) in enumerate(
+                    zip(old_split(10_000, weights), weights), start=1
+                )
+            ],
+        )
+        return w, plan
+
+    def test_bao_truoc_bao_nhieu_em_thi_tra_dung_bay_nhieu(self):
+        """Hộp xác nhận hiện số em theo từng tháng; chỉ có tháng trả về được."""
+        w = world()
+        w.allocate(1, {1: 60})
+        plan = w.books[1].officer_plans[1]
+        w.move_to(7)
+        w.release(1, 1, from_month=11)
+        promised = ka.returnable(plan, 7)
+        assert list(promised) == [7, 8, 9, 10]
+        for month in range(7, 13):
+            trial = w.copy()
+            if month in promised:
+                assert trial.release(1, 1, from_month=month) == promised[month]
+            else:
+                refused("KPI_NOTHING_TO_RELEASE", trial.release, 1, 1, month)
+
+    def test_so_em_se_tra_da_doi_thi_dung_lai(self):
+        """Đổi tỷ trọng thì chỉ tiêu năm y nguyên mà phần trả về khác đi."""
+        w = world()
+        w.allocate(1, {1: 60})
+        book = w.books[1]
+        w.move_to(7)
+        promised = ka.returnable(book.officer_plans[1], 7)[8]
+        book.change_unit(weights=EVEN[:11] + [0.087])
+        now = ka.returnable(book.officer_plans[1], 7)[8]
+        assert now != promised
+        error = refused(
+            "KPI_ALLOCATION_STALE", w.copy().books[1].release, 1, 8, 60, promised
+        )
+        assert f"từ {promised} thành {now} em" in error.detail
+        assert book.release(1, 8, 60, now) == now
 
     def test_da_tra_ve_thi_doi_ty_trong_don_vi_khong_lam_song_lai(self):
         w = world()
@@ -825,13 +911,15 @@ def test_chin_bat_bien_dung_sau_moi_thao_tac():
 def leave_old_data(r, w):
     """
     Làm lệch như dữ liệu bản cũ: đổi chỉ tiêu năm mà không chia lại, có tháng tỷ trọng
-    làm tròn ra 0 mà vẫn còn số em.
+    làm tròn ra 0 mà vẫn còn số em, có tháng làm tròn thành -1.
     """
     for book in w.books.values():
         for plan in (book.unit_plan, *book.officer_plans.values()):
             plan.annual_enrollment_target += r.randint(0, 8)
             for month in r.sample(plan.months, 3):
                 month.enrollment_target += r.randint(0, 6)
+            for month in r.sample(plan.months, r.choice([0, 0, 1, 2])):
+                month.enrollment_target = -1
         for plan in book.officer_plans.values():
             for month in r.sample(plan.months, r.randint(0, 3)):
                 month.weight = ka.NOT_ALLOCATED
@@ -842,7 +930,7 @@ def gaps(w):
     return {
         key: (
             abs(sum(months) - annual),
-            sum(months[m - 1] for m in range(1, 13) if m not in allocated),
+            sum(max(0, months[m - 1]) for m in range(1, 13) if m not in allocated),
         )
         for key, (annual, months, allocated) in snapshot(w).items()
     }
@@ -869,6 +957,7 @@ def test_ke_hoach_cu_da_lech_thi_khong_thao_tac_nao_lam_lech_them():
             for key, gap in after.items():
                 old = before.get(key, (0, 0))
                 assert gap[0] <= old[0] and gap[1] <= old[1], (index, kind, key)
+                assert snapshot(w)[key][0] >= 0, (index, kind, key)
                 healed += gap < old
                 if key in past:
                     months = snapshot(w)[key][1]

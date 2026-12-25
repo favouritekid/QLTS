@@ -6,7 +6,8 @@ KpiRepository - Data access for KPI configuration
 - Đếm nhập học của cán bộ
 """
 
-from typing import Collection, Dict, List, Mapping, Optional
+from datetime import date, datetime, timedelta
+from typing import Collection, Dict, List, Mapping, Optional, Tuple
 
 from sqlalchemy import and_, func, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,6 +15,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import models
 from app.repositories.base import BaseRepository
 from app.services.kpi_catalog import ENROLLMENT_CODES
+from app.utils.datetime_helpers import vn_day_start
+
+
+def _fiscal_year_span(
+    fiscal_year: int, as_of_date: Optional[date] = None
+) -> Tuple[datetime, datetime]:
+    """
+    Khoảng giờ [đầu, cuối) để đếm nhập học của một năm, tới hết ``as_of_date``.
+
+    Ngày bắt đầu lúc 0 giờ Việt Nam. Lấy 0 giờ quốc tế thì việc làm trước 7 giờ sáng bị
+    đếm lùi một ngày: em nhập học ra giao thừa rơi vào năm cũ.
+    """
+    end = date(fiscal_year + 1, 1, 1)
+    if as_of_date is not None:
+        end = min(end, as_of_date + timedelta(days=1))
+    return vn_day_start(date(fiscal_year, 1, 1)), vn_day_start(end)
 
 
 class KpiRepository(BaseRepository[models.KpiConfig]):
@@ -206,20 +223,12 @@ class KpiRepository(BaseRepository[models.KpiConfig]):
         Args:
             officer_id: Officer ID
             fiscal_year: Fiscal year
-            as_of_date: Optional date upper bound for historical periods (R0.5)
+            as_of_date: Đếm tới hết ngày này (giờ Việt Nam); để trống là hết năm
 
         Returns:
             Count of qualifying enrollments
         """
-        from datetime import datetime, timezone, timedelta
-
-        start = datetime(fiscal_year, 1, 1, tzinfo=timezone.utc)
-        end = datetime(fiscal_year + 1, 1, 1, tzinfo=timezone.utc)
-
-        # R0.5: When as_of_date provided, cap upper bound
-        if as_of_date is not None:
-            as_of_end = datetime(as_of_date.year, as_of_date.month, as_of_date.day, tzinfo=timezone.utc) + timedelta(days=1)
-            end = min(end, as_of_end)
+        start, end = _fiscal_year_span(fiscal_year, as_of_date)
 
         result = await self.db.execute(
             select(func.count(models.Lead.id))
@@ -306,17 +315,9 @@ class KpiRepository(BaseRepository[models.KpiConfig]):
         Uses updated_at (event-based: when enrollment happened) not created_at.
 
         Args:
-            as_of_date: Optional date upper bound for historical periods (R0.5)
+            as_of_date: Đếm tới hết ngày này (giờ Việt Nam); để trống là hết năm
         """
-        from datetime import datetime, timezone, timedelta
-
-        start = datetime(fiscal_year, 1, 1, tzinfo=timezone.utc)
-        end = datetime(fiscal_year + 1, 1, 1, tzinfo=timezone.utc)
-
-        # R0.5: When as_of_date provided, cap upper bound
-        if as_of_date is not None:
-            as_of_end = datetime(as_of_date.year, as_of_date.month, as_of_date.day, tzinfo=timezone.utc) + timedelta(days=1)
-            end = min(end, as_of_end)
+        start, end = _fiscal_year_span(fiscal_year, as_of_date)
 
         result = await self.db.execute(
             select(func.count(models.Lead.id))
@@ -345,13 +346,10 @@ class KpiRepository(BaseRepository[models.KpiConfig]):
         Same triple-check join as count_enrollments_ytd but with GROUP BY.
         Returns dict with entry for each officer_id in input (0 if no enrollments).
         """
-        from datetime import datetime, timezone
-
         if not officer_ids:
             return {}
 
-        start = datetime(fiscal_year, 1, 1, tzinfo=timezone.utc)
-        end = datetime(fiscal_year + 1, 1, 1, tzinfo=timezone.utc)
+        start, end = _fiscal_year_span(fiscal_year)
 
         result = await self.db.execute(
             select(

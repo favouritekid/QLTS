@@ -3,18 +3,22 @@
 Bảng chỉ tiêu (``GET /api/admin/kpi-setup/coverage``): ai được xem, và những con số
 người quản trị dựa vào để giao. Bảng nói còn bao nhiêu thì máy chủ phải nhận bấy nhiêu.
 """
+from datetime import datetime
+
 import pytest
 from sqlalchemy import event, select
 
 from app import models
 from tests._kpi_cases import (
     NAM,
+    VN_TZ,
     chi_dung_token,
     dung_dong_ho,
     dung_lich_nghi,
     giao,
     id_cua,
     lap,
+    nhap_hoc,
     sua_can_bo,
     them_can_bo,
     tra_ve,
@@ -227,6 +231,44 @@ async def test_sua_va_tra_ve_thi_bang_doi_theo(client, don_vi, admin_token_heade
     assert await xem() == ((100, 0, 100), None, 0)
 
 
+async def test_bang_bao_truoc_tra_ve_tu_thang_nao_thi_duoc_bao_nhieu_em(
+    client, don_vi, admin_token_headers
+):
+    """Hộp trả về hiện số em lấy ở bảng, máy chủ so lại đúng số ấy lúc bấm."""
+    a, chua_giao = await them_can_bo(2, don_vi)
+    await giao(await lap(don_vi, 100), {a: 30})
+    cb = await id_cua(don_vi, a)
+    await tra_ve(cb, 11)
+    dv = _cua(await _bang(client, admin_token_headers), don_vi)
+    assert _nguoi(dv, chua_giao)["returnable"] == {}
+    nguoi = _nguoi(dv, a)
+    assert list(nguoi["returnable"]) == ["7", "8", "9", "10"]
+    assert nguoi["returnable"]["7"] == nguoi["annual_target"] == nguoi["held_target"]
+    r = await client.post(
+        f"{KE_HOACH}/{cb}/release",
+        headers=admin_token_headers,
+        json={
+            "reason": "Nghỉ thai sản",
+            "from_month": 9,
+            "current_target": nguoi["annual_target"],
+            "expected_return": nguoi["returnable"]["9"],
+        },
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["returned"] == nguoi["returnable"]["9"] > 0
+
+
+async def test_em_nhap_hoc_ra_giao_thua_tinh_vao_nam_moi(
+    client, don_vi, admin_token_headers
+):
+    """3 giờ sáng ngày 1/1 giờ Việt Nam vẫn còn là năm cũ theo giờ quốc tế."""
+    (a,) = await them_can_bo(1, don_vi)
+    await nhap_hoc(don_vi, a, datetime(NAM, 1, 1, 3, tzinfo=VN_TZ))
+    for nam, so in ((NAM, 1), (NAM - 1, 0)):
+        bang = await _bang(client, admin_token_headers, nam)
+        assert _nguoi(_cua(bang, don_vi), a)["achieved_ytd"] == so
+
+
 async def test_nguoi_da_nghi_da_chuyen_van_co_dong_va_van_giu_cho(
     client, don_vi, admin_token_headers
 ):
@@ -305,12 +347,19 @@ async def test_giu_0_em_o_cac_thang_con_lai_van_phai_tra_ve_duoc(
 
     con_giu, dang_giao, ke_hoach_cu = await dong(don_vi)
     assert (con_giu, dang_giao) == (0, True)
+    dv_cu = _cua(await _bang(client, admin_token_headers), don_vi)
+    assert _nguoi(dv_cu, a)["returnable"] == {"11": 0, "12": 0}
     assert await dong(khac) == (0, False, None)
     assert await giao_o_don_vi_moi() == 400
     r = await client.post(
         f"{KE_HOACH}/{ke_hoach_cu}/release",
         headers=admin_token_headers,
-        json={"reason": "Đã chuyển đơn vị", "from_month": 11, "current_target": 10},
+        json={
+            "reason": "Đã chuyển đơn vị",
+            "from_month": 11,
+            "current_target": 10,
+            "expected_return": 0,
+        },
     )
     assert (r.status_code, r.json()["returned"], r.json()["kept"]) == (200, 0, 10)
     assert await dong(don_vi) == (0, False, ke_hoach_cu)
