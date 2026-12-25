@@ -12,7 +12,7 @@ import type { KpiPlan } from "@/types/kpi-planning.types";
 import { ClonePlanDialog } from "./ClonePlanDialog";
 import { PlanHistory } from "./PlanHistory";
 import { PlanMonthsTable } from "./PlanMonthsTable";
-import { UnitPlanDialog } from "./UnitPlanDialog";
+import { EditUnitPlanDialog } from "./UnitPlanDialog";
 
 /**
  * Một kế hoạch kèm tên và quyền lấy từ Bảng chỉ tiêu của năm ấy.
@@ -23,7 +23,7 @@ export function usePlanDetail(planId: number) {
   const { data: plan, error: planError } = useKpiPlan(planId);
   const { data: coverage, error: coverageError } = useKpiCoverage(
     plan?.fiscal_year ?? 0,
-    plan !== undefined,
+    { enabled: plan !== undefined },
   );
   const error = planError ?? coverageError;
   if (!plan || !coverage) return { detail: undefined, error };
@@ -115,11 +115,11 @@ function UnitPlanSummary({
         </div>
       )}
       {dialog === "edit" && (
-        <UnitPlanDialog
+        <EditUnitPlanDialog
+          planId={plan.id}
           unitId={plan.unit_id}
           unitName={unitName}
           fiscalYear={plan.fiscal_year}
-          plan={plan}
           onClose={close}
         />
       )}

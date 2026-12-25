@@ -32,8 +32,12 @@ export function OfficerTargetDialog({
   onClose,
 }: Props) {
   const current = officer.annual_target ?? 0;
-  const [text, setText] = useState(current > 0 ? String(current) : "");
-  const [fromMonth, setFromMonth] = useState(openMonth);
+  // Chỉ nhớ những gì người dùng đã nhập, còn lại theo bảng: giữ cả số điền sẵn thì bảng đổi
+  // mà ô vẫn là số cũ, lưu là đè mất phần người khác vừa giao.
+  const [typed, setTyped] = useState<string | null>(null);
+  const text = typed ?? (current > 0 ? String(current) : "");
+  const [month, setMonth] = useState<number | null>(null);
+  const fromMonth = month ?? openMonth;
   const allocate = useAllocateOfficers(unitPlanId);
   const saving = allocate.isPending || allocate.isSuccess;
   const { seen, changed, accept } = useSeenNumbers(saving ? undefined : current);
@@ -89,7 +93,7 @@ export function OfficerTargetDialog({
         max={10000}
         step={1}
         autoFocus
-        onChange={setText}
+        onChange={setTyped}
         hint={
           invalid
             ? "Nhập số nguyên từ 1 tới 10.000."
@@ -102,7 +106,7 @@ export function OfficerTargetDialog({
         label="Áp dụng từ tháng"
         openMonth={openMonth}
         value={fromMonth}
-        onChange={setFromMonth}
+        onChange={setMonth}
         hint={
           current > 0
             ? "Chỉ tiêu các tháng trước đó giữ nguyên, phần còn lại chia vào các tháng từ mốc này."

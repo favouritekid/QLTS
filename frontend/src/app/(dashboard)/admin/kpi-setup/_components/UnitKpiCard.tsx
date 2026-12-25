@@ -12,6 +12,13 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Progress } from "@/components/ui/progress";
 import {
   Table,
@@ -21,6 +28,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { useKpiCoverage } from "@/hooks/useKpiSetup";
 import { formatInt, formatPercent } from "@/lib/format";
 import {
   STANDING_LABELS,
@@ -146,12 +154,18 @@ function UnitDialogs({
 }: Props & { dialog: OpenDialog; onClose: () => void }) {
   const { fiscal_year: fiscalYear, open_month: openMonth } = report;
   const { unit_id: unitId, unit_name: unitName } = unit;
+  // Mở hộp là hỏi lại bảng. Hộp khoá nút theo số trên bảng, mà bảng giữ số tới hai phút:
+  // không hỏi lại thì đơn vị đã được nâng mà hộp vẫn khoá, đóng rồi mở lại cũng thế.
+  useKpiCoverage(fiscalYear, { staleTime: 0 });
 
   if (dialog.type === "detail") {
     return <PlanDetailSheet planId={dialog.planId} onClose={onClose} />;
   }
   if (dialog.type === "create") {
     return <UnitPlanDialog {...{ unitId, unitName, fiscalYear, onClose }} />;
+  }
+  if (dialog.type !== "release" && dialog.planId !== unit.plan_id) {
+    return <PlanGoneDialog {...{ unitName, onClose }} />;
   }
   if (dialog.type === "edit") {
     return (
@@ -191,6 +205,29 @@ function UnitDialogs({
       {...{ unit, officer, openMonth, onClose }}
       unitPlanId={dialog.planId}
     />
+  );
+}
+
+/** Kế hoạch đơn vị bị xoá, có khi đã lập lại: lệnh nào gửi theo mã cũ cũng hỏng. */
+function PlanGoneDialog({
+  unitName,
+  onClose,
+}: {
+  unitName: string;
+  onClose: () => void;
+}) {
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Kế hoạch đã bị xoá</DialogTitle>
+          <DialogDescription>{unitName}</DialogDescription>
+        </DialogHeader>
+        <p className="text-sm">
+          Kế hoạch đơn vị mà hộp này đang mở không còn nữa. Đóng hộp rồi xem lại bảng.
+        </p>
+      </DialogContent>
+    </Dialog>
   );
 }
 

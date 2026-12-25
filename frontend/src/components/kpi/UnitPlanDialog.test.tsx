@@ -1,7 +1,14 @@
 // @vitest-environment jsdom
 /** Hộp lập và sửa kế hoạch đơn vị: gửi đúng gì lên máy chủ, chặn số sai trước khi gửi. */
-import { screen, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  render as renderWith,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ReactElement, ReactNode } from "react";
 import { toast } from "sonner";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -20,7 +27,7 @@ import {
 } from "@/test/kpi-test-helpers";
 import { render } from "@/test/utils/test-utils";
 import type { KpiPlan, KpiPlanPreviewRequest } from "@/types/kpi-planning.types";
-import { UnitPlanDialog } from "./UnitPlanDialog";
+import { EditUnitPlanDialog, UnitPlanDialog } from "./UnitPlanDialog";
 import { balancePercents, toPercents } from "./useUnitPlanDraft";
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
@@ -48,6 +55,19 @@ function open(plan?: KpiPlan) {
       onClose={onClose}
     />,
   );
+}
+
+/** Đóng rồi mở lại hộp trong cùng một lần dùng: số đã tải còn giữ 5 phút, như `providers.tsx`. */
+function openTwice(dialog: ReactElement) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { staleTime: 5 * 60_000, gcTime: 5 * 60_000, retry: false } },
+  });
+  const { rerender } = renderWith(dialog, {
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  });
+  return { close: () => rerender(<></>), reopen: () => rerender(dialog) };
 }
 
 const defaults = {
@@ -191,6 +211,57 @@ describe("UnitPlanDialog: lập mới", () => {
   });
 });
 
+describe("UnitPlanDialog: mở lại hộp", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("người khác vừa bổ sung ngày lễ: mở lại, gõ đúng số cũ thì hết khoá", async () => {
+    const user = userEvent.setup();
+    let missing = true;
+    serve({
+      ...defaults,
+      [PREVIEW]: () => previewOf(300, { holiday_warning: missing ? "Thiếu ngày lễ" : null }),
+    });
+    const { close, reopen } = openTwice(
+      <UnitPlanDialog unitId={1} unitName="Đơn vị Một" fiscalYear={YEAR} onClose={onClose} />,
+    );
+    await user.type(screen.getByLabelText(TARGET), "300");
+    await screen.findByText(/Thiếu ngày lễ/);
+    expect(screen.getByRole("button", { name: "Lập kế hoạch" })).toBeDisabled();
+
+    close();
+    missing = false;
+    reopen();
+    await user.type(screen.getByLabelText(TARGET), "300");
+    await screen.findByRole("region", { name: "Xem trước" });
+    await waitFor(() => expect(screen.queryByText(/Thiếu ngày lễ/)).not.toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "Lập kế hoạch" })).toBeEnabled();
+  });
+
+  it("người khác vừa sửa kế hoạch: mở lại hộp thì các ô theo số mới", async () => {
+    let target = 120;
+    serve({
+      ...defaults,
+      "GET /api/admin/kpi-planning/plans/100": () =>
+        unitPlan({ annual_enrollment_target: target }),
+    });
+    const { close, reopen } = openTwice(
+      <EditUnitPlanDialog
+        planId={100}
+        unitId={1}
+        unitName="Đơn vị Một"
+        fiscalYear={YEAR}
+        onClose={onClose}
+      />,
+    );
+    expect(await screen.findByLabelText(TARGET)).toHaveValue(120);
+
+    close();
+    target = 300;
+    reopen();
+    await waitFor(() => expect(screen.getByLabelText(TARGET)).toHaveValue(300));
+  });
+});
+
 describe("UnitPlanDialog: sửa", () => {
   beforeEach(() => vi.clearAllMocks());
 
@@ -231,7 +302,7 @@ describe("UnitPlanDialog: sửa", () => {
       [PREVIEW]: ({ body }: { body: unknown }) => {
         const target = (body as KpiPlanPreviewRequest).annual_enrollment_target;
         return target < 100
-          ? refuse(400, "KPI_UNIT_BELOW_ALLOCATED", reason)
+          ? refuse(400, "KPI_TARGET_BELOW_ALLOCATED", reason)
           : previewOf(target, { current_annual_target: 120 });
       },
     });
@@ -252,7 +323,7 @@ describe("UnitPlanDialog: sửa", () => {
     const reason = "Chỉ tiêu đơn vị 120 em thấp hơn 150 em đã giao cho cán bộ.";
     serve({
       ...defaults,
-      [PREVIEW]: () => refuse(400, "KPI_UNIT_BELOW_ALLOCATED", reason),
+      [PREVIEW]: () => refuse(400, "KPI_TARGET_BELOW_ALLOCATED", reason),
     });
     open(unitPlan());
     expect(await screen.findByText(reason)).toBeInTheDocument();

@@ -66,7 +66,7 @@ export function UnitPlanDialog({
   );
 }
 
-/** Sửa kế hoạch khi nơi gọi mới có mã, chưa có nội dung. */
+/** Sửa một kế hoạch theo mã: nội dung hỏi máy chủ lúc mở, không lấy lại của nơi gọi. */
 export function EditUnitPlanDialog({
   planId,
   ...props

@@ -41,7 +41,9 @@ export function EvenSplitDialog({
   openMonth,
   onClose,
 }: Props) {
-  const [fromMonth, setFromMonth] = useState(openMonth);
+  // `null` = chưa chọn, theo tháng đang mở.
+  const [month, setMonth] = useState<number | null>(null);
+  const fromMonth = month ?? openMonth;
   // `null` = để máy chọn người chưa được giao.
   const [picked, setPicked] = useState<number[] | null>(null);
   const [edits, setEdits] = useState<Record<number, string>>({});
@@ -66,7 +68,8 @@ export function EvenSplitDialog({
   const rows = items.map((item) => {
     const chosen = chosenIds.includes(item.officer_id);
     const suggested = chosen ? item.annual_target : item.current_target;
-    const text = edits[item.officer_id] ?? String(suggested);
+    // Ô của người không được chọn đang khoá, nên số sửa tay lúc trước không còn tính.
+    const text = (chosen ? edits[item.officer_id] : undefined) ?? String(suggested);
     return {
       item,
       chosen,
@@ -136,11 +139,11 @@ export function EvenSplitDialog({
         label="Chia phần từ tháng"
         openMonth={openMonth}
         value={fromMonth}
-        onChange={(month) => {
+        onChange={(next) => {
           restart();
           // Đổi tháng thì danh sách người nhận được cũng đổi.
           setPicked(null);
-          setFromMonth(month);
+          setMonth(next);
         }}
         hint="Phần của các tháng trước đó không đem chia."
       />

@@ -28,7 +28,9 @@ export function ReleaseDialog({
   onClose,
 }: Props) {
   const current = officer.annual_target ?? 0;
-  const [fromMonth, setFromMonth] = useState(defaultMonth);
+  // `null` = chưa chọn, theo tháng máy chủ gợi ý.
+  const [month, setMonth] = useState<number | null>(null);
+  const fromMonth = month ?? defaultMonth;
   const release = useReleaseOfficer(officerPlanId);
   const saving = release.isPending || release.isSuccess;
   const { seen, changed, accept } = useSeenNumbers(saving ? undefined : current);
@@ -69,7 +71,7 @@ export function ReleaseDialog({
         label="Trả về từ tháng"
         openMonth={openMonth}
         value={fromMonth}
-        onChange={setFromMonth}
+        onChange={setMonth}
         hint="Chỉ tiêu các tháng trước đó vẫn tính cho cán bộ này."
       />
     </KpiFormDialog>

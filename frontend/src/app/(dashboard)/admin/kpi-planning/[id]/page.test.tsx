@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /** Trang riêng của một kế hoạch: lấy đúng kế hoạch trên địa chỉ và dẫn sang đúng năm. */
-import { screen } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 
@@ -50,6 +50,16 @@ it("mở kế hoạch của năm khác thì liên kết sang Bảng chỉ tiêu 
   expect(
     screen.getByRole("link", { name: "Giao chỉ tiêu cho cán bộ ở Bảng chỉ tiêu" }),
   ).toHaveAttribute("href", `/admin/kpi-setup?fiscal_year=${YEAR + 1}`);
+});
+
+it("trang mở đã lâu, người khác vừa sửa kế hoạch: hộp sửa lấy số mới, không sửa trên số cũ", async () => {
+  const user = userEvent.setup();
+  await open();
+  serve({ [PLAN]: unitPlan({ annual_enrollment_target: 300 }) });
+  await user.click(screen.getByRole("button", { name: "Sửa kế hoạch" }));
+  await waitFor(() =>
+    expect(screen.getByLabelText("Chỉ tiêu nhập học cả năm (em)")).toHaveValue(300),
+  );
 });
 
 it("đang sửa kế hoạch, sang Lịch nghỉ rồi quay lại: hộp và số đang gõ còn nguyên", async () => {

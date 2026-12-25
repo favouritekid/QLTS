@@ -19,7 +19,16 @@ export const kpiSetupKeys = {
     [...kpiSetupKeys.all, "configs", filters] as const,
 };
 
-export function useKpiCoverage(fiscalYear: number, enabled = true) {
+interface CoverageOptions {
+  enabled?: boolean;
+  /** Số đã tải quá chừng này thì màn hình mở ra sẽ hỏi lại. */
+  staleTime?: number;
+}
+
+export function useKpiCoverage(
+  fiscalYear: number,
+  { enabled = true, staleTime = 2 * 60 * 1000 }: CoverageOptions = {},
+) {
   return useQuery<CoverageReport, AxiosError>({
     queryKey: kpiSetupKeys.coverage(fiscalYear),
     queryFn: async () => {
@@ -28,7 +37,7 @@ export function useKpiCoverage(fiscalYear: number, enabled = true) {
       });
       return res.data;
     },
-    staleTime: 2 * 60 * 1000,
+    staleTime,
     enabled,
   });
 }

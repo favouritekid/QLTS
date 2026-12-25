@@ -73,11 +73,13 @@ export function useKpiPlans(filters: KpiPlanFilters) {
   });
 }
 
+/** Mở ra là hỏi lại: hộp sửa điền sẵn theo số này, gửi số cũ là đè mất phần người khác sửa. */
 export function useKpiPlan(planId: number, enabled = true) {
   return useQuery<KpiPlan, AxiosError>({
     queryKey: kpiPlanningKeys.plan(planId),
     queryFn: async () =>
       (await api.get<KpiPlan>(`${BASE}/plans/${planId}`)).data,
+    staleTime: 0,
     enabled,
   });
 }
@@ -96,8 +98,9 @@ export function useKpiPlanHistory(planId: number, enabled = true) {
 /**
  * Xem trước số sẽ lưu. `null` = chưa đủ dữ liệu để hỏi.
  *
- * Là truy vấn chứ không phải thao tác ghi: cùng một yêu cầu thì chỉ hỏi máy chủ một lần,
- * và câu trả lời đến muộn không đè lên số của yêu cầu mới hơn.
+ * Là truy vấn chứ không phải thao tác ghi, nên câu trả lời đến muộn không đè lên số của
+ * yêu cầu mới hơn. Nút lưu khoá theo câu trả lời này, nên mở lại hộp thì hỏi lại: ngày lễ
+ * hay kế hoạch có thể vừa được người khác sửa.
  */
 export function useKpiPlanPreview(request: KpiPlanPreviewRequest | null) {
   return useQuery<KpiPlanPreviewResponse, AxiosError>({
@@ -110,6 +113,7 @@ export function useKpiPlanPreview(request: KpiPlanPreviewRequest | null) {
         )
       ).data,
     enabled: request !== null,
+    staleTime: 0,
     placeholderData: keepPreviousData,
     retry: false,
   });
