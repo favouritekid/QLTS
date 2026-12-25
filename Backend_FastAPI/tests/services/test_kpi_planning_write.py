@@ -115,7 +115,8 @@ async def test_dem_ngay_cong_ca_nam_bang_dem_tung_thang(setup_test_database):
         s.add_all(
             models.HolidayCalendar(date=d, name=ten, year=d.year, is_recurring=lap_lai)
             for d, ten, lap_lai in (
-                (date(2020, 1, 1), "Lặp lại, khai ở năm khác", True),
+                (date(2020, 4, 30), "Lặp lại, chỉ khai ở năm khác", True),
+                (date(2020, 1, 1), "Lặp lại, năm nay cũng khai", True),
                 (date(2020, 2, 29), "Lặp lại, năm nay không có ngày ấy", True),
                 (date(NAM, 1, 1), "Trùng ngày với lễ lặp lại", False),
                 (date(NAM, 1, 31), "Ngày cuối tháng", False),
@@ -132,7 +133,7 @@ async def test_dem_ngay_cong_ca_nam_bang_dem_tung_thang(setup_test_database):
             await count_working_days(s, NAM, 1, before=date(NAM, 1, d)) for d in (2, 31)
         ]
     # Không kể lễ: 27, 24, 26, 26, 27, 25, 27, 26, 26, 27, 25, 27.
-    assert list(ca_nam.values()) == [25, 24, 26, 26, 27, 25, 27, 26, 26, 27, 25, 26]
+    assert list(ca_nam.values()) == [25, 24, 26, 25, 27, 25, 27, 26, 26, 27, 25, 26]
     assert ca_nam == tung_thang
     assert toi_truoc == [0, 25]
 
@@ -1019,6 +1020,24 @@ async def _bo_so_dat_tay_thang_7(s, pid, cb):
     await kps.reset_month_override(s, plan.months[6], user_id=None)
 
 
+async def _dat_tay_thang_7(s, pid, cb):
+    plan = await lay(s, pid)
+    await kps.override_months(
+        s,
+        [plan.months[6]],
+        overrides={"consultations_daily": 31},
+        reason=LY_DO,
+        user_id=None,
+    )
+
+
+async def _sua_ngay_cong_thang_7(s, pid, cb):
+    plan = await lay(s, pid)
+    await kps.override_working_days(
+        s, plan.months[6], working_days=9, reason=LY_DO, user_id=None
+    )
+
+
 @pytest.mark.parametrize(
     "ten, bi_chan",
     [
@@ -1028,6 +1047,8 @@ async def _bo_so_dat_tay_thang_7(s, pid, cb):
         ("giao_tu_thang_7", True),
         ("tra_tu_thang_7", True),
         ("bo_so_dat_tay_thang_7", True),
+        ("dat_tay_thang_7", True),
+        ("sua_ngay_cong_thang_7", True),
     ],
 )
 async def test_cau_doc_cuoi_cung_qua_nua_dem_thi_thang_vua_dong_dung_yen(
@@ -1058,6 +1079,8 @@ async def test_cau_doc_cuoi_cung_qua_nua_dem_thi_thang_vua_dong_dung_yen(
         "giao_tu_thang_7": _giao_cho(a, 7),
         "tra_tu_thang_7": _tra_tu_thang_7,
         "bo_so_dat_tay_thang_7": _bo_so_dat_tay_thang_7,
+        "dat_tay_thang_7": _dat_tay_thang_7,
+        "sua_ngay_cong_thang_7": _sua_ngay_cong_thang_7,
     }[ten]
 
     async def trang_thai():
