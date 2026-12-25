@@ -1328,7 +1328,7 @@ Trang web gián đoạn khoảng nửa phút (đo trên máy thử) và không m
 
 Thiếu một điều ⇒ §8.1. Mục này không khôi phục CSDL và không `alembic downgrade`. Nó vẫn có ghi CSDL: backend cũ lúc khởi động chạy `sync_notification_rules`, thêm quy tắc thông báo và kênh gửi mặc định mà danh mục của nó có còn CSDL thiếu; hàng đang có giữ nguyên.
 
-**Trước khi chạy:** báo người dùng ngừng các luồng ghi thiếu nghĩa ở điều 3, vì bản cũ vẫn nhận mà không báo gì. Còn thời gian thì làm bước 1–2 mục 6b của `Documents/PRODUCTION_DEPLOY_GUIDE.md` ngay trước Step 3, vì Step 3 tạo lại celery-worker.
+**Trước khi chạy:** báo người dùng ngừng các luồng ghi thiếu nghĩa ở điều 3, vì bản cũ vẫn nhận mà không báo gì. Còn thời gian thì làm bước 1–2 mục 6b của `Documents/PRODUCTION_DEPLOY_GUIDE.md` ngay trước khi chạy khối dưới đây, vì Step 3 tạo lại celery-worker. Khối dừng trước Step 3 thì worker vẫn đang ngừng nhận việc: cho nó nghe lại theo "Cách lùi khi bỏ dở" của mục ấy.
 
 ```bash
 lui_giu_du_lieu() {
