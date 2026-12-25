@@ -982,7 +982,9 @@ class AdmissionRepository(BaseRepository[models.AdmissionProfile]):
         """
         Get lead with offering and admission_profile loaded.
         
-        ✅ SPRINT 6: For create_profile validation.
+        ✅ SPRINT 6: For create_profile validation. Người gọi vừa giữ khoá lead, nên lead đã
+        nằm sẵn trong phiên cũng được đọc lại. Đọc lại riêng lead rồi mới nạp quan hệ: đọc đè
+        cả chùm trong một câu thì hồ sơ cũ nạp kèm lại chính lead này, xoá mất ngành vừa nạp.
         
         Args:
             lead_id: Lead ID
@@ -990,6 +992,7 @@ class AdmissionRepository(BaseRepository[models.AdmissionProfile]):
         Returns:
             Lead with offering and admission_profile relationships loaded
         """
+        await self.db.get(models.Lead, lead_id, populate_existing=True)
         stmt = (
             select(models.Lead)
             .where(models.Lead.id == lead_id)

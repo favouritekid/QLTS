@@ -1564,7 +1564,7 @@ class LeadRepository(BaseRepository[models.Lead]):
             unit_ids: Có thì chỉ giữ lead thuộc các đơn vị này, xét ngay trong câu khoá:
                 đọc trước rồi mới khoá thì lead vừa chuyển đi vẫn lọt. Lead đang ở đơn vị
                 khác bị bỏ qua mà không đợi, kể cả khi lượt đưa nó về lại sắp lưu; nơi nào
-                từ chối theo kết quả trả về thì khoá theo id rồi mới xét đơn vị
+                đã chốt phạm vi từ trước thì khoá theo id rồi mới xét lại đơn vị
 
         Returns:
             Id các lead đã khoá, tăng dần
@@ -2215,10 +2215,8 @@ class LeadRepository(BaseRepository[models.Lead]):
         Replace ONLY the ``slot='phone'`` identity row(s) for a lead, leaving
         the ``slot='phone2'`` row untouched.
 
-        Dùng khi CHỈ số chính đổi (vd đường sửa-hồ-sơ Profile→Lead) — KHÔNG
-        rewrite slot ``phone2`` bằng ``lead.phone2`` có thể đã STALE (lead
-        eager-loaded, không lock/refresh) → tránh clobber một thay đổi phone2
-        đồng thời của đường sửa-lead. Ràng buộc phone2 == phone vẫn được index
+        Dùng khi CHỈ số chính đổi (vd đường sửa-hồ-sơ Profile→Lead): số phụ không
+        đổi thì không viết lại dòng của nó. Ràng buộc phone2 == phone vẫn được index
         toàn cục ``uq_lead_phone_active`` bắt ở INSERT (fail-safe).
 
         Args:

@@ -4988,6 +4988,7 @@ async def create_profile(
     # ✅ SPRINT 6: Use Repository for lead lookup
     from app.repositories import AdmissionRepository, OrganizationRepository
     from app.repositories.admission_path_repository import AdmissionPathRepository
+    from app.repositories.lead_repository import LeadRepository
     from app.services.admission_path_service import AdmissionPathService
     
     admission_repo = AdmissionRepository(db)
@@ -4995,16 +4996,22 @@ async def create_profile(
     path_repo = AdmissionPathRepository(db)
     path_service = AdmissionPathService(db)
 
-    # Step 1: Get Lead with eager loading (prevent N+1)
+    # Step 1: Giữ lead rồi mới đọc: hồ sơ mới chép họ tên, số và thư của lead, và xét người phụ trách,
+    # trạng thái, ngành của nó. Vai nào cũng giữ, và giữ TRƯỚC khi chèn hồ sơ: chèn rồi mới đợi lead
+    # thì người đang giữ lead lại đợi hồ sơ vừa chèn (mỗi lead một hồ sơ một năm học), thành chờ vòng.
+    in_scope = await LeadRepository(db).lock_leads_in_id_order(
+        [lead_id],
+        unit_ids=None if current_user.role == UserRole.ADMIN else [current_user.unit_id],
+    )
     lead = await admission_repo.get_lead_with_offering(lead_id)
 
-    if not lead:
+    if not lead or lead.deleted_at:
         log.warning("Lead not found", lead_id=lead_id, user_id=current_user.id)
         raise ResourceNotFoundError(f"Lead with ID {lead_id} not found")
 
     # Step 2: IDOR Check (3-tier)
     if current_user.role != UserRole.ADMIN:
-        if lead.unit_id != current_user.unit_id:
+        if not in_scope:
             log.warning(
                 "IDOR attempt: User tried to create profile for lead in different unit",
                 user_id=current_user.id,
@@ -5016,18 +5023,7 @@ async def create_profile(
 
         # C1: Officer-level IDOR — block creating profile for lead assigned to another officer
         if current_user.role == UserRole.OFFICER:
-            if lead.assigned_officer_id is None:
-                # Sắp nhận lead: khoá rồi đọc lại, lead có thể vừa được giao cho người khác
-                # hoặc vừa chuyển đơn vị. Chỉ đọc lại các cột này để không bỏ mất quan hệ
-                # đã nạp ở trên.
-                await db.refresh(
-                    lead,
-                    ["assigned_officer_id", "assigned_at", "unit_id"],
-                    with_for_update=True,
-                )
-            if lead.unit_id != current_user.unit_id or (
-                lead.assigned_officer_id and lead.assigned_officer_id != current_user.id
-            ):
+            if lead.assigned_officer_id and lead.assigned_officer_id != current_user.id:
                 log.warning(
                     "IDOR attempt: Officer tried to create profile for lead assigned to another officer",
                     user_id=current_user.id,

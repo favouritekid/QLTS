@@ -7,7 +7,6 @@ Thời gian phản hồi của cán bộ và nhóm "lead mới" của thẻ vi�
 cuối tệp bắt đường mới mọc thêm.
 """
 import ast
-import asyncio
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -15,12 +14,11 @@ import pytest
 
 import app as app_package
 from app import models
-from app.database import AsyncSessionLocal
 from app.repositories.lead_repository import LeadRepository
 from app.schemas.collaborator import CollaboratorUpdate, LeadClaimCreate, LeadClaimData
 from app.services import admission_service, collaborator_service, lead_service
 from app.services.status_helper import StatusHelper
-from tests._cho_khoa import cho_bi_chan
+from tests._cho_khoa import cho_bi_chan, mo_phien
 
 OLD = datetime(2026, 3, 2, 1, 0, tzinfo=timezone.utc)
 RECENT = timedelta(minutes=5)
@@ -88,7 +86,7 @@ async def test_giao_tay_dung_luc_nguoi_khac_vua_chuyen_lead(
     await db.refresh(lead)
     phien_ban, vua_chuyen = lead.version, OLD + timedelta(days=1)
 
-    async with AsyncSessionLocal() as chuyen, AsyncSessionLocal() as giao:
+    async with mo_phien(2) as (chuyen, giao, chay):
         # Cổng quyền của lệnh giao tay nạp lead khi người phụ trách còn là A.
         cu = await lead_service.get_lead_by_id_shallow(giao, lead.id)
         assert cu.assigned_officer_id == officer_user.id
@@ -98,9 +96,7 @@ async def test_giao_tay_dung_luc_nguoi_khac_vua_chuyen_lead(
         dang_giu.version += 1
         await chuyen.flush()
 
-        luot = asyncio.create_task(
-            lead_service.assign_lead_manually(giao, lead.id, officer_user_2.id, admin_user)
-        )
+        luot = chay(lead_service.assign_lead_manually(giao, lead.id, officer_user_2.id, admin_user))
         await cho_bi_chan(chuyen, luot, models.Lead)
         await chuyen.commit()
         await luot

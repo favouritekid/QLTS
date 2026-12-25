@@ -28,7 +28,7 @@ from app.repositories.lead_repository import LeadRepository
 from app.repositories.officer_repository import PriorityGroup
 from app.services import lead_cache_service, lead_service, officer_service
 from app.tasks import cache_tasks
-from tests._cho_khoa import cho_bi_chan
+from tests._cho_khoa import cho_bi_chan, mo_phien
 
 pytestmark = pytest.mark.asyncio
 
@@ -634,14 +634,12 @@ async def test_xoa_luot_tu_van_tinh_tren_lead_doc_lai_sau_khi_co_khoa(
     )
     await db.commit()
 
-    async with AsyncSessionLocal() as giu, AsyncSessionLocal() as xoa:
+    async with mo_phien(2) as (giu, xoa, chay):
         cu = await lead_service.get_lead_by_id_shallow(xoa, lead.id)
         assert (cu.next_activity_at, cu.is_overdue) == (hen_a, False)
         dang_giu = await LeadRepository(giu).get_by_id_for_update(lead.id)
 
-        luot = asyncio.create_task(
-            lead_service.delete_consultation(xoa, lead.id, luot_b, admin_user)
-        )
+        luot = chay(lead_service.delete_consultation(xoa, lead.id, luot_b, admin_user))
         await cho_bi_chan(giu, luot, models.Lead)
         await lead_cache_service.update_lead_cache(giu, lead.id, dang_giu)
         await giu.commit()
@@ -662,7 +660,7 @@ async def test_luot_luu_cho_khoa_qua_gio_hen_thi_tinh_theo_gio_that(
     lead = await make_booked_lead("lead", None, [(earlier_today - 2 * DAY, None, "phone")])
     await db.commit()
 
-    async with AsyncSessionLocal() as luot_luu:
+    async with mo_phien(2) as (luot_luu, giu, chay):
         mo_luc = await luot_luu.scalar(select(func.now()))
         gio_hen = mo_luc + timedelta(seconds=1)
         # Hẹn này đã có lượt gọi sớm hơn giờ hẹn thay thế.
@@ -680,13 +678,12 @@ async def test_luot_luu_cho_khoa_qua_gio_hen_thi_tinh_theo_gio_that(
         ])
         await db.commit()
 
-        async with AsyncSessionLocal() as giu:
-            await LeadRepository(giu).get_by_id_for_update(lead.id)
-            luot = asyncio.create_task(LeadRepository(luot_luu).get_by_id_for_update(lead.id))
-            await cho_bi_chan(giu, luot, models.Lead)
-            await giu.execute(text("SELECT pg_sleep(1.5)"))
-            await giu.rollback()
-            da_khoa = await luot
+        await LeadRepository(giu).get_by_id_for_update(lead.id)
+        luot = chay(LeadRepository(luot_luu).get_by_id_for_update(lead.id))
+        await cho_bi_chan(giu, luot, models.Lead)
+        await giu.execute(text("SELECT pg_sleep(1.5)"))
+        await giu.rollback()
+        da_khoa = await luot
         assert await luot_luu.scalar(select(func.now())) == mo_luc < gio_hen
 
         await lead_cache_service.update_lead_cache(luot_luu, lead.id, da_khoa)

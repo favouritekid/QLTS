@@ -24,8 +24,8 @@ from app.services.batch_lock import lock_ahead
 from app.services.quota_occupancy_service import CONFLICT_MESSAGE
 from app.tasks.collaborator_tasks import check_ctv_attribution_expiry_task
 from app.tasks.notification_tasks import check_consultation_reminders_task
-from app.utils.exceptions import BusinessRuleViolation, ConflictError
-from tests._cho_khoa import cho_bi_chan, dang_cho, mo_phien, pid_cua
+from app.utils.exceptions import BusinessRuleViolation, ConflictError, ValidationError
+from tests._cho_khoa import DANG_GHI, VUA_THEM_DONG_CON, cho_bi_chan, dang_cho, mo_phien, pid_cua
 
 pytestmark = pytest.mark.asyncio
 
@@ -185,13 +185,14 @@ async def test_giu_nhieu_lead_thi_khoa_theo_id_tang(
     db, hai_ho_so_nguoc, seeded_dependencies, active_collaborator, officer_user_2, admin_user, duong
 ):
     """Lead nhỏ nhất đang bị giữ thì lượt này phải đứng chờ ở đó khi CHƯA giữ lead nào
-    lớn hơn."""
+    lớn hơn. Kể cả khi người giữ chỉ vừa thêm một lượt tư vấn: khoá trước ở mức thấp hơn mức dùng
+    cho từng lead thì đi lọt, rồi nâng khoá giữa chừng."""
     nho, lon, ho_so = hai_ho_so_nguoc
     officer_id, giai_doan = officer_user_2.id, "stg02"
     await db.commit()
 
     async with mo_phien(3) as (giu, phien, thu, chay):
-        await giu.execute(select(models.Lead.id).where(models.Lead.id == nho).with_for_update())
+        await giu.execute(_xin_lead(nho, **VUA_THEM_DONG_CON))
         luot = chay({
             "lo_giao_lead": lambda: lead_service.bulk_assign_leads(
                 phien, [lon, nho], officer_id, admin_user
@@ -239,10 +240,7 @@ async def test_lo_xet_khoa_het_ho_so_truoc_khi_cham_lead(db, hai_ho_so_nguoc, ad
     await db.commit()
 
     async with mo_phien(3) as (giu, phien, thu, chay):
-        await giu.execute(
-            select(models.AdmissionProfile.id)
-            .where(models.AdmissionProfile.id == ho_so[1]).with_for_update()
-        )
+        await giu.execute(_xin_ho_so(ho_so[1], **VUA_THEM_DONG_CON))
         luot = chay(_lo_xet(lenh, phien, ho_so, admin_user))
         await cho_bi_chan(giu, luot, models.AdmissionProfile)
         con_trong = await thu.scalars(
@@ -382,6 +380,22 @@ async def _them_ho_so_nam_truoc(phien, lead_id: int, **cot) -> int:
     return ho_so.id
 
 
+@pytest_asyncio.fixture
+async def hai_ho_so_nhap(db, hai_ho_so_nguoc):
+    """``(lead, hồ sơ năm nay, hồ sơ năm trước)``: cùng một lead, cả hai còn sửa được."""
+    nho, _, ho_so = hai_ho_so_nguoc
+    (await db.get(models.AdmissionProfile, ho_so[1])).status = "draft"
+    (await db.get(models.Lead, nho)).email = LEAD_GOC["email"]
+    nam_truoc = await _them_ho_so_nam_truoc(db, nho)
+    await db.commit()
+    return nho, ho_so[1], nam_truoc
+
+
+async def _sua_ho_so_roi_luu(phien, ma: int, nguoi_sua, **truong) -> None:
+    await admission_service.update_profile(phien, ma, truong, nguoi_sua)
+    await phien.commit()
+
+
 def _xin_ho_so(ma: int, **kieu):
     return (
         select(models.AdmissionProfile.id).where(models.AdmissionProfile.id == ma)
@@ -409,7 +423,7 @@ async def test_sua_lead_giu_ho_so_truoc_lead(
     await db.commit()
 
     async with mo_phien(2) as (xet, sua, chay):
-        await xet.execute(_xin_ho_so(ma_ho_so))
+        await xet.execute(_xin_ho_so(ma_ho_so, **DANG_GHI))
         luot = chay(_sua_lead(sua, nho, admin_user, **{truong: moi}))
         await cho_bi_chan(xet, luot, models.AdmissionProfile)
         con_trong = await xet.scalar(_xin_lead(nho, skip_locked=True))
@@ -557,7 +571,7 @@ async def test_sua_lead_giu_nhieu_ho_so_theo_id_tang(db, hai_ho_so_nguoc, admin_
     await db.commit()
 
     async with mo_phien(3) as (xet, sua, thu, chay):
-        await xet.execute(_xin_ho_so(ma_nho))
+        await xet.execute(_xin_ho_so(ma_nho, **DANG_GHI))
         luot = chay(_sua_lead_roi_luu(sua, nho, admin_user, full_name="Họ Tên Mới"))
         await cho_bi_chan(xet, luot, models.AdmissionProfile)
         con_trong = await thu.scalar(_xin_ho_so(ma_lon, skip_locked=True))
@@ -581,12 +595,12 @@ async def test_lead_co_them_ho_so_trong_luc_cho_thi_nha_lead_roi_moi_cho_tiep(
     await db.commit()
 
     async with mo_phien(4) as (xet, xet_moi, sua, thu, chay):
-        await xet.execute(_xin_ho_so(ho_so[1]))
+        await xet.execute(_xin_ho_so(ho_so[1], **DANG_GHI))
         luot = chay(_sua_lead_roi_luu(sua, nho, admin_user, full_name="Họ Tên Mới"))
         await cho_bi_chan(xet, luot, models.AdmissionProfile)
         ma_moi = await _them_ho_so_nam_truoc(xet_moi, nho)
         await xet_moi.commit()
-        await xet_moi.execute(_xin_ho_so(ma_moi))
+        await xet_moi.execute(_xin_ho_so(ma_moi, **DANG_GHI))
         await xet.commit()
         await cho_bi_chan(xet_moi, luot, models.AdmissionProfile)
         con_trong = await thu.scalar(_xin_lead(nho, skip_locked=True))
@@ -656,79 +670,164 @@ async def test_sua_lead_ghi_sang_ho_so_theo_gia_tri_doc_duoi_khoa(db, hai_ho_so_
     assert tuple(ten) == (ten_cu, ten_cu)
 
 
-@pytest.mark.parametrize("trong_luc_cho", ["ho_so_khac_duoc_duyet", "lead_ngung_tu_van"])
-async def test_sua_so_dien_thoai_o_ho_so_xet_luat_khi_da_giu_lead(
-    db, hai_ho_so_nguoc, admin_user, trong_luc_cho
+@pytest.mark.parametrize("trong_luc_cho, gui, loi", [
+    ("ho_so_khac_duoc_duyet", {"phone": "0987654321"}, None),
+    ("lead_ngung_tu_van", {"phone": "0987654321"}, BusinessRuleViolation),
+    ("so_ay_thanh_so_phu", {"phone": "0987654321"}, ValidationError),
+    ("lead_sang_don_vi_khac", {"email": "trung@example.com"}, None),
+])
+async def test_sua_ho_so_xet_luat_theo_lead_doc_khi_da_giu(
+    db, hai_ho_so_nguoc, admin_user, trong_luc_cho, gui, loi
 ):
-    """Đang đợi lead thì hồ sơ khác của lead được duyệt, hoặc lead ngừng tư vấn: từ lúc ấy số điện
-    thoại của lead không được đổi nữa. Xét luật từ trước khi giữ lead thì vẫn đổi."""
-    nho, _, ho_so = hai_ho_so_nguoc
+    """Trong lúc đợi lead: hồ sơ khác của lead được duyệt, lead ngừng tư vấn, hoặc số sắp ghi vừa
+    thành số phụ, thì không được đổi số nữa; lead sang đơn vị khác thì thư trùng ở đơn vị cũ
+    không còn là trùng. Xét theo lead đọc từ trước khi đợi thì cả bốn đều sai."""
+    nho, lon, ho_so = hai_ho_so_nguoc
     ma_nam_truoc = await _them_ho_so_nam_truoc(db, nho)
     db.add(models.ConsultationStatus(
         id="NGUNG_TU_VAN", name="Ngừng tư vấn", color_code="#000000", is_final=True, phase="consultation",
     ))
-    so_cu = await db.scalar(select(models.Lead.phone).where(models.Lead.id == nho))
+    (await db.get(models.Lead, lon)).email = "trung@example.com"
+    don_vi_khac = models.OrganizationUnit(name="Đơn vị khác", type="department")
+    db.add(don_vi_khac)
+    await db.flush()
+    lenh, ma = {
+        "ho_so_khac_duoc_duyet": ("admission_profile SET status = 'approved'", ho_so[1]),
+        "lead_ngung_tu_van": ("lead SET consultation_status_id = 'NGUNG_TU_VAN'", nho),
+        "so_ay_thanh_so_phu": ("lead SET phone2 = '0987654321'", nho),
+        "lead_sang_don_vi_khac": (f"lead SET unit_id = {don_vi_khac.id}", nho),
+    }[trong_luc_cho]
+    [(truong, moi)] = gui.items()
+    cot = select(getattr(models.Lead, truong)).where(models.Lead.id == nho)
+    cu = await db.scalar(cot)
     await db.commit()
 
     async with mo_phien(2) as (kia, sua, chay):
-        await kia.execute(_xin_lead(nho))
-        if trong_luc_cho == "ho_so_khac_duoc_duyet":
-            await kia.execute(
-                text("UPDATE admission_profile SET status = 'approved' WHERE id = :ma"), {"ma": ho_so[1]}
-            )
-        else:
-            await kia.execute(
-                text("UPDATE lead SET consultation_status_id = 'NGUNG_TU_VAN' WHERE id = :ma"), {"ma": nho}
-            )
-        luot = chay(admission_service.update_profile(
-            sua, ma_nam_truoc, {"phone": "0987654321"}, admin_user
-        ))
+        await kia.execute(_xin_lead(nho, **DANG_GHI))
+        await kia.execute(text(f"UPDATE {lenh} WHERE id = :ma"), {"ma": ma})
+        luot = chay(_sua_ho_so_roi_luu(sua, ma_nam_truoc, admin_user, **gui))
         await cho_bi_chan(kia, luot, models.Lead)
         await kia.commit()
-        if trong_luc_cho == "ho_so_khac_duoc_duyet":
-            await asyncio.wait_for(luot, 20)
-            await sua.commit()
-        else:
-            with pytest.raises(BusinessRuleViolation):
+        if loi:
+            with pytest.raises(loi):
                 await asyncio.wait_for(luot, 20)
-            await sua.rollback()
+        else:
+            await asyncio.wait_for(luot, 20)
 
-    assert so_cu == await db.scalar(select(models.Lead.phone).where(models.Lead.id == nho))
+    assert await db.scalar(cot) == (moi if trong_luc_cho == "lead_sang_don_vi_khac" else cu)
 
 
-async def test_hai_ho_so_khac_nam_doi_ten_cung_luc_thi_phien_ban_lead_tang_hai_lan(
-    db, hai_ho_so_nguoc, admin_user
+LEAD_GOC = {"full_name": "Referred Lead 1", "phone": "0922000001", "email": "goc@example.com"}
+
+
+@pytest.mark.parametrize("gui_truoc, gui_sau, cac_lan_ghi", [
+    pytest.param(
+        {"full_name": "Tên Trước"}, {"full_name": "Tên Sau"},
+        [{"full_name": "Tên Trước"}, {"full_name": "Tên Sau"}], id="khac_ten",
+    ),
+    pytest.param(
+        {"full_name": "Tên Mới"}, {"full_name": "Tên Mới"}, [{"full_name": "Tên Mới"}], id="cung_ten",
+    ),
+    pytest.param(
+        {"phone": "0987654321"}, {"phone": "+84 987 654 321"}, [{"phone": "0987654321"}], id="cung_so",
+    ),
+    pytest.param(
+        {"email": "moi@example.com"}, {"email": "Moi@Example.com"}, [{"email": "moi@example.com"}],
+        id="cung_thu",
+    ),
+    pytest.param(
+        {"phone": "0987654321"}, {**LEAD_GOC, "full_name": "Tên Sau"},
+        [{"phone": "0987654321"}, {"full_name": "Tên Sau"}], id="gui_kem_so_cu",
+    ),
+    pytest.param(
+        {"email": "moi@example.com"}, {**LEAD_GOC, "full_name": "Tên Sau"},
+        [{"email": "moi@example.com"}, {"full_name": "Tên Sau"}], id="gui_kem_thu_cu",
+    ),
+    pytest.param(
+        {"full_name": "Tên Trước"}, {**LEAD_GOC, "email": "moi@example.com"},
+        [{"full_name": "Tên Trước"}, {"email": "moi@example.com"}], id="gui_kem_ten_cu",
+    ),
+    pytest.param(
+        {"phone": "0987654321"}, {"full_name": "Tên Sau", "phone": "0987654321"},
+        [{"phone": "0987654321"}, {"full_name": "Tên Sau"}], id="trung_mot_phan",
+    ),
+])
+async def test_hai_ho_so_khac_nam_cung_sua_thi_chi_ghi_phan_lead_con_khac(
+    db, hai_ho_so_nhap, admin_user, gui_truoc, gui_sau, cac_lan_ghi
 ):
-    """Form sửa lead dựa vào số phiên bản để biết mình đã cũ. Hai lượt ghi mà ra cùng một số thì
-    form mở giữa hai lượt ấy vẫn lưu được, đè mất lượt sau."""
-    nho, _, ho_so = hai_ho_so_nguoc
-    (await db.get(models.AdmissionProfile, ho_so[1])).status = "draft"
-    ma_nam_truoc = await _them_ho_so_nam_truoc(db, nho)
-    phien_ban = await db.scalar(select(models.Lead.version).where(models.Lead.id == nho))
+    """Form sửa lead dựa vào số phiên bản để biết mình đã cũ: hai lượt ghi mà ra cùng một số thì
+    form mở ở giữa đè mất lượt sau, còn không ghi gì mà vẫn tăng số thì form ấy bị từ chối oan.
+    Trường gửi kèm đúng như lead đang có thì không được đè giá trị người khác vừa lưu."""
+    lead_id, nam_nay, nam_truoc = hai_ho_so_nhap
+    phien_ban = await db.scalar(select(models.Lead.version).where(models.Lead.id == lead_id))
+    bang_so = select(models.LeadPhoneIdentity.id, models.LeadPhoneIdentity.phone_normalized).where(
+        models.LeadPhoneIdentity.lead_id == lead_id
+    )
     await db.commit()
 
     async with mo_phien(2) as (truoc, sau, chay):
-        await admission_service.update_profile(
-            truoc, ho_so[1], {"full_name": "Tên Ở Hồ Sơ Năm Nay"}, admin_user
-        )
-        luot = chay(admission_service.update_profile(
-            sau, ma_nam_truoc, {"full_name": "Tên Ở Hồ Sơ Năm Trước"}, admin_user
-        ))
+        await admission_service.update_profile(truoc, nam_nay, gui_truoc, admin_user)
+        luot = chay(admission_service.update_profile(sau, nam_truoc, gui_sau, admin_user))
         await cho_bi_chan(truoc, luot, models.Lead)
         await truoc.commit()
         await asyncio.wait_for(luot, 20)
+        so_luot_truoc_ghi = (await truoc.execute(bang_so)).all()
         await sau.commit()
 
-    da_luu = (await db.execute(
-        select(models.Lead.full_name, models.Lead.version).where(models.Lead.id == nho)
+    da_luu, nhat_ky = {**LEAD_GOC, "version": phien_ban}, []
+    for ghi in cac_lan_ghi:
+        nhat_ky.append({t: {"old": da_luu[t], "new": moi} for t, moi in ghi.items()})
+        da_luu.update(ghi, version=da_luu["version"] + 1)
+    lead = (await db.execute(
+        select(models.Lead.full_name, models.Lead.phone, models.Lead.email, models.Lead.version)
+        .where(models.Lead.id == lead_id)
     )).one()
-    assert tuple(da_luu) == ("Tên Ở Hồ Sơ Năm Trước", phien_ban + 2)
-    nhat_ky = await db.scalar(
+    assert lead._asdict() == da_luu
+    assert nhat_ky == (await db.scalars(
         select(models.EntityAuditLog.changes)
-        .where(models.EntityAuditLog.entity_type == "Lead", models.EntityAuditLog.entity_id == nho)
-        .order_by(models.EntityAuditLog.id.desc()).limit(1)
+        .where(models.EntityAuditLog.entity_type == "Lead", models.EntityAuditLog.entity_id == lead_id)
+        .order_by(models.EntityAuditLog.id)
+    )).all()
+    assert (await db.execute(bang_so)).all() == so_luot_truoc_ghi
+
+
+async def test_hai_ho_so_khac_nam_cung_dung_cho_lead_thi_khong_cho_vong(db, hai_ho_so_nhap, admin_user):
+    """Hai lượt cùng đứng chờ lead rồi được thả một lúc. Giữ lead ở mức mà nhiều bên cùng giữ được
+    thì cả hai cùng qua, rồi chờ nhau lúc ghi."""
+    lead_id, *ho_so = hai_ho_so_nhap
+    phien_ban = await db.scalar(select(models.Lead.version).where(models.Lead.id == lead_id))
+    await db.commit()
+
+    async with mo_phien(3) as (giu, mot, hai, chay):
+        await giu.execute(_xin_lead(lead_id, **DANG_GHI))
+        luot = []
+        for phien, ma in zip((mot, hai), ho_so):
+            pid = await pid_cua(phien)
+            luot.append(chay(_sua_ho_so_roi_luu(phien, ma, admin_user, full_name=f"Tên Ở Hồ Sơ {ma}")))
+            await cho_bi_chan(giu, luot[-1], models.Lead, pid)
+        await giu.rollback()
+        await asyncio.wait_for(asyncio.gather(*luot), 60)
+
+    assert phien_ban + 2 == await db.scalar(
+        select(models.Lead.version).where(models.Lead.id == lead_id)
     )
-    assert nhat_ky["full_name"] == {"old": "Tên Ở Hồ Sơ Năm Nay", "new": "Tên Ở Hồ Sơ Năm Trước"}
+
+
+async def test_sua_ho_so_gui_kem_dinh_danh_khong_doi_thi_khong_cho_lead(db, hai_ho_so_nhap, admin_user):
+    """Form hồ sơ luôn gửi kèm họ tên, số và thư. Không đổi trường nào trong đó thì không có gì để
+    ghi xuống lead, nên không được đứng đợi người đang giữ lead."""
+    lead_id, nam_nay, _ = hai_ho_so_nhap
+    await db.commit()
+
+    async with mo_phien(2) as (giu, sua, chay):
+        await giu.execute(_xin_lead(lead_id))
+        await asyncio.wait_for(chay(
+            _sua_ho_so_roi_luu(sua, nam_nay, admin_user, place_of_birth="Nơi khác", **LEAD_GOC)
+        ), 20)
+    da_luu = await db.scalar(
+        select(models.AdmissionProfile.place_of_birth).where(models.AdmissionProfile.id == nam_nay)
+    )
+    assert da_luu == "Nơi khác"
 
 
 async def test_sua_so_dien_thoai_o_ho_so_giu_lead_truoc_bang_so(db, hai_ho_so_nguoc, admin_user):
@@ -743,7 +842,7 @@ async def test_sua_so_dien_thoai_o_ho_so_giu_lead_truoc_bang_so(db, hai_ho_so_ng
     await db.commit()
 
     async with mo_phien(3) as (giu, sua, thu, chay):
-        await giu.execute(_xin_lead(nho))
+        await giu.execute(_xin_lead(nho, **DANG_GHI))
         luot = chay(admission_service.update_profile(
             sua, ho_so[1], {"phone": "0987654321"}, admin_user
         ))

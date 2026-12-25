@@ -2,8 +2,9 @@
 
 Hỏi ``pg_blocking_pids`` của ĐÚNG phiên trong ca: đếm khoá chờ trên cả cụm thì một phiên
 khác đang chờ việc của nó cũng làm ca thử thả khoá sớm. Phải chờ ở ĐÚNG bảng nữa: chờ một
-dòng thì phiên ấy giữ, hoặc xin, khoá ``tuple`` của bảng đó. Lấy pid từ ``pg_locks`` vì
-``pg_stat_activity`` đứng yên trong một giao dịch.
+dòng thì phiên ấy giữ, hoặc xin, khoá ``tuple`` của bảng đó. Phiên đã giữ chung dòng ấy rồi mới
+nâng mức thì KHÔNG có khoá ``tuple``, nên ca thử đỏ; đó là lỗi thật: phải xin đủ mức từ đầu.
+Lấy pid từ ``pg_locks`` vì ``pg_stat_activity`` đứng yên trong một giao dịch.
 """
 import asyncio
 from contextlib import asynccontextmanager
@@ -12,6 +13,11 @@ from typing import Optional
 from sqlalchemy import text
 
 from app.database import AsyncSessionLocal
+
+# Hai mức khoá thấp nhất mà một lượt ghi thật giữ, để truyền cho ``with_for_update``. Ca thử giữ sẵn
+# ở mức cao hơn thì lượt đang thử xin khoá quá thấp cũng vẫn phải chờ, và ca thử không thấy gì.
+DANG_GHI = {"key_share": True}  # một câu UPDATE thường
+VUA_THEM_DONG_CON = {"read": True, "key_share": True}  # thêm tư vấn, giấy tờ, …: giữ chung dòng cha
 
 _DANG_CHO = text(
     """

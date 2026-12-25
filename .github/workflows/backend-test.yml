@@ -1854,12 +1854,13 @@ jobs:
           # của `tests/conftest.py` gốc + cặp Postgres / Redis; trọng số nightly ~93 giây (`pytest_shard_weights.json`). CHƯA đo
           # thời gian lát sau khi thêm. 5n không khoá digest selector (chỉ Tier 2 / 4) ⇒ không đổi `SHA_HOP_SELECTOR_*`. Ghim
           # WHOLE-FILE; tệp ở ĐÚNG MỘT lát (CLAUDE.md §11).
-          # Hỗ trợ cán bộ thao tác với lead — năm tệp vào lát này: việc ưu tiên + tác vụ tính lại giờ hẹn vừa qua (CSDL thật,
+          # Hỗ trợ cán bộ thao tác với lead — sáu tệp vào lát này: việc ưu tiên + tác vụ tính lại giờ hẹn vừa qua (CSDL thật,
           # hai phiên thật), cảnh báo tin hỏng nêu kênh và mã lỗi (CSDL thật, câu SQL sai thật trong điểm lưu), và tệp cũ
           # `test_notification_d3.py` (gói sửa bản giả của nó, trước đây chỉ nightly chạy); thêm `test_lead_assigned_at.py`
           # (ngày giao lead: mỗi đường đổi người phụ trách một ca + khoá tĩnh) và `test_lead_lock_order.py` (thứ tự khoá của
-          # các đường giao nhiều lead, phiên thật tranh khoá). Ở 5n vì lát nhẹ và không khoá digest. Ghim WHOLE-FILE; mỗi tệp
-          # ở ĐÚNG MỘT lát.
+          # các đường giao nhiều lead, phiên thật tranh khoá), và tệp cũ `test_admission_profile_identity_sync.py` (sửa hồ sơ
+          # đẩy họ tên / số / thư xuống lead: gói viết lại hàm ấy, trước đây chỉ nightly chạy). Ở 5n vì lát nhẹ và không khoá
+          # digest. Ghim WHOLE-FILE; mỗi tệp ở ĐÚNG MỘT lát.
           - tier: Tier 5n — GĐ2 danh mục THCS + công cụ ghép
             tests: >-
               tests/unit/test_vn_school_thcs_noi_bo_ddl.py
@@ -1885,6 +1886,7 @@ jobs:
               tests/services/test_officer_priority_actions.py
               tests/services/test_lead_assigned_at.py
               tests/services/test_lead_lock_order.py
+              tests/services/test_admission_profile_identity_sync.py
               tests/repositories/test_notification_alert_reasons.py
               tests/unit/test_notification_d3.py
           # Gói P1 (03-12-2026) — TÁCH `tests/security/test_admin_cache_security_keys.py` khỏi Tier 5 sang lát RIÊNG này.

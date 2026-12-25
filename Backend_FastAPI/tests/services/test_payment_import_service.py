@@ -41,7 +41,7 @@ from app.utils.exceptions import (
     ConflictError,
     ResourceNotFoundError,
 )
-from tests._cho_khoa import cho_bi_chan, mo_phien
+from tests._cho_khoa import VUA_THEM_DONG_CON, cho_bi_chan, mo_phien
 
 MATCHED = PaymentImportRowStatusEnum.matched.value
 WARNED = PaymentImportRowStatusEnum.warned.value
@@ -1680,14 +1680,14 @@ class TestVoidBatch:
         await db.flush()
         return TUITION_PAID_STATUS
 
-    @pytest.mark.parametrize("dang_bi_giu", ["lead", "ho_so"])
+    @pytest.mark.parametrize("dang_bi_giu", ["lead", "ho_so", "khoan_phi"])
     @pytest.mark.parametrize("buoc", ["ghi_lo", "huy_lo"])
     async def test_khoa_lead_theo_id_tang(
         self, db, seeded_dependencies, admin_user, buoc, dang_bi_giu
     ):
         """Khoản phí và dòng tệp ở đây xếp ngược id lead. Câu khoá từng khoản phí kéo theo cả
         dòng lead: đi theo khoản phí thì chờ vòng với lô giao lead (luôn theo id lead). Và
-        hồ sơ phải khoá hết trước lead nào, như lô duyệt."""
+        khoản phí, rồi hồ sơ, phải khoá hết trước lead nào, như đường ghi tay và lô duyệt."""
         await self._seed_sts10(db)
         await _seed_system_user(db)
         await _seed_cash_method(db)
@@ -1701,13 +1701,14 @@ class TestVoidBatch:
         dot = [(1, "10000000", "issued", "0", "0")]
         cccd = ["001234567801", "001234567802"]
         ho_so_1, _, _ = await _seed_tuition(db, seeded_dependencies, citizen_id=cccd[0], invoices=dot)
-        ho_so_2, _, _ = await _seed_tuition(db, seeded_dependencies, citizen_id=cccd[1], invoices=dot)
+        ho_so_2, phi_2, _ = await _seed_tuition(db, seeded_dependencies, citizen_id=cccd[1], invoices=dot)
         ho_so_2.lead_id = lead_nho.id
         nho, lon, admin_id = lead_nho.id, ho_so_1.lead_id, admin_user.id
         assert nho < lon
         cot_giu, id_giu, phai_trong = {
             "lead": (models.Lead.id, nho, [lon]),
             "ho_so": (models.AdmissionProfile.id, ho_so_1.id, [nho, lon]),
+            "khoan_phi": (Fee.id, phi_2.id, [nho, lon]),
         }[dang_bi_giu]
         batch, _ = await pis.preview_import(
             db,
@@ -1733,7 +1734,9 @@ class TestVoidBatch:
             await db.commit()
 
         async with mo_phien(3) as (giu, phien, thu, chay):
-            await giu.execute(select(cot_giu).where(cot_giu == id_giu).with_for_update())
+            await giu.execute(
+                select(cot_giu).where(cot_giu == id_giu).with_for_update(**VUA_THEM_DONG_CON)
+            )
             luot = chay((_ghi_lo if buoc == "ghi_lo" else _huy_lo)(phien))
             await cho_bi_chan(giu, luot, cot_giu.class_)
             con_trong = (await thu.scalars(
