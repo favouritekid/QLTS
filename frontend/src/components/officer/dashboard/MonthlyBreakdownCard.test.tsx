@@ -58,6 +58,7 @@ function makePlan(overrides: Partial<OfficerKpiPlanResponse> = {}): OfficerKpiPl
 
   return {
     fiscal_year: 2026,
+    as_of: "2026-10-31",
     annual_target: 84,
     achieved_ytd: 16,
     progress_pct: 19.0,
@@ -262,6 +263,33 @@ describe("MonthlyBreakdownCard", () => {
     const cells = within(footer).getAllByRole("cell");
     // Footer actual cell (index 2) should show sum=8, NOT achieved_ytd=99
     expect(cells[2].textContent).toBe("8");
+  });
+
+  it("không tháng nào có số lượt tư vấn thì ô tổng cũng để trống, không phải 0", async () => {
+    const user = userEvent.setup();
+    const plan = makePlan();
+    const months = plan.months.map((m) => ({
+      ...m,
+      working_days: null,
+      consultations_monthly_total: null,
+    }));
+    render(<MonthlyBreakdownCard plan={{ ...plan, months }} />);
+    await user.click(screen.getByRole("button", { name: /Kế hoạch theo tháng/i }));
+    const footer = within(screen.getByTestId("monthly-breakdown-table"))
+      .getAllByRole("row")
+      .at(-1)!;
+    expect(within(footer).getAllByRole("cell")[4].textContent).toBe("—");
+  });
+
+  it("nói rõ số cả năm ở đầu bảng tính tới ngày nào", async () => {
+    const user = userEvent.setup();
+    render(<MonthlyBreakdownCard plan={makePlan()} />);
+    await user.click(screen.getByRole("button", { name: /Kế hoạch theo tháng/i }));
+    expect(
+      screen.getByText(
+        /Số cả năm ở đầu bảng tính tới 31\/10\/2026, không theo khoảng ngày đang lọc\./,
+      ),
+    ).toBeInTheDocument();
   });
 
   // ---------------------------------------------------------------------------

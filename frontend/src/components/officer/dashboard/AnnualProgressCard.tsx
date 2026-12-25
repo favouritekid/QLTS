@@ -15,6 +15,7 @@ import { Progress } from "@/components/ui/progress";
 import type { AnnualProgressInfo } from "@/hooks/useDashboardStats";
 import { formatInt, formatPercent } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { formatNgayVN } from "@/lib/utils/vn-date";
 
 interface AnnualProgressCardProps {
   progress: AnnualProgressInfo | null | undefined;
@@ -51,6 +52,9 @@ export function AnnualProgressCard({ progress, className }: AnnualProgressCardPr
             value={Math.min(progress.progress_pct, 100)}
             className="h-3"
           />
+          <p className="text-xs text-muted-foreground">
+            Đã nhập học tính tới {formatNgayVN(progress.as_of)}
+          </p>
           {progress.allocated_target != null && (
             <p className="text-xs text-muted-foreground">
               Đã giao cho cán bộ {formatInt(progress.allocated_target)} trên{" "}

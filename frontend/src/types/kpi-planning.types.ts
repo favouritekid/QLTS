@@ -147,6 +147,8 @@ export interface AllocateResponse extends AllocationSummary {
 
 export interface ReleaseRequest {
   from_month?: number;
+  /** Chỉ tiêu năm người bấm đang thấy. Khác số thật thì máy chủ trả 409. */
+  current_target: number;
   reason: string;
 }
 

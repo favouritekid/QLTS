@@ -72,6 +72,21 @@ describe("describeChanges", () => {
     ]);
   });
 
+  it("hai tỷ lệ chỉ khác nhau ở số lẻ thứ hai vẫn hiện ra khác nhau", () => {
+    expect(
+      describeChanges({
+        sla_target: { old: 82.55, new: 82.58 },
+        "month_7.win_rate": {
+          old: { value: 82.55, overridden: false },
+          new: { value: 82.58, overridden: true },
+        },
+      }),
+    ).toEqual([
+      "Liên hệ đúng hạn: 82,55% → 82,58%",
+      "Tháng 7, Tỷ lệ chốt (%): 82,55 (máy tính) → 82,58 (đặt tay)",
+    ]);
+  });
+
   it("ô lạ thì bỏ qua, không hiện tên biến cho người dùng", () => {
     expect(describeChanges({ is_active: { old: true, new: false } })).toEqual([]);
   });

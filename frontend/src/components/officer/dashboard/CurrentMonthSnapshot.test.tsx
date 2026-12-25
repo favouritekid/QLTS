@@ -33,6 +33,7 @@ const currentMonth = now.getMonth() + 1;
 function makePlan(monthOverrides: Record<string, any> = {}) {
   return {
     fiscal_year: now.getFullYear(),
+    as_of: "2026-10-31",
     annual_target: 80,
     achieved_ytd: 40,
     progress_pct: 50,

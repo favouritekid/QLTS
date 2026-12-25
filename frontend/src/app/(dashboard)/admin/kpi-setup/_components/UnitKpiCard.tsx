@@ -171,8 +171,9 @@ function UnitDialogs({
       />
     );
   }
-  // Bị từ chối vì có người đổi trước thì bảng tải lại: hộp đang mở phải theo số mới.
-  // Không còn dòng thì giữ số lúc mở; tháo hộp giữa chừng là lệnh đóng hộp không chạy.
+  // Hộp giữ đúng kế hoạch lúc mở, còn số thì theo bảng mới nhất để báo được khi có người
+  // vừa đổi. Không còn dòng thì giữ số lúc mở; tháo hộp giữa chừng là lệnh đóng hộp không
+  // chạy.
   const officer =
     unit.officers.find((o) => o.officer_id === dialog.officer.officer_id) ??
     dialog.officer;
@@ -180,7 +181,7 @@ function UnitDialogs({
     return (
       <ReleaseDialog
         {...{ unitName, officer, openMonth, onClose }}
-        officerPlanId={officer.plan_id ?? dialog.planId}
+        officerPlanId={dialog.planId}
         defaultMonth={report.default_release_month ?? openMonth}
       />
     );
@@ -188,7 +189,7 @@ function UnitDialogs({
   return (
     <OfficerTargetDialog
       {...{ unit, officer, openMonth, onClose }}
-      unitPlanId={unit.plan_id ?? dialog.planId}
+      unitPlanId={dialog.planId}
     />
   );
 }

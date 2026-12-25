@@ -101,6 +101,9 @@ export function WorkingDaysDialog({
 }) {
   const [text, setText] = useState(String(month.working_days));
   const days = parseNumber(text, { min: 0, max: 31, integer: true });
+  // Đặt tay đúng bằng số đếm theo lịch vẫn là một việc: từ đó tháng ấy thôi theo lịch.
+  const unchanged =
+    days === month.working_days && month.overridden_fields.working_days;
   const override = useOverrideWorkingDays();
 
   return (
@@ -108,7 +111,7 @@ export function WorkingDaysDialog({
       title={`Sửa ngày công tháng ${month.month}`}
       description="Thay cho số ngày đếm theo lịch nghỉ. Bỏ số đặt tay thì trở về lịch."
       confirmLabel="Lưu"
-      disabled={days === null || days === month.working_days}
+      disabled={days === null || unchanged}
       pending={override.isPending}
       onConfirm={(reason) => {
         if (days !== null) {

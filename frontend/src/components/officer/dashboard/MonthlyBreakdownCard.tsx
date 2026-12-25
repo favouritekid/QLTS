@@ -11,6 +11,7 @@ import { useState } from "react";
 import { ChevronDown, ChevronUp, CalendarDays } from "lucide-react";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
+import { formatNgayVN } from "@/lib/utils/vn-date";
 import type { OfficerKpiPlanResponse } from "@/lib/api/officer";
 
 interface MonthlyBreakdownCardProps {
@@ -76,6 +77,7 @@ export function MonthlyBreakdownCard({ plan, isLoading, expanded: controlledExpa
   // Compute footer totals from displayed rows (must match table body)
   const hasTarget = plan.months.some((m) => m.enrollment_target != null);
   const hasActual = plan.months.some((m) => m.enrollment_actual != null);
+  const hasConsult = plan.months.some((m) => m.consultations_monthly_total != null);
   const totalTarget = plan.months.reduce(
     (sum, m) => sum + (m.enrollment_target ?? 0), 0
   );
@@ -254,7 +256,7 @@ export function MonthlyBreakdownCard({ plan, isLoading, expanded: controlledExpa
                     {fmtNum(hasActual ? totalActual : null)}
                   </td>
                   <td className="px-3 py-2 text-right text-muted-foreground">—</td>
-                  <td className="px-3 py-2 text-right tabular-nums">{fmtNum(totalConsultMonthly)}</td>
+                  <td className="px-3 py-2 text-right tabular-nums">{fmtNum(hasConsult ? totalConsultMonthly : null)}</td>
                   <td className="px-3 py-2 text-right text-muted-foreground">—</td>
                   <td className="px-3 py-2 text-right text-muted-foreground">—</td>
                 </tr>
@@ -263,7 +265,7 @@ export function MonthlyBreakdownCard({ plan, isLoading, expanded: controlledExpa
           </div>
           <p className="px-4 py-2 text-xs text-muted-foreground">
             Thực tế từng tháng cập nhật mỗi đêm, tính từ khi được giao chỉ tiêu. Số cả năm ở
-            đầu bảng đếm ngay.
+            đầu bảng tính tới {formatNgayVN(plan.as_of)}, không theo khoảng ngày đang lọc.
           </p>
         </CardContent>
       )}

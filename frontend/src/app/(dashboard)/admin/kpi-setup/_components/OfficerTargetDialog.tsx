@@ -7,8 +7,13 @@ import { NumberField, parseNumber } from "@/components/kpi/NumberField";
 import { useAllocateOfficers } from "@/hooks/useKpiPlanning";
 import { formatInt } from "@/lib/format";
 import type { OfficerCoverage, UnitCoverage } from "@/types/kpi-setup.types";
-import { describeRemaining } from "./describe-remaining";
+import {
+  describeHolding,
+  describeRemaining,
+  describeTargetChange,
+} from "./describe-remaining";
 import { MonthSelect } from "./MonthSelect";
+import { ChangedNotice, useSeenNumbers } from "./seen-numbers";
 
 interface Props {
   unit: UnitCoverage;
@@ -30,6 +35,8 @@ export function OfficerTargetDialog({
   const [text, setText] = useState(current > 0 ? String(current) : "");
   const [fromMonth, setFromMonth] = useState(openMonth);
   const allocate = useAllocateOfficers(unitPlanId);
+  const saving = allocate.isPending || allocate.isSuccess;
+  const { seen, changed, accept } = useSeenNumbers(saving ? undefined : current);
 
   const target = parseNumber(text, { min: 1, max: 10_000, integer: true });
   const invalid = text !== "" && target === null;
@@ -43,7 +50,7 @@ export function OfficerTargetDialog({
       title={officer.plan_id === null ? "Giao chỉ tiêu" : "Sửa chỉ tiêu"}
       description={`${officer.officer_name} · ${unit.unit_name}`}
       confirmLabel="Lưu"
-      disabled={target === null || (target === current && fromMonth === openMonth)}
+      disabled={target === null || tooMany || changed}
       pending={allocate.isPending}
       onConfirm={(reason) => {
         if (target === null) return;
@@ -66,9 +73,13 @@ export function OfficerTargetDialog({
     >
       {current > 0 && (
         <p className="text-sm text-muted-foreground">
-          Đang có {formatInt(current)} em cả năm, trong đó còn giữ{" "}
-          {formatInt(officer.held_target)} em từ tháng {openMonth}.
+          {describeHolding(officer, openMonth)}
         </p>
+      )}
+      {changed && (
+        <ChangedNotice onAccept={accept}>
+          {describeTargetChange(seen ?? 0, current)}
+        </ChangedNotice>
       )}
       <NumberField
         label="Chỉ tiêu cả năm (em)"

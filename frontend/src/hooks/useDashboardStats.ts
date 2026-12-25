@@ -200,6 +200,8 @@ export interface EnhancedOfficerStats {
 export interface AnnualProgressInfo {
   kpi_code: string;
   fiscal_year: number;
+  /** Số đã đạt đếm tới hết ngày này: ngày cuối kỳ đang lọc, hoặc hôm nay. */
+  as_of: string;
   annual_target: number;
   achieved_ytd: number;
   progress_pct: number;

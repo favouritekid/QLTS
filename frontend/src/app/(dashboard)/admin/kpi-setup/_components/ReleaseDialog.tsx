@@ -4,9 +4,10 @@ import { useState } from "react";
 
 import { KpiFormDialog } from "@/components/kpi/KpiFormDialog";
 import { useReleaseOfficer } from "@/hooks/useKpiPlanning";
-import { formatInt } from "@/lib/format";
 import type { OfficerCoverage } from "@/types/kpi-setup.types";
+import { describeHolding, describeTargetChange } from "./describe-remaining";
 import { MonthSelect } from "./MonthSelect";
+import { ChangedNotice, useSeenNumbers } from "./seen-numbers";
 
 interface Props {
   unitName: string;
@@ -26,11 +27,18 @@ export function ReleaseDialog({
   defaultMonth,
   onClose,
 }: Props) {
+  const current = officer.annual_target ?? 0;
   const [fromMonth, setFromMonth] = useState(defaultMonth);
   const release = useReleaseOfficer(officerPlanId);
+  const saving = release.isPending || release.isSuccess;
+  const { seen, changed, accept } = useSeenNumbers(saving ? undefined : current);
+  // Trả hết rồi giao lại là một kế hoạch khác, hộp này không được đụng tới.
+  const replaced = !saving && officer.plan_id !== officerPlanId;
   const describeHeld = () => {
+    if (replaced)
+      return "Chỉ tiêu mà hộp này đang mở đã được trả hết về đơn vị. Đóng hộp rồi xem lại bảng.";
     if (officer.held_target > 0)
-      return `Đang giữ ${formatInt(officer.held_target)} em từ tháng ${openMonth}. Phần trả về giao lại được cho người khác.`;
+      return `${describeHolding(officer, openMonth)} Phần trả về giao lại được cho người khác.`;
     if (officer.is_holding)
       return "Các tháng còn lại là 0 em nhưng vẫn đang giao cho cán bộ này. Trả về thì đơn vị khác mới giao được cho cán bộ ấy.";
     return `Cán bộ này không còn giữ chỉ tiêu nào từ tháng ${openMonth}.`;
@@ -41,14 +49,22 @@ export function ReleaseDialog({
       title="Trả chỉ tiêu về đơn vị"
       description={`${officer.officer_name} · ${unitName}`}
       confirmLabel="Trả về đơn vị"
-      disabled={!officer.is_holding}
+      disabled={!officer.is_holding || replaced || changed}
       pending={release.isPending}
       onConfirm={(reason) =>
-        release.mutate({ from_month: fromMonth, reason }, { onSuccess: onClose })
+        release.mutate(
+          { from_month: fromMonth, current_target: current, reason },
+          { onSuccess: onClose },
+        )
       }
       onClose={onClose}
     >
       <p className="text-sm text-muted-foreground">{describeHeld()}</p>
+      {changed && !replaced && (
+        <ChangedNotice onAccept={accept}>
+          {describeTargetChange(seen ?? 0, current)}
+        </ChangedNotice>
+      )}
       <MonthSelect
         label="Trả về từ tháng"
         openMonth={openMonth}

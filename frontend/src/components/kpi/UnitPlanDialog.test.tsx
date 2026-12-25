@@ -223,6 +223,44 @@ describe("UnitPlanDialog: sửa", () => {
     expect(save).toBeEnabled();
   });
 
+  it("xem trước bị từ chối thì khoá nút; sửa lại số, hay chỉ sửa mức liên hệ, thì lưu được", async () => {
+    const user = userEvent.setup();
+    const reason = "Chỉ tiêu đơn vị 90 em thấp hơn 100 em đã giao cho cán bộ.";
+    serve({
+      ...defaults,
+      [PREVIEW]: ({ body }: { body: unknown }) => {
+        const target = (body as KpiPlanPreviewRequest).annual_enrollment_target;
+        return target < 100
+          ? refuse(400, "KPI_UNIT_BELOW_ALLOCATED", reason)
+          : previewOf(target, { current_annual_target: 120 });
+      },
+    });
+    open(unitPlan());
+    await giveReason(user);
+    await retype(user, TARGET, "90");
+    expect(await screen.findByText(reason)).toBeInTheDocument();
+    const save = screen.getByRole("button", { name: "Lưu" });
+    expect(save).toBeDisabled();
+
+    await retype(user, TARGET, "110");
+    await waitFor(() => expect(screen.queryByText(reason)).not.toBeInTheDocument());
+    expect(save).toBeEnabled();
+  });
+
+  it("đơn vị đã giao vượt từ trước: vẫn sửa riêng được mức liên hệ", async () => {
+    const user = userEvent.setup();
+    const reason = "Chỉ tiêu đơn vị 120 em thấp hơn 150 em đã giao cho cán bộ.";
+    serve({
+      ...defaults,
+      [PREVIEW]: () => refuse(400, "KPI_UNIT_BELOW_ALLOCATED", reason),
+    });
+    open(unitPlan());
+    expect(await screen.findByText(reason)).toBeInTheDocument();
+    await giveReason(user);
+    await retype(user, SLA, "75");
+    expect(screen.getByRole("button", { name: "Lưu" })).toBeEnabled();
+  });
+
   it("chỉ gửi ô đã sửa, kèm lý do", async () => {
     const user = userEvent.setup();
     const calls = serve({ ...defaults, [UPDATE]: unitPlan() });

@@ -23,10 +23,11 @@ export const HISTORY_ACTION_LABELS: Record<string, string> = {
 type Formatter = (value: number) => string;
 
 const asWeight: Formatter = (value) => formatPercent(value * 100, 2);
+const asRate: Formatter = (value) => formatPercent(value, 2);
 
 const PLAN_FIELDS: Record<string, { label: string; format: Formatter }> = {
   annual_enrollment_target: { label: "Chỉ tiêu năm", format: formatInt },
-  sla_target: { label: "Liên hệ đúng hạn", format: formatPercent },
+  sla_target: { label: "Liên hệ đúng hạn", format: asRate },
   response_time_target: {
     label: "Thời gian phản hồi",
     format: (value) => `${value} giờ`,

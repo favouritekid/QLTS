@@ -21,6 +21,7 @@ import { parseApiError } from "@/lib/utils/api-errors";
 import type { SuggestedAllocation } from "@/types/kpi-planning.types";
 import { describeRemaining } from "./describe-remaining";
 import { MonthSelect } from "./MonthSelect";
+import { ChangedNotice, useSeenNumbers } from "./seen-numbers";
 
 interface Props {
   unitName: string;
@@ -57,6 +58,10 @@ export function EvenSplitDialog({
   const chosenIds =
     picked ?? items.filter((item) => item.chosen).map((item) => item.officer_id);
   const updating = !nobody && (suggestion.isFetching || suggestion.isPlaceholderData);
+  const saving = allocate.isPending || allocate.isSuccess;
+  const { changed: outdated, accept, forget } = useSeenNumbers(
+    updating || saving || !suggestion.data ? undefined : JSON.stringify(suggestion.data),
+  );
 
   const rows = items.map((item) => {
     const chosen = chosenIds.includes(item.officer_id);
@@ -80,8 +85,13 @@ export function EvenSplitDialog({
     (sum, row) => sum + (row.target ?? 0) - row.item.current_target,
     0,
   );
+  const available = Math.max(suggestion.data?.remaining ?? 0, 0);
+  const tooMany = added > available;
 
-  const restart = () => setEdits({});
+  const restart = () => {
+    setEdits({});
+    forget();
+  };
   const toggle = (item: SuggestedAllocation, checked: boolean) => {
     restart();
     setPicked(
@@ -96,7 +106,14 @@ export function EvenSplitDialog({
       title="Chia đều chỉ tiêu"
       description={unitName}
       confirmLabel="Lưu"
-      disabled={updating || invalid || changed.length === 0}
+      disabled={
+        updating ||
+        suggestion.isError ||
+        outdated ||
+        invalid ||
+        tooMany ||
+        changed.length === 0
+      }
       pending={allocate.isPending}
       className="sm:max-w-2xl"
       onConfirm={(reason) =>
@@ -140,7 +157,12 @@ export function EvenSplitDialog({
         </p>
       ) : (
         <div aria-busy={updating} className={updating ? "opacity-60" : undefined}>
-          <p className="mb-2 text-sm">
+          {outdated && (
+            <ChangedNotice onAccept={accept}>
+              Chỉ tiêu trong đơn vị vừa được đổi ở nơi khác, bảng dưới đây đã theo số mới.
+            </ChangedNotice>
+          )}
+          <p className="my-2 text-sm">
             Đem chia {formatInt(suggestion.data.pool)} em. Cả năm đơn vị{" "}
             {describeRemaining(suggestion.data.remaining)}.
           </p>
@@ -200,13 +222,14 @@ export function EvenSplitDialog({
           </div>
           <p
             className={
-              added > suggestion.data.remaining
+              tooMany
                 ? "mt-2 text-sm text-destructive"
                 : "mt-2 text-sm text-muted-foreground"
             }
           >
-            {added < 0 ? "Bớt" : "Thêm"} tất cả {formatInt(Math.abs(added))} em. Sau
-            khi lưu đơn vị {describeRemaining(suggestion.data.remaining - added)}.
+            {tooMany
+              ? `Thêm tất cả ${formatInt(added)} em, đơn vị chỉ còn giao được ${formatInt(available)} em.`
+              : `${added < 0 ? "Bớt" : "Thêm"} tất cả ${formatInt(Math.abs(added))} em. Sau khi lưu đơn vị ${describeRemaining(suggestion.data.remaining - added)}.`}
           </p>
         </div>
       )}

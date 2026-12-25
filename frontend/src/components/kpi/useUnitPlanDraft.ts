@@ -112,6 +112,9 @@ export function useUnitPlanDraft({
     target !== plan.annual_enrollment_target ||
     percents.some((n, i) => n !== Number(savedWeights[i]));
   const missingHolidays = splitsMonths && query.data?.holiday_warning != null;
+  // Xem trước chạy đúng luật của lúc lưu: đã từ chối những số này thì lưu cũng bị từ chối.
+  const refused =
+    splitsMonths && upToDate && query.error?.response?.status === 400;
 
   const valid =
     unitId !== null &&
@@ -120,7 +123,8 @@ export function useUnitPlanDraft({
     hours !== null &&
     weightsValid &&
     !alreadyPlanned &&
-    !missingHolidays;
+    !missingHolidays &&
+    !refused;
 
   const newPlan: KpiPlanCreate | null = valid
     ? {

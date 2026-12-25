@@ -15,6 +15,7 @@ import { AnnualProgressCard } from "./AnnualProgressCard";
 const PROGRESS: AnnualProgressInfo = {
   kpi_code: "enrollments_annual",
   fiscal_year: 2026,
+  as_of: "2026-06-30",
   annual_target: 1200,
   achieved_ytd: 45,
   progress_pct: 3.8,
@@ -27,6 +28,11 @@ describe("AnnualProgressCard", () => {
     expect(screen.getByText("45")).toBeInTheDocument();
     expect(screen.getByText("/ 1.200")).toBeInTheDocument();
     expect(screen.getByText("3,8%")).toBeInTheDocument();
+  });
+
+  it("nói rõ số đã đạt tính tới ngày nào", () => {
+    render(<AnnualProgressCard progress={PROGRESS} />);
+    expect(screen.getByText("Đã nhập học tính tới 30/06/2026")).toBeInTheDocument();
   });
 
   it("chưa giao thì nói chưa giao, không hiện số 0 nào", () => {

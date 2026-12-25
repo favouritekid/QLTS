@@ -178,6 +178,7 @@ export interface OfficerPlanMonthSummary {
 
 export interface OfficerKpiPlanResponse {
   fiscal_year: number;
+  as_of: string;                                // achieved_ytd đếm tới hết ngày này
   annual_target: number | null;                 // null = chưa giao chỉ tiêu
   achieved_ytd: number;
   progress_pct: number;

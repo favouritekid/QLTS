@@ -193,6 +193,25 @@ describe("PlanDetail", () => {
     });
   });
 
+  it("ngày công: chốt tay đúng số đang đếm theo lịch thì được, đã chốt rồi thì không có gì để lưu", async () => {
+    const user = userEvent.setup();
+    const months = unitPlan().months.map((m) =>
+      m.month === 9 ? { ...m, overridden_fields: { working_days: true } } : m,
+    );
+    const calls = await open(unitPlan({ months }), {}, { [WORKING_DAYS]: planMonth(8) });
+
+    await user.click(screen.getByRole("button", { name: "Sửa ngày công tháng 9" }));
+    await giveReason(user);
+    expect(screen.getByRole("button", { name: "Lưu" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Huỷ" }));
+
+    await user.click(screen.getByRole("button", { name: "Sửa ngày công tháng 8" }));
+    await giveReason(user);
+    await user.click(screen.getByRole("button", { name: "Lưu" }));
+    await waitFor(() => expect(callsTo(calls, WORKING_DAYS)).toHaveLength(1));
+    expect(callsTo(calls, WORKING_DAYS)[0].body).toMatchObject({ working_days: 22 });
+  });
+
   it("Quản lý: đặt được mục tiêu tháng nhưng không có nút sửa kế hoạch, chép, ngày công", async () => {
     await open(unitPlan(), { can_allocate: false });
     expect(checkbox(7)).toBeEnabled();
