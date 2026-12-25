@@ -209,6 +209,11 @@ class AllocateRequest(BaseModel):
 
     from_month: Optional[Month] = Field(None, description="Để trống: tháng đang mở")
     items: List[OfficerAllocation] = Field(..., min_length=1, max_length=500)
+    expected_pool: Optional[int] = Field(
+        None,
+        description="Phần đem chia mà hộp Chia đều đang hiện, lấy ở `pool` của gợi ý. "
+        "Khác số thật thì máy chủ trả 409. Giao cho từng người thì để trống.",
+    )
     reason: Reason
 
 

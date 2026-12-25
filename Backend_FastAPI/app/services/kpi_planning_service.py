@@ -6,7 +6,8 @@ Mọi thao tác GHI đi theo một khuôn:
 
 1. Khoá hàng kế hoạch đơn vị rồi mới đọc (``_lock_unit_year``). Đọc trước khoá sau thì
    hai người thao tác cùng lúc sẽ giao vượt chỉ tiêu đơn vị. Khoá và đọc HẾT rồi mới xem
-   đồng hồ (``_open_month``): câu hỏi CSDL nào cũng có thể chờ qua nửa đêm.
+   đồng hồ (``_open_month``): câu hỏi CSDL nào cũng có thể chờ qua nửa đêm. Lịch nghỉ
+   cũng đọc ở bước này, nên từ lúc xem đồng hồ tới lúc ghi không còn câu đọc nào.
 2. ``kpi_allocation`` kiểm luật và đổi chỉ tiêu trên các hàng vừa nạp.
 3. ``_refresh_months`` đếm lại ngày công và số ước tính của các tháng bị đổi.
 4. Mỗi kế hoạch bị đổi có một dòng vết, trong cùng giao dịch.
@@ -14,6 +15,7 @@ Mọi thao tác GHI đi theo một khuôn:
 Dịch vụ chỉ ``flush``; router ``commit``. Ném lỗi thì router bỏ cả giao dịch.
 """
 import math
+from dataclasses import dataclass
 from datetime import datetime, time, timezone
 from decimal import Decimal
 from types import SimpleNamespace
@@ -34,7 +36,11 @@ from app.repositories.kpi_planning_repository import (
 from app.repositories.user_repository import UserRepository
 from app.services import audit_service
 from app.services import kpi_allocation as ka
-from app.services.calendar_service import count_working_days, get_holiday_status
+from app.services.calendar_service import (
+    count_working_days,
+    count_working_days_by_month,
+    get_holiday_status,
+)
 from app.services.kpi_catalog import get_default
 from app.services.kpi_errors import KpiConflict, KpiRuleViolation
 from app.services.kpi_resolver import WORKING_DAYS, days_worked, load_officer_years
@@ -133,26 +139,14 @@ def _refresh_month(month: Any, calendar_days: Optional[int] = None) -> None:
             setattr(month, name, value)
 
 
-async def _calendar_days(
-    db: AsyncSession, fiscal_year: int, from_month: int
-) -> Dict[int, int]:
-    return {
-        month: await count_working_days(db, fiscal_year, month)
-        for month in range(from_month, ka.LAST_MONTH + 1)
-    }
-
-
-async def _refresh_months(
-    db: AsyncSession, plans: Sequence[KpiPlan], from_month: int
+def _refresh_months(
+    plans: Iterable[KpiPlan], from_month: int, calendar_days: Mapping[int, int]
 ) -> None:
     """Đếm lại ngày công và số ước tính từ ``from_month``. KHÔNG chạm chỉ tiêu."""
-    if not plans:
-        return
-    days = await _calendar_days(db, plans[0].fiscal_year, from_month)
     for plan in plans:
         for month in plan.months:
             if month.month >= from_month:
-                _refresh_month(month, days[month.month])
+                _refresh_month(month, calendar_days[month.month])
 
 
 # =============================================================================
@@ -165,13 +159,26 @@ def _open_month(fiscal_year: int) -> int:
     return ka.open_month(fiscal_year, datetime_helpers.today_vn())
 
 
+@dataclass(kw_only=True)
+class _YearBook(ka.UnitYearPlans):
+    """Kế hoạch một năm của một đơn vị, kèm lịch nghỉ của năm ấy."""
+
+    #: Ngày công theo lịch của từng tháng.
+    calendar_days: Mapping[int, int]
+    #: Lịch nghỉ còn thiếu gì; đủ thì ``None``.
+    holiday_warning: Optional[str]
+
+
 async def _unit_year(
     db: AsyncSession, unit_id: int, fiscal_year: int, *, lock: bool = False
-) -> ka.UnitYearPlans:
+) -> _YearBook:
+    """Đọc hết những gì một thao tác cần, rồi mới hỏi tháng nào đang mở."""
     repo = KpiPlanningRepository(db)
     unit_plan = await repo.get_unit_plan(unit_id, fiscal_year, lock=lock)
     officer_plans = await repo.list_officer_plans(unit_id, fiscal_year, lock=lock)
-    return ka.UnitYearPlans(
+    calendar_days = await count_working_days_by_month(db, fiscal_year)
+    holidays = await get_holiday_status(db, fiscal_year)
+    return _YearBook(
         unit_id=unit_id,
         fiscal_year=fiscal_year,
         open_month=_open_month(fiscal_year),
@@ -181,12 +188,14 @@ async def _unit_year(
             plan.officer_id: ka.display_name(plan.officer, plan.officer_id)
             for plan in officer_plans
         },
+        calendar_days=calendar_days,
+        holiday_warning=holidays["warning"],
     )
 
 
 async def _lock_unit_year(
     db: AsyncSession, unit_id: int, fiscal_year: int
-) -> ka.UnitYearPlans:
+) -> _YearBook:
     """
     Khoá hàng kế hoạch đơn vị, nạp lại nó, rồi mới đọc kế hoạch cán bộ.
 
@@ -196,7 +205,7 @@ async def _lock_unit_year(
     return await _unit_year(db, unit_id, fiscal_year, lock=True)
 
 
-async def _lock_plan(db: AsyncSession, plan: KpiPlan) -> ka.UnitYearPlans:
+async def _lock_plan(db: AsyncSession, plan: KpiPlan) -> _YearBook:
     """Như ``_lock_unit_year``, và chắc rằng kế hoạch đang mở vẫn còn chạy."""
     book = await _lock_unit_year(db, plan.unit_id, plan.fiscal_year)
     running = [book.unit_plan, *book.officer_plans.values()]
@@ -266,9 +275,17 @@ async def _audit(
     *,
     user_id: Optional[int],
     reason: Optional[str],
+    restated: Iterable[str] = (),
 ) -> None:
-    """Một dòng vết cho một kế hoạch. Không có gì đổi thì không ghi."""
+    """
+    Một dòng vết cho một kế hoạch. Không có gì đổi thì không ghi.
+
+    ``restated`` là những ô người dùng vừa đặt: đặt lại đúng số cũ cũng phải có vết, vì
+    lý do, người đặt và giờ của lần trước bị thay.
+    """
     changes = audit_service.detect_changes(before, after)
+    for name in restated:
+        changes.setdefault(name, {"old": before[name], "new": after[name]})
     if changes:
         await audit_service.log_changes(
             db,
@@ -286,13 +303,12 @@ async def _audit(
 # =============================================================================
 
 
-async def _require_holidays(db: AsyncSession, fiscal_year: int) -> None:
+def _require_holidays(book: _YearBook) -> None:
     """Thiếu ngày lễ thì ngày công sai, nên chặn trước khi lập hoặc chia lại."""
-    status = await get_holiday_status(db, fiscal_year)
-    if not status["is_complete"]:
+    if book.holiday_warning is not None:
         raise KpiRuleViolation(
             "KPI_HOLIDAYS_INCOMPLETE",
-            f"{status['warning']}. Bổ sung lịch nghỉ rồi làm lại.",
+            f"{book.holiday_warning}. Bổ sung lịch nghỉ rồi làm lại.",
         )
 
 
@@ -350,7 +366,7 @@ async def _insert_unit_plan(
             "KPI_UNIT_PLAN_EXISTS", f"Đơn vị đã có kế hoạch năm {fiscal_year}."
         )
     _require_covers_allocated(book, annual_target)
-    await _require_holidays(db, fiscal_year)
+    _require_holidays(book)
 
     plan = _blank_plan(
         unit_id,
@@ -361,7 +377,7 @@ async def _insert_unit_plan(
         created_by=created_by,
     )
     ka.assign(plan, annual_target, 1, ka.plan_weights(plan))
-    await _refresh_months(db, [plan], 1)
+    _refresh_months([plan], 1, book.calendar_days)
     db.add(plan)
     try:
         await db.flush()
@@ -475,8 +491,8 @@ async def update_plan(
         for p in changed:
             # Số em làm tròn có thể y nguyên, nên vết của cán bộ phải có tỷ trọng mới.
             p.seasonal_weights = plan.seasonal_weights
-        await _require_holidays(db, plan.fiscal_year)
-        await _refresh_months(db, changed, book.open_month)
+        _require_holidays(book)
+        _refresh_months(changed, book.open_month, book.calendar_days)
     await db.flush()
     for p in plans:
         await _audit(
@@ -522,7 +538,7 @@ async def regenerate_plan(
     if plan.officer_id is None:
         plans += book.officer_plans.values()
     before = {p.id: _month_state(p.months) for p in plans}
-    await _refresh_months(db, plans, book.open_month)
+    _refresh_months(plans, book.open_month, book.calendar_days)
     await db.flush()
     for p in plans:
         await _audit(
@@ -569,7 +585,6 @@ async def preview_plan(
         ka.assign(trial.unit_plan, annual_target, 1, trial.weights)
         stored_months = _blank_plan(unit_id, fiscal_year).months
 
-    days = await _calendar_days(db, fiscal_year, from_month)
     drafts = {month.month: month for month in trial.unit_plan.months}
     months = []
     for stored in stored_months:
@@ -580,11 +595,10 @@ async def preview_plan(
         )
         row.enrollment_target, row.weight = draft.enrollment_target, draft.weight
         if row.month >= from_month:
-            _refresh_month(row, days[row.month])
+            _refresh_month(row, book.calendar_days[row.month])
         row.current_target = stored.enrollment_target if saved is not None else None
         months.append(row)
 
-    holidays = await get_holiday_status(db, fiscal_year)
     return {
         "annual_enrollment_target": annual_target,
         "current_annual_target": (
@@ -593,7 +607,7 @@ async def preview_plan(
         "allocated": book.allocated,
         "from_month": from_month,
         "months": months,
-        "holiday_warning": holidays["warning"],
+        "holiday_warning": book.holiday_warning,
     }
 
 
@@ -634,13 +648,15 @@ async def allocate_officers(
     *,
     items: Sequence[ka.AllocationItem],
     from_month: Optional[int] = None,
+    seen_pool: Optional[int] = None,
     reason: str,
     user_id: int,
 ) -> Tuple[Dict[str, Any], Callback]:
     """
     MỘT đường cho giao mới, sửa, giao tiếp và lưu cả loạt, cả loạt trong một giao dịch.
 
-    ``from_month=None`` là từ tháng đang mở.
+    ``from_month=None`` là từ tháng đang mở. ``seen_pool`` là phần đem chia đều mà người
+    bấm đang thấy; khác số thật thì từ chối.
     """
     _require_unit_plan(plan)
     book = await _lock_plan(db, plan)
@@ -660,6 +676,7 @@ async def allocate_officers(
     changed = book.allocate(
         items,
         from_month,
+        seen_pool=seen_pool,
         users=users,
         plans_elsewhere=elsewhere,
         new_plan=lambda officer_id: _blank_plan(
@@ -672,10 +689,9 @@ async def allocate_officers(
         p.sla_target = plan.sla_target
         p.response_time_target = plan.response_time_target
     created = [p for p in changed if p.officer_id not in before]
-    await _refresh_months(db, created, 1)
-    await _refresh_months(
-        db, [p for p in changed if p.officer_id in before], from_month
-    )
+    for p in changed:
+        first = from_month if p.officer_id in before else 1
+        _refresh_months([p], first, book.calendar_days)
     db.add_all(created)
     await db.flush()
     for p in changed:
@@ -719,7 +735,7 @@ async def release_officer(
     before = _plan_state(plan)
     returned = book.release(plan.officer_id, from_month, seen_target, seen_return)
     plan.is_active = plan.officer_id in book.officer_plans
-    await _refresh_months(db, [plan], from_month)
+    _refresh_months([plan], from_month, book.calendar_days)
     await db.flush()
     await _audit(
         db, plan, "released", before, _plan_state(plan), user_id=user_id, reason=reason
@@ -826,21 +842,22 @@ def _checked_overrides(overrides: Mapping[str, float]) -> Dict[str, Any]:
 
 async def _lock_months(
     db: AsyncSession, months: Sequence[KpiPlanMonth]
-) -> Dict[int, KpiPlan]:
+) -> Dict[int, Tuple[KpiPlan, _YearBook]]:
     """
     Khoá như mọi thao tác ghi, rồi chắc rằng tháng nào cũng còn mở và đang được giao.
 
     Nhiều đơn vị thì khoá theo một thứ tự cố định, để hai loạt cùng lúc không chờ chéo;
     khoá đủ mọi kế hoạch rồi mới kiểm.
 
-    Trả về ``{mã kế hoạch: kế hoạch}``: nạp lại có khoá làm mất ``month.plan``, sau hàm
-    này phải lấy kế hoạch từ đây.
+    Trả về ``{mã kế hoạch: (kế hoạch, sổ của đơn vị)}``: nạp lại có khoá làm mất
+    ``month.plan``, sau hàm này phải lấy kế hoạch từ đây.
     """
     plans = {month.plan_id: month.plan for month in months}
+    locked = {}
     for plan in sorted(
         plans.values(), key=lambda p: (p.unit_id, p.fiscal_year, p.id)
     ):
-        await _lock_plan(db, plan)
+        locked[plan.id] = plan, await _lock_plan(db, plan)
     for month in months:
         year = plans[month.plan_id].fiscal_year
         ka.require_open_month(year, month.month, _open_month(year))
@@ -850,7 +867,7 @@ async def _lock_months(
                 f"Tháng {month.month} không giao chỉ tiêu cho cán bộ này, "
                 "nên không đặt mục tiêu cho tháng ấy được.",
             )
-    return plans
+    return locked
 
 
 async def _write_overrides(
@@ -882,6 +899,7 @@ async def _write_overrides(
         _month_state([month]),
         user_id=user_id,
         reason=reason,
+        restated=[f"month_{month.month}.{name}" for name in values],
     )
 
 
@@ -899,10 +917,11 @@ async def override_months(
     Ghi đè trên kế hoạch ĐƠN VỊ là mức cho MỖI cán bộ của đơn vị.
     """
     values = _checked_overrides(overrides)
-    plans = await _lock_months(db, months)
+    locked = await _lock_months(db, months)
     for month in months:
+        plan, _ = locked[month.plan_id]
         await _write_overrides(
-            db, plans[month.plan_id], month, values, reason=reason, user_id=user_id
+            db, plan, month, values, reason=reason, user_id=user_id
         )
     return list(months), None
 
@@ -915,7 +934,7 @@ async def override_working_days(
     reason: str,
     user_id: int,
 ) -> Tuple[KpiPlanMonth, Callback]:
-    plan = (await _lock_months(db, [month]))[month.plan_id]
+    plan, _ = (await _lock_months(db, [month]))[month.plan_id]
     await _write_overrides(
         db, plan, month, {WORKING_DAYS: working_days}, reason=reason, user_id=user_id
     )
@@ -941,16 +960,14 @@ async def reset_month_override(
             "KPI_OVERRIDE_INVALID",
             f"Không có ô ghi đè nào tên “{', '.join(sorted(names - known))}”.",
         )
-    plan = (await _lock_months(db, [month]))[month.plan_id]
+    plan, book = (await _lock_months(db, [month]))[month.plan_id]
     before = _month_state([month])
     kept = {k: v for k, v in (month.overridden_fields or {}).items() if k not in names}
     if kept:
         month.overridden_fields = kept
     else:
         _clear_override(month)
-    _refresh_month(
-        month, await count_working_days(db, plan.fiscal_year, month.month)
-    )
+    _refresh_month(month, book.calendar_days[month.month])
     await db.flush()
     await _audit(
         db,

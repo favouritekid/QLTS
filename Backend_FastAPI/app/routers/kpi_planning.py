@@ -309,6 +309,7 @@ async def allocate_officers(
             for item in data.items
         ],
         from_month=data.from_month,
+        seen_pool=data.expected_pool,
         reason=data.reason,
         user_id=current_user.id,
     )

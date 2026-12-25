@@ -11,12 +11,17 @@ from decimal import Decimal
 from typing import Optional
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import event, select, update
 
 from app import models
+from app.database import engine
 from app.repositories.kpi_planning_repository import KpiPlanningRepository
 from app.services import kpi_allocation as ka
 from app.services import kpi_planning_service as kps
+from app.services.calendar_service import (
+    count_working_days,
+    count_working_days_by_month,
+)
 from app.services.kpi_errors import KpiConflict, KpiRuleViolation
 from app.utils.exceptions import ResourceNotFoundError
 from tests._kpi_cases import (
@@ -100,6 +105,36 @@ async def test_lich_nghi_chua_du_thi_khong_lap_duoc(
     unit = seed_lead_dependencies["unit_id"]
     await _bi_chan(lap(unit, 100), "KPI_HOLIDAYS_INCOMPLETE")
     assert await dem_ke_hoach() == 0
+
+
+async def test_dem_ngay_cong_ca_nam_bang_dem_tung_thang(setup_test_database):
+    """Hai đường đếm phải ra một số, kể cả lễ lặp lại hằng năm và lễ rơi vào Chủ nhật."""
+    chu_nhat = date(NAM, 6, 1)
+    assert chu_nhat.weekday() == 6
+    async with AsyncSessionLocal() as s:
+        s.add_all(
+            models.HolidayCalendar(date=d, name=ten, year=d.year, is_recurring=lap_lai)
+            for d, ten, lap_lai in (
+                (date(2020, 1, 1), "Lặp lại, khai ở năm khác", True),
+                (date(2020, 2, 29), "Lặp lại, năm nay không có ngày ấy", True),
+                (date(NAM, 1, 1), "Trùng ngày với lễ lặp lại", False),
+                (date(NAM, 1, 31), "Ngày cuối tháng", False),
+                (chu_nhat, "Rơi vào Chủ nhật", False),
+                (date(NAM - 1, 12, 31), "Của năm trước", False),
+                (date(NAM + 1, 1, 2), "Của năm sau", False),
+                (date(NAM, 12, 31), "Ngày cuối năm", False),
+            )
+        )
+        await s.flush()
+        ca_nam = await count_working_days_by_month(s, NAM)
+        tung_thang = {t: await count_working_days(s, NAM, t) for t in range(1, 13)}
+        toi_truoc = [
+            await count_working_days(s, NAM, 1, before=date(NAM, 1, d)) for d in (2, 31)
+        ]
+    # Không kể lễ: 27, 24, 26, 26, 27, 25, 27, 26, 26, 27, 25, 27.
+    assert list(ca_nam.values()) == [25, 24, 26, 26, 27, 25, 27, 26, 26, 27, 25, 26]
+    assert ca_nam == tung_thang
+    assert toi_truoc == [0, 25]
 
 
 async def test_don_vi_da_co_ke_hoach_hoac_khong_ton_tai(don_vi):
@@ -651,6 +686,45 @@ async def test_ke_hoach_can_bo_khong_di_duong_cua_don_vi(don_vi):
     await _bi_chan(tra_ve(pid), "KPI_OFFICER_PLAN_ONLY")
 
 
+async def test_luu_chia_deu_theo_phan_dem_chia_da_cu_thi_bi_tu_choi(don_vi):
+    """
+    Chia từ tháng 9 mà tỷ trọng vừa đổi: chỉ tiêu năm từng người và phần đơn vị còn giao
+    đều y nguyên, chỉ phần đem chia đổi. Không đối chiếu số ấy thì bảng cũ vẫn lưu được.
+    """
+    a, b = await them_can_bo(2, don_vi)
+    pid = await lap(don_vi, 1200)
+
+    async def goi_y():
+        async with AsyncSessionLocal() as s:
+            return await kps.suggest_allocations(s, await lay(s, pid), from_month=9)
+
+    async def luu(cu):
+        async with AsyncSessionLocal() as s:
+            await kps.allocate_officers(
+                s,
+                await lay(s, pid),
+                items=[
+                    ka.AllocationItem(d["officer_id"], d["annual_target"], 0)
+                    for d in cu["items"]
+                ],
+                from_month=cu["from_month"],
+                seen_pool=cu["pool"],
+                reason=LY_DO,
+                user_id=None,
+            )
+            await s.commit()
+
+    cu = await goi_y()
+    await _sua(pid, seasonal_weights=TRONG_SO_MOI)
+    moi = await goi_y()
+    assert (cu["remaining"], cu["pool"] != moi["pool"]) == (moi["remaining"], True)
+    cau = await _bi_chan(luu(cu), "KPI_ALLOCATION_STALE", KpiConflict)
+    assert f"từ {cu['pool']} thành {moi['pool']} em" in cau
+    assert await dem_ke_hoach(unit_id=don_vi, officer_id=a) == 0
+    await luu(moi)
+    assert sum([(await doc(await id_cua(don_vi, o)))["nam"] for o in (a, b)]) == moi["pool"]
+
+
 # ---------------------------------------------------------------- hai người cùng lúc
 
 
@@ -880,22 +954,139 @@ async def _khong_giao_vao_thang_7(kq, tu_thang, don_vi, a) -> None:
         assert await dem_ke_hoach(officer_id=a) == 0
 
 
-@pytest.mark.parametrize("tu_thang", [None, 7])
-async def test_cau_doc_cuoi_cung_qua_nua_dem_thi_cung_vay(
-    don_vi, het_thang_7, tu_thang, monkeypatch
+async def _keo_cau_doc_cuoi_qua_nua_dem(viec, sang_ngay) -> None:
+    """
+    Chạy ``viec(s)`` sao cho câu ĐỌC cuối cùng trước câu ghi đầu tiên kéo qua nửa đêm.
+
+    Chạy thử một lượt rồi bỏ để biết có mấy câu đọc, nên câu nào được thêm vào sau này
+    cũng bị canh.
+    """
+
+    async def chay(goi_o_cau_thu: Optional[int], luu: bool) -> int:
+        dem = {"doc": 0, "ghi": 0}
+
+        def _nghe(_conn, _cursor, cau, *_):
+            loai = "doc" if cau.lstrip().upper().startswith("SELECT") else "ghi"
+            if not dem["ghi"]:
+                dem[loai] += 1
+                if loai == "doc" and dem["doc"] == goi_o_cau_thu:
+                    sang_ngay()
+
+        event.listen(engine.sync_engine, "before_cursor_execute", _nghe)
+        try:
+            async with AsyncSessionLocal() as s:
+                await viec(s)
+                await (s.commit() if luu else s.rollback())
+        finally:
+            event.remove(engine.sync_engine, "before_cursor_execute", _nghe)
+        return dem["doc"]
+
+    await chay(await chay(None, luu=False), luu=True)
+
+
+def _giao_cho(a: int, tu_thang: Optional[int]):
+    async def viec(s, pid, cb):
+        await kps.allocate_officers(
+            s,
+            await lay(s, pid),
+            items=[ka.AllocationItem(a, 70)],
+            from_month=tu_thang,
+            reason=LY_DO,
+            user_id=None,
+        )
+
+    return viec
+
+
+async def _sua_don_vi(s, pid, cb):
+    await kps.update_plan(
+        s, await lay(s, pid), annual_target=300, reason=LY_DO, user_id=None
+    )
+
+
+async def _tinh_lai(s, pid, cb):
+    await kps.regenerate_plan(s, await lay(s, pid), user_id=None)
+
+
+async def _tra_tu_thang_7(s, pid, cb):
+    await kps.release_officer(
+        s, await lay(s, cb), from_month=7, reason=LY_DO, user_id=None
+    )
+
+
+async def _bo_so_dat_tay_thang_7(s, pid, cb):
+    plan = await lay(s, pid)
+    await kps.reset_month_override(s, plan.months[6], user_id=None)
+
+
+@pytest.mark.parametrize(
+    "ten, bi_chan",
+    [
+        ("sua_don_vi", False),
+        ("tinh_lai", False),
+        ("giao", False),
+        ("giao_tu_thang_7", True),
+        ("tra_tu_thang_7", True),
+        ("bo_so_dat_tay_thang_7", True),
+    ],
+)
+async def test_cau_doc_cuoi_cung_qua_nua_dem_thi_thang_vua_dong_dung_yen(
+    don_vi, het_thang_7, ten, bi_chan
 ):
-    """Khoá xong hết rồi, câu đọc cuối cùng trước lúc quyết mới chạy qua nửa đêm."""
+    """
+    Khoá xong hết rồi, câu đọc cuối cùng trước lúc ghi mới chạy qua nửa đêm: tháng 7 của
+    đơn vị và của cán bộ phải y nguyên, thao tác nào nhắm đúng tháng 7 thì bị từ chối.
+    """
     (a,) = await them_can_bo(1, don_vi)
-    pid = await lap(don_vi, 100)
-    doc_that = KpiPlanningRepository.list_plans_of_officers
+    pid = await lap(don_vi, 200)
+    await giao(pid, {a: 60})
+    cb = await id_cua(don_vi, a)
+    await _cong(pid, 7, 10)
+    async with AsyncSessionLocal() as s:
+        # Lịch nghỉ vừa sửa: đếm lại tháng 7 hay tháng 8 đều ra số khác số đang lưu.
+        s.add_all(
+            models.HolidayCalendar(
+                date=date(NAM, t, 8), name="Nghỉ thêm", year=NAM, is_recurring=False
+            )
+            for t in (7, 8)
+        )
+        await s.commit()
+    viec = {
+        "sua_don_vi": _sua_don_vi,
+        "tinh_lai": _tinh_lai,
+        "giao": _giao_cho(a, None),
+        "giao_tu_thang_7": _giao_cho(a, 7),
+        "tra_tu_thang_7": _tra_tu_thang_7,
+        "bo_so_dat_tay_thang_7": _bo_so_dat_tay_thang_7,
+    }[ten]
 
-    async def doc_cham(self, *o, **k):
-        het_thang_7()
-        return await doc_that(self, *o, **k)
+    async def trang_thai():
+        return [
+            kps._month_state(kh["hang_thang"]) | {"em": kh["thang"], "giao": kh["giao"]}
+            for kh in (await doc(pid), await doc(cb))
+        ]
 
-    monkeypatch.setattr(KpiPlanningRepository, "list_plans_of_officers", doc_cham)
-    (kq,) = await asyncio.gather(giao(pid, {a: 40}, tu_thang), return_exceptions=True)
-    await _khong_giao_vao_thang_7(kq, tu_thang, don_vi, a)
+    def thang_7(tat_ca):
+        return [
+            (kh["em"][6], 7 in kh["giao"])
+            + tuple(v for k, v in kh.items() if k.startswith("month_7."))
+            for kh in tat_ca
+        ]
+
+    truoc = await trang_thai()
+    (kq,) = await asyncio.gather(
+        _keo_cau_doc_cuoi_qua_nua_dem(lambda s: viec(s, pid, cb), het_thang_7),
+        return_exceptions=True,
+    )
+    sau = await trang_thai()
+    assert thang_7(sau) == thang_7(truoc), "tháng 7 đã đóng mà vẫn bị ghi"
+    if bi_chan:
+        assert isinstance(kq, KpiRuleViolation), kq
+        assert kq.error_code == "KPI_MONTH_CLOSED"
+        assert sau == truoc
+    else:
+        assert kq is None, kq
+        assert sau != truoc, "thao tác phải có tác dụng từ tháng 8"
 
 
 async def test_cho_nguoi_lap_truoc_qua_nam_moi_thi_khong_lap_cho_nam_cu(
@@ -966,6 +1157,39 @@ async def test_ghi_de_muc_tieu_thang(don_vi, admin_user_in_db):
     dong = (await vet(pid))[-1]
     assert dong.action == "month_overridden"
     assert list(dong.changes) == ["month_8.conversion_rate"]
+
+
+async def test_dat_lai_dung_so_cu_voi_ly_do_moi_thi_van_co_vet(don_vi, admin_user_in_db):
+    """Lý do, người đặt và giờ của lần trước bị thay, nên vết phải giữ được cả hai lần."""
+    pid = await lap(don_vi, 1200)
+
+    async def dat(ham, ly_do, **o):
+        async with AsyncSessionLocal() as s:
+            plan = await lay(s, pid)
+            muc = plan.months[7]
+            if ham is kps.override_months:
+                muc = [muc]
+            await ham(s, muc, reason=ly_do, user_id=admin_user_in_db["id"], **o)
+            await s.commit()
+
+    for ham, ten, gia_tri, o in (
+        (
+            kps.override_months,
+            "conversion_rate",
+            20.5,
+            {"overrides": {"conversion_rate": 20.5}},
+        ),
+        (kps.override_working_days, "working_days", 10, {"working_days": 10}),
+    ):
+        await dat(ham, "Lý do thứ nhất", **o)
+        await dat(ham, "Lý do thứ hai", **o)
+        thang = (await doc(pid))["hang_thang"][7]
+        assert thang.override_reason == "Lý do thứ hai"
+        mot, hai = (await vet(pid))[-2:]
+        assert [d.reason for d in (mot, hai)] == ["Lý do thứ nhất", "Lý do thứ hai"]
+        assert hai.actor_user_id == admin_user_in_db["id"]
+        nhu_cu = {"value": gia_tri, "overridden": True}
+        assert hai.changes == {f"month_8.{ten}": {"old": nhu_cu, "new": nhu_cu}}
 
 
 async def test_thang_khong_ghi_de_duoc(don_vi):

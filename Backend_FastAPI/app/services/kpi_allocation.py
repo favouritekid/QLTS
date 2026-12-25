@@ -647,6 +647,7 @@ class UnitYearPlans:
         items: Sequence[AllocationItem],
         from_month: int,
         *,
+        seen_pool: Optional[int] = None,
         users: Mapping[int, Any],
         plans_elsewhere: Mapping[int, Sequence[Tuple[str, PlanLike]]],
         new_plan: Callable[[int], PlanLike],
@@ -659,6 +660,10 @@ class UnitYearPlans:
         Tháng trước ``from_month`` giữ nguyên; người mới thì các tháng ấy là tháng không
         giao. ``plans_elsewhere``: kế hoạch đang chạy của người nhận ở đơn vị KHÁC, kèm
         tên đơn vị.
+
+        ``seen_pool`` là phần đem chia mà hộp Chia đều đang hiện, xem ``require_seen``.
+        So riêng chỉ tiêu từng người thì chưa đủ: đổi tỷ trọng không đổi số nào của họ mà
+        vẫn đổi phần đem chia.
         """
         self._check_from_month(from_month)
         unit_target = self._required_unit_plan().annual_enrollment_target
@@ -669,6 +674,11 @@ class UnitYearPlans:
                 "KPI_ALLOCATION_INVALID",
                 "Danh sách giao phải có ít nhất một cán bộ, mỗi người một dòng.",
             )
+        require_seen(
+            f"Phần đem chia từ tháng {from_month}",
+            seen_pool,
+            self.pool_to_share(from_month),
+        )
         changed: List[PlanLike] = []
         for item in items:
             user = users.get(item.officer_id)

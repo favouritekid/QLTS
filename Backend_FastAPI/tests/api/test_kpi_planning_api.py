@@ -203,17 +203,22 @@ async def test_goi_y_roi_tra_ve(client, admin_token_headers, don_vi):
         params={"from_month": 9, "officer_ids": ids[:2]},
     )
     assert [d["chosen"] for d in chon.json()["items"]] == [True, True, False]
-    luu = await client.post(
-        f"{API}/plans/{pid}/allocations",
-        headers=admin_token_headers,
-        json={
-            "items": [
-                _dong(d["officer_id"], d["annual_target"], d["current_target"])
-                for d in goi_y["items"]
-            ],
-            **LY_DO,
-        },
-    )
+    luu, cu = [
+        await client.post(
+            f"{API}/plans/{pid}/allocations",
+            headers=admin_token_headers,
+            json={
+                "items": [
+                    _dong(d["officer_id"], d["annual_target"], d["current_target"])
+                    for d in goi_y["items"]
+                ],
+                "expected_pool": dem_chia,
+                **LY_DO,
+            },
+        )
+        for dem_chia in (goi_y["pool"] + 1, goi_y["pool"])
+    ][::-1]
+    assert (cu.status_code, cu.json()["error_code"]) == (409, "KPI_ALLOCATION_STALE")
     assert (luu.status_code, luu.json()["allocated"]) == (200, goi_y["pool"])
 
     cb = await id_cua(don_vi, ids[0])
