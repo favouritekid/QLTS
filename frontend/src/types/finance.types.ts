@@ -29,7 +29,7 @@ export type ResolutionType = "apply_to_next" | "refund" | "write_off"
 // ============================================================================
 export interface InstallmentScheduleItem {
   installment_no: number
-  percent: number // Decimal in backend, but JSON serializes to number
+  percent: number | string // Decimal ở máy chủ ⇒ JSON trả về CHUỖI ("50"): ép Number trước khi tính
   due_days_offset: number
 }
 

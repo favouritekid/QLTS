@@ -25,6 +25,7 @@ import { MobileActionSheet } from "@/components/common/MobileActionSheet";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Card, CardContent } from "@/components/ui/card";
 import {
@@ -261,7 +262,8 @@ function ScheduleEditor({ form, installmentCount }: ScheduleEditorProps) {
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between">
-        <FormLabel>Lịch trả góp</FormLabel>
+        {/* Tiêu đề của cả bảng, không thuộc ô nào: `FormLabel` ngoài `FormField` ném lỗi và làm sập cả hộp. */}
+        <Label>Lịch trả góp</Label>
         <Badge variant={isValid ? "default" : "destructive"}>
           Tổng: {totalPercent.toFixed(0)}%
         </Badge>
@@ -393,7 +395,7 @@ export function InstallmentPlanClient() {
       installment_count: plan.installment_count,
       schedule: plan.schedule.map((item) => ({
         installment_no: item.installment_no,
-        percent: item.percent,
+        percent: Number(item.percent),
         due_days_offset: item.due_days_offset,
       })),
       penalty_type: plan.penalty_type as "percentage" | "fixed",
