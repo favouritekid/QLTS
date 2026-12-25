@@ -56,8 +56,8 @@ export function AcademicHistoryTab({ form, isEditable }: AcademicHistoryTabProps
   const watchedHistory = useWatch({ control: form.control, name: "academic_history" })
   const areaResolutionBasis = useWatch({ control: form.control, name: "area_resolution_basis" })
   const formState = useFormState({ control: form.control, name: "academic_history" })
-  // react-hook-form sửa `errors` TẠI CHỖ: đọc `form.formState` hay tách riêng `errors` thì câu báo lỗi cũ
-  // vẫn treo lại sau khi đã chọn trường. Truyền cả `formState` (đổi danh tính mỗi lần cập nhật).
+  // react-hook-form sửa `errors` TẠI CHỖ: đọc `form.formState` hay tách riêng `errors` thì câu báo lỗi đứng
+  // yên (cần hiện thì không hiện, chọn trường rồi vẫn treo). Truyền cả `formState`: mỗi lần cập nhật là đối tượng mới.
   const schoolNameErrors = fields.map(
     (_, i) => form.getFieldState(`academic_history.${i}.school_name`, formState).error?.message,
   )
@@ -99,7 +99,9 @@ export function AcademicHistoryTab({ form, isEditable }: AcademicHistoryTabProps
   // mới là nguồn KV/eligibility chính thức (xem priority_service). Đếm theo
   // grade_to (10-12 = THPT, 6-9 = THCS) để hoạt động ngay cả khi chưa chọn
   // trường (level chỉ set sau khi pick từ danh mục).
-  const records = (watchedHistory ?? []) as Array<{
+  // Lúc thêm / xoá dòng, `useWatch` trễ một lượt vẽ so với `fields`: lượt ấy ô của dòng còn lại nhận nhầm
+  // trường của dòng vừa xoá. Số dòng lệch nhau thì đọc `fields` (chụp giá trị ngay lúc thêm / xoá).
+  const records = (watchedHistory?.length === fields.length ? watchedHistory : fields) as Array<{
     level?: string | null
     grade_to?: number | null
     year_from?: number | null

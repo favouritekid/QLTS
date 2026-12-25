@@ -19,10 +19,21 @@ import {
 } from "@/lib/zod/admissions"
 import { AcademicHistoryTab } from "./AcademicHistoryTab"
 
-// Ô chọn trường là mã THẬT; chỉ thay phần gọi mạng.
+// Ô chọn trường là mã THẬT; chỉ thay phần gọi mạng, và bọc ngoài để ghi giá trị nó nhận ở TỪNG lượt vẽ.
 vi.mock("@/lib/hooks/use-vn-school-search", () => ({
   useVnSchoolSearch: ({ q }: { q: string }) => (q.length >= 2 ? FOUND : NOTHING),
 }))
+const pickerValues = vi.hoisted(() => [] as Array<[number | null, string]>)
+vi.mock("@/components/admissions/VnSchoolPicker", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/components/admissions/VnSchoolPicker")>()
+  return {
+    ...real,
+    VnSchoolPicker: (props: React.ComponentProps<typeof real.VnSchoolPicker>) => {
+      pickerValues.push([props.value.school_id, props.value.school_name])
+      return <real.VnSchoolPicker {...props} />
+    },
+  }
+})
 
 const school = (id: number, name: string, province: string): VnSchoolSearchItem => ({
   id,
@@ -131,6 +142,32 @@ describe("AcademicHistoryTab sau khi biên dịch", () => {
     expect(manualInputs()).toHaveLength(1)
   })
 
+  it("xoá dòng đầu, thêm dòng mới ⇒ ô của dòng còn lại giữ đúng tên và mã trường ở mọi lượt vẽ", async () => {
+    render(
+      <ProfilePage
+        history={[
+          row({ school_id: 11, school_name: "Trường A", level: "THPT" }),
+          row({ school_id: 22, school_name: "Trường B", level: "THPT", year_from: 2018, year_to: 2019 }),
+        ]}
+      />,
+    )
+    pickerValues.length = 0
+    fireEvent.click(screen.getAllByRole("button", { name: "Xóa lịch sử học tập" })[0])
+    expect(pickers()).toHaveLength(1)
+    expect(pickers()[0]).toHaveTextContent("Trường B")
+    expect(pickerValues).toContainEqual([22, "Trường B"])
+    expect(pickerValues).not.toContainEqual([11, "Trường A"])
+
+    fireEvent.click(screen.getByRole("button", { name: /Thêm trường/ }))
+    await pick(1, "Đắk Lắk")
+    expect(pickers()[0]).toHaveTextContent("Trường B")
+    expect(pickers()[1]).toHaveTextContent("Trường THPT Hồng Đức")
+    expect(form.getValues("academic_history")?.map((r) => [r.school_id, r.school_name])).toEqual([
+      [22, "Trường B"],
+      [1057, "Trường THPT Hồng Đức"],
+    ])
+  })
+
   it("nhập tay ⇒ hiện cảnh báo trường ngoài danh mục; sửa năm ⇒ xem trước năm học đổi theo", () => {
     render(<ProfilePage history={[row()]} />)
     fireEvent.change(manualInputs()[0], { target: { value: "Trường ngoài danh mục" } })
@@ -150,6 +187,15 @@ describe("AcademicHistoryTab sau khi biên dịch", () => {
     })
     expect(pickers()[0]).toHaveTextContent("Trường THPT Hồng Đức")
     expect(screen.getByTestId("academic-kv-override-warning")).toBeInTheDocument()
+  })
+
+  it("dòng có mã trường mà thiếu tên ⇒ kiểm tra thì hiện câu báo lỗi dưới ô chọn", async () => {
+    render(<ProfilePage history={[row({ school_id: 1057, school_name: "", level: "THPT" })]} />)
+    expect(manualInputs()).toHaveLength(0)
+    await act(async () => {
+      await form.trigger("academic_history.0.school_name")
+    })
+    expect(screen.getAllByText("Tên trường không được để trống")).toHaveLength(1)
   })
 
   it("hai dòng cùng báo thiếu tên trường, chọn trường cho dòng đầu ⇒ chỉ còn câu báo lỗi của dòng sau", async () => {
