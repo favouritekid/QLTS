@@ -1387,12 +1387,15 @@ Chỉ khi thấy dòng `ĐẠT: trang web đang chạy bản cũ` mới là lùi
 - Step 3 đỏ, backend khởi động lại liên tục, nhật ký có `Can't locate revision` ⇒ cờ chưa tới container. Dữ liệu không mất; chạy lại từ đầu.
 - Step 6 ra 502 ⇒ nginx giữ địa chỉ cũ. Chạy `docker restart -t 10` với CID của nginx (lấy bằng `docker compose -f docker-compose.yml --env-file .env.production --profile production ps -q nginx`).
 
-**Lên lại bản mới:** trả cờ rồi deploy theo đường thường.
+**Lên lại bản mới:** trả cờ và thư mục `nginx/` rồi deploy theo đường thường.
 
 ```bash
 cd /opt/qlts || exit 1
 sed -i 's/^RUN_MIGRATIONS_ON_STARTUP=false$/RUN_MIGRATIONS_ON_STARTUP=true/' .env.production
 grep -qx 'RUN_MIGRATIONS_ON_STARTUP=true' .env.production || { echo "cờ chưa về true — DỪNG"; exit 1; }
+# Lúc lùi có đưa `nginx/` về bản cũ thì phải trả lại. Quên thì lượt deploy sau dựng ảnh nginx từ cây cũ mà không báo gì.
+git restore --source=HEAD --staged --worktree -- nginx/
+git diff --quiet HEAD -- nginx/ || { echo "nginx/ còn khác HEAD — DỪNG"; exit 1; }
 ```
 
 ## 9. Go/No-Go Checklist
