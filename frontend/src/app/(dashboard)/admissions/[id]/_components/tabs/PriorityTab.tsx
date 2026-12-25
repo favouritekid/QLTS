@@ -91,7 +91,7 @@ export function PriorityTab({
   // Post-submit profiles → snapshot is frozen contract authoritative;
   // preview query không fire để tránh race với snapshot semantics.
   const isDraft = profile.status === "draft"
-  const { data: preview } = usePreviewPriorityKv(
+  const { data: preview, isError: previewFailed } = usePreviewPriorityKv(
     profile.id,
     {
       cultural_education_level: cultural ?? null,
@@ -107,10 +107,10 @@ export function PriorityTab({
   )
 
   // Hồ sơ nháp: hai thẻ trạng thái xét trình độ ĐANG CHỌN, không phải giá trị đã lưu. Không thì hồ sơ chưa lưu
-  // trình độ vẫn báo "Thiếu thông tin trình độ" dù máy chủ đã tính ra khu vực. Vừa chọn mà máy chủ chưa trả lời
-  // thì giữ theo giá trị đã lưu, để thẻ không nháy sang "Cần xác minh thủ công".
+  // trình độ vẫn báo "Thiếu thông tin trình độ" dù máy chủ đã tính ra khu vực. Chỉ trong lúc chờ máy chủ trả lời
+  // mới giữ theo giá trị đã lưu, để thẻ không nháy sang "Cần xác minh thủ công".
   const statusProfile =
-    isDraft && (preview || !cultural)
+    isDraft && (preview || previewFailed || !cultural)
       ? { ...profile, cultural_education_level: cultural ?? null }
       : profile
 

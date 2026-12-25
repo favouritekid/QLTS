@@ -27,13 +27,14 @@ vi.mock("../priority/UtEvidenceCards", () => ({
 vi.mock("@/lib/hooks/use-preview-priority-kv", () => ({
   usePreviewPriorityKv: (_profileId: number, body: PreviewPriorityKvRequest) => {
     previewBodies.push(body)
-    return { data: previewData }
+    return { data: previewData, isError: previewFailed }
   },
 }))
 
 const previewBodies: PreviewPriorityKvRequest[] = []
 const lastPreview = () => previewBodies[previewBodies.length - 1]
 let previewData: PreviewPriorityKvResponse | undefined
+let previewFailed = false
 const KV1 = { kv_resolved: "KV1", requires_manual_override: false, reason: null, area_bonus: 0.75 } as PreviewPriorityKvResponse
 
 const cardStates = () =>
@@ -74,6 +75,7 @@ describe("PriorityTab sau khi biên dịch", () => {
   beforeEach(() => {
     previewBodies.length = 0
     previewData = undefined
+    previewFailed = false
   })
 
   it("đổi trình độ văn hoá ⇒ phần tính thử khu vực nhận giá trị mới", () => {
@@ -98,6 +100,18 @@ describe("PriorityTab sau khi biên dịch", () => {
     rerender(<ProfilePage savedLevel={null} />)
     expect(cardStates()).toEqual(["happy", "happy"])
     expect(screen.getByTestId("engine-result-card")).toHaveTextContent("KV1")
+  })
+
+  it("hồ sơ chưa lưu trình độ: vừa chọn mà lượt tính thử hỏng ⇒ không báo thiếu trình độ đã chọn", () => {
+    const { rerender } = render(<ProfilePage savedLevel={null} />)
+    act(() => {
+      form.setValue("cultural_education_level", "graduated_thpt", { shouldDirty: true })
+    })
+    expect(cardStates()).toEqual(["missing", "missing"])
+
+    previewFailed = true
+    rerender(<ProfilePage savedLevel={null} />)
+    expect(cardStates()).toEqual(["ambiguous", "ambiguous"])
   })
 
   it.each([

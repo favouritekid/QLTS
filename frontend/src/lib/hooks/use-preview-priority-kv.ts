@@ -56,9 +56,9 @@ function useDebounced<T>(value: T, delay = 500): T {
  *
  * @example
  * const { data, isLoading } = usePreviewPriorityKv(profileId, {
- *   cultural_education_level: form.watch("cultural_education_level"),
- *   vocational_qualification: form.watch("vocational_qualification"),
- *   academic_history: form.watch("academic_history"),
+ *   cultural_education_level: useWatch({ control: form.control, name: "cultural_education_level" }),
+ *   vocational_qualification: useWatch({ control: form.control, name: "vocational_qualification" }),
+ *   academic_history: useWatch({ control: form.control, name: "academic_history" }),
  * })
  */
 export function usePreviewPriorityKv(
