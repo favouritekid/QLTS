@@ -20,7 +20,7 @@
 
 import type { PreviewPriorityKvResponse } from "@/lib/api/priority-kv"
 import type { AdmissionProfileResponse } from "@/lib/zod/admissions"
-import { hasEffectiveManualOverride } from "./engineDisplay"
+import { hasEffectiveManualOverride, PREVIEW_GAP_TEXT, type PreviewGap } from "./engineDisplay"
 
 export type PriorityBannerState =
   | "happy"
@@ -28,6 +28,7 @@ export type PriorityBannerState =
   | "missing"
   | "frozen"
   | "override"
+  | PreviewGap
 
 const STATE_BADGES: Record<PriorityBannerState, { icon: string; label: string; tone: string }> = {
   happy:     { icon: "🟢", label: "KV đã xác định",        tone: "text-emerald-700 bg-emerald-50 border-emerald-200" },
@@ -35,6 +36,8 @@ const STATE_BADGES: Record<PriorityBannerState, { icon: string; label: string; t
   missing:   { icon: "⚠", label: "Thiếu thông tin",        tone: "text-amber-700 bg-amber-50 border-amber-200" },
   frozen:    { icon: "🔒", label: "Đã chốt",               tone: "text-slate-700 bg-slate-50 border-slate-200" },
   override:  { icon: "🔧", label: "Cán bộ ấn định",        tone: "text-purple-700 bg-purple-50 border-purple-200" },
+  calculating: { icon: "⏳", label: PREVIEW_GAP_TEXT.calculating, tone: "text-slate-700 bg-slate-50 border-slate-200" },
+  unavailable: { icon: "⚠", label: PREVIEW_GAP_TEXT.unavailable, tone: "text-amber-700 bg-amber-50 border-amber-200" },
 }
 
 /** Pure helper — câu cảnh báo "chưa có mức" (C8, owner Q10-kèm). BE quyết định
@@ -124,10 +127,12 @@ export interface PriorityHeaderBannerProps {
    * khi preview null (initial render hoặc preview disabled).
    */
   preview?: PreviewPriorityKvResponse | null
+  /** Hồ sơ nháp chưa có kết quả cho dữ liệu đang chọn ⇒ dải chỉ nói vậy, không đọc ảnh chụp. */
+  previewGap?: PreviewGap | null
 }
 
-export function PriorityHeaderBanner({ profile, preview }: PriorityHeaderBannerProps) {
-  const state = deriveBannerState(profile, preview)
+export function PriorityHeaderBanner({ profile, preview, previewGap }: PriorityHeaderBannerProps) {
+  const state = previewGap ?? deriveBannerState(profile, preview)
   const badge = STATE_BADGES[state]
   const snapshot = profile.priority_resolution_snapshot ?? {}
   const isPostDraft = profile.status !== "draft"
@@ -211,6 +216,21 @@ export function PriorityHeaderBanner({ profile, preview }: PriorityHeaderBannerP
 
   const tongTamTinh = (areaBonus ?? 0) + (verifiedBucket?.rate ?? 0)
   const canhBaoMuc = deriveRateWarnings(profile, preview)
+
+  if (previewGap) {
+    return (
+      <div
+        data-testid="priority-header-banner"
+        data-state={state}
+        className={`flex items-center gap-3 rounded-md border px-4 py-2 text-sm font-medium ${badge.tone}`}
+      >
+        <span className="text-base leading-none" aria-hidden="true">
+          {badge.icon}
+        </span>
+        <span className="font-semibold">{badge.label}</span>
+      </div>
+    )
+  }
 
   return (
     <>

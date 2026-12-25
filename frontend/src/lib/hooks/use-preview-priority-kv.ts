@@ -2,10 +2,9 @@
  * React Query hook — live KV preview (Q9 #07 Phase D.4)
  *
  * Debounced auto-fetch khi candidate edit cultural/vocational/history.
- * Stale time 0 — always fresh per form state. Keep previous data trong khi
- * fetching để avoid flicker badge.
+ * Stale time 0 — always fresh per form state.
  */
-import { useQuery, keepPreviousData, type QueryClient } from "@tanstack/react-query"
+import { hashKey, useQuery, type QueryClient } from "@tanstack/react-query"
 import { useEffect, useState } from "react"
 import {
   priorityKvApi,
@@ -50,12 +49,16 @@ function useDebounced<T>(value: T, delay = 500): T {
 /**
  * Live KV preview hook.
  *
+ * `data` chỉ có khi nó là câu trả lời MỚI NHẤT của máy chủ cho ĐÚNG dữ liệu đang có trên form. Trong lúc chờ 0,5 giây,
+ * đang gọi, hay làm mới sau khi lưu / ấn định tay thì `data` là `undefined`: giữ kết quả cũ cho đỡ nháy từng làm thẻ
+ * hiện khu vực của lựa chọn trước ngay dưới lựa chọn mới.
+ *
  * @param profileId — admission profile ID
  * @param formState — current form snapshot (cultural/vocational/history/etc.)
  * @param enabled — opt-out flag (e.g., when form invalid)
  *
  * @example
- * const { data, isLoading } = usePreviewPriorityKv(profileId, {
+ * const { data, isError } = usePreviewPriorityKv(profileId, {
  *   cultural_education_level: useWatch({ control: form.control, name: "cultural_education_level" }),
  *   vocational_qualification: useWatch({ control: form.control, name: "vocational_qualification" }),
  *   academic_history: useWatch({ control: form.control, name: "academic_history" }),
@@ -67,15 +70,22 @@ export function usePreviewPriorityKv(
   enabled: boolean = true,
 ) {
   const debounced = useDebounced(formState, 500)
+  const queryKey = priorityKvQueryKeys.preview(profileId, debounced)
 
-  return useQuery<PreviewPriorityKvResponse>({
-    queryKey: priorityKvQueryKeys.preview(profileId, debounced),
+  const query = useQuery<PreviewPriorityKvResponse>({
+    queryKey,
     queryFn: () => priorityKvApi.preview(profileId, debounced),
     // `enabled` của nơi gọi bật NGAY lúc chọn trình độ, còn thân yêu cầu trễ 0,5 giây: thiếu vế cuối thì có một
     // lượt gọi thừa với trình độ trống, máy chủ trả "chưa khai trình độ" và thẻ khu vực nháy sai.
     enabled: enabled && !!profileId && !!debounced.cultural_education_level,
     staleTime: 0,
-    placeholderData: keepPreviousData,
     retry: 1,
   })
+
+  const answered =
+    !query.isFetching && hashKey(queryKey) === hashKey(priorityKvQueryKeys.preview(profileId, formState))
+  return {
+    data: answered && query.isSuccess ? query.data : undefined,
+    isError: answered && query.isError,
+  }
 }

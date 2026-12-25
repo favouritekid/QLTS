@@ -33,6 +33,7 @@ import type {
 
 import { ApplicableCircularCard } from "../priority/ApplicableCircularCard"
 import { EngineResultCard } from "../priority/EngineResultCard"
+import type { PreviewGap } from "../priority/engineDisplay"
 import { PriorityHeaderBanner } from "../priority/PriorityHeaderBanner"
 import { PriorityInputsSection } from "../priority/PriorityInputsSection"
 import { PrioritySummaryPanel } from "../priority/PrioritySummaryPanel"
@@ -106,13 +107,12 @@ export function PriorityTab({
     !!cultural && isDraft,
   )
 
-  // Hồ sơ nháp: hai thẻ trạng thái xét trình độ ĐANG CHỌN, không phải giá trị đã lưu. Không thì hồ sơ chưa lưu
-  // trình độ vẫn báo "Thiếu thông tin trình độ" dù máy chủ đã tính ra khu vực. Chỉ trong lúc chờ máy chủ trả lời
-  // mới giữ theo giá trị đã lưu, để thẻ không nháy sang "Cần xác minh thủ công".
-  const statusProfile =
-    isDraft && (preview || previewFailed || !cultural)
-      ? { ...profile, cultural_education_level: cultural ?? null }
-      : profile
+  // Hồ sơ nháp: các thẻ xét trình độ ĐANG CHỌN, không phải giá trị đã lưu. Không thì hồ sơ chưa lưu trình độ vẫn báo
+  // "Thiếu thông tin trình độ" dù máy chủ đã tính ra khu vực.
+  const statusProfile = isDraft ? { ...profile, cultural_education_level: cultural ?? null } : profile
+  // Đã chọn trình độ mà chưa có kết quả cho đúng dữ liệu đang chọn ⇒ ba thẻ nói thẳng là chưa có.
+  const previewGap: PreviewGap | null =
+    !isDraft || !cultural || preview ? null : previewFailed ? "unavailable" : "calculating"
 
   const canOverride = Boolean(profile.permissions?.override_priority_kv)
   const canVerify = Boolean(profile.permissions?.verify_priority_object)
@@ -135,7 +135,7 @@ export function PriorityTab({
   return (
     <div className="space-y-4" data-testid="priority-tab-workbench">
       {/* Compact header — 1-dòng "Tạm tính KV + UT = +X,XXđ" with state badge */}
-      <PriorityHeaderBanner profile={statusProfile} preview={preview ?? null} />
+      <PriorityHeaderBanner profile={statusProfile} preview={preview ?? null} previewGap={previewGap} />
 
       {/* V3 — thông tư áp dụng + nguồn + ngày nộp đầu + cảnh báo danh mục KV tạm */}
       <ApplicableCircularCard profile={profile} />
@@ -147,6 +147,7 @@ export function PriorityTab({
       <EngineResultCard
         profile={statusProfile}
         preview={preview ?? null}
+        previewGap={previewGap}
         canOverride={canOverride}
         onOpenOverride={() => setOverrideDialogOpen(true)}
         onNavigateToAcademic={onNavigateToAcademic}
@@ -165,7 +166,7 @@ export function PriorityTab({
       />
 
       {/* § 4 Summary — tổng + audit disclosure + law disclosure (no actions) */}
-      <PrioritySummaryPanel profile={profile} preview={preview ?? null} />
+      <PrioritySummaryPanel profile={profile} preview={preview ?? null} previewGap={previewGap} />
 
       {/* Override dialog — version guard + currentKv state lives here */}
       <PriorityOverrideDialog

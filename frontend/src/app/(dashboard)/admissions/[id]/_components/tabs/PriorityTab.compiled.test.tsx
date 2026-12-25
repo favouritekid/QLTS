@@ -3,8 +3,8 @@
  * vitest.config.ts). Lỗi đã gặp: đổi trình độ hay tick đối tượng ưu tiên mà phần tính thử khu vực và thẻ minh
  * chứng đứng yên tới khi lưu. `PriorityTab.test.tsx` chạy mã chưa biên dịch nên không thấy.
  *
- * Dải đầu trang và thẻ khu vực là mã THẬT: chúng từng xét trình độ ĐÃ LƯU trước khi xem kết quả tính thử, nên
- * tab gửi đúng giá trị mới mà màn hình vẫn báo "Thiếu thông tin trình độ".
+ * Dải đầu trang, thẻ khu vực và thẻ tổng điểm là mã THẬT: chúng từng xét trình độ ĐÃ LƯU, hoặc lùi về ảnh chụp đã
+ * lưu, nên tab gửi đúng giá trị mới mà màn hình vẫn nói theo giá trị cũ.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { act, render, screen } from "@testing-library/react"
@@ -17,7 +17,6 @@ import { PriorityTab } from "./PriorityTab"
 
 vi.mock("../priority/ApplicableCircularCard", () => ({ ApplicableCircularCard: () => null }))
 vi.mock("../priority/PriorityInputsSection", () => ({ PriorityInputsSection: () => null }))
-vi.mock("../priority/PrioritySummaryPanel", () => ({ PrioritySummaryPanel: () => null }))
 vi.mock("../PriorityOverrideDialog", () => ({ PriorityOverrideDialog: () => null }))
 vi.mock("../priority/UtEvidenceCards", () => ({
   UtEvidenceCards: ({ formCodes }: { formCodes?: string[] | null }) => (
@@ -35,15 +34,30 @@ const previewBodies: PreviewPriorityKvRequest[] = []
 const lastPreview = () => previewBodies[previewBodies.length - 1]
 let previewData: PreviewPriorityKvResponse | undefined
 let previewFailed = false
+const OLD_SNAPSHOT = {
+  kv_resolved: "KV2",
+  breakdown: { area_bonus: 0.25 },
+  manual_override_reason: "Quản lý chọn",
+} as unknown as AdmissionProfileResponse["priority_resolution_snapshot"]
 const KV1 = { kv_resolved: "KV1", requires_manual_override: false, reason: null, area_bonus: 0.75 } as PreviewPriorityKvResponse
 
+/** Dải đầu trang, thẻ khu vực, thẻ tổng điểm (thẻ này chỉ mang trạng thái khi CHƯA có kết quả). */
 const cardStates = () =>
-  ["priority-header-banner", "engine-result-card"].map((id) => screen.getByTestId(id).getAttribute("data-state"))
+  ["priority-header-banner", "engine-result-card", "priority-summary-total"].map((id) =>
+    screen.getByTestId(id).getAttribute("data-state"),
+  )
+const all = (state: string) => [state, state, state]
 
 let form: UseFormReturn<AdmissionProfileUpdateInput>
 
 // Trang cha không được biên dịch, như AdmissionDetailClient (xem AcademicHistoryTab.compiled.test.tsx).
-function ProfilePage({ savedLevel = "graduated_thcs" }: { savedLevel?: string | null }) {
+function ProfilePage({
+  savedLevel = "graduated_thcs",
+  saved = {},
+}: {
+  savedLevel?: string | null
+  saved?: Partial<AdmissionProfileResponse>
+}) {
   "use no memo"
   const hostForm = useForm<AdmissionProfileUpdateInput>({
     defaultValues: {
@@ -63,6 +77,7 @@ function ProfilePage({ savedLevel = "graduated_thcs" }: { savedLevel?: string | 
     version: 1,
     permissions: {},
     cultural_education_level: savedLevel,
+    ...saved,
   } as unknown as AdmissionProfileResponse
   return (
     <FormProvider {...hostForm}>
@@ -89,42 +104,42 @@ describe("PriorityTab sau khi biên dịch", () => {
 
   it("hồ sơ chưa lưu trình độ: vừa chọn và máy chủ tính ra khu vực ⇒ cả hai thẻ hết báo thiếu, không chờ lưu", () => {
     const { rerender } = render(<ProfilePage savedLevel={null} />)
-    expect(cardStates()).toEqual(["missing", "missing"])
+    expect(cardStates()).toEqual(["missing", "missing", null])
     act(() => {
       form.setValue("cultural_education_level", "graduated_thpt", { shouldDirty: true })
     })
-    // Máy chủ chưa trả lời: giữ nguyên, không nháy sang "Cần xác minh thủ công".
-    expect(cardStates()).toEqual(["missing", "missing"])
+    expect(cardStates()).toEqual(all("calculating"))
 
     previewData = KV1
     rerender(<ProfilePage savedLevel={null} />)
-    expect(cardStates()).toEqual(["happy", "happy"])
+    expect(cardStates()).toEqual(["happy", "happy", null])
     expect(screen.getByTestId("engine-result-card")).toHaveTextContent("KV1")
   })
 
-  it("hồ sơ chưa lưu trình độ: vừa chọn mà lượt tính thử hỏng ⇒ không báo thiếu trình độ đã chọn", () => {
-    const { rerender } = render(<ProfilePage savedLevel={null} />)
-    act(() => {
-      form.setValue("cultural_education_level", "graduated_thpt", { shouldDirty: true })
-    })
-    expect(cardStates()).toEqual(["missing", "missing"])
-
-    previewFailed = true
-    rerender(<ProfilePage savedLevel={null} />)
-    expect(cardStates()).toEqual(["ambiguous", "ambiguous"])
+  it.each([
+    ["đang tính", false, "calculating"],
+    ["tính hỏng", true, "unavailable"],
+  ])("hồ sơ nháp có ảnh chụp khu vực cũ, %s ⇒ không thẻ nào còn nói khu vực hay điểm cũ", (_case, failed, state) => {
+    previewFailed = failed
+    render(<ProfilePage saved={{ priority_resolution_snapshot: OLD_SNAPSHOT }} />)
+    expect(cardStates()).toEqual(all(state))
+    expect(screen.getByTestId("priority-tab-workbench")).not.toHaveTextContent(/KV2|0[.,]25|Quản lý chọn/)
   })
 
-  it.each([
-    ["phần tính thử còn giữ kết quả cũ", KV1, "happy"],
-    ["phần tính thử chưa có kết quả", undefined, "ambiguous"],
-  ])("bỏ trình độ đã lưu, %s ⇒ hai thẻ báo thiếu ngay", (_case, preview, before) => {
-    previewData = preview
+  it("hồ sơ đã nộp ⇒ ba thẻ theo ảnh chụp đã chốt, không chờ phần tính thử", () => {
+    render(<ProfilePage saved={{ status: "submitted", priority_resolution_snapshot: OLD_SNAPSHOT }} />)
+    expect(cardStates()).toEqual(["override", "override", null])
+    expect(screen.getByTestId("priority-summary-total")).toHaveTextContent("KV2")
+  })
+
+  it("bỏ trình độ đã lưu ⇒ báo thiếu ngay, dù phần tính thử còn đưa kết quả", () => {
+    previewData = KV1
     render(<ProfilePage />)
-    expect(cardStates()).toEqual([before, before])
+    expect(cardStates()).toEqual(["happy", "happy", null])
     act(() => {
       form.setValue("cultural_education_level", null, { shouldDirty: true })
     })
-    expect(cardStates()).toEqual(["missing", "missing"])
+    expect(cardStates()).toEqual(["missing", "missing", null])
   })
 
   it("đổi quá trình học ⇒ phần tính thử nhận dòng mới", () => {
