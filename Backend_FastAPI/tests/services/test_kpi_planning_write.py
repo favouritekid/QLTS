@@ -1312,6 +1312,40 @@ async def test_lich_su_don_vi_kem_ca_can_bo_da_tra_het(don_vi, admin_user_in_db)
     assert {d["actor_name"] for d in ca} != {None}
 
 
+@pytest.mark.parametrize("ngoai", ["loai_khac", "don_vi_khac", "nam_khac"])
+async def test_lich_su_khong_lay_dong_ngoai_ke_hoach(don_vi, seed_other_unit, ngoai):
+    """Sổ nhật ký dùng chung cho mọi loại dữ liệu, mã số hai loại có thể trùng."""
+    await dung_lich_nghi(NAM + 1)
+    (a,) = await them_can_bo(1, don_vi)
+    pid = await lap(don_vi, 100)
+    await giao(pid, {a: 20})
+    cb = await id_cua(don_vi, a)
+    if ngoai == "loai_khac":
+        async with AsyncSessionLocal() as s:
+            s.add_all(
+                models.EntityAuditLog(
+                    entity_type="Lead", entity_id=i, action="assigned"
+                )
+                for i in (pid, cb)
+            )
+            await s.commit()
+    elif ngoai == "don_vi_khac":
+        await lap(seed_other_unit["unit_id"], 100)
+    else:
+        await lap(don_vi, 100, nam=NAM + 1)
+    async with AsyncSessionLocal() as s:
+        assert len((await s.scalars(select(models.EntityAuditLog.id))).all()) > 2
+        ca = await kps.list_plan_history(s, await lay(s, pid), limit=50)
+        rieng = await kps.list_plan_history(
+            s, await s.get(models.KpiPlan, cb), limit=50
+        )
+    assert [(d["action"], d["plan_id"]) for d in ca] == [
+        ("allocated", cb),
+        ("created", pid),
+    ]
+    assert [(d["action"], d["plan_id"]) for d in rieng] == [("allocated", cb)]
+
+
 # ---------------------------------------------------------------- điền thực đạt
 
 
