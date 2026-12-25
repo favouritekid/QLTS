@@ -128,14 +128,14 @@ export function EvenSplitDialog({
   const available = Math.max(shown?.remaining ?? 0, 0);
   const tooMany = added > available;
 
-  const restart = () => {
-    setEdits({});
-    setSeen(undefined);
-  };
   const toggle = (item: SuggestedAllocation, checked: boolean) => {
     // Bảng chưa đúng với lựa chọn hiện tại thì đổi người là để gỡ chỗ đang vướng, không
     // phải để chia lại từ đầu: giữ số đã gõ, và bảng mới về thì phải xem lại.
-    if (answer) restart();
+    if (answer) {
+      setSeen(undefined);
+      // Đang không chọn ai thì số đã gõ là của lúc gỡ chỗ vướng: chọn lại thì vẫn còn.
+      if (chosenIds.length > 0) setEdits({});
+    }
     setPicked(
       checked
         ? [...chosenIds, item.officer_id]
@@ -180,7 +180,8 @@ export function EvenSplitDialog({
         months={monthsFrom(openMonth)}
         value={fromMonth}
         onChange={(next) => {
-          restart();
+          setEdits({});
+          setSeen(undefined);
           // Đổi tháng thì danh sách người nhận được cũng đổi.
           setPicked(null);
           setMonth(next);
@@ -203,9 +204,11 @@ export function EvenSplitDialog({
       {!shown ? (
         !error && <Skeleton className="h-40 w-full" />
       ) : items.length === 0 ? (
-        <p className="text-sm text-muted-foreground">
-          Đơn vị chưa có cán bộ nào nhận được chỉ tiêu.
-        </p>
+        !error && (
+          <RecheckNotice checking={checking} onRecheck={recheck}>
+            Đơn vị chưa có cán bộ nào nhận được chỉ tiêu.
+          </RecheckNotice>
+        )
       ) : (
         <div
           aria-busy={checking}
@@ -276,7 +279,9 @@ export function EvenSplitDialog({
               </RecheckNotice>
             ) : (
               <p className="text-sm text-muted-foreground">
-                {`${added < 0 ? "Bớt" : "Thêm"} tất cả ${formatInt(Math.abs(added))} em. Sau khi lưu đơn vị ${describeRemaining(shown.remaining - added)}.`}
+                {checking
+                  ? "Đang lấy số mới nhất của đơn vị…"
+                  : `${added < 0 ? "Bớt" : "Thêm"} tất cả ${formatInt(Math.abs(added))} em. Sau khi lưu đơn vị ${describeRemaining(shown.remaining - added)}.`}
               </p>
             )}
           </div>

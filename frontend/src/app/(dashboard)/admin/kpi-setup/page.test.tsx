@@ -1355,8 +1355,10 @@ describe("Bảng chỉ tiêu", () => {
       answered = new Promise((resolve) => (answer = resolve));
       await reloadBehind(calls);
       expect(save).toBeDisabled();
+      expect(dialog.getByText("Đang lấy số mới nhất của đơn vị…")).toBeInTheDocument();
       answer();
       await waitFor(() => expect(save).toBeEnabled());
+      expect(dialog.queryByText("Đang lấy số mới nhất của đơn vị…")).not.toBeInTheDocument();
     });
 
     it("phần đem chia vừa đổi mà hộp chưa biết: máy chủ từ chối, xem bảng mới rồi lưu được", async () => {
@@ -1384,6 +1386,8 @@ describe("Bảng chỉ tiêu", () => {
 
     it("bỏ chọn một người thì hỏi lại máy chủ, phần của người ấy dồn cho người còn lại", async () => {
       const { user, calls, dialog } = await openSplit();
+      await user.clear(targetOf("Cán bộ Bình"));
+      await user.type(targetOf("Cán bộ Bình"), "30");
       await user.click(dialog.getByRole("checkbox", { name: "Chọn Cán bộ Chi" }));
       await waitFor(() => expect(targetOf("Cán bộ Bình")).toHaveValue(41));
       expect(targetOf("Cán bộ Chi")).toHaveValue(0);
@@ -1613,6 +1617,7 @@ describe("Bảng chỉ tiêu", () => {
         expect(callsTo(calls, SUGGEST).at(-1)!.query.get("from_month")).toBe("8"),
       );
       expect(await dialog.findByText("Tháng 7 đã qua, nên hộp chuyển sang tháng 8.")).toBeInTheDocument();
+      expect(await dialog.findByText(RECALCULATED)).toBeInTheDocument();
       expect(targetOf("Cán bộ Bình")).toHaveValue(90);
       await user.click(dialog.getByRole("button", { name: "Tiếp tục với số mới" }));
       await user.clear(targetOf("Cán bộ Bình"));
@@ -1824,6 +1829,48 @@ describe("Bảng chỉ tiêu", () => {
       await user.click(dialog.getByRole("checkbox", { name: "Chọn Cán bộ An" }));
       expect(await dialog.findByRole("alert")).toHaveTextContent(RECALCULATED);
       expect(targetOf("Cán bộ Bình")).toHaveValue(25);
+    });
+
+    it("gỡ chỗ vướng bằng cách bỏ chọn hết rồi chọn lại: số đã gõ còn nguyên", async () => {
+      let moved = false;
+      const { user, calls, dialog } = await openSplit({
+        [SUGGEST]: (call: Call) =>
+          moved && call.query.getAll("officer_ids").includes("13")
+            ? refuse(400, "KPI_OFFICER_NOT_ELIGIBLE", "Cán bộ Chi đã nghỉ.")
+            : suggest(call),
+      });
+      const pick = (name: string) => dialog.getByRole("checkbox", { name: `Chọn ${name}` });
+      await user.click(pick("Cán bộ An"));
+      await waitFor(() => expect(targetOf("Cán bộ An")).toHaveValue(54));
+      await user.click(pick("Cán bộ An"));
+      await waitFor(() => expect(targetOf("Cán bộ Bình")).toHaveValue(21));
+      await user.clear(targetOf("Cán bộ Bình"));
+      await user.type(targetOf("Cán bộ Bình"), "25");
+      moved = true;
+      await reloadBehind(calls, SUGGEST);
+      await dialog.findByText("Cán bộ Chi đã nghỉ.");
+
+      await user.click(pick("Cán bộ Bình"));
+      await user.click(pick("Cán bộ Chi"));
+      await waitFor(() => expect(dialog.queryByText("Cán bộ Chi đã nghỉ.")).not.toBeInTheDocument());
+      await user.click(pick("Cán bộ Bình"));
+      await waitFor(() => expect(cellsOf(dialog, "Cán bộ Bình")).toEqual(["0", "25"]));
+      expect(targetOf("Cán bộ Bình")).toHaveValue(25);
+    });
+
+    it("chưa ai nhận được chỉ tiêu: có người rồi thì kiểm tra lại ngay trong hộp", async () => {
+      let empty = false;
+      const { user, calls, dialog } = await openSplit({
+        [SUGGEST]: (call: Call) => (empty ? { ...suggest(call), items: [] } : suggest(call)),
+      });
+      await giveReason(user);
+      empty = true;
+      await reloadBehind(calls, SUGGEST);
+      await dialog.findByText("Đơn vị chưa có cán bộ nào nhận được chỉ tiêu.");
+      empty = false;
+      await user.click(dialog.getByRole("button", { name: "Kiểm tra lại" }));
+      expect(await dialog.findByText(/Đem chia 41 em/)).toBeInTheDocument();
+      expect(dialog.getByLabelText("Lý do")).toHaveValue(REASON);
     });
 
     it("bảng gợi ý tải lại bị hỏng: chưa lưu được, kiểm tra lại ngay trong hộp là lưu được", async () => {
