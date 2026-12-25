@@ -219,11 +219,16 @@ def _require_unit_plan(plan: KpiPlan) -> None:
 
 
 def _plan_state(plan: KpiPlan) -> Dict[str, Any]:
-    """Phần của kế hoạch mà vết phải kể lại được. Tháng không giao ghi ``None``."""
+    """
+    Phần của kế hoạch mà vết phải kể lại được.
+
+    Tháng không giao ghi ``None``, trừ khi bản cũ còn để sót số ở đó: lần chia lại hay trả
+    về sắp bỏ số ấy, nên vết phải giữ.
+    """
     return {
         "annual_enrollment_target": plan.annual_enrollment_target,
         "monthly_targets": [
-            month.enrollment_target if ka.is_allocated(month) else None
+            month.enrollment_target or (0 if ka.is_allocated(month) else None)
             for month in plan.months
         ],
         "seasonal_weights": plan.seasonal_weights,

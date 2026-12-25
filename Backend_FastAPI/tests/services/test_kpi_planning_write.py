@@ -516,6 +516,28 @@ async def test_tra_ve_giua_nam_roi_giao_lai(don_vi, monkeypatch):
     assert (sum(lai["thang"]), lai["giao"]) == (100, [*range(1, 8), *range(9, 13)])
 
 
+@pytest.mark.parametrize("hanh_dong", ["updated", "released"])
+async def test_bo_so_con_sot_o_thang_khong_giao_thi_vet_ghi_lai(don_vi, hanh_dong):
+    """Bản cũ có thể để sót số ở tháng không giao. Số ấy bị bỏ thì vẫn phải đọc lại được."""
+    (a,) = await them_can_bo(1, don_vi)
+    pid = await lap(don_vi, 1200)
+    await giao(pid, {a: 60})
+    cb = await id_cua(don_vi, a)
+    async with AsyncSessionLocal() as s:
+        thang_12 = (await lay(s, cb)).months[11]
+        thang_12.weight, thang_12.enrollment_target = 0, 5
+        await s.commit()
+
+    if hanh_dong == "updated":
+        await _sua(pid, seasonal_weights=TRONG_SO_MOI)
+    else:
+        await tra_ve(cb, 9)
+    assert (await doc(cb))["thang"][11] == 0
+    dong = (await vet(cb))[-1]
+    thang = dong.changes["monthly_targets"]
+    assert (dong.action, thang["old"][11], thang["new"][11]) == (hanh_dong, 5, None)
+
+
 async def test_tra_het_thi_xoa_mem_va_giao_lai_duoc(don_vi):
     (a,) = await them_can_bo(1, don_vi)
     pid = await lap(don_vi, 100)
