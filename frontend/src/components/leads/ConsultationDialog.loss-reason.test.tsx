@@ -5,9 +5,10 @@ import { ConsultationDialog } from "./ConsultationDialog";
 import type { Consultation } from "@/types/lead.types";
 
 const updateMutate = vi.fn();
-const rejected = { id: "sts_tu_choi", name: "Từ chối", outcome_type: "negative", is_final: true };
+const rejected = { id: "sts_tu_choi", name: "Từ chối", outcome_type: "negative", is_final: false };
 const stopped = { id: "sts_ngung", name: "Ngừng tư vấn", outcome_type: "negative", is_final: true };
-const statuses = { data: [rejected, stopped] };
+const scheduled = { id: "sts_hen", name: "Hẹn", outcome_type: "neutral", is_final: false };
+const statuses = { data: [rejected, stopped, scheduled] };
 
 vi.mock("@/hooks/useLeads", () => ({
   useLead: () => ({ data: undefined }),
@@ -25,14 +26,23 @@ vi.mock("@/hooks/useWorkflowContext", () => ({
 }));
 vi.mock("@/components/common/selectors", () => ({
   SmartConsultationStatusSelector: ({ onChange }: { onChange: (id: string) => void }) => (
-    <button type="button" onClick={() => onChange(stopped.id)}>
-      đổi trạng thái
-    </button>
+    <>
+      <button type="button" onClick={() => onChange(stopped.id)}>
+        đổi trạng thái
+      </button>
+      <button type="button" onClick={() => onChange(rejected.id)}>
+        đổi sang từ chối
+      </button>
+    </>
   ),
 }));
 vi.mock("@/components/common/form", () => ({ DateTimePicker: () => null }));
 
-const openEditForm = async (code: string, note: string | null) => {
+const openEditForm = async (
+  code: string | null,
+  note: string | null,
+  statusId: string = rejected.id,
+) => {
   render(
     <ConsultationDialog
       open
@@ -44,7 +54,7 @@ const openEditForm = async (code: string, note: string | null) => {
           id: 9,
           method: "phone",
           notes: "Đã gọi",
-          consultation_status_id: rejected.id,
+          consultation_status_id: statusId,
           scheduled_at: null,
           loss_reason_code: code,
           loss_reason_note: note,
@@ -52,15 +62,52 @@ const openEditForm = async (code: string, note: string | null) => {
       }
     />,
   );
-  await waitFor(() =>
-    expect(screen.getAllByRole("button", { pressed: true }).length).toBeGreaterThan(0),
-  );
+  if (code) {
+    await waitFor(() =>
+      expect(screen.getAllByRole("button", { pressed: true }).length).toBeGreaterThan(0),
+    );
+  }
 };
 const save = () => fireEvent.click(screen.getByRole("button", { name: "Cập Nhật" }));
 const sent = async () => {
   await waitFor(() => expect(updateMutate).toHaveBeenCalledTimes(1));
   return updateMutate.mock.calls[0][0].data;
 };
+
+describe("Form sửa lượt tư vấn — kết quả từ chối phải có lý do", () => {
+  beforeEach(() => updateMutate.mockReset());
+  const missing = "Vui lòng chọn lý do từ chối trước khi lưu";
+
+  it.each(["đổi sang từ chối", "đổi trạng thái"])(
+    "«%s» mà chưa chọn lý do thì không lưu; chọn rồi thì lưu",
+    async (button) => {
+      await openEditForm(null, null, scheduled.id);
+      fireEvent.click(screen.getByRole("button", { name: button }));
+      await screen.findByRole("button", { name: /^Học phí/ });
+      save();
+      expect(await screen.findByText(missing)).toBeInTheDocument();
+      expect(updateMutate).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByRole("button", { name: /^Học phí/ }));
+      save();
+      expect(await sent()).toMatchObject({ loss_reason_code: "PRICE_HIGH" });
+    },
+  );
+
+  it("bỏ lý do đang có thì không lưu", async () => {
+    await openEditForm("PRICE_HIGH", null);
+    fireEvent.click(screen.getByRole("button", { name: /^Học phí/ }));
+    save();
+    expect(await screen.findByText(missing)).toBeInTheDocument();
+    expect(updateMutate).not.toHaveBeenCalled();
+  });
+
+  it("lượt từ chối cũ vốn không có lý do thì vẫn sửa được phần khác", async () => {
+    await openEditForm(null, null);
+    save();
+    expect(await sent()).toMatchObject({ loss_reason_code: null, notes: "Đã gọi" });
+  });
+});
 
 describe('Form sửa lượt tư vấn — chữ của lý do "Khác"', () => {
   beforeEach(() => updateMutate.mockReset());

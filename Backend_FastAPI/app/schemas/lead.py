@@ -48,7 +48,7 @@ class ConsultationCreate(ConsultationBase):
     status_id: str
     consultation_date: Optional[datetime] = None  # Optional, defaults to NOW
     scheduled_at: Optional[datetime] = None  # Quick Disposition: follow-up time
-    # Loss Reason - required for final negative status (validated in service)
+    # Loss Reason - required for every negative status (pipeline_service.ensure_loss_reason)
     loss_reason_code: Optional[str] = Field(
         None,
         max_length=50,
@@ -91,7 +91,7 @@ class ConsultationUpdate(BaseModel):
     duration_minutes: Optional[int] = None
     status_id: Optional[str] = None
     scheduled_at: Optional[datetime] = None
-    # Loss Reason - required for final negative status (validated in service)
+    # Loss Reason - required when the status or the reason changes to a negative one
     loss_reason_code: Optional[str] = Field(
         None,
         max_length=50,
@@ -498,7 +498,7 @@ class LeadStatusUpdate(BaseModel):
     )
     loss_reason_code: Optional[str] = Field(
         None,
-        description="Required when transitioning to a final negative status"
+        description="Required when transitioning to a negative status"
     )
 
     model_config = ConfigDict(from_attributes=True)

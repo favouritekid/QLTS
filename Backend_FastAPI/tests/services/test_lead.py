@@ -1531,7 +1531,7 @@ class TestConsultation:
         assert persisted.loss_reason_code == "PRICE_HIGH"
         assert persisted.loss_reason_note == "Need lower tuition"
 
-    async def test_update_consultation_can_clear_optional_negative_loss_reason_without_history_row(
+    async def test_update_consultation_cannot_clear_loss_reason_of_nonfinal_negative(
         self,
         db: AsyncSession,
         seeded_lead: models.Lead,
@@ -1539,7 +1539,7 @@ class TestConsultation:
         admin_user: models.User,
         seeded_dependencies: dict,
     ):
-        """Optional negative consultations can clear loss_reason without creating same-state history."""
+        """Kết quả từ chối CHƯA kết thúc cũng không bỏ trống lý do được, và không ghi gì."""
         optional_negative_status = models.ConsultationStatus(
             id="sts_optional_negative_test",
             name="Optional Negative Test",
@@ -1576,29 +1576,34 @@ class TestConsultation:
             .where(models.LeadStatusHistory.lead_id == seeded_lead.id)
         )
 
-        updated = await lead_service.update_consultation(
-            db,
-            seeded_lead.id,
-            consultation.id,
-            ConsultationUpdate(
-                status_id=optional_negative_status.id,
-                loss_reason_code=None,
-                loss_reason_note=None,
-                notes="Optional negative without reason",
-            ),
-            admin_user,
-        )
+        lead_id, consultation_id = seeded_lead.id, consultation.id
+        with pytest.raises(BadRequest, match="Vui lòng chọn lý do từ chối trước khi lưu"):
+            await lead_service.update_consultation(
+                db,
+                lead_id,
+                consultation_id,
+                ConsultationUpdate(
+                    status_id=optional_negative_status.id,
+                    loss_reason_code=None,
+                    loss_reason_note=None,
+                    notes="Optional negative without reason",
+                ),
+                admin_user,
+            )
         await db.commit()
 
         history_count_after = await db.scalar(
             select(func.count())
             .select_from(models.LeadStatusHistory)
-            .where(models.LeadStatusHistory.lead_id == seeded_lead.id)
+            .where(models.LeadStatusHistory.lead_id == lead_id)
         )
+        saved = (await db.execute(
+            select(models.Consultation.loss_reason_code, models.Consultation.loss_reason_note,
+                   models.Consultation.notes)
+            .where(models.Consultation.id == consultation_id)
+        )).one()
 
-        assert updated.loss_reason_code is None
-        assert updated.loss_reason_note is None
-        assert updated.notes == "Optional negative without reason"
+        assert tuple(saved) == ("PRICE_HIGH", "Too expensive", "Optional negative consultation")
         assert history_count_after == history_count_before == 0
 
     async def test_get_lead_timeline_returns_loss_reason_from_consultation(

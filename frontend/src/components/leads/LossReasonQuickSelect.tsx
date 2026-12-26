@@ -3,8 +3,7 @@
  * LossReasonQuickSelect - Quick-select buttons for loss reasons
  *
  * SPEC: LOSS_REASON_UX_SPEC.md
- * - Shows for all negative outcomes (showsLossReason)
- * - Required only for final negative (requiresLossReason)
+ * - Shows and is required for all negative outcomes (showsLossReason / requiresLossReason)
  * - 1-click selection for common reasons
  * - "Other" option expands input for custom reason
  */
@@ -162,7 +161,6 @@ export function LossReasonQuickSelect({
 
 /**
  * Show loss reason picker for all negative outcomes.
- * Officer can optionally provide a reason even for non-final statuses.
  */
 export function showsLossReason(status: {
   outcome_type?: string;
@@ -172,15 +170,13 @@ export function showsLossReason(status: {
 }
 
 /**
- * Block save until loss reason is selected.
- * Only for final + negative statuses (matching backend validation).
+ * Block save until loss reason is selected: every negative status, final or not
+ * (matching `ensure_loss_reason` in the backend).
  */
 export function requiresLossReason(status: {
-  is_final?: boolean;
   outcome_type?: string;
 } | null | undefined): boolean {
-  if (!status) return false;
-  return status.is_final === true && status.outcome_type === "negative";
+  return showsLossReason(status);
 }
 
 export default LossReasonQuickSelect;
