@@ -168,6 +168,7 @@ export function EvenSplitDialog({
               current_target: item.current_target,
             })),
             expected_pool: answer?.pool,
+            expected_remaining: answer?.remaining,
             reason,
           },
           { onSuccess: onClose },
@@ -273,7 +274,13 @@ export function EvenSplitDialog({
             </Table>
           </div>
           <div className="mt-2">
-            {tooMany ? (
+            {chosenIds.length === 0 ? (
+              // Bỏ chọn hết là về đúng câu hỏi ban đầu nên không tự hỏi lại: danh sách có thể
+              // còn thiếu người vừa đủ điều kiện.
+              <RecheckNotice quiet checking={checking} onRecheck={recheck}>
+                Chưa chọn cán bộ nào. Không thấy người cần giao trong bảng thì kiểm tra lại.
+              </RecheckNotice>
+            ) : tooMany ? (
               <RecheckNotice checking={checking} onRecheck={recheck}>
                 {`Thêm tất cả ${formatInt(added)} em, đơn vị chỉ còn giao được ${formatInt(available)} em.`}
               </RecheckNotice>

@@ -1316,6 +1316,7 @@ describe("Bảng chỉ tiêu", () => {
           { officer_id: 13, annual_target: 20, current_target: 0 },
         ],
         expected_pool: 41,
+        expected_remaining: 80,
         reason: REASON,
       });
     });
@@ -1382,6 +1383,29 @@ describe("Bảng chỉ tiêu", () => {
       await user.click(save);
       await waitFor(() => expect(callsTo(calls, ALLOCATE)).toHaveLength(2));
       expect(callsTo(calls, ALLOCATE)[1].body).toMatchObject({ expected_pool: 20 });
+    });
+
+    it("phần đơn vị chưa giao vừa đổi mà phần đem chia y nguyên: cũng bị từ chối, xem lại rồi lưu", async () => {
+      let remaining = 80;
+      const { user, calls, dialog } = await openSplit({
+        [SUGGEST]: (call: Call) => ({ ...suggest(call), remaining }),
+        [ALLOCATE]: ({ body }: Call) =>
+          (body as AllocateRequest).expected_remaining === remaining
+            ? ALLOCATED
+            : refuse(409, "KPI_ALLOCATION_STALE", "Phần đơn vị chưa giao vừa được đổi."),
+      });
+      await giveReason(user);
+      remaining = 100;
+      const save = dialog.getByRole("button", { name: "Lưu" });
+      await waitFor(() => expect(save).toBeEnabled());
+      await user.click(save);
+      await waitFor(() => expect(dialog.getByRole("alert")).toHaveTextContent(RECALCULATED));
+      expect(dialog.getByText(/còn 100 em chưa giao/)).toBeInTheDocument();
+      await user.click(dialog.getByRole("button", { name: "Tiếp tục với số mới" }));
+      await waitFor(() => expect(save).toBeEnabled());
+      await user.click(save);
+      await waitFor(() => expect(callsTo(calls, ALLOCATE)).toHaveLength(2));
+      expect(callsTo(calls, ALLOCATE)[1].body).toMatchObject({ expected_remaining: 100 });
     });
 
     it("bỏ chọn một người thì hỏi lại máy chủ, phần của người ấy dồn cho người còn lại", async () => {
@@ -1677,15 +1701,16 @@ describe("Bảng chỉ tiêu", () => {
       await user.click(dialog.getByRole("checkbox", { name: "Chọn Cán bộ Chi" }));
       await giveReason(user);
       // Máy chủ trả danh sách mặc định, trong đó Bình và Chi được chọn sẵn: không theo.
-      await waitFor(() => expect(dialog.getByText(/Thêm tất cả 0 em/)).toBeInTheDocument());
+      const notice = await dialog.findByRole("alert");
+      expect(notice).toHaveTextContent("Chưa chọn cán bộ nào.");
       for (const name of ["Cán bộ An", "Cán bộ Bình", "Cán bộ Chi"]) {
         expect(dialog.getByRole("checkbox", { name: `Chọn ${name}` })).not.toBeChecked();
       }
       expect(dialog.getByRole("button", { name: "Lưu" })).toBeDisabled();
-      expect(dialog.queryByRole("alert")).not.toBeInTheDocument();
 
       await user.click(dialog.getByRole("checkbox", { name: "Chọn Cán bộ Chi" }));
       await waitFor(() => expect(targetOf("Cán bộ Chi")).toHaveValue(41));
+      expect(dialog.queryByRole("alert")).not.toBeInTheDocument();
       await waitFor(() => expect(dialog.getByRole("button", { name: "Lưu" })).toBeEnabled());
     });
 
@@ -1722,6 +1747,46 @@ describe("Bảng chỉ tiêu", () => {
       await user.click(await dialog.findByRole("checkbox", { name: "Chọn Cán bộ Dung" }));
       await waitFor(() => expect(targetOf("Cán bộ Dung")).toHaveValue(41));
       await giveReason(user);
+      const save = dialog.getByRole("button", { name: "Lưu" });
+      await waitFor(() => expect(save).toBeEnabled());
+      await user.click(save);
+      await waitFor(() => expect(callsTo(calls, ALLOCATE)).toHaveLength(1));
+      expect(callsTo(calls, ALLOCATE)[0].body).toMatchObject({
+        items: [{ officer_id: 14, annual_target: 41, current_target: 0 }],
+      });
+    });
+
+    it("bảng chỉ có một người, bỏ chọn người ấy: Kiểm tra lại thì thấy người vừa đủ điều kiện", async () => {
+      const person = (officer_id: number, officer_name: string, add: number) => ({
+        officer_id,
+        officer_name,
+        chosen: add > 0,
+        current_target: 0,
+        add,
+        annual_target: add,
+      });
+      let joined = false;
+      const { user, calls, dialog } = await openSplit({
+        [SUGGEST]: (call: Call): AllocationSuggestion => ({
+          from_month: 7,
+          pool: 41,
+          remaining: 80,
+          items: call.query.getAll("officer_ids").includes("14")
+            ? [person(12, "Cán bộ Bình", 0), person(14, "Cán bộ Dung", 41)]
+            : joined
+              ? [person(12, "Cán bộ Bình", 21), person(14, "Cán bộ Dung", 20)]
+              : [person(12, "Cán bộ Bình", 41)],
+        }),
+      });
+      await giveReason(user);
+      await user.click(dialog.getByRole("checkbox", { name: "Chọn Cán bộ Bình" }));
+      expect(dialog.getByRole("button", { name: "Lưu" })).toBeDisabled();
+      expect(callsTo(calls, SUGGEST)).toHaveLength(1);
+
+      joined = true;
+      await user.click(dialog.getByRole("button", { name: "Kiểm tra lại" }));
+      await user.click(await dialog.findByRole("checkbox", { name: "Chọn Cán bộ Dung" }));
+      await waitFor(() => expect(targetOf("Cán bộ Dung")).toHaveValue(41));
       const save = dialog.getByRole("button", { name: "Lưu" });
       await waitFor(() => expect(save).toBeEnabled());
       await user.click(save);
@@ -1808,10 +1873,11 @@ describe("Bảng chỉ tiêu", () => {
 
     it("đang gỡ người không nhận được mà bỏ chọn thêm người nữa: số đã gõ vẫn còn, vẫn phải xem lại", async () => {
       let moved = false;
+      let answered = Promise.resolve();
       const { user, calls, dialog } = await openSplit({
         [SUGGEST]: async (call: Call) => {
           if (!moved) return suggest(call);
-          await delay(50);
+          await answered;
           return call.query.getAll("officer_ids").includes("13")
             ? refuse(400, "KPI_OFFICER_NOT_ELIGIBLE", "Cán bộ Chi đã nghỉ.")
             : suggest(call);
@@ -1825,8 +1891,12 @@ describe("Bảng chỉ tiêu", () => {
       await reloadBehind(calls, SUGGEST);
       await dialog.findByText(/Cán bộ Chi đã nghỉ/);
 
+      // Bỏ chọn người thứ hai trước khi có câu trả lời cho lần bỏ chọn thứ nhất.
+      let answer = () => {};
+      answered = new Promise((resolve) => (answer = resolve));
       await user.click(dialog.getByRole("checkbox", { name: "Chọn Cán bộ Chi" }));
       await user.click(dialog.getByRole("checkbox", { name: "Chọn Cán bộ An" }));
+      answer();
       expect(await dialog.findByRole("alert")).toHaveTextContent(RECALCULATED);
       expect(targetOf("Cán bộ Bình")).toHaveValue(25);
     });

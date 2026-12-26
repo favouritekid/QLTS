@@ -134,6 +134,8 @@ export interface AllocateRequest {
   items: OfficerAllocation[];
   /** Phần đem chia mà hộp Chia đều đang hiện; khác số thật thì máy chủ từ chối. */
   expected_pool?: number;
+  /** Phần cả năm đơn vị chưa giao mà hộp ấy đang hiện; khác số thật cũng bị từ chối. */
+  expected_remaining?: number;
   reason: string;
 }
 
