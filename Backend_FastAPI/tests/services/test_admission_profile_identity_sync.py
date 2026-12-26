@@ -127,6 +127,22 @@ class TestPhoneGuards:
                 db, profile, changed_fields=["phone"], changed_by_user_id=officer_user.id
             )
 
+    async def test_legacy_phone2_held_by_another_lead_blocks_phone_change(self, db, seeded_dependencies, officer_user):
+        """Dữ liệu cũ: số PHỤ của lead này đang là số chính của lead khác, bảng định danh chưa có dòng nào. Sửa số chính từ
+        hồ sơ vẫn phải xét cả số phụ, đúng như khi sửa ở trang lead."""
+        deps = seeded_dependencies
+        other = await _make_lead(db, deps, phone="0388888888", full_name="Owner")
+        lead = await _make_lead(db, deps, phone="0901111111", phone2=other.phone, register_identity=False)
+        profile = await _make_draft_profile(db, lead)
+
+        profile.phone = "0909999999"  # số mới chưa ai dùng: chỉ số phụ là trùng
+        with pytest.raises(DuplicateResourceError) as loi:
+            await sync_lead_from_profile(
+                db, profile, changed_fields=["phone"], changed_by_user_id=officer_user.id
+            )
+        assert "Lead: Owner" in loi.value.detail
+        assert lead.phone == "0901111111"
+
     async def test_phone_change_syncs_identity_registry(self, db, seeded_dependencies, officer_user):
         lead = await _make_lead(db, seeded_dependencies, phone="0901111111")
         profile = await _make_draft_profile(db, lead)

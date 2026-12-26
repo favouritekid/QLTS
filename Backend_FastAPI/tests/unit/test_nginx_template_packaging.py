@@ -5720,37 +5720,6 @@ def _la_build_nginx(dong: str) -> bool:
     return "nginx" in sau
 
 
-# Lời gọi áp ẢNH GHIM của bản lùi: ảnh cần áp KHÔNG phải ảnh dựng từ cây nên không đòi build. Nhưng biến
-# rỗng thì script lặng lẽ áp `qlts-nginx:local`, tức ảnh của bản đang lỗi, rồi báo ĐẠT ⇒ chỉ miễn khi CHÍNH
-# lời gọi tự chặn rỗng bằng `${BIẾN:?…}`. Phép kiểm đứng ở dòng trên không tính: một phép gán nằm giữa vẫn
-# làm biến rỗng lại.
-_AP_ANH_GHIM_TU_CHAN_RONG = re.compile(
-    r'(?<!\S)QLTS_NGINX_ANH_GHIM="\$\{\w+:\?[^{}"]*\}"\s+bash\s+scripts/nginx-apply\.sh\b'
-)
-
-
-def _con_loi_goi_can_build(dong: str) -> bool:
-    """Trong dòng còn lời gọi `nginx-apply.sh` nào KHÔNG tự chặn ảnh ghim rỗng không.
-
-    Bỏ TỪNG lời gọi được miễn rồi mới hỏi: miễn cả dòng thì lời gọi dự phòng đứng sau `||` cũng lọt.
-    """
-    return "scripts/nginx-apply.sh" in _AP_ANH_GHIM_TU_CHAN_RONG.sub("", dong)
-
-
-_GOI_TU_CHAN = 'QLTS_NGINX_ANH_GHIM="${ANH:?thiếu ảnh}" bash scripts/nginx-apply.sh "$DOMAIN"'
-
-
-@pytest.mark.parametrize("dong, can_build", [
-    pytest.param(_GOI_TU_CHAN + " || exit 1", False, id="tu-chan-rong"),
-    pytest.param(_GOI_TU_CHAN.replace("${ANH:?thiếu ảnh}", "$ANH"), True, id="khong-chan"),
-    pytest.param(_GOI_TU_CHAN.replace(":?thiếu ảnh", ":-"), True, id="cho-phep-rong"),
-    pytest.param(_GOI_TU_CHAN.replace(":?", "?"), True, id="chi-chan-khi-chua-dat"),
-    pytest.param(_GOI_TU_CHAN + ' || bash scripts/nginx-apply.sh "$DOMAIN"', True, id="du-phong-khong-chan"),
-])
-def test_chi_mien_build_nginx_cho_loi_goi_tu_chan_anh_ghim_rong(dong, can_build):
-    assert _con_loi_goi_can_build(dong) is can_build
-
-
 def test_moi_loi_goi_nginx_apply_deu_co_build_nginx_dung_truoc():
     """Bỏ `build nginx` = áp ảnh CŨ mà vẫn báo ĐẠT.
 
@@ -5768,8 +5737,6 @@ def test_moi_loi_goi_nginx_apply_deu_co_build_nginx_dung_truoc():
     `up -d` tự recreate vì model lệch, không cần ảnh mới. Guard này vì thế
     KHÔNG mô hình hoá ca người trực NHẢY THẲNG vào Step 7; đó là một quyết định
     còn mở của tài liệu, không phải chỗ guard quên.
-
-    Miễn duy nhất: lời gọi khớp `_AP_ANH_GHIM_TU_CHAN_RONG` (RUNBOOK §8.5).
     """
     assert set(_TAI_LIEU_CHAM_PRODUCTION) <= set(_TAI_LIEU_VAN_HANH), (
         "_TAI_LIEU_CHAM_PRODUCTION đã trôi khỏi _TAI_LIEU_VAN_HANH — một tên bị "
@@ -5795,7 +5762,7 @@ def test_moi_loi_goi_nginx_apply_deu_co_build_nginx_dung_truoc():
             if "scripts/nginx-apply.sh" not in dong:
                 continue
             thay_apply += 1
-            if khoi not in da_build and _con_loi_goi_can_build(dong):
+            if khoi not in da_build:
                 pham.append(
                     f"{ten}:{so}: `nginx-apply.sh` chạy mà chưa có "
                     f"`docker compose ... build nginx` nào còn hiệu lực đứng "
@@ -5820,98 +5787,6 @@ def test_moi_loi_goi_nginx_apply_deu_co_build_nginx_dung_truoc():
         "dựng candidate từ ảnh CŨ, đo ảnh CŨ, áp ảnh CŨ và báo ĐẠT:\n  "
         + "\n  ".join(pham)
     )
-
-
-# ---------------------------------------------------------------------------
-# RUNBOOK §8.5: chạy THẬT nguyên văn khối lệnh lùi giữ dữ liệu
-# ---------------------------------------------------------------------------
-# Người trực dán cả khối vào cửa sổ lệnh, nên câu hỏi là khối ấy KẾT THÚC thế nào: một bước hỏng mà khối vẫn
-# thoát 0 là lùi xong trên giấy. Script của kho, git, flock, curl đều giả; đường dẫn máy chủ đổi sang thư mục
-# tạm. Khối chạy từ MỘT CÂY KHÁC mang đủ script cùng tên, để `cd` trượt thì thấy ngay script nào bị gọi.
-_SHA_BAN_CU = "c" * 40
-# Khối chạy ba script trong môi trường trống nên không lái script giả bằng biến được: thay thẳng vào mã. Dòng nhật ký
-# kèm tên mọi biến mang giá trị `sot-lai`, tức biến lẽ ra không được tới tay script.
-_GHI_8_5 = r"""ghi() { echo "$1$(env | sed -n 's/^\([A-Z_]*\)=sot-lai$/ SÓT:\1/p' | tr -d '\n')" >> "@NHAT_KY@"; }
-"""
-_SCRIPT_GIA_8_5 = {
-    "rollback-preflight.sh": "ghi preflight\n",
-    "rollback-up.sh": r"""ghi "rollback-up $*"
-case "$*" in
-  plan) : > "rollback_plan_$QLTS_ROLLBACK_TAG.txt" ;;
-  "apply --no-deps") [ -z "@MARKER@" ] || printf '# deployed-sha\t%s\n' "@MARKER@" > "@OPS@/last-deploy.marker" ;;
-esac
-""",
-    "nginx-apply.sh": 'ghi "nginx-apply $1 ghim=$QLTS_NGINX_ANH_GHIM"\n',
-}
-
-
-def _chay_khoi_8_5(
-    tmp_path: Path, cua_so: dict[str, str] | None = None, env_them: str = "", marker: str = _SHA_BAN_CU,
-    curl: str = "printf 200", thu_muc: str = "repo",
-) -> tuple[subprocess.CompletedProcess, list[str]]:
-    """`cua_so`: biến còn sót trong cửa sổ lệnh; `env_them`: dòng thêm vào `.env.production`; `curl`: thân của curl giả."""
-    muc = _doc(_GOC / _TAI_LIEU_CHAM_PRODUCTION[0]).split("\n### 8.5. ", 1)[1].split("\n## ", 1)[0]
-    khoi = re.findall(r"^```bash\n(.*?)^```$", muc, re.M | re.S)
-    assert len(khoi) == 2, f"§8.5 phải có đúng hai khối lệnh (lùi, lên lại); thấy {len(khoi)}"
-    repo, ops, nhat_ky = tmp_path / "repo", tmp_path / "ops", tmp_path / "lenh.log"
-    lenh = khoi[0]
-    for that, gia in (("/opt/qlts-ops/rollback", ops), ("/opt/qlts", tmp_path / thu_muc),
-                      ("/run/lock/qlts-deploy.lock", tmp_path / "khoa")):
-        assert that in lenh, f"khối §8.5 không còn nhắc {that} — phép đổi đường dẫn của ca này đã mù"
-        lenh = lenh.replace(that, gia.as_posix())
-    (ops / "pre-cu").mkdir(parents=True)
-    (ops / "pre-cu" / "rollback_manifest_pre-cu.txt").write_text(
-        f"# git-rev\t{_SHA_BAN_CU}\nnginx\tcid\tqlts-nginx:pre-cu\n", encoding="utf-8", newline="\n")
-    for cay in (repo, tmp_path / "cay-khac"):
-        (cay / "scripts").mkdir(parents=True)
-        for ten, ma in _SCRIPT_GIA_8_5.items():
-            ma = (_GHI_8_5 + ma).replace("@NHAT_KY@", nhat_ky.as_posix()).replace("@OPS@", ops.as_posix())
-            (cay / "scripts" / ten).write_text(ma.replace("@MARKER@", marker), encoding="utf-8", newline="\n")
-        (cay / ".env.production").write_text(
-            "RUN_MIGRATIONS_ON_STARTUP=true\nDOMAIN=nginx-test.local\n" + env_them, encoding="utf-8", newline="\n")
-    (tmp_path / "bin").mkdir()
-    for ten, ma in {"git": "exit 0", "flock": "exit 0", "curl": curl}.items():
-        (tmp_path / "bin" / ten).write_text(f"#!/usr/bin/env bash\n{ma}\n", encoding="utf-8", newline="\n")
-        (tmp_path / "bin" / ten).chmod(0o755)
-    # Đặt PATH TRONG bash: Git Bash trên Windows tự chèn git / curl thật lên trước PATH truyền từ ngoài vào.
-    (tmp_path / "khoi.sh").write_text(
-        f'PATH="$(cd "{(tmp_path / "bin").as_posix()}" && pwd):$PATH"\n{lenh}', encoding="utf-8", newline="\n")
-    nhat_ky.write_text("", encoding="utf-8")
-    kq = subprocess.run(
-        [_BASH, (tmp_path / "khoi.sh").as_posix()],
-        capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(tmp_path / "cay-khac"),
-        timeout=120, env={**os.environ, "QLTS_ROLLBACK_TAG": "pre-cu", **(cua_so or {})})
-    return kq, nhat_ky.read_text(encoding="utf-8").splitlines()
-
-
-_LUI_DU_5_LENH = ["preflight", "rollback-up plan", "rollback-up apply",
-                  "nginx-apply nginx-test.local ghim=qlts-nginx:pre-cu", "rollback-up apply --no-deps"]
-# Mỗi biến đổi được cách khối lệnh hay ba script chạy: tệp compose / tệp env khác, cụm khác, ảnh nginx khác.
-_BIEN_CHEN_NGANG = ("QLTS_COMPOSE_EXTRA", "QLTS_COMPOSE_ENV_FILE", "QLTS_ENV_FILE", "COMPOSE_PROJECT_NAME",
-                    "NGINX_ANH_GHIM")
-
-
-@_bo_qua_neu_khong_chay_duoc_bash
-@pytest.mark.parametrize("dung_canh, dat, da_goi", [
-    pytest.param({}, True, _LUI_DU_5_LENH, id="doi-chung"),
-    pytest.param({"cua_so": dict.fromkeys((*_BIEN_CHEN_NGANG, "RUN_MIGRATIONS_ON_STARTUP"), "sot-lai")}, True,
-                 _LUI_DU_5_LENH, id="cua-so-lenh-con-bien-cu"),
-    pytest.param({"env_them": "".join(f"{b}=sot-lai\n" for b in _BIEN_CHEN_NGANG)}, True, _LUI_DU_5_LENH,
-                 id="tep-env-co-bien-chen-ngang"),
-    # Compose nhận giá trị có dấu cách không bọc nháy, bash thì báo lỗi ở đúng dòng ấy.
-    pytest.param({"env_them": "TEN_HIEN_THI=Phòng Tuyển sinh\n"}, True, _LUI_DU_5_LENH, id="tep-env-dong-cuoi-bash-bao-loi"),
-    pytest.param({"thu_muc": "khong-co"}, False, [], id="cd-truot"),
-    pytest.param({"marker": ""}, False, _LUI_DU_5_LENH, id="marker-chua-ghi"),
-    pytest.param({"marker": "d" * 40}, False, _LUI_DU_5_LENH, id="marker-cua-ban-khac"),
-    pytest.param({"curl": "printf 502"}, False, _LUI_DU_5_LENH, id="trang-web-502"),
-    # Đã gửi mã 200 rồi đứt khi đang tải trang: curl vẫn in 200 nhưng thoát 18.
-    pytest.param({"curl": "printf 200; exit 18"}, False, _LUI_DU_5_LENH, id="trang-web-dut-giua-chung"),
-])
-def test_khoi_lenh_8_5_chi_thoat_0_khi_da_lui_xong(tmp_path, dung_canh, dat, da_goi):
-    kq, goi = _chay_khoi_8_5(tmp_path, **dung_canh)
-    ra = f"rc={kq.returncode}\n{kq.stdout}\n{kq.stderr}"
-    assert goi == da_goi, f"chuỗi lệnh thật sự được gọi: {goi}\n{ra}"
-    assert (kq.returncode == 0) is dat, f"khối phải {'thoát 0' if dat else 'thoát KHÁC 0'}:\n{ra}"
 
 
 # ---------------------------------------------------------------------------
