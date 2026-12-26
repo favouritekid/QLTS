@@ -308,10 +308,12 @@ export function ConsultationDialog({
         loss_reason_code?: string | null;
         loss_reason_note?: string;
       } = {};
-      if (data.scheduled_at) {
-        updateData.scheduled_at = data.scheduled_at.toISOString();
-      } else {
-        updateData.scheduled_at = null;
+      // Chỉ gửi khi người dùng đổi giờ: hộp thoại mở từ trước còn giữ giờ cũ, gửi kèm
+      // là sửa mỗi ghi chú cũng kéo lùi lịch hẹn người khác vừa dời, và nhắc lại lần nữa.
+      const savedAt = consultation.scheduled_at ? new Date(consultation.scheduled_at) : null;
+      if ((data.scheduled_at?.getTime() ?? null) !== (savedAt?.getTime() ?? null)) {
+        updateData.scheduled_at = data.scheduled_at?.toISOString() ?? null;
+        updateData.expected_scheduled_at = consultation.scheduled_at ?? null;
       }
       // FE5: form seed status_id = giá trị hiện tại nên LUÔN truthy → nếu gửi
       // vô điều kiện thì sửa mỗi ghi chú vẫn PATCH kèm status_id cũ (BE nhận

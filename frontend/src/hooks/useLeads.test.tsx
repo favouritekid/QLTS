@@ -20,6 +20,7 @@ import {
   describeAddConsultationError,
   leadsKeys,
   useDeleteConsultation,
+  useUpdateConsultation,
   useImportLeads,
   useExportLeads,
 } from "./useLeads";
@@ -29,6 +30,8 @@ import type {
   LeadCreate,
   LeadUpdate,
 } from "@/types/lead.types";
+import { leadsApi } from "@/lib/api/leads";
+import { auditLogKeys } from "./useAuditLogs";
 import { toast } from "sonner";
 import { AxiosError, CanceledError, type AxiosResponse } from "axios";
 import { RefreshFailure } from "@/lib/api/refresh";
@@ -51,8 +54,7 @@ beforeEach(() => {
 });
 
 // Test wrapper
-function createWrapper() {
-  const queryClient = createTestQueryClient();
+function createWrapper(queryClient: QueryClient = createTestQueryClient()) {
   const Wrapper = ({ children }: { children: React.ReactNode }) => (
     <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
   );
@@ -488,9 +490,11 @@ describe("useLeads Hook", () => {
       });
 
       it.each([
-        ["chưa rõ", 500, true],
-        ["bị từ chối", 409, false],
-      ] as const)("%s: dòng thời gian và chi tiết của đúng lead ấy cần tải lại = %s", async (_ten, ma, taiLai) => {
+        ["chưa rõ", 500, {}, true],
+        ["bị từ chối", 409, {}, false],
+        // Phải thấy hẹn hiện tại thì mới chọn lại được.
+        ["hẹn định giữ vừa đổi", 409, { keep_appointment: true }, true],
+      ] as const)("%s (%i): dòng thời gian và chi tiết của đúng lead ấy cần tải lại", async (_ten, ma, them, taiLai) => {
         traLoi({ detail: "x" }, ma);
         // Không dùng client chung của bộ test: nó bỏ ngay dữ liệu không ai đang đọc.
         const client = new QueryClient();
@@ -503,7 +507,7 @@ describe("useLeads Hook", () => {
             <QueryClientProvider client={client}>{children}</QueryClientProvider>
           ),
         });
-        result.current.mutate({ leadId: 1, data: { notes: "x", status_id: "sts05" } });
+        result.current.mutate({ leadId: 1, data: { notes: "x", status_id: "sts05", ...them } });
         await waitFor(() => expect(result.current.isError).toBe(true));
 
         const cu = (khoa: readonly unknown[]) => client.getQueryState(khoa)?.isInvalidated;
@@ -511,6 +515,42 @@ describe("useLeads Hook", () => {
         expect([cu(leadsKeys.detail(2)), cu(leadsKeys.timeline(2))]).toEqual([false, false]);
         // Người gọi nhận tự báo thì hook không in thêm câu nào.
         expect(toast.error).not.toHaveBeenCalled();
+      });
+    });
+
+    describe("useUpdateConsultation", () => {
+      it("dời / huỷ hẹn xong thì nhật ký của đúng lead ấy phải tải lại", async () => {
+        vi.spyOn(leadsApi, "updateConsultation").mockResolvedValueOnce({ id: 9 } as Consultation);
+        const queryClient = new QueryClient(); // bản dùng cho ca kiểm xoá ngay dữ liệu không ai đang xem
+        const nhatKy = (leadId: number) => auditLogKeys.entity("Lead", leadId, { page: 1, page_size: 50 });
+        [1, 2].forEach((leadId) => queryClient.setQueryData(nhatKy(leadId), []));
+        const { result } = renderHook(() => useUpdateConsultation(), { wrapper: createWrapper(queryClient) });
+
+        result.current.mutate({ leadId: 1, consultationId: 9, data: { scheduled_at: null } });
+        await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+        expect([1, 2].map((leadId) => queryClient.getQueryState(nhatKy(leadId))?.isInvalidated)).toEqual([true, false]);
+      });
+
+      it("bị từ chối vì màn hình đã cũ: báo đúng câu của máy chủ và tải lại đúng lead ấy", async () => {
+        vi.spyOn(leadsApi, "updateConsultation").mockRejectedValueOnce(
+          new AxiosError("loi", undefined, undefined, undefined, {
+            status: 409,
+            data: { detail: "Chưa lưu vì lịch hẹn trên màn hình đã cũ" },
+          } as AxiosResponse)
+        );
+        const queryClient = new QueryClient();
+        const khoa = [1, 2].flatMap((id) => [leadsKeys.detail(id), leadsKeys.timeline(id)]);
+        khoa.forEach((mot) => queryClient.setQueryData(mot, []));
+        const { result } = renderHook(() => useUpdateConsultation(), { wrapper: createWrapper(queryClient) });
+
+        result.current.mutate({ leadId: 1, consultationId: 9, data: { scheduled_at: null } });
+        await waitFor(() => expect(result.current.isError).toBe(true));
+
+        expect(toast.error).toHaveBeenCalledWith("Lỗi cập nhật", {
+          description: "Chưa lưu vì lịch hẹn trên màn hình đã cũ",
+        });
+        expect(khoa.map((mot) => queryClient.getQueryState(mot)?.isInvalidated)).toEqual([true, true, false, false]);
       });
     });
 

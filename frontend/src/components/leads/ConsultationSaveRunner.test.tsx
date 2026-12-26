@@ -109,6 +109,8 @@ const KET_QUA = [
   ketQua("sts20", "Ngừng tư vấn", "negative", true),
 ];
 const TEN: Record<number, string> = { 1: "Học viên A", 2: "Học viên B" };
+/** Giờ hẹn máy chủ đang giữ của từng lead. */
+const henTrenMayChu: Record<number, string | null> = {};
 
 function leadGia(id: number) {
   return {
@@ -118,6 +120,7 @@ function leadGia(id: number) {
     consultation_status: ketQua("sts03", "Có nhu cầu", "neutral"),
     pipeline_stage_id: GIAI_DOAN.id,
     pipeline_stage: GIAI_DOAN,
+    next_activity_at: henTrenMayChu[id] ?? null,
   };
 }
 
@@ -209,6 +212,7 @@ function hoiKhiRoiTrang() {
 beforeEach(() => {
   vi.useFakeTimers();
   mayChu.lenh.length = 0;
+  delete henTrenMayChu[1];
   setApiLoggedOut(false);
   useAuthStore.setState({ user: nguoi(7), isAuthenticated: true });
 });
@@ -635,6 +639,31 @@ async function voiKhayChep(viec: (chep: ReturnType<typeof vi.fn>) => Promise<voi
 }
 
 describe("kết quả của lệnh lưu", () => {
+  it("giữ hẹn mà người khác vừa huỷ: máy chủ từ chối, chữ còn nguyên, form thấy hẹn hiện tại rồi lưu lại được", async () => {
+    const hen = new Date(Date.now() + 86_400_000).toISOString();
+    henTrenMayChu[1] = hen;
+    await mo(1);
+    ghi("khách hỏi học phí");
+    fireEvent.click(screen.getByRole("button", { name: "Giữ giờ hẹn này" }));
+    chon("Đồng ý tư vấn");
+    henTrenMayChu[1] = null; // người khác huỷ, màn hình này chưa biết
+    bamLuuNgay();
+    await troi(20);
+    expect(mayChu.lenh[0].data).toMatchObject({ scheduled_at: hen, keep_appointment: true });
+
+    mayChu.lenh[0].hong(loiMayChu(409, "Giờ hẹn bạn chọn giữ vừa được dời hoặc huỷ."));
+    await troi(400);
+    expect(o(1)).toMatchObject({ phase: "failed", notes: "khách hỏi học phí", uncertainSince: null });
+    expect(screen.getByText("Hẹn bạn chọn giữ vừa bị huỷ.", { exact: false })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Không giữ hẹn" }));
+    bamLuuNgay();
+    await troi(20);
+    expect(mayChu.lenh).toHaveLength(2);
+    expect(mayChu.lenh[1].data).toMatchObject({ notes: "khách hỏi học phí", scheduled_at: null });
+    expect(mayChu.lenh[1].data).not.toHaveProperty("keep_appointment");
+  });
+
   it("hỏng sau khi rời lead: nội dung còn, câu báo có tên và lý do máy chủ, không tự tắt", async () => {
     const man = await luuHongSauKhiRoi(loiMayChu(409, "Lead đã chuyển cho cán bộ khác"));
     expect(o(1)).toMatchObject({ phase: "failed", notes: "nội dung quan trọng" });

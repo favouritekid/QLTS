@@ -74,14 +74,21 @@ PHASE_STATUSES: dict[LeadPhase, Set[str]] = {
 # sts19: CANCELLED (Đã hủy lịch hẹn)
 UNIVERSAL_STATUSES: Set[str] = {"sts01", "sts15", "sts19"}
 
-# Statuses that CANCEL a scheduled appointment — excluded from the follow-up /
-# next_activity_at / reminder predicate even though non-final. Cancel giữ NGUYÊN
-# scheduled_at cũ, nên nếu KHÔNG loại sẽ bubble + gửi nhắc cho lịch ĐÃ HỦY.
-# ⚠️ KHÁC is_final (terminal chung) và KHÁC is_universal: sts01/sts15 (không nghe
-# máy / nhắn tin không phản hồi) là universal NHƯNG vẫn là retry follow-up hợp lệ
-# → KHÔNG loại. Chỉ trạng thái HỦY follow-up mới vào set này.
-# sts19 = CANCELLED ("Đã hủy lịch hẹn").
+# Kết quả báo lịch hẹn đã huỷ — loại khỏi luật hẹn còn hiệu lực dù chưa kết thúc. Nút Huỷ nay
+# chỉ bỏ giờ hẹn chứ không ghi kết quả này nữa, nhưng dữ liệu cũ còn lượt sts19 giữ nguyên giờ
+# hẹn, và cán bộ vẫn tự chọn được nó.
+# ⚠️ KHÁC is_final (kết thúc) và KHÁC is_universal: sts01/sts15 cũng là universal nhưng đặt giờ
+# ở đó là hẹn gọi lại hợp lệ → KHÔNG loại.
 CANCELLED_FOLLOWUP_STATUS_IDS: Set[str] = {"sts19"}
+
+# Gọi hụt: chưa nói chuyện được với khách, nên không làm hẹn đang có hết hiệu lực. MỌI kết quả
+# khác do người ghi (kể cả sts19 và kết quả trống) đều coi là đã nói chuyện được.
+MISSED_CALL_STATUS_IDS: Set[str] = {"sts01", "sts15"}
+
+# Mốc HỆ THỐNG ghi khi khách rời luồng tuyển sinh: rút hồ sơ, đã nhập học, thôi học. Hẹn đặt
+# trước mốc ấy hết hiệu lực. Cố ý KHÔNG gồm sts16 (hồ sơ không đạt), sts18 (đã hoàn học phí),
+# sts20 (tự đóng vì lâu không phản hồi): cán bộ còn lý do gọi lại.
+APPOINTMENT_ENDING_SYSTEM_STATUS_IDS: Set[str] = {"sts08", "sts11", "sts12"}
 
 # System-only statuses - cannot be selected manually (set by system events only)
 # Must match DB consultation_status.selectable_mode = 'system'

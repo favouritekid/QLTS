@@ -95,6 +95,7 @@ const FIELD_LABELS: Record<string, string> = {
   notes: "Ghi chú",
   method: "Phương thức",
   consultation_date: "Ngày tư vấn",
+  scheduled_at: "Giờ hẹn",
 };
 
 // ============================================================================
@@ -115,9 +116,12 @@ function formatFieldLabel(field: string): string {
   return FIELD_LABELS[field] || field;
 }
 
-function formatValue(value: unknown): string {
+function formatValue(field: string, value: unknown): string {
   if (value === null || value === undefined) {
     return "(trống)";
+  }
+  if (field === "scheduled_at") {
+    return format(parseISO(String(value)), "HH:mm dd/MM/yyyy");
   }
   if (typeof value === "boolean") {
     return value ? "Có" : "Không";
@@ -146,9 +150,9 @@ function ChangeDetail({
       <span className="font-medium text-muted-foreground">
         {formatFieldLabel(field)}:
       </span>
-      <span className="text-error-600 line-through">{formatValue(oldValue)}</span>
+      <span className="text-error-600 line-through">{formatValue(field, oldValue)}</span>
       <ArrowRight className="h-3 w-3 text-muted-foreground" />
-      <span className="text-success-600">{formatValue(newValue)}</span>
+      <span className="text-success-600">{formatValue(field, newValue)}</span>
     </div>
   );
 }

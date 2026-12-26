@@ -71,10 +71,11 @@ interface QuickConsultationSectionV2Props {
 // HELPERS
 // =============================================================================
 
-const getSchedulePreviewText = (
-  option: ScheduleOption,
-  customDate?: Date
-): string => {
+const getSchedulePreviewText = ({
+  scheduleOption: option,
+  customDateTime: customDate,
+  keptAppointment,
+}: Pick<DraftFields, "scheduleOption" | "customDateTime" | "keptAppointment">): string => {
   const now = new Date();
   switch (option) {
     case "30m":
@@ -91,6 +92,10 @@ const getSchedulePreviewText = (
             locale: vi,
           })
         : "Chọn thời gian…";
+    case "keep":
+      return keptAppointment
+        ? format(new Date(keptAppointment), "'Giữ hẹn' HH:mm, EEEE dd/MM", { locale: vi })
+        : "";
     default:
       return "";
   }
@@ -168,6 +173,78 @@ function useSecondsLeft(saveAt: number | null): number {
       ? COUNTDOWN_SECONDS
       : Math.min(COUNTDOWN_SECONDS, Math.max(0, Math.ceil((saveAt - Date.now()) / 1000)));
   return useSyncExternalStore(subscribe, read, () => COUNTDOWN_SECONDS);
+}
+
+/** Hẹn còn ở phía trước không. Trang này hay mở cả ngày nên phải tự đổi khi giờ hẹn trôi qua. */
+function useIsUpcoming(at: string | null | undefined): boolean {
+  const subscribe = useCallback(
+    (onChange: () => void) => {
+      if (!at) return () => undefined;
+      const id = setInterval(onChange, 30_000);
+      return () => clearInterval(id);
+    },
+    [at]
+  );
+  const read = () => Boolean(at) && new Date(at as string).getTime() > Date.now();
+  return useSyncExternalStore(subscribe, read, () => false);
+}
+
+interface KeepAppointmentNoteProps {
+  /** Giờ hẹn hiện tại của lead. */
+  current: string | null;
+  isCurrentUpcoming: boolean;
+  /** Giờ hẹn người dùng đã chọn giữ; `null` là chưa chọn. */
+  kept: string | null;
+  disabled: boolean;
+  onKeep: (appointment: string) => void;
+  onRelease: () => void;
+}
+
+/** Nói về hẹn đang có của lead, và báo khi hẹn đã chọn giữ vừa bị người khác dời hoặc huỷ. */
+function KeepAppointmentNote({
+  current,
+  isCurrentUpcoming,
+  kept,
+  disabled,
+  onKeep,
+  onRelease,
+}: KeepAppointmentNoteProps) {
+  const currentText = current && format(new Date(current), "HH:mm dd/MM");
+  const renderAction = (label: string, onClick: () => void) => (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={onClick}
+      className="inline-flex min-h-11 items-center font-medium text-primary hover:underline sm:min-h-0"
+    >
+      {label}
+    </button>
+  );
+
+  if (kept === null) {
+    if (!current || !isCurrentUpcoming) return null;
+    return (
+      <p className="mt-1 text-xs text-muted-foreground">
+        Đang có hẹn {currentText}. Nói chuyện được rồi thì hẹn này hết; muốn giữ, bấm{" "}
+        {renderAction("Giữ giờ hẹn này", () => onKeep(current))}.
+      </p>
+    );
+  }
+
+  if (current && new Date(current).getTime() === new Date(kept).getTime()) return null;
+  return (
+    <p
+      role="status"
+      className="mt-1 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800"
+    >
+      {current ? `Hẹn bạn chọn giữ vừa được dời sang ${currentText}.` : "Hẹn bạn chọn giữ vừa bị huỷ."} Muốn
+      lưu, bấm{" "}
+      {current && isCurrentUpcoming && (
+        <>{renderAction("Giữ giờ mới", () => onKeep(current))} hoặc </>
+      )}
+      {renderAction("Không giữ hẹn", onRelease)}.
+    </p>
+  );
 }
 
 /** Vạch chạy 5 giây. Gắn lại giữa chừng thì chạy tiếp từ chỗ đang dở (`key` theo lượt). */
@@ -261,7 +338,7 @@ export function QuickConsultationSectionV2({
   const { editFields, selectOutcome, selectLossReason, clearOutcome, openLead } =
     useConsultationDraftStore.getState();
 
-  const { notes, method, scheduleOption, customDateTime, lossReasonNote } =
+  const { notes, method, scheduleOption, customDateTime, keptAppointment, lossReasonNote } =
     draft ?? EMPTY_DRAFT_FIELDS;
   const lossReasonCode = draft?.lossReasonCode ?? null;
   const phase = draft?.phase ?? "editing";
@@ -274,6 +351,9 @@ export function QuickConsultationSectionV2({
   // Chưa biết ai đang đăng nhập thì không có ô nào để ghi vào.
   const locked = userId === null || isSaving;
   const secondsLeft = useSecondsLeft(draft?.saveAt ?? null);
+  const nextAppointment = lead?.next_activity_at ?? null;
+  const isAppointmentUpcoming = useIsUpcoming(nextAppointment);
+  const schedulePreview = getSchedulePreviewText({ scheduleOption, customDateTime, keptAppointment });
 
   // --- Trạng thái chỉ của giao diện ---
   const [isDatePickerOpen, setIsDatePickerOpen] = useState(false);
@@ -626,10 +706,24 @@ export function QuickConsultationSectionV2({
             />
             {scheduleOption !== "none" && !scheduleOpen && (
               <Badge variant="secondary" className="ml-1 h-4 px-1.5 text-xs">
-                {getSchedulePreviewText(scheduleOption, customDateTime)}
+                {schedulePreview}
               </Badge>
             )}
           </button>
+
+          {/* Chưa tải xong lead thì chưa biết hẹn còn hay mất: đừng báo nhầm là vừa bị huỷ. */}
+          {lead && (scheduleOption === "none" || scheduleOption === "keep") && (
+            <KeepAppointmentNote
+              current={nextAppointment}
+              isCurrentUpcoming={isAppointmentUpcoming}
+              kept={scheduleOption === "keep" ? keptAppointment : null}
+              disabled={locked}
+              onKeep={(appointment) =>
+                editDraft({ scheduleOption: "keep", keptAppointment: appointment })
+              }
+              onRelease={() => editDraft({ scheduleOption: "none" })}
+            />
+          )}
 
           {scheduleOpen && (
             <div className="mt-2 space-y-2 animate-in slide-in-from-top-1 duration-200">
@@ -712,16 +806,14 @@ export function QuickConsultationSectionV2({
                   >
                     <CalendarClock className="h-4 w-4 flex-shrink-0 text-primary" />
                     <span className="flex-1 text-sm font-medium text-primary">
-                      {getSchedulePreviewText(scheduleOption, customDateTime)}
+                      {schedulePreview}
                     </span>
                     <Pencil className="h-3.5 w-3.5 flex-shrink-0 text-primary/60" aria-hidden="true" />
                   </button>
                 ) : (
                   <div className="flex items-center gap-2 rounded-md border border-primary/10 bg-primary/5 px-3 py-2">
                     <CalendarClock className="h-4 w-4 flex-shrink-0 text-primary" />
-                    <span className="text-sm font-medium text-primary">
-                      {getSchedulePreviewText(scheduleOption, customDateTime)}
-                    </span>
+                    <span className="text-sm font-medium text-primary">{schedulePreview}</span>
                   </div>
                 ))}
             </div>

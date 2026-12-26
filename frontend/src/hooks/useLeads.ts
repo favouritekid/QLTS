@@ -7,6 +7,7 @@ import { api } from "@/lib/api/client";
 import { isRefreshFailure } from "@/lib/api/refresh";
 import { workflowContextKeys } from "@/hooks/useWorkflowContext";
 import { myAppointmentsKey } from "@/hooks/useMyAppointments";
+import { auditLogKeys } from "@/hooks/useAuditLogs";
 import type { SaveFailure } from "@/lib/stores/consultation-draft.store";
 import type { ApiErrorResponse } from "@/types/api.types";
 import type { ReopenRequestItem } from "@/lib/api/leads";
@@ -138,6 +139,11 @@ async function invalidateAfterConsultationMutation(
     // KHÔNG nằm dưới leadsKeys.lists() nên phải invalidate riêng.
     queryClient.invalidateQueries({ queryKey: leadsKeys.lists(), refetchType: "active" }),
     queryClient.invalidateQueries({ queryKey: myAppointmentsKey, refetchType: "active" }),
+    // Dời / huỷ hẹn ghi một dòng vào nhật ký của lead: vừa xem nhật ký xong mà mở lại thì phải thấy dòng mới.
+    queryClient.invalidateQueries({
+      queryKey: [...auditLogKeys.all, "entity", "Lead", leadId],
+      refetchType: "active",
+    }),
   ];
 
   if (statusChanged) {
@@ -1001,8 +1007,12 @@ export function useAddConsultation(options?: UseAddConsultationOptions) {
       });
     },
 
-    onError: (error, { leadId, leadName }) => {
+    onError: (error, { leadId, leadName, data }) => {
       const failure = describeAddConsultationError(error);
+      if (data.keep_appointment && error.response?.status === 409) {
+        // Hẹn định giữ vừa bị người khác dời / huỷ: form phải thấy hẹn hiện tại thì mới chọn lại được.
+        void invalidateLeadQueries(queryClient, leadId, { timeline: true });
+      }
       if (failure.uncertain) {
         // Người dùng được dặn xem dòng thời gian: nó phải là bản mới, không phải bản tải từ trước lượt gửi. Lượt đọc phát ra từ
         // trước mà chưa về thì bỏ, nếu không nó về sau và trông như bản mới.
@@ -1240,7 +1250,7 @@ export function useUpdateConsultation() {
       });
     },
 
-    onError: (error) => {
+    onError: (error, { leadId }) => {
       const detail = error.response?.data?.detail;
       const message =
         typeof detail === "string"
@@ -1249,6 +1259,8 @@ export function useUpdateConsultation() {
             ? detail.map((e: { msg: string }) => e.msg).join(", ")
             : "Cập nhật tư vấn thất bại";
       toast.error("Lỗi cập nhật", { description: message });
+      // Bị từ chối thường vì màn hình đã cũ (người khác vừa dời / huỷ hẹn, vừa ghi lượt mới): cho thấy bản hiện tại.
+      void invalidateLeadQueries(queryClient, leadId, { timeline: true });
     },
   });
 }

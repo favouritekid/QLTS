@@ -48,6 +48,9 @@ class ConsultationCreate(ConsultationBase):
     status_id: str
     consultation_date: Optional[datetime] = None  # Optional, defaults to NOW
     scheduled_at: Optional[datetime] = None  # Quick Disposition: follow-up time
+    # ``scheduled_at`` là giờ hẹn ĐANG CÓ của lead, người ghi chọn giữ. Lead không còn đúng giờ hẹn
+    # ấy (người khác vừa dời hoặc huỷ) thì không ghi lượt này.
+    keep_appointment: bool = False
     # Loss Reason - required for final negative status (validated in service)
     loss_reason_code: Optional[str] = Field(
         None,
@@ -91,6 +94,9 @@ class ConsultationUpdate(BaseModel):
     duration_minutes: Optional[int] = None
     status_id: Optional[str] = None
     scheduled_at: Optional[datetime] = None
+    # Giờ hẹn của lượt này mà màn hình đang thấy, gửi kèm mỗi khi đổi ``scheduled_at`` (trống = đang
+    # thấy là không có hẹn). Chỉ để so, không lưu: lệch với giờ hiện tại thì không ghi gì.
+    expected_scheduled_at: Optional[datetime] = None
     # Loss Reason - required for final negative status (validated in service)
     loss_reason_code: Optional[str] = Field(
         None,
@@ -124,6 +130,9 @@ class Consultation(ConsultationBase):
     can_edit: bool = False
     can_delete: bool = False
     can_reschedule: bool = False
+    # Hẹn CÒN HIỆU LỰC của lead (nhiều nhất một). Màn hình tô nổi theo cờ này, KHÔNG theo
+    # "giờ còn ở tương lai": hẹn đã gọi xong vẫn có giờ ở tương lai.
+    is_active_appointment: bool = False
     edit_blocker: Optional[str] = None
     delete_blocker: Optional[str] = None
 

@@ -720,7 +720,9 @@ _CONSULTATION_EVENTS: tuple = (
         # browser-only; Zalo is a post-seed DB customization.
         default_channels=("browser",),
         priority=10,
-        dedup_key_template="reminder:${lead_id}:${consultation_id}",
+        # Theo GIỜ HẸN, không theo lượt tư vấn: dời hẹn thì được nhắc lại, còn ghi lượt mới mà
+        # giữ nguyên giờ đã nhắc thì khách không nhận tin lần hai cho cùng một giờ.
+        dedup_key_template="reminder:${lead_id}:${scheduled_at}",
         link_strategy="/leads/${lead_id}",
         # Sensitive: contains lead/applicant/user/fee PII or targeted recipient
         privacy="sensitive",

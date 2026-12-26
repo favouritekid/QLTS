@@ -4663,7 +4663,9 @@ async def _create_admission_milestone_consultation(
     """
     from ..core.admission_event_mapping import validate_projection
     from ..core.status_mapping import sync_lead_status_from_consultation
+    from . import lead_cache_service
     from .lead_service import _log_lead_state_change, _get_current_lead_state
+    from .phase_manager import APPOINTMENT_ENDING_SYSTEM_STATUS_IDS
 
     # Get canonical projection for this event
     projection = validate_projection(event)
@@ -4795,6 +4797,12 @@ async def _create_admission_milestone_consultation(
         changed_by=actor,
         reason=f"Admission event: {event}",
     )
+
+    # Khách rời luồng (nhập học, rút hồ sơ, thôi học) thì hẹn đặt trước đó hết. Tính lại ngay giờ hẹn
+    # lưu trên lead: hẹn đã hết không còn nút Huỷ, để số cũ thì khung nhắc còn giục gọi mà không ai gỡ được.
+    if projection.consultation_status_id in APPOINTMENT_ENDING_SYSTEM_STATUS_IDS:
+        await db.flush()  # phiên không tự flush: lượt vừa thêm phải xuống CSDL thì mới tính vào được
+        await lead_cache_service.update_lead_cache(db, lead.id, lead)
 
     log.info(
         "Admission milestone consultation created",
