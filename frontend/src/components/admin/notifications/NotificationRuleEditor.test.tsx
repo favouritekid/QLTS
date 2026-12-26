@@ -1,6 +1,6 @@
 // NotificationRuleEditor.test.tsx — Component tests for the rule editor
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@/test/utils/test-utils";
+import { fireEvent, render, screen, waitFor } from "@/test/utils/test-utils";
 import userEvent from "@testing-library/user-event";
 import { NotificationRuleEditor } from "./NotificationRuleEditor";
 
@@ -438,6 +438,16 @@ describe("NotificationRuleEditor — trước bước cuối chỉ nút lưu m�
     expect(next.type).toBe("button");
     expect(next).not.toBeInTheDocument();
     expect(mockUpdateMutateAsync).not.toHaveBeenCalled();
+  });
+
+  it("cú thứ hai của lượt bấm đúp rơi trúng nút lưu ⇒ không gửi; bấm một cái thì lưu", async () => {
+    const { user } = await openStep(/^Kiểm tra & Lưu/, MOCK_EXISTING_RULE);
+
+    const save = screen.getByTestId("submit-rule");
+    // `false`: trình duyệt được bảo bỏ hành vi mặc định, tức không gửi biểu mẫu.
+    expect(fireEvent.click(save, { detail: 2 })).toBe(false);
+    await user.click(save);
+    await waitFor(() => expect(mockUpdateMutateAsync).toHaveBeenCalledTimes(1));
   });
 
   it("không nút nào ở bước 3 gửi biểu mẫu", async () => {

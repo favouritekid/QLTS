@@ -825,7 +825,16 @@ export function NotificationRuleEditor({
                         <ChevronRight className="ml-2 h-4 w-4" />
                       </Button>
                     ) : (
-                      <Button key="save" type="submit" disabled={isPending} data-testid="submit-rule">
+                      <Button
+                        key="save"
+                        type="submit"
+                        disabled={isPending}
+                        data-testid="submit-rule"
+                        // Bấm đúp "Tiếp theo" thì cú thứ hai có thể rơi trúng nút này.
+                        onClick={(event) => {
+                          if (event.detail > 1) event.preventDefault();
+                        }}
+                      >
                         {isPending ? (
                           <>
                             <Loader2 className="mr-2 h-4 w-4 animate-spin" />
