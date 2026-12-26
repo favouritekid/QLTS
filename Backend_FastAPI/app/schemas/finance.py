@@ -55,25 +55,6 @@ class InstallmentScheduleItem(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-def _check_schedule(
-    schedule: List[InstallmentScheduleItem], installment_count: Optional[int]
-) -> List[InstallmentScheduleItem]:
-    """Luật của lịch trả góp khi THÊM hay SỬA. Đừng đưa vào ``InstallmentScheduleItem``: kiểu ấy còn dùng để ĐỌC
-    phương án đã lưu, một phương án sai luật sẽ làm hỏng cả danh sách."""
-    if installment_count is not None and len(schedule) != installment_count:
-        raise ValueError(f"Schedule must have exactly {installment_count} items, got {len(schedule)}")
-    # Tỷ lệ lưu dạng số trong JSONB, nhiều chữ số quá thì bị làm tròn và lệch tiền từng đợt.
-    if any(item.percent != round(item.percent, 2) for item in schedule):
-        raise ValueError("Percent allows at most 2 decimal places")
-    total_percent = sum(item.percent for item in schedule)
-    if total_percent != Decimal("100"):
-        raise ValueError(f"Schedule percentages must sum to 100, got {total_percent}")
-    nos = [item.installment_no for item in schedule]
-    if len(set(nos)) != len(nos):
-        raise ValueError("Duplicate installment_no in schedule")
-    return schedule
-
-
 # Chỉ cắt khoảng trắng, KHÔNG html.escape: hai kiểu này dùng cho cả yêu cầu lẫn câu trả về, mã hoá ở đây thì mỗi vòng
 # đọc → sửa → lưu thêm một lớp "&amp;" vào tên. Thoát ký tự là việc của tầng vẽ (React).
 # Cắt TRƯỚC khi xét độ dài: tên toàn khoảng trắng mà vào được CSDL thì câu trả về vi phạm min_length, cả danh sách
@@ -109,11 +90,6 @@ class InstallmentPlanCreate(BaseModel):
     grace_period_days: int = Field(default=7, ge=0, le=365)
     is_active: bool = True
 
-    @field_validator('schedule')
-    @classmethod
-    def validate_schedule(cls, v: List[InstallmentScheduleItem], info) -> List[InstallmentScheduleItem]:
-        return _check_schedule(v, info.data.get('installment_count'))
-
     model_config = ConfigDict(from_attributes=True)
 
 
@@ -127,11 +103,6 @@ class InstallmentPlanUpdate(BaseModel):
     penalty_rate: Optional[Decimal] = Field(None, ge=0, le=100)
     grace_period_days: Optional[int] = Field(None, ge=0, le=365)
     is_active: Optional[bool] = None
-
-    @field_validator('schedule')
-    @classmethod
-    def validate_schedule(cls, v: Optional[List[InstallmentScheduleItem]], info) -> Optional[List[InstallmentScheduleItem]]:
-        return v if v is None else _check_schedule(v, info.data.get('installment_count'))
 
     model_config = ConfigDict(from_attributes=True)
 

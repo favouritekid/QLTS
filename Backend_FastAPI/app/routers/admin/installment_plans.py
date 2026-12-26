@@ -35,6 +35,24 @@ def _schedule_to_json(schedule: List[finance_schemas.InstallmentScheduleItem]) -
     return [{**item.model_dump(), "percent": float(item.percent)} for item in schedule]
 
 
+def _check_schedule(schedule: List[finance_schemas.InstallmentScheduleItem], installment_count: int) -> None:
+    """Luật của lịch trả góp, chỉ xét khi lịch THẬT SỰ được ghi. Đừng đưa vào schema: giao diện gửi kèm lịch cả khi chỉ
+    đổi tên, phương án cũ có lịch sai luật sẽ không đổi được tên."""
+    total = sum(item.percent for item in schedule)
+    if len(schedule) != installment_count:
+        problem = f"Số đợt là {installment_count} nhưng lịch trả góp có {len(schedule)} đợt"
+    # Tỷ lệ lưu dạng số trong JSONB, nhiều chữ số quá thì bị làm tròn và lệch tiền từng đợt.
+    elif any(item.percent != round(item.percent, 2) for item in schedule):
+        problem = "Tỷ lệ mỗi đợt chỉ được tối đa hai chữ số lẻ"
+    elif total != 100:
+        problem = f"Tổng tỷ lệ các đợt phải đúng 100%, đang là {total}%"
+    elif len({item.installment_no for item in schedule}) != installment_count:
+        problem = "Số thứ tự đợt bị trùng"
+    else:
+        return
+    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=problem)
+
+
 def _build_plan_response(plan: InstallmentPlan) -> finance_schemas.InstallmentPlanResponse:
     """Build InstallmentPlanResponse from InstallmentPlan model."""
     return finance_schemas.InstallmentPlanResponse(
@@ -93,6 +111,7 @@ async def create_installment_plan(
     current_user: models.User = CasbinAuth,
 ):
     """Tạo phương án trả góp mới."""
+    _check_schedule(plan_data.schedule, plan_data.installment_count)
     # Check duplicate code
     existing = await db.execute(
         select(InstallmentPlan).where(InstallmentPlan.code == plan_data.code)
@@ -168,12 +187,7 @@ async def update_installment_plan(
                 detail="Không thể thay đổi lịch trả góp của phương án đang được sử dụng"
             )
 
-        # Schema chỉ so được khi yêu cầu gửi ĐỦ cả hai; gửi một thì phải so với thứ đang lưu.
-        if len(new_schedule) != new_count:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Số đợt là {new_count} nhưng lịch trả góp có {len(new_schedule)} đợt"
-            )
+        _check_schedule(new_schedule, new_count)
         plan.installment_count = new_count
         plan.schedule = _schedule_to_json(new_schedule)
 

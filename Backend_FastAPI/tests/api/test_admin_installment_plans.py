@@ -143,9 +143,22 @@ async def test_gui_rieng_so_dot_hoac_rieng_lich_ma_lech_nhau_thi_tu_choi(
     assert (plan.installment_count, plan.schedule) == (2, TWO_TERMS)
 
 
+@pytest.mark.parametrize(
+    "percents",
+    [
+        pytest.param((33.33, 66.67), id="lịch đúng luật"),
+        # Lịch cũ sai luật không ai sửa được nữa, nhưng không vì thế mà chặn việc đổi tên.
+        pytest.param((33.333, 66.667), id="lịch cũ ba chữ số lẻ"),
+        pytest.param((33.33, 66.66), id="lịch cũ tổng 99,99"),
+    ],
+)
 async def test_phuong_an_dang_co_khoan_thu_thi_van_doi_duoc_ten(
-    client: AsyncClient, admin_token_headers: dict, plan_in_use: int
+    client: AsyncClient, admin_token_headers: dict, plan_in_use: int, percents: tuple
 ):
+    async with AsyncSessionLocal() as session:
+        plan = await session.get(InstallmentPlan, plan_in_use)
+        plan.schedule = [{**term, "percent": percent} for term, percent in zip(plan.schedule, percents)]
+        await session.commit()
     before = await _saved(plan_in_use)
     shown = await _shown(client, admin_token_headers, plan_in_use)
     renamed = await client.put(
@@ -193,16 +206,32 @@ async def test_phuong_an_dang_co_khoan_thu_thi_gui_rieng_so_dot_cung_bi_tu_choi(
     assert (await _saved(plan_in_use)).installment_count == 2
 
 
-@pytest.mark.parametrize("percents", [(33.333, 66.667), ("51.4999999999999999", "48.5000000000000001")])
-async def test_ty_le_qua_hai_chu_so_le_thi_tu_choi_ca_khi_them_lan_khi_sua(
-    client: AsyncClient, admin_token_headers: dict, unused_plan: dict, percents: tuple
+PRECISION = "Tỷ lệ mỗi đợt chỉ được tối đa hai chữ số lẻ"
+
+
+@pytest.mark.parametrize(
+    "changes, problem",
+    [
+        pytest.param([{"percent": 33.333}, {"percent": 66.667}], PRECISION, id="ba chữ số lẻ"),
+        pytest.param(
+            [{"percent": "51.4999999999999999"}, {"percent": "48.5000000000000001"}], PRECISION, id="mười sáu chữ số lẻ"
+        ),
+        pytest.param(
+            [{}, {"percent": 66.66}], "Tổng tỷ lệ các đợt phải đúng 100%, đang là 99.99%", id="tổng 99,99"
+        ),
+        pytest.param([{"percent": 100}], "Số đợt là 2 nhưng lịch trả góp có 1 đợt", id="thiếu một đợt"),
+        pytest.param([{}, {"installment_no": 1}], "Số thứ tự đợt bị trùng", id="hai đợt cùng số"),
+    ],
+)
+async def test_lich_sai_luat_thi_tu_choi_ca_khi_them_lan_khi_sua(
+    client: AsyncClient, admin_token_headers: dict, unused_plan: dict, changes: list, problem: str
 ):
-    schedule = [{**term, "percent": percent} for term, percent in zip(TWO_TERMS, percents)]
-    created = await client.post(URL, json=_new_plan(code="LE", schedule=schedule), headers=admin_token_headers)
+    schedule = [{**term, **change} for term, change in zip(TWO_TERMS, changes)]
+    created = await client.post(URL, json=_new_plan(code="SAI_LUAT", schedule=schedule), headers=admin_token_headers)
     edited = await client.put(
         f"{URL}/{unused_plan['id']}", json=_edited(unused_plan, schedule=schedule), headers=admin_token_headers
     )
-    assert (created.status_code, edited.status_code) == (422, 422)
+    assert [(r.status_code, r.json()["detail"]) for r in (created, edited)] == [(400, problem)] * 2
     assert (await _saved(unused_plan["id"])).schedule == TWO_TERMS
 
 

@@ -95,9 +95,9 @@ const scheduleItemSchema = z.object({
   due_days_offset: z.number().int().min(0).max(365),
 });
 
-/** Cộng theo phần trăm của phần trăm. Cộng số lẻ thì 100,01 ra 100,00999…, lọt phép so gần bằng rồi máy chủ mới từ chối. */
+/** Cộng xong mới làm tròn, để bỏ sai số của số lẻ. Làm tròn từng đợt thì 33,333 + 33,333 + 33,334 ra 99,99. */
 const sumPercent = (schedule: Array<{ percent: number }> | undefined) =>
-  (schedule ?? []).reduce((sum, item) => sum + Math.round((item?.percent || 0) * 100), 0) / 100;
+  Number((schedule ?? []).reduce((sum, item) => sum + (item?.percent || 0), 0).toFixed(6));
 
 const planFormSchema = z
   .object({
@@ -290,11 +290,12 @@ function ScheduleEditor({ form, installmentCount }: ScheduleEditorProps) {
                     render={({ field: f }) => (
                       <FormItem className="mb-0">
                         <FormControl>
+                          {/* Đặt 0.01 thì trình duyệt không cho lưu phương án cũ có tỷ lệ lẻ hơn, kể cả khi chỉ đổi tên. */}
                           <Input
                             type="number"
                             min={0}
                             max={100}
-                            step={0.01}
+                            step="any"
                             className="w-24"
                             {...f}
                             onChange={(e) => f.onChange(parseFloat(e.target.value) || 0)}
