@@ -1,0 +1,54 @@
+name: Bấm thử lead chặng 1 (nhánh tạm)
+
+# Dựng ĐÚNG ảnh production của giao diện + máy chủ + CSDL tạm với dữ liệu GIẢ, bấm bằng Chrome không giao diện ở ba cỡ màn.
+# Chỉ kích khi đẩy `ci/ui-lead-*`. Không bí mật, không chạm máy chủ thật, không đẩy ảnh đi đâu. KHÔNG gộp vào main.
+on:
+  push:
+    branches: ['ci/ui-lead-*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ui-lead-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  bam-thu:
+    name: Bấm thử trên bản dựng thật
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Dựng bản chạy thật
+        run: bash tests-e2e/ui-lead/dung-ui.sh
+      - name: Bấm thử
+        env:
+          CHROME: /usr/bin/google-chrome
+          CHROME_ARGS: --no-sandbox --hide-scrollbars
+        run: |
+          set -euo pipefail
+          "$CHROME" --version
+          node --experimental-websocket tests-e2e/ui-lead/thu-chang1.mjs "$RUNNER_TEMP/ui"
+      - name: Nhật ký máy chủ khi hỏng
+        if: failure()
+        run: docker logs --tail 80 olead-ui-be 2>&1 | cut -c1-400 || true
+      - name: Cất ảnh chụp (dữ liệu giả)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: anh-bam-thu
+          path: |
+            ${{ runner.temp }}/ui/anh
+            ${{ runner.temp }}/ui/ket-qua-chang1.json
+          if-no-files-found: warn
+          retention-days: 3
