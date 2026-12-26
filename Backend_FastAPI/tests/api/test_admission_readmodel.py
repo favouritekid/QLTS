@@ -227,9 +227,10 @@ class TestAdmissionReadModel:
                 f"(gốc {orig_updated} → sau refresh {p2.updated_at})"
             )
 
-    async def test_sweep_khong_ghi_de_ho_so_vua_co_nguoi_luu(self, seed_lead_dependencies, monkeypatch):
+    @pytest.mark.parametrize("broken", [False, True], ids=["tính được", "tính hỏng"])
+    async def test_sweep_khong_ghi_de_ho_so_vua_co_nguoi_luu(self, seed_lead_dependencies, monkeypatch, broken):
         """Cán bộ lưu hồ sơ trong lúc tác vụ đang tính ⇒ `updated_at` không lùi, số tính từ dữ liệu cũ không được ghi;
-        hồ sơ khác trong mẻ vẫn ghi, lượt sau tính lại hồ sơ ấy."""
+        hồ sơ khác trong mẻ vẫn ghi, lượt sau tính lại hồ sơ ấy. Hồ sơ bị bỏ không được đếm là đã làm tươi hay hỏng."""
         unit_id = seed_lead_dependencies["unit_id"]
         edited, other = await _make_profile(unit_id), await _make_profile(unit_id)
         computing, saved = threading.Event(), threading.Event()
@@ -239,6 +240,8 @@ class TestAdmissionReadModel:
             if profile.id == edited:
                 computing.set()
                 assert saved.wait(30)
+                if broken:
+                    raise RuntimeError("tính hỏng")
             return compute(profile, documents)
 
         monkeypatch.setattr(admission_service, "refresh_derived_fields", wait_for_the_save)
@@ -251,12 +254,12 @@ class TestAdmissionReadModel:
         result = await sweep
         assert await _derived(edited) == (saved_at, None)
         assert (await _derived(other)).cached_completion is not None
-        assert result["skipped"] == 1
+        assert (result["refreshed"], result["failed"], result["skipped"]) == (result["scanned"] - 1, 0, 1)
 
         result = await asyncio.to_thread(refresh_admission_derived_task.run)
         after = await _derived(edited)
-        assert after.updated_at == saved_at and after.cached_completion is not None
-        assert result["skipped"] == 0
+        assert after.updated_at == saved_at and (after.cached_completion is None) == broken
+        assert (result["failed"], result["skipped"]) == (int(broken), 0)
 
     async def test_sweep_khong_cho_ho_so_dang_bi_giu(self, seed_lead_dependencies):
         unit_id = seed_lead_dependencies["unit_id"]

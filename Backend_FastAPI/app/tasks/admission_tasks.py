@@ -676,6 +676,7 @@ def refresh_admission_derived_task(self):
             profiles = (await session.execute(stmt)).scalars().unique().all()
             result["scanned"] = len(profiles)
 
+            failed_ids = set()
             for profile in profiles:
                 try:
                     # `refresh_derived_fields` thuần Python (không SQL trong block)
@@ -683,9 +684,8 @@ def refresh_admission_derived_task(self):
                     # cần SAVEPOINT (bỏ ~2×N round-trip begin_nested/release mỗi
                     # chu kỳ). Ghi cached_* chỉ pending trong session tới commit.
                     refresh_derived_fields(profile, profile.documents)
-                    result["refreshed"] += 1
                 except Exception:
-                    result["failed"] += 1
+                    failed_ids.add(profile.id)
                     # Sentinel: đẩy hồ sơ lỗi khỏi đầu NULLS-FIRST (chống poison
                     # head-of-line) + INVALIDATE cached về NULL (0%/'pending' trung
                     # thực, ngoài AVG) + GIỮ updated_at. Xem docstring helper.
@@ -708,6 +708,8 @@ def refresh_admission_derived_task(self):
                 if unchanged.get(profile.id) != profile.updated_at:
                     session.expunge(profile)
                     result["skipped"] += 1
+                else:
+                    result["failed" if profile.id in failed_ids else "refreshed"] += 1
 
             await session.commit()
 
