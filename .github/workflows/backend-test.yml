@@ -922,6 +922,7 @@ jobs:
               tests/unit/test_assert_payable_target.py
               tests/unit/test_fee_pricing.py
               tests/unit/test_payment_gateways.py
+              tests/api/test_admin_installment_plans.py
 
           # ---------------------------------------------------------------
           # Tier 3: Notification reliability
