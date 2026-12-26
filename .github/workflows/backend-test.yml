@@ -1298,7 +1298,7 @@ jobs:
           # Kèm ba tệp cũ trước đây CHỈ nightly (`test_admission_resubmit_flow`, `_service`, `_workflow`): gói này sửa dữ liệu dựng
           # của chúng ⇒ cổng độ nhìn thấy đòi phân loại; cả ba xanh trọn tệp nên vào WHOLE-FILE (47 ca, khoảng 5 phút).
           # `test_admission_readmodel.py` (tác vụ nền tính lại phần trăm hoàn thiện, trước đây CHỈ nightly) vào 4s, WHOLE-FILE:
-          # tệp nay canh việc tác vụ không ghi đè hồ sơ vừa có người lưu. 9 ca, khoảng nửa phút.
+          # tệp nay canh việc tác vụ không ghi đè hồ sơ vừa có người lưu. 10 ca, khoảng nửa phút.
           - tier: Tier 4s — Admission state transitions + confirmation token
             tests: >-
               tests/integration/test_admission_state_transitions.py
