@@ -5,7 +5,7 @@ Repository for NotificationDelivery — per-channel delivery tracking.
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import select, func, and_, or_, update, exists
+from sqlalchemy import select, func, and_, or_, update, exists, case
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.notification_delivery import NotificationDelivery
@@ -710,6 +710,101 @@ class NotificationDeliveryRepository(BaseRepository[NotificationDelivery]):
             "p95_seconds": round(float(r[1]), 2) if r[1] else None,
             "sample_count": r[2],
         }
+
+    # --- Cảnh báo theo từng kênh gửi ---
+
+    async def get_channel_failure_groups(
+        self,
+        since: datetime,
+        channels: List[str],
+        settled_before: datetime,
+        exclude_events: list[str] | None = None,
+    ) -> List[Tuple[str, Optional[str], bool, int, datetime]]:
+        """``(channel, error_reason, hỏng hẳn?, số tin, giờ hỏng muộn nhất)`` của
+        tin CHƯA tới nơi tạo từ mốc ``since``, kể cả tin còn chờ thử lại.
+
+        Hỏng hẳn = đã hỏng, không còn hẹn thử lại VÀ đứng yên từ trước
+        ``settled_before``: lượt quét gửi lại xoá ``next_retry_at`` trước khi tác
+        vụ gửi chạy, nên tin vừa được quét chưa phải tin hỏng hẳn.
+
+        Giờ hỏng: tin đã có ``sent_at`` (nhà cung cấp nhận rồi mới báo hỏng) lấy
+        ``updated_at``; còn lại lấy lần thử cuối. ``error_reason`` là chữ THÔ.
+        """
+        model = NotificationDelivery
+        where = [
+            model.created_at >= since,
+            model.channel.in_(channels),
+            model.status.in_([*self._FAILURE_STATUSES, "queued"]),
+        ]
+        if exclude_events:
+            where.append(model.event.notin_(exclude_events))
+        # Qua truy vấn con: gộp thẳng theo biểu thức có tham số thì PostgreSQL
+        # coi cột chọn và cột gộp là hai biểu thức khác nhau.
+        rows = (
+            select(
+                model.channel.label("channel"),
+                model.error_reason.label("error_reason"),
+                and_(
+                    model.status.in_(self._FAILURE_STATUSES),
+                    model.next_retry_at.is_(None),
+                    model.updated_at < settled_before,
+                ).label("settled"),
+                case(
+                    (model.sent_at.isnot(None), model.updated_at),
+                    else_=func.coalesce(model.last_attempt_at, model.created_at),
+                ).label("failed_at"),
+            )
+            .where(*where)
+            .subquery()
+        )
+        q = select(
+            rows.c.channel,
+            rows.c.error_reason,
+            rows.c.settled,
+            func.count(),
+            func.max(rows.c.failed_at),
+        ).group_by(rows.c.channel, rows.c.error_reason, rows.c.settled)
+        return [tuple(row) for row in (await self.db.execute(q)).all()]
+
+    async def get_channel_arrivals(
+        self,
+        since: datetime,
+        channels: List[str],
+        exclude_events: list[str] | None = None,
+    ) -> Dict[str, Tuple[int, Optional[datetime]]]:
+        """``channel → (số tin tới nơi, sent_at muộn nhất)`` của tin tạo từ ``since``."""
+        where = [
+            NotificationDelivery.created_at >= since,
+            NotificationDelivery.channel.in_(channels),
+            NotificationDelivery.status.in_(self._SUCCESS_STATUSES),
+        ]
+        if exclude_events:
+            where.append(NotificationDelivery.event.notin_(exclude_events))
+        q = (
+            select(
+                NotificationDelivery.channel,
+                func.count(),
+                func.max(NotificationDelivery.sent_at),
+            )
+            .where(*where)
+            .group_by(NotificationDelivery.channel)
+        )
+        return {row[0]: (row[1], row[2]) for row in (await self.db.execute(q)).all()}
+
+    async def exists_event_delivery_with_dedupe_prefix(
+        self, event: str, prefix: str, since: datetime
+    ) -> bool:
+        """Có delivery của ``event`` tạo từ ``since`` mang khoá bắt đầu bằng ``prefix``."""
+        q = (
+            select(NotificationDelivery.id)
+            .where(
+                NotificationDelivery.event == event,
+                NotificationDelivery.created_at >= since,
+                NotificationDelivery.dedupe_key.startswith(prefix, autoescape=True),
+            )
+            .limit(1)
+        )
+        return (await self.db.execute(q)).scalar_one_or_none() is not None
 
     # -----------------------------------------------------------------
     # Dedup helpers (used by dispatcher to avoid inline SQL)

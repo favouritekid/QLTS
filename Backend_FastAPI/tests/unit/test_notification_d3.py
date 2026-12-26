@@ -178,16 +178,17 @@ class TestAlertDedup:
 
 class TestRunAllChecksSessionSafety:
     """Issue #104 regression: run_all_checks must NOT share an AsyncSession
-    across concurrent tasks via asyncio.gather. The 3 DB-touching checks
+    across concurrent tasks via asyncio.gather. The 4 DB-touching checks
     must run sequentially; the circuit breaker check runs after.
     """
 
     @pytest.mark.asyncio
     async def test_db_checks_run_sequentially_not_concurrently(self):
-        """The 3 DB checks must run in order (failure_rate → backlog → webhook_lag).
+        """The DB checks must run in order
+        (failure_rate → backlog → webhook_lag → channel_delivery).
 
         Regression: if someone reintroduces asyncio.gather, this test fails
-        because all 3 mocks would be invoked before any awaits resolve.
+        because all mocks would be invoked before any awaits resolve.
         We prove sequentiality by asserting the call-order list matches the
         expected order exactly.
         """
@@ -213,6 +214,9 @@ class TestRunAllChecksSessionSafety:
             "app.services.notification_alert_service.check_webhook_lag_alert",
             new=await _tracked("webhook_lag"),
         ), patch(
+            "app.services.notification_alert_service.check_channel_delivery",
+            new=await _tracked("channel_delivery"),
+        ), patch(
             "app.services.notification_alert_service.check_breaker_alert",
             new=await _tracked("breaker"),
         ):
@@ -220,7 +224,9 @@ class TestRunAllChecksSessionSafety:
 
         # Must match the exact sequential order documented in run_all_checks.
         # DB checks first (in list order), then breaker.
-        assert call_order == ["failure_rate", "backlog", "webhook_lag", "breaker"], (
+        assert call_order == [
+            "failure_rate", "backlog", "webhook_lag", "channel_delivery", "breaker"
+        ], (
             f"run_all_checks must execute DB checks sequentially then breaker. "
             f"Got order: {call_order!r}. If this fails, someone may have "
             f"reintroduced asyncio.gather — see Issue #104."

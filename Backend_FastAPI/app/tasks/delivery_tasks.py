@@ -627,14 +627,18 @@ def check_notification_alerts(self):
 
     Runs every 5 minutes. Dispatches NOTIFICATION_HEALTH_ALERT (admin-only)
     for warning/error alerts; info-severity alerts are logged but not
-    dispatched. Redis dedup prevents alert storms (same alert type within 1h).
+    dispatched. Redis dedup prevents alert storms (same alert type + channel
+    within 1h); channel alerts are also held for 24h by the delivery rows.
     """
     task_name = "check_notification_alerts"
     task_log = logging.getLogger(task_name)
     task_log.info("Running notification alert checks...")
 
     async def _run():
-        from app.services.notification_alert_service import run_all_checks
+        from app.services.notification_alert_service import (
+            build_alert_dedupe_key,
+            run_all_checks,
+        )
 
         async with task_db_session() as session:
             alerts = await run_all_checks(session)
@@ -678,9 +682,15 @@ def check_notification_alerts(self):
                             "alert_type": alert_type,
                         },
                         rooms=_alert_rooms,
-                        # error (e.g. breaker_open) must reach operators even
-                        # if they muted system-group email; warning respects
-                        # the operator's preference (they may opt out).
+                        dedupe_key=build_alert_dedupe_key(
+                            alert_type,
+                            alert.get("channel"),
+                            datetime.now(timezone.utc),
+                        ),
+                        # Mức error chỉ bảo đảm có chuông trong phần mềm. Thư
+                        # còn bị xét lại tuỳ chọn và giờ yên lặng ngay trước khi
+                        # gửi nên có thể không tới. Mức warning theo tuỳ chọn
+                        # của người vận hành ngay từ đầu.
                         skip_preference_check=(severity == "error"),
                     )
                 except Exception as e:

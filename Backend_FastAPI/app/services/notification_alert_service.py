@@ -2,7 +2,7 @@
 """
 Phase D3: Automated alerting for notification delivery health.
 
-4 check functions, Redis dedup to prevent alert storms. The fired alerts are
+5 check functions, Redis dedup to prevent alert storms. The fired alerts are
 dispatched by the ``check_notification_alerts`` Celery task via the admin-only
 ``NOTIFICATION_HEALTH_ALERT`` event (browser + email, all_admins) — info-
 severity alerts are logged but not dispatched.
@@ -37,6 +37,41 @@ _ALERT_DEDUP_TTL = 3600  # 1 hour
 _OPERATIONAL_ALERT_EVENTS = [SystemEvents.NOTIFICATION_HEALTH_ALERT.value]
 
 _MAX_ALERT_CHANNELS = 3
+
+# Kênh gửi ra ngoài được xét RIÊNG từng kênh: tính gộp thì tin tốt trên màn hình
+# che mất một kênh đang chết hẳn.
+_WATCHED_CHANNELS = ("email", "zalo", "zalo_bot")
+_ALERT_CHANNEL_UNPAID = "channel_unpaid"
+_ALERT_CHANNEL_SILENT = "channel_silent"
+_CHANNEL_WINDOW = timedelta(hours=24)
+# Cùng một kênh, cùng một loại: nhắc lại sớm hơn chỉ làm quản trị bỏ qua.
+_CHANNEL_ALERT_REPEAT = timedelta(hours=24)
+# Lượt quét gửi lại xoá hẹn thử trước khi tác vụ gửi chạy: phải đợi tin đứng yên
+# rồi mới coi là hỏng hẳn, kẻo báo nhầm và chiếm luôn suất của cảnh báo thật.
+_SETTLE_AFTER = timedelta(minutes=30)
+_SILENT_MIN_FAILURES = 3
+_ZALO_LABEL_PREFIXES = ("Zalo error", "Zalo callback error")
+
+
+def _zalo_labels(codes) -> frozenset:
+    """Cả hai dạng nhãn: Zalo từ chối ngay, hoặc nhận rồi mới báo hỏng."""
+    return frozenset(f"{prefix} {code}" for prefix in _ZALO_LABEL_PREFIXES for code in codes)
+
+
+# Zalo không trừ được tiền: hỏng mọi tin cho tới khi người nạp tiền, nên báo
+# ngay từ tin đầu.
+_ZALO_UNPAID_CODES = (-137, -115)
+# Lỗi do phía người nhận (số sai, không dùng Zalo, từ chối nhận, chưa đồng ý,
+# thiếu địa chỉ): không nói lên kênh hỏng nên không đếm.
+_RECIPIENT_SIDE_REASONS = _zalo_labels((-108, -110, -118, -139, -140, -141, -230)) | {
+    "consent_not_granted",
+    "consent_revoked",
+    "no_zalo_bot_link",
+    "preference_disabled",
+    "no_phone",
+    "no_email",
+    "user_not_found",
+}
 # Tên kênh cũng đi qua danh sách cho phép trước khi vào câu cảnh báo.
 _KNOWN_CHANNELS = ("browser", "email", "sms", "zalo", "zalo_bot")
 
@@ -157,17 +192,128 @@ async def check_breaker_alert() -> Optional[Dict]:
     return None
 
 
+def _channel_dedupe_prefix(alert_type: str, channel: Optional[str]) -> str:
+    return f"health:{alert_type}:{channel or 'all'}:"
+
+
+def build_alert_dedupe_key(alert_type: str, channel: Optional[str], now: datetime) -> str:
+    """Khoá chống trùng của MỘT cảnh báo. Thiếu khoá riêng thì khoá nghỉ của bộ
+    gửi dùng chung cho mọi cảnh báo, cảnh báo thứ hai trong lượt bị nuốt."""
+    return f"{_channel_dedupe_prefix(alert_type, channel)}{now:%Y%m%d%H%M}"
+
+
+def _unpaid_alert(channel: str, rows, last_arrival: Optional[datetime]) -> Optional[Dict]:
+    """``rows`` = ``(mã lý do, hỏng hẳn?, số tin, giờ hỏng)`` của một kênh Zalo."""
+    found: Counter = Counter()
+    latest: Optional[datetime] = None
+    for code in _ZALO_UNPAID_CODES:
+        labels = _zalo_labels((code,))
+        for reason, _settled, count, failed_at in rows:
+            if reason in labels:
+                found[code] += count
+                latest = failed_at if latest is None else max(latest, failed_at)
+    # Có tin tới nơi SAU lần hỏng cuối nghĩa là đã trừ được tiền lại.
+    if latest is None or (last_arrival is not None and latest <= last_arrival):
+        return None
+    codes = ", ".join(str(code) for code, _count in found.most_common())
+    total = sum(found.values())
+    return {
+        "alert_type": _ALERT_CHANNEL_UNPAID,
+        "channel": channel,
+        "severity": "error",
+        "message": (
+            f"Zalo không trừ được tiền gửi tin (mã {codes}). Hãy kiểm tra số dư tài "
+            f"khoản ZBS. 24 giờ qua có {total} tin hỏng vì lỗi này."
+        ),
+        "details": {"channel": channel, "failed": total},
+    }
+
+
+def _silent_alert(channel: str, rows, arrived: int) -> Optional[Dict]:
+    """Cả kênh không gửi được tin nào; chỉ đếm tin hỏng hẳn, lỗi phía hệ thống."""
+    reasons: Counter = Counter()
+    for reason, settled, count, _failed_at in rows:
+        if settled and reason not in _RECIPIENT_SIDE_REASONS:
+            reasons[reason] += count
+    total = sum(reasons.values())
+    if arrived or total < _SILENT_MIN_FAILURES:
+        return None
+    top_reason, top_count = min(
+        reasons.items(),
+        key=lambda item: (-item[1], item[0] == UNKNOWN_REASON, item[0]),
+    )
+    return {
+        "alert_type": _ALERT_CHANNEL_SILENT,
+        "channel": channel,
+        "severity": "error",
+        "message": (
+            f"Kênh {channel} không gửi được tin nào trong 24 giờ qua: {total} tin hỏng, "
+            f"lý do gặp nhiều nhất: {top_reason} ({top_count} tin)."
+        ),
+        "details": {"channel": channel, "failed": total, "top_reason": top_reason},
+    }
+
+
+async def check_channel_delivery(db: AsyncSession) -> List[Dict]:
+    """Cảnh báo theo từng kênh: hết tiền (Zalo), rồi tới không gửi được tin nào."""
+    repo = NotificationDeliveryRepository(db)
+    now = datetime.now(timezone.utc)
+    alerts: List[Dict] = []
+    # Phiên này còn dùng để gửi các cảnh báo khác: câu SQL hỏng mà không có điểm
+    # lưu thì cả giao dịch hỏng theo.
+    async with db.begin_nested():
+        query = {
+            "since": now - _CHANNEL_WINDOW,
+            "channels": list(_WATCHED_CHANNELS),
+            "exclude_events": _OPERATIONAL_ALERT_EVENTS,
+        }
+        failures = await repo.get_channel_failure_groups(
+            settled_before=now - _SETTLE_AFTER, **query
+        )
+        arrivals = await repo.get_channel_arrivals(**query)
+
+        by_channel: Dict[str, list] = {}
+        for channel, raw_reason, settled, count, failed_at in failures:
+            by_channel.setdefault(channel, []).append(
+                (classify_failure_reason(raw_reason), settled, count, failed_at)
+            )
+
+        for channel in _WATCHED_CHANNELS:
+            rows = by_channel.get(channel)
+            if not rows:
+                continue
+            arrived, last_arrival = arrivals.get(channel, (0, None))
+            alert = None
+            if channel == "zalo":
+                alert = _unpaid_alert(channel, rows, last_arrival)
+            if alert is None:
+                alert = _silent_alert(channel, rows, arrived)
+            if alert is None:
+                continue
+            # Hỏi CSDL chứ không chỉ Redis: hạn 24 giờ phải sống qua lần khởi
+            # động lại. Chuông trong phần mềm cũng ghi delivery nên không phụ
+            # thuộc thư có đi được hay không.
+            if await repo.exists_event_delivery_with_dedupe_prefix(
+                event=SystemEvents.NOTIFICATION_HEALTH_ALERT.value,
+                prefix=_channel_dedupe_prefix(alert["alert_type"], channel),
+                since=now - _CHANNEL_ALERT_REPEAT,
+            ):
+                continue
+            alerts.append(alert)
+    return alerts
+
+
 async def run_all_checks(db: AsyncSession) -> List[Dict]:
     """Run all alert checks and return fired alerts (after dedup).
 
-    The 3 DB-touching checks must run SEQUENTIALLY on the shared session.
+    The 4 DB-touching checks must run SEQUENTIALLY on the shared session.
     SQLAlchemy AsyncSession is stateful and cannot be shared between
     concurrent tasks — running `asyncio.gather(check_a(db), check_b(db), ...)`
     on the same session raises `InvalidRequestError: This session is
     provisioning a new connection; concurrent operations are not permitted`
     (https://sqlalche.me/e/20/isce). See Issue #104.
 
-    Sequential cost is ~30ms total (3 × <10ms COUNT queries on a small
+    Sequential cost is ~30ms total (a few small COUNT queries on a small
     notification_delivery table); parallel execution would save ~20ms at
     the price of correctness, which is not worth the trade-off.
 
@@ -182,6 +328,7 @@ async def run_all_checks(db: AsyncSession) -> List[Dict]:
         ("failure_rate", check_failure_rate_alert),
         ("backlog", check_backlog_alert),
         ("webhook_lag", check_webhook_lag_alert),
+        ("channel_delivery", check_channel_delivery),
     ]
     for name, check_fn in db_checks:
         try:
@@ -196,10 +343,14 @@ async def run_all_checks(db: AsyncSession) -> List[Dict]:
             continue
         if result is None:
             continue
-        # Atomic dedup: SET NX (set-if-not-exists)
-        if not await _try_set_dedup(result["alert_type"]):
-            continue  # Already fired within dedup window
-        alerts.append(result)
+        # Một phép kiểm trả một cảnh báo hoặc một danh sách (mỗi kênh một mục).
+        for alert in result if isinstance(result, list) else [result]:
+            channel = alert.get("channel")
+            dedup_name = f"{alert['alert_type']}:{channel}" if channel else alert["alert_type"]
+            # Atomic dedup: SET NX (set-if-not-exists)
+            if not await _try_set_dedup(dedup_name):
+                continue  # Already fired within dedup window
+            alerts.append(alert)
 
     # 2. Circuit breaker check — no DB access, runs after DB checks.
     try:
