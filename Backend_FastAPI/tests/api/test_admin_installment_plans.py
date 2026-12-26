@@ -193,6 +193,19 @@ async def test_phuong_an_dang_co_khoan_thu_thi_gui_rieng_so_dot_cung_bi_tu_choi(
     assert (await _saved(plan_in_use)).installment_count == 2
 
 
+@pytest.mark.parametrize("percents", [(33.333, 66.667), ("51.4999999999999999", "48.5000000000000001")])
+async def test_ty_le_qua_hai_chu_so_le_thi_tu_choi_ca_khi_them_lan_khi_sua(
+    client: AsyncClient, admin_token_headers: dict, unused_plan: dict, percents: tuple
+):
+    schedule = [{**term, "percent": percent} for term, percent in zip(TWO_TERMS, percents)]
+    created = await client.post(URL, json=_new_plan(code="LE", schedule=schedule), headers=admin_token_headers)
+    edited = await client.put(
+        f"{URL}/{unused_plan['id']}", json=_edited(unused_plan, schedule=schedule), headers=admin_token_headers
+    )
+    assert (created.status_code, edited.status_code) == (422, 422)
+    assert (await _saved(unused_plan["id"])).schedule == TWO_TERMS
+
+
 async def test_ten_va_mo_ta_co_ky_tu_dac_biet_giu_nguyen_qua_nhieu_lan_sua(
     client: AsyncClient, admin_token_headers: dict
 ):

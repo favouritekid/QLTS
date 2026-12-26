@@ -5,7 +5,7 @@
  *  - máy chủ trả phần trăm dạng CHUỖI, cộng dồn ra chuỗi rồi gọi `.toFixed`.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 
 import type { InstallmentPlan } from "@/types/finance.types"
 import { InstallmentPlanClient } from "./InstallmentPlanClient"
@@ -117,6 +117,21 @@ describe("hộp phương án trả góp trên bản đã qua React Compiler", ()
     fireEvent.change(percentInput(2), { target: { value: "76.5" } })
     expect(dialog().getByText("Tổng: 100%")).toBeInTheDocument()
     expect(dialog().queryByText(/Tổng phần trăm phải bằng/)).toBeNull()
+  })
+
+  // Cộng số lẻ thì hai tổng này ra 99,99000…1 và 100,00999…: gần 100 hơn một phần vạn.
+  it.each([
+    ["33.49", "99.99"],
+    ["33.51", "100.01"],
+  ])("đợt một %s%% ⇒ nói đúng tổng %s%% và không gửi", async (first, total) => {
+    render(<InstallmentPlanClient />)
+    openEdit()
+    fireEvent.change(percentInput(1), { target: { value: first } })
+    expect(dialog().getByText(`Tổng phần trăm phải bằng 100% (hiện tại: ${total}%)`)).toBeInTheDocument()
+    await act(async () => {
+      fireEvent.click(dialog().getByRole("button", { name: "Cập nhật" }))
+    })
+    expect(updated).toEqual([])
   })
 
   it("tăng số đợt ⇒ bảng lịch thêm dòng và chia lại đủ 100%", async () => {

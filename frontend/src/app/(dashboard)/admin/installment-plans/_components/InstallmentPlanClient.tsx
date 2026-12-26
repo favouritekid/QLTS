@@ -95,6 +95,10 @@ const scheduleItemSchema = z.object({
   due_days_offset: z.number().int().min(0).max(365),
 });
 
+/** Cộng theo phần trăm của phần trăm. Cộng số lẻ thì 100,01 ra 100,00999…, lọt phép so gần bằng rồi máy chủ mới từ chối. */
+const sumPercent = (schedule: Array<{ percent: number }> | undefined) =>
+  (schedule ?? []).reduce((sum, item) => sum + Math.round((item?.percent || 0) * 100), 0) / 100;
+
 const planFormSchema = z
   .object({
     code: z
@@ -116,10 +120,7 @@ const planFormSchema = z
     { message: "Số đợt trong lịch phải bằng số đợt đã chọn", path: ["schedule"] }
   )
   .refine(
-    (data) => {
-      const total = data.schedule.reduce((sum, item) => sum + item.percent, 0);
-      return Math.abs(total - 100) < 0.01;
-    },
+    (data) => sumPercent(data.schedule) === 100,
     { message: "Tổng phần trăm các đợt phải bằng 100%", path: ["schedule"] }
   );
 
@@ -256,8 +257,8 @@ function ScheduleEditor({ form, installmentCount }: ScheduleEditorProps) {
   }, [installmentCount]);
 
   const watchSchedule = form.watch("schedule") as Array<{ percent: number }>;
-  const totalPercent = watchSchedule?.reduce((sum: number, item: { percent: number }) => sum + (item?.percent || 0), 0) ?? 0;
-  const isValid = Math.abs(totalPercent - 100) < 0.01;
+  const totalPercent = sumPercent(watchSchedule);
+  const isValid = totalPercent === 100;
 
   return (
     <div className="space-y-3">
@@ -265,7 +266,7 @@ function ScheduleEditor({ form, installmentCount }: ScheduleEditorProps) {
         {/* Tiêu đề của cả bảng, không thuộc ô nào: `FormLabel` ngoài `FormField` ném lỗi và làm sập cả hộp. */}
         <Label>Lịch trả góp</Label>
         <Badge variant={isValid ? "default" : "destructive"}>
-          Tổng: {totalPercent.toFixed(0)}%
+          Tổng: {totalPercent}%
         </Badge>
       </div>
 
@@ -330,7 +331,7 @@ function ScheduleEditor({ form, installmentCount }: ScheduleEditorProps) {
       </div>
       {!isValid && (
         <p className="text-destructive text-sm">
-          Tổng phần trăm phải bằng 100% (hiện tại: {totalPercent.toFixed(0)}%)
+          Tổng phần trăm phải bằng 100% (hiện tại: {totalPercent}%)
         </p>
       )}
     </div>
