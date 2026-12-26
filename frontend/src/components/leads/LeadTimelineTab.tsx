@@ -24,7 +24,6 @@ import {
   AlertTriangle,
 } from "lucide-react";
 import { useLeadTimeline, useDeleteConsultation, useUpdateConsultation } from "@/hooks/useLeads";
-import { useConsultationStatuses } from "@/hooks/usePipeline";
 import { useClientNow } from "@/hooks/useClientNow";
 import { DateTimePicker } from "@/components/common/form";
 import {
@@ -174,8 +173,7 @@ export function LeadTimelineTab({ leadId, maxItems, compact, limit }: LeadTimeli
   const effectiveLimit = limit ?? maxItems;
   const deleteMutation = useDeleteConsultation();
   const updateMutation = useUpdateConsultation();
-  const { data: allStatuses = [] } = useConsultationStatuses();
-  // Hydration-safe client time (null khi SSR) — gate hiển thị action theo "hẹn tương lai".
+  // Hydration-safe client time (null khi SSR).
   const now = useClientNow();
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [selectedConsultationId, setSelectedConsultationId] = useState<number | null>(null);
@@ -346,7 +344,13 @@ export function LeadTimelineTab({ leadId, maxItems, compact, limit }: LeadTimeli
                 <div className="flex items-center justify-between gap-2 mt-1 text-xs text-muted-foreground">
                   <div>
                     {scheduledAt && (
-                      <span className="text-info-600 flex items-center gap-1" suppressHydrationWarning>
+                      <span
+                        className={cn(
+                          "flex items-center gap-1",
+                          consultData?.is_active_appointment && "text-info-600"
+                        )}
+                        suppressHydrationWarning
+                      >
                         <Calendar className="w-3 h-3" />
                         Hẹn {format(parseISO(scheduledAt), "dd/MM HH:mm")}
                       </span>
@@ -386,10 +390,6 @@ export function LeadTimelineTab({ leadId, maxItems, compact, limit }: LeadTimeli
   const visibleTimeline = hasLimit ? sortedTimeline.slice(0, maxItems) : sortedTimeline;
   const remainingItems = Math.max(0, totalItems - visibleTimeline.length);
 
-  // Status "Đã hủy lịch hẹn" (sts19) — không hardcode, lấy động từ catalog.
-  const cancelStatusId = allStatuses.find(
-    (s) => s.id === "sts19" || s.name === "Đã hủy lịch hẹn",
-  )?.id;
   // Nhóm 6 (thin-client): nút Sửa/Xóa/Dời-Hủy gate THUẦN theo cờ BE
   // (consultData.can_edit / can_delete / can_reschedule). Đã bỏ role-check
   // (isPrivilegedActor) + latestConsultationId client-side: cờ BE đã mã hoá
@@ -460,21 +460,20 @@ export function LeadTimelineTab({ leadId, maxItems, compact, limit }: LeadTimeli
     }
   };
 
-  // "Hủy lịch hẹn": đổi status → sts19 + xóa giờ hẹn. AN TOÀN nhờ BE guard
-  // updates_pipeline (universal KHÔNG null stage lead). Sửa in-place đúng cái
-  // hẹn → hết "sống" → hết nhắc phụ huynh; ghi nhận vẫn giữ trong lịch sử.
+  // "Hủy lịch hẹn": chỉ bỏ giờ hẹn. Kết quả và lý do đã ghi của lượt tư vấn là
+  // chuyện đã xảy ra, không được ghi đè; việc huỷ nằm trong lịch sử của lead.
   const openCancelAppointment = (consultationId: number) => {
     setSelectedConsultationId(consultationId);
     setCancelDialogOpen(true);
   };
 
   const confirmCancelAppointment = () => {
-    if (selectedConsultationId && cancelStatusId) {
+    if (selectedConsultationId) {
       updateMutation.mutate(
         {
           leadId,
           consultationId: selectedConsultationId,
-          data: { status_id: cancelStatusId, scheduled_at: null },
+          data: { scheduled_at: null },
         },
         {
           onSuccess: () => {
@@ -542,12 +541,9 @@ export function LeadTimelineTab({ leadId, maxItems, compact, limit }: LeadTimeli
           const itemKey = `${event.type}-${event.timestamp}-${itemId ?? index}`;
           const isLast = index === visibleTimeline.length - 1;
 
-          // Lịch hẹn: isFutureAppt CHỈ để highlight pill (hẹn tương lai) — KHÔNG
-          // còn gate nút. Nút Dời/Hủy gate thuần theo cờ can_reschedule (BE).
-          const schedMs = consultData?.scheduled_at
-            ? new Date(consultData.scheduled_at).getTime()
-            : null;
-          const isFutureAppt = now !== null && schedMs !== null && schedMs > now;
+          // Tô nổi theo cờ BE, không theo "giờ còn ở phía trước": hẹn đã bị lượt sau
+          // thay vẫn có thể ở tương lai. Nút Dời/Hủy theo cờ riêng can_reschedule.
+          const isActiveAppt = consultData?.is_active_appointment === true;
 
           const durationMin =
             consultData?.duration_minutes && consultData.duration_minutes > 0
@@ -701,18 +697,18 @@ export function LeadTimelineTab({ leadId, maxItems, compact, limit }: LeadTimeli
                   );
                 })()}
 
-                {/* Follow-up appointment — actionable when scheduled in the future */}
+                {/* Follow-up appointment — highlighted while it will still be reminded */}
                 {isConsultation && consultData?.scheduled_at && (
                   <div
                     className={cn(
                       "mt-2 flex flex-wrap items-center gap-2 rounded-lg px-2.5 py-1.5",
-                      isFutureAppt ? "bg-primary/5 dark:bg-primary/10" : "bg-muted"
+                      isActiveAppt ? "bg-primary/5 dark:bg-primary/10" : "bg-muted"
                     )}
                   >
                     <span
                       className={cn(
                         "inline-flex items-center gap-1.5 text-xs font-semibold",
-                        isFutureAppt ? "text-primary" : "text-muted-foreground"
+                        isActiveAppt ? "text-primary" : "text-muted-foreground"
                       )}
                     >
                       <Calendar className="h-3.5 w-3.5 shrink-0" />
@@ -790,15 +786,15 @@ export function LeadTimelineTab({ leadId, maxItems, compact, limit }: LeadTimeli
           <AlertDialogHeader>
             <AlertDialogTitle>Hủy lịch hẹn này?</AlertDialogTitle>
             <AlertDialogDescription>
-              Lịch hẹn sẽ được đánh dấu &quot;Đã hủy lịch hẹn&quot; và gỡ giờ hẹn —
-              KHÔNG gửi nhắc tới phụ huynh nữa. Ghi nhận tư vấn vẫn giữ trong lịch sử.
+              Lead sẽ không còn lịch hẹn nào và không ai được nhắc nữa. Kết quả tư vấn
+              đã ghi vẫn giữ nguyên.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Không</AlertDialogCancel>
             <AlertDialogAction
               onClick={confirmCancelAppointment}
-              disabled={!cancelStatusId || updateMutation.isPending}
+              disabled={updateMutation.isPending}
               className="bg-error-600 hover:bg-error-700"
             >
               {updateMutation.isPending ? "Đang hủy…" : "Hủy lịch hẹn"}

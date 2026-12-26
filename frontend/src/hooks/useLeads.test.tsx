@@ -20,6 +20,7 @@ import {
   describeAddConsultationError,
   leadsKeys,
   useDeleteConsultation,
+  useUpdateConsultation,
   useImportLeads,
   useExportLeads,
 } from "./useLeads";
@@ -29,6 +30,8 @@ import type {
   LeadCreate,
   LeadUpdate,
 } from "@/types/lead.types";
+import { leadsApi } from "@/lib/api/leads";
+import { auditLogKeys } from "./useAuditLogs";
 import { toast } from "sonner";
 import { AxiosError, CanceledError, type AxiosResponse } from "axios";
 import { RefreshFailure } from "@/lib/api/refresh";
@@ -51,8 +54,7 @@ beforeEach(() => {
 });
 
 // Test wrapper
-function createWrapper() {
-  const queryClient = createTestQueryClient();
+function createWrapper(queryClient: QueryClient = createTestQueryClient()) {
   const Wrapper = ({ children }: { children: React.ReactNode }) => (
     <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
   );
@@ -511,6 +513,21 @@ describe("useLeads Hook", () => {
         expect([cu(leadsKeys.detail(2)), cu(leadsKeys.timeline(2))]).toEqual([false, false]);
         // Người gọi nhận tự báo thì hook không in thêm câu nào.
         expect(toast.error).not.toHaveBeenCalled();
+      });
+    });
+
+    describe("useUpdateConsultation", () => {
+      it("dời / huỷ hẹn xong thì nhật ký của đúng lead ấy phải tải lại", async () => {
+        vi.spyOn(leadsApi, "updateConsultation").mockResolvedValueOnce({ id: 9 } as Consultation);
+        const queryClient = new QueryClient(); // bản dùng cho ca kiểm xoá ngay dữ liệu không ai đang xem
+        const nhatKy = (leadId: number) => auditLogKeys.entity("Lead", leadId, { page: 1, page_size: 50 });
+        [1, 2].forEach((leadId) => queryClient.setQueryData(nhatKy(leadId), []));
+        const { result } = renderHook(() => useUpdateConsultation(), { wrapper: createWrapper(queryClient) });
+
+        result.current.mutate({ leadId: 1, consultationId: 9, data: { scheduled_at: null } });
+        await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+        expect([1, 2].map((leadId) => queryClient.getQueryState(nhatKy(leadId))?.isInvalidated)).toEqual([true, false]);
       });
     });
 

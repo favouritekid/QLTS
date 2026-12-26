@@ -7,6 +7,7 @@ import { api } from "@/lib/api/client";
 import { isRefreshFailure } from "@/lib/api/refresh";
 import { workflowContextKeys } from "@/hooks/useWorkflowContext";
 import { myAppointmentsKey } from "@/hooks/useMyAppointments";
+import { auditLogKeys } from "@/hooks/useAuditLogs";
 import type { SaveFailure } from "@/lib/stores/consultation-draft.store";
 import type { ApiErrorResponse } from "@/types/api.types";
 import type { ReopenRequestItem } from "@/lib/api/leads";
@@ -138,6 +139,11 @@ async function invalidateAfterConsultationMutation(
     // KHÔNG nằm dưới leadsKeys.lists() nên phải invalidate riêng.
     queryClient.invalidateQueries({ queryKey: leadsKeys.lists(), refetchType: "active" }),
     queryClient.invalidateQueries({ queryKey: myAppointmentsKey, refetchType: "active" }),
+    // Dời / huỷ hẹn ghi một dòng vào nhật ký của lead: vừa xem nhật ký xong mà mở lại thì phải thấy dòng mới.
+    queryClient.invalidateQueries({
+      queryKey: [...auditLogKeys.all, "entity", "Lead", leadId],
+      refetchType: "active",
+    }),
   ];
 
   if (statusChanged) {

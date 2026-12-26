@@ -283,6 +283,8 @@ export interface Consultation {
   can_edit?: boolean;
   can_delete?: boolean;
   can_reschedule?: boolean;
+  /** Giờ hẹn của lượt này còn được nhắc hay không, do BE xét. Hẹn đã hết hiệu lực vẫn còn `scheduled_at`. */
+  is_active_appointment?: boolean;
   edit_blocker?: string | null;
   delete_blocker?: string | null;
 

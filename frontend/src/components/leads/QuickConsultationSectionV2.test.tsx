@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
-import { cleanup, fireEvent, render as renderTrong, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render as renderTrong, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 
@@ -219,6 +219,58 @@ describe("QuickConsultationSectionV2", () => {
 
     expect(screen.getByText(cau)).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "Ghi chú chưa lưu" })).toHaveTextContent("dặn gọi lại");
+  });
+
+  describe("lead đang có hẹn", () => {
+    const NOTICE = /Đang có hẹn .*Nói chuyện được rồi thì hẹn này hết/;
+    const KEEP = { name: "Giữ giờ hẹn này" };
+    const bookedAt = (next_activity_at: string | null) =>
+      mockUseLead.mockReturnValue({
+        data: { id: 1, consultation_status_id: "sts03", consultation_status: CURRENT_STATUS, next_activity_at },
+      });
+    const inFuture = (ms: number) => new Date(Date.now() + ms).toISOString();
+
+    it("bấm giữ giờ thì lượt sắp lưu mang đúng giờ đang có", async () => {
+      const at = inFuture(3 * 86_400_000);
+      bookedAt(at);
+      render(<QuickConsultationSectionV2 leadId={1} />);
+      expect(screen.getByText(NOTICE)).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", KEEP));
+      expect(screen.queryByText(NOTICE)).toBeNull();
+      expect(screen.getByText(/Gọi lại lúc/)).toBeInTheDocument();
+      fireEvent.click(
+        screen.getByRole("button", { name: /Chuyển sang trạng thái: Có nhu cầu tìm hiểu/i })
+      );
+      fireEvent.click(await screen.findByRole("button", { name: /Lưu ngay/i }));
+
+      await waitFor(() => expect(mockMutateAsync).toHaveBeenCalledTimes(1));
+      expect(mockMutateAsync.mock.calls[0][0].data.scheduled_at).toBe(at);
+    });
+
+    it("không có hẹn, hoặc hẹn đã qua, thì không nhắc", () => {
+      for (const at of [null, inFuture(-60_000)]) {
+        bookedAt(at);
+        render(<QuickConsultationSectionV2 leadId={1} />);
+        expect(screen.queryByText(NOTICE)).toBeNull();
+        cleanup();
+      }
+    });
+
+    it("trang mở lâu: tới giờ hẹn thì dòng nhắc tự mất", () => {
+      vi.useFakeTimers();
+      try {
+        bookedAt(inFuture(60_000));
+        render(<QuickConsultationSectionV2 leadId={1} />);
+        expect(screen.getByText(NOTICE)).toBeInTheDocument();
+
+        act(() => void vi.advanceTimersByTime(90_000));
+
+        expect(screen.queryByText(NOTICE)).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   it("lượt tải lại danh sách hỏng mà đã có danh sách: giữ form đang ghi", () => {

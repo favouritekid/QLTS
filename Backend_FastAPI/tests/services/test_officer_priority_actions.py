@@ -652,28 +652,32 @@ async def test_xoa_luot_tu_van_tinh_tren_lead_doc_lai_sau_khi_co_khoa(
 
 
 async def test_luot_luu_cho_khoa_qua_gio_hen_thi_tinh_theo_gio_that(
-    db, make_booked_lead, earlier_today
+    db, make_booked_lead, seeded_dependencies, earlier_today
 ):
     """Lượt lưu mở giao dịch TRƯỚC giờ hẹn, chờ khoá lead tới SAU giờ hẹn mới được tính.
-    ``now()`` của giao dịch ấy vẫn đứng ở trước giờ hẹn: tính bằng nó thì hẹn cũ đã gọi
-    rồi vẫn là "hẹn tương lai", đè lên kết quả đúng mà tác vụ vừa ghi."""
+    ``now()`` của giao dịch ấy vẫn đứng ở trước giờ hẹn: tính bằng nó thì hẹn đã trễ vẫn
+    là "hẹn tương lai", gỡ mất cờ trễ mà tác vụ vừa bật."""
     lead = await make_booked_lead("lead", None, [(earlier_today - 2 * DAY, None, "phone")])
     await db.commit()
 
     async with mo_phien(2) as (luot_luu, giu, chay):
         mo_luc = await luot_luu.scalar(select(func.now()))
         gio_hen = mo_luc + timedelta(seconds=1)
-        # Hẹn này đã có lượt gọi sớm hơn giờ hẹn thay thế.
+        # Có một lượt gọi sớm 20 phút mà không gặp, nên hẹn vẫn còn.
+        db.add(models.ConsultationStatus(
+            id="sts01", name="Không nghe máy", color_code="#111111",
+            stage_id=seeded_dependencies["stage_id"], phase="universal", is_universal=True,
+        ))
+        await db.flush()
         db.add_all([
             models.Consultation(
                 lead_id=lead.id, officer_id=lead.assigned_officer_id, method="phone",
-                consultation_date=mo_luc - 2 * MINUTE, scheduled_at=gio_hen,
+                consultation_date=mo_luc - HOUR, scheduled_at=gio_hen,
                 consultation_status_id=lead.consultation_status_id,
             ),
             models.Consultation(
                 lead_id=lead.id, officer_id=lead.assigned_officer_id, method="phone",
-                consultation_date=mo_luc - MINUTE,
-                consultation_status_id=lead.consultation_status_id,
+                consultation_date=gio_hen - 20 * MINUTE, consultation_status_id="sts01",
             ),
         ])
         await db.commit()
@@ -689,7 +693,7 @@ async def test_luot_luu_cho_khoa_qua_gio_hen_thi_tinh_theo_gio_that(
         await lead_cache_service.update_lead_cache(luot_luu, lead.id, da_khoa)
         await luot_luu.commit()
 
-    assert await _state(lead.id) == (None, False)
+    assert await _state(lead.id) == (gio_hen, True)
 
 
 # Chậm hẳn hai ngày để giờ hẹn dưới đây luôn là "chưa tới" với máy ứng dụng.

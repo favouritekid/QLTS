@@ -13,14 +13,14 @@ Benefits:
 """
 
 import unicodedata
-from datetime import datetime, timezone
-from typing import List, Optional, Sequence, Set, Tuple
+from datetime import datetime, timedelta, timezone
+from typing import List, NamedTuple, Optional, Sequence, Set, Tuple
 
 from sqlalchemy import Integer, String, and_, any_, case, cast, func, literal, or_, select, type_coerce
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import aliased, selectinload
 
 from app import models
 from app.constants.admission_circular import VN_TZ
@@ -28,19 +28,20 @@ from app.core.constants import SYSTEM_CONSULTATION_METHOD
 from app.repositories.base import BaseRepository
 
 
-def pending_followup_status_subquery():
-    """``select(ConsultationStatus.id)`` của các status đủ điều kiện FOLLOW-UP.
+# Tác vụ nhắc hẹn báo trước chừng này. Gọi trong khoảng ấy mà không gặp là đã gọi đúng hẹn, nên
+# luật hẹn còn hiệu lực dùng CHUNG hằng này: lệch nhau thì hẹn vừa nhắc xong vẫn bị nhắc tiếp.
+APPOINTMENT_REMINDER_LEAD = timedelta(minutes=15)
 
-    Follow-up = non-final AND không thuộc ``CANCELLED_FOLLOWUP_STATUS_IDS``.
-    MỘT nguồn predicate dùng chung cho ``next_activity_at``
-    (``LeadRepository._earliest_pending_scheduled``) và reminder task
-    (``notification_tasks.check_consultation_reminders_task``) — KHÔNG copy
-    logic để tránh lệch nhau âm thầm khi đổi định nghĩa.
+
+def pending_followup_status_subquery():
+    """``select(ConsultationStatus.id)`` của các kết quả còn FOLLOW-UP.
+
+    Follow-up = chưa kết thúc AND không thuộc ``CANCELLED_FOLLOWUP_STATUS_IDS``. Đây mới là điều
+    kiện về KẾT QUẢ của lượt đặt hẹn; hẹn còn hiệu lực hay không thì hỏi
+    ``open_appointment_condition``, đừng dùng riêng hàm này.
 
     Lưu ý: is_universal KHÔNG phải tiêu chí loại — sts01/sts15 (không nghe máy /
-    nhắn tin không phản hồi) là universal nhưng có scheduled_at vẫn là retry
-    follow-up hợp lệ. Chỉ trạng thái HỦY (sts19) bị loại vì cancel giữ nguyên
-    scheduled_at cũ (sẽ gửi nhắc lịch đã hủy nếu không loại).
+    nhắn tin không phản hồi) là universal nhưng có scheduled_at vẫn là hẹn gọi lại hợp lệ.
     """
     from app.services.phase_manager import CANCELLED_FOLLOWUP_STATUS_IDS
 
@@ -48,6 +49,106 @@ def pending_followup_status_subquery():
         models.ConsultationStatus.is_final == False,
         models.ConsultationStatus.id.not_in(CANCELLED_FOLLOWUP_STATUS_IDS),
     )
+
+
+def open_appointment_condition(now: datetime):
+    """Điều kiện để một ``Consultation`` đang là HẸN CÒN HIỆU LỰC.
+
+    NGUỒN DUY NHẤT cho ba nơi hỏi cùng câu ấy: giờ hẹn của lead (``next_activity_at``), tác vụ
+    nhắc cán bộ và khách, nút Dời / Huỷ cùng cổng máy chủ của nó. Đừng chép luật này sang nơi khác.
+
+    Lượt đặt hẹn phải chưa xoá, có giờ hẹn, kết quả còn follow-up, và:
+
+    - Giờ hẹn TỪ HÔM NAY trở đi (ngày Việt Nam): còn, trừ khi SAU nó có một trong hai:
+
+      * một lượt của NGƯỜI THẬT mà nói chuyện được (kết quả ngoài ``MISSED_CALL_STATUS_IDS``, kể
+        cả kết quả trống), hoặc có đặt giờ hẹn mới, hoặc ghi từ ``APPOINTMENT_REMINDER_LEAD``
+        trước giờ hẹn trở đi (đã gọi đúng hẹn, chỉ là không gặp);
+      * một lượt HỆ THỐNG báo khách đã rời luồng (``APPOINTMENT_ENDING_SYSTEM_STATUS_IDS``). Lượt
+        hệ thống khác (tạo / nộp / duyệt hồ sơ) không phải là đã gọi lại nên không làm mất hẹn.
+
+    - Giờ hẹn TỪ HÔM QUA về trước: chỉ còn khi KHÔNG có lượt nào mới hơn, kể cả lượt hệ thống. Lead
+      đã sang khâu hồ sơ / học phí thường còn hẹn cũ mà chỉ lượt hệ thống đứng sau; bỏ qua lượt hệ
+      thống ở nhánh này là mọi hẹn cũ ấy sống lại thành "quá hạn" cùng một lúc.
+
+    "Sau" = ``(consultation_date, id)`` lớn hơn, cùng cách xếp với ``get_latest_consultation``.
+
+    Args:
+        now: Giờ hiện tại, có múi giờ. Chỉ dùng để biết hôm nay là ngày nào.
+
+    Returns:
+        Biểu thức để đưa vào ``where`` của câu truy vấn lấy từ ``Consultation`` KHÔNG đặt bí danh
+        (hai câu con bên trong tương quan với đúng bảng ấy).
+    """
+    from app.services.phase_manager import (
+        APPOINTMENT_ENDING_SYSTEM_STATUS_IDS,
+        MISSED_CALL_STATUS_IDS,
+    )
+
+    appointment = models.Consultation
+    later, newer = aliased(models.Consultation), aliased(models.Consultation)
+    start_of_today = now.astimezone(VN_TZ).replace(hour=0, minute=0, second=0, microsecond=0)
+
+    superseded = (
+        select(later.id)
+        .where(
+            later.lead_id == appointment.lead_id,
+            later.deleted_at.is_(None),
+            or_(
+                later.consultation_date > appointment.consultation_date,
+                and_(
+                    later.consultation_date == appointment.consultation_date,
+                    later.id > appointment.id,
+                ),
+            ),
+            or_(
+                and_(
+                    # NULL-safe: ``method`` trống vẫn là lượt của người thật.
+                    later.method.is_distinct_from(SYSTEM_CONSULTATION_METHOD),
+                    or_(
+                        later.consultation_status_id.is_(None),
+                        later.consultation_status_id.not_in(MISSED_CALL_STATUS_IDS),
+                        later.scheduled_at.isnot(None),
+                        later.consultation_date
+                        >= appointment.scheduled_at - APPOINTMENT_REMINDER_LEAD,
+                    ),
+                ),
+                and_(
+                    later.method == SYSTEM_CONSULTATION_METHOD,
+                    later.consultation_status_id.in_(APPOINTMENT_ENDING_SYSTEM_STATUS_IDS),
+                ),
+            ),
+        )
+        .correlate(appointment)
+        .exists()
+    )
+    has_newer = (
+        select(newer.id)
+        .where(
+            newer.lead_id == appointment.lead_id,
+            newer.deleted_at.is_(None),
+            newer.consultation_date > appointment.consultation_date,
+        )
+        .correlate(appointment)
+        .exists()
+    )
+    return and_(
+        appointment.deleted_at.is_(None),
+        appointment.scheduled_at.isnot(None),
+        appointment.consultation_status_id.in_(pending_followup_status_subquery()),
+        or_(
+            and_(appointment.scheduled_at >= start_of_today, ~superseded),
+            and_(appointment.scheduled_at < start_of_today, ~has_newer),
+        ),
+    )
+
+
+class OpenAppointment(NamedTuple):
+    """Một hẹn còn hiệu lực: ``id`` là lượt tư vấn đã đặt nó."""
+
+    id: int
+    scheduled_at: datetime
+    consultation_date: datetime
 
 
 # Trần của cột ``lead.id`` (``integer``).
@@ -681,111 +782,62 @@ class LeadRepository(BaseRepository[models.Lead]):
         """
         return await self.db.scalar(select(func.clock_timestamp()))
 
+    async def get_open_appointments(
+        self,
+        lead_id: int,
+        now: datetime,
+    ) -> List[OpenAppointment]:
+        """
+        Các hẹn còn hiệu lực của lead, sớm nhất đứng đầu (``open_appointment_condition``).
+
+        Phần tử ĐẦU là giờ hẹn của lead và là lượt duy nhất được Dời / Huỷ. Đặt hẹn mới là hẹn cũ
+        hết, nên thường có nhiều nhất một phần tử; có hai khi hai lượt trùng đúng giờ ghi mà một
+        hẹn từ hôm qua về trước.
+
+        Args:
+            lead_id: Lead cần tìm
+            now: Giờ CSDL (``get_db_clock``), lấy sau khi đã giữ khoá dòng lead nếu sắp ghi
+        """
+        result = await self.db.execute(
+            select(
+                models.Consultation.id,
+                models.Consultation.scheduled_at,
+                models.Consultation.consultation_date,
+            )
+            .where(
+                models.Consultation.lead_id == lead_id,
+                open_appointment_condition(now),
+            )
+            .order_by(
+                models.Consultation.scheduled_at,
+                models.Consultation.consultation_date,
+                models.Consultation.id,
+            )
+        )
+        return [OpenAppointment(*row) for row in result.all()]
+
     async def _earliest_pending_scheduled(
         self,
         lead_id: int,
         now: datetime,
     ) -> Optional[datetime]:
         """
-        MIN(scheduled_at) của các consultation còn FOLLOW-UP (cần liên hệ tiếp).
+        Giờ của hẹn còn hiệu lực sớm nhất, ``None`` nếu lead không có hẹn nào.
 
-        Nguồn sự thật DUY NHẤT cho ``next_activity_at`` — dùng chung bởi
-        ``update_next_activity`` (ghi thẳng field) và
-        ``get_consultation_aggregates`` (cache service đọc để set
-        ``next_activity_at`` + ``is_overdue``), và CÙNG predicate với reminder
-        task (``pending_followup_status_subquery``) → một nguồn duy nhất.
+        Nguồn DUY NHẤT của ``next_activity_at``, dùng chung bởi ``update_next_activity`` (ghi
+        thẳng) và ``get_consultation_aggregates`` (``update_lead_cache`` đọc để đặt
+        ``next_activity_at`` + ``is_overdue``). Hẹn quá giờ mà chưa ai liên hệ lại vẫn được tính,
+        chỉ là đang trễ. Luật nằm ở ``open_appointment_condition``.
 
-        Follow-up = ``ConsultationStatus`` non-final AND không thuộc
-        ``CANCELLED_FOLLOWUP_STATUS_IDS``. is_universal KHÔNG phải tiêu chí:
-        sts01/sts15 (không nghe máy / nhắn tin không phản hồi) có scheduled_at
-        VẪN là hẹn gọi lại cần tính; chỉ sts19 (đã hủy) bị loại. KHÔNG dùng
-        ``reminder_sent``.
-
-        ✅ B1 — "hẹn còn sống": consultation là append-only và backend KHÔNG bao
-        giờ tự clear ``scheduled_at``, nên một hẹn QUÁ KHỨ ở consultation cũ có
-        thể đã được xử lý bằng một lần liên hệ MỚI HƠN (dòng mới không đặt lịch).
-        Nếu tính hết mọi hẹn quá khứ → hồi sinh hẹn đã xong thành "quá hạn" giả
-        (đo prod 2026-06-19: 0 → 41 lead, 100% giả). Quy tắc:
-        - ``scheduled_at`` TƯƠNG LAI (>= now) → luôn tính (hẹn sắp tới).
-        - ``scheduled_at`` QUÁ KHỨ → chỉ tính nếu thuộc consultation MỚI NHẤT
-          của lead (``consultation_date`` = MAX) — tức officer chưa liên hệ lại
-          sau đó. "Latest" theo ``consultation_date`` (cùng định nghĩa với
-          update-consultation flow + get_consultation_aggregates cũ).
-        - ``scheduled_at`` TRONG HÔM NAY (ngày lịch giờ Việt Nam) → còn tính thêm
-          khi thuộc lượt liên hệ mới nhất của NGƯỜI THẬT, dù sau đó có dòng
-          ``method='system'`` (tạo / nộp / duyệt hồ sơ). Dòng tự ghi không phải là
-          đã gọi lại; thiếu nhánh này thì hẹn biến mất đúng lúc tới giờ.
-
-        ⚠️ Vì sao KHÔNG bỏ hẳn dòng hệ thống khỏi nhánh thứ hai cho gọn: lead đã
-        sang khâu hồ sơ / học phí thường còn một hẹn cũ mà chỉ dòng hệ thống đứng
-        sau. Bỏ hẳn là mọi hẹn cũ ấy sống lại thành "quá hạn" cùng một lúc. Nên
-        dòng hệ thống chỉ bị bỏ qua với hẹn của hôm nay; hẹn từ hôm qua trở về
-        trước giữ nguyên luật cũ. Hẹn chỉ còn sống nhờ nhánh hôm nay thì hết sống khi
-        sang ngày; lượt tính lại toàn bộ lúc 00:05 giờ Việt Nam dọn nó.
+        Hẹn chỉ còn sống nhờ nhánh "trong hôm nay" thì hết sống khi sang ngày; lượt tính lại
+        toàn bộ lúc 00:05 giờ Việt Nam dọn nó.
 
         Args:
             lead_id: Lead cần tìm
-            now: "Bây giờ" theo giờ CSDL (``get_db_clock``), CÙNG mốc với chỗ chốt cờ
-                trễ: hai mốc khác nhau thì một hẹn có thể vừa "chưa tới" vừa "đã trễ"
-
-        Returns:
-            ``datetime`` sớm nhất, hoặc ``None`` nếu không có hẹn còn sống.
+            now: "Bây giờ" theo giờ CSDL (``get_db_clock``), CÙNG mốc với chỗ chốt cờ trễ
         """
-        # consultation_date mới nhất của lead = mốc "lần liên hệ gần nhất".
-        latest_consultation_date = (
-            select(func.max(models.Consultation.consultation_date))
-            .where(
-                models.Consultation.lead_id == lead_id,
-                models.Consultation.deleted_at.is_(None),
-            )
-            .scalar_subquery()
-        )
-        by_human = models.Consultation.method.is_distinct_from(
-            SYSTEM_CONSULTATION_METHOD
-        )
-        # Đúng MỘT lượt, cùng cách xếp với ``get_latest_consultation``: hai lượt trùng
-        # giờ thì lượt ghi sau là mới nhất, nếu không hẹn của lượt ghi trước sống lại.
-        latest_human_consultation_id = (
-            select(models.Consultation.id)
-            .where(
-                models.Consultation.lead_id == lead_id,
-                models.Consultation.deleted_at.is_(None),
-                by_human,
-            )
-            .order_by(
-                models.Consultation.consultation_date.desc(),
-                models.Consultation.id.desc(),
-            )
-            .limit(1)
-            .scalar_subquery()
-        )
-        start_of_today = now.astimezone(VN_TZ).replace(
-            hour=0, minute=0, second=0, microsecond=0
-        )
-
-        result = await self.db.execute(
-            select(func.min(models.Consultation.scheduled_at)).where(
-                models.Consultation.lead_id == lead_id,
-                models.Consultation.scheduled_at.isnot(None),
-                models.Consultation.consultation_status_id.in_(
-                    pending_followup_status_subquery()
-                ),
-                models.Consultation.deleted_at.is_(None),  # Exclude soft-deleted
-                or_(
-                    # Hẹn tương lai luôn còn sống.
-                    models.Consultation.scheduled_at >= now,
-                    # Hẹn quá khứ chỉ còn sống nếu CHƯA bị liên hệ mới hơn vượt qua.
-                    models.Consultation.consultation_date
-                    == latest_consultation_date,
-                    # Hẹn của hôm nay: dòng hệ thống chen vào sau không làm mất hẹn.
-                    and_(
-                        models.Consultation.scheduled_at >= start_of_today,
-                        models.Consultation.id == latest_human_consultation_id,
-                    ),
-                ),
-            )
-        )
-        return result.scalar_one_or_none()
+        open_appointments = await self.get_open_appointments(lead_id, now)
+        return open_appointments[0].scheduled_at if open_appointments else None
 
     async def update_next_activity(
         self,
@@ -794,14 +846,8 @@ class LeadRepository(BaseRepository[models.Lead]):
         """
         Update lead's next_activity_at field.
 
-        Hẹn quá hạn (ở consultation mới nhất) vẫn là next activity — chỉ là overdue.
-
-        Logic (xem ``_earliest_pending_scheduled`` — nguồn dùng chung):
-        - MIN(scheduled_at) của hẹn follow-up "còn sống" (non-final, KHÔNG hủy)
-        - Hẹn tương lai luôn tính; hẹn quá khứ chỉ tính nếu thuộc consultation
-          MỚI NHẤT của lead (B1 — tránh hồi sinh hẹn đã xử lý thành quá hạn giả);
-          riêng hẹn của hôm nay thì "mới nhất" chỉ xét lượt của người thật
-        - KHÔNG dùng reminder_sent
+        Hẹn quá giờ mà chưa ai liên hệ lại vẫn là next activity — chỉ là overdue. Luật ở
+        ``open_appointment_condition``; KHÔNG dùng reminder_sent.
 
         Args:
             lead_id: Lead ID to update
@@ -835,9 +881,9 @@ class LeadRepository(BaseRepository[models.Lead]):
         người đang giữ dòng; lượt sau làm tiếp. ``populate_existing`` để không trả
         bản cũ đang nằm trong phiên.
 
-        So bằng dấu ``<``, bù khít với nhánh ``>=`` của ``_earliest_pending_scheduled``;
-        ``now()`` ở đây không bao giờ muộn hơn ``get_db_clock`` lúc tính lại, nên giờ hẹn
-        đã được chọn ở đây không thể lại được tính là "hẹn tương lai".
+        So bằng dấu ``<``, trùng với phép so chốt cờ trễ ở ``update_lead_cache``; ``now()`` ở đây
+        không bao giờ muộn hơn ``get_db_clock`` lúc tính lại, nên lead đã được chọn vì "hẹn vừa
+        qua" thì lượt tính lại chắc chắn bật cờ, không bị chọn đi chọn lại.
 
         Lấy NGẪU NHIÊN khi nhiều hơn ``limit``: lead hỏng cố định không bao giờ rời khỏi
         diện này, nên thứ tự cố định sẽ để chúng chiếm hết lô ở mọi lượt.

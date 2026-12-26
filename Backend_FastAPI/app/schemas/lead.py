@@ -124,6 +124,9 @@ class Consultation(ConsultationBase):
     can_edit: bool = False
     can_delete: bool = False
     can_reschedule: bool = False
+    # Hẹn CÒN HIỆU LỰC của lead (nhiều nhất một). Màn hình tô nổi theo cờ này, KHÔNG theo
+    # "giờ còn ở tương lai": hẹn đã gọi xong vẫn có giờ ở tương lai.
+    is_active_appointment: bool = False
     edit_blocker: Optional[str] = None
     delete_blocker: Optional[str] = None
 

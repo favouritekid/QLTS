@@ -1338,10 +1338,9 @@ class TestConsultation:
         admin_user: models.User,
         seeded_dependencies: dict,
     ):
-        """Nút 'Hủy lịch hẹn': gửi đồng thời ``status_id=sts19`` + ``scheduled_at=None``
-        phải GỠ giờ hẹn (→ hết 'sống' → hết nhắc phụ huynh) NHƯNG KHÔNG null
-        stage/status lead (nhờ guard updates_pipeline). Đây là điểm cốt lõi của
-        action — verify scheduled_at thực sự bị clear, không chỉ đổi status."""
+        """Tab chưa tải lại còn huỷ kiểu cũ: gửi đồng thời ``status_id=sts19`` +
+        ``scheduled_at=None``. Phải GỠ giờ hẹn (→ hết nhắc phụ huynh) nhưng KHÔNG ghi
+        đè kết quả đã ghi của lượt tư vấn, và không đụng stage/status của lead."""
         stage_id = seeded_dependencies["stage_id"]
 
         piped = models.ConsultationStatus(
@@ -1387,7 +1386,7 @@ class TestConsultation:
             await db.flush()
 
         await db.refresh(seeded_lead)
-        assert updated.consultation_status_id == "sts19"               # row ĐÃ đổi
+        assert updated.consultation_status_id == "sts_pipe_cxl"        # ✅ kết quả GIỮ NGUYÊN
         assert updated.scheduled_at is None                            # ✅ giờ hẹn ĐÃ gỡ
         assert seeded_lead.pipeline_stage_id == stage_id               # ✅ stage GIỮ NGUYÊN
         assert seeded_lead.consultation_status_id == "sts_pipe_cxl"    # ✅ status lead giữ nguyên
@@ -2864,10 +2863,11 @@ class TestLeadAdmissionEligibility:
 class TestNextActivityAggregation:
     """BE-1/BE-2 follow-up fix (plan ``lead-followup-fix-plan``).
 
-    BE-1: ``next_activity_at`` hợp nhất về MIN hẹn FOLLOW-UP qua
+    BE-1: ``next_activity_at`` lấy hẹn CÒN HIỆU LỰC qua
     ``LeadRepository._earliest_pending_scheduled`` (trước đây
     ``get_consultation_aggregates`` lấy ``scheduled_at`` của consultation MỚI
-    NHẤT, lệch với ``update_next_activity``).
+    NHẤT, lệch với ``update_next_activity``). Bảng ca đầy đủ của luật ấy ở
+    ``test_open_appointment.py``.
 
     Follow-up = non-final AND không thuộc ``CANCELLED_FOLLOWUP_STATUS_IDS``
     (sts19). is_universal KHÔNG loại: sts01/sts15 (không nghe máy / nhắn tin
@@ -2902,30 +2902,35 @@ class TestNextActivityAggregation:
         await db.flush()
         return c
 
-    async def test_aggregates_use_min_pending_not_latest_consultation(
+    async def test_aggregates_use_open_appointment_not_latest_consultation(
         self,
         db: AsyncSession,
         seeded_lead: models.Lead,
         officer_user: models.User,
         seeded_dependencies: dict,
     ):
-        """C1 hẹn tương lai (pending) + C2 mới nhất KHÔNG đặt lịch →
+        """C1 hẹn tương lai + C2 mới nhất gọi sớm không gặp, không đặt lịch →
         ``pending_next_activity`` = mốc C1 (KHÔNG phải None/latest)."""
         from app.repositories.lead_repository import LeadRepository
 
         pending_status = seeded_dependencies["initial_status_id"]
         now = datetime.now(timezone.utc)
         sched = now + timedelta(days=1)
+        db.add(models.ConsultationStatus(
+            id="sts01", name="Không nghe máy", color_code="#101010",
+            stage_id=seeded_dependencies["stage_id"], is_universal=True,
+        ))
+        await db.flush()
 
         await self._consultation(
             db, seeded_lead, officer_user,
             status_id=pending_status, scheduled_at=sched,
             consultation_date=now - timedelta(days=2),
         )
-        # C2 mới nhất: follow-up đã xong nên không đặt lịch mới (scheduled_at None)
+        # C2 mới nhất: gọi sớm không gặp nên hẹn C1 vẫn còn.
         await self._consultation(
             db, seeded_lead, officer_user,
-            status_id=pending_status, scheduled_at=None,
+            status_id="sts01", scheduled_at=None,
             consultation_date=now,
         )
 
@@ -2976,47 +2981,37 @@ class TestNextActivityAggregation:
 
         assert agg["pending_next_activity"] is None
 
+    @pytest.mark.parametrize("status_id", ["sts01", "sts15"])
     async def test_aggregates_include_universal_retry(
         self,
         db: AsyncSession,
         seeded_lead: models.Lead,
         officer_user: models.User,
         seeded_dependencies: dict,
+        status_id: str,
     ):
         """P2: sts01/sts15 (universal, KHÔNG hủy) có scheduled_at VẪN là follow-up
         → bubble vào pending_next_activity (is_universal không phải tiêu chí loại)."""
         from app.repositories.lead_repository import LeadRepository
 
-        stage_id = seeded_dependencies["stage_id"]
         now = datetime.now(timezone.utc)
-        sts01 = models.ConsultationStatus(
-            id="sts01", name="Không nghe máy",
-            color_code="#101010", stage_id=stage_id, is_universal=True,
-        )
-        sts15 = models.ConsultationStatus(
-            id="sts15", name="Nhắn tin không phản hồi",
-            color_code="#202020", stage_id=stage_id, is_universal=True,
-        )
-        db.add_all([sts01, sts15])
+        db.add(models.ConsultationStatus(
+            id=status_id, name=status_id, color_code="#101010",
+            stage_id=seeded_dependencies["stage_id"], is_universal=True,
+        ))
         await db.flush()
 
-        sched01 = now + timedelta(hours=1)
+        sched = now + timedelta(hours=1)
         await self._consultation(
             db, seeded_lead, officer_user,
-            status_id="sts01", scheduled_at=sched01, consultation_date=now,
-        )
-        await self._consultation(
-            db, seeded_lead, officer_user,
-            status_id="sts15", scheduled_at=now + timedelta(hours=3),
-            consultation_date=now,
+            status_id=status_id, scheduled_at=sched, consultation_date=now,
         )
 
         repo = LeadRepository(db)
         agg = await repo.get_consultation_aggregates(seeded_lead.id)
 
-        # MIN của 2 hẹn retry universal → sched01 (sớm hơn).
         assert agg["pending_next_activity"] is not None
-        assert abs((agg["pending_next_activity"] - sched01).total_seconds()) < 1
+        assert abs((agg["pending_next_activity"] - sched).total_seconds()) < 1
 
     async def test_aggregates_past_appointment_superseded_not_counted(
         self,
@@ -3203,7 +3198,6 @@ class TestNextActivityAggregation:
     async def test_reminder_task_filters_followup_and_30min_grace(
         self,
         db: AsyncSession,
-        seeded_lead: models.Lead,
         officer_user: models.User,
         seeded_dependencies: dict,
     ):
@@ -3238,8 +3232,17 @@ class TestNextActivityAggregation:
         await db.flush()
 
         async def _c(status_id, mins):
+            # Mỗi hẹn một lead: cùng lead thì lượt ghi sau làm hẹn trước hết hiệu lực.
+            lead = models.Lead(
+                full_name="Lead có hẹn", phone="0900000000", source="Website",
+                unit_id=seeded_dependencies["unit_id"], status=pending,
+                consultation_status_id=pending, pipeline_stage_id=stage_id,
+                assigned_officer_id=officer_user.id,
+            )
+            db.add(lead)
+            await db.flush()
             return await self._consultation(
-                db, seeded_lead, officer_user, status_id=status_id,
+                db, lead, officer_user, status_id=status_id,
                 scheduled_at=now + timedelta(minutes=mins), consultation_date=now,
             )
 

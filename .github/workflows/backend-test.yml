@@ -1784,12 +1784,17 @@ jobs:
           # Casbin route Ban thư ký), route PUT / GET (cổng Thư ký), T9 SELECTION_STALE, cờ "đang ngừng" (hàm cho C4), K4, đóng
           # băng, hai phiên (thứ tự khoá). Lát RIÊNG như 5k / 5l; ngoài mọi tier thì required check vẫn xanh mà không chạy
           # (CLAUDE.md §11). Ghim WHOLE-FILE. Tệp cũ bị chạm nằm sẵn ở tier của chúng (5j, 5k, 5l, 4b, 5i).
+          # Hỗ trợ cán bộ thao tác với lead, đợt hai. Ở 5m vì lát này nhẹ nhất; đợt một ở 5n, nay gần một tiếng. WHOLE-FILE.
+          # - Hẹn còn hiệu lực (CSDL thật), cùng hai tệp cũ canh cổng sửa lượt tư vấn mà trước chỉ nightly chạy.
           - tier: Tier 5m — GĐ2-C lựa chọn của Ban thư ký (C2)
             tests: >-
               tests/unit/test_gd2c_c2_ddl_lockin.py
               tests/integration/test_gd2c_c2_rang_buoc_db.py
               tests/integration/test_gd2c_c2_migration.py
               tests/api/test_gd2c_c2_lua_chon_api.py
+              tests/services/test_open_appointment.py
+              tests/integration/test_consultation_update_review2.py
+              tests/unit/test_consultation_blocker_messages.py
           # S1 — lần xét THEO DANH SÁCH (12-2026): danh sách em + bảng tra lý do + bảng kiểm M1–M7 + migration s1list20261223 (bảng
           # danh sách, ba cột lần xét, trigger, sáu dòng Casbin xem của Ban thư ký). Lát RIÊNG như 5k / 5l / 5m; ngoài mọi tier thì
           # required check vẫn xanh mà không chạy (CLAUDE.md §11). Ghim WHOLE-FILE. Tên 5p (5n, 5o đã dùng). Tệp cũ bị chạm nằm sẵn ở

@@ -170,6 +170,20 @@ function useSecondsLeft(saveAt: number | null): number {
   return useSyncExternalStore(subscribe, read, () => COUNTDOWN_SECONDS);
 }
 
+/** Hẹn còn ở phía trước không. Trang này hay mở cả ngày nên phải tự đổi khi giờ hẹn trôi qua. */
+function useIsUpcoming(at: string | null | undefined): boolean {
+  const subscribe = useCallback(
+    (onChange: () => void) => {
+      if (!at) return () => undefined;
+      const id = setInterval(onChange, 30_000);
+      return () => clearInterval(id);
+    },
+    [at]
+  );
+  const read = () => Boolean(at) && new Date(at as string).getTime() > Date.now();
+  return useSyncExternalStore(subscribe, read, () => false);
+}
+
 /** Vạch chạy 5 giây. Gắn lại giữa chừng thì chạy tiếp từ chỗ đang dở (`key` theo lượt). */
 function CountdownBar({ saveAt }: { saveAt: number }) {
   const [elapsed] = useState(() =>
@@ -274,6 +288,8 @@ export function QuickConsultationSectionV2({
   // Chưa biết ai đang đăng nhập thì không có ô nào để ghi vào.
   const locked = userId === null || isSaving;
   const secondsLeft = useSecondsLeft(draft?.saveAt ?? null);
+  const nextAppointment = lead?.next_activity_at;
+  const isAppointmentUpcoming = useIsUpcoming(nextAppointment);
 
   // --- Trạng thái chỉ của giao diện ---
   const [isDatePickerOpen, setIsDatePickerOpen] = useState(false);
@@ -630,6 +646,27 @@ export function QuickConsultationSectionV2({
               </Badge>
             )}
           </button>
+
+          {nextAppointment && isAppointmentUpcoming && scheduleOption === "none" && (
+            <p className="mt-1 text-xs text-muted-foreground">
+              Đang có hẹn {format(new Date(nextAppointment), "HH:mm dd/MM")}. Nói chuyện được rồi thì
+              hẹn này hết; muốn giữ, bấm{" "}
+              <button
+                type="button"
+                disabled={locked}
+                onClick={() =>
+                  editDraft({
+                    scheduleOption: "custom",
+                    customDateTime: new Date(nextAppointment),
+                  })
+                }
+                className="inline-flex min-h-11 items-center font-medium text-primary hover:underline sm:min-h-0"
+              >
+                Giữ giờ hẹn này
+              </button>
+              .
+            </p>
+          )}
 
           {scheduleOpen && (
             <div className="mt-2 space-y-2 animate-in slide-in-from-top-1 duration-200">

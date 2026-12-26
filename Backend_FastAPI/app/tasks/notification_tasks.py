@@ -205,7 +205,11 @@ def check_consultation_reminders_task(self):
         from ..core.events import SystemEvents
         from ..models.lead import Consultation, Lead
         from ..models.program_offering import ProgramOffering
-        from ..repositories.lead_repository import LeadRepository, pending_followup_status_subquery
+        from ..repositories.lead_repository import (
+            APPOINTMENT_REMINDER_LEAD,
+            LeadRepository,
+            open_appointment_condition,
+        )
         from ..services import notification_dispatcher
         from ..services.notification_payloads import EventPayload
 
@@ -215,7 +219,7 @@ def check_consultation_reminders_task(self):
         async with task_db_session() as session:
             app_tz = pytz.timezone(settings.TIMEZONE)
             now = datetime.now(timezone.utc).astimezone(app_tz)
-            reminder_window = now + timedelta(minutes=15)
+            reminder_window = now + APPOINTMENT_REMINDER_LEAD
 
             query = (
                 select(Consultation, Lead)
@@ -239,12 +243,10 @@ def check_consultation_reminders_task(self):
                         Consultation.scheduled_at > now - timedelta(minutes=30),
                         Consultation.scheduled_at <= reminder_window,
                         Consultation.reminder_sent == False,
-                        # Chỉ hẹn còn FOLLOW-UP — CÙNG predicate với next_activity_at
-                        # (non-final, không thuộc CANCELLED_FOLLOWUP_STATUS_IDS; xem
-                        # pending_followup_status_subquery). NULL status cũng bị loại.
-                        Consultation.consultation_status_id.in_(
-                            pending_followup_status_subquery()
-                        ),
+                        # CÙNG luật với next_activity_at và nút Dời / Huỷ: đã nói chuyện được với
+                        # khách hoặc đã có hẹn mới thì hẹn cũ không còn được nhắc, cả cho cán bộ
+                        # lẫn cho khách.
+                        open_appointment_condition(now),
                     )
                 )
             )
