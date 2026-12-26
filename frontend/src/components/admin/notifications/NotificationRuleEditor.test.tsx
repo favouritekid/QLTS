@@ -362,7 +362,7 @@ describe("NotificationRuleEditor — edit mode", () => {
 // Tests — Chỉ bước cuối mới lưu
 // ============================================================================
 
-describe("NotificationRuleEditor — chỉ bước cuối mới lưu", () => {
+describe("NotificationRuleEditor — trước bước cuối chỉ nút lưu mới lưu", () => {
   // Nhóm 2 có hai lượt cùng kênh nên hiện thẻ chỉ đọc, là thẻ có nút xoá riêng.
   const RULE_WITH_READ_ONLY_GROUP = {
     ...MOCK_EXISTING_RULE,
@@ -401,6 +401,15 @@ describe("NotificationRuleEditor — chỉ bước cuối mới lưu", () => {
     expect(mockUpdateMutateAsync).not.toHaveBeenCalled();
     expect(mockPush).not.toHaveBeenCalled();
     expect(title()).toHaveValue("Lead mới: $lead_name khẩn");
+  });
+
+  it("bấm nút lưu ở cột bên ngay từ bước 2 ⇒ lưu một lần, đúng thứ đang soạn", async () => {
+    const { user } = await openStep(/^Soạn nội dung/, MOCK_EXISTING_RULE);
+
+    await user.type(screen.getByPlaceholderText("VD: Lead mới: $lead_name"), " khẩn");
+    await user.click(screen.getByRole("button", { name: "Cập nhật quy tắc" }));
+    await waitFor(() => expect(mockUpdateMutateAsync).toHaveBeenCalledTimes(1));
+    expect(mockUpdateMutateAsync.mock.calls[0][0].data.title_template).toBe("Lead mới: $lead_name khẩn");
   });
 
   it("bấm thêm nhóm ⇒ có thêm nhóm, vẫn ở bước 3, chưa lưu gì", async () => {

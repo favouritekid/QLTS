@@ -441,8 +441,9 @@ export function NotificationRuleEditor({
     }
   };
 
-  // Chỉ bước cuối mới lưu. Ở các bước trước biểu mẫu vẫn có thể bị gửi: khi cả
+  // Biểu mẫu bị gửi trước bước cuối thì không phải người dùng muốn lưu: khi cả
   // biểu mẫu chỉ có một ô nhập, trình duyệt coi phím Enter trong ô ấy là gửi.
+  // Muốn lưu sớm thì bấm nút lưu ở cột bên, nút ấy gọi thẳng `onSubmit`.
   const handleFormSubmit = (event: FormEvent<HTMLFormElement>) => {
     if (currentStep < 4) {
       event.preventDefault();
