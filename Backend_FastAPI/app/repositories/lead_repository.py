@@ -14,15 +14,16 @@ Benefits:
 
 import unicodedata
 from datetime import datetime, timezone
-from typing import List, Optional, Tuple
+from typing import List, Optional, Sequence, Set, Tuple
 
-from sqlalchemy import String, and_, case, cast, func, literal, or_, select, type_coerce
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import Integer, String, and_, any_, case, cast, func, literal, or_, select, type_coerce
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app import models
+from app.constants.admission_circular import VN_TZ
 from app.core.constants import SYSTEM_CONSULTATION_METHOD
 from app.repositories.base import BaseRepository
 
@@ -48,6 +49,9 @@ def pending_followup_status_subquery():
         models.ConsultationStatus.id.not_in(CANCELLED_FOLLOWUP_STATUS_IDS),
     )
 
+
+# Trần của cột ``lead.id`` (``integer``).
+MAX_LEAD_ID = 2**31 - 1
 
 # PostgreSQL 55P03 = lock_not_available: somebody else holds the row right now.
 # This is the ONLY database error the watchdog may treat as "skip, not my turn".
@@ -667,9 +671,20 @@ class LeadRepository(BaseRepository[models.Lead]):
         )
         return result.scalars().first()
 
+    async def get_db_clock(self) -> datetime:
+        """
+        Giờ của CSDL NGAY LÚC hỏi.
+
+        Không phải ``now()``: trong một giao dịch ``now()`` đứng yên ở lúc mở giao dịch,
+        nên lượt lưu mở trước giờ hẹn rồi chờ khoá qua giờ hẹn vẫn tưởng hẹn chưa tới.
+        Gọi SAU khi đã giữ khoá dòng lead.
+        """
+        return await self.db.scalar(select(func.clock_timestamp()))
+
     async def _earliest_pending_scheduled(
         self,
-        lead_id: int
+        lead_id: int,
+        now: datetime,
     ) -> Optional[datetime]:
         """
         MIN(scheduled_at) của các consultation còn FOLLOW-UP (cần liên hệ tiếp).
@@ -696,6 +711,22 @@ class LeadRepository(BaseRepository[models.Lead]):
           của lead (``consultation_date`` = MAX) — tức officer chưa liên hệ lại
           sau đó. "Latest" theo ``consultation_date`` (cùng định nghĩa với
           update-consultation flow + get_consultation_aggregates cũ).
+        - ``scheduled_at`` TRONG HÔM NAY (ngày lịch giờ Việt Nam) → còn tính thêm
+          khi thuộc lượt liên hệ mới nhất của NGƯỜI THẬT, dù sau đó có dòng
+          ``method='system'`` (tạo / nộp / duyệt hồ sơ). Dòng tự ghi không phải là
+          đã gọi lại; thiếu nhánh này thì hẹn biến mất đúng lúc tới giờ.
+
+        ⚠️ Vì sao KHÔNG bỏ hẳn dòng hệ thống khỏi nhánh thứ hai cho gọn: lead đã
+        sang khâu hồ sơ / học phí thường còn một hẹn cũ mà chỉ dòng hệ thống đứng
+        sau. Bỏ hẳn là mọi hẹn cũ ấy sống lại thành "quá hạn" cùng một lúc. Nên
+        dòng hệ thống chỉ bị bỏ qua với hẹn của hôm nay; hẹn từ hôm qua trở về
+        trước giữ nguyên luật cũ. Hẹn chỉ còn sống nhờ nhánh hôm nay thì hết sống khi
+        sang ngày; lượt tính lại toàn bộ lúc 00:05 giờ Việt Nam dọn nó.
+
+        Args:
+            lead_id: Lead cần tìm
+            now: "Bây giờ" theo giờ CSDL (``get_db_clock``), CÙNG mốc với chỗ chốt cờ
+                trễ: hai mốc khác nhau thì một hẹn có thể vừa "chưa tới" vừa "đã trễ"
 
         Returns:
             ``datetime`` sớm nhất, hoặc ``None`` nếu không có hẹn còn sống.
@@ -709,6 +740,28 @@ class LeadRepository(BaseRepository[models.Lead]):
             )
             .scalar_subquery()
         )
+        by_human = models.Consultation.method.is_distinct_from(
+            SYSTEM_CONSULTATION_METHOD
+        )
+        # Đúng MỘT lượt, cùng cách xếp với ``get_latest_consultation``: hai lượt trùng
+        # giờ thì lượt ghi sau là mới nhất, nếu không hẹn của lượt ghi trước sống lại.
+        latest_human_consultation_id = (
+            select(models.Consultation.id)
+            .where(
+                models.Consultation.lead_id == lead_id,
+                models.Consultation.deleted_at.is_(None),
+                by_human,
+            )
+            .order_by(
+                models.Consultation.consultation_date.desc(),
+                models.Consultation.id.desc(),
+            )
+            .limit(1)
+            .scalar_subquery()
+        )
+        start_of_today = now.astimezone(VN_TZ).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
 
         result = await self.db.execute(
             select(func.min(models.Consultation.scheduled_at)).where(
@@ -720,10 +773,15 @@ class LeadRepository(BaseRepository[models.Lead]):
                 models.Consultation.deleted_at.is_(None),  # Exclude soft-deleted
                 or_(
                     # Hẹn tương lai luôn còn sống.
-                    models.Consultation.scheduled_at >= func.now(),
+                    models.Consultation.scheduled_at >= now,
                     # Hẹn quá khứ chỉ còn sống nếu CHƯA bị liên hệ mới hơn vượt qua.
                     models.Consultation.consultation_date
                     == latest_consultation_date,
+                    # Hẹn của hôm nay: dòng hệ thống chen vào sau không làm mất hẹn.
+                    and_(
+                        models.Consultation.scheduled_at >= start_of_today,
+                        models.Consultation.id == latest_human_consultation_id,
+                    ),
                 ),
             )
         )
@@ -741,7 +799,8 @@ class LeadRepository(BaseRepository[models.Lead]):
         Logic (xem ``_earliest_pending_scheduled`` — nguồn dùng chung):
         - MIN(scheduled_at) của hẹn follow-up "còn sống" (non-final, KHÔNG hủy)
         - Hẹn tương lai luôn tính; hẹn quá khứ chỉ tính nếu thuộc consultation
-          MỚI NHẤT của lead (B1 — tránh hồi sinh hẹn đã xử lý thành quá hạn giả)
+          MỚI NHẤT của lead (B1 — tránh hồi sinh hẹn đã xử lý thành quá hạn giả);
+          riêng hẹn của hôm nay thì "mới nhất" chỉ xét lượt của người thật
         - KHÔNG dùng reminder_sent
 
         Args:
@@ -751,8 +810,68 @@ class LeadRepository(BaseRepository[models.Lead]):
         if not lead:
             return
 
-        lead.next_activity_at = await self._earliest_pending_scheduled(lead_id)
+        lead.next_activity_at = await self._earliest_pending_scheduled(
+            lead_id, await self.get_db_clock()
+        )
         await self.db.flush()
+
+    async def lock_leads_with_outdated_overdue_flag(
+        self,
+        limit: int,
+    ) -> List[models.Lead]:
+        """
+        Khoá và trả về các lead có cờ ``is_overdue`` không còn khớp giờ hẹn.
+
+        Hai chiều lệch:
+        - Giờ hẹn vừa qua mà cờ chưa bật: không ai tính lại lead lúc giờ hẹn trôi
+          qua, nên hẹn đã gọi sớm vẫn nằm đó như hẹn trễ.
+        - Cờ đang bật mà không có hẹn nào đã qua: do đường tính lại không giữ khoá
+          lead (lượt ban đêm, bước sau khi gửi nhắc). Không dọn thì lead mang cờ trễ
+          sai tới lượt tính lại sau.
+
+        ``FOR UPDATE`` đầy đủ, không phải ``NO KEY UPDATE``: người đang lưu tư vấn
+        mới chỉ chèn dòng consultation thì giữ khoá ``KEY SHARE`` trên lead, và chỉ
+        ``FOR UPDATE`` mới đụng khoá ấy. ``SKIP LOCKED`` để không chờ và không ghi đè
+        người đang giữ dòng; lượt sau làm tiếp. ``populate_existing`` để không trả
+        bản cũ đang nằm trong phiên.
+
+        So bằng dấu ``<``, bù khít với nhánh ``>=`` của ``_earliest_pending_scheduled``;
+        ``now()`` ở đây không bao giờ muộn hơn ``get_db_clock`` lúc tính lại, nên giờ hẹn
+        đã được chọn ở đây không thể lại được tính là "hẹn tương lai".
+
+        Lấy NGẪU NHIÊN khi nhiều hơn ``limit``: lead hỏng cố định không bao giờ rời khỏi
+        diện này, nên thứ tự cố định sẽ để chúng chiếm hết lô ở mọi lượt.
+
+        Args:
+            limit: Số lead tối đa khoá trong một lượt
+
+        Returns:
+            Các lead đã khoá
+        """
+        result = await self.db.execute(
+            select(models.Lead)
+            .where(
+                models.Lead.deleted_at.is_(None),
+                or_(
+                    and_(
+                        models.Lead.is_overdue.is_(False),
+                        models.Lead.next_activity_at < func.now(),
+                    ),
+                    and_(
+                        models.Lead.is_overdue.is_(True),
+                        or_(
+                            models.Lead.next_activity_at.is_(None),
+                            models.Lead.next_activity_at >= func.now(),
+                        ),
+                    ),
+                ),
+            )
+            .order_by(func.random())
+            .limit(limit)
+            .with_for_update(skip_locked=True)
+            .execution_options(populate_existing=True)
+        )
+        return list(result.scalars().all())
 
     async def get_stale_leads(
         self,
@@ -889,7 +1008,8 @@ class LeadRepository(BaseRepository[models.Lead]):
 
     async def get_consultation_aggregates(
         self,
-        lead_id: int
+        lead_id: int,
+        now: Optional[datetime] = None,
     ) -> dict:
         """
         Get consultation aggregates for cache update.
@@ -899,6 +1019,8 @@ class LeadRepository(BaseRepository[models.Lead]):
         
         Args:
             lead_id: Lead ID
+            now: "Bây giờ" theo giờ CSDL. Người gọi còn dùng mốc ấy cho việc khác (chốt
+                cờ trễ) thì phải tự lấy rồi truyền vào; bỏ trống thì hỏi CSDL ở đây
             
         Returns:
             Dict with: last_consultation_at, consultation_count,
@@ -938,7 +1060,9 @@ class LeadRepository(BaseRepository[models.Lead]):
         # Trước đây lấy scheduled_at của consultation MỚI NHẤT (bất kể status,
         # thiếu filter is_universal) → lệch với update_next_activity và bỏ sót
         # hẹn pending cũ khi có consultation mới hơn không đặt lịch. Đã hợp nhất.
-        pending_next_activity = await self._earliest_pending_scheduled(lead_id)
+        if now is None:
+            now = await self.get_db_clock()
+        pending_next_activity = await self._earliest_pending_scheduled(lead_id, now)
 
         return {
             "last_consultation_at": stats.last_consultation_at,
@@ -1013,7 +1137,7 @@ class LeadRepository(BaseRepository[models.Lead]):
         stmt = (
             models.Lead.__table__.update()
             .where(models.Lead.assigned_officer_id.in_(officer_ids))
-            .values(assigned_officer_id=None)
+            .values(assigned_officer_id=None, assigned_at=None)
         )
         result = await self.db.execute(stmt)
         return result.rowcount
@@ -1267,7 +1391,8 @@ class LeadRepository(BaseRepository[models.Lead]):
         
         if not lead_ids:
             return 0
-            
+
+        await self.lock_leads_in_id_order(lead_ids)
         stmt = (
             update(models.Lead)
             .where(
@@ -1390,12 +1515,7 @@ class LeadRepository(BaseRepository[models.Lead]):
     # ✅ REASSIGN FEATURE: New methods for architecture compliance
     # =========================================================================
 
-    async def get_by_id_for_update(
-        self,
-        lead_id: int,
-        *,
-        populate_existing: bool = False,
-    ) -> Optional[models.Lead]:
+    async def get_by_id_for_update(self, lead_id: int) -> Optional[models.Lead]:
         """
         Get lead by ID with row-level lock (FOR UPDATE).
 
@@ -1404,27 +1524,82 @@ class LeadRepository(BaseRepository[models.Lead]):
         Used when modifying lead state in transactions where you need
         to prevent concurrent modifications.
 
+        Luôn ĐỌC LẠI dòng vừa khoá (``populate_existing``): cổng quyền đã nạp lead từ
+        trước khi khoá, và SQLAlchemy mặc định trả lại đúng bản cũ ấy. Tính trên bản cũ
+        thì vừa xét sai, vừa mất lượt ghi: giá trị mới trùng với bản cũ bị coi là
+        "không đổi" nên không xuống CSDL.
+
+        Vì đọc lại nên phải gọi TRƯỚC khi sửa lead trong phiên (sửa mà chưa ``flush``
+        sẽ mất), và quan hệ đã nạp trước đó phải nạp lại nếu còn cần.
+
         Args:
             lead_id: Lead ID
-            populate_existing: When True, OVERWRITE the in-session instance's
-                attributes from the freshly-locked row (SQLAlchemy otherwise
-                returns the cached identity-map instance WITHOUT refreshing it,
-                so a re-check after the lock would read pre-lock/stale values —
-                e.g. a lead already loaded by a non-locking IDOR dependency).
-                Set True when the caller re-validates state under the lock.
 
         Returns:
             Lead with lock acquired, or None if not found
         """
-        query = (
+        result = await self.db.execute(
             select(models.Lead)
             .where(models.Lead.id == lead_id)
             .with_for_update()
+            .execution_options(populate_existing=True)
         )
-        if populate_existing:
-            query = query.execution_options(populate_existing=True)
-        result = await self.db.execute(query)
         return result.scalar_one_or_none()
+
+    async def lock_leads_in_id_order(
+        self, lead_ids: Sequence[int], unit_ids: Optional[Sequence[int]] = None
+    ) -> List[int]:
+        """
+        Khoá ``FOR UPDATE`` NHIỀU lead, theo id TĂNG.
+
+        Thứ tự chung của các LÔ ghi nhiều lead: hồ sơ → chỉ tiêu → lead → cán bộ, và nhiều
+        lead thì theo id lead tăng, bằng cách khoá hết ở đây hoặc xử lý lần lượt theo id
+        lead; khác thứ tự là hai lô chồng nhau chờ vòng. Lô giao phải khoá hết trước: lead
+        đầu tiên giao xong là đã giữ dòng cán bộ, xin lead kế tiếp lúc ấy là đi ngược.
+
+        Chỉ giữ khoá, không nạp lead: người gọi vẫn đọc lại từng lead trước khi xét.
+
+        Args:
+            lead_ids: Các lead cần giữ, thứ tự bất kỳ
+            unit_ids: Có thì chỉ giữ lead thuộc các đơn vị này, xét ngay trong câu khoá:
+                đọc trước rồi mới khoá thì lead vừa chuyển đi vẫn lọt. Lead đang ở đơn vị
+                khác bị bỏ qua mà không đợi, kể cả khi lượt đưa nó về lại sắp lưu; nơi nào
+                đã chốt phạm vi từ trước thì khoá theo id rồi mới xét lại đơn vị
+
+        Returns:
+            Id các lead đã khoá, tăng dần
+        """
+        conditions = [self.id_in(lead_ids)]
+        if unit_ids is not None:
+            conditions.append(models.Lead.unit_id.in_(unit_ids))
+        return await self._lock_in_id_order(*conditions)
+
+    async def get_lead_ids_in_units(
+        self, lead_ids: Sequence[int], unit_ids: Sequence[int]
+    ) -> Set[int]:
+        """Trong ``lead_ids``, những lead thuộc các đơn vị này. Không khoá."""
+        result = await self.db.execute(
+            select(models.Lead.id).where(self.id_in(lead_ids), models.Lead.unit_id.in_(unit_ids))
+        )
+        return set(result.scalars().all())
+
+    @staticmethod
+    def id_in(lead_ids: Sequence[int]):
+        """Một tham số mảng: ``IN`` gửi mỗi id một tham số, mà một câu chỉ có tối đa 32.767.
+
+        Id ngoài cột ``integer`` không thể là lead nào; để lọt thì cả câu hỏng, trong khi
+        người gọi báo lỗi theo từng mục."""
+        ids = [i for i in lead_ids if 0 < i <= MAX_LEAD_ID]
+        return models.Lead.id == any_(literal(ids, ARRAY(Integer)))
+
+    async def _lock_in_id_order(self, *conditions) -> List[int]:
+        result = await self.db.execute(
+            select(models.Lead.id)
+            .where(*conditions)
+            .order_by(models.Lead.id)
+            .with_for_update()
+        )
+        return list(result.scalars().all())
 
     async def count_reassignments_in_period(
         self,
@@ -1730,17 +1905,26 @@ class LeadRepository(BaseRepository[models.Lead]):
         """
         from sqlalchemy import update
 
+        # Khoá trước theo id tăng: câu ``UPDATE`` nhiều dòng tự nó không có thứ tự.
+        lead_ids = await self._lock_in_id_order(
+            models.Lead.referrer_id == referrer_id,
+            models.Lead.assigned_officer_id == from_officer_id,
+            models.Lead.unit_id == only_unit_id,
+            models.Lead.status.in_(only_statuses),
+            models.Lead.deleted_at.is_(None),
+        )
+        if not lead_ids:
+            return 0
+
         stmt = (
             update(models.Lead)
-            .where(
-                models.Lead.referrer_id == referrer_id,
-                models.Lead.assigned_officer_id == from_officer_id,
-                models.Lead.unit_id == only_unit_id,
-                models.Lead.status.in_(only_statuses),
-                models.Lead.deleted_at.is_(None),
-            )
+            .where(self.id_in(lead_ids))
             .values(
                 assigned_officer_id=to_officer_id,
+                # Người phụ trách đổi ⇒ ngày giao đổi (``StatusHelper.set_assigned_officer``),
+                # và màn hình đang mở bản cũ phải gặp phép kiểm phiên bản khi lưu.
+                assigned_at=datetime.now(timezone.utc),
+                version=models.Lead.version + 1,
             )
         )
         result = await self.db.execute(stmt)
@@ -2031,10 +2215,8 @@ class LeadRepository(BaseRepository[models.Lead]):
         Replace ONLY the ``slot='phone'`` identity row(s) for a lead, leaving
         the ``slot='phone2'`` row untouched.
 
-        Dùng khi CHỈ số chính đổi (vd đường sửa-hồ-sơ Profile→Lead) — KHÔNG
-        rewrite slot ``phone2`` bằng ``lead.phone2`` có thể đã STALE (lead
-        eager-loaded, không lock/refresh) → tránh clobber một thay đổi phone2
-        đồng thời của đường sửa-lead. Ràng buộc phone2 == phone vẫn được index
+        Dùng khi CHỈ số chính đổi (vd đường sửa-hồ-sơ Profile→Lead): số phụ không
+        đổi thì không viết lại dòng của nó. Ràng buộc phone2 == phone vẫn được index
         toàn cục ``uq_lead_phone_active`` bắt ở INSERT (fail-safe).
 
         Args:

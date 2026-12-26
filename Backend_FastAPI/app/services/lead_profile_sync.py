@@ -54,12 +54,14 @@ Usage:
 - Profile → Lead: Called from admission_service.py after update_profile()
 """
 
-from typing import Optional, List, Tuple, Set
+from typing import Collection, Dict, Optional, List, Tuple, Set
 import structlog
-from sqlalchemy import select
+from sqlalchemy import inspect, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import models
+from ..utils.exceptions import BusinessRuleViolation, DuplicateResourceError, ValidationError
+from ..utils.phone_helpers import normalize_vietnam_phone, validate_vietnam_phone
 
 log = structlog.get_logger(__name__)
 
@@ -203,11 +205,72 @@ async def check_lead_identity_update_allowed(
 # SYNC: LEAD → ADMISSION PROFILE (One-Way)
 # =============================================================================
 
+async def _profiles_to_sync(db: AsyncSession, lead: models.Lead, update_data: dict) -> Set[int]:
+    """Các hồ sơ mà lượt sửa này sẽ ghi sang. Gửi từ bản cũ thì nơi gọi từ chối, không ghi gì."""
+    if update_data.get("version") not in (None, lead.version):
+        return set()
+    current = {field: getattr(lead, field) for field in SYNCABLE_FIELDS}
+    if not detect_changed_personal_fields(current, {**current, **update_data}):
+        return set()
+    result = await db.scalars(
+        select(models.AdmissionProfile.id).where(
+            models.AdmissionProfile.lead_id == lead.id,
+            models.AdmissionProfile.status.in_(EDITABLE_PROFILE_STATUSES),
+        )
+    )
+    return set(result.all())
+
+
+async def lock_lead_and_profiles(
+    db: AsyncSession, lead_id: int, update_data: dict
+) -> Tuple[Optional[models.Lead], Set[int]]:
+    """
+    Giữ lead cùng các hồ sơ mà lượt sửa này sẽ ghi sang; hồ sơ được giữ TRƯỚC lead.
+
+    Mọi đường xét hồ sơ và ghi tiền giữ hồ sơ rồi mới xin lead, nên đang giữ lead mà đứng chờ
+    hồ sơ là hai bên chờ vòng. Nhưng phải ghi sang hồ sơ nào thì chỉ biết chắc khi ĐÃ giữ
+    lead: tên, phiên bản và hồ sơ đọc trước đó đều có thể đổi trong lúc chờ. Vì vậy giữ lead
+    rồi mới xét; thiếu hồ sơ nào thì nhả lead, giữ hồ sơ ấy trước, giữ lại lead và xét lại.
+    Mỗi vòng giữ thêm ít nhất một hồ sơ, nên chỉ lặp tiếp khi trong lúc chờ lead lại có thêm hồ sơ
+    phải ghi: hồ sơ vừa tạo, hoặc vừa về trạng thái còn ghi được.
+
+    Args:
+        db: Database session (same transaction as caller)
+        lead_id: Lead sắp sửa
+        update_data: Các trường người dùng gửi
+
+    Returns:
+        (lead đọc lại dưới khoá, id các hồ sơ phải ghi sang và đang được giữ). Không có lead
+        thì (None, tập rỗng)
+    """
+    from app.repositories.lead_repository import LeadRepository
+
+    repo = LeadRepository(db)
+    held_ids: Set[int] = set()
+    while True:
+        async with db.begin_nested() as attempt:
+            if held_ids:
+                # Cùng mức khoá với câu ghi đồng bộ, để không chặn thêm ai so với chính lượt ghi ấy.
+                await db.execute(
+                    select(models.AdmissionProfile.id)
+                    .where(models.AdmissionProfile.id.in_(held_ids))
+                    .order_by(models.AdmissionProfile.id)
+                    .with_for_update(key_share=True)
+                )
+            lead = await repo.get_by_id_for_update(lead_id)
+            to_sync = await _profiles_to_sync(db, lead, update_data) if lead else set()
+            if to_sync <= held_ids:
+                return lead, to_sync
+            await attempt.rollback()  # nhả mọi khoá lấy trong lượt này
+        held_ids |= to_sync
+
+
 async def sync_profile_from_lead(
     db: AsyncSession,
     lead: models.Lead,
     changed_fields: Optional[List[str]] = None,
     changed_by_user_id: Optional[int] = None,
+    profile_ids: Optional[Set[int]] = None,
 ) -> Tuple[bool, List[int]]:
     """
     Sync personal info from Lead to its AdmissionProfiles (ONE-WAY).
@@ -221,6 +284,8 @@ async def sync_profile_from_lead(
         lead: Lead model with updated personal info
         changed_fields: List of field names that changed (optional, syncs all if None)
         changed_by_user_id: User who triggered the change (for audit)
+        profile_ids: Chỉ ghi vào các hồ sơ này, là những hồ sơ đang được giữ (xem
+            ``lock_lead_and_profiles``). Bỏ trống thì mọi hồ sơ còn sửa được
 
     Returns:
         Tuple of (sync_performed: bool, synced_profile_ids: List[int])
@@ -242,11 +307,14 @@ async def sync_profile_from_lead(
         return False, []
 
     # Get EDITABLE profiles only (draft, submitted)
-    result = await db.execute(
+    query = (
         select(models.AdmissionProfile)
         .where(models.AdmissionProfile.lead_id == lead.id)
         .where(models.AdmissionProfile.status.in_(EDITABLE_PROFILE_STATUSES))
     )
+    if profile_ids is not None:
+        query = query.where(models.AdmissionProfile.id.in_(profile_ids))
+    result = await db.execute(query)
     profiles = result.scalars().all()
 
     if not profiles:
@@ -260,6 +328,9 @@ async def sync_profile_from_lead(
 
     for profile in profiles:
         changes_made = False
+        # Phiên còn giữ hồ sơ nạp từ trước khi khoá thì câu đọc trên trả lại đúng bản cũ ấy: so
+        # với nó, giá trị vừa bị lượt khác đổi có thể thành "không khác" và bị bỏ ghi.
+        await db.refresh(profile, fields_to_sync)
 
         for field in fields_to_sync:
             lead_value = getattr(lead, field, None)
@@ -317,6 +388,39 @@ def _format_lead_conflict_detail(dup: models.Lead, kind: str) -> str:
     )
 
 
+def _identity_changes(
+    profile: models.AdmissionProfile, lead: models.Lead, fields: Collection[str]
+) -> Dict[str, str]:
+    """
+    Trong ``fields``, những trường mà hồ sơ đang khác lead, kèm giá trị sẽ ghi xuống lead.
+
+    Trường hồ sơ bỏ trống thì không tính, để không xoá trắng dữ liệu của lead.
+
+    Raises:
+        ValidationError: số điện thoại khác lead mà không hợp lệ.
+    """
+    changes: Dict[str, str] = {}
+    if "full_name" in fields and (profile.full_name or "").strip():
+        if profile.full_name != lead.full_name:
+            changes["full_name"] = profile.full_name
+    if "email" in fields and profile.email:
+        if profile.email.lower() != (lead.email or "").lower():
+            changes["email"] = profile.email
+    if "phone" in fields and (profile.phone or "").strip():
+        # Chuẩn hoá cả hai phía rồi mới so: lead cũ có thể còn lưu dạng "84…".
+        new_phone = normalize_vietnam_phone(profile.phone)
+        if new_phone != normalize_vietnam_phone(lead.phone):
+            if not validate_vietnam_phone(new_phone, normalize=False):
+                raise ValidationError(
+                    detail=(
+                        "Số điện thoại không hợp lệ. Vui lòng nhập số điện thoại "
+                        "Việt Nam (VD: 0901234567)."
+                    )
+                )
+            changes["phone"] = new_phone
+    return changes
+
+
 async def sync_lead_from_profile(
     db: AsyncSession,
     profile: models.AdmissionProfile,
@@ -331,19 +435,23 @@ async def sync_lead_from_profile(
     (đã bỏ qua toàn bộ guard, là nguyên nhân gốc sự cố list/search 500 do
     ``phone2 == phone`` + drift bảng ``lead_phone_identity``).
 
-    Áp CÙNG guard với ``lead_service.update_lead`` (parity đầy đủ):
+    Luật định danh (mục 2–4) lấy theo ``lead_service.update_lead``; mục 1 là riêng của đường này,
+    và mục 2 bỏ qua thay vì báo lỗi:
       1. Status gate: chỉ profile ∈ PROFILE_UPDATE_ALLOWED_STATUSES.
-      2. Identity-lock: chặn nếu Lead có profile khác ở trạng thái locked
-         (approved/admitted/enrolled) — ``check_lead_identity_update_allowed``.
+      2. Identity-lock: Lead có profile khác ở trạng thái locked (approved/admitted/
+         enrolled) thì BỎ QUA, không ghi xuống Lead
+         — ``check_lead_identity_update_allowed``.
       3. phone: normalize → VALIDATE (normalize KHÔNG phải validator) →
          terminal-lock (không đổi số khi lead đã ngừng tư vấn) → phone2 ≠ phone
          → ``check_phone_conflict`` (global).
       4. email: ``check_email_conflict`` (scope theo unit — KHÁC phone global).
-      5. Ghi Lead + ``update_phone_identities`` + bump version, bọc trong
+      5. Ghi Lead + ``update_phone_slot_identity`` + bump version, bọc trong
          ``begin_nested()`` để race unique (``uq_lead_phone_active`` /
          ``uq_lead_email_unit_active``) được map sạch qua
          ``_handle_lead_integrity_error`` mà KHÔNG poison outer transaction của
          update_profile (vốn không dùng savepoint riêng). Cuối cùng audit "Lead".
+
+    Lead được đọc lại từ CSDL dưới khoá, nên thay đổi khác trên lead phải ``flush`` trước khi gọi.
 
     Args:
         db: Database session (same transaction as caller)
@@ -355,23 +463,14 @@ async def sync_lead_from_profile(
         bool: True nếu có ghi xuống Lead, False nếu skip.
 
     Raises:
-        BusinessRuleViolation: identity-lock / terminal-lock.
+        BusinessRuleViolation: terminal-lock.
         ValidationError: phone sai format sau normalize / phone2 == phone.
         DuplicateResourceError: phone (global) hoặc email (cùng unit) trùng lead khác.
     """
     from sqlalchemy.exc import IntegrityError
 
     from app.repositories.lead_repository import LeadRepository
-    from app.utils.phone_helpers import (
-        normalize_vietnam_phone,
-        validate_vietnam_phone,
-    )
     from app.core.status_mapping import is_consultation_terminal_status
-    from app.utils.exceptions import (
-        BusinessRuleViolation,
-        DuplicateResourceError,
-        ValidationError,
-    )
     from . import audit_service
     from .lead_service import _get_lead_audit_state, _handle_lead_integrity_error
 
@@ -408,57 +507,29 @@ async def sync_lead_from_profile(
 
     repo = LeadRepository(db)
 
-    # ── Phòng tuyến 1: xác định DELTA thật (field identity ĐỔI so với lead),
-    # rồi identity-lock + validate + conflict CHỈ áp cho field đổi. Tính delta
-    # TRƯỚC guard để tránh chặn oan khi FE echo lại identity không đổi (vd chỉ
-    # sửa dob nhưng gửi kèm full_name/phone/email cũ). Chạy NGOÀI savepoint.
-    new_full_name = None
-    new_email = None
-    new_phone = None
+    if "phone" in fields_to_sync and profile.phone:
+        # Đồng nhất số của hồ sơ về dạng chuẩn để hai bảng khớp nhau.
+        profile.phone = normalize_vietnam_phone(profile.phone) or profile.phone
 
-    _pf_phone = profile.phone
-    if "phone" in fields_to_sync and _pf_phone is not None and str(_pf_phone).strip():
-        normalized = normalize_vietnam_phone(_pf_phone)
-        # Đồng nhất profile.phone về dạng chuẩn (nếu parse được) để 2 bảng khớp.
-        if normalized is not None:
-            profile.phone = normalized
-        # So delta trên GIÁ TRỊ ĐÃ NORMALIZE CẢ 2 PHÍA: lead.phone legacy có thể
-        # chưa chuẩn hóa (vd '84…') — so với raw sẽ báo "đổi" oan cho số echo
-        # không đổi, kích terminal-lock/conflict/version-churn thừa (giống lỗi
-        # phone2 đã vá bên dưới). CHỈ coi là đổi (và validate) khi khác thật.
-        existing_phone = normalize_vietnam_phone(lead.phone) if lead.phone else lead.phone
-        if normalized != existing_phone:
-            if normalized is None or not validate_vietnam_phone(
-                normalized, normalize=False
-            ):
-                raise ValidationError(
-                    detail=(
-                        "Số điện thoại không hợp lệ. Vui lòng nhập số điện thoại "
-                        "Việt Nam (VD: 0901234567)."
-                    )
-                )
-            new_phone = normalized
+    # ── Phòng tuyến 1: chỉ field identity ĐỔI so với lead mới phải qua identity-lock,
+    # validate và conflict; form gửi kèm identity cũ (vd chỉ sửa dob) thì không bị chặn oan,
+    # và không đổi gì thì khỏi giữ lead. Chạy NGOÀI savepoint.
+    changes = _identity_changes(profile, lead, fields_to_sync)
+    if not changes:
+        return False
 
-    if "email" in fields_to_sync and profile.email:
-        if not lead.email or profile.email.lower() != lead.email.lower():
-            new_email = profile.email
-
-    if (
-        "full_name" in fields_to_sync
-        and profile.full_name is not None
-        and str(profile.full_name).strip()
-        and profile.full_name != lead.full_name
-    ):
-        new_full_name = profile.full_name
-
-    changed_fields = [
-        name for name, val in (
-            ("full_name", new_full_name),
-            ("email", new_email),
-            ("phone", new_phone),
-        ) if val is not None
-    ]
-    if not changed_fields:
+    # Giữ lead rồi mới xét luật và ghi, cùng chiều với update_lead (lead → bảng số điện thoại).
+    # Trong lúc chờ, lượt khác có thể đã đổi bất kỳ cột nào được xét dưới đây, nên đọc lại hết.
+    await db.refresh(
+        lead,
+        inspect(models.Lead).column_attrs.keys(),
+        with_for_update={"key_share": True},
+    )
+    # Lead có thể vừa nhận đúng giá trị này từ hồ sơ khác: ghi lại là tăng phiên bản khống, làm
+    # form lead đang mở thành bản cũ. Chỉ xét lại trường đã khác lead từ trước khi đợi: trường khi
+    # ấy còn giống lead chỉ là giá trị gửi kèm, ghi xuống là đè mất giá trị người khác vừa sửa.
+    changes = _identity_changes(profile, lead, changes)
+    if not changes:
         return False
 
     # ── GUARD: identity-lock — Lead có profile khác ở trạng thái locked
@@ -467,7 +538,7 @@ async def sync_lead_from_profile(
     # Lead (hồ sơ vẫn lưu các field khác, Lead giữ snapshot) thay vì abort toàn
     # bộ edit — tránh khóa cứng luồng returning-student. Chỉ xét field THẬT đổi.
     allowed, block_reason, _ = await check_lead_identity_update_allowed(
-        db=db, lead_id=lead.id, fields_to_update=changed_fields
+        db=db, lead_id=lead.id, fields_to_update=list(changes)
     )
     if not allowed:
         log.info(
@@ -475,7 +546,7 @@ async def sync_lead_from_profile(
             "(hồ sơ giữ giá trị, Lead giữ snapshot)",
             lead_id=lead.id,
             profile_id=profile.id,
-            changed_fields=changed_fields,
+            changed_fields=list(changes),
             reason=block_reason,
         )
         return False
@@ -483,7 +554,7 @@ async def sync_lead_from_profile(
     # Snapshot audit state TRƯỚC mọi mutation lead (khớp pattern update_lead).
     old_audit_state = _get_lead_audit_state(lead)
 
-    if new_phone is not None:
+    if "phone" in changes:
         # Terminal-lock: không đổi SĐT khi lead đã ngừng tư vấn (mirror §9.1 B-2).
         if lead.consultation_status_id:
             term_cs = await db.get(
@@ -500,23 +571,23 @@ async def sync_lead_from_profile(
         # phone2 ≠ phone — NORMALIZE lead.phone2 trước khi so (phone2 legacy có
         # thể chưa chuẩn hóa, vd '84…' — so raw sẽ lọt guard rồi đụng unique).
         existing_phone2 = normalize_vietnam_phone(lead.phone2) if lead.phone2 else None
-        if existing_phone2 and new_phone == existing_phone2:
+        if existing_phone2 and changes["phone"] == existing_phone2:
             raise ValidationError(
                 detail="Số điện thoại phụ không thể trùng với số điện thoại chính."
             )
         # Conflict GLOBAL (cross-slot).
         dup = await repo.check_phone_conflict(
-            phone=new_phone, phone2=lead.phone2, exclude_id=lead.id
+            phone=changes["phone"], phone2=lead.phone2, exclude_id=lead.id
         )
         if dup:
             raise DuplicateResourceError(
                 detail=_format_lead_conflict_detail(dup, "phone")
             )
 
-    if new_email is not None:
+    if "email" in changes:
         # Conflict scope theo UNIT (khác phone global) — mirror update_lead.
         dup = await repo.check_email_conflict(
-            email=new_email, unit_id=lead.unit_id, exclude_id=lead.id
+            email=changes["email"], unit_id=lead.unit_id, exclude_id=lead.id
         )
         if dup:
             raise DuplicateResourceError(
@@ -530,17 +601,10 @@ async def sync_lead_from_profile(
     # outer transaction. Phòng tuyến 1 ở trên đã chặn phần lớn xung đột.
     try:
         async with db.begin_nested():
-            if new_full_name is not None:
-                lead.full_name = new_full_name
-            if new_email is not None:
-                lead.email = new_email
-            if new_phone is not None:
-                lead.phone = new_phone  # đã normalized
-                # CHỈ thay slot 'phone' (đường này KHÔNG đổi phone2). KHÔNG
-                # rewrite slot phone2 bằng lead.phone2 có thể STALE (lead
-                # eager-loaded, không lock) → tránh clobber thay đổi phone2 đồng
-                # thời của update_lead. phone2==phone vẫn được uq_lead_phone_active
-                # bắt ở INSERT. (Tránh lock lead → không gây deadlock lock-order.)
+            for field, value in changes.items():
+                setattr(lead, field, value)
+            if "phone" in changes:
+                # CHỈ thay slot 'phone': đường này KHÔNG đổi phone2.
                 await repo.update_phone_slot_identity(
                     lead_id=lead.id, phone=lead.phone
                 )
@@ -573,7 +637,7 @@ async def sync_lead_from_profile(
         "sync_lead_from_profile: Sync completed (guarded)",
         profile_id=profile.id,
         lead_id=lead.id,
-        changed_fields=changed_fields,
+        changed_fields=list(changes),
         changed_by_user_id=changed_by_user_id,
     )
     return True

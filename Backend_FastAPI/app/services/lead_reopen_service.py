@@ -65,7 +65,7 @@ async def _lock_terminal_lead(db: AsyncSession, lead_id: int) -> models.Lead:
     Dùng chung cho reopen trực tiếp (Phase A) và request/approve (Phase B).
     """
     repo = LeadRepository(db)
-    lead = await repo.get_by_id_for_update(lead_id, populate_existing=True)
+    lead = await repo.get_by_id_for_update(lead_id)
     if lead is None:
         raise ResourceNotFoundError(detail=f"Lead with id {lead_id} not found")
     if lead.deleted_at is not None:

@@ -322,6 +322,17 @@ describe("EngineResultCard — officer hard-deny CTA (Commit 3)", () => {
     fireEvent.click(screen.getByTestId("engine-result-ambiguous-cta"))
     expect(onOpen).toHaveBeenCalled()
   })
+
+  it.each([
+    ["calculating", 0],
+    ["unavailable", 1],
+  ] as const)("chưa có kết quả tính thử (%s) + canOverride ⇒ số lối ấn định tay = %i", (previewGap, count) => {
+    const profile = buildProfile({ status: "draft" } as Partial<AdmissionProfileResponse>)
+    render(
+      <EngineResultCard profile={profile} preview={null} previewGap={previewGap} canOverride onOpenOverride={vi.fn()} />
+    )
+    expect(screen.queryAllByTestId("engine-result-override-disclosure")).toHaveLength(count)
+  })
 })
 
 // ---------------------------------------------------------------------------

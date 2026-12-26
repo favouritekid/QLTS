@@ -76,6 +76,8 @@ def check_ctv_attribution_expiry_task(self):
                     models.Lead.status != "converted",  # Don't expire converted leads
                     Collaborator.deleted_at.is_(None),
                 )
+                # Thứ tự khoá chung của các lô ghi nhiều lead.
+                .order_by(LeadClaim.lead_id)
             )
             rows = result.all()
 

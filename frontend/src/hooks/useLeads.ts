@@ -1,11 +1,13 @@
 // src/hooks/useLeads.ts
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AxiosError } from "axios";
+import { AxiosError, isCancel } from "axios";
 import { toast } from "sonner";
 import { leadsApi } from "@/lib/api/leads";
 import { api } from "@/lib/api/client";
+import { isRefreshFailure } from "@/lib/api/refresh";
 import { workflowContextKeys } from "@/hooks/useWorkflowContext";
 import { myAppointmentsKey } from "@/hooks/useMyAppointments";
+import type { SaveFailure } from "@/lib/stores/consultation-draft.store";
 import type { ApiErrorResponse } from "@/types/api.types";
 import type { ReopenRequestItem } from "@/lib/api/leads";
 import type {
@@ -250,6 +252,14 @@ export function useLead(
     staleTime: 1000 * 30, // 30 seconds - allows caching while mutations still trigger updates
     gcTime: 1000 * 60 * 5, // 5 minutes in cache
   });
+}
+
+/**
+ * Máy chủ nói lead này không được xem nữa (không có quyền, không còn). Chỉ những mã này mới đáng thay cả màn đang mở — form có thể
+ * đang ghi dở; hết phiên, quá giờ, bị giới hạn lượt hay máy chủ lỗi đều không nói gì về lead.
+ */
+export function isLeadInaccessible(error: AxiosError<ApiErrorResponse> | null): boolean {
+  return [403, 404, 410].includes(error?.response?.status ?? 0);
 }
 
 /**
@@ -818,6 +828,119 @@ export function usePerformLeadAction() {
 // MUTATIONS - CONSULTATIONS
 // =====================================================================
 
+export interface AddConsultationVariables {
+  leadId: number;
+  data: ConsultationCreate;
+  /**
+   * Có tên thì câu báo nói rõ là lead nào — cần khi lượt lưu có thể xong lúc người dùng đã sang lead khác.
+   * Không truyền thì câu báo giữ như cũ.
+   */
+  leadName?: string;
+  /** Người đã ghi lượt này; máy chủ từ chối nếu phiên lúc nhận lệnh là của người khác. */
+  senderId?: number;
+}
+
+export interface UseAddConsultationOptions {
+  /**
+   * Người gọi TỰ báo lỗi cho người dùng, bằng `describeAddConsultationError` — để mỗi lượt hỏng chỉ có một câu báo. Câu đã lưu
+   * và câu "không đổi trạng thái" vẫn do hook in.
+   */
+  silentError?: boolean;
+  /**
+   * Hỏi lúc lệnh THÀNH CÔNG, với đúng đối tượng đã đưa cho `mutate`: `false` ⇒ không in câu nào, vì người gửi không còn là người
+   * đang nhìn màn hình mà các câu ấy có tên lead.
+   */
+  canAnnounceSuccess?: (variables: AddConsultationVariables) => boolean;
+  /**
+   * Gọi ngay khi máy chủ xác nhận đã ghi, TRƯỚC khi tải lại dữ liệu liên quan: lượt tải lại có thể treo, mà lượt ghi thì đã xong.
+   */
+  onRecorded?: (variables: AddConsultationVariables) => void;
+  /**
+   * Mặc định của React Query là treo lệnh khi trình duyệt báo mất mạng rồi tự gửi lúc có mạng lại. `true` ⇒ gửi ngay và hỏng
+   * ngay: người dùng được báo, và không có lệnh nào nằm chờ để rồi đi bằng phiên khác.
+   */
+  failFastOffline?: boolean;
+}
+
+/**
+ * Quá chừng này không có câu trả lời thì thôi chờ: ô ghi dở khoá trong lúc lưu, chờ mãi là khoá mãi. Ngắn hơn hạn chờ của lớp
+ * proxy (60 giây). Tính cho CẢ lệnh, gồm lúc chờ làm mới phiên rồi gửi lại.
+ */
+const SAVE_TIMEOUT_MS = 30_000;
+
+class SaveTimeoutError extends Error {
+  constructor() {
+    super("Quá lâu không thấy máy chủ trả lời");
+    this.name = "SaveTimeoutError";
+  }
+}
+
+async function withSaveDeadline<T>(send: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      // Báo hết hạn TRƯỚC khi huỷ: lỗi "đã huỷ" của lệnh nghĩa là chắc chắn chưa gửi, còn ở đây máy chủ có thể đã nhận.
+      reject(new SaveTimeoutError());
+      controller.abort();
+    }, SAVE_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([send(controller.signal), expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Lỗi mà không biết máy chủ đã ghi hay chưa: không có phản hồi (gồm cả hết hạn chờ), hoặc 5xx (máy chủ có thể ghi xong rồi mới
+ * lỗi; lớp proxy có thể trả lời thay). Chắc chắn CHƯA ghi: máy chủ từ chối (4xx, kể cả khi lỗi về tới đây là của lượt làm mới
+ * phiên theo sau), hoặc ứng dụng tự chặn trước khi gửi.
+ *
+ * Trình duyệt báo mất mạng KHÔNG phải bằng chứng là chưa gửi: có máy báo sai, và mạng có thể về đủ lâu để lệnh đi rồi mất lại
+ * trước khi có trả lời. Nói nhầm "chưa lưu" thì người dùng lưu trùng.
+ */
+function isSaveOutcomeUnknown(error: AxiosError<ApiErrorResponse>): boolean {
+  if (isCancel(error) || isRefreshFailure(error)) return false;
+  const status = error.response?.status;
+  return status === undefined || status >= 500;
+}
+
+function readErrorDetail(error: AxiosError<ApiErrorResponse>): string | undefined {
+  const detail = error.response?.data?.detail;
+  if (typeof detail === "string") return detail;
+  return Array.isArray(detail) ? detail.map((e) => e.msg).join(", ") : undefined;
+}
+
+/** Lượt lưu hỏng nói bằng lời — MỘT nguồn cho câu báo của hook, thông báo của bộ lưu và form. */
+export function describeAddConsultationError(thrown: unknown): SaveFailure {
+  const error = thrown as AxiosError<ApiErrorResponse>;
+  const detail = readErrorDetail(error);
+  if (!isSaveOutcomeUnknown(error)) {
+    return { uncertain: false, reason: detail || "Thêm tư vấn thất bại" };
+  }
+  const cause = error.response
+    ? "Máy chủ báo lỗi giữa chừng nên có thể đã ghi rồi."
+    : thrown instanceof SaveTimeoutError
+      ? // Lệnh đã tới nơi vẫn có thể ghi xong sau lúc này: xem ngay mà chưa thấy thì chưa kết luận được.
+        "Quá lâu không thấy máy chủ trả lời: có thể đã ghi rồi, hoặc lát nữa mới ghi xong. Đợi khoảng một phút."
+      : "Mất kết nối nên không biết máy chủ đã nhận hay chưa.";
+  return {
+    uncertain: true,
+    reason: `${detail ? `${detail}\n` : ""}${cause} Xem dòng thời gian của lead trước khi lưu lại.`,
+  };
+}
+
+export function addConsultationErrorTitle(
+  leadName: string | undefined,
+  { uncertain }: Pick<SaveFailure, "uncertain">
+): string {
+  const target = leadName ? ` cho ${leadName}` : "";
+  return uncertain
+    ? `Chưa rõ đã lưu tư vấn${target} hay chưa`
+    : `Chưa lưu được tư vấn${target}`;
+}
+
 /**
  * Add a consultation to a lead
  *
@@ -835,25 +958,40 @@ export function usePerformLeadAction() {
  * });
  * ```
  */
-export function useAddConsultation() {
+export function useAddConsultation(options?: UseAddConsultationOptions) {
   const queryClient = useQueryClient();
 
   return useMutation<
     ConsultationCreateResult,
     AxiosError<ApiErrorResponse>,
-    { leadId: number; data: ConsultationCreate }
+    AddConsultationVariables
   >({
-    mutationFn: async ({ leadId, data }) => {
-      return await leadsApi.addConsultation(leadId, data);
-    },
+    networkMode: options?.failFastOffline ? "always" : undefined,
+    mutationFn: ({ leadId, data, senderId }) =>
+      withSaveDeadline((signal) => leadsApi.addConsultation(leadId, data, { senderId, signal })),
 
-    onSuccess: async (result, { leadId }) => {
-      toast.success("Ghi nhận tư vấn thành công!");
+    onSuccess: async (result, variables) => {
+      const { leadId, leadName } = variables;
+      const canAnnounce = options?.canAnnounceSuccess?.(variables) ?? true;
+      if (canAnnounce) {
+        toast.success(
+          leadName
+            ? `Ghi nhận tư vấn thành công cho ${leadName}!`
+            : "Ghi nhận tư vấn thành công!"
+        );
+      }
 
       // ✅ PR4: Warn when soft-terminal guard blocked status update
-      if (!result.status_updated && result.terminal_guard_reason) {
-        toast.warning(result.terminal_guard_reason, { duration: 6000 });
+      if (canAnnounce && !result.status_updated && result.terminal_guard_reason) {
+        toast.warning(
+          leadName
+            ? `${leadName}: ${result.terminal_guard_reason}`
+            : result.terminal_guard_reason,
+          { duration: 6000 }
+        );
       }
+
+      options?.onRecorded?.(variables);
 
       // FE6/FE7: refresh + await tất cả query bị ảnh hưởng (gồm widget "Nhịp
       // hẹn"). Chỉ đụng pipeline/workflow khi lead THỰC SỰ đổi giai đoạn
@@ -863,15 +1001,21 @@ export function useAddConsultation() {
       });
     },
 
-    onError: (error) => {
-      const detail = error.response?.data?.detail;
-      const message =
-        typeof detail === "string"
-          ? detail
-          : Array.isArray(detail)
-            ? detail.map((e) => e.msg).join(", ")
-            : "Thêm tư vấn thất bại";
-      toast.error("Lỗi tư vấn", { description: message });
+    onError: (error, { leadId, leadName }) => {
+      const failure = describeAddConsultationError(error);
+      if (failure.uncertain) {
+        // Người dùng được dặn xem dòng thời gian: nó phải là bản mới, không phải bản tải từ trước lượt gửi. Lượt đọc phát ra từ
+        // trước mà chưa về thì bỏ, nếu không nó về sau và trông như bản mới.
+        void queryClient.cancelQueries({ queryKey: leadsKeys.timeline(leadId) });
+        void invalidateLeadQueries(queryClient, leadId, { timeline: true });
+      }
+      if (options?.silentError) return;
+
+      // Chưa rõ thì luôn phải nói là chưa rõ, có tên lead hay không: bấm lại lúc này có thể ghi trùng.
+      const isNamedOrUncertain = Boolean(leadName) || failure.uncertain;
+      toast.error(isNamedOrUncertain ? addConsultationErrorTitle(leadName, failure) : "Lỗi tư vấn", {
+        description: failure.reason,
+      });
     },
   });
 }

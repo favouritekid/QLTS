@@ -1,7 +1,7 @@
 // src/components/officer/dashboard/PriorityActionCard.tsx
 /**
  * Priority Action Card - Enhanced version
- * Compact action item with Zalo, Phone, and navigation buttons
+ * Compact action item with phone number, call / Zalo / navigation buttons
  *
  * ✅ PERFORMANCE: React.memo prevents re-renders when sibling actions update
  */
@@ -26,6 +26,8 @@ import {
 import Link from "next/link";
 import { formatDistanceToNow } from "date-fns";
 import { vi } from "date-fns/locale";
+import { hhmmFromMs } from "@/lib/leads/appointment-clock";
+import { formatNgayVN } from "@/lib/utils/vn-date";
 
 // Canonical PriorityAction type lives in useDashboardStats.ts
 import type { PriorityAction } from "@/hooks/useDashboardStats";
@@ -33,7 +35,6 @@ export type { PriorityAction };
 
 interface PriorityActionCardProps {
   action: PriorityAction;
-  onCall?: (leadId: number) => void;
   onZalo?: (leadId: number, phone?: string) => void;
 }
 
@@ -73,9 +74,22 @@ const getScoreBadgeClass = (score?: number | null) => {
   return "bg-muted text-muted-foreground dark:bg-muted dark:text-muted-foreground";
 };
 
+/**
+ * "HH:mm dd/MM" theo giờ Việt Nam của `due_at`, hoặc null khi không cần hiện:
+ * việc loại lịch hẹn đã có giờ trong `reason`, và câu lý do nào đã nêu đúng giờ
+ * ấy thì không lặp lại.
+ */
+function getDueDisplay(action: PriorityAction): string | null {
+  if (!action.due_at || action.type === "scheduled") return null;
+  const ms = new Date(action.due_at).getTime();
+  if (Number.isNaN(ms)) return null;
+  const time = hhmmFromMs(ms);
+  if (action.reason.includes(time)) return null;
+  return `${time} ${formatNgayVN(action.due_at).slice(0, 5)}`;
+}
+
 export const PriorityActionCard = memo(function PriorityActionCard({
   action,
-  onCall,
   onZalo,
 }: PriorityActionCardProps) {
   const config = typeConfig[action.type];
@@ -88,6 +102,8 @@ export const PriorityActionCard = memo(function PriorityActionCard({
       ? `${action.days_since_contact} ngày trước`
       : null;
 
+  const dueDisplay = getDueDisplay(action);
+
   return (
     <div
       className={cn(
@@ -96,7 +112,7 @@ export const PriorityActionCard = memo(function PriorityActionCard({
         action.priority === "urgent" && "border-l-2 border-l-error-500"
       )}
     >
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 sm:flex-nowrap">
         {/* Type Icon */}
         <div className={cn("flex-shrink-0", config.color)}>
           <Icon className="h-4 w-4" />
@@ -119,10 +135,16 @@ export const PriorityActionCard = memo(function PriorityActionCard({
               {action.lead_score ?? "–"}
             </Badge>
           </div>
-          <div className="flex items-center gap-2 mt-0.5">
-            <p className="text-xs text-muted-foreground truncate flex-1">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
+            <p className="text-xs text-muted-foreground line-clamp-2 flex-1">
               {action.reason}
             </p>
+            {dueDisplay && (
+              <span className="text-[10px] text-muted-foreground flex items-center gap-1 flex-shrink-0">
+                <Calendar className="h-3 w-3" aria-hidden="true" />
+                Hẹn {dueDisplay}
+              </span>
+            )}
             {/* Last contact time */}
             {lastContactDisplay && (
               <span className="text-[10px] text-muted-foreground flex items-center gap-1 flex-shrink-0">
@@ -133,46 +155,48 @@ export const PriorityActionCard = memo(function PriorityActionCard({
           </div>
         </div>
 
-        {/* Quick Actions - Icon buttons */}
-        <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-          {/* Phone button */}
-          <Button
-            size="icon"
-            variant="ghost"
-            className="h-7 w-7"
-            aria-label="Gọi điện"
-            onClick={(e) => {
-              e.preventDefault();
-              onCall?.(action.lead_id);
-            }}
-          >
-            <Phone className="h-3.5 w-3.5" />
-          </Button>
-          {/* Zalo button */}
-          <Button
-            size="icon"
-            variant="ghost"
-            className="h-7 w-7 text-info-500 hover:text-info-600 hover:bg-info-50"
-            aria-label="Chat Zalo"
-            onClick={(e) => {
-              e.preventDefault();
-              onZalo?.(action.lead_id, action.phone ?? undefined);
-            }}
-          >
-            <MessageCircle className="h-3.5 w-3.5" />
-          </Button>
-          {/* View detail button */}
-          <Button
-            size="icon"
-            variant="ghost"
-            className="h-7 w-7"
-            aria-label="Xem chi tiết"
-            asChild
-          >
-            <Link href={`/leads/${action.lead_id}`}>
-              <ChevronRight className="h-3.5 w-3.5" />
-            </Link>
-          </Button>
+        {/* Số điện thoại + nút: ở màn hẹp xuống hàng riêng để không chèn tên */}
+        <div className="flex w-full flex-wrap items-center justify-between gap-2 sm:w-auto sm:flex-nowrap sm:justify-end">
+          {action.phone && (
+            <span className="font-mono text-xs text-muted-foreground whitespace-nowrap">
+              {action.phone}
+            </span>
+          )}
+          {/* Chỉ ẩn chờ rê chuột trên thiết bị rê được; dùng bàn phím thì hiện theo tiêu điểm */}
+          <div className="ml-auto flex items-center gap-1 transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100">
+            {action.phone && (
+              <Button size="icon" variant="ghost" className="h-11 w-11 sm:h-7 sm:w-7" asChild>
+                <a href={`tel:${action.phone}`} aria-label={`Gọi ${action.lead_name}`}>
+                  <Phone className="h-3.5 w-3.5" aria-hidden="true" />
+                </a>
+              </Button>
+            )}
+            {/* Zalo button */}
+            <Button
+              size="icon"
+              variant="ghost"
+              className="h-11 w-11 sm:h-7 sm:w-7 text-info-500 hover:text-info-600 hover:bg-info-50"
+              aria-label="Chat Zalo"
+              onClick={(e) => {
+                e.preventDefault();
+                onZalo?.(action.lead_id, action.phone ?? undefined);
+              }}
+            >
+              <MessageCircle className="h-3.5 w-3.5" />
+            </Button>
+            {/* View detail button */}
+            <Button
+              size="icon"
+              variant="ghost"
+              className="h-11 w-11 sm:h-7 sm:w-7"
+              aria-label="Xem chi tiết"
+              asChild
+            >
+              <Link href={`/leads/${action.lead_id}`}>
+                <ChevronRight className="h-3.5 w-3.5" />
+              </Link>
+            </Button>
+          </div>
         </div>
       </div>
     </div>

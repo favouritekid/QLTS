@@ -412,10 +412,15 @@ class TestThuTuKhoaCuaNhapLo:
         goc_fee = FeeRepository.get_for_update
         goc_inv = InvoiceRepository.get_for_update
         goc_khoa_lo = InvoiceRepository.khoa_moi_invoice_cua_fee
+        goc_khoa_fee_lo = pis._lock_fees_profiles_leads
 
         async def fee_hook(self, *a, **k):
             chuoi.append("fee")
             return await goc_fee(self, *a, **k)
+
+        async def khoa_fee_lo_hook(*a, **k):
+            chuoi.append("fee")
+            return await goc_khoa_fee_lo(*a, **k)
 
         async def inv_hook(self, *a, **k):
             chuoi.append("invoice")
@@ -428,6 +433,7 @@ class TestThuTuKhoaCuaNhapLo:
         FeeRepository.get_for_update = fee_hook
         InvoiceRepository.get_for_update = inv_hook
         InvoiceRepository.khoa_moi_invoice_cua_fee = khoa_lo_hook
+        pis._lock_fees_profiles_leads = khoa_fee_lo_hook
         try:
             async with AsyncSessionLocal() as ss:
                 await pis.commit_batch(
@@ -441,6 +447,7 @@ class TestThuTuKhoaCuaNhapLo:
             FeeRepository.get_for_update = goc_fee
             InvoiceRepository.get_for_update = goc_inv
             InvoiceRepository.khoa_moi_invoice_cua_fee = goc_khoa_lo
+            pis._lock_fees_profiles_leads = goc_khoa_fee_lo
 
         assert "invoice" in chuoi and "fee" in chuoi, (
             f"lượt commit không chạm cả hai loại khoá: {chuoi}"
@@ -462,10 +469,10 @@ class TestDotHoaDonMoiGiuaHaiPha:
         Nên hành vi đúng là fail-closed: lô chưa ghi gì, người dùng commit lại.
         """
         ctx = hai_ben_cung_fee
-        goc_fee = FeeRepository.get_for_update
+        goc_khoa_fee_lo = pis._lock_fees_profiles_leads
         da_chen = {"xong": False}
 
-        async def fee_hook(self, *a, **k):
+        async def khoa_fee_lo_hook(*a, **k):
             # Chèn đợt mới ĐÚNG lúc pha invoice đã xong, pha fee vừa bắt đầu.
             if not da_chen["xong"]:
                 da_chen["xong"] = True
@@ -481,9 +488,9 @@ class TestDotHoaDonMoiGiuaHaiPha:
                         )
                     )
                     await khac.commit()
-            return await goc_fee(self, *a, **k)
+            return await goc_khoa_fee_lo(*a, **k)
 
-        FeeRepository.get_for_update = fee_hook
+        pis._lock_fees_profiles_leads = khoa_fee_lo_hook
         try:
             async with AsyncSessionLocal() as ss:
                 with pytest.raises(Exception) as loi:
@@ -495,8 +502,9 @@ class TestDotHoaDonMoiGiuaHaiPha:
                     )
                 await ss.rollback()
         finally:
-            FeeRepository.get_for_update = goc_fee
+            pis._lock_fees_profiles_leads = goc_khoa_fee_lo
 
+        assert da_chen["xong"], "chưa chèn được đợt mới — ca này không đo gì"
         assert type(loi.value).__name__ == "ConflictError", (
             f"phải dừng sạch bằng ConflictError, nhận {type(loi.value).__name__}: "
             f"{loi.value}"

@@ -42,4 +42,22 @@ describe("Providers / Toaster", () => {
       expect(moTa.className).toContain("whitespace-pre-line"),
     );
   });
+
+  it("nut chinh, nut phu va nut dong deu bam duoc khi mot hop thoai dang khoa chuot ca trang", async () => {
+    render(
+      <Providers>
+        <div />
+      </Providers>,
+    );
+
+    toast.error("Chưa lưu được", {
+      action: { label: "Sao chép", onClick: () => undefined },
+      cancel: { label: "Bỏ", onClick: () => undefined },
+    });
+
+    for (const ten of ["Sao chép", "Bỏ", "Close toast"]) {
+      const nut = await screen.findByRole("button", { name: ten });
+      expect(nut.className).toContain("pointer-events-auto");
+    }
+  });
 });

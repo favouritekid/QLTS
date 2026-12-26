@@ -5,8 +5,13 @@
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, it, expect } from "vitest";
-import { secureAccountOutcome } from "./secure-account-outcome";
+import { afterEach, describe, it, expect, vi } from "vitest";
+import { isLeavingByForce } from "@/lib/api/session-flags";
+import {
+  RELOGIN_DELAY_MS,
+  leaveAfterSecureAccount,
+  secureAccountOutcome,
+} from "./secure-account-outcome";
 
 describe("secureAccountOutcome", () => {
   it("relogin_required=true ⇒ tới /login?force_login=true, câu báo nói phải đăng nhập lại", () => {
@@ -21,6 +26,33 @@ describe("secureAccountOutcome", () => {
     expect(kq.next).toEqual({ kind: "settings", url: "/settings?forced=true" });
     expect(kq.message).toContain("2 phiên");
     expect(kq.message).toContain("đổi mật khẩu");
+  });
+});
+
+describe("leaveAfterSecureAccount", () => {
+  const originalLocation = window.location;
+
+  afterEach(() => {
+    vi.useRealTimers();
+    Object.defineProperty(window, "location", { configurable: true, value: originalLocation });
+    Reflect.deleteProperty(window, "__qlts_leaving_by_force");
+  });
+
+  it("bật cờ chuyển trang bắt buộc TRƯỚC lúc tải trang, để màn đang ghi dở không hỏi \"ở lại\"", () => {
+    vi.useFakeTimers();
+    const flagWhenLeaving: boolean[] = [];
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: { assign: () => flagWhenLeaving.push(isLeavingByForce()) },
+    });
+
+    leaveAfterSecureAccount({ url: "/login?force_login=true" });
+    // Còn trong hai giây chờ thì trang vẫn dùng được: cảnh báo vẫn phải hỏi.
+    vi.advanceTimersByTime(RELOGIN_DELAY_MS - 1);
+    expect(isLeavingByForce()).toBe(false);
+
+    vi.advanceTimersByTime(1);
+    expect(flagWhenLeaving).toEqual([true]);
   });
 });
 

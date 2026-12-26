@@ -15,6 +15,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 const demDon = vi.hoisted(() => ({ n: 0 }));
 const goiToast = vi.hoisted(() => [] as Array<{ loai: string; tieuDe: unknown }>);
 
+// Nút trong thông báo chuyển trang bằng bộ chuyển trang của Next; tệp này không đo việc ấy nên giả rỗng.
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: () => undefined }) }));
+
 vi.mock("@/hooks/useNotifications", () => ({
   useAddNotification: () => () => undefined,
   useMarkAsRead: () => ({ mutate: () => undefined }),

@@ -171,6 +171,14 @@ celery_app.conf.beat_schedule = {
         "schedule": 60.0,  # Every 60 seconds
         "options": {"queue": "default"},
     },
+    # Tính lại lead có giờ hẹn vừa qua: bật cờ trễ, chuyển sang hẹn kế tiếp, hoặc bỏ
+    # hẹn đã gọi sớm. ``expires`` bằng đúng nhịp: lượt chưa kịp chạy trong một phút thì
+    # bỏ, vì lượt sau làm trọn phần việc ấy; không để dồn hàng khi máy bận.
+    "refresh-due-appointments-every-minute": {
+        "task": "refresh_due_appointments_task",
+        "schedule": 60.0,  # Every 60 seconds
+        "options": {"queue": "default", "expires": 60},
+    },
 
     # --- ADM-028 (2026-04-29): magic-link expiry reminders ---
     # 30 min cadence: worst-case lag between an applicant crossing
@@ -186,7 +194,9 @@ celery_app.conf.beat_schedule = {
     # --- Nightly Maintenance Tasks ---
     "recalculate-lead-caches-nightly": {
         "task": "recalculate_lead_caches_task",
-        "schedule": crontab(hour=0, minute=5),  # Runs at 00:05 daily
+        # 00:05 giờ Việt Nam. Phải ngay SAU nửa đêm: hẹn chỉ còn sống nhờ luật "trong
+        # ngày" hết sống lúc 0 giờ, tác vụ mỗi phút không thấy nó vì cờ trễ vẫn khớp.
+        "schedule": crontab(hour=0, minute=5),
         "options": {"queue": "default"},
     },
     "sync-kpi-ytd-daily": {

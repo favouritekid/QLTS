@@ -7,6 +7,7 @@ import {
   Controller,
   FormProvider,
   useFormContext,
+  useFormState,
   type ControllerProps,
   type FieldPath,
   type FieldValues,
@@ -42,7 +43,11 @@ const FormField = <
 const useFormField = () => {
   const fieldContext = React.useContext(FormFieldContext);
   const itemContext = React.useContext(FormItemContext);
-  const { getFieldState, formState } = useFormContext();
+  const { getFieldState } = useFormContext();
+  // Mỗi ô tự theo dõi trạng thái của mình, KHÔNG đọc `formState` từ `useFormContext()`. Ở bản dựng production,
+  // React Compiler có thể giữ nguyên `<Form {...form}>` giữa các lượt vẽ, khi đó lỗi mới không tới được đây:
+  // bấm gửi mà màn hình đứng im, không có câu báo lỗi nào.
+  const formState = useFormState({ name: fieldContext?.name });
 
   if (!fieldContext) {
     throw new Error("useFormField should be used within <FormField>");

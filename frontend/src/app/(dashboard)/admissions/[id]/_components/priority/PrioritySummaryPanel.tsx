@@ -19,11 +19,14 @@ import { PriorityAuditTimeline } from "./PriorityAuditTimeline"
 import { getEvidence } from "@/lib/utils/priority-evidence-helpers"
 import type { PreviewPriorityKvResponse } from "@/lib/api/priority-kv"
 import type { AdmissionProfileResponse } from "@/lib/zod/admissions"
+import { PREVIEW_GAP_TEXT, type PreviewGap } from "./engineDisplay"
 
 export interface PrioritySummaryPanelProps {
   profile: AdmissionProfileResponse
   /** Live preview (post §1 edit) — fallback snapshot if null. */
   preview: PreviewPriorityKvResponse | null
+  /** Hồ sơ nháp chưa có kết quả cho dữ liệu đang chọn ⇒ không hiện tổng, không đọc ảnh chụp. */
+  previewGap?: PreviewGap | null
 }
 
 /** Resolved summary display fields — exported shape cho unit tests. */
@@ -158,7 +161,7 @@ export function resolveCap(
   return { maxTotalBonus, isCapped, appliedBonus }
 }
 
-export function PrioritySummaryPanel({ profile, preview }: PrioritySummaryPanelProps) {
+export function PrioritySummaryPanel({ profile, preview, previewGap }: PrioritySummaryPanelProps) {
   const [auditOpen, setAuditOpen] = useState(false)
   const [lawOpen, setLawOpen] = useState(false)
   // V3 — căn cứ theo thông tư ÁP DỤNG do backend tính (lưu, hoặc dự kiến cho hồ sơ chưa nộp).
@@ -185,31 +188,39 @@ export function PrioritySummaryPanel({ profile, preview }: PrioritySummaryPanelP
       <h3 className="text-base font-semibold">Tóm tắt điểm ưu tiên</h3>
 
       {/* Tổng tạm tính */}
-      <div className="space-y-1 text-sm" data-testid="priority-summary-total">
-        <p className="flex items-baseline gap-2">
-          <span>Tổng tạm tính:</span>
-          {kv && (
-            <span>
-              {kv}{" "}
-              <span className="tabular-nums">
-                +{(areaBonus ?? 0).toFixed(2)}đ
-              </span>
-            </span>
-          )}
-          {verifiedBucket && (
-            <>
-              <span className="opacity-60">+</span>
+      <div
+        className="space-y-1 text-sm transition-opacity group-data-[refreshing=true]/priority:opacity-60"
+        data-testid="priority-summary-total"
+        data-state={previewGap ?? undefined}
+      >
+        {previewGap ? (
+          <p className="italic text-muted-foreground">{PREVIEW_GAP_TEXT[previewGap]}</p>
+        ) : (
+          <p className="flex items-baseline gap-2">
+            <span>Tổng tạm tính:</span>
+            {kv && (
               <span>
-                UT{verifiedBucket.code}{" "}
-                <span className="tabular-nums">+{verifiedBucket.rate.toFixed(2)}đ</span>
+                {kv}{" "}
+                <span className="tabular-nums">
+                  +{(areaBonus ?? 0).toFixed(2)}đ
+                </span>
               </span>
-            </>
-          )}
-          <span className="opacity-60">=</span>
-          <span className="tabular-nums font-bold" data-testid="priority-summary-amount">
-            +{totalBonus.toFixed(2)}đ
-          </span>
-        </p>
+            )}
+            {verifiedBucket && (
+              <>
+                <span className="opacity-60">+</span>
+                <span>
+                  UT{verifiedBucket.code}{" "}
+                  <span className="tabular-nums">+{verifiedBucket.rate.toFixed(2)}đ</span>
+                </span>
+              </>
+            )}
+            <span className="opacity-60">=</span>
+            <span className="tabular-nums font-bold" data-testid="priority-summary-amount">
+              +{totalBonus.toFixed(2)}đ
+            </span>
+          </p>
+        )}
         {pendingCodes.length > 0 && (
           <p className="text-xs text-muted-foreground" data-testid="priority-summary-pending-note">
             ({pendingCodes.map((c) => `UT${c}`).join(", ")} chờ duyệt → chưa cộng)

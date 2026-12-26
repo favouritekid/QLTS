@@ -27,6 +27,9 @@ import { chanRequestRo } from "@/test/review-sessions-msw"
 // nhưng `clearClientAuthState` chỉ dọn state + đặt cờ chặn request (không gọi mạng). Không mong request nào — request lạ là lỗi.
 chanRequestRo()
 
+// Nút trong thông báo chuyển trang bằng bộ chuyển trang của Next; tệp này không đo việc ấy nên giả rỗng.
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: () => undefined }) }))
+
 vi.mock("@/hooks/useNotifications", () => ({
   useAddNotification: () => () => undefined,
   useMarkAsRead: () => ({ mutate: () => undefined }),
