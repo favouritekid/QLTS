@@ -1,0 +1,78 @@
+name: Bấm thử đợt sửa sau (nhánh tạm)
+
+# Dựng ĐÚNG ảnh production của giao diện + máy chủ + CSDL tạm với dữ liệu GIẢ, bấm bằng Chrome không giao diện.
+# Hai bản chạy cùng một kịch bản: bản sửa phải đạt hết; `main` phải hỏng ĐÚNG các bước mà bản sửa sinh ra để chữa.
+# Chỉ kích khi đẩy `ci/ui-dot-sau-*`. Không bí mật, không chạm máy chủ thật, không đẩy ảnh đi đâu. KHÔNG gộp vào main.
+on:
+  push:
+    branches: ['ci/ui-dot-sau-*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ui-dot-sau-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  bam-thu:
+    name: Bấm thử · ${{ matrix.ten }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - ten: ban-sua
+            ref: 'c6d9508d40af11678d6f07d1b581d9fa34059300'
+            mong_hong: ''
+          - ten: 'truoc-khi-chan-bam-dup'
+            ref: '24c83ff9d04eea9022cefe3536fb871722986613'
+            mong_hong: '16'
+    env:
+      KIT: ${{ github.workspace }}/bo-thu/tests-e2e/ui-dot-sau
+      GOC: ${{ github.workspace }}/ma-nguon
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: bo-thu
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: ma-nguon
+          ref: ${{ matrix.ref }}
+      - name: Đúng bản cần thử
+        run: |
+          test "$(git -C "$GOC" rev-parse HEAD)" = "${{ matrix.ref }}"
+          git -C "$GOC" log -1 --format='%H %s'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Dựng bản chạy thật
+        run: bash "$KIT/dung-ui.sh"
+      - name: Bấm thử
+        env:
+          CHROME: /usr/bin/google-chrome
+          CHROME_ARGS: --no-sandbox --hide-scrollbars
+        run: |
+          set -euo pipefail
+          "$CHROME" --version
+          node --experimental-websocket "$KIT/thu-dot-sau.mjs" "$RUNNER_TEMP/ui" --mong-hong=${{ matrix.mong_hong }}
+      - name: Nhật ký máy chủ khi hỏng
+        if: failure()
+        run: docker logs --tail 120 olead-ui-be 2>&1 | cut -c1-500 || true
+      - name: Cất ảnh chụp (dữ liệu giả)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: anh-${{ matrix.ten }}
+          path: |
+            ${{ runner.temp }}/ui/anh
+            ${{ runner.temp }}/ui/ket-qua-dot-sau.json
+          if-no-files-found: warn
+          retention-days: 3
