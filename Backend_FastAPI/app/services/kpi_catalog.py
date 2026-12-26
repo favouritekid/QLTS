@@ -6,6 +6,7 @@ Each MetricDefinition encodes: identity, defaults, planning linkage,
 comparison policy, and context-specific display aliases.
 """
 from dataclasses import dataclass
+from decimal import ROUND_HALF_UP, Decimal
 from enum import Enum
 from typing import Any, Dict, List, Literal, Optional
 
@@ -299,6 +300,16 @@ ENROLLMENT_CODES = frozenset(
 # =============================================================================
 # DERIVED ACCESSORS — replace scattered constants in other modules
 # =============================================================================
+
+
+def stored_number(value: Any) -> Decimal:
+    """
+    Số đúng như cơ sở dữ liệu sẽ lưu: mọi cột mục tiêu và định mức giữ hai số lẻ.
+
+    Làm tròn trước khi gán, nếu không vết và câu trả lời ghi số người dùng gửi lên còn
+    cột lại lưu số khác.
+    """
+    return Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 def get_default(kpi_code: str) -> float:

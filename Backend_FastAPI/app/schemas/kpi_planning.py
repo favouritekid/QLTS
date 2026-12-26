@@ -214,6 +214,11 @@ class AllocateRequest(BaseModel):
         description="Phần đem chia mà hộp Chia đều đang hiện, lấy ở `pool` của gợi ý. "
         "Khác số thật thì máy chủ trả 409. Giao cho từng người thì để trống.",
     )
+    expected_remaining: Optional[int] = Field(
+        None,
+        description="Phần cả năm đơn vị chưa giao mà hộp Chia đều đang hiện, lấy ở "
+        "`remaining` của gợi ý. Khác số thật thì máy chủ trả 409.",
+    )
     reason: Reason
 
 

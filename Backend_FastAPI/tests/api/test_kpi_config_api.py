@@ -212,6 +212,20 @@ async def test_moi_lan_doi_dinh_muc_co_mot_dong_vet(goi, unit_id, admin_user_in_
     assert cac_vet[2].changes == {"is_active": {"old": True, "new": False}}
 
 
+async def test_vet_dinh_muc_dung_bang_so_da_luu(goi, unit_id):
+    """Cột chỉ giữ hai số lẻ: vết và câu trả lời không được ghi số người dùng đã gửi."""
+    than = {"kpi_code": "win_rate", "target_value": 82.551, "unit_id": unit_id}
+    tao = (await goi("POST", DINH_MUC, than)).json()
+    dong = f"{DINH_MUC}/{tao['id']}"
+    sua = await goi("PUT", dong, {"target_value": 40.126, "reason": LY_DO})
+    await goi("PUT", dong, {"target_value": 40.128, "reason": "Lưu ra vẫn số ấy"})
+    assert (tao["target_value"], sua.json()["target_value"]) == (82.55, 40.13)
+    assert [v.changes["target_value"] for v in await vet()] == [
+        {"old": None, "new": 82.55},
+        {"old": 82.55, "new": 40.13},
+    ]
+
+
 # ---------------------------------------------------------------- số hợp lệ
 
 

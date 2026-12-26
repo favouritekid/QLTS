@@ -13,9 +13,12 @@ from sqlalchemy import func, select
 
 from app import models
 from app.celery_app import celery_app
+from app.repositories.kpi_repository import KpiRepository
 from app.services import kpi_planning_service as kps
+from app.services.lead_cache_service import update_lead_cache
 from app.services.kpi_resolver import load_officer_years
 from app.tasks.cache_tasks import (
+    recalculate_lead_caches_task,
     sync_kpi_plan_actuals_daily_task,
     sync_kpi_plan_monthly_task,
 )
@@ -153,6 +156,77 @@ async def test_tac_vu_dem_tinh_trung_binh_tren_ngay_cong_da_qua(don_vi, monkeypa
     assert sync_kpi_plan_actuals_daily_task.run() == {"plans": 1, "synced": 1, **SACH}
     thang_7 = (await doc(ke_hoach))["hang_thang"][6]
     assert thang_7.actual_consultations_avg == Decimal("10.00")
+
+
+THANG_7 = (datetime(NAM, 7, 1, tzinfo=VN_TZ), datetime(NAM, 8, 1, tzinfo=VN_TZ))
+
+
+async def _mot_em_nhap_hoc_thang_7(don_vi: int) -> tuple:
+    """Một em nhập học ngày 20/7, có một cuộc tư vấn mà số phụ của em chưa kể tới."""
+    (a,) = await them_can_bo(1, don_vi)
+    luc = datetime(NAM, 7, 20, 10, tzinfo=VN_TZ)
+    (em,) = await nhap_hoc(don_vi, a, luc)
+    async with AsyncSessionLocal() as s:
+        s.add(
+            models.Consultation(
+                lead_id=em, officer_id=a, method="phone", consultation_date=luc
+            )
+        )
+        await s.commit()
+    return a, em, luc
+
+
+async def _dem_thang_7(officer_id: int) -> int:
+    async with AsyncSessionLocal() as s:
+        return await KpiRepository(s).count_enrollments_in_period(officer_id, *THANG_7)
+
+
+async def test_tac_vu_tinh_lai_so_phu_khong_doi_thang_nhap_hoc(don_vi):
+    """
+    Em nhập học tháng 7, đêm sau tác vụ tính lại số cuộc tư vấn và cờ trễ hẹn. Không ai sửa
+    hồ sơ nên em vẫn phải nằm ở tháng 7.
+    """
+    a, em, luc = await _mot_em_nhap_hoc_thang_7(don_vi)
+    async with AsyncSessionLocal() as s:
+        dang_tu_van = models.Lead(
+            full_name="Chưa nhập học",
+            phone="0911000000",
+            source="test",
+            unit_id=don_vi,
+            assigned_officer_id=a,
+            lead_score=90,
+            created_at=luc,
+            updated_at=luc,
+        )
+        s.add(dang_tu_van)
+        await s.commit()
+        khac = dang_tu_van.id
+
+    assert recalculate_lead_caches_task.run()["errors"] == 0
+
+    async with AsyncSessionLocal() as s:
+        lead, chua_nhap_hoc = await s.get(models.Lead, em), await s.get(models.Lead, khac)
+        assert lead.consultation_count == 1, "tác vụ phải thật sự ghi lại em này"
+        assert lead.updated_at == luc
+        # Danh sách "lâu chưa ai động tới" cũng đọc cột này: em chưa nhập học giữ như cũ.
+        assert chua_nhap_hoc.is_hot_lead and chua_nhap_hoc.updated_at != luc
+    assert await _dem_thang_7(a) == 1
+
+
+@pytest.mark.parametrize("da_ghi_xuong", [False, True])
+async def test_sua_ho_so_that_thi_ngay_sua_van_doi(don_vi, da_ghi_xuong):
+    """Cán bộ sửa hồ sơ rồi mới tính lại số phụ trong cùng lượt lưu, như mọi đường ghi."""
+    a, em, luc = await _mot_em_nhap_hoc_thang_7(don_vi)
+    async with AsyncSessionLocal() as s:
+        lead = await s.get(models.Lead, em)
+        lead.full_name = "Tên vừa sửa"
+        if da_ghi_xuong:
+            await s.flush()
+        await update_lead_cache(s, em, lead)
+        await s.commit()
+    async with AsyncSessionLocal() as s:
+        assert (await s.get(models.Lead, em)).updated_at != luc
+    assert await _dem_thang_7(a) == 0
 
 
 async def test_mot_ke_hoach_loi_khong_keo_theo_ke_hoach_khac(don_vi, monkeypatch):

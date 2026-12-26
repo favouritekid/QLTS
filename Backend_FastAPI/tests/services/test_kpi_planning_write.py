@@ -11,7 +11,8 @@ from decimal import Decimal
 from typing import Optional
 
 import pytest
-from sqlalchemy import event, select, update
+from sqlalchemy import delete, event, select, update
+from sqlalchemy.util import await_only
 
 from app import models
 from app.database import engine
@@ -20,7 +21,7 @@ from app.services import kpi_allocation as ka
 from app.services import kpi_planning_service as kps
 from app.services.calendar_service import (
     count_working_days,
-    count_working_days_by_month,
+    read_year_calendar,
 )
 from app.services.kpi_errors import KpiConflict, KpiRuleViolation
 from app.utils.exceptions import ResourceNotFoundError
@@ -107,6 +108,59 @@ async def test_lich_nghi_chua_du_thi_khong_lap_duoc(
     assert await dem_ke_hoach() == 0
 
 
+@pytest.mark.parametrize("viec", ["lap", "sua"])
+async def test_vua_bo_sung_ngay_le_giua_chung_thi_khong_luu_thua_ngay_cong(
+    don_vi, viec
+):
+    """
+    Lịch nghỉ còn thiếu một ngày. Quản trị bổ sung đúng lúc thao tác vừa đọc lịch xong:
+    phép kiểm "lịch đã đủ" và số ngày công phải lấy từ cùng một lần đọc, nên vẫn bị chặn.
+    """
+    pid = await lap(don_vi, 100) if viec == "sua" else None
+    truoc = await doc(pid) if pid else None
+    async with AsyncSessionLocal() as s:
+        await s.execute(
+            delete(models.HolidayCalendar).where(
+                models.HolidayCalendar.name == "Quốc khánh"
+            )
+        )
+        await s.commit()
+    da_them = []
+
+    async def _bo_sung():
+        async with AsyncSessionLocal() as s:
+            s.add(
+                models.HolidayCalendar(
+                    date=date(NAM, 9, 2),
+                    name="Quốc khánh",
+                    year=NAM,
+                    is_recurring=False,
+                )
+            )
+            await s.commit()
+
+    def _nghe(_conn, _cursor, cau, *_):
+        if "FROM holiday_calendar" in cau and not da_them:
+            da_them.append(True)
+            await_only(_bo_sung())
+
+    event.listen(engine.sync_engine, "after_cursor_execute", _nghe)
+    try:
+        await _bi_chan(
+            _sua(pid, annual_target=200) if pid else lap(don_vi, 100),
+            "KPI_HOLIDAYS_INCOMPLETE",
+        )
+    finally:
+        event.remove(engine.sync_engine, "after_cursor_execute", _nghe)
+    assert da_them, "ca này không còn chen được vào giữa: xem lại cách nghe câu đọc"
+    if pid:
+        assert (await doc(pid))["cong"] == truoc["cong"]
+        await _sua(pid, annual_target=200)
+        assert (await doc(pid))["cong"][8] == truoc["cong"][8] - 1
+    else:
+        assert await dem_ke_hoach() == 0
+
+
 async def test_dem_ngay_cong_ca_nam_bang_dem_tung_thang(setup_test_database):
     """Hai đường đếm phải ra một số, kể cả lễ lặp lại hằng năm và lễ rơi vào Chủ nhật."""
     chu_nhat = date(NAM, 6, 1)
@@ -127,7 +181,7 @@ async def test_dem_ngay_cong_ca_nam_bang_dem_tung_thang(setup_test_database):
             )
         )
         await s.flush()
-        ca_nam = await count_working_days_by_month(s, NAM)
+        ca_nam = (await read_year_calendar(s, NAM)).working_days
         tung_thang = {t: await count_working_days(s, NAM, t) for t in range(1, 13)}
         toi_truoc = [
             await count_working_days(s, NAM, 1, before=date(NAM, 1, d)) for d in (2, 31)
@@ -726,6 +780,52 @@ async def test_luu_chia_deu_theo_phan_dem_chia_da_cu_thi_bi_tu_choi(don_vi):
     assert sum([(await doc(await id_cua(don_vi, o)))["nam"] for o in (a, b)]) == moi["pool"]
 
 
+async def test_luu_chia_deu_khi_phan_con_giao_vua_doi_thi_bi_tu_choi(don_vi):
+    """
+    Người khác vừa nâng chỉ tiêu đơn vị rồi chỉnh tỷ trọng, phần đem chia ra đúng số cũ.
+    Hộp đang báo "sau khi lưu còn chừng này em chưa giao" theo số cũ nên phải dừng lại.
+    """
+    (a,) = await them_can_bo(1, don_vi)
+    pid = await lap(don_vi, 100)
+
+    async def goi_y():
+        async with AsyncSessionLocal() as s:
+            return await kps.suggest_allocations(s, await lay(s, pid), from_month=9)
+
+    async def luu(cu):
+        async with AsyncSessionLocal() as s:
+            await kps.allocate_officers(
+                s,
+                await lay(s, pid),
+                items=[ka.AllocationItem(a, cu["pool"], 0)],
+                from_month=9,
+                seen_pool=cu["pool"],
+                seen_remaining=cu["remaining"],
+                reason=LY_DO,
+                user_id=None,
+            )
+            await s.commit()
+
+    cu = await goi_y()
+    # Bốn tháng cuối giữ đúng số em cũ, phần nâng thêm dồn hết vào tháng 7 và 8.
+    cuoi = cu["pool"] / 120
+    dau = [m / 120 for m in (await doc(pid))["thang"][:6]]
+    giua = (1 - cuoi - sum(dau)) / 2
+    await _sua(
+        pid,
+        annual_target=120,
+        seasonal_weights=dau + [giua] * 2 + [cuoi / 4] * 4,
+    )
+    moi = await goi_y()
+    assert moi["pool"] == cu["pool"], "dữ liệu mẫu phải giữ nguyên phần đem chia"
+    assert (cu["remaining"], moi["remaining"]) == (100, 120)
+    cau = await _bi_chan(luu(cu), "KPI_ALLOCATION_STALE", KpiConflict)
+    assert "từ 100 thành 120 em" in cau
+    assert await dem_ke_hoach(unit_id=don_vi, officer_id=a) == 0
+    await luu(moi)
+    assert (await doc(await id_cua(don_vi, a)))["nam"] == moi["pool"]
+
+
 # ---------------------------------------------------------------- hai người cùng lúc
 
 
@@ -955,12 +1055,15 @@ async def _khong_giao_vao_thang_7(kq, tu_thang, don_vi, a) -> None:
         assert await dem_ke_hoach(officer_id=a) == 0
 
 
-async def _keo_cau_doc_cuoi_qua_nua_dem(viec, sang_ngay) -> None:
+async def _keo_qua_nua_dem(viec, sang_ngay, moc: str) -> None:
     """
-    Chạy ``viec(s)`` sao cho câu ĐỌC cuối cùng trước câu ghi đầu tiên kéo qua nửa đêm.
+    Chạy ``viec(s)`` sao cho đúng một câu CSDL kéo qua nửa đêm. ``moc`` là câu nào:
 
-    Chạy thử một lượt rồi bỏ để biết có mấy câu đọc, nên câu nào được thêm vào sau này
-    cũng bị canh.
+    - ``doc_cuoi``: câu ĐỌC cuối cùng trước câu ghi đầu tiên;
+    - ``cau_cuoi``: câu cuối cùng của cả thao tác, tức là lúc đang ghi hoặc lưu vết.
+
+    Chạy thử một lượt rồi bỏ để biết có mấy câu, nên câu nào được thêm vào sau này cũng
+    bị canh.
     """
 
     async def chay(goi_o_cau_thu: Optional[int], luu: bool) -> int:
@@ -968,9 +1071,11 @@ async def _keo_cau_doc_cuoi_qua_nua_dem(viec, sang_ngay) -> None:
 
         def _nghe(_conn, _cursor, cau, *_):
             loai = "doc" if cau.lstrip().upper().startswith("SELECT") else "ghi"
-            if not dem["ghi"]:
+            if moc == "cau_cuoi" or not dem["ghi"]:
                 dem[loai] += 1
-                if loai == "doc" and dem["doc"] == goi_o_cau_thu:
+                if moc == "doc_cuoi" and loai == "ghi":
+                    return
+                if goi_o_cau_thu == _so_cau(dem):
                     sang_ngay()
 
         event.listen(engine.sync_engine, "before_cursor_execute", _nghe)
@@ -980,7 +1085,10 @@ async def _keo_cau_doc_cuoi_qua_nua_dem(viec, sang_ngay) -> None:
                 await (s.commit() if luu else s.rollback())
         finally:
             event.remove(engine.sync_engine, "before_cursor_execute", _nghe)
-        return dem["doc"]
+        return _so_cau(dem)
+
+    def _so_cau(dem) -> int:
+        return dem["doc"] + (dem["ghi"] if moc == "cau_cuoi" else 0)
 
     await chay(await chay(None, luu=False), luu=True)
 
@@ -1031,6 +1139,18 @@ async def _dat_tay_thang_7(s, pid, cb):
     )
 
 
+async def _dat_tay_nhieu_thang(s, pid, cb):
+    """Tháng 7 đứng SAU một dòng khác, ở một kế hoạch khác."""
+    don_vi, can_bo = await lay(s, pid), await lay(s, cb)
+    await kps.override_months(
+        s,
+        [don_vi.months[8], can_bo.months[6]],
+        overrides={"consultations_daily": 31},
+        reason=LY_DO,
+        user_id=None,
+    )
+
+
 async def _sua_ngay_cong_thang_7(s, pid, cb):
     plan = await lay(s, pid)
     await kps.override_working_days(
@@ -1038,25 +1158,31 @@ async def _sua_ngay_cong_thang_7(s, pid, cb):
     )
 
 
+THAO_TAC_THANG_7 = [
+    ("sua_don_vi", False),
+    ("tinh_lai", False),
+    ("giao", False),
+    ("giao_tu_thang_7", True),
+    ("tra_tu_thang_7", True),
+    ("bo_so_dat_tay_thang_7", True),
+    ("dat_tay_thang_7", True),
+    ("dat_tay_nhieu_thang", True),
+    ("sua_ngay_cong_thang_7", True),
+]
+
+
 @pytest.mark.parametrize(
-    "ten, bi_chan",
-    [
-        ("sua_don_vi", False),
-        ("tinh_lai", False),
-        ("giao", False),
-        ("giao_tu_thang_7", True),
-        ("tra_tu_thang_7", True),
-        ("bo_so_dat_tay_thang_7", True),
-        ("dat_tay_thang_7", True),
-        ("sua_ngay_cong_thang_7", True),
-    ],
+    "moc, ten, bi_chan",
+    [("doc_cuoi", ten, bi_chan) for ten, bi_chan in THAO_TAC_THANG_7]
+    # Đã quyết là ghi vào tháng 7 và đang ghi dở: thao tác nào cũng phải bỏ cả lượt.
+    + [("cau_cuoi", ten, True) for ten, _ in THAO_TAC_THANG_7],
 )
-async def test_cau_doc_cuoi_cung_qua_nua_dem_thi_thang_vua_dong_dung_yen(
-    don_vi, het_thang_7, ten, bi_chan
+async def test_cau_csdl_cuoi_qua_nua_dem_thi_thang_vua_dong_dung_yen(
+    don_vi, het_thang_7, moc, ten, bi_chan
 ):
     """
-    Khoá xong hết rồi, câu đọc cuối cùng trước lúc ghi mới chạy qua nửa đêm: tháng 7 của
-    đơn vị và của cán bộ phải y nguyên, thao tác nào nhắm đúng tháng 7 thì bị từ chối.
+    Khoá xong hết rồi, một câu CSDL mới chạy qua nửa đêm: tháng 7 của đơn vị và của cán bộ
+    phải y nguyên, thao tác nào nhắm đúng tháng 7 thì bị từ chối.
     """
     (a,) = await them_can_bo(1, don_vi)
     pid = await lap(don_vi, 200)
@@ -1080,6 +1206,7 @@ async def test_cau_doc_cuoi_cung_qua_nua_dem_thi_thang_vua_dong_dung_yen(
         "tra_tu_thang_7": _tra_tu_thang_7,
         "bo_so_dat_tay_thang_7": _bo_so_dat_tay_thang_7,
         "dat_tay_thang_7": _dat_tay_thang_7,
+        "dat_tay_nhieu_thang": _dat_tay_nhieu_thang,
         "sua_ngay_cong_thang_7": _sua_ngay_cong_thang_7,
     }[ten]
 
@@ -1098,7 +1225,7 @@ async def test_cau_doc_cuoi_cung_qua_nua_dem_thi_thang_vua_dong_dung_yen(
 
     truoc = await trang_thai()
     (kq,) = await asyncio.gather(
-        _keo_cau_doc_cuoi_qua_nua_dem(lambda s: viec(s, pid, cb), het_thang_7),
+        _keo_qua_nua_dem(lambda s: viec(s, pid, cb), het_thang_7, moc),
         return_exceptions=True,
     )
     sau = await trang_thai()
@@ -1162,6 +1289,24 @@ async def _cong(plan_id: int, thang: int, so: int):
             s, plan.months[thang - 1], working_days=so, reason=LY_DO, user_id=None
         )
         await s.commit()
+
+
+async def test_vet_va_cau_tra_loi_dung_bang_so_da_luu(don_vi):
+    """Gửi nhiều số lẻ hơn cột chứa được: vết phải là số đã lưu, không phải số đã gửi."""
+    pid = await lap(don_vi, 120, sla_target=72.556, response_time_target=1.255)
+    assert (await vet(pid))[-1].changes["sla_target"]["new"] == 72.56
+    plan = await _sua(pid, sla_target=81.237, response_time_target=2.344)
+    kh = await doc(pid)
+    assert (kh["sla"], kh["gio"]) == (81.24, 2.34)
+    assert (float(plan.sla_target), float(plan.response_time_target)) == (81.24, 2.34)
+    vua_sua = (await vet(pid))[-1].changes
+    assert vua_sua["sla_target"] == {"old": 72.56, "new": 81.24}
+    assert vua_sua["response_time_target"] == {"old": 1.26, "new": 2.34}
+
+    await _ghi_de(pid, [9], {"win_rate": 82.551})
+    assert (await doc(pid))["hang_thang"][8].win_rate == Decimal("82.55")
+    o = (await vet(pid))[-1].changes["month_9.win_rate"]
+    assert o["new"] == {"value": 82.55, "overridden": True}
 
 
 async def test_ghi_de_muc_tieu_thang(don_vi, admin_user_in_db):

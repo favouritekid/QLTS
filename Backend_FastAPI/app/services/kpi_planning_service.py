@@ -7,7 +7,9 @@ Mọi thao tác GHI đi theo một khuôn:
 1. Khoá hàng kế hoạch đơn vị rồi mới đọc (``_lock_unit_year``). Đọc trước khoá sau thì
    hai người thao tác cùng lúc sẽ giao vượt chỉ tiêu đơn vị. Khoá và đọc HẾT rồi mới xem
    đồng hồ (``_open_month``): câu hỏi CSDL nào cũng có thể chờ qua nửa đêm. Lịch nghỉ
-   cũng đọc ở bước này, nên từ lúc xem đồng hồ tới lúc ghi không còn câu đọc nào.
+   cũng đọc ở bước này, nên từ lúc xem đồng hồ tới lúc ghi không còn câu đọc nào. Ghi và
+   lưu vết cũng có thể phải chờ, nên xong hết thì xem đồng hồ lần nữa
+   (``_require_still_open``).
 2. ``kpi_allocation`` kiểm luật và đổi chỉ tiêu trên các hàng vừa nạp.
 3. ``_refresh_months`` đếm lại ngày công và số ước tính của các tháng bị đổi.
 4. Mỗi kế hoạch bị đổi có một dòng vết, trong cùng giao dịch.
@@ -36,12 +38,8 @@ from app.repositories.kpi_planning_repository import (
 from app.repositories.user_repository import UserRepository
 from app.services import audit_service
 from app.services import kpi_allocation as ka
-from app.services.calendar_service import (
-    count_working_days,
-    count_working_days_by_month,
-    get_holiday_status,
-)
-from app.services.kpi_catalog import get_default
+from app.services.calendar_service import count_working_days, read_year_calendar
+from app.services.kpi_catalog import get_default, stored_number
 from app.services.kpi_errors import KpiConflict, KpiRuleViolation
 from app.services.kpi_resolver import WORKING_DAYS, days_worked, load_officer_years
 from app.utils import datetime_helpers
@@ -159,6 +157,15 @@ def _open_month(fiscal_year: int) -> int:
     return ka.open_month(fiscal_year, datetime_helpers.today_vn())
 
 
+def _require_still_open(fiscal_year: int, month: int) -> None:
+    """
+    Gọi sau câu CSDL CUỐI CÙNG, với tháng sớm nhất vừa ghi.
+
+    Sang tháng mới trong lúc đang ghi thì tháng ấy đã đóng: ném lỗi để bỏ cả lượt.
+    """
+    ka.require_open_month(fiscal_year, month, _open_month(fiscal_year))
+
+
 @dataclass(kw_only=True)
 class _YearBook(ka.UnitYearPlans):
     """Kế hoạch một năm của một đơn vị, kèm lịch nghỉ của năm ấy."""
@@ -176,8 +183,7 @@ async def _unit_year(
     repo = KpiPlanningRepository(db)
     unit_plan = await repo.get_unit_plan(unit_id, fiscal_year, lock=lock)
     officer_plans = await repo.list_officer_plans(unit_id, fiscal_year, lock=lock)
-    calendar_days = await count_working_days_by_month(db, fiscal_year)
-    holidays = await get_holiday_status(db, fiscal_year)
+    calendar = await read_year_calendar(db, fiscal_year)
     return _YearBook(
         unit_id=unit_id,
         fiscal_year=fiscal_year,
@@ -188,8 +194,8 @@ async def _unit_year(
             plan.officer_id: ka.display_name(plan.officer, plan.officer_id)
             for plan in officer_plans
         },
-        calendar_days=calendar_days,
-        holiday_warning=holidays["warning"],
+        calendar_days=calendar.working_days,
+        holiday_warning=calendar.warning,
     )
 
 
@@ -371,8 +377,8 @@ async def _insert_unit_plan(
     plan = _blank_plan(
         unit_id,
         fiscal_year,
-        sla_target=Decimal(str(sla_target)),
-        response_time_target=Decimal(str(response_time_target)),
+        sla_target=stored_number(sla_target),
+        response_time_target=stored_number(response_time_target),
         seasonal_weights=seasonal_weights,
         created_by=created_by,
     )
@@ -386,11 +392,11 @@ async def _insert_unit_plan(
         raise KpiConflict(
             "KPI_UNIT_PLAN_EXISTS", f"Đơn vị vừa có kế hoạch năm {fiscal_year}."
         ) from exc
-    # Lần chờ cuối là ở chỉ mục ấy, khi người lập trước bỏ ngang.
-    ka.require_open_year(fiscal_year, _open_month(fiscal_year))
     await _audit(
         db, plan, action, {}, _plan_state(plan), user_id=created_by, reason=reason
     )
+    # Lập kế hoạch luôn chia đủ 12 tháng, nên chỉ cần năm ấy chưa đóng.
+    ka.require_open_year(fiscal_year, _open_month(fiscal_year))
     return plan
 
 
@@ -483,9 +489,9 @@ async def update_plan(
     before = {p.id: _plan_state(p) for p in plans}
 
     if sla_target is not None:
-        plan.sla_target = Decimal(str(sla_target))
+        plan.sla_target = stored_number(sla_target)
     if response_time_target is not None:
-        plan.response_time_target = Decimal(str(response_time_target))
+        plan.response_time_target = stored_number(response_time_target)
     changed = book.change_unit(annual_target, seasonal_weights)
     if changed:
         for p in changed:
@@ -504,6 +510,7 @@ async def update_plan(
             user_id=user_id,
             reason=reason,
         )
+    _require_still_open(plan.fiscal_year, book.open_month)
     return plan, None
 
 
@@ -550,6 +557,7 @@ async def regenerate_plan(
             user_id=user_id,
             reason=None,
         )
+    _require_still_open(plan.fiscal_year, book.open_month)
     return plan, None
 
 
@@ -649,14 +657,15 @@ async def allocate_officers(
     items: Sequence[ka.AllocationItem],
     from_month: Optional[int] = None,
     seen_pool: Optional[int] = None,
+    seen_remaining: Optional[int] = None,
     reason: str,
     user_id: int,
 ) -> Tuple[Dict[str, Any], Callback]:
     """
     MỘT đường cho giao mới, sửa, giao tiếp và lưu cả loạt, cả loạt trong một giao dịch.
 
-    ``from_month=None`` là từ tháng đang mở. ``seen_pool`` là phần đem chia đều mà người
-    bấm đang thấy; khác số thật thì từ chối.
+    ``from_month=None`` là từ tháng đang mở. ``seen_pool`` và ``seen_remaining`` là phần
+    đem chia đều và phần đơn vị chưa giao mà người bấm đang thấy; khác số thật thì từ chối.
     """
     _require_unit_plan(plan)
     book = await _lock_plan(db, plan)
@@ -677,6 +686,7 @@ async def allocate_officers(
         items,
         from_month,
         seen_pool=seen_pool,
+        seen_remaining=seen_remaining,
         users=users,
         plans_elsewhere=elsewhere,
         new_plan=lambda officer_id: _blank_plan(
@@ -704,6 +714,7 @@ async def allocate_officers(
             user_id=user_id,
             reason=reason,
         )
+    _require_still_open(plan.fiscal_year, from_month)
     return {**_allocation_summary(book), "changed": len(changed)}, None
 
 
@@ -743,6 +754,7 @@ async def release_officer(
         if old["overridden"] and not months_after[name]["overridden"]:
             before[name], after[name] = old, months_after[name]
     await _audit(db, plan, "released", before, after, user_id=user_id, reason=reason)
+    _require_still_open(plan.fiscal_year, from_month)
     return {
         **_allocation_summary(book),
         "from_month": from_month,
@@ -839,7 +851,7 @@ def _checked_overrides(overrides: Mapping[str, float]) -> Dict[str, Any]:
                 raise KpiRuleViolation(
                     "KPI_OVERRIDE_INVALID", "Tỷ lệ phải từ 0 tới 100%."
                 )
-            checked[name] = Decimal(str(value))
+            checked[name] = stored_number(value)
     return checked
 
 
@@ -875,35 +887,39 @@ async def _lock_months(
 
 async def _write_overrides(
     db: AsyncSession,
-    plan: KpiPlan,
-    month: KpiPlanMonth,
+    months: Sequence[KpiPlanMonth],
     values: Mapping[str, Any],
     *,
     reason: str,
     user_id: int,
 ) -> None:
-    before = _month_state([month])
-    for name, value in values.items():
-        setattr(month, name, value)
-    month.overridden_fields = {
-        **(month.overridden_fields or {}),
-        **dict.fromkeys(values, True),
-    }
-    month.override_reason = reason
-    month.overridden_by = user_id
-    month.overridden_at = datetime.now(timezone.utc)
-    _refresh_month(month)
+    locked = await _lock_months(db, months)
+    before = [_month_state([month]) for month in months]
+    for month in months:
+        for name, value in values.items():
+            setattr(month, name, value)
+        month.overridden_fields = {
+            **(month.overridden_fields or {}),
+            **dict.fromkeys(values, True),
+        }
+        month.override_reason = reason
+        month.overridden_by = user_id
+        month.overridden_at = datetime.now(timezone.utc)
+        _refresh_month(month)
     await db.flush()
-    await _audit(
-        db,
-        plan,
-        "month_overridden",
-        before,
-        _month_state([month]),
-        user_id=user_id,
-        reason=reason,
-        restated=[f"month_{month.month}.{name}" for name in values],
-    )
+    for month, old in zip(months, before):
+        await _audit(
+            db,
+            locked[month.plan_id][0],
+            "month_overridden",
+            old,
+            _month_state([month]),
+            user_id=user_id,
+            reason=reason,
+            restated=[f"month_{month.month}.{name}" for name in values],
+        )
+    for month in months:
+        _require_still_open(locked[month.plan_id][0].fiscal_year, month.month)
 
 
 async def override_months(
@@ -920,12 +936,7 @@ async def override_months(
     Ghi đè trên kế hoạch ĐƠN VỊ là mức cho MỖI cán bộ của đơn vị.
     """
     values = _checked_overrides(overrides)
-    locked = await _lock_months(db, months)
-    for month in months:
-        plan, _ = locked[month.plan_id]
-        await _write_overrides(
-            db, plan, month, values, reason=reason, user_id=user_id
-        )
+    await _write_overrides(db, months, values, reason=reason, user_id=user_id)
     return list(months), None
 
 
@@ -937,9 +948,8 @@ async def override_working_days(
     reason: str,
     user_id: int,
 ) -> Tuple[KpiPlanMonth, Callback]:
-    plan, _ = (await _lock_months(db, [month]))[month.plan_id]
     await _write_overrides(
-        db, plan, month, {WORKING_DAYS: working_days}, reason=reason, user_id=user_id
+        db, [month], {WORKING_DAYS: working_days}, reason=reason, user_id=user_id
     )
     return month, None
 
@@ -981,6 +991,7 @@ async def reset_month_override(
         user_id=user_id,
         reason=None,
     )
+    _require_still_open(plan.fiscal_year, month.month)
     return month, None
 
 

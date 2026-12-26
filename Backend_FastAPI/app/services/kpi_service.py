@@ -28,7 +28,11 @@ from app.repositories.kpi_repository import KpiRepository
 from app.repositories.organization_repository import OrganizationRepository
 from app.services import audit_service
 from app.services import kpi_allocation as ka
-from app.services.kpi_catalog import ENROLLMENT_CODES, METRIC_CATALOG
+from app.services.kpi_catalog import (
+    ENROLLMENT_CODES,
+    METRIC_CATALOG,
+    stored_number,
+)
 from app.services.kpi_errors import KpiConflict, KpiRuleViolation
 from app.services.kpi_resolver import OfficerYear
 from app.services.recommendation_engine import (
@@ -245,7 +249,7 @@ async def create_kpi_config(
     _validate_value(kpi_code, target_value)
     config = models.KpiConfig(
         kpi_code=kpi_code,
-        target_value=target_value,
+        target_value=stored_number(target_value),
         period_type=period_type,
         unit_id=unit_id,
         officer_id=officer_id,
@@ -272,7 +276,7 @@ async def update_kpi_config(
     before = _config_state(config)
     if target_value is not None:
         _validate_value(config.kpi_code, target_value)
-        config.target_value = target_value
+        config.target_value = stored_number(target_value)
     if is_active is not None:
         if is_active and not config.is_active:
             await _require_only_one(repo, config)
@@ -360,7 +364,7 @@ async def upsert_thresholds(
                 is_active=True,
             )
             db.add(config)
-        config.target_value = value
+        config.target_value = stored_number(value)
         await db.flush()
         await _audit_config(
             db,

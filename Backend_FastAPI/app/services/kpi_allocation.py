@@ -648,6 +648,7 @@ class UnitYearPlans:
         from_month: int,
         *,
         seen_pool: Optional[int] = None,
+        seen_remaining: Optional[int] = None,
         users: Mapping[int, Any],
         plans_elsewhere: Mapping[int, Sequence[Tuple[str, PlanLike]]],
         new_plan: Callable[[int], PlanLike],
@@ -661,9 +662,10 @@ class UnitYearPlans:
         giao. ``plans_elsewhere``: kế hoạch đang chạy của người nhận ở đơn vị KHÁC, kèm
         tên đơn vị.
 
-        ``seen_pool`` là phần đem chia mà hộp Chia đều đang hiện, xem ``require_seen``.
-        So riêng chỉ tiêu từng người thì chưa đủ: đổi tỷ trọng không đổi số nào của họ mà
-        vẫn đổi phần đem chia.
+        ``seen_pool`` và ``seen_remaining`` là phần đem chia và phần cả năm đơn vị chưa
+        giao mà hộp Chia đều đang hiện, xem ``require_seen``. So riêng chỉ tiêu từng người
+        thì chưa đủ: đổi tỷ trọng không đổi số nào của họ mà vẫn đổi phần đem chia; nâng
+        chỉ tiêu đơn vị rồi đổi tỷ trọng thì phần đem chia lại có thể y nguyên.
         """
         self._check_from_month(from_month)
         unit_target = self._required_unit_plan().annual_enrollment_target
@@ -679,6 +681,7 @@ class UnitYearPlans:
             seen_pool,
             self.pool_to_share(from_month),
         )
+        require_seen("Phần đơn vị chưa giao", seen_remaining, self.remaining)
         changed: List[PlanLike] = []
         for item in items:
             user = users.get(item.officer_id)
