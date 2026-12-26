@@ -816,13 +816,16 @@ export function NotificationRuleEditor({
                     <Button type="button" variant="ghost" onClick={() => router.back()} disabled={isPending}>
                       Hủy
                     </Button>
+                    {/* Hai nút phải là hai phần tử riêng (`key`): dùng chung một phần tử thì
+                        cú bấm "Tiếp theo" đổi nó thành nút gửi trước khi trình duyệt xử lý
+                        xong cú bấm ấy, và quy tắc tự lưu. */}
                     {currentStep < 4 ? (
-                      <Button type="button" onClick={handleNextClick}>
+                      <Button key="next" type="button" onClick={handleNextClick}>
                         Tiếp theo
                         <ChevronRight className="ml-2 h-4 w-4" />
                       </Button>
                     ) : (
-                      <Button type="submit" disabled={isPending} data-testid="submit-rule">
+                      <Button key="save" type="submit" disabled={isPending} data-testid="submit-rule">
                         {isPending ? (
                           <>
                             <Loader2 className="mr-2 h-4 w-4 animate-spin" />

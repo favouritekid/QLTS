@@ -418,11 +418,26 @@ describe("NotificationRuleEditor — trước bước cuối chỉ nút lưu m�
     await user.click(screen.getByTestId("add-internal-group"));
     expect(mockUpdateMutateAsync).not.toHaveBeenCalled();
     expect(screen.getByText(/Nhóm nhận #2/)).toBeDefined();
+    const inherit = screen.getAllByRole<HTMLInputElement>("radio", { name: "Dùng nội dung từ Bước 2" });
+    expect(inherit.map((radio) => radio.checked)).toEqual([true, true]);
 
     await user.click(screen.getByTestId("add-external-group"));
     expect(mockUpdateMutateAsync).not.toHaveBeenCalled();
     expect(screen.getByText(/Nhóm nhận #3/)).toBeDefined();
     expect(mockPush).not.toHaveBeenCalled();
+  });
+
+  // Trình duyệt vẽ lại màn hình xong mới xử lý nốt cú bấm, jsdom thì ngược lại, nên ở
+  // đây không thấy được lượt lưu nhầm. Canh chính nguyên nhân: nút vừa bấm phải mất đi.
+  it("bấm Tiếp theo sang bước cuối ⇒ nút vừa bấm không biến thành nút lưu", async () => {
+    const { user } = await openStep(/^Người nhận & Kênh gửi/, MOCK_EXISTING_RULE);
+
+    const next = screen.getByRole<HTMLButtonElement>("button", { name: "Tiếp theo" });
+    await user.click(next);
+    expect(screen.getByTestId("submit-rule")).toHaveAttribute("type", "submit");
+    expect(next.type).toBe("button");
+    expect(next).not.toBeInTheDocument();
+    expect(mockUpdateMutateAsync).not.toHaveBeenCalled();
   });
 
   it("không nút nào ở bước 3 gửi biểu mẫu", async () => {
