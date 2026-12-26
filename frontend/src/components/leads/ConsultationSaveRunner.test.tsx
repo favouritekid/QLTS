@@ -109,6 +109,8 @@ const KET_QUA = [
   ketQua("sts20", "Ngừng tư vấn", "negative", true),
 ];
 const TEN: Record<number, string> = { 1: "Học viên A", 2: "Học viên B" };
+/** Giờ hẹn máy chủ đang giữ của từng lead. */
+const henTrenMayChu: Record<number, string | null> = {};
 
 function leadGia(id: number) {
   return {
@@ -118,6 +120,7 @@ function leadGia(id: number) {
     consultation_status: ketQua("sts03", "Có nhu cầu", "neutral"),
     pipeline_stage_id: GIAI_DOAN.id,
     pipeline_stage: GIAI_DOAN,
+    next_activity_at: henTrenMayChu[id] ?? null,
   };
 }
 
@@ -209,6 +212,7 @@ function hoiKhiRoiTrang() {
 beforeEach(() => {
   vi.useFakeTimers();
   mayChu.lenh.length = 0;
+  delete henTrenMayChu[1];
   setApiLoggedOut(false);
   useAuthStore.setState({ user: nguoi(7), isAuthenticated: true });
 });
@@ -298,6 +302,34 @@ describe("một lượt chỉ gửi một lần", () => {
     await troi(6000);
 
     expect(mayChu.lenh).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Giờ hẹn gửi đi
+// ---------------------------------------------------------------------------
+
+describe("giờ hẹn trong lệnh lưu", () => {
+  const TU_CHON = new Date(2030, 0, 12, 10, 15);
+
+  it.each([
+    ["30m", new Date(2030, 0, 10, 14, 59, 42, 500)],
+    ["1h", new Date(2030, 0, 10, 15, 29, 42, 500)],
+    ["tomorrow", new Date(2030, 0, 11, 9)],
+    ["custom", TU_CHON],
+    ["none", null],
+  ] as const)("chọn «%s»: tính từ lúc GỬI chứ không từ lúc chọn", async (scheduleOption, gio) => {
+    await mo(1);
+    act(() =>
+      useConsultationDraftStore
+        .getState()
+        .editFields({ userId: 7, leadId: 1, leadName: TEN[1] }, { scheduleOption, customDateTime: TU_CHON })
+    );
+    chon("Hẹn gọi lại");
+    vi.setSystemTime(new Date(2030, 0, 10, 14, 29, 42, 500));
+    await act(async () => bamLuuNgay());
+
+    expect(mayChu.lenh.map((l) => l.data.scheduled_at)).toEqual([gio?.toISOString() ?? null]);
   });
 });
 
@@ -635,6 +667,31 @@ async function voiKhayChep(viec: (chep: ReturnType<typeof vi.fn>) => Promise<voi
 }
 
 describe("kết quả của lệnh lưu", () => {
+  it("giữ hẹn mà người khác vừa huỷ: máy chủ từ chối, chữ còn nguyên, form thấy hẹn hiện tại rồi lưu lại được", async () => {
+    const hen = new Date(Date.now() + 86_400_000).toISOString();
+    henTrenMayChu[1] = hen;
+    await mo(1);
+    ghi("khách hỏi học phí");
+    fireEvent.click(screen.getByRole("button", { name: "Giữ giờ hẹn này" }));
+    chon("Đồng ý tư vấn");
+    henTrenMayChu[1] = null; // người khác huỷ, màn hình này chưa biết
+    bamLuuNgay();
+    await troi(20);
+    expect(mayChu.lenh[0].data).toMatchObject({ scheduled_at: hen, keep_appointment: true });
+
+    mayChu.lenh[0].hong(loiMayChu(409, "Giờ hẹn bạn chọn giữ không còn nữa."));
+    await troi(400);
+    expect(o(1)).toMatchObject({ phase: "failed", notes: "khách hỏi học phí", uncertainSince: null });
+    expect(screen.getByText(/^Hẹn bạn chọn giữ không còn nữa\./)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Không giữ hẹn" }));
+    bamLuuNgay();
+    await troi(20);
+    expect(mayChu.lenh).toHaveLength(2);
+    expect(mayChu.lenh[1].data).toMatchObject({ notes: "khách hỏi học phí", scheduled_at: null });
+    expect(mayChu.lenh[1].data).not.toHaveProperty("keep_appointment");
+  });
+
   it("hỏng sau khi rời lead: nội dung còn, câu báo có tên và lý do máy chủ, không tự tắt", async () => {
     const man = await luuHongSauKhiRoi(loiMayChu(409, "Lead đã chuyển cho cán bộ khác"));
     expect(o(1)).toMatchObject({ phase: "failed", notes: "nội dung quan trọng" });

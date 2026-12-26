@@ -110,3 +110,17 @@ def test_update_method_system_rejected():
 def test_normal_method_still_accepted_alongside_reserved_guard():
     assert ConsultationCreate(status_id="sts01", method="phone").method == "phone"
     assert ConsultationUpdate(method="call").method == "call"
+
+
+# ===========================================================================
+# Giờ hẹn tính tới phút
+# ===========================================================================
+
+
+@pytest.mark.parametrize("schema", [ConsultationCreate, ConsultationUpdate])
+def test_gio_hen_gui_len_bi_bo_phan_giay(schema):
+    """Màn hình chỉ hiện tới phút: giữ phần giây thì "đúng giờ đang hiện" lại là một giờ khác."""
+    gui = datetime(2030, 1, 10, 14, 30, 59, 750_000, tzinfo=timezone(timedelta(hours=7)))
+
+    assert schema(status_id="sts05", scheduled_at=gui).scheduled_at == gui.replace(second=0, microsecond=0)
+    assert schema(status_id="sts05", scheduled_at=None).scheduled_at is None

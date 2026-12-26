@@ -102,6 +102,11 @@ class EventDefinition:
     default_channels: tuple = ("browser",)       # Tuple[str, ...]
     priority: int = 100                          # lower = higher priority
     dedup_key_template: Optional[str] = None
+    # Phát lại CÙNG khoá thì gửi lại cho người nhận mà tin trước sẽ không bao giờ tới; ai đã có chuông thì
+    # màn hình cũng không báo lại. Chỉ bật khi mỗi lần phát lại là do người dùng vừa làm gì đó: sự kiện quét
+    # định kỳ phát cùng khoá ở mọi lượt, bật lên thì kênh hỏng bao lâu là đẻ thêm tin hỏng bấy lâu. Nơi phát phải
+    # gọi ``withdraw_needless_replacements`` ngay trước khi lưu.
+    resend_undelivered: bool = False
     link_strategy: Optional[str] = None
 
     # Classification (3-tier)
@@ -720,7 +725,10 @@ _CONSULTATION_EVENTS: tuple = (
         # browser-only; Zalo is a post-seed DB customization.
         default_channels=("browser",),
         priority=10,
-        dedup_key_template="reminder:${lead_id}:${consultation_id}",
+        # Theo GIỜ HẸN hiện cho người nhận, không theo lượt tư vấn: dời hẹn thì được nhắc lại, còn ghi
+        # lượt mới mà giữ nguyên giờ đã nhắc thì khách không nhận tin lần hai cho cùng một giờ.
+        dedup_key_template="reminder:${lead_id}:${scheduled_time_vn}",
+        resend_undelivered=True,
         link_strategy="/leads/${lead_id}",
         # Sensitive: contains lead/applicant/user/fee PII or targeted recipient
         privacy="sensitive",
@@ -2350,6 +2358,12 @@ def get_event_by_key(key: str) -> Optional[EventDefinition]:
         if ev.value == key:
             return defn
     return None
+
+
+def allows_replacement(event_key: str) -> bool:
+    """Sự kiện này gửi tin THAY khi tin trước không bao giờ tới (``resend_undelivered``)."""
+    definition = get_event_by_key(event_key)
+    return definition is not None and definition.resend_undelivered
 
 
 def is_public_event(event: SystemEvents) -> bool:

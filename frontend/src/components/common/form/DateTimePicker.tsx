@@ -336,8 +336,7 @@ export function DateTimePicker({
 
   // Handle "Today" button
   const handleToday = React.useCallback(() => {
-    const now = new Date();
-    onChange(now);
+    onChange(set(new Date(), { seconds: 0, milliseconds: 0 }));
   }, [onChange]);
 
   // Determine disabled dates function

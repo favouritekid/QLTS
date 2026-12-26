@@ -3,13 +3,18 @@
 Repository for NotificationDelivery — per-channel delivery tracking.
 """
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from sqlalchemy import select, func, and_, or_, update, exists
+from sqlalchemy import select, func, and_, or_, update, exists, case, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.advisory_lock_keys import NOTIFICATION_DEDUPE_NS
 from app.models.notification_delivery import NotificationDelivery
 from app.repositories.base import BaseRepository
+
+# ``session.info[…]``: mã các tin ``withdraw_needless_replacements`` đã bỏ ở phiên này. Bước sau khi lưu của bộ gửi cầm sẵn
+# danh sách tin vừa tạo, phải bỏ chúng ra.
+WITHDRAWN_DELIVERY_IDS = "withdrawn_delivery_ids"
 
 
 def _build_scope_condition(
@@ -264,7 +269,8 @@ class NotificationDeliveryRepository(BaseRepository[NotificationDelivery]):
 
     async def find_ready_for_retry(self, limit: int = 100) -> List[NotificationDelivery]:
         """
-        Find deliveries ready for retry: status IN (queued, failed) AND next_retry_at <= now.
+        Find deliveries ready for retry: status failed AND next_retry_at <= now. Tin ``queued`` có lịch thì
+        ``take_unqueued`` lo.
 
         Used by sweep_retry_deliveries Beat task.
         """
@@ -273,7 +279,7 @@ class NotificationDeliveryRepository(BaseRepository[NotificationDelivery]):
         result = await self.db.execute(
             select(NotificationDelivery)
             .where(
-                NotificationDelivery.status.in_(["queued", "failed"]),
+                NotificationDelivery.status == "failed",
                 NotificationDelivery.next_retry_at.isnot(None),
                 NotificationDelivery.next_retry_at <= now,
             )
@@ -281,6 +287,47 @@ class NotificationDeliveryRepository(BaseRepository[NotificationDelivery]):
             .limit(limit)
         )
         return list(result.scalars().all())
+
+    async def take_unqueued(self, limit: int, skip_ids: Sequence[int]) -> List[int]:
+        """Tin đang chờ gửi mà mang lịch: ``schedule_unqueued`` để lại, hoặc vừa được bấm "Gửi lại". Gỡ lịch rồi trả mã,
+        người gọi LƯU xong mới xếp hàng: lúc gọi hàng đợi thì không giữ dòng nào, và tin đã vào hàng đợi thì không còn
+        lịch, y như tin vừa tạo. Tin đang ở tay worker (lần xếp trước báo lỗi mà thật ra đã vào) thì để lượt sau, không
+        đợi. ``skip_ids``, tin mà lượt này đã xếp rồi mới có người bấm "Gửi lại", cũng vậy."""
+        delivery_ids = list(await self.db.scalars(
+            select(NotificationDelivery.id)
+            .where(
+                NotificationDelivery.status == "queued",
+                NotificationDelivery.next_retry_at.isnot(None),
+                NotificationDelivery.id.notin_(skip_ids),
+            )
+            .order_by(NotificationDelivery.next_retry_at.asc())
+            .limit(limit)
+            .with_for_update(skip_locked=True)
+        ))
+        if delivery_ids:
+            await self.db.execute(
+                update(NotificationDelivery)
+                .where(NotificationDelivery.id.in_(delivery_ids))
+                .values(next_retry_at=None)
+                .execution_options(synchronize_session=False)
+            )
+        return delivery_ids
+
+    async def schedule_unqueued(self, delivery_ids: List[int]) -> None:
+        """Tin đã lưu mà chưa vào được hàng đợi: để ``take_unqueued`` nhặt lên ngay lượt tới. Lệnh xếp hàng báo lỗi
+        mà thật ra tin đã vào thì worker đang gửi hoặc gửi xong rồi: tin ấy để yên, và đừng chờ nó, chờ là các tin
+        còn lại cũng lỡ lượt."""
+        unqueued = (
+            select(NotificationDelivery.id)
+            .where(NotificationDelivery.id.in_(delivery_ids), NotificationDelivery.status == "queued")
+            .with_for_update(skip_locked=True)
+        )
+        await self.db.execute(
+            update(NotificationDelivery)
+            .where(NotificationDelivery.id.in_(unqueued))
+            .values(next_retry_at=func.now())
+            .execution_options(synchronize_session=False)
+        )
 
     async def get_by_notification_id(
         self, notification_id: int
@@ -715,24 +762,131 @@ class NotificationDeliveryRepository(BaseRepository[NotificationDelivery]):
     # Dedup helpers (used by dispatcher to avoid inline SQL)
     # -----------------------------------------------------------------
 
+    @staticmethod
+    def _will_never_arrive():
+        """Tin chưa tới người nhận và có thể không còn ai gửi nữa: đã thôi thử, bị bỏ qua, hoặc nhà cung cấp
+        báo hỏng khi lần thử cuối đã xong. Xong là: họ đã NHẬN (``sent_at`` không cũ hơn lần thử ấy), hoặc
+        ta đã thôi thử vì chờ họ quá lâu. Người nhận có thể đã có tin thay, nên muốn gửi tin ấy nữa thì phải
+        qua ``revive_unless_replaced``.
+
+        Đừng xét theo ``next_retry_at`` trống: lượt quét xoá nó lúc đưa tin vào hàng đợi, và hàng đợi
+        chậm bao lâu thì tin vẫn là đang chờ. CASE chứ không để biểu thức trần: ``sent_at`` trống cho ra
+        NULL, phủ định vẫn là NULL."""
+        model = NotificationDelivery
+        return case(
+            (
+                or_(
+                    model.status.in_(("dead_lettered", "skipped")),
+                    and_(model.status == "failed", model.sent_at >= model.last_attempt_at),
+                    # Giờ thử trống là từ lúc bấm "Gửi lại" chưa thử lần nào, mà tin cũng thôi chờ gửi: nhà cung cấp báo một
+                    # lần gọi cũ đã tới, rồi lại báo hỏng. Lúc họ báo đã tới thì lịch bị gỡ, worker nhận việc cũng thôi, nên
+                    # chưa chắc còn ai gửi.
+                    and_(model.status == "failed", model.last_attempt_at.is_(None), model.sent_at.isnot(None)),
+                    # Thôi thử rồi nhà cung cấp mới báo hỏng, hoặc worker hẹn lại một tin hỏng hẳn vì kênh đang đóng.
+                    and_(model.status == "failed", model.dead_lettered_at.isnot(None)),
+                ),
+                True,
+            ),
+            else_=False,
+        )
+
+    async def will_never_arrive(self, delivery_id: int) -> bool:
+        """``_will_never_arrive`` của đúng một tin."""
+        return bool(await self.db.scalar(
+            select(self._will_never_arrive()).where(NotificationDelivery.id == delivery_id)
+        ))
+
+    async def lock_message(self, dedupe_key: str, channel: str) -> None:
+        """Mỗi khoá chống trùng ở một kênh, mỗi lúc chỉ MỘT bên được quyết có thêm tin hay không: tác vụ tạo
+        tin thay cho tin hỏng hẳn (``withdraw_needless_replacements``), hoặc bên muốn gửi lại chính tin hỏng ấy
+        (``revive_unless_replaced``).
+
+        Không chờ nhau thì cả hai cùng thấy "chưa có tin nào khác" và người nhận được giao hai tin. Bên giữ khoá này
+        phải lưu ngay, không được gọi hàng đợi hay Redis nữa: bên kia có khi là một người đang chờ trên web."""
+        await self.db.execute(
+            text("SELECT pg_advisory_xact_lock(CAST(:ns AS integer), hashtext(CAST(:k AS text)))"),
+            {"ns": NOTIFICATION_DEDUPE_NS, "k": f"{channel}:{dedupe_key}"},
+        )
+
+    async def has_replacement(self, delivery: NotificationDelivery) -> bool:
+        """Người nhận của ``delivery`` có một tin KHÁC cùng sự kiện, khoá và kênh, đã tới hoặc còn sẽ tới."""
+        model = NotificationDelivery
+        query = select(model.id).where(
+            model.id != delivery.id,
+            model.event == delivery.event,
+            model.dedupe_key == delivery.dedupe_key,
+            model.channel == delivery.channel,
+            model.user_id == delivery.user_id if delivery.recipient_kind == "internal"
+            else model.destination == delivery.destination,
+            self._will_never_arrive().is_(False),
+        )
+        return bool(await self.db.scalar(select(query.exists())))
+
+    async def revive_unless_replaced(self, delivery: NotificationDelivery) -> bool:
+        """Giành quyền gửi một tin hỏng thuộc sự kiện cho gửi tin thay. ``False``: người nhận đã có tin khác.
+        ``True``: tin này lại được tính là sẽ tới, người gọi phải LƯU rồi mới gửi hay xếp hàng.
+
+        Người gọi đang giữ dòng của tin: ai cũng giữ dòng trước rồi mới xin ``lock_message`` thì không đợi vòng.
+        Hai tin cùng KHÔNG có khoá chống trùng thì chẳng liên quan gì nhau."""
+        if delivery.dedupe_key:
+            await self.lock_message(delivery.dedupe_key, delivery.channel)
+            if await self.has_replacement(delivery):
+                return False
+        # Giờ nhà cung cấp nhận là của lần gửi cũ. Để sót thì lần này hỏng tạm mà đồng hồ máy vừa lùi là tin lại bị coi
+        # như hỏng hẳn, không ai thử lại nữa.
+        delivery.sent_at = None
+        delivery.dead_lettered_at = None
+        return True
+
+    async def withdraw_needless_replacements(self, event: str) -> None:
+        """Bỏ những tin giao dịch này vừa tạo cho người đã có tin khác. Gọi NGAY TRƯỚC KHI LƯU.
+
+        Lúc xét thì tin cũ hỏng hẳn nên mới tạo tin thay; từ lúc ấy tới giờ người vận hành hay worker có thể đã giành
+        gửi chính tin cũ. Giữ ``lock_message`` ngay từ lúc xét cũng tránh được, nhưng sau đó còn hỏi Redis cho từng
+        người của từng hẹn: Redis treo bao lâu là người bấm "Gửi lại" đợi bấy lâu.
+
+        Hai tin cùng KHÔNG có khoá chống trùng thì chẳng liên quan gì nhau. Chuông không gửi lại được nên không xét."""
+        model = NotificationDelivery
+        created = await self.db.scalars(
+            select(model)
+            .where(
+                model.event == event,
+                # ``now()`` đứng yên suốt một giao dịch và là giá trị mặc định của ``created_at``.
+                model.created_at == func.now(),
+                model.dedupe_key.isnot(None),
+                model.channel != "browser",
+            )
+            .order_by(model.dedupe_key, model.channel, model.id)
+        )
+        for delivery in created.all():
+            await self.lock_message(delivery.dedupe_key, delivery.channel)
+            if await self.has_replacement(delivery):
+                await self.db.delete(delivery)
+                await self.db.flush()
+                self.db.info.setdefault(WITHDRAWN_DELIVERY_IDS, set()).add(delivery.id)
+
     async def find_existing_user_ids_by_dedupe(
         self,
         user_ids: List[int],
         dedupe_key: str,
         channel: str,
+        ignore_undelivered: bool,
     ) -> set:
-        """Return set of user_ids that already have a delivery with same dedupe_key+channel."""
+        """Return set of user_ids that already have a delivery with same dedupe_key+channel.
+
+        ``ignore_undelivered``: tin sẽ không bao giờ tới thì không tính là đã có."""
         if not user_ids or not dedupe_key:
             return set()
-        result = await self.db.execute(
-            select(NotificationDelivery.user_id).where(
-                and_(
-                    NotificationDelivery.user_id.in_(user_ids),
-                    NotificationDelivery.dedupe_key == dedupe_key,
-                    NotificationDelivery.channel == channel,
-                )
+        query = select(NotificationDelivery.user_id).where(
+            and_(
+                NotificationDelivery.user_id.in_(user_ids),
+                NotificationDelivery.dedupe_key == dedupe_key,
+                NotificationDelivery.channel == channel,
             )
         )
+        if ignore_undelivered:
+            query = query.where(self._will_never_arrive().is_(False))
+        result = await self.db.execute(query)
         return {row[0] for row in result.fetchall()}
 
     async def exists_external_delivery(
@@ -740,15 +894,16 @@ class NotificationDeliveryRepository(BaseRepository[NotificationDelivery]):
         dedupe_key: str,
         channel: str,
         destination: str,
+        ignore_undelivered: bool,
     ) -> bool:
-        """Check if an external delivery with same dedupe_key+channel+destination exists."""
-        result = await self.db.execute(
-            select(NotificationDelivery.id)
-            .where(
-                NotificationDelivery.dedupe_key == dedupe_key,
-                NotificationDelivery.channel == channel,
-                NotificationDelivery.destination == destination,
-            )
-            .limit(1)
+        """Check if an external delivery with same dedupe_key+channel+destination exists.
+
+        ``ignore_undelivered``: tin sẽ không bao giờ tới thì không tính là đã có."""
+        query = select(NotificationDelivery.id).where(
+            NotificationDelivery.dedupe_key == dedupe_key,
+            NotificationDelivery.channel == channel,
+            NotificationDelivery.destination == destination,
         )
-        return result.scalar_one_or_none() is not None
+        if ignore_undelivered:
+            query = query.where(self._will_never_arrive().is_(False))
+        return bool(await self.db.scalar(select(query.exists())))

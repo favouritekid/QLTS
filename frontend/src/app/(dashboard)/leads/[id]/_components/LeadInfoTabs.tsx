@@ -372,6 +372,7 @@ export function LeadInfoTabs({
                   method?: string;
                   notes?: string;
                   scheduled_at?: string;
+                  is_active_appointment?: boolean;
                   consultation_status?: { name?: string; color_code?: string; outcome_type?: string };
                   officer?: { full_name?: string };
                 }) : null;
@@ -452,7 +453,12 @@ export function LeadInfoTabs({
 
                     {/* Row 3: Scheduled follow-up */}
                     {scheduledAt && (
-                      <div className="flex items-center gap-1 text-xs text-info-600 pl-9 mt-1">
+                      <div
+                        className={cn(
+                          "flex items-center gap-1 text-xs pl-9 mt-1",
+                          consultData?.is_active_appointment ? "text-info-600" : "text-muted-foreground"
+                        )}
+                      >
                         <Clock className="w-3 h-3" />
                         <span suppressHydrationWarning>Hẹn: {new Date(scheduledAt).toLocaleString("vi-VN", {
                           day: "2-digit",

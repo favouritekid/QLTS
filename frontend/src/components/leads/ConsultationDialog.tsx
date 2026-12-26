@@ -4,6 +4,7 @@
 import { useEffect, useMemo } from "react";
 import { useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
+import { format } from "date-fns";
 import * as z from "zod";
 import { Loader2 } from "lucide-react";
 
@@ -46,12 +47,19 @@ import {
   SELECTABLE_CONSULTATION_METHODS,
   getConsultationMethodMeta,
 } from "@/lib/constants/consultation-methods";
+import { isSameAppointmentTime } from "@/lib/leads/appointment-clock";
 import { showsLossReasonNote } from "@/lib/stores/consultation-draft.store";
 import type { Consultation, ConsultationUpdate } from "@/types/lead.types";
 
 // Unified validation schema with optional fields for flexibility
 const consultationSchema = z.object({
   scheduled_at: z.date().optional().nullable(),
+  /**
+   * Giờ hẹn mà người dùng đã tính tới khi quyết định về giờ; `null` là đang không có hẹn. Trống là họ chưa đụng tới
+   * giờ. Chọn ở ô giờ thì là giờ lúc mở khung; người khác vừa đổi hẹn mà họ bấm một nút ở dòng báo thì là giờ vừa đổi.
+   * Không gửi lên máy chủ.
+   */
+  known_appointment: z.string().nullable().optional(),
   status_id: z.string().optional(),
   notes: z.string().max(1000, "Ghi chú không được quá 1000 ký tự").optional(),
   method: z.enum(SELECTABLE_CONSULTATION_METHODS).optional(),
@@ -69,8 +77,92 @@ interface ConsultationDialogProps {
   leadId: number;
   /** Existing consultation for edit mode (null/undefined = create mode) */
   consultation?: Consultation | null;
+  /**
+   * Giờ hẹn HIỆN TẠI của lượt đang sửa. `consultation` là ảnh chụp lúc mở khung, đổi nó là nạp lại form và mất chữ
+   * đang gõ; người khác dời / huỷ hẹn trong lúc ấy thì chỉ giá trị này đổi.
+   */
+  currentScheduledAt?: string | null;
   /** Dialog mode: "create" for new consultation, "edit" for updating existing */
   mode: "create" | "edit";
+}
+
+const formatAppointment = (at: string | Date) => format(new Date(at), "HH:mm dd/MM");
+
+/**
+ * Bấm Cập Nhật thì giờ hẹn ra sao, khi người khác có thể vừa đổi nó lúc khung đang mở.
+ * - "keep": người dùng chưa đụng tới giờ. Không gửi giờ, hẹn hiện tại giữ nguyên.
+ * - "save": gửi ô giờ, kèm giờ đang thấy. Ô giờ trùng giờ đang thấy cũng gửi: màn hình có thể chưa biết hẹn vừa đổi
+ *   thêm lần nữa, không gửi thì báo đã lưu trong khi hẹn thật là giờ khác. Hẹn đúng giờ ấy thì máy chủ không đổi gì.
+ * - "ask": người dùng đã quyết định về giờ mà hẹn lại vừa đổi sang giờ họ chưa tính tới, nên chưa được lưu: gửi luôn
+ *   là đè lên thứ họ có thể chưa kịp thấy, còn tự bỏ giờ trong ô thì họ tưởng hẹn đúng giờ ấy.
+ */
+type AppointmentOutcome = "keep" | "save" | "ask";
+
+const getAppointmentOutcome = (
+  current: string | null,
+  {
+    scheduled_at: chosen,
+    known_appointment: known,
+  }: Pick<ConsultationFormValues, "scheduled_at" | "known_appointment">
+): AppointmentOutcome => {
+  if (known === undefined) return "keep";
+  return [chosen, known].some((at) => isSameAppointmentTime(at, current)) ? "save" : "ask";
+};
+
+interface ChangedAppointmentNoteProps {
+  /** Giờ hẹn người khác vừa đặt; `null` là hẹn vừa bị bỏ. */
+  current: string | null;
+  /** Giờ đang nằm trong ô giờ. */
+  chosen: Date | null | undefined;
+  outcome: AppointmentOutcome;
+  disabled: boolean;
+  onTakeCurrent: () => void;
+  onOverwrite: () => void;
+}
+
+/** Báo hẹn vừa bị người khác đổi, nói bấm Cập Nhật thì sao, và cho chọn theo giờ nào. */
+function ChangedAppointmentNote({
+  current,
+  chosen,
+  outcome,
+  disabled,
+  onTakeCurrent,
+  onOverwrite,
+}: ChangedAppointmentNoteProps) {
+  const renderAction = (label: string, onClick: () => void) => (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={onClick}
+      className="inline-flex min-h-11 items-center font-medium text-primary hover:underline sm:min-h-0"
+    >
+      {label}
+    </button>
+  );
+  const takeCurrent = renderAction(current ? "Giữ giờ mới" : "Để trống", onTakeCurrent);
+  const overwrite = renderAction(chosen ? `Đặt ${formatAppointment(chosen)}` : "Bỏ hẹn", onOverwrite);
+
+  return (
+    <p
+      role="status"
+      className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800"
+    >
+      {current
+        ? `Lịch hẹn của lượt này vừa đổi thành ${formatAppointment(current)}.`
+        : "Lịch hẹn của lượt này vừa bị bỏ."}{" "}
+      {outcome === "ask" && (
+        <>
+          Chọn trước khi lưu: {takeCurrent} hoặc {overwrite}.
+        </>
+      )}
+      {outcome === "keep" && <>Bấm Cập Nhật không đổi lịch hẹn. Muốn đổi, bấm {overwrite}.</>}
+      {outcome === "save" && (
+        <>
+          Bấm Cập Nhật là {chosen ? `đặt ${formatAppointment(chosen)}` : "bỏ hẹn"}. Đổi ý, bấm {takeCurrent}.
+        </>
+      )}
+    </p>
+  );
 }
 
 /**
@@ -107,6 +199,7 @@ export function ConsultationDialog({
   onOpenChange,
   leadId,
   consultation,
+  currentScheduledAt,
   mode,
 }: ConsultationDialogProps) {
   const isCreate = mode === "create";
@@ -178,6 +271,17 @@ export function ConsultationDialog({
   }, [allStatuses, watchedStatusId]);
   const showLossReason = showsLossReason(selectedStatus);
 
+  const openedAppointment = consultation?.scheduled_at ?? null;
+  const currentAppointment = currentScheduledAt === undefined ? openedAppointment : currentScheduledAt;
+  const [chosenAppointment, knownAppointment] = useWatch({
+    control: form.control,
+    name: ["scheduled_at", "known_appointment"],
+  });
+  // Xét cả giờ đã biết: hẹn dời đi rồi quay về đúng giờ lúc mở khung vẫn là vừa đổi với người đã theo giờ ở giữa.
+  const isAppointmentChangedElsewhere =
+    open &&
+    !isSameAppointmentTime(currentAppointment, chosenAppointment) &&
+    [openedAppointment, knownAppointment].some((at) => !isSameAppointmentTime(at, currentAppointment));
 
   // Reset/populate form when dialog opens
   useEffect(() => {
@@ -303,15 +407,25 @@ export function ConsultationDialog({
         }
       );
     } else if (isEdit && consultation) {
+      const appointmentOutcome = getAppointmentOutcome(currentAppointment, data);
+      if (appointmentOutcome === "ask") {
+        toast.error("Lịch hẹn của lượt này vừa đổi", {
+          description: "Chọn theo giờ nào ở dòng báo ngay trên nút Cập Nhật rồi lưu lại.",
+        });
+        return;
+      }
+
       // Edit mode: partial update
       const updateData: ConsultationUpdate & {
         loss_reason_code?: string | null;
         loss_reason_note?: string;
       } = {};
-      if (data.scheduled_at) {
-        updateData.scheduled_at = data.scheduled_at.toISOString();
-      } else {
-        updateData.scheduled_at = null;
+      // Chỉ gửi khi người dùng đụng tới giờ: hộp thoại mở từ trước còn giữ giờ cũ, gửi kèm
+      // là sửa mỗi ghi chú cũng kéo lùi lịch hẹn người khác vừa dời, và nhắc lại lần nữa.
+      if (appointmentOutcome === "save") {
+        updateData.scheduled_at = data.scheduled_at?.toISOString() ?? null;
+        // Đúng giờ người dùng đã biết: hẹn không đổi từ lúc mở khung, hoặc đã đổi và họ đồng ý đè lên giờ này.
+        updateData.expected_scheduled_at = currentAppointment;
       }
       // FE5: form seed status_id = giá trị hiện tại nên LUÔN truthy → nếu gửi
       // vô điều kiện thì sửa mỗi ghi chú vẫn PATCH kèm status_id cũ (BE nhận
@@ -410,7 +524,13 @@ export function ConsultationDialog({
                   <FormControl>
                     <DateTimePicker
                       value={field.value}
-                      onChange={field.onChange}
+                      onChange={(date) => {
+                        if (knownAppointment === undefined) {
+                          form.setValue("known_appointment", openedAppointment);
+                        }
+                        // Bấm Xóa thì ô giờ báo `undefined`: biểu mẫu sẽ hiện lại giờ ban đầu, trong khi lưu là bỏ hẹn.
+                        field.onChange(date ?? null);
+                      }}
                       placeholder="Chọn ngày giờ"
                       minDate={isCreate ? new Date() : undefined}
                       error={form.formState.errors.scheduled_at?.message}
@@ -543,6 +663,26 @@ export function ConsultationDialog({
                     <FormMessage />
                   </FormItem>
                 )}
+              />
+            )}
+
+            {isAppointmentChangedElsewhere && (
+              <ChangedAppointmentNote
+                current={currentAppointment}
+                chosen={chosenAppointment}
+                outcome={getAppointmentOutcome(currentAppointment, {
+                  scheduled_at: chosenAppointment,
+                  known_appointment: knownAppointment,
+                })}
+                disabled={isSubmitting}
+                // Nút này chỉ hiện sau khi đã chọn giờ hoặc đã bấm "Đặt …": khung đã mang dấu "đã sửa" từ lúc ấy.
+                onTakeCurrent={() => {
+                  form.setValue("known_appointment", currentAppointment);
+                  form.setValue("scheduled_at", currentAppointment ? new Date(currentAppointment) : null);
+                }}
+                onOverwrite={() =>
+                  form.setValue("known_appointment", currentAppointment, { shouldDirty: true })
+                }
               />
             )}
 

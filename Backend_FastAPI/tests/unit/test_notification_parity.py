@@ -576,6 +576,14 @@ class TestCatalogParity:
                 )
         assert not issues, f"Resolver config issues:\n" + "\n".join(issues)
 
+    def test_chi_nhac_hen_moi_gui_lai_nguoi_chua_nhan(self):
+        """Sự kiện quét định kỳ phát cùng khoá ở mọi lượt: bật cờ này thì kênh hỏng bao lâu là đẻ thêm
+        tin hỏng bấy lâu. Bật cho sự kiện nào nữa thì nơi phát sự kiện ấy phải gọi ``withdraw_needless_replacements``
+        ngay trước khi lưu, kẻo bấm "Gửi lại" đúng lúc ấy là người nhận có hai tin."""
+        assert [event for event, defn in EVENT_CATALOG.items() if defn.resend_undelivered] == [
+            SystemEvents.CONSULTATION_REMINDER
+        ]
+
     def test_catalog_channels_are_canonical(self):
         """Catalog default_channels must only use canonical values."""
         CANONICAL = {"browser", "email", "zalo", "sms"}

@@ -68,6 +68,7 @@ def test_delivery_failure_increments_attempt_count_exactly_once():
     delivery.attempt_count = 0
     delivery.max_retries = 5
     delivery.scheduled_for = None
+    delivery.next_retry_at = None
     delivery.recipient_kind = "internal"
     delivery.user_id = 101
     delivery.event = "LEAD_ASSIGNED"
@@ -126,6 +127,7 @@ def test_quota_exhausted_at_max_retries_dead_letters():
     delivery.attempt_count = 5  # already at max
     delivery.max_retries = 5
     delivery.scheduled_for = None
+    delivery.next_retry_at = None
     delivery.recipient_kind = "external"
     delivery.user_id = None
     delivery.event = "LEAD_CREATED"
@@ -169,6 +171,7 @@ def test_circuit_breaker_open_at_max_retries_dead_letters():
     delivery.attempt_count = 5  # already at max
     delivery.max_retries = 5
     delivery.scheduled_for = None
+    delivery.next_retry_at = None
     delivery.recipient_kind = "internal"
     delivery.user_id = 101
     delivery.event = "LEAD_ASSIGNED"
@@ -213,6 +216,7 @@ def test_quota_exhausted_deferral_increments_attempt_count():
     delivery.attempt_count = 0
     delivery.max_retries = 5
     delivery.scheduled_for = None
+    delivery.next_retry_at = None
     delivery.recipient_kind = "external"
     delivery.user_id = None
     delivery.event = "LEAD_CREATED"
@@ -255,6 +259,7 @@ def test_circuit_breaker_open_deferral_increments_attempt_count():
     delivery.attempt_count = 0
     delivery.max_retries = 5
     delivery.scheduled_for = None
+    delivery.next_retry_at = None
     delivery.recipient_kind = "internal"
     delivery.user_id = 101
     delivery.event = "LEAD_ASSIGNED"
@@ -298,6 +303,7 @@ def test_zalo_worker_passes_zalo_zns_provider_for_quota():
     delivery.attempt_count = 0
     delivery.max_retries = 5
     delivery.scheduled_for = None
+    delivery.next_retry_at = None
     delivery.recipient_kind = "external"
     delivery.user_id = None
     delivery.event = "LEAD_CREATED"
@@ -366,6 +372,7 @@ def test_retry_sweep_clears_next_retry_at_and_commits():
     session.execute = AsyncMock()
     session.commit = AsyncMock()
     repo = MagicMock()
+    repo.take_unqueued = AsyncMock(return_value=[])
     repo.find_ready_for_retry = AsyncMock(return_value=[delivery])
 
     @asynccontextmanager
@@ -398,8 +405,8 @@ def test_retry_sweep_clears_next_retry_at_and_commits():
     ]
     assert len(update_calls) >= 1
 
-    # Critical: commit() must be called to persist the change
-    assert session.commit.await_count == 1
+    # Critical: commit() must be called to persist the change (lần đầu là để buông các dòng tin mới, trước khi xếp hàng)
+    assert session.commit.await_count == 2
 
 
 @pytest.mark.asyncio
@@ -788,9 +795,7 @@ async def test_dispatch_external_cooldown_not_set_when_prepare_empty():
 
     db = AsyncMock()
     db.flush = AsyncMock()
-    dedup_result = MagicMock()
-    dedup_result.scalar_one_or_none = MagicMock(return_value=None)
-    db.execute = AsyncMock(return_value=dedup_result)
+    db.scalar = AsyncMock(return_value=False)  # khách chưa có tin nào cùng khoá
 
     with patch("app.services.notification_dispatcher.get_rule_for_event", new=AsyncMock(return_value=config)), \
          patch("app.services.notification_dispatcher.get_event", return_value=mock_defn), \
@@ -808,6 +813,7 @@ async def test_dispatch_external_cooldown_not_set_when_prepare_empty():
                        payload={"lead_id": 42, "lead_name": "T"}, dedupe_key="t:42",
                        skip_preference_check=True)
 
+    mock_prepare.assert_awaited_once()
     ext_cooldown = [k for k in redis_set_calls if "cooldown" in k and "+84" in k]
     assert len(ext_cooldown) == 0, f"Cooldown must not be set when prepare returns [], got: {ext_cooldown}"
 
@@ -833,9 +839,7 @@ async def test_dispatch_external_cooldown_set_when_prepare_succeeds():
 
     db = AsyncMock()
     db.flush = AsyncMock()
-    dedup_result = MagicMock()
-    dedup_result.scalar_one_or_none = MagicMock(return_value=None)
-    db.execute = AsyncMock(return_value=dedup_result)
+    db.scalar = AsyncMock(return_value=False)  # khách chưa có tin nào cùng khoá
 
     with patch("app.services.notification_dispatcher.get_rule_for_event", new=AsyncMock(return_value=config)), \
          patch("app.services.notification_dispatcher.get_event", return_value=mock_defn), \
@@ -893,6 +897,8 @@ def test_consultation_reminder_task_sets_reminder_sent_and_no_crash():
 
     session = AsyncMock()
     session.execute = AsyncMock(return_value=db_result)
+    session.scalar = AsyncMock(return_value=None)  # giờ hẹn này chưa có chuông nhắc nào
+    session.scalars = AsyncMock(return_value=MagicMock(all=MagicMock(return_value=[])))  # lượt này chưa tạo tin gửi nào
     session.flush = AsyncMock()
     session.commit = AsyncMock()
 

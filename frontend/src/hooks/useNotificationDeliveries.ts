@@ -7,6 +7,7 @@
  */
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { AxiosError } from "axios";
+import { toast } from "sonner";
 
 import { api } from "@/lib/api/client";
 import { API_ENDPOINTS } from "@/lib/api/endpoints";
@@ -235,6 +236,13 @@ export function useReplayDelivery() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: notificationDeliveryKeys.all });
+    },
+    // Máy chủ từ chối khi người nhận đã có tin khác thay cho tin này: phải nói ra, kẻo tưởng nút hỏng.
+    onError: (error) => {
+      const detail = error.response?.data?.detail;
+      toast.error("Không gửi lại được", {
+        description: typeof detail === "string" ? detail : undefined,
+      });
     },
   });
 }

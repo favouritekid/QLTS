@@ -9,8 +9,9 @@ C2: exponential backoff retry, permanent/transient error classification,
 Flow:
   1. Load delivery by ID
   2. Check idempotency (skip if not in queued/failed)
-  3. Re-check scheduled_for (re-enqueue if too early)
-  4. Re-check consent/preference (permanent skip if revoked)
+  3. Re-check scheduled_for of a queued delivery (re-enqueue if too early)
+  4. Ask consent/preference, quota, breaker; only then lock the row, re-check 2, skip a failed one whose next_retry_at
+     is still ahead
   5. Call channel.execute_delivery(delivery, db)
   6. On success: mark_sent
   7. On failure: classify error → transient (retry w/ backoff) or permanent (dead-letter)
@@ -55,6 +56,11 @@ PERMANENT_ERRORS = frozenset({
 RETRY_BACKOFF_BASE = 60      # seconds
 RETRY_BACKOFF_MAX = 3600     # cap at 1 hour
 
+# Dấu ở phần đầu (header) của một việc trong hàng đợi: việc này xếp cho tin đang chờ gửi, chỉ để thử lần đầu kể từ lúc
+# tạo tin hay lúc bấm "Gửi lại". Việc của lô tin tới giờ thử lại thì không mang. Đừng đổi thành tham số của hàm: lùi về
+# bản trước thì worker cũ bỏ qua header lạ mà vẫn gửi, còn gặp tham số lạ thì việc ấy hỏng.
+FIRST_ATTEMPT = "first_attempt"
+
 
 def _is_permanent_error(error_reason: str) -> bool:
     """Check if error is permanent (no point retrying)."""
@@ -85,6 +91,82 @@ def _calculate_next_retry(attempt_count: int) -> datetime:
     return datetime.now(timezone.utc) + timedelta(seconds=delay)
 
 
+async def _close_first_attempt(session, delivery_id: int) -> bool:
+    """Việc thử lần đầu (``FIRST_ATTEMPT``) thấy tin không còn phải gửi: nhà cung cấp vừa báo một lần gọi trước đã tới.
+    Ghi là lần thử đầu đã dùng rồi trả ``True``: người gọi bỏ việc. ``False``: vừa có người bấm "Gửi lại", phải gửi.
+
+    Không ghi thì bên ấy báo hỏng tiếp một lần gọi khác là việc còn lại của tin trong hàng đợi thấy "hỏng mà chưa ai thử"
+    nên gửi, người nhận có hai tin. Lời báo hỏng ấy mà tới ngay lúc đang đợi dòng thì cũng bỏ việc. Xét và ghi trong cùng
+    một lần giữ dòng, kẻo ghi "đã dùng" lên lần thử mà người vừa bấm "Gửi lại" xin thêm."""
+    from app.models.notification_delivery import NotificationDelivery
+
+    delivery = await session.get(
+        NotificationDelivery, delivery_id, with_for_update=True, populate_existing=True
+    )
+    settled = not delivery or delivery.status != "queued"
+    if delivery and settled:
+        delivery.attempt_count = max(delivery.attempt_count, 1)
+    await session.commit()
+    return settled
+
+
+async def _claim_for_sending(session, delivery_id: int, first_attempt: bool, can_send: bool):
+    """Giữ dòng của tin rồi xét lại nó từ đầu. ``None``: lúc này không có gì để gửi. Người gọi giữ dòng ấy tới khi lưu
+    xong kết quả gửi. ``first_attempt``: việc đang làm có mang dấu ``FIRST_ATTEMPT`` không. ``can_send`` sai (kênh đang
+    đóng, người nhận không còn được nhận): người gọi chỉ hẹn lại hoặc bỏ hẳn tin.
+
+    Một tin có thể nằm trong hàng đợi hai lần (lượt quét vừa xếp thì người vận hành bấm "Gửi lại"): hai worker cùng thấy
+    "chờ gửi" là cùng gửi."""
+    from app.core.event_catalog import allows_replacement
+    from app.models.notification_delivery import NotificationDelivery
+    from app.repositories.notification_delivery_repository import NotificationDeliveryRepository
+
+    repo = NotificationDeliveryRepository(session)
+    while True:
+        delivery = await session.get(
+            NotificationDelivery, delivery_id, with_for_update=True, populate_existing=True
+        )
+        if not delivery or delivery.status not in ("queued", "failed"):
+            if first_attempt:
+                await _close_first_attempt(session, delivery_id)
+            return None
+        # Tin nằm hai lần trong hàng đợi mà việc kia đã thử nó rồi thì việc này thừa. Tin đang ghi là hỏng cũng đừng gửi:
+        # có khi nhà cung cấp vừa báo hỏng một lần gọi CŨ, còn lần của việc kia thì đã tới, gửi nữa là người nhận có hai
+        # tin. Thử lại là phần của lượt quét. Chưa ai thử (họ báo một lần trước đã tới rồi lại báo hỏng) thì vẫn gửi.
+        if first_attempt and delivery.status == "failed" and delivery.attempt_count:
+            return None
+        # Còn hẹn giờ thử lại ở phía trước thì đây là lần xếp hàng thừa: lần thử trước vừa hỏng tạm. Gửi ngay là chưa kịp
+        # nghe nhà cung cấp báo lần ấy thật ra đã tới, người nhận có hai tin. Lượt quét thử lại sẽ xếp tin này vào đúng
+        # giờ. Lịch của tin đang chờ gửi thì khác, nó chỉ để lượt quét nhìn thấy tin: không phải đợi.
+        # Phải xét TRƯỚC khi làm tin sống lại: tin được tính là sắp tới mà lúc này chưa gửi thì tác vụ nhắc thôi tạo tin
+        # thay, người nhận đợi oan tới giờ thử lại.
+        now = datetime.now(timezone.utc)
+        if delivery.status == "failed" and delivery.next_retry_at and delivery.next_retry_at > now:
+            # Nhích lịch để lượt quét đang dở nhận ra tin chưa được thử: nó chỉ xoá đúng lịch nó đã đọc. Để nguyên thì
+            # lúc đồng hồ máy vừa lùi, nó xoá lịch của tin vừa bị bỏ qua ở đây và không còn ai gửi tin ấy.
+            delivery.next_retry_at += timedelta(microseconds=1)
+            await session.commit()
+            return None
+        if not (
+            delivery.status == "failed"
+            and allows_replacement(delivery.event)
+            and await repo.will_never_arrive(delivery_id)
+        ):
+            return delivery
+        if not can_send:
+            # Chưa gửi được thì tin vẫn là hỏng hẳn, và phải ghi ra: chỉ hẹn lại thôi thì giờ thử mới làm nó được tính
+            # là sắp tới, người nhận lại đợi oan như trên. Tới lúc gửi được mới xét tiếp như dưới đây.
+            delivery.dead_lettered_at = now
+            return delivery
+        # Tin đã tính là không bao giờ tới mà việc của nó còn trong hàng đợi: gửi như mọi tin hỏng khác, trừ khi người
+        # nhận đã có tin thay. Lưu ngay: tác vụ nhắc phải thấy tin này lại sắp tới để khỏi tạo tin thay, và khoá của lần
+        # nhắc không được giữ trong lúc gọi nhà cung cấp. Lưu là nhả cả dòng, bên khác có thể vừa đổi tin nên xét lại
+        # từ đầu.
+        if not await repo.revive_unless_replaced(delivery):
+            return None
+        await session.commit()
+
+
 # =============================================================================
 # Main delivery execution task
 # =============================================================================
@@ -108,44 +190,93 @@ def execute_notification_delivery(self, delivery_id: int):
     task_name = "execute_notification_delivery"
     task_log = logging.getLogger(task_name)
     task_log.info(f"Executing delivery {delivery_id}")
+    # Đừng đọc ở ``request.headers``: bên xếp việc có bật Sentry thì chỗ ấy chỉ còn phần Sentry thêm vào.
+    first_attempt = bool(self.request.get(FIRST_ATTEMPT))
 
     async def _run():
         from app.models.notification_delivery import NotificationDelivery
+        from app.repositories.notification_delivery_repository import NotificationDeliveryRepository
         from app.services.notification_channels import get_channel
         from app.services import notification_delivery_service
 
         async with task_db_session() as session:
-            # 1. Load delivery
+            # 1. Load delivery. CHƯA giữ dòng: từ đây tới bước 4d còn gọi hàng đợi và Redis, bên ấy treo thì lâu bao
+            # nhiêu cũng có thể. Giữ dòng lúc ấy là lượt quét thử lại đứng đợi, mà nó đang giữ dòng của các tin khác
+            # trong lô: người bấm "Gửi lại" một tin chẳng liên quan phải đợi theo tới khi yêu cầu hết hạn.
             delivery = await session.get(NotificationDelivery, delivery_id)
             if not delivery:
                 task_log.warning(f"Delivery {delivery_id} not found")
                 return {"status": "not_found", "delivery_id": delivery_id}
 
             # 2. Idempotency: only process queued or failed (retry)
-            if delivery.status not in ("queued", "failed"):
+            if delivery.status not in ("queued", "failed") and (
+                not first_attempt or delivery.attempt_count or await _close_first_attempt(session, delivery_id)
+            ):
                 task_log.info(
                     f"Delivery {delivery_id} status={delivery.status}, skipping"
                 )
                 return {"status": "skipped_idempotent", "delivery_id": delivery_id}
 
-            # 3. Check scheduled_for: re-enqueue if too early
+            # 3. Check scheduled_for: re-enqueue if too early. Tin đã hỏng một lần thì bước của nó tới giờ từ trước rồi,
+            # bước 4d lo giờ thử lại của nó. Hỏi cả tin ấy thì lúc đồng hồ máy vừa lùi, nó cũng bị đặt lại giờ: hàng đợi
+            # mà từ chối thì lượt quét xoá lịch của nó, không còn ai gửi nữa.
             now = datetime.now(timezone.utc)
-            if delivery.scheduled_for and delivery.scheduled_for > now:
+            if delivery.status == "queued" and delivery.scheduled_for and delivery.scheduled_for > now:
                 seconds_until = (delivery.scheduled_for - now).total_seconds()
                 task_log.info(
                     f"Delivery {delivery_id} scheduled for {delivery.scheduled_for}, "
                     f"re-enqueueing in {seconds_until:.0f}s"
                 )
-                execute_notification_delivery.apply_async(
-                    args=[delivery_id],
-                    countdown=seconds_until,
-                )
+                try:
+                    execute_notification_delivery.apply_async(
+                        args=[delivery_id],
+                        countdown=seconds_until,
+                        headers={FIRST_ATTEMPT: True},
+                    )
+                except Exception:
+                    # Celery coi việc lỗi là việc đã xong nên tin không còn trong hàng đợi. Để nó cho lượt quét thử lại,
+                    # kẻo tới lượt dọn tin kẹt quá 30 phút mới có người gửi.
+                    await NotificationDeliveryRepository(session).schedule_unqueued([delivery_id])
+                    await session.commit()
+                    raise
                 return {"status": "re_enqueued", "delivery_id": delivery_id}
 
             # 4. Re-check eligibility (consent/preference)
             # M10: Import from service (not local) to avoid import cycle
             from app.services.notification_delivery_service import check_delivery_eligibility
             skip_reason = await check_delivery_eligibility(session, delivery)
+
+            # 4b. Check quota (D1) — external channels, fail fast
+            quota_ok = True
+            if not skip_reason and delivery.channel in ("zalo", "zalo_bot", "sms"):
+                from app.services import notification_quota_service
+                # v5 Step 13: zalo_bot quota is per-bot, not per-template
+                # like ZNS, so it uses provider="zalo_bot" to keep the
+                # quota row separate from ZNS.
+                quota_provider = (
+                    "zalo_zns" if delivery.channel == "zalo"
+                    else "zalo_bot" if delivery.channel == "zalo_bot"
+                    else "default"
+                )
+                quota_ok = await notification_quota_service.check_quota(
+                    session, delivery.channel, provider=quota_provider
+                )
+
+            # 4c. Check circuit breaker (D2)
+            from app.services import notification_circuit_breaker
+            breaker_ok = True
+            if not skip_reason and quota_ok:
+                breaker_ok = await notification_circuit_breaker.check_channel_health(delivery.channel)
+
+            # 4d. Giữ dòng tới khi gửi xong, rồi xét lại từ đầu.
+            delivery = await _claim_for_sending(
+                session, delivery_id, first_attempt, can_send=not skip_reason and quota_ok and breaker_ok
+            )
+            if delivery is None:
+                task_log.info(f"Delivery {delivery_id} is settled or waits for its retry, skipping")
+                return {"status": "skipped_idempotent", "delivery_id": delivery_id}
+            now = datetime.now(timezone.utc)
+
             if skip_reason:
                 if _is_permanent_error(skip_reason):
                     # Permanent: dead-letter
@@ -160,50 +291,33 @@ def execute_notification_delivery(self, delivery_id: int):
                 task_log.info(f"Delivery {delivery_id} skipped: {skip_reason}")
                 return {"status": "skipped", "reason": skip_reason, "delivery_id": delivery_id}
 
-            # 4b. Check quota (D1) — external channels, fail fast
-            if delivery.channel in ("zalo", "zalo_bot", "sms"):
-                from app.services import notification_quota_service
-                # v5 Step 13: zalo_bot quota is per-bot, not per-template
-                # like ZNS, so it uses provider="zalo_bot" to keep the
-                # quota row separate from ZNS.
-                quota_provider = (
-                    "zalo_zns" if delivery.channel == "zalo"
-                    else "zalo_bot" if delivery.channel == "zalo_bot"
-                    else "default"
-                )
-                quota_ok = await notification_quota_service.check_quota(
-                    session, delivery.channel, provider=quota_provider
-                )
-                if not quota_ok:
-                    max_retries = delivery.max_retries or 5
-                    next_count = (delivery.attempt_count or 0) + 1
-                    if next_count >= max_retries:
-                        await notification_delivery_service.mark_dead_lettered(
-                            session, [delivery_id],
-                            error_reason=f"quota_exhausted_max_retries ({max_retries})",
-                        )
-                        await session.commit()
-                        task_log.warning(
-                            f"Delivery {delivery_id} dead-lettered — quota exhausted after {next_count} deferrals"
-                        )
-                        return {"status": "dead_lettered", "delivery_id": delivery_id}
-                    next_retry = _calculate_next_retry(delivery.attempt_count or 0)
-                    from app.services import notification_delivery_service as nds
-                    await nds.mark_for_retry(
-                        session, delivery_id,
-                        next_retry_at=next_retry,
-                        error_reason="quota_exhausted",
-                        increment_attempt=True,
+            if not quota_ok:
+                max_retries = delivery.max_retries or 5
+                next_count = (delivery.attempt_count or 0) + 1
+                if next_count >= max_retries:
+                    await notification_delivery_service.mark_dead_lettered(
+                        session, [delivery_id],
+                        error_reason=f"quota_exhausted_max_retries ({max_retries})",
                     )
                     await session.commit()
                     task_log.warning(
-                        f"Delivery {delivery_id} deferred — {delivery.channel} quota exhausted"
+                        f"Delivery {delivery_id} dead-lettered — quota exhausted after {next_count} deferrals"
                     )
-                    return {"status": "retry_scheduled", "delivery_id": delivery_id}
+                    return {"status": "dead_lettered", "delivery_id": delivery_id}
+                next_retry = _calculate_next_retry(delivery.attempt_count or 0)
+                from app.services import notification_delivery_service as nds
+                await nds.mark_for_retry(
+                    session, delivery_id,
+                    next_retry_at=next_retry,
+                    error_reason="quota_exhausted",
+                    increment_attempt=True,
+                )
+                await session.commit()
+                task_log.warning(
+                    f"Delivery {delivery_id} deferred — {delivery.channel} quota exhausted"
+                )
+                return {"status": "retry_scheduled", "delivery_id": delivery_id}
 
-            # 4c. Check circuit breaker (D2)
-            from app.services import notification_circuit_breaker
-            breaker_ok = await notification_circuit_breaker.check_channel_health(delivery.channel)
             if not breaker_ok:
                 max_retries = delivery.max_retries or 5
                 next_count = (delivery.attempt_count or 0) + 1
@@ -244,6 +358,9 @@ def execute_notification_delivery(self, delivery_id: int):
             # Update attempt tracking
             delivery.attempt_count = (delivery.attempt_count or 0) + 1
             delivery.last_attempt_at = now
+            # Lịch cũ xong việc ở đây; hỏng tạm thì bên dưới hẹn lại. Để sót lịch ở tin đã gửi được thì nhà cung cấp
+            # báo hỏng về sau là lượt quét gửi nó thêm lần nữa.
+            delivery.next_retry_at = None
             await session.flush()
 
             # 6. Execute (M4: try-finally for symmetric breaker recording)
@@ -384,18 +501,17 @@ def sweep_retry_deliveries(self):
     async def _run():
         from app.utils.redis_lock import acquire_redis_lock
         from app.repositories.notification_delivery_repository import NotificationDeliveryRepository
+        from app.services.notification_delivery_service import enqueue_deliveries
 
-        async with acquire_redis_lock("sweep_retry_deliveries", timeout=120) as acquired:
-            if not acquired:
-                task_log.info("Sweep lock held by another worker, skipping")
-                return {"enqueued": 0, "skipped_lock": True}
+        async with task_db_session() as session:
+            repo = NotificationDeliveryRepository(session)
 
-            async with task_db_session() as session:
-                repo = NotificationDeliveryRepository(session)
+            async with acquire_redis_lock("sweep_retry_deliveries", timeout=120) as acquired:
+                if not acquired:
+                    task_log.info("Sweep lock held by another worker, skipping")
+                    return {"enqueued": 0, "skipped_lock": True}
+
                 ready = await repo.find_ready_for_retry(limit=100)
-
-                if not ready:
-                    return {"enqueued": 0}
 
                 enqueued_ids = []
                 for delivery in ready:
@@ -406,18 +522,35 @@ def sweep_retry_deliveries(self):
                 # next sweep won't re-discover these rows while they're in
                 # the Celery queue. Not atomic with broker enqueue, but
                 # sufficient for the 2-minute sweep interval.
+                #
+                # Chỉ xoá đúng lịch vừa xếp hàng: worker nhận tin ngay thì có thể đã hẹn giờ thử lại mới, hoặc bỏ qua vì
+                # thấy còn sớm. Xoá lịch ấy là không còn ai gửi tin này. Xoá cả lô bằng một câu, sau khi xếp xong: đứt
+                # giữa chừng thì tin nào cũng còn lịch.
                 if enqueued_ids:
-                    from sqlalchemy import update as sa_update
+                    from sqlalchemy import tuple_, update as sa_update
                     from app.models.notification_delivery import NotificationDelivery
                     await session.execute(
                         sa_update(NotificationDelivery)
-                        .where(NotificationDelivery.id.in_(enqueued_ids))
+                        .where(
+                            tuple_(NotificationDelivery.id, NotificationDelivery.next_retry_at)
+                            .in_([(delivery.id, delivery.next_retry_at) for delivery in ready])
+                        )
                         .values(next_retry_at=None)
+                        .execution_options(synchronize_session=False)
                     )
                     await session.commit()
 
-                task_log.info(f"Sweep enqueued {len(enqueued_ids)} deliveries for retry")
-                return {"enqueued": len(enqueued_ids)}
+            # Tin chưa vào được hàng đợi thì xếp SAU, khi đã nhả khoá của lượt quét: hàng đợi treo ở đây bao lâu thì tin
+            # tới giờ thử lại cũng vào hết rồi, và lượt quét kế tiếp vẫn chạy được. Đừng gộp chúng vào lô ở trên: lượt quét
+            # sẽ phải đợi worker gửi xong một tin như thế, tay vẫn giữ dòng của các tin khác, và người bấm "Gửi lại" tin
+            # khác ấy phải đợi theo tới khi yêu cầu hết hạn.
+            unqueued = await repo.take_unqueued(limit=100, skip_ids=enqueued_ids)
+            await session.commit()
+            enqueued = len(enqueued_ids) + await enqueue_deliveries([(delivery_id, 0) for delivery_id in unqueued])
+
+            if enqueued:
+                task_log.info(f"Sweep enqueued {enqueued} deliveries for retry")
+            return {"enqueued": enqueued}
 
     result = run_async_task(
         async_func=_run,
@@ -479,7 +612,7 @@ def reconcile_stale_deliveries(self):
                             error_reason="reconcile: queued_stale_max_retries",
                         )
                     else:
-                        execute_notification_delivery.apply_async(args=[delivery.id])
+                        execute_notification_delivery.apply_async(args=[delivery.id], headers={FIRST_ATTEMPT: True})
                     queued_resolved += 1
 
                 # 2. Sent stale: external channels sent >60min without webhook confirm

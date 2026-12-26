@@ -1158,6 +1158,8 @@ async def update_a_consultation(
     repo = LeadRepository(db)
     consultation = await repo.get_consultation_with_status_stage(consultation_id)
     old_status_id = consultation.consultation_status_id if consultation else None
+    # Chép ra biến ngay: service sửa trên CHÍNH đối tượng này.
+    old_scheduled_at = consultation.scheduled_at if consultation else None
 
     # Capture lead state before update (for cascade dispatch)
     old_lead_consultation_status = lead.consultation_status_id
@@ -1211,6 +1213,22 @@ async def update_a_consultation(
                 dedupe_key=f"lead_status_changed:{lead.id}:{lead.consultation_status_id}",
                 rooms=rooms_for_lead(lead),
             )
+
+    # Giờ hẹn đổi thì danh sách và trang lead của cán bộ phụ trách phải tự làm mới, KHÔNG
+    # xét kết quả có đổi hay không: dời / huỷ không đổi kết quả nên nhánh trên không chạy,
+    # còn đổi cả hai ở lượt không phải mới nhất thì CONSULTATION_UPDATED chỉ tới quản trị.
+    if result.scheduled_at != old_scheduled_at:
+        await safe_dispatch(
+            db=db,
+            event=SystemEvents.LEAD_UPDATED,
+            payload=EventPayload.for_lead_updated(
+                lead, current_user,
+                updated_fields=["next_activity_at"],
+                status_changed=False,
+            ),
+            dedupe_key=f"lead_updated:{lead.id}:{int(datetime.now().timestamp())}",
+            rooms=rooms_for_lead(lead),
+        )
 
     return result
 
