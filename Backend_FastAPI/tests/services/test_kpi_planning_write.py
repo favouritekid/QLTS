@@ -1239,6 +1239,62 @@ async def test_cau_csdl_cuoi_qua_nua_dem_thi_thang_vua_dong_dung_yen(
         assert sau != truoc, "thao tác phải có tác dụng từ tháng 8"
 
 
+async def _sua_muc_cap_nam(s, pid):
+    await kps.update_plan(
+        s,
+        await lay(s, pid),
+        sla_target=71,
+        response_time_target=3,
+        reason=LY_DO,
+        user_id=None,
+    )
+
+
+async def test_sua_muc_cap_nam_qua_dau_thang_thi_van_luu(don_vi, het_thang_7):
+    """Mục tiêu liên hệ và số giờ phản hồi là của cả năm: tháng 7 vừa đóng không liên quan."""
+    pid = await lap(don_vi, 200)
+    truoc = await doc(pid)
+    await _keo_qua_nua_dem(
+        lambda s: _sua_muc_cap_nam(s, pid), het_thang_7, "cau_cuoi"
+    )
+    sau = await doc(pid)
+    assert (sau["sla"], sau["gio"]) == (71, 3)
+    assert kps._month_state(sau["hang_thang"]) == kps._month_state(truoc["hang_thang"])
+
+
+async def _lap_nam_nay(s, don_vi):
+    await kps.create_plan(s, unit_id=don_vi, fiscal_year=NAM, annual_target=100)
+
+
+async def _xoa_don_vi(s, pid):
+    await kps.delete_plan(s, await lay(s, pid), reason=LY_DO, user_id=None)
+
+
+@pytest.mark.parametrize("viec", [_lap_nam_nay, _sua_muc_cap_nam, _xoa_don_vi])
+async def test_cau_csdl_cuoi_qua_giao_thua_thi_nam_vua_dong_dung_yen(
+    don_vi, monkeypatch, viec
+):
+    """Thao tác cấp năm đang lưu dở thì sang năm mới: bỏ cả lượt, vết cũng không có."""
+    dung_dong_ho(monkeypatch, 12, 31)
+    lap_moi = viec is _lap_nam_nay
+    ma = don_vi if lap_moi else await lap(don_vi, 200)
+    truoc, vet_truoc = await dem_ke_hoach(), len(await vet())
+    (kq,) = await asyncio.gather(
+        _keo_qua_nua_dem(
+            lambda s: viec(s, ma),
+            lambda: dung_dong_ho(monkeypatch, 1, 1, NAM + 1),
+            "cau_cuoi",
+        ),
+        return_exceptions=True,
+    )
+    assert isinstance(kq, KpiRuleViolation), kq
+    assert kq.error_code == "KPI_YEAR_CLOSED"
+    assert (await dem_ke_hoach(), len(await vet())) == (truoc, vet_truoc)
+    if not lap_moi:
+        ke_hoach = await doc(ma)
+        assert ke_hoach["chay"] and ke_hoach["sla"] != 71
+
+
 async def test_cho_nguoi_lap_truoc_qua_nam_moi_thi_khong_lap_cho_nam_cu(
     don_vi, monkeypatch
 ):

@@ -18,7 +18,6 @@ from typing import Callable, Optional
 
 import structlog
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm.attributes import flag_modified
 
 from app import models
 from app.repositories.lead_repository import LeadRepository
@@ -172,13 +171,18 @@ async def update_lead_cache(
     lead.is_overdue = is_overdue_flag  # True if scheduled time has passed
     lead.next_activity_at = pending_next_activity
 
-    # KPI xếp tháng nhập học theo ``updated_at``. Lead đã về đích mà chỉ tính lại số phụ thì
-    # giữ nguyên ngày ấy, nếu không em nhập học tháng trước nhảy sang tháng này.
-    if is_final_stage and not being_edited and db.is_modified(lead):
-        flag_modified(lead, "updated_at")
+    # KPI xếp tháng nhập học theo ``updated_at``. Lead đã về đích mà chỉ tính lại số
+    # phụ thì giữ nguyên ngày ấy, nếu không em nhập học tháng trước nhảy sang tháng này.
+    # Để CSDL tự giữ số ĐANG lưu chứ không ghi lại số đã đọc: tác vụ đêm không khoá
+    # lead, cán bộ có thể vừa lưu xen vào.
+    keep_updated_at = is_final_stage and not being_edited and db.is_modified(lead)
+    if keep_updated_at:
+        lead.updated_at = models.Lead.updated_at
 
     # 7. Flush (no commit - caller handles transaction)
     await db.flush()
+    if keep_updated_at:
+        await db.refresh(lead, ["updated_at"])
     
     log.debug(
         "Lead cache updated",

@@ -229,6 +229,28 @@ async def test_sua_ho_so_that_thi_ngay_sua_van_doi(don_vi, da_ghi_xuong):
     assert await _dem_thang_7(a) == 0
 
 
+async def test_nguoi_vua_luu_xen_vao_thi_ngay_sua_cua_ho_con_nguyen(don_vi):
+    """
+    Tác vụ đêm không khoá lead. Nó đọc xong, cán bộ mới lưu, rồi nó mới ghi số phụ:
+    ngày sửa phải là của lượt cán bộ vừa lưu, không phải ngày tác vụ đã đọc.
+    """
+    a, em, luc = await _mot_em_nhap_hoc_thang_7(don_vi)
+    async with AsyncSessionLocal() as may, AsyncSessionLocal() as nguoi:
+        lead = await may.get(models.Lead, em)
+        (await nguoi.get(models.Lead, em)).full_name = "Tên vừa sửa"
+        await nguoi.commit()
+        vua_luu = (await nguoi.get(models.Lead, em)).updated_at
+        await update_lead_cache(may, em, lead)
+        # Nơi gọi còn đọc tiếp lead này để trả về cho màn hình.
+        assert lead.updated_at == vua_luu
+        await may.commit()
+    async with AsyncSessionLocal() as s:
+        lead = await s.get(models.Lead, em)
+        assert lead.consultation_count == 1, "tác vụ phải thật sự ghi lại em này"
+        assert (lead.updated_at, lead.full_name) == (vua_luu, "Tên vừa sửa")
+        assert vua_luu != luc
+
+
 async def test_mot_ke_hoach_loi_khong_keo_theo_ke_hoach_khac(don_vi, monkeypatch):
     can_bo = await them_can_bo(2, don_vi)
     ke_hoach = await lap(don_vi, 1200)

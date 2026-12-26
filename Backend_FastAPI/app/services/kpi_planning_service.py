@@ -157,13 +157,18 @@ def _open_month(fiscal_year: int) -> int:
     return ka.open_month(fiscal_year, datetime_helpers.today_vn())
 
 
-def _require_still_open(fiscal_year: int, month: int) -> None:
+def _require_still_open(fiscal_year: int, month: Optional[int] = None) -> None:
     """
     Gọi sau câu CSDL CUỐI CÙNG, với tháng sớm nhất vừa ghi.
 
-    Sang tháng mới trong lúc đang ghi thì tháng ấy đã đóng: ném lỗi để bỏ cả lượt.
+    Sang tháng mới trong lúc đang ghi thì tháng ấy đã đóng: ném lỗi để bỏ cả lượt. Thao
+    tác không ghi tháng nào thì để trống ``month``, chỉ cần năm ấy chưa đóng.
     """
-    ka.require_open_month(fiscal_year, month, _open_month(fiscal_year))
+    opened = _open_month(fiscal_year)
+    if month is None:
+        ka.require_open_year(fiscal_year, opened)
+    else:
+        ka.require_open_month(fiscal_year, month, opened)
 
 
 @dataclass(kw_only=True)
@@ -396,7 +401,7 @@ async def _insert_unit_plan(
         db, plan, action, {}, _plan_state(plan), user_id=created_by, reason=reason
     )
     # Lập kế hoạch luôn chia đủ 12 tháng, nên chỉ cần năm ấy chưa đóng.
-    ka.require_open_year(fiscal_year, _open_month(fiscal_year))
+    _require_still_open(fiscal_year)
     return plan
 
 
@@ -510,7 +515,7 @@ async def update_plan(
             user_id=user_id,
             reason=reason,
         )
-    _require_still_open(plan.fiscal_year, book.open_month)
+    _require_still_open(plan.fiscal_year, book.open_month if changed else None)
     return plan, None
 
 
@@ -527,6 +532,7 @@ async def delete_plan(
     await _audit(
         db, plan, "deleted", before, _plan_state(plan), user_id=user_id, reason=reason
     )
+    _require_still_open(plan.fiscal_year)
     return None, None
 
 
