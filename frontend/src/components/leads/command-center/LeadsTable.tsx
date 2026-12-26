@@ -86,7 +86,7 @@ import { getLeadSourceLabel, getLeadScoreTextColor, getDegreeLevelAbbr } from "@
 import { STAGE_COLORS } from "@/types/pipeline.types";
 import { TableToolbar, type DensityMode } from "./TableToolbar";
 import { BulkActionsBar } from "./BulkActionsBar";
-import { CopyableCell } from "@/components/common/CopyableCell";
+import { PhoneCopyButton, PhoneLink } from "@/components/common/PhoneLink";
 import { ActivityIndicator } from "@/components/common/ActivityIndicator";
 import { UrgencyBadge } from "@/components/common/UrgencyBadge";
 import { EmptyLeadsState } from "./EmptyLeadsState";
@@ -572,19 +572,25 @@ export function LeadsTable({
         maxSize: 340,
       }),
 
-      // Phone column - with copy to clipboard
+      // Cột số: máy chạm thì gọi (kèm nút chép), máy chuột thì bấm là chép
       columnHelper.accessor("phone", {
         header: "SĐT",
-        cell: ({ row }) => (
-          <CopyableCell
-            value={row.original.phone}
-            label="số điện thoại"
-            className="text-muted-foreground font-mono text-sm tabular-nums"
-          />
-        ),
-        size: 120,
-        minSize: 90,
-        maxSize: 180,
+        cell: ({ row }) =>
+          row.original.phone ? (
+            <div className="flex items-center gap-1">
+              <PhoneLink
+                phone={row.original.phone}
+                contactName={row.original.full_name}
+                className="text-muted-foreground font-mono text-sm tabular-nums"
+              />
+              <PhoneCopyButton phone={row.original.phone} contactName={row.original.full_name} />
+            </div>
+          ) : (
+            <span className="text-muted-foreground">—</span>
+          ),
+        size: 140,
+        minSize: 100,
+        maxSize: 200,
       }),
 
       // Ngành column — đồng bộ với card list (trình độ viết tắt CĐ/TC + tên ngành)

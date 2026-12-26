@@ -3,8 +3,9 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { CalendarClock, Phone, Clock, ChevronRight } from "lucide-react";
+import { CalendarClock, Clock, ChevronRight } from "lucide-react";
 
+import { PhoneLink } from "@/components/common/PhoneLink";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -47,7 +48,15 @@ import type { MyAppointmentItem } from "@/lib/api/leads";
 // =============================================================================
 
 // ── Hero: việc cần làm bây giờ ────────────────────────────────────────────────
-function Hero({ item, serverNow }: { item: MyAppointmentItem; serverNow: number }) {
+function Hero({
+  item,
+  serverNow,
+  onDial,
+}: {
+  item: MyAppointmentItem;
+  serverNow: number;
+  onDial?: () => void;
+}) {
   const st = stateOf(item.scheduled_at, serverNow);
   const style = STATE_STYLE[st];
   const delta = new Date(item.scheduled_at).getTime() - serverNow;
@@ -101,10 +110,7 @@ function Hero({ item, serverNow }: { item: MyAppointmentItem; serverNow: number 
                 : "bg-blue-600 hover:bg-blue-600/90",
           )}
         >
-          <a href={`tel:${item.phone}`}>
-            <Phone className="h-4 w-4" />
-            Gọi ngay
-          </a>
+          <PhoneLink phone={item.phone} contactName={item.lead_name} showAction onDial={onDial} />
         </Button>
         <Button asChild variant="outline" className="h-11 flex-1">
           <Link href={`/leads/${item.lead_id}`}>Mở lead</Link>
@@ -249,7 +255,7 @@ export function ReminderBody({ onNavigate }: { onNavigate?: () => void }) {
             <>
               {/* hero chính là hẹn sắp-tới đầu tiên → đường BÂY GIỜ nằm trên hero */}
               {firstUpcomingIdx === 0 && <NowLine serverNow={serverNow} />}
-              <Hero item={hero} serverNow={serverNow} />
+              <Hero item={hero} serverNow={serverNow} onDial={onNavigate} />
               {rest.map((item, idx) => (
                 <React.Fragment key={item.lead_id}>
                   {idx + 1 === firstUpcomingIdx && <NowLine serverNow={serverNow} />}

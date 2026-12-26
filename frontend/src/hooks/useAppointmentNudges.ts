@@ -20,9 +20,9 @@ import {
 //
 // Khóa dedupe = `lead_id@scheduled_at` → dời lịch (đổi scheduled_at) sinh khóa
 // MỚI ⇒ arm lại và nhắc đúng giờ mới (cũ chỉ theo lead_id nên dời lịch bị chặn
-// vĩnh viễn). "Hoãn 5'" cho nhắc lại sau 5 phút; "Gọi ngay" loại theo khóa (dời
-// lịch sau đó vẫn nhắc). Chỉ bật cho tư vấn viên (enabled = scope==='own');
-// admin/manager 30+ hẹn → quá ồn.
+// vĩnh viễn). "Hoãn 5'" cho nhắc lại sau 5 phút; bấm gọi trên thẻ cũng là hoãn 5
+// phút: chưa ghi kết quả (hẹn còn trong danh sách) thì nhắc lại. Chỉ bật cho tư
+// vấn viên (enabled = scope==='own'); admin/manager 30+ hẹn → quá ồn.
 //
 // Chuông + Notification tái dùng @/lib/sound (một AudioContext chung toàn app).
 // react-compiler: mọi thao tác thời-gian nằm trong effect, không có trong render.
@@ -47,8 +47,6 @@ export interface UseAppointmentNudges {
   dismiss: () => void;
   /** Hoãn 5 phút — sẽ nhắc lại. */
   snooze: () => void;
-  /** Đã bấm gọi — loại hẹn (mốc hiện tại) khỏi nhắc trong phiên. */
-  markCalled: () => void;
   // ── Lớp C: tùy chọn ──
   soundOn: boolean;
   notifyOn: boolean;
@@ -74,7 +72,6 @@ export function useAppointmentNudges(
 
   const armedRef = React.useRef<Set<string>>(new Set()); // đã thấy còn-tương-lai → đủ điều kiện bung
   const firedRef = React.useRef<Set<string>>(new Set()); // đã nhắc / đã ghi nhận (dedupe)
-  const calledRef = React.useRef<Set<string>>(new Set()); // đã gọi → loại
   const snoozeRef = React.useRef<Map<string, number>>(new Map()); // khóa → mốc hết hoãn
   const queueRef = React.useRef<string[]>([]);
 
@@ -131,7 +128,6 @@ export function useAppointmentNudges(
     };
     prune(armedRef.current);
     prune(firedRef.current);
-    prune(calledRef.current);
     for (const k of Array.from(snoozeRef.current.keys())) {
       if (!live.has(k)) snoozeRef.current.delete(k);
     }
@@ -163,7 +159,6 @@ export function useAppointmentNudges(
     // Phát hiện hẹn vừa chạm giờ (arm-based).
     for (const a of byKey.values()) {
       const k = keyOf(a);
-      if (calledRef.current.has(k)) continue;
       const until = snoozeRef.current.get(k);
       if (until != null) {
         if (serverNow < until) continue; // còn trong thời gian hoãn
@@ -190,7 +185,7 @@ export function useAppointmentNudges(
         const k = queueRef.current.shift();
         if (k == null) break;
         const a = byKey.get(k);
-        if (a && !calledRef.current.has(k)) {
+        if (a) {
           setActive(a);
           break;
         }
@@ -246,12 +241,6 @@ export function useAppointmentNudges(
     setActive(null);
   }, [serverNow, setActive]);
 
-  const markCalled = React.useCallback(() => {
-    const a = activeRef.current;
-    if (a) calledRef.current.add(keyOf(a));
-    setActive(null);
-  }, [setActive]);
-
   // Side-effect (chuông + ghi localStorage) NGOÀI updater setState — updater phải
   // thuần (React 19 StrictMode gọi updater 2 lần → 2 chuông + 2 lần ghi).
   const toggleSound = React.useCallback(() => {
@@ -301,7 +290,6 @@ export function useAppointmentNudges(
     active,
     dismiss,
     snooze,
-    markCalled,
     soundOn,
     notifyOn,
     notifySupported: notifySupported(),

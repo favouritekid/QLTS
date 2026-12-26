@@ -22,7 +22,7 @@ const lead = (phone: string) =>
 describe("Băng việc cần làm — nút Gọi", () => {
   it("là liên kết tel: thật", () => {
     render(<ActionBanner lead={lead("0900000000")} />);
-    expect(screen.getByRole("link", { name: "Gọi ngay cho Nguyễn Văn Thử" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Gọi Nguyễn Văn Thử, 0900 000 000" })).toHaveAttribute(
       "href",
       "tel:0900000000",
     );
@@ -32,6 +32,6 @@ describe("Băng việc cần làm — nút Gọi", () => {
     render(<ActionBanner lead={lead("")} />);
     expect(screen.getByText("LEAD TIỀM NĂNG CAO")).toBeInTheDocument();
     expect(screen.queryByRole("link")).toBeNull();
-    expect(screen.queryByText("Gọi ngay")).toBeNull();
+    expect(screen.queryByText(/^(Gọi|Chép) /)).toBeNull();
   });
 });

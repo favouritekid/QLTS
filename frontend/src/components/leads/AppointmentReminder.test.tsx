@@ -81,7 +81,7 @@ describe("AppointmentReminder / ReminderBody", () => {
     // signature: đường BÂY GIỜ chia quá hạn / sắp tới
     expect(screen.getByText(/BÂY GIỜ/)).toBeInTheDocument();
     // Gọi ngay = tel: của hero
-    const call = screen.getByText("Gọi ngay").closest("a");
+    const call = screen.getByRole("link", { name: "Gọi Nguyễn Văn Bình, 0900 000 001" });
     expect(call).toHaveAttribute("href", "tel:0900000001");
     // trình độ viết tắt (getDegreeLevelAbbr): "Cao đẳng" → "CĐ" + tên NV (scope=all)
     expect(screen.getByText(/CĐ Điều dưỡng · Trần Quản Lý/)).toBeInTheDocument();

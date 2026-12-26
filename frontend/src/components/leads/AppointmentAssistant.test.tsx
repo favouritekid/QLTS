@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, act } from "@testing-library/react";
+import { render, screen, act, fireEvent } from "@testing-library/react";
 
 import { AppointmentAssistant } from "./AppointmentAssistant";
 
@@ -113,7 +113,7 @@ describe("AppointmentAssistant — trợ lý nhắc hẹn", () => {
     expect(screen.getByText(/Tới giờ gọi lại/)).toBeInTheDocument();
     expect(screen.getByText("Bùi Hoan")).toBeInTheDocument();
     // Gọi ngay = tel: của hẹn tới giờ
-    expect(screen.getByText("Gọi ngay").closest("a")).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Gọi Bùi Hoan, 0900 000 002" })).toHaveAttribute(
       "href",
       "tel:0900000002",
     );
@@ -180,5 +180,65 @@ describe("AppointmentAssistant — trợ lý nhắc hẹn", () => {
     mockUse.mockReturnValue(resp("own", [appt(8, 30_000, false), appt(9, -1000, true)], 1, 1));
     tick(1);
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  });
+});
+
+// Bấm gọi trên thẻ nhắc = hoãn 5 phút; chép số trên máy chuột thì thẻ đứng yên. jsdom mặc định trả máy chạm.
+describe("AppointmentAssistant — bấm gọi trên thẻ nhắc", () => {
+  const originalMatchMedia = window.matchMedia;
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    vi.setSystemTime(BASE);
+    cong.mo = true;
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    window.matchMedia = originalMatchMedia;
+  });
+
+  const two = () =>
+    resp("own", [appt(4, 3000, false, "Trần Một"), appt(5, 60_000, false, "Lê Hai")], 0, 2);
+  const toast = () => screen.queryByRole("alertdialog", { name: "Nhắc gọi lại" });
+
+  it("thẻ đóng, hẹn kế vẫn bật lên, chưa ghi kết quả thì 5 phút sau nhắc lại", () => {
+    mockUse.mockReturnValue(two());
+    render(<AppointmentAssistant />);
+    tick(4);
+    fireEvent.click(screen.getByRole("link", { name: "Gọi Trần Một, 0900 000 004" }));
+    expect(toast()).not.toBeInTheDocument();
+
+    tick(60); // hẹn kế chạm giờ trong lúc hẹn đầu đang ẩn
+    expect(toast()).toHaveTextContent("Lê Hai");
+    fireEvent.click(screen.getByRole("button", { name: "Đóng nhắc" }));
+
+    tick(230); // chưa đủ 5 phút kể từ lúc bấm gọi
+    expect(toast()).not.toBeInTheDocument();
+    tick(20);
+    expect(toast()).toHaveTextContent("Trần Một");
+  });
+
+  it("hẹn đã rời danh sách (đã ghi kết quả, đã dời) thì thôi nhắc", () => {
+    mockUse.mockReturnValue(resp("own", [appt(4, 3000, false, "Trần Một")], 0, 1));
+    render(<AppointmentAssistant />);
+    tick(4);
+    fireEvent.click(screen.getByRole("link", { name: /^Gọi Trần Một/ }));
+    mockUse.mockReturnValue(resp("own", [], 0, 0));
+    tick(320);
+    expect(toast()).not.toBeInTheDocument();
+  });
+
+  it("máy chuột: bấm số chỉ chép, thẻ không bị đóng", () => {
+    window.matchMedia = ((query: string) => ({
+      matches: query === "(hover: hover) and (pointer: fine)",
+      media: query,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    })) as unknown as Window["matchMedia"];
+    mockUse.mockReturnValue(resp("own", [appt(4, 3000, false, "Trần Một")], 0, 1));
+    render(<AppointmentAssistant />);
+    tick(4);
+    fireEvent.click(screen.getByRole("link", { name: "Chép số của Trần Một, 0900 000 004" }));
+    expect(toast()).toBeInTheDocument();
   });
 });

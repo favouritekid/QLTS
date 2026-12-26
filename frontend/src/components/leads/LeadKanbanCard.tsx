@@ -11,6 +11,7 @@ import { useClientNow } from "@/hooks/useClientNow";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { PhoneCopyButton, PhoneLink } from "@/components/common/PhoneLink";
 import type { Lead, LeadSource } from "@/types/lead.types";
 import { getLeadSourceLabel, getLeadScoreColor } from "@/constants";
 
@@ -99,7 +100,8 @@ export function LeadKanbanCard({ lead, isDragging = false }: LeadKanbanCardProps
             {lead.phone && (
               <div className="flex items-center gap-1 text-xs text-muted-foreground">
                 <Phone className="h-3 w-3 flex-shrink-0" />
-                <span className="truncate">{lead.phone}</span>
+                <PhoneLink phone={lead.phone} contactName={lead.full_name} className="tabular-nums" />
+                <PhoneCopyButton phone={lead.phone} contactName={lead.full_name} />
               </div>
             )}
           </div>

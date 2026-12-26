@@ -2,7 +2,7 @@
 "use client";
 
 import * as React from "react";
-import { Bell, Clock, Headphones, Monitor, Phone, X } from "lucide-react";
+import { Bell, Clock, Headphones, Monitor, X } from "lucide-react";
 
 import {
   Popover,
@@ -10,6 +10,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
+import { PhoneLink } from "@/components/common/PhoneLink";
 import { cn } from "@/lib/utils";
 import { useIsMobile } from "@/hooks/useMediaQuery";
 import { useMyAppointments, isForbiddenError } from "@/hooks/useMyAppointments";
@@ -30,7 +31,7 @@ import { ReminderBody, useAppointmentsAccess } from "./AppointmentReminder";
 // chủ động. Cả hai mở cùng bảng ReminderBody một cách có chủ đích.
 //   (A) Bong bóng nổi góc dưới-phải — badge số hẹn trễ + pulse đỏ; bấm → bung
 //       bảng Nhịp hẹn (tái dùng ReminderBody).
-//   (B) Nudge tự bung khi tới giờ — toast [Gọi ngay]/[Hoãn 5'], chỉ tư vấn viên.
+//   (B) Nudge tự bung khi tới giờ — thẻ [Gọi]/[Hoãn 5'], chỉ tư vấn viên.
 //   (C) Tùy chọn chuông + thông báo hệ thống (báo cả khi tab ẩn).
 // Không cần backend mới: dùng lại /api/leads/my/appointments + server_time.
 // =============================================================================
@@ -75,13 +76,11 @@ const AssistantBubble = React.forwardRef<
 function NudgeToast({
   item,
   serverNow,
-  onCall,
   onSnooze,
   onDismiss,
 }: {
   item: MyAppointmentItem;
   serverNow: number;
-  onCall: () => void;
   onSnooze: () => void;
   onDismiss: () => void;
 }) {
@@ -129,18 +128,18 @@ function NudgeToast({
         </div>
 
         <div className="mt-3 flex gap-2">
-          <a
-            href={`tel:${item.phone}`}
-            onClick={onCall}
+          {/* Mở trình gọi thì thẻ ẩn 5 phút; chép số (máy chuột) thì thẻ đứng yên. */}
+          <PhoneLink
+            phone={item.phone}
+            contactName={item.lead_name}
+            showAction
+            onDial={onSnooze}
             className="flex h-10 flex-[1.5] items-center justify-center gap-2 rounded-lg bg-amber-600 text-sm font-bold text-white transition-colors hover:bg-amber-600/90"
-          >
-            <Phone className="h-4 w-4" />
-            Gọi ngay
-          </a>
+          />
           <button
             type="button"
             onClick={onSnooze}
-            className="flex h-10 flex-1 items-center justify-center gap-1.5 rounded-lg border border-border bg-background text-sm font-semibold transition-colors hover:border-amber-500/40 hover:text-amber-600 dark:hover:text-amber-400"
+            className="flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-lg border border-border bg-background text-sm font-semibold transition-colors hover:border-amber-500/40 hover:text-amber-600 dark:hover:text-amber-400"
           >
             <Clock className="h-3.5 w-3.5" />
             Hoãn 5&apos;
@@ -254,7 +253,6 @@ export function AppointmentAssistant() {
         <NudgeToast
           item={nudges.active}
           serverNow={serverNow}
-          onCall={nudges.markCalled}
           onSnooze={nudges.snooze}
           onDismiss={nudges.dismiss}
         />
