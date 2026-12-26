@@ -17,14 +17,10 @@ import {
   MapPin,
   Calendar,
   Globe,
-  User,
   GraduationCap,
   AlertCircle,
   FileText,
-  PhoneCall,
   UserPlus,
-  Video,
-  MessageSquare,
   Clock,
   History,
 } from "lucide-react";
@@ -33,12 +29,18 @@ import { cn } from "@/lib/utils";
 import { ColorDot } from "@/components/ui/dynamic-color-badge";
 import { CopyableCell } from "@/components/common/CopyableCell";
 import { AuditLogTimeline } from "@/components/audit/AuditLogTimeline";
+import { TimelineLoadNotice, type TimelineLoadState } from "@/components/leads/TimelineLoadNotice";
 import { LEAD_SOURCE_OPTIONS, getEducationLevelLabel } from "@/constants";
+import { getConsultationMethodMeta } from "@/lib/constants/consultation-methods";
 import type { Lead, TimelineItem } from "@/types/lead.types";
 
 interface LeadInfoTabsProps {
   lead: Lead;
   timeline?: TimelineItem[];
+  /** Dòng thời gian trên có tin được không — nơi tải nó nói cho thẻ này biết. */
+  timelineState?: TimelineLoadState;
+  isTimelineReloading?: boolean;
+  onReloadTimeline?: () => void;
   onAssign?: () => void;
   onCreateProfile?: () => void;
   onViewProfile?: () => void;
@@ -112,27 +114,6 @@ const getProfileStatusStyle = (status: string) => {
   }
 };
 
-// Get method icon and color
-const getMethodConfig = (method?: string) => {
-  switch (method) {
-    case "phone":
-      return { icon: Phone, color: "text-success-600", bg: "bg-success-100", label: "Gọi điện" };
-    case "email":
-      return { icon: Mail, color: "text-info-600", bg: "bg-info-100", label: "Email" };
-    case "video_call":
-    case "video":
-      return { icon: Video, color: "text-purple-600", bg: "bg-purple-100", label: "Video" };
-    case "sms":
-      return { icon: MessageSquare, color: "text-cyan-600", bg: "bg-cyan-100", label: "SMS" };
-    case "in_person":
-      return { icon: User, color: "text-amber-600", bg: "bg-amber-100", label: "Gặp mặt" };
-    case "system":
-      return { icon: Clock, color: "text-slate-500", bg: "bg-slate-100", label: "Hệ thống tự đóng" };
-    default:
-      return { icon: PhoneCall, color: "text-muted-foreground", bg: "bg-muted", label: "Tư vấn" };
-  }
-};
-
 // Get outcome styles
 const getOutcomeStyles = (outcomeType?: string | null) => {
   switch (outcomeType) {
@@ -171,6 +152,9 @@ function InfoRow({
 export function LeadInfoTabs({
   lead,
   timeline,
+  timelineState = timeline ? "ready" : "loading",
+  isTimelineReloading = false,
+  onReloadTimeline = () => undefined,
   onAssign,
   onCreateProfile,
   onViewProfile,
@@ -371,6 +355,16 @@ export function LeadInfoTabs({
         {/* History Tab */}
         {activeTab === "history" && (
           <div className="space-y-2">
+            <TimelineLoadNotice
+              state={timelineState}
+              isReloading={isTimelineReloading}
+              onReload={onReloadTimeline}
+            />
+            {timelineState === "loading" && (
+              <p className="py-8 text-center text-sm text-muted-foreground">
+                Đang tải lịch sử tư vấn…
+              </p>
+            )}
             {recentTimeline.length > 0 ? (
               recentTimeline.map((item, index) => {
                 const isConsultation = item.type === "consultation";
@@ -382,7 +376,7 @@ export function LeadInfoTabs({
                   officer?: { full_name?: string };
                 }) : null;
 
-                const methodConfig = getMethodConfig(consultData?.method);
+                const methodConfig = getConsultationMethodMeta(consultData?.method);
                 const MethodIcon = methodConfig.icon;
                 const statusName = consultData?.consultation_status?.name || item.description;
                 const statusColor = consultData?.consultation_status?.color_code;
@@ -406,7 +400,14 @@ export function LeadInfoTabs({
                     <div className="flex items-start justify-between gap-2 mb-1.5">
                       <div className="flex items-center gap-2 min-w-0">
                         {/* Method Icon */}
-                        <div className={cn("w-7 h-7 rounded-lg flex items-center justify-center flex-shrink-0", methodConfig.bg)}>
+                        <div
+                          {...(isConsultation && {
+                            role: "img",
+                            "aria-label": methodConfig.label,
+                            title: methodConfig.label,
+                          })}
+                          className={cn("w-7 h-7 rounded-lg flex items-center justify-center flex-shrink-0", methodConfig.bg)}
+                        >
                           <MethodIcon className={cn("w-3.5 h-3.5", methodConfig.color)} />
                         </div>
 
@@ -464,14 +465,14 @@ export function LeadInfoTabs({
                   </div>
                 );
               })
-            ) : (
+            ) : timeline ? (
               <div className="text-center py-8">
                 <div className="w-12 h-12 bg-muted rounded-2xl flex items-center justify-center mx-auto mb-3">
                   <Calendar className="w-6 h-6 text-muted-foreground" />
                 </div>
                 <p className="text-sm text-muted-foreground">Chưa có lịch sử tư vấn</p>
               </div>
-            )}
+            ) : null}
           </div>
         )}
 

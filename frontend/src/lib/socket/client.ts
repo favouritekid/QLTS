@@ -9,6 +9,7 @@ import {
   captureSessionStamp,
   isApiLoggedOut,
   isStaleSessionStamp,
+  markLeavingByForce,
   setApiLoggedOut,
   type SessionStamp,
 } from "@/lib/api/session-flags";
@@ -156,6 +157,7 @@ function onForcedPasswordChangePage(): boolean {
 function goToForcedPasswordChange() {
   if (typeof window === "undefined") return;
   if (isOnForcedPasswordChangePage(window.location.pathname)) return;
+  markLeavingByForce();
   window.location.assign(FORCED_PASSWORD_CHANGE_URL);
 }
 

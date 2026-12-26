@@ -30,6 +30,17 @@ export interface EngineDisplay {
 }
 
 /**
+ * Hồ sơ nháp CHƯA có câu trả lời của máy chủ cho đúng dữ liệu đang chọn: đang tính, hoặc tính không được. Thẻ phải nói
+ * thẳng như vậy, không lùi về ảnh chụp đã lưu: ảnh ấy chốt theo lựa chọn trước.
+ */
+export type PreviewGap = "calculating" | "unavailable"
+
+export const PREVIEW_GAP_TEXT: Record<PreviewGap, string> = {
+  calculating: "Đang tính khu vực ưu tiên…",
+  unavailable: "Chưa tính được khu vực ưu tiên",
+}
+
+/**
  * Fallback law citation cho frozen snapshot khi BE chưa trả `rule_law_citation`
  * (legacy snapshot pre-Commit-3 deploy). BE đã tính lại câu cho snapshot đóng
  * băng ở schema response, nên nhánh này hiếm khi chạy — nhưng nếu chạy thì PHẢI

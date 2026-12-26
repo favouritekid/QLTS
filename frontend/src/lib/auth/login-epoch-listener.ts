@@ -39,6 +39,7 @@ import { coverScreenForSessionSwitch } from "@/lib/auth/session-switch-cover";
 import { buildLoginRedirect } from "@/lib/auth/login-redirect";
 import { rememberShownUserFromStore } from "@/lib/auth/session-switch-notice";
 import { useAuthStore } from "@/lib/stores/auth.store";
+import { clearConsultationDrafts } from "@/lib/stores/consultation-draft.store";
 
 export function handleLoginEpochStorageEvent(event: StorageEvent): void {
   // `key === null` ⇒ tab khác gọi `localStorage.clear()`: kỷ nguyên MẤT, không
@@ -63,6 +64,9 @@ export function handleLoginEpochStorageEvent(event: StorageEvent): void {
   if (switchesUser) {
     // I16: dấu "người đang hiện" có TRƯỚC lúc điều hướng (kho chưa bị dọn ở đây).
     rememberShownUserFromStore();
+    // Kho ghi dở chỉ của tab này (khác kho người dùng dùng chung giữa các tab) nên xoá tại chỗ được: ghi chú của người cũ
+    // không được nằm lại, và không được gửi bằng cookie của người mới. Không bao giờ ném.
+    clearConsultationDrafts();
     // R49: che TRƯỚC khi điều hướng — dữ liệu người cũ không còn thấy được
     // trong lúc chờ trang mới.
     coverScreenForSessionSwitch();

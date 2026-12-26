@@ -14,6 +14,8 @@
  *   🔒 frozen       — post-submit, read-only; show frozen snapshot
  *   🔧 override     — manual_override_reason non-null; show overrider + reason
  *
+ * Thêm hai trạng thái `previewGap` do PriorityTab truyền (hồ sơ nháp chưa có kết quả tính thử).
+ *
  * Override CTA via disclosure (collapsed default for happy/frozen;
  * expanded primary for ambiguous). Dialog state lifted to caller
  * (PriorityTab) — this component dispatches `onOpenOverride` callback.
@@ -32,6 +34,8 @@ import type { PreviewPriorityKvResponse } from "@/lib/api/priority-kv"
 import type { AdmissionProfileResponse } from "@/lib/zod/admissions"
 import {
   hasEffectiveManualOverride,
+  PREVIEW_GAP_TEXT,
+  type PreviewGap,
   previewOverrideVerdict,
   resolveEngineDisplay,
   resolveManualOverrideInfo,
@@ -43,6 +47,7 @@ export type EngineResultState =
   | "missing"
   | "frozen"
   | "override"
+  | PreviewGap
 
 const STATE_HEADERS: Record<
   EngineResultState,
@@ -53,6 +58,8 @@ const STATE_HEADERS: Record<
   missing:   { icon: "⚠", title: "Thiếu thông tin trình độ",    tone: "border-amber-300 bg-amber-50/40" },
   frozen:    { icon: "🔒", title: "Khu vực ưu tiên (đã chốt)",  tone: "border-slate-300 bg-slate-50/60" },
   override:  { icon: "🔧", title: "Cán bộ đã ấn định KV",        tone: "border-purple-300 bg-purple-50/40" },
+  calculating: { icon: "⏳", title: PREVIEW_GAP_TEXT.calculating, tone: "border-slate-300 bg-slate-50/60" },
+  unavailable: { icon: "⚠", title: PREVIEW_GAP_TEXT.unavailable, tone: "border-amber-300 bg-amber-50/40" },
 }
 
 /**
@@ -101,6 +108,8 @@ export interface EngineResultCardProps {
   profile: AdmissionProfileResponse
   /** Live preview from /preview-priority-kv (post §1 edit). */
   preview: PreviewPriorityKvResponse | null
+  /** Hồ sơ nháp chưa có kết quả cho dữ liệu đang chọn ⇒ thẻ chỉ nói vậy, không đọc ảnh chụp. */
+  previewGap?: PreviewGap | null
   /** Officer/admin permission flag — toggles override disclosure. */
   canOverride: boolean
   /** Caller opens dialog (state lifted to PriorityTab). */
@@ -116,11 +125,12 @@ export interface EngineResultCardProps {
 export function EngineResultCard({
   profile,
   preview,
+  previewGap,
   canOverride,
   onOpenOverride,
   onNavigateToAcademic,
 }: EngineResultCardProps) {
-  const state = deriveEngineState(profile, preview)
+  const state = previewGap ?? deriveEngineState(profile, preview)
   const header = STATE_HEADERS[state]
   const snapshot = profile.priority_resolution_snapshot ?? {}
 
@@ -139,7 +149,7 @@ export function EngineResultCard({
     <section
       data-testid="engine-result-card"
       data-state={state}
-      className={`space-y-3 rounded-lg border p-4 ${header.tone}`}
+      className={`space-y-3 rounded-lg border p-4 transition-opacity group-data-[refreshing=true]/priority:opacity-60 ${header.tone}`}
     >
       <div className="flex items-baseline gap-2 text-base font-semibold">
         <span aria-hidden="true">{header.icon}</span>
@@ -257,9 +267,16 @@ export function EngineResultCard({
         </p>
       )}
 
+      {state === "unavailable" && (
+        <p className="text-sm">
+          Máy chủ chưa tính được với dữ liệu đang nhập. Kiểm tra tên trường và năm học ở tab “Học tập”,
+          hoặc tải lại trang.
+        </p>
+      )}
+
       {/* Căn cứ chi tiết disclosure — collapsed default, expands to show
           the law citation. Kept out of main flow per PR-3 audit P1 UX. */}
-      {lawCitation && (
+      {lawCitation && !previewGap && (
         <Collapsible>
           <CollapsibleTrigger asChild>
             <Button
@@ -286,7 +303,7 @@ export function EngineResultCard({
       {/* Override admin affordance — collapsed default cho happy/frozen.
           Wording avoids "dialog" / "override" English jargon. */}
       {canOverride &&
-        (state === "happy" || state === "frozen" || state === "override") && (
+        (state === "happy" || state === "frozen" || state === "override" || state === "unavailable") && (
           <Collapsible>
             <CollapsibleTrigger asChild>
               <Button

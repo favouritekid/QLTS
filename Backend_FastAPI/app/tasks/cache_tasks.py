@@ -91,6 +91,83 @@ def recalculate_lead_caches_task(self):
 
 
 # ============================================================================
+# Due Appointment Refresh Task (Every minute)
+# ============================================================================
+
+# Số lead tối đa mỗi lượt, kể cả lead tính lại bị hỏng. Khoá dòng được giữ tới khi
+# commit, nên trần này cũng là trần thời gian một cán bộ phải chờ khi lưu tư vấn; phần
+# dư để lượt phút sau.
+DUE_APPOINTMENT_BATCH_SIZE = 100
+
+
+# Cố ý không ``autoretry_for``: beat gọi lại sau một phút với đúng phần việc còn lại,
+# thử lại riêng chỉ sinh hai lượt chồng nhau.
+@celery_app.task(name="refresh_due_appointments_task", bind=True)
+def refresh_due_appointments_task(self):
+    """
+    Celery Beat task, mỗi phút: tính lại lead có giờ hẹn vừa qua.
+
+    Gọi đúng ``update_lead_cache`` mà mọi đường ghi tư vấn đang dùng, nên kết quả là
+    một trong ba: đánh dấu trễ thật, chuyển sang hẹn kế tiếp, hoặc bỏ hẹn đã được gọi
+    sớm. Không phát tín hiệu tức thời; trang đang mở thấy ở lần tải kế tiếp.
+    """
+    task_name = "refresh_due_appointments_task"
+    task_log = logging.getLogger(task_name)
+
+    async def _run_refresh() -> dict:
+        from ..core.log_redaction import loai_loi_an_toan
+        from ..repositories.lead_repository import LeadRepository
+        from ..services.lead_cache_service import update_lead_cache
+
+        result = {"checked": 0, "updated": 0, "errors": 0}
+
+        async with task_db_session() as session:
+            leads = await LeadRepository(session).lock_leads_with_outdated_overdue_flag(
+                DUE_APPOINTMENT_BATCH_SIZE
+            )
+            result["checked"] = len(leads)
+
+            # Lấy sẵn id: lùi về điểm lưu làm hết hạn thuộc tính của lead đang lỗi.
+            for lead_id, lead in [(lead.id, lead) for lead in leads]:
+                try:
+                    # Điểm lưu cho TỪNG lead: lỗi CSDL làm hỏng cả giao dịch, chỉ
+                    # try/except thì mọi lead sau đó và lệnh commit đều hỏng theo.
+                    async with session.begin_nested():
+                        await update_lead_cache(session, lead_id, lead)
+                    result["updated"] += 1
+                except Exception as e:
+                    # Không in chữ của lỗi: lỗi CSDL kèm nguyên tham số câu lệnh.
+                    task_log.warning(
+                        f"Error refreshing lead {lead_id}: {loai_loi_an_toan(e)}"
+                    )
+                    result["errors"] += 1
+
+            await session.commit()
+
+        return result
+
+    result = run_async_task(
+        async_func=_run_refresh,
+        task_name=task_name,
+        task_log=task_log,
+        validate_keys=["checked", "updated", "errors"]
+    )
+
+    # Không lead nào tính lại được: tác vụ vẫn báo thành công, nên phải thấy được ở đây.
+    if result["errors"] and not result["updated"]:
+        task_log.error(
+            f"Due appointment refresh made no progress: errors={result['errors']}"
+        )
+    # Chạy mỗi phút: chỉ ghi nhật ký khi có việc.
+    if result["checked"]:
+        task_log.info(
+            f"Due appointment refresh completed: checked={result['checked']}, "
+            f"updated={result['updated']}, errors={result['errors']}"
+        )
+    return result
+
+
+# ============================================================================
 # KPI: điền thực đạt của kế hoạch
 # ============================================================================
 async def _fill_plan_actuals(

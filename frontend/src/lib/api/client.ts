@@ -45,6 +45,7 @@ import {
   getAuthGeneration,
   isApiLoggedOut,
   isStaleSessionStamp,
+  markLeavingByForce,
   readLoginEpochState,
   setApiLoggedOut,
   type LoginEpochRead,
@@ -444,6 +445,7 @@ api.interceptors.response.use(
         !isOnForcedPasswordChangePage(window.location.pathname)
       ) {
         console.log("[API Client] 🔐 Password change required - redirecting...");
+        markLeavingByForce();
         window.location.href = FORCED_PASSWORD_CHANGE_URL;
       }
 

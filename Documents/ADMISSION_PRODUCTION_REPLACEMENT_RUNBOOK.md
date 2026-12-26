@@ -1315,6 +1315,9 @@ Nếu cutover đã apply một trong 5 migration trên + phát hiện bug critic
 - Communicate revert: email + Slack + in-app banner.
 - Schedule post-mortem trong 72h.
 - Standby team root cause + fix + reschedule cutover (target +14 days).
+- Log worker có `Received unregistered task of type …` là bình thường, KHÔNG xoá hàng đợi: worker bản cũ gặp việc
+  nền mà nó chưa có thì bỏ việc ấy. Ví dụ `refresh_due_appointments_task`: mất vài lượt tính lại hẹn vừa qua, không
+  mất dữ liệu. Lên lại bản mới thì các lượt sau tự tính bù, vì tác vụ chọn lead theo cờ đang lệch chứ không theo giờ chạy.
 
 ## 9. Go/No-Go Checklist
 

@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 import pytest_asyncio
 from httpx import AsyncClient
-from sqlalchemy import desc, select  # Import desc
+from sqlalchemy import desc, func, select  # Import desc
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models, schemas
@@ -21,6 +21,7 @@ from app.core.events import SystemEvents
 
 # Import app components
 from app.database import AsyncSessionLocal
+from tests._cho_khoa import cho_bi_chan, mo_phien
 
 # Import constants and URLs
 try:
@@ -428,6 +429,52 @@ async def test_add_consultation_success_officer(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("nguoi_da_ghi, ma", [("dung", 201), ("khac", 409)])
+async def test_add_consultation_doi_chieu_nguoi_da_ghi(
+    client: AsyncClient,
+    officer_token_headers: dict,
+    seeded_lead: dict,
+    seed_lead_dependencies: dict,
+    nguoi_da_ghi: str,
+    ma: int,
+):
+    """Lượt tự lưu mang theo người đã ghi. Tab khác vừa đăng nhập người khác thì phiên là
+    của người mới: không được ghi lượt gọi dưới tên họ."""
+    lead_id, officer_id = seeded_lead["id"], seeded_lead["officer_id"]
+    sender = officer_id if nguoi_da_ghi == "dung" else officer_id + 1
+
+    response = await client.post(
+        LeadsURLs.CONSULTATIONS(lead_id),
+        json={"method": "call", "status_id": seed_lead_dependencies["contacted_status_id"]},
+        headers={**officer_token_headers, "X-Expected-User-Id": str(sender)},
+    )
+
+    assert response.status_code == ma, response.text
+    async with AsyncSessionLocal() as session:
+        saved = await session.scalar(
+            select(func.count()).select_from(models.Consultation)
+            .where(models.Consultation.lead_id == lead_id)
+        )
+    assert saved == (1 if ma == 201 else 0)
+
+
+@pytest.mark.asyncio
+async def test_add_consultation_nguoi_khac_khong_duoc_xem_lead_van_la_409(
+    client: AsyncClient,
+    regular_user_token_headers: dict,
+    seeded_lead: dict,
+):
+    """Đối chiếu người gửi đứng TRƯỚC kiểm quyền trên lead: nếu không, người mới không có
+    quyền sẽ nhận 404 và màn hình báo sai nguyên nhân."""
+    response = await client.post(
+        LeadsURLs.CONSULTATIONS(seeded_lead["id"]),
+        json={"method": "call", "status_id": "khong-can"},
+        headers={**regular_user_token_headers, "X-Expected-User-Id": str(seeded_lead["officer_id"])},
+    )
+    assert response.status_code == 409, response.text
+
+
+@pytest.mark.asyncio
 @patch(
     "app.celery_utils.process_automatic_lead_assignment_task.delay",
     new_callable=MagicMock,
@@ -609,3 +656,42 @@ async def test_bulk_delete_dispatches_lead_deleted_per_deleted_lead(
     assert dispatched_ids == set(lead_ids)
     assert missing_id not in dispatched_ids
     log.info("--- Finished: test_bulk_delete_dispatches_lead_deleted_per_deleted_lead ---")
+
+
+@pytest.mark.asyncio
+async def test_bulk_delete_khoa_lead_theo_id_tang(
+    client: AsyncClient, admin_token_headers: dict, seed_lead_dependencies: dict
+):
+    """Gửi [lớn, nhỏ] khi lead nhỏ đang bị giữ: phải chờ ở lead nhỏ mà CHƯA giữ lead lớn,
+    cùng thứ tự với lô giao; ngược lại thì hai lô chồng nhau chờ vòng."""
+    async with AsyncSessionLocal() as session, session.begin():
+        leads = [
+            models.Lead(
+                full_name=f"Xoá lô {i}", phone=f"090222000{i}", source="test",
+                unit_id=seed_lead_dependencies["unit_id"],
+                status=seed_lead_dependencies["initial_status_id"],
+                consultation_status_id=seed_lead_dependencies["initial_status_id"],
+                pipeline_stage_id=seed_lead_dependencies["stage_id"],
+            )
+            for i in range(2)
+        ]
+        session.add_all(leads)
+        await session.flush()
+        nho, lon = sorted(lead.id for lead in leads)
+
+    async with mo_phien(2) as (giu, thu, chay):
+        await giu.execute(select(models.Lead.id).where(models.Lead.id == nho).with_for_update())
+        luot = chay(client.post(
+            f"{LeadsURLs.LEADS}/bulk-delete",
+            json={"lead_ids": [lon, nho]}, headers=admin_token_headers,
+        ))
+        await cho_bi_chan(giu, luot, models.Lead)
+        con_trong = await thu.scalar(
+            select(models.Lead.id).where(models.Lead.id == lon).with_for_update(skip_locked=True)
+        )
+        await thu.rollback()
+        await giu.rollback()
+        resp = await luot
+
+    assert con_trong == lon, "đã giữ lead lớn trong lúc chờ lead nhỏ"
+    assert (resp.status_code, resp.json()["deleted_count"]) == (200, 2), resp.text

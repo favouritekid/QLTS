@@ -28,9 +28,10 @@ import {
 import { cn, sanitizeColorCode } from "@/lib/utils";
 import { useIsMobile } from "@/hooks/useMediaQuery";
 import { DynamicColorBadge } from "@/components/ui/dynamic-color-badge";
-import { useLead } from "@/hooks/useLeads";
+import { isLeadInaccessible, useLead } from "@/hooks/useLeads";
 import { LeadTimelineTab } from "@/components/leads/LeadTimelineTab";
 import { QuickConsultationSectionV2 } from "@/components/leads/QuickConsultationSectionV2";
+import { UnsavedConsultationNote } from "@/components/leads/UnsavedConsultationNote";
 import { LeadActionMenu } from "@/components/leads/command-center/LeadActionMenu";
 import { CopyableCell } from "@/components/common/CopyableCell";
 import { STAGE_COLORS } from "@/types/pipeline.types";
@@ -87,7 +88,7 @@ const getInitials = (name: string) => {
 };
 
 export function LeadDetailPanel({ leadId, onEdit, onDelete, onAssign }: LeadDetailPanelProps) {
-  const { data: lead, isLoading, isError, refetch } = useLead(leadId || 0, !!leadId);
+  const { data: lead, isLoading, isError, error, refetch } = useLead(leadId || 0, !!leadId);
   const scrollAreaRef = useRef<HTMLDivElement>(null);
   // 1 instance duy nhất (panel không phải list) → chọn sheet/dropdown cho menu.
   const isMobile = useIsMobile();
@@ -147,7 +148,9 @@ export function LeadDetailPanel({ leadId, onEdit, onDelete, onAssign }: LeadDeta
 
   // Error state — fetch lỗi (network/403/404). Tránh kẹt skeleton vĩnh viễn:
   // báo rõ + cho thử lại (mẫu như trang /leads/[id]).
-  if (isError) {
+  // Lượt làm mới nền hỏng thì giữ màn đang mở, trừ khi lead không được xem nữa: lượt lưu "chưa rõ" tự làm mới lead đúng lúc mạng
+  // đang chập chờn, thay cả màn là lấy mất form đang ghi dở.
+  if (isError && (!lead || isLeadInaccessible(error))) {
     return (
       <div className="flex h-full items-center justify-center p-4">
         <div className="max-w-xs space-y-3 text-center">
@@ -164,6 +167,7 @@ export function LeadDetailPanel({ leadId, onEdit, onDelete, onAssign }: LeadDeta
             <RefreshCcw className="mr-1.5 h-3.5 w-3.5" />
             Thử lại
           </Button>
+          <UnsavedConsultationNote leadId={leadId} />
         </div>
       </div>
     );

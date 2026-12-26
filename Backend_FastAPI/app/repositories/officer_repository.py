@@ -12,13 +12,15 @@ Created: 2024-12-18
 
 import structlog
 from datetime import date, datetime, timedelta, timezone
+from enum import IntEnum
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import select, func, or_, and_, case, literal_column
+from sqlalchemy import DateTime, select, func, or_, and_, case, extract, literal, literal_column, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload, joinedload, load_only
 
 from app import models
+from app.constants.admission_circular import VN_TZ
 from app.core.constants import UserRole, SYSTEM_CONSULTATION_METHOD
 from app.repositories.base import BaseRepository
 
@@ -61,6 +63,16 @@ class TrendPoint:
         self.converted = converted  # Backward compat: enrolled + lost
         self.enrolled = enrolled
         self.lost = lost
+
+
+class PriorityGroup(IntEnum):
+    """Nhóm việc ưu tiên của cán bộ. Giá trị cũng là thứ tự hiển thị."""
+    DUE_APPOINTMENT = 1    # hẹn còn sống, đã tới giờ hoặc trễ (mọi khâu)
+    NEVER_CONTACTED = 2    # khâu tư vấn, chưa ai liên hệ
+    TODAY_APPOINTMENT = 3  # hẹn còn lại trong hôm nay (mọi khâu)
+    CONSULTING = 4         # khâu tư vấn, phần còn lại
+    ADMISSION = 5          # khâu hồ sơ
+    LATER_PHASE = 6        # học phí, đã nhập học, và mọi khâu lạ
 
 
 # =============================================================================
@@ -1132,39 +1144,122 @@ class OfficerRepository(BaseRepository[models.User]):
     async def get_priority_leads_for_actions(
         self,
         officer_id: int,
+        now: datetime,
         limit: int = 10,
-    ) -> List[models.Lead]:
+    ) -> Dict[PriorityGroup, List[models.Lead]]:
         """
-        Get leads for priority action calculation.
-        
-        Includes: hot leads, overdue, needs follow-up.
+        Ứng viên cho danh sách việc ưu tiên, chia sẵn theo ``PriorityGroup``.
+
+        Ứng viên là lead giao cho cán bộ, chưa xoá, chưa ở trạng thái kết thúc. Mỗi
+        lead thuộc đúng MỘT nhóm: nhóm đầu tiên khớp trong biểu thức ``CASE``. Mỗi
+        nhóm có giới hạn riêng, nên một nhóm đông (khâu hồ sơ điểm cao) không đẩy
+        được nhóm khác ra khỏi vòng xét.
+
+        Cả sáu nhóm nằm trong MỘT câu lệnh: số truy vấn không tăng theo số lead, và
+        một lead đổi trạng thái giữa chừng không thể hiện ở hai nhóm.
+
+        Args:
+            officer_id: Cán bộ được giao lead
+            now: "Bây giờ" của cả lượt tính, do nơi gọi truyền xuống
+            limit: Số lead tối đa MỖI nhóm
+
+        Returns:
+            Lead theo từng nhóm, đã xếp đúng thứ tự trong nhóm; đủ khoá cho cả sáu
         """
-        query = (
-            select(models.Lead)
-            .options(
-                selectinload(models.Lead.pipeline_stage),
-                selectinload(models.Lead.consultation_status),
-            )
-            .outerjoin(
-                models.ConsultationStatus,
-                models.Lead.consultation_status_id == models.ConsultationStatus.id
-            )
-            .where(
-                models.Lead.assigned_officer_id == officer_id,
-                models.Lead.deleted_at.is_(None),
-                or_(
-                    models.ConsultationStatus.is_final == False,
-                    models.ConsultationStatus.is_final.is_(None)
-                )
-            )
-            .order_by(
-                models.Lead.lead_score.desc().nulls_last(),
-                models.Lead.updated_at.asc()
-            )
-            .limit(limit * 2)  # Get more to allow filtering
+        lead, status = models.Lead, models.ConsultationStatus
+        start_of_today = now.astimezone(VN_TZ).replace(
+            hour=0, minute=0, second=0, microsecond=0
         )
-        result = await self.db.execute(query)
-        return list(result.scalars().all())
+        end_of_today = start_of_today + timedelta(days=1)
+
+        # Lead chưa có trạng thái (``phase`` rỗng sau outer join) là khâu tư vấn.
+        in_consultation = or_(
+            status.phase.is_(None), status.phase.in_(("consultation", "universal"))
+        )
+        priority_group = case(
+            (lead.next_activity_at <= now, int(PriorityGroup.DUE_APPOINTMENT)),
+            (
+                # ``last_consultation_at`` đã loại dòng do hệ thống tự ghi.
+                and_(in_consultation, lead.last_consultation_at.is_(None)),
+                int(PriorityGroup.NEVER_CONTACTED),
+            ),
+            (lead.next_activity_at < end_of_today, int(PriorityGroup.TODAY_APPOINTMENT)),
+            (in_consultation, int(PriorityGroup.CONSULTING)),
+            (status.phase == "admission", int(PriorityGroup.ADMISSION)),
+            else_=int(PriorityGroup.LATER_PHASE),
+        )
+
+        # Tính theo NGÀY, đúng con số in trên thẻ ("Chưa liên hệ 5 ngày"). So tới
+        # từng giây thì không bao giờ có hai lead bằng nhau và điểm hết tác dụng.
+        days_since_contact = func.floor(
+            extract(
+                "epoch",
+                literal(now, DateTime(timezone=True)) - lead.last_consultation_at,
+            )
+            / 86400
+        )
+        highest_score_then_longest_wait = (
+            lead.lead_score.desc(),
+            func.coalesce(lead.last_consultation_at, lead.created_at).asc(),
+            lead.id.asc(),
+        )
+        order_in_group = {
+            # Hẹn vừa tới giờ trước, để hẹn trễ cũ không đẩy nó khỏi danh sách.
+            PriorityGroup.DUE_APPOINTMENT: (
+                lead.next_activity_at.desc(), lead.id.asc(),
+            ),
+            PriorityGroup.NEVER_CONTACTED: (
+                func.coalesce(lead.assigned_at, lead.created_at).asc(), lead.id.asc(),
+            ),
+            PriorityGroup.TODAY_APPOINTMENT: (
+                lead.next_activity_at.asc(), lead.id.asc(),
+            ),
+            PriorityGroup.CONSULTING: (
+                # Lead đã từ chối cuối cùng; ngay trên đó là lead đã hẹn ngày khác.
+                case(
+                    (status.outcome_type == "negative", 2),
+                    (lead.next_activity_at.is_not(None), 1),
+                    else_=0,
+                ).asc(),
+                days_since_contact.desc(),
+                lead.lead_score.desc(),
+                lead.last_consultation_at.asc(),
+                lead.id.asc(),
+            ),
+            PriorityGroup.ADMISSION: highest_score_then_longest_wait,
+            PriorityGroup.LATER_PHASE: highest_score_then_longest_wait,
+        }
+
+        picked = union_all(*[
+            select(
+                lead.id.label("lead_id"),
+                literal(int(group)).label("priority_group"),
+                func.row_number().over(order_by=order_in_group[group]).label("position"),
+            )
+            .select_from(lead)
+            .outerjoin(status, lead.consultation_status_id == status.id)
+            .where(
+                lead.assigned_officer_id == officer_id,
+                lead.deleted_at.is_(None),
+                or_(status.is_final.is_(False), status.is_final.is_(None)),
+                priority_group == int(group),
+            )
+            .order_by(*order_in_group[group])
+            .limit(limit)
+            for group in PriorityGroup
+        ]).subquery()
+
+        result = await self.db.execute(
+            select(lead, picked.c.priority_group)
+            .join(picked, picked.c.lead_id == lead.id)
+            .order_by(picked.c.priority_group, picked.c.position)
+        )
+        leads_by_group: Dict[PriorityGroup, List[models.Lead]] = {
+            group: [] for group in PriorityGroup
+        }
+        for picked_lead, group in result.all():
+            leads_by_group[PriorityGroup(group)].append(picked_lead)
+        return leads_by_group
 
     async def get_upcoming_activities(
         self,

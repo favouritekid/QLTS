@@ -5,7 +5,7 @@
  * Lượt L2 (kế hoạch bản 4 §2.6, owner Q-L2-7): crumb KHÔNG cuối chỉ là liên kết khi mục SỞ HỮU đích hiệu lực của nó đang
  * hiện trong menu của người này (`isPathShownInMenu` — cùng hàm với cổng lối tắt `useNavPathGate`: lớp đường trên ĐƯỜNG GỐC rồi
  * mục sở hữu đích hiệu lực trong danh sách máy chủ; NỢ-2 sau L3b); ngược lại chữ thường. Crumb đầu `/dashboard` (trang chủ —
- * PV-4) giữ liên kết.
+ * PV-4) giữ liên kết. Crumb của bậc không có trang (`hasNoPage`) luôn là chữ thường.
  */
 
 "use client";
@@ -43,7 +43,7 @@ export function Breadcrumbs({ className }: BreadcrumbsProps) {
       {breadcrumbs.map((crumb, index) => {
         const isLast = index === breadcrumbs.length - 1;
         const isHome = index === 0 && crumb.path === HOME_CRUMB_PATH;
-        const linkable = isHome || isPathShownInMenu(crumb.path, navigation, role);
+        const linkable = !crumb.hasNoPage && (isHome || isPathShownInMenu(crumb.path, navigation, role));
 
         return (
           <div

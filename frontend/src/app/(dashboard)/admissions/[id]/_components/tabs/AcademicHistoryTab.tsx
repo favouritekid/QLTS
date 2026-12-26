@@ -11,7 +11,7 @@
  */
 
 import { useState } from "react"
-import { useFieldArray, UseFormReturn } from "react-hook-form"
+import { useFieldArray, UseFormReturn, useFormState, useWatch } from "react-hook-form"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
@@ -44,11 +44,43 @@ interface AcademicHistoryTabProps {
   isEditable: boolean
 }
 
+type RowValues = {
+  level?: string | null
+  grade_to?: number | null
+  year_from?: number | null
+  year_to?: number | null
+  school_id?: number | null
+  school_name?: string | null
+}
+
+/**
+ * Giá trị đang có của từng dòng, luôn khớp thứ tự với `fields`. Không dùng thẳng `useWatch`: lúc thêm / xoá dòng nó trễ
+ * một lượt vẽ, nên ô của dòng còn lại nhận nhầm trường của dòng vừa xoá.
+ *
+ * `form` không đổi danh tính, mảng của nó bị sửa TẠI CHỖ: phải nhận thêm hai giá trị có đổi theo dữ liệu và trả mảng
+ * mới, không thì bản dựng production giữ mãi kết quả của lần gọi đầu.
+ */
+function readRows(_watched: unknown, _fields: unknown, form: AcademicHistoryTabProps["form"]): RowValues[] {
+  return [...(form.getValues("academic_history") ?? [])]
+}
+
 export function AcademicHistoryTab({ form, isEditable }: AcademicHistoryTabProps) {
   const { fields, append, remove } = useFieldArray({
     control: form.control,
     name: "academic_history",
   })
+  // Đọc form bằng `useWatch` / `useFormState`, KHÔNG `form.watch()` / `form.formState`: `form` nhận
+  // qua prop không đổi danh tính, nên bản dựng production (React Compiler) giữ mãi giá trị của lần vẽ
+  // đầu. Hậu quả đã gặp: chọn trường xong ô vẫn trống, gõ đè thì tên một đằng, mã trường một nẻo ⇒
+  // khu vực tính theo trường khác. Dev và vitest không bật React Compiler nên không lộ.
+  const watchedHistory = useWatch({ control: form.control, name: "academic_history" })
+  const areaResolutionBasis = useWatch({ control: form.control, name: "area_resolution_basis" })
+  const formState = useFormState({ control: form.control, name: "academic_history" })
+  // react-hook-form sửa `errors` TẠI CHỖ: đọc `form.formState` hay tách riêng `errors` thì câu báo lỗi đứng
+  // yên (cần hiện thì không hiện, chọn trường rồi vẫn treo). Truyền cả `formState`: mỗi lần cập nhật là đối tượng mới.
+  const schoolNameErrors = fields.map(
+    (_, i) => form.getFieldState(`academic_history.${i}.school_name`, formState).error?.message,
+  )
   // Ô "năm bắt đầu lớp đầu cấp" của hai nút thêm nhanh (chuỗi đang gõ).
   const [thptStartText, setThptStartText] = useState("")
   const [thcsStartText, setThcsStartText] = useState("")
@@ -87,13 +119,7 @@ export function AcademicHistoryTab({ form, isEditable }: AcademicHistoryTabProps
   // mới là nguồn KV/eligibility chính thức (xem priority_service). Đếm theo
   // grade_to (10-12 = THPT, 6-9 = THCS) để hoạt động ngay cả khi chưa chọn
   // trường (level chỉ set sau khi pick từ danh mục).
-  const records = (form.watch("academic_history") ?? []) as Array<{
-    level?: string | null
-    grade_to?: number | null
-    year_from?: number | null
-    year_to?: number | null
-    school_id?: number | null
-  }>
+  const records = readRows(watchedHistory, fields, form)
   const currentYear = new Date().getFullYear()
   const inBand = (g: number | null | undefined, lo: number, hi: number): boolean =>
     g != null && g >= lo && g <= hi
@@ -147,7 +173,7 @@ export function AcademicHistoryTab({ form, isEditable }: AcademicHistoryTabProps
   // `area_resolution_basis` có sẵn trong phản hồi hồ sơ, đã nạp vào form) — sửa
   // trường / năm / lớp cuối / trình độ làm bản ấn định hết hiệu lực ở backend
   // (`stale_inputs`). Chỉ nhắc; backend quyết.
-  const kvManualOverride = form.watch("area_resolution_basis") === "manual_override"
+  const kvManualOverride = areaResolutionBasis === "manual_override"
 
   // Gợi ý năm bắt đầu lớp 6 = năm bắt đầu lớp 10 − 4 khi đã có dòng THPT.
   const thcsSuggestion = suggestThcsStartYear(records)
@@ -245,7 +271,7 @@ export function AcademicHistoryTab({ form, isEditable }: AcademicHistoryTabProps
                             <div className="grid grid-cols-1 gap-3 md:grid-cols-2 items-start">
                                 <div
                                     className={
-                                        form.watch(`academic_history.${index}.school_id`)
+                                        records[index]?.school_id
                                             ? "space-y-2 md:col-span-2"
                                             : "space-y-2"
                                     }
@@ -257,9 +283,9 @@ export function AcademicHistoryTab({ form, isEditable }: AcademicHistoryTabProps
                                     </label>
                                     <VnSchoolPicker
                                         value={{
-                                            school_id: form.watch(`academic_history.${index}.school_id`) ?? null,
-                                            school_name: form.watch(`academic_history.${index}.school_name`) ?? "",
-                                            level: form.watch(`academic_history.${index}.level`) ?? null,
+                                            school_id: records[index]?.school_id ?? null,
+                                            school_name: records[index]?.school_name ?? "",
+                                            level: records[index]?.level ?? null,
                                             current_kv: null,
                                         }}
                                         onChange={(v) => {
@@ -284,15 +310,14 @@ export function AcademicHistoryTab({ form, isEditable }: AcademicHistoryTabProps
                                     {/* Manual error display ONLY when a school is picked (school_id set):
                                         the free-text fallback is unmounted then, so its <FormMessage/>
                                         can't show the error. Gating avoids showing it twice. */}
-                                    {form.watch(`academic_history.${index}.school_id`) &&
-                                        form.formState.errors.academic_history?.[index]?.school_name?.message && (
+                                    {records[index]?.school_id && schoolNameErrors[index] && (
                                         <p className="text-xs text-destructive">
-                                            {form.formState.errors.academic_history[index]?.school_name?.message as string}
+                                            {schoolNameErrors[index]}
                                         </p>
                                     )}
                                 </div>
                                 {/* Free-text fallback (ô bên phải) — chỉ khi chưa chọn từ danh mục */}
-                                {!form.watch(`academic_history.${index}.school_id`) && (
+                                {!records[index]?.school_id && (
                                     <FormField
                                         control={form.control}
                                         name={`academic_history.${index}.school_name`}
@@ -318,8 +343,8 @@ export function AcademicHistoryTab({ form, isEditable }: AcademicHistoryTabProps
                             </div>
                             {/* Free-text KV warning — full width dưới 2 ô. Engine resolve KV cần
                                 school_id; trường nhập tay không tự resolve được. */}
-                            {!form.watch(`academic_history.${index}.school_id`) &&
-                                (form.watch(`academic_history.${index}.school_name`) ?? "").trim().length > 0 && (
+                            {!records[index]?.school_id &&
+                                (records[index]?.school_name ?? "").trim().length > 0 && (
                                 <div
                                     role="alert"
                                     data-testid={`academic-freetext-warning-${index}`}

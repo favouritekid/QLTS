@@ -5,11 +5,11 @@ Tác vụ KPI chạy đêm và chạy đầu tháng: chỉ điền thực đạt
 Chỉ tiêu người đặt thế nào thì sáng hôm sau vẫn thế: không tháng nào đổi, không chỉ tiêu
 đã trả về nào quay lại, không hàng định mức nào tự mọc ra.
 """
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from app import models
 from app.celery_app import celery_app
@@ -19,6 +19,7 @@ from app.services.lead_cache_service import update_lead_cache
 from app.services.kpi_resolver import load_officer_years
 from app.tasks.cache_tasks import (
     recalculate_lead_caches_task,
+    refresh_due_appointments_task,
     sync_kpi_plan_actuals_daily_task,
     sync_kpi_plan_monthly_task,
 )
@@ -227,6 +228,54 @@ async def test_sua_ho_so_that_thi_ngay_sua_van_doi(don_vi, da_ghi_xuong):
     async with AsyncSessionLocal() as s:
         assert (await s.get(models.Lead, em)).updated_at != luc
     assert await _dem_thang_7(a) == 0
+
+
+async def test_tac_vu_moi_phut_khong_doi_thang_nhap_hoc(don_vi):
+    """
+    Em nhập học tháng 7 còn một lịch hẹn cũ vừa qua giờ. Tác vụ mỗi phút bật cờ trễ cho em,
+    và em vẫn phải nằm ở tháng 7.
+    """
+    (a,) = await them_can_bo(1, don_vi)
+    luc = datetime(NAM, 7, 20, 10, tzinfo=VN_TZ)
+    (em,) = await nhap_hoc(don_vi, a, luc)
+    hen = datetime.now(timezone.utc) - timedelta(minutes=5)
+    async with AsyncSessionLocal() as s:
+        # Lịch hẹn chỉ còn hiệu lực khi cuộc tư vấn ở trạng thái còn phải gọi lại.
+        await s.merge(
+            models.ConsultationStatus(
+                id="sts01",
+                name="Không nghe máy",
+                color_code="#000000",
+                stage_id="stg06",
+                is_final=False,
+            )
+        )
+        await s.flush()
+        s.add(
+            models.Consultation(
+                lead_id=em,
+                officer_id=a,
+                method="phone",
+                consultation_date=hen - timedelta(days=1),
+                scheduled_at=hen,
+                consultation_status_id="sts01",
+            )
+        )
+        await s.execute(
+            update(models.Lead)
+            .where(models.Lead.id == em)
+            .values(next_activity_at=hen, is_overdue=False, updated_at=luc)
+        )
+        await s.commit()
+
+    ket_qua = refresh_due_appointments_task.run()
+    assert ket_qua["checked"] == 1 and ket_qua["errors"] == 0
+
+    async with AsyncSessionLocal() as s:
+        lead = await s.get(models.Lead, em)
+        assert lead.is_overdue, "tác vụ phải thật sự ghi lại em này"
+        assert lead.updated_at == luc
+    assert await _dem_thang_7(a) == 1
 
 
 async def test_nguoi_vua_luu_xen_vao_thi_ngay_sua_cua_ho_con_nguyen(don_vi):

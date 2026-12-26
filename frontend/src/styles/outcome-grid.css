@@ -1,0 +1,21 @@
+/* outcome-grid.css - Lưới nút kết quả tư vấn */
+
+/*
+ * Số cột theo bề rộng KHUNG chứa, không theo màn hình: khung bên phải trang danh sách lead trên máy tính (220 tới 334 px) còn hẹp
+ * hơn điện thoại. Tên dài thì xuống dòng trong nút, không cắt. Trình duyệt không biết `@container` thì giữ hai cột.
+ */
+.outcome-grid-frame {
+  container-type: inline-size;
+}
+
+.outcome-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+@container (min-width: 30rem) {
+  .outcome-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}

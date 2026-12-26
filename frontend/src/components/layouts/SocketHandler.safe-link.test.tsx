@@ -20,6 +20,8 @@
  * hiện khi đích an toàn, và lúc bấm thì đi tới ĐÚNG đích đã chuẩn hoá** —
  * không phải chuỗi gốc. Kiểm một chuỗi rồi điều hướng bằng chuỗi khác chính là
  * khe đã đẻ ra open redirect ở đường cứu phiên.
+ *
+ * Đích đi qua bộ chuyển trang TRONG ứng dụng, không gán `window.location`: tải lại cả trang là mất ghi chú tư vấn đang ghi dở.
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest"
@@ -33,13 +35,20 @@ import { chanRequestRo } from "@/test/review-sessions-msw"
 chanRequestRo()
 
 // Mocks PHẢI hoist trước khi import component.
-vi.mock("@/lib/stores/auth.store", () => ({
-  useAuthStore: (selector: (state: Record<string, unknown>) => unknown) =>
-    selector({
-      isAuthenticated: true,
-      logout: vi.fn(),
-      user: { id: 1, role: "admin" },
-    }),
+vi.mock("@/lib/stores/auth.store", () => {
+  const state = { isAuthenticated: true, logout: () => undefined, user: { id: 1, role: "admin" } }
+  return {
+    useAuthStore: Object.assign(
+      (selector: (s: Record<string, unknown>) => unknown) => selector(state),
+      // Nhắc hẹn chỉ hiện cho đúng cán bộ của lịch hẹn ⇒ bộ xử lý đọc người dùng ngay lúc sự kiện tới.
+      { getState: () => state },
+    ),
+  }
+})
+
+const chuyenTrang = vi.hoisted(() => ({ den: [] as string[] }))
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: (dich: string) => void chuyenTrang.den.push(dich) }),
 }))
 
 vi.mock("@/hooks/useNotifications", () => ({
@@ -158,7 +167,14 @@ const DICH_NGUY_HIEM: Array<[string, string]> = [
   ["dot-segment tụt xuống `//`", "/..//evil.example"],
 ]
 
+const DIA_CHI_GOC = "https://qlts.example/goc"
 let originalLocation: Location
+
+/** Chuyển trang trong ứng dụng tới ĐÚNG đích, và không tải lại trang. */
+function kiemDaChuyenToi(dich: string) {
+  expect(chuyenTrang.den).toEqual([dich])
+  expect(window.location.href).toBe(DIA_CHI_GOC)
+}
 
 function renderHandler() {
   const queryClient = new QueryClient({
@@ -196,9 +212,10 @@ function thongBao(link: string | null) {
 beforeEach(() => {
   socketStub.reset()
   goiToast.length = 0
+  chuyenTrang.den.length = 0
   originalLocation = window.location
   Object.defineProperty(window, "location", {
-    value: { href: "https://qlts.example/goc", assign: vi.fn(), reload: vi.fn() },
+    value: { href: DIA_CHI_GOC, assign: vi.fn(), reload: vi.fn() },
     writable: true,
     configurable: true,
   })
@@ -245,7 +262,7 @@ describe("SocketHandler · sự kiện `notification` — nút không dẫn ra k
     act(() => {
       coAction[0].tuyChon.action?.onClick()
     })
-    expect(window.location.href).toBe("/ho-so/123?tab=a#b")
+    kiemDaChuyenToi("/ho-so/123?tab=a#b")
   })
 
   it("`/a/../b` được chuẩn hoá về `/b` TRƯỚC khi điều hướng", async () => {
@@ -262,7 +279,7 @@ describe("SocketHandler · sự kiện `notification` — nút không dẫn ra k
       coAction[0].tuyChon.action?.onClick()
     })
     // Điều hướng bằng ĐÍCH, không bằng chuỗi gốc `/a/../b`.
-    expect(window.location.href).toBe("/b")
+    kiemDaChuyenToi("/b")
   })
 })
 
@@ -305,7 +322,7 @@ describe("SocketHandler · sự kiện `system_alert` — `action_url` là guard
     act(() => {
       coAction[0].tuyChon.action?.onClick()
     })
-    expect(window.location.href).toBe("/admin/system?tab=log")
+    kiemDaChuyenToi("/admin/system?tab=log")
   })
 
   it("thiếu `action_url` hoàn toàn thì cũng không có nút (không ném)", async () => {
@@ -320,5 +337,31 @@ describe("SocketHandler · sự kiện `system_alert` — `action_url` là guard
     for (const { tuyChon } of goiToast) {
       expect(tuyChon.action).toBeUndefined()
     }
+  })
+})
+
+describe("SocketHandler · sự kiện `consultation_reminder` — nút 'Xem Lead'", () => {
+  it("đi tới trang lead dựng từ `lead_id`, chuyển trang trong ứng dụng", async () => {
+    renderHandler()
+    await fireConnect()
+
+    await act(async () => {
+      socketStub.fire("consultation_reminder", {
+        consultation_id: 5,
+        lead_id: 41,
+        lead_name: "Học viên A",
+        lead_phone: "0900000000",
+        officer_id: 1,
+        scheduled_at: "2026-12-06T03:00:00Z",
+        minutes_until: 15,
+      })
+    })
+
+    const coAction = goiToast.filter((g) => g.tuyChon.action)
+    expect(coAction.map((g) => g.tuyChon.action?.label)).toEqual(["Xem Lead"])
+    act(() => {
+      coAction[0].tuyChon.action?.onClick()
+    })
+    kiemDaChuyenToi("/leads/41")
   })
 })

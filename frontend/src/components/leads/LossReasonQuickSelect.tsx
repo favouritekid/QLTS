@@ -18,6 +18,7 @@ import { Input } from "@/components/ui/input";
 import { AlertCircle } from "lucide-react";
 import { LOSS_REASONS as FALLBACK_LOSS_REASONS } from "@/lib/loss-reasons";
 import { useLossReasons } from "@/hooks/usePipeline";
+import { showsLossReasonNote } from "@/lib/stores/consultation-draft.store";
 
 // Re-export for backward compatibility (other components import from here)
 export type { LossReason } from "@/lib/loss-reasons";
@@ -85,7 +86,7 @@ export function LossReasonQuickSelect({
     onNoteChange?.(newNote);
   };
 
-  const showNoteInput = value === "OTHER";
+  const showNoteInput = showsLossReasonNote(value);
 
   return (
     <div className={cn("space-y-3", className)}>
@@ -139,7 +140,7 @@ export function LossReasonQuickSelect({
             maxLength={200}
           />
           <p className="mt-1 text-xs text-muted-foreground">
-            Tùy chọn - giúp phân tích sau này
+            Bắt buộc - giúp phân tích sau này
           </p>
         </div>
       )}

@@ -28,7 +28,6 @@ import type { Lead } from "@/types/lead.types";
 
 interface ActionBannerProps {
   lead: Lead;
-  onCall?: () => void;
   onMarkComplete?: () => void;
   className?: string;
 }
@@ -174,7 +173,7 @@ function getActionBannerConfig(lead: Lead, now: number | null): BannerConfig | n
   return null; // No banner needed
 }
 
-export function ActionBanner({ lead, onCall, onMarkComplete, className }: ActionBannerProps) {
+export function ActionBanner({ lead, onMarkComplete, className }: ActionBannerProps) {
   // useClientNow(): null khi SSR + first render → ActionBanner chỉ tính banner sau
   // hydration, tránh mismatch khung/icon khi next_activity_at sát "now".
   const now = useClientNow();
@@ -185,14 +184,6 @@ export function ActionBanner({ lead, onCall, onMarkComplete, className }: Action
   }
 
   const Icon = config.icon;
-
-  const handleCall = () => {
-    if (onCall) {
-      onCall();
-    } else {
-      window.open(`tel:${lead.phone}`, "_blank");
-    }
-  };
 
   return (
     <div
@@ -236,19 +227,24 @@ export function ActionBanner({ lead, onCall, onMarkComplete, className }: Action
             <span className="sm:hidden">Hoàn thành</span>
           </Button>
         )}
-        {config.actionPrimary && (
+        {config.actionPrimary && lead.phone && (
           <Button
             size="sm"
             className={cn(
-              "text-sm font-medium text-white",
+              "h-11 sm:h-7 text-sm font-medium text-white",
               config.type === "overdue"
                 ? "bg-error-500 hover:bg-error-600"
                 : "bg-warning-500 hover:bg-warning-600"
             )}
-            onClick={handleCall}
+            asChild
           >
-            <Phone className="w-4 h-4 mr-1" />
-            {config.actionPrimary}
+            <a
+              href={`tel:${lead.phone}`}
+              aria-label={`${config.actionPrimary} cho ${lead.full_name}`}
+            >
+              <Phone className="w-4 h-4 mr-1" aria-hidden="true" />
+              {config.actionPrimary}
+            </a>
           </Button>
         )}
       </div>

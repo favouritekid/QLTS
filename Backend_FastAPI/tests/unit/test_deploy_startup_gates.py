@@ -136,6 +136,16 @@ def test_hai_celery_dong_cung_khong_chay_migration_va_sync(compose: dict) -> Non
     assert _vi_pham_f6(compose) == []
 
 
+def test_giao_dien_dung_trang_theo_gio_viet_nam(compose: dict) -> None:
+    """Trang dựng sẵn trên máy chủ in giờ theo múi giờ của container.
+
+    Thiếu ``TZ`` thì container chạy giờ quốc tế: tải lại trang lead, lịch hẹn 17:40 hiện
+    10:40, và ``suppressHydrationWarning`` giữ nguyên giờ sai ấy trên màn hình.
+    """
+    moi_truong = compose["services"]["frontend"]["environment"]
+    assert moi_truong.get("TZ") == "Asia/Ho_Chi_Minh"
+
+
 @pytest.mark.parametrize("ten_dv", _DV_CELERY)
 def test_celery_van_giu_casbin_theo_cold_cutover(compose: dict, ten_dv: str) -> None:
     """Casbin KHÔNG được đóng cứng — worker/beat cần enforcer có policy."""

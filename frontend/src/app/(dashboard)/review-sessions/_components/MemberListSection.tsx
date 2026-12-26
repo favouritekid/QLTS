@@ -299,15 +299,22 @@ export function MemberListSection({
               setSearchBlocked(false)
             }}
           />
-          {searchBlocked ? (
-            <p id="em-tim-loi" role="alert" className="text-sm text-destructive" data-testid="em-tim-loi">
-              {SEARCH_PERSONAL_NUMBER}
-            </p>
-          ) : null}
         </div>
         <Button type="submit" variant="outline" data-testid="em-tim-nut">
           Tìm
         </Button>
+        {/* Dòng riêng, KHÔNG nằm trong cột ô tìm: hàng canh đáy nên câu dài trong cột đẩy ô nhập lệch khỏi nút. Màn hẹp: ngay dưới
+            nút; từ `sm`: xuống cuối, dưới cả hàng lọc. */}
+        {searchBlocked ? (
+          <p
+            id="em-tim-loi"
+            role="alert"
+            className="w-full text-sm text-destructive sm:order-last"
+            data-testid="em-tim-loi"
+          >
+            {SEARCH_PERSONAL_NUMBER}
+          </p>
+        ) : null}
         <div className="w-full space-y-1 sm:w-48">
           <Label htmlFor="em-loc-ket-qua">Kết quả</Label>
           <select

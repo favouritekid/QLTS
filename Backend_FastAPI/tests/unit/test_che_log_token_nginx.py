@@ -281,6 +281,8 @@ def test_map_nginx_khong_query_thi_giu_nguyen_dong():
 _BIEN_LOG_FORMAT_CHO_PHEP = {
     "remote_addr", "remote_user", "time_local", "qlts_request_log", "status",
     "body_bytes_sent", "qlts_referer_log", "http_user_agent", "http_x_forwarded_for",
+    # Hai số đo thời gian: nginx tự tính, chỉ gồm chữ số / dấu chấm / phẩy / gạch.
+    "request_time", "upstream_response_time",
 }
 
 
@@ -292,6 +294,15 @@ def test_log_format_main_chi_dung_bien_da_che():
     assert la == [] and "$qlts_request_log" in lf[0] and "$qlts_referer_log" in lf[0], (
         "log_format main ghi biến NGOÀI danh sách cho phép %s (URL/Referer phải qua "
         "$qlts_request_log/$qlts_referer_log đã che): %s" % (la, lf[0]))
+
+
+def test_log_format_main_ghi_thoi_gian_xu_ly_o_cuoi_dong():
+    """Không có hai số này thì không đo được trang nào chậm trên máy thật."""
+    lf = [c for c in _cau_lenh(_doc(NGINX_CONF), "log_format") if c.startswith("log_format main ")]
+    assert len(lf) == 1, "HẠ TẦNG: không thấy đúng một log_format main"
+    duoi = 'rt=$request_time urt="$upstream_response_time"'
+    assert re.sub(r"['\s;]+$", "", lf[0]).endswith(duoi), (
+        "log_format main phải KẾT THÚC bằng `%s` (urt trong ngoặc kép): %s" % (duoi, lf[0]))
 
 
 def test_access_log_cap_http_van_bat_bang_khuon_main():

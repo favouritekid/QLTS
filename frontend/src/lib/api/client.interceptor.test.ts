@@ -93,6 +93,7 @@ import {
 } from "./client";
 import {
   getAuthGeneration,
+  isLeavingByForce,
   markAuthenticatedSession,
   readLoginEpochState,
   writeNewLoginEpoch,
@@ -685,6 +686,7 @@ describe("interceptor 403 PASSWORD_CHANGE_REQUIRED (F131) — tới form, không
   beforeEach(() => {
     vi.clearAllMocks();
     setApiLoggedOut(false);
+    Reflect.deleteProperty(window, "__qlts_leaving_by_force");
   });
 
   afterEach(() => {
@@ -699,6 +701,7 @@ describe("interceptor 403 PASSWORD_CHANGE_REQUIRED (F131) — tới form, không
 
     expect(rejected).toBe(original);
     expect(window.location.href).toBe("/settings?forced=true");
+    expect(isLeavingByForce()).toBe(true);
     expect(isApiLoggedOut()).toBe(false);
     expect(authStore.logout).not.toHaveBeenCalled();
     expect(mockedRefresh).not.toHaveBeenCalled();
@@ -720,6 +723,7 @@ describe("interceptor 403 PASSWORD_CHANGE_REQUIRED (F131) — tới form, không
 
     expect(rejected).toBe(original);
     expect(window.location.href).toBe("");
+    expect(isLeavingByForce()).toBe(false);
     expect(mockedRefresh).not.toHaveBeenCalled();
   });
 });

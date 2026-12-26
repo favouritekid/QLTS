@@ -13,7 +13,7 @@ Called after:
 - Pipeline stage changes
 """
 
-from datetime import datetime, timezone
+from datetime import timezone
 from typing import Callable, Optional
 
 import structlog
@@ -112,10 +112,12 @@ async def update_lead_cache(
     # Có ai đang sửa lead này trong cùng lượt lưu không, hay chỉ là tính lại số phụ.
     being_edited = db.is_modified(lead)
     
-    now = datetime.now(timezone.utc)
+    # MỘT mốc giờ CSDL cho cả phép tìm hẹn còn sống lẫn cờ trễ bên dưới. Giờ máy ứng dụng
+    # lệch vài giây là đủ sinh cặp "hẹn đã qua + cờ trễ" sai mà không lượt nào xét lại.
+    now = await repo.get_db_clock()
     
     # 1. Get consultation aggregates via Repository
-    aggregates = await repo.get_consultation_aggregates(lead_id)
+    aggregates = await repo.get_consultation_aggregates(lead_id, now)
     
     last_consultation_at = aggregates["last_consultation_at"]
     consultation_count = aggregates["consultation_count"]

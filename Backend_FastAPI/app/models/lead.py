@@ -28,6 +28,7 @@ class LeadCreatedViaEnum(str, enum.Enum):
 class ConsultationMethodEnum(str, enum.Enum):
     """Method of consultation contact."""
     phone = "phone"
+    zalo = "zalo"
     email = "email"
     sms = "sms"
     video_call = "video_call"

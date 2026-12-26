@@ -7,6 +7,7 @@ import { AppSidebar } from "./dashboard/AppSidebar";
 import { Header } from "./dashboard/Header";
 import { Main } from "./dashboard/Main";
 import { MobileBottomNav } from "./dashboard/MobileBottomNav";
+import { ConsultationSaveRunner } from "@/components/leads/ConsultationSaveRunner";
 import { SecurityBanner, useShouldShowSecurityBanner, SECURITY_BANNER_HEIGHT } from "./SecurityBanner";
 import { Suspense, useCallback, useEffect, useRef } from "react";
 import { usePathname } from "next/navigation";
@@ -245,6 +246,10 @@ export function DashboardLayout({
         {/* Trợ lý nhắc hẹn — bong bóng góc màn + nudge tự bung khi tới giờ */}
         <AppointmentAssistant />
       </div>
+
+      {/* Bộ lưu lượt tư vấn: gắn ở khung để chuyển lead / chuyển trang không cắt ngang lượt đang đếm. Nhập tĩnh — tải muộn
+          hay tải hỏng thì không có ai gửi. */}
+      <ConsultationSaveRunner />
     </>
   );
 }

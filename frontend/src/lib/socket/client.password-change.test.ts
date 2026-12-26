@@ -37,7 +37,7 @@ vi.mock("sonner", () => ({
 }));
 
 import { socketService } from "./client";
-import { setApiLoggedOut } from "@/lib/api/session-flags";
+import { isLeavingByForce, setApiLoggedOut } from "@/lib/api/session-flags";
 
 const assign = vi.fn();
 
@@ -59,6 +59,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   // Lần cắt không báo trước nay bật cờ chặn request THẬT — dọn giữa các ca.
   setApiLoggedOut(false);
+  Reflect.deleteProperty(window, "__qlts_leaving_by_force");
   for (const k of Object.keys(handlers)) delete handlers[k];
   at("/leads");
   socketService.connect();
@@ -75,6 +76,7 @@ describe("SocketService — cắt vì phải đổi mật khẩu", () => {
 
     expect(authStore.logout).not.toHaveBeenCalled();
     expect(assign).toHaveBeenCalledWith("/settings?forced=true");
+    expect(isLeavingByForce()).toBe(true);
   });
 
   // Gói C §6.3 (owner R6, 26-11-2026): server cắt KHÔNG báo trước nay đi
@@ -106,6 +108,7 @@ describe("SocketService — cắt vì phải đổi mật khẩu", () => {
     fire("disconnect", "io server disconnect");
 
     expect(assign).not.toHaveBeenCalled();
+    expect(isLeavingByForce()).toBe(false);
     expect(authStore.logout).not.toHaveBeenCalled();
   });
 });

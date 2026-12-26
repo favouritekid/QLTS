@@ -522,14 +522,15 @@ class TestSyncEdgeCases:
         # Verify lead was updated
         await db.refresh(bidirectional_sync_lead)
         assert bidirectional_sync_lead.phone == "0905555555"
+        # Hồ sơ khác lead cả tên lẫn thư, nhưng chỉ khai đổi số thì chỉ số được ghi.
+        assert bidirectional_sync_lead.full_name == "Original Lead Name"
+        assert bidirectional_sync_lead.email == "original_lead@test.com"
 
 
 # ==============================================================================
 # V6 vòng 5 — lỗi CSDL KHÔNG đi ra thông báo cho người dùng (owner GO 13-10)
 # ==============================================================================
-# Ở tệp này (Tier 4) vì đây là đường SỬA HỒ SƠ thật; tệp
-# tests/services/test_admission_profile_identity_sync.py không có tier nào —
-# cổng độ nhìn thấy (`pytest_visibility_guard.py`) chặn một ca gác đặt ở đó.
+# Ở tệp này (Tier 4) vì đây là đường SỬA HỒ SƠ thật.
 
 
 # Hàm mức module (không lồng trong lớp): bộ chạy đột biến tìm khối lỗi theo TÊN HÀM.

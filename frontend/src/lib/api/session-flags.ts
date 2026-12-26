@@ -32,6 +32,32 @@ export function setApiLoggedOut(value: boolean) {
   }
 }
 
+const LEAVING_BY_FORCE_KEY = "__qlts_leaving_by_force";
+
+/**
+ * Trang đang bị chuyển đi bắt buộc mà phiên CÒN dùng được (buộc đổi mật khẩu): request vẫn chạy, nhưng không màn nào được hỏi
+ * "ở lại trang này?".
+ */
+export function isLeavingByForce(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    !!(window as unknown as Record<string, unknown>)[LEAVING_BY_FORCE_KEY]
+  );
+}
+
+/**
+ * Gọi NGAY TRƯỚC khi chuyển trang. Cờ chỉ có nghĩa cho đúng lượt chuyển ấy: màn nào không đọc cờ vẫn có thể hỏi, người dùng chọn
+ * ở lại thì lượt chuyển bị huỷ mà trang còn nguyên, và từ đó các cảnh báo rời trang phải trở lại như thường.
+ */
+export function markLeavingByForce(): void {
+  if (typeof window === "undefined") return;
+  const store = window as unknown as Record<string, unknown>;
+  store[LEAVING_BY_FORCE_KEY] = true;
+  // Hẹn sang nhịp sau để mọi người nghe `beforeunload` của lượt này đều còn thấy cờ.
+  const clearAfterThisAttempt = () => setTimeout(() => (store[LEAVING_BY_FORCE_KEY] = false), 0);
+  window.addEventListener("beforeunload", clearAfterThisAttempt, { once: true });
+}
+
 // ---------------------------------------------------------------------------
 // THẾ HỆ phiên (gói C R33, owner 27-11-2026, Codex X2)
 // ---------------------------------------------------------------------------

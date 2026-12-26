@@ -39,6 +39,9 @@ vi.mock("@/lib/stores/auth.store", () => ({
     }),
 }))
 
+// Nút trong thông báo chuyển trang bằng bộ chuyển trang của Next; tệp này không đo việc ấy nên giả rỗng.
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: () => undefined }) }))
+
 vi.mock("@/hooks/useNotifications", () => ({
   useAddNotification: () => vi.fn(),
   useMarkAsRead: () => ({ mutate: vi.fn() }),

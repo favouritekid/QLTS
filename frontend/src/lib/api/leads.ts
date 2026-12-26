@@ -286,6 +286,13 @@ export async function performLeadAction(
 // CONSULTATION OPERATIONS
 // ============================================
 
+export interface AddConsultationRequestOptions {
+  /** Người đã ghi lượt này. Phiên đang là của người khác thì máy chủ từ chối (409), không ghi gì. */
+  senderId?: number
+  /** Huỷ lệnh, kể cả lần gửi lại sau khi làm mới phiên. */
+  signal?: AbortSignal
+}
+
 /**
  * Add consultation to lead
  *
@@ -304,11 +311,16 @@ export async function performLeadAction(
  */
 export async function addConsultation(
   leadId: number,
-  data: ConsultationCreate
+  data: ConsultationCreate,
+  { senderId, signal }: AddConsultationRequestOptions = {}
 ): Promise<ConsultationCreateResult> {
   const response = await api.post<ConsultationCreateResult>(
     `/api/leads/${leadId}/consultations`,
-    data
+    data,
+    {
+      signal,
+      headers: senderId === undefined ? undefined : { "X-Expected-User-Id": String(senderId) },
+    }
   )
   return response.data
 }

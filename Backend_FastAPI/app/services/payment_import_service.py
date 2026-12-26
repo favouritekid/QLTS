@@ -1267,6 +1267,38 @@ async def _load_profile_with_lead(
     ).scalar_one_or_none()
 
 
+async def _lock_fees_profiles_leads(
+    db: AsyncSession, fee_ids: List[int], unit_id: Optional[int]
+) -> None:
+    """Khoá trước MỌI khoản phí, rồi MỌI hồ sơ, rồi MỌI lead của lô, mỗi bảng theo id của chính nó.
+
+    ``FeeRepository.get_for_update`` là ``FOR UPDATE`` trần nên mỗi khoản phí kéo theo cả dòng hồ sơ và dòng
+    lead; gọi lần lượt là khoá lead theo id KHOẢN PHÍ, chờ vòng với các lô giao / duyệt (theo id lead). Gọi hàm
+    này SAU khi đã khoá hoá đơn: cùng chiều hoá đơn → khoản phí → hồ sơ → lead với đường ghi tay."""
+    from app.repositories.lead_repository import LeadRepository
+
+    fees = (
+        select(Fee.admission_profile_id)
+        .join(models.AdmissionProfile)
+        .join(models.Lead)
+        .where(Fee.id.in_(fee_ids))
+        .order_by(Fee.id)
+        .with_for_update(of=Fee)
+    )
+    if unit_id is not None:
+        fees = fees.where(models.Lead.unit_id == unit_id)
+    profile_ids = (await db.scalars(fees)).all()
+    lead_ids = await db.scalars(
+        select(models.AdmissionProfile.lead_id)
+        .where(models.AdmissionProfile.id.in_(profile_ids))
+        .order_by(models.AdmissionProfile.id)
+        .with_for_update()
+    )
+    await LeadRepository(db).lock_leads_in_id_order(
+        lead_ids.all(), unit_ids=None if unit_id is None else [unit_id]
+    )
+
+
 async def _lead_has_other_settled_hk1(
     db: AsyncSession, profile_id: int, exclude_fee_ids: "set[int]"
 ) -> bool:
@@ -1503,6 +1535,7 @@ async def commit_batch(
     invoice_theo_fee: Dict[int, List[Invoice]] = {}
     for _inv in invoice_da_khoa:
         invoice_theo_fee.setdefault(_inv.fee_id, []).append(_inv)
+    await _lock_fees_profiles_leads(db, ma_fee_lien_quan, unit_id)
 
     version_ban_dau: Dict[int, int] = {}
     for _ma_fee in ma_fee_lien_quan:
@@ -2069,17 +2102,19 @@ async def void_batch(
 
     # Lock TẤT CẢ invoice (asc id) RỒI TẤT CẢ fee (asc id) — deadlock-safe (không giữ
     # khóa fee khi đi xin khóa invoice). KHÔNG db.refresh: void không pre-load (Payment.
-    # invoice lazy='select') nên get_for_update là lần nạp ĐẦU → cột đã tươi.
+    # invoice lazy='select') nên câu khóa là lần nạp ĐẦU → cột đã tươi.
     invoice_ids = sorted({p.invoice_id for p in payments})
     inv_by_id: Dict[int, Invoice] = {}
     for iid in invoice_ids:
-        li = await inv_repo.get_for_update(iid, unit_id)
-        if li is None:
+        # Từng cái một: thiếu hóa đơn nào thì báo ngay, không đứng chờ các hóa đơn sau nó.
+        locked = await inv_repo.khoa_invoice_theo_id([iid], unit_id)
+        if not locked:
             raise BusinessRuleViolation(
                 f"không khóa được hóa đơn #{iid} (IDOR / đã đổi)"
             )
-        inv_by_id[iid] = li
+        inv_by_id[iid] = locked[0]
     fee_ids = sorted({inv.fee_id for inv in inv_by_id.values()})
+    await _lock_fees_profiles_leads(db, fee_ids, unit_id)
     fee_by_id: Dict[int, Fee] = {}
     for fid in fee_ids:
         lf = await fee_repo.get_for_update(fid, unit_id)

@@ -129,6 +129,9 @@ const thongBaoGia = vi.hoisted(() => ({
   them: () => undefined,
   danhDauDoc: { mutate: () => undefined },
 }))
+// Nút trong thông báo chuyển trang bằng bộ chuyển trang của Next; tệp này không đo việc ấy nên giả rỗng.
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: () => undefined }) }))
+
 vi.mock("@/hooks/useNotifications", () => ({
   useAddNotification: () => thongBaoGia.them,
   useMarkAsRead: () => thongBaoGia.danhDauDoc,

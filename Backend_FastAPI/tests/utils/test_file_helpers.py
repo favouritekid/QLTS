@@ -477,7 +477,7 @@ async def test_save_avatar_write_error(mock_dependencies):
 # mình: Tier 5 chạy đúng nodeid này, còn thân các test khác không chạy ở đó.
 # Ba cổng còn lại nằm ở ``test_file_helpers_guard.py`` — tệp ấy cố ý KHÔNG import
 # mã ứng dụng nên nó chạy được chính tệp này trong tiến trình con mà không có
-# hai bản app cùng nằm trong trần 1G.
+# hai bản app cùng nằm trong trần bộ nhớ container.
 #
 # Sentinel đặt cuối tệp có chủ đích, nhưng tính chất "sống qua 9 traceback" CHỈ
 # đúng khi chạy CẢ TỆP (chín ca trên đang đỏ vì lý do khác — test double lỗi

@@ -22,6 +22,7 @@ export interface RouteConfig {
   label: string;
   parent?: string;
   backTo?: string; // Explicit back navigation override
+  hasNoPage?: boolean; // Bậc của đường dẫn không có trang (`PATHS_WITHOUT_PAGE`) ⇒ breadcrumb vẽ chữ thường
 }
 
 /**
@@ -165,6 +166,7 @@ function segmentToLabel(segment: string): string {
     finance: "Tài chính",
     reports: "Báo cáo",
     sessions: "Phiên đăng nhập",
+    runs: "Lượt kiểm",
   };
 
   if (specialCases[segment]) {
@@ -178,6 +180,22 @@ function segmentToLabel(segment: string): string {
     .join(" ");
 }
 
+/** Mẫu đường có tham số (`/leads/[id]`) ⇒ biểu thức khớp trọn đường thật (mỗi `[…]` là một đoạn). */
+const toPathRegex = (path: string): RegExp => new RegExp(`^${path.replace(/\[([^\]]+)\]/g, "[^/]+")}$`);
+
+/**
+ * Bậc đường dẫn KHÔNG có `page.tsx`: breadcrumb tự sinh từ từng đoạn của đường, nên bậc này mà thành liên kết là dẫn tới trang 404.
+ * `Breadcrumbs.khong-co-trang.test.tsx` quét `app/(dashboard)` và khoá danh sách này bằng ĐÚNG tập bậc thiếu trang (thừa / thiếu ⇒ đỏ).
+ */
+export const PATHS_WITHOUT_PAGE = [
+  "/admin/notification-rules/[id]",
+  "/dashboard/drilldown",
+  "/reports",
+  "/review-sessions/[sessionId]/runs",
+] as const;
+
+const pathWithoutPageRegexes = PATHS_WITHOUT_PAGE.map(toPathRegex);
+
 // ✅ PERFORMANCE: Pre-compile RegExp patterns for dynamic routes (created once, reused)
 interface DynamicRouteMatch {
   route: RouteConfig;
@@ -188,7 +206,7 @@ const dynamicRoutePatterns: DynamicRouteMatch[] = Object.values(routes)
   .filter((route) => route.path.includes("["))
   .map((route) => ({
     route,
-    regex: new RegExp(`^${route.path.replace(/\[([^\]]+)\]/g, "[^/]+")}$`),
+    regex: toPathRegex(route.path),
   }));
 
 // ✅ PERFORMANCE: Pre-built Map for O(1) exact route lookups
@@ -283,10 +301,9 @@ export function getBreadcrumbs(pathname: string): RouteConfig[] {
       label = segmentToLabel(segment);
     }
 
-    breadcrumbs.push({
-      path: currentPath,
-      label,
-    });
+    const path = currentPath;
+    const hasNoPage = pathWithoutPageRegexes.some((regex) => regex.test(path));
+    breadcrumbs.push({ path, label, ...(hasNoPage ? { hasNoPage } : {}) });
   }
 
   return breadcrumbs;
