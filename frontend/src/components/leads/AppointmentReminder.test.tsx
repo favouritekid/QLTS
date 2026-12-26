@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 
 import { ReminderBody } from "./AppointmentReminder";
 
@@ -81,12 +81,23 @@ describe("AppointmentReminder / ReminderBody", () => {
     // signature: đường BÂY GIỜ chia quá hạn / sắp tới
     expect(screen.getByText(/BÂY GIỜ/)).toBeInTheDocument();
     // Gọi ngay = tel: của hero
-    const call = screen.getByText("Gọi ngay").closest("a");
+    const call = screen.getByRole("link", { name: "Gọi Nguyễn Văn Bình, 0900 000 001" });
     expect(call).toHaveAttribute("href", "tel:0900000001");
     // trình độ viết tắt (getDegreeLevelAbbr): "Cao đẳng" → "CĐ" + tên NV (scope=all)
     expect(screen.getByText(/CĐ Điều dưỡng · Trần Quản Lý/)).toBeInTheDocument();
     // scope=all (admin/manager) → tiêu đề "Lịch hẹn tư vấn" (không phải "của bạn")
     expect(screen.getByText("Lịch hẹn tư vấn")).toBeInTheDocument();
+  });
+
+  // jsdom mặc định trả máy chạm. Số điện thoại chặn cú bấm lan ra khung, nên khung phải tự nghe "đã bấm gọi".
+  it("máy chạm: bấm gọi hẹn đầu thì khung được đóng", () => {
+    mockUse.mockReturnValue(withData());
+    const onNavigate = vi.fn();
+    render(<ReminderBody onNavigate={onNavigate} />);
+
+    fireEvent.click(screen.getByRole("link", { name: "Gọi Nguyễn Văn Bình, 0900 000 001" }));
+
+    expect(onNavigate).toHaveBeenCalledTimes(1);
   });
 
   it("empty state khi không có lịch hẹn", () => {

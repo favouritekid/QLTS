@@ -34,6 +34,8 @@ import { QuickConsultationSectionV2 } from "@/components/leads/QuickConsultation
 import { UnsavedConsultationNote } from "@/components/leads/UnsavedConsultationNote";
 import { LeadActionMenu } from "@/components/leads/command-center/LeadActionMenu";
 import { CopyableCell } from "@/components/common/CopyableCell";
+import { PhoneCopyButton, PhoneLink } from "@/components/common/PhoneLink";
+import { useDialNumber } from "@/hooks/useDialNumber";
 import { STAGE_COLORS } from "@/types/pipeline.types";
 import { getEducationLevelLabel } from "@/constants";
 import { getStatusConfig, getStatusDotColor } from "@/lib/status-config";
@@ -92,6 +94,7 @@ export function LeadDetailPanel({ leadId, onEdit, onDelete, onAssign }: LeadDeta
   const scrollAreaRef = useRef<HTMLDivElement>(null);
   // 1 instance duy nhất (panel không phải list) → chọn sheet/dropdown cho menu.
   const isMobile = useIsMobile();
+  const dialNumber = useDialNumber(lead?.phone);
 
   // ✅ FIX: Calculate days since contact in useEffect to avoid impure Date.now() in render
   // Also prevents hydration mismatch (useState defaults to null, matching SSR)
@@ -258,12 +261,14 @@ export function LeadDetailPanel({ leadId, onEdit, onDelete, onAssign }: LeadDeta
                 Xem
               </Link>
             </Button>
-            <Button variant="outline" size="sm" className="h-11 sm:h-7 px-2 text-xs" asChild>
-              <a href={`tel:${lead.phone}`}>
-                <Phone className="h-3.5 w-3.5 mr-1" />
-                Gọi
-              </a>
-            </Button>
+            {dialNumber && (
+              <Button variant="outline" size="sm" className="h-11 sm:h-7 px-2 text-xs" asChild>
+                <a href={`tel:${dialNumber}`}>
+                  <Phone className="h-3.5 w-3.5 mr-1" />
+                  Gọi
+                </a>
+              </Button>
+            )}
             <Button variant="outline" size="sm" className="h-11 sm:h-7 px-2 text-xs" asChild>
               <a
                 href={`https://zalo.me/${lead.phone?.replace(/\D/g, '')}`}
@@ -405,34 +410,40 @@ export function LeadDetailPanel({ leadId, onEdit, onDelete, onAssign }: LeadDeta
                       <Zap className="h-3.5 w-3.5" />
                       {isOverdue ? "Quá hạn liên hệ!" : lead.is_hot_lead ? "Lead nóng cần chú ý" : "Ưu tiên liên hệ sớm"}
                     </span>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="h-11 sm:h-5 px-2 text-xs sm:text-[10px] border-amber-300 text-amber-700 hover:bg-amber-100 dark:border-amber-700 dark:text-amber-300"
-                      asChild
-                    >
-                      <a href={`tel:${lead.phone}`}>Gọi ngay</a>
-                    </Button>
+                    {dialNumber && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-11 sm:h-5 px-2 text-xs sm:text-[10px] border-amber-300 text-amber-700 hover:bg-amber-100 dark:border-amber-700 dark:text-amber-300"
+                        asChild
+                      >
+                        <a href={`tel:${dialNumber}`}>Gọi ngay</a>
+                      </Button>
+                    )}
                   </div>
                 </div>
               )}
 
-              {/* 2-Column Info Layout - Stack on mobile */}
-              <div className="flex flex-col gap-3 pt-2 border-t text-xs sm:flex-row sm:gap-4">
-                {/* Left Column: Contact & Personal Info */}
-                <div className="flex-1 space-y-1.5 min-w-0">
-                  {/* Phone - Always Visible */}
-                  <div className="flex items-center gap-2 h-5">
+              {/* Số điện thoại: hàng riêng vì một cột không đủ bề ngang. Mỗi số đi liền nút chép của nó khi xuống dòng. */}
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-2 border-t">
+                <div className="flex items-center gap-2">
+                  <Phone className="text-muted-foreground h-3 w-3 shrink-0" />
+                  <PhoneLink phone={lead.phone} contactName={lead.full_name} className="font-mono text-lg font-semibold tabular-nums" />
+                  <PhoneCopyButton phone={lead.phone} contactName={lead.full_name} />
+                </div>
+                {lead.phone2 && (
+                  <div className="flex items-center gap-2">
                     <Phone className="text-muted-foreground h-3 w-3 shrink-0" />
-                    <CopyableCell value={lead.phone} label="SĐT" className="font-mono text-xs" />
-                    {lead.phone2 && (
-                      <>
-                        <span className="text-muted-foreground">/</span>
-                        <CopyableCell value={lead.phone2} label="SĐT2" className="font-mono text-xs" />
-                      </>
-                    )}
+                    <PhoneLink phone={lead.phone2} contactName={lead.full_name} className="font-mono text-lg font-semibold tabular-nums" />
+                    <PhoneCopyButton phone={lead.phone2} contactName={lead.full_name} />
                   </div>
+                )}
+              </div>
 
+              {/* 2-Column Info Layout - Stack on mobile */}
+              <div className="flex flex-col gap-3 text-xs sm:flex-row sm:gap-4">
+                {/* Left Column: Contact & Personal Info (trống thì để cột kia dùng hết bề ngang) */}
+                <div className="flex-1 space-y-1.5 min-w-0 empty:hidden">
                   {/* Email - Hide if empty */}
                   {lead.email && (
                     <div className="flex items-center gap-2 h-5">

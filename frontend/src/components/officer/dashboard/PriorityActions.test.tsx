@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 
 vi.mock("@/hooks/officer/useOfficerRecommendations", () => ({
@@ -49,7 +49,7 @@ describe("Thẻ việc ưu tiên — nút Gọi", () => {
     const call = screen.getByRole("link", { name: "Gọi Nguyễn Văn Thử" });
     expect(call).toHaveAttribute("href", "tel:0900000000");
     expect(call.parentElement?.closest("a")).toBeNull();
-    expect(screen.getByText("0900000000")).toBeInTheDocument();
+    expect(screen.getByText("0900 000 000")).toBeInTheDocument();
   });
 
   it.each([null, ""])("không có số (%j) thì không có nút Gọi", (phone) => {
@@ -67,12 +67,42 @@ describe("Thẻ việc ưu tiên — nút Gọi", () => {
 
   it("nút chỉ ẩn trên thiết bị rê chuột được, và hiện lại khi có tiêu điểm", () => {
     render(<PriorityActionCard action={action()} />);
-    const group = screen.getByRole("link", { name: /^Gọi/ }).parentElement as HTMLElement;
+    const group = screen.getByRole("link", { name: "Gọi Nguyễn Văn Thử" }).parentElement as HTMLElement;
     expect(group.className).not.toMatch(/(^|\s)opacity-0(\s|$)/);
     expect(group).toHaveClass("[@media(hover:hover)]:opacity-0");
     expect(group).toHaveClass("[@media(hover:hover)]:group-hover:opacity-100");
     expect(group).toHaveClass("[@media(hover:hover)]:group-focus-within:opacity-100");
   });
+});
+
+describe("Thẻ việc ưu tiên — máy chuột", () => {
+  const originalMatchMedia = window.matchMedia;
+  afterEach(() => {
+    window.matchMedia = originalMatchMedia;
+  });
+
+  it("không vẽ nút gọi, không có nút chép; chỉ còn số bấm là chép", () => {
+    window.matchMedia = ((query: string) => ({
+      matches: query === "(hover: hover) and (pointer: fine)",
+      media: query,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    })) as unknown as Window["matchMedia"];
+    render(<PriorityActionCard action={action()} />);
+    expect(screen.queryByRole("link", { name: /^Gọi/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Chép số/ })).toBeNull();
+    expect(screen.getByRole("link", { name: "Chép số của Nguyễn Văn Thử, 0900 000 000" })).toHaveTextContent(
+      "0900 000 000",
+    );
+  });
+});
+
+it("máy chạm, ô ghi hai số: không có nút gọi nào, chỉ chép được", () => {
+  render(<PriorityActionCard action={action({ phone: "0900000000/0900000001" })} />);
+  expect(screen.queryByRole("link", { name: /^Gọi/ })).toBeNull();
+  expect(screen.getByText("0900000000/0900000001")).toHaveAccessibleName(
+    "Chép số của Nguyễn Văn Thử, 0900000000/0900000001",
+  );
 });
 
 describe("Thẻ việc ưu tiên — giờ hẹn theo giờ Việt Nam", () => {
