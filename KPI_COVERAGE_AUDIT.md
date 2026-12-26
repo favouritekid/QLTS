@@ -3,6 +3,8 @@
 > **Ngày audit**: 2026-03-08
 > **Trạng thái**: Đã chốt giải pháp — sẵn sàng implement
 > **Scope**: Toàn bộ metrics trên Officer Dashboard vs backend KPI config system
+>
+> ⚠️ **Báo cáo tại thời điểm rà soát, không phải luật hiện hành.** `kpi_target`, bước đồng bộ kế hoạch sang `kpi_config`, `get_kpi_target()` và `kpi_service.DEFAULT_KPIS` nói dưới đây không còn. Luật hiện hành: `KPI_PLANNING_SPEC.md` mục 0; thứ tự tra mục tiêu: `Backend_FastAPI/docs/officer-dashboard-kpi-contract.md` mục A.
 
 ---
 

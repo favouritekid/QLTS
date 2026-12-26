@@ -10,23 +10,20 @@ interface Props {
 }
 
 export function KpiSetupProgressBar({ report, onIndicatorClick }: Props) {
-  const { holiday_status, summary, warnings } = report;
+  const { holiday_status, summary } = report;
 
   // Weighted completion score
-  const holidayScore = holiday_status.is_complete ? 15 : 0;
+  const holidayScore = holiday_status.is_complete ? 20 : 0;
   const unitScore =
     summary.total_units > 0
-      ? (summary.units_with_plan / summary.total_units) * 35
+      ? (summary.units_with_plan / summary.total_units) * 40
       : 0;
   const officerScore =
     summary.total_officers > 0
-      ? (summary.officers_with_target / summary.total_officers) * 35
+      ? (summary.officers_with_target / summary.total_officers) * 40
       : 0;
-  const syncScore = warnings.every((w) => w.reason_code !== "stale_sync")
-    ? 15
-    : 0;
 
-  const total = Math.round(holidayScore + unitScore + officerScore + syncScore);
+  const total = Math.round(holidayScore + unitScore + officerScore);
 
   const indicators = [
     {
@@ -40,15 +37,10 @@ export function KpiSetupProgressBar({ report, onIndicatorClick }: Props) {
       sectionId: "unit-coverage-section",
     },
     {
-      label: "Chỉ tiêu officer",
+      label: "Chỉ tiêu cán bộ",
       ok:
         summary.total_officers > 0 &&
         summary.officers_with_target === summary.total_officers,
-      sectionId: "unit-coverage-section",
-    },
-    {
-      label: "Đồng bộ YTD",
-      ok: warnings.every((w) => w.reason_code !== "stale_sync"),
       sectionId: "unit-coverage-section",
     },
   ];

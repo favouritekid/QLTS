@@ -80,9 +80,9 @@ class TestMetaKpiCatalog:
         }
 
     async def test_no_internal_fields_exposed(self, client: AsyncClient):
-        """plan_field and config_source are backend-internal."""
+        """plan_field and target_source are backend-internal."""
         response = await client.get("/api/meta/kpi-catalog")
         data = response.json()
         for entry in data:
             assert "plan_field" not in entry
-            assert "config_source" not in entry
+            assert "target_source" not in entry

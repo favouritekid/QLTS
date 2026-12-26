@@ -951,7 +951,6 @@ class TestAZ6PhamViDanhSachTaiKhoan:
 # vai). Trước bản vá: ``unit_id = current_user.unit_id`` = ``None`` ⇒ repository không lọc ⇒ 200 + dữ liệu mọi đơn vị.
 COMMISSIONS_URL = "/api/admin/commissions"
 KPI_CONFIGS_URL = "/api/admin/kpi-config/configs"
-KPI_TARGETS_URL = "/api/admin/kpi-config/targets"
 KPI_PLANS_URL = "/api/admin/kpi-planning/plans"
 
 
@@ -986,9 +985,6 @@ class TestAZ7QuanLyKhongDonViBi403:
 
     async def test_kpi_configs_quan_ly_khong_don_vi_bi_403(self, client, az7):
         await self._bi_chan(client, az7, KPI_CONFIGS_URL)
-
-    async def test_kpi_targets_quan_ly_khong_don_vi_bi_403(self, client, az7):
-        await self._bi_chan(client, az7, KPI_TARGETS_URL)
 
     async def test_plans_quan_ly_khong_don_vi_bi_403(self, client, az7):
         await self._bi_chan(client, az7, KPI_PLANS_URL)

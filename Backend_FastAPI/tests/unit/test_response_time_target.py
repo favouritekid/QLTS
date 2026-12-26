@@ -4,14 +4,10 @@ Correctness tests for avg_response_time_target across dashboard paths.
 
 Validates:
 1. KPIStats schema accepts avg_response_time_target field
-2. Personal path (get_enhanced_dashboard_stats) populates avg_response_time_target
-3. Aggregated path with officer_id drill-down delegates to personal → has target
-4. Aggregated path without drill-down → avg_response_time_target is None
-"""
-import pytest
-from unittest.mock import AsyncMock, MagicMock, patch
-from types import SimpleNamespace
+2. Aggregated path without drill-down → avg_response_time_target is None
 
+Trang cá nhân có mục tiêu này: ``tests/api/test_kpi_officer_pages.py``.
+"""
 from app.schemas.officer import KPIStats
 
 
@@ -77,80 +73,7 @@ class TestKPIStatsResponseTimeTarget:
 
 
 # =============================================================================
-# 2. Service Layer — Personal Path
-# =============================================================================
-
-class TestPersonalPathTarget:
-    """Verify the response dict from get_enhanced_dashboard_stats includes
-    avg_response_time_target by inspecting the source code contract.
-
-    Full service mocking is fragile (30+ repo methods). Instead, we verify:
-    1. The code calls get_kpi_target for "response_time_hours" (via grep-level test)
-    2. The response dict structure includes the field (via _empty helper + schema)
-    3. The drill-down delegation path carries the field (tested in TestAggregatedDrillDown)
-    """
-
-    def test_enhanced_response_building_includes_avg_response_time_target(self):
-        """Verify the response dict template in get_enhanced_dashboard_stats
-        includes avg_response_time_target by inspecting source."""
-        import inspect
-        from app.services.officer_service import get_enhanced_dashboard_stats
-
-        source = inspect.getsource(get_enhanced_dashboard_stats)
-        # The response dict must contain avg_response_time_target
-        assert '"avg_response_time_target"' in source, (
-            "get_enhanced_dashboard_stats must include avg_response_time_target in response dict"
-        )
-        # It must call get_kpi_target for response_time_hours
-        assert '"response_time_hours"' in source, (
-            "get_enhanced_dashboard_stats must call get_kpi_target for response_time_hours"
-        )
-
-
-# =============================================================================
-# 3. Service Layer — Aggregated Path Drill-Down
-# =============================================================================
-
-class TestSingleOfficerDelegatesToPersonal:
-    """V12: Single-officer delegation moved from service to router (officer.py).
-
-    Router checks len(ctx.effective_officer_ids) == 1 → calls get_enhanced_dashboard_stats.
-    This test verifies the router branching preserves avg_response_time_target.
-    """
-
-    @pytest.mark.asyncio
-    @patch("app.services.officer_service.get_enhanced_dashboard_stats")
-    async def test_single_officer_ctx_uses_enhanced_path(self, mock_enhanced):
-        """Router calls get_enhanced_dashboard_stats for single-officer ctx."""
-        from app.services import officer_service
-
-        mock_db = AsyncMock()
-        ctx = SimpleNamespace(effective_officer_ids=[42])
-
-        mock_enhanced.return_value = {
-            "kpis": {"avg_response_time_target": 4.0},
-        }
-
-        # Simulate router branching logic (officer.py:99-105)
-        if len(ctx.effective_officer_ids) == 1:
-            result = await officer_service.get_enhanced_dashboard_stats(
-                db=mock_db,
-                officer_id=ctx.effective_officer_ids[0],
-                start_date="2026-03-07",
-                end_date="2026-03-13",
-            )
-
-        mock_enhanced.assert_called_once_with(
-            db=mock_db,
-            officer_id=42,
-            start_date="2026-03-07",
-            end_date="2026-03-13",
-        )
-        assert result["kpis"]["avg_response_time_target"] == 4.0
-
-
-# =============================================================================
-# 4. Service Layer — Aggregated Path Without Drill-Down
+# 2. Service Layer — Aggregated Path Without Drill-Down
 # =============================================================================
 
 class TestAggregatedWithoutDrillDown:

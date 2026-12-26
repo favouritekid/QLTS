@@ -6,19 +6,19 @@ Counts T2-T7 (Mon-Sat) working days per month, excluding holidays from holiday_c
 Used by KPI Planning Engine to compute WD_t for reverse-funnel formulas.
 """
 import calendar
+from dataclasses import dataclass
 from datetime import date
-from typing import Optional
+from typing import Any, Dict, Iterable, List, Optional, Set
 
-import structlog
-from sqlalchemy import select, extract, and_, or_
+from sqlalchemy import select, and_, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.config import HolidayCalendar, KpiPlanMonth
-
-log = structlog.get_logger(__name__)
+from app.models.config import HolidayCalendar
 
 
-async def count_working_days(db: AsyncSession, year: int, month: int) -> int:
+async def count_working_days(
+    db: AsyncSession, year: int, month: int, *, before: Optional[date] = None
+) -> int:
     """
     Count working days (T2-T7 = Mon-Sat) in a given month, minus holidays.
 
@@ -31,6 +31,7 @@ async def count_working_days(db: AsyncSession, year: int, month: int) -> int:
         db: Database session (read-only, no commit)
         year: Calendar year (e.g. 2026)
         month: Calendar month (1-12)
+        before: Chỉ đếm các ngày TRƯỚC mốc này; dùng cho tháng đang chạy
 
     Returns:
         Number of working days (≥ 0). Returns 0 if entire month is holidays.
@@ -40,110 +41,90 @@ async def count_working_days(db: AsyncSession, year: int, month: int) -> int:
     """
     if not 1 <= month <= 12:
         raise ValueError(f"month must be 1..12, got {month}")
+    holidays = _holiday_dates(await _holiday_rows(db, year), year)
+    return _working_days(year, month, holidays, before)
 
-    # Step 1: Count Mon-Sat days in the month (exclude Sunday = weekday 6)
-    cal = calendar.Calendar()
-    # itermonthdays2 returns (day, weekday) where weekday: Mon=0 .. Sun=6
-    mon_sat_dates: set[date] = set()
-    for day_num, weekday in cal.itermonthdays2(year, month):
-        if day_num == 0:
-            continue  # Day belongs to adjacent month
-        if weekday != 6:  # Not Sunday
-            mon_sat_dates.add(date(year, month, day_num))
 
-    total_mon_sat = len(mon_sat_dates)
+@dataclass(frozen=True)
+class YearCalendar:
+    """Lịch của một năm, mọi con số lấy từ cùng một lần đọc."""
 
-    # Step 2: Query holidays that fall in this month
-    # - Recurring: match month AND day (any year)
-    # - Non-recurring: match exact date in target year
-    first_day = date(year, month, 1)
-    _, last_day_num = calendar.monthrange(year, month)
-    last_day = date(year, month, last_day_num)
+    #: Ngày công của từng tháng.
+    working_days: Dict[int, int]
+    #: Lịch nghỉ còn thiếu gì; đủ thì ``None``.
+    warning: Optional[str]
 
-    stmt = select(HolidayCalendar.date, HolidayCalendar.is_recurring).where(
-        or_(
-            # Non-recurring: exact date within month
-            and_(
-                HolidayCalendar.is_recurring == False,  # noqa: E712
-                HolidayCalendar.date >= first_day,
-                HolidayCalendar.date <= last_day,
-            ),
-            # Recurring: match month/day pattern (any year in DB)
-            and_(
+
+async def read_year_calendar(db: AsyncSession, year: int) -> YearCalendar:
+    """
+    Ngày công cả 12 tháng kèm kết luận lịch nghỉ đã đủ hay chưa.
+
+    Đọc MỘT câu: đọc hai lần mà quản trị bổ sung ngày lễ ở giữa thì phép kiểm nói lịch đã
+    đủ trong khi số ngày công vẫn là của lịch thiếu.
+    """
+    rows = await _holiday_rows(db, year)
+    holidays = _holiday_dates(rows, year)
+    return YearCalendar(
+        working_days={
+            month: _working_days(year, month, holidays) for month in range(1, 13)
+        },
+        warning=_holiday_status(rows, year)["warning"],
+    )
+
+
+async def _holiday_rows(db: AsyncSession, year: int) -> List[Any]:
+    """Mọi dòng lịch nghỉ dùng được cho năm ấy, kể cả lễ lặp lại khai ở năm khác."""
+    result = await db.execute(
+        select(
+            HolidayCalendar.name,
+            HolidayCalendar.is_recurring,
+            HolidayCalendar.year,
+            HolidayCalendar.date,
+        ).where(
+            or_(
                 HolidayCalendar.is_recurring == True,  # noqa: E712
-                extract("month", HolidayCalendar.date) == month,
-            ),
+                HolidayCalendar.year == year,
+                and_(
+                    HolidayCalendar.date >= date(year, 1, 1),
+                    HolidayCalendar.date <= date(year, 12, 31),
+                ),
+            )
         )
     )
-    result = await db.execute(stmt)
-    holiday_rows = result.all()
+    return list(result.all())
 
-    # Step 3: Collect unique holiday dates that fall on Mon-Sat
-    holiday_dates: set[date] = set()
-    for row_date, is_recurring in holiday_rows:
-        if is_recurring:
-            # Recurring: use the target year with the stored month/day
-            try:
-                actual_date = date(year, row_date.month, row_date.day)
-            except ValueError:
-                # Edge case: Feb 29 in non-leap year → skip
-                continue
-        else:
-            actual_date = row_date
 
-        # Only subtract if the holiday falls on a working day (Mon-Sat)
-        if actual_date in mon_sat_dates:
-            holiday_dates.add(actual_date)
+def _holiday_dates(rows: Iterable[Any], year: int) -> Set[date]:
+    """
+    Ngày nghỉ của cả năm.
 
-    working_days = total_mon_sat - len(holiday_dates)
+    - Recurring: match month AND day (any year)
+    - Non-recurring: match exact date in target year
+    """
+    holidays: Set[date] = set()
+    for row in rows:
+        if not row.is_recurring:
+            holidays.add(row.date)
+            continue
+        # Recurring: use the target year with the stored month/day
+        try:
+            holidays.add(date(year, row.date.month, row.date.day))
+        except ValueError:
+            # Edge case: Feb 29 in non-leap year → skip
+            continue
+    return holidays
 
-    log.debug(
-        "Working days calculated",
-        year=year, month=month,
-        total_mon_sat=total_mon_sat,
-        holidays_on_workdays=len(holiday_dates),
-        working_days=working_days,
+
+def _working_days(
+    year: int, month: int, holidays: Set[date], before: Optional[date] = None
+) -> int:
+    """Số ngày T2-T7 của tháng, trừ ngày nghỉ; ``before`` thì chỉ đếm tới trước mốc ấy."""
+    _, last_day_num = calendar.monthrange(year, month)
+    days = (date(year, month, day) for day in range(1, last_day_num + 1))
+    return sum(
+        day.weekday() != 6 and day not in holidays and (before is None or day < before)
+        for day in days
     )
-
-    return working_days
-
-
-async def get_working_days_override(
-    db: AsyncSession, plan_month_id: int
-) -> Optional[int]:
-    """
-    Check if admin has overridden working_days for a plan month.
-
-    Override is detected by checking if "working_days" is in the
-    overridden_fields JSONB. If so, return the overridden value.
-    If not overridden, return None (caller should use count_working_days).
-
-    Args:
-        db: Database session (read-only, no commit)
-        plan_month_id: ID of the KpiPlanMonth record
-
-    Returns:
-        Override value (int) if working_days was manually overridden.
-        None if not overridden or record not found.
-    """
-    stmt = select(
-        KpiPlanMonth.working_days,
-        KpiPlanMonth.overridden_fields,
-    ).where(KpiPlanMonth.id == plan_month_id)
-
-    result = await db.execute(stmt)
-    row = result.one_or_none()
-
-    if row is None:
-        return None
-
-    working_days, overridden_fields = row
-    overridden = overridden_fields or {}
-
-    if "working_days" in overridden:
-        return working_days
-
-    return None
 
 
 # =============================================================================
@@ -163,30 +144,20 @@ async def get_holiday_status(db: AsyncSession, year: int) -> dict:
       - year, total_holidays, has_lunar_holidays, is_complete, warning
     Read-only — no commit.
     """
-    from sqlalchemy import func
+    return _holiday_status(await _holiday_rows(db, year), year)
 
+
+def _holiday_status(rows: Iterable[Any], year: int) -> dict:
     # Count holidays applicable to this target year:
     # - Non-recurring: exact year match (lunar dates specific to this year)
     # - Recurring: deduplicated by (month, day) — count each unique date once
-    stmt = select(
-        HolidayCalendar.name,
-        HolidayCalendar.is_recurring,
-        HolidayCalendar.year,
-        HolidayCalendar.date,
-    ).where(
-        or_(
-            and_(HolidayCalendar.is_recurring == False, HolidayCalendar.year == year),  # noqa: E712
-            HolidayCalendar.is_recurring == True,  # noqa: E712
-        )
-    )
-    result = await db.execute(stmt)
-    rows = result.all()
-
     # Deduplicate: recurring holidays may appear in multiple years' seed data
     # Use (month, day) as key for recurring, exact date for non-recurring
     seen_dates: set = set()
     unique_names: list = []
     for name, is_rec, yr, dt in rows:
+        if not is_rec and yr != year:
+            continue
         key = (dt.month, dt.day) if is_rec else (yr, dt.month, dt.day)
         if key not in seen_dates:
             seen_dates.add(key)

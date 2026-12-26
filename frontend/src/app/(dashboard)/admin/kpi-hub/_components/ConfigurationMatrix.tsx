@@ -19,8 +19,11 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import type { MetricCatalogEntry } from "@/lib/api/meta";
-import type { KpiConfigItem } from "@/types/kpi-setup.types";
-import type { KpiTargetItem } from "@/hooks/useKpiSetup";
+import {
+  ENROLLMENT_CODES,
+  type CoverageReport,
+  type KpiConfigItem,
+} from "@/types/kpi-setup.types";
 
 const PERIOD_LABELS: Record<string, string> = {
   daily: "Hàng ngày",
@@ -38,11 +41,7 @@ interface ConfigurationMatrixProps {
   catalog: MetricCatalogEntry[];
   catalogMap: Map<string, MetricCatalogEntry>;
   configs: KpiConfigItem[];
-  targets: KpiTargetItem[];
-  distributionUnitIds: Set<number>;
-  distributionOfficerIds: Set<number>;
-  totalDistributionUnits: number;
-  totalOfficers: number;
+  report: CoverageReport;
 }
 
 interface MetricRow {
@@ -51,6 +50,8 @@ interface MetricRow {
   period: string;
   defaultValue: string;
   globalValue: string | null;
+  /** Ghi gì khi toàn trường không đặt số chung. */
+  fallbackLabel: string;
   unitCoverage: number;
   officerCoverage: number;
 }
@@ -78,13 +79,10 @@ export function ConfigurationMatrix({
   catalog,
   catalogMap,
   configs,
-  targets,
-  distributionUnitIds,
-  distributionOfficerIds,
-  totalDistributionUnits,
-  totalOfficers,
+  report,
 }: ConfigurationMatrixProps) {
   const [open, setOpen] = useState(true);
+  const { summary } = report;
 
   // Ghost config detection: configs with period_type mismatch
   const ghostCount = useMemo(
@@ -97,96 +95,56 @@ export function ConfigurationMatrix({
   );
 
   const rows: MetricRow[] = useMemo(() => {
+    const units = report.units.filter((u) => u.is_distributing);
+    const unitIds = new Set(units.map((u) => u.unit_id));
+    const officerIds = new Set(
+      units.flatMap((u) =>
+        u.officers.filter((o) => o.standing === "active").map((o) => o.officer_id),
+      ),
+    );
+
     return catalog.map((m) => {
       const suffix = UNIT_SUFFIXES[m.unit] ?? "";
-      const isAnnual = m.period_type === "annual";
-
-      // Global value
-      let globalValue: string | null = null;
-      let unitCoverage = 0;
-      let officerCoverage = 0;
-
-      if (isAnnual) {
-        // Annual metrics: read from targets[]
-        const matched = targets.filter((t) => t.kpi_code === m.code);
-        const globalTarget = matched.find(
-          (t) => t.unit_id === null && t.officer_id === null,
-        );
-        globalValue = globalTarget
-          ? `${globalTarget.annual_target}${suffix}`
-          : null;
-
-        unitCoverage = new Set(
-          matched
-            .filter(
-              (t) =>
-                t.unit_id !== null &&
-                t.officer_id === null &&
-                distributionUnitIds.has(t.unit_id),
-            )
-            .map((t) => t.unit_id),
-        ).size;
-
-        officerCoverage = new Set(
-          matched
-            .filter(
-              (t) =>
-                t.officer_id !== null &&
-                distributionOfficerIds.has(t.officer_id),
-            )
-            .map((t) => t.officer_id),
-        ).size;
-      } else {
-        // Daily/monthly metrics: read from configs[]
-        const matched = configs.filter(
-          (c) => c.kpi_code === m.code && c.period_type === m.period_type,
-        );
-        const globalConfig = matched.find(
-          (c) => c.unit_id === null && c.officer_id === null,
-        );
-        globalValue = globalConfig
-          ? `${globalConfig.target_value}${suffix}`
-          : null;
-
-        unitCoverage = new Set(
-          matched
-            .filter(
-              (c) =>
-                c.unit_id !== null &&
-                c.officer_id === null &&
-                distributionUnitIds.has(c.unit_id),
-            )
-            .map((c) => c.unit_id),
-        ).size;
-
-        officerCoverage = new Set(
-          matched
-            .filter(
-              (c) =>
-                c.officer_id !== null &&
-                distributionOfficerIds.has(c.officer_id),
-            )
-            .map((c) => c.officer_id),
-        ).size;
-      }
-
-      return {
+      const shared = {
         code: m.code,
         displayName: m.display_aliases.config,
         period: PERIOD_LABELS[m.period_type] ?? m.period_type,
+      };
+
+      // Chỉ tiêu nhập học nằm ở kế hoạch: đếm nơi đã có kế hoạch, không có số mặc định.
+      if (ENROLLMENT_CODES.includes(m.code)) {
+        return {
+          ...shared,
+          defaultValue: "—",
+          globalValue: null,
+          fallbackLabel: "Theo kế hoạch",
+          unitCoverage: summary.units_with_plan,
+          officerCoverage: summary.officers_with_target,
+        };
+      }
+
+      const matched = configs.filter(
+        (c) => c.kpi_code === m.code && c.period_type === m.period_type,
+      );
+      const globalConfig = matched.find(
+        (c) => c.unit_id === null && c.officer_id === null,
+      );
+      const configuredUnits = matched.filter(
+        (c) => c.officer_id === null && c.unit_id !== null && unitIds.has(c.unit_id),
+      );
+      const configuredOfficers = matched.filter(
+        (c) => c.officer_id !== null && officerIds.has(c.officer_id),
+      );
+      return {
+        ...shared,
         defaultValue: `${m.default_value}${suffix}`,
-        globalValue,
-        unitCoverage,
-        officerCoverage,
+        globalValue: globalConfig ? `${globalConfig.target_value}${suffix}` : null,
+        fallbackLabel: "Mặc định",
+        unitCoverage: new Set(configuredUnits.map((c) => c.unit_id)).size,
+        officerCoverage: new Set(configuredOfficers.map((c) => c.officer_id)).size,
       };
     });
-  }, [
-    catalog,
-    configs,
-    targets,
-    distributionUnitIds,
-    distributionOfficerIds,
-  ]);
+  }, [catalog, configs, report.units, summary]);
 
   return (
     <Collapsible open={open} onOpenChange={setOpen}>
@@ -214,8 +172,7 @@ export function ConfigurationMatrix({
                 <AlertTriangle className="h-4 w-4" />
                 <AlertTitle>Cấu hình không hợp lệ</AlertTitle>
                 <AlertDescription>
-                  {ghostCount} cấu hình có chu kỳ không khớp với catalog — không
-                  có tác dụng trên hệ thống.
+                  {ghostCount} định mức đặt sai chu kỳ nên không có tác dụng.
                 </AlertDescription>
               </Alert>
             )}
@@ -226,9 +183,9 @@ export function ConfigurationMatrix({
                   <TableHead>Chỉ tiêu</TableHead>
                   <TableHead>Chu kỳ</TableHead>
                   <TableHead className="text-right">Mặc định</TableHead>
-                  <TableHead className="text-right">Global</TableHead>
+                  <TableHead className="text-right">Toàn trường</TableHead>
                   <TableHead className="text-center">Đơn vị</TableHead>
-                  <TableHead className="text-center">Officer</TableHead>
+                  <TableHead className="text-center">Cán bộ</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -248,20 +205,20 @@ export function ConfigurationMatrix({
                         </Badge>
                       ) : (
                         <span className="text-xs text-muted-foreground">
-                          Mặc định
+                          {row.fallbackLabel}
                         </span>
                       )}
                     </TableCell>
                     <TableCell className="text-center">
                       <CoverageBadge
                         count={row.unitCoverage}
-                        total={totalDistributionUnits}
+                        total={summary.total_units}
                       />
                     </TableCell>
                     <TableCell className="text-center">
                       <CoverageBadge
                         count={row.officerCoverage}
-                        total={totalOfficers}
+                        total={summary.total_officers}
                       />
                     </TableCell>
                   </TableRow>
@@ -270,8 +227,8 @@ export function ConfigurationMatrix({
             </Table>
 
             <p className="mt-3 text-xs text-muted-foreground">
-              Nếu không thiết lập riêng, hệ thống sử dụng giá trị mặc định.
-              Chỉ hiển thị đơn vị có quy tắc phân phối tuyển sinh.
+              Chỉ số nào chưa đặt định mức thì dùng giá trị mặc định. Hai cột cuối
+              đếm đơn vị và cán bộ nằm trong phân phối ngành đã có số riêng.
             </p>
           </CardContent>
         </CollapsibleContent>

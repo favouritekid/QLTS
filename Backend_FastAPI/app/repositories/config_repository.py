@@ -12,7 +12,7 @@ Repository for all configuration-related models:
 Following Repository Pattern to separate data access from business logic.
 """
 
-from typing import Any, List, Optional, Tuple
+from typing import Any, List, Optional, Set, Tuple
 
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -329,6 +329,22 @@ class DistributionRuleRepository(BaseRepository[models.OfferingDistributionConfi
 
     def __init__(self, db: AsyncSession):
         super().__init__(db, models.OfferingDistributionConfig)
+
+    async def list_active_unit_ids(self) -> Set[int]:
+        """Các đơn vị đang hoạt động và đang được phân phối ngành."""
+        result = await self.db.execute(
+            select(models.OfferingDistributionConfig.unit_id)
+            .join(
+                models.OrganizationUnit,
+                models.OrganizationUnit.id == models.OfferingDistributionConfig.unit_id,
+            )
+            .where(
+                models.OfferingDistributionConfig.is_active.is_(True),
+                models.OrganizationUnit.is_active.is_(True),
+            )
+            .distinct()
+        )
+        return set(result.scalars().all())
 
     async def get_all_with_relations(self) -> List[models.OfferingDistributionConfig]:
         """Get all distribution rules with offering and unit relationships."""

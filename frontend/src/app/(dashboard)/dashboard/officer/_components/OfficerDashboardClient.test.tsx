@@ -127,6 +127,8 @@ let headerProps: Record<string, any> = {};
 let kpiGridProps: Record<string, any> = {};
 let monthlyProps: Record<string, any> = {};
 let distributionProps: Record<string, any> = {};
+let annualProps: Record<string, any> = {};
+let bannerProps: Record<string, any> = {};
 
 vi.mock("@/components/officer/dashboard", () => ({
   KPICardsGrid: (props: any) => {
@@ -139,13 +141,19 @@ vi.mock("@/components/officer/dashboard", () => ({
     distributionProps = props;
     return <div data-testid="distribution-panel" />;
   },
-  AnnualProgressCard: () => <div data-testid="annual-progress" />,
+  AnnualProgressCard: (props: any) => {
+    annualProps = props;
+    return <div data-testid="annual-progress" />;
+  },
   MonthlyBreakdownCard: (props: any) => {
     monthlyProps = props;
     return <div data-testid="monthly-breakdown" />;
   },
   CurrentMonthSnapshot: () => <div data-testid="current-month-snapshot" />,
-  KpiSummaryBanner: () => <div data-testid="kpi-summary-banner" />,
+  KpiSummaryBanner: (props: any) => {
+    bannerProps = props;
+    return <div data-testid="kpi-summary-banner" />;
+  },
   SmartHeader: (props: any) => {
     headerProps = props;
     return (
@@ -235,6 +243,8 @@ describe("OfficerDashboardClient", () => {
     kpiGridProps = {};
     monthlyProps = {};
     perfChartProps = {};
+    annualProps = {};
+    bannerProps = {};
     (mockUser as any).role = "officer";
     congMenuMo = true;
     (api.get as ReturnType<typeof vi.fn>).mockResolvedValue({ data: DASHBOARD_RESPONSE });
@@ -501,70 +511,65 @@ describe("OfficerDashboardClient", () => {
   });
 
   // =========================================================================
-  // Enrollment pace benchmark integration
+  // Chỉ tiêu: trang chỉ chuyển số máy chủ trả, không tự suy ra
   // =========================================================================
 
-  it("passes enrollmentPace=null to PerformanceChart when no KPI plan data", async () => {
+  it("chuyển chỉ tiêu năm và mục tiêu tư vấn nguyên như máy chủ trả", async () => {
+    const annual_progress = {
+      kpi_code: "enrollments_annual",
+      fiscal_year: 2026,
+      annual_target: 80,
+      achieved_ytd: 5,
+      progress_pct: 6.3,
+    };
+    (api.get as ReturnType<typeof vi.fn>).mockResolvedValue({
+      data: { ...DASHBOARD_RESPONSE, annual_progress },
+    });
     renderWithProviders();
-    await waitFor(() => expect(screen.getByTestId("performance-chart")).toBeInTheDocument());
-    // officerApi.getMyKpiPlan returns null → no pace
-    expect(perfChartProps.enrollmentPace).toBeNull();
+    await waitFor(() => expect(annualProps.progress).toEqual(annual_progress));
+    expect(perfChartProps.dailyGoal).toBe(10);
+    expect(headerProps.isGoalMet).toBe(false);
   });
 
-  it("passes non-null enrollmentPace to PerformanceChart when KPI plan exists and range includes today", async () => {
-    // Set scope + date range that includes real today (useMemo uses new Date() internally)
-    setUrlSearch("?scope=personal");
+  it("chưa giao, chưa đặt mục tiêu: trang vẫn mở, không coi là đạt mục tiêu ngày", async () => {
     const now = new Date();
-    const weekAgo = new Date(now); weekAgo.setDate(now.getDate() - 6);
-    const weekAhead = new Date(now); weekAhead.setDate(now.getDate() + 1);
-    mockDateContext = {
-      ...mockDateContext,
-      dateRange: { from: weekAgo, to: weekAhead },
-      startDate: weekAgo.toISOString().slice(0, 10),
-      endDate: weekAhead.toISOString().slice(0, 10),
+    mockDateContext = { ...mockDateContext, dateRange: { from: now, to: now } };
+    (api.get as ReturnType<typeof vi.fn>).mockResolvedValue({
+      data: {
+        ...DASHBOARD_RESPONSE,
+        kpis: { ...DASHBOARD_RESPONSE.kpis, consultations_target: 0 },
+        annual_progress: null,
+      },
+    });
+    (globalThis as any).__kpiPlanMockValue = {
+      fiscal_year: now.getFullYear(),
+      annual_target: null,
+      achieved_ytd: 2,
+      progress_pct: 0,
+      months: [],
     };
-    const currentMonth = now.getMonth() + 1;
+    renderWithProviders();
+    await waitFor(() => expect(screen.getByTestId("kpi-cards")).toBeInTheDocument());
+    expect(headerProps.isGoalMet).toBe(false);
+    expect(annualProps.progress).toBeNull();
+    expect(monthlyProps.plan.annual_target).toBeNull();
+  });
+
+  it("không còn tự tính nhịp nhập học cho biểu đồ và băng tóm tắt", async () => {
+    const now = new Date();
+    mockDateContext = { ...mockDateContext, dateRange: { from: now, to: now } };
     (globalThis as any).__kpiPlanMockValue = {
       fiscal_year: now.getFullYear(),
       annual_target: 80,
       achieved_ytd: 40,
       progress_pct: 50,
-      source: "officer",
-      months: [{
-        month: currentMonth,
-        enrollment_target: 12,
-        enrollment_actual: 5,
-        working_days: 22,
-        consultations_daily: 6,
-        consultations_actual_avg: 5.5,
-        consultations_monthly_total: 88,
-        conversion_rate: 22,
-        win_rate: 30,
-      }],
+      months: [{ month: now.getMonth() + 1, enrollment_target: 12, enrollment_actual: 5 }],
     };
     renderWithProviders();
-    // Wait until PerformanceChart receives enrollmentPace with .pace property
-    await waitFor(() => {
-      expect(perfChartProps.enrollmentPace).toBeTruthy();
-      expect(perfChartProps.enrollmentPace.pace).toBeDefined();
-    }, { timeout: 3000 });
-    expect(perfChartProps.enrollmentPace.pace).toBeGreaterThan(0);
-    expect(perfChartProps.enrollmentPace.label).toBe("5/12");
-    expect(typeof perfChartProps.enrollmentPace.onTrack).toBe("boolean");
-  });
-
-  it("passes enrollmentPace=null when date range is historical (today not in range)", async () => {
-    // Set date context to a past range that doesn't include today
-    mockDateContext = {
-      ...mockDateContext,
-      startDate: "2026-01-01",
-      endDate: "2026-01-31",
-      dateRange: { from: new Date(2026, 0, 1), to: new Date(2026, 0, 31) },
-      preset: "custom",
-    };
-    renderWithProviders();
-    await waitFor(() => expect(screen.getByTestId("performance-chart")).toBeInTheDocument());
-    expect(perfChartProps.enrollmentPace).toBeNull();
+    await waitFor(() => expect(monthlyProps.plan?.annual_target).toBe(80));
+    expect(perfChartProps).not.toHaveProperty("enrollmentPace");
+    expect(bannerProps).not.toHaveProperty("plan");
+    expect(bannerProps).not.toHaveProperty("annualProgress");
   });
 
   it("mounts OfficerDistributionPanel without officerId (bảng so cả đơn vị)", async () => {

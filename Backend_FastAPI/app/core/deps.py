@@ -43,6 +43,7 @@ from ..utils.exceptions import (
 # ✅ IMPORT REPOSITORY FOR DEPENDENCY
 from ..repositories.admission_config_repository import AdmissionConfigRepository
 from ..schemas.collaborator import CollaboratorCreate
+from ..schemas.kpi_planning import BatchOverrideRequest, KpiPlanPreview, MonthResetRequest
 
 
 log = structlog.get_logger(__name__)
@@ -96,8 +97,8 @@ __all__ = [
     "get_lead_for_user",
     "get_notification_template_for_admin",
     "get_notification_rule_for_admin",
-    "get_kpi_target_for_admin",  # Phase 2.3
     "get_kpi_plan_for_user",  # Phase A6: KPI Planning IDOR
+    "get_kpi_plan_with_deleted_for_user",  # chỉ cho đường đọc lịch sử kế hoạch
     "get_kpi_plan_month_for_user",  # Phase A6: KPI Planning IDOR
     "get_officer_dashboard_scope",
     "get_officer_distribution_scope",
@@ -3212,51 +3213,6 @@ async def get_lead_list_filter(
     )
 
 
-async def get_kpi_target_for_admin(
-    target_id: int = Path(..., description="ID of the KPI Target"),
-    db: AsyncSession = Depends(database.get_db),
-    current_user: models.User = Depends(require_admin_or_manager),
-) -> models.KpiTarget:
-    """
-    Fetch KPI Target with admin/manager authorization + IDOR scope check.
-
-    A0: Manager can only access targets belonging to their own unit (or global).
-    Always returns 404 (never 403) to prevent inference IDOR.
-
-    Args:
-        target_id: ID of the KPI Target to fetch
-
-    Returns:
-        KpiTarget if found, active, and within user's scope
-
-    Raises:
-        ResourceNotFoundError: If target not found, inactive, or outside scope
-    """
-    from ..models.config import KpiTarget
-
-    target = await db.get(KpiTarget, target_id)
-    if not target or not target.is_active:
-        raise ResourceNotFoundError(detail="KPI Target not found")
-
-    # IDOR: Manager scope check
-    if current_user.role == "manager":
-        # "True global" = unit_id IS NULL AND officer_id IS NULL → manager can see
-        is_true_global = target.unit_id is None and target.officer_id is None
-        # Unit-scoped → must match manager's unit
-        is_own_unit = target.unit_id is not None and target.unit_id == current_user.unit_id
-        # Officer-scoped with unit_id=NULL → check officer belongs to manager's unit
-        if not is_true_global and not is_own_unit:
-            if target.officer_id is not None and target.unit_id is None:
-                # Resolve officer's unit via DB
-                officer = await db.get(models.User, target.officer_id)
-                if not officer or officer.unit_id != current_user.unit_id:
-                    raise ResourceNotFoundError(detail="KPI Target not found")
-            elif not is_own_unit:
-                raise ResourceNotFoundError(detail="KPI Target not found")  # 404, not 403
-
-    return target
-
-
 # =============================================================================
 # ADMISSION STATE MACHINE IDOR DEPENDENCIES
 # Per ADMISSION_STATE_MACHINE_IMPLEMENTATION_PLAN.md Sections 2.2 and 3
@@ -3841,6 +3797,28 @@ async def get_kpi_plan_for_user(
     raise ResourceNotFoundError(detail="KPI Plan not found")  # 404, not 403
 
 
+async def get_kpi_plan_with_deleted_for_user(
+    plan_id: int = Path(..., description="KPI Plan ID"),
+    db: AsyncSession = Depends(database.get_db),
+    current_user: models.User = Depends(require_admin_or_manager),
+) -> "models.KpiPlan":
+    """
+    Cùng phạm vi với ``get_kpi_plan_for_user``, nhận cả kế hoạch đã xoá mềm.
+
+    CHỈ cho đường ĐỌC lịch sử. Đường ghi dùng ``get_kpi_plan_for_user``.
+    """
+    from ..repositories.kpi_planning_repository import KpiPlanningRepository
+
+    plan = await KpiPlanningRepository(db).get_plan_by_id(
+        plan_id, include_inactive=True
+    )
+    if plan is not None and (
+        current_user.role == "admin" or plan.unit_id == current_user.unit_id
+    ):
+        return plan
+    raise ResourceNotFoundError(detail="KPI Plan not found")  # 404, not 403
+
+
 async def get_kpi_plan_month_for_user(
     month_id: int = Path(..., description="KPI Plan Month ID"),
     db: AsyncSession = Depends(database.get_db),
@@ -3865,6 +3843,64 @@ async def get_kpi_plan_month_for_user(
         return month
 
     raise ResourceNotFoundError(detail="KPI Plan Month not found")  # 404, not 403
+
+
+async def get_kpi_plan_months_for_user(
+    data: BatchOverrideRequest,
+    db: AsyncSession = Depends(database.get_db),
+    current_user: models.User = Depends(require_admin_or_manager),
+) -> List["models.KpiPlanMonth"]:
+    """
+    Như ``get_kpi_plan_month_for_user``, cho cả loạt tháng ghi trong thân yêu cầu.
+
+    Thiếu hoặc ngoài phạm vi dù chỉ MỘT tháng thì từ chối cả loạt.
+    """
+    from ..repositories.kpi_planning_repository import KpiPlanningRepository
+
+    months = await KpiPlanningRepository(db).list_months_with_plan(data.month_ids)
+    complete = len(months) == len(set(data.month_ids))
+    if complete and (
+        current_user.role == "admin"
+        or all(m.plan.unit_id == current_user.unit_id for m in months)
+    ):
+        return months
+    raise ResourceNotFoundError(  # 404, not 403
+        detail="Có tháng không còn trong kế hoạch nào."
+    )
+
+
+async def get_kpi_month_fields_to_reset(
+    data: MonthResetRequest,
+    current_user: models.User = Depends(require_admin_or_manager),
+) -> Optional[List[str]]:
+    """
+    Các ô người gọi được bỏ số đặt tay. ``None`` là mọi ô.
+
+    Ngày công chỉ quản trị đặt được nên cũng chỉ quản trị bỏ được: quản lý bỏ hết là bỏ
+    các mục tiêu, gọi đích danh ngày công thì 403.
+    """
+    from ..services.kpi_planning_service import OVERRIDABLE_FIELDS, WORKING_DAYS
+
+    if current_user.role == "admin":
+        return data.fields
+    if data.fields is None:
+        return sorted(OVERRIDABLE_FIELDS)
+    if WORKING_DAYS in data.fields:
+        raise PermissionDeniedError(detail="Chỉ quản trị bỏ được ngày công đã đặt.")
+    return data.fields
+
+
+async def get_kpi_plan_preview_for_user(
+    data: KpiPlanPreview,
+    current_user: models.User = Depends(require_admin_or_manager),
+) -> KpiPlanPreview:
+    """Quản lý chỉ xem trước được kế hoạch của đơn vị mình (404)."""
+    if (
+        current_user.role == "manager"
+        and data.unit_id != manager_unit_scope_or_deny(current_user)
+    ):
+        raise ResourceNotFoundError(detail="Không tìm thấy đơn vị.")
+    return data
 
 
 # =============================================================================

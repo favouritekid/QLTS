@@ -34,5 +34,5 @@ async def get_coverage(
         scope_unit_id = None
 
     return await kpi_setup_service.get_coverage_report(
-        db, fiscal_year, scope_unit_id
+        db, fiscal_year, scope_unit_id, is_admin=current_user.role == "admin"
     )

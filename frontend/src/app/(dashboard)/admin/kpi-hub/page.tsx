@@ -1,8 +1,9 @@
 "use client";
 
-import { useMemo, useState, useCallback } from "react";
+import { useCallback, useState } from "react";
 import { Target } from "lucide-react";
 
+import { UnitPlanDialog } from "@/components/kpi/UnitPlanDialog";
 import { PageContainer } from "@/components/layouts/PageContainer";
 import { PageHeader } from "@/components/layouts/PageHeader";
 import {
@@ -13,69 +14,41 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useKpiCoverage, useKpiConfigs, useKpiTargets } from "@/hooks/useKpiSetup";
+import { useKpiCoverage, useKpiConfigs } from "@/hooks/useKpiSetup";
 import { useKpiCatalog } from "@/lib/hooks/use-kpi-catalog";
-import { useAuth } from "@/hooks/useAuth";
+import { parseApiError } from "@/lib/utils/api-errors";
 
 // Reuse existing components from kpi-setup (cross-page import)
 import { KpiSetupProgressBar } from "../kpi-setup/_components/KpiSetupProgressBar";
 import { HolidaySection } from "../kpi-setup/_components/HolidaySection";
-import { UnitKpiCard } from "../kpi-setup/_components/UnitKpiCard";
-import { CreateEditPlanDialog, type PlanDialogMode } from "../kpi-setup/_components/CreateEditPlanDialog";
+import { SummaryCards } from "../kpi-setup/_components/SummaryCards";
+import { UnitSections } from "../kpi-setup/_components/UnitSections";
 
 // Hub-specific components
 import { ConfigurationMatrix } from "./_components/ConfigurationMatrix";
 import { AggregatedWarnings } from "./_components/AggregatedWarnings";
 import { QuickActionsFooter } from "./_components/QuickActionsFooter";
-import { HubSummaryCards } from "./_components/HubSummaryCards";
 
 const currentYear = new Date().getFullYear();
 const yearOptions = Array.from({ length: 5 }, (_, i) => currentYear - 2 + i);
 
 export default function KpiHubPage() {
   const [fiscalYear, setFiscalYear] = useState(currentYear);
-  const [planDialog, setPlanDialog] = useState<PlanDialogMode>(null);
-  const { user } = useAuth();
-  const isAdmin = user?.role === "admin";
+  const [planningUnit, setPlanningUnit] = useState<{
+    id: number;
+    name: string;
+  } | null>(null);
 
   // Data hooks
   const { data: report, isLoading: loadingCoverage, error: coverageError } = useKpiCoverage(fiscalYear);
   const { catalog, catalogMap } = useKpiCatalog();
   const { data: configs } = useKpiConfigs({ is_active: true });
-  const { data: targets } = useKpiTargets({ fiscal_year: fiscalYear, is_active: true });
-
-  // Derive distribution scope from coverage report (already backend-filtered)
-  const { distributionUnitIds, distributionOfficerIds, totalOfficers } = useMemo(() => {
-    if (!report) {
-      return {
-        distributionUnitIds: new Set<number>(),
-        distributionOfficerIds: new Set<number>(),
-        totalOfficers: 0,
-      };
-    }
-    const unitIds = new Set(report.units.map((u) => u.unit_id));
-    const officerIds = new Set(
-      report.units.flatMap((u) => u.officers.map((o) => o.officer_id)),
-    );
-    return {
-      distributionUnitIds: unitIds,
-      distributionOfficerIds: officerIds,
-      totalOfficers: officerIds.size,
-    };
-  }, [report]);
 
   const handleScrollToUnit = useCallback((unitId: number) => {
     document
       .getElementById(`unit-${unitId}`)
       ?.scrollIntoView({ behavior: "smooth", block: "center" });
   }, []);
-
-  const handleOpenPlanDialog = useCallback(
-    (unitId: number, unitName: string) => {
-      setPlanDialog({ type: "create", unitId, unitName });
-    },
-    [],
-  );
 
   const handleIndicatorClick = useCallback((sectionId: string) => {
     document
@@ -123,8 +96,7 @@ export default function KpiHubPage() {
       {/* Error state */}
       {coverageError && (
         <div className="rounded-md border border-destructive/50 bg-destructive/10 p-4 text-sm text-destructive">
-          {coverageError.response?.data?.detail ||
-            "Không thể tải dữ liệu KPI coverage."}
+          {parseApiError(coverageError, "Không tải được bảng chỉ tiêu.")}
         </div>
       )}
 
@@ -138,7 +110,7 @@ export default function KpiHubPage() {
           />
 
           {/* ② Summary Cards */}
-          <HubSummaryCards report={report} />
+          <SummaryCards summary={report.summary} />
 
           {/* ③ Configuration Matrix */}
           {catalog.length > 0 && (
@@ -146,11 +118,7 @@ export default function KpiHubPage() {
               catalog={catalog}
               catalogMap={catalogMap}
               configs={configs ?? []}
-              targets={targets ?? []}
-              distributionUnitIds={distributionUnitIds}
-              distributionOfficerIds={distributionOfficerIds}
-              totalDistributionUnits={report.summary.total_units}
-              totalOfficers={totalOfficers}
+              report={report}
             />
           )}
 
@@ -158,36 +126,19 @@ export default function KpiHubPage() {
           <HolidaySection
             holiday={report.holiday_status}
             fiscalYear={report.fiscal_year}
-            isAdmin={isAdmin}
+            canEdit={report.can_allocate}
           />
 
-          {/* ⑤ Unit Coverage */}
-          <section id="unit-coverage-section" className="space-y-4">
-            <h2 className="text-lg font-semibold">Đơn vị & Chỉ tiêu</h2>
-            {report.units.length === 0 ? (
-              <p className="text-sm text-muted-foreground py-4">
-                Không có đơn vị nào có quy tắc phân phối tuyển sinh.
-              </p>
-            ) : (
-              report.units.map((unit) => (
-                <UnitKpiCard
-                  key={unit.unit_id}
-                  unit={unit}
-                  fiscalYear={report.fiscal_year}
-                  isAdmin={isAdmin}
-                />
-              ))
-            )}
-          </section>
+          {/* ⑤ Unit Coverage (id="unit-coverage-section" is inside UnitSections) */}
+          <UnitSections report={report} />
 
           {/* ⑥ Aggregated Warnings */}
           <AggregatedWarnings
             report={report}
             configs={configs ?? []}
             catalogMap={catalogMap}
-            isAdmin={isAdmin}
             onScrollToUnit={handleScrollToUnit}
-            onOpenPlanDialog={handleOpenPlanDialog}
+            onOpenPlanDialog={(id, name) => setPlanningUnit({ id, name })}
           />
 
           {/* ⑦ Quick Actions */}
@@ -196,11 +147,12 @@ export default function KpiHubPage() {
       )}
 
       {/* Plan dialog triggered from warnings */}
-      {planDialog && (
-        <CreateEditPlanDialog
-          mode={planDialog}
+      {planningUnit && (
+        <UnitPlanDialog
+          unitId={planningUnit.id}
+          unitName={planningUnit.name}
           fiscalYear={fiscalYear}
-          onClose={() => setPlanDialog(null)}
+          onClose={() => setPlanningUnit(null)}
         />
       )}
     </PageContainer>

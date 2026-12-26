@@ -1,20 +1,24 @@
 "use client";
 
+import { ChevronDown, Eye, Pencil, Plus, Split, Undo2 } from "lucide-react";
 import { useState } from "react";
-import { ChevronDown, Eye, Pencil, Plus } from "lucide-react";
 
+import { EditUnitPlanDialog, UnitPlanDialog } from "@/components/kpi/UnitPlanDialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardHeader,
-} from "@/components/ui/card";
+import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Progress } from "@/components/ui/progress";
 import {
   Table,
@@ -24,398 +28,348 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { useKpiCoverage } from "@/hooks/useKpiSetup";
+import { formatInt, formatPercent } from "@/lib/format";
 import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
-import type {
-  OfficerCoverage,
-  UnitCoverage,
+  STANDING_LABELS,
+  type CoverageReport,
+  type OfficerCoverage,
+  type UnitCoverage,
 } from "@/types/kpi-setup.types";
-import {
-  STATUS_CONFIG,
-  TARGET_SOURCE_CONFIG,
-} from "@/types/kpi-setup.types";
-import { CreateEditPlanDialog, type PlanDialogMode } from "./CreateEditPlanDialog";
-import { AssignQuotaDialog, type QuotaDialogMode } from "./AssignQuotaDialog";
+import { describeRemaining } from "./describe-remaining";
+import { EvenSplitDialog } from "./EvenSplitDialog";
+import { OfficerTargetDialog } from "./OfficerTargetDialog";
 import { PlanDetailSheet } from "./PlanDetailSheet";
+import { ReleaseDialog } from "./ReleaseDialog";
 
 interface Props {
   unit: UnitCoverage;
-  fiscalYear: number;
-  isAdmin?: boolean;
+  report: CoverageReport;
 }
 
-// ---------------------------------------------------------------------------
-// QuotaBar — visual quota allocation bar
-// ---------------------------------------------------------------------------
-function QuotaBar({
-  unitTarget,
-  totalAssigned,
-}: {
-  unitTarget: number;
-  totalAssigned: number;
-}) {
-  const pct = unitTarget > 0 ? Math.round((totalAssigned / unitTarget) * 100) : 0;
-  const remaining = unitTarget - totalAssigned;
+type OpenDialog =
+  | { type: "create" }
+  | { type: "edit"; planId: number }
+  | { type: "split"; planId: number }
+  | { type: "target"; planId: number; officer: OfficerCoverage }
+  | { type: "release"; planId: number; officer: OfficerCoverage }
+  | { type: "detail"; planId: number };
+
+/** Một đơn vị trên Bảng chỉ tiêu: chỉ tiêu đơn vị, phần đã giao, từng cán bộ. */
+export function UnitKpiCard({ unit, report }: Props) {
+  const { plan_id: planId } = unit;
+  const { can_allocate: canAllocate } = report;
+  const [toggled, setToggled] = useState<boolean | null>(null);
+  const [dialog, setDialog] = useState<OpenDialog | null>(null);
+  // Chưa ai bấm thì mở sẵn đơn vị đang có chỉ tiêu, kể cả vừa lập kế hoạch xong.
+  const expanded = toggled ?? (planId !== null || unit.allocated_target > 0);
+
   return (
-    <div className="mt-2 space-y-1">
-      <div className="flex justify-between text-xs text-muted-foreground">
-        <span>Đã gán: {totalAssigned}/{unitTarget}</span>
-        <span>Còn lại: {remaining}</span>
+    <Card id={`unit-${unit.unit_id}`}>
+      <Collapsible open={expanded} onOpenChange={setToggled}>
+        <CardHeader className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CollapsibleTrigger className="flex items-center gap-2 text-left">
+              <ChevronDown
+                aria-hidden="true"
+                className={`h-4 w-4 shrink-0 text-muted-foreground transition-transform ${expanded ? "rotate-180" : ""}`}
+              />
+              <span className="font-semibold">{unit.unit_name}</span>
+              {planId === null && (
+                <Badge variant={unit.is_distributing ? "warning" : "outline"}>
+                  Chưa lập kế hoạch
+                </Badge>
+              )}
+            </CollapsibleTrigger>
+            <div className="flex flex-wrap gap-2">
+              {canAllocate && planId === null && (
+                <Button size="sm" onClick={() => setDialog({ type: "create" })}>
+                  <Plus aria-hidden="true" className="h-4 w-4" />
+                  Lập kế hoạch
+                </Button>
+              )}
+              {canAllocate && planId !== null && (
+                <>
+                  <Button size="sm" onClick={() => setDialog({ type: "split", planId })}>
+                    <Split aria-hidden="true" className="h-4 w-4" />
+                    Chia đều
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setDialog({ type: "edit", planId })}
+                  >
+                    <Pencil aria-hidden="true" className="h-4 w-4" />
+                    Sửa kế hoạch
+                  </Button>
+                </>
+              )}
+              {planId !== null && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setDialog({ type: "detail", planId })}
+                >
+                  <Eye aria-hidden="true" className="h-4 w-4" />
+                  Chi tiết
+                </Button>
+              )}
+            </div>
+          </div>
+          <AllocationBar unit={unit} />
+        </CardHeader>
+        <CollapsibleContent>
+          <CardContent>
+            {unit.officers.length === 0 ? (
+              <p className="text-sm text-muted-foreground">
+                Đơn vị chưa có cán bộ tuyển sinh nào.
+              </p>
+            ) : (
+              <OfficerTable
+                unit={unit}
+                canAllocate={canAllocate}
+                onOpen={setDialog}
+              />
+            )}
+          </CardContent>
+        </CollapsibleContent>
+      </Collapsible>
+      {dialog && (
+        <UnitDialogs
+          dialog={dialog}
+          unit={unit}
+          report={report}
+          onClose={() => setDialog(null)}
+        />
+      )}
+    </Card>
+  );
+}
+
+function UnitDialogs({
+  dialog,
+  unit,
+  report,
+  onClose,
+}: Props & { dialog: OpenDialog; onClose: () => void }) {
+  const { fiscal_year: fiscalYear, open_month: openMonth } = report;
+  const { unit_id: unitId, unit_name: unitName } = unit;
+  // Mở hộp là hỏi lại bảng. Hộp khoá nút theo số trên bảng, mà bảng giữ số tới hai phút:
+  // không hỏi lại thì đơn vị đã được nâng mà hộp vẫn khoá, đóng rồi mở lại cũng thế.
+  const board = useKpiCoverage(fiscalYear, { staleTime: 0 });
+
+  if (dialog.type === "detail") {
+    return <PlanDetailSheet planId={dialog.planId} onClose={onClose} />;
+  }
+  if (dialog.type === "create") {
+    return <UnitPlanDialog {...{ unitId, unitName, fiscalYear, onClose }} />;
+  }
+  if (dialog.type !== "release" && dialog.planId !== unit.plan_id) {
+    return <PlanGoneDialog {...{ unitName, onClose }} />;
+  }
+  if (dialog.type === "edit") {
+    return (
+      <EditUnitPlanDialog
+        {...{ unitId, unitName, fiscalYear, onClose }}
+        planId={dialog.planId}
+      />
+    );
+  }
+  // Ba thao tác còn lại chỉ có trong năm đang mở.
+  if (openMonth === null) return null;
+  const recheck = { checking: board.isFetching, onRecheck: () => void board.refetch() };
+  if (dialog.type === "split") {
+    return (
+      <EvenSplitDialog
+        {...{ unitName, openMonth, onClose }}
+        {...recheck}
+        unitPlanId={dialog.planId}
+      />
+    );
+  }
+  // Hộp giữ đúng kế hoạch lúc mở, còn số thì theo bảng mới nhất để báo được khi có người
+  // vừa đổi. Không còn dòng thì giữ số lúc mở; tháo hộp giữa chừng là lệnh đóng hộp không
+  // chạy.
+  const row = unit.officers.find((o) => o.officer_id === dialog.officer.officer_id);
+  const officer = row ?? dialog.officer;
+  if (dialog.type === "release") {
+    return (
+      <ReleaseDialog
+        {...{ unitName, officer, openMonth, onClose }}
+        officerPlanId={dialog.planId}
+        planGone={row?.plan_id !== dialog.planId}
+        defaultMonth={report.default_release_month ?? openMonth}
+      />
+    );
+  }
+  return (
+    <OfficerTargetDialog
+      {...{ unit, officer, openMonth, onClose }}
+      {...recheck}
+      unitPlanId={dialog.planId}
+    />
+  );
+}
+
+/** Kế hoạch đơn vị bị xoá, có khi đã lập lại: lệnh nào gửi theo mã cũ cũng hỏng. */
+function PlanGoneDialog({
+  unitName,
+  onClose,
+}: {
+  unitName: string;
+  onClose: () => void;
+}) {
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Kế hoạch đã bị xoá</DialogTitle>
+          <DialogDescription>{unitName}</DialogDescription>
+        </DialogHeader>
+        <p className="text-sm">
+          Kế hoạch đơn vị mà hộp này đang mở không còn nữa. Đóng hộp rồi xem lại bảng.
+        </p>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function AllocationBar({ unit }: { unit: UnitCoverage }) {
+  if (unit.annual_target === null) {
+    return unit.allocated_target > 0 ? (
+      <p className="text-sm text-muted-foreground">
+        Cán bộ đang giữ {formatInt(unit.allocated_target)} em, đơn vị chưa có kế
+        hoạch.
+      </p>
+    ) : null;
+  }
+  const share = (unit.allocated_target / unit.annual_target) * 100;
+  const remaining = unit.remaining_target ?? 0;
+  return (
+    <div className="space-y-1">
+      <div className="flex flex-wrap justify-between gap-2 text-sm">
+        <span>
+          Đã giao {formatInt(unit.allocated_target)} trên{" "}
+          {formatInt(unit.annual_target)} em
+        </span>
+        <span className={remaining < 0 ? "text-destructive" : "text-muted-foreground"}>
+          Đơn vị {describeRemaining(remaining)}
+        </span>
       </div>
-      <Progress value={Math.min(pct, 100)} className="h-2" />
+      <Progress
+        value={Math.min(share, 100)}
+        aria-label={`Đã giao ${formatPercent(share)} chỉ tiêu của ${unit.unit_name}`}
+      />
+      {unit.held_beyond_unit > 0 && remaining >= 0 && (
+        <p className="text-xs text-muted-foreground">
+          Cán bộ đang giữ nhiều hơn phần đơn vị đặt cho các tháng còn lại{" "}
+          {formatInt(unit.held_beyond_unit)} em. Tổng cả năm không vượt nên vẫn giao
+          được.
+        </p>
+      )}
     </div>
   );
 }
 
-// ---------------------------------------------------------------------------
-// TargetSourceBadge
-// ---------------------------------------------------------------------------
-function TargetSourceBadge({ source }: { source: OfficerCoverage["target_source"] }) {
-  const config = TARGET_SOURCE_CONFIG[source];
-  const badge = (
-    <Badge variant={config.variant} className="text-xs">
-      {config.label}
-    </Badge>
-  );
-
-  if (config.tooltip) {
-    return (
-      <Tooltip>
-        <TooltipTrigger asChild>{badge}</TooltipTrigger>
-        <TooltipContent>
-          <p>{config.tooltip}</p>
-        </TooltipContent>
-      </Tooltip>
-    );
-  }
-
-  return badge;
-}
-
-// ---------------------------------------------------------------------------
-// StatusBadge
-// ---------------------------------------------------------------------------
-function StatusBadge({ status }: { status: OfficerCoverage["status"] }) {
-  const config = STATUS_CONFIG[status];
-  return (
-    <Badge variant={config.variant} className="text-xs">
-      {config.label}
-    </Badge>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// OfficerTable
-// ---------------------------------------------------------------------------
 function OfficerTable({
-  officers,
-  isAdmin,
-  hasPlan,
-  onAssign,
-  onEdit,
-  onViewDetail,
+  unit,
+  canAllocate,
+  onOpen,
 }: {
-  officers: OfficerCoverage[];
-  isAdmin: boolean;
-  hasPlan: boolean;
-  onAssign: (officer: OfficerCoverage) => void;
-  onEdit: (officer: OfficerCoverage) => void;
-  onViewDetail: (officer: OfficerCoverage) => void;
+  unit: UnitCoverage;
+  canAllocate: boolean;
+  onOpen: (dialog: OpenDialog) => void;
 }) {
-  const renderAction = (officer: OfficerCoverage) => {
-    const buttons = [];
-
-    // Admin-only: assign/edit actions (requires unit plan)
-    if (isAdmin && hasPlan) {
-      if (officer.target_source === "custom" && (officer.target_id != null || officer.plan_id != null)) {
-        buttons.push(
-          <Button
-            key="edit"
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => onEdit(officer)}
-          >
-            <Pencil aria-hidden="true" className="h-4 w-4" />
-            Sửa
-          </Button>,
-        );
-      } else if (officer.target_source === "none") {
-        buttons.push(
-          <Button
-            key="assign"
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => onAssign(officer)}
-          >
-            <Plus aria-hidden="true" className="h-4 w-4" />
-            Gán
-          </Button>,
-        );
-      } else {
-        buttons.push(
-          <Tooltip key="override">
-            <TooltipTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => onAssign(officer)}
-              >
-                <Plus aria-hidden="true" className="h-4 w-4" />
-                Ghi đè
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>
-              <p>Kế thừa từ cấp trên. Tạo chỉ tiêu riêng để ghi đè.</p>
-            </TooltipContent>
-          </Tooltip>,
-        );
-      }
-    }
-
-    // All roles: view detail (if officer has own plan)
-    if (officer.plan_id != null) {
-      buttons.push(
-        <Button
-          key="detail"
-          type="button"
-          variant="ghost"
-          size="sm"
-          onClick={() => onViewDetail(officer)}
-        >
-          <Eye aria-hidden="true" className="h-4 w-4" />
-          Chi tiết
-        </Button>,
-      );
-    }
-
-    if (buttons.length === 0) return null;
-    return <div className="flex gap-1 justify-end">{buttons}</div>;
-  };
-
   return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <TableHead>Tên</TableHead>
-          <TableHead>Nguồn</TableHead>
-          <TableHead className="text-right">Chỉ tiêu</TableHead>
-          <TableHead className="text-right">Đã đạt</TableHead>
-          <TableHead className="w-[120px]">Tiến độ</TableHead>
-          <TableHead>Trạng thái</TableHead>
-          <TableHead className="text-right">Thao tác</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {officers.map((officer) => (
-          <TableRow key={officer.officer_id}>
-            <TableCell className="font-medium">
-              {officer.officer_name}
-            </TableCell>
-            <TableCell>
-              <TargetSourceBadge source={officer.target_source} />
-            </TableCell>
-            <TableCell className="text-right tabular-nums">
-              {officer.annual_target}
-            </TableCell>
-            <TableCell className="text-right tabular-nums">
-              {officer.achieved_ytd}
-            </TableCell>
-            <TableCell>
-              <div className="flex items-center gap-2">
-                <Progress
-                  value={Math.min(officer.progress_pct, 100)}
-                  className="h-2 flex-1"
-                />
-                <span className="text-xs tabular-nums w-10 text-right">
-                  {officer.progress_pct}%
-                </span>
-              </div>
-            </TableCell>
-            <TableCell>
-              <StatusBadge status={officer.status} />
-            </TableCell>
-            <TableCell className="text-right">
-              {renderAction(officer)}
-            </TableCell>
+    <div className="overflow-x-auto">
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Cán bộ</TableHead>
+            <TableHead className="text-right">Chỉ tiêu năm</TableHead>
+            <TableHead className="text-right">Còn giữ</TableHead>
+            <TableHead className="text-right">Đã đạt</TableHead>
+            <TableHead className="text-right">Tiến độ</TableHead>
+            <TableHead>
+              <span className="sr-only">Thao tác</span>
+            </TableHead>
           </TableRow>
-        ))}
-      </TableBody>
-    </Table>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// UnitKpiCard — main component
-// ---------------------------------------------------------------------------
-export function UnitKpiCard({ unit, fiscalYear, isAdmin = false }: Props) {
-  const [expanded, setExpanded] = useState(unit.plan_id != null);
-  const [planDialog, setPlanDialog] = useState<PlanDialogMode>(null);
-  const [quotaDialog, setQuotaDialog] = useState<QuotaDialogMode>(null);
-  const [detailPlanId, setDetailPlanId] = useState<number | null>(null);
-  const [detailLabel, setDetailLabel] = useState<string | undefined>();
-
-  return (
-    <TooltipProvider>
-      <Collapsible open={expanded} onOpenChange={setExpanded}>
-        <Card id={`unit-${unit.unit_id}`}>
-          {/* Card Header */}
-          <CollapsibleTrigger asChild>
-            <CardHeader className="cursor-pointer">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-3">
-                  <span className="font-semibold">{unit.unit_name}</span>
-                  <Badge variant={unit.plan_id ? "default" : "destructive"}>
-                    {unit.plan_id ? "Có plan" : "Chưa có plan"}
-                  </Badge>
-                  <Badge variant="outline" className="text-xs">
-                    {unit.officers.length} cán bộ
-                  </Badge>
-                </div>
-                <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
-                  {isAdmin && !unit.plan_id && (
-                    <Button
-                      size="sm"
-                      onClick={() =>
-                        setPlanDialog({
-                          type: "create",
-                          unitId: unit.unit_id,
-                          unitName: unit.unit_name,
-                        })
-                      }
-                    >
-                      <Plus aria-hidden="true" className="h-4 w-4" />
-                      Tạo plan
-                    </Button>
+        </TableHeader>
+        <TableBody>
+          {unit.officers.map((officer) => {
+            const { plan_id: officerPlanId, annual_target: target } = officer;
+            return (
+              <TableRow key={officer.officer_id}>
+                <TableCell>
+                  <span className="font-medium">{officer.officer_name}</span>
+                  {officer.standing !== "active" && (
+                    <Badge variant="secondary" className="ml-2">
+                      {STANDING_LABELS[officer.standing]}
+                    </Badge>
                   )}
-                  {unit.plan_id && (
-                    <>
-                      {isAdmin && (
+                </TableCell>
+                <TableCell className="text-right tabular-nums">
+                  {target === null ? (
+                    <span className="text-muted-foreground">Chưa giao</span>
+                  ) : (
+                    formatInt(target)
+                  )}
+                </TableCell>
+                <TableCell className="text-right tabular-nums">
+                  {target === null ? "—" : formatInt(officer.held_target)}
+                </TableCell>
+                <TableCell className="text-right tabular-nums">
+                  {formatInt(officer.achieved_ytd)}
+                </TableCell>
+                <TableCell className="text-right tabular-nums">
+                  {target === null ? "—" : formatPercent(officer.progress_pct)}
+                </TableCell>
+                <TableCell>
+                  <div className="flex justify-end gap-1">
+                    {canAllocate &&
+                      unit.plan_id !== null &&
+                      officer.standing === "active" && (
                         <Button
                           size="sm"
-                          variant="ghost"
+                          variant="outline"
                           onClick={() =>
-                            setPlanDialog({
-                              type: "edit",
-                              planId: unit.plan_id!,
-                              unitId: unit.unit_id,
-                              unitName: unit.unit_name,
-                            })
+                            onOpen({ type: "target", planId: unit.plan_id!, officer })
                           }
                         >
-                          <Pencil aria-hidden="true" className="h-4 w-4" />
-                          Sửa plan
+                          {officerPlanId === null ? "Giao" : "Sửa"}
                         </Button>
                       )}
+                    {canAllocate &&
+                      officerPlanId !== null &&
+                      officer.is_holding && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() =>
+                            onOpen({ type: "release", planId: officerPlanId, officer })
+                          }
+                        >
+                          <Undo2 aria-hidden="true" className="h-4 w-4" />
+                          Trả về đơn vị
+                        </Button>
+                      )}
+                    {officerPlanId !== null && (
                       <Button
                         size="sm"
                         variant="ghost"
-                        onClick={() => {
-                          setDetailPlanId(unit.plan_id!);
-                          setDetailLabel(unit.unit_name);
-                        }}
+                        aria-label={`Chi tiết chỉ tiêu của ${officer.officer_name}`}
+                        onClick={() => onOpen({ type: "detail", planId: officerPlanId })}
                       >
-                        <Eye aria-hidden="true" className="h-4 w-4" />
                         Chi tiết
                       </Button>
-                    </>
-                  )}
-                  <ChevronDown
-                    aria-hidden="true"
-                    className={`h-4 w-4 shrink-0 text-muted-foreground transition-transform duration-200 ${expanded ? "rotate-180" : ""}`}
-                  />
-                </div>
-              </div>
-
-              {/* Quota allocation bar */}
-              {unit.plan_id && unit.annual_target != null && (
-                <QuotaBar
-                  unitTarget={unit.annual_target}
-                  totalAssigned={unit.total_officer_target}
-                />
-              )}
-            </CardHeader>
-          </CollapsibleTrigger>
-
-          {/* Expanded Content: Officer Table */}
-          <CollapsibleContent>
-            <CardContent>
-              {unit.officers.length === 0 ? (
-                <p className="text-sm text-muted-foreground">Không có cán bộ nào.</p>
-              ) : (
-                <OfficerTable
-                  officers={unit.officers}
-                  isAdmin={isAdmin}
-                  hasPlan={unit.plan_id != null}
-                  onAssign={(officer) =>
-                    setQuotaDialog({
-                      type: "assign",
-                      officerId: officer.officer_id,
-                      officerName: officer.officer_name,
-                      unitId: unit.unit_id,
-                    })
-                  }
-                  onEdit={(officer) => {
-                    if (officer.plan_id != null) {
-                      setQuotaDialog({
-                        type: "edit",
-                        officerId: officer.officer_id,
-                        officerName: officer.officer_name,
-                        planId: officer.plan_id,
-                        unitId: unit.unit_id,
-                      });
-                    } else {
-                      setQuotaDialog({
-                        type: "assign",
-                        officerId: officer.officer_id,
-                        officerName: officer.officer_name,
-                        unitId: unit.unit_id,
-                      });
-                    }
-                  }}
-                  onViewDetail={(officer) => {
-                    setDetailPlanId(officer.plan_id);
-                    setDetailLabel(`${officer.officer_name} (${unit.unit_name})`);
-                  }}
-                />
-              )}
-            </CardContent>
-          </CollapsibleContent>
-        </Card>
-      </Collapsible>
-
-      {/* Dialogs */}
-      {planDialog && (
-        <CreateEditPlanDialog
-          mode={planDialog}
-          fiscalYear={fiscalYear}
-          onClose={() => setPlanDialog(null)}
-        />
-      )}
-      {quotaDialog && (
-        <AssignQuotaDialog
-          mode={quotaDialog}
-          unit={unit}
-          fiscalYear={fiscalYear}
-          onClose={() => setQuotaDialog(null)}
-        />
-      )}
-      <PlanDetailSheet
-        planId={detailPlanId}
-        unitName={detailLabel}
-        onOpenChange={(open) => {
-          if (!open) {
-            setDetailPlanId(null);
-            setDetailLabel(undefined);
-          }
-        }}
-      />
-    </TooltipProvider>
+                    )}
+                  </div>
+                </TableCell>
+              </TableRow>
+            );
+          })}
+        </TableBody>
+      </Table>
+    </div>
   );
 }

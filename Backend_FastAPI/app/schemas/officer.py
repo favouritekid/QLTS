@@ -274,8 +274,7 @@ class KPIStats(BaseModel):
     """Core KPI statistics for officer dashboard."""
     # Today's consultations
     consultations_today: int
-    consultations_target: int = 10  # Default daily target
-    is_unit_target: bool = False  # P1: True when target comes from unit plan (not officer-specific)
+    consultations_target: float = 10  # Định mức có thể là số lẻ
     consultations_trend: TrendInfo
     
     # Active leads (non-final status)
@@ -293,7 +292,7 @@ class KPIStats(BaseModel):
     # Average response time (hours)
     avg_response_time: float
     avg_response_time_trend: TrendInfo
-    avg_response_time_target: Optional[float] = None  # From KpiPlan.response_time_target
+    avg_response_time_target: Optional[float] = None
 
     # SLA Compliance Rate (% leads responded within SLA target hours)
     sla_compliance_rate: float = 0.0
@@ -315,7 +314,8 @@ class KPIStats(BaseModel):
     consultation_effectiveness_target: Optional[float] = None
 
     # All targets for frontend canShowTarget() gating
-    metric_targets: Optional[Dict[str, float]] = None
+    # Hai mã nhập học để trống khi cán bộ chưa được giao chỉ tiêu
+    metric_targets: Optional[Dict[str, Optional[float]]] = None
 
     # Enrollments monthly (count of leads enrolled in period)
     enrollments_monthly: int = 0
@@ -359,35 +359,36 @@ class OfficerDashboardEnhanced(BaseModel):
     funnel_net_conversion_trend: Optional[TrendInfo] = None
     funnel_suggestions: List[FunnelSuggestion] = []
     actionable_lists: ActionableLists
-    # Phase 6: Annual target progress (rolling targets)
+    # None = chưa giao chỉ tiêu (cá nhân), chưa có kế hoạch đơn vị (đội)
     annual_progress: Optional["AnnualProgressInfo"] = None
 
 
 # =============================================================================
-# PHASE 6: Annual Progress Info (Rolling Targets)
+# PHASE 6: Annual Progress Info
 # =============================================================================
 
 class AnnualProgressInfo(BaseModel):
-    """Annual target progress with rolling monthly target calculation."""
-    kpi_code: str  # e.g., "enrollments"
-    fiscal_year: int
-    annual_target: float
-    achieved_ytd: float  # Year-to-date achievement
-    remaining: float  # annual_target - achieved_ytd
-    progress_pct: float  # (achieved_ytd / annual_target) * 100
-    months_left: int  # Months remaining in the year
-    monthly_target: float  # Rolling target = remaining / months_left
-    status: str  # "in_progress", "completed", "at_risk", "overdue"
-    on_track: bool  # True if progress >= expected pace
-    surplus: Optional[float] = None  # Only if status == "completed"
-    last_sync_at: Optional[datetime] = None  # Last YTD sync timestamp
-    resolution_kind: Optional[str] = None  # "assigned" | "inherited_estimate" | None
-    expected_progress_pct: Optional[float] = None  # Seasonal-aware expected % at current month
+    """
+    Chỉ tiêu nhập học của năm và số đã đạt.
 
-    # R3: Team breakdown (only present in aggregated/manager response)
-    officer_count: Optional[int] = None
-    officers_at_risk: Optional[int] = None
-    officers_overdue: Optional[int] = None
+    Nhóm trường suy ra từ số đã đạt đang để trống có chủ ý, giao diện trống thì ẩn: số đã
+    đạt chưa ghi theo ngày nộp tiền nên suy ra sẽ sai.
+    """
+    kpi_code: str
+    fiscal_year: int
+    as_of: date  # Số đã đạt đếm tới hết ngày này
+    annual_target: float
+    achieved_ytd: float
+    progress_pct: float  # (achieved_ytd / annual_target) * 100
+    allocated_target: Optional[int] = None  # Chỉ có ở trang đội: đã giao cho cán bộ
+
+    remaining: Optional[float] = None
+    months_left: Optional[int] = None
+    monthly_target: Optional[float] = None
+    status: Optional[str] = None
+    on_track: Optional[bool] = None
+    surplus: Optional[float] = None
+    expected_progress_pct: Optional[float] = None
 
 
 # =============================================================================
@@ -510,23 +511,23 @@ class OfficerPlanMonthSummary(BaseModel):
     synced from real data.  Unsuffixed legacy fields kept for compatibility.
     """
     month: int
-    enrollment_target: int
+    enrollment_target: Optional[int] = None            # None = tháng chưa giao chỉ tiêu
     enrollment_actual: Optional[int] = None
-    working_days: int
-    consultations_daily: Optional[int] = None          # plan target: daily consultations
+    working_days: Optional[int] = None
+    consultations_daily: Optional[float] = None        # target: daily consultations
     consultations_actual_avg: Optional[float] = None   # actual: avg consultations/day (sync)
     consultations_monthly_total: Optional[int] = None  # plan-derived: daily * working_days
-    conversion_rate: Optional[float] = None            # plan target (NOT actual)
+    conversion_rate: Optional[float] = None            # target (NOT actual)
     conversion_rate_actual: Optional[float] = None     # actual conversion rate (sync)
-    win_rate: Optional[float] = None                   # plan target (NOT actual)
+    win_rate: Optional[float] = None                   # target (NOT actual)
     win_rate_actual: Optional[float] = None            # actual win rate (sync)
 
 
 class OfficerKpiPlanResponse(BaseModel):
     """Officer KPI plan with monthly breakdown. Source = KpiPlanMonth actuals."""
     fiscal_year: int
-    annual_target: int
+    as_of: date                                        # achieved_ytd đếm tới hết ngày này
+    annual_target: Optional[int] = None                # None = chưa giao chỉ tiêu
     achieved_ytd: int
     progress_pct: float
     months: List[OfficerPlanMonthSummary]
-    source: Literal["officer", "unit"]

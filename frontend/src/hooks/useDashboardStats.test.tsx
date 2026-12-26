@@ -247,6 +247,7 @@ describe("useDashboardStats", () => {
 
 const KPI_PLAN_RESPONSE = {
   fiscal_year: 2026,
+  as_of: "2026-10-31",
   annual_target: 80,
   achieved_ytd: 25,
   progress_pct: 31.3,
