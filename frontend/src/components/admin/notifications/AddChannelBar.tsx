@@ -28,6 +28,7 @@ export default function AddChannelBar({
       {available.map((ch) => (
         <Button
           key={ch}
+          type="button"
           variant="outline"
           size="sm"
           onClick={() => onAddChannel(ch)}

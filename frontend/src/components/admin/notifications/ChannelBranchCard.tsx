@@ -71,7 +71,7 @@ export default function ChannelBranchCard({
         <span className="text-sm font-medium">
           {CHANNEL_LABELS_EXTENDED[branch.channel] ?? branch.channel}
         </span>
-        <Button variant="ghost" size="sm" onClick={onRemove} className="h-6 w-6 p-0">
+        <Button type="button" variant="ghost" size="sm" onClick={onRemove} className="h-6 w-6 p-0">
           <X className="h-3 w-3" />
         </Button>
       </div>

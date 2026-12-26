@@ -359,6 +359,65 @@ describe("NotificationRuleEditor — edit mode", () => {
 });
 
 // ============================================================================
+// Tests — Nút phụ ở bước 3
+// ============================================================================
+
+describe("NotificationRuleEditor — nút phụ ở bước 3", () => {
+  // Nhóm 2 có hai lượt cùng kênh nên hiện thẻ chỉ đọc, là thẻ có nút xoá riêng.
+  const RULE_WITH_READ_ONLY_GROUP = {
+    ...MOCK_EXISTING_RULE,
+    actions: [
+      MOCK_EXISTING_RULE.actions[0],
+      ...[2, 3].map((step) => ({
+        ...MOCK_EXISTING_RULE.actions[0],
+        id: step,
+        step,
+        branch_key: "group_2_browser",
+        recipient_config: { resolver_type: "unit_staff", params: {} },
+      })),
+    ],
+  };
+
+  const openStep3 = async (rule: typeof MOCK_EXISTING_RULE) => {
+    mockUseNotificationRule.mockImplementation((id?: number) => ({
+      data: id ? rule : undefined,
+      isLoading: false,
+    }));
+    const user = userEvent.setup();
+    const { container } = render(<NotificationRuleEditor ruleId={1} />);
+    await user.click(screen.getByTitle(/^Người nhận & Kênh gửi/));
+    return { user, container };
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("bấm thêm nhóm ⇒ có thêm nhóm, vẫn ở bước 3, chưa lưu gì", async () => {
+    const { user } = await openStep3(MOCK_EXISTING_RULE);
+
+    await user.click(screen.getByTestId("add-internal-group"));
+    expect(mockUpdateMutateAsync).not.toHaveBeenCalled();
+    expect(screen.getByText(/Nhóm nhận #2/)).toBeDefined();
+
+    await user.click(screen.getByTestId("add-external-group"));
+    expect(mockUpdateMutateAsync).not.toHaveBeenCalled();
+    expect(screen.getByText(/Nhóm nhận #3/)).toBeDefined();
+    expect(mockPush).not.toHaveBeenCalled();
+  });
+
+  it("không nút nào ở bước 3 gửi biểu mẫu", async () => {
+    const { container } = await openStep3(RULE_WITH_READ_ONLY_GROUP);
+    const buttons = [...container.querySelectorAll<HTMLButtonElement>("form button")];
+    const withIcon = (icon: string) => buttons.filter((b) => b.querySelector(`.lucide-${icon}`)).length;
+
+    // Xoá nhóm: thẻ thường và thẻ chỉ đọc. Xoá kênh: một. Thêm: hai kênh, hai nhóm.
+    expect({ trash: withIcon("trash-2"), x: withIcon("x"), plus: withIcon("plus") }).toEqual({ trash: 2, x: 1, plus: 4 });
+    expect(buttons.filter((b) => b.type === "submit").map((b) => b.outerHTML)).toEqual([]);
+  });
+});
+
+// ============================================================================
 // Tests — Submit / Save
 // ============================================================================
 
