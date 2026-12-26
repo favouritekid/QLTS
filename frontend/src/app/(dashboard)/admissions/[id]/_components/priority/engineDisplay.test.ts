@@ -9,7 +9,7 @@ import { describe, it, expect } from "vitest"
 import type { PreviewPriorityKvResponse } from "@/lib/api/priority-kv"
 import type { AdmissionProfileResponse } from "@/lib/zod/admissions"
 
-import { resolveEngineDisplay, deriveLawCitationFallback } from "./engineDisplay"
+import { resolveEngineDisplay, deriveLawCitationFallback, isEducationLevelMissing } from "./engineDisplay"
 
 const HAPPY_PREVIEW: PreviewPriorityKvResponse = {
   kv_resolved: "KV1",
@@ -36,6 +36,12 @@ function buildProfile(status: string, snapshot: SnapshotInput = {} as SnapshotIn
     priority_resolution_snapshot: snapshot,
   } as ProfileInput
 }
+
+describe("isEducationLevelMissing", () => {
+  it("hồ sơ đã nộp ⇒ bỏ qua kết quả tính thử, chỉ nhìn trình độ của hồ sơ", () => {
+    expect(isEducationLevelMissing({ status: "submitted", cultural_education_level: null }, HAPPY_PREVIEW)).toBe(true)
+  })
+})
 
 describe("deriveLawCitationFallback", () => {
   // Số mục đối chiếu nguyên văn TT 05/2021 Phụ lục 01 (11-10-2026): luật học nhiều

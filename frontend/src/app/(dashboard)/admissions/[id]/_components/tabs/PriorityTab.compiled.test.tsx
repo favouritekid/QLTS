@@ -28,14 +28,16 @@ vi.mock("../priority/UtEvidenceCards", () => ({
   ),
 }))
 vi.mock("@/lib/hooks/use-preview-priority-kv", () => ({
-  usePreviewPriorityKv: (_profileId: number, body: PreviewPriorityKvRequest) => {
+  usePreviewPriorityKv: (_profileId: number, body: PreviewPriorityKvRequest, enabled: boolean) => {
     previewBodies.push(body)
+    previewAsked = enabled
     return { data: previewData, isError: previewFailed, isRefreshing: previewRefreshing }
   },
 }))
 
 const previewBodies: PreviewPriorityKvRequest[] = []
 const lastPreview = () => previewBodies[previewBodies.length - 1]
+let previewAsked = false
 let previewData: PreviewPriorityKvResponse | undefined
 let previewFailed = false
 let previewRefreshing = false
@@ -45,6 +47,8 @@ const OLD_SNAPSHOT = {
   manual_override_reason: "Quản lý chọn",
 } as unknown as AdmissionProfileResponse["priority_resolution_snapshot"]
 const KV1 = { kv_resolved: "KV1", requires_manual_override: false, reason: null, area_bonus: 0.75 } as PreviewPriorityKvResponse
+/** Máy chủ trả lời hồ sơ chưa khai trình độ của ngành CẦN trình độ. */
+const LEVEL_NOT_SET = { ...KV1, kv_resolved: null, reason: "cultural_not_set", area_bonus: null } as PreviewPriorityKvResponse
 
 /** Dải đầu trang, thẻ khu vực, thẻ tổng điểm (thẻ này chỉ mang trạng thái khi CHƯA có kết quả). */
 const cards = () =>
@@ -108,8 +112,10 @@ describe("PriorityTab sau khi biên dịch", () => {
   })
 
   it("hồ sơ chưa lưu trình độ: vừa chọn và máy chủ tính ra khu vực ⇒ cả hai thẻ hết báo thiếu, không chờ lưu", () => {
+    previewData = LEVEL_NOT_SET
     const { rerender } = render(<ProfilePage savedLevel={null} />)
     expect(cardStates()).toEqual(["missing", "missing", null])
+    previewData = undefined
     act(() => {
       form.setValue("cultural_education_level", "graduated_thpt", { shouldDirty: true })
     })
@@ -121,12 +127,35 @@ describe("PriorityTab sau khi biên dịch", () => {
     expect(screen.getByTestId("engine-result-card")).toHaveTextContent("KV1")
   })
 
+  it("ngành sơ cấp, hồ sơ nháp không có trình độ ⇒ vẫn hỏi máy chủ và hiện khu vực máy chủ tính ra", () => {
+    previewData = KV1
+    render(<ProfilePage savedLevel={null} />)
+    expect(previewAsked).toBe(true)
+    expect(cardStates()).toEqual(["happy", "happy", null])
+    expect(screen.getByTestId("engine-result-card")).toHaveTextContent("KV1")
+    expect(screen.getByTestId("priority-summary-amount")).toHaveTextContent("+0.75đ")
+    expect(screen.getByTestId("dialog-current-kv")).toHaveTextContent("KV1")
+  })
+
+  it("hồ sơ nháp không có trình độ mà khu vực đã được ấn định tay ⇒ hiện ấn định còn hiệu lực", () => {
+    previewData = {
+      ...KV1,
+      manual_override: { kv_resolved: "KV1", by_user_id: 7, reason: "Lớp tạo nguồn", audit_id: 1 },
+      manual_override_refused_reason: null,
+    }
+    render(<ProfilePage savedLevel={null} />)
+    expect(cardStates()).toEqual(["override", "override", null])
+    expect(screen.getByTestId("engine-result-override-reason")).toHaveTextContent("Lớp tạo nguồn")
+  })
+
   it.each([
-    ["đang tính", false, "calculating"],
-    ["tính hỏng", true, "unavailable"],
-  ])("hồ sơ nháp có ảnh chụp khu vực cũ, %s ⇒ không thẻ nào còn nói khu vực hay điểm cũ", (_case, failed, state) => {
+    ["đang tính", "graduated_thcs", false, "calculating"],
+    ["tính hỏng", "graduated_thcs", true, "unavailable"],
+    ["chưa có trình độ, đang tính", null, false, "calculating"],
+    ["chưa có trình độ, tính hỏng", null, true, "unavailable"],
+  ])("hồ sơ nháp có ảnh chụp khu vực cũ, %s ⇒ không thẻ nào còn nói khu vực hay điểm cũ", (_case, level, failed, state) => {
     previewFailed = failed
-    render(<ProfilePage saved={{ priority_resolution_snapshot: OLD_SNAPSHOT }} />)
+    render(<ProfilePage savedLevel={level} saved={{ priority_resolution_snapshot: OLD_SNAPSHOT }} />)
     expect(cardStates()).toEqual(all(state))
     expect(screen.getByTestId("priority-tab-workbench")).not.toHaveTextContent(/KV2|0[.,]25|Quản lý chọn/)
   })
@@ -134,16 +163,20 @@ describe("PriorityTab sau khi biên dịch", () => {
   it.each([
     ["máy tính ra", { kv_resolved: "KV2", breakdown: { area_bonus: 0.25 } }],
     ["ấn định tay", OLD_SNAPSHOT],
-  ])("hồ sơ nháp chưa có trình độ, ảnh chụp cũ có khu vực %s ⇒ không thẻ nào lấy khu vực cũ, đối tượng đã duyệt vẫn hiện", (_case, old) => {
+  ])("bỏ trình độ đã lưu, ảnh chụp cũ có khu vực %s ⇒ báo thiếu ngay dù phần tính thử còn đưa kết quả, đối tượng đã duyệt vẫn hiện", (_case, old) => {
     const snapshot = { ...old, ut_verified_bucket: { applied_code: "04", applied_rate: 1 } }
+    previewData = KV1
     render(
-      <ProfilePage
-        savedLevel={null}
-        saved={{ priority_resolution_snapshot: snapshot as AdmissionProfileResponse["priority_resolution_snapshot"] }}
-      />,
+      <ProfilePage saved={{ priority_resolution_snapshot: snapshot as AdmissionProfileResponse["priority_resolution_snapshot"] }} />,
     )
+    expect(cardStates()).toEqual(["happy", "happy", null])
+    act(() => {
+      form.setValue("cultural_education_level", null, { shouldDirty: true })
+    })
+    // Gửi trống thì máy chủ tính theo trình độ ĐÃ LƯU, không phải theo ô vừa bỏ.
+    expect(previewAsked).toBe(false)
     expect(cardStates()).toEqual(["missing", "missing", null])
-    expect(screen.getByTestId("priority-tab-workbench")).not.toHaveTextContent(/KV2|0[.,]25|Quản lý chọn/)
+    expect(screen.getByTestId("priority-tab-workbench")).not.toHaveTextContent(/KV[12]|0[.,][27]5|Quản lý chọn/)
     expect(screen.getByTestId("priority-header-banner")).toHaveTextContent("UT04")
     expect(screen.getByTestId("priority-summary-amount")).toHaveTextContent("+1.00đ")
   })
@@ -168,17 +201,6 @@ describe("PriorityTab sau khi biên dịch", () => {
     expect(cardStates()).toEqual(["override", "override", null])
     expect(screen.getByTestId("priority-summary-total")).toHaveTextContent("KV2")
     expect(screen.getByTestId("dialog-current-kv")).toHaveTextContent("KV2")
-  })
-
-  it("bỏ trình độ đã lưu ⇒ báo thiếu ngay, dù phần tính thử còn đưa kết quả", () => {
-    previewData = KV1
-    render(<ProfilePage />)
-    expect(cardStates()).toEqual(["happy", "happy", null])
-    act(() => {
-      form.setValue("cultural_education_level", null, { shouldDirty: true })
-    })
-    expect(cardStates()).toEqual(["missing", "missing", null])
-    expect(screen.getByTestId("priority-tab-workbench")).not.toHaveTextContent(/KV1|0[.,]75/)
   })
 
   it("đổi quá trình học ⇒ phần tính thử nhận dòng mới", () => {

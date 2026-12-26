@@ -34,6 +34,7 @@ import type { PreviewPriorityKvResponse } from "@/lib/api/priority-kv"
 import type { AdmissionProfileResponse } from "@/lib/zod/admissions"
 import {
   hasEffectiveManualOverride,
+  isEducationLevelMissing,
   PREVIEW_GAP_TEXT,
   type PreviewGap,
   previewOverrideVerdict,
@@ -68,7 +69,7 @@ const STATE_HEADERS: Record<
  * Precedence (mirror PriorityHeaderBanner P1 contract):
  *   1. manual_override_reason → "override" (always)
  *   2. status !== draft + snapshot.kv_resolved → "frozen" (snapshot wins post-submit)
- *   3. !cultural_education_level → "missing"
+ *   3. isEducationLevelMissing → "missing"
  *   4. status === draft AND preview present → derive from PREVIEW only;
  *      KHÔNG fallback snapshot stale khi preview.kv_resolved=null
  *   5. draft + no preview → snapshot-derived (initial load defensive)
@@ -87,7 +88,7 @@ export function deriveEngineState(
   const isPostDraft = profile.status !== "draft"
   if (isPostDraft && snapshot.kv_resolved) return "frozen"
 
-  if (!profile.cultural_education_level) return "missing"
+  if (isEducationLevelMissing(profile, preview)) return "missing"
 
   // Draft + preview present → preview takes precedence (live engine).
   // Critical: don't fallback snapshot when preview says "no KV" — UI must

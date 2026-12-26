@@ -110,7 +110,7 @@ vi.mock("../PriorityOverrideDialog", () => ({
 }))
 
 // usePreviewPriorityKv — keep the hook stable + returnable nullable so the
-// fire-gate (status==='draft' && cultural) does not actually hit the network.
+// fire-gate (see `canPreview` in PriorityTab) does not actually hit the network.
 //
 // Type spy args explicitly so `.mock.calls[N][2]` resolves to ``boolean``
 // instead of TS inferring zero-length tuple from the zero-arg factory
@@ -134,9 +134,8 @@ vi.mock("@/lib/hooks/use-preview-priority-kv", () => ({
 
 // ---------------------------------------------------------------------------
 // Test harness: wraps PriorityTab with a real react-hook-form so form.watch
-// returns real values for the preview hook gate (per PR-3 P1 design — gate
-// is profile.status==='draft' && !!cultural). The form's defaultValues
-// mirror the case's profile to keep watches in sync.
+// returns real values for the preview hook gate (`canPreview`). The form's
+// defaultValues mirror the case's profile to keep watches in sync.
 // ---------------------------------------------------------------------------
 
 function Harness({
@@ -225,7 +224,7 @@ beforeEach(() => {
 })
 
 describe("PriorityTab composition — Phase E.4 PR-3", () => {
-  it("Case 1 — draft empty (no inputs, no UT codes): all 5 sections mount, preview NOT enabled", () => {
+  it("Case 1 — draft empty (no inputs, no UT codes): all 5 sections mount, server still asked", () => {
     const profile = makeProfile({ status: "draft" })
     renderTab({ profile, isEditable: true, defaults: {} })
 
@@ -237,10 +236,10 @@ describe("PriorityTab composition — Phase E.4 PR-3", () => {
     expect(screen.getByTestId("probe-summary")).toBeInTheDocument()
     expect(screen.getByTestId("probe-override-dialog")).toBeInTheDocument()
 
-    // preview gate: cultural is null → 4th arg `enabled` MUST be false.
+    // Ngành sơ cấp không đòi trình độ ⇒ thiếu trình độ hay không là do máy chủ trả lời.
     expect(previewHookSpy).toHaveBeenCalled()
     const lastCall = previewHookSpy.mock.calls.at(-1)!
-    expect(lastCall[2]).toBe(false) // !!cultural && isDraft = false
+    expect(lastCall[2]).toBe(true)
   })
 
   it("Case 2 — draft partial (cultural set, no UT codes): preview gate fires", () => {

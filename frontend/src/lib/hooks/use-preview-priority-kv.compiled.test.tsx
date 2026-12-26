@@ -37,7 +37,7 @@ const THPT: PreviewPriorityKvRequest = { cultural_education_level: "graduated_th
 const NO_ANSWER = { data: undefined, isError: false, isRefreshing: false }
 
 /** `shown`: [trình độ đang chọn, khu vực hook trả về, có báo sắp được thay không] ở MỌI lượt vẽ. */
-function renderPreview(initial: PreviewPriorityKvRequest) {
+function renderPreview(initial: PreviewPriorityKvRequest, savedLevel: string | null = "graduated_thcs") {
   const client = new QueryClient({ defaultOptions: { queries: { retryDelay: 1 } } })
   const shown: Array<[string | null | undefined, string | null | undefined, boolean]> = []
   const wrapper = ({ children }: { children: ReactNode }) => (
@@ -45,7 +45,8 @@ function renderPreview(initial: PreviewPriorityKvRequest) {
   )
   const view = renderHook(
     ({ body }) => {
-      const preview = usePreviewPriorityKv(77, body, !!body.cultural_education_level)
+      // Cùng luật với PriorityTab: ô trống thì chỉ hỏi khi bản đã lưu cũng trống.
+      const preview = usePreviewPriorityKv(77, body, !!body.cultural_education_level || !savedLevel)
       shown.push([body.cultural_education_level, preview.data?.kv_resolved, preview.isRefreshing])
       return preview
     },
@@ -67,6 +68,20 @@ describe("usePreviewPriorityKv", () => {
     await act(async () => calls[0].answer("KV1"))
     await waitFor(() => expect(result.current.data?.kv_resolved).toBe("KV1"))
     expect(calls.map((c) => c.level)).toEqual(["graduated_thpt"])
+  })
+
+  it("bản đã lưu cũng trống trình độ (ngành sơ cấp) ⇒ hỏi luôn; chọn trình độ thì chỉ hỏi thêm một lượt", async () => {
+    const { result, rerender } = renderPreview(EMPTY, null)
+    await callCount(1)
+    await act(async () => calls[0].answer("KV2"))
+    await waitFor(() => expect(result.current.data?.kv_resolved).toBe("KV2"))
+
+    rerender({ body: THPT })
+    expect(result.current).toEqual(NO_ANSWER)
+    await callCount(2)
+    await act(async () => calls[1].answer("KV1"))
+    await waitFor(() => expect(result.current.data?.kv_resolved).toBe("KV1"))
+    expect(calls.map((c) => c.level)).toEqual([null, "graduated_thpt"])
   })
 
   it("câu trả lời của lựa chọn trước về sau khi đã đổi ⇒ không lượt vẽ nào đưa nó cho lựa chọn mới", async () => {

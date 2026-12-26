@@ -20,7 +20,12 @@
 
 import type { PreviewPriorityKvResponse } from "@/lib/api/priority-kv"
 import type { AdmissionProfileResponse } from "@/lib/zod/admissions"
-import { hasEffectiveManualOverride, PREVIEW_GAP_TEXT, type PreviewGap } from "./engineDisplay"
+import {
+  hasEffectiveManualOverride,
+  isEducationLevelMissing,
+  PREVIEW_GAP_TEXT,
+  type PreviewGap,
+} from "./engineDisplay"
 
 export type PriorityBannerState =
   | "happy"
@@ -77,7 +82,7 @@ export function deriveRateWarnings(
  *   1. manual_override_reason on snapshot → "override" (always — even draft)
  *   2. status !== draft + snapshot.kv_resolved → "frozen" (post-submit
  *      snapshot is source of truth; preview ignored)
- *   3. cultural_education_level missing → "missing"
+ *   3. isEducationLevelMissing → "missing"
  *   4. status === draft AND preview present → derive from PREVIEW (live engine);
  *      don't fallback to snapshot when preview.kv_resolved=null (snapshot stale)
  *   5. otherwise → snapshot-derived (initial load, preview unavailable)
@@ -95,11 +100,10 @@ export function deriveBannerState(
   const isPostDraft = profile.status !== "draft"
   // E3 (bug P8): cùng luật với thẻ KV (`hasEffectiveManualOverride`) — bản xem trước của máy chủ nói rõ thì theo máy chủ.
   const hasOverride = hasEffectiveManualOverride(profile, preview)
-  const hasCulturalInput = Boolean(profile.cultural_education_level)
 
   if (hasOverride) return "override"
   if (isPostDraft && snapshot.kv_resolved) return "frozen"
-  if (!hasCulturalInput) return "missing"
+  if (isEducationLevelMissing(profile, preview)) return "missing"
 
   // Draft: preview takes precedence — engine live recompute reflects
   // current §1 input. Snapshot can lag (frozen at last submit T1 hoặc
