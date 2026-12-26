@@ -7,14 +7,14 @@ import { cn } from "@/lib/utils";
 
 const STEPS: { label: string; href: string; current?: boolean }[] = [
   { label: "Kế hoạch KPI", href: "/admin/kpi-planning" },
-  { label: "Cấu hình chỉ tiêu", href: "/admin/kpi-config", current: true },
-  { label: "Kiểm tra độ phủ", href: "/admin/kpi-setup" },
+  { label: "Cấu hình KPI", href: "/admin/kpi-config", current: true },
+  { label: "Bảng chỉ tiêu", href: "/admin/kpi-setup" },
 ];
 
 export function KpiWorkflowStepper() {
   return (
     <nav
-      aria-label="KPI setup workflow"
+      aria-label="Các bước đặt chỉ tiêu"
       className="scrollbar-hide flex items-center gap-1 overflow-x-auto rounded-lg border bg-muted/50 px-4 py-2"
     >
       {STEPS.map((step, i) => (

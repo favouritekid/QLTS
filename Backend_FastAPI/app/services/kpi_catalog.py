@@ -2,14 +2,11 @@
 """
 KPI Canonical Catalog — Single Source of Truth for metric metadata.
 
-Replaces scattered constants:
-- DEFAULT_KPIS, KPI_PERIOD_MAP (kpi_service.py)
-- KPI_SYNC_MAPPING (kpi_planning_service.py)
-
 Each MetricDefinition encodes: identity, defaults, planning linkage,
 comparison policy, and context-specific display aliases.
 """
 from dataclasses import dataclass
+from decimal import ROUND_HALF_UP, Decimal
 from enum import Enum
 from typing import Any, Dict, List, Literal, Optional
 
@@ -73,11 +70,17 @@ class MetricDefinition:
     higher_is_better: bool
 
     # Planning linkage
-    plan_field: Optional[str]
-    """Field name on KpiPlanMonth (or KpiPlan for plan-level metrics). None for KpiTarget-only."""
+    plan_field: str
+    """Field name on KpiPlanMonth (or KpiPlan for plan-level metrics)."""
 
-    config_source: Literal["month", "plan", "target"]
-    """Where sync_plan_to_kpi_config reads the value: 'month'=KpiPlanMonth, 'plan'=KpiPlan, 'target'=KpiTarget."""
+    target_source: Literal["allocation", "month", "plan"]
+    """
+    Mục tiêu của cán bộ lấy ở đâu trước, xem ``kpi_resolver``:
+
+    - ``allocation``: chỉ tiêu nhập học đã giao cho chính người ấy, không có số thay thế;
+    - ``month``: ô người dùng ghi đè ở từng tháng của kế hoạch, rồi tới định mức;
+    - ``plan``: một số cho cả kế hoạch đơn vị, rồi tới định mức.
+    """
 
     actual_kind: ActualKind
     comparison: ComparisonPolicy
@@ -99,7 +102,7 @@ METRIC_CATALOG: Dict[str, MetricDefinition] = {
         default_value=10,
         higher_is_better=True,
         plan_field="consultations_daily",
-        config_source="month",
+        target_source="month",
         actual_kind=ActualKind.activity_count,
         comparison=ComparisonPolicy(
             comparable=True,
@@ -122,7 +125,7 @@ METRIC_CATALOG: Dict[str, MetricDefinition] = {
         default_value=15,
         higher_is_better=True,
         plan_field="conversion_rate",
-        config_source="month",
+        target_source="month",
         actual_kind=ActualKind.cohort_rate,
         comparison=ComparisonPolicy(
             comparable=False,
@@ -145,7 +148,7 @@ METRIC_CATALOG: Dict[str, MetricDefinition] = {
         default_value=33,
         higher_is_better=True,
         plan_field="win_rate",
-        config_source="month",
+        target_source="month",
         actual_kind=ActualKind.activity_rate,
         comparison=ComparisonPolicy(
             comparable=True,
@@ -172,7 +175,7 @@ METRIC_CATALOG: Dict[str, MetricDefinition] = {
         default_value=2,
         higher_is_better=False,
         plan_field="response_time_target",
-        config_source="plan",
+        target_source="plan",
         actual_kind=ActualKind.activity_avg,
         comparison=ComparisonPolicy(
             comparable=True,
@@ -195,7 +198,7 @@ METRIC_CATALOG: Dict[str, MetricDefinition] = {
         default_value=7,
         higher_is_better=True,
         plan_field="enrollment_target",
-        config_source="month",
+        target_source="allocation",
         actual_kind=ActualKind.activity_count,
         comparison=ComparisonPolicy(
             comparable=True,
@@ -221,7 +224,7 @@ METRIC_CATALOG: Dict[str, MetricDefinition] = {
         default_value=80,
         higher_is_better=True,
         plan_field="annual_enrollment_target",
-        config_source="target",
+        target_source="allocation",
         actual_kind=ActualKind.ytd_count,
         comparison=ComparisonPolicy(
             comparable=True,
@@ -244,7 +247,7 @@ METRIC_CATALOG: Dict[str, MetricDefinition] = {
         default_value=80,
         higher_is_better=True,
         plan_field="sla_target",
-        config_source="plan",
+        target_source="plan",
         actual_kind=ActualKind.activity_rate,
         comparison=ComparisonPolicy(
             comparable=True,
@@ -267,7 +270,7 @@ METRIC_CATALOG: Dict[str, MetricDefinition] = {
         default_value=50,
         higher_is_better=True,
         plan_field="consultation_effectiveness",
-        config_source="month",
+        target_source="month",
         actual_kind=ActualKind.activity_rate,
         comparison=ComparisonPolicy(
             comparable=False,
@@ -288,20 +291,31 @@ METRIC_CATALOG: Dict[str, MetricDefinition] = {
 }
 
 
+#: Mã nhập học: số chỉ nằm ở ``kpi_plan``, không đặt được ở ``kpi_config``.
+ENROLLMENT_CODES = frozenset(
+    code for code, m in METRIC_CATALOG.items() if m.target_source == "allocation"
+)
+
+
 # =============================================================================
 # DERIVED ACCESSORS — replace scattered constants in other modules
 # =============================================================================
+
+
+def stored_number(value: Any) -> Decimal:
+    """
+    Số đúng như cơ sở dữ liệu sẽ lưu: mọi cột mục tiêu và định mức giữ hai số lẻ.
+
+    Làm tròn trước khi gán, nếu không vết và câu trả lời ghi số người dùng gửi lên còn
+    cột lại lưu số khác.
+    """
+    return Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 def get_default(kpi_code: str) -> float:
     """Get default target value for a single metric. Returns 0 if unknown code."""
     m = METRIC_CATALOG.get(kpi_code)
     return m.default_value if m else 0
-
-
-def get_default_kpis() -> Dict[str, float]:
-    """Replaces DEFAULT_KPIS dict in kpi_service.py."""
-    return {m.code: m.default_value for m in METRIC_CATALOG.values()}
 
 
 def get_period_type(kpi_code: str) -> str:
@@ -311,29 +325,8 @@ def get_period_type(kpi_code: str) -> str:
 
 
 def get_period_map() -> Dict[str, str]:
-    """Replaces KPI_PERIOD_MAP dict in kpi_service.py."""
+    """``{mã: loại kỳ}`` của mọi chỉ số."""
     return {m.code: m.period_type for m in METRIC_CATALOG.values()}
-
-
-def get_sync_mapping() -> List[Dict[str, str]]:
-    """
-    Replaces KPI_SYNC_MAPPING in kpi_planning_service.py.
-
-    Returns list of dicts with: kpi_code, period_type, source, field.
-    Only includes metrics with config_source != 'target' (target-only metrics
-    like enrollments_annual are synced via KpiTarget, not KpiConfig).
-    """
-    mapping = []
-    for m in METRIC_CATALOG.values():
-        if m.config_source == "target":
-            continue  # enrollments_annual goes through KpiTarget, not KpiConfig
-        mapping.append({
-            "kpi_code": m.code,
-            "period_type": m.period_type,
-            "source": m.config_source,
-            "field": m.plan_field,
-        })
-    return mapping
 
 
 def get_catalog_api_response() -> List[Dict[str, Any]]:

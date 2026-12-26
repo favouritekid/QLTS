@@ -12,6 +12,7 @@ from ..core.deps import (
     resolve_kpi_plan_officer_id,
 )
 from ..services import officer_service
+from ..utils import datetime_helpers
 from app.core.rate_limits import limiter, RateLimits
 
 router = APIRouter(prefix="/officer", tags=["Officer Dashboard"])
@@ -96,8 +97,8 @@ async def get_enhanced_dashboard(
 
     Router is "dumb" — all scope resolution happens in the dependency.
     """
-    # Single officer view: personal scope OR drill-down to specific officer
-    if len(ctx.effective_officer_ids) == 1:
+    # Người xem CHỌN một cán bộ thì ra trang cá nhân; đội chỉ có một người vẫn là trang đội
+    if ctx.requested_officer_id is not None:
         stats = await officer_service.get_enhanced_dashboard_stats(
             db=db,
             officer_id=ctx.effective_officer_ids[0],
@@ -233,7 +234,7 @@ async def get_team_stats(
 @limiter.limit(RateLimits.DATA_READ)
 @router.get(
     "/my-kpi-plan",
-    response_model=schemas.OfficerKpiPlanResponse | None,
+    response_model=schemas.OfficerKpiPlanResponse,
     summary="Get officer's monthly KPI plan breakdown"
 )
 async def get_my_kpi_plan(
@@ -245,19 +246,15 @@ async def get_my_kpi_plan(
 ):
     """
     Monthly KPI plan breakdown for self-tracking.
-    Officer sees own plan (or unit plan fallback).
-    Manager/admin can drill-down via officer_id param.
+    Officer sees own plan. Manager/admin can drill-down via officer_id param.
 
     Returns:
-    - 200 + body: plan exists
-    - 200 + null: valid officer but no plan for this fiscal year
+    - 200: 12 months; enrollment target is null until assigned
     - 400: manager/admin called without officer_id
     - 404: officer_id invalid / out of scope (IDOR)
     """
-    from datetime import datetime as dt
-
     if fiscal_year is None:
-        fiscal_year = dt.now().year
+        fiscal_year = datetime_helpers.today_vn().year
 
     result = await officer_service.get_officer_kpi_plan(
         db=db,

@@ -12,7 +12,7 @@ Benefits:
 - Separates SQL from business logic
 """
 
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Collection, Dict, List, Optional, Tuple
 
 from sqlalchemy import false, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -632,6 +632,20 @@ class UserRepository(BaseRepository[models.User]):
             query = query.where(models.User.status == "active")
 
         result = await self.db.execute(query)
+        return list(result.scalars().all())
+
+    async def list_active_officers(
+        self, unit_ids: Optional[Collection[int]] = None
+    ) -> List[models.User]:
+        """Cán bộ đang làm ở các đơn vị ấy. ``None``: mọi đơn vị."""
+        query = select(models.User).where(
+            models.User.role == UserRole.OFFICER,
+            models.User.status == "active",
+            models.User.unit_id.isnot(None),
+        )
+        if unit_ids is not None:
+            query = query.where(models.User.unit_id.in_(list(unit_ids)))
+        result = await self.db.execute(query.order_by(models.User.id))
         return list(result.scalars().all())
 
     async def count_by_role(self) -> Dict[str, int]:

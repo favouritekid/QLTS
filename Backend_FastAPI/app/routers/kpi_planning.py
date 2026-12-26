@@ -1,17 +1,17 @@
 # app/routers/kpi_planning.py
 """
-KPI Planning Admin API — Phase A6
+Kế hoạch chỉ tiêu nhập học (quản trị; quản lý xem và ghi đè mục tiêu tháng của đơn vị mình).
 
-CRUD endpoints for KPI Planning (reverse-funnel engine):
-- Create/List/Get/Update/Delete plans
-- Preview (dry-run, no persist)
-- Regenerate derived KPIs
+Kế hoạch ĐƠN VỊ: lập, sửa, nhân bản, xoá, tính lại, xem trước.
+Chỉ tiêu CÁN BỘ: giao (``allocations``), gợi ý chia đều, trả về đơn vị (``release``).
 
 ARCHITECTURE: Pattern A (Router → Service → Repository)
-IDOR: All resource access via deps.py dependencies (spec §2.6).
-      Admin sees all. Manager sees only own unit. 404 on scope violation.
+IDOR: mọi truy cập theo id đi qua dependency ở ``deps.py`` (404 khi ngoài phạm vi).
+
+Mỗi đường ghi dựng xong thân trả về rồi mới ``commit``: dựng hỏng thì không có gì được
+lưu, thay vì trả 500 trong khi dữ liệu đã vào.
 """
-from typing import Annotated, Optional
+from typing import Annotated, Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -22,8 +22,9 @@ from app.models import User
 from app.models.config import KpiPlan, KpiPlanMonth
 from app.repositories.kpi_planning_repository import KpiPlanningRepository
 from app.schemas.kpi_planning import (
-    AssignOfficerQuotaRequest,
-    AssignOfficerQuotaResponse,
+    AllocateRequest,
+    AllocateResponse,
+    AllocationSuggestionResponse,
     BatchOverrideRequest,
     BatchOverrideResponse,
     HolidayCreate,
@@ -34,6 +35,8 @@ from app.schemas.kpi_planning import (
     HolidayUpdate,
     KpiPlanCloneRequest,
     KpiPlanCreate,
+    KpiPlanDelete,
+    KpiPlanHistoryEntry,
     KpiPlanListResponse,
     KpiPlanPreview,
     KpiPlanPreviewResponse,
@@ -41,11 +44,13 @@ from app.schemas.kpi_planning import (
     KpiPlanUpdate,
     MonthOverrideRequest,
     MonthOverrideResponse,
-    MonthResetRequest,
+    ReleaseRequest,
+    ReleaseResponse,
     WorkingDaysOverrideRequest,
 )
 from app.services import kpi_planning_service
 from app.services.calendar_service import get_holiday_status
+from app.services.kpi_allocation import AllocationItem
 
 router = APIRouter(
     prefix="/api/admin/kpi-planning",
@@ -59,29 +64,28 @@ AdminDep = Depends(deps.require_admin)
 AdminOrManagerDep = Depends(deps.require_admin_or_manager)
 
 
+async def _save(db: AsyncSession, callback: Any) -> None:
+    await db.commit()
+    if callback:
+        await callback()
+
+
 # =============================================================================
-# PLAN CRUD
+# KẾ HOẠCH ĐƠN VỊ
 # =============================================================================
 
 @router.post(
     "/plans",
     response_model=KpiPlanResponse,
     status_code=status.HTTP_201_CREATED,
-    summary="Create a new KPI plan",
+    summary="Create a unit KPI plan",
 )
 async def create_plan(
     data: KpiPlanCreate,
     db: Annotated[AsyncSession, Depends(get_db)],
     current_user: Annotated[User, AdminDep],
 ):
-    """
-    Create a new KPI plan with auto-generated 12 monthly KPI records.
-
-    - Admin only (Manager cannot create plans).
-    - Validates seasonal_weights, annual_enrollment_target, guardrails.
-    - Distributes M_t via Largest Remainder Method (sum == annual_target).
-    - Computes 4 derived KPIs per month.
-    """
+    """Lập kế hoạch đơn vị, chia chỉ tiêu ra đủ 12 tháng. Chỉ quản trị."""
     plan, callback = await kpi_planning_service.create_plan(
         db,
         unit_id=data.unit_id,
@@ -90,41 +94,11 @@ async def create_plan(
         sla_target=data.sla_target,
         response_time_target=data.response_time_target,
         seasonal_weights=data.seasonal_weights,
-        officer_id=data.officer_id,
         created_by=current_user.id,
     )
-    await db.commit()
-    await db.refresh(plan)
-    if callback:
-        await callback()
-    return plan
-
-
-@router.post(
-    "/plans/assign-officer-quota",
-    status_code=status.HTTP_201_CREATED,
-    response_model=AssignOfficerQuotaResponse,
-    summary="Assign quota to officer — auto-create KPI plan + target",
-)
-async def assign_officer_quota(
-    data: AssignOfficerQuotaRequest,
-    db: Annotated[AsyncSession, Depends(get_db)],
-    current_user: Annotated[User, AdminDep],
-):
-    """
-    Assign a quota to an officer by auto-creating a KpiPlan (inheriting from unit plan)
-    and upserting KpiTarget. Hard-blocks if quota sum exceeds unit target.
-
-    Admin only.
-    """
-    result, callback = await kpi_planning_service.assign_officer_quota(
-        db, data.unit_id, data.officer_id, data.fiscal_year, data.quota,
-        created_by=current_user.id,
-    )
-    await db.commit()
-    if callback:
-        await callback()
-    return result
+    response = KpiPlanResponse.model_validate(plan)
+    await _save(db, callback)
+    return response
 
 
 @router.get(
@@ -138,6 +112,9 @@ async def list_plans(
     fiscal_year: Optional[int] = Query(None, ge=2020, le=2100),
     unit_id: Optional[int] = Query(None),
     officer_id: Optional[int] = Query(None),
+    unit_plans_only: bool = Query(
+        False, description="Chỉ kế hoạch đơn vị, bỏ kế hoạch của từng cán bộ"
+    ),
     is_active: Optional[bool] = Query(True),
     skip: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=100),
@@ -162,6 +139,7 @@ async def list_plans(
         fiscal_year=fiscal_year,
         unit_id=unit_id,
         officer_id=officer_id,
+        unit_plans_only=unit_plans_only,
         is_active=is_active,
         scope_unit_id=scope_unit_id,
         skip=skip,
@@ -190,7 +168,7 @@ async def get_plan(
 @router.put(
     "/plans/{plan_id}",
     response_model=KpiPlanResponse,
-    summary="Update KPI plan",
+    summary="Update a unit KPI plan",
 )
 async def update_plan(
     data: KpiPlanUpdate,
@@ -199,57 +177,48 @@ async def update_plan(
     current_user: Annotated[User, AdminDep],
 ):
     """
-    Update plan metadata (target, weights, guardrails) and regenerate derived KPIs.
+    Sửa kế hoạch đơn vị, kèm lý do. Chỉ tiêu và tỷ trọng chia lại từ tháng đang mở.
 
-    Admin only. IDOR enforced by dependency.
-    Note: Full mid-year redistribute logic is Phase B6.
+    Chỉ quản trị.
     """
     plan, callback = await kpi_planning_service.update_plan(
         db,
-        plan=plan,
+        plan,
         annual_target=data.annual_enrollment_target,
         sla_target=data.sla_target,
         response_time_target=data.response_time_target,
         seasonal_weights=data.seasonal_weights,
+        reason=data.reason,
+        user_id=current_user.id,
     )
-    await db.commit()
-    await db.refresh(plan)
-    if callback:
-        await callback()
-    return plan
+    response = KpiPlanResponse.model_validate(plan)
+    await _save(db, callback)
+    return response
 
 
 @router.delete(
     "/plans/{plan_id}",
     status_code=status.HTTP_204_NO_CONTENT,
-    summary="Soft-delete KPI plan",
+    summary="Soft-delete a unit KPI plan",
 )
 async def delete_plan(
+    data: KpiPlanDelete,
     plan: Annotated[KpiPlan, Depends(deps.get_kpi_plan_for_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
     current_user: Annotated[User, AdminDep],
 ):
-    """
-    Soft-delete a KPI plan (set is_active = FALSE).
+    """Xoá mềm kế hoạch đơn vị, kèm lý do. Còn kế hoạch cán bộ thì 400. Chỉ quản trị."""
+    _, callback = await kpi_planning_service.delete_plan(
+        db, plan, reason=data.reason, user_id=current_user.id
+    )
+    await _save(db, callback)
 
-    Admin only. IDOR enforced by dependency.
-    Note: Full KpiConfig cleanup (source_plan_id) is Phase B7.
-    """
-    _, callback = await kpi_planning_service.deactivate_plan(db, plan)
-    await db.commit()
-    if callback:
-        await callback()
-
-
-# =============================================================================
-# CLONE PLAN (P5)
-# =============================================================================
 
 @router.post(
     "/plans/{plan_id}/clone",
     response_model=KpiPlanResponse,
     status_code=status.HTTP_201_CREATED,
-    summary="Clone KPI plan to a new fiscal year",
+    summary="Clone a unit KPI plan to a new fiscal year",
 )
 async def clone_plan(
     data: KpiPlanCloneRequest,
@@ -257,34 +226,19 @@ async def clone_plan(
     db: Annotated[AsyncSession, Depends(get_db)],
     current_user: Annotated[User, AdminDep],
 ):
-    """
-    Clone an existing KPI plan into a new fiscal year.
-
-    Copies targets, weights, and guardrails. Generates 12 new months
-    with recalculated working days for the target year.
-    Admin only. IDOR enforced by dependency.
-    """
+    """Chép kế hoạch đơn vị sang năm đang chạy hoặc năm sau. Chỉ quản trị."""
     new_plan, callback = await kpi_planning_service.clone_plan(
-        db,
-        source_plan=plan,
-        target_fiscal_year=data.fiscal_year,
-        created_by=current_user.id,
+        db, plan, fiscal_year=data.fiscal_year, created_by=current_user.id
     )
-    await db.commit()
-    await db.refresh(new_plan)
-    if callback:
-        await callback()
-    return new_plan
+    response = KpiPlanResponse.model_validate(new_plan)
+    await _save(db, callback)
+    return response
 
-
-# =============================================================================
-# REGENERATE
-# =============================================================================
 
 @router.post(
     "/plans/{plan_id}/regenerate",
     response_model=KpiPlanResponse,
-    summary="Force recalculate derived KPIs",
+    summary="Recount working days and estimates",
 )
 async def regenerate_plan(
     plan: Annotated[KpiPlan, Depends(deps.get_kpi_plan_for_user)],
@@ -292,51 +246,139 @@ async def regenerate_plan(
     current_user: Annotated[User, AdminDep],
 ):
     """
-    Force recalculate all derived KPIs without changing inputs.
-    Skips fields in overridden_fields (per-field granularity).
+    Đếm lại ngày công và số ước tính từ tháng đang mở, chừa các ô đã ghi đè.
 
-    Admin only. IDOR enforced by dependency.
+    Không chạm chỉ tiêu. Kế hoạch đơn vị thì tính lại cho cả cán bộ. Chỉ quản trị.
     """
-    plan, callback = await kpi_planning_service.generate_monthly_kpis(db, plan.id)
-    await db.commit()
-    await db.refresh(plan)
-    if callback:
-        await callback()
-    return plan
+    plan, callback = await kpi_planning_service.regenerate_plan(
+        db, plan, user_id=current_user.id
+    )
+    response = KpiPlanResponse.model_validate(plan)
+    await _save(db, callback)
+    return response
 
-
-# =============================================================================
-# PREVIEW (dry-run, no persist)
-# =============================================================================
 
 @router.post(
     "/plans/preview",
     response_model=KpiPlanPreviewResponse,
-    summary="Preview KPI plan (dry-run)",
+    summary="Preview a unit KPI plan (dry-run)",
 )
 async def preview_plan(
-    data: KpiPlanPreview,
+    data: Annotated[KpiPlanPreview, Depends(deps.get_kpi_plan_preview_for_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
-    current_user: Annotated[User, AdminOrManagerDep],
 ):
-    """
-    Dry-run: compute 12 monthly KPIs without creating any DB records.
-
-    Frontend calls this endpoint (debounced 300ms) when admin adjusts
-    weights slider. All computation is server-side (Thin Client Doctrine).
-    """
-    result = await kpi_planning_service.preview_plan(
+    """Xem trước số sẽ lưu, cạnh số đang lưu. Không ghi gì."""
+    return await kpi_planning_service.preview_plan(
         db,
         unit_id=data.unit_id,
         fiscal_year=data.fiscal_year,
         annual_target=data.annual_enrollment_target,
-        sla_target=data.sla_target,
-        response_time_target=data.response_time_target,
         seasonal_weights=data.seasonal_weights,
-        start_month=data.start_month,
-        auto_mid_year=data.auto_mid_year,
     )
+
+
+# =============================================================================
+# CHỈ TIÊU CỦA CÁN BỘ
+# =============================================================================
+
+@router.post(
+    "/plans/{plan_id}/allocations",
+    response_model=AllocateResponse,
+    summary="Allocate enrollment targets to officers",
+)
+async def allocate_officers(
+    data: AllocateRequest,
+    plan: Annotated[KpiPlan, Depends(deps.get_kpi_plan_for_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    current_user: Annotated[User, AdminDep],
+) -> Dict[str, Any]:
+    """
+    Giao mới, sửa, giao tiếp, lưu cả loạt chỉ tiêu cán bộ của một kế hoạch đơn vị.
+
+    Cả loạt được hoặc cả loạt không. Chỉ quản trị.
+    """
+    result, callback = await kpi_planning_service.allocate_officers(
+        db,
+        plan,
+        items=[
+            AllocationItem(
+                officer_id=item.officer_id,
+                annual_target=item.annual_target,
+                seen_target=item.current_target,
+            )
+            for item in data.items
+        ],
+        from_month=data.from_month,
+        seen_pool=data.expected_pool,
+        seen_remaining=data.expected_remaining,
+        reason=data.reason,
+        user_id=current_user.id,
+    )
+    await _save(db, callback)
     return result
+
+
+@router.get(
+    "/plans/{plan_id}/allocations/suggestion",
+    response_model=AllocationSuggestionResponse,
+    summary="Suggest an even split of the remaining target",
+)
+async def suggest_allocations(
+    plan: Annotated[KpiPlan, Depends(deps.get_kpi_plan_for_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    current_user: Annotated[User, AdminDep],
+    from_month: Optional[int] = Query(None, ge=1, le=12),
+    officer_ids: Optional[List[int]] = Query(
+        None, description="Các cán bộ được chọn. Để trống: máy chọn người chưa được giao."
+    ),
+) -> Dict[str, Any]:
+    """Gợi ý chia đều phần các tháng còn lại. Không ghi gì. Chỉ quản trị."""
+    return await kpi_planning_service.suggest_allocations(
+        db, plan, from_month=from_month, officer_ids=officer_ids
+    )
+
+
+@router.post(
+    "/plans/{plan_id}/release",
+    response_model=ReleaseResponse,
+    summary="Return an officer's remaining target to the unit",
+)
+async def release_officer(
+    data: ReleaseRequest,
+    plan: Annotated[KpiPlan, Depends(deps.get_kpi_plan_for_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    current_user: Annotated[User, AdminDep],
+) -> Dict[str, Any]:
+    """Trả phần còn lại của một cán bộ về đơn vị (id là kế hoạch cán bộ). Chỉ quản trị."""
+    result, callback = await kpi_planning_service.release_officer(
+        db,
+        plan,
+        from_month=data.from_month,
+        seen_target=data.current_target,
+        seen_return=data.expected_return,
+        reason=data.reason,
+        user_id=current_user.id,
+    )
+    await _save(db, callback)
+    return result
+
+
+@router.get(
+    "/plans/{plan_id}/history",
+    response_model=List[KpiPlanHistoryEntry],
+    summary="Change history of a KPI plan",
+)
+async def get_plan_history(
+    plan: Annotated[KpiPlan, Depends(deps.get_kpi_plan_with_deleted_for_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    limit: int = Query(100, ge=1, le=500),
+) -> List[Dict[str, Any]]:
+    """
+    Ai đã đổi gì, lúc nào, vì sao. Mở được cả kế hoạch đã xoá.
+
+    Kế hoạch đơn vị thì kèm lịch sử của mọi cán bộ trong đơn vị năm ấy.
+    """
+    return await kpi_planning_service.list_plan_history(db, plan, limit=limit)
 
 
 # =============================================================================
@@ -364,13 +406,13 @@ async def holiday_status(
 
 
 # =============================================================================
-# MONTHLY OVERRIDE (Phase B1)
+# GHI ĐÈ MỤC TIÊU THÁNG
 # =============================================================================
 
 @router.put(
     "/months/{month_id}/override",
     response_model=MonthOverrideResponse,
-    summary="Override derived KPI fields for a plan month",
+    summary="Override KPI targets of a plan month",
 )
 async def override_month(
     data: MonthOverrideRequest,
@@ -379,48 +421,46 @@ async def override_month(
     current_user: Annotated[User, AdminOrManagerDep],
 ):
     """
-    Override 1+ derived KPI fields for a specific plan month.
+    Đặt mục tiêu cho một tháng, từ tháng đang mở. Các ô ghi đè trước đó giữ nguyên.
 
-    Merges into overridden_fields — existing overrides on other fields are kept.
-    Requires reason (>= 5 chars). IDOR enforced by dependency.
+    Trên kế hoạch ĐƠN VỊ, số nhập vào là mức cho MỖI cán bộ.
     """
-    result, callback = await kpi_planning_service.override_month_kpi(
-        db, plan_month=month, overrides=data.overrides,
-        reason=data.reason, user_id=current_user.id,
+    months, callback = await kpi_planning_service.override_months(
+        db,
+        [month],
+        overrides=data.overrides,
+        reason=data.reason,
+        user_id=current_user.id,
     )
-    await db.commit()
-    await db.refresh(result)
-    if callback:
-        await callback()
-    return result
+    response = MonthOverrideResponse.model_validate(months[0])
+    await _save(db, callback)
+    return response
 
 
 @router.post(
     "/months/{month_id}/reset",
     response_model=MonthOverrideResponse,
-    summary="Reset override for a plan month",
+    summary="Clear overrides of a plan month",
 )
 async def reset_month(
-    data: MonthResetRequest,
+    fields: Annotated[
+        Optional[List[str]], Depends(deps.get_kpi_month_fields_to_reset)
+    ],
     month: Annotated[KpiPlanMonth, Depends(deps.get_kpi_plan_month_for_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
     current_user: Annotated[User, AdminOrManagerDep],
 ):
     """
-    Reset overrides and recalculate derived KPIs.
+    Bỏ ghi đè. ``fields=null`` là bỏ hết, kể cả ngày công (trả về lịch).
 
-    fields=null → reset ALL overrides, recalculate everything.
-    fields=["consultations_daily"] → reset only that field.
-    IDOR enforced by dependency.
+    Quản lý không bỏ được ngày công quản trị đã đặt.
     """
-    result, callback = await kpi_planning_service.reset_month_override(
-        db, plan_month=month, fields=data.fields, user_id=current_user.id,
+    month, callback = await kpi_planning_service.reset_month_override(
+        db, month, fields=fields, user_id=current_user.id
     )
-    await db.commit()
-    await db.refresh(result)
-    if callback:
-        await callback()
-    return result
+    response = MonthOverrideResponse.model_validate(month)
+    await _save(db, callback)
+    return response
 
 
 @router.put(
@@ -430,42 +470,27 @@ async def reset_month(
 )
 async def batch_override_months(
     data: BatchOverrideRequest,
+    months: Annotated[
+        List[KpiPlanMonth], Depends(deps.get_kpi_plan_months_for_user)
+    ],
     db: Annotated[AsyncSession, Depends(get_db)],
-    current_user: Annotated[User, AdminDep],
+    current_user: Annotated[User, AdminOrManagerDep],
 ):
-    """
-    Apply the same overrides to multiple plan months (e.g. T6-T9).
+    """Đặt cùng một mức cho nhiều tháng; cả loạt được hoặc cả loạt không."""
+    months, callback = await kpi_planning_service.override_months(
+        db,
+        months,
+        overrides=data.overrides,
+        reason=data.reason,
+        user_id=current_user.id,
+    )
+    response = BatchOverrideResponse(
+        updated=len(months),
+        months=[MonthOverrideResponse.model_validate(m) for m in months],
+    )
+    await _save(db, callback)
+    return response
 
-    Admin only. Each month_id is validated via IDOR (404 if not found or
-    plan inactive). Atomic — all succeed or none.
-    """
-    from app.repositories.kpi_planning_repository import KpiPlanningRepository
-
-    repo = KpiPlanningRepository(db)
-    updated_months = []
-
-    for month_id in data.month_ids:
-        pm = await repo.get_month_with_plan(month_id)
-        if pm is None or not pm.plan.is_active:
-            from app.utils.exceptions import ResourceNotFoundError
-            raise ResourceNotFoundError(detail=f"KPI Plan Month {month_id} not found")
-
-        result, _ = await kpi_planning_service.override_month_kpi(
-            db, plan_month=pm, overrides=data.overrides,
-            reason=data.reason, user_id=current_user.id,
-        )
-        updated_months.append(result)
-
-    await db.commit()
-    for m in updated_months:
-        await db.refresh(m)
-
-    return BatchOverrideResponse(updated=len(updated_months), months=updated_months)
-
-
-# =============================================================================
-# WORKING DAYS OVERRIDE (spec §7)
-# =============================================================================
 
 @router.put(
     "/months/{month_id}/working-days",
@@ -478,34 +503,17 @@ async def override_working_days(
     db: Annotated[AsyncSession, Depends(get_db)],
     current_user: Annotated[User, AdminDep],
 ):
-    """
-    Override working_days for a specific plan month and regenerate derived KPIs.
-    Admin only. IDOR enforced by dependency.
-    """
-    from datetime import datetime as dt, timezone as tz
-    from decimal import Decimal
-
-    overridden = dict(month.overridden_fields or {})
-    month.working_days = data.working_days
-    overridden["working_days"] = True
-    month.overridden_fields = overridden
-    month.override_reason = data.reason
-    month.overridden_by = current_user.id
-    month.overridden_at = dt.now(tz.utc)
-
-    # Regenerate derived KPIs with new working_days
-    derived = kpi_planning_service.compute_derived_kpis(
-        month.enrollment_target, data.working_days,
-        float(month.k_factor), month.lead_forecast, month.close_forecast,
+    """Đặt số ngày công của một tháng, tính lại số ước tính. Chỉ quản trị."""
+    month, callback = await kpi_planning_service.override_working_days(
+        db,
+        month,
+        working_days=data.working_days,
+        reason=data.reason,
+        user_id=current_user.id,
     )
-    for field, value in derived.items():
-        if field not in overridden:
-            setattr(month, field, value)
-
-    await db.flush()
-    await db.commit()
-    await db.refresh(month)
-    return month
+    response = MonthOverrideResponse.model_validate(month)
+    await _save(db, callback)
+    return response
 
 
 # =============================================================================

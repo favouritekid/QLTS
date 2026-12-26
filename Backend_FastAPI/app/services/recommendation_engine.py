@@ -19,7 +19,7 @@ from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models
-from app.services import kpi_service
+from app.services.kpi_resolver import load_norms
 
 log = structlog.get_logger(__name__)
 
@@ -65,30 +65,7 @@ VALID_THRESHOLD_KEYS = frozenset(DEFAULT_THRESHOLDS.keys())
 
 # KpiConfig kpi_code prefix for threshold storage
 THRESHOLD_KPI_PREFIX = "threshold_"
-
-
-async def _get_threshold_raw(
-    repo: Any,
-    kpi_code: str,
-    officer_id: Optional[int],
-    unit_id: Optional[int],
-) -> Optional[float]:
-    """
-    Return raw threshold from KpiConfig, or None if not configured.
-
-    Distinct from get_kpi_target() which collapses None→0: here None means
-    "no record" while 0.0 means "admin explicitly set to 0".
-    """
-    if officer_id:
-        val = await repo.get_target_by_officer(kpi_code, officer_id, "threshold", unit_id=unit_id)
-        if val is not None:
-            return float(val)
-    if unit_id:
-        val = await repo.get_target_by_unit(kpi_code, unit_id, "threshold")
-        if val is not None:
-            return float(val)
-    val = await repo.get_global_target(kpi_code, "threshold")
-    return float(val) if val is not None else None
+THRESHOLD_PERIOD = "threshold"
 
 
 async def get_recommendation_thresholds(
@@ -104,30 +81,26 @@ async def get_recommendation_thresholds(
 
     Reads from KpiConfig with kpi_code = "threshold_{key}", period_type = "threshold".
     """
+    codes = {key: f"{THRESHOLD_KPI_PREFIX}{key}" for key in DEFAULT_THRESHOLDS}
+    norms = await load_norms(
+        db,
+        dict.fromkeys(codes.values(), THRESHOLD_PERIOD),
+        officer_ids=[officer_id] if officer_id is not None else [],
+        unit_ids=[unit_id] if unit_id is not None else [],
+    )
     thresholds = dict(DEFAULT_THRESHOLDS)
-    resolved_source: Dict[str, str] = {}
-
-    try:
-        from app.repositories import KpiRepository
-        repo = KpiRepository(db)
-
-        for key in DEFAULT_THRESHOLDS:
-            kpi_code = f"{THRESHOLD_KPI_PREFIX}{key}"
-            # Use raw query so val=0.0 (admin set) is distinguished from None (not configured)
-            config_val = await _get_threshold_raw(repo, kpi_code, officer_id, unit_id)
-            if config_val is not None:
-                thresholds[key] = config_val
-                resolved_source[key] = "config"
-            else:
-                resolved_source[key] = "default"
-    except Exception as e:
-        log.warning("Failed to load threshold config, using defaults", error=str(e))
-        resolved_source = {k: "default_fallback" for k in DEFAULT_THRESHOLDS}
+    configured = []
+    for key, code in codes.items():
+        # Quản trị đặt số 0 là một lựa chọn, khác với chưa đặt (``None``).
+        value = norms.nearest(code, officer_id, unit_id)
+        if value is not None:
+            thresholds[key] = value
+            configured.append(key)
 
     log.debug(
         "Thresholds resolved",
         officer_id=officer_id, unit_id=unit_id,
-        sources=resolved_source,
+        configured=configured,
     )
     return thresholds
 
@@ -169,7 +142,7 @@ async def generate_recommendations(
 
     # Rule 1: Consultations below target
     consultations_today = kpis.get("consultations_today", 0)
-    consultations_target = kpis.get("consultations_target", 10)
+    consultations_target = kpis.get("consultations_target") or 0
 
     if consultations_target > 0:
         ratio = consultations_today / consultations_target
@@ -179,18 +152,18 @@ async def generate_recommendations(
                 "type": RecommendationType.INCREASE_ACTIVITY,
                 "priority": RecommendationPriority.CRITICAL,
                 "title": "Tăng cường hoạt động tư vấn",
-                "message": f"Bạn mới hoàn thành {consultations_today}/{consultations_target} buổi tư vấn. "
+                "message": f"Bạn mới hoàn thành {consultations_today}/{consultations_target:g} buổi tư vấn. "
                           f"Hãy liên hệ ngay với các lead có điểm cao nhất.",
                 "action": "Xem lead nóng",
                 "action_link": "/leads?filter=hot",
-                "expected_impact": f"Đạt chỉ tiêu {consultations_target} tư vấn/ngày",
+                "expected_impact": f"Đạt chỉ tiêu {consultations_target:g} tư vấn/ngày",
             })
         elif ratio < t["consultations_gap_warning"]:
             recommendations.append({
                 "type": RecommendationType.INCREASE_ACTIVITY,
                 "priority": RecommendationPriority.HIGH,
                 "title": "Gần đạt chỉ tiêu",
-                "message": f"Còn {consultations_target - consultations_today} tư vấn nữa để đạt chỉ tiêu. "
+                "message": f"Còn {consultations_target - consultations_today:g} tư vấn nữa để đạt chỉ tiêu. "
                           f"Tập trung vào lead có khả năng chuyển đổi cao.",
                 "action": "Xem danh sách lead ưu tiên",
                 "action_link": "/leads?sort=lead_score&order=desc",
@@ -275,7 +248,7 @@ async def generate_recommendations(
             "type": RecommendationType.CELEBRATE_SUCCESS,
             "priority": RecommendationPriority.LOW,
             "title": "🎉 Hoàn thành chỉ tiêu!",
-            "message": f"Tuyệt vời! Bạn đã hoàn thành {consultations_today}/{consultations_target} tư vấn. "
+            "message": f"Tuyệt vời! Bạn đã hoàn thành {consultations_today}/{consultations_target:g} tư vấn. "
                       f"Tiếp tục duy trì phong độ!",
             "action": None,
             "action_link": None,

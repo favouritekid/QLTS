@@ -805,6 +805,10 @@ NOI_DOC_SO_KY_VONG = frozenset(
         ("routers/admin/audit_logs.py", "get_audit_summary"),
         # ``GET /api/leads/{id}/audit-logs`` — lịch sử MỘT lead trong phạm vi IDOR (``get_lead_for_user``).
         ("routers/leads.py", "get_lead_audit_logs"),
+        # ``GET /api/admin/kpi-planning/plans/{id}/history`` — chỉ dòng ``KpiPlan``, trong phạm vi IDOR
+        # (``get_kpi_plan_with_deleted_for_user``): Quản trị, và Quản lý đúng đơn vị. Kế hoạch đơn vị kèm kế hoạch cán bộ
+        # cùng đơn vị, cùng năm. Không trả địa chỉ mạng, trình duyệt.
+        ("repositories/kpi_planning_repository.py", "KpiPlanningRepository.list_history"),
         # Công cụ dòng lệnh chỉ chạy từ shell máy chủ (SĐT đã che khi in) — bốn hằng SQL thô mức module.
         ("scripts/audit_lead_fraud_signals.py", "<module>:_V1_SQL"),
         ("scripts/audit_lead_fraud_signals.py", "<module>:_V2_FREQ_SQL"),

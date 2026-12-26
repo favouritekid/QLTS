@@ -1,691 +1,272 @@
 # app/services/kpi_resolver.py
 """
-KPI Target Resolver — Consolidated resolution logic for monthly + annual targets.
+Chỉ tiêu và mục tiêu mà một cán bộ nhìn thấy. MỘT đường đọc cho mọi màn hình.
 
-Consolidates duplicated target resolution from:
-- kpi_service.get_kpi_target_source_info() (monthly KpiConfig)
-- kpi_service.get_annual_target_progress() (annual KpiTarget)
-- kpi_setup_service.get_coverage_report() (inherited officer estimates)
+Hai loại số, hai luật khác nhau:
 
-Two main functions:
-1. resolve_target() — Monthly KpiConfig resolution with source metadata
-2. resolve_annual_progress() — Annual target virtual resolution with inheritance
+- Chỉ tiêu NHẬP HỌC chỉ có khi đã giao cho chính cán bộ: cộng các kế hoạch của người ấy
+  ở mọi đơn vị trong năm. Không có thì là ``None`` và màn hình ghi "chưa giao"; không
+  suy từ đơn vị, không lấy số mặc định.
+- Mục tiêu KHÁC luôn ra một con số, và chỉ lấy số do người đặt. Không ai đặt thì lấy
+  mặc định của danh mục. Số máy ước tính trong kế hoạch không ra tới đây.
 """
-import structlog
 from dataclasses import dataclass
-from datetime import date, datetime
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Collection, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import models
+from app.models.config import KpiPlan, KpiPlanMonth
+from app.repositories.kpi_planning_repository import KpiPlanningRepository
+from app.repositories.kpi_repository import KpiRepository
+from app.services import kpi_allocation as ka
+from app.services.kpi_catalog import (
+    ENROLLMENT_CODES,
+    METRIC_CATALOG,
+    get_default,
+    get_period_map,
+)
 
-log = structlog.get_logger(__name__)
+#: Tên ô ngày công trong ``overridden_fields`` của một tháng.
+WORKING_DAYS = "working_days"
 
-
-# =============================================================================
-# DATACLASSES
-# =============================================================================
-
-
-@dataclass
-class TargetResolution:
-    """Result of monthly KpiConfig resolution with source metadata."""
-
-    value: float
-    """The resolved target value."""
-
-    source_type: Literal["officer", "unit", "global", "default"]
-    """Where the target was resolved from in the inheritance chain."""
-
-    source_plan_id: Optional[int]
-    """KpiConfig.source_plan_id — links back to the KpiPlan that generated this config."""
-
-    is_unit_target: bool
-    """True when resolved config has source_plan_id pointing to a plan with officer_id IS NULL."""
-
-    config_record: Optional[models.KpiConfig]
-    """The resolved KpiConfig object. None when falling back to catalog default."""
+#: (cán bộ, đơn vị, mã, tháng) -> số. Đơn vị ``None`` là toàn trường, tháng ``None`` là
+#: áp cho mọi tháng.
+NormKey = Tuple[Optional[int], Optional[int], str, Optional[int]]
 
 
-@dataclass
-class AnnualProgressResolution:
-    """Result of annual target resolution with inheritance and progress tracking."""
-
-    annual_target: int
-    """The resolved annual enrollment target."""
-
-    achieved_ytd: int
-    """Year-to-date achievement count."""
-
-    resolution_kind: Literal["assigned", "inherited_estimate"]
-    """'assigned' = direct target/plan for this officer. 'inherited_estimate' = split from unit/global."""
-
-    source_description: str
-    """Human-readable source, e.g. 'Officer KpiTarget', 'Unit plan (uoc tinh)'."""
-
-    target_record: Optional[models.KpiTarget]
-    """The officer's own KpiTarget if it exists (for last_sync_at access)."""
-
-    seasonal_weights: Optional[List[float]]
-    """Resolved seasonal weights from plan if available."""
-
-
-@dataclass
-class AnnualResolutionContext:
-    """Pre-fetched data for batch-aware annual resolution.
-
-    Callers build this context from either:
-    - Single-officer on-demand queries (_build_single_officer_context)
-    - Batch pre-fetched data (coverage report)
-
-    The pure rule function resolve_officer_annual_from_context() runs from
-    this context without any DB calls, ensuring single-path rule logic.
+def days_worked(
+    rows: Sequence[KpiPlanMonth], calendar_days: int, *, month_is_over: bool = True
+) -> int:
     """
+    Số ngày công đem chia cho số lượt tư vấn của một tháng.
 
-    officer_targets: Dict[int, Any]
-    """officer_id → officer-scoped KpiTarget (step 1)."""
-
-    officer_plans: Dict[int, Any]
-    """officer_id → officer-scoped KpiPlan (step 2)."""
-
-    unit_plans: Dict[int, Any]
-    """unit_id → unit-scoped KpiPlan, officer_id IS NULL (step 3)."""
-
-    unit_targets: Dict[int, Any]
-    """unit_id → unit-scoped KpiTarget, officer_id IS NULL (step 4)."""
-
-    global_target: Optional[Any]
-    """Global KpiTarget, unit_id IS NULL, officer_id IS NULL (step 5)."""
-
-    unit_officer_counts: Dict[int, int]
-    """unit_id → count of active officers in that unit."""
-
-    total_active_officers: int
-    """Total active officers across all active units (for global split)."""
-
-    ytd_by_officer: Dict[int, int]
-    """officer_id → pre-resolved achieved_ytd count."""
-
-    officer_unit_map: Dict[int, Optional[int]]
-    """officer_id → unit_id mapping."""
-
-
-# =============================================================================
-# 1. resolve_target() — Monthly KpiConfig resolution
-# =============================================================================
-
-
-async def resolve_target(
-    db: AsyncSession,
-    kpi_code: str,
-    officer_id: Optional[int] = None,
-    unit_id: Optional[int] = None,
-    period_type: Optional[str] = None,
-    effective_date: Optional[date] = None,
-) -> TargetResolution:
+    ``rows`` là các kế hoạch đang giao tháng ấy, ``calendar_days`` là ngày công theo
+    lịch (tháng đang chạy thì chỉ những ngày đã qua). Số đặt tay ở kế hoạch nào là phần
+    của đơn vị ấy: bản cũ có người được hai đơn vị cùng giao một tháng, khi ấy cộng các
+    phần lại, không quá lịch. Tháng đang chạy thì chưa biết số đặt tay đã đi được bao
+    nhiêu ngày, nên cũng không quá số ngày đã qua.
     """
-    Resolve a monthly KPI target value using the full inheritance chain,
-    enriched with source metadata.
-
-    Wraps KpiRepository.get_resolved_kpi_config() and adds:
-    - source_type classification (officer/unit/global/default)
-    - is_unit_target detection via source_plan_id -> KpiPlan.officer_id
-    - Catalog default fallback with metadata
-
-    Args:
-        db: Async database session
-        kpi_code: KPI identifier (e.g. "consultations_daily")
-        officer_id: Officer scope (None = skip officer-level lookup)
-        unit_id: Unit scope (None = skip unit-level lookup)
-        period_type: Period type override. If None, auto-derived from kpi_catalog.
-            If provided but mismatches catalog, logs warning and uses catalog value.
-        effective_date: Date for temporal resolution. If None, uses current month.
-
-    Returns:
-        TargetResolution with value, source metadata, and the config record.
-    """
-    from ..repositories import KpiRepository
-    from .kpi_catalog import get_period_type as catalog_get_period_type, get_default
-
-    # --- Resolve period_type ---
-    catalog_period_type = catalog_get_period_type(kpi_code)
-    if period_type is None:
-        period_type = catalog_period_type
-    elif period_type != catalog_period_type:
-        log.warning(
-            "period_type mismatch with catalog, using catalog value",
-            kpi_code=kpi_code,
-            provided=period_type,
-            catalog=catalog_period_type,
+    days = [
+        (
+            row.working_days
+            if WORKING_DAYS in (row.overridden_fields or {})
+            else calendar_days
         )
-        period_type = catalog_period_type
+        for row in rows
+    ]
+    most = max([calendar_days, *days]) if month_is_over else calendar_days
+    return min(sum(days), most) if days else calendar_days
 
-    # --- Resolve effective year/month ---
-    if effective_date is not None:
-        effective_year = effective_date.year
-        effective_month = effective_date.month
-    else:
-        from zoneinfo import ZoneInfo
 
-        now = datetime.now(ZoneInfo("Asia/Ho_Chi_Minh"))
-        effective_year = now.year
-        effective_month = now.month
+@dataclass(frozen=True)
+class Norms:
+    """Định mức do người đặt, đã nạp cho một nhóm cán bộ, đơn vị."""
 
-    # --- Get the full KpiConfig record via repository ---
-    repo = KpiRepository(db)
-    config = await repo.get_resolved_kpi_config(
-        kpi_code=kpi_code,
-        officer_id=officer_id,
-        unit_id=unit_id,
-        period_type=period_type,
-        effective_year=effective_year,
-        effective_month=effective_month,
-    )
+    values: Mapping[NormKey, float]
 
-    # --- Determine value ---
-    if config is not None:
-        value = float(config.target_value)
-    else:
-        value = float(get_default(kpi_code))
+    def get(
+        self,
+        code: str,
+        *,
+        officer_id: Optional[int] = None,
+        unit_id: Optional[int] = None,
+        month: Optional[int] = None,
+    ) -> Optional[float]:
+        """
+        Số đặt ở ĐÚNG phạm vi ấy. ``None`` là chưa ai đặt; 0 là người đặt chọn số 0.
 
-    # --- Determine source_type ---
-    source_type = _classify_source_type(config)
+        Định mức riêng của cán bộ gắn với đơn vị lúc đặt, chuyển đơn vị thì không theo.
+        """
+        scope = (officer_id, unit_id, code)
+        by_month = self.values.get((*scope, month))
+        return by_month if by_month is not None else self.values.get((*scope, None))
 
-    # --- Determine source_plan_id ---
-    source_plan_id = config.source_plan_id if config is not None else None
-
-    # --- Determine is_unit_target ---
-    is_unit_target = False
-    if config is not None and config.source_plan_id is not None:
-        from ..models.config import KpiPlan
-
-        plan_officer = (
-            await db.execute(
-                select(KpiPlan.officer_id).where(KpiPlan.id == config.source_plan_id)
+    def nearest(
+        self, code: str, officer_id: Optional[int], unit_id: Optional[int]
+    ) -> Optional[float]:
+        """Số đặt gần cán bộ nhất: của riêng người ấy, của đơn vị, rồi toàn trường."""
+        return _first(
+            (
+                self.get(code, officer_id=officer_id, unit_id=unit_id),
+                self.get(code, unit_id=unit_id),
+                self.get(code),
             )
-        ).scalar_one_or_none()
-        if plan_officer is None:
-            is_unit_target = True
-
-    log.debug(
-        "Target resolved",
-        kpi_code=kpi_code,
-        value=value,
-        source_type=source_type,
-        is_unit_target=is_unit_target,
-        effective=f"{effective_year}/{effective_month}",
-    )
-
-    return TargetResolution(
-        value=value,
-        source_type=source_type,
-        source_plan_id=source_plan_id,
-        is_unit_target=is_unit_target,
-        config_record=config,
-    )
+        )
 
 
-def _classify_source_type(
-    config: Optional[models.KpiConfig],
-) -> Literal["officer", "unit", "global", "default"]:
-    """Classify the source type from a resolved KpiConfig record."""
-    if config is None:
-        return "default"
-    if config.officer_id is not None:
-        return "officer"
-    if config.unit_id is not None:
-        return "unit"
-    return "global"
+def _first(candidates: Sequence[Optional[float]]) -> Optional[float]:
+    return next((value for value in candidates if value is not None), None)
 
 
-# =============================================================================
-# 2. resolve_annual_progress() — Annual target virtual resolution
-# =============================================================================
-
-
-async def resolve_annual_progress(
+async def load_norms(
     db: AsyncSession,
-    officer_id: int,
-    fiscal_year: int,
-    kpi_code: str = "enrollments_annual",
-    effective_date: Optional[date] = None,
-) -> Optional[AnnualProgressResolution]:
-    """
-    Resolve annual target progress for an officer using the full priority chain.
-
-    Builds a single-officer AnnualResolutionContext and delegates to the
-    shared pure rule function resolve_officer_annual_from_context().
-
-    Priority chain:
-    1. Officer-scoped KpiTarget -> kind="assigned"
-    2. Officer has own KpiPlan -> kind="assigned" (plan.annual_enrollment_target)
-    3. Unit has KpiPlan -> kind="inherited_estimate" (equal split)
-    4. Unit-scoped KpiTarget -> kind="inherited_estimate" (equal split)
-    5. Global KpiTarget -> kind="inherited_estimate" (equal split by total org officers)
-    6. None -> return None
-
-    Args:
-        db: Async database session
-        officer_id: Officer to resolve for
-        fiscal_year: Target fiscal year
-        kpi_code: KPI code (default "enrollments_annual")
-        effective_date: Optional date for historical YTD counting.
-            When provided, counts enrollments up to this date instead of
-            using Celery-synced snapshot.
-
-    Returns:
-        AnnualProgressResolution or None if no target can be resolved.
-    """
-    ctx = await _build_single_officer_context(
-        db, officer_id, fiscal_year, kpi_code, effective_date
+    periods: Mapping[str, str],
+    *,
+    officer_ids: Collection[int] = (),
+    unit_ids: Collection[int] = (),
+    fiscal_year: Optional[int] = None,
+) -> Norms:
+    """``periods`` là ``{mã: loại kỳ}``. Một câu truy vấn, bao nhiêu cán bộ cũng vậy."""
+    rows = await KpiRepository(db).list_norms(
+        periods, officer_ids=officer_ids, unit_ids=unit_ids, fiscal_year=fiscal_year
     )
-    result = resolve_officer_annual_from_context(officer_id, ctx)
+    # Hàng mới nhất đứng cuối nên đè lên hàng trùng cũ hơn.
+    return Norms(
+        {
+            (row.officer_id, row.unit_id, row.kpi_code, row.effective_month): float(
+                row.target_value
+            )
+            for row in rows
+        }
+    )
 
-    if result is not None:
-        log.debug(
-            "Annual progress resolved",
+
+@dataclass(frozen=True)
+class OfficerYear:
+    """Chỉ tiêu và mục tiêu của một cán bộ trong một năm."""
+
+    officer_id: int
+    unit_id: Optional[int]
+    plans: Sequence[KpiPlan]
+    unit_plan: Optional[KpiPlan]
+    norms: Norms
+
+    @property
+    def annual_enrollment(self) -> Optional[int]:
+        return ka.allocated_total(self.plans) if self.plans else None
+
+    def _rows(self, month: int) -> List[KpiPlanMonth]:
+        return [m for plan in self.plans for m in plan.months if m.month == month]
+
+    def allocated_rows(self, month: int) -> List[KpiPlanMonth]:
+        """Các kế hoạch đang giao tháng ấy: nhiều nhất một, trừ dữ liệu bản cũ."""
+        return [m for m in self._rows(month) if ka.is_allocated(m)]
+
+    def month_row(self, month: int) -> Optional[KpiPlanMonth]:
+        """
+        Hàng của tháng ấy trong kế hoạch của cán bộ; hàng đang giao đứng trước.
+
+        Người chuyển đơn vị có hai kế hoạch. Máy chỉ cho một bên giao mỗi tháng, trừ dữ
+        liệu bản cũ để lại.
+        """
+        rows = self.allocated_rows(month) or self._rows(month)
+        return rows[0] if rows else None
+
+    def month_enrollment(self, month: int) -> Optional[int]:
+        """
+        Cộng mọi kế hoạch đang giao tháng ấy, như ``annual_enrollment`` cộng cả năm.
+
+        Bản cũ cho hai đơn vị cùng giao một tháng: chỉ lấy một bên thì 12 tháng không
+        khớp với cả năm.
+        """
+        rows = self.allocated_rows(month)
+        return sum(m.enrollment_target for m in rows) if rows else None
+
+    def month_actual(self, month: int, field: str) -> Optional[Any]:
+        """
+        Số thực đạt CỘNG ĐƯỢC của tháng ấy (số em, số lượt mỗi ngày công), qua mọi kế
+        hoạch của người ấy. ``None``: chưa điền.
+
+        Mỗi kế hoạch chỉ đếm việc ở đơn vị của nó, nhưng số lượt mỗi ngày đều đã chia
+        cho cùng một số ngày công của NGƯỜI (``days_worked``), nên cộng lại vẫn đúng.
+        """
+        filled = [getattr(row, field) for row in self._rows(month)]
+        filled = [value for value in filled if value is not None]
+        return sum(filled) if filled else None
+
+    def unit_month(self, month: int) -> Optional[KpiPlanMonth]:
+        months = self.unit_plan.months if self.unit_plan is not None else ()
+        return next((m for m in months if m.month == month), None)
+
+    def target(self, code: str, month: int) -> Optional[float]:
+        """Mục tiêu của một chỉ số trong tháng ấy. ``None`` chỉ có ở mã nhập học."""
+        metric = METRIC_CATALOG[code]
+        if code in ENROLLMENT_CODES:
+            if metric.period_type == "annual":
+                return self.annual_enrollment
+            return self.month_enrollment(month)
+
+        if metric.target_source == "plan":
+            unit_value = (
+                float(getattr(self.unit_plan, metric.plan_field))
+                if self.unit_plan is not None
+                else None
+            )
+            chain = [unit_value, self._officer_norm(code, month)]
+        else:
+            chain = [
+                _overridden(self.month_row(month), metric.plan_field),
+                self._officer_norm(code, month),
+                _overridden(self.unit_month(month), metric.plan_field),
+            ]
+        chain += [
+            self.norms.get(code, unit_id=self.unit_id, month=month),
+            self.norms.get(code, month=month),
+        ]
+        value = _first(chain)
+        return value if value is not None else float(get_default(code))
+
+    def _officer_norm(self, code: str, month: int) -> Optional[float]:
+        return self.norms.get(
+            code, officer_id=self.officer_id, unit_id=self.unit_id, month=month
+        )
+
+    def targets(self, month: int) -> Dict[str, Optional[float]]:
+        return {code: self.target(code, month) for code in METRIC_CATALOG}
+
+
+def _overridden(month: Optional[KpiPlanMonth], field: str) -> Optional[float]:
+    """
+    Số người dùng ghi đè ở một tháng có giao.
+
+    Ô không ghi đè là số máy ước tính cho cả đơn vị nên không trả ra.
+    """
+    if month is None or not ka.is_allocated(month):
+        return None
+    if field not in (month.overridden_fields or {}):
+        return None
+    value = getattr(month, field)
+    return float(value) if value is not None else None
+
+
+async def load_officer_years(
+    db: AsyncSession, units: Mapping[int, Optional[int]], fiscal_year: int
+) -> Dict[int, OfficerYear]:
+    """
+    ``units`` là ``{cán bộ: đơn vị đang công tác}``.
+
+    Số câu truy vấn cố định, không tăng theo số cán bộ.
+    """
+    planning = KpiPlanningRepository(db)
+    unit_ids = {unit_id for unit_id in units.values() if unit_id is not None}
+    plans: Dict[int, List[KpiPlan]] = {officer_id: [] for officer_id in units}
+    for plan in await planning.list_plans_of_officers(list(units), fiscal_year):
+        plans[plan.officer_id].append(plan)
+    unit_plans = {
+        plan.unit_id: plan
+        for plan in await planning.list_unit_plans(fiscal_year, unit_ids)
+    }
+    norms = await load_norms(
+        db,
+        get_period_map(),
+        officer_ids=units.keys(),
+        unit_ids=unit_ids,
+        fiscal_year=fiscal_year,
+    )
+    return {
+        officer_id: OfficerYear(
             officer_id=officer_id,
-            resolution_kind=result.resolution_kind,
-            annual_target=result.annual_target,
-            source=result.source_description,
+            unit_id=unit_id,
+            plans=plans[officer_id],
+            unit_plan=unit_plans.get(unit_id),
+            norms=norms,
         )
-    else:
-        log.debug(
-            "No annual target resolvable for officer",
-            officer_id=officer_id,
-            fiscal_year=fiscal_year,
-        )
-    return result
+        for officer_id, unit_id in units.items()
+    }
 
 
-# =============================================================================
-# 3. BATCH-AWARE ANNUAL RESOLUTION — Shared pure rule + context builder
-# =============================================================================
-
-
-def resolve_officer_annual_from_context(
-    officer_id: int,
-    ctx: AnnualResolutionContext,
-) -> Optional[AnnualProgressResolution]:
-    """
-    Pure annual resolution rule — no DB calls.
-
-    Shared between single-officer path (kpi_service.get_annual_target_progress)
-    and batch path (kpi_setup_service.get_coverage_report).
-
-    Uses pre-fetched data from AnnualResolutionContext. Priority chain:
-    1. Officer KpiTarget -> kind="assigned"
-    2. Officer KpiPlan -> kind="assigned"
-    3. Unit KpiPlan -> kind="inherited_estimate" (equal split)
-    4. Unit KpiTarget -> kind="inherited_estimate" (equal split)
-    5. Global KpiTarget -> kind="inherited_estimate" (equal split)
-    6. None -> return None
-    """
-    unit_id = ctx.officer_unit_map.get(officer_id)
-    ytd = ctx.ytd_by_officer.get(officer_id, 0)
-
-    # Step 1: Officer KpiTarget
-    officer_target = ctx.officer_targets.get(officer_id)
-    if officer_target is not None:
-        weights = _resolve_weights_from_context(officer_id, unit_id, ctx)
-        return AnnualProgressResolution(
-            annual_target=officer_target.annual_target,
-            achieved_ytd=ytd,
-            resolution_kind="assigned",
-            source_description="Officer KpiTarget",
-            target_record=officer_target,
-            seasonal_weights=weights,
-        )
-
-    # Step 2: Officer KpiPlan
-    officer_plan = ctx.officer_plans.get(officer_id)
-    if officer_plan is not None:
-        weights = _extract_plan_weights(officer_plan)
-        return AnnualProgressResolution(
-            annual_target=officer_plan.annual_enrollment_target,
-            achieved_ytd=ytd,
-            resolution_kind="assigned",
-            source_description="Officer KpiPlan",
-            target_record=None,
-            seasonal_weights=weights,
-        )
-
-    # Step 3: Unit KpiPlan (equal split)
-    if unit_id is not None:
-        unit_plan = ctx.unit_plans.get(unit_id)
-        if unit_plan is not None:
-            count = ctx.unit_officer_counts.get(unit_id, 0)
-            if count > 0:
-                split_target = unit_plan.annual_enrollment_target // count
-                weights = _extract_plan_weights(unit_plan)
-                return AnnualProgressResolution(
-                    annual_target=split_target,
-                    achieved_ytd=ytd,
-                    resolution_kind="inherited_estimate",
-                    source_description=f"Unit plan (ước tính, {count} officers)",
-                    target_record=None,
-                    seasonal_weights=weights,
-                )
-
-    # Step 4: Unit KpiTarget (equal split)
-    if unit_id is not None:
-        unit_target = ctx.unit_targets.get(unit_id)
-        if unit_target is not None:
-            count = ctx.unit_officer_counts.get(unit_id, 0)
-            if count > 0:
-                split_target = unit_target.annual_target // count
-                weights = _resolve_weights_from_context(officer_id, unit_id, ctx)
-                return AnnualProgressResolution(
-                    annual_target=split_target,
-                    achieved_ytd=ytd,
-                    resolution_kind="inherited_estimate",
-                    source_description=f"Unit target (ước tính, {count} officers)",
-                    target_record=None,
-                    seasonal_weights=weights,
-                )
-
-    # Step 5: Global KpiTarget (equal split)
-    if ctx.global_target is not None and ctx.total_active_officers > 0:
-        split_target = ctx.global_target.annual_target // ctx.total_active_officers
-        weights = _resolve_weights_from_context(officer_id, unit_id, ctx)
-        return AnnualProgressResolution(
-            annual_target=split_target,
-            achieved_ytd=ytd,
-            resolution_kind="inherited_estimate",
-            source_description=f"Global target (ước tính, {ctx.total_active_officers} officers)",
-            target_record=None,
-            seasonal_weights=weights,
-        )
-
-    # Step 6: Nothing found
-    return None
-
-
-def map_resolution_to_coverage_source(
-    resolution: Optional[AnnualProgressResolution],
-) -> str:
-    """Map resolver output to coverage report target_source contract values.
-
-    Mapping:
-        assigned → "custom"
-        inherited_estimate (unit scope) → "inherited"
-        inherited_estimate (global scope) → "inherited_global"
-        None → "none"
-    """
-    if resolution is None:
-        return "none"
-    if resolution.resolution_kind == "assigned":
-        return "custom"
-    if resolution.source_description.startswith("Global"):
-        return "inherited_global"
-    return "inherited"
-
-
-def _resolve_weights_from_context(
-    officer_id: int,
-    unit_id: Optional[int],
-    ctx: AnnualResolutionContext,
-) -> Optional[List[float]]:
-    """Resolve seasonal weights from context: officer plan -> unit plan -> None."""
-    officer_plan = ctx.officer_plans.get(officer_id)
-    if officer_plan is not None:
-        return _extract_plan_weights(officer_plan)
-
-    if unit_id is not None:
-        unit_plan = ctx.unit_plans.get(unit_id)
-        if unit_plan is not None:
-            return _extract_plan_weights(unit_plan)
-
-    return None  # No plan found -> linear fallback
-
-
-async def _build_single_officer_context(
-    db: AsyncSession,
-    officer_id: int,
-    fiscal_year: int,
-    kpi_code: str,
-    effective_date: Optional[date],
-) -> AnnualResolutionContext:
-    """Build AnnualResolutionContext for a single officer (on-demand queries).
-
-    Same query count as the old resolve_annual_progress() — no regression.
-    """
-    from ..repositories import KpiRepository, KpiPlanningRepository
-
-    kpi_repo = KpiRepository(db)
-
-    # 1. Officer -> unit mapping
-    unit_id = await kpi_repo.get_user_unit_id(officer_id)
-
-    # 2. Officer-scoped KpiTarget
-    officer_target = await _get_officer_scoped_target(
-        db, officer_id, kpi_code, fiscal_year, unit_id
-    )
-    officer_targets = {officer_id: officer_target} if officer_target else {}
-
-    # 3-4. Plans and targets (need unit_id)
-    officer_plans: Dict[int, Any] = {}
-    unit_plans: Dict[int, Any] = {}
-    unit_targets: Dict[int, Any] = {}
-    unit_officer_counts: Dict[int, int] = {}
-
-    if unit_id is not None:
-        planning_repo = KpiPlanningRepository(db)
-
-        # Officer's own plan
-        op = await planning_repo.get_active_plan_by_scope(
-            unit_id=unit_id, fiscal_year=fiscal_year,
-            officer_id=officer_id, with_months=False,
-        )
-        if op:
-            officer_plans[officer_id] = op
-
-        # Unit plan (officer_id IS NULL)
-        up = await planning_repo.get_active_plan_by_scope(
-            unit_id=unit_id, fiscal_year=fiscal_year,
-            officer_id=None, with_months=False,
-        )
-        if up:
-            unit_plans[unit_id] = up
-
-        # Unit-scoped KpiTarget
-        ut = await _get_unit_scoped_target(db, kpi_code, fiscal_year, unit_id)
-        if ut:
-            unit_targets[unit_id] = ut
-
-        # Active officer count for unit
-        unit_officer_counts[unit_id] = await _count_active_officers_in_unit(
-            db, unit_id
-        )
-
-    # 5. Global target
-    global_target = await _get_global_target(db, kpi_code, fiscal_year)
-
-    # 6. Total active officers (for global split)
-    total_active = await _count_total_active_officers(db)
-
-    # 7. Resolve YTD
-    ytd = await _resolve_achieved_ytd(
-        kpi_repo, officer_id, fiscal_year, effective_date, officer_target
-    )
-
-    return AnnualResolutionContext(
-        officer_targets=officer_targets,
-        officer_plans=officer_plans,
-        unit_plans=unit_plans,
-        unit_targets=unit_targets,
-        global_target=global_target,
-        unit_officer_counts=unit_officer_counts,
-        total_active_officers=total_active,
-        ytd_by_officer={officer_id: ytd},
-        officer_unit_map={officer_id: unit_id},
-    )
-
-
-# =============================================================================
-# PRIVATE HELPERS
-# =============================================================================
-
-
-async def _get_officer_scoped_target(
-    db: AsyncSession,
-    officer_id: int,
-    kpi_code: str,
-    fiscal_year: int,
-    unit_id: Optional[int],
-) -> Optional[models.KpiTarget]:
-    """Get officer-scoped KpiTarget (officer_id is unique enough, no unit filter).
-
-    Note: unit_id param kept for signature compat but not used in query.
-    Officer may have been transferred — their KpiTarget still references old unit.
-    Filtering by unit_id would miss the target in that case, diverging from coverage
-    report which loads all officer targets regardless of unit (admin view).
-    """
-    result = await db.execute(
-        select(models.KpiTarget).where(
-            models.KpiTarget.officer_id == officer_id,
-            models.KpiTarget.kpi_code == kpi_code,
-            models.KpiTarget.fiscal_year == fiscal_year,
-            models.KpiTarget.is_active == True,  # noqa: E712
-        ).limit(1)
-    )
-    return result.scalar_one_or_none()
-
-
-async def _get_unit_scoped_target(
-    db: AsyncSession,
-    kpi_code: str,
-    fiscal_year: int,
-    unit_id: int,
-) -> Optional[models.KpiTarget]:
-    """Get unit-scoped KpiTarget (unit_id matches, officer_id IS NULL)."""
-    result = await db.execute(
-        select(models.KpiTarget).where(
-            models.KpiTarget.unit_id == unit_id,
-            models.KpiTarget.officer_id.is_(None),
-            models.KpiTarget.kpi_code == kpi_code,
-            models.KpiTarget.fiscal_year == fiscal_year,
-            models.KpiTarget.is_active == True,  # noqa: E712
-        ).limit(1)
-    )
-    return result.scalar_one_or_none()
-
-
-async def _get_global_target(
-    db: AsyncSession,
-    kpi_code: str,
-    fiscal_year: int,
-) -> Optional[models.KpiTarget]:
-    """Get global KpiTarget (unit_id IS NULL, officer_id IS NULL)."""
-    result = await db.execute(
-        select(models.KpiTarget).where(
-            models.KpiTarget.unit_id.is_(None),
-            models.KpiTarget.officer_id.is_(None),
-            models.KpiTarget.kpi_code == kpi_code,
-            models.KpiTarget.fiscal_year == fiscal_year,
-            models.KpiTarget.is_active == True,  # noqa: E712
-        ).limit(1)
-    )
-    return result.scalar_one_or_none()
-
-
-async def _resolve_achieved_ytd(
-    kpi_repo: Any,
-    officer_id: int,
-    fiscal_year: int,
-    effective_date: Optional[date],
-    target_record: Optional[models.KpiTarget],
-) -> int:
-    """
-    Resolve achieved_ytd using the correct strategy.
-
-    Priority:
-    1. If effective_date provided -> count from repo (historical query)
-    2. If officer has own KpiTarget -> use target_record.achieved_ytd (Celery snapshot)
-    3. Else -> count from repo (live query)
-    """
-    if effective_date is not None:
-        return await kpi_repo.count_enrollments_ytd(
-            officer_id, fiscal_year, as_of_date=effective_date
-        )
-
-    if target_record is not None:
-        return target_record.achieved_ytd
-
-    return await kpi_repo.count_enrollments_ytd(officer_id, fiscal_year)
-
-
-async def _resolve_seasonal_weights(
-    kpi_repo: Any,
-    officer_id: int,
-    unit_id: Optional[int],
-    fiscal_year: int,
-) -> Optional[List[float]]:
-    """
-    Resolve seasonal weights: officer plan -> unit plan -> default weights.
-
-    Returns None if no plan exists (caller should use linear fallback).
-    """
-    from .kpi_planning_service import DEFAULT_ENROLLMENT_WEIGHTS
-
-    plan_found, weights = await kpi_repo.get_active_plan_weights(
-        officer_id, unit_id, fiscal_year
-    )
-    if plan_found:
-        if weights and len(weights) == 12:
-            return weights
-        # Plan exists but seasonal_weights=NULL -> use defaults
-        return [DEFAULT_ENROLLMENT_WEIGHTS[m] for m in range(1, 13)]
-
-    # No plan found -> return None (linear fallback)
-    return None
-
-
-def _extract_plan_weights(plan: models.KpiPlan) -> Optional[List[float]]:
-    """Extract seasonal weights from a KpiPlan, falling back to defaults."""
-    from .kpi_planning_service import DEFAULT_ENROLLMENT_WEIGHTS
-
-    if plan.seasonal_weights and len(plan.seasonal_weights) == 12:
-        return list(plan.seasonal_weights)
-    # Plan exists but no explicit weights -> use defaults
-    return [DEFAULT_ENROLLMENT_WEIGHTS[m] for m in range(1, 13)]
-
-
-async def _count_active_officers_in_unit(
-    db: AsyncSession,
-    unit_id: int,
-) -> int:
-    """Count active officers in a unit."""
-    result = await db.execute(
-        select(func.count(models.User.id)).where(
-            models.User.unit_id == unit_id,
-            models.User.role == "officer",
-            models.User.status == "active",
-        )
-    )
-    return result.scalar() or 0
-
-
-async def _count_total_active_officers(
-    db: AsyncSession,
-) -> int:
-    """Count total active officers in active units (matches coverage report scope).
-
-    Coverage report loads officers from OrganizationUnit.is_active == True only.
-    Must use same scope here to avoid split divergence on global target.
-    """
-    result = await db.execute(
-        select(func.count(models.User.id))
-        .join(
-            models.OrganizationUnit,
-            models.User.unit_id == models.OrganizationUnit.id,
-        )
-        .where(
-            models.User.role == "officer",
-            models.User.status == "active",
-            models.OrganizationUnit.is_active == True,  # noqa: E712
-        )
-    )
-    return result.scalar() or 0
+async def school_target(db: AsyncSession, code: str) -> float:
+    """Mức chung toàn trường, dùng khi nhiều người phải đo bằng cùng một thước."""
+    norms = await load_norms(db, {code: METRIC_CATALOG[code].period_type})
+    value = norms.get(code)
+    return value if value is not None else float(get_default(code))

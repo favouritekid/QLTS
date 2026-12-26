@@ -2,7 +2,6 @@
 "use client";
 
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, AlertTriangle, BookOpen } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -20,26 +19,16 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { api } from "@/lib/api/client";
+import { useKpiConfigs } from "@/hooks/useKpiSetup";
 import type { MetricCatalogEntry } from "@/lib/api/meta";
+import { ENROLLMENT_CODES } from "@/types/kpi-setup.types";
+import { PERIOD_LABELS } from "./labels";
 
 const UNIT_LABELS: Record<string, string> = {
   count: "Số lượng",
   percent: "%",
   hours: "Giờ",
 };
-
-const PERIOD_LABELS: Record<string, string> = {
-  daily: "Hàng ngày",
-  monthly: "Hàng tháng",
-  annual: "Hàng năm",
-};
-
-interface KpiConfig {
-  kpi_code: string;
-  period_type: string;
-  is_active: boolean;
-}
 
 interface KpiCatalogOverviewProps {
   catalog: MetricCatalogEntry[];
@@ -53,16 +42,7 @@ export function KpiCatalogOverview({
   const [open, setOpen] = useState(false);
 
   // Own query for ghost detection (always active configs, not display query)
-  const { data: activeConfigs } = useQuery<KpiConfig[]>({
-    queryKey: ["kpi-configs", "active-for-ghost"],
-    queryFn: async () => {
-      const { data } = await api.get("/api/admin/kpi-config/configs", {
-        params: { is_active: true },
-      });
-      return data;
-    },
-    staleTime: 30_000,
-  });
+  const { data: activeConfigs } = useKpiConfigs({ is_active: true });
 
   // Ghost config detection: configs with period_type mismatch
   const ghostCount =
@@ -126,9 +106,15 @@ export function KpiCatalogOverview({
                       {PERIOD_LABELS[m.period_type] ?? m.period_type}
                     </TableCell>
                     <TableCell className="text-right">
-                      {m.default_value}
-                      {m.unit === "percent" ? "%" : ""}
-                      {m.unit === "hours" ? "h" : ""}
+                      {ENROLLMENT_CODES.includes(m.code) ? (
+                        <span className="text-muted-foreground">Theo kế hoạch</span>
+                      ) : (
+                        <>
+                          {m.default_value}
+                          {m.unit === "percent" ? "%" : ""}
+                          {m.unit === "hours" ? "h" : ""}
+                        </>
+                      )}
                     </TableCell>
                     <TableCell>
                       {m.comparison.comparable ? (

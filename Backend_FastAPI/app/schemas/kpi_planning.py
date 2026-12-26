@@ -1,14 +1,30 @@
 # app/schemas/kpi_planning.py
 """
-KPI Planning Schemas — Phase A6
+KPI Planning Schemas
 
 Request/Response models for KPI Planning CRUD + Preview endpoints.
 Follows project conventions: BaseModel + ConfigDict(from_attributes=True).
+
+Khoảng giá trị của chỉ tiêu nhập học do ``kpi_allocation`` kiểm, để người dùng nhận một
+câu tiếng Việt kèm con số thay cho lỗi định dạng.
 """
 from datetime import date, datetime
-from typing import Dict, List, Optional
+from typing import Annotated, Dict, List, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
+
+#: Lý do của một thao tác ghi, giữ lại trong lịch sử kế hoạch.
+Reason = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=5, max_length=500)
+]
+Month = Annotated[int, Field(ge=1, le=12)]
 
 
 # =============================================================================
@@ -16,29 +32,42 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 # =============================================================================
 
 class KpiPlanCreate(BaseModel):
-    """Create a new KPI plan (spec §7: POST /plans)."""
-    unit_id: int = Field(..., description="Organization unit ID (required — no global plans)")
+    """Lập kế hoạch đơn vị. Chỉ tiêu cán bộ giao ở ``/plans/{id}/allocations``."""
+
+    # Gửi kèm ``officer_id`` mà lặng lẽ bỏ qua thì thành lập nhầm kế hoạch đơn vị.
+    model_config = ConfigDict(extra="forbid")
+
+    unit_id: int = Field(..., description="Organization unit ID")
     fiscal_year: int = Field(..., ge=2020, le=2100)
-    annual_enrollment_target: int = Field(..., ge=1, le=10000, description="Annual enrollment target")
-    sla_target: float = Field(default=85.0, ge=0, le=100, description="SLA compliance target (%)")
-    response_time_target: float = Field(default=2.0, ge=1, le=48, description="Response time target (hours)")
+    annual_enrollment_target: int = Field(..., description="Annual enrollment target")
+    sla_target: Optional[float] = Field(
+        None, ge=0, le=100, description="Liên hệ đúng hạn (%). Để trống: theo danh mục."
+    )
+    response_time_target: Optional[float] = Field(
+        None, ge=1, le=48, description="Số giờ phản hồi. Để trống: theo danh mục."
+    )
     seasonal_weights: Optional[List[float]] = Field(
         None,
         description="12 floats summing to ~1.0. NULL = use defaults.",
         min_length=12,
         max_length=12,
     )
-    officer_id: Optional[int] = Field(None, description="Officer ID. NULL = unit plan.")
 
 
 class KpiPlanUpdate(BaseModel):
-    """Update an existing KPI plan (spec §7: PUT /plans/{id})."""
-    annual_enrollment_target: Optional[int] = Field(None, ge=1, le=10000)
+    """Sửa kế hoạch đơn vị. Ô bỏ trống hoặc giống số cũ thì không đổi."""
+
+    annual_enrollment_target: Optional[int] = None
     sla_target: Optional[float] = Field(None, ge=0, le=100)
     response_time_target: Optional[float] = Field(None, ge=1, le=48)
     seasonal_weights: Optional[List[float]] = Field(
         None, min_length=12, max_length=12,
     )
+    reason: Reason
+
+
+class KpiPlanDelete(BaseModel):
+    reason: Reason
 
 
 class KpiPlanCloneRequest(BaseModel):
@@ -47,17 +76,14 @@ class KpiPlanCloneRequest(BaseModel):
 
 
 class KpiPlanPreview(BaseModel):
-    """Preview KPI plan dry-run (spec §7: POST /plans/preview). No persist."""
+    """Xem trước khi lập hoặc sửa kế hoạch đơn vị. Không ghi gì."""
+
     unit_id: int
     fiscal_year: int = Field(..., ge=2020, le=2100)
-    annual_enrollment_target: int = Field(..., ge=1, le=10000)
-    sla_target: float = Field(default=85.0, ge=0, le=100)
-    response_time_target: float = Field(default=2.0, ge=1, le=48)
+    annual_enrollment_target: int
     seasonal_weights: Optional[List[float]] = Field(
         None, min_length=12, max_length=12,
     )
-    start_month: Optional[int] = Field(None, ge=1, le=12, description="Start month for mid-year preview")
-    auto_mid_year: bool = Field(False, description="When True + start_month=None, BE auto-detects mid-year from server timezone")
 
 
 # =============================================================================
@@ -132,13 +158,14 @@ class KpiPlanListResponse(BaseModel):
 
 class KpiPlanPreviewMonth(BaseModel):
     """Preview month — no ID, not persisted."""
+
+    model_config = ConfigDict(from_attributes=True)
+
     month: int
+    current_target: Optional[int] = Field(None, description="Số đang lưu; lập mới: null")
     enrollment_target: int
     working_days: int
     weight: float
-    k_factor: float
-    lead_forecast: Optional[int] = None
-    close_forecast: Optional[int] = None
     consultations_daily: Optional[int] = None
     conversion_rate: Optional[float] = None
     win_rate: Optional[float] = None
@@ -147,11 +174,113 @@ class KpiPlanPreviewMonth(BaseModel):
 
 class KpiPlanPreviewResponse(BaseModel):
     """Preview response — dry-run, no DB records created."""
+
     annual_enrollment_target: int
-    sla_target: float
-    response_time_target: float
+    current_annual_target: Optional[int] = None
+    allocated: int = Field(..., description="Số em đã giao cho cán bộ trong năm")
+    from_month: int = Field(..., description="Các tháng trước tháng này không đổi")
     months: List[KpiPlanPreviewMonth]
     holiday_warning: Optional[str] = None
+
+
+# =============================================================================
+# CHỈ TIÊU CỦA CÁN BỘ
+# =============================================================================
+
+
+#: Chỉ tiêu năm của cán bộ mà người bấm đang thấy trên màn hình.
+SeenTarget = Annotated[
+    int,
+    Field(
+        description="Số người dùng thấy lúc mở hộp; chưa giao thì 0. Khác số thật nghĩa "
+        "là có người vừa đổi trước, máy chủ trả 409.",
+    ),
+]
+
+
+class OfficerAllocation(BaseModel):
+    officer_id: int
+    annual_target: int
+    current_target: SeenTarget
+
+
+class AllocateRequest(BaseModel):
+    """Giao mới, sửa, giao tiếp, lưu cả loạt."""
+
+    from_month: Optional[Month] = Field(None, description="Để trống: tháng đang mở")
+    items: List[OfficerAllocation] = Field(..., min_length=1, max_length=500)
+    expected_pool: Optional[int] = Field(
+        None,
+        description="Phần đem chia mà hộp Chia đều đang hiện, lấy ở `pool` của gợi ý. "
+        "Khác số thật thì máy chủ trả 409. Giao cho từng người thì để trống.",
+    )
+    expected_remaining: Optional[int] = Field(
+        None,
+        description="Phần cả năm đơn vị chưa giao mà hộp Chia đều đang hiện, lấy ở "
+        "`remaining` của gợi ý. Khác số thật thì máy chủ trả 409.",
+    )
+    reason: Reason
+
+
+class ReleaseRequest(BaseModel):
+    """Trả phần còn lại của một cán bộ về đơn vị."""
+
+    from_month: Optional[Month] = Field(None, description="Để trống: tháng sau")
+    current_target: SeenTarget
+    expected_return: int = Field(
+        ...,
+        description="Số em sẽ trả mà hộp xác nhận đang hiện, lấy ở `returnable` của "
+        "bảng chỉ tiêu. Khác số thật thì máy chủ trả 409.",
+    )
+    reason: Reason
+
+
+class AllocationSummary(BaseModel):
+    """Con số của đơn vị sau thao tác. Đơn vị chưa có kế hoạch thì ``null``."""
+
+    unit_target: Optional[int] = None
+    allocated: int
+    remaining: Optional[int] = None
+
+
+class AllocateResponse(AllocationSummary):
+    changed: int = Field(..., description="Số cán bộ có chỉ tiêu bị đổi")
+
+
+class ReleaseResponse(AllocationSummary):
+    from_month: int
+    returned: int
+    kept: int
+
+
+class SuggestedAllocation(BaseModel):
+    officer_id: int
+    officer_name: str
+    chosen: bool
+    current_target: int
+    add: int
+    annual_target: int
+
+
+class AllocationSuggestionResponse(BaseModel):
+    from_month: int
+    pool: int = Field(..., description="Số em đem chia đều")
+    remaining: int = Field(..., description="Số em đơn vị chưa giao trong cả năm")
+    items: List[SuggestedAllocation]
+
+
+class KpiPlanHistoryEntry(BaseModel):
+    """Một lần thay đổi. ``officer_id`` trống nghĩa là đổi trên kế hoạch đơn vị."""
+
+    id: int
+    plan_id: int
+    officer_id: Optional[int] = None
+    officer_name: Optional[str] = None
+    action: str
+    changes: Dict[str, dict]
+    reason: Optional[str] = None
+    actor_name: Optional[str] = None
+    created_at: datetime
 
 
 class HolidayStatusResponse(BaseModel):
@@ -209,20 +338,12 @@ class HolidaySeedResponse(BaseModel):
 class WorkingDaysOverrideRequest(BaseModel):
     """Override working days for a plan month (spec §7)."""
     working_days: int = Field(..., ge=0, le=31)
-    reason: str = Field(..., min_length=5, max_length=500)
+    reason: Reason
 
 
 # =============================================================================
 # OVERRIDE / RESET SCHEMAS (Phase B1)
 # =============================================================================
-
-# Allowed derived fields that can be overridden per-month
-OVERRIDABLE_FIELDS = {
-    "consultations_daily",
-    "conversion_rate",
-    "win_rate",
-    "consultation_effectiveness",
-}
 
 
 def _reject_bool_in_overrides(data: dict) -> dict:
@@ -242,7 +363,7 @@ class MonthOverrideRequest(BaseModel):
         min_length=1,
         description='Map of field name to value, e.g. {"consultations_daily": 16, "win_rate": 40.0}',
     )
-    reason: str = Field(..., min_length=5, max_length=500, description="Lý do override (>= 5 ký tự)")
+    reason: Reason
 
     _check_bools = model_validator(mode="before")(_reject_bool_in_overrides)
 
@@ -266,7 +387,7 @@ class BatchOverrideRequest(BaseModel):
     """Override same fields for multiple plan months (spec §7: PUT /months/batch-override)."""
     month_ids: List[int] = Field(..., min_length=1, max_length=12)
     overrides: Dict[str, float] = Field(..., min_length=1)
-    reason: str = Field(..., min_length=5, max_length=500)
+    reason: Reason
 
     _check_bools = model_validator(mode="before")(_reject_bool_in_overrides)
 
@@ -277,6 +398,7 @@ class MonthOverrideResponse(BaseModel):
 
     id: int
     month: int
+    working_days: int
     consultations_daily: Optional[int] = None
     conversion_rate: Optional[float] = None
     win_rate: Optional[float] = None
@@ -291,31 +413,3 @@ class BatchOverrideResponse(BaseModel):
     """Response for batch override."""
     updated: int
     months: List[MonthOverrideResponse]
-
-
-# =============================================================================
-# OFFICER QUOTA ASSIGNMENT (V2)
-# =============================================================================
-
-class AssignOfficerQuotaRequest(BaseModel):
-    """Request to assign quota to an officer — auto-creates KpiPlan + KpiTarget."""
-    unit_id: int
-    officer_id: int
-    fiscal_year: int = Field(..., ge=2020, le=2100)
-    quota: int = Field(..., ge=1, le=10000)
-
-
-class QuotaSummary(BaseModel):
-    """Summary of quota allocation for a unit."""
-    unit_plan_target: int
-    officer_quota: int
-    other_officers_total: int
-    remaining_unassigned: int
-
-
-class AssignOfficerQuotaResponse(BaseModel):
-    """Response after assigning officer quota."""
-    model_config = ConfigDict(from_attributes=True)
-    plan_id: int
-    target_id: int
-    quota_summary: QuotaSummary

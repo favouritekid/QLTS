@@ -157,7 +157,6 @@ celery_app.conf.update(
 #
 #     # Cache tasks -> default queue
 #     "recalculate_lead_caches_task": {"queue": "default"},
-#     "sync_kpi_ytd_task": {"queue": "default"},
 # }
 
 # =============================================================================
@@ -197,11 +196,6 @@ celery_app.conf.beat_schedule = {
         # 00:05 giờ Việt Nam. Phải ngay SAU nửa đêm: hẹn chỉ còn sống nhờ luật "trong
         # ngày" hết sống lúc 0 giờ, tác vụ mỗi phút không thấy nó vì cờ trễ vẫn khớp.
         "schedule": crontab(hour=0, minute=5),
-        "options": {"queue": "default"},
-    },
-    "sync-kpi-ytd-daily": {
-        "task": "sync_kpi_ytd_task",
-        "schedule": crontab(hour=1, minute=0),  # Runs at 01:00 daily
         "options": {"queue": "default"},
     },
     "sync-kpi-plan-monthly": {

@@ -261,10 +261,17 @@ export function KPICardsGrid({
 
   // Consultations card: show today's count or period average depending on range
   const consultationsTitle = todayInRange ? "Tư vấn hôm nay" : "TB tư vấn/ngày";
-  const consultationsValue = todayInRange
-    ? `${kpis.consultations_today}/${kpis.consultations_target}`
-    : fmtPct(kpis.consultations_avg_per_day ?? 0);
-  const consultationsSubtitle = todayInRange ? "Mục tiêu hàng ngày" : periodLabel;
+  const consultationsTarget = kpis.consultations_target || null;
+  const consultationsValue = !todayInRange
+    ? fmtPct(kpis.consultations_avg_per_day ?? 0)
+    : consultationsTarget === null
+      ? kpis.consultations_today
+      : `${kpis.consultations_today}/${consultationsTarget.toLocaleString("vi-VN")}`;
+  const consultationsSubtitle = !todayInRange
+    ? periodLabel
+    : consultationsTarget === null
+      ? "Chưa đặt mục tiêu"
+      : "Mục tiêu hàng ngày";
   const consultationsDescriptor: DrillDownDescriptor = todayInRange
     ? {
         target: "consultations",
@@ -316,22 +323,15 @@ export function KPICardsGrid({
       <div className="space-y-3">
         {/* Tier 1: Primary KPI Cards (compact) */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          <div className="relative">
-            <KPICard
-              title={consultationsTitle}
-              value={consultationsValue}
-              subtitle={consultationsSubtitle}
-              tooltip={TOOLTIPS.consultations}
-              trend={kpis.consultations_trend}
-              icon={Phone}
-              onClick={() => navigateToDescriptor(consultationsDescriptor)}
-            />
-            {kpis.is_unit_target && todayInRange && (
-              <span className="absolute bottom-1.5 left-3 text-[10px] text-muted-foreground bg-muted px-1.5 py-0.5 rounded">
-                Chỉ tiêu tập thể phòng
-              </span>
-            )}
-          </div>
+          <KPICard
+            title={consultationsTitle}
+            value={consultationsValue}
+            subtitle={consultationsSubtitle}
+            tooltip={TOOLTIPS.consultations}
+            trend={kpis.consultations_trend}
+            icon={Phone}
+            onClick={() => navigateToDescriptor(consultationsDescriptor)}
+          />
 
           <KPICard
             title="Leads đang xử lý"

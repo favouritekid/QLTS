@@ -24,10 +24,7 @@ from .notification_tasks import (
     broadcast_notification_task,
     check_consultation_reminders_task,
 )
-from .cache_tasks import (
-    recalculate_lead_caches_task,
-    sync_kpi_ytd_task,
-)
+from .cache_tasks import recalculate_lead_caches_task
 from .session_tasks import cleanup_idle_sessions_task
 from .delivery_tasks import (
     execute_notification_delivery,
@@ -71,7 +68,6 @@ __all__ = [
     "check_consultation_reminders_task",
     # Cache tasks
     "recalculate_lead_caches_task",
-    "sync_kpi_ytd_task",
     # Session tasks
     "cleanup_idle_sessions_task",
     # Delivery tasks (Phase C1+C2)

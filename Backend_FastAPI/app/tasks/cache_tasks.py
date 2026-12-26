@@ -5,10 +5,10 @@ Cache-related Celery tasks.
 Handles cache recalculation and data synchronization tasks.
 """
 import logging
-from datetime import datetime, timezone
+from datetime import datetime
 
 from ..celery_app import celery_app
-from ..core.constants import UserRole
+from ..utils import datetime_helpers
 from .utils import task_db_session, run_async_task
 
 
@@ -168,80 +168,51 @@ def refresh_due_appointments_task(self):
 
 
 # ============================================================================
-# KPI YTD Sync Task (Daily)
+# KPI: điền thực đạt của kế hoạch
 # ============================================================================
-@celery_app.task(
-    name="sync_kpi_ytd_task",
-    bind=True,
-    autoretry_for=(Exception,),
-    max_retries=2,
-    default_retry_delay=300,
-)
-def sync_kpi_ytd_task(self):
+async def _fill_plan_actuals(
+    fiscal_year: int,
+    month: int,
+    task_log: logging.Logger,
+    *,
+    allow_current_month: bool = False,
+) -> dict:
     """
-    Celery Beat daily task to sync KPI Year-to-Date progress for all officers.
-    
-    Uses standardized error handling. Runs at 01:00 daily.
+    Điền thực đạt một tháng cho mọi kế hoạch đang chạy của năm ấy.
+
+    Chỉ chạm các cột thực đạt; chỉ tiêu và mục tiêu do người đặt, tác vụ không sửa.
+    Mỗi kế hoạch một giao dịch riêng: một kế hoạch lỗi không kéo theo các kế hoạch khác.
     """
-    task_name = "sync_kpi_ytd_task"
-    task_log = logging.getLogger(task_name)
-    task_log.info("Starting KPI YTD sync...")
+    from sqlalchemy import select
+    from ..models.config import KpiPlan
+    from ..services import kpi_planning_service
 
-    async def _run_ytd_sync() -> dict:
-        from sqlalchemy import select
-        from .. import models
-        from ..services import kpi_service
+    async with task_db_session() as session:
+        rows = await session.execute(
+            select(KpiPlan.id)
+            .where(KpiPlan.is_active.is_(True), KpiPlan.fiscal_year == fiscal_year)
+            .order_by(KpiPlan.id)
+        )
+        plan_ids = list(rows.scalars().all())
 
-        result = {"officers": 0, "synced": 0, "errors": 0}
-        fiscal_year = datetime.now(timezone.utc).year
-
-        async with task_db_session() as session:
-            officers_result = await session.execute(
-                select(models.User.id)
-                .where(
-                    models.User.role == UserRole.OFFICER,
-                    models.User.status == "active",
+    result = {"plans": len(plan_ids), "synced": 0, "errors": 0}
+    for plan_id in plan_ids:
+        try:
+            async with task_db_session() as session:
+                await kpi_planning_service.fill_month_actuals(
+                    session, plan_id, month, allow_current_month=allow_current_month
                 )
+                await session.commit()
+            result["synced"] += 1
+        except Exception as e:
+            result["errors"] += 1
+            task_log.warning(
+                "Plan %d: actuals fill failed for %d/%d: %s",
+                plan_id, month, fiscal_year, e,
             )
-            officer_ids = [row[0] for row in officers_result.all()]
-            result["officers"] = len(officer_ids)
-
-            if result["officers"] == 0:
-                task_log.info("No active officers to sync")
-                return result
-
-            task_log.info(f"Syncing YTD for {result['officers']} officers")
-
-            for officer_id in officer_ids:
-                try:
-                    await kpi_service.sync_officer_ytd(session, officer_id, fiscal_year)
-                    result["synced"] += 1
-                except Exception as e:
-                    task_log.warning(f"Error syncing officer {officer_id}: {e}")
-                    result["errors"] += 1
-
-            await session.commit()
-
-        return result
-
-    # Run with standardized error handling
-    result = run_async_task(
-        async_func=_run_ytd_sync,
-        task_name=task_name,
-        task_log=task_log,
-        validate_keys=["officers", "synced", "errors"]
-    )
-
-    task_log.info(
-        f"KPI YTD sync completed: officers={result['officers']}, "
-        f"synced={result['synced']}, errors={result['errors']}"
-    )
     return result
 
 
-# ============================================================================
-# KPI Plan Monthly Sync Task (spec §6 Job 1 — Day 1 of month, 02:00 AM)
-# ============================================================================
 @celery_app.task(
     name="sync_kpi_plan_monthly_task",
     bind=True,
@@ -251,234 +222,30 @@ def sync_kpi_ytd_task(self):
 )
 def sync_kpi_plan_monthly_task(self):
     """
-    Celery Beat monthly task — 4-step pipeline (Phase B5).
+    Celery Beat, 02:00 ngày 1 hằng tháng: chốt thực đạt của tháng vừa xong.
 
-    Runs on day 1 of each month at 02:00 AM (VN timezone).
-    For each active KpiPlan (current fiscal year):
-      Step 1:   fill_month_actuals(prev_month, ALL plans)
-                — populate 6 actual fields for last month (unit + officer)
-      Step 1.5: rebalance_enrollment_targets(prev_month, OFFICER plans only)
-                — redistribute remaining annual quota to future months based on YTD actuals
-      Step 2:   recalibrate_factors(current_month, OFFICER plans only)
-                — EMA + damping + derived KPI regen for future months
-                — unit plans are immutable baseline, never recalibrated
-      Step 3:   sync_plan_to_kpi_config(current_month, unit plans + orphan officer plans)
-                — push 7 monthly KpiConfigs + annual KpiTarget per officer
-                — unit plan sync resolves officer plan override internally
-
-    Commit-per-plan isolation: 1 plan failure doesn't block others.
-    January edge case: fills December actuals from previous year's plans.
+    Tháng 1 thì chốt tháng 12 của kế hoạch năm trước.
     """
     task_name = "sync_kpi_plan_monthly_task"
     task_log = logging.getLogger(task_name)
-    task_log.info("Starting KPI plan monthly sync (B5 enhanced)...")
 
-    async def _run_plan_sync() -> dict:
-        from sqlalchemy import select
-        from sqlalchemy.orm import selectinload
-        from ..models.config import KpiPlan
-        from ..services import kpi_planning_service
-
-        from zoneinfo import ZoneInfo
-        VN_TZ = ZoneInfo("Asia/Ho_Chi_Minh")
-        now_local = datetime.now(VN_TZ)
-        task_start_time = datetime.now(timezone.utc)
-        fiscal_year = now_local.year
-        current_month = now_local.month
-
-        # Previous month for actuals fill
-        if current_month == 1:
-            prev_month = 12
-            prev_fiscal_year = fiscal_year - 1
-        else:
-            prev_month = current_month - 1
-            prev_fiscal_year = fiscal_year
-
-        def _plan_modified_after(plan_obj, threshold):
-            """Check if plan or any months modified after threshold."""
-            if plan_obj.updated_at and plan_obj.updated_at > threshold:
-                return True
-            for m in (plan_obj.months or []):
-                if m.updated_at and m.updated_at > threshold:
-                    return True
-            return False
-
-        result = {
-            "plans": 0, "synced": 0, "errors": 0,
-            "total_officers": 0, "actuals_filled": 0,
-        }
-
-        # --- Discover plans ---
-        # Current year plans (for steps 2-3)
-        # Previous year plans too (for step 1 January edge case)
-        years_to_query = {fiscal_year}
-        if prev_fiscal_year != fiscal_year:
-            years_to_query.add(prev_fiscal_year)
-
-        async with task_db_session() as session:
-            plans_result = await session.execute(
-                select(KpiPlan)
-                .options(selectinload(KpiPlan.months))
-                .where(
-                    KpiPlan.is_active == True,  # noqa: E712
-                    KpiPlan.fiscal_year.in_(years_to_query),
-                )
-            )
-            all_plans = list(plans_result.scalars().unique().all())
-
-        current_year_plans = [p for p in all_plans if p.fiscal_year == fiscal_year]
-
-        # Plans that need actuals filled (prev month — from prev fiscal year)
-        plans_for_actuals = [p for p in all_plans if p.fiscal_year == prev_fiscal_year]
-
-        # Step 2 (recalibrate + inline derived regen): ALL current-year plans
-        plans_to_recalibrate = current_year_plans
-
-        # Step 3 (sync to KpiConfig): unit plans + orphan officer plans only
-        # (unit plan sync already resolves officer plans internally)
-        unit_plans_current = [p for p in current_year_plans if p.officer_id is None]
-        officer_plans_current = [p for p in current_year_plans if p.officer_id is not None]
-        covered_unit_ids = {p.unit_id for p in unit_plans_current}
-        orphan_officer_plans = [p for p in officer_plans_current if p.unit_id not in covered_unit_ids]
-        plans_to_sync = unit_plans_current + orphan_officer_plans
-
-        result["plans"] = len(set(
-            p.id for p in plans_for_actuals + plans_to_recalibrate + plans_to_sync
-        ))
-
-        if result["plans"] == 0:
-            task_log.info("No active plans found for years %s", years_to_query)
-            return result
-
-        task_log.info(
-            "Plans discovered: %d actuals (year=%d, month=%d), "
-            "%d recalibrate, %d sync (year=%d, month=%d)",
-            len(plans_for_actuals), prev_fiscal_year, prev_month,
-            len(plans_to_recalibrate), len(plans_to_sync),
-            fiscal_year, current_month,
-        )
-
-        # --- Step 1: Fill actuals for previous month ---
-        for plan in plans_for_actuals:
-            try:
-                async with task_db_session() as session:
-                    await kpi_planning_service.fill_month_actuals(
-                        session, plan.id, prev_month,
-                    )
-                    await session.commit()
-                    result["actuals_filled"] += 1
-                    task_log.info("Plan %d: actuals filled for month %d", plan.id, prev_month)
-            except Exception as e:
-                result["errors"] += 1
-                task_log.warning("Plan %d: actuals fill failed for month %d: %s", plan.id, prev_month, e)
-
-        # --- Step 1.5: Rebalance enrollment targets (OFFICER PLANS ONLY) ---
-        officer_plans_for_rebalance = [p for p in plans_for_actuals if p.officer_id is not None]
-        for plan in officer_plans_for_rebalance:
-            try:
-                async with task_db_session() as session:
-                    fresh = (await session.execute(
-                        select(KpiPlan)
-                        .options(selectinload(KpiPlan.months))
-                        .where(KpiPlan.id == plan.id)
-                    )).scalar_one_or_none()
-                    if fresh is None or not fresh.is_active:
-                        continue
-                    if _plan_modified_after(fresh, task_start_time):
-                        task_log.info("Plan %d: skip rebalance — modified after task start", plan.id)
-                        continue
-                    await kpi_planning_service.rebalance_enrollment_targets(
-                        session, plan.id, prev_month,
-                    )
-                    await session.commit()
-                    task_log.info("Plan %d: rebalanced for month %d", plan.id, prev_month)
-            except Exception as e:
-                task_log.warning("Plan %d: rebalance failed: %s", plan.id, e)
-
-        # --- Step 2: Recalibrate factors (OFFICER PLANS ONLY — unit plan is baseline) ---
-        failed_plan_ids: set = set()
-        officer_plans_to_recalibrate = [p for p in plans_to_recalibrate if p.officer_id is not None]
-        for plan in officer_plans_to_recalibrate:
-            try:
-                async with task_db_session() as session:
-                    fresh = (await session.execute(
-                        select(KpiPlan)
-                        .options(selectinload(KpiPlan.months))
-                        .where(KpiPlan.id == plan.id)
-                    )).scalar_one_or_none()
-                    if fresh is None or not fresh.is_active:
-                        continue
-                    if _plan_modified_after(fresh, task_start_time):
-                        task_log.info("Plan %d: skip recalibrate — modified after task start", plan.id)
-                        continue
-                    await kpi_planning_service.recalibrate_factors(
-                        session, plan.id, current_month,
-                    )
-                    await session.commit()
-                    task_log.info("Plan %d: recalibrated", plan.id)
-            except Exception as e:
-                failed_plan_ids.add(plan.id)
-                result["errors"] += 1
-                task_log.error("Plan %d: recalibrate/regenerate failed: %s", plan.id, e, exc_info=True)
-
-        # --- Step 3: Sync to KpiConfig/KpiTarget (skip plans that failed step 2) ---
-        for plan in plans_to_sync:
-            if plan.id in failed_plan_ids:
-                task_log.warning("Plan %d: skipping sync (step 2 failed)", plan.id)
-                continue
-            try:
-                async with task_db_session() as session:
-                    plan_result = await session.execute(
-                        select(KpiPlan)
-                        .options(selectinload(KpiPlan.months))
-                        .where(KpiPlan.id == plan.id)
-                    )
-                    fresh_plan = plan_result.scalar_one_or_none()
-                    if fresh_plan is None or not fresh_plan.is_active:
-                        continue
-                    if _plan_modified_after(fresh_plan, task_start_time):
-                        task_log.info("Plan %d: skip sync — modified after task start", plan.id)
-                        continue
-
-                    target_officer = fresh_plan.officer_id
-                    stats = await kpi_planning_service.sync_plan_to_kpi_config(
-                        session, fresh_plan, current_month,
-                        target_officer_id=target_officer,
-                    )
-                    await session.commit()
-
-                    result["synced"] += 1
-                    result["total_officers"] += stats.get("officers_synced", 0)
-                    task_log.info(
-                        "Plan %d: sync complete (%d officers, %d configs)",
-                        plan.id, stats.get("officers_synced", 0),
-                        stats.get("configs_upserted", 0),
-                    )
-            except Exception as e:
-                result["errors"] += 1
-                task_log.error("Plan %d: sync failed: %s", plan.id, e, exc_info=True)
-
-        return result
-
+    today = datetime_helpers.today_vn()
+    fiscal_year, month = (
+        (today.year - 1, 12) if today.month == 1 else (today.year, today.month - 1)
+    )
     result = run_async_task(
-        async_func=_run_plan_sync,
+        async_func=lambda: _fill_plan_actuals(fiscal_year, month, task_log),
         task_name=task_name,
         task_log=task_log,
         validate_keys=["plans", "synced", "errors"],
     )
-
     task_log.info(
-        "KPI plan monthly sync completed: plans=%d, synced=%d, errors=%d, "
-        "officers=%d, actuals_filled=%d",
-        result["plans"], result["synced"], result["errors"],
-        result.get("total_officers", 0), result.get("actuals_filled", 0),
+        "KPI actuals closed for %d/%d: plans=%d, synced=%d, errors=%d",
+        month, fiscal_year, result["plans"], result["synced"], result["errors"],
     )
     return result
 
 
-# ============================================================================
-# KPI Plan Daily Actuals Sync (P4 — 03:15 AM daily)
-# ============================================================================
 @celery_app.task(
     name="sync_kpi_plan_actuals_daily_task",
     bind=True,
@@ -487,79 +254,22 @@ def sync_kpi_plan_monthly_task(self):
     default_retry_delay=300,
 )
 def sync_kpi_plan_actuals_daily_task(self):
-    """
-    Celery Beat daily task — sync current month actuals for all active plans.
-
-    Runs at 03:15 AM daily. For each active KpiPlan (current fiscal year):
-      - Calls fill_month_actuals(plan_id, current_month, allow_current_month=True)
-      - Commit-per-plan isolation (1 failure doesn't block others)
-    """
+    """Celery Beat, 03:15 mỗi ngày: cập nhật thực đạt của tháng đang chạy."""
     task_name = "sync_kpi_plan_actuals_daily_task"
     task_log = logging.getLogger(task_name)
-    task_log.info("Starting daily KPI plan actuals sync...")
 
-    async def _run_daily_sync() -> dict:
-        from sqlalchemy import select
-        from sqlalchemy.orm import selectinload
-        from ..models.config import KpiPlan
-        from ..services import kpi_planning_service
-
-        from zoneinfo import ZoneInfo
-        VN_TZ = ZoneInfo("Asia/Ho_Chi_Minh")
-        now_local = datetime.now(VN_TZ)
-        fiscal_year = now_local.year
-        current_month = now_local.month
-
-        result = {"plans": 0, "synced": 0, "errors": 0}
-
-        # Discover active plans for current fiscal year
-        async with task_db_session() as session:
-            plans_result = await session.execute(
-                select(KpiPlan)
-                .where(
-                    KpiPlan.is_active == True,  # noqa: E712
-                    KpiPlan.fiscal_year == fiscal_year,
-                )
-            )
-            all_plans = list(plans_result.scalars().all())
-
-        result["plans"] = len(all_plans)
-
-        if result["plans"] == 0:
-            task_log.info("No active plans found for year %d", fiscal_year)
-            return result
-
-        task_log.info(
-            "Syncing actuals for %d plans (year=%d, month=%d)",
-            len(all_plans), fiscal_year, current_month,
-        )
-
-        for plan in all_plans:
-            try:
-                async with task_db_session() as session:
-                    await kpi_planning_service.fill_month_actuals(
-                        session, plan.id, current_month,
-                        allow_current_month=True,
-                    )
-                    await session.commit()
-                    result["synced"] += 1
-                    task_log.info("Plan %d: actuals synced for month %d", plan.id, current_month)
-            except Exception as e:
-                result["errors"] += 1
-                task_log.warning("Plan %d: actuals sync failed for month %d: %s", plan.id, current_month, e)
-
-        return result
-
+    today = datetime_helpers.today_vn()
     result = run_async_task(
-        async_func=_run_daily_sync,
+        async_func=lambda: _fill_plan_actuals(
+            today.year, today.month, task_log, allow_current_month=True
+        ),
         task_name=task_name,
         task_log=task_log,
         validate_keys=["plans", "synced", "errors"],
     )
-
     task_log.info(
-        "Daily actuals sync completed: plans=%d, synced=%d, errors=%d",
-        result["plans"], result["synced"], result["errors"],
+        "KPI actuals refreshed for %d/%d: plans=%d, synced=%d, errors=%d",
+        today.month, today.year, result["plans"], result["synced"], result["errors"],
     )
     return result
 

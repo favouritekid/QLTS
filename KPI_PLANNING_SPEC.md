@@ -1,8 +1,42 @@
 # KPI Planning Engine — Reverse-Funnel Spec
 
-> **Trạng thái**: Đã chốt — sẵn sàng implement
-> **Input**: 1 con số (annual enrollment target) → Output: 7 KPI tháng (→ KpiConfig) + 1 KPI năm (→ KpiTarget)
-> **Revision**: v4 — thêm 7 KPI ngày (ops + quality), chống gian lận, rolling metrics
+> **Trạng thái**: đang chạy. **Mục 0 là luật hiện hành.** Các mục sau là bản thiết kế ban đầu, giữ lại công thức và cấu trúc bảng; chỗ nào khác mục 0 thì theo mục 0.
+> **Input**: chỉ tiêu nhập học của năm → Output: chỉ tiêu từng tháng, kèm số ước tính cho các chỉ số khác.
+
+---
+
+## 0. Luật hiện hành
+
+Mã: phép chia và luật giao ở `services/kpi_allocation.py`, mọi thao tác ghi ở `services/kpi_planning_service.py`, đường đọc mục tiêu ở `services/kpi_resolver.py`. Quyền từng đường gọi: `Backend_FastAPI/AUTHORIZATION_MATRIX.md`. Thứ tự tra mục tiêu của cán bộ: `Backend_FastAPI/docs/officer-dashboard-kpi-contract.md`, mục A.
+
+**Chỉ tiêu nhập học**
+
+1. Chỉ nằm ở `kpi_plan` và `kpi_plan_month`. Kế hoạch đơn vị (`officer_id` trống) giữ chỉ tiêu của đơn vị, kế hoạch cán bộ giữ phần đã giao cho từng người. Màn hình đọc thẳng hai bảng này, không có bước đồng bộ sang bảng khác.
+2. Quản trị giao từng người, tổng không vượt chỉ tiêu đơn vị. "Đã giao" cộng mọi kế hoạch cán bộ đang chạy của đơn vị, kể cả người đã nghỉ hoặc chuyển đi, cho tới khi trả về. Đơn vị vốn đã giao vượt từ bản trước thì vẫn hạ dần từng người được, chỉ không vượt thêm.
+3. Chưa giao thì cán bộ thấy "Chưa giao chỉ tiêu". Không lấy số của đơn vị, không lấy số mặc định. Trong năm mà có kế hoạch ở nhiều đơn vị (chuyển đơn vị giữa năm) thì chỉ tiêu của người ấy là tổng các kế hoạch đó. Đây là số của chính người ấy, nên ai xem được người ấy đều thấy cùng một bộ số, không lọc theo đơn vị của người xem; còn mở kế hoạch và lịch sử của đơn vị khác thì vẫn theo quyền đơn vị.
+4. `weight = 0` ở một tháng của kế hoạch cán bộ nghĩa là tháng ấy không giao; khác với tháng có giao mà chỉ tiêu bằng 0. Bản trước còn sót số ở tháng không giao thì lần chia lại hay trả về kế tiếp đưa về 0, nên 12 tháng cộng lại đúng chỉ tiêu năm. Riêng khi các tháng trả về cộng ra số âm (phép chia của bản trước có thể để −1) thì số âm ấy nằm lại ở tháng 12: không có em nào để trả, mà bỏ nó đi thì 12 tháng cộng lại hơn chỉ tiêu năm.
+5. Tháng trước tháng đang mở (giờ Việt Nam) và năm đã qua là đã chốt: mọi thao tác ghi bị từ chối. "Đang mở" tính ở lúc ghi, sau khi đã khoá và đọc xong hết, nên thao tác phải chờ qua nửa đêm cuối tháng thì theo tháng mới. Sửa giữa năm thì chỉ chia lại từ tháng đang mở; các tháng trước giữ nguyên chỉ tiêu đã giao, không thay bằng số đạt được.
+6. Trả về: phần từ tháng trả về trở đi quay lại đơn vị, phần các tháng trước vẫn tính cho cán bộ. Chỉ tiêu năm của người ấy chỉ hạ, không bao giờ tăng, thấp nhất là 0. Không còn em nào thì kế hoạch ấy bị xoá mềm.
+7. Còn kế hoạch cán bộ thì không xoá được kế hoạch đơn vị. Sang năm mới chỉ chép kế hoạch đơn vị, không chép kế hoạch cán bộ.
+
+**Mục tiêu khác**
+
+8. Tư vấn/ngày, ba tỷ lệ, SLA và thời gian phản hồi chỉ lấy số do người đặt (ô đặt tay trong kế hoạch, định mức `kpi_config`), cuối cùng là mặc định của danh mục.
+9. Số suy ngược từ chỉ tiêu nhập học (công thức ở mục 1) là số ƯỚC TÍNH: chỉ hiện ở màn hình lập kế hoạch, không thành mục tiêu của cán bộ. Hệ số `k_t`, `L_t`, `C_t` giữ giá trị đang lưu, máy không tự hiệu chỉnh.
+10. Đặt tay trên kế hoạch đơn vị là mức cho MỖI cán bộ của đơn vị.
+
+**Ghi**
+
+11. Mọi thao tác ghi, kể cả tác vụ điền số thực tế hằng đêm, khoá hàng kế hoạch đơn vị trước khi đọc, nên hai thao tác trong cùng đơn vị, cùng năm luôn nối đuôi nhau.
+12. Mọi thao tác ghi để lại vết trong cùng giao dịch; sửa, xoá, giao, trả về, đặt tay đều bắt buộc lý do. Đổi tỷ trọng thì từng cán bộ bị chia lại cũng có vết, kể cả khi số em làm tròn vẫn y nguyên. Tháng đổi giữa giao và không giao cũng vậy: tháng không giao ghi trống, số bản trước để sót ở đó ghi riêng (`leftover_targets`).
+13. Giao và trả về gửi kèm chỉ tiêu mà người bấm đang thấy (`current_target`). Trả về gửi thêm số em sẽ trả đang hiện trong hộp (`expected_return`, lấy ở `returnable` của bảng chỉ tiêu), vì đổi tỷ trọng thì chỉ tiêu năm y nguyên mà số em giữa các tháng đã khác. Khác số thật là có người vừa đổi trước: máy chủ từ chối (409), giao diện bắt xem số mới rồi mới cho làm tiếp.
+
+**Số thực đạt**
+
+14. Số đã nhập học trong năm đếm theo ngày Việt Nam, từ 0 giờ ngày 1/1 tới hết ngày ghi cạnh con số (`as_of`), muộn nhất là hôm nay.
+15. Số lượt tư vấn mỗi ngày chia cho ngày công của NGƯỜI, không phải của từng kế hoạch. Tháng bị hai đơn vị cùng giao (chỉ có ở dữ liệu bản trước) thì cộng ngày công đặt tay của hai bên, không quá lịch; mỗi bên vẫn chỉ đếm số lượt ở đơn vị của mình, nên cộng hai số trung bình lại là đúng. Tháng đang chạy chỉ tính những ngày đã qua.
+
+Bảng `kpi_target` và các hàng `kpi_config` có `source_plan_id` là dữ liệu của bản trước: giữ nguyên, không đọc và không ghi.
 
 ---
 
@@ -25,12 +59,12 @@ Admin nhập: enrollments_annual = 300
 
 ### 3 lớp KPI
 
-| Lớp | KPI codes | Logic | Sync target | Auto-calibrate? |
-|-----|-----------|-------|-------------|-----------------|
-| **Anchor** | `enrollments_annual` | Input trực tiếp | → `KpiTarget` (annual) | ❌ Admin sửa plan |
-| **Anchor** | `enrollments_monthly` | Phân bổ seasonal từ annual | → `KpiConfig` (monthly) | ❌ Theo weights |
-| **Derived** | `consultations_daily`, `conversion_rate`, `win_rate`, `consultation_effectiveness` | Tính ngược từ M_t + k_t/L_t/C_t | → `KpiConfig` (daily/monthly) | ✅ EMA hàng tháng |
-| **Guardrail** | `sla_compliance_rate`, `response_time_hours` | Admin set ở plan-level, giữ nguyên 12 tháng | → `KpiConfig` (monthly/daily) | ❌ Chỉ đổi khi admin sửa plan |
+| Lớp | KPI codes | Logic |
+|-----|-----------|-------|
+| **Anchor** | `enrollments_annual` | Quản trị nhập |
+| **Anchor** | `enrollments_monthly` | Chia theo tỷ trọng mùa vụ |
+| **Derived** | `consultations_daily`, `conversion_rate`, `win_rate`, `consultation_effectiveness` | Suy ngược từ M_t + k_t/L_t/C_t, chỉ là số ước tính |
+| **Guardrail** | `sla_compliance_rate`, `response_time_hours` | Quản trị đặt cho cả kế hoạch đơn vị, giữ nguyên 12 tháng |
 
 ### Định nghĩa biến
 
@@ -52,41 +86,17 @@ consultations_daily_t   = ceil(M_t × k_t / WD_t)        (reverse-funnel, WD_t=0
 conversion_rate_t       = (M_t / L_t) × 100             (reverse-funnel, guard: L_t > 0)
 win_rate_t              = (M_t / C_t) × 100              (reverse-funnel, guard: C_t > 0)
 consultation_effectiveness_t = max(floor, M_t / consulted_closed_t × 100)  (guard: consulted_closed_t > 0)
-sla_compliance_rate_t   = guardrail (e.g. 85%)           (policy)
+sla_compliance_rate_t   = guardrail (e.g. 80%)           (policy)
 response_time_hours_t   = guardrail (e.g. 2h)            (policy)
 ```
 
 ### Reconciliation — đảm bảo sum(M_t) == annual_target (Largest Remainder Method)
 
-```python
-# Bước 1: Tính M_t thô (giữ phần thập phân)
-exact = [annual_target * w for w in weights]
-floored = [math.floor(x) for x in exact]
+Mỗi tháng nhận phần nguyên của `annual_target × weight / tổng weight`, phần còn thiếu cộng 1 cho các tháng có số dư lớn nhất. Tính bằng số nguyên (`kpi_allocation.split`), nên tổng luôn đúng dù tổng tỷ trọng là 0,998 hay 1,002.
 
-# Bước 2: Tính diff cần phân bổ (có thể dương HOẶC âm)
-diff = annual_target - sum(floored)
+### Division-by-zero & NULL semantics
 
-# Bước 3: Sắp xếp tháng theo phần lẻ (remainder) giảm dần
-remainders = [(i, exact[i] - floored[i]) for i in range(12)]
-remainders.sort(key=lambda x: x[1], reverse=True)
-
-if diff > 0:
-    # Bước 4a: Thiếu → cộng 1 cho diff tháng có remainder lớn nhất
-    for i in range(diff):
-        floored[remainders[i][0]] += 1
-elif diff < 0:
-    # Bước 4b: Thừa (tổng weights > 1.0) → trừ 1 cho |diff| tháng có remainder nhỏ nhất
-    for i in range(abs(diff)):
-        floored[remainders[-(i+1)][0]] -= 1
-
-# Kết quả: sum(floored) == annual_target, cả khi tổng weights > 1 hoặc < 1
-# Ví dụ 1: annual=300, weights sum=0.998 → floor sum=293, diff=+7 → cộng 1 cho 7 tháng top remainder
-# Ví dụ 2: annual=300, weights sum=1.002, diff=-1 → trừ 1 cho tháng bottom remainder
-```
-
-### Division-by-zero & NULL semantics (2 lớp)
-
-**Lớp 1: Planning internal (`kpi_plan_month`)** — nullable, ghi nhận "không tính được"
+`kpi_plan_month` để trống khi không tính được:
 
 ```python
 # Rule duy nhất: WD_t cho phép = 0 (tháng nghỉ toàn bộ)
@@ -110,28 +120,7 @@ win_rate = NULL
 consultation_effectiveness = floor
 ```
 
-**Lớp 2: Dashboard contract (`KPIStats`, `KpiConfig`)** — non-null, luôn trả số
-
-```python
-# Dashboard schemas hiện tại dùng non-null float (KPIStats.win_rate: float = 0.0)
-# KHÔNG đổi contract này. Giữ backward compatible.
-
-# Sync job xử lý NULL → 0:
-# Khi kpi_plan_month field = NULL:
-#   → Sync job upsert KpiConfig với target_value=0 (không skip)
-#   → Tránh fallback về DEFAULT_KPIS tạo target "ảo"
-#     (VD: WD_t=0 → skip → default consultations_daily=10 → vô nghĩa)
-#   → Dashboard hiện target=0, actual=0 → "tháng này không có chỉ tiêu"
-
-# Admin Planning UI (GET /plans/{id}) — dùng schema riêng:
-#   → Response trả Optional[float] cho derived fields
-#   → Admin UI hiện "N/A" khi NULL
-#   → Không ảnh hưởng officer dashboard schema
-```
-
-> **Tóm tắt**: NULL chỉ tồn tại trong `kpi_plan_month` table và Admin Planning API.
-> Officer dashboard contract (`KPIStats`, `get_kpi_target()`) **không thay đổi** — luôn non-null.
-> Sync job ghi `target_value=0` khi planning NULL → dashboard hiện 0 thay vì default ảo.
+Màn hình lập kế hoạch hiện "N/A". Trang cán bộ không đọc các ô ước tính này nên không bị ảnh hưởng.
 
 ---
 
@@ -139,30 +128,7 @@ consultation_effectiveness = floor
 
 ### 2.1 Scope & Inheritance
 
-```
-Officer KpiPlanMonth  →  Unit KpiPlanMonth  →  Global KpiConfig  →  DEFAULT_KPIS
-   (nếu có)                (mặc định)           (fallback)          (hardcode)
-```
-
-- **Unit plan** = mặc định. Manager tạo plan cho unit, áp dụng tất cả officers.
-- **Officer override** = tùy chọn per tháng. Khi officer cần target cá nhân hóa.
-- **Officer plan** khi có: override **toàn bộ 7 KPI tháng** cho tháng đó (không partial merge với unit plan). Lý do: tránh logic kế thừa phức tạp, admin set rõ ràng.
-- Sync job: lấy effective target theo inheritance chain trên.
-
-#### Bảng precedence cho 1 KPI field cụ thể (VD: `consultations_daily` tháng T3)
-
-| # | Source | Điều kiện | Ví dụ |
-|---|--------|-----------|-------|
-| 1 | **Officer plan month field override** | Officer plan tồn tại + field nằm trong `overridden_fields` | Admin override Officer A T3: `consultations_daily = 20` |
-| 2 | **Officer plan month derived** | Officer plan tồn tại + field KHÔNG trong `overridden_fields` | Officer A plan tính ra `consultations_daily = 13` |
-| 3 | **Unit plan month field override** | Không có officer plan + field nằm trong `overridden_fields` | Manager override unit T3: `consultations_daily = 15` |
-| 4 | **Unit plan month derived** | Không có officer plan + field KHÔNG trong `overridden_fields` | Unit plan tính ra `consultations_daily = 12` |
-| 5 | **Global KpiConfig** | Không có plan nào (hoặc plan inactive) | Admin set global `consultations_daily = 10` |
-| 6 | **DEFAULT_KPIS (hardcode)** | Không có KpiConfig record | `DEFAULT_KPIS["consultations_daily"] = 10` |
-
-> **Quy tắc**: Đi từ trên xuống, dừng ở level đầu tiên tìm thấy giá trị.
-> Officer plan khi có sẽ bỏ qua toàn bộ unit plan (không partial merge).
-> `overridden_fields` chỉ ảnh hưởng bên trong cùng 1 plan (sync job skip recalculate field đó).
+Xem mục 0. Kế hoạch cán bộ không thay thế kế hoạch đơn vị: ô nào không đặt tay thì tra tiếp xuống định mức và kế hoạch đơn vị.
 
 ### 2.2 Mặc định năm đầu (chưa có data lịch sử)
 
@@ -173,59 +139,20 @@ Officer KpiPlanMonth  →  Unit KpiPlanMonth  →  Global KpiConfig  →  DEFAUL
 | `C_t` | `3 × M_t` | Win rate target mặc định ~33.3% |
 | `consultation_effectiveness` floor | 50% | Khi chưa đủ data |
 
-> **Cần thêm** `win_rate` vào `DEFAULT_KPIS` trong `kpi_service.py` (hiện chỉ có 7 codes, thiếu `win_rate`):
-> ```python
-> DEFAULT_KPIS["win_rate"] = 33  # 33% — consistent với C_t = 3 × M_t
-> ```
-
-### 2.3 Auto-calibration (từ tháng thứ 4+)
-
-- **Nguồn**: Rolling 3 tháng gần nhất (EMA — Exponential Moving Average)
-- **Damping**: Giới hạn thay đổi ±15%/tháng so với tháng trước
-- **Lần đầu từ default**: Cho phép ±30% (vì default có thể xa thực tế)
-- **Không áp dụng cho**: Ô đã override thủ công (field nằm trong `overridden_fields`)
-
-```python
-# EMA calculation
-k_new = 0.5 * k_actual_this_month + 0.3 * k_prev + 0.2 * k_prev_prev
-
-# Damping
-if is_first_calibration:  # Lần đầu chuyển từ default sang actual
-    k_clamped = clamp(k_new, k_current * 0.70, k_current * 1.30)
-else:
-    k_clamped = clamp(k_new, k_current * 0.85, k_current * 1.15)
-```
-
-#### Fallback khi < 3 tháng data
-
-```python
-if months_with_data == 0:
-    return default_value  # k=7, L=6×M, C=3×M
-
-if months_with_data == 1:
-    k_new = k_actual_month_1  # Dùng trực tiếp, không EMA
-
-if months_with_data == 2:
-    k_new = 0.6 * k_actual_month_2 + 0.4 * k_actual_month_1
-
-if months_with_data >= 3:
-    k_new = 0.5 * k_month_3 + 0.3 * k_month_2 + 0.2 * k_month_1  # Full EMA
-```
-
 ### 2.4 Working days
 
 - **Tự động**: Thứ 2-7 (T2-T7), loại trừ ngày lễ VN từ bảng `holiday_calendar`
 - **Admin override**: Có thể sửa WD_t per tháng (bù ngày làm đặc biệt)
 - **Audit**: Lưu `overridden_by`, `overridden_at` khi sửa
-- **Cho phép WD_t = 0**: Tháng toàn nghỉ lễ → derived KPIs = NULL trong `kpi_plan_month`, sync upsert `target_value=0` vào KpiConfig (xem section 1 "Division-by-zero & NULL semantics")
+- **Cho phép WD_t = 0**: Tháng toàn nghỉ lễ → derived KPIs = NULL trong `kpi_plan_month` (xem section 1 "Division-by-zero & NULL semantics")
 
 ### 2.5 Override KPI derived — Per-field granularity
 
 - **Cho phép**: Admin/Manager override bất kỳ KPI derived nào per tháng
 - **Granularity**: Override theo **từng field**, không phải cả row
 - **Bắt buộc**: `override_reason`, `overridden_by`, `overridden_at`, `overridden_fields` (JSONB)
-- **Sync protection**: Job monthly KHÔNG ghi đè field nằm trong `overridden_fields`
-- **Reset**: Admin có thể "reset về auto" → xóa field khỏi `overridden_fields`, job tính lại field đó
+- **Tính lại**: KHÔNG ghi đè field nằm trong `overridden_fields`
+- **Reset**: xóa field khỏi `overridden_fields`; mục tiêu trở về số ước tính, ngày công trở về lịch
 - **IDOR**: Xem section 2.6 bên dưới
 
 ### 2.6 Security: IDOR Dependencies (MANDATORY)
@@ -323,16 +250,6 @@ ALTER TABLE kpi_config
 > **Backward compatible**: Existing integer values trong KpiConfig (e.g. 10, 85) tự cast sang
 > NUMERIC (10.00, 85.00). Code hiện tại so sánh `>`, `<` vẫn hoạt động.
 
-```python
-# Schema/API changes CHỈ cho KpiConfig:
-#   KpiConfigCreate.target_value: int → float (Pydantic)
-#   KpiConfigResponse.target_value: int → float
-#   get_kpi_target() return type: int → float
-#   get_all_kpi_targets() return type: Dict[str, int] → Dict[str, float]
-#
-# KpiTarget/KpiMonthlySnapshot schemas: KHÔNG ĐỔI (giữ int)
-```
-
 ### 3.2 Bảng mới: `kpi_plan`
 
 ```sql
@@ -404,7 +321,7 @@ CREATE TABLE kpi_plan_month (
 
     -- Per-field override tracking
     -- Ví dụ: {"consultations_daily": true, "win_rate": true}
-    -- Sync job chỉ skip field nằm trong JSONB này, các field khác vẫn recalculate
+    -- Tính lại chỉ chừa field nằm trong JSONB này
     overridden_fields       JSONB NOT NULL DEFAULT '{}',
     override_reason         TEXT,           -- DB nullable, nhưng API enforce NOT NULL khi overridden_fields != '{}'
     overridden_by           INTEGER REFERENCES "user"(id),  -- idem
@@ -472,20 +389,13 @@ INSERT INTO holiday_calendar (date, name, year, is_recurring) VALUES
 
 ### 4.1 `seasonal_weights`
 
-```python
-def validate_seasonal_weights(weights: list[float]) -> None:
-    """Validate trước khi save vào kpi_plan.seasonal_weights."""
-    assert len(weights) == 12, "Phải có đúng 12 phần tử"
-    assert all(w > 0 for w in weights), "Mỗi weight phải > 0"
-    total = sum(weights)
-    assert 0.99 <= total <= 1.01, f"Tổng weights = {total}, phải ∈ [0.99, 1.01]"
-```
+- Đúng 12 số, mỗi số lớn hơn 0, tổng trong khoảng 0,99 tới 1,01 (`kpi_allocation.validated_weights`)
+- Làm tròn 4 chữ số thập phân trước khi lưu; gửi lại số cũ là không đổi gì
 
 ### 4.2 `annual_enrollment_target`
 
-- Tối thiểu: 1
-- Tối đa: 10000 (configurable, phòng nhập nhầm)
-- Phải là số nguyên dương
+- Số nguyên từ 1 tới 10.000
+- Không thấp hơn phần đã giao cho cán bộ của đơn vị
 
 ### 4.3 Guardrails
 
@@ -501,156 +411,33 @@ def validate_seasonal_weights(weights: list[float]) -> None:
 > **Ngoại lệ duy nhất**: Celery tasks tự quản session → được phép `commit()`.
 > Xem `Backend_FastAPI/CLAUDE.md` — "Router commits, Service flushes".
 
-### 5.1 `kpi_planning_service.py` — Engine chính
+### 5.1 `kpi_planning_service.py`
 
-```python
-# Các hàm chính:
-# ⚠️ Tất cả hàm dưới đây chỉ flush(), KHÔNG commit().
-# Return type: Tuple[result, Optional[Callable]] — theo pattern (result, post_commit_callback).
+Mọi thao tác ghi khoá kế hoạch đơn vị trước, kiểm luật bằng `kpi_allocation`, tính lại ngày công và số ước tính của các tháng bị đổi, rồi ghi vết. Chỉ `flush()`; trả về `(kết quả, callback)`.
 
-async def create_plan(db, unit_id, fiscal_year, annual_target,
-                      guardrails, seasonal_weights=None, created_by=None):
-    """
-    Tạo plan mới → auto-generate 12 KpiPlanMonth records.
-    Nếu seasonal_weights = None → dùng DEFAULT_ENROLLMENT_WEIGHTS.
-    Validate: seasonal_weights, annual_target range.
-    Reconciliation: Largest Remainder đảm bảo sum(M_t) == annual_target.
-    """
-
-async def generate_monthly_kpis(db, plan_id):
-    """
-    Từ plan → tính 12 bộ KPI.
-    Với mỗi tháng t:
-      1. M_t = round(annual × weight_t) + Largest Remainder reconciliation
-      2. WD_t = count_working_days(year, month) — từ holiday_calendar
-      3. k_t = get_k_factor(officer_id, month) hoặc default 7
-      4. L_t = lead_forecast hoặc 6 × M_t
-      5. C_t = close_forecast hoặc 3 × M_t
-      6. Tính 4 derived KPIs (với division-by-zero → NULL guards)
-    Skip field nằm trong overridden_fields (per-field, không skip cả row).
-    """
-
-async def preview_plan(db, unit_id, fiscal_year, annual_target,
-                       guardrails, seasonal_weights=None):
-    """
-    Dry-run: tính 12 bộ KPI KHÔNG persist.
-    Trả về cấu trúc giống GET /plans/{id} nhưng không tạo record.
-    Frontend gọi endpoint này (debounced) khi admin kéo thanh weights.
-    ⚠️ KHÔNG có db.flush() — pure computation, read-only.
-    """
-
-async def recalibrate_factors(db, plan_id, up_to_month):
-    """
-    Auto-calibration: dùng actual data 3 tháng gần nhất → update k_t, L_t, C_t.
-    Damping: ±15% max change (±30% cho lần đầu từ default).
-    Fallback: < 3 tháng data → simple average thay vì EMA.
-    Chỉ update tháng future, không sửa tháng đã qua.
-
-    Phát hiện is_first_calibration:
-      Truy vấn: có tồn tại kpi_plan_month nào thuộc plan scope (cùng unit/officer)
-      có actual_enrollments IS NOT NULL không?
-      - Nếu KHÔNG → is_first_calibration = True → damping ±30%
-      - Nếu CÓ → is_first_calibration = False → damping ±15%
-    """
-
-async def update_plan(db, plan_id, annual_target=None, weights=None,
-                      guardrails=None, user_id=None):
-    """
-    Sửa plan metadata.
-    Nếu sửa annual_target giữa năm:
-      - Redistribute cho tháng current + future (giữ nguyên actual tháng đã qua)
-      - remaining = new_target - sum(actual_enrollments tháng đã qua)
-      - Phân bổ remaining theo weights (re-normalize weights cho tháng còn lại)
-    Nếu sửa weights hoặc guardrails:
-      - Regenerate derived KPIs cho tháng future (skip overridden_fields)
-    """
-
-async def override_month_kpi(db, plan_month_id, overrides: dict, reason, user_id):
-    """
-    Admin override 1+ KPI cho tháng cụ thể.
-    overrides = {"consultations_daily": 16, "win_rate": 40.0}
-    Merge vào overridden_fields, lưu reason + who + when.
-    """
-
-async def reset_month_override(db, plan_month_id, fields: list[str] | None, user_id):
-    """
-    Reset override.
-    fields = None → reset tất cả → clear overridden_fields → recalculate toàn bộ.
-    fields = ["consultations_daily"] → chỉ xóa field đó, giữ các override khác.
-    """
-
-async def sync_plan_to_kpi_config(db, plan_id, month):
-    """
-    Với mỗi officer active trong unit:
-      1. Tìm officer plan → nếu có, dùng officer plan targets
-      2. Nếu không → dùng unit plan targets
-      3. Upsert KpiConfig PER OFFICER (không giữ unit-level record)
-         → 7 KPI tháng vào KpiConfig (per officer, per month)
-         → 1 KPI năm vào KpiTarget (enrollments_annual)
-    Ghi effective_month/year + source_plan_id.
-    Khi derived KPI = NULL (WD_t=0, M_t=0): COALESCE(NULL, 0) → upsert target_value=0
-    Dashboard đọc từ KpiConfig per officer như bình thường.
-    """
-
-async def deactivate_plan(db, plan_id, user_id):
-    """
-    Soft delete: set is_active = FALSE.
-    Cleanup: xóa KpiConfig records được tạo bởi plan này cho tháng future.
-    Tháng đã qua giữ nguyên (data lịch sử).
-    """
-
-async def fill_month_actuals(db, plan_id, month):
-    """
-    Cuối tháng: điền tất cả actual fields:
-      - actual_enrollments
-      - actual_consultations_avg
-      - actual_conversion_rate
-      - actual_win_rate
-      - actual_consultation_effectiveness
-      - actual_sla_compliance_rate
-    Từ repository queries.
-    """
-```
+| Hàm | Việc |
+|-----|------|
+| `create_plan`, `clone_plan` | Lập kế hoạch đơn vị, chép sang năm khác; luôn chia đủ 12 tháng |
+| `update_plan` | Sửa chỉ tiêu, tỷ trọng, SLA, giờ phản hồi; chia lại từ tháng đang mở |
+| `delete_plan` | Xoá mềm kế hoạch đơn vị khi không còn kế hoạch cán bộ |
+| `regenerate_plan` | Tính lại ngày công và số ước tính sau khi sửa lịch nghỉ, không đổi chỉ tiêu |
+| `preview_plan` | Xem trước bằng đúng các hàm của lúc lưu, không ghi gì |
+| `allocate_officers` | Giao mới, sửa, giao tiếp cho một hay nhiều cán bộ, cả loạt trong một giao dịch |
+| `suggest_allocations` | Gợi ý chia đều, chỉ đọc. Trong số đang chọn có người không còn nhận được thì từ chối, nêu tên và lý do |
+| `release_officer` | Trả phần còn lại của một cán bộ về đơn vị |
+| `override_months`, `override_working_days`, `reset_month_override` | Đặt tay và bỏ đặt tay từng tháng |
+| `list_plan_history` | Ai đã đổi gì, lúc nào, vì sao |
+| `fill_month_actuals` | Điền số thực đạt của một tháng |
 
 ### 5.2 `calendar_service.py` — Working days
 
 ```python
-async def count_working_days(db, year: int, month: int) -> int:
+async def count_working_days(db, year: int, month: int, *, before: date | None = None) -> int:
     """
     Đếm ngày T2-T7 trong tháng, trừ ngày lễ từ holiday_calendar.
     Bao gồm cả ngày lễ is_recurring=TRUE (match theo tháng/ngày)
     và is_recurring=FALSE (match theo date chính xác).
-    """
-
-async def get_working_days_override(db, plan_month_id) -> int | None:
-    """
-    Nếu admin override WD → trả về override value.
-    """
-```
-
-### 5.3 `historical_metrics_service.py` — Tính k_t/L_t/C_t từ data
-
-```python
-async def get_historical_k_factor(db, officer_id, unit_id, months_back=3):
-    """
-    k_t = total_consultations / total_enrollments trong N tháng gần nhất.
-    ⚠️ PHẢI loại method='system' khi đếm consultations (dùng IS DISTINCT FROM).
-    Admission flow tạo system consultations → nếu không loại, k_t bị phình.
-    Guard: nếu total_enrollments = 0 → return default (7).
-    Dùng EMA: 0.5 × month[-1] + 0.3 × month[-2] + 0.2 × month[-3]
-    Fallback < 3 tháng: xem section 2.3.
-    """
-
-async def get_historical_lead_count(db, officer_id, unit_id, target_month):
-    """
-    L_t = avg leads mới/tháng trong 3 tháng cùng kỳ hoặc 3 tháng gần nhất.
-    Guard: nếu không có data → return 6 × M_t (default).
-    """
-
-async def get_historical_close_count(db, officer_id, unit_id, target_month):
-    """
-    C_t = avg leads đóng/tháng (won + lost).
-    Guard: nếu không có data → return 3 × M_t (default).
+    Có `before` thì chỉ đếm các ngày trước ngày ấy.
     """
 ```
 
@@ -658,39 +445,12 @@ async def get_historical_close_count(db, officer_id, unit_id, target_month):
 
 ## 6. Celery Jobs
 
-### Job 1: `sync_kpi_plan_monthly` — Ngày 1 mỗi tháng, 02:00 AM
+Hai tác vụ trong `tasks/cache_tasks.py`, chỉ điền số thực đạt, không đổi chỉ tiêu hay mục tiêu nào. Mỗi kế hoạch lưu riêng, một kế hoạch lỗi không ảnh hưởng kế hoạch khác.
 
-> **Lịch chạy**: 02:00 AM ngày 1 (KHÔNG 00:00/00:01). Lý do: đảm bảo mọi transaction
-> của tháng trước đã kết thúc (CRM webhook, late-night operations, timezone offset).
-> Celery Beat config: `crontab(hour=2, minute=0, day_of_month=1)`
-
-```python
-@celery_app.task
-def sync_kpi_plan_monthly():
-    """
-    ⚠️ Celery task — tự quản session, ĐƯỢC PHÉP commit().
-
-    1. Tìm tất cả KpiPlan WHERE is_active = TRUE AND fiscal_year = current year
-    2. Với mỗi plan:
-       a. fill_month_actuals(prev_month) — điền actual tháng trước
-       b. recalibrate_factors(current_month) — hiệu chỉnh k/L/C nếu có data
-       c. generate_monthly_kpis() — regenerate future months (skip overridden_fields)
-       d. sync_plan_to_kpi_config(current_month) — push targets vào KpiConfig
-    3. Lưu ý: plan có is_active = FALSE → skip hoàn toàn
-    4. Commit sau mỗi plan (isolate failures — 1 plan lỗi không ảnh hưởng plan khác)
-    """
-```
-
-### Job 2: `sync_kpi_plan_actuals_daily` — Hàng ngày (bổ sung job YTD hiện có)
-
-```python
-@celery_app.task
-def sync_kpi_plan_actuals_daily():
-    """
-    Update actual_enrollments MTD cho tháng hiện tại.
-    Cho phép dashboard hiện progress vs monthly target real-time.
-    """
-```
+| Tác vụ | Lịch | Việc |
+|--------|------|------|
+| `sync_kpi_plan_monthly_task` | Ngày 1 hằng tháng | `fill_month_actuals` cho tháng vừa xong |
+| `sync_kpi_plan_actuals_daily_task` | Hằng ngày | `fill_month_actuals` cho tháng đang chạy, tính tới hết hôm qua |
 
 ---
 
@@ -701,38 +461,39 @@ def sync_kpi_plan_actuals_daily():
 > Khi admin kéo slider weights → frontend gọi `POST /plans/preview` (debounced 300ms)
 > → backend trả về 12 bộ KPI → frontend chỉ render.
 
-### Planning CRUD (`/api/admin/kpi-planning`)
+### Kế hoạch (`/api/admin/kpi-planning`)
 
-| Method | Endpoint | Mô tả | Auth | IDOR |
-|--------|----------|-------|------|------|
-| `POST` | `/plans` | Tạo plan mới (annual target + weights + guardrails) | Admin | - |
-| `GET` | `/plans` | List plans (filter by unit, year, pagination) | Admin/Manager | Manager: chỉ unit mình |
-| `GET` | `/plans/{id}` | Chi tiết plan + 12 months | Admin/Manager | Manager: chỉ unit mình |
-| `PUT` | `/plans/{id}` | Sửa annual target / weights / guardrails (xem section 5.1 `update_plan`) | Admin | - |
-| `DELETE` | `/plans/{id}` | Soft delete + cleanup KpiConfig future (xem section 5.1 `deactivate_plan`) | Admin | - |
-| `POST` | `/plans/{id}/regenerate` | Force recalculate derived KPIs KHÔNG thay đổi input (skip overridden_fields) | Admin | - |
-| `POST` | `/plans/preview` | Preview KPIs dry-run (body = annual_target + weights + guardrails, không persist). Frontend gọi debounced khi admin kéo slider | Admin/Manager | - |
-| `POST` | `/plans/{id}/clone` | Clone plan sang fiscal_year mới (copy weights + guardrails, reset actuals) | Admin | - |
+| Method | Endpoint | Mô tả |
+|--------|----------|-------|
+| `POST` | `/plans` | Lập kế hoạch đơn vị |
+| `GET` | `/plans` | Danh sách, lọc theo năm, đơn vị, cán bộ |
+| `GET` | `/plans/{id}` | Chi tiết kèm 12 tháng |
+| `PUT` | `/plans/{id}` | Sửa kế hoạch đơn vị, kèm lý do |
+| `DELETE` | `/plans/{id}` | Xoá mềm kế hoạch đơn vị, kèm lý do |
+| `GET` | `/plans/{id}/history` | Lịch sử thay đổi |
+| `POST` | `/plans/{id}/clone` | Chép kế hoạch đơn vị sang năm khác |
+| `POST` | `/plans/{id}/regenerate` | Tính lại ngày công và số ước tính |
+| `POST` | `/plans/preview` | Xem trước, không ghi. Frontend gọi debounced |
+| `POST` | `/plans/{id}/allocations` | Giao chỉ tiêu cho cán bộ, kèm lý do |
+| `GET` | `/plans/{id}/allocations/suggestion` | Gợi ý chia đều |
+| `POST` | `/plans/{id}/release` | Trả chỉ tiêu của một cán bộ về đơn vị, kèm lý do |
+| `PUT` | `/months/{id}/override` | Đặt tay mục tiêu của một tháng, kèm lý do |
+| `PUT` | `/months/batch-override` | Đặt cùng mức cho nhiều tháng, cả loạt được hoặc cả loạt không |
+| `POST` | `/months/{id}/reset` | Bỏ đặt tay; ngày công thì chỉ quản trị bỏ được |
+| `PUT` | `/months/{id}/working-days` | Đặt tay ngày công |
 
-### Monthly Override (`/api/admin/kpi-planning/months`)
+Bảng chỉ tiêu của cả trường: `GET /api/admin/kpi-setup/coverage?fiscal_year=`.
 
-| Method | Endpoint | Mô tả | Auth | IDOR |
-|--------|----------|-------|------|------|
-| `PUT` | `/months/{id}/override` | Override 1+ KPI fields cho 1 tháng (+ reason) | Admin/Manager | Manager: chỉ unit mình |
-| `POST` | `/months/{id}/reset` | Reset override (all hoặc specific fields) → recalculate | Admin/Manager | Manager: chỉ unit mình |
-| `PUT` | `/months/{id}/working-days` | Override working days | Admin | - |
-| `PUT` | `/months/batch-override` | Override cùng fields cho nhiều tháng (VD: T6-T9) | Admin | - |
+### Lịch nghỉ (`/api/admin/kpi-planning/holidays`)
 
-### Holiday Calendar (`/api/admin/calendar`)
-
-| Method | Endpoint | Mô tả | Auth |
-|--------|----------|-------|------|
-| `GET` | `/holidays` | List holidays (filter by year, pagination) | Admin/Manager |
-| `GET` | `/holidays/status/{year}` | Kiểm tra năm đã có đủ lịch lễ chưa (xem bên dưới) | Admin/Manager |
-| `POST` | `/holidays` | Thêm ngày lễ | Admin |
-| `PUT` | `/holidays/{id}` | Sửa ngày lễ | Admin |
-| `DELETE` | `/holidays/{id}` | Xóa ngày lễ | Admin |
-| `POST` | `/holidays/seed/{year}` | Seed ngày lễ recurring cho năm mới (copy từ is_recurring=TRUE) | Admin |
+| Method | Endpoint | Mô tả |
+|--------|----------|-------|
+| `GET` | `/holidays` | Danh sách, lọc theo năm |
+| `GET` | `/holidays/status/{year}` | Năm ấy đã đủ lịch nghỉ chưa (xem bên dưới) |
+| `POST` | `/holidays` | Thêm ngày nghỉ |
+| `PUT` | `/holidays/{id}` | Sửa ngày nghỉ |
+| `DELETE` | `/holidays/{id}` | Xoá ngày nghỉ |
+| `POST` | `/holidays/seed/{year}` | Chép các ngày nghỉ cố định sang năm mới |
 
 #### Holiday Calendar Warning (rủi ro vận hành)
 
@@ -767,179 +528,21 @@ def check_next_year_holidays():
 
 ## 8. Integration với hệ thống hiện có
 
-### 8.1 Canonical KPI code mapping
+### 8.1 Mã chỉ số
 
-> **Vấn đề hiện tại**: Codebase dùng lẫn lộn nhiều mã KPI legacy.
-> Cần chuẩn hóa toàn bộ trước khi planning sync bắt đầu ghi dữ liệu.
+Tám mã, tên hiển thị, mặc định và luật so sánh ở `services/kpi_catalog.py`; giao diện đọc qua `GET /api/meta/kpi-catalog`.
 
-```python
-# CANONICAL KPI CODES — single source of truth
-KPI_CODES = {
-    "consultations_daily":        {"period_type": "daily",   "table": "KpiConfig"},
-    "conversion_rate":            {"period_type": "monthly", "table": "KpiConfig"},
-    "win_rate":                   {"period_type": "monthly", "table": "KpiConfig"},
-    "consultation_effectiveness": {"period_type": "monthly", "table": "KpiConfig"},
-    "enrollments_monthly":        {"period_type": "monthly", "table": "KpiConfig"},
-    "sla_compliance_rate":        {"period_type": "monthly", "table": "KpiConfig"},
-    "response_time_hours":        {"period_type": "daily",   "table": "KpiConfig"},
-    "enrollments_annual":         {"period_type": "annual",  "table": "KpiTarget"},
-}
-```
-
-#### Legacy codes cần khử (Phase A0)
-
-| Legacy code | Canonical code | File(s) cần sửa |
-|-------------|---------------|-----------------|
-| `"enrollments"` | `"enrollments_annual"` | `kpi_service.py:112,288`, `officer_service.py:823` |
-| `"response_time"` | `"response_time_hours"` | `frontend/admin/kpi-config/page.tsx:121` |
-| `"enrollments"` (KpiTarget DB) | `"enrollments_annual"` | Data migration SQL |
-| `"enrollments"` (admin UI default) | `"enrollments_annual"` | `frontend/admin/kpi-config/page.tsx:118,223,309,392,640` |
-
-```sql
--- Data migration (Phase A0)
-UPDATE kpi_target SET kpi_code = 'enrollments_annual' WHERE kpi_code = 'enrollments';
-UPDATE kpi_config SET kpi_code = 'response_time_hours' WHERE kpi_code = 'response_time';
-```
-
-#### Admin KPI Config UI — transition strategy (Phase A0 → Phase C)
-
-> **Vấn đề**: `admin/kpi-config/page.tsx` hiện cho phép admin CRUD KPI targets thủ công.
-> Sau khi Planning Engine (Phase A) đi vào hoạt động, UI này sẽ conflict với sync job
-> (admin set thủ công → sync job ghi đè, hoặc ngược lại).
-
-| Giai đoạn | `admin/kpi-config` | `admin/kpi-planning` (mới) |
-|-----------|--------------------|-----------------------------|
-| **A0** | Sửa legacy codes, thêm disclaimer "Sẽ được thay thế bởi KPI Planning" | Chưa có |
-| **Phase A** | **Read-only** — chỉ xem KpiConfig hiện tại, không cho create/edit | Bắt đầu dùng — tạo plan, preview |
-| **Phase C** | **Ẩn khỏi menu** (giữ code, không xóa) | UI chính cho quản lý KPI |
-
-```typescript
-// Phase A: admin/kpi-config/page.tsx
-// Thêm banner + disable mutation buttons
-const isLegacy = true; // Set true khi planning engine active
-// <Alert>KPI targets hiện được quản lý tự động qua KPI Planning. Trang này chỉ hiển thị.</Alert>
-```
-
-### 8.2 Flow tổng thể
+### 8.2 Đường đi của số liệu
 
 ```
-┌─────────────────────────────────────────────────────────────┐
-│  ADMIN UI: KPI Planning                                     │
-│  Input: annual_target=300, weights, guardrails               │
-└───────────────────┬─────────────────────────────────────────┘
-                    ↓
-┌─────────────────────────────────────────────────────────────┐
-│  KpiPlan + KpiPlanMonth (12 records)                        │
-│  Derived: consultations_daily, conversion_rate, win_rate... │
-└───────────────────┬─────────────────────────────────────────┘
-                    ↓  Celery sync (ngày 1 mỗi tháng)
-┌─────────────────────────────────────────────────────────────┐
-│  KpiConfig (existing) — target_value: NUMERIC(12,2)         │
-│  Upsert: kpi_code + target_value + unit_id/officer_id       │
-│  + source_plan_id (FK → kpi_plan, nullable)                 │
-│  ← Dashboard reads from here via get_kpi_target()           │
-│  ← Soft-delete cleanup dùng source_plan_id để xác định      │
-└───────────────────┬─────────────────────────────────────────┘
-                    ↓
-┌─────────────────────────────────────────────────────────────┐
-│  Officer Dashboard                                          │
-│  - KPI cards dùng target từ KpiConfig                       │
-│  - Recommendation engine dùng KpiConfig-driven thresholds   │
-│  - Annual progress dùng KpiTarget (kpi_code=enrollments_annual) │
-└─────────────────────────────────────────────────────────────┘
+Quản trị lập kế hoạch đơn vị, giao cho từng cán bộ
+        ↓ ghi
+KpiPlan + KpiPlanMonth                     KpiConfig (định mức do người đặt)
+        ↓ đọc thẳng                                ↓ đọc thẳng
+        └───────────────  kpi_resolver  ───────────┘
+                               ↓
+        Trang cán bộ, trang đội, bảng theo tháng, khuyến nghị
 ```
-
-### 8.3 Sync mapping chi tiết
-
-| KPI code | Source field | Target table | period_type | NULL handling |
-|----------|-------------|-------------|-------------|---------------|
-| `consultations_daily` | `kpi_plan_month.consultations_daily` | `KpiConfig` | `daily` | NULL → upsert `target_value=0` |
-| `conversion_rate` | `kpi_plan_month.conversion_rate` | `KpiConfig` | `monthly` | NULL → upsert `target_value=0` |
-| `win_rate` | `kpi_plan_month.win_rate` | `KpiConfig` | `monthly` | NULL → upsert `target_value=0` |
-| `consultation_effectiveness` | `kpi_plan_month.consultation_effectiveness` | `KpiConfig` | `monthly` | NULL → upsert `target_value=0` |
-| `enrollments_monthly` | `kpi_plan_month.enrollment_target` | `KpiConfig` | `monthly` | Always present |
-| `sla_compliance_rate` | `kpi_plan.sla_target` | `KpiConfig` | `monthly` | Always present |
-| `response_time_hours` | `kpi_plan.response_time_target` | `KpiConfig` | `daily` | Always present |
-| `enrollments_annual` | `kpi_plan.annual_enrollment_target` | `KpiTarget` | `annual` | Always present |
-
-> **NULL → upsert 0** (thay vì skip): Khi planning engine tính ra NULL (WD_t=0, M_t=0),
-> sync job vẫn ghi `target_value=0` vào KpiConfig. Điều này tránh fallback về DEFAULT_KPIS
-> (VD: `consultations_daily=10`) — sẽ tạo target "ảo" cho tháng không khả thi.
-> `target_value=0` nghĩa là "tháng này không có chỉ tiêu" — dashboard hiện 0/0 = done.
-
-### 8.4 Historical target resolution
-
-> **Vấn đề**: `get_kpi_target()` không có `effective_date`. Khi dashboard xem kỳ quá khứ
-> (VD: xem performance tháng 3), nó lấy target tháng hiện tại (tháng 6) — sai.
-
-**Giải pháp**: Thêm `effective_month` vào KpiConfig + resolver.
-
-```sql
--- ⚠️ Tất cả nằm trong CÙNG 1 migration A0 (trước khi tạo bảng kpi_plan ở A1).
--- source_plan_id FK → kpi_plan sẽ thêm SAU ở A1 migration (ALTER TABLE ADD CONSTRAINT).
--- Hoặc tạo column nullable không có FK ở A0, thêm FK ở A1.
-
--- Bước 1: Thêm columns
-ALTER TABLE kpi_config ADD COLUMN effective_month INTEGER;  -- NULL = evergreen (legacy)
-ALTER TABLE kpi_config ADD COLUMN effective_year INTEGER;   -- NULL = evergreen (legacy)
-ALTER TABLE kpi_config ADD COLUMN source_plan_id INTEGER;   -- FK thêm ở A1 sau khi tạo bảng kpi_plan
-
--- ⚠️ UNIQUE CONSTRAINT: Index cũ `uq_kpi_config_scope` trên
--- (unit_id, officer_id, kpi_code, period_type) KHÔNG cho phép nhiều record
--- cùng kpi_code cho các tháng khác nhau. PHẢI thay thế:
-
-DROP INDEX IF EXISTS uq_kpi_config_scope;
-DROP INDEX IF EXISTS ix_kpi_config_unique_combo;  -- từ perf migration, cũng chặn multi-month
-
--- Unique mới: cho phép 1 record per kpi_code per scope PER THÁNG
--- Evergreen (legacy, effective_month=NULL): tách index riêng
-CREATE UNIQUE INDEX uq_kpi_config_scope_evergreen
-ON kpi_config (unit_id, officer_id, kpi_code, period_type)
-WHERE is_active = TRUE AND effective_month IS NULL;
-
--- Monthly (from planning sync): 1 record per month
-CREATE UNIQUE INDEX uq_kpi_config_scope_monthly
-ON kpi_config (unit_id, officer_id, kpi_code, period_type, effective_year, effective_month)
-WHERE is_active = TRUE AND effective_month IS NOT NULL;
-
--- ⚠️ PERFORMANCE: KpiConfig sẽ phình to khi lưu per-month thay vì evergreen.
--- Mỗi plan sync tạo ~7 records/tháng/officer. 50 officers × 12 tháng = 4200 records/năm.
--- Composite index bắt buộc để get_kpi_target() không full-scan:
-CREATE INDEX idx_kpi_config_effective_lookup
-ON kpi_config (kpi_code, unit_id, officer_id, effective_year, effective_month)
-WHERE is_active = TRUE;
-
--- Sync job ghi: effective_month=3, effective_year=2026, source_plan_id=42
--- Legacy records (admin tạo thủ công): effective_month=NULL → evergreen
-
--- get_kpi_target() resolution order:
--- 1. Monthly record (effective_month/year match) → ưu tiên cao nhất
--- 2. Evergreen record (effective_month IS NULL) → fallback
--- 3. DEFAULT_KPIS → hardcoded
-```
-
-```python
-async def get_kpi_target(
-    db: AsyncSession,
-    kpi_code: str,
-    officer_id: Optional[int] = None,
-    unit_id: Optional[int] = None,
-    period_type: str = "daily",
-    effective_date: Optional[date] = None,  # NEW: default=today
-) -> float:
-    """
-    Inheritance + temporal resolution:
-    1. Tìm record có effective_month/year match → dùng target tháng đó
-    2. Nếu không có → tìm evergreen record (effective_month=NULL)
-    3. Nếu không có → fallback DEFAULT_KPIS
-
-    Khi effective_date=None (mặc định): dùng tháng hiện tại.
-    Khi xem dashboard kỳ quá khứ: truyền effective_date=date(2026, 3, 15).
-    """
-```
-
-> **Backward compatible**: Gọi `get_kpi_target()` không truyền `effective_date` → hoạt động
-> như cũ (dùng tháng hiện tại). Code hiện tại không cần sửa ngay.
 
 ### 8.5 Recommendation engine — config-driven thresholds
 
@@ -975,53 +578,6 @@ async def get_recommendation_thresholds(
 > **Lưu ý**: Phase A-B KHÔNG cần sửa recommendation. Vẫn hoạt động vì threshold hardcoded
 > là tỷ lệ tương đối (50% of target), không phải absolute value.
 > Chỉ sửa ở Phase P3 khi có đủ data để tune thresholds per scope.
-
-### 8.6 Type safety: int → float migration
-
-> **Rủi ro**: `KpiConfig.target_value` chuyển từ `INTEGER` → `NUMERIC(12,2)`.
-> Backend Python tự xử lý (Decimal/float tương thích), nhưng Frontend TypeScript
-> có thể bị ảnh hưởng nếu code cũ dùng integer arithmetic (VD: `Math.floor`, `%`).
-
-**Checklist Phase A0 — kiểm tra trước khi deploy migration:**
-
-```typescript
-// Frontend: tìm tất cả code dùng target_value hoặc consultations_target
-// grep -r "target_value\|consultations_target\|kpi.*target" src/
-
-// TRƯỚC (có thể expect int):
-const progress = (actual / target) * 100;  // OK — float chia float vẫn đúng
-
-// CẦN KIỂM TRA (nếu có):
-if (target % 10 === 0) { ... }  // ❌ Modulo trên float có thể sai
-const remaining = target - actual;  // OK — float trừ vẫn đúng
-
-// Pydantic serialization: NUMERIC(12,2) → Python Decimal → JSON float
-// Response: {"target_value": 16.7} thay vì {"target_value": 16}
-// TypeScript: number type xử lý cả int lẫn float → an toàn
-```
-
-> **Kết luận**: Rủi ro thấp vì TypeScript `number` = float64. Chỉ cần audit
-> code frontend tìm integer-specific operations (`%`, `parseInt`, bitwise).
-> Backend `KPIStats` schema giữ `float` type → không ảnh hưởng.
-
-### 8.7 Backward compatible — tổng hợp
-
-| Component | Thay đổi? | Phase | Chi tiết |
-|-----------|-----------|-------|----------|
-| `KpiConfig.target_value` | ✅ **Integer → NUMERIC(12,2)** | **A0** | Prerequisite migration |
-| `KpiConfig` schema/API | ✅ `target_value: int → float` | **A0** | Pydantic + router |
-| `KpiTarget.kpi_code` | ✅ `enrollments → enrollments_annual` | **A0** | Data migration + code refs |
-| `KpiTarget` column types | ❌ **Giữ INTEGER** | - | Enrollment counts luôn nguyên |
-| `KpiMonthlySnapshot` types | ❌ **Giữ INTEGER** | - | Snapshot enrollment counts |
-| `KpiConfig` + columns | ✅ Thêm `effective_month/year`, `source_plan_id` (column) + indexes | **A0-3** | Column + indexes ở A0, FK constraint ở A1 |
-| `get_kpi_target()` return | ✅ `int → float` | **A0** | Type hint change |
-| `get_kpi_target()` + effective_date | ✅ Thêm param (optional) | **B8** | Historical resolution |
-| `DEFAULT_KPIS` | ✅ Thêm `win_rate: 33` | **A0** | Thiếu trong codebase |
-| `officer_service.py:823` | ✅ `kpi_code="enrollments"` → `"enrollments_annual"` | **A0** | Code ref update |
-| `KPIStats` (officer schema) | ❌ **Không đổi** | - | Non-null float, dashboard contract giữ nguyên |
-| `recommendation_engine.py` | ❌ Không đổi (Phase A-B) | **P3** | Config-driven sau |
-| Dashboard frontend | ⚠️ **Audit int ops** | **A0** | Tìm `%`, `parseInt`, bitwise trên target values |
-| Holiday calendar | ⚠️ **Warning mechanism** | **A1** | `GET /holidays/status/{year}` + Celery check |
 
 ---
 
@@ -1062,131 +618,51 @@ DEFAULT_ENROLLMENT_WEIGHTS = {
 | T11 | 13 | 21 | 7 | 5 | 16.7% | 33.3% |
 | T12 | 10 | 23 | 7 | 4 | 16.7% | 33.3% |
 
-> Năm đầu conversion_rate/win_rate đồng nhất vì dùng default L_t/C_t. Từ tháng 4+ sẽ tự phân hóa theo data thực.
+> conversion_rate/win_rate đồng nhất vì dùng default L_t/C_t.
 
 ---
 
 ## 10. Edge Cases & Business Rules
 
-### 10.1 Sửa annual_target giữa năm
+### 10.1 Sửa chỉ tiêu đơn vị giữa năm
 
 ```
-Ví dụ: T6, admin đổi target 300 → 350
+Tháng 6, quản trị đổi chỉ tiêu đơn vị 300 → 350
 
-Tháng 1-5: đã có actuals, KHÔNG đổi enrollment_target
-  actual_sum = sum(actual_enrollments cho T1-T5) = 84
-
-remaining = 350 - 84 = 266
-
-Phân bổ remaining cho T6-T12:
-  sub_weights = normalize(weights[6:12])  # Re-normalize cho 7 tháng còn lại
-  M_t = round(266 × sub_weight_t) + reconciliation
-
-Derived KPIs cho T6-T12 recalculate theo M_t mới.
+Tháng 1-5: giữ nguyên chỉ tiêu đã giao, tổng 77
+Phần chia lại = 350 - 77 = 273, chia cho tháng 6-12 theo tỷ trọng của các tháng ấy
+Số ước tính của tháng 6-12 tính lại theo chỉ tiêu mới, chừa ô đã đặt tay
 ```
 
-### 10.2 Soft-delete plan giữa năm
+- Không hạ được xuống dưới phần đã giao cho cán bộ.
+- Đổi tỷ trọng thì chia lại cả cán bộ theo tỷ trọng mới; tổng năm của từng người giữ nguyên.
+- Đổi riêng SLA hoặc giờ phản hồi thì không chạm chỉ tiêu.
+
+### 10.2 Xoá kế hoạch đơn vị
+
+Còn kế hoạch cán bộ nào thì máy từ chối: trả hết về đơn vị rồi mới xoá được. Cán bộ đã có chỉ tiêu ở tháng đã qua thì không xoá được nữa, chỉ hạ được chỉ tiêu đơn vị. Xoá là xoá mềm, lịch sử vẫn xem được.
+
+### 10.3 Giao cho cán bộ
 
 ```
-1. Set kpi_plan.is_active = FALSE
-2. Cleanup KpiConfig: soft-delete records cho tháng current + future
-   (WHERE source_plan_id = plan_id
-      AND effective_year = fiscal_year
-      AND effective_month >= current_month)
-   → SET is_active = FALSE
-3. Tháng đã qua (effective_month < current_month): giữ nguyên (data lịch sử)
-4. Officer dashboard: resolver tìm evergreen KpiConfig → nếu không có → DEFAULT_KPIS
-   (Soft-delete chỉ ảnh hưởng monthly records có source_plan_id; evergreen vẫn còn nếu có)
+Đơn vị được giao 1.200 em
+Cán bộ A: 300, cán bộ B: 300  → đã giao 600, còn 600
+Cán bộ C, D: chưa giao        → thấy "Chưa giao chỉ tiêu"
 ```
 
-### 10.3 Nhiều officer plans trong cùng unit — phân bổ linh hoạt
+- Giao vượt phần còn lại thì cả loạt bị từ chối, không ghi người nào.
+- "Chia đều phần còn lại" chỉ là gợi ý; quản trị sửa rồi mới lưu. Phần dư lẻ cộng lần lượt cho từng người nên tổng luôn đúng.
+- Mỗi dòng gửi kèm con số người giao đang thấy; đã có ai đổi trước đó thì máy từ chối và mời tải lại.
 
-#### Mô hình: Unit plan = baseline, Officer plan = override cá nhân
+### 10.4 Cán bộ vào giữa năm, nghỉ, chuyển đơn vị
 
-```
-Unit plan: annual_target = 1200 → baseline cho officers chưa có plan riêng
-Officer A plan: annual_target = 300 → override cá nhân
-Officer B plan: annual_target = 300 → override cá nhân
-Officer C: không có plan riêng → dùng unit plan (baseline = 1200)
-Officer D: không có plan riêng → dùng unit plan (baseline = 1200)
-```
-
-#### Quy tắc phân bổ
-
-> **Thiết kế chốt**: Unit plan target KHÔNG tự động chia đều cho officers.
-> Unit plan là **target chung** (baseline) — mỗi officer không có plan riêng sẽ dùng
-> nguyên target unit plan. Officer plan là **target cá nhân** hoàn toàn độc lập.
-
-| Scenario | Hành vi |
-|----------|---------|
-| Officer có plan riêng | Dùng officer plan, bỏ qua unit plan hoàn toàn |
-| Officer KHÔNG có plan riêng | Dùng unit plan target nguyên (không chia) |
-| Tổng officer plans > unit plan | **Cho phép** — admin chịu trách nhiệm. Không validate |
-| Tổng officer plans < unit plan | **Cho phép** — phần còn lại chưa giao cho ai cụ thể |
-
-#### Tại sao không auto-distribute?
-
-1. **Complexity**: Chia 1200 cho 5 officers cần biết capacity/seniority mỗi người → quá phức tạp cho MVP
-2. **Flexibility**: Admin muốn giao khác nhau (senior 300, junior 100)
-3. **Hiện thực**: Các trường thường giao KPI cá nhân qua Excel, không chia đều
-
-#### Validation/Warning (UI, không block)
-
-```python
-# Admin Planning UI hiện warning (không block save):
-total_officer_targets = sum(officer_plan.annual_enrollment_target for active officer plans)
-if total_officer_targets > unit_plan.annual_enrollment_target:
-    warning = f"Tổng chỉ tiêu officer ({total_officer_targets}) vượt chỉ tiêu unit ({unit_plan.annual_enrollment_target})"
-if total_officer_targets < unit_plan.annual_enrollment_target:
-    remaining = unit_plan.annual_enrollment_target - total_officer_targets
-    info = f"Còn {remaining} chỉ tiêu chưa giao cho officer cụ thể"
-```
-
-#### Sync job behavior
-
-```
-Sync job xử lý từng officer active trong unit:
-  1. Tìm officer plan (WHERE officer_id = X AND is_active = TRUE)
-  2. Nếu có → dùng officer plan targets
-  3. Nếu không → dùng unit plan targets (nguyên, không chia)
-  4. Upsert vào KpiConfig cho officer đó
-```
-
-### 10.4 Officer mới vào giữa năm (join-date skip)
-
-> **Vấn đề**: Officer được thêm vào unit ở tháng 6. Unit plan có target 300/năm.
-> Nếu sync dùng nguyên target unit plan → officer mới bị giao target cho cả T1-T5
-> (trước khi có mặt).
-
-**Quy tắc**: Không phải proration (không tự scale annual target). Chỉ skip tháng trước ngày vào.
-
-```python
-# Source date: UserUnitAssignment.assigned_at (không dùng User.created_at vì có thể
-# user tồn tại nhưng chưa được giao unit)
-
-# Skip logic trong sync_plan_to_kpi_config():
-start_month = assignment.assigned_at.month  # VD: 6 (tháng 6)
-
-# Tháng trước start_month: KHÔNG upsert KpiConfig cho officer
-# → Officer chưa có mặt → không có target → dashboard hiện DEFAULT_KPIS (chấp nhận)
-
-# Tháng từ start_month trở đi: dùng unit plan monthly target M_t bình thường
-# → KHÔNG chia lại annual target — officer dùng M_t theo mùa nguyên bản
-# → Annual progress (KpiTarget): tạo với achieved_ytd=0, tính từ start_month
-
-# Ví dụ: Unit plan T6 có M_t = 38. Officer mới nhận target M_t = 38 cho T6.
-# Officer không bị gánh target T1-T5 (đã không có mặt).
-```
-
-> **Nếu cần proration thật** (scale target theo thời gian còn lại): Admin tạo officer plan
-> riêng với annual_target đã tính sẵn (VD: 150 thay vì 300). Planning engine phân bổ 150
-> cho T6-T12 theo weights re-normalized. Hệ thống không auto-prorate — admin quyết định.
+- Vào giữa năm: giao từ tháng đang mở hoặc tháng sau. Các tháng trước ghi "Chưa giao".
+- Nghỉ hoặc chuyển đi: phần đã giao vẫn tính cho đơn vị cũ tới khi quản trị bấm trả về. Bảng chỉ tiêu nhắc những người này.
+- Chuyển đơn vị: đơn vị mới chỉ giao được các tháng mà đơn vị cũ không còn giao.
 
 ### 10.5 Division-by-zero / NULL KPIs
 
-Xem section 1 "Division-by-zero & NULL semantics" cho quy tắc chi tiết.
-
-Tóm tắt: `WD_t=0`, `M_t=0`, `L_t=0`, `C_t=0` → derived KPI = NULL trong `kpi_plan_month` → sync upsert `target_value=0` vào KpiConfig → dashboard hiện target=0 (không fallback default ảo).
+Xem section 1 "Division-by-zero & NULL semantics".
 
 ---
 
@@ -1226,185 +702,30 @@ CREATE INDEX idx_assignment_log_time ON assignment_decision_log(decision_at);
 
 ---
 
-## 12. Implementation Phases
-
-### Phase A0: Data Foundation (prerequisite — chạy trước mọi thứ khác)
-
-| Task | Files | Effort |
-|------|-------|--------|
-| A0-1. Migration: `KpiConfig.target_value` Integer → NUMERIC(12,2) | `alembic/versions/` | S |
-| A0-2. Migration: `KpiTarget.kpi_code` `enrollments` → `enrollments_annual`, `KpiConfig.kpi_code` `response_time` → `response_time_hours` | `alembic/versions/` (cùng file) | S |
-| A0-3. Migration: Thêm columns `effective_month/effective_year/source_plan_id` vào `kpi_config` + drop 2 unique indexes cũ (`uq_kpi_config_scope`, `ix_kpi_config_unique_combo`) + tạo 3 indexes mới (evergreen, monthly, lookup) | `alembic/versions/` (cùng file) | M |
-| A0-4. Schema: `KpiConfigCreate/Response.target_value: int → float` | `app/routers/kpi_config.py` | S |
-| A0-5. `get_kpi_target()` return type `int → float` | `app/services/kpi_service.py` | S |
-| A0-6. `get_annual_target_progress(kpi_code="enrollments_annual")` | `app/services/kpi_service.py`, `officer_service.py` | S |
-| A0-7. Thêm `win_rate: 33` vào `DEFAULT_KPIS` | `app/services/kpi_service.py` | XS |
-| A0-8. Frontend: sửa legacy codes trong `admin/kpi-config/page.tsx` (`"response_time"` → `"response_time_hours"`, `"enrollments"` → `"enrollments_annual"`) | `frontend/src/app/(dashboard)/admin/kpi-config/page.tsx` | S |
-| A0-9. Frontend: audit int-specific operations trên target values (`%`, `parseInt`, bitwise) | `frontend/src/` | S |
-| A0-10. IDOR: thêm unit scope filter cho existing KPI config endpoints (Manager) | `app/routers/kpi_config.py`, `app/core/deps.py` | S |
-
-> **LƯU Ý**: `KpiTarget` và `KpiMonthlySnapshot` GIỮ INTEGER — chỉ đếm enrollment counts.
-> Chỉ `KpiConfig.target_value` cần NUMERIC vì chứa cả tỷ lệ (%) lẫn đếm.
-
-### Phase A: Core Engine (MVP)
-
-| Task | Files | Effort |
-|------|-------|--------|
-| A1. Migration: tạo 4 bảng (kpi_plan, kpi_plan_month, holiday_calendar, assignment_decision_log) + seed holidays + `ALTER TABLE kpi_config ADD CONSTRAINT fk_kpi_config_source_plan FOREIGN KEY (source_plan_id) REFERENCES kpi_plan(id) ON DELETE SET NULL` | `alembic/versions/` | M |
-| A2. Models: KpiPlan, KpiPlanMonth, HolidayCalendar, AssignmentDecisionLog | `app/models/config.py`, `app/models/lead.py` | S |
-| A3. Calendar service: count_working_days | `app/services/calendar_service.py` | S |
-| A4. Planning service: create_plan, generate_monthly_kpis (Largest Remainder + NULL guards) | `app/services/kpi_planning_service.py` | M |
-| A5. Planning repository | `app/repositories/kpi_planning_repository.py` | M |
-| A6. API endpoints: CRUD plans + preview + IDOR dependencies (section 2.6) | `app/routers/kpi_planning.py`, `app/core/deps.py` | M |
-| A7. Sync job: sync_plan_to_kpi_config (với effective_month/year + source_plan_id) | `app/tasks/cache_tasks.py` | M |
-| A8. Assignment decision logging: 1-line log trong assignment_service.py | `app/services/assignment_service.py` | XS |
-| A9. Holiday status endpoint + Celery yearly check (1/11) | `app/routers/kpi_planning.py`, `app/tasks/cache_tasks.py` | S |
-
-### Phase B: Override & Calibration
-
-| Task | Files | Effort |
-|------|-------|--------|
-| B1. Override API: per-field override + batch override + reset | `app/routers/kpi_planning.py` | M |
-| B2. Historical metrics service: k_t, L_t, C_t from actual data | `app/services/historical_metrics_service.py` | M |
-| B3. Auto-calibration: recalibrate_factors with EMA + damping (30%/15%) + fallback | `app/services/kpi_planning_service.py` | M |
-| B4. Month-end actuals: fill_month_actuals (6 actual fields) | `app/services/kpi_planning_service.py` | S |
-| B5. Enhanced sync job: actuals + recalibrate + sync | `app/tasks/cache_tasks.py` | S |
-| B6. Mid-year target change: update_plan with redistribute | `app/services/kpi_planning_service.py` | M |
-| B7. Soft-delete cleanup: deactivate_plan (dùng source_plan_id xóa KpiConfig) | `app/services/kpi_planning_service.py` | S |
-| B8. `get_kpi_target()` + effective_date param cho historical resolution | `app/services/kpi_service.py`, `app/repositories/kpi_repository.py` | M |
-
-### Phase C: Admin UI
-
-| Task | Files | Effort |
-|------|-------|--------|
-| C1. Plan creation form (annual target + weights slider + guardrails) | `frontend/src/app/(dashboard)/admin/kpi-planning/` | L |
-| C2. Monthly grid view (12 months × 7 KPIs tháng, editable per-field overrides) | `frontend/src/components/admin/kpi-planning/` | L |
-| C3. Preview mode: gọi `POST /plans/preview` debounced (300ms), render kết quả. **KHÔNG** tính toán Largest Remainder/KPI trên frontend | Frontend | M |
-| C4. Holiday calendar management UI + seed year action | Frontend | M |
-| C5. Plan vs Actual comparison report | Frontend | M |
-| C6. Clone plan from previous year | Frontend | S |
-
-### Phase P2: Fairness Allocation (sau 1-2 tháng có data)
-
-| Task | Files | Effort |
-|------|-------|--------|
-| P2-1. Fairness dashboard: phân tích assignment_decision_log | `app/services/fairness_service.py` | M |
-| P2-2. Weighted distribution dựa trên capacity + historical fairness | `app/services/assignment_service.py` | L |
-
-### Phase P3: Config-driven Recommendations
-
-| Task | Files | Effort |
-|------|-------|--------|
-| P3-1. Chuyển THRESHOLDS hardcoded → đọc từ KpiConfig/system config | `app/services/recommendation_engine.py` | M |
-| P3-2. Per-scope threshold customization (unit/officer level) | `app/routers/kpi_config.py` | S |
-
----
-
 ## 13. Ví dụ End-to-End
 
 ```
-0. [Phase A0] Admin chạy migration: KpiConfig.target_value → NUMERIC,
-   KpiTarget.kpi_code "enrollments" → "enrollments_annual"
-   → Hệ thống hiện tại vẫn hoạt động bình thường (backward compatible)
-
-1. Admin vào "KPI Planning" → chọn Unit "Phòng Tuyển sinh HN"
-2. Nhập: Năm 2026, Chỉ tiêu: 300 nhập học
-3. Hệ thống auto-fill 12 tháng theo seasonal weights
-   → Largest Remainder reconciliation đảm bảo sum(M_t) = 300
-4. Admin xem preview → thấy T7: 46 nhập học, 13 tư vấn/ngày
-5. Admin override T8: consultations_daily = 16 (lý do: "Chiến dịch tư vấn đặc biệt")
-   → overridden_fields = {"consultations_daily": true}
-   → win_rate, conversion_rate vẫn auto-recalculate
-6. Admin lưu plan → hệ thống tạo KpiPlan + 12 KpiPlanMonth
-7. Celery sync ngày 1/T1: push KPI T1 vào KpiConfig
-   → KpiConfig.target_value = 16.70 (NUMERIC, conversion_rate)
-   → KpiConfig.effective_month = 1, effective_year = 2026
-   → KpiConfig.source_plan_id = 42
-   → Officer dashboard tự động hiện target mới
-8. Cuối T3: Celery fill actuals, recalibrate k_t/L_t/C_t cho T4+
-   → Đủ 3 tháng data (T1, T2, T3) → full EMA (0.5/0.3/0.2)
-   → Damping ±30% (lần đầu từ default)
-   → T4 targets tự adjust theo performance thực tế
-9. T6: Admin đổi target 300 → 350
-   → remaining = 350 - actual_sum(T1-T5) = 266
-   → T6-T12 redistribute 266 theo Largest Remainder
-10. T8: sync job thấy overridden_fields có consultations_daily
-    → Giữ nguyên 16, recalculate các field khác bình thường
-11. T10: Manager xem dashboard tháng 3 (quá khứ)
-    → get_kpi_target(effective_date=2026-03-15) → lấy target T3 chính xác
-    → Không bị lấy nhầm target T10 hiện tại
-12. T12: Admin clone plan sang 2027, điều chỉnh target mới
-13. [Phase P2] Sau 2 tháng: phân tích assignment_decision_log
-    → Phát hiện Officer A nhận 40% leads, Officer B chỉ 15%
-    → Điều chỉnh weighted distribution cho fairness
+1. Quản trị lập kế hoạch năm 2026 cho một đơn vị: 300 em
+   → 12 tháng chia theo tỷ trọng, tổng đúng 300; xem trước và số lưu là một
+2. Mở Bảng chỉ tiêu, "Chia đều phần còn lại" cho 4 cán bộ → 75 em mỗi người, lưu cả loạt
+3. Cán bộ mở trang của mình → thấy ngay 75 em cả năm và số của từng tháng
+4. Quản lý đặt tháng 8: 16 lượt tư vấn mỗi ngày cho mỗi cán bộ của đơn vị
+   → mọi cán bộ chưa có số riêng thấy 16 trong tháng 8, tháng khác không đổi
+5. Tháng 6, một cán bộ nghỉ → quản trị bấm "Trả về", từ tháng 7
+   → phần tháng 1-6 vẫn tính cho người ấy, phần còn lại về đơn vị để giao tiếp
+6. Cuối năm chép kế hoạch đơn vị sang 2027, sửa chỉ tiêu, giao lại cho từng người
 ```
 
 ---
 
-## 14. Test Plan
+## 14. Ca kiểm
 
-### 14.1 Phase A0: Migration Compatibility
-
-| # | Test case | Verify |
-|---|-----------|--------|
-| 1 | Migration up/down idempotent | `alembic upgrade head` → `downgrade -1` → `upgrade head` thành công |
-| 2 | Existing KpiConfig integer values cast OK | `SELECT target_value FROM kpi_config` trả `10.00`, `85.00` (NUMERIC) |
-| 3 | Legacy kpi_codes migrated | KpiTarget: không còn `kpi_code = 'enrollments'` (→ `enrollments_annual`). KpiConfig: không còn `kpi_code = 'response_time'` (→ `response_time_hours`) |
-| 4 | Unique constraint evergreen vẫn hoạt động | INSERT 2 evergreen records cùng scope → conflict |
-| 5 | Unique constraint monthly cho phép multi-month | INSERT (kpi_code=X, effective_month=1) + (kpi_code=X, effective_month=2) cùng scope → OK |
-| 6 | `get_kpi_target()` trả float | Call với legacy data → trả `10.0` thay vì `10` |
-| 7 | `get_annual_target_progress(kpi_code="enrollments_annual")` | Trả progress đúng với data migrated |
-| 8 | Frontend admin/kpi-config loads OK | Không còn gửi `"response_time"` hoặc `"enrollments"` khi create/edit |
-
-### 14.2 Phase A: Core Engine
-
-| # | Test case | Verify |
-|---|-----------|--------|
-| 1 | `create_plan()` basic | 300 annual → 12 KpiPlanMonth records, sum(M_t) == 300 |
-| 2 | Largest Remainder reconciliation | Weights sum=0.998, annual=300: floor values sum=293, diff=+7 → cộng 1 cho 7 tháng có remainder cao nhất. Weights sum=1.002 → diff<0 → trừ 1 cho tháng remainder thấp nhất |
-| 3 | `unit_id` NOT NULL enforced | `create_plan(unit_id=None)` → validation error |
-| 4 | Unique index unit plan | 2 active plans cùng unit+year → DB conflict |
-| 5 | Unique index officer plan | 2 active officer plans cùng scope → DB conflict |
-| 6 | Unit plan uniqueness (officer_id=NULL) | `uix_kpi_plan_active_unit` chặn 2 active unit plans (officer_id IS NULL) cùng unit+year |
-| 7 | Working days T2-T7 | Tháng có 5 ngày CN → WD_t = 26 (31-5=26, trừ thêm lễ) |
-| 8 | WD_t = 0 → derived NULL | `consultations_daily=NULL`, `conversion_rate=NULL` |
-| 9 | Sync NULL → upsert 0 | Plan month derived=NULL → KpiConfig có record `target_value=0` (không skip, không fallback default) |
-| 10 | `effective_month/year` ghi đúng | Sync T3 → KpiConfig record có `effective_month=3, effective_year=2026` |
-| 11 | Preview endpoint stateless | `POST /plans/preview` → response 200, no DB records created |
-| 12 | IDOR: Manager truy cập plan unit khác → 404 | `get_kpi_plan_for_user` raise `ResourceNotFoundError` |
-| 13 | IDOR: Manager list plans → chỉ thấy unit mình | Response chỉ chứa plans của unit_id = user.unit_id |
-| 14 | Router commits, service doesn't | Mock `db.commit` trong service → never called |
-
-### 14.3 Phase B: Override & Calibration
-
-| # | Test case | Verify |
-|---|-----------|--------|
-| 1 | Per-field override | Override `consultations_daily` → `overridden_fields = {"consultations_daily": true}` |
-| 2 | Override validation | Override không có `reason` (< 5 chars) → 400 |
-| 3 | Sync skip overridden field | Regenerate → `consultations_daily` giữ nguyên, `win_rate` recalculate |
-| 4 | Reset specific field | Reset `consultations_daily` → removed from `overridden_fields`, recalculated |
-| 5 | is_first_calibration detection | Officer chưa có actuals → damping ±30%, có actuals → ±15% |
-| 6 | EMA fallback < 3 months | 1 month data → direct value, 2 months → 0.6/0.4 weighted |
-| 7 | Mid-year target change | Change 300→350 ở T6, remaining redistribute cho T6-T12 |
-| 8 | Celery job timing | `sync_kpi_plan_monthly` scheduled `crontab(hour=2, minute=0, day_of_month=1)` |
-| 9 | Job commit-per-plan isolation | Plan A fails → Plan B still syncs OK |
-
-### 14.4 Temporal & Historical Resolution
-
-| # | Test case | Verify |
-|---|-----------|--------|
-| 1 | `get_kpi_target(effective_date=T3)` | Trả target T3, không phải T6 hiện tại |
-| 2 | Evergreen fallback | Xóa monthly records → fallback về evergreen record |
-| 3 | DEFAULT_KPIS fallback | Xóa tất cả KpiConfig → trả giá trị hardcoded |
-| 4 | No effective_date → current month | Gọi không có param → trả target tháng hiện tại |
-
-### 14.5 Holiday Calendar
-
-| # | Test case | Verify |
-|---|-----------|--------|
-| 1 | `GET /holidays/status/2027` incomplete | `is_complete=false`, `has_lunar_holidays=false` |
-| 2 | Seed recurring holidays | `POST /holidays/seed/2027` → copy 1/1, 30/4, 1/5, 2/9 |
-| 3 | Celery yearly check | Chạy 1/11 → notification khi < 8 ngày lễ cho năm kế |
+- Phép chia và luật giao: `tests/unit/test_kpi_allocation.py`
+- Thao tác ghi, khoá, vết: `tests/services/test_kpi_planning_write.py`
+- Đường gọi và quyền: `tests/api/test_kpi_planning_api.py`, `test_kpi_config_api.py`, `test_kpi_setup.py`
+- Trang cán bộ, trang đội: `tests/api/test_kpi_officer_pages.py`
+- Thứ tự tra mục tiêu: `tests/unit/test_kpi_resolver.py`
+- Tác vụ nền: `tests/services/test_kpi_tasks.py`
 
 ---
 
@@ -1419,7 +740,7 @@ CREATE INDEX idx_assignment_log_time ON assignment_decision_log(decision_at);
 | Nhóm | KPI code | Tên | Công thức |
 |------|----------|-----|-----------|
 | **Ops** | `consultations_today` | Số tư vấn trong ngày | `H_D = count(consultation)` ngày D |
-| **Ops** | `consultations_target` | Chỉ tiêu tư vấn/ngày | Từ `get_kpi_target()` inheritance chain |
+| **Ops** | `consultations_target` | Chỉ tiêu tư vấn/ngày | Tra bằng `kpi_resolver` (mục 0) |
 | **Quality** | `verified_consultations_daily` | Tư vấn hợp lệ/ngày | `V_D = count(DISTINCT lead_id)` ngày D, lọc chất lượng |
 | **Quality** | `quality_rate_daily` | Tỷ lệ tư vấn chất lượng | `V_D / H_D × 100` |
 | **Quality** | `followup_commitment_rate` | Tỷ lệ có cam kết follow-up | `F_D / V_D_non_final × 100` |
@@ -1470,15 +791,7 @@ WHERE c.consultation_date >= :day_start AND c.consultation_date < :day_end  -- r
 
 #### `consultations_target`
 
-```python
-target = await kpi_service.get_kpi_target(
-    db, kpi_code="consultations_daily",
-    officer_id=officer_id, unit_id=unit_id,
-    period_type="daily"
-)
-```
-
-> **Đã có sẵn**. Không cần thay đổi.
+Tra bằng `kpi_resolver` (mục 0).
 
 #### `verified_consultations_daily` (V_D)
 

@@ -5,9 +5,7 @@
  *
  * Validates:
  * - Rolling leads baseline shown in summary strip
- * - Enrollment pace shown when prop provided
- * - Enrollment pace hidden when prop is null
- * - On-track vs off-track color coding
+ * - Đường "Mục tiêu" chỉ vẽ khi có mục tiêu tư vấn, không tự lấy số nào
  */
 import { render, screen } from "@testing-library/react";
 import { describe, it, expect, vi } from "vitest";
@@ -35,7 +33,7 @@ vi.mock("recharts", () => ({
   Tooltip: () => null,
   Legend: () => null,
   ResponsiveContainer: ({ children }: any) => <div>{children}</div>,
-  ReferenceLine: () => null,
+  ReferenceLine: ({ y, label }: any) => <div data-testid="reference-line" data-y={y}>{label?.value}</div>,
 }));
 
 vi.mock("date-fns", () => ({
@@ -61,44 +59,22 @@ describe("PerformanceChart benchmark strip", () => {
     expect(screen.getByText(/Baseline leads: 8\/ngày/)).toBeInTheDocument();
   });
 
-  it("shows enrollment pace when prop is provided", () => {
-    render(
-      <PerformanceChart
-        trends={TRENDS}
-        enrollmentPace={{ pace: 0.5, onTrack: true, label: "5/12" }}
-      />
-    );
-    expect(screen.getByTestId("enrollment-pace")).toBeInTheDocument();
-    expect(screen.getByText(/Pace nhập học: 0.5\/ngày/)).toBeInTheDocument();
-    expect(screen.getByText(/5\/12/)).toBeInTheDocument();
+  // Đường trung bình của chính cán bộ luôn được vẽ và không có nhãn.
+  it("vẽ đường mục tiêu tư vấn đúng số máy chủ trả", () => {
+    render(<PerformanceChart trends={TRENDS} dailyGoal={37.5} />);
+    expect(screen.getAllByTestId("reference-line")).toHaveLength(2);
+    expect(screen.getByText("Mục tiêu: 37,5")).toHaveAttribute("data-y", "37.5");
   });
 
-  it("does not show enrollment pace when prop is null", () => {
-    render(<PerformanceChart trends={TRENDS} enrollmentPace={null} />);
+  it.each([undefined, null, 0])("chưa đặt mục tiêu (%s) thì không vẽ đường mục tiêu", (dailyGoal) => {
+    render(<PerformanceChart trends={TRENDS} dailyGoal={dailyGoal} />);
+    expect(screen.getAllByTestId("reference-line")).toHaveLength(1);
+    expect(screen.queryByText(/Mục tiêu:/)).not.toBeInTheDocument();
+  });
+
+  it("không còn dòng nhịp nhập học tự suy ra", () => {
+    render(<PerformanceChart trends={TRENDS} dailyGoal={5} />);
     expect(screen.queryByTestId("enrollment-pace")).not.toBeInTheDocument();
-  });
-
-  it("shows green indicator when on track", () => {
-    render(
-      <PerformanceChart
-        trends={TRENDS}
-        enrollmentPace={{ pace: 0.3, onTrack: true, label: "8/12" }}
-      />
-    );
-    const el = screen.getByTestId("enrollment-pace");
-    const dot = el.querySelector("div");
-    expect(dot?.className).toContain("bg-success-500");
-  });
-
-  it("shows warning indicator when off track", () => {
-    render(
-      <PerformanceChart
-        trends={TRENDS}
-        enrollmentPace={{ pace: 1.2, onTrack: false, label: "3/12" }}
-      />
-    );
-    const el = screen.getByTestId("enrollment-pace");
-    const dot = el.querySelector("div");
-    expect(dot?.className).toContain("bg-warning-500");
+    expect(screen.queryByText(/Pace nhập học/)).not.toBeInTheDocument();
   });
 });

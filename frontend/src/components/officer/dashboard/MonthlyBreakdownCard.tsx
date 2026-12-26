@@ -11,6 +11,7 @@ import { useState } from "react";
 import { ChevronDown, ChevronUp, CalendarDays } from "lucide-react";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
+import { formatNgayVN } from "@/lib/utils/vn-date";
 import type { OfficerKpiPlanResponse } from "@/lib/api/officer";
 
 interface MonthlyBreakdownCardProps {
@@ -74,8 +75,11 @@ export function MonthlyBreakdownCard({ plan, isLoading, expanded: controlledExpa
   const isCurrentYear = plan.fiscal_year === currentYear;
 
   // Compute footer totals from displayed rows (must match table body)
+  const hasTarget = plan.months.some((m) => m.enrollment_target != null);
+  const hasActual = plan.months.some((m) => m.enrollment_actual != null);
+  const hasConsult = plan.months.some((m) => m.consultations_monthly_total != null);
   const totalTarget = plan.months.reduce(
-    (sum, m) => sum + m.enrollment_target, 0
+    (sum, m) => sum + (m.enrollment_target ?? 0), 0
   );
   const totalActual = plan.months.reduce(
     (sum, m) => sum + (m.enrollment_actual ?? 0), 0
@@ -97,13 +101,13 @@ export function MonthlyBreakdownCard({ plan, isLoading, expanded: controlledExpa
           <div className="flex items-center gap-2">
             <CalendarDays className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
             <span className="text-sm font-semibold">Kế hoạch theo tháng</span>
-            <span className="text-xs text-muted-foreground">
-              ({plan.fiscal_year} — {plan.source === "officer" ? "Cá nhân" : "Đơn vị"})
-            </span>
+            <span className="text-xs text-muted-foreground">({plan.fiscal_year})</span>
           </div>
           <div className="flex items-center gap-3">
             <span className="text-xs text-muted-foreground hidden sm:inline">
-              {plan.achieved_ytd}/{plan.annual_target} ({fmtPct(plan.progress_pct)})
+              {plan.annual_target != null
+                ? `${plan.achieved_ytd}/${plan.annual_target} (${fmtPct(plan.progress_pct)})`
+                : `Đã nhập học ${plan.achieved_ytd}, chưa giao chỉ tiêu`}
             </span>
             {expanded ? (
               <ChevronUp className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
@@ -142,7 +146,7 @@ export function MonthlyBreakdownCard({ plan, isLoading, expanded: controlledExpa
               Cần cải thiện
             </span>
             <span className="mx-1 text-border">|</span>
-            <span className="font-medium">Conv%/Win%:</span>
+            <span className="font-medium">Chuyển đổi, chốt:</span>
             <span>thực tế<span className="text-muted-foreground/60">/chỉ tiêu</span></span>
           </div>
           <div className="overflow-x-auto">
@@ -154,8 +158,8 @@ export function MonthlyBreakdownCard({ plan, isLoading, expanded: controlledExpa
                   <th className="px-3 py-2 text-right font-medium text-muted-foreground">Thực tế</th>
                   <th className="px-3 py-2 text-right font-medium text-muted-foreground">TV/ngày</th>
                   <th className="px-3 py-2 text-right font-medium text-muted-foreground">CT TV tháng</th>
-                  <th className="px-3 py-2 text-right font-medium text-muted-foreground">Conv%</th>
-                  <th className="px-3 py-2 text-right font-medium text-muted-foreground">Win%</th>
+                  <th className="px-3 py-2 text-right font-medium text-muted-foreground">Chuyển đổi</th>
+                  <th className="px-3 py-2 text-right font-medium text-muted-foreground">Chốt</th>
                 </tr>
               </thead>
               <tbody>
@@ -163,8 +167,9 @@ export function MonthlyBreakdownCard({ plan, isLoading, expanded: controlledExpa
                   const isCurrent = isCurrentYear && m.month === currentMonth;
                   const isFutureYear = plan.fiscal_year > currentYear;
                   const isFuture = isFutureYear || (isCurrentYear && m.month > currentMonth);
-                  const isOnTrack = m.enrollment_actual != null && m.enrollment_actual >= m.enrollment_target;
-                  const isBehind = m.enrollment_actual != null && m.enrollment_actual < m.enrollment_target;
+                  const canCompare = m.enrollment_actual != null && m.enrollment_target != null;
+                  const isOnTrack = canCompare && m.enrollment_actual! >= m.enrollment_target!;
+                  const isBehind = canCompare && !isOnTrack;
                   const cStatus = consultationStatus(m.consultations_daily, m.consultations_actual_avg);
 
                   return (
@@ -185,7 +190,13 @@ export function MonthlyBreakdownCard({ plan, isLoading, expanded: controlledExpa
                           </span>
                         )}
                       </td>
-                      <td className="px-3 py-2 text-right tabular-nums">{fmtNum(m.enrollment_target)}</td>
+                      <td className="px-3 py-2 text-right tabular-nums">
+                        {m.enrollment_target != null ? (
+                          fmtNum(m.enrollment_target)
+                        ) : (
+                          <span className="text-muted-foreground">Chưa giao</span>
+                        )}
+                      </td>
                       <td className={cn(
                         "px-3 py-2 text-right tabular-nums",
                         isOnTrack && "text-success-600 dark:text-success-500",
@@ -235,23 +246,27 @@ export function MonthlyBreakdownCard({ plan, isLoading, expanded: controlledExpa
               <tfoot>
                 <tr className="border-t-2 font-semibold bg-muted/20">
                   <td className="px-4 py-2">Tổng cộng</td>
-                  <td className="px-3 py-2 text-right tabular-nums">{fmtNum(totalTarget)}</td>
+                  <td className="px-3 py-2 text-right tabular-nums">{fmtNum(hasTarget ? totalTarget : null)}</td>
                   <td className={cn(
                     "px-3 py-2 text-right tabular-nums",
-                    totalActual >= totalTarget
+                    hasTarget && hasActual && (totalActual >= totalTarget
                       ? "text-success-600 dark:text-success-500"
-                      : "text-warning-600 dark:text-warning-500",
+                      : "text-warning-600 dark:text-warning-500"),
                   )}>
-                    {fmtNum(totalActual)}
+                    {fmtNum(hasActual ? totalActual : null)}
                   </td>
                   <td className="px-3 py-2 text-right text-muted-foreground">—</td>
-                  <td className="px-3 py-2 text-right tabular-nums">{fmtNum(totalConsultMonthly)}</td>
+                  <td className="px-3 py-2 text-right tabular-nums">{fmtNum(hasConsult ? totalConsultMonthly : null)}</td>
                   <td className="px-3 py-2 text-right text-muted-foreground">—</td>
                   <td className="px-3 py-2 text-right text-muted-foreground">—</td>
                 </tr>
               </tfoot>
             </table>
           </div>
+          <p className="px-4 py-2 text-xs text-muted-foreground">
+            Thực tế từng tháng cập nhật mỗi đêm, tính từ khi được giao chỉ tiêu. Số cả năm ở
+            đầu bảng tính tới {formatNgayVN(plan.as_of)}, không theo khoảng ngày đang lọc.
+          </p>
         </CardContent>
       )}
     </Card>

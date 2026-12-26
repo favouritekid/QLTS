@@ -8,9 +8,9 @@ export function formatInt(n: number): string {
   return n.toLocaleString("vi-VN")
 }
 
-/** Định dạng phần trăm (giá trị đã ở dạng %; tối đa 1 chữ số thập phân). */
-export function formatPercent(n: number): string {
-  return `${n.toLocaleString("vi-VN", { maximumFractionDigits: 1 })}%`
+/** Định dạng phần trăm (giá trị đã ở dạng %; mặc định tối đa 1 chữ số thập phân). */
+export function formatPercent(n: number, maximumFractionDigits = 1): string {
+  return `${n.toLocaleString("vi-VN", { maximumFractionDigits })}%`
 }
 
 /** Định dạng thời lượng (giây) → "M phút S giây" / "S giây". */

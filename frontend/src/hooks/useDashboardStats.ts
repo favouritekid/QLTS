@@ -25,7 +25,6 @@ export interface TrendInfo {
 export interface KPIStats {
   consultations_today: number;
   consultations_target: number;
-  is_unit_target?: boolean;
   consultations_trend: TrendInfo;
   active_leads: number;
   active_leads_in_period?: number;
@@ -48,7 +47,7 @@ export interface KPIStats {
   sla_compliance_rate_target?: number | null;
   consultation_effectiveness_target?: number | null;
   // Catalog-driven targets (full map from backend)
-  metric_targets?: Record<string, number> | null;
+  metric_targets?: Record<string, number | null> | null;
   // Enrollments monthly
   enrollments_monthly?: number;
   enrollments_monthly_target?: number | null;
@@ -192,27 +191,22 @@ export interface EnhancedOfficerStats {
   annual_progress?: AnnualProgressInfo | null;
 }
 
-// Phase 6: Annual Progress Info
+/**
+ * Chỉ tiêu nhập học của năm. Cả khối là `null` khi chưa giao.
+ *
+ * Máy chủ còn khai các ô còn lại, mục tiêu mỗi tháng, trạng thái, mốc kỳ vọng nhưng đang
+ * để trống, nên không khai ở đây để không nơi nào vẽ nhầm.
+ */
 export interface AnnualProgressInfo {
   kpi_code: string;
   fiscal_year: number;
+  /** Số đã đạt đếm tới hết ngày này: ngày cuối kỳ đang lọc, hoặc hôm nay. */
+  as_of: string;
   annual_target: number;
   achieved_ytd: number;
-  remaining: number;
   progress_pct: number;
-  months_left: number;
-  monthly_target: number;
-  status: "in_progress" | "completed" | "at_risk" | "overdue";
-  on_track: boolean;
-  surplus?: number | null;
-  last_sync_at?: string | null;
-  resolution_kind?: "assigned" | "inherited_estimate" | null;
-  expected_progress_pct?: number | null;
-
-  // R3: Team breakdown (manager view only)
-  officer_count?: number | null;
-  officers_at_risk?: number | null;
-  officers_overdue?: number | null;
+  /** Chỉ có ở trang đội: đã giao cho cán bộ bao nhiêu em. */
+  allocated_target?: number | null;
 }
 
 export interface TeamStats {

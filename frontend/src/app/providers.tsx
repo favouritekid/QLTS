@@ -4,40 +4,15 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState, useEffect } from "react";
 import { Toaster } from "sonner";
-import { AxiosError } from "axios"; // <<< THÊM IMPORT NÀY
 import { installLoginEpochListener } from "@/lib/auth/login-epoch-listener";
+import { QUERY_DEFAULTS } from "@/lib/query-defaults";
 
 // RQ Devtools đã tắt: nút floating của nó nằm góc dưới-phải, đè bong bóng
 // "Trợ lý nhắc hẹn" (AppointmentAssistant). Cần debug query thì bật lại tạm.
 
 export function Providers({ children }: { children: React.ReactNode }) {
   const [queryClient] = useState(
-    () =>
-      new QueryClient({
-        defaultOptions: {
-          queries: {
-            staleTime: 5 * 60 * 1000,
-            gcTime: 5 * 60 * 1000,
-            refetchOnWindowFocus: false,
-            refetchOnReconnect: true,
-            // <<< SỬA Ở ĐÂY: Thêm kiểu AxiosError cho error >>>
-            retry: (failureCount, error: AxiosError | Error | unknown) => {
-              // Check if it's an AxiosError with a response
-              if (error instanceof AxiosError && error.response) {
-                if (error.response.status >= 400 && error.response.status < 500) {
-                  return false; // Don't retry client errors
-                }
-              }
-              // Default retry logic for other errors or server errors
-              return failureCount < 3;
-            },
-            // <<< KẾT THÚC SỬA >>>
-          },
-          mutations: {
-            retry: false,
-          },
-        },
-      })
+    () => new QueryClient({ defaultOptions: QUERY_DEFAULTS }),
   );
 
   // Gói C R41: tab KHÁC đăng nhập ⇒ việc đang chờ của phiên trước ở tab này bị

@@ -25,6 +25,7 @@ import {
   useSeedHolidays,
   useUpdateHoliday,
 } from "@/hooks/useKpiPlanning";
+import { parseApiError } from "@/lib/utils/api-errors";
 import type { Holiday } from "@/types/kpi-planning.types";
 
 const currentYear = new Date().getFullYear();
@@ -70,7 +71,7 @@ export default function HolidayManagementPage() {
     <PageContainer maxWidth="full">
       <PageHeader
         title="Quản lý ngày lễ"
-        description="Cấu hình lịch ngày lễ để tính working days chính xác cho KPI Planning"
+        description="Ngày nghỉ dùng để đếm ngày công khi lập kế hoạch KPI"
         backButton={{ href: "/admin/kpi-hub", label: "Tổng quan KPI" }}
       />
 
@@ -96,7 +97,7 @@ export default function HolidayManagementPage() {
               disabled={seedMut.isPending}
             >
               <CalendarPlus className="mr-1 h-3.5 w-3.5" />
-              Seed ngày lễ {currentYear + 1}
+              Thêm ngày lễ cố định năm {currentYear + 1}
             </Button>
           </AlertDescription>
         </Alert>
@@ -134,7 +135,7 @@ export default function HolidayManagementPage() {
           disabled={seedMut.isPending}
         >
           <CalendarPlus className="mr-1 h-3.5 w-3.5" />
-          Seed recurring → {seedYear}
+          Thêm ngày lễ cố định năm {seedYear}
         </Button>
       </div>
 
@@ -154,7 +155,7 @@ export default function HolidayManagementPage() {
             </div>
           ) : isError ? (
             <p className="py-8 text-center text-destructive">
-              {holidaysError?.response?.data?.detail || "Không thể tải danh sách ngày lễ"}
+              {parseApiError(holidaysError, "Không tải được danh sách ngày lễ")}
             </p>
           ) : !holidays?.items?.length ? (
             <p className="py-8 text-center text-muted-foreground">
@@ -166,7 +167,7 @@ export default function HolidayManagementPage() {
                 <TableRow>
                   <TableHead>Ngày</TableHead>
                   <TableHead>Tên</TableHead>
-                  <TableHead className="text-center">Recurring</TableHead>
+                  <TableHead className="text-center">Lặp lại</TableHead>
                   <TableHead className="text-right">Hành động</TableHead>
                 </TableRow>
               </TableHeader>
@@ -244,14 +245,16 @@ export default function HolidayManagementPage() {
           </div>
           <DialogFooter>
             <Button
-              onClick={async () => {
-                await createMut.mutateAsync({
-                  date: formDate,
-                  name: formName,
-                  is_recurring: formRecurring,
-                });
-                setShowCreate(false);
-              }}
+              onClick={() =>
+                createMut.mutate(
+                  {
+                    date: formDate,
+                    name: formName,
+                    is_recurring: formRecurring,
+                  },
+                  { onSuccess: () => setShowCreate(false) },
+                )
+              }
               disabled={createMut.isPending || !formDate || !formName}
             >
               Thêm
@@ -292,17 +295,19 @@ export default function HolidayManagementPage() {
           </div>
           <DialogFooter>
             <Button
-              onClick={async () => {
+              onClick={() => {
                 if (!editHoliday) return;
-                await updateMut.mutateAsync({
-                  id: editHoliday.id,
-                  data: {
-                    date: formDate,
-                    name: formName,
-                    is_recurring: formRecurring,
+                updateMut.mutate(
+                  {
+                    id: editHoliday.id,
+                    data: {
+                      date: formDate,
+                      name: formName,
+                      is_recurring: formRecurring,
+                    },
                   },
-                });
-                setEditHoliday(null);
+                  { onSuccess: () => setEditHoliday(null) },
+                );
               }}
               disabled={updateMut.isPending}
             >
@@ -329,11 +334,8 @@ export default function HolidayManagementPage() {
             <AlertDialogCancel>Hủy</AlertDialogCancel>
             <AlertDialogAction
               className="bg-destructive text-destructive-foreground"
-              onClick={async () => {
-                if (deleteTarget) {
-                  await deleteMut.mutateAsync(deleteTarget.id);
-                  setDeleteTarget(null);
-                }
+              onClick={() => {
+                if (deleteTarget) deleteMut.mutate(deleteTarget.id);
               }}
             >
               Xóa

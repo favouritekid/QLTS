@@ -578,6 +578,8 @@ const LUAT_TEP: Record<string, { lop: string; chuoi: ReadonlyArray<readonly [chu
   "components/admin/notifications/NotificationRuleList.tsx": { lop: "PV-5", chuoi: [["/admin/notification-rules/new", 1]] },
   // ở lại mục Chiến dịch SMS
   "components/sms/admin/campaigns/SmsCampaignWorkspace.tsx": { lop: "PV-5", chuoi: [["/admin/sms/campaigns", 1]] },
+  // ở lại mục KPI: khối dùng chung, chỉ các trang của mục này (kpi-hub, kpi-setup, kpi-planning) dựng
+  "components/kpi/UnitPlanFields.tsx": { lop: "PV-5", chuoi: [["/admin/kpi-planning/holidays", 1]] },
   // ở lại trang Cấu hình tuyển sinh
   "hooks/admissions/useAdmissionConfigState.ts": {
     lop: "PV-5",
@@ -678,8 +680,6 @@ const DAU_BIEN_DA_XET: ReadonlyArray<readonly [tep: string, mau: string, dung: s
   ["app/(dashboard)/admissions/[id]/_components/tabs/finalize/SectionReview.tsx", "`${s.submitted_count}/${s.mandatory_count} tài liệu`", "nhanh-sai>tra-ve:resolveDetail", "KHONG-PHAI-DUONG", "số đếm / ngày / mã phần tử / khoá React — không phải đường"],
   ["app/(dashboard)/dashboard/officer/_components/OfficerDashboardClient.tsx", "`${window.location.pathname}?${qs}`", "nhanh-dung>bien:newUrl", "TRANG-HIEN-TAI", "ở lại trang đang xem (đổi query / mẩu breadcrumb của chính đường hiện tại)"],
   ["app/(dashboard)/dashboard/officer/_components/OfficerDashboardClient.tsx", "`${window.location.pathname}?${qs}`", "nhanh-dung>bien:newUrl", "TRANG-HIEN-TAI", "ở lại trang đang xem (đổi query / mẩu breadcrumb của chính đường hiện tại)"],
-  ["app/(dashboard)/dashboard/officer/_components/OfficerDashboardClient.tsx", "`${actual}/${target}`", "thuoc-tinh:label", "KHONG-PHAI-DUONG", "số đếm / ngày / mã phần tử / khoá React — không phải đường"],
-  ["app/(dashboard)/dashboard/officer/_components/OfficerDashboardClient.tsx", "`${actual}/${target}`", "thuoc-tinh:label", "KHONG-PHAI-DUONG", "số đếm / ngày / mã phần tử / khoá React — không phải đường"],
   ["app/(dashboard)/finance/invoices/[invoiceId]/_components/OnlinePaymentDialog.tsx", "`${window.location.origin}/finance/payments/return`", "bien:returnUrl", "PV-3", "URL trả về của cổng thanh toán (máy chủ ngoài gọi lại) — không phải lối menu"],
   ["app/(dashboard)/finance/invoices/_components/InvoiceListClient.tsx", "`${window.location.pathname}?${qs}`", "nhanh-dung>doi-so:window.history.replaceState#2", "TRANG-HIEN-TAI", "ở lại trang đang xem (đổi query / mẩu breadcrumb của chính đường hiện tại)"],
   ["app/(dashboard)/finance/_components/FinanceDashboardClient.tsx", "`${stats.overdue_amount}`", "nhanh-dung>jsx:description", "KHONG-PHAI-DUONG", "số đếm / ngày / mã phần tử / khoá React — không phải đường"],
@@ -1247,24 +1247,25 @@ describe("bộ dò R6 — mẫu âm (phải ĐỎ) và mẫu sạch", () => {
 
   // N1 — chốt SỐ LẦN cho DAU_BIEN_DA_XET (số dòng trùng khoá). Tệp mẫu mang đúng đường tệp thật; khoá có 2 dòng.
   const TEP_HAI_LAN = "app/(dashboard)/dashboard/officer/_components/OfficerDashboardClient.tsx"
-  const nhan = (k: number) =>
-    Array.from({ length: k }, (_, i) => `export const o${i} = (actual: string, target: string) => ({ label: \`\${actual}/\${target}\` })\n`).join("")
-  const thuaCuaKhoa = (kq: KetQua) => danhSachThua(kq).filter((l) => l.includes(`(${TEP_HAI_LAN}, \`\${actual}/\${target}\``))
+  const MAU_HAI_LAN = "`${window.location.pathname}?${qs}`"
+  const oLaiTrang = (k: number) =>
+    Array.from({ length: k }, (_, i) => `export const o${i} = (qs: string) => { const newUrl = qs ? ${MAU_HAI_LAN} : ""; return newUrl }\n`).join("")
+  const thuaCuaKhoa = (kq: KetQua) => danhSachThua(kq).filter((l) => l.includes(`(${TEP_HAI_LAN}, ${MAU_HAI_LAN}`))
 
   it("N1 âm: lần THỨ BA của khoá đã chốt 2 lần ⇒ chưa xét (vượt số lần)", () => {
-    const kq = phanTichMau({ [TEP_HAI_LAN]: nhan(3) })
-    expect(kq.dauBien.map((d) => d.dung)).toEqual(["thuoc-tinh:label", "thuoc-tinh:label", "thuoc-tinh:label"])
+    const kq = phanTichMau({ [TEP_HAI_LAN]: oLaiTrang(3) })
+    expect(kq.dauBien.map((d) => d.dung)).toEqual(Array(3).fill("nhanh-dung>bien:newUrl"))
     expect(dauBienChuaXet(kq.dauBien).map((d) => d.dong)).toEqual([3])
   })
 
   it("N1 âm: còn ÍT lần hơn số đã chốt ⇒ thừa (chốt lại)", () => {
-    const kq = phanTichMau({ [TEP_HAI_LAN]: nhan(1) })
+    const kq = phanTichMau({ [TEP_HAI_LAN]: oLaiTrang(1) })
     expect(dauBienChuaXet(kq.dauBien)).toEqual([])
     expect(thuaCuaKhoa(kq)).toEqual([expect.stringContaining("chốt 2 lần, chỉ còn 1")])
   })
 
   it("N1 sạch: đúng số lần đã chốt ⇒ không chưa xét, không thừa", () => {
-    const kq = phanTichMau({ [TEP_HAI_LAN]: nhan(2) })
+    const kq = phanTichMau({ [TEP_HAI_LAN]: oLaiTrang(2) })
     expect(dauBienChuaXet(kq.dauBien)).toEqual([])
     expect(thuaCuaKhoa(kq)).toEqual([])
   })

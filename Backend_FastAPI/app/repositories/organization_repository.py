@@ -12,7 +12,7 @@ Benefits:
 - Separates SQL from business logic
 """
 
-from typing import Dict, List, Optional, Tuple
+from typing import Collection, Dict, List, Optional, Tuple
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -872,6 +872,24 @@ class OrganizationRepository(BaseRepository[models.OrganizationUnit]):
         
         result = await self.db.execute(sql, {"unit_id": unit_id})
         return [row[0] for row in result]
+
+    async def list_by_ids(
+        self, unit_ids: Collection[int]
+    ) -> List[models.OrganizationUnit]:
+        """Các đơn vị ấy, xếp theo tên."""
+        result = await self.db.execute(
+            select(models.OrganizationUnit)
+            .where(models.OrganizationUnit.id.in_(list(unit_ids)))
+            .order_by(models.OrganizationUnit.name, models.OrganizationUnit.id)
+        )
+        return list(result.scalars().all())
+
+    async def get_parent_map(self) -> Dict[int, Optional[int]]:
+        """``{đơn vị: đơn vị cha}`` của cả trường."""
+        result = await self.db.execute(
+            select(models.OrganizationUnit.id, models.OrganizationUnit.parent_id)
+        )
+        return {unit_id: parent_id for unit_id, parent_id in result.all()}
 
     async def search_programs_in_hierarchy(
         self,
