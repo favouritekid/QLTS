@@ -2115,7 +2115,7 @@ def refresh_derived_fields(
     # `updated_at` recompute NẾU updated_at không trong SET → sweep 5' ghi đè 'sửa
     # lần cuối' của MỌI hồ sơ non-terminal (hỏng sort_by=updated_at, cột CSV, magic-
     # link consumed_at). flag_modified đưa updated_at (GIÁ TRỊ CŨ) vào SET → onupdate
-    # bỏ qua → giữ mốc.
+    # bỏ qua → giữ mốc. Mốc ấy là giá trị lúc ĐỌC ⇒ nơi gọi phải chắc hồ sơ chưa ai sửa từ lúc đọc.
     # 🔴 KHI nối opportunistic-refresh vào mutation nghiệp vụ (approve/enroll/
     # update_profile) trong CÙNG transaction: PHẢI gọi preserve_updated_at=False,
     # nếu không flag_modified sẽ ghi đè mốc cũ → mutation THẬT mất bump updated_at.

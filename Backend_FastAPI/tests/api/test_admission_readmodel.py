@@ -3,6 +3,9 @@ list đọc cột (không graph), stats AVG(cached_completion).
 
 conftest truncate mọi bảng mỗi test → mỗi test tự kiểm soát dataset.
 """
+import asyncio
+import threading
+
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import select, update
@@ -12,6 +15,7 @@ from app import models
 from app.database import AsyncSessionLocal
 from app.repositories.admission_repository import _choices_eager_load_options
 from app.services import admission_service
+from app.tasks.admission_tasks import refresh_admission_derived_task
 
 pytestmark = pytest.mark.asyncio
 
@@ -53,6 +57,24 @@ async def _set_cached(pid: int, completion: int, readiness: str = "ineligible"):
                 .where(models.AdmissionProfile.id == pid)
                 .values(cached_completion=completion, cached_readiness=readiness)
             )
+
+
+async def _set_status(pid: int, status: str):
+    async with AsyncSessionLocal() as session:
+        async with session.begin():
+            await session.execute(
+                update(models.AdmissionProfile).where(models.AdmissionProfile.id == pid).values(status=status)
+            )
+
+
+async def _derived(pid: int) -> tuple:
+    async with AsyncSessionLocal() as session:
+        profile = models.AdmissionProfile
+        return (
+            await session.execute(
+                select(profile.updated_at, profile.cached_completion).where(profile.id == pid)
+            )
+        ).one()
 
 
 def _find(payload, pid):
@@ -204,6 +226,49 @@ class TestAdmissionReadModel:
                 "refresh_derived_fields KHÔNG được bump updated_at "
                 f"(gốc {orig_updated} → sau refresh {p2.updated_at})"
             )
+
+    async def test_sweep_khong_ghi_de_ho_so_vua_co_nguoi_luu(self, seed_lead_dependencies, monkeypatch):
+        """Cán bộ lưu hồ sơ trong lúc tác vụ đang tính ⇒ `updated_at` không lùi, số tính từ dữ liệu cũ không được ghi;
+        hồ sơ khác trong mẻ vẫn ghi, lượt sau tính lại hồ sơ ấy."""
+        unit_id = seed_lead_dependencies["unit_id"]
+        edited, other = await _make_profile(unit_id), await _make_profile(unit_id)
+        computing, saved = threading.Event(), threading.Event()
+        compute = admission_service.refresh_derived_fields
+
+        def wait_for_the_save(profile, documents):
+            if profile.id == edited:
+                computing.set()
+                assert saved.wait(30)
+            return compute(profile, documents)
+
+        monkeypatch.setattr(admission_service, "refresh_derived_fields", wait_for_the_save)
+        sweep = asyncio.create_task(asyncio.to_thread(refresh_admission_derived_task.run))
+        assert await asyncio.to_thread(computing.wait, 30)
+        await _set_status(edited, "withdrawn")
+        saved_at, _ = await _derived(edited)
+        saved.set()
+
+        result = await sweep
+        assert await _derived(edited) == (saved_at, None)
+        assert (await _derived(other)).cached_completion is not None
+        assert result["skipped"] == 1
+
+        result = await asyncio.to_thread(refresh_admission_derived_task.run)
+        after = await _derived(edited)
+        assert after.updated_at == saved_at and after.cached_completion is not None
+        assert result["skipped"] == 0
+
+    async def test_sweep_khong_cho_ho_so_dang_bi_giu(self, seed_lead_dependencies):
+        unit_id = seed_lead_dependencies["unit_id"]
+        held, other = await _make_profile(unit_id), await _make_profile(unit_id)
+        async with AsyncSessionLocal() as holder:
+            await holder.execute(
+                select(models.AdmissionProfile.id).where(models.AdmissionProfile.id == held).with_for_update()
+            )
+            result = await asyncio.wait_for(asyncio.to_thread(refresh_admission_derived_task.run), 30)
+        assert (await _derived(held)).cached_completion is None
+        assert (await _derived(other)).cached_completion is not None
+        assert result["skipped"] == 1
 
     async def test_lean_list_actions_manager_same_unit(
         self, client: AsyncClient, manager_token_headers: dict, seed_lead_dependencies: dict

@@ -618,7 +618,7 @@ def refresh_admission_derived_task(self):
         from ..repositories.admission_repository import _choices_eager_load_options
         from ..services.admission_service import refresh_derived_fields, mark_derived_failed
 
-        result = {"scanned": 0, "refreshed": 0, "failed": 0}
+        result = {"scanned": 0, "refreshed": 0, "failed": 0, "skipped": 0}
 
         async with task_db_session() as session:
             # Eager PHẢI phủ mọi quan hệ refresh_derived_fields chạm (sync, không
@@ -693,6 +693,21 @@ def refresh_admission_derived_task(self):
                     task_log.exception(
                         "refresh_derived failed", extra={"profile_id": profile.id}
                     )
+
+            # Có người lưu hồ sơ giữa lúc đọc và lúc ghi ⇒ số vừa tính là của dữ liệu cũ, ghi vào còn kéo
+            # `updated_at` lùi về mốc cũ. Khoá rồi so mốc ngay trước khi ghi (phiên này không autoflush); hồ sơ đã
+            # đổi hoặc đang bị giữ thì bỏ, lượt sau tính lại.
+            rows = await session.execute(
+                select(AdmissionProfile.id, AdmissionProfile.updated_at)
+                .where(AdmissionProfile.id.in_([profile.id for profile in profiles]))
+                .order_by(AdmissionProfile.id)
+                .with_for_update(key_share=True, skip_locked=True)
+            )
+            unchanged = dict(rows.all())
+            for profile in profiles:
+                if unchanged.get(profile.id) != profile.updated_at:
+                    session.expunge(profile)
+                    result["skipped"] += 1
 
             await session.commit()
 
