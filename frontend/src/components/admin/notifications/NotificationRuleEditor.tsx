@@ -238,6 +238,7 @@ export function NotificationRuleEditor({
   const selectedEvent = form.watch("event");
   const titleTemplate = form.watch("title_template");
   const messageTemplate = form.watch("message_template");
+  const enabled = form.watch("enabled");
 
   // Reset condition state when the user picks a different event.
   // `null` sentinel = "not yet observed" so the first run after
@@ -757,7 +758,7 @@ export function NotificationRuleEditor({
                           ? { field: conditionField, operator: conditionOperator, value: conditionValue }
                           : null
                       }
-                      enabled={form.getValues("enabled")}
+                      enabled={enabled}
                       onEnabledChange={(checked) => form.setValue("enabled", checked)}
                       event={selectedEvent}
                       messageTemplate={form.getValues("message_template") || ""}
@@ -836,12 +837,12 @@ export function NotificationRuleEditor({
                     trigger={{
                       event: form.getValues("event") || "",
                       condition: form.getValues("condition"),
-                      enabled: form.getValues("enabled"),
+                      enabled,
                     }}
                     recipientGroups={recipientGroups}
                     titleTemplate={form.watch("title_template") || ""}
                     validationErrors={allErrors}
-                    enabled={form.getValues("enabled")}
+                    enabled={enabled}
                     onEnabledChange={(v) => form.setValue("enabled", v)}
                     onSave={form.handleSubmit(onSubmit)}
                     onCancel={() => router.back()}

@@ -320,6 +320,32 @@ describe("NotificationRuleEditor — edit mode", () => {
     expect(screen.getByText("Tóm tắt quy tắc:")).toBeDefined();
   });
 
+  it("gạt công tắc bật / tắt ⇒ màn hình đổi theo ngay, lưu đúng thứ đang hiện", async () => {
+    const user = userEvent.setup();
+    render(<NotificationRuleEditor ruleId={1} />);
+    await user.click(screen.getByTitle("Kiểm tra & Lưu"));
+
+    // Bước 4 có hai công tắc cho cùng một giá trị: phần xem trước, rồi cột bên.
+    const shown = () => screen.getAllByRole("switch").map((el) => el.getAttribute("aria-checked"));
+    const flip = (index: number) => user.click(screen.getAllByRole("switch")[index]);
+    expect(shown()).toEqual(["true", "true"]);
+
+    await flip(1);
+    expect(shown()).toEqual(["false", "false"]);
+    expect(screen.getByText("Bản nháp")).toBeDefined();
+
+    await flip(0);
+    expect(shown()).toEqual(["true", "true"]);
+    expect(screen.getByText("Đang bật")).toBeDefined();
+
+    await flip(0);
+    await user.click(screen.getByText("Cập nhật"));
+    await waitFor(() => {
+      expect(mockUpdateMutateAsync).toHaveBeenCalledTimes(1);
+    });
+    expect(mockUpdateMutateAsync.mock.calls[0][0].data.enabled).toBe(false);
+  });
+
   it("shows Cập nhật button (not Tạo) in edit mode on step 4", async () => {
     const user = userEvent.setup();
     render(<NotificationRuleEditor ruleId={1} />);
