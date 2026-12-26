@@ -330,12 +330,15 @@ describe("EngineResultCard — officer hard-deny CTA (Commit 3)", () => {
     expect(onOpen).toHaveBeenCalled()
   })
 
-  it.each(["calculating", "unavailable"] as const)("chưa có kết quả tính thử (%s) ⇒ chưa mở lối ấn định tay, dù có quyền", (previewGap) => {
+  it.each([
+    ["calculating", 0],
+    ["unavailable", 1],
+  ] as const)("chưa có kết quả tính thử (%s) + canOverride ⇒ số lối ấn định tay = %i", (previewGap, count) => {
     const profile = buildProfile({ status: "draft" } as Partial<AdmissionProfileResponse>)
     render(
       <EngineResultCard profile={profile} preview={null} previewGap={previewGap} canOverride onOpenOverride={vi.fn()} />
     )
-    expect(screen.queryByRole("button")).toBeNull()
+    expect(screen.queryAllByTestId("engine-result-override-disclosure")).toHaveLength(count)
   })
 })
 

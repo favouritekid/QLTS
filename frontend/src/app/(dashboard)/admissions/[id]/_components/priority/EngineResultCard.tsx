@@ -302,9 +302,10 @@ export function EngineResultCard({
       )}
 
       {/* Override admin affordance — collapsed default cho happy/frozen.
-          Wording avoids "dialog" / "override" English jargon. */}
+          Wording avoids "dialog" / "override" English jargon.
+          `unavailable` vẫn mở: máy chủ xét hồ sơ ĐÃ LƯU, một dòng học tập đang gõ dở không được chặn việc ấn định. */}
       {canOverride &&
-        (state === "happy" || state === "frozen" || state === "override") && (
+        (state === "happy" || state === "frozen" || state === "override" || state === "unavailable") && (
           <Collapsible>
             <CollapsibleTrigger asChild>
               <Button
