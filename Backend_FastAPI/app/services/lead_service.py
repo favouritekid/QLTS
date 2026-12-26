@@ -2315,13 +2315,8 @@ async def add_consultation(
             # Lưu trạng thái Lead cũ
             old_state = _get_current_lead_state(lead)
 
-            # ✅ LOSS REASON VALIDATION: Require loss_reason_code for final negative status
             # Validate BEFORE mutating lead/consultation state
-            if new_status.is_final and new_status.outcome_type == "negative":
-                if not data.loss_reason_code:
-                    raise BadRequest(
-                        detail="Vui lòng chọn lý do không tiếp tục (loss_reason_code) khi chuyển sang trạng thái cuối cùng."
-                    )
+            pipeline_service.ensure_loss_reason(new_status, data.loss_reason_code)
             # So với giờ hẹn của lead vừa đọc lại dưới khoá, đúng thứ người ghi nhìn thấy khi chọn giữ.
             if data.keep_appointment and not _is_same_appointment_time(
                 lead.next_activity_at, data.scheduled_at
@@ -3744,11 +3739,15 @@ async def update_consultation(
                     else:
                         consultation.loss_reason_note = None
 
-                if effective_status and effective_status.is_final and effective_status.outcome_type == "negative":
-                    if not consultation.loss_reason_code:
-                        raise BadRequest(
-                            detail="Vui lòng chọn lý do không tiếp tục (loss_reason_code) khi chuyển sang trạng thái cuối cùng."
-                        )
+                # So giá trị trước / sau, KHÔNG xét "có gửi hay không": màn sửa gửi kèm lý do đang có.
+                # Lượt từ chối cũ thiếu lý do (hoặc mang mã lạ) vẫn sửa được ghi chú, dời được hẹn.
+                if effective_status and (
+                    consultation.consultation_status_id != old_consultation_status_id
+                    or consultation.loss_reason_code != current_loss_reason_code
+                ):
+                    pipeline_service.ensure_loss_reason(
+                        effective_status, consultation.loss_reason_code
+                    )
 
             if is_schedule_changed:
                 new_scheduled_at = update_data["scheduled_at"]

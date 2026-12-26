@@ -520,13 +520,37 @@ describe("kết quả từ chối chờ chọn lý do", () => {
     expect(mayChu.lenh).toHaveLength(0);
   });
 
-  it("từ chối loại kết thúc chưa có lý do: Ctrl+Enter báo thiếu, không gửi", async () => {
-    await mo(1);
-    chon("Ngừng tư vấn");
-    ctrlEnter();
-    await troi(50);
+  it.each(["Ngừng tư vấn", "Chưa quan tâm"])(
+    "«%s» chưa có lý do: không tự lưu, không có Lưu ngay, Ctrl+Enter báo thiếu; chọn lý do thì lưu",
+    async (ten) => {
+      await mo(1);
+      chon(ten);
+      await troi(20_000);
+      expect(screen.getByText(/^Chưa lưu:/)).toHaveTextContent(`Chưa lưu: ${ten}. Chọn lý do để lưu.`);
+      expect(screen.queryByRole("button", { name: /Lưu ngay/ })).toBeNull();
+      ctrlEnter();
+      await troi(50);
+      expect(screen.getByText("Vui lòng chọn lý do từ chối trước khi lưu")).toBeInTheDocument();
+      expect(mayChu.lenh).toHaveLength(0);
 
-    expect(screen.getByText("Vui lòng chọn lý do mất lead trước khi lưu")).toBeInTheDocument();
+      chonLyDo("Học phí");
+      await troi(50);
+      expect(screen.queryByText(/Chọn lý do để lưu/)).toBeNull();
+      bamLuuNgay();
+      await troi(50);
+      expect(mayChu.lenh.map((l) => l.data.loss_reason_code)).toEqual(["PRICE_HIGH"]);
+    }
+  );
+
+  it("chạm nhầm kết quả từ chối: Hoàn tác thì hết kết quả và ô lý do, ghi chú còn nguyên", async () => {
+    await mo(1);
+    ghi("đang hỏi thêm");
+    chon("Chưa quan tâm");
+    fireEvent.click(screen.getByRole("button", { name: "Hoàn tác" }));
+    await troi(20_000);
+
+    expect(screen.queryByRole("button", { name: "Học phí: chưa chọn" })).toBeNull();
+    expect(o(1)).toMatchObject({ outcome: null, notes: "đang hỏi thêm" });
     expect(mayChu.lenh).toHaveLength(0);
   });
 
@@ -573,18 +597,6 @@ describe("kết quả từ chối chờ chọn lý do", () => {
     expect(mayChu.lenh).toHaveLength(1);
     expect(mayChu.lenh[0].data).toHaveProperty("loss_reason_code");
     expect(mayChu.lenh[0].data).not.toHaveProperty("loss_reason_note");
-  });
-
-  it("từ chối không bắt buộc lý do: không tự đếm, Lưu ngay thì gửi, không kèm lý do", async () => {
-    await mo(1);
-    chon("Chưa quan tâm");
-    await troi(20_000);
-    expect(mayChu.lenh).toHaveLength(0);
-    bamLuuNgay();
-    await troi(50);
-
-    expect(lenh()).toEqual([[1, "sts08"]]);
-    expect(mayChu.lenh[0].data).not.toHaveProperty("loss_reason_code");
   });
 
   it("đổi kết quả ở giây thứ ba: giây thứ năm chưa lưu, giây thứ tám lưu kết quả sau, không kèm lý do cũ", async () => {

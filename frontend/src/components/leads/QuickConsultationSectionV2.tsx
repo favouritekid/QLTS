@@ -124,7 +124,7 @@ const saveDraftNow = (draftKey: string) => {
   if (!draft) return;
   switch (findSaveBlocker(draft)) {
     case "missing_loss_reason":
-      toast.error("Vui lòng chọn lý do mất lead trước khi lưu");
+      toast.error("Vui lòng chọn lý do từ chối trước khi lưu");
       return;
     case "missing_loss_reason_note":
       toast.error("Vui lòng nhập lý do cụ thể");
@@ -348,6 +348,7 @@ export function QuickConsultationSectionV2({
   const savingStatusId = isSaving ? draft?.outcome?.id : undefined;
   // Đang gửi thì thanh chờ và ô lý do ẩn đi, nút kết quả hiện vòng xoay.
   const pendingOutcome = isSaving ? null : (draft?.outcome ?? null);
+  const lacksLossReason = pendingOutcome?.requiresLossReason === true && !lossReasonCode;
   // Chưa biết ai đang đăng nhập thì không có ô nào để ghi vào.
   const locked = userId === null || isSaving;
   const secondsLeft = useSecondsLeft(draft?.saveAt ?? null);
@@ -947,10 +948,9 @@ export function QuickConsultationSectionV2({
 
       {/* ================================================================ */}
       {/* DELAYED COMMIT BAR                                              */}
+      {/* Thiếu lý do vẫn hiện: chạm nhầm kết quả từ chối thì phải có lối lùi. */}
       {/* ================================================================ */}
-      {draft &&
-        pendingOutcome &&
-        (lossReasonCode || !pendingOutcome.requiresLossReason) && (
+      {draft && pendingOutcome && (
           <div className="animate-in slide-in-from-top-2 overflow-hidden rounded-lg border border-primary/20 bg-primary/5 duration-200">
             {draft.saveAt !== null ? (
               <CountdownBar key={draft.attemptId} saveAt={draft.saveAt} />
@@ -982,6 +982,7 @@ export function QuickConsultationSectionV2({
                         : "Chưa lưu"}
                   :{" "}
                   <strong>{pendingOutcome.name}</strong>
+                  {lacksLossReason && ". Chọn lý do để lưu."}
                 </span>
               </div>
 
@@ -1006,19 +1007,21 @@ export function QuickConsultationSectionV2({
                 >
                   Hoàn tác
                 </Button>
-                <Button
-                  type="button"
-                  variant="default"
-                  size="sm"
-                  className="h-11 sm:h-7 px-3 text-xs"
-                  onClick={() => pressSave(draft.key)}
-                  title="Ctrl+Enter để lưu nhanh"
-                >
-                  {isUncertain ? "Vẫn lưu lại" : "Lưu ngay"}
-                  <kbd className="ml-1.5 hidden items-center rounded bg-primary-foreground/20 px-1 py-0.5 font-mono text-[9px] sm:inline-flex">
-                    {typeof navigator !== "undefined" && /Mac/i.test(navigator.userAgent) ? "⌘↵" : "Ctrl+↵"}
-                  </kbd>
-                </Button>
+                {!lacksLossReason && (
+                  <Button
+                    type="button"
+                    variant="default"
+                    size="sm"
+                    className="h-11 sm:h-7 px-3 text-xs"
+                    onClick={() => pressSave(draft.key)}
+                    title="Ctrl+Enter để lưu nhanh"
+                  >
+                    {isUncertain ? "Vẫn lưu lại" : "Lưu ngay"}
+                    <kbd className="ml-1.5 hidden items-center rounded bg-primary-foreground/20 px-1 py-0.5 font-mono text-[9px] sm:inline-flex">
+                      {typeof navigator !== "undefined" && /Mac/i.test(navigator.userAgent) ? "⌘↵" : "Ctrl+↵"}
+                    </kbd>
+                  </Button>
+                )}
                 {phase === "counting" && (
                   <span className="w-4 text-center text-xs font-medium text-primary">
                     {secondsLeft}s

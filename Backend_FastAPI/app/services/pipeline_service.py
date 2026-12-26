@@ -19,7 +19,7 @@ from ..database import (
     safe_redis_set,
     redis_distributed_lock,  # ✅ TASK 5.4: Replace asyncio.Lock with Redis distributed lock
 )
-from ..utils.exceptions import DuplicateResourceError, ResourceNotFoundError
+from ..utils.exceptions import BadRequest, DuplicateResourceError, ResourceNotFoundError
 
 log = structlog.get_logger(__name__)
 
@@ -40,6 +40,16 @@ LOSS_REASONS = [
 def get_loss_reasons() -> list[dict]:
     """Return the canonical loss reason taxonomy (read-only, no DB needed)."""
     return LOSS_REASONS
+
+
+def ensure_loss_reason(
+    status: models.ConsultationStatus, loss_reason_code: Optional[str]
+) -> None:
+    """Kết quả từ chối, kể cả chưa phải trạng thái cuối, phải kèm một lý do trong ``LOSS_REASONS``."""
+    if status.outcome_type != "negative":
+        return
+    if loss_reason_code not in {reason["code"] for reason in LOSS_REASONS}:
+        raise BadRequest(detail="Vui lòng chọn lý do từ chối trước khi lưu.")
 
 
 # --- ✅ Cache Key and TTL Configuration ---

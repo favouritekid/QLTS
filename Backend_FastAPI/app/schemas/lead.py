@@ -51,7 +51,7 @@ class ConsultationCreate(ConsultationBase):
     # ``scheduled_at`` là giờ hẹn ĐANG CÓ của lead, người ghi chọn giữ. Lead không còn đúng giờ hẹn
     # ấy (người khác vừa dời hoặc huỷ) thì không ghi lượt này.
     keep_appointment: bool = False
-    # Loss Reason - required for final negative status (validated in service)
+    # Loss Reason - required for every negative status (pipeline_service.ensure_loss_reason)
     loss_reason_code: Optional[str] = Field(
         None,
         max_length=50,
@@ -97,7 +97,7 @@ class ConsultationUpdate(BaseModel):
     # Giờ hẹn của lượt này mà màn hình đang thấy, gửi kèm mỗi khi đổi ``scheduled_at`` (trống = đang
     # thấy là không có hẹn). Chỉ để so, không lưu: lệch với giờ hiện tại thì không ghi gì.
     expected_scheduled_at: Optional[datetime] = None
-    # Loss Reason - required for final negative status (validated in service)
+    # Loss Reason - required when the status or the reason changes to a negative one
     loss_reason_code: Optional[str] = Field(
         None,
         max_length=50,
@@ -504,7 +504,7 @@ class LeadStatusUpdate(BaseModel):
     )
     loss_reason_code: Optional[str] = Field(
         None,
-        description="Required when transitioning to a final negative status"
+        description="Required when transitioning to a negative status"
     )
 
     model_config = ConfigDict(from_attributes=True)
