@@ -1344,16 +1344,23 @@ lui_giu_du_lieu() {
   # `apply` tự kiểm niêm phong, ảnh và G4 lần nữa.
   bash scripts/rollback-preflight.sh || exit 1
   [ -e "rollback_plan_$QLTS_ROLLBACK_TAG.txt" ] || bash scripts/rollback-up.sh plan || exit 1
-  # G1 của Step 4 so ảnh nginx cũ với cây `nginx/`. Khác ⇒ làm phần `nginx/` của §8.1 Step 5 (checkout + clean) trước.
   PRE_SHA=$(awk -F'\t' '$1=="# git-rev"{print $2}' "$QLTS_ROLLBACK_MANIFEST")
   NGINX_ANH_GHIM=$(awk -F'\t' '$1=="nginx"{print $3}' "$QLTS_ROLLBACK_MANIFEST")
   [ -n "$PRE_SHA" ] && [ -n "$NGINX_ANH_GHIM" ] || { echo "bản kê thiếu git-rev hoặc ảnh nginx — DỪNG"; exit 1; }
-  git diff --quiet "$PRE_SHA" -- nginx/ || { echo "nginx/ khác bản cũ — DỪNG"; exit 1; }
+  # Step 2 đưa `nginx/` về bản cũ nên cây phải sạch: phần sửa tay sẽ mất, còn tệp ngoài git thì làm G1 đỏ ở Step 4, lúc
+  # ứng dụng đã bị thay. Chạy lại cả khối thì `nginx/` đang là bản cũ, vẫn qua.
+  git diff --quiet HEAD -- nginx/ || git diff --quiet "$PRE_SHA" -- nginx/ || { echo "nginx/ có phần sửa tay chưa commit — DỪNG"; exit 1; }
+  [ -z "$(git ls-files --others -- nginx/)" ] || { echo "nginx/ có tệp ngoài git — DỪNG"; git ls-files --others -- nginx/; exit 1; }
   # Đọc tên miền trong một shell con: `source` thẳng vào đây thì biến khác của tệp đổi được cách ba script chạy.
   DOMAIN=$(. ./.env.production; printf %s "$DOMAIN")
   [ -n "$DOMAIN" ] || { echo ".env.production thiếu DOMAIN — DỪNG"; exit 1; }
 
-  # Step 2: tắt migration lúc khởi động. Ảnh cũ không biết mốc lược đồ mới: để nó tự chạy migration thì nó dừng ngay,
+  # Step 2: đổi hai thứ trên đĩa, chưa đổi gì đang chạy.
+  # `nginx/` về bản cũ, vì G1 của Step 4 so ảnh nginx cũ với cây này. Đừng thay bằng `git checkout <sha> -- nginx/`: lệnh
+  # ấy để lại tệp chỉ có ở bản mới.
+  git restore --source="$PRE_SHA" --staged --worktree -- nginx/ || exit 1
+  git diff --quiet "$PRE_SHA" -- nginx/ || { echo "nginx/ khác bản cũ — DỪNG"; exit 1; }
+  # Tắt migration lúc khởi động. Ảnh cũ không biết mốc lược đồ mới: để nó tự chạy migration thì nó dừng ngay,
   # lặp mãi, cả trang web mất. Ghi vào TỆP: thiếu cờ trong tệp thì lần `up` sau dựng lại backend không có cờ.
   sed -i 's/^RUN_MIGRATIONS_ON_STARTUP=true$/RUN_MIGRATIONS_ON_STARTUP=false/' .env.production
   grep -q '^RUN_MIGRATIONS_ON_STARTUP=' .env.production || printf '\nRUN_MIGRATIONS_ON_STARTUP=false\n' >> .env.production
@@ -1384,6 +1391,8 @@ env -i HOME="$HOME" PATH="$PATH" QLTS_ROLLBACK_TAG="${QLTS_ROLLBACK_TAG:-}" bash
 
 Chỉ khi thấy dòng `ĐẠT: trang web đang chạy bản cũ` mới là lùi xong. Bước nào đỏ thì sửa nguyên nhân rồi chạy lại cả khối: bước đã xong chạy lại không hại gì.
 
+- Step 1 dừng ở `nginx/` ⇒ chưa có gì bị đổi. Chép phần sửa tay hoặc tệp ngoài git ra ngoài kho rồi bỏ chúng khỏi `nginx/` (sửa tay thì `git restore --source=HEAD --staged --worktree -- nginx/`), chạy lại cả khối.
+- Khối đã qua Step 2 mà không lùi nữa ⇒ chạy khối "Lên lại bản mới" bên dưới: cờ và `nginx/` đang là của bản cũ.
 - Step 3 đỏ, backend khởi động lại liên tục, nhật ký có `Can't locate revision` ⇒ cờ chưa tới container. Dữ liệu không mất; chạy lại từ đầu.
 - Step 6 ra 502 ⇒ nginx giữ địa chỉ cũ. Chạy `docker restart -t 10` với CID của nginx (lấy bằng `docker compose -f docker-compose.yml --env-file .env.production --profile production ps -q nginx`).
 
@@ -1393,7 +1402,7 @@ Chỉ khi thấy dòng `ĐẠT: trang web đang chạy bản cũ` mới là lùi
 cd /opt/qlts || exit 1
 sed -i 's/^RUN_MIGRATIONS_ON_STARTUP=false$/RUN_MIGRATIONS_ON_STARTUP=true/' .env.production
 grep -qx 'RUN_MIGRATIONS_ON_STARTUP=true' .env.production || { echo "cờ chưa về true — DỪNG"; exit 1; }
-# Lúc lùi có đưa `nginx/` về bản cũ thì phải trả lại. Quên thì lượt deploy sau dựng ảnh nginx từ cây cũ mà không báo gì.
+# Khối lùi đã đưa `nginx/` về bản cũ. Quên trả lại thì lượt deploy sau dựng ảnh nginx từ cây cũ mà không báo gì.
 git restore --source=HEAD --staged --worktree -- nginx/
 git diff --quiet HEAD -- nginx/ || { echo "nginx/ còn khác HEAD — DỪNG"; exit 1; }
 ```

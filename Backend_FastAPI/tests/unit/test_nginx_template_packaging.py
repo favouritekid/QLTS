@@ -5838,6 +5838,7 @@ _SCRIPT_GIA_8_5 = {
     "rollback-up.sh": r"""ghi "rollback-up $*"
 case "$*" in
   plan) : > "rollback_plan_$QLTS_ROLLBACK_TAG.txt" ;;
+  apply) [ ! -d nginx ] || [ -e "@OPS@/nginx-luc-thay" ] || cp -r nginx "@OPS@/nginx-luc-thay" ;;
   "apply --no-deps") [ -z "@MARKER@" ] || printf '# deployed-sha\t%s\n' "@MARKER@" > "@OPS@/last-deploy.marker" ;;
 esac
 """,
@@ -5845,23 +5846,62 @@ esac
 }
 
 
+def _git_8_5(repo: Path, *lenh: str) -> str:
+    kq = subprocess.run(
+        ["git", "-c", "user.name=ca-kiem", "-c", "user.email=ca-kiem@example.invalid", "-c", "commit.gpgsign=false", *lenh],
+        cwd=str(repo), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+    assert kq.returncode == 0, f"git {' '.join(lenh)}: {kq.stderr}"
+    return kq.stdout.strip()
+
+
+def _dung_kho_hai_ban(repo: Path) -> str:
+    """Kho git THẬT, hai commit. Bản mới sửa `nginx/nginx.conf`, THÊM một tệp trong `nginx/` và sửa một tệp ngoài `nginx/`.
+    Trả SHA của bản cũ."""
+    def ghi(tep: dict[str, str], loi: str) -> None:
+        for ten, noi_dung in tep.items():
+            (repo / ten).parent.mkdir(parents=True, exist_ok=True)
+            (repo / ten).write_text(noi_dung, encoding="utf-8", newline="\n")
+        _git_8_5(repo, "add", "--", *tep)
+        _git_8_5(repo, "commit", "-q", "-m", loi)
+
+    _git_8_5(repo, "init", "-q")
+    ghi({".gitignore": "nginx-test.env\n", "nginx/nginx.conf": "cu\n", "ngoai-nginx.txt": "cu\n"}, "ban cu")
+    sha_cu = _git_8_5(repo, "rev-parse", "HEAD")
+    ghi({"nginx/nginx.conf": "moi\n", "nginx/templates/chi-ban-moi.template": "moi\n", "ngoai-nginx.txt": "moi\n"}, "ban moi")
+    return sha_cu
+
+
+def _chay_tep_8_5(tmp_path: Path, ten: str, cua_so: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [_BASH, (tmp_path / ten).as_posix()],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(tmp_path / "cay-khac"),
+        timeout=120, env={**os.environ, "QLTS_ROLLBACK_TAG": "pre-cu", **(cua_so or {})})
+
+
 def _chay_khoi_8_5(
-    tmp_path: Path, cua_so: dict[str, str] | None = None, env_them: str = "", marker: str = _SHA_BAN_CU,
-    curl: str = "printf 200", thu_muc: str = "repo",
+    tmp_path: Path, cua_so: dict[str, str] | None = None, env_them: str = "", marker: str | None = None,
+    curl: str = "printf 200", thu_muc: str = "repo", nginx_dang_do: dict[str, str] | None = None,
 ) -> tuple[subprocess.CompletedProcess, list[str]]:
-    """`cua_so`: biến còn sót trong cửa sổ lệnh; `env_them`: dòng thêm vào `.env.production`; `curl`: thân của curl giả."""
+    """`cua_so`: biến còn sót trong cửa sổ lệnh; `env_them`: dòng thêm vào `.env.production`; `curl`: thân của curl giả;
+    `marker`: SHA mà lần ghi marker để lại (mặc định: bản cũ). `nginx_dang_do` khác None ⇒ git THẬT trên kho hai bản, kèm
+    các tệp chưa commit ấy trong `nginx/`."""
     muc = _doc(_GOC / _TAI_LIEU_CHAM_PRODUCTION[0]).split("\n### 8.5. ", 1)[1].split("\n## ", 1)[0]
     khoi = re.findall(r"^```bash\n(.*?)^```$", muc, re.M | re.S)
     assert len(khoi) == 2, f"§8.5 phải có đúng hai khối lệnh (lùi, lên lại); thấy {len(khoi)}"
     repo, ops, nhat_ky = tmp_path / "repo", tmp_path / "ops", tmp_path / "lenh.log"
-    lenh = khoi[0]
+    lenh, len_lai = khoi
     for that, gia in (("/opt/qlts-ops/rollback", ops), ("/opt/qlts", tmp_path / thu_muc),
                       ("/run/lock/qlts-deploy.lock", tmp_path / "khoa")):
         assert that in lenh, f"khối §8.5 không còn nhắc {that} — phép đổi đường dẫn của ca này đã mù"
-        lenh = lenh.replace(that, gia.as_posix())
+        lenh, len_lai = lenh.replace(that, gia.as_posix()), len_lai.replace(that, gia.as_posix())
+    repo.mkdir()
+    sha_cu = _SHA_BAN_CU if nginx_dang_do is None else _dung_kho_hai_ban(repo)
+    marker = sha_cu if marker is None else marker
+    for ten, noi_dung in (nginx_dang_do or {}).items():
+        (repo / "nginx" / ten).write_text(noi_dung, encoding="utf-8", newline="\n")
     (ops / "pre-cu").mkdir(parents=True)
     (ops / "pre-cu" / "rollback_manifest_pre-cu.txt").write_text(
-        f"# git-rev\t{_SHA_BAN_CU}\nnginx\tcid\tqlts-nginx:pre-cu\n", encoding="utf-8", newline="\n")
+        f"# git-rev\t{sha_cu}\nnginx\tcid\tqlts-nginx:pre-cu\n", encoding="utf-8", newline="\n")
     for cay in (repo, tmp_path / "cay-khac"):
         (cay / "scripts").mkdir(parents=True)
         for ten, ma in _SCRIPT_GIA_8_5.items():
@@ -5870,17 +5910,16 @@ def _chay_khoi_8_5(
         (cay / ".env.production").write_text(
             "RUN_MIGRATIONS_ON_STARTUP=true\nDOMAIN=nginx-test.local\n" + env_them, encoding="utf-8", newline="\n")
     (tmp_path / "bin").mkdir()
-    for ten, ma in {"git": "exit 0", "flock": "exit 0", "curl": curl}.items():
+    lenh_gia = {"flock": "exit 0", "curl": curl} | ({"git": "exit 0"} if nginx_dang_do is None else {})
+    for ten, ma in lenh_gia.items():
         (tmp_path / "bin" / ten).write_text(f"#!/usr/bin/env bash\n{ma}\n", encoding="utf-8", newline="\n")
         (tmp_path / "bin" / ten).chmod(0o755)
     # Đặt PATH TRONG bash: Git Bash trên Windows tự chèn git / curl thật lên trước PATH truyền từ ngoài vào.
-    (tmp_path / "khoi.sh").write_text(
-        f'PATH="$(cd "{(tmp_path / "bin").as_posix()}" && pwd):$PATH"\n{lenh}', encoding="utf-8", newline="\n")
+    for ten, than in {"khoi.sh": lenh, "len-lai.sh": len_lai}.items():
+        (tmp_path / ten).write_text(
+            f'PATH="$(cd "{(tmp_path / "bin").as_posix()}" && pwd):$PATH"\n{than}', encoding="utf-8", newline="\n")
     nhat_ky.write_text("", encoding="utf-8")
-    kq = subprocess.run(
-        [_BASH, (tmp_path / "khoi.sh").as_posix()],
-        capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(tmp_path / "cay-khac"),
-        timeout=120, env={**os.environ, "QLTS_ROLLBACK_TAG": "pre-cu", **(cua_so or {})})
+    kq = _chay_tep_8_5(tmp_path, "khoi.sh", cua_so)
     return kq, nhat_ky.read_text(encoding="utf-8").splitlines()
 
 
@@ -5912,6 +5951,52 @@ def test_khoi_lenh_8_5_chi_thoat_0_khi_da_lui_xong(tmp_path, dung_canh, dat, da_
     ra = f"rc={kq.returncode}\n{kq.stdout}\n{kq.stderr}"
     assert goi == da_goi, f"chuỗi lệnh thật sự được gọi: {goi}\n{ra}"
     assert (kq.returncode == 0) is dat, f"khối phải {'thoát 0' if dat else 'thoát KHÁC 0'}:\n{ra}"
+
+
+_can_git_that = pytest.mark.skipif(shutil.which("git") is None, reason="cần git thật để đo cây `nginx/`")
+
+
+def _cay(goc: Path) -> dict[str, str]:
+    return {t.relative_to(goc).as_posix(): t.read_text(encoding="utf-8") for t in goc.rglob("*") if t.is_file()}
+
+
+@_can_git_that
+@_bo_qua_neu_khong_chay_duoc_bash
+def test_khoi_lenh_8_5_dua_nginx_ve_ban_cu_roi_len_lai_tra_ve_ban_moi(tmp_path):
+    """Chuyến có đổi `nginx/`: người trực chỉ chạy đúng hai khối của §8.5, không phải tự đưa thư mục ấy về."""
+    repo = tmp_path / "repo"
+    kq, goi = _chay_khoi_8_5(tmp_path, nginx_dang_do={})
+    assert (kq.returncode, goi) == (0, _LUI_DU_5_LENH), f"{kq.stdout}\n{kq.stderr}"
+    # Đo ở lúc thay ứng dụng, không chỉ lúc xong: đưa về muộn hơn thì G1 đỏ khi trang web đã mất.
+    assert _cay(tmp_path / "ops" / "nginx-luc-thay") == {"nginx.conf": "cu\n"}
+    assert _cay(repo / "nginx") == {"nginx.conf": "cu\n"}
+    assert (repo / "ngoai-nginx.txt").read_text(encoding="utf-8") == "moi\n", "khối lùi đổi cả tệp ngoài `nginx/`"
+
+    lan_hai = _chay_tep_8_5(tmp_path, "khoi.sh")
+    assert lan_hai.returncode == 0, f"chạy lại cả khối phải đạt:\n{lan_hai.stdout}\n{lan_hai.stderr}"
+
+    len_lai = _chay_tep_8_5(tmp_path, "len-lai.sh")
+    assert len_lai.returncode == 0, f"{len_lai.stdout}\n{len_lai.stderr}"
+    assert _cay(repo / "nginx") == {"nginx.conf": "moi\n", "templates/chi-ban-moi.template": "moi\n"}
+    assert _git_8_5(repo, "status", "--porcelain", "--", "nginx/") == ""
+    assert "RUN_MIGRATIONS_ON_STARTUP=true\n" in (repo / ".env.production").read_text(encoding="utf-8")
+
+
+@_can_git_that
+@_bo_qua_neu_khong_chay_duoc_bash
+@pytest.mark.parametrize("ten, noi_dung", [
+    pytest.param("nginx.conf", "sua tay\n", id="sua-tay-chua-commit"),
+    pytest.param("templates/la.template", "la\n", id="tep-ngoai-git"),
+    # `.gitignore` che tên này nên `git status` không kể, mà `COPY` và G1 vẫn nhặt.
+    pytest.param("templates/nginx-test.env", "la\n", id="tep-ngoai-git-bi-gitignore-che"),
+])
+def test_khoi_lenh_8_5_dung_truoc_khi_doi_gi_neu_nginx_co_phan_chua_commit(tmp_path, ten, noi_dung):
+    kq, goi = _chay_khoi_8_5(tmp_path, nginx_dang_do={ten: noi_dung})
+    ra = f"rc={kq.returncode}\n{kq.stdout}\n{kq.stderr}"
+    assert kq.returncode != 0 and goi == ["preflight", "rollback-up plan"], f"phải dừng trước Step 2: {goi}\n{ra}"
+    ban_moi = {"nginx.conf": "moi\n", "templates/chi-ban-moi.template": "moi\n"}
+    assert _cay(tmp_path / "repo" / "nginx") == {**ban_moi, ten: noi_dung}, f"phần chưa commit bị mất hoặc bị đổi:\n{ra}"
+    assert "RUN_MIGRATIONS_ON_STARTUP=true\n" in (tmp_path / "repo" / ".env.production").read_text(encoding="utf-8")
 
 
 # ---------------------------------------------------------------------------
