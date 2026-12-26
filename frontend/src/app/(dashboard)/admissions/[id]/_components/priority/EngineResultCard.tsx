@@ -304,7 +304,7 @@ export function EngineResultCard({
       {/* Override admin affordance — collapsed default cho happy/frozen.
           Wording avoids "dialog" / "override" English jargon. */}
       {canOverride &&
-        (state === "happy" || state === "frozen" || state === "override" || state === "unavailable") && (
+        (state === "happy" || state === "frozen" || state === "override") && (
           <Collapsible>
             <CollapsibleTrigger asChild>
               <Button
