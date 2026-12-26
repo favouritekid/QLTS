@@ -99,10 +99,12 @@ export function PriorityTab({
     profile.id,
     {
       cultural_education_level: cultural ?? null,
-      vocational_qualification: vocational ?? null,
+      // Ô đang trống thì gửi chuỗi rỗng. Gửi null là máy chủ lấy giá trị ĐÃ LƯU: xoá xã trên form mà ba thẻ vẫn hiện
+      // khu vực và điểm của xã cũ.
+      vocational_qualification: vocational ?? "",
       // area_resolution_basis intentionally omitted (null) — auto-basis ở BE
       area_resolution_basis: null,
-      permanent_commune_code: communeCode ?? null,
+      permanent_commune_code: communeCode ?? "",
       academic_history:
         (academicHistory as PreviewPriorityKvRequest["academic_history"]) ?? null,
       priority_object_codes: utCodes ?? null,

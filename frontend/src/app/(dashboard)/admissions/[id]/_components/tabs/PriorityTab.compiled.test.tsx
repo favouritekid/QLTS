@@ -203,6 +203,16 @@ describe("PriorityTab sau khi biên dịch", () => {
     expect(screen.getByTestId("dialog-current-kv")).toHaveTextContent("KV2")
   })
 
+  it.each([["graduated_thcs"], [null]])("xoá xã trên form (trình độ đã lưu: %s) ⇒ máy chủ được báo là ô trống, không tính theo xã đã lưu", (level) => {
+    render(<ProfilePage savedLevel={level} saved={{ permanent_commune_code: "001" }} />)
+    expect(lastPreview().permanent_commune_code).toBe("001")
+    act(() => {
+      form.setValue("permanent_commune_code", null, { shouldDirty: true })
+    })
+    expect(previewAsked).toBe(true)
+    expect(lastPreview().permanent_commune_code).toBe("")
+  })
+
   it("đổi quá trình học ⇒ phần tính thử nhận dòng mới", () => {
     render(<ProfilePage />)
     act(() => {

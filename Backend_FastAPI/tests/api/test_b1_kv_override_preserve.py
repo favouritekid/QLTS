@@ -826,16 +826,17 @@ async def test_e3_xem_truoc_ho_so_nhap_da_an_dinh_tay_tra_kv_va_diem_khu_vuc(
     assert body["manual_override_refused_reason"] is None, body
 
 
+@pytest.mark.parametrize("commune", [pytest.param("99_99999", id="đổi xã"), pytest.param("", id="xoá xã")])
 async def test_e3_xem_truoc_doi_du_lieu_kv_tren_form_thi_an_dinh_khong_duoc_cong_nhan(
-    client, admin_token_headers, draft_profile_kv_unresolvable,
+    client, admin_token_headers, draft_profile_kv_unresolvable, commune,
 ):
-    """Fail-closed như cổng nộp: form đổi mã xã thường trú (đầu vào KV) ⇒ ấn định hết hiệu lực (``stale_inputs``) — xem trước
-    KHÔNG hiện KV1, không cộng điểm KV."""
+    """Fail-closed như cổng nộp: form đổi hoặc xoá mã xã thường trú (đầu vào KV) ⇒ ấn định hết hiệu lực (``stale_inputs``) —
+    xem trước KHÔNG hiện KV1, không cộng điểm KV."""
     pid = draft_profile_kv_unresolvable["profile_id"]
     r = await _http_override(client, admin_token_headers, pid, kv="KV1", version=await _version_cua(pid))
     assert r.status_code == 200, r.text
 
-    res = await _http_preview(client, admin_token_headers, pid, {"permanent_commune_code": "99_99999"})
+    res = await _http_preview(client, admin_token_headers, pid, {"permanent_commune_code": commune})
     assert res.status_code == 200, res.text
     body = res.json()
     assert (body["kv_resolved"], body["rule_applied"], body["manual_override_refused_reason"]) == (

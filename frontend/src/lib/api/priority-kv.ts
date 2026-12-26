@@ -10,6 +10,7 @@ import { api } from "@/lib/api/client"
 
 export interface PreviewPriorityKvRequest {
   cultural_education_level?: string | null
+  /** null = dùng giá trị ĐÃ LƯU; ô đang trống trên form thì gửi "". Mã xã cũng vậy. */
   vocational_qualification?: string | null
   area_resolution_basis?: string | null
   permanent_commune_code?: string | null
