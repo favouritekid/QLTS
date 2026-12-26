@@ -328,24 +328,24 @@ export function ConsultationDialog({
   }, [open, consultation, isEdit, isCreate, form]);
 
   const onSubmit = async (data: ConsultationFormValues) => {
-    // Check if loss reason is required for the selected status
     const targetStatus = allStatuses.find(s => s.id === data.status_id);
-    const needsLossReason = requiresLossReason(targetStatus);
+    const lossReasonCode = data.loss_reason_code ?? null;
+    const lossReasonNote = data.loss_reason_note?.trim() ?? "";
+    const isNewStatus = data.status_id !== consultation?.consultation_status_id;
+    const isNewLossReason = lossReasonCode !== (consultation?.loss_reason_code ?? null);
 
-    if (needsLossReason && !data.loss_reason_code) {
+    // Lượt từ chối cũ vốn không có lý do thì vẫn sửa được phần khác của nó.
+    if (requiresLossReason(targetStatus) && !lossReasonCode && (isNewStatus || isNewLossReason)) {
       form.setError("loss_reason_code", {
         type: "required",
-        message: "Vui lòng chọn lý do không tiếp tục",
+        message: "Vui lòng chọn lý do từ chối trước khi lưu",
       });
       return;
     }
 
-    const lossReasonCode = data.loss_reason_code ?? null;
-    const lossReasonNote = data.loss_reason_note?.trim() ?? "";
-    const isNewLossReason = lossReasonCode !== (consultation?.loss_reason_code ?? null);
     // Lượt cũ vốn chọn "Khác" mà không ghi gì thì vẫn sửa được phần khác của nó, miễn không đụng tới trạng thái và lý do.
     const keepsLossReasonAsIs =
-      data.status_id === consultation?.consultation_status_id &&
+      !isNewStatus &&
       !isNewLossReason &&
       lossReasonNote === (consultation?.loss_reason_note?.trim() ?? "");
     if (
@@ -437,14 +437,11 @@ export function ConsultationDialog({
       if (data.notes !== undefined) updateData.notes = data.notes;
       if (data.method) updateData.method = data.method;
       if (data.duration_minutes !== undefined) updateData.duration_minutes = data.duration_minutes;
-      // Include loss reason for any negative outcome (optional for non-final, required for final)
-      if (showsLossReason(targetStatus)) {
+      // Cũng chỉ gửi khi người dùng đổi: người khác vừa chuyển lượt này sang từ chối kèm lý do thì sửa mỗi ghi chú
+      // không được xoá lý do ấy, hay bị đòi một lý do mà khung này không hiện ô để chọn.
+      if (!keepsLossReasonAsIs) {
         updateData.loss_reason_code = lossReasonCode;
         updateData.loss_reason_note = lossReasonCode ? visibleLossReasonNote : "";
-      } else {
-        // Clear loss reason if status is not negative
-        updateData.loss_reason_code = null;
-        updateData.loss_reason_note = "";
       }
 
       updateMutation.mutate(
@@ -582,7 +579,7 @@ export function ConsultationDialog({
               )}
             />
 
-            {/* Loss Reason - Shown for all negative outcomes, required only for final negative */}
+            {/* Loss Reason - Shown for all negative outcomes */}
             {showLossReason && (
               <FormField
                 control={form.control}

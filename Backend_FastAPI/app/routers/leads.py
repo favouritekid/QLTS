@@ -12,14 +12,13 @@ import structlog
 from .. import database, models, schemas
 from ..core.deps import CasbinAuth, LeadListFilter, get_current_active_user, get_lead_for_user, get_lead_list_filter, require_admin, require_admin_or_manager, require_expected_user  # ✅ Phase 2.2
 from ..schemas.collaborator import LeadValidityUpdate
-from ..services import distribution_service, insights_service, lead_service
+from ..services import distribution_service, insights_service, lead_service, pipeline_service
 from ..utils.csv_helpers import sanitize_csv_cell
 from ..services.notification_dispatcher import safe_dispatch, rooms_for_lead  # ✅ NOTIFICATION 2.0 + scoped rooms
 from ..services.notification_payloads import EventPayload  # ✅ Phase 1
 from ..core.events import SystemEvents  # ✅ NOTIFICATION 2.0
 from ..core.constants import UserRole
 from ..utils.exceptions import (
-    BusinessRuleViolation,
     ConflictError,
     ResourceNotFoundError,
 )
@@ -1815,12 +1814,7 @@ async def update_lead_consultation_status(
             "Please refresh and try again."
         )
 
-    # ✅ FIX #26: Enforce loss_reason_code for final negative transitions
-    if validated_status.is_final and validated_status.outcome_type == "negative":
-        if not status_update.loss_reason_code:
-            raise BusinessRuleViolation(
-                detail="loss_reason_code is required when transitioning to a final negative status"
-            )
+    pipeline_service.ensure_loss_reason(validated_status, status_update.loss_reason_code)
 
     # Store old status for history/notification
     old_status_id = lead.consultation_status_id
