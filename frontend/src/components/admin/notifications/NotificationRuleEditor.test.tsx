@@ -359,10 +359,10 @@ describe("NotificationRuleEditor — edit mode", () => {
 });
 
 // ============================================================================
-// Tests — Nút phụ ở bước 3
+// Tests — Chỉ bước cuối mới lưu
 // ============================================================================
 
-describe("NotificationRuleEditor — nút phụ ở bước 3", () => {
+describe("NotificationRuleEditor — chỉ bước cuối mới lưu", () => {
   // Nhóm 2 có hai lượt cùng kênh nên hiện thẻ chỉ đọc, là thẻ có nút xoá riêng.
   const RULE_WITH_READ_ONLY_GROUP = {
     ...MOCK_EXISTING_RULE,
@@ -378,14 +378,14 @@ describe("NotificationRuleEditor — nút phụ ở bước 3", () => {
     ],
   };
 
-  const openStep3 = async (rule: typeof MOCK_EXISTING_RULE) => {
+  const openStep = async (title: RegExp, rule: typeof MOCK_EXISTING_RULE) => {
     mockUseNotificationRule.mockImplementation((id?: number) => ({
       data: id ? rule : undefined,
       isLoading: false,
     }));
     const user = userEvent.setup();
     const { container } = render(<NotificationRuleEditor ruleId={1} />);
-    await user.click(screen.getByTitle(/^Người nhận & Kênh gửi/));
+    await user.click(screen.getByTitle(title));
     return { user, container };
   };
 
@@ -393,8 +393,18 @@ describe("NotificationRuleEditor — nút phụ ở bước 3", () => {
     vi.clearAllMocks();
   });
 
+  it("ấn Enter trong ô tiêu đề ở bước 2 ⇒ vẫn ở bước 2, chưa lưu gì", async () => {
+    const { user } = await openStep(/^Soạn nội dung/, MOCK_EXISTING_RULE);
+
+    const title = () => screen.getByPlaceholderText("VD: Lead mới: $lead_name");
+    await user.type(title(), " khẩn{Enter}");
+    expect(mockUpdateMutateAsync).not.toHaveBeenCalled();
+    expect(mockPush).not.toHaveBeenCalled();
+    expect(title()).toHaveValue("Lead mới: $lead_name khẩn");
+  });
+
   it("bấm thêm nhóm ⇒ có thêm nhóm, vẫn ở bước 3, chưa lưu gì", async () => {
-    const { user } = await openStep3(MOCK_EXISTING_RULE);
+    const { user } = await openStep(/^Người nhận & Kênh gửi/, MOCK_EXISTING_RULE);
 
     await user.click(screen.getByTestId("add-internal-group"));
     expect(mockUpdateMutateAsync).not.toHaveBeenCalled();
@@ -407,7 +417,7 @@ describe("NotificationRuleEditor — nút phụ ở bước 3", () => {
   });
 
   it("không nút nào ở bước 3 gửi biểu mẫu", async () => {
-    const { container } = await openStep3(RULE_WITH_READ_ONLY_GROUP);
+    const { container } = await openStep(/^Người nhận & Kênh gửi/, RULE_WITH_READ_ONLY_GROUP);
     const buttons = [...container.querySelectorAll<HTMLButtonElement>("form button")];
     const withIcon = (icon: string) => buttons.filter((b) => b.querySelector(`.lucide-${icon}`)).length;
 

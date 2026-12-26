@@ -11,7 +11,7 @@
  */
 "use client";
 
-import { useState, useMemo, useEffect, useRef } from "react";
+import { useState, useMemo, useEffect, useRef, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm } from "react-hook-form";
@@ -441,6 +441,16 @@ export function NotificationRuleEditor({
     }
   };
 
+  // Chỉ bước cuối mới lưu. Ở các bước trước biểu mẫu vẫn có thể bị gửi: khi cả
+  // biểu mẫu chỉ có một ô nhập, trình duyệt coi phím Enter trong ô ấy là gửi.
+  const handleFormSubmit = (event: FormEvent<HTMLFormElement>) => {
+    if (currentStep < 4) {
+      event.preventDefault();
+      return;
+    }
+    void form.handleSubmit(onSubmit)(event);
+  };
+
   const isPending = createMutation.isPending || updateMutation.isPending;
 
   // ====== Unified validation ======
@@ -644,7 +654,7 @@ export function NotificationRuleEditor({
             )}
 
             <Form {...form}>
-              <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-6">
+              <form onSubmit={handleFormSubmit} className="space-y-6">
                 {/* STEP 1: Trigger */}
                 {currentStep === 1 && (
                   <div className="space-y-6 animate-in fade-in-0 slide-in-from-right-4 duration-300">
