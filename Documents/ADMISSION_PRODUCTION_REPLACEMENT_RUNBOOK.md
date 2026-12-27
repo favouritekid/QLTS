@@ -905,6 +905,8 @@ Reference PLAN Phần 6 test strategy + RISK_REVIEW Phần 6 E2E checklist.
 
 ### 8.1. Default rollback
 
+Dữ liệu không hỏng và migration của bản mới chỉ THÊM ⇒ xem §8.5 trước: đủ ba điều kiện ở đó thì lùi nhanh hơn và không mất phần nhập sau lần sao lưu.
+
 ```
 Default = restore DB snapshot + old images + old env/config
 Estimate recovery: 1-2h
@@ -1318,6 +1320,47 @@ Nếu cutover đã apply một trong 5 migration trên + phát hiện bug critic
 - Log worker có `Received unregistered task of type …` là bình thường, KHÔNG xoá hàng đợi: worker bản cũ gặp việc
   nền mà nó chưa có thì bỏ việc ấy. Ví dụ `refresh_due_appointments_task`: mất vài lượt tính lại hẹn vừa qua, không
   mất dữ liệu. Lên lại bản mới thì các lượt sau tự tính bù, vì tác vụ chọn lead theo cờ đang lệch chứ không theo giờ chạy.
+
+### 8.5. Lùi bản GIỮ NGUYÊN dữ liệu
+
+Trang web gián đoạn khoảng nửa phút (đo trên máy thử) và không mất phần nhập sau lần sao lưu. Dùng khi đủ cả ba:
+
+1. Dữ liệu không hỏng.
+2. Migration của bản mới chỉ THÊM (bảng, cột có mặc định, quyền): không xoá, không đổi tên, không siết ràng buộc trên bảng cũ.
+3. Bản cũ đã chạy thử trên lược đồ mới, cả phần đọc lẫn các luồng GHI. Chỉ THÊM chưa đủ: cột mới có mặc định thì bản cũ vẫn ghi được, không báo lỗi, mà bản ghi có thể thiếu nghĩa (ví dụ lùi qua PR #816: nộp lại hồ sơ thì khu vực ưu tiên để trống). Mọi luồng như vậy phải ngừng được trong lúc chạy bản cũ.
+
+Thiếu một điều ⇒ §8.1. Mục này không khôi phục CSDL và không `alembic downgrade`. Nó vẫn có ghi CSDL: backend cũ lúc khởi động chạy `sync_notification_rules`, thêm quy tắc thông báo và kênh gửi mặc định mà danh mục của nó có còn CSDL thiếu; hàng đang có giữ nguyên.
+
+**Trước khi chạy:** báo người dùng ngừng các luồng ghi thiếu nghĩa ở điều 3, vì bản cũ vẫn nhận mà không báo gì. Còn thời gian thì làm bước 1–2 mục 6b của `Documents/PRODUCTION_DEPLOY_GUIDE.md` ngay trước `to-old` hay `to-new`, vì cả hai tạo lại celery-worker.
+
+```bash
+cd /opt/qlts || exit 1
+export QLTS_ROLLBACK_TAG="<tên thư mục trong /opt/qlts-ops/rollback, do deploy.sh Step 3b in ra>"
+bash scripts/rollback-keep-data.sh to-old
+```
+
+**Chỉ dòng `ĐẠT` mới là xong.** Ba lệnh, cùng một `QLTS_ROLLBACK_TAG`:
+
+| Muốn | Lệnh |
+|---|---|
+| Về bản cũ | `bash scripts/rollback-keep-data.sh to-old` |
+| Thôi không lùi, hoặc bản cũ không lên nổi: về lại bản mới vừa rời, bằng ảnh còn trên máy | `bash scripts/rollback-keep-data.sh to-new` |
+| Sắp deploy bản đã sửa | `bash scripts/rollback-keep-data.sh before-deploy`, rồi deploy ngay theo đường thường |
+
+Dừng dở ở đâu cũng vậy (bước đỏ, Docker treo, rớt mạng, tắt máy): sửa nguyên nhân rồi chạy lại `to-old`, hoặc chạy `to-new`. Mỗi lệnh tự đưa năm dịch vụ, marker, thư mục `nginx/` và cờ migration về trọn một bản, không cần biết lượt trước dừng ở bước nào. Đừng deploy lúc dở dang: marker có thể đã bị vô hiệu nên `deploy.sh` dừng ở Step 3b, và `before-deploy` cũng từ chối.
+
+**Đang chạy mà muốn dừng:** bấm Ctrl-C, đợi dấu nhắc trở lại (tối đa 1 phút), rồi chạy lại. Rớt mạng thì khác: bước đang chạy vẫn đi hết trên máy chủ. Bước nào treo cũng tự dừng sau 15 phút.
+
+- Báo khoá đang bận ⇒ script in ra ai đang giữ. Một lượt deploy hay một lượt đổi bản khác đang chạy: chờ, đừng giết nó. Lượt trước đã chết mà bước cuối của nó còn chạy: chờ nó tự xong, tối đa 16 phút; không chờ được thì gõ đúng lệnh `kill` mà script in ra, đợi 60 giây, chạy lại.
+- Báo Docker lỗi hoặc không trả lời ⇒ `systemctl status docker`; Docker trả lời lại rồi mới chạy lại.
+- Báo `nginx/` có phần sửa tay ⇒ chép ra ngoài kho, chạy `git restore --source=HEAD --staged --worktree -- nginx/`, chạy lại. Báo có tệp ngoài git ⇒ chuyển tệp ấy ra ngoài kho, chạy lại.
+- Lỡ sửa `nginx/` đúng lúc script đang chạy ⇒ phần sửa còn ở `/opt/qlts-ops/rollback/nginx-<giờ UTC>-<số>/`, nơi script cất thư mục trước khi đổi: tệp trên đĩa ở `nginx/`, phần đã `git add` ở `git-index`. Không cần nữa thì xoá.
+- Báo còn `.git/index.lock` ⇒ một lệnh git bị ngắt giữa chừng. Chắc chắn không còn lệnh git nào chạy thì xoá tệp ấy, chạy lại.
+- Backend khởi động lại liên tục, nhật ký có `Can't locate revision` ⇒ cờ migration chưa tới container. Dữ liệu không mất; chạy lại `to-old`.
+- `to-new` báo không marker nào còn đủ năm ảnh ⇒ bản ở HEAD chưa lên trọn lần nào, hoặc ảnh của nó đã bị dọn: chỉ về được bản cũ.
+- `deploy.sh` dừng vì `nginx/` trên đĩa khác HEAD ⇒ sau `before-deploy` lại có một lượt `to-old`. Chạy lại `before-deploy` tới dòng `ĐẠT` rồi deploy.
+- Đã làm mục 6b ⇒ sau cùng luôn kiểm `active_queues` (6b, "Sau khi tạo lại"), kể cả khi lệnh báo `CHƯA đổi gì`: celery-worker không bị tạo lại thì vẫn đang ngừng nhận việc, cho nó nghe lại theo "Cách lùi khi bỏ dở".
+- Lùi vẫn dùng tệp Compose của bản mới, nên biến môi trường bản mới thêm vào (ví dụ `TZ` của giao diện) có hiệu lực với cả ảnh cũ.
 
 ## 9. Go/No-Go Checklist
 

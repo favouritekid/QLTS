@@ -1640,6 +1640,21 @@ if [ "${SHA_MONG_DOI+co}" = "co" ]; then
     fi
 fi
 
+# Cây `nginx/` phải đúng HEAD, kể cả tệp ngoài git và tệp bị .gitignore che: ảnh nginx dựng thẳng từ cây này (`COPY` nhặt
+# hết), còn cổng nội dung G1 ở Step 8b so ảnh với CHÍNH cây này nên không thấy được cây sai bản. Ca thật:
+# `rollback-keep-data.sh to-old` cố ý để lại `nginx/` của bản cũ, và nó giữ khoá riêng từng lượt nên xen được vào giữa
+# `before-deploy` và lượt deploy. Kiểm ở đây, khi đã giữ khoá và chưa dựng gì; áp cho cả đường tay lẫn workflow.
+if ! _NGINX_LECH=$(git status --porcelain --untracked-files=all --ignored -- nginx/); then
+    error "không so được nginx/ với HEAD — từ chối build khi chưa biết cây nginx/ thuộc bản nào"
+fi
+if [ -n "$_NGINX_LECH" ]; then
+    error "nginx/ trên đĩa KHÁC HEAD, ảnh nginx dựng từ nó sẽ sai bản:
+$_NGINX_LECH
+       Vừa lùi bản: chạy 'bash scripts/rollback-keep-data.sh before-deploy' (RUNBOOK §8.5) tới dòng ĐẠT rồi deploy lại.
+       Không phải lùi bản: có người sửa tay, đưa phần ấy vào kho hoặc cất đi chỗ khác rồi trả nginx/ về HEAD.
+       Chưa chạm CSDL, chưa dựng ảnh nào."
+fi
+
 # Ảnh NỀN của nginx (FROM ghim digest) phải nằm trong image store TRƯỚC build:
 # cổng nội dung G1 của `nginx-apply.sh` (Step 8b) cần nó để đối chiếu chiều
 # ngược và cố ý KHÔNG kéo mạng giữa lúc áp. Run 40184923904 (25-10-2026): build
