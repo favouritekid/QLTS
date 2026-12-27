@@ -6,7 +6,9 @@ từng đoạn, khoá ``lead``, ghi, kiểm hậu điều kiện, đặt ``histo
 nơi gọi ``commit``. Ném lỗi ở bất kỳ bước nào ⇒ nơi gọi hoàn tác ⇒ không còn dòng nào.
 
 Khoá ``lead`` đứng ngay trước câu ghi, không sớm hơn: phần đọc chỉ hỏi trạng thái tại T0 nên ai lưu em
-lúc ấy cũng không đổi kết luận, và người đang lưu em chỉ phải chờ phần ghi.
+lúc ấy cũng không đổi kết luận, và người đang lưu em chỉ phải chờ phần ghi. Thứ đổi được kết luận là
+PHỤC HỒI một dòng cũ (cuộc tư vấn, dòng giao có giờ trước T0). Rơi vào giữa lượt nạp thì hậu điều kiện đọc
+lại bằng chứng và hoàn tác; rơi vào sau lượt nạp thì lần chạy lại lệnh so sổ với bằng chứng và nêu tên em.
 
 Chạy thử (``apply=False``) đọc và kết luận y hệt nhưng không ghi, không khoá ``lead``.
 """
@@ -50,8 +52,10 @@ class BackfillReport:
     #: tên lý do -> các em có ít nhất một đoạn không tin được vì lý do ấy.
     distrusted: dict[str, list[int]] = field(default_factory=dict)
     distrusted_leads: int = 0
-    #: Em có mã từ trước T0 mà không còn dòng chụp T0.
+    #: Em có mặt ở T0 mà không còn dòng chụp T0.
     missing_snapshot: list[int] = field(default_factory=list)
+    #: Đã nạp từ trước, mà bằng chứng đọc lại lúc này ra khác dòng đang nằm trong sổ.
+    outdated_leads: list[int] = field(default_factory=list)
     appsheet_lot_total: int = 0
     appsheet_mismatch: list[tuple[str, int]] = field(default_factory=list)
     appsheet_leads: int = 0
@@ -99,6 +103,38 @@ def _label_row(row: Any, source: str) -> dict[str, Any]:
         "is_trusted": False,
         "source_row_key": f"{source}:{row['lead_id']}",
     }
+
+
+async def _read_rows(
+    db: AsyncSession,
+    *,
+    t0: datetime,
+    ctv_edit: Optional[datetime],
+    suspect: list[int],
+    appsheet_lead_ids: frozenset[int],
+) -> tuple[list[Any], list[dict[str, Any]]]:
+    """Theo bằng chứng đang có trong CSDL: (từng đoạn giao kèm lý do, mọi dòng mà sổ phải có)."""
+    rows = await repo.fetch_history(db, t0=t0, ctv_edit=ctv_edit, suspect=suspect)
+    unassigned = await repo.fetch_unassigned_leads(
+        db, t0=t0, chained=sorted({r["lead_id"] for r in rows})
+    )
+    labels = [
+        _label_row(
+            u,
+            repo.SOURCE_APPSHEET_IMPORT if u["lead_id"] in appsheet_lead_ids else repo.SOURCE_BACKFILL_UNKNOWN,
+        )
+        for u in unassigned
+    ]
+    return rows, [_chain_row(r) for r in rows] + labels
+
+
+def _leads_that_differ(expected: list[dict[str, Any]], loaded: list[dict[str, Any]]) -> list[int]:
+    """Em có dòng nạp thiếu, thừa hoặc khác bất kỳ cột nào giữa hai bên."""
+    left = {row["source_row_key"]: row for row in expected}
+    right = {row["source_row_key"]: row for row in loaded}
+    return sorted(
+        {row["lead_id"] for key, row in (left | right).items() if left.get(key) != right.get(key)}
+    )
 
 
 def _summarise(report: BackfillReport, rows: list[Any]) -> None:
@@ -152,13 +188,12 @@ async def load_history(
             "referrer_edit_until muộn hơn ngưỡng cho phép: báo quản trị trước khi nạp."
         )
 
-    report.missing_snapshot = await repo.list_leads_missing_t0_snapshot(
-        db, t0=t0, max_lead_id=control.t0_max_lead_id
-    )
+    t0_lead_ids = list(control.t0_lead_ids)
+    report.missing_snapshot = await repo.list_leads_missing_t0_snapshot(db, t0=t0, t0_lead_ids=t0_lead_ids)
     if report.missing_snapshot:
         report.blockers.append(
-            "Có em mang mã từ trước T0 mà không còn dòng chụp T0 (đã bị xoá cứng rồi nạp lại): nạp lại "
-            "dòng chụp T0 của các em ấy trong lead_officer_history từ bản sao lưu rồi chạy lại."
+            "Có em có mặt ở T0 mà không còn dòng chụp T0 (đã bị xoá cứng rồi nạp lại): nạp lại TRỌN các dòng "
+            "của em ấy trong lead_officer_history từ bản sao lưu, không chỉ dòng chụp T0, rồi chạy lại."
         )
 
     mismatch = await repo.check_appsheet_list(db, t0=t0, lead_ids=appsheet_lead_ids, lot=lot)
@@ -168,25 +203,22 @@ async def load_history(
         report.blockers.append("Danh sách mã em AppSheet không khớp từng em với dữ liệu tại T0.")
 
     report.mark_counts = await repo.fetch_mark_counts(db, t0=t0, suspect=suspect)
-    rows = await repo.fetch_history(db, t0=t0, ctv_edit=ctv_edit, suspect=suspect)
+    evidence = dict(t0=t0, ctv_edit=ctv_edit, suspect=suspect, appsheet_lead_ids=appsheet_lead_ids)
+    rows, new_rows = await _read_rows(db, **evidence)
     _summarise(report, rows)
-    unassigned = await repo.fetch_unassigned_leads(
-        db, t0=t0, chained=sorted({r["lead_id"] for r in rows})
-    )
-    labels = [
-        _label_row(
-            u,
-            repo.SOURCE_APPSHEET_IMPORT if u["lead_id"] in appsheet_lead_ids else repo.SOURCE_BACKFILL_UNKNOWN,
-        )
-        for u in unassigned
-    ]
-    report.appsheet_leads = sum(1 for r in labels if r["source"] == repo.SOURCE_APPSHEET_IMPORT)
-    report.unknown_leads = [r["lead_id"] for r in labels if r["source"] == repo.SOURCE_BACKFILL_UNKNOWN]
+    report.appsheet_leads = sum(1 for r in new_rows if r["source"] == repo.SOURCE_APPSHEET_IMPORT)
+    report.unknown_leads = [r["lead_id"] for r in new_rows if r["source"] == repo.SOURCE_BACKFILL_UNKNOWN]
 
+    loaded = await repo.fetch_loaded_rows(db)
     if report.already_loaded_at is not None:
+        report.outdated_leads = _leads_that_differ(new_rows, loaded)
+        if report.outdated_leads:
+            report.blockers.append(
+                "Sổ đã nạp khác bằng chứng đọc lại lúc này: có dòng cũ trước T0 được phục hồi, sửa hoặc xoá sau "
+                "lượt nạp. Lệnh này không sửa dòng đã nạp; báo quản trị."
+            )
         return report
 
-    loaded = await repo.count_loaded_rows(db)
     if loaded:
         report.blockers.append(
             "Sổ đã có dòng nạp mà history_loaded_at còn trống: xoá dòng nạp cũ rồi chạy lại."
@@ -194,16 +226,14 @@ async def load_history(
     if not apply or report.blockers:
         return report
 
-    new_rows = [_chain_row(r) for r in rows] + labels
     # Mỗi dòng chèn giữ một em tới hết giao dịch (khoá ngoại): không khoá cả bảng trước thì một lô đang
-    # giữ nhiều em và lượt nạp này chờ lẫn nhau.
+    # giữ nhiều em và lượt nạp này chờ lẫn nhau. Các bảng bằng chứng đã giữ khoá đọc từ lượt đọc trên, nên
+    # hậu điều kiện đọc lại chúng không phải chờ ai.
     await lock_leads(db)
     await repo.insert_rows(db, new_rows)
     control.history_loaded_at = func.now()
     await db.flush()
-    await _verify(
-        db, t0=t0, rows=new_rows, appsheet_lead_ids=appsheet_lead_ids, max_lead_id=control.t0_max_lead_id
-    )
+    await _verify(db, t0_lead_ids=t0_lead_ids, **evidence)
     report.rows_written = len(new_rows)
     report.applied = True
     return report
@@ -213,22 +243,20 @@ async def _verify(
     db: AsyncSession,
     *,
     t0: datetime,
-    rows: list[dict[str, Any]],
+    t0_lead_ids: list[int],
     appsheet_lead_ids: frozenset[int],
-    max_lead_id: int,
+    **evidence: Any,
 ) -> None:
-    """Đọc lại từ bảng, cùng giao dịch. Sai một điều là ném để hoàn tác trọn."""
-    expected: dict[str, int] = {}
-    for row in rows:
-        expected[row["source"]] = expected.get(row["source"], 0) + 1
-    found = await repo.count_loaded_rows(db)
+    """Đọc lại cả sổ lẫn bằng chứng, cùng giao dịch, khi đang giữ ``lead``. Sai một điều là ném để hoàn tác trọn."""
     problems = await repo.postconditions(db, t0=t0, lead_ids=appsheet_lead_ids)
-    wrong = {name: count for name, count in problems.items() if count}
-    # Hỏi lại dưới khoá ``lead``: em bị xoá rồi nạp lại đúng lúc lượt này đang đọc.
-    missing = await repo.list_leads_missing_t0_snapshot(db, t0=t0, max_lead_id=max_lead_id)
+    wrong: dict[str, Any] = {name: count for name, count in problems.items() if count}
+    # Em bị xoá rồi nạp lại đúng lúc lượt này đang đọc.
+    missing = await repo.list_leads_missing_t0_snapshot(db, t0=t0, t0_lead_ids=t0_lead_ids)
     if missing:
         wrong["em_mat_dong_chup_t0"] = missing
-    if found != expected:
-        wrong["so_dong_theo_nguon"] = f"cần {expected}, đọc được {found}"
+    _, expected = await _read_rows(db, t0=t0, appsheet_lead_ids=appsheet_lead_ids, **evidence)
+    differ = _leads_that_differ(expected, await repo.fetch_loaded_rows(db))
+    if differ:
+        wrong["em_khac_bang_chung_doc_lai"] = differ
     if wrong:
         raise BusinessRuleViolation(f"Hậu điều kiện của lượt nạp không đạt, hoàn tác: {wrong}")

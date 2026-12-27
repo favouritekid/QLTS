@@ -10,14 +10,14 @@ khi Alembic kịp ghi phiên bản thì lần chạy lại so từng đối tư�
 thì bỏ qua (mốc T0 và các dòng chụp giữ nguyên); thiếu hoặc khác thì dừng, nêu tên cái lệch. Trong câu ấy:
 
 0. ghim đường tìm về lược đồ đang giữ ``lead``, đòi lược đồ ấy là ``public`` (hàm ghi sổ nêu đích danh ``public``), đủ các bảng nền ở
-   đúng đó và ``lead.unit_id`` cấm trống; ``lock_timeout`` 10 giây; khoá ``lead`` (chặn mọi lượt ghi em và giữ em) rồi các bảng chỉ đọc
-   (:data:`UPGRADE_LOCKS`);
+   đúng đó và ``lead.unit_id`` cấm trống; ``lock_timeout`` 10 giây; khoá các bảng chỉ đọc rồi mới khoá ``lead`` (chặn mọi lượt ghi
+   em và giữ em), xem :data:`UPGRADE_LOCKS`;
 1. ba bảng, chỉ mục, hàm, trigger ``ENABLE ALWAYS``: chép NGUYÊN từ ``app/models/kpi_history.py`` và ``kpi_history_ddl.py``
    (``tests/unit/test_kpi_history_ddl_lockin.py`` so chữ, ``tests/integration/test_kpi_history_migration.py`` so lược đồ thật); so lại đủ
    định nghĩa;
 2. T0 = giờ lúc ấy; chụp MỘT dòng cho MỖI em (kể cả em đang trống người, em đã xoá mềm);
 3. ghi hàng điều khiển: T0, dấu hiệu bộ ghi, mốc sửa cộng tác viên (:data:`REFERRER_EDIT_UNTIL_SQL`), danh sách em chưa loại trừ được là
-   từng có cộng tác viên (:data:`REFERRER_SUSPECT_LEADS_SQL`), mã em lớn nhất, em mang dấu lô AppSheet (:data:`APPSHEET_LOT_SQL`). Bốn cái
+   từng có cộng tác viên (:data:`REFERRER_SUSPECT_LEADS_SQL`), mã của mọi em, em mang dấu lô AppSheet (:data:`APPSHEET_LOT_SQL`). Bốn cái
    sau tính MỘT lần ở đây vì việc làm sau T0 (sửa cộng tác viên, gắn em, xoá rồi nạp lại em, thêm ghi chú máy cùng mẫu) sẽ làm kết quả nạp
    lịch sử đổi theo;
 4. đếm lại: mỗi em đúng một dòng chụp, đúng một hàng điều khiển.
@@ -55,15 +55,16 @@ SQLSTATE_DATA_MISMATCH = "QLC43"
 SQLSTATE_DOWNGRADE_DATA_PRESENT = "QLC44"
 DOWNGRADE_FLAG = "KPI_HISTORY_DOWNGRADE_DROP_DATA_ENABLED"
 
-#: Bảng CÓ SẴN mà migration gọi bằng tên trần, đúng thứ tự khoá. ``lead``: mức ``EXCLUSIVE``, nặng hơn mức ``CREATE TRIGGER`` cần một nấc,
-#: vì câu chụp đòi ``FOR KEY SHARE`` trên từng em: lượt lưu đã giữ em bằng ``FOR UPDATE`` mà chưa ghi thì mức nhẹ hơn không chờ nó, rồi hai
-#: bên chờ nhau. Các bảng sau chỉ đọc lúc T0: mức nhẹ nhất, chỉ để không ai dời bảng đi giữa chừng.
+#: Bảng CÓ SẴN mà migration gọi bằng tên trần, đúng thứ tự khoá: ``lead`` SAU CÙNG. Các bảng đứng trước chỉ đọc lúc T0: mức nhẹ nhất, chỉ
+#: để không ai dời bảng đi giữa chừng. Khoá ``lead`` trước chúng thì lượt đang giữ trọn một bảng con để phục hồi sẽ chờ ``lead`` (khoá ngoại
+#: của từng dòng nạp lại) trong lúc ta chờ bảng con ấy. ``lead``: mức ``EXCLUSIVE``, nặng hơn mức ``CREATE TRIGGER`` cần một nấc, vì câu chụp
+#: đòi ``FOR KEY SHARE`` trên từng em: lượt lưu đã giữ em bằng ``FOR UPDATE`` mà chưa ghi thì mức nhẹ hơn không chờ nó, rồi hai bên chờ nhau.
 UPGRADE_LOCKS = (
-    ("lead", "EXCLUSIVE"),
     ("collaborator", "ACCESS SHARE"),
     ("lead_claim", "ACCESS SHARE"),
     ("entity_audit_log", "ACCESS SHARE"),
     ("consultation", "ACCESS SHARE"),
+    ("lead", "EXCLUSIVE"),
 )
 #: Gỡ trigger và khoá ngoại đòi khoá đọc của ``lead``: lấy ngay từ đầu để khỏi nâng khoá giữa chừng.
 DOWNGRADE_LOCKS = (("lead", "ACCESS EXCLUSIVE"),)
@@ -101,7 +102,7 @@ CREATE_TABLES = (
 	trigger_mark TEXT NOT NULL,
 	referrer_edit_until TIMESTAMP WITH TIME ZONE,
 	referrer_suspect_lead_ids INTEGER[] NOT NULL,
-	t0_max_lead_id INTEGER NOT NULL,
+	t0_lead_ids INTEGER[] NOT NULL,
 	appsheet_lot_lead_ids INTEGER[] NOT NULL
 )""",
     """CREATE TABLE kpi_history_gap (
@@ -215,12 +216,12 @@ SNAPSHOT_SQL = """INSERT INTO lead_officer_history (lead_id, officer_id, unit_id
     SELECT l.id, l.assigned_officer_id, l.unit_id, v_t0, txid_current(), 'snapshot' FROM lead l ORDER BY l.id"""
 
 INSERT_CONTROL_SQL = f"""INSERT INTO kpi_history_control
-        (t0, last_ok_at, trigger_mark, referrer_edit_until, referrer_suspect_lead_ids, t0_max_lead_id, appsheet_lot_lead_ids)
+        (t0, last_ok_at, trigger_mark, referrer_edit_until, referrer_suspect_lead_ids, t0_lead_ids, appsheet_lot_lead_ids)
     SELECT v_t0, v_t0,
         ({TRIGGER_MARK_SQL}),
         ({REFERRER_EDIT_UNTIL_SQL}),
         coalesce((SELECT array_agg(s.lead_id ORDER BY s.lead_id) FROM ({REFERRER_SUSPECT_LEADS_SQL}) s), ARRAY[]::integer[]),
-        (SELECT coalesce(max(l.id), 0) FROM lead l),
+        coalesce((SELECT array_agg(l.id ORDER BY l.id) FROM lead l), ARRAY[]::integer[]),
         coalesce((SELECT array_agg(s.lead_id ORDER BY s.lead_id) FROM ({APPSHEET_LOT_SQL}) s), ARRAY[]::integer[])"""
 
 T0_DATA = (
@@ -273,7 +274,7 @@ EXPECTED_OBJECTS = (
     ("column", "kpi_history_control.trigger_mark", "text NOT NULL"),
     ("column", "kpi_history_control.referrer_edit_until", "timestamp with time zone"),
     ("column", "kpi_history_control.referrer_suspect_lead_ids", "integer[] NOT NULL"),
-    ("column", "kpi_history_control.t0_max_lead_id", "integer NOT NULL"),
+    ("column", "kpi_history_control.t0_lead_ids", "integer[] NOT NULL"),
     ("column", "kpi_history_control.appsheet_lot_lead_ids", "integer[] NOT NULL"),
     ("column", "kpi_history_gap.id", "integer NOT NULL DEFAULT nextval('kpi_history_gap_id_seq'::regclass)"),
     ("column", "kpi_history_gap.from_at", "timestamp with time zone NOT NULL"),

@@ -15,7 +15,7 @@ from typing import List, Optional
 import structlog
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.kpi_history import KpiHistoryControl
+from app.models.kpi_history import KpiHistoryControl, KpiHistoryGap
 from app.repositories import kpi_history_repository as repo
 from app.repositories.kpi_history_repository import AssignmentInGap
 from app.utils.exceptions import BusinessRuleViolation
@@ -33,6 +33,7 @@ REASON_GAP_STILL_OPEN = "gap_still_open"
 
 #: Khoảng ngừng ghi bắt đầu trước lần kiểm đạt gần nhất ngần này: việc đụng bộ ghi có thể xảy ra ngay sau lượt đọc của lần kiểm ấy.
 GAP_LOOKBACK = timedelta(days=1)
+CLOSED_BY_MAX_LENGTH = KpiHistoryGap.__table__.c.closed_by.type.length
 
 
 @dataclass(frozen=True)
@@ -115,9 +116,11 @@ async def reconcile(db: AsyncSession, *, closed_by: str, apply: bool) -> Reconci
     closed_by = closed_by.strip()
     if not closed_by:
         raise BusinessRuleViolation("Phải ghi tên người đối soát.")
+    if len(closed_by) > CLOSED_BY_MAX_LENGTH:
+        raise BusinessRuleViolation(f"Tên người đối soát dài {len(closed_by)} ký tự, sổ chỉ chứa được {CLOSED_BY_MAX_LENGTH}.")
     control = await repo.lock_history_control(db)
     if apply:
-        await repo.lock_leads(db)
+        await repo.lock_leads(db, still_to_read=repo.PAYMENT_TABLES)
     # Đọc dấu TRƯỚC khi kiểm và lưu đúng dấu ấy: hàm bị thay sau lượt kiểm thì kiểm đêm thấy dấu khác, không nhận nó làm chuẩn.
     mark = await repo.read_trigger_mark(db)
     faults = await repo.find_writer_faults(db)

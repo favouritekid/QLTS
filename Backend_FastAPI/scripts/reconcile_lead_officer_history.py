@@ -12,6 +12,9 @@ Cách chạy, trong container backend, tại ``/app``::
 
 Chạy thử chỉ hỏi và in những gì sẽ ghi: không câu ghi nào, không khoá ``lead``. Ghi thật thì khoá ``lead``, nên người đang lưu em phải chờ
 vài giây; ai đang giữ em quá 10 giây thì lệnh dừng, chạy lại sau. Hỏng ở bước nào thì cả giao dịch hoàn tác và lệnh thoát với mã khác 0.
+
+Đỏ vì một em bị xoá cứng rồi nạp lại (``chain_broken``): nạp lại TRỌN các dòng của em ấy trong ``lead_officer_history`` từ bản sao lưu
+TRƯỚC khi đối soát. Đối soát chỉ chụp người phụ trách lúc này; lần giao nào không nạp lại thì mất hẳn và không nằm trong khoảng ngừng ghi.
 """
 import argparse
 import asyncio

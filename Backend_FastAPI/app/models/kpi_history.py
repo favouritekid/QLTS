@@ -97,8 +97,9 @@ class KpiHistoryControl(Base):
     # Bốn cột do migration chốt ở mốc bắt đầu, không ai sửa về sau; script nạp lịch sử chỉ đọc.
     referrer_edit_until = Column(DateTime(timezone=True), nullable=True)
     referrer_suspect_lead_ids = Column(ARRAY(Integer), nullable=False)
-    # Mã em lớn nhất lúc ấy: em có mã tới đây mà không có dòng chụp ở mốc là em đã bị xoá cứng rồi nạp lại.
-    t0_max_lead_id = Column(Integer, nullable=False)
+    # Mọi em lúc ấy: em có tên ở đây mà không có dòng chụp ở mốc là em đã bị xoá cứng rồi nạp lại. Giữ cả danh sách chứ không giữ mã
+    # lớn nhất: em từng được chèn thẳng một mã cao hơn dãy số thì các em tạo sau mang mã thấp hơn nó.
+    t0_lead_ids = Column(ARRAY(Integer), nullable=False)
     # Em mang dấu lô AppSheet lúc ấy.
     appsheet_lot_lead_ids = Column(ARRAY(Integer), nullable=False)
 

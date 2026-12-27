@@ -187,7 +187,7 @@ async def test_moc_t0_chup_moi_em_ke_ca_em_trong_nguoi_va_em_da_xoa(csdl_truoc_s
     dk = await k.fetchrow("SELECT * FROM kpi_history_control")
     assert dk["t0"] == dk["last_ok_at"] == await k.fetchval("SELECT max(effective_at) FROM lead_officer_history")
     assert dk["history_loaded_at"] is None and dk["referrer_edit_until"] is None and dk["referrer_suspect_lead_ids"] == []
-    assert dk["t0_max_lead_id"] == da_xoa and dk["appsheet_lot_lead_ids"] == []
+    assert dk["t0_lead_ids"] == [co_nguoi, trong_nguoi, da_xoa] and dk["appsheet_lot_lead_ids"] == []
     assert dk["trigger_mark"] == await k.fetchval(_mig().TRIGGER_MARK_SQL)
     assert dk["trigger_mark"].startswith("A|")
 
@@ -325,6 +325,19 @@ async def test_lead_o_luoc_do_khac_public_thi_dung_truoc_khi_doi_gi(csdl_truoc_s
     assert await k.fetchval("SELECT count(*) FROM pg_proc WHERE proname = 'lead_officer_history_write'") == 0
 
 
+async def _cho_toi_khi_bi_chan(k, viec):
+    """Gọi trong giao dịch đang giữ khoá: đợi tới khi lượt alembic thật sự đứng chờ khoá."""
+    for _ in range(600):
+        await k.execute("SELECT pg_stat_clear_snapshot()")  # không thì cả giao dịch này chỉ thấy bản chụp của lần hỏi đầu
+        if await k.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock')"
+        ):
+            return
+        assert not viec.done(), (await viec)[1][-3000:]
+        await asyncio.sleep(0.1)
+    raise AssertionError("lượt nâng cấp không tới điểm chờ")
+
+
 async def test_can_bo_giu_em_truoc_roi_moi_ghi_thi_nang_cap_cho_chu_khong_khoa_cheo(csdl_truoc_so, k):
     """Câu chụp đòi ``FOR KEY SHARE`` trên từng em: khoá bảng mà không chờ người đang giữ em bằng ``FOR UPDATE`` thì hai bên chờ nhau."""
     a = await _nguoi(k, "a")
@@ -332,20 +345,26 @@ async def test_can_bo_giu_em_truoc_roi_moi_ghi_thi_nang_cap_cho_chu_khong_khoa_c
     async with k.transaction():
         await k.execute("SELECT id FROM lead WHERE id = $1 FOR UPDATE", em)
         nang = asyncio.create_task(_alembic(csdl_truoc_so, "upgrade", SAU))
-        for _ in range(600):
-            await k.execute("SELECT pg_stat_clear_snapshot()")  # không thì cả giao dịch này chỉ thấy bản chụp của lần hỏi đầu
-            if await k.fetchval(
-                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock')"
-            ):
-                break
-            assert not nang.done(), (await nang)[1][-3000:]
-            await asyncio.sleep(0.1)
-        else:
-            raise AssertionError("lượt nâng cấp không tới điểm chờ")
+        await _cho_toi_khi_bi_chan(k, nang)
         await k.execute("UPDATE lead SET assigned_officer_id = $1 WHERE id = $2", a, em)
     rc, out = await nang
     assert rc == 0, out[-3000:]
     assert [(d[0], d[1], d[5]) for d in await _so(k)] == [(em, a, "snapshot")]
+
+
+@pytest.mark.parametrize("bang", ["collaborator", "lead_claim", "entity_audit_log", "consultation"])
+async def test_dang_phuc_hoi_bang_con_thi_nang_cap_cho_ma_chua_giu_em(csdl_truoc_so, k, bang):
+    """Lượt phục hồi giữ trọn một bảng rồi chạm từng em qua khoá ngoại. Nâng cấp mà giữ ``lead`` trước rồi mới chờ bảng ấy thì hai bên chờ
+    nhau."""
+    em = await _em(k, await _don_vi(k))
+    async with k.transaction():
+        await k.execute(f"LOCK TABLE {bang} IN ACCESS EXCLUSIVE MODE")
+        nang = asyncio.create_task(_alembic(csdl_truoc_so, "upgrade", SAU))
+        await _cho_toi_khi_bi_chan(k, nang)
+        await k.execute("SELECT id FROM lead WHERE id = $1 FOR KEY SHARE", em)
+    rc, out = await nang
+    assert rc == 0, out[-3000:]
+    assert [(d[0], d[5]) for d in await _so(k)] == [(em, "snapshot")]
 
 
 async def test_co_nguoi_dang_luu_em_thi_cho_10_giay_roi_dung_khong_doi_gi(csdl_truoc_so, k):
@@ -543,6 +562,6 @@ async def test_moc_va_danh_sach_duoc_chot_vao_hang_dieu_khien(csdl_truoc_so, k):
         await _tu_van(k, em_thuong, nguoi, "system", DAU_LO)
     await _nang(csdl_truoc_so)
     dk = await k.fetchrow("SELECT * FROM kpi_history_control")
-    assert dk["appsheet_lot_lead_ids"] == [em_thuong] and dk["t0_max_lead_id"] == em_gioi_thieu
+    assert dk["appsheet_lot_lead_ids"] == [em_thuong] and dk["t0_lead_ids"] == [em_thuong, em_gioi_thieu]
     assert dk["referrer_suspect_lead_ids"] == [em_gioi_thieu] and em_thuong != em_gioi_thieu
     assert dk["referrer_edit_until"] == await k.fetchval("SELECT updated_at FROM collaborator")

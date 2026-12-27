@@ -14,6 +14,9 @@ bản đã duyệt (:data:`APPROVED_APPSHEET_SHA256`). Đổi danh sách là đ�
 Ghi thật thì khoá ``lead`` trong lúc ghi, nên người đang lưu em phải chờ; ai đang giữ em quá 10 giây
 thì lệnh dừng, chạy lại sau.
 Mã thoát 0 chỉ khi lượt chạy không bị gì chặn; có chỗ phải dừng thì ném lỗi.
+
+Đã nạp rồi thì chạy lại không ghi gì, chỉ so sổ với bằng chứng đang có. Chạy lại như thế sau mỗi lần phục hồi
+dữ liệu cũ (cuộc tư vấn, dòng giao, lịch sử trạng thái trước T0): lệnh nêu tên em nào ra khác và thoát khác 0.
 """
 from __future__ import annotations
 
@@ -115,7 +118,7 @@ def format_report(report: BackfillReport) -> str:
     for name, leads in report.distrusted.items():
         lines.append(f"  - {repo.DISTRUST_REASONS[name]}: {len(leads)} em")
     lines += [
-        f"Em có mã từ trước T0 mà không còn dòng chụp T0: {len(report.missing_snapshot)} {report.missing_snapshot}",
+        f"Em có mặt ở T0 mà không còn dòng chụp T0: {len(report.missing_snapshot)} {report.missing_snapshot}",
         f"Em mang dấu lô AppSheet (chốt ở T0): {report.appsheet_lot_total}",
         f"Em nhãn AppSheet: {report.appsheet_leads}",
         f"Em chưa có dòng giao, ghi {repo.SOURCE_BACKFILL_UNKNOWN}: {len(report.unknown_leads)} "
@@ -127,6 +130,7 @@ def format_report(report: BackfillReport) -> str:
         lines += [f"  - em {lead_id}: {reason}" for reason, lead_id in report.appsheet_mismatch]
     if report.already_loaded_at is not None:
         lines.append(f"ĐÃ NẠP lúc {format_vn_datetime(report.already_loaded_at)} (+07:00): không ghi gì.")
+        lines.append(f"Em có dòng đã nạp khác bằng chứng đọc lại: {len(report.outdated_leads)} {report.outdated_leads}")
     lines += [f"DỪNG: {blocker}" for blocker in report.blockers]
     return "\n".join(lines)
 

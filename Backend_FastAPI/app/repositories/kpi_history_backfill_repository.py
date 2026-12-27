@@ -19,7 +19,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Iterable, Optional, Sequence
 
-from sqlalchemy import func, insert, select, text
+from sqlalchemy import insert, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.constants import SYSTEM_CONSULTATION_METHOD
@@ -41,11 +41,11 @@ select lead_id, officer_id ng, unit_id dv
  where source = 'snapshot' and effective_at = cast(:t0 as timestamptz)
 """
 
-#: Em có mã từ trước T0 mà không còn dòng chụp T0. Hỏi ``lead`` chứ không hỏi tập dòng chụp: em vắng ở
-#: đó thì mọi câu dựa vào dòng chụp đều bỏ qua em mà không báo gì.
+#: Em có mặt ở T0, nay vẫn còn, mà không còn dòng chụp T0. Hỏi danh sách chốt ở T0 chứ không hỏi tập dòng
+#: chụp: em vắng ở đó thì mọi câu dựa vào dòng chụp đều bỏ qua em mà không báo gì.
 MISSING_SNAPSHOT_SQL = """
 select l.id from lead l
- where l.id <= :max_lead_id
+ where l.id = any(cast(:t0_lead_ids as integer[]))
    and not exists(select 1 from lead_officer_history h where h.lead_id=l.id and h.source='snapshot' and h.effective_at=cast(:t0 as timestamptz))
  order by l.id
 """
@@ -182,13 +182,21 @@ async def current_database(db: AsyncSession) -> str:
     return (await db.execute(text("select current_database()"))).scalar_one()
 
 
-async def count_loaded_rows(db: AsyncSession) -> dict[str, int]:
-    rows = await db.execute(
-        select(LeadOfficerHistory.source, func.count())
-        .where(LeadOfficerHistory.source.in_(LOADED_SOURCES))
-        .group_by(LeadOfficerHistory.source)
+#: Mọi cột mà lượt nạp ghi.
+LOADED_COLUMNS = (
+    "source_row_key", "source", "lead_id", "officer_id", "unit_id", "prev_officer_id", "prev_unit_id",
+    "effective_at", "txid", "is_trusted",
+)
+
+
+async def fetch_loaded_rows(db: AsyncSession) -> list[dict[str, Any]]:
+    """Các dòng nạp đang nằm trong sổ, cùng dạng với dòng đưa vào :func:`insert_rows`."""
+    result = await db.execute(
+        select(*(getattr(LeadOfficerHistory, name) for name in LOADED_COLUMNS)).where(
+            LeadOfficerHistory.source.in_(LOADED_SOURCES)
+        )
     )
-    return {source: count for source, count in rows.all()}
+    return [dict(row) for row in result.mappings()]
 
 
 async def fetch_history(
@@ -200,8 +208,10 @@ async def fetch_history(
     return list(result.mappings().all())
 
 
-async def list_leads_missing_t0_snapshot(db: AsyncSession, *, t0: datetime, max_lead_id: int) -> list[int]:
-    result = await db.execute(text(MISSING_SNAPSHOT_SQL), {"t0": t0, "max_lead_id": max_lead_id})
+async def list_leads_missing_t0_snapshot(
+    db: AsyncSession, *, t0: datetime, t0_lead_ids: Sequence[int]
+) -> list[int]:
+    result = await db.execute(text(MISSING_SNAPSHOT_SQL), {"t0": t0, "t0_lead_ids": list(t0_lead_ids)})
     return list(result.scalars())
 
 

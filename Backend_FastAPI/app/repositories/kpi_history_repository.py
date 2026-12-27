@@ -1,11 +1,11 @@
 # app/repositories/kpi_history_repository.py
 """Đọc / ghi sổ người phụ trách (``lead_officer_history``), hàng điều khiển và các khoảng ngừng ghi.
 
-Thứ tự khoá chung cho MỌI đường ghi vào ba bảng này: (1) :func:`lock_history_control`, đứng trước mọi câu đọc; (2) khoá ``lead`` nếu
-cần; (3) mới hỏi sổ có lỗi không. Đi ngược thứ tự thì hai lượt chạy chồng nhau khoá chéo, hoặc cùng đọc bản cũ rồi cùng ghi.
+Thứ tự khoá chung cho MỌI đường ghi vào ba bảng này: (1) :func:`lock_history_control`, đứng trước mọi câu đọc; (2) :func:`lock_leads` nếu
+cần, bảng khác còn phải đọc thì khoá đọc TRƯỚC ``lead``; (3) mới hỏi sổ có lỗi không. Đi ngược thứ tự thì hai lượt chạy chồng nhau khoá chéo, hoặc cùng đọc bản cũ rồi cùng ghi.
 """
 from datetime import datetime
-from typing import List, NamedTuple, Optional
+from typing import List, NamedTuple, Optional, Sequence
 
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,6 +16,8 @@ from app.utils.exceptions import BusinessRuleViolation
 
 #: Chờ khoá quá ngần này thì lượt ấy hỏng và báo đỏ, không bỏ qua.
 LOCK_TIMEOUT = "10s"
+#: Bảng mà :func:`list_leads_paid_between` đọc khi đối soát đang giữ ``lead``.
+PAYMENT_TABLES = ("payment_transaction", "payment", "fee", "admission_profile")
 
 
 async def lock_history_control(db: AsyncSession) -> KpiHistoryControl:
@@ -46,13 +48,18 @@ async def lock_history_control(db: AsyncSession) -> KpiHistoryControl:
     return control
 
 
-async def lock_leads(db: AsyncSession) -> None:
+async def lock_leads(db: AsyncSession, *, still_to_read: Sequence[str] = ()) -> None:
     """Chặn mọi lượt ghi em và mọi lượt GIỮ em (``SELECT … FOR UPDATE / SHARE``) tới hết giao dịch; vẫn đọc được.
 
     Gọi SAU :func:`lock_history_control`, TRƯỚC câu đầu tiên chèn vào sổ. Mức ``EXCLUSIVE`` chứ không nhẹ hơn: chèn vào sổ là khoá
     ngoại đòi ``FOR KEY SHARE`` trên từng em, nên một lượt lưu đã giữ em bằng ``FOR UPDATE`` rồi mới xin ghi sẽ chờ ta trong lúc ta chờ
     nó. ``SHARE ROW EXCLUSIVE`` không đụng ``FOR UPDATE`` nên để lọt đúng vòng chờ ấy.
+
+    ``still_to_read``: bảng mà giao dịch này CHƯA đọc nhưng sẽ đọc khi đang giữ ``lead``. Khoá đọc chúng trước: lượt đang giữ trọn một
+    bảng con để phục hồi rồi sẽ chờ ``lead`` (khoá ngoại của từng dòng nạp lại), nên ta không được vừa giữ ``lead`` vừa chờ bảng con ấy.
     """
+    if still_to_read:
+        await db.execute(text(f"LOCK TABLE {', '.join(still_to_read)} IN ACCESS SHARE MODE"))
     await db.execute(text("LOCK TABLE lead IN EXCLUSIVE MODE"))
 
 
@@ -85,12 +92,14 @@ _LEAD_MISMATCH_SQL = text(
 )
 
 # ``prev_*`` của mỗi dòng trigger phải bằng dòng ngay trước nó, tính từ dòng chụp gần nhất của em: chỗ đứt cũ hơn đã có khoảng ngừng ghi
-# giữ lại. Dòng trigger đứng đầu chuỗi mà mang đơn vị cũ là dòng cập nhật đã mất dòng đứng trước. Em có mã từ trước T0 mà chuỗi mở đầu
-# bằng dòng trigger là em đã bị xoá cứng rồi nạp lại: xoá em là xoá luôn dòng chụp, và em trông như vừa được tạo.
+# giữ lại. "Gần nhất" tính theo GIỜ như thứ tự của chuỗi, không theo mã dòng: dòng chụp T0 nạp lại từ bản sao lưu mang mã lớn hơn các dòng
+# trigger đã có, lấy theo mã thì chúng bị bỏ qua hết. Dòng trigger đứng đầu chuỗi mà mang đơn vị cũ là dòng cập nhật đã mất dòng đứng trước.
+# Em có mặt ở T0 mà chuỗi mở đầu bằng dòng trigger là em đã bị xoá cứng rồi nạp lại: xoá em là xoá luôn dòng chụp, và em trông như vừa tạo.
 _BROKEN_CHAIN_SQL = text(
     """
     WITH last_snapshot AS (
-        SELECT lead_id, max(id) AS id FROM lead_officer_history WHERE source = 'snapshot' GROUP BY lead_id
+        SELECT DISTINCT ON (lead_id) lead_id, effective_at, id FROM lead_officer_history WHERE source = 'snapshot'
+         ORDER BY lead_id, effective_at DESC, id DESC
     ), chain AS (
         SELECT h.lead_id, h.source, h.prev_officer_id, h.prev_unit_id,
                lag(h.id) OVER w AS before_id,
@@ -98,14 +107,14 @@ _BROKEN_CHAIN_SQL = text(
                lag(h.unit_id) OVER w AS before_unit_id
           FROM lead_officer_history h
           LEFT JOIN last_snapshot s ON s.lead_id = h.lead_id
-         WHERE h.source IN ('trigger', 'snapshot') AND h.id >= coalesce(s.id, 0)
+         WHERE h.source IN ('trigger', 'snapshot') AND (s.id IS NULL OR (h.effective_at, h.id) >= (s.effective_at, s.id))
         WINDOW w AS (PARTITION BY h.lead_id ORDER BY h.effective_at, h.id)
     )
     SELECT count(DISTINCT lead_id)
       FROM chain
      WHERE source = 'trigger'
        AND CASE WHEN before_id IS NULL
-                THEN prev_unit_id IS NOT NULL OR lead_id <= (SELECT c.t0_max_lead_id FROM kpi_history_control c)
+                THEN prev_unit_id IS NOT NULL OR lead_id IN (SELECT unnest(c.t0_lead_ids) FROM kpi_history_control c)
                 ELSE prev_officer_id IS DISTINCT FROM before_officer_id OR prev_unit_id IS DISTINCT FROM before_unit_id END
     """
 )

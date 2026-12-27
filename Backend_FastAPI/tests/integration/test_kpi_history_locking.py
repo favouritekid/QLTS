@@ -157,6 +157,50 @@ async def test_can_bo_giu_em_truoc_roi_moi_ghi_thi_doi_soat_cho_chu_khong_khoa_c
     await db.commit()
 
 
+async def test_dang_phuc_hoi_bang_con_thi_doi_soat_cho_ma_chua_giu_em(db, so, giu, monkeypatch):
+    """Lượt phục hồi giữ trọn bảng hồ sơ rồi chạm từng em qua khoá ngoại. Đối soát mà giữ ``lead`` trước rồi mới chờ bảng hồ sơ thì hai bên
+    chờ nhau."""
+    await mat_dong(db, so.em[0], so.b)
+    cua = Cua(monkeypatch, giu, None)
+    async with AsyncSessionLocal() as phuc_hoi:
+        await phuc_hoi.execute(text("LOCK TABLE admission_profile IN ACCESS EXCLUSIVE MODE"))
+        ds = asyncio.create_task(doi_soat())
+        assert await cua.dang_cho(ds, o_cua=0, o_khoa=1)
+        await phuc_hoi.execute(text("SELECT id FROM lead WHERE id = :em FOR KEY SHARE"), {"em": so.em[1]})
+        await phuc_hoi.commit()
+    assert await _xong(ds) == DA_DONG
+    assert await _hau_kiem(db) == (1, 0, DAT)
+
+
+BA_BANG_SO = {"lead_officer_history", "kpi_history_control", "kpi_history_gap"}
+
+
+async def bang_dang_khoa(phien) -> set:
+    """Bảng thật mà chính phiên này đang giữ khoá, mức nào cũng tính."""
+    return set(await phien.scalars(text(
+        "SELECT r.relname FROM pg_locks k JOIN pg_class r ON r.oid = k.relation "
+        "WHERE k.pid = pg_backend_pid() AND k.granted AND r.relkind = 'r' AND r.relnamespace = 'public'::regnamespace"
+    )))
+
+
+async def test_doi_soat_da_giu_em_thi_khong_khoa_them_bang_nao_ngoai_so(db, so, monkeypatch):
+    """Canh chung cho mọi câu đọc thêm sau này: bảng nào đối soát còn đọc cũng phải khoá trước ``lead``."""
+    await mat_dong(db, so.em[0], so.b)
+    khoa_that, luc_giu_em = repo.lock_leads, []
+
+    async def khoa_roi_ghi_lai(phien, **tham_so):
+        await khoa_that(phien, **tham_so)
+        luc_giu_em.append(await bang_dang_khoa(phien))
+
+    monkeypatch.setattr(repo, "lock_leads", khoa_roi_ghi_lai)
+    async with AsyncSessionLocal() as s:
+        ket = await service.reconcile(s, closed_by="Người đối soát", apply=True)
+        cuoi = await bang_dang_khoa(s)
+        await s.rollback()
+    assert ket.closed and "lead" in luc_giu_em[0] and "payment" in cuoi, "tiền đề"
+    assert cuoi - luc_giu_em[0] - BA_BANG_SO == set()
+
+
 async def test_chay_thu_khong_cho_va_khong_chan_nguoi_dang_luu_em(db, so, giu, monkeypatch):
     await mat_dong(db, so.em[0], so.b)
     async with AsyncSessionLocal() as can_bo:

@@ -43,9 +43,10 @@ MUC_THUONG = "ALTER TABLE lead ENABLE TRIGGER trg_lead_officer_history"
 # ── dựng cảnh ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 
-async def them_em(db, don_vi, nguoi, so):
+async def them_em(db, don_vi, nguoi, so, **o):
     em = models.Lead(
-        full_name=f"Em {so}", phone=f"09880000{so:02d}", source="website", unit_id=don_vi, status="new", assigned_officer_id=nguoi
+        full_name=f"Em {so}", phone=f"09880000{so:02d}", source="website", unit_id=don_vi, status="new", assigned_officer_id=nguoi,
+        **o,
     )
     db.add(em)
     await db.flush()
@@ -58,7 +59,7 @@ async def lam_moc_t0(db, dat_lan_cuoi=timedelta(days=2)):
     await repo.insert_snapshot_of_every_lead(db, bay_gio)
     db.add(CONTROL(
         t0=bay_gio, last_ok_at=bay_gio - dat_lan_cuoi, trigger_mark=await repo.read_trigger_mark(db), referrer_suspect_lead_ids=[],
-        t0_max_lead_id=await db.scalar(select(func.max(models.Lead.id))), appsheet_lot_lead_ids=[],
+        t0_lead_ids=list(await db.scalars(select(models.Lead.id))), appsheet_lot_lead_ids=[],
     ))
     await db.commit()
 
@@ -120,9 +121,9 @@ async def kiem_dem() -> str:
     return "dat"
 
 
-async def doi_soat(*, ghi=True) -> service.ReconcileResult:
+async def doi_soat(*, ghi=True, ten="Người đối soát") -> service.ReconcileResult:
     """Chạy ``main()`` thật của script trong luồng riêng, đối số đi qua đúng phép kiểm của nó."""
-    doi_so = ["--closed-by", "Người đối soát"]
+    doi_so = ["--closed-by", ten]
     if ghi:
         doi_so += ["--apply", "--database", "qlts_test"]
         os.environ[script.APPLY_FLAG] = "1"
@@ -247,6 +248,39 @@ async def test_em_co_tu_truoc_moc_bi_xoa_cung_roi_nap_lai_thi_do_toi_khi_doi_soa
     await db.commit()
     assert await kiem_dem() == service.REASON_CHAIN_BROKEN
     assert (await doi_soat()).closed
+    assert await kiem_dem() == "dat"
+
+
+@pytest.mark.parametrize("nap_lai, mong", [
+    # Hai lần giao đã mất. Dòng chụp mang mã MỚI, lớn hơn dòng trigger của lần nạp lại em, nhưng giờ của nó vẫn là T0.
+    ("INSERT INTO lead_officer_history (lead_id, officer_id, unit_id, effective_at, source) "
+     "SELECT lead_id, officer_id, unit_id, effective_at, source FROM so_cu WHERE source = 'snapshot'", service.REASON_CHAIN_BROKEN),
+    # Nạp lại trọn sổ của em, bỏ dòng trigger ghi lúc nạp lại em: không mất gì.
+    ("WITH bo AS (DELETE FROM lead_officer_history WHERE lead_id IN (SELECT id FROM cuu)) INSERT INTO lead_officer_history SELECT * FROM so_cu",
+     "dat"),
+], ids=["chi_dong_chup", "tron_so_cua_em"])
+async def test_nap_lai_em_da_doi_nguoi_thi_phai_nap_lai_tron_so_cua_em(db, so, nap_lai, mong):
+    em = so.em[2]
+    await giao(db, em, so.b)
+    await giao(db, em, so.a)
+    await sql(
+        db, f"CREATE TEMP TABLE cuu ON COMMIT DROP AS SELECT * FROM lead WHERE id = {em}",
+        f"CREATE TEMP TABLE so_cu ON COMMIT DROP AS SELECT * FROM lead_officer_history WHERE lead_id = {em}",
+        f"DELETE FROM lead WHERE id = {em}", "INSERT INTO lead SELECT * FROM cuu", nap_lai,
+    )
+    assert await repo.count_leads_not_matching_last_row(db) == 0, "tiền đề: dòng cuối vẫn khớp"
+    await db.commit()
+    assert await kiem_dem() == mong
+
+
+async def test_em_moi_mang_ma_nho_hon_em_da_co_o_moc_thi_dat(db, officer_user, seeded_dependencies):
+    """Trước mốc có em chèn thẳng một mã cao hơn dãy số: các em tạo sau mốc mang mã thấp hơn mã ấy mà vẫn là em mới."""
+    dv = seeded_dependencies["unit_id"]
+    cao = await them_em(db, dv, officer_user.id, 1, id=900001)
+    await lam_moc_t0(db)
+    moi = await them_em(db, dv, officer_user.id, 2)
+    await db.commit()
+    assert moi < cao, "tiền đề"
     assert await kiem_dem() == "dat"
 
 
@@ -460,6 +494,16 @@ async def test_chay_thu_noi_dung_nhung_gi_se_ghi_ma_khong_chay_cau_ghi_nao(db, s
     )
     assert [x.lead_id for x in thu.assignments][-1:] == [so.em[1]]
     assert "ĐÃ GHI" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("ghi", [False, True])
+async def test_ten_nguoi_doi_soat_dai_qua_cot_thi_chay_thu_cung_dung(db, so, ghi):
+    """Chạy thử nói "sẽ chụp lại" mà ghi thật hỏng ở câu chèn là chạy thử nói sai."""
+    await mat_dong(db, so.em[0], so.b)
+    with pytest.raises(BusinessRuleViolation, match="dài 101 ký tự, sổ chỉ chứa được 100"):
+        await doi_soat(ghi=ghi, ten="ẵ" * 101)
+    assert await khoang(db) == []
+    assert (await doi_soat(ghi=ghi, ten=f"  {'ẵ' * 100}  ")).closed
 
 
 @pytest.mark.parametrize("doi_so, co, ma", [

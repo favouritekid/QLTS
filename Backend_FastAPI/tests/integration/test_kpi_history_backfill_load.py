@@ -17,9 +17,11 @@ from app import models, schemas
 from app.core.constants import UserRole
 from app.repositories import kpi_history_backfill_repository as repo
 from app.services import admission_service, lead_service, user_service
+from app.services import kpi_history_backfill_service as service
 from app.utils.exceptions import BusinessRuleViolation
 from scripts import backfill_lead_officer_history as script
 from tests.conftest import AsyncSessionLocal, engine
+from tests.integration.test_kpi_history_locking import BA_BANG_SO, bang_dang_khoa
 
 pytestmark = pytest.mark.asyncio
 
@@ -461,7 +463,7 @@ async def _xoa_cung_roi_nap_lai(em: int) -> None:
 async def test_em_bi_xoa_cung_roi_nap_lai_sau_t0_thi_dung_toi_khi_co_lai_dong_chup(
     setup_test_database, tmp_path, monkeypatch, capsys
 ):
-    """Em mã LỚN NHẤT: mốc mã phải là số chốt ở T0, không suy từ các dòng chụp còn lại."""
+    """Danh sách em ở T0 phải là bản đã chốt, không suy từ các dòng chụp còn lại."""
     t0 = await dung_canh(appsheet=True)
     await _xoa_cung_roi_nap_lai(EM_NHAP_THUONG)
     with pytest.raises(BusinessRuleViolation, match="không còn dòng chụp T0"):
@@ -475,19 +477,90 @@ async def test_em_bi_xoa_cung_roi_nap_lai_sau_t0_thi_dung_toi_khi_co_lai_dong_ch
     assert (await _chay_script(tmp_path, monkeypatch, ghi=True)).unknown_leads == [EM_NHAP_THUONG]
 
 
-async def test_em_bi_xoa_roi_nap_lai_dung_luc_dang_nap_thi_hoan_tac(setup_test_database, tmp_path, monkeypatch):
+async def test_em_tao_sau_t0_mang_ma_nho_hon_em_da_co_thi_van_nap(setup_test_database, tmp_path, monkeypatch):
+    """Trước T0 có em chèn thẳng mã cao hơn dãy số: em tạo sau T0 mang mã nằm giữa, không phải em bị xoá rồi nạp lại."""
     await dung_canh(appsheet=True)
-    doc_that = repo.fetch_unassigned_leads
+    async with AsyncSessionLocal() as s:
+        s.add(_em(500, A))
+        await s.commit()
+    ket = await _chay_script(tmp_path, monkeypatch, ghi=True)
+    assert ket.applied and ket.missing_snapshot == []
+    assert 500 not in {d[0] for d in (await _dong_nap())[0]}
 
-    async def doc_roi_co_nguoi_xoa(db, **tham_so):
+
+def _xen_vao_sau_luot_doc_dau(monkeypatch, viec) -> None:
+    """``viec`` chạy đúng MỘT lần, khi lượt nạp đã đọc xong bằng chứng mà chưa khoá ``lead``."""
+    doc_that, con_lai = repo.fetch_unassigned_leads, [viec]
+
+    async def doc_roi_co_nguoi_xen(db, **tham_so):
         ket = await doc_that(db, **tham_so)
-        await _xoa_cung_roi_nap_lai(EM_NHAP_THUONG)
+        if con_lai:
+            await con_lai.pop()()
         return ket
 
-    monkeypatch.setattr(repo, "fetch_unassigned_leads", doc_roi_co_nguoi_xoa)
+    monkeypatch.setattr(repo, "fetch_unassigned_leads", doc_roi_co_nguoi_xen)
+
+
+async def test_em_bi_xoa_roi_nap_lai_dung_luc_dang_nap_thi_hoan_tac(setup_test_database, tmp_path, monkeypatch):
+    await dung_canh(appsheet=True)
+    _xen_vao_sau_luot_doc_dau(monkeypatch, lambda: _xoa_cung_roi_nap_lai(EM_NHAP_THUONG))
     with pytest.raises(BusinessRuleViolation, match="em_mat_dong_chup_t0"):
         await _chay_script(tmp_path, monkeypatch, ghi=True)
     assert await _dong_nap() == ([], None)
+
+
+async def _phuc_hoi_cuoc_goi_cu() -> None:
+    """Cuộc gọi của B cho em 1 giữa lúc A phụ trách, giờ trước T0, nay mới được nạp lại vào bảng."""
+    async with AsyncSessionLocal() as s:
+        s.add(models.Consultation(lead_id=1, officer_id=B, method="phone", created_at=_gio("07-10"), consultation_date=_gio("07-10")))
+        await s.commit()
+
+
+async def test_dong_cu_duoc_phuc_hoi_dung_luc_dang_nap_thi_hoan_tac(setup_test_database, tmp_path, monkeypatch):
+    """Lượt nạp đã đọc xong và kết luận em 1 tin được, rồi bằng chứng ngược lại mới xuất hiện."""
+    await dung_canh(appsheet=True)
+    _xen_vao_sau_luot_doc_dau(monkeypatch, _phuc_hoi_cuoc_goi_cu)
+    with pytest.raises(BusinessRuleViolation, match=r"em_khac_bang_chung_doc_lai': \[1\]"):
+        await _chay_script(tmp_path, monkeypatch, ghi=True)
+    assert await _dong_nap() == ([], None)
+
+    assert (await _chay_script(tmp_path, monkeypatch, ghi=True)).applied
+    assert [d[5] for d in (await _dong_nap())[0] if d[0] == 1] == [False]
+
+
+@pytest.mark.parametrize("ghi", [False, True])
+async def test_dong_cu_duoc_phuc_hoi_sau_khi_nap_thi_chay_lai_neu_ten_em(setup_test_database, tmp_path, monkeypatch, capsys, ghi):
+    await dung_canh(appsheet=True)
+    await _chay_script(tmp_path, monkeypatch, ghi=True)
+    truoc = await _dong_nap()
+    assert [d[5] for d in truoc[0] if d[0] == 1] == [True], "tiền đề: em 1 đang được tin"
+    await _phuc_hoi_cuoc_goi_cu()
+    capsys.readouterr()
+    with pytest.raises(BusinessRuleViolation, match="khác bằng chứng đọc lại"):
+        await _chay_script(tmp_path, monkeypatch, ghi=ghi)
+    assert "Em có dòng đã nạp khác bằng chứng đọc lại: 1 [1]" in capsys.readouterr().out
+    assert await _dong_nap() == truoc
+
+
+async def test_luot_nap_da_giu_em_thi_khong_khoa_them_bang_nao_ngoai_so(setup_test_database, tmp_path, monkeypatch):
+    """Vừa giữ ``lead`` vừa chờ một bảng con là chờ chéo với lượt đang phục hồi bảng con ấy."""
+    await dung_canh(appsheet=True)
+    khoa_that, kiem_that, thay = service.lock_leads, service._verify, []
+
+    async def khoa_roi_ghi_lai(db, **tham_so):
+        await khoa_that(db, **tham_so)
+        thay.append(await bang_dang_khoa(db))
+
+    async def kiem_roi_ghi_lai(db, **tham_so):
+        await kiem_that(db, **tham_so)
+        thay.append(await bang_dang_khoa(db))
+
+    monkeypatch.setattr(service, "lock_leads", khoa_roi_ghi_lai)
+    monkeypatch.setattr(service, "_verify", kiem_roi_ghi_lai)
+    assert (await _chay_script(tmp_path, monkeypatch, ghi=True)).applied
+    luc_giu_em, cuoi = thay
+    assert "lead" in luc_giu_em and "consultation" in cuoi, "tiền đề"
+    assert cuoi - luc_giu_em - BA_BANG_SO == set()
 
 
 async def test_lo_dang_giu_nhieu_em_thi_luot_nap_cho_chu_khong_khoa_cheo(setup_test_database, tmp_path, monkeypatch):
