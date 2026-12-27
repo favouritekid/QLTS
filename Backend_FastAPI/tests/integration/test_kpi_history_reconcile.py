@@ -362,19 +362,34 @@ async def test_khong_co_gi_de_doi_soat_thi_ghi_that_cung_khong_cho_ai(db, so, mo
 
 
 @pytest.mark.parametrize("ghi", [False, True])
-async def test_dong_ho_vua_lui_thi_doi_soat_van_dong_duoc(db, so, ghi):
-    """Lần giao A sang B mang giờ của đồng hồ chạy nhanh; đồng hồ được chỉnh về rồi mới đối soát."""
+@pytest.mark.parametrize("lui, duoi_kip", [
+    pytest.param(
+        "UPDATE lead_officer_history SET effective_at = effective_at + interval '1 hour' WHERE prev_officer_id IS NOT NULL",
+        "UPDATE lead_officer_history SET effective_at = effective_at - interval '1 hour' WHERE prev_officer_id IS NOT NULL", id="lan_giao",
+    ),
+    pytest.param(
+        "UPDATE kpi_history_gap SET from_at = from_at + interval '30 days'",
+        "UPDATE kpi_history_gap SET from_at = from_at - interval '30 days'", id="khoang_dang_mo",
+    ),
+])
+async def test_dong_ho_vua_lui_thi_doi_soat_doi_toi_khi_duoi_kip(db, so, lui, duoi_kip, ghi):
+    """Mốc trong sổ mang giờ của đồng hồ chạy nhanh, rồi đồng hồ được chỉnh về. Đóng khoảng lúc này thì dòng chụp của MỌI em phải mang giờ ở
+    tương lai, và đè lên mọi lần giao từ nay tới giờ ấy. Lùi các mốc về đúng bằng khoảng lệch là cảnh đồng hồ đã đuổi kịp."""
     await giao(db, so.em[0], so.b)
-    await sql(db, "UPDATE lead_officer_history SET effective_at = effective_at + interval '1 hour' WHERE prev_officer_id IS NOT NULL")
-    lan_giao = await db.scalar(select(H.effective_at).where(H.prev_officer_id.is_not(None)))
-    await db.commit()
     await mat_dong(db, so.em[1], so.b)
+    assert await kiem_dem() == service.REASON_WRITER_CHANGED
+    await sql(db, lui)
+    truoc = (await dem_so(db), await dieu_khien(db), await khoang(db), await day_so(db))
+    with pytest.raises(BusinessRuleViolation, match=r"Đồng hồ CSDL đang chậm \d+ giây so với mốc muộn nhất của sổ"):
+        await doi_soat(ghi=ghi)
+    assert (await dem_so(db), await dieu_khien(db), await khoang(db), await day_so(db)) == truoc
+
+    await sql(db, duoi_kip)
     ket = await doi_soat(ghi=ghi)
-    assert ket.closed and ket.to_at > lan_giao
-    assert (ket.assignments[-1].lead_id, ket.assignments[-1].effective_at) == (so.em[0], lan_giao), "lần giao ấy phải nằm trong khoảng"
+    assert ket.closed and so.em[0] in {x.lead_id for x in ket.assignments}, "lần giao ấy phải nằm trong khoảng"
     if ghi:
-        assert (await dieu_khien(db)).last_ok_at < lan_giao, "mốc lần đạt gần nhất phải là giờ thật"
-        assert await kiem_dem() == "dat"
+        await giao(db, so.em[2], so.b)
+        assert await kiem_dem() == "dat", "em khác được giao ngay sau lượt đối soát"
 
 
 async def test_su_co_lan_hai_khoang_cu_con_nguyen(db, so):

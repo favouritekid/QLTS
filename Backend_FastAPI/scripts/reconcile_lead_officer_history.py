@@ -15,6 +15,8 @@ vài giây; ai đang giữ em quá 10 giây thì lệnh dừng, chạy lại sau
 
 Đỏ vì một em bị xoá cứng rồi nạp lại (``chain_broken``): nạp lại TRỌN các dòng của em ấy trong ``lead_officer_history`` từ bản sao lưu
 TRƯỚC khi đối soát. Đối soát chỉ chụp người phụ trách lúc này; lần giao nào không nạp lại thì mất hẳn và không nằm trong khoảng ngừng ghi.
+
+Đồng hồ của CSDL vừa bị chỉnh lùi thì cả hai chế độ đều dừng, nói còn chậm bao nhiêu giây: chờ đồng hồ đuổi kịp rồi chạy lại.
 """
 import argparse
 import asyncio

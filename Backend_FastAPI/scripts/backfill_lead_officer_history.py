@@ -17,7 +17,8 @@ thoát khác 0, dòng đã ghi vẫn còn đó.
 Mã thoát 0 chỉ khi lượt chạy không bị gì chặn; có chỗ phải dừng thì ném lỗi.
 
 Đã nạp rồi thì chạy lại không ghi gì, chỉ so sổ với bằng chứng đang có. Chạy lại như thế sau mỗi lần phục hồi
-dữ liệu cũ (cuộc tư vấn, dòng giao, lịch sử trạng thái trước T0): lệnh nêu tên em nào ra khác và thoát khác 0.
+dữ liệu cũ (cuộc tư vấn, dòng giao, lịch sử trạng thái trước T0): lệnh nêu tên em nào ra khác và thoát khác 0. In ra "sổ CHƯA nạp"
+nghĩa là lượt phục hồi đã xoá mất phần đã nạp: phải nạp lại.
 """
 from __future__ import annotations
 
@@ -129,7 +130,9 @@ def format_report(report: BackfillReport) -> str:
     if report.appsheet_mismatch:
         lines.append("Chỗ lệch của danh sách AppSheet:")
         lines += [f"  - em {lead_id}: {reason}" for reason, lead_id in report.appsheet_mismatch]
-    if report.already_loaded_at is not None:
+    if report.already_loaded_at is None:
+        lines.append("Trước lượt chạy này sổ CHƯA nạp.")
+    else:
         lines.append(f"ĐÃ NẠP lúc {format_vn_datetime(report.already_loaded_at)} (+07:00): không ghi gì.")
         lines.append(f"Em có dòng đã nạp khác bằng chứng đọc lại: {len(report.outdated_leads)} {report.outdated_leads}")
     lines += [f"DỪNG: {blocker}" for blocker in report.blockers]
@@ -160,6 +163,9 @@ async def main(argv: Optional[list[str]] = None) -> BackfillReport:
                 db, appsheet_lead_ids=ids, referrer_edit_limit=limit, apply=False
             )
             await db.rollback()
+            # Sổ trống mà dấu cũng trống thì lượt đọc lại không có gì để so, nên không có gì chặn.
+            if recheck.already_loaded_at is None:
+                recheck.blockers.append("Sổ không còn dấu đã nạp: vừa có người xoá hoặc phục hồi sổ đè lên lượt nạp này.")
             if recheck.blockers:
                 print(format_report(recheck))
                 raise BusinessRuleViolation(

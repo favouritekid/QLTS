@@ -8,6 +8,7 @@ Hai đường dùng CHUNG một phép hỏi (:func:`_find_problem`) và cùng m�
 
 Dịch vụ chỉ ``flush``; tác vụ Celery và script mới ``commit``.
 """
+import math
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import List, Optional
@@ -18,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.kpi_history import KpiHistoryControl, KpiHistoryGap
 from app.repositories import kpi_history_repository as repo
 from app.repositories.kpi_history_repository import AssignmentInGap
+from app.utils.datetime_helpers import format_vn_datetime
 from app.utils.exceptions import BusinessRuleViolation
 
 log = structlog.get_logger(__name__)
@@ -50,6 +52,8 @@ class ReconcileTask:
     gap: Optional[KpiHistoryGap]
     from_at: datetime
     reason: str
+    #: Giờ đóng khoảng, cũng là giờ của lượt chụp lại.
+    to_at: datetime
 
 
 @dataclass(frozen=True)
@@ -106,8 +110,27 @@ async def run_nightly_check(db: AsyncSession) -> NightlyCheckResult:
     return NightlyCheckResult(ok=True)
 
 
+async def _closing_time(db: AsyncSession, from_at: datetime) -> datetime:
+    """Giờ CSDL lúc này, đòi phải SAU mọi mốc đã có trong sổ; không thì ném lỗi.
+
+    Đồng hồ vừa bị chỉnh lùi thì chờ nó đuổi kịp, KHÔNG lấy một giờ ở tương lai: chuỗi xếp theo giờ, nên dòng chụp mang giờ tương lai đè lên
+    mọi lần giao, của mọi em, từ nay tới giờ ấy. Lấy thẳng giờ lúc này thì dòng chụp lại nằm trước lần giao nó phải khép. Trong lúc chờ,
+    kiểm đêm vẫn đỏ và khoảng ngừng ghi chưa đóng, nên không ai đọc nhầm.
+    """
+    newest = await repo.newest_row_time(db)
+    now = await repo.clock_now(db)
+    latest = from_at if newest is None else max(from_at, newest)
+    if latest >= now:
+        raise BusinessRuleViolation(
+            f"Đồng hồ CSDL đang chậm {math.ceil((latest - now).total_seconds())} giây so với mốc muộn nhất của sổ "
+            f"({format_vn_datetime(latest)} +07:00): đồng hồ vừa bị chỉnh lùi, hoặc sổ có dòng mang giờ sai. Chưa đóng khoảng nào. Qua mốc ấy "
+            "thì chạy lại; mốc ấy còn xa thì báo quản trị."
+        )
+    return now
+
+
 async def _find_reconcile_task(db: AsyncSession, control: KpiHistoryControl) -> Optional[ReconcileTask]:
-    """``None`` khi sổ không lỗi và không có khoảng nào mở. Chỉ đọc. Bộ ghi chưa về đúng nguyên bản thì ném lỗi."""
+    """``None`` khi sổ không lỗi và không có khoảng nào mở. Chỉ đọc. Bộ ghi chưa về đúng nguyên bản, hay đồng hồ đang lùi, thì ném lỗi."""
     # Đọc dấu TRƯỚC khi kiểm và lưu đúng dấu ấy: hàm bị thay sau lượt kiểm thì kiểm đêm thấy dấu khác, không nhận nó làm chuẩn.
     mark = await repo.read_trigger_mark(db)
     faults = await repo.find_writer_faults(db)
@@ -115,17 +138,16 @@ async def _find_reconcile_task(db: AsyncSession, control: KpiHistoryControl) -> 
         raise BusinessRuleViolation("Bộ ghi sổ người phụ trách chưa đúng nguyên bản: " + "; ".join(faults) + ".")
     problem = await _find_problem(db, control)
     gap = await repo.get_open_gap(db)
-    if gap is not None:
-        return ReconcileTask(mark, gap, gap.from_at, gap.reason)
-    if problem is not None:
-        return ReconcileTask(mark, None, _gap_start(control), problem.reason)
-    return None
+    if gap is None and problem is None:
+        return None
+    from_at, reason = (gap.from_at, gap.reason) if gap is not None else (_gap_start(control), problem.reason)
+    return ReconcileTask(mark, gap, from_at, reason, await _closing_time(db, from_at))
 
 
 async def reconcile(db: AsyncSession, *, closed_by: str, apply: bool) -> ReconcileResult:
     """Đóng khoảng ngừng ghi. Từ ``to_at`` trở đi sổ đáng tin nhờ lượt chụp lại; khoảng đã đóng vẫn nằm đó để câu tính đọc.
 
-    Sổ không có lỗi và không có khoảng mở thì không ghi gì. Bộ ghi chưa về đúng nguyên bản thì ném lỗi, không đóng.
+    Sổ không có lỗi và không có khoảng mở thì không ghi gì. Bộ ghi chưa về đúng nguyên bản, hay đồng hồ đang lùi (:func:`_closing_time`), thì ném lỗi, không đóng.
 
     Hai chế độ đi CHUNG lượt hỏi đầu, nên chạy thử nói không có gì để làm thì ghi thật cũng dừng ở đó, chưa khoá bảng nào. Có việc thì
     ``apply=True`` mới khoá và hỏi lại dưới khoá; ``apply=False`` trả về đúng những gì SẼ ghi, không chạy câu ghi nào và không khoá ``lead``.
@@ -144,18 +166,15 @@ async def reconcile(db: AsyncSession, *, closed_by: str, apply: bool) -> Reconci
     if task is None:
         return ReconcileResult(closed=False)
 
-    gap, from_at, reason = task.gap, task.from_at, task.reason
-    now = await repo.clock_now(db)
-    to_at = await repo.next_snapshot_time(db, now)
+    gap, from_at, to_at, reason = task.gap, task.from_at, task.to_at, task.reason
     if apply:
         if gap is None:
-            gap = await repo.insert_open_gap(db, from_at=from_at, detected_at=now, reason=reason)
+            gap = await repo.insert_open_gap(db, from_at=from_at, detected_at=to_at, reason=reason)
         snapshot_rows = await repo.insert_snapshot_of_every_lead(db, to_at)
         gap.to_at = to_at
         gap.closed_by = closed_by
         control.trigger_mark = task.trigger_mark
-        # Giờ thật, không phải ``to_at``: đồng hồ vừa lùi thì ``to_at`` nằm ở tương lai, lấy nó thì khoảng ngừng ghi sau này mở quá muộn.
-        control.last_ok_at = now
+        control.last_ok_at = to_at
         await db.flush()
         log.info("lead_officer_history.reconciled", gap_id=gap.id, reason=reason, snapshot_rows=snapshot_rows)
     else:

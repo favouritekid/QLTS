@@ -5,7 +5,7 @@ Thứ tự khoá chung cho MỌI đường ghi vào ba bảng này: (1) :func:`l
 sắp chụp lại, nó khoá mọi bảng còn phải đụng tới TRƯỚC ``lead``; (3) hỏi sổ có lỗi không rồi mới ghi theo câu trả lời ấy. Câu trả lời có
 trước (2) chỉ dùng để biết có việc hay không. Đi ngược thứ tự thì hai lượt chạy chồng nhau khoá chéo, hoặc cùng đọc bản cũ rồi cùng ghi.
 """
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import List, NamedTuple, Optional, Sequence
 
 from sqlalchemy import func, select, text
@@ -60,8 +60,9 @@ async def lock_leads(db: AsyncSession, *, still_to_read: Sequence[str] = ()) -> 
     được vừa giữ ``lead`` vừa chờ bảng con ấy. Hai bảng của sổ khoá ở đúng mức mà câu chèn cần, mức trigger vẫn dùng nên không chặn ai lưu
     em. ``still_to_read``: bảng khác mà giao dịch này CHƯA đọc nhưng sẽ đọc khi đang giữ ``lead``.
 
-    Thứ tự này không che được chiều ngược: ai đã chạm một em (hoặc giữ ``lead``) rồi MỚI đòi ``ACCESS EXCLUSIVE`` trên một bảng con. Chỉ lệnh
-    sửa lược đồ hay ``TRUNCATE`` gõ tay làm thế; PostgreSQL huỷ một bên và bên ấy hoàn tác trọn.
+    Thứ tự này không che được hai chiều: ai đã chạm một em (hoặc giữ ``lead``) rồi MỚI đòi ``ACCESS EXCLUSIVE`` trên một bảng con; ai giữ
+    trọn một bảng con rồi đòi ``ACCESS EXCLUSIVE`` trên ``lead`` mà nơi gọi đã đọc. Chỉ lệnh sửa lược đồ hay ``TRUNCATE`` gõ tay làm thế;
+    PostgreSQL huỷ một bên và bên ấy hoàn tác trọn.
     """
     await db.execute(text("LOCK TABLE lead_officer_history, kpi_history_gap IN ROW EXCLUSIVE MODE"))
     if still_to_read:
@@ -74,14 +75,9 @@ async def clock_now(db: AsyncSession) -> datetime:
     return (await db.execute(select(func.clock_timestamp()))).scalar_one()
 
 
-async def next_snapshot_time(db: AsyncSession, now: datetime) -> datetime:
-    """Giờ cho lượt chụp lại: ``now``, nhưng luôn SAU mọi dòng đã có. Nơi gọi đang giữ :func:`lock_leads`.
-
-    Chuỗi xếp theo giờ. Đồng hồ máy chủ vừa bị chỉnh lùi mà lấy thẳng ``now`` thì dòng chụp nằm trước lần giao nó phải khép lại, và đêm sau
-    lại đỏ.
-    """
-    newest = (await db.execute(select(func.max(LeadOfficerHistory.effective_at)))).scalar_one()
-    return now if newest is None else max(now, newest + timedelta(microseconds=1))
+async def newest_row_time(db: AsyncSession) -> Optional[datetime]:
+    """Giờ muộn nhất trong sổ, của mọi em; ``None`` khi sổ không có dòng nào."""
+    return (await db.execute(select(func.max(LeadOfficerHistory.effective_at)))).scalar_one()
 
 
 async def read_trigger_mark(db: AsyncSession) -> Optional[str]:
