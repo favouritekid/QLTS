@@ -145,15 +145,16 @@ async def reconcile(db: AsyncSession, *, closed_by: str, apply: bool) -> Reconci
         return ReconcileResult(closed=False)
 
     gap, from_at, reason = task.gap, task.from_at, task.reason
-    to_at = await repo.next_snapshot_time(db)
+    now = await repo.clock_now(db)
+    to_at = await repo.next_snapshot_time(db, now)
     if apply:
-        now = await repo.clock_now(db)
         if gap is None:
             gap = await repo.insert_open_gap(db, from_at=from_at, detected_at=now, reason=reason)
         snapshot_rows = await repo.insert_snapshot_of_every_lead(db, to_at)
         gap.to_at = to_at
         gap.closed_by = closed_by
         control.trigger_mark = task.trigger_mark
+        # Giờ thật, không phải ``to_at``: đồng hồ vừa lùi thì ``to_at`` nằm ở tương lai, lấy nó thì khoảng ngừng ghi sau này mở quá muộn.
         control.last_ok_at = now
         await db.flush()
         log.info("lead_officer_history.reconciled", gap_id=gap.id, reason=reason, snapshot_rows=snapshot_rows)

@@ -5,13 +5,13 @@ Thứ tự khoá chung cho MỌI đường ghi vào ba bảng này: (1) :func:`l
 sắp chụp lại, nó khoá mọi bảng còn phải đụng tới TRƯỚC ``lead``; (3) hỏi sổ có lỗi không rồi mới ghi theo câu trả lời ấy. Câu trả lời có
 trước (2) chỉ dùng để biết có việc hay không. Đi ngược thứ tự thì hai lượt chạy chồng nhau khoá chéo, hoặc cùng đọc bản cũ rồi cùng ghi.
 """
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import List, NamedTuple, Optional, Sequence
 
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.kpi_history import KpiHistoryControl, KpiHistoryGap
+from app.models.kpi_history import KpiHistoryControl, KpiHistoryGap, LeadOfficerHistory
 from app.models.kpi_history_ddl import FUNCTION_BODY, TRIGGER_DEFINITION, TRIGGER_MARK_SQL, TRIGGER_NAME
 from app.utils.exceptions import BusinessRuleViolation
 
@@ -74,17 +74,14 @@ async def clock_now(db: AsyncSession) -> datetime:
     return (await db.execute(select(func.clock_timestamp()))).scalar_one()
 
 
-async def next_snapshot_time(db: AsyncSession) -> datetime:
-    """Giờ cho lượt chụp lại: đồng hồ CSDL, nhưng luôn SAU mọi dòng đã có. Nơi gọi đang giữ :func:`lock_leads`.
+async def next_snapshot_time(db: AsyncSession, now: datetime) -> datetime:
+    """Giờ cho lượt chụp lại: ``now``, nhưng luôn SAU mọi dòng đã có. Nơi gọi đang giữ :func:`lock_leads`.
 
-    Chuỗi xếp theo giờ. Đồng hồ máy chủ vừa bị chỉnh lùi mà lấy thẳng nó thì dòng chụp nằm trước lần giao nó phải khép lại, và đêm sau lại
-    đỏ.
+    Chuỗi xếp theo giờ. Đồng hồ máy chủ vừa bị chỉnh lùi mà lấy thẳng ``now`` thì dòng chụp nằm trước lần giao nó phải khép lại, và đêm sau
+    lại đỏ.
     """
-    return (
-        await db.execute(
-            text("SELECT greatest(clock_timestamp(), (SELECT max(effective_at) + interval '1 microsecond' FROM lead_officer_history))")
-        )
-    ).scalar_one()
+    newest = (await db.execute(select(func.max(LeadOfficerHistory.effective_at)))).scalar_one()
+    return now if newest is None else max(now, newest + timedelta(microseconds=1))
 
 
 async def read_trigger_mark(db: AsyncSession) -> Optional[str]:

@@ -373,6 +373,7 @@ async def test_dong_ho_vua_lui_thi_doi_soat_van_dong_duoc(db, so, ghi):
     assert ket.closed and ket.to_at > lan_giao
     assert (ket.assignments[-1].lead_id, ket.assignments[-1].effective_at) == (so.em[0], lan_giao), "lần giao ấy phải nằm trong khoảng"
     if ghi:
+        assert (await dieu_khien(db)).last_ok_at < lan_giao, "mốc lần đạt gần nhất phải là giờ thật"
         assert await kiem_dem() == "dat"
 
 
