@@ -21,7 +21,7 @@ from app.services import kpi_history_backfill_service as service
 from app.utils.exceptions import BusinessRuleViolation
 from scripts import backfill_lead_officer_history as script
 from tests.conftest import AsyncSessionLocal, engine
-from tests.integration.test_kpi_history_locking import BA_BANG_SO, bang_dang_khoa
+from tests.integration.test_kpi_history_locking import bang_dang_khoa
 
 pytestmark = pytest.mark.asyncio
 
@@ -542,7 +542,7 @@ async def test_dong_cu_duoc_phuc_hoi_sau_khi_nap_thi_chay_lai_neu_ten_em(setup_t
     assert await _dong_nap() == truoc
 
 
-async def test_luot_nap_da_giu_em_thi_khong_khoa_them_bang_nao_ngoai_so(setup_test_database, tmp_path, monkeypatch):
+async def test_luot_nap_da_giu_em_thi_khong_khoa_them_bang_nao(setup_test_database, tmp_path, monkeypatch):
     """Vừa giữ ``lead`` vừa chờ một bảng con là chờ chéo với lượt đang phục hồi bảng con ấy."""
     await dung_canh(appsheet=True)
     khoa_that, kiem_that, thay = service.lock_leads, service._verify, []
@@ -560,7 +560,7 @@ async def test_luot_nap_da_giu_em_thi_khong_khoa_them_bang_nao_ngoai_so(setup_te
     assert (await _chay_script(tmp_path, monkeypatch, ghi=True)).applied
     luc_giu_em, cuoi = thay
     assert "lead" in luc_giu_em and "consultation" in cuoi, "tiền đề"
-    assert cuoi - luc_giu_em - BA_BANG_SO == set()
+    assert cuoi - luc_giu_em == set()
 
 
 async def test_lo_dang_giu_nhieu_em_thi_luot_nap_cho_chu_khong_khoa_cheo(setup_test_database, tmp_path, monkeypatch):

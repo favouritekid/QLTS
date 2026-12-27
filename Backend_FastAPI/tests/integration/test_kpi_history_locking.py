@@ -157,22 +157,20 @@ async def test_can_bo_giu_em_truoc_roi_moi_ghi_thi_doi_soat_cho_chu_khong_khoa_c
     await db.commit()
 
 
-async def test_dang_phuc_hoi_bang_con_thi_doi_soat_cho_ma_chua_giu_em(db, so, giu, monkeypatch):
-    """Lượt phục hồi giữ trọn bảng hồ sơ rồi chạm từng em qua khoá ngoại. Đối soát mà giữ ``lead`` trước rồi mới chờ bảng hồ sơ thì hai bên
+@pytest.mark.parametrize("bang", ["admission_profile", "lead_officer_history"])
+async def test_dang_phuc_hoi_bang_con_thi_doi_soat_cho_ma_chua_giu_em(db, so, giu, monkeypatch, bang):
+    """Lượt phục hồi giữ trọn một bảng con rồi chạm từng em qua khoá ngoại. Đối soát mà giữ ``lead`` trước rồi mới chờ bảng ấy thì hai bên
     chờ nhau."""
     await mat_dong(db, so.em[0], so.b)
     cua = Cua(monkeypatch, giu, None)
     async with AsyncSessionLocal() as phuc_hoi:
-        await phuc_hoi.execute(text("LOCK TABLE admission_profile IN ACCESS EXCLUSIVE MODE"))
+        await phuc_hoi.execute(text(f"LOCK TABLE {bang} IN ACCESS EXCLUSIVE MODE"))
         ds = asyncio.create_task(doi_soat())
         assert await cua.dang_cho(ds, o_cua=0, o_khoa=1)
         await phuc_hoi.execute(text("SELECT id FROM lead WHERE id = :em FOR KEY SHARE"), {"em": so.em[1]})
         await phuc_hoi.commit()
     assert await _xong(ds) == DA_DONG
     assert await _hau_kiem(db) == (1, 0, DAT)
-
-
-BA_BANG_SO = {"lead_officer_history", "kpi_history_control", "kpi_history_gap"}
 
 
 async def bang_dang_khoa(phien) -> set:
@@ -183,8 +181,8 @@ async def bang_dang_khoa(phien) -> set:
     )))
 
 
-async def test_doi_soat_da_giu_em_thi_khong_khoa_them_bang_nao_ngoai_so(db, so, monkeypatch):
-    """Canh chung cho mọi câu đọc thêm sau này: bảng nào đối soát còn đọc cũng phải khoá trước ``lead``."""
+async def test_doi_soat_da_giu_em_thi_khong_khoa_them_bang_nao(db, so, monkeypatch):
+    """Canh chung cho mọi câu đọc thêm sau này: bảng nào đối soát còn đụng tới cũng phải khoá trước ``lead``."""
     await mat_dong(db, so.em[0], so.b)
     khoa_that, luc_giu_em = repo.lock_leads, []
 
@@ -198,7 +196,7 @@ async def test_doi_soat_da_giu_em_thi_khong_khoa_them_bang_nao_ngoai_so(db, so, 
         cuoi = await bang_dang_khoa(s)
         await s.rollback()
     assert ket.closed and "lead" in luc_giu_em[0] and "payment" in cuoi, "tiền đề"
-    assert cuoi - luc_giu_em[0] - BA_BANG_SO == set()
+    assert cuoi - luc_giu_em[0] == set()
 
 
 async def test_chay_thu_khong_cho_va_khong_chan_nguoi_dang_luu_em(db, so, giu, monkeypatch):

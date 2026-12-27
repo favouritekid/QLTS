@@ -2,7 +2,7 @@
 """Đọc / ghi sổ người phụ trách (``lead_officer_history``), hàng điều khiển và các khoảng ngừng ghi.
 
 Thứ tự khoá chung cho MỌI đường ghi vào ba bảng này: (1) :func:`lock_history_control`, đứng trước mọi câu đọc; (2) :func:`lock_leads` nếu
-cần, bảng khác còn phải đọc thì khoá đọc TRƯỚC ``lead``; (3) mới hỏi sổ có lỗi không. Đi ngược thứ tự thì hai lượt chạy chồng nhau khoá chéo, hoặc cùng đọc bản cũ rồi cùng ghi.
+cần, nó khoá mọi bảng còn phải đụng tới TRƯỚC ``lead``; (3) mới hỏi sổ có lỗi không. Đi ngược thứ tự thì hai lượt chạy chồng nhau khoá chéo, hoặc cùng đọc bản cũ rồi cùng ghi.
 """
 from datetime import datetime
 from typing import List, NamedTuple, Optional, Sequence
@@ -55,9 +55,11 @@ async def lock_leads(db: AsyncSession, *, still_to_read: Sequence[str] = ()) -> 
     ngoại đòi ``FOR KEY SHARE`` trên từng em, nên một lượt lưu đã giữ em bằng ``FOR UPDATE`` rồi mới xin ghi sẽ chờ ta trong lúc ta chờ
     nó. ``SHARE ROW EXCLUSIVE`` không đụng ``FOR UPDATE`` nên để lọt đúng vòng chờ ấy.
 
-    ``still_to_read``: bảng mà giao dịch này CHƯA đọc nhưng sẽ đọc khi đang giữ ``lead``. Khoá đọc chúng trước: lượt đang giữ trọn một
-    bảng con để phục hồi rồi sẽ chờ ``lead`` (khoá ngoại của từng dòng nạp lại), nên ta không được vừa giữ ``lead`` vừa chờ bảng con ấy.
+    ``lead`` khoá SAU CÙNG: lượt đang giữ trọn một bảng con để phục hồi rồi sẽ chờ ``lead`` (khoá ngoại của từng dòng nạp lại), nên ta không
+    được vừa giữ ``lead`` vừa chờ bảng con ấy. Hai bảng của sổ khoá ở đúng mức mà câu chèn cần, mức trigger vẫn dùng nên không chặn ai lưu
+    em. ``still_to_read``: bảng khác mà giao dịch này CHƯA đọc nhưng sẽ đọc khi đang giữ ``lead``.
     """
+    await db.execute(text("LOCK TABLE lead_officer_history, kpi_history_gap IN ROW EXCLUSIVE MODE"))
     if still_to_read:
         await db.execute(text(f"LOCK TABLE {', '.join(still_to_read)} IN ACCESS SHARE MODE"))
     await db.execute(text("LOCK TABLE lead IN EXCLUSIVE MODE"))

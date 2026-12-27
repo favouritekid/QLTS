@@ -228,7 +228,7 @@ async def load_history(
 
     # Mỗi dòng chèn giữ một em tới hết giao dịch (khoá ngoại): không khoá cả bảng trước thì một lô đang
     # giữ nhiều em và lượt nạp này chờ lẫn nhau. Các bảng bằng chứng đã giữ khoá đọc từ lượt đọc trên, nên
-    # hậu điều kiện đọc lại chúng không phải chờ ai.
+    # không phải kê ở đây.
     await lock_leads(db)
     await repo.insert_rows(db, new_rows)
     control.history_loaded_at = func.now()
