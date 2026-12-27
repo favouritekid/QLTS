@@ -7,7 +7,8 @@ Số kỳ vọng VIẾT TAY; ngoài ra khoá "Σ theo thành viên" bằng ĐÚN
 "Đã dùng" (``used``) = số EM KHÁC NHAU, không phải số lớn hơn của hai cách đếm (thiết kế S2 + S3 §14, §20). Ca 63, 76 hỏi CẢ HAI câu SQL
 (``count_by_group`` và ``count_by_academic_infos``) trên cùng dữ liệu — sửa một câu mà quên câu kia là đỏ (:func:`_ba_so`). Biến thể phá mà
 các ca ấy phải bắt: trả lại số lớn hơn; bỏ phần nguyện vọng thứ nhất; cho phần ấy nhận em đã có nguyện vọng trúng, em còn chờ xét, em đã có
-Quyết định, hoặc mọi nguyện vọng; cộng "đã dùng" của từng ngành thành "đã dùng" của nhóm.
+Quyết định, mọi nguyện vọng, nguyện vọng ở năm khác hồ sơ, hoặc chỉ nhận trạng thái đã duyệt; cộng "đã dùng" của từng ngành thành "đã dùng"
+của nhóm.
 """
 import pytest
 from sqlalchemy import event, text
@@ -47,12 +48,12 @@ async def _dem_nhom(c, g):
         return await qos.count_by_group(db, group_id=g)
 
 
-async def _hs_nv(c, status, *nv, o=None, trung=None):
+async def _hs_nv(c, status, *nv, o=None, trung=None, nam=2026):
     """Hồ sơ NHIỀU nguyện vọng. ``nv``: (thứ tự, ô) theo thứ tự CHÈN (id tăng dần); ``trung``: thứ tự của nguyện vọng ``admitted``, ``None`` ⇒
     chưa công bố, mọi nguyện vọng còn ``pending`` (nút Phê duyệt cũ để nguyên như vậy); ``o``: ô ghi trên khách, ``None`` ⇒ khách trống ngành."""
     c.info["so"] += 1
     pid = await ho_so(
-        c, c.info["d"], cccd=ma_gia(80000 + c.info["so"]), status=status,
+        c, c.info["d"], cccd=ma_gia(80000 + c.info["so"]), status=status, nam=nam,
         nv=[(thu_tu, c.info[k]["nganh"], c.info[k]["lh"], "g1") for thu_tu, k in nv],
     )
     if trung is not None:
@@ -157,6 +158,26 @@ async def test_76_duyet_bang_nut_cu_thi_tinh_o_nguyen_vong_thu_nhat(c, khach, y)
     await _hs_nv(c, "approved", (3, "Y"), (2, "X"), o=khach)
     assert await _ba_so(c, nx, "X") == (0, 0, 1)
     assert await _ba_so(c, ny, "Y") == y
+
+
+@pytest.mark.parametrize("status", ["approved", "overridden", "admitted", "confirmed", "enrolled"])
+async def test_76_moi_trang_thai_chiem_cho_deu_tinh_o_nguyen_vong_thu_nhat(c, status):
+    """Duyệt bằng nút cũ rồi đi tiếp (xác nhận nhập học, ghi danh, …) thì vẫn không nguyện vọng nào thành trúng ⇒ em giữ chỗ ở nguyện vọng thứ
+    nhất suốt. Khách trống ngành ⇒ không cách đếm nào khác thấy em."""
+    nx = await _nhom(c, "NX", "X")
+    await _hs_nv(c, status, (1, "X"))
+    assert await _ba_so(c, nx, "X") == (0, 0, 1)
+
+
+async def test_76_nguyen_vong_thu_nhat_o_nam_khac_thi_khong_chiem_cho_cua_nam_ay(c):
+    """Em năm 2026 đã duyệt bằng nút cũ, rồi học vụ của X bị dời sang 2027 (cổng dời năm không hỏi hồ sơ nào đang chọn ngành ấy) ⇒ chỉ tiêu
+    2027 của X không tính em, ở cả hai câu đếm. Em năm 2027 chọn X thì tính."""
+    await _hs_nv(c, "approved", (1, "X"))
+    await _x(c, "UPDATE offering_academic_info SET academic_year = 2027 WHERE id = :i", i=c.info["X"]["ai"])
+    nx = await _nhom(c, "NX", "X", nam=2027)
+    assert await _ba_so(c, nx, "X") == (0, 0, 0)
+    await _hs_nv(c, "approved", (1, "X"), nam=2027)
+    assert await _ba_so(c, nx, "X") == (0, 0, 1)
 
 
 async def test_76_trung_nguyen_vong_hai_thi_khong_chiem_cho_o_nguyen_vong_mot(c):

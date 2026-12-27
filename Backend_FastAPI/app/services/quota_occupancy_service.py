@@ -31,11 +31,11 @@ giữa ⇒ đếm 0 (B→A) hoặc 2 (A→B) cho cùng một em. Một câu ⇒ 
 
 "ĐÃ DÙNG" (``used``) của một học vụ hay một nhóm = số EM KHÁC NHAU trên hợp của mọi cách đếm (:func:`_distinct_profiles`), KHÔNG
 phải số lớn hơn của hai cách đếm: nhóm có một em chỉ cách công bố thấy và một em khác chỉ cách Phê duyệt cũ thấy thì đã dùng HAI chỗ.
-Hợp còn gồm em nhiều nguyện vọng duyệt bằng nút Phê duyệt cũ, tính ở nguyện vọng thứ nhất (:func:`_part_a_first_choice`). Em có các
-khoá trỏ hai ngành khác nhau thì tính ở CẢ HAI ngành: báo thừa thì có người xem lại, báo thiếu thì vượt chỉ tiêu mà không ai hay. Vì vậy
-đừng dựa vào ``used`` ≥ hai số kia (em có hai nguyện vọng cùng ``admitted`` thì cách công bố đếm 2), ``used`` ≤ tổng hai số kia, hay
-``used`` của nhóm = tổng ``used`` các học vụ của nhóm. Cổng chỉ tiêu ngành của Phê duyệt cũ / công bố và cảnh báo lúc ghi nhận Quyết
-định (:func:`_cell_warnings`) KHÔNG đọc ``used``: vẫn theo từng cách đếm.
+Hợp còn gồm em nhiều nguyện vọng duyệt bằng nút Phê duyệt cũ, tính ở nguyện vọng thứ nhất khi học vụ của nó CÙNG NĂM với hồ sơ
+(:func:`_part_a_first_choice`). Em có các khoá trỏ hai ngành khác nhau thì tính ở CẢ HAI ngành: báo thừa thì có người xem lại, báo thiếu
+thì vượt chỉ tiêu mà không ai hay. Vì vậy đừng dựa vào ``used`` ≥ hai số kia (em có hai nguyện vọng cùng ``admitted`` thì cách công bố
+đếm 2), ``used`` ≤ tổng hai số kia, hay ``used`` của nhóm = tổng ``used`` các học vụ của nhóm. Cổng chỉ tiêu ngành của Phê duyệt cũ /
+công bố và cảnh báo lúc ghi nhận Quyết định (:func:`_cell_warnings`) KHÔNG đọc ``used``: vẫn theo từng cách đếm.
 
 B → A (C2 — owner 21-11): em mất dòng hiệu lực mà vẫn chiếm chỗ được đếm lại theo ô HIỆN TẠI (Phần A,
 :func:`part_a_cells_of_profiles`) — ô ấy có thể KHÁC ô chụp và có thể thành vượt ⇒ điều chỉnh / huỷ hiệu lực / huỷ ghi nhận
@@ -68,7 +68,7 @@ chốt rút sau hoàn tiền) khoá CÙNG thứ tự — khoá năm chia sẻ (:
 from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple
 
 import structlog
-from sqlalchemy import Integer, String, cast, distinct, func, or_, select, text, tuple_, union_all
+from sqlalchemy import Integer, String, and_, cast, distinct, func, or_, select, text, tuple_, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from sqlalchemy.orm import Session, aliased
@@ -265,10 +265,13 @@ def _part_a_legacy(path_condition, exclude_profile_id: Optional[int]):
     return q
 
 
-def _part_a_first_choice(*conditions):
+def _part_a_first_choice(cell_condition):
     """Phần A — hồ sơ nhiều nguyện vọng ĐANG chiếm chỗ mà chưa nguyện vọng nào ``admitted``, tính ở nguyện vọng THỨ NHẤT
-    (``display_order`` nhỏ nhất, bất kể ``decision`` — Quyết định in nguyện vọng ấy). ``conditions``: đặt trên ``AdmissionPath`` của
-    nguyện vọng thứ nhất.
+    (``display_order`` nhỏ nhất, bất kể ``decision`` — Quyết định in nguyện vọng ấy). ``cell_condition(học vụ của nguyện vọng thứ nhất,
+    năm của HỒ SƠ)``: điều kiện "em ở ô nào".
+
+    Phải so cả NĂM, như cách đếm Phê duyệt cũ: học vụ của nguyện vọng có thể ở năm khác hồ sơ (dời năm của học vụ và thêm nguyện vọng đều
+    không hỏi), mà em xét ở năm này thì không chiếm chỗ của năm kia.
 
     Nút Phê duyệt cũ mở cho cả hồ sơ nhiều nguyện vọng và không ghi nguyện vọng nào thành trúng ⇒ không có phần này thì em chỉ được tính
     ở ngành ghi trên khách, vốn có thể trống hoặc lệch nguyện vọng. Em ĐÃ có nguyện vọng trúng thì không vào đây: trúng nguyện vọng hai
@@ -287,7 +290,7 @@ def _part_a_first_choice(*conditions):
             ~has_admitted,
             ap.status.in_(OCCUPYING_STATUSES),
             no_effective_row(ap.id),
-            *conditions,
+            cell_condition(path.academic_info_id, ap.academic_year),
         )
     )
 
@@ -543,7 +546,11 @@ async def count_by_group(db: AsyncSession, *, group_id: int) -> Dict[str, int]:
         _part_b(None, b.academic_info_id.in_(member_ai)),
         old_a,
         _part_b(None, tuple_(b.offering_id, b.academic_year).in_(member_pairs)),
-        _part_a_first_choice(path.academic_info_id.in_(member_ai)),
+        _part_a_first_choice(
+            lambda ai_id, year: tuple_(ai_id, year).in_(
+                select(m.offering_academic_info_id, m.academic_year).where(m.group_id == group_id)
+            )
+        ),
     )
 
     def _sc(q):
@@ -619,9 +626,8 @@ def academic_infos_count_statement(academic_info_ids: Sequence[int]):
         )
     )
     old_b = _part_b(None, b.offering_id == oai.offering_id, b.academic_year == oai.academic_year)
-    used = _distinct_profiles(
-        pub_a1, pub_a2, pub_b, old_a, old_b, _part_a_first_choice(path.academic_info_id == oai.id), correlate_to=oai
-    )
+    first_choice = _part_a_first_choice(lambda ai_id, year: and_(ai_id == oai.id, year == oai.academic_year))
+    used = _distinct_profiles(pub_a1, pub_a2, pub_b, old_a, old_b, first_choice, correlate_to=oai)
 
     def _sc(q):
         return func.coalesce(q.scalar_subquery().correlate(oai), 0)
