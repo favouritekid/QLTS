@@ -86,6 +86,7 @@ def _danh_sach_go():
         "emailfold20261128": tuple(m.GO_EMAIL_FOLD),
         "n13pkidx20261204": tuple(m.GO_N13_PKIDX),
         "s1list20261223": tuple(m.GO_S1),
+        "kpihist20261227": tuple(m.GO_KPIHIST),
     }
 
 
@@ -191,6 +192,7 @@ def test_go_sau_bang_ghep_moi_revision_noi_sau(ten, revision):
         ("test_n13_chi_muc_trung_khoa_chinh_migration", "csdl_truoc_n13", "n13pkidx20261204"),
         ("test_n13_chi_muc_trung_khoa_chinh_migration", "csdl_truoc_n13_khong_chi_muc", "n13pkidx20261204"),
         ("test_s1_migration", "csdl_truoc_s1", "s1list20261223"),
+        ("test_kpi_history_migration", "csdl_truoc_so", "kpihist20261227"),
     ],
 )
 def test_fixture_go_moi_phan_noi_sau_roi_phan_cua_revision(ten_mod, ten_ham, revision):
