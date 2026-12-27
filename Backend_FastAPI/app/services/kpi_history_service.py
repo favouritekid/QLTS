@@ -109,6 +109,8 @@ async def reconcile(db: AsyncSession, *, closed_by: str) -> ReconcileResult:
         raise BusinessRuleViolation("Phải ghi tên người đối soát.")
     control = await repo.lock_history_control(db)
     await repo.lock_leads(db)
+    # Đọc dấu TRƯỚC khi kiểm và lưu đúng dấu ấy: hàm bị thay sau lượt kiểm thì kiểm đêm thấy dấu khác, không nhận nó làm chuẩn.
+    mark = await repo.read_trigger_mark(db)
     faults = await repo.find_writer_faults(db)
     if faults:
         raise BusinessRuleViolation("Bộ ghi sổ người phụ trách chưa đúng nguyên bản: " + "; ".join(faults) + ".")
@@ -122,7 +124,7 @@ async def reconcile(db: AsyncSession, *, closed_by: str) -> ReconcileResult:
     snapshot_rows = await repo.insert_snapshot_of_every_lead(db, now)
     gap.to_at = now
     gap.closed_by = closed_by
-    control.trigger_mark = await repo.read_trigger_mark(db)
+    control.trigger_mark = mark
     control.last_ok_at = now
     await db.flush()
     log.info("lead_officer_history.reconciled", gap_id=gap.id, reason=gap.reason, snapshot_rows=snapshot_rows)

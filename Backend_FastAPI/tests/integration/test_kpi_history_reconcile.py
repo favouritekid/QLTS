@@ -15,6 +15,7 @@ import pytest_asyncio
 from sqlalchemy import func, select, text
 
 from app import models
+from app.database import AsyncSessionLocal
 from app.repositories import kpi_history_repository as repo
 from app.services import kpi_history_service as service
 from app.tasks.kpi_history_tasks import LeadOfficerHistoryUnhealthy, check_lead_officer_history_task
@@ -322,6 +323,30 @@ async def test_bo_ghi_chua_dung_nguyen_ban_thi_khong_dong_duoc(db, so, pha, noi)
     assert await khoang(db) == [(service.REASON_WRITER_CHANGED, False)]
 
 
+async def test_ham_bi_thay_giua_luc_kiem_va_luc_chup_thi_dem_sau_phai_do(db, so, monkeypatch):
+    """Khoá bảng ``lead`` không chặn ``CREATE OR REPLACE FUNCTION`` của phiên khác."""
+    await mat_dong(db, so.em[0], so.b)
+    chup_that = repo.insert_snapshot_of_every_lead
+
+    async def thay_ham_roi_chup(phien, luc):
+        async with AsyncSessionLocal() as phien_khac:
+            await sql(
+                phien_khac,
+                "CREATE OR REPLACE FUNCTION lead_officer_history_write() RETURNS trigger LANGUAGE plpgsql "
+                "AS 'BEGIN RETURN NULL; END'",
+            )
+        return await chup_that(phien, luc)
+
+    monkeypatch.setattr(repo, "insert_snapshot_of_every_lead", thay_ham_roi_chup)
+    async with AsyncSessionLocal() as s:
+        ket = await service.reconcile(s, closed_by="Người đối soát")
+        await s.commit()
+    assert ket.closed
+    assert await repo.find_writer_faults(db) == ["hàm ghi sổ khác định nghĩa"], "tiền đề: hàm đã bị thay"
+    await db.commit()
+    assert await kiem_dem() == service.REASON_WRITER_CHANGED
+
+
 async def test_in_dung_em_nop_hoc_phi_va_lan_giao_nam_trong_khoang(db, so, capsys):
     """Mốc đạt gần nhất cách đây 2 ngày nên khoảng bắt đầu cách đây 3 ngày."""
     bay_gio = datetime.now(timezone.utc)
@@ -424,8 +449,6 @@ async def test_mat_hang_dieu_khien_thi_ca_hai_duong_deu_dung(db, so):
 
 async def test_khong_o_muc_read_committed_thi_dung(db, so):
     """Ở mức cao hơn, câu đọc sau khoá vẫn thấy ảnh chụp cũ, nên khoá không còn tác dụng."""
-    from app.database import AsyncSessionLocal
-
     async with AsyncSessionLocal() as s:
         await s.connection(execution_options={"isolation_level": "REPEATABLE READ"})
         with pytest.raises(BusinessRuleViolation, match="READ COMMITTED"):
