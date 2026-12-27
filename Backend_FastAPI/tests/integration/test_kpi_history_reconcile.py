@@ -405,6 +405,13 @@ async def test_in_dung_em_nop_hoc_phi_va_lan_giao_nam_trong_khoang(db, so, capsy
     ra = capsys.readouterr().out
     assert "ĐÃ GHI" in ra and f"kỳ 1 trong khoảng (1): {trong}" in ra and "Em 0" not in ra and "0988" not in ra
 
+    def gio_vn(luc):
+        return luc.astimezone(timezone(timedelta(hours=7))).strftime("%d/%m/%Y %H:%M") + " (+07:00)"
+
+    assert f"Khoảng ngừng ghi: {gio_vn(ket.from_at)} tới {gio_vn(ket.to_at)}, lý do" in ra
+    cuoi = ket.assignments[-1]
+    assert f"em {cuoi.lead_id} cho người {cuoi.officer_id} lúc {gio_vn(cuoi.effective_at)}" in ra and "+00:00" not in ra
+
 
 # ── chốt của script ──────────────────────────────────────────────────────────────────────────────────────────────────────────────
 

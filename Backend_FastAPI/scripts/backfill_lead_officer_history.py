@@ -30,6 +30,7 @@ from app import models  # noqa: E402,F401
 from app.database import AsyncSessionLocal  # noqa: E402
 from app.repositories import kpi_history_backfill_repository as repo  # noqa: E402
 from app.services.kpi_history_backfill_service import BackfillReport, load_history  # noqa: E402
+from app.utils.datetime_helpers import format_vn_datetime  # noqa: E402
 from app.utils.exceptions import BusinessRuleViolation  # noqa: E402
 
 ENABLE_VAR = "KPI_BACKFILL_ENABLED"
@@ -82,10 +83,13 @@ async def require_write_permission() -> None:
 
 
 def format_report(report: BackfillReport) -> str:
+    edit_until = "không có"
+    if report.referrer_edit_until is not None:
+        edit_until = f"{format_vn_datetime(report.referrer_edit_until)} (+07:00)"
     lines = [
         "== NẠP LỊCH SỬ NGƯỜI PHỤ TRÁCH TRƯỚC T0",
-        f"T0: {report.t0}",
-        f"referrer_edit_until: {report.referrer_edit_until} (ngưỡng {report.referrer_edit_limit})",
+        f"T0: {format_vn_datetime(report.t0)} (+07:00)",
+        f"referrer_edit_until: {edit_until} (ngưỡng {format_vn_datetime(report.referrer_edit_limit)} (+07:00))",
         f"Em chưa loại trừ được là từng có cộng tác viên (chốt ở T0): {report.suspect_total}",
     ]
     lines += [f"  - {name}: {count} em (đo lúc chạy)" for name, count in report.mark_counts.items()]
@@ -116,7 +120,7 @@ def format_report(report: BackfillReport) -> str:
         lines.append("Chỗ lệch của danh sách AppSheet:")
         lines += [f"  - em {lead_id}: {reason}" for reason, lead_id in report.appsheet_mismatch]
     if report.already_loaded_at is not None:
-        lines.append(f"ĐÃ NẠP lúc {report.already_loaded_at}: không ghi gì.")
+        lines.append(f"ĐÃ NẠP lúc {format_vn_datetime(report.already_loaded_at)} (+07:00): không ghi gì.")
     lines += [f"DỪNG: {blocker}" for blocker in report.blockers]
     return "\n".join(lines)
 

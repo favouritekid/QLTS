@@ -6,6 +6,7 @@ trị nay là cán bộ, 7 = quản trị không có dòng phân công. Tên, s�
 import hashlib
 import importlib.util
 from collections import namedtuple
+from datetime import timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -364,7 +365,7 @@ async def _dong_nap():
 
 
 async def test_chay_thu_khong_ghi_roi_ghi_roi_chay_lai(setup_test_database, tmp_path, monkeypatch, capsys):
-    await dung_canh(appsheet=True)
+    t0 = await dung_canh(appsheet=True)
 
     thu = await _chay_script(tmp_path, monkeypatch, ghi=False)
     assert await _dong_nap() == ([], None)
@@ -380,6 +381,10 @@ async def test_chay_thu_khong_ghi_roi_ghi_roi_chay_lai(setup_test_database, tmp_
         assert doan in in_ra, doan
     for dau, so_em in thu.mark_counts.items():
         assert f"  - {dau}: {so_em} em (đo lúc chạy)" in in_ra, dau
+    gio_t0 = t0.astimezone(timezone(timedelta(hours=7))).strftime("%d/%m/%Y %H:%M")
+    assert f"T0: {gio_t0} (+07:00)" in in_ra
+    assert "referrer_edit_until: 01/09/2025 09:00 (+07:00) (ngưỡng 31/12/2025 00:00 (+07:00))" in in_ra
+    assert "+00:00" not in in_ra
 
     that = await _chay_script(tmp_path, monkeypatch, ghi=True)
     dong, da_nap = await _dong_nap()
@@ -392,6 +397,8 @@ async def test_chay_thu_khong_ghi_roi_ghi_roi_chay_lai(setup_test_database, tmp_
 
     lai = await _chay_script(tmp_path, monkeypatch, ghi=True)
     assert lai.already_loaded_at == da_nap and lai.rows_written == 0 and not lai.applied
+    gio_nap = da_nap.astimezone(timezone(timedelta(hours=7))).strftime("%d/%m/%Y %H:%M")
+    assert f"ĐÃ NẠP lúc {gio_nap} (+07:00)" in capsys.readouterr().out
     assert await _dong_nap() == (dong, da_nap)
 
 

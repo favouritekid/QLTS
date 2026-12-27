@@ -25,6 +25,7 @@ from sqlalchemy import text  # noqa: E402
 
 from app.services import kpi_history_service  # noqa: E402
 from app.tasks.utils import task_db_session  # noqa: E402
+from app.utils.datetime_helpers import format_vn_datetime  # noqa: E402
 
 APPLY_FLAG = "KPI_HISTORY_RECONCILE_APPLY_ENABLED"
 
@@ -66,12 +67,15 @@ def print_result(result: kpi_history_service.ReconcileResult, *, applied: bool, 
     if not result.closed:
         print("Không có khoảng ngừng ghi nào mở và sổ khớp: không có gì để đối soát.")
         return
-    print(f"Khoảng ngừng ghi: {result.from_at.isoformat()} tới {result.to_at.isoformat()}, lý do {result.reason}.")
+    print(
+        f"Khoảng ngừng ghi: {format_vn_datetime(result.from_at)} (+07:00) tới {format_vn_datetime(result.to_at)} (+07:00), "
+        f"lý do {result.reason}."
+    )
     print(f"Đã chụp lại {result.snapshot_rows} em.")
     print(f"Em nộp học phí kỳ 1 trong khoảng ({len(result.paid_lead_ids)}): {', '.join(map(str, result.paid_lead_ids)) or 'không có'}")
     print(f"Lần giao có ghi trong khoảng ({len(result.assignments)}); lần giao bộ ghi bỏ sót không có ở đây:")
     for item in result.assignments:
-        print(f"  em {item.lead_id} cho người {item.officer_id} lúc {item.effective_at.isoformat()}")
+        print(f"  em {item.lead_id} cho người {item.officer_id} lúc {format_vn_datetime(item.effective_at)} (+07:00)")
 
 
 if __name__ == "__main__":
