@@ -11,6 +11,7 @@ import { QueryClientProvider } from "@tanstack/react-query"
 
 import { API, renderWithClient } from "@/components/document-review/test-helpers"
 import { server } from "@/test/mocks/server"
+import { USED_COUNT_NOTE } from "@/lib/quota-tables/messages"
 import type { QuotaTableOut } from "@/lib/zod/quota-tables"
 
 import { QuotaTableView } from "./QuotaTableView"
@@ -34,7 +35,7 @@ function bang(over: Partial<QuotaTableOut> = {}): QuotaTableOut {
         code: "N1",
         name: "Nhóm thử",
         ceiling: 120,
-        usage: { publish_count: 2, approved_count: 3, used: 3 },
+        usage: { publish_count: 2, approved_count: 3, used: 4 },
         members: [
           { offering_academic_info_id: 11, offering_id: 1, major_code: "M1", major_name: "Ngành Một", offering_type: null, annual_admission_quota: null },
           { offering_academic_info_id: 12, offering_id: 2, major_code: "M2", major_name: "Ngành Hai", offering_type: null, annual_admission_quota: 0 },
@@ -90,9 +91,19 @@ describe("QuotaTableView — hiển thị", () => {
   })
 
   it("hiện số đã dùng (tham khảo) của máy chủ, không tự tính", () => {
+    // 4 ≠ số lớn hơn (3) ≠ tổng (5) của hai số đối chiếu ⇒ tự lấy số lớn hơn hay tự cộng đều ĐỎ.
     ve(bang())
-    expect(screen.getByTestId("da-dung-N1")).toHaveTextContent("3")
+    expect(screen.getByTestId("da-dung-N1")).toHaveTextContent(/^4$/)
     expect(screen.getByTestId("nhom-N1")).toHaveTextContent(/theo công bố 2/)
+  })
+
+  it("nói vì sao 'đã dùng' lớn hơn cả hai số bên cạnh — một lần cho cả bảng; bảng chưa có nhóm nào ⇒ không hiện", () => {
+    const { unmount } = ve(bang())
+    expect(screen.getAllByTestId("ghi-chu-da-dung")).toHaveLength(1)
+    expect(screen.getByTestId("ghi-chu-da-dung")).toHaveTextContent(USED_COUNT_NOTE)
+    unmount()
+    ve(bang({ groups: [] }))
+    expect(screen.queryByTestId("ghi-chu-da-dung")).toBeNull()
   })
 })
 
