@@ -1970,6 +1970,19 @@ jobs:
               tests/api/test_kpi_setup.py
               tests/api/test_meta_kpi_catalog.py
               tests/api/test_officer_dashboard_scope.py
+          # Sổ người phụ trách của từng em: trigger luôn bật trên `lead`, dòng chụp ở mốc bắt đầu, kiểm mỗi đêm, đối soát, khoá
+          # chung (hai phiên CSDL thật), script nạp lịch sử và các kiểu phá câu nạp. Lát RIÊNG vì gần hết là ca nâng / hạ qua
+          # alembic trên CSDL thật, bốn tệp đầu đo ~8 phút trên máy phát triển. Ghim WHOLE-FILE, mỗi tệp ở ĐÚNG MỘT lát.
+          - tier: Tier 5r — Sổ người phụ trách
+            tests: >-
+              tests/unit/test_kpi_history_ddl_lockin.py
+              tests/unit/test_kpi_history_backfill_script.py
+              tests/integration/test_kpi_history_migration.py
+              tests/integration/test_kpi_history_writer.py
+              tests/integration/test_kpi_history_reconcile.py
+              tests/integration/test_kpi_history_locking.py
+              tests/integration/test_kpi_history_backfill_load.py
+              tests/integration/test_kpi_history_backfill_mutations.py
 
     env:
       APP_ENV: test

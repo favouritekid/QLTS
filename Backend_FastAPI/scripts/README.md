@@ -390,6 +390,11 @@ EOF
 # 2. Or drop/recreate foreign keys
 ```
 
+> ⚠️ `session_replication_role = 'replica'` tắt mọi trigger ở mức thường. Riêng `trg_lead_officer_history` trên bảng `lead` ở mức
+> luôn bật nên vẫn ghi. Dùng xong, hoặc sau khi khôi phục CSDL từ bản sao lưu, chạy thử
+> `python scripts/reconcile_lead_officer_history.py --closed-by "Tên người chạy"` để biết sổ người phụ trách còn khớp không
+> (không ghi gì; trong lúc chạy, người đang lưu em phải chờ vài giây).
+
 ---
 
 ## 📚 Related Documentation
