@@ -12,7 +12,10 @@ import sys
 import asyncpg
 import pytest
 import pytest_asyncio
+from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.pool import NullPool
 
+from app.models.base import Base
 from tests.integration.test_gd2a_migration import GO_KPIHIST, GOC, _create_all, _phien_ban, _tao_db, _url, _xoa_db
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -152,10 +155,14 @@ async def test_nang_cap_luoc_do_khop_model(csdl_truoc_so, k):
     ten_mau = await _tao_db()
     try:
         await _create_all(ten_mau)
+        # Lần thứ hai trên cùng lược đồ, như một phiên pytest vẫn làm: trigger không được nhân đôi hay rơi về mức thường.
+        may = create_async_engine(_url(ten_mau, "postgresql+asyncpg"), poolclass=NullPool)
+        async with may.begin() as ket_noi:
+            await ket_noi.run_sync(Base.metadata.create_all)
+        await may.dispose()
         km = await asyncpg.connect(_url(ten_mau, "postgresql"))
         try:
             mau = await _luoc_do(km)
-            # Dựng lại từ model lần nữa (pytest làm thế nhiều lần): trigger không nhân đôi, không rơi về mức thường.
             assert await km.fetchval(BO_GHI) == 1
         finally:
             await km.close()
