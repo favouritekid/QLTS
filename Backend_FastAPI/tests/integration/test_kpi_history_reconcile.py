@@ -355,7 +355,7 @@ async def test_in_dung_em_nop_hoc_phi_va_lan_giao_nam_trong_khoang(db, so, capsy
     db.add(pt)
     await db.flush()
 
-    async def nop(em, ngay_truoc, loai="tuition", huy=False):
+    async def nop(em, ngay_truoc, loai="tuition", huy=False, ky=1):
         hs = models.AdmissionProfile(
             lead_id=em, status="submitted", citizen_id=f"{em:012d}", academic_year=2026, version=1, applied_rules={}
         )
@@ -363,7 +363,7 @@ async def test_in_dung_em_nop_hoc_phi_va_lan_giao_nam_trong_khoang(db, so, capsy
         await db.flush()
         phi = models.Fee(
             admission_profile_id=hs.id, fee_type=loai, academic_year=2026, base_amount=Decimal(100), final_amount=Decimal(100),
-            semester_no=1 if loai == "tuition" else None, calculated_at=bay_gio,
+            semester_no=ky if loai == "tuition" else None, calculated_at=bay_gio,
         )
         db.add(phi)
         await db.flush()
@@ -386,11 +386,13 @@ async def test_in_dung_em_nop_hoc_phi_va_lan_giao_nam_trong_khoang(db, so, capsy
         await db.flush()
 
     trong, ngoai, da_huy = so.em
+    ky_hai = await them_em(db, so.dv, so.a, 9)
     le_phi = await them_em(db, so.dv, so.a, 8)
     await nop(trong, 1)
     await nop(ngoai, 10)
     await nop(da_huy, 1, huy=True)
     await nop(le_phi, 1, loai="application")
+    await nop(ky_hai, 1, ky=2)
     await db.commit()
     await mat_dong(db, trong, so.b)
     await giao(db, trong, so.a)
