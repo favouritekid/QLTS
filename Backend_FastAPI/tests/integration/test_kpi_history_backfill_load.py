@@ -378,6 +378,8 @@ async def test_chay_thu_khong_ghi_roi_ghi_roi_chay_lai(setup_test_database, tmp_
     for doan in ("đang gắn cộng tác viên", "referrer_edit_until", "trước mốc", "chỉ dựa vào loại trừ",
                  "mã em mẫu", "'assigned'", "lệch dòng chụp", "CHẠY THỬ"):
         assert doan in in_ra, doan
+    for dau, so_em in thu.mark_counts.items():
+        assert f"  - {dau}: {so_em} em (đo lúc chạy)" in in_ra, dau
 
     that = await _chay_script(tmp_path, monkeypatch, ghi=True)
     dong, da_nap = await _dong_nap()

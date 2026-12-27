@@ -88,7 +88,7 @@ def format_report(report: BackfillReport) -> str:
         f"referrer_edit_until: {report.referrer_edit_until} (ngưỡng {report.referrer_edit_limit})",
         f"Em chưa loại trừ được là từng có cộng tác viên (chốt ở T0): {report.suspect_total}",
     ]
-    lines += [f"  - {name}: {count} em" for name, count in report.mark_counts.items()]
+    lines += [f"  - {name}: {count} em (đo lúc chạy)" for name, count in report.mark_counts.items()]
     lines += [
         f"Dòng giao nạp: {report.chain_rows} dòng của {report.chain_leads} em",
         f"Dòng giao hàng loạt (nhật ký 'assigned'): {report.assigned_rows}",
