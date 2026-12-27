@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 import pytest_asyncio
 from sqlalchemy import func, select, text
+from sqlalchemy.exc import DBAPIError
 
 from app import models
 from app.database import AsyncSessionLocal
@@ -454,6 +455,42 @@ async def test_khong_o_muc_read_committed_thi_dung(db, so):
         with pytest.raises(BusinessRuleViolation, match="READ COMMITTED"):
             await repo.lock_history_control(s)
         await s.rollback()
+
+
+class _DaHenChayLai(Exception):
+    pass
+
+
+def _bat_hen_chay_lai(monkeypatch) -> list:
+    """Thay ``retry`` của tác vụ: ghi lại lỗi nào được hẹn chạy lại."""
+    da_hen = []
+
+    def _hen(*_args, **tham_so):
+        da_hen.append(type(tham_so.get("exc")))
+        return _DaHenChayLai()
+
+    monkeypatch.setattr(check_lead_officer_history_task, "retry", _hen)
+    return da_hen
+
+
+async def test_loi_csdl_thi_tac_vu_hen_chay_lai(db, so, monkeypatch):
+    da_hen = _bat_hen_chay_lai(monkeypatch)
+
+    async def _mat_ket_noi(_db):
+        raise DBAPIError("SELECT 1", {}, Exception("mất kết nối"))
+
+    monkeypatch.setattr(service, "run_nightly_check", _mat_ket_noi)
+    with pytest.raises(_DaHenChayLai):
+        check_lead_officer_history_task.run()
+    assert da_hen == [DBAPIError]
+
+
+async def test_so_co_loi_thi_tac_vu_khong_hen_chay_lai(db, so, monkeypatch):
+    da_hen = _bat_hen_chay_lai(monkeypatch)
+    await mat_dong(db, so.em[0], so.b)
+    with pytest.raises(LeadOfficerHistoryUnhealthy):
+        check_lead_officer_history_task.run()
+    assert da_hen == []
 
 
 async def test_lich_chay_moi_dem():
