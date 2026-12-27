@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Bộ ghi sổ người phụ trách: mọi đường đổi người đều có dòng, gọi qua ĐÚNG hàm của ứng dụng.
 
-Sáu đường đầu là các đường KHÔNG ghi ``assignment_log``: không có trigger thì không còn dấu vết nào. SQL thẳng và phiên tắt trigger bằng
+Bảy đường đầu là các đường KHÔNG ghi ``assignment_log``: không có trigger thì không còn dấu vết nào. SQL thẳng và phiên tắt trigger bằng
 ``session_replication_role`` cũng phải có dòng.
 """
 import asyncio
@@ -65,7 +65,7 @@ async def _khong_them_nhat_ky_chia_em(db, moc) -> None:
     assert await db.scalar(select(func.count()).select_from(models.AssignmentLog)) == moc[1]
 
 
-# ── sáu đường không ghi ``assignment_log`` ───────────────────────────────────────────────────────────────────────────────────────
+# ── bảy đường không ghi ``assignment_log`` ───────────────────────────────────────────────────────────────────────────────────────
 
 
 async def test_can_bo_tao_ho_so_nhan_luon_em_trong_nguoi(seed_round_path_lead, officer_user_in_db):
@@ -127,6 +127,21 @@ async def test_cong_tac_vien_gui_em_moi(db, active_collaborator, officer_user):
     )
     await db.commit()
     assert await _dong_moi(db, moc) == [(em.id, officer_user.id, em.unit_id, None, None, "trigger")]
+    await _khong_them_nhat_ky_chia_em(db, moc)
+
+
+async def test_can_bo_tu_nhap_tep_thi_em_ve_minh_co_dong(db, officer_user):
+    """Đường ``auto_assign_officer_id``: người được gán ngay lúc chèn, không qua nhật ký chia em."""
+    moc = await _moc(db)
+    tep = "full_name,phone,source\nEm nhập tệp,0988100888,website\n".encode()
+    ket_qua, sau_commit = await lead_service.import_leads_from_file_content(
+        tep, "em.csv", db, default_unit_id=officer_user.unit_id, auto_assign_officer_id=officer_user.id
+    )
+    await db.commit()
+    await sau_commit()
+    assert ket_qua.successful_imports == 1, ket_qua.errors
+    (ma,) = ket_qua.created_lead_ids
+    assert await _dong_moi(db, moc) == [(ma, officer_user.id, officer_user.unit_id, None, None, "trigger")]
     await _khong_them_nhat_ky_chia_em(db, moc)
 
 
