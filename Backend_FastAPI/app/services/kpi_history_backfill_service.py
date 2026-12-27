@@ -1,0 +1,207 @@
+# app/services/kpi_history_backfill_service.py
+"""Nạp lịch sử người phụ trách TRƯỚC T0 vào ``lead_officer_history``, một lần.
+
+Một giao dịch của nơi gọi: khoá hàng ``kpi_history_control`` bằng câu đầu tiên, đọc, kết luận
+từng đoạn, ghi, kiểm hậu điều kiện, đặt ``history_loaded_at``. Service chỉ ``flush``; nơi gọi
+``commit``. Ném lỗi ở bất kỳ bước nào ⇒ nơi gọi hoàn tác ⇒ không còn dòng nào.
+
+Chạy thử (``apply=False``) đọc và kết luận y hệt nhưng không ghi.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any, Optional
+
+from sqlalchemy import func
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.repositories import kpi_history_backfill_repository as repo
+from app.repositories.kpi_history_repository import lock_history_control
+from app.utils.exceptions import BusinessRuleViolation
+
+SAMPLE_SIZE = 20
+
+
+@dataclass
+class BackfillReport:
+    applied: bool = False
+    already_loaded_at: Optional[datetime] = None
+    #: Lý do KHÔNG được ghi. Khác rỗng ⇒ không ghi gì, kể cả khi ``apply``.
+    blockers: list[str] = field(default_factory=list)
+    t0: Optional[datetime] = None
+    referrer_edit_until: Optional[datetime] = None
+    referrer_edit_limit: Optional[datetime] = None
+    suspect_total: int = 0
+    mark_counts: dict[str, int] = field(default_factory=dict)
+    chain_rows: int = 0
+    chain_leads: int = 0
+    assigned_rows: int = 0
+    segments_before_edit_mark: int = 0
+    leads_before_edit_mark: int = 0
+    #: Tin được mà trong đoạn người ấy không ghi cuộc tư vấn nào: chỉ dựa vào chỗ không thấy vết khác.
+    exclusion_only: list[int] = field(default_factory=list)
+    trusted_no_mark_before_edit: int = 0
+    trusted_marked_after_edit: int = 0
+    stitch_mismatch: list[int] = field(default_factory=list)
+    #: tên lý do -> các em có ít nhất một đoạn không tin được vì lý do ấy.
+    distrusted: dict[str, list[int]] = field(default_factory=dict)
+    distrusted_leads: int = 0
+    appsheet_mismatch: list[tuple[str, int]] = field(default_factory=list)
+    appsheet_leads: int = 0
+    unknown_leads: list[int] = field(default_factory=list)
+    plain_import_leads: list[int] = field(default_factory=list)
+    rows_written: int = 0
+
+    @property
+    def exclusion_only_sample(self) -> list[int]:
+        ids = self.exclusion_only
+        return ids[:: max(1, len(ids) // SAMPLE_SIZE)][:SAMPLE_SIZE]
+
+
+def _row_key(row_id: int) -> str:
+    return f"assignment_log:{row_id}" if row_id > 0 else f"entity_audit_log:{-row_id}"
+
+
+def _chain_row(row: Any) -> dict[str, Any]:
+    return {
+        "lead_id": row["lead_id"],
+        "officer_id": row["ng"],
+        # Cột không nhận trống: không đọc ra đơn vị thì để đơn vị ở dòng chụp, và dòng KHÔNG được tin.
+        "unit_id": row["dv"] if row["dv"] is not None else row["dv_chup"],
+        "prev_officer_id": None,
+        "prev_unit_id": None,
+        "effective_at": row["luc"],
+        "txid": None,
+        "source": repo.SOURCE_BACKFILL,
+        "is_trusted": bool(row["tin"]),
+        "source_row_key": _row_key(row["id"]),
+    }
+
+
+def _label_row(row: Any, source: str) -> dict[str, Any]:
+    """Em chưa có dòng giao: không kết luận ai phụ trách, chỉ giữ đơn vị và nhãn."""
+    return {
+        "lead_id": row["lead_id"],
+        "officer_id": None,
+        "unit_id": row["dv"],
+        "prev_officer_id": None,
+        "prev_unit_id": None,
+        "effective_at": row["luc"],
+        "txid": None,
+        "source": source,
+        "is_trusted": False,
+        "source_row_key": f"{source}:{row['lead_id']}",
+    }
+
+
+def _summarise(report: BackfillReport, rows: list[Any]) -> None:
+    report.chain_rows = len(rows)
+    report.chain_leads = len({r["lead_id"] for r in rows})
+    report.assigned_rows = sum(1 for r in rows if r["id"] < 0)
+    before = [r for r in rows if r["ng"] is not None and r["co_the_ngam"]]
+    report.segments_before_edit_mark = len(before)
+    report.leads_before_edit_mark = len({r["lead_id"] for r in before})
+    held = [r for r in rows if r["ng"] is not None and r["tin"]]
+    report.exclusion_only = sorted({r["lead_id"] for r in held if not r["own_call"]})
+    report.trusted_no_mark_before_edit = len(
+        {r["lead_id"] for r in held if r["co_the_ngam"] and not r["ctv"]}
+    )
+    report.trusted_marked_after_edit = len(
+        {r["lead_id"] for r in held if r["ctv"] and not r["co_the_ngam"]}
+    )
+    report.stitch_mismatch = sorted({r["lead_id"] for r in rows if r["r_stitch"]})
+    report.distrusted = {
+        name: sorted({r["lead_id"] for r in rows if r[name]}) for name in repo.DISTRUST_REASONS
+    }
+    report.distrusted_leads = len({r["lead_id"] for r in rows if not r["tin"]})
+
+
+async def load_history(
+    db: AsyncSession,
+    *,
+    appsheet_lead_ids: frozenset[int],
+    referrer_edit_limit: datetime,
+    apply: bool,
+) -> BackfillReport:
+    """Đọc, kết luận và (nếu ``apply`` và không có gì chặn) ghi. KHÔNG commit."""
+    control = await lock_history_control(db)  # câu đầu tiên của giao dịch
+    if control.t0 is None:
+        raise BusinessRuleViolation("kpi_history_control chưa có T0: chưa chạy migration của bộ ghi.")
+    t0 = control.t0
+    ctv_edit = control.referrer_edit_until
+    suspect = list(control.referrer_suspect_lead_ids or [])
+
+    report = BackfillReport(
+        t0=t0,
+        referrer_edit_until=ctv_edit,
+        referrer_edit_limit=referrer_edit_limit,
+        already_loaded_at=control.history_loaded_at,
+        suspect_total=len(suspect),
+    )
+    if ctv_edit is not None and ctv_edit > referrer_edit_limit:
+        report.blockers.append(
+            "referrer_edit_until muộn hơn ngưỡng cho phép: báo quản trị trước khi nạp."
+        )
+
+    mismatch = await repo.check_appsheet_list(db, t0=t0, lead_ids=appsheet_lead_ids)
+    report.appsheet_mismatch = [(m["ly_do"], m["lead_id"]) for m in mismatch if m["muc"] == "dung"]
+    report.plain_import_leads = sorted(m["lead_id"] for m in mismatch if m["muc"] == "bao")
+    if report.appsheet_mismatch:
+        report.blockers.append("Danh sách mã em AppSheet không khớp từng em với dữ liệu tại T0.")
+
+    report.mark_counts = await repo.fetch_mark_counts(db, t0=t0, suspect=suspect)
+    rows = await repo.fetch_history(db, t0=t0, ctv_edit=ctv_edit, suspect=suspect)
+    _summarise(report, rows)
+    unassigned = await repo.fetch_unassigned_leads(
+        db, t0=t0, chained=sorted({r["lead_id"] for r in rows})
+    )
+    labels = [
+        _label_row(
+            u,
+            repo.SOURCE_APPSHEET_IMPORT if u["lead_id"] in appsheet_lead_ids else repo.SOURCE_BACKFILL_UNKNOWN,
+        )
+        for u in unassigned
+    ]
+    report.appsheet_leads = sum(1 for r in labels if r["source"] == repo.SOURCE_APPSHEET_IMPORT)
+    report.unknown_leads = [r["lead_id"] for r in labels if r["source"] == repo.SOURCE_BACKFILL_UNKNOWN]
+
+    if report.already_loaded_at is not None:
+        return report
+
+    loaded = await repo.count_loaded_rows(db)
+    if loaded:
+        report.blockers.append(
+            "Sổ đã có dòng nạp mà history_loaded_at còn trống: xoá dòng nạp cũ rồi chạy lại."
+        )
+    if not apply or report.blockers:
+        return report
+
+    new_rows = [_chain_row(r) for r in rows] + labels
+    await repo.insert_rows(db, new_rows)
+    control.history_loaded_at = func.now()
+    await db.flush()
+    await _verify(db, t0=t0, rows=new_rows, appsheet_lead_ids=appsheet_lead_ids)
+    report.rows_written = len(new_rows)
+    report.applied = True
+    return report
+
+
+async def _verify(
+    db: AsyncSession,
+    *,
+    t0: datetime,
+    rows: list[dict[str, Any]],
+    appsheet_lead_ids: frozenset[int],
+) -> None:
+    """Đọc lại từ bảng, cùng giao dịch. Sai một điều là ném để hoàn tác trọn."""
+    expected: dict[str, int] = {}
+    for row in rows:
+        expected[row["source"]] = expected.get(row["source"], 0) + 1
+    found = await repo.count_loaded_rows(db)
+    problems = await repo.postconditions(db, t0=t0, lead_ids=appsheet_lead_ids)
+    wrong = {name: count for name, count in problems.items() if count}
+    if found != expected:
+        wrong["so_dong_theo_nguon"] = f"cần {expected}, đọc được {found}"
+    if wrong:
+        raise BusinessRuleViolation(f"Hậu điều kiện của lượt nạp không đạt, hoàn tác: {wrong}")
