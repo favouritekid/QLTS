@@ -85,9 +85,9 @@ export function usePreviewPriorityKv(
   const query = useQuery<PreviewPriorityKvResponse>({
     queryKey,
     queryFn: () => priorityKvApi.preview(profileId, debounced),
-    // `enabled` của nơi gọi bật NGAY lúc chọn trình độ, còn thân yêu cầu trễ 0,5 giây: thiếu vế cuối thì có một
-    // lượt gọi thừa với trình độ trống, máy chủ trả "chưa khai trình độ" và thẻ khu vực nháy sai.
-    enabled: enabled && !!profileId && !!debounced.cultural_education_level,
+    // Ô trình độ vừa được chọn mà thân yêu cầu (trễ 0,5 giây) còn trống thì chờ: gửi lúc ấy là một lượt gọi thừa. Còn ô
+    // và thân cùng trống thì vẫn gọi, hồ sơ ngành sơ cấp không có trình độ.
+    enabled: enabled && !!profileId && (!formState.cultural_education_level || !!debounced.cultural_education_level),
     staleTime: 0,
     // Tick đối tượng ưu tiên thì giữ kết quả đang hiện trong lúc tính lại: các ô tick nằm ngay dưới thẻ khu vực, thẻ co
     // giãn là ô nhảy khỏi con trỏ.

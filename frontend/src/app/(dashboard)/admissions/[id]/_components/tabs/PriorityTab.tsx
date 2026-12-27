@@ -92,23 +92,28 @@ export function PriorityTab({
   // Post-submit profiles → snapshot is frozen contract authoritative;
   // preview query không fire để tránh race với snapshot semantics.
   const isDraft = profile.status === "draft"
+  // Yêu cầu để trống trình độ nghĩa là "dùng giá trị ĐÃ LƯU" ⇒ ô trống thì chỉ hỏi được khi bản đã lưu cũng trống. Lúc ấy
+  // vẫn phải hỏi: ngành sơ cấp không đòi trình độ, khu vực ấn định tay cũng không.
+  const canPreview = isDraft && (!!cultural || !profile.cultural_education_level)
   const { data: previewData, isError: previewFailed, isRefreshing } = usePreviewPriorityKv(
     profile.id,
     {
       cultural_education_level: cultural ?? null,
-      vocational_qualification: vocational ?? null,
+      // Ô đang trống thì gửi chuỗi rỗng. Gửi null là máy chủ lấy giá trị ĐÃ LƯU: xoá xã trên form mà ba thẻ vẫn hiện
+      // khu vực và điểm của xã cũ.
+      vocational_qualification: vocational ?? "",
       // area_resolution_basis intentionally omitted (null) — auto-basis ở BE
       area_resolution_basis: null,
-      permanent_commune_code: communeCode ?? null,
+      permanent_commune_code: communeCode ?? "",
       academic_history:
         (academicHistory as PreviewPriorityKvRequest["academic_history"]) ?? null,
       priority_object_codes: utCodes ?? null,
     },
-    !!cultural && isDraft,
+    canPreview,
   )
 
-  // Chưa chọn trình độ thì không kết quả nào là của lựa chọn đang có.
-  const preview = cultural ? (previewData ?? null) : null
+  // Không hỏi được thì kết quả còn trong bộ nhớ đệm không phải của lựa chọn đang có.
+  const preview = canPreview ? (previewData ?? null) : null
 
   // Hồ sơ nháp: các thẻ xét trình độ ĐANG CHỌN, không phải giá trị đã lưu. Không thì hồ sơ chưa lưu trình độ vẫn báo
   // "Thiếu thông tin trình độ" dù máy chủ đã tính ra khu vực. Khu vực trong ảnh chụp là của dữ liệu trước khi hồ sơ về
@@ -120,9 +125,8 @@ export function PriorityTab({
         priority_resolution_snapshot: { ut_verified_bucket: profile.priority_resolution_snapshot?.ut_verified_bucket },
       }
     : profile
-  // Đã chọn trình độ mà chưa có kết quả cho đúng dữ liệu đang chọn ⇒ ba thẻ nói thẳng là chưa có.
-  const previewGap: PreviewGap | null =
-    !isDraft || !cultural || preview ? null : previewFailed ? "unavailable" : "calculating"
+  // Hỏi được mà chưa có kết quả cho đúng dữ liệu đang chọn ⇒ ba thẻ nói thẳng là chưa có.
+  const previewGap: PreviewGap | null = !canPreview || preview ? null : previewFailed ? "unavailable" : "calculating"
 
   const canOverride = Boolean(profile.permissions?.override_priority_kv)
   const canVerify = Boolean(profile.permissions?.verify_priority_object)

@@ -26,6 +26,33 @@ log = structlog.get_logger(__name__)
 router = APIRouter(tags=["Admin - Installment Plans"])
 
 
+def _stored_schedule(plan: InstallmentPlan) -> List[finance_schemas.InstallmentScheduleItem]:
+    return [finance_schemas.InstallmentScheduleItem(**item) for item in plan.schedule]
+
+
+def _schedule_to_json(schedule: List[finance_schemas.InstallmentScheduleItem]) -> List[dict]:
+    """JSONB không nhận ``Decimal``: ghi phần trăm dạng SỐ, như các phương án nạp sẵn."""
+    return [{**item.model_dump(), "percent": float(item.percent)} for item in schedule]
+
+
+def _check_schedule(schedule: List[finance_schemas.InstallmentScheduleItem], installment_count: int) -> None:
+    """Luật của lịch trả góp, chỉ xét khi lịch THẬT SỰ được ghi. Đừng đưa vào schema: giao diện gửi kèm lịch cả khi chỉ
+    đổi tên, phương án cũ có lịch sai luật sẽ không đổi được tên."""
+    total = sum(item.percent for item in schedule)
+    if len(schedule) != installment_count:
+        problem = f"Số đợt là {installment_count} nhưng lịch trả góp có {len(schedule)} đợt"
+    # Tỷ lệ lưu dạng số trong JSONB, nhiều chữ số quá thì bị làm tròn và lệch tiền từng đợt.
+    elif any(item.percent != round(item.percent, 2) for item in schedule):
+        problem = "Tỷ lệ mỗi đợt chỉ được tối đa hai chữ số lẻ"
+    elif total != 100:
+        problem = f"Tổng tỷ lệ các đợt phải đúng 100%, đang là {total}%"
+    elif len({item.installment_no for item in schedule}) != installment_count:
+        problem = "Số thứ tự đợt bị trùng"
+    else:
+        return
+    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=problem)
+
+
 def _build_plan_response(plan: InstallmentPlan) -> finance_schemas.InstallmentPlanResponse:
     """Build InstallmentPlanResponse from InstallmentPlan model."""
     return finance_schemas.InstallmentPlanResponse(
@@ -34,10 +61,7 @@ def _build_plan_response(plan: InstallmentPlan) -> finance_schemas.InstallmentPl
         name=plan.name,
         description=plan.description,
         installment_count=plan.installment_count,
-        schedule=[
-            finance_schemas.InstallmentScheduleItem(**item)
-            for item in plan.schedule
-        ],
+        schedule=_stored_schedule(plan),
         penalty_type=plan.penalty_type,
         penalty_rate=plan.penalty_rate,
         grace_period_days=plan.grace_period_days,
@@ -87,6 +111,7 @@ async def create_installment_plan(
     current_user: models.User = CasbinAuth,
 ):
     """Tạo phương án trả góp mới."""
+    _check_schedule(plan_data.schedule, plan_data.installment_count)
     # Check duplicate code
     existing = await db.execute(
         select(InstallmentPlan).where(InstallmentPlan.code == plan_data.code)
@@ -102,7 +127,7 @@ async def create_installment_plan(
         name=plan_data.name,
         description=plan_data.description,
         installment_count=plan_data.installment_count,
-        schedule=[item.model_dump() for item in plan_data.schedule],
+        schedule=_schedule_to_json(plan_data.schedule),
         penalty_type=plan_data.penalty_type,
         penalty_rate=plan_data.penalty_rate,
         grace_period_days=plan_data.grace_period_days,
@@ -134,7 +159,7 @@ async def update_installment_plan(
     Cập nhật phương án trả góp.
 
     Nếu plan đang được tham chiếu bởi fee, không cho phép thay đổi
-    installment_count và schedule.
+    installment_count và schedule; các trường khác vẫn đổi được.
     """
     result = await db.execute(
         select(InstallmentPlan).where(InstallmentPlan.id == plan_id)
@@ -146,10 +171,13 @@ async def update_installment_plan(
             detail=f"Không tìm thấy phương án với ID {plan_id}"
         )
 
-    update_data = plan_data.model_dump(exclude_unset=True)
-
-    # Check if plan is in use by any fee
-    if "installment_count" in update_data or "schedule" in update_data:
+    # Giao diện luôn gửi kèm số đợt và lịch đóng, kể cả khi chỉ sửa tên ⇒ xét theo việc chúng có KHÁC thứ đang lưu
+    # không, đừng xét theo việc chúng có mặt trong yêu cầu.
+    stored_schedule = _stored_schedule(plan)
+    new_count = plan.installment_count if plan_data.installment_count is None else plan_data.installment_count
+    new_schedule = stored_schedule if plan_data.schedule is None else plan_data.schedule
+    if new_count != plan.installment_count or new_schedule != stored_schedule:
+        # Check if plan is in use by any fee
         fee_exists = await db.execute(
             select(exists().where(Fee.installment_plan_id == plan_id))
         )
@@ -159,23 +187,14 @@ async def update_installment_plan(
                 detail="Không thể thay đổi lịch trả góp của phương án đang được sử dụng"
             )
 
-    # Cross-validate schedule length against installment_count
-    # Handles edge case: schedule sent without installment_count (direct API)
-    if "schedule" in update_data and update_data["schedule"] is not None:
-        expected_count = update_data.get("installment_count", plan.installment_count)
-        actual_count = len(update_data["schedule"])
-        if actual_count != expected_count:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Schedule must have exactly {expected_count} items, got {actual_count}"
-            )
+        _check_schedule(new_schedule, new_count)
+        plan.installment_count = new_count
+        plan.schedule = _schedule_to_json(new_schedule)
 
     # Apply partial update
-    for field, value in update_data.items():
-        if field == "schedule" and value is not None:
-            setattr(plan, field, [item.model_dump() for item in value])
-        else:
-            setattr(plan, field, value)
+    other_changes = plan_data.model_dump(exclude_unset=True, exclude={"installment_count", "schedule"})
+    for field, value in other_changes.items():
+        setattr(plan, field, value)
 
     await db.commit()
     await db.refresh(plan)

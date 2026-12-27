@@ -95,6 +95,10 @@ const scheduleItemSchema = z.object({
   due_days_offset: z.number().int().min(0).max(365),
 });
 
+/** Cộng xong mới làm tròn, để bỏ sai số của số lẻ. Làm tròn từng đợt thì 33,333 + 33,333 + 33,334 ra 99,99. */
+const sumPercent = (schedule: Array<{ percent: number }> | undefined) =>
+  Number((schedule ?? []).reduce((sum, item) => sum + (item?.percent || 0), 0).toFixed(6));
+
 const planFormSchema = z
   .object({
     code: z
@@ -116,10 +120,7 @@ const planFormSchema = z
     { message: "Số đợt trong lịch phải bằng số đợt đã chọn", path: ["schedule"] }
   )
   .refine(
-    (data) => {
-      const total = data.schedule.reduce((sum, item) => sum + item.percent, 0);
-      return Math.abs(total - 100) < 0.01;
-    },
+    (data) => sumPercent(data.schedule) === 100,
     { message: "Tổng phần trăm các đợt phải bằng 100%", path: ["schedule"] }
   );
 
@@ -256,8 +257,8 @@ function ScheduleEditor({ form, installmentCount }: ScheduleEditorProps) {
   }, [installmentCount]);
 
   const watchSchedule = form.watch("schedule") as Array<{ percent: number }>;
-  const totalPercent = watchSchedule?.reduce((sum: number, item: { percent: number }) => sum + (item?.percent || 0), 0) ?? 0;
-  const isValid = Math.abs(totalPercent - 100) < 0.01;
+  const totalPercent = sumPercent(watchSchedule);
+  const isValid = totalPercent === 100;
 
   return (
     <div className="space-y-3">
@@ -265,7 +266,7 @@ function ScheduleEditor({ form, installmentCount }: ScheduleEditorProps) {
         {/* Tiêu đề của cả bảng, không thuộc ô nào: `FormLabel` ngoài `FormField` ném lỗi và làm sập cả hộp. */}
         <Label>Lịch trả góp</Label>
         <Badge variant={isValid ? "default" : "destructive"}>
-          Tổng: {totalPercent.toFixed(0)}%
+          Tổng: {totalPercent}%
         </Badge>
       </div>
 
@@ -289,11 +290,12 @@ function ScheduleEditor({ form, installmentCount }: ScheduleEditorProps) {
                     render={({ field: f }) => (
                       <FormItem className="mb-0">
                         <FormControl>
+                          {/* Đặt 0.01 thì trình duyệt không cho lưu phương án cũ có tỷ lệ lẻ hơn, kể cả khi chỉ đổi tên. */}
                           <Input
                             type="number"
                             min={0}
                             max={100}
-                            step={0.01}
+                            step="any"
                             className="w-24"
                             {...f}
                             onChange={(e) => f.onChange(parseFloat(e.target.value) || 0)}
@@ -330,7 +332,7 @@ function ScheduleEditor({ form, installmentCount }: ScheduleEditorProps) {
       </div>
       {!isValid && (
         <p className="text-destructive text-sm">
-          Tổng phần trăm phải bằng 100% (hiện tại: {totalPercent.toFixed(0)}%)
+          Tổng phần trăm phải bằng 100% (hiện tại: {totalPercent}%)
         </p>
       )}
     </div>

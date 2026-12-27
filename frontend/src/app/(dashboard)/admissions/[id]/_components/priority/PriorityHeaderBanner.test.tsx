@@ -7,7 +7,7 @@
  * Precedence cases:
  *   1. manual_override_reason → "override" (always)
  *   2. status !== draft + snapshot.kv_resolved → "frozen" (snapshot wins post-submit)
- *   3. !cultural_education_level → "missing"
+ *   3. isEducationLevelMissing → "missing"
  *   4. draft + preview present → derive from preview ONLY (no snapshot fallback)
  *   5. draft + no preview → snapshot-derived (initial load defensive)
  */
@@ -81,14 +81,21 @@ describe("deriveBannerState — frozen (post-submit snapshot wins)", () => {
 })
 
 describe("deriveBannerState — missing cultural input", () => {
-  it("returns 'missing' when cultural_education_level null/empty", () => {
-    const profile = {
-      status: "draft" as const,
-      cultural_education_level: null,
-      priority_resolution_snapshot: {},
-    }
-    expect(deriveBannerState(profile, HAPPY_PREVIEW)).toBe("missing")
+  const profile = {
+    status: "draft" as const,
+    cultural_education_level: null,
+    priority_resolution_snapshot: {},
+  }
+
+  it("returns 'missing' khi chưa hỏi được máy chủ, hoặc máy chủ nói thiếu trình độ", () => {
+    const notSet: PreviewPriorityKvResponse = { ...HAPPY_PREVIEW, kv_resolved: null, reason: "cultural_not_set" }
     expect(deriveBannerState(profile, null)).toBe("missing")
+    expect(deriveBannerState(profile, notSet)).toBe("missing")
+  })
+
+  it("máy chủ tính ra khu vực dù không có trình độ (ngành sơ cấp) ⇒ theo máy chủ", () => {
+    expect(deriveBannerState(profile, HAPPY_PREVIEW)).toBe("happy")
+    expect(deriveBannerState(profile, AMBIGUOUS_PREVIEW)).toBe("ambiguous")
   })
 })
 

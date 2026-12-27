@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -33,6 +33,9 @@ export default function ChannelBranchCard({
 }: ChannelBranchCardProps) {
   const isExternal = recipientKind === "external";
   const mode = branch.content_mode;
+  // Mỗi thẻ một tên riêng: hai nhóm cùng kênh mà trùng tên thì trình duyệt coi
+  // là một bộ ô chọn, thẻ sau làm thẻ trước mất dấu chọn.
+  const modeGroupName = useId();
   // Raw text buffer for JSON textarea — allows typing partial/invalid JSON
   // without snapping back to last valid parse.
   const initialJson =
@@ -71,7 +74,7 @@ export default function ChannelBranchCard({
         <span className="text-sm font-medium">
           {CHANNEL_LABELS_EXTENDED[branch.channel] ?? branch.channel}
         </span>
-        <Button variant="ghost" size="sm" onClick={onRemove} className="h-6 w-6 p-0">
+        <Button type="button" variant="ghost" size="sm" onClick={onRemove} className="h-6 w-6 p-0">
           <X className="h-3 w-3" />
         </Button>
       </div>
@@ -85,7 +88,7 @@ export default function ChannelBranchCard({
             <label className="flex items-center gap-1.5 text-xs cursor-pointer">
               <input
                 type="radio"
-                name={`mode_${branch.channel}`}
+                name={modeGroupName}
                 checked={mode === "inherit_default"}
                 onChange={() => setMode("inherit_default")}
               />
@@ -94,7 +97,7 @@ export default function ChannelBranchCard({
             <label className="flex items-center gap-1.5 text-xs cursor-pointer">
               <input
                 type="radio"
-                name={`mode_${branch.channel}`}
+                name={modeGroupName}
                 checked={mode === "inline_override"}
                 onChange={() => setMode("inline_override")}
               />
@@ -103,7 +106,7 @@ export default function ChannelBranchCard({
             <label className="flex items-center gap-1.5 text-xs cursor-pointer">
               <input
                 type="radio"
-                name={`mode_${branch.channel}`}
+                name={modeGroupName}
                 checked={mode === "template_override"}
                 onChange={() => setMode("template_override")}
               />

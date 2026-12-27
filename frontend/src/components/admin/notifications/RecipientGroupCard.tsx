@@ -98,7 +98,7 @@ export default function RecipientGroupCard({
         <CardHeader className="pb-2">
           <CardTitle className="text-sm flex items-center justify-between">
             <span>Nhóm nhận #{index + 1} ({kindLabel})</span>
-            <Button variant="ghost" size="sm" onClick={onRemove}>
+            <Button type="button" variant="ghost" size="sm" onClick={onRemove}>
               <Trash2 className="h-4 w-4" />
             </Button>
           </CardTitle>
@@ -122,7 +122,7 @@ export default function RecipientGroupCard({
           <span>
             Nhóm nhận #{index + 1} ({kindLabel})
           </span>
-          <Button variant="ghost" size="sm" onClick={onRemove} className="text-destructive">
+          <Button type="button" variant="ghost" size="sm" onClick={onRemove} className="text-destructive">
             <Trash2 className="h-4 w-4" />
           </Button>
         </CardTitle>

@@ -11,7 +11,7 @@
  */
 "use client";
 
-import { useState, useMemo, useEffect, useRef } from "react";
+import { useState, useMemo, useEffect, useRef, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm } from "react-hook-form";
@@ -238,6 +238,7 @@ export function NotificationRuleEditor({
   const selectedEvent = form.watch("event");
   const titleTemplate = form.watch("title_template");
   const messageTemplate = form.watch("message_template");
+  const enabled = form.watch("enabled");
 
   // Reset condition state when the user picks a different event.
   // `null` sentinel = "not yet observed" so the first run after
@@ -438,6 +439,17 @@ export function NotificationRuleEditor({
       const fallback = isEditMode ? "Không thể cập nhật quy tắc" : "Không thể tạo quy tắc";
       toast.error(typeof detail === "string" ? detail : fallback);
     }
+  };
+
+  // Biểu mẫu bị gửi trước bước cuối thì không phải người dùng muốn lưu: khi cả
+  // biểu mẫu chỉ có một ô nhập, trình duyệt coi phím Enter trong ô ấy là gửi.
+  // Muốn lưu sớm thì bấm nút lưu ở cột bên, nút ấy gọi thẳng `onSubmit`.
+  const handleFormSubmit = (event: FormEvent<HTMLFormElement>) => {
+    if (currentStep < 4) {
+      event.preventDefault();
+      return;
+    }
+    void form.handleSubmit(onSubmit)(event);
   };
 
   const isPending = createMutation.isPending || updateMutation.isPending;
@@ -643,7 +655,7 @@ export function NotificationRuleEditor({
             )}
 
             <Form {...form}>
-              <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-6">
+              <form onSubmit={handleFormSubmit} className="space-y-6">
                 {/* STEP 1: Trigger */}
                 {currentStep === 1 && (
                   <div className="space-y-6 animate-in fade-in-0 slide-in-from-right-4 duration-300">
@@ -757,7 +769,7 @@ export function NotificationRuleEditor({
                           ? { field: conditionField, operator: conditionOperator, value: conditionValue }
                           : null
                       }
-                      enabled={form.getValues("enabled")}
+                      enabled={enabled}
                       onEnabledChange={(checked) => form.setValue("enabled", checked)}
                       event={selectedEvent}
                       messageTemplate={form.getValues("message_template") || ""}
@@ -804,13 +816,16 @@ export function NotificationRuleEditor({
                     <Button type="button" variant="ghost" onClick={() => router.back()} disabled={isPending}>
                       Hủy
                     </Button>
+                    {/* Hai nút phải là hai phần tử riêng (`key`): dùng chung một phần tử thì
+                        cú bấm "Tiếp theo" đổi nó thành nút gửi trước khi trình duyệt xử lý
+                        xong cú bấm ấy, và quy tắc tự lưu. */}
                     {currentStep < 4 ? (
-                      <Button type="button" onClick={handleNextClick}>
+                      <Button key="next" type="button" onClick={handleNextClick}>
                         Tiếp theo
                         <ChevronRight className="ml-2 h-4 w-4" />
                       </Button>
                     ) : (
-                      <Button type="submit" disabled={isPending} data-testid="submit-rule">
+                      <Button key="save" type="submit" disabled={isPending} data-testid="submit-rule">
                         {isPending ? (
                           <>
                             <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -836,12 +851,12 @@ export function NotificationRuleEditor({
                     trigger={{
                       event: form.getValues("event") || "",
                       condition: form.getValues("condition"),
-                      enabled: form.getValues("enabled"),
+                      enabled,
                     }}
                     recipientGroups={recipientGroups}
                     titleTemplate={form.watch("title_template") || ""}
                     validationErrors={allErrors}
-                    enabled={form.getValues("enabled")}
+                    enabled={enabled}
                     onEnabledChange={(v) => form.setValue("enabled", v)}
                     onSave={form.handleSubmit(onSubmit)}
                     onCancel={() => router.back()}

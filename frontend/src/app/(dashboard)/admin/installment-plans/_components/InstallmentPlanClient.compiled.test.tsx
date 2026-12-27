@@ -5,7 +5,7 @@
  *  - máy chủ trả phần trăm dạng CHUỖI, cộng dồn ra chuỗi rồi gọi `.toFixed`.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 
 import type { InstallmentPlan } from "@/types/finance.types"
 import { InstallmentPlanClient } from "./InstallmentPlanClient"
@@ -28,6 +28,15 @@ const TWO_TERM: InstallmentPlan = {
   created_at: "2026-01-01T00:00:00Z",
   updated_at: "2026-01-01T00:00:00Z",
 }
+/** Lịch lẻ hơn hai chữ số: máy chủ không nhận lịch MỚI như vậy, nhưng phương án đã có thì còn đó. */
+const OLD_THIRDS: InstallmentPlan = {
+  ...TWO_TERM,
+  id: 12,
+  code: "OLD_THIRDS",
+  name: "Ba đợt cũ",
+  installment_count: 3,
+  schedule: ["33.333", "33.333", "33.334"].map((percent, i) => ({ installment_no: i + 1, percent, due_days_offset: i * 30 })),
+}
 
 const created: unknown[] = []
 const updated: unknown[] = []
@@ -41,7 +50,7 @@ vi.mock("@/hooks/finance/useInstallmentPlans", async (importOriginal) => {
   })
   return {
     ...real,
-    useAdminInstallmentPlans: () => ({ data: [TWO_TERM], isLoading: false }),
+    useAdminInstallmentPlans: () => ({ data: [TWO_TERM, OLD_THIRDS], isLoading: false }),
     useCreateInstallmentPlan: mutation(() => created),
     useUpdateInstallmentPlan: mutation(() => updated),
     useDeleteInstallmentPlan: mutation(() => []),
@@ -50,7 +59,7 @@ vi.mock("@/hooks/finance/useInstallmentPlans", async (importOriginal) => {
 
 const dialog = () => within(screen.getByRole("dialog"))
 const openCreate = () => fireEvent.click(screen.getByRole("button", { name: "Thêm phương án" }))
-const openEdit = () => fireEvent.click(screen.getByRole("button", { name: "Chỉnh sửa Hai đợt" }))
+const openEdit = (name = "Hai đợt") => fireEvent.click(screen.getByRole("button", { name: `Chỉnh sửa ${name}` }))
 /** Hai ô của từng đợt trong bảng lịch: [tỷ lệ, số ngày]. */
 const schedule = () =>
   dialog()
@@ -107,6 +116,20 @@ describe("hộp phương án trả góp trên bản đã qua React Compiler", ()
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
   })
 
+  it("phương án cũ có tỷ lệ ba chữ số lẻ ⇒ vẫn đổi được tên, lịch gửi lại y nguyên", async () => {
+    render(<InstallmentPlanClient />)
+    openEdit("Ba đợt cũ")
+    expect(dialog().getByText("Tổng: 100%")).toBeInTheDocument()
+    fireEvent.change(dialog().getByLabelText("Tên phương án"), { target: { value: "Ba kỳ" } })
+    fireEvent.click(dialog().getByRole("button", { name: "Cập nhật" }))
+
+    await waitFor(() => expect(updated).toHaveLength(1))
+    expect(updated[0]).toMatchObject({
+      id: 12,
+      data: { name: "Ba kỳ", schedule: [{ percent: 33.333 }, { percent: 33.333 }, { percent: 33.334 }] },
+    })
+  })
+
   it("đổi tỷ lệ một đợt ⇒ tổng và câu nhắc 100% đổi theo ngay", () => {
     render(<InstallmentPlanClient />)
     openEdit()
@@ -117,6 +140,21 @@ describe("hộp phương án trả góp trên bản đã qua React Compiler", ()
     fireEvent.change(percentInput(2), { target: { value: "76.5" } })
     expect(dialog().getByText("Tổng: 100%")).toBeInTheDocument()
     expect(dialog().queryByText(/Tổng phần trăm phải bằng/)).toBeNull()
+  })
+
+  // Cộng số lẻ thì hai tổng này ra 99,99000…1 và 100,00999…: gần 100 hơn một phần vạn.
+  it.each([
+    ["33.49", "99.99"],
+    ["33.51", "100.01"],
+  ])("đợt một %s%% ⇒ nói đúng tổng %s%% và không gửi", async (first, total) => {
+    render(<InstallmentPlanClient />)
+    openEdit()
+    fireEvent.change(percentInput(1), { target: { value: first } })
+    expect(dialog().getByText(`Tổng phần trăm phải bằng 100% (hiện tại: ${total}%)`)).toBeInTheDocument()
+    await act(async () => {
+      fireEvent.click(dialog().getByRole("button", { name: "Cập nhật" }))
+    })
+    expect(updated).toEqual([])
   })
 
   it("tăng số đợt ⇒ bảng lịch thêm dòng và chia lại đủ 100%", async () => {

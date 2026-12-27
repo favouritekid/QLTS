@@ -70,14 +70,21 @@ describe("deriveEngineState — frozen post-submit", () => {
 })
 
 describe("deriveEngineState — missing cultural input", () => {
-  it("returns 'missing' when cultural_education_level null", () => {
-    const profile = {
-      status: "draft" as const,
-      cultural_education_level: null,
-      priority_resolution_snapshot: {},
-    }
-    expect(deriveEngineState(profile, HAPPY_PREVIEW)).toBe("missing")
+  const profile = {
+    status: "draft" as const,
+    cultural_education_level: null,
+    priority_resolution_snapshot: {},
+  }
+
+  it("returns 'missing' khi chưa hỏi được máy chủ, hoặc máy chủ nói thiếu trình độ", () => {
+    const notSet: PreviewPriorityKvResponse = { ...HAPPY_PREVIEW, kv_resolved: null, reason: "cultural_not_set" }
     expect(deriveEngineState(profile, null)).toBe("missing")
+    expect(deriveEngineState(profile, notSet)).toBe("missing")
+  })
+
+  it("máy chủ tính ra khu vực dù không có trình độ (ngành sơ cấp) ⇒ theo máy chủ", () => {
+    expect(deriveEngineState(profile, HAPPY_PREVIEW)).toBe("happy")
+    expect(deriveEngineState(profile, AMBIGUOUS_PREVIEW)).toBe("ambiguous")
   })
 })
 

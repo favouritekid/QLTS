@@ -41,6 +41,18 @@ export const PREVIEW_GAP_TEXT: Record<PreviewGap, string> = {
 }
 
 /**
+ * Chưa có khu vực VÌ thiếu trình độ văn hóa. Hồ sơ nháp đã có câu trả lời thì theo máy chủ, đừng nhìn ô trình độ: ngành
+ * sơ cấp không đòi trình độ (khu vực theo xã thường trú), khu vực ấn định tay cũng không.
+ */
+export function isEducationLevelMissing(
+  profile: Pick<AdmissionProfileResponse, "status" | "cultural_education_level">,
+  preview: PreviewPriorityKvResponse | null | undefined,
+): boolean {
+  if (profile.status === "draft" && preview) return preview.reason === "cultural_not_set"
+  return !profile.cultural_education_level
+}
+
+/**
  * Fallback law citation cho frozen snapshot khi BE chưa trả `rule_law_citation`
  * (legacy snapshot pre-Commit-3 deploy). BE đã tính lại câu cho snapshot đóng
  * băng ở schema response, nên nhánh này hiếm khi chạy — nhưng nếu chạy thì PHẢI

@@ -320,6 +320,32 @@ describe("NotificationRuleEditor — edit mode", () => {
     expect(screen.getByText("Tóm tắt quy tắc:")).toBeDefined();
   });
 
+  it("gạt công tắc bật / tắt ⇒ màn hình đổi theo ngay, lưu đúng thứ đang hiện", async () => {
+    const user = userEvent.setup();
+    render(<NotificationRuleEditor ruleId={1} />);
+    await user.click(screen.getByTitle("Kiểm tra & Lưu"));
+
+    // Bước 4 có hai công tắc cho cùng một giá trị: phần xem trước, rồi cột bên.
+    const shown = () => screen.getAllByRole("switch").map((el) => el.getAttribute("aria-checked"));
+    const flip = (index: number) => user.click(screen.getAllByRole("switch")[index]);
+    expect(shown()).toEqual(["true", "true"]);
+
+    await flip(1);
+    expect(shown()).toEqual(["false", "false"]);
+    expect(screen.getByText("Bản nháp")).toBeDefined();
+
+    await flip(0);
+    expect(shown()).toEqual(["true", "true"]);
+    expect(screen.getByText("Đang bật")).toBeDefined();
+
+    await flip(0);
+    await user.click(screen.getByText("Cập nhật"));
+    await waitFor(() => {
+      expect(mockUpdateMutateAsync).toHaveBeenCalledTimes(1);
+    });
+    expect(mockUpdateMutateAsync.mock.calls[0][0].data.enabled).toBe(false);
+  });
+
   it("shows Cập nhật button (not Tạo) in edit mode on step 4", async () => {
     const user = userEvent.setup();
     render(<NotificationRuleEditor ruleId={1} />);
@@ -329,6 +355,99 @@ describe("NotificationRuleEditor — edit mode", () => {
     await user.click(step4Button);
 
     expect(screen.getByText("Cập nhật")).toBeDefined();
+  });
+});
+
+// ============================================================================
+// Tests — Chỉ bước cuối mới lưu
+// ============================================================================
+
+describe("NotificationRuleEditor — trước bước cuối chỉ nút lưu mới lưu", () => {
+  // Nhóm 2 có hai lượt cùng kênh nên hiện thẻ chỉ đọc, là thẻ có nút xoá riêng.
+  const RULE_WITH_READ_ONLY_GROUP = {
+    ...MOCK_EXISTING_RULE,
+    actions: [
+      MOCK_EXISTING_RULE.actions[0],
+      ...[2, 3].map((step) => ({
+        ...MOCK_EXISTING_RULE.actions[0],
+        id: step,
+        step,
+        branch_key: "group_2_browser",
+        recipient_config: { resolver_type: "unit_staff", params: {} },
+      })),
+    ],
+  };
+
+  const openStep = async (title: RegExp, rule: typeof MOCK_EXISTING_RULE) => {
+    mockUseNotificationRule.mockImplementation((id?: number) => ({
+      data: id ? rule : undefined,
+      isLoading: false,
+    }));
+    const user = userEvent.setup();
+    const { container } = render(<NotificationRuleEditor ruleId={1} />);
+    await user.click(screen.getByTitle(title));
+    return { user, container };
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("ấn Enter trong ô tiêu đề ở bước 2 ⇒ vẫn ở bước 2, chưa lưu gì", async () => {
+    const { user } = await openStep(/^Soạn nội dung/, MOCK_EXISTING_RULE);
+
+    const title = () => screen.getByPlaceholderText("VD: Lead mới: $lead_name");
+    await user.type(title(), " khẩn{Enter}");
+    expect(mockUpdateMutateAsync).not.toHaveBeenCalled();
+    expect(mockPush).not.toHaveBeenCalled();
+    expect(title()).toHaveValue("Lead mới: $lead_name khẩn");
+  });
+
+  it("bấm nút lưu ở cột bên ngay từ bước 2 ⇒ lưu một lần, đúng thứ đang soạn", async () => {
+    const { user } = await openStep(/^Soạn nội dung/, MOCK_EXISTING_RULE);
+
+    await user.type(screen.getByPlaceholderText("VD: Lead mới: $lead_name"), " khẩn");
+    await user.click(screen.getByRole("button", { name: "Cập nhật quy tắc" }));
+    await waitFor(() => expect(mockUpdateMutateAsync).toHaveBeenCalledTimes(1));
+    expect(mockUpdateMutateAsync.mock.calls[0][0].data.title_template).toBe("Lead mới: $lead_name khẩn");
+  });
+
+  it("bấm thêm nhóm ⇒ có thêm nhóm, vẫn ở bước 3, chưa lưu gì", async () => {
+    const { user } = await openStep(/^Người nhận & Kênh gửi/, MOCK_EXISTING_RULE);
+
+    await user.click(screen.getByTestId("add-internal-group"));
+    expect(mockUpdateMutateAsync).not.toHaveBeenCalled();
+    expect(screen.getByText(/Nhóm nhận #2/)).toBeDefined();
+    const inherit = screen.getAllByRole<HTMLInputElement>("radio", { name: "Dùng nội dung từ Bước 2" });
+    expect(inherit.map((radio) => radio.checked)).toEqual([true, true]);
+
+    await user.click(screen.getByTestId("add-external-group"));
+    expect(mockUpdateMutateAsync).not.toHaveBeenCalled();
+    expect(screen.getByText(/Nhóm nhận #3/)).toBeDefined();
+    expect(mockPush).not.toHaveBeenCalled();
+  });
+
+  // Trình duyệt vẽ lại màn hình xong mới xử lý nốt cú bấm, jsdom thì ngược lại, nên ở
+  // đây không thấy được lượt lưu nhầm. Canh chính nguyên nhân: nút vừa bấm phải mất đi.
+  it("bấm Tiếp theo sang bước cuối ⇒ nút vừa bấm không biến thành nút lưu", async () => {
+    const { user } = await openStep(/^Người nhận & Kênh gửi/, MOCK_EXISTING_RULE);
+
+    const next = screen.getByRole<HTMLButtonElement>("button", { name: "Tiếp theo" });
+    await user.click(next);
+    expect(screen.getByTestId("submit-rule")).toHaveAttribute("type", "submit");
+    expect(next.type).toBe("button");
+    expect(next).not.toBeInTheDocument();
+    expect(mockUpdateMutateAsync).not.toHaveBeenCalled();
+  });
+
+  it("không nút nào ở bước 3 gửi biểu mẫu", async () => {
+    const { container } = await openStep(/^Người nhận & Kênh gửi/, RULE_WITH_READ_ONLY_GROUP);
+    const buttons = [...container.querySelectorAll<HTMLButtonElement>("form button")];
+    const withIcon = (icon: string) => buttons.filter((b) => b.querySelector(`.lucide-${icon}`)).length;
+
+    // Xoá nhóm: thẻ thường và thẻ chỉ đọc. Xoá kênh: một. Thêm: hai kênh, hai nhóm.
+    expect({ trash: withIcon("trash-2"), x: withIcon("x"), plus: withIcon("plus") }).toEqual({ trash: 2, x: 1, plus: 4 });
+    expect(buttons.filter((b) => b.type === "submit").map((b) => b.outerHTML)).toEqual([]);
   });
 });
 
