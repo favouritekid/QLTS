@@ -314,6 +314,12 @@ async def test_doi_nguoi_quan_ly_ngay_sau_khi_tao_cong_tac_vien_thi_moc_phai_tha
         await asyncio.sleep(0.05)
         await collaborator_service.update_collaborator(db, ctv, CollaboratorUpdate(managed_by_officer_id=officer_user_2.id))
         await db.commit()
+    else:
+        # Cộng tác viên chưa ai đụng: hai giờ cách nhau vài phần triệu giây. Đặt hẳn vào dữ liệu để máy chậm không làm ca đỏ.
+        await db.execute(
+            text("UPDATE collaborator SET updated_at = created_at + interval '5 microseconds' WHERE id = :id"), {"id": ctv.id}
+        )
+        await db.commit()
     await db.refresh(ctv)
     moc = await db.scalar(text(_cau_moc_sua_cong_tac_vien()))
     assert moc == (ctv.updated_at if doi_ngay else None)
