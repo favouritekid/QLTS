@@ -393,6 +393,31 @@ async def test_chay_thu_khong_ghi_roi_ghi_roi_chay_lai(setup_test_database, tmp_
     assert await _dong_nap() == (dong, da_nap)
 
 
+async def _tham_so_ghi_that(tmp_path, monkeypatch) -> list:
+    """Đủ mọi thứ để ``main()`` ghi thật; ca gọi nó chỉ làm hỏng MỘT điều."""
+    async with AsyncSessionLocal() as s:
+        monkeypatch.setenv(script.TARGET_VAR, await repo.current_database(s))
+    return _tham_so(tmp_path, monkeypatch, EM_APPSHEET, ghi=True)
+
+
+async def test_lenh_ghi_that_thieu_co_cho_phep_thi_khong_ghi(setup_test_database, tmp_path, monkeypatch):
+    await dung_canh(appsheet=True)
+    tham_so = await _tham_so_ghi_that(tmp_path, monkeypatch)
+    monkeypatch.delenv(script.ENABLE_VAR)
+    with pytest.raises(BusinessRuleViolation, match=script.ENABLE_VAR):
+        await script.main(tham_so)
+    assert await _dong_nap() == ([], None)
+
+
+async def test_lenh_ghi_that_sai_ten_csdl_thi_khong_ghi(setup_test_database, tmp_path, monkeypatch):
+    await dung_canh(appsheet=True)
+    tham_so = await _tham_so_ghi_that(tmp_path, monkeypatch)
+    monkeypatch.setenv(script.TARGET_VAR, "qlts_khac")
+    with pytest.raises(BusinessRuleViolation, match=script.TARGET_VAR):
+        await script.main(tham_so)
+    assert await _dong_nap() == ([], None)
+
+
 async def test_du_so_nhung_sai_mot_em_thi_dung(setup_test_database, tmp_path, monkeypatch):
     await dung_canh(appsheet=True)
     ds = EM_APPSHEET[:-1] + [EM_NHAP_THUONG]
