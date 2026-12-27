@@ -1983,6 +1983,7 @@ jobs:
               tests/integration/test_kpi_history_locking.py
               tests/integration/test_kpi_history_backfill_load.py
               tests/integration/test_kpi_history_backfill_mutations.py
+              tests/unit/test_celery_task_registry.py
 
     env:
       APP_ENV: test
