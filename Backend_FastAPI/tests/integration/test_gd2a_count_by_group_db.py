@@ -134,6 +134,20 @@ async def test_63_hai_em_o_hai_cach_dem_khac_nhau_thi_dung_hai_cho(c):
     assert await _ba_so(c, ny, "Y") == (1, 1, 1)
 
 
+async def test_63_sau_em_moi_em_chi_mot_nhanh_thay_thi_dung_sau_cho(c):
+    """Sáu em ở X, mỗi em chỉ MỘT nhánh của "đã dùng" thấy ⇒ bỏ nhánh nào, ở câu nào, cũng thiếu đúng một em. Dòng bộ thiếu khoá là dữ liệu sửa
+    tay (đường ghi chặn), dùng ở đây để tách hai nhánh theo Quyết định. Y không có ai."""
+    nx, ny = await _nhom(c, "NX", "X"), await _nhom(c, "NY", "Y")
+    await _hs(c, "admitted", nv="X")  # công bố, nhiều nguyện vọng
+    await _hs(c, "approved", kieu_cu="X")  # công bố, kiểu cũ
+    await _ghi_nhan(c, [await _hs(c, "submitted")], "X", thieu="offering_id")  # Quyết định, còn khoá học vụ
+    await _hs(c, "approved", o="X")  # Phê duyệt cũ
+    await _ghi_nhan(c, [await _hs(c, "submitted")], "X", thieu="academic_info_id")  # Quyết định, còn khoá loại hình + năm
+    await _hs_nv(c, "approved", (1, "X"))  # nguyện vọng thứ nhất
+    assert await _ba_so(c, nx, "X") == (3, 2, 6)
+    assert await _ba_so(c, ny, "Y") == (0, 0, 0)
+
+
 @pytest.mark.parametrize("khach, y", [("Y", (0, 1, 1)), (None, (0, 0, 0))], ids=["khach_lech_nganh", "khach_trong_nganh"])
 async def test_76_duyet_bang_nut_cu_thi_tinh_o_nguyen_vong_thu_nhat(c, khach, y):
     """Nút Phê duyệt cũ không ghi nguyện vọng nào thành trúng ⇒ hai cách đếm đều không thấy em ở X, nơi em xét nguyện vọng thứ nhất. Thứ
