@@ -1,0 +1,138 @@
+# app/services/kpi_history_service.py
+"""Canh sổ người phụ trách: phép kiểm mỗi đêm và phép đối soát.
+
+Hai đường dùng CHUNG một phép hỏi (:func:`_open_gap_if_broken`) và cùng một thứ tự khoá (``kpi_history_repository``). Khác nhau ở quyền:
+
+* kiểm đêm chỉ được MỞ khoảng ngừng ghi, không bao giờ tự nhận bộ ghi mới là đúng;
+* đối soát là cách DUY NHẤT đóng khoảng, vì chỉ nó khoá ``lead``, kiểm lại định nghĩa bộ ghi và chụp lại mọi em trước khi đóng.
+
+Dịch vụ chỉ ``flush``; tác vụ Celery và script mới ``commit``.
+"""
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import List, Optional
+
+import structlog
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.kpi_history import KpiHistoryControl
+from app.repositories import kpi_history_repository as repo
+from app.repositories.kpi_history_repository import AssignmentInGap
+from app.utils.exceptions import BusinessRuleViolation
+
+log = structlog.get_logger(__name__)
+
+#: Dấu hiệu bộ ghi khác lần đạt gần nhất: từng bị tắt, thay, hoặc xoá rồi tạo lại.
+REASON_WRITER_CHANGED = "writer_changed"
+#: Có em mà dòng cuối trong sổ khác người hoặc đơn vị hiện tại.
+REASON_LEAD_MISMATCH = "lead_mismatch"
+#: Có dòng không nối được với dòng đứng trước.
+REASON_CHAIN_BROKEN = "chain_broken"
+#: Sổ hiện khớp nhưng khoảng ngừng ghi cũ chưa ai đối soát.
+REASON_GAP_STILL_OPEN = "gap_still_open"
+
+#: Khoảng ngừng ghi bắt đầu trước lần kiểm đạt gần nhất ngần này: việc đụng bộ ghi có thể xảy ra ngay sau lượt đọc của lần kiểm ấy.
+GAP_LOOKBACK = timedelta(days=1)
+
+
+@dataclass(frozen=True)
+class LedgerProblem:
+    reason: str
+    lead_count: int = 0
+
+
+@dataclass(frozen=True)
+class NightlyCheckResult:
+    ok: bool
+    reason: Optional[str] = None
+    lead_count: int = 0
+
+
+@dataclass(frozen=True)
+class ReconcileResult:
+    closed: bool
+    gap_id: Optional[int] = None
+    reason: Optional[str] = None
+    from_at: Optional[datetime] = None
+    to_at: Optional[datetime] = None
+    snapshot_rows: int = 0
+    paid_lead_ids: List[int] = field(default_factory=list)
+    assignments: List[AssignmentInGap] = field(default_factory=list)
+
+
+async def _find_problem(db: AsyncSession, control: KpiHistoryControl) -> Optional[LedgerProblem]:
+    """Sổ có lỗi gì không. Dấu hiệu bộ ghi hỏi trước: nó đổi thì hai câu sau không còn nói lên điều gì."""
+    if await repo.read_trigger_mark(db) != control.trigger_mark:
+        return LedgerProblem(REASON_WRITER_CHANGED)
+    mismatched = await repo.count_leads_not_matching_last_row(db)
+    if mismatched:
+        return LedgerProblem(REASON_LEAD_MISMATCH, mismatched)
+    broken = await repo.count_leads_with_broken_chain(db)
+    if broken:
+        return LedgerProblem(REASON_CHAIN_BROKEN, broken)
+    return None
+
+
+async def _open_gap_if_broken(db: AsyncSession, control: KpiHistoryControl) -> Optional[LedgerProblem]:
+    """Hỏi sổ; có lỗi mà chưa có khoảng nào mở thì mở ngay. Nơi gọi đang giữ khoá hàng điều khiển."""
+    problem = await _find_problem(db, control)
+    if problem is not None and await repo.get_open_gap(db) is None:
+        await repo.insert_open_gap(
+            db,
+            from_at=control.last_ok_at - GAP_LOOKBACK,
+            detected_at=await repo.clock_now(db),
+            reason=problem.reason,
+        )
+    return problem
+
+
+async def run_nightly_check(db: AsyncSession) -> NightlyCheckResult:
+    """Đạt thì dời ``last_ok_at``; không đạt thì giữ khoảng ngừng ghi mở và ``last_ok_at`` đứng yên, nên đêm sau vẫn đỏ."""
+    control = await repo.lock_history_control(db)
+    problem = await _open_gap_if_broken(db, control)
+    if problem is not None:
+        return NightlyCheckResult(ok=False, reason=problem.reason, lead_count=problem.lead_count)
+    if await repo.get_open_gap(db) is not None:
+        return NightlyCheckResult(ok=False, reason=REASON_GAP_STILL_OPEN)
+    control.last_ok_at = await repo.clock_now(db)
+    await db.flush()
+    return NightlyCheckResult(ok=True)
+
+
+async def reconcile(db: AsyncSession, *, closed_by: str) -> ReconcileResult:
+    """Đóng khoảng ngừng ghi. Từ ``to_at`` trở đi sổ đáng tin nhờ lượt chụp lại; khoảng đã đóng vẫn nằm đó để câu tính đọc.
+
+    Sổ không có lỗi và không có khoảng mở thì không ghi gì. Bộ ghi chưa về đúng nguyên bản thì ném lỗi, không đóng.
+    """
+    closed_by = closed_by.strip()
+    if not closed_by:
+        raise BusinessRuleViolation("Phải ghi tên người đối soát.")
+    control = await repo.lock_history_control(db)
+    await repo.lock_leads(db)
+    faults = await repo.find_writer_faults(db)
+    if faults:
+        raise BusinessRuleViolation("Bộ ghi sổ người phụ trách chưa đúng nguyên bản: " + "; ".join(faults) + ".")
+
+    await _open_gap_if_broken(db, control)
+    gap = await repo.get_open_gap(db)
+    if gap is None:
+        return ReconcileResult(closed=False)
+
+    now = await repo.clock_now(db)
+    snapshot_rows = await repo.insert_snapshot_of_every_lead(db, now)
+    gap.to_at = now
+    gap.closed_by = closed_by
+    control.trigger_mark = await repo.read_trigger_mark(db)
+    control.last_ok_at = now
+    await db.flush()
+    log.info("lead_officer_history.reconciled", gap_id=gap.id, reason=gap.reason, snapshot_rows=snapshot_rows)
+    return ReconcileResult(
+        closed=True,
+        gap_id=gap.id,
+        reason=gap.reason,
+        from_at=gap.from_at,
+        to_at=now,
+        snapshot_rows=snapshot_rows,
+        paid_lead_ids=await repo.list_leads_paid_between(db, gap.from_at, now),
+        assignments=await repo.list_assignments_between(db, gap.from_at, now),
+    )

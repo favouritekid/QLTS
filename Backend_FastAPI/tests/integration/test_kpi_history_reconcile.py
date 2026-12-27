@@ -1,0 +1,441 @@
+# -*- coding: utf-8 -*-
+"""Kiểm sổ người phụ trách mỗi đêm và đối soát: chạy qua ĐÚNG tác vụ Celery và ĐÚNG ``main()`` của script, mỗi bên một engine riêng.
+
+``create_all()`` không dựng hàng điều khiển, nên ca tự làm mốc T0 bằng chính hàm chụp của repository.
+"""
+import asyncio
+import os
+import sys
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+import pytest_asyncio
+from sqlalchemy import func, select, text
+
+from app import models
+from app.repositories import kpi_history_repository as repo
+from app.services import kpi_history_service as service
+from app.tasks.kpi_history_tasks import LeadOfficerHistoryUnhealthy, check_lead_officer_history_task
+from app.utils.exceptions import BusinessRuleViolation
+from scripts import reconcile_lead_officer_history as script
+from tests.services.conftest import (  # noqa: F401 - fixture dùng theo tên
+    db,
+    officer_user,
+    officer_user_2,
+    seeded_dependencies,
+)
+
+# ruff: noqa: F811
+
+pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+
+H, GAP, CONTROL = models.LeadOfficerHistory, models.KpiHistoryGap, models.KpiHistoryControl
+GOC = Path(__file__).resolve().parents[2]
+TAT = "ALTER TABLE lead DISABLE TRIGGER trg_lead_officer_history"
+BAT = "ALTER TABLE lead ENABLE ALWAYS TRIGGER trg_lead_officer_history"
+MUC_THUONG = "ALTER TABLE lead ENABLE TRIGGER trg_lead_officer_history"
+
+
+# ── dựng cảnh ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+async def them_em(db, don_vi, nguoi, so):
+    em = models.Lead(
+        full_name=f"Em {so}", phone=f"09880000{so:02d}", source="website", unit_id=don_vi, status="new", assigned_officer_id=nguoi
+    )
+    db.add(em)
+    await db.flush()
+    return em.id
+
+
+async def lam_moc_t0(db, dat_lan_cuoi=timedelta(days=2)):
+    """Mốc T0 như migration: chụp mọi em rồi ghi hàng điều khiển; lần đạt gần nhất cách đây ``dat_lan_cuoi``."""
+    bay_gio = await repo.clock_now(db)
+    await repo.insert_snapshot_of_every_lead(db, bay_gio)
+    db.add(CONTROL(
+        t0=bay_gio, last_ok_at=bay_gio - dat_lan_cuoi, trigger_mark=await repo.read_trigger_mark(db), referrer_suspect_lead_ids=[]
+    ))
+    await db.commit()
+
+
+@pytest_asyncio.fixture
+async def so(db, officer_user, officer_user_2, seeded_dependencies):
+    """Ba em của người thứ nhất, sổ đã có mốc. Cuối ca trả bộ ghi về nguyên bản: lược đồ dùng chung cho cả phiên pytest."""
+    dv = seeded_dependencies["unit_id"]
+    em = [await them_em(db, dv, officer_user.id, i) for i in range(3)]
+    await lam_moc_t0(db)
+    ket = type("So", (), dict(em=em, dv=dv, a=officer_user.id, b=officer_user_2.id))
+    yield ket
+    await db.rollback()
+    await phuc_hoi_bo_ghi(db)
+
+
+async def phuc_hoi_bo_ghi(db):
+    from app.models.kpi_history_ddl import STATEMENTS
+
+    await db.execute(text("DROP TRIGGER IF EXISTS trg_lead_officer_history ON lead"))
+    await db.execute(text("DROP FUNCTION IF EXISTS lead_officer_history_write()"))
+    for cau in STATEMENTS:
+        await db.execute(text(cau))
+    await db.commit()
+
+
+async def sql(db, *cau, **tham_so):
+    for c in cau:
+        await db.execute(text(c), tham_so if ":" in c else {})
+    await db.commit()
+
+
+async def giao(db, em, nguoi):
+    await sql(db, "UPDATE lead SET assigned_officer_id = :nguoi WHERE id = :em", nguoi=nguoi, em=em)
+
+
+async def mat_dong(db, em, nguoi):
+    """Đổi người đúng lúc bộ ghi bị tắt, rồi bật lại y như cũ."""
+    await sql(db, TAT)
+    await giao(db, em, nguoi)
+    await sql(db, BAT)
+
+
+# ── chạy qua đường thật ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+async def kiem_dem() -> str:
+    """Chạy tác vụ Celery thật trong luồng riêng: ``dat`` hoặc lý do nó báo đỏ."""
+
+    async def _trong_vong_lap_rieng():
+        # Tác vụ thấy vòng lặp đang chạy thì tự mở luồng và vòng lặp mới, nên hai lượt chồng nhau không dùng chung vòng lặp.
+        return check_lead_officer_history_task.run()
+
+    try:
+        ket = await asyncio.to_thread(lambda: asyncio.run(_trong_vong_lap_rieng()))
+    except LeadOfficerHistoryUnhealthy as loi:
+        return str(loi).split(": ")[1].split(",")[0]
+    assert ket == {"status": "ok"}
+    return "dat"
+
+
+async def doi_soat(*, ghi=True) -> service.ReconcileResult:
+    """Chạy ``main()`` thật của script trong luồng riêng, đối số đi qua đúng phép kiểm của nó."""
+    doi_so = ["--closed-by", "Người đối soát"]
+    if ghi:
+        doi_so += ["--apply", "--database", "qlts_test"]
+        os.environ[script.APPLY_FLAG] = "1"
+    try:
+        args = script.parse_args(doi_so)
+    finally:
+        os.environ.pop(script.APPLY_FLAG, None)
+    return await asyncio.to_thread(lambda: asyncio.run(script.main(args)))
+
+
+async def khoang(db):
+    """Mọi khoảng ngừng ghi: (lý do, đã đóng chưa)."""
+    dong = [(g.reason, g.to_at is not None) for g in (await db.execute(select(GAP).order_by(GAP.id))).scalars()]
+    await db.commit()
+    return dong
+
+
+async def dieu_khien(db):
+    dong = (await db.execute(select(CONTROL.t0, CONTROL.last_ok_at, CONTROL.trigger_mark))).one()
+    await db.commit()
+    return dong
+
+
+async def dem_so(db):
+    so = await db.scalar(select(func.count()).select_from(H))
+    await db.commit()
+    return so
+
+
+# ── kiểm mỗi đêm ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+async def test_so_khop_thi_dat_va_doi_moc_lan_dat_gan_nhat(db, so):
+    truoc = await dieu_khien(db)
+    await giao(db, so.em[0], so.b)
+    assert await kiem_dem() == "dat"
+    sau = await dieu_khien(db)
+    assert sau.last_ok_at > truoc.last_ok_at and (sau.t0, sau.trigger_mark) == (truoc.t0, truoc.trigger_mark)
+    assert await khoang(db) == []
+
+
+async def test_dau_hieu_doi_thi_dem_nao_cung_do_du_so_van_khop(db, so):
+    """Tắt rồi bật lại, không ai đổi người lúc ấy: sổ khớp từng dòng, nhưng không ai biết chắc điều đó nếu chỉ nhìn sổ. Kiểm đêm không
+    được tự nhận dấu hiệu mới."""
+    truoc = await dieu_khien(db)
+    await sql(db, TAT, BAT)
+    assert (await repo.count_leads_not_matching_last_row(db), await repo.count_leads_with_broken_chain(db)) == (0, 0), "tiền đề"
+    await db.commit()
+    for _ in range(3):
+        assert await kiem_dem() == service.REASON_WRITER_CHANGED
+    assert await dieu_khien(db) == truoc
+    assert await khoang(db) == [(service.REASON_WRITER_CHANGED, False)]
+
+
+@pytest.mark.parametrize("pha", [
+    TAT,
+    MUC_THUONG,
+    "DROP TRIGGER trg_lead_officer_history ON lead",
+    "CREATE OR REPLACE FUNCTION lead_officer_history_write() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END'",
+    "ALTER FUNCTION lead_officer_history_write() SECURITY DEFINER",
+])
+async def test_moi_cach_dung_vao_bo_ghi_deu_do(db, so, pha):
+    await sql(db, pha)
+    assert await kiem_dem() == service.REASON_WRITER_CHANGED
+
+
+async def test_khoang_ngung_ghi_lui_mot_ngay_truoc_lan_dat_gan_nhat(db, so):
+    truoc = await dieu_khien(db)
+    await sql(db, TAT, BAT)
+    await kiem_dem()
+    g = (await db.execute(select(GAP))).scalar_one()
+    assert g.from_at == truoc.last_ok_at - timedelta(days=1) and g.from_at < truoc.last_ok_at < g.detected_at
+    assert (g.to_at, g.closed_by) == (None, None)
+
+
+async def test_dong_cuoi_khac_em_thi_do_kem_so_em(db, so):
+    await giao(db, so.em[0], so.b)
+    await sql(db, "DELETE FROM lead_officer_history WHERE lead_id = :em AND source = 'trigger' AND officer_id = :b", em=so.em[0], b=so.b)
+    await sql(db, "DELETE FROM lead_officer_history WHERE lead_id = :em", em=so.em[1])
+    with pytest.raises(LeadOfficerHistoryUnhealthy, match="lead_mismatch, 2 em lệch"):
+        check_lead_officer_history_task.run()
+    assert await khoang(db) == [(service.REASON_LEAD_MISMATCH, False)]
+
+
+async def test_mat_dong_giua_chuoi_thi_do(db, so):
+    await giao(db, so.em[0], so.b)
+    mat = await db.scalar(select(func.max(H.id)))
+    await giao(db, so.em[0], None)
+    await sql(db, "DELETE FROM lead_officer_history WHERE id = :mat", mat=mat)
+    assert await repo.count_leads_not_matching_last_row(db) == 0, "tiền đề: dòng cuối vẫn khớp"
+    await db.commit()
+    assert await kiem_dem() == service.REASON_CHAIN_BROKEN
+
+
+async def test_em_tao_sau_moc_ma_mat_dong_dau_tien_thi_do(db, so):
+    """Em không có dòng chụp nào để đứng trước: dòng đầu tiên lại là dòng SỬA thì dòng tạo đã mất."""
+    moi = await them_em(db, so.dv, so.a, 7)
+    await db.commit()
+    await giao(db, moi, so.b)
+    await sql(db, "DELETE FROM lead_officer_history WHERE lead_id = :em AND prev_unit_id IS NULL", em=moi)
+    assert await kiem_dem() == service.REASON_CHAIN_BROKEN
+
+
+async def test_em_tao_sau_moc_binh_thuong_thi_dat(db, so):
+    moi = await them_em(db, so.dv, None, 7)
+    await db.commit()
+    await giao(db, moi, so.b)
+    assert await kiem_dem() == "dat"
+
+
+async def test_dong_nap_lich_su_khong_lam_do(db, so):
+    """Dòng nạp đứng trước mốc và không mang ``prev_*``: không thuộc chuỗi phải kiểm."""
+    db.add(H(
+        lead_id=so.em[0], officer_id=so.b, unit_id=so.dv, effective_at=datetime(2026, 6, 1, tzinfo=timezone.utc), source="backfill",
+        source_row_key="assignment_log:1",
+    ))
+    await db.commit()
+    assert await kiem_dem() == "dat"
+
+
+async def test_so_da_khop_ma_con_khoang_mo_thi_van_do(db, so):
+    db.add(GAP(from_at=await repo.clock_now(db), detected_at=await repo.clock_now(db), reason="thu"))
+    await db.commit()
+    truoc = await dieu_khien(db)
+    assert await kiem_dem() == service.REASON_GAP_STILL_OPEN
+    assert await dieu_khien(db) == truoc
+
+
+# ── đối soát ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("dem_thay_truoc", [False, True])
+async def test_tat_bo_ghi_doi_a_sang_b_bat_lai_b_sang_c_roi_doi_soat(db, so, dem_thay_truoc):
+    """Cảnh khó nhất: dòng cuối đã khớp trở lại, chỉ dấu hiệu và chuỗi còn nói lên chỗ mất. Đối soát chạy trước lượt kiểm đêm thì phải
+    tự mở khoảng, nếu không chỗ mất ấy không ai biết nữa."""
+    truoc = await dieu_khien(db)
+    await mat_dong(db, so.em[0], so.b)
+    if dem_thay_truoc:
+        assert await kiem_dem() == service.REASON_WRITER_CHANGED
+    await giao(db, so.em[0], None)
+
+    ket = await doi_soat()
+    assert ket.closed and ket.snapshot_rows == 3 and ket.from_at == truoc.last_ok_at - timedelta(days=1)
+    assert await khoang(db) == [(service.REASON_WRITER_CHANGED, True)]
+    g = (await db.execute(select(GAP))).scalar_one()
+    assert g.closed_by == "Người đối soát"
+    sau = await dieu_khien(db)
+    assert sau.trigger_mark == await repo.read_trigger_mark(db) != truoc.trigger_mark
+    assert sau.last_ok_at == g.to_at and sau.t0 == truoc.t0
+    chup = (await db.execute(select(H.lead_id, H.officer_id, H.unit_id).where(H.effective_at == g.to_at).order_by(H.lead_id))).all()
+    assert [tuple(r) for r in chup] == [(so.em[0], None, so.dv), (so.em[1], so.a, so.dv), (so.em[2], so.a, so.dv)]
+    await db.commit()
+
+    # Chỗ đứt nằm trước dòng chụp nên không hỏi lại; khoảng vẫn nằm đó.
+    assert await kiem_dem() == "dat"
+    assert await khoang(db) == [(service.REASON_WRITER_CHANGED, True)]
+    await giao(db, so.em[0], so.a)
+    assert await kiem_dem() == "dat"
+
+
+async def test_khong_co_gi_de_doi_soat_thi_khong_ghi_gi(db, so):
+    truoc = (await dem_so(db), await dieu_khien(db))
+    assert not (await doi_soat()).closed
+    assert (await dem_so(db), await dieu_khien(db)) == truoc and await khoang(db) == []
+
+
+async def test_su_co_lan_hai_khoang_cu_con_nguyen(db, so):
+    await mat_dong(db, so.em[0], so.b)
+    lan_1 = await doi_soat()
+    await mat_dong(db, so.em[1], so.b)
+    lan_2 = await doi_soat()
+    cu, moi = (await db.execute(select(GAP).order_by(GAP.id))).scalars().all()
+    assert (cu.from_at, cu.to_at) == (lan_1.from_at, lan_1.to_at) and (moi.from_at, moi.to_at) == (lan_2.from_at, lan_2.to_at)
+    await db.commit()
+    assert await kiem_dem() == "dat"
+
+
+@pytest.mark.parametrize("pha, noi", [
+    (TAT, "luôn bật"),
+    (MUC_THUONG, "luôn bật"),
+    ("DROP TRIGGER trg_lead_officer_history ON lead", "không có trigger"),
+    (
+        "CREATE OR REPLACE TRIGGER trg_lead_officer_history AFTER UPDATE OF assigned_officer_id, unit_id ON lead "
+        "FOR EACH ROW EXECUTE FUNCTION lead_officer_history_write()",
+        "trigger khác định nghĩa",
+    ),
+    (
+        "CREATE OR REPLACE FUNCTION lead_officer_history_write() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END'",
+        "hàm ghi sổ khác định nghĩa",
+    ),
+    ("ALTER FUNCTION lead_officer_history_write() SECURITY DEFINER", "hàm ghi sổ khác định nghĩa"),
+])
+async def test_bo_ghi_chua_dung_nguyen_ban_thi_khong_dong_duoc(db, so, pha, noi):
+    await sql(db, pha)
+    await kiem_dem()
+    truoc = (await dem_so(db), await dieu_khien(db))
+    with pytest.raises(BusinessRuleViolation, match=noi):
+        await doi_soat()
+    assert (await dem_so(db), await dieu_khien(db)) == truoc
+    assert await khoang(db) == [(service.REASON_WRITER_CHANGED, False)]
+
+
+async def test_in_dung_em_nop_hoc_phi_va_lan_giao_nam_trong_khoang(db, so, capsys):
+    """Mốc đạt gần nhất cách đây 2 ngày nên khoảng bắt đầu cách đây 3 ngày."""
+    bay_gio = datetime.now(timezone.utc)
+    pt = models.PaymentMethod(code="tien_mat", name="Tiền mặt")
+    db.add(pt)
+    await db.flush()
+
+    async def nop(em, ngay_truoc, loai="tuition", huy=False):
+        hs = models.AdmissionProfile(
+            lead_id=em, status="submitted", citizen_id=f"{em:012d}", academic_year=2026, version=1, applied_rules={}
+        )
+        db.add(hs)
+        await db.flush()
+        phi = models.Fee(
+            admission_profile_id=hs.id, fee_type=loai, academic_year=2026, base_amount=Decimal(100), final_amount=Decimal(100),
+            semester_no=1 if loai == "tuition" else None, calculated_at=bay_gio,
+        )
+        db.add(phi)
+        await db.flush()
+        hd = models.Invoice(
+            fee_id=phi.id, invoice_number=f"HD{em}", installment_no=1, amount=Decimal(100), due_date=bay_gio.date()
+        )
+        db.add(hd)
+        await db.flush()
+        phieu = models.Payment(
+            invoice_id=hd.id, method_id=pt.id, amount=Decimal(100), status="verified", created_by_id=so.a,
+            payment_date=bay_gio - timedelta(days=ngay_truoc),
+        )
+        db.add(phieu)
+        await db.flush()
+        for kieu, so_tien in [("payment", 100)] + ([("reversal", -100)] if huy else []):
+            db.add(models.PaymentTransaction(
+                fee_id=phi.id, payment_id=phieu.id, transaction_type=kieu, amount=Decimal(so_tien), balance_before=Decimal(0),
+                balance_after=Decimal(0),
+            ))
+        await db.flush()
+
+    trong, ngoai, da_huy = so.em
+    le_phi = await them_em(db, so.dv, so.a, 8)
+    await nop(trong, 1)
+    await nop(ngoai, 10)
+    await nop(da_huy, 1, huy=True)
+    await nop(le_phi, 1, loai="application")
+    await db.commit()
+    await mat_dong(db, trong, so.b)
+    await giao(db, trong, so.a)
+    await giao(db, ngoai, None)
+
+    ket = await doi_soat()
+    assert ket.paid_lead_ids == [trong]
+    # Lượt tạo ``le_phi`` và lượt đổi cuối của ``trong`` có dòng; lượt đổi lúc bộ ghi tắt thì không; dòng về trống người không phải giao.
+    assert [(x.lead_id, x.officer_id) for x in ket.assignments[-2:]] == [(le_phi, so.a), (trong, so.a)]
+    ra = capsys.readouterr().out
+    assert "ĐÃ GHI" in ra and f"kỳ 1 trong khoảng (1): {trong}" in ra and "Em 0" not in ra and "0988" not in ra
+
+
+# ── chốt của script ──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+async def test_chay_thu_lam_du_roi_hoan_tac(db, so, capsys):
+    await mat_dong(db, so.em[0], so.b)
+    truoc = (await dem_so(db), await dieu_khien(db))
+    ket = await doi_soat(ghi=False)
+    assert ket.closed and ket.snapshot_rows == 3
+    assert (await dem_so(db), await dieu_khien(db)) == truoc and await khoang(db) == []
+    assert "CHẠY THỬ, đã hoàn tác" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("doi_so, co, ma", [
+    (["--apply", "--database", "qlts_test"], None, 2),
+    (["--apply", "--database", "qlts_test"], "true", 2),
+    (["--apply"], "1", 2),
+    (["--apply", "--database", "qlts_khac"], "1", 1),
+    (["--closed-by", "  "], None, 1),
+    ([], None, 0),
+])
+async def test_ma_thoat_cua_lenh_that(db, so, doi_so, co, ma):
+    """Chạy đúng lệnh trong tiến trình con. Thiếu một tầng cho phép, sai tên CSDL, hay lỗi nghiệp vụ đều thoát khác 0 và không ghi."""
+    await mat_dong(db, so.em[0], so.b)
+    truoc = (await dem_so(db), await dieu_khien(db))
+    env = {k: v for k, v in os.environ.items() if k != script.APPLY_FLAG}
+    if co is not None:
+        env[script.APPLY_FLAG] = co
+    p = await asyncio.create_subprocess_exec(
+        sys.executable, "scripts/reconcile_lead_officer_history.py", "--closed-by", "Người đối soát", *doi_so, cwd=str(GOC), env=env,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+    )
+    ra, _ = await asyncio.wait_for(p.communicate(), 120)
+    assert p.returncode == ma, ra.decode()[-2000:]
+    assert (await dem_so(db), await dieu_khien(db)) == truoc and await khoang(db) == []
+
+
+async def test_mat_hang_dieu_khien_thi_ca_hai_duong_deu_dung(db, so):
+    await sql(db, "DELETE FROM kpi_history_control")
+    with pytest.raises(BusinessRuleViolation, match="kpi_history_control"):
+        check_lead_officer_history_task.run()
+    with pytest.raises(BusinessRuleViolation, match="kpi_history_control"):
+        await doi_soat()
+
+
+async def test_khong_o_muc_read_committed_thi_dung(db, so):
+    """Ở mức cao hơn, câu đọc sau khoá vẫn thấy ảnh chụp cũ, nên khoá không còn tác dụng."""
+    from app.database import AsyncSessionLocal
+
+    async with AsyncSessionLocal() as s:
+        await s.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+        with pytest.raises(BusinessRuleViolation, match="READ COMMITTED"):
+            await repo.lock_history_control(s)
+        await s.rollback()
+
+
+async def test_lich_chay_moi_dem():
+    from app.celery_app import celery_app
+
+    lich = celery_app.conf.beat_schedule["check-lead-officer-history-nightly"]
+    assert lich["task"] == check_lead_officer_history_task.name and lich["task"] in celery_app.tasks
+    assert (lich["schedule"].hour, lich["schedule"].minute, lich["schedule"].day_of_week) == ({1}, {15}, set(range(7)))
